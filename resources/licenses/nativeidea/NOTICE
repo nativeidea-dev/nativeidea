@@ -1,0 +1,6 @@
+NativeIDEA is licensed under the Apache License, Version 2.0.
+The Islands design references the IntelliJ Platform, Copyright 2000-2026 JetBrains s.r.o. and contributors, licensed under the Apache License, Version 2.0.
+IntelliJ and IntelliJ IDEA are trademarks of JetBrains s.r.o.
+The Find Usages glyph in internal/icons/assets/expui/actions/findEntireFile.svg and its dark variant is from the IntelliJ Platform expui actions, licensed under the Apache License, Version 2.0.
+Dictionary licenses are retained in internal/spelling/dict.
+The Go syntax service provides bounded Tree-sitter parsing, conservative refusal checks and grammar-specific local-binding queries under Apache License, Version 2.0.

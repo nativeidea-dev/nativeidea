@@ -1,0 +1,1516 @@
+package workbench
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/editor"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+)
+
+func cmakeProjectPresent(tree *projectTree) bool {
+	if tree == nil {
+		return false
+	}
+	if directory := tree.dirs["."]; directory != nil {
+		for _, entry := range directory.Entries {
+			if entry.Name() == "CMakeLists.txt" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const (
+	goBuildID        = "build.project"
+	buildModuleID    = "build.module"
+	rebuildProjectID = "build.rebuild"
+	buildArtifactsID = "build.artifacts"
+	stopBuildID      = "build.stop"
+	goRunID          = "run.run"
+	goTestID         = "run.goTest"
+	goStopID         = "run.stop"
+	goRerunID        = "run.rerun"
+	goConfigureID    = "run.editConfigurations"
+	goChooseConfigID = "run.chooseConfig"
+	goChooseDebugID  = "run.chooseDebugConfig"
+	goRunContextID   = "run.runContext"
+	goDebugContextID = "run.debugContext"
+	cmakeConfigureID = "build.cmakeConfigure"
+	cmakeBuildID     = "build.cmakeBuild"
+	runPaneID        = "run"
+	buildPaneID      = "build"
+)
+
+type runBeforeLaunchTask struct {
+	Kind       string `json:"kind"`
+	Target     string `json:"target,omitempty"`
+	ProjectDir string `json:"projectDir,omitempty"`
+}
+
+type goRunConfig struct {
+	ID, Name, Folder                       string
+	TypeID, Executable, ArgumentsText      string                `json:",omitempty"`
+	BuildTool                              string                `json:",omitempty"`
+	BuildToolProfile                       int                   `json:",omitempty"`
+	BuildToolBuild                         bool                  `json:",omitempty"`
+	ModuleDir                              string                `json:",omitempty"`
+	WorkingDirectory, GenericEnvironment   string                `json:",omitempty"`
+	Params                                 map[string]string     `json:",omitempty"`
+	PythonTargetMode, PythonTarget         string                `json:",omitempty"`
+	PythonTestRunner, PythonTestPattern    string                `json:",omitempty"`
+	PythonInterpreter                      string                `json:",omitempty"`
+	DjangoSettingsModule                   string                `json:",omitempty"`
+	PythonFrameworkNoReload                bool                  `json:",omitempty"`
+	RemoteHost, RemotePort                 string                `json:",omitempty"`
+	DebugURL                               string                `json:",omitempty"`
+	AutoReconnect                          bool                  `json:",omitempty"`
+	WatchMode                              bool                  `json:",omitempty"`
+	JSTestTarget, JSTestPattern            string                `json:",omitempty"`
+	SkipFiles                              []string              `json:",omitempty"`
+	LocalRoot, RemoteRoot                  string                `json:",omitempty"`
+	Target                                 string                `json:",omitempty"`
+	CompoundIDs                            []string              `json:",omitempty"`
+	AllowParallel                          bool                  `json:",omitempty"`
+	StdinFile                              string                `json:",omitempty"`
+	EnvFiles                               []string              `json:",omitempty"`
+	OutputFile                             string                `json:",omitempty"`
+	ShowOnStdout                           bool                  `json:",omitempty"`
+	ShowOnStderr                           bool                  `json:",omitempty"`
+	EmulateTerminal                        bool                  `json:",omitempty"`
+	IsTest                                 bool                  `json:",omitempty"`
+	BuildPolicy                            string                `json:",omitempty"`
+	DebugAdapter                           string                `json:",omitempty"`
+	BeforeLaunch                           []runBeforeLaunchTask `json:",omitempty"`
+	Task                                   workspace.GoTask
+	Custom, Pinned                         bool
+	Shared, LocalTarget, NoDebug           bool
+	HideToolWindow, FocusToolWindow        bool
+	ProgramText, ToolText, EnvironmentText *string
+}
+
+func cloneRunConfig(c goRunConfig) goRunConfig {
+	if c.Params != nil {
+		cp := make(map[string]string, len(c.Params))
+		for k, v := range c.Params {
+			cp[k] = v
+		}
+		c.Params = cp
+	}
+	c.CompoundIDs = slices.Clone(c.CompoundIDs)
+	c.SkipFiles = slices.Clone(c.SkipFiles)
+	c.EnvFiles = slices.Clone(c.EnvFiles)
+	c.BeforeLaunch = slices.Clone(c.BeforeLaunch)
+	c.Task.Arguments = slices.Clone(c.Task.Arguments)
+	c.Task.ToolArguments = slices.Clone(c.Task.ToolArguments)
+	c.Task.Environment = slices.Clone(c.Task.Environment)
+	if c.ProgramText != nil {
+		v := *c.ProgramText
+		c.ProgramText = &v
+	}
+	if c.ToolText != nil {
+		v := *c.ToolText
+		c.ToolText = &v
+	}
+	if c.EnvironmentText != nil {
+		v := *c.EnvironmentText
+		c.EnvironmentText = &v
+	}
+	return c
+}
+
+func cloneRunConfigs(items []goRunConfig) []goRunConfig {
+	if items == nil {
+		return nil
+	}
+	out := make([]goRunConfig, len(items))
+	for i, c := range items {
+		out[i] = cloneRunConfig(c)
+	}
+	return out
+}
+
+type projectRunConfigs struct {
+	Items       []goRunConfig
+	Selected    int
+	CurrentFile bool
+	Recent      []string
+	Folders     []string
+	Templates   []goRunConfig
+}
+
+type projectExecutions struct {
+	run, build *core.Signal[*goExecution]
+	tabs       *core.Signal[[]*goExecution]
+	shared     *core.Signal[*sharedRunConfigFile]
+}
+
+type goExecution struct {
+	executionConsole
+	config       goRunConfig
+	rerun        func()
+	cancel       context.CancelFunc
+	done         chan struct{}
+	active       *core.Signal[bool]
+	failed       *core.Signal[bool]
+	pinned       *core.Signal[bool]
+	status       *core.Signal[string]
+	change       *core.Signal[uint64]
+	selectedTest *core.Signal[string]
+	tests        map[string]*goTestResult
+	order        []string
+	build        *core.Signal[*goBuildResult]
+}
+
+type runOutput struct {
+	stream workspace.GoOutputStream
+	text   string
+}
+
+type goTestResult struct {
+	name, pkg, action string
+	elapsed           float64
+	path              string
+	line              int
+	snapshotFailed    bool
+	output            []runOutput
+}
+
+func newProjectExecutions(cx *core.Scope) *projectExecutions {
+	return &projectExecutions{
+		run: core.NewSignal(cx, (*goExecution)(nil)), build: core.NewSignal(cx, (*goExecution)(nil)),
+		tabs:   core.NewSignalFunc(cx, []*goExecution(nil), slices.Equal),
+		shared: core.NewSignal(cx, (*sharedRunConfigFile)(nil)),
+	}
+}
+
+func (w *workbench) executionActions(projectRequired func(locales.Messages) string) actionCatalog {
+	active := func(tr locales.Messages) string {
+		if why := projectRequired(tr); why != "" {
+			return why
+		}
+		if w.currentExecution() == nil {
+			return tr.NoExecution()
+		}
+		return ""
+	}
+	contextRequired := func(tr locales.Messages) string {
+		if reason := projectRequired(tr); reason != "" {
+			return reason
+		}
+		if _, ok := w.contextRunConfig(); !ok {
+			return tr.RequiresRunnableFile()
+		}
+		return ""
+	}
+	buildRequired := func(tr locales.Messages) string {
+		if why := projectRequired(tr); why != "" {
+			return why
+		}
+		if session := w.project.Get().executions.build.Get(); session != nil && session.active.Get() {
+			return tr.BuildInProgress()
+		}
+		return ""
+	}
+	cmakeRequired := func(tr locales.Messages) string {
+		if reason := projectRequired(tr); reason != "" {
+			return reason
+		}
+		tree := w.project.Get()
+		if !cmakeProjectPresent(tree) {
+			return tr.SettingsCMakeNeedsProject()
+		}
+		settings := w.cmakeSettingsDraft(tree.root.Path)
+		profiles := settings.Global
+		if settings.ProjectScope && settings.ProjectOverride {
+			profiles = settings.Project
+		}
+		if len(profiles) == 0 {
+			return tr.SettingsCMakeNoProfiles()
+		}
+		if session := w.project.Get().executions.build.Get(); session != nil && session.active.Get() {
+			return tr.BuildInProgress()
+		}
+		return ""
+	}
+	buildAction := func(id, key string, label func(locales.Messages) string, current, rebuild bool) workbenchAction {
+		return workbenchAction{id: id, label: label, menu: locales.Messages.BuildMenu, shortcut: key,
+			reason: buildRequired, keyWhen: core.KeyAlways, run: func() { w.startGoBuild(current, rebuild) }}
+	}
+	return append(actionCatalog{
+		{id: runAnythingID, label: locales.Messages.RunAnythingAction, menu: locales.Messages.RunMenu, reason: projectRequired, run: w.showRunAnything},
+		buildAction(goBuildID, "mod+f9", locales.Messages.BuildProject, false, false),
+		{id: cmakeConfigureID, label: locales.Messages.SettingsCMakeConfigure, menu: locales.Messages.BuildMenu, reason: cmakeRequired,
+			run: func() { w.startCMakeExecution(false) }},
+		{id: cmakeBuildID, label: locales.Messages.SettingsCMakeBuild, menu: locales.Messages.BuildMenu, reason: cmakeRequired,
+			run: func() { w.startCMakeExecution(true) }},
+		{id: javaBuildID, label: locales.Messages.JavaBuildProject, menu: locales.Messages.BuildMenu, reason: buildRequired,
+			run: func() { w.startJavaBuild(w.project.Get(), false) }},
+		buildAction(buildModuleID, "", locales.Messages.BuildModule, true, false),
+		buildAction(rebuildProjectID, "", locales.Messages.RebuildProject, false, true),
+		buildAction(buildArtifactsID, "", locales.Messages.BuildArtifacts, true, false),
+		{id: stopBuildID, label: locales.Messages.StopBuild, menu: locales.Messages.BuildMenu, reason: func(tr locales.Messages) string {
+			if why := projectRequired(tr); why != "" {
+				return why
+			}
+			if s := w.project.Get().executions.build.Get(); s == nil || !s.active.Get() {
+				return tr.NoActiveExecution()
+			}
+			return ""
+		}, run: func() { w.project.Get().executions.build.Get().cancel() }},
+		{id: goRunID, label: locales.Messages.Run, menu: locales.Messages.RunMenu, shortcut: "ctrl+r", reason: w.selectedRunConfigurationRunnable, keyWhen: core.KeyAlways,
+			run: func() {
+				tree := w.project.Get()
+				w.startExecution(tree, w.selectedRunConfig(tree))
+			}},
+		{id: goTestID, label: locales.Messages.RunGoTests, menu: locales.Messages.RunMenu, reason: projectRequired,
+			run: func() {
+				w.startExecution(w.project.Get(), goRunConfig{Name: locales.RunGoTests(w.cx), Task: workspace.GoTask{Kind: workspace.GoTest, Directory: "."}})
+			}},
+		{id: goStopID, label: locales.Messages.StopExecution, menu: locales.Messages.RunMenu, shortcut: "mod+f2", keyWhen: core.KeyAlways,
+			reason: func(tr locales.Messages) string {
+				if s := w.goDebugSession(); s != nil && s.active.Get() && w.activeDock(w.project.Get()) == debugPaneID {
+					return ""
+				}
+				if why := active(tr); why != "" {
+					return why
+				}
+				if !w.currentExecution().active.Get() {
+					return tr.NoActiveExecution()
+				}
+				return ""
+			},
+			run: func() {
+				if s := w.goDebugSession(); s != nil && s.active.Get() && w.activeDock(w.project.Get()) == debugPaneID {
+					s.cancel()
+				} else {
+					w.currentExecution().cancel()
+				}
+			}},
+		{id: goRerunID, label: locales.Messages.Rerun, menu: locales.Messages.RunMenu,
+			reason: active, run: func() { w.currentExecution().rerun() }},
+		{id: goChooseConfigID, label: locales.Messages.ChooseRunConfiguration, menu: locales.Messages.RunMenu,
+			shortcut: w.runConfigShortcut("ctrl+alt+r", "alt+shift+f10"), keyWhen: core.KeyAlways,
+			reason: projectRequired, run: func() { w.toggleRunChooser(runChooserRun) }},
+		{id: goChooseDebugID, label: locales.Messages.ChooseDebugConfiguration, menu: locales.Messages.RunMenu,
+			shortcut: w.runConfigShortcut("ctrl+alt+d", "alt+shift+f9"), keyWhen: core.KeyAlways,
+			reason: projectRequired, run: func() { w.toggleRunChooser(runChooserDebug) }},
+		{id: goConfigureID, label: locales.Messages.EditRunConfigurations, menu: locales.Messages.RunMenu,
+			shortcut: w.runConfigShortcut("ctrl+alt+shift+r", ""), keyWhen: core.KeyAlways,
+			reason: projectRequired, run: w.showRunConfig},
+		{id: goRunContextID, label: locales.Messages.RunContextConfiguration, menu: locales.Messages.RunMenu,
+			shortcut: "ctrl+shift+r", reason: contextRequired, run: func() {
+				config, _ := w.contextRunConfig()
+				w.startExecution(w.project.Get(), config)
+			}},
+		{id: goDebugContextID, label: locales.Messages.DebugContextConfiguration, menu: locales.Messages.RunMenu,
+			shortcut: "ctrl+shift+d", reason: contextRequired, run: func() {
+				config, _ := w.contextRunConfig()
+				w.debugGoConfig(w.project.Get(), config)
+			}},
+	}, w.dotnetExecutionActions(projectRequired)...)
+}
+
+func (w *workbench) contextRunConfig() (goRunConfig, bool) {
+	tab := w.active.Get()
+	if cfg, ok := goRunConfigForTab(tab); ok {
+		return cfg, true
+	}
+	if cfg, ok := w.pythonRunConfigForTab(w.project.Get(), tab); ok {
+		return cfg, true
+	}
+	if cfg, ok := w.javaContextRunConfigForTab(w.project.Get(), tab); ok {
+		return cfg, true
+	}
+	return multiLangContextRunConfigForTab(tab)
+}
+
+func goRunConfigForTab(tab *buffer) (goRunConfig, bool) {
+	if tab == nil || tab.input != nil {
+		return goRunConfig{}, false
+	}
+	path := tab.path.Get()
+	if !filepath.IsLocal(path) || filepath.Ext(path) != ".go" {
+		return goRunConfig{}, false
+	}
+	config := goRunConfig{Name: filepath.Base(path), Task: workspace.GoTask{
+		Kind: workspace.GoRun, Directory: filepath.Dir(path), Package: ".",
+	}}
+	if strings.HasSuffix(path, "_test.go") {
+		config.Task.Kind = workspace.GoTest
+	}
+	return config, true
+}
+
+func projectHasGoProject(tree *projectTree) bool {
+	if tree == nil || tree.root == nil {
+		return false
+	}
+	return projectHasGoBuild(tree) || projectHasGoFiles(tree.root.Path)
+}
+
+func isStaleDefaultGoRunConfig(c goRunConfig) bool {
+	return !c.Custom && c.TypeID == "" && (c.ID == "go:run" || c.ID == "go:test")
+}
+
+func (w *workbench) defaultProjectRunConfigs(tree *projectTree) []goRunConfig {
+	if tree == nil || tree.root == nil {
+		return nil
+	}
+	hasGo := projectHasGoProject(tree)
+	hasJava := mavenProjectPresent(tree) || gradleProjectPresent(tree)
+	hasDotnet := dotnetProjectPresent(tree)
+	hasSwift := swiftProjectPresent(tree)
+
+	var items []goRunConfig
+	if hasGo {
+		items = append(items,
+			goRunConfig{ID: "go:run", Name: "go run .", Task: workspace.GoTask{Kind: workspace.GoRun, Directory: "."}},
+			goRunConfig{ID: "go:test", Name: "go test ./...", Task: workspace.GoTask{Kind: workspace.GoTest, Directory: ".", Package: "./..."}},
+		)
+	}
+	if hasJava {
+		items = append(items, w.defaultJavaRunConfigs(tree)...)
+	}
+	if hasDotnet {
+		items = append(items, w.defaultDotnetRunConfigs(tree)...)
+	}
+	if hasSwift {
+		items = append(items, w.defaultSwiftRunConfigs(tree)...)
+	}
+	if len(items) > 0 {
+		return items
+	}
+	if fileExistsAt(filepath.Join(tree.root.Path, "Cargo.toml")) {
+		return []goRunConfig{
+			{ID: "cargo:run", Name: "cargo run", TypeID: "cargo-run", Executable: "cargo", ArgumentsText: "run", WorkingDirectory: "."},
+			{ID: "cargo:test", Name: "cargo test", TypeID: "cargo-test", Executable: "cargo", ArgumentsText: "test", WorkingDirectory: "."},
+		}
+	}
+	if fileExistsAt(filepath.Join(tree.root.Path, "build.zig")) {
+		return []goRunConfig{
+			{ID: "zig:run", Name: "zig build run", TypeID: "zig-run", Executable: "zig", ArgumentsText: "build run", WorkingDirectory: "."},
+			{ID: "zig:test", Name: "zig build test", TypeID: "zig-test", Executable: "zig", ArgumentsText: "build test", WorkingDirectory: "."},
+		}
+	}
+	if unreal, hasUnreal := tree.root.DiscoverUnrealProject(); hasUnreal {
+		for _, target := range unreal.BuildTargets {
+			args := workspace.UnrealBuildToolArgs(unreal.Path, target.Name, workspace.UnrealPlatformName(), "Development")
+			items = append(items, goRunConfig{
+				ID: "unreal:build:" + target.Name, Name: "Unreal Build: " + target.Name,
+				TypeID: "unreal-build", Executable: "UnrealBuildTool", ArgumentsText: strings.Join(args, " "),
+			})
+		}
+		items = append(items, goRunConfig{
+			ID: "unreal:editor", Name: "Unreal Editor: " + unreal.Name,
+			TypeID: "unreal-editor", Executable: "UnrealEditor", ArgumentsText: unreal.Path,
+		})
+		return items
+	}
+	if tree.root.HasSymfonyProject() {
+		return []goRunConfig{
+			{ID: "symfony:server", Name: "Symfony Server", TypeID: "symfony-server", Executable: "symfony", ArgumentsText: "server:start"},
+			{ID: "php:phpunit", Name: "PHPUnit", TypeID: "phpunit", Executable: "phpunit"},
+		}
+	}
+	if tree.isPythonProject() {
+		return defaultPythonRunConfigs(tree.root.Path)
+	}
+	if jsItems := defaultPackageJSONRunConfigs(tree.root.Path); len(jsItems) > 0 {
+		return jsItems
+	}
+	return nil
+}
+
+func defaultPackageJSONRunConfigs(root string) []goRunConfig {
+	pkgPath := filepath.Join(root, "package.json")
+	if !fileExistsAt(pkgPath) {
+		return nil
+	}
+	scripts := workspace.ReadPackageJSONScripts(root)
+	var items []goRunConfig
+	preferred := []string{"dev", "start", "build", "test"}
+	seen := make(map[string]bool)
+	for _, name := range preferred {
+		if _, ok := scripts[name]; ok {
+			seen[name] = true
+			items = append(items, goRunConfig{
+				ID:               "npm:" + name,
+				Name:             "npm " + name,
+				TypeID:           "npm",
+				Executable:       "npm",
+				ArgumentsText:    "run " + name,
+				WorkingDirectory: ".",
+			})
+		}
+	}
+	return items
+}
+
+func (w *workbench) runConfigs(tree *projectTree) projectRunConfigs {
+	hasGo := projectHasGoProject(tree)
+	configs, ok := w.runConfigurations.Get()[tree.root.Path]
+	if ok {
+		configs.Items = slices.Clone(configs.Items)
+		for i := range configs.Items {
+			if configs.Items[i].ID == "" {
+				configs.Items[i].ID = "saved:" + strconv.Itoa(i)
+				configs.Items[i].Custom = true
+			}
+		}
+		if !hasGo {
+			hadStaleGo := false
+			filtered := configs.Items[:0]
+			for _, item := range configs.Items {
+				if isStaleDefaultGoRunConfig(item) {
+					hadStaleGo = true
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			configs.Items = filtered
+			if hadStaleGo && len(configs.Items) == 0 {
+				configs.Items = slices.Clone(w.cachedDefaultRunConfigs(tree))
+			}
+		}
+	} else {
+		configs.Items = slices.Clone(w.cachedDefaultRunConfigs(tree))
+	}
+	if len(configs.Items) == 0 {
+		configs.Selected = -1
+	} else {
+		configs.Selected = min(max(configs.Selected, 0), len(configs.Items)-1)
+	}
+	return configs
+}
+
+func (w *workbench) cachedDefaultRunConfigs(tree *projectTree) []goRunConfig {
+	rev := tree.revision.Get()
+	hasGo := projectHasGoProject(tree)
+	hasJava := mavenProjectPresent(tree) || gradleProjectPresent(tree)
+	hasDotnet := dotnetProjectPresent(tree)
+	hasSwift := swiftProjectPresent(tree)
+	if tree.defaultRunConfigsValid &&
+		tree.defaultRunConfigsRevision == rev &&
+		tree.defaultRunConfigsHasGo == hasGo &&
+		tree.defaultRunConfigsHasJava == hasJava &&
+		tree.defaultRunConfigsHasDotnet == hasDotnet &&
+		tree.defaultRunConfigsHasSwift == hasSwift {
+		return tree.defaultRunConfigsItems
+	}
+	items := w.defaultProjectRunConfigs(tree)
+	tree.defaultRunConfigsValid = true
+	tree.defaultRunConfigsRevision = rev
+	tree.defaultRunConfigsHasGo = hasGo
+	tree.defaultRunConfigsHasJava = hasJava
+	tree.defaultRunConfigsHasDotnet = hasDotnet
+	tree.defaultRunConfigsHasSwift = hasSwift
+	tree.defaultRunConfigsItems = items
+	return items
+}
+
+func (w *workbench) selectedRunConfig(tree *projectTree) goRunConfig {
+	c := w.runConfigs(tree)
+	if c.CurrentFile || c.Selected < 0 {
+		if config, ok := w.contextRunConfig(); ok {
+			return config
+		}
+		return goRunConfig{}
+	}
+	return c.Items[c.Selected]
+}
+
+func (w *workbench) selectedRunConfigRequired(tr locales.Messages) string {
+	tree := w.project.Get()
+	if tree == nil {
+		return tr.RequiresProject()
+	}
+	config := w.selectedRunConfig(tree)
+	if config.TypeID == "unity-editor" {
+		return tr.RunConfigUnityUnavailable()
+	}
+	if config.TypeID == "compound" && len(config.CompoundIDs) == 0 {
+		return tr.RunConfigCompoundEmpty()
+	}
+	if config.Name == "" {
+		return tr.RequiresRunnableFile()
+	}
+	return ""
+}
+
+func (w *workbench) selectedRunConfigurationRunnable(tr locales.Messages) string {
+	if reason := w.selectedRunConfigRequired(tr); reason != "" {
+		return reason
+	}
+	if option, ok := runConfigTypeOption(w.selectedRunConfig(w.project.Get()).TypeID); ok && option.debugOnly {
+		return tr.RunConfigDebugOnly()
+	}
+	return ""
+}
+
+func (w *workbench) storeRunConfigs(tree *projectTree, configs projectRunConfigs) {
+	w.storeSetting(w.runConfigurations.Update(func(previous map[string]projectRunConfigs) map[string]projectRunConfigs {
+		next := maps.Clone(previous)
+		if next == nil {
+			next = make(map[string]projectRunConfigs)
+		}
+		next[tree.root.Path] = configs
+		return next
+	}))
+}
+
+func (w *workbench) recordRunConfiguration(tree *projectTree, config goRunConfig) {
+	if config.ID == "" {
+		return
+	}
+	configs := w.runConfigs(tree)
+	if len(configs.Recent) > 0 && configs.Recent[0] == config.ID {
+		return
+	}
+	recent := slices.DeleteFunc(slices.Clone(configs.Recent), func(id string) bool { return id == config.ID })
+	configs.Recent = append([]string{config.ID}, recent[:min(len(recent), 4)]...)
+	w.storeRunConfigs(tree, configs)
+}
+func (w *workbench) startGoBuild(current, rebuild bool) {
+	tree := w.project.Get()
+	task := workspace.GoTask{Kind: workspace.GoBuild, Directory: ".", Rebuild: rebuild}
+	if current {
+		if tab := w.active.Get(); tab != nil && goFile(tab.path.Get()) {
+			task.Directory = filepath.Dir(tab.path.Get())
+		}
+	}
+	w.startExecution(tree, goRunConfig{Name: filepath.Base(tree.root.Path), Task: task})
+}
+
+func (w *workbench) startCMakeExecution(build bool) {
+	w.startCMakeExecutionProfile(0, build)
+}
+
+func (w *workbench) startCMakeExecutionProfile(index int, build bool) {
+	tree := w.project.Get()
+	if tree == nil {
+		return
+	}
+	settings := w.cmakeSettingsDraft(tree.root.Path)
+	profiles := settings.Global
+	if settings.ProjectScope && settings.ProjectOverride {
+		profiles = settings.Project
+	}
+	if index < 0 || index >= len(profiles) {
+		return
+	}
+	profile := cloneCMakeProfiles(profiles)[index]
+	config := goRunConfig{Name: filepath.Base(tree.root.Path) + " — " + profile.Name, BuildTool: "cmake",
+		BuildToolProfile: index, BuildToolBuild: build}
+	w.startExecution(tree, config)
+}
+
+func (w *workbench) currentExecution() *goExecution {
+	tree := w.project.Get()
+	if tree == nil {
+		return nil
+	}
+	if w.pane.Get() == buildPaneID || tree.docks.visible(buildPaneID) && !tree.docks.visible(runPaneID) {
+		return tree.executions.build.Get()
+	}
+	if which := tree.executions.run.Get(); which != nil {
+		return which
+	}
+	return tree.executions.build.Get()
+}
+
+func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
+	if option, ok := runConfigTypeOption(config.TypeID); ok && option.debugOnly {
+		w.notify(tree, icons.Info, config.Name, locales.RunConfigDebugOnly(w.cx))
+		return
+	}
+	if config.TypeID == "unity-editor" {
+		w.notify(tree, icons.Info, config.Name, locales.For(w.cx).RunConfigUnityUnavailable())
+		return
+	}
+	if config.TypeID == "compound" {
+		w.recordRunConfiguration(tree, config)
+		items := w.runConfigs(tree).Items
+		for _, child := range compoundRunConfigurations(config, items) {
+			w.startExecution(tree, child)
+		}
+		return
+	}
+	if tree.remote != nil {
+		if config.TypeID != "" || config.BuildTool != "" {
+			w.rejectUnsupportedRunTarget(tree, config)
+			return
+		}
+		if config.Task.Kind == workspace.GoRun {
+			config.Task.OutputEncoding = w.effectiveConsolePreferences(tree.root.Path).Encoding
+		}
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			return nil, tree.remote.runGo(ctx, config.Task, emit)
+		})
+		return
+	}
+	target, remote, targetErr := w.runTargetForConfig(tree.root.Path, config)
+	if targetErr != nil {
+		w.notify(tree, icons.Warning, config.Name, targetErr.Error())
+		return
+	}
+	if remote {
+		if config.TypeID != "" || config.BuildTool != "" {
+			w.rejectUnsupportedRunTarget(tree, config)
+			return
+		}
+		w.startGoTargetExecution(tree, config, target)
+		return
+	}
+	if config.BuildTool == "cmake" {
+		profile := w.effectiveCMakeProfile(tree.root.Path, config.BuildToolProfile)
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			return nil, tree.root.RunCMake(ctx, profile, config.BuildToolBuild, emit)
+		})
+		return
+	}
+	if config.BuildTool == "dotnet" || config.TypeID == "dotnet-project" || config.TypeID == "dotnet-test" || config.TypeID == "dotnet-watch" || config.TypeID == "dotnet-publish" {
+		w.startDotnetExecution(tree, config)
+		return
+	}
+	if config.TypeID == "gradle" {
+		settings := w.effectiveGradleExecutionSettings(tree.root.Path)
+		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				return nil, err
+			}
+			exe, arguments, workDir, err := resolveGradleLaunch(config)
+			if err != nil {
+				return nil, err
+			}
+			environment, err := resolveRunConfigEnv(tree.root.Path, config)
+			if err != nil {
+				return nil, err
+			}
+			return nil, tree.root.RunGradle(ctx, settings, exe, arguments, workDir, environment, encoding, emit)
+		})
+		return
+	}
+	if w.startJavaRunConfiguration(tree, config) {
+		return
+	}
+	if config.TypeID == "maven" || config.TypeID == "junit" || config.TypeID == "spring-boot" {
+		preferences := w.effectiveMavenExecutionSettings(tree.root.Path)
+		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				return nil, err
+			}
+			exe, arguments, workDir, err := resolveMavenLaunch(config)
+			if err != nil {
+				return nil, err
+			}
+			environment, err := resolveRunConfigEnv(tree.root.Path, config)
+			if err != nil {
+				return nil, err
+			}
+			return nil, tree.root.RunMaven(ctx, preferences, exe, arguments, workDir, environment, encoding, emit)
+		})
+		return
+	}
+	if config.TypeID == "shell" {
+		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				return nil, err
+			}
+			exe, arguments, err := resolveShellLaunch(config)
+			if err != nil {
+				return nil, err
+			}
+			environment, err := resolveRunConfigEnv(tree.root.Path, config)
+			if err != nil {
+				return nil, err
+			}
+			dir := firstNonEmpty(strings.TrimSpace(config.WorkingDirectory), ".")
+			return nil, tree.root.RunExecutableWithEncoding(ctx, exe, arguments, dir, environment, encoding, emit)
+		})
+		return
+	}
+	if isPythonRunConfig(config) || isPythonTestConfig(config) {
+		w.startPythonExecution(tree, config)
+		return
+	}
+	if isNodeRunConfig(config) {
+		w.startNodeExecution(tree, config)
+		return
+	}
+	if isJSTestConfig(config) {
+		w.startJSTestExecution(tree, config)
+		return
+	}
+	if isMultiLangRunConfig(config) {
+		w.startMultiLangExecution(tree, config)
+		return
+	}
+	if config.TypeID != "" {
+		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				return nil, err
+			}
+			arguments, err := parseRunArguments(config.ArgumentsText)
+			if err != nil {
+				return nil, err
+			}
+			environment, err := resolveRunConfigEnv(tree.root.Path, config)
+			if err != nil {
+				return nil, err
+			}
+			dir := firstNonEmpty(strings.TrimSpace(config.WorkingDirectory), ".")
+			return nil, tree.root.RunExecutableWithEncoding(ctx, config.Executable, arguments, dir, environment, encoding, emit)
+		})
+		return
+	}
+	if config.Task.Kind == workspace.GoRun {
+		config.Task.OutputEncoding = w.effectiveConsolePreferences(tree.root.Path).Encoding
+	}
+	w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+		return nil, tree.root.RunGo(ctx, config.Task, emit)
+	})
+}
+
+// The worker may return a completion callback. It runs on the UI scope
+// only while this execution still owns the selected Run or Build session.
+func (w *workbench) startExecutionTask(tree *projectTree, config goRunConfig, run func(context.Context, func(workspace.GoEvent)) (func(), error)) {
+	if config.Task.Kind == workspace.GoRun {
+		preferences := w.effectiveConsolePreferences(tree.root.Path)
+		config.Task.OutputEncoding = preferences.Encoding
+	}
+	w.launchExecution(tree, config, run, nil)
+}
+
+func (w *workbench) launchExecution(tree *projectTree, config goRunConfig, run func(context.Context, func(workspace.GoEvent)) (func(), error), reuse *goExecution) {
+	if tree == nil || w.project.Get() != tree || tree.tools == nil {
+		return
+	}
+	build := config.Task.Kind == workspace.GoBuild || config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet" || config.BuildTool == "xcode" || config.BuildTool == "swift" || config.BuildTool == "cocoapods"
+	if !build && w.confirmRunRerun(tree, config, true, func() {
+		w.launchExecutionNow(tree, config, run, reuse)
+	}) {
+		return
+	}
+	w.launchExecutionNow(tree, config, run, reuse)
+}
+
+func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
+	run func(context.Context, func(workspace.GoEvent)) (func(), error), reuse *goExecution) {
+	w.recordRunConfiguration(tree, config)
+	cx, tr := w.cx, locales.For(w.cx)
+	executions := tree.executions
+	build := config.Task.Kind == workspace.GoBuild || config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet" || config.BuildTool == "xcode" || config.BuildTool == "swift" || config.BuildTool == "cocoapods"
+	runPreferences := w.effectiveRunPreferences(tree.root.Path)
+	pane := runPaneID
+	processOwner := workspace.WithProcessTerminationTimeout(tree.tools,
+		time.Duration(runPreferences.TerminationTimeout)*time.Millisecond)
+	ctx, cancel := context.WithCancel(processOwner)
+	console := newExecutionConsole(cx)
+	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
+	session := &goExecution{
+		config: config, cancel: cancel, done: make(chan struct{}), active: core.NewSignal(cx, true), status: core.NewSignal(cx, tr.ExecutionRunning()),
+		executionConsole: console, failed: core.NewSignal(cx, false), pinned: core.NewSignal(cx, runPreferences.PinTabs),
+		change: core.NewSignal(cx, uint64(0)), selectedTest: core.NewSignal(cx, ""), tests: make(map[string]*goTestResult),
+	}
+	session.rerun = func() { w.launchExecution(tree, config, run, session) }
+	sessionID := config.ID
+	if sessionID == "" {
+		sessionID = config.Name
+	}
+	w.notifyPluginRunLifecycle(pluginapi.RunLifecycleEvent{
+		Event:      "started",
+		SessionID:  sessionID,
+		ConfigID:   config.ID,
+		ConfigName: config.Name,
+		TypeID:     config.TypeID,
+		BuildTool:  config.BuildTool,
+	})
+	if build {
+		session.build = core.NewSignal[*goBuildResult](cx, nil)
+		w.invokePluginBuildHooks(pluginapi.BuildHookEvent{
+			Phase:       "pre_build",
+			ProjectPath: tree.root.Path,
+			ConfigName:  config.Name,
+			BuildTool:   config.BuildTool,
+			TypeID:      config.TypeID,
+		})
+	}
+	cx.Batch(func() {
+		if build {
+			pane = buildPaneID
+			if previous := executions.build.Get(); previous != nil {
+				previous.cancel()
+			}
+			executions.build.Set(session)
+		} else {
+			executions.openRunTab(session, reuse)
+		}
+		if build {
+			w.showBuildToolWindow(tree, false)
+		} else if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
+			tree.docks.show(pane)
+			if config.FocusToolWindow {
+				w.focusDockContent(tree, pane)
+			}
+		}
+	})
+	valid := func() bool {
+		return w.project.Get() == tree && ((build && executions.build.Get() == session) || (!build && slices.Contains(executions.tabs.Get(), session)))
+	}
+	go func() {
+		defer close(session.done)
+		defer cancel()
+		started := time.Now()
+		var compilerMu sync.Mutex
+		var compilerOutput strings.Builder
+		batcher := newConsoleBatcher(cx.Post, func(events []workspace.GoEvent) {
+			if valid() {
+				session.update(events)
+				if config.TypeID == "spring-boot" && tree.services != nil {
+					var chunk strings.Builder
+					for _, ev := range events {
+						chunk.WriteString(ev.Output)
+					}
+					if chunk.Len() > 0 {
+						tree.services.recordSpringBootOutput(config.ID, chunk.String(), true)
+					}
+				}
+			}
+		})
+		completed, err := run(ctx, func(event workspace.GoEvent) {
+			if build && (event.Stream == workspace.GoStderr || (config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet") && event.Stream == workspace.GoStdout) {
+				compilerMu.Lock()
+				if compilerOutput.Len() < 256<<10 {
+					compilerOutput.WriteString(event.Output[:min(len(event.Output), 256<<10-compilerOutput.Len())])
+				}
+				compilerMu.Unlock()
+			}
+			batcher.Add(event)
+		})
+		stopped := ctx.Err() != nil
+		var result *goBuildResult
+		if build {
+			result = &goBuildResult{elapsed: time.Since(started), cancelled: stopped}
+			if !stopped && err != nil {
+				if config.BuildTool == "cmake" {
+					result.messages = tree.root.CMakeBuildMessages(compilerOutput.String())
+				} else if config.BuildTool == "xcode" {
+					result.messages = tree.root.XcodeBuildMessages(compilerOutput.String())
+				} else if isJavaBuildTool(config.BuildTool) {
+					result.messages = tree.root.JavaBuildMessages(config.WorkingDirectory, compilerOutput.String())
+				} else if config.BuildTool == "dotnet" {
+					result.messages = tree.root.DotnetBuildMessages(compilerOutput.String())
+				} else {
+					result.messages = tree.root.GoBuildMessages(config.Task.Directory, compilerOutput.String())
+				}
+				if len(result.messages) == 0 {
+					message := strings.TrimSpace(compilerOutput.String())
+					if message == "" {
+						message = err.Error()
+					}
+					result.messages = []workspace.GoBuildMessage{{Text: message}}
+				}
+			}
+		}
+		cx.Post(func() {
+			defer batcher.Stop()
+			batcher.Flush()
+			if !valid() {
+				return
+			}
+			session.active.Set(false)
+			if config.TypeID == "spring-boot" && tree.services != nil {
+				tree.services.markSpringBootStopped(config.ID)
+			}
+			if build {
+				session.build.Set(result)
+				if !stopped && err != nil {
+					w.showBuildToolWindow(tree, true)
+				}
+			}
+			if !stopped && completed != nil {
+				completed()
+			}
+			if result != nil && len(result.messages) > 0 && result.messages[0].Path != "" {
+				w.openSourceLocation(tree, result.messages[0].SourceLocation)
+			}
+			switch {
+			case stopped:
+				session.status.Set(tr.ExecutionStopped())
+				session.finishOutput(tr.ExecutionStopped(), workspace.GoSystem)
+				w.notifyPluginRunLifecycle(pluginapi.RunLifecycleEvent{
+					Event: "stopped", SessionID: sessionID, ConfigID: config.ID, ConfigName: config.Name,
+					TypeID: config.TypeID, BuildTool: config.BuildTool, DurationMs: time.Since(started).Milliseconds(),
+				})
+			case err == nil:
+				session.status.Set(tr.ExecutionSucceeded())
+				session.finishOutput(tr.RunProcessExited("0"), workspace.GoSystem)
+				w.notifyPluginRunLifecycle(pluginapi.RunLifecycleEvent{
+					Event: "succeeded", SessionID: sessionID, ConfigID: config.ID, ConfigName: config.Name,
+					TypeID: config.TypeID, BuildTool: config.BuildTool, DurationMs: time.Since(started).Milliseconds(),
+				})
+			default:
+				session.failed.Set(true)
+				exitCode := 1
+				if code, ok := workspace.GoTaskExit(err); ok {
+					exitCode = code
+					session.status.Set(tr.ExecutionExitCode(strconv.Itoa(code)))
+					session.finishOutput(tr.RunProcessExited(strconv.Itoa(code)), workspace.GoSystem)
+				} else {
+					message := tr.ExecutionFailed(w.reason(err))
+					session.status.Set(message)
+					session.finishOutput(message, workspace.GoStderr)
+				}
+				w.notifyPluginRunLifecycle(pluginapi.RunLifecycleEvent{
+					Event: "failed", SessionID: sessionID, ConfigID: config.ID, ConfigName: config.Name,
+					TypeID: config.TypeID, BuildTool: config.BuildTool, ExitCode: exitCode,
+					DurationMs: time.Since(started).Milliseconds(), Error: err.Error(),
+				})
+			}
+			if build {
+				w.invokePluginBuildHooks(pluginapi.BuildHookEvent{
+					Phase:       "post_build",
+					ProjectPath: tree.root.Path,
+					ConfigName:  config.Name,
+					BuildTool:   config.BuildTool,
+					TypeID:      config.TypeID,
+					Succeeded:   !stopped && err == nil,
+				})
+			}
+		})
+	}()
+}
+
+var (
+	testSourceLine       = regexp.MustCompile(`([[:alnum:]_.-]+\.(?:go|java)):([0-9]+):?`)
+	dotnetTestSourceLine = regexp.MustCompile(`\bin\s+(.+\.(?:cs|fs|vb)):line\s+([0-9]+)\b`)
+)
+
+func (s *goExecution) update(events []workspace.GoEvent) {
+	var output []runOutput
+	testsChanged := false
+	for _, event := range events {
+		if event.Output != "" {
+			output = append(output, runOutput{stream: event.Stream, text: event.Output})
+		}
+		if event.Action == "watch-reset" {
+			s.tests = make(map[string]*goTestResult)
+			s.order = nil
+			s.selectedTest.Set("")
+			testsChanged = true
+			continue
+		}
+		if event.Test == "" {
+			continue
+		}
+		key := event.Package + "\x00" + event.Test
+		item := s.tests[key]
+		if item == nil {
+			item = &goTestResult{name: event.Test, pkg: event.Package, action: "run"}
+			s.tests[key] = item
+			s.order = append(s.order, key)
+			testsChanged = true
+		}
+		switch event.Action {
+		case "pass", "fail", "skip", "error":
+			item.action, item.elapsed = event.Action, event.Elapsed
+			if event.Action == "pass" {
+				item.snapshotFailed = false
+			}
+			testsChanged = true
+		case "output":
+			if event.Output != "" {
+				item.output = append(item.output, runOutput{stream: event.Stream, text: event.Output})
+				if isJSWatchableTestConfig(s.config) && workspace.IsJSSnapshotFailure(event.Output) {
+					item.snapshotFailed = true
+				}
+				testsChanged = true
+			}
+			if match := testSourceLine.FindStringSubmatch(event.Output); match != nil {
+				item.path = match[1]
+				item.line, _ = strconv.Atoi(match[2])
+				testsChanged = true
+			} else if match := dotnetTestSourceLine.FindStringSubmatch(event.Output); match != nil {
+				item.path = strings.TrimSpace(match[1])
+				item.line, _ = strconv.Atoi(match[2])
+				testsChanged = true
+			} else if link, ok := workspace.ParsePythonSourceLink(event.Output); ok {
+				item.path = link.Path
+				item.line = link.Line
+				testsChanged = true
+			} else if loc, ok := workspace.ExtractJSSourceLocation(event.Output); ok {
+				item.path = loc.Path
+				item.line = loc.Line
+				testsChanged = true
+			}
+		}
+	}
+	if testsChanged {
+		s.change.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	if len(output) != 0 {
+		s.appendOutput(output)
+	}
+}
+
+func (s *goExecution) finishOutput(message string, stream workspace.GoOutputStream) {
+	s.appendOutput([]runOutput{{stream: stream, text: "\n" + message + "\n"}})
+}
+
+func (s *executionConsole) appendOutput(chunks []runOutput) {
+	output := slices.Clone(s.output.Get())
+	tail := strings.Builder{}
+	for _, chunk := range chunks {
+		chunk.text = strings.ReplaceAll(chunk.text, "\r\n", "\n")
+		if len(output) == 0 || output[len(output)-1].stream != chunk.stream {
+			if len(output) != 0 {
+				output[len(output)-1].text += tail.String()
+				if !strings.HasSuffix(output[len(output)-1].text, "\n") {
+					output[len(output)-1].text += "\n"
+				}
+				tail.Reset()
+			}
+			output = append(output, runOutput{stream: chunk.stream})
+		}
+		tail.WriteString(chunk.text)
+	}
+	output[len(output)-1].text += tail.String()
+	s.output.Set(trimRunOutput(output, s.outputLimit()))
+}
+
+func (e *projectExecutions) openRunTab(session, reuse *goExecution) {
+	tabs := slices.Clone(e.tabs.Get())
+	idx := slices.Index(tabs, reuse)
+	if idx < 0 {
+		idx = slices.IndexFunc(tabs, func(s *goExecution) bool {
+			return !s.active.Get() && !s.pinned.Get() && sameRunConfig(s.config, session.config)
+		})
+	}
+	if idx < 0 {
+		active := e.run.Get()
+		if active != nil && !active.active.Get() && !active.pinned.Get() {
+			idx = slices.Index(tabs, active)
+		}
+	}
+	if idx < 0 {
+		idx = slices.IndexFunc(tabs, func(s *goExecution) bool { return !s.active.Get() && !s.pinned.Get() })
+	}
+	if idx < 0 {
+		tabs = append(tabs, session)
+	} else {
+		previous := tabs[idx]
+		previous.cancel()
+		if previous == reuse {
+			session.pinned.Set(previous.pinned.Get())
+			if previous.softWrapOverride.Get() {
+				session.softWrapOverride.Set(true)
+				session.softWrap.Set(previous.softWrap.Get())
+			}
+			session.follow.Set(previous.follow.Get())
+		}
+		tabs[idx] = session
+	}
+	e.tabs.Set(tabs)
+	e.run.Set(session)
+}
+
+func sameRunConfig(a, b goRunConfig) bool {
+	if a.ID != "" && b.ID != "" {
+		return a.ID == b.ID
+	}
+	if a.TypeID != "" || b.TypeID != "" {
+		return a.TypeID == b.TypeID && a.Executable == b.Executable && a.ArgumentsText == b.ArgumentsText &&
+			a.ModuleDir == b.ModuleDir &&
+			a.WorkingDirectory == b.WorkingDirectory && a.GenericEnvironment == b.GenericEnvironment &&
+			a.PythonTargetMode == b.PythonTargetMode && a.PythonTarget == b.PythonTarget &&
+			a.PythonTestRunner == b.PythonTestRunner && a.PythonTestPattern == b.PythonTestPattern &&
+			a.PythonInterpreter == b.PythonInterpreter &&
+			a.RemoteHost == b.RemoteHost && a.RemotePort == b.RemotePort && a.LocalRoot == b.LocalRoot && a.RemoteRoot == b.RemoteRoot
+	}
+	return a.Name == b.Name && a.Task.Kind == b.Task.Kind && a.Task.Directory == b.Task.Directory &&
+		a.Task.Package == b.Task.Package && a.Task.Test == b.Task.Test && a.Task.Rebuild == b.Task.Rebuild &&
+		a.Target == b.Target && a.LocalTarget == b.LocalTarget && slices.Equal(a.Task.Arguments, b.Task.Arguments)
+}
+
+func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node {
+	tr := locales.For(cx)
+	selected := func() goRunConfig { return w.selectedRunConfig(tree) }
+	running := func() *goExecution {
+		tabs := tree.executions.tabs.Get()
+		for _, session := range slices.Backward(tabs) {
+			if session.active.Get() && sameRunConfig(session.config, selected()) {
+				return session
+			}
+		}
+		return nil
+	}
+	debugging := func() *goDebugSession {
+		tabs := tree.debug.tabs.Get()
+		for _, session := range slices.Backward(tabs) {
+			if session.active.Get() && sameRunConfig(session.config, selected()) {
+				return session
+			}
+		}
+		return nil
+	}
+	chooseOpen := func() bool { return w.runChooser.Get() != runChooserClosed }
+	selectConfig := base.Button{TestID: "run.configurations", LabelFunc: tr.RunDebugConfigurations, Ref: w.runChooserAnchor,
+		Expanded: chooseOpen, OnPress: func(core.PressEvent) { w.toggleRunChooser(runChooserSelect) },
+		Style: row.Merge(core.Style{Padding: core.Symmetric(0, 7), Gap: 4, Height: core.Pt(28), CornerRadius: 5}),
+		StyleFunc: func() core.Style {
+			style := hoverStyle(cx)
+			style.Color = role(cx, "strong")()
+			if chooseOpen() {
+				style.Background = cx.Palette().SurfaceHover
+			}
+			if cx.Env().Window().Width <= 480 {
+				style.Padding, style.Gap = core.Symmetric(0, 2), 2
+			}
+			return style
+		}, Children: []core.Node{
+			core.View{Children: []core.Node{
+				icons.ViewOf(func() glyph {
+					c := w.runConfigs(tree)
+					if c.CurrentFile || c.Selected < 0 {
+						return icons.File("")
+					}
+					return runConfigGlyph(c.Items[c.Selected])
+				}, 16, nil),
+				core.Show{When: func() bool { return running() != nil || debugging() != nil }, Then: func(cx *core.Scope) core.Node {
+					return core.View{Style: core.Style{Position: core.Absolute, Right: core.Pt(-2), Top: core.Pt(-2),
+						Height: core.Pt(7), Width: core.Pt(7), CornerRadius: 4, PointerEvents: core.PointerEventsNone},
+						StyleFunc: func() core.Style { return core.Style{Background: role(cx, "success")()} }}
+				}},
+			}},
+			core.Text{ContentFunc: func() string {
+				configs := w.runConfigs(tree)
+				if configs.CurrentFile || configs.Selected < 0 {
+					return tr.RunCurrentFile()
+				}
+				return selected().Name
+			}, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(145)}, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
+			core.Show{When: func() bool { return cx.Env().Window().Width > 480 }, Then: func(cx *core.Scope) core.Node {
+				return icons.View(icons.ChevronDown, 13, ui.Inherited)
+			}},
+		}}
+	actions := core.Dynamic(func(cx *core.Scope) core.Node {
+		run, debug := running(), debugging()
+		style := row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink})
+		if run == nil && debug == nil {
+			runButton := iconButton(cx, "run.start", tr.Run, icons.Run, 30, func() { w.runAction(goRunID) })
+			debugButton := iconButton(cx, "debug.start", tr.Debug, icons.Debug, 30, func() { w.runAction(debugGoID) })
+			runButton.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+			debugButton.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+			runButton.Disabled = func() bool { return w.actions.byID(goRunID).unavailable(tr, w.pane.Get()) != "" }
+			debugButton.Disabled = func() bool { return w.actions.byID(debugGoID).unavailable(tr, w.pane.Get()) != "" }
+			return core.View{Style: style, Children: []core.Node{
+				runButton, debugButton,
+			}}
+		}
+		restartIcon, restart := icons.RerunFilled, func() {
+			run.rerun()
+		}
+		var resume core.Node
+		stop := func() {}
+		if run != nil {
+			stop = run.cancel
+		}
+		if debug != nil {
+			restartIcon = icons.RestartDebugFilled
+			stop = debug.cancel
+			restart = func() { w.launchGoDebug(tree, debug.config, debug) }
+			if debug.stopped.Get() != nil {
+				resume = iconButton(cx, "debug.widget.resume", tr.Resume, icons.Resume, 30, func() {
+					tree.debug.session.Set(debug)
+					w.runAction(debugContinueID)
+				})
+			}
+		}
+		filled := func(id string, label func() string, icon glyph, tone string, action func()) core.Node {
+			b := iconButton(cx, id, label, icon, 30, action)
+			b.Style = b.Style.Merge(core.Style{Margin: core.Symmetric(0, 2)})
+			b.StyleFunc = func() core.Style {
+				style := hoverStyle(cx)
+				style.Background, style.Color = role(cx, tone)(), role(cx, "accentText")()
+				style.Hover = &core.Style{Background: style.Background, Color: style.Color}
+				return style
+			}
+			return b
+		}
+		return core.View{Style: style, Children: []core.Node{resume,
+			filled("run.widget.rerun", tr.Rerun, restartIcon, "success", restart),
+			filled("run.widget.stop", tr.StopExecution, icons.StopFilled, "danger", stop),
+		}}
+	})
+	items := w.mainToolbarItems.Get()
+	if !items.Build && !items.Run {
+		return nil
+	}
+	var nodes []core.Node
+	if items.Build {
+		nodes = append(nodes, w.buildTitleButton(cx, tree))
+	}
+	if items.Run {
+		moreMenu := toolbarMenu(cx, "run.more", tr.WelcomeMoreActions, w.chromeIcon(icons.MoreVertical), 30, 280,
+			core.Show{When: func() bool { return w.selectedRunConfig(tree).Task.Kind == workspace.GoTest }, Then: func(cx *core.Scope) core.Node {
+				label := func() string { return tr.RunConfigurationWithCoverage(w.selectedRunConfig(tree).Name) }
+				return core.Group{w.toolbarMenuAction(cx, goCoverageID, label, icons.RunCoverage), welcomeMenuSeparator(cx)}
+			}},
+			core.Show{When: func() bool { return isProfilableRunConfig(w.selectedRunConfig(tree)) }, Then: func(cx *core.Scope) core.Node {
+				return w.toolbarMenuAction(cx, profilerRunID, nil, icons.Sliders)
+			}},
+			w.toolbarMenuAction(cx, goRunContextID, nil, icons.Run),
+			w.toolbarMenuAction(cx, goDebugContextID, nil, icons.Debug),
+			welcomeMenuSeparator(cx),
+			w.toolbarMenuAction(cx, goConfigureID, nil, icons.Settings),
+			toolbarMenuItem(cx, "toolbar.run.reload", tr.ReloadRunConfigurations, icons.Refresh, "", func() { w.loadSharedRunConfigs(w.cx, tree) }, nil, nil),
+		)
+		moreMenu.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+		nodes = append(nodes,
+			selectConfig,
+			actions,
+			moreMenu,
+		)
+	}
+	return core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: row.Merge(core.Style{Gap: 4}), Children: nodes}
+}
+
+func (w *workbench) goTestTree(cx *core.Scope, tree *projectTree, s *goExecution) core.Node {
+	tr := locales.For(cx)
+	type results struct {
+		items       []base.TreeItem
+		folders     []string
+		groupStatus map[string]string
+	}
+	model := core.NewMemo(cx, func() *results {
+		s.change.Get()
+		out := &results{groupStatus: make(map[string]string)}
+		paths := make(map[string][]string)
+		var order []string
+		for _, key := range s.order {
+			test := s.tests[key]
+			if _, seen := paths[test.pkg]; !seen {
+				order = append(order, test.pkg)
+			}
+			paths[test.pkg] = append(paths[test.pkg], key)
+		}
+		mergeStatus := func(cur, next string) string {
+			rank := func(a string) int {
+				switch a {
+				case "error":
+					return 5
+				case "fail":
+					return 4
+				case "run":
+					return 3
+				case "pass":
+					return 2
+				case "skip":
+					return 1
+				default:
+					return 0
+				}
+			}
+			if rank(next) > rank(cur) {
+				return next
+			}
+			return cur
+		}
+		for _, pkg := range order {
+			id := "pkg:" + pkg
+			out.folders = append(out.folders, id)
+			explicit := make(map[string]string)
+			for _, key := range paths[pkg] {
+				explicit[s.tests[key].name] = key
+			}
+			var children func(string) ([]base.TreeItem, string)
+			children = func(parent string) ([]base.TreeItem, string) {
+				var rows []base.TreeItem
+				seenGroups := make(map[string]bool)
+				aggStatus := ""
+				for _, key := range paths[pkg] {
+					test := s.tests[key]
+					var rel string
+					if parent != "" {
+						var ok bool
+						rel, ok = strings.CutPrefix(test.name, parent+"/")
+						if !ok {
+							continue
+						}
+					} else {
+						rel = test.name
+					}
+					part, _, hasChild := strings.Cut(rel, "/")
+					fullName := part
+					if parent != "" {
+						fullName = parent + "/" + part
+					}
+					if hasChild {
+						// Only synthesize a group if no explicit test node exists for fullName.
+						if _, hasExplicit := explicit[fullName]; hasExplicit {
+							continue
+						}
+						if seenGroups[fullName] {
+							continue
+						}
+						seenGroups[fullName] = true
+						groupID := "grp:" + pkg + "\x00" + fullName
+						nested, subStatus := children(fullName)
+						out.folders = append(out.folders, groupID)
+						out.groupStatus[groupID] = subStatus
+						aggStatus = mergeStatus(aggStatus, subStatus)
+						rows = append(rows, base.TreeItem{ID: groupID, Label: part, Children: nested})
+						continue
+					}
+					nested, subStatus := children(test.name)
+					if len(nested) > 0 {
+						out.folders = append(out.folders, key)
+					}
+					aggStatus = mergeStatus(aggStatus, mergeStatus(test.action, subStatus))
+					rows = append(rows, base.TreeItem{ID: key, Label: part, Children: nested})
+				}
+				return rows, aggStatus
+			}
+			pkgChildren, pkgStatus := children("")
+			out.groupStatus[id] = pkgStatus
+			out.items = append(out.items, base.TreeItem{ID: id, Label: pkg, Children: pkgChildren})
+		}
+		return out
+	})
+	expanded := core.NewSignalFunc(cx, []string(nil), slices.Equal[[]string])
+	cx.Effect(func() { expanded.Set(model.Get().folders) })
+	return base.Tree{TestID: "go-test-tree", Label: tr.TestResults(), Style: fill, EstimatedSize: w.metrics().row,
+		Items: func() []base.TreeItem { return model.Get().items }, Expanded: expanded.Get, OnExpandedChange: expanded.Set,
+		Selected: func() *string {
+			sel := s.selectedTest.Get()
+			if sel == "" {
+				return nil
+			}
+			return &sel
+		},
+		OnSelectedChange: func(id string) {
+			if s.tests[id] != nil {
+				s.selectedTest.Set(id)
+			} else {
+				s.selectedTest.Set("")
+			}
+		},
+		OnAction: func(id string) {
+			item := s.tests[id]
+			if item == nil {
+				return
+			}
+			if item.path != "" {
+				if isPythonTestConfig(s.config) {
+					w.openPythonSourceLink(tree, s.config.WorkingDirectory, workspace.PythonSourceLink{Path: item.path, Line: item.line})
+					return
+				}
+				if isJSTestConfig(s.config) {
+					w.openJSSourceLocation(tree, s.config.WorkingDirectory, item.path, item.line)
+					return
+				}
+				dir := s.config.Task.Directory
+				path, line := item.path, item.line
+				go func() {
+					file := filepath.Join(dir, path)
+					if _, err := tree.root.OpenDocument(file); err != nil {
+						return
+					}
+					cx.Post(func() {
+						if w.project.Get() == tree {
+							at := editor.Position{Line: max(0, line-1)}
+							w.openEditor(tree.root, file, editorOpening{position: &at})
+						}
+					})
+				}()
+				return
+			}
+			if isPythonTestConfig(s.config) {
+				w.openPythonTestDefinition(tree, s.config.WorkingDirectory, item)
+			}
+		},
+		ItemStyleFunc: func() core.Style {
+			return core.Style{Height: core.Pt(w.metrics().row), CornerRadius: 4, AriaSelected: &core.Style{Background: cx.Palette().Selection}}
+		},
+		Row: func(cx *core.Scope, info base.TreeRow) core.Node {
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				s.change.Get()
+				entry := info.Entry()
+				if entry.ID == "" {
+					return nil
+				}
+				p := cx.Palette()
+				icon, color, state := icons.Package, p.TextMuted, tr.TestResults()
+				elapsed := ""
+				applyStatus := func(action string) {
+					switch action {
+					case "pass":
+						icon, color, state = icons.Check, p.Success, tr.TestPassed()
+					case "fail":
+						icon, color, state = icons.Close, p.Danger, tr.TestFailed()
+					case "error":
+						icon, color, state = icons.Error, p.Danger, tr.TestError()
+					case "skip":
+						icon, color, state = icons.Minus, p.TextMuted, tr.TestSkipped()
+					case "run":
+						icon, color, state = icons.Run, p.Accent, tr.ExecutionRunning()
+					}
+				}
+				var updateSnapshotBtn core.Node
+				if test := s.tests[entry.ID]; test != nil {
+					applyStatus(test.action)
+					if test.action != "run" {
+						elapsed = fmt.Sprintf("%.2fs", test.elapsed)
+					}
+					if test.snapshotFailed && isJSWatchableTestConfig(s.config) {
+						targetTest := test
+						updateSnapshotBtn = ui.Button{
+							TestID:   "run.test.update-snapshot",
+							TextFunc: tr.RunUpdateSnapshot,
+							Variant:  ui.ButtonGhost,
+							Size:     ui.SizeSmall,
+							Disabled: s.active.Get,
+							OnPress:  func() { w.updateJSSnapshotForTest(tree, s, targetTest) },
+						}
+					}
+				} else if grpAction := model.Get().groupStatus[entry.ID]; grpAction != "" {
+					applyStatus(grpAction)
+				}
+				var arrow core.Node = core.View{Style: core.Style{Width: core.Pt(16)}}
+				if entry.Folder {
+					arrow = iconButton(cx, "", tr.ToggleFolder, icons.ChevronDown, 16, info.Toggle)
+				}
+				rowChildren := []core.Node{
+					arrow, core.View{TestID: "go-test-status", Role: core.RoleImage, Label: state, Children: []core.Node{icons.View(icon, 14, func() core.Color { return color })}},
+					core.Text{Content: entry.Label, MaxLines: 1, Style: fill, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
+				}
+				if updateSnapshotBtn != nil {
+					rowChildren = append(rowChildren, updateSnapshotBtn)
+				}
+				rowChildren = append(rowChildren, core.Text{Content: elapsed, Style: core.Style{MinWidth: core.Pt(46), TextAlign: core.TextAlignEnd}, StyleFunc: func() core.Style { return w.textStyle(labelSize) }})
+				return core.View{Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}), Children: rowChildren}
+			})
+		},
+	}
+}

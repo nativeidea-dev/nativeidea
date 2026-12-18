@@ -1,0 +1,473 @@
+package workbench
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+)
+
+func remoteGitFixture(t *testing.T) (worktree, peer, remote string) {
+	t.Helper()
+	base := t.TempDir()
+	remote, peer = filepath.Join(base, "remote repository.git"), filepath.Join(base, "peer")
+	worktree = t.TempDir()
+	initGitFixture(t, worktree)
+	execGit(t, base, "init", "-q", "--bare", "-b", "main", remote)
+	writeSearchFixture(t, worktree, "shared.txt", "before\n")
+	writeSearchFixture(t, worktree, "index.txt", "index before\n")
+	writeSearchFixture(t, worktree, "draft.txt", "draft before\n")
+	execGit(t, worktree, "add", ".")
+	execGit(t, worktree, "commit", "-qm", "Baseline")
+	execGit(t, worktree, "remote", "add", "origin", remote)
+	execGit(t, worktree, "push", "-qu", "origin", "main")
+	execGit(t, base, "clone", "-q", "--", remote, peer)
+	execGit(t, peer, "config", "user.name", "NativeIDEA Peer Fixture")
+	execGit(t, peer, "config", "user.email", "peer@example.invalid")
+	execGit(t, peer, "config", "commit.gpgsign", "false")
+	execGit(t, peer, "config", "core.hooksPath", filepath.Join(peer, ".git", "fixture-hooks"))
+	return worktree, peer, remote
+}
+
+func TestGitManageRemotes(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	// Work with an unborn repository and a remote path containing a space.
+	parent := t.TempDir()
+	remote := filepath.Join(parent, "first remote.git")
+	execGit(t, parent, "init", "-q", "--bare", "-b", "main", remote)
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Manage Remotes…")
+	app.WaitFor("text:No remotes", uiWait)
+	app.Press("id:git-remotes.add")
+	app.WaitFor("text:Define Remote", uiWait)
+	app.Type("id:git-remotes.url", remote)
+	app.Press("id:git-remotes.save")
+	app.WaitFor("id:git-remotes.list >> role:treeitem origin", uiWait)
+	if got := execGit(t, root, "remote", "get-url", "origin"); got != remote+"\n" {
+		t.Fatalf("added URL = %q", got)
+	}
+	app.Press("id:git-remotes.edit")
+	app.WaitFor("text:Edit Remote", uiWait)
+	app.Clear("id:git-remotes.name")
+	app.Type("id:git-remotes.name", "upstream")
+	app.Press("id:git-remotes.save")
+	app.WaitFor("id:git-remotes.list >> role:treeitem upstream", uiWait)
+	app.Press("id:git-remotes.remove")
+	waitAlert(t, app, "Remove Remote")
+	app.WaitFor("text:No remotes", uiWait)
+	if got := execGit(t, root, "remote"); got != "" {
+		t.Fatalf("removed remote remains in config: %q", got)
+	}
+}
+
+func TestGitFetchAndPull(t *testing.T) {
+	root, peer, _ := remoteGitFixture(t)
+	execGit(t, peer, "switch", "-qc", "topic")
+	writeSearchFixture(t, peer, "shared.txt", "from topic\n")
+	execGit(t, peer, "commit", "-qam", "Publish topic change")
+	execGit(t, peer, "push", "-q", "origin", "topic")
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Fetch")
+	app.WaitFor("text:Fetch completed", uiWait)
+	if got, want := execGit(t, root, "rev-parse", "origin/topic"), execGit(t, peer, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("Fetch updated remote tracking ref to %q, want %q", got, want)
+	}
+	diskEquals(t, filepath.Join(root, "shared.txt"), "before\n")
+	app.ChooseMenu("Git", "Pull…")
+	app.WaitFor("text:Pull to main", uiWait)
+	app.Press("id:git-pull.branch")
+	app.WaitFor("role:option topic", uiWait)
+	app.Press("role:option topic")
+	app.Press("id:git-pull.options")
+	chooseWorkbenchMenu(app, "--ff-only")
+	app.Press("id:git-pull.run")
+	app.WaitForGone("id:git-remote-dialog", uiWait)
+	diskEquals(t, filepath.Join(root, "shared.txt"), "from topic\n")
+	if branch := execGit(t, root, "branch", "--show-current"); branch != "main\n" {
+		t.Fatalf("Pull switched the current branch to %q", branch)
+	}
+}
+
+func TestGitUpdateProjectKeepsLocalState(t *testing.T) {
+	root, peer, _ := remoteGitFixture(t)
+	writeSearchFixture(t, peer, "shared.txt", "remote edit\n")
+	execGit(t, peer, "commit", "-qam", "Remote change")
+	execGit(t, peer, "push", "-q", "origin", "main")
+	writeSearchFixture(t, root, "local.txt", "local commit\n")
+	execGit(t, root, "add", "local.txt")
+	execGit(t, root, "commit", "-qm", "Local commit")
+	writeSearchFixture(t, root, "index.txt", "keep staged\n")
+	execGit(t, root, "add", "index.txt")
+	writeSearchFixture(t, root, "draft.txt", "keep draft\n")
+	writeSearchFixture(t, root, "untracked.txt", "keep untracked\n")
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Update Project…")
+	app.WaitFor("text:Update main from origin/main", uiWait)
+	app.Press("id:git-update.rebase")
+	app.Press("id:git-update.run")
+	app.WaitFor("text:Project updated", uiWait)
+	diskEquals(t, filepath.Join(root, "shared.txt"), "remote edit\n")
+	diskEquals(t, filepath.Join(root, "local.txt"), "local commit\n")
+	diskEquals(t, filepath.Join(root, "draft.txt"), "keep draft\n")
+	diskEquals(t, filepath.Join(root, "untracked.txt"), "keep untracked\n")
+	if got := execGit(t, root, "show", ":index.txt"); got != "keep staged\n" {
+		t.Fatalf("index after update = %q", got)
+	}
+	if got, want := execGit(t, root, "rev-parse", "HEAD^"), execGit(t, peer, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("Update placed local commit on %q, want %q", got, want)
+	}
+	if got := execGit(t, root, "stash", "list"); got != "" {
+		t.Fatalf("temporary stash after clean update = %q", got)
+	}
+	settings := openSettingsSearchResult(t, app, "Show options before Update", "Confirmation")
+	settings.Press("id:settings.gitConfirmation.project")
+	settings.Press("id:settings.gitConfirmation.showUpdate")
+	settings.Press("id:settings.ok")
+	waitSettingsWindowClosed(app)
+	app.Press("id:notifications.balloon >> id:notifications.dismiss")
+	app.WaitForGone("id:notifications.balloon", uiWait)
+	writeSearchFixture(t, peer, "shared.txt", "next remote edit\n")
+	execGit(t, peer, "commit", "-qam", "Next remote change")
+	execGit(t, peer, "push", "-q", "origin", "main")
+	app.ChooseMenu("Git", "Update Project…")
+	app.WaitFor("id:notifications.balloon >> text:Project updated", uiWait)
+	diskEquals(t, filepath.Join(root, "shared.txt"), "next remote edit\n")
+	if app.Exists("id:git-remote-dialog") {
+		t.Fatal("the project preference still opens Update options")
+	}
+}
+
+func TestGitResetToRemoteKeepsUncommittedChanges(t *testing.T) {
+	root, peer, _ := remoteGitFixture(t)
+	writeSearchFixture(t, peer, "shared.txt", "latest remote\n")
+	execGit(t, peer, "commit", "-qam", "Advance remote")
+	execGit(t, peer, "push", "-q", "origin", "main")
+	writeSearchFixture(t, root, "local.txt", "discarded commit\n")
+	execGit(t, root, "add", "local.txt")
+	execGit(t, root, "commit", "-qm", "Local only")
+	writeSearchFixture(t, root, "draft.txt", "keep local draft\n")
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Update Project…")
+	app.WaitFor("text:Update main from origin/main", uiWait)
+	app.Press("id:git-update.reset")
+	waitAlert(t, app, "Reset to the Remote Branch")
+	app.WaitFor("text:Reset to origin/main", uiWait)
+	if got, want := execGit(t, root, "rev-parse", "HEAD"), execGit(t, peer, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("reset head = %q, upstream = %q", got, want)
+	}
+	diskEquals(t, filepath.Join(root, "shared.txt"), "latest remote\n")
+	diskEquals(t, filepath.Join(root, "draft.txt"), "keep local draft\n")
+}
+
+func TestGitPushReviewedTarget(t *testing.T) {
+	root, peer, bare := remoteGitFixture(t)
+	execGit(t, peer, "push", "-q", "origin", "main:refs/heads/release/candidate")
+	execGit(t, root, "fetch", "-q", "origin")
+	writeSearchFixture(t, root, "shared.txt", "approved push\n")
+	execGit(t, root, "commit", "-qam", "Review before push")
+	head := execGit(t, root, "rev-parse", "HEAD")
+	original := execGit(t, bare, "rev-parse", "refs/heads/main")
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Push…")
+	app.WaitFor("id:git-push.commits >> text:Review before push", uiWait)
+	app.Clear("id:git-push.target")
+	app.Type("id:git-push.target", "candidate")
+	app.WaitFor("id:git-push.targets >> text:release/candidate", uiWait)
+	app.Press("id:git-push.targets >> text:release/candidate")
+	app.WaitFor("text:main → origin/release/candidate", uiWait)
+	app.Press("id:git-push.run")
+	app.WaitFor("text:Pushed to origin/release/candidate", uiWait)
+	if got := execGit(t, bare, "rev-parse", "refs/heads/release/candidate"); got != head {
+		t.Fatalf("target tip = %q, want %q", got, head)
+	}
+	if got := execGit(t, bare, "rev-parse", "refs/heads/main"); got != original {
+		t.Fatalf("push changed main to %q", got)
+	}
+}
+
+func TestGitForcePushRejectsMovedRemote(t *testing.T) {
+	root, peer, bare := remoteGitFixture(t)
+	execGit(t, peer, "push", "-q", "origin", "main:refs/heads/release")
+	execGit(t, root, "fetch", "-q", "origin")
+	writeSearchFixture(t, root, "shared.txt", "local history\n")
+	execGit(t, root, "commit", "-qam", "Local rewrite")
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Push…")
+	app.WaitFor("id:git-push.commits >> text:Local rewrite", uiWait)
+	if !app.Find("id:git-push.force").Props.Disabled {
+		t.Fatal("Force Push was enabled for the protected main branch")
+	}
+	app.Clear("id:git-push.target")
+	app.Type("id:git-push.target", "release")
+	app.Press("id:git-push.targets >> text:release")
+	app.WaitFor("text:main → origin/release", uiWait)
+	app.Press("id:git-push.force")
+	writeSearchFixture(t, peer, "shared.txt", "new remote history\n")
+	execGit(t, peer, "commit", "-qam", "Peer advance")
+	execGit(t, peer, "push", "-q", "origin", "main:refs/heads/release")
+	app.Press("id:git-push.run")
+	waitAlert(t, app, "Force Push")
+	app.WaitFor("id:git-remotes.error", uiWait)
+	if got, want := execGit(t, bare, "rev-parse", "refs/heads/release"), execGit(t, peer, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("force with stale lease moved remote to %q, want %q", got, want)
+	}
+}
+
+func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
+	root, peer, bare := remoteGitFixture(t)
+
+	// 1. New local branch without upstream: Push dialog defaults Set upstream on and configures tracking.
+	execGit(t, root, "switch", "-qc", "feature/sync")
+	writeSearchFixture(t, root, "feature.txt", "first feature commit\n")
+	execGit(t, root, "add", "feature.txt")
+	execGit(t, root, "commit", "-qm", "Feature initial")
+	firstHead := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD"))
+
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Push…")
+	app.WaitFor("id:git-push.commits >> text:Feature initial", uiWait)
+	app.WaitFor("id:git-remote-dialog >> text:No upstream configured", uiWait)
+	if !app.Find("id:git-push.upstream").Props.Checked {
+		t.Fatal("Set upstream should default to checked when branch has no upstream")
+	}
+	app.Press("id:git-push.run")
+	app.WaitForGone("id:git-remote-dialog", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Pushed to origin/feature/sync", uiWait)
+	if got := strings.TrimSpace(execGit(t, bare, "rev-parse", "refs/heads/feature/sync")); got != firstHead {
+		t.Fatalf("remote feature/sync = %q, want %q", got, firstHead)
+	}
+	if got := strings.TrimSpace(execGit(t, root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")); got != "origin/feature/sync" {
+		t.Fatalf("configured upstream = %q, want origin/feature/sync", got)
+	}
+
+	// 2. Peer advances feature/sync while local commits a sibling file -> Push is rejected (non-fast-forward),
+	//    then user recovers via Pull (Rebase) right inside the Push dialog and pushes cleanly.
+	execGit(t, peer, "fetch", "-q", "origin")
+	execGit(t, peer, "switch", "-qc", "feature/sync", "--track", "origin/feature/sync")
+	writeSearchFixture(t, peer, "peer-note.txt", "peer commit\n")
+	execGit(t, peer, "add", "peer-note.txt")
+	execGit(t, peer, "commit", "-qm", "Peer advance on feature")
+	execGit(t, peer, "push", "-q", "origin", "feature/sync")
+	peerHead := strings.TrimSpace(execGit(t, peer, "rev-parse", "HEAD"))
+
+	writeSearchFixture(t, root, "local-note.txt", "local commit\n")
+	execGit(t, root, "add", "local-note.txt")
+	execGit(t, root, "commit", "-qm", "Local advance on feature")
+
+	if app.Exists("id:notifications.balloon >> id:notifications.dismiss") {
+		app.Press("id:notifications.balloon >> id:notifications.dismiss")
+		app.WaitForGone("id:notifications.balloon", uiWait)
+	}
+	app.ChooseMenu("Git", "Push…")
+	app.WaitFor("id:git-push.commits >> text:Local advance on feature", uiWait)
+	app.WaitFor("id:git-remote-dialog >> text:Tracks origin/feature/sync", uiWait)
+	app.Press("id:git-push.run")
+	app.WaitFor("id:git-remote-dialog >> text:was rejected because the remote contains newer commits", uiWait)
+	app.WaitFor("id:git-push.rejection", uiWait)
+	app.Press("id:git-push.recover-rebase")
+	app.WaitFor("id:notifications.balloon >> text:Pulled origin/feature/sync into feature/sync", uiWait)
+	app.WaitFor("id:git-push.commits >> text:Local advance on feature", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
+	app.Press("id:git-push.run")
+	app.WaitForGone("id:git-remote-dialog", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Pushed to origin/feature/sync", uiWait)
+
+	rebasedParent := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD^"))
+	if rebasedParent != peerHead {
+		t.Fatalf("rebased parent = %q, want peer head %q", rebasedParent, peerHead)
+	}
+	if got, want := strings.TrimSpace(execGit(t, bare, "rev-parse", "refs/heads/feature/sync")), strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != want {
+		t.Fatalf("remote tip after recovery push = %q, want %q", got, want)
+	}
+}
+
+func TestGitRemoteSyncProgressAndCancellation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper fixture requires unix")
+	}
+	root, _, _ := remoteGitFixture(t)
+	realGit, err := workspace.DetectGitExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapDir := t.TempDir()
+	gateFile := filepath.Join(wrapDir, "slow.enabled")
+	if err := os.WriteFile(gateFile, []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(wrapDir, "slow-git-sync")
+	t.Setenv("NATIVEIDEA_SYNC_REAL_GIT", realGit)
+	t.Setenv("NATIVEIDEA_SYNC_GATE", gateFile)
+	script := "#!/bin/sh\n" +
+		"if [ -f \"$NATIVEIDEA_SYNC_GATE\" ]; then\n" +
+		"  for arg in \"$@\"; do\n" +
+		"    if [ \"$arg\" = \"fetch\" ] || [ \"$arg\" = \"pull\" ]; then\n" +
+		"      printf 'Receiving objects: 42%% (2/5)\\r' >&2\n" +
+		"      sleep 30\n" +
+		"      exit 0\n" +
+		"    fi\n" +
+		"  done\n" +
+		"fi\n" +
+		"exec \"$NATIVEIDEA_SYNC_REAL_GIT\" \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+
+	// Configure project Git executable to the slow wrapper so we can observe progress and cancel cleanly.
+	settings := openSettingsPage(t, app, "Git")
+	settings.Press("id:settings.git.project")
+	settings.Type("id:settings.git.executable", wrapper)
+	settings.Press("id:settings.ok")
+	waitSettingsWindowClosed(app)
+
+	// 1. Cancel background Fetch from the titlebar progress widget.
+	app.ChooseMenu("Git", "Fetch")
+	app.WaitFor("id:git.operation.progress", uiWait)
+	app.WaitFor("id:git.operation.progress >> text:Receiving objects: 42%", uiWait)
+	app.Press("id:git.operation.cancel")
+	app.WaitForGone("id:git.operation.progress", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Fetch cancelled", uiWait)
+
+	// 2. Dirty working tree + cancel in-flight Pull from inside the remote dialog -> local changes restored!
+	writeSearchFixture(t, root, "index.txt", "staged before cancel\n")
+	execGit(t, root, "add", "index.txt")
+	writeSearchFixture(t, root, "draft.txt", "draft before cancel\n")
+	writeSearchFixture(t, root, "untracked.txt", "untracked before cancel\n")
+
+	if app.Exists("id:notifications.balloon >> id:notifications.dismiss") {
+		app.Press("id:notifications.balloon >> id:notifications.dismiss")
+		app.WaitForGone("id:notifications.balloon", uiWait)
+	}
+	app.ChooseMenu("Git", "Pull…")
+	app.WaitFor("text:Pull to main", uiWait)
+	app.WaitUntil(uiWait, func() bool { return app.Exists("id:git-pull.run") && !app.Find("id:git-pull.run").Props.Disabled })
+	app.Press("id:git-pull.run")
+	app.WaitFor("id:git-remote.progress", uiWait)
+	app.WaitFor("id:git-remote.progress >> text:Receiving objects: 42%", uiWait)
+	app.Press("id:git-remote.cancel-op")
+	app.WaitForGone("id:git-remote.progress", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Pull cancelled", uiWait)
+	// Dialog must be cleanly unlocked after cancellation.
+	app.WaitUntil(uiWait, func() bool { return app.Exists("id:git-pull.run") && !app.Find("id:git-pull.run").Props.Disabled })
+	app.Press("id:git-remote-dialog >> role:button Cancel")
+	app.WaitForGone("id:git-remote-dialog", uiWait)
+
+	// Verify all dirty uncommitted changes were restored cleanly and no temp stash leaked.
+	diskEquals(t, filepath.Join(root, "draft.txt"), "draft before cancel\n")
+	diskEquals(t, filepath.Join(root, "untracked.txt"), "untracked before cancel\n")
+	if got := execGit(t, root, "show", ":index.txt"); got != "staged before cancel\n" {
+		t.Fatalf("index.txt after cancelled pull = %q", got)
+	}
+	if stashes := strings.TrimSpace(execGit(t, root, "stash", "list")); stashes != "" {
+		t.Fatalf("temp stash remained after cancelled pull: %q", stashes)
+	}
+
+	// Disable slow gate and confirm normal Fetch succeeds cleanly afterwards (no stale busy state).
+	if err := os.Remove(gateFile); err != nil {
+		t.Fatal(err)
+	}
+	if app.Exists("id:notifications.balloon >> id:notifications.dismiss") {
+		app.Press("id:notifications.balloon >> id:notifications.dismiss")
+		app.WaitForGone("id:notifications.balloon", uiWait)
+	}
+	app.ChooseMenu("Git", "Fetch")
+	app.WaitFor("id:notifications.balloon >> text:Fetch completed", uiWait)
+}
+
+func TestGitPullLocalChangesPreservationAndMultiRoot(t *testing.T) {
+	root, _, _ := remoteGitFixture(t)
+
+	// Add a nested Git root with its own bare remote and peer.
+	subBase := t.TempDir()
+	subBare := filepath.Join(subBase, "sub-origin.git")
+	subPeer := filepath.Join(subBase, "sub-peer")
+	sub := filepath.Join(root, "subrepo")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, sub)
+	execGit(t, subBase, "init", "-q", "--bare", "-b", "main", subBare)
+	writeSearchFixture(t, sub, "sub-shared.txt", "sub base\n")
+	writeSearchFixture(t, sub, "sub-staged.txt", "sub staged base\n")
+	writeSearchFixture(t, sub, "sub-draft.txt", "sub draft base\n")
+	execGit(t, sub, "add", ".")
+	execGit(t, sub, "commit", "-qm", "Sub baseline")
+	execGit(t, sub, "remote", "add", "origin", subBare)
+	execGit(t, sub, "push", "-qu", "origin", "main")
+
+	execGit(t, subBase, "clone", "-q", "--", subBare, subPeer)
+	execGit(t, subPeer, "config", "user.name", "Sub Peer")
+	execGit(t, subPeer, "config", "user.email", "sub-peer@example.invalid")
+	execGit(t, subPeer, "config", "commit.gpgsign", "false")
+	writeSearchFixture(t, subPeer, "sub-shared.txt", "sub remote update\n")
+	execGit(t, subPeer, "commit", "-qam", "Sub remote advance")
+	execGit(t, subPeer, "push", "-q", "origin", "main")
+
+	// Diverge subrepo locally AND leave staged, unstaged, and untracked changes.
+	writeSearchFixture(t, sub, "sub-local-commit.txt", "sub local commit\n")
+	execGit(t, sub, "add", "sub-local-commit.txt")
+	execGit(t, sub, "commit", "-qm", "Sub local diverge")
+
+	writeSearchFixture(t, sub, "sub-staged.txt", "keep sub staged\n")
+	execGit(t, sub, "add", "sub-staged.txt")
+	writeSearchFixture(t, sub, "sub-draft.txt", "keep sub draft\n")
+	writeSearchFixture(t, sub, "sub-untracked.txt", "keep sub untracked\n")
+
+	rootHeadBefore := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD"))
+
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+
+	// Multi-root Pull dialog: switch to subrepo, hit --ff-only divergence rejection, then recover with Pull (Merge).
+	app.ChooseMenu("Git", "Pull…")
+	app.WaitFor("id:git-remote.repository", uiWait)
+	app.Press("id:git-remote.repository")
+	app.WaitFor("role:option subrepo", uiWait)
+	app.Press("role:option subrepo")
+	app.WaitUntil(uiWait, func() bool { return app.Exists("id:git-pull.run") && !app.Find("id:git-pull.run").Props.Disabled })
+
+	app.Press("id:git-pull.options")
+	chooseWorkbenchMenu(app, "--ff-only")
+	app.Press("id:git-pull.run")
+	app.WaitFor("id:git-remote-dialog >> text:Cannot fast-forward origin/main", uiWait)
+	app.WaitFor("id:git-pull.rejection", uiWait)
+	// Local uncommitted changes must have been preserved after the rejected --ff-only pull.
+	diskEquals(t, filepath.Join(sub, "sub-draft.txt"), "keep sub draft\n")
+	diskEquals(t, filepath.Join(sub, "sub-untracked.txt"), "keep sub untracked\n")
+	if got := execGit(t, sub, "show", ":sub-staged.txt"); got != "keep sub staged\n" {
+		t.Fatalf("sub-staged.txt after rejected pull = %q", got)
+	}
+
+	// Recover via Pull (Merge) -> merges subrepo cleanly AND restores all local uncommitted changes.
+	app.Press("id:git-pull.recover-merge")
+	app.WaitForGone("id:git-remote-dialog", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Pulled origin/main into main", uiWait)
+	diskEquals(t, filepath.Join(sub, "sub-shared.txt"), "sub remote update\n")
+	diskEquals(t, filepath.Join(sub, "sub-draft.txt"), "keep sub draft\n")
+	diskEquals(t, filepath.Join(sub, "sub-untracked.txt"), "keep sub untracked\n")
+	if got := execGit(t, sub, "show", ":sub-staged.txt"); got != "keep sub staged\n" {
+		t.Fatalf("sub-staged.txt after merge pull = %q", got)
+	}
+	if stashes := strings.TrimSpace(execGit(t, sub, "stash", "list")); stashes != "" {
+		t.Fatalf("stash remained in subrepo after clean pull: %q", stashes)
+	}
+	if got := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != rootHeadBefore {
+		t.Fatalf("root repository HEAD changed from %q to %q", rootHeadBefore, got)
+	}
+}

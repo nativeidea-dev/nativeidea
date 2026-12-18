@@ -1,0 +1,143 @@
+// Package toolchain manages external tool discovery, resolution, and
+// versioned IDE-managed installations with atomic upgrades and rollback.
+package toolchain
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Source identifies where a resolved executable came from.
+type Source string
+
+const (
+	SourceNone       Source = ""
+	SourceIDEManaged Source = "ide-managed"
+	SourceProjectEnv Source = "project-env"
+	SourceSystemPATH Source = "path"
+	SourceCustom     Source = "custom"
+)
+
+// ResolutionMode controls how a tool executable is located.
+type ResolutionMode string
+
+const (
+	ModeAuto        ResolutionMode = "auto"
+	ModeManagedOnly ResolutionMode = "managed-only"
+	ModeCustom      ResolutionMode = "custom"
+)
+
+// ArchiveFormat describes how a downloaded release asset is packaged.
+type ArchiveFormat string
+
+const (
+	ArchiveAuto  ArchiveFormat = ""
+	ArchiveRaw   ArchiveFormat = "raw"
+	ArchiveGzip  ArchiveFormat = "gz"
+	ArchiveTarGz ArchiveFormat = "tar.gz"
+	ArchiveZip   ArchiveFormat = "zip"
+)
+
+var (
+	ErrInvalidToolID      = errors.New("invalid tool identifier")
+	ErrInvalidVersion     = errors.New("invalid tool version")
+	ErrChecksumMismatch   = errors.New("downloaded asset SHA-256 checksum mismatch")
+	ErrBinaryNotFound     = errors.New("tool binary not found in unpacked archive")
+	ErrNoPreviousVersion  = errors.New("no previous managed version available for rollback")
+	ErrNoReleaseProvider  = errors.New("no release provider configured for tool")
+	ErrUnsafeArchiveEntry = errors.New("unsafe path in archive")
+	ErrInvalidDownloadURL = errors.New("invalid download URL")
+)
+
+// PackageInstallSpec describes how to install a tool into NativeIDEA's
+// isolated managed tools directory using an ecosystem package manager when
+// standalone platform binaries are not published on GitHub Releases.
+type PackageInstallSpec struct {
+	GoPackage     string   `json:"goPackage,omitempty"`
+	NPMPackages   []string `json:"npmPackages,omitempty"`
+	PipPackages   []string `json:"pipPackages,omitempty"`
+	PreferPackage bool     `json:"preferPackage,omitempty"`
+}
+
+// ToolSpec declaratively describes a discoverable and optionally IDE-managed tool.
+type ToolSpec struct {
+	ID                 string              `json:"id"`
+	Name               string              `json:"name"`
+	BinaryName         string              `json:"binaryName"`
+	Homepage           string              `json:"homepage,omitempty"`
+	GitHubRepo         string              `json:"githubRepo,omitempty"`
+	PackageInstall     *PackageInstallSpec `json:"packageInstall,omitempty"`
+	ProjectEnvRelPaths []string            `json:"projectEnvRelPaths,omitempty"`
+	// PreferManaged places IDE-managed binaries ahead of PATH (used by devcontainer CLI).
+	PreferManaged bool `json:"preferManaged,omitempty"`
+	// VersionArgs are passed to the binary to query its installed version when not managed.
+	VersionArgs []string `json:"versionArgs,omitempty"`
+}
+
+// ReleaseAsset describes a concrete downloadable artifact for a tool version.
+type ReleaseAsset struct {
+	Version    string        `json:"version"`
+	URL        string        `json:"url"`
+	SHA256     string        `json:"sha256,omitempty"`
+	Format     ArchiveFormat `json:"format,omitempty"`
+	BinaryName string        `json:"binaryName,omitempty"`
+}
+
+// ReleaseInfo summarizes the latest available release discovered by a provider.
+type ReleaseInfo struct {
+	Version string        `json:"version"`
+	Asset   *ReleaseAsset `json:"asset,omitempty"`
+}
+
+// ReleaseProvider resolves the latest release metadata for a tool.
+type ReleaseProvider interface {
+	LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error)
+}
+
+// ToolState is persisted at tools/<tool-id>/state.json.
+type ToolState struct {
+	ToolID                  string        `json:"toolId"`
+	ActiveVersion           string        `json:"activeVersion,omitempty"`
+	PreviousVersion         string        `json:"previousVersion,omitempty"`
+	ActiveBinary            string        `json:"activeBinary,omitempty"`
+	PreviousBinary          string        `json:"previousBinary,omitempty"`
+	SHA256                  string        `json:"sha256,omitempty"`
+	PreviousSHA256          string        `json:"previousSha256,omitempty"`
+	InstalledAt             time.Time     `json:"installedAt,omitempty"`
+	LastCheckedAt           time.Time     `json:"lastCheckedAt,omitempty"`
+	LatestAvailableVersion  string        `json:"latestAvailableVersion,omitempty"`
+	LatestAvailableDownload *ReleaseAsset `json:"latestAvailableDownload,omitempty"`
+}
+
+// ResolveOptions configures executable resolution for a tool in a workspace context.
+type ResolveOptions struct {
+	ProjectRoot       string
+	Mode              ResolutionMode
+	ProjectCustomPath string
+	GlobalCustomPath  string
+}
+
+// Resolution describes the discovered executable and its provenance.
+type Resolution struct {
+	Found        bool      `json:"found"`
+	Path         string    `json:"path,omitempty"`
+	Source       Source    `json:"source,omitempty"`
+	Version      string    `json:"version,omitempty"`
+	ManagedState ToolState `json:"managedState,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
+}
+
+// InstallProgress reports download and unpack progress for an install or upgrade.
+type InstallProgress struct {
+	ToolID     string
+	Version    string
+	Stage      string // "downloading", "verifying", "unpacking", "activating"
+	Downloaded int64
+	Total      int64
+}
+
+// CheckOptions controls update check behavior.
+type CheckOptions struct {
+	Force bool
+}

@@ -1,0 +1,1112 @@
+package workspace
+
+import (
+	"encoding/xml"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+const maxBuildModelBytes = 2 << 20
+
+// StandardMavenLifecycles lists all 9 standard Maven lifecycle phases shown in the Maven tool window.
+var StandardMavenLifecycles = []string{"clean", "validate", "compile", "test", "package", "verify", "install", "site", "deploy"}
+
+// JavaDependency represents a declared Maven or Gradle dependency.
+type JavaDependency struct {
+	GroupID    string
+	ArtifactID string
+	Version    string
+	Classifier string
+	Scope      string
+	Optional   bool
+	SystemPath string
+}
+
+// Coordinate returns the standard group:artifact[:classifier][:version] notation.
+func (d JavaDependency) Coordinate() string {
+	coord := d.ArtifactID
+	if d.GroupID != "" {
+		coord = d.GroupID + ":" + d.ArtifactID
+	}
+	if d.Classifier != "" {
+		coord += ":" + d.Classifier
+	}
+	if d.Version != "" {
+		coord += ":" + d.Version
+	}
+	return coord
+}
+
+// MavenPlugin describes a Maven build plugin and its runnable goals.
+type MavenPlugin struct {
+	GroupID    string
+	ArtifactID string
+	Version    string
+	Prefix     string
+	Goals      []string
+}
+
+// Coordinates returns groupId:artifactId[:version] for the plugin.
+func (p MavenPlugin) Coordinates() string {
+	coord := p.ArtifactID
+	if p.GroupID != "" {
+		coord = p.GroupID + ":" + p.ArtifactID
+	}
+	if p.Version != "" {
+		coord += ":" + p.Version
+	}
+	return coord
+}
+
+// MavenModule describes a Maven module declared by a project POM.
+type MavenModule struct {
+	Name         string
+	Path         string
+	GroupID      string
+	ArtifactID   string
+	Version      string
+	Packaging    string
+	Lifecycles   []string
+	Plugins      []MavenPlugin
+	Profiles     []MavenProfile
+	Dependencies []JavaDependency
+	Submodules   []MavenModule
+}
+
+// MavenProjectModel holds the read-only Maven project structure parsed from pom.xml files.
+type MavenProjectModel struct {
+	RootName           string
+	POMPath            string
+	ProjectDir         string
+	GroupID            string
+	ArtifactID         string
+	Version            string
+	Packaging          string
+	SourceEncoding     string
+	EffectiveLocalRepo string
+	HasWrapper         bool
+	Properties         map[string]string
+	Profiles           []MavenProfile
+	ActiveProfiles     []string
+	Lifecycles         []string
+	Plugins            []MavenPlugin
+	Modules            []MavenModule
+	Dependencies       []JavaDependency
+}
+
+// GradleSubproject describes a subproject declared in settings.gradle(.kts).
+type GradleSubproject struct {
+	Name string
+	Path string
+}
+
+// GradleTask describes a runnable Gradle task.
+type GradleTask struct {
+	Name        string
+	Group       string
+	Description string
+}
+
+// GradleTaskGroup groups Gradle tasks under a category such as build, verification, or application.
+type GradleTaskGroup struct {
+	Name  string
+	Tasks []GradleTask
+}
+
+// GradleProjectModel holds the read-only Gradle project structure parsed from Gradle build scripts.
+type GradleProjectModel struct {
+	RootName             string
+	BuildFile            string
+	SettingsFile         string
+	HasWrapper           bool
+	IsolatedProjects     bool
+	HasWarPlugin         bool
+	AnnotationProcessors bool
+	WarOutputDir         string
+	GeneratedSourceDirs  []string
+	MainClass            string
+	Subprojects          []GradleSubproject
+	TaskGroups           []GradleTaskGroup
+	Dependencies         []JavaDependency
+}
+
+// JavaClasspathLayout holds resolved source directories, output directories, and classpath entries.
+type JavaClasspathLayout struct {
+	BuildSystem         string // "gradle", "maven", or "java"
+	SourceEncoding      string
+	MainSourceDirs      []string
+	TestSourceDirs      []string
+	GeneratedSourceDirs []string
+	MainOutputDir       string
+	TestOutputDir       string
+	ModuleOutputDirs    []string
+	ResourceDirs        []string
+	TestResources       []string
+	MainClasspath       []string
+	TestClasspath       []string
+	ResolvedMainCls     string
+}
+
+type mavenPluginExecutionXML struct {
+	Goals struct {
+		Goal []string `xml:"goal"`
+	} `xml:"goals"`
+}
+
+type mavenPluginXML struct {
+	GroupID    string `xml:"groupId"`
+	ArtifactID string `xml:"artifactId"`
+	Version    string `xml:"version"`
+	Executions struct {
+		Execution []mavenPluginExecutionXML `xml:"execution"`
+	} `xml:"executions"`
+}
+
+type mavenPOMXML struct {
+	GroupID    string `xml:"groupId"`
+	ArtifactID string `xml:"artifactId"`
+	Version    string `xml:"version"`
+	Packaging  string `xml:"packaging"`
+	Name       string `xml:"name"`
+	Parent     struct {
+		GroupID    string `xml:"groupId"`
+		ArtifactID string `xml:"artifactId"`
+		Version    string `xml:"version"`
+	} `xml:"parent"`
+	Properties mavenPropertiesXML `xml:"properties"`
+	Modules    struct {
+		Module []string `xml:"module"`
+	} `xml:"modules"`
+	Build struct {
+		Plugins struct {
+			Plugin []mavenPluginXML `xml:"plugin"`
+		} `xml:"plugins"`
+		PluginManagement struct {
+			Plugins struct {
+				Plugin []mavenPluginXML `xml:"plugin"`
+			} `xml:"plugins"`
+		} `xml:"pluginManagement"`
+	} `xml:"build"`
+	Dependencies struct {
+		Dependency []mavenDependencyXML `xml:"dependency"`
+	} `xml:"dependencies"`
+	Profiles struct {
+		Profile []mavenProfileXML `xml:"profile"`
+	} `xml:"profiles"`
+}
+
+func readBoundedRootFile(root *os.Root, rel string) ([]byte, error) {
+	file, err := root.Open(filepath.ToSlash(rel))
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, maxBuildModelBytes))
+}
+
+func rootFileExists(root *os.Root, rel string) bool {
+	info, err := root.Stat(filepath.ToSlash(rel))
+	return err == nil && !info.IsDir()
+}
+
+func rootDirExists(root *os.Root, rel string) bool {
+	info, err := root.Stat(filepath.ToSlash(rel))
+	return err == nil && info.IsDir()
+}
+
+// HasMavenProject reports whether the project root contains a pom.xml file.
+func (f *Folder) HasMavenProject() bool {
+	root, err := f.project.open()
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	return rootFileExists(root, "pom.xml")
+}
+
+// HasGradleProject reports whether the project root contains a Gradle build or settings file.
+func (f *Folder) HasGradleProject() bool {
+	root, err := f.project.open()
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	for _, name := range []string{"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"} {
+		if rootFileExists(root, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// InspectMavenProject parses the project's pom.xml, .mvn/maven.config, profiles, and local module POMs read-only.
+func (f *Folder) InspectMavenProject() (*MavenProjectModel, error) {
+	ctx := DefaultMavenProfileActivationContext(f.Path, "", "")
+	return f.InspectMavenProjectWithOptions(ctx, MavenExecutionSettings{})
+}
+
+// InspectMavenProjectWithOptions parses the project's pom.xml with explicit profile activation
+// context and Maven settings (including .mvn/maven.config integration).
+func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationContext, settings MavenExecutionSettings) (*MavenProjectModel, error) {
+	root, err := f.project.open()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	data, err := readBoundedRootFile(root, "pom.xml")
+	if err != nil {
+		return nil, err
+	}
+	pom, err := parseMavenPOM(data)
+	if err != nil {
+		return nil, err
+	}
+
+	if actCtx.ProjectDir == "" {
+		actCtx.ProjectDir = f.Path
+	}
+	if actCtx.Properties == nil {
+		actCtx.Properties = make(map[string]string)
+	}
+	if actCtx.OSName == "" || actCtx.OSFamily == "" {
+		name, family := currentMavenOS()
+		if actCtx.OSName == "" {
+			actCtx.OSName = name
+		}
+		if actCtx.OSFamily == "" {
+			actCtx.OSFamily = family
+		}
+	}
+	if actCtx.OSArch == "" {
+		actCtx.OSArch = runtime.GOARCH
+	}
+
+	// Merge .mvn/maven.config properties and profile flags.
+	if mvnCfg, ok := ReadMavenConfig(f.Path); ok {
+		for k, v := range mvnCfg.Properties {
+			if _, exists := actCtx.Properties[k]; !exists {
+				actCtx.Properties[k] = v
+			}
+		}
+		for _, p := range mvnCfg.ActiveProfiles {
+			if !slices.Contains(actCtx.ExplicitProfiles, p) {
+				actCtx.ExplicitProfiles = append(actCtx.ExplicitProfiles, p)
+			}
+		}
+		for _, p := range mvnCfg.InactiveProfiles {
+			token := "!" + p
+			if !slices.Contains(actCtx.ExplicitProfiles, token) {
+				actCtx.ExplicitProfiles = append(actCtx.ExplicitProfiles, token)
+			}
+		}
+	}
+	if strings.TrimSpace(settings.ActiveProfiles) != "" {
+		for _, p := range strings.Split(settings.ActiveProfiles, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" && !slices.Contains(actCtx.ExplicitProfiles, p) {
+				actCtx.ExplicitProfiles = append(actCtx.ExplicitProfiles, p)
+			}
+		}
+	}
+
+	props := pom.Properties.toMap()
+	for k, v := range actCtx.Properties {
+		props[k] = v
+	}
+
+	groupID := interpolateMavenProps(strings.TrimSpace(pom.GroupID), props, f.Path)
+	if groupID == "" {
+		groupID = interpolateMavenProps(strings.TrimSpace(pom.Parent.GroupID), props, f.Path)
+	}
+	version := interpolateMavenProps(strings.TrimSpace(pom.Version), props, f.Path)
+	if version == "" {
+		version = interpolateMavenProps(strings.TrimSpace(pom.Parent.Version), props, f.Path)
+	}
+	artifactID := interpolateMavenProps(strings.TrimSpace(pom.ArtifactID), props, f.Path)
+	props["project.groupId"] = groupID
+	props["project.artifactId"] = artifactID
+	props["project.version"] = version
+	props["project.basedir"] = f.Path
+	props["basedir"] = f.Path
+
+	profiles := evaluateMavenProfiles(pom.Profiles.Profile, actCtx, props)
+	var activeProfileIDs []string
+	var profileDeps []JavaDependency
+	var profileModules []string
+	for _, prof := range profiles {
+		if !prof.Active {
+			continue
+		}
+		activeProfileIDs = append(activeProfileIDs, prof.ID)
+		for k, v := range prof.Properties {
+			props[k] = v
+		}
+		profileDeps = append(profileDeps, prof.Dependencies...)
+		profileModules = append(profileModules, prof.Modules...)
+	}
+
+	sourceEncoding := strings.TrimSpace(interpolateMavenProps(props["project.build.sourceEncoding"], props, f.Path))
+	if sourceEncoding == "" {
+		sourceEncoding = "UTF-8"
+	}
+	effectiveRepo, _ := ResolveEffectiveMavenLocalRepository(f.Path, settings)
+
+	rootName := interpolateMavenProps(strings.TrimSpace(pom.Name), props, f.Path)
+	if rootName == "" {
+		rootName = artifactID
+	}
+	if rootName == "" {
+		rootName = filepath.Base(f.Path)
+	}
+	packaging := strings.TrimSpace(pom.Packaging)
+	if packaging == "" {
+		packaging = "jar"
+	}
+
+	deps := append(extractMavenDependencies(pom, props, f.Path), profileDeps...)
+	plugins := extractMavenPlugins(pom, props, f.Path, packaging)
+	model := &MavenProjectModel{
+		RootName:           rootName,
+		POMPath:            "pom.xml",
+		ProjectDir:         f.Path,
+		GroupID:            groupID,
+		ArtifactID:         artifactID,
+		Version:            version,
+		Packaging:          packaging,
+		SourceEncoding:     sourceEncoding,
+		EffectiveLocalRepo: effectiveRepo,
+		HasWrapper:         rootFileExists(root, "mvnw") || rootFileExists(root, "mvnw.cmd"),
+		Properties:         props,
+		Profiles:           profiles,
+		ActiveProfiles:     activeProfileIDs,
+		Lifecycles:         slices.Clone(StandardMavenLifecycles),
+		Plugins:            plugins,
+		Dependencies:       deps,
+	}
+
+	allModuleNames := append(slices.Clone(pom.Modules.Module), profileModules...)
+	seenModules := make(map[string]bool)
+	seenProfiles := make(map[string]bool, len(profiles))
+	for _, p := range profiles {
+		seenProfiles[p.ID] = true
+	}
+	var loadModules func(parentRel string, modNames []string, parentProps map[string]string, parentGroup, parentVer string, depth int) []MavenModule
+	loadModules = func(parentRel string, modNames []string, parentProps map[string]string, parentGroup, parentVer string, depth int) []MavenModule {
+		if depth > 6 {
+			return nil
+		}
+		var out []MavenModule
+		for _, mod := range modNames {
+			mod = strings.TrimSpace(interpolateMavenProps(mod, parentProps, f.Path))
+			if mod == "" {
+				continue
+			}
+			joined := mod
+			if parentRel != "" && parentRel != "." {
+				joined = filepath.Join(filepath.FromSlash(parentRel), mod)
+			}
+			clean := filepath.Clean(joined)
+			if !filepath.IsLocal(clean) || seenModules[clean] {
+				continue
+			}
+			seenModules[clean] = true
+			modRel := filepath.ToSlash(clean)
+			modDir := filepath.Join(f.Path, clean)
+			entry := MavenModule{
+				Name:       filepath.Base(clean),
+				Path:       modRel,
+				GroupID:    parentGroup,
+				Version:    parentVer,
+				Packaging:  "jar",
+				Lifecycles: slices.Clone(StandardMavenLifecycles),
+			}
+			if subData, subErr := readBoundedRootFile(root, filepath.Join(clean, "pom.xml")); subErr == nil {
+				if subPOM, parseErr := parseMavenPOM(subData); parseErr == nil {
+					subProps := make(map[string]string, len(parentProps)+8)
+					for k, v := range parentProps {
+						subProps[k] = v
+					}
+					for k, v := range subPOM.Properties.toMap() {
+						subProps[k] = v
+					}
+					subProps["project.basedir"] = modDir
+					subProps["basedir"] = modDir
+					if subPOM.ArtifactID != "" {
+						entry.ArtifactID = interpolateMavenProps(strings.TrimSpace(subPOM.ArtifactID), subProps, modDir)
+						entry.Name = entry.ArtifactID
+					}
+					if subPOM.Name != "" {
+						entry.Name = interpolateMavenProps(strings.TrimSpace(subPOM.Name), subProps, modDir)
+					}
+					if subPOM.GroupID != "" {
+						entry.GroupID = interpolateMavenProps(strings.TrimSpace(subPOM.GroupID), subProps, modDir)
+					}
+					if subPOM.Version != "" {
+						entry.Version = interpolateMavenProps(strings.TrimSpace(subPOM.Version), subProps, modDir)
+					}
+					if subPOM.Packaging != "" {
+						entry.Packaging = strings.TrimSpace(subPOM.Packaging)
+					}
+					subProps["project.groupId"] = entry.GroupID
+					subProps["project.artifactId"] = entry.ArtifactID
+					subProps["project.version"] = entry.Version
+
+					subActCtx := actCtx
+					subActCtx.ProjectDir = modDir
+					subProfiles := evaluateMavenProfiles(subPOM.Profiles.Profile, subActCtx, subProps)
+					entry.Profiles = subProfiles
+					var subProfileDeps []JavaDependency
+					var subProfileModules []string
+					for _, sp := range subProfiles {
+						if !seenProfiles[sp.ID] {
+							seenProfiles[sp.ID] = true
+							model.Profiles = append(model.Profiles, sp)
+							if sp.Active && !slices.Contains(model.ActiveProfiles, sp.ID) {
+								model.ActiveProfiles = append(model.ActiveProfiles, sp.ID)
+							}
+						}
+						if sp.Active {
+							subProfileDeps = append(subProfileDeps, sp.Dependencies...)
+							subProfileModules = append(subProfileModules, sp.Modules...)
+						}
+					}
+					entry.Dependencies = append(extractMavenDependencies(subPOM, subProps, modDir), subProfileDeps...)
+					entry.Plugins = extractMavenPlugins(subPOM, subProps, modDir, entry.Packaging)
+					nestedNames := append(slices.Clone(subPOM.Modules.Module), subProfileModules...)
+					if len(nestedNames) > 0 {
+						entry.Submodules = loadModules(modRel, nestedNames, subProps, entry.GroupID, entry.Version, depth+1)
+					}
+				}
+			} else {
+				entry.Plugins = defaultMavenLifecyclePlugins(entry.Packaging)
+			}
+			out = append(out, entry)
+		}
+		return out
+	}
+	model.Modules = loadModules("", allModuleNames, props, groupID, version, 0)
+	return model, nil
+}
+
+// InspectMavenPOMFile parses a standalone pom.xml file (which may be outside or inside the workspace)
+// into a MavenProjectModel for linked Maven projects.
+func InspectMavenPOMFile(pomPath string, actCtx MavenProfileActivationContext, settings MavenExecutionSettings) (*MavenProjectModel, error) {
+	pomPath = filepath.Clean(strings.TrimSpace(pomPath))
+	if pomPath == "" {
+		return nil, fs.ErrInvalid
+	}
+	dir := filepath.Dir(pomPath)
+	folder, err := OpenFolder(dir)
+	if err != nil {
+		return nil, err
+	}
+	model, err := folder.InspectMavenProjectWithOptions(actCtx, settings)
+	if err != nil {
+		return nil, err
+	}
+	model.POMPath = pomPath
+	model.ProjectDir = dir
+	return model, nil
+}
+
+func extractMavenPlugins(pom mavenPOMXML, props map[string]string, projectDir, packaging string) []MavenPlugin {
+	byKey := make(map[string]MavenPlugin)
+	var order []string
+
+	// Seed standard default Maven lifecycle plugins so Plugins node is immediately useful.
+	for _, p := range defaultMavenLifecyclePlugins(packaging) {
+		key := p.GroupID + ":" + p.ArtifactID
+		byKey[key] = p
+		order = append(order, key)
+	}
+
+	// Build a lookup of managed plugin versions from <pluginManagement>.
+	managedVersions := make(map[string]string)
+	for _, raw := range pom.Build.PluginManagement.Plugins.Plugin {
+		group := interpolateMavenProps(strings.TrimSpace(raw.GroupID), props, projectDir)
+		if group == "" {
+			group = "org.apache.maven.plugins"
+		}
+		artifact := interpolateMavenProps(strings.TrimSpace(raw.ArtifactID), props, projectDir)
+		ver := interpolateMavenProps(strings.TrimSpace(raw.Version), props, projectDir)
+		if artifact != "" && ver != "" {
+			managedVersions[group+":"+artifact] = ver
+		}
+	}
+
+	addRaw := func(raw mavenPluginXML) {
+		artifact := interpolateMavenProps(strings.TrimSpace(raw.ArtifactID), props, projectDir)
+		if artifact == "" {
+			return
+		}
+		group := interpolateMavenProps(strings.TrimSpace(raw.GroupID), props, projectDir)
+		if group == "" {
+			group = "org.apache.maven.plugins"
+		}
+		ver := interpolateMavenProps(strings.TrimSpace(raw.Version), props, projectDir)
+		key := group + ":" + artifact
+		if ver == "" {
+			ver = managedVersions[key]
+		}
+		prefix := mavenPluginPrefix(artifact)
+		existing, exists := byKey[key]
+		if !exists {
+			existing = MavenPlugin{
+				GroupID:    group,
+				ArtifactID: artifact,
+				Version:    ver,
+				Prefix:     prefix,
+				Goals:      wellKnownMavenPluginGoals(artifact),
+			}
+			order = append(order, key)
+		} else {
+			if ver != "" {
+				existing.Version = ver
+			}
+		}
+		for _, exec := range raw.Executions.Execution {
+			for _, g := range exec.Goals.Goal {
+				g = strings.TrimSpace(g)
+				if g != "" && !slices.Contains(existing.Goals, g) {
+					existing.Goals = append(existing.Goals, g)
+				}
+			}
+		}
+		if len(existing.Goals) == 0 {
+			existing.Goals = []string{"help"}
+		}
+		byKey[key] = existing
+	}
+
+	for _, raw := range pom.Build.Plugins.Plugin {
+		addRaw(raw)
+	}
+
+	out := make([]MavenPlugin, 0, len(order))
+	for _, key := range order {
+		out = append(out, byKey[key])
+	}
+	slices.SortStableFunc(out, func(a, b MavenPlugin) int {
+		return strings.Compare(strings.ToLower(a.Prefix), strings.ToLower(b.Prefix))
+	})
+	return out
+}
+
+func mavenPluginPrefix(artifactID string) string {
+	s := strings.TrimSpace(artifactID)
+	if strings.HasPrefix(s, "maven-") && strings.HasSuffix(s, "-plugin") && len(s) > len("maven--plugin") {
+		return s[len("maven-") : len(s)-len("-plugin")]
+	}
+	if strings.HasSuffix(s, "-maven-plugin") && len(s) > len("-maven-plugin") {
+		return s[:len(s)-len("-maven-plugin")]
+	}
+	if strings.HasSuffix(s, "-plugin") && len(s) > len("-plugin") {
+		return s[:len(s)-len("-plugin")]
+	}
+	return s
+}
+
+func defaultMavenLifecyclePlugins(packaging string) []MavenPlugin {
+	plugins := []MavenPlugin{
+		{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-clean-plugin", Prefix: "clean", Goals: []string{"clean", "help"}},
+		{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-deploy-plugin", Prefix: "deploy", Goals: []string{"deploy", "deploy-file", "help"}},
+		{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-install-plugin", Prefix: "install", Goals: []string{"install", "install-file", "help"}},
+		{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-site-plugin", Prefix: "site", Goals: []string{"site", "deploy", "run", "help"}},
+	}
+	if !strings.EqualFold(packaging, "pom") {
+		plugins = append(plugins,
+			MavenPlugin{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-compiler-plugin", Prefix: "compiler", Goals: []string{"compile", "testCompile", "help"}},
+			MavenPlugin{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-resources-plugin", Prefix: "resources", Goals: []string{"resources", "testResources", "copy-resources", "help"}},
+			MavenPlugin{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-surefire-plugin", Prefix: "surefire", Goals: []string{"test", "help"}},
+		)
+		if strings.EqualFold(packaging, "war") {
+			plugins = append(plugins, MavenPlugin{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-war-plugin", Prefix: "war", Goals: []string{"war", "exploded", "inplace", "help"}})
+		} else {
+			plugins = append(plugins, MavenPlugin{GroupID: "org.apache.maven.plugins", ArtifactID: "maven-jar-plugin", Prefix: "jar", Goals: []string{"jar", "test-jar", "help"}})
+		}
+	}
+	return plugins
+}
+
+func wellKnownMavenPluginGoals(artifactID string) []string {
+	switch strings.ToLower(strings.TrimSpace(artifactID)) {
+	case "spring-boot-maven-plugin":
+		return []string{"run", "repackage", "build-image", "build-info", "start", "stop", "help"}
+	case "maven-compiler-plugin":
+		return []string{"compile", "testCompile", "help"}
+	case "maven-surefire-plugin":
+		return []string{"test", "help"}
+	case "maven-failsafe-plugin":
+		return []string{"integration-test", "verify", "help"}
+	case "maven-clean-plugin":
+		return []string{"clean", "help"}
+	case "maven-resources-plugin":
+		return []string{"resources", "testResources", "copy-resources", "help"}
+	case "maven-jar-plugin":
+		return []string{"jar", "test-jar", "help"}
+	case "maven-war-plugin":
+		return []string{"war", "exploded", "inplace", "help"}
+	case "maven-install-plugin":
+		return []string{"install", "install-file", "help"}
+	case "maven-deploy-plugin":
+		return []string{"deploy", "deploy-file", "help"}
+	case "maven-site-plugin":
+		return []string{"site", "deploy", "run", "help"}
+	case "maven-dependency-plugin":
+		return []string{"tree", "analyze", "sources", "copy-dependencies", "resolve", "help"}
+	case "maven-source-plugin":
+		return []string{"jar", "jar-no-fork", "help"}
+	case "maven-javadoc-plugin":
+		return []string{"javadoc", "jar", "help"}
+	case "flatten-maven-plugin":
+		return []string{"flatten", "clean", "help"}
+	default:
+		return []string{"help"}
+	}
+}
+
+func parseMavenPOM(data []byte) (mavenPOMXML, error) {
+	var pom mavenPOMXML
+	if err := xml.Unmarshal(data, &pom); err != nil {
+		return mavenPOMXML{}, err
+	}
+	return pom, nil
+}
+
+func extractMavenDependencies(pom mavenPOMXML, props map[string]string, projectDir string) []JavaDependency {
+	return extractMavenDependencyList(pom.Dependencies.Dependency, props, projectDir)
+}
+
+func extractMavenDependencyList(raw []mavenDependencyXML, props map[string]string, projectDir string) []JavaDependency {
+	deps := make([]JavaDependency, 0, len(raw))
+	for _, dep := range raw {
+		group := interpolateMavenProps(strings.TrimSpace(dep.GroupID), props, projectDir)
+		artifact := interpolateMavenProps(strings.TrimSpace(dep.ArtifactID), props, projectDir)
+		if group == "" && artifact == "" {
+			continue
+		}
+		scope := strings.TrimSpace(dep.Scope)
+		if scope == "" {
+			scope = "compile"
+		}
+		sysPath := interpolateMavenProps(strings.TrimSpace(dep.SystemPath), props, projectDir)
+		deps = append(deps, JavaDependency{
+			GroupID:    group,
+			ArtifactID: artifact,
+			Version:    interpolateMavenProps(strings.TrimSpace(dep.Version), props, projectDir),
+			Classifier: interpolateMavenProps(strings.TrimSpace(dep.Classifier), props, projectDir),
+			Scope:      scope,
+			Optional:   strings.EqualFold(strings.TrimSpace(dep.Optional), "true"),
+			SystemPath: sysPath,
+		})
+	}
+	return deps
+}
+
+var (
+	gradleRootNamePattern   = regexp.MustCompile(`rootProject\.name[ \t]*=[ \t]*["']([^"']+)["']`)
+	gradleIncludePattern    = regexp.MustCompile(`(?m)^[ \t]*include[ \t]*\(?([^)\r\n]+)\)?`)
+	gradleStringLiteral     = regexp.MustCompile(`["']([^"']+)["']`)
+	gradleDepLinePattern    = regexp.MustCompile(`(?m)^[ \t]*(implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly|testCompileOnly|annotationProcessor|kapt|ksp|providedCompile|providedRuntime)[ \t]*\(?[ \t]*["']([^"':]+):([^"':]+)(?::([^"']+))?["'][ \t]*\)?`)
+	gradleMainClassPattern  = regexp.MustCompile(`mainClass(?:Name)?(?:\.set)?[ \t]*(?:=|\()[ \t]*["']([^"']+)["']`)
+	gradleCustomTaskPattern = regexp.MustCompile(`(?m)^[ \t]*(?:tasks\.register(?:[ \t]*<[^>]+>)?[ \t]*\([ \t]*["']([A-Za-z0-9_-]+)["']|task[ \t]+([A-Za-z0-9_-]+)\b)`)
+	gradleWarPluginPattern  = regexp.MustCompile(`(?m)(?:id\s*\(?\s*["']war["']\s*\)?|apply\s+plugin\s*:\s*["']war["']|\bwar\s*\{)`)
+)
+
+// InspectGradleProject parses Gradle settings and build scripts read-only without executing Groovy/Kotlin.
+func (f *Folder) InspectGradleProject() (*GradleProjectModel, error) {
+	root, err := f.project.open()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	var settingsFile, buildFile string
+	for _, name := range []string{"settings.gradle.kts", "settings.gradle"} {
+		if rootFileExists(root, name) {
+			settingsFile = name
+			break
+		}
+	}
+	for _, name := range []string{"build.gradle.kts", "build.gradle"} {
+		if rootFileExists(root, name) {
+			buildFile = name
+			break
+		}
+	}
+	if settingsFile == "" && buildFile == "" {
+		return nil, fs.ErrNotExist
+	}
+
+	model := &GradleProjectModel{
+		RootName:         filepath.Base(f.Path),
+		BuildFile:        buildFile,
+		SettingsFile:     settingsFile,
+		HasWrapper:       rootFileExists(root, "gradlew") || rootFileExists(root, "gradlew.bat"),
+		IsolatedProjects: gradlePropertiesIsolatedProjects(root),
+	}
+
+	if settingsFile != "" {
+		if data, readErr := readBoundedRootFile(root, settingsFile); readErr == nil {
+			text := string(data)
+			if match := gradleRootNamePattern.FindStringSubmatch(text); match != nil {
+				model.RootName = strings.TrimSpace(match[1])
+			}
+			seenSub := make(map[string]bool)
+			for _, lineMatch := range gradleIncludePattern.FindAllStringSubmatch(text, -1) {
+				for _, lit := range gradleStringLiteral.FindAllStringSubmatch(lineMatch[1], -1) {
+					raw := strings.TrimPrefix(strings.TrimSpace(lit[1]), ":")
+					if raw == "" || seenSub[raw] {
+						continue
+					}
+					seenSub[raw] = true
+					rel := filepath.ToSlash(filepath.Clean(strings.ReplaceAll(raw, ":", "/")))
+					if filepath.IsLocal(rel) {
+						model.Subprojects = append(model.Subprojects, GradleSubproject{
+							Name: ":" + raw,
+							Path: rel,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	var customTasks []GradleTask
+	if buildFile != "" {
+		if data, readErr := readBoundedRootFile(root, buildFile); readErr == nil {
+			text := string(data)
+			if match := gradleMainClassPattern.FindStringSubmatch(text); match != nil {
+				model.MainClass = strings.TrimSpace(match[1])
+			}
+			if gradleWarPluginPattern.MatchString(text) {
+				model.HasWarPlugin = true
+				model.WarOutputDir = "build/libs"
+			}
+			for _, m := range gradleDepLinePattern.FindAllStringSubmatch(text, -1) {
+				if m[1] == "annotationProcessor" || m[1] == "kapt" || m[1] == "ksp" {
+					model.AnnotationProcessors = true
+				}
+				model.Dependencies = append(model.Dependencies, JavaDependency{
+					Scope:      m[1],
+					GroupID:    m[2],
+					ArtifactID: m[3],
+					Version:    m[4],
+				})
+			}
+			standardNames := map[string]bool{
+				"assemble": true, "build": true, "classes": true, "clean": true, "jar": true,
+				"check": true, "test": true, "run": true, "war": true,
+			}
+			seenCustom := make(map[string]bool)
+			for _, m := range gradleCustomTaskPattern.FindAllStringSubmatch(text, -1) {
+				name := m[1]
+				if name == "" {
+					name = m[2]
+				}
+				if name == "" || standardNames[name] || seenCustom[name] {
+					continue
+				}
+				seenCustom[name] = true
+				customTasks = append(customTasks, GradleTask{Name: name, Group: "other"})
+			}
+		}
+	}
+
+	// Detect annotation-generated source directories (Gradle annotationProcessor / kapt / ksp).
+	for _, genRel := range []string{
+		"build/generated/sources/annotationProcessor/java/main",
+		"build/generated/source/kapt/main",
+		"build/generated/ksp/main/java",
+	} {
+		if rootDirExists(root, genRel) {
+			model.GeneratedSourceDirs = append(model.GeneratedSourceDirs, genRel)
+			model.AnnotationProcessors = true
+		}
+	}
+
+	buildTasks := []GradleTask{
+		{Name: "assemble", Group: "build", Description: "Assembles the outputs of this project."},
+		{Name: "build", Group: "build", Description: "Assembles and tests this project."},
+		{Name: "classes", Group: "build", Description: "Assembles main classes."},
+		{Name: "clean", Group: "build", Description: "Deletes the build directory."},
+		{Name: "jar", Group: "build", Description: "Assembles a jar archive containing the main classes."},
+	}
+	if model.HasWarPlugin {
+		buildTasks = append(buildTasks, GradleTask{
+			Name:        "war",
+			Group:       "build",
+			Description: "Generates a war archive with all the compiled classes, web-app content and libraries.",
+		})
+	}
+	model.TaskGroups = []GradleTaskGroup{
+		{
+			Name:  "build",
+			Tasks: buildTasks,
+		},
+		{
+			Name: "verification",
+			Tasks: []GradleTask{
+				{Name: "check", Group: "verification", Description: "Runs all checks."},
+				{Name: "test", Group: "verification", Description: "Runs the unit tests."},
+			},
+		},
+		{
+			Name: "application",
+			Tasks: []GradleTask{
+				{Name: "run", Group: "application", Description: "Runs this project as a JVM application."},
+			},
+		},
+	}
+	if len(customTasks) > 0 {
+		model.TaskGroups = append(model.TaskGroups, GradleTaskGroup{Name: "other", Tasks: customTasks})
+	}
+	return model, nil
+}
+
+// ResolveJavaProjectClasspath inspects the project layout (Gradle, Maven, or plain Java)
+// and resolves source roots, output directories, resources, and local JAR dependencies.
+func (f *Folder) ResolveJavaProjectClasspath(opts JavaBuildOptions) (JavaClasspathLayout, error) {
+	workingDirectory, err := f.taskDirectory(defaultJavaDir(opts.Directory))
+	if err != nil {
+		return JavaClasspathLayout{}, err
+	}
+	root, err := f.project.open()
+	if err != nil {
+		return JavaClasspathLayout{}, err
+	}
+	defer root.Close()
+
+	baseRel := filepath.Clean(defaultJavaDir(opts.Directory))
+	relJoin := func(parts ...string) string {
+		all := append([]string{baseRel}, parts...)
+		return filepath.ToSlash(filepath.Clean(filepath.Join(all...)))
+	}
+
+	layout := JavaClasspathLayout{BuildSystem: "java"}
+	var deps []JavaDependency
+	addUnique := func(dst *[]string, entry string) {
+		if entry == "" || slices.Contains(*dst, entry) {
+			return
+		}
+		*dst = append(*dst, entry)
+	}
+	if gradleModel, gErr := f.InspectGradleProject(); gErr == nil {
+		layout.BuildSystem = "gradle"
+		layout.MainOutputDir = filepath.Join(workingDirectory, "build", "classes", "java", "main")
+		layout.TestOutputDir = filepath.Join(workingDirectory, "build", "classes", "java", "test")
+		layout.ResolvedMainCls = gradleModel.MainClass
+		deps = gradleModel.Dependencies
+		for _, genRel := range gradleModel.GeneratedSourceDirs {
+			genAbs := filepath.Join(workingDirectory, filepath.FromSlash(genRel))
+			addUnique(&layout.GeneratedSourceDirs, genAbs)
+		}
+		for _, sub := range gradleModel.Subprojects {
+			subClasses := filepath.Join(f.Path, filepath.FromSlash(sub.Path), "build", "classes", "java", "main")
+			if info, statErr := os.Stat(subClasses); statErr == nil && info.IsDir() {
+				addUnique(&layout.ModuleOutputDirs, subClasses)
+				addUnique(&layout.MainClasspath, subClasses)
+				addUnique(&layout.TestClasspath, subClasses)
+			}
+		}
+	} else if mavenModel, mErr := f.InspectMavenProject(); mErr == nil {
+		layout.BuildSystem = "maven"
+		layout.SourceEncoding = mavenModel.SourceEncoding
+		layout.MainOutputDir = filepath.Join(workingDirectory, "target", "classes")
+		layout.TestOutputDir = filepath.Join(workingDirectory, "target", "test-classes")
+		deps = append(deps, mavenModel.Dependencies...)
+		if rootDirExists(root, relJoin("target", "generated-sources", "annotations")) {
+			addUnique(&layout.GeneratedSourceDirs, filepath.Join(workingDirectory, "target", "generated-sources", "annotations"))
+		}
+		// Include multi-module Maven POM output directories, resources, and module dependencies.
+		for _, mod := range mavenModel.Modules {
+			modAbs := filepath.Join(f.Path, filepath.FromSlash(mod.Path))
+			modClasses := filepath.Join(modAbs, "target", "classes")
+			modRes := filepath.Join(modAbs, "src", "main", "resources")
+			if info, statErr := os.Stat(modClasses); statErr == nil && info.IsDir() {
+				addUnique(&layout.ModuleOutputDirs, modClasses)
+				addUnique(&layout.MainClasspath, modClasses)
+				addUnique(&layout.TestClasspath, modClasses)
+			} else {
+				// Record expected multi-module target/classes path even before first compile if module has sources.
+				if modSrcInfo, srcErr := os.Stat(filepath.Join(modAbs, "src", "main", "java")); srcErr == nil && modSrcInfo.IsDir() {
+					addUnique(&layout.ModuleOutputDirs, modClasses)
+					addUnique(&layout.MainClasspath, modClasses)
+					addUnique(&layout.TestClasspath, modClasses)
+				}
+			}
+			if info, statErr := os.Stat(modRes); statErr == nil && info.IsDir() {
+				addUnique(&layout.ResourceDirs, modRes)
+			}
+			deps = append(deps, mod.Dependencies...)
+		}
+	} else {
+		layout.MainOutputDir = filepath.Join(workingDirectory, "out", "production")
+		layout.TestOutputDir = filepath.Join(workingDirectory, "out", "test")
+	}
+
+	if strings.TrimSpace(opts.SourceEncoding) != "" {
+		layout.SourceEncoding = strings.TrimSpace(opts.SourceEncoding)
+	}
+
+	if strings.TrimSpace(opts.OutputDir) != "" {
+		outDir, pathErr := resolveJavaOutputDir(workingDirectory, opts.OutputDir)
+		if pathErr != nil {
+			return JavaClasspathLayout{}, pathErr
+		}
+		layout.MainOutputDir = outDir
+	}
+	if strings.TrimSpace(opts.TestOutputDir) != "" {
+		testOut, pathErr := resolveJavaOutputDir(workingDirectory, opts.TestOutputDir)
+		if pathErr != nil {
+			return JavaClasspathLayout{}, pathErr
+		}
+		layout.TestOutputDir = testOut
+	}
+
+	if rootDirExists(root, relJoin("src", "main", "java")) {
+		layout.MainSourceDirs = append(layout.MainSourceDirs, filepath.Join(workingDirectory, "src", "main", "java"))
+	} else if rootDirExists(root, relJoin("src")) {
+		layout.MainSourceDirs = append(layout.MainSourceDirs, filepath.Join(workingDirectory, "src"))
+	}
+	for _, genDir := range layout.GeneratedSourceDirs {
+		addUnique(&layout.MainSourceDirs, genDir)
+	}
+	if rootDirExists(root, relJoin("src", "test", "java")) {
+		layout.TestSourceDirs = append(layout.TestSourceDirs, filepath.Join(workingDirectory, "src", "test", "java"))
+	}
+	if rootDirExists(root, relJoin("src", "main", "resources")) {
+		layout.ResourceDirs = append(layout.ResourceDirs, filepath.Join(workingDirectory, "src", "main", "resources"))
+	}
+	if rootDirExists(root, relJoin("src", "test", "resources")) {
+		layout.TestResources = append(layout.TestResources, filepath.Join(workingDirectory, "src", "test", "resources"))
+	}
+
+	// Include local libs/*.jar if present.
+	for _, libFolder := range []string{"libs", "lib"} {
+		if entries, readErr := os.ReadDir(filepath.Join(workingDirectory, libFolder)); readErr == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() && strings.HasSuffix(strings.ToLower(entry.Name()), ".jar") {
+					jar := filepath.Join(workingDirectory, libFolder, entry.Name())
+					addUnique(&layout.MainClasspath, jar)
+					addUnique(&layout.TestClasspath, jar)
+				}
+			}
+		}
+	}
+
+	// Include declared dependencies found in local Maven repository, Gradle cache, or system-scope JARs.
+	userHome, _ := os.UserHomeDir()
+	m2Repo := strings.TrimSpace(opts.MavenLocalRepository)
+	if m2Repo == "" {
+		m2Repo, _ = ResolveEffectiveMavenLocalRepository(f.Path, MavenExecutionSettings{})
+	}
+	if m2Repo == "" && userHome != "" {
+		m2Repo = filepath.Join(userHome, ".m2", "repository")
+	}
+	gradleCache := strings.TrimSpace(opts.GradleUserHome)
+	if gradleCache == "" {
+		gradleCache = os.Getenv("GRADLE_USER_HOME")
+	}
+	if gradleCache == "" && userHome != "" {
+		gradleCache = filepath.Join(userHome, ".gradle")
+	}
+	for _, dep := range deps {
+		var jar string
+		if strings.EqualFold(dep.Scope, "system") && strings.TrimSpace(dep.SystemPath) != "" {
+			cand := strings.TrimSpace(dep.SystemPath)
+			if !filepath.IsAbs(cand) {
+				cand = filepath.Join(workingDirectory, cand)
+			}
+			cand = filepath.Clean(cand)
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+				jar = cand
+			}
+		}
+		if jar == "" {
+			jar = locateLocalDependencyJar(dep, m2Repo, gradleCache)
+		}
+		if jar == "" {
+			continue
+		}
+		isTestScope := strings.HasPrefix(strings.ToLower(dep.Scope), "test")
+		if !isTestScope {
+			addUnique(&layout.MainClasspath, jar)
+		}
+		addUnique(&layout.TestClasspath, jar)
+	}
+
+	for _, extra := range opts.ExtraClasspath {
+		extra = strings.TrimSpace(extra)
+		if extra == "" {
+			continue
+		}
+		if !filepath.IsAbs(extra) {
+			extra = filepath.Join(workingDirectory, extra)
+		}
+		addUnique(&layout.MainClasspath, filepath.Clean(extra))
+		addUnique(&layout.TestClasspath, filepath.Clean(extra))
+	}
+
+	return layout, nil
+}
+
+func locateLocalDependencyJar(dep JavaDependency, m2Repo, gradleUserHome string) string {
+	if dep.GroupID == "" || dep.ArtifactID == "" || dep.Version == "" {
+		return ""
+	}
+	if m2Repo != "" {
+		groupParts := strings.Split(dep.GroupID, ".")
+		parts := append([]string{m2Repo}, groupParts...)
+		parts = append(parts, dep.ArtifactID, dep.Version, dep.ArtifactID+"-"+dep.Version+".jar")
+		candidate := filepath.Join(parts...)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if gradleUserHome != "" {
+		base := filepath.Join(gradleUserHome, "caches", "modules-2", "files-2.1", dep.GroupID, dep.ArtifactID, dep.Version)
+		if hashes, err := os.ReadDir(base); err == nil {
+			jarName := dep.ArtifactID + "-" + dep.Version + ".jar"
+			for _, h := range hashes {
+				if !h.IsDir() {
+					continue
+				}
+				candidate := filepath.Join(base, h.Name(), jarName)
+				if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+					return candidate
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func resolveJavaOutputDir(workingDirectory, configured string) (string, error) {
+	if strings.ContainsRune(configured, 0) {
+		return "", fs.ErrInvalid
+	}
+	if filepath.IsAbs(configured) {
+		return filepath.Clean(configured), nil
+	}
+	clean := filepath.Clean(configured)
+	if !filepath.IsLocal(clean) {
+		return "", errors.New("output directory must stay inside the project")
+	}
+	return filepath.Join(workingDirectory, clean), nil
+}
+
+func defaultJavaDir(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return "."
+	}
+	return dir
+}

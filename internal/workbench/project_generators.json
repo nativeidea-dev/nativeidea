@@ -1,0 +1,2020 @@
+[
+  {
+    "id": "angular",
+    "descriptionKey": "newProjectGeneratorTextAnAngularAppFromTheAngularCLI06cc3d49",
+    "git": true,
+    "fields": [
+      {
+        "id": "style",
+        "labelKey": "newProjectGeneratorTextStylesheetsa0a1d794",
+        "type": "choice",
+        "default": "css",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "css",
+            "labelKey": "newProjectGeneratorTextCSS194e13da"
+          },
+          {
+            "value": "scss",
+            "labelKey": "newProjectGeneratorTextSassSCSS7c0ec087"
+          },
+          {
+            "value": "less",
+            "labelKey": "newProjectGeneratorTextLess526cb742"
+          }
+        ]
+      },
+      {
+        "id": "ssr",
+        "labelKey": "newProjectGeneratorTextServerSideRendering3078125b",
+        "type": "checkbox",
+        "default": "false",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "astro",
+    "descriptionKey": "newProjectGeneratorTextAContentSiteOnAstroFromCreateAstro58cf1862",
+    "git": true,
+    "fields": [
+      {
+        "id": "template",
+        "labelKey": "newProjectGeneratorTextTemplate7d0db7be",
+        "type": "choice",
+        "default": "basics",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "minimal",
+            "labelKey": "newProjectGeneratorTextMinimala711cca9"
+          },
+          {
+            "value": "basics",
+            "labelKey": "newProjectGeneratorTextBasics5fcebeef"
+          },
+          {
+            "value": "blog",
+            "labelKey": "newProjectGeneratorTextBlog0b9d2b23"
+          }
+        ]
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "cpp",
+    "descriptionKey": "newProjectGeneratorTextACMakeExecutableInCOrC3738c693",
+    "git": true,
+    "fields": [
+      {
+        "id": "lang",
+        "labelKey": "newProjectGeneratorTextLanguagec7206476",
+        "type": "choice",
+        "default": "cpp",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "cpp",
+            "labelKey": "newProjectGeneratorTextCfc2b4216"
+          },
+          {
+            "value": "c",
+            "labelKey": "newProjectGeneratorTextC32096c2e"
+          }
+        ]
+      },
+      {
+        "id": "cxx",
+        "labelKey": "newProjectGeneratorTextCStandardf11b47e1",
+        "type": "choice",
+        "default": "20",
+        "segmented": false,
+        "visible": {
+          "lang": [
+            "cpp"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "23",
+            "labelKey": "newProjectGeneratorTextValue23d435a6cd"
+          },
+          {
+            "value": "20",
+            "labelKey": "newProjectGeneratorTextValue2091032ad7"
+          },
+          {
+            "value": "17",
+            "labelKey": "newProjectGeneratorTextValue170716d970"
+          },
+          {
+            "value": "14",
+            "labelKey": "newProjectGeneratorTextValue14fa35e192"
+          }
+        ]
+      },
+      {
+        "id": "cstd",
+        "labelKey": "newProjectGeneratorTextCStandard6c2866b7",
+        "type": "choice",
+        "default": "17",
+        "segmented": false,
+        "visible": {
+          "lang": [
+            "c"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "23",
+            "labelKey": "newProjectGeneratorTextValue23d435a6cd"
+          },
+          {
+            "value": "17",
+            "labelKey": "newProjectGeneratorTextValue170716d970"
+          },
+          {
+            "value": "11",
+            "labelKey": "newProjectGeneratorTextValue1117ba0791"
+          },
+          {
+            "value": "99",
+            "labelKey": "newProjectGeneratorTextValue999a79be61"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "dart",
+    "descriptionKey": "newProjectGeneratorTextADartPackageFromDartCreate3dc98885",
+    "git": true,
+    "fields": [
+      {
+        "id": "template",
+        "labelKey": "newProjectGeneratorTextTemplate7d0db7be",
+        "type": "choice",
+        "default": "console",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "console",
+            "labelKey": "newProjectGeneratorTextConsole9f3341d3"
+          },
+          {
+            "value": "package",
+            "labelKey": "newProjectGeneratorTextPackage7431e3df"
+          },
+          {
+            "value": "server-shelf",
+            "labelKey": "newProjectGeneratorTextServerShelfbb604f7a"
+          },
+          {
+            "value": "cli",
+            "labelKey": "newProjectGeneratorTextCommandLinef6fe35e2"
+          }
+        ]
+      },
+      {
+        "id": "package",
+        "labelKey": "newProjectGeneratorTextPackageNamebcfed24b",
+        "type": "text",
+        "default": "{{name|snake}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "django",
+    "descriptionKey": "newProjectGeneratorTextADjangoSiteWithItsEnvironmentManagedByUv122300e3",
+    "git": true,
+    "fields": [
+      {
+        "id": "python",
+        "labelKey": "newProjectGeneratorTextPythonVersionf62c977a",
+        "type": "text",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "newProjectGeneratorTextLatestInstalled8e578729",
+        "hintKey": "newProjectGeneratorTextAVersionSuchAs313UvDownloadsItWhenMissing1ceec690",
+        "options": []
+      },
+      {
+        "id": "module",
+        "labelKey": "newProjectGeneratorTextProjectModule91753de8",
+        "type": "text",
+        "default": "{{name|snake}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "dotnet",
+    "descriptionKey": "newProjectGeneratorTextANETProjectFromDotnetNewa633512a",
+    "git": true,
+    "fields": [
+      {
+        "id": "template",
+        "labelKey": "newProjectGeneratorTextTemplate7d0db7be",
+        "type": "choice",
+        "default": "console",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "console",
+            "labelKey": "newProjectGeneratorTextConsoleApped01a44a"
+          },
+          {
+            "value": "classlib",
+            "labelKey": "newProjectGeneratorTextClassLibraryc3073dc3"
+          },
+          {
+            "value": "webapi",
+            "labelKey": "newProjectGeneratorTextASPNETCoreWebAPI2935b47f"
+          },
+          {
+            "value": "mvc",
+            "labelKey": "newProjectGeneratorTextASPNETCoreMVC0a3a000c"
+          },
+          {
+            "value": "blazor",
+            "labelKey": "newProjectGeneratorTextBlazorWebApp61793b02"
+          },
+          {
+            "value": "xunit",
+            "labelKey": "newProjectGeneratorTextXUnitTestProjectc27872f2"
+          }
+        ]
+      },
+      {
+        "id": "lang",
+        "labelKey": "newProjectGeneratorTextLanguagec7206476",
+        "type": "choice",
+        "default": "C#",
+        "segmented": true,
+        "visible": {
+          "template": [
+            "console",
+            "classlib",
+            "webapi",
+            "mvc",
+            "xunit"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "C#",
+            "labelKey": "newProjectGeneratorTextCe4bc4b10"
+          },
+          {
+            "value": "F#",
+            "labelKey": "newProjectGeneratorTextF8b35ca58"
+          }
+        ]
+      },
+      {
+        "id": "sdk",
+        "labelKey": "newProjectGeneratorTextSDKVersion04f3e205",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "newProjectGeneratorTextPinnedInGlobalJsonLaterPatchesAndFeatureBandsOfTheSameNETVersionAlsoQualifyAutomaticLetsDotnetChooseTheSDKf9dff223",
+        "options": []
+      },
+      {
+        "id": "solution",
+        "labelKey": "newProjectGeneratorTextCreateSolution94942085",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "newProjectGeneratorTextAsInVisualStudioTheSolutionFileAtTheTopTheProjectInItsOwnFolder2e2ebb20",
+        "options": []
+      },
+      {
+        "id": "solution-name",
+        "labelKey": "newProjectGeneratorTextSolutionName892cecc0",
+        "type": "text",
+        "default": "{{name}}",
+        "segmented": false,
+        "visible": {
+          "solution": [
+            "true"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "elixir",
+    "descriptionKey": "newProjectGeneratorTextAnElixirProjectFromMixNew413b3954",
+    "git": true,
+    "fields": [
+      {
+        "id": "app",
+        "labelKey": "newProjectGeneratorTextApplicationNamefb7783bf",
+        "type": "text",
+        "default": "{{name|snake}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "sup",
+        "labelKey": "newProjectGeneratorTextSupervisionTree0f00fe8b",
+        "type": "checkbox",
+        "default": "false",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "empty",
+    "descriptionKey": "newProjectGeneratorTextAnEmptyFolderToAddFilesTof169816e",
+    "git": true,
+    "fields": []
+  },
+  {
+    "id": "express",
+    "descriptionKey": "newProjectGeneratorTextAMinimalExpressServerc1616d11",
+    "git": true,
+    "fields": [
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "fastify",
+    "descriptionKey": "newProjectDescFastify",
+    "git": true,
+    "fields": [
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {"value": "npm", "labelKey": "newProjectGeneratorTextNpm660051d1"},
+          {"value": "pnpm", "labelKey": "newProjectGeneratorTextPnpm4e5b713f"},
+          {"value": "yarn", "labelKey": "newProjectGeneratorTextYarnd19a2519"},
+          {"value": "bun", "labelKey": "newProjectGeneratorTextBunb14615a7"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "hono",
+    "descriptionKey": "newProjectDescHono",
+    "git": true,
+    "fields": [
+      {
+        "id": "runtime",
+        "labelKey": "newProjectRuntimeLabel",
+        "type": "choice",
+        "default": "node",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {"value": "node", "labelKey": "runConfigTypeNode"},
+          {"value": "bun", "labelKey": "newProjectGeneratorTextBunb14615a7"}
+        ]
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {"value": "npm", "labelKey": "newProjectGeneratorTextNpm660051d1"},
+          {"value": "pnpm", "labelKey": "newProjectGeneratorTextPnpm4e5b713f"},
+          {"value": "yarn", "labelKey": "newProjectGeneratorTextYarnd19a2519"},
+          {"value": "bun", "labelKey": "newProjectGeneratorTextBunb14615a7"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "elysia",
+    "descriptionKey": "newProjectDescElysia",
+    "git": true,
+    "fields": [
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "bun",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {"value": "bun", "labelKey": "newProjectGeneratorTextBunb14615a7"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "fastapi",
+    "descriptionKey": "newProjectGeneratorTextAFastAPIServiceWithItsEnvironmentManagedByUv03a161bf",
+    "git": true,
+    "fields": [
+      {
+        "id": "python",
+        "labelKey": "newProjectGeneratorTextPythonVersionf62c977a",
+        "type": "text",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "newProjectGeneratorTextLatestInstalled8e578729",
+        "hintKey": "newProjectGeneratorTextAVersionSuchAs313UvDownloadsItWhenMissing1ceec690",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "flask",
+    "descriptionKey": "newProjectGeneratorTextAFlaskApplicationWithItsEnvironmentManagedByUvd829ca0e",
+    "git": true,
+    "fields": [
+      {
+        "id": "python",
+        "labelKey": "newProjectGeneratorTextPythonVersionf62c977a",
+        "type": "text",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "newProjectGeneratorTextLatestInstalled8e578729",
+        "hintKey": "newProjectGeneratorTextAVersionSuchAs313UvDownloadsItWhenMissing1ceec690",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "flutter",
+    "descriptionKey": "newProjectGeneratorTextAFlutterAppPluginOrPackageFromFlutterCreate98adbc13",
+    "git": true,
+    "fields": [
+      {
+        "id": "template",
+        "labelKey": "newProjectGeneratorTextTemplate7d0db7be",
+        "type": "choice",
+        "default": "app",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "app",
+            "labelKey": "newProjectGeneratorTextApplicationb291beb8"
+          },
+          {
+            "value": "package",
+            "labelKey": "newProjectGeneratorTextPackage7431e3df"
+          },
+          {
+            "value": "plugin",
+            "labelKey": "newProjectGeneratorTextPlugin8dc208f8"
+          }
+        ]
+      },
+      {
+        "id": "package",
+        "labelKey": "newProjectGeneratorTextPackageNamebcfed24b",
+        "type": "text",
+        "default": "{{name|snake}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "org",
+        "labelKey": "newProjectGeneratorTextOrganization6da9490a",
+        "type": "text",
+        "default": "com.example",
+        "segmented": false,
+        "visible": {
+          "template": [
+            "app",
+            "plugin"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "sample",
+        "labelKey": "newProjectGeneratorTextEmptyApplication84acb747",
+        "type": "checkbox",
+        "default": "false",
+        "segmented": false,
+        "visible": {
+          "template": [
+            "app"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "newProjectGeneratorTextHelloWorldInsteadOfTheCounterSampled8edb165",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "go",
+    "descriptionKey": "newProjectGeneratorTextAGoModuleWithAMainPackage43f339d3",
+    "git": true,
+    "fields": [
+      {
+        "id": "module",
+        "labelKey": "newProjectGeneratorTextModulePath2fbd37e2",
+        "type": "text",
+        "default": "example.com/{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "haskell",
+    "descriptionKey": "newProjectGeneratorTextACabalPackageFromCabalInit58c19256",
+    "git": true,
+    "fields": [
+      {
+        "id": "kind",
+        "labelKey": "newProjectGeneratorTextTypeee3fb11d",
+        "type": "choice",
+        "default": "--exe",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "--exe",
+            "labelKey": "newProjectGeneratorTextExecutable6f703eda"
+          },
+          {
+            "value": "--lib",
+            "labelKey": "newProjectGeneratorTextLibraryb8100f5b"
+          },
+          {
+            "value": "--libandexe",
+            "labelKey": "newProjectGeneratorTextLibraryAndExecutable3a6adffc"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "html",
+    "descriptionKey": "newProjectGeneratorTextAnHTMLPageWithAStylesheetAndAScripta52ffb16",
+    "git": true,
+    "fields": []
+  },
+  {
+    "id": "java",
+    "descriptionKey": "newProjectGeneratorTextAPlainJavaApplicationBuiltWithMavenOrGradle903898ab",
+    "git": true,
+    "fields": [
+      {
+        "id": "build",
+        "labelKey": "newProjectGeneratorTextBuildSystem5ad05399",
+        "type": "choice",
+        "default": "maven",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "maven",
+            "labelKey": "newProjectGeneratorTextMaven6af37177"
+          },
+          {
+            "value": "gradle",
+            "labelKey": "newProjectGeneratorTextGradlef426be61"
+          }
+        ]
+      },
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "release",
+        "labelKey": "newProjectGeneratorTextJavaVersion62a43ea6",
+        "type": "choice",
+        "default": "21",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "25",
+            "labelKey": "newProjectGeneratorTextValue25f6e1126c"
+          },
+          {
+            "value": "21",
+            "labelKey": "newProjectGeneratorTextValue21472b07b9"
+          },
+          {
+            "value": "17",
+            "labelKey": "newProjectGeneratorTextValue170716d970"
+          },
+          {
+            "value": "11",
+            "labelKey": "newProjectGeneratorTextValue1117ba0791"
+          }
+        ]
+      },
+      {
+        "id": "group",
+        "labelKey": "newProjectGeneratorTextGroupc04773b7",
+        "type": "text",
+        "default": "com.example",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "artifact",
+        "labelKey": "newProjectGeneratorTextArtifact4412605b",
+        "type": "text",
+        "default": "{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "package",
+        "labelKey": "newProjectGeneratorTextPackage55446774",
+        "type": "text",
+        "default": "{{group}}.{{artifact|ident}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "sample",
+        "labelKey": "newProjectGeneratorTextAddSampleCodedb43d155",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "kotlin",
+    "descriptionKey": "newProjectGeneratorTextAKotlinJVMApplicationBuiltWithGradleOrMaven8e60e0e3",
+    "git": true,
+    "fields": [
+      {
+        "id": "build",
+        "labelKey": "newProjectGeneratorTextBuildSystem5ad05399",
+        "type": "choice",
+        "default": "gradle",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "gradle",
+            "labelKey": "newProjectGeneratorTextGradlef426be61"
+          },
+          {
+            "value": "maven",
+            "labelKey": "newProjectGeneratorTextMaven6af37177"
+          }
+        ]
+      },
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "jvm",
+        "labelKey": "newProjectGeneratorTextJVMTarget0d2b6d12",
+        "type": "choice",
+        "default": "21",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "25",
+            "labelKey": "newProjectGeneratorTextValue25f6e1126c"
+          },
+          {
+            "value": "21",
+            "labelKey": "newProjectGeneratorTextValue21472b07b9"
+          },
+          {
+            "value": "17",
+            "labelKey": "newProjectGeneratorTextValue170716d970"
+          },
+          {
+            "value": "11",
+            "labelKey": "newProjectGeneratorTextValue1117ba0791"
+          }
+        ]
+      },
+      {
+        "id": "group",
+        "labelKey": "newProjectGeneratorTextGroupc04773b7",
+        "type": "text",
+        "default": "com.example",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "artifact",
+        "labelKey": "newProjectGeneratorTextArtifact4412605b",
+        "type": "text",
+        "default": "{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "package",
+        "labelKey": "newProjectGeneratorTextPackage55446774",
+        "type": "text",
+        "default": "{{group}}.{{artifact|ident}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "ktor",
+    "descriptionKey": "newProjectGeneratorTextAKtorServerApplicationBuiltWithGradlebd49abdf",
+    "git": true,
+    "fields": [
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "jvm",
+        "labelKey": "newProjectGeneratorTextJVMTarget0d2b6d12",
+        "type": "choice",
+        "default": "21",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "25",
+            "labelKey": "newProjectGeneratorTextValue25f6e1126c"
+          },
+          {
+            "value": "21",
+            "labelKey": "newProjectGeneratorTextValue21472b07b9"
+          },
+          {
+            "value": "17",
+            "labelKey": "newProjectGeneratorTextValue170716d970"
+          }
+        ]
+      },
+      {
+        "id": "group",
+        "labelKey": "newProjectGeneratorTextGroupc04773b7",
+        "type": "text",
+        "default": "com.example",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "package",
+        "labelKey": "newProjectGeneratorTextPackage55446774",
+        "type": "text",
+        "default": "{{group}}.{{name|ident}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "laravel",
+    "descriptionKey": "newProjectGeneratorTextALaravelApplicationFromComposerCreateProject7da68883",
+    "git": true,
+    "fields": []
+  },
+  {
+    "id": "micronaut",
+    "descriptionKey": "newProjectGeneratorTextAMicronautApplicationFromMicronautLaunch46631379",
+    "git": true,
+    "fields": [
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "group",
+        "labelKey": "newProjectGeneratorTextGroupc04773b7",
+        "type": "text",
+        "default": "com.example",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "artifact",
+        "labelKey": "newProjectGeneratorTextArtifact4412605b",
+        "type": "text",
+        "default": "{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "nestjs",
+    "descriptionKey": "newProjectGeneratorTextANestJSServerFromTheNestCLIa403b738",
+    "git": true,
+    "fields": [
+      {
+        "id": "strict",
+        "labelKey": "newProjectGeneratorTextStrictTypeScript70abebfd",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "nextjs",
+    "descriptionKey": "newProjectGeneratorTextAReactAppOnNextJsFromCreateNextApp8732f57f",
+    "git": true,
+    "fields": [
+      {
+        "id": "lang",
+        "labelKey": "newProjectGeneratorTextLanguagec7206476",
+        "type": "choice",
+        "default": "--ts",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "--ts",
+            "labelKey": "newProjectGeneratorTextTypeScriptd4a86cb9"
+          },
+          {
+            "value": "--js",
+            "labelKey": "newProjectGeneratorTextJavaScriptee620923"
+          }
+        ]
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "tailwind",
+        "labelKey": "newProjectGeneratorTextTailwindCSScfea8894",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "src",
+        "labelKey": "newProjectGeneratorTextUseASrcDirectoryaecbc733",
+        "type": "checkbox",
+        "default": "false",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "node",
+    "descriptionKey": "newProjectGeneratorTextAMinimalNodeJsApplicatione1383b3f",
+    "git": true,
+    "fields": [
+      {
+        "id": "lang",
+        "labelKey": "newProjectGeneratorTextLanguagec7206476",
+        "type": "choice",
+        "default": "ts",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "ts",
+            "labelKey": "newProjectGeneratorTextTypeScriptd4a86cb9"
+          },
+          {
+            "value": "js",
+            "labelKey": "newProjectGeneratorTextJavaScriptee620923"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "nuxt",
+    "descriptionKey": "newProjectGeneratorTextAVueAppOnNuxtFromCreateNuxt6673d5ef",
+    "git": true,
+    "fields": [
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "phoenix",
+    "descriptionKey": "newProjectGeneratorTextAPhoenixApplicationFromMixPhxNewd5e17ba9",
+    "git": true,
+    "fields": [
+      {
+        "id": "app",
+        "labelKey": "newProjectGeneratorTextApplicationNamefb7783bf",
+        "type": "text",
+        "default": "{{name|snake}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "database",
+        "labelKey": "newProjectGeneratorTextDatabase5744d622",
+        "type": "choice",
+        "default": "postgres",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "postgres",
+            "labelKey": "newProjectGeneratorTextPostgreSQL24fd6c2d"
+          },
+          {
+            "value": "mysql",
+            "labelKey": "newProjectGeneratorTextMySQLdeaa0c39"
+          },
+          {
+            "value": "sqlite3",
+            "labelKey": "newProjectGeneratorTextSQLite9f09ccbd"
+          },
+          {
+            "value": "none",
+            "labelKey": "newProjectGeneratorTextNone6eef6648"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "cakephp",
+    "descriptionKey": "newProjectGeneratorCakePHPDesc",
+    "git": true,
+    "fields": [
+      {
+        "id": "version",
+        "labelKey": "newProjectGeneratorCakePHPVersion",
+        "type": "choice",
+        "default": "5.*",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "5.*",
+            "labelKey": "newProjectGeneratorCakePHP5"
+          },
+          {
+            "value": "4.*",
+            "labelKey": "newProjectGeneratorCakePHP4"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "codeigniter",
+    "descriptionKey": "newProjectGeneratorCodeIgniterDesc",
+    "git": true,
+    "fields": [
+      {
+        "id": "edition",
+        "labelKey": "newProjectGeneratorCodeIgniterEdition",
+        "type": "choice",
+        "default": "appstarter",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "appstarter",
+            "labelKey": "newProjectGeneratorCodeIgniterAppStarter"
+          },
+          {
+            "value": "api",
+            "labelKey": "newProjectGeneratorCodeIgniterAPI"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "php",
+    "descriptionKey": "newProjectGeneratorTextAComposerProjectWithPSR4Autoloading754f0135",
+    "git": true,
+    "fields": [
+      {
+        "id": "vendor",
+        "labelKey": "newProjectGeneratorTextVendor3ec81775",
+        "type": "text",
+        "default": "acme",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "namespace",
+        "labelKey": "newProjectGeneratorTextNamespace3217d9cb",
+        "type": "text",
+        "default": "{{vendor|pascal}}\\{{name|pascal}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "python",
+    "descriptionKey": "newProjectGeneratorTextAPythonProjectManagedByUv9205c322",
+    "git": true,
+    "fields": [
+      {
+        "id": "kind",
+        "labelKey": "newProjectGeneratorTextTypeee3fb11d",
+        "type": "choice",
+        "default": "--app",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "--app",
+            "labelKey": "newProjectGeneratorTextApplicationb291beb8"
+          },
+          {
+            "value": "--package",
+            "labelKey": "newProjectGeneratorTextPackagedApplication8bafdc35"
+          },
+          {
+            "value": "--lib",
+            "labelKey": "newProjectGeneratorTextLibraryb8100f5b"
+          }
+        ]
+      },
+      {
+        "id": "python",
+        "labelKey": "newProjectGeneratorTextPythonVersionf62c977a",
+        "type": "text",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "newProjectGeneratorTextLatestInstalled8e578729",
+        "hintKey": "newProjectGeneratorTextAVersionSuchAs313UvDownloadsItWhenMissing1ceec690",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "quarkus",
+    "descriptionKey": "newProjectGeneratorTextAQuarkusApplicationFromCodeQuarkusIoc1372561",
+    "git": true,
+    "fields": [
+      {
+        "id": "build",
+        "labelKey": "newProjectGeneratorTextBuildSystem5ad05399",
+        "type": "choice",
+        "default": "MAVEN",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "MAVEN",
+            "labelKey": "newProjectGeneratorTextMaven6af37177"
+          },
+          {
+            "value": "GRADLE",
+            "labelKey": "newProjectGeneratorTextGradlef426be61"
+          },
+          {
+            "value": "GRADLE_KOTLIN_DSL",
+            "labelKey": "newProjectGeneratorTextGradleKotlinf02c2e67"
+          }
+        ]
+      },
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "group",
+        "labelKey": "newProjectGeneratorTextGroupc04773b7",
+        "type": "text",
+        "default": "org.acme",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "artifact",
+        "labelKey": "newProjectGeneratorTextArtifact4412605b",
+        "type": "text",
+        "default": "{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "version",
+        "labelKey": "newProjectGeneratorTextVersion9f491270",
+        "type": "text",
+        "default": "1.0.0-SNAPSHOT",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "rails",
+    "descriptionKey": "newProjectGeneratorTextARailsApplicationFromRailsNew2cc8246e",
+    "git": true,
+    "fields": [
+      {
+        "id": "database",
+        "labelKey": "newProjectGeneratorTextDatabase5744d622",
+        "type": "choice",
+        "default": "sqlite3",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "sqlite3",
+            "labelKey": "newProjectGeneratorTextSQLite9f09ccbd"
+          },
+          {
+            "value": "postgresql",
+            "labelKey": "newProjectGeneratorTextPostgreSQL24fd6c2d"
+          },
+          {
+            "value": "mysql",
+            "labelKey": "newProjectGeneratorTextMySQLdeaa0c39"
+          },
+          {
+            "value": "trilogy",
+            "labelKey": "newProjectGeneratorTextMySQLTrilogya5c6fe59"
+          }
+        ]
+      },
+      {
+        "id": "api",
+        "labelKey": "newProjectGeneratorTextAPIOnly3e9d9a81",
+        "type": "checkbox",
+        "default": "false",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallGemsf40e712f",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "ruby",
+    "descriptionKey": "newProjectGeneratorTextARubyApplicationWithAGemfileOrAGemFromBundleGem1787da69",
+    "git": true,
+    "fields": [
+      {
+        "id": "kind",
+        "labelKey": "newProjectGeneratorTextTypeee3fb11d",
+        "type": "choice",
+        "default": "app",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "app",
+            "labelKey": "newProjectGeneratorTextApplicationb291beb8"
+          },
+          {
+            "value": "gem",
+            "labelKey": "newProjectGeneratorTextGemae634fdf"
+          }
+        ]
+      },
+      {
+        "id": "test",
+        "labelKey": "newProjectGeneratorTextTestFramework2bd476eb",
+        "type": "choice",
+        "default": "minitest",
+        "segmented": true,
+        "visible": {
+          "kind": [
+            "gem"
+          ]
+        },
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "minitest",
+            "labelKey": "newProjectGeneratorTextMinitestf9c9bb0c"
+          },
+          {
+            "value": "rspec",
+            "labelKey": "newProjectGeneratorTextRSpeceba0ae9a"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "rust",
+    "descriptionKey": "newProjectGeneratorTextACargoPackageABinaryOrALibrary2b3b1e10",
+    "git": true,
+    "fields": [
+      {
+        "id": "kind",
+        "labelKey": "newProjectGeneratorTextTypeee3fb11d",
+        "type": "choice",
+        "default": "--bin",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "--bin",
+            "labelKey": "newProjectGeneratorTextBinary66639f7d"
+          },
+          {
+            "value": "--lib",
+            "labelKey": "newProjectGeneratorTextLibraryb8100f5b"
+          }
+        ]
+      },
+      {
+        "id": "crate",
+        "labelKey": "newProjectGeneratorTextPackageNamebcfed24b",
+        "type": "text",
+        "default": "{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "scala",
+    "descriptionKey": "newProjectGeneratorTextAScala3ApplicationBuiltWithSbt3b398eb7",
+    "git": true,
+    "fields": [
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "spring-boot",
+    "descriptionKey": "newProjectGeneratorTextASpringBootApplicationFromSpringInitializr5b7b077e",
+    "git": true,
+    "fields": [
+      {
+        "id": "server",
+        "labelKey": "newProjectGeneratorTextServerURLf80aad35",
+        "type": "text",
+        "default": "https://start.spring.io",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "jdk",
+        "labelKey": "newProjectGeneratorTextJDKbd036867",
+        "type": "sdk",
+        "default": "",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "group",
+        "labelKey": "newProjectGeneratorTextGroupc04773b7",
+        "type": "text",
+        "default": "com.example",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "artifact",
+        "labelKey": "newProjectGeneratorTextArtifact4412605b",
+        "type": "text",
+        "default": "{{name|kebab}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      },
+      {
+        "id": "package",
+        "labelKey": "newProjectGeneratorTextPackage55446774",
+        "type": "text",
+        "default": "{{group}}.{{artifact|ident}}",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "sveltekit",
+    "descriptionKey": "newProjectGeneratorTextASvelteKitAppFromTheSvelteCLIe70e786a",
+    "git": true,
+    "fields": [
+      {
+        "id": "template",
+        "labelKey": "newProjectGeneratorTextTemplate7d0db7be",
+        "type": "choice",
+        "default": "minimal",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "minimal",
+            "labelKey": "newProjectGeneratorTextMinimala711cca9"
+          },
+          {
+            "value": "demo",
+            "labelKey": "newProjectGeneratorTextDemoe52c854d"
+          },
+          {
+            "value": "library",
+            "labelKey": "newProjectGeneratorTextLibraryb8100f5b"
+          }
+        ]
+      },
+      {
+        "id": "types",
+        "labelKey": "newProjectGeneratorTextTypeChecking956ecdb8",
+        "type": "choice",
+        "default": "ts",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "ts",
+            "labelKey": "newProjectGeneratorTextTypeScriptd4a86cb9"
+          },
+          {
+            "value": "jsdoc",
+            "labelKey": "newProjectGeneratorTextJSDoceb066eaa"
+          }
+        ]
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "swift",
+    "descriptionKey": "newProjectGeneratorTextASwiftPackageFromSwiftPackageInit282a11ce",
+    "git": true,
+    "fields": [
+      {
+        "id": "type",
+        "labelKey": "newProjectGeneratorTextTypeee3fb11d",
+        "type": "choice",
+        "default": "executable",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "executable",
+            "labelKey": "newProjectGeneratorTextExecutable6f703eda"
+          },
+          {
+            "value": "library",
+            "labelKey": "newProjectGeneratorTextLibraryb8100f5b"
+          },
+          {
+            "value": "tool",
+            "labelKey": "newProjectGeneratorTextCommandLineTool1d4c66b1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "symfony",
+    "descriptionKey": "newProjectGeneratorTextASymfonyApplicationFromComposerCreateProjectfb774540",
+    "git": true,
+    "fields": [
+      {
+        "id": "webapp",
+        "labelKey": "newProjectGeneratorTextFullWebApplicatione4f4cac8",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "newProjectGeneratorTextAddsTwigDoctrineFormsSecurityAndTheOtherWebPackagesSymfonyWebappPack2f16521d",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "vite",
+    "descriptionKey": "newProjectGeneratorTextAFrontEndAppFromCreateViteReactVueSvelteSolidAndMorebc151d91",
+    "git": true,
+    "fields": [
+      {
+        "id": "template",
+        "labelKey": "newProjectGeneratorTextTemplate7d0db7be",
+        "type": "choice",
+        "default": "react-ts",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "react-ts",
+            "labelKey": "newProjectGeneratorTextReactTypeScript0df96839"
+          },
+          {
+            "value": "react",
+            "labelKey": "newProjectGeneratorTextReact4d1f996a"
+          },
+          {
+            "value": "vue-ts",
+            "labelKey": "newProjectGeneratorTextVueTypeScripte7e77675"
+          },
+          {
+            "value": "vue",
+            "labelKey": "newProjectGeneratorTextVue09237dba"
+          },
+          {
+            "value": "svelte-ts",
+            "labelKey": "newProjectGeneratorTextSvelteTypeScript3de11751"
+          },
+          {
+            "value": "svelte",
+            "labelKey": "newProjectGeneratorTextSvelte9e53c6e8"
+          },
+          {
+            "value": "solid-ts",
+            "labelKey": "newProjectGeneratorTextSolidTypeScript15f0bc86"
+          },
+          {
+            "value": "preact-ts",
+            "labelKey": "newProjectGeneratorTextPreactTypeScript711fe1e5"
+          },
+          {
+            "value": "lit-ts",
+            "labelKey": "newProjectGeneratorTextLitTypeScript50ababab"
+          },
+          {
+            "value": "vanilla-ts",
+            "labelKey": "newProjectGeneratorTextVanillaTypeScriptbe1b35f4"
+          },
+          {
+            "value": "vanilla",
+            "labelKey": "newProjectGeneratorTextVanillabd1a4899"
+          }
+        ]
+      },
+      {
+        "id": "pm",
+        "labelKey": "newProjectGeneratorTextPackageManagerc60df7ac",
+        "type": "choice",
+        "default": "npm",
+        "segmented": true,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": [
+          {
+            "value": "npm",
+            "labelKey": "newProjectGeneratorTextNpm660051d1"
+          },
+          {
+            "value": "pnpm",
+            "labelKey": "newProjectGeneratorTextPnpm4e5b713f"
+          },
+          {
+            "value": "yarn",
+            "labelKey": "newProjectGeneratorTextYarnd19a2519"
+          },
+          {
+            "value": "bun",
+            "labelKey": "newProjectGeneratorTextBunb14615a7"
+          }
+        ]
+      },
+      {
+        "id": "install",
+        "labelKey": "newProjectGeneratorTextInstallDependencies803ad44a",
+        "type": "checkbox",
+        "default": "true",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "",
+        "options": []
+      }
+    ]
+  },
+  {
+    "id": "zig",
+    "descriptionKey": "newProjectGeneratorTextAZigPackageFromZigInit928e1d1e",
+    "git": true,
+    "fields": [
+      {
+        "id": "minimal",
+        "labelKey": "newProjectGeneratorTextMinimala711cca9",
+        "type": "checkbox",
+        "default": "false",
+        "segmented": false,
+        "visible": {},
+        "placeholderKey": "",
+        "hintKey": "newProjectGeneratorTextOnlyBuildZigAndBuildZigZonWithoutSampleCodea60d7259",
+        "options": []
+      }
+    ]
+  }
+]

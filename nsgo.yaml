@@ -1,0 +1,25 @@
+name: NativeIDEA
+id: local.nativeidea.workbench
+version: 0.1.0
+
+icon:
+  png: assets/Icon.png
+  apple: assets/Icon.icns
+
+file_types:
+  - name: Project Folder
+    folders: true
+
+windows:
+  publisher: NativeIDEA
+  remove_on_uninstall:
+    - updates/staging
+
+dev:
+  target: native
+  hot_reload: true
+
+build:
+  output: dist
+  open: false
+  targets: [macos_arm64, macos_x64, windows_x64, windows_arm64, linux_x64, linux_arm64]

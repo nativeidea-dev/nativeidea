@@ -1,0 +1,5 @@
+NativeIDEA Mono is derived from the bundled JetBrainsMono.ttf.
+Its family names were changed and contextual alternates and ligature lookups
+were disabled in the GSUB feature table. Glyphs, advances and the weight
+axis are unchanged. The SIL Open Font License and original copyright
+are in JetBrainsMono-LICENSE.txt.

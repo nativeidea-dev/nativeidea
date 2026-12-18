@@ -1,0 +1,117 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"slices"
+	"strings"
+)
+
+type GitPushReview struct {
+	Remote         GitRemote
+	Source         GitRef
+	Target         string
+	RemoteTip      string
+	UpstreamRemote string
+	UpstreamBranch string
+	ForceAllowed   bool
+	Commits        []GitCommit
+	pushURLs       string
+}
+
+func (f *Folder) GitReviewPush(ctx context.Context, remote GitRemote, source GitRef, target string) (GitPushReview, error) {
+	if source.Kind != GitLocalBranch || !ValidGitBranchName(source.Name) || !ValidGitBranchName(target) ||
+		source.FullName != "refs/heads/"+source.Name || !fullGitHash(source.Tip) {
+		return GitPushReview{}, fs.ErrInvalid
+	}
+	remotes, err := f.GitRemotes(ctx)
+	if err != nil {
+		return GitPushReview{}, err
+	}
+	if !slices.Contains(remotes, remote) {
+		return GitPushReview{}, ErrGitRemoteChanged
+	}
+	if err := f.checkGitRef(ctx, source); err != nil {
+		return GitPushReview{}, err
+	}
+	urls, err := f.git(ctx, "", "remote", "get-url", "--push", "--all", "--", remote.Name)
+	if err != nil {
+		return GitPushReview{}, err
+	}
+	tracked, _ := f.gitCommitID(ctx, "refs/remotes/"+remote.Name+"/"+target)
+	revision := source.Tip
+	if fullGitHash(tracked) {
+		revision = tracked + ".." + source.Tip
+	}
+	commits, err := f.GitLog(ctx, revision, "", "", 100)
+	if err != nil {
+		return GitPushReview{}, err
+	}
+	fetch, err := f.git(ctx, "", "remote", "get-url", "--", remote.Name)
+	if err != nil {
+		return GitPushReview{}, err
+	}
+	upstreamRaw, err := f.git(ctx, "", "for-each-ref", "--format=%(upstream:remotename)%00%(upstream:remoteref)", source.FullName)
+	if err != nil {
+		return GitPushReview{}, err
+	}
+	upstreamRemote, upstreamPath, _ := strings.Cut(strings.TrimRight(upstreamRaw, "\r\n"), "\x00")
+	upstreamBranch := strings.TrimPrefix(upstreamPath, "refs/heads/")
+	force := fullGitHash(tracked) && fetch == urls && !f.gitSettings(ctx).ProtectsBranch(target)
+	return GitPushReview{
+		Remote:         remote,
+		Target:         target,
+		Source:         source,
+		RemoteTip:      tracked,
+		UpstreamRemote: upstreamRemote,
+		UpstreamBranch: upstreamBranch,
+		ForceAllowed:   force,
+		Commits:        commits,
+		pushURLs:       urls,
+	}, nil
+}
+
+type GitPushOptions struct {
+	ForceWithLease, SetUpstream, IncludeTags bool
+}
+
+func (f *Folder) GitPush(ctx context.Context, review GitPushReview, options GitPushOptions) error {
+	f.project.saves.Lock()
+	defer f.project.saves.Unlock()
+	ctx = f.GitOperationContext(ctx)
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
+	if review.pushURLs == "" {
+		return fs.ErrInvalid
+	}
+	current, err := f.GitReviewPush(ctx, review.Remote, review.Source, review.Target)
+	if err != nil {
+		return err
+	}
+	if current.pushURLs != review.pushURLs || current.RemoteTip != review.RemoteTip {
+		return ErrGitRemoteChanged
+	}
+	// The lease is meaningful only when the reviewed tracking ref came
+	// from the same endpoint the push will write to.
+	branch := "refs/heads/" + review.Target
+	args := []string{"push", "--no-follow-tags", "--no-mirror", "--progress"}
+	if options.ForceWithLease {
+		if !current.ForceAllowed {
+			return ErrGitRemoteChanged
+		}
+		args = append(args, "--force-with-lease="+branch+":"+review.RemoteTip)
+	}
+	if options.IncludeTags {
+		args = append(args, "--tags")
+	}
+	source := review.Source.Tip
+	if options.SetUpstream {
+		args = append(args, "--set-upstream")
+		source = review.Source.FullName
+	}
+	_, err = f.gitStreamProgress(ctx, "push", nil, nil, append(args, "--", review.Remote.Name,
+		fmt.Sprintf("%s:%s", source, branch))...)
+	return classifyGitRemoteError("push", review.Remote.Name, review.Target, err)
+}

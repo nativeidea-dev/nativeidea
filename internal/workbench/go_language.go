@@ -1,0 +1,669 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/base/editor"
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nativeidea-dev/nativeidea/internal/gols"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
+)
+
+const (
+	goDeclarationID      = "navigate.declaration"
+	callHierarchyID      = "navigate.callHierarchy"
+	typeHierarchyID      = "navigate.typeHierarchy"
+	quickDocumentationID = "code.quickDocumentation"
+	reformatGoID         = "code.reformat"
+)
+
+type goSession struct {
+	ready    chan struct{}
+	client   *gols.Client
+	err      error
+	settings chan workspace.GoSettings
+	running  *core.Signal[bool]
+	cancel   context.CancelFunc
+	diagSeq  atomic.Uint64
+}
+
+func goFile(path string) bool {
+	return filepath.IsLocal(path) && strings.EqualFold(filepath.Ext(path), ".go")
+}
+
+func (w *workbench) startGoSession(tree *projectTree) *goSession {
+	ctx := tree.tools
+	if ctx == nil {
+		return nil
+	}
+	if tree.lsp != nil && tree.lsp.isManuallyStopped("gopls") {
+		return nil
+	}
+	if active := tree.goService.Get(); active != nil {
+		return active
+	}
+	if tree.goLastErr != nil {
+		tree.goLastErr.Set("")
+	}
+	sessionCtx, cancel := context.WithCancel(ctx)
+	s := &goSession{ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
+	settings := tree.root.GoSettings()
+	tree.goService.Set(s)
+	go func() {
+		defer cancel()
+		diagnostics := func(d gols.Diagnostics) {
+			w.receiveGoDiagnostics(tree, s, d)
+		}
+		if tree.remote != nil {
+			stream, err := tree.remote.startGoLanguageService(sessionCtx)
+			if err == nil {
+				s.client, s.err = gols.StartRemote(sessionCtx, tree.remote.remotePath, settings, diagnostics, stream)
+			} else {
+				s.err = err
+			}
+		} else {
+			s.client, s.err = gols.Start(sessionCtx, tree.root.Path, tree.goCache, settings, diagnostics)
+		}
+		close(s.ready)
+		if s.err == nil {
+			w.cx.Post(func() {
+				if tree.ctx.Err() == nil && tree.goService.Get() == s {
+					s.running.Set(true)
+				}
+			})
+			readGoSettings(sessionCtx, s)
+		} else if sessionCtx.Err() == nil {
+			errMsg := s.err.Error()
+			w.cx.Post(func() {
+				if tree.ctx.Err() == nil && tree.goLastErr != nil {
+					tree.goLastErr.Set(errMsg)
+				}
+			})
+		}
+		w.cx.Post(func() {
+			if tree.ctx.Err() == nil && tree.goService.Get() == s {
+				tree.goService.Set(nil)
+				tree.problems.reports.Set(map[string]goProblemFile{})
+			}
+		})
+	}()
+	return s
+}
+
+func (w *workbench) stopGoSession(tree *projectTree) {
+	if tree == nil {
+		return
+	}
+	if tree.lsp != nil {
+		tree.lsp.setManuallyStopped("gopls", true)
+		tree.lsp.appendLog("gopls", "stopped language server")
+	}
+	if tree.goLastErr != nil {
+		tree.goLastErr.Set("")
+	}
+	if active := tree.goService.GetUntracked(); active != nil {
+		if active.cancel != nil {
+			active.cancel()
+		}
+		active.running.Set(false)
+		tree.goService.Set(nil)
+		tree.problems.reports.Set(map[string]goProblemFile{})
+	}
+	if tree.lsp != nil {
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (w *workbench) startGoSessionExplicit(tree *projectTree) {
+	if tree == nil || !tree.trusted.Get() {
+		return
+	}
+	if tree.lsp != nil {
+		tree.lsp.setManuallyStopped("gopls", false)
+		tree.lsp.appendLog("gopls", "starting language server")
+	}
+	if tree.goLastErr != nil {
+		tree.goLastErr.Set("")
+	}
+	w.startGoSession(tree)
+	if tree.lsp != nil {
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (w *workbench) restartGoSession(tree *projectTree) {
+	if tree == nil || !tree.trusted.Get() {
+		return
+	}
+	if tree.lsp != nil {
+		tree.lsp.setManuallyStopped("gopls", false)
+		tree.lsp.appendLog("gopls", "restarting language server")
+	}
+	if tree.goLastErr != nil {
+		tree.goLastErr.Set("")
+	}
+	if active := tree.goService.GetUntracked(); active != nil {
+		if active.cancel != nil {
+			active.cancel()
+		}
+		active.running.Set(false)
+		tree.goService.Set(nil)
+		tree.problems.reports.Set(map[string]goProblemFile{})
+	}
+	w.startGoSession(tree)
+	if tree.lsp != nil {
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func readGoSettings(ctx context.Context, session *goSession) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-session.client.Done():
+			return
+		case settings := <-session.settings:
+			request, cancel := context.WithTimeout(ctx, 4*time.Second)
+			_ = session.client.Configure(request, settings)
+			cancel()
+		}
+	}
+}
+
+func (s *goSession) wait(ctx context.Context) (*gols.Client, error) {
+	if s == nil {
+		return nil, workspace.ErrRestricted
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.ready:
+		return s.client, s.err
+	}
+}
+
+type goSnapshot struct {
+	revision uint64
+	files    map[string]string
+}
+
+func (w *workbench) goDocuments(tree *projectTree) goSnapshot {
+	tree.goRevision++
+	text := make(map[string]string)
+	for _, tab := range w.projectTreeBuffers(tree) {
+		name := tab.path.Get()
+		if filepath.IsLocal(name) && goFile(name) && tab.disk != nil && tab.disk.Kind == workspace.TextFile && !tab.disk.ReadOnly {
+			tab.version.Get()
+			text[name] = tab.text
+		}
+	}
+	return goSnapshot{revision: tree.goRevision, files: text}
+}
+
+func (s goSnapshot) sync(ctx context.Context, client *gols.Client) error {
+	err := client.Synchronize(ctx, s.revision, s.files)
+	if errors.Is(err, gols.ErrSuperseded) {
+		// A more recent snapshot was already sent on the same stream.
+		return nil
+	}
+	return err
+}
+
+func (w *workbench) watchGoDocuments(cx *core.Scope, tree *projectTree) {
+	cx.Effect(func() {
+		if w.project.Get() != tree {
+			return
+		}
+		session := tree.goService.Get()
+		if session == nil {
+			return
+		}
+		ctx, snapshot := cx.Context(), w.goDocuments(tree)
+		go func() {
+			if client, err := session.wait(ctx); err == nil && client != nil {
+				_ = snapshot.sync(ctx, client)
+			}
+		}()
+	})
+}
+
+func (w *workbench) goActions(editorRequired func(locales.Messages) string) actionCatalog {
+	quickDocShortcut := "f1"
+	var quickDocAliases []string
+	if w.cx.Env().OS() == core.OSMacOS {
+		quickDocAliases = []string{"ctrl+j"}
+	} else {
+		quickDocShortcut = "ctrl+q"
+	}
+	hierarchyReason := func(tr locales.Messages) string {
+		if why := editorRequired(tr); why != "" {
+			return why
+		}
+		tab := w.active.Get()
+		tree := w.project.Get()
+		if !goFile(tab.path.Get()) && !w.usesUnifiedLSP(tree, tab) {
+			return tr.RequiresGoFile()
+		}
+		if tree == nil || tree.tools == nil {
+			return tr.ProjectRestricted()
+		}
+		return ""
+	}
+	return actionCatalog{
+		{id: quickDocumentationID, label: locales.Messages.SettingsQuickDocumentation, menu: locales.Messages.CodeMenu,
+			shortcut: quickDocShortcut, otherKeys: quickDocAliases, keyWhen: core.KeyAlways, editorOnly: true, reason: func(tr locales.Messages) string {
+				if why := editorRequired(tr); why != "" {
+					return why
+				}
+				tab := w.active.Get()
+				tree := w.project.Get()
+				if !goFile(tab.path.Get()) && !w.usesUnifiedLSP(tree, tab) {
+					return tr.RequiresGoFile()
+				}
+				if tree == nil || tree.tools == nil {
+					return tr.ProjectRestricted()
+				}
+				return ""
+			}, run: w.showGoDocumentation},
+		{id: codeVisionID, label: locales.Messages.CodeVision, menu: locales.Messages.ViewMenu,
+			checked: w.codeVisionEnabled,
+			run:     func() { w.setCodeVisionEnabled(!w.codeVisionEnabled()) }},
+		{id: goDeclarationID, label: locales.Messages.GoDeclaration, menu: locales.Messages.NavigateMenu,
+			shortcut: "mod+b", keyWhen: core.KeyAlways, editorOnly: true, reason: func(tr locales.Messages) string {
+				if why := editorRequired(tr); why != "" {
+					return why
+				}
+				tab := w.active.Get()
+				if tab.disk == nil || tab.disk.Kind != workspace.TextFile {
+					return tr.RequiresDeclarationFile()
+				}
+				return ""
+			}, run: w.goToDeclaration},
+		{id: callHierarchyID, label: locales.Messages.CallHierarchy, menu: locales.Messages.NavigateMenu,
+			shortcut: "ctrl+alt+h", keyWhen: core.KeyAlways, editorOnly: true, reason: hierarchyReason,
+			run: func() { w.showGoHierarchy(gols.CallHierarchy) }},
+		{id: typeHierarchyID, label: locales.Messages.TypeHierarchy, menu: locales.Messages.NavigateMenu,
+			shortcut: "ctrl+h", keyWhen: core.KeyAlways, editorOnly: true, reason: hierarchyReason,
+			run: func() { w.showGoHierarchy(gols.TypeHierarchy) }},
+		{id: reformatGoID, label: locales.Messages.ReformatCode, menu: locales.Messages.CodeMenu,
+			shortcut: "mod+alt+l", keyWhen: core.KeyAlways, editorOnly: true, reason: func(tr locales.Messages) string {
+				if why := editorRequired(tr); why != "" {
+					return why
+				}
+				if !w.isFormatSupportedFile(w.project.Get(), w.active.Get()) {
+					return tr.RequiresFormatFile()
+				}
+				return ""
+			}, run: w.reformatActive},
+		{id: goCompletionID, label: locales.Messages.BasicCompletion, menu: locales.Messages.CodeMenu,
+			shortcut: "ctrl+space", keyWhen: core.KeyAlways, editorOnly: true, reason: func(tr locales.Messages) string {
+				if why := editorRequired(tr); why != "" {
+					return why
+				}
+				tab := w.active.Get()
+				path := tab.path.Get()
+				if !goFile(path) && !workspace.IsGraphQLFile(path) && !w.usesUnifiedLSP(w.project.Get(), tab) {
+					return tr.RequiresCompletionFile()
+				}
+				return ""
+			}, run: func() { w.active.Get().ref.ShowCompletions() }},
+		{id: goFindUsagesID, label: locales.Messages.GoFindUsages, menu: locales.Messages.EditMenu,
+			shortcut: "alt+f7", keyWhen: core.KeyAlways, editorOnly: true, reason: func(tr locales.Messages) string {
+				if why := editorRequired(tr); why != "" {
+					return why
+				}
+				tab := w.active.Get()
+				if !goFile(tab.path.Get()) && !w.usesUnifiedLSP(w.project.Get(), tab) {
+					return tr.RequiresGoFile()
+				}
+				return ""
+			}, run: w.findGoUsages},
+		{id: goIntentionsID, label: locales.Messages.ShowContextActions, menu: locales.Messages.CodeMenu,
+			shortcut: "alt+enter", keyWhen: core.KeyAlways, editorOnly: true, reason: w.contextActionsReason, run: w.goIntentions},
+	}
+}
+
+func (w *workbench) goToDeclaration() {
+	tree, tab := w.project.Get(), w.active.Get()
+	if tree == nil || tab == nil {
+		return
+	}
+	w.goToDeclarationAt(tree, tab, tab.caret.Get(), false)
+}
+
+func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position editor.Position, fromPress bool) {
+	if tree == nil || tab == nil {
+		return
+	}
+	path := tab.path.Get()
+	if isHTTPRequestFile(path) || workspace.IsGraphQLFile(path) {
+		trigger := editor.DefinitionKey
+		if fromPress {
+			trigger = editor.DefinitionPress
+		}
+		w.goEditorDeclaration(tab, editor.DefinitionRequest{Position: position, Trigger: trigger})
+		return
+	}
+	if w.tryPythonNavigation(tree, tab) {
+		return
+	}
+	if w.usesUnifiedLSP(tree, tab) {
+		w.lspGoToDeclarationAt(tree, tab, position, fromPress)
+		return
+	}
+	if !goFile(path) && editorLanguage(tab.fileType) != "go" {
+		w.fallbackGoToDeclarationAt(tree, tab, position, fromPress)
+		return
+	}
+	if tree.tools == nil || !tree.trusted.Get() {
+		w.fallbackGoToDeclarationAt(tree, tab, position, fromPress)
+		return
+	}
+	w.request++
+	request := w.request
+	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
+	withGoDocument(w, tab, func(client *gols.Client, ctx context.Context, path string) ([]gols.Location, error) {
+		locs, err := client.Definition(ctx, path, workspace.Position(position))
+		if (err != nil || len(locs) == 0) && ctx.Err() == nil {
+			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+				return fallback, nil
+			}
+		}
+		return locs, err
+	}, func(locations []gols.Location, err error) {
+		if w.request != request || (!fromPress && tab.caret.Get() != position) || w.openDialog.Get() != "" {
+			return
+		}
+		tr := locales.For(w.cx)
+		if err != nil {
+			w.fileError.Set(w.goLanguageError(tr, err))
+			return
+		}
+		switch len(locations) {
+		case 0:
+			w.fileError.Set(tr.NoGoDeclaration())
+		case 1:
+			at := locations[0]
+			if at.Path == tab.path.Get() && comparePosition(editor.Position(at.Start), position) <= 0 && comparePosition(position, editor.Position(at.End)) < 0 {
+				w.findGoUsages()
+			} else {
+				w.openSourceLocation(tree, at)
+			}
+		default:
+			w.showSourceLocations(tree, locations)
+		}
+	})
+}
+
+func (w *workbench) goCodeDeclaration(tab *buffer, location editor.DefinitionRequest) {
+	tree := w.project.Get()
+	if tree == nil || w.openDialog.Get() != "" || tab.composing.Get() {
+		return
+	}
+	hover := location.Trigger == editor.DefinitionHover
+	if !hover {
+		if w.active.Get() != tab {
+			if tab.group.active.Get() != tab {
+				return
+			}
+			w.activateTab(tab, false)
+		}
+		w.goToDeclarationAt(tree, tab, location.Position, location.Trigger == editor.DefinitionPress)
+		return
+	}
+	if tab != w.active.Get() {
+		return
+	}
+	word := location.Range
+	if word.Start == word.End {
+		word = symbolRangeAt(tab.text, workspace.Position(location.Position))
+	}
+	if word.Start == word.End || !isNavigableHoverToken(tab.fileType, tab.text, word) {
+		w.clearDefinitionLink(tab)
+		return
+	}
+	version, path := tab.version.Get(), tab.path.Get()
+	seq, cached, navigable := w.beginDefinitionHover(tab, version, word)
+	if cached {
+		if navigable {
+			w.presentDefinitionLink(tab, location.ID, seq, word)
+		} else {
+			w.clearDefinitionLink(tab)
+		}
+		return
+	}
+	navSnap := w.snapshotSymbolNavigation(tree, tab, location.Position)
+	var session *goSession
+	var snapshot goSnapshot
+	tools := tree.ctx
+	sessionReady := false
+	if tree.tools != nil && tree.trusted.Get() {
+		session = w.startGoSession(tree)
+		snapshot = w.goDocuments(tree)
+		tools = tree.tools
+		if session != nil {
+			select {
+			case <-session.ready:
+				sessionReady = true
+			default:
+			}
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(tools, 8*time.Second)
+		defer cancel()
+		found := false
+		if !sessionReady && ctx.Err() == nil {
+			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+				found = true
+			}
+		}
+		if !found && session != nil {
+			if client, err := session.wait(ctx); err == nil && snapshot.sync(ctx, client) == nil {
+				if locs, err := client.Definition(ctx, path, workspace.Position(location.Position)); err == nil && len(locs) > 0 {
+					found = true
+				}
+			}
+		}
+		if !found && sessionReady && ctx.Err() == nil {
+			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+				found = true
+			}
+		}
+		w.cx.Post(func() {
+			if w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get() {
+				return
+			}
+			w.cacheDefinitionHover(tab, version, word, found)
+			if found {
+				w.presentDefinitionLink(tab, location.ID, seq, word)
+			}
+		})
+	}()
+}
+
+func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, position editor.Position, fromPress bool) {
+	if tree == nil || tab == nil {
+		return
+	}
+	w.request++
+	req := w.request
+	version := tab.version.Get()
+	path := tab.path.Get()
+	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
+	w.fileError.Set("")
+	go func() {
+		ctx, cancel := context.WithTimeout(tree.ctx, 10*time.Second)
+		defer cancel()
+		sources := resolveLocalSymbolDefinitions(ctx, navSnap)
+		w.cx.Post(func() {
+			if w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.path.Get() != path || w.openDialog.Get() != "" {
+				return
+			}
+			if !fromPress && tab.caret.Get() != position {
+				return
+			}
+			switch len(sources) {
+			case 0:
+				w.fileError.Set(locales.NoGoDeclaration(w.cx))
+			case 1:
+				w.openSourceLocation(tree, sources[0])
+			default:
+				w.showSourceLocations(tree, sources)
+			}
+		})
+	}()
+}
+
+func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.DefinitionRequest) {
+	tree := w.project.Get()
+	if tree == nil || w.openDialog.Get() != "" || tab.composing.Get() {
+		return
+	}
+	hover := location.Trigger == editor.DefinitionHover
+	if !hover {
+		if w.active.Get() != tab {
+			if tab.group.active.Get() != tab {
+				return
+			}
+			w.activateTab(tab, false)
+		}
+		w.fallbackGoToDeclarationAt(tree, tab, location.Position, location.Trigger == editor.DefinitionPress)
+		return
+	}
+	if tab != w.active.Get() {
+		return
+	}
+	word := location.Range
+	if word.Start == word.End {
+		word = symbolRangeAt(tab.text, workspace.Position(location.Position))
+	}
+	if word.Start == word.End || !isNavigableHoverToken(tab.fileType, tab.text, word) {
+		w.clearDefinitionLink(tab)
+		return
+	}
+	version, path := tab.version.Get(), tab.path.Get()
+	seq, cached, navigable := w.beginDefinitionHover(tab, version, word)
+	if cached {
+		if navigable {
+			w.presentDefinitionLink(tab, location.ID, seq, word)
+		} else {
+			w.clearDefinitionLink(tab)
+		}
+		return
+	}
+	navSnap := w.snapshotSymbolNavigation(tree, tab, location.Position)
+	go func() {
+		ctx, cancel := context.WithTimeout(tree.ctx, 5*time.Second)
+		defer cancel()
+		found := len(resolveLocalSymbolDefinitions(ctx, navSnap)) > 0
+		w.cx.Post(func() {
+			if w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get() {
+				return
+			}
+			w.cacheDefinitionHover(tab, version, word, found)
+			if found {
+				w.presentDefinitionLink(tab, location.ID, seq, word)
+			}
+		})
+	}()
+}
+
+func (w *workbench) reformatGo() {
+	tab, tree := w.active.Get(), w.project.Get()
+	if tab == nil || tree == nil || tree.tools == nil {
+		return
+	}
+	formatter := w.effectiveCodeStyle().Formatter
+	if !codeStylePathAllowed(tab.path.Get(), formatter) || formatterMarkersDisable(tab.text, formatter) {
+		return
+	}
+	if w.goFormatterStrict() {
+		text, path, version := tab.text, tab.path.Get(), tab.version.Get()
+		owner := tree.tools
+		go func() {
+			formatted, err := workspace.FormatGoSource(text, true)
+			w.cx.Post(func() {
+				if owner.Err() != nil || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+					tab.path.Get() != path || tab.composing.Get() || w.closing.Get() || w.confirming {
+					return
+				}
+				if err != nil {
+					w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+				} else if formatted != text {
+					tab.ref.Edit([]editor.Edit{editorReplacement(text, formatted)})
+				}
+			})
+		}()
+		return
+	}
+	withGoDocument(w, tab, (*gols.Client).Format, func(edits []workspace.TextEdit, err error) {
+		if err != nil {
+			w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+		} else if !tab.composing.Get() && !w.closing.Get() && !w.confirming {
+			tab.ref.Edit(workbenchTextEdits(edits))
+		}
+	})
+}
+
+func withGoDocument[T any](w *workbench, tab *buffer, query func(*gols.Client, context.Context, string) (T, error),
+	apply func(T, error)) {
+	tree := w.project.Get()
+	if tree == nil || tree.tools == nil {
+		return
+	}
+	tools := tree.tools
+	version, path := tab.version.Get(), tab.path.Get()
+	session := w.startGoSession(tree)
+	snapshot := w.goDocuments(tree)
+	w.fileError.Set("")
+	go func() {
+		ctx, cancel := context.WithTimeout(tools, 25*time.Second)
+		defer cancel()
+		client, err := session.wait(ctx)
+		if err == nil {
+			err = snapshot.sync(ctx, client)
+		}
+		var result T
+		if err == nil {
+			result, err = query(client, ctx, path)
+		}
+		w.cx.Post(func() {
+			if tree != w.project.Get() || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version {
+				return
+			}
+			apply(result, err)
+		})
+	}()
+}
+
+func (w *workbench) goLanguageError(tr locales.Messages, err error) string {
+	if errors.Is(err, gols.ErrUnavailable) {
+		return tr.GoLanguageMissing()
+	}
+	return tr.GoLanguageFailed(err.Error())
+}
+
+func (w *workbench) openSourceLocation(tree *projectTree, at workspace.SourceLocation) {
+	position := editor.Position(at.Start)
+	w.openEditor(tree.root, at.Path, editorOpening{position: &position, externalReadOnly: filepath.IsAbs(at.Path)})
+}
+
+func (w *workbench) showSourceLocations(tree *projectTree, locations []workspace.SourceLocation) {
+	if w.actionSearch != nil || w.openDialog.Get() != "" {
+		return
+	}
+	w.actionSearch = &actionSearch{
+		invoker: core.FocusedRef(w.cx), pane: w.pane.Get(), project: tree, locations: locations,
+		mode: core.NewSignal(w.cx, locationsScope),
+	}
+	w.openDialog.Set(findActionID)
+}

@@ -1,0 +1,1132 @@
+package workbench
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	pathpkg "path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/remoteserver"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
+)
+
+type remoteProjectSession struct {
+	server         remoteProjectService
+	profile        workspace.SSHProfileCredential
+	identity       string
+	hostKind       string
+	wslDistro      string
+	wslLauncher    string
+	dockerPath     string
+	container      workspace.RemoteDevContainer
+	cacheRoot      string
+	remotePath     string
+	baselines      map[string]string
+	drafts         map[string]remoteDraftSnapshot
+	draftConflicts map[string]bool
+	ownerCancel    context.CancelFunc
+
+	mu           sync.Mutex
+	syncMu       sync.Mutex
+	draftWriteMu sync.Mutex
+	tree         *projectTree
+	ctx          context.Context
+	cancel       context.CancelFunc
+	watches      map[string]context.CancelFunc
+	trusted      bool
+	trustKnown   bool
+	protected    map[string]bool
+	preferences  remoteDevelopmentPreferences
+	ports        map[int]remotePortHandle
+	closed       bool
+}
+
+type remoteProjectSaveError struct{ err error }
+
+type remotePortHandle struct {
+	forward workspace.RemotePortForward
+	cancel  context.CancelFunc
+}
+
+type remotePortEntry struct {
+	remotePort int
+	localPort  int
+}
+
+func (e *remoteProjectSaveError) Error() string { return e.err.Error() }
+
+func (e *remoteProjectSaveError) Unwrap() error { return e.err }
+
+type remoteProjectCacheMetadata struct {
+	Version            int    `json:"version"`
+	Identity           string `json:"identity"`
+	SSHConfigurationID string `json:"sshConfigurationID"`
+	HostKind           string `json:"hostKind,omitempty"`
+	LocalPath          string `json:"localPath,omitempty"`
+	WSLDistro          string `json:"wslDistro,omitempty"`
+	ProjectPath        string `json:"projectPath"`
+}
+
+type remoteProjectService interface {
+	OpenProject(context.Context, string) (remoteserver.ProjectInfo, error)
+	ListDirectory(context.Context, string) ([]remoteserver.DirectoryEntry, error)
+	WatchDirectory(context.Context, string, func([]remoteserver.DirectoryEntry)) error
+	ReadFile(context.Context, string) (remoteserver.FileContent, error)
+	SetProjectTrusted(context.Context, bool) error
+	WriteFile(context.Context, string, string, []byte) (remoteserver.WriteFileResult, error)
+	RunGo(context.Context, workspace.GoTask, func(workspace.GoEvent)) error
+	StartGoLanguageService(context.Context) (io.ReadWriteCloser, error)
+	StartGoDebug(context.Context, workspace.GoTask) (workspace.RemoteDebugTarget, error)
+	StopRemoteTool(context.Context, string) error
+	ForwardPort(context.Context, int, int) (workspace.RemotePortForward, error)
+	HostResources(context.Context) (remoteserver.HostResourceSnapshot, error)
+	Close() error
+}
+
+func (s *remoteProjectSession) startGoLanguageService(ctx context.Context) (io.ReadWriteCloser, error) {
+	if err := s.syncTrust(ctx); err != nil {
+		return nil, err
+	}
+	return s.server.StartGoLanguageService(ctx)
+}
+
+func (s *remoteProjectSession) startGoDebug(ctx context.Context, task workspace.GoTask) (workspace.RemoteDebugTarget, error) {
+	operationContext, cancel := s.operationContext(ctx)
+	defer cancel()
+	if err := s.syncTrust(operationContext); err != nil {
+		return workspace.RemoteDebugTarget{}, err
+	}
+	s.mu.Lock()
+	tree, remoteRoot := s.tree, s.remotePath
+	s.mu.Unlock()
+	if tree == nil {
+		return workspace.RemoteDebugTarget{}, errors.New("remote project is not attached to the workbench")
+	}
+	prepared, err := tree.root.PrepareRemoteGoTask(task, remoteRoot)
+	if err != nil {
+		return workspace.RemoteDebugTarget{}, err
+	}
+	return s.server.StartGoDebug(operationContext, prepared)
+}
+
+func (w *workbench) connectRemoteProject() {
+	w.connectRemoteProjectWithPreferences(w.remoteDevelopment.Get())
+}
+
+func (w *workbench) connectRemoteProjectWithPreferences(preferences remoteDevelopmentPreferences) {
+	w.connectRemoteProjectWithPreferencesAttempt(preferences, false)
+}
+
+func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remoteDevelopmentPreferences, reconnect bool) {
+	if w.remoteConnectCancel != nil || w.confirming || w.closing.Get() {
+		return
+	}
+	preferences = normalizeRemoteDevelopmentPreferences(preferences, w.sshConfigurations.Get())
+	var profile workspace.SSHProfileCredential
+	var localFolder *workspace.Folder
+	var containerFolder, containerCanonical, cliPath, dockerPath, wslLauncher string
+	if preferences.HostKind == remoteDevelopmentDevContainer {
+		var err error
+		localFolder, containerFolder, containerCanonical, err = resolveDevContainerProjectFolder(preferences.ProjectPath)
+		if err != nil {
+			w.folderError.Set(err.Error())
+			w.showSettingsPage(remoteDevelopmentSettingsPage)
+			return
+		}
+		if err := w.projectTrust.Err(); err != nil {
+			w.folderError.Set(err.Error())
+			return
+		}
+		trusted, _ := w.projectTrust.Get().Decision(containerCanonical)
+		if !trusted {
+			w.trustPromptFor(containerCanonical, func() {
+				w.connectRemoteProjectWithPreferencesAttempt(preferences, reconnect)
+			})
+			return
+		}
+		devRes := w.toolchainManager().Resolve(toolchain.DevContainerSpec(), toolchain.ResolveOptions{ProjectRoot: containerCanonical})
+		if !devRes.Found {
+			w.folderError.Set(locales.For(w.cx).RemoteDevContainerCLIUnavailable())
+			w.showSettingsPage(remoteDevelopmentSettingsPage)
+			return
+		}
+		cliPath = devRes.Path
+		dockerPath, err = exec.LookPath("docker")
+		if err != nil {
+			w.folderError.Set(locales.For(w.cx).RemoteDevContainerDockerUnavailable())
+			w.showSettingsPage(remoteDevelopmentSettingsPage)
+			return
+		}
+		preferences.ProjectPath = containerFolder
+	} else if preferences.HostKind == remoteDevelopmentWSL {
+		var err error
+		if err := workspace.ValidateWSLDistroName(preferences.WSLDistro); err != nil {
+			w.folderError.Set(err.Error())
+			w.showSettingsPage(remoteDevelopmentSettingsPage)
+			return
+		}
+		wslLauncher, err = exec.LookPath("wsl.exe")
+		if err != nil {
+			w.folderError.Set(locales.For(w.cx).SettingsRemoteWSLUnavailable())
+			w.showSettingsPage(remoteDevelopmentSettingsPage)
+			return
+		}
+	} else {
+		var err error
+		profile, err = w.remoteDevelopmentCredential(preferences)
+		if err != nil {
+			w.folderError.Set(err.Error())
+			w.showSettingsPage(remoteDevelopmentSettingsPage)
+			return
+		}
+	}
+	w.projectRequest++
+	request := w.projectRequest
+	type localDraftState struct {
+		protected map[string]bool
+		baselines map[string]string
+		drafts    map[string]remoteDraftSnapshot
+	}
+	previousRemote := make(map[string]localDraftState)
+	for _, window := range *w.workbenches {
+		if tree := window.project.Get(); tree != nil && tree.remote != nil {
+			protected := tree.remoteProtectedDocuments()
+			tree.remote.mu.Lock()
+			state := previousRemote[tree.remote.identity]
+			if state.protected == nil {
+				state.protected = make(map[string]bool)
+				state.baselines = make(map[string]string)
+				state.drafts = make(map[string]remoteDraftSnapshot)
+			}
+			maps.Copy(state.protected, protected)
+			maps.Copy(state.baselines, tree.remote.baselines)
+			for _, tab := range window.allTabs() {
+				if tab.disk == nil || !tab.dirty.Get() || !filepath.IsLocal(tab.disk.Path) || tab.disk.Kind != workspace.TextFile {
+					continue
+				}
+				name := filepath.ToSlash(filepath.Clean(tab.disk.Path))
+				state.protected[name] = true
+				baseline := tree.remote.baselines[name]
+				state.drafts[name] = remoteDraftSnapshot{Path: name, Text: tab.text, Baseline: baseline,
+					Encoding: tab.encoding, Endings: tab.endings.Get(), HasBOM: tab.hasBOM, NativeToASCII: tab.nativeToASCII}
+			}
+			previousRemote[tree.remote.identity] = state
+			tree.remote.mu.Unlock()
+		}
+	}
+	ctx, cancel := context.WithCancel(w.cx.Context())
+	w.remoteConnectCancel = cancel
+	w.openingRecentProject.Set("remote:" + preferences.ProjectPath)
+	w.folderError.Set("")
+	go func() {
+		var server remoteProjectService
+		var project remoteserver.ProjectInfo
+		var identity, trustPath string
+		var wslSession *workspace.WSLRemoteSession
+		var containerSession *workspace.RemoteDevContainerSession
+		if preferences.HostKind == remoteDevelopmentDevContainer {
+			if _, err := localFolder.CanonicalPath(); err != nil {
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			container, err := workspace.ConnectRemoteDevContainer(ctx, cliPath, dockerPath, containerFolder, "")
+			if err != nil {
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			server = container
+			project, err = server.OpenProject(ctx, container.ProjectPath())
+			if err != nil {
+				_ = server.Close()
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			if err := server.SetProjectTrusted(ctx, true); err != nil {
+				_ = server.Close()
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			identity = remoteDevContainerIdentity(containerCanonical, "")
+			trustPath = containerCanonical
+			containerSession = container
+		} else if preferences.HostKind == remoteDevelopmentWSL {
+			wsl, err := workspace.ConnectRemoteWSL(ctx, wslLauncher, preferences.WSLDistro)
+			if err != nil {
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			wslSession = wsl
+			server = wsl
+			project, err = server.OpenProject(ctx, preferences.ProjectPath)
+			if err != nil {
+				_ = server.Close()
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			identity = remoteWSLIdentity(preferences.WSLDistro, project.Path)
+			trustPath = identity
+		} else {
+			remoteServer, err := workspace.ConnectRemoteGoServer(ctx, profile)
+			if err != nil {
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			server = remoteServer
+			project, err = server.OpenProject(ctx, preferences.ProjectPath)
+			if err != nil {
+				_ = server.Close()
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			identity = remoteProjectIdentity(profile.Configuration, project.Path)
+			trustPath = identity
+		}
+		cacheRoot := remoteProjectCachePath(w.cx.DataDir(), identity)
+		previous := previousRemote[identity]
+		drafts, draftErr := readRemoteDraftSnapshots(cacheRoot)
+		if draftErr != nil {
+			_ = server.Close()
+			cancel()
+			w.finishRemoteProjectConnect(request, draftErr, preferences, reconnect)
+			return
+		}
+		if previous.protected == nil {
+			previous.protected = make(map[string]bool)
+		}
+		for path, draft := range previous.drafts {
+			if err := writeRemoteDraftSnapshot(cacheRoot, draft); err != nil {
+				_ = server.Close()
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
+			drafts[path] = draft
+		}
+		for path := range drafts {
+			previous.protected[path] = true
+		}
+		session := &remoteProjectSession{server: server, profile: profile, identity: identity, hostKind: preferences.HostKind,
+			ownerCancel: cancel, remotePath: project.Path, cacheRoot: cacheRoot,
+			baselines: maps.Clone(previous.baselines), drafts: drafts, draftConflicts: make(map[string]bool),
+			watches: make(map[string]context.CancelFunc), protected: maps.Clone(previous.protected),
+			preferences: preferences, ports: make(map[int]remotePortHandle)}
+		if wslSession != nil {
+			session.wslDistro, session.wslLauncher = preferences.WSLDistro, wslLauncher
+		}
+		if containerSession != nil {
+			session.dockerPath, session.container = dockerPath, containerSession.ContainerInfo()
+		}
+		if session.baselines == nil {
+			session.baselines = make(map[string]string)
+		}
+		if session.protected == nil {
+			session.protected = make(map[string]bool)
+		}
+		if err := session.materialize(ctx, session.protected); err != nil {
+			session.close()
+			w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+			return
+		}
+		metadata := remoteProjectCacheMetadata{Version: 1, Identity: identity,
+			SSHConfigurationID: preferences.SSHConfigurationID, ProjectPath: project.Path}
+		if preferences.HostKind == remoteDevelopmentDevContainer {
+			metadata = remoteProjectCacheMetadata{Version: 2, Identity: identity, HostKind: remoteDevelopmentDevContainer,
+				LocalPath: containerFolder, ProjectPath: project.Path}
+		} else if preferences.HostKind == remoteDevelopmentWSL {
+			metadata = remoteProjectCacheMetadata{Version: 3, Identity: identity, HostKind: remoteDevelopmentWSL,
+				WSLDistro: preferences.WSLDistro, ProjectPath: project.Path}
+		}
+		if err := writeRemoteProjectCacheMetadata(cacheRoot, metadata); err != nil {
+			session.close()
+			w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+			return
+		}
+		root, err := workspace.OpenFolder(cacheRoot)
+		if err != nil {
+			session.close()
+			w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+			return
+		}
+		w.cx.Post(func() {
+			if request != w.projectRequest || w.closing.Get() {
+				w.remoteConnectCancel = nil
+				w.clearProjectOpening()
+				session.close()
+				return
+			}
+			w.remoteConnectCancel = nil
+			w.clearProjectOpening()
+			for _, window := range *w.workbenches {
+				for _, tab := range window.projectTabs.Get() {
+					if tree := tab.tree; tree != nil && tree.remote != nil && tree.remote.identity == identity {
+						previousSession := tree.remote
+						session.attach(tree)
+						previousSession.close()
+						if window.project.Get() != tree {
+							window.switchProjectTab(tab)
+						}
+						window.cx.CurrentWindow().Focus()
+						w.cx.Post(func() {
+							if window.project.Get() == tree {
+								window.syncProject(tree)
+							}
+						})
+						return
+					}
+				}
+			}
+			if w.projectTrust.Err() != nil {
+				session.close()
+				w.folderError.Set(w.projectTrust.Err().Error())
+				return
+			}
+			canonical := trustPath
+			afterOpen := func(_ *workbench, tree *projectTree) { session.attach(tree) }
+			open := func() { w.readProjectSession(request, root, canonical, afterOpen) }
+			openNewTab := func() { w.readProjectSessionWithMode(request, root, canonical, afterOpen, true) }
+			openNewWindow := func() {
+				session.close()
+				w.openProjectInWindow(root.Path, nil)
+			}
+			if _, decided := w.projectTrust.Get().Decision(canonical); decided {
+				if w.project.Get() != nil || w.lightEdit.Get() {
+					var tabHandler func()
+					if w.project.Get() != nil {
+						tabHandler = openNewTab
+					}
+					w.routeProjectOpenWithTab(root.Path, open, openNewWindow, tabHandler, session.close)
+				} else {
+					open()
+				}
+				return
+			}
+			openRemote := func() {
+				if w.project.Get() != nil || w.lightEdit.Get() {
+					var tabHandler func()
+					if w.project.Get() != nil {
+						tabHandler = openNewTab
+					}
+					w.routeProjectOpenWithTab(root.Path, open, openNewWindow, tabHandler, session.close)
+				} else {
+					open()
+				}
+			}
+			w.trustPromptForRemote(canonical, openRemote, func() {
+				session.close()
+				w.remoteConnectCancel = nil
+			})
+		})
+	}()
+}
+
+func shellQuoteRemotePath(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func remoteTerminalStartLine(directory string) string {
+	return "cd " + shellQuoteRemotePath(directory)
+}
+
+func (s *remoteProjectSession) terminalCommand(relativeDirectory string) ([]string, string, bool) {
+	remoteDirectory := s.remotePath
+	if relativeDirectory != "" {
+		if filepath.IsAbs(relativeDirectory) || !filepath.IsLocal(relativeDirectory) {
+			return nil, "", false
+		}
+		remoteDirectory = pathpkg.Join(remoteDirectory, filepath.ToSlash(filepath.Clean(relativeDirectory)))
+	}
+	switch s.hostKind {
+	case remoteDevelopmentWSL:
+		return []string{s.wslLauncher, "-d", s.wslDistro, "--cd", remoteDirectory}, "WSL: " + s.wslDistro, true
+	case remoteDevelopmentDevContainer:
+		return []string{s.dockerPath, "exec", "-it", "-u", s.container.User, "-w", remoteDirectory,
+			s.container.ContainerID, "/bin/sh", "-l"}, "Dev Container", true
+	default:
+		return nil, "", false
+	}
+}
+
+func (w *workbench) cancelRemoteProjectConnect() {
+	if w.remoteConnectCancel != nil {
+		w.remoteConnectCancel()
+		w.remoteConnectCancel = nil
+	}
+}
+
+func (w *workbench) remoteDevelopmentCredential(preferences remoteDevelopmentPreferences) (workspace.SSHProfileCredential, error) {
+	tr := locales.For(w.cx)
+	if preferences.SSHConfigurationID == "" {
+		return workspace.SSHProfileCredential{}, errors.New(tr.SettingsRemoteNoSSHConfigurations())
+	}
+	for _, configuration := range workspace.NormalizeSSHConfigurations(w.sshConfigurations.Get()) {
+		if configuration.ID != preferences.SSHConfigurationID {
+			continue
+		}
+		secret := ""
+		if configuration.Auth != workspace.SSHAuthenticationOpenSSH {
+			stored, found, err := w.cx.Secrets().Get(sshSecretAccount(configuration.ID, configuration.Auth))
+			if err != nil {
+				return workspace.SSHProfileCredential{}, err
+			}
+			if !found {
+				return workspace.SSHProfileCredential{}, fmt.Errorf("SSH profile %q has no saved credential", sshConfigurationName(configuration))
+			}
+			secret = stored
+		}
+		return workspace.SSHProfileCredential{Configuration: configuration, Secret: secret}, nil
+	}
+	return workspace.SSHProfileCredential{}, fmt.Errorf("SSH profile %q is no longer configured", preferences.SSHConfigurationID)
+}
+
+func (w *workbench) finishRemoteProjectConnect(request uint64, err error, preferences remoteDevelopmentPreferences, reconnect bool) {
+	w.cx.Post(func() {
+		if request != w.projectRequest || w.closing.Get() {
+			return
+		}
+		w.remoteConnectCancel = nil
+		w.clearProjectOpening()
+		if err != nil {
+			w.folderError.Set(locales.OpenFailed(w.cx, w.reason(err)))
+			if reconnect && preferences.ReconnectOnDisconnect {
+				w.cx.AfterFunc(5*time.Second, func() {
+					if !w.closing.Get() && w.remoteConnectCancel == nil {
+						w.connectRemoteProjectWithPreferencesAttempt(preferences, true)
+					}
+				})
+			}
+		}
+	})
+}
+
+func (w *workbench) openRemoteProjectCache(path, metadataPath string) {
+	if w.confirming || w.closing.Get() {
+		return
+	}
+	w.cancelRemoteProjectConnect()
+	w.projectRequest++
+	request := w.projectRequest
+	w.openingStartupProject.Set(path)
+	go func() {
+		metadata, err := readRemoteProjectCacheMetadata(metadataPath)
+		w.cx.Post(func() {
+			if request != w.projectRequest || w.closing.Get() {
+				return
+			}
+			w.clearProjectOpening()
+			if err != nil || remoteProjectCachePath(w.cx.DataDir(), metadata.Identity) != filepath.Clean(path) {
+				w.loadProject(path, false, nil, true)
+				return
+			}
+			preferences := w.remoteDevelopment.Get()
+			if metadata.HostKind == remoteDevelopmentDevContainer {
+				preferences.HostKind = remoteDevelopmentDevContainer
+				preferences.ProjectPath = metadata.LocalPath
+			} else if metadata.HostKind == remoteDevelopmentWSL {
+				preferences.HostKind = remoteDevelopmentWSL
+				preferences.WSLDistro = metadata.WSLDistro
+				preferences.ProjectPath = metadata.ProjectPath
+			} else {
+				preferences.HostKind = remoteDevelopmentSSH
+				preferences.SSHConfigurationID = metadata.SSHConfigurationID
+				preferences.ProjectPath = metadata.ProjectPath
+			}
+			w.connectRemoteProjectWithPreferences(preferences)
+		})
+	}()
+}
+
+func remoteProjectCacheMetadataPath(dataDirectory, projectPath string) (string, bool) {
+	root := filepath.Join(dataDirectory, "remote-workspaces")
+	relative, err := filepath.Rel(root, filepath.Clean(projectPath))
+	if err != nil || !filepath.IsLocal(relative) || len(relative) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(relative); err != nil {
+		return "", false
+	}
+	return filepath.Clean(projectPath) + ".json", true
+}
+
+func writeRemoteProjectCacheMetadata(cacheRoot string, metadata remoteProjectCacheMetadata) error {
+	path := cacheRoot + ".json"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	identifier := make([]byte, 8)
+	if _, err := rand.Read(identifier); err != nil {
+		return err
+	}
+	temporary := path + "." + hex.EncodeToString(identifier) + ".tmp"
+	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(temporary)
+		}
+	}()
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, path); err != nil {
+		return err
+	}
+	removeTemporary = false
+	return nil
+}
+
+func readRemoteProjectCacheMetadata(path string) (remoteProjectCacheMetadata, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return remoteProjectCacheMetadata{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > 16<<10 {
+		return remoteProjectCacheMetadata{}, errors.New("remote project metadata is not a regular bounded file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return remoteProjectCacheMetadata{}, err
+	}
+	var metadata remoteProjectCacheMetadata
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return remoteProjectCacheMetadata{}, err
+	}
+	switch metadata.Version {
+	case 1:
+		if metadata.Identity == "" || metadata.SSHConfigurationID == "" || metadata.ProjectPath == "" {
+			return remoteProjectCacheMetadata{}, errors.New("remote project metadata is incomplete")
+		}
+	case 2:
+		if metadata.Identity == "" || metadata.HostKind != remoteDevelopmentDevContainer || !filepath.IsAbs(metadata.LocalPath) ||
+			strings.ContainsAny(metadata.LocalPath, "\x00\r\n") || metadata.ProjectPath == "" {
+			return remoteProjectCacheMetadata{}, errors.New("remote project metadata is incomplete")
+		}
+	case 3:
+		if metadata.Identity == "" || metadata.HostKind != remoteDevelopmentWSL ||
+			workspace.ValidateWSLDistroName(metadata.WSLDistro) != nil || metadata.ProjectPath == "" {
+			return remoteProjectCacheMetadata{}, errors.New("remote project metadata is incomplete")
+		}
+	default:
+		return remoteProjectCacheMetadata{}, errors.New("remote project metadata version is unsupported")
+	}
+	return metadata, nil
+}
+
+func remoteProjectIdentity(configuration workspace.SSHConfiguration, projectPath string) string {
+	endpoint := fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s", configuration.Host, configuration.User,
+		configuration.Port, configuration.Auth, configuration.KeyFile)
+	digest := sha256.Sum256([]byte(endpoint))
+	return "remote://" + configuration.ID + "/" + hex.EncodeToString(digest[:]) + "/" + projectPath
+}
+
+func remoteWSLIdentity(distro, projectPath string) string {
+	return "wsl://" + distro + "/" + filepath.ToSlash(filepath.Clean(projectPath))
+}
+
+func remoteProjectCachePath(dataDirectory, identity string) string {
+	digest := sha256.Sum256([]byte(identity))
+	return filepath.Join(dataDirectory, "remote-workspaces", hex.EncodeToString(digest[:]))
+}
+
+func (s *remoteProjectSession) materialize(ctx context.Context, protected map[string]bool) error {
+	if err := os.MkdirAll(s.cacheRoot, 0o700); err != nil {
+		return err
+	}
+	return s.loadDirectory(ctx, ".", protected)
+}
+
+func (s *remoteProjectSession) loadDirectory(ctx context.Context, directory string, protected map[string]bool) error {
+	entries, err := s.server.ListDirectory(ctx, directory)
+	if err != nil {
+		return err
+	}
+	return s.syncDirectory(ctx, directory, entries, protected)
+}
+
+func remoteCacheRelative(name string) (string, error) {
+	if name == "" || name == "." || filepath.IsAbs(name) || filepath.VolumeName(name) != "" {
+		return "", fs.ErrInvalid
+	}
+	path := filepath.Clean(filepath.FromSlash(name))
+	if !filepath.IsLocal(path) || path == "." {
+		return "", fs.ErrInvalid
+	}
+	return path, nil
+}
+
+func writeRemoteCacheFile(root *os.Root, name string, data []byte) error {
+	directory := filepath.Dir(name)
+	if directory != "." {
+		if err := root.MkdirAll(directory, 0o700); err != nil {
+			return err
+		}
+	}
+	identifier := make([]byte, 8)
+	if _, err := rand.Read(identifier); err != nil {
+		return err
+	}
+	temporary := filepath.Join(directory, ".nativeidea-remote-"+hex.EncodeToString(identifier)+".tmp")
+	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = root.Remove(temporary)
+		}
+	}()
+	if _, err := io.Copy(file, bytes.NewReader(data)); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := root.Rename(temporary, name); err != nil {
+		return err
+	}
+	removeTemporary = false
+	return nil
+}
+
+func (s *remoteProjectSession) attach(tree *projectTree) {
+	if tree == nil || tree.ctx.Err() != nil {
+		s.close()
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.tree = tree
+	s.trusted, s.trustKnown = tree.trusted.Get(), true
+	s.ctx, s.cancel = context.WithCancel(tree.ctx)
+	tree.remote = s
+	s.mu.Unlock()
+	s.restoreDrafts(tree)
+	tree.remoteProtectedDocuments()
+	s.watchDrafts(tree)
+	s.startWatch(tree, ".")
+}
+
+func (s *remoteProjectSession) startWatch(tree *projectTree, directory string) {
+	s.mu.Lock()
+	if s.closed || s.ctx == nil || s.watches[directory] != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.watches[directory] = cancel
+	s.mu.Unlock()
+	go func() {
+		err := s.server.WatchDirectory(ctx, directory, func(entries []remoteserver.DirectoryEntry) {
+			tree.w.cx.Post(func() {
+				if tree.w.project.Get() != tree || tree.ctx.Err() != nil {
+					return
+				}
+				protected := tree.remoteProtectedDocuments()
+				go func() {
+					if err := s.syncDirectory(ctx, directory, entries, protected); err != nil {
+						s.reportWatchError(tree, err)
+						return
+					}
+					tree.w.cx.Post(func() {
+						if tree.w.project.Get() == tree && tree.ctx.Err() == nil {
+							tree.w.syncProject(tree)
+						}
+					})
+				}()
+			})
+		})
+		if err != nil && ctx.Err() == nil {
+			s.reportWatchError(tree, err)
+		}
+	}()
+}
+
+func (s *remoteProjectSession) syncDirectory(ctx context.Context, directory string, entries []remoteserver.DirectoryEntry, protected map[string]bool) error {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	root, err := os.OpenRoot(s.cacheRoot)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	directoryPath := "."
+	if directory != "." {
+		directoryPath, err = remoteCacheRelative(directory)
+		if err != nil {
+			return err
+		}
+		if err := root.MkdirAll(directoryPath, 0o700); err != nil {
+			return err
+		}
+	}
+	remoteNames := make(map[string]bool, len(entries))
+	remoteFiles := make(map[string]bool, len(entries))
+	remoteDirectories := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		remoteNames[entry.Name] = true
+		relative, err := remoteCacheRelative(entry.Path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir {
+			remoteDirectories[entry.Name] = true
+			if err := root.MkdirAll(relative, 0o700); err != nil {
+				return err
+			}
+			continue
+		}
+		remoteFiles[entry.Path] = true
+		if protected[entry.Path] {
+			s.mu.Lock()
+			draft, recovered := s.drafts[entry.Path]
+			baseline := s.baselines[entry.Path]
+			if baseline == "" && recovered {
+				baseline = draft.Baseline
+			}
+			s.mu.Unlock()
+			content, err := s.server.ReadFile(ctx, entry.Path)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			changed := errors.Is(err, fs.ErrNotExist) && baseline != ""
+			if err == nil {
+				changed = baseline == "" || content.SHA256 != baseline
+			}
+			s.mu.Lock()
+			if s.draftConflicts == nil {
+				s.draftConflicts = make(map[string]bool)
+			}
+			if changed {
+				s.draftConflicts[entry.Path] = true
+			} else {
+				delete(s.draftConflicts, entry.Path)
+			}
+			if s.baselines[entry.Path] == "" && recovered {
+				s.baselines[entry.Path] = draft.Baseline
+			}
+			s.mu.Unlock()
+			continue
+		}
+		content, err := s.server.ReadFile(ctx, entry.Path)
+		if err != nil {
+			return err
+		}
+		if err := writeRemoteCacheFile(root, relative, content.Data); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.baselines[entry.Path] = content.SHA256
+		s.mu.Unlock()
+	}
+	localEntries, err := fs.ReadDir(root.FS(), filepath.ToSlash(directoryPath))
+	if err != nil {
+		return err
+	}
+	for _, entry := range localEntries {
+		if !remoteNames[entry.Name()] {
+			entryPath := pathpkg.Join(directory, entry.Name())
+			if protected[entryPath] || entry.IsDir() && hasProtectedDescendant(protected, entryPath) {
+				continue
+			}
+			if entry.IsDir() {
+				s.cancelWatchesUnder(entryPath)
+			}
+			if err := root.RemoveAll(filepath.Join(directoryPath, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	prefix := ""
+	if directory != "." {
+		prefix = strings.TrimSuffix(directory, "/") + "/"
+	}
+	s.mu.Lock()
+	for remotePath := range s.baselines {
+		if !strings.HasPrefix(remotePath, prefix) {
+			continue
+		}
+		remainder := strings.TrimPrefix(remotePath, prefix)
+		if strings.Contains(remainder, "/") {
+			firstDirectory := strings.SplitN(remainder, "/", 2)[0]
+			if !remoteDirectories[firstDirectory] && !protected[remotePath] {
+				delete(s.baselines, remotePath)
+			}
+		} else if !remoteFiles[remotePath] && !protected[remotePath] {
+			delete(s.baselines, remotePath)
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func hasProtectedDescendant(protected map[string]bool, directory string) bool {
+	prefix := strings.TrimSuffix(directory, "/") + "/"
+	for path, keep := range protected {
+		if keep && strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *remoteProjectSession) reportWatchError(tree *projectTree, err error) {
+	tree.w.cx.Post(func() {
+		if tree.w.project.Get() != tree || tree.ctx.Err() != nil || tree.remote != s {
+			return
+		}
+		tree.w.folderError.Set(locales.OpenFailed(tree.w.cx, tree.w.reason(err)))
+		if s.preferences.ReconnectOnDisconnect {
+			tree.w.cx.AfterFunc(5*time.Second, func() {
+				if tree.w.project.Get() == tree && tree.remote == s && tree.ctx.Err() == nil && tree.w.remoteConnectCancel == nil {
+					tree.w.connectRemoteProjectWithPreferencesAttempt(s.preferences, true)
+				}
+			})
+		}
+	})
+}
+
+func (s *remoteProjectSession) saveDocument(ctx context.Context, document *workspace.Document, text string) (*workspace.Document, error) {
+	operationContext, cancel := s.operationContext(ctx)
+	defer cancel()
+	ctx = operationContext
+	if err := s.syncTrust(ctx); err != nil {
+		return nil, &remoteProjectSaveError{err: err}
+	}
+	remotePath := filepath.ToSlash(filepath.Clean(document.Path))
+	s.mu.Lock()
+	baseline := s.baselines[remotePath]
+	s.mu.Unlock()
+	if baseline == "" {
+		return nil, &remoteProjectSaveError{err: fmt.Errorf("remote baseline is unavailable for %s", document.Path)}
+	}
+	data, err := document.EncodedBytes(text)
+	if err != nil {
+		return document, &remoteProjectSaveError{err: err}
+	}
+	result, err := s.server.WriteFile(ctx, remotePath, baseline, data)
+	if err != nil {
+		s.mu.Lock()
+		if s.protected == nil {
+			s.protected = make(map[string]bool)
+		}
+		s.protected[remotePath] = true
+		s.mu.Unlock()
+		return document, &remoteProjectSaveError{err: err}
+	}
+	s.mu.Lock()
+	s.baselines[remotePath] = result.SHA256
+	delete(s.protected, remotePath)
+	delete(s.draftConflicts, remotePath)
+	s.mu.Unlock()
+	s.draftWriteMu.Lock()
+	removeErr := removeRemoteDraftSnapshot(s.cacheRoot, remotePath)
+	var savedDraft remoteDraftSnapshot
+	if removeErr != nil {
+		savedDraft = remoteDraftSnapshot{Path: remotePath, Text: text, Baseline: result.SHA256,
+			Encoding: document.Encoding, Endings: document.LineEndings, HasBOM: document.HasBOM,
+			NativeToASCII: document.NativeToASCII}
+		removeErr = writeRemoteDraftSnapshot(s.cacheRoot, savedDraft)
+	}
+	s.draftWriteMu.Unlock()
+	s.mu.Lock()
+	if removeErr == nil {
+		delete(s.drafts, remotePath)
+		delete(s.protected, remotePath)
+	} else if savedDraft.Path != "" {
+		if s.drafts == nil {
+			s.drafts = make(map[string]remoteDraftSnapshot)
+		}
+		s.drafts[remotePath] = savedDraft
+	}
+	s.mu.Unlock()
+	return document, nil
+}
+
+func (s *remoteProjectSession) runGo(ctx context.Context, task workspace.GoTask, emit func(workspace.GoEvent)) error {
+	operationContext, cancel := s.operationContext(ctx)
+	defer cancel()
+	ctx = operationContext
+	if err := s.syncTrust(ctx); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	tree, remoteRoot := s.tree, s.remotePath
+	s.mu.Unlock()
+	if tree == nil {
+		return errors.New("remote project is not attached to the workbench")
+	}
+	prepared, err := tree.root.PrepareRemoteGoTask(task, remoteRoot)
+	if err != nil {
+		return err
+	}
+	return s.server.RunGo(ctx, prepared, emit)
+}
+
+func (s *remoteProjectSession) forwardPort(ctx context.Context, remotePort int) (workspace.RemotePortForward, error) {
+	operationContext, cancel := s.operationContext(ctx)
+	if err := s.syncTrust(operationContext); err != nil {
+		cancel()
+		return nil, err
+	}
+	forward, err := s.server.ForwardPort(operationContext, remotePort, 0)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		cancel()
+		_ = forward.Close()
+		return nil, errors.New("remote project is closed")
+	}
+	if s.ports == nil {
+		s.ports = make(map[int]remotePortHandle)
+	}
+	s.ports[forward.LocalPort()] = remotePortHandle{forward: forward, cancel: cancel}
+	s.mu.Unlock()
+	return forward, nil
+}
+
+func (s *remoteProjectSession) stopForwardedPort(localPort int) {
+	s.mu.Lock()
+	port := s.ports[localPort]
+	delete(s.ports, localPort)
+	s.mu.Unlock()
+	if port.forward != nil {
+		port.cancel()
+		_ = port.forward.Close()
+	}
+}
+
+func (s *remoteProjectSession) operationContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	operation, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	session := s.ctx
+	s.mu.Unlock()
+	if session == nil {
+		return operation, cancel
+	}
+	stop := context.AfterFunc(session, cancel)
+	return operation, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (s *remoteProjectSession) syncTrust(ctx context.Context) error {
+	s.mu.Lock()
+	trusted, trustKnown := s.trusted, s.trustKnown
+	s.mu.Unlock()
+	if !trustKnown {
+		return errors.New("remote project is not attached to the workbench")
+	}
+	return s.server.SetProjectTrusted(ctx, trusted)
+}
+
+func (s *remoteProjectSession) setTrustState(trusted bool) {
+	s.mu.Lock()
+	s.trusted, s.trustKnown = trusted, true
+	s.mu.Unlock()
+}
+
+func (s *remoteProjectSession) close() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	if s.cancel != nil {
+		s.cancel()
+	}
+	for _, cancel := range s.watches {
+		cancel()
+	}
+	for port, forward := range s.ports {
+		delete(s.ports, port)
+		forward.cancel()
+		_ = forward.forward.Close()
+	}
+	server := s.server
+	cancel := s.ownerCancel
+	s.mu.Unlock()
+	go func() {
+		_ = server.Close()
+		if cancel != nil {
+			cancel()
+		}
+	}()
+}
+
+func (s *remoteProjectSession) cancelWatchesUnder(directory string) {
+	prefix := strings.TrimSuffix(directory, "/") + "/"
+	s.mu.Lock()
+	var cancel []context.CancelFunc
+	for path, stop := range s.watches {
+		if strings.HasPrefix(path, prefix) {
+			cancel = append(cancel, stop)
+			delete(s.watches, path)
+		}
+	}
+	s.mu.Unlock()
+	for _, stop := range cancel {
+		stop()
+	}
+}

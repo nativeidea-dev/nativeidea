@@ -1,0 +1,221 @@
+package icons
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image/png"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+func TestReleaseIconAssets(t *testing.T) {
+	err := fs.WalkDir(assets, "assets", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := assets.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if _, err = core.ParseSVG(data); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := ToolProject.SVG(false, 20).Size(); w != 20 || h != 20 {
+		t.Fatalf("Project stripe asset dimensions = %v × %v", w, h)
+	}
+	for _, dark := range []bool{false, true} {
+		mark := WelcomeMark.SVG(dark, 40)
+		if mark == nil {
+			t.Fatalf("WelcomeMark dark=%t resolved to nil", dark)
+		}
+		if w, h := mark.Size(); w != 40 || h != 40 {
+			t.Fatalf("WelcomeMark dark=%t dimensions = %v × %v, want 40 × 40", dark, w, h)
+		}
+		if data := svgSource(variant{WelcomeMark, dark, true}); bytes.Contains(data, []byte("currentColor")) {
+			t.Fatalf("WelcomeMark dark=%t was flattened to monochrome currentColor", dark)
+		}
+	}
+	if data := svgSource(variant{ToolProject, true, true}); !bytes.Contains(data, []byte("currentColor")) {
+		t.Fatal("monochrome stripe icon lost its inherited tint")
+	}
+	for _, name := range []Name{Folder, Library, SourceRoot} {
+		for _, dark := range []bool{false, true} {
+			suffix := ""
+			if dark {
+				suffix = "_dark"
+			}
+			want, err := assets.ReadFile("assets/" + string(name) + suffix + ".svg")
+			if err != nil {
+				t.Fatalf("read %s%s icon variant: %v", name, suffix, err)
+			}
+			if got := svgSource(variant{name, dark, false}); !bytes.Equal(got, want) {
+				t.Errorf("%s dark=%t does not resolve to its release asset", name, dark)
+			}
+		}
+	}
+	for path, want := range map[string]string{
+		"main.go": "go", "go.mod": "goMod", "go.work": "goWork",
+		"README.md": "markdown", "docker-compose.yml": "docker", "example.gradle.kts": "kotlinGradleScript",
+		"diagram.svg": "image", "dashboard.graphql": "graphql", "unknown.binary-extension": "unknown",
+	} {
+		if icon := File(path); !strings.HasSuffix(string(icon), "/"+want) || icon.SVG(true, 16) == nil {
+			t.Errorf("%s resolved to %s, want %s", path, icon, want)
+		}
+	}
+}
+
+func TestSpringBootIdeaIconsDarkAndLight(t *testing.T) {
+	for _, tc := range []struct {
+		name           Name
+		lightMustHave  []string
+		darkMustHave   []string
+	}{
+		{
+			name:          SpringBoot,
+			lightMustHave: []string{"#208A3C", "#4E5157", "#EBECF0"},
+			darkMustHave:  []string{"#57965C", "#CED0D6", "#43454A"},
+		},
+		{
+			name:          SpringBootApplication,
+			lightMustHave: []string{"#3574F0", "#208A3C", "#4E5157", "#EBECF0"},
+			darkMustHave:  []string{"#548AF7", "#57965C", "#CED0D6", "#43454A"},
+		},
+	} {
+		lightRaw := svgSource(variant{tc.name, false, false})
+		darkRaw := svgSource(variant{tc.name, true, false})
+		if bytes.Equal(lightRaw, darkRaw) {
+			t.Errorf("%s light and dark SVGs must be distinct theme-aware variants", tc.name)
+		}
+		for _, dark := range []bool{false, true} {
+			svg := tc.name.SVG(dark, 16)
+			if svg == nil {
+				t.Fatalf("%s dark=%t parsed to nil", tc.name, dark)
+			}
+			if w, h := svg.Size(); w != 16 || h != 16 {
+				t.Errorf("%s dark=%t size = %v×%v, want 16×16", tc.name, dark, w, h)
+			}
+		}
+		if bytes.Contains(lightRaw, []byte("currentColor")) || bytes.Contains(darkRaw, []byte("currentColor")) {
+			t.Errorf("%s must not flatten to monochrome currentColor", tc.name)
+		}
+		for _, token := range tc.lightMustHave {
+			if !bytes.Contains(lightRaw, []byte(token)) {
+				t.Errorf("%s light SVG missing expected color %s", tc.name, token)
+			}
+		}
+		for _, token := range tc.darkMustHave {
+			if !bytes.Contains(darkRaw, []byte(token)) {
+				t.Errorf("%s dark SVG missing expected color %s", tc.name, token)
+			}
+		}
+	}
+	if SpringBoot == SpringBootApplication {
+		t.Fatal("SpringBoot and SpringBootApplication must be distinct icon assets")
+	}
+}
+
+func TestAppIconAssetsZeroWhiteBorder(t *testing.T) {
+	assetsDir := filepath.Join("..", "..", "assets")
+
+	svgPath := filepath.Join(assetsDir, "Icon.svg")
+	svgData, err := os.ReadFile(svgPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", svgPath, err)
+	}
+	parsedSVG, err := core.ParseSVG(svgData)
+	if err != nil {
+		t.Fatalf("parse %s: %v", svgPath, err)
+	}
+	if w, h := parsedSVG.Size(); w != 1024 || h != 1024 {
+		t.Fatalf("Icon.svg dimensions = %v × %v, want 1024 × 1024", w, h)
+	}
+	if bytes.Contains(svgData, []byte("currentColor")) {
+		t.Fatal("Icon.svg should not rely on currentColor")
+	}
+
+	pngPath := filepath.Join(assetsDir, "Icon.png")
+	f, err := os.Open(pngPath)
+	if err != nil {
+		t.Fatalf("open %s: %v", pngPath, err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("decode %s: %v", pngPath, err)
+	}
+	b := img.Bounds()
+	if b.Dx() != 1024 || b.Dy() != 1024 {
+		t.Fatalf("Icon.png dimensions = %dx%d, want 1024x1024", b.Dx(), b.Dy())
+	}
+
+	// Verify fully transparent corners and Apple macOS 824x824 squircle bounds centered at (100,100).
+	for _, pt := range [][2]int{{0, 0}, {1023, 0}, {0, 1023}, {1023, 1023}, {50, 50}, {974, 50}, {50, 974}, {974, 974}} {
+		if _, _, _, a := img.At(pt[0], pt[1]).RGBA(); a != 0 {
+			t.Fatalf("Icon.png corner (%d,%d) alpha = %d, want 0 (transparent)", pt[0], pt[1], a>>8)
+		}
+	}
+
+	minX, minY, maxX, maxY := b.Max.X, b.Max.Y, b.Min.X, b.Min.Y
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			a8 := a >> 8
+			if a8 == 0 {
+				continue
+			}
+			if x < minX {
+				minX = x
+			}
+			if y < minY {
+				minY = y
+			}
+			if x > maxX {
+				maxX = x
+			}
+			if y > maxY {
+				maxY = y
+			}
+			// Any anti-aliased edge pixel or pixel adjacent to transparency must stay dark
+			// so the macOS Dock never shows a white border or light fringe.
+			isEdge := a8 < 255
+			if !isEdge && x > b.Min.X && x+1 < b.Max.X && y > b.Min.Y && y+1 < b.Max.Y {
+				_, _, _, aL := img.At(x-1, y).RGBA()
+				_, _, _, aR := img.At(x+1, y).RGBA()
+				_, _, _, aT := img.At(x, y-1).RGBA()
+				_, _, _, aB := img.At(x, y+1).RGBA()
+				isEdge = aL == 0 || aR == 0 || aT == 0 || aB == 0
+			}
+			if isEdge {
+				// RGBA() returns premultiplied 16-bit values; shifting >> 8 gives premultiplied 8-bit contribution.
+				maxChannel := max(r>>8, max(g>>8, bl>>8))
+				if maxChannel > 96 {
+					t.Fatalf("bright perimeter pixel at (%d,%d): premul RGB=(%d,%d,%d) A=%d (risks white fringe on dark Dock)",
+						x, y, r>>8, g>>8, bl>>8, a8)
+				}
+			}
+		}
+	}
+	if minX != 100 || minY != 100 || maxX != 923 || maxY != 923 {
+		t.Fatalf("Icon.png non-transparent bbox = (%d,%d)-(%d,%d), want (100,100)-(923,923) (824x824 macOS squircle)",
+			minX, minY, maxX, maxY)
+	}
+
+	icnsPath := filepath.Join(assetsDir, "Icon.icns")
+	icnsData, err := os.ReadFile(icnsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", icnsPath, err)
+	}
+	if len(icnsData) < 8 || string(icnsData[:4]) != "icns" || int(binary.BigEndian.Uint32(icnsData[4:8])) != len(icnsData) {
+		t.Fatalf("Icon.icns has invalid header or length (%d bytes)", len(icnsData))
+	}
+}

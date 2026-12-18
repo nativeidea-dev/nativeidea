@@ -1,0 +1,131 @@
+<!-- NativeIDEA brand mark (Option A: Folded Geometric N). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 100 100">
+  <defs>
+    <!-- Deep obsidian-graphite squircle surface with subtle studio depth -->
+    <linearGradient id="bg" x1="50.00" y1="5.00" x2="50.00" y2="95.00" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#11151D"/>
+      <stop offset="48%" stop-color="#161C27"/>
+      <stop offset="100%" stop-color="#202836"/>
+    </linearGradient>
+    <!-- Subtle dark metallic inner rim (zero bright white outer border) -->
+    <linearGradient id="innerRim" x1="50.00" y1="5.00" x2="50.00" y2="95.00" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#445064" stop-opacity="0.56"/>
+      <stop offset="35%" stop-color="#2C3546" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#333E52" stop-opacity="0.48"/>
+    </linearGradient>
+    <!-- Subtle ambient color bounce on the obsidian surface behind the N -->
+    <radialGradient id="ambientBlue" cx="36.50" cy="48.20" r="32.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3574F0" stop-opacity="0.16"/>
+      <stop offset="65%" stop-color="#2563EB" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ambientMint" cx="64.40" cy="53.60" r="32.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.14"/>
+      <stop offset="65%" stop-color="#14B8A6" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Facet 1: Left vertical pillar (cobalt blue, deeper under the upper fold) -->
+    <linearGradient id="leftPillar" x1="28.40" y1="30.20" x2="28.40" y2="77.00" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2454C8"/>
+      <stop offset="34%" stop-color="#3070EA"/>
+      <stop offset="72%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#458DFB"/>
+    </linearGradient>
+    <!-- Facet 2: Upper-left folded diagonal ribbon (cobalt -> azure -> cyan tip) -->
+    <linearGradient id="upperDiag" x1="24.80" y1="26.60" x2="61.70" y2="55.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4084FA"/>
+      <stop offset="36%" stop-color="#368BF2"/>
+      <stop offset="72%" stop-color="#2CA8E6"/>
+      <stop offset="100%" stop-color="#2DC5D8"/>
+    </linearGradient>
+    <!-- Facet 3: Right vertical pillar (vibrant mint top -> turquoise -> cerulean bottom) -->
+    <linearGradient id="rightPillar" x1="71.60" y1="23.00" x2="71.60" y2="69.80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#31E2C8"/>
+      <stop offset="40%" stop-color="#25CECA"/>
+      <stop offset="78%" stop-color="#22A8CC"/>
+      <stop offset="100%" stop-color="#1E8AC0"/>
+    </linearGradient>
+    <!-- Facet 4: Lower-right folded diagonal ribbon (azure tip -> aqua -> vibrant mint peak) -->
+    <linearGradient id="lowerDiag" x1="38.30" y1="44.60" x2="75.20" y2="73.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3A96F0"/>
+      <stop offset="38%" stop-color="#2AB6DA"/>
+      <stop offset="74%" stop-color="#26D1C6"/>
+      <stop offset="100%" stop-color="#30E4C8"/>
+    </linearGradient>
+
+    <!-- Seamless perpendicular fold cast shadows on pillars -->
+    <linearGradient id="foldShadowTop" x1="28.94" y1="33.66" x2="25.36" y2="39.06" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B193D" stop-opacity="0.54"/>
+      <stop offset="48%" stop-color="#0E214F" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#0E214F" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="foldShadowBot" x1="71.06" y1="66.34" x2="74.64" y2="60.94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#082436" stop-opacity="0.50"/>
+      <stop offset="48%" stop-color="#0A2E42" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0A2E42" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Delicate machined micro-bevel highlights -->
+    <linearGradient id="leftBevel" x1="28.40" y1="30.20" x2="28.40" y2="77.00" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.14"/>
+      <stop offset="65%" stop-color="#93C5FD" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.44"/>
+    </linearGradient>
+    <linearGradient id="rightBevel" x1="71.60" y1="23.00" x2="71.60" y2="69.80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A7F3D0" stop-opacity="0.46"/>
+      <stop offset="50%" stop-color="#99F6E4" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#67E8F9" stop-opacity="0.10"/>
+    </linearGradient>
+    <linearGradient id="upperCrease" x1="24.80" y1="26.60" x2="61.70" y2="55.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.62"/>
+      <stop offset="60%" stop-color="#7DD3FC" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#A5F3FC" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="lowerCrease" x1="38.30" y1="44.60" x2="75.20" y2="73.40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#67E8F9" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#99F6E4" stop-opacity="0.68"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Apple continuous squircle (dark obsidian perimeter, zero white border) -->
+  <path d="M95.00 50.00L95.00 64.04C95.00 72.96 95.00 77.41 93.48 82.21C91.58 87.45 87.45 91.58 82.21 93.48C77.41 95.00 72.96 95.00 64.04 95.00L35.96 95.00C27.04 95.00 22.59 95.00 17.79 93.48C12.55 91.58 8.42 87.45 6.52 82.21C5.00 77.41 5.00 72.96 5.00 64.04L5.00 35.96C5.00 27.04 5.00 22.59 6.52 17.79C8.42 12.55 12.55 8.42 17.79 6.52C22.59 5.00 27.04 5.00 35.96 5.00L64.04 5.00C72.96 5.00 77.41 5.00 82.21 6.52C87.45 8.42 91.58 12.55 93.48 17.79C95.00 22.59 95.00 27.04 95.00 35.96Z" fill="url(#bg)"/>
+  <!-- Subtle inset dark metallic rim -->
+  <path d="M93.80 50.00L93.80 64.30C93.80 72.79 93.80 77.04 92.35 81.61C90.54 86.60 86.60 90.54 81.61 92.35C77.04 93.80 72.79 93.80 64.30 93.80L35.70 93.80C27.21 93.80 22.96 93.80 18.39 92.35C13.40 90.54 9.46 86.60 7.65 81.61C6.20 77.04 6.20 72.79 6.20 64.30L6.20 35.70C6.20 27.21 6.20 22.96 7.65 18.39C9.46 13.40 13.40 9.46 18.39 7.65C22.96 6.20 27.21 6.20 35.70 6.20L64.30 6.20C72.79 6.20 77.04 6.20 81.61 7.65C86.60 9.46 90.54 13.40 92.35 18.39C93.80 22.96 93.80 27.21 93.80 35.70Z" fill="none" stroke="url(#innerRim)" stroke-width="1.00"/>
+  <!-- Ambient color glow on the obsidian surface -->
+  <path d="M95.00 50.00L95.00 64.04C95.00 72.96 95.00 77.41 93.48 82.21C91.58 87.45 87.45 91.58 82.21 93.48C77.41 95.00 72.96 95.00 64.04 95.00L35.96 95.00C27.04 95.00 22.59 95.00 17.79 93.48C12.55 91.58 8.42 87.45 6.52 82.21C5.00 77.41 5.00 72.96 5.00 64.04L5.00 35.96C5.00 27.04 5.00 22.59 6.52 17.79C8.42 12.55 12.55 8.42 17.79 6.52C22.59 5.00 27.04 5.00 35.96 5.00L64.04 5.00C72.96 5.00 77.41 5.00 82.21 6.52C87.45 8.42 91.58 12.55 93.48 17.79C95.00 22.59 95.00 27.04 95.00 35.96Z" fill="url(#ambientBlue)"/>
+  <path d="M95.00 50.00L95.00 64.04C95.00 72.96 95.00 77.41 93.48 82.21C91.58 87.45 87.45 91.58 82.21 93.48C77.41 95.00 72.96 95.00 64.04 95.00L35.96 95.00C27.04 95.00 22.59 95.00 17.79 93.48C12.55 91.58 8.42 87.45 6.52 82.21C5.00 77.41 5.00 72.96 5.00 64.04L5.00 35.96C5.00 27.04 5.00 22.59 6.52 17.79C8.42 12.55 12.55 8.42 17.79 6.52C22.59 5.00 27.04 5.00 35.96 5.00L64.04 5.00C72.96 5.00 77.41 5.00 82.21 6.52C87.45 8.42 91.58 12.55 93.48 17.79C95.00 22.59 95.00 27.04 95.00 35.96Z" fill="url(#ambientMint)"/>
+
+  <!-- Layered pure-vector ambient drop shadows under the folded N -->
+  <path d="M24.17 32.18 L35.87 25.25 L62.51 57.56 L35.15 39.47 L35.15 72.41 L24.17 78.71 Z" fill="#04070E" opacity="0.24"/>
+  <path d="M23.81 31.10 L35.51 24.17 L62.15 56.48 L34.79 38.39 L34.79 71.33 L23.81 77.63 Z" fill="#04070E" opacity="0.32"/>
+  <path d="M77.27 72.14 L65.57 79.07 L38.93 46.76 L66.29 64.85 L66.29 31.91 L77.27 25.61 Z" fill="#04070E" opacity="0.24"/>
+  <path d="M76.91 71.06 L65.21 77.99 L38.57 45.68 L65.93 63.77 L65.93 30.83 L76.91 24.53 Z" fill="#04070E" opacity="0.32"/>
+
+  <!-- Facet 1: Left vertical pillar -->
+  <path d="M23.45 30.02 L34.43 37.31 L34.43 70.25 L23.45 76.55 Z" fill="url(#leftPillar)"/>
+  <!-- Seamless perpendicular cast shadow from upper fold onto left vertical pillar -->
+  <path d="M23.45 30.02 L34.43 37.31 L34.43 70.25 L23.45 76.55 Z" fill="url(#foldShadowTop)"/>
+  <!-- Delicate machined inner-right bevel on left pillar -->
+  <path d="M34.43 37.31 L34.43 70.25 L23.45 76.55 L24.21 76.10 L33.66 69.80 L33.66 37.76 Z" fill="url(#leftBevel)"/>
+
+  <!-- Facet 2: Upper-left folded diagonal ribbon -->
+  <path d="M23.45 30.02 L35.15 23.09 L61.79 55.40 Z" fill="url(#upperDiag)"/>
+  <!-- Crisp specular edge highlights on upper fold -->
+  <path d="M23.45 30.02 L61.79 55.40" fill="none" stroke="url(#upperCrease)" stroke-width="0.25" stroke-linecap="round"/>
+  <path d="M23.45 30.02 L35.15 23.09 L61.79 55.40" fill="none" stroke="#93C5FD" stroke-opacity="0.28" stroke-width="0.16" stroke-linejoin="round"/>
+
+  <!-- Facet 3: Right vertical pillar -->
+  <path d="M76.55 23.45 L65.57 29.75 L65.57 62.69 L76.55 69.98 Z" fill="url(#rightPillar)"/>
+  <!-- Seamless perpendicular cast shadow from lower fold onto right vertical pillar -->
+  <path d="M76.55 23.45 L65.57 29.75 L65.57 62.69 L76.55 69.98 Z" fill="url(#foldShadowBot)"/>
+  <!-- Delicate machined inner-left bevel on right pillar -->
+  <path d="M76.55 23.45 L65.57 29.75 L65.57 62.69 L66.34 62.24 L66.34 30.20 L75.78 23.90 Z" fill="url(#rightBevel)"/>
+
+  <!-- Facet 4: Lower-right folded diagonal ribbon -->
+  <path d="M76.55 69.98 L64.85 76.91 L38.21 44.60 Z" fill="url(#lowerDiag)"/>
+  <!-- Crisp specular edge highlights on lower fold -->
+  <path d="M38.21 44.60 L76.55 69.98" fill="none" stroke="url(#lowerCrease)" stroke-width="0.25" stroke-linecap="round"/>
+  <path d="M38.21 44.60 L64.85 76.91 L76.55 69.98" fill="none" stroke="#99F6E4" stroke-opacity="0.32" stroke-width="0.16" stroke-linejoin="round"/>
+</svg>

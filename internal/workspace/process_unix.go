@@ -1,0 +1,69 @@
+//go:build unix
+
+package workspace
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+)
+
+func useProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+}
+
+func useProcessGroupWithGrace(cmd *exec.Cmd, grace time.Duration) func() {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var mu sync.Mutex
+	finished := false
+	var forceTimer *time.Timer
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		pid := cmd.Process.Pid
+		if grace <= 0 {
+			err := syscall.Kill(-pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		if err := syscall.Kill(-pid, syscall.SIGINT); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		mu.Lock()
+		if !finished {
+			forceTimer = time.AfterFunc(grace, func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if !finished {
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+				}
+			})
+		}
+		mu.Unlock()
+		return nil
+	}
+	return func() {
+		mu.Lock()
+		finished = true
+		if forceTimer != nil {
+			forceTimer.Stop()
+		}
+		mu.Unlock()
+	}
+}

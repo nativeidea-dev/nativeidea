@@ -1,0 +1,9 @@
+.nsgo/
+/dist/
+/nativeidea
+/nativeidea.exe
+.DS_Store
+.idea/
+.nativeidea/
+visual/
+

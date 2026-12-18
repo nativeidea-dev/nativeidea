@@ -1,0 +1,403 @@
+// Package plugins implements NativeIDEA's native plugin runtime, dual-manifest
+// packaging, Ed25519 signature & trust verification, safe read-only staging,
+// lifecycle management with automatic first-boot rollback and resident restart
+// semantics, and static community marketplace client over NSGo's nativeext ABI.
+package plugins
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
+	"github.com/nsgo-dev/nsgo/nativeext"
+	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/semver"
+
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+)
+
+const (
+	PluginManifestFileName    = "nativeidea-plugin.yaml"
+	NativeExtManifestFileName = "nativeext.yaml"
+	PluginManifestSchema      = 1
+)
+
+var (
+	ErrInvalidPluginManifest = errors.New("plugins: invalid nativeidea-plugin.yaml")
+	ErrIncompatibleIDE       = errors.New("plugins: plugin requires a newer NativeIDEA version")
+	ErrPluginNotFound        = errors.New("plugins: plugin not found")
+	ErrPluginRevoked         = errors.New("plugins: plugin is revoked")
+	ErrProjectUntrusted      = errors.New("plugins: project plugins are blocked in Restricted Mode")
+)
+
+var (
+	publisherPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}$`)
+	pluginIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}\.[a-z0-9][a-z0-9._-]{0,62}$`)
+)
+
+// PluginManifest is parsed from nativeidea-plugin.yaml inside a plugin package
+// or directory. It describes IDE metadata, activation triggers, and static
+// contributions that can be registered on startup without calling dlopen.
+type PluginManifest struct {
+	SchemaVersion    int               `yaml:"schema_version,omitempty" json:"schema_version,omitempty"`
+	ID               string            `yaml:"id" json:"id"`
+	Name             string            `yaml:"name" json:"name"`
+	Publisher        string            `yaml:"publisher" json:"publisher"`
+	Version          string            `yaml:"version" json:"version"`
+	MinIDEVersion    string            `yaml:"min_ide_version,omitempty" json:"min_ide_version,omitempty"`
+	Description      string            `yaml:"description,omitempty" json:"description,omitempty"`
+	Category         string            `yaml:"category,omitempty" json:"category,omitempty"`
+	Homepage         string            `yaml:"homepage,omitempty" json:"homepage,omitempty"`
+	Repository       string            `yaml:"repository,omitempty" json:"repository,omitempty"`
+	ReleaseNotes     string            `yaml:"release_notes,omitempty" json:"release_notes,omitempty"`
+	Permissions      []string          `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	ActivationEvents []string          `yaml:"activation_events,omitempty" json:"activation_events,omitempty"`
+	Contributes      StaticContributes `yaml:"contributes,omitempty" json:"contributes,omitempty"`
+}
+
+// StaticContributes lists contributions declared in nativeidea-plugin.yaml.
+type StaticContributes struct {
+	Actions        []ActionContribution        `yaml:"actions,omitempty" json:"actions,omitempty"`
+	ToolWindows    []ToolWindowContribution    `yaml:"tool_windows,omitempty" json:"tool_windows,omitempty"`
+	StatusBar      []StatusBarContribution     `yaml:"status_bar,omitempty" json:"status_bar,omitempty"`
+	UIThemes       []UIThemeContribution       `yaml:"ui_themes,omitempty" json:"ui_themes,omitempty"`
+	FileIconThemes []FileIconThemeContribution `yaml:"file_icon_themes,omitempty" json:"file_icon_themes,omitempty"`
+	ColorSchemes   []ColorSchemeContribution   `yaml:"color_schemes,omitempty" json:"color_schemes,omitempty"`
+	SettingsSchema []SettingsPageContribution  `yaml:"settings_schema,omitempty" json:"settings_schema,omitempty"`
+}
+
+type StatusBarContribution struct {
+	ID       string `yaml:"id" json:"id"`
+	Text     string `yaml:"text" json:"text"`
+	Tooltip  string `yaml:"tooltip,omitempty" json:"tooltip,omitempty"`
+	ActionID string `yaml:"action_id,omitempty" json:"action_id,omitempty"`
+}
+
+type ActionContribution struct {
+	ID              string   `yaml:"id" json:"id"`
+	Title           string   `yaml:"title" json:"title"`
+	Menu            string   `yaml:"menu,omitempty" json:"menu,omitempty"`
+	Shortcut        string   `yaml:"shortcut,omitempty" json:"shortcut,omitempty"`
+	Keywords        []string `yaml:"keywords,omitempty" json:"keywords,omitempty"`
+	Description     string   `yaml:"description,omitempty" json:"description,omitempty"`
+	RequiresProject bool     `yaml:"requires_project,omitempty" json:"requires_project,omitempty"`
+	EditorOnly      bool     `yaml:"editor_only,omitempty" json:"editor_only,omitempty"`
+}
+
+type ToolWindowContribution struct {
+	ID    string `yaml:"id" json:"id"`
+	Title string `yaml:"title" json:"title"`
+	Slot  string `yaml:"slot,omitempty" json:"slot,omitempty"`
+	Icon  string `yaml:"icon,omitempty" json:"icon,omitempty"`
+}
+
+type UIThemeContribution struct {
+	ID   string `yaml:"id" json:"id"`
+	Name string `yaml:"name" json:"name"`
+	Path string `yaml:"path" json:"path"`
+	Dark bool   `yaml:"dark,omitempty" json:"dark,omitempty"`
+}
+
+type FileIconThemeContribution struct {
+	ID   string `yaml:"id" json:"id"`
+	Name string `yaml:"name" json:"name"`
+	Path string `yaml:"path" json:"path"`
+}
+
+type ColorSchemeContribution struct {
+	ID   string `yaml:"id" json:"id"`
+	Name string `yaml:"name" json:"name"`
+	Path string `yaml:"path" json:"path"`
+}
+
+type SettingsPageContribution struct {
+	ID          string                    `yaml:"id" json:"id"`
+	Title       string                    `yaml:"title" json:"title"`
+	Description string                    `yaml:"description,omitempty" json:"description,omitempty"`
+	Fields      []pluginapi.SettingsField `yaml:"fields,omitempty" json:"fields,omitempty"`
+}
+
+// ParsePluginManifest strictly parses and validates nativeidea-plugin.yaml bytes.
+func ParsePluginManifest(data []byte) (*PluginManifest, error) {
+	var m PluginManifest
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&m); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPluginManifest, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("%w: unexpected trailing YAML document", ErrInvalidPluginManifest)
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// Validate checks required fields, publisher namespace binding, semver format,
+// activation events, and relative contribution paths.
+func (m *PluginManifest) Validate() error {
+	if m == nil {
+		return fmt.Errorf("%w: nil manifest", ErrInvalidPluginManifest)
+	}
+	if m.SchemaVersion == 0 {
+		m.SchemaVersion = PluginManifestSchema
+	}
+	if m.SchemaVersion != PluginManifestSchema {
+		return fmt.Errorf("%w: unsupported schema_version %d", ErrInvalidPluginManifest, m.SchemaVersion)
+	}
+	m.ID = strings.TrimSpace(strings.ToLower(m.ID))
+	m.Publisher = strings.TrimSpace(strings.ToLower(m.Publisher))
+	m.Name = strings.TrimSpace(m.Name)
+	m.Version = strings.TrimSpace(m.Version)
+	if !pluginIDPattern.MatchString(m.ID) {
+		return fmt.Errorf("%w: id %q must match <publisher>.<name>", ErrInvalidPluginManifest, m.ID)
+	}
+	prefix, _, _ := strings.Cut(m.ID, ".")
+	if m.Publisher == "" {
+		m.Publisher = prefix
+	}
+	if !publisherPattern.MatchString(m.Publisher) {
+		return fmt.Errorf("%w: invalid publisher %q", ErrInvalidPluginManifest, m.Publisher)
+	}
+	if prefix != m.Publisher {
+		return fmt.Errorf("%w: id %q does not belong to publisher namespace %q", ErrInvalidPluginManifest, m.ID, m.Publisher)
+	}
+	if m.Name == "" {
+		return fmt.Errorf("%w: name is required", ErrInvalidPluginManifest)
+	}
+	if m.Version == "" || !semver.IsValid(normalizeSemver(m.Version)) {
+		return fmt.Errorf("%w: invalid semver version %q", ErrInvalidPluginManifest, m.Version)
+	}
+	if m.MinIDEVersion != "" && !semver.IsValid(normalizeSemver(m.MinIDEVersion)) {
+		return fmt.Errorf("%w: invalid min_ide_version %q", ErrInvalidPluginManifest, m.MinIDEVersion)
+	}
+	for _, ev := range m.ActivationEvents {
+		if !validActivationEvent(ev) {
+			return fmt.Errorf("%w: unsupported activation_event %q", ErrInvalidPluginManifest, ev)
+		}
+	}
+	for _, a := range m.Contributes.Actions {
+		if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Title) == "" {
+			return fmt.Errorf("%w: contributed action requires id and title", ErrInvalidPluginManifest)
+		}
+	}
+	for _, tw := range m.Contributes.ToolWindows {
+		if strings.TrimSpace(tw.ID) == "" || strings.TrimSpace(tw.Title) == "" {
+			return fmt.Errorf("%w: contributed tool window requires id and title", ErrInvalidPluginManifest)
+		}
+	}
+	for _, sb := range m.Contributes.StatusBar {
+		if strings.TrimSpace(sb.ID) == "" {
+			return fmt.Errorf("%w: contributed status bar item requires id", ErrInvalidPluginManifest)
+		}
+	}
+	for _, th := range m.Contributes.UIThemes {
+		if strings.TrimSpace(th.ID) == "" || !isSafeRelPath(th.Path) {
+			return fmt.Errorf("%w: contributed ui_theme %q has invalid id or path", ErrInvalidPluginManifest, th.ID)
+		}
+	}
+	for _, ic := range m.Contributes.FileIconThemes {
+		if strings.TrimSpace(ic.ID) == "" || !isSafeRelPath(ic.Path) {
+			return fmt.Errorf("%w: contributed file_icon_theme %q has invalid id or path", ErrInvalidPluginManifest, ic.ID)
+		}
+	}
+	for _, cs := range m.Contributes.ColorSchemes {
+		if strings.TrimSpace(cs.ID) == "" || !isSafeRelPath(cs.Path) {
+			return fmt.Errorf("%w: contributed color_scheme %q has invalid id or path", ErrInvalidPluginManifest, cs.ID)
+		}
+	}
+	return nil
+}
+
+// CompatibleWithIDE checks whether currentIDEVersion satisfies m.MinIDEVersion.
+func (m *PluginManifest) CompatibleWithIDE(currentIDEVersion string) bool {
+	if m == nil || strings.TrimSpace(m.MinIDEVersion) == "" || strings.TrimSpace(currentIDEVersion) == "" {
+		return true
+	}
+	cur := normalizeSemver(currentIDEVersion)
+	minVer := normalizeSemver(m.MinIDEVersion)
+	if !semver.IsValid(cur) || !semver.IsValid(minVer) {
+		return true
+	}
+	return semver.Compare(cur, minVer) >= 0
+}
+
+// HasStartupActivation reports whether m explicitly declares onStartup.
+func (m *PluginManifest) HasStartupActivation() bool {
+	for _, ev := range m.ActivationEvents {
+		if ev == "onStartup" {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesCommand reports whether invoking actionID should lazily activate m.
+func (m *PluginManifest) MatchesCommand(actionID string) bool {
+	want := "onCommand:" + actionID
+	for _, ev := range m.ActivationEvents {
+		if ev == want {
+			return true
+		}
+	}
+	for _, a := range m.Contributes.Actions {
+		if a.ID == actionID {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesView reports whether opening viewID should lazily activate m.
+func (m *PluginManifest) MatchesView(viewID string) bool {
+	want := "onView:" + viewID
+	for _, ev := range m.ActivationEvents {
+		if ev == want {
+			return true
+		}
+	}
+	for _, tw := range m.Contributes.ToolWindows {
+		if tw.ID == viewID {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesLanguage reports whether opening a file of languageID should lazily activate m.
+func (m *PluginManifest) MatchesLanguage(languageID string) bool {
+	want := "onlanguage:" + strings.ToLower(strings.TrimSpace(languageID))
+	for _, ev := range m.ActivationEvents {
+		if strings.ToLower(ev) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesWorkspace reports whether any slash-normalized relative workspace file
+// satisfies an onWorkspaceContains:<glob> activation event.
+func (m *PluginManifest) MatchesWorkspace(relFiles []string) bool {
+	for _, ev := range m.ActivationEvents {
+		glob, ok := strings.CutPrefix(ev, "onWorkspaceContains:")
+		if !ok || glob == "" {
+			continue
+		}
+		for _, f := range relFiles {
+			clean := filepath.ToSlash(f)
+			if matched, _ := doublestar.Match(glob, clean); matched {
+				return true
+			}
+			if matched, _ := doublestar.Match(glob, filepath.Base(clean)); matched {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DualManifest bundles nativeidea-plugin.yaml with the optional strict
+// nativeext.yaml parsed via nativeext.ParseManifest.
+type DualManifest struct {
+	Plugin    *PluginManifest
+	NativeExt *nativeext.Manifest
+	Dir       string
+}
+
+// LoadDualManifest reads nativeidea-plugin.yaml and optional nativeext.yaml
+// from dir without loading or executing any native code.
+func LoadDualManifest(dir string) (*DualManifest, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	pluginBytes, err := os.ReadFile(filepath.Join(absDir, PluginManifestFileName))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read %s: %v", ErrInvalidPluginManifest, PluginManifestFileName, err)
+	}
+	pm, err := ParsePluginManifest(pluginBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	dm := &DualManifest{
+		Plugin: pm,
+		Dir:    absDir,
+	}
+
+	extPath := filepath.Join(absDir, NativeExtManifestFileName)
+	extBytes, err := os.ReadFile(extPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return dm, nil
+		}
+		return nil, err
+	}
+	em, err := nativeext.ParseManifest(extBytes)
+	if err != nil {
+		return nil, err
+	}
+	em.Dir = absDir
+	if em.ID != pm.ID {
+		return nil, fmt.Errorf("%w: nativeext.yaml id %q does not match nativeidea-plugin.yaml id %q",
+			ErrInvalidPluginManifest, em.ID, pm.ID)
+	}
+	if em.Version != pm.Version {
+		return nil, fmt.Errorf("%w: nativeext.yaml version %q does not match nativeidea-plugin.yaml version %q",
+			ErrInvalidPluginManifest, em.Version, pm.Version)
+	}
+	dm.NativeExt = em
+	return dm, nil
+}
+
+func validActivationEvent(ev string) bool {
+	if ev == "onStartup" {
+		return true
+	}
+	for _, prefix := range []string{"onCommand:", "onView:", "onLanguage:", "onWorkspaceContains:"} {
+		if rest, ok := strings.CutPrefix(ev, prefix); ok && strings.TrimSpace(rest) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeRelPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || strings.Contains(p, "\x00") {
+		return false
+	}
+	if len(p) >= 2 && p[1] == ':' {
+		return false
+	}
+	clean := filepath.Clean(filepath.FromSlash(p))
+	return clean != "." && clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
+}
+
+func normalizeSemver(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	return v
+}
+
+// CompareVersions compares two semver strings, returning -1, 0, or +1.
+func CompareVersions(a, b string) int {
+	sa, sb := normalizeSemver(a), normalizeSemver(b)
+	if semver.IsValid(sa) && semver.IsValid(sb) {
+		return semver.Compare(sa, sb)
+	}
+	return strings.Compare(a, b)
+}

@@ -1,0 +1,1237 @@
+package workbench
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nativeext"
+
+	"github.com/nativeidea-dev/nativeidea/internal/docking"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
+	"github.com/nativeidea-dev/nativeidea/locales"
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+)
+
+const (
+	pluginPanePrefix         = "plugin:"
+	pluginActionPrefix       = "toolwindow.plugin."
+	pluginSettingsPagePrefix = "plugins.ext."
+	notificationPlugins      = notificationGroup("plugins")
+)
+
+type pluginLiveAction struct {
+	pluginID string
+	req      pluginapi.RegisterActionRequest
+	cb       *nativeext.Callback
+}
+
+type pluginToolWindow struct {
+	pluginID string
+	id       string
+	paneID   string
+	actionID string
+	title    string
+	slot     docking.Slot
+	icon     icons.Name
+	root     *core.Signal[pluginapi.ViewNode]
+	cb       *nativeext.Callback
+	live     bool
+}
+
+type pluginStatusItem struct {
+	pluginID string
+	req      pluginapi.SetStatusBarItemRequest
+	live     bool
+	gen      uint64
+}
+
+type pluginUIThemeEntry struct {
+	pluginID string
+	id       string
+	theme    importedIdeaUITheme
+}
+
+type pluginFileIconThemeEntry struct {
+	pluginID string
+	id       string
+	theme    icons.FileIconTheme
+}
+
+type pluginSettingsPageEntry struct {
+	pluginID string
+	pageID   string
+	req      pluginapi.RegisterSettingsPageRequest
+}
+
+// pluginHost binds one nativeext.Host and plugins.Manager to a workbench root
+// scope and exposes NativeIDEA's versioned v1 host services.
+type pluginHost struct {
+	w               *workbench
+	host            *nativeext.Host
+	manager         *plugins.Manager
+	revision        *core.Signal[uint64]
+	statusRev       *core.Signal[uint64]
+	restartRequired *core.Signal[bool]
+
+	liveActions    map[string]pluginLiveAction
+	toolWindows    map[string]*pluginToolWindow
+	statusItems    map[string]pluginStatusItem
+	uiThemes       map[string]pluginUIThemeEntry
+	fileIconThemes map[string]pluginFileIconThemeEntry
+	settingsPages  map[string]pluginSettingsPageEntry
+	editor         *pluginEditorState
+	ext            *pluginExtV1State
+	statusGen      uint64
+
+	marketplaceIndex *core.Signal[*plugins.RegistryIndex]
+	marketplaceBusy  *core.Signal[bool]
+	marketplaceError *core.Signal[string]
+	marketplaceGen   uint64
+}
+
+func (w *workbench) initPlugins(cx *core.Scope) {
+	rootDir := ""
+	if dataDir := cx.DataDir(); dataDir != "" {
+		rootDir = filepath.Join(dataDir, "plugins")
+	}
+	ph := &pluginHost{
+		w:                w,
+		revision:         core.NewSignal[uint64](cx, 0),
+		statusRev:        core.NewSignal[uint64](cx, 0),
+		restartRequired:  core.NewSignal(cx, false),
+		liveActions:      make(map[string]pluginLiveAction),
+		toolWindows:      make(map[string]*pluginToolWindow),
+		statusItems:      make(map[string]pluginStatusItem),
+		uiThemes:         make(map[string]pluginUIThemeEntry),
+		fileIconThemes:   make(map[string]pluginFileIconThemeEntry),
+		settingsPages:    make(map[string]pluginSettingsPageEntry),
+		editor:           newPluginEditorState(cx),
+		ext:              newPluginExtV1State(cx),
+		marketplaceIndex: core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
+		marketplaceBusy:  core.NewSignal(cx, false),
+		marketplaceError: core.NewSignal(cx, ""),
+	}
+	w.plugins = ph
+	w.restartIDE = func() {
+		w.cx.Restart()
+	}
+
+	ph.host = nativeext.NewHost(cx, nativeext.HostOptions{})
+	cx.Cleanup(func() {
+		if ph.ext != nil {
+			ph.ext.drainAllTimers()
+		}
+	})
+	ph.registerServices()
+	ph.initManager(rootDir)
+
+	// Keep developer mode policy synced with persisted setting.
+	cx.Effect(func() {
+		allow := w.pluginDevMode.Get()
+		if ph.manager != nil {
+			ph.manager.SetAllowUnverified(allow)
+		}
+	})
+
+	// Sync project-scoped plugins whenever project or its trust state changes.
+	cx.Effect(func() {
+		tree := w.project.Get()
+		if ph.manager == nil {
+			return
+		}
+		if tree == nil {
+			_ = ph.manager.SyncProjectPlugins(context.Background(), "", false)
+			return
+		}
+		trusted := tree.trusted.Get()
+		root := tree.root.Path
+		_ = ph.manager.SyncProjectPlugins(context.Background(), root, trusted)
+	})
+
+	// Lazily activate plugins declaring onLanguage:<id> when active file changes.
+	cx.Effect(func() {
+		buf := w.active.Get()
+		if buf == nil || ph.manager == nil || buf.fileType == "" {
+			return
+		}
+		_ = ph.manager.TriggerLanguage(context.Background(), buf.fileType)
+	})
+}
+
+func (ph *pluginHost) initManager(rootDir string) {
+	policy := plugins.DefaultTrustPolicy()
+	policy.AllowUnverified = ph.w.pluginDevMode.Get()
+	ph.manager = plugins.NewManager(plugins.ManagerOptions{
+		RootDir:    rootDir,
+		Host:       ph.host,
+		IDEVersion: ph.w.appVersion,
+		Policy:     policy,
+		HTTPClient: ph.w.proxyHTTPClient(2 * time.Minute),
+		OnChange: func() {
+			if ph.w.cx.Disposed() {
+				return
+			}
+			ph.syncStaticContributions()
+			ph.restartRequired.Set(ph.manager.RestartRequired())
+			ph.bump()
+		},
+		OnRollback: func(ev plugins.RollbackEvent) {
+			if ph.w.cx.Disposed() {
+				return
+			}
+			tr := locales.For(ph.w.cx)
+			body := tr.PluginRollbackBody(ev.PluginID, ev.FailedVersion, ev.RolledBackTo, ev.Reason)
+			if ev.RolledBackTo == "" {
+				body = tr.PluginActivationFailed(ev.PluginID, ev.FailedVersion, ev.Reason)
+			}
+			ph.notifyPluginBalloon(icons.Warning, tr.PluginRollbackTitle(), body)
+		},
+		OnRestartRequired: func(pluginID, reason string) {
+			if ph.w.cx.Disposed() {
+				return
+			}
+			ph.restartRequired.Set(true)
+			tr := locales.For(ph.w.cx)
+			ph.notifyPluginBalloon(icons.Info, tr.PluginRestartRequiredTitle(), tr.PluginRestartRequiredBody(),
+				notificationAction{
+					label: tr.PluginRestartIDE(),
+					run:   ph.w.requestPluginRestart,
+				})
+		},
+		OnRevoked: func(ev plugins.RevokedEvent) {
+			if ph.w.cx.Disposed() {
+				return
+			}
+			tr := locales.For(ph.w.cx)
+			ph.notifyPluginBalloon(icons.Warning, tr.PluginRevokedTitle(), tr.PluginRevokedBody(ev.PluginID, ev.Reason))
+		},
+	})
+	if rootDir != "" {
+		_ = ph.manager.Startup(context.Background())
+	}
+}
+
+// resetRoot reinitializes the plugin manager on an isolated root directory
+// (used by headless and native tests).
+func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
+	ph.liveActions = make(map[string]pluginLiveAction)
+	ph.toolWindows = make(map[string]*pluginToolWindow)
+	ph.statusItems = make(map[string]pluginStatusItem)
+	ph.uiThemes = make(map[string]pluginUIThemeEntry)
+	ph.fileIconThemes = make(map[string]pluginFileIconThemeEntry)
+	ph.settingsPages = make(map[string]pluginSettingsPageEntry)
+	if ph.editor != nil {
+		ph.editor.reset()
+	}
+	if ph.ext != nil {
+		ph.ext.reset()
+	}
+	ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
+	ph.restartRequired.Set(false)
+	ph.marketplaceIndex.Set(nil)
+	ph.marketplaceError.Set("")
+	ph.initManager(rootDir)
+	ph.manager.SetPolicy(policy)
+	ph.bump()
+}
+
+func (ph *pluginHost) bump() {
+	if ph.w != nil && ph.w.actions != nil {
+		ph.w.actions = ph.w.registerActions()
+	}
+	ph.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (ph *pluginHost) notifyPluginBalloon(icon icons.Name, title, body string, actions ...notificationAction) {
+	if tree := ph.w.project.Get(); tree != nil {
+		ph.w.notifyGroup(tree, notificationPlugins, icon, title, body, actions...)
+	}
+}
+
+func (w *workbench) requestPluginRestart() {
+	if w.restartIDE != nil {
+		w.restartIDE()
+	}
+}
+
+// registerServices registers all five versioned NativeIDEA host services on
+// nativeext.Host with default ServiceOptions{ThreadSafe: false} so UI/signal
+// mutations run safely on the NSGo engine goroutine.
+func (ph *pluginHost) registerServices() {
+	opts := nativeext.ServiceOptions{ThreadSafe: false}
+
+	// 1. nativeidea.actions.v1
+	_ = ph.host.RegisterService(pluginapi.ServiceActions, pluginapi.MethodActionRegister, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterActionRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid register action payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			payload.Title = strings.TrimSpace(payload.Title)
+			if payload.ID == "" || payload.Title == "" || !req.HasCallback {
+				return nil, fmt.Errorf("action registration requires id, title, and callback")
+			}
+			actionID := payload.ID
+			_, cb, err := sctx.BindHandle(func() {
+				if cur, ok := ph.liveActions[actionID]; ok && cur.pluginID == req.ExtensionID {
+					delete(ph.liveActions, actionID)
+					ph.bump()
+				}
+			})
+			if err != nil {
+				return nil, err
+			}
+			ph.liveActions[actionID] = pluginLiveAction{
+				pluginID: req.ExtensionID,
+				req:      payload,
+				cb:       cb,
+			}
+			ph.bump()
+			return nil, nil
+		})
+
+	// 2. nativeidea.views.v1
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterToolWindowRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerToolWindow payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			payload.Title = strings.TrimSpace(payload.Title)
+			if payload.ID == "" || payload.Title == "" {
+				return nil, fmt.Errorf("tool window requires id and title")
+			}
+			twID := payload.ID
+			paneID := pluginPanePrefix + twID
+			_, cb, err := sctx.BindHandle(func() {
+				if cur, ok := ph.toolWindows[twID]; ok && cur.pluginID == req.ExtensionID {
+					if tree := ph.w.project.Get(); tree != nil {
+						ph.w.hideDock(tree, cur.paneID)
+						delete(tree.docks.contentRefs, cur.paneID)
+					}
+					delete(ph.toolWindows, twID)
+					ph.bump()
+				}
+			})
+			if err != nil {
+				return nil, err
+			}
+			tw, exists := ph.toolWindows[twID]
+			if !exists {
+				tw = &pluginToolWindow{
+					pluginID: req.ExtensionID,
+					id:       twID,
+					paneID:   paneID,
+					actionID: pluginActionPrefix + twID,
+					root:     core.NewSignalFunc(ph.w.cx, payload.Root, nil),
+				}
+				ph.toolWindows[twID] = tw
+			} else {
+				tw.pluginID = req.ExtensionID
+				tw.root.Set(payload.Root)
+			}
+			tw.title = payload.Title
+			tw.slot = parsePluginDockSlot(payload.Slot)
+			tw.icon = parsePluginIcon(payload.Icon)
+			tw.cb = cb
+			tw.live = true
+			ph.bump()
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewUpdateToolWindow, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.UpdateToolWindowRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid updateToolWindow payload: %w", err)
+			}
+			tw, ok := ph.toolWindows[strings.TrimSpace(payload.ID)]
+			if !ok || tw.pluginID != req.ExtensionID {
+				return nil, nativeext.ErrNotFound
+			}
+			if title := strings.TrimSpace(payload.Title); title != "" {
+				tw.title = title
+			}
+			tw.root.Set(payload.Root)
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewShowToolWindow, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.ShowToolWindowRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid showToolWindow payload: %w", err)
+			}
+			tw, ok := ph.toolWindows[strings.TrimSpace(payload.ID)]
+			if !ok {
+				return nil, nativeext.ErrNotFound
+			}
+			if tree := ph.w.project.Get(); tree != nil {
+				tree.docks.show(tw.paneID)
+				if payload.Focus {
+					ph.w.focusDock(tree, tw.paneID, func() {
+						if ref := tree.docks.contentRefs[tw.paneID]; ref != nil {
+							ref.Focus()
+						}
+					})
+				}
+			}
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewSetStatusBarItem, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.SetStatusBarItemRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid setStatusBarItem payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			if payload.ID == "" {
+				return nil, fmt.Errorf("status bar item requires id")
+			}
+			itemID := payload.ID
+			ph.statusGen++
+			gen := ph.statusGen
+			if _, _, err := sctx.BindHandle(func() {
+				if cur, ok := ph.statusItems[itemID]; ok && cur.pluginID == req.ExtensionID && cur.gen == gen {
+					delete(ph.statusItems, itemID)
+					ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			}); err != nil {
+				return nil, err
+			}
+			ph.statusItems[itemID] = pluginStatusItem{pluginID: req.ExtensionID, req: payload, live: true, gen: gen}
+			ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
+			return nil, nil
+		})
+
+	// 3. nativeidea.themes.v1
+	_ = ph.host.RegisterService(pluginapi.ServiceThemes, pluginapi.MethodThemeRegisterUI, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterUIThemeRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerUITheme payload: %w", err)
+			}
+			theme, err := buildPluginUITheme(payload)
+			if err != nil {
+				return nil, err
+			}
+			themeKey := pluginThemeKey(req.ExtensionID, payload.ID, theme.Name)
+			if _, _, err := sctx.BindHandle(func() {
+				if cur, ok := ph.uiThemes[themeKey]; ok && cur.pluginID == req.ExtensionID {
+					delete(ph.uiThemes, themeKey)
+					ph.fallbackUIThemeIfMissing()
+					ph.bump()
+				}
+			}); err != nil {
+				return nil, err
+			}
+			ph.uiThemes[themeKey] = pluginUIThemeEntry{
+				pluginID: req.ExtensionID,
+				id:       themeKey,
+				theme:    theme,
+			}
+			ph.bump()
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceThemes, pluginapi.MethodThemeRegisterFileIcon, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterFileIconThemeRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerFileIconTheme payload: %w", err)
+			}
+			theme, err := buildPluginFileIconTheme(payload)
+			if err != nil {
+				return nil, err
+			}
+			themeKey := pluginThemeKey(req.ExtensionID, payload.ID, theme.Name)
+			if _, _, err := sctx.BindHandle(func() {
+				if cur, ok := ph.fileIconThemes[themeKey]; ok && cur.pluginID == req.ExtensionID {
+					delete(ph.fileIconThemes, themeKey)
+					ph.fallbackFileIconThemeIfMissing()
+					ph.bump()
+				}
+			}); err != nil {
+				return nil, err
+			}
+			ph.fileIconThemes[themeKey] = pluginFileIconThemeEntry{
+				pluginID: req.ExtensionID,
+				id:       themeKey,
+				theme:    theme,
+			}
+			ph.bump()
+			return nil, nil
+		})
+
+	// 4. nativeidea.settings.v1
+	_ = ph.host.RegisterService(pluginapi.ServiceSettings, pluginapi.MethodSettingsRegisterPage, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterSettingsPageRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerPage payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			payload.Title = strings.TrimSpace(payload.Title)
+			if payload.ID == "" || payload.Title == "" {
+				return nil, fmt.Errorf("settings page requires id and title")
+			}
+			pageID := pluginSettingsPagePrefix + req.ExtensionID + "." + payload.ID
+			if _, _, err := sctx.BindHandle(func() {
+				if cur, ok := ph.settingsPages[pageID]; ok && cur.pluginID == req.ExtensionID {
+					delete(ph.settingsPages, pageID)
+					ph.bump()
+				}
+			}); err != nil {
+				return nil, err
+			}
+			ph.settingsPages[pageID] = pluginSettingsPageEntry{
+				pluginID: req.ExtensionID,
+				pageID:   pageID,
+				req:      payload,
+			}
+			ph.bump()
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceSettings, pluginapi.MethodSettingsGet, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.GetSettingRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, err
+			}
+			all := ph.w.pluginPreferences.Get()
+			scoped := all[req.ExtensionID]
+			val, found := scoped[payload.Key]
+			return json.Marshal(pluginapi.GetSettingResponse{Found: found, Value: val})
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceSettings, pluginapi.MethodSettingsSet, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.SetSettingRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, err
+			}
+			if err := ph.setScopedPreference(req.ExtensionID, payload.Key, payload.Value); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		})
+
+	// 5. nativeidea.notifications.v1
+	_ = ph.host.RegisterService(pluginapi.ServiceNotifications, pluginapi.MethodNotificationShowBalloon, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.ShowBalloonRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, err
+			}
+			icon := icons.Info
+			switch strings.ToLower(strings.TrimSpace(payload.Severity)) {
+			case pluginapi.SeveritySuccess:
+				icon = icons.Check
+			case pluginapi.SeverityWarning:
+				icon = icons.Warning
+			case pluginapi.SeverityError:
+				icon = icons.Error
+			}
+			var actions []notificationAction
+			if payload.ActionLabel != "" && payload.ActionID != "" {
+				actID := payload.ActionID
+				actions = append(actions, notificationAction{
+					label: payload.ActionLabel,
+					run:   func() { ph.w.runAction(actID) },
+				})
+			}
+			ph.notifyPluginBalloon(icon, payload.Title, payload.Body, actions...)
+			return nil, nil
+		})
+
+	// 6. nativeidea.editor.v1
+	ph.registerEditorServices(opts)
+
+	// 7-11. v1.x expanded services (projectview, vcs, tasks, languages, ui)
+	ph.registerExtV1Services(opts)
+}
+
+func (ph *pluginHost) setScopedPreference(pluginID, key string, value any) error {
+	return ph.w.pluginPreferences.Update(func(old map[string]map[string]any) map[string]map[string]any {
+		next := make(map[string]map[string]any, len(old)+1)
+		for k, v := range old {
+			next[k] = maps.Clone(v)
+		}
+		if next[pluginID] == nil {
+			next[pluginID] = make(map[string]any)
+		}
+		next[pluginID][key] = value
+		return next
+	})
+}
+
+// syncStaticContributions registers static themes, tool windows, and settings
+// schemas declared in nativeidea-plugin.yaml for enabled plugins (without
+// calling dlopen) and cleans up static entries for disabled/removed plugins.
+func (ph *pluginHost) syncStaticContributions() {
+	if ph.manager == nil {
+		return
+	}
+	list := ph.manager.List()
+	enabledSet := make(map[string]plugins.PluginStatus, len(list))
+	for _, ps := range list {
+		if ps.State.Enabled && ps.State.RevokedReason == "" && ps.State.PendingAction != plugins.PendingRemove {
+			enabledSet[ps.State.ID] = ps
+		}
+	}
+
+	// Remove static-only tool windows for disabled/removed plugins.
+	for id, tw := range ph.toolWindows {
+		if !tw.live {
+			if _, ok := enabledSet[tw.pluginID]; !ok {
+				if tree := ph.w.project.Get(); tree != nil {
+					ph.w.hideDock(tree, tw.paneID)
+					delete(tree.docks.contentRefs, tw.paneID)
+				}
+				delete(ph.toolWindows, id)
+			}
+		}
+	}
+
+	// Remove static themes/icons/settings for disabled/removed plugins.
+	uiChanged := false
+	for key, entry := range ph.uiThemes {
+		if strings.HasPrefix(key, "plugin-static:") {
+			if _, ok := enabledSet[entry.pluginID]; !ok {
+				delete(ph.uiThemes, key)
+				uiChanged = true
+			}
+		}
+	}
+	iconChanged := false
+	for key, entry := range ph.fileIconThemes {
+		if strings.HasPrefix(key, "plugin-static:") {
+			if _, ok := enabledSet[entry.pluginID]; !ok {
+				delete(ph.fileIconThemes, key)
+				iconChanged = true
+			}
+		}
+	}
+	for key, entry := range ph.settingsPages {
+		if _, ok := enabledSet[entry.pluginID]; !ok {
+			delete(ph.settingsPages, key)
+		}
+	}
+	for id, item := range ph.statusItems {
+		if !item.live {
+			if _, ok := enabledSet[item.pluginID]; !ok {
+				delete(ph.statusItems, id)
+			}
+		}
+	}
+
+	// Register static contributions from enabled plugins.
+	for id, ps := range enabledSet {
+		if ps.Manifest == nil {
+			continue
+		}
+		for _, twc := range ps.Manifest.Contributes.ToolWindows {
+			if _, exists := ph.toolWindows[twc.ID]; !exists {
+				ph.toolWindows[twc.ID] = &pluginToolWindow{
+					pluginID: id,
+					id:       twc.ID,
+					paneID:   pluginPanePrefix + twc.ID,
+					actionID: pluginActionPrefix + twc.ID,
+					title:    twc.Title,
+					slot:     parsePluginDockSlot(twc.Slot),
+					icon:     parsePluginIcon(twc.Icon),
+					root:     core.NewSignalFunc(ph.w.cx, pluginapi.ViewNode{Type: pluginapi.NodeColumn}, nil),
+					live:     false,
+				}
+			}
+		}
+		for _, th := range ps.Manifest.Contributes.UIThemes {
+			key := "plugin-static:" + id + ":" + th.ID
+			if _, exists := ph.uiThemes[key]; !exists && ps.StageDir != "" {
+				if raw, err := os.ReadFile(filepath.Join(ps.StageDir, filepath.FromSlash(th.Path))); err == nil {
+					if parsed, _, err := parseIdeaUITheme(raw, th.Name); err == nil {
+						ph.uiThemes[key] = pluginUIThemeEntry{pluginID: id, id: key, theme: parsed}
+					}
+				}
+			}
+		}
+		for _, ic := range ps.Manifest.Contributes.FileIconThemes {
+			key := "plugin-static:" + id + ":" + ic.ID
+			if _, exists := ph.fileIconThemes[key]; !exists && ps.StageDir != "" {
+				fullPath := filepath.Join(ps.StageDir, filepath.FromSlash(ic.Path))
+				if raw, err := os.ReadFile(fullPath); err == nil {
+					if parsed, err := icons.ParseFileIconThemePackage(filepath.Base(fullPath), raw); err == nil && len(parsed) > 0 {
+						theme := parsed[0]
+						if ic.Name != "" {
+							theme.Name = ic.Name
+						}
+						ph.fileIconThemes[key] = pluginFileIconThemeEntry{pluginID: id, id: key, theme: theme}
+					}
+				}
+			}
+		}
+		for _, sp := range ps.Manifest.Contributes.SettingsSchema {
+			pageID := pluginSettingsPagePrefix + id + "." + sp.ID
+			if _, exists := ph.settingsPages[pageID]; !exists {
+				ph.settingsPages[pageID] = pluginSettingsPageEntry{
+					pluginID: id,
+					pageID:   pageID,
+					req: pluginapi.RegisterSettingsPageRequest{
+						ID:          sp.ID,
+						Title:       sp.Title,
+						Description: sp.Description,
+						Fields:      sp.Fields,
+					},
+				}
+			}
+		}
+		for _, sb := range ps.Manifest.Contributes.StatusBar {
+			if _, exists := ph.statusItems[sb.ID]; !exists {
+				ph.statusItems[sb.ID] = pluginStatusItem{
+					pluginID: id,
+					req: pluginapi.SetStatusBarItemRequest{
+						ID:       sb.ID,
+						Text:     sb.Text,
+						Tooltip:  sb.Tooltip,
+						ActionID: sb.ActionID,
+					},
+					live: false,
+				}
+			}
+		}
+	}
+	ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
+
+	if uiChanged {
+		ph.fallbackUIThemeIfMissing()
+	}
+	if iconChanged {
+		ph.fallbackFileIconThemeIfMissing()
+	}
+}
+
+func (ph *pluginHost) fallbackUIThemeIfMissing() {
+	selected := ph.w.uiThemeID.Get()
+	if selected == "" {
+		return
+	}
+	merged := ph.w.mergedUIThemes(ph.w.customUIThemes.Get())
+	if !ideaUIThemeAvailable(selected, merged, ph.w.uiThemePlugins.Get()) {
+		_ = ph.w.uiThemeID.Set("")
+		if d := ph.w.settings; d != nil && d.appearance.Get().uiThemeID == selected {
+			d.appearance.Update(func(a appearancePreferences) appearancePreferences {
+				a.uiThemeID = ""
+				return a
+			})
+			d.savedAppearance.uiThemeID = ""
+		}
+	}
+}
+
+func (ph *pluginHost) fallbackFileIconThemeIfMissing() {
+	state := ph.w.fileIconThemes.Get()
+	if state.Selected == "" {
+		return
+	}
+	merged := ph.w.mergedFileIconThemes(state)
+	if _, ok := merged.Themes[state.Selected]; !ok {
+		state.Selected = ""
+		_ = ph.w.fileIconThemes.Set(state)
+		if d := ph.w.settings; d != nil && d.fileIconThemes.Get().Selected != "" {
+			if _, stillOk := ph.w.mergedFileIconThemes(d.fileIconThemes.Get()).Themes[d.fileIconThemes.Get().Selected]; !stillOk {
+				d.selectFileIconTheme("")
+				d.savedFileIconThemes.Selected = ""
+			}
+		}
+	}
+}
+
+// mergedUIThemes returns imported UI themes combined with active plugin UI themes.
+func (w *workbench) mergedUIThemes(base map[string]importedIdeaUITheme) map[string]importedIdeaUITheme {
+	if w.plugins != nil {
+		w.plugins.revision.Get()
+	}
+	if w.plugins == nil || len(w.plugins.uiThemes) == 0 {
+		return base
+	}
+	out := make(map[string]importedIdeaUITheme, len(base)+len(w.plugins.uiThemes))
+	maps.Copy(out, base)
+	for id, entry := range w.plugins.uiThemes {
+		out[id] = entry.theme
+	}
+	return out
+}
+
+// mergedFileIconThemes returns imported file icon themes combined with active plugin file icon themes.
+func (w *workbench) mergedFileIconThemes(base fileIconThemeSettings) fileIconThemeSettings {
+	if w.plugins != nil {
+		w.plugins.revision.Get()
+	}
+	if w.plugins == nil || len(w.plugins.fileIconThemes) == 0 {
+		return base
+	}
+	out := fileIconThemeSettings{
+		Selected: base.Selected,
+		Themes:   make(map[string]importedFileIconTheme, len(base.Themes)+len(w.plugins.fileIconThemes)),
+	}
+	maps.Copy(out.Themes, base.Themes)
+	for id, entry := range w.plugins.fileIconThemes {
+		if _, exists := out.Themes[id]; !exists {
+			out.Themes[id] = importedFileIconTheme{Theme: entry.theme}
+		}
+	}
+	return out
+}
+
+// pluginActions builds workbenchAction entries for all static and live plugin
+// commands and plugin tool windows.
+func (w *workbench) pluginActions(projectRequired func(locales.Messages) string) actionCatalog {
+	if w.plugins == nil || w.plugins.manager == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out actionCatalog
+
+	// 1. Live actions registered via nativeidea.actions.v1
+	liveIDs := make([]string, 0, len(w.plugins.liveActions))
+	for id := range w.plugins.liveActions {
+		liveIDs = append(liveIDs, id)
+	}
+	slices.Sort(liveIDs)
+	for _, id := range liveIDs {
+		act := w.plugins.liveActions[id]
+		seen[id] = struct{}{}
+		out = append(out, w.makePluginWorkbenchAction(act.req))
+	}
+
+	// 2. Static actions from enabled plugin manifests (enables lazy activation before dlopen!)
+	for _, ps := range w.plugins.manager.List() {
+		if !ps.State.Enabled || ps.State.RevokedReason != "" || ps.State.PendingAction == plugins.PendingRemove || ps.Manifest == nil {
+			continue
+		}
+		for _, a := range ps.Manifest.Contributes.Actions {
+			if _, exists := seen[a.ID]; exists {
+				continue
+			}
+			seen[a.ID] = struct{}{}
+			out = append(out, w.makePluginWorkbenchAction(pluginapi.RegisterActionRequest{
+				ID:              a.ID,
+				Title:           a.Title,
+				Menu:            a.Menu,
+				Shortcut:        a.Shortcut,
+				Keywords:        a.Keywords,
+				Description:     a.Description,
+				RequiresProject: a.RequiresProject,
+				EditorOnly:      a.EditorOnly,
+			}))
+		}
+	}
+
+	// 3. Tool window toggle actions
+	for _, tw := range w.plugins.sortedToolWindows() {
+		toolWindow := tw
+		title := toolWindow.title
+		out = append(out, workbenchAction{
+			id:      toolWindow.actionID,
+			label:   func(locales.Messages) string { return title },
+			menu:    locales.Messages.WindowMenu,
+			keyWhen: core.KeyAlways,
+			reason:  projectRequired,
+			run: func() {
+				w.togglePluginToolWindow(toolWindow.id)
+			},
+		})
+	}
+	return out
+}
+
+func (w *workbench) makePluginWorkbenchAction(req pluginapi.RegisterActionRequest) workbenchAction {
+	actionID := req.ID
+	title := req.Title
+	menuName := strings.TrimSpace(req.Menu)
+	menuFn := locales.Messages.ToolsMenu
+	if menuName != "" {
+		menuFn = func(locales.Messages) string { return menuName }
+	}
+	var reasonFn func(locales.Messages) string
+	if req.RequiresProject {
+		reasonFn = func(tr locales.Messages) string {
+			if w.project.Get() == nil {
+				return tr.RequiresProject()
+			}
+			return ""
+		}
+	}
+	return workbenchAction{
+		id:         actionID,
+		label:      func(locales.Messages) string { return title },
+		menu:       menuFn,
+		shortcut:   strings.TrimSpace(req.Shortcut),
+		keywords:   slices.Clone(req.Keywords),
+		keyWhen:    core.KeyAlways,
+		editorOnly: req.EditorOnly,
+		reason:     reasonFn,
+		run: func() {
+			w.invokePluginAction(actionID)
+		},
+	}
+}
+
+func (w *workbench) invokePluginAction(actionID string) {
+	if w.plugins == nil || w.plugins.manager == nil {
+		return
+	}
+	// Lazily activate any plugin declaring onCommand:<actionID> before dispatch.
+	if _, live := w.plugins.liveActions[actionID]; !live {
+		_ = w.plugins.manager.TriggerCommand(context.Background(), actionID)
+	}
+	act, ok := w.plugins.liveActions[actionID]
+	if !ok || act.cb == nil {
+		return
+	}
+	var ev pluginapi.ActionInvokeEvent
+	ev.ActionID = actionID
+	if tree := w.project.Get(); tree != nil {
+		ev.ProjectPath = tree.root.Path
+	}
+	if buf := w.active.Get(); buf != nil {
+		ev.ActiveFile = buf.path.Get()
+	}
+	payload, _ := json.Marshal(ev)
+	_, _ = act.cb.Invoke(payload)
+}
+
+func (w *workbench) togglePluginToolWindow(twID string) {
+	tree := w.project.Get()
+	if tree == nil || w.plugins == nil {
+		return
+	}
+	paneID := pluginPanePrefix + twID
+	if w.hideFocusedDock(tree, paneID) {
+		return
+	}
+	// Lazily activate plugin onView:<twID> if not yet live.
+	if tw, ok := w.plugins.toolWindows[twID]; ok && !tw.live {
+		_ = w.plugins.manager.TriggerView(context.Background(), twID)
+	}
+	tree.docks.show(paneID)
+	w.focusDock(tree, paneID, func() {
+		if ref := tree.docks.contentRefs[paneID]; ref != nil {
+			ref.Focus()
+		}
+	})
+}
+
+func (ph *pluginHost) sortedToolWindows() []*pluginToolWindow {
+	if ph == nil {
+		return nil
+	}
+	out := make([]*pluginToolWindow, 0, len(ph.toolWindows))
+	for _, tw := range ph.toolWindows {
+		out = append(out, tw)
+	}
+	slices.SortFunc(out, func(a, b *pluginToolWindow) int {
+		return strings.Compare(a.id, b.id)
+	})
+	return out
+}
+
+func (ph *pluginHost) dockToolWindows() []toolWindow {
+	if ph == nil {
+		return nil
+	}
+	ph.revision.Get()
+	list := ph.sortedToolWindows()
+	out := make([]toolWindow, 0, len(list))
+	for _, tw := range list {
+		out = append(out, toolWindow{
+			id:     tw.paneID,
+			action: tw.actionID,
+			slot:   tw.slot,
+			icon:   tw.icon,
+			onUse:  false,
+		})
+	}
+	return out
+}
+
+func (ph *pluginHost) sortedSettingsPages() []pluginSettingsPageEntry {
+	if ph == nil {
+		return nil
+	}
+	ph.revision.Get()
+	out := make([]pluginSettingsPageEntry, 0, len(ph.settingsPages))
+	for _, p := range ph.settingsPages {
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b pluginSettingsPageEntry) int {
+		return strings.Compare(a.pageID, b.pageID)
+	})
+	return out
+}
+
+func (ph *pluginHost) sortedStatusItems() []pluginStatusItem {
+	if ph == nil {
+		return nil
+	}
+	ph.revision.Get()
+	ph.statusRev.Get()
+	out := make([]pluginStatusItem, 0, len(ph.statusItems))
+	for _, item := range ph.statusItems {
+		out = append(out, item)
+	}
+	slices.SortFunc(out, func(a, b pluginStatusItem) int {
+		return strings.Compare(a.req.ID, b.req.ID)
+	})
+	return out
+}
+
+func pluginThemeKey(pluginID, themeID, fallbackName string) string {
+	id := strings.TrimSpace(themeID)
+	if id == "" {
+		id = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(fallbackName), " ", "-"))
+	}
+	return "plugin:" + pluginID + ":" + id
+}
+
+func buildPluginUITheme(req pluginapi.RegisterUIThemeRequest) (importedIdeaUITheme, error) {
+	if strings.TrimSpace(req.ThemeJSON) != "" {
+		theme, _, err := parseIdeaUITheme([]byte(req.ThemeJSON), req.Name)
+		if err != nil {
+			return importedIdeaUITheme{}, err
+		}
+		if strings.TrimSpace(req.Name) != "" {
+			theme.Name = strings.TrimSpace(req.Name)
+		}
+		return theme, nil
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return importedIdeaUITheme{}, fmt.Errorf("UI theme requires name")
+	}
+	base := islandsLight
+	if req.Dark {
+		base = islandsDark
+	}
+	colors := make(map[string]core.Color, len(req.Colors))
+	for roleName, hexVal := range req.Colors {
+		if c, ok := parseIdeaUIThemeColor(hexVal); ok {
+			colors[roleName] = c
+		}
+	}
+	return importedIdeaUITheme{
+		Name:   name,
+		Base:   base,
+		Colors: colors,
+	}, nil
+}
+
+func buildPluginFileIconTheme(req pluginapi.RegisterFileIconThemeRequest) (icons.FileIconTheme, error) {
+	if strings.TrimSpace(req.ArchiveBase64) != "" {
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.ArchiveBase64))
+		if err != nil {
+			return icons.FileIconTheme{}, fmt.Errorf("decode file icon theme archive: %w", err)
+		}
+		name := req.ArchiveName
+		if name == "" {
+			name = "plugin-icons.zip"
+		}
+		themes, err := icons.ParseFileIconThemePackage(name, raw)
+		if err != nil {
+			return icons.FileIconTheme{}, err
+		}
+		if len(themes) == 0 {
+			return icons.FileIconTheme{}, fmt.Errorf("file icon archive contained no themes")
+		}
+		theme := themes[0]
+		if strings.TrimSpace(req.Name) != "" {
+			theme.Name = strings.TrimSpace(req.Name)
+		}
+		return theme, nil
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return icons.FileIconTheme{}, fmt.Errorf("file icon theme requires name")
+	}
+
+	// Synthesize an in-memory standard theme ZIP and pass it through
+	// icons.ParseFileIconThemePackage so all SVG sanitization rules apply.
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	type iconDef struct {
+		Light string `json:"light"`
+		Dark  string `json:"dark,omitempty"`
+	}
+	doc := struct {
+		Name            string             `json:"name"`
+		File            string             `json:"file,omitempty"`
+		Folder          string             `json:"folder,omitempty"`
+		FileExtensions  map[string]string  `json:"fileExtensions,omitempty"`
+		FileNames       map[string]string  `json:"fileNames,omitempty"`
+		FolderNames     map[string]string  `json:"folderNames,omitempty"`
+		IconDefinitions map[string]iconDef `json:"iconDefinitions"`
+	}{
+		Name:            name,
+		FileExtensions:  make(map[string]string),
+		FileNames:       make(map[string]string),
+		FolderNames:     make(map[string]string),
+		IconDefinitions: make(map[string]iconDef),
+	}
+
+	writeSVG := func(relPath, svg string) error {
+		w, err := zw.Create(relPath)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write([]byte(svg))
+		return err
+	}
+
+	if req.DefaultFileSVG != "" {
+		if err := writeSVG("icons/default_file.svg", req.DefaultFileSVG); err != nil {
+			return icons.FileIconTheme{}, err
+		}
+		doc.IconDefinitions["default_file"] = iconDef{Light: "icons/default_file.svg"}
+		doc.File = "default_file"
+	}
+	if req.DefaultFolderSVG != "" {
+		if err := writeSVG("icons/default_folder.svg", req.DefaultFolderSVG); err != nil {
+			return icons.FileIconTheme{}, err
+		}
+		doc.IconDefinitions["default_folder"] = iconDef{Light: "icons/default_folder.svg"}
+		doc.Folder = "default_folder"
+	}
+	for ext, svg := range req.ByExtension {
+		cleanExt := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+		if cleanExt == "" || svg == "" {
+			continue
+		}
+		defID := "ext_" + cleanExt
+		lightPath := "icons/" + defID + ".svg"
+		if err := writeSVG(lightPath, svg); err != nil {
+			return icons.FileIconTheme{}, err
+		}
+		def := iconDef{Light: lightPath}
+		if darkSVG := req.DarkByExtension[ext]; darkSVG != "" {
+			darkPath := "icons/" + defID + "_dark.svg"
+			if err := writeSVG(darkPath, darkSVG); err != nil {
+				return icons.FileIconTheme{}, err
+			}
+			def.Dark = darkPath
+		}
+		doc.IconDefinitions[defID] = def
+		doc.FileExtensions[cleanExt] = defID
+	}
+	for fileName, svg := range req.ByName {
+		cleanName := strings.TrimSpace(fileName)
+		if cleanName == "" || svg == "" {
+			continue
+		}
+		defID := "name_" + strings.ReplaceAll(cleanName, ".", "_")
+		lightPath := "icons/" + defID + ".svg"
+		if err := writeSVG(lightPath, svg); err != nil {
+			return icons.FileIconTheme{}, err
+		}
+		def := iconDef{Light: lightPath}
+		if darkSVG := req.DarkByName[fileName]; darkSVG != "" {
+			darkPath := "icons/" + defID + "_dark.svg"
+			if err := writeSVG(darkPath, darkSVG); err != nil {
+				return icons.FileIconTheme{}, err
+			}
+			def.Dark = darkPath
+		}
+		doc.IconDefinitions[defID] = def
+		doc.FileNames[cleanName] = defID
+	}
+	for folderName, svg := range req.ByFolder {
+		cleanName := strings.TrimSpace(folderName)
+		if cleanName == "" || svg == "" {
+			continue
+		}
+		defID := "folder_" + strings.ReplaceAll(cleanName, ".", "_")
+		lightPath := "icons/" + defID + ".svg"
+		if err := writeSVG(lightPath, svg); err != nil {
+			return icons.FileIconTheme{}, err
+		}
+		doc.IconDefinitions[defID] = iconDef{Light: lightPath}
+		doc.FolderNames[cleanName] = defID
+	}
+
+	docBytes, err := json.Marshal(doc)
+	if err != nil {
+		return icons.FileIconTheme{}, err
+	}
+	if err := writeSVG("theme.json", string(docBytes)); err != nil {
+		return icons.FileIconTheme{}, err
+	}
+	if err := zw.Close(); err != nil {
+		return icons.FileIconTheme{}, err
+	}
+	themes, err := icons.ParseFileIconThemePackage("plugin-icons.zip", buf.Bytes())
+	if err != nil {
+		return icons.FileIconTheme{}, err
+	}
+	if len(themes) == 0 {
+		return icons.FileIconTheme{}, fmt.Errorf("failed to build file icon theme")
+	}
+	return themes[0], nil
+}
+
+func parsePluginDockSlot(slot string) docking.Slot {
+	switch strings.ToLower(strings.TrimSpace(slot)) {
+	case pluginapi.SlotLeftTop:
+		return docking.LeftTop
+	case pluginapi.SlotLeftBottom:
+		return docking.LeftBottom
+	case pluginapi.SlotRightTop:
+		return docking.RightTop
+	case pluginapi.SlotRightBottom:
+		return docking.RightBottom
+	case pluginapi.SlotBottomLeft:
+		return docking.BottomLeft
+	case pluginapi.SlotBottomRight:
+		return docking.BottomRight
+	default:
+		return docking.RightTop
+	}
+}
+
+func parsePluginIcon(name string) icons.Name {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "terminal":
+		return icons.Terminal
+	case "info":
+		return icons.Info
+	case "warning":
+		return icons.Warning
+	case "search", "find":
+		return icons.ToolFind
+	case "debug":
+		return icons.ToolDebug
+	case "run":
+		return icons.ToolRun
+	case "git", "branch":
+		return icons.Branch
+	case "settings":
+		return icons.Settings
+	default:
+		return icons.ToolServices
+	}
+}

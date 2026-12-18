@@ -1,0 +1,1066 @@
+package workbench
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nativeidea-dev/nativeidea/internal/filetypes"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
+)
+
+type languageServersGlobalPreferences struct {
+	Overrides      map[string]lsp.ServerConfig `json:"overrides,omitempty"`
+	PrimaryByLang  map[string]string           `json:"primaryByLang,omitempty"`
+	CustomServers  []lsp.ServerSpec            `json:"customServers,omitempty"`
+	IgnoredMissing map[string]bool             `json:"ignoredMissing,omitempty"`
+}
+
+type languageServersProjectPreferences struct {
+	Overrides      map[string]lsp.ServerConfig `json:"overrides,omitempty"`
+	PrimaryByLang  map[string]string           `json:"primaryByLang,omitempty"`
+	IgnoredMissing map[string]bool             `json:"ignoredMissing,omitempty"`
+}
+
+func cloneLSPGlobalPreferences(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+	out := languageServersGlobalPreferences{
+		Overrides:      cloneLSPServerConfigMap(p.Overrides),
+		PrimaryByLang:  maps.Clone(p.PrimaryByLang),
+		IgnoredMissing: maps.Clone(p.IgnoredMissing),
+	}
+	if len(p.CustomServers) > 0 {
+		out.CustomServers = make([]lsp.ServerSpec, len(p.CustomServers))
+		for i, s := range p.CustomServers {
+			cp := s
+			cp.Languages = slices.Clone(s.Languages)
+			cp.FileTypes = slices.Clone(s.FileTypes)
+			cp.Args = slices.Clone(s.Args)
+			cp.RootMarkers = slices.Clone(s.RootMarkers)
+			cp.ActivationMarkers = slices.Clone(s.ActivationMarkers)
+			cp.Capabilities = lsp.CapabilityMask{
+				Allow: slices.Clone(s.Capabilities.Allow),
+				Deny:  slices.Clone(s.Capabilities.Deny),
+			}
+			if s.InitOptions != nil {
+				cp.InitOptions = maps.Clone(s.InitOptions)
+			}
+			out.CustomServers[i] = cp
+		}
+	}
+	return out
+}
+
+func cloneLSPProjectPreferences(p languageServersProjectPreferences) languageServersProjectPreferences {
+	return languageServersProjectPreferences{
+		Overrides:      cloneLSPServerConfigMap(p.Overrides),
+		PrimaryByLang:  maps.Clone(p.PrimaryByLang),
+		IgnoredMissing: maps.Clone(p.IgnoredMissing),
+	}
+}
+
+func cloneLSPServerConfigMap(in map[string]lsp.ServerConfig) map[string]lsp.ServerConfig {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]lsp.ServerConfig, len(in))
+	for k, v := range in {
+		if v.Disabled != nil {
+			b := *v.Disabled
+			v.Disabled = &b
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeLSPGlobalPreferences(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+	out := cloneLSPGlobalPreferences(p)
+	for i := range out.CustomServers {
+		out.CustomServers[i] = out.CustomServers[i].Normalize()
+		out.CustomServers[i].Custom = true
+	}
+	for id, cfg := range out.Overrides {
+		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
+			delete(out.Overrides, id)
+		} else {
+			out.Overrides[id] = cfg
+		}
+	}
+	if len(out.Overrides) == 0 {
+		out.Overrides = nil
+	}
+	for lang, id := range out.PrimaryByLang {
+		if strings.TrimSpace(id) == "" {
+			delete(out.PrimaryByLang, lang)
+		}
+	}
+	if len(out.PrimaryByLang) == 0 {
+		out.PrimaryByLang = nil
+	}
+	for id, ignored := range out.IgnoredMissing {
+		if !ignored {
+			delete(out.IgnoredMissing, id)
+		}
+	}
+	if len(out.IgnoredMissing) == 0 {
+		out.IgnoredMissing = nil
+	}
+	return out
+}
+
+func normalizeLSPProjectPreferences(p languageServersProjectPreferences) languageServersProjectPreferences {
+	out := cloneLSPProjectPreferences(p)
+	for id, cfg := range out.Overrides {
+		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
+			delete(out.Overrides, id)
+		} else {
+			out.Overrides[id] = cfg
+		}
+	}
+	if len(out.Overrides) == 0 {
+		out.Overrides = nil
+	}
+	for lang, id := range out.PrimaryByLang {
+		if strings.TrimSpace(id) == "" {
+			delete(out.PrimaryByLang, lang)
+		}
+	}
+	if len(out.PrimaryByLang) == 0 {
+		out.PrimaryByLang = nil
+	}
+	for id, ignored := range out.IgnoredMissing {
+		if !ignored {
+			delete(out.IgnoredMissing, id)
+		}
+	}
+	if len(out.IgnoredMissing) == 0 {
+		out.IgnoredMissing = nil
+	}
+	return out
+}
+
+func equalLSPGlobalPreferences(a, b languageServersGlobalPreferences) bool {
+	return reflect.DeepEqual(normalizeLSPGlobalPreferences(a), normalizeLSPGlobalPreferences(b))
+}
+
+func equalLSPProjectPreferences(a, b languageServersProjectPreferences) bool {
+	return reflect.DeepEqual(normalizeLSPProjectPreferences(a), normalizeLSPProjectPreferences(b))
+}
+
+type lspLogDialogState struct {
+	serverID   string
+	serverName string
+	lines      []string
+}
+
+type projectLSP struct {
+	router          *lsp.Router
+	revision        *core.Signal[uint64]
+	diagnostics     *core.Signal[map[string][]lspDiagnosticItem]
+	logDialog       *core.Signal[*lspLogDialogState]
+	promptedMissing map[string]bool
+	installing      map[string]bool
+	openedDocs      map[string]lspSyncedDoc
+
+	ctx       context.Context
+	opsMu     sync.Mutex
+	opsQueue  []func(context.Context)
+	opsNotify chan struct{}
+	opsClosed bool
+
+	mu              sync.Mutex
+	trusted         atomic.Bool
+	pythonConfig    map[string]any
+	serverConfigs   map[string]map[string]any
+	statusByServer  map[string]lsp.SessionState
+	manuallyStopped map[string]bool
+	logsByServer    map[string][]string
+}
+
+func newProjectLSP(cx *core.Scope, ctx context.Context, onDiagnostics func(uri string, merged []lsp.Diagnostic)) *projectLSP {
+	p := &projectLSP{
+		router:          lsp.NewRouter(onDiagnostics),
+		revision:        core.NewSignal[uint64](cx, 0),
+		diagnostics:     core.NewSignalFunc(cx, map[string][]lspDiagnosticItem{}, nil),
+		logDialog:       core.NewSignal[*lspLogDialogState](cx, nil),
+		promptedMissing: make(map[string]bool),
+		installing:      make(map[string]bool),
+		openedDocs:      make(map[string]lspSyncedDoc),
+		ctx:             ctx,
+		opsNotify:       make(chan struct{}, 1),
+		serverConfigs:   make(map[string]map[string]any),
+		statusByServer:  make(map[string]lsp.SessionState),
+		manuallyStopped: make(map[string]bool),
+		logsByServer:    make(map[string][]string),
+	}
+	go func() {
+		for {
+			if ctx.Err() != nil {
+				p.opsMu.Lock()
+				p.opsClosed = true
+				p.opsQueue = nil
+				p.opsMu.Unlock()
+				p.router.StopAll(context.Background())
+				return
+			}
+			p.opsMu.Lock()
+			var fn func(context.Context)
+			if len(p.opsQueue) > 0 {
+				fn = p.opsQueue[0]
+				p.opsQueue[0] = nil
+				p.opsQueue = p.opsQueue[1:]
+				if len(p.opsQueue) == 0 {
+					p.opsQueue = nil
+				}
+			}
+			p.opsMu.Unlock()
+			if fn != nil {
+				fn(ctx)
+				continue
+			}
+			select {
+			case <-ctx.Done():
+				p.opsMu.Lock()
+				p.opsClosed = true
+				p.opsQueue = nil
+				p.opsMu.Unlock()
+				p.router.StopAll(context.Background())
+				return
+			case <-p.opsNotify:
+			}
+		}
+	}()
+	return p
+}
+
+func (p *projectLSP) enqueue(fn func(context.Context)) {
+	if p == nil || fn == nil || (p.ctx != nil && p.ctx.Err() != nil) {
+		return
+	}
+	p.opsMu.Lock()
+	if p.opsClosed {
+		p.opsMu.Unlock()
+		return
+	}
+	p.opsQueue = append(p.opsQueue, fn)
+	p.opsMu.Unlock()
+	select {
+	case p.opsNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (p *projectLSP) isManuallyStopped(serverID string) bool {
+	if p == nil || serverID == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.manuallyStopped[serverID]
+}
+
+func (p *projectLSP) setManuallyStopped(serverID string, stopped bool) {
+	if p == nil || serverID == "" {
+		return
+	}
+	p.mu.Lock()
+	if stopped {
+		if p.manuallyStopped == nil {
+			p.manuallyStopped = make(map[string]bool)
+		}
+		p.manuallyStopped[serverID] = true
+	} else {
+		delete(p.manuallyStopped, serverID)
+	}
+	p.mu.Unlock()
+}
+
+func (p *projectLSP) snapshotStatusByServer() map[string]lsp.SessionState {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.statusByServer)
+}
+
+func (p *projectLSP) sessionState(serverID string) lsp.SessionState {
+	if p == nil {
+		return lsp.StateStopped
+	}
+	if p.isManuallyStopped(serverID) {
+		return lsp.StateStopped
+	}
+	if s := p.router.Session(serverID); s != nil {
+		st, _ := s.State()
+		return st
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if st, ok := p.statusByServer[serverID]; ok {
+		return st
+	}
+	return lsp.StateStopped
+}
+
+func (p *projectLSP) setTrusted(v bool) {
+	if p != nil {
+		p.trusted.Store(v)
+	}
+}
+
+func (p *projectLSP) setPythonConfig(cfg map[string]any) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.pythonConfig = cfg
+	p.mu.Unlock()
+}
+
+func (p *projectLSP) getPythonConfig() map[string]any {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.pythonConfig
+}
+
+func (p *projectLSP) setServerConfig(serverID string, cfg map[string]any) {
+	if p == nil || serverID == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.serverConfigs == nil {
+		p.serverConfigs = make(map[string]map[string]any)
+	}
+	if len(cfg) == 0 {
+		delete(p.serverConfigs, serverID)
+	} else {
+		p.serverConfigs[serverID] = cfg
+	}
+	p.mu.Unlock()
+}
+
+func (p *projectLSP) getServerConfig(serverID string) map[string]any {
+	if p == nil || serverID == "" {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.serverConfigs[serverID]
+}
+
+func (p *projectLSP) revokeTrust() {
+	if p == nil {
+		return
+	}
+	p.trusted.Store(false)
+	p.router.RevokeTrust()
+	p.openedDocs = make(map[string]lspSyncedDoc)
+	p.diagnostics.Set(map[string][]lspDiagnosticItem{})
+	p.mu.Lock()
+	for id := range p.statusByServer {
+		p.statusByServer[id] = lsp.StateStopped
+	}
+	clear(p.manuallyStopped)
+	p.mu.Unlock()
+	p.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (p *projectLSP) appendLog(serverID, line string) {
+	if p == nil || serverID == "" || line == "" {
+		return
+	}
+	p.mu.Lock()
+	logs := append(p.logsByServer[serverID], line)
+	if len(logs) > 200 {
+		logs = logs[len(logs)-200:]
+	}
+	p.logsByServer[serverID] = logs
+	p.mu.Unlock()
+}
+
+func (p *projectLSP) logs(serverID string) []string {
+	if p == nil {
+		return nil
+	}
+	for _, s := range p.router.Sessions() {
+		if s.Spec().ID == serverID {
+			if sessionLogs := s.Logs(); len(sessionLogs) > 0 {
+				return sessionLogs
+			}
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.logsByServer[serverID])
+}
+
+func (w *workbench) workbenchContext() context.Context {
+	ctx := context.Background()
+	if w.cx != nil {
+		w.cx.Run(func() { ctx = w.cx.Context() })
+	}
+	return ctx
+}
+
+func (w *workbench) toolchainManager() *toolchain.Manager {
+	if w.toolchain != nil {
+		return w.toolchain
+	}
+	dataDir := ""
+	if w.cx != nil {
+		dataDir = strings.TrimSpace(w.cx.DataDir())
+	}
+	if dataDir == "" {
+		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+			dataDir = filepath.Join(cfgDir, "NativeIDEA")
+		}
+	}
+	var (
+		mirrorMu sync.RWMutex
+		mirror   string
+	)
+	if w.toolDownloads != nil {
+		if w.cx != nil {
+			w.cx.Effect(func() {
+				next := w.toolDownloads.Get().GitHubMirror
+				mirrorMu.Lock()
+				mirror = next
+				mirrorMu.Unlock()
+			})
+		} else {
+			mirror = w.toolDownloads.GetUntracked().GitHubMirror
+		}
+	}
+	w.toolchain = toolchain.NewManager(dataDir,
+		toolchain.WithHTTPClient(w.proxyDownloadHTTPClient()),
+		toolchain.WithCommandEnv(w.proxyProcessEnv),
+		toolchain.WithProxyRoute(w.proxyRouteLabel),
+		toolchain.WithMirrorPrefix(func() string {
+			mirrorMu.RLock()
+			v := mirror
+			mirrorMu.RUnlock()
+			return v
+		}),
+	)
+	return w.toolchain
+}
+
+var defaultLSPCatalog = lsp.DefaultCatalog()
+
+func (w *workbench) lspCatalog(custom []lsp.ServerSpec) []lsp.ServerSpec {
+	if len(custom) == 0 {
+		return defaultLSPCatalog
+	}
+	catalog := make([]lsp.ServerSpec, len(defaultLSPCatalog), len(defaultLSPCatalog)+len(custom))
+	copy(catalog, defaultLSPCatalog)
+	for _, spec := range custom {
+		norm := spec.Normalize()
+		norm.Custom = true
+		catalog = append(catalog, norm)
+	}
+	return catalog
+}
+
+func (w *workbench) toolSpecForLSP(spec lsp.ServerSpec) toolchain.ToolSpec {
+	if spec.ToolID != "" {
+		if found, ok := toolchain.LookupSpec(spec.ToolID); ok {
+			return found
+		}
+	}
+	id := spec.ToolID
+	if id == "" {
+		id = spec.ID
+	}
+	bin := spec.Command
+	if bin != "" {
+		bin = filepath.Base(bin)
+	}
+	return toolchain.ToolSpec{
+		ID:         id,
+		Name:       spec.Name,
+		BinaryName: bin,
+	}
+}
+
+type lspResolveCacheKey struct {
+	mgr           *toolchain.Manager
+	mgrVersion    uint64
+	lspRevision   uint64
+	toolID        string
+	binaryName    string
+	preferManaged bool
+	opts          toolchain.ResolveOptions
+	pathEnv       string
+}
+
+type lspResolveCacheEntry struct {
+	res     toolchain.Resolution
+	expires time.Time
+}
+
+const lspResolveCacheTTL = 5 * time.Second
+
+func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+	toolSpec := w.toolSpecForLSP(spec)
+	if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
+		if filepath.IsAbs(spec.Command) {
+			opts.GlobalCustomPath = spec.Command
+		}
+	}
+	mgr := w.toolchainManager()
+	var lspRev uint64
+	if w.lspRevision != nil {
+		lspRev = w.lspRevision.GetUntracked()
+	}
+	key := lspResolveCacheKey{
+		mgr:           mgr,
+		mgrVersion:    mgr.StateVersion(),
+		lspRevision:   lspRev,
+		toolID:        toolSpec.ID,
+		binaryName:    toolSpec.BinaryName,
+		preferManaged: toolSpec.PreferManaged,
+		opts:          opts,
+		pathEnv:       os.Getenv("PATH"),
+	}
+	now := time.Now()
+	if w.lspResolveCache != nil {
+		if entry, ok := w.lspResolveCache[key]; ok && now.Before(entry.expires) {
+			return entry.res
+		}
+	}
+	res := mgr.Resolve(toolSpec, opts)
+	if w.lspResolveCache == nil || len(w.lspResolveCache) > 256 {
+		w.lspResolveCache = make(map[lspResolveCacheKey]lspResolveCacheEntry, 32)
+	}
+	w.lspResolveCache[key] = lspResolveCacheEntry{res: res, expires: now.Add(lspResolveCacheTTL)}
+	return res
+}
+
+func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath string) lsp.SelectionPlan {
+	global := w.lspPreferences.Get()
+	var project languageServersProjectPreferences
+	root := ""
+	if tree != nil {
+		root = tree.root.Path
+		project = w.lspProjectPreferences.Get()[root]
+	}
+	projectPrimary := maps.Clone(project.PrimaryByLang)
+	projectOverrides := cloneLSPServerConfigMap(project.Overrides)
+	projectPrimary, projectOverrides = w.applyLanguageSettingsToLSPSelection(root, languageID, projectPrimary, projectOverrides)
+	var matchMarkers func(string, []lsp.MarkerRule) (string, bool)
+	if tree != nil {
+		matchMarkers = tree.matchLSPActivationMarkers
+	}
+	return lsp.SelectServers(lsp.SelectionRequest{
+		LanguageID:       languageID,
+		FilePath:         relPath,
+		ProjectRoot:      root,
+		Catalog:          w.lspCatalog(global.CustomServers),
+		ProjectPrimary:   projectPrimary,
+		GlobalPrimary:    global.PrimaryByLang,
+		ProjectOverrides: projectOverrides,
+		GlobalOverrides:  global.Overrides,
+		Resolver:         w.resolveLSPServer,
+		MatchMarkers:     matchMarkers,
+	})
+}
+
+func (w *workbench) isMissingLSPIgnored(projectRoot, serverID string) bool {
+	if w.lspPreferences.Get().IgnoredMissing[serverID] {
+		return true
+	}
+	if projectRoot != "" {
+		if p, ok := w.lspProjectPreferences.Get()[projectRoot]; ok && p.IgnoredMissing[serverID] {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *workbench) ignoreMissingLSP(serverID string) {
+	if serverID == "" {
+		return
+	}
+	_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+		next := cloneLSPGlobalPreferences(p)
+		if next.IgnoredMissing == nil {
+			next.IgnoredMissing = make(map[string]bool)
+		}
+		next.IgnoredMissing[serverID] = true
+		return next
+	})
+	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
+	// Effect 1: sync open LSP-backed documents and reconcile active sessions.
+	// Deliberately does NOT read w.active so switching tabs does not rescan
+	// every open buffer or recompute LSP sessions on the UI thread.
+	cx.Effect(func() {
+		if w.project.Get() != tree {
+			return
+		}
+		w.lspRevision.Get()
+		w.lspPreferences.Get()
+		w.lspProjectPreferences.Get()
+		w.pythonRevision.Get()
+		tree.pythonSDK.Get()
+		trusted := tree.trusted.Get()
+		tree.lsp.setTrusted(trusted)
+		tree.lsp.setPythonConfig(w.pythonLSPConfig(tree))
+		allTabs := w.projectTreeBuffers(tree)
+
+		if !trusted {
+			if len(tree.lsp.openedDocs) > 0 || len(tree.lsp.router.Sessions()) > 0 {
+				tree.lsp.revokeTrust()
+			}
+			return
+		}
+
+		// Sync open LSP-backed documents (open/change/close) and reconcile active sessions.
+		openURIs := make(map[string]bool)
+		reconciledLangs := make(map[string]string)
+		for _, tab := range allTabs {
+			if tab.disk == nil || tab.disk.Kind != workspace.TextFile || tab.disk.LargeText() || tab.fileType == "" || isDedicatedLSPFileType(tab.fileType) {
+				continue
+			}
+			relPath := tab.path.Get()
+			version := tab.version.Get()
+			lang := tab.fileType
+			serversKey, seenLang := reconciledLangs[lang]
+			if !seenLang {
+				plan := w.selectLSPForFile(tree, lang, relPath)
+				if len(plan.Candidates) == 0 {
+					reconciledLangs[lang] = ""
+					continue
+				}
+				serversKey = w.reconcileLSPSessions(tree, plan)
+				reconciledLangs[lang] = serversKey
+			}
+			if serversKey == "" {
+				continue
+			}
+			uri := w.lspDocumentURI(tree, relPath)
+			openURIs[uri] = true
+			text := tab.text
+			prev, alreadyOpen := tree.lsp.openedDocs[uri]
+			if !alreadyOpen || prev.serversKey != serversKey {
+				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: lang, revision: version, text: text, serversKey: serversKey}
+				tree.lsp.enqueue(func(ctx context.Context) {
+					_ = tree.lsp.router.DidOpen(ctx, uri, lang, version, text)
+				})
+			} else if prev.revision != version || prev.text != text {
+				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: lang, revision: version, text: text, serversKey: serversKey}
+				tree.lsp.enqueue(func(ctx context.Context) {
+					_ = tree.lsp.router.DidChange(ctx, uri, lang, version, text)
+				})
+			}
+		}
+
+		// Close documents that are no longer open in any tab.
+		for uri, doc := range tree.lsp.openedDocs {
+			if openURIs[uri] {
+				continue
+			}
+			delete(tree.lsp.openedDocs, uri)
+			closedURI, closedLang := uri, doc.languageID
+			tree.lsp.enqueue(func(ctx context.Context) {
+				_ = tree.lsp.router.DidClose(ctx, closedURI, closedLang)
+			})
+			if p, ok := w.lspURIToPath(tree, closedURI); ok {
+				cur := tree.lsp.diagnostics.GetUntracked()
+				if _, exists := cur[p]; exists {
+					next := maps.Clone(cur)
+					delete(next, p)
+					tree.lsp.diagnostics.Set(next)
+				}
+			}
+		}
+	})
+
+	// Effect 2: check missing-LSP notification balloon for the active tab only.
+	cx.Effect(func() {
+		if w.project.Get() != tree || !tree.trusted.Get() {
+			return
+		}
+		w.lspRevision.Get()
+		w.lspPreferences.Get()
+		w.lspProjectPreferences.Get()
+		b := w.active.Get()
+		if b == nil || b.disk == nil || b.fileType == "" || isDedicatedLSPFileType(b.fileType) {
+			return
+		}
+		plan := w.selectLSPForFile(tree, b.fileType, b.path.Get())
+		if plan.Primary == nil || !plan.Primary.Missing || plan.Primary.Disabled {
+			return
+		}
+		spec := plan.Primary.Spec
+		if !spec.ManagedInstallable && spec.ToolID == "" {
+			return
+		}
+		if w.isMissingLSPIgnored(tree.root.Path, spec.ID) || tree.lsp.promptedMissing[spec.ID] || tree.lsp.installing[spec.ID] {
+			return
+		}
+		tree.lsp.promptedMissing[spec.ID] = true
+		w.notifyMissingLSP(tree, spec, b.fileType)
+	})
+}
+
+func lspLanguageDisplayName(languageID string) string {
+	for _, lang := range filetypes.Languages() {
+		if lang.ID == languageID {
+			return lang.Name
+		}
+	}
+	if languageID == "" {
+		return ""
+	}
+	return strings.ToUpper(languageID[:1]) + languageID[1:]
+}
+
+func localizeLSPReason(tr locales.Messages, reason string) string {
+	switch reason {
+	case "Default (not installed)":
+		return tr.LspReasonDefaultNotInstalled()
+	case "Not installed":
+		return tr.LspReasonNotInstalled()
+	case "No matching project marker":
+		return tr.LspReasonNoMatchingMarker()
+	case "Global preference":
+		return tr.LspReasonGlobalPreference()
+	case "Project preference":
+		return tr.LspReasonProjectPreference()
+	case "Disabled":
+		return tr.LspReasonDisabled()
+	case "Enabled":
+		return tr.LspReasonEnabled()
+	case "Enabled in project":
+		return tr.LspReasonEnabledInProject()
+	case "Enabled globally":
+		return tr.LspReasonEnabledGlobally()
+	case "Detected in project environment":
+		return tr.LspReasonDetectedProjectEnv()
+	case "IDE-managed":
+		return tr.LspReasonIDEManaged()
+	case "Found on PATH":
+		return tr.LspReasonFoundOnPATH()
+	case "Custom path":
+		return tr.LspReasonCustomPath()
+	case "Default":
+		return tr.LspReasonDefault()
+	}
+	if inner, ok := strings.CutPrefix(reason, "Available ("); ok && strings.HasSuffix(inner, ")") {
+		return tr.LspReasonAvailableDetail(localizeLSPReason(tr, strings.TrimSuffix(inner, ")")))
+	}
+	if marker, ok := strings.CutPrefix(reason, "Matched "); ok {
+		return tr.LspReasonMatchedMarker(marker)
+	}
+	return reason
+}
+
+func (w *workbench) notifyMissingLSP(tree *projectTree, spec lsp.ServerSpec, languageID string) {
+	if w.project.Get() != tree || !tree.trusted.Get() {
+		return
+	}
+	tr := locales.For(w.cx)
+	langLabel := lspLanguageDisplayName(languageID)
+	command := strings.TrimSpace(spec.Command)
+	if command == "" {
+		command = spec.Name
+	}
+	var noteID uint64
+	noteID = w.notifyGroup(tree, notificationLanguageServers, icons.Warning,
+		tr.LspMissingTitle(spec.Name),
+		tr.LspMissingBody(langLabel, command),
+		notificationAction{
+			testID: "lsp.missing.install",
+			label:  tr.LspMissingInstall(),
+			run: func() {
+				tree.notifications.dismiss(noteID, false)
+				w.installManagedLSP(tree, spec, nil)
+			},
+		},
+		notificationAction{
+			testID: "lsp.missing.settings",
+			label:  tr.LspMissingLanguageServers(),
+			run: func() {
+				tree.notifications.dismiss(noteID, false)
+				w.showSettingsPage(languageServersSettingsPage + "#" + spec.ID)
+			},
+		},
+		notificationAction{
+			testID: "lsp.missing.dontShowAgain",
+			label:  tr.LspMissingDontShowAgain(),
+			run: func() {
+				w.ignoreMissingLSP(spec.ID)
+				tree.notifications.dismiss(noteID, true)
+			},
+		},
+	)
+}
+
+func (w *workbench) installManagedLSP(tree *projectTree, spec lsp.ServerSpec, onDone func(toolchain.ToolState, error)) {
+	if tree != nil && !tree.trusted.Get() {
+		if onDone != nil {
+			onDone(toolchain.ToolState{}, lsp.ErrUntrustedProject)
+		}
+		return
+	}
+	if tree != nil && tree.lsp != nil {
+		if tree.lsp.installing[spec.ID] {
+			return
+		}
+		tree.lsp.installing[spec.ID] = true
+		tree.lsp.appendLog(spec.ID, "installing "+spec.Name+" into managed tools")
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	tr := locales.For(w.cx)
+	var progressNoteID uint64
+	if tree != nil {
+		progressNoteID = w.notifyGroup(tree, notificationLanguageServers, icons.Download,
+			tr.LspInstallStartedTitle(spec.Name),
+			tr.LspInstallStartedBody(spec.Name))
+	}
+	mgr := w.toolchainManager()
+	toolSpec := w.toolSpecForLSP(spec)
+	ctx := w.workbenchContext()
+	if tree != nil && tree.tools != nil {
+		ctx = tree.tools
+	}
+	go func() {
+		state, err := mgr.InstallLatest(ctx, toolSpec, nil)
+		w.cx.Post(func() {
+			if tree != nil && tree.lsp != nil {
+				delete(tree.lsp.installing, spec.ID)
+				if progressNoteID != 0 {
+					tree.notifications.dismiss(progressNoteID, false)
+				}
+				if err != nil {
+					tree.lsp.appendLog(spec.ID, "install failed: "+err.Error())
+				} else {
+					tree.lsp.setManuallyStopped(spec.ID, false)
+					tree.lsp.appendLog(spec.ID, "installed "+spec.Name+" "+state.ActiveVersion)
+				}
+				tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+			w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			if tree != nil && w.project.Get() == tree {
+				tr := locales.For(w.cx)
+				if err != nil {
+					w.notifyGroup(tree, notificationLanguageServers, icons.Error,
+						tr.LspInstallFailedTitle(spec.Name), err.Error())
+				} else {
+					w.notifyGroup(tree, notificationLanguageServers, icons.Info,
+						tr.LspInstallSucceededTitle(spec.Name),
+						tr.LspInstallSucceededBody(spec.Name, state.ActiveVersion))
+				}
+			}
+			if onDone != nil {
+				onDone(state, err)
+			}
+		})
+	}()
+}
+
+func (w *workbench) setProjectPrimaryLSP(tree *projectTree, languageID, serverID string) {
+	if tree == nil || languageID == "" || serverID == "" {
+		return
+	}
+	root := tree.root.Path
+	_ = w.lspProjectPreferences.Update(func(old map[string]languageServersProjectPreferences) map[string]languageServersProjectPreferences {
+		next := make(map[string]languageServersProjectPreferences, len(old)+1)
+		maps.Copy(next, old)
+		proj := cloneLSPProjectPreferences(next[root])
+		if proj.PrimaryByLang == nil {
+			proj.PrimaryByLang = make(map[string]string)
+		}
+		proj.PrimaryByLang[languageID] = serverID
+		if cfg, ok := proj.Overrides[serverID]; ok && cfg.Disabled != nil && *cfg.Disabled {
+			f := false
+			cfg.Disabled = &f
+			proj.Overrides[serverID] = cfg
+		}
+		next[root] = normalizeLSPProjectPreferences(proj)
+		return next
+	})
+	tree.lsp.appendLog(serverID, "selected as primary for "+languageID)
+	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (w *workbench) setProjectAuxiliaryLSPEnabled(tree *projectTree, serverID string, enabled bool) {
+	if tree == nil || serverID == "" {
+		return
+	}
+	root := tree.root.Path
+	_ = w.lspProjectPreferences.Update(func(old map[string]languageServersProjectPreferences) map[string]languageServersProjectPreferences {
+		next := make(map[string]languageServersProjectPreferences, len(old)+1)
+		maps.Copy(next, old)
+		proj := cloneLSPProjectPreferences(next[root])
+		if proj.Overrides == nil {
+			proj.Overrides = make(map[string]lsp.ServerConfig)
+		}
+		cfg := proj.Overrides[serverID]
+		disabled := !enabled
+		cfg.Disabled = &disabled
+		proj.Overrides[serverID] = cfg
+		next[root] = normalizeLSPProjectPreferences(proj)
+		return next
+	})
+	if enabled {
+		tree.lsp.appendLog(serverID, "auxiliary server enabled for project")
+	} else {
+		tree.lsp.appendLog(serverID, "auxiliary server disabled for project")
+		tree.lsp.router.RemoveSession(context.Background(), serverID)
+	}
+	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (p *projectLSP) invalidateOpenedDocsForServer(serverID string) {
+	if p == nil || serverID == "" {
+		return
+	}
+	for uri, doc := range p.openedDocs {
+		if strings.Contains(doc.serversKey, serverID+"=") {
+			doc.serversKey = ""
+			p.openedDocs[uri] = doc
+		}
+	}
+}
+
+func (w *workbench) stopProjectLSPServer(tree *projectTree, serverID string) {
+	if tree == nil || serverID == "" {
+		return
+	}
+	if serverID == "gopls" {
+		w.stopGoSession(tree)
+		return
+	}
+	if tree.lsp == nil {
+		return
+	}
+	tree.lsp.setManuallyStopped(serverID, true)
+	tree.lsp.invalidateOpenedDocsForServer(serverID)
+	tree.lsp.mu.Lock()
+	tree.lsp.statusByServer[serverID] = lsp.StateStopped
+	tree.lsp.mu.Unlock()
+	tree.lsp.appendLog(serverID, "stopped language server")
+	// Clear any cached diagnostics for this server immediately.
+	tree.lsp.router.ClearServerDiagnostics(serverID)
+	tree.lsp.enqueue(func(ctx context.Context) {
+		if !tree.lsp.isManuallyStopped(serverID) {
+			return
+		}
+		tree.lsp.router.RemoveSession(ctx, serverID)
+		w.cx.Post(func() {
+			if w.project.Get() == tree {
+				tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
+	})
+	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (w *workbench) startProjectLSPServer(tree *projectTree, serverID string) {
+	if tree == nil || serverID == "" || !tree.trusted.Get() {
+		return
+	}
+	if serverID == "gopls" {
+		w.startGoSessionExplicit(tree)
+		return
+	}
+	if tree.lsp == nil {
+		return
+	}
+	tree.lsp.setManuallyStopped(serverID, false)
+	tree.lsp.invalidateOpenedDocsForServer(serverID)
+	tree.lsp.mu.Lock()
+	tree.lsp.statusByServer[serverID] = lsp.StateStarting
+	tree.lsp.mu.Unlock()
+	tree.lsp.appendLog(serverID, "starting language server")
+	tree.lsp.enqueue(func(ctx context.Context) {
+		if tree.lsp.isManuallyStopped(serverID) {
+			return
+		}
+		if s := tree.lsp.router.Session(serverID); s != nil {
+			_, _ = s.EnsureStarted(ctx)
+			w.cx.Post(func() {
+				if w.project.Get() == tree {
+					tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			})
+		}
+	})
+	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (w *workbench) restartProjectLSPServer(tree *projectTree, serverID string) {
+	if tree == nil || serverID == "" || !tree.trusted.Get() {
+		return
+	}
+	if serverID == "gopls" {
+		w.restartGoSession(tree)
+		return
+	}
+	if tree.lsp == nil {
+		return
+	}
+	tree.lsp.setManuallyStopped(serverID, false)
+	tree.lsp.invalidateOpenedDocsForServer(serverID)
+	tree.lsp.mu.Lock()
+	tree.lsp.statusByServer[serverID] = lsp.StateStarting
+	tree.lsp.mu.Unlock()
+	tree.lsp.appendLog(serverID, "restarting language server")
+	if tree.lsp.router.Session(serverID) != nil {
+		tree.lsp.enqueue(func(ctx context.Context) {
+			if tree.lsp.isManuallyStopped(serverID) {
+				return
+			}
+			if s := tree.lsp.router.Session(serverID); s != nil {
+				_, _ = s.Restart(ctx)
+				w.cx.Post(func() {
+					if w.project.Get() == tree {
+						tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+					}
+				})
+			}
+		})
+	} else {
+		w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (w *workbench) updateManagedLSP(tree *projectTree, spec lsp.ServerSpec) {
+	if tree == nil || !tree.trusted.Get() {
+		return
+	}
+	wasStopped := tree.lsp != nil && tree.lsp.isManuallyStopped(spec.ID)
+	w.installManagedLSP(tree, spec, func(_ toolchain.ToolState, err error) {
+		if err != nil || w.project.Get() != tree || wasStopped {
+			return
+		}
+		w.restartProjectLSPServer(tree, spec.ID)
+	})
+}

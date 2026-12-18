@@ -1,0 +1,862 @@
+package workbench
+
+import (
+	"cmp"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/base/editor"
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nativeidea-dev/nativeidea/internal/dartls"
+	"github.com/nativeidea-dev/nativeidea/internal/profiler"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
+)
+
+const (
+	closeTabID        = "editor.closeTab"
+	closeOtherTabsID  = "editor.closeOtherTabs"
+	closeAllTabsID    = "editor.closeAllTabs"
+	closeUnmodifiedID = "editor.closeUnmodifiedTabs"
+	closeReadOnlyID   = "editor.closeReadOnlyTabs"
+	closeUnpinnedID   = "editor.closeAllButPinned"
+	closeLeftID       = "editor.closeTabsToLeft"
+	closeRightID      = "editor.closeTabsToRight"
+	reopenTabID       = "editor.reopenClosedTab"
+	pinTabID          = "editor.pinTab"
+	nextTabID         = "editor.nextTab"
+	prevTabID         = "editor.prevTab"
+	previewTabsID     = "project.option.previewTab"
+)
+
+const editorTabLimit = 30
+const closedTabLimit = 50
+
+type closedTab struct {
+	path   string
+	index  int
+	pinned bool
+	group  *editorGroup
+	input  *editorInput
+}
+
+func isJavaClassFile(path string) bool {
+	if _, entry, ok := splitJarEntryPath(path); ok {
+		return strings.EqualFold(filepath.Ext(entry), ".class")
+	}
+	return strings.EqualFold(filepath.Ext(path), ".class")
+}
+
+func splitJarEntryPath(path string) (jarPath, entryPath string, ok bool) {
+	jarPath, entryPath, ok = strings.Cut(path, "!/")
+	if !ok || jarPath == "" || entryPath == "" {
+		return "", "", false
+	}
+	return jarPath, entryPath, true
+}
+
+func (w *workbench) newDocument(doc *workspace.Document, path string) *document {
+	d := w.newDocumentState(path, doc.Text, doc.LineEndings)
+	d.disk = doc
+	d.encoding, d.hasBOM, d.nativeToASCII = doc.Encoding, doc.HasBOM, doc.NativeToASCII
+	return d
+}
+
+func (w *workbench) newDocumentState(path, text, endings string) *document {
+	cx := w.cx
+	root := ""
+	if tree := w.project.Get(); tree != nil {
+		root = tree.root.Path
+	}
+	prefs := w.effectiveFileEncodingPreferences(root)
+	encodingName := prefs.Global
+	if root != "" {
+		encodingName = prefs.Project
+	}
+	hasBOM := encodingName == "utf-8" && (prefs.UTF8BOM == "always" || prefs.UTF8BOM == "windows" && runtime.GOOS == "windows")
+	return &document{
+		text: text, path: core.NewSignal(cx, path),
+		encoding: encodingName, hasBOM: hasBOM,
+		nativeToASCII: prefs.NativeToASCII && strings.EqualFold(filepath.Ext(path), ".properties"),
+		endings:       core.NewSignal(cx, endings),
+		userReadOnly:  core.NewSignal(cx, false),
+		indentOverride: core.NewSignal[*codeStyleLanguage](cx, nil),
+		dirty:         core.NewSignal(cx, false),
+		saving: core.NewSignal(cx, false), conflict: core.NewSignal(cx, false),
+		message: core.NewSignal(cx, ""), reload: core.NewSignal(cx, uint64(0)), version: core.NewSignal(cx, uint64(1)),
+	}
+}
+
+func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) *buffer {
+	cx := w.cx
+	vimMode := ""
+	if w.vimSettings.Get().Enabled {
+		vimMode = "normal"
+	}
+	tab := &buffer{
+		owner: w, document: doc, group: g, scrollRef: core.NewSignal[*core.Ref](cx, nil),
+		caret: core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
+		editorFocus:      core.NewSignal(cx, false),
+		vimMode:          core.NewSignal(cx, vimMode),
+		vimRegisterInput: core.NewSignal(cx, false),
+		vimSearchActive:  core.NewSignal(cx, false),
+		vimSearchText:    core.NewSignal(cx, ""),
+		vimSearchError:   core.NewSignal(cx, ""),
+		vimSearchCurrent: -1,
+		vimExActive:      core.NewSignal(cx, false),
+		vimExText:        core.NewSignal(cx, ""),
+		vimExError:       core.NewSignal(cx, ""),
+		pinned:           core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
+		viewChanged:       core.NewSignal(cx, uint64(0)),
+		selectionMatch:    core.NewSignal(cx, selectionMatchState{}),
+		dartClosingLabels: core.NewSignalFunc(cx, dartls.ClosingLabelSnapshot{}, dartls.EqualClosingLabelSnapshots),
+		find:              newEditorFindState(cx),
+		httpBlocks:        core.NewSignalFunc(cx, []workspace.HTTPRequestBlock(nil), nil),
+		graphqlSent:       core.NewSignalFunc(cx, []workspace.ByteRange(nil), slices.Equal),
+		spelling:           core.NewSignalFunc(cx, spellingReport{}, nil),
+		annotations:        core.NewSignal(cx, false),
+		annotationHistory:  core.NewSignalFunc(cx, []gitAnnotationRevision(nil), slices.Equal),
+		annotationSelected: core.NewSignal(cx, ""),
+		annotationPopup:    core.NewSignal(cx, (*gitAnnotationPopupState)(nil)),
+		outline:            core.NewSignal(cx, (*fileOutline)(nil)),
+		completion:         core.NewSignal(cx, (*editorCompletion)(nil)),
+		completionListbox:  core.NewSignal[*core.Ref](cx, nil),
+		completionActive:   core.NewSignal[*core.Ref](cx, nil),
+		viewOverrides:      core.NewSignal(cx, bufferViewOverrides{}),
+		definitionLink:     core.NewSignal(cx, editor.Range{}),
+	}
+	if doc.undoOwner == nil {
+		doc.undoOwner = tab
+	}
+	if doc.disk != nil {
+		w.configureViewerTab(tab)
+	}
+	tab.content = core.NewHolder(cx, func(cx *core.Scope) core.Node {
+		return core.Dynamic(func(cx *core.Scope) core.Node {
+			doc.reload.Get()
+			return w.bufferEditor(cx, tab)
+		})
+	})
+	return tab
+}
+
+func sameEditorPath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
+		return false
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
+}
+
+func (w *workbench) openFile(root *workspace.Folder, path string, preview bool) {
+	w.openEditor(root, path, editorOpening{preview: preview})
+}
+
+type editorOpening struct {
+	preview          bool
+	keepFocus        bool
+	inEditor         bool
+	background       bool
+	externalReadOnly bool
+	closed           *closedTab
+	position         *editor.Position
+	history          *int
+	onReady          func(*buffer)
+}
+
+func (w *workbench) openEditor(root *workspace.Folder, path string, open editorOpening) {
+	project := w.project.Get()
+	if project == nil || project.root != root || w.confirming || w.closing.Get() ||
+		path == "" || isVirtualProjectTreeID(path) {
+		return
+	}
+	if _, _, isJarEntry := splitJarEntryPath(path); !isJarEntry {
+		path = filepath.Clean(path)
+	}
+	if !open.inEditor && !open.keepFocus && open.closed == nil && open.position == nil && profiler.IsProfileFile(path) {
+		w.openProfileSnapshot(project, path)
+		return
+	}
+	w.request++
+	request := w.request
+	g := w.group.Get()
+	if open.closed != nil && slices.Contains(w.editorLayout.Get().groups(), open.closed.group) {
+		g = open.closed.group
+	}
+	w.fileError.Set("")
+	for _, b := range g.tabs.Get() {
+		if sameEditorPath(b.path.Get(), path) {
+			if !open.preview {
+				w.keepTab(b)
+			}
+			w.activateOpenedFile(b, open)
+			return
+		}
+	}
+	for _, b := range w.allTabs() {
+		if sameEditorPath(b.path.Get(), path) {
+			w.insertTab(g, b.document, open)
+			return
+		}
+	}
+	if doc := w.sharedEditorDocument(root.Path, path); doc != nil {
+		w.insertTab(g, doc, open)
+		return
+	}
+	associated := !open.inEditor && !open.keepFocus && open.closed == nil && open.position == nil &&
+		matchesAssociatedFile(w.associatedFilePatterns(root.Path), path, w.cx.Env().OS())
+	if associated && open.preview {
+		return
+	}
+	writing, fileRevision := project.writing[path], project.writeRevision
+	current := func() bool {
+		return w.project.Get() == project && w.request == request && !w.closing.Get() && !w.confirming
+	}
+	encodingOptions := w.fileEncodingOptions(project.root.Path, path)
+	jdkHome := w.effectiveJavaHome(project.root.Path)
+	trusted := project.trusted.Get()
+	externalRoots := project.externalLibraryRoots()
+	go func() {
+		if writing != nil {
+			select {
+			case <-writing:
+			case <-project.ctx.Done():
+				return
+			}
+		}
+		if jarPath, entryPath, isJarEntry := splitJarEntryPath(path); isJarEntry {
+			var doc *workspace.Document
+			raw, readErr := workspace.ReadJarEntry(jarPath, entryPath)
+			if readErr == nil {
+				text := string(raw)
+				if strings.EqualFold(filepath.Ext(entryPath), ".class") {
+					if decompiled, decErr := workspace.InspectJavaClassBinary(raw, filepath.Base(entryPath)); decErr == nil {
+						text = decompiled
+					}
+				}
+				doc = &workspace.Document{
+					Path:        path,
+					Kind:        workspace.TextFile,
+					Text:        strings.ReplaceAll(text, "\r\n", "\n"),
+					LineEndings: "\n",
+					Encoding:    "utf-8",
+					ReadOnly:    true,
+				}
+			}
+			w.cx.Post(func() {
+				if !current() {
+					return
+				}
+				if readErr != nil {
+					w.fileError.Set(locales.OpenFileFailed(w.cx, path, w.reason(readErr)))
+					return
+				}
+				w.insertTab(g, w.newDocument(doc, path), open)
+			})
+			return
+		}
+		folder, name, err := workbenchFileScope(root, project.scratchDir, path)
+		externalLibrary := false
+		if libRoot, rel := resolveExternalLibraryPathInRoots(externalRoots, path); libRoot != "" && rel != "" && rel != "." {
+			folder, err = workspace.OpenFolder(libRoot)
+			name = rel
+			externalLibrary = true
+		} else if open.externalReadOnly && filepath.IsAbs(path) && !scratchFilePath(project.scratchDir, path) {
+			target := path
+			if resolved, evalErr := filepath.EvalSymlinks(path); evalErr == nil {
+				target = filepath.Clean(resolved)
+			}
+			folder, err = workspace.OpenFolder(filepath.Dir(target))
+			name = filepath.Base(target)
+			externalLibrary = true
+		}
+		var doc *workspace.Document
+		var externalPath string
+		if err == nil {
+			if strings.EqualFold(filepath.Ext(name), ".class") {
+				fullClassPath := filepath.Join(folder.Path, filepath.FromSlash(name))
+				decompiled, decErr := workspace.DecompileJavaClass(project.ctx, jdkHome, fullClassPath, trusted)
+				if decErr == nil {
+					doc = &workspace.Document{
+						Path:        name,
+						Kind:        workspace.TextFile,
+						Text:        decompiled,
+						LineEndings: "\n",
+						Encoding:    "utf-8",
+						ReadOnly:    true,
+					}
+				} else {
+					err = decErr
+				}
+			} else if associated {
+				externalPath, err = folder.AssociatedFilePath(name)
+			} else {
+				doc, err = folder.OpenEditorDocumentWithEncoding(name, false, encodingOptions)
+				if err == nil && doc != nil && externalLibrary {
+					doc.ReadOnly = true
+				}
+			}
+		}
+		w.cx.Post(func() {
+			if !current() {
+				return
+			}
+			if fileRevision != project.writeRevision {
+				w.openEditor(root, path, open)
+				return
+			}
+			if err != nil {
+				w.fileError.Set(locales.OpenFileFailed(w.cx, path, w.reason(err)))
+				return
+			}
+			if externalPath != "" {
+				w.cx.OpenFile(core.SharedFile{Path: externalPath}, func(opened bool, _ error) {
+					if !opened && current() {
+						open.inEditor = true
+						w.openEditor(root, path, open)
+					}
+				})
+				return
+			}
+			w.insertTab(g, w.newDocument(doc, path), open)
+		})
+	}()
+}
+
+func (w *workbench) insertTab(g *editorGroup, d *document, open editorOpening) *buffer {
+	preview, closed := open.preview && w.previewTabsEnabled(), open.closed
+	tabs := g.tabs.Get()
+	index := max(pinnedTabs(tabs), slices.Index(tabs, g.active.Get())+1)
+	if w.editorTabPreferences.Get().OpenAtEnd {
+		index = len(tabs)
+	}
+	pinned := closed != nil && closed.pinned
+	if closed != nil {
+		w.closedTabs.Update(func(history []closedTab) []closedTab { return history[:len(history)-1] })
+		index = clampTabIndex(tabs, closed.index, pinned)
+	}
+	var replaced *buffer
+	for i, tab := range tabs {
+		if !tab.preview.Get() {
+			continue
+		}
+		replaced = tab
+		if preview {
+			index = i
+		} else if i < index {
+			index--
+		}
+		tabs = slices.Delete(slices.Clone(tabs), i, i+1)
+		break
+	}
+	next := w.newTab(g, d, preview && !d.dirty.Get(), pinned)
+	tabs = slices.Insert(slices.Clone(tabs), index, next)
+	if closed == nil {
+		tabs = w.orderEditorTabs(tabs)
+	}
+	g.tabs.Set(tabs)
+	if replaced != nil {
+		w.reconcileClosedTabs([]*buffer{replaced})
+	}
+	if !open.background || g.active.Get() == nil {
+		w.activateOpenedFile(next, open)
+	}
+	w.enforceTabLimit(g)
+	return next
+}
+
+func (w *workbench) orderEditorTabs(tabs []*buffer) []*buffer {
+	if !w.editorTabPreferences.Get().SortAlphabetically || len(tabs) < 2 {
+		return tabs
+	}
+	tr := locales.For(w.cx)
+	name := func(tab *buffer) string {
+		if tab.input != nil {
+			return tab.input.title(tr)
+		}
+		return filepath.Base(tab.path.Get())
+	}
+	sorted := slices.Clone(tabs)
+	slices.SortStableFunc(sorted, func(a, b *buffer) int {
+		if a.pinned.Get() != b.pinned.Get() {
+			if a.pinned.Get() {
+				return -1
+			}
+			return 1
+		}
+		left, right := name(a), name(b)
+		return cmp.Or(strings.Compare(strings.ToLower(left), strings.ToLower(right)), strings.Compare(left, right))
+	})
+	return sorted
+}
+
+func (w *workbench) activateOpenedFile(tab *buffer, open editorOpening) {
+	previous := w.active.Get()
+	if open.history != nil {
+		state := w.project.Get().navigation
+		history := state.Get()
+		history.index = *open.history
+		state.Set(history)
+		w.movingCaret = true
+	}
+	w.activateTab(tab, !open.preview && open.position == nil)
+	w.movingCaret = false
+	if open.position != nil {
+		p := *open.position
+		w.cx.Post(func() {
+			if w.active.Get() == tab && w.openDialog.Get() == "" {
+				record := open.history == nil && previous == tab
+				if open.keepFocus {
+					w.revealEditorPosition(tab, p, record)
+				} else {
+					w.jumpTo(tab, p, record)
+				}
+			}
+		})
+	}
+	if open.onReady != nil {
+		w.cx.Post(func() {
+			if w.active.Get() == tab && w.openDialog.Get() == "" {
+				open.onReady(tab)
+			}
+		})
+	}
+}
+
+func pinnedTabs(tabs []*buffer) int {
+	for i, b := range tabs {
+		if !b.pinned.Get() {
+			return i
+		}
+	}
+	return len(tabs)
+}
+
+func clampTabIndex(tabs []*buffer, index int, pinned bool) int {
+	pins := pinnedTabs(tabs)
+	if pinned {
+		return min(index, pins)
+	}
+	return min(max(index, pins), len(tabs))
+}
+
+func (w *workbench) activateTab(b *buffer, focus bool) {
+	if b == nil || !slices.Contains(b.group.tabs.Get(), b) || w.closing.Get() || w.confirming {
+		return
+	}
+	alreadyActive := w.group.Get() == b.group && b.group.active.Get() == b
+	w.request++
+	w.tabUse++
+	b.used = w.tabUse
+	if !alreadyActive {
+		w.setActiveTab(b)
+		w.recordNavigation(b, false)
+	}
+	if focus {
+		w.focusActiveEditor()
+	}
+}
+
+func (w *workbench) warmTab(b *buffer, after func()) {
+	if b == nil || b.group == nil {
+		if after != nil {
+			after()
+		}
+		return
+	}
+	g := b.group
+	if g.active.Get() != b {
+		g.warm.Set(b)
+	}
+	w.cx.Post(func() {
+		if after != nil {
+			after()
+		}
+		if g.warm.Get() == b {
+			g.warm.Set(nil)
+		}
+	})
+}
+
+func (w *workbench) setActiveTab(b *buffer) {
+	w.cx.Batch(func() {
+		if w.active.Get() != b && w.openDialog.Get() == gotoLineID {
+			w.openDialog.Set("")
+		}
+		w.fileError.Set("")
+		if b != nil {
+			w.group.Set(b.group)
+			b.group.active.Set(b)
+			if tree := w.project.Get(); b.disk != nil && tree != nil {
+				path := b.path.Get()
+				if filepath.IsLocal(path) || scratchFilePath(tree.scratchDir, path) {
+					tree.selected.Set(path)
+					w.rememberRecentFile(tree, path)
+				}
+			}
+		} else {
+			w.group.Get().active.Set(nil)
+		}
+	})
+}
+
+func (w *workbench) focusActiveEditor() {
+	b := w.active.Get()
+	w.cx.Post(func() {
+		if b != w.active.Get() || w.openDialog.Get() != "" {
+			return
+		}
+		if b != nil {
+			w.focusBuffer(b)
+		} else if tree := w.project.Get(); tree != nil && tree.docks.visible(projectPaneID) {
+			tree.ref.Focus()
+		}
+	})
+}
+
+func (w *workbench) focusBuffer(b *buffer) {
+	if tree := w.project.Get(); tree != nil {
+		tree.docks.focusRequest++
+		tree.docks.pendingFocus = ""
+		layout := tree.docks.layout.Get()
+		if layout.Maximized != "" {
+			layout.Maximized = ""
+			tree.docks.layout.Set(layout)
+			w.cx.Post(func() {
+				if w.project.Get() == tree && w.active.Get() == b && w.openDialog.Get() == "" {
+					w.focusBuffer(b)
+				}
+			})
+			return
+		}
+	}
+	if b.input != nil && b.input.terminal != nil {
+		b.input.terminal.ref.Focus()
+		return
+	}
+	if b.focusInput != nil {
+		b.focusInput()
+		return
+	}
+	if b.input != nil || b.disk != nil && b.disk.Kind != workspace.TextFile {
+		b.viewerRef.Focus()
+		return
+	}
+	if b.markdown != nil && b.markdown.wantsPreviewFind() {
+		b.markdown.ref.Focus()
+		return
+	}
+	b.ref.Focus()
+}
+
+func (w *workbench) configureViewerTab(b *buffer) {
+	disk := b.disk
+	switch disk.Kind {
+	case workspace.ImageFile:
+		if b.image == nil {
+			b.image = newImageViewerState(w.cx)
+		}
+		b.markdown, b.svgPreview, b.hex = nil, nil, nil
+	case workspace.HexFile:
+		if b.hex == nil {
+			b.hex = newHexViewerState(w.cx)
+		}
+		b.markdown, b.svgPreview, b.image = nil, nil, nil
+	default:
+		if isJavaClassFile(b.path.Get()) {
+			b.fileType = "java"
+		} else if _, entry, ok := splitJarEntryPath(b.path.Get()); ok && strings.EqualFold(filepath.Ext(entry), ".java") {
+			b.fileType = "java"
+		} else {
+			b.fileType = w.detectFileType(b.path.Get(), disk.Text)
+		}
+		b.image, b.hex = nil, nil
+		if w.isMarkdownPreview(b.path.Get(), b.fileType) && !disk.ReadOnly {
+			if b.markdown == nil {
+				b.markdown = newMarkdownState(w.cx, w.markdownDefault.Get())
+			}
+			b.svgPreview = nil
+		} else if isSVGPath(b.path.Get()) && !disk.ReadOnly {
+			if b.svgPreview == nil {
+				b.svgPreview = newSVGPreviewState(w.cx, markdownSplit)
+			}
+			b.markdown = nil
+		} else {
+			b.markdown = nil
+			b.svgPreview = nil
+		}
+	}
+}
+
+func (w *workbench) clearTabs() {
+	tabs := w.allTabs()
+	for _, g := range w.editorLayout.Get().groups() {
+		g.content.Dispose()
+	}
+	g := w.newEditorGroup()
+	w.group.Set(g)
+	w.editorLayout.Set(&editorLayout{group: g})
+	w.reconcileClosedTabs(tabs)
+	w.fileError.Set("")
+	if w.openDialog.Get() == gotoLineID {
+		w.openDialog.Set("")
+	}
+	w.closedTabs.Set(nil)
+}
+
+func (w *workbench) keepTab(b *buffer) {
+	b.preview.Set(false)
+}
+
+func (w *workbench) togglePin(b *buffer) {
+	if b == nil {
+		return
+	}
+	g := b.group
+	tabs := g.tabs.Get()
+	i := slices.Index(tabs, b)
+	if i < 0 {
+		return
+	}
+	tabs = slices.Delete(slices.Clone(tabs), i, i+1)
+	b.pinned.Set(!b.pinned.Get())
+	w.keepTab(b)
+	g.tabs.Set(slices.Insert(tabs, pinnedTabs(tabs), b))
+	w.enforceTabLimit(g)
+}
+
+func (w *workbench) cycleTabs(step int) {
+	tabs := w.tabs.Get()
+	if i := slices.Index(tabs, w.active.Get()); i >= 0 && len(tabs) > 1 {
+		w.activateTab(tabs[(i+step+len(tabs))%len(tabs)], true)
+	}
+}
+
+func (w *workbench) closeFile() {
+	w.runTabAction(closeTabID, w.active.Get())
+}
+
+func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
+	if tab == nil {
+		return nil
+	}
+	tabs := tab.group.tabs.Get()
+	at := slices.Index(tabs, tab)
+	if at < 0 {
+		return nil
+	}
+	if id == closeTabID {
+		return []*buffer{tab}
+	}
+	if id == closeAllTabsID {
+		return tabs
+	}
+	var targets []*buffer
+	for i, b := range tabs {
+		if b.pinned.Get() {
+			continue
+		}
+		if (id == closeOtherTabsID && b != tab) || id == closeUnpinnedID ||
+			(id == closeLeftID && i < at) || (id == closeRightID && i > at) ||
+			(id == closeUnmodifiedID && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput()) ||
+			(id == closeReadOnlyID && b.disk != nil && b.disk.ReadOnly) {
+			targets = append(targets, b)
+		}
+	}
+	return targets
+}
+
+func (w *workbench) runTabAction(id string, tab *buffer) {
+	if w.openDialog.Get() != "" || w.confirming || w.closing.Get() {
+		return
+	}
+	switch id {
+	case pinTabID:
+		w.togglePin(tab)
+	default:
+		targets := w.tabTargets(id, tab)
+		if len(targets) == 0 {
+			return
+		}
+		w.guardClose(targets, func(ok bool) {
+			if ok {
+				w.removeTabs(targets)
+				if id == closeOtherTabsID {
+					w.setActiveTab(tab)
+					w.focusActiveEditor()
+				}
+			}
+		})
+	}
+}
+
+func (w *workbench) removeTabs(targets []*buffer) {
+	had := w.active.Get()
+	layout := w.editorLayout.Get()
+	groups := layout.groups()
+	var closed []closedTab
+	for _, g := range groups {
+		for i, b := range g.tabs.Get() {
+			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil) {
+				closed = append(closed, closedTab{path: b.path.Get(), index: i, pinned: b.pinned.Get(), group: g, input: b.input})
+			}
+		}
+		w.detachTabs(g, targets)
+	}
+	slices.Reverse(closed)
+	w.closedTabs.Update(func(history []closedTab) []closedTab {
+		history = append(slices.Clone(history), closed...)
+		return history[max(0, len(history)-closedTabLimit):]
+	})
+	w.reconcileClosedTabs(targets)
+	if w.lightEdit.Get() && len(w.allTabs()) == 0 {
+		w.closedTabs.Set(nil)
+		w.lightEdit.Set(false)
+		if w.auxiliaryEditor || w.exitPreferences.Get().CloseWithoutWelcome {
+			w.cx.CurrentWindow().Close()
+		}
+		return
+	}
+	if slices.Contains(targets, had) {
+		w.setActiveTab(w.active.Get())
+		w.focusActiveEditor()
+	}
+}
+
+func (w *workbench) detachTabs(g *editorGroup, targets []*buffer) {
+	tabs, active := g.tabs.Get(), g.active.Get()
+	activeIndex := slices.Index(tabs, active)
+	var kept []*buffer
+	previous := 0
+	for i, b := range tabs {
+		if !slices.Contains(targets, b) {
+			kept = append(kept, b)
+			if i < activeIndex {
+				previous++
+			}
+		}
+	}
+	g.tabs.Set(kept)
+	if slices.Contains(targets, active) {
+		g.active.Set(nil)
+		if len(kept) > 0 {
+			next := kept[max(previous-1, 0)]
+			switch w.editorTabPreferences.Get().ActivateOnClose {
+			case activateRight:
+				next = kept[min(previous, len(kept)-1)]
+			case activateRecent:
+				for _, b := range kept {
+					if b.used > next.used {
+						next = b
+					}
+				}
+			}
+			g.active.Set(next)
+		}
+	}
+}
+
+func (w *workbench) reconcileClosedTabs(closed []*buffer) {
+	layout := w.editorLayout.Get()
+	for _, g := range layout.groups() {
+		if len(g.tabs.Get()) != 0 || layout.group != nil {
+			continue
+		}
+		if w.group.Get() == g {
+			groups := layout.groups()
+			i := slices.Index(groups, g)
+			if i > 0 {
+				w.group.Set(groups[i-1])
+			} else {
+				w.group.Set(groups[1])
+			}
+		}
+		layout = layout.replace(g, nil)
+		g.content.Dispose()
+	}
+	w.editorLayout.Set(layout)
+	for _, b := range closed {
+		tabs := w.documentTabs(b.document)
+		if !slices.Contains(tabs, b) && b != b.undoOwner {
+			b.content.Dispose()
+		}
+		if len(tabs) == 0 && b.undoOwner != nil {
+			b.undoOwner.content.Dispose()
+			b.undoOwner = nil
+			if tree := w.project.Get(); tree != nil && b.input != nil && b.input.terminal != nil && b.input.terminal.group.Get() == nil {
+				w.closeTerminal(tree, b.input.terminal)
+			}
+		}
+	}
+}
+
+func (w *workbench) reopenClosedTab() {
+	history := slices.Clone(w.closedTabs.Get())
+	for len(history) > 0 {
+		last := history[len(history)-1]
+		g := last.group
+		if !slices.Contains(w.editorLayout.Get().groups(), g) {
+			g = w.group.Get()
+		}
+		if last.input != nil {
+			if !slices.ContainsFunc(g.tabs.Get(), func(b *buffer) bool { return b.input != nil && b.input.key == last.input.key }) {
+				w.insertTab(g, w.inputDocument(last.input), editorOpening{closed: &last})
+				return
+			}
+		} else if !slices.ContainsFunc(g.tabs.Get(), func(b *buffer) bool { return b.path.Get() == last.path }) {
+			if tree := w.project.Get(); tree != nil {
+				w.openEditor(tree.root, last.path, editorOpening{closed: &last})
+			} else if w.lightEdit.Get() {
+				w.openLightFiles([]string{last.path}, editorOpening{closed: &last})
+			}
+			return
+		}
+		history = history[:len(history)-1]
+		w.closedTabs.Set(history)
+	}
+}
+
+func (w *workbench) enforceTabLimit(g *editorGroup) {
+	tabs := g.tabs.Get()
+	active := g.active.Get()
+	count := len(tabs) - pinnedTabs(tabs)
+	prefs := w.editorTabPreferences.Get()
+	limit := prefs.limit()
+	if count <= limit {
+		return
+	}
+	var candidates []*buffer
+	for _, b := range tabs {
+		if b != active && !b.pinned.Get() && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput() {
+			candidates = append(candidates, b)
+		}
+	}
+	changed := make(map[string]bool)
+	if tree := w.project.Get(); prefs.CloseUnmodified && tree != nil {
+		if status := tree.git.status.Get(); status != nil {
+			for _, change := range status.Changes {
+				changed[filepath.Clean(change.Path)] = true
+			}
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b *buffer) int {
+		left, right := changed[a.path.Get()], changed[b.path.Get()]
+		if left != right {
+			if left {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.used, b.used)
+	})
+	if n := min(len(candidates), count-limit); n > 0 {
+		w.removeTabs(candidates[:n])
+	}
+}

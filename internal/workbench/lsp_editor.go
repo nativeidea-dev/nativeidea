@@ -1,0 +1,1470 @@
+package workbench
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo/base/editor"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+)
+
+type lspDiagnosticItem struct {
+	serverID string
+	raw      lsp.Diagnostic
+	diag     editor.Diagnostic
+}
+
+type lspSyncedDoc struct {
+	languageID string
+	revision   uint64
+	text       string
+	serversKey string
+}
+
+type lspDocSnapshot struct {
+	uri        string
+	path       string
+	languageID string
+	revision   uint64
+	text       string
+}
+
+func (w *workbench) usesUnifiedLSP(tree *projectTree, tab *buffer) bool {
+	if tree == nil || tab == nil || tab.disk == nil || tab.fileType == "" || isDedicatedLSPFileType(tab.fileType) {
+		return false
+	}
+	plan := w.selectLSPForFile(tree, tab.fileType, tab.path.Get())
+	return len(plan.Candidates) > 0
+}
+
+func (w *workbench) lspDocumentURI(tree *projectTree, path string) string {
+	if strings.HasPrefix(path, "file://") {
+		return path
+	}
+	if !filepath.IsAbs(path) && tree != nil {
+		root := tree.canonical
+		if root == "" {
+			root = tree.root.Path
+			if real, err := filepath.EvalSymlinks(root); err == nil {
+				root = real
+			}
+		}
+		return lsp.FileURI(filepath.Join(root, path))
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return lsp.FileURI(real)
+	}
+	return lsp.FileURI(path)
+}
+
+func (w *workbench) lspURIToPath(tree *projectTree, uri string) (string, bool) {
+	if tree != nil {
+		if rel, ok := lsp.RelativePathFromURI(tree.root.Path, uri); ok {
+			return rel, true
+		}
+	}
+	return lsp.LocalPathFromURI(uri)
+}
+
+func (w *workbench) lspConfigurationSection(tree *projectTree, serverID, section string) any {
+	if tree == nil || tree.lsp == nil {
+		return nil
+	}
+	if serverID == "basedpyright" || serverID == "pyright" {
+		cfg := tree.lsp.getPythonConfig()
+		if cfg == nil {
+			return nil
+		}
+		pySection, _ := cfg["python"].(map[string]any)
+		bpSection, _ := cfg["basedpyright"].(map[string]any)
+		switch section {
+		case "":
+			return cfg
+		case "python":
+			return pySection
+		case "python.analysis":
+			if pySection != nil {
+				if a, ok := pySection["analysis"]; ok {
+					return a
+				}
+			}
+			return map[string]any{}
+		case "basedpyright":
+			return bpSection
+		case "basedpyright.analysis":
+			if bpSection != nil {
+				if a, ok := bpSection["analysis"]; ok {
+					return a
+				}
+			}
+			return map[string]any{}
+		}
+	}
+	if cfg := tree.lsp.getServerConfig(serverID); len(cfg) > 0 {
+		return lookupConfigSection(cfg, section)
+	}
+	return nil
+}
+
+func (w *workbench) lspInitialConfiguration(tree *projectTree, serverID string) any {
+	if tree == nil || tree.lsp == nil {
+		return nil
+	}
+	if serverID == "basedpyright" || serverID == "pyright" {
+		return tree.lsp.getPythonConfig()
+	}
+	if cfg := tree.lsp.getServerConfig(serverID); len(cfg) > 0 {
+		return cfg
+	}
+	return nil
+}
+
+// reconcileLSPSessions aligns tree.lsp.router with the active servers in plan.
+// Returns the stable serversKey describing active running/configured server IDs+executables.
+func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPlan) string {
+	if tree == nil || tree.lsp == nil || !tree.trusted.Get() {
+		return ""
+	}
+	active := plan.ActiveServers()
+	type desiredSession struct {
+		entry  lsp.SelectionEntry
+		custom lspSessionCustomization
+	}
+	desired := make(map[string]desiredSession, len(active))
+	var activeKeys []string
+	for _, entry := range active {
+		if entry.Missing || entry.Disabled || entry.Resolution.Path == "" || tree.lsp.isManuallyStopped(entry.Spec.ID) {
+			continue
+		}
+		custom := w.lspSessionCustomizationFor(tree, entry.Spec)
+		desired[entry.Spec.ID] = desiredSession{entry: entry, custom: custom}
+		activeKeys = append(activeKeys, entry.Spec.ID+"="+entry.Resolution.Path+"("+strings.Join(custom.Args, " ")+")")
+	}
+
+	// Remove sessions for this language that are no longer desired or changed executable/args/env.
+	for _, sess := range tree.lsp.router.Sessions() {
+		spec := sess.Spec()
+		if !spec.MatchesLanguage(plan.LanguageID, "") {
+			continue
+		}
+		want, keep := desired[spec.ID]
+		if !keep || sess.Executable() != want.entry.Resolution.Path ||
+			!slices.Equal(sess.Args(), want.custom.Args) ||
+			!slices.Equal(sess.Env(), want.custom.Env) {
+			id := spec.ID
+			oldSess := sess
+			if !keep {
+				tree.lsp.enqueue(func(ctx context.Context) {
+					tree.lsp.router.RemoveSession(ctx, id)
+				})
+			} else {
+				// A replacement session will immediately take this server ID in
+				// router.AddSession below; stop only the superseded instance so
+				// the queued shutdown cannot remove the newly added session.
+				tree.lsp.enqueue(func(ctx context.Context) {
+					oldSess.Stop(ctx)
+					tree.lsp.router.ClearServerDiagnostics(id)
+				})
+			}
+			tree.lsp.mu.Lock()
+			delete(tree.lsp.statusByServer, id)
+			tree.lsp.mu.Unlock()
+		}
+	}
+
+	// Add newly active sessions or push updated configuration to unchanged sessions.
+	for _, entry := range active {
+		if entry.Missing || entry.Disabled || entry.Resolution.Path == "" || tree.lsp.isManuallyStopped(entry.Spec.ID) {
+			continue
+		}
+		d := desired[entry.Spec.ID]
+		spec := entry.Spec
+		spec.Args = d.custom.Args
+		spec.InitOptions = d.custom.InitOptions
+		serverID := spec.ID
+		tree.lsp.setServerConfig(serverID, d.custom.Config)
+
+		if existing := tree.lsp.router.Session(serverID); existing != nil &&
+			existing.Executable() == entry.Resolution.Path &&
+			slices.Equal(existing.Args(), d.custom.Args) &&
+			slices.Equal(existing.Env(), d.custom.Env) {
+			if len(d.custom.Config) > 0 {
+				cfg := d.custom.Config
+				sess := existing
+				tree.lsp.enqueue(func(ctx context.Context) {
+					_ = sess.NotifyConfiguration(ctx, cfg)
+				})
+			}
+			continue
+		}
+		exePath := entry.Resolution.Path
+		session := lsp.NewSession(lsp.SessionOptions{
+			Root:       tree.root.Path,
+			Spec:       spec,
+			Executable: exePath,
+			Args:       d.custom.Args,
+			Env:        d.custom.Env,
+			Trusted:    func() bool { return tree.lsp.trusted.Load() },
+			Hooks: lsp.ClientHooks{
+				CallerEncoding: lsp.EncodingUTF16,
+				OnDiagnostics:  tree.lsp.router.PublishDiagnostics,
+				OnConfiguration: func(id, section string) any {
+					return w.lspConfigurationSection(tree, id, section)
+				},
+				OnLogMessage: func(id, msg string) {
+					tree.lsp.appendLog(id, msg)
+				},
+			},
+			InitialConfiguration: func() any {
+				return w.lspInitialConfiguration(tree, serverID)
+			},
+			OnStateChange: func(id string, state lsp.SessionState, err error) {
+				tree.lsp.mu.Lock()
+				tree.lsp.statusByServer[id] = state
+				tree.lsp.mu.Unlock()
+				if err != nil {
+					tree.lsp.appendLog(id, "state="+string(state)+" err="+err.Error())
+				}
+				w.cx.Post(func() {
+					if w.project.Get() == tree {
+						tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+					}
+				})
+			},
+		})
+		tree.lsp.router.AddSession(session)
+		tree.lsp.appendLog(serverID, "configured session executable="+exePath)
+	}
+
+	return strings.Join(activeKeys, ";")
+}
+
+func (w *workbench) handleLSPMergedDiagnostics(tree *projectTree, uri string, merged []lsp.Diagnostic) {
+	path, ok := w.lspURIToPath(tree, uri)
+	if !ok {
+		return
+	}
+	items := make([]lspDiagnosticItem, 0, len(merged))
+	byServer := make(map[string][]editor.Diagnostic)
+	for _, d := range merged {
+		ed := lspToEditorDiagnostic(d)
+		items = append(items, lspDiagnosticItem{
+			serverID: d.ServerID,
+			raw:      d,
+			diag:     ed,
+		})
+		if d.ServerID != "" {
+			byServer[d.ServerID] = append(byServer[d.ServerID], ed)
+		}
+	}
+	w.cx.Post(func() {
+		if tree.ctx.Err() != nil {
+			return
+		}
+		seen := w.inspectionSeenCodes.Get()
+		for serverID, serverDiags := range byServer {
+			seen = noteInspectionCodes(seen, serverID, serverDiags)
+		}
+		if !reflect.DeepEqual(seen, w.inspectionSeenCodes.Get()) {
+			w.storeSetting(w.inspectionSeenCodes.Set(seen))
+		}
+		next := maps.Clone(tree.lsp.diagnostics.Get())
+		if len(items) == 0 {
+			delete(next, path)
+		} else {
+			next[path] = items
+		}
+		tree.lsp.diagnostics.Set(next)
+	})
+}
+
+func lspToEditorDiagnostic(d lsp.Diagnostic) editor.Diagnostic {
+	sev := d.Severity - 1
+	if d.Severity < 1 || d.Severity > 4 {
+		sev = 0
+	}
+	code := strings.TrimSpace(string(d.Code))
+	if unq, err := jsonUnquoteString(d.Code); err == nil {
+		code = unq
+	}
+	return editor.Diagnostic{
+		Range: editor.Range{
+			Start: editor.Position{Line: d.Range.Start.Line, Column: d.Range.Start.Character},
+			End:   editor.Position{Line: d.Range.End.Line, Column: d.Range.End.Character},
+		},
+		Severity: editor.Severity(sev),
+		Source:   d.Source,
+		Message:  d.Message,
+		Code:     code,
+	}
+}
+
+func jsonUnquoteString(raw json.RawMessage) (string, error) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+type producerDiagnostics struct {
+	producer string
+	items    []editor.Diagnostic
+}
+
+// lspEditorProblemsGrouped returns active inspection-filtered diagnostics for a
+// project path grouped by server producer ID in deterministic order.
+func (w *workbench) lspEditorProblemsGrouped(tree *projectTree, path string) []producerDiagnostics {
+	if tree == nil || tree.lsp == nil || path == "" {
+		return nil
+	}
+	raw := tree.lsp.diagnostics.Get()[path]
+	if len(raw) == 0 {
+		return nil
+	}
+	overrides := w.activeInspectionOverrides()
+	var serverOrder []string
+	grouped := make(map[string][]editor.Diagnostic)
+	for _, item := range raw {
+		sid := item.serverID
+		if sid == "" {
+			sid = item.diag.Source
+		}
+		if _, exists := grouped[sid]; !exists {
+			serverOrder = append(serverOrder, sid)
+		}
+		grouped[sid] = append(grouped[sid], item.diag)
+	}
+	out := make([]producerDiagnostics, 0, len(serverOrder))
+	for _, sid := range serverOrder {
+		filtered := applyInspectionProfile(overrides, sid, grouped[sid])
+		if len(filtered) > 0 {
+			out = append(out, producerDiagnostics{producer: sid, items: filtered})
+		}
+	}
+	return out
+}
+
+// lspEditorProblems returns active inspection-filtered diagnostics for a unified-LSP buffer.
+func (w *workbench) lspEditorProblems(tree *projectTree, b *buffer) []editor.Diagnostic {
+	if tree == nil || tree.lsp == nil || b == nil {
+		return nil
+	}
+	grouped := w.lspEditorProblemsGrouped(tree, b.path.Get())
+	if len(grouped) == 0 {
+		return nil
+	}
+	var out []editor.Diagnostic
+	for _, g := range grouped {
+		out = append(out, g.items...)
+	}
+	return out
+}
+
+func (w *workbench) lspSnapshotsForLanguage(tree *projectTree, languageID string) []lspDocSnapshot {
+	if tree == nil {
+		return nil
+	}
+	var snaps []lspDocSnapshot
+	seen := make(map[string]bool)
+	for _, tab := range w.projectTreeBuffers(tree) {
+		if tab.disk == nil || tab.disk.Kind != workspace.TextFile || tab.disk.LargeText() {
+			continue
+		}
+		if languageID != "" && tab.fileType != languageID {
+			continue
+		}
+		if tab.fileType == "" || isDedicatedLSPFileType(tab.fileType) {
+			continue
+		}
+		p := tab.path.Get()
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		snaps = append(snaps, lspDocSnapshot{
+			uri:        w.lspDocumentURI(tree, p),
+			path:       p,
+			languageID: tab.fileType,
+			revision:   tab.version.Get(),
+			text:       tab.text,
+		})
+	}
+	return snaps
+}
+
+func syncLSPSnapshots(ctx context.Context, router *lsp.Router, snaps []lspDocSnapshot) error {
+	for _, s := range snaps {
+		if err := router.DidChange(ctx, s.uri, s.languageID, s.revision, s.text); err != nil && !errors.Is(err, lsp.ErrStaleResult) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *workbench) notifyLSPSaved(tree *projectTree, b *buffer) {
+	if tree == nil || tree.lsp == nil || !tree.trusted.Get() || !w.usesUnifiedLSP(tree, b) {
+		return
+	}
+	uri := w.lspDocumentURI(tree, b.path.Get())
+	lang := b.fileType
+	text := b.text
+	tree.lsp.enqueue(func(ctx context.Context) {
+		_ = tree.lsp.router.DidSave(ctx, uri, lang, text)
+	})
+}
+
+func (w *workbench) lspLanguageError(tr locales.Messages, serverName string, err error) string {
+	if serverName == "" {
+		serverName = tr.SettingsLanguageServers()
+	}
+	if errors.Is(err, lsp.ErrUntrustedProject) {
+		return tr.ProjectRestricted()
+	}
+	return tr.LspActionFailed(serverName, err.Error())
+}
+
+// --- Feature 2: Language-neutral Completion ---
+
+func (w *workbench) lspCompletion(b *buffer, request editor.CompletionRequest) {
+	tree := w.project.Get()
+	if w.active.Get() != b || b.composing.Get() || w.openDialog.Get() != "" {
+		return
+	}
+	sequence, prefs, enabled := w.beginCompletion(b, request)
+	if !enabled {
+		return
+	}
+	liveTemplates := w.liveTemplateCompletionItems(b, request)
+	postfixTemplates := w.postfixCompletionItems(b, request)
+	webItems := w.webCompletionItems(b, request)
+	javaVarNames := javaVariableNameCompletionItems(b, request)
+	pythonExtra := w.pythonCompletionItems(tree, b, request)
+	if tree == nil || !tree.trusted.Get() || tree.tools == nil {
+		local := make([]editor.CompletionItem, 0, len(javaVarNames)+len(pythonExtra)+len(liveTemplates)+len(postfixTemplates)+len(webItems))
+		local = append(local, javaVarNames...)
+		local = append(local, pythonExtra...)
+		local = append(local, liveTemplates...)
+		local = append(local, postfixTemplates...)
+		local = append(local, webItems...)
+		w.showCompletions(b, request, sequence, prefs, local)
+		return
+	}
+	plan := w.selectLSPForFile(tree, b.fileType, b.path.Get())
+	w.reconcileLSPSessions(tree, plan)
+	uri := w.lspDocumentURI(tree, b.path.Get())
+	lang := b.fileType
+	version := b.version.Get()
+	snaps := w.lspSnapshotsForLanguage(tree, lang)
+	pos := lsp.Position{Line: request.Position.Line, Character: request.Position.Column}
+	from := completionQueryStartPosition(b.text, request)
+	to := request.Position
+	toolsCtx := tree.tools
+
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 15*time.Second)
+		defer cancel()
+		err := syncLSPSnapshots(ctx, tree.lsp.router, snaps)
+		var rawItems []lsp.CompletionItem
+		if err == nil {
+			rawItems, err = tree.lsp.router.Completion(ctx, uri, lang, version, pos)
+		}
+		var items []editor.CompletionItem
+		if err == nil {
+			items = make([]editor.CompletionItem, 0, min(120, len(rawItems)))
+			for _, value := range rawItems {
+				insertText := value.InsertText
+				if insertText == "" {
+					insertText = value.Label
+				}
+				rng := &editor.Range{Start: from, End: to}
+				if value.TextEdit != nil {
+					insertText = value.TextEdit.NewText
+					rng = &editor.Range{
+						Start: editor.Position{Line: value.TextEdit.Range.Start.Line, Column: value.TextEdit.Range.Start.Character},
+						End:   editor.Position{Line: value.TextEdit.Range.End.Line, Column: value.TextEdit.Range.End.Character},
+					}
+				}
+				if insertText == "" {
+					continue
+				}
+				items = append(items, editor.CompletionItem{
+					Label:         value.Label,
+					Detail:        value.Detail,
+					FilterText:    value.FilterText,
+					SortText:      value.SortText,
+					InsertText:    insertText,
+					Range:         rng,
+					Kind:          goCompletionKind(value.Kind),
+					Documentation: plainHoverDocumentation(value.DocumentationText()),
+				})
+				if len(items) == 120 {
+					break
+				}
+			}
+		}
+		w.cx.Post(func() {
+			if w.project.Get() != tree || w.active.Get() != b || b.version.Get() != version ||
+				b.composing.Get() || w.openDialog.Get() != "" || w.pane.Get() != "editor" {
+				return
+			}
+			if err != nil {
+				if request.Trigger == editor.CompletionInvoked && len(pythonExtra) == 0 && len(liveTemplates) == 0 && len(postfixTemplates) == 0 && len(javaVarNames) == 0 && !errors.Is(err, lsp.ErrStaleResult) {
+					w.fileError.Set(w.lspLanguageError(locales.For(w.cx), "", err))
+				}
+				items = nil
+			}
+			for i := range items {
+				if resolved, ok := w.invokePluginCompletionResolve(pluginapi.CompletionResolveRequest{
+					Path:       b.path.Get(),
+					LanguageID: lang,
+					Label:      items[i].Label,
+					Detail:     items[i].Detail,
+				}); ok {
+					if resolved.Detail != "" {
+						items[i].Detail = resolved.Detail
+					}
+					if resolved.Documentation != "" {
+						items[i].Documentation = resolved.Documentation
+					}
+					if resolved.InsertText != "" {
+						items[i].InsertText = resolved.InsertText
+					}
+				}
+			}
+			combined := make([]editor.CompletionItem, 0, len(javaVarNames)+len(pythonExtra)+len(items)+len(webItems)+len(liveTemplates)+len(postfixTemplates))
+			combined = append(combined, javaVarNames...)
+			combined = append(combined, pythonExtra...)
+			combined = append(combined, items...)
+			combined = append(combined, webItems...)
+			combined = append(combined, liveTemplates...)
+			combined = append(combined, postfixTemplates...)
+			w.showCompletions(b, request, sequence, prefs, combined)
+		})
+	}()
+}
+
+// --- Feature 3: Language-neutral Go to Declaration / Definition & Find Usages ---
+
+func (w *workbench) lspGoToDeclaration(tree *projectTree, tab *buffer) {
+	if tab == nil {
+		return
+	}
+	w.lspGoToDeclarationAt(tree, tab, tab.caret.Get(), false)
+}
+
+func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, position editor.Position, fromPress bool) {
+	if tree == nil || tab == nil {
+		return
+	}
+	w.request++
+	req := w.request
+	version := tab.version.Get()
+	path := tab.path.Get()
+	lang := tab.fileType
+	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
+	trusted := tree.tools != nil && tree.trusted.Get()
+	var (
+		uri        string
+		snaps      []lspDocSnapshot
+		serversKey string
+		toolsCtx   = tree.ctx
+	)
+	if trusted {
+		plan := w.selectLSPForFile(tree, lang, path)
+		serversKey = w.reconcileLSPSessions(tree, plan)
+		uri = w.lspDocumentURI(tree, path)
+		snaps = w.lspSnapshotsForLanguage(tree, lang)
+		toolsCtx = tree.tools
+	}
+	w.fileError.Set("")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
+		defer cancel()
+		var (
+			locs     []lsp.Location
+			serverID string
+			err      error
+		)
+		if trusted && serversKey != "" {
+			err = syncLSPSnapshots(ctx, tree.lsp.router, snaps)
+			if err == nil {
+				locs, serverID, err = tree.lsp.router.Definition(ctx, uri, lang, version, lsp.Position{Line: position.Line, Character: position.Column})
+			}
+		}
+		var sources []workspace.SourceLocation
+		for _, loc := range locs {
+			if targetPath, ok := w.lspURIToPath(tree, loc.URI); ok {
+				sources = append(sources, workspace.SourceLocation{
+					Path:  targetPath,
+					Start: workspace.Position{Line: loc.Range.Start.Line, Column: loc.Range.Start.Character},
+					End:   workspace.Position{Line: loc.Range.End.Line, Column: loc.Range.End.Character},
+				})
+			}
+		}
+		// Fall back to local/workspace/external-library symbol resolution when no LSP is active
+		// or the LSP returned empty / unsupported.
+		if len(sources) == 0 && ctx.Err() == nil {
+			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+				sources = fallback
+				err = nil
+			} else if errors.Is(err, lsp.ErrUnsupported) || errors.Is(err, lsp.ErrServerStopped) || errors.Is(err, lsp.ErrUntrustedProject) {
+				err = nil
+			}
+		}
+		w.cx.Post(func() {
+			if w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != "" {
+				return
+			}
+			if !fromPress && tab.caret.Get() != position {
+				return
+			}
+			tr := locales.For(w.cx)
+			if err != nil {
+				w.fileError.Set(w.lspLanguageError(tr, serverID, err))
+				return
+			}
+			switch len(sources) {
+			case 0:
+				w.fileError.Set(tr.NoGoDeclaration())
+			case 1:
+				at := sources[0]
+				if at.Path == path && comparePosition(editor.Position(at.Start), position) <= 0 && comparePosition(position, editor.Position(at.End)) < 0 {
+					w.findGoUsages()
+				} else {
+					w.openSourceLocation(tree, at)
+				}
+			default:
+				w.showSourceLocations(tree, sources)
+			}
+		})
+	}()
+}
+
+func (w *workbench) lspEditorDeclaration(tab *buffer, location editor.DefinitionRequest) {
+	tree := w.project.Get()
+	if tree == nil || w.openDialog.Get() != "" || tab.composing.Get() {
+		return
+	}
+	hover := location.Trigger == editor.DefinitionHover
+	if !hover {
+		if w.active.Get() != tab {
+			if tab.group.active.Get() != tab {
+				return
+			}
+			w.activateTab(tab, false)
+		}
+		w.lspGoToDeclarationAt(tree, tab, location.Position, location.Trigger == editor.DefinitionPress)
+		return
+	}
+	if tab != w.active.Get() {
+		return
+	}
+	version := tab.version.Get()
+	path := tab.path.Get()
+	lang := tab.fileType
+	word := location.Range
+	if word.Start == word.End {
+		word = symbolRangeAt(tab.text, workspace.Position(location.Position))
+	}
+	if word.Start == word.End || !isNavigableHoverToken(lang, tab.text, word) {
+		w.clearDefinitionLink(tab)
+		return
+	}
+	seq, cached, navigable := w.beginDefinitionHover(tab, version, word)
+	if cached {
+		if navigable {
+			w.presentDefinitionLink(tab, location.ID, seq, word)
+		} else {
+			w.clearDefinitionLink(tab)
+		}
+		return
+	}
+	navSnap := w.snapshotSymbolNavigation(tree, tab, location.Position)
+	trusted := tree.tools != nil && tree.trusted.Get()
+	var (
+		uri        string
+		snaps      []lspDocSnapshot
+		serversKey string
+		toolsCtx   = tree.ctx
+	)
+	if trusted {
+		plan := w.selectLSPForFile(tree, lang, path)
+		serversKey = w.reconcileLSPSessions(tree, plan)
+		uri = w.lspDocumentURI(tree, path)
+		snaps = w.lspSnapshotsForLanguage(tree, lang)
+		toolsCtx = tree.tools
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 8*time.Second)
+		defer cancel()
+		found := false
+		if trusted && serversKey != "" {
+			if syncLSPSnapshots(ctx, tree.lsp.router, snaps) == nil {
+				if locs, _, err := tree.lsp.router.Definition(ctx, uri, lang, version, lsp.Position{Line: location.Position.Line, Character: location.Position.Column}); err == nil && len(locs) > 0 {
+					found = true
+				}
+			}
+		}
+		if !found && ctx.Err() == nil {
+			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+				found = true
+			}
+		}
+		w.cx.Post(func() {
+			if w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get() {
+				return
+			}
+			w.cacheDefinitionHover(tab, version, word, found)
+			if found {
+				w.presentDefinitionLink(tab, location.ID, seq, word)
+			}
+		})
+	}()
+}
+
+func symbolRangeAt(text string, caret workspace.Position) editor.Range {
+	index := workspace.IndexText(text)
+	left, right := index.Offset(caret), index.Offset(caret)
+	word := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for left > 0 {
+		r, n := utf8.DecodeLastRuneInString(text[:left])
+		if !word(r) {
+			break
+		}
+		left -= n
+	}
+	for right < len(text) {
+		r, n := utf8.DecodeRuneInString(text[right:])
+		if !word(r) {
+			break
+		}
+		right += n
+	}
+	if left == right {
+		return editor.Range{}
+	}
+	start := lsp.OffsetToPosition(text, left, lsp.EncodingUTF16)
+	end := lsp.OffsetToPosition(text, right, lsp.EncodingUTF16)
+	return editor.Range{
+		Start: editor.Position{Line: start.Line, Column: start.Character},
+		End:   editor.Position{Line: end.Line, Column: end.Character},
+	}
+}
+
+func (w *workbench) watchLSPUsages(cx *core.Scope, tree *projectTree, r *findResults) {
+	query := r.usages
+	cx.Effect(func() {
+		r.reload.Get()
+		parent := cx.Context()
+		r.rows.Set(nil)
+		r.message.Set("")
+		r.running.Set(true)
+		r.selection.Clear()
+		if !tree.trusted.Get() || tree.tools == nil {
+			r.running.Set(false)
+			r.message.Set(locales.ProjectRestricted(cx))
+			return
+		}
+		lang := query.languageID
+		if lang == "" {
+			if tab := w.openReplaceBuffer(query.path); tab != nil {
+				lang = tab.fileType
+			}
+		}
+		plan := w.selectLSPForFile(tree, lang, query.path)
+		w.reconcileLSPSessions(tree, plan)
+		uri := w.lspDocumentURI(tree, query.path)
+		snaps := w.lspSnapshotsForLanguage(tree, lang)
+		openText := make(map[string]string, len(snaps))
+		var docRev uint64
+		for _, s := range snaps {
+			openText[s.path] = s.text
+			if s.path == query.path {
+				docRev = s.revision
+			}
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(parent, 25*time.Second)
+			defer cancel()
+			err := syncLSPSnapshots(ctx, tree.lsp.router, snaps)
+			var locs []lsp.Location
+			var serverID string
+			if err == nil {
+				locs, serverID, err = tree.lsp.router.References(ctx, uri, lang, docRev, lsp.Position{Line: query.position.Line, Character: query.position.Column}, true)
+			}
+			var mapped []workspace.SourceLocation
+			for _, loc := range locs {
+				if p, ok := w.lspURIToPath(tree, loc.URI); ok {
+					mapped = append(mapped, workspace.SourceLocation{
+						Path:  p,
+						Start: workspace.Position{Line: loc.Range.Start.Line, Column: loc.Range.Start.Character},
+						End:   workspace.Position{Line: loc.Range.End.Line, Column: loc.Range.End.Character},
+					})
+				}
+			}
+			// Merge or fall back to pytest fixture usages for Python files.
+			if pythonFile(query.path) || lang == "python" {
+				srcText := openText[query.path]
+				if srcText == "" {
+					if d, dErr := tree.root.OpenDocument(query.path); dErr == nil {
+						srcText = d.Text
+					}
+				}
+				if fixtureLocs, _, found := workspace.FindPytestFixtureUsages(tree.root.Path, query.path, srcText, query.position, openText); found {
+					for _, fl := range fixtureLocs {
+						dup := false
+						for _, cur := range mapped {
+							if cur.Path == fl.Path && cur.Start == fl.Start {
+								dup = true
+								break
+							}
+						}
+						if !dup {
+							mapped = append(mapped, fl)
+						}
+					}
+					if len(mapped) > 0 {
+						err = nil
+					}
+				}
+			}
+			slices.SortStableFunc(mapped, func(a, b workspace.SourceLocation) int {
+				if a.Path != b.Path {
+					return strings.Compare(a.Path, b.Path)
+				}
+				return comparePosition(editor.Position(a.Start), editor.Position(b.Start))
+			})
+			var hits []workspace.TextHit
+			cache := make(map[string]workspace.TextIndex)
+			for _, at := range mapped {
+				if ctx.Err() != nil {
+					break
+				}
+				idx, ok := cache[at.Path]
+				if !ok {
+					text, open := openText[at.Path]
+					if !open {
+						doc, openErr := tree.root.OpenDocument(at.Path)
+						if openErr != nil {
+							continue
+						}
+						text = doc.Text
+					}
+					idx = workspace.IndexText(text)
+					cache[at.Path] = idx
+				}
+				match := workspace.TextMatch{ByteRange: workspace.ByteRange{Start: idx.Offset(at.Start), End: idx.Offset(at.End)}}
+				hits = append(hits, idx.Hit(at.Path, match))
+			}
+			cx.Post(func() {
+				if parent.Err() != nil || w.project.Get() != tree {
+					return
+				}
+				r.running.Set(false)
+				if err != nil {
+					r.message.Set(w.lspLanguageError(locales.For(cx), serverID, err))
+					return
+				}
+				r.rows.Set(hits)
+				if len(hits) > 0 {
+					r.selection.Set(0)
+				} else {
+					r.message.Set(locales.NoUsages(cx, filepath.Base(query.symbol)))
+				}
+			})
+		}()
+	})
+}
+
+// --- Feature 4: Language-neutral Quick Documentation / Hover ---
+
+func (w *workbench) lookupLSPDocumentation(ctx context.Context, tree *projectTree, snaps []lspDocSnapshot, uri, path, lang string, version uint64, pos editor.Position) (documentationEntry, error) {
+	if err := syncLSPSnapshots(ctx, tree.lsp.router, snaps); err != nil {
+		return documentationEntry{}, err
+	}
+	lspPos := lsp.Position{Line: pos.Line, Character: pos.Column}
+	hover, err := tree.lsp.router.Hover(ctx, uri, lang, version, lspPos)
+	if err != nil || hover == nil || strings.TrimSpace(hover.Contents.Value) == "" {
+		return documentationEntry{}, err
+	}
+	entry := documentationEntry{
+		content:  strings.TrimSpace(hover.Contents.Value),
+		path:     path,
+		language: editorLanguage(lang),
+	}
+	if locs, _, defErr := tree.lsp.router.Definition(ctx, uri, lang, version, lspPos); defErr == nil && len(locs) > 0 {
+		if targetPath, ok := w.lspURIToPath(tree, locs[0].URI); ok {
+			entry.source = workspace.SourceLocation{
+				Path:  targetPath,
+				Start: workspace.Position{Line: locs[0].Range.Start.Line, Column: locs[0].Range.Start.Character},
+				End:   workspace.Position{Line: locs[0].Range.End.Line, Column: locs[0].Range.End.Character},
+			}
+		}
+	}
+	return entry, nil
+}
+
+func (w *workbench) showLSPDocumentation(tree *projectTree, tab *buffer) {
+	if tree == nil || tab == nil || tree.tools == nil || !tree.trusted.Get() {
+		return
+	}
+	tree.docRequest++
+	req, position := tree.docRequest, tab.caret.Get()
+	version := tab.version.Get()
+	path := tab.path.Get()
+	lang := tab.fileType
+	plan := w.selectLSPForFile(tree, lang, path)
+	w.reconcileLSPSessions(tree, plan)
+	uri := w.lspDocumentURI(tree, path)
+	snaps := w.lspSnapshotsForLanguage(tree, lang)
+	toolsCtx := tree.tools
+	w.fileError.Set("")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
+		defer cancel()
+		entry, err := w.lookupLSPDocumentation(ctx, tree, snaps, uri, path, lang, version, position)
+		w.cx.Post(func() {
+			if tree.docRequest != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != "" {
+				return
+			}
+			tr := locales.For(w.cx)
+			if err != nil {
+				w.fileError.Set(w.lspLanguageError(tr, "", err))
+				return
+			}
+			if entry.content == "" {
+				w.fileError.Set(tr.DocumentationAtCaretMissing())
+				return
+			}
+			if tree.docks.visible(documentationPaneID) {
+				tree.documentation.Set(tree.documentation.Get().push(entry))
+				return
+			}
+			bounds, _ := tab.ref.CaretBounds()
+			history := core.NewSignalFunc(w.cx, newDocumentationHistory().push(entry), documentationHistoryEqual)
+			tree.docPopup.Set(&documentationPopup{
+				tab: tab, version: version, position: position,
+				anchor: bounds.Page, history: history, focused: core.NewSignal(w.cx, false),
+			})
+		})
+	}()
+}
+
+// --- Feature 5: Language-neutral Semantic Rename ---
+
+func isValidRefactorIdentifier(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		if i == 0 {
+			if r != '_' && !unicode.IsLetter(r) {
+				return false
+			}
+		} else if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *workbench) workspaceEditToFileEdits(tree *projectTree, edit *lsp.WorkspaceEdit) ([]workspace.FileEdits, error) {
+	if edit == nil {
+		return nil, nil
+	}
+	changes := edit.AllChanges()
+	if len(changes) == 0 {
+		return nil, nil
+	}
+	uris := make([]string, 0, len(changes))
+	for uri := range changes {
+		uris = append(uris, uri)
+	}
+	slices.Sort(uris)
+	var files []workspace.FileEdits
+	for _, uri := range uris {
+		rel, ok := lsp.RelativePathFromURI(tree.root.Path, uri)
+		if !ok {
+			return nil, workspace.ErrChanged
+		}
+		rawEdits := changes[uri]
+		converted := make([]workspace.TextEdit, 0, len(rawEdits))
+		for _, te := range rawEdits {
+			converted = append(converted, workspace.TextEdit{
+				Start: workspace.Position{Line: te.Range.Start.Line, Column: te.Range.Start.Character},
+				End:   workspace.Position{Line: te.Range.End.Line, Column: te.Range.End.Character},
+				Text:  te.NewText,
+			})
+		}
+		files = append(files, workspace.FileEdits{Path: rel, Edits: converted})
+	}
+	return files, nil
+}
+
+func (w *workbench) previewLSPRename(r *renameGo, newName string) {
+	tree := r.tree
+	if tree == nil || tree.tools == nil || !tree.trusted.Get() {
+		r.message.Set(locales.ProjectRestricted(w.cx))
+		return
+	}
+	path := r.source.path.Get()
+	lang := r.source.fileType
+	version := r.source.version.Get()
+	original := w.refactorSources()
+
+	if pluginResp, handled := w.invokePluginRenameProviders(pluginapi.RenameProviderRequest{
+		Path:       path,
+		LanguageID: lang,
+		Line:       r.position.Line,
+		Column:     r.position.Column,
+		NewName:    newName,
+		Text:       r.source.text,
+	}); handled && len(pluginResp.Edits) > 0 {
+		var fileEdits []workspace.FileEdits
+		for editPath, edits := range pluginResp.Edits {
+			wsEdits := make([]workspace.TextEdit, 0, len(edits))
+			for _, e := range edits {
+				wsEdits = append(wsEdits, workspace.TextEdit{
+					Start: workspace.Position{Line: e.StartLine, Column: e.StartColumn},
+					End:   workspace.Position{Line: e.EndLine, Column: e.EndColumn},
+					Text:  e.NewText,
+				})
+			}
+			fileEdits = append(fileEdits, workspace.FileEdits{Path: editPath, Edits: wsEdits})
+		}
+		refPlan, err := readRefactorPlan(tree.ctx, tree.root, original, fileEdits, r.oldName)
+		if err != nil {
+			r.message.Set(w.reason(err))
+		} else if w.refactorCurrent(refPlan) {
+			r.preview.Set(refPlan)
+		} else {
+			r.message.Set(locales.SearchResultsChanged(w.cx))
+		}
+		return
+	}
+
+	plan := w.selectLSPForFile(tree, lang, path)
+	w.reconcileLSPSessions(tree, plan)
+	uri := w.lspDocumentURI(tree, path)
+	openPyMap := w.openPythonBuffersMap()
+	sourceText := r.source.text
+	includeComments := r.searchCommentsStrings != nil && r.searchCommentsStrings.Get()
+	snaps := w.lspSnapshotsForLanguage(tree, lang)
+	toolsCtx := tree.tools
+
+	r.pending.Set(true)
+	r.preview.Set(nil)
+	r.message.Set("")
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 25*time.Second)
+		defer cancel()
+		err := syncLSPSnapshots(ctx, tree.lsp.router, snaps)
+		var wsEdit *lsp.WorkspaceEdit
+		var serverID string
+		if err == nil {
+			wsEdit, serverID, err = tree.lsp.router.Rename(ctx, uri, lang, version, lsp.Position{Line: r.position.Line, Character: r.position.Column}, newName)
+		}
+		var fileEdits []workspace.FileEdits
+		if err == nil {
+			fileEdits, err = w.workspaceEditToFileEdits(tree, wsEdit)
+		}
+		if err != nil {
+			// If LSP rename is unavailable or returned error on a Python file, try pytest fixture rename + comment/string rename.
+			if pythonFile(path) || lang == "python" {
+				if fxEdits, _, fxOK := workspace.PlanPytestFixtureRename(tree.root.Path, path, sourceText, r.position, newName, openPyMap); fxOK {
+					fileEdits = fxEdits
+					err = nil
+				}
+			}
+		}
+		if err == nil && (pythonFile(path) || lang == "python") {
+			if fxEdits, _, fxOK := workspace.PlanPytestFixtureRename(tree.root.Path, path, sourceText, r.position, newName, openPyMap); fxOK {
+				fileEdits = workspace.MergeFileEdits(fileEdits, fxEdits)
+			}
+			if includeComments {
+				csEdits := workspace.FindPythonCommentAndStringOccurrences(tree.root.Path, r.oldName, newName, openPyMap)
+				fileEdits = workspace.MergeFileEdits(fileEdits, csEdits)
+			}
+		}
+		var refPlan *refactorPlan
+		if err == nil {
+			refPlan, err = readRefactorPlan(ctx, tree.root, original, fileEdits, r.oldName)
+		}
+		w.cx.Post(func() {
+			if w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID {
+				return
+			}
+			r.pending.Set(false)
+			if err != nil {
+				r.message.Set(w.lspLanguageError(locales.For(w.cx), serverID, err))
+			} else if w.refactorCurrent(refPlan) {
+				r.preview.Set(refPlan)
+			} else {
+				r.message.Set(locales.SearchResultsChanged(w.cx))
+			}
+		})
+	}()
+}
+
+// --- Feature 6: Language-neutral Inlay Hints ---
+
+type lspInlayRequest struct {
+	path       string
+	languageID string
+	version    uint64
+	startLine  int
+	endLine    int
+	lspRev     uint64
+}
+
+func (w *workbench) lspInlayHintsEnabled(tree *projectTree, tab *buffer) bool {
+	prefs := normalizeInlayHintPreferences(w.inlayHintPreferences.Get())
+	return tree != nil && tree.trusted.Get() && tree.tools != nil && tab.disk != nil && !tab.disk.ReadOnly &&
+		prefs.Enabled && prefs.inlayHintsLanguageEnabled(tab.fileType) && w.usesUnifiedLSP(tree, tab)
+}
+
+func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Editor) {
+	if e.Language == "go" || e.Language == "dart" || e.ReadOnly || tab.disk == nil {
+		return
+	}
+	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })
+	enabledMemo := core.NewMemo(cx, func() bool { return w.lspInlayHintsEnabled(w.project.Get(), tab) })
+	enabled := enabledMemo.Get
+	lineCountMemo := core.NewMemo(cx, func() int {
+		tab.version.Get()
+		return strings.Count(tab.text, "\n") + 1
+	})
+	visibleLines := core.NewMemo(cx, func() [2]int {
+		tab.viewChanged.Get()
+		r := tab.ref.VisibleRange()
+		return [2]int{r.Start.Line, r.End.Line}
+	})
+	request := core.NewMemoFunc(cx, func() lspInlayRequest {
+		if !isActive.Get() {
+			return lspInlayRequest{}
+		}
+		tree := w.project.Get()
+		if tree == nil || !enabled() {
+			return lspInlayRequest{}
+		}
+		path := tab.path.Get()
+		version := tab.version.Get()
+		visible := visibleLines.Get()
+		lspRev := w.lspRevision.Get() + tree.lsp.revision.Get()
+		lineCount := lineCountMemo.Get()
+		start := min(lineCount-1, max(0, visible[0]-4))
+		end := min(lineCount, visible[1]+5)
+		if end <= start {
+			end = min(lineCount, start+1)
+		}
+		return lspInlayRequest{
+			path: path, languageID: tab.fileType, version: version,
+			startLine: start, endLine: end, lspRev: lspRev,
+		}
+	}, func(a, b lspInlayRequest) bool { return a == b })
+
+	hints := core.NewSignalFunc(cx, []lsp.InlayHint(nil), nil)
+	var cachedReq lspInlayRequest
+	var cachedPrefs [3]bool
+	requestID := uint64(0)
+	cancelRequest := func() {}
+	cx.Cleanup(func() { cancelRequest() })
+
+	cx.Effect(func() {
+		cancelRequest()
+		current := request.Get()
+		prefs := normalizeInlayHintPreferences(w.inlayHintPreferences.Get())
+		requestID++
+		id := requestID
+		tree := w.project.Get()
+		if tree == nil || !enabled() {
+			if len(hints.GetUntracked()) > 0 {
+				hints.Set(nil)
+			}
+			cachedReq = lspInlayRequest{}
+			return
+		}
+		if current.path == "" || !isActive.Get() {
+			// Keep cached inlay hints while inactive so returning to an
+			// unchanged tab does not clear decorations or re-query LSP.
+			return
+		}
+		prefsKey := [3]bool{prefs.Types, prefs.ParameterNames, prefs.OtherHints}
+		if current == cachedReq && prefsKey == cachedPrefs {
+			return
+		}
+		if len(hints.GetUntracked()) > 0 && (current.path != cachedReq.path || current.version != cachedReq.version || current.lspRev != cachedReq.lspRev || prefsKey != cachedPrefs) {
+			hints.Set(nil)
+		}
+		plan := w.selectLSPForFile(tree, current.languageID, current.path)
+		w.reconcileLSPSessions(tree, plan)
+		uri := w.lspDocumentURI(tree, current.path)
+		snaps := w.lspSnapshotsForLanguage(tree, current.languageID)
+		ctx, cancel := context.WithCancel(cx.Context())
+		stopTimer := cx.AfterFunc(200*time.Millisecond, func() {
+			if ctx.Err() != nil || id != requestID {
+				return
+			}
+			go func() {
+				reqCtx, reqCancel := context.WithTimeout(ctx, 15*time.Second)
+				defer reqCancel()
+				if syncLSPSnapshots(reqCtx, tree.lsp.router, snaps) != nil {
+					return
+				}
+				result, err := tree.lsp.router.InlayHints(reqCtx, uri, current.languageID, current.version, lsp.Range{
+					Start: lsp.Position{Line: current.startLine, Character: 0},
+					End:   lsp.Position{Line: current.endLine, Character: 0},
+				})
+				if err != nil {
+					return
+				}
+				result = filterLSPInlayHints(result, prefs)
+				if reqCtx.Err() != nil {
+					return
+				}
+				cx.Post(func() {
+					if ctx.Err() != nil || id != requestID || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != current.version {
+						return
+					}
+					cachedReq = current
+					cachedPrefs = prefsKey
+					if len(result) > 0 || len(hints.GetUntracked()) > 0 {
+						hints.Set(result)
+					}
+					if len(result) > 0 {
+						cx.Post(func() { tab.viewChanged.Update(func(n uint64) uint64 { return n + 1 }) })
+					}
+				})
+			}()
+		})
+		cancelRequest = func() {
+			stopTimer()
+			cancel()
+		}
+	})
+
+	decorations := e.Decorations
+	e.Decorations = func() []editor.Decoration {
+		marks := decorations()
+		if !enabled() {
+			return marks
+		}
+		for _, hint := range hints.Get() {
+			label := hint.LabelText()
+			if label == "" {
+				continue
+			}
+			at := editor.Position{Line: hint.Position.Line, Column: hint.Position.Character}
+			style := core.Style{Color: role(cx, "editorUsageHint")()}
+			if hint.PaddingLeft {
+				style.Padding.Left = 3
+			}
+			if hint.PaddingRight {
+				style.Padding.Right = 3
+			}
+			side := editor.InlayAfter
+			if hint.Kind == 2 {
+				side = editor.InlayBefore
+			}
+			marks = append(marks, editor.Decoration{
+				Range: editor.Range{Start: at, End: at}, Inlay: label, InlaySide: side, Style: style,
+			})
+		}
+		return marks
+	}
+}
+
+func filterLSPInlayHints(hints []lsp.InlayHint, preferences inlayHintPreferences) []lsp.InlayHint {
+	return slices.DeleteFunc(slices.Clone(hints), func(hint lsp.InlayHint) bool {
+		switch hint.Kind {
+		case 1:
+			return !preferences.Types
+		case 2:
+			return !preferences.ParameterNames
+		default:
+			return !preferences.OtherHints
+		}
+	})
+}
+
+// --- Feature 7: Language-neutral Code Actions / Quick Fixes ---
+
+func (w *workbench) lspDiagnosticsForRange(tree *projectTree, tab *buffer, selection editor.Range) []lsp.Diagnostic {
+	if tree == nil || tree.lsp == nil || tab == nil {
+		return nil
+	}
+	var out []lsp.Diagnostic
+	for _, item := range tree.lsp.diagnostics.Get()[tab.path.Get()] {
+		if comparePosition(item.diag.Range.End, selection.Start) < 0 || comparePosition(item.diag.Range.Start, selection.End) > 0 {
+			continue
+		}
+		out = append(out, item.raw)
+	}
+	return out
+}
+
+func (w *workbench) activePopupMenu() *popupMenu {
+	if m := popupMenuKey.Use(w.cx); m != nil {
+		return m
+	}
+	return w.contextMenu
+}
+
+func (w *workbench) lspIntentions(tree *projectTree, tab *buffer) {
+	w.lspCodeActionsForKinds(tree, tab, nil)
+}
+
+func (w *workbench) lspRefactorCodeActions(tree *projectTree, tab *buffer, only []string) {
+	w.lspCodeActionsForKinds(tree, tab, only)
+}
+
+func (w *workbench) lspCodeActionsForKinds(tree *projectTree, tab *buffer, only []string) {
+	if tree == nil || tab == nil || tree.tools == nil || !tree.trusted.Get() {
+		w.showGoIntentionMenu(tree, tab, editorSelection(tab), nil)
+		return
+	}
+	selection := editorSelection(tab)
+	menu := w.activePopupMenu()
+	var generation uint64
+	if menu != nil {
+		menu.generation++
+		generation = menu.generation
+	}
+	path := tab.path.Get()
+	lang := tab.fileType
+	version := tab.version.Get()
+	plan := w.selectLSPForFile(tree, lang, path)
+	w.reconcileLSPSessions(tree, plan)
+	uri := w.lspDocumentURI(tree, path)
+	snaps := w.lspSnapshotsForLanguage(tree, lang)
+	diags := w.lspDiagnosticsForRange(tree, tab, selection)
+	lspRange := lsp.Range{
+		Start: lsp.Position{Line: selection.Start.Line, Character: selection.Start.Column},
+		End:   lsp.Position{Line: selection.End.Line, Character: selection.End.Column},
+	}
+	toolsCtx := tree.tools
+
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 15*time.Second)
+		defer cancel()
+		err := syncLSPSnapshots(ctx, tree.lsp.router, snaps)
+		var actions []lsp.CodeAction
+		if err == nil {
+			actions, err = tree.lsp.router.CodeActionWithKinds(ctx, uri, lang, version, lspRange, diags, only)
+		}
+		w.cx.Post(func() {
+			if w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+				w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || (menu != nil && menu.generation != generation) {
+				return
+			}
+			tr := locales.For(w.cx)
+			if err != nil {
+				if len(only) == 0 {
+					_, spellFound := w.spellingAtCaret(tab)
+					pyExtra := w.pythonIntentionItems(tree, tab)
+					if spellFound || len(pyExtra) > 0 {
+						w.showLSPIntentionMenu(tree, tab, nil)
+						return
+					}
+				}
+				w.fileError.Set(w.lspLanguageError(tr, "", err))
+				return
+			}
+			w.showLSPIntentionMenu(tree, tab, actions)
+		})
+	}()
+}
+
+func (w *workbench) showLSPIntentionMenu(tree *projectTree, tab *buffer, actions []lsp.CodeAction) {
+	tr := locales.For(w.cx)
+	menu := w.spellingIntentionItems(tab)
+	if docItem, ok := w.pythonDocstringIntentionItem(tab); ok {
+		menu = append(menu, docItem)
+	}
+	menu = append(menu, w.pythonIntentionItems(tree, tab)...)
+	version := tab.version.Get()
+	for _, action := range actions {
+		act := action
+		title := act.Title
+		if title == "" {
+			continue
+		}
+		menu = append(menu, desktop.MenuItem{
+			Label: title,
+			OnSelect: func() {
+				if w.project.Get() == tree && w.active.Get() == tab && tab.version.Get() == version {
+					w.applyLSPCodeAction(tree, tab, act)
+				}
+			},
+		})
+	}
+	if len(menu) == 0 {
+		w.fileError.Set(tr.NoContextActions())
+		return
+	}
+	at := core.Point{X: 220, Y: 100}
+	if box, ok := tab.ref.CaretBounds(); ok {
+		bounds := box.Page
+		at = core.Point{X: bounds.Origin.X, Y: bounds.Origin.Y + bounds.Size.Height}
+	}
+	if host := w.activePopupMenu(); host != nil {
+		host.open(popupMenuItems(menu), core.Overlay{
+			Placement: core.PlaceBottom, Align: core.AlignStart, Offset: 2,
+			AnchorBounds: func() core.Bounds { return core.Bounds{Origin: at} },
+		}, func() { tab.ref.Focus() })
+	}
+}
+
+func (w *workbench) applyLSPCodeAction(tree *projectTree, tab *buffer, action lsp.CodeAction) {
+	if tree == nil || action.Edit == nil {
+		return
+	}
+	open := w.refactorSources()
+	toolsCtx := tree.tools
+	if toolsCtx == nil {
+		toolsCtx = tree.ctx
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 15*time.Second)
+		defer cancel()
+		fileEdits, err := w.workspaceEditToFileEdits(tree, action.Edit)
+		var plan *refactorPlan
+		if err == nil && len(fileEdits) > 0 {
+			plan, err = readRefactorPlan(ctx, tree.root, open, fileEdits, "")
+		}
+		w.cx.Post(func() {
+			if w.project.Get() != tree {
+				return
+			}
+			if err != nil {
+				w.fileError.Set(w.lspLanguageError(locales.For(w.cx), action.ServerID, err))
+				return
+			}
+			if plan != nil && len(plan.files) > 0 {
+				w.applyRefactor(tree, plan, true, func(applyErr error) {
+					if applyErr != nil {
+						w.fileError.Set(w.lspLanguageError(locales.For(w.cx), action.ServerID, applyErr))
+					}
+				})
+			}
+		})
+	}()
+}
