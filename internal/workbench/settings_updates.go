@@ -10,11 +10,17 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo/updater"
+	"github.com/nsgo-dev/nsgo/updater/updatehttp"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/updates"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
+
+const notificationUpdates notificationGroup = "updates"
+
+const autoUpdateCheckInterval = 24 * time.Hour
 
 type updateSource uint8
 
@@ -89,12 +95,34 @@ func (c updateChannel) toBackend() updates.Channel {
 	}
 }
 
+func (c updateChannel) toNSGoChannel() string {
+	switch c {
+	case updateChannelBeta:
+		return "beta"
+	case updateChannelNightly:
+		return "nightly"
+	default:
+		return ""
+	}
+}
+
+func httpsMirrorPrefixes(mirrors []string) []string {
+	var out []string
+	for _, m := range mirrors {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(m)), "https://") {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 type updatePhase uint8
 
 const (
 	updatePhaseIdle updatePhase = iota
 	updatePhaseChecking
 	updatePhaseUpToDate
+	updatePhaseManagedStore
 	updatePhaseAvailable
 	updatePhaseDownloading
 	updatePhaseCancelled
@@ -110,22 +138,31 @@ const (
 type updateState struct {
 	phase        updatePhase
 	available    *updates.Release
+	nativeUpdate *updater.Update
 	staged       *updates.StagedUpdate
 	installed    *updates.InstallResult
 	downloaded   int64
 	total        int64
 	activeMirror string
+	managedStore string
+	pageOnly     bool
 	errorReason  string
 	rolledBack   bool
 	rollbackVer  string
 }
 
 type updateSession struct {
-	state    *core.Signal[updateState]
-	rootCtx  context.Context
-	service  *updates.Service
-	opSeq    uint64
-	cancelOp context.CancelFunc
+	state                     *core.Signal[updateState]
+	rootCtx                   context.Context
+	service                   *updates.Service
+	opSeq                     uint64
+	cancelOp                  context.CancelFunc
+	autoChecked               bool
+	enableStartupCheckForTest bool
+	restartingForUpdate       bool
+	notifiedVersion           string
+	nativeDownload            func(cx *core.Scope, u updater.Update, done func(error))
+	nativeInstall             func(cx *core.Scope, done func(error))
 }
 
 func newUpdateSession(cx *core.Scope) *updateSession {
@@ -133,6 +170,105 @@ func newUpdateSession(cx *core.Scope) *updateSession {
 		state:   core.NewSignal(cx, updateState{}),
 		rootCtx: cx.Context(),
 	}
+}
+
+func (w *workbench) initNativeUpdater(cx *core.Scope) {
+	if w.httpProxyRuntime != nil {
+		updatehttp.Use(w.proxyDownloadHTTPClient())
+	}
+	cx.Effect(func() {
+		prefs := normalizeUpdatePreferences(w.updatePreferences.Get())
+		rawMirrors := w.toolDownloads.Get().GitHubMirror
+		if w.updateSession == nil || w.updateSession.service != nil {
+			return
+		}
+		w.syncNativeUpdaterConfig(prefs, rawMirrors)
+	})
+	cx.Effect(func() {
+		status := updater.Status(cx)
+		if w.updateSession == nil {
+			return
+		}
+		st := w.updateSession.state.Get()
+		if st.nativeUpdate == nil || st.phase != updatePhaseDownloading {
+			return
+		}
+		if status.Phase == updater.PhaseDownloading && (st.downloaded != status.Loaded || (status.Total > 0 && st.total != status.Total)) {
+			st.downloaded = status.Loaded
+			if status.Total > 0 {
+				st.total = status.Total
+			}
+			w.updateSession.state.Set(st)
+		}
+	})
+}
+
+func (w *workbench) syncNativeUpdaterConfig(prefs updatePreferences, rawMirrors string) {
+	if w.cx == nil {
+		return
+	}
+	cap := updater.CapabilityOf(w.cx)
+	if cap.Channels {
+		updater.SetChannel(w.cx, prefs.Channel.toNSGoChannel())
+	}
+	if cap.Managed == updater.ManagedSelf || cap.Managed == updater.ManagedPage {
+		if mirrors, err := updates.ParseMirrorPrefixes(rawMirrors); err == nil {
+			httpsMirrors := httpsMirrorPrefixes(mirrors)
+			if len(httpsMirrors) == 0 {
+				_ = updater.SetMirrors(w.cx, nil)
+			} else {
+				_ = updater.SetMirrors(w.cx, httpsMirrors)
+			}
+		}
+	}
+}
+
+func (w *workbench) usesNativeUpdater(prefs updatePreferences) bool {
+	if w.updateSession != nil && w.updateSession.service != nil {
+		return false
+	}
+	if prefs.Source == updateSourceCNB {
+		return false
+	}
+	if w.cx == nil {
+		return false
+	}
+	switch updater.CapabilityOf(w.cx).Managed {
+	case updater.ManagedSelf, updater.ManagedPage, updater.ManagedStore:
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *workbench) triggerAutoUpdateCheckOnStartup() {
+	if w.cx == nil || w.cx.Disposed() || w.updateSession == nil || w.updateSession.autoChecked {
+		return
+	}
+	w.updateSession.autoChecked = true
+	prefs := normalizeUpdatePreferences(w.updatePreferences.Get())
+	if !prefs.AutoCheck {
+		return
+	}
+	if !w.usesNativeUpdater(prefs) {
+		return
+	}
+	// Only auto-check on startup in real built bundles (where nsgo build stamps
+	// core.App().Version) or when explicitly enabled by a unit test.
+	if strings.TrimSpace(core.App().Version) == "" && !w.updateSession.enableStartupCheckForTest {
+		return
+	}
+	cap := updater.CapabilityOf(w.cx)
+	if cap.Managed != updater.ManagedSelf && cap.Managed != updater.ManagedPage {
+		return
+	}
+	if last := w.updateLastChecked.Get(); last > 0 {
+		elapsed := w.cx.WallTime().Sub(time.UnixMilli(last))
+		if elapsed >= 0 && elapsed < autoUpdateCheckInterval {
+			return
+		}
+	}
+	w.checkForUpdatesWithOptions(nil, true)
 }
 
 func (w *workbench) updatesService() *updates.Service {
@@ -185,6 +321,10 @@ func (w *workbench) beginUpdateOp() (uint64, context.Context) {
 }
 
 func (w *workbench) checkForUpdates(d *settingsDialog) {
+	w.checkForUpdatesWithOptions(d, false)
+}
+
+func (w *workbench) checkForUpdatesWithOptions(d *settingsDialog, background bool) {
 	sess := w.updateSession
 	if cur := sess.state.Get().phase; cur == updatePhaseDownloading || cur == updatePhaseInstalling {
 		return
@@ -192,18 +332,26 @@ func (w *workbench) checkForUpdates(d *settingsDialog) {
 	prefs := w.effectiveUpdatePreferences(d)
 	mirrors, mirrorErr := w.configuredGitHubMirrors(d)
 	if mirrorErr != nil {
-		sess.state.Set(updateState{
-			phase:       updatePhaseCheckError,
-			errorReason: w.reason(mirrorErr),
-		})
+		if !background {
+			sess.state.Set(updateState{
+				phase:       updatePhaseCheckError,
+				errorReason: w.reason(mirrorErr),
+			})
+		}
 		return
 	}
 	if d != nil {
 		d.message.Set("")
 	}
+	if w.usesNativeUpdater(prefs) {
+		w.checkForUpdatesNative(d, prefs, mirrors, background)
+		return
+	}
 	svc := w.updatesService()
 	seq, ctx := w.beginUpdateOp()
-	sess.state.Set(updateState{phase: updatePhaseChecking})
+	if !background {
+		sess.state.Set(updateState{phase: updatePhaseChecking})
+	}
 
 	go func() {
 		res, err := svc.Check(ctx, updates.CheckOptions{
@@ -220,10 +368,12 @@ func (w *workbench) checkForUpdates(d *settingsDialog) {
 				sess.cancelOp = nil
 			}
 			if err != nil {
-				sess.state.Set(updateState{
-					phase:       updatePhaseCheckError,
-					errorReason: w.reason(err),
-				})
+				if !background {
+					sess.state.Set(updateState{
+						phase:       updatePhaseCheckError,
+						errorReason: w.reason(err),
+					})
+				}
 				return
 			}
 			checkedAt := res.CheckedAt
@@ -242,6 +392,9 @@ func (w *workbench) checkForUpdates(d *settingsDialog) {
 				})
 				return
 			}
+			if background {
+				return
+			}
 			var latest *updates.Release
 			if res.Latest != nil {
 				rel := *res.Latest
@@ -255,10 +408,183 @@ func (w *workbench) checkForUpdates(d *settingsDialog) {
 	}()
 }
 
+func (w *workbench) checkForUpdatesNative(d *settingsDialog, prefs updatePreferences, mirrors []string, background bool) {
+	sess := w.updateSession
+	seq, _ := w.beginUpdateOp()
+	if sess.cancelOp != nil {
+		sess.cancelOp()
+		sess.cancelOp = nil
+	}
+	rawMirrors := w.toolDownloads.Get().GitHubMirror
+	if d != nil && d.toolDownloads != nil {
+		rawMirrors = d.toolDownloads.Get().GitHubMirror
+	}
+	w.syncNativeUpdaterConfig(prefs, rawMirrors)
+	if !background {
+		sess.state.Set(updateState{phase: updatePhaseChecking})
+	}
+	activeMirror := ""
+	if httpsMirrors := httpsMirrorPrefixes(mirrors); len(httpsMirrors) > 0 {
+		activeMirror = httpsMirrors[0]
+	}
+
+	updater.Find(w.cx, background, func(u updater.Update) {
+		if w.cx.Disposed() || sess.opSeq != seq {
+			return
+		}
+		if u.Shown {
+			return
+		}
+		if u.Err != nil {
+			if !background {
+				sess.state.Set(updateState{
+					phase:       updatePhaseCheckError,
+					errorReason: w.reason(u.Err),
+				})
+			}
+			return
+		}
+		if u.Managed == updater.ManagedStore {
+			if !background {
+				storeName := strings.TrimSpace(u.Store)
+				if storeName == "" {
+					storeName = "package manager"
+				}
+				sess.state.Set(updateState{
+					phase:        updatePhaseManagedStore,
+					managedStore: storeName,
+				})
+			}
+			return
+		}
+		if err := w.updateLastChecked.Set(w.cx.WallTime().UnixMilli()); err != nil && d != nil {
+			d.message.Set(locales.For(w.cx).SettingsSaveFailed(w.reason(err)))
+		}
+		if !u.Found() {
+			if !background {
+				sess.state.Set(updateState{phase: updatePhaseUpToDate})
+			}
+			return
+		}
+
+		uCopy := u
+		pageOnly := !uCopy.Restart && uCopy.Size <= 0
+		rel := &updates.Release{
+			Version:     uCopy.Version,
+			Tag:         "v" + strings.TrimPrefix(uCopy.Version, "v"),
+			Name:        "NativeIDEA " + uCopy.Version,
+			Notes:       uCopy.Notes.Markdown,
+			PublishedAt: uCopy.Published,
+			HTMLURL:     uCopy.Page,
+			Asset: updates.ReleaseAsset{
+				Size: uCopy.Size,
+			},
+		}
+		sess.state.Set(updateState{
+			phase:        updatePhaseAvailable,
+			available:    rel,
+			nativeUpdate: &uCopy,
+			total:        uCopy.Size,
+			activeMirror: activeMirror,
+			pageOnly:     pageOnly,
+		})
+		if uCopy.Notes.Markdown == "" && uCopy.Notes.Size > 0 {
+			updater.LoadNotes(w.cx, uCopy.Notes, func(markdown string, err error) {
+				if err != nil || markdown == "" || w.cx.Disposed() || sess.opSeq != seq {
+					return
+				}
+				st := sess.state.Get()
+				if st.available != nil && st.available.Version == uCopy.Version {
+					updated := *st.available
+					updated.Notes = markdown
+					st.available = &updated
+					sess.state.Set(st)
+				}
+			})
+		}
+		w.notifyUpdateAvailable(uCopy, pageOnly)
+	})
+}
+
+func (w *workbench) notifyUpdateAvailable(u updater.Update, pageOnly bool) {
+	if w.cx == nil || w.updateSession == nil || u.Version == "" {
+		return
+	}
+	if w.updateSession.notifiedVersion == u.Version {
+		return
+	}
+	tree := w.project.Get()
+	if tree == nil {
+		return
+	}
+	w.updateSession.notifiedVersion = u.Version
+	tr := locales.For(w.cx)
+	var noteID uint64
+	body := tr.SettingsUpdatesNotificationBody(u.Version)
+	primary := notificationAction{
+		testID: "notifications.updates.install",
+		label:  tr.SettingsUpdatesUpdateAndRestart(),
+		run: func() {
+			tree.notifications.dismiss(noteID, false)
+			w.updateAndRestart(nil)
+		},
+	}
+	if pageOnly {
+		body = tr.SettingsUpdatesNotificationPageBody(u.Version)
+		primary = notificationAction{
+			testID: "notifications.updates.openPage",
+			label:  tr.SettingsUpdatesOpenReleasePage(),
+			run: func() {
+				tree.notifications.dismiss(noteID, false)
+				if u.Page != "" {
+					w.cx.OpenURL(u.Page, nil)
+				}
+			},
+		}
+	}
+	secondary := notificationAction{
+		testID: "notifications.updates.details",
+		label:  tr.SettingsUpdates(),
+		run: func() {
+			tree.notifications.dismiss(noteID, false)
+			w.showSettingsPage(updatesSettingsPage)
+		},
+	}
+	noteID = w.notifyGroup(tree, notificationUpdates, icons.Info, tr.SettingsUpdatesNotificationTitle(), body, primary, secondary)
+}
+
+func (w *workbench) updateAndRestart(d *settingsDialog) {
+	sess := w.updateSession
+	cur := sess.state.Get()
+	if cur.nativeUpdate == nil {
+		if cur.phase == updatePhaseReadyToInstall {
+			w.installStagedUpdate()
+		} else {
+			w.downloadUpdate(d)
+		}
+		return
+	}
+	if cur.pageOnly {
+		if cur.available != nil && cur.available.HTMLURL != "" {
+			w.cx.OpenURL(cur.available.HTMLURL, nil)
+		}
+		return
+	}
+	if cur.phase == updatePhaseReadyToInstall {
+		w.installStagedUpdate()
+		return
+	}
+	w.downloadUpdateNative(cur, true)
+}
+
 func (w *workbench) downloadUpdate(d *settingsDialog) {
 	sess := w.updateSession
 	cur := sess.state.Get()
 	if cur.available == nil || cur.phase == updatePhaseDownloading || cur.phase == updatePhaseInstalling {
+		return
+	}
+	if cur.nativeUpdate != nil {
+		w.downloadUpdateNative(cur, false)
 		return
 	}
 	mirrors, mirrorErr := w.configuredGitHubMirrors(d)
@@ -344,10 +670,72 @@ func (w *workbench) downloadUpdate(d *settingsDialog) {
 	}()
 }
 
+func (w *workbench) downloadUpdateNative(cur updateState, installImmediately bool) {
+	sess := w.updateSession
+	if cur.nativeUpdate == nil || cur.phase == updatePhaseDownloading || cur.phase == updatePhaseInstalling {
+		return
+	}
+	if cur.pageOnly {
+		if cur.available != nil && cur.available.HTMLURL != "" {
+			w.cx.OpenURL(cur.available.HTMLURL, nil)
+		}
+		return
+	}
+	u := *cur.nativeUpdate
+	seq, _ := w.beginUpdateOp()
+	if sess.cancelOp != nil {
+		sess.cancelOp()
+		sess.cancelOp = nil
+	}
+	sess.state.Set(updateState{
+		phase:        updatePhaseDownloading,
+		available:    cur.available,
+		nativeUpdate: &u,
+		total:        u.Size,
+		activeMirror: cur.activeMirror,
+	})
+
+	downloadFn := updater.Download
+	if sess.nativeDownload != nil {
+		downloadFn = sess.nativeDownload
+	}
+	downloadFn(w.cx, u, func(err error) {
+		if w.cx.Disposed() || sess.opSeq != seq {
+			return
+		}
+		if err != nil {
+			phase := updatePhaseDownloadError
+			lower := strings.ToLower(err.Error())
+			if strings.Contains(lower, "sha256") || strings.Contains(lower, "sha-256") || strings.Contains(lower, "digest") || strings.Contains(lower, "signature") {
+				phase = updatePhaseVerifyError
+			}
+			sess.state.Set(updateState{
+				phase:        phase,
+				available:    cur.available,
+				nativeUpdate: &u,
+				activeMirror: cur.activeMirror,
+				errorReason:  w.reason(err),
+			})
+			return
+		}
+		sess.state.Set(updateState{
+			phase:        updatePhaseReadyToInstall,
+			available:    cur.available,
+			nativeUpdate: &u,
+			downloaded:   u.Size,
+			total:        u.Size,
+			activeMirror: cur.activeMirror,
+		})
+		if installImmediately {
+			w.installStagedUpdate()
+		}
+	})
+}
+
 func (w *workbench) cancelUpdateDownload() {
 	sess := w.updateSession
 	cur := sess.state.Get()
-	if cur.phase != updatePhaseDownloading {
+	if cur.phase != updatePhaseDownloading || cur.nativeUpdate != nil {
 		return
 	}
 	if sess.cancelOp != nil {
@@ -365,7 +753,14 @@ func (w *workbench) cancelUpdateDownload() {
 func (w *workbench) installStagedUpdate() {
 	sess := w.updateSession
 	cur := sess.state.Get()
-	if cur.staged == nil || cur.phase == updatePhaseInstalling || cur.phase == updatePhaseDownloading {
+	if cur.phase == updatePhaseInstalling || cur.phase == updatePhaseDownloading {
+		return
+	}
+	if cur.nativeUpdate != nil {
+		w.installNativeUpdate(cur)
+		return
+	}
+	if cur.staged == nil {
 		return
 	}
 	staged := *cur.staged
@@ -416,6 +811,63 @@ func (w *workbench) installStagedUpdate() {
 	}()
 }
 
+func (w *workbench) installNativeUpdate(cur updateState) {
+	sess := w.updateSession
+	if cur.nativeUpdate == nil {
+		return
+	}
+	if cur.pageOnly {
+		if cur.available != nil && cur.available.HTMLURL != "" {
+			w.cx.OpenURL(cur.available.HTMLURL, nil)
+		}
+		return
+	}
+	u := *cur.nativeUpdate
+	seq, _ := w.beginUpdateOp()
+	if sess.cancelOp != nil {
+		sess.cancelOp()
+		sess.cancelOp = nil
+	}
+	sess.state.Set(updateState{
+		phase:        updatePhaseInstalling,
+		available:    cur.available,
+		nativeUpdate: &u,
+		activeMirror: cur.activeMirror,
+	})
+	installFn := updater.Install
+	if sess.nativeInstall != nil {
+		installFn = sess.nativeInstall
+	}
+	sess.restartingForUpdate = true
+	installFn(w.cx, func(err error) {
+		if w.cx.Disposed() || sess.opSeq != seq {
+			return
+		}
+		if err != nil {
+			sess.restartingForUpdate = false
+			sess.state.Set(updateState{
+				phase:        updatePhaseInstallError,
+				available:    cur.available,
+				nativeUpdate: &u,
+				activeMirror: cur.activeMirror,
+				errorReason:  w.reason(err),
+			})
+			return
+		}
+		sess.state.Set(updateState{
+			phase:        updatePhaseInstalled,
+			available:    cur.available,
+			nativeUpdate: &u,
+			installed: &updates.InstallResult{
+				InstalledVersion: u.Version,
+				PreviousVersion:  w.appVersion,
+				RequiresRestart:  true,
+			},
+			activeMirror: cur.activeMirror,
+		})
+	})
+}
+
 func formatUpdateProgress(downloaded, total int64) string {
 	if total > 0 {
 		pct := min(max(int(downloaded*100/total), 0), 100)
@@ -463,6 +915,8 @@ func (w *workbench) updateStatusText(tr locales.Messages, st updateState) string
 		return tr.SettingsUpdatesChecking()
 	case updatePhaseUpToDate:
 		return tr.SettingsUpdatesUpToDate()
+	case updatePhaseManagedStore:
+		return tr.SettingsUpdatesManagedByStore(st.managedStore)
 	case updatePhaseAvailable:
 		return tr.SettingsUpdatesAvailable(ver)
 	case updatePhaseDownloading:
@@ -507,9 +961,20 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		return p == updatePhaseChecking || p == updatePhaseDownloading || p == updatePhaseInstalling
 	}
 	isDownloading := func() bool { return stateSig.Get().phase == updatePhaseDownloading }
+	canCancelDownload := func() bool {
+		st := stateSig.Get()
+		return st.phase == updatePhaseDownloading && st.nativeUpdate == nil
+	}
+	canOpenPage := func() bool {
+		st := stateSig.Get()
+		if !st.pageOnly || st.available == nil || st.available.HTMLURL == "" {
+			return false
+		}
+		return st.phase == updatePhaseAvailable || st.phase == updatePhaseDownloadError || st.phase == updatePhaseInstallError
+	}
 	canDownload := func() bool {
 		st := stateSig.Get()
-		if st.available == nil {
+		if st.available == nil || st.pageOnly {
 			return false
 		}
 		switch st.phase {
@@ -519,9 +984,16 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			return false
 		}
 	}
+	canUpdateAndRestart := func() bool {
+		st := stateSig.Get()
+		return st.nativeUpdate != nil && !st.pageOnly && canDownload()
+	}
 	canInstall := func() bool {
 		st := stateSig.Get()
-		if st.staged == nil {
+		if st.pageOnly {
+			return false
+		}
+		if st.staged == nil && st.nativeUpdate == nil {
 			return false
 		}
 		return st.phase == updatePhaseReadyToInstall || st.phase == updatePhaseInstallError
@@ -632,25 +1104,43 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 						},
 					},
 					core.Show{
-						When: func() bool { return canDownload() || isDownloading() || canInstall() },
+						When: func() bool {
+							return canUpdateAndRestart() || canDownload() || canCancelDownload() || canInstall() || canOpenPage()
+						},
 						Then: func(cx *core.Scope) core.Node {
 							return core.View{
 								Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}),
 								Children: []core.Node{
 									core.Show{
+										When: canUpdateAndRestart,
+										Then: func(cx *core.Scope) core.Node {
+											return ui.Button{
+												TestID:   "settings.updates.updateAndRestart",
+												TextFunc: tr.SettingsUpdatesUpdateAndRestart,
+												Variant:  ui.ButtonPrimary,
+												Style:    core.Style{MinWidth: core.Pt(132), CornerRadius: 4},
+												OnPress:  func() { w.updateAndRestart(d) },
+											}
+										},
+									},
+									core.Show{
 										When: canDownload,
 										Then: func(cx *core.Scope) core.Node {
+											variant := ui.ButtonPrimary
+											if canUpdateAndRestart() {
+												variant = ui.ButtonSecondary
+											}
 											return ui.Button{
 												TestID:   "settings.updates.download",
 												TextFunc: tr.SettingsUpdatesDownload,
-												Variant:  ui.ButtonPrimary,
+												Variant:  variant,
 												Style:    core.Style{MinWidth: core.Pt(120), CornerRadius: 4},
 												OnPress:  func() { w.downloadUpdate(d) },
 											}
 										},
 									},
 									core.Show{
-										When: isDownloading,
+										When: canCancelDownload,
 										Then: func(cx *core.Scope) core.Node {
 											return ui.Button{
 												TestID:   "settings.updates.cancelDownload",
@@ -664,12 +1154,32 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 									core.Show{
 										When: canInstall,
 										Then: func(cx *core.Scope) core.Node {
+											label := tr.SettingsUpdatesInstall
+											if stateSig.Get().nativeUpdate != nil {
+												label = tr.SettingsUpdatesUpdateAndRestart
+											}
 											return ui.Button{
 												TestID:   "settings.updates.install",
-												TextFunc: tr.SettingsUpdatesInstall,
+												TextFunc: label,
 												Variant:  ui.ButtonPrimary,
 												Style:    core.Style{MinWidth: core.Pt(110), CornerRadius: 4},
 												OnPress:  w.installStagedUpdate,
+											}
+										},
+									},
+									core.Show{
+										When: canOpenPage,
+										Then: func(cx *core.Scope) core.Node {
+											return ui.Button{
+												TestID:   "settings.updates.openPage",
+												TextFunc: tr.SettingsUpdatesOpenReleasePage,
+												Variant:  ui.ButtonPrimary,
+												Style:    core.Style{MinWidth: core.Pt(132), CornerRadius: 4},
+												OnPress: func() {
+													if st := stateSig.Get(); st.available != nil && st.available.HTMLURL != "" {
+														w.cx.OpenURL(st.available.HTMLURL, nil)
+													}
+												},
 											}
 										},
 									},

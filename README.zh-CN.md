@@ -30,9 +30,29 @@
 ## 生态仓库
 
 - **[nativeidea-dev/nativeidea](https://github.com/nativeidea-dev/nativeidea)** — NativeIDEA 桌面 IDE 主仓库（本仓库）
+- **[nativeidea-dev/homebrew-tap](https://github.com/nativeidea-dev/homebrew-tap)** — macOS 官方 Homebrew Cask 仓库
 - **[nativeidea-dev/nativeidea-plugin-sdk](https://github.com/nativeidea-dev/nativeidea-plugin-sdk)** — 官方 Go 插件 SDK、版本化宿主服务协议、Ed25519 签名打包 CLI 与 `nsgo_nativeext.h` C-ABI 契约
 - **[nativeidea-dev/nativeidea-official-plugins](https://github.com/nativeidea-dev/nativeidea-official-plugins)** — 官方第一方插件仓库（含 NativeVim 等）
 - **[nativeidea-dev/nativeidea-plugins](https://github.com/nativeidea-dev/nativeidea-plugins)** — 社区插件市场静态注册表（`index.json`）
+
+## 安装与自动更新
+
+### macOS（Homebrew）
+
+```sh
+brew install --cask nativeidea-dev/tap/nativeidea
+```
+
+### GitHub Releases 直接下载
+
+可在 [GitHub Releases](https://github.com/nativeidea-dev/nativeidea/releases) 获取 macOS（`arm64`、`x64`）、Windows（`x64`、`arm64`）与 Linux（`x64`、`arm64`）的预构建安装包及 `checksums.txt` 校验文件。
+
+### 内置自动更新
+
+直接发行版内置基于 NSGo 原生更新器的端到端自动更新（ML-DSA-65 + Ed25519 混合签名 `nsgo-update.yaml` 清单 + SHA-256 安装包校验 + 原子替换重启），并完整遵循应用内配置的 HTTP 代理与下载镜像：
+
+- **手动检查**：**NativeIDEA › 检查更新…**（或 **帮助 › 检查更新…**）
+- **更新设置**：**设置 › 外观与行为 › 系统设置 › 更新**（配置启动自动检查、更新通道，一键 **更新并重启**）
 
 ## 构建与测试
 

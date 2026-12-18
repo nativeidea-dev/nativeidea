@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
@@ -481,6 +482,17 @@ type workbench struct {
 	restartIDE                   func()
 }
 
+// defaultAppVersion is the fallback version when running outside an nsgo build
+// bundle. nsgo build stamps core.App().Version from nsgo.yaml.
+var defaultAppVersion = "0.1.0"
+
+func resolvedAppVersion() string {
+	if v := strings.TrimSpace(core.App().Version); v != "" {
+		return v
+	}
+	return defaultAppVersion
+}
+
 func newWorkbench(cx *core.Scope) *workbench {
 	axis := core.NewPersisted(cx, "markdownAxis", base.Horizontal, core.PersistOptions{}).Get()
 	fontSize := core.NewPersisted(cx, "interfaceFontSize", bodySize, core.PersistOptions{})
@@ -488,7 +500,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 	w := &workbench{
 		cx:                       cx,
 		windowOwner:              cx,
-		appVersion:               core.App().Version,
+		appVersion:               resolvedAppVersion(),
 		worktreeWindows:          make(map[string]*core.Window),
 		keymap:                   core.NewPersisted(cx, "keymap", map[string]string{}, core.PersistOptions{}),
 		exitPreferences:          core.NewPersisted(cx, "exitPreferences", exitPreferences{Confirm: true}, core.PersistOptions{}),
@@ -760,8 +772,10 @@ func newWorkbench(cx *core.Scope) *workbench {
 	cx.Effect(func() { applyScrollbarContrast(cx, w.contrastScrollbars.Get(), false) })
 	cx.Effect(func() { desktop.SetTitleBar(cx, desktop.TitleBarHidden, w.metrics().header) })
 	w.initPlugins(cx)
+	w.initNativeUpdater(cx)
 	w.actions = w.registerActions()
 	cx.Post(w.triggerAutoSettingsSyncOnStartup)
+	cx.Post(w.triggerAutoUpdateCheckOnStartup)
 	cx.Effect(func() {
 		if w.remoteDevelopment.Get().HostKind == remoteDevelopmentWSL {
 			w.refreshWSLDistros()

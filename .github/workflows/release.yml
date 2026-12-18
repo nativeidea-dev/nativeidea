@@ -1,0 +1,355 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0). Defaults to v<version> from nsgo.yaml."
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Resolve release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve tag and version
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            nsgo_ver=$(awk '/^version:[[:space:]]*/ { print $2; exit }' nsgo.yaml | tr -d '"' | tr -d "'")
+            tag="v${nsgo_ver}"
+          fi
+          version="${tag#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version '${version}' from tag '${tag}'."
+            exit 1
+          fi
+          prerelease="false"
+          if [[ "$version" == *-* ]]; then
+            prerelease="true"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${tag} version=${version} prerelease=${prerelease}"
+
+  build-macos:
+    name: Build macOS (arm64, x64)
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build macOS targets
+        run: |
+          set -euo pipefail
+          go tool nsgo build -jobs 1 -version "${VERSION}" \
+            -ldflags "-X github.com/nativeidea-dev/nativeidea/internal/workbench.defaultAppVersion=${VERSION}" \
+            -target macos_arm64,macos_x64 .
+      - name: Package macOS archives
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          for arch in arm64 x64; do
+            app_path="dist/NativeIDEA-${VERSION}-macos_${arch}/NativeIDEA.app"
+            test -d "$app_path"
+            ditto -c -k --sequesterRsrc --keepParent "$app_path" "artifacts/NativeIDEA-${VERSION}-macos-${arch}.zip"
+            dmg_path="dist/releases/nativeidea-${VERSION}-macos-${arch}.dmg"
+            if [ -f "$dmg_path" ]; then
+              cp "$dmg_path" "artifacts/"
+            fi
+          done
+          ls -lh artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows-linux:
+    name: Build Windows & Linux (x64, arm64)
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Windows and Linux targets
+        run: |
+          set -euo pipefail
+          go tool nsgo build -jobs 1 -version "${VERSION}" \
+            -ldflags "-X github.com/nativeidea-dev/nativeidea/internal/workbench.defaultAppVersion=${VERSION}" \
+            -target windows_x64,windows_arm64,linux_x64,linux_arm64 .
+      - name: Package Windows and Linux archives
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          for arch in x64 arm64; do
+            win_dir="dist/NativeIDEA-${VERSION}-windows_${arch}"
+            test -d "$win_dir"
+            (cd "$win_dir" && zip -r -q "${GITHUB_WORKSPACE}/artifacts/NativeIDEA-${VERSION}-windows-${arch}.zip" .)
+            setup_exe="dist/releases/nativeidea-${VERSION}-windows-${arch}-setup.exe"
+            if [ -f "$setup_exe" ]; then
+              cp "$setup_exe" "artifacts/"
+            fi
+
+            lin_dir="dist/NativeIDEA-${VERSION}-linux_${arch}"
+            test -d "$lin_dir"
+            tar -C "$lin_dir" -czf "artifacts/NativeIDEA-${VERSION}-linux-${arch}.tar.gz" .
+            for ext in deb pkg.tar.gz AppImage; do
+              pkg_path="dist/releases/nativeidea-${VERSION}-linux-${arch}.${ext}"
+              if [ -f "$pkg_path" ]; then
+                cp "$pkg_path" "artifacts/"
+              fi
+            done
+          done
+          ls -lh artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-linux
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign manifest, generate checksums & publish release
+    needs: [meta, build-macos, build-windows-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      macos_arm64_sha256: ${{ steps.hashes.outputs.macos_arm64_sha256 }}
+      macos_x64_sha256: ${{ steps.hashes.outputs.macos_x64_sha256 }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.meta.outputs.tag }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+      NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-linux
+          path: release
+      - name: Sign NSGo release update manifest
+        run: |
+          set -euo pipefail
+          if [ -z "${NSGO_UPDATES_KEY:-}" ]; then
+            echo "::error::NSGO_UPDATES_KEY secret is not configured; cannot sign nsgo-update.yaml."
+            exit 1
+          fi
+          args=(
+            -o release/nsgo-update.yaml
+            -name NativeIDEA
+            -version "${VERSION}"
+            -build-number "${VERSION}"
+            -page "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          )
+          for arch in arm64 x64; do
+            zip_file="release/NativeIDEA-${VERSION}-macos-${arch}.zip"
+            dmg_file="release/nativeidea-${VERSION}-macos-${arch}.dmg"
+            test -f "$zip_file"
+            args+=("macos_${arch}:zip=${zip_file}")
+            if [ -f "$dmg_file" ]; then
+              args+=("macos_${arch}:dmg=${dmg_file}")
+            fi
+          done
+          for arch in x64 arm64; do
+            setup_file="release/nativeidea-${VERSION}-windows-${arch}-setup.exe"
+            test -f "$setup_file"
+            args+=("windows_${arch}:setup=${setup_file}")
+
+            deb_file="release/nativeidea-${VERSION}-linux-${arch}.deb"
+            arch_file="release/nativeidea-${VERSION}-linux-${arch}.pkg.tar.gz"
+            appimg_file="release/nativeidea-${VERSION}-linux-${arch}.AppImage"
+            test -f "$deb_file"
+            test -f "$arch_file"
+            test -f "$appimg_file"
+            args+=(
+              "linux_${arch}:deb=${deb_file}"
+              "linux_${arch}:pacman=${arch_file}"
+              "linux_${arch}:appimage=${appimg_file}"
+            )
+          done
+          go tool nsgo sign updates "${args[@]}"
+          test -s release/nsgo-update.yaml
+      - name: Generate checksums.txt and export macOS digests
+        id: hashes
+        run: |
+          set -euo pipefail
+          (
+            cd release
+            LC_ALL=C find . -maxdepth 1 -type f ! -name 'checksums.txt' -printf '%f\n' \
+              | sort \
+              | xargs sha256sum > checksums.txt
+            sha256sum -c --strict checksums.txt
+          )
+          arm_sha=$(awk -v f="NativeIDEA-${VERSION}-macos-arm64.zip" '$2 == f { print $1 }' release/checksums.txt)
+          x64_sha=$(awk -v f="NativeIDEA-${VERSION}-macos-x64.zip" '$2 == f { print $1 }' release/checksums.txt)
+          test -n "$arm_sha"
+          test -n "$x64_sha"
+          echo "macos_arm64_sha256=${arm_sha}" >> "$GITHUB_OUTPUT"
+          echo "macos_x64_sha256=${x64_sha}" >> "$GITHUB_OUTPUT"
+          cat release/checksums.txt
+      - name: Prepare release notes
+        run: |
+          cat > release-notes.md <<EOF
+          ## NativeIDEA ${VERSION}
+
+          Native, fast, cross-platform desktop IDE built in Go with [NSGo](https://github.com/nsgo-dev/nsgo) (\`CGO_ENABLED=0\`).
+
+          ### Installation
+
+          #### macOS (Homebrew)
+          \`\`\`sh
+          brew install --cask nativeidea-dev/tap/nativeidea
+          \`\`\`
+
+          #### Direct Downloads
+          - **macOS (Apple Silicon / arm64)**: \`NativeIDEA-${VERSION}-macos-arm64.zip\` · \`nativeidea-${VERSION}-macos-arm64.dmg\`
+          - **macOS (Intel / x64)**: \`NativeIDEA-${VERSION}-macos-x64.zip\` · \`nativeidea-${VERSION}-macos-x64.dmg\`
+          - **Windows (x64)**: \`nativeidea-${VERSION}-windows-x64-setup.exe\` · \`NativeIDEA-${VERSION}-windows-x64.zip\`
+          - **Windows (arm64)**: \`nativeidea-${VERSION}-windows-arm64-setup.exe\` · \`NativeIDEA-${VERSION}-windows-arm64.zip\`
+          - **Linux (x64)**: \`nativeidea-${VERSION}-linux-x64.deb\` · \`nativeidea-${VERSION}-linux-x64.pkg.tar.gz\` · \`nativeidea-${VERSION}-linux-x64.AppImage\` · \`NativeIDEA-${VERSION}-linux-x64.tar.gz\`
+          - **Linux (arm64)**: \`nativeidea-${VERSION}-linux-arm64.deb\` · \`nativeidea-${VERSION}-linux-arm64.pkg.tar.gz\` · \`nativeidea-${VERSION}-linux-arm64.AppImage\` · \`NativeIDEA-${VERSION}-linux-arm64.tar.gz\`
+
+          ### Verification & Auto-Update
+          - All artifacts are checksummed in \`checksums.txt\` (SHA-256).
+          - Built-in auto-updates are powered by NSGo's cryptographically signed \`nsgo-update.yaml\` (ML-DSA-65 + Ed25519 hybrid signature + SHA-256 verification).
+          EOF
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release/* --clobber
+            gh release edit "${TAG}" --title "NativeIDEA ${VERSION}" --notes-file release-notes.md
+          else
+            flags=(--title "NativeIDEA ${VERSION}" --notes-file release-notes.md)
+            if [ "$PRERELEASE" = "true" ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "${TAG}" "${flags[@]}" release/*
+          fi
+
+  homebrew-tap:
+    name: Sync Homebrew Tap Cask
+    needs: [meta, publish]
+    if: ${{ needs.meta.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      ARM64_SHA256: ${{ needs.publish.outputs.macos_arm64_sha256 }}
+      X64_SHA256: ${{ needs.publish.outputs.macos_x64_sha256 }}
+    steps:
+      - name: Sync Casks/nativeidea.rb to nativeidea-dev/homebrew-tap
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "INFO: HOMEBREW_TAP_TOKEN secret is not configured; skipping automatic nativeidea-dev/homebrew-tap sync."
+            exit 0
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/nativeidea-dev/homebrew-tap.git" "$tmp/tap"
+          mkdir -p "$tmp/tap/Casks"
+          cat > "$tmp/tap/Casks/nativeidea.rb" <<EOF
+          cask "nativeidea" do
+            arch arm: "arm64", intel: "x64"
+
+            version "${VERSION}"
+            sha256 arm:   "${ARM64_SHA256}",
+                   intel: "${X64_SHA256}"
+
+            url "https://github.com/nativeidea-dev/nativeidea/releases/download/v#{version}/NativeIDEA-#{version}-macos-#{arch}.zip"
+            name "NativeIDEA"
+            desc "Native AI IDE built with Go and NSGo"
+            homepage "https://github.com/nativeidea-dev/nativeidea"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            auto_updates true
+            depends_on macos: ">= :ventura"
+
+            app "NativeIDEA.app"
+
+            zap trash: [
+              "~/Library/Application Support/local.nativeidea.workbench",
+              "~/Library/Caches/local.nativeidea.workbench",
+              "~/Library/Logs/local.nativeidea.workbench",
+              "~/Library/Preferences/local.nativeidea.workbench.plist",
+            ]
+          end
+          EOF
+          ruby -c "$tmp/tap/Casks/nativeidea.rb"
+          cd "$tmp/tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/nativeidea.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew tap cask is already up to date for ${VERSION}."
+            exit 0
+          fi
+          git commit -m "chore: update nativeidea cask to v${VERSION}"
+          git push origin main

@@ -2515,6 +2515,12 @@ settingsUpdatesInstallFailed: "安装失败：{reason}"
 settingsUpdatesInstallRolledBack: "安装失败并已回滚至 {version}：{reason}"
 settingsUpdatesMirrorActive: "使用下载镜像：{mirror}"
 settingsUpdatesProgressLabel: 更新下载进度
+settingsUpdatesUpdateAndRestart: "更新并重启"
+settingsUpdatesOpenReleasePage: 打开发布页面
+settingsUpdatesManagedByStore: "更新由 {store} 管理。"
+settingsUpdatesNotificationTitle: 发现 NativeIDEA 新版本
+settingsUpdatesNotificationBody: "NativeIDEA {version} 已发布，可立即下载并安装。"
+settingsUpdatesNotificationPageBody: "NativeIDEA {version} 已发布，请打开发布页面下载。"
 settingsAgents: 智能体
 settingsMCPServer: IDE MCP 服务器
 settingsMCPEnable: 启用 MCP 服务器

@@ -2515,6 +2515,12 @@ settingsUpdatesInstallFailed: "Installation failed: {reason}"
 settingsUpdatesInstallRolledBack: "Installation failed and rolled back to {version}: {reason}"
 settingsUpdatesMirrorActive: "Using download mirror: {mirror}"
 settingsUpdatesProgressLabel: Update download progress
+settingsUpdatesUpdateAndRestart: "Update & Restart"
+settingsUpdatesOpenReleasePage: Open Release Page
+settingsUpdatesManagedByStore: "Updates are managed by {store}."
+settingsUpdatesNotificationTitle: NativeIDEA Update Available
+settingsUpdatesNotificationBody: "NativeIDEA {version} is available to download and install."
+settingsUpdatesNotificationPageBody: "NativeIDEA {version} is available. Open the release page to download."
 settingsAgents: Agents
 settingsMCPServer: IDE MCP Server
 settingsMCPEnable: Enable MCP server

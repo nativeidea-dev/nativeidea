@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/nsgo-dev/nsgo/updater"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -527,6 +528,12 @@ func (w *workbench) routeSystemPaths(dirs, files []string) {
 
 // Run opens the NativeIDEA application and its first window.
 func Run() {
+	_ = updater.Configure(updater.Config{
+		Channels: map[string][]string{
+			"nightly": {"beta", ""},
+			"beta":    {""},
+		},
+	})
 	opts := []nsgo.Option{
 		nsgo.WindowSize(1120, 760),
 		nsgo.LaunchData(parseCLILaunchData),

@@ -15,6 +15,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/updater"
+	"github.com/nsgo-dev/nsgo/updater/updatehttp"
 
 	"github.com/nativeidea-dev/nativeidea/internal/updates"
 )
@@ -414,5 +420,310 @@ func TestUpdatesCancelTamperAndRollbackUI(t *testing.T) {
 		}
 		settings.Press("id:settings.cancel")
 		waitSettingsWindowClosed(app)
+	})
+}
+
+func TestNativeUpdaterCheckDownloadInstallRestart(t *testing.T) {
+	payload := []byte("nativeidea-0.2.0-signed-package-bytes")
+	payloadSHA := testSHA256(payload)
+
+	var servedPaths []string
+	var mu sync.Mutex
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		servedPaths = append(servedPaths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/releases/NativeIDEA-0.2.0-macos-arm64.zip" {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			_, _ = w.Write(payload)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer tlsSrv.Close()
+
+	var wb *workbench
+	var installCalled int
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		wb = newWorkbench(cx)
+		wb.appVersion = "0.1.0"
+		wb.updateSession.nativeDownload = func(cx *core.Scope, u updater.Update, done func(error)) {
+			go func() {
+				dest := filepath.Join(t.TempDir(), "NativeIDEA-0.2.0-macos-arm64.zip")
+				dl := updates.NewDownloader(tlsSrv.Client())
+				_, err := dl.Download(context.Background(), updates.DownloadRequest{
+					URL:             tlsSrv.URL + "/releases/NativeIDEA-0.2.0-macos-arm64.zip",
+					DestPath:        dest,
+					ExpectedSHA256:  payloadSHA,
+					RequireChecksum: true,
+				})
+				cx.Post(func() { done(err) })
+			}()
+		}
+		wb.updateSession.nativeInstall = func(cx *core.Scope, done func(error)) {
+			installCalled++
+			cx.RequestRestart()
+			done(nil)
+		}
+		return wb.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(core.UpdaterState{
+		Managed:       updater.ManagedSelf,
+		ReadsManifest: true,
+	}))
+	updatehttp.Use(tlsSrv.Client())
+	t.Cleanup(func() { updatehttp.Use(nil) })
+
+	downloadURL := tlsSrv.URL + "/releases/NativeIDEA-0.2.0-macos-arm64.zip"
+	app.Update = func(background bool) core.UpdateCheck {
+		return core.UpdateCheck{
+			App:      "NativeIDEA",
+			Current:  "0.1.0",
+			Version:  "0.2.0",
+			URL:      "https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.2.0",
+			Download: downloadURL,
+			Sources:  []string{downloadURL},
+			SHA256:   payloadSHA,
+			Size:     int64(len(payload)),
+			Releases: []core.UpdateRelease{{
+				Version:   "0.2.0",
+				Build:     "0.2.0",
+				Published: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+				Page:      "https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.2.0",
+				Notes:     []core.UpdateNotes{{Text: "- Native NSGo v0.7.0 self-update support"}},
+			}},
+		}
+	}
+
+	settings := openSettingsPage(t, app, "Updates")
+	settings.Press("id:settings.updates.checkNow")
+	settings.WaitUntil(uiWait, func() bool {
+		return settings.Exists("id:settings.updates.updateAndRestart") &&
+			strings.Contains(settings.Find("id:settings.updates.status").Text, "0.2.0 is available")
+	})
+	if got := settings.Find("id:settings.updates.notes").Text; !strings.Contains(got, "NSGo v0.7.0") {
+		t.Fatalf("release notes = %q", got)
+	}
+
+	settings.Press("id:settings.updates.updateAndRestart")
+	app.WaitUntil(uiWait, func() bool {
+		return installCalled == 1 && app.Restarts == 1
+	})
+	if got := settings.Find("id:settings.updates.status").Text; !strings.Contains(got, "ready to apply on restart") {
+		t.Fatalf("status after install = %q", got)
+	}
+	mu.Lock()
+	gotPaths := append([]string(nil), servedPaths...)
+	mu.Unlock()
+	if len(gotPaths) != 1 || gotPaths[0] != "/releases/NativeIDEA-0.2.0-macos-arm64.zip" {
+		t.Fatalf("downloaded paths = %v", gotPaths)
+	}
+	settings.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+}
+
+func TestNativeUpdaterStartupNotificationBalloon(t *testing.T) {
+	projectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		wb = newWorkbench(cx)
+		wb.appVersion = "0.1.0"
+		return wb.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(core.UpdaterState{
+		Managed:       updater.ManagedSelf,
+		ReadsManifest: true,
+	}))
+
+	// Use Restart: true to exercise NSGo's real updater.Download + updater.Install
+	// + RequestRestart pipeline directly with zero test download/install hooks.
+	app.Update = func(background bool) core.UpdateCheck {
+		return core.UpdateCheck{
+			App:     "NativeIDEA",
+			Current: "0.1.0",
+			Version: "0.2.1",
+			URL:     "https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.2.1",
+			Restart: true,
+		}
+	}
+
+	app.Post(func() {
+		wb.openProject(projectDir)
+	})
+	app.WaitFor("id:project-trust.accept", uiWait)
+	app.Press("id:project-trust.accept")
+	app.WaitForGone("id:project-trust.dialog", uiWait)
+	app.WaitFor("id:notifications.toggle", uiWait)
+
+	app.Post(func() {
+		wb.updateSession.enableStartupCheckForTest = true
+		wb.updateSession.autoChecked = false
+		wb.triggerAutoUpdateCheckOnStartup()
+	})
+	app.WaitFor("id:notifications.updates.install", uiWait)
+	if len(app.UpdateChecks) == 0 || !app.UpdateChecks[len(app.UpdateChecks)-1] {
+		t.Fatalf("expected background update check, got UpdateChecks=%v", app.UpdateChecks)
+	}
+
+	app.Press("id:notifications.updates.install")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Restarts == 1
+	})
+}
+
+func TestNativeUpdaterManagedPageStoreAndVerifyError(t *testing.T) {
+	t.Run("page-only copy offers Open Release Page", func(t *testing.T) {
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			w := newWorkbench(cx)
+			w.appVersion = "0.1.0"
+			return w.view()
+		}, nsgotest.Size(1120, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(core.UpdaterState{
+			Managed:       updater.ManagedPage,
+			ReadsManifest: true,
+		}))
+		const releasePage = "https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.2.0"
+		app.Update = func(bool) core.UpdateCheck {
+			return core.UpdateCheck{
+				App:     "NativeIDEA",
+				Current: "0.1.0",
+				Version: "0.2.0",
+				URL:     releasePage,
+			}
+		}
+
+		settings := openSettingsPage(t, app, "Updates")
+		settings.Press("id:settings.updates.checkNow")
+		settings.WaitFor("id:settings.updates.openPage", uiWait)
+		if settings.Exists("id:settings.updates.updateAndRestart") {
+			t.Fatal("Update & Restart must not appear for page-only copy")
+		}
+		settings.Press("id:settings.updates.openPage")
+		app.WaitUntil(uiWait, func() bool { return len(app.OpenedURLs) == 1 })
+		if app.OpenedURLs[0] != releasePage {
+			t.Fatalf("opened URL = %q, want %q", app.OpenedURLs[0], releasePage)
+		}
+		settings.Press("id:settings.cancel")
+		waitSettingsWindowClosed(app)
+	})
+
+	t.Run("store-managed copy reports package manager", func(t *testing.T) {
+		var wb *workbench
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			wb = newWorkbench(cx)
+			wb.appVersion = "0.1.0"
+			return wb.view()
+		}, nsgotest.Size(1120, 760), nsgotest.Environment(core.Environment{OS: core.OSLinux}), nsgotest.UpdaterState(core.UpdaterState{
+			Managed: updater.ManagedStore,
+			Store:   "dpkg",
+		}))
+		app.Update = func(bool) core.UpdateCheck {
+			return core.UpdateCheck{
+				App:     "NativeIDEA",
+				Current: "0.1.0",
+				Managed: updater.ManagedStore,
+				Store:   "dpkg",
+			}
+		}
+
+		app.Post(func() { wb.showSettingsPage(updatesSettingsPage) })
+		app.WaitFor("id:settings.updates.checkNow", uiWait)
+		app.Press("id:settings.updates.checkNow")
+		app.WaitUntil(uiWait, func() bool {
+			return app.Exists("id:settings.updates.status") &&
+				strings.Contains(app.Find("id:settings.updates.status").Text, "managed by dpkg")
+		})
+		app.Press("id:settings.cancel")
+		app.WaitForGone("id:settings.updates", uiWait)
+	})
+
+	t.Run("tampered SHA-256 fails verification and never installs", func(t *testing.T) {
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			data := []byte("tampered-bytes")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+			_, _ = w.Write(data)
+		}))
+		defer tlsSrv.Close()
+
+		var installCalled int
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			w := newWorkbench(cx)
+			w.appVersion = "0.1.0"
+			w.updateSession.nativeDownload = func(cx *core.Scope, u updater.Update, done func(error)) {
+				go func() {
+					dest := filepath.Join(t.TempDir(), "NativeIDEA-0.2.0-macos-arm64.zip")
+					dl := updates.NewDownloader(tlsSrv.Client())
+					_, err := dl.Download(context.Background(), updates.DownloadRequest{
+						URL:             tlsSrv.URL + "/releases/NativeIDEA-0.2.0-macos-arm64.zip",
+						DestPath:        dest,
+						ExpectedSHA256:  testSHA256([]byte("genuine-bytes!")),
+						RequireChecksum: true,
+					})
+					cx.Post(func() { done(err) })
+				}()
+			}
+			w.updateSession.nativeInstall = func(cx *core.Scope, done func(error)) {
+				installCalled++
+				done(nil)
+			}
+			return w.view()
+		}, nsgotest.Size(1120, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(core.UpdaterState{
+			Managed:       updater.ManagedSelf,
+			ReadsManifest: true,
+		}))
+
+		downloadURL := tlsSrv.URL + "/releases/NativeIDEA-0.2.0-macos-arm64.zip"
+		app.Update = func(bool) core.UpdateCheck {
+			return core.UpdateCheck{
+				App:      "NativeIDEA",
+				Current:  "0.1.0",
+				Version:  "0.2.0",
+				URL:      "https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.2.0",
+				Download: downloadURL,
+				Sources:  []string{downloadURL},
+				SHA256:   testSHA256([]byte("genuine-bytes!")),
+				Size:     int64(len("tampered-bytes")),
+			}
+		}
+
+		settings := openSettingsPage(t, app, "Updates")
+		settings.Press("id:settings.updates.checkNow")
+		settings.WaitFor("id:settings.updates.updateAndRestart", uiWait)
+		settings.Press("id:settings.updates.updateAndRestart")
+		settings.WaitUntil(uiWait, func() bool {
+			return strings.Contains(settings.Find("id:settings.updates.status").Text, "Verification failed")
+		})
+		if installCalled != 0 || len(app.Installs) != 0 || app.Restarts != 0 {
+			t.Fatalf("tampered download must not install or restart: calls=%d installs=%d restarts=%d", installCalled, len(app.Installs), app.Restarts)
+		}
+		settings.Press("id:settings.cancel")
+		waitSettingsWindowClosed(app)
+	})
+}
+
+func TestNativeUpdaterSyncsChannelAndHTTPSMirrors(t *testing.T) {
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		wb = newWorkbench(cx)
+		wb.appVersion = "0.1.0"
+		return wb.view()
+	}, nsgotest.Size(1120, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS}), nsgotest.UpdaterState(core.UpdaterState{
+		Managed:       updater.ManagedSelf,
+		ReadsManifest: true,
+	}))
+
+	var gotChannel string
+	var gotMirrors []string
+	app.Post(func() {
+		_ = wb.updatePreferences.Set(updatePreferences{AutoCheck: true, Channel: updateChannelBeta})
+		_ = wb.toolDownloads.Set(toolDownloadPreferences{GitHubMirror: "https://mirror.example.com, http://127.0.0.1:8080"})
+	})
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			gotChannel = updater.Status(wb.cx).Channel
+			gotMirrors = updater.Mirrors(wb.cx)
+		})
+		return gotChannel == "beta" && len(gotMirrors) == 1 && gotMirrors[0] == "https://mirror.example.com/"
 	})
 }

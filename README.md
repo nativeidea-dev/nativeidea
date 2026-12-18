@@ -30,9 +30,29 @@ A native, fast, cross-platform desktop IDE built in Go with [NSGo](https://githu
 ## Ecosystem Repositories
 
 - **[nativeidea-dev/nativeidea](https://github.com/nativeidea-dev/nativeidea)** — Main NativeIDEA desktop IDE host (this repository)
+- **[nativeidea-dev/homebrew-tap](https://github.com/nativeidea-dev/homebrew-tap)** — Official Homebrew Cask tap for macOS
 - **[nativeidea-dev/nativeidea-plugin-sdk](https://github.com/nativeidea-dev/nativeidea-plugin-sdk)** — Official Go Plugin SDK, versioned host-service protocol, Ed25519 signing CLI, and `nsgo_nativeext.h` C-ABI contract
 - **[nativeidea-dev/nativeidea-official-plugins](https://github.com/nativeidea-dev/nativeidea-official-plugins)** — Official first-party plugins (including NativeVim)
 - **[nativeidea-dev/nativeidea-plugins](https://github.com/nativeidea-dev/nativeidea-plugins)** — Community Plugin Marketplace Registry (`index.json`)
+
+## Installation & Auto-Update
+
+### macOS (Homebrew)
+
+```sh
+brew install --cask nativeidea-dev/tap/nativeidea
+```
+
+### GitHub Releases
+
+Download prebuilt packages for macOS (`arm64`, `x64`), Windows (`x64`, `arm64`), and Linux (`x64`, `arm64`) along with `checksums.txt` from [GitHub Releases](https://github.com/nativeidea-dev/nativeidea/releases).
+
+### Built-In Auto-Update
+
+Direct builds include cryptographically signed automatic updates powered by NSGo's native updater (`nsgo-update.yaml` signed with ML-DSA-65 + Ed25519 and SHA-256 package verification), respecting your configured HTTP Proxy and Download Mirrors:
+
+- **Manual check**: **NativeIDEA › Check for Updates…** (or **Help › Check for Updates…**)
+- **Settings**: **Settings › Appearance & Behavior › System Settings › Updates** (configure automatic startup checks, release channel, and click **Update & Restart**)
 
 ## Building & Testing
 

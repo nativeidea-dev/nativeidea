@@ -97,7 +97,14 @@ func (w *workbench) installWindowCloseHandlers() {
 				reply(ok)
 			})
 		}
-		if prompt.exitPreferences.Get().Confirm {
+		restartingForUpdate := false
+		for _, candidate := range windows {
+			if candidate.updateSession != nil && candidate.updateSession.restartingForUpdate {
+				candidate.updateSession.restartingForUpdate = false
+				restartingForUpdate = true
+			}
+		}
+		if prompt.exitPreferences.Get().Confirm && !restartingForUpdate {
 			prompt.confirmExit(proceed)
 		} else {
 			proceed(true)
