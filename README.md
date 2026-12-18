@@ -1,12 +1,31 @@
 # NativeIDEA
 
+**English** | [简体中文](README.zh-CN.md)
+
 A native, fast, cross-platform desktop IDE built in Go with [NSGo](https://github.com/nsgo-dev/nsgo) and an in-process Go backend (`CGO_ENABLED=0`).
+
+## Highlights
+
+- **Truly Native & Lightweight**: Single native desktop executable with an in-process Go backend — no Electron, no JVM, and no external IDE server required.
+- **6 Desktop Targets**: macOS (`arm64`, `x64`), Windows (`x64`, `arm64`), and Linux (`x64`, `arm64`).
+- **Islands Workbench UI**: Islands Light & Dark themes, dockable tool windows with saved layouts, split editors, integrated terminal, Markdown/image/diagram viewers, and full English & Simplified Chinese UI (`locales/`).
+- **Multi-Language Editing & Debugging**: Bundled Tree-sitter grammars, LSP & DAP adapters (Go, Java/Maven/Gradle, Python, TypeScript/JS/Web, Rust, C/C++, Swift, .NET, PHP, Ruby, Dart, Zig, and more), refactoring, and toolchain management.
+- **Git, GitHub & Remote SSH**: Integrated Git status/diff/three-way merge/blame/worktrees, GitHub PR/Actions workflows, and remote SSH development via embedded `nativeidea-server`.
+- **Native Plugin Ecosystem**: Loads compiled native plugins in-process over NSGo's versioned `nativeext` v1 C-ABI with Ed25519 signature verification, trust tiers, lazy activation, read-only staging, automatic rollback, and static marketplace integration.
 
 ## Architecture
 
-- **Native Desktop Workbench (`internal/workbench`, `internal/docking`, `internal/icons`)**: Islands Light & Dark themes, dockable tool windows, split editors, integrated terminal, multi-language LSP/DAP integration, Git/GitHub workflows, remote SSH development (`cmd/nativeidea-server`), and bilingual UI (`locales/en.yaml`, `locales/zh-Hans.yaml`).
-- **In-Process Go Services (`internal/workspace`, `internal/syntax`, `internal/lsp`, `internal/dap`, `internal/gols`, `internal/godebug`, `internal/toolchain`, `internal/updates`)**: Tree-sitter syntax & refactoring, language-server & debugger adapters, toolchain management, and mirror-aware verified updates.
-- **Native Plugin Runtime (`internal/plugins`)**: Loads compiled native plugins over NSGo's versioned `nativeext` v1 C-ABI with Ed25519 signature verification, trust tiers, lazy activation, read-only staging, automatic rollback, and static marketplace integration.
+| Location | Responsibility |
+| --- | --- |
+| `app.go` | Desktop executable entry point |
+| `internal/workbench`, `internal/docking`, `internal/icons` | Window & dock composition, project/editor state, command dispatch, settings, and native feature views |
+| `internal/workspace` | Local project services, build/run targets, Git/GitHub, SSH remote server, and filesystem operations |
+| `internal/syntax`, `internal/filetypes`, `internal/spelling` | Tree-sitter grammars, language detection, refactoring, and spell checking |
+| `internal/lsp`, `internal/dap`, `internal/gols`, `internal/godebug` | Language Server Protocol (LSP) and Debug Adapter Protocol (DAP) integrations |
+| `internal/plugins` | `nativeext` v1 plugin manager, Ed25519 trust verification, staging, lifecycle, and marketplace client |
+| `internal/toolchain`, `internal/updates` | Toolchain discovery/installation and mirror-aware SHA-256 verified updates |
+| `cmd/nativeidea-server` | Remote SSH development server |
+| `locales` | English (`en.yaml`) and Simplified Chinese (`zh-Hans.yaml`) UI catalogs |
 
 ## Ecosystem Repositories
 
@@ -17,7 +36,7 @@ A native, fast, cross-platform desktop IDE built in Go with [NSGo](https://githu
 
 ## Building & Testing
 
-Requires Go 1.27.4 or newer.
+Requires **Go 1.27.4** or newer.
 
 ```sh
 # Run in desktop development mode
