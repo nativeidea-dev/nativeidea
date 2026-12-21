@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/nativeext"
-	"golang.org/x/mod/semver"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
@@ -108,6 +107,23 @@ func (p RegistryPlugin) LatestVersion() (RegistryPluginVersion, bool) {
 	return best, true
 }
 
+// LatestCompatibleVersion returns the highest semver version in p.Versions
+// that supports target (or "universal") and satisfies currentIDEVersion.
+func (p RegistryPlugin) LatestCompatibleVersion(target, currentIDEVersion string) (RegistryPluginVersion, bool) {
+	var best RegistryPluginVersion
+	found := false
+	for _, v := range p.Versions {
+		if !v.TargetSupported(target) || !v.CompatibleWithIDE(currentIDEVersion) {
+			continue
+		}
+		if !found || CompareVersions(v.Version, best.Version) > 0 {
+			best = v
+			found = true
+		}
+	}
+	return best, found
+}
+
 // SelectArtifact picks the artifact matching target (usually nativeext.CurrentTarget())
 // or falls back to "universal" for pure asset packs.
 func (v RegistryPluginVersion) SelectArtifact(target string) (string, RegistryArtifact, error) {
@@ -130,15 +146,7 @@ func (v RegistryPluginVersion) TargetSupported(target string) bool {
 
 // CompatibleWithIDE checks whether currentIDEVersion satisfies v.MinIDEVersion.
 func (v RegistryPluginVersion) CompatibleWithIDE(currentIDEVersion string) bool {
-	if strings.TrimSpace(v.MinIDEVersion) == "" || strings.TrimSpace(currentIDEVersion) == "" {
-		return true
-	}
-	cur := normalizeSemver(currentIDEVersion)
-	minVer := normalizeSemver(v.MinIDEVersion)
-	if !semver.IsValid(cur) || !semver.IsValid(minVer) {
-		return true
-	}
-	return semver.Compare(cur, minVer) >= 0
+	return ideVersionCompatible(v.MinIDEVersion, currentIDEVersion)
 }
 
 // PublisherTrustTier resolves the trust tier advertised by the index for publisher.
@@ -264,6 +272,11 @@ type FetchIndexResult struct {
 type MarketplaceClient struct {
 	CacheDir   string
 	HTTPClient *http.Client
+
+	// AllowTestLocalHTTP permits http:// and loopback (127.0.0.1 / ::1) icon URLs
+	// in unit tests only. Production always enforces https:// and rejects loopback,
+	// private, link-local, multicast, and unspecified icon targets.
+	AllowTestLocalHTTP bool
 
 	iconMu       sync.Mutex
 	iconInflight map[string]*iconFlight

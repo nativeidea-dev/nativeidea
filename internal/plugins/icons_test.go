@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func makeTestPNGBytes(t *testing.T, w, h int) []byte {
@@ -136,6 +138,7 @@ func TestPluginManifestIconValidationAndResolvePath(t *testing.T) {
 		`\Windows\System32\icon.png`,
 		`C:\evil\icon.png`,
 		"../outside.png",
+		"assets/../icon.png",
 		"assets/../../outside.png",
 		`assets\..\..\outside.png`,
 		".",
@@ -152,7 +155,8 @@ func TestPluginManifestIconValidationAndResolvePath(t *testing.T) {
 		}
 	}
 
-	// Symlink escaping pluginDir must be rejected.
+	// Symlink escaping pluginDir must be rejected (both existing target and
+	// missing target beneath a symlinked parent directory).
 	if runtime.GOOS != "windows" {
 		outsideDir := t.TempDir()
 		outsideFile := filepath.Join(outsideDir, "secret.png")
@@ -170,6 +174,16 @@ func TestPluginManifestIconValidationAndResolvePath(t *testing.T) {
 		escManifest := &PluginManifest{Icon: "assets/escape.png"}
 		if _, _, err := escManifest.ResolveIconPath(pluginDir); err == nil {
 			t.Fatal("ResolveIconPath allowed symlink escaping plugin directory")
+		}
+
+		// Missing target under a symlinked parent directory escaping pluginDir.
+		dirLink := filepath.Join(pluginDir, "linked-dir")
+		if err := os.Symlink(outsideDir, dirLink); err != nil {
+			t.Fatal(err)
+		}
+		missingUnderLink := &PluginManifest{Icon: "linked-dir/sub/missing.png"}
+		if _, _, err := missingUnderLink.ResolveIconPath(pluginDir); err == nil {
+			t.Fatal("ResolveIconPath allowed missing target under symlinked parent escaping pluginDir")
 		}
 	}
 }
@@ -216,6 +230,55 @@ func TestLoadLocalIconValidation(t *testing.T) {
 	}
 	if _, _, err := LoadLocalIcon(dir, &PluginManifest{Icon: "assets/huge.png"}); !errors.Is(err, ErrIconTooLarge) {
 		t.Fatalf("LoadLocalIcon oversized err = %v, want ErrIconTooLarge", err)
+	}
+
+	// Non-regular file: directory rejected
+	if err := os.MkdirAll(filepath.Join(assetsDir, "dir.png"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadLocalIcon(dir, &PluginManifest{Icon: "assets/dir.png"}); !errors.Is(err, ErrInvalidIconData) {
+		t.Fatalf("LoadLocalIcon directory err = %v, want ErrInvalidIconData", err)
+	}
+
+	// Non-regular file: FIFO named pipe rejected without blocking
+	if runtime.GOOS != "windows" {
+		if mkfifoBin, err := exec.LookPath("mkfifo"); err == nil {
+			fifoPath := filepath.Join(assetsDir, "pipe.png")
+			if out, err := exec.Command(mkfifoBin, fifoPath).CombinedOutput(); err != nil {
+				t.Fatalf("mkfifo: %v (%s)", err, string(out))
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := LoadLocalIcon(dir, &PluginManifest{Icon: "assets/pipe.png"})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("LoadLocalIcon unexpectedly succeeded on FIFO")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("LoadLocalIcon blocked on FIFO")
+			}
+		}
+	}
+
+	// Single-side dimension > 4096 rejected
+	widePNG := makeTestPNGBytes(t, MaxPluginIconDimension+1, 1)
+	if err := os.WriteFile(filepath.Join(assetsDir, "wide.png"), widePNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadLocalIcon(dir, &PluginManifest{Icon: "assets/wide.png"}); !errors.Is(err, ErrInvalidIconData) {
+		t.Fatalf("LoadLocalIcon >4096px wide err = %v, want ErrInvalidIconData", err)
+	}
+
+	// Valid PNG header with truncated/corrupted IDAT body rejected by full decode
+	truncatedPNG := append([]byte(nil), pngBytes[:len(pngBytes)-10]...)
+	if err := os.WriteFile(filepath.Join(assetsDir, "truncated.png"), truncatedPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadLocalIcon(dir, &PluginManifest{Icon: "assets/truncated.png"}); !errors.Is(err, ErrInvalidIconData) {
+		t.Fatalf("LoadLocalIcon truncated PNG err = %v, want ErrInvalidIconData", err)
 	}
 }
 
@@ -272,6 +335,7 @@ func TestMarketplaceIconFetchCacheDedupAndValidation(t *testing.T) {
 
 	cacheDir := t.TempDir()
 	client := NewMarketplaceClient(cacheDir, srv.Client())
+	client.AllowTestLocalHTTP = true
 
 	// 1. Fetch PNG, cache to <CacheDir>/icons/<hash>.png, second fetch hits disk only.
 	icon1, err := client.FetchIcon(context.Background(), srv.URL+"/icon.png", "")
@@ -362,5 +426,111 @@ func TestMarketplaceIconFetchCacheDedupAndValidation(t *testing.T) {
 		if _, cached := client.ReadCachedIcon(url); cached {
 			t.Errorf("invalid icon %s must not be written to cache", tc.path)
 		}
+	}
+}
+
+func TestMarketplaceIconSecurityRedirectsSSRFAndCorruptDecode(t *testing.T) {
+	pngBytes := makeTestPNGBytes(t, 32, 32)
+	jpgBytes := makeTestJPEGBytes(t, 32, 32)
+	widePNG := makeTestPNGBytes(t, MaxPluginIconDimension+1, 1)
+	truncatedPNG := append([]byte(nil), pngBytes[:len(pngBytes)-10]...)
+
+	var hopCount atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/downgrade":
+			http.Redirect(w, r, "http://example.com/icon.png", http.StatusFound)
+		case "/ssrf-metadata":
+			http.Redirect(w, r, "https://169.254.169.254/latest/meta-data", http.StatusFound)
+		case "/ssrf-private":
+			http.Redirect(w, r, "https://10.0.0.1/icon.png", http.StatusFound)
+		case "/ssrf-unspecified":
+			http.Redirect(w, r, "https://0.0.0.0/icon.png", http.StatusFound)
+		case "/ssrf-loopback":
+			http.Redirect(w, r, "https://127.0.0.1/icon.png", http.StatusFound)
+		case "/loop":
+			hopCount.Add(1)
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/truncated.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(truncatedPNG)
+		case "/wide.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(widePNG)
+		case "/swap":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(jpgBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer tlsSrv.Close()
+
+	// 1. Production default (AllowTestLocalHTTP == false) rejects http://, localhost, loopback, private, link-local, unspecified IPs, and unsafe mirrors.
+	prodClient := NewMarketplaceClient(t.TempDir(), tlsSrv.Client())
+	for _, blocked := range []string{
+		"http://example.com/icon.png",
+		"https://localhost/icon.png",
+		"https://sub.localhost/icon.png",
+		"https://127.0.0.1/icon.png",
+		"https://[::1]/icon.png",
+		"https://10.0.0.5/icon.png",
+		"https://192.168.1.1/icon.png",
+		"https://169.254.169.254/icon.png",
+		"https://0.0.0.0/icon.png",
+		"file:///etc/passwd",
+	} {
+		if _, err := prodClient.FetchIcon(context.Background(), blocked, ""); !errors.Is(err, ErrInvalidIconURL) {
+			t.Errorf("production FetchIcon(%q) err = %v, want ErrInvalidIconURL", blocked, err)
+		}
+	}
+	// Unsafe GitHub mirror rewritten URL must be rejected even when original URL is https://raw.githubusercontent.com.
+	ghURL := "https://raw.githubusercontent.com/nativeidea-dev/nativeidea-official-plugins/main/plugins/nativevim/assets/icon.png"
+	if _, err := prodClient.FetchIcon(context.Background(), ghURL, "http://127.0.0.1:8080/"); !errors.Is(err, ErrInvalidIconURL) {
+		t.Fatalf("unsafe mirror rewrite err = %v, want ErrInvalidIconURL", err)
+	}
+
+	// 2. Redirect security: https->http downgrade, SSRF targets, and redirect loops (>5 hops) blocked.
+	testClient := NewMarketplaceClient(t.TempDir(), tlsSrv.Client())
+	testClient.AllowTestLocalHTTP = true
+	for _, path := range []string{"/downgrade", "/ssrf-metadata", "/ssrf-private", "/ssrf-unspecified", "/loop"} {
+		if _, err := testClient.FetchIcon(context.Background(), tlsSrv.URL+path, ""); !errors.Is(err, ErrInvalidIconURL) {
+			t.Errorf("FetchIcon(%s) err = %v, want ErrInvalidIconURL", path, err)
+		}
+	}
+	if hopCount.Load() > maxPluginIconRedirects {
+		t.Fatalf("redirect loop executed %d hops, want <= %d", hopCount.Load(), maxPluginIconRedirects)
+	}
+
+	// 3. Corrupted PNG (valid header, truncated body) & >4096px wide PNG rejected and NOT cached on disk.
+	for _, path := range []string{"/truncated.png", "/wide.png"} {
+		u := tlsSrv.URL + path
+		if _, err := testClient.FetchIcon(context.Background(), u, ""); !errors.Is(err, ErrInvalidIconData) {
+			t.Errorf("FetchIcon(%s) err = %v, want ErrInvalidIconData", path, err)
+		}
+		if _, cached := testClient.ReadCachedIcon(u); cached {
+			t.Errorf("bad icon %s must not be cached on disk", path)
+		}
+	}
+
+	// 4. Stale extension cleanup: caching .jpg for same URL removes previously cached .png.
+	swapURL := tlsSrv.URL + "/swap"
+	oldPNGPath := testClient.writeCachedIcon(swapURL, ".png", pngBytes)
+	if _, err := os.Stat(oldPNGPath); err != nil {
+		t.Fatalf("pre-seed png cache: %v", err)
+	}
+	// Remove valid png only to trigger download? Instead write a different ext directly via writeCachedIcon.
+	newJPGPath := testClient.writeCachedIcon(swapURL, ".jpg", jpgBytes)
+	if _, err := os.Stat(newJPGPath); err != nil {
+		t.Fatalf("new jpg cache missing: %v", err)
+	}
+	if _, err := os.Stat(oldPNGPath); !os.IsNotExist(err) {
+		t.Fatalf("stale png cache %q should have been removed after jpg write, stat err = %v", oldPNGPath, err)
+	}
+
+	// 5. RemoveCachedIcon purges disk cache.
+	testClient.RemoveCachedIcon(swapURL)
+	if _, ok := testClient.ReadCachedIcon(swapURL); ok {
+		t.Fatal("RemoveCachedIcon did not purge cached icon")
 	}
 }

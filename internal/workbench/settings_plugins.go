@@ -550,13 +550,13 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				return
 			}
 		}
-		if !chosenVer.CompatibleWithIDE(w.appVersion) {
-			setStatus(tr.PluginActionFailed(tr.PluginIDEVersionIncompatible(chosenVer.MinIDEVersion, w.appVersion)), true)
-			return
-		}
 		_, art, err := chosenVer.SelectArtifact(plugins.CurrentTargetName())
 		if err != nil {
 			setStatus(tr.PluginActionFailed(err.Error()), true)
+			return
+		}
+		if !chosenVer.CompatibleWithIDE(w.appVersion) {
+			setStatus(tr.PluginActionFailed(tr.PluginIDEVersionIncompatible(chosenVer.MinIDEVersion, w.appVersion)), true)
 			return
 		}
 		if reason, revoked := idx.Revoked.IsRevoked(pluginID, art.SHA256); revoked {
@@ -2517,17 +2517,17 @@ func (w *workbench) pluginCustomIconTile(
 ) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		if w.plugins != nil {
-			w.plugins.iconRev.Get()
 			effectiveURL := strings.TrimSpace(iconURL)
 			if effectiveURL == "" {
 				effectiveURL = w.plugins.marketplaceIconURL(id)
 			}
-			if cacheKey, icon, ok := w.plugins.resolvePluginIcon(stageDir, manifest, effectiveURL); ok {
+			if cacheKey, gen, icon, ok := w.plugins.resolvePluginIcon(stageDir, manifest, effectiveURL); ok {
 				radius := core.Points(6)
 				if size >= 48 {
 					radius = 8
 				}
 				capturedKey := cacheKey
+				capturedGen := gen
 				return core.View{
 					TestID: testIDPrefix + ".image",
 					Style: center.Merge(core.Style{
@@ -2556,7 +2556,7 @@ func (w *workbench) pluginCustomIconTile(
 							Style:          core.Style{Width: core.Pt(size), Height: core.Pt(size)},
 							OnError: func(error) {
 								if w.plugins != nil {
-									w.plugins.markPluginIconFailed(capturedKey)
+									w.plugins.markPluginIconFailed(capturedKey, capturedGen)
 								}
 							},
 						},

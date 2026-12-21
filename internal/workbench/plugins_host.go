@@ -3,6 +3,7 @@ package workbench
 import (
 	"archive/zip"
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -25,10 +26,12 @@ import (
 )
 
 const (
-	pluginPanePrefix         = "plugin:"
-	pluginActionPrefix       = "toolwindow.plugin."
-	pluginSettingsPagePrefix = "plugins.ext."
-	notificationPlugins      = notificationGroup("plugins")
+	pluginPanePrefix          = "plugin:"
+	pluginActionPrefix        = "toolwindow.plugin."
+	pluginSettingsPagePrefix  = "plugins.ext."
+	notificationPlugins       = notificationGroup("plugins")
+	maxPluginIconCacheEntries = 128
+	maxPluginIconCacheBytes   = 16 << 20
 )
 
 type pluginLiveAction struct {
@@ -85,8 +88,10 @@ const (
 )
 
 type pluginIconCacheEntry struct {
+	key   string
 	state pluginIconState
 	icon  plugins.CachedIcon
+	bytes int64
 }
 
 // pluginHost binds one nativeext.Host and plugins.Manager to a workbench root
@@ -114,9 +119,14 @@ type pluginHost struct {
 	marketplaceError *core.Signal[string]
 	marketplaceGen   uint64
 
-	iconRev   *core.Signal[uint64]
-	iconCache map[string]pluginIconCacheEntry
-	iconGen   uint64
+	iconResetRev   *core.Signal[uint64]
+	iconSignals    map[string]*core.Signal[uint64]
+	iconCache      map[string]*list.Element
+	iconLRU        *list.List
+	iconCacheBytes int64
+	iconGen        uint64
+	iconCtx        context.Context
+	iconCancel     context.CancelFunc
 }
 
 func (w *workbench) initPlugins(cx *core.Scope) {
@@ -124,6 +134,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 	if dataDir := cx.DataDir(); dataDir != "" {
 		rootDir = filepath.Join(dataDir, "plugins")
 	}
+	iconCtx, iconCancel := context.WithCancel(context.Background())
 	ph := &pluginHost{
 		w:                w,
 		revision:         core.NewSignal[uint64](cx, 0),
@@ -140,8 +151,12 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		marketplaceIndex: core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
 		marketplaceBusy:  core.NewSignal(cx, false),
 		marketplaceError: core.NewSignal(cx, ""),
-		iconRev:          core.NewSignal[uint64](cx, 0),
-		iconCache:        make(map[string]pluginIconCacheEntry),
+		iconResetRev:     core.NewSignal[uint64](cx, 0),
+		iconSignals:      make(map[string]*core.Signal[uint64]),
+		iconCache:        make(map[string]*list.Element),
+		iconLRU:          list.New(),
+		iconCtx:          iconCtx,
+		iconCancel:       iconCancel,
 	}
 	w.plugins = ph
 	w.restartIDE = func() {
@@ -150,6 +165,9 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 
 	ph.host = nativeext.NewHost(cx, nativeext.HostOptions{})
 	cx.Cleanup(func() {
+		if ph.iconCancel != nil {
+			ph.iconCancel()
+		}
 		if ph.ext != nil {
 			ph.ext.drainAllTimers()
 		}
@@ -263,9 +281,7 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	ph.restartRequired.Set(false)
 	ph.marketplaceIndex.Set(nil)
 	ph.marketplaceError.Set("")
-	ph.iconCache = make(map[string]pluginIconCacheEntry)
-	ph.iconGen++
-	ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+	ph.trimIconCache()
 	ph.initManager(rootDir)
 	ph.manager.SetPolicy(policy)
 	ph.bump()
@@ -278,19 +294,143 @@ func (ph *pluginHost) bump() {
 	ph.revision.Update(func(n uint64) uint64 { return n + 1 })
 }
 
+func (ph *pluginHost) ensureIconCacheInit() {
+	if ph.iconCache == nil {
+		ph.iconCache = make(map[string]*list.Element)
+	}
+	if ph.iconLRU == nil {
+		ph.iconLRU = list.New()
+	}
+	if ph.iconSignals == nil {
+		ph.iconSignals = make(map[string]*core.Signal[uint64])
+	}
+	if ph.iconCtx == nil {
+		ph.iconCtx, ph.iconCancel = context.WithCancel(context.Background())
+	}
+}
+
+func (ph *pluginHost) iconSignal(key string) *core.Signal[uint64] {
+	ph.ensureIconCacheInit()
+	sig, ok := ph.iconSignals[key]
+	if !ok {
+		sig = core.NewSignal[uint64](ph.w.cx, 0)
+		ph.iconSignals[key] = sig
+	}
+	return sig
+}
+
+func (ph *pluginHost) bumpIconSignal(key string) {
+	if ph == nil || ph.iconSignals == nil {
+		return
+	}
+	if sig, ok := ph.iconSignals[key]; ok {
+		sig.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (ph *pluginHost) putIconCacheEntry(key string, state pluginIconState, icon plugins.CachedIcon) {
+	ph.ensureIconCacheInit()
+	entryBytes := int64(len(icon.Data))
+	if elem, ok := ph.iconCache[key]; ok {
+		entry := elem.Value.(*pluginIconCacheEntry)
+		ph.iconCacheBytes -= entry.bytes
+		entry.state = state
+		entry.icon = icon
+		entry.bytes = entryBytes
+		ph.iconCacheBytes += entryBytes
+		ph.iconLRU.MoveToFront(elem)
+	} else {
+		entry := &pluginIconCacheEntry{
+			key:   key,
+			state: state,
+			icon:  icon,
+			bytes: entryBytes,
+		}
+		elem := ph.iconLRU.PushFront(entry)
+		ph.iconCache[key] = elem
+		ph.iconCacheBytes += entryBytes
+	}
+	ph.evictIconLRU()
+}
+
+func (ph *pluginHost) removeIconCacheKey(key string) bool {
+	if ph == nil || ph.iconCache == nil {
+		return false
+	}
+	elem, ok := ph.iconCache[key]
+	if !ok {
+		return false
+	}
+	entry := elem.Value.(*pluginIconCacheEntry)
+	ph.iconCacheBytes -= entry.bytes
+	if ph.iconCacheBytes < 0 {
+		ph.iconCacheBytes = 0
+	}
+	ph.iconLRU.Remove(elem)
+	delete(ph.iconCache, key)
+	return true
+}
+
+func (ph *pluginHost) evictIconLRU() {
+	if ph == nil || ph.iconLRU == nil {
+		return
+	}
+	for ph.iconLRU.Len() > maxPluginIconCacheEntries || ph.iconCacheBytes > maxPluginIconCacheBytes {
+		var victim *list.Element
+		for el := ph.iconLRU.Back(); el != nil; el = el.Prev() {
+			if el.Value.(*pluginIconCacheEntry).state != pluginIconPending {
+				victim = el
+				break
+			}
+		}
+		if victim == nil {
+			victim = ph.iconLRU.Back()
+		}
+		if victim == nil {
+			break
+		}
+		entry := victim.Value.(*pluginIconCacheEntry)
+		ph.removeIconCacheKey(entry.key)
+	}
+}
+
+// trimIconCache cancels in-flight icon downloads and releases all cached
+// in-memory plugin icon bytes (e.g., on Settings close or memory pressure).
+func (ph *pluginHost) trimIconCache() {
+	if ph == nil {
+		return
+	}
+	if ph.iconCancel != nil {
+		ph.iconCancel()
+	}
+	if ph.w != nil && !ph.w.disposed {
+		ph.iconCtx, ph.iconCancel = context.WithCancel(context.Background())
+	} else {
+		ph.iconCtx, ph.iconCancel = nil, nil
+	}
+	ph.iconGen++
+	ph.iconCache = make(map[string]*list.Element)
+	ph.iconLRU = list.New()
+	ph.iconCacheBytes = 0
+	ph.iconSignals = make(map[string]*core.Signal[uint64])
+	if ph.iconResetRev != nil && ph.w != nil && !ph.w.disposed {
+		ph.iconResetRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
 func (ph *pluginHost) clearLocalPluginIcons() {
 	if ph == nil || len(ph.iconCache) == 0 {
 		return
 	}
-	changed := false
+	var removed []string
 	for k := range ph.iconCache {
 		if strings.HasPrefix(k, "local:") {
-			delete(ph.iconCache, k)
-			changed = true
+			removed = append(removed, k)
 		}
 	}
-	if changed {
-		ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+	for _, k := range removed {
+		ph.removeIconCacheKey(k)
+		ph.bumpIconSignal(k)
 	}
 }
 
@@ -298,31 +438,35 @@ func (ph *pluginHost) clearFailedPluginIcons() {
 	if ph == nil || len(ph.iconCache) == 0 {
 		return
 	}
-	changed := false
-	for k, entry := range ph.iconCache {
-		if entry.state == pluginIconFailed {
-			delete(ph.iconCache, k)
-			changed = true
+	var removed []string
+	for k, elem := range ph.iconCache {
+		if elem.Value.(*pluginIconCacheEntry).state == pluginIconFailed {
+			removed = append(removed, k)
 		}
 	}
-	if changed {
-		ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+	for _, k := range removed {
+		ph.removeIconCacheKey(k)
+		ph.bumpIconSignal(k)
 	}
 }
 
-func (ph *pluginHost) markPluginIconFailed(key string) {
+func (ph *pluginHost) markPluginIconFailed(key string, gen uint64) {
 	if ph == nil || key == "" {
 		return
 	}
 	ph.w.cx.Post(func() {
-		if ph.w.disposed {
+		if ph.w.disposed || ph.iconGen != gen {
 			return
 		}
-		if cur, ok := ph.iconCache[key]; ok && cur.state == pluginIconFailed {
+		if elem, ok := ph.iconCache[key]; ok && elem.Value.(*pluginIconCacheEntry).state == pluginIconFailed {
 			return
 		}
-		ph.iconCache[key] = pluginIconCacheEntry{state: pluginIconFailed}
-		ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+		ph.putIconCacheEntry(key, pluginIconFailed, plugins.CachedIcon{})
+		ph.bumpIconSignal(key)
+		if rawURL, isRemote := strings.CutPrefix(key, "url:"); isRemote && ph.manager != nil {
+			client := ph.manager.Marketplace()
+			go client.RemoveCachedIcon(rawURL)
+		}
 	})
 }
 
@@ -346,29 +490,33 @@ func (ph *pluginHost) marketplaceIconURL(pluginID string) string {
 }
 
 // resolvePluginIcon returns a ready validated custom icon for a plugin without
-// blocking the NSGo engine goroutine. Local manifest.Icon takes precedence over
-// iconURL; cache misses trigger an async load/download and bump iconRev on completion.
-func (ph *pluginHost) resolvePluginIcon(stageDir string, manifest *plugins.PluginManifest, iconURL string) (string, plugins.CachedIcon, bool) {
+// blocking the NSGo engine goroutine. It subscribes strictly to the per-key
+// signal(s) it inspects so unrelated rows are not rebuilt when one icon loads.
+func (ph *pluginHost) resolvePluginIcon(stageDir string, manifest *plugins.PluginManifest, iconURL string) (string, uint64, plugins.CachedIcon, bool) {
 	if ph == nil {
-		return "", plugins.CachedIcon{}, false
+		return "", 0, plugins.CachedIcon{}, false
 	}
-	if ph.iconCache == nil {
-		ph.iconCache = make(map[string]pluginIconCacheEntry)
+	ph.ensureIconCacheInit()
+	if ph.iconResetRev != nil {
+		ph.iconResetRev.Get()
 	}
 
 	if manifest != nil && strings.TrimSpace(manifest.Icon) != "" && strings.TrimSpace(stageDir) != "" {
 		localKey := "local:" + stageDir + "\x00" + strings.TrimSpace(manifest.Icon)
-		if entry, exists := ph.iconCache[localKey]; exists {
+		ph.iconSignal(localKey).Get()
+		if elem, exists := ph.iconCache[localKey]; exists {
+			entry := elem.Value.(*pluginIconCacheEntry)
 			switch entry.state {
 			case pluginIconReady:
-				return localKey, entry.icon, true
+				ph.iconLRU.MoveToFront(elem)
+				return localKey, ph.iconGen, entry.icon, true
 			case pluginIconPending:
-				return "", plugins.CachedIcon{}, false
+				return "", 0, plugins.CachedIcon{}, false
 			case pluginIconFailed:
 				// Fall through to remote iconURL fallback if available.
 			}
 		} else {
-			ph.iconCache[localKey] = pluginIconCacheEntry{state: pluginIconPending}
+			ph.putIconCacheEntry(localKey, pluginIconPending, plugins.CachedIcon{})
 			gen := ph.iconGen
 			dir := stageDir
 			m := manifest
@@ -379,45 +527,49 @@ func (ph *pluginHost) resolvePluginIcon(stageDir string, manifest *plugins.Plugi
 						return
 					}
 					if err == nil && hasIcon && len(icon.Data) > 0 {
-						ph.iconCache[localKey] = pluginIconCacheEntry{state: pluginIconReady, icon: icon}
+						ph.putIconCacheEntry(localKey, pluginIconReady, icon)
 					} else {
-						ph.iconCache[localKey] = pluginIconCacheEntry{state: pluginIconFailed}
+						ph.putIconCacheEntry(localKey, pluginIconFailed, plugins.CachedIcon{})
 					}
-					ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+					ph.bumpIconSignal(localKey)
 				})
 			}()
-			return "", plugins.CachedIcon{}, false
+			return "", 0, plugins.CachedIcon{}, false
 		}
 	}
 
 	normURL := strings.TrimSpace(iconURL)
 	if normURL != "" && ph.manager != nil {
 		urlKey := "url:" + normURL
-		if entry, exists := ph.iconCache[urlKey]; exists {
+		ph.iconSignal(urlKey).Get()
+		if elem, exists := ph.iconCache[urlKey]; exists {
+			entry := elem.Value.(*pluginIconCacheEntry)
 			if entry.state == pluginIconReady {
-				return urlKey, entry.icon, true
+				ph.iconLRU.MoveToFront(elem)
+				return urlKey, ph.iconGen, entry.icon, true
 			}
-			return "", plugins.CachedIcon{}, false
+			return "", 0, plugins.CachedIcon{}, false
 		}
-		ph.iconCache[urlKey] = pluginIconCacheEntry{state: pluginIconPending}
+		ph.putIconCacheEntry(urlKey, pluginIconPending, plugins.CachedIcon{})
 		gen := ph.iconGen
+		fetchCtx := ph.iconCtx
 		client := ph.manager.Marketplace()
 		mirror := strings.TrimSpace(ph.w.toolDownloads.GetUntracked().GitHubMirror)
-		client.FetchIconAsync(context.Background(), normURL, mirror, func(icon plugins.CachedIcon, err error) {
+		client.FetchIconAsync(fetchCtx, normURL, mirror, func(icon plugins.CachedIcon, err error) {
 			ph.w.cx.Post(func() {
 				if ph.w.disposed || ph.iconGen != gen {
 					return
 				}
 				if err == nil && len(icon.Data) > 0 {
-					ph.iconCache[urlKey] = pluginIconCacheEntry{state: pluginIconReady, icon: icon}
+					ph.putIconCacheEntry(urlKey, pluginIconReady, icon)
 				} else {
-					ph.iconCache[urlKey] = pluginIconCacheEntry{state: pluginIconFailed}
+					ph.putIconCacheEntry(urlKey, pluginIconFailed, plugins.CachedIcon{})
 				}
-				ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+				ph.bumpIconSignal(urlKey)
 			})
 		})
 	}
-	return "", plugins.CachedIcon{}, false
+	return "", 0, plugins.CachedIcon{}, false
 }
 
 func (ph *pluginHost) notifyPluginBalloon(icon icons.Name, title, body string, actions ...notificationAction) {

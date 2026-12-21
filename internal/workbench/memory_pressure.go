@@ -18,6 +18,9 @@ func (w *workbench) handleMemoryPressure(level core.MemoryPressure) {
 		return
 	}
 	trimGlobalCaches()
+	if w.plugins != nil {
+		w.plugins.trimIconCache()
+	}
 	critical := level == core.MemoryPressureCritical
 	w.cx.Batch(func() {
 		if layout := w.editorLayout.GetUntracked(); layout != nil {

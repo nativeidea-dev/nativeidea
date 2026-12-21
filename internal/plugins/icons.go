@@ -11,7 +11,9 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,9 +25,12 @@ import (
 
 const (
 	// MaxPluginIconBytes caps custom plugin icons (both local and remote) at 2 MiB.
-	MaxPluginIconBytes  = 2 << 20
-	maxPluginIconPixels = 16_000_000
-	iconFetchTimeout    = 30 * time.Second
+	MaxPluginIconBytes = 2 << 20
+	// MaxPluginIconDimension caps either width or height of a custom plugin icon.
+	MaxPluginIconDimension = 4096
+	maxPluginIconPixels    = 16_000_000
+	maxPluginIconRedirects = 5
+	iconFetchTimeout       = 30 * time.Second
 )
 
 var (
@@ -46,28 +51,35 @@ type CachedIcon struct {
 }
 
 type iconFlight struct {
-	done chan struct{}
-	icon CachedIcon
-	err  error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	icon    CachedIcon
+	err     error
 }
 
 // DetectIconFormat inspects the magic bytes of data and returns the canonical
 // file extension (".png", ".jpg", or ".webp") when recognized.
 func DetectIconFormat(data []byte) (string, bool) {
-	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
-		return ".png", true
-	}
-	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
-		return ".jpg", true
-	}
-	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
-		return ".webp", true
-	}
-	return "", false
+	ext, _, ok := detectIconFormat(data)
+	return ext, ok
 }
 
-// ValidateIconBytes enforces the size cap, PNG/JPEG/WebP magic bytes, and
-// decodable image header dimensions.
+func detectIconFormat(data []byte) (ext, format string, ok bool) {
+	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		return ".png", "png", true
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return ".jpg", "jpeg", true
+	}
+	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
+		return ".webp", "webp", true
+	}
+	return "", "", false
+}
+
+// ValidateIconBytes enforces the size cap, PNG/JPEG/WebP magic bytes, format
+// agreement, single-side & total pixel caps, and full image decodability.
 func ValidateIconBytes(data []byte) (ext string, width, height int, err error) {
 	if len(data) == 0 {
 		return "", 0, 0, ErrInvalidIconData
@@ -75,32 +87,70 @@ func ValidateIconBytes(data []byte) (ext string, width, height int, err error) {
 	if len(data) > MaxPluginIconBytes {
 		return "", 0, 0, ErrIconTooLarge
 	}
-	ext, ok := DetectIconFormat(data)
+	ext, expectedFormat, ok := detectIconFormat(data)
 	if !ok {
 		return "", 0, 0, ErrInvalidIconData
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return "", 0, 0, fmt.Errorf("%w: %v", ErrInvalidIconData, err)
+	cfg, cfgFormat, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfgFormat != expectedFormat {
+		return "", 0, 0, fmt.Errorf("%w: invalid %s header", ErrInvalidIconData, expectedFormat)
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxPluginIconPixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > MaxPluginIconDimension || cfg.Height > MaxPluginIconDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxPluginIconPixels {
 		return "", 0, 0, ErrInvalidIconData
+	}
+	if _, fullFormat, err := image.Decode(bytes.NewReader(data)); err != nil || fullFormat != expectedFormat {
+		return "", 0, 0, fmt.Errorf("%w: decode %s failed", ErrInvalidIconData, expectedFormat)
 	}
 	return ext, cfg.Width, cfg.Height, nil
 }
 
-// LoadLocalIcon safely resolves and validates manifest.Icon inside pluginDir.
+// LoadLocalIcon safely resolves, opens via os.OpenRoot (eliminating TOCTOU),
+// requires a regular file, and fully validates manifest.Icon inside pluginDir.
 // It returns (CachedIcon{}, false, nil) when manifest.Icon is unset.
 func LoadLocalIcon(pluginDir string, manifest *PluginManifest) (CachedIcon, bool, error) {
 	iconPath, hasIcon, err := manifest.ResolveIconPath(pluginDir)
 	if err != nil || !hasIcon {
 		return CachedIcon{}, hasIcon, err
 	}
-	f, err := os.Open(iconPath)
+	root, err := os.OpenRoot(pluginDir)
+	if err != nil {
+		return CachedIcon{}, true, err
+	}
+	defer root.Close()
+
+	normalized := strings.ReplaceAll(strings.TrimSpace(manifest.Icon), `\`, "/")
+	cleanRel := filepath.Clean(filepath.FromSlash(normalized))
+	// Stat through os.Root before opening so FIFOs/named pipes are rejected
+	// without blocking in open(O_RDONLY).
+	preInfo, err := root.Stat(cleanRel)
+	if err != nil {
+		return CachedIcon{}, true, err
+	}
+	if !preInfo.Mode().IsRegular() {
+		return CachedIcon{}, true, fmt.Errorf("%w: icon path is not a regular file", ErrInvalidIconData)
+	}
+	if preInfo.Size() > MaxPluginIconBytes {
+		return CachedIcon{}, true, ErrIconTooLarge
+	}
+
+	f, err := root.Open(cleanRel)
 	if err != nil {
 		return CachedIcon{}, true, err
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return CachedIcon{}, true, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(preInfo, info) {
+		return CachedIcon{}, true, fmt.Errorf("%w: icon path is not a regular file", ErrInvalidIconData)
+	}
+	if info.Size() > MaxPluginIconBytes {
+		return CachedIcon{}, true, ErrIconTooLarge
+	}
 
 	data, err := io.ReadAll(io.LimitReader(f, MaxPluginIconBytes+1))
 	if err != nil {
@@ -119,7 +169,7 @@ func LoadLocalIcon(pluginDir string, manifest *PluginManifest) (CachedIcon, bool
 	}, true, nil
 }
 
-func validateIconURL(rawURL string) (string, error) {
+func validateIconURL(rawURL string, allowTestLocalHTTP bool) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return "", fmt.Errorf("%w: empty URL", ErrInvalidIconURL)
@@ -129,10 +179,45 @@ func validateIconURL(rawURL string) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrInvalidIconURL, err)
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if (scheme != "https" && scheme != "http") || parsed.Host == "" {
+	switch scheme {
+	case "https":
+		// always allowed subject to host checks below
+	case "http":
+		if !allowTestLocalHTTP {
+			return "", fmt.Errorf("%w: scheme %q is not allowed (https required)", ErrInvalidIconURL, parsed.Scheme)
+		}
+	default:
 		return "", fmt.Errorf("%w: scheme %q is not allowed", ErrInvalidIconURL, parsed.Scheme)
 	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("%w: missing host", ErrInvalidIconURL)
+	}
+	lowerHost := strings.ToLower(strings.TrimSuffix(host, "."))
+	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") {
+		if !allowTestLocalHTTP {
+			return "", fmt.Errorf("%w: loopback host %q is not allowed", ErrInvalidIconURL, host)
+		}
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if isBlockedIconIP(addr, allowTestLocalHTTP) {
+			return "", fmt.Errorf("%w: non-public IP %q is not allowed", ErrInvalidIconURL, host)
+		}
+	}
 	return rawURL, nil
+}
+
+func isBlockedIconIP(addr netip.Addr, allowTestLoopback bool) bool {
+	if addr.IsLoopback() {
+		return !allowTestLoopback
+	}
+	return addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		!addr.IsGlobalUnicast()
 }
 
 func (c *MarketplaceClient) iconCacheDir() string {
@@ -154,6 +239,19 @@ func (c *MarketplaceClient) IconCachePath(iconURL, ext string) string {
 		return ""
 	}
 	return filepath.Join(dir, iconURLHash(strings.TrimSpace(iconURL))+ext)
+}
+
+// RemoveCachedIcon removes any on-disk cached icon files for iconURL.
+func (c *MarketplaceClient) RemoveCachedIcon(iconURL string) {
+	dir := c.iconCacheDir()
+	normURL := strings.TrimSpace(iconURL)
+	if dir == "" || normURL == "" {
+		return
+	}
+	hash := iconURLHash(normURL)
+	for _, ext := range iconSupportedExts {
+		_ = os.Remove(filepath.Join(dir, hash+ext))
+	}
 }
 
 // ReadCachedIcon reads and validates a previously cached icon for iconURL from
@@ -180,7 +278,7 @@ func (c *MarketplaceClient) ReadCachedIcon(iconURL string) (CachedIcon, bool) {
 			continue
 		}
 		detectedExt, w, h, valErr := ValidateIconBytes(data)
-		if valErr != nil {
+		if valErr != nil || detectedExt != ext {
 			_ = os.Remove(p)
 			continue
 		}
@@ -203,7 +301,8 @@ func (c *MarketplaceClient) writeCachedIcon(iconURL, ext string, data []byte) st
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ""
 	}
-	target := filepath.Join(dir, iconURLHash(iconURL)+ext)
+	hash := iconURLHash(iconURL)
+	target := filepath.Join(dir, hash+ext)
 	tmp := target + ".tmp." + randomHex(6)
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return ""
@@ -212,60 +311,83 @@ func (c *MarketplaceClient) writeCachedIcon(iconURL, ext string, data []byte) st
 		_ = os.Remove(tmp)
 		return ""
 	}
+	for _, otherExt := range iconSupportedExts {
+		if otherExt != ext {
+			_ = os.Remove(filepath.Join(dir, hash+otherExt))
+		}
+	}
 	return target
 }
 
 // FetchIcon returns the validated icon for iconURL, reading from disk cache
 // first and otherwise downloading via c.HTTPClient (applying githubMirror when
-// GitHub-hosted) with concurrent request deduplication per iconURL.
+// GitHub-hosted) with concurrent request deduplication per (iconURL, githubMirror).
 func (c *MarketplaceClient) FetchIcon(ctx context.Context, iconURL, githubMirror string) (CachedIcon, error) {
 	if c == nil {
 		return CachedIcon{}, errors.New("plugins: marketplace client is nil")
 	}
-	normURL, err := validateIconURL(iconURL)
+	normURL, err := validateIconURL(iconURL, c.AllowTestLocalHTTP)
 	if err != nil {
+		return CachedIcon{}, err
+	}
+	mirror := strings.TrimSpace(githubMirror)
+	effectiveURL := RewriteDownloadURL(normURL, mirror)
+	if _, err := validateIconURL(effectiveURL, c.AllowTestLocalHTTP); err != nil {
 		return CachedIcon{}, err
 	}
 	if cached, ok := c.ReadCachedIcon(normURL); ok {
 		return cached, nil
 	}
 
+	flightKey := normURL + "\x00" + mirror
+
 	c.iconMu.Lock()
 	if c.iconInflight == nil {
 		c.iconInflight = make(map[string]*iconFlight)
 	}
-	if flight, exists := c.iconInflight[normURL]; exists {
+	flight, joined := c.iconInflight[flightKey]
+	if joined {
+		flight.waiters++
 		c.iconMu.Unlock()
-		select {
-		case <-flight.done:
-			return flight.icon, flight.err
-		case <-ctx.Done():
-			return CachedIcon{}, ctx.Err()
+	} else {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), iconFetchTimeout)
+		flight = &iconFlight{
+			done:    make(chan struct{}),
+			cancel:  cancel,
+			waiters: 1,
 		}
+		c.iconInflight[flightKey] = flight
+		c.iconMu.Unlock()
+
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					flight.err = fmt.Errorf("plugins: icon download panic: %v", r)
+				}
+				cancel()
+				c.iconMu.Lock()
+				if cur, ok := c.iconInflight[flightKey]; ok && cur == flight {
+					delete(c.iconInflight, flightKey)
+				}
+				c.iconMu.Unlock()
+				close(flight.done)
+			}()
+			icon, fetchErr := c.downloadIcon(fetchCtx, normURL, effectiveURL)
+			flight.icon = icon
+			flight.err = fetchErr
+		}()
 	}
-	flight := &iconFlight{done: make(chan struct{})}
-	c.iconInflight[normURL] = flight
-	c.iconMu.Unlock()
-
-	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iconFetchTimeout)
-	go func() {
-		defer cancel()
-		icon, fetchErr := c.downloadIcon(fetchCtx, normURL, githubMirror)
-		flight.icon = icon
-		flight.err = fetchErr
-		close(flight.done)
-
-		c.iconMu.Lock()
-		if cur, ok := c.iconInflight[normURL]; ok && cur == flight {
-			delete(c.iconInflight, normURL)
-		}
-		c.iconMu.Unlock()
-	}()
 
 	select {
 	case <-flight.done:
 		return flight.icon, flight.err
 	case <-ctx.Done():
+		c.iconMu.Lock()
+		flight.waiters--
+		if flight.waiters <= 0 && flight.cancel != nil {
+			flight.cancel()
+		}
+		c.iconMu.Unlock()
 		return CachedIcon{}, ctx.Err()
 	}
 }
@@ -281,22 +403,73 @@ func (c *MarketplaceClient) FetchIconAsync(ctx context.Context, iconURL, githubM
 	}()
 }
 
-func (c *MarketplaceClient) downloadIcon(ctx context.Context, normURL, githubMirror string) (CachedIcon, error) {
+func (c *MarketplaceClient) downloadIcon(ctx context.Context, normURL, effectiveURL string) (CachedIcon, error) {
 	if cached, ok := c.ReadCachedIcon(normURL); ok {
 		return cached, nil
 	}
-	httpClient := c.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: iconFetchTimeout}
+	baseClient := c.HTTPClient
+	if baseClient == nil {
+		baseClient = &http.Client{Timeout: iconFetchTimeout}
 	}
-	effectiveURL := RewriteDownloadURL(normURL, githubMirror)
+	clientCopy := *baseClient
+	allowLocal := c.AllowTestLocalHTTP
+	checkResolvedIPs := func(ctx context.Context, raw string) error {
+		if allowLocal {
+			return nil
+		}
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return nil
+		}
+		if tr, ok := clientCopy.Transport.(*http.Transport); ok && tr != nil && tr.Proxy != nil {
+			if pURL, pErr := tr.Proxy(&http.Request{URL: parsed}); pErr == nil && pURL != nil {
+				return nil
+			}
+		}
+		host := strings.TrimSpace(parsed.Hostname())
+		if host == "" {
+			return nil
+		}
+		if _, err := netip.ParseAddr(host); err == nil {
+			return nil
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil
+		}
+		for _, addr := range addrs {
+			if isBlockedIconIP(addr.Unmap(), false) {
+				return fmt.Errorf("%w: host %q resolved to non-public IP %s", ErrInvalidIconURL, host, addr)
+			}
+		}
+		return nil
+	}
+	if err := checkResolvedIPs(ctx, effectiveURL); err != nil {
+		return CachedIcon{}, err
+	}
+	clientCopy.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxPluginIconRedirects {
+			return fmt.Errorf("%w: too many redirects", ErrInvalidIconURL)
+		}
+		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("%w: https to %s redirect downgrade blocked", ErrInvalidIconURL, req.URL.Scheme)
+		}
+		if _, err := validateIconURL(req.URL.String(), allowLocal); err != nil {
+			return err
+		}
+		if err := checkResolvedIPs(req.Context(), req.URL.String()); err != nil {
+			return err
+		}
+		return nil
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, effectiveURL, nil)
 	if err != nil {
 		return CachedIcon{}, err
 	}
 	req.Header.Set("Accept", "image/png, image/webp, image/jpeg")
 
-	resp, err := httpClient.Do(req)
+	resp, err := clientCopy.Do(req)
 	if err != nil {
 		return CachedIcon{}, fmt.Errorf("plugins: fetch icon %s: %w", effectiveURL, err)
 	}

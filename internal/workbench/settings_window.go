@@ -101,6 +101,9 @@ func (w *workbench) settingsClosed(d *settingsDialog) {
 	}
 	w.settings = nil
 	w.settingsWindowOpen.Set(false)
+	if w.plugins != nil {
+		w.plugins.trimIconCache()
+	}
 	w.cx.Post(func() {
 		if w.settings != nil {
 			return

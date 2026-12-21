@@ -682,15 +682,18 @@ func TestSettingsPluginsCustomIconsAndFallbackUI(t *testing.T) {
 		},
 	}
 
+	var wb *workbench
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.ProvideStorage(t.Name(), 0)
 		cx.Storage().Clear()
 		cx.SetLocale("en")
 		w := newWorkbench(cx)
+		wb = w
 		w.appVersion = "0.1.58"
 		w.plugins.resetRoot(pluginRoot, plugins.TrustPolicy{
 			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
 		})
+		w.plugins.manager.Marketplace().AllowTestLocalHTTP = true
 		for _, pkg := range [][]byte{localIconPkg, remoteFallbackPkg, noIconPkg} {
 			if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), pkg, plugins.SourceMarketplace, false); err != nil {
 				t.Fatalf("install fixture: %v", err)
@@ -749,4 +752,30 @@ func TestSettingsPluginsCustomIconsAndFallbackUI(t *testing.T) {
 	}
 
 	s.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+	app.Post(func() {
+		if len(wb.plugins.iconCache) != 0 || wb.plugins.iconCacheBytes != 0 {
+			t.Errorf("closing Settings did not trim icon cache: entries=%d bytes=%d", len(wb.plugins.iconCache), wb.plugins.iconCacheBytes)
+		}
+		// Verify bounded LRU eviction & handleMemoryPressure trim.
+		sample := plugins.CachedIcon{Data: make([]byte, 1024), Ext: ".png", Width: 16, Height: 16}
+		for i := 0; i < maxPluginIconCacheEntries+20; i++ {
+			wb.plugins.putIconCacheEntry("url:https://example.com/"+string(rune('a'+(i%26)))+string(rune('0'+(i/26))), pluginIconReady, sample)
+		}
+		if len(wb.plugins.iconCache) > maxPluginIconCacheEntries {
+			t.Errorf("icon LRU exceeded cap: got %d, max %d", len(wb.plugins.iconCache), maxPluginIconCacheEntries)
+		}
+		staleGen := wb.plugins.iconGen
+		wb.handleMemoryPressure(core.MemoryPressureWarning)
+		if len(wb.plugins.iconCache) != 0 || wb.plugins.iconCacheBytes != 0 {
+			t.Errorf("handleMemoryPressure did not trim icon cache: entries=%d bytes=%d", len(wb.plugins.iconCache), wb.plugins.iconCacheBytes)
+		}
+		// Stale iconGen failure notification must be ignored.
+		wb.plugins.markPluginIconFailed("url:https://example.com/stale.png", staleGen)
+	})
+	app.Post(func() {
+		if len(wb.plugins.iconCache) != 0 {
+			t.Errorf("stale markPluginIconFailed mutated iconCache after trim: %d entries", len(wb.plugins.iconCache))
+		}
+	})
 }
