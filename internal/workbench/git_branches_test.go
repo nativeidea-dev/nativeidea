@@ -156,12 +156,11 @@ func TestGitBranchPopupUnbornAndLayout(t *testing.T) {
 	if pushShortcut.TextStyle.Font.Family != "system-ui" || pushShortcut.TextStyle.Font.Size != labelSize {
 		t.Fatalf("push shortcut font = %+v, want Family=system-ui Size=%v", pushShortcut.TextStyle.Font, labelSize)
 	}
-	// Searching for a query that matches neither actions nor branches shows the empty state.
+	// Searching for a query that matches neither actions nor branches shows the empty state once refs finish loading.
 	app.Type(search, "zzzz-no-such-branch")
-	app.WaitFor("id:git-branches.empty", uiWait)
-	if got := app.Find("id:git-branches.empty").Text; got != "No matching branches" {
-		t.Fatalf("empty search message = %q, want %q", got, "No matching branches")
-	}
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-branches.empty") && app.Find("id:git-branches.empty").Text == "No matching branches"
+	})
 	app.Clear(search)
 	app.WaitFor("id:git-branches.vcs.push", uiWait)
 	if app.Exists("id:git-branches.empty") {

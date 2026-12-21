@@ -168,7 +168,8 @@ func TestFindAction(t *testing.T) {
 	app.Key("Enter")
 	app.WaitUntil(uiWait, func() bool {
 		data, err := os.ReadFile(path)
-		return err == nil && string(data) == "\uFEFFdrafT原文😀\r\nend\r\n" && !app.Exists(actionQuery)
+		return err == nil && string(data) == "\uFEFFdrafT原文😀\r\nend\r\n" &&
+			!app.Exists(actionQuery) && !app.Exists("id:document-dirty") && app.Find(input).Focused
 	})
 	if got := app.Find("id:document-editor").ID; got != editor {
 		t.Fatal("executing Save from Find Action replaced the editor")

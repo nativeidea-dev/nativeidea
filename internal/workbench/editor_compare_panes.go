@@ -87,6 +87,7 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 	})
 	readOnly := core.NewMemo(cx, func() bool { return !p.editable(side) })
 	wrap := core.NewMemo(cx, p.softWrap)
+	largeText := core.NewMemo(cx, func() bool { return len(p.text.Get().value[side]) > 1<<20 })
 	return core.View{TestID: "comparison.pane." + name, Style: style,
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			label, language := source.Get()[0], source.Get()[1]
@@ -97,11 +98,10 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 			value := func() string { return p.text.Get().value[side] }
 			var previous string
 			boundsSeen := false
-			largeText := len(value()) > 1<<20
 			e := editor.Editor{TestID: "comparison.editor." + name, Label: label,
 				Ref: ref, Value: func() string { previous = value(); return previous },
 				ReadOnly: readOnly.Get(), Language: language,
-				NoHighlighting: largeText,
+				NoHighlighting: largeText.Get(),
 				NoFolding: true, NoIndentGuides: true, NoActiveLine: true, SoftWrap: wrap.Get(), ScrollBeyondLastLine: -1,
 				FontFamily: font.fontFamily(), FontSize: size, LineHeight: height, Style: style,
 				OnFocus: func() { focused.Set(true); p.focused.Set(side) },
