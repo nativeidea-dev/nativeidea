@@ -39,7 +39,7 @@ func (w *workbench) runExternalTool(id string) {
 	tool := tools[index]
 	context := w.externalToolMacroContext(tree)
 	if externalToolNeedsFile(tool) && context.FilePath == "" {
-		w.notify(tree, icons.Warning, tool.Name, locales.For(w.cx).RequiresFile())
+		w.notifyGroup(tree, notificationTools, icons.Warning, tool.Name, locales.For(w.cx).RequiresFile())
 		return
 	}
 	if externalToolNeedsPrompt(tool) {
@@ -57,7 +57,7 @@ func (w *workbench) startExternalTool(tree *projectTree, tool externalTool, macr
 	}
 	command, err := prepareExternalToolCommand(tool, macroContext, prompt)
 	if err != nil {
-		w.notify(tree, icons.Warning, tool.Name, err.Error())
+		w.notifyGroup(tree, notificationTools, icons.Warning, tool.Name, err.Error())
 		return
 	}
 	config := goRunConfig{Name: tool.Name, TypeID: "external-tool", Executable: command.Program,

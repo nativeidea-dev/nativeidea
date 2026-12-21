@@ -262,7 +262,7 @@ func (w *workbench) requireTrustedJavaTool(tree *projectTree, title string) bool
 		return false
 	}
 	if !tree.trusted.Get() || tree.tools == nil {
-		w.notify(tree, icons.Warning, title, locales.For(w.cx).ProjectRestricted())
+		w.notifyGroup(tree, notificationRun, icons.Warning, title, locales.For(w.cx).ProjectRestricted())
 		return false
 	}
 	return true

@@ -78,7 +78,7 @@ func (w *workbench) navigatePHPTemplateActive() {
 	target, ok := tree.root.FindPHPTemplateTarget(tab.path.Get(), tab.text, tab.caret.Get().Line)
 	if !ok {
 		tr := locales.For(w.cx)
-		w.notify(tree, icons.Info, tr.PhpNavigateTemplate(), tr.PhpTemplateNotFound())
+		w.notifyGroup(tree, notificationSystem, icons.Info, tr.PhpNavigateTemplate(), tr.PhpTemplateNotFound())
 		return
 	}
 	w.openEditor(tree.root, target, editorOpening{})

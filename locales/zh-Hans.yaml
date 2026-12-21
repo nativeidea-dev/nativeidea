@@ -255,6 +255,7 @@ notifications: 通知
 noNotifications: 无通知
 notificationTimeline: 时间线
 clearAllNotifications: 全部清除
+notificationDontShowAgain: 不再显示
 oneFileCommitted: 已提交 1 个文件
 filesCommitted: "已提交 {count} 个文件"
 commitNotification: "{result}：{message}"

@@ -281,7 +281,7 @@ func (w *workbench) toggleGoBreakpointAt(tree *projectTree, path string, line in
 	} else {
 		if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).BreakpointsAnyFile && !w.isDebuggableFilePath(tree, path) {
 			tr := locales.For(w.cx)
-			w.notify(tree, icons.Info, tr.SettingsDebuggerBreakpointNotAllowedTitle(), tr.SettingsDebuggerBreakpointNotAllowedBody())
+			w.notifyGroup(tree, notificationRun, icons.Info, tr.SettingsDebuggerBreakpointNotAllowedTitle(), tr.SettingsDebuggerBreakpointNotAllowedBody())
 			return
 		}
 		lines = append(lines, line)
@@ -416,7 +416,7 @@ func (w *workbench) toggleDebugMute(tree *projectTree) {
 func (w *workbench) reportDebugError(tree *projectTree, session *goDebugSession, err error) {
 	message := locales.DebugFailed(w.cx, err.Error())
 	session.status.Set(message)
-	w.notify(tree, icons.Error, locales.Debug(w.cx), err.Error())
+	w.notifyGroup(tree, notificationRun, icons.Error, locales.Debug(w.cx), err.Error())
 }
 
 func (w *workbench) debuggerDecorations(cx *core.Scope, b *buffer) []editor.Decoration {
@@ -452,15 +452,15 @@ func (w *workbench) startGoDebug() {
 
 func (w *workbench) debugGoConfig(tree *projectTree, config goRunConfig) {
 	if reason := w.runTargetDebugReason(tree.root.Path, config, locales.For(w.cx)); reason != "" {
-		w.notify(tree, icons.Warning, config.Name, reason)
+		w.notifyGroup(tree, notificationRun, icons.Warning, config.Name, reason)
 		return
 	}
 	if (config.TypeID == "go-remote" || isJSDebugRunConfig(config) || isPythonConfig(config) || isUnifiedDAPRunConfig(config)) && runConfigInvalid(config) {
-		w.notify(tree, icons.Warning, config.Name, locales.RunConfigInvalid(w.cx))
+		w.notifyGroup(tree, notificationRun, icons.Warning, config.Name, locales.RunConfigInvalid(w.cx))
 		return
 	}
 	if option, ok := runConfigTypeOption(config.TypeID); ok && option.debugOnly && config.TypeID != "go-remote" && config.TypeID != "python-remote" && config.TypeID != "python-debug-server" && !isJSDebugRunConfig(config) && !isUnifiedDAPRunConfig(config) {
-		w.notify(tree, icons.Warning, config.Name, locales.RunConfigDebugTypeUnavailable(w.cx))
+		w.notifyGroup(tree, notificationRun, icons.Warning, config.Name, locales.RunConfigDebugTypeUnavailable(w.cx))
 		return
 	}
 	w.launchGoDebug(tree, config, nil)

@@ -218,14 +218,14 @@ func (w *workbench) deleteXcodeDerivedDataAction() {
 	}
 	removed, err := tree.root.DeleteXcodeDerivedData(name, "")
 	if err != nil {
-		w.notify(tree, icons.Warning, tr.XcodeDeleteDerivedData(), err.Error())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, tr.XcodeDeleteDerivedData(), err.Error())
 		return
 	}
 	if removed == 0 {
-		w.notify(tree, icons.Info, tr.XcodeDeleteDerivedData(), tr.XcodeDerivedDataNoneFound(name))
+		w.notifyGroup(tree, notificationSystem, icons.Info, tr.XcodeDeleteDerivedData(), tr.XcodeDerivedDataNoneFound(name))
 		return
 	}
-	w.notify(tree, icons.Check, tr.XcodeDeleteDerivedData(), tr.XcodeDerivedDataDeleted(name))
+	w.notifyGroup(tree, notificationSystem, icons.Success, tr.XcodeDeleteDerivedData(), tr.XcodeDerivedDataDeleted(name))
 }
 
 func (w *workbench) runCocoaPodsCommand(subcmd string) {

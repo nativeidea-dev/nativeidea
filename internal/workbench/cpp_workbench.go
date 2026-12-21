@@ -135,7 +135,7 @@ func (w *workbench) switchCppHeaderSource() {
 	target, ok := tree.root.SwitchHeaderSource(tab.path.Get())
 	if !ok {
 		tr := locales.For(w.cx)
-		w.notify(tree, icons.Info, tr.CppSwitchHeaderSource(), tr.CppPeerFileNotFound(filepath.Base(tab.path.Get())))
+		w.notifyGroup(tree, notificationSystem, icons.Info, tr.CppSwitchHeaderSource(), tr.CppPeerFileNotFound(filepath.Base(tab.path.Get())))
 		return
 	}
 	w.openEditor(tree.root, target, editorOpening{})
@@ -189,7 +189,7 @@ func (w *workbench) generateCppCode(kind string) {
 	if !ok {
 		if tree != nil {
 			tr := locales.For(w.cx)
-			w.notify(tree, icons.Info, tr.CppGenerateNoClassTitle(), tr.CppGenerateNoClassBody())
+			w.notifyGroup(tree, notificationSystem, icons.Info, tr.CppGenerateNoClassTitle(), tr.CppGenerateNoClassBody())
 		}
 		return
 	}
@@ -222,7 +222,7 @@ func (w *workbench) navigateJNIActive() {
 	loc, ok := tree.root.FindJNITarget(tab.path.Get(), tab.text, tab.caret.Get().Line)
 	if !ok {
 		tr := locales.For(w.cx)
-		w.notify(tree, icons.Info, tr.CppNavigateJNI(), tr.CppJNITargetNotFound())
+		w.notifyGroup(tree, notificationSystem, icons.Info, tr.CppNavigateJNI(), tr.CppJNITargetNotFound())
 		return
 	}
 	w.openSourceLocation(tree, loc)

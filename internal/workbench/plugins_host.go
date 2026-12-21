@@ -873,7 +873,7 @@ func (ph *pluginHost) registerServices() {
 			icon := icons.Info
 			switch strings.ToLower(strings.TrimSpace(payload.Severity)) {
 			case pluginapi.SeveritySuccess:
-				icon = icons.Check
+				icon = icons.Success
 			case pluginapi.SeverityWarning:
 				icon = icons.Warning
 			case pluginapi.SeverityError:

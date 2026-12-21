@@ -635,10 +635,10 @@ func (w *workbench) uploadDeploymentRemoteHostPaths(tree *projectTree, settings 
 			}
 			tr := locales.For(w.cx)
 			if uploadErr != nil {
-				w.notify(tree, icons.Error, tr.DeploymentRemoteHostTitle(), w.reason(uploadErr))
+				w.notifyGroup(tree, notificationSystem, icons.Error, tr.DeploymentRemoteHostTitle(), w.reason(uploadErr))
 				return
 			}
-			w.notify(tree, icons.Success, tr.DeploymentRemoteHostTitle(), tr.DeploymentRemoteHostUploaded(fmt.Sprint(report.Files)))
+			w.notifyGroup(tree, notificationSystem, icons.Success, tr.DeploymentRemoteHostTitle(), tr.DeploymentRemoteHostUploaded(fmt.Sprint(report.Files)))
 			w.deploymentRemoteHostRefresh(tree, settings, serverID)
 		})
 	}()
@@ -647,7 +647,7 @@ func (w *workbench) uploadDeploymentRemoteHostPaths(tree *projectTree, settings 
 func (w *workbench) uploadDeploymentRemoteHostDrop(tree *projectTree, settings workspace.DeploymentSettings, serverID, target string, uris []string) {
 	paths, err := deploymentRemoteDropPaths(uris)
 	if err != nil {
-		w.notify(tree, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
+		w.notifyGroup(tree, notificationSystem, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
 		return
 	}
 	w.uploadDeploymentRemoteHostPaths(tree, settings, serverID, paths, target)
@@ -730,7 +730,7 @@ func (w *workbench) openDeploymentRemoteHostEntry(tree *projectTree, settings wo
 				return
 			}
 			if err != nil {
-				w.notify(tree, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
+				w.notifyGroup(tree, notificationSystem, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
 				return
 			}
 			relative, relErr := filepath.Rel(tree.root.Path, cache)
@@ -744,7 +744,7 @@ func (w *workbench) openDeploymentRemoteHostEntry(tree *projectTree, settings wo
 func (w *workbench) downloadDeploymentRemoteHostEntry(tree *projectTree, settings workspace.DeploymentSettings, serverID string, entry workspace.DeploymentRemoteEntry) {
 	local, ok := tree.root.DeploymentLocalPathForRemote(settings, serverID, entry.Path)
 	if !ok {
-		w.notify(tree, icons.Warning, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentNoMapping())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentNoMapping())
 		return
 	}
 	credentials := w.deploymentCredentialSnapshot()
@@ -759,10 +759,10 @@ func (w *workbench) downloadDeploymentRemoteHostEntry(tree *projectTree, setting
 				return
 			}
 			if err != nil {
-				w.notify(tree, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
+				w.notifyGroup(tree, notificationSystem, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
 				return
 			}
-			w.notify(tree, icons.Success, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentRemoteHostDownloaded(entry.Name))
+			w.notifyGroup(tree, notificationSystem, icons.Success, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentRemoteHostDownloaded(entry.Name))
 			w.deploymentRemoteHostRefresh(tree, settings, serverID)
 		})
 	}()
@@ -787,10 +787,10 @@ func (w *workbench) downloadDeploymentRemoteHostEntryTo(tree *projectTree, setti
 				}
 				tr := locales.For(w.cx)
 				if downloadErr != nil {
-					w.notify(tree, icons.Error, tr.DeploymentRemoteHostTitle(), w.reason(downloadErr))
+					w.notifyGroup(tree, notificationSystem, icons.Error, tr.DeploymentRemoteHostTitle(), w.reason(downloadErr))
 					return
 				}
-				w.notify(tree, icons.Success, tr.DeploymentRemoteHostTitle(), tr.DeploymentRemoteHostDownloaded(entry.Name))
+				w.notifyGroup(tree, notificationSystem, icons.Success, tr.DeploymentRemoteHostTitle(), tr.DeploymentRemoteHostDownloaded(entry.Name))
 			})
 		}()
 	})
@@ -809,10 +809,10 @@ func (w *workbench) deleteDeploymentRemoteHostEntry(tree *projectTree, settings 
 				return
 			}
 			if err != nil {
-				w.notify(tree, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
+				w.notifyGroup(tree, notificationSystem, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
 				return
 			}
-			w.notify(tree, icons.Success, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentRemoteHostDeleted(entry.Name))
+			w.notifyGroup(tree, notificationSystem, icons.Success, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentRemoteHostDeleted(entry.Name))
 			w.deploymentRemoteHostRefresh(tree, settings, serverID)
 		})
 	}()

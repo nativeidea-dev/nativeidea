@@ -89,7 +89,7 @@ func (w *workbench) convertActiveNotebookToPy() {
 	tree.revision.Update(func(n int) int { return n + 1 })
 	w.openEditor(tree.root, dstRel, editorOpening{})
 	tr := locales.For(w.cx)
-	w.notify(tree, icons.Success, tr.JupyterConvertToPy(), tr.JupyterConvertedTo(dstRel))
+	w.notifyGroup(tree, notificationSystem, icons.Success, tr.JupyterConvertToPy(), tr.JupyterConvertedTo(dstRel))
 }
 
 func (w *workbench) convertActivePyToNotebook() {
@@ -113,7 +113,7 @@ func (w *workbench) convertActivePyToNotebook() {
 	tree.revision.Update(func(n int) int { return n + 1 })
 	w.openEditor(tree.root, dstRel, editorOpening{})
 	tr := locales.For(w.cx)
-	w.notify(tree, icons.Success, tr.JupyterConvertToIpynb(), tr.JupyterConvertedTo(dstRel))
+	w.notifyGroup(tree, notificationSystem, icons.Success, tr.JupyterConvertToIpynb(), tr.JupyterConvertedTo(dstRel))
 }
 
 // jupyterNotebookEditor renders a native NSGo cell-based editor for .ipynb files
