@@ -56,6 +56,7 @@ type pluginHoverProvider struct {
 	languages []string
 	priority  int
 	cb        *nativeext.Callback
+	gen       uint64
 }
 
 type pluginFormattingProvider struct {
@@ -64,6 +65,7 @@ type pluginFormattingProvider struct {
 	languages []string
 	priority  int
 	cb        *nativeext.Callback
+	gen       uint64
 }
 
 type resolvedPluginFileIcon struct {
@@ -240,9 +242,13 @@ func (ph *pluginHost) registerPhase2Services(opts nativeext.ServiceOptions) {
 				return nil, fmt.Errorf("hover provider requires id, languages, and callback")
 			}
 			key := req.ExtensionID + ":" + payload.ID
+			ext.providerNextGen++
+			gen := ext.providerNextGen
 			_, cb, err := sctx.BindHandle(func() {
-				delete(ext.hoverProviders, key)
-				ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+				if cur, ok := ext.hoverProviders[key]; ok && cur.gen == gen {
+					delete(ext.hoverProviders, key)
+					ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+				}
 			})
 			if err != nil {
 				return nil, err
@@ -253,6 +259,7 @@ func (ph *pluginHost) registerPhase2Services(opts nativeext.ServiceOptions) {
 				languages: slices.Clone(payload.Languages),
 				priority:  payload.Priority,
 				cb:        cb,
+				gen:       gen,
 			}
 			ext.revision.Update(func(n uint64) uint64 { return n + 1 })
 			return nil, nil
@@ -270,9 +277,13 @@ func (ph *pluginHost) registerPhase2Services(opts nativeext.ServiceOptions) {
 				return nil, fmt.Errorf("formatting provider requires id, languages, and callback")
 			}
 			key := req.ExtensionID + ":" + payload.ID
+			ext.providerNextGen++
+			gen := ext.providerNextGen
 			_, cb, err := sctx.BindHandle(func() {
-				delete(ext.formattingProviders, key)
-				ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+				if cur, ok := ext.formattingProviders[key]; ok && cur.gen == gen {
+					delete(ext.formattingProviders, key)
+					ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+				}
 			})
 			if err != nil {
 				return nil, err
@@ -283,6 +294,7 @@ func (ph *pluginHost) registerPhase2Services(opts nativeext.ServiceOptions) {
 				languages: slices.Clone(payload.Languages),
 				priority:  payload.Priority,
 				cb:        cb,
+				gen:       gen,
 			}
 			ext.revision.Update(func(n uint64) uint64 { return n + 1 })
 			return nil, nil
@@ -310,6 +322,18 @@ func (ph *pluginHost) registerPhase2Services(opts nativeext.ServiceOptions) {
 					ext.fileIconOverridesRev.Update(func(n uint64) uint64 { return n + 1 })
 				}
 				return nil, nil
+			}
+
+			// Fast pre-check per-plugin entry cap before SVG sanitization and path iteration.
+			otherEntries := 0
+			for otherKey, set := range ext.fileIconOverrides {
+				if otherKey != key && set != nil && set.pluginID == req.ExtensionID {
+					otherEntries += len(set.pathIcons)
+				}
+			}
+			if otherEntries+len(payload.PathIcons) > maxPluginFileIconOverridesPerPlugin {
+				return nil, fmt.Errorf("setFileIconOverrides exceeds maximum %d entries per plugin (%d)",
+					maxPluginFileIconOverridesPerPlugin, otherEntries+len(payload.PathIcons))
 			}
 
 			if len(payload.Icons) == 0 {
@@ -373,13 +397,7 @@ func (ph *pluginHost) registerPhase2Services(opts nativeext.ServiceOptions) {
 				normalizedPaths[normPath] = trimmedIconKey
 			}
 
-			// Enforce per-plugin total override entry cap across all namespaces.
-			otherEntries := 0
-			for otherKey, set := range ext.fileIconOverrides {
-				if otherKey != key && set != nil && set.pluginID == req.ExtensionID {
-					otherEntries += len(set.pathIcons)
-				}
-			}
+			// Re-verify per-plugin total override entry cap after path normalization.
 			if otherEntries+len(normalizedPaths) > maxPluginFileIconOverridesPerPlugin {
 				return nil, fmt.Errorf("setFileIconOverrides exceeds maximum %d entries per plugin (%d)",
 					maxPluginFileIconOverridesPerPlugin, otherEntries+len(normalizedPaths))
@@ -819,7 +837,7 @@ func invokePluginFormattingProviders(
 	stale func() bool,
 	providers []pluginFormattingProvider,
 	req pluginapi.FormattingProviderRequest,
-) ([]workspace.TextEdit, string, bool, error) {
+) ([]pluginapi.LanguageTextEdit, string, bool, error) {
 	if len(providers) == 0 {
 		return nil, "", false, nil
 	}
@@ -839,11 +857,11 @@ func invokePluginFormattingProviders(
 		if json.Unmarshal(raw, &resp) != nil || !resp.Handled {
 			continue
 		}
-		edits, after, valErr := validateAndConvertPluginFormatEdits(req.Path, req.Text, resp.Edits)
+		_, after, valErr := validateAndConvertPluginFormatEdits(req.Path, req.Text, resp.Edits)
 		if valErr != nil {
 			return nil, "", true, valErr
 		}
-		return edits, after, true, nil
+		return resp.Edits, after, true, nil
 	}
 	return nil, "", false, nil
 }

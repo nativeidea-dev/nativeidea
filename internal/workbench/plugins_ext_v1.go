@@ -156,6 +156,7 @@ type pluginExtV1State struct {
 	codeActionProviders map[string]pluginCodeActionProvider
 	hoverProviders      map[string]pluginHoverProvider
 	formattingProviders map[string]pluginFormattingProvider
+	providerNextGen     uint64
 
 	fileIconOverrides    map[string]*pluginFileIconOverrideSet
 	fileIconSVGCache     map[string]*list.Element

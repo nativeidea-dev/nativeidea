@@ -173,15 +173,15 @@ func (w *workbench) semanticFileIcon(path string) icons.Name {
 }
 
 func (w *workbench) fileSVG(path string, dark bool, size core.Points) *core.SVG {
+	theme, options := w.fileIconTheme()
+	if options.Toggles[icons.HideFilesOption] {
+		return nil
+	}
 	if svg := w.pluginFileIconOverrideSVG(path, dark); svg != nil {
 		return svg
 	}
 	if override := w.fileOverrideIcon(path); override != "" {
 		return override.SVG(dark, size)
-	}
-	theme, options := w.fileIconTheme()
-	if options.Toggles[icons.HideFilesOption] {
-		return nil
 	}
 	if svg := theme.File(filepath.Base(path), filepath.ToSlash(path), dark, options); svg != nil {
 		return svg

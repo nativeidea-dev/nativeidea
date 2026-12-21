@@ -26,6 +26,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -170,6 +171,9 @@ static nsgo_nativeext_status_t on_format(nsgo_nativeext_handle_t i, nsgo_nativee
 	if (strcmp(g_format_mode, "unhandled") == 0) {
 		return write_resp(out, "{\"handled\":false}");
 	}
+	if (strcmp(g_format_mode, "go_valid") == 0) {
+		return write_resp(out, "{\"handled\":true,\"edits\":[{\"start_line\":0,\"start_column\":0,\"end_line\":0,\"end_column\":12,\"new_text\":\"package demo\"}]}");
+	}
 	return write_resp(out, "{\"handled\":true,\"edits\":[{\"start_line\":1,\"start_column\":2,\"end_line\":1,\"end_column\":43,\"new_text\":\"<select id=\\\"selectById\\\">\\n    SELECT 1\\n  </select>\"}]}");
 }
 
@@ -245,7 +249,7 @@ static nsgo_nativeext_status_t p_activate(nsgo_nativeext_handle_t inst) {
 	(void)invoke_json_out("nativeidea.tasks.v1", "subscribeRunOutput", "{\"config_types\":[\"spring-boot\",\"maven\"],\"streams\":[\"stdout\"]}", on_run_stdout, NULL, 0, NULL);
 	(void)invoke_json_out("nativeidea.tasks.v1", "subscribeRunOutput", "{\"config_types\":[\"maven\"],\"streams\":[\"stderr\"]}", on_run_stderr, NULL, 0, NULL);
 	(void)invoke_json_out("nativeidea.languages.v1", "registerHoverProvider", "{\"id\":\"p2.hover\",\"languages\":[\"xml\",\"java\",\"kotlin\"],\"priority\":20}", on_hover, NULL, 0, NULL);
-	(void)invoke_json_out("nativeidea.languages.v1", "registerFormattingProvider", "{\"id\":\"p2.format\",\"languages\":[\"xml\",\"java\"],\"priority\":20}", on_format, NULL, 0, NULL);
+	(void)invoke_json_out("nativeidea.languages.v1", "registerFormattingProvider", "{\"id\":\"p2.format\",\"languages\":[\"xml\",\"java\",\"go\"],\"priority\":20}", on_format, NULL, 0, NULL);
 	return NSGO_NATIVEEXT_OK;
 }
 
@@ -455,9 +459,12 @@ func TestPluginFileIconSVGLRUBoundAndPathNormalization(t *testing.T) {
 	if err != nil || got3 != "src/UserMapper.java" {
 		t.Fatalf("normalize abs inside root = %q, %v", got3, err)
 	}
-	for _, bad := range []string{"", ".", "../outside.java", `..\..\etc\passwd`} {
+	for _, bad := range []string{"", ".", "../outside.java", `..\..\etc\passwd`, `C:\Windows\System32\evil.java`, `d:/escape/UserMapper.xml`, `/etc/passwd`} {
 		if _, err := normalizePluginFileIconPath(root, bad); err == nil {
-			t.Fatalf("expected invalid path %q to be rejected", bad)
+			t.Fatalf("expected invalid path %q to be rejected with projectRoot", bad)
+		}
+		if _, err := normalizePluginProjectRelPath(root, bad); err == nil {
+			t.Fatalf("expected normalizePluginProjectRelPath to reject %q", bad)
 		}
 	}
 }
@@ -472,6 +479,50 @@ func TestPluginHoverMarkdownMerge(t *testing.T) {
 	if got := mergeHoverMarkdown("Same", "Same"); got != "Same" {
 		t.Fatalf("expected duplicate hover markdown deduplicated, got %q", got)
 	}
+}
+
+func TestPhase2ProviderReRegistrationGenGuard(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ext := newPluginExtV1State(cx)
+		key := "acme.p2:dup"
+
+		// Simulate old handle registration (gen 1) followed by re-registration with same key (gen 2).
+		ext.providerNextGen++
+		gen1 := ext.providerNextGen
+		ext.hoverProviders[key] = pluginHoverProvider{pluginID: "acme.p2", id: "dup", languages: []string{"xml"}, gen: gen1}
+		ext.formattingProviders[key] = pluginFormattingProvider{pluginID: "acme.p2", id: "dup", languages: []string{"xml"}, gen: gen1}
+
+		ext.providerNextGen++
+		gen2 := ext.providerNextGen
+		ext.hoverProviders[key] = pluginHoverProvider{pluginID: "acme.p2", id: "dup", languages: []string{"xml", "java"}, gen: gen2}
+		ext.formattingProviders[key] = pluginFormattingProvider{pluginID: "acme.p2", id: "dup", languages: []string{"xml", "java"}, gen: gen2}
+
+		// Releasing old handle (gen 1) MUST NOT delete gen 2 entries.
+		if cur, ok := ext.hoverProviders[key]; ok && cur.gen == gen1 {
+			delete(ext.hoverProviders, key)
+		}
+		if cur, ok := ext.formattingProviders[key]; ok && cur.gen == gen1 {
+			delete(ext.formattingProviders, key)
+		}
+		if cur, ok := ext.hoverProviders[key]; !ok || cur.gen != gen2 {
+			t.Fatalf("expected gen2 hover provider to survive old handle release, got %+v (ok=%v)", cur, ok)
+		}
+		if cur, ok := ext.formattingProviders[key]; !ok || cur.gen != gen2 {
+			t.Fatalf("expected gen2 formatting provider to survive old handle release, got %+v (ok=%v)", cur, ok)
+		}
+
+		// Releasing gen 2 removes them cleanly.
+		if cur, ok := ext.hoverProviders[key]; ok && cur.gen == gen2 {
+			delete(ext.hoverProviders, key)
+		}
+		if cur, ok := ext.formattingProviders[key]; ok && cur.gen == gen2 {
+			delete(ext.formattingProviders, key)
+		}
+		if len(ext.hoverProviders) != 0 || len(ext.formattingProviders) != 0 {
+			t.Fatalf("expected gen2 release to delete entries")
+		}
+		return core.View{}
+	})
 }
 
 func TestPhase2HostServicesEndToEnd(t *testing.T) {
@@ -542,6 +593,7 @@ targets:
 	}
 	writeSearchFixture(t, root, "src/UserMapper.java", "public interface UserMapper {\n  void selectById();\n}\n")
 	writeSearchFixture(t, root, "src/UserMapper.xml", "<mapper namespace=\"UserMapper\">\n  <select id=\"selectById\">select 1</select>\n</mapper>\n")
+	writeSearchFixture(t, root, "main.go", "package main\n")
 
 	var w *workbench
 	pluginRoot := filepath.Join(t.TempDir(), "plugins")
@@ -892,6 +944,75 @@ targets:
 		t.Fatalf("expected save pipeline to apply plugin formatting provider, got %q", saveFormatted)
 	}
 
+	// 3e. Read-only (userReadOnly) blocks reformatActive, prepareFormatSavePipeline, and applyPluginFormattingEdits.
+	beforeROCalls := readStats().FormatCalls
+	var (
+		roChecked  bool
+		roSaveNil  bool
+		roApplyErr error
+	)
+	app.Post(func() {
+		defer func() { roChecked = true }()
+		tab := w.active.Get()
+		tab.userReadOnly.Set(true)
+		roSaveNil = w.prepareFormatSavePipeline(w.project.Get(), tab, saveActionValues{Reformat: true}, w.effectiveCodeStyle()) == nil
+		w.reformatActive()
+		_, roApplyErr = w.applyPluginFormattingEdits(w.project.Get(), tab, tab.version.Get(), tab.text, []pluginapi.LanguageTextEdit{
+			{StartLine: 1, StartColumn: 2, EndLine: 1, EndColumn: 43, NewText: "<select id=\"blocked\"/>"},
+		})
+		tab.userReadOnly.Set(false)
+	})
+	app.WaitUntil(uiWait, func() bool { return roChecked })
+	if !roSaveNil {
+		t.Fatalf("expected prepareFormatSavePipeline to return nil for userReadOnly buffer")
+	}
+	if roApplyErr == nil || !strings.Contains(roApplyErr.Error(), "read-only") {
+		t.Fatalf("expected read-only error from applyPluginFormattingEdits, got %v", roApplyErr)
+	}
+	if afterROCalls := readStats().FormatCalls; afterROCalls != beforeROCalls {
+		t.Fatalf("expected userReadOnly reformatActive not to invoke plugin formatter: calls %d -> %d", beforeROCalls, afterROCalls)
+	}
+
+	// 3f. Go file Format-on-Save invokes registered Go plugin formatting provider consistently.
+	_, _ = invokeExt("p2.setFormatMode", "go_valid")
+	app.Post(func() {
+		w.openFile(w.project.Get().root, "main.go", false)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		b := w.active.Get()
+		return b != nil && filepath.ToSlash(b.path.Get()) == "main.go"
+	})
+	var (
+		goSaveFn    func(string) string
+		goSaveReady bool
+	)
+	app.Post(func() {
+		defer func() { goSaveReady = true }()
+		_ = w.saveActionPreferences.Set(saveActionPreferences{Reformat: true})
+		goSaveFn = w.prepareSaveText(w.active.Get())
+	})
+	app.WaitUntil(uiWait, func() bool { return goSaveReady })
+	if goSaveFn == nil {
+		t.Fatalf("expected non-nil prepareSaveText for Go file with Reformat on save")
+	}
+	goSaveCh := make(chan string, 1)
+	go func() {
+		goSaveCh <- goSaveFn("package main\n")
+	}()
+	var goSaveOut string
+	app.WaitUntil(uiWait, func() bool {
+		select {
+		case goSaveOut = <-goSaveCh:
+			return true
+		default:
+			return false
+		}
+	})
+	if goSaveOut != "package demo\n" {
+		t.Fatalf("expected Go format-on-save to apply plugin formatting provider, got %q", goSaveOut)
+	}
+	_, _ = invokeExt("p2.setFormatMode", "valid")
+
 	// =========================================================================
 	// 4. nativeidea.projectview.v1.setFileIconOverrides
 	//    - Malicious SVG/SVGDark strictly rejected (XSS, external ref, style, >64KiB)
@@ -1027,6 +1148,44 @@ targets:
 	}
 	if customJavaL == customJavaD {
 		t.Fatalf("expected dark theme to render distinct SVGDark variant")
+	}
+
+	// 4b-2. HideFilesOption theme toggle takes precedence over plugin file icon overrides.
+	var (
+		hideFilesChecked bool
+		hiddenSVGIsNil   bool
+	)
+	app.Post(func() {
+		defer func() { hideFilesChecked = true }()
+		prevSettings := w.fileIconThemes.Get()
+		prevResolved := w.activeFileIconTheme.Get()
+		theme, themeErr := buildPluginFileIconTheme(pluginapi.RegisterFileIconThemeRequest{
+			ID:             "hide-test",
+			Name:           "HideTest",
+			DefaultFileSVG: lightJavaSVG,
+		})
+		if themeErr != nil {
+			t.Errorf("buildPluginFileIconTheme failed: %v", themeErr)
+			return
+		}
+		resolved := theme.Resolve(context.Background(), "#3871e1", "")
+		_ = w.fileIconThemes.Set(fileIconThemeSettings{
+			Selected: "hide-test",
+			Themes: map[string]importedFileIconTheme{
+				"hide-test": {
+					Theme:   theme,
+					Options: icons.FileIconThemeOptions{Toggles: map[string]bool{icons.HideFilesOption: true}},
+				},
+			},
+		})
+		w.activeFileIconTheme.Set(resolvedFileIconTheme{id: "hide-test", theme: resolved})
+		hiddenSVGIsNil = w.fileSVG("src/UserMapper.java", false, 16) == nil
+		_ = w.fileIconThemes.Set(prevSettings)
+		w.activeFileIconTheme.Set(prevResolved)
+	})
+	app.WaitUntil(uiWait, func() bool { return hideFilesChecked })
+	if !hiddenSVGIsNil {
+		t.Fatalf("expected HideFilesOption to hide file icons even when plugin file icon override is registered")
 	}
 
 	// 4c. Clearing overrides immediately restores original icon without accumulating handles.

@@ -867,11 +867,12 @@ func editsForDocumentURI(edit *lsp.WorkspaceEdit, targetURI string) []lsp.TextEd
 // --- Actions on Save integration (Language-neutral FormatProvider Pipeline) ---
 
 func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, values saveActionValues, codeStyle codeStylePreferences) func(string) string {
-	if tree == nil || b == nil || b.disk == nil || b.disk.ReadOnly || b.input != nil || !tree.trusted.Get() || tree.tools == nil {
+	if tree == nil || b == nil || b.disk == nil || b.isReadOnly() || b.input != nil || !tree.trusted.Get() || tree.tools == nil {
 		return nil
 	}
 	path := b.path.Get()
-	language := editorLanguage(b.fileType)
+	rawLang := b.fileType
+	language := editorLanguage(rawLang)
 	if !w.isFormatSupportedFile(tree, b) {
 		return nil
 	}
@@ -943,7 +944,7 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 		cleanupPlan = w.formatPlanForLanguage(tree, language, path, workspace.FormatActionCleanup, true)
 	}
 	if wantReformat {
-		pluginFormatters = w.matchingPluginFormattingProviders(b.fileType)
+		pluginFormatters = w.matchingPluginFormattingProviders(rawLang)
 		reformatPlan = w.formatPlanForLanguage(tree, language, path, workspace.FormatActionReformat, true)
 	}
 
@@ -981,11 +982,11 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 			handledByPlugin := false
 			if len(pluginFormatters) > 0 {
 				stale := func() bool {
-					return owner.Err() != nil || w.disposed || w.project.Get() != tree || b.version.Get() != version
+					return owner.Err() != nil || w.disposed || w.project.Get() != tree || b.isReadOnly() || b.version.Get() != version
 				}
 				fmtReq := pluginapi.FormattingProviderRequest{
 					Path:         filepath.ToSlash(path),
-					LanguageID:   b.fileType,
+					LanguageID:   rawLang,
 					Version:      version,
 					Text:         current,
 					TabSize:      opts.TabSize,
@@ -1011,7 +1012,7 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 
 func (w *workbench) reformatActive() {
 	tab, tree := w.active.Get(), w.project.Get()
-	if tab == nil || tree == nil || tree.tools == nil || !tree.trusted.Get() {
+	if tab == nil || tab.isReadOnly() || tree == nil || tree.tools == nil || !tree.trusted.Get() {
 		return
 	}
 	if goFile(tab.path.Get()) && !w.hasPluginFormattingProviders(tab.fileType) {
@@ -1084,6 +1085,9 @@ func (w *workbench) runGoSourceAction(tree *projectTree, tab *buffer, kind strin
 }
 
 func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, action workspace.FormatActionKind, rng *workspace.FormatRange) {
+	if tab == nil || tab.isReadOnly() || tree == nil || tree.tools == nil || !tree.trusted.Get() {
+		return
+	}
 	codeStyle := w.effectiveCodeStyle()
 	path := tab.path.Get()
 	if !codeStylePathAllowed(path, codeStyle.Formatter) {
@@ -1121,7 +1125,7 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 
 	stale := func() bool {
 		return owner.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab ||
-			tab.version.Get() != version || tab.text != text || tab.composing.Get() || w.closing.Get() || w.confirming
+			tab.isReadOnly() || tab.version.Get() != version || tab.text != text || tab.composing.Get() || w.closing.Get() || w.confirming
 	}
 
 	go func() {
@@ -1142,7 +1146,7 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 					End:   pluginapi.EditorPosition{Line: rng.EndLine, Column: rng.EndCol},
 				}
 			}
-			pluginEdits, pluginAfter, handled, pluginErr := invokePluginFormattingProviders(ctx, w.cx, false, stale, pluginFormatters, fmtReq)
+			pluginRawEdits, _, handled, pluginErr := invokePluginFormattingProviders(ctx, w.cx, false, stale, pluginFormatters, fmtReq)
 			if handled {
 				w.cx.Post(func() {
 					if stale() {
@@ -1152,11 +1156,8 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 						w.fileError.Set(pluginErr.Error())
 						return
 					}
-					if len(pluginEdits) > 0 && pluginAfter != text {
-						tab.ref.Edit(workbenchTextEdits(pluginEdits))
-						if actual := tab.ref.Value(); actual != tab.text {
-							w.editorChanged(tab, actual)
-						}
+					if _, applyErr := w.applyPluginFormattingEdits(tree, tab, version, text, pluginRawEdits); applyErr != nil && !errors.Is(applyErr, workspace.ErrChanged) {
+						w.fileError.Set(applyErr.Error())
 					}
 				})
 				return

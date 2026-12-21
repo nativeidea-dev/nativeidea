@@ -433,6 +433,9 @@ func normalizePluginProjectRelPath(projectRoot, raw string) (string, error) {
 		candidate = rel
 	} else {
 		candidate = strings.ReplaceAll(candidate, "\\", "/")
+		if strings.HasPrefix(candidate, "/") || hasWindowsDrivePrefix(candidate) {
+			return "", &fs.PathError{Op: "path", Path: raw, Err: fs.ErrInvalid}
+		}
 	}
 	cleanLocal := filepath.Clean(filepath.FromSlash(candidate))
 	cleanSlash := filepath.ToSlash(cleanLocal)
@@ -440,6 +443,14 @@ func normalizePluginProjectRelPath(projectRoot, raw string) (string, error) {
 		return "", &fs.PathError{Op: "path", Path: raw, Err: fs.ErrInvalid}
 	}
 	return cleanSlash, nil
+}
+
+func hasWindowsDrivePrefix(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0]
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func validateLanguageTextEdit(path string, e pluginapi.LanguageTextEdit) (workspace.TextEdit, error) {
