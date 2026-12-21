@@ -52,6 +52,56 @@ type lspStatusSnapshot struct {
 	hasUpdate  bool
 }
 
+type lspChipIconKey struct {
+	name icons.Name
+	mono bool
+}
+
+func equalLSPServerSpec(a, b lsp.ServerSpec) bool {
+	return a.ID == b.ID &&
+		a.Name == b.Name &&
+		a.Role == b.Role &&
+		a.Command == b.Command &&
+		a.Priority == b.Priority &&
+		a.Custom == b.Custom &&
+		a.ToolID == b.ToolID &&
+		a.ManagedInstallable == b.ManagedInstallable &&
+		slices.Equal(a.Capabilities.Allow, b.Capabilities.Allow) &&
+		slices.Equal(a.Capabilities.Deny, b.Capabilities.Deny) &&
+		slices.Equal(a.Languages, b.Languages) &&
+		slices.Equal(a.FileTypes, b.FileTypes) &&
+		slices.Equal(a.Args, b.Args)
+}
+
+func equalLSPStatusRow(a, b lspStatusRow) bool {
+	return equalLSPServerSpec(a.spec, b.spec) &&
+		a.state == b.state &&
+		a.hasUpdate == b.hasUpdate &&
+		a.missing == b.missing &&
+		a.disabled == b.disabled &&
+		a.canInstall == b.canInstall &&
+		a.installing == b.installing &&
+		a.isGopls == b.isGopls &&
+		a.trusted == b.trusted &&
+		a.reason == b.reason &&
+		slices.Equal(a.languages, b.languages)
+}
+
+func equalLSPStatusRows(a, b []lspStatusRow) bool {
+	return slices.EqualFunc(a, b, equalLSPStatusRow)
+}
+
+func equalLSPStatusSnapshot(a, b lspStatusSnapshot) bool {
+	return a.visible == b.visible &&
+		a.languageID == b.languageID &&
+		a.filePath == b.filePath &&
+		a.trusted == b.trusted &&
+		a.chipState == b.chipState &&
+		a.hasUpdate == b.hasUpdate &&
+		equalLSPStatusRows(a.current, b.current) &&
+		equalLSPStatusRows(a.other, b.other)
+}
+
 func isGoStatusFileType(fileType string) bool {
 	switch strings.ToLower(strings.TrimSpace(fileType)) {
 	case "go", "go.mod", "go.work":
@@ -223,6 +273,9 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 				selected = append(selected, *plan.Primary)
 			}
 			for _, entry := range selected {
+				if seen[entry.Spec.ID] {
+					continue
+				}
 				installing := tree.lsp != nil && tree.lsp.installing[entry.Spec.ID]
 				var state lspStatusKind
 				switch {
@@ -527,7 +580,7 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 
 	snapshot := core.NewMemoFunc(cx, func() lspStatusSnapshot {
 		return w.buildLSPStatusSnapshot(tree, b)
-	}, nil).Get
+	}, equalLSPStatusSnapshot).Get
 
 	return core.Show{
 		When: func() bool {
@@ -537,6 +590,10 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 			tooltipText := func() string {
 				return lspStatusTooltipText(tr, snapshot())
 			}
+			chipIcon := core.NewMemo(cx, func() lspChipIconKey {
+				name, mono := lspStatusChipIcon(snapshot())
+				return lspChipIconKey{name: name, mono: mono}
+			}).Get
 
 			chip := base.Button{
 				Ref:       anchor,
@@ -556,14 +613,9 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 				},
 				OnPress: func(core.PressEvent) { popupOpen.Set(!popupOpen.Get()) },
 				Children: []core.Node{
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						snap := snapshot()
-						iconName, isMono := lspStatusChipIcon(snap)
-						var iconTint func() core.Color
-						if isMono {
-							iconTint = role(cx, "icon")
-						}
-						children := []core.Node{
+					core.View{
+						Style: row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter}),
+						Children: []core.Node{
 							core.View{
 								TestID: "editor-lsp.icon",
 								Style: core.Style{
@@ -574,7 +626,14 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 									FlexShrink:     core.NoShrink,
 								},
 								Children: []core.Node{
-									icons.View(iconName, 15, iconTint),
+									core.Dynamic(func(cx *core.Scope) core.Node {
+										ic := chipIcon()
+										var iconTint func() core.Color
+										if ic.mono {
+											iconTint = role(cx, "icon")
+										}
+										return icons.View(ic.name, 15, iconTint)
+									}),
 									core.View{
 										TestID: "editor-lsp.dot",
 										Style: core.Style{
@@ -593,28 +652,27 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 												ring = p.SurfaceHover
 											}
 											return core.Style{
-												Background:  lspStatusDotColor(cx, snap.chipState),
+												Background:  lspStatusDotColor(cx, snapshot().chipState),
 												BorderColor: ring,
 											}
 										},
 									},
 								},
 							},
-						}
-						if snap.hasUpdate {
-							children = append(children, core.View{
-								TestID: "editor-lsp.update-dot",
-								Style:  center.Merge(core.Style{Width: core.Pt(13), Height: core.Pt(15), FlexShrink: core.NoShrink}),
-								Children: []core.Node{
-									icons.View(icons.Up, 12, func() core.Color { return cx.Palette().Accent }),
+							core.Show{
+								When: func() bool { return snapshot().hasUpdate },
+								Then: func(cx *core.Scope) core.Node {
+									return core.View{
+										TestID: "editor-lsp.update-dot",
+										Style:  center.Merge(core.Style{Width: core.Pt(13), Height: core.Pt(15), FlexShrink: core.NoShrink}),
+										Children: []core.Node{
+											icons.View(icons.Up, 12, func() core.Color { return cx.Palette().Accent }),
+										},
+									}
 								},
-							})
-						}
-						return core.View{
-							Style:    row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter}),
-							Children: children,
-						}
-					}),
+							},
+						},
+					},
 				},
 			}
 
@@ -624,6 +682,12 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 					closePopup := func() { popupOpen.Set(false) }
 					popupRef := new(core.Ref)
 					cx.Post(func() { popupRef.Focus() })
+					currentRows := core.NewMemoFunc(cx, func() []lspStatusRow {
+						return snapshot().current
+					}, equalLSPStatusRows).Get
+					otherRows := core.NewMemoFunc(cx, func() []lspStatusRow {
+						return snapshot().other
+					}, equalLSPStatusRows).Get
 					return core.Overlay{
 						Ref:            popupRef,
 						TestID:         "editor-lsp.popup",
@@ -651,23 +715,17 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 							}
 						},
 						Children: []core.Node{
-							core.Dynamic(func(cx *core.Scope) core.Node {
-								snap := snapshot()
-								if !snap.visible {
-									return nil
-								}
-								return core.View{
-									Style: core.Style{AlignSelf: core.AlignStretch},
-									Children: []core.Node{
-										w.lspPopupSection(cx, tree, tr, "current", tr.LspStatusRunningInCurrentFile(), snap.current, closePopup),
-										core.View{
-											Style:     core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch},
-											StyleFunc: ui.Filled(role(cx, "line")),
-										},
-										w.lspPopupSection(cx, tree, tr, "other", tr.LspStatusRunningInOtherFiles(), snap.other, closePopup),
+							core.View{
+								Style: core.Style{AlignSelf: core.AlignStretch},
+								Children: []core.Node{
+									w.lspPopupSection(cx, tree, tr, "current", tr.LspStatusRunningInCurrentFile(), currentRows, closePopup),
+									core.View{
+										Style:     core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch},
+										StyleFunc: ui.Filled(role(cx, "line")),
 									},
-								}
-							}),
+									w.lspPopupSection(cx, tree, tr, "other", tr.LspStatusRunningInOtherFiles(), otherRows, closePopup),
+								},
+							},
 						},
 					}
 				},
@@ -684,31 +742,9 @@ func (w *workbench) lspPopupSection(
 	tr locales.Messages,
 	sectionKey string,
 	title string,
-	items []lspStatusRow,
+	items func() []lspStatusRow,
 	closePopup func(),
 ) core.Node {
-	children := []core.Node{
-		core.Text{
-			TestID:    "editor-lsp.header." + sectionKey,
-			Content:   title,
-			MaxLines:  1,
-			Style:     core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
-		},
-	}
-	if len(items) == 0 {
-		children = append(children, core.Text{
-			TestID:    "editor-lsp." + sectionKey + "Empty",
-			Content:   tr.LspStatusNoServers(),
-			MaxLines:  1,
-			Style:     core.Style{FontSize: bodySize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
-		})
-	} else {
-		for _, item := range items {
-			children = append(children, w.lspPopupServerRow(cx, tree, tr, item, closePopup))
-		}
-	}
 	return core.View{
 		TestID: "editor-lsp.section." + sectionKey,
 		Style: core.Style{
@@ -716,7 +752,30 @@ func (w *workbench) lspPopupSection(
 			Gap:       8,
 			AlignSelf: core.AlignStretch,
 		},
-		Children: children,
+		Children: []core.Node{
+			core.Text{
+				TestID:    "editor-lsp.header." + sectionKey,
+				Content:   title,
+				MaxLines:  1,
+				Style:     core.Style{FontSize: labelSize},
+				StyleFunc: ui.Colored(role(cx, "textMuted")),
+			},
+			core.Show{
+				When: func() bool { return len(items()) == 0 },
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:    "editor-lsp." + sectionKey + "Empty",
+						Content:   tr.LspStatusNoServers(),
+						MaxLines:  1,
+						Style:     core.Style{FontSize: bodySize},
+						StyleFunc: ui.Colored(role(cx, "textMuted")),
+					}
+				},
+			},
+			core.Each(items, func(r lspStatusRow) string { return r.spec.ID }, func(cx *core.Scope, item func() lspStatusRow, _ func() int) core.Node {
+				return w.lspPopupServerRow(cx, tree, tr, item, closePopup)
+			}),
+		},
 	}
 }
 
@@ -777,41 +836,73 @@ func (w *workbench) lspPopupServerRow(
 	cx *core.Scope,
 	tree *projectTree,
 	tr locales.Messages,
-	item lspStatusRow,
+	item func() lspStatusRow,
 	closePopup func(),
 ) core.Node {
-	entry := item
-	statusText := lspStatusKindLabel(tr, entry.state, entry.installing)
+	rowItem := core.NewMemoFunc(cx, item, equalLSPStatusRow).Get
+	serverID := rowItem().spec.ID
 
-	var actions []core.Node
-	if entry.hasUpdate && entry.trusted && !entry.installing {
-		actions = append(actions, w.lspPopupPillButton(cx, "editor-lsp.update."+entry.spec.ID, tr.LspStatusUpdate(), func() {
-			w.updateManagedLSP(tree, entry.spec)
-		}))
+	actions := []core.Node{
+		core.Show{
+			When: func() bool {
+				r := rowItem()
+				return r.hasUpdate && r.trusted && !r.installing
+			},
+			Then: func(cx *core.Scope) core.Node {
+				return w.lspPopupPillButton(cx, "editor-lsp.update."+serverID, tr.LspStatusUpdate(), func() {
+					w.updateManagedLSP(tree, rowItem().spec)
+				})
+			},
+		},
+		core.Show{
+			When: func() bool {
+				r := rowItem()
+				return r.state == lspStatusNotInstalled && r.canInstall && r.trusted && !r.installing
+			},
+			Then: func(cx *core.Scope) core.Node {
+				return w.lspPopupPillButton(cx, "editor-lsp.install."+serverID, tr.LspStatusInstall(), func() {
+					w.installManagedLSP(tree, rowItem().spec, nil)
+				})
+			},
+		},
+		core.Show{
+			When: func() bool {
+				r := rowItem()
+				return r.trusted && !r.installing && (r.state == lspStatusRunning || r.state == lspStatusStarting)
+			},
+			Then: func(cx *core.Scope) core.Node {
+				return w.lspPopupActionButton(cx, "editor-lsp.stop."+serverID, tr.LspStatusStop(), icons.Stop, nil, func() {
+					w.stopProjectLSPServer(tree, serverID)
+				})
+			},
+		},
+		core.Show{
+			When: func() bool {
+				r := rowItem()
+				return r.trusted && !r.missing && !r.disabled && !r.installing && (r.state == lspStatusStopped || r.state == lspStatusError)
+			},
+			Then: func(cx *core.Scope) core.Node {
+				return w.lspPopupActionButton(cx, "editor-lsp.start."+serverID, tr.LspStatusStart(), icons.Run, nil, func() {
+					w.startProjectLSPServer(tree, serverID)
+				})
+			},
+		},
+		core.Show{
+			When: func() bool {
+				r := rowItem()
+				return r.trusted && !r.disabled && !r.installing && (r.state == lspStatusRunning || r.state == lspStatusStarting || !r.missing)
+			},
+			Then: func(cx *core.Scope) core.Node {
+				return w.lspPopupActionButton(cx, "editor-lsp.restart."+serverID, tr.LspStatusRestart(), icons.Refresh, role(cx, "icon"), func() {
+					w.restartProjectLSPServer(tree, serverID)
+				})
+			},
+		},
+		w.lspPopupActionButton(cx, "editor-lsp.settings."+serverID, tr.LspStatusSettings(), icons.Settings, role(cx, "icon"), func() {
+			closePopup()
+			w.showSettingsPage(languageServersSettingsPage + "#" + serverID)
+		}),
 	}
-	if entry.state == lspStatusNotInstalled && entry.canInstall && entry.trusted && !entry.installing {
-		actions = append(actions, w.lspPopupPillButton(cx, "editor-lsp.install."+entry.spec.ID, tr.LspStatusInstall(), func() {
-			w.installManagedLSP(tree, entry.spec, nil)
-		}))
-	}
-	if entry.trusted && !entry.installing && (entry.state == lspStatusRunning || entry.state == lspStatusStarting) {
-		actions = append(actions, w.lspPopupActionButton(cx, "editor-lsp.stop."+entry.spec.ID, tr.LspStatusStop(), icons.Stop, nil, func() {
-			w.stopProjectLSPServer(tree, entry.spec.ID)
-		}))
-	} else if entry.trusted && !entry.missing && !entry.disabled && !entry.installing && (entry.state == lspStatusStopped || entry.state == lspStatusError) {
-		actions = append(actions, w.lspPopupActionButton(cx, "editor-lsp.start."+entry.spec.ID, tr.LspStatusStart(), icons.Run, nil, func() {
-			w.startProjectLSPServer(tree, entry.spec.ID)
-		}))
-	}
-	if entry.trusted && !entry.disabled && !entry.installing && (entry.state == lspStatusRunning || entry.state == lspStatusStarting || !entry.missing) {
-		actions = append(actions, w.lspPopupActionButton(cx, "editor-lsp.restart."+entry.spec.ID, tr.LspStatusRestart(), icons.Refresh, role(cx, "icon"), func() {
-			w.restartProjectLSPServer(tree, entry.spec.ID)
-		}))
-	}
-	actions = append(actions, w.lspPopupActionButton(cx, "editor-lsp.settings."+entry.spec.ID, tr.LspStatusSettings(), icons.Settings, role(cx, "icon"), func() {
-		closePopup()
-		w.showSettingsPage(languageServersSettingsPage + "#" + entry.spec.ID)
-	}))
 
 	row1 := core.View{
 		Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch}),
@@ -820,22 +911,25 @@ func (w *workbench) lspPopupServerRow(
 				Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter, FlexGrow: 1, MinWidth: core.Pt(0)}),
 				Children: []core.Node{
 					core.View{
-						TestID: "editor-lsp.dot." + entry.spec.ID,
+						TestID: "editor-lsp.dot." + serverID,
 						Style:  core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 3.5, FlexShrink: core.NoShrink},
 						StyleFunc: func() core.Style {
-							return core.Style{Background: lspStatusDotColor(cx, entry.state)}
+							return core.Style{Background: lspStatusDotColor(cx, rowItem().state)}
 						},
 					},
 					core.Text{
-						TestID:    "editor-lsp.name." + entry.spec.ID,
-						Content:   entry.spec.Name,
-						MaxLines:  1,
-						Style:     core.Style{FontFamily: codeFont, FontSize: bodySize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-						StyleFunc: ui.Colored(role(cx, "strong")),
+						TestID:      "editor-lsp.name." + serverID,
+						ContentFunc: func() string { return rowItem().spec.Name },
+						MaxLines:    1,
+						Style:       core.Style{FontFamily: codeFont, FontSize: bodySize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+						StyleFunc:   ui.Colored(role(cx, "strong")),
 					},
 					core.Text{
-						TestID:    "editor-lsp.state." + entry.spec.ID,
-						Content:   statusText,
+						TestID: "editor-lsp.state." + serverID,
+						ContentFunc: func() string {
+							r := rowItem()
+							return lspStatusKindLabel(tr, r.state, r.installing)
+						},
 						MaxLines:  1,
 						Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
 						StyleFunc: ui.Colored(role(cx, "textMuted")),
@@ -849,26 +943,29 @@ func (w *workbench) lspPopupServerRow(
 		},
 	}
 
-	rowChildren := []core.Node{row1}
-	if len(entry.languages) > 0 {
-		rowChildren = append(rowChildren, core.View{
-			Style: core.Style{Padding: core.Edges{Left: 15}},
-			Children: []core.Node{
-				core.Text{
-					TestID:    "editor-lsp.langs." + entry.spec.ID,
-					Content:   strings.Join(entry.languages, ", "),
-					MaxLines:  1,
-					Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+	return core.View{
+		TestID: "editor-lsp.entry." + serverID,
+		Style:  core.Style{Gap: 2, AlignSelf: core.AlignStretch},
+		Children: []core.Node{
+			row1,
+			core.Show{
+				When: func() bool { return len(rowItem().languages) > 0 },
+				Then: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: core.Style{Padding: core.Edges{Left: 15}},
+						Children: []core.Node{
+							core.Text{
+								TestID:      "editor-lsp.langs." + serverID,
+								ContentFunc: func() string { return strings.Join(rowItem().languages, ", ") },
+								MaxLines:    1,
+								Style:       core.Style{FontFamily: codeFont, FontSize: labelSize},
+								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							},
+						},
+					}
 				},
 			},
-		})
-	}
-
-	return core.View{
-		TestID:   "editor-lsp.entry." + entry.spec.ID,
-		Style:    core.Style{Gap: 2, AlignSelf: core.AlignStretch},
-		Children: rowChildren,
+		},
 	}
 }
 
