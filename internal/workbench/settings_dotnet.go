@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -309,32 +308,6 @@ func (w *workbench) dotnetSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			},
 		})
 	})
-
-	configValues := []workspace.DotnetBuildConfiguration{workspace.DotnetConfigurationDebug, workspace.DotnetConfigurationRelease}
-	configPicker := w.welcomeSelect(cx, welcomePicker{
-		id: "settings.dotnet.configuration", label: tr.SettingsDotnetBuildConfiguration, minWidth: 160,
-		options: []func() string{tr.SettingsDotnetConfigurationDebug, tr.SettingsDotnetConfigurationRelease},
-		selected: func() int {
-			if read().BuildConfiguration == workspace.DotnetConfigurationRelease {
-				return 1
-			}
-			return 0
-		},
-		choose: func(idx int) {
-			if idx >= 0 && idx < len(configValues) {
-				change(func(p *workspace.DotnetSettings) { p.BuildConfiguration = configValues[idx] })
-			}
-		},
-	})
-
-	restoreCheck := settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.dotnet.restoreOnLoad", tr.SettingsDotnetRestoreOnLoad,
-		func() bool { return read().RestoreOnLoad },
-		func(v bool) { change(func(p *workspace.DotnetSettings) { p.RestoreOnLoad = v }) }),
-		tr.SettingsDotnetRestoreOnLoadHint)
-
-	_ = configPicker
-	_ = restoreCheck
-	_ = strconv.Itoa
 
 	sdkInUseText := core.Text{
 		TestID: "settings.dotnet.sdkInUse",

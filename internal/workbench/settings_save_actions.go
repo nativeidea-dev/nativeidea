@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -381,19 +382,54 @@ func formatterMarkersDisable(text string, formatter codeStyleFormatterPreference
 	if !formatter.TagsEnabled {
 		return false
 	}
+	type markerEvent struct {
+		pos     int
+		disable bool
+	}
+	resolveEvents := func(events []markerEvent) bool {
+		if len(events) == 0 {
+			return false
+		}
+		slices.SortFunc(events, func(a, b markerEvent) int {
+			if a.pos != b.pos {
+				return a.pos - b.pos
+			}
+			// If off and on somehow match at the same index, treat off as taking precedence.
+			if a.disable != b.disable {
+				if a.disable {
+					return -1
+				}
+				return 1
+			}
+			return 0
+		})
+		disabled := false
+		for _, ev := range events {
+			disabled = ev.disable
+		}
+		return disabled
+	}
 	if formatter.UseRegexp {
 		offExpr, onExpr := strings.TrimSpace(formatter.OffTag), strings.TrimSpace(formatter.OnTag)
 		if offExpr != "" {
 			if offRe, err := regexp.Compile(offExpr); err == nil {
-				if offLoc := offRe.FindStringIndex(text); offLoc != nil {
-					if onExpr == "" {
-						return true
-					}
-					if onRe, err := regexp.Compile(onExpr); err == nil {
-						return onRe.FindStringIndex(text[offLoc[1]:]) == nil
-					}
+				var events []markerEvent
+				for _, loc := range offRe.FindAllStringIndex(text, -1) {
+					events = append(events, markerEvent{pos: loc[0], disable: true})
 				}
-				return false
+				if len(events) == 0 {
+					return false
+				}
+				if onExpr == "" {
+					return true
+				}
+				if onRe, err := regexp.Compile(onExpr); err == nil {
+					for _, loc := range onRe.FindAllStringIndex(text, -1) {
+						events = append(events, markerEvent{pos: loc[0], disable: false})
+					}
+					return resolveEvents(events)
+				}
+				return true
 			}
 		}
 	}
@@ -421,12 +457,28 @@ func formatterMarkersDisable(text string, formatter codeStyleFormatterPreference
 	if off == "" {
 		return false
 	}
-	offAt := strings.Index(text, off)
-	if offAt < 0 {
+	var events []markerEvent
+	for pos := 0; pos < len(text); {
+		idx := strings.Index(text[pos:], off)
+		if idx < 0 {
+			break
+		}
+		events = append(events, markerEvent{pos: pos + idx, disable: true})
+		pos += idx + len(off)
+	}
+	if len(events) == 0 {
 		return false
 	}
 	if on == "" {
 		return true
 	}
-	return strings.Index(text[offAt+len(off):], on) < 0
+	for pos := 0; pos < len(text); {
+		idx := strings.Index(text[pos:], on)
+		if idx < 0 {
+			break
+		}
+		events = append(events, markerEvent{pos: pos + idx, disable: false})
+		pos += idx + len(on)
+	}
+	return resolveEvents(events)
 }

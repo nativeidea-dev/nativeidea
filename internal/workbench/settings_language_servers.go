@@ -1429,24 +1429,43 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		mgr := w.toolchainManager()
 		ctx := w.workbenchContext()
 		go func() {
-			var failed []string
+			var failedNames []string
+			var failedReasons []string
 			installed := 0
 			for _, t := range targets {
+				if ctx.Err() != nil {
+					break
+				}
 				if _, err := mgr.InstallLatest(ctx, t.spec, nil); err != nil {
-					failed = append(failed, t.name)
+					if ctx.Err() != nil {
+						break
+					}
+					failedNames = append(failedNames, t.name)
+					failedReasons = append(failedReasons, t.name+": "+err.Error())
 				} else {
 					installed++
 				}
 			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
-				busyTool.Set("")
-				refreshRev.Update(func(n uint64) uint64 { return n + 1 })
+				if w.disposed {
+					return
+				}
 				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
-				if len(failed) > 0 {
+				if w.settings != d {
+					return
+				}
+				busyTool.Set("")
+				refreshRev.Update(func(n uint64) uint64 { return n + 1 })
+				if ctx.Err() != nil {
+					statusIsErr.Set(false)
+					statusMsg.Set("")
+					return
+				}
+				if len(failedNames) > 0 {
 					statusIsErr.Set(true)
-					statusMsg.Set(tr.SettingsLanguageServersActionFailed(strings.Join(failed, ", "), "install failed"))
+					statusMsg.Set(tr.SettingsLanguageServersActionFailed(strings.Join(failedNames, ", "), strings.Join(failedReasons, "; ")))
 					return
 				}
 				statusIsErr.Set(false)

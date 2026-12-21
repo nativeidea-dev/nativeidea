@@ -407,17 +407,6 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		func(value string) {
 			update(func(configuration *workspace.SSHConfiguration) { configuration.Name = value })
 		}, nil, false)
-	hostField := field("host", tr.SettingsSSHHost, func() string { value, _ := current(); return value.Host },
-		func(value string) {
-			update(func(configuration *workspace.SSHConfiguration) { configuration.Host = value })
-		},
-		func() string {
-			configuration, _ := current()
-			if configuration.Auth == workspace.SSHAuthenticationOpenSSH {
-				return "host or ~/.ssh/config alias"
-			}
-			return "example.com"
-		}, false)
 	userField := field("user", tr.SettingsSSHUserName, func() string { value, _ := current(); return value.User },
 		func(value string) {
 			update(func(configuration *workspace.SSHConfiguration) { configuration.User = value })
@@ -500,7 +489,6 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			return ""
 		}, Style: core.Style{Padding: core.Edges{Left: 160}}, StyleFunc: ui.Colored(role(cx, "error"))},
 	}}
-	_ = hostField
 	authentications := []workspace.SSHAuthentication{workspace.SSHAuthenticationPassword, workspace.SSHAuthenticationKeyPair, workspace.SSHAuthenticationOpenSSH}
 	authLabels := []func() string{tr.SettingsSSHPassword, tr.SettingsSSHAuthKeyPair, tr.SettingsSSHAuthOpenSSH}
 	authPicker := w.welcomeSelect(cx, welcomePicker{

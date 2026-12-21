@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -164,33 +163,26 @@ func (w *workbench) gitSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			changeGitPreference(d.git, gitFetchTagsField, workspace.GitFetchTagsAuto, workspace.GitFetchTagsMode(i))
 		},
 	})
-	worktreeCmd := gitSettingsInput(cx, "settings.git.worktreeSetupCommand", tr.WorktreeSetupCommand, nil,
-		func() string { return d.git.Get().worktreeSetupCommand() },
-		func(s string) { changeGitPreference(d.git, gitWorktreeSetupCommandField, "", s) })
-	worktreeCmd.Style.FontFamily = codeFont
-	worktreeArgs := gitSettingsInput(cx, "settings.git.worktreeSetupArguments", tr.WorktreeSetupArguments, nil,
-		func() string { return d.git.Get().worktreeSetupArguments() },
-		func(s string) { changeGitPreference(d.git, gitWorktreeSetupArgumentsField, "", s) })
-	worktreeArgs.Style.FontFamily = codeFont
-	worktreeArgsError := core.NewMemo(cx, func() string {
-		raw := d.git.Get().worktreeSetupArguments()
-		if strings.TrimSpace(raw) == "" {
-			return ""
-		}
-		if _, err := parseRunArguments(raw); err != nil {
-			return tr.WorktreeSetupInvalidArgs()
-		}
-		return ""
-	})
-	_ = worktreeCmd
-	_ = worktreeArgs
-	_ = worktreeArgsError
-
+	forgetting := core.NewSignal(cx, "")
 	forgetHost := func(host string) {
-		_ = w.cx.Secrets().Delete("git:" + host)
-		_ = w.gitCredentialHosts.Update(func(old []string) []string {
-			return slices.DeleteFunc(slices.Clone(old), func(h string) bool { return h == host })
-		})
+		if forgetting.Get() != "" {
+			return
+		}
+		forgetting.Set(host)
+		secrets := w.cx.Secrets()
+		go func() {
+			_ = secrets.Delete("git:" + host)
+			_ = secrets.Delete(githubPRSecretAccount(host))
+			cx.Post(func() {
+				if w.disposed {
+					return
+				}
+				w.removeGitCredentialHost(host)
+				if w.settings == d {
+					forgetting.Set("")
+				}
+			})
+		}()
 	}
 	passwordsView := core.Dynamic(func(cx *core.Scope) core.Node {
 		hosts := w.gitCredentialHosts.Get()

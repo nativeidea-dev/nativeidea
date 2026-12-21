@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,6 +96,15 @@ func (w *workbench) applyRunTargetsSettings(d *settingsDialog) error {
 	next.Project = cloneRunTargetSet(next.Project)
 	if !next.dirty(saved) {
 		return nil
+	}
+	for _, list := range [][]runTarget{next.Global.Targets, next.Project.Targets} {
+		for _, target := range list {
+			if target.Kind == runTargetWSL && strings.TrimSpace(target.WSLDistro) != "" {
+				if err := workspace.ValidateWSLDistroName(strings.TrimSpace(target.WSLDistro)); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	settings := cloneRunTargetsSettings(w.runTargets.Get())
 	if !reflect.DeepEqual(next.Global, saved.Global) {
@@ -397,8 +407,13 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 		return settingsCheckbox(cx, prefix+id, label, func() bool { target, ok := current(); return ok && get(target) }, func(value bool) { updateCurrent(func(target *runTarget) { set(target, value) }) })
 	}
 	typePicker := func() core.Node {
-		labels := []func() string{tr.SettingsRunTargetsSSH, tr.SettingsRunTargetsDocker, tr.SettingsRunTargetsCompose, tr.SettingsRunTargetsWSL}
-		values := []runTargetKind{runTargetSSH, runTargetDocker, runTargetCompose, runTargetWSL}
+		labels := []func() string{tr.SettingsRunTargetsSSH, tr.SettingsRunTargetsDocker, tr.SettingsRunTargetsCompose}
+		values := []runTargetKind{runTargetSSH, runTargetDocker, runTargetCompose}
+		curTarget, hasCur := current()
+		if runtime.GOOS == "windows" || (hasCur && curTarget.Kind == runTargetWSL) {
+			labels = append(labels, tr.SettingsRunTargetsWSL)
+			values = append(values, runTargetWSL)
+		}
 		return labeledField(142, settingsLabelWithColon(cx, tr.SettingsRunTargetsType), w.welcomeSelect(cx, welcomePicker{id: prefix + "type", label: tr.SettingsRunTargetsType, options: labels,
 			selected: func() int {
 				target, ok := current()
@@ -457,28 +472,11 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 				Style:     core.Style{Height: core.Pt(28), FlexGrow: 1, Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
 				StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
 			}
-			sshProjectBrowse := ui.Button{
-				TestID:   prefix + "projectFolder.browse",
-				TextFunc: tr.SettingsRunTargetsBrowseRemote,
-				Variant:  ui.ButtonOutline,
-				Disabled: func() bool {
-					t, ok := current()
-					return !ok || (strings.TrimSpace(t.SSHProfileID) == "" && strings.TrimSpace(t.SSHConfig) == "")
-				},
-				Style: core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4, FlexShrink: core.NoShrink},
-				OnPress: func() {
-					cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.SettingsRunTargetsProjectFolder()}, func(dirs []core.Directory, err error) {
-						if err == nil && len(dirs) == 1 && dirs[0].Path != "" {
-							flushTextDrafts()
-							updateCurrent(func(rt *runTarget) { rt.ProjectRoot = dirs[0].Path })
-						}
-					})
-				},
-			}
 			sshProjectField := settingsLanguageRow(settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsRunTargetsProjectFolder)),
 				core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
-					core.View{Style: row.Merge(core.Style{Gap: 6, AlignItems: core.AlignCenter}), Children: []core.Node{sshProjectInput, sshProjectBrowse}},
+					sshProjectInput,
 					core.Text{ContentFunc: tr.SettingsRunTargetsProjectFolderHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{TestID: prefix + "projectFolder.remoteNote", ContentFunc: tr.SettingsRunTargetsSSHRemotePathNote, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				}})
 			fields = append(fields,
 				labeledField(142, settingsLabelWithColon(cx, tr.SettingsRunTargetsSSHProfile), profilePicker),
@@ -490,10 +488,30 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 				checkbox("syncBeforeRun", tr.SettingsRunTargetsUploadBeforeRun, func(target runTarget) bool { return target.SyncBeforeRun }, func(target *runTarget, value bool) { target.SyncBeforeRun = value }),
 			)
 		} else if target.Kind == runTargetWSL {
+			wslDistroError := core.Show{
+				When: func() bool {
+					t, ok := current()
+					if !ok {
+						return false
+					}
+					val := strings.TrimSpace(getTextDraft(t, "wslDistro", func(rt runTarget) string { return rt.WSLDistro }, func(rt *runTarget, v string) { rt.WSLDistro = v }).value.Get())
+					return val != "" && workspace.ValidateWSLDistroName(val) != nil
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      prefix + "wslDistro.error",
+						Role:        core.RoleStatus,
+						ContentFunc: tr.SettingsRunTargetsWSLDistroInvalid,
+						Style:       core.Style{FontSize: labelSize},
+						StyleFunc:   ui.Colored(role(cx, "danger")),
+					}
+				},
+			}
 			fields = append(fields,
 				textField("wslDistro", tr.SettingsRunTargetsWSLDistro, func() string { return "Ubuntu" },
 					func(target runTarget) string { return target.WSLDistro },
 					func(target *runTarget, value string) { target.WSLDistro = value }),
+				wslDistroError,
 				textFieldHint("wslProjectFolder", tr.SettingsRunTargetsWSLProjectFolder, func() string { return "/mnt/c/…" }, tr.SettingsRunTargetsWSLProjectFolderHint,
 					func(target runTarget) string { return target.ProjectRoot },
 					func(target *runTarget, value string) { target.ProjectRoot = value }),

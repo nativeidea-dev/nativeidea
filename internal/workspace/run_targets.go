@@ -205,9 +205,58 @@ func (f *Folder) RunGoOnTarget(ctx context.Context, task GoTask, target RunTarge
 		return f.runGoDocker(ctx, task, target, args, environment, directory, emit)
 	case RunTargetCompose:
 		return f.runGoCompose(ctx, task, target, args, environment, directory, emit)
+	case RunTargetWSL:
+		return f.runGoWSL(ctx, task, target, args, environment, directory, emit)
 	default:
 		return errors.New("unsupported run target")
 	}
+}
+
+func wslGoCommandArgs(target RunTarget, workDir string, goArgs, environment []string) ([]string, error) {
+	distro := strings.TrimSpace(target.WSLDistro)
+	if distro != "" {
+		if err := ValidateWSLDistroName(distro); err != nil {
+			return nil, err
+		}
+	}
+	if strings.ContainsAny(workDir, "\r\n\x00") {
+		return nil, errors.New("WSL project folder contains an invalid character")
+	}
+	cmdArgs := make([]string, 0, len(goArgs)+len(environment)+8)
+	if distro != "" {
+		cmdArgs = append(cmdArgs, "-d", distro)
+	}
+	if workDir != "" {
+		cmdArgs = append(cmdArgs, "--cd", workDir)
+	}
+	cmdArgs = append(cmdArgs, "--")
+	if len(environment) > 0 {
+		cmdArgs = append(cmdArgs, "env")
+		cmdArgs = append(cmdArgs, environment...)
+	}
+	cmdArgs = append(cmdArgs, "go")
+	cmdArgs = append(cmdArgs, goArgs...)
+	return cmdArgs, nil
+}
+
+func (f *Folder) runGoWSL(ctx context.Context, task GoTask, target RunTarget, args, environment []string, directory string, emit func(GoEvent)) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("WSL run targets require Windows")
+	}
+	wslRoot := strings.TrimSpace(target.ProjectRoot)
+	if wslRoot == "" {
+		wslRoot = f.Path
+	}
+	workDir := wslRoot
+	if directory != "" && directory != "." {
+		workDir = joinRemotePath(wslRoot, directory)
+	}
+	cmdArgs, err := wslGoCommandArgs(target, workDir, args, environment)
+	if err != nil {
+		return err
+	}
+	return runExternalTask(ctx, f.Path, "wsl.exe", cmdArgs, nil, nil,
+		task.Kind == GoTest, task.OutputEncoding, emit)
 }
 
 func (f *Folder) remoteGoCommand(task GoTask) ([]string, []string, string, error) {

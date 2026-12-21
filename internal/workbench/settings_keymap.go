@@ -463,8 +463,8 @@ func keymapProfileOptions(tr locales.Messages, macOS bool, custom map[string]key
 		{Value: keymapVisualStudioWindows, LabelFunc: tr.KeymapVisualStudioWindows},
 		{Value: keymapReSharperMacOS, LabelFunc: tr.KeymapReSharperMacOS},
 		{Value: keymapReSharperWindows, LabelFunc: tr.KeymapReSharperWindows},
-		{Value: keymapNetBeansMacOS, LabelFunc: func() string { return "NetBeans (macOS)" }},
-		{Value: keymapNetBeansWindows, LabelFunc: func() string { return "NetBeans (Windows & Linux)" }},
+		{Value: keymapNetBeansMacOS, LabelFunc: tr.KeymapNetBeansMacOS},
+		{Value: keymapNetBeansWindows, LabelFunc: tr.KeymapNetBeansWindows},
 	}
 	ids := make([]string, 0, len(custom))
 	for id := range custom {

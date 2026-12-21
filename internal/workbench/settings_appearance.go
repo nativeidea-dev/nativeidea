@@ -85,10 +85,11 @@ func (w *workbench) applyAppearanceSettings(d *settingsDialog) error {
 		d.savedEditorHighlight = d.editorHighlight.Get()
 	}
 	if !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) {
-		if err := w.customEditorColorSchemes.Set(maps.Clone(d.editorSchemes.Get())); err != nil {
+		cloned := cloneEditorSchemes(d.editorSchemes.Get())
+		if err := w.customEditorColorSchemes.Set(cloned); err != nil {
 			return err
 		}
-		d.savedEditorSchemes = maps.Clone(d.editorSchemes.Get())
+		d.savedEditorSchemes = cloneEditorSchemes(cloned)
 	}
 	if next.preferred != saved.preferred {
 		if err := w.preferredThemes.Set(next.preferred); err != nil {
@@ -411,7 +412,7 @@ func (w *workbench) importEditorColorScheme(cx *core.Scope, d *settingsDialog) {
 					d.message.Set(tr.SettingsEditorSchemeImportFailed(w.reason(parseErr)))
 					return
 				}
-				schemes := maps.Clone(d.editorSchemes.Get())
+				schemes := cloneEditorSchemes(d.editorSchemes.Get())
 				if existingID, exists, custom := editorSchemeNameConflict(scheme.Name, schemes, tr); exists {
 					d.editorSchemeConflict.Set(&editorSchemeImportConflict{
 						id: id, scheme: scheme, applied: applied, existingID: existingID, existingCustom: custom,

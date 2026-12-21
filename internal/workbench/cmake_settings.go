@@ -582,32 +582,77 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	showAdvancedCache := core.NewSignal(cx, false)
 	cacheNameDraft := core.NewSignal(cx, "")
 	cacheValueDraft := core.NewSignal(cx, "")
-	parseCacheEntry := func(arg string) (name, value string, ok bool) {
+	validCacheVarName := func(raw string) bool {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return false
+		}
+		baseName, typeSuffix, hasType := strings.Cut(raw, ":")
+		if baseName == "" {
+			return false
+		}
+		for i, r := range baseName {
+			isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+			isDigit := r >= '0' && r <= '9'
+			if i == 0 && !isLetter {
+				return false
+			}
+			if !isLetter && !isDigit && r != '-' && r != '.' {
+				return false
+			}
+		}
+		if hasType {
+			if typeSuffix == "" {
+				return false
+			}
+			for _, r := range typeSuffix {
+				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_') {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	parseCacheEntry := func(arg string) (name, typeSuffix, value string, ok bool) {
 		if !strings.HasPrefix(arg, "-D") {
-			return "", "", false
+			return "", "", "", false
 		}
 		body := strings.TrimPrefix(arg, "-D")
 		k, v, found := strings.Cut(body, "=")
 		if !found || strings.TrimSpace(k) == "" {
-			return "", "", false
+			return "", "", "", false
 		}
-		if baseName, _, hasType := strings.Cut(k, ":"); hasType {
-			k = baseName
+		baseName, typ, hasType := strings.Cut(k, ":")
+		baseName = strings.TrimSpace(baseName)
+		if baseName == "" {
+			return "", "", "", false
 		}
-		return strings.TrimSpace(k), v, true
+		if hasType {
+			typ = strings.TrimSpace(typ)
+		}
+		return baseName, typ, v, true
 	}
-	setCacheVar := func(name, value string) {
-		name = strings.TrimSpace(name)
-		if name == "" {
+	setCacheVar := func(rawName, value string) {
+		rawName = strings.TrimSpace(rawName)
+		if !validCacheVarName(rawName) {
 			return
 		}
+		baseName, explicitType, _ := strings.Cut(rawName, ":")
 		change(func(p *workspace.CMakeProfile) {
 			next := make([]string, 0, len(p.CMakeArgs)+1)
 			replaced := false
 			for _, arg := range p.CMakeArgs {
-				if k, _, ok := parseCacheEntry(arg); ok && k == name {
+				if k, existingType, _, ok := parseCacheEntry(arg); ok && k == baseName {
 					if !replaced {
-						next = append(next, "-D"+name+"="+value)
+						typ := explicitType
+						if typ == "" {
+							typ = existingType
+						}
+						key := baseName
+						if typ != "" {
+							key += ":" + typ
+						}
+						next = append(next, "-D"+key+"="+value)
 						replaced = true
 					}
 					continue
@@ -615,22 +660,39 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 				next = append(next, arg)
 			}
 			if !replaced {
-				next = append(next, "-D"+name+"="+value)
+				key := baseName
+				if explicitType != "" {
+					key += ":" + explicitType
+				}
+				next = append(next, "-D"+key+"="+value)
 			}
 			p.CMakeArgs = next
 		})
 	}
 	removeCacheVar := func(name string) {
+		baseName, _, _ := strings.Cut(strings.TrimSpace(name), ":")
 		change(func(p *workspace.CMakeProfile) {
 			next := make([]string, 0, len(p.CMakeArgs))
 			for _, arg := range p.CMakeArgs {
-				if k, _, ok := parseCacheEntry(arg); ok && k == name {
+				if k, _, _, ok := parseCacheEntry(arg); ok && k == baseName {
 					continue
 				}
 				next = append(next, arg)
 			}
 			p.CMakeArgs = next
 		})
+	}
+	cacheAddBtn := iconButton(cx, "settings.cmake.cache.add", tr.AddConfiguration, icons.Plus, 26, func() {
+		name := strings.TrimSpace(cacheNameDraft.Get())
+		if !validCacheVarName(name) {
+			return
+		}
+		setCacheVar(name, cacheValueDraft.Get())
+		cacheNameDraft.Set("")
+		cacheValueDraft.Set("")
+	})
+	cacheAddBtn.Disabled = func() bool {
+		return !validCacheVarName(cacheNameDraft.Get())
 	}
 	cacheSection := core.View{
 		TestID: "settings.cmake.cache",
@@ -653,15 +715,22 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 						Style:     core.Style{FlexGrow: 1, MinWidth: core.Pt(100), Height: core.Pt(26), Padding: core.Symmetric(0, 6), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
 						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
 					},
-					iconButton(cx, "settings.cmake.cache.add", tr.AddConfiguration, icons.Plus, 26, func() {
-						name := strings.TrimSpace(cacheNameDraft.Get())
-						if name == "" {
-							return
-						}
-						setCacheVar(name, cacheValueDraft.Get())
-						cacheNameDraft.Set("")
-						cacheValueDraft.Set("")
-					}),
+					cacheAddBtn,
+				},
+			},
+			core.Show{
+				When: func() bool {
+					raw := strings.TrimSpace(cacheNameDraft.Get())
+					return raw != "" && !validCacheVarName(raw)
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      "settings.cmake.cache.nameError",
+						Role:        core.RoleStatus,
+						ContentFunc: tr.SettingsCMakeCacheInvalidName,
+						Style:       core.Style{FontSize: labelSize},
+						StyleFunc:   ui.Colored(role(cx, "danger")),
+					}
 				},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
@@ -669,14 +738,18 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 				if !ok {
 					return nil
 				}
-				type cacheRow struct{ name, value string }
+				type cacheRow struct{ name, displayName, value string }
 				var entries []cacheRow
 				for _, arg := range prof.CMakeArgs {
-					if k, v, matched := parseCacheEntry(arg); matched {
+					if k, typ, v, matched := parseCacheEntry(arg); matched {
 						if !showAdvancedCache.Get() && strings.HasPrefix(k, "_") {
 							continue
 						}
-						entries = append(entries, cacheRow{name: k, value: v})
+						display := k
+						if typ != "" {
+							display = k + ":" + typ
+						}
+						entries = append(entries, cacheRow{name: k, displayName: display, value: v})
 					}
 				}
 				if len(entries) == 0 {
@@ -695,7 +768,7 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 						Style:  row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}, AlignItems: core.AlignCenter}),
 						StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 						Children: []core.Node{
-							core.Text{Content: e.name, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}},
+							core.Text{Content: e.displayName, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}},
 							core.Text{Content: e.value, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 							iconButton(cx, fmt.Sprintf("settings.cmake.cache.remove.%d", idx), tr.RemoveConfiguration, icons.Minus, 20, func() {
 								removeCacheVar(e.name)

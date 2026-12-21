@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
@@ -336,13 +335,6 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 			options...)
 	})
 
-	homeInput := core.Input{
-		TestID: "settings.java.home", LabelFunc: tr.SettingsJavaJDKHome, PlaceholderFunc: tr.SettingsJavaJDKHomeHint,
-		Value: func() string { return read().JDKHome }, NoAutoCorrect: true,
-		OnChange: func(text string) { change(func(p *javaSDKPreferences) { p.JDKHome = text }) },
-		Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(240), MinWidth: core.Pt(140), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-	}
 	browse := iconButton(cx, "settings.java.home.browse", tr.SettingsJavaChooseJDK, icons.Folder, 28, func() {
 		cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.SettingsJavaChooseJDK(), Start: read().JDKHome}, func(dirs []core.Directory, err error) {
 			if err == nil && len(dirs) == 1 {
@@ -354,21 +346,6 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 			}
 		})
 	})
-	addJDK := base.Button{
-		TestID: "settings.java.add", LabelFunc: tr.SettingsJavaAddSDK,
-		OnPress: func(core.PressEvent) {
-			home := strings.TrimSpace(read().JDKHome)
-			if home == "" {
-				return
-			}
-			change(func(p *javaSDKPreferences) {
-				p.CustomJDKs = append(p.CustomJDKs, home)
-			})
-		},
-		Style:     center.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink}),
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx).Merge(hoverStyle(cx)) },
-		Children:  []core.Node{core.Text{ContentFunc: tr.SettingsJavaAddSDK, Style: core.Style{FontSize: labelSize}}},
-	}
 	detectBtn := iconButton(cx, "settings.java.detect", tr.SettingsJavaDetectSDKs, icons.Refresh, 28, func() {
 		prefs := read()
 		extras := slices.Clone(prefs.CustomJDKs)
@@ -377,8 +354,6 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		}
 		runDetect(extras)
 	})
-	_ = homeInput
-	_ = addJDK
 
 	statusNode := core.Text{
 		TestID:      "settings.java.status",

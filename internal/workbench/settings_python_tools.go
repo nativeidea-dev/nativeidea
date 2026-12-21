@@ -912,9 +912,7 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 				func(v bool) {
 					next := formatterToggleLanguage(read().Languages, "python", v)
 					setPythonBlackValue(d.pythonBlack, "languages", func(p *pythonBlackPreferences) *string { return &p.Languages }, next)
-					if !v {
-						setPythonBlackValue(d.pythonBlack, "enabled", func(p *pythonBlackPreferences) *bool { return &p.Enabled }, false)
-					}
+					setPythonBlackValue(d.pythonBlack, "enabled", func(p *pythonBlackPreferences) *bool { return &p.Enabled }, v)
 				}),
 		},
 	}

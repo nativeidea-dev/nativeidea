@@ -1,10 +1,8 @@
 package workbench
 
 import (
-	"context"
 	"maps"
 	"strings"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -175,67 +173,6 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		}()
 	}
 
-	type probeState struct {
-		text string
-		bad  bool
-	}
-	status := core.NewSignal(cx, probeState{})
-	probing := core.NewSignal(cx, false)
-	var cancelProbe context.CancelFunc
-	var probeSeq uint64
-	stopProbe := func() {
-		probeSeq++
-		if cancelProbe != nil {
-			cancelProbe()
-			cancelProbe = nil
-		}
-	}
-	cx.Cleanup(stopProbe)
-
-	detect := func() {
-		tree := w.project.Get()
-		if d.projectRoot != "" && (tree == nil || tree.root.Path != d.projectRoot || !tree.trusted.Get()) {
-			status.Set(probeState{text: tr.ProjectRestricted(), bad: true})
-			return
-		}
-		ctx, finish := context.WithTimeout(cx.Context(), 5*time.Second)
-		stopProbe()
-		seq := probeSeq
-		cancelProbe = finish
-		probing.Set(true)
-		status.Set(probeState{})
-		snapshot := read()
-		var folder *workspace.Folder
-		if tree != nil && tree.root.Path == d.projectRoot {
-			folder = tree.root
-		}
-		go func() {
-			defer finish()
-			var info workspace.RustToolchainInfo
-			var err error
-			if folder != nil {
-				info, err = folder.DetectRustToolchain(ctx, snapshot)
-			} else {
-				info, err = workspace.DetectRustToolchainGlobal(ctx, snapshot)
-			}
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			}
-			cx.Post(func() {
-				if probeSeq != seq || w.settings != d {
-					return
-				}
-				cancelProbe = nil
-				probing.Set(false)
-				if err != nil {
-					status.Set(probeState{text: w.reason(err), bad: true})
-					return
-				}
-				status.Set(probeState{text: formatRustProbeSummary(info)})
-			})
-		}()
-	}
-
 	settingsRow := func(label func() string, control core.Node, hintNode core.Node) core.Node {
 		children := []core.Node{control}
 		if hintNode != nil {
@@ -283,13 +220,6 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		return core.View{Style: core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: controls}
 	}
 
-	detectBtn := ui.Button{
-		TestID: "settings.rust.detect", TextFunc: tr.SettingsRustDetect, Variant: ui.ButtonOutline,
-		Style:    core.Style{Height: core.Pt(28), MinWidth: core.Pt(72), CornerRadius: 4, FlexShrink: core.NoShrink},
-		Disabled: func() bool { return probing.Get() || d.busy.Get() },
-		OnPress:  detect,
-	}
-
 	checkCmdValues := []workspace.RustCheckCommand{workspace.RustCheckCommandCheck, workspace.RustCheckCommandClippy}
 	checkCmdPicker := w.welcomeSelect(cx, welcomePicker{
 		id: "settings.rust.checkCommand", label: tr.SettingsRustCheckCommand, minWidth: 200,
@@ -306,20 +236,6 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 			}
 		},
 	})
-
-	featuresInput := core.Input{
-		TestID: "settings.rust.features", LabelFunc: tr.SettingsRustFeatures,
-		PlaceholderFunc: tr.SettingsRustFeaturesPlaceholder,
-		Value:           func() string { return read().Analyzer.Features },
-		Disabled:        func() bool { return read().Analyzer.AllFeatures },
-		NoAutoCorrect:   true,
-		OnChange:        func(text string) { change(func(p *workspace.RustSettings) { p.Analyzer.Features = text }) },
-		Style:           core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(220), MinWidth: core.Pt(140)},
-		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-
-	_ = featuresInput
-	_ = detectBtn
 
 	heading := settingsSectionTitle(cx, tr.SettingsRustToolchainSection)
 	heading.Style.Margin.Top = 1
@@ -338,17 +254,6 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 						h := hint.Get()
 						return tr.SettingsRustHintPinned(h.Channel, h.Source)
 					}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-				}},
-				core.Show{When: func() bool { return status.Get().text != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "settings.rust.status", Role: core.RoleStatus,
-						ContentFunc: func() string { return status.Get().text },
-						Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-						StyleFunc: func() core.Style {
-							if status.Get().bad {
-								return core.Style{Color: role(cx, "danger")()}
-							}
-							return core.Style{Color: role(cx, "success")()}
-						}}
 				}},
 			}}),
 		settingsRow(tr.SettingsRustStandardLibrary,

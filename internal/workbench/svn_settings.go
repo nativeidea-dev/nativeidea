@@ -157,6 +157,7 @@ func svnSettingsSearchTerms(tr, en locales.Messages) []string {
 	for _, label := range []func(locales.Messages) string{
 		locales.Messages.SettingsSubversion,
 		locales.Messages.SettingsSvnExecutable,
+		locales.Messages.SettingsSvnInteractive,
 		locales.Messages.SettingsSvnNonInteractive,
 		locales.Messages.SettingsSvnTrustServerCert,
 		locales.Messages.SettingsSvnUseCustomConfigDir,

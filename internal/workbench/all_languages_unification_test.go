@@ -605,20 +605,21 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 
-	// 3. Swift Settings: detect, Apply, Reopen persistence.
-	settings = openSettingsSearchResult(t, app, "sourcekit-lsp", "Swift")
+	// 3. Swift Settings: aligned Xcode toolchain path, Apply, Reopen persistence.
+	_ = skBin
+	_ = swFmtBin
+	xcodeDir := t.TempDir()
+	settings = openSettingsSearchResult(t, app, "Xcode", "Swift")
 	settings.WaitFor("id:languages.swift", uiWait)
-	settings.Type("id:settings.swift.sourceKitPath", skBin)
-	settings.Type("id:settings.swift.swiftFormatPath", swFmtBin)
-	settings.Press("id:settings.swift.detect")
-	waitTextContains(t, settings, "id:settings.swift.status", "sourcekit-lsp 6.0.3")
+	settings.WaitFor("id:settings.swift.toolchainPath", uiWait)
+	settings.Type("id:settings.swift.toolchainPath", xcodeDir)
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
-	settings = openSettingsSearchResult(t, app, "sourcekit-lsp", "Swift")
+	settings = openSettingsSearchResult(t, app, "Xcode", "Swift")
 	settings.WaitFor("id:languages.swift", uiWait)
-	if got := settings.Find("id:settings.swift.sourceKitPath").Text; got != skBin {
-		t.Fatalf("reopened Swift sourceKitPath = %q, want %q", got, skBin)
+	if got := settings.Find("id:settings.swift.toolchainPath").Text; got != xcodeDir {
+		t.Fatalf("reopened Swift toolchainPath = %q, want %q", got, xcodeDir)
 	}
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)

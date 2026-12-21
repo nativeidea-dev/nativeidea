@@ -237,19 +237,34 @@ func TestGitHubEnterpriseSettingsApplyAndProjectOverride(t *testing.T) {
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1100, 740))
 
+	app.Post(func() {
+		_ = w.githubReviewPreferences.Set(githubReviewPreferences{
+			Accounts: []githubEnterpriseAccount{{
+				Host:       "git.corp.example",
+				APIBaseURL: "https://git.corp.example/api/v3",
+				Login:      "corpuser",
+			}},
+		})
+	})
+	app.Settle()
+
 	settings := openSettingsPage(t, app, "GitHub")
-	settings.Focus("id:settings.github.host")
-	settings.Commit("id:settings.github.host", "git.corp.example")
-	settings.Focus("id:settings.github.apiBase")
-	settings.Commit("id:settings.github.apiBase", "https://git.corp.example/api/v3")
-	settings.Press("id:settings.github.addAccount")
-	settings.WaitFor("id:settings.github.account.git.corp.example", uiWait)
+	settings.WaitFor("id:settings.github.projectAccount", uiWait)
+	settings.Press("id:settings.github.projectAccount")
+	settings.Press(`role:option /git\.corp\.example/`)
+	settings.Press("id:settings.github.autoMarkViewed")
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
 	resolved := w.resolveGitHubAccount(root, "git.corp.example")
 	if resolved.Host != "git.corp.example" || resolved.APIBaseURL != "https://git.corp.example/api/v3" {
 		t.Fatalf("resolveGitHubAccount = %+v", resolved)
+	}
+	if !w.githubReviewPreferences.Get().AutoMarkViewed {
+		t.Fatal("AutoMarkViewed did not persist")
+	}
+	if got := w.githubReviewPreferences.Get().ProjectAccounts[root]; got != "git.corp.example" {
+		t.Fatalf("project GitHub account override = %q, want git.corp.example", got)
 	}
 }
 

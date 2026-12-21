@@ -3,6 +3,7 @@ package workbench
 import (
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -695,6 +696,47 @@ func (w *workbench) codeStyleFormatterTabContent(cx *core.Scope, d *settingsDial
 							func() bool { return read().UseRegexp },
 							func(value bool) { change(func(p *codeStyleFormatterPreferences) { p.UseRegexp = value }) }),
 						tagsDisabled),
+					core.Show{
+						When: func() bool {
+							f := read()
+							if !f.TagsEnabled || !f.UseRegexp {
+								return false
+							}
+							if expr := strings.TrimSpace(f.OffTag); expr != "" {
+								if _, err := regexp.Compile(expr); err != nil {
+									return true
+								}
+							}
+							if expr := strings.TrimSpace(f.OnTag); expr != "" {
+								if _, err := regexp.Compile(expr); err != nil {
+									return true
+								}
+							}
+							return false
+						},
+						Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								TestID: "settings.codeStyle.formatter.regexpError",
+								Role:   core.RoleStatus,
+								ContentFunc: func() string {
+									f := read()
+									if expr := strings.TrimSpace(f.OffTag); expr != "" {
+										if _, err := regexp.Compile(expr); err != nil {
+											return tr.SettingsCodeStyleRegexpInvalid(err.Error())
+										}
+									}
+									if expr := strings.TrimSpace(f.OnTag); expr != "" {
+										if _, err := regexp.Compile(expr); err != nil {
+											return tr.SettingsCodeStyleRegexpInvalid(err.Error())
+										}
+									}
+									return ""
+								},
+								Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(460)},
+								StyleFunc: ui.Colored(role(cx, "danger")),
+							}
+						},
+					},
 				},
 			},
 			settingsSectionTitle(cx, tr.SettingsCodeStylePluginFormatters),

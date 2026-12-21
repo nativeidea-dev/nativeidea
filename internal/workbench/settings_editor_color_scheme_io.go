@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,7 +83,7 @@ func uniqueEditorSchemeID(id string, custom map[string]importedEditorScheme) str
 func (w *workbench) applyImportedEditorScheme(cx *core.Scope, d *settingsDialog, id string, scheme importedEditorScheme, applied int) {
 	tr := locales.For(cx)
 	scheme = normalizeImportedEditorScheme(scheme)
-	schemes := maps.Clone(d.editorSchemes.Get())
+	schemes := cloneEditorSchemes(d.editorSchemes.Get())
 	schemes[id] = scheme
 	d.editorSchemes.Set(schemes)
 	d.appearance.Update(func(p appearancePreferences) appearancePreferences {
@@ -101,7 +100,7 @@ func (w *workbench) resolveEditorSchemeImport(cx *core.Scope, d *settingsDialog,
 	if conflict == nil || w.settings != d {
 		return
 	}
-	schemes := maps.Clone(d.editorSchemes.Get())
+	schemes := cloneEditorSchemes(d.editorSchemes.Get())
 	scheme := normalizeImportedEditorScheme(conflict.scheme)
 	id := conflict.id
 	switch action {
@@ -124,7 +123,7 @@ func (w *workbench) editorSchemeDelete(d *settingsDialog) {
 		return
 	}
 	id := d.appearance.Get().editorSchemeID
-	schemes := maps.Clone(d.editorSchemes.Get())
+	schemes := cloneEditorSchemes(d.editorSchemes.Get())
 	if _, exists := schemes[id]; !exists {
 		d.editorSchemeDeleteOpen.Set(false)
 		return

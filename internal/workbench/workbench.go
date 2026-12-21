@@ -230,6 +230,7 @@ type workbench struct {
 	saveActionPreferences        *core.Persisted[saveActionPreferences]
 	datePreferences              *core.Persisted[datePreferences]
 	terminalPreferences          *core.Persisted[terminalPreferences]
+	terminalProjectApps          *core.Persisted[map[string]terminalPreferences]
 	terminalProjects             *core.Persisted[map[string]terminalProjectPreferences]
 	consolePreferences           *core.Persisted[consoleSettings]
 	cmakePreferences             *core.Persisted[cmakeSettings]
@@ -682,6 +683,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 		saveActionPreferences:       core.NewPersisted(cx, "saveActionPreferences", saveActionPreferences{}, core.PersistOptions{}),
 		datePreferences:             core.NewPersisted(cx, "datePreferences", defaultDatePreferences, core.PersistOptions{}),
 		terminalPreferences:         core.NewPersisted(cx, "terminalPreferences", defaultTerminalPreferences, core.PersistOptions{}),
+		terminalProjectApps:         core.NewPersisted(cx, "terminalProjectApps", map[string]terminalPreferences{}, core.PersistOptions{}),
 		terminalProjects:            core.NewPersisted(cx, "terminalProjects", map[string]terminalProjectPreferences{}, core.PersistOptions{}),
 		consolePreferences:          core.NewPersisted(cx, "consolePreferences", defaultConsoleSettings(), core.PersistOptions{}),
 		cmakePreferences:            core.NewPersisted(cx, "cmakePreferences", defaultCMakeSettings(), core.PersistOptions{}),

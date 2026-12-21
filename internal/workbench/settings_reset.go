@@ -71,7 +71,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 					d.editorHighlight.Get() != d.savedEditorHighlight
 			},
 			discard: func() {
-				d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes))
+				d.editorSchemes.Set(cloneEditorSchemes(d.savedEditorSchemes))
 				d.editorHighlight.Set(d.savedEditorHighlight)
 			},
 		}
@@ -88,7 +88,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 	case appearanceSettingsPage:
 		return combinedSettingsReset(settingsDraftReset(d.appearance, &d.savedAppearance), settingsReset{
 			pending: func() bool { return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) },
-			discard: func() { d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes)) },
+			discard: func() { d.editorSchemes.Set(cloneEditorSchemes(d.savedEditorSchemes)) },
 		}, settingsReset{
 			pending: func() bool { return !reflect.DeepEqual(d.uiThemes.Get(), d.savedUIThemes) },
 			discard: func() { d.uiThemes.Set(maps.Clone(d.savedUIThemes)) },
@@ -108,7 +108,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 	case editorColorSchemeSettingsPage:
 		return settingsReset{
 			pending: func() bool { return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) },
-			discard: func() { d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes)) },
+			discard: func() { d.editorSchemes.Set(cloneEditorSchemes(d.savedEditorSchemes)) },
 		}
 	case fileIconThemesPage:
 		return settingsReset{
@@ -283,7 +283,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 			pending: func() bool { return d.terminal.Get().dirty(d.savedTerminal) },
 			discard: func() {
 				scope := d.terminal.Get().projectScope
-				saved := d.savedTerminal
+				saved := cloneTerminalSettings(d.savedTerminal)
 				saved.projectScope = scope
 				d.terminal.Set(saved)
 			},

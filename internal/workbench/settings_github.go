@@ -226,7 +226,10 @@ func (w *workbench) githubSettingsView(cx *core.Scope, d *settingsDialog) core.N
 						Variant: ui.ButtonOutline,
 						Style:   core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
 						OnPress: func() {
-							ghStatusMsg.Set("gh auth login")
+							if tree := w.project.Get(); tree != nil && tree.root != nil && tree.trusted.Get() {
+								w.openTerminalWithCommands(tree, tree.root.Path, []string{"gh auth login"})
+							}
+							ghStatusMsg.Set(tr.SettingsGitHubSignInHint())
 						},
 					}
 				},
@@ -243,7 +246,8 @@ func (w *workbench) githubSettingsView(cx *core.Scope, d *settingsDialog) core.N
 								Variant:  ui.ButtonPrimary,
 								Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
 								OnPress: func() {
-									cx.OpenURL("https://cli.github.com/", nil)
+									cx.OpenURL("https://cli.github.com/manual/installation", nil)
+									ghStatusMsg.Set(tr.SettingsGitHubInstallCLIHint())
 								},
 							},
 							ui.Button{
@@ -252,7 +256,7 @@ func (w *workbench) githubSettingsView(cx *core.Scope, d *settingsDialog) core.N
 								Variant:  ui.ButtonOutline,
 								Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
 								OnPress: func() {
-									cx.OpenURL("https://cli.github.com/", nil)
+									cx.OpenURL("https://github.com/cli/cli/releases/latest", nil)
 								},
 							},
 						},

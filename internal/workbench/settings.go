@@ -402,12 +402,9 @@ func (w *workbench) showSettingsPage(page string) {
 		accessibility:      w.appearanceAccessibility.Get(),
 		zoom:               w.zoomPercent(),
 	}
-	editorSchemes := maps.Clone(w.customEditorColorSchemes.Get())
-	if editorSchemes == nil {
-		editorSchemes = map[string]importedEditorScheme{}
-	}
+	editorSchemes := cloneEditorSchemes(w.customEditorColorSchemes.Get())
 	for id, scheme := range editorSchemes {
-		editorSchemes[id] = normalizeImportedEditorScheme(scheme)
+		editorSchemes[id] = cloneImportedEditorScheme(normalizeImportedEditorScheme(scheme))
 	}
 	uiThemes := maps.Clone(w.customUIThemes.Get())
 	if uiThemes == nil {
@@ -430,7 +427,7 @@ func (w *workbench) showSettingsPage(page string) {
 	dates := w.datePreferences.Get()
 	dates.Pattern = dates.pattern()
 	language := i18n.Language(cx)
-	terminal := terminalSettings{application: w.terminalPreferences.Get(), project: w.terminalProjects.Get()[root]}
+	terminal := w.terminalSettingsDraft(root)
 	console := w.consoleSettingsDraft(root)
 	debuggerGeneral := w.debuggerGeneralSettingsDraft(root)
 	debuggerDataViews := w.debuggerDataViewSettingsDraft(root)
@@ -550,9 +547,9 @@ func (w *workbench) showSettingsPage(page string) {
 			return active != nil && active.editorFocus.Get()
 		}(),
 		appearance: core.NewSignal(cx, appearance), savedAppearance: appearance, applied: core.NewSignal[uint64](cx, 0),
-		editorSchemes: core.NewSignalFunc(cx, editorSchemes, func(a, b map[string]importedEditorScheme) bool {
+		editorSchemes: core.NewSignalFunc(cx, cloneEditorSchemes(editorSchemes), func(a, b map[string]importedEditorScheme) bool {
 			return reflect.DeepEqual(a, b)
-		}), savedEditorSchemes: maps.Clone(editorSchemes),
+		}), savedEditorSchemes: cloneEditorSchemes(editorSchemes),
 		editorHighlight: core.NewSignal(cx, w.editorHighlightPreferences.Get()), savedEditorHighlight: w.editorHighlightPreferences.Get(),
 		editorSchemeConflict: core.NewSignal[*editorSchemeImportConflict](cx, nil), editorSchemeDeleteOpen: core.NewSignal(cx, false),
 		uiThemes: core.NewSignalFunc(cx, uiThemes, func(a, b map[string]importedIdeaUITheme) bool {
@@ -570,7 +567,7 @@ func (w *workbench) showSettingsPage(page string) {
 		system: core.NewSignal(cx, system), savedSystem: system,
 		dates: core.NewSignal(cx, dates), savedDates: dates,
 		language: core.NewSignal(cx, language), savedLanguage: language,
-		terminal: core.NewSignal(cx, terminal), savedTerminal: terminal,
+		terminal: core.NewSignalFunc(cx, cloneTerminalSettings(terminal), terminalSettingsEqual), savedTerminal: cloneTerminalSettings(terminal),
 		console: core.NewSignalFunc(cx, console, consoleSettingsDraftEqual), savedConsole: console,
 		debuggerGeneral: core.NewSignalFunc(cx, cloneDebuggerGeneralSettingsDraft(debuggerGeneral), debuggerGeneralSettingsDraftEqual), savedDebuggerGeneral: cloneDebuggerGeneralSettingsDraft(debuggerGeneral),
 		debuggerDataViews: core.NewSignalFunc(cx, debuggerDataViews, debuggerDataViewSettingsDraftEqual), savedDebuggerDataViews: debuggerDataViews,

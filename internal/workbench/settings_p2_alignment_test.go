@@ -1,6 +1,9 @@
 package workbench
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -271,16 +275,21 @@ func TestSettingsP2GeneralVCSBuildToolsAndMinorAlignment(t *testing.T) {
 	settings.Press("id:settings.cmake.cache.remove.0")
 	settings.WaitFor("id:settings.cmake.cache.empty", uiWait)
 
-	// 7. Run Targets: WSL target type + PHP interpreter + SSH Browse button.
+	// 7. Run Targets: PHP interpreter + SSH remote path note (no local Browse button); WSL only on Windows.
 	app.Post(func() { w.showSettingsPage(runTargetsSettingsPage) })
 	settings.WaitFor("id:settings.runTargets.add", uiWait)
 	settings.Press("id:settings.runTargets.add")
 	settings.WaitFor("id:settings.runTargets.php", uiWait)
-	settings.WaitFor("id:settings.runTargets.projectFolder.browse", uiWait)
-	settings.Press("id:settings.runTargets.type")
-	settings.WaitFor(`role:option "WSL"`, uiWait)
-	settings.Press(`role:option "WSL"`)
-	settings.WaitFor("id:settings.runTargets.wslDistro", uiWait)
+	settings.WaitFor("id:settings.runTargets.projectFolder.remoteNote", uiWait)
+	if settings.Exists("id:settings.runTargets.projectFolder.browse") {
+		t.Fatal("SSH Run Target should not render a local directory Browse button")
+	}
+	if runtime.GOOS == "windows" {
+		settings.Press("id:settings.runTargets.type")
+		settings.WaitFor(`role:option "WSL"`, uiWait)
+		settings.Press(`role:option "WSL"`)
+		settings.WaitFor("id:settings.runTargets.wslDistro", uiWait)
+	}
 
 	// 8. SSH Configurations: top-bottom layout (list above form), inline Host & Port:, OpenSSH placeholder.
 	app.Post(func() { w.showSettingsPage(sshSettingsPage) })
@@ -325,6 +334,214 @@ func TestSettingsP2GeneralVCSBuildToolsAndMinorAlignment(t *testing.T) {
 	if !(rearrangeY < cleanupY) {
 		t.Fatalf("Actions on Save order wrong: rearrangeY=%v should be before cleanupY=%v", rearrangeY, cleanupY)
 	}
+
+	settings.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+}
+
+func TestSettingsReviewFixesRegressions(t *testing.T) {
+	// 1. P0 #2: Color Scheme deep copy prevents Cancel/Reset from mutating saved scheme colors/attributes.
+	orig := map[string]importedEditorScheme{
+		"custom-1": {
+			Name:       "Custom",
+			Colors:     map[string]core.Color{"syntaxKeyword": core.RGB(0x112233)},
+			Attributes: map[string]editorSchemeAttribute{"KEYWORD": {Name: "KEYWORD", Role: "syntaxKeyword", HasForeground: true, Foreground: core.RGB(0x112233)}},
+		},
+	}
+	cloned := cloneEditorSchemes(orig)
+	cloned["custom-1"].Colors["syntaxKeyword"] = core.RGB(0xabcdef)
+	cloned["custom-1"].Attributes["KEYWORD"] = editorSchemeAttribute{Name: "KEYWORD", HasForeground: true, Foreground: core.RGB(0xabcdef)}
+	if orig["custom-1"].Colors["syntaxKeyword"] != core.RGB(0x112233) {
+		t.Fatalf("cloneEditorSchemes shallow-copied Colors: got %#x", orig["custom-1"].Colors["syntaxKeyword"])
+	}
+	if orig["custom-1"].Attributes["KEYWORD"].Foreground != core.RGB(0x112233) {
+		t.Fatalf("cloneEditorSchemes shallow-copied Attributes: got %#x", orig["custom-1"].Attributes["KEYWORD"].Foreground)
+	}
+
+	// 2. P1 #8: Multi-region formatter markers (regexp & plain literal).
+	rePrefs := codeStyleFormatterPreferences{
+		TagsEnabled: true,
+		UseRegexp:   true,
+		OffTag:      `@formatter:off\b`,
+		OnTag:       `@formatter:on\b`,
+	}
+	if !formatterMarkersDisable("// @formatter:off\na\n// @formatter:on\nb\n// @formatter:off\nc", rePrefs) {
+		t.Fatal("expected off...on...off regexp sequence to leave formatter disabled")
+	}
+	if formatterMarkersDisable("// @formatter:off\na\n// @formatter:on\nb\n", rePrefs) {
+		t.Fatal("expected closed off...on regexp sequence to leave formatter enabled")
+	}
+	litPrefs := codeStyleFormatterPreferences{TagsEnabled: true, OffTag: "@formatter:off", OnTag: "@formatter:on"}
+	if !formatterMarkersDisable("// @formatter:off\na\n// @formatter:on\nb\n// @formatter:off\nc", litPrefs) {
+		t.Fatal("expected off...on...off literal sequence to leave formatter disabled")
+	}
+
+	// 3. P1 #4 & P2 #15: Terminal env sanitization & OS-specific shell quoting.
+	if got := sanitizeTerminalEnvName("FOO=BAR\n"); got != "FOOBAR" {
+		t.Fatalf("sanitizeTerminalEnvName = %q, want FOOBAR", got)
+	}
+	if got := sanitizeTerminalEnvValue("line1\r\nline2"); got != "line1 line2" {
+		t.Fatalf("sanitizeTerminalEnvValue = %q, want 'line1 line2'", got)
+	}
+	if got := formatTerminalEnvRows([]terminalEnvRow{{Name: "", Value: "ignored"}, {Name: "OK", Value: "1"}}); got != "OK=1" {
+		t.Fatalf("formatTerminalEnvRows = %q, want OK=1", got)
+	}
+	if got := quoteShellPathForOS(`C:\Program Files\PowerShell\7\pwsh.exe`, "windows"); got != `"C:\Program Files\PowerShell\7\pwsh.exe"` {
+		t.Fatalf("windows quoteShellPathForOS = %q", got)
+	}
+	if got := quoteShellPathForOS(`C:\Windows\System32\cmd.exe`, "windows"); got != `C:\Windows\System32\cmd.exe` {
+		t.Fatalf("windows no-space quoteShellPathForOS = %q", got)
+	}
+
+	// 4. P1 #7: WSL distribution validation.
+	if err := workspace.ValidateWSLDistroName("Ubuntu-24.04"); err != nil {
+		t.Fatalf("valid WSL distro rejected: %v", err)
+	}
+	for _, bad := range []string{"", "-e", "Ubuntu 24", "foo/bar", "a\\b"} {
+		if err := workspace.ValidateWSLDistroName(bad); err == nil {
+			t.Fatalf("invalid WSL distro %q unexpectedly accepted", bad)
+		}
+	}
+
+	// 5. UI checks: Color Scheme Cancel/Reset, Terminal Global/Project scope & .nativeidea/settings.toml,
+	//    Code Style invalid regex warning, CMake :TYPE preservation & invalid var warning, Git Passwords production tracking.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1160, 760))
+	app.WaitFor("id:folder-entries", uiWait)
+
+	// 5a. Color Scheme Cancel & Reset do not mutate saved scheme.
+	savedColor := core.RGB(0x224466)
+	app.Post(func() {
+		_ = w.customEditorColorSchemes.Set(map[string]importedEditorScheme{
+			"idea:test-scheme": {
+				Name:   "Test Scheme",
+				Base:   islandsDark,
+				Colors: map[string]core.Color{"syntaxKeyword": savedColor},
+				Attributes: map[string]editorSchemeAttribute{
+					"DEFAULT_KEYWORD": {Name: "DEFAULT_KEYWORD", Role: "syntaxKeyword", HasForeground: true, Foreground: savedColor},
+				},
+			},
+		})
+		_ = w.editorColorSchemeID.Set("idea:test-scheme")
+	})
+	app.Settle()
+	app.Post(func() { w.showSettingsPage(editorColorSchemeLanguageDefaultsPage) })
+	settings := app.Surface("id:settings.window")
+	settings.WaitFor("id:settings.editorColorScheme.attributes", uiWait)
+	app.Post(func() {
+		w.settings.editorSchemes.Update(func(m map[string]importedEditorScheme) map[string]importedEditorScheme {
+			next := cloneEditorSchemes(m)
+			sc := next["idea:test-scheme"]
+			sc.Colors["syntaxKeyword"] = core.RGB(0xff0000)
+			next["idea:test-scheme"] = sc
+			return next
+		})
+	})
+	settings.Settle()
+	settings.Press("id:settings.reset")
+	settings.Settle()
+	if got := readOnUI(app, func() core.Color { return w.settings.editorSchemes.Get()["idea:test-scheme"].Colors["syntaxKeyword"] }); got != savedColor {
+		t.Fatalf("after Reset, draft scheme color = %#x, want %#x", got, savedColor)
+	}
+	if got := readOnUI(app, func() core.Color { return w.customEditorColorSchemes.Get()["idea:test-scheme"].Colors["syntaxKeyword"] }); got != savedColor {
+		t.Fatalf("Reset polluted persisted scheme color = %#x, want %#x", got, savedColor)
+	}
+	// Mutate again and Cancel; persisted scheme must remain untouched.
+	app.Post(func() {
+		w.settings.editorSchemes.Update(func(m map[string]importedEditorScheme) map[string]importedEditorScheme {
+			next := cloneEditorSchemes(m)
+			sc := next["idea:test-scheme"]
+			sc.Colors["syntaxKeyword"] = core.RGB(0x00ff00)
+			next["idea:test-scheme"] = sc
+			return next
+		})
+	})
+	settings.Settle()
+	settings.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+	if got := readOnUI(app, func() core.Color { return w.customEditorColorSchemes.Get()["idea:test-scheme"].Colors["syntaxKeyword"] }); got != savedColor {
+		t.Fatalf("Cancel polluted persisted scheme color = %#x, want %#x", got, savedColor)
+	}
+
+	// 5b. Terminal Global vs This project scope switching + .nativeidea/settings.toml write + empty env row filtering.
+	app.Post(func() { w.showSettingsPage(terminalSettingsPage) })
+	settings = app.Surface("id:settings.window")
+	settings.WaitFor("id:settings.terminal", uiWait)
+	settings.Press("id:settings.terminal.environment.add")
+	settings.Press("id:settings.terminal.environment.add")
+	settings.Type("id:settings.terminal.environment.row.1.name", "APP_ENV")
+	settings.Type("id:settings.terminal.environment.row.1.value", "dev")
+	settings.Press("id:settings.terminal.project")
+	settings.Type("id:settings.terminal.tabName", "ProjectTerm")
+	settings.Press("id:settings.apply")
+	settings.Settle()
+
+	if got := readOnUI(app, func() string { return w.terminalPreferences.Get().TabName }); got != "" {
+		t.Fatalf("project-scoped TabName leaked into global: %q", got)
+	}
+	if got := readOnUI(app, func() string { return w.effectiveTerminalPreferences(root).TabName }); got != "ProjectTerm" {
+		t.Fatalf("effective project TabName = %q, want ProjectTerm", got)
+	}
+	if got := readOnUI(app, func() string { return w.terminalProjects.Get()[root].Environment }); got != "APP_ENV=dev" {
+		t.Fatalf("persisted Environment = %q, want APP_ENV=dev (empty row must be filtered)", got)
+	}
+	tomlData, err := os.ReadFile(filepath.Join(root, ".nativeidea", "settings.toml"))
+	if err != nil || !strings.Contains(string(tomlData), "ProjectTerm") {
+		t.Fatalf("expected .nativeidea/settings.toml with ProjectTerm, err=%v data=%q", err, string(tomlData))
+	}
+
+	// 5c. Code Style invalid regexp marker warning.
+	app.Post(func() { w.showSettingsPage(codeStyleSettingsPage) })
+	settings.WaitFor("id:settings.codeStyle.tab.formatter", uiWait)
+	settings.Press("id:settings.codeStyle.tab.formatter")
+	settings.WaitFor("id:settings.codeStyle.formatter.tagsEnabled", uiWait)
+	if !settings.Find("id:settings.codeStyle.formatter.tagsEnabled").Props.Checked {
+		settings.Press("id:settings.codeStyle.formatter.tagsEnabled")
+	}
+	settings.Press("id:settings.codeStyle.formatter.useRegexp")
+	settings.Clear("id:settings.codeStyle.formatter.offTag")
+	settings.Type("id:settings.codeStyle.formatter.offTag", "[unclosed")
+	settings.WaitFor("id:settings.codeStyle.formatter.regexpError", uiWait)
+	settings.Press("id:settings.reset")
+
+	// 5d. CMake cache variable name validation & :TYPE preservation.
+	app.Post(func() { w.showSettingsPage(cmakeSettingsPage) })
+	settings.WaitFor("id:settings.cmake.add", uiWait)
+	settings.Press("id:settings.cmake.add")
+	settings.Type("id:settings.cmake.cache.newName", "bad name=")
+	settings.WaitFor("id:settings.cmake.cache.nameError", uiWait)
+	settings.Clear("id:settings.cmake.cache.newName")
+	settings.Type("id:settings.cmake.cache.newName", "MY_FLAG:BOOL")
+	settings.Type("id:settings.cmake.cache.newValue", "ON")
+	settings.Press("id:settings.cmake.cache.add")
+	settings.WaitFor(`id:settings.cmake.cache.row.0 >> text:"MY_FLAG:BOOL"`, uiWait)
+	settings.Clear("id:settings.cmake.cache.newName")
+	settings.Type("id:settings.cmake.cache.newName", "MY_FLAG")
+	settings.Clear("id:settings.cmake.cache.newValue")
+	settings.Type("id:settings.cmake.cache.newValue", "OFF")
+	settings.Press("id:settings.cmake.cache.add")
+	settings.WaitFor(`id:settings.cmake.cache.row.0 >> text:"MY_FLAG:BOOL"`, uiWait)
+	settings.WaitFor(`id:settings.cmake.cache.row.0 >> text:"OFF"`, uiWait)
+
+	// 5e. Git Passwords production tracking via saveGitHubPRToken + async Forget.
+	app.Post(func() {
+		sess := newGitPRSession(w.cx)
+		_ = w.saveGitHubPRToken(sess, "git.acme.test", "secret-tok")
+		w.showSettingsPage(gitSettingsPage)
+	})
+	settings.WaitFor(`id:settings.git.passwords.row.0 >> text:"git.acme.test"`, uiWait)
+	settings.Press("id:settings.git.passwords.forget.0")
+	settings.WaitFor("id:settings.git.passwords.empty", uiWait)
 
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)

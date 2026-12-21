@@ -3,7 +3,11 @@ package workbench
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,13 +91,69 @@ type terminalProjectPreferences struct {
 }
 
 type terminalSettings struct {
-	application  terminalPreferences
-	project      terminalProjectPreferences
-	projectScope bool
+	application     terminalPreferences
+	projectApp      terminalPreferences
+	projectOverride bool
+	project         terminalProjectPreferences
+	envRows         []terminalEnvRow
+	projectScope    bool
+}
+
+func cloneTerminalSettings(s terminalSettings) terminalSettings {
+	s.envRows = slices.Clone(s.envRows)
+	return s
+}
+
+func terminalSettingsEqual(a, b terminalSettings) bool {
+	return a.application == b.application &&
+		a.projectApp == b.projectApp &&
+		a.projectOverride == b.projectOverride &&
+		a.project == b.project &&
+		a.projectScope == b.projectScope &&
+		slices.Equal(a.envRows, b.envRows)
+}
+
+func (s terminalSettings) activeApplication() terminalPreferences {
+	if s.projectScope {
+		return s.projectApp
+	}
+	return s.application
 }
 
 func (s terminalSettings) dirty(saved terminalSettings) bool {
-	return s.application != saved.application || s.project != saved.project
+	return s.application != saved.application ||
+		s.projectOverride != saved.projectOverride ||
+		(s.projectOverride && s.projectApp != saved.projectApp) ||
+		s.project != saved.project
+}
+
+func (w *workbench) effectiveTerminalPreferences(root string) terminalPreferences {
+	if root != "" && w.terminalProjectApps != nil {
+		if override, ok := w.terminalProjectApps.Get()[root]; ok {
+			return override
+		}
+	}
+	return w.terminalPreferences.Get()
+}
+
+func (w *workbench) terminalSettingsDraft(root string) terminalSettings {
+	global := w.terminalPreferences.Get()
+	projectApp := global
+	overridden := false
+	if root != "" && w.terminalProjectApps != nil {
+		if override, ok := w.terminalProjectApps.Get()[root]; ok {
+			projectApp = override
+			overridden = true
+		}
+	}
+	proj := w.terminalProjects.Get()[root]
+	return terminalSettings{
+		application:     global,
+		projectApp:      projectApp,
+		projectOverride: overridden,
+		project:         proj,
+		envRows:         parseTerminalEnvRows(proj.Environment),
+	}
 }
 
 var defaultTerminalPreferences = terminalPreferences{
@@ -139,6 +199,24 @@ type terminalEnvRow struct {
 	Value string
 }
 
+func sanitizeTerminalEnvName(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '=', '\r', '\n', '\x00':
+			return -1
+		default:
+			return r
+		}
+	}, name)
+}
+
+func sanitizeTerminalEnvValue(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", " ")
+	value = strings.ReplaceAll(value, "\r", " ")
+	value = strings.ReplaceAll(value, "\n", " ")
+	return strings.ReplaceAll(value, "\x00", "")
+}
+
 func parseTerminalEnvRows(raw string) []terminalEnvRow {
 	if raw == "" {
 		return nil
@@ -150,8 +228,15 @@ func parseTerminalEnvRows(raw string) []terminalEnvRow {
 			continue
 		}
 		name, value, ok := strings.Cut(trimmed, "=")
+		name = sanitizeTerminalEnvName(name)
+		value = sanitizeTerminalEnvValue(value)
 		if !ok {
-			rows = append(rows, terminalEnvRow{Name: trimmed})
+			if strings.TrimSpace(name) != "" {
+				rows = append(rows, terminalEnvRow{Name: name})
+			}
+			continue
+		}
+		if strings.TrimSpace(name) == "" {
 			continue
 		}
 		rows = append(rows, terminalEnvRow{Name: name, Value: value})
@@ -159,12 +244,25 @@ func parseTerminalEnvRows(raw string) []terminalEnvRow {
 	return rows
 }
 
+func compactTerminalEnvRows(rows []terminalEnvRow) []terminalEnvRow {
+	out := make([]terminalEnvRow, 0, len(rows))
+	for _, row := range rows {
+		name := strings.TrimSpace(sanitizeTerminalEnvName(row.Name))
+		if name == "" {
+			continue
+		}
+		out = append(out, terminalEnvRow{Name: name, Value: sanitizeTerminalEnvValue(row.Value)})
+	}
+	return out
+}
+
 func formatTerminalEnvRows(rows []terminalEnvRow) string {
-	if len(rows) == 0 {
+	clean := compactTerminalEnvRows(rows)
+	if len(clean) == 0 {
 		return ""
 	}
-	lines := make([]string, 0, len(rows))
-	for _, row := range rows {
+	lines := make([]string, 0, len(clean))
+	for _, row := range clean {
 		lines = append(lines, row.Name+"="+row.Value)
 	}
 	return strings.Join(lines, "\n")
@@ -182,20 +280,107 @@ func (p terminalProjectPreferences) environment() []string {
 }
 
 func quoteShellPath(path string) string {
+	return quoteShellPathForOS(path, runtime.GOOS)
+}
+
+func quoteShellPathForOS(path, goos string) string {
+	if goos == "windows" {
+		if !strings.ContainsAny(path, " \t\"") {
+			return path
+		}
+		return `"` + strings.ReplaceAll(path, `"`, `\"`) + `"`
+	}
 	if strings.ContainsAny(path, " \t\"'") {
 		return strconv.Quote(path)
 	}
 	return path
 }
 
-func (w *workbench) applyTerminalSettings(d *settingsDialog) error {
-	p := d.terminal.Get()
-	if shell := strings.TrimSpace(p.application.ShellPath); shell != "" {
-		args, err := parseRunArguments(shell)
-		if err != nil || len(args) == 0 {
-			return errors.New("invalid shell command")
+func writeTerminalProjectSettingsTOML(projectRoot string, proj terminalProjectPreferences, app *terminalPreferences) {
+	if projectRoot == "" {
+		return
+	}
+	if info, err := os.Stat(projectRoot); err != nil || !info.IsDir() {
+		return
+	}
+	dir := filepath.Join(projectRoot, ".nativeidea")
+	target := filepath.Join(dir, "settings.toml")
+	var existing []string
+	if raw, err := os.ReadFile(target); err == nil {
+		inTerminal := false
+		for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+				inTerminal = trimmed == "[terminal]"
+			}
+			if !inTerminal {
+				existing = append(existing, line)
+			}
+		}
+		for len(existing) > 0 && strings.TrimSpace(existing[len(existing)-1]) == "" {
+			existing = existing[:len(existing)-1]
 		}
 	}
+	var section []string
+	section = append(section, "[terminal]")
+	if dirVal := strings.TrimSpace(proj.Directory); dirVal != "" {
+		section = append(section, "start_directory = "+strconv.Quote(dirVal))
+	}
+	if env := formatTerminalEnvRows(parseTerminalEnvRows(proj.Environment)); env != "" {
+		section = append(section, "environment = "+strconv.Quote(env))
+	}
+	if app != nil {
+		if app.ShellPath != "" {
+			section = append(section, "shell_path = "+strconv.Quote(app.ShellPath))
+		}
+		if app.TabName != "" {
+			section = append(section, "tab_name = "+strconv.Quote(app.TabName))
+		}
+		section = append(section, fmt.Sprintf("use_editor_font = %t", app.UseEditorFont))
+		if app.FontFamily != "" {
+			section = append(section, "font_family = "+strconv.Quote(app.FontFamily))
+		}
+		if app.FontFallback != "" {
+			section = append(section, "font_fallback = "+strconv.Quote(app.FontFallback))
+		}
+		section = append(section, fmt.Sprintf("font_size = %d", app.FontSize))
+		section = append(section, fmt.Sprintf("max_fps = %d", app.MaxFPS))
+		section = append(section, fmt.Sprintf("cursor_blink = %t", app.CursorBlink))
+	}
+	if len(section) == 1 && len(existing) == 0 {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	var out strings.Builder
+	if len(existing) > 0 {
+		out.WriteString(strings.Join(existing, "\n"))
+		out.WriteString("\n\n")
+	}
+	if len(section) > 1 {
+		out.WriteString(strings.Join(section, "\n"))
+		out.WriteString("\n")
+	}
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, []byte(out.String()), 0o600); err == nil {
+		_ = os.Rename(tmp, target)
+	}
+}
+
+func (w *workbench) applyTerminalSettings(d *settingsDialog) error {
+	p := cloneTerminalSettings(d.terminal.Get())
+	for _, shell := range []string{strings.TrimSpace(p.application.ShellPath), strings.TrimSpace(p.projectApp.ShellPath)} {
+		if shell != "" {
+			args, err := parseRunArguments(shell)
+			if err != nil || len(args) == 0 {
+				return errors.New("invalid shell command")
+			}
+		}
+	}
+	p.envRows = compactTerminalEnvRows(p.envRows)
+	p.project.Environment = formatTerminalEnvRows(p.envRows)
+
 	if p.application != d.savedTerminal.application {
 		blinkChanged := p.application.CursorBlink != d.savedTerminal.application.CursorBlink
 		if err := w.terminalPreferences.Set(p.application); err != nil {
@@ -206,7 +391,30 @@ func (w *workbench) applyTerminalSettings(d *settingsDialog) error {
 			w.syncTerminalCursorBlink(p.application.CursorBlink)
 		}
 	}
-	if p.project != d.savedTerminal.project {
+	projectAppChanged := d.projectRoot != "" && (p.projectOverride != d.savedTerminal.projectOverride ||
+		(p.projectOverride && p.projectApp != d.savedTerminal.projectApp))
+	if projectAppChanged {
+		blinkChanged := p.projectApp.CursorBlink != d.savedTerminal.projectApp.CursorBlink
+		if err := w.terminalProjectApps.Update(func(old map[string]terminalPreferences) map[string]terminalPreferences {
+			next := make(map[string]terminalPreferences, len(old)+1)
+			maps.Copy(next, old)
+			if !p.projectOverride || p.projectApp == p.application {
+				delete(next, d.projectRoot)
+			} else {
+				next[d.projectRoot] = p.projectApp
+			}
+			return next
+		}); err != nil {
+			return err
+		}
+		d.savedTerminal.projectOverride = p.projectOverride && p.projectApp != p.application
+		d.savedTerminal.projectApp = p.projectApp
+		if blinkChanged {
+			w.syncTerminalCursorBlink(w.effectiveTerminalPreferences(d.projectRoot).CursorBlink)
+		}
+	}
+	projectChanged := p.project != d.savedTerminal.project
+	if projectChanged {
 		if err := w.terminalProjects.Update(func(old map[string]terminalProjectPreferences) map[string]terminalProjectPreferences {
 			next := make(map[string]terminalProjectPreferences, len(old)+1)
 			maps.Copy(next, old)
@@ -217,17 +425,44 @@ func (w *workbench) applyTerminalSettings(d *settingsDialog) error {
 		}
 		d.savedTerminal.project = p.project
 	}
+	if (projectChanged || projectAppChanged) && d.projectRoot != "" {
+		var appOverride *terminalPreferences
+		if p.projectOverride && p.projectApp != p.application {
+			copyApp := p.projectApp
+			appOverride = &copyApp
+		}
+		writeTerminalProjectSettingsTOML(d.projectRoot, p.project, appOverride)
+	}
+	d.savedTerminal.envRows = slices.Clone(p.envRows)
+	d.terminal.Set(p)
 	return nil
 }
 
 func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
+	readApp := func() terminalPreferences { return d.terminal.Get().activeApplication() }
 	edit := func(fn func(*terminalPreferences)) {
-		d.terminal.Update(func(p terminalSettings) terminalSettings { fn(&p.application); return p })
+		d.terminal.Update(func(p terminalSettings) terminalSettings {
+			p = cloneTerminalSettings(p)
+			if p.projectScope && d.projectRoot != "" {
+				if !p.projectOverride {
+					p.projectApp = p.application
+					p.projectOverride = true
+				}
+				fn(&p.projectApp)
+				p.projectOverride = p.projectApp != p.application
+			} else {
+				fn(&p.application)
+				if !p.projectOverride {
+					p.projectApp = p.application
+				}
+			}
+			return p
+		})
 	}
 	checkbox := func(id string, label func() string, flag func(*terminalPreferences) *bool) base.Checkbox {
 		return settingsCheckbox(cx, "settings.terminal."+id, label, func() bool {
-			p := d.terminal.Get().application
+			p := readApp()
 			return *flag(&p)
 		}, func(value bool) { edit(func(p *terminalPreferences) { *flag(p) = value }) })
 	}
@@ -238,10 +473,14 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			StyleFunc:   ui.Colored(role(cx, "textMuted")),
 		}
 	}
-	editorFont := func() bool { return d.terminal.Get().application.UseEditorFont }
+	editorFont := func() bool { return readApp().UseEditorFont }
 	readProject := func() terminalProjectPreferences { return d.terminal.Get().project }
 	editProject := func(fn func(*terminalProjectPreferences)) {
-		d.terminal.Update(func(p terminalSettings) terminalSettings { fn(&p.project); return p })
+		d.terminal.Update(func(p terminalSettings) terminalSettings {
+			p = cloneTerminalSettings(p)
+			fn(&p.project)
+			return p
+		})
 	}
 
 	// Load installed shells off the UI goroutine.
@@ -277,8 +516,8 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		}})
 
 	envSelected := core.NewSignal(cx, -1)
-	envRows := func() []terminalEnvRow { return parseTerminalEnvRows(readProject().Environment) }
-	envRowCount := core.NewSignal(cx, len(parseTerminalEnvRows(d.terminal.GetUntracked().project.Environment)))
+	envRows := func() []terminalEnvRow { return d.terminal.Get().envRows }
+	envRowCount := core.NewSignal(cx, len(d.terminal.GetUntracked().envRows))
 	cx.Effect(func() {
 		n := len(envRows())
 		if envRowCount.Get() != n {
@@ -289,16 +528,21 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		}
 	})
 	setEnvRows := func(rows []terminalEnvRow) {
-		editProject(func(p *terminalProjectPreferences) { p.Environment = formatTerminalEnvRows(rows) })
+		d.terminal.Update(func(p terminalSettings) terminalSettings {
+			p = cloneTerminalSettings(p)
+			p.envRows = slices.Clone(rows)
+			p.project.Environment = formatTerminalEnvRows(p.envRows)
+			return p
+		})
 	}
 	addEnvRow := func() {
-		rows := append(envRows(), terminalEnvRow{})
+		rows := append(slices.Clone(envRows()), terminalEnvRow{})
 		setEnvRows(rows)
 		envRowCount.Set(len(rows))
 		envSelected.Set(len(rows) - 1)
 	}
 	removeEnvRow := func() {
-		rows := envRows()
+		rows := slices.Clone(envRows())
 		idx := envSelected.Get()
 		if idx < 0 || idx >= len(rows) {
 			return
@@ -383,9 +627,9 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 						},
 						OnFocus: func() { envSelected.Set(idx) },
 						OnChange: func(v string) {
-							r := envRows()
+							r := slices.Clone(envRows())
 							if idx < len(r) {
-								r[idx].Name = v
+								r[idx].Name = sanitizeTerminalEnvName(v)
 								setEnvRows(r)
 							}
 						},
@@ -409,9 +653,9 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 						},
 						OnFocus: func() { envSelected.Set(idx) },
 						OnChange: func(v string) {
-							r := envRows()
+							r := slices.Clone(envRows())
 							if idx < len(r) {
-								r[idx].Value = v
+								r[idx].Value = sanitizeTerminalEnvValue(v)
 								setEnvRows(r)
 							}
 						},
@@ -487,18 +731,18 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 				}
 				return codeFont
 			}
-			return d.terminal.Get().application.FontFamily
+			return readApp().FontFamily
 		},
 		func(text string) { edit(func(p *terminalPreferences) { p.FontFamily = text }) },
 		func() []editorFontFamily {
 			available := families.Get()
-			if !d.terminal.Get().application.FontProportional {
+			if !readApp().FontProportional {
 				return slices.DeleteFunc(slices.Clone(available), func(f editorFontFamily) bool { return !f.fixed })
 			}
 			return available
 		}, editorFont, loading.Get, refresh)
 	onlyMono := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.terminal.mono", tr.SettingsEditorOnlyMonospaced,
-		func() bool { return !d.terminal.Get().application.FontProportional },
+		func() bool { return !readApp().FontProportional },
 		func(on bool) { edit(func(p *terminalPreferences) { p.FontProportional = !on }) }), editorFont)
 	fallbackPicker := settingsFontFamilyControlWithPlaceholder(cx, "settings.terminal.fallback", tr.SettingsFallbackFont,
 		func() string {
@@ -509,7 +753,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			}
 			return tr.SettingsNone()
 		},
-		func() string { return d.terminal.Get().application.FontFallback },
+		func() string { return readApp().FontFallback },
 		func(text string) { edit(func(p *terminalPreferences) { p.FontFallback = text }) },
 		families.Get, func() bool { return false }, loading.Get, refresh)
 
@@ -542,7 +786,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 				if editorFont() {
 					return d.editorFont.Get().value().Size
 				}
-				return d.terminal.Get().application.FontSize
+				return readApp().FontSize
 			},
 			func(value int) { edit(func(p *terminalPreferences) { p.FontSize = value }) }, editorFont),
 		core.Text{Content: "px", StyleFunc: ui.Colored(role(cx, "textMuted"))},
@@ -553,7 +797,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			TestID: "settings.terminal.lineHeight", LabelFunc: tr.SettingsEditorLineHeight,
 			Min: 0.5, Max: 3.0, Step: 0.1, HideSteppers: true,
 			Style:    core.Style{Width: core.Pt(72), Height: core.Pt(28)},
-			Value:    func() float64 { return d.terminal.Get().application.lineHeight() },
+			Value:    func() float64 { return readApp().lineHeight() },
 			OnChange: func(v float64) { edit(func(p *terminalPreferences) { p.LineHeight = v }) },
 		},
 	}}
@@ -563,7 +807,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			TestID: "settings.terminal.columnWidth", LabelFunc: tr.SettingsTerminalColumnWidth,
 			Min: 0.5, Max: 2.0, Step: 0.1, HideSteppers: true,
 			Style:    core.Style{Width: core.Pt(72), Height: core.Pt(28)},
-			Value:    func() float64 { return d.terminal.Get().application.columnWidth() },
+			Value:    func() float64 { return readApp().columnWidth() },
 			OnChange: func(v float64) { edit(func(p *terminalPreferences) { p.ColumnWidth = v }) },
 		},
 	}}
@@ -584,7 +828,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		LabelFunc:       tr.SettingsTerminalShell,
 		PlaceholderFunc: shellPlaceholder,
 		NoAutoCorrect:   true,
-		Value:           func() string { return d.terminal.Get().application.ShellPath },
+		Value:           func() string { return readApp().ShellPath },
 		OnChange:        func(value string) { edit(func(p *terminalPreferences) { p.ShellPath = value }) },
 		Style: core.Style{
 			Width: core.Pt(300), MaxWidth: core.Pct(100), Height: core.Pt(28),
@@ -596,7 +840,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 	shellMenuBtn := iconButton(cx, "settings.terminal.shell.menu", tr.SettingsTerminalInstalledShells, icons.ChevronDown, 26, func() {})
 	shellMenuBtn.Disabled = func() bool { return len(shells.Get()) == 0 }
 	shellMenu := menuButton(shellMenuBtn, func() []desktop.MenuItem {
-		current := d.terminal.Get().application.ShellPath
+		current := readApp().ShellPath
 		list := shells.Get()
 		items := make([]desktop.MenuItem, 0, len(list))
 		for _, p := range list {
@@ -630,7 +874,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		LabelFunc:       tr.SettingsTerminalDefaultTabName,
 		PlaceholderFunc: tr.SettingsTerminalLocal,
 		NoAutoCorrect:   true,
-		Value:           func() string { return d.terminal.Get().application.TabName },
+		Value:           func() string { return readApp().TabName },
 		OnChange:        func(value string) { edit(func(p *terminalPreferences) { p.TabName = value }) },
 		Style: core.Style{
 			Width: core.Pt(300), MaxWidth: core.Pct(100), Height: core.Pt(28),
@@ -649,7 +893,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			tr.SettingsGitFetchTagsNever,
 		},
 		selected: func() int {
-			if idx := slices.Index(appTitleValues, d.terminal.Get().application.appTitleAsTabName()); idx >= 0 {
+			if idx := slices.Index(appTitleValues, readApp().appTitleAsTabName()); idx >= 0 {
 				return idx
 			}
 			return 0
@@ -690,14 +934,14 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			keybindingsLink,
 		}},
 		settingsCheckbox(cx, "settings.terminal.shellIntegration", tr.SettingsTerminalShellIntegration,
-			func() bool { return !d.terminal.Get().application.DisableIntegration },
+			func() bool { return !readApp().DisableIntegration },
 			func(on bool) { edit(func(p *terminalPreferences) { p.DisableIntegration = !on }) }),
 		settingsCheckbox(cx, "settings.terminal.linkHighlight", tr.SettingsTerminalLinkHighlight,
-			func() bool { return !d.terminal.Get().application.NoLinkHighlight },
+			func() bool { return !readApp().NoLinkHighlight },
 			func(on bool) { edit(func(p *terminalPreferences) { p.NoLinkHighlight = !on }) }),
 		settingsCheckboxHint(cx,
 			settingsCheckbox(cx, "settings.terminal.runCommandsUsingIde", tr.SettingsTerminalRunCommandsUsingIDE,
-				func() bool { return !d.terminal.Get().application.DisableRunCommandsUsingIDE },
+				func() bool { return !readApp().DisableRunCommandsUsingIDE },
 				func(on bool) { edit(func(p *terminalPreferences) { p.DisableRunCommandsUsingIDE = !on }) }),
 			tr.SettingsTerminalRunCommandsUsingIDEHint),
 	}
@@ -723,7 +967,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 			tr.SettingsTerminalMaxFPS10,
 			tr.SettingsTerminalMaxFPS5,
 		},
-		selected: func() int { return d.terminal.Get().application.maxFPSOptionIndex() },
+		selected: func() int { return readApp().maxFPSOptionIndex() },
 		choose:   func(idx int) { edit(func(p *terminalPreferences) { p.MaxFPS = fpsValues[idx] }) },
 	})
 	maxFPSField := labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalMaxFPS),
@@ -738,7 +982,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		options: []func() string{tr.SettingsTerminalBlock, tr.SettingsTerminalUnderline, tr.SettingsTerminalVertical},
 		selected: func() int {
 			for index, shape := range shapes {
-				if d.terminal.Get().application.Cursor == shape {
+				if readApp().Cursor == shape {
 					return index
 				}
 			}

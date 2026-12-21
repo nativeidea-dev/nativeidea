@@ -284,6 +284,22 @@ func (w *workbench) builtInEditorSchemeWithAttributes(id string, setting appeara
 	return scheme
 }
 
+func cloneImportedEditorScheme(scheme importedEditorScheme) importedEditorScheme {
+	scheme.Colors = maps.Clone(scheme.Colors)
+	scheme.Attributes = maps.Clone(scheme.Attributes)
+	scheme.DefaultColors = maps.Clone(scheme.DefaultColors)
+	scheme.DefaultAttributes = maps.Clone(scheme.DefaultAttributes)
+	return scheme
+}
+
+func cloneEditorSchemes(schemes map[string]importedEditorScheme) map[string]importedEditorScheme {
+	cloned := make(map[string]importedEditorScheme, len(schemes))
+	for id, scheme := range schemes {
+		cloned[id] = cloneImportedEditorScheme(scheme)
+	}
+	return cloned
+}
+
 func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog, pageScope string) core.Node {
 	tr := locales.For(cx)
 	selectedScope := core.NewSignal(cx, "General")
@@ -309,8 +325,10 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 				}
 				scheme = w.builtInEditorSchemeWithAttributes(id, setting, tr)
 			}
-			scheme = normalizeImportedEditorScheme(scheme)
-			scheme.Attributes = maps.Clone(scheme.Attributes)
+			scheme = cloneImportedEditorScheme(normalizeImportedEditorScheme(scheme))
+			if scheme.Attributes == nil {
+				scheme.Attributes = make(map[string]editorSchemeAttribute)
+			}
 			if scheme.Colors == nil {
 				scheme.Colors = make(map[string]core.Color)
 			}
@@ -326,7 +344,7 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 					scheme.Colors["editorSurface"] = attribute.Background
 				}
 			}
-			schemes = maps.Clone(schemes)
+			schemes = cloneEditorSchemes(schemes)
 			schemes[id] = scheme
 			return schemes
 		})
@@ -338,12 +356,12 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 			if !ok {
 				return schemes
 			}
-			schemes = maps.Clone(schemes)
+			schemes = cloneEditorSchemes(schemes)
 			if _, builtIn := editorSchemeFromID(id); builtIn {
 				delete(schemes, id)
 				return schemes
 			}
-			schemes[id] = resetImportedEditorScheme(scheme)
+			schemes[id] = resetImportedEditorScheme(cloneImportedEditorScheme(scheme))
 			return schemes
 		})
 	}

@@ -74,7 +74,7 @@ func TestJavaSDKSettingsDiscoverySelectionAndValidation(t *testing.T) {
 
 	open := func() *nsgotest.Surface {
 		settings := openSettingsSearchResult(t, app, "Project JDK", "Java")
-		settings.WaitFor("id:settings.java.home", uiWait)
+		settings.WaitFor("id:settings.java.sdk", uiWait)
 		return settings
 	}
 
@@ -83,8 +83,11 @@ func TestJavaSDKSettingsDiscoverySelectionAndValidation(t *testing.T) {
 		return strings.Contains(settings.Find("id:settings.java.status").Text, "21.0.5")
 	})
 
-	// Invalid JDK reports validation error; Cancel discards changes.
-	settings.Type("id:settings.java.home", invalidJRE)
+	// Invalid JDK selected via Browse reports validation error; Cancel discards changes.
+	app.PickDirectories = func(nsgotest.DirectoryPick) []core.Directory {
+		return []core.Directory{{Path: invalidJRE}}
+	}
+	settings.Press("id:settings.java.home.browse")
 	settings.WaitUntil(uiWait, func() bool {
 		return strings.Contains(settings.Find("id:settings.java.status").Text, "Invalid JDK")
 	})
@@ -94,9 +97,10 @@ func TestJavaSDKSettingsDiscoverySelectionAndValidation(t *testing.T) {
 		t.Fatalf("Cancel persisted JDK home: %q", gotHome)
 	}
 
-	// Valid JDK applies and persists across reopen.
+	// Valid JDK selected from SDK picker applies and persists across reopen.
 	settings = open()
-	settings.Type("id:settings.java.home", jdk17)
+	settings.Press("id:settings.java.sdk")
+	settings.Press(`role:menuitemradio /17\.0\.12/`)
 	settings.WaitUntil(uiWait, func() bool {
 		return strings.Contains(settings.Find("id:settings.java.status").Text, "17.0.12")
 	})
@@ -108,14 +112,15 @@ func TestJavaSDKSettingsDiscoverySelectionAndValidation(t *testing.T) {
 	waitSettingsWindowClosed(app)
 
 	settings = open()
-	if got := settings.Find("id:settings.java.home").Text; got != jdk17 {
-		t.Fatalf("Reopen JDK home = %q, want %q", got, jdk17)
-	}
-	settings.Type("id:settings.java.home", jdk21)
+	settings.WaitUntil(uiWait, func() bool {
+		return strings.Contains(settings.Find("id:settings.java.status").Text, "17.0.12")
+	})
+	settings.Press("id:settings.java.sdk")
+	settings.Press(`role:menuitemradio /21\.0\.5/`)
 	settings.Press("id:settings.reset")
-	if got := settings.Find("id:settings.java.home").Text; got != jdk17 {
-		t.Fatalf("Reset JDK home = %q, want %q", got, jdk17)
-	}
+	settings.WaitUntil(uiWait, func() bool {
+		return strings.Contains(settings.Find("id:settings.java.status").Text, "17.0.12")
+	})
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 }
