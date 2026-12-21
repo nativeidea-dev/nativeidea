@@ -1160,6 +1160,14 @@ func (w *workbench) focusProject() {
 
 func (w *workbench) reason(err error) string {
 	tr := locales.For(w.cx)
+	var mavenErr *workspace.MavenNotFoundError
+	if errors.As(err, &mavenErr) {
+		checked := strings.Join(mavenErr.Checked, ", ")
+		if mavenErr.IsDaemon {
+			return tr.MavenDaemonNotFound(checked)
+		}
+		return tr.MavenNotFound(checked)
+	}
 	switch {
 	case errors.Is(err, workspace.ErrText):
 		return tr.Utf8Required()

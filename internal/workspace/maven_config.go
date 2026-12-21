@@ -287,7 +287,25 @@ func ResolveEffectiveMavenLocalRepository(projectRoot string, settings MavenExec
 
 	mavenHome := expand(settings.Home)
 	if mavenHome == "" {
-		mavenHome = expand(os.Getenv("M2_HOME"))
+		for _, candidate := range collectEnvValues("MAVEN_HOME", nil, os.Environ(), LoginShellEnv()) {
+			if c := expand(candidate); c != "" && dirExists(c) {
+				mavenHome = c
+				break
+			}
+		}
+	}
+	if mavenHome == "" {
+		for _, candidate := range collectEnvValues("M2_HOME", nil, os.Environ(), LoginShellEnv()) {
+			if c := expand(candidate); c != "" && dirExists(c) {
+				mavenHome = c
+				break
+			}
+		}
+	}
+	if mavenHome == "" {
+		if resolved, err := ResolveMaven(MavenResolveOptions{ProjectRoot: projectRoot}); err == nil && resolved.Home != "" {
+			mavenHome = resolved.Home
+		}
 	}
 	if mavenHome != "" {
 		globalSettings := filepath.Join(mavenHome, "conf", "settings.xml")

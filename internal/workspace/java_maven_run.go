@@ -473,13 +473,13 @@ func (f *Folder) RunMavenJavaApplication(ctx context.Context, opts MavenJavaRunO
 		if dirErr != nil {
 			return dirErr
 		}
-		mvnCmdPath, cmdErr := f.mavenCommand(mvnSettings, mvnExec, filepath.Clean(mvnDirRel), mvnWorkDir, opts.Environment)
+		resolvedMaven, cmdErr := f.resolveMavenCommand(mvnSettings, mvnExec, filepath.Clean(mvnDirRel), mvnWorkDir, opts.Environment)
 		if cmdErr != nil {
 			return cmdErr
 		}
-		mvnCmd := exec.CommandContext(ctx, mvnCmdPath, mvnArgs...)
+		mvnCmd := exec.CommandContext(ctx, resolvedMaven.Executable, mvnArgs...)
 		mvnCmd.Dir = mvnWorkDir
-		mvnCmd.Env = mavenEnvironment(mvnCmd.Environ(), mvnSettings, opts.Environment)
+		mvnCmd.Env = mavenEnvironmentWithResolved(mvnCmd.Environ(), mvnSettings, resolvedMaven, opts.Environment)
 		if runErr := runTaskCommandWithTerminationTimeout(ctx, mvnCmd, false, opts.OutputEncoding, grace, emit); runErr != nil {
 			return runErr
 		}

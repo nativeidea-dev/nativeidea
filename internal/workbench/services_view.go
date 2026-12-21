@@ -727,6 +727,11 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 	svc.tomcatLogs.Set("")
 	svc.tomcatStatus.Set(locales.For(w.cx).ServicesTomcatStarting(cfg.Name))
 	rootPath := tree.root.Path
+	mvnPrefs := w.effectiveMavenExecutionSettings(rootPath)
+	mvnPrefs.RunnerJRE = w.effectiveJavaJDKForRoot(rootPath, mvnPrefs.RunnerJRE)
+	gradleSettings := w.effectiveGradleExecutionSettings(rootPath)
+	jdkHome := w.effectiveJavaJDKForRoot(rootPath, mvnPrefs.RunnerJRE)
+	encoding := w.effectiveConsolePreferences(rootPath).Encoding
 
 	appendLog := func(line string) {
 		w.cx.Post(func() {
@@ -751,20 +756,36 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 			})
 		}()
 
-		// 1. Optional before-launch Maven/Gradle task.
+		// 1. Optional before-launch Maven/Gradle task using unified resolvers and enriched env.
 		if exe, args, err := workspace.BuildTomcatBeforeLaunchCommand(cfg, rootPath); err != nil {
-			w.cx.Post(func() { svc.tomcatError.Set(err.Error()) })
+			w.cx.Post(func() { svc.tomcatError.Set(w.reason(err)) })
 			return
 		} else if exe != "" {
-			appendLog("$ " + exe + " " + strings.Join(args, " "))
-			buildCmd := exec.CommandContext(ctx, exe, args...)
-			buildCmd.Dir = rootPath
-			out, buildErr := buildCmd.CombinedOutput()
-			if len(out) > 0 {
-				appendLog(strings.TrimSpace(string(out)))
+			tool := strings.ToLower(strings.TrimSpace(cfg.BeforeLaunchTool))
+			emitLog := func(ev workspace.GoEvent) {
+				if text := strings.TrimRight(ev.Output, "\r\n"); text != "" {
+					appendLog(text)
+				}
+			}
+			var buildErr error
+			switch tool {
+			case "maven":
+				buildErr = tree.root.RunMaven(ctx, mvnPrefs, exe, args, ".", cfg.Env, encoding, emitLog)
+			case "gradle":
+				buildErr = tree.root.RunGradle(ctx, gradleSettings, exe, args, ".", cfg.Env, encoding, emitLog)
+			default:
+				appendLog("$ " + exe + " " + strings.Join(args, " "))
+				buildCmd := exec.CommandContext(ctx, exe, args...)
+				buildCmd.Dir = rootPath
+				buildCmd.Env = workspace.EnrichSubprocessEnv(os.Environ(), cfg.Env, workspace.SubprocessEnvOptions{PreferredJDKHome: jdkHome})
+				out, err := buildCmd.CombinedOutput()
+				if len(out) > 0 {
+					appendLog(strings.TrimSpace(string(out)))
+				}
+				buildErr = err
 			}
 			if buildErr != nil {
-				w.cx.Post(func() { svc.tomcatError.Set(buildErr.Error()) })
+				w.cx.Post(func() { svc.tomcatError.Set(w.reason(buildErr)) })
 				return
 			}
 		}
@@ -788,7 +809,7 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 		appendLog("$ " + exe + " " + strings.Join(args, " "))
 		cmd := exec.CommandContext(ctx, exe, args...)
 		cmd.Dir = rootPath
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = workspace.EnrichSubprocessEnv(os.Environ(), env, workspace.SubprocessEnvOptions{PreferredJDKHome: jdkHome})
 		pr, pw := io.Pipe()
 		cmd.Stdout = pw
 		cmd.Stderr = pw

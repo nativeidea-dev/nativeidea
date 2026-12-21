@@ -16,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo/updater"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nativeidea-dev/nativeidea/resources"
 )
@@ -528,6 +529,7 @@ func (w *workbench) routeSystemPaths(dirs, files []string) {
 
 // Run opens the NativeIDEA application and its first window.
 func Run() {
+	workspace.WarmLoginShellEnv()
 	_ = updater.Configure(updater.Config{
 		Channels: map[string][]string{
 			"nightly": {"beta", ""},
