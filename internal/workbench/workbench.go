@@ -399,6 +399,8 @@ type workbench struct {
 	branchExpansion              *core.Persisted[map[string][]string]
 	branchPopupOptions           *core.Persisted[gitBranchPopupOptions]
 	recentBranches               *core.Persisted[map[string][]string]
+	favoriteBranches             *core.Persisted[map[string][]string]
+	syncCommitsDialog            *gitSyncCommitsDialog
 	bookmarks                    *core.Persisted[map[string][]sourceBookmark]
 	recentFiles                  *core.Persisted[map[string][]string]
 	recentFilesCache             map[string][]string
@@ -561,6 +563,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 		branchExpansion:            core.NewPersisted(cx, "gitBranchExpansion", map[string][]string{}, core.PersistOptions{}),
 		branchPopupOptions:         persistedGitBranchPopupOptions(cx),
 		recentBranches:             core.NewPersisted(cx, "gitRecentBranches", map[string][]string{}, core.PersistOptions{}),
+		favoriteBranches:           core.NewPersisted(cx, "gitFavoriteBranches", map[string][]string{}, core.PersistOptions{}),
 		bookmarks:                  core.NewPersisted(cx, "bookmarks", map[string][]sourceBookmark{}, core.PersistOptions{}),
 		recentFiles:                core.NewPersisted(cx, "recentFiles", map[string][]string{}, core.PersistOptions{}),
 		recent:                     core.NewPersisted(cx, "recentProjects", []string{}, core.PersistOptions{}),
