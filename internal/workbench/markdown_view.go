@@ -54,14 +54,13 @@ type markdownState struct {
 	sourceScrollTarget   *core.Points
 	lastSourceScroll     core.Points
 	pendingPosition      *editor.Position
-	search               *textview.Search
 	findOpen             *core.Signal[bool]
 	findQuery            *core.Signal[string]
 	caseSensitive        *core.Signal[bool]
 	wholeWord            *core.Signal[bool]
 	regex                *core.Signal[bool]
-	regexResults         *core.Signal[*markdown.Matches]
-	regexIndex           *core.Signal[int]
+	findResults          *core.Signal[*markdown.Matches]
+	findIndex            *core.Signal[int]
 	findComposing        *core.Signal[bool]
 	findRef              core.Ref
 	selected             *core.Signal[string]
@@ -76,11 +75,11 @@ func newMarkdownState(cx *core.Scope, mode markdownMode) *markdownState {
 	return &markdownState{
 		mode: core.NewSignal(cx, mode), doc: core.NewSignal(cx, (*markdown.Document)(nil)),
 		preferPreview: core.NewSignal(cx, mode == markdownPreview),
-		blocks:        map[int]*core.Ref{}, tableRows: map[markdownTableRow]*core.Ref{}, search: textview.NewSearch(cx),
+		blocks:        map[int]*core.Ref{}, tableRows: map[markdownTableRow]*core.Ref{},
 		findOpen: core.NewSignal(cx, false), findQuery: core.NewSignal(cx, ""),
 		caseSensitive: core.NewSignal(cx, false), wholeWord: core.NewSignal(cx, false),
-		regex: core.NewSignal(cx, false), regexResults: core.NewSignal(cx, (*markdown.Matches)(nil)),
-		regexIndex: core.NewSignal(cx, 0), findComposing: core.NewSignal(cx, false),
+		regex: core.NewSignal(cx, false), findResults: core.NewSignal(cx, (*markdown.Matches)(nil)),
+		findIndex: core.NewSignal(cx, 0), findComposing: core.NewSignal(cx, false),
 		selected: core.NewSignal(cx, ""), sourceSelection: core.NewSignal(cx, ""),
 		zoom: core.NewSignal(cx, core.Points(0)),
 	}
@@ -312,28 +311,24 @@ func (w *workbench) markdownPreviewView(cx *core.Scope, b *buffer) core.Node {
 		doc := m.doc.Get()
 		findRequest++
 		request := findRequest
-		m.regexResults.Set(nil)
-		if !open {
-			m.search.Close()
+		m.findResults.Set(nil)
+		if !open || q.Text == "" || doc == nil {
 			return
 		}
-		if q.Regex && q.Text != "" && doc != nil {
-			m.search.Close()
-			ctx := cx.Context()
-			go func() {
-				result := markdown.Scan(ctx, doc, q, 1000)
-				cx.Post(func() {
-					if findRequest == request {
-						m.regexIndex.Set(0)
-						m.regexResults.Set(result)
+		reveal := m.findOpen.Get()
+		ctx := cx.Context()
+		go func() {
+			result := markdown.Scan(ctx, doc, q, 1000)
+			cx.Post(func() {
+				if findRequest == request {
+					m.findIndex.Set(0)
+					m.findResults.Set(result)
+					if reveal && result != nil && len(result.Hits) > 0 {
+						m.revealBlock(result.Hits[0].Row)
 					}
-				})
-			}()
-			return
-		}
-		m.search.SetQuery(q.Text)
-		m.search.SetOptions(textview.FindOptions{CaseSensitive: q.Case, WholeWord: q.Words})
-		m.search.Open()
+				}
+			})
+		}()
 	})
 	blocks := func() []int {
 		if doc := m.doc.Get(); doc != nil {
@@ -398,8 +393,8 @@ func (w *workbench) markdownPreviewView(cx *core.Scope, b *buffer) core.Node {
 								if result := selectionMatches.Get(); result != nil && result.Doc == d {
 									rendered = result.MarkDocument(rendered, i, selectionColors())
 								}
-								if result := m.regexResults.Get(); result != nil && result.Doc == d {
-									rendered = result.MarkDocument(rendered, i, markdownFindColors(cx.Palette(), m.regexIndex.Get()))
+								if result := m.findResults.Get(); result != nil && result.Doc == d && result.HasRow(i) {
+									rendered = result.MarkDocument(rendered, i, markdownFindColors(cx.Palette(), m.findIndex.Get()))
 								}
 								if len(rendered.Blocks) == 1 && i < len(d.Spans) && d.Spans[i].Kind == "table" {
 									if table, ok := rendered.Blocks[0].(textview.Table); ok && len(table.Rows)+2 == d.Spans[i].End-d.Spans[i].Start {
@@ -409,13 +404,13 @@ func (w *workbench) markdownPreviewView(cx *core.Scope, b *buffer) core.Node {
 								return rendered
 							}, nil)
 							view := ui.TextView{TestID: "markdown-block", DocumentFunc: document.Get,
-								Search: m.search, Selectable: true, Highlighter: func(code textview.CodeBlock) []textview.Highlight {
+								Selectable: true, Highlighter: func(code textview.CodeBlock) []textview.Highlight {
 									highlights := highlighter(code)
 									if result := selectionMatches.Get(); result != nil && result.Doc == m.doc.Get() {
 										highlights = result.MarkCode(code, i, highlights, selectionColors())
 									}
-									if result := m.regexResults.Get(); result != nil && result.Doc == m.doc.Get() {
-										return result.MarkCode(code, i, highlights, markdownFindColors(cx.Palette(), m.regexIndex.Get()))
+									if result := m.findResults.Get(); result != nil && result.Doc == m.doc.Get() && result.HasRow(i) {
+										return result.MarkCode(code, i, highlights, markdownFindColors(cx.Palette(), m.findIndex.Get()))
 									}
 									return highlights
 								},
@@ -671,20 +666,10 @@ func (m *markdownState) stepFind(direction int) {
 	if m.findComposing.Get() {
 		return
 	}
-	if m.regex.Get() {
-		if result := m.regexResults.Get(); result != nil && len(result.Hits) > 0 {
-			index := (m.regexIndex.Get() + direction + len(result.Hits)) % len(result.Hits)
-			m.regexIndex.Set(index)
-			if ref := m.blocks[result.Hits[index].Row]; ref != nil {
-				ref.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest})
-			}
-		}
-		return
-	}
-	if direction > 0 {
-		m.search.Next()
-	} else {
-		m.search.Previous()
+	if result := m.findResults.Get(); result != nil && len(result.Hits) > 0 {
+		index := (m.findIndex.Get() + direction + len(result.Hits)) % len(result.Hits)
+		m.findIndex.Set(index)
+		m.revealBlock(result.Hits[index].Row)
 	}
 }
 
@@ -735,18 +720,15 @@ func (w *workbench) markdownFindBar(cx *core.Scope, b *buffer) core.Node {
 			OnCompositionChange: func(e core.Composition) { m.findComposing.Set(e.Composing) }, Style: fill},
 		matchCase, words, regex,
 		core.Text{TestID: "markdown-find-count", ContentFunc: func() string {
-			if m.regex.Get() {
-				if r := m.regexResults.Get(); r != nil {
-					if r.Invalid {
-						return tr.InvalidRegularExpression()
-					}
-					if len(r.Hits) > 0 {
-						return fmt.Sprintf("%d/%d", m.regexIndex.Get()+1, len(r.Hits))
-					}
+			if r := m.findResults.Get(); r != nil {
+				if r.Invalid {
+					return tr.InvalidRegularExpression()
 				}
-				return "0/0"
+				if len(r.Hits) > 0 {
+					return fmt.Sprintf("%d/%d", m.findIndex.Get()+1, len(r.Hits))
+				}
 			}
-			return fmt.Sprintf("%d/%d", m.search.Selected(), m.search.Count())
+			return "0/0"
 		}, Style: core.Style{FontSize: labelSize}},
 		button("markdown-find.previous", tr.FindPreviousOccurrence, icons.Up, func() { m.stepFind(-1) }),
 		button("markdown-find.next", tr.FindNextOccurrence, icons.Down, func() { m.stepFind(1) }),

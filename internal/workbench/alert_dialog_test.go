@@ -70,14 +70,23 @@ func TestWorkbenchAlertDialogConfirmCancelAndKeyboard(t *testing.T) {
 		t.Fatalf("chosen action = %d, want 2", chosen)
 	}
 
-	// 4. Info dialog (About NativeIDEA) renders in NSGo ui.Dialog and closes on OK or Escape.
-	app.Post(func() { w.showAboutDialog(w.cx) })
+	// 4. Info dialog renders in NSGo ui.Dialog and closes on OK without using OS alerts.
+	app.Post(func() { w.openInfoDialog("Notice", "Operation completed.", "") })
 	app.WaitFor("id:"+workbenchAlertDialogID, uiWait)
 	if alerts := app.Alerts(); len(alerts) != 0 {
-		t.Fatalf("About dialog used OS alert %+v", alerts)
+		t.Fatalf("Info dialog used OS alert %+v", alerts)
 	}
 	app.Press("id:workbench.alert.action.0")
 	app.WaitForGone("id:"+workbenchAlertDialogID, uiWait)
+
+	// 5. About NativeIDEA renders in the custom NSGo dialog and closes on OK without using OS alerts.
+	app.Post(func() { w.showAboutDialog(w.cx) })
+	app.WaitFor("id:about.dialog", uiWait)
+	if alerts := app.Alerts(); len(alerts) != 0 {
+		t.Fatalf("About dialog used OS alert %+v", alerts)
+	}
+	app.Press("id:about.ok")
+	app.WaitForGone("id:about.dialog", uiWait)
 	if nsgotest.Target() != "" {
 		app.Settle()
 	}

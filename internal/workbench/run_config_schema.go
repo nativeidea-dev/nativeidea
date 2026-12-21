@@ -2280,6 +2280,36 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 			{Key: "bundler", Label: locales.Messages.RunConfigFieldBundler, Control: rcFieldCheckbox},
 			{Key: "command", Label: locales.Messages.RunConfigFieldLauncher, Mono: true},
 		},
+		Hydrate: func(c goRunConfig) map[string]string {
+			p := maps.Clone(c.Params)
+			if p == nil {
+				p = map[string]string{}
+			}
+			if p["script"] == "" {
+				if args, err := parseRunArguments(c.ArgumentsText); err == nil && len(args) > 0 {
+					i := 0
+					if len(args) >= 2 && args[0] == "exec" && args[1] == "ruby" {
+						p["bundler"] = "true"
+						i = 2
+					}
+					var rubyArgs []string
+					for i < len(args) && strings.HasPrefix(args[i], "-") {
+						rubyArgs = append(rubyArgs, args[i])
+						i++
+					}
+					if i < len(args) {
+						p["script"] = args[i]
+						if len(rubyArgs) > 0 && p["rubyArgs"] == "" {
+							p["rubyArgs"] = formatRunArguments(rubyArgs)
+						}
+						if i+1 < len(args) && p["scriptArgs"] == "" {
+							p["scriptArgs"] = formatRunArguments(args[i+1:])
+						}
+					}
+				}
+			}
+			return p
+		},
 		Apply: func(c *goRunConfig, p map[string]string) {
 			c.Params = maps.Clone(p)
 			var args []string
@@ -2458,6 +2488,36 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 			{Key: "programArgs", Label: locales.Messages.RunProgramArguments, Mono: true},
 			{Key: "watch", Label: locales.Messages.RunConfigFieldDotnetWatch, Control: rcFieldCheckbox},
 		},
+		Hydrate: func(c goRunConfig) map[string]string {
+			p := maps.Clone(c.Params)
+			if p == nil {
+				p = map[string]string{}
+			}
+			if p["project"] == "" {
+				if args, err := parseRunArguments(c.ArgumentsText); err == nil && len(args) > 0 {
+					for i := 0; i < len(args); i++ {
+						if args[i] == "--project" && i+1 < len(args) {
+							p["project"] = args[i+1]
+							break
+						}
+						if rest, ok := strings.CutPrefix(args[i], "--project="); ok {
+							p["project"] = rest
+							break
+						}
+					}
+					if p["project"] == "" {
+						for _, arg := range args {
+							if arg == "run" || arg == "watch" || arg == "--" || strings.HasPrefix(arg, "-") {
+								continue
+							}
+							p["project"] = arg
+							break
+						}
+					}
+				}
+			}
+			return p
+		},
 		Apply: func(c *goRunConfig, p map[string]string) {
 			c.Params = maps.Clone(p)
 			c.Executable = "dotnet"
@@ -2493,6 +2553,24 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 			{Key: "project", Label: locales.Messages.RunConfigFieldDotnetProject, Mono: true, Required: true, Browse: rcBrowseFile},
 			{Key: "framework", Label: locales.Messages.RunConfigFieldTargetFramework, Mono: true},
 			{Key: "programArgs", Label: locales.Messages.RunConfigFieldTestArgs, Mono: true},
+		},
+		Hydrate: func(c goRunConfig) map[string]string {
+			p := maps.Clone(c.Params)
+			if p == nil {
+				p = map[string]string{}
+			}
+			if p["project"] == "" {
+				if args, err := parseRunArguments(c.ArgumentsText); err == nil && len(args) > 0 {
+					for _, arg := range args {
+						if arg == "test" || arg == "--" || strings.HasPrefix(arg, "-") {
+							continue
+						}
+						p["project"] = arg
+						break
+					}
+				}
+			}
+			return p
 		},
 		Apply: func(c *goRunConfig, p map[string]string) {
 			c.Params = maps.Clone(p)

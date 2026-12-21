@@ -19,8 +19,17 @@ type Matches struct {
 	Doc     *Document
 	Invalid bool
 	Hits    []Hit
+	rows    map[int]struct{}
 	groups  map[[2]int][]Hit
 	code    map[int]map[textview.CodeBlock][]Hit
+}
+
+func (r *Matches) HasRow(row int) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.rows[row]
+	return ok
 }
 
 type MatchColors struct {
@@ -90,7 +99,7 @@ func mapMarkdownBlock(block textview.Block, inline func([]textview.Inline) []tex
 }
 
 func Scan(ctx context.Context, doc *Document, query workspace.TextQuery, limit int) *Matches {
-	result := &Matches{Doc: doc, groups: make(map[[2]int][]Hit),
+	result := &Matches{Doc: doc, rows: make(map[int]struct{}), groups: make(map[[2]int][]Hit),
 		code: make(map[int]map[textview.CodeBlock][]Hit)}
 	matcher, err := workspace.CompileTextQuery(query)
 	if err != nil {
@@ -115,6 +124,9 @@ func Scan(ctx context.Context, doc *Document, query workspace.TextQuery, limit i
 			hits = append(hits, Hit{Row: row, start: match.Start, end: match.End, index: len(result.Hits) + len(hits)})
 		}
 		result.Hits = append(result.Hits, hits...)
+		if len(hits) > 0 {
+			result.rows[row] = struct{}{}
+		}
 		return hits
 	}
 	inline := func(in []textview.Inline) []textview.Inline {

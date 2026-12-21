@@ -12,6 +12,8 @@ func TestTitlebarPopups(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "Project")
 	recent := filepath.Join(t.TempDir(), "上次项目")
 	writeSearchFixture(t, root, "README.md", "# Project\n")
+	writeSearchFixture(t, root, "go.mod", "module example.com/titlebar\n\ngo 1.24\n")
+	writeSearchFixture(t, root, "main.go", "package main\n\nfunc main() {}\n")
 	writeSearchFixture(t, recent, "README.md", "# Recent\n")
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		cx.ProvideStorage(t.Name(), 0)

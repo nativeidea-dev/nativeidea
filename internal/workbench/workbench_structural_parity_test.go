@@ -61,7 +61,7 @@ func TestWorkbenchStructuralParityWelcomeEmptyAndRecent(t *testing.T) {
 		}
 	}
 
-	// 4. Recent-projects state: exact 4 primary header buttons + More (...) and zero Docker Dev button.
+	// 4. Recent-projects state: split layout with recent sidebar on the left, 6 action cards + quick bar on the right, and zero Docker Dev button.
 	app.Resize(1120, 760)
 	proj := filepath.Join(t.TempDir(), "sample-go")
 	writeSearchFixture(t, proj, "go.mod", "module sample\n\ngo 1.24\n")
@@ -71,27 +71,31 @@ func TestWorkbenchStructuralParityWelcomeEmptyAndRecent(t *testing.T) {
 	})
 	app.WaitFor("id:recent.search", uiWait)
 	if app.Exists("id:welcome.devContainer") {
-		t.Fatal("recent Welcome header must not render standalone welcome.devContainer button")
+		t.Fatal("recent Welcome screen must not render standalone welcome.devContainer button")
 	}
-	expectedHeader := []string{
-		"id:" + newProjectID,
-		"id:project.openFolder",
-		"id:" + cloneProjectID,
-		"id:welcome.remote",
-		"id:recent.more",
+	sidebar := app.Find("id:welcome-sidebar").Bounds()
+	content := app.Find("id:welcome-content").Bounds()
+	if sidebar.Origin.X >= content.Origin.X || sidebar.Size.Width != welcomeRecentSidebarWidth(1120) {
+		t.Fatalf("recent split layout misaligned: sidebar=%v content=%v", sidebar, content)
 	}
-	headerY := app.Find(expectedHeader[0]).Bounds().Origin.Y
-	var lastX core.Points
-	for i, sel := range expectedHeader {
+	app.Find("id:welcome-sidebar >> id:welcome-brand")
+	app.Find("id:welcome-sidebar >> id:welcome.appearance")
+	app.Find("id:welcome-sidebar >> id:recent.list")
+	rowY = app.Find(expectedLanding[0]).Bounds().Origin.Y
+	prevRight = 0
+	for i, sel := range expectedLanding {
 		b := app.Find(sel).Bounds()
-		if math.Abs(float64(b.Origin.Y-headerY)) > 2.0 {
-			t.Fatalf("recent header button %s misaligned vertically (Y=%.1f vs %.1f)", sel, b.Origin.Y, headerY)
+		if math.Abs(float64(b.Origin.Y-rowY)) > 1.0 {
+			t.Fatalf("recent Welcome button %s wrapped to Y=%.1f (expected single row Y=%.1f)", sel, b.Origin.Y, rowY)
 		}
-		if i > 0 && b.Origin.X <= lastX {
-			t.Fatalf("recent header button %s out of order (X=%.1f <= %.1f)", sel, b.Origin.X, lastX)
+		if i > 0 && b.Origin.X <= prevRight {
+			t.Fatalf("recent Welcome button %s out of order (X=%.1f <= %.1f)", sel, b.Origin.X, prevRight)
 		}
-		lastX = b.Origin.X + b.Size.Width
+		prevRight = b.Origin.X + b.Size.Width
 	}
+	app.Find("id:welcome-quick-bar >> id:welcome.plugins")
+	app.Find("id:welcome-quick-bar >> id:welcome.quickTheme")
+	app.Find("id:welcome-quick-bar >> id:welcome.quickKeymap")
 }
 
 func TestWorkbenchStructuralParityMainChromeStripesAndStatusBar(t *testing.T) {

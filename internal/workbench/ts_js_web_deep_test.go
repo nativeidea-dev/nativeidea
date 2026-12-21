@@ -162,9 +162,15 @@ func TestDprintSettingsAndWebInsight(t *testing.T) {
 
 	app.WaitFor("id:folder-entries", uiWait)
 
-	// Verify dprint settings page detects dprint.json
+	// Verify dprint config detection and aligned dprint settings page controls.
+	if got := workspace.DetectDprintConfig(root, ""); got != "dprint.json" {
+		t.Fatalf("DetectDprintConfig = %q, want dprint.json", got)
+	}
 	settings := openSettingsSearchResult(t, app, "dprint.json", "dprint")
-	settings.WaitFor("id:languages.javascript.dprint >> text:Detected config: dprint.json", uiWait)
+	settings.WaitFor("id:languages.javascript.dprint", uiWait)
+	settings.WaitFor("id:settings.dprint.path", uiWait)
+	settings.WaitFor("id:settings.dprint.provider", uiWait)
+	settings.WaitFor("id:settings.dprint.runOnSave", uiWait)
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 

@@ -318,13 +318,13 @@ func TestCppSwitchHeaderSourceAndSettingsAndDotnetSolutionUIHeadless(t *testing.
 	})
 	app.WaitFor("id:folder-entries >> text:Solution 'Demo'", uiWait)
 
-	// 4. Open .NET Settings and verify NuGet Sources, CPM, launchSettings, and Audit button appear.
+	// 4. Open .NET Settings and verify aligned SDK controls appear.
 	app.Post(func() { w.showSettingsPage(dotnetSettingsPage) })
 	settings := app.Surface("id:settings.window")
-	settings.WaitFor("id:settings.dotnet.nugetSources", uiWait)
-	settings.WaitFor("id:settings.dotnet.cpm", uiWait)
-	settings.WaitFor("id:settings.dotnet.launchSettings", uiWait)
-	settings.WaitFor("id:settings.dotnet.auditVulnerable", uiWait)
+	settings.WaitFor("id:settings.dotnet.sdkInUse", uiWait)
+	settings.WaitFor("id:settings.dotnet.sdkVersion", uiWait)
+	settings.WaitFor("id:settings.dotnet.detect", uiWait)
+	settings.WaitFor("id:settings.dotnet.cliPath", uiWait)
 
 	// 5. Switch to C/C++ Settings and verify GDB & lldb-dap pickers exist.
 	app.Post(func() { w.showSettingsPage(cppSettingsPage) })
@@ -332,11 +332,12 @@ func TestCppSwitchHeaderSourceAndSettingsAndDotnetSolutionUIHeadless(t *testing.
 	settings.WaitFor("id:settings.cpp.gdbPath", uiWait)
 	settings.WaitFor("id:settings.cpp.preferredDebugger", uiWait)
 
-	// 6. Switch to PHP Settings and verify PHPantom LSP selector & Docker Compose fields exist.
+	// 6. Switch to PHP Settings and verify aligned Language Level, Include Paths, PHPStan & Interpreter fields exist.
 	app.Post(func() { w.showSettingsPage(phpSettingsPage) })
-	settings.WaitFor("id:settings.php.lspServer", uiWait)
-	settings.WaitFor("id:settings.php.dockerComposeFile", uiWait)
-	settings.WaitFor("id:settings.php.dockerService", uiWait)
+	settings.WaitFor("id:settings.php.languageLevel", uiWait)
+	settings.WaitFor("id:settings.php.includePaths", uiWait)
+	settings.WaitFor("id:settings.php.phpstanConfig", uiWait)
+	settings.WaitFor("id:settings.php.interpreter", uiWait)
 
 	// 7. Verify CakePHP and CodeIgniter exist in project generators.
 	hasCake, hasCI := false, false

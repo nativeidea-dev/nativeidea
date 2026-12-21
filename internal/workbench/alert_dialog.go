@@ -90,158 +90,193 @@ func alertDialogStyle(cx *core.Scope, width core.Points) core.Style {
 	}
 }
 
-func (w *workbench) alertDialogView(cx *core.Scope) core.Node {
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		req := w.alertDialog.Get()
-		if req == nil {
-			return nil
-		}
-		cancelIdx := -1
-		primaryIdx := -1
-		destructiveIdx := -1
-		for i, action := range req.actions {
-			switch action.Role {
-			case core.AlertCancel:
-				if cancelIdx < 0 {
-					cancelIdx = i
-				}
-			case core.AlertDestructive:
-				if destructiveIdx < 0 {
-					destructiveIdx = i
-				}
-			default:
-				if primaryIdx < 0 {
-					primaryIdx = i
-				}
+func (req *workbenchAlertDialog) buttonRoles() (cancelIdx, primaryIdx, destructiveIdx, confirmIdx, escapeChoice int, canEscape bool) {
+	cancelIdx, primaryIdx, destructiveIdx = -1, -1, -1
+	for i, action := range req.actions {
+		switch action.Role {
+		case core.AlertCancel:
+			if cancelIdx < 0 {
+				cancelIdx = i
+			}
+		case core.AlertDestructive:
+			if destructiveIdx < 0 {
+				destructiveIdx = i
+			}
+		default:
+			if primaryIdx < 0 {
+				primaryIdx = i
 			}
 		}
-		confirmIdx := primaryIdx
-		if confirmIdx < 0 {
-			confirmIdx = destructiveIdx
-		}
-		if confirmIdx < 0 && len(req.actions) == 1 {
-			confirmIdx = 0
-		}
-		canEscape := req.cancelable || cancelIdx >= 0 || len(req.actions) <= 1
-		escapeChoice := cancelIdx
-		if escapeChoice < 0 && len(req.actions) == 1 {
-			escapeChoice = 0
-		}
+	}
+	confirmIdx = primaryIdx
+	if confirmIdx < 0 {
+		confirmIdx = destructiveIdx
+	}
+	if confirmIdx < 0 && len(req.actions) == 1 {
+		confirmIdx = 0
+	}
+	canEscape = req.cancelable || cancelIdx >= 0 || len(req.actions) <= 1
+	escapeChoice = cancelIdx
+	if escapeChoice < 0 && len(req.actions) == 1 {
+		escapeChoice = 0
+	}
+	return cancelIdx, primaryIdx, destructiveIdx, confirmIdx, escapeChoice, canEscape
+}
 
-		settled := false
-		finish := func(choice int) {
-			if settled || w.alertDialog.Get() != req {
+func (w *workbench) alertDialogView(cx *core.Scope) core.Node {
+	type pendingAlert struct {
+		req    *workbenchAlertDialog
+		choice int
+	}
+	var pending *pendingAlert
+
+	finish := func(req *workbenchAlertDialog, choice int) {
+		if req == nil || w.alertDialog.Get() != req {
+			return
+		}
+		pending = &pendingAlert{req: req, choice: choice}
+		w.alertDialog.Set(nil)
+	}
+
+	return base.Dialog{
+		TestID:                 workbenchAlertDialogID,
+		Role:                   core.RoleAlertDialog,
+		LabelFunc: func() string {
+			if req := w.alertDialog.Get(); req != nil {
+				return req.title
+			}
+			return ""
+		},
+		Animation:              core.ModalNone,
+		Open:                   func() bool { return w.alertDialog.Get() != nil },
+		NoCloseOnBackdropPress: true,
+		NoCloseOnEscape:        true,
+		OnCancel: func() {
+			if req := w.alertDialog.Get(); req != nil {
+				_, _, _, _, escapeChoice, canEscape := req.buttonRoles()
+				if canEscape {
+					finish(req, escapeChoice)
+				}
+			}
+		},
+		OnConfirm: func() {
+			if req := w.alertDialog.Get(); req != nil {
+				_, _, _, confirmIdx, _, _ := req.buttonRoles()
+				if confirmIdx >= 0 {
+					finish(req, confirmIdx)
+				}
+			}
+		},
+		// Wait for the host to dismiss the modal before running done or
+		// restoring focus, so focus requests inside done are not dropped
+		// while the modal is still in the view tree.
+		OnClose: func() {
+			p := pending
+			pending = nil
+			if p == nil {
 				return
 			}
-			settled = true
-			w.alertDialog.Set(nil)
-			if req.done != nil {
-				req.done(choice)
+			if p.req.done != nil {
+				p.req.done(p.choice)
 			}
-			if req.invoker != nil && w.alertDialog.Get() == nil {
-				invoker := req.invoker
-				w.cx.Post(func() {
-					if w.alertDialog.Get() == nil && core.FocusedRef(w.cx) == nil {
-						invoker.Focus()
-					}
+			if p.req.invoker != nil && w.alertDialog.Get() == nil && core.FocusedRef(w.cx) == nil {
+				p.req.invoker.Focus()
+			}
+		},
+		BackdropStyleFunc: func() core.Style { return ui.FinOf(cx).Scrim().Style() },
+		PopupStyle:        core.Style{BorderWidth: 1, CornerRadius: 10},
+		PopupStyleFunc:    func() core.Style { return alertDialogStyle(cx, 440) },
+		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+			req := w.alertDialog.Get()
+			if req == nil {
+				return nil
+			}
+			_, primaryIdx, destructiveIdx, confirmIdx, _, _ := req.buttonRoles()
+
+			iconName := icons.MessageQuestion
+			iconTone := "info"
+			if destructiveIdx >= 0 {
+				iconName = icons.Warning
+				iconTone = "danger"
+			} else if len(req.actions) == 1 {
+				iconName = icons.Info
+				iconTone = "info"
+			}
+			badge := core.View{
+				Style: center.Merge(core.Style{
+					Width:        core.Pt(32),
+					Height:       core.Pt(32),
+					CornerRadius: 16,
+					FlexShrink:   core.NoShrink,
+				}),
+				StyleFunc: func() core.Style {
+					return core.Style{Background: role(cx, iconTone)().Faded(0.14)}
+				},
+				Children: []core.Node{icons.View(iconName, 18, role(cx, iconTone))},
+			}
+
+			textNodes := []core.Node{
+				core.Text{
+					TestID:     workbenchAlertTitleID,
+					Content:    req.title,
+					Role:       core.RoleHeader,
+					Selectable: core.SelectableOn,
+					Style:      core.Style{FontWeight: ui.Semibold, FontSize: bodySize + 1, LineHeightEm: 1.35},
+					StyleFunc:  ui.Colored(role(cx, "strong")),
+				},
+			}
+			if req.message != "" {
+				textNodes = append(textNodes, core.Text{
+					TestID:     workbenchAlertMessageID,
+					Content:    req.message,
+					Selectable: core.SelectableOn,
+					Style:      core.Style{FontSize: bodySize, LineHeightEm: 1.45},
+					StyleFunc:  ui.Colored(role(cx, "secondary")),
 				})
 			}
-		}
 
-		iconName := icons.MessageQuestion
-		iconTone := "info"
-		if destructiveIdx >= 0 {
-			iconName = icons.Warning
-			iconTone = "danger"
-		} else if len(req.actions) == 1 {
-			iconName = icons.Info
-			iconTone = "info"
-		}
-		badge := core.View{
-			Style: center.Merge(core.Style{
-				Width:        core.Pt(32),
-				Height:       core.Pt(32),
-				CornerRadius: 16,
-				FlexShrink:   core.NoShrink,
-			}),
-			StyleFunc: func() core.Style {
-				return core.Style{Background: role(cx, iconTone)().Faded(0.14)}
-			},
-			Children: []core.Node{icons.View(iconName, 18, role(cx, iconTone))},
-		}
-
-		textNodes := []core.Node{
-			core.Text{
-				TestID:     workbenchAlertTitleID,
-				Content:    req.title,
-				Role:       core.RoleHeader,
-				Selectable: core.SelectableOn,
-				Style:      core.Style{FontWeight: ui.Semibold, FontSize: bodySize + 1, LineHeightEm: 1.35},
-				StyleFunc:  ui.Colored(role(cx, "strong")),
-			},
-		}
-		if req.message != "" {
-			textNodes = append(textNodes, core.Text{
-				TestID:     workbenchAlertMessageID,
-				Content:    req.message,
-				Selectable: core.SelectableOn,
-				Style:      core.Style{FontSize: bodySize, LineHeightEm: 1.45},
-				StyleFunc:  ui.Colored(role(cx, "secondary")),
-			})
-		}
-
-		body := core.View{
-			Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 14}),
-			Children: []core.Node{
-				badge,
-				core.View{
-					Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 6, Padding: core.Edges{Top: 2}},
-					Children: textNodes,
+			body := core.View{
+				Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 14}),
+				Children: []core.Node{
+					badge,
+					core.View{
+						Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 6, Padding: core.Edges{Top: 2}},
+						Children: textNodes,
+					},
 				},
-			},
-		}
-
-		footer := make([]core.Node, 0, len(req.actions))
-		for i, action := range req.actions {
-			idx := i
-			variant := ui.ButtonOutline
-			switch {
-			case action.Role == core.AlertDestructive:
-				variant = ui.ButtonDanger
-			case i == primaryIdx:
-				variant = ui.ButtonPrimary
 			}
-			footer = append(footer, ui.Button{
-				TestID:    "workbench.alert.action." + strconv.Itoa(idx),
-				Text:      action.Label,
-				Label:     action.Label,
-				Variant:   variant,
-				AutoFocus: idx == confirmIdx,
-				Style:     core.Style{MinWidth: core.Pt(72), CornerRadius: 4},
-				OnPress:   func() { finish(idx) },
-			})
-		}
 
-		return ui.Dialog{
-			TestID:                 workbenchAlertDialogID,
-			Role:                   core.RoleAlertDialog,
-			Label:                  req.title,
-			Open:                   func() bool { return w.alertDialog.Get() == req },
-			NoCloseOnBackdropPress: true,
-			NoCloseOnEscape:        !canEscape,
-			OnOpenChange: func(open bool, _ base.Reason) {
-				if !open {
-					finish(escapeChoice)
+			footer := make([]core.Node, 0, len(req.actions))
+			for i, action := range req.actions {
+				idx := i
+				variant := ui.ButtonOutline
+				switch {
+				case action.Role == core.AlertDestructive:
+					variant = ui.ButtonDanger
+				case i == primaryIdx:
+					variant = ui.ButtonPrimary
 				}
-			},
-			OnConfirm: func() {
-				if confirmIdx >= 0 {
-					finish(confirmIdx)
-				}
-			},
-			StyleFunc: func() core.Style { return alertDialogStyle(cx, 440) },
-			Children:  []core.Node{body},
-			Footer:    footer,
-		}
-	})
+				footer = append(footer, ui.Button{
+					TestID:    "workbench.alert.action." + strconv.Itoa(idx),
+					Text:      action.Label,
+					Label:     action.Label,
+					Variant:   variant,
+					AutoFocus: idx == confirmIdx,
+					Style:     core.Style{MinWidth: core.Pt(72), CornerRadius: 4},
+					OnPress:   func() { finish(req, idx) },
+				})
+			}
+
+			return core.View{
+				Style: core.Style{Gap: 16},
+				Children: []core.Node{
+					body,
+					core.View{
+						Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, JustifyContent: core.JustifyEnd, Gap: 8, Margin: core.Edges{Top: 4}},
+						Children: footer,
+					},
+				},
+			}
+		})},
+	}
 }

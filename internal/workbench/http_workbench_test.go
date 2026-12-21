@@ -135,7 +135,10 @@ func TestHTTPResponseFindAndRedirect(t *testing.T) {
 	app.WaitFor("id:http-result >> text:{\"items\":[\"😀Alpha\"", uiWait)
 	app.Press("id:http-response.raw")
 	const body = "label:Response Body"
-	app.Focus(body)
+	// Click inside the read-only response editor to focus it, matching user interaction
+	// (NSGo v0.7.0 rejects nsgotest.Focus directly on a read-only input).
+	app.PressAt("id:http-result", core.Point{X: 16, Y: 16})
+	app.WaitUntil(uiWait, func() bool { return app.Find(body).Focused })
 	app.Key("mod+f")
 	const query = "id:http-find.query"
 	const count = "id:http-find.count"
@@ -255,8 +258,9 @@ func TestHTTPNewRequestUsesSelectedDirectory(t *testing.T) {
 	root := t.TempDir()
 	writeSearchFixture(t, root, "api/fixture.txt", "existing\n")
 	app := startLocalProject(t, root)
-	app.Press("id:folder-entries >> role:treeitem api")
-	app.ChooseMenu("Tools", "New HTTP Request")
+	app.WaitFor("id:folder-entries >> text:api", uiWait)
+	app.RightClick("id:folder-entries >> text:api")
+	chooseWorkbenchMenu(app, "New", "New HTTP Request")
 	const name = "id:project-entry.name"
 	app.WaitFor(name, uiWait)
 	app.Type(name, "health")
