@@ -2,9 +2,12 @@ package workbench
 
 import (
 	"cmp"
+	"context"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -36,7 +40,46 @@ func (w *workbench) liveTemplateCompletion(b *buffer, request editor.CompletionR
 	items = append(items, w.postfixCompletionItems(b, request)...)
 	items = append(items, w.webCompletionItems(b, request)...)
 	items = append(items, javaVariableNameCompletionItems(b, request)...)
-	w.showCompletions(b, request, sequence, prefs, items)
+
+	pluginProviders := w.matchingPluginCompletionProviders(b.fileType)
+	if len(pluginProviders) == 0 {
+		w.showCompletions(b, request, sequence, prefs, items)
+		return
+	}
+	tree := w.project.Get()
+	version := b.version.Get()
+	from := completionQueryStartPosition(b.text, request)
+	defaultRange := editor.Range{Start: from, End: request.Position}
+	pluginReq := pluginapi.CompletionProviderRequest{
+		Path:        filepath.ToSlash(b.path.Get()),
+		LanguageID:  b.fileType,
+		Version:     version,
+		Line:        request.Position.Line,
+		Column:      request.Position.Column,
+		Query:       request.Query,
+		TriggerKind: pluginCompletionTriggerKind(request.Trigger),
+		TriggerChar: request.Character,
+		Text:        b.text,
+	}
+	parentCtx := context.Background()
+	if tree != nil {
+		parentCtx = tree.ctx
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+		defer cancel()
+		pluginItems := invokePluginCompletionProviders(ctx, pluginProviders, pluginReq, defaultRange)
+		w.cx.Post(func() {
+			if w.disposed || w.project.Get() != tree || w.active.Get() != b || b.version.Get() != version ||
+				b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != "" {
+				return
+			}
+			combined := make([]editor.CompletionItem, 0, len(pluginItems)+len(items))
+			combined = append(combined, pluginItems...)
+			combined = append(combined, items...)
+			w.showCompletions(b, request, sequence, prefs, combined)
+		})
+	}()
 }
 
 func (w *workbench) beginCompletion(b *buffer, request editor.CompletionRequest) (uint64, completionPreferences, bool) {

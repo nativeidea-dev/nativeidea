@@ -18,6 +18,7 @@ const (
 	gutterSupers
 	gutterColors
 	gutterSpring
+	gutterPlugin
 )
 
 type gutterIconPreferences struct {
@@ -56,6 +57,7 @@ func gutterIconsSettingsView(cx *core.Scope, draft *core.Signal[gutterIconPrefer
 		{"inheritors", gutterInheritors, tr.SettingsGutterInheritors, icons.GutterImplemented},
 		{"supers", gutterSupers, tr.SettingsGutterSupers, icons.GutterImplementing},
 		{"spring", gutterSpring, tr.SettingsGutterSpring, icons.SpringBean},
+		{"plugins", gutterPlugin, tr.WelcomePlugins, icons.ToolServices},
 		{"colors", gutterColors, tr.SettingsGutterColorPreview, ""},
 	} {
 		check := settingsCheckbox(cx, id+"."+option.id, option.label,

@@ -20,6 +20,7 @@ type editorGutterIcon struct {
 	line  int
 	group gutterIconGroup
 	icon  icons.Name
+	svg   func(dark bool) *core.SVG
 	color core.Color
 	label string
 	run   func()
@@ -30,6 +31,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 	goIcons := w.watchGoGutterIcons(cx, b, readOnly)
 	pyIcons := w.watchPythonGutterIcons(cx, b, readOnly)
 	springIcons := w.watchSpringGutterIcons(cx, b, readOnly)
+	pluginIcons := w.watchPluginGutterIcons(cx, b)
 	colors := w.watchColorGutterIcons(cx, b)
 	return core.NewMemoFunc(cx, func() []editorGutterIcon {
 		if !w.effectiveGutterIconsEnabled(b) {
@@ -76,7 +78,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 				}
 			}
 		}
-		return append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), colors()...)
+		return append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), pluginIcons()...), colors()...)
 	}, nil).Get
 }
 
@@ -156,6 +158,17 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 				Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 					if first().group == gutterColors {
 						return gutterColorSwatch(cx, func() core.Color { return first().color })
+					}
+					if first().svg != nil {
+						return core.Icon{
+							SVGFunc: func() *core.SVG {
+								if fn := first().svg; fn != nil {
+									return fn(cx.Dark())
+								}
+								return nil
+							},
+							Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)},
+						}
 					}
 					return icons.ViewOf(func() icons.Name { return first().icon }, 14, nil)
 				})},

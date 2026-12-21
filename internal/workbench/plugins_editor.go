@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,8 +17,9 @@ import (
 	"github.com/nsgo-dev/nsgo/nativeext"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 type pluginKeyInterceptor struct {
@@ -51,6 +55,29 @@ type pluginDiagnosticSet struct {
 	gen      uint64
 }
 
+const maxPluginGutterSVGCacheEntries = 256
+
+type resolvedPluginGutterMarker struct {
+	id       string
+	line     int
+	icon     icons.Name
+	lightSVG *core.SVG
+	darkSVG  *core.SVG
+	tooltip  string
+	targets  []workspace.SourceLocation
+	payload  string
+}
+
+type pluginGutterMarkerSet struct {
+	pluginID  string
+	namespace string
+	path      string
+	markers   []resolvedPluginGutterMarker
+	cb        *nativeext.Callback
+	handle    nativeext.Handle
+	gen       uint64
+}
+
 type pluginEditorState struct {
 	interceptors   []*pluginKeyInterceptor
 	interceptorRev *core.Signal[uint64]
@@ -66,6 +93,11 @@ type pluginEditorState struct {
 	diagnostics    map[string]pluginDiagnosticSet
 	diagnosticsRev *core.Signal[uint64]
 
+	gutterMarkers      map[string]*pluginGutterMarkerSet
+	gutterMarkersRev   *core.Signal[uint64]
+	gutterSVGCache     map[string]*core.SVG
+	gutterBoundHandles int
+
 	prompt       *core.Signal[*pluginPromptState]
 	promptText   *core.Signal[string]
 	promptError  *core.Signal[string]
@@ -75,15 +107,18 @@ type pluginEditorState struct {
 
 func newPluginEditorState(cx *core.Scope) *pluginEditorState {
 	return &pluginEditorState{
-		interceptorRev: core.NewSignal[uint64](cx, 0),
-		caretShape:     core.NewSignal(cx, ""),
-		highlights:     make(map[string]pluginHighlightSet),
-		highlightsRev:  core.NewSignal[uint64](cx, 0),
-		diagnostics:    make(map[string]pluginDiagnosticSet),
-		diagnosticsRev: core.NewSignal[uint64](cx, 0),
-		prompt:         core.NewSignal[*pluginPromptState](cx, nil),
-		promptText:     core.NewSignal(cx, ""),
-		promptError:    core.NewSignal(cx, ""),
+		interceptorRev:   core.NewSignal[uint64](cx, 0),
+		caretShape:       core.NewSignal(cx, ""),
+		highlights:       make(map[string]pluginHighlightSet),
+		highlightsRev:    core.NewSignal[uint64](cx, 0),
+		diagnostics:      make(map[string]pluginDiagnosticSet),
+		diagnosticsRev:   core.NewSignal[uint64](cx, 0),
+		gutterMarkers:    make(map[string]*pluginGutterMarkerSet),
+		gutterMarkersRev: core.NewSignal[uint64](cx, 0),
+		gutterSVGCache:   make(map[string]*core.SVG),
+		prompt:           core.NewSignal[*pluginPromptState](cx, nil),
+		promptText:       core.NewSignal(cx, ""),
+		promptError:      core.NewSignal(cx, ""),
 	}
 }
 
@@ -96,9 +131,39 @@ func (s *pluginEditorState) reset() {
 	s.highlightsRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.diagnostics = make(map[string]pluginDiagnosticSet)
 	s.diagnosticsRev.Update(func(n uint64) uint64 { return n + 1 })
+	for _, set := range s.gutterMarkers {
+		if set != nil {
+			set.cb = nil
+		}
+	}
+	s.gutterMarkers = make(map[string]*pluginGutterMarkerSet)
+	s.gutterSVGCache = make(map[string]*core.SVG)
+	s.gutterBoundHandles = 0
+	s.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.prompt.Set(nil)
 	s.promptText.Set("")
 	s.promptError.Set("")
+}
+
+func (s *pluginEditorState) cachedSanitizedSVG(raw string) (*core.SVG, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	key := hex.EncodeToString(sum[:])
+	if cached, ok := s.gutterSVGCache[key]; ok {
+		return cached, nil
+	}
+	parsed, err := icons.ParseSanitizedSVG([]byte(trimmed))
+	if err != nil {
+		return nil, err
+	}
+	if len(s.gutterSVGCache) >= maxPluginGutterSVGCacheEntries {
+		clear(s.gutterSVGCache)
+	}
+	s.gutterSVGCache[key] = parsed
+	return parsed, nil
 }
 
 func (s *pluginEditorState) activeInterceptor() *pluginKeyInterceptor {
@@ -642,6 +707,352 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			ph.editor.diagnosticsRev.Update(func(n uint64) uint64 { return n + 1 })
 			return nil, nil
 		})
+
+	// 13. openLocation
+	_ = ph.host.RegisterService(pluginapi.ServiceEditor, pluginapi.MethodEditorOpenLocation, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.OpenLocationRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid openLocation payload: %w", err)
+			}
+			tree := ph.w.project.Get()
+			if tree == nil || tree.root == nil {
+				return json.Marshal(pluginapi.OpenLocationResponse{Opened: false})
+			}
+			targetPath, err := resolvePluginNavigationPath(tree.root.Path, payload.Path)
+			if err != nil {
+				return nil, err
+			}
+			pos := baseeditor.Position{Line: max(0, payload.Line), Column: max(0, payload.Column)}
+			ph.w.openEditor(tree.root, targetPath, editorOpening{
+				position:         &pos,
+				preview:          payload.Preview,
+				keepFocus:        payload.Preview && !payload.Focus,
+				externalReadOnly: filepath.IsAbs(targetPath),
+			})
+			return json.Marshal(pluginapi.OpenLocationResponse{Opened: true})
+		})
+
+	// 14. showLocations
+	_ = ph.host.RegisterService(pluginapi.ServiceEditor, pluginapi.MethodEditorShowLocations, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.ShowLocationsRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid showLocations payload: %w", err)
+			}
+			tree := ph.w.project.Get()
+			if tree == nil || tree.root == nil || len(payload.Locations) == 0 {
+				return json.Marshal(pluginapi.ShowLocationsResponse{Shown: false})
+			}
+			sources := make([]workspace.SourceLocation, 0, len(payload.Locations))
+			for _, loc := range payload.Locations {
+				src, err := pluginEditorLocationToSource(tree.root.Path, loc)
+				if err != nil {
+					return nil, err
+				}
+				sources = append(sources, src)
+			}
+			if len(sources) == 1 {
+				ph.w.openSourceLocation(tree, sources[0])
+			} else {
+				ph.w.showSourceLocations(tree, sources)
+			}
+			return json.Marshal(pluginapi.ShowLocationsResponse{Shown: true})
+		})
+
+	// 15. setGutterMarkers
+	_ = ph.host.RegisterService(pluginapi.ServiceEditor, pluginapi.MethodEditorSetGutterMarkers, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.SetGutterMarkersRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid setGutterMarkers payload: %w", err)
+			}
+			ns := strings.TrimSpace(payload.Namespace)
+			if ns == "" {
+				ns = "default"
+			}
+			projectRoot := ""
+			if tree := ph.w.project.Get(); tree != nil && tree.root != nil {
+				projectRoot = tree.root.Path
+			}
+			cleanPath, err := normalizePluginGutterPath(projectRoot, payload.Path)
+			if err != nil {
+				return nil, fmt.Errorf("setGutterMarkers invalid path: %w", err)
+			}
+			key := req.ExtensionID + "\x00" + ns + "\x00" + cleanPath
+
+			if len(payload.Markers) == 0 {
+				if old, ok := ph.editor.gutterMarkers[key]; ok {
+					old.cb = nil
+					delete(ph.editor.gutterMarkers, key)
+					ph.editor.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
+				}
+				return nil, nil
+			}
+
+			// Validate and sanitize every marker SVG & target before mutating host state.
+			resolved := make([]resolvedPluginGutterMarker, 0, len(payload.Markers))
+			for i, m := range payload.Markers {
+				if m.Line < 0 {
+					return nil, fmt.Errorf("gutter marker %d has negative line %d", i, m.Line)
+				}
+				var lightSVG, darkSVG *core.SVG
+				if strings.TrimSpace(m.IconSVG) != "" {
+					lightSVG, err = ph.editor.cachedSanitizedSVG(m.IconSVG)
+					if err != nil {
+						return nil, fmt.Errorf("gutter marker %q icon_svg rejected: %w", m.ID, err)
+					}
+				}
+				if strings.TrimSpace(m.IconSVGDark) != "" {
+					darkSVG, err = ph.editor.cachedSanitizedSVG(m.IconSVGDark)
+					if err != nil {
+						return nil, fmt.Errorf("gutter marker %q icon_svg_dark rejected: %w", m.ID, err)
+					}
+					if lightSVG == nil {
+						lightSVG = darkSVG
+					}
+				}
+				var targets []workspace.SourceLocation
+				for _, t := range m.Targets {
+					src, err := pluginEditorLocationToSource(projectRoot, t)
+					if err != nil {
+						return nil, fmt.Errorf("gutter marker %q target invalid: %w", m.ID, err)
+					}
+					targets = append(targets, src)
+				}
+				iconName := parsePluginGutterIconName(m.IconName)
+				if lightSVG == nil && iconName == "" {
+					iconName = icons.ToolServices
+				}
+				id := strings.TrimSpace(m.ID)
+				if id == "" {
+					id = fmt.Sprintf("marker-%d", i)
+				}
+				resolved = append(resolved, resolvedPluginGutterMarker{
+					id:       id,
+					line:     m.Line,
+					icon:     iconName,
+					lightSVG: lightSVG,
+					darkSVG:  darkSVG,
+					tooltip:  strings.TrimSpace(m.Tooltip),
+					targets:  targets,
+					payload:  m.Payload,
+				})
+			}
+
+			// Idempotent overwrite by (pluginID, Namespace, Path):
+			// When no click callback is supplied and a callback-free slot is already
+			// bound for this key, update markers in place and reuse the existing handle
+			// so repeated updates never accumulate nativeext handles.
+			if !req.HasCallback {
+				if cur, exists := ph.editor.gutterMarkers[key]; exists && cur.cb == nil {
+					cur.markers = resolved
+					ph.editor.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
+					return nil, nil
+				}
+			}
+
+			ph.editor.nextGen++
+			gen := ph.editor.nextGen
+			h, cb, err := sctx.BindHandle(func() {
+				if cur, ok := ph.editor.gutterMarkers[key]; ok && cur.gen == gen {
+					cur.cb = nil
+					delete(ph.editor.gutterMarkers, key)
+					ph.editor.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			})
+			if err != nil {
+				return nil, err
+			}
+			ph.editor.gutterBoundHandles++
+			if old, exists := ph.editor.gutterMarkers[key]; exists {
+				// Detach old callback immediately so superseded handlers can never fire.
+				old.cb = nil
+			}
+			ph.editor.gutterMarkers[key] = &pluginGutterMarkerSet{
+				pluginID:  req.ExtensionID,
+				namespace: ns,
+				path:      cleanPath,
+				markers:   resolved,
+				cb:        cb,
+				handle:    h,
+				gen:       gen,
+			}
+			ph.editor.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
+			return nil, nil
+		})
+}
+
+func resolvePluginNavigationPath(projectRoot, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", &fs.PathError{Op: "open", Path: raw, Err: fs.ErrInvalid}
+	}
+	if filepath.IsAbs(trimmed) {
+		cleaned := filepath.Clean(trimmed)
+		if projectRoot != "" {
+			if rel, err := filepath.Rel(projectRoot, cleaned); err == nil && filepath.IsLocal(rel) && rel != "." && fs.ValidPath(filepath.ToSlash(rel)) {
+				return rel, nil
+			}
+		}
+		return cleaned, nil
+	}
+	relLocal := filepath.Clean(filepath.FromSlash(trimmed))
+	relSlash := filepath.ToSlash(relLocal)
+	if relSlash == "" || relSlash == "." || !filepath.IsLocal(relLocal) || !fs.ValidPath(relSlash) {
+		return "", &fs.PathError{Op: "open", Path: raw, Err: fs.ErrInvalid}
+	}
+	return relLocal, nil
+}
+
+func normalizePluginGutterPath(projectRoot, raw string) (string, error) {
+	resolved, err := resolvePluginNavigationPath(projectRoot, raw)
+	if err != nil {
+		return "", err
+	}
+	return filepath.ToSlash(resolved), nil
+}
+
+// pluginEditorLocationToSource converts a 0-based pluginapi.EditorLocation into
+// a workspace.SourceLocation. Because EndLine/EndColumn are omitempty and Line
+// is 0-based, end positions on line 0 (EndLine == 0 && EndColumn > Column) are
+// preserved as valid ranges rather than treated as absent.
+func pluginEditorLocationToSource(projectRoot string, loc pluginapi.EditorLocation) (workspace.SourceLocation, error) {
+	targetPath, err := resolvePluginNavigationPath(projectRoot, loc.Path)
+	if err != nil {
+		return workspace.SourceLocation{}, err
+	}
+	startLine := max(0, loc.Line)
+	startCol := max(0, loc.Column)
+	endLine := max(0, loc.EndLine)
+	endCol := max(0, loc.EndColumn)
+
+	startPos := workspace.Position{Line: startLine, Column: startCol}
+	endPos := startPos
+	if endLine > startLine || (endLine == startLine && endCol > startCol) {
+		endPos = workspace.Position{Line: endLine, Column: endCol}
+	}
+	return workspace.SourceLocation{
+		Path:  targetPath,
+		Start: startPos,
+		End:   endPos,
+	}, nil
+}
+
+func parsePluginGutterIconName(name string) icons.Name {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "":
+		return ""
+	case "run", "gutter_run":
+		return icons.GutterRun
+	case "bookmark":
+		return icons.Bookmark
+	case "implemented", "down", "gutter_implemented":
+		return icons.GutterImplemented
+	case "implementing", "up", "gutter_implementing":
+		return icons.GutterImplementing
+	case "spring", "bean":
+		return icons.SpringBean
+	default:
+		return parsePluginIcon(name)
+	}
+}
+
+func (w *workbench) watchPluginGutterIcons(cx *core.Scope, b *buffer) func() []editorGutterIcon {
+	return core.NewMemoFunc(cx, func() []editorGutterIcon {
+		if w == nil || w.plugins == nil || w.plugins.editor == nil || b == nil {
+			return nil
+		}
+		w.plugins.editor.gutterMarkersRev.Get()
+		if len(w.plugins.editor.gutterMarkers) == 0 {
+			return nil
+		}
+		if w.gutterIconPreferences.Get().Disabled&gutterPlugin != 0 {
+			return nil
+		}
+		path := strings.TrimSpace(b.path.Get())
+		if path == "" {
+			return nil
+		}
+		tree := w.project.Get()
+		projectRoot := ""
+		if tree != nil && tree.root != nil {
+			projectRoot = tree.root.Path
+		}
+		normPath, err := normalizePluginGutterPath(projectRoot, path)
+		if err != nil {
+			return nil
+		}
+		var keys []string
+		for k, set := range w.plugins.editor.gutterMarkers {
+			if set != nil && set.path == normPath && len(set.markers) > 0 {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		slices.Sort(keys)
+		var out []editorGutterIcon
+		for _, k := range keys {
+			set := w.plugins.editor.gutterMarkers[k]
+			if set == nil {
+				continue
+			}
+			for _, m := range set.markers {
+				marker := m
+				capturedSet := set
+				var svgFn func(dark bool) *core.SVG
+				if marker.lightSVG != nil || marker.darkSVG != nil {
+					light, dark := marker.lightSVG, marker.darkSVG
+					svgFn = func(isDark bool) *core.SVG {
+						if isDark && dark != nil {
+							return dark
+						}
+						if light != nil {
+							return light
+						}
+						return dark
+					}
+				}
+				label := marker.tooltip
+				if label == "" {
+					label = marker.id
+				}
+				out = append(out, editorGutterIcon{
+					line:  marker.line,
+					group: gutterPlugin,
+					icon:  marker.icon,
+					svg:   svgFn,
+					label: label,
+					run: func() {
+						curTree := w.project.Get()
+						if len(marker.targets) == 1 && curTree != nil {
+							w.openSourceLocation(curTree, marker.targets[0])
+							return
+						}
+						if len(marker.targets) > 1 && curTree != nil {
+							w.showSourceLocations(curTree, marker.targets)
+							return
+						}
+						if capturedSet.cb != nil {
+							ev := pluginapi.GutterMarkerClickEvent{
+								Namespace: capturedSet.namespace,
+								Path:      capturedSet.path,
+								MarkerID:  marker.id,
+								Line:      marker.line,
+								Payload:   marker.payload,
+							}
+							if data, err := json.Marshal(ev); err == nil {
+								_, _ = capturedSet.cb.Invoke(data)
+							}
+						}
+					},
+				})
+			}
+		}
+		return out
+	}, nil).Get
 }
 
 func pluginDiagnosticSeverity(s string) baseeditor.Severity {

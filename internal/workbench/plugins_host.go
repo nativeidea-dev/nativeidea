@@ -18,11 +18,11 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nativeext"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/docking"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/locales"
-	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
 
 const (
@@ -111,6 +111,7 @@ type pluginHost struct {
 	fileIconThemes map[string]pluginFileIconThemeEntry
 	settingsPages  map[string]pluginSettingsPageEntry
 	editor         *pluginEditorState
+	workspace      *pluginWorkspaceState
 	ext            *pluginExtV1State
 	statusGen      uint64
 
@@ -147,6 +148,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		fileIconThemes:   make(map[string]pluginFileIconThemeEntry),
 		settingsPages:    make(map[string]pluginSettingsPageEntry),
 		editor:           newPluginEditorState(cx),
+		workspace:        newPluginWorkspaceState(),
 		ext:              newPluginExtV1State(cx),
 		marketplaceIndex: core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
 		marketplaceBusy:  core.NewSignal(cx, false),
@@ -168,6 +170,9 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		if ph.iconCancel != nil {
 			ph.iconCancel()
 		}
+		if ph.workspace != nil {
+			ph.workspace.stopAllTimers()
+		}
 		if ph.ext != nil {
 			ph.ext.drainAllTimers()
 		}
@@ -187,20 +192,25 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 	cx.Effect(func() {
 		tree := w.project.Get()
 		if ph.manager == nil {
+			ph.notifyWorkspaceProjectChanged(tree)
 			return
 		}
 		if tree == nil {
 			_ = ph.manager.SyncProjectPlugins(context.Background(), "", false)
+			ph.notifyWorkspaceProjectChanged(nil)
 			return
 		}
 		trusted := tree.trusted.Get()
 		root := tree.root.Path
 		_ = ph.manager.SyncProjectPlugins(context.Background(), root, trusted)
+		ph.notifyWorkspaceProjectChanged(tree)
+		ph.triggerWorkspaceActivation(tree)
 	})
 
 	// Lazily activate plugins declaring onLanguage:<id> when active file changes.
 	cx.Effect(func() {
 		buf := w.active.Get()
+		ph.notifyWorkspaceActiveChanged(buf)
 		if buf == nil || ph.manager == nil || buf.fileType == "" {
 			return
 		}
@@ -273,6 +283,9 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	ph.settingsPages = make(map[string]pluginSettingsPageEntry)
 	if ph.editor != nil {
 		ph.editor.reset()
+	}
+	if ph.workspace != nil {
+		ph.workspace.reset()
 	}
 	if ph.ext != nil {
 		ph.ext.reset()
@@ -881,7 +894,10 @@ func (ph *pluginHost) registerServices() {
 	// 6. nativeidea.editor.v1
 	ph.registerEditorServices(opts)
 
-	// 7-11. v1.x expanded services (projectview, vcs, tasks, languages, ui)
+	// 7. nativeidea.workspace.v1
+	ph.registerWorkspaceServices(opts)
+
+	// 8-12. v1.x expanded services (projectview, vcs, tasks, languages, ui)
 	ph.registerExtV1Services(opts)
 }
 
