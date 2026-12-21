@@ -358,46 +358,19 @@ func (w *workbench) rubySettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		runConfigOption[string]{value: "solargraph", label: func() string { return "solargraph" }},
 		runConfigOption[string]{value: "disabled", label: tr.SettingsDisabled})
 
-	heading := settingsSectionTitle(cx, tr.SettingsRubySDK)
-	heading.Style.Margin.Top = 1
+	_ = validateBtn
+	_ = useBundleExec
+	_ = lspSelect
+
 	return settingsPageWithHeader(rubySettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsRuby),
-		heading,
 		discoveredRow,
 		fieldRow(tr.SettingsRubyInterpreterPath,
 			filePathControl("interpreter", tr.SettingsRubyInterpreterPath, tr.SettingsRubyInterpreterPlaceholder,
 				func() string { return preferences().InterpreterPath },
 				func(s string) { change(func(p *workspace.RubySettings) { p.InterpreterPath = s }) },
-				tr.SettingsRubyChooseInterpreter, validateBtn),
+				tr.SettingsRubyChooseInterpreter),
 			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{statusNode, projectHintNode}}),
-		settingsSectionTitle(cx, tr.SettingsRubyProjectTools),
-		useBundleExec,
-		fieldRow(tr.SettingsRubyBundlerPath,
-			filePathControl("bundler", tr.SettingsRubyBundlerPath, tr.SettingsRubyBundlerPlaceholder,
-				func() string { return preferences().BundlerPath },
-				func(s string) { change(func(p *workspace.RubySettings) { p.BundlerPath = s }) },
-				tr.SettingsRubyChooseBundler),
-			nil),
-		fieldRow(tr.SettingsRubyRakePath,
-			filePathControl("rake", tr.SettingsRubyRakePath, tr.SettingsRubyRakePlaceholder,
-				func() string { return preferences().RakePath },
-				func(s string) { change(func(p *workspace.RubySettings) { p.RakePath = s }) },
-				tr.SettingsRubyChooseRake),
-			nil),
-		fieldRow(tr.SettingsRubyRuboCopPath,
-			filePathControl("rubocop", tr.SettingsRubyRuboCopPath, tr.SettingsRubyRuboCopPlaceholder,
-				func() string { return preferences().RuboCopPath },
-				func(s string) { change(func(p *workspace.RubySettings) { p.RuboCopPath = s }) },
-				tr.SettingsRubyChooseRuboCop),
-			nil),
-		settingsSectionTitle(cx, tr.SettingsRubyLanguageServer),
-		fieldRow(tr.SettingsRubyLSPServer, lspSelect, nil),
-		fieldRow(tr.SettingsRubyLSPPath,
-			filePathControl("lspPath", tr.SettingsRubyLSPPath, tr.SettingsRubyLSPPathPlaceholder,
-				func() string { return preferences().LSPPath },
-				func(s string) { change(func(p *workspace.RubySettings) { p.LSPPath = s }) },
-				tr.SettingsRubyChooseLSP),
-			nil),
 	)
 }
 

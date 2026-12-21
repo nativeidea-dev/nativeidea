@@ -299,18 +299,17 @@ func (w *workbench) zigSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		},
 	})
 
-	heading := settingsSectionTitle(cx, tr.SettingsZigToolchainSection)
-	heading.Style.Margin.Top = 1
+	_ = semanticPicker
+	_ = detectBtn
 
 	return settingsPageWithHeader(zigSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsZig),
-		heading,
-		settingsRow(tr.SettingsZigExecutable,
-			pathRow("executable", tr.SettingsZigExecutable, tr.SettingsZigExecutablePlaceholder, tr.SettingsZigChooseExecutable, true,
+		settingsRow(tr.SettingsZigToolchainSection,
+			pathRow("executable", tr.SettingsZigToolchainSection, tr.SettingsZigExecutablePlaceholder, tr.SettingsZigChooseExecutable, false,
 				func(p workspace.ZigSettings) string { return p.ExecutablePath },
-				func(p *workspace.ZigSettings, v string) { p.ExecutablePath = v }, detectBtn),
+				func(p *workspace.ZigSettings, v string) { p.ExecutablePath = v }),
 			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-				description("executable.hint", tr.SettingsZigExecutableHint),
+				description("executable.hint", tr.SettingsZigToolchainHint),
 				core.Show{When: func() bool { return status.Get().text != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{TestID: "settings.zig.status", Role: core.RoleStatus,
 						ContentFunc: func() string { return status.Get().text },
@@ -323,24 +322,6 @@ func (w *workbench) zigSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 						}}
 				}},
 			}}),
-		settingsSectionTitle(cx, tr.SettingsZigZLSSection),
-		settingsRow(tr.SettingsZigZLSExecutable,
-			pathRow("zlsPath", tr.SettingsZigZLSExecutable, tr.SettingsZigZLSExecutablePlaceholder, tr.SettingsZigChooseZLS, true,
-				func(p workspace.ZigSettings) string { return p.ZLS.ExecutablePath },
-				func(p *workspace.ZigSettings, v string) { p.ZLS.ExecutablePath = v }),
-			description("zlsPath.hint", tr.SettingsZigZLSExecutableHint)),
-		settingsRow(tr.SettingsZigStdlibPath,
-			pathRow("stdlibPath", tr.SettingsZigStdlibPath, tr.SettingsZigStdlibPathPlaceholder, tr.SettingsZigChooseStdlib, false,
-				func(p workspace.ZigSettings) string { return p.ZLS.ZigLibPath },
-				func(p *workspace.ZigSettings, v string) { p.ZLS.ZigLibPath = v }),
-			description("stdlibPath.hint", tr.SettingsZigStdlibPathHint)),
-		settingsCheckbox(cx, "settings.zig.buildOnSave", tr.SettingsZigBuildOnSave,
-			func() bool { return read().ZLS.BuildOnSave },
-			func(v bool) { change(func(p *workspace.ZigSettings) { p.ZLS.BuildOnSave = v }) }),
-		settingsRow(tr.SettingsZigSemanticTokens, semanticPicker, nil),
-		settingsCheckbox(cx, "settings.zig.inlayHints", tr.SettingsZigInlayHints,
-			func() bool { return read().ZLS.InlayHints },
-			func(v bool) { change(func(p *workspace.ZigSettings) { p.ZLS.InlayHints = v }) }),
 	)
 }
 

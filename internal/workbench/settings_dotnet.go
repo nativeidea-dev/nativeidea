@@ -332,25 +332,69 @@ func (w *workbench) dotnetSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		func(v bool) { change(func(p *workspace.DotnetSettings) { p.RestoreOnLoad = v }) }),
 		tr.SettingsDotnetRestoreOnLoadHint)
 
-	heading := settingsSectionTitle(cx, tr.SettingsDotnetSDKSection)
-	heading.Style.Margin.Top = 1
+	_ = configPicker
+	_ = restoreCheck
+	_ = strconv.Itoa
+
+	sdkInUseText := core.Text{
+		TestID: "settings.dotnet.sdkInUse",
+		ContentFunc: func() string {
+			if v := strings.TrimSpace(read().SDKVersion); v != "" {
+				return v
+			}
+			if pin := globalPin.Get(); pin != nil && pin.Version != "" {
+				return pin.Version
+			}
+			if list := detectedSDKs.Get(); len(list) > 0 {
+				return list[0]
+			}
+			return "—"
+		},
+		Style: core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.Edges{Top: 6}},
+	}
+
+	installedSDKsList := core.Dynamic(func(cx *core.Scope) core.Node {
+		sdks := detectedSDKs.Get()
+		if len(sdks) == 0 {
+			return core.Text{
+				TestID:    "settings.dotnet.installedSDKs.empty",
+				Content:   "—",
+				Style:     core.Style{FontSize: labelSize, Padding: core.Edges{Top: 6}},
+				StyleFunc: ui.Colored(role(cx, "textMuted")),
+			}
+		}
+		rows := make([]core.Node, 0, len(sdks))
+		for idx, ver := range sdks {
+			rows = append(rows, core.Text{
+				TestID:  fmt.Sprintf("settings.dotnet.installedSDKs.%d", idx),
+				Content: ver,
+				Style:   core.Style{FontFamily: codeFont, FontSize: labelSize},
+			})
+		}
+		return core.View{
+			TestID:   "settings.dotnet.installedSDKs",
+			Style:    core.Style{Direction: core.Column, Gap: 2, Padding: core.Edges{Top: 6}},
+			Children: rows,
+		}
+	})
 
 	fields := []core.Node{
-		heading,
-		settingsRow(tr.SettingsDotnetCLIPath,
+		settingsRow(tr.SettingsDotnetSDKInUse,
+			core.View{Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter}), Children: []core.Node{sdkInUseText, sdkPicker, detectBtn}},
+			core.Show{When: func() bool { pin := globalPin.Get(); return pin != nil && pin.Version != "" }, Then: func(cx *core.Scope) core.Node {
+				return core.Text{TestID: "settings.dotnet.globalJSON", ContentFunc: func() string {
+					pin := globalPin.Get()
+					if pin == nil {
+						return ""
+					}
+					return tr.SettingsDotnetGlobalJSONPin(pin.Version)
+				}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			}}),
+		settingsRow(tr.SettingsDotnetSDKPath,
 			core.View{Style: core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-				Children: []core.Node{cliInput, browseCLI, detectBtn}},
+				Children: []core.Node{cliInput, browseCLI}},
 			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 				description("cliPath.hint", tr.SettingsDotnetCLIPathHint),
-				core.Show{When: func() bool { pin := globalPin.Get(); return pin != nil && pin.Version != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "settings.dotnet.globalJSON", ContentFunc: func() string {
-						pin := globalPin.Get()
-						if pin == nil {
-							return ""
-						}
-						return tr.SettingsDotnetGlobalJSONPin(pin.Version)
-					}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-				}},
 				core.Show{When: func() bool { return status.Get().text != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{TestID: "settings.dotnet.status", Role: core.RoleStatus,
 						ContentFunc: func() string { return status.Get().text },
@@ -363,176 +407,7 @@ func (w *workbench) dotnetSettingsView(cx *core.Scope, d *settingsDialog) core.N
 						}}
 				}},
 			}}),
-		settingsRow(tr.SettingsDotnetSDKVersion, sdkPicker, nil),
-		settingsSectionTitle(cx, tr.SettingsDotnetBuildSection),
-		settingsRow(tr.SettingsDotnetBuildConfiguration, configPicker, nil),
-		restoreCheck,
-	}
-
-	if tree := w.project.Get(); tree != nil && tree.root.Path == d.projectRoot {
-		vulnReport := core.NewSignal(cx, (*workspace.DotnetVulnerabilityReport)(nil))
-		vulnBusy := core.NewSignal(cx, false)
-		vulnErr := core.NewSignal(cx, "")
-		pinStatus := core.NewSignal(cx, "")
-
-		runVulnAudit := func() {
-			if !tree.trusted.Get() {
-				vulnErr.Set(tr.ProjectRestricted())
-				return
-			}
-			vulnBusy.Set(true)
-			vulnErr.Set("")
-			snapshot := read()
-			target := tree.dotnetModel.Get().DefaultBuildTarget()
-			folder := tree.root
-			go func() {
-				ctx, cancel := context.WithTimeout(cx.Context(), 15*time.Second)
-				defer cancel()
-				report, err := folder.RunDotnetVulnerabilityAudit(ctx, snapshot, target)
-				cx.Post(func() {
-					if w.settings != d {
-						return
-					}
-					vulnBusy.Set(false)
-					if err != nil {
-						vulnErr.Set(err.Error())
-						return
-					}
-					copyReport := report
-					vulnReport.Set(&copyReport)
-				})
-			}()
-		}
-
-		pinSDKBtn := ui.Button{
-			TestID: "settings.dotnet.pinGlobalJSON", TextFunc: tr.SettingsDotnetPinGlobalJSON, Variant: ui.ButtonOutline,
-			Style: core.Style{Height: core.Pt(26), CornerRadius: 4},
-			Disabled: func() bool {
-				return strings.TrimSpace(read().SDKVersion) == "" || d.busy.Get()
-			},
-			OnPress: func() {
-				ver := strings.TrimSpace(read().SDKVersion)
-				if ver == "" {
-					return
-				}
-				if err := tree.root.WriteDotnetGlobalJSON(ver, "latestFeature"); err != nil {
-					pinStatus.Set(err.Error())
-					return
-				}
-				globalPin.Set(&workspace.DotnetGlobalJSON{Version: ver, RollForward: "latestFeature"})
-				pinStatus.Set(tr.SettingsDotnetGlobalJSONPin(ver))
-			},
-		}
-
-		auditBtn := ui.Button{
-			TestID:   "settings.dotnet.auditVulnerable",
-			TextFunc: tr.SettingsDotnetAuditVulnerable,
-			Variant:  ui.ButtonOutline,
-			Style:    core.Style{Height: core.Pt(26), CornerRadius: 4},
-			Disabled: func() bool { return vulnBusy.Get() || d.busy.Get() },
-			OnPress:  runVulnAudit,
-		}
-
-		fields = append(fields,
-			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-				pinSDKBtn,
-				core.Show{When: func() bool { return pinStatus.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "settings.dotnet.pinStatus", ContentFunc: pinStatus.Get,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "success"))}
-				}},
-			}},
-			settingsSectionTitle(cx, tr.SettingsDotnetWorkspaceSection),
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				model := tree.dotnetModel.Get()
-				if !model.HasDotnet() {
-					return core.Text{TestID: "settings.dotnet.workspace.empty", ContentFunc: tr.SettingsDotnetNoProjects,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-				}
-				var rows []core.Node
-				for _, sln := range model.Solutions {
-					rows = append(rows, core.Text{
-						Content: tr.SettingsDotnetSolutionSummary(sln.Path, strconv.Itoa(len(sln.Projects)), strconv.Itoa(len(sln.Folders))),
-						Style:   core.Style{FontSize: labelSize, FontFamily: codeFont},
-					})
-				}
-				for _, proj := range model.Projects {
-					tfms := strings.Join(proj.TargetFrameworks, ", ")
-					if tfms == "" {
-						tfms = tr.SettingsDotnetUnspecified()
-					}
-					kind := proj.OutputType
-					if kind == "" {
-						kind = tr.SettingsDotnetLibrary()
-					}
-					if proj.IsTestProject {
-						kind += ", Test"
-					}
-					rows = append(rows, core.Text{
-						Content: fmt.Sprintf("Project: %s [%s · %s · %d pkgs · %d refs]",
-							proj.Path, tfms, kind, len(proj.PackageReferences), len(proj.ProjectReferences)),
-						Style: core.Style{FontSize: labelSize, FontFamily: codeFont},
-					})
-				}
-				if len(model.NuGetSources) > 0 {
-					rows = append(rows, core.Text{
-						TestID:  "settings.dotnet.nugetSources",
-						Content: fmt.Sprintf("NuGet Sources (%d):", len(model.NuGetSources)),
-						Style:   core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Padding: core.Edges{Top: 4}},
-					})
-					for _, src := range model.NuGetSources {
-						rows = append(rows, core.Text{
-							Content: fmt.Sprintf("  %s → %s", src.Name, src.Value),
-							Style:   core.Style{FontSize: labelSize, FontFamily: codeFont},
-						})
-					}
-				}
-				if model.ManagePackageVersionsCentrally {
-					rows = append(rows, core.Text{
-						TestID:  "settings.dotnet.cpm",
-						Content: fmt.Sprintf("Central Package Management (Directory.Packages.props): %d PackageVersion entries", len(model.CentralPackages)),
-						Style:   core.Style{FontSize: labelSize, FontFamily: codeFont, Padding: core.Edges{Top: 4}},
-					})
-				}
-				if len(model.LaunchProfiles) > 0 {
-					names := make([]string, 0, len(model.LaunchProfiles))
-					for _, lp := range model.LaunchProfiles {
-						names = append(names, lp.Name)
-					}
-					rows = append(rows, core.Text{
-						TestID:  "settings.dotnet.launchSettings",
-						Content: "launchSettings.json profiles: " + strings.Join(names, ", "),
-						Style:   core.Style{FontSize: labelSize, FontFamily: codeFont},
-					})
-				}
-				return core.View{TestID: "settings.dotnet.workspace", Style: core.Style{Gap: 4}, Children: rows}
-			}),
-			settingsSectionTitle(cx, tr.SettingsDotnetNuGetAuditSection),
-			auditBtn,
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				if errText := vulnErr.Get(); errText != "" {
-					return core.Text{TestID: "settings.dotnet.audit.error", Content: errText,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))}
-				}
-				rep := vulnReport.Get()
-				if rep == nil {
-					return nil
-				}
-				if len(rep.Packages) == 0 {
-					return core.Text{TestID: "settings.dotnet.audit.clean", ContentFunc: tr.SettingsDotnetNoVulnerabilities,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "success"))}
-				}
-				items := make([]core.Node, 0, len(rep.Packages))
-				for idx, vp := range rep.Packages {
-					items = append(items, core.Text{
-						TestID:  fmt.Sprintf("settings.dotnet.audit.item.%d", idx),
-						Content: fmt.Sprintf("[%s] %s %s (%s · %s)", vp.Severity, vp.ID, vp.ResolvedVersion, vp.Project, vp.Framework),
-						Style:   core.Style{FontSize: labelSize, FontFamily: codeFont},
-						StyleFunc: ui.Colored(role(cx, "danger")),
-					})
-				}
-				return core.View{TestID: "settings.dotnet.audit.results", Style: core.Style{Gap: 2}, Children: items}
-			}),
-		)
+		settingsRow(tr.SettingsDotnetInstalledSDKs, installedSDKsList, nil),
 	}
 
 	return settingsPageWithHeader(dotnetSettingsPage,

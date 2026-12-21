@@ -17,6 +17,7 @@ type inlayHintPreferences struct {
 	Version                  int
 	Enabled                  bool
 	Types                    bool
+	JSTypes                  bool
 	ParameterNames           bool
 	ClosingLabels            bool
 	OtherHints               bool
@@ -31,7 +32,7 @@ type inlayHintPreferences struct {
 
 var defaultInlayHintPreferences = inlayHintPreferences{
 	Version: inlayHintPreferencesVersion, Enabled: true, LegacyGoEnabled: true,
-	Types: true, ParameterNames: true, ClosingLabels: true, OtherHints: true,
+	Types: true, JSTypes: true, ParameterNames: true, ClosingLabels: true, OtherHints: true,
 	CodeVisionUsages: true, CodeVisionNoUsages: true, CodeVisionAuthor: true,
 	CodeVisionUsagesPosition: "top", CodeVisionAuthorPosition: "top",
 }
@@ -44,11 +45,15 @@ func (p *inlayHintPreferences) UnmarshalJSON(data []byte) error {
 	}
 	var legacy struct {
 		GoEnabled *bool
+		JSTypes   *bool
 	}
 	if err := json.Unmarshal(data, &legacy); err != nil {
 		return err
 	}
 	stored.LegacyGoEnabled = legacy.GoEnabled == nil || *legacy.GoEnabled
+	if legacy.JSTypes == nil {
+		stored.JSTypes = true
+	}
 	*p = inlayHintPreferences(stored)
 	return nil
 }
@@ -99,7 +104,7 @@ func cloneInlayHintPreferences(p inlayHintPreferences) inlayHintPreferences {
 }
 
 func equalInlayHintPreferences(a, b inlayHintPreferences) bool {
-	return a.Version == b.Version && a.Enabled == b.Enabled && a.Types == b.Types &&
+	return a.Version == b.Version && a.Enabled == b.Enabled && a.Types == b.Types && a.JSTypes == b.JSTypes &&
 		a.ParameterNames == b.ParameterNames && a.ClosingLabels == b.ClosingLabels && a.OtherHints == b.OtherHints &&
 		a.CodeVisionUsages == b.CodeVisionUsages && a.CodeVisionNoUsages == b.CodeVisionNoUsages &&
 		a.CodeVisionAuthor == b.CodeVisionAuthor && a.CodeVisionUsagesPosition == b.CodeVisionUsagesPosition &&

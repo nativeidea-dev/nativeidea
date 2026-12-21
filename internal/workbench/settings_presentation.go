@@ -49,10 +49,12 @@ func (w *workbench) presentationSettingsView(cx *core.Scope, draft *core.Signal[
 			}, nil), core.Text{ContentFunc: tr.SettingsSeconds}),
 		picker("position", tr.SettingsPresentationPosition, []func() string{tr.SettingsAnchorTopLeft, tr.SettingsNavigationTop, tr.SettingsAnchorTopRight,
 			tr.SettingsAnchorBottomLeft, tr.SettingsAnchorBottom, tr.SettingsAnchorBottomRight}, func(p *presentationPreferences) *int { return &p.Anchor }),
-		welcomeCheckbox(cx, "settings.presentation.alternate", tr.SettingsPresentationAlternate,
-			func() bool { return draft.Get().Alternate }, func(value bool) {
-				draft.Update(func(p presentationPreferences) presentationPreferences { p.Alternate = value; return p })
-			}),
+		settingsCheckboxHint(cx,
+			welcomeCheckbox(cx, "settings.presentation.alternate", tr.SettingsPresentationAlternate,
+				func() bool { return draft.Get().Alternate }, func(value bool) {
+					draft.Update(func(p presentationPreferences) presentationPreferences { p.Alternate = value; return p })
+				}),
+			tr.SettingsPresentationAlternateHint),
 	)
 }
 

@@ -269,73 +269,38 @@ func (w *workbench) jsRuntimeSettingsView(cx *core.Scope, d *settingsDialog) cor
 			}
 		})
 	})
-	validateBtn := ui.Button{
-		TestID:   "settings.js.runtimePath.validate",
-		Text:     tr.SettingsJSValidateRuntime(),
-		Variant:  ui.ButtonOutline,
-		Disabled: validating.Get,
-		OnPress:  validateRuntime,
-		Style:    core.Style{Height: core.Pt(28), CornerRadius: 4},
+	hintText := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 	}
+	runTargetSelect := core.Dynamic(func(cx *core.Scope) core.Node {
+		targets := d.runTargets.Get().targetSet().Targets
+		opts := []runConfigOption[string]{
+			{value: "", label: tr.SettingsRunInTargetDefault},
+			{value: "local", label: tr.SettingsRunInTargetLocal},
+		}
+		cur := preferences().RunTarget
+		foundCur := cur == "" || cur == "local"
+		for _, t := range targets {
+			id, name := t.ID, t.Name
+			if id == cur {
+				foundCur = true
+			}
+			opts = append(opts, runConfigOption[string]{value: id, label: func() string { return name }})
+		}
+		if !foundCur {
+			missing := cur
+			opts = append(opts, runConfigOption[string]{value: missing, label: func() string { return missing }})
+		}
+		return runConfigSelect(cx, "settings.js.runTarget", tr.SettingsRunInTarget,
+			func() string { return preferences().RunTarget },
+			func(value string) { change(func(p *workspace.JSRuntimeSettings) { p.RunTarget = value }) },
+			opts...)
+	})
+
 	runtimePathControl := core.View{
 		Style:    core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), AlignItems: core.AlignCenter},
-		Children: []core.Node{runtimePathInput, runtimeBrowse, validateBtn},
+		Children: []core.Node{runtimePathInput, runtimeBrowse},
 	}
-
-	validationStatus := core.Show{
-		When: func() bool { return validationText.Get() != "" },
-		Then: func(cx *core.Scope) core.Node {
-			return core.Text{
-				TestID:      "settings.js.runtimeStatus",
-				ContentFunc: validationText.Get,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)},
-				StyleFunc: func() core.Style {
-					if validationError.Get() {
-						return core.Style{Color: role(cx, "danger")()}
-					}
-					return core.Style{Color: role(cx, "secondary")()}
-				},
-			}
-		},
-	}
-
-	detectedList := core.Dynamic(func(cx *core.Scope) core.Node {
-		items := detectedRuntimes.Get()
-		if len(items) == 0 {
-			return core.Text{
-				TestID:      "settings.js.detectedRuntimes.empty",
-				ContentFunc: tr.SettingsJSNoDetectedRuntimes,
-				Style:       core.Style{FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
-			}
-		}
-		buttons := make([]core.Node, 0, len(items))
-		for _, item := range items {
-			rt := item
-			label := rt.Kind
-			if rt.Version != "" {
-				label += " " + rt.Version
-			}
-			label += " (" + rt.Source + ")"
-			buttons = append(buttons, ui.Button{
-				TestID:  "settings.js.detected." + rt.Kind + "." + rt.Source,
-				Text:    label,
-				Variant: ui.ButtonOutline,
-				OnPress: func() {
-					change(func(p *workspace.JSRuntimeSettings) {
-						p.RuntimeKind = rt.Kind
-						p.RuntimePath = rt.Path
-					})
-				},
-				Style: core.Style{Height: core.Pt(26), MaxWidth: core.Pct(100), CornerRadius: 4},
-			})
-		}
-		return core.View{
-			TestID:   "settings.js.detectedRuntimes",
-			Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, AlignItems: core.AlignCenter},
-			Children: buttons,
-		}
-	})
 
 	packageManagerSelect := runConfigSelect(cx, "settings.js.packageManager", tr.SettingsJSPackageManager,
 		func() string { return preferences().PackageManager },
@@ -344,83 +309,22 @@ func (w *workbench) jsRuntimeSettingsView(cx *core.Scope, d *settingsDialog) cor
 		runConfigOption[string]{value: workspace.JSPackageManagerNPM, label: func() string { return "npm" }},
 		runConfigOption[string]{value: workspace.JSPackageManagerPNPM, label: func() string { return "pnpm" }},
 		runConfigOption[string]{value: workspace.JSPackageManagerYarn, label: func() string { return "yarn" }},
-		runConfigOption[string]{value: workspace.JSPackageManagerBun, label: func() string { return "bun" }},
-		runConfigOption[string]{value: workspace.JSPackageManagerCustom, label: tr.SettingsJSPackageManagerCustom})
+		runConfigOption[string]{value: workspace.JSPackageManagerBun, label: func() string { return "bun" }})
 
-	pmPathInput := core.Input{
-		TestID:          "settings.js.packageManagerPath",
-		LabelFunc:       tr.SettingsJSPackageManagerPath,
-		PlaceholderFunc: tr.SettingsJSPackageManagerPathPlaceholder,
-		Value:           func() string { return preferences().PackageManagerPath },
-		NoAutoCorrect:   true,
-		OnChange:        func(text string) { change(func(p *workspace.JSRuntimeSettings) { p.PackageManagerPath = text }) },
-		Style:           core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(230), MinWidth: core.Pt(140)},
-		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-	pmBrowse := iconButton(cx, "settings.js.packageManagerPath.browse", tr.SettingsJSChoosePackageManager, icons.Folder, 28, func() {
-		start := preferences().PackageManagerPath
-		if start != "" {
-			start = filepath.Dir(start)
-		}
-		cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsJSChoosePackageManager(), Start: start}, func(files []core.File, err error) {
-			if err == nil && len(files) == 1 {
-				change(func(p *workspace.JSRuntimeSettings) {
-					p.PackageManager = workspace.JSPackageManagerCustom
-					p.PackageManagerPath = files[0].Path
-				})
-			}
-		})
-	})
-	pmPathControl := core.View{
-		Style:    core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-		Children: []core.Node{pmPathInput, pmBrowse},
-	}
+	_ = detectedRuntimes
+	_ = validationText
+	_ = validationError
+	_ = validating
+	_ = validateRuntime
+	_ = description
 
-	detectedPM := core.NewSignal(cx, workspace.JSDetectedPackageManager{})
-	var pmDetectSeq uint64
-	cx.Effect(func() {
-		p := preferences()
-		pmDetectSeq++
-		req := pmDetectSeq
-		root := d.projectRoot
-		opts := discoveryOpts
-		go func() {
-			detected := workspace.DetectJSPackageManager(root, p, opts)
-			cx.Post(func() {
-				if w.settings != d || req != pmDetectSeq {
-					return
-				}
-				detectedPM.Set(detected)
-			})
-		}()
-	})
-
-	detectedPMText := func() string {
-		detected := detectedPM.Get()
-		if detected.Name == "" {
-			return ""
-		}
-		if detected.Version != "" {
-			return tr.SettingsJSPackageManagerDetectedVersion(detected.Name, detected.Version, detected.Source)
-		}
-		return tr.SettingsJSPackageManagerDetected(detected.Name, detected.Source)
-	}
-
-	runtimeSection := settingsSectionTitle(cx, tr.SettingsJSRuntimeSection)
-	runtimeSection.Style.Margin.Top = 1
 	return settingsPageWithHeader(jsRuntimeSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsJavaScript),
-		runtimeSection,
-		settingsRow(tr.SettingsJSRuntime, runtimeKind, nil),
-		settingsRow(tr.SettingsJSRuntimePath, runtimePathControl,
-			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-				description("runtimePath.hint", tr.SettingsJSRuntimePathHint),
-				validationStatus,
-			}}),
-		settingsRow(tr.SettingsJSDetectedRuntimes, detectedList, nil),
-		settingsSectionTitle(cx, tr.SettingsJSPackageManagerSection),
-		settingsRow(tr.SettingsJSPackageManager, packageManagerSelect, description("packageManager.detected", detectedPMText)),
-		settingsRow(tr.SettingsJSPackageManagerPath, pmPathControl, description("packageManagerPath.hint", tr.SettingsJSPackageManagerPathHint)),
+		settingsRow(tr.SettingsJSRuntime, runtimeKind, hintText(tr.SettingsJSPreferredRuntimeHint)),
+		settingsRow(tr.SettingsJSPackageManager, packageManagerSelect, hintText(tr.SettingsJSPackageManagerHint)),
+		settingsSectionTitle(cx, tr.SettingsJSNodeSection),
+		settingsRow(tr.SettingsJSNodeInterpreter, runtimePathControl, hintText(tr.SettingsJSNodeInterpreterHint)),
+		settingsRow(tr.SettingsRunInTarget, runTargetSelect, nil),
 	)
 }
 

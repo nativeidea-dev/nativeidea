@@ -318,6 +318,9 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
 	}
 
+	_ = featuresInput
+	_ = detectBtn
+
 	heading := settingsSectionTitle(cx, tr.SettingsRustToolchainSection)
 	heading.Style.Margin.Top = 1
 
@@ -327,7 +330,7 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		settingsRow(tr.SettingsRustToolchainLocation,
 			pathRow("toolchainLocation", tr.SettingsRustToolchainLocation, tr.SettingsRustToolchainLocationPlaceholder, tr.SettingsRustChooseToolchain, false,
 				func(p workspace.RustSettings) string { return p.ToolchainLocation },
-				func(p *workspace.RustSettings, v string) { p.ToolchainLocation = v }, detectBtn),
+				func(p *workspace.RustSettings, v string) { p.ToolchainLocation = v }),
 			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 				description("toolchainLocation.hint", tr.SettingsRustToolchainLocationHint),
 				core.Show{When: func() bool { return hint.Get().Channel != "" }, Then: func(cx *core.Scope) core.Node {
@@ -353,40 +356,17 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 				func(p workspace.RustSettings) string { return p.StandardLibrary },
 				func(p *workspace.RustSettings, v string) { p.StandardLibrary = v }),
 			description("stdlib.hint", tr.SettingsRustStandardLibraryHint)),
-		settingsSectionTitle(cx, tr.SettingsRustAnalyzerSection),
-		settingsRow(tr.SettingsRustAnalyzerPath,
-			pathRow("analyzerPath", tr.SettingsRustAnalyzerPath, tr.SettingsRustAnalyzerPathPlaceholder, tr.SettingsRustChooseAnalyzer, true,
-				func(p workspace.RustSettings) string { return p.Analyzer.ExecutablePath },
-				func(p *workspace.RustSettings, v string) { p.Analyzer.ExecutablePath = v }),
-			description("analyzerPath.hint", tr.SettingsRustAnalyzerPathHint)),
-		settingsCheckbox(cx, "settings.rust.checkOnSave", tr.SettingsRustCheckOnSave,
+		settingsSectionTitle(cx, tr.SettingsRustExternalLintersSection),
+		settingsRow(tr.SettingsRustExternalTool, checkCmdPicker, nil),
+		settingsCheckbox(cx, "settings.rust.checkOnSave", tr.SettingsRustRunLinterOnSave,
 			func() bool { return read().Analyzer.CheckOnSave },
 			func(v bool) { change(func(p *workspace.RustSettings) { p.Analyzer.CheckOnSave = v }) }),
-		settingsRow(tr.SettingsRustCheckCommand, checkCmdPicker, nil),
-		settingsCheckbox(cx, "settings.rust.checkAllTargets", tr.SettingsRustCheckAllTargets,
-			func() bool { return read().Analyzer.CheckAllTargets },
-			func(v bool) { change(func(p *workspace.RustSettings) { p.Analyzer.CheckAllTargets = v }) }),
-		settingsCheckbox(cx, "settings.rust.allFeatures", tr.SettingsRustAllFeatures,
-			func() bool { return read().Analyzer.AllFeatures },
-			func(v bool) { change(func(p *workspace.RustSettings) { p.Analyzer.AllFeatures = v }) }),
-		settingsRow(tr.SettingsRustFeatures,
-			core.View{Style: core.Style{Direction: core.Row, Width: core.Pct(100)}, Children: []core.Node{featuresInput}},
-			description("features.hint", tr.SettingsRustFeaturesHint)),
-		settingsCheckbox(cx, "settings.rust.procMacro", tr.SettingsRustProcMacro,
-			func() bool { return read().Analyzer.ProcMacroEnable },
-			func(v bool) { change(func(p *workspace.RustSettings) { p.Analyzer.ProcMacroEnable = v }) }),
-		settingsCheckbox(cx, "settings.rust.macroExpansion", tr.SettingsRustMacroExpansion,
-			func() bool { return read().Analyzer.MacroExpansionEnable },
-			func(v bool) { change(func(p *workspace.RustSettings) { p.Analyzer.MacroExpansionEnable = v }) }),
-		settingsCheckbox(cx, "settings.rust.inlayHints", tr.SettingsRustInlayHints,
-			func() bool { return read().Analyzer.InlayHintsEnable },
-			func(v bool) { change(func(p *workspace.RustSettings) { p.Analyzer.InlayHintsEnable = v }) }),
-		settingsSectionTitle(cx, func() string { return "Rustfmt" }),
+		settingsSectionTitle(cx, tr.SettingsRustfmtSection),
 		settingsRow(tr.SettingsRustfmtArgs,
 			core.Input{
 				TestID:        "settings.rust.rustfmtArgs",
 				LabelFunc:     tr.SettingsRustfmtArgs,
-				Placeholder:   "--edition 2021",
+				Placeholder:   "--edition 2024",
 				Value:         func() string { return read().RustfmtArgs },
 				NoAutoCorrect: true,
 				OnChange:      func(v string) { change(func(p *workspace.RustSettings) { p.RustfmtArgs = v }) },

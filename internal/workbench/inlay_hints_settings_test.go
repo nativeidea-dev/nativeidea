@@ -225,6 +225,7 @@ func TestSettingsInlayHintsCategoriesPreviewAndLayout(t *testing.T) {
 		category, file, hint string
 	}{
 		{"types", "total.rs", ": f64"},
+		{"jsTypes", "total.ts", ": number"},
 		{"parameterNames", "layout.rs", "width:"},
 		{"closingLabels", "home.dart", "// Center"},
 		{"otherHints", "retry.go", "= 300"},
@@ -246,6 +247,8 @@ func TestSettingsInlayHintsCategoriesPreviewAndLayout(t *testing.T) {
 	settings.Press(prefix + ".category.types")
 	settings.Focus("id:settings.search")
 	settings.Press(prefix + ".category.types")
+	settings.Key("down")
+	settings.WaitUntil(uiWait, func() bool { return settings.Find(prefix+".preview.file").Text == "total.ts" })
 	settings.Key("down")
 	settings.WaitUntil(uiWait, func() bool { return settings.Find(prefix+".preview.file").Text == "layout.rs" })
 	settings.WaitFor(prefix+".preview.hint.3", uiWait)

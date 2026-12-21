@@ -460,6 +460,8 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 	refreshRev := core.NewSignal[uint64](cx, 0)
 	narrow := core.NewSignal(cx, false)
 	filterQuery := core.NewSignal(cx, "")
+	needsSetup := core.NewSignal(cx, false)
+	selectedLangGroup := core.NewSignal(cx, "")
 	initialTab := "all"
 	if isManagedDebuggerID(selectedID.GetUntracked()) {
 		initialTab = "debuggers"
@@ -871,13 +873,112 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		return rows
 	}, nil)
 
+	rowLanguageNames := func(m languageServerRowMeta) []string {
+		var raw []string
+		if m.kind == toolKindDebugger {
+			for part := range strings.SplitSeq(m.languagesText, ",") {
+				if v := strings.TrimSpace(part); v != "" {
+					raw = append(raw, v)
+				}
+			}
+		} else {
+			for _, lang := range m.spec.Languages {
+				if v := strings.TrimSpace(lang); v != "" {
+					raw = append(raw, v)
+				}
+			}
+		}
+		if len(raw) == 0 {
+			return []string{tr.SettingsLangServersOtherTools()}
+		}
+		out := make([]string, 0, len(raw))
+		for _, r := range raw {
+			label := strings.ToUpper(r[:1]) + r[1:]
+			switch strings.ToLower(r) {
+			case "js", "javascript":
+				label = "JavaScript"
+			case "ts", "typescript":
+				label = "TypeScript"
+			case "py", "python":
+				label = "Python"
+			case "cs", "csharp", "c#":
+				label = "C#"
+			case "cpp", "c++":
+				label = "C++"
+			case "php":
+				label = "PHP"
+			case "html":
+				label = "HTML"
+			case "css":
+				label = "CSS"
+			case "json":
+				label = "JSON"
+			case "yaml":
+				label = "YAML"
+			case "toml":
+				label = "TOML"
+			case "sql":
+				label = "SQL"
+			case "go":
+				label = "Go"
+			}
+			if !slices.Contains(out, label) {
+				out = append(out, label)
+			}
+		}
+		return out
+	}
+
+	languageGroupsMemo := core.NewMemoFunc(cx, func() []string {
+		allMeta := allMetaMemo.Get()
+		seen := map[string]bool{}
+		var groups []string
+		for _, m := range allMeta {
+			for _, lang := range rowLanguageNames(m) {
+				if !seen[lang] {
+					seen[lang] = true
+					groups = append(groups, lang)
+				}
+			}
+		}
+		popular := []string{
+			"JavaScript", "TypeScript", "Python", "Java", "C#", "HTML", "CSS",
+			"C++", "C", "Go", "PHP", "Rust", "Kotlin", "Swift", "Ruby", "Dart", "Lua", "Zig",
+		}
+		otherLabel := tr.SettingsLangServersOtherTools()
+		rank := func(name string) int {
+			if name == otherLabel {
+				return len(popular) + 10
+			}
+			if idx := slices.Index(popular, name); idx >= 0 {
+				return idx
+			}
+			return len(popular)
+		}
+		slices.SortFunc(groups, func(a, b string) int {
+			if ra, rb := rank(a), rank(b); ra != rb {
+				return ra - rb
+			}
+			return strings.Compare(a, b)
+		})
+		return groups
+	}, nil)
+
 	// Filtered list memo does NOT depend on selectedID so clicking a row never rebuilds the list.
 	filteredRowsMemo := core.NewMemoFunc(cx, func() []languageServerRowMeta {
 		allMeta := allMetaMemo.Get()
 		q := strings.ToLower(strings.TrimSpace(filterQuery.Get()))
 		tab := filterTab.Get()
+		onlyMissing := needsSetup.Get()
+		langGroup := selectedLangGroup.Get()
 		filtered := make([]languageServerRowMeta, 0, len(allMeta))
 		for _, m := range allMeta {
+			if onlyMissing && m.status != lsStatusNotInstalled {
+				continue
+			}
+			if langGroup != "" && !slices.Contains(rowLanguageNames(m), langGroup) {
+				continue
+			}
 			switch tab {
 			case "project":
 				if !m.projectRelevant {
@@ -913,6 +1014,14 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				}
 			}
 			filtered = append(filtered, m)
+		}
+		if langGroup != "" {
+			slices.SortStableFunc(filtered, func(a, b languageServerRowMeta) int {
+				if a.kind != b.kind {
+					return int(a.kind) - int(b.kind)
+				}
+				return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
+			})
 		}
 		return filtered
 	}, nil)
@@ -1289,10 +1398,92 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
 	}
 
+	runInstallAllVisible := func() {
+		if busyTool.Get() != "" {
+			return
+		}
+		type target struct {
+			id, name   string
+			spec       toolchain.ToolSpec
+			isDebugger bool
+		}
+		var targets []target
+		for _, m := range filteredRowsMemo.Get() {
+			if m.status != lsStatusNotInstalled {
+				continue
+			}
+			if m.kind == toolKindDebugger {
+				if m.dbgToolSpec.ID != "" {
+					targets = append(targets, target{id: m.id, name: m.name, spec: m.dbgToolSpec, isDebugger: true})
+				}
+			} else if m.spec.ToolID != "" || m.spec.ManagedInstallable {
+				targets = append(targets, target{id: m.id, name: m.name, spec: w.toolSpecForLSP(m.spec), isDebugger: false})
+			}
+		}
+		if len(targets) == 0 {
+			return
+		}
+		busyTool.Set(targets[0].id)
+		statusIsErr.Set(false)
+		statusMsg.Set(tr.SettingsLanguageServersInstalling())
+		mgr := w.toolchainManager()
+		ctx := w.workbenchContext()
+		go func() {
+			var failed []string
+			installed := 0
+			for _, t := range targets {
+				if _, err := mgr.InstallLatest(ctx, t.spec, nil); err != nil {
+					failed = append(failed, t.name)
+				} else {
+					installed++
+				}
+			}
+			w.invalidateLanguageToolsCache()
+			w.cx.Post(func() {
+				busyTool.Set("")
+				refreshRev.Update(func(n uint64) uint64 { return n + 1 })
+				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+				w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
+				if len(failed) > 0 {
+					statusIsErr.Set(true)
+					statusMsg.Set(tr.SettingsLanguageServersActionFailed(strings.Join(failed, ", "), "install failed"))
+					return
+				}
+				statusIsErr.Set(false)
+				statusMsg.Set(tr.SettingsLanguageServersInstalledStatus(strconv.Itoa(installed), tr.SettingsLangServersInstallAll()))
+			})
+		}()
+	}
+
 	toolbar := core.View{
-		Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink}),
+		Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink, Wrap: core.Wrap}),
 		Children: []core.Node{
 			filterInput,
+			settingsCheckbox(cx, "settings.languageServers.needsSetup", tr.SettingsLangServersNeedsSetup,
+				needsSetup.Get, needsSetup.Set),
+			ui.Button{
+				TestID:   "settings.languageServers.installAll",
+				TextFunc: tr.SettingsLangServersInstallAll,
+				Variant:  ui.ButtonOutline,
+				Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6, FlexShrink: core.NoShrink},
+				Disabled: func() bool {
+					if busyTool.Get() != "" {
+						return true
+					}
+					for _, m := range filteredRowsMemo.Get() {
+						if m.status == lsStatusNotInstalled {
+							if m.kind == toolKindDebugger && m.dbgToolSpec.ID != "" {
+								return false
+							}
+							if m.kind == toolKindLSP && (m.spec.ToolID != "" || m.spec.ManagedInstallable) {
+								return false
+							}
+						}
+					}
+					return true
+				},
+				OnPress: runInstallAllVisible,
+			},
 			ui.Button{
 				TestID:   "settings.languageServers.addCustom",
 				TextFunc: tr.SettingsLanguageServersAddCustom,
@@ -1413,9 +1604,16 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			pill("debuggers", tr.SettingsLanguageServersFilterDebuggers(), debuggerCount),
 			pill("custom", tr.SettingsLanguageServersFilterCustom(), customCount),
 		)
+		langOpts := []runConfigOption[string]{{value: "", label: tr.SettingsLanguageServersFilterAll}}
+		for _, g := range languageGroupsMemo.Get() {
+			name := g
+			langOpts = append(langOpts, runConfigOption[string]{value: name, label: func() string { return name }})
+		}
+		langSelect := runConfigSelect(cx, "settings.languageServers.languageGroup", tr.LanguagesFrameworks,
+			selectedLangGroup.Get, selectedLangGroup.Set, langOpts...)
 		return core.View{
 			Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink}),
-			Children: append(pills,
+			Children: append(append([]core.Node{langSelect}, pills...),
 				core.View{Style: fill},
 				core.Text{
 					TestID: "settings.languageServers.count",

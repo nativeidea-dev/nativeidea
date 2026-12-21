@@ -1,12 +1,8 @@
 package workbench
 
 import (
-	"context"
-	"fmt"
 	"maps"
-	"slices"
-	"strings"
-	"time"
+	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -145,89 +141,6 @@ func (w *workbench) typescriptSettingsView(cx *core.Scope, d *settingsDialog) co
 		})
 	}
 
-	discovered := core.NewSignalFunc(cx, []workspace.TypeScriptCandidate(nil), func(a, b []workspace.TypeScriptCandidate) bool {
-		return slices.Equal(a, b)
-	})
-	projectHints := core.NewSignalFunc(cx, workspace.TypeScriptProjectHints{}, func(a, b workspace.TypeScriptProjectHints) bool {
-		return a.HasTSConfig == b.HasTSConfig &&
-			a.ProjectTypeScriptDir == b.ProjectTypeScriptDir &&
-			a.PackageJSONVersion == b.PackageJSONVersion &&
-			slices.Equal(a.TSConfigPaths, b.TSConfigPaths)
-	})
-	go func() {
-		candidates := workspace.DiscoverTypeScriptInstallations(d.projectRoot, "", "")
-		var hints workspace.TypeScriptProjectHints
-		if tree := w.project.GetUntracked(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
-			hints = tree.root.ReadTypeScriptProjectHints()
-		}
-		cx.Post(func() {
-			if w.settings != d {
-				return
-			}
-			discovered.Set(candidates)
-			projectHints.Set(hints)
-		})
-	}()
-
-	type probeResult struct {
-		text string
-		bad  bool
-	}
-	status := core.NewSignal(cx, probeResult{})
-	validating := core.NewSignal(cx, false)
-	var cancelProbe context.CancelFunc
-	var probeRequest uint64
-	stopProbe := func() {
-		probeRequest++
-		if cancelProbe != nil {
-			cancelProbe()
-			cancelProbe = nil
-		}
-	}
-	cx.Cleanup(stopProbe)
-
-	cx.Effect(func() {
-		d.typescript.Get()
-		stopProbe()
-		validating.Set(false)
-	})
-
-	validate := func() {
-		tree := w.project.Get()
-		if tree == nil || tree.root == nil || (d.projectRoot != "" && tree.root.Path != d.projectRoot) {
-			status.Set(probeResult{text: tr.RequiresProject(), bad: true})
-			return
-		}
-		if !tree.trusted.Get() || tree.root.RequireTrust() != nil {
-			status.Set(probeResult{text: tr.ProjectRestricted(), bad: true})
-			return
-		}
-		prefs := preferences()
-		ctx, finish := context.WithTimeout(cx.Context(), 10*time.Second)
-		stopProbe()
-		req := probeRequest
-		cancelProbe = finish
-		validating.Set(true)
-		status.Set(probeResult{})
-		folder := tree.root
-		go func() {
-			defer finish()
-			info, err := folder.ProbeTypeScriptService(ctx, prefs)
-			cx.Post(func() {
-				if req != probeRequest || w.settings != d {
-					return
-				}
-				cancelProbe = nil
-				validating.Set(false)
-				if err != nil {
-					status.Set(probeResult{text: w.reason(err), bad: true})
-					return
-				}
-				status.Set(probeResult{text: tr.SettingsTypeScriptDetectedVersion(info.Version, info.ServerKind, info.ServerPath)})
-			})
-		}()
-	}
-
 	var scope core.Node
 	if d.projectRoot != "" {
 		scope = settingsScopeButtons(cx, "settings.typescript", func() bool { return d.typescript.Get().ProjectScope }, func(project bool) {
@@ -238,10 +151,13 @@ func (w *workbench) typescriptSettingsView(cx *core.Scope, d *settingsDialog) co
 		})
 	}
 
-	fieldRow := func(label func() string, control, hint core.Node) core.Node {
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	}
+	fieldRow := func(label func() string, control, note core.Node) core.Node {
 		children := []core.Node{control}
-		if hint != nil {
-			children = append(children, hint)
+		if note != nil {
+			children = append(children, note)
 		}
 		right := core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 4}, Children: children}
 		return core.View{Style: core.Style{Direction: core.Row, Gap: 12, Width: core.Pct(100), AlignItems: core.AlignStart,
@@ -253,218 +169,94 @@ func (w *workbench) typescriptSettingsView(cx *core.Scope, d *settingsDialog) co
 			}}
 	}
 
-	pathControl := func(id string, dir bool, label, placeholder func() string, read func() string, write func(string), title func() string, extra ...core.Node) core.Node {
-		input := core.Input{
-			TestID: "settings.typescript." + id, LabelFunc: label, PlaceholderFunc: placeholder,
-			Value: read, NoAutoCorrect: true, OnChange: write,
-			Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(220), MinWidth: core.Pt(140), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-			StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	versionControl := core.Dynamic(func(cx *core.Scope) core.Node {
+		cur := preferences().Version
+		if cur == "" {
+			cur = "bundled"
 		}
-		browse := iconButton(cx, "settings.typescript."+id+".browse", title, icons.Folder, 28, func() {
-			if dir {
-				cx.PickDirectories(core.PickDirectoriesOptions{Title: title(), Start: read()}, func(dirs []core.Directory, err error) {
-					if err == nil && len(dirs) == 1 {
-						write(dirs[0].Path)
-					}
-				})
-				return
-			}
-			cx.PickFiles(core.PickFilesOptions{Title: title(), Start: read()}, func(files []core.File, err error) {
-				if err == nil && len(files) == 1 && files[0].Path != "" {
-					write(files[0].Path)
-				}
-			})
-		})
-		children := append([]core.Node{input, browse}, extra...)
-		return core.View{Style: core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), AlignItems: core.AlignCenter},
-			Children: children}
-	}
-
-	validateBtn := ui.Button{
-		TestID: "settings.typescript.validate", TextFunc: tr.SettingsTypeScriptValidate, Variant: ui.ButtonOutline,
-		Style:    core.Style{Height: core.Pt(28), MinWidth: core.Pt(76), CornerRadius: 4, FlexShrink: core.NoShrink},
-		Disabled: func() bool { return validating.Get() || d.busy.Get() }, OnPress: validate,
-	}
-
-	discoveredRow := core.Dynamic(func(cx *core.Scope) core.Node {
-		items := discovered.Get()
-		if len(items) == 0 {
-			return nil
+		options := []runConfigOption[string]{
+			{value: "bundled", label: tr.SettingsTypeScriptVersionBundled},
+			{value: "workspace", label: tr.SettingsTypeScriptVersionWorkspace},
 		}
-		options := make([]runConfigOption[string], 0, len(items)+1)
-		options = append(options, runConfigOption[string]{value: "", label: tr.SettingsAutomatic})
-		for _, item := range items {
-			item := item
-			val := item.Kind + "|" + item.Path
-			options = append(options, runConfigOption[string]{
-				value: val,
-				label: func() string { return fmt.Sprintf("%s (%s, %s)", item.Path, item.Kind, item.Source) },
-			})
+		if cur != "bundled" && cur != "workspace" {
+			custom := cur
+			options = append(options, runConfigOption[string]{value: custom, label: func() string { return custom }})
 		}
-		picker := runConfigSelect(cx, "settings.typescript.discovered", tr.SettingsTypeScriptDiscovered,
+		picker := runConfigSelect(cx, "settings.typescript.version", tr.SettingsTypeScriptVersion,
 			func() string {
-				prefs := preferences()
-				for _, item := range items {
-					if item.Kind == "package" && item.Path == prefs.PackagePath {
-						return item.Kind + "|" + item.Path
-					}
-					if item.Kind != "package" && item.Path == prefs.ServerPath {
-						return item.Kind + "|" + item.Path
-					}
+				v := preferences().Version
+				if v == "" {
+					return "bundled"
 				}
-				return ""
+				return v
 			},
-			func(val string) {
-				if val == "" {
-					change(func(p *workspace.TypeScriptSettings) {
-						p.PackagePath = ""
-						p.ServerPath = ""
-					})
-					return
-				}
-				kind, path, _ := strings.Cut(val, "|")
+			func(v string) {
 				change(func(p *workspace.TypeScriptSettings) {
-					if kind == "package" {
-						p.PackagePath = path
-					} else {
-						p.ServerPath = path
+					p.Version = v
+					switch v {
+					case "bundled", "workspace":
+						p.PackagePath = ""
+					default:
+						p.PackagePath = v
 					}
 				})
 			},
 			options...)
-		return fieldRow(tr.SettingsTypeScriptDiscovered, picker, nil)
+		browse := iconButton(cx, "settings.typescript.version.browse", tr.SettingsTypeScriptChoosePackage, icons.OpenFolder, 28, func() {
+			cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.SettingsTypeScriptChoosePackage(), Start: preferences().PackagePath}, func(dirs []core.Directory, err error) {
+				if err == nil && len(dirs) == 1 && dirs[0].Path != "" {
+					change(func(p *workspace.TypeScriptSettings) {
+						p.Version = dirs[0].Path
+						p.PackagePath = dirs[0].Path
+					})
+				}
+			})
+		})
+		return core.View{
+			Style:    core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter},
+			Children: []core.Node{picker, browse},
+		}
 	})
 
-	hintText := func() string {
-		h := projectHints.Get()
-		var parts []string
-		if len(h.TSConfigPaths) > 0 {
-			parts = append(parts, strings.Join(h.TSConfigPaths, ", "))
+	memoryValues := []int{0, 4096, 6144, 8192, 12288, 16384}
+	memoryOptions := make([]runConfigOption[string], 0, len(memoryValues))
+	for _, mb := range memoryValues {
+		v := strconv.Itoa(mb)
+		if mb == 0 {
+			memoryOptions = append(memoryOptions, runConfigOption[string]{value: v, label: tr.SettingsTypeScriptMemoryAuto})
+		} else {
+			label := v + " MB"
+			memoryOptions = append(memoryOptions, runConfigOption[string]{value: v, label: func() string { return label }})
 		}
-		if h.PackageJSONVersion != "" {
-			parts = append(parts, "package.json typescript "+h.PackageJSONVersion)
-		}
-		if len(parts) == 0 {
-			return ""
-		}
-		return tr.SettingsTypeScriptProjectHint(strings.Join(parts, " • "))
 	}
-
-	projectHintNode := core.Show{When: func() bool { return hintText() != "" }, Then: func(cx *core.Scope) core.Node {
-		return core.Text{
-			TestID:      "settings.typescript.projectHint",
-			ContentFunc: hintText,
-			Style:       core.Style{FontSize: labelSize},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
-		}
-	}}
-
-	statusNode := core.Show{When: func() bool { return status.Get().text != "" }, Then: func(cx *core.Scope) core.Node {
-		return core.Text{
-			TestID:      "settings.typescript.status",
-			Role:        core.RoleStatus,
-			ContentFunc: func() string { return status.Get().text },
-			Style:       core.Style{FontSize: labelSize},
-			StyleFunc: func() core.Style {
-				if status.Get().bad {
-					return core.Style{Color: role(cx, "danger")()}
-				}
-				return core.Style{Color: role(cx, "success")()}
-			},
-		}
-	}}
-
-	enabled := settingsCheckbox(cx, "settings.typescript.enabled", tr.SettingsTypeScriptEnable,
-		func() bool { return preferences().Enabled },
-		func(on bool) { change(func(p *workspace.TypeScriptSettings) { p.Enabled = on }) })
-	serviceDisabled := func() bool { return !preferences().Enabled }
-
-	showProjectErrors := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.typescript.showProjectErrors", tr.SettingsTypeScriptShowProjectErrors,
-			func() bool { return preferences().ShowProjectErrors },
-			func(on bool) { change(func(p *workspace.TypeScriptSettings) { p.ShowProjectErrors = on }) }),
-		serviceDisabled)
-	recompileOnChanges := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.typescript.recompileOnChanges", tr.SettingsTypeScriptRecompileOnChanges,
-			func() bool { return preferences().RecompileOnChanges },
-			func(on bool) { change(func(p *workspace.TypeScriptSettings) { p.RecompileOnChanges = on }) }),
-		serviceDisabled)
-	autoImports := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.typescript.autoImports", tr.SettingsTypeScriptAutoImports,
-			func() bool { return preferences().AutoImports },
-			func(on bool) { change(func(p *workspace.TypeScriptSettings) { p.AutoImports = on }) }),
-		serviceDisabled)
-	inlayHints := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.typescript.inlayHints", tr.SettingsTypeScriptInlayHints,
-			func() bool { return preferences().InlayHints },
-			func(on bool) { change(func(p *workspace.TypeScriptSettings) { p.InlayHints = on }) }),
-		serviceDisabled)
-
-	optionsInput := core.Input{
-		TestID: "settings.typescript.options", LabelFunc: tr.SettingsTypeScriptOptions,
-		PlaceholderFunc: tr.SettingsTypeScriptOptionsPlaceholder, NoAutoCorrect: true,
-		Value:     func() string { return preferences().Options },
-		OnChange:  func(s string) { change(func(p *workspace.TypeScriptSettings) { p.Options = s }) },
-		Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, MinWidth: core.Pt(180), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-	}
-	vueVersionInput := core.Input{
-		TestID: "settings.typescript.vueVersion", LabelFunc: tr.SettingsTypeScriptVueVersion,
-		PlaceholderFunc: tr.SettingsTypeScriptVueVersionPlaceholder, NoAutoCorrect: true,
-		Value:     func() string { return preferences().VueServerVersion },
-		OnChange:  func(s string) { change(func(p *workspace.TypeScriptSettings) { p.VueServerVersion = s }) },
-		Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, MinWidth: core.Pt(180), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-	}
-	showLogBtn := ui.Button{
-		TestID: "settings.typescript.showLog", TextFunc: tr.TsShowServerLog, Variant: ui.ButtonOutline,
-		Style: core.Style{Height: core.Pt(28), CornerRadius: 4, AlignSelf: core.AlignStart},
-		OnPress: func() {
-			w.showTypeScriptServerLog()
+	memorySelect := runConfigSelect(cx, "settings.typescript.memoryLimit", tr.SettingsTypeScriptMemoryLimit,
+		func() string { return strconv.Itoa(preferences().TSServerMaxMemory) },
+		func(v string) {
+			mb, _ := strconv.Atoi(v)
+			change(func(p *workspace.TypeScriptSettings) { p.TSServerMaxMemory = mb })
 		},
-	}
+		memoryOptions...)
 
-	heading := settingsSectionTitle(cx, tr.SettingsTypeScriptService)
-	heading.Style.Margin.Top = 1
+	logSelect := runConfigSelect(cx, "settings.typescript.log", tr.SettingsTypeScriptLog,
+		func() string {
+			if l := preferences().TSServerLog; l != "" {
+				return l
+			}
+			return "off"
+		},
+		func(v string) { change(func(p *workspace.TypeScriptSettings) { p.TSServerLog = v }) },
+		runConfigOption[string]{value: "off", label: tr.SettingsTypeScriptLogOff},
+		runConfigOption[string]{value: "terse", label: tr.SettingsTypeScriptLogTerse},
+		runConfigOption[string]{value: "normal", label: tr.SettingsTypeScriptLogNormal},
+		runConfigOption[string]{value: "requestTime", label: tr.SettingsTypeScriptLogRequestTime},
+		runConfigOption[string]{value: "verbose", label: tr.SettingsTypeScriptLogVerbose},
+	)
+
 	return settingsPageWithHeader(typescriptSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsTypeScript),
-		heading,
-		enabled,
-		discoveredRow,
-		fieldRow(tr.SettingsTypeScriptPackagePath,
-			pathControl("packagePath", true, tr.SettingsTypeScriptPackagePath, tr.SettingsTypeScriptPackagePlaceholder,
-				func() string { return preferences().PackagePath },
-				func(s string) { change(func(p *workspace.TypeScriptSettings) { p.PackagePath = s }) },
-				tr.SettingsTypeScriptChoosePackage, validateBtn),
-			statusNode),
-		fieldRow(tr.SettingsTypeScriptServerPath,
-			pathControl("serverPath", false, tr.SettingsTypeScriptServerPath, tr.SettingsTypeScriptServerPlaceholder,
-				func() string { return preferences().ServerPath },
-				func(s string) { change(func(p *workspace.TypeScriptSettings) { p.ServerPath = s }) },
-				tr.SettingsTypeScriptChooseServer),
-			nil),
-		settingsSectionTitle(cx, tr.SettingsTypeScriptProject),
-		fieldRow(tr.SettingsTypeScriptTSConfig,
-			pathControl("tsconfig", false, tr.SettingsTypeScriptTSConfig, tr.SettingsTypeScriptTSConfigPlaceholder,
-				func() string { return preferences().TSConfigPath },
-				func(s string) { change(func(p *workspace.TypeScriptSettings) { p.TSConfigPath = s }) },
-				tr.SettingsTypeScriptChooseTSConfig),
-			projectHintNode),
-		showProjectErrors,
-		recompileOnChanges,
-		fieldRow(tr.SettingsTypeScriptOptions, optionsInput, nil),
-		settingsSectionTitle(cx, tr.SettingsTypeScriptEditorAssistance),
-		autoImports,
-		inlayHints,
-		settingsSectionTitle(cx, tr.SettingsTypeScriptVueSection),
-		fieldRow(tr.SettingsTypeScriptVueVersion, vueVersionInput, nil),
-		fieldRow(tr.SettingsTypeScriptVuePath,
-			pathControl("vueServerPath", false, tr.SettingsTypeScriptVuePath, tr.SettingsTypeScriptVuePathPlaceholder,
-				func() string { return preferences().VueServerPath },
-				func(s string) { change(func(p *workspace.TypeScriptSettings) { p.VueServerPath = s }) },
-				tr.SettingsTypeScriptChooseVueServer),
-			nil),
-		showLogBtn,
+		fieldRow(tr.SettingsTypeScriptVersion, versionControl, hint(tr.SettingsTypeScriptVersionHint)),
+		fieldRow(tr.SettingsTypeScriptMemoryLimit, memorySelect, hint(tr.SettingsTypeScriptMemoryHint)),
+		fieldRow(tr.SettingsTypeScriptLog, logSelect, hint(tr.SettingsTypeScriptLogHint)),
 	)
 }
 
@@ -472,15 +264,9 @@ func typescriptPageSearchTerms(tr locales.Messages) []string {
 	en := locales.In("en")
 	return []string{
 		tr.SettingsTypeScript(), en.SettingsTypeScript(),
-		tr.SettingsTypeScriptService(), en.SettingsTypeScriptService(),
-		tr.SettingsTypeScriptEnable(), en.SettingsTypeScriptEnable(),
-		tr.SettingsTypeScriptPackagePath(), en.SettingsTypeScriptPackagePath(),
-		tr.SettingsTypeScriptServerPath(), en.SettingsTypeScriptServerPath(),
-		tr.SettingsTypeScriptTSConfig(), en.SettingsTypeScriptTSConfig(),
-		tr.SettingsTypeScriptShowProjectErrors(), en.SettingsTypeScriptShowProjectErrors(),
-		tr.SettingsTypeScriptRecompileOnChanges(), en.SettingsTypeScriptRecompileOnChanges(),
-		tr.SettingsTypeScriptAutoImports(), en.SettingsTypeScriptAutoImports(),
-		tr.SettingsTypeScriptInlayHints(), en.SettingsTypeScriptInlayHints(),
-		"typescript", "tsserver", "typescript-language-server", "tsc", "tsconfig.json", "node_modules", "vue", "volar", "vue-language-server",
+		tr.SettingsTypeScriptVersion(), en.SettingsTypeScriptVersion(),
+		tr.SettingsTypeScriptMemoryLimit(), en.SettingsTypeScriptMemoryLimit(),
+		tr.SettingsTypeScriptLog(), en.SettingsTypeScriptLog(),
+		"typescript", "tsserver", "vtsls", "typescript-language-server", "maxTsServerMemory", "node_modules",
 	}
 }

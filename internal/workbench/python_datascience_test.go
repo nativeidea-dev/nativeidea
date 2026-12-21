@@ -252,8 +252,8 @@ func TestPythonCondaAndInterpreterDialogOptions(t *testing.T) {
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1180, 780))
 	app.WaitFor("id:folder-entries", uiWait)
 
-	// Open Python settings (packages install bar with VCS / local folder / editable -e)
-	app.Post(func() { w.showSettingsPage(pythonSettingsPage) })
+	// Open Python Dependencies settings (packages install bar with VCS / local folder / editable -e)
+	app.Post(func() { w.showSettingsPage(pythonDependenciesSettingsPage) })
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.python", uiWait)
 	settings.Press("id:settings.python.packages.installOpen")

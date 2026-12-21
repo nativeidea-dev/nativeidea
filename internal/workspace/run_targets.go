@@ -43,6 +43,7 @@ type RunTarget struct {
 	Python           string                `json:"python,omitempty"`
 	Node             string                `json:"node,omitempty"`
 	Java             string                `json:"java,omitempty"`
+	PHP              string                `json:"php,omitempty"`
 	DockerConnection string                `json:"dockerConnection,omitempty"`
 	Image            string                `json:"image,omitempty"`
 	ComposeFiles     []string              `json:"composeFiles,omitempty"`
@@ -86,6 +87,7 @@ func NormalizeRunTarget(target RunTarget) RunTarget {
 	target.Python = strings.TrimSpace(target.Python)
 	target.Node = strings.TrimSpace(target.Node)
 	target.Java = strings.TrimSpace(target.Java)
+	target.PHP = strings.TrimSpace(target.PHP)
 	target.DockerConnection = strings.TrimSpace(target.DockerConnection)
 	target.Image = strings.TrimSpace(target.Image)
 	target.Service = strings.TrimSpace(target.Service)

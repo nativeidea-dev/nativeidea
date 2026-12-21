@@ -2,7 +2,9 @@ package workbench
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,6 +182,67 @@ func (w *workbench) gitSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		}
 		return ""
 	})
+	_ = worktreeCmd
+	_ = worktreeArgs
+	_ = worktreeArgsError
+
+	forgetHost := func(host string) {
+		_ = w.cx.Secrets().Delete("git:" + host)
+		_ = w.gitCredentialHosts.Update(func(old []string) []string {
+			return slices.DeleteFunc(slices.Clone(old), func(h string) bool { return h == host })
+		})
+	}
+	passwordsView := core.Dynamic(func(cx *core.Scope) core.Node {
+		hosts := w.gitCredentialHosts.Get()
+		if len(hosts) == 0 {
+			return core.Text{
+				TestID:      "settings.git.passwords.empty",
+				ContentFunc: tr.SettingsGitPasswordsEmpty,
+				Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 0)},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			}
+		}
+		rows := make([]core.Node, 0, len(hosts))
+		for idx, h := range hosts {
+			host := h
+			rows = append(rows, core.View{
+				TestID: fmt.Sprintf("settings.git.passwords.row.%d", idx),
+				Style:  row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(4, 8), Borders: core.Edges{Bottom: 1}, AlignItems: core.AlignCenter}),
+				StyleFunc: func() core.Style {
+					return core.Style{BorderColor: role(cx, "line")()}
+				},
+				Children: []core.Node{
+					core.Text{Content: host, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}},
+					ui.Button{
+						TestID:   fmt.Sprintf("settings.git.passwords.forget.%d", idx),
+						TextFunc: tr.SettingsGitPasswordsForget,
+						Variant:  ui.ButtonOutline,
+						Style:    core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4},
+						OnPress:  func() { forgetHost(host) },
+					},
+				},
+			})
+		}
+		return core.View{
+			TestID:    "settings.git.passwords.list",
+			Style:     core.Style{Width: core.Pt(420), MaxWidth: core.Pct(100), BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
+			StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+			Children:  rows,
+		}
+	})
+	passwordsSection := core.View{
+		TestID: "settings.git.passwords",
+		Style:  core.Style{Direction: core.Column, Gap: 6, AlignSelf: core.AlignStretch},
+		Children: []core.Node{
+			passwordsView,
+			core.Text{
+				ContentFunc: tr.SettingsGitPasswordsHint,
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			},
+		},
+	}
+
 	return paddedSettingsPage("settings.git", settingsBreadcrumbWithActions(cx, scope, tr.VersionControlSettings, tr.Git),
 		core.Edges{Top: 4, Left: 21, Right: 59, Bottom: 20},
 		gitSettingsSection(cx, nil,
@@ -231,13 +294,7 @@ func (w *workbench) gitSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 				gitSettingsChoices(cx, tr.SettingsGitStashDiffTarget,
 					func() bool { return d.git.Get().compareStashWithParent }, d.busy.Get, changeStashTarget,
 					"stashDiffLocal", tr.SettingsGitStashLocal, "stashDiffParent", tr.SettingsGitStashParent))),
-		gitSettingsSection(cx, tr.GitWorktrees,
-			gitSettingsField(cx, d, tr.WorktreeSetupCommand, nil, worktreeCmd),
-			gitSettingsField(cx, d, tr.WorktreeSetupArguments, tr.WorktreeSetupHint, worktreeArgs,
-				core.Show{When: func() bool { return worktreeArgsError.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "settings.git.worktreeSetupError", ContentFunc: worktreeArgsError.Get,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))}
-				}})),
+		gitSettingsSection(cx, tr.SettingsGitPasswords, passwordsSection),
 	)
 }
 

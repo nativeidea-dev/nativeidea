@@ -123,9 +123,9 @@ func TestLanguagesAndFrameworksNoDuplicatePlaceholderAndHint(t *testing.T) {
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1180, 760))
 	app.WaitFor("id:folder-entries", uiWait)
 
-	app.Post(func() { w.showSettingsPage(javaSettingsPage) })
+	app.Post(func() { w.showSettingsPage(dotnetSettingsPage) })
 	settings := app.Surface("id:settings.window")
-	settings.WaitFor("id:settings.java.librarySources", uiWait)
+	settings.WaitFor("id:settings.dotnet.cliPath", uiWait)
 
 	checkInputVsHint := func(page, inputID, hintID string) {
 		t.Helper()
@@ -142,16 +142,10 @@ func TestLanguagesAndFrameworksNoDuplicatePlaceholderAndHint(t *testing.T) {
 		}
 	}
 
-	checkInputVsHint(javaSettingsPage, "settings.java.librarySources", "settings.java.librarySources.hint")
 	checkInputVsHint(dotnetSettingsPage, "settings.dotnet.cliPath", "settings.dotnet.cliPath.hint")
-	checkInputVsHint(jsRuntimeSettingsPage, "settings.js.packageManagerPath", "settings.js.packageManagerPath.hint")
 	checkInputVsHint(rustSettingsPage, "settings.rust.toolchainLocation", "settings.rust.toolchainLocation.hint")
 	checkInputVsHint(rustSettingsPage, "settings.rust.stdlib", "settings.rust.stdlib.hint")
-	checkInputVsHint(rustSettingsPage, "settings.rust.analyzerPath", "settings.rust.analyzerPath.hint")
-	checkInputVsHint(rustSettingsPage, "settings.rust.features", "settings.rust.features.hint")
 	checkInputVsHint(zigSettingsPage, "settings.zig.executable", "settings.zig.executable.hint")
-	checkInputVsHint(zigSettingsPage, "settings.zig.zlsPath", "settings.zig.zlsPath.hint")
-	checkInputVsHint(zigSettingsPage, "settings.zig.stdlibPath", "settings.zig.stdlibPath.hint")
 
 	// Verify Agents / 智能体 does not appear in the sidebar or search results.
 	if settings.Exists("role:treeitem 智能体") || settings.Exists("role:treeitem Agents") {

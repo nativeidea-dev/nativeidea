@@ -60,6 +60,10 @@ type pythonRuffPreferences struct {
 	Format          bool   `json:"format"`
 	OrganizeImports bool   `json:"organizeImports"`
 	FixOnSave       bool   `json:"fixOnSave"`
+	Prefer          bool   `json:"prefer,omitempty"`
+	RunOnSave       bool   `json:"runOnSave,omitempty"`
+	PythonEnabled   *bool  `json:"pythonEnabled,omitempty"`
+	Languages       string `json:"languages,omitempty"`
 }
 
 func defaultPythonRuffPreferences() pythonRuffPreferences {
@@ -70,6 +74,7 @@ func defaultPythonRuffPreferences() pythonRuffPreferences {
 		Format:          true,
 		OrganizeImports: true,
 		FixOnSave:       false,
+		Languages:       "python",
 	}
 }
 
@@ -77,6 +82,12 @@ func normalizePythonRuffPreferences(p pythonRuffPreferences) pythonRuffPreferenc
 	p.Source = normalizePythonToolSource(p.Source)
 	p.ExecutablePath = cleanOptionalPath(p.ExecutablePath)
 	p.ConfigPath = cleanOptionalPath(p.ConfigPath)
+	p.PythonEnabled = nil
+	if p.Languages == "" {
+		if p.Enabled {
+			p.Languages = "python"
+		}
+	}
 	return p
 }
 
@@ -188,6 +199,8 @@ type pythonBlackPreferences struct {
 	ExtraArgs      string `json:"extraArgs,omitempty"`
 	UseOnReformat  bool   `json:"useOnReformat"`
 	UseOnSave      bool   `json:"useOnSave"`
+	Prefer         bool   `json:"prefer,omitempty"`
+	Languages      string `json:"languages,omitempty"`
 }
 
 func defaultPythonBlackPreferences() pythonBlackPreferences {
@@ -197,6 +210,7 @@ func defaultPythonBlackPreferences() pythonBlackPreferences {
 		LineLength:    88,
 		UseOnReformat: true,
 		UseOnSave:     false,
+		Languages:     "python",
 	}
 }
 
@@ -629,7 +643,9 @@ func (w *workbench) pythonRuffSettingsView(cx *core.Scope, d *settingsDialog) co
 	tr := locales.For(cx)
 	narrow := core.NewSignal(cx, false)
 	read := func() pythonRuffPreferences { return d.pythonRuff.Get().preferences() }
-	disabled := func() bool { return !read().Enabled }
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	}
 
 	var scope core.Node
 	if d.projectRoot != "" {
@@ -643,72 +659,106 @@ func (w *workbench) pythonRuffSettingsView(cx *core.Scope, d *settingsDialog) co
 			})
 	}
 
-	sourceValues := pythonToolSourceValues()
-	sourcePicker := w.welcomeSelect(cx, welcomePicker{
-		id:       "settings.python.ruff.source",
-		label:    tr.SettingsPythonRuffSource,
-		minWidth: 180,
-		disabled: disabled,
-		options:  pythonToolSourceLabels(tr),
-		selected: func() int { return max(0, slicesIndex(sourceValues, read().Source)) },
-		choose: func(idx int) {
-			setPythonRuffValue(d.pythonRuff, "source", func(p *pythonRuffPreferences) *string { return &p.Source }, sourceValues[idx])
-		},
-	})
-
-	exeDisabled := func() bool { return disabled() || read().Source != pythonToolSourceCustom }
 	exeField := core.View{
-		Style: row.Merge(core.Style{Gap: 6, Width: core.Pct(100), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}),
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
 		Children: []core.Node{
-			pythonSettingsInput(cx, "settings.python.ruff.executable", tr.SettingsPythonRuffExecutable, nil,
-				func() string { return read().ExecutablePath },
-				func(v string) {
-					setPythonRuffValue(d.pythonRuff, "executablePath", func(p *pythonRuffPreferences) *string { return &p.ExecutablePath }, v)
-				}, exeDisabled),
-			ui.Button{
-				TestID:   "settings.python.ruff.executable.browse",
-				TextFunc: tr.SettingsPythonBrowse,
-				Variant:  ui.ButtonOutline,
-				Disabled: exeDisabled,
-				OnPress: func() {
-					cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsPythonRuffExecutableTitle(), Multiple: false}, func(files []core.File, err error) {
-						if err == nil && len(files) == 1 {
-							setPythonRuffValue(d.pythonRuff, "executablePath", func(p *pythonRuffPreferences) *string { return &p.ExecutablePath }, files[0].Path)
-						}
-					})
+			core.View{
+				Style: row.Merge(core.Style{Gap: 6, Width: core.Pct(100), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}),
+				Children: []core.Node{
+					pythonSettingsInput(cx, "settings.python.ruff.executable", tr.SettingsPythonRuffExecutable, tr.SettingsFormatterPathPlaceholder,
+						func() string { return read().ExecutablePath },
+						func(v string) {
+							setPythonRuffValue(d.pythonRuff, "executablePath", func(p *pythonRuffPreferences) *string { return &p.ExecutablePath }, v)
+							src := pythonToolSourceAuto
+							if strings.TrimSpace(v) != "" {
+								src = pythonToolSourceCustom
+							}
+							setPythonRuffValue(d.pythonRuff, "source", func(p *pythonRuffPreferences) *string { return &p.Source }, src)
+						}, nil),
+					ui.Button{
+						TestID:   "settings.python.ruff.executable.browse",
+						TextFunc: tr.SettingsPythonBrowse,
+						Variant:  ui.ButtonOutline,
+						OnPress: func() {
+							cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsPythonRuffExecutableTitle(), Multiple: false}, func(files []core.File, err error) {
+								if err == nil && len(files) == 1 {
+									setPythonRuffValue(d.pythonRuff, "executablePath", func(p *pythonRuffPreferences) *string { return &p.ExecutablePath }, files[0].Path)
+									setPythonRuffValue(d.pythonRuff, "source", func(p *pythonRuffPreferences) *string { return &p.Source }, pythonToolSourceCustom)
+								}
+							})
+						},
+					},
 				},
 			},
+			hint(tr.SettingsFormatterPathHintRuff),
 		},
 	}
 
 	cfgField := core.View{
-		Style: row.Merge(core.Style{Gap: 6, Width: core.Pct(100), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}),
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
 		Children: []core.Node{
-			pythonSettingsInput(cx, "settings.python.ruff.config", tr.SettingsPythonRuffConfigFile, tr.SettingsPythonRuffConfigFilePlaceholder,
-				func() string { return read().ConfigPath },
-				func(v string) {
-					setPythonRuffValue(d.pythonRuff, "configPath", func(p *pythonRuffPreferences) *string { return &p.ConfigPath }, v)
-				}, disabled),
-			ui.Button{
-				TestID:   "settings.python.ruff.config.browse",
-				TextFunc: tr.SettingsPythonBrowse,
-				Variant:  ui.ButtonOutline,
-				Disabled: disabled,
-				OnPress: func() {
-					cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsPythonRuffConfigFileTitle(), Types: []string{".toml"}, Multiple: false}, func(files []core.File, err error) {
-						if err == nil && len(files) == 1 {
-							setPythonRuffValue(d.pythonRuff, "configPath", func(p *pythonRuffPreferences) *string { return &p.ConfigPath }, files[0].Path)
-						}
-					})
+			core.View{
+				Style: row.Merge(core.Style{Gap: 6, Width: core.Pct(100), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}),
+				Children: []core.Node{
+					pythonSettingsInput(cx, "settings.python.ruff.config", tr.SettingsFormatterRuffConfigDir, tr.SettingsFormatterRuffConfigDirPlaceholder,
+						func() string { return read().ConfigPath },
+						func(v string) {
+							setPythonRuffValue(d.pythonRuff, "configPath", func(p *pythonRuffPreferences) *string { return &p.ConfigPath }, v)
+						}, nil),
+					ui.Button{
+						TestID:   "settings.python.ruff.config.browse",
+						TextFunc: tr.SettingsPythonBrowse,
+						Variant:  ui.ButtonOutline,
+						OnPress: func() {
+							cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.SettingsFormatterRuffConfigDir(), Start: read().ConfigPath}, func(dirs []core.Directory, err error) {
+								if err == nil && len(dirs) == 1 {
+									setPythonRuffValue(d.pythonRuff, "configPath", func(p *pythonRuffPreferences) *string { return &p.ConfigPath }, dirs[0].Path)
+								}
+							})
+						},
+					},
 				},
 			},
+			hint(tr.SettingsFormatterRuffConfigDirHint),
 		},
 	}
 
-	depCheck := func(id, key string, label func() string, field func(*pythonRuffPreferences) *bool) core.Node {
-		return settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.python.ruff."+id, label,
-			func() bool { p := read(); return *field(&p) },
-			func(v bool) { setPythonRuffValue(d.pythonRuff, key, field, v) }), disabled)
+	providerPicker := core.View{
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
+		Children: []core.Node{
+			w.welcomeSelect(cx, welcomePicker{
+				id:       "settings.python.ruff.provider",
+				label:    tr.SettingsFormatterProvider,
+				minWidth: 220,
+				options:  []func() string{tr.SettingsFormatterProviderAutoLSP, tr.SettingsPythonRuff},
+				selected: func() int {
+					if read().Prefer {
+						return 1
+					}
+					return 0
+				},
+				choose: func(idx int) {
+					prefer := idx == 1
+					setPythonRuffValue(d.pythonRuff, "prefer", func(p *pythonRuffPreferences) *bool { return &p.Prefer }, prefer)
+					if prefer {
+						setPythonRuffValue(d.pythonRuff, "enabled", func(p *pythonRuffPreferences) *bool { return &p.Enabled }, true)
+					}
+				},
+			}),
+			hint(tr.SettingsFormatterRuffProviderHint),
+		},
+	}
+
+	bothNote := core.Show{
+		When: func() bool { return read().Prefer && d.pythonBlack.Get().preferences().Prefer },
+		Then: func(cx *core.Scope) core.Node {
+			return core.Text{
+				TestID:      "settings.python.ruff.bothSelectedNote",
+				ContentFunc: tr.SettingsFormatterRuffBlackNoteRuff,
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			}
+		},
 	}
 
 	body := core.View{
@@ -717,22 +767,29 @@ func (w *workbench) pythonRuffSettingsView(cx *core.Scope, d *settingsDialog) co
 			narrow.Set(b.Size.Width > 0 && b.Size.Width < 540)
 		},
 		Children: []core.Node{
-			settingsCheckbox(cx, "settings.python.ruff.enabled", tr.SettingsPythonRuffEnable,
-				func() bool { return read().Enabled },
-				func(v bool) { setPythonRuffValue(d.pythonRuff, "enabled", func(p *pythonRuffPreferences) *bool { return &p.Enabled }, v) }),
-			pythonFormRow(cx, narrow, tr.SettingsPythonRuffSource, sourcePicker),
+			settingsSectionTitle(cx, tr.SettingsPythonRuff),
 			pythonFormRow(cx, narrow, tr.SettingsPythonRuffExecutable, exeField),
-			pythonFormRow(cx, narrow, tr.SettingsPythonRuffConfigFile, cfgField),
-			settingsSectionTitle(cx, tr.SettingsPythonRuffActionsSection),
-			depCheck("lint", "lint", tr.SettingsPythonRuffLint, func(p *pythonRuffPreferences) *bool { return &p.Lint }),
-			depCheck("format", "format", tr.SettingsPythonRuffFormat, func(p *pythonRuffPreferences) *bool { return &p.Format }),
-			depCheck("organizeImports", "organizeImports", tr.SettingsPythonRuffOrganizeImports, func(p *pythonRuffPreferences) *bool { return &p.OrganizeImports }),
-			depCheck("fixOnSave", "fixOnSave", tr.SettingsPythonRuffFixOnSave, func(p *pythonRuffPreferences) *bool { return &p.FixOnSave }),
-			core.Text{
-				ContentFunc: tr.SettingsPythonRuffHint,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pct(100), MinWidth: core.Pt(0)},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
-			},
+			pythonFormRow(cx, narrow, tr.SettingsFormatterRuffConfigDir, cfgField),
+			pythonFormRow(cx, narrow, tr.SettingsFormatterProvider, providerPicker),
+			bothNote,
+			settingsCheckboxHint(cx,
+				settingsCheckbox(cx, "settings.python.ruff.runOnSave", tr.SettingsFormatterFormatOnSave,
+					func() bool { return read().RunOnSave },
+					func(v bool) { setPythonRuffValue(d.pythonRuff, "runOnSave", func(p *pythonRuffPreferences) *bool { return &p.RunOnSave }, v) }),
+				tr.SettingsFormatterRuffSaveHint),
+			settingsCheckboxHint(cx,
+				settingsCheckbox(cx, "settings.python.ruff.fixOnSave", tr.SettingsFormatterRuffFixOnSave,
+					func() bool { return read().FixOnSave },
+					func(v bool) { setPythonRuffValue(d.pythonRuff, "fixOnSave", func(p *pythonRuffPreferences) *bool { return &p.FixOnSave }, v) }),
+				tr.SettingsFormatterRuffFixOnSaveHint),
+			settingsSectionTitle(cx, tr.SettingsFormatterEnabledLanguages),
+			settingsCheckbox(cx, "settings.python.ruff.lang.python", tr.SettingsPython,
+				func() bool { return formatterHasLanguage(read().Languages, "python") },
+				func(v bool) {
+					next := formatterToggleLanguage(read().Languages, "python", v)
+					setPythonRuffValue(d.pythonRuff, "languages", func(p *pythonRuffPreferences) *string { return &p.Languages }, next)
+					setPythonRuffValue(d.pythonRuff, "enabled", func(p *pythonRuffPreferences) *bool { return &p.Enabled }, v)
+				}),
 		},
 	}
 
@@ -747,7 +804,9 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 	tr := locales.For(cx)
 	narrow := core.NewSignal(cx, false)
 	read := func() pythonBlackPreferences { return d.pythonBlack.Get().preferences() }
-	disabled := func() bool { return !read().Enabled }
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	}
 
 	var scope core.Node
 	if d.projectRoot != "" {
@@ -761,60 +820,75 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 			})
 	}
 
-	sourceValues := pythonToolSourceValues()
-	sourcePicker := w.welcomeSelect(cx, welcomePicker{
-		id:       "settings.python.black.source",
-		label:    tr.SettingsPythonBlackSource,
-		minWidth: 180,
-		disabled: disabled,
-		options:  pythonToolSourceLabels(tr),
-		selected: func() int { return max(0, slicesIndex(sourceValues, read().Source)) },
-		choose: func(idx int) {
-			setPythonBlackValue(d.pythonBlack, "source", func(p *pythonBlackPreferences) *string { return &p.Source }, sourceValues[idx])
-		},
-	})
-
-	exeDisabled := func() bool { return disabled() || read().Source != pythonToolSourceCustom }
 	exeField := core.View{
-		Style: row.Merge(core.Style{Gap: 6, Width: core.Pct(100), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}),
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
 		Children: []core.Node{
-			pythonSettingsInput(cx, "settings.python.black.executable", tr.SettingsPythonBlackExecutable, nil,
-				func() string { return read().ExecutablePath },
-				func(v string) {
-					setPythonBlackValue(d.pythonBlack, "executablePath", func(p *pythonBlackPreferences) *string { return &p.ExecutablePath }, v)
-				}, exeDisabled),
-			ui.Button{
-				TestID:   "settings.python.black.executable.browse",
-				TextFunc: tr.SettingsPythonBrowse,
-				Variant:  ui.ButtonOutline,
-				Disabled: exeDisabled,
-				OnPress: func() {
-					cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsPythonBlackExecutableTitle(), Multiple: false}, func(files []core.File, err error) {
-						if err == nil && len(files) == 1 {
-							setPythonBlackValue(d.pythonBlack, "executablePath", func(p *pythonBlackPreferences) *string { return &p.ExecutablePath }, files[0].Path)
-						}
-					})
+			core.View{
+				Style: row.Merge(core.Style{Gap: 6, Width: core.Pct(100), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}),
+				Children: []core.Node{
+					pythonSettingsInput(cx, "settings.python.black.executable", tr.SettingsPythonBlackExecutable, tr.SettingsFormatterPathPlaceholder,
+						func() string { return read().ExecutablePath },
+						func(v string) {
+							setPythonBlackValue(d.pythonBlack, "executablePath", func(p *pythonBlackPreferences) *string { return &p.ExecutablePath }, v)
+							src := pythonToolSourceAuto
+							if strings.TrimSpace(v) != "" {
+								src = pythonToolSourceCustom
+							}
+							setPythonBlackValue(d.pythonBlack, "source", func(p *pythonBlackPreferences) *string { return &p.Source }, src)
+						}, nil),
+					ui.Button{
+						TestID:   "settings.python.black.executable.browse",
+						TextFunc: tr.SettingsPythonBrowse,
+						Variant:  ui.ButtonOutline,
+						OnPress: func() {
+							cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsPythonBlackExecutableTitle(), Multiple: false}, func(files []core.File, err error) {
+								if err == nil && len(files) == 1 {
+									setPythonBlackValue(d.pythonBlack, "executablePath", func(p *pythonBlackPreferences) *string { return &p.ExecutablePath }, files[0].Path)
+									setPythonBlackValue(d.pythonBlack, "source", func(p *pythonBlackPreferences) *string { return &p.Source }, pythonToolSourceCustom)
+								}
+							})
+						},
+					},
 				},
 			},
+			hint(tr.SettingsFormatterPathHintBlack),
 		},
 	}
 
-	lineLengthInput := settingsInteger(cx, "settings.python.black.lineLength", tr.SettingsPythonBlackLineLength, 1, 1000,
-		func() int { return read().LineLength },
-		func(v int) {
-			setPythonBlackValue(d.pythonBlack, "lineLength", func(p *pythonBlackPreferences) *int { return &p.LineLength }, v)
-		}, disabled)
+	providerPicker := core.View{
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
+		Children: []core.Node{
+			w.welcomeSelect(cx, welcomePicker{
+				id:       "settings.python.black.provider",
+				label:    tr.SettingsFormatterProvider,
+				minWidth: 240,
+				options:  []func() string{tr.SettingsFormatterProviderAutoBlack, tr.SettingsPythonBlack},
+				selected: func() int {
+					if read().Prefer {
+						return 1
+					}
+					return 0
+				},
+				choose: func(idx int) {
+					prefer := idx == 1
+					setPythonBlackValue(d.pythonBlack, "prefer", func(p *pythonBlackPreferences) *bool { return &p.Prefer }, prefer)
+					setPythonBlackValue(d.pythonBlack, "enabled", func(p *pythonBlackPreferences) *bool { return &p.Enabled }, prefer)
+				},
+			}),
+			hint(tr.SettingsFormatterBlackProviderHint),
+		},
+	}
 
-	extraArgsInput := pythonSettingsInput(cx, "settings.python.black.extraArgs", tr.SettingsPythonBlackExtraArgs, tr.SettingsPythonBlackExtraArgsPlaceholder,
-		func() string { return read().ExtraArgs },
-		func(v string) {
-			setPythonBlackValue(d.pythonBlack, "extraArgs", func(p *pythonBlackPreferences) *string { return &p.ExtraArgs }, v)
-		}, disabled)
-
-	depCheck := func(id, key string, label func() string, field func(*pythonBlackPreferences) *bool) core.Node {
-		return settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.python.black."+id, label,
-			func() bool { p := read(); return *field(&p) },
-			func(v bool) { setPythonBlackValue(d.pythonBlack, key, field, v) }), disabled)
+	bothNote := core.Show{
+		When: func() bool { return read().Prefer && d.pythonRuff.Get().preferences().Prefer },
+		Then: func(cx *core.Scope) core.Node {
+			return core.Text{
+				TestID:      "settings.python.black.bothSelectedNote",
+				ContentFunc: tr.SettingsFormatterRuffBlackNoteBlack,
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			}
+		},
 	}
 
 	body := core.View{
@@ -823,21 +897,25 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 			narrow.Set(b.Size.Width > 0 && b.Size.Width < 540)
 		},
 		Children: []core.Node{
-			settingsCheckbox(cx, "settings.python.black.enabled", tr.SettingsPythonBlackEnable,
-				func() bool { return read().Enabled },
-				func(v bool) { setPythonBlackValue(d.pythonBlack, "enabled", func(p *pythonBlackPreferences) *bool { return &p.Enabled }, v) }),
-			pythonFormRow(cx, narrow, tr.SettingsPythonBlackSource, sourcePicker),
+			settingsSectionTitle(cx, tr.SettingsPythonBlack),
 			pythonFormRow(cx, narrow, tr.SettingsPythonBlackExecutable, exeField),
-			pythonFormRow(cx, narrow, tr.SettingsPythonBlackLineLength, lineLengthInput),
-			pythonFormRow(cx, narrow, tr.SettingsPythonBlackExtraArgs, extraArgsInput),
-			settingsSectionTitle(cx, tr.SettingsPythonBlackExecutionSection),
-			depCheck("useOnReformat", "useOnReformat", tr.SettingsPythonBlackUseOnReformat, func(p *pythonBlackPreferences) *bool { return &p.UseOnReformat }),
-			depCheck("useOnSave", "useOnSave", tr.SettingsPythonBlackUseOnSave, func(p *pythonBlackPreferences) *bool { return &p.UseOnSave }),
-			core.Text{
-				ContentFunc: tr.SettingsPythonBlackHint,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pct(100), MinWidth: core.Pt(0)},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
-			},
+			pythonFormRow(cx, narrow, tr.SettingsFormatterProvider, providerPicker),
+			bothNote,
+			settingsCheckboxHint(cx,
+				settingsCheckbox(cx, "settings.python.black.useOnSave", tr.SettingsFormatterRunOnSave,
+					func() bool { return read().UseOnSave },
+					func(v bool) { setPythonBlackValue(d.pythonBlack, "useOnSave", func(p *pythonBlackPreferences) *bool { return &p.UseOnSave }, v) }),
+				tr.SettingsFormatterBlackSaveHint),
+			settingsSectionTitle(cx, tr.SettingsFormatterEnabledLanguages),
+			settingsCheckbox(cx, "settings.python.black.lang.python", tr.SettingsPython,
+				func() bool { return formatterHasLanguage(read().Languages, "python") },
+				func(v bool) {
+					next := formatterToggleLanguage(read().Languages, "python", v)
+					setPythonBlackValue(d.pythonBlack, "languages", func(p *pythonBlackPreferences) *string { return &p.Languages }, next)
+					if !v {
+						setPythonBlackValue(d.pythonBlack, "enabled", func(p *pythonBlackPreferences) *bool { return &p.Enabled }, false)
+					}
+				}),
 		},
 	}
 
@@ -873,51 +951,31 @@ func (w *workbench) pythonDocstringsSettingsView(cx *core.Scope, d *settingsDial
 		tr.SettingsPythonDocstringsNumPy,
 		tr.SettingsPythonDocstringsEpytext,
 	}
-	formatPicker := w.welcomeSelect(cx, welcomePicker{
-		id:       "settings.python.docstrings.format",
-		label:    tr.SettingsPythonDocstringsFormat,
-		minWidth: 180,
-		options:  formatLabels,
-		selected: func() int {
-			cur := read().Format
-			for i, f := range formats {
-				if f == cur {
-					return i
-				}
-			}
-			return 1
-		},
-		choose: func(idx int) {
-			setPythonDocstringsValue(d.pythonDocstrings, "format", func(p *pythonDocstringsPreferences) *workspace.PythonDocstringFormat { return &p.Format }, formats[idx])
-		},
-	})
-
-	sampleInfo := workspace.PythonDeclarationInfo{
-		Name: "compute",
-		Params: []workspace.PythonParam{
-			{Name: "value", Type: "int"},
-			{Name: "scale"},
-		},
-		ReturnType:     "float",
-		HasReturnValue: true,
-		Raises:         []string{"ValueError"},
-	}
-
-	previewBox := core.View{
-		TestID: "settings.python.docstrings.preview",
-		Style:  core.Style{Width: core.Pct(100), MaxWidth: core.Pct(100), MinWidth: core.Pt(0), Padding: core.All(10), BorderWidth: 1, CornerRadius: 6},
-		StyleFunc: func() core.Style {
-			return core.Style{Background: role(cx, "field")(), BorderColor: role(cx, "fieldBorder")()}
-		},
+	formatControl := core.View{
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
 		Children: []core.Node{
-			core.Text{
-				ContentFunc: func() string {
-					prefs := read()
-					stub, _ := workspace.FormatPythonDocstring(sampleInfo, "    ", `"""`, prefs.options())
-					return "def compute(value: int, scale) -> float:\n" + stub
+			w.welcomeSelect(cx, welcomePicker{
+				id:       "settings.python.docstrings.format",
+				label:    tr.SettingsPythonDocstringsFormat,
+				minWidth: 180,
+				options:  formatLabels,
+				selected: func() int {
+					cur := read().Format
+					for i, f := range formats {
+						if f == cur {
+							return i
+						}
+					}
+					return 1
 				},
-				Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, MaxWidth: core.Pct(100)},
-				StyleFunc: ui.Colored(role(cx, "strong")),
+				choose: func(idx int) {
+					setPythonDocstringsValue(d.pythonDocstrings, "format", func(p *pythonDocstringsPreferences) *workspace.PythonDocstringFormat { return &p.Format }, formats[idx])
+				},
+			}),
+			core.Text{
+				ContentFunc: tr.SettingsPythonDocstringsFormatHint,
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
 			},
 		},
 	}
@@ -928,23 +986,7 @@ func (w *workbench) pythonDocstringsSettingsView(cx *core.Scope, d *settingsDial
 			narrow.Set(b.Size.Width > 0 && b.Size.Width < 540)
 		},
 		Children: []core.Node{
-			pythonFormRow(cx, narrow, tr.SettingsPythonDocstringsFormat, formatPicker),
-			settingsCheckboxHint(cx,
-				settingsCheckbox(cx, "settings.python.docstrings.insertTypes", tr.SettingsPythonDocstringsInsertTypePlaceholders,
-					func() bool { return read().InsertTypePlaceholders },
-					func(v bool) {
-						setPythonDocstringsValue(d.pythonDocstrings, "insertTypePlaceholders", func(p *pythonDocstringsPreferences) *bool { return &p.InsertTypePlaceholders }, v)
-					}),
-				tr.SettingsPythonDocstringsInsertTypePlaceholdersHint),
-			settingsCheckboxHint(cx,
-				settingsCheckbox(cx, "settings.python.docstrings.analyze", tr.SettingsPythonDocstringsAnalyze,
-					func() bool { return read().AnalyzeDocstrings },
-					func(v bool) {
-						setPythonDocstringsValue(d.pythonDocstrings, "analyzeDocstrings", func(p *pythonDocstringsPreferences) *bool { return &p.AnalyzeDocstrings }, v)
-					}),
-				tr.SettingsPythonDocstringsAnalyzeHint),
-			settingsSectionTitle(cx, tr.SettingsPythonDocstringsPreview),
-			previewBox,
+			pythonFormRow(cx, narrow, tr.SettingsPythonDocstringsFormat, formatControl),
 		},
 	}
 

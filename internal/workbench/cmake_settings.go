@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -578,6 +579,140 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 			})
 		})
 
+	showAdvancedCache := core.NewSignal(cx, false)
+	cacheNameDraft := core.NewSignal(cx, "")
+	cacheValueDraft := core.NewSignal(cx, "")
+	parseCacheEntry := func(arg string) (name, value string, ok bool) {
+		if !strings.HasPrefix(arg, "-D") {
+			return "", "", false
+		}
+		body := strings.TrimPrefix(arg, "-D")
+		k, v, found := strings.Cut(body, "=")
+		if !found || strings.TrimSpace(k) == "" {
+			return "", "", false
+		}
+		if baseName, _, hasType := strings.Cut(k, ":"); hasType {
+			k = baseName
+		}
+		return strings.TrimSpace(k), v, true
+	}
+	setCacheVar := func(name, value string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return
+		}
+		change(func(p *workspace.CMakeProfile) {
+			next := make([]string, 0, len(p.CMakeArgs)+1)
+			replaced := false
+			for _, arg := range p.CMakeArgs {
+				if k, _, ok := parseCacheEntry(arg); ok && k == name {
+					if !replaced {
+						next = append(next, "-D"+name+"="+value)
+						replaced = true
+					}
+					continue
+				}
+				next = append(next, arg)
+			}
+			if !replaced {
+				next = append(next, "-D"+name+"="+value)
+			}
+			p.CMakeArgs = next
+		})
+	}
+	removeCacheVar := func(name string) {
+		change(func(p *workspace.CMakeProfile) {
+			next := make([]string, 0, len(p.CMakeArgs))
+			for _, arg := range p.CMakeArgs {
+				if k, _, ok := parseCacheEntry(arg); ok && k == name {
+					continue
+				}
+				next = append(next, arg)
+			}
+			p.CMakeArgs = next
+		})
+	}
+	cacheSection := core.View{
+		TestID: "settings.cmake.cache",
+		Style:  core.Style{Direction: core.Column, Gap: 6, AlignSelf: core.AlignStretch, MaxWidth: core.Pt(560)},
+		Children: []core.Node{
+			settingsCheckbox(cx, "settings.cmake.cache.showAdvanced", tr.SettingsCMakeCacheShowAdvanced,
+				showAdvancedCache.Get, showAdvancedCache.Set),
+			core.View{
+				Style: row.Merge(core.Style{Gap: 6, AlignItems: core.AlignCenter}),
+				Children: []core.Node{
+					core.Input{
+						TestID: "settings.cmake.cache.newName", LabelFunc: tr.SettingsCMakeCacheName, Placeholder: "CMAKE_CXX_STANDARD",
+						Value: cacheNameDraft.Get, OnChange: cacheNameDraft.Set, NoAutoCorrect: true,
+						Style:     core.Style{FlexGrow: 1, MinWidth: core.Pt(120), Height: core.Pt(26), Padding: core.Symmetric(0, 6), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
+						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+					},
+					core.Input{
+						TestID: "settings.cmake.cache.newValue", LabelFunc: tr.SettingsCMakeCacheValue, Placeholder: "20",
+						Value: cacheValueDraft.Get, OnChange: cacheValueDraft.Set, NoAutoCorrect: true,
+						Style:     core.Style{FlexGrow: 1, MinWidth: core.Pt(100), Height: core.Pt(26), Padding: core.Symmetric(0, 6), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
+						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+					},
+					iconButton(cx, "settings.cmake.cache.add", tr.AddConfiguration, icons.Plus, 26, func() {
+						name := strings.TrimSpace(cacheNameDraft.Get())
+						if name == "" {
+							return
+						}
+						setCacheVar(name, cacheValueDraft.Get())
+						cacheNameDraft.Set("")
+						cacheValueDraft.Set("")
+					}),
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				prof, ok := current()
+				if !ok {
+					return nil
+				}
+				type cacheRow struct{ name, value string }
+				var entries []cacheRow
+				for _, arg := range prof.CMakeArgs {
+					if k, v, matched := parseCacheEntry(arg); matched {
+						if !showAdvancedCache.Get() && strings.HasPrefix(k, "_") {
+							continue
+						}
+						entries = append(entries, cacheRow{name: k, value: v})
+					}
+				}
+				if len(entries) == 0 {
+					return core.Text{
+						TestID:      "settings.cmake.cache.empty",
+						ContentFunc: tr.SettingsCMakeCacheEmpty,
+						Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 2)},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					}
+				}
+				rows := make([]core.Node, 0, len(entries))
+				for idx, entry := range entries {
+					e := entry
+					rows = append(rows, core.View{
+						TestID: fmt.Sprintf("settings.cmake.cache.row.%d", idx),
+						Style:  row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}, AlignItems: core.AlignCenter}),
+						StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+						Children: []core.Node{
+							core.Text{Content: e.name, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}},
+							core.Text{Content: e.value, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							iconButton(cx, fmt.Sprintf("settings.cmake.cache.remove.%d", idx), tr.RemoveConfiguration, icons.Minus, 20, func() {
+								removeCacheVar(e.name)
+							}),
+						},
+					})
+				}
+				return core.View{
+					TestID:    "settings.cmake.cache.table",
+					Style:     core.Style{BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
+					StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+					Children:  rows,
+				}
+			}),
+		},
+	}
+
 	return settingsPageWithHeader(cmakeSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.SettingsBuildExecutionDeployment, tr.SettingsCMake),
 		settingsSectionTitle(cx, tr.SettingsCMakeProfiles),
@@ -594,6 +729,7 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		argsField("buildArgs", tr.SettingsCMakeBuildArguments, tr.SettingsCMakeBuildArgumentsHint,
 			func(profile workspace.CMakeProfile) []string { return profile.BuildArgs }, func(profile *workspace.CMakeProfile, args []string) { profile.BuildArgs = args }),
 		settingsSectionTitle(cx, tr.SettingsCMakeEnvironment), environment,
+		settingsSectionTitle(cx, tr.SettingsCMakeCacheVariables), cacheSection,
 		settingsSectionTitle(cx, tr.SettingsCMakePresets), usePresets,
 	)
 }

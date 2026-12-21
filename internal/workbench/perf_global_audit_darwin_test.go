@@ -140,7 +140,7 @@ func TestPerfGlobalAuditVisualMacOS(t *testing.T) {
 	app.Key("mod+,")
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.appearance.mainToolbar", uiWait)
-	app.Post(func() { wb.showSettingsPage(pythonSettingsPage) })
+	app.Post(func() { wb.showSettingsPage(pythonDependenciesSettingsPage) })
 	settings.WaitFor("id:settings.python.packages.row.pkg-000", 5*time.Second)
 	settings.Settle()
 	time.Sleep(150 * time.Millisecond)

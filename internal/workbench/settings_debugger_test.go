@@ -122,7 +122,7 @@ func TestLanguagesFrameworksTreeAndLanguageServersFirst(t *testing.T) {
 	for i, c := range pyNode.Children {
 		gotPyZH[i] = c.Label
 	}
-	wantPyZH := []string{"所有解释器", "文档字符串", "Ruff", "Black 格式化工具", "控制台"}
+	wantPyZH := []string{"所有解释器", "依赖", "文档字符串", "测试", "性能分析器", "Ruff", "Black 格式化工具"}
 	if !slices.Equal(gotPyZH, wantPyZH) {
 		t.Fatalf("zh-Hans Python children = %v, want %v", gotPyZH, wantPyZH)
 	}

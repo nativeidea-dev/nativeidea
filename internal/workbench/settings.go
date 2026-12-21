@@ -868,7 +868,7 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 		switch id {
 		case "appearance-and-behavior", "editor", "version-control", buildExecutionDeploymentSettingsPage, "languages", "tools":
 			d.navigation.selectPage(id)
-		case appearanceSettingsPage, editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage, systemSettingsPage, languageSettingsPage, dateFormatsPage, proxySettingsPage, updatesSettingsPage, settingsSyncPage, markdownSettingsPage, stickySettingsPage, editorTabsSettingsPage, breadcrumbsSettingsPage, inlineCompletionSettingsPage, foldingSettingsPage, gutterIconsSettingsPage, richCopySettingsPage, smartKeysSettingsPage, fileTypesSettingsPage, fileEncodingsSettingsPage, fileAndCodeTemplatesSettingsPage, liveTemplatesSettingsPage, postfixCompletionSettingsPage, inlayHintsSettingsPage, macrosSettingsPage, codeEditingSettingsPage, editorGeneralSettingsPage, editorAppearanceSettingsPage, editorFontPage, autoImportSettingsPage, completionSettingsPage, todoSettingsID, inspectionsSettingsPage, languageServersSettingsPage, schemasAndDTDsSettingsPage, jsonSchemaMappingsSettingsPage, goSettingsPage, goBuildTagsPage, goModulesPage, javaSettingsPage, jsRuntimeSettingsPage, prettierSettingsPage, oxfmtSettingsPage, biomeSettingsPage, dprintSettingsPage, pythonSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage, pythonRuffSettingsPage, pythonBlackSettingsPage, pythonDocstringsSettingsPage, pythonConsoleSettingsPage, phpSettingsPage, rubySettingsPage, typescriptSettingsPage, flutterDartSettingsPage, rustSettingsPage, zigSettingsPage, dotnetSettingsPage, cppSettingsPage, kotlinSettingsPage, swiftSettingsPage, webFrameworkSettingsPage, cucumberFrameworkSettingsPage, railsFrameworkSettingsPage, thymeleafFrameworkSettingsPage, projectTrustPage, gitSettingsPage, gitConfirmationPage, changelistsSettingsPage, commitSettingsPage, vcsMappingsSettingsPage, vcsLogSettingsPage, issueNavigationPage, shelfSettingsPage, githubSettingsPage, svnSettingsPage, terminalSettingsPage, sshSettingsPage, remoteDevelopmentSettingsPage, downloadMirrorsSettingsPage, externalToolsSettingsPage, externalDiffSettingsPage, consoleSettingsPage, compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, debuggerSettingsPage, debuggerDataViewsSettingsPage, debuggerSteppingSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage, deploymentOptionsSettingsPage, keymapSettingsPage, saveActionsSettingsPage, notificationSettingsPage, presentationSettingsPage, fileIconThemesPage, fileColorsSettingsPage, scopesSettingsPage, codeStyleSettingsPage, codeStyleGeneralPage, codeStyleFormatterPage, codeStyleOtherFilesPage:
+		case appearanceSettingsPage, editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage, systemSettingsPage, languageSettingsPage, dateFormatsPage, proxySettingsPage, updatesSettingsPage, settingsSyncPage, markdownSettingsPage, stickySettingsPage, editorTabsSettingsPage, breadcrumbsSettingsPage, inlineCompletionSettingsPage, foldingSettingsPage, gutterIconsSettingsPage, richCopySettingsPage, smartKeysSettingsPage, fileTypesSettingsPage, fileEncodingsSettingsPage, fileAndCodeTemplatesSettingsPage, liveTemplatesSettingsPage, postfixCompletionSettingsPage, inlayHintsSettingsPage, macrosSettingsPage, codeEditingSettingsPage, editorGeneralSettingsPage, editorAppearanceSettingsPage, editorFontPage, autoImportSettingsPage, completionSettingsPage, todoSettingsID, inspectionsSettingsPage, languageServersSettingsPage, schemasAndDTDsSettingsPage, jsonSchemaMappingsSettingsPage, goSettingsPage, goBuildTagsPage, goModulesPage, javaSettingsPage, jsRuntimeSettingsPage, prettierSettingsPage, oxfmtSettingsPage, biomeSettingsPage, dprintSettingsPage, pythonSettingsPage, pythonDependenciesSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage, pythonRuffSettingsPage, pythonBlackSettingsPage, pythonDocstringsSettingsPage, pythonConsoleSettingsPage, phpSettingsPage, rubySettingsPage, typescriptSettingsPage, flutterDartSettingsPage, rustSettingsPage, zigSettingsPage, dotnetSettingsPage, cppSettingsPage, kotlinSettingsPage, swiftSettingsPage, webFrameworkSettingsPage, cucumberFrameworkSettingsPage, railsFrameworkSettingsPage, thymeleafFrameworkSettingsPage, projectTrustPage, gitSettingsPage, gitConfirmationPage, changelistsSettingsPage, commitSettingsPage, vcsMappingsSettingsPage, vcsLogSettingsPage, issueNavigationPage, shelfSettingsPage, githubSettingsPage, svnSettingsPage, terminalSettingsPage, sshSettingsPage, remoteDevelopmentSettingsPage, downloadMirrorsSettingsPage, externalToolsSettingsPage, externalDiffSettingsPage, consoleSettingsPage, compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, debuggerSettingsPage, debuggerDataViewsSettingsPage, debuggerSteppingSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage, deploymentOptionsSettingsPage, keymapSettingsPage, saveActionsSettingsPage, notificationSettingsPage, presentationSettingsPage, fileIconThemesPage, fileColorsSettingsPage, scopesSettingsPage, codeStyleSettingsPage, codeStyleGeneralPage, codeStyleFormatterPage, codeStyleOtherFilesPage:
 			if id == schemasAndDTDsSettingsPage {
 				id = jsonSchemaMappingsSettingsPage
 			}
@@ -1628,6 +1628,8 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 				case languageServersSettingsPage:
 					return w.languageServersSettingsView(cx, d)
 				case pythonSettingsPage:
+					return w.settingsGroupOverviewView(cx, d, pythonSettingsPage, fullSectionItems.Get())
+				case pythonDependenciesSettingsPage:
 					return w.pythonSettingsView(cx, d)
 				case pythonInterpretersSettingsPage:
 					return w.pythonInterpretersSettingsView(cx, d)
@@ -1928,31 +1930,40 @@ func settingsBreadcrumbWithActions(cx *core.Scope, controls core.Node, path ...f
 
 func (w *workbench) settingsGroupOverviewView(cx *core.Scope, d *settingsDialog, groupID string, tree []base.TreeItem) core.Node {
 	tr := locales.For(cx)
-	var title func() string
+	var breadcrumbs []func() string
 	var desc func() string
 	switch groupID {
 	case "appearance-and-behavior":
-		title, desc = tr.AppearanceAndBehavior, tr.SettingsGroupDescAppearance
+		breadcrumbs, desc = []func() string{tr.AppearanceAndBehavior}, tr.SettingsGroupDescAppearance
 	case "editor":
-		title, desc = tr.EditorSettings, tr.SettingsGroupDescEditor
+		breadcrumbs, desc = []func() string{tr.EditorSettings}, tr.SettingsGroupDescEditor
 	case "version-control":
-		title, desc = tr.VersionControlSettings, tr.SettingsGroupDescVcs
+		breadcrumbs, desc = []func() string{tr.VersionControlSettings}, tr.SettingsGroupDescVcs
 	case buildExecutionDeploymentSettingsPage:
-		title, desc = tr.SettingsBuildExecutionDeployment, tr.SettingsGroupDescBuild
+		breadcrumbs, desc = []func() string{tr.SettingsBuildExecutionDeployment}, tr.SettingsGroupDescBuild
 	case "languages":
-		title, desc = tr.LanguagesFrameworks, tr.SettingsGroupDescLanguages
+		breadcrumbs, desc = []func() string{tr.LanguagesFrameworks}, tr.SettingsGroupDescLanguages
 	case "tools":
-		title, desc = tr.ToolsMenu, tr.SettingsGroupDescTools
+		breadcrumbs, desc = []func() string{tr.ToolsMenu}, tr.SettingsGroupDescTools
+	case pythonSettingsPage:
+		breadcrumbs, desc = []func() string{tr.LanguagesFrameworks, tr.SettingsPython}, tr.SettingsGroupDescPython
 	default:
-		title = func() string { return groupID }
+		breadcrumbs = []func() string{func() string { return groupID }}
 	}
 	var children []base.TreeItem
-	for _, item := range tree {
-		if item.ID == groupID {
-			children = item.Children
-			break
+	var findChildren func([]base.TreeItem) []base.TreeItem
+	findChildren = func(items []base.TreeItem) []base.TreeItem {
+		for _, item := range items {
+			if item.ID == groupID {
+				return item.Children
+			}
+			if found := findChildren(item.Children); found != nil {
+				return found
+			}
 		}
+		return nil
 	}
+	children = findChildren(tree)
 	fields := make([]core.Node, 0, len(children)+1)
 	if desc != nil {
 		fields = append(fields, core.Text{
@@ -1979,7 +1990,7 @@ func (w *workbench) settingsGroupOverviewView(cx *core.Scope, d *settingsDialog,
 			Children: []core.Node{core.Text{Content: childLabel}},
 		})
 	}
-	return settingsPage(cx, "settings.group."+groupID, []func() string{title}, fields...)
+	return settingsPage(cx, "settings.group."+groupID, breadcrumbs, fields...)
 }
 
 func settingsSectionTitle(cx *core.Scope, label func() string) core.View {
@@ -2089,13 +2100,13 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	dprint := base.TreeItem{ID: dprintSettingsPage, Label: tr.SettingsDprint()}
 	javascript := base.TreeItem{ID: jsRuntimeSettingsPage, Label: tr.SettingsJavaScript()}
 	pythonInterpreters := base.TreeItem{ID: pythonInterpretersSettingsPage, Label: tr.SettingsPythonInterpreters()}
+	pythonDependencies := base.TreeItem{ID: pythonDependenciesSettingsPage, Label: tr.SettingsPythonDependencies()}
 	pythonTesting := base.TreeItem{ID: pythonTestingSettingsPage, Label: tr.SettingsPythonTesting()}
 	pythonProfiler := base.TreeItem{ID: pythonProfilerSettingsPage, Label: tr.SettingsPythonProfiler()}
 	pythonRuff := base.TreeItem{ID: pythonRuffSettingsPage, Label: tr.SettingsPythonRuff()}
 	pythonBlack := base.TreeItem{ID: pythonBlackSettingsPage, Label: tr.SettingsPythonBlack()}
 	pythonDocstrings := base.TreeItem{ID: pythonDocstringsSettingsPage, Label: tr.SettingsPythonDocstrings()}
-	pythonConsole := base.TreeItem{ID: pythonConsoleSettingsPage, Label: tr.SettingsPythonConsole()}
-	pythonSDK := base.TreeItem{ID: pythonSettingsPage, Label: tr.SettingsPython(), Children: []base.TreeItem{pythonInterpreters, pythonDocstrings, pythonTesting, pythonProfiler, pythonRuff, pythonBlack, pythonConsole}}
+	pythonSDK := base.TreeItem{ID: pythonSettingsPage, Label: tr.SettingsPython(), Children: []base.TreeItem{pythonInterpreters, pythonDependencies, pythonDocstrings, pythonTesting, pythonProfiler, pythonRuff, pythonBlack}}
 	flutterDart := base.TreeItem{ID: flutterDartSettingsPage, Label: tr.SettingsFlutterDart()}
 	php := base.TreeItem{ID: phpSettingsPage, Label: tr.SettingsPHP()}
 	ruby := base.TreeItem{ID: rubySettingsPage, Label: tr.SettingsRuby()}
@@ -2317,13 +2328,13 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		{languageServers, languageServersSearchTerms(tr, en)},
 		{javaSDK, javaPageSearchTerms(tr)},
 		{pythonSDK, pythonSettingsSearchTerms(tr, en)},
+		{pythonDependencies, append([]string{tr.SettingsPythonDependencies(), en.SettingsPythonDependencies()}, pythonSettingsSearchTerms(tr, en)...)},
 		{pythonInterpreters, pythonInterpretersSearchTerms(tr, en)},
 		{pythonTesting, pythonTestingSearchTerms(tr, en)},
 		{pythonProfiler, pythonProfilerSearchTerms(tr, en)},
 		{pythonRuff, pythonRuffSearchTerms(tr, en)},
 		{pythonBlack, pythonBlackSearchTerms(tr, en)},
 		{pythonDocstrings, pythonDocstringsSearchTerms(tr, en)},
-		{pythonConsole, pythonConsoleSearchTerms(tr, en)},
 		{buildTags, []string{tr.SettingsGoBuildTags(), en.SettingsGoBuildTags(), tr.SettingsGoCustomTags(), en.SettingsGoCustomTags(),
 			tr.SettingsGoOperatingSystem(), en.SettingsGoOperatingSystem(), tr.SettingsGoArchitecture(), en.SettingsGoArchitecture(), "GOOS", "GOARCH", "CGO"}},
 		{goModules, append([]string{tr.SettingsGoModules(), en.SettingsGoModules(), tr.SettingsGoAutoVendor(), en.SettingsGoAutoVendor()}, workspace.GoModuleEnvironmentKeys[:]...)},

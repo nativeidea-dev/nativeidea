@@ -79,51 +79,95 @@ func (w *workbench) settingsChromeOptions(cx *core.Scope, draft *core.Signal[app
 		}))
 	}
 	noProjectColors := func() bool { return !draft.Get().chrome.ProjectColors }
+	twoColGrid := func(left, right []core.Node) core.Node {
+		return core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 24, AlignSelf: core.AlignStretch, Wrap: core.Wrap},
+			Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Column, Gap: 8, FlexGrow: 1, FlexBasis: core.Pt(250), MinWidth: core.Pt(220)}, Children: left},
+				core.View{Style: core.Style{Direction: core.Column, Gap: 8, FlexGrow: 1, FlexBasis: core.Pt(250), MinWidth: core.Pt(220)}, Children: right},
+			},
+		}
+	}
+	projectColorStrengthControl := core.View{
+		Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter}),
+		Children: []core.Node{
+			ui.Slider{
+				TestID:    "settings.appearance.projectColorStrength.slider",
+				LabelFunc: tr.SettingsProjectColorStrength,
+				Min:       1,
+				Max:       100,
+				Step:      1,
+				Disabled:  noProjectColors,
+				Value:     func() float64 { return float64(draft.Get().chrome.projectColorStrength()) },
+				OnChange: func(value float64) {
+					draft.Update(func(p appearancePreferences) appearancePreferences {
+						p.chrome.ProjectColorStrength = int(value + 0.5)
+						return p
+					})
+				},
+				Style: core.Style{Width: core.Pt(110)},
+			},
+			settingsInteger(cx, "settings.appearance.projectColorStrength", tr.SettingsProjectColorStrength, 1, 100,
+				func() int { return draft.Get().chrome.projectColorStrength() },
+				func(value int) {
+					draft.Update(func(p appearancePreferences) appearancePreferences {
+						p.chrome.ProjectColorStrength = value
+						return p
+					})
+				}, noProjectColors),
+			core.Text{Content: "%", StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		},
+	}
+	uiOptionsGrid := twoColGrid(
+		[]core.Node{
+			toggle("mainToolbar", tr.SettingsShowMainToolbar, nil, func(p *appearancePreferences) *bool { return &p.chrome.MainToolbar }),
+			toggle("statusBar", tr.SettingsShowStatusBar, nil, func(p *appearancePreferences) *bool { return &p.chrome.StatusBar }),
+			labeledField(110, tr.SettingsNavigationBar, navigation),
+			toggle("compact", tr.CompactMode, tr.SettingsCompactHint, func(p *appearancePreferences) *bool { return &p.compact }),
+			toggle("fullPathInTitle", tr.SettingsFullWindowPath, nil, func(p *appearancePreferences) *bool { return &p.chrome.FullPathInTitle }),
+			toggle("projectColors", tr.SettingsProjectColors, tr.SettingsProjectColorsHint, func(p *appearancePreferences) *bool { return &p.chrome.ProjectColors }),
+			core.View{Style: core.Style{Padding: core.Edges{Left: 20}}, Children: []core.Node{
+				labeledField(160, tr.SettingsProjectColorStrength, projectColorStrengthControl),
+			}},
+		},
+		[]core.Node{
+			toggle("dndWithAltOnly", tr.SettingsDndWithAltOnly, tr.SettingsDndWithAltOnlyHint, func(p *appearancePreferences) *bool { return &p.chrome.DndWithAltOnly }),
+			toggle("smallTreeIndents", tr.SettingsSmallTreeIndents, tr.SettingsSmallTreeIndentsHint, func(p *appearancePreferences) *bool { return &p.chrome.SmallTreeIndents }),
+			welcomeCheckbox(cx, "settings.appearance.menuIcons", tr.SettingsMenuIcons,
+				func() bool { return !draft.Get().chrome.HideMenuIcons }, func(value bool) {
+					draft.Update(func(p appearancePreferences) appearancePreferences { p.chrome.HideMenuIcons = !value; return p })
+				}),
+			toggle("mainMenuAlt", tr.SettingsMainMenuAlt, tr.SettingsMainMenuAltHint, func(p *appearancePreferences) *bool { return &p.chrome.MainMenuAlt }),
+			toggle("separateWindow", tr.SettingsSeparateWindow, tr.SettingsSeparateWindowHint, func(p *appearancePreferences) *bool { return &p.separateWindow }),
+		},
+	)
+	toolWindowsGrid := twoColGrid(
+		[]core.Node{
+			toggle("toolWindowBars", tr.SettingsShowToolWindowBars, nil, func(p *appearancePreferences) *bool { return &p.chrome.ToolWindowBars }),
+			toggle("toolNames", tr.ShowToolNames, nil, func(p *appearancePreferences) *bool { return &p.toolNames }),
+			settingsCheckboxHint(cx,
+				welcomeCheckbox(cx, "settings.appearance.toolBadges", tr.SettingsToolWindowBadges,
+					func() bool { return !draft.Get().chrome.HideToolWindowBadges }, func(value bool) {
+						draft.Update(func(p appearancePreferences) appearancePreferences { p.chrome.HideToolWindowBadges = !value; return p })
+					}),
+				tr.SettingsToolWindowBadgesHint),
+		},
+		[]core.Node{
+			toggle("widescreen", tr.SettingsWidescreenToolWindows, tr.SettingsWidescreenHint, func(p *appearancePreferences) *bool { return &p.chrome.Widescreen }),
+			toggle("rememberToolSizes", tr.SettingsRememberToolWindowSizes, tr.SettingsRememberToolWindowSizesHint,
+				func(p *appearancePreferences) *bool { return &p.chrome.RememberToolWindowSizes }),
+			toggle("toggleToolWindowsOnShortcut", tr.SettingsToggleToolWindowsOnShortcut, tr.SettingsToggleToolWindowsOnShortcutHint,
+				func(p *appearancePreferences) *bool { return &p.chrome.ToggleToolWindowsOnShortcut }),
+		},
+	)
 	return []core.Node{
 		settingsSectionTitle(cx, tr.SettingsUIOptions),
-		toggle("mainToolbar", tr.SettingsShowMainToolbar, nil, func(p *appearancePreferences) *bool { return &p.chrome.MainToolbar }),
-		toggle("statusBar", tr.SettingsShowStatusBar, nil, func(p *appearancePreferences) *bool { return &p.chrome.StatusBar }),
-		labeledField(110, tr.SettingsNavigationBar, navigation),
-		toggle("compact", tr.CompactMode, tr.SettingsCompactHint, func(p *appearancePreferences) *bool { return &p.compact }),
-		toggle("fullPathInTitle", tr.SettingsFullWindowPath, nil, func(p *appearancePreferences) *bool { return &p.chrome.FullPathInTitle }),
-		toggle("projectColors", tr.SettingsProjectColors, tr.SettingsProjectColorsHint, func(p *appearancePreferences) *bool { return &p.chrome.ProjectColors }),
-		core.View{Style: core.Style{Padding: core.Edges{Left: 20}}, Children: []core.Node{
-			labeledField(160, tr.SettingsProjectColorStrength,
-				settingsInteger(cx, "settings.appearance.projectColorStrength", tr.SettingsProjectColorStrength, 1, 100,
-					func() int { return draft.Get().chrome.projectColorStrength() },
-					func(value int) {
-						draft.Update(func(p appearancePreferences) appearancePreferences {
-							p.chrome.ProjectColorStrength = value
-							return p
-						})
-					}, noProjectColors),
-				core.Text{Content: "%", StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		}},
-		toggle("dndWithAltOnly", tr.SettingsDndWithAltOnly, tr.SettingsDndWithAltOnlyHint, func(p *appearancePreferences) *bool { return &p.chrome.DndWithAltOnly }),
-		toggle("smallTreeIndents", tr.SettingsSmallTreeIndents, tr.SettingsSmallTreeIndentsHint, func(p *appearancePreferences) *bool { return &p.chrome.SmallTreeIndents }),
-		welcomeCheckbox(cx, "settings.appearance.menuIcons", tr.SettingsMenuIcons,
-			func() bool { return !draft.Get().chrome.HideMenuIcons }, func(value bool) {
-				draft.Update(func(p appearancePreferences) appearancePreferences { p.chrome.HideMenuIcons = !value; return p })
-			}),
-		toggle("mainMenuAlt", tr.SettingsMainMenuAlt, tr.SettingsMainMenuAltHint, func(p *appearancePreferences) *bool { return &p.chrome.MainMenuAlt }),
-		toggle("separateWindow", tr.SettingsSeparateWindow, tr.SettingsSeparateWindowHint, func(p *appearancePreferences) *bool { return &p.separateWindow }),
+		uiOptionsGrid,
 		settingsSectionTitle(cx, tr.SettingsAntialiasing),
 		aaPicker("ideAntialiasing", tr.SettingsAntialiasingIDE, func(c *chromePreferences) *antialiasingMode { return &c.IDEAntialiasing }),
 		aaPicker("editorAntialiasing", tr.SettingsAntialiasingEditor, func(c *chromePreferences) *antialiasingMode { return &c.EditorAntialiasing }),
 		settingsSectionTitle(cx, tr.ToolWindows),
-		toggle("toolWindowBars", tr.SettingsShowToolWindowBars, nil, func(p *appearancePreferences) *bool { return &p.chrome.ToolWindowBars }),
-		toggle("toolNames", tr.ShowToolNames, nil, func(p *appearancePreferences) *bool { return &p.toolNames }),
-		settingsCheckboxHint(cx,
-			welcomeCheckbox(cx, "settings.appearance.toolBadges", tr.SettingsToolWindowBadges,
-				func() bool { return !draft.Get().chrome.HideToolWindowBadges }, func(value bool) {
-					draft.Update(func(p appearancePreferences) appearancePreferences { p.chrome.HideToolWindowBadges = !value; return p })
-				}),
-			tr.SettingsToolWindowBadgesHint),
-		toggle("widescreen", tr.SettingsWidescreenToolWindows, tr.SettingsWidescreenHint, func(p *appearancePreferences) *bool { return &p.chrome.Widescreen }),
-		toggle("rememberToolSizes", tr.SettingsRememberToolWindowSizes, tr.SettingsRememberToolWindowSizesHint,
-			func(p *appearancePreferences) *bool { return &p.chrome.RememberToolWindowSizes }),
-		toggle("toggleToolWindowsOnShortcut", tr.SettingsToggleToolWindowsOnShortcut, tr.SettingsToggleToolWindowsOnShortcutHint,
-			func(p *appearancePreferences) *bool { return &p.chrome.ToggleToolWindowsOnShortcut }),
+		toolWindowsGrid,
 	}
 }
 

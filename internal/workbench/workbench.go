@@ -372,6 +372,7 @@ type workbench struct {
 	gitMergeAutoApply            *core.Persisted[bool]
 	remoteDialog                 *gitRemoteDialog
 	gitPreferences               *core.Persisted[gitPreferences]
+	gitCredentialHosts           *core.Persisted[[]string]
 	svnPreferences               *core.Persisted[svnPreferences]
 	gitConfirmationPreferences   *core.Persisted[gitConfirmationPreferences]
 	autoChangelists              *core.Persisted[bool]
@@ -540,6 +541,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 		imageChessboard:            core.NewPersisted(cx, "imageChessboard", true, core.PersistOptions{}),
 		gitMergeAutoApply:          core.NewPersisted(cx, "gitMergeAutoApply", false, core.PersistOptions{}),
 		gitPreferences:             core.NewPersisted(cx, "gitUpdatePreferences", gitPreferences{}, core.PersistOptions{}),
+		gitCredentialHosts:         core.NewPersisted(cx, "gitCredentialHosts", []string{}, core.PersistOptions{}),
 		svnPreferences:             core.NewPersisted(cx, "svnPreferences", svnPreferences{}, core.PersistOptions{}),
 		gitConfirmationPreferences: core.NewPersisted(cx, "gitConfirmationPreferences", gitConfirmationPreferences{}, core.PersistOptions{}),
 		autoChangelists:            core.NewPersisted(cx, "autoChangelists", false, core.PersistOptions{}),

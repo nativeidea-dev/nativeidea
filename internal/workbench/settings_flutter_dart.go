@@ -440,34 +440,24 @@ func (w *workbench) flutterDartSettingsView(cx *core.Scope, d *settingsDialog) c
 			func(on bool) { change(func(p *workspace.FlutterDartSettings) { p.PubOffline = on }) }),
 		dartDisabled)
 
-	heading := settingsSectionTitle(cx, tr.SettingsFlutterDartSDKs)
-	heading.Style.Margin.Top = 1
+	_ = validateBtn
+	_ = discoveredDartRow
+	_ = enableDart
+	_ = analysisServer
+	_ = analysisArgs
+	_ = closingLabels
+	_ = pubGetOnChange
+	_ = pubOffline
+
 	return settingsPageWithHeader(flutterDartSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsFlutterDart),
-		enableDart,
-		projectHintNode,
-		heading,
 		discoveredFlutterRow,
 		fieldRow(tr.SettingsFlutterSDKPath,
 			dirControl("flutterSDK", tr.SettingsFlutterSDKPath, tr.SettingsFlutterSDKPlaceholder,
 				func() string { return preferences().FlutterSDKPath },
 				func(s string) { change(func(p *workspace.FlutterDartSettings) { p.FlutterSDKPath = s }) },
 				tr.SettingsFlutterChooseSDK),
-			nil),
-		discoveredDartRow,
-		fieldRow(tr.SettingsDartSDKPath,
-			dirControl("dartSDK", tr.SettingsDartSDKPath, tr.SettingsDartSDKPlaceholder,
-				func() string { return preferences().DartSDKPath },
-				func(s string) { change(func(p *workspace.FlutterDartSettings) { p.DartSDKPath = s }) },
-				tr.SettingsDartChooseSDK, validateBtn),
-			statusNode),
-		settingsSectionTitle(cx, tr.SettingsDartAnalysisSection),
-		analysisServer,
-		fieldRow(tr.SettingsDartAnalysisServerArgs, analysisArgs, nil),
-		closingLabels,
-		settingsSectionTitle(cx, tr.SettingsDartPubSection),
-		pubGetOnChange,
-		pubOffline,
+			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{statusNode, projectHintNode}}),
 	)
 }
 

@@ -27,7 +27,7 @@ const (
 )
 
 // PHPLanguageLevels lists the selectable PHP language levels in ascending order.
-var PHPLanguageLevels = []string{"7.4", "8.0", "8.1", "8.2", "8.3", "8.4"}
+var PHPLanguageLevels = []string{"5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"}
 
 // PHPPathMapping maps a local project path to a remote/server path during PHP debugging.
 type PHPPathMapping struct {
@@ -51,6 +51,7 @@ type PHPSettings struct {
 	IncludePaths               []string         `json:"includePaths,omitempty"`
 	AdditionalStubs            []string         `json:"additionalStubs,omitempty"`
 	PHPStanConfig              string           `json:"phpstanConfig,omitempty"`
+	RunTarget                  string           `json:"runTarget,omitempty"`
 }
 
 // PHPInterpreterCandidate describes a discovered PHP interpreter on disk.
@@ -98,6 +99,7 @@ func NormalizePHPSettings(s PHPSettings) PHPSettings {
 	s.DockerComposeFile = strings.TrimSpace(s.DockerComposeFile)
 	s.DockerService = strings.TrimSpace(s.DockerService)
 	s.PHPStanConfig = strings.TrimSpace(s.PHPStanConfig)
+	s.RunTarget = strings.TrimSpace(s.RunTarget)
 	cleanStrings := func(items []string) []string {
 		var out []string
 		for _, item := range items {
@@ -157,6 +159,7 @@ func EqualPHPSettings(a, b PHPSettings) bool {
 		a.BreakAtFirstLine == b.BreakAtFirstLine &&
 		a.MaxSimultaneousConnections == b.MaxSimultaneousConnections &&
 		a.PHPStanConfig == b.PHPStanConfig &&
+		a.RunTarget == b.RunTarget &&
 		slices.Equal(a.IncludePaths, b.IncludePaths) &&
 		slices.Equal(a.AdditionalStubs, b.AdditionalStubs) &&
 		slices.Equal(a.PathMappings, b.PathMappings)

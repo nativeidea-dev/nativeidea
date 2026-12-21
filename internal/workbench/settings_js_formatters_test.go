@@ -3,7 +3,6 @@ package workbench
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -66,23 +65,17 @@ func TestJSFormattersSettingsApplyCancelResetAndValidation(t *testing.T) {
 		return s
 	}
 
-	// 1. Prettier: config detection, manual validation, Apply, Reset, Cancel, Reopen.
-	s := openPage(prettierSettingsPage, "id:settings.prettier.mode")
-	if text := s.Find("id:settings.prettier.configDetected").Text; !strings.Contains(text, ".prettierrc.json") {
-		t.Fatalf("Prettier detected config = %q, want .prettierrc.json", text)
-	}
-	s.Press("id:settings.prettier.mode")
-	s.Press(`role:menuitemradio "Manual"`)
-	s.WaitFor("id:settings.prettier.validation", uiWait)
-	if !s.Find("id:settings.apply").Props.Disabled {
-		t.Fatal("Apply remained enabled for Prettier Manual mode without executable path")
-	}
+	// 1. Prettier: path, provider, run on save, enabled languages, Apply, Reset, Cancel, Reopen.
+	s := openPage(prettierSettingsPage, "id:settings.prettier.provider")
 	s.Type("id:settings.prettier.path", "node_modules/.bin/prettier")
-	s.WaitForGone("id:settings.prettier.validation", uiWait)
+	s.Press("id:settings.prettier.provider")
+	s.Press(`role:option "Prettier"`)
 	s.Press("id:settings.prettier.runOnSave")
+	s.WaitFor("id:settings.prettier.lang.typescript", uiWait)
+	s.Press("id:settings.prettier.lang.markdown")
 	s.Press("id:settings.apply")
 	if got := w.effectiveJSFormattersPreferences(root).Prettier; got.Mode != workspace.JSFormatterManual ||
-		got.PackagePath != "node_modules/.bin/prettier" || !got.RunOnSave {
+		got.PackagePath != "node_modules/.bin/prettier" || !got.RunOnSave || !got.Prefer {
 		t.Fatalf("Prettier settings after Apply = %+v", got)
 	}
 	if other := w.effectiveJSFormattersPreferences("other").Prettier; other.Mode != workspace.JSFormatterDisabled {
@@ -96,50 +89,37 @@ func TestJSFormattersSettingsApplyCancelResetAndValidation(t *testing.T) {
 	s.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 
-	// 2. oxfmt: config detection, Automatic mode, Cancel vs Apply.
-	s = openPage(oxfmtSettingsPage, "id:settings.oxfmt.mode")
-	if text := s.Find("id:settings.oxfmt.configDetected").Text; !strings.Contains(text, ".oxfmtrc.json") {
-		t.Fatalf("oxfmt detected config = %q, want .oxfmtrc.json", text)
-	}
-	s.Press("id:settings.oxfmt.mode")
-	s.Press(`role:menuitemradio "Automatic"`)
+	// 2. oxfmt: provider, run on save, enabled languages, Cancel vs OK.
+	s = openPage(oxfmtSettingsPage, "id:settings.oxfmt.provider")
+	s.Press("id:settings.oxfmt.provider")
+	s.Press(`role:option "oxfmt"`)
 	s.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 	if got := w.effectiveJSFormattersPreferences(root).Oxfmt; got.Mode != workspace.JSFormatterDisabled {
 		t.Fatalf("Cancel persisted oxfmt settings: %+v", got)
 	}
-	s = openPage(oxfmtSettingsPage, "id:settings.oxfmt.mode")
-	s.Press("id:settings.oxfmt.mode")
-	s.Press(`role:menuitemradio "Automatic"`)
+	s = openPage(oxfmtSettingsPage, "id:settings.oxfmt.provider")
+	s.Press("id:settings.oxfmt.provider")
+	s.Press(`role:option "oxfmt"`)
 	s.Press("id:settings.oxfmt.runOnSave")
+	s.WaitFor("id:settings.oxfmt.lang.javascript", uiWait)
 	s.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
-	if got := w.effectiveJSFormattersPreferences(root).Oxfmt; got.Mode != workspace.JSFormatterAutomatic || !got.RunOnSave {
+	if got := w.effectiveJSFormattersPreferences(root).Oxfmt; got.Mode != workspace.JSFormatterAutomatic || !got.RunOnSave || !got.Prefer {
 		t.Fatalf("oxfmt settings after OK = %+v", got)
 	}
 
-	// 3. Biome: config detection, glob validation, organize imports, Apply & Reopen.
-	s = openPage(biomeSettingsPage, "id:settings.biome.mode")
-	if text := s.Find("id:settings.biome.configDetected").Text; !strings.Contains(text, "biome.json") {
-		t.Fatalf("Biome detected config = %q, want biome.json", text)
-	}
-	s.Press("id:settings.biome.mode")
-	s.Press(`role:menuitemradio "Automatic"`)
-	s.Press("id:settings.biome.organizeImports")
-	s.Clear("id:settings.biome.glob")
-	s.Type("id:settings.biome.glob", "{unclosed")
-	s.WaitFor("id:settings.biome.validation", uiWait)
-	if !s.Find("id:settings.apply").Props.Disabled {
-		t.Fatal("Apply remained enabled for invalid Biome glob")
-	}
-	s.Clear("id:settings.biome.glob")
-	s.Type("id:settings.biome.glob", "src/**/*.{ts,tsx}")
-	s.WaitForGone("id:settings.biome.validation", uiWait)
+	// 3. Biome: provider, run on save, enabled languages, Apply & Reopen.
+	s = openPage(biomeSettingsPage, "id:settings.biome.provider")
+	s.Press("id:settings.biome.provider")
+	s.Press(`role:option "Biome"`)
+	s.Press("id:settings.biome.runOnSave")
+	s.WaitFor("id:settings.biome.lang.json", uiWait)
 	s.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
 	got := w.effectiveJSFormattersPreferences(root)
-	if got.Biome.Mode != workspace.JSFormatterAutomatic || !got.Biome.OrganizeImports || got.Biome.FileGlob != "src/**/*.{ts,tsx}" {
+	if got.Biome.Mode != workspace.JSFormatterAutomatic || !got.Biome.RunOnSave || !got.Biome.Prefer {
 		t.Fatalf("Biome settings after OK = %+v", got.Biome)
 	}
 	if got.Prettier.Mode != workspace.JSFormatterManual || got.Oxfmt.Mode != workspace.JSFormatterAutomatic {

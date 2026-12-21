@@ -376,21 +376,48 @@ func (w *workbench) swiftSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		}
 	}}
 
+	_ = buildSystemPicker
+	_ = inlayHints
+	_ = schemePicker
+	_ = destinationPicker
+	_ = detectBtn
+	_ = statusNode
+	_ = pathRow
+
+	xcodeInput := core.Input{
+		TestID: "settings.swift.toolchainPath", LabelFunc: tr.SettingsSwiftXcode,
+		PlaceholderFunc: tr.SettingsSwiftToolchainPathPlaceholder,
+		Value:           func() string { return read().ToolchainPath }, NoAutoCorrect: true,
+		OnChange:  func(v string) { change(func(p *workspace.SwiftSettings) { p.ToolchainPath = v }) },
+		Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(220), MinWidth: core.Pt(140), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
+		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	}
+	xcodeBrowse := iconButton(cx, "settings.swift.toolchainPath.browse", tr.SettingsSwiftChooseToolchain, icons.Folder, 28, func() {
+		cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.SettingsSwiftChooseToolchain(), Start: read().ToolchainPath}, func(dirs []core.Directory, err error) {
+			if err == nil && len(dirs) == 1 {
+				change(func(p *workspace.SwiftSettings) { p.ToolchainPath = dirs[0].Path })
+			}
+		})
+	})
+	xcodeHint := core.Text{
+		ContentFunc: tr.SettingsSwiftXcodeHint,
+		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(540), LineHeight: 16},
+		StyleFunc:   ui.Colored(role(cx, "textMuted")),
+	}
+	xcodeControl := core.View{
+		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},
+		Children: []core.Node{
+			core.View{
+				Style:    core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, MinWidth: core.Pt(0), AlignItems: core.AlignCenter},
+				Children: []core.Node{xcodeInput, xcodeBrowse},
+			},
+			xcodeHint,
+		},
+	}
+
 	return settingsPageWithHeader(
 		swiftSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsSwift),
-		settingsSectionTitle(cx, tr.SettingsSwiftSection),
-		pathRow("toolchainPath", tr.SettingsSwiftToolchainPath, tr.SettingsSwiftToolchainPathPlaceholder, tr.SettingsSwiftChooseToolchain,
-			func() string { return read().ToolchainPath }, func(v string) { change(func(p *workspace.SwiftSettings) { p.ToolchainPath = v }) }),
-		pathRow("sourceKitPath", tr.SettingsSwiftSourceKitPath, tr.SettingsSwiftSourceKitPathPlaceholder, tr.SettingsSwiftChooseSourceKit,
-			func() string { return read().SourceKitLSPPath }, func(v string) { change(func(p *workspace.SwiftSettings) { p.SourceKitLSPPath = v }) }),
-		pathRow("swiftFormatPath", tr.SettingsSwiftFormatPath, tr.SettingsSwiftFormatPathPlaceholder, tr.SettingsSwiftChooseFormat,
-			func() string { return read().SwiftFormatPath }, func(v string) { change(func(p *workspace.SwiftSettings) { p.SwiftFormatPath = v }) }),
-		fieldRow(tr.SettingsSwiftBuildSystem, buildSystemPicker),
-		fieldRow(tr.SettingsSwiftXcodeScheme, schemePicker),
-		fieldRow(tr.SettingsSwiftXcodeDestination, destinationPicker),
-		inlayHints,
-		detectBtn,
-		statusNode,
+		fieldRow(tr.SettingsSwiftXcode, xcodeControl),
 	)
 }

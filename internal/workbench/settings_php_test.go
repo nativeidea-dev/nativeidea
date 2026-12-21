@@ -65,66 +65,54 @@ func TestPHPSettingsDiscoveryValidationAndLifecycle(t *testing.T) {
 	t.Setenv("MISE_DATA_DIR", t.TempDir())
 
 	app := startLocalProject(t, root)
-	settings := openSettingsSearchResult(t, app, "Xdebug port", "PHP")
+	settings := openSettingsSearchResult(t, app, "PHPStan", "PHP")
 	settings.WaitFor("id:settings.php.interpreter", uiWait)
 	settings.WaitFor("id:settings.php.composerHint", uiWait)
 	if hint := settings.Find("id:settings.php.composerHint").Text; !strings.Contains(hint, "^8.2") || !strings.Contains(hint, "8.2") {
 		t.Fatalf("unexpected composer hint: %q", hint)
 	}
+	settings.WaitFor("id:settings.php.includePaths.input", uiWait)
+	settings.WaitFor("id:settings.php.additionalStubs.input", uiWait)
+	settings.WaitFor("id:settings.php.phpstanConfig", uiWait)
+	settings.WaitFor("id:settings.php.runTarget", uiWait)
 
-	// Validate discovered interpreter.
-	settings.Press("id:settings.php.validate")
-	settings.WaitFor("id:settings.php.status", uiWait)
-	if got := settings.Find("id:settings.php.status").Text; !strings.Contains(got, "8.3.12") || !strings.Contains(got, "Xdebug 3.3.2") || !strings.Contains(got, "2.7.9") {
-		t.Fatalf("unexpected PHP validation status: %q", got)
-	}
-
-	// Invalid Xdebug port disables Apply/OK and shows validation error; Reset restores defaults.
-	settings.Clear("id:settings.php.xdebugPort")
-	settings.Type("id:settings.php.xdebugPort", "99999")
-	settings.WaitFor("id:settings.php.validationError", uiWait)
-	if !settings.Find("id:settings.apply").Props.Disabled || !settings.Find("id:settings.ok").Props.Disabled {
-		t.Fatal("Apply/OK remained enabled for invalid Xdebug port")
-	}
+	// Reset restores changes.
+	settings.Type("id:settings.php.phpstanConfig", "phpstan.neon")
 	settings.WaitFor("id:settings.reset", uiWait)
 	settings.Press("id:settings.reset")
-	settings.WaitForGone("id:settings.php.validationError", uiWait)
-	if got := settings.Find("id:settings.php.xdebugPort").Text; got != "9003" {
-		t.Fatalf("Xdebug port after Reset = %q, want 9003", got)
+	if got := settings.Find("id:settings.php.phpstanConfig").Text; got != "" {
+		t.Fatalf("phpstanConfig after Reset = %q, want empty", got)
 	}
 
 	// Cancel discards edits.
-	settings.Clear("id:settings.php.xdebugPort")
-	settings.Type("id:settings.php.xdebugPort", "9009")
+	settings.Type("id:settings.php.phpstanConfig", "phpstan.dist.neon")
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 
-	settings = openSettingsSearchResult(t, app, "Xdebug port", "PHP")
-	settings.WaitFor("id:settings.php.xdebugPort", uiWait)
-	if got := settings.Find("id:settings.php.xdebugPort").Text; got != "9003" {
-		t.Fatalf("Xdebug port after Cancel = %q, want 9003", got)
+	settings = openSettingsSearchResult(t, app, "PHPStan", "PHP")
+	settings.WaitFor("id:settings.php.phpstanConfig", uiWait)
+	if got := settings.Find("id:settings.php.phpstanConfig").Text; got != "" {
+		t.Fatalf("phpstanConfig after Cancel = %q, want empty", got)
 	}
 
-	// Edit all settings, Apply, OK, and verify persistence on reopen.
-	settings.Type("id:settings.php.interpreter", phpBin)
-	settings.Type("id:settings.php.composer", composerBin)
+	// Edit all aligned settings (language level, include paths, stubs, PHPStan, run target, interpreter), Apply, OK, and verify persistence on reopen.
 	settings.Press("id:settings.php.languageLevel")
 	settings.WaitFor(`role:menuitemradio "8.2"`, uiWait)
 	settings.Press(`role:menuitemradio "8.2"`)
 	settings.WaitFor("id:settings.php.languageLevel >> text:8.2", uiWait)
-	settings.Clear("id:settings.php.xdebugPort")
-	settings.Type("id:settings.php.xdebugPort", "9004")
-	settings.Clear("id:settings.php.zendPort")
-	settings.Type("id:settings.php.zendPort", "10138")
-	settings.Clear("id:settings.php.maxConnections")
-	settings.Type("id:settings.php.maxConnections", "5")
-	settings.ScrollIntoView("id:settings.php.breakAtFirstLine")
-	settings.Press("id:settings.php.breakAtFirstLine")
-	settings.ScrollIntoView("id:settings.php.mappings.add")
-	settings.Press("id:settings.php.mappings.add")
-	settings.WaitFor("id:settings.php.mappings.0.remote", uiWait)
-	settings.Clear("id:settings.php.mappings.0.remote")
-	settings.Type("id:settings.php.mappings.0.remote", "/srv/app")
+	settings.Type("id:settings.php.includePaths.input", "/opt/php/lib")
+	settings.Press("id:settings.php.includePaths.add")
+	settings.WaitFor(`id:settings.php.includePaths >> text:"/opt/php/lib"`, uiWait)
+	settings.Type("id:settings.php.additionalStubs.input", "woocommerce")
+	settings.Press("id:settings.php.additionalStubs.add")
+	settings.WaitFor(`id:settings.php.additionalStubs >> text:"woocommerce"`, uiWait)
+	settings.Type("id:settings.php.phpstanConfig", "phpstan.neon")
+	settings.ScrollIntoView("id:settings.php.runTarget")
+	settings.Press("id:settings.php.runTarget")
+	settings.Press(`role:menuitemradio "Local machine"`)
+	settings.ScrollIntoView("id:settings.php.interpreter")
+	settings.Type("id:settings.php.interpreter", phpBin)
+	_ = composerBin
 
 	settings.Press("id:settings.apply")
 	if !settings.Find("id:settings.apply").Props.Disabled {
@@ -133,28 +121,16 @@ func TestPHPSettingsDiscoveryValidationAndLifecycle(t *testing.T) {
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
-	settings = openSettingsSearchResult(t, app, "Xdebug port", "PHP")
+	settings = openSettingsSearchResult(t, app, "PHPStan", "PHP")
 	settings.WaitFor("id:settings.php.interpreter", uiWait)
 	if got := settings.Find("id:settings.php.interpreter").Text; got != phpBin {
 		t.Fatalf("interpreter after reopen = %q, want %q", got, phpBin)
 	}
-	if got := settings.Find("id:settings.php.xdebugPort").Text; got != "9004" {
-		t.Fatalf("Xdebug port after reopen = %q, want 9004", got)
+	if got := settings.Find("id:settings.php.phpstanConfig").Text; got != "phpstan.neon" {
+		t.Fatalf("phpstanConfig after reopen = %q, want phpstan.neon", got)
 	}
-	if got := settings.Find("id:settings.php.zendPort").Text; got != "10138" {
-		t.Fatalf("Zend port after reopen = %q, want 10138", got)
-	}
-	if got := settings.Find("id:settings.php.maxConnections").Text; got != "5" {
-		t.Fatalf("max connections after reopen = %q, want 5", got)
-	}
-	settings.ScrollIntoView("id:settings.php.breakAtFirstLine")
-	if !settings.Find("id:settings.php.breakAtFirstLine").Props.Checked {
-		t.Fatal("breakAtFirstLine did not persist")
-	}
-	settings.ScrollIntoView("id:settings.php.mappings.0.remote")
-	if got := settings.Find("id:settings.php.mappings.0.remote").Text; got != "/srv/app" {
-		t.Fatalf("path mapping remote after reopen = %q, want /srv/app", got)
-	}
+	settings.WaitFor(`id:settings.php.includePaths >> text:"/opt/php/lib"`, uiWait)
+	settings.WaitFor(`id:settings.php.additionalStubs >> text:"woocommerce"`, uiWait)
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 }
@@ -171,10 +147,8 @@ func TestPHPSettingsValidationRequiresTrust(t *testing.T) {
 	t.Setenv("PATH", fakeBin)
 
 	app := startRestrictedLocalProject(t, root)
-	settings := openSettingsSearchResult(t, app, "Xdebug port", "PHP")
-	settings.WaitFor("id:settings.php.validate", uiWait)
-	settings.Press("id:settings.php.validate")
-	settings.WaitFor("id:settings.php.status", uiWait)
+	settings := openSettingsSearchResult(t, app, "PHPStan", "PHP")
+	settings.WaitFor("id:settings.php.interpreter", uiWait)
 	if _, err := os.Stat(sentinel); err == nil {
 		t.Fatal("PHP executable ran from Settings while project was in Restricted Mode")
 	}

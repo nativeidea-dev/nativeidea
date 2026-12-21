@@ -90,14 +90,16 @@ func TestTypeScriptRefactoringsCodeStyleAndVueSettings(t *testing.T) {
 
 	app.WaitFor("id:folder-entries", uiWait)
 
-	// 1. Open Settings › Languages & Frameworks › TypeScript and configure Vue Server Version override
+	// 1. Open Settings › Languages & Frameworks › TypeScript and configure tsserver memory limit & log level
 	settings := openSettingsSearchResult(t, app, "tsserver", "TypeScript")
-	settings.Focus("id:settings.typescript.vueVersion")
-	settings.Commit("id:settings.typescript.vueVersion", "2.1.6")
+	settings.Press("id:settings.typescript.memoryLimit")
+	settings.Press(`role:menuitemradio "4096 MB"`)
+	settings.Press("id:settings.typescript.log")
+	settings.Press(`role:menuitemradio "Verbose"`)
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
-	if got := w.effectiveTypeScriptPreferences(w.project.Get().root.Path).VueServerVersion; got != "2.1.6" {
-		t.Fatalf("expected persisted VueServerVersion=2.1.6, got %q", got)
+	if got := w.effectiveTypeScriptPreferences(w.project.Get().root.Path); got.TSServerMaxMemory != 4096 || got.TSServerLog != "verbose" {
+		t.Fatalf("expected persisted memoryLimit=4096 log=verbose, got %+v", got)
 	}
 
 	// 2. Open Editor › Code Style › TypeScript and toggle semicolons + single quotes

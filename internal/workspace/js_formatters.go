@@ -28,47 +28,58 @@ const (
 	DefaultBiomeGlob    = "{**/*,*}.{js,ts,jsx,tsx,mjs,cjs,mts,cts,json,jsonc,css,graphql}"
 	DefaultDprintGlob   = "{**/*,*}.{js,ts,jsx,tsx,mjs,cjs,mts,cts,json,jsonc,css,scss,less,html,md,toml,yaml,yml}"
 
+	DefaultPrettierLanguages = "markdown,yaml,css,scss,less,html,graphql,javascript,javascriptreact,typescript,typescriptreact,json,jsonc,vue"
+	DefaultOxfmtLanguages    = DefaultPrettierLanguages
+	DefaultBiomeLanguages    = "css,graphql,javascript,javascriptreact,typescript,typescriptreact,json,jsonc"
+
 	jsFormatterMaxOutputBytes = 16 << 20 // 16 MiB
 )
 
 // PrettierSettings configures the Prettier formatter.
 type PrettierSettings struct {
-	Mode          string
-	PackagePath   string
-	FileGlob      string
-	RunOnReformat bool
-	RunOnSave     bool
+	Mode             string
+	PackagePath      string
+	FileGlob         string
+	RunOnReformat    bool
+	RunOnSave        bool
+	Prefer           bool
+	EnabledLanguages string
 }
 
 // OxfmtSettings configures the oxfmt formatter.
 type OxfmtSettings struct {
-	Mode           string
-	ExecutablePath string
-	FileGlob       string
-	RunOnReformat  bool
-	RunOnSave      bool
+	Mode             string
+	ExecutablePath   string
+	FileGlob         string
+	RunOnReformat    bool
+	RunOnSave        bool
+	Prefer           bool
+	EnabledLanguages string
 }
 
 // BiomeSettings configures the Biome formatter and import organizer.
 type BiomeSettings struct {
-	Mode            string
-	ExecutablePath  string
-	FileGlob        string
-	ConfigPath      string
-	FormatOnAction  bool
-	OrganizeImports bool
-	RunOnReformat   bool
-	RunOnSave       bool
+	Mode             string
+	ExecutablePath   string
+	FileGlob         string
+	ConfigPath       string
+	FormatOnAction   bool
+	OrganizeImports  bool
+	RunOnReformat    bool
+	RunOnSave        bool
+	Prefer           bool
+	EnabledLanguages string
 }
 
 // DprintSettings configures the dprint formatter.
 type DprintSettings struct {
-	Mode           string
-	ExecutablePath string
-	ConfigPath     string
-	FileGlob       string
-	RunOnReformat  bool
-	RunOnSave      bool
+	Mode             string
+	ExecutablePath   string
+	ConfigPath       string
+	FileGlob         string
+	RunOnReformat    bool
+	RunOnSave        bool
+	Prefer           bool
 }
 
 // JSFormattersSettings groups settings for Prettier, oxfmt, Biome, and dprint.
@@ -97,26 +108,29 @@ type JSFormatResult struct {
 
 func DefaultPrettierSettings() PrettierSettings {
 	return PrettierSettings{
-		Mode:          JSFormatterDisabled,
-		FileGlob:      DefaultPrettierGlob,
-		RunOnReformat: true,
+		Mode:             JSFormatterDisabled,
+		FileGlob:         DefaultPrettierGlob,
+		RunOnReformat:    true,
+		EnabledLanguages: DefaultPrettierLanguages,
 	}
 }
 
 func DefaultOxfmtSettings() OxfmtSettings {
 	return OxfmtSettings{
-		Mode:          JSFormatterDisabled,
-		FileGlob:      DefaultOxfmtGlob,
-		RunOnReformat: true,
+		Mode:             JSFormatterDisabled,
+		FileGlob:         DefaultOxfmtGlob,
+		RunOnReformat:    true,
+		EnabledLanguages: DefaultOxfmtLanguages,
 	}
 }
 
 func DefaultBiomeSettings() BiomeSettings {
 	return BiomeSettings{
-		Mode:           JSFormatterDisabled,
-		FileGlob:       DefaultBiomeGlob,
-		FormatOnAction: true,
-		RunOnReformat:  true,
+		Mode:             JSFormatterDisabled,
+		FileGlob:         DefaultBiomeGlob,
+		FormatOnAction:   true,
+		RunOnReformat:    true,
+		EnabledLanguages: DefaultBiomeLanguages,
 	}
 }
 

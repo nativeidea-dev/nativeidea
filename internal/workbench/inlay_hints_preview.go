@@ -30,6 +30,13 @@ func inlayHintExamples(tr locales.Messages) []inlayHintExample {
 				{text: "fn checkout() {\n    let total"}, {text: ": f64", hint: true},
 				{text: " = 42.0 * 1.05;\n    println!(\"{total}\");\n}"},
 			}},
+		{id: "jsTypes", language: "typescript", file: "total.ts", label: tr.SettingsInlayJSTypes,
+			field: func(p *inlayHintPreferences) *bool { return &p.JSTypes },
+			parts: []inlayHintPreviewPart{
+				{text: "function checkout(price: number)"}, {text: ": number", hint: true},
+				{text: " {\n  const total"}, {text: ": number", hint: true},
+				{text: " = price * 1.05;\n  return total;\n}"},
+			}},
 		{id: "parameterNames", language: "rust", file: "layout.rs", label: tr.SettingsInlayHintsParameterNames,
 			field: func(p *inlayHintPreferences) *bool { return &p.ParameterNames },
 			parts: []inlayHintPreviewPart{

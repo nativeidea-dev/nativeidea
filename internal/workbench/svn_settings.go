@@ -245,12 +245,9 @@ func (w *workbench) svnSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		Disabled: busy.Get, OnPress: runTest,
 	}
 
-	nonInteractive := settingsCheckbox(cx, "settings.svn.nonInteractive", tr.SettingsSvnNonInteractive,
-		func() bool { return d.svn.Get().nonInteractive() },
-		func(on bool) { changeSVNPreference(d.svn, svnNonInteractiveField, true, on) })
-	trustCert := settingsCheckbox(cx, "settings.svn.trustServerCert", tr.SettingsSvnTrustServerCert,
-		func() bool { return d.svn.Get().trustServerCert() },
-		func(on bool) { changeSVNPreference(d.svn, svnTrustCertField, false, on) })
+	interactive := settingsCheckbox(cx, "settings.svn.interactive", tr.SettingsSvnInteractive,
+		func() bool { return !d.svn.Get().nonInteractive() },
+		func(on bool) { changeSVNPreference(d.svn, svnNonInteractiveField, true, !on) })
 	useCustomConfig := settingsCheckbox(cx, "settings.svn.useCustomConfigDir", tr.SettingsSvnUseCustomConfigDir,
 		func() bool { return d.svn.Get().useCustomConfigDir() },
 		func(on bool) { changeSVNPreference(d.svn, svnUseCustomConfigField, false, on) })
@@ -295,8 +292,7 @@ func (w *workbench) svnSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 						},
 					}
 				}}),
-			gitSettingsToggle(cx, tr.SettingsSvnNonInteractive, nil, nonInteractive),
-			gitSettingsToggle(cx, tr.SettingsSvnTrustServerCert, tr.SettingsSvnTrustServerCertHint, trustCert),
+			gitSettingsToggle(cx, tr.SettingsSvnInteractive, tr.SettingsSvnInteractiveHint, interactive),
 			gitSettingsToggle(cx, tr.SettingsSvnUseCustomConfigDir, nil, useCustomConfig),
 			gitSettingsField(cx, d, tr.SettingsSvnConfigDir, nil,
 				core.View{Style: row.Merge(core.Style{Gap: 6, AlignSelf: core.AlignStretch}), Children: []core.Node{

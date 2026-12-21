@@ -123,10 +123,64 @@ func init() {
 		"code.duplicateLine":      {"mod+d"},
 	})
 
+	netbeansWin := clonePresetMap(keymapPresetBindings[keymapIntelliJWindows])
+	maps.Copy(netbeansWin, map[string][]string{
+		"navigate.gotoFile":       {"alt+shift+o"},
+		"navigate.gotoClass":      {"ctrl+o"},
+		"navigate.gotoSymbol":     {"ctrl+alt+shift+o"},
+		"navigate.fileStructure":  {"ctrl+f12"},
+		"navigate.declaration":    {"ctrl+b"},
+		"find.inFile":             {"ctrl+f"},
+		"find.replace":            {"ctrl+h"},
+		"find.inFiles":            {"ctrl+shift+f"},
+		"find.replaceInFiles":     {"ctrl+shift+h"},
+		"code.reformat":           {"alt+shift+f"},
+		"code.commentLine":        {"ctrl+/", "ctrl+shift+c"},
+		"code.duplicateLine":      {"ctrl+shift+down"},
+		"code.deleteLine":         {"ctrl+e"},
+		"refactor.rename":         {"ctrl+r"},
+		"build.buildProject":      {"f11"},
+		"build.rebuildProject":    {"shift+f11"},
+		"run.start":               {"f6"},
+		"debug.start":             {"ctrl+f5"},
+		"debug.stepOver":          {"f8"},
+		"debug.stepInto":          {"f7"},
+		"debug.stepOut":           {"ctrl+f7"},
+		"debug.resume":            {"f5"},
+	})
+
+	netbeansMac := clonePresetMap(keymapPresetBindings[keymapIntelliJMacOS])
+	maps.Copy(netbeansMac, map[string][]string{
+		"navigate.gotoFile":       {"alt+shift+o"},
+		"navigate.gotoClass":      {"mod+o"},
+		"navigate.gotoSymbol":     {"mod+alt+shift+o"},
+		"navigate.fileStructure":  {"mod+f12"},
+		"navigate.declaration":    {"mod+b"},
+		"find.inFile":             {"mod+f"},
+		"find.replace":            {"mod+h"},
+		"find.inFiles":            {"mod+shift+f"},
+		"find.replaceInFiles":     {"mod+shift+h"},
+		"code.reformat":           {"ctrl+shift+f", "alt+shift+f"},
+		"code.commentLine":        {"mod+/", "mod+shift+c"},
+		"code.duplicateLine":      {"mod+shift+down"},
+		"code.deleteLine":         {"mod+e"},
+		"refactor.rename":         {"mod+r"},
+		"build.buildProject":      {"f11"},
+		"build.rebuildProject":    {"shift+f11"},
+		"run.start":               {"f6"},
+		"debug.start":             {"mod+f5"},
+		"debug.stepOver":          {"f8"},
+		"debug.stepInto":          {"f7"},
+		"debug.stepOut":           {"mod+f7"},
+		"debug.resume":            {"f5"},
+	})
+
 	keymapPresetBindings[keymapVisualStudioWindows] = vsWin
 	keymapPresetBindings[keymapVisualStudioMacOS] = vsMac
 	keymapPresetBindings[keymapReSharperWindows] = resharperWin
 	keymapPresetBindings[keymapReSharperMacOS] = resharperMac
+	keymapPresetBindings[keymapNetBeansWindows] = netbeansWin
+	keymapPresetBindings[keymapNetBeansMacOS] = netbeansMac
 }
 
 func clonePresetMap(src map[string][]string) map[string][]string {

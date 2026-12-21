@@ -405,7 +405,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 				})
 			},
 		}
-	case pythonSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage:
+	case pythonSettingsPage, pythonDependenciesSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage:
 		return settingsReset{
 			pending: func() bool { return d.python.Get().dirty(d.savedPython) },
 			discard: func() {

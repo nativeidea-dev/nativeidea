@@ -269,8 +269,8 @@ func saveActionsSettingsView(cx *core.Scope, draft *core.Signal[saveActionPrefer
 			base.TableBody{Children: []core.Node{
 				toggle("reformat", tr.SettingsReformatOnSave, tr.SettingsReformatOnSaveHint, func(p *saveActionValues) *bool { return &p.Reformat }),
 				toggle("imports", tr.SettingsOptimizeImports, tr.SettingsOptimizeImportsHint, func(p *saveActionValues) *bool { return &p.OrganizeImports }),
-				toggle("cleanup", tr.SettingsCleanupOnSave, tr.SettingsCleanupOnSaveHint, func(p *saveActionValues) *bool { return &p.Cleanup }),
 				toggle("rearrange", tr.SettingsRearrangeOnSave, tr.SettingsRearrangeOnSaveHint, func(p *saveActionValues) *bool { return &p.RearrangeCode }),
+				toggle("cleanup", tr.SettingsCleanupOnSave, tr.SettingsCleanupOnSaveHint, func(p *saveActionValues) *bool { return &p.Cleanup }),
 			}},
 		},
 	}

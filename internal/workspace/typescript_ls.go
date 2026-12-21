@@ -26,6 +26,9 @@ type TypeScriptSettings struct {
 	Options            string `json:"options"`
 	VueServerVersion   string `json:"vueServerVersion,omitempty"`
 	VueServerPath      string `json:"vueServerPath,omitempty"`
+	Version            string `json:"version,omitempty"`
+	TSServerMaxMemory  int    `json:"tsserverMaxMemory,omitempty"`
+	TSServerLog        string `json:"tsserverLog,omitempty"`
 }
 
 // TypeScriptCandidate describes a discovered TypeScript package or server binary on disk.
@@ -58,6 +61,8 @@ func DefaultTypeScriptSettings() TypeScriptSettings {
 		ShowProjectErrors: true,
 		AutoImports:       true,
 		InlayHints:        true,
+		Version:           "bundled",
+		TSServerLog:       "off",
 	}
 }
 
@@ -68,6 +73,23 @@ func NormalizeTypeScriptSettings(s TypeScriptSettings) TypeScriptSettings {
 	s.Options = strings.TrimSpace(s.Options)
 	s.VueServerVersion = strings.TrimSpace(s.VueServerVersion)
 	s.VueServerPath = strings.TrimSpace(s.VueServerPath)
+	s.Version = strings.TrimSpace(s.Version)
+	if s.Version == "" {
+		if s.PackagePath != "" {
+			s.Version = s.PackagePath
+		} else {
+			s.Version = "bundled"
+		}
+	}
+	if s.TSServerMaxMemory < 0 {
+		s.TSServerMaxMemory = 0
+	}
+	switch strings.TrimSpace(s.TSServerLog) {
+	case "off", "terse", "normal", "requestTime", "verbose":
+		s.TSServerLog = strings.TrimSpace(s.TSServerLog)
+	default:
+		s.TSServerLog = "off"
+	}
 	return s
 }
 

@@ -174,15 +174,37 @@ func TestJavaSettingsLSPSelectionSourceAttachmentAndMavenEffectiveRepo(t *testin
 		t.Fatalf("default Java LSP primary = %q, want java-analyzer", gotID)
 	}
 
-	// Open Java Settings, switch LSP to jdtls and attach a source path, Apply.
-	settings := openSettingsSearchResult(t, app, "java-analyzer", "Java")
-	settings.WaitFor("id:settings.java.languageServer", uiWait)
-	settings.Press("id:settings.java.languageServer")
-	settings.WaitFor(`role:menuitemradio "Eclipse JDT.LS (jdtls)"`, uiWait)
-	settings.Press(`role:menuitemradio "Eclipse JDT.LS (jdtls)"`)
-	settings.Type("id:settings.java.librarySources", "/opt/libs/demo-sources.jar")
+	// Open Java Settings, toggle Share JDT LS and configure JVM options, Apply.
+	settings := openSettingsSearchResult(t, app, "jdtls", "Java")
+	settings.WaitFor("id:settings.java.shareJdtls", uiWait)
+	settings.Press("id:settings.java.shareJdtls")
+	settings.Clear("id:settings.java.jvmOptions")
+	settings.Type("id:settings.java.jvmOptions", "-Xmx6g")
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
+
+	if prefs := readOnUI(app, func() javaSDKPreferences {
+		return w.effectiveJavaPreferences(w.project.Get().root.Path)
+	}); !prefs.ShareJDTLS || prefs.JVMOptions != "-Xmx6g" {
+		t.Fatalf("after Java Settings OK, prefs = %+v, want ShareJDTLS=true JVMOptions=-Xmx6g", prefs)
+	}
+
+	// Verify backend Java LSP selection respects jdtls preference when configured.
+	app.Post(func() {
+		_ = w.javaPreferences.Update(func(s javaSettings) javaSettings {
+			next := cloneJavaSettings(s)
+			next.Global.LanguageServer = "jdtls"
+			next.Global.AttachedSources = []string{"/opt/libs/demo-sources.jar"}
+			rootPath := w.project.Get().root.Path
+			if proj, ok := next.Projects[rootPath]; ok {
+				proj.LanguageServer = "jdtls"
+				proj.AttachedSources = []string{"/opt/libs/demo-sources.jar"}
+				next.Projects[rootPath] = proj
+			}
+			return next
+		})
+	})
+	app.Settle()
 
 	if gotID := readOnUI(app, func() string {
 		plan := w.selectLSPForFile(w.project.Get(), "java", "src/Main.java")
@@ -191,7 +213,7 @@ func TestJavaSettingsLSPSelectionSourceAttachmentAndMavenEffectiveRepo(t *testin
 		}
 		return plan.Primary.Spec.ID
 	}); gotID != "jdtls" {
-		t.Fatalf("after selecting jdtls in Java Settings, primary = %q, want jdtls", gotID)
+		t.Fatalf("after selecting jdtls in Java preferences, primary = %q, want jdtls", gotID)
 	}
 
 	// Verify lspSessionCustomizationFor java-analyzer includes attachedSources & effective localRepository.

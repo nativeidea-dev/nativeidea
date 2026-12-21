@@ -278,7 +278,7 @@ func (w *workbench) debugpyMissingBanner(cx *core.Scope, tree *projectTree, sess
 				TextFunc: tr.DebugpyOpenPythonSettings,
 				Variant:  ui.ButtonOutline,
 				Size:     ui.SizeSmall,
-				OnPress:  func() { w.showSettingsPage(pythonSettingsPage) },
+				OnPress:  func() { w.showSettingsPage(pythonDependenciesSettingsPage) },
 			}
 			return core.View{
 				TestID: "debug.debugpy.missing",

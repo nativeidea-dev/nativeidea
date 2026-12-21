@@ -174,7 +174,7 @@ func settingsOpenProjectField(cx *core.Scope, draft *core.Signal[systemPreferenc
 	options := []struct {
 		policy projectOpenPolicy
 		label  func() string
-	}{{openProjectNew, tr.SettingsOpenNewWindow}, {openProjectTab, tr.SettingsOpenNewTab}, {openProjectCurrent, tr.SettingsOpenCurrentWindow}, {openProjectAsk, tr.SettingsOpenAsk}}
+	}{{openProjectNew, tr.SettingsOpenNewWindow}, {openProjectCurrent, tr.SettingsOpenCurrentWindow}, {openProjectTab, tr.SettingsOpenNewTab}, {openProjectAsk, tr.SettingsOpenAsk}}
 	radios := make([]core.Node, 0, len(options))
 	for _, option := range options {
 		checked := func() bool { return draft.Get().openIn == option.policy }

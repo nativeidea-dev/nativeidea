@@ -377,11 +377,8 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		}
 		runDetect(extras)
 	})
-
-	homeRow := core.View{
-		Style: core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-		Children: []core.Node{homeInput, browse, addJDK, detectBtn},
-	}
+	_ = homeInput
+	_ = addJDK
 
 	statusNode := core.Text{
 		TestID:      "settings.java.status",
@@ -402,79 +399,24 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		StyleFunc:   ui.Colored(role(cx, "textMuted")),
 	}
 
-	lspSelector := runConfigSelect(cx, "settings.java.languageServer", tr.SettingsJavaLanguageServer,
-		func() string { return read().LanguageServer },
-		func(value string) { change(func(p *javaSDKPreferences) { p.LanguageServer = value }) },
-		runConfigOption[string]{value: "", label: tr.SettingsJavaLSPAuto},
-		runConfigOption[string]{value: "java-analyzer", label: tr.SettingsJavaLSPJavaAnalyzer},
-		runConfigOption[string]{value: "jdtls", label: tr.SettingsJavaLSPJDTLS},
-	)
-	lspHint := core.Text{
-		TestID:      "settings.java.languageServer.hint",
-		ContentFunc: tr.SettingsJavaLSPHint,
-		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-		StyleFunc:   ui.Colored(role(cx, "textMuted")),
+	hintText := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 	}
-
-	sourcesInput := core.Input{
-		TestID:          "settings.java.librarySources",
-		LabelFunc:       tr.SettingsJavaLibrarySources,
-		PlaceholderFunc: tr.SettingsJavaLibrarySourcesPlaceholder,
-		Value:           func() string { return strings.Join(read().AttachedSources, ", ") },
-		NoAutoCorrect:   true,
-		OnChange: func(text string) {
-			var entries []string
-			for _, part := range strings.Split(text, ",") {
-				if p := strings.TrimSpace(part); p != "" {
-					entries = append(entries, p)
-				}
-			}
-			change(func(p *javaSDKPreferences) { p.AttachedSources = entries })
-		},
-		Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(240), MinWidth: core.Pt(140), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	javaLevels := []runConfigOption[string]{{value: "", label: tr.SettingsJavaLanguageLevelDefault}}
+	for _, lv := range []string{"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"} {
+		level := lv
+		javaLevels = append(javaLevels, runConfigOption[string]{value: level, label: func() string { return level }})
 	}
-	attachSourcesBtn := base.Button{
-		TestID: "settings.java.attachSources", LabelFunc: tr.SettingsJavaAttachSources,
-		OnPress: func(core.PressEvent) {
-			cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsJavaAttachSourcesTitle()}, func(files []core.File, err error) {
-				if err == nil && len(files) > 0 {
-					change(func(p *javaSDKPreferences) {
-						for _, f := range files {
-							p.AttachedSources = append(p.AttachedSources, f.Path)
-						}
-					})
-				}
-			})
-		},
-		Style:     center.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink}),
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx).Merge(hoverStyle(cx)) },
-		Children:  []core.Node{core.Text{ContentFunc: tr.SettingsJavaAttachSources, Style: core.Style{FontSize: labelSize}}},
-	}
-	sourcesRow := core.View{
-		Style:    core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-		Children: []core.Node{sourcesInput, attachSourcesBtn},
-	}
-	sourcesHint := core.Text{
-		TestID:      "settings.java.librarySources.hint",
-		ContentFunc: tr.SettingsJavaLibrarySourcesHint,
-		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-		StyleFunc:   ui.Colored(role(cx, "textMuted")),
-	}
-
 	levelSelector := runConfigSelect(cx, "settings.java.languageLevel", tr.SettingsJavaLanguageLevel,
 		func() string { return read().LanguageLevel },
 		func(value string) { change(func(p *javaSDKPreferences) { p.LanguageLevel = value }) },
-		runConfigOption[string]{value: "", label: tr.SettingsJavaLanguageLevelDefault},
-		runConfigOption[string]{value: "8", label: func() string { return "8" }},
-		runConfigOption[string]{value: "11", label: func() string { return "11" }},
-		runConfigOption[string]{value: "17", label: func() string { return "17" }},
-		runConfigOption[string]{value: "21", label: func() string { return "21" }},
-		runConfigOption[string]{value: "25", label: func() string { return "25" }},
+		javaLevels...,
 	)
-	shareJDTLS := settingsCheckbox(cx, "settings.java.shareJdtls", tr.SettingsJavaShareJDTLS,
-		func() bool { return read().ShareJDTLS },
-		func(on bool) { change(func(p *javaSDKPreferences) { p.ShareJDTLS = on }) })
+	shareJDTLS := settingsCheckboxHint(cx,
+		settingsCheckbox(cx, "settings.java.shareJdtls", tr.SettingsJavaShareJDTLS,
+			func() bool { return read().ShareJDTLS },
+			func(on bool) { change(func(p *javaSDKPreferences) { p.ShareJDTLS = on }) }),
+		tr.SettingsJavaShareJDTLSHint)
 	lspJDKInput := core.Input{
 		TestID:          "settings.java.lspJdk",
 		LabelFunc:       tr.SettingsJavaLSPJDK,
@@ -506,19 +448,20 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		Style:         core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(240), MinWidth: core.Pt(140), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
 		StyleFunc:     func() core.Style { return settingsFieldStyle(cx) },
 	}
+	sdkRow := core.View{
+		Style:    core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), AlignItems: core.AlignCenter},
+		Children: []core.Node{sdkSelector, browse, detectBtn},
+	}
 
 	return settingsPageWithHeader(javaSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsJava),
-		settingsSectionTitle(cx, tr.SettingsJavaSDK),
-		settingsRow(tr.SettingsJavaSDK, sdkSelector, hintNode),
-		settingsRow(tr.SettingsJavaJDKHome, homeRow, statusNode),
-		settingsRow(tr.SettingsJavaLanguageLevel, levelSelector, nil),
+		settingsSectionTitle(cx, tr.SettingsJavaProjectJDKSection),
+		settingsRow(tr.SettingsJavaSDK, sdkRow, core.View{Style: core.Style{Gap: 2}, Children: []core.Node{statusNode, hintNode}}),
+		settingsRow(tr.SettingsJavaLanguageLevel, levelSelector, hintText(tr.SettingsJavaLanguageLevelHint)),
 		settingsSectionTitle(cx, tr.SettingsJavaLanguageServer),
-		settingsRow(tr.SettingsJavaLanguageServer, lspSelector, lspHint),
 		shareJDTLS,
-		settingsRow(tr.SettingsJavaLSPJDK, lspJDKRow, nil),
-		settingsRow(tr.SettingsJavaJVMOptions, jvmOptsInput, nil),
-		settingsRow(tr.SettingsJavaLibrarySources, sourcesRow, sourcesHint),
+		settingsRow(tr.SettingsJavaLSPJDK, lspJDKRow, hintText(tr.SettingsJavaLSPJDKHint)),
+		settingsRow(tr.SettingsJavaJVMOptions, jvmOptsInput, hintText(tr.SettingsJavaJVMOptionsHint)),
 	)
 }
 

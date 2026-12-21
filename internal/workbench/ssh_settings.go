@@ -383,7 +383,7 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			return core.Scroll{TestID: prefix + "scroll", Style: fill, Children: []core.Node{core.View{Style: core.Style{Gap: 2, Padding: core.Symmetric(4, 4)}, Children: rows}}}
 		}),
 	}}
-	left := core.View{TestID: prefix + "pane", Style: core.Style{Width: core.Pt(230), MinWidth: core.Pt(180), Height: core.Pt(430), FlexShrink: core.NoShrink, BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
+	left := core.View{TestID: prefix + "pane", Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(620), Height: core.Pt(156), FlexShrink: core.NoShrink, BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
 		StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "border")()} }, Children: []core.Node{toolbar, list}}
 
 	field := func(id string, label func() string, value func() string, change func(string), placeholder func() string, masked bool) core.Node {
@@ -421,7 +421,14 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 	userField := field("user", tr.SettingsSSHUserName, func() string { value, _ := current(); return value.User },
 		func(value string) {
 			update(func(configuration *workspace.SSHConfiguration) { configuration.User = value })
-		}, nil, false)
+		},
+		func() string {
+			configuration, _ := current()
+			if configuration.Auth == workspace.SSHAuthenticationOpenSSH {
+				return tr.SettingsSSHUserFromConfig()
+			}
+			return ""
+		}, false)
 	portValue := func() string {
 		id := currentID()
 		if value, ok := d.sshPortText.Get()[id]; ok {
@@ -452,9 +459,26 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			update(func(configuration *workspace.SSHConfiguration) { configuration.Port = port })
 		}
 	}
+	hostInput := core.Input{
+		TestID: prefix + "host", LabelFunc: tr.SettingsSSHHost,
+		Value: func() string { value, _ := current(); return value.Host },
+		PlaceholderFunc: func() string {
+			configuration, _ := current()
+			if configuration.Auth == workspace.SSHAuthenticationOpenSSH {
+				return "host or ~/.ssh/config alias"
+			}
+			return "example.com"
+		},
+		NoAutoCorrect: true,
+		Style:         core.Style{Width: core.Pt(240), MaxWidth: core.Pct(100), Height: core.Pt(28), FlexShrink: core.Shrink(1), MinWidth: core.Pt(120), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
+		StyleFunc:     func() core.Style { return settingsFieldStyle(cx) },
+		OnChange: func(value string) {
+			update(func(configuration *workspace.SSHConfiguration) { configuration.Host = value })
+		},
+	}
 	portInput := core.Input{TestID: prefix + "port", LabelFunc: tr.SettingsSSHPort, Value: portValue,
 		PlaceholderFunc: func() string { return "22" }, NoAutoCorrect: true,
-		Style: core.Style{Width: core.Pt(320), MaxWidth: core.Pct(100), Height: core.Pt(28), FlexShrink: core.Shrink(1), MinWidth: core.Pt(120), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
+		Style: core.Style{Width: core.Pt(76), Height: core.Pt(28), FlexShrink: core.NoShrink, Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
 		StyleFunc: func() core.Style {
 			style := settingsFieldStyle(cx)
 			if hasInvalidSSHPortDraft(d) {
@@ -462,8 +486,13 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			}
 			return style
 		}, OnChange: updatePort}
-	portField := core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
-		labeledField(160, tr.SettingsSSHPort, portInput),
+	hostAndPortField := core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
+		labeledField(160, tr.SettingsSSHHost,
+			core.View{Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter}), Children: []core.Node{
+				hostInput,
+				settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsSSHPort)),
+				portInput,
+			}}),
 		core.Text{TestID: prefix + "port.error", ContentFunc: func() string {
 			if value, ok := d.sshPortText.Get()[currentID()]; ok && invalidSSHPort(value) {
 				return tr.SettingsSSHInvalidPort()
@@ -471,6 +500,7 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			return ""
 		}, Style: core.Style{Padding: core.Edges{Left: 160}}, StyleFunc: ui.Colored(role(cx, "error"))},
 	}}
+	_ = hostField
 	authentications := []workspace.SSHAuthentication{workspace.SSHAuthenticationPassword, workspace.SSHAuthenticationKeyPair, workspace.SSHAuthenticationOpenSSH}
 	authLabels := []func() string{tr.SettingsSSHPassword, tr.SettingsSSHAuthKeyPair, tr.SettingsSSHAuthOpenSSH}
 	authPicker := w.welcomeSelect(cx, welcomePicker{
@@ -604,27 +634,30 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		}}
 	}}
 	configurationFields := func(cx *core.Scope) core.Node {
-		return core.View{Style: fill, Children: []core.Node{
-			settingsSectionTitle(cx, tr.SettingsDeploymentConnection), nameField, hostField, portField, userField,
+		return core.View{Style: core.Style{Direction: core.Column, Gap: 8, AlignSelf: core.AlignStretch}, Children: []core.Node{
+			settingsSectionTitle(cx, tr.SettingsDeploymentConnection), nameField, hostAndPortField, userField,
 			labeledField(160, tr.SettingsSSHAuthenticationType, authPicker), keyPairFields, secretFields, openSSHHint,
-			settingsSectionTitle(cx, tr.SettingsSSHTestConnection),
-			core.View{Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter}), Children: []core.Node{testButton, status}},
+			core.View{Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 6}}), Children: []core.Node{testButton, status}},
 			trustPrompt,
 		}}
 	}
-	form := core.View{TestID: prefix + "form", Style: fill, Children: []core.Node{
+	form := core.View{TestID: prefix + "form", Style: core.Style{AlignSelf: core.AlignStretch}, Children: []core.Node{
 		core.Show{When: func() bool { _, ok := current(); return !ok }, Then: func(cx *core.Scope) core.Node {
-			return core.View{TestID: prefix + "form.empty", Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter}),
+			return core.View{TestID: prefix + "form.empty", Style: core.Style{Padding: core.Symmetric(12, 0)},
 				Children: []core.Node{core.Text{ContentFunc: tr.SettingsSSHConfigurationSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
 		}},
 		core.Show{When: func() bool { _, ok := current(); return ok }, Then: configurationFields},
 	}}
 
-	right := core.View{Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1), Gap: 12}, Children: []core.Node{
-		form,
-		core.Text{ContentFunc: tr.SettingsSSHSharedNote, Style: core.Style{MaxWidth: core.Pt(650)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-	}}
-	content := core.View{TestID: prefix + "content", Style: row.Merge(fill).Merge(core.Style{AlignItems: core.AlignStart, Gap: 18}), Children: []core.Node{left, right}}
+	content := core.View{
+		TestID: prefix + "content",
+		Style:  core.Style{Direction: core.Column, AlignSelf: core.AlignStretch, Gap: 12},
+		Children: []core.Node{
+			left,
+			form,
+			core.Text{ContentFunc: tr.SettingsSSHSharedNote, Style: core.Style{MaxWidth: core.Pt(650)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		},
+	}
 	return settingsPage(cx, prefix+"page", []func() string{tr.ToolsMenu, tr.SettingsSSHConfigurations}, content)
 }
 

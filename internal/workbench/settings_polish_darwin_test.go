@@ -5,7 +5,6 @@ package workbench
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -73,18 +72,13 @@ func TestSettingsPolishAndScreenshotsMacOS(t *testing.T) {
 	mainWin.Key("Escape")
 	mainWin.WaitForGone("id:toolbar.runAnything.show", uiWait)
 
-	// 2. Open Settings › Languages & Frameworks › Java, verify zero duplicate placeholder/hint and no 智能体 in sidebar.
+	// 2. Open Settings › Languages & Frameworks › Java, verify aligned controls and no 智能体 in sidebar.
 	app.Post(func() { w.showSettingsPage(javaSettingsPage) })
 	settings := app.Surface("id:settings.window")
-	settings.WaitFor("id:settings.java.librarySources", uiWait)
-	settings.WaitFor("id:settings.java.librarySources.hint", uiWait)
+	settings.WaitFor("id:settings.java.shareJdtls", uiWait)
+	settings.WaitFor("id:settings.java.jvmOptions", uiWait)
 	if settings.Exists("role:treeitem 智能体") || settings.Exists("role:treeitem Agents") {
 		t.Fatal("Agents / 智能体 unexpectedly present in macOS Settings sidebar")
-	}
-	srcInput := settings.Find("id:settings.java.librarySources")
-	srcHint := settings.Find("id:settings.java.librarySources.hint")
-	if strings.TrimSpace(srcInput.Input.Placeholder) == strings.TrimSpace(srcHint.Text) {
-		t.Fatalf("Java library sources placeholder duplicates hint: %q", srcHint.Text)
 	}
 	time.Sleep(250 * time.Millisecond)
 	if screenshotDir != "" {
