@@ -700,3 +700,13 @@ func TestRegistryPluginVersionCompatibleWithIDE(t *testing.T) {
 		t.Fatalf("InstallFromMarketplace incompatible IDE err = %v, want ErrIncompatibleIDE", err)
 	}
 }
+
+func TestBuiltinOfficialPublicKeyEncoding(t *testing.T) {
+	if len(BuiltinOfficialPublicKey) != ed25519.PublicKeySize {
+		t.Fatalf("BuiltinOfficialPublicKey length = %d, want %d", len(BuiltinOfficialPublicKey), ed25519.PublicKeySize)
+	}
+	const wantBase64 = "Kov9uDxzwjU+kR2Bt5HGTYNRphFP3t7RRSq3VbUeC0A="
+	if got := base64.StdEncoding.EncodeToString(BuiltinOfficialPublicKey); got != wantBase64 {
+		t.Fatalf("BuiltinOfficialPublicKey base64 = %q, want %q", got, wantBase64)
+	}
+}
