@@ -639,9 +639,9 @@ createGitBranch: "创建新分支"
 createGitBranchFrom: "从 {branch} 创建新分支"
 renameGitBranch: "重命名分支 {branch}"
 newGitBranchName: "新分支名称"
-checkoutNewGitBranch: "检出分支"
-gitCheckout: "检出"
-gitCheckoutDetached: "检出为分离的 HEAD"
+checkoutNewGitBranch: "签出分支"
+gitCheckout: "签出"
+gitCheckoutDetached: "签出为分离的 HEAD"
 deleteGitBranch: "删除"
 invalidGitBranchName: "分支名称无效"
 gitBranchExists: "分支“{branch}”已存在"
@@ -714,7 +714,7 @@ gitForceCheckout: 强制检出
 gitForceCheckoutHelp: 丢弃此仓库中所有已跟踪的本地更改并检出所选分支。
 dontGitCheckout: 不检出
 gitCheckoutReviewUpdated: 本地更改已更新，请重新查看文件。
-gitCheckedOut: "已检出 {branch}"
+gitCheckedOut: "已签出 {branch}"
 gitCheckoutStashSaved: "本地更改仍保存在贮藏 {hash} 中"
 gitFileHistory: "历史：{file}"
 searchGitLog: "搜索提交说明"
@@ -3322,8 +3322,8 @@ gitBranchesGroupByPrefix: 按前缀分组
 gitBranchesShowRecent: 显示最近分支
 gitBranchesShowTags: 显示标签
 gitBranchesCurrent: 当前
-gitIncomingOutgoing: 传入和传出提交…
-gitCheckoutRevision: 检出标签或修订…
+gitIncomingOutgoing: 传入和传出的提交…
+gitCheckoutRevision: 签出标签或修订…
 
 # New project generator catalog
 newProjectGeneratorTextValue1117ba0791: "11"
@@ -6236,3 +6236,20 @@ settingsGitHubInstallCLIHint: "已打开 GitHub CLI 安装说明。安装完成�
 settingsRunTargetsSSHRemotePathNote: "输入 SSH 主机上的远程目录路径（例如 /home/user/project）。"
 settingsRunTargetsWSLDistroInvalid: "无效的 WSL 发行版名称。"
 settingsCMakeCacheInvalidName: "无效的 CMake 变量名。"
+gitAddToFavorites: "添加到收藏夹"
+gitRemoveFromFavorites: "从收藏夹中移除"
+gitCheckoutRevisionTitle: "签出标签或修订"
+gitCheckoutRevisionPlaceholder: "分支、标签或提交哈希"
+gitRevisionNotFound: "找不到该修订"
+gitCheckedOutDetached: "已签出 {rev}（分离的 HEAD）"
+gitRevisionKind: "修订"
+gitIncomingOutgoingTitle: "传入和传出的提交"
+gitIncomingCommitsTitle: "传入的提交"
+gitOutgoingCommitsTitle: "传出的提交"
+gitUpToDateWith: "已与 {upstream} 同步"
+gitNoUpstreamBranch: "此分支没有上游分支。推送后再与远程分支比较。"
+gitOpenInLog: "在 Git 日志中打开"
+gitFetching: "正在获取…"
+gitTrackingBranch: "跟踪 {upstream}"
+gitBranchTooltip: "Git 分支：{branch}"
+gitIncomingAndOutgoingCount: "{behind} 个传入提交，{ahead} 个传出提交"

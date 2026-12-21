@@ -2,7 +2,11 @@ package workbench
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestGitBranchesCreateAndCheckout(t *testing.T) {
@@ -36,8 +40,14 @@ func TestGitBranchesCreateAndCheckout(t *testing.T) {
 	app.WaitFor(tree+" >> role:treeitem feature", uiWait)
 	app.Press(tree + " >> role:treeitem feature")
 	app.WaitFor(tree+" >> role:treeitem base", uiWait)
+	// Remote and its origin folder are expanded by default.
+	app.WaitFor(tree+" >> role:treeitem Remote", uiWait)
+	app.WaitFor(tree+" >> role:treeitem origin", uiWait)
+	app.WaitFor(tree+" >> role:treeitem review", uiWait)
+	// Collapsing and re-expanding persists expansion state.
 	app.Press(tree + " >> role:treeitem Remote")
-	app.Press(tree + " >> role:treeitem origin")
+	app.WaitForGone(tree+" >> role:treeitem review", uiWait)
+	app.Press(tree + " >> role:treeitem Remote")
 	app.WaitFor(tree+" >> role:treeitem review", uiWait)
 	app.Press("id:git-branches.options")
 	app.WaitFor("id:git-branches.show-tags", uiWait)
@@ -194,12 +204,373 @@ func TestGitBranchPopupUnbornAndLayout(t *testing.T) {
 
 	app2.Press(chip)
 	app2.WaitFor(tree+" >> role:treeitem Recent", uiWait)
-	app2.WaitFor(tree+" >> role:treeitem main", uiWait)
+	app2.WaitFor("id:git-branches.row.recent:refs/heads/main", uiWait)
+	app2.WaitFor("id:git-branches.row.refs/heads/main", uiWait)
 
 	// Turning off Show Recent Branches hides the Recent group.
 	app2.Press("id:git-branches.options")
 	app2.WaitFor("id:git-branches.show-recent", uiWait)
 	app2.Press("id:git-branches.show-recent")
 	app2.WaitForGone(tree+" >> role:treeitem Recent", uiWait)
+	app2.WaitForGone("id:git-branches.row.recent:refs/heads/main", uiWait)
 	app2.WaitFor(tree+" >> role:treeitem Local", uiWait)
+}
+
+func setupGitSyncFixture(t *testing.T) (repo, initialHash, secondHash string) {
+	t.Helper()
+	remote := t.TempDir()
+	repo = t.TempDir()
+	execGit(t, remote, "init", "--bare", "-q", "-b", "main")
+	initGitFixture(t, repo)
+	execGit(t, repo, "remote", "add", "origin", remote)
+
+	writeSearchFixture(t, repo, "app.txt", "v1\n")
+	execGit(t, repo, "add", "app.txt")
+	execGit(t, repo, "commit", "-qm", "Initial commit")
+	initialHash = strings.TrimSpace(execGit(t, repo, "rev-parse", "HEAD"))
+	execGit(t, repo, "tag", "v1.0")
+	execGit(t, repo, "tag", "v1.2")
+	execGit(t, repo, "tag", "v1.10")
+	execGit(t, repo, "push", "-qu", "origin", "main")
+
+	writeSearchFixture(t, repo, "app.txt", "v2\n")
+	execGit(t, repo, "commit", "-qam", "Remote incoming one")
+	secondHash = strings.TrimSpace(execGit(t, repo, "rev-parse", "HEAD"))
+	writeSearchFixture(t, repo, "app.txt", "v3\n")
+	execGit(t, repo, "commit", "-qam", "Remote incoming two")
+	execGit(t, repo, "push", "-q", "origin", "main")
+
+	// Diverged branch tracking origin/main: 1 outgoing, 2 incoming.
+	execGit(t, repo, "switch", "-qc", "feature/work", initialHash)
+	execGit(t, repo, "branch", "--set-upstream-to=origin/main", "feature/work")
+	writeSearchFixture(t, repo, "local.txt", "local change\n")
+	execGit(t, repo, "add", "local.txt")
+	execGit(t, repo, "commit", "-qm", "Local outgoing commit")
+
+	// Reset main to initialHash so main is 2 commits behind origin/main.
+	execGit(t, repo, "switch", "-q", "main")
+	execGit(t, repo, "reset", "--hard", "-q", initialHash)
+
+	// Local branch with no upstream.
+	execGit(t, repo, "branch", "scratch")
+	return repo, initialHash, secondHash
+}
+
+func TestGitBranchToolbarMetadataAndNavigation(t *testing.T) {
+	repo, _, _ := setupGitSyncFixture(t)
+	app := startLocalProject(t, repo)
+
+	// Toolbar branch button displays incoming arrow when main is behind origin/main.
+	app.WaitFor("id:git.branch >> text:main", uiWait)
+	app.WaitFor("id:git.branch.incoming", uiWait)
+	if app.Exists("id:git.branch.outgoing") {
+		t.Fatal("main has no outgoing commits, should not show outgoing arrow")
+	}
+
+	// Open branches popup: first action is highlighted by default.
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.vcs.update", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.vcs.update").Props.Selected
+	})
+
+	// Keyboard navigation moves highlight cleanly down and back up.
+	app.Key("Down")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.vcs.commit").Props.Selected
+	})
+	app.Key("Up")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.vcs.update").Props.Selected
+	})
+
+	// Main row shows current badge, incoming count 2, and right-aligned upstream origin/main.
+	app.WaitFor("id:git-branches.row.refs/heads/main >> text:current", uiWait)
+	app.WaitFor("id:git-branches.incoming.refs/heads/main >> text:2", uiWait)
+	app.WaitFor("id:git-branches.upstream.refs/heads/main >> text:origin/main", uiWait)
+
+	// Expand feature prefix folder to verify both incoming & outgoing counts and upstream.
+	app.Press("id:git-branches.row.local/feature")
+	app.WaitFor("id:git-branches.incoming.refs/heads/feature/work >> text:2", uiWait)
+	app.WaitFor("id:git-branches.outgoing.refs/heads/feature/work >> text:1", uiWait)
+	app.WaitFor("id:git-branches.upstream.refs/heads/feature/work >> text:origin/main", uiWait)
+
+	// Remote group and origin folder are expanded by default.
+	app.WaitFor("id:git-branches.row.remote", uiWait)
+	app.WaitFor("id:git-branches.row.remote/origin", uiWait)
+	app.WaitFor("id:git-branches.row.refs/remotes/origin/main", uiWait)
+
+	// Tags group is collapsed by default and expands to show tags in natural descending order.
+	app.WaitFor("id:git-branches.row.tags", uiWait)
+	if app.Exists("id:git-branches.row.refs/tags/v1.10") {
+		t.Fatal("Tags group should start collapsed by default")
+	}
+	app.Press("id:git-branches.row.tags")
+	app.WaitFor("id:git-branches.row.refs/tags/v1.10", uiWait)
+	app.WaitFor("id:git-branches.row.refs/tags/v1.2", uiWait)
+	if app.Find("id:git-branches.row.refs/tags/v1.10").Bounds().Origin.Y >= app.Find("id:git-branches.row.refs/tags/v1.2").Bounds().Origin.Y {
+		t.Fatal("v1.10 tag should appear above v1.2 tag in descending natural order")
+	}
+
+	// Filtering updates highlighted item to matching action or branch.
+	app.Type("id:git-branches.search", "push")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-branches.vcs.push") && app.Find("id:git-branches.vcs.push").Props.Selected
+	})
+	app.Clear("id:git-branches.search")
+	app.Type("id:git-branches.search", "scratch")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-branches.row.refs/heads/scratch") && app.Find("id:git-branches.row.refs/heads/scratch").Props.Selected
+	})
+	app.Key("Escape")
+	app.WaitForGone("id:git-branches", uiWait)
+
+	// Switch to diverged branch and verify toolbar shows BOTH incoming and outgoing arrows.
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.search", uiWait)
+	app.Type("id:git-branches.search", "feature/work")
+	app.WaitFor("id:git-branches.row.refs/heads/feature/work", uiWait)
+	app.Submit("id:git-branches.search")
+	app.Press("id:git-branches.actions >> role:menuitem Checkout")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.WaitFor("id:git.branch >> text:feature/work", uiWait)
+	app.WaitFor("id:git.branch.incoming", uiWait)
+	app.WaitFor("id:git.branch.outgoing", uiWait)
+}
+
+func TestGitBranchFavoritesAndRecentPersistence(t *testing.T) {
+	repo, _, _ := setupGitSyncFixture(t)
+	var firstWB *workbench
+	app := startLocalProjectWithWorkbench(t, repo, func(w *workbench) {
+		firstWB = w
+	})
+
+	app.WaitFor("id:git.branch >> text:main", uiWait)
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.star.refs/remotes/origin/main", uiWait)
+
+	// Default favorites: origin/main is starred; scratch is not.
+	if got := app.Find("id:git-branches.star.refs/remotes/origin/main").Props.Label; got != "Remove from Favorites" {
+		t.Fatalf("origin/main star label = %q, want Remove from Favorites", got)
+	}
+	if got := app.Find("id:git-branches.star.refs/heads/scratch").Props.Label; got != "Add to Favorites" {
+		t.Fatalf("scratch star label = %q, want Add to Favorites", got)
+	}
+
+	// Clicking inline star toggles favorite without opening branch submenu.
+	app.Press("id:git-branches.star.refs/heads/scratch")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.star.refs/heads/scratch").Props.Label == "Remove from Favorites"
+	})
+	if app.Exists("id:git-branches.actions") {
+		t.Fatal("clicking star button should not open branch submenu")
+	}
+
+	// Close and reopen popup: favorite state persists.
+	app.Key("Escape")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.star.refs/heads/scratch", uiWait)
+	if got := app.Find("id:git-branches.star.refs/heads/scratch").Props.Label; got != "Remove from Favorites" {
+		t.Fatalf("persisted scratch star label = %q, want Remove from Favorites", got)
+	}
+
+	// Unfavorite via branch submenu.
+	app.Press("id:git-branches.row.refs/heads/scratch")
+	app.WaitFor("id:git-branches.actions >> role:menuitem Remove from Favorites", uiWait)
+	app.Press("id:git-branches.actions >> role:menuitem Remove from Favorites")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.star.refs/heads/scratch").Props.Label == "Add to Favorites"
+	})
+
+	// Checkout scratch so main moves into Recent with favorite star, incoming count, and upstream.
+	app.Press("id:git-branches.row.refs/heads/scratch")
+	app.Press("id:git-branches.actions >> role:menuitem Checkout")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.WaitFor("id:git.branch >> text:scratch", uiWait)
+
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.row.recent", uiWait)
+	app.WaitFor("id:git-branches.row.recent:refs/heads/main", uiWait)
+	app.WaitFor("id:git-branches.incoming.recent:refs/heads/main >> text:2", uiWait)
+	app.WaitFor("id:git-branches.upstream.recent:refs/heads/main >> text:origin/main", uiWait)
+	if got := app.Find("id:git-branches.star.recent:refs/heads/main").Props.Label; got != "Remove from Favorites" {
+		t.Fatalf("recent main star label = %q, want Remove from Favorites", got)
+	}
+	if app.Find("id:git-branches.row.recent").Bounds().Origin.Y >= app.Find("id:git-branches.row.local").Bounds().Origin.Y {
+		t.Fatal("Recent group must appear above Local group")
+	}
+
+	// Checkout prefixed branch feature/work, then switch back to scratch:
+	// Recent must render feature/work flat in MRU order above main even with Group by Prefix on.
+	app.Key("Escape")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.search", uiWait)
+	app.Type("id:git-branches.search", "feature/work")
+	app.WaitFor("id:git-branches.row.refs/heads/feature/work", uiWait)
+	app.Submit("id:git-branches.search")
+	app.Press("id:git-branches.actions >> role:menuitem Checkout")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.WaitFor("id:git.branch >> text:feature/work", uiWait)
+
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.search", uiWait)
+	app.Type("id:git-branches.search", "scratch")
+	app.WaitFor("id:git-branches.row.refs/heads/scratch", uiWait)
+	app.Submit("id:git-branches.search")
+	app.Press("id:git-branches.actions >> role:menuitem Checkout")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.WaitFor("id:git.branch >> text:scratch", uiWait)
+
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.row.recent:refs/heads/feature/work", uiWait)
+	app.WaitFor("id:git-branches.row.recent:refs/heads/main", uiWait)
+	if app.Exists("id:git-branches.row.recent/feature") {
+		t.Fatal("Recent group must render prefixed branches flat in MRU order, not nested in a prefix folder")
+	}
+	if app.Find("id:git-branches.row.recent:refs/heads/feature/work").Bounds().Origin.Y >= app.Find("id:git-branches.row.recent:refs/heads/main").Bounds().Origin.Y {
+		t.Fatal("Recent group must place more recently used branch feature/work above main")
+	}
+
+	// Explicitly unfavoriting all default favorites (main and origin/main) must persist an empty list
+	// and must not fall back to default favorites after closing and reopening a fresh workbench.
+	app.Press("id:git-branches.star.refs/heads/main")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.star.refs/heads/main").Props.Label == "Add to Favorites"
+	})
+	app.Press("id:git-branches.star.refs/remotes/origin/main")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:git-branches.star.refs/remotes/origin/main").Props.Label == "Add to Favorites"
+	})
+	app.Key("Escape")
+	app.WaitForGone("id:git-branches", uiWait)
+
+	// Capture the persisted JSON payload from storage on the UI goroutine and reload a fresh workbench with it.
+	rawCh := make(chan string, 1)
+	firstWB.cx.Post(func() {
+		raw, _ := firstWB.cx.Storage().GetItem("gitFavoriteBranches")
+		rawCh <- raw
+	})
+	var rawFavs string
+	app.WaitUntil(uiWait, func() bool {
+		select {
+		case rawFavs = <-rawCh:
+			return true
+		default:
+			return false
+		}
+	})
+	if !strings.Contains(rawFavs, "[]") {
+		t.Fatalf("persisted gitFavoriteBranches = %q, want JSON containing empty slice []", rawFavs)
+	}
+	reloaded := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name()+"-reloaded", 0)
+		cx.Storage().Clear()
+		if err := cx.Storage().SetItem("gitFavoriteBranches", rawFavs); err != nil {
+			t.Fatalf("seed gitFavoriteBranches: %v", err)
+		}
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		openTrustedFixture(t, w, repo)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(960, 640), nsgotest.PendingAlerts())
+	reloaded.WaitFor("id:git.branch >> text:scratch", uiWait)
+	reloaded.Press("id:git.branch")
+	reloaded.WaitFor("id:git-branches.star.refs/heads/main", uiWait)
+	reloaded.WaitFor("id:git-branches.star.refs/remotes/origin/main", uiWait)
+	if got := reloaded.Find("id:git-branches.star.refs/heads/main").Props.Label; got != "Add to Favorites" {
+		t.Fatalf("after reload, main star label = %q, want Add to Favorites (empty favorites must not revert to defaults)", got)
+	}
+	if got := reloaded.Find("id:git-branches.star.refs/remotes/origin/main").Props.Label; got != "Add to Favorites" {
+		t.Fatalf("after reload, origin/main star label = %q, want Add to Favorites (empty favorites must not revert to defaults)", got)
+	}
+}
+
+func TestGitBranchIncomingOutgoingAndCheckoutRevision(t *testing.T) {
+	repo, _, secondHash := setupGitSyncFixture(t)
+	app := startLocalProject(t, repo)
+
+	app.WaitFor("id:git.branch >> text:main", uiWait)
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.incoming-outgoing", uiWait)
+	if app.Find("id:git-branches.incoming-outgoing").Props.Disabled {
+		t.Fatal("Incoming and Outgoing Commits action must be enabled in a Git repository")
+	}
+	if app.Find("id:git-branches.checkout-revision").Props.Disabled {
+		t.Fatal("Checkout Tag or Revision action must be enabled in a trusted Git repository")
+	}
+
+	// Open Incoming and Outgoing Commits popup and verify incoming commits are shown.
+	app.Press("id:git-branches.incoming-outgoing")
+	app.WaitFor("id:git-sync-commits", uiWait)
+	app.WaitFor("id:git-sync-commits.section.incoming", uiWait)
+	app.WaitFor("id:git-sync-commits >> text:Remote incoming two", uiWait)
+	app.Press("id:git-sync-commits.open-log")
+	app.WaitForGone("id:git-sync-commits", uiWait)
+	app.WaitFor("id:git-log-commits", uiWait)
+
+	// Checkout Tag or Revision with invalid rev shows error, then valid rev checks out detached HEAD.
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.checkout-revision", uiWait)
+	app.Press("id:git-branches.checkout-revision")
+	app.WaitFor("id:git-checkout-revision.input", uiWait)
+	app.Type("id:git-checkout-revision.input", "no-such-revision-999")
+	app.Press("id:git-checkout-revision.apply")
+	app.WaitFor("id:git-branch-error", uiWait)
+	if got := app.Find("id:git-branch-error").Text; got != "Revision was not found" {
+		t.Fatalf("invalid revision error = %q, want %q", got, "Revision was not found")
+	}
+
+	app.Clear("id:git-checkout-revision.input")
+	app.Type("id:git-checkout-revision.input", secondHash[:7])
+	app.Press("id:git-checkout-revision.apply")
+	app.WaitForGone("id:git-branches", uiWait)
+	shortSecond := strings.TrimSpace(execGit(t, repo, "rev-parse", "--short", secondHash))
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git.head") && app.Find("id:git.head").Text == shortSecond
+	})
+
+	// Switch to scratch (no upstream) and verify Incoming and Outgoing Commits shows no-upstream notice cleanly.
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.search", uiWait)
+	app.Type("id:git-branches.search", "scratch")
+	app.WaitFor("id:git-branches.row.refs/heads/scratch", uiWait)
+	app.Submit("id:git-branches.search")
+	app.Press("id:git-branches.actions >> role:menuitem Checkout")
+	app.WaitForGone("id:git-branches", uiWait)
+	app.WaitFor("id:git.branch >> text:scratch", uiWait)
+
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.incoming-outgoing", uiWait)
+	app.Press("id:git-branches.incoming-outgoing")
+	app.WaitFor("id:git-sync-commits.no-upstream", uiWait)
+	app.Key("Escape")
+	app.WaitForGone("id:git-sync-commits", uiWait)
+}
+
+func TestGitBranchPopupChineseLocale(t *testing.T) {
+	repo, _, _ := setupGitSyncFixture(t)
+	app := startLocalProjectWithWorkbench(t, repo, func(w *workbench) {
+		w.cx.SetLocale("zh-Hans")
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+
+	app.WaitFor("id:git.branch >> text:main", uiWait)
+	app.Press("id:git.branch")
+	app.WaitFor("id:git-branches.vcs.update >> text:更新项目…", uiWait)
+	app.WaitFor("id:git-branches.vcs.commit >> text:提交…", uiWait)
+	app.WaitFor("id:git-branches.vcs.push >> text:推送…", uiWait)
+	app.WaitFor("id:git-branches.incoming-outgoing >> text:传入和传出的提交…", uiWait)
+	app.WaitFor("id:git-branches.new >> text:新建分支…", uiWait)
+	app.WaitFor("id:git-branches.checkout-revision >> text:签出标签或修订…", uiWait)
+	app.WaitFor("id:git-branches.row.local >> text:本地", uiWait)
+	app.WaitFor("id:git-branches.row.remote >> text:远程", uiWait)
+	app.WaitFor("id:git-branches.row.tags >> text:标签", uiWait)
+	app.WaitFor("id:git-branches.row.refs/heads/main >> text:当前", uiWait)
+	if got := app.Find("id:git-branches.star.refs/remotes/origin/main").Props.Label; got != "从收藏夹中移除" {
+		t.Fatalf("zh-Hans favorite label = %q, want 从收藏夹中移除", got)
+	}
+	if got := app.Find("id:git-branches.star.refs/heads/scratch").Props.Label; got != "添加到收藏夹" {
+		t.Fatalf("zh-Hans non-favorite label = %q, want 添加到收藏夹", got)
+	}
 }

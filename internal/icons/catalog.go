@@ -51,6 +51,8 @@ const (
 	ExpandAll          Name = "expui/general/expandAll"
 	Eye                Name = "expui/general/show"
 	ExternalLink       Name = "expui/ide/externalLink"
+	Favorite           Name = "nativeidea/vcs/favorite"
+	NotFavorite        Name = "nativeidea/vcs/notFavorite"
 	Field              Name = "expui/nodes/field"
 	FileCode           Name = "expui/fileTypes/anyType"
 	FileConfig         Name = "expui/fileTypes/config"

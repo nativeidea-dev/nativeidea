@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strconv"
 	"strings"
 	"unicode"
 )
 
-var ErrGitRefChanged = errors.New("the Git reference changed")
+var (
+	ErrGitRefChanged       = errors.New("the Git reference changed")
+	ErrGitRevisionNotFound = errors.New("the Git revision was not found")
+)
 
 type GitHead struct {
 	Branch string
@@ -29,6 +33,9 @@ type GitRef struct {
 	Tip      string
 	Kind     GitRefKind
 	Current  bool
+	Upstream string
+	Ahead    int
+	Behind   int
 }
 
 func (f *Folder) GitHead(ctx context.Context) (GitHead, error) {
@@ -48,21 +55,25 @@ func (f *Folder) GitRefs(ctx context.Context) ([]GitRef, error) {
 	if err := f.checkGitRoot(ctx); err != nil {
 		return nil, err
 	}
-	output, err := f.git(ctx, "", "for-each-ref", "--sort=refname",
-		"--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)", "refs/heads", "refs/remotes", "refs/tags")
+	output, err := f.gitWithEnvironment(ctx, "", []string{"LC_ALL=C"}, "for-each-ref", "--sort=refname",
+		"--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)%00%(upstream:short)%00%(upstream:track,nobracket)",
+		"refs/heads", "refs/remotes", "refs/tags")
 	if err != nil {
 		return nil, err
 	}
 	var refs []GitRef
 	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		fields := strings.Split(line, "\x00")
-		if len(fields) != 4 || fields[3] != "" {
+		if len(fields) != 6 || fields[3] != "" {
 			continue
 		}
 		ref := GitRef{FullName: fields[0], Tip: fields[1], Current: fields[2] == "*"}
 		switch {
 		case strings.HasPrefix(ref.FullName, "refs/heads/"):
 			ref.Kind, ref.Name = GitLocalBranch, strings.TrimPrefix(ref.FullName, "refs/heads/")
+			ref.Upstream = fields[4]
+			ref.Ahead, ref.Behind = parseGitUpstreamTrack(fields[5])
 		case strings.HasPrefix(ref.FullName, "refs/remotes/"):
 			ref.Kind, ref.Name = GitRemoteBranch, strings.TrimPrefix(ref.FullName, "refs/remotes/")
 		case strings.HasPrefix(ref.FullName, "refs/tags/"):
@@ -73,6 +84,69 @@ func (f *Folder) GitRefs(ctx context.Context) ([]GitRef, error) {
 		refs = append(refs, ref)
 	}
 	return refs, nil
+}
+
+func parseGitUpstreamTrack(track string) (ahead, behind int) {
+	track = strings.TrimSpace(track)
+	if track == "" || track == "gone" {
+		return 0, 0
+	}
+	for part := range strings.SplitSeq(track, ",") {
+		direction, raw, ok := strings.Cut(strings.TrimSpace(part), " ")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || n < 0 {
+			continue
+		}
+		switch direction {
+		case "ahead":
+			ahead = n
+		case "behind":
+			behind = n
+		}
+	}
+	return ahead, behind
+}
+
+func validGitRevisionInput(rev string) bool {
+	if rev == "" || rev[0] == '-' {
+		return false
+	}
+	for _, r := range rev {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *Folder) GitCheckoutRevision(ctx context.Context, rev string, mode GitCheckoutMode, reviewed *GitLocalChangesProblem) error {
+	rev = strings.TrimSpace(rev)
+	if !validGitRevisionInput(rev) {
+		return ErrGitRevisionNotFound
+	}
+	f.project.saves.Lock()
+	defer f.project.saves.Unlock()
+	if err := f.checkGitRoot(ctx); err != nil {
+		return err
+	}
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
+	out, err := f.git(ctx, "", "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return ErrGitRevisionNotFound
+	}
+	commit := strings.TrimSpace(out)
+	if !fullGitHash(commit) {
+		return ErrGitRevisionNotFound
+	}
+	return f.switchWithReview(ctx, []string{"switch", "--detach", "--no-overwrite-ignore", "--", commit}, mode, reviewed)
 }
 
 func ValidGitBranchName(name string) bool {

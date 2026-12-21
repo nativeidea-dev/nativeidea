@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -19,8 +20,10 @@ import (
 )
 
 const (
-	gitBranchesID  = "vcs.branches"
-	gitNewBranchID = "vcs.newBranch"
+	gitBranchesID         = "vcs.branches"
+	gitNewBranchID        = "vcs.newBranch"
+	gitSyncCommitsID      = "vcs.syncCommits"
+	gitCheckoutRevisionID = "vcs.checkoutRevision"
 )
 
 type gitBranchForm struct {
@@ -76,11 +79,68 @@ func (w *workbench) recordRecentGitBranch(root, name string) {
 	}))
 }
 
+func isDefaultFavoriteGitRef(ref workspace.GitRef) bool {
+	if ref.Kind == workspace.GitTag {
+		return false
+	}
+	name := ref.Name
+	if ref.Kind == workspace.GitRemoteBranch {
+		if _, rest, ok := strings.Cut(name, "/"); ok {
+			name = rest
+		}
+	}
+	return name == "main" || name == "master"
+}
+
+func (w *workbench) isFavoriteGitRef(root string, ref workspace.GitRef) bool {
+	if ref.Kind == workspace.GitTag || ref.FullName == "" {
+		return false
+	}
+	saved, ok := w.favoriteBranches.Get()[root]
+	if ok {
+		return slices.Contains(saved, ref.FullName)
+	}
+	return isDefaultFavoriteGitRef(ref)
+}
+
+func (w *workbench) toggleFavoriteGitRef(root string, ref workspace.GitRef, allRefs []workspace.GitRef) {
+	if root == "" || ref.FullName == "" || ref.Kind == workspace.GitTag {
+		return
+	}
+	w.storeSetting(w.favoriteBranches.Update(func(previous map[string][]string) map[string][]string {
+		next := maps.Clone(previous)
+		if next == nil {
+			next = make(map[string][]string)
+		}
+		list, exists := next[root]
+		if !exists {
+			for _, item := range allRefs {
+				if isDefaultFavoriteGitRef(item) {
+					list = append(list, item.FullName)
+				}
+			}
+		} else {
+			list = slices.Clone(list)
+		}
+		if idx := slices.Index(list, ref.FullName); idx >= 0 {
+			list = slices.Delete(list, idx, idx+1)
+		} else {
+			list = append(list, ref.FullName)
+		}
+		if list == nil {
+			list = []string{}
+		}
+		next[root] = list
+		return next
+	}))
+}
+
 type gitBranchDialog struct {
 	tree       *projectTree
 	invoker    *core.Ref
 	anchor     *core.Ref
 	form       *core.Signal[*gitBranchForm]
+	revision   *core.Signal[bool]
 	composing  *core.Signal[bool]
 	onClose    func()
 	checkout   *core.Signal[*gitCheckoutReview]
@@ -102,6 +162,12 @@ func (w *workbench) gitBranchActions(projectRequired func(locales.Messages) stri
 		}
 		return ""
 	}
+	writeReason := func(tr locales.Messages) string {
+		if why := reason(tr); why != "" {
+			return why
+		}
+		return w.trustedProjectReason(tr)
+	}
 	branchesKey := "ctrl+shift+`"
 	if w.cx.Env().OS() == core.OSMacOS {
 		branchesKey = ""
@@ -111,11 +177,18 @@ func (w *workbench) gitBranchActions(projectRequired func(locales.Messages) stri
 			run: func() { w.showGitBranches(nil) }},
 		{id: gitNewBranchID, label: locales.Messages.NewGitBranch, menu: locales.Messages.Git, shortcut: "mod+alt+n", reason: reason,
 			run: func() { w.showGitBranches(&gitBranchForm{}) }},
+		{id: gitSyncCommitsID, label: locales.Messages.GitIncomingOutgoing, menu: locales.Messages.Git, reason: reason,
+			keywords: []string{"incoming", "outgoing", "ahead", "behind", "commits"},
+			run:      func() { w.showGitSyncCommits("") }},
+		{id: gitCheckoutRevisionID, label: locales.Messages.GitCheckoutRevision, menu: locales.Messages.Git, reason: writeReason,
+			keywords: []string{"checkout", "tag", "revision", "commit", "detached"},
+			run:      func() { w.showGitCheckoutRevision() }},
 	}
 }
 
 func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 	return core.Show{When: func() bool { return tree.git.head.Get() != nil }, Then: func(cx *core.Scope) core.Node {
+		tr := locales.For(cx)
 		ref := new(core.Ref)
 		w.branchWidgetAnchor = ref
 		cx.Cleanup(func() {
@@ -125,14 +198,50 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 		})
 		expanded := func() bool {
 			if d := w.branchDialog; w.openDialog.Get() == gitBranchesID && d != nil {
-				return d.form.Get() == nil && d.checkout.Get() == nil
+				return d.form.Get() == nil && !d.revision.Get() && d.checkout.Get() == nil
 			}
 			return false
 		}
+		currentStatus := func() *workspace.GitStatus {
+			head, status := tree.git.head.Get(), tree.git.status.Get()
+			if head == nil || status == nil {
+				return nil
+			}
+			if head.Branch != "" && status.Branch != "" && status.Branch != head.Branch {
+				return nil
+			}
+			return status
+		}
+		tooltipText := func() string {
+			head := tree.git.head.Get()
+			if head == nil {
+				return tr.GitBranches()
+			}
+			name := head.Branch
+			if name == "" {
+				name = head.Commit
+			}
+			lines := []string{tr.GitBranchTooltip(name)}
+			if status := currentStatus(); status != nil {
+				if status.Upstream != "" {
+					lines = append(lines, tr.GitTrackingBranch(status.Upstream))
+				}
+				switch {
+				case status.Behind > 0 && status.Ahead > 0:
+					lines = append(lines, tr.GitIncomingAndOutgoingCount(strconv.Itoa(status.Behind), strconv.Itoa(status.Ahead)))
+				case status.Behind > 0:
+					lines = append(lines, tr.GitIncomingCommitCount(strconv.Itoa(status.Behind)))
+				case status.Ahead > 0:
+					lines = append(lines, tr.GitOutgoingCommitCount(strconv.Itoa(status.Ahead)))
+				}
+			}
+			return strings.Join(lines, "\n")
+		}
 		return core.View{Ref: ref, TestID: "git.branch", Role: core.RoleButton, LabelFunc: func() string { return locales.GitBranches(cx) },
+			Tooltip: core.Text{ContentFunc: tooltipText},
 			Expanded: expanded, ShowsExpanded: true,
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-			Style:   row.Merge(core.Style{Gap: 6, Height: core.Pt(30), Padding: core.Symmetric(0, 8), CornerRadius: 6}),
+			Style:   row.Merge(core.Style{Gap: 5, Height: core.Pt(30), Padding: core.Symmetric(0, 8), CornerRadius: 6}),
 			StyleFunc: func() core.Style {
 				style := hoverStyle(cx)
 				style.Color = role(cx, "strong")()
@@ -153,7 +262,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 			},
 			Children: []core.Node{
 				icons.View(icons.Branch, 14, role(cx, "icon")),
-				core.Text{TestID: "git.head", MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(116)}, ContentFunc: func() string {
+				core.Text{TestID: "git.head", MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(116), TextOverflow: core.EllipsizeTail}, ContentFunc: func() string {
 					if head := tree.git.head.Get(); head != nil {
 						if head.Branch != "" {
 							return head.Branch
@@ -162,21 +271,60 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 					}
 					return ""
 				}, StyleFunc: func() core.Style { return w.textStyle(bodySize).Merge(core.Style{Color: role(cx, "strong")()}) }},
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					status := currentStatus()
+					if status == nil || (status.Behind == 0 && status.Ahead == 0) {
+						return nil
+					}
+					var arrows []core.Node
+					if status.Behind > 0 {
+						label := tr.GitIncomingCommitCount(strconv.Itoa(status.Behind))
+						arrows = append(arrows, core.View{
+							TestID: "git.branch.incoming", Role: core.RoleImage, Label: label,
+							Style: center.Merge(core.Style{FlexShrink: core.NoShrink}),
+							Children: []core.Node{icons.View(icons.GitIncoming, 12, ui.Inherited)},
+						})
+					}
+					if status.Ahead > 0 {
+						label := tr.GitOutgoingCommitCount(strconv.Itoa(status.Ahead))
+						arrows = append(arrows, core.View{
+							TestID: "git.branch.outgoing", Role: core.RoleImage, Label: label,
+							Style: center.Merge(core.Style{FlexShrink: core.NoShrink}),
+							Children: []core.Node{icons.View(icons.GitOutgoing, 12, ui.Inherited)},
+						})
+					}
+					return core.View{Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}), Children: arrows}
+				}),
 				icons.View(icons.ChevronDown, 12, role(cx, "textMuted")),
 			}}
 	}}
 }
 
 func (w *workbench) showGitBranches(form *gitBranchForm) {
+	w.openGitBranchesDialog(form, false)
+}
+
+func (w *workbench) showGitCheckoutRevision() {
+	w.openGitBranchesDialog(nil, true)
+}
+
+func (w *workbench) openGitBranchesDialog(form *gitBranchForm, revision bool) {
 	tree := w.project.Get()
 	invoker, anchor := core.FocusedRef(w.cx), w.branchWidgetAnchor
-	if form == nil && anchor != nil {
+	if form == nil && !revision && anchor != nil {
 		invoker = anchor
 	}
 	tree.git.errorMessage.Set("")
-	w.branchDialog = &gitBranchDialog{tree: tree, invoker: invoker, anchor: anchor, form: core.NewSignal(w.cx, form),
-		composing: core.NewSignal(w.cx, false), checkout: core.NewSignal(w.cx, (*gitCheckoutReview)(nil)),
-		tagRemotes: core.NewSignalFunc(w.cx, []workspace.GitTagRemote(nil), slices.Equal)}
+	w.branchDialog = &gitBranchDialog{
+		tree:       tree,
+		invoker:    invoker,
+		anchor:     anchor,
+		form:       core.NewSignal(w.cx, form),
+		revision:   core.NewSignal(w.cx, revision),
+		composing:  core.NewSignal(w.cx, false),
+		checkout:   core.NewSignal(w.cx, (*gitCheckoutReview)(nil)),
+		tagRemotes: core.NewSignalFunc(w.cx, []workspace.GitTagRemote(nil), slices.Equal),
+	}
 	w.openDialog.Set(gitBranchesID)
 }
 
@@ -226,6 +374,10 @@ func (w *workbench) gitBranchesDialog(cx *core.Scope) core.Node {
 				if form := d.form.Get(); form != nil {
 					return w.gitBranchFormDialog(cx, d, form.title(locales.For(cx)), 420, dismiss,
 						w.gitBranchNameForm(cx, d, form, refs.Get, loaded.Get, dismiss))
+				}
+				if d.revision.Get() {
+					return w.gitBranchFormDialog(cx, d, locales.GitCheckoutRevisionTitle(cx), 460, dismiss,
+						w.gitCheckoutRevisionView(cx, d, refs.Get, loaded.Get, dismiss))
 				}
 				return w.gitBranchPopup(cx, d, refs.Get, loaded.Get, dismiss)
 			})
@@ -406,4 +558,184 @@ func (w *workbench) runBranchMutation(d *gitBranchDialog, run func(context.Conte
 			w.syncProject(d.tree)
 		}
 	})
+}
+
+type gitRevisionCandidate struct {
+	key    string
+	rev    string
+	label  string
+	detail string
+	icon   glyph
+}
+
+func (w *workbench) gitCheckoutRevisionView(cx *core.Scope, d *gitBranchDialog, refs func() []workspace.GitRef, loaded func() bool, dismiss func()) core.Node {
+	tr := locales.For(cx)
+	query := core.NewSignal(cx, "")
+	active := core.NewSignal(cx, 0)
+	searchFocused := core.NewSignal(cx, false)
+	field := new(core.Ref)
+	busy := func() bool { return d.tree.git.busy.Get() || !d.tree.trusted.Get() }
+
+	candidates := core.NewMemoFunc(cx, func() []gitRevisionCandidate {
+		raw := strings.TrimSpace(query.Get())
+		needle := strings.ToLower(raw)
+		var items []gitRevisionCandidate
+		exact := false
+		for _, ref := range refs() {
+			if needle != "" && !strings.Contains(strings.ToLower(ref.Name), needle) && !strings.Contains(strings.ToLower(ref.Tip), needle) {
+				continue
+			}
+			icon, detail := icons.Branch, tr.LocalGitBranches()
+			switch ref.Kind {
+			case workspace.GitRemoteBranch:
+				detail = tr.RemoteGitBranches()
+			case workspace.GitTag:
+				icon, detail = icons.Tag, tr.GitTags()
+			}
+			if raw != "" && ref.Name == raw {
+				exact = true
+			}
+			items = append(items, gitRevisionCandidate{
+				key:    ref.FullName,
+				rev:    ref.FullName,
+				label:  ref.Name,
+				detail: detail,
+				icon:   icon,
+			})
+		}
+		if raw != "" && !exact {
+			items = append(items, gitRevisionCandidate{
+				key:    "rev:" + raw,
+				rev:    raw,
+				label:  raw,
+				detail: tr.GitRevisionKind(),
+				icon:   icons.Commit,
+			})
+		}
+		return items
+	}, nil)
+
+	selectedItem := func() (gitRevisionCandidate, bool) {
+		list := candidates.Get()
+		if len(list) == 0 {
+			return gitRevisionCandidate{}, false
+		}
+		idx := min(max(active.Get(), 0), len(list)-1)
+		return list[idx], true
+	}
+
+	submit := func() {
+		if busy() || d.composing.Get() {
+			return
+		}
+		if item, ok := selectedItem(); ok {
+			w.checkoutGitRevision(d, item.rev, item.label, workspace.GitCheckoutNormal)
+		}
+	}
+
+	cx.Effect(func() {
+		if !searchFocused.Get() || d.composing.Get() {
+			return
+		}
+		bindings := core.KeyOptions{When: core.KeyAlways, Repeat: true}
+		cx.OnKeyWith("down", bindings, func() {
+			if n := len(candidates.Get()); n > 0 {
+				active.Set((min(active.Get(), n-1) + 1) % n)
+			}
+		})
+		cx.OnKeyWith("up", bindings, func() {
+			if n := len(candidates.Get()); n > 0 {
+				active.Set((min(active.Get(), n-1) - 1 + n) % n)
+			}
+		})
+		cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways}, submit)
+	})
+
+	disabled := func() bool {
+		if busy() || d.composing.Get() {
+			return true
+		}
+		_, ok := selectedItem()
+		return !ok
+	}
+
+	return core.View{TestID: "git-checkout-revision", Style: core.Style{Padding: core.All(14), Gap: 10}, Children: []core.Node{
+		core.Text{Content: tr.GitCheckoutRevisionTitle(), Role: core.RoleHeader, Style: core.Style{FontWeight: ui.Semibold}},
+		ui.Input{
+			Ref: field, TestID: "git-checkout-revision.input",
+			Label: tr.GitCheckoutRevisionTitle(), Placeholder: tr.GitCheckoutRevisionPlaceholder(),
+			Value: query.Get, Disabled: busy, AutoFocus: true, NoAutoCorrect: true,
+			SubmitBehavior:      core.SubmitBehaviorSubmit,
+			OnFocus:             func() { searchFocused.Set(true) },
+			OnBlur:              func() { searchFocused.Set(false) },
+			OnCompositionChange: func(e core.Composition) { d.composing.Set(e.Composing) },
+			OnChange: func(value string) {
+				d.tree.git.errorMessage.Set("")
+				query.Set(value)
+				active.Set(0)
+			},
+			OnSubmit: func(string) { submit() },
+		},
+		core.Scroll{
+			TestID: "git-checkout-revision.list", Role: core.RoleListbox, Label: tr.GitCheckoutRevisionTitle(),
+			Style: core.Style{Height: core.Pt(240), BorderWidth: 1, CornerRadius: 6, Padding: core.Symmetric(4, 0)},
+			StyleFunc: func() core.Style {
+				return core.Style{BorderColor: role(cx, "popupBorder")()}
+			},
+			Children: []core.Node{
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					list := candidates.Get()
+					if len(list) == 0 {
+						text := tr.NoGitBranchesMatch()
+						if !loaded() {
+							text = tr.Loading()
+						}
+						return core.Text{Content: text, Style: core.Style{Padding: core.Symmetric(8, 10)}, StyleFunc: ui.Colored(role(cx, "faint"))}
+					}
+					return core.Each(candidates.Get, func(item gitRevisionCandidate) string { return item.key }, func(cx *core.Scope, item func() gitRevisionCandidate, index func() int) core.Node {
+						ref := new(core.Ref)
+						isSelected := func() bool {
+							list := candidates.Get()
+							return len(list) > 0 && min(max(active.Get(), 0), len(list)-1) == index()
+						}
+						cx.Effect(func() {
+							if isSelected() {
+								cx.Post(func() { ref.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest}) })
+							}
+						})
+						return core.View{
+							Ref: ref, Role: core.RoleOption, LabelFunc: func() string { return item().label },
+							NoFocus: true, Selected: isSelected,
+							Style: row.Merge(core.Style{Gap: 8, Height: core.Pt(w.metrics().row), Padding: core.Symmetric(0, 8), Margin: core.Symmetric(0, 4), CornerRadius: 4}),
+							StyleFunc: func() core.Style {
+								style := core.Style{Hover: &core.Style{Background: cx.Palette().SurfaceHover}}
+								if isSelected() {
+									style.Background = cx.Palette().Selection
+								}
+								return style
+							},
+							OnMouseEnter: func(core.MouseEvent) { active.Set(index()) },
+							OnPress: func(core.PressEvent) {
+								cur := item()
+								w.checkoutGitRevision(d, cur.rev, cur.label, workspace.GitCheckoutNormal)
+							},
+							Children: []core.Node{
+								icons.ViewOf(func() icons.Name { return item().icon }, 14, role(cx, "icon")),
+								core.Text{ContentFunc: func() string { return item().label }, MaxLines: 1,
+									Style: fill.Merge(core.Style{FontFamily: codeFont, TextOverflow: core.EllipsizeTail}),
+									StyleFunc: ui.Colored(role(cx, "strong"))},
+								core.Text{ContentFunc: func() string { return item().detail }, MaxLines: 1,
+									Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize},
+									StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							},
+						}
+					})
+				}),
+			},
+		},
+		core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd}), Children: []core.Node{
+			ui.Button{Text: tr.Cancel(), Variant: ui.ButtonOutline, Disabled: d.tree.git.busy.Get, OnPress: dismiss},
+			ui.Button{TestID: "git-checkout-revision.apply", Text: tr.GitCheckout(), Variant: ui.ButtonPrimary, Disabled: disabled, OnPress: submit},
+		}},
+	}}
 }

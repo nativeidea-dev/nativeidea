@@ -16,9 +16,11 @@ import (
 )
 
 type gitCheckoutReview struct {
-	target  workspace.GitRef
-	problem *workspace.GitLocalChangesProblem
-	updated bool
+	target        workspace.GitRef
+	revision      string
+	revisionLabel string
+	problem       *workspace.GitLocalChangesProblem
+	updated       bool
 }
 
 func (w *workbench) checkoutGitBranch(d *gitBranchDialog, target workspace.GitRef, mode workspace.GitCheckoutMode) {
@@ -81,6 +83,69 @@ func (w *workbench) checkoutGitBranch(d *gitBranchDialog, target workspace.GitRe
 	})
 }
 
+func (w *workbench) checkoutGitRevision(d *gitBranchDialog, rev, label string, mode workspace.GitCheckoutMode) {
+	tree := d.tree
+	current := func() bool {
+		return w.branchDialog == d && w.project.Get() == tree && tree.trusted.Get() &&
+			!tree.git.busy.Get() && !w.closing.Get()
+	}
+	if !current() || d.saving {
+		return
+	}
+	prior := d.checkout.Get()
+	d.saving = true
+	w.saveBeforeClose(w.allTabs(), func(clean bool) {
+		d.saving = false
+		if !clean || !current() {
+			return
+		}
+		previousBranch := ""
+		if head := tree.git.head.Get(); head != nil {
+			previousBranch = head.Branch
+		}
+		var reviewed *workspace.GitLocalChangesProblem
+		if prior != nil {
+			reviewed = prior.problem
+		}
+		w.gitMutation(tree, func(ctx context.Context) error {
+			return tree.root.GitCheckoutRevision(ctx, rev, mode, reviewed)
+		}, func(err error) {
+			if w.branchDialog != d {
+				return
+			}
+			var review *workspace.GitLocalChangesProblem
+			var restore *workspace.GitCheckoutRestoreError
+			tr := locales.For(w.cx)
+			switch {
+			case err == nil:
+				if previousBranch != "" {
+					w.recordRecentGitBranch(tree.root.Path, previousBranch)
+				}
+				w.openDialog.Set("")
+				w.syncProject(tree)
+				w.notify(tree, icons.Info, tr.GitCheckedOutDetached(label), "")
+			case errors.Is(err, workspace.ErrGitRevisionNotFound):
+				tree.git.errorMessage.Set(tr.GitRevisionNotFound())
+			case errors.As(err, &review):
+				tree.git.errorMessage.Set("")
+				d.checkout.Set(&gitCheckoutReview{revision: rev, revisionLabel: label, problem: review, updated: prior != nil})
+			case errors.As(err, &restore):
+				if previousBranch != "" {
+					w.recordRecentGitBranch(tree.root.Path, previousBranch)
+				}
+				d.checkout.Set(nil)
+				tree.git.errorMessage.Set("")
+				w.openDialog.Set("")
+				w.syncProject(tree)
+				w.notify(tree, icons.Warning, tr.GitCheckoutStashSaved(restore.Stash), w.reason(restore.Cause))
+				if restore.Conflicts {
+					w.showGitConflicts(tree, restore.Stash)
+				}
+			}
+		})
+	})
+}
+
 func (w *workbench) gitCheckoutReviewView(cx *core.Scope, d *gitBranchDialog, review *gitCheckoutReview, cancel func()) core.Node {
 	tr := locales.For(cx)
 	problem, tree := review.problem, d.tree
@@ -108,13 +173,25 @@ func (w *workbench) gitCheckoutReviewView(cx *core.Scope, d *gitBranchDialog, re
 				Tooltip:   core.Text{Content: tr.GitForceCheckoutHelp()},
 				Style:     row.Merge(core.Style{Height: core.Pt(28), CornerRadius: 4, Padding: core.Symmetric(0, 10)}),
 				StyleFunc: func() core.Style { return hoverStyle(cx).Merge(core.Style{Color: cx.Palette().Danger}) },
-				OnPress:   func(core.PressEvent) { w.checkoutGitBranch(d, review.target, workspace.GitCheckoutForce) },
+				OnPress: func(core.PressEvent) {
+					if review.revision != "" {
+						w.checkoutGitRevision(d, review.revision, review.revisionLabel, workspace.GitCheckoutForce)
+						return
+					}
+					w.checkoutGitBranch(d, review.target, workspace.GitCheckoutForce)
+				},
 				Children:  []core.Node{core.Text{Content: tr.GitForceCheckout()}}},
 			core.View{Style: fill},
 			ui.Button{TestID: "git-checkout.cancel", Text: tr.DontGitCheckout(), Variant: ui.ButtonOutline,
 				Disabled: tree.git.busy.Get, OnPress: cancel},
 			ui.Button{TestID: "git-checkout.smart", Text: tr.GitSmartCheckout(), Variant: ui.ButtonPrimary,
-				Disabled: busy, OnPress: func() { w.checkoutGitBranch(d, review.target, workspace.GitCheckoutSmart) }},
+				Disabled: busy, OnPress: func() {
+					if review.revision != "" {
+						w.checkoutGitRevision(d, review.revision, review.revisionLabel, workspace.GitCheckoutSmart)
+						return
+					}
+					w.checkoutGitBranch(d, review.target, workspace.GitCheckoutSmart)
+				}},
 		}},
 	}}
 }
