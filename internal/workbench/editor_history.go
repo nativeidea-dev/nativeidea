@@ -71,6 +71,9 @@ func (w *workbench) editorChanged(source *buffer, text string) {
 		}
 		applyMirrorEdit(doc.undoOwner, edits)
 	}
+	if w.plugins != nil {
+		w.plugins.notifyWorkspaceDocumentChanged(source)
+	}
 }
 
 // rebaseSmartPairs carries automatically inserted pair markers through a

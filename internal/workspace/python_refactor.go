@@ -756,7 +756,45 @@ scan:
 	return spans
 }
 
-// MergeFileEdits merges extra FileEdits into base without creating overlapping edits on the same line/column.
+// ErrOverlappingEdits is returned when two text edits target overlapping ranges
+// in the same file.
+var ErrOverlappingEdits = errors.New("overlapping text edits")
+
+func compareTextPos(a, b Position) int {
+	if a.Line != b.Line {
+		if a.Line < b.Line {
+			return -1
+		}
+		return 1
+	}
+	if a.Column != b.Column {
+		if a.Column < b.Column {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// textEditsOverlap reports whether two text edit ranges overlap, handling both
+// single-line and multi-line ranges as well as point insertions.
+func textEditsOverlap(a, b TextEdit) bool {
+	aEmpty := a.Start == a.End
+	bEmpty := b.Start == b.End
+	if aEmpty && bEmpty {
+		return a.Start == b.Start
+	}
+	if aEmpty {
+		return compareTextPos(b.Start, a.Start) < 0 && compareTextPos(a.Start, b.End) < 0
+	}
+	if bEmpty {
+		return compareTextPos(a.Start, b.Start) < 0 && compareTextPos(b.Start, a.End) < 0
+	}
+	return compareTextPos(a.Start, b.End) < 0 && compareTextPos(b.Start, a.End) < 0
+}
+
+// MergeFileEdits merges extra FileEdits into base without creating overlapping
+// edits across single-line or multi-line ranges. Overlapping extras are skipped.
 func MergeFileEdits(base, extra []FileEdits) []FileEdits {
 	byPath := make(map[string][]TextEdit, len(base)+len(extra))
 	for _, f := range base {
@@ -767,7 +805,7 @@ func MergeFileEdits(base, extra []FileEdits) []FileEdits {
 		for _, e := range f.Edits {
 			overlaps := false
 			for _, cur := range existing {
-				if cur.Start.Line == e.Start.Line && cur.Start.Column < e.End.Column && e.Start.Column < cur.End.Column {
+				if textEditsOverlap(cur, e) {
 					overlaps = true
 					break
 				}
@@ -787,47 +825,91 @@ func MergeFileEdits(base, extra []FileEdits) []FileEdits {
 	return out
 }
 
+// MergeFileEditsStrict merges extra FileEdits into base, checking full
+// multi-line range overlaps both within each batch and between base and extra.
+// Returns ErrOverlappingEdits when any edits conflict instead of silently
+// dropping edits.
+func MergeFileEditsStrict(base, extra []FileEdits) ([]FileEdits, error) {
+	byPath := make(map[string][]TextEdit, len(base)+len(extra))
+	addAll := func(list []FileEdits) error {
+		for _, f := range list {
+			existing := byPath[f.Path]
+			for _, e := range f.Edits {
+				if compareTextPos(e.Start, e.End) > 0 {
+					return fmt.Errorf("%s: invalid edit range (%d:%d..%d:%d): %w",
+						f.Path, e.Start.Line, e.Start.Column, e.End.Line, e.End.Column, ErrOverlappingEdits)
+				}
+				for _, cur := range existing {
+					if textEditsOverlap(cur, e) {
+						return fmt.Errorf("%s: edit (%d:%d..%d:%d) conflicts with (%d:%d..%d:%d): %w",
+							f.Path,
+							e.Start.Line, e.Start.Column, e.End.Line, e.End.Column,
+							cur.Start.Line, cur.Start.Column, cur.End.Line, cur.End.Column,
+							ErrOverlappingEdits)
+					}
+				}
+				existing = append(existing, e)
+			}
+			byPath[f.Path] = existing
+		}
+		return nil
+	}
+	if err := addAll(base); err != nil {
+		return nil, err
+	}
+	if err := addAll(extra); err != nil {
+		return nil, err
+	}
+	out := make([]FileEdits, 0, len(byPath))
+	for _, p := range sortedMapKeys(byPath) {
+		edits := byPath[p]
+		sortTextEditsDesc(edits)
+		out = append(out, FileEdits{Path: p, Edits: edits})
+	}
+	return out, nil
+}
+
 // --- Alt+Enter Auto-Import from installed .dist-info packages + stdlib + project modules ---
 
 var pythonStdlibCommonSymbols = map[string][]string{
-	"Path":         {"pathlib"},
-	"PurePath":     {"pathlib"},
-	"dataclass":    {"dataclasses"},
-	"field":        {"dataclasses"},
-	"asdict":       {"dataclasses"},
-	"datetime":     {"datetime"},
-	"date":         {"datetime"},
-	"timedelta":    {"datetime"},
-	"timezone":     {"datetime"},
-	"defaultdict":  {"collections"},
-	"Counter":      {"collections"},
-	"deque":        {"collections"},
-	"namedtuple":   {"collections"},
-	"Any":          {"typing"},
-	"Callable":     {"typing"},
-	"Dict":         {"typing"},
-	"Iterable":     {"typing"},
-	"List":         {"typing"},
-	"Mapping":      {"typing"},
-	"Optional":     {"typing"},
-	"Protocol":     {"typing"},
-	"Sequence":     {"typing"},
-	"Set":          {"typing"},
-	"Tuple":        {"typing"},
-	"TypeVar":      {"typing"},
-	"Union":        {"typing"},
-	"Enum":         {"enum"},
-	"IntEnum":      {"enum"},
-	"ABC":          {"abc"},
+	"Path":           {"pathlib"},
+	"PurePath":       {"pathlib"},
+	"dataclass":      {"dataclasses"},
+	"field":          {"dataclasses"},
+	"asdict":         {"dataclasses"},
+	"datetime":       {"datetime"},
+	"date":           {"datetime"},
+	"timedelta":      {"datetime"},
+	"timezone":       {"datetime"},
+	"defaultdict":    {"collections"},
+	"Counter":        {"collections"},
+	"deque":          {"collections"},
+	"namedtuple":     {"collections"},
+	"Any":            {"typing"},
+	"Callable":       {"typing"},
+	"Dict":           {"typing"},
+	"Iterable":       {"typing"},
+	"List":           {"typing"},
+	"Mapping":        {"typing"},
+	"Optional":       {"typing"},
+	"Protocol":       {"typing"},
+	"Sequence":       {"typing"},
+	"Set":            {"typing"},
+	"Tuple":          {"typing"},
+	"TypeVar":        {"typing"},
+	"Union":          {"typing"},
+	"Enum":           {"enum"},
+	"IntEnum":        {"enum"},
+	"ABC":            {"abc"},
 	"abstractmethod": {"abc"},
 	"contextmanager": {"contextlib"},
-	"wraps":        {"functools"},
-	"lru_cache":    {"functools"},
-	"partial":      {"functools"},
-	"sleep":        {"time"},
-	"UUID":         {"uuid"},
-	"uuid4":        {"uuid"},
-	"Decimal":      {"decimal"},
+	"wraps":          {"functools"},
+	"lru_cache":      {"functools"},
+	"partial":        {"functools"},
+	"sleep":          {"time"},
+	"UUID":           {"uuid"},
+	"uuid4":          {"uuid"},
+	"Decimal":        {"decimal"},
 }
 
 var pythonStdlibModules = map[string]bool{

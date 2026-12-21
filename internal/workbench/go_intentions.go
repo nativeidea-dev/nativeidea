@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
@@ -25,33 +27,114 @@ func (w *workbench) goIntentions() {
 	if tab == nil {
 		return
 	}
-	if tree != nil && tree.tools != nil && w.usesUnifiedLSP(tree, tab) && (tab.disk == nil || !tab.disk.ReadOnly) {
-		w.lspIntentions(tree, tab)
-		return
-	}
-	if tree == nil || tree.tools == nil || !goFile(tab.path.Get()) || tab.disk != nil && tab.disk.ReadOnly {
-		w.showGoIntentionMenu(tree, tab, editorSelection(tab), nil)
-		return
+	if tree != nil && w.usesUnifiedLSP(tree, tab) && (tab.disk == nil || !tab.disk.ReadOnly) {
+		if tree.tools != nil || len(w.matchingPluginCodeActionProviders(tab.fileType, nil)) > 0 {
+			w.lspIntentions(tree, tab)
+			return
+		}
 	}
 	selection := editorSelection(tab)
+	pluginProviders := w.matchingPluginCodeActionProviders(tab.fileType, nil)
+	if tree == nil || tree.tools == nil || !goFile(tab.path.Get()) || tab.disk != nil && tab.disk.ReadOnly {
+		if len(pluginProviders) == 0 || (tab.disk != nil && tab.disk.ReadOnly) {
+			w.showGoIntentionMenu(tree, tab, selection, nil, nil)
+			return
+		}
+		menu := w.activePopupMenu()
+		var generation uint64
+		if menu != nil {
+			menu.generation++
+			generation = menu.generation
+		}
+		version := tab.version.Get()
+		pluginReq := pluginapi.CodeActionProviderRequest{
+			Phase:      pluginapi.CodeActionPhaseProvide,
+			Path:       filepath.ToSlash(tab.path.Get()),
+			LanguageID: tab.fileType,
+			Version:    version,
+			Range: pluginapi.EditorRange{
+				Start: pluginapi.EditorPosition{Line: selection.Start.Line, Column: selection.Start.Column},
+				End:   pluginapi.EditorPosition{Line: selection.End.Line, Column: selection.End.Column},
+			},
+			Text:        tab.text,
+			Diagnostics: w.pluginDiagnosticsInRange(tab, selection),
+		}
+		parentCtx := context.Background()
+		if tree != nil {
+			parentCtx = tree.ctx
+		}
+		stale := func() bool {
+			return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+				w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || (menu != nil && menu.generation != generation)
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+			defer cancel()
+			pluginActions := invokePluginCodeActionProviders(ctx, w.cx, false, stale, pluginProviders, pluginReq, nil)
+			w.cx.Post(func() {
+				if stale() {
+					return
+				}
+				w.showGoIntentionMenu(tree, tab, selection, nil, pluginActions)
+			})
+		}()
+		return
+	}
 	menu := popupMenuKey.Use(w.cx)
 	menu.generation++
 	generation := menu.generation
 	lookup := w.goIntentionLookup(tab, selection)
-	withGoDocument(w, tab, lookup, func(actions []gols.CodeAction, err error) {
+	version := tab.version.Get()
+	var pluginReq pluginapi.CodeActionProviderRequest
+	if len(pluginProviders) > 0 {
+		pluginReq = pluginapi.CodeActionProviderRequest{
+			Phase:      pluginapi.CodeActionPhaseProvide,
+			Path:       filepath.ToSlash(tab.path.Get()),
+			LanguageID: tab.fileType,
+			Version:    version,
+			Range: pluginapi.EditorRange{
+				Start: pluginapi.EditorPosition{Line: selection.Start.Line, Column: selection.Start.Column},
+				End:   pluginapi.EditorPosition{Line: selection.End.Line, Column: selection.End.Column},
+			},
+			Text:        tab.text,
+			Diagnostics: w.pluginDiagnosticsInRange(tab, selection),
+		}
+	}
+	goStale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+			w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || menu.generation != generation
+	}
+	type goAndPluginActions struct {
+		goActions     []gols.CodeAction
+		pluginActions []resolvedPluginCodeAction
+	}
+	withGoDocument(w, tab, func(client *gols.Client, ctx context.Context, path string) (goAndPluginActions, error) {
+		var res goAndPluginActions
+		if len(pluginProviders) > 0 {
+			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+			res.pluginActions = invokePluginCodeActionProviders(pCtx, w.cx, false, goStale, pluginProviders, pluginReq, nil)
+			pCancel()
+		}
+		actions, err := lookup(client, ctx, path)
+		res.goActions = actions
+		if err != nil && len(res.pluginActions) > 0 {
+			return res, nil
+		}
+		return res, err
+	}, func(res goAndPluginActions, err error) {
 		tr := locales.For(w.cx)
 		if w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || menu.generation != generation {
 			return
 		}
 		if err != nil {
 			if _, found := w.spellingAtCaret(tab); found {
-				w.showGoIntentionMenu(tree, tab, selection, nil)
+				w.showGoIntentionMenu(tree, tab, selection, nil, nil)
 				return
 			}
 			w.fileError.Set(w.goLanguageError(tr, err))
 			return
 		}
-		w.showGoIntentionMenu(tree, tab, selection, actions)
+		w.showGoIntentionMenu(tree, tab, selection, res.goActions, res.pluginActions)
 	})
 }
 
@@ -74,7 +157,7 @@ func (w *workbench) goIntentionLookup(tab *buffer, selection editor.Range) func(
 	}
 }
 
-func (w *workbench) showGoIntentionMenu(tree *projectTree, tab *buffer, selection editor.Range, actions []gols.CodeAction) {
+func (w *workbench) showGoIntentionMenu(tree *projectTree, tab *buffer, selection editor.Range, actions []gols.CodeAction, pluginActions []resolvedPluginCodeAction) {
 	tr := locales.For(w.cx)
 	menu := w.spellingIntentionItems(tab)
 	if docItem, ok := w.pythonDocstringIntentionItem(tab); ok {
@@ -93,6 +176,14 @@ func (w *workbench) showGoIntentionMenu(tree *projectTree, tab *buffer, selectio
 			}
 		}})
 	}
+	for _, item := range pluginActions {
+		act := item
+		menu = append(menu, desktop.MenuItem{Label: act.action.Title, OnSelect: func() {
+			if w.project.Get() == tree && w.active.Get() == tab && tab.version.Get() == version {
+				w.applyPluginCodeAction(tree, tab, act)
+			}
+		}})
+	}
 	if len(menu) == 0 {
 		w.fileError.Set(tr.NoContextActions())
 		return
@@ -108,6 +199,7 @@ func (w *workbench) showGoIntentionMenu(tree *projectTree, tab *buffer, selectio
 func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 	actions := core.NewSignalFunc(cx, []gols.CodeAction(nil), nil)
 	lspActions := core.NewSignalFunc(cx, []lsp.CodeAction(nil), nil)
+	pluginActions := core.NewSignalFunc(cx, []resolvedPluginCodeAction(nil), nil)
 	selection := core.NewMemo(cx, func() editor.Range {
 		tab.caret.Get()
 		tab.selectionMatch.Get()
@@ -121,60 +213,158 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 		if len(lspActions.GetUntracked()) > 0 {
 			lspActions.Set(nil)
 		}
+		if len(pluginActions.GetUntracked()) > 0 {
+			pluginActions.Set(nil)
+		}
 		if w.editorAppearancePreferences.Get().NoIntentionBulb || !tab.editorFocus.Get() || tab.composing.Get() ||
 			!isActive.Get() || w.openDialog.Get() != "" || w.settings != nil {
 			return
 		}
 		tree := w.project.Get()
-		if tree == nil || tree.tools == nil || tab.disk != nil && tab.disk.ReadOnly {
+		if tree == nil || tab.disk != nil && tab.disk.ReadOnly {
 			return
 		}
-		if w.usesUnifiedLSP(tree, tab) {
+		if w.plugins != nil && w.plugins.ext != nil {
+			w.plugins.ext.revision.Get()
+		}
+		pluginProviders := w.matchingPluginCodeActionProviders(tab.fileType, nil)
+		if w.usesUnifiedLSP(tree, tab) && (tree.tools != nil || len(pluginProviders) > 0) {
 			tab.version.Get()
-			tree.lsp.diagnostics.Get()
+			if tree.lsp != nil {
+				tree.lsp.diagnostics.Get()
+			}
 			sel := selection.Get()
 			version := tab.version.Get()
 			path := tab.path.Get()
 			lang := tab.fileType
-			uri := w.lspDocumentURI(tree, path)
-			snaps := w.lspSnapshotsForLanguage(tree, lang)
-			diags := w.lspDiagnosticsForRange(tree, tab, sel)
+			var (
+				uri   string
+				snaps []lspDocSnapshot
+				diags []lsp.Diagnostic
+			)
+			hasLSP := tree.tools != nil && tree.trusted.Get()
+			if hasLSP {
+				uri = w.lspDocumentURI(tree, path)
+				snaps = w.lspSnapshotsForLanguage(tree, lang)
+				diags = w.lspDiagnosticsForRange(tree, tab, sel)
+			}
 			lspRange := lsp.Range{
 				Start: lsp.Position{Line: sel.Start.Line, Character: sel.Start.Column},
 				End:   lsp.Position{Line: sel.End.Line, Character: sel.End.Column},
 			}
+			pluginReq := pluginapi.CodeActionProviderRequest{
+				Phase:      pluginapi.CodeActionPhaseProvide,
+				Path:       filepath.ToSlash(path),
+				LanguageID: lang,
+				Version:    version,
+				Range: pluginapi.EditorRange{
+					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+				},
+				Text:        tab.text,
+				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+			}
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
+			bulbStale := func() bool {
+				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
+			}
 			cx.AfterFunc(400*time.Millisecond, func() {
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
 					defer reqCancel()
-					if syncLSPSnapshots(reqCtx, tree.lsp.router, snaps) != nil {
-						return
+					var found []lsp.CodeAction
+					if hasLSP && syncLSPSnapshots(reqCtx, tree.lsp.router, snaps) == nil {
+						if res, err := tree.lsp.router.CodeAction(reqCtx, uri, lang, version, lspRange, diags); err == nil {
+							found = res
+						}
 					}
-					found, err := tree.lsp.router.CodeAction(reqCtx, uri, lang, version, lspRange, diags)
-					if err != nil || len(found) == 0 || ctx.Err() != nil {
+					var pFound []resolvedPluginCodeAction
+					if len(pluginProviders) > 0 && reqCtx.Err() == nil {
+						pCtx, pCancel := context.WithTimeout(reqCtx, 5*time.Second)
+						pFound = invokePluginCodeActionProviders(pCtx, w.cx, false, bulbStale, pluginProviders, pluginReq, nil)
+						pCancel()
+					}
+					if (len(found) == 0 && len(pFound) == 0) || ctx.Err() != nil {
 						return
 					}
 					cx.Post(func() {
-						if ctx.Err() != nil || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version {
+						if bulbStale() {
 							return
 						}
-						if tab.editorFocus.Get() && w.settings == nil {
-							lspActions.Set(found)
-						}
+						lspActions.Set(found)
+						pluginActions.Set(pFound)
 					})
 				}()
 			})
 			return
 		}
-		if !goFile(tab.path.Get()) || tree.goService.Get() == nil {
+		if len(pluginProviders) > 0 && (!goFile(tab.path.Get()) || tree.tools == nil || tree.goService.Get() == nil) {
+			tab.version.Get()
+			sel := selection.Get()
+			version := tab.version.Get()
+			pluginReq := pluginapi.CodeActionProviderRequest{
+				Phase:      pluginapi.CodeActionPhaseProvide,
+				Path:       filepath.ToSlash(tab.path.Get()),
+				LanguageID: tab.fileType,
+				Version:    version,
+				Range: pluginapi.EditorRange{
+					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+				},
+				Text:        tab.text,
+				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+			}
+			ctx, cancel := context.WithCancel(cx.Context())
+			cx.Cleanup(cancel)
+			bulbStale := func() bool {
+				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
+			}
+			cx.AfterFunc(400*time.Millisecond, func() {
+				go func() {
+					reqCtx, reqCancel := context.WithTimeout(ctx, 5*time.Second)
+					defer reqCancel()
+					pFound := invokePluginCodeActionProviders(reqCtx, w.cx, false, bulbStale, pluginProviders, pluginReq, nil)
+					if len(pFound) == 0 || ctx.Err() != nil {
+						return
+					}
+					cx.Post(func() {
+						if bulbStale() {
+							return
+						}
+						pluginActions.Set(pFound)
+					})
+				}()
+			})
+			return
+		}
+		if tree.tools == nil || !goFile(tab.path.Get()) || tree.goService.Get() == nil {
 			return
 		}
 		tab.version.Get()
-		lookup := w.goIntentionLookup(tab, selection.Get())
+		sel := selection.Get()
+		version := tab.version.Get()
+		lookup := w.goIntentionLookup(tab, sel)
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
+		var goPluginReq pluginapi.CodeActionProviderRequest
+		if len(pluginProviders) > 0 {
+			goPluginReq = pluginapi.CodeActionProviderRequest{
+				Phase:      pluginapi.CodeActionPhaseProvide,
+				Path:       filepath.ToSlash(tab.path.Get()),
+				LanguageID: tab.fileType,
+				Version:    version,
+				Range: pluginapi.EditorRange{
+					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+				},
+				Text:        tab.text,
+				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+			}
+		}
+		goBulbStale := func() bool {
+			return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
+		}
 		cx.AfterFunc(500*time.Millisecond, func() {
 			editorGoLookup(cx, w, tab, ctx, lookup, func(found []gols.CodeAction) {
 				hasIntention := slices.ContainsFunc(found, func(action gols.CodeAction) bool {
@@ -184,6 +374,22 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 					actions.Set(found)
 				}
 			})
+			if len(pluginProviders) > 0 {
+				go func() {
+					pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+					defer pCancel()
+					pFound := invokePluginCodeActionProviders(pCtx, w.cx, false, goBulbStale, pluginProviders, goPluginReq, nil)
+					if len(pFound) == 0 || ctx.Err() != nil {
+						return
+					}
+					cx.Post(func() {
+						if goBulbStale() {
+							return
+						}
+						pluginActions.Set(pFound)
+					})
+				}()
+			}
 		})
 	})
 	position := func() (core.Point, bool) {
@@ -207,7 +413,7 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			w.settings != nil || w.openDialog.Get() != "" || tab.composing.Get() {
 			return false
 		}
-		hasActions := len(actions.Get()) > 0 || len(lspActions.Get()) > 0
+		hasActions := len(actions.Get()) > 0 || len(lspActions.Get()) > 0 || len(pluginActions.Get()) > 0
 		if !hasActions {
 			_, spelling := w.spellingAtCaret(tab)
 			if !spelling {
@@ -220,9 +426,9 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 		button := iconButton(cx, "editor-intention-bulb", tr.ShowContextActions, icons.IntentionBulb, 18, func() {
 			if tree := w.project.Get(); w.active.Get() == tab && tab.editorFocus.Get() {
 				if len(lspActions.Get()) > 0 {
-					w.showLSPIntentionMenu(tree, tab, lspActions.Get())
+					w.showLSPIntentionMenu(tree, tab, lspActions.Get(), pluginActions.Get())
 				} else {
-					w.showGoIntentionMenu(tree, tab, selection.Get(), actions.Get())
+					w.showGoIntentionMenu(tree, tab, selection.Get(), actions.Get(), pluginActions.Get())
 				}
 			}
 		})
@@ -236,7 +442,10 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			_, spelling := w.spellingAtCaret(tab)
 			if spelling ||
 				slices.ContainsFunc(actions.Get(), func(action gols.CodeAction) bool { return strings.HasPrefix(action.Kind, "quickfix") }) ||
-				slices.ContainsFunc(lspActions.Get(), func(action lsp.CodeAction) bool { return strings.HasPrefix(action.Kind, "quickfix") }) {
+				slices.ContainsFunc(lspActions.Get(), func(action lsp.CodeAction) bool { return strings.HasPrefix(action.Kind, "quickfix") }) ||
+				slices.ContainsFunc(pluginActions.Get(), func(item resolvedPluginCodeAction) bool {
+					return strings.HasPrefix(strings.ToLower(item.action.Kind), pluginapi.CodeActionKindQuickFix)
+				}) {
 				return icons.QuickFixBulb
 			}
 			return icons.IntentionBulb

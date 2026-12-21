@@ -28,6 +28,7 @@ type actionSearch struct {
 	mode             *core.Signal[searchScope]
 	project          *projectTree
 	query            string
+	title            string
 	locations        []gols.Location
 	toggleNonProject func()
 }
@@ -123,6 +124,9 @@ func (w *workbench) actionDialog(cx *core.Scope) core.Node {
 			}
 			switch search.mode.Get() {
 			case locationsScope:
+				if search.title != "" {
+					return search.title
+				}
 				return locales.GoDeclaration(cx)
 			case actionsScope:
 			default:

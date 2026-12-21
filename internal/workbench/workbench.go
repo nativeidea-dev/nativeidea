@@ -111,7 +111,7 @@ type buffer struct {
 	definitionLink             *core.Signal[baseeditor.Range]
 	definitionLinkSeq          uint64
 	definitionLinkCacheVersion uint64
-	definitionLinkCache        map[baseeditor.Range]bool
+	definitionLinkCache        map[baseeditor.Range]definitionHoverCacheEntry
 }
 
 // Only the engine goroutine mutates the workbench. Disk workers receive

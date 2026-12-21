@@ -312,22 +312,25 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.goCodeDeclaration(b, request) }
 			if goFile(b.path.Get()) {
 				e.Completion = true
-				e.CompletionTriggerCharacters = []string{"."}
+				e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"."})
 				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.goCompletion(b, request) }
 			}
 		} else if w.usesUnifiedLSP(w.project.Get(), b) {
 			e.Completion = true
-			e.CompletionTriggerCharacters = []string{"."}
+			e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"."})
 			e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.lspCompletion(b, request) }
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.lspEditorDeclaration(b, request) }
 		} else {
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.fallbackEditorDeclaration(b, request) }
-			if w.liveTemplatesSettings.Get().Options.ShowInCompletion ||
+			hasPluginComp := w.hasPluginCompletionProviders(b.fileType)
+			if hasPluginComp || w.liveTemplatesSettings.Get().Options.ShowInCompletion ||
 				w.postfixSettings.Get().Enabled && w.postfixSettings.Get().ShowInCompletion && postfix.HasLanguage(editorLanguage(b.fileType)) {
 				e.Completion = true
+				var triggers []string
 				if w.postfixSettings.Get().Enabled && w.postfixSettings.Get().ShowInCompletion {
-					e.CompletionTriggerCharacters = []string{"."}
+					triggers = []string{"."}
 				}
+				e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, triggers)
 				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.liveTemplateCompletion(b, request) }
 			}
 		}
@@ -710,7 +713,9 @@ func (w *workbench) tabBarLayout(cx *core.Scope, group *editorGroup, placement i
 					return core.Style{Width: core.Pt(max(width.Get(), minWidth))}
 				},
 				Children: []core.Node{core.Each(tabs, func(b *buffer) *buffer { return b },
-					func(cx *core.Scope, tab func() *buffer, _ func() int) core.Node { return w.tab(cx, tab(), squeeze, vertical) })}},
+					func(cx *core.Scope, tab func() *buffer, _ func() int) core.Node {
+						return w.tab(cx, tab(), squeeze, vertical)
+					})}},
 		}}
 		if squeeze {
 			scroll.OnLayout = func(bounds core.Bounds) { width.Set(bounds.Size.Width) }
@@ -1159,7 +1164,7 @@ func (w *workbench) projectBreadcrumbs(cx *core.Scope, t *projectTree) core.Node
 func statusBarButtonStyle(cx *core.Scope, barHeight core.Points) core.Style {
 	p := cx.Palette()
 	return row.Merge(core.Style{
-		Height: core.Pt(max(core.Points(20), barHeight-8)),
+		Height:  core.Pt(max(core.Points(20), barHeight-8)),
 		Padding: core.Symmetric(0, 6), CornerRadius: 4, Color: role(cx, "secondary")(),
 		FlexShrink:   core.NoShrink,
 		Hover:        &core.Style{Background: p.SurfaceHover, Color: role(cx, "strong")()},

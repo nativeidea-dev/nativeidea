@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -76,7 +77,7 @@ func (w *workbench) refactoringActions(reason func(locales.Messages) string) act
 					return why
 				}
 				tab := w.active.Get()
-				if !goFile(tab.path.Get()) && !pythonFile(tab.path.Get()) && !w.usesUnifiedLSP(w.project.Get(), tab) {
+				if !goFile(tab.path.Get()) && !pythonFile(tab.path.Get()) && !w.usesUnifiedLSP(w.project.Get(), tab) && !w.hasPluginRenameProviders(tab.fileType) {
 					return tr.RequiresGoFile()
 				}
 				return ""
@@ -161,6 +162,10 @@ func (w *workbench) previewGoRename() {
 		w.previewPythonLocalRename(r, name)
 		return
 	}
+	if !goFile(r.source.path.Get()) && w.hasPluginRenameProviders(r.source.fileType) {
+		w.previewPluginFallbackRename(r, name)
+		return
+	}
 	path := r.source.path.Get()
 	original := w.refactorSources()
 	snap := w.goDocuments(tree)
@@ -190,6 +195,64 @@ func (w *workbench) previewGoRename() {
 			r.pending.Set(false)
 			if err != nil {
 				r.message.Set(w.goLanguageError(locales.For(w.cx), err))
+			} else if w.refactorCurrent(plan) {
+				r.preview.Set(plan)
+			} else {
+				r.message.Set(locales.SearchResultsChanged(w.cx))
+			}
+		})
+	}()
+}
+
+func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
+	tree := r.tree
+	if tree == nil || !tree.trusted.Get() {
+		r.message.Set(locales.ProjectRestricted(w.cx))
+		return
+	}
+	path := r.source.path.Get()
+	lang := r.source.fileType
+	original := w.refactorSources()
+	providers := w.matchingPluginRenameProviders(lang)
+	req := pluginapi.RenameProviderRequest{
+		Path:       path,
+		LanguageID: lang,
+		Line:       r.position.Line,
+		Column:     r.position.Column,
+		NewName:    newName,
+		Text:       r.source.text,
+	}
+	r.pending.Set(true)
+	r.preview.Set(nil)
+	r.message.Set("")
+	stale := func() bool {
+		return w.disposed || w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(tree.ctx, 15*time.Second)
+		defer cancel()
+		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackground(ctx, w.cx, false, stale, tree.root.Path, providers, req)
+		var fileEdits []workspace.FileEdits
+		if err == nil {
+			if hasReplace {
+				fileEdits = replaceEdits
+			} else {
+				fileEdits = augmentEdits
+			}
+		}
+		var plan *refactorPlan
+		if err == nil && len(fileEdits) > 0 {
+			plan, err = readRefactorPlan(ctx, tree.root, original, fileEdits, "")
+		}
+		w.cx.Post(func() {
+			if stale() {
+				return
+			}
+			r.pending.Set(false)
+			if err != nil {
+				r.message.Set(w.reason(err))
+			} else if plan == nil || len(plan.files) == 0 {
+				r.message.Set(locales.NoMatchingSymbols(w.cx))
 			} else if w.refactorCurrent(plan) {
 				r.preview.Set(plan)
 			} else {

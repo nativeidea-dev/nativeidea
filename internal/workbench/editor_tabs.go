@@ -80,12 +80,12 @@ func (w *workbench) newDocumentState(path, text, endings string) *document {
 	return &document{
 		text: text, path: core.NewSignal(cx, path),
 		encoding: encodingName, hasBOM: hasBOM,
-		nativeToASCII: prefs.NativeToASCII && strings.EqualFold(filepath.Ext(path), ".properties"),
-		endings:       core.NewSignal(cx, endings),
-		userReadOnly:  core.NewSignal(cx, false),
+		nativeToASCII:  prefs.NativeToASCII && strings.EqualFold(filepath.Ext(path), ".properties"),
+		endings:        core.NewSignal(cx, endings),
+		userReadOnly:   core.NewSignal(cx, false),
 		indentOverride: core.NewSignal[*codeStyleLanguage](cx, nil),
-		dirty:         core.NewSignal(cx, false),
-		saving: core.NewSignal(cx, false), conflict: core.NewSignal(cx, false),
+		dirty:          core.NewSignal(cx, false),
+		saving:         core.NewSignal(cx, false), conflict: core.NewSignal(cx, false),
 		message: core.NewSignal(cx, ""), reload: core.NewSignal(cx, uint64(0)), version: core.NewSignal(cx, uint64(1)),
 	}
 }
@@ -97,12 +97,12 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		caret: core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
 		editorFocus: core.NewSignal(cx, false),
 		pinned:      core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
-		viewChanged:       core.NewSignal(cx, uint64(0)),
-		selectionMatch:    core.NewSignal(cx, selectionMatchState{}),
-		dartClosingLabels: core.NewSignalFunc(cx, dartls.ClosingLabelSnapshot{}, dartls.EqualClosingLabelSnapshots),
-		find:              newEditorFindState(cx),
-		httpBlocks:        core.NewSignalFunc(cx, []workspace.HTTPRequestBlock(nil), nil),
-		graphqlSent:       core.NewSignalFunc(cx, []workspace.ByteRange(nil), slices.Equal),
+		viewChanged:        core.NewSignal(cx, uint64(0)),
+		selectionMatch:     core.NewSignal(cx, selectionMatchState{}),
+		dartClosingLabels:  core.NewSignalFunc(cx, dartls.ClosingLabelSnapshot{}, dartls.EqualClosingLabelSnapshots),
+		find:               newEditorFindState(cx),
+		httpBlocks:         core.NewSignalFunc(cx, []workspace.HTTPRequestBlock(nil), nil),
+		graphqlSent:        core.NewSignalFunc(cx, []workspace.ByteRange(nil), slices.Equal),
 		spelling:           core.NewSignalFunc(cx, spellingReport{}, nil),
 		annotations:        core.NewSignal(cx, false),
 		annotationHistory:  core.NewSignalFunc(cx, []gitAnnotationRevision(nil), slices.Equal),
@@ -356,6 +356,9 @@ func (w *workbench) insertTab(g *editorGroup, d *document, open editorOpening) *
 		w.activateOpenedFile(next, open)
 	}
 	w.enforceTabLimit(g)
+	if w.plugins != nil && len(w.documentTabs(d)) == 1 {
+		w.plugins.notifyWorkspaceDocumentOpened(next)
+	}
 	return next
 }
 
@@ -780,6 +783,9 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 			if tree := w.project.Get(); tree != nil && b.input != nil && b.input.terminal != nil && b.input.terminal.group.Get() == nil {
 				w.closeTerminal(tree, b.input.terminal)
 			}
+		}
+		if len(tabs) == 0 && w.plugins != nil {
+			w.plugins.notifyWorkspaceDocumentClosed(b)
 		}
 	}
 }

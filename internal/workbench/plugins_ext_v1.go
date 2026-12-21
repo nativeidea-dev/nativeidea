@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,14 +14,15 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
+	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nativeext"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
-	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
 
 const pluginProjectViewPrefix = "\x00plugin-pv:"
@@ -68,6 +71,35 @@ type pluginCompletionResolver struct {
 	cb        *nativeext.Callback
 }
 
+type pluginDefinitionProvider struct {
+	pluginID  string
+	id        string
+	languages []string
+	priority  int
+	cb        *nativeext.Callback
+}
+
+type pluginCompletionProvider struct {
+	pluginID     string
+	id           string
+	languages    []string
+	triggerChars []string
+	cb           *nativeext.Callback
+}
+
+type pluginCodeActionProvider struct {
+	pluginID  string
+	id        string
+	languages []string
+	kinds     []string
+	cb        *nativeext.Callback
+}
+
+type resolvedPluginCodeAction struct {
+	provider pluginCodeActionProvider
+	action   pluginapi.CodeAction
+}
+
 type pluginTimerEntry struct {
 	key      string
 	pluginID string
@@ -98,7 +130,8 @@ type pluginModalDialogState struct {
 }
 
 type pluginExtV1State struct {
-	revision *core.Signal[uint64]
+	revision      *core.Signal[uint64]
+	completionRev *core.Signal[uint64]
 
 	projectPanes        map[string]*pluginProjectViewPane
 	vcsCommands         map[string]pluginVCSBranchCommand
@@ -107,6 +140,9 @@ type pluginExtV1State struct {
 	buildHooks          map[string]pluginBuildHook
 	renameProviders     map[string]pluginRenameProvider
 	completionResolvers map[string]pluginCompletionResolver
+	definitionProviders map[string]pluginDefinitionProvider
+	completionProviders map[string]pluginCompletionProvider
+	codeActionProviders map[string]pluginCodeActionProvider
 
 	timerMu sync.Mutex
 	timers  map[string]*pluginTimerEntry
@@ -117,12 +153,16 @@ type pluginExtV1State struct {
 func newPluginExtV1State(cx *core.Scope) *pluginExtV1State {
 	return &pluginExtV1State{
 		revision:            core.NewSignal[uint64](cx, 0),
+		completionRev:       core.NewSignal[uint64](cx, 0),
 		projectPanes:        make(map[string]*pluginProjectViewPane),
 		vcsCommands:         make(map[string]pluginVCSBranchCommand),
 		lifecycleSubs:       make(map[uint64]pluginRunLifecycleSub),
 		buildHooks:          make(map[string]pluginBuildHook),
 		renameProviders:     make(map[string]pluginRenameProvider),
 		completionResolvers: make(map[string]pluginCompletionResolver),
+		definitionProviders: make(map[string]pluginDefinitionProvider),
+		completionProviders: make(map[string]pluginCompletionProvider),
+		codeActionProviders: make(map[string]pluginCodeActionProvider),
 		timers:              make(map[string]*pluginTimerEntry),
 		modalDialog:         core.NewSignal[*pluginModalDialogState](cx, nil),
 	}
@@ -139,7 +179,11 @@ func (s *pluginExtV1State) reset() {
 	s.buildHooks = make(map[string]pluginBuildHook)
 	s.renameProviders = make(map[string]pluginRenameProvider)
 	s.completionResolvers = make(map[string]pluginCompletionResolver)
+	s.definitionProviders = make(map[string]pluginDefinitionProvider)
+	s.completionProviders = make(map[string]pluginCompletionProvider)
+	s.codeActionProviders = make(map[string]pluginCodeActionProvider)
 	s.modalDialog.Set(nil)
+	s.completionRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.revision.Update(func(n uint64) uint64 { return n + 1 })
 }
 
@@ -405,6 +449,96 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 				languages: slices.Clone(payload.Languages),
 				cb:        cb,
 			}
+			ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceLanguages, pluginapi.MethodLanguagesRegisterDefinitionProvider, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterDefinitionProviderRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerDefinitionProvider payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			if payload.ID == "" || len(payload.Languages) == 0 || !req.HasCallback {
+				return nil, fmt.Errorf("definition provider requires id, languages, and callback")
+			}
+			key := req.ExtensionID + ":" + payload.ID
+			_, cb, err := sctx.BindHandle(func() {
+				delete(ext.definitionProviders, key)
+				ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+			})
+			if err != nil {
+				return nil, err
+			}
+			ext.definitionProviders[key] = pluginDefinitionProvider{
+				pluginID:  req.ExtensionID,
+				id:        payload.ID,
+				languages: slices.Clone(payload.Languages),
+				priority:  payload.Priority,
+				cb:        cb,
+			}
+			ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceLanguages, pluginapi.MethodLanguagesRegisterCompletionProvider, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterCompletionProviderRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerCompletionProvider payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			if payload.ID == "" || len(payload.Languages) == 0 || !req.HasCallback {
+				return nil, fmt.Errorf("completion provider requires id, languages, and callback")
+			}
+			key := req.ExtensionID + ":" + payload.ID
+			_, cb, err := sctx.BindHandle(func() {
+				delete(ext.completionProviders, key)
+				ext.completionRev.Update(func(n uint64) uint64 { return n + 1 })
+				ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+			})
+			if err != nil {
+				return nil, err
+			}
+			ext.completionProviders[key] = pluginCompletionProvider{
+				pluginID:     req.ExtensionID,
+				id:           payload.ID,
+				languages:    slices.Clone(payload.Languages),
+				triggerChars: slices.Clone(payload.TriggerCharacters),
+				cb:           cb,
+			}
+			ext.completionRev.Update(func(n uint64) uint64 { return n + 1 })
+			ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceLanguages, pluginapi.MethodLanguagesRegisterCodeActionProvider, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.RegisterCodeActionProviderRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid registerCodeActionProvider payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			if payload.ID == "" || len(payload.Languages) == 0 || !req.HasCallback {
+				return nil, fmt.Errorf("code action provider requires id, languages, and callback")
+			}
+			key := req.ExtensionID + ":" + payload.ID
+			_, cb, err := sctx.BindHandle(func() {
+				delete(ext.codeActionProviders, key)
+				ext.revision.Update(func(n uint64) uint64 { return n + 1 })
+			})
+			if err != nil {
+				return nil, err
+			}
+			ext.codeActionProviders[key] = pluginCodeActionProvider{
+				pluginID:  req.ExtensionID,
+				id:        payload.ID,
+				languages: slices.Clone(payload.Languages),
+				kinds:     slices.Clone(payload.Kinds),
+				cb:        cb,
+			}
+			ext.revision.Update(func(n uint64) uint64 { return n + 1 })
 			return nil, nil
 		})
 
@@ -866,6 +1000,699 @@ func (w *workbench) invokePluginCompletionResolve(req pluginapi.CompletionResolv
 	return pluginapi.CompletionResolveResponse{}, false
 }
 
+func pluginLanguageMatches(langs []string, languageID string) bool {
+	if len(langs) == 0 {
+		return false
+	}
+	edLang := editorLanguage(languageID)
+	for _, l := range langs {
+		trimmed := strings.TrimSpace(l)
+		if trimmed == "*" || strings.EqualFold(trimmed, languageID) || (edLang != "" && strings.EqualFold(trimmed, edLang)) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	pluginEngineCallbackInFlight atomic.Int32
+	pluginEngineCallbackMaxConc  atomic.Int32
+)
+
+// invokeCallbackWithContext enforces NSGo's nativeext engine-thread contract:
+// cb.Invoke MUST ONLY execute on the NSGo engine goroutine so Host.engineTID,
+// scheduler.Post, and unload/deactivation serialization remain intact.
+// When onEngine is false (background goroutine), the call is posted via cx.Post
+// and skipped if ctx/cx/stale expired before the engine goroutine runs it.
+// When onEngine is true (caller already on engine goroutine), it invokes directly
+// to avoid self-deadlocking on cx.Post.
+func invokeCallbackWithContext(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	cb *nativeext.Callback,
+	payload []byte,
+) ([]byte, error) {
+	if cb == nil {
+		return nil, nativeext.ErrInvalidHandle
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cx != nil && cx.Disposed() {
+		return nil, nativeext.ErrDisposed
+	}
+	runNow := func() ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if cx != nil && cx.Disposed() {
+			return nil, nativeext.ErrDisposed
+		}
+		if stale != nil && stale() {
+			return nil, context.Canceled
+		}
+		cur := pluginEngineCallbackInFlight.Add(1)
+		for {
+			prev := pluginEngineCallbackMaxConc.Load()
+			if cur <= prev || pluginEngineCallbackMaxConc.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer pluginEngineCallbackInFlight.Add(-1)
+		return cb.Invoke(payload)
+	}
+	if onEngine {
+		return runNow()
+	}
+	if cx == nil {
+		return nil, nativeext.ErrDisposed
+	}
+	type result struct {
+		out []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	cx.Post(func() {
+		out, err := runNow()
+		ch <- result{out: out, err: err}
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		return res.out, res.err
+	}
+}
+
+func (w *workbench) hasPluginRenameProviders(languageID string) bool {
+	return len(w.matchingPluginRenameProviders(languageID)) > 0
+}
+
+func (w *workbench) matchingPluginRenameProviders(languageID string) []pluginRenameProvider {
+	if w == nil || w.plugins == nil || w.plugins.ext == nil || len(w.plugins.ext.renameProviders) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(w.plugins.ext.renameProviders))
+	for k := range w.plugins.ext.renameProviders {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out []pluginRenameProvider
+	for _, k := range keys {
+		prov := w.plugins.ext.renameProviders[k]
+		if prov.cb != nil && pluginLanguageMatches(prov.languages, languageID) {
+			out = append(out, prov)
+		}
+	}
+	return out
+}
+
+func convertPluginLanguageEdits(projectRoot string, edits map[string][]pluginapi.LanguageTextEdit) ([]workspace.FileEdits, error) {
+	if len(edits) == 0 {
+		return nil, nil
+	}
+	rawPaths := make([]string, 0, len(edits))
+	for p := range edits {
+		rawPaths = append(rawPaths, p)
+	}
+	slices.Sort(rawPaths)
+
+	// Aggregate multiple input keys that normalize to the same project-relative file
+	// (e.g. a relative path and an absolute path referring to the same file).
+	byRel := make(map[string][]workspace.TextEdit, len(rawPaths))
+	var relOrder []string
+	for _, rawPath := range rawPaths {
+		rawEdits := edits[rawPath]
+		if len(rawEdits) == 0 {
+			continue
+		}
+		relSlash, err := normalizePluginProjectRelPath(projectRoot, rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid rename edit path %q: %w", rawPath, err)
+		}
+		if strings.EqualFold(strings.Split(relSlash, "/")[0], ".git") {
+			return nil, fmt.Errorf("refused to rename inside .git: %s", relSlash)
+		}
+		wsEdits := make([]workspace.TextEdit, 0, len(rawEdits))
+		for _, e := range rawEdits {
+			converted, err := validateLanguageTextEdit(relSlash, e)
+			if err != nil {
+				return nil, err
+			}
+			wsEdits = append(wsEdits, converted)
+		}
+		if _, exists := byRel[relSlash]; !exists {
+			relOrder = append(relOrder, relSlash)
+		}
+		byRel[relSlash] = append(byRel[relSlash], wsEdits...)
+	}
+	slices.Sort(relOrder)
+	grouped := make([]workspace.FileEdits, 0, len(relOrder))
+	for _, relSlash := range relOrder {
+		grouped = append(grouped, workspace.FileEdits{
+			Path:  filepath.FromSlash(relSlash),
+			Edits: byRel[relSlash],
+		})
+	}
+	return workspace.MergeFileEditsStrict(nil, grouped)
+}
+
+// invokePluginRenameProvidersBackground invokes matching rename providers safely
+// via the engine goroutine and separates default "replace" edits from "augment" edits.
+func invokePluginRenameProvidersBackground(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	projectRoot string,
+	providers []pluginRenameProvider,
+	req pluginapi.RenameProviderRequest,
+) (replaceEdits []workspace.FileEdits, augmentEdits []workspace.FileEdits, hasReplace bool, err error) {
+	if len(providers) == 0 {
+		return nil, nil, false, nil
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	for _, prov := range providers {
+		if ctx.Err() != nil {
+			break
+		}
+		out, callErr := invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		if callErr != nil || len(out) == 0 {
+			continue
+		}
+		var resp pluginapi.RenameProviderResponse
+		if json.Unmarshal(out, &resp) != nil || !resp.Handled || len(resp.Edits) == 0 {
+			continue
+		}
+		converted, convErr := convertPluginLanguageEdits(projectRoot, resp.Edits)
+		if convErr != nil {
+			return nil, nil, false, convErr
+		}
+		if len(converted) == 0 {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(resp.Mode), pluginapi.RenameModeAugment) {
+			augmentEdits, err = workspace.MergeFileEditsStrict(augmentEdits, converted)
+			if err != nil {
+				return nil, nil, false, err
+			}
+		} else if !hasReplace {
+			replaceEdits = converted
+			hasReplace = true
+		}
+	}
+	return replaceEdits, augmentEdits, hasReplace, nil
+}
+
+func (w *workbench) matchingPluginDefinitionProviders(languageID string) []pluginDefinitionProvider {
+	if w == nil || w.plugins == nil || w.plugins.ext == nil || len(w.plugins.ext.definitionProviders) == 0 {
+		return nil
+	}
+	var out []pluginDefinitionProvider
+	for _, prov := range w.plugins.ext.definitionProviders {
+		if prov.cb != nil && pluginLanguageMatches(prov.languages, languageID) {
+			out = append(out, prov)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b pluginDefinitionProvider) int {
+		if a.priority != b.priority {
+			if a.priority > b.priority {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(a.pluginID, b.pluginID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	return out
+}
+
+func invokePluginDefinitionProviders(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	projectRoot string,
+	externalRoots []string,
+	providers []pluginDefinitionProvider,
+	req pluginapi.DefinitionProviderRequest,
+) ([]workspace.SourceLocation, *baseeditor.Range, bool) {
+	if len(providers) == 0 {
+		return nil, nil, false
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, nil, false
+	}
+	var (
+		locations   []workspace.SourceLocation
+		sourceRange *baseeditor.Range
+		handled     bool
+	)
+	seen := make(map[workspace.SourceLocation]bool)
+	for _, prov := range providers {
+		if ctx.Err() != nil {
+			break
+		}
+		out, callErr := invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		if callErr != nil || len(out) == 0 {
+			continue
+		}
+		var resp pluginapi.DefinitionProviderResponse
+		if json.Unmarshal(out, &resp) != nil || !resp.Handled {
+			continue
+		}
+		handled = true
+		if sourceRange == nil && resp.SourceRange != nil {
+			r := baseeditor.Range{
+				Start: baseeditor.Position{Line: max(0, resp.SourceRange.Start.Line), Column: max(0, resp.SourceRange.Start.Column)},
+				End:   baseeditor.Position{Line: max(0, resp.SourceRange.End.Line), Column: max(0, resp.SourceRange.End.Column)},
+			}
+			if r.Start != r.End {
+				sourceRange = &r
+			}
+		}
+		for _, loc := range resp.Locations {
+			src, convErr := pluginEditorLocationToSourceWithRoots(projectRoot, externalRoots, loc)
+			if convErr != nil || seen[src] {
+				continue
+			}
+			seen[src] = true
+			locations = append(locations, src)
+		}
+	}
+	return locations, sourceRange, handled
+}
+
+func mergeSourceLocations(primary, extra []workspace.SourceLocation) []workspace.SourceLocation {
+	if len(extra) == 0 {
+		return primary
+	}
+	if len(primary) == 0 {
+		return extra
+	}
+	seen := make(map[workspace.SourceLocation]bool, len(primary)+len(extra))
+	out := make([]workspace.SourceLocation, 0, len(primary)+len(extra))
+	for _, loc := range primary {
+		if !seen[loc] {
+			seen[loc] = true
+			out = append(out, loc)
+		}
+	}
+	for _, loc := range extra {
+		if !seen[loc] {
+			seen[loc] = true
+			out = append(out, loc)
+		}
+	}
+	return out
+}
+
+func (w *workbench) hasPluginCompletionProviders(languageID string) bool {
+	if w != nil && w.plugins != nil && w.plugins.ext != nil && w.plugins.ext.completionRev != nil {
+		w.plugins.ext.completionRev.Get()
+	}
+	return len(w.matchingPluginCompletionProviders(languageID)) > 0
+}
+
+func (w *workbench) matchingPluginCompletionProviders(languageID string) []pluginCompletionProvider {
+	if w == nil || w.plugins == nil || w.plugins.ext == nil || len(w.plugins.ext.completionProviders) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(w.plugins.ext.completionProviders))
+	for k := range w.plugins.ext.completionProviders {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out []pluginCompletionProvider
+	for _, k := range keys {
+		prov := w.plugins.ext.completionProviders[k]
+		if prov.cb != nil && pluginLanguageMatches(prov.languages, languageID) {
+			out = append(out, prov)
+		}
+	}
+	return out
+}
+
+func (w *workbench) mergedCompletionTriggerChars(languageID string, base []string) []string {
+	if w != nil && w.plugins != nil && w.plugins.ext != nil && w.plugins.ext.completionRev != nil {
+		w.plugins.ext.completionRev.Get()
+	}
+	providers := w.matchingPluginCompletionProviders(languageID)
+	if len(providers) == 0 {
+		return base
+	}
+	out := slices.Clone(base)
+	for _, prov := range providers {
+		for _, ch := range prov.triggerChars {
+			if ch != "" && !slices.Contains(out, ch) {
+				out = append(out, ch)
+			}
+		}
+	}
+	return out
+}
+
+func completionItemAdditionalKey(item baseeditor.CompletionItem) string {
+	return item.Label + "\x00" + item.Detail + "\x00" + item.InsertText
+}
+
+func pluginCompletionTriggerKind(trigger baseeditor.CompletionTrigger) string {
+	switch trigger {
+	case baseeditor.CompletionInvoked:
+		return pluginapi.CompletionTriggerInvoked
+	case baseeditor.CompletionCharacter:
+		return pluginapi.CompletionTriggerCharacter
+	default:
+		return pluginapi.CompletionTriggerTyping
+	}
+}
+
+func pluginCompletionKind(kind string) baseeditor.CompletionKind {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "method":
+		return "method"
+	case "function":
+		return "function"
+	case "field", "property":
+		return "field"
+	case "variable":
+		return "variable"
+	case "constant":
+		return "constant"
+	case "class", "struct":
+		return "struct"
+	case "interface":
+		return "interface"
+	case "keyword":
+		return "keyword"
+	case "snippet":
+		return "snippet"
+	default:
+		return baseeditor.CompletionKind(strings.ToLower(strings.TrimSpace(kind)))
+	}
+}
+
+func invokePluginCompletionProviders(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	providers []pluginCompletionProvider,
+	req pluginapi.CompletionProviderRequest,
+	defaultRange baseeditor.Range,
+) ([]baseeditor.CompletionItem, map[string][]baseeditor.Edit) {
+	if len(providers) == 0 {
+		return nil, nil
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, nil
+	}
+	var out []baseeditor.CompletionItem
+	var additional map[string][]baseeditor.Edit
+	for _, prov := range providers {
+		if ctx.Err() != nil {
+			break
+		}
+		raw, callErr := invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		if callErr != nil || len(raw) == 0 {
+			continue
+		}
+		var resp pluginapi.CompletionProviderResponse
+		if json.Unmarshal(raw, &resp) != nil {
+			continue
+		}
+		for _, item := range resp.Items {
+			if strings.TrimSpace(item.Label) == "" {
+				continue
+			}
+			insertText := item.InsertText
+			if insertText == "" {
+				insertText = item.Label
+			}
+			rng := defaultRange
+			if item.ReplaceRange != nil {
+				rng = baseeditor.Range{
+					Start: baseeditor.Position{Line: max(0, item.ReplaceRange.Start.Line), Column: max(0, item.ReplaceRange.Start.Column)},
+					End:   baseeditor.Position{Line: max(0, item.ReplaceRange.End.Line), Column: max(0, item.ReplaceRange.End.Column)},
+				}
+			}
+			rCopy := rng
+			edItem := baseeditor.CompletionItem{
+				Label:         item.Label,
+				Detail:        item.Detail,
+				FilterText:    item.FilterText,
+				SortText:      item.SortText,
+				InsertText:    insertText,
+				Range:         &rCopy,
+				Kind:          pluginCompletionKind(item.Kind),
+				Documentation: item.Documentation,
+			}
+			if len(item.AdditionalEdits) > 0 {
+				var addList []baseeditor.Edit
+				valid := true
+				for _, ae := range item.AdditionalEdits {
+					converted, convErr := validateLanguageTextEdit(req.Path, ae)
+					if convErr != nil {
+						valid = false
+						break
+					}
+					addList = append(addList, baseeditor.Edit{
+						Range: baseeditor.Range{
+							Start: baseeditor.Position(converted.Start),
+							End:   baseeditor.Position(converted.End),
+						},
+						Text: converted.Text,
+					})
+				}
+				if valid && len(addList) > 0 {
+					if additional == nil {
+						additional = make(map[string][]baseeditor.Edit)
+					}
+					additional[completionItemAdditionalKey(edItem)] = addList
+				}
+			}
+			out = append(out, edItem)
+			if len(out) >= 200 {
+				return out, additional
+			}
+		}
+	}
+	return out, additional
+}
+
+func codeActionKindMatchesOnly(kind string, only []string) bool {
+	if len(only) == 0 {
+		return true
+	}
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		return false
+	}
+	for _, want := range only {
+		w := strings.ToLower(strings.TrimSpace(want))
+		if w == "" || k == w || strings.HasPrefix(k, w+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *workbench) matchingPluginCodeActionProviders(languageID string, only []string) []pluginCodeActionProvider {
+	if w == nil || w.plugins == nil || w.plugins.ext == nil || len(w.plugins.ext.codeActionProviders) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(w.plugins.ext.codeActionProviders))
+	for k := range w.plugins.ext.codeActionProviders {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out []pluginCodeActionProvider
+	for _, k := range keys {
+		prov := w.plugins.ext.codeActionProviders[k]
+		if prov.cb == nil || !pluginLanguageMatches(prov.languages, languageID) {
+			continue
+		}
+		if len(only) > 0 && len(prov.kinds) > 0 {
+			matched := false
+			for _, pk := range prov.kinds {
+				if codeActionKindMatchesOnly(pk, only) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, prov)
+	}
+	return out
+}
+
+func (w *workbench) pluginDiagnosticsInRange(tab *buffer, selection baseeditor.Range) []pluginapi.EditorDiagnostic {
+	if w == nil || tab == nil {
+		return nil
+	}
+	all := slices.Concat(w.editorProblems(tab), w.pluginProblems(tab.path.Get()))
+	if len(all) == 0 {
+		return nil
+	}
+	var out []pluginapi.EditorDiagnostic
+	for _, d := range all {
+		if comparePosition(d.Range.End, selection.Start) < 0 || comparePosition(d.Range.Start, selection.End) > 0 {
+			continue
+		}
+		sev := "info"
+		switch d.Severity {
+		case baseeditor.SeverityError:
+			sev = "error"
+		case baseeditor.SeverityWarning:
+			sev = "warning"
+		case baseeditor.SeverityHint:
+			sev = "hint"
+		}
+		out = append(out, pluginapi.EditorDiagnostic{
+			Range: pluginapi.EditorRange{
+				Start: pluginapi.EditorPosition{Line: d.Range.Start.Line, Column: d.Range.Start.Column},
+				End:   pluginapi.EditorPosition{Line: d.Range.End.Line, Column: d.Range.End.Column},
+			},
+			Severity: sev,
+			Source:   d.Source,
+			Code:     d.Code,
+			Message:  d.Message,
+		})
+	}
+	return out
+}
+
+func invokePluginCodeActionProviders(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	providers []pluginCodeActionProvider,
+	req pluginapi.CodeActionProviderRequest,
+	only []string,
+) []resolvedPluginCodeAction {
+	if len(providers) == 0 {
+		return nil
+	}
+	req.Phase = pluginapi.CodeActionPhaseProvide
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil
+	}
+	var out []resolvedPluginCodeAction
+	for _, prov := range providers {
+		if ctx.Err() != nil {
+			break
+		}
+		raw, callErr := invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		if callErr != nil || len(raw) == 0 {
+			continue
+		}
+		var resp pluginapi.CodeActionProviderResponse
+		if json.Unmarshal(raw, &resp) != nil {
+			continue
+		}
+		for _, act := range resp.Actions {
+			if strings.TrimSpace(act.Title) == "" {
+				continue
+			}
+			if len(only) > 0 && !codeActionKindMatchesOnly(act.Kind, only) {
+				continue
+			}
+			out = append(out, resolvedPluginCodeAction{provider: prov, action: act})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b resolvedPluginCodeAction) int {
+		if a.action.Preferred != b.action.Preferred {
+			if a.action.Preferred {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	return out
+}
+
+func (w *workbench) applyPluginCodeAction(tree *projectTree, tab *buffer, item resolvedPluginCodeAction) {
+	if w == nil || w.plugins == nil || tree == nil {
+		return
+	}
+	if item.action.Edit != nil && strings.TrimSpace(item.action.CommandPayload) == "" {
+		if _, err := w.plugins.applyPluginWorkspaceEdit(tree, item.action.Title, item.action.Edit.CreateFiles, item.action.Edit.Edits, false); err != nil {
+			w.fileError.Set(err.Error())
+		}
+		return
+	}
+	if item.provider.cb == nil || tab == nil {
+		return
+	}
+	sel := editorSelection(tab)
+	expectedVersion := tab.version.Get()
+	execReq := pluginapi.CodeActionProviderRequest{
+		Phase:      pluginapi.CodeActionPhaseExecute,
+		Path:       filepath.ToSlash(tab.path.Get()),
+		LanguageID: tab.fileType,
+		Version:    expectedVersion,
+		Range: pluginapi.EditorRange{
+			Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+			End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+		},
+		Text:           tab.text,
+		Diagnostics:    w.pluginDiagnosticsInRange(tab, sel),
+		ActionID:       item.action.ID,
+		CommandPayload: item.action.CommandPayload,
+	}
+	payload, err := json.Marshal(execReq)
+	if err != nil {
+		return
+	}
+	cb := item.provider.cb
+	parentCtx := tree.ctx
+	stale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != expectedVersion
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+		defer cancel()
+		raw, callErr := invokeCallbackWithContext(ctx, w.cx, false, stale, cb, payload)
+		var resp pluginapi.CodeActionProviderResponse
+		if callErr == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &resp)
+		}
+		w.cx.Post(func() {
+			if stale() {
+				return
+			}
+			if callErr != nil {
+				w.fileError.Set(callErr.Error())
+				return
+			}
+			if resp.ExecuteEdit != nil {
+				if _, applyErr := w.plugins.applyPluginWorkspaceEdit(tree, item.action.Title, resp.ExecuteEdit.CreateFiles, resp.ExecuteEdit.Edits, false); applyErr != nil {
+					w.fileError.Set(applyErr.Error())
+					return
+				}
+			}
+			if msg := strings.TrimSpace(resp.Message); msg != "" {
+				w.plugins.notifyPluginBalloon(icons.Info, item.action.Title, msg)
+			}
+		})
+	}()
+}
+
 // pluginModalDialogOverlay renders any active modal popup dialog opened via nativeidea.ui.v1.showModalDialog.
 func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -1208,7 +2035,7 @@ func (w *workbench) renderPluginSettingsFieldControl(
 			Children: []core.Node{
 				ui.Button{
 					TestID: fieldID + ".dec", Text: "-", Variant: ui.ButtonOutline,
-					Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 4},
+					Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 4},
 					OnPress: func() { writeVal(clamp(curNum() - step)) },
 				},
 				core.Text{
@@ -1218,7 +2045,7 @@ func (w *workbench) renderPluginSettingsFieldControl(
 				},
 				ui.Button{
 					TestID: fieldID + ".inc", Text: "+", Variant: ui.ButtonOutline,
-					Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 4},
+					Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 4},
 					OnPress: func() { writeVal(clamp(curNum() + step)) },
 				},
 			},

@@ -13,6 +13,11 @@ import (
 
 const definitionLinkCacheMax = 128
 
+type definitionHoverCacheEntry struct {
+	navigable bool
+	linkRange baseeditor.Range
+}
+
 func isDefinitionHoverModifier(os core.OS, mods core.Modifiers) bool {
 	if mods.Alt {
 		return false
@@ -30,9 +35,9 @@ func definitionHoverModifiers(cx *core.Scope) core.Modifiers {
 	return core.Modifiers{Control: true}
 }
 
-func (w *workbench) beginDefinitionHover(tab *buffer, version uint64, rng baseeditor.Range) (seq uint64, cached bool, navigable bool) {
+func (w *workbench) beginDefinitionHover(tab *buffer, version uint64, rng baseeditor.Range) (seq uint64, cached bool, navigable bool, linkRange baseeditor.Range) {
 	if tab == nil {
-		return 0, false, false
+		return 0, false, false, baseeditor.Range{}
 	}
 	tab.definitionLinkSeq++
 	seq = tab.definitionLinkSeq
@@ -41,14 +46,22 @@ func (w *workbench) beginDefinitionHover(tab *buffer, version uint64, rng baseed
 		tab.definitionLinkCache = nil
 	}
 	if tab.definitionLinkCache != nil {
-		if ok, found := tab.definitionLinkCache[rng]; found {
-			return seq, true, ok
+		if entry, found := tab.definitionLinkCache[rng]; found {
+			lr := entry.linkRange
+			if lr.Start == lr.End {
+				lr = rng
+			}
+			return seq, true, entry.navigable, lr
 		}
 	}
-	return seq, false, false
+	return seq, false, false, rng
 }
 
 func (w *workbench) cacheDefinitionHover(tab *buffer, version uint64, rng baseeditor.Range, navigable bool) {
+	w.cacheDefinitionHoverRange(tab, version, rng, rng, navigable)
+}
+
+func (w *workbench) cacheDefinitionHoverRange(tab *buffer, version uint64, keyRng, linkRng baseeditor.Range, navigable bool) {
 	if tab == nil || tab.version.GetUntracked() != version {
 		return
 	}
@@ -57,11 +70,14 @@ func (w *workbench) cacheDefinitionHover(tab *buffer, version uint64, rng baseed
 		tab.definitionLinkCache = nil
 	}
 	if tab.definitionLinkCache == nil {
-		tab.definitionLinkCache = make(map[baseeditor.Range]bool, 16)
+		tab.definitionLinkCache = make(map[baseeditor.Range]definitionHoverCacheEntry, 16)
 	} else if len(tab.definitionLinkCache) >= definitionLinkCacheMax {
 		clear(tab.definitionLinkCache)
 	}
-	tab.definitionLinkCache[rng] = navigable
+	if linkRng.Start == linkRng.End {
+		linkRng = keyRng
+	}
+	tab.definitionLinkCache[keyRng] = definitionHoverCacheEntry{navigable: navigable, linkRange: linkRng}
 }
 
 func (w *workbench) presentDefinitionLink(tab *buffer, requestID int, seq uint64, rng baseeditor.Range) {

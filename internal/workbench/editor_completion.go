@@ -2,9 +2,12 @@ package workbench
 
 import (
 	"cmp"
+	"context"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -12,16 +15,18 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 type editorCompletion struct {
-	position editor.Position
-	start    editor.Position
-	version  uint64
-	items    []editor.CompletionItem
+	position        editor.Position
+	start           editor.Position
+	version         uint64
+	items           []editor.CompletionItem
+	additionalEdits map[string][]editor.Edit
 }
 
 func (w *workbench) liveTemplateCompletion(b *buffer, request editor.CompletionRequest) {
@@ -36,7 +41,49 @@ func (w *workbench) liveTemplateCompletion(b *buffer, request editor.CompletionR
 	items = append(items, w.postfixCompletionItems(b, request)...)
 	items = append(items, w.webCompletionItems(b, request)...)
 	items = append(items, javaVariableNameCompletionItems(b, request)...)
-	w.showCompletions(b, request, sequence, prefs, items)
+
+	pluginProviders := w.matchingPluginCompletionProviders(b.fileType)
+	if len(pluginProviders) == 0 {
+		w.showCompletions(b, request, sequence, prefs, items)
+		return
+	}
+	tree := w.project.Get()
+	version := b.version.Get()
+	from := completionQueryStartPosition(b.text, request)
+	defaultRange := editor.Range{Start: from, End: request.Position}
+	pluginReq := pluginapi.CompletionProviderRequest{
+		Path:        filepath.ToSlash(b.path.Get()),
+		LanguageID:  b.fileType,
+		Version:     version,
+		Line:        request.Position.Line,
+		Column:      request.Position.Column,
+		Query:       request.Query,
+		TriggerKind: pluginCompletionTriggerKind(request.Trigger),
+		TriggerChar: request.Character,
+		Text:        b.text,
+	}
+	parentCtx := context.Background()
+	if tree != nil {
+		parentCtx = tree.ctx
+	}
+	stale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != b || b.version.Get() != version ||
+			b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != ""
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+		defer cancel()
+		pluginItems, pluginAddEdits := invokePluginCompletionProviders(ctx, w.cx, false, stale, pluginProviders, pluginReq, defaultRange)
+		w.cx.Post(func() {
+			if stale() {
+				return
+			}
+			combined := make([]editor.CompletionItem, 0, len(pluginItems)+len(items))
+			combined = append(combined, pluginItems...)
+			combined = append(combined, items...)
+			w.showCompletionsWithAdditional(b, request, sequence, prefs, combined, pluginAddEdits)
+		})
+	}()
 }
 
 func (w *workbench) beginCompletion(b *buffer, request editor.CompletionRequest) (uint64, completionPreferences, bool) {
@@ -50,6 +97,10 @@ func (w *workbench) beginCompletion(b *buffer, request editor.CompletionRequest)
 }
 
 func (w *workbench) showCompletions(b *buffer, request editor.CompletionRequest, sequence uint64, prefs completionPreferences, items []editor.CompletionItem) {
+	w.showCompletionsWithAdditional(b, request, sequence, prefs, items, nil)
+}
+
+func (w *workbench) showCompletionsWithAdditional(b *buffer, request editor.CompletionRequest, sequence uint64, prefs completionPreferences, items []editor.CompletionItem, additional map[string][]editor.Edit) {
 	if b.completionRequest != sequence || w.completionPreferences.Get() != prefs ||
 		b.caret.Get() != request.Position || !b.editorFocus.Get() || b.composing.Get() || w.openDialog.Get() != "" || w.settings != nil {
 		return
@@ -66,11 +117,11 @@ func (w *workbench) showCompletions(b *buffer, request editor.CompletionRequest,
 	}
 	sortCompletionItems(items, prefs.Alphabetical)
 	if request.Trigger == editor.CompletionInvoked && len(items) == 1 && !prefs.KeepSingle {
-		applyEditorCompletion(b, request.Position, items[0], prefs, "")
+		applyEditorCompletionWithAdditional(b, request.Position, items[0], prefs, "", additional[completionItemAdditionalKey(items[0])])
 		return
 	}
 	start := completionQueryStartPosition(b.text, request)
-	b.completion.Set(&editorCompletion{position: request.Position, start: start, version: b.version.Get(), items: items})
+	b.completion.Set(&editorCompletion{position: request.Position, start: start, version: b.version.Get(), items: items, additionalEdits: additional})
 }
 
 func completionQueryStartPosition(text string, request editor.CompletionRequest) editor.Position {
@@ -131,6 +182,14 @@ func sortCompletionItems(items []editor.CompletionItem, alphabetically bool) {
 }
 
 func applyEditorCompletion(b *buffer, position editor.Position, item editor.CompletionItem, prefs completionPreferences, typed string) {
+	var addEdits []editor.Edit
+	if cur := b.completion.GetUntracked(); cur != nil && len(cur.additionalEdits) > 0 {
+		addEdits = cur.additionalEdits[completionItemAdditionalKey(item)]
+	}
+	applyEditorCompletionWithAdditional(b, position, item, prefs, typed, addEdits)
+}
+
+func applyEditorCompletionWithAdditional(b *buffer, position editor.Position, item editor.CompletionItem, prefs completionPreferences, typed string, addEdits []editor.Edit) {
 	if templateID, ok := strings.CutPrefix(item.InsertText, postfixCompletionPrefix); ok && b.owner != nil {
 		b.owner.expandPostfixCompletion(b, templateID, position)
 		return
@@ -168,10 +227,22 @@ func applyEditorCompletion(b *buffer, position editor.Position, item editor.Comp
 	if inside {
 		insertAt--
 	}
+	primaryEdit := editor.Edit{Range: *item.Range, Text: insert[:insertAt] + typed + insert[insertAt:]}
+	allEdits := make([]editor.Edit, 0, 1+len(addEdits))
+	allEdits = append(allEdits, primaryEdit)
+	deltaBefore := 0
+	for _, ae := range addEdits {
+		aeStart := index.Offset(workspace.Position(ae.Range.Start))
+		aeEnd := index.Offset(workspace.Position(ae.Range.End))
+		if aeEnd <= start {
+			deltaBefore += len(ae.Text) - (aeEnd - aeStart)
+		}
+		allEdits = append(allEdits, ae)
+	}
 	b.completion.Set(nil)
 	b.ref.HideCompletions()
-	b.ref.Edit([]editor.Edit{{Range: *item.Range, Text: insert[:insertAt] + typed + insert[insertAt:]}})
-	caret := editor.Position(workspace.IndexText(b.text).Position(start + insertAt + len(typed)))
+	b.ref.Edit(allEdits)
+	caret := editor.Position(workspace.IndexText(b.text).Position(max(0, start+deltaBefore+insertAt+len(typed))))
 	b.ref.SetSelections([]editor.Selection{{Anchor: caret, Head: caret}})
 }
 

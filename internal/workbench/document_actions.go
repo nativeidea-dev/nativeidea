@@ -273,6 +273,9 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 					w.refreshGitStatus(tree)
 					if !asCopy && !b.dirty.Get() {
 						w.notifyLSPSaved(tree, b)
+						if w.plugins != nil {
+							w.plugins.notifyWorkspaceDocumentSaved(b)
+						}
 						deployment := w.effectiveDeploymentSettings(tree.root.Path)
 						if deployment.AutoUpload == workspace.AutoUploadAlways || deployment.AutoUpload == workspace.AutoUploadOnExplicitSave && !automatic {
 							if serverID := w.deploymentDefaultServerID(deployment); serverID != "" {
