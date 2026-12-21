@@ -66,8 +66,14 @@ func (d *settingsDialog) pageReset() settingsReset {
 	}
 	if editorColorSchemePageIsSubpage(page) {
 		return settingsReset{
-			pending: func() bool { return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) },
-			discard: func() { d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes)) },
+			pending: func() bool {
+				return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) ||
+					d.editorHighlight.Get() != d.savedEditorHighlight
+			},
+			discard: func() {
+				d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes))
+				d.editorHighlight.Set(d.savedEditorHighlight)
+			},
 		}
 	}
 	if strings.HasPrefix(page, codeStyleLanguagePagePrefix) {
@@ -273,7 +279,15 @@ func (d *settingsDialog) pageReset() settingsReset {
 			},
 		}
 	case terminalSettingsPage:
-		return settingsDraftReset(d.terminal, &d.savedTerminal)
+		return settingsReset{
+			pending: func() bool { return d.terminal.Get().dirty(d.savedTerminal) },
+			discard: func() {
+				scope := d.terminal.Get().projectScope
+				saved := d.savedTerminal
+				saved.projectScope = scope
+				d.terminal.Set(saved)
+			},
+		}
 	case consoleSettingsPage:
 		return settingsReset{
 			pending: func() bool { return d.console.Get().dirty(d.savedConsole) },

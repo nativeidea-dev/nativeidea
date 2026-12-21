@@ -951,9 +951,15 @@ func (w *workbench) updateStatusText(tr locales.Messages, st updateState) string
 func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	sourceOptions := []func() string{tr.SettingsUpdatesAutomatic, tr.SettingsUpdatesGitHub, tr.SettingsUpdatesCNB}
-	channelOptions := []func() string{tr.SettingsUpdatesChannelStable, tr.SettingsUpdatesChannelBeta, tr.SettingsUpdatesChannelNightly}
+	channelValues := []updateChannel{updateChannelStable, updateChannelNightly}
+	channelOptions := []func() string{tr.SettingsUpdatesChannelStable, tr.SettingsUpdatesChannelNightly}
 	checkedSource := func() int { return int(d.updates.Get().Source) }
-	checkedChannel := func() int { return int(d.updates.Get().Channel) }
+	checkedChannel := func() int {
+		if d.updates.Get().Channel == updateChannelNightly {
+			return 1
+		}
+		return 0
+	}
 	stateSig := w.updateSession.state
 
 	checkBusy := func() bool {
@@ -1206,18 +1212,34 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 					d.updates.Update(func(p updatePreferences) updatePreferences { p.AutoCheck = value; return p })
 				}),
 			tr.SettingsUpdatesAutoCheckHint),
-		labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesSource), w.welcomeSelect(cx, welcomePicker{
-			id: "settings.updates.source", label: tr.SettingsUpdatesSource, options: sourceOptions, minWidth: 190,
-			selected: checkedSource, choose: func(index int) {
-				d.updates.Update(func(p updatePreferences) updatePreferences { p.Source = updateSource(index); return p })
-			},
-		})),
-		labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesChannel), w.welcomeSelect(cx, welcomePicker{
-			id: "settings.updates.channel", label: tr.SettingsUpdatesChannel, options: channelOptions, minWidth: 190,
-			selected: checkedChannel, choose: func(index int) {
-				d.updates.Update(func(p updatePreferences) updatePreferences { p.Channel = updateChannel(index); return p })
-			},
-		})),
+		labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesChannel),
+			core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+				w.welcomeSelect(cx, welcomePicker{
+					id: "settings.updates.channel", label: tr.SettingsUpdatesChannel, options: channelOptions, minWidth: 190,
+					selected: checkedChannel, choose: func(index int) {
+						d.updates.Update(func(p updatePreferences) updatePreferences { p.Channel = channelValues[index]; return p })
+					},
+				}),
+				core.Text{
+					ContentFunc: tr.SettingsUpdatesChannelHint,
+					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16},
+					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				},
+			}}),
+		labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesSource),
+			core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+				w.welcomeSelect(cx, welcomePicker{
+					id: "settings.updates.source", label: tr.SettingsUpdatesSource, options: sourceOptions, minWidth: 190,
+					selected: checkedSource, choose: func(index int) {
+						d.updates.Update(func(p updatePreferences) updatePreferences { p.Source = updateSource(index); return p })
+					},
+				}),
+				core.Text{
+					ContentFunc: tr.SettingsUpdatesSourceHint,
+					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16},
+					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				},
+			}}),
 		settingsSearchRow(cx, tr.SettingsUpdatesLastChecked, labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesLastChecked),
 			core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap}), Children: []core.Node{
 				ui.Button{

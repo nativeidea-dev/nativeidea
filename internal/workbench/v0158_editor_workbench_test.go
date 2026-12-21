@@ -350,16 +350,16 @@ func TestV0158SettingsSyncPage(t *testing.T) {
 	})
 
 	s := openSettingsPage(t, app, "Settings Sync")
-	s.WaitFor("id:settings.sync.enabled", uiWait)
-	s.Press("id:settings.sync.enabled")
+	s.WaitFor("id:settings.sync.repoUrl", uiWait)
 	s.Type("id:settings.sync.repoUrl", bare)
+	s.WaitFor("id:settings.sync.syncHint", uiWait)
 	s.Press("id:settings.apply")
 	s.Press("id:settings.sync.syncNow")
 	s.WaitUntil(uiWait, func() bool {
 		return s.Exists("id:settings.sync.status") && strings.Contains(s.Find("id:settings.sync.status").Text, "Synced")
 	})
-	s.WaitUntil(uiWait, func() bool {
-		return s.Exists("id:settings.sync.lastSynced") && s.Find("id:settings.sync.lastSynced").Text != "Never"
+	app.WaitUntil(uiWait, func() bool {
+		return w.settingsSyncLastAt.Get() > 0
 	})
 
 	// Confirm secret token was excluded from the synced Git repository.

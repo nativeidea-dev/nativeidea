@@ -5,12 +5,17 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -29,7 +34,7 @@ type terminalPreferences struct {
 	OSC52Clipboard, RightClickPaste                bool
 	DisableRunCommandsUsingIDE                     bool
 	AppTitleAsTabName                              string // "", "running", "always", "off"
-	MaxFPS                                         int    // 0 (auto/60), 30, 60, 120, -1 (unlimited)
+	MaxFPS                                         int    // 0 (unlimited), 60, 30, 15, 10, 5
 	CursorBlink                                    bool
 	NoLinkHighlight, OptionAsMeta                  bool
 	Cursor                                         terminal.CursorStyle
@@ -37,9 +42,9 @@ type terminalPreferences struct {
 
 func (p terminalPreferences) lineHeight() float64 {
 	if p.LineHeight <= 0 {
-		return 1.2
+		return 1.0
 	}
-	return min(3.0, max(0.8, p.LineHeight))
+	return min(3.0, max(0.5, p.LineHeight))
 }
 
 func (p terminalPreferences) columnWidth() float64 {
@@ -58,19 +63,42 @@ func (p terminalPreferences) appTitleAsTabName() string {
 	}
 }
 
+func (p terminalPreferences) maxFPSOptionIndex() int {
+	switch p.MaxFPS {
+	case 60:
+		return 1
+	case 30:
+		return 2
+	case 15:
+		return 3
+	case 10:
+		return 4
+	case 5:
+		return 5
+	default:
+		// 0 (default) and legacy -1 both represent Unlimited.
+		return 0
+	}
+}
+
 type terminalProjectPreferences struct {
 	Directory   string
 	Environment string
 }
 
 type terminalSettings struct {
-	application terminalPreferences
-	project     terminalProjectPreferences
+	application  terminalPreferences
+	project      terminalProjectPreferences
+	projectScope bool
+}
+
+func (s terminalSettings) dirty(saved terminalSettings) bool {
+	return s.application != saved.application || s.project != saved.project
 }
 
 var defaultTerminalPreferences = terminalPreferences{
 	UseEditorFont: true, FontSize: bodySize, CloseOnExit: true, MouseReporting: true,
-	AudibleBell: true, OverrideIDEShortcuts: true, PasteOnMiddle: true, CursorBlink: true,
+	AudibleBell: true, OverrideIDEShortcuts: true, OSC52Clipboard: true, PasteOnMiddle: true, CursorBlink: true,
 }
 
 // UnmarshalJSON keeps preferences written before a setting was introduced
@@ -96,7 +124,7 @@ func (p terminalPreferences) font(editor editorFontPreferences) core.Font {
 		}
 		return core.Font{Family: editor.fontFamily(), Size: core.Points(editor.Size), Weight: core.FontWeight(editor.MainWeight)}
 	}
-	size = min(72, max(8, p.FontSize))
+	size = min(72, max(6, p.FontSize))
 	if strings.TrimSpace(p.FontFamily) != "" {
 		family = strings.TrimSpace(p.FontFamily)
 	}
@@ -104,6 +132,42 @@ func (p terminalPreferences) font(editor editorFontPreferences) core.Font {
 		family += ", " + fallback
 	}
 	return core.Font{Family: family, Size: core.Points(size)}
+}
+
+type terminalEnvRow struct {
+	Name  string
+	Value string
+}
+
+func parseTerminalEnvRows(raw string) []terminalEnvRow {
+	if raw == "" {
+		return nil
+	}
+	var rows []terminalEnvRow
+	for line := range strings.SplitSeq(raw, "\n") {
+		trimmed := strings.TrimSuffix(line, "\r")
+		if trimmed == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			rows = append(rows, terminalEnvRow{Name: trimmed})
+			continue
+		}
+		rows = append(rows, terminalEnvRow{Name: name, Value: value})
+	}
+	return rows
+}
+
+func formatTerminalEnvRows(rows []terminalEnvRow) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(rows))
+	for _, row := range rows {
+		lines = append(lines, row.Name+"="+row.Value)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (p terminalProjectPreferences) environment() []string {
@@ -115,6 +179,13 @@ func (p terminalProjectPreferences) environment() []string {
 		}
 	}
 	return pairs
+}
+
+func quoteShellPath(path string) string {
+	if strings.ContainsAny(path, " \t\"'") {
+		return strconv.Quote(path)
+	}
+	return path
 }
 
 func (w *workbench) applyTerminalSettings(d *settingsDialog) error {
@@ -154,65 +225,270 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 	edit := func(fn func(*terminalPreferences)) {
 		d.terminal.Update(func(p terminalSettings) terminalSettings { fn(&p.application); return p })
 	}
-	checkbox := func(id string, label func() string, flag func(*terminalPreferences) *bool) core.Node {
-		return welcomeCheckbox(cx, "settings.terminal."+id, label, func() bool {
+	checkbox := func(id string, label func() string, flag func(*terminalPreferences) *bool) base.Checkbox {
+		return settingsCheckbox(cx, "settings.terminal."+id, label, func() bool {
 			p := d.terminal.Get().application
 			return *flag(&p)
 		}, func(value bool) { edit(func(p *terminalPreferences) { *flag(p) = value }) })
 	}
-	text := func(id string, label, placeholder func() string, value func() string, set func(string), off func() bool) core.Node {
-		return labeledField(150, label, core.Input{TestID: "settings.terminal." + id, LabelFunc: label, PlaceholderFunc: placeholder,
-			Value: value, OnChange: set, Disabled: off, NoAutoCorrect: true,
-			Style: core.Style{Width: core.Pt(320), MaxWidth: core.Pct(100), Height: core.Pt(28), FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
-				Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
-			StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-		})
-	}
-	appText := func(id string, label, placeholder func() string, field func(*terminalPreferences) *string, off func() bool) core.Node {
-		return text(id, label, placeholder, func() string {
-			p := d.terminal.Get().application
-			return *field(&p)
-		}, func(value string) { edit(func(p *terminalPreferences) { *field(p) = value }) }, off)
+	hintText := func(label func() string) core.Node {
+		return core.Text{
+			ContentFunc: label,
+			Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), LineHeight: 16},
+			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		}
 	}
 	editorFont := func() bool { return d.terminal.Get().application.UseEditorFont }
 	readProject := func() terminalProjectPreferences { return d.terminal.Get().project }
 	editProject := func(fn func(*terminalProjectPreferences)) {
 		d.terminal.Update(func(p terminalSettings) terminalSettings { fn(&p.project); return p })
 	}
-	var fields []core.Node
-	if d.projectRoot != "" {
-		fields = append(fields, settingsSectionTitle(cx, tr.SettingsProject),
-			text("directory", tr.SettingsTerminalDirectory, tr.SettingsTerminalProjectRoot,
-				func() string { return readProject().Directory },
-				func(value string) { editProject(func(p *terminalProjectPreferences) { p.Directory = value }) }, nil),
-			labeledField(150, tr.SettingsTerminalEnvironment, core.Input{
-				TestID: "settings.terminal.environment", LabelFunc: tr.SettingsTerminalEnvironment,
-				Placeholder: "NAME=value", Multiline: true, NoAutoCorrect: true,
-				Value: func() string { return readProject().Environment }, OnChange: func(value string) {
-					editProject(func(p *terminalProjectPreferences) { p.Environment = value })
-				},
-				Style: core.Style{Width: core.Pt(320), MaxWidth: core.Pct(100), MinHeight: core.Pt(76), FlexShrink: core.Shrink(1),
-					Padding: core.All(8), CornerRadius: 4, BorderWidth: 1, FontFamily: codeFont},
-				StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-			}))
-	}
-	shapes := []terminal.CursorStyle{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar}
-	cursor := w.welcomeSelect(cx, welcomePicker{
-		id: "settings.terminal.cursor", label: tr.SettingsTerminalCursor, minWidth: 180,
-		options: []func() string{tr.SettingsTerminalBlock, tr.SettingsTerminalUnderline, tr.SettingsTerminalVertical},
-		selected: func() int {
-			for index, shape := range shapes {
-				if d.terminal.Get().application.Cursor == shape {
-					return index
-				}
+
+	// Load installed shells off the UI goroutine.
+	shells := core.NewSignalFunc(cx, []string(nil), slices.Equal)
+	go func() {
+		detected := workspace.TerminalShells()
+		cx.Post(func() {
+			if w.settings == d {
+				shells.Set(detected)
 			}
-			return 0
+		})
+	}()
+
+	// Project Settings: Start directory + 2-column Environment variables table.
+	startDirInput := core.Input{
+		TestID:          "settings.terminal.directory",
+		LabelFunc:       tr.SettingsTerminalDirectory,
+		PlaceholderFunc: tr.SettingsTerminalProjectRoot,
+		NoAutoCorrect:   true,
+		Value:           func() string { return readProject().Directory },
+		OnChange:        func(value string) { editProject(func(p *terminalProjectPreferences) { p.Directory = value }) },
+		Style: core.Style{
+			Width: core.Pt(340), MaxWidth: core.Pct(100), Height: core.Pt(28),
+			FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+			Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1, FontFamily: codeFont,
 		},
-		choose: func(index int) { edit(func(p *terminalPreferences) { p.Cursor = shapes[index] }) },
+		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	}
+	startDirField := labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalDirectory),
+		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+			startDirInput,
+			hintText(tr.SettingsTerminalDirectoryHint),
+		}})
+
+	envSelected := core.NewSignal(cx, -1)
+	envRows := func() []terminalEnvRow { return parseTerminalEnvRows(readProject().Environment) }
+	envRowCount := core.NewSignal(cx, len(parseTerminalEnvRows(d.terminal.GetUntracked().project.Environment)))
+	cx.Effect(func() {
+		n := len(envRows())
+		if envRowCount.Get() != n {
+			envRowCount.Set(n)
+		}
+		if idx := envSelected.Get(); idx >= n {
+			envSelected.Set(n - 1)
+		}
 	})
+	setEnvRows := func(rows []terminalEnvRow) {
+		editProject(func(p *terminalProjectPreferences) { p.Environment = formatTerminalEnvRows(rows) })
+	}
+	addEnvRow := func() {
+		rows := append(envRows(), terminalEnvRow{})
+		setEnvRows(rows)
+		envRowCount.Set(len(rows))
+		envSelected.Set(len(rows) - 1)
+	}
+	removeEnvRow := func() {
+		rows := envRows()
+		idx := envSelected.Get()
+		if idx < 0 || idx >= len(rows) {
+			return
+		}
+		rows = slices.Delete(rows, idx, idx+1)
+		setEnvRows(rows)
+		envRowCount.Set(len(rows))
+		if len(rows) == 0 {
+			envSelected.Set(-1)
+		} else {
+			envSelected.Set(min(idx, len(rows)-1))
+		}
+	}
+	envRemoveBtn := iconButton(cx, "settings.terminal.environment.remove", tr.RemoveConfiguration, icons.Minus, 22, removeEnvRow)
+	envRemoveBtn.Disabled = func() bool {
+		idx := envSelected.Get()
+		return idx < 0 || idx >= envRowCount.Get()
+	}
+	envBorder := func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }
+	envTable := core.View{
+		TestID: "settings.terminal.environment",
+		Style: core.Style{
+			Width: core.Pt(520), MaxWidth: core.Pct(100), AlignSelf: core.AlignStretch,
+			BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden,
+		},
+		StyleFunc: envBorder,
+		Children: []core.Node{
+			core.View{
+				Role:      core.RoleToolbar,
+				LabelFunc: tr.SettingsTerminalEnvironment,
+				Style:     row.Merge(core.Style{Gap: 2, Padding: core.Symmetric(2, 4), Borders: core.Edges{Bottom: 1}}),
+				StyleFunc: envBorder,
+				Children: []core.Node{
+					iconButton(cx, "settings.terminal.environment.add", tr.AddConfiguration, icons.Plus, 22, addEnvRow),
+					envRemoveBtn,
+				},
+			},
+			core.View{
+				Role:  core.RoleRow,
+				Style: row.Merge(core.Style{Height: core.Pt(24), Borders: core.Edges{Bottom: 1}}),
+				StyleFunc: func() core.Style {
+					return envBorder().Merge(core.Style{Background: role(cx, "field")()})
+				},
+				Children: []core.Node{
+					core.Text{
+						Role: core.RoleColumnHeader, ContentFunc: tr.SettingsTerminalEnvName,
+						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
+						StyleFunc: ui.Colored(role(cx, "textMuted")),
+					},
+					core.Text{
+						Role: core.RoleColumnHeader, ContentFunc: tr.SettingsTerminalEnvValue,
+						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
+						StyleFunc: ui.Colored(role(cx, "textMuted")),
+					},
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				count := envRowCount.Get()
+				if count == 0 {
+					return core.Text{
+						TestID:      "settings.terminal.environment.empty",
+						ContentFunc: tr.SettingsTerminalEnvEmpty,
+						Style:       core.Style{Padding: core.Symmetric(8, 10), TextAlign: core.TextAlignCenter, FontSize: labelSize},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					}
+				}
+				nodes := make([]core.Node, 0, count)
+				for i := range count {
+					idx := i
+					isSelected := func() bool { return envSelected.Get() == idx }
+					nameInput := core.Input{
+						TestID:        "settings.terminal.environment.row." + strconv.Itoa(idx) + ".name",
+						LabelFunc:     tr.SettingsTerminalEnvName,
+						Placeholder:   "NAME",
+						NoAutoCorrect: true,
+						Value: func() string {
+							r := envRows()
+							if idx < len(r) {
+								return r[idx].Name
+							}
+							return ""
+						},
+						OnFocus: func() { envSelected.Set(idx) },
+						OnChange: func(v string) {
+							r := envRows()
+							if idx < len(r) {
+								r[idx].Name = v
+								setEnvRows(r)
+							}
+						},
+						Style: core.Style{
+							FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Height: core.Pt(24),
+							Padding: core.Symmetric(0, 6), CornerRadius: 3, BorderWidth: 1, FontFamily: codeFont,
+						},
+						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+					}
+					valueInput := core.Input{
+						TestID:        "settings.terminal.environment.row." + strconv.Itoa(idx) + ".value",
+						LabelFunc:     tr.SettingsTerminalEnvValue,
+						Placeholder:   "value",
+						NoAutoCorrect: true,
+						Value: func() string {
+							r := envRows()
+							if idx < len(r) {
+								return r[idx].Value
+							}
+							return ""
+						},
+						OnFocus: func() { envSelected.Set(idx) },
+						OnChange: func(v string) {
+							r := envRows()
+							if idx < len(r) {
+								r[idx].Value = v
+								setEnvRows(r)
+							}
+						},
+						Style: core.Style{
+							FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Height: core.Pt(24),
+							Padding: core.Symmetric(0, 6), CornerRadius: 3, BorderWidth: 1, FontFamily: codeFont,
+						},
+						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+					}
+					nodes = append(nodes, core.View{
+						TestID:        "settings.terminal.environment.row." + strconv.Itoa(idx),
+						Role:          core.RoleRow,
+						Selected:      isSelected,
+						SelectionItem: func() bool { return true },
+						OnPress:       func(core.PressEvent) { envSelected.Set(idx) },
+						Style:         row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(3, 6)}),
+						StyleFunc: func() core.Style {
+							return core.Style{
+								Hover:        &core.Style{Background: role(cx, "treeHover")()},
+								AriaSelected: &core.Style{Background: role(cx, "selection")()},
+							}
+						},
+						Children: []core.Node{nameInput, valueInput},
+					})
+				}
+				return core.View{Style: core.Style{Direction: core.Column}, Children: nodes}
+			}),
+		},
+	}
+	envSection := core.View{
+		Style: core.Style{Direction: core.Column, Gap: 4, AlignSelf: core.AlignStretch, MaxWidth: core.Pt(560)},
+		Children: []core.Node{
+			settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsTerminalEnvironment)),
+			envTable,
+			hintText(tr.SettingsTerminalEnvironmentHint),
+		},
+	}
+
+	// Font section: Use editor font + link, 2-col families, 3-col metrics.
+	editorFontLink := base.Button{
+		TestID: "settings.terminal.editorFontLink",
+		Role:   core.RoleLink,
+		LabelFunc: func() string {
+			return tr.EditorSettings() + " › " + tr.SettingsEditorFont()
+		},
+		OnPress: func(core.PressEvent) {
+			d.navigation.selectPage(editorFontPage)
+		},
+		Style: core.Style{MinHeight: core.Pt(18)},
+		StyleFunc: func() core.Style {
+			return core.Style{Color: role(cx, "link")(), Hover: &core.Style{Color: role(cx, "strong")()}}
+		},
+		Children: []core.Node{core.Text{
+			ContentFunc: func() string { return tr.EditorSettings() + " › " + tr.SettingsEditorFont() },
+			Style:       core.Style{FontSize: labelSize},
+		}},
+	}
+	useEditorRow := core.View{
+		Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter}),
+		Children: []core.Node{
+			checkbox("editorFont", tr.SettingsTerminalUseEditorFont, func(p *terminalPreferences) *bool { return &p.UseEditorFont }),
+			core.Text{ContentFunc: tr.SettingsTerminalConfiguredIn, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			editorFontLink,
+		},
+	}
+
 	families, loading, refresh := newSettingsFontCatalog(cx)
 	fontPicker := settingsFontFamilyControlWithPlaceholder(cx, "settings.terminal.font", tr.SettingsTerminalFont, func() string { return codeFont },
-		func() string { return d.terminal.Get().application.FontFamily },
+		func() string {
+			if editorFont() {
+				if ef := strings.TrimSpace(d.editorFont.Get().value().Family); ef != "" {
+					return ef
+				}
+				return codeFont
+			}
+			return d.terminal.Get().application.FontFamily
+		},
 		func(text string) { edit(func(p *terminalPreferences) { p.FontFamily = text }) },
 		func() []editorFontFamily {
 			available := families.Get()
@@ -224,29 +500,146 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 	onlyMono := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.terminal.mono", tr.SettingsEditorOnlyMonospaced,
 		func() bool { return !d.terminal.Get().application.FontProportional },
 		func(on bool) { edit(func(p *terminalPreferences) { p.FontProportional = !on }) }), editorFont)
-	fallbackPicker := settingsFontFamilyControl(cx, "settings.terminal.fallback", tr.SettingsFallbackFont,
+	fallbackPicker := settingsFontFamilyControlWithPlaceholder(cx, "settings.terminal.fallback", tr.SettingsFallbackFont,
+		func() string {
+			if editorFont() {
+				if fb := strings.TrimSpace(d.editorFont.Get().value().Fallback); fb != "" {
+					return fb
+				}
+			}
+			return tr.SettingsNone()
+		},
 		func() string { return d.terminal.Get().application.FontFallback },
 		func(text string) { edit(func(p *terminalPreferences) { p.FontFallback = text }) },
-		families.Get, true, func() bool { return false }, loading.Get, refresh)
+		families.Get, func() bool { return false }, loading.Get, refresh)
+
+	fontFamiliesRow := core.View{
+		Style: row.Merge(core.Style{Gap: 20, Wrap: core.Wrap, AlignItems: core.AlignStart, AlignSelf: core.AlignStretch}),
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(240), FlexGrow: 1, FlexBasis: core.Pt(240)},
+				Children: []core.Node{
+					settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsTerminalFont)),
+					fontPicker,
+					onlyMono,
+				},
+			},
+			core.View{
+				Style: core.Style{Direction: core.Column, Gap: 4, MinWidth: core.Pt(240), FlexGrow: 1, FlexBasis: core.Pt(240)},
+				Children: []core.Node{
+					settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsFallbackFont)),
+					fallbackPicker,
+					hintText(tr.SettingsTerminalFallbackFontHint),
+				},
+			},
+		},
+	}
+
 	fontSizeControl := core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-		settingsInteger(cx, "settings.terminal.fontSize", tr.SettingsEditorFontSize, 8, 72,
-			func() int { return d.terminal.Get().application.FontSize }, func(value int) { edit(func(p *terminalPreferences) { p.FontSize = value }) }, editorFont),
+		settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsEditorFontSize)),
+		settingsInteger(cx, "settings.terminal.fontSize", tr.SettingsEditorFontSize, 6, 72,
+			func() int {
+				if editorFont() {
+					return d.editorFont.Get().value().Size
+				}
+				return d.terminal.Get().application.FontSize
+			},
+			func(value int) { edit(func(p *terminalPreferences) { p.FontSize = value }) }, editorFont),
 		core.Text{Content: "px", StyleFunc: ui.Colored(role(cx, "textMuted"))},
 	}}
-	lineHeightControl := ui.NumberInput{
-		TestID: "settings.terminal.lineHeight", LabelFunc: tr.SettingsEditorLineHeight,
-		Min: 0.8, Max: 3.0, Step: 0.1, HideSteppers: true,
-		Style: core.Style{Width: core.Pt(72), Height: core.Pt(28)},
-		Value: func() float64 { return d.terminal.Get().application.lineHeight() },
-		OnChange: func(v float64) { edit(func(p *terminalPreferences) { p.LineHeight = v }) },
+	lineHeightControl := core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
+		settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsEditorLineHeight)),
+		ui.NumberInput{
+			TestID: "settings.terminal.lineHeight", LabelFunc: tr.SettingsEditorLineHeight,
+			Min: 0.5, Max: 3.0, Step: 0.1, HideSteppers: true,
+			Style:    core.Style{Width: core.Pt(72), Height: core.Pt(28)},
+			Value:    func() float64 { return d.terminal.Get().application.lineHeight() },
+			OnChange: func(v float64) { edit(func(p *terminalPreferences) { p.LineHeight = v }) },
+		},
+	}}
+	columnWidthControl := core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
+		settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsTerminalColumnWidth)),
+		ui.NumberInput{
+			TestID: "settings.terminal.columnWidth", LabelFunc: tr.SettingsTerminalColumnWidth,
+			Min: 0.5, Max: 2.0, Step: 0.1, HideSteppers: true,
+			Style:    core.Style{Width: core.Pt(72), Height: core.Pt(28)},
+			Value:    func() float64 { return d.terminal.Get().application.columnWidth() },
+			OnChange: func(v float64) { edit(func(p *terminalPreferences) { p.ColumnWidth = v }) },
+		},
+	}}
+	fontMetricsRow := core.View{
+		Style:    row.Merge(core.Style{Gap: 20, RowGap: 8, Wrap: core.Wrap, AlignItems: core.AlignCenter}),
+		Children: []core.Node{fontSizeControl, lineHeightControl, columnWidthControl},
 	}
-	columnWidthControl := ui.NumberInput{
-		TestID: "settings.terminal.columnWidth", LabelFunc: tr.SettingsTerminalColumnWidth,
-		Min: 0.5, Max: 2.0, Step: 0.1, HideSteppers: true,
-		Style: core.Style{Width: core.Pt(72), Height: core.Pt(28)},
-		Value: func() float64 { return d.terminal.Get().application.columnWidth() },
-		OnChange: func(v float64) { edit(func(p *terminalPreferences) { p.ColumnWidth = v }) },
+
+	// Application Settings: Shell path (input + installed shells menu + browse), tab name, app title, 2-col checkbox grid, max FPS, cursor inline.
+	shellPlaceholder := func() string {
+		if list := shells.Get(); len(list) > 0 {
+			return list[0]
+		}
+		return tr.SettingsTerminalLoginShell()
 	}
+	shellInput := core.Input{
+		TestID:          "settings.terminal.shell",
+		LabelFunc:       tr.SettingsTerminalShell,
+		PlaceholderFunc: shellPlaceholder,
+		NoAutoCorrect:   true,
+		Value:           func() string { return d.terminal.Get().application.ShellPath },
+		OnChange:        func(value string) { edit(func(p *terminalPreferences) { p.ShellPath = value }) },
+		Style: core.Style{
+			Width: core.Pt(300), MaxWidth: core.Pct(100), Height: core.Pt(28),
+			FlexShrink: core.Shrink(1), MinWidth: core.Pt(120),
+			Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1, FontFamily: codeFont,
+		},
+		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	}
+	shellMenuBtn := iconButton(cx, "settings.terminal.shell.menu", tr.SettingsTerminalInstalledShells, icons.ChevronDown, 26, func() {})
+	shellMenuBtn.Disabled = func() bool { return len(shells.Get()) == 0 }
+	shellMenu := menuButton(shellMenuBtn, func() []desktop.MenuItem {
+		current := d.terminal.Get().application.ShellPath
+		list := shells.Get()
+		items := make([]desktop.MenuItem, 0, len(list))
+		for _, p := range list {
+			shellPath := p
+			quoted := quoteShellPath(shellPath)
+			items = append(items, desktop.MenuItem{
+				Label:   shellPath,
+				Checked: quoted == current || shellPath == current,
+				OnSelect: func() {
+					edit(func(pref *terminalPreferences) { pref.ShellPath = quoted })
+				},
+			})
+		}
+		return items
+	}, core.AlignEnd, nil)
+	shellBrowseBtn := iconButton(cx, "settings.terminal.shell.browse", tr.SettingsTerminalBrowseShell, icons.OpenFolder, 26, func() {
+		cx.PickFiles(core.PickFilesOptions{Title: tr.SettingsTerminalShell(), Multiple: false}, func(files []core.File, err error) {
+			if err == nil && len(files) == 1 && w.settings == d {
+				edit(func(p *terminalPreferences) { p.ShellPath = quoteShellPath(files[0].Path) })
+			}
+		})
+	})
+	shellField := labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalShell),
+		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{shellInput, shellMenu, shellBrowseBtn}},
+			hintText(tr.SettingsTerminalShellHint),
+		}})
+
+	tabNameField := labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalDefaultTabName), core.Input{
+		TestID:          "settings.terminal.tabName",
+		LabelFunc:       tr.SettingsTerminalDefaultTabName,
+		PlaceholderFunc: tr.SettingsTerminalLocal,
+		NoAutoCorrect:   true,
+		Value:           func() string { return d.terminal.Get().application.TabName },
+		OnChange:        func(value string) { edit(func(p *terminalPreferences) { p.TabName = value }) },
+		Style: core.Style{
+			Width: core.Pt(300), MaxWidth: core.Pct(100), Height: core.Pt(28),
+			FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
+			Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1,
+		},
+		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	})
+
 	appTitleValues := []string{"running", "always", "off"}
 	appTitlePicker := w.welcomeSelect(cx, welcomePicker{
 		id: "settings.terminal.appTitleAsTabName", label: tr.SettingsTerminalAppTitleAsTabName, minWidth: 200,
@@ -263,73 +656,25 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		},
 		choose: func(idx int) { edit(func(p *terminalPreferences) { p.AppTitleAsTabName = appTitleValues[idx] }) },
 	})
-	fpsValues := []int{0, 30, 60, 120, -1}
-	maxFPSPicker := w.welcomeSelect(cx, welcomePicker{
-		id: "settings.terminal.maxFps", label: tr.SettingsTerminalMaxFPS, minWidth: 180,
-		options: []func() string{
-			tr.SettingsAutomatic,
-			func() string { return "30 fps" },
-			func() string { return "60 fps" },
-			func() string { return "120 fps" },
-			tr.SettingsTerminalMaxFPSUnlimited,
-		},
-		selected: func() int {
-			if idx := slices.Index(fpsValues, d.terminal.Get().application.MaxFPS); idx >= 0 {
-				return idx
-			}
-			return 0
-		},
-		choose: func(idx int) { edit(func(p *terminalPreferences) { p.MaxFPS = fpsValues[idx] }) },
-	})
-	keybindingsLink := ui.Button{
-		TestID:   "settings.terminal.keybindingsLink",
-		TextFunc: tr.SettingsTerminalConfigureKeybindings,
-		Variant:  ui.ButtonGhost,
-		Style:    core.Style{Height: core.Pt(22), Padding: core.Symmetric(0, 4), Margin: core.Edges{Left: 20}},
-		OnPress:  func() { d.navigation.selectPage(keymapSettingsPage) },
-	}
-	fontPreview := core.View{
-		TestID: "settings.terminal.fontPreview",
-		Style:  core.Style{Width: core.Pt(460), MaxWidth: core.Pct(100), CornerRadius: 4, BorderWidth: 1, Overflow: core.Hidden},
+
+	keybindingsLink := base.Button{
+		TestID:    "settings.terminal.keybindingsLink",
+		Role:      core.RoleLink,
+		LabelFunc: tr.SettingsTerminalConfigureKeybindings,
+		Style:     core.Style{AlignSelf: core.AlignStart, Margin: core.Edges{Left: 24}},
 		StyleFunc: func() core.Style {
-			return core.Style{BorderColor: role(cx, "line")(), Background: role(cx, "dialog")()}
+			return core.Style{Color: role(cx, "link")(), Hover: &core.Style{Color: role(cx, "strong")()}}
 		},
-		Children: []core.Node{
-			core.View{
-				Style:     core.Style{Height: core.Pt(24), Padding: core.Symmetric(3, 10), Borders: core.Edges{Bottom: 1}, JustifyContent: core.JustifyCenter},
-				StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
-				Children:  []core.Node{core.Text{ContentFunc: tr.SettingsDatePreview, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}},
-			},
-			core.Text{
-				TestID:  "settings.terminal.fontPreview.sample",
-				Content: terminalFontSample,
-				Style:   core.Style{Padding: core.Symmetric(8, 10)},
-				StyleFunc: func() core.Style {
-					f := d.terminal.Get().application.font(d.editorFont.Get().value())
-					return core.Style{FontFamily: f.Family, FontSize: f.Size, FontWeight: f.Weight, LineHeight: f.Size * 1.45, Color: role(cx, "text")()}
-				},
-			},
+		OnPress: func(core.PressEvent) {
+			d.navigation.selectPage(keymapSettingsPage)
+			if setQuery := settingsQuerySetter.Use(cx); setQuery != nil {
+				setQuery("Terminal")
+			}
 		},
+		Children: []core.Node{core.Text{ContentFunc: tr.SettingsTerminalConfigureKeybindings, Style: core.Style{FontSize: labelSize}}},
 	}
-	fields = append(fields,
-		settingsSectionTitle(cx, tr.SettingsTerminalFont),
-		checkbox("editorFont", tr.SettingsTerminalUseEditorFont, func(p *terminalPreferences) *bool { return &p.UseEditorFont }),
-		labeledField(150, tr.SettingsTerminalFont, core.View{Style: core.Style{Gap: 4}, Children: []core.Node{fontPicker, onlyMono}}),
-		labeledField(150, tr.SettingsEditorFontSize, fontSizeControl),
-		labeledField(150, tr.SettingsEditorLineHeight, lineHeightControl),
-		labeledField(150, tr.SettingsTerminalColumnWidth, columnWidthControl),
-		labeledField(150, tr.SettingsFallbackFont, fallbackPicker),
-		labeledField(150, tr.SettingsEditorFontPreview, fontPreview),
-		settingsSectionTitle(cx, tr.SettingsTerminalSize),
-		labeledField(150, tr.SettingsTerminalColumns, settingsInteger(cx, "settings.terminal.columns", tr.SettingsTerminalColumns, 0, 65_535,
-			func() int { return d.terminal.Get().application.Columns }, func(value int) { edit(func(p *terminalPreferences) { p.Columns = value }) }, nil)),
-		labeledField(150, tr.SettingsTerminalRows, settingsInteger(cx, "settings.terminal.rows", tr.SettingsTerminalRows, 0, 65_535,
-			func() int { return d.terminal.Get().application.Rows }, func(value int) { edit(func(p *terminalPreferences) { p.Rows = value }) }, nil)),
-		core.Text{ContentFunc: tr.SettingsTerminalSizeHint, Style: core.Style{Margin: core.Edges{Left: 162}, FontSize: labelSize, MaxWidth: core.Pt(420)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		settingsSectionTitle(cx, tr.SettingsTerminalApplication),
-		appText("shell", tr.SettingsTerminalShell, tr.SettingsSystemDefault, func(p *terminalPreferences) *string { return &p.ShellPath }, nil),
-		appText("tabName", tr.SettingsTerminalDefaultTabName, tr.SettingsTerminalLocal, func(p *terminalPreferences) *string { return &p.TabName }, nil),
-		labeledField(150, tr.SettingsTerminalAppTitleAsTabName, appTitlePicker),
+
+	leftOptions := []core.Node{
 		checkbox("audibleBell", tr.SettingsTerminalAudibleBell, func(p *terminalPreferences) *bool { return &p.AudibleBell }),
 		checkbox("closeOnExit", tr.SettingsTerminalCloseOnExit, func(p *terminalPreferences) *bool { return &p.CloseOnExit }),
 		checkbox("mouseReporting", tr.SettingsTerminalMouseReporting, func(p *terminalPreferences) *bool { return &p.MouseReporting }),
@@ -337,9 +682,13 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		settingsCheckboxHint(cx, checkbox("osc52Clipboard", tr.SettingsTerminalOSC52, func(p *terminalPreferences) *bool { return &p.OSC52Clipboard }), tr.SettingsTerminalOSC52Hint),
 		checkbox("pasteOnMiddle", tr.SettingsTerminalPasteOnMiddle, func(p *terminalPreferences) *bool { return &p.PasteOnMiddle }),
 		checkbox("rightClickPaste", tr.SettingsTerminalRightClickPaste, func(p *terminalPreferences) *bool { return &p.RightClickPaste }),
-		checkbox("escapeToEditor", tr.SettingsTerminalEscape, func(p *terminalPreferences) *bool { return &p.EscapeToEditor }),
-		checkbox("overrideIDEShortcuts", tr.SettingsTerminalOverrideIDEShortcuts, func(p *terminalPreferences) *bool { return &p.OverrideIDEShortcuts }),
-		keybindingsLink,
+		settingsCheckboxHint(cx, checkbox("escapeToEditor", tr.SettingsTerminalEscape, func(p *terminalPreferences) *bool { return &p.EscapeToEditor }), tr.SettingsTerminalEscapeHint),
+	}
+	rightOptions := []core.Node{
+		core.View{Style: core.Style{Gap: 3, MaxWidth: core.Pct(100)}, Children: []core.Node{
+			checkbox("overrideIDEShortcuts", tr.SettingsTerminalOverrideIDEShortcuts, func(p *terminalPreferences) *bool { return &p.OverrideIDEShortcuts }),
+			keybindingsLink,
+		}},
 		settingsCheckbox(cx, "settings.terminal.shellIntegration", tr.SettingsTerminalShellIntegration,
 			func() bool { return !d.terminal.Get().application.DisableIntegration },
 			func(on bool) { edit(func(p *terminalPreferences) { p.DisableIntegration = !on }) }),
@@ -351,13 +700,99 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 				func() bool { return !d.terminal.Get().application.DisableRunCommandsUsingIDE },
 				func(on bool) { edit(func(p *terminalPreferences) { p.DisableRunCommandsUsingIDE = !on }) }),
 			tr.SettingsTerminalRunCommandsUsingIDEHint),
-		checkbox("optionAsMeta", tr.SettingsTerminalOptionAsMeta, func(p *terminalPreferences) *bool { return &p.OptionAsMeta }),
-		labeledField(150, tr.SettingsTerminalMaxFPS, maxFPSPicker),
-		core.Text{ContentFunc: tr.SettingsTerminalMaxFPSHint, Style: core.Style{Margin: core.Edges{Left: 162}, FontSize: labelSize, MaxWidth: core.Pt(420)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		labeledField(150, tr.SettingsTerminalCursor, cursor),
-		checkbox("cursorBlink", tr.SettingsTerminalCursorBlink, func(p *terminalPreferences) *bool { return &p.CursorBlink }),
-	)
-	return settingsPage(cx, "settings.terminal", []func() string{tr.ToolsMenu, tr.Terminal}, fields...)
-}
+	}
+	if cx.Env().OS() == core.OSMacOS {
+		rightOptions = append(rightOptions, checkbox("optionAsMeta", tr.SettingsTerminalOptionAsMeta, func(p *terminalPreferences) *bool { return &p.OptionAsMeta }))
+	}
+	optionsGrid := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 24, AlignSelf: core.AlignStretch, Wrap: core.Wrap},
+		Children: []core.Node{
+			core.View{Style: core.Style{Direction: core.Column, Gap: 8, FlexGrow: 1, FlexBasis: core.Pt(250), MinWidth: core.Pt(220)}, Children: leftOptions},
+			core.View{Style: core.Style{Direction: core.Column, Gap: 8, FlexGrow: 1, FlexBasis: core.Pt(250), MinWidth: core.Pt(220)}, Children: rightOptions},
+		},
+	}
 
-const terminalFontSample = "$ ls -la\ndrwxr-xr-x  12 dev  staff  384 main.go\n$ go test ./...  # PASS 0.42s · 中文字体回退示例"
+	fpsValues := []int{0, 60, 30, 15, 10, 5}
+	maxFPSPicker := w.welcomeSelect(cx, welcomePicker{
+		id: "settings.terminal.maxFps", label: tr.SettingsTerminalMaxFPS, minWidth: 180,
+		options: []func() string{
+			tr.SettingsTerminalMaxFPSUnlimited,
+			tr.SettingsTerminalMaxFPS60,
+			tr.SettingsTerminalMaxFPS30,
+			tr.SettingsTerminalMaxFPS15,
+			tr.SettingsTerminalMaxFPS10,
+			tr.SettingsTerminalMaxFPS5,
+		},
+		selected: func() int { return d.terminal.Get().application.maxFPSOptionIndex() },
+		choose:   func(idx int) { edit(func(p *terminalPreferences) { p.MaxFPS = fpsValues[idx] }) },
+	})
+	maxFPSField := labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalMaxFPS),
+		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+			maxFPSPicker,
+			hintText(tr.SettingsTerminalMaxFPSHint),
+		}})
+
+	shapes := []terminal.CursorStyle{terminal.CursorBlock, terminal.CursorUnderline, terminal.CursorBar}
+	cursorPicker := w.welcomeSelect(cx, welcomePicker{
+		id: "settings.terminal.cursor", label: tr.SettingsTerminalCursor, minWidth: 180,
+		options: []func() string{tr.SettingsTerminalBlock, tr.SettingsTerminalUnderline, tr.SettingsTerminalVertical},
+		selected: func() int {
+			for index, shape := range shapes {
+				if d.terminal.Get().application.Cursor == shape {
+					return index
+				}
+			}
+			return 0
+		},
+		choose: func(index int) { edit(func(p *terminalPreferences) { p.Cursor = shapes[index] }) },
+	})
+	cursorRow := labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalCursor),
+		core.View{Style: row.Merge(core.Style{Gap: 12, Wrap: core.Wrap, AlignItems: core.AlignCenter}), Children: []core.Node{
+			cursorPicker,
+			checkbox("cursorBlink", tr.SettingsTerminalCursorBlink, func(p *terminalPreferences) *bool { return &p.CursorBlink }),
+		}})
+
+	var scopeControls core.Node
+	if d.projectRoot != "" {
+		scopeControls = settingsScopeButtons(cx, "settings.terminal",
+			func() bool { return d.terminal.Get().projectScope },
+			func(project bool) {
+				d.terminal.Update(func(p terminalSettings) terminalSettings { p.projectScope = project; return p })
+			})
+	}
+	header := core.View{Children: []core.Node{
+		settingsBreadcrumbWithActions(cx, scopeControls, tr.ToolsMenu, tr.Terminal),
+		core.Show{When: func() bool { return d.projectRoot != "" && d.terminal.Get().projectScope }, Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				TestID: "settings.terminal.scopeNote",
+				Style:  row.Merge(core.Style{Gap: 6, MinHeight: core.Pt(17), Margin: core.Edges{Left: 16, Right: 16, Bottom: 6}}),
+				Children: []core.Node{
+					icons.View(icons.Info, 14, role(cx, "textMuted")),
+					core.Text{
+						ContentFunc: tr.SettingsTerminalProjectStorageNote,
+						Style:       core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)},
+						StyleFunc:   ui.Colored(role(cx, "subtle")),
+					},
+				},
+			}
+		}},
+	}}
+
+	fields := []core.Node{
+		settingsSectionTitle(cx, tr.SettingsTerminalProjectSettings),
+		startDirField,
+		envSection,
+		settingsSectionTitle(cx, tr.SettingsTerminalFont),
+		useEditorRow,
+		fontFamiliesRow,
+		fontMetricsRow,
+		settingsSectionTitle(cx, tr.SettingsTerminalApplication),
+		shellField,
+		tabNameField,
+		labeledField(150, settingsLabelWithColon(cx, tr.SettingsTerminalAppTitleAsTabName), appTitlePicker),
+		optionsGrid,
+		maxFPSField,
+		cursorRow,
+	}
+	return settingsPageWithHeader("settings.terminal", header, fields...)
+}

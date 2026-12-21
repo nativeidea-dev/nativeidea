@@ -381,6 +381,22 @@ func formatterMarkersDisable(text string, formatter codeStyleFormatterPreference
 	if !formatter.TagsEnabled {
 		return false
 	}
+	if formatter.UseRegexp {
+		offExpr, onExpr := strings.TrimSpace(formatter.OffTag), strings.TrimSpace(formatter.OnTag)
+		if offExpr != "" {
+			if offRe, err := regexp.Compile(offExpr); err == nil {
+				if offLoc := offRe.FindStringIndex(text); offLoc != nil {
+					if onExpr == "" {
+						return true
+					}
+					if onRe, err := regexp.Compile(onExpr); err == nil {
+						return onRe.FindStringIndex(text[offLoc[1]:]) == nil
+					}
+				}
+				return false
+			}
+		}
+	}
 	if expression := strings.TrimSpace(formatter.TagsRegexp); expression != "" {
 		if pattern, err := regexp.Compile(expression); err == nil {
 			disabled, found := false, false

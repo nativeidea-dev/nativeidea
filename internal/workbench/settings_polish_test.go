@@ -211,7 +211,9 @@ func TestTerminalFontSettingsUnifiedPicker(t *testing.T) {
 	if !settings.Find(fontInput).Props.Disabled {
 		t.Fatal("Terminal font picker should be disabled while Use editor font is checked")
 	}
-	settings.WaitFor(preview, uiWait)
+	if settings.Exists(preview) {
+		t.Fatal("Terminal font preview card should be removed")
+	}
 
 	// Uncheck Use editor font -> unified font picker becomes enabled and dropdown opens bounded.
 	settings.Press(useEditor)

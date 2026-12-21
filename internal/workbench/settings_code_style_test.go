@@ -30,8 +30,7 @@ func TestSettingsCodeStylePagesCancelAndProjectOverride(t *testing.T) {
 	app.DoublePress("id:folder-entries >> text:main.go")
 	app.WaitFor("id:document-editor >> text:package main", uiWait)
 
-	settings := openSettingsSearchResult(t, app, "Code Style", "General")
-	settings.Press("id:settings.sections >> role:treeitem \"General\" >> nth=1")
+	settings := openSettingsSearchResult(t, app, "Code Style", "Code Style")
 	settings.WaitFor("id:settings.codeStyle.general", uiWait)
 	if got := settings.Find("id:settings.codeStyle.general.lineSeparator").Props.Value.Text; got != "System dependent" {
 		t.Fatalf("line separator default = %q, want System dependent", got)
@@ -111,8 +110,8 @@ func TestSettingsCodeStyleFormatterAndLineSeparator(t *testing.T) {
 	// Use a separate editor fixture so the save assertion covers the document
 	// service's explicit line-ending conversion and the editor's LF text model.
 	app, path, input := editorFixtureOn(t, findTestEnvironment)
-	settings = openSettingsSearchResult(t, app, "Code Style", "General")
-	settings.Press("id:settings.sections >> role:treeitem \"General\" >> nth=1")
+	settings = openSettingsSearchResult(t, app, "Code Style", "Code Style")
+	settings.WaitFor("id:settings.codeStyle.general.lineSeparator", uiWait)
 	settings.Press("id:settings.codeStyle.general.lineSeparator")
 	settings.WaitFor(`role:option "Unix and macOS (LF)"`, uiWait)
 	settings.Press(`role:option "Unix and macOS (LF)"`)

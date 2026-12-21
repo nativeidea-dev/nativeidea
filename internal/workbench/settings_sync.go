@@ -10,7 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/settingsync"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -186,136 +185,124 @@ func (w *workbench) settingsSyncView(cx *core.Scope, d *settingsDialog) core.Nod
 		})
 	}
 	isBusy := func() bool { return w.settingsSyncState.Get().phase == settingsSyncRunning }
+	stagedRepo := func() string { return strings.TrimSpace(d.settingsSync.Get().RepoURL) }
+	appliedRepo := func() string { return strings.TrimSpace(w.settingsSyncConfig.Get().RepoURL) }
+	repoPending := func() bool { return stagedRepo() != appliedRepo() }
 	canRun := func() bool {
-		if isBusy() || d.busy.Get() {
-			return false
+		return !isBusy() && !d.busy.Get() && !repoPending() && appliedRepo() != ""
+	}
+	syncHint := func() string {
+		if repoPending() {
+			return tr.SettingsSyncApplyFirst()
 		}
-		return strings.TrimSpace(d.settingsSync.Get().RepoURL) != ""
+		if appliedRepo() == "" {
+			return tr.SettingsSyncEnterRepoFirst()
+		}
+		return ""
 	}
 	inputStyle := core.Style{Width: core.Pt(380), MaxWidth: core.Pct(100), Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4}
 	inputStyleFn := func() core.Style {
 		return settingsFieldStyle(cx)
 	}
 
-	statusCard := core.View{
-		TestID: "settings.sync.statusCard",
-		Style: core.Style{
-			Direction:    core.Column,
-			AlignItems:   core.AlignStretch,
-			Gap:          6,
-			MaxWidth:     core.Pt(520),
-			Padding:      core.Symmetric(10, 12),
-			BorderWidth:  1,
-			CornerRadius: 6,
-		},
-		StyleFunc: func() core.Style {
-			return core.Style{Background: role(cx, "surface")(), BorderColor: role(cx, "line")()}
-		},
+	repoField := labeledField(140, settingsLabelWithColon(cx, tr.SettingsSyncRepoURL),
+		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+			core.Input{
+				TestID:      "settings.sync.repoUrl",
+				LabelFunc:   tr.SettingsSyncRepoURL,
+				Placeholder: tr.SettingsSyncRepoURLPlaceholder(),
+				Value:       func() string { return d.settingsSync.Get().RepoURL },
+				OnChange: func(v string) {
+					update(func(c *settingsync.Config) {
+						c.RepoURL = v
+						c.Enabled = strings.TrimSpace(v) != ""
+					})
+				},
+				NoAutoCorrect: true,
+				Style:         inputStyle,
+				StyleFunc:     inputStyleFn,
+			},
+			core.Text{
+				ContentFunc: tr.SettingsSyncRepoHint,
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			},
+		}})
+
+	actionsRow := core.View{
+		Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, AlignItems: core.AlignCenter}),
 		Children: []core.Node{
-			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-				core.Text{ContentFunc: settingsLabelWithColon(cx, tr.SettingsSyncStatus), Style: core.Style{FontWeight: ui.Medium}},
-				core.Text{
-					TestID: "settings.sync.status",
-					ContentFunc: func() string {
-						st := w.settingsSyncState.Get()
-						switch st.phase {
-						case settingsSyncRunning:
-							return tr.SettingsSyncStatusSyncing()
-						case settingsSyncSucceeded:
-							return tr.SettingsSyncStatusSynced(st.summary)
-						case settingsSyncFailed:
-							return tr.SettingsSyncStatusError(st.errMsg)
-						default:
-							return tr.SettingsSyncStatusIdle()
-						}
-					},
-					StyleFunc: func() core.Style {
-						if w.settingsSyncState.Get().phase == settingsSyncFailed {
-							return core.Style{Color: role(cx, "danger")()}
-						}
-						return core.Style{Color: role(cx, "text")()}
-					},
+			ui.Button{
+				TestID:   "settings.sync.syncNow",
+				TextFunc: tr.SettingsSyncSyncNow,
+				Variant:  ui.ButtonOutline,
+				Disabled: func() bool { return !canRun() },
+				OnPress:  func() { w.runSettingsSync(settingsSyncOpNow, d.settingsSync.Get()) },
+			},
+			core.Show{
+				When: func() bool { return syncHint() != "" },
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      "settings.sync.syncHint",
+						ContentFunc: syncHint,
+						Style:       core.Style{FontSize: labelSize},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					}
 				},
-			}},
-			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-				core.Text{ContentFunc: settingsLabelWithColon(cx, tr.SettingsSyncLastSynced), StyleFunc: ui.Colored(role(cx, "textMuted"))},
-				core.Text{
-					TestID: "settings.sync.lastSynced",
-					ContentFunc: func() string {
-						last := w.settingsSyncLastAt.Get()
-						if last == 0 {
-							return tr.SettingsSyncNever()
-						}
-						return w.datePreferences.Get().format(cx, time.UnixMilli(last), cx.WallTime().Local())
-					},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+			},
+			core.Show{
+				When: func() bool {
+					return syncHint() == "" && w.settingsSyncState.Get().phase != settingsSyncIdle
 				},
-			}},
-			core.View{Style: row.Merge(core.Style{Gap: 6, AlignItems: core.AlignCenter}), Children: []core.Node{
-				icons.View(icons.Info, 13, role(cx, "textMuted")),
-				core.Text{
-					TestID:      "settings.sync.secretsNotice",
-					ContentFunc: tr.SettingsSyncSecretsExcluded,
-					Style:       core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID: "settings.sync.status",
+						ContentFunc: func() string {
+							st := w.settingsSyncState.Get()
+							switch st.phase {
+							case settingsSyncRunning:
+								return tr.SettingsSyncStatusSyncing()
+							case settingsSyncSucceeded:
+								return tr.SettingsSyncStatusSynced(st.summary)
+							case settingsSyncFailed:
+								return tr.SettingsSyncStatusError(st.errMsg)
+							default:
+								return ""
+							}
+						},
+						Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(340), LineHeight: 16},
+						StyleFunc: func() core.Style {
+							if w.settingsSyncState.Get().phase == settingsSyncFailed {
+								return core.Style{Color: role(cx, "danger")()}
+							}
+							return core.Style{Color: role(cx, "textMuted")()}
+						},
+					}
 				},
-			}},
+			},
 		},
 	}
 
-	actionsRow := core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
-		ui.Button{
-			TestID:   "settings.sync.syncNow",
-			TextFunc: tr.SettingsSyncSyncNow,
-			Variant:  ui.ButtonPrimary,
-			Disabled: func() bool { return !canRun() },
-			OnPress:  func() { w.runSettingsSync(settingsSyncOpNow, d.settingsSync.Get()) },
-		},
-		ui.Button{
-			TestID:   "settings.sync.push",
-			TextFunc: tr.SettingsSyncPush,
-			Variant:  ui.ButtonOutline,
-			Disabled: func() bool { return !canRun() },
-			OnPress:  func() { w.runSettingsSync(settingsSyncOpPush, d.settingsSync.Get()) },
-		},
-		ui.Button{
-			TestID:   "settings.sync.pull",
-			TextFunc: tr.SettingsSyncPull,
-			Variant:  ui.ButtonOutline,
-			Disabled: func() bool { return !canRun() },
-			OnPress:  func() { w.runSettingsSync(settingsSyncOpPull, d.settingsSync.Get()) },
-		},
-	}}
-
 	return settingsPage(cx, "settings.sync", []func() string{tr.AppearanceAndBehavior, tr.SystemSettings, tr.SettingsSyncTitle},
+		repoField,
 		settingsCheckboxHint(cx,
-			settingsCheckbox(cx, "settings.sync.enabled", tr.SettingsSyncEnable,
-				func() bool { return d.settingsSync.Get().Enabled },
-				func(v bool) { update(func(c *settingsync.Config) { c.Enabled = v }) }),
-			tr.SettingsSyncEnableHint),
-		labeledField(140, tr.SettingsSyncRepoURL, core.Input{
-			TestID:      "settings.sync.repoUrl",
-			Placeholder: tr.SettingsSyncRepoURLPlaceholder(),
-			Value:       func() string { return d.settingsSync.Get().RepoURL },
-			OnChange:    func(v string) { update(func(c *settingsync.Config) { c.RepoURL = v }) },
-			Style:       inputStyle,
-			StyleFunc:   inputStyleFn,
-		}),
-		labeledField(140, tr.SettingsSyncBranch, core.Input{
-			TestID:    "settings.sync.branch",
-			Value:     func() string { return d.settingsSync.Get().Branch },
-			OnChange:  func(v string) { update(func(c *settingsync.Config) { c.Branch = v }) },
-			Style:     core.Style{Width: core.Pt(180), Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-			StyleFunc: inputStyleFn,
-		}),
-		settingsCheckbox(cx, "settings.sync.autoStartup", tr.SettingsSyncAutoStartup,
-			func() bool { return d.settingsSync.Get().AutoSyncStart },
-			func(v bool) { update(func(c *settingsync.Config) { c.AutoSyncStart = v }) }),
-		settingsCheckbox(cx, "settings.sync.autoChange", tr.SettingsSyncAutoChange,
-			func() bool { return d.settingsSync.Get().AutoSyncChange },
-			func(v bool) { update(func(c *settingsync.Config) { c.AutoSyncChange = v }) }),
+			settingsCheckbox(cx, "settings.sync.auto", tr.SettingsSyncAuto,
+				func() bool {
+					cfg := d.settingsSync.Get()
+					return cfg.AutoSyncStart || cfg.AutoSyncChange
+				},
+				func(v bool) {
+					update(func(c *settingsync.Config) {
+						c.AutoSyncStart = v
+						c.AutoSyncChange = v
+						if v && strings.TrimSpace(c.RepoURL) != "" {
+							c.Enabled = true
+						}
+					})
+				}),
+			tr.SettingsSyncAutoHint),
 		actionsRow,
-		settingsSectionTitle(cx, tr.SettingsSyncCategories),
+		settingsSectionTitle(cx, tr.SettingsSyncSection),
 		settingsCheckbox(cx, "settings.sync.appearance", tr.SettingsSyncCatAppearance,
 			func() bool { return !d.settingsSync.Get().SkipAppearance },
 			func(v bool) { update(func(c *settingsync.Config) { c.SkipAppearance = !v }) }),
@@ -346,6 +333,5 @@ func (w *workbench) settingsSyncView(cx *core.Scope, d *settingsDialog) core.Nod
 				func() bool { return !d.settingsSync.Get().SkipOther },
 				func(v bool) { update(func(c *settingsync.Config) { c.SkipOther = !v }) }),
 			tr.SettingsSyncCatOtherHint),
-		statusCard,
 	)
 }

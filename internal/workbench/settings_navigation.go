@@ -15,6 +15,8 @@ import (
 var settingsNavigation = core.NewKey[*settingsHistory]("settings history", nil)
 var settingsSearchPattern = core.NewKey[*core.Memo[*regexp.Regexp]]("settings search pattern", nil)
 var settingsQueryValue = core.NewKey[func() string]("settings query", nil)
+var settingsQuerySetter = core.NewKey[func(string)]("settings query setter", nil)
+var settingsBreadcrumbTargets = core.NewKey[func() []string]("settings breadcrumb targets", nil)
 
 func settingsSearchMatches(cx *core.Scope, label string) bool {
 	memo := settingsSearchPattern.Use(cx)

@@ -13,9 +13,21 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
+type editorHighlightPreferences struct {
+	SemanticHighlighting bool
+	DimInactiveCode      bool
+	RainbowBrackets      bool
+	RainbowAngleBrackets bool
+}
+
+var defaultEditorHighlightPreferences = editorHighlightPreferences{
+	DimInactiveCode: true,
+}
+
 func (w *workbench) editorColorSchemeSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	draft := d.appearance
+	page := d.page.Get()
 	change := func(update func(*appearancePreferences)) {
 		next := draft.Get()
 		update(&next)
@@ -44,18 +56,75 @@ func (w *workbench) editorColorSchemeSettingsView(cx *core.Scope, d *settingsDia
 			Style: core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4}},
 		ui.Button{TestID: "settings.editorColorScheme.delete", TextFunc: tr.SettingsEditorSchemeDelete,
 			Variant: ui.ButtonOutline, Disabled: func() bool {
-				_, ok := d.editorSchemes.Get()[draft.Get().editorSchemeID]
+				id := draft.Get().editorSchemeID
+				if _, builtIn := editorSchemeFromID(id); builtIn {
+					return true
+				}
+				_, ok := d.editorSchemes.Get()[id]
 				return !ok
 			}, OnPress: func() { d.editorSchemeDeleteOpen.Set(true) },
 			Style: core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4}},
 	}}
 	fields := []core.Node{
 		appearanceThemeField(cx, tr.EditorColorScheme, 0, controls),
-		w.editorSchemeSubpageLinks(cx, d),
-		w.editorSchemeAttributesView(cx, d, editorColorSchemeScopeForPage(d.page.Get())),
 	}
-	return core.Group{settingsPageWithHeader("settings.editorColorScheme", settingsBreadcrumb(cx, tr.EditorSettings, tr.SettingsColorScheme), fields...),
+	if page == editorColorSchemeLanguageDefaultsPage {
+		fields = append(fields, w.editorSchemeLanguageDefaultsOptions(cx, d))
+	}
+	fields = append(fields,
+		w.editorSchemeSubpageLinks(cx, d),
+		w.editorSchemeAttributesView(cx, d, editorColorSchemeScopeForPage(page)),
+	)
+	crumbs := []func() string{tr.EditorSettings, tr.SettingsColorScheme}
+	if sub := editorColorSchemePageLabel(tr, page); sub != nil {
+		crumbs = append(crumbs, sub)
+	}
+	return core.Group{settingsPageWithHeader("settings.editorColorScheme", settingsBreadcrumb(cx, crumbs...), fields...),
 		w.editorSchemeDeleteDialog(cx, d), w.editorSchemeImportConflictDialog(cx, d)}
+}
+
+func (w *workbench) editorSchemeLanguageDefaultsOptions(cx *core.Scope, d *settingsDialog) core.Node {
+	tr := locales.For(cx)
+	update := func(change func(*editorHighlightPreferences)) {
+		d.editorHighlight.Update(func(p editorHighlightPreferences) editorHighlightPreferences {
+			change(&p)
+			return p
+		})
+	}
+	check := func(id string, label, hint func() string, value func(editorHighlightPreferences) bool, set func(*editorHighlightPreferences, bool), disabled func() bool) core.Node {
+		box := settingsCheckbox(cx, "settings.editorColorScheme."+id, label,
+			func() bool { return value(d.editorHighlight.Get()) },
+			func(on bool) { update(func(p *editorHighlightPreferences) { set(p, on) }) })
+		if disabled != nil {
+			box = settingsDependentCheckbox(cx, box, disabled)
+		}
+		return settingsCheckboxHint(cx, box, hint)
+	}
+	noRainbow := func() bool { return !d.editorHighlight.Get().RainbowBrackets }
+	return core.View{
+		TestID: "settings.editorColorScheme.languageDefaultsOptions",
+		Style:  core.Style{Gap: 6, MaxWidth: core.Pt(720), AlignSelf: core.AlignStretch},
+		Children: []core.Node{
+			settingsSectionTitle(cx, tr.SettingsEditorSchemeLanguageDefaults),
+			check("semanticHighlighting", tr.SettingsEditorSemanticHighlighting, tr.SettingsEditorSemanticHighlightingHint,
+				func(p editorHighlightPreferences) bool { return p.SemanticHighlighting },
+				func(p *editorHighlightPreferences, on bool) { p.SemanticHighlighting = on }, nil),
+			check("dimInactiveCode", tr.SettingsEditorDimInactiveCode, tr.SettingsEditorDimInactiveCodeHint,
+				func(p editorHighlightPreferences) bool { return p.DimInactiveCode },
+				func(p *editorHighlightPreferences, on bool) { p.DimInactiveCode = on }, nil),
+			check("rainbowBrackets", tr.SettingsEditorRainbowBrackets, tr.SettingsEditorRainbowBracketsHint,
+				func(p editorHighlightPreferences) bool { return p.RainbowBrackets },
+				func(p *editorHighlightPreferences, on bool) { p.RainbowBrackets = on }, nil),
+			core.View{
+				Style: core.Style{Padding: core.Edges{Left: 20}},
+				Children: []core.Node{
+					check("rainbowAngleBrackets", tr.SettingsEditorRainbowAngleBrackets, tr.SettingsEditorRainbowAngleBracketsHint,
+						func(p editorHighlightPreferences) bool { return p.RainbowAngleBrackets },
+						func(p *editorHighlightPreferences, on bool) { p.RainbowAngleBrackets = on }, noRainbow),
+				},
+			},
+		},
+	}
 }
 
 func (w *workbench) editorSchemeSubpageLinks(cx *core.Scope, d *settingsDialog) core.Node {
@@ -145,21 +214,100 @@ func editorSchemeAttributeScopes(scheme importedEditorScheme) []string {
 	return scopes
 }
 
+func (w *workbench) builtInEditorSchemeWithAttributes(id string, setting appearanceSetting, tr locales.Messages) importedEditorScheme {
+	scheme := w.builtInEditorSchemeForExport(id, setting, tr)
+	resolved := setting
+	if resolved == followSystem {
+		resolved = w.preferredThemes.Get().theme(w.cx.Env().Dark())
+	}
+	theme, _ := workbenchTheme(resolved, resolveAccentRGB(w.cx, w.accent.Get()), w.appearanceAccessibility.Get().RedGreenVision)
+	palette := theme.Light.Colors
+	if resolved == islandsDark || resolved == highContrast || resolved == solarizedDark {
+		palette = theme.Dark.Colors
+	}
+	attr := func(name, roleName, scope string) {
+		color := palette[roleName]
+		if color == 0 {
+			color = palette["editorText"]
+		}
+		a := editorSchemeAttribute{
+			Name:          name,
+			Role:          roleName,
+			Language:      scope,
+			Foreground:    color,
+			HasForeground: color != 0,
+		}
+		if name == "DEFAULT_TEXT" {
+			if bg := palette["editorSurface"]; bg != 0 {
+				a.Background, a.HasBackground = bg, true
+			}
+		}
+		scheme.Attributes[name] = a
+	}
+	scheme.Attributes = make(map[string]editorSchemeAttribute)
+	// General
+	attr("DEFAULT_TEXT", "editorText", "")
+	attr("CARET_ROW", "caretLine", "")
+	attr("SELECTION", "selection", "")
+	attr("LINE_NUMBER", "textMuted", "")
+	// Language Defaults
+	attr("DEFAULT_KEYWORD", "syntaxKeyword", "")
+	attr("DEFAULT_STRING", "syntaxString", "")
+	attr("DEFAULT_NUMBER", "syntaxNumber", "")
+	attr("DEFAULT_LINE_COMMENT", "syntaxComment", "")
+	attr("DEFAULT_FUNCTION_DECLARATION", "syntaxFunction", "")
+	attr("DEFAULT_CLASS_NAME", "syntaxType", "")
+	attr("DEFAULT_CONSTANT", "syntaxConstant", "")
+	attr("DEFAULT_IDENTIFIER", "syntaxVariable", "")
+	attr("DEFAULT_OPERATOR", "syntaxOperator", "")
+	// Debugger
+	attr("BREAKPOINT_ATTRIBUTES", "danger", "Debugger")
+	attr("EXECUTIONPOINT_ATTRIBUTES", "accent", "Debugger")
+	attr("DEBUGGER_INLINED_VALUES", "textMuted", "Debugger")
+	// Console Colors
+	attr("CONSOLE_NORMAL_OUTPUT", "editorText", "Console Colors")
+	attr("CONSOLE_ERROR_OUTPUT", "danger", "Console Colors")
+	attr("CONSOLE_SYSTEM_OUTPUT", "info", "Console Colors")
+	attr("LOG_WARNING_OUTPUT", "warning", "Console Colors")
+	// Git
+	attr("FILESTATUS_ADDED", "success", "Git")
+	attr("FILESTATUS_MODIFIED", "info", "Git")
+	attr("FILESTATUS_DELETED", "textMuted", "Git")
+	attr("FILESTATUS_MERGED_WITH_CONFLICTS", "danger", "Git")
+	// Diff & Merge
+	attr("DIFF_INSERTED", "success", "Diff & Merge")
+	attr("DIFF_DELETED", "danger", "Diff & Merge")
+	attr("DIFF_MODIFIED", "info", "Diff & Merge")
+	attr("DIFF_CONFLICT", "warning", "Diff & Merge")
+	scheme.DefaultAttributes = maps.Clone(scheme.Attributes)
+	scheme.DefaultColors = maps.Clone(scheme.Colors)
+	return scheme
+}
+
 func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog, pageScope string) core.Node {
 	tr := locales.For(cx)
 	selectedScope := core.NewSignal(cx, "General")
 	selectedAttribute := core.NewSignal(cx, "")
 	currentScheme := func() (importedEditorScheme, bool) {
 		id := d.appearance.Get().editorSchemeID
-		scheme, ok := d.editorSchemes.Get()[id]
-		return scheme, ok
+		if scheme, ok := d.editorSchemes.Get()[id]; ok {
+			return scheme, true
+		}
+		if setting, builtIn := editorSchemeFromID(id); builtIn {
+			return w.builtInEditorSchemeWithAttributes(id, setting, tr), true
+		}
+		return importedEditorScheme{}, false
 	}
 	updateAttribute := func(name string, update func(*editorSchemeAttribute)) {
 		id := d.appearance.Get().editorSchemeID
 		d.editorSchemes.Update(func(schemes map[string]importedEditorScheme) map[string]importedEditorScheme {
 			scheme, ok := schemes[id]
 			if !ok {
-				return schemes
+				setting, builtIn := editorSchemeFromID(id)
+				if !builtIn {
+					return schemes
+				}
+				scheme = w.builtInEditorSchemeWithAttributes(id, setting, tr)
 			}
 			scheme = normalizeImportedEditorScheme(scheme)
 			scheme.Attributes = maps.Clone(scheme.Attributes)
@@ -191,6 +339,10 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 				return schemes
 			}
 			schemes = maps.Clone(schemes)
+			if _, builtIn := editorSchemeFromID(id); builtIn {
+				delete(schemes, id)
+				return schemes
+			}
 			schemes[id] = resetImportedEditorScheme(scheme)
 			return schemes
 		})
@@ -272,13 +424,7 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 		for index := range scopes {
 			scope := scopes[index]
 			scopeLabels[index] = func() string {
-				if scope == "Language Defaults" {
-					return tr.SettingsEditorSchemeLanguageDefaults()
-				}
-				if scope == "General" {
-					return tr.GeneralSettings()
-				}
-				return editorColorSchemeLanguageLabel(tr, scope)
+				return editorColorSchemeScopeLabel(tr, scope)
 			}
 		}
 		pickerChildren := []core.Node{settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsEditorSchemeScope))}
@@ -291,13 +437,7 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 		} else {
 			pickerChildren = append(pickerChildren, core.View{TestID: "settings.editorColorScheme.scope", Style: core.Style{MinHeight: core.Pt(28), JustifyContent: core.JustifyCenter}, Children: []core.Node{
 				core.Text{ContentFunc: func() string {
-					if pageScope == "Language Defaults" {
-						return tr.SettingsEditorSchemeLanguageDefaults()
-					}
-					if pageScope == "General" {
-						return tr.GeneralSettings()
-					}
-					return editorColorSchemeLanguageLabel(tr, pageScope)
+					return editorColorSchemeScopeLabel(tr, pageScope)
 				}},
 			}})
 		}

@@ -3,13 +3,16 @@ package workbench
 import (
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -46,6 +49,7 @@ type codeStyleFormatterPreferences struct {
 	TagsEnabled bool
 	OffTag      string
 	OnTag       string
+	UseRegexp   bool
 	TagsRegexp  string
 }
 
@@ -326,29 +330,138 @@ func (w *workbench) applyCodeStyle(d *settingsDialog) error {
 }
 
 func (w *workbench) codeStyleSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
+	return w.codeStyleSettingsViewWithTab(cx, d, "general")
+}
+
+func (w *workbench) codeStyleSettingsViewWithTab(cx *core.Scope, d *settingsDialog, initialTab string) core.Node {
 	tr := locales.For(cx)
-	state := d.codeStyle
-	changeScope := func(project bool) {
-		state.Update(func(p codeStyleDraft) codeStyleDraft {
-			p.ProjectScope = project
+	activeTab := core.NewSignal(cx, initialTab)
+	if initialTab != "formatter" {
+		activeTab.Set("general")
+	}
+	if settingsQuery := settingsQueryValue.Use(cx); settingsQuery != nil {
+		cx.Effect(func() {
+			q := strings.ToLower(strings.TrimSpace(settingsQuery()))
+			if q == "" {
+				return
+			}
+			if strings.Contains(q, "formatter") || strings.Contains(q, "do not format") || strings.Contains(q, "格式化") {
+				activeTab.Set("formatter")
+			}
+		})
+	}
+	schemeOptions := []func() string{tr.SettingsCodeStyleSchemeDefault}
+	if d.projectRoot != "" {
+		schemeOptions = append(schemeOptions, tr.SettingsCodeStyleSchemeProject)
+	}
+	schemeSelect := w.welcomeSelect(cx, welcomePicker{
+		id:       "settings.codeStyle.scheme",
+		label:    tr.SettingsCodeStyleScheme,
+		minWidth: 180,
+		options:  schemeOptions,
+		selected: func() int {
+			if d.projectRoot != "" && d.codeStyle.Get().ProjectScope {
+				return 1
+			}
+			return 0
+		},
+		choose: func(index int) {
+			d.codeStyle.Update(func(p codeStyleDraft) codeStyleDraft {
+				p.ProjectScope = index == 1 && d.projectRoot != ""
+				return p
+			})
+		},
+	})
+	copyScheme := func() {
+		d.codeStyle.Update(func(p codeStyleDraft) codeStyleDraft {
+			if p.ProjectScope {
+				p.Global = cloneCodeStyle(p.Project)
+				p.ProjectScope = false
+				p.ProjectOverride = false
+			} else {
+				p.Project = cloneCodeStyle(p.Global)
+				p.ProjectScope = true
+				p.ProjectOverride = true
+			}
 			return p
 		})
 	}
-	scope := func() core.Node {
-		if d.projectRoot == "" {
-			return nil
-		}
-		return settingsScopeButtons(cx, "settings.codeStyle", func() bool { return state.Get().ProjectScope }, changeScope)
+	schemeControls := []core.Node{schemeSelect}
+	if d.projectRoot != "" {
+		schemeControls = append(schemeControls, ui.Button{
+			TestID: "settings.codeStyle.copyScheme",
+			TextFunc: func() string {
+				if d.codeStyle.Get().ProjectScope {
+					return tr.SettingsCodeStyleCopyToIDE()
+				}
+				return tr.SettingsCodeStyleCopyToProject()
+			},
+			Variant: ui.ButtonOutline,
+			Style:   core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
+			OnPress: copyScheme,
+		})
 	}
-	return settingsPageWithHeader("settings.codeStyle", settingsBreadcrumbWithActions(cx, scope(), tr.EditorSettings, tr.SettingsCodeStyle),
-		settingsSectionTitle(cx, tr.SettingsCodeStyleScheme),
-		core.Text{ContentFunc: tr.SettingsCodeStyleSchemeHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		settingsSectionTitle(cx, tr.SettingsCodeStylePages),
-		core.Text{ContentFunc: tr.SettingsCodeStylePagesHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+	schemeHint := func() string {
+		if d.projectRoot != "" && d.codeStyle.Get().ProjectScope {
+			return tr.SettingsCodeStyleSchemeProjectHint()
+		}
+		return tr.SettingsCodeStyleSchemeIDEHint()
+	}
+	schemeRow := labeledField(90, settingsLabelWithColon(cx, tr.SettingsCodeStyleScheme),
+		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: schemeControls},
+			core.Text{ContentFunc: schemeHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}})
+
+	tabButton := func(id string, label func() string) core.Node {
+		selected := func() bool { return activeTab.Get() == id }
+		return base.Tab{
+			TestID:    "settings.codeStyle.tab." + id,
+			LabelFunc: label,
+			Selected:  selected,
+			OnPress:   func(core.PressEvent) { activeTab.Set(id) },
+			Style:     core.Style{Padding: core.Symmetric(5, 10), CornerRadius: 4},
+			StyleFunc: func() core.Style {
+				style := hoverStyle(cx)
+				if selected() {
+					style.Background = cx.Palette().Colors["tabFill"]
+				}
+				return style
+			},
+			Children: []core.Node{core.Text{ContentFunc: label}},
+		}
+	}
+	tabsBar := core.View{
+		Style:     core.Style{AlignSelf: core.AlignStretch, Borders: core.Edges{Bottom: 1}},
+		StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+		Children: []core.Node{
+			base.Tabs{
+				TestID: "settings.codeStyle.tabs",
+				Label:  tr.SettingsCodeStyle(),
+				Style:  row.Merge(core.Style{Gap: 4, Padding: core.Edges{Bottom: 6}, Wrap: core.Wrap}),
+				Children: []core.Node{
+					tabButton("general", tr.GeneralSettings),
+					tabButton("formatter", tr.SettingsCodeStyleFormatter),
+				},
+			},
+		},
+	}
+
+	tabBody := core.Dynamic(func(cx *core.Scope) core.Node {
+		if activeTab.Get() == "formatter" {
+			return w.codeStyleFormatterTabContent(cx, d)
+		}
+		return w.codeStyleGeneralTabContent(cx, d)
+	})
+
+	return settingsPageWithHeader("settings.codeStyle", settingsBreadcrumb(cx, tr.EditorSettings, tr.SettingsCodeStyle),
+		schemeRow,
+		tabsBar,
+		tabBody,
 	)
 }
 
-func (w *workbench) codeStyleGeneralSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
+func (w *workbench) codeStyleGeneralTabContent(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	change := func(fn func(*codeStyleGeneralPreferences)) {
 		d.codeStyle.Update(func(p codeStyleDraft) codeStyleDraft {
@@ -377,13 +490,17 @@ func (w *workbench) codeStyleGeneralSettingsView(cx *core.Scope, d *settingsDial
 	}
 	lineValues := []string{"Auto", "LF", "CRLF", "CR"}
 	lineLabels := []func() string{tr.SettingsCodeStyleAuto, tr.SettingsCodeStyleLF, tr.SettingsCodeStyleCRLF, tr.SettingsCodeStyleCR}
-	return settingsPageWithHeader("settings.codeStyle.general", settingsBreadcrumbWithActions(cx, codeStyleScopeButtons(cx, d), tr.EditorSettings, tr.SettingsCodeStyle, tr.GeneralSettings),
-		picker("lineSeparator", tr.SettingsCodeStyleLineSeparator, lineLabels, lineValues, func(p codeStyleGeneralPreferences) string { return p.LineSeparator }, func(value string) { change(func(p *codeStyleGeneralPreferences) { p.LineSeparator = value }) }),
-		labeledField(142, settingsLabelWithColon(cx, tr.SettingsCodeStyleHardWrap), settingsInteger(cx, "settings.codeStyle.general.hardWrap", tr.SettingsCodeStyleHardWrap, 20, 500, func() int { return read().HardWrapAt }, func(value int) { change(func(p *codeStyleGeneralPreferences) { p.HardWrapAt = value }) }, nil)),
-		labeledField(142, settingsLabelWithColon(cx, tr.SettingsCodeStyleVisualGuides), codeStyleInput(cx, "settings.codeStyle.general.visualGuides", tr.SettingsCodeStyleVisualGuides, func() string { return read().VisualGuides }, func(value string) { change(func(p *codeStyleGeneralPreferences) { p.VisualGuides = value }) })),
-		settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.codeStyle.general.detectIndents", tr.SettingsCodeStyleDetectIndents, func() bool { return read().DetectIndents }, func(value bool) { change(func(p *codeStyleGeneralPreferences) { p.DetectIndents = value }) }), tr.SettingsCodeStyleDetectIndentsHint),
-		settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.codeStyle.general.editorConfig", tr.SettingsCodeStyleEditorConfig, func() bool { return read().EditorConfig }, func(value bool) { change(func(p *codeStyleGeneralPreferences) { p.EditorConfig = value }) }), tr.SettingsCodeStyleEditorConfigHint),
-	)
+	return core.View{
+		TestID: "settings.codeStyle.general",
+		Style:  core.Style{Direction: core.Column, Gap: 10, AlignSelf: core.AlignStretch},
+		Children: []core.Node{
+			picker("lineSeparator", tr.SettingsCodeStyleLineSeparator, lineLabels, lineValues, func(p codeStyleGeneralPreferences) string { return p.LineSeparator }, func(value string) { change(func(p *codeStyleGeneralPreferences) { p.LineSeparator = value }) }),
+			labeledField(142, settingsLabelWithColon(cx, tr.SettingsCodeStyleHardWrap), settingsInteger(cx, "settings.codeStyle.general.hardWrap", tr.SettingsCodeStyleHardWrap, 20, 500, func() int { return read().HardWrapAt }, func(value int) { change(func(p *codeStyleGeneralPreferences) { p.HardWrapAt = value }) }, nil)),
+			labeledField(142, settingsLabelWithColon(cx, tr.SettingsCodeStyleVisualGuides), codeStyleInput(cx, "settings.codeStyle.general.visualGuides", tr.SettingsCodeStyleVisualGuides, func() string { return read().VisualGuides }, func(value string) { change(func(p *codeStyleGeneralPreferences) { p.VisualGuides = value }) })),
+			settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.codeStyle.general.detectIndents", tr.SettingsCodeStyleDetectIndents, func() bool { return read().DetectIndents }, func(value bool) { change(func(p *codeStyleGeneralPreferences) { p.DetectIndents = value }) }), tr.SettingsCodeStyleDetectIndentsHint),
+			settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.codeStyle.general.editorConfig", tr.SettingsCodeStyleEditorConfig, func() bool { return read().EditorConfig }, func(value bool) { change(func(p *codeStyleGeneralPreferences) { p.EditorConfig = value }) }), tr.SettingsCodeStyleEditorConfigHint),
+		},
+	}
 }
 
 func codeStyleScopeButtons(cx *core.Scope, d *settingsDialog) core.Node {
@@ -395,7 +512,117 @@ func codeStyleScopeButtons(cx *core.Scope, d *settingsDialog) core.Node {
 	})
 }
 
-func (w *workbench) codeStyleFormatterSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
+func parseCodeStyleGlobs(raw string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == '\n' }) {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func formatCodeStyleGlobs(globs []string) string {
+	return strings.Join(globs, "; ")
+}
+
+func codeStyleGlobListEditor(cx *core.Scope, id string, label, hint func() string, placeholder string, read func() []string, write func([]string)) core.Node {
+	tr := locales.For(cx)
+	draft := core.NewSignal(cx, "")
+	selected := core.NewSignal(cx, -1)
+	add := func() {
+		pattern := strings.TrimSpace(draft.Get())
+		if pattern == "" {
+			return
+		}
+		list := slices.Clone(read())
+		if !slices.Contains(list, pattern) {
+			list = append(list, pattern)
+			write(list)
+			selected.Set(len(list) - 1)
+		}
+		draft.Set("")
+	}
+	remove := func() {
+		list := slices.Clone(read())
+		idx := selected.Get()
+		if idx < 0 || idx >= len(list) {
+			return
+		}
+		list = slices.Delete(list, idx, idx+1)
+		write(list)
+		if len(list) == 0 {
+			selected.Set(-1)
+		} else {
+			selected.Set(min(idx, len(list)-1))
+		}
+	}
+	addBtn := iconButton(cx, id+".add", tr.AddConfiguration, icons.Plus, 24, add)
+	addBtn.Disabled = func() bool { return strings.TrimSpace(draft.Get()) == "" }
+	removeBtn := iconButton(cx, id+".remove", tr.RemoveConfiguration, icons.Minus, 24, remove)
+	removeBtn.Disabled = func() bool { idx := selected.Get(); return idx < 0 || idx >= len(read()) }
+	border := func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }
+	return core.View{
+		TestID: id,
+		Style:  core.Style{Direction: core.Column, Gap: 4, AlignSelf: core.AlignStretch, MaxWidth: core.Pt(520)},
+		Children: []core.Node{
+			settingsLabel(cx, settingsLabelWithColon(cx, label)),
+			core.View{
+				Style:     core.Style{BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
+				StyleFunc: border,
+				Children: []core.Node{
+					core.View{
+						Style:     row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(4, 6), Borders: core.Edges{Bottom: 1}}),
+						StyleFunc: border,
+						Children: []core.Node{
+							core.Input{
+								TestID: id + ".input", LabelFunc: label, Placeholder: placeholder, NoAutoCorrect: true,
+								Value: draft.Get, OnChange: draft.Set, OnSubmit: func(string) { add() },
+								Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Height: core.Pt(24), Padding: core.Symmetric(0, 6),
+									BorderWidth: 1, CornerRadius: 3, FontFamily: codeFont},
+								StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+							},
+							addBtn,
+							removeBtn,
+						},
+					},
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						items := read()
+						if len(items) == 0 {
+							return core.Text{
+								Content:   placeholder,
+								Style:     core.Style{Padding: core.Symmetric(6, 10), FontSize: labelSize},
+								StyleFunc: ui.Colored(role(cx, "faint")),
+							}
+						}
+						rows := make([]core.Node, 0, len(items))
+						for i, item := range items {
+							idx, text := i, item
+							rows = append(rows, core.View{
+								TestID: id + ".item." + strconv.Itoa(idx), Role: core.RoleOption,
+								Selected:      func() bool { return selected.Get() == idx },
+								SelectionItem: func() bool { return true },
+								OnPress:       func(core.PressEvent) { selected.Set(idx) },
+								Style:         row.Merge(core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8)}),
+								StyleFunc: func() core.Style {
+									return core.Style{
+										Hover:        &core.Style{Background: role(cx, "treeHover")()},
+										AriaSelected: &core.Style{Background: role(cx, "selection")()},
+									}
+								},
+								Children: []core.Node{core.Text{Content: text, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}},
+							})
+						}
+						return core.View{Style: core.Style{Direction: core.Column}, Children: rows}
+					}),
+				},
+			},
+			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		},
+	}
+}
+
+func (w *workbench) codeStyleFormatterTabContent(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	change := func(fn func(*codeStyleFormatterPreferences)) {
 		d.codeStyle.Update(func(p codeStyleDraft) codeStyleDraft {
@@ -415,16 +642,69 @@ func (w *workbench) codeStyleFormatterSettingsView(cx *core.Scope, d *settingsDi
 		})
 	}
 	read := func() codeStyleFormatterPreferences { return d.codeStyle.Get().prefs().Formatter }
-	field := func(id string, label func() string, value func(codeStyleFormatterPreferences) string, update func(string)) core.Node {
-		return labeledField(142, settingsLabelWithColon(cx, label), codeStyleInput(cx, "settings.codeStyle.formatter."+id, label, func() string { return value(read()) }, update))
+	tagsDisabled := func() bool { return !read().TagsEnabled }
+	markerField := func(id string, label func() string, value func(codeStyleFormatterPreferences) string, update func(string)) core.Node {
+		return labeledField(122, settingsLabelWithColon(cx, label), core.Input{
+			TestID: "settings.codeStyle.formatter." + id, LabelFunc: label,
+			Value: func() string { return value(read()) }, OnChange: update,
+			Disabled: tagsDisabled, NoAutoCorrect: true,
+			Style:     core.Style{Width: core.Pt(260), MaxWidth: core.Pct(100), Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
+			StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+		})
 	}
-	return settingsPageWithHeader("settings.codeStyle.formatter", settingsBreadcrumbWithActions(cx, codeStyleScopeButtons(cx, d), tr.EditorSettings, tr.SettingsCodeStyle, tr.SettingsCodeStyleFormatter),
-		field("doNotFormat", tr.SettingsCodeStyleDoNotFormat, func(p codeStyleFormatterPreferences) string { return p.DoNotFormat }, func(value string) { change(func(p *codeStyleFormatterPreferences) { p.DoNotFormat = value }) }),
-		settingsCheckbox(cx, "settings.codeStyle.formatter.tagsEnabled", tr.SettingsCodeStyleFormatterTags, func() bool { return read().TagsEnabled }, func(value bool) { change(func(p *codeStyleFormatterPreferences) { p.TagsEnabled = value }) }),
-		field("offTag", tr.SettingsCodeStyleFormatterOff, func(p codeStyleFormatterPreferences) string { return p.OffTag }, func(value string) { change(func(p *codeStyleFormatterPreferences) { p.OffTag = value }) }),
-		field("onTag", tr.SettingsCodeStyleFormatterOn, func(p codeStyleFormatterPreferences) string { return p.OnTag }, func(value string) { change(func(p *codeStyleFormatterPreferences) { p.OnTag = value }) }),
-		field("tagsRegexp", tr.SettingsCodeStyleFormatterRegexp, func(p codeStyleFormatterPreferences) string { return p.TagsRegexp }, func(value string) { change(func(p *codeStyleFormatterPreferences) { p.TagsRegexp = value }) }),
-	)
+	var pluginFormatterNodes []core.Node
+	if w.plugins != nil && w.plugins.manager != nil {
+		for _, p := range w.plugins.manager.List() {
+			if !p.State.Enabled || p.Manifest == nil {
+				continue
+			}
+			if strings.EqualFold(p.Manifest.Category, "formatters") || strings.EqualFold(p.Manifest.Category, "linters") {
+				pluginFormatterNodes = append(pluginFormatterNodes, core.Text{
+					Content: p.Manifest.Name,
+					Style:   core.Style{FontSize: labelSize},
+				})
+			}
+		}
+	}
+	if len(pluginFormatterNodes) == 0 {
+		pluginFormatterNodes = append(pluginFormatterNodes, core.Text{
+			TestID:      "settings.codeStyle.formatter.pluginFormatters.empty",
+			ContentFunc: tr.SettingsCodeStylePluginFormattersEmpty,
+			Style:       core.Style{FontSize: labelSize},
+			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		})
+	}
+	return core.View{
+		TestID: "settings.codeStyle.formatter",
+		Style:  core.Style{Direction: core.Column, Gap: 10, AlignSelf: core.AlignStretch},
+		Children: []core.Node{
+			codeStyleGlobListEditor(cx, "settings.codeStyle.formatter.doNotFormat",
+				tr.SettingsCodeStyleDoNotFormat, tr.SettingsCodeStyleDoNotFormatHint, "*.min.js",
+				func() []string { return parseCodeStyleGlobs(read().DoNotFormat) },
+				func(globs []string) { change(func(p *codeStyleFormatterPreferences) { p.DoNotFormat = formatCodeStyleGlobs(globs) }) }),
+			settingsCheckbox(cx, "settings.codeStyle.formatter.tagsEnabled", tr.SettingsCodeStyleFormatterTags,
+				func() bool { return read().TagsEnabled },
+				func(value bool) { change(func(p *codeStyleFormatterPreferences) { p.TagsEnabled = value }) }),
+			core.View{
+				Style: core.Style{Padding: core.Edges{Left: 20}, Gap: 8, AlignSelf: core.AlignStretch},
+				Children: []core.Node{
+					markerField("offTag", tr.SettingsCodeStyleFormatterOff, func(p codeStyleFormatterPreferences) string { return p.OffTag }, func(value string) { change(func(p *codeStyleFormatterPreferences) { p.OffTag = value }) }),
+					markerField("onTag", tr.SettingsCodeStyleFormatterOn, func(p codeStyleFormatterPreferences) string { return p.OnTag }, func(value string) { change(func(p *codeStyleFormatterPreferences) { p.OnTag = value }) }),
+					settingsDependentCheckbox(cx,
+						settingsCheckbox(cx, "settings.codeStyle.formatter.useRegexp", tr.SettingsCodeStyleEnableRegexpMarkers,
+							func() bool { return read().UseRegexp },
+							func(value bool) { change(func(p *codeStyleFormatterPreferences) { p.UseRegexp = value }) }),
+						tagsDisabled),
+				},
+			},
+			settingsSectionTitle(cx, tr.SettingsCodeStylePluginFormatters),
+			core.View{
+				TestID:   "settings.codeStyle.formatter.pluginFormatters",
+				Style:    core.Style{Direction: core.Column, Gap: 4},
+				Children: pluginFormatterNodes,
+			},
+		},
+	}
 }
 
 func (w *workbench) codeStyleOtherFilesSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
@@ -514,6 +794,10 @@ func (w *workbench) codeStyleLanguageSettingsView(cx *core.Scope, d *settingsDia
 		}
 		quoteValues := []string{"double", "single"}
 		quoteLabels := []func() string{tr.SettingsTSCodeStyleQuoteDouble, tr.SettingsTSCodeStyleQuoteSingle}
+		importPathValues := []string{"shortest", "relative", "non-relative"}
+		importPathLabels := []func() string{tr.SettingsCodeStyleImportPathAuto, tr.SettingsCodeStyleImportPathRelative, tr.SettingsCodeStyleImportPathNonRelative}
+		importEndingValues := []string{"auto", "minimal", "index", "js"}
+		importEndingLabels := []func() string{tr.SettingsCodeStyleImportEndingAuto, tr.SettingsCodeStyleImportEndingMinimal, tr.SettingsCodeStyleImportEndingIndex, tr.SettingsCodeStyleImportEndingJS}
 		tsStyleSection = []core.Node{
 			settingsSectionTitle(cx, tr.SettingsTSCodeStyleSection),
 			settingsCheckbox(cx, "settings.codeStyle."+id+".semicolons", tr.SettingsTSCodeStyleSemicolons,
@@ -536,6 +820,25 @@ func (w *workbench) codeStyleLanguageSettingsView(cx *core.Scope, d *settingsDia
 			settingsCheckbox(cx, "settings.codeStyle."+id+".spacesOperators", tr.SettingsTSCodeStyleSpacesOperators,
 				func() bool { return readTS().SpacesAroundOperators },
 				func(v bool) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.SpacesAroundOperators = v }) }),
+			settingsSectionTitle(cx, tr.SettingsCodeStyleImports),
+			labeledField(170, settingsLabelWithColon(cx, tr.SettingsCodeStyleImportPaths),
+				core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
+					w.welcomeSelect(cx, welcomePicker{
+						id: "settings.codeStyle." + id + ".importPaths", label: tr.SettingsCodeStyleImportPaths, minWidth: 180, options: importPathLabels,
+						selected: func() int { return max(0, slicesIndex(importPathValues, readTS().ImportModuleSpecifier)) },
+						choose:   func(index int) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifier = importPathValues[index] }) },
+					}),
+					core.Text{ContentFunc: tr.SettingsCodeStyleImportPathsHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				}}),
+			labeledField(170, settingsLabelWithColon(cx, tr.SettingsCodeStyleImportPathEnding), w.welcomeSelect(cx, welcomePicker{
+				id: "settings.codeStyle." + id + ".importPathEnding", label: tr.SettingsCodeStyleImportPathEnding, minWidth: 180, options: importEndingLabels,
+				selected: func() int { return max(0, slicesIndex(importEndingValues, readTS().ImportModuleSpecifierEnding)) },
+				choose:   func(index int) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifierEnding = importEndingValues[index] }) },
+			})),
+			codeStyleGlobListEditor(cx, "settings.codeStyle."+id+".doNotAutoImport",
+				tr.SettingsCodeStyleDoNotAutoImportFrom, tr.SettingsCodeStyleDoNotAutoImportFromHint, "**/index.ts",
+				func() []string { return parseCodeStyleGlobs(readTS().AutoImportFileExclude) },
+				func(globs []string) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.AutoImportFileExclude = formatCodeStyleGlobs(globs) }) }),
 		}
 	}
 	pageNodes := []core.Node{

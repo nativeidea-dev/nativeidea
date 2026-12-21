@@ -1243,7 +1243,7 @@ gitCommitTodoReviewTab: "提交 TODO"
 gitCommittedTodoReviewTab: "已提交的 TODO"
 gitShowUpdateOptions: "更新前显示选项"
 gitResizeDialog: "调整大小"
-gitShelf: "搁置区"
+gitShelf: "搁置"
 gitShowShelf: "显示搁置区"
 gitShelve: "搁置更改…"
 gitShelveTitle: "搁置更改"
@@ -2338,12 +2338,12 @@ settingsTerminalOverrideIDEShortcuts: 覆盖 IDE 快捷键
 settingsTerminalShellIntegration: Shell 集成
 settingsTerminalMouseReporting: 鼠标报告
 settingsTerminalLinkHighlight: 高亮超链接
-settingsTerminalOptionAsMeta: 将 Option 键用作 Meta 键
-settingsTerminalCopyOnSelection: 选中时复制到剪贴板
-settingsTerminalPasteOnMiddle: 单击鼠标中键时粘贴
-settingsTerminalEscape: 按 Esc 将焦点移到编辑器
+settingsTerminalOptionAsMeta: 将 Option 用作 Meta 键
+settingsTerminalCopyOnSelection: 选择时复制到剪贴板
+settingsTerminalPasteOnMiddle: 点击鼠标中键时粘贴
+settingsTerminalEscape: 按 Escape 将焦点移到编辑器
 settingsTerminalCursor: 光标形状
-settingsTerminalBlock: 方块
+settingsTerminalBlock: 块
 settingsTerminalUnderline: 下划线
 settingsTerminalVertical: 竖线
 settingsTerminalCursorBlink: 闪烁光标
@@ -2661,7 +2661,7 @@ settingsSpellingDictionariesHint: 自定义词典文件
 generalSettings: 常规
 settingsCodeStyle: 代码样式
 settingsCodeStyleGeneral: 常规
-settingsCodeStyleFormatter: 格式化程序
+settingsCodeStyleFormatter: 格式化工具
 settingsCodeStyleOtherFileTypes: 其他文件类型
 settingsCodeStyleScheme: 方案
 settingsCodeStyleSchemeHint: 选择全局 IDE 方案或项目专用的代码样式。
@@ -2896,7 +2896,7 @@ markdownRunFromRoot: 从项目根目录运行
 markdownRunFromParent: "从当前文件的父目录运行（{path}）"
 markdownRunNamedCommand: "运行“{command}”"
 useEditorFontSize: 使用编辑器字体大小
-stickyLines: 粘性行
+stickyLines: 粘滞行
 showStickyLines: 滚动时显示粘性行
 showStickyLinesFor: 显示粘性行的语言
 stickyLinesMax: 最大行数
@@ -5719,17 +5719,17 @@ settingsPythonTestRunner: "默认测试运行器"
 settingsPythonTestRunnerAuto: "自动检测"
 settingsPythonProfiler: "性能分析器"
 settingsTerminalColumnWidth: "列宽"
-settingsTerminalAppTitleAsTabName: "将应用程序标题用作标签页名称"
+settingsTerminalAppTitleAsTabName: "使用应用标题作为标签页名称"
 settingsTerminalAppTitleRunning: "命令运行时"
-settingsTerminalOSC52: "允许程序复制到剪贴板 (OSC 52)"
-settingsTerminalOSC52Hint: "适用于 tmux、Neovim 和其他程序（也支持 SSH）。程序无法读取剪贴板。"
-settingsTerminalRightClickPaste: "右键点击粘贴"
+settingsTerminalOSC52: "允许程序复制到剪贴板（OSC 52）"
+settingsTerminalOSC52Hint: "适用于 tmux、Neovim 等程序，SSH 中也有效。程序无法读取剪贴板。"
+settingsTerminalRightClickPaste: "右键单击时粘贴"
 settingsTerminalRunCommandsUsingIDE: "使用 IDE 运行命令"
-settingsTerminalRunCommandsUsingIDEHint: "高亮显示 IDE 可识别的输入命令（如 pytest、npm run、Gradle 任务等）。"
-settingsTerminalConfigureKeybindings: "配置终端按键绑定"
+settingsTerminalRunCommandsUsingIDEHint: "高亮 IDE 能识别的已输入命令（pytest、npm run、Gradle 任务等），以便“使用 IDE 运行高亮的命令”在“运行”工具窗口中运行它们。"
+settingsTerminalConfigureKeybindings: "配置终端快捷键"
 settingsTerminalMaxFPS: "最大刷新率"
-settingsTerminalMaxFPSHint: "限制终端及运行/调试控制台中快速输出的发送和绘制频率。"
-settingsTerminalMaxFPSUnlimited: "无限制"
+settingsTerminalMaxFPSHint: "限制终端、运行和调试控制台中快速输出的发送与绘制频率。隐藏的窗口总会更慢地绘制。"
+settingsTerminalMaxFPSUnlimited: "不限制"
 settingsDownloadPackageRegistries: "包镜像源"
 settingsDownloadConfiguredRegistriesOnly: "仅使用已配置的包镜像源"
 settingsDownloadConfiguredRegistriesOnlyHint: "适用于 Nexus 或 Artifactory 等企业私有源：当配置的源拒绝或缺少包时，安装工具不会回退到公共源。"
@@ -6043,3 +6043,74 @@ settingsMavenSourceEnv: "MAVEN_HOME / M2_HOME"
 settingsMavenSourcePath: "PATH"
 settingsMavenSourceWellKnown: "自动检测"
 settingsMavenSourceDaemon: "Maven Daemon"
+settingsTerminalProjectSettings: "项目设置"
+settingsTerminalDirectoryHint: "相对路径相对于项目根目录解析。“在终端中打开”仍会打开所选文件夹。"
+settingsTerminalEnvironmentHint: "添加到新终端会话的环境中。"
+settingsTerminalEnvName: "名称"
+settingsTerminalEnvValue: "值"
+settingsTerminalEnvEmpty: "无变量"
+settingsTerminalConfiguredIn: "配置位置："
+settingsTerminalFallbackFontHint: "用于主字体缺少的字符。"
+settingsTerminalShellHint: "命令行，例如 /bin/zsh --login。留空则使用登录 Shell。"
+settingsTerminalLoginShell: "登录 Shell"
+settingsTerminalInstalledShells: "已安装的 Shell"
+settingsTerminalBrowseShell: "浏览…"
+settingsTerminalEscapeHint: "否则 Escape 发送给 shell。"
+settingsTerminalMaxFPS60: "60 帧/秒"
+settingsTerminalMaxFPS30: "30 帧/秒"
+settingsTerminalMaxFPS15: "15 帧/秒"
+settingsTerminalMaxFPS10: "10 帧/秒"
+settingsTerminalMaxFPS5: "5 帧/秒"
+settingsTerminalProjectStorageNote: "保存在此项目的 .nativeidea/settings.toml 中；覆盖全局值。"
+settingsGroupDescAppearance: "自定义 IDE 的外观和行为：更改主题和字号、配置系统设置和通知。"
+settingsGroupDescEditor: "配置代码编辑：补全、折叠、标签页、字体、颜色、代码样式和检查。"
+settingsGroupDescVcs: "配置项目中使用的版本控制相关设置。"
+settingsGroupDescBuild: "配置构建工具、运行配置、调试器和部署。"
+settingsGroupDescLanguages: "配置语言服务器、解释器、SDK 和框架支持。"
+settingsGroupDescTools: "配置外部工具、终端和其他集成。"
+settingsRemoteOpenRemoteWindowHint: "请在远程项目窗口中打开“设置”以更改其后端超时时间。"
+settingsRemoteIdleOffHint: "空闲关闭已停用。您仍可以手动停止后端。"
+settingsRemoteIdleActiveHint: "当最后一个窗口断开连接且没有活动的终端、运行或调试会话时，计时器开始计时。"
+settingsEditorSchemeDebugger: "调试器"
+settingsEditorSchemeConsoleColors: "控制台颜色"
+settingsEditorSchemeGit: "Git"
+settingsEditorSchemeDiffMerge: "差异和合并"
+settingsEditorSemanticHighlighting: "语义高亮"
+settingsEditorSemanticHighlightingHint: "局部变量和参数将根据名称获得不同颜色（需要语言服务器）。"
+settingsEditorDimInactiveCode: "调暗非活动预处理器代码"
+settingsEditorDimInactiveCodeHint: "将 clangd 报告为非活动的 #if/#ifdef 分支置灰（C 和 C++）。"
+settingsEditorRainbowBrackets: "彩虹括号"
+settingsEditorRainbowBracketsHint: "按嵌套深度为 ()、[] 和 '{}' 着色；未匹配的括号使用错误颜色。"
+settingsEditorRainbowAngleBrackets: "尖括号与标签 < >"
+settingsEditorRainbowAngleBracketsHint: "当语法树标记时着色类型实参、类型形参以及 HTML、XML 和 JSX 标签；比较运算符保持不着色。"
+settingsCodeStyleSchemeDefault: "默认 (IDE)"
+settingsCodeStyleSchemeProject: "项目"
+settingsCodeStyleCopyToProject: "复制到项目"
+settingsCodeStyleCopyToIDE: "复制到 IDE"
+settingsCodeStyleSchemeIDEHint: "存储在 IDE 中；供没有独立方案的项目使用。"
+settingsCodeStyleSchemeProjectHint: "存储在项目中。"
+settingsCodeStyleDoNotFormatHint: "文件名模式和文件夹（glob），例如 *.min.js、generated/**。"
+settingsCodeStyleEnableRegexpMarkers: "在格式化标记中启用正则表达式"
+settingsCodeStylePluginFormatters: "插件格式化工具"
+settingsCodeStylePluginFormattersEmpty: "未安装插件格式化工具。"
+settingsCodeStyleImports: "导入"
+settingsCodeStyleImportPaths: "导入路径"
+settingsCodeStyleImportPathsHint: "用于 TypeScript 服务器添加的导入。"
+settingsCodeStyleImportPathAuto: "最短路径"
+settingsCodeStyleImportPathRelative: "相对路径"
+settingsCodeStyleImportPathNonRelative: "非相对路径"
+settingsCodeStyleImportPathEnding: "导入路径结尾"
+settingsCodeStyleImportEndingAuto: "自动"
+settingsCodeStyleImportEndingMinimal: "最简"
+settingsCodeStyleImportEndingIndex: "索引文件"
+settingsCodeStyleImportEndingJS: ".js"
+settingsCodeStyleDoNotAutoImportFrom: "不自动导入自"
+settingsCodeStyleDoNotAutoImportFromHint: "匹配这些 glob 的文件，例如 **/index.ts。"
+settingsSyncAuto: "自动同步"
+settingsSyncAutoHint: "在启动时以及设置更改 30 秒后同步。模板和宏在启动时和点击“立即同步”时同步。"
+settingsSyncRepoHint: "仅您可读写的一个 Git 仓库。私密 Gist 的克隆 URL 也可使用，但任何拥有该链接的人都能读取。Git 使用您自己的凭据登录；NativeIDEA 不存储任何凭据。"
+settingsSyncApplyFirst: "请先应用更改。"
+settingsSyncEnterRepoFirst: "请先输入仓库 URL。"
+settingsSyncSection: "同步"
+settingsUpdatesChannelHint: "每日构建版本测试较少，且仅来自 GitHub。切回稳定版会保留当前每日构建直到下一个稳定版发布。设置是共享的，旧稳定版可能无法读取每日构建修改过的设置。"
+settingsUpdatesSourceHint: "更新的下载来源。如果无法访问，将尝试另一个来源。"

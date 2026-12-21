@@ -96,7 +96,7 @@ func TestSettingsPolishAndScreenshotsMacOS(t *testing.T) {
 	settings.WaitFor("id:settings.terminal", uiWait)
 	settings.Press("id:settings.terminal.editorFont")
 	settings.WaitUntil(uiWait, func() bool { return !settings.Find("id:settings.terminal.font").Props.Disabled })
-	settings.ScrollIntoView("id:settings.terminal.fontPreview")
+	settings.ScrollIntoView("id:settings.terminal.font")
 	settings.Press("id:settings.terminal.font.toggle")
 	opts := settings.WaitFor("id:settings.terminal.font.options", uiWait)
 	optsBounds := opts.Bounds()

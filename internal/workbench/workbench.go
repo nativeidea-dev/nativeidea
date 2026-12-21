@@ -265,6 +265,7 @@ type workbench struct {
 	editorColorScheme            *core.Persisted[appearanceSetting]
 	editorColorSchemeID          *core.Persisted[string]
 	customEditorColorSchemes     *core.Persisted[map[string]importedEditorScheme]
+	editorHighlightPreferences   *core.Persisted[editorHighlightPreferences]
 	chromePreferences            *core.Persisted[chromePreferences]
 	background                   *core.Persisted[backgroundPreferences]
 	contrastScrollbars           *core.Persisted[bool]
@@ -487,8 +488,9 @@ func newWorkbench(cx *core.Scope) *workbench {
 		activeFileIconTheme:      core.NewSignal(cx, resolvedFileIconTheme{}),
 		fileColors:               core.NewPersisted(cx, "fileColors", fileColorSettings{Global: workspace.DefaultFileColors()}, core.PersistOptions{}),
 		editorColorScheme:        editorColorScheme,
-		editorColorSchemeID:      core.NewPersisted(cx, "editorColorSchemeID", editorSchemeID(editorColorScheme.Get()), core.PersistOptions{}),
-		customEditorColorSchemes: core.NewPersisted(cx, "customEditorColorSchemes", map[string]importedEditorScheme{}, core.PersistOptions{}),
+		editorColorSchemeID:        core.NewPersisted(cx, "editorColorSchemeID", editorSchemeID(editorColorScheme.Get()), core.PersistOptions{}),
+		customEditorColorSchemes:   core.NewPersisted(cx, "customEditorColorSchemes", map[string]importedEditorScheme{}, core.PersistOptions{}),
+		editorHighlightPreferences: core.NewPersisted(cx, "editorHighlightPreferences", defaultEditorHighlightPreferences, core.PersistOptions{}),
 		chromePreferences:        core.NewPersisted(cx, "chromePreferences", defaultChromePreferences, core.PersistOptions{}),
 		background:               core.NewPersisted(cx, "backgroundImage", backgroundPreferences{Opacity: 15}, core.PersistOptions{}),
 		contrastScrollbars:       core.NewPersisted(cx, "contrastScrollbars", false, core.PersistOptions{}),

@@ -78,6 +78,12 @@ func (w *workbench) applyAppearanceSettings(d *settingsDialog) error {
 		}
 		d.savedUIThemePlugins = maps.Clone(d.uiThemePlugins.Get())
 	}
+	if d.editorHighlight.Get() != d.savedEditorHighlight {
+		if err := w.editorHighlightPreferences.Set(d.editorHighlight.Get()); err != nil {
+			return err
+		}
+		d.savedEditorHighlight = d.editorHighlight.Get()
+	}
 	if !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) {
 		if err := w.customEditorColorSchemes.Set(maps.Clone(d.editorSchemes.Get())); err != nil {
 			return err
@@ -332,6 +338,9 @@ func (w *workbench) editorSchemePicker(cx *core.Scope, id string, current func()
 			editorSchemeID(highContrast), editorSchemeID(solarizedLight), editorSchemeID(solarizedDark)}
 		customIDs := make([]string, 0, len(customSchemes))
 		for id := range customSchemes {
+			if _, builtIn := editorSchemeFromID(id); builtIn {
+				continue
+			}
 			customIDs = append(customIDs, id)
 		}
 		slices.SortFunc(customIDs, func(a, b string) int { return strings.Compare(customSchemes[a].Name, customSchemes[b].Name) })

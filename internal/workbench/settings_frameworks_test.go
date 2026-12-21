@@ -30,15 +30,16 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
 
-	openPage := func(query, label, readyID string) *nsgotest.Surface {
+	openPage := func(pageID, readyID string) *nsgotest.Surface {
 		t.Helper()
-		settings := openSettingsSearchResult(t, app, query, label)
+		app.Post(func() { w.showSettingsPage(pageID) })
+		settings := app.Surface("id:settings.window")
 		settings.WaitFor("id:"+readyID, uiWait)
 		return settings
 	}
 
 	// 1. Web settings: validation, Cancel, Apply, Reopen, Reset, Project vs Global scope.
-	settings := openPage("HTML dialect", "Web", "settings.web.templateRoots")
+	settings := openPage(webFrameworkSettingsPage, "settings.web.templateRoots")
 	replaceSettingsField(settings, "id:settings.web.devServerPort", "99999")
 	settings.WaitFor("id:settings.web.devServerPort.hint", uiWait)
 	if !settings.Find("id:settings.apply").Props.Disabled {
@@ -54,7 +55,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		t.Fatalf("Cancel persisted Web settings: %+v", got)
 	}
 
-	settings = openPage("HTML dialect", "Web", "settings.web.templateRoots")
+	settings = openPage(webFrameworkSettingsPage, "settings.web.templateRoots")
 	replaceSettingsField(settings, "id:settings.web.templateRoots", "public, assets")
 	replaceSettingsField(settings, "id:settings.web.devServerURL", "http://127.0.0.1")
 	replaceSettingsField(settings, "id:settings.web.devServerPort", "3000")
@@ -71,7 +72,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		t.Fatalf("Project-scoped Web edit leaked into Global settings: %+v", globalWeb)
 	}
 
-	settings = openPage("HTML dialect", "Web", "settings.web.templateRoots")
+	settings = openPage(webFrameworkSettingsPage, "settings.web.templateRoots")
 	if settings.Find("id:settings.web.templateRoots").Text != "public, assets" || settings.Find("id:settings.web.devServerPort").Text != "3000" {
 		t.Fatal("Reopening Web settings did not restore applied values")
 	}
@@ -84,7 +85,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 	waitSettingsWindowClosed(app)
 
 	// 2. Cucumber settings: Cancel, Apply, Reopen, Reset.
-	settings = openPage("Feature directories", "Cucumber", "settings.cucumber.featureDirs")
+	settings = openPage(cucumberFrameworkSettingsPage, "settings.cucumber.featureDirs")
 	replaceSettingsField(settings, "id:settings.cucumber.featureDirs", "specs/features")
 	replaceSettingsField(settings, "id:settings.cucumber.gluePaths", "specs/steps")
 	replaceSettingsField(settings, "id:settings.cucumber.runnerCommand", "bundle exec cucumber")
@@ -96,7 +97,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		t.Fatalf("Cancel persisted Cucumber settings: %+v", got)
 	}
 
-	settings = openPage("Feature directories", "Cucumber", "settings.cucumber.featureDirs")
+	settings = openPage(cucumberFrameworkSettingsPage, "settings.cucumber.featureDirs")
 	replaceSettingsField(settings, "id:settings.cucumber.featureDirs", "specs/features")
 	replaceSettingsField(settings, "id:settings.cucumber.gluePaths", "specs/steps")
 	replaceSettingsField(settings, "id:settings.cucumber.runnerCommand", "bundle exec cucumber")
@@ -111,7 +112,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		gotCuke.RunnerCommand != "bundle exec cucumber" || gotCuke.TagsFilter != "@smoke" || gotCuke.AutoDetectGlue {
 		t.Fatalf("Apply did not persist Cucumber settings: %+v", gotCuke)
 	}
-	settings = openPage("Feature directories", "Cucumber", "settings.cucumber.featureDirs")
+	settings = openPage(cucumberFrameworkSettingsPage, "settings.cucumber.featureDirs")
 	if settings.Find("id:settings.cucumber.tagsFilter").Text != "@smoke" || settings.Find("id:settings.cucumber.autoDetectGlue").Props.Checked {
 		t.Fatal("Reopening Cucumber settings did not restore applied values")
 	}
@@ -124,7 +125,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 	waitSettingsWindowClosed(app)
 
 	// 3. Rails settings: Cancel, Apply, Reopen, Reset.
-	settings = openPage("Rails root", "Rails", "settings.rails.railsRoot")
+	settings = openPage(railsFrameworkSettingsPage, "settings.rails.railsRoot")
 	replaceSettingsField(settings, "id:settings.rails.railsRoot", "backend")
 	settings.Press("id:settings.rails.useBundleExec")
 	settings.Press("id:settings.rails.autoRefresh")
@@ -134,7 +135,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		t.Fatalf("Cancel persisted Rails settings: %+v", got)
 	}
 
-	settings = openPage("Rails root", "Rails", "settings.rails.railsRoot")
+	settings = openPage(railsFrameworkSettingsPage, "settings.rails.railsRoot")
 	replaceSettingsField(settings, "id:settings.rails.railsRoot", "backend")
 	settings.Press("id:settings.rails.useBundleExec")
 	settings.Press("id:settings.rails.autoRefresh")
@@ -146,7 +147,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 	if gotRails.RailsRoot != "backend" || !gotRails.UseBundleExec || gotRails.AutoRefresh {
 		t.Fatalf("Apply did not persist Rails settings: %+v", gotRails)
 	}
-	settings = openPage("Rails root", "Rails", "settings.rails.railsRoot")
+	settings = openPage(railsFrameworkSettingsPage, "settings.rails.railsRoot")
 	if settings.Find("id:settings.rails.railsRoot").Text != "backend" || !settings.Find("id:settings.rails.useBundleExec").Props.Checked {
 		t.Fatal("Reopening Rails settings did not restore applied values")
 	}
@@ -159,7 +160,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 	waitSettingsWindowClosed(app)
 
 	// 4. Thymeleaf settings: Cancel, Apply, Reopen, Reset.
-	settings = openPage("Template prefix", "Thymeleaf", "settings.thymeleaf.templatePrefix")
+	settings = openPage(thymeleafFrameworkSettingsPage, "settings.thymeleaf.templatePrefix")
 	replaceSettingsField(settings, "id:settings.thymeleaf.templatePrefix", "views/")
 	replaceSettingsField(settings, "id:settings.thymeleaf.templateSuffix", ".th.html")
 	settings.Press("id:settings.thymeleaf.enableChecks")
@@ -169,7 +170,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 		t.Fatalf("Cancel persisted Thymeleaf settings: %+v", got)
 	}
 
-	settings = openPage("Template prefix", "Thymeleaf", "settings.thymeleaf.templatePrefix")
+	settings = openPage(thymeleafFrameworkSettingsPage, "settings.thymeleaf.templatePrefix")
 	replaceSettingsField(settings, "id:settings.thymeleaf.templatePrefix", "views/")
 	replaceSettingsField(settings, "id:settings.thymeleaf.templateSuffix", ".th.html")
 	settings.Press("id:settings.thymeleaf.enableChecks")
@@ -181,7 +182,7 @@ func TestFrameworkSettingsWebCucumberRailsThymeleafLifecycle(t *testing.T) {
 	if gotTh.TemplatePrefix != "views/" || gotTh.TemplateSuffix != ".th.html" || gotTh.EnableChecks {
 		t.Fatalf("Apply did not persist Thymeleaf settings: %+v", gotTh)
 	}
-	settings = openPage("Template prefix", "Thymeleaf", "settings.thymeleaf.templatePrefix")
+	settings = openPage(thymeleafFrameworkSettingsPage, "settings.thymeleaf.templatePrefix")
 	if settings.Find("id:settings.thymeleaf.templatePrefix").Text != "views/" || settings.Find("id:settings.thymeleaf.enableChecks").Props.Checked {
 		t.Fatal("Reopening Thymeleaf settings did not restore applied values")
 	}

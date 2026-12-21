@@ -132,7 +132,7 @@ func TestLanguagesFrameworksTreeAndLanguageServersFirst(t *testing.T) {
 		t.Fatal("Schemas and DTDs wrapper should not appear in Languages & Frameworks default tree")
 	}
 
-	// Non-default pages remain reachable via Settings search in EN and zh-Hans.
+	// Extra hidden language/framework pages should not appear even in search, while Schemas and DTDs aliases route to JSON Schema Mappings.
 	for _, tc := range []struct {
 		locale, query, pageID string
 	}{
@@ -142,12 +142,14 @@ func TestLanguagesFrameworksTreeAndLanguageServersFirst(t *testing.T) {
 		{"en", "Rails root", railsFrameworkSettingsPage},
 		{"en", "Template prefix", thymeleafFrameworkSettingsPage},
 		{"en", "Feature directories", cucumberFrameworkSettingsPage},
-		{"en", "Schemas and DTDs", jsonSchemaMappingsSettingsPage},
 	} {
 		items := settingsSections(locales.In(tc.locale), tc.query, true, fileIconThemeSettings{}, actionCatalog{})
-		if !settingsContainsPage(items, tc.pageID) {
-			t.Fatalf("search (%s, %q) did not find %s", tc.locale, tc.query, tc.pageID)
+		if settingsContainsPage(items, tc.pageID) {
+			t.Fatalf("search (%s, %q) unexpectedly returned removed hidden page %s", tc.locale, tc.query, tc.pageID)
 		}
+	}
+	if items := settingsSections(locales.In("en"), "Schemas and DTDs", true, fileIconThemeSettings{}, actionCatalog{}); !settingsContainsPage(items, jsonSchemaMappingsSettingsPage) {
+		t.Fatal("search (en, Schemas and DTDs) did not find JSON Schema Mappings")
 	}
 }
 

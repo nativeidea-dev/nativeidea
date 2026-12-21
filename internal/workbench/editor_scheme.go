@@ -612,6 +612,9 @@ func editorSchemeFromID(id string) (appearanceSetting, bool) {
 }
 
 func editorSchemeHasTheme(id string, custom map[string]importedEditorScheme, fallback appearanceSetting) bool {
+	if scheme, ok := custom[id]; ok && len(scheme.Colors) > 0 {
+		return true
+	}
 	if id == defaultEditorSchemeID {
 		return false
 	}
@@ -625,6 +628,22 @@ func editorSchemeHasTheme(id string, custom map[string]importedEditorScheme, fal
 }
 
 func editorSchemeTheme(id string, custom map[string]importedEditorScheme, fallback appearanceSetting, accent uint32, redGreen bool) (*core.Theme, core.Appearance, bool) {
+	if scheme, ok := custom[id]; ok {
+		base := scheme.Base
+		if base == followSystem {
+			base = fallback
+		}
+		if base == followSystem {
+			base = islandsLight
+		}
+		theme, look := workbenchTheme(base, accent, redGreen)
+		theme = theme.Clone()
+		for role, color := range scheme.Colors {
+			theme.Light.SetColor(role, color)
+			theme.Dark.SetColor(role, color)
+		}
+		return theme, look, true
+	}
 	if id == defaultEditorSchemeID {
 		return nil, core.AppearanceSystem, false
 	}
@@ -632,20 +651,10 @@ func editorSchemeTheme(id string, custom map[string]importedEditorScheme, fallba
 		theme, look := workbenchTheme(base, accent, redGreen)
 		return theme, look, true
 	}
-	scheme, ok := custom[id]
-	if !ok {
-		if fallback == followSystem {
-			return nil, core.AppearanceSystem, false
-		}
-		theme, look := workbenchTheme(fallback, accent, redGreen)
-		return theme, look, true
+	if fallback == followSystem {
+		return nil, core.AppearanceSystem, false
 	}
-	theme, look := workbenchTheme(scheme.Base, accent, redGreen)
-	theme = theme.Clone()
-	for role, color := range scheme.Colors {
-		theme.Light.SetColor(role, color)
-		theme.Dark.SetColor(role, color)
-	}
+	theme, look := workbenchTheme(fallback, accent, redGreen)
 	return theme, look, true
 }
 
