@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/updater"
 
+	"github.com/nativeidea-dev/nativeidea/internal/docking"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nativeidea-dev/nativeidea/resources"
@@ -139,8 +140,17 @@ func (w *workbench) titlebar(cx *core.Scope, children ...core.Node) core.Node {
 			if cx.Env().Window().Width <= 560 {
 				gap = 2
 			}
+			btnSize := toolbarButtonSize
+			if w.compact.Get() {
+				btnSize = toolbarButtonCompactSize
+			}
+			stripeWidth := w.metrics().stripe
+			if w.project.Get() != nil && w.chromePreferences.Get().ToolWindowBars && !w.focusedViewMode() {
+				stripeWidth = w.stripeSize(docking.Right).width
+			}
+			right := max(core.Points(0), core.Points(4)+(stripeWidth-btnSize)/2)
 			return core.Style{Height: core.Pt(w.metrics().header), Gap: gap,
-				Padding: core.Edges{Left: max(left, edges.Left), Right: max(8, edges.Right)}}
+				Padding: core.Edges{Left: max(left, edges.Left), Right: max(right, edges.Right)}}
 		}, Children: children}
 }
 

@@ -57,6 +57,18 @@ func assertRightToolbarGeometry(t *testing.T, app *nsgotest.App, wantSize, wantG
 		prevRight = b.Origin.X + b.Size.Width
 		prevName = sel
 	}
+
+	// Verify Settings gear button center X aligns vertically with the right-stripe Notifications button center X.
+	if app.Exists("id:notifications.toggle") {
+		gearBounds := app.Find("id:appearance.menu").Bounds()
+		notifBounds := app.Find("id:notifications.toggle").Bounds()
+		gearCenterX := gearBounds.Origin.X + gearBounds.Size.Width/2
+		notifCenterX := notifBounds.Origin.X + notifBounds.Size.Width/2
+		if math.Abs(float64(gearCenterX-notifCenterX)) > 0.5 {
+			t.Fatalf("%s: appearance.menu centerX = %.1f misaligned with notifications.toggle centerX = %.1f",
+				context, gearCenterX, notifCenterX)
+		}
+	}
 }
 
 func TestRightToolbarBuildRemovedAndUniformSpacing(t *testing.T) {

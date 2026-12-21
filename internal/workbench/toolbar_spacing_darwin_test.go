@@ -141,13 +141,13 @@ func TestToolbarSpacingCleanupNativeMacOS(t *testing.T) {
 	writePNG("01-toolbar-dark-full.png", darkImg)
 	writePNG("02-toolbar-light-full.png", lightImg)
 
-	// Build a crisp 3x zoomed comparison crop of the top-right toolbar in Dark & Light.
+	// Build a crisp 3x zoomed comparison crop of the top-right toolbar + Notifications button below in Dark & Light.
 	scaleX := float64(darkImg.Bounds().Dx()) / 1340.0
 	scaleY := float64(darkImg.Bounds().Dy()) / 820.0
 	selectB := app.Find("id:run.configurations").Bounds()
 	cropLeft := max(0, int((float64(selectB.Origin.X)-36)*scaleX))
 	cropRight := darkImg.Bounds().Dx()
-	cropHeight := min(darkImg.Bounds().Dy(), int(46*scaleY))
+	cropHeight := min(darkImg.Bounds().Dy(), int(86*scaleY))
 	cropRect := image.Rect(cropLeft, 0, cropRight, cropHeight)
 
 	darkCrop := scaleImageNearest(cropSubImage(darkImg, cropRect), 3)
