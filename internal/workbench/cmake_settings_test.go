@@ -124,8 +124,10 @@ func TestCMakeBuildUsesProfileAndNavigatesDiagnostics(t *testing.T) {
 		}
 	})
 	app.Settle()
-	app.WaitFor("id:build.start", uiWait)
-	app.Press("id:build.start")
+	if app.Exists("id:build.start") {
+		t.Fatal("standalone Build button must not appear in top main toolbar")
+	}
+	app.ChooseMenu("Build", "CMake", "Build CMake project")
 	app.WaitFor("id:build-tree >> role:treeitem main.c", executionWait)
 	app.WaitFor("id:build.detail >> text:use of undeclared identifier missingSymbol", uiWait)
 	app.WaitFor("role:tab main.c", uiWait)

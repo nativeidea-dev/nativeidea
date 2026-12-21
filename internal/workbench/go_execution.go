@@ -1177,26 +1177,36 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 	chooseOpen := func() bool { return w.runChooser.Get() != runChooserClosed }
 	selectConfig := base.Button{TestID: "run.configurations", LabelFunc: tr.RunDebugConfigurations, Ref: w.runChooserAnchor,
 		Expanded: chooseOpen, OnPress: func(core.PressEvent) { w.toggleRunChooser(runChooserSelect) },
-		Style: row.Merge(core.Style{Padding: core.Symmetric(0, 7), Gap: 4, Height: core.Pt(28), CornerRadius: 5}),
+		Style: row.Merge(core.Style{
+			Padding:      core.Edges{Left: 8, Right: 6},
+			Gap:          5,
+			Height:       core.Pt(toolbarButtonSize),
+			MaxWidth:     core.Pt(196),
+			CornerRadius: 6,
+			FlexShrink:   core.NoShrink,
+		}),
 		StyleFunc: func() core.Style {
 			style := hoverStyle(cx)
 			style.Color = role(cx, "strong")()
+			if w.compact.Get() {
+				style.Height, style.CornerRadius = core.Pt(toolbarButtonCompactSize), 4
+			}
 			if chooseOpen() {
 				style.Background = cx.Palette().SurfaceHover
 			}
 			if cx.Env().Window().Width <= 480 {
-				style.Padding, style.Gap = core.Symmetric(0, 2), 2
+				style.Padding, style.Gap = core.Symmetric(0, 4), 2
 			}
 			return style
 		}, Children: []core.Node{
-			core.View{Children: []core.Node{
+			core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{
 				icons.ViewOf(func() glyph {
 					c := w.runConfigs(tree)
 					if c.CurrentFile || c.Selected < 0 {
 						return icons.File("")
 					}
 					return runConfigGlyph(c.Items[c.Selected])
-				}, 16, nil),
+				}, toolbarIconSize, nil),
 				core.Show{When: func() bool { return running() != nil || debugging() != nil }, Then: func(cx *core.Scope) core.Node {
 					return core.View{Style: core.Style{Position: core.Absolute, Right: core.Pt(-2), Top: core.Pt(-2),
 						Height: core.Pt(7), Width: core.Pt(7), CornerRadius: 4, PointerEvents: core.PointerEventsNone},
@@ -1209,22 +1219,33 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 					return tr.RunCurrentFile()
 				}
 				return selected().Name
-			}, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(145)}, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
+			}, MaxLines: 1, Style: core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
 			core.Show{When: func() bool { return cx.Env().Window().Width > 480 }, Then: func(cx *core.Scope) core.Node {
-				return icons.View(icons.ChevronDown, 13, ui.Inherited)
+				return core.View{TestID: "run.configurations.chevron", Style: center.Merge(core.Style{FlexShrink: core.NoShrink}), Children: []core.Node{
+					icons.View(icons.ChevronDown, 12, role(cx, "textMuted")),
+				}}
 			}},
 		}}
+	toolbarGap := func() core.Style {
+		gap := core.Points(4)
+		if cx.Env().Window().Width <= 560 {
+			gap = 2
+		}
+		return core.Style{Gap: gap}
+	}
 	actions := core.Dynamic(func(cx *core.Scope) core.Node {
 		run, debug := running(), debugging()
-		style := row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink})
+		style := row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink})
 		if run == nil && debug == nil {
-			runButton := iconButton(cx, "run.start", tr.Run, icons.Run, 30, func() { w.runAction(goRunID) })
-			debugButton := iconButton(cx, "debug.start", tr.Debug, icons.Debug, 30, func() { w.runAction(debugGoID) })
+			runButton := iconButton(cx, "run.start", tr.Run, icons.Run, toolbarButtonSize, func() { w.runAction(goRunID) })
+			debugButton := iconButton(cx, "debug.start", tr.Debug, icons.Debug, toolbarButtonSize, func() { w.runAction(debugGoID) })
+			runButton.Children = []core.Node{w.toolbarIcon(icons.Run)}
+			debugButton.Children = []core.Node{w.toolbarIcon(icons.Debug)}
 			runButton.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
 			debugButton.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
 			runButton.Disabled = func() bool { return w.actions.byID(goRunID).unavailable(tr, w.pane.Get()) != "" }
 			debugButton.Disabled = func() bool { return w.actions.byID(debugGoID).unavailable(tr, w.pane.Get()) != "" }
-			return core.View{Style: style, Children: []core.Node{
+			return core.View{Style: style, StyleFunc: toolbarGap, Children: []core.Node{
 				runButton, debugButton,
 			}}
 		}
@@ -1241,59 +1262,57 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 			stop = debug.cancel
 			restart = func() { w.launchGoDebug(tree, debug.config, debug) }
 			if debug.stopped.Get() != nil {
-				resume = iconButton(cx, "debug.widget.resume", tr.Resume, icons.Resume, 30, func() {
+				resume = iconButton(cx, "debug.widget.resume", tr.Resume, icons.Resume, toolbarButtonSize, func() {
 					tree.debug.session.Set(debug)
 					w.runAction(debugContinueID)
 				})
+				resumeBtn := resume.(base.Button)
+				resumeBtn.Children = []core.Node{w.toolbarIcon(icons.Resume)}
+				resumeBtn.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+				resume = resumeBtn
 			}
 		}
 		filled := func(id string, label func() string, icon glyph, tone string, action func()) core.Node {
-			b := iconButton(cx, id, label, icon, 30, action)
-			b.Style = b.Style.Merge(core.Style{Margin: core.Symmetric(0, 2)})
+			b := iconButton(cx, id, label, icon, toolbarButtonSize, action)
+			b.Children = []core.Node{w.toolbarIcon(icon)}
 			b.StyleFunc = func() core.Style {
-				style := hoverStyle(cx)
+				style := w.toolbarIconStyle(cx)
 				style.Background, style.Color = role(cx, tone)(), role(cx, "accentText")()
 				style.Hover = &core.Style{Background: style.Background, Color: style.Color}
 				return style
 			}
 			return b
 		}
-		return core.View{Style: style, Children: []core.Node{resume,
+		return core.View{Style: style, StyleFunc: toolbarGap, Children: []core.Node{resume,
 			filled("run.widget.rerun", tr.Rerun, restartIcon, "success", restart),
 			filled("run.widget.stop", tr.StopExecution, icons.StopFilled, "danger", stop),
 		}}
 	})
 	items := w.mainToolbarItems.Get()
-	if !items.Build && !items.Run {
+	if !items.Run {
 		return nil
 	}
-	var nodes []core.Node
-	if items.Build {
-		nodes = append(nodes, w.buildTitleButton(cx, tree))
+	moreMenu := toolbarMenu(cx, "run.more", tr.WelcomeMoreActions, w.toolbarIcon(icons.MoreVertical), toolbarButtonSize, 280,
+		core.Show{When: func() bool { return w.selectedRunConfig(tree).Task.Kind == workspace.GoTest }, Then: func(cx *core.Scope) core.Node {
+			label := func() string { return tr.RunConfigurationWithCoverage(w.selectedRunConfig(tree).Name) }
+			return core.Group{w.toolbarMenuAction(cx, goCoverageID, label, icons.RunCoverage), welcomeMenuSeparator(cx)}
+		}},
+		core.Show{When: func() bool { return isProfilableRunConfig(w.selectedRunConfig(tree)) }, Then: func(cx *core.Scope) core.Node {
+			return w.toolbarMenuAction(cx, profilerRunID, nil, icons.Sliders)
+		}},
+		w.toolbarMenuAction(cx, goRunContextID, nil, icons.Run),
+		w.toolbarMenuAction(cx, goDebugContextID, nil, icons.Debug),
+		welcomeMenuSeparator(cx),
+		w.toolbarMenuAction(cx, goConfigureID, nil, icons.Settings),
+		toolbarMenuItem(cx, "toolbar.run.reload", tr.ReloadRunConfigurations, icons.Refresh, "", func() { w.loadSharedRunConfigs(w.cx, tree) }, nil, nil),
+	)
+	moreMenu.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+	return core.View{
+		Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		Style:     row.Merge(core.Style{Gap: 4}),
+		StyleFunc: toolbarGap,
+		Children:  []core.Node{selectConfig, actions, moreMenu},
 	}
-	if items.Run {
-		moreMenu := toolbarMenu(cx, "run.more", tr.WelcomeMoreActions, w.chromeIcon(icons.MoreVertical), 30, 280,
-			core.Show{When: func() bool { return w.selectedRunConfig(tree).Task.Kind == workspace.GoTest }, Then: func(cx *core.Scope) core.Node {
-				label := func() string { return tr.RunConfigurationWithCoverage(w.selectedRunConfig(tree).Name) }
-				return core.Group{w.toolbarMenuAction(cx, goCoverageID, label, icons.RunCoverage), welcomeMenuSeparator(cx)}
-			}},
-			core.Show{When: func() bool { return isProfilableRunConfig(w.selectedRunConfig(tree)) }, Then: func(cx *core.Scope) core.Node {
-				return w.toolbarMenuAction(cx, profilerRunID, nil, icons.Sliders)
-			}},
-			w.toolbarMenuAction(cx, goRunContextID, nil, icons.Run),
-			w.toolbarMenuAction(cx, goDebugContextID, nil, icons.Debug),
-			welcomeMenuSeparator(cx),
-			w.toolbarMenuAction(cx, goConfigureID, nil, icons.Settings),
-			toolbarMenuItem(cx, "toolbar.run.reload", tr.ReloadRunConfigurations, icons.Refresh, "", func() { w.loadSharedRunConfigs(w.cx, tree) }, nil, nil),
-		)
-		moreMenu.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
-		nodes = append(nodes,
-			selectConfig,
-			actions,
-			moreMenu,
-		)
-	}
-	return core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: row.Merge(core.Style{Gap: 4}), Children: nodes}
 }
 
 func (w *workbench) goTestTree(cx *core.Scope, tree *projectTree, s *goExecution) core.Node {

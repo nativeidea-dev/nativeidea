@@ -22,29 +22,6 @@ type goBuildResult struct {
 	cancelled bool
 }
 
-func (w *workbench) buildTitleButton(cx *core.Scope, tree *projectTree) core.Node {
-	tr := locales.For(cx)
-	return core.Show{When: func() bool {
-		return projectHasGoBuild(tree) || cmakeProjectPresent(tree) || javaProjectPresent(tree) || dotnetProjectPresent(tree)
-	}, Then: func(cx *core.Scope) core.Node {
-		actionID := w.defaultProjectBuildAction(tree)
-		action := w.actions.byID(actionID)
-		label := tr.BuildProject
-		switch actionID {
-		case cmakeBuildID:
-			label = tr.SettingsCMakeBuild
-		case javaBuildID:
-			label = tr.JavaBuildProject
-		case dotnetBuildID:
-			label = tr.DotnetBuildAction
-		}
-		b := iconButton(cx, "build.start", label, icons.BuildProject, 30, func() { w.runAction(actionID) })
-		b.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
-		b.Disabled = func() bool { return action.unavailable(tr, w.pane.Get()) != "" }
-		return b
-	}}
-}
-
 func projectHasGoBuild(tree *projectTree) bool {
 	if tree == nil {
 		return false
