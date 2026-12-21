@@ -266,7 +266,7 @@ func (w *workbench) goActions(editorRequired func(locales.Messages) string) acti
 				}
 				tab := w.active.Get()
 				tree := w.project.Get()
-				if !goFile(tab.path.Get()) && !w.usesUnifiedLSP(tree, tab) {
+				if !goFile(tab.path.Get()) && !w.usesUnifiedLSP(tree, tab) && !w.hasPluginHoverProviders(tab.fileType) {
 					return tr.RequiresGoFile()
 				}
 				if tree == nil || tree.tools == nil {

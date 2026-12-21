@@ -173,6 +173,9 @@ func (w *workbench) semanticFileIcon(path string) icons.Name {
 }
 
 func (w *workbench) fileSVG(path string, dark bool, size core.Points) *core.SVG {
+	if svg := w.pluginFileIconOverrideSVG(path, dark); svg != nil {
+		return svg
+	}
 	if override := w.fileOverrideIcon(path); override != "" {
 		return override.SVG(dark, size)
 	}

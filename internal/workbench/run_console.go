@@ -138,6 +138,7 @@ type executionConsole struct {
 	findOpen         *core.Signal[bool]
 	onSourceLink     func(workspace.PythonSourceLink)
 	outputFilter     func() []runOutput
+	onOutput         func(chunks []runOutput)
 }
 
 func newExecutionConsole(cx *core.Scope) executionConsole {

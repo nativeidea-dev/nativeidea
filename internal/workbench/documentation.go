@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/markdown"
@@ -108,6 +110,57 @@ func (w *workbench) showGoDocumentation() {
 	}
 	if w.usesUnifiedLSP(tree, tab) {
 		w.showLSPDocumentation(tree, tab)
+		return
+	}
+	if !goFile(tab.path.Get()) {
+		pluginHovers := w.matchingPluginHoverProviders(tab.fileType)
+		if len(pluginHovers) == 0 {
+			return
+		}
+		tree.docRequest++
+		request, position := tree.docRequest, tab.caret.Get()
+		version := tab.version.Get()
+		path, lang, text := tab.path.Get(), tab.fileType, tab.text
+		hoverReq := pluginapi.HoverProviderRequest{
+			Path:       filepath.ToSlash(path),
+			LanguageID: lang,
+			Version:    version,
+			Line:       position.Line,
+			Column:     position.Column,
+			Text:       text,
+		}
+		stale := func() bool {
+			return w.disposed || tree.docRequest != request || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
+		}
+		parentCtx := tree.tools
+		if parentCtx == nil {
+			parentCtx = w.cx.Context()
+		}
+		w.fileError.Set("")
+		go func() {
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			defer cancel()
+			pluginMD, _, pluginHandled := invokePluginHoverProviders(ctx, w.cx, false, stale, pluginHovers, hoverReq)
+			w.cx.Post(func() {
+				if stale() {
+					return
+				}
+				tr := locales.For(w.cx)
+				if !pluginHandled || pluginMD == "" {
+					w.fileError.Set(tr.DocumentationAtCaretMissing())
+					return
+				}
+				entry := documentationEntry{content: pluginMD, path: path, language: editorLanguage(lang)}
+				if tree.docks.visible(documentationPaneID) {
+					tree.documentation.Set(tree.documentation.Get().push(entry))
+					return
+				}
+				bounds, _ := tab.ref.CaretBounds()
+				history := core.NewSignalFunc(w.cx, newDocumentationHistory().push(entry), documentationHistoryEqual)
+				tree.docPopup.Set(&documentationPopup{tab: tab, version: version, position: position,
+					anchor: bounds.Page, history: history, focused: core.NewSignal(w.cx, false)})
+			})
+		}()
 		return
 	}
 	tree.docRequest++

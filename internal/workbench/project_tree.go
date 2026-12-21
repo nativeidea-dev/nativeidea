@@ -892,16 +892,17 @@ func (t *projectTree) row(cx *core.Scope, r base.TreeRow, gitColors func() proje
 		}
 		layout := t.jvmLayout.Get()
 		t.jvmRev.Get()
+		hasPluginFileIcon := !e.Folder && w.pluginFileIconOverrideSVG(e.ID, cx.Dark()) != nil
 		specialIcon := projectTreeEntrySpecialIcon(e.ID, t.scopeContext.Get().GoModules)
 		jvmIcon, dimJVMIcon := t.projectTreeJVMIcon(e.ID, e.Folder, layout)
 		icon := w.pathIcon(cx, "project-entry-icon", svg, 16, true, tint)
-		if jvmIcon != "" {
+		if !hasPluginFileIcon && jvmIcon != "" {
 			if dimJVMIcon {
 				icon = core.View{TestID: "project-entry-icon", Style: core.Style{Opacity: core.Alpha(0.65)}, Children: []core.Node{icons.View(jvmIcon, 16, tint)}}
 			} else {
 				icon = core.View{TestID: "project-entry-icon", Children: []core.Node{icons.View(jvmIcon, 16, tint)}}
 			}
-		} else if specialIcon != "" {
+		} else if !hasPluginFileIcon && specialIcon != "" {
 			icon = icons.View(specialIcon, 16, nil)
 		}
 		rowSelected := func() bool {

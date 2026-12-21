@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -130,19 +131,37 @@ type pluginModalDialogState struct {
 }
 
 type pluginExtV1State struct {
-	revision      *core.Signal[uint64]
-	completionRev *core.Signal[uint64]
+	revision             *core.Signal[uint64]
+	completionRev        *core.Signal[uint64]
+	fileIconOverridesRev *core.Signal[uint64]
 
 	projectPanes        map[string]*pluginProjectViewPane
 	vcsCommands         map[string]pluginVCSBranchCommand
 	lifecycleSubs       map[uint64]pluginRunLifecycleSub
 	nextLifecycleSubID  uint64
+	runOutputSubs       map[uint64]*pluginRunOutputSub
+	nextRunOutputSubID  uint64
+	runOutputSubCount   atomic.Int32
+	runOutputWindow     time.Duration
+	runOutputMu         sync.Mutex
+	runOutputQueue      []runOutputBufferedChunk
+	runOutputTimer      *time.Timer
+	runOutputPostScheduled bool
+	runOutputStopped    bool
 	buildHooks          map[string]pluginBuildHook
 	renameProviders     map[string]pluginRenameProvider
 	completionResolvers map[string]pluginCompletionResolver
 	definitionProviders map[string]pluginDefinitionProvider
 	completionProviders map[string]pluginCompletionProvider
 	codeActionProviders map[string]pluginCodeActionProvider
+	hoverProviders      map[string]pluginHoverProvider
+	formattingProviders map[string]pluginFormattingProvider
+
+	fileIconOverrides    map[string]*pluginFileIconOverrideSet
+	fileIconSVGCache     map[string]*list.Element
+	fileIconSVGLRU       *list.List
+	fileIconBoundHandles int
+	fileIconNextGen      uint64
 
 	timerMu sync.Mutex
 	timers  map[string]*pluginTimerEntry
@@ -152,19 +171,27 @@ type pluginExtV1State struct {
 
 func newPluginExtV1State(cx *core.Scope) *pluginExtV1State {
 	return &pluginExtV1State{
-		revision:            core.NewSignal[uint64](cx, 0),
-		completionRev:       core.NewSignal[uint64](cx, 0),
-		projectPanes:        make(map[string]*pluginProjectViewPane),
-		vcsCommands:         make(map[string]pluginVCSBranchCommand),
-		lifecycleSubs:       make(map[uint64]pluginRunLifecycleSub),
-		buildHooks:          make(map[string]pluginBuildHook),
-		renameProviders:     make(map[string]pluginRenameProvider),
-		completionResolvers: make(map[string]pluginCompletionResolver),
-		definitionProviders: make(map[string]pluginDefinitionProvider),
-		completionProviders: make(map[string]pluginCompletionProvider),
-		codeActionProviders: make(map[string]pluginCodeActionProvider),
-		timers:              make(map[string]*pluginTimerEntry),
-		modalDialog:         core.NewSignal[*pluginModalDialogState](cx, nil),
+		revision:             core.NewSignal[uint64](cx, 0),
+		completionRev:        core.NewSignal[uint64](cx, 0),
+		fileIconOverridesRev: core.NewSignal[uint64](cx, 0),
+		projectPanes:         make(map[string]*pluginProjectViewPane),
+		vcsCommands:          make(map[string]pluginVCSBranchCommand),
+		lifecycleSubs:        make(map[uint64]pluginRunLifecycleSub),
+		runOutputSubs:        make(map[uint64]*pluginRunOutputSub),
+		runOutputWindow:      defaultPluginRunOutputWindow,
+		buildHooks:           make(map[string]pluginBuildHook),
+		renameProviders:      make(map[string]pluginRenameProvider),
+		completionResolvers:  make(map[string]pluginCompletionResolver),
+		definitionProviders:  make(map[string]pluginDefinitionProvider),
+		completionProviders:  make(map[string]pluginCompletionProvider),
+		codeActionProviders:  make(map[string]pluginCodeActionProvider),
+		hoverProviders:       make(map[string]pluginHoverProvider),
+		formattingProviders:  make(map[string]pluginFormattingProvider),
+		fileIconOverrides:    make(map[string]*pluginFileIconOverrideSet),
+		fileIconSVGCache:     make(map[string]*list.Element),
+		fileIconSVGLRU:       list.New(),
+		timers:               make(map[string]*pluginTimerEntry),
+		modalDialog:          core.NewSignal[*pluginModalDialogState](cx, nil),
 	}
 }
 
@@ -173,16 +200,35 @@ func (s *pluginExtV1State) reset() {
 		return
 	}
 	s.drainAllTimers()
+	s.stopRunOutputCoalescer()
+	s.runOutputMu.Lock()
+	s.runOutputStopped = false
+	s.runOutputMu.Unlock()
+	for _, sub := range s.runOutputSubs {
+		if sub != nil {
+			sub.active = false
+			sub.cb = nil
+		}
+	}
 	s.projectPanes = make(map[string]*pluginProjectViewPane)
 	s.vcsCommands = make(map[string]pluginVCSBranchCommand)
 	s.lifecycleSubs = make(map[uint64]pluginRunLifecycleSub)
+	s.runOutputSubs = make(map[uint64]*pluginRunOutputSub)
+	s.runOutputSubCount.Store(0)
 	s.buildHooks = make(map[string]pluginBuildHook)
 	s.renameProviders = make(map[string]pluginRenameProvider)
 	s.completionResolvers = make(map[string]pluginCompletionResolver)
 	s.definitionProviders = make(map[string]pluginDefinitionProvider)
 	s.completionProviders = make(map[string]pluginCompletionProvider)
 	s.codeActionProviders = make(map[string]pluginCodeActionProvider)
+	s.hoverProviders = make(map[string]pluginHoverProvider)
+	s.formattingProviders = make(map[string]pluginFormattingProvider)
+	s.fileIconOverrides = make(map[string]*pluginFileIconOverrideSet)
+	s.fileIconSVGCache = make(map[string]*list.Element)
+	s.fileIconSVGLRU = list.New()
+	s.fileIconBoundHandles = 0
 	s.modalDialog.Set(nil)
+	s.fileIconOverridesRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.completionRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.revision.Update(func(n uint64) uint64 { return n + 1 })
 }
@@ -731,6 +777,8 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			ph.bump()
 			return nil, nil
 		})
+
+	ph.registerPhase2Services(opts)
 }
 
 // --- Workbench Integration Hooks for v1.x Expanded Services ---
