@@ -219,7 +219,36 @@ func (f *Folder) gradleCommand(settings GradleExecutionSettings, configured, pro
 		}
 		return filepath.Join(install, "bin", name), nil
 	}
+	if resolved := ResolveGradleExecutable(nil); resolved != "" {
+		return resolved, nil
+	}
 	return configured, nil
+}
+
+// ResolveGradleExecutable locates a Gradle binary via GRADLE_HOME (process or login shell)
+// or the merged effective PATH + well-known tool directories.
+func ResolveGradleExecutable(environment []string) string {
+	names := []string{"gradle"}
+	if runtime.GOOS == "windows" {
+		names = []string{"gradle.bat", "gradle.cmd", "gradle.exe", "gradle"}
+	}
+	loginEnv := LoginShellEnv()
+	for _, home := range collectEnvValues("GRADLE_HOME", environment, os.Environ(), loginEnv) {
+		expanded := expandMavenPath(home, "")
+		for _, sub := range []string{"bin", ""} {
+			dir := expanded
+			if sub != "" {
+				dir = filepath.Join(expanded, sub)
+			}
+			for _, n := range names {
+				cand := filepath.Join(dir, n)
+				if fileExecutableExists(cand) {
+					return filepath.Clean(cand)
+				}
+			}
+		}
+	}
+	return LookupInPATH(EffectivePATH(os.Getenv("PATH")), names...)
 }
 
 func gradleUserHome(settings GradleExecutionSettings, environment []string, workingDirectory string) string {
@@ -358,32 +387,8 @@ func (f *Folder) gradlePath(name string, allowMissing bool) (string, error) {
 }
 
 func gradleEnvironment(base []string, settings GradleExecutionSettings, configured []string) []string {
-	values := make(map[string]string, len(base)+len(configured)+3)
-	configuredKeys := make(map[string]bool, len(configured))
-	for _, entry := range base {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			values[key] = value
-		}
-	}
-	for _, entry := range configured {
-		key, value, _ := strings.Cut(entry, "=")
-		values[key] = value
-		configuredKeys[key] = true
-	}
-	if settings.JVM != "" && !configuredKeys["JAVA_HOME"] {
-		values["JAVA_HOME"] = settings.JVM
-	}
-	if settings.UserHome != "" && !configuredKeys["GRADLE_USER_HOME"] {
-		values["GRADLE_USER_HOME"] = settings.UserHome
-	}
-	if javaHome := values["JAVA_HOME"]; javaHome != "" {
-		separator := string(filepath.ListSeparator)
-		values["PATH"] = filepath.Join(javaHome, "bin") + separator + values["PATH"]
-	}
-	result := make([]string, 0, len(values))
-	for key, value := range values {
-		result = append(result, key+"="+value)
-	}
-	return result
+	return EnrichSubprocessEnv(base, configured, SubprocessEnvOptions{
+		PreferredJDKHome: settings.JVM,
+		GradleUserHome:   settings.UserHome,
+	})
 }

@@ -3,11 +3,14 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestMavenSettingsApplyCancelResetAndRunConfiguration(t *testing.T) {
@@ -146,5 +149,104 @@ func writeMavenWorkbenchExecutable(t *testing.T, path, script string) {
 	}
 	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMavenSettingsAutoDetectionDirectBinaryAndLocalizedNotFound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX launcher fixture")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", "<project/>\n")
+
+	// Simulate stripped macOS GUI launch environment while providing a login-shell Maven install.
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	t.Setenv("MAVEN_HOME", "")
+	t.Setenv("M2_HOME", "")
+	t.Setenv("JAVA_HOME", "")
+
+	loginMavenHome := filepath.Join(t.TempDir(), "apache-maven-3.9.16")
+	loginMavenBin := filepath.Join(loginMavenHome, "bin", "mvn")
+	writeMavenWorkbenchExecutable(t, loginMavenBin, mavenWorkbenchScript("login-mvn"))
+	if err := os.MkdirAll(filepath.Join(loginMavenHome, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(loginMavenHome, "lib", "maven-core-3.9.16.jar"), []byte("jar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restoreLogin := workspace.SetLoginShellEnvForTest(map[string]string{
+		"PATH": filepath.Join(loginMavenHome, "bin") + ":/usr/bin:/bin",
+	})
+	defer restoreLogin()
+
+	customDirectBin := filepath.Join(t.TempDir(), "custom-bin", "mvn")
+	logPath := filepath.Join(t.TempDir(), "custom-maven.log")
+	writeMavenWorkbenchExecutable(t, customDirectBin, mavenWorkbenchScript("custom-direct"))
+	t.Setenv("MAVEN_SETTINGS_TEST_LOG", logPath)
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	settings := openSettingsSearchResult(t, app, "Maven home path", "Maven")
+	settings.WaitFor("id:settings.maven.detected", uiWait)
+	settings.WaitFor("text:Apache Maven 3.9.16", uiWait)
+	detected := settings.Find("id:settings.maven.detected").Text
+	if !strings.Contains(detected, loginMavenBin) {
+		t.Fatalf("settings.maven.detected = %q, want detected executable %q", detected, loginMavenBin)
+	}
+
+	// Configure a direct Maven executable path (not just a home directory) and verify it runs.
+	settings.Type("id:settings.maven.home", customDirectBin)
+	settings.WaitFor("text:(Settings)", uiWait)
+	if got := settings.Find("id:settings.maven.detected").Text; !strings.Contains(got, customDirectBin) {
+		t.Fatalf("settings.maven.detected after direct bin = %q, want %q", got, customDirectBin)
+	}
+	settings.Press("id:settings.apply")
+	settings.Press("id:settings.ok")
+	waitSettingsWindowClosed(app)
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.startExecution(tree, goRunConfig{
+			ID:               "maven-direct-bin",
+			Name:             "Maven direct bin",
+			TypeID:           "maven",
+			Executable:       "mvn",
+			ArgumentsText:    "validate",
+			WorkingDirectory: ".",
+		})
+	})
+	app.WaitFor("id:run-output >> text:maven output", executionWait)
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "custom-direct\n") || !strings.Contains(string(logged), "<validate>") {
+		t.Fatalf("custom direct Maven binary was not invoked:\n%s", logged)
+	}
+
+	// Verify localized actionable MavenNotFoundError messages in English and Simplified Chinese.
+	notFoundErr := &workspace.MavenNotFoundError{Executable: "mvn", Checked: []string{"mvnw", "PATH"}}
+	var enMsg, zhMsg string
+	app.Post(func() {
+		w.cx.SetLocale("en")
+		enMsg = w.reason(notFoundErr)
+		w.cx.SetLocale("zh-Hans")
+		zhMsg = w.reason(notFoundErr)
+		w.cx.SetLocale("en")
+	})
+	app.Settle()
+	if !strings.Contains(enMsg, "Settings > Build, Execution, Deployment > Build Tools > Maven") || !strings.Contains(enMsg, "PATH") {
+		t.Fatalf("English MavenNotFoundError message = %q", enMsg)
+	}
+	if !strings.Contains(zhMsg, "构建工具 > Maven") || !strings.Contains(zhMsg, "PATH") {
+		t.Fatalf("Chinese MavenNotFoundError message = %q", zhMsg)
 	}
 }

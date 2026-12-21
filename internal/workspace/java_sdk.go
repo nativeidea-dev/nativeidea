@@ -53,12 +53,26 @@ type JavaLanguageServerHook struct {
 // DefaultJavaSDKDiscoveryOptions returns standard host discovery paths.
 func DefaultJavaSDKDiscoveryOptions() JavaSDKDiscoveryOptions {
 	userHome, _ := os.UserHomeDir()
+	javaHome := strings.TrimSpace(os.Getenv("JAVA_HOME"))
+	if javaHome == "" {
+		if loginEnv := LoginShellEnv(); loginEnv != nil {
+			javaHome = strings.TrimSpace(loginEnv["JAVA_HOME"])
+		}
+	}
 	opts := JavaSDKDiscoveryOptions{
-		JavaHome: os.Getenv("JAVA_HOME"),
-		PathEnv:  os.Getenv("PATH"),
+		JavaHome: javaHome,
+		PathEnv:  EffectivePATH(os.Getenv("PATH")),
 	}
 	if runtime.GOOS == "darwin" {
 		opts.MacJVMsDir = "/Library/Java/JavaVirtualMachines"
+		for _, pattern := range []string{
+			"/opt/homebrew/opt/openjdk*/libexec/openjdk.jdk/Contents/Home",
+			"/usr/local/opt/openjdk*/libexec/openjdk.jdk/Contents/Home",
+		} {
+			if matches, err := filepath.Glob(pattern); err == nil {
+				opts.ExtraHomes = append(opts.ExtraHomes, matches...)
+			}
+		}
 	}
 	if userHome != "" {
 		opts.SDKManDir = filepath.Join(userHome, ".sdkman", "candidates", "java")
@@ -273,10 +287,62 @@ func ValidateJavaSDK(home string) (JavaSDK, error) {
 	}, nil
 }
 
-// JavaToolExecutable resolves java or javac from jdkHome, JAVA_HOME, or PATH.
+// ResolveEffectiveJavaHome returns the best JAVA_HOME directory for spawning Java/Maven/Gradle tools
+// without overriding explicit user Run Configuration environment entries.
+func ResolveEffectiveJavaHome(preferred string, configured, base []string) string {
+	return resolveEffectiveJavaHomeWithEnv(preferred, configured, base, LoginShellEnv())
+}
+
+func resolveEffectiveJavaHomeWithEnv(preferred string, configured, base []string, loginEnv map[string]string) string {
+	if val, ok := LookupEnvSlice(configured, "JAVA_HOME"); ok && strings.TrimSpace(val) != "" {
+		return strings.TrimSpace(val)
+	}
+	if home := strings.TrimSpace(preferred); home != "" {
+		if expanded, err := expandJavaHomePath(home); err == nil {
+			clean := filepath.Clean(expanded)
+			if contentsHome := filepath.Join(clean, "Contents", "Home"); !fileExecutableExists(filepath.Join(clean, "bin", javaBinaryName("java"))) && dirExists(contentsHome) {
+				return contentsHome
+			}
+			return clean
+		}
+		return home
+	}
+	if val, ok := LookupEnvSlice(base, "JAVA_HOME"); ok && strings.TrimSpace(val) != "" {
+		home := strings.TrimSpace(val)
+		if expanded, err := expandJavaHomePath(home); err == nil {
+			clean := filepath.Clean(expanded)
+			if dirExists(clean) {
+				if contentsHome := filepath.Join(clean, "Contents", "Home"); !fileExecutableExists(filepath.Join(clean, "bin", javaBinaryName("java"))) && dirExists(contentsHome) {
+					return contentsHome
+				}
+				return clean
+			}
+		}
+	}
+	if loginEnv != nil {
+		if home := strings.TrimSpace(loginEnv["JAVA_HOME"]); home != "" {
+			if expanded, err := expandJavaHomePath(home); err == nil {
+				clean := filepath.Clean(expanded)
+				if contentsHome := filepath.Join(clean, "Contents", "Home"); !fileExecutableExists(filepath.Join(clean, "bin", javaBinaryName("java"))) && dirExists(contentsHome) {
+					clean = contentsHome
+				}
+				if fileExecutableExists(filepath.Join(clean, "bin", javaBinaryName("java"))) {
+					return clean
+				}
+			}
+		}
+	}
+	if sdks := DiscoverJavaSDKs(DefaultJavaSDKDiscoveryOptions()); len(sdks) > 0 {
+		return sdks[0].Home
+	}
+	return ""
+}
+
+// JavaToolExecutable resolves java or javac from jdkHome, JAVA_HOME (process or login shell),
+// merged effective PATH, or auto-discovered JDKs.
 func JavaToolExecutable(jdkHome, tool string) (string, error) {
 	binName := javaBinaryName(tool)
-	if home := strings.TrimSpace(jdkHome); home != "" {
+	checkHome := func(home string) (string, error) {
 		expanded, err := expandJavaHomePath(home)
 		if err != nil {
 			return "", err
@@ -286,16 +352,53 @@ func JavaToolExecutable(jdkHome, tool string) (string, error) {
 			home = contentsHome
 		}
 		candidate := filepath.Join(home, "bin", binName)
-		if !fileExecutableExists(candidate) {
-			return "", fmt.Errorf("%s not found in JDK %s", binName, home)
-		}
-		return candidate, nil
-	}
-	if envHome := strings.TrimSpace(os.Getenv("JAVA_HOME")); envHome != "" {
-		candidate := filepath.Join(envHome, "bin", binName)
 		if fileExecutableExists(candidate) {
 			return candidate, nil
 		}
+		return "", fmt.Errorf("%s not found in JDK %s", binName, home)
+	}
+	if home := strings.TrimSpace(jdkHome); home != "" {
+		return checkHome(home)
+	}
+	if envHome := strings.TrimSpace(os.Getenv("JAVA_HOME")); envHome != "" {
+		if candidate, err := checkHome(envHome); err == nil {
+			return candidate, nil
+		}
+	}
+	if loginEnv := LoginShellEnv(); loginEnv != nil {
+		if envHome := strings.TrimSpace(loginEnv["JAVA_HOME"]); envHome != "" {
+			if candidate, err := checkHome(envHome); err == nil {
+				return candidate, nil
+			}
+		}
+	}
+	// Search effective PATH, deprioritizing macOS /usr/bin/<tool> stub when a real JDK is available.
+	var macStub string
+	for _, dir := range filepath.SplitList(EffectivePATH(os.Getenv("PATH"))) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, binName)
+		if !fileExecutableExists(candidate) {
+			continue
+		}
+		if runtime.GOOS == "darwin" && filepath.Clean(dir) == "/usr/bin" {
+			if macStub == "" {
+				macStub = candidate
+			}
+			continue
+		}
+		return candidate, nil
+	}
+	if sdks := DiscoverJavaSDKs(DefaultJavaSDKDiscoveryOptions()); len(sdks) > 0 {
+		candidate := filepath.Join(sdks[0].Home, "bin", binName)
+		if fileExecutableExists(candidate) {
+			return candidate, nil
+		}
+	}
+	if macStub != "" {
+		return macStub, nil
 	}
 	found, err := exec.LookPath(binName)
 	if err != nil {

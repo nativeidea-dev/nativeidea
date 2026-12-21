@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -794,29 +793,7 @@ func validateJavaEnvAndArgs(args, environment []string) error {
 }
 
 func javaProcessEnvironment(base []string, jdkHome string, configured []string) []string {
-	values := make(map[string]string, len(base)+len(configured)+2)
-	configuredKeys := make(map[string]bool, len(configured))
-	for _, entry := range base {
-		if key, value, ok := strings.Cut(entry, "="); ok {
-			values[key] = value
-		}
-	}
-	for _, entry := range configured {
-		key, value, _ := strings.Cut(entry, "=")
-		values[key] = value
-		configuredKeys[key] = true
-	}
-	if home := strings.TrimSpace(jdkHome); home != "" && !configuredKeys["JAVA_HOME"] {
-		if expanded, err := expandJavaHomePath(home); err == nil {
-			values["JAVA_HOME"] = filepath.Clean(expanded)
-		}
-	}
-	if javaHome := values["JAVA_HOME"]; javaHome != "" {
-		values["PATH"] = filepath.Join(javaHome, "bin") + string(filepath.ListSeparator) + values["PATH"]
-	}
-	result := make([]string, 0, len(values))
-	for key, value := range values {
-		result = append(result, fmt.Sprintf("%s=%s", key, value))
-	}
-	return result
+	return EnrichSubprocessEnv(base, configured, SubprocessEnvOptions{
+		PreferredJDKHome: jdkHome,
+	})
 }

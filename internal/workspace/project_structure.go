@@ -1281,11 +1281,15 @@ func DetectInstalledSDKs(ctx context.Context, root string, custom []CustomSDK) [
 		{"php", "php", []string{"-v"}, "PHP"},
 		{"ruby", "ruby", []string{"-v"}, "Ruby"},
 		{"zig", "zig", []string{"version"}, "Zig"},
-		{"maven", "mvn", []string{"-version"}, "Maven"},
 		{"gradle", "gradle", []string{"-version"}, "Gradle"},
 	}
 	for _, p := range extraProbes {
 		binPath, err := exec.LookPath(p.bin)
+		if err != nil && p.kind == "gradle" {
+			if resolved := ResolveGradleExecutable(nil); resolved != "" {
+				binPath, err = resolved, nil
+			}
+		}
 		if err != nil {
 			continue
 		}
@@ -1304,6 +1308,25 @@ func DetectInstalledSDKs(ctx context.Context, root string, custom []CustomSDK) [
 			Home:       home,
 			Binary:     binPath,
 			Classpaths: detectSDKClasspaths(p.kind, home),
+		})
+	}
+	if resolved, err := DetectMaven(probeCtx, MavenResolveOptions{ProbeVersion: true}); err == nil {
+		home := resolved.Home
+		if home == "" {
+			home = filepath.Dir(filepath.Dir(resolved.Executable))
+		}
+		name := "Maven"
+		if resolved.Version != "" {
+			name = "Maven " + resolved.Version
+		}
+		add(DetectedSDK{
+			Kind:       "maven",
+			KindLabel:  "Maven",
+			Name:       name,
+			Version:    resolved.Version,
+			Home:       home,
+			Binary:     resolved.Executable,
+			Classpaths: detectSDKClasspaths("maven", home),
 		})
 	}
 
@@ -1445,6 +1468,7 @@ func detectSDKClasspaths(kind, home string) []string {
 
 func runShortCmd(ctx context.Context, bin string, args ...string) string {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = EnrichSubprocessEnv(os.Environ(), nil, SubprocessEnvOptions{})
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf

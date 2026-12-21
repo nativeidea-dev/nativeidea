@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -440,6 +441,86 @@ func (w *workbench) mavenSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Top: 6}, MaxWidth: core.Pt(560)},
 		StyleFunc:   ui.Colored(role(cx, "text")),
 	}
+	detectedText := core.NewSignal(cx, tr.SettingsMavenDetecting())
+	detectedError := core.NewSignal(cx, false)
+	var detectGen uint64
+	mavenSourceLabel := func(src workspace.MavenSource) string {
+		switch src {
+		case workspace.MavenSourceSettings:
+			return tr.SettingsMavenSourceSettings()
+		case workspace.MavenSourceWrapper:
+			return tr.SettingsMavenSourceWrapper()
+		case workspace.MavenSourceEnv:
+			return tr.SettingsMavenSourceEnv()
+		case workspace.MavenSourcePath:
+			return tr.SettingsMavenSourcePath()
+		case workspace.MavenSourceWellKnown:
+			return tr.SettingsMavenSourceWellKnown()
+		case workspace.MavenSourceDaemon:
+			return tr.SettingsMavenSourceDaemon()
+		default:
+			return string(src)
+		}
+	}
+	cx.Effect(func() {
+		cur := read()
+		detectGen++
+		gen := detectGen
+		home := strings.TrimSpace(cur.Home)
+		daemon := cur.Daemon
+		daemonHome := strings.TrimSpace(cur.DaemonHome)
+		runnerJRE := strings.TrimSpace(cur.RunnerJRE)
+		if runnerJRE == "" {
+			runnerJRE = w.effectiveJavaHome(d.projectRoot)
+		}
+		projectRoot := d.projectRoot
+		detectedError.Set(false)
+		detectedText.Set(tr.SettingsMavenDetecting())
+		go func() {
+			resolved, err := workspace.DetectMaven(context.Background(), workspace.MavenResolveOptions{
+				Settings: workspace.MavenExecutionSettings{
+					Home:       home,
+					RunnerJRE:  runnerJRE,
+					Daemon:     daemon,
+					DaemonHome: daemonHome,
+				},
+				ProjectRoot:  projectRoot,
+				ProbeVersion: true,
+			})
+			cx.Post(func() {
+				if w.settings != d || detectGen != gen {
+					return
+				}
+				if err != nil {
+					detectedError.Set(true)
+					if home != "" || (daemon && daemonHome != "") {
+						detectedText.Set(w.reason(err))
+					} else {
+						detectedText.Set(tr.SettingsMavenNotFoundStatus())
+					}
+					return
+				}
+				detectedError.Set(false)
+				srcLabel := mavenSourceLabel(resolved.Source)
+				if resolved.Version != "" {
+					detectedText.Set(tr.SettingsMavenDetectedValue(resolved.Version, resolved.Executable, srcLabel))
+				} else {
+					detectedText.Set(tr.SettingsMavenDetectedPathOnly(resolved.Executable, srcLabel))
+				}
+			})
+		}()
+	})
+	detectedNode := core.Text{
+		TestID:      "settings.maven.detected",
+		ContentFunc: detectedText.Get,
+		Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Top: 6}, MaxWidth: core.Pt(560)},
+		StyleFunc: func() core.Style {
+			if detectedError.Get() {
+				return ui.Colored(role(cx, "danger"))()
+			}
+			return ui.Colored(role(cx, "text"))()
+		},
+	}
 	return settingsPageWithHeader(mavenSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.SettingsBuildExecutionDeployment, tr.SettingsMaven),
 		settingsSectionTitle(cx, tr.SettingsMavenBuild),
@@ -450,6 +531,7 @@ func (w *workbench) mavenSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		pathField("home", tr.SettingsMavenHome, tr.SettingsMavenHomeHint,
 			func(p mavenPreferences) string { return p.Home }, func(p *mavenPreferences, value string) { p.Home = value },
 			tr.SettingsMavenChooseHome, false, tr.SettingsMavenHomeDescription),
+		settingsRow(tr.SettingsMavenDetected, detectedNode, core.Text{}),
 		pathField("userSettings", tr.SettingsMavenUserSettings, tr.SettingsMavenUserSettingsHint,
 			func(p mavenPreferences) string { return p.UserSettings }, func(p *mavenPreferences, value string) { p.UserSettings = value },
 			tr.SettingsMavenChooseUserSettings, true, tr.SettingsMavenUserSettingsDescription),
@@ -498,6 +580,7 @@ func mavenPageSearchTerms(tr locales.Messages) []string {
 	en := locales.In("en")
 	return []string{tr.SettingsMaven(), en.SettingsMaven(), tr.SettingsMavenUpdateSnapshots(), en.SettingsMavenUpdateSnapshots(),
 		tr.SettingsMavenThreads(), en.SettingsMavenThreads(), tr.SettingsMavenHome(), en.SettingsMavenHome(),
+		tr.SettingsMavenDetected(), en.SettingsMavenDetected(),
 		tr.SettingsMavenUserSettings(), en.SettingsMavenUserSettings(), tr.SettingsMavenLocalRepository(), en.SettingsMavenLocalRepository(),
 		tr.SettingsMavenEffectiveLocalRepository(), en.SettingsMavenEffectiveLocalRepository(),
 		tr.SettingsMavenToolchains(), en.SettingsMavenToolchains(), tr.SettingsMavenImporting(), en.SettingsMavenImporting(),

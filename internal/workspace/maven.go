@@ -56,14 +56,14 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 	if err != nil {
 		return err
 	}
-	command, err := f.mavenCommand(settings, executable, filepath.Clean(directory), workingDirectory, environment)
+	resolved, err := f.resolveMavenCommand(settings, executable, filepath.Clean(directory), workingDirectory, environment)
 	if err != nil {
 		return err
 	}
 	arguments = mavenArguments(settings, arguments)
-	cmd := exec.CommandContext(ctx, command, arguments...)
+	cmd := exec.CommandContext(ctx, resolved.Executable, arguments...)
 	cmd.Dir = workingDirectory
-	cmd.Env = mavenEnvironment(cmd.Environ(), settings, environment)
+	cmd.Env = mavenEnvironmentWithResolved(cmd.Environ(), settings, resolved, environment)
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, encodingName, grace, emit)
 }
 
@@ -104,44 +104,31 @@ func (f *Folder) mavenPath(name string) (string, error) {
 	return filepath.Join(f.Path, clean), nil
 }
 
-func (f *Folder) mavenCommand(settings MavenExecutionSettings, configured, projectDirectory, workingDirectory string,
-	environment []string) (string, error) {
-	if settings.Daemon {
-		daemonHome := settings.DaemonHome
-		for _, entry := range environment {
-			key, value, ok := strings.Cut(entry, "=")
-			if ok && key == "MVND_HOME" {
-				daemonHome = value
-			}
-		}
-		if daemonHome == "" {
-			daemonHome = os.Getenv("MVND_HOME")
-		}
-		if daemonHome != "" {
-			resolved, err := f.mavenPath(daemonHome)
-			if err != nil {
+func (f *Folder) resolveMavenCommand(settings MavenExecutionSettings, configured, projectDirectory, workingDirectory string,
+	environment []string) (ResolvedMaven, error) {
+	return ResolveMaven(MavenResolveOptions{
+		Settings:    settings,
+		Configured:  configured,
+		ProjectRoot: f.Path,
+		WorkingDir:  workingDirectory,
+		Environment: environment,
+		WrapperFinder: func() (string, error) {
+			wrapper, err := f.findMavenWrapper(projectDirectory)
+			if err != nil || wrapper == "" {
 				return "", err
 			}
-			return filepath.Join(resolved, "bin", mavenDaemonExecutable()), nil
-		}
-		return "mvnd", nil
-	}
-	if settings.Home != "" && isDefaultMavenExecutable(configured) {
-		return filepath.Join(settings.Home, "bin", mavenExecutable()), nil
-	}
-	if !isDefaultMavenExecutable(configured) {
-		return configured, nil
-	}
-	if settings.Home == "" {
-		wrapper, err := f.findMavenWrapper(projectDirectory)
-		if err != nil {
-			return "", err
-		}
-		if wrapper != "" {
 			return filepath.Join(f.Path, filepath.FromSlash(wrapper)), nil
-		}
+		},
+	})
+}
+
+func (f *Folder) mavenCommand(settings MavenExecutionSettings, configured, projectDirectory, workingDirectory string,
+	environment []string) (string, error) {
+	resolved, err := f.resolveMavenCommand(settings, configured, projectDirectory, workingDirectory, environment)
+	if err != nil {
+		return "", err
 	}
-	return configured, nil
+	return resolved.Executable, nil
 }
 
 func (f *Folder) findMavenWrapper(projectDirectory string) (string, error) {
@@ -175,7 +162,12 @@ func (f *Folder) findMavenWrapper(projectDirectory string) (string, error) {
 }
 
 func isDefaultMavenExecutable(executable string) bool {
-	return executable == "mvn" || executable == "mvnw" || executable == "./mvnw" || executable == ".\\mvnw"
+	switch strings.ToLower(strings.TrimSpace(executable)) {
+	case "", "mvn", "mvn.cmd", "mvn.bat", "mvnw", "./mvnw", `.\mvnw`, "mvnw.cmd", "./mvnw.cmd", `.\mvnw.cmd`:
+		return true
+	default:
+		return false
+	}
 }
 
 func mavenExecutable() string {
@@ -286,35 +278,34 @@ func ValidMavenThreadCount(value string) bool {
 }
 
 func mavenEnvironment(base []string, settings MavenExecutionSettings, configured []string) []string {
-	values := make(map[string]string, len(base)+len(configured)+1)
-	configuredKeys := make(map[string]bool, len(configured))
-	for _, entry := range base {
-		key, value, ok := strings.Cut(entry, "=")
-		if ok {
-			values[key] = value
+	return mavenEnvironmentWithResolved(base, settings, ResolvedMaven{}, configured)
+}
+
+func mavenEnvironmentWithResolved(base []string, settings MavenExecutionSettings, resolved ResolvedMaven, configured []string) []string {
+	enriched := EnrichSubprocessEnv(base, configured, SubprocessEnvOptions{
+		PreferredJDKHome: settings.RunnerJRE,
+		ResolvedMaven:    resolved,
+	})
+	// Ensure UTF-8 encoding in MAVEN_OPTS unless already explicitly configured.
+	mavenOptsIdx := -1
+	mavenOptsVal := ""
+	for i, entry := range enriched {
+		if k, v, ok := strings.Cut(entry, "="); ok && envKeyEqual(k, "MAVEN_OPTS") {
+			mavenOptsIdx = i
+			mavenOptsVal = v
+			break
 		}
 	}
-	for _, entry := range configured {
-		key, value, _ := strings.Cut(entry, "=")
-		values[key] = value
-		configuredKeys[key] = true
-	}
-	if settings.RunnerJRE != "" && !configuredKeys["JAVA_HOME"] {
-		values["JAVA_HOME"] = settings.RunnerJRE
-	}
-	if javaHome := values["JAVA_HOME"]; javaHome != "" {
-		values["PATH"] = filepath.Join(javaHome, "bin") + string(filepath.ListSeparator) + values["PATH"]
-	}
-	if !strings.Contains(values["MAVEN_OPTS"], "-Dfile.encoding=") {
-		if existing := strings.TrimSpace(values["MAVEN_OPTS"]); existing != "" {
-			values["MAVEN_OPTS"] = existing + " -Dfile.encoding=UTF-8"
+	if !strings.Contains(mavenOptsVal, "-Dfile.encoding=") {
+		next := "-Dfile.encoding=UTF-8"
+		if existing := strings.TrimSpace(mavenOptsVal); existing != "" {
+			next = existing + " -Dfile.encoding=UTF-8"
+		}
+		if mavenOptsIdx >= 0 {
+			enriched[mavenOptsIdx] = "MAVEN_OPTS=" + next
 		} else {
-			values["MAVEN_OPTS"] = "-Dfile.encoding=UTF-8"
+			enriched = append(enriched, "MAVEN_OPTS="+next)
 		}
 	}
-	result := make([]string, 0, len(values))
-	for key, value := range values {
-		result = append(result, key+"="+value)
-	}
-	return result
+	return enriched
 }
