@@ -828,6 +828,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 	ctx, cancel := context.WithCancel(processOwner)
 	console := newExecutionConsole(cx)
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
+	console.onOutput = w.pluginRunOutputTap(config)
 	session := &goExecution{
 		config: config, cancel: cancel, done: make(chan struct{}), active: core.NewSignal(cx, true), status: core.NewSignal(cx, tr.ExecutionRunning()),
 		executionConsole: console, failed: core.NewSignal(cx, false), pinned: core.NewSignal(cx, runPreferences.PinTabs),
@@ -1079,6 +1080,12 @@ func (s *goExecution) finishOutput(message string, stream workspace.GoOutputStre
 }
 
 func (s *executionConsole) appendOutput(chunks []runOutput) {
+	if len(chunks) == 0 {
+		return
+	}
+	if s.onOutput != nil {
+		s.onOutput(chunks)
+	}
 	output := slices.Clone(s.output.Get())
 	tail := strings.Builder{}
 	for _, chunk := range chunks {

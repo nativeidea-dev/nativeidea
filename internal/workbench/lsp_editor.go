@@ -1043,6 +1043,19 @@ func (w *workbench) showLSPDocumentation(tree *projectTree, tab *buffer) {
 	w.reconcileLSPSessions(tree, plan)
 	uri := w.lspDocumentURI(tree, path)
 	snaps := w.lspSnapshotsForLanguage(tree, lang)
+	text := tab.text
+	pluginHovers := w.matchingPluginHoverProviders(lang)
+	hoverReq := pluginapi.HoverProviderRequest{
+		Path:       filepath.ToSlash(path),
+		LanguageID: lang,
+		Version:    version,
+		Line:       position.Line,
+		Column:     position.Column,
+		Text:       text,
+	}
+	stale := func() bool {
+		return w.disposed || tree.docRequest != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
+	}
 	toolsCtx := tree.tools
 	w.fileError.Set("")
 
@@ -1050,8 +1063,19 @@ func (w *workbench) showLSPDocumentation(tree *projectTree, tab *buffer) {
 		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
 		defer cancel()
 		entry, err := w.lookupLSPDocumentation(ctx, tree, snaps, uri, path, lang, version, position)
+		pluginMD, _, pluginHandled := invokePluginHoverProviders(ctx, w.cx, false, stale, pluginHovers, hoverReq)
+		if pluginHandled {
+			entry.content = mergeHoverMarkdown(entry.content, pluginMD)
+			if entry.path == "" {
+				entry.path = path
+			}
+			if entry.language == "" {
+				entry.language = editorLanguage(lang)
+			}
+			err = nil
+		}
 		w.cx.Post(func() {
-			if tree.docRequest != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != "" {
+			if stale() {
 				return
 			}
 			tr := locales.For(w.cx)

@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -319,10 +320,25 @@ func (w *workbench) prepareSaveText(b *buffer) func(string) string {
 	if values == (saveActionValues{}) {
 		return nil
 	}
+	if b.isReadOnly() {
+		return nil
+	}
 	strict := w.goFormatterStrict()
+	rawLang := b.fileType
+	version := b.version.Get()
+	var pluginFormatters []pluginFormattingProvider
+	var goFormatOpts workspace.FormatOptions
+	var goToolsOwner context.Context
+	if values.Reformat && tree != nil && tree.trusted.Get() && tree.tools != nil && b.input == nil {
+		pluginFormatters = w.matchingPluginFormattingProviders(rawLang)
+		if len(pluginFormatters) > 0 {
+			goFormatOpts = w.buildFormatOptions(tree, path, language, codeStyle, w.effectivePythonRuffPreferences(root), w.effectivePythonBlackPreferences(root))
+			goToolsOwner = tree.tools
+		}
+	}
 	var organize func(string) string
 	if tree != nil && tree.tools != nil && filepath.IsLocal(path) &&
-		(values.OrganizeImports || values.Cleanup) && b.disk != nil && !b.disk.ReadOnly && b.input == nil && language == "go" {
+		(values.OrganizeImports || values.Cleanup) && b.disk != nil && !b.isReadOnly() && b.input == nil && language == "go" {
 		session, snapshot, owner := w.startGoSession(tree), w.goDocuments(tree), tree.tools
 		organize = func(text string) string {
 			ctx, cancel := context.WithTimeout(owner, 4*time.Second)
@@ -354,6 +370,28 @@ func (w *workbench) prepareSaveText(b *buffer) func(string) string {
 			text = workspace.RearrangeCode(path, language, text)
 		}
 		if values.Reformat && language == "go" && !formatterMarkersDisable(text, codeStyle.Formatter) {
+			if len(pluginFormatters) > 0 && goToolsOwner != nil {
+				ctx, cancel := context.WithTimeout(goToolsOwner, 8*time.Second)
+				defer cancel()
+				stale := func() bool {
+					return goToolsOwner.Err() != nil || w.disposed || w.project.Get() != tree || b.isReadOnly() || b.version.Get() != version
+				}
+				fmtReq := pluginapi.FormattingProviderRequest{
+					Path:         filepath.ToSlash(path),
+					LanguageID:   rawLang,
+					Version:      version,
+					Text:         text,
+					TabSize:      goFormatOpts.TabSize,
+					InsertSpaces: goFormatOpts.InsertSpaces,
+				}
+				_, after, handled, err := invokePluginFormattingProviders(ctx, w.cx, false, stale, pluginFormatters, fmtReq)
+				if handled {
+					if err == nil {
+						return after
+					}
+					return text
+				}
+			}
 			if formatted, err := workspace.FormatGoSource(text, strict); err == nil {
 				return formatted
 			}

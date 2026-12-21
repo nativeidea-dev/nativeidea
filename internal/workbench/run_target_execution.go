@@ -213,6 +213,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 	ctx, cancel := context.WithCancel(processOwner)
 	console := newExecutionConsole(cx)
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
+	console.onOutput = w.pluginRunOutputTap(config)
 
 	session := &goDebugSession{
 		config:           config,

@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
@@ -41,7 +42,8 @@ func (w *workbench) isFormatSupportedFile(tree *projectTree, tab *buffer) bool {
 	if goFile(path) || pythonFile(path) || lang == "python" || lang == "dart" || lang == "java" ||
 		lang == "rust" || lang == "zig" || lang == "c" || lang == "cpp" || lang == "objective-c" ||
 		lang == "objective-cpp" || lang == "swift" || lang == "kotlin" || lang == "csharp" ||
-		lang == "fsharp" || lang == "php" || lang == "ruby" || workspace.IsJSWebFormatLanguage(lang) {
+		lang == "fsharp" || lang == "php" || lang == "ruby" || workspace.IsJSWebFormatLanguage(lang) ||
+		w.hasPluginFormattingProviders(tab.fileType) {
 		return true
 	}
 	return w.usesUnifiedLSP(tree, tab)
@@ -865,11 +867,12 @@ func editsForDocumentURI(edit *lsp.WorkspaceEdit, targetURI string) []lsp.TextEd
 // --- Actions on Save integration (Language-neutral FormatProvider Pipeline) ---
 
 func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, values saveActionValues, codeStyle codeStylePreferences) func(string) string {
-	if tree == nil || b == nil || b.disk == nil || b.disk.ReadOnly || b.input != nil || !tree.trusted.Get() || tree.tools == nil {
+	if tree == nil || b == nil || b.disk == nil || b.isReadOnly() || b.input != nil || !tree.trusted.Get() || tree.tools == nil {
 		return nil
 	}
 	path := b.path.Get()
-	language := editorLanguage(b.fileType)
+	rawLang := b.fileType
+	language := editorLanguage(rawLang)
 	if !w.isFormatSupportedFile(tree, b) {
 		return nil
 	}
@@ -933,6 +936,7 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 	owner := tree.tools
 
 	var organizePlan, cleanupPlan, reformatPlan workspace.FormatPlan
+	var pluginFormatters []pluginFormattingProvider
 	if wantOrganize {
 		organizePlan = w.formatPlanForLanguage(tree, language, path, workspace.FormatActionOrganizeImports, true)
 	}
@@ -940,6 +944,7 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 		cleanupPlan = w.formatPlanForLanguage(tree, language, path, workspace.FormatActionCleanup, true)
 	}
 	if wantReformat {
+		pluginFormatters = w.matchingPluginFormattingProviders(rawLang)
 		reformatPlan = w.formatPlanForLanguage(tree, language, path, workspace.FormatActionReformat, true)
 	}
 
@@ -974,7 +979,30 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 			runStep(workspace.FormatActionCleanup, cleanupPlan)
 		}
 		if wantReformat && !formatterMarkersDisable(current, codeStyle.Formatter) {
-			runStep(workspace.FormatActionReformat, reformatPlan)
+			handledByPlugin := false
+			if len(pluginFormatters) > 0 {
+				stale := func() bool {
+					return owner.Err() != nil || w.disposed || w.project.Get() != tree || b.isReadOnly() || b.version.Get() != version
+				}
+				fmtReq := pluginapi.FormattingProviderRequest{
+					Path:         filepath.ToSlash(path),
+					LanguageID:   rawLang,
+					Version:      version,
+					Text:         current,
+					TabSize:      opts.TabSize,
+					InsertSpaces: opts.InsertSpaces,
+				}
+				_, after, handled, err := invokePluginFormattingProviders(ctx, w.cx, false, stale, pluginFormatters, fmtReq)
+				if handled {
+					handledByPlugin = true
+					if err == nil {
+						current = after
+					}
+				}
+			}
+			if !handledByPlugin {
+				runStep(workspace.FormatActionReformat, reformatPlan)
+			}
 		}
 		return current
 	}
@@ -984,10 +1012,10 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 
 func (w *workbench) reformatActive() {
 	tab, tree := w.active.Get(), w.project.Get()
-	if tab == nil || tree == nil || tree.tools == nil || !tree.trusted.Get() {
+	if tab == nil || tab.isReadOnly() || tree == nil || tree.tools == nil || !tree.trusted.Get() {
 		return
 	}
-	if goFile(tab.path.Get()) {
+	if goFile(tab.path.Get()) && !w.hasPluginFormattingProviders(tab.fileType) {
 		w.reformatGo()
 		return
 	}
@@ -1057,6 +1085,9 @@ func (w *workbench) runGoSourceAction(tree *projectTree, tab *buffer, kind strin
 }
 
 func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, action workspace.FormatActionKind, rng *workspace.FormatRange) {
+	if tab == nil || tab.isReadOnly() || tree == nil || tree.tools == nil || !tree.trusted.Get() {
+		return
+	}
 	codeStyle := w.effectiveCodeStyle()
 	path := tab.path.Get()
 	if !codeStylePathAllowed(path, codeStyle.Formatter) {
@@ -1076,20 +1107,65 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 	opts := w.buildFormatOptions(tree, path, language, codeStyle, ruffPrefs, blackPrefs)
 	fctx := w.snapshotFormatExecutionContext(root, false)
 
+	var pluginFormatters []pluginFormattingProvider
+	if action == workspace.FormatActionReformat || action == workspace.FormatActionRangeReformat {
+		pluginFormatters = w.matchingPluginFormattingProviders(tab.fileType)
+	}
 	plan := w.formatPlanForLanguage(tree, language, path, action, false)
-	if len(plan.Steps()) == 0 {
+	if len(plan.Steps()) == 0 && len(pluginFormatters) == 0 {
 		return
 	}
 
 	text, version := tab.text, tab.version.Get()
+	rawLang := tab.fileType
 	uri := w.lspDocumentURI(tree, path)
 	snaps := w.lspSnapshotsForLanguage(tree, tab.fileType)
 	owner := tree.tools
 	w.fileError.Set("")
 
+	stale := func() bool {
+		return owner.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab ||
+			tab.isReadOnly() || tab.version.Get() != version || tab.text != text || tab.composing.Get() || w.closing.Get() || w.confirming
+	}
+
 	go func() {
 		ctx, cancel := context.WithTimeout(owner, 15*time.Second)
 		defer cancel()
+		if len(pluginFormatters) > 0 {
+			fmtReq := pluginapi.FormattingProviderRequest{
+				Path:         filepath.ToSlash(path),
+				LanguageID:   rawLang,
+				Version:      version,
+				Text:         text,
+				TabSize:      opts.TabSize,
+				InsertSpaces: opts.InsertSpaces,
+			}
+			if rng != nil {
+				fmtReq.Range = &pluginapi.EditorRange{
+					Start: pluginapi.EditorPosition{Line: rng.StartLine, Column: rng.StartCol},
+					End:   pluginapi.EditorPosition{Line: rng.EndLine, Column: rng.EndCol},
+				}
+			}
+			pluginRawEdits, _, handled, pluginErr := invokePluginFormattingProviders(ctx, w.cx, false, stale, pluginFormatters, fmtReq)
+			if handled {
+				w.cx.Post(func() {
+					if stale() {
+						return
+					}
+					if pluginErr != nil {
+						w.fileError.Set(pluginErr.Error())
+						return
+					}
+					if _, applyErr := w.applyPluginFormattingEdits(tree, tab, version, text, pluginRawEdits); applyErr != nil && !errors.Is(applyErr, workspace.ErrChanged) {
+						w.fileError.Set(applyErr.Error())
+					}
+				})
+				return
+			}
+		}
+		if len(plan.Steps()) == 0 {
+			return
+		}
 		req := workspace.FormatRequest{
 			LanguageID:  language,
 			ProjectRoot: root,
@@ -1102,8 +1178,7 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 		}
 		res, err := w.executeFormatPlan(ctx, tree, plan, req, fctx, uri, version, snaps)
 		w.cx.Post(func() {
-			if owner.Err() != nil || w.project.Get() != tree || w.active.Get() != tab ||
-				tab.version.Get() != version || tab.text != text || tab.composing.Get() || w.closing.Get() || w.confirming {
+			if stale() {
 				return
 			}
 			if err != nil {

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/markdown"
@@ -110,9 +112,123 @@ func (w *workbench) showGoDocumentation() {
 		w.showLSPDocumentation(tree, tab)
 		return
 	}
+	if !goFile(tab.path.Get()) {
+		pluginHovers := w.matchingPluginHoverProviders(tab.fileType)
+		if len(pluginHovers) == 0 {
+			return
+		}
+		tree.docRequest++
+		request, position := tree.docRequest, tab.caret.Get()
+		version := tab.version.Get()
+		path, lang, text := tab.path.Get(), tab.fileType, tab.text
+		hoverReq := pluginapi.HoverProviderRequest{
+			Path:       filepath.ToSlash(path),
+			LanguageID: lang,
+			Version:    version,
+			Line:       position.Line,
+			Column:     position.Column,
+			Text:       text,
+		}
+		stale := func() bool {
+			return w.disposed || tree.docRequest != request || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
+		}
+		parentCtx := tree.tools
+		w.fileError.Set("")
+		go func() {
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			defer cancel()
+			pluginMD, _, pluginHandled := invokePluginHoverProviders(ctx, w.cx, false, stale, pluginHovers, hoverReq)
+			w.cx.Post(func() {
+				if stale() {
+					return
+				}
+				tr := locales.For(w.cx)
+				if !pluginHandled || pluginMD == "" {
+					w.fileError.Set(tr.DocumentationAtCaretMissing())
+					return
+				}
+				entry := documentationEntry{content: pluginMD, path: path, language: editorLanguage(lang)}
+				if tree.docks.visible(documentationPaneID) {
+					tree.documentation.Set(tree.documentation.Get().push(entry))
+					return
+				}
+				bounds, _ := tab.ref.CaretBounds()
+				history := core.NewSignalFunc(w.cx, newDocumentationHistory().push(entry), documentationHistoryEqual)
+				tree.docPopup.Set(&documentationPopup{tab: tab, version: version, position: position,
+					anchor: bounds.Page, history: history, focused: core.NewSignal(w.cx, false)})
+			})
+		}()
+		return
+	}
 	tree.docRequest++
 	request, position := tree.docRequest, tab.caret.Get()
 	version := tab.version.Get()
+	pluginHovers := w.matchingPluginHoverProviders(tab.fileType)
+	if len(pluginHovers) > 0 {
+		path, lang, text := tab.path.Get(), tab.fileType, tab.text
+		hoverReq := pluginapi.HoverProviderRequest{
+			Path:       filepath.ToSlash(path),
+			LanguageID: lang,
+			Version:    version,
+			Line:       position.Line,
+			Column:     position.Column,
+			Text:       text,
+		}
+		stale := func() bool {
+			return w.disposed || tree.docRequest != request || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
+		}
+		session, snapshot, toolsCtx := w.startGoSession(tree), w.goDocuments(tree), tree.tools
+		w.fileError.Set("")
+		go func() {
+			ctx, cancel := context.WithTimeout(toolsCtx, 25*time.Second)
+			defer cancel()
+			var (
+				entry documentationEntry
+				goErr error
+			)
+			if client, err := session.wait(ctx); err != nil {
+				goErr = err
+			} else if err := snapshot.sync(ctx, client); err != nil {
+				goErr = err
+			} else {
+				entry, goErr = lookupDocumentation(client, ctx, path, workspace.Position(position))
+			}
+			pluginMD, _, pluginHandled := invokePluginHoverProviders(ctx, w.cx, false, stale, pluginHovers, hoverReq)
+			if pluginHandled {
+				entry.content = mergeHoverMarkdown(entry.content, pluginMD)
+				if entry.path == "" {
+					entry.path = path
+				}
+				if entry.language == "" {
+					entry.language = editorLanguage(lang)
+				}
+				goErr = nil
+			}
+			w.cx.Post(func() {
+				if stale() {
+					return
+				}
+				tr := locales.For(w.cx)
+				if goErr != nil {
+					w.fileError.Set(w.goLanguageError(tr, goErr))
+					return
+				}
+				if entry.content == "" {
+					w.fileError.Set(tr.DocumentationAtCaretMissing())
+					return
+				}
+				if tree.docks.visible(documentationPaneID) {
+					tree.documentation.Set(tree.documentation.Get().push(entry))
+					return
+				}
+				bounds, _ := tab.ref.CaretBounds()
+				history := core.NewSignalFunc(w.cx, newDocumentationHistory().push(entry), documentationHistoryEqual)
+				tree.docPopup.Set(&documentationPopup{tab: tab, version: version, position: position,
+					anchor: bounds.Page, history: history, focused: core.NewSignal(w.cx, false)})
+			})
+		}()
+		return
+	}
 	withGoDocument(w, tab, func(client *gols.Client, ctx context.Context, path string) (documentationEntry, error) {
 		return lookupDocumentation(client, ctx, path, workspace.Position(position))
 	}, func(entry documentationEntry, err error) {

@@ -3,6 +3,7 @@ package workbench
 import (
 	"cmp"
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
@@ -247,7 +249,8 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			return
 		}
 		diags := diagnosticsAtHover(event, e.Diagnostics)
-		wantDoc := !prefs().HideHover && event.Range.Start != event.Range.End && tree != nil && (isGo || isUnifiedLSP || w.hoverDocProvider != nil)
+		hasPluginHover := w.hasPluginHoverProviders(tab.fileType)
+		wantDoc := !prefs().HideHover && tree != nil && ((event.Range.Start != event.Range.End && (isGo || isUnifiedLSP || w.hoverDocProvider != nil)) || hasPluginHover)
 		if len(diags) == 0 && !wantDoc {
 			return
 		}
@@ -307,32 +310,62 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 				}
 				return
 			}
-			if isUnifiedLSP {
-				if !tree.trusted.Get() || tree.tools == nil || w.active.Get() != tab || w.openDialog.Get() != "" {
+			path := tab.path.Get()
+			lang := tab.fileType
+			text := tab.text
+			pluginHovers := w.matchingPluginHoverProviders(lang)
+			hoverReq := pluginapi.HoverProviderRequest{
+				Path:       filepath.ToSlash(path),
+				LanguageID: lang,
+				Version:    version,
+				Line:       event.Position.Line,
+				Column:     event.Position.Column,
+				Text:       text,
+			}
+			staleHover := func() bool {
+				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != ""
+			}
+			applyHoverEntry := func(entry documentationEntry, pluginRange *editor.Range) {
+				if staleHover() || entry.content == "" {
 					return
 				}
-				path := tab.path.Get()
-				lang := tab.fileType
+				box := anchor
+				if box.Size.Width == 0 && box.Size.Height == 0 && pluginRange != nil {
+					if boxes := tab.ref.RangeBounds(*pluginRange); len(boxes) > 0 {
+						box = boxes[0].Page
+					}
+				}
+				placement.Set(box)
+				documentation.Set(newDocumentationHistory().push(entry))
+			}
+
+			if isUnifiedLSP && tree.trusted.Get() && tree.tools != nil && w.active.Get() == tab && w.openDialog.Get() == "" {
 				uri := w.lspDocumentURI(tree, path)
 				snaps := w.lspSnapshotsForLanguage(tree, lang)
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
 					defer reqCancel()
-					entry, err := w.lookupLSPDocumentation(reqCtx, tree, snaps, uri, path, lang, version, event.Position)
-					if err != nil || entry.content == "" || ctx.Err() != nil {
+					entry, _ := w.lookupLSPDocumentation(reqCtx, tree, snaps, uri, path, lang, version, event.Position)
+					pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
+					if pluginHandled {
+						entry.content = mergeHoverMarkdown(entry.content, pluginMD)
+						if entry.path == "" {
+							entry.path = path
+						}
+						if entry.language == "" {
+							entry.language = editorLanguage(lang)
+						}
+					}
+					if entry.content == "" || ctx.Err() != nil {
 						return
 					}
 					cx.Post(func() {
-						if ctx.Err() != nil || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != "" {
-							return
-						}
-						placement.Set(anchor)
-						documentation.Set(newDocumentationHistory().push(entry))
+						applyHoverEntry(entry, pluginRange)
 					})
 				}()
 				return
 			}
-			if isGo {
+			if isGo && len(pluginHovers) == 0 {
 				editorGoLookup(cx, w, tab, ctx, func(client *gols.Client, ctx context.Context, path string) (documentationEntry, error) {
 					return lookupDocumentation(client, ctx, path, workspace.Position(event.Position))
 				}, func(entry documentationEntry) {
@@ -341,6 +374,56 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 						documentation.Set(newDocumentationHistory().push(entry))
 					}
 				})
+				return
+			}
+			if isGo && len(pluginHovers) > 0 && tree.trusted.Get() && tree.tools != nil {
+				session, snapshot := w.startGoSession(tree), w.goDocuments(tree)
+				go func() {
+					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+					defer reqCancel()
+					var entry documentationEntry
+					if client, err := session.wait(reqCtx); err == nil && snapshot.sync(reqCtx, client) == nil {
+						if goEntry, goErr := lookupDocumentation(client, reqCtx, path, workspace.Position(event.Position)); goErr == nil {
+							entry = goEntry
+						}
+					}
+					pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
+					if pluginHandled {
+						entry.content = mergeHoverMarkdown(entry.content, pluginMD)
+						if entry.path == "" {
+							entry.path = path
+						}
+						if entry.language == "" {
+							entry.language = editorLanguage(lang)
+						}
+					}
+					if entry.content == "" || ctx.Err() != nil {
+						return
+					}
+					cx.Post(func() {
+						applyHoverEntry(entry, pluginRange)
+					})
+				}()
+				return
+			}
+			// Fallback hover path: display plugin hover cards even when no LSP/gopls is active.
+			if len(pluginHovers) > 0 {
+				go func() {
+					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+					defer reqCancel()
+					pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
+					if !pluginHandled || pluginMD == "" || ctx.Err() != nil {
+						return
+					}
+					entry := documentationEntry{
+						content:  pluginMD,
+						path:     path,
+						language: editorLanguage(lang),
+					}
+					cx.Post(func() {
+						applyHoverEntry(entry, pluginRange)
+					})
+				}()
 			}
 		})
 	}

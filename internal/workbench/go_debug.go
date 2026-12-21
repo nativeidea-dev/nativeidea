@@ -515,6 +515,7 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	ctx, cancel := context.WithCancel(processOwner)
 	console := newExecutionConsole(cx)
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
+	console.onOutput = w.pluginRunOutputTap(config)
 	status := tr.DebugBuilding()
 	if config.TypeID == "python-debug-server" {
 		status = tr.DebugListeningPython()

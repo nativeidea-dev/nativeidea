@@ -96,8 +96,8 @@ github.com/mdlayher/socket v0.5.1 h1:VZaqt6RkGkt2OE9l3GcC6nZkqD3xKeQLyfleW/uBcos
 github.com/mdlayher/socket v0.5.1/go.mod h1:TjPLHI1UgwEv5J1B5q0zTZq12A/6H7nKmtTanQE37IQ=
 github.com/modelcontextprotocol/go-sdk v1.9.1 h1:rNIV7/c0NLIZpknHmxmdQsl8APoJOUpH/L+vf0NChvI=
 github.com/modelcontextprotocol/go-sdk v1.9.1/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
-github.com/nativeidea-dev/nativeidea-plugin-sdk v0.2.0 h1:Q3DwQ12Mi52m1rXz9LkhdCn7uD4eZyZ9Wph6ccZFul0=
-github.com/nativeidea-dev/nativeidea-plugin-sdk v0.2.0/go.mod h1:keMWYeTocx0mk772LFsCTqTvFP/L1WQnNML1oPM6e0M=
+github.com/nativeidea-dev/nativeidea-plugin-sdk v0.3.0 h1:2L1ymiu1iMahB73rp1AFA6rj+Qxky9dlYU8vclHo0HY=
+github.com/nativeidea-dev/nativeidea-plugin-sdk v0.3.0/go.mod h1:keMWYeTocx0mk772LFsCTqTvFP/L1WQnNML1oPM6e0M=
 github.com/nsgo-dev/nsgo v0.7.0 h1:FgBxBdPpr+Z5nFxN3E5vl4V5QCkBqwCcBAXb/o/Orb8=
 github.com/nsgo-dev/nsgo v0.7.0/go.mod h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=
 github.com/nsgo-dev/nsgo-diagram v0.0.0-20261203130021-0ab7cd224942 h1:+QlTkZGdRo7uvo/lAa5VUHVAEHpStgNAOpm6L+H6jGM=

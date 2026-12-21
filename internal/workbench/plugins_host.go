@@ -174,6 +174,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 			ph.workspace.stopAllTimers()
 		}
 		if ph.ext != nil {
+			ph.ext.stopRunOutputCoalescer()
 			ph.ext.drainAllTimers()
 		}
 	})

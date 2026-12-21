@@ -553,6 +553,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 	ctx, cancel := context.WithCancel(processOwner)
 	console := newExecutionConsole(cx)
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
+	console.onOutput = w.pluginRunOutputTap(config)
 
 	plan := w.prepareUnifiedDAPPlan(tree, config)
 	status := tr.ExecutionConnecting()
