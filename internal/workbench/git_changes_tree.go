@@ -58,11 +58,14 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 			rowList: make(map[string]string),
 		}
 		lists, useLists := g.changelists.Get(), listsEnabled()
-		separateUntracked, groupByStage, groupByDir := true, true, false
+		separateUntracked, groupByStage, groupByDir := true, false, false
 		if controls != nil {
 			options := g.localChanges.Get()
 			separateUntracked, groupByStage = !options.IncludeUnversioned, options.GroupByStaging
 			groupByDir = options.GroupByDirectory
+		}
+		if g.useStagingArea() {
+			groupByStage = true
 		}
 		type listEntry struct {
 			change workspace.GitChange
@@ -94,7 +97,7 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 					conflicts = appendRow(conflicts, conflictsGroup, false)
 					continue
 				}
-				if useLists && (forCommit || !groupByStage) {
+				if useLists && !groupByStage {
 					switch {
 					case gitCanceledAddition(change):
 					case change.Untracked() && separateUntracked:
@@ -162,10 +165,14 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 	ref := &g.ref
 	if forCommit {
 		id = "commit-changes"
-		ref = nil
+		if controls != nil {
+			ref = &g.commitRef
+		} else {
+			ref = nil
+		}
 	}
 	startExpanded := []string{stagedGroup, changedGroup, conflictsGroup}
-	if controls == nil {
+	if forCommit {
 		startExpanded = append(startExpanded, untrackedGroup)
 	}
 	expanded := core.NewSignalFunc(cx, startExpanded, slices.Equal)
@@ -375,7 +382,12 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 					}
 				}
 				expanded.Set(keys)
-				cx.Post(func() { g.ref.RevealItem(id); g.ref.Focus() })
+				cx.Post(func() {
+					if ref != nil {
+						ref.RevealItem(id)
+						ref.Focus()
+					}
+				})
 			}
 		}
 	}
@@ -482,7 +494,7 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 				}
 				indent := 6 + core.Points(s.depth)*14
 				gap := core.Points(5)
-				if controls != nil {
+				if !forCommit && controls != nil {
 					if s.path != "" {
 						indent += 24
 					} else {
@@ -566,7 +578,7 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 					}, Children: []core.Node{
 						leadA, leadB, core.Dynamic(func(cx *core.Scope) core.Node {
 							data := model.Get()
-							return gitChangesRowLabel(cx, s.label, data.rows[s.id].change, len(data.groups[s.id]), controls != nil, func() bool {
+							return gitChangesRowLabel(cx, s.label, data.rows[s.id].change, len(data.groups[s.id]), true, func() bool {
 								return controls != nil && g.localChanges.Get().GroupByDirectory
 							}, func() core.Style {
 								style := w.textStyle(bodySize)

@@ -132,3 +132,57 @@ func (f *Folder) GitCommitPatch(ctx context.Context, hash string, change GitChan
 	return f.git(ctx, "", append([]string{"show", "--format=", "--first-parent", "--diff-merges=first-parent",
 		"--root", "--find-renames", "--no-ext-diff", "--no-textconv", hash}, gitPaths(change)...)...)
 }
+
+// GitCommitsChanges returns the combined changed files across one or more
+// commits ordered newest-first (as returned by GitLog).
+func (f *Folder) GitCommitsChanges(ctx context.Context, commits []GitCommit) ([]GitChange, error) {
+	if len(commits) == 0 {
+		return nil, nil
+	}
+	if len(commits) == 1 {
+		details, err := f.GitCommitDetails(ctx, commits[0].Hash)
+		return details.Changes, err
+	}
+	newest := commits[0].Hash
+	oldest := commits[len(commits)-1]
+	if !fullGitHash(newest) || !fullGitHash(oldest.Hash) {
+		return nil, fs.ErrInvalid
+	}
+	if err := f.checkGitRoot(ctx); err != nil {
+		return nil, err
+	}
+	var output string
+	var err error
+	if len(oldest.Parents) > 0 && fullGitHash(oldest.Parents[0]) {
+		output, err = f.git(ctx, "", "diff", "--name-status", "-z", "--find-renames", oldest.Parents[0], newest, "--")
+	} else {
+		output, err = f.git(ctx, "", "diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z", "--find-renames", newest, "--")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseGitNameStatus(output), nil
+}
+
+// GitCommitsPatch returns the unified diff of a file across a commit range
+// ordered newest-first.
+func (f *Folder) GitCommitsPatch(ctx context.Context, commits []GitCommit, change GitChange) (string, error) {
+	if len(commits) == 0 {
+		return "", fs.ErrInvalid
+	}
+	if len(commits) == 1 {
+		return f.GitCommitPatch(ctx, commits[0].Hash, change)
+	}
+	newest := commits[0].Hash
+	oldest := commits[len(commits)-1]
+	if !fullGitHash(newest) || !fullGitHash(oldest.Hash) || !filepath.IsLocal(change.Path) || (change.Original != "" && !filepath.IsLocal(change.Original)) {
+		return "", fs.ErrInvalid
+	}
+	if err := f.checkGitRoot(ctx); err != nil {
+		return "", err
+	}
+	if len(oldest.Parents) > 0 && fullGitHash(oldest.Parents[0]) {
+		return f.git(ctx, "", append([]string{"diff", "--find-renames", "--no-ext-diff", "--no-textconv", oldest.Parents[0], newest}, gitPaths(change)...)...)
+	}
+	return f.git(ctx, "", append([]string{"show", "--format=", "--root", "--find-renames", "--no-ext-diff", "--no-textconv", newest}, gitPaths(change)...)...)
+}

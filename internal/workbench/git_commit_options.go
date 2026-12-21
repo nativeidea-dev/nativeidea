@@ -19,16 +19,33 @@ func (w *workbench) commitOptionsView(cx *core.Scope, tree *projectTree) core.No
 	open := core.NewSignal(cx, false)
 	return base.Popover{TestID: "commit.options", LabelFunc: tr.GitCommitOptions, Tooltip: core.Text{ContentFunc: tr.GitCommitOptions},
 		Open: open.Get, OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) },
-		Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 8,
-		Style:      center.Merge(core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 6}),
+		Placement: core.PlaceTop, Align: core.AlignEnd, Offset: 4, Margin: 8,
+		Style:      center.Merge(core.Style{Width: core.Pt(24), Height: core.Pt(24), CornerRadius: 5, FlexShrink: core.NoShrink}),
 		StyleFunc:  func() core.Style { return hoverStyle(cx) },
-		Trigger:    icons.View(icons.Settings, 16, ui.Inherited),
-		PopupStyle: core.Style{Width: core.Pt(318), Padding: core.All(12)},
+		Trigger:    icons.View(icons.Settings, 15, ui.Inherited),
+		PopupStyle: core.Style{Width: core.Pt(368), Padding: core.Edges{Top: 8, Right: 14, Bottom: 12, Left: 14}},
 		PopupStyleFunc: func() core.Style {
-			return welcomeMenuSurface(cx).Merge(core.Style{MaxWidth: core.Pt(max(0, cx.Env().Window().Width-16))})
+			return welcomeMenuSurface(cx).Merge(core.Style{
+				MaxWidth:  core.Pt(max(220, min(384, cx.Env().Window().Width-16))),
+				MaxHeight: core.Pt(max(200, min(540, cx.Env().Window().Height-32))),
+			})
 		},
-		Children: []core.Node{w.commitOptionsBody(cx, tree, func() { open.Set(false) })},
+		Children: []core.Node{
+			core.Scroll{Style: fill, Children: []core.Node{
+				w.commitOptionsBody(cx, tree, func() { open.Set(false) }),
+			}},
+		},
 	}
+}
+
+func commitOptionsSection(cx *core.Scope, title func() string, children ...core.Node) core.Node {
+	return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
+			core.Text{Role: core.RoleHeader, ContentFunc: title, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.NoShrink}},
+			core.View{Style: fill.Merge(core.Style{Height: core.Pt(1)}), StyleFunc: ui.Filled(role(cx, "line"))},
+		}},
+		core.View{Style: core.Style{Gap: 6, Padding: core.Edges{Left: 12}}, Children: children},
+	}}
 }
 
 func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, done func()) core.Node {
@@ -97,16 +114,66 @@ func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, done fu
 		}
 	})
 	signCommit.Disabled = g.busy.Get
-	return core.View{Role: core.RoleGroup, LabelFunc: tr.GitCommitOptions, Style: core.Style{Gap: 8},
+	runHooks := welcomeCheckbox(cx, "commit.options.runHooks", tr.GitCommitRunHooks, g.commitRunHooks.Get, func(on bool) {
+		if !g.busy.Get() && w.project.Get() == tree {
+			g.commitRunHooks.Set(on)
+		}
+	})
+	runHooks.Disabled = g.busy.Get
+	authorRow := core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
+		core.Text{ContentFunc: tr.GitCommitAuthor, Style: core.Style{Width: core.Pt(78), FlexShrink: core.NoShrink}},
+		ui.Input{
+			TestID:          "commit.options.author",
+			LabelFunc:       tr.GitCommitAuthor,
+			PlaceholderFunc: tr.GitCommitAuthorPlaceholder,
+			Value:           g.commitAuthor.Get,
+			Disabled:        g.busy.Get,
+			NoAutoCorrect:   true,
+			Style:           fill.Merge(core.Style{Height: core.Pt(24)}),
+			OnChange:        g.commitAuthor.Set,
+		},
+	}}
+	authorDateRow := core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
+		core.Text{ContentFunc: tr.GitCommitAuthorDate, Style: core.Style{Width: core.Pt(78), FlexShrink: core.NoShrink}},
+		ui.Input{
+			TestID:        "commit.options.authorDate",
+			LabelFunc:     tr.GitCommitAuthorDate,
+			Placeholder:   "YYYY-MM-DD HH:MM:SS",
+			Value:         g.commitAuthorDate.Get,
+			Disabled:      g.busy.Get,
+			NoAutoCorrect: true,
+			Style:         fill.Merge(core.Style{Height: core.Pt(24)}),
+			OnChange:      g.commitAuthorDate.Set,
+		},
+		core.Show{When: func() bool { return g.commitAuthorDate.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+			btn := iconButton(cx, "commit.options.authorDate.clear", tr.GitCommitClearAuthorDate, icons.Close, 20, func() {
+				g.commitAuthorDate.Set("")
+			})
+			btn.Disabled = g.busy.Get
+			return btn
+		}},
+	}}
+	return core.View{Role: core.RoleGroup, LabelFunc: tr.GitCommitOptions, Style: core.Style{Gap: 10},
 		Children: []core.Node{
-			signOff,
-			signCommit,
-			core.Text{Role: core.RoleHeader, ContentFunc: tr.GitAdvancedCommitChecks, Style: core.Style{FontWeight: ui.Semibold}},
-			core.Show{When: func() bool { return w.nonModalCommit(tree) }, Then: func(*core.Scope) core.Node {
-				return check(commitPostponeChecks, tr.SettingsCommitPostpone)
-			}},
-			check(commitAnalyzeCode, tr.SettingsCommitAnalyze),
-			core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{check(commitCheckTODO, tr.SettingsCommitCheckTodo), choices}},
+			commitOptionsSection(cx, tr.Git,
+				authorRow,
+				authorDateRow,
+				signOff,
+				signCommit,
+			),
+			commitOptionsSection(cx, tr.GitCommitChecksSection,
+				check(commitReformat, tr.SettingsCommitReformat),
+				check(commitOptimizeImport, tr.SettingsCommitOptimizeImports),
+				check(commitCleanup, tr.SettingsCommitCleanup),
+				runHooks,
+			),
+			commitOptionsSection(cx, tr.GitAdvancedCommitChecks,
+				core.Show{When: func() bool { return w.nonModalCommit(tree) }, Then: func(*core.Scope) core.Node {
+					return check(commitPostponeChecks, tr.SettingsCommitPostpone)
+				}},
+				check(commitAnalyzeCode, tr.SettingsCommitAnalyze),
+				core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{check(commitCheckTODO, tr.SettingsCommitCheckTodo), choices}},
+			),
 			run,
 		},
 	}
@@ -124,7 +191,10 @@ func (w *workbench) commitCheckSummary(cx *core.Scope, tree *projectTree) core.N
 	tr, g := locales.For(cx), tree.git
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		if g.commitChecking.Get() {
-			return core.Text{Role: core.RoleStatus, ContentFunc: tr.GitCommitChecking}
+			return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
+				ui.Spinner{Size: 12, Label: tr.GitCommitChecking()},
+				core.Text{Role: core.RoleStatus, ContentFunc: tr.GitCommitChecking, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}}
 		}
 		result := w.currentCommitFeedback(tree)
 		if result == nil {

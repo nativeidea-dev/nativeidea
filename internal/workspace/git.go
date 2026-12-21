@@ -284,13 +284,22 @@ func (f *Folder) GitStage(ctx context.Context, change GitChange, staged bool) er
 	return err
 }
 
+type gitCommitWriteOptions struct {
+	signOff    bool
+	signCommit *bool
+	amend      bool
+	noVerify   bool
+	author     string
+	authorDate string
+}
+
 func (f *Folder) GitCommit(ctx context.Context, reviewed, message string) error {
-	_, err := f.gitCommitIndex(ctx, reviewed, message, false, nil, nil, nil)
+	_, err := f.gitCommitIndex(ctx, reviewed, message, gitCommitWriteOptions{}, nil, nil)
 	return err
 }
 
-func (f *Folder) gitCommitIndex(ctx context.Context, reviewed, message string, signOff bool, signCommit *bool, check gitCommitGate, committed func(context.Context)) (bool, error) {
-	if strings.TrimSpace(message) == "" || reviewed == "" {
+func (f *Folder) gitCommitIndex(ctx context.Context, reviewed, message string, opts gitCommitWriteOptions, check gitCommitGate, committed func(context.Context)) (bool, error) {
+	if strings.TrimSpace(message) == "" || (reviewed == "" && !opts.amend) {
 		return false, fs.ErrInvalid
 	}
 	f.project.saves.Lock()
@@ -320,7 +329,7 @@ func (f *Folder) gitCommitIndex(ctx context.Context, reviewed, message string, s
 			return false, errors.Join(ErrGitIndexChanged, err)
 		}
 	}
-	if err := f.writeGitCommit(ctx, message, nil, signOff, signCommit); err != nil {
+	if err := f.writeGitCommit(ctx, message, nil, opts); err != nil {
 		return false, err
 	}
 	if committed != nil {
@@ -329,15 +338,98 @@ func (f *Folder) gitCommitIndex(ctx context.Context, reviewed, message string, s
 	return true, nil
 }
 
-func (f *Folder) writeGitCommit(ctx context.Context, message string, env []string, signOff bool, signCommit *bool) error {
+func (f *Folder) writeGitCommit(ctx context.Context, message string, env []string, opts gitCommitWriteOptions) error {
 	args := []string{"commit", "--file=-"}
-	if signOff {
+	if opts.amend {
+		args = append(args, "--amend")
+	}
+	if opts.signOff {
 		args = append(args, "--signoff")
 	}
-	cfgFlags, signFlags := GitCommitSigningArgs(f.gitSettings(ctx), signCommit)
+	if opts.noVerify {
+		args = append(args, "--no-verify")
+	}
+	if author := strings.TrimSpace(opts.author); author != "" {
+		args = append(args, "--author="+author)
+	}
+	if date := strings.TrimSpace(opts.authorDate); date != "" {
+		args = append(args, "--date="+date)
+	}
+	cfgFlags, signFlags := GitCommitSigningArgs(f.gitSettings(ctx), opts.signCommit)
 	args = append(args, signFlags...)
 	_, err := f.gitWithConfig(ctx, message, env, cfgFlags, args...)
 	return err
+}
+
+type GitUserIdentity struct {
+	Name  string
+	Email string
+}
+
+func (f *Folder) GitUserIdentity(ctx context.Context) (GitUserIdentity, error) {
+	ctx = f.GitOperationContext(ctx)
+	if err := f.checkGitRoot(ctx); err != nil {
+		return GitUserIdentity{}, err
+	}
+	readConfig := func(key string) string {
+		out, err := f.git(ctx, "", "config", "--get", key)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(out)
+	}
+	return GitUserIdentity{
+		Name:  readConfig("user.name"),
+		Email: readConfig("user.email"),
+	}, nil
+}
+
+func (f *Folder) SetGitUserIdentity(ctx context.Context, name, email string, global bool) error {
+	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
+	if name == "" || email == "" {
+		return fs.ErrInvalid
+	}
+	f.project.saves.Lock()
+	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
+	if err := f.checkGitRoot(ctx); err != nil {
+		return err
+	}
+	scope := "--local"
+	if global {
+		scope = "--global"
+	}
+	if _, err := f.git(ctx, "", "config", scope, "user.name", name); err != nil {
+		return err
+	}
+	_, err := f.git(ctx, "", "config", scope, "user.email", email)
+	return err
+}
+
+func (f *Folder) GitHasHook(ctx context.Context, hookName string) bool {
+	if hookName == "" || strings.ContainsAny(hookName, `/\`) {
+		return false
+	}
+	ctx = f.GitOperationContext(ctx)
+	if err := f.checkGitRoot(ctx); err != nil {
+		return false
+	}
+	hooksDir := ""
+	if configured, err := f.git(ctx, "", "config", "--path", "--get", "core.hooksPath"); err == nil && strings.TrimSpace(configured) != "" {
+		hooksDir = strings.TrimSpace(configured)
+		if !filepath.IsAbs(hooksDir) {
+			hooksDir = filepath.Join(f.Path, hooksDir)
+		}
+	} else if path, err := f.git(ctx, "", "rev-parse", "--path-format=absolute", "--git-path", "hooks"); err == nil {
+		hooksDir = strings.TrimSpace(path)
+	}
+	if hooksDir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(hooksDir, hookName))
+	return err == nil && !info.IsDir()
 }
 
 // GitShowBlob reads raw file bytes for path at a Git revision (e.g. "HEAD",

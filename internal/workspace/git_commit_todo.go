@@ -26,6 +26,10 @@ type GitCommitChecksOptions struct {
 	Warnings               GitCommitWarningOptions
 	AnalyzeCode            func(context.Context, map[string]string) ([]GitCommitCodeIssue, error)
 	CheckOnly, AfterCommit bool
+	Amend                  bool
+	NoVerify               bool
+	Author                 string
+	AuthorDate             string
 	SignOff                bool
 	SignCommit             *bool
 	RecordRevision         bool
@@ -129,11 +133,19 @@ func (f *Folder) GitCommitWithChecks(ctx context.Context, status GitStatus, file
 	} else if options.CheckOnly {
 		gate = func(context.Context, []string, GitConflictContext) (bool, error) { return false, nil }
 	}
+	writeOpts := gitCommitWriteOptions{
+		signOff:    options.SignOff,
+		signCommit: options.SignCommit,
+		amend:      options.Amend,
+		noVerify:   options.NoVerify,
+		author:     options.Author,
+		authorDate: options.AuthorDate,
+	}
 	var err error
 	if indexOnly {
-		result.Committed, err = f.gitCommitIndex(ctx, status.Index, message, options.SignOff, options.SignCommit, gate, committed)
+		result.Committed, err = f.gitCommitIndex(ctx, status.Index, message, writeOpts, gate, committed)
 	} else {
-		result.Committed, err = f.gitCommitSelection(ctx, status, files, message, options.SignOff, options.SignCommit, gate, committed)
+		result.Committed, err = f.gitCommitSelection(ctx, status, files, message, writeOpts, gate, committed)
 	}
 	return result, err
 }

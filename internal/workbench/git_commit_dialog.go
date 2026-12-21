@@ -194,7 +194,8 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 						StyleFunc: func() core.Style {
 							return core.Style{BorderColor: role(cx, "line")(), Height: core.Pt(min(460, cx.Env().Window().Height*.58))}
 						}, Children: []core.Node{pane}},
-					w.commitMessageField(cx, tree, &g.dialogMessageRef),
+					w.commitMessageHeaderBar(cx, tree, &g.dialogMessageRef, false),
+					w.commitMessageField(cx, tree, &g.dialogMessageRef, false),
 					notice(cx, "commit-error", g.errorMessage),
 					w.commitCheckSummary(cx, tree),
 					gitDialogButtons(

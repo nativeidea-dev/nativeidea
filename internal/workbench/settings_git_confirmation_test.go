@@ -281,7 +281,9 @@ func TestSettingsGitDiffPresentationAndDirtyDirectory(t *testing.T) {
 		app.Press("id:commit.toggle")
 	}
 	app.WaitFor(file, uiWait)
-	app.RightClick(`id:commit-changes >> text:"pkg/notes.txt"`)
+	app.WaitFor(`id:commit-changes >> text:"notes.txt"`, uiWait)
+	app.WaitFor(`id:commit-changes >> text:"pkg"`, uiWait)
+	app.RightClick(`id:commit-changes >> text:"notes.txt"`)
 	chooseWorkbenchMenu(app, "Show Diff")
 	window := app.Surface("index:1")
 	window.WaitFor(diff+" >> text:revision", uiWait)

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"math"
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -309,6 +310,24 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, window t
 		}}}
 	var count func() int
 	switch id {
+	case commitPaneID:
+		count = func() int {
+			status := tree.git.status.Get()
+			if status == nil {
+				return 0
+			}
+			total := 0
+			for _, change := range status.Changes {
+				if change.Untracked() && tree.root.IgnoredName(filepath.Base(change.Path)) {
+					continue
+				}
+				if gitCanceledAddition(change) {
+					continue
+				}
+				total++
+			}
+			return total
+		}
 	case problemsPaneID:
 		count = w.problemErrorCount.Get
 	case buildPaneID:

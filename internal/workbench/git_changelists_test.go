@@ -33,7 +33,8 @@ func TestGitChangelistFormsAndSelectedCommit(t *testing.T) {
 	const ok = "id:git-changelist.apply"
 	app.WaitFor(a, uiWait)
 	app.WaitUntil(uiWait, func() bool { return app.Find(b).Props.Indeterminate && !app.Find(fresh).Props.Checked })
-	app.Press("id:commit.new-changelist")
+	app.Press("id:commit.view-options")
+	chooseWorkbenchMenu(app, "New Changelist…")
 	app.WaitFor(name, uiWait)
 	app.WaitUntil(uiWait, func() bool { return app.Find(name).Focused && app.Find(ok).Props.Disabled })
 	label := app.Find(form + " >> text:Name:").Bounds()

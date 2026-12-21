@@ -34,7 +34,8 @@ func TestGitChangelistDragDropMoveReorderAndReopen(t *testing.T) {
 	app.WaitFor(row("untracked.txt"), uiWait)
 
 	// Create a second changelist "Review" while keeping "Changes" active.
-	app.Press("id:commit.new-changelist")
+	app.Press("id:commit.view-options")
+	chooseWorkbenchMenu(app, "New Changelist…")
 	app.WaitFor("id:git-changelist.name", uiWait)
 	app.Type("id:git-changelist.name", "Review")
 	app.Press("id:git-changelist.apply")
@@ -135,7 +136,8 @@ func TestGitChangelistMultiFileDragAndDrop(t *testing.T) {
 	}
 	app.WaitFor(row("c.txt"), uiWait)
 
-	app.Press("id:commit.new-changelist")
+	app.Press("id:commit.view-options")
+	chooseWorkbenchMenu(app, "New Changelist…")
 	app.WaitFor("id:git-changelist.name", uiWait)
 	app.Type("id:git-changelist.name", "Batch")
 	app.Press("id:git-changelist.apply")

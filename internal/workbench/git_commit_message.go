@@ -1,18 +1,271 @@
 package workbench
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
-func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref) core.Node {
+const commitMessageHistoryLimit = 20
+
+func (w *workbench) recordCommitMessageHistory(g *projectGit, message string) {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" {
+		return
+	}
+	next := make([]string, 0, commitMessageHistoryLimit)
+	next = append(next, trimmed)
+	for _, existing := range g.commitHistory.Get() {
+		if existing != trimmed && len(next) < commitMessageHistoryLimit {
+			next = append(next, existing)
+		}
+	}
+	w.storeSetting(g.commitHistory.Set(next))
+}
+
+func (w *workbench) commitMessageHistoryItems(g *projectGit) []string {
+	var items []string
+	seen := make(map[string]bool)
+	add := func(msg string) {
+		trimmed := strings.TrimSpace(msg)
+		if trimmed == "" || seen[trimmed] || len(items) >= commitMessageHistoryLimit {
+			return
+		}
+		seen[trimmed] = true
+		items = append(items, trimmed)
+	}
+	for _, msg := range g.commitHistory.Get() {
+		add(msg)
+	}
+	for _, commit := range g.commitRecentLog.Get() {
+		add(commit.Subject)
+	}
+	return items
+}
+
+func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core.Ref) {
+	g := tree.git
+	listID := w.gitCommitMessageList(g)
+	g.commitAmendSeq++
+	seq := g.commitAmendSeq
+	if !enabled {
+		before, amended := g.commitAmendBefore, g.commitAmendMessage
+		g.commitAmendBefore, g.commitAmendMessage = "", ""
+		g.commitAmend.Set(false)
+		if amended != "" && w.gitCommitMessage(g, listID) == amended {
+			w.setGitCommitMessage(g, listID, before)
+		}
+		return
+	}
+	if !g.commitAmend.Get() {
+		g.commitAmendBefore = w.gitCommitMessage(g, listID)
+		g.commitAmendMessage = ""
+	}
+	g.commitAmend.Set(true)
+	g.errorMessage.Set("")
+	ctx := tree.tools
+	if ctx == nil {
+		return
+	}
+	go func() {
+		commits, err := tree.root.GitLog(ctx, "HEAD", "", "", 1)
+		var message string
+		if err == nil && len(commits) > 0 {
+			if details, derr := tree.root.GitCommitDetails(ctx, commits[0].Hash); derr == nil && strings.TrimSpace(details.Message) != "" {
+				message = strings.TrimSpace(details.Message)
+			} else {
+				message = strings.TrimSpace(commits[0].Subject)
+			}
+		}
+		w.cx.Post(func() {
+			if ctx.Err() != nil || w.project.Get() != tree || g.commitAmendSeq != seq || !g.commitAmend.Get() || message == "" {
+				return
+			}
+			current := w.gitCommitMessage(g, listID)
+			if strings.TrimSpace(current) != message {
+				if strings.TrimSpace(current) != "" && g.commitAmendMessage == "" {
+					w.recordCommitMessageHistory(g, current)
+				}
+				g.commitAmendMessage = message
+				w.setGitCommitMessage(g, listID, message)
+			}
+			if ref != nil {
+				ref.Focus()
+			}
+		})
+	}()
+}
+
+func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, ref *core.Ref, allowAmendDropdown bool) core.Node {
+	tr, g := locales.For(cx), tree.git
+	path := tree.root.Path
+	state := func() commitPreferences { return w.commitPreferences.Get() }
+	message := func() string { return w.gitCommitMessage(g, w.gitCommitMessageList(g)) }
+
+	amendCheck := ui.Checkbox{
+		TestID:   "commit.amend",
+		TextFunc: tr.GitCommitAmend,
+		Checked:  g.commitAmend.Get,
+		Disabled: g.busy.Get,
+		OnChange: func(on bool) { w.toggleCommitAmend(tree, on, ref) },
+	}
+
+	var amendDropdown core.Node
+	if allowAmendDropdown {
+		dropdownBtn := iconButton(cx, "commit.amend-options", tr.GitCommitChooseAmend, icons.ChevronDown, 22, nil)
+		dropdownBtn.Disabled = g.busy.Get
+		amendDropdown = popupButton(dropdownBtn, func() []desktop.MenuItem {
+			lastLabel := tr.GitCommitAmendLast()
+			if commits := g.commitRecentLog.Get(); len(commits) > 0 && commits[0].Subject != "" {
+				lastLabel += " — " + commits[0].Subject
+			}
+			items := []desktop.MenuItem{
+				{
+					Label:     lastLabel,
+					Checkable: true,
+					Checked:   g.commitAmend.Get(),
+					OnSelect:  func() { w.toggleCommitAmend(tree, true, ref) },
+				},
+				{Separator: true},
+				{
+					Label:     tr.SettingsGitSignOff(),
+					Checkable: true,
+					Checked:   w.gitCommitSignOff(tree),
+					OnSelect: func() {
+						g.commitSignOff.Set(gitPreference[bool]{Value: !w.gitCommitSignOff(tree), Set: true})
+					},
+				},
+				{
+					Label:     tr.CommitSignCommit(),
+					Checkable: true,
+					Checked:   w.gitCommitSign(tree),
+					OnSelect: func() {
+						g.commitSignCommit.Set(gitPreference[bool]{Value: !w.gitCommitSign(tree), Set: true})
+					},
+				},
+				{
+					Label:     tr.GitCommitRunHooks(),
+					Checkable: true,
+					Checked:   g.commitRunHooks.Get(),
+					OnSelect: func() {
+						g.commitRunHooks.Set(!g.commitRunHooks.Get())
+					},
+				},
+				{Separator: true},
+				{
+					Label:    tr.GitRunCommitChecks(),
+					OnSelect: func() { w.gitCommit(tree, gitCommitChecksOnly) },
+				},
+			}
+			return items
+		})
+	}
+
+	historyOpen := core.NewSignal(cx, false)
+	historyItems := core.NewMemoFunc(cx, func() []string { return w.commitMessageHistoryItems(g) }, slices.Equal)
+	historyButton := base.Popover{
+		TestID:       "commit.message.history",
+		LabelFunc:    tr.GitCommitMessageHistory,
+		Tooltip:      core.Text{ContentFunc: tr.GitCommitMessageHistory},
+		Open:         historyOpen.Get,
+		OnOpenChange: func(v bool, _ base.Reason) { historyOpen.Set(v) },
+		Placement:    core.PlaceTop,
+		Align:        core.AlignStart,
+		Offset:       4,
+		Margin:       8,
+		Disabled:     func() bool { return g.busy.Get() || len(historyItems.Get()) == 0 },
+		Style:        center.Merge(core.Style{Width: core.Pt(22), Height: core.Pt(22), CornerRadius: 4}),
+		StyleFunc:    func() core.Style { return hoverStyle(cx) },
+		Trigger:      icons.View(icons.History, 15, ui.Inherited),
+		PopupStyle:   core.Style{MinWidth: core.Pt(220), MaxWidth: core.Pt(420), MaxHeight: core.Pt(220), Padding: core.Symmetric(4, 0)},
+		PopupStyleFunc: func() core.Style {
+			return welcomeMenuSurface(cx).Merge(core.Style{MaxWidth: core.Pt(max(180, min(420, cx.Env().Window().Width-24)))})
+		},
+		Children: []core.Node{
+			core.View{Role: core.RoleMenu, LabelFunc: tr.GitCommitRecentMessages, Style: core.Style{Gap: 1}, Children: []core.Node{
+				core.Scroll{Style: core.Style{MaxHeight: core.Pt(210)}, Children: []core.Node{
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						entries := historyItems.Get()
+						if len(entries) == 0 {
+							return core.Text{Content: tr.GitCommitNoMessageHistory(), Style: core.Style{Padding: core.Symmetric(6, 10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						}
+						var rows []core.Node
+						for idx, entry := range entries {
+							entry := entry
+							display := strings.NewReplacer("\r\n", " ⏎ ", "\n", " ⏎ ", "\r", " ⏎ ").Replace(entry)
+							rows = append(rows, base.Button{
+								TestID: "commit.message.history.item." + strconv.Itoa(idx),
+								Role:   core.RoleMenuItem,
+								Label:  display,
+								Style:  row.Merge(core.Style{Padding: core.Symmetric(4, 10), Margin: core.Symmetric(0, 4), CornerRadius: 4}),
+								StyleFunc: func() core.Style {
+									return hoverStyle(cx)
+								},
+								OnPress: func(core.PressEvent) {
+									historyOpen.Set(false)
+									g.errorMessage.Set("")
+									w.setGitCommitMessage(g, w.gitCommitMessageList(g), entry)
+									if ref != nil {
+										ref.Focus()
+									}
+								},
+								Children: []core.Node{
+									core.Text{Content: display, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail}},
+								},
+							})
+						}
+						return core.View{Style: core.Style{Gap: 1}, Children: rows}
+					}),
+				}},
+			}},
+		},
+	}
+
+	subjectLength := core.Dynamic(func(cx *core.Scope) core.Node {
+		prefs := state()
+		if !prefs.enabled(path, commitLimitSubject) {
+			return nil
+		}
+		subject, _, _ := strings.Cut(message(), "\n")
+		limit := prefs.messageLimit(path, true)
+		length := workspace.UTF16Len(subject)
+		if length <= limit {
+			return nil
+		}
+		return core.Text{
+			TestID:    "commit.message.subject-counter",
+			Content:   strconv.Itoa(length) + "/" + strconv.Itoa(limit),
+			Style:     core.Style{FontFamily: codeFont, FontSize: tinySize, FlexShrink: core.NoShrink},
+			StyleFunc: ui.Colored(role(cx, "warning")),
+		}
+	})
+
+	return core.View{
+		TestID: "commit.message.bar",
+		Role:   core.RoleToolbar,
+		Label:  tr.CommitMessage(),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Edges{Top: 2, Right: 8, Bottom: 2, Left: 10}, Gap: 4, FlexShrink: core.NoShrink}),
+		Children: []core.Node{
+			amendCheck,
+			amendDropdown,
+			historyButton,
+			core.View{Style: fill},
+			subjectLength,
+		},
+	}
+}
+
+func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool) core.Node {
 	tr, g := locales.For(cx), tree.git
 	path := tree.root.Path
 	state := func() commitPreferences { return w.commitPreferences.Get() }
@@ -60,28 +313,67 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 		at := workspace.UTF16Len(after[:caret])
 		return wrapped, core.TextRange{Start: at, End: at}, changed
 	}
-	field := ui.Input{Ref: ref, TestID: "commit.message", LabelFunc: tr.CommitMessage, PlaceholderFunc: tr.CommitMessage,
-		Multiline: true, Value: message, Style: core.Style{Height: core.Pt(75), CornerRadius: 4},
-		StyleFunc: func() core.Style {
-			current := font()
-			return core.Style{FontFamily: current.Family, FontSize: current.Size, FontWeight: current.Weight}
-		},
-		OnSelectionChange: func(value core.TextRange) { selection = value },
-		OnFocus:           func() { focused.Set(true) },
-		OnBlur:            func() { focused.Set(false); composing = false },
-		OnCompositionChange: func(event core.Composition) {
-			composing = event.Composing
-		},
-		OnChange: func(value string) {
-			list := w.gitCommitMessageList(g)
-			if !composing {
-				if wrapped, caret, changed := reflow(message(), value); changed {
-					setAndSelect(list, wrapped, caret)
-					return
-				}
+	onChange := func(value string) {
+		if g.errorMessage.Get() == tr.EnterCommitMessage() {
+			g.errorMessage.Set("")
+		}
+		list := w.gitCommitMessageList(g)
+		if !composing {
+			if wrapped, caret, changed := reflow(message(), value); changed {
+				setAndSelect(list, wrapped, caret)
+				return
 			}
-			w.setGitCommitMessage(g, list, value)
-		},
+		}
+		w.setGitCommitMessage(g, list, value)
+	}
+	var field core.Node
+	if frameless {
+		field = core.Input{
+			Ref: ref, TestID: "commit.message", LabelFunc: tr.CommitMessage, PlaceholderFunc: tr.CommitMessage,
+			Multiline: true, Value: message,
+			Style: core.Style{
+				Height:            core.Pt(80),
+				MinHeight:         core.Pt(56),
+				Padding:           core.Symmetric(8, 10),
+				TextAlignVertical: core.TextAlignVerticalTop,
+			},
+			StyleFunc: func() core.Style {
+				current := font()
+				colors := ui.ColorsOf(cx)
+				return core.Style{
+					FontFamily:       current.Family,
+					FontSize:         current.Size,
+					FontWeight:       current.Weight,
+					Color:            colors.Text(),
+					Background:       w.toolWindowSurface(cx),
+					PlaceholderColor: colors.Faint(),
+					SelectionColor:   cx.Palette().Selection,
+					CaretColor:       colors.Accent(),
+				}
+			},
+			OnSelectionChange: func(value core.TextRange) { selection = value },
+			OnFocus:           func() { focused.Set(true) },
+			OnBlur:            func() { focused.Set(false); composing = false },
+			OnCompositionChange: func(event core.Composition) {
+				composing = event.Composing
+			},
+			OnChange: onChange,
+		}
+	} else {
+		field = ui.Input{Ref: ref, TestID: "commit.message", LabelFunc: tr.CommitMessage, PlaceholderFunc: tr.CommitMessage,
+			Multiline: true, Value: message, Style: core.Style{Height: core.Pt(75), CornerRadius: 4},
+			StyleFunc: func() core.Style {
+				current := font()
+				return core.Style{FontFamily: current.Family, FontSize: current.Size, FontWeight: current.Weight}
+			},
+			OnSelectionChange: func(value core.TextRange) { selection = value },
+			OnFocus:           func() { focused.Set(true) },
+			OnBlur:            func() { focused.Set(false); composing = false },
+			OnCompositionChange: func(event core.Composition) {
+				composing = event.Composing
+			},
+			OnChange: onChange,
+		}
 	}
 	margin := func() int {
 		prefs := state()
@@ -137,10 +429,30 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 				lineNumber++
 			}
 		}
+		if len(rows) == 0 {
+			return nil
+		}
+		if frameless {
+			return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 2}, Gap: 2}, Children: rows}
+		}
 		return core.Group(rows)
 	})
+	wrapperStyle := core.Style{Overflow: core.Hidden, CornerRadius: 4}
+	var wrapperStyleFunc func() core.Style
+	if frameless {
+		wrapperStyle = core.Style{Overflow: core.Hidden, Borders: core.Edges{Top: 1, Bottom: 1}}
+		wrapperStyleFunc = func() core.Style {
+			border := role(cx, "line")()
+			if g.errorMessage.Get() == tr.EnterCommitMessage() {
+				border = role(cx, "danger")()
+			} else if focused.Get() {
+				border = role(cx, "accent")()
+			}
+			return core.Style{BorderColor: border}
+		}
+	}
 	return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-		core.View{Style: core.Style{Overflow: core.Hidden, CornerRadius: 4}, Children: []core.Node{
+		core.View{TestID: "commit.message.frame", Style: wrapperStyle, StyleFunc: wrapperStyleFunc, Children: []core.Node{
 			field,
 			core.Show{When: func() bool { return margin() != 0 }, Then: func(cx *core.Scope) core.Node {
 				return core.View{TestID: "commit.message.margin", PointerEvents: core.PointerEventsNone,

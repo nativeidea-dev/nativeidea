@@ -1,10 +1,13 @@
 package workbench
 
 import (
+	"context"
 	"maps"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -120,23 +123,41 @@ func gitCanceledAddition(change workspace.GitChange) bool {
 
 func (w *workbench) commitView(cx *core.Scope, tree *projectTree) core.Node {
 	tr, g := locales.For(cx), tree.git
+	cx.Effect(func() {
+		g.refresh.Get()
+		if g.head.Get() == nil || g.busy.Get() {
+			return
+		}
+		ctx, cancel := context.WithCancel(cx.Context())
+		cx.Cleanup(cancel)
+		go func() {
+			commits, err := tree.root.GitLog(ctx, "HEAD", "", "", 15)
+			cx.Post(func() {
+				if ctx.Err() != nil || w.project.Get() != tree {
+					return
+				}
+				if err == nil {
+					g.commitRecentLog.Set(commits)
+				}
+			})
+		}()
+	})
 	return core.View{TestID: "commit-tool-window", Role: core.RoleRegion, Label: tr.Commit(), Style: fill.Merge(core.Style{Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			return core.Style{Background: w.toolWindowSurface(cx), CornerRadius: w.metrics().radius}
 		},
 		Children: []core.Node{
-			core.View{Style: row.Merge(core.Style{Padding: core.Symmetric(4, 8)}), Children: []core.Node{
-				w.commitTabs(cx, tree),
-				core.Show{When: func() bool { return g.commitTab.Get() == gitChangesTab && !g.useStagingArea() }, Then: func(cx *core.Scope) core.Node {
-					button := iconButton(cx, "commit.new-changelist", tr.GitNewChangelist, icons.Changelist, 24,
-						func() { w.runAction(gitNewChangelistID) })
-					button.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
-					return button
-				}},
-				iconButton(cx, "commit.stash", tr.GitStashAction, icons.Archive, 24, func() { w.runAction(gitStashID) }),
-				iconButton(cx, "commit.refresh", tr.RefreshGit, icons.Refresh, 24, func() { w.refreshGit(tree) }),
-				w.dockControls(cx, tree, commitPaneID, "commit.hide", tr.HideToolWindow),
-			}},
+			core.View{
+				TestID: "commit-header",
+				Style:  row.Merge(core.Style{Padding: core.Symmetric(0, 8), Gap: 4, Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+				StyleFunc: func() core.Style {
+					return core.Style{Height: core.Pt(w.metrics().header), BorderColor: role(cx, "line")()}
+				},
+				Children: []core.Node{
+					w.commitTabs(cx, tree),
+					w.dockControls(cx, tree, commitPaneID, "commit.hide", tr.HideToolWindow),
+				},
+			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				kind := w.visibleStashTab(tree, g.commitTab.Get())
 				if kind.isStash() {
@@ -147,36 +168,178 @@ func (w *workbench) commitView(cx *core.Scope, tree *projectTree) core.Node {
 		}}
 }
 
+func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, controls *gitLocalChangesControls) core.Node {
+	tr, g := locales.For(cx), tree.git
+	rollback := iconButton(cx, "commit.rollback", tr.GitLocalRollback, icons.Undo, 22, func() {
+		w.rollbackGitLocalChange(tree, g.selected.Get())
+	})
+	rollback.Disabled = func() bool {
+		selection := g.selected.Get().change
+		return w.gitWriteReason(tr) != "" || selection.Path == "" || selection.Untracked() || selection.Conflicted()
+	}
+	shelve := iconButton(cx, "commit.shelve", tr.GitShelveSilently, icons.Shelve, 22, func() {
+		w.runAction(gitShelveSilentlyID)
+	})
+	shelve.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
+	showDiff := iconButton(cx, "commit.diff", tr.ShowGitDiff, icons.Diff, 22, func() {
+		w.runAction(gitShowDiffID)
+	})
+	showDiff.Disabled = func() bool { return g.selected.Get().change.Path == "" }
+	option := func(label string, field func(*gitLocalChangesOptions) *bool, inverse bool) desktop.MenuItem {
+		current := g.localChanges.Get()
+		return desktop.MenuItem{Label: label, Checked: *field(&current) != inverse, Checkable: true, OnSelect: func() {
+			w.storeSetting(g.localChanges.Update(func(p gitLocalChangesOptions) gitLocalChangesOptions {
+				*field(&p) = !*field(&p)
+				return p
+			}))
+		}}
+	}
+	viewOptions := popupButton(iconButton(cx, "commit.view-options", tr.GitLocalViewOptions, icons.Eye, 22, nil), func() []desktop.MenuItem {
+		items := []desktop.MenuItem{
+			{Label: tr.GitLocalGroupBy(), Disabled: true},
+			option(tr.GitLocalGroupByDirectory(), func(p *gitLocalChangesOptions) *bool { return &p.GroupByDirectory }, false),
+		}
+		if !g.useStagingArea() {
+			items = append(items, option(tr.GitLocalGroupByStaging(), func(p *gitLocalChangesOptions) *bool { return &p.GroupByStaging }, false))
+		}
+		items = append(items,
+			desktop.MenuItem{Separator: true},
+			option(tr.GitLocalSeparateUnversioned(), func(p *gitLocalChangesOptions) *bool { return &p.IncludeUnversioned }, true),
+			option(tr.GitLocalOpenDiff(), func(p *gitLocalChangesOptions) *bool { return &p.DoubleClickDiff }, false),
+			desktop.MenuItem{Separator: true},
+		)
+		if !g.useStagingArea() {
+			items = append(items, w.menuAction(tr, gitNewChangelistID))
+		}
+		items = append(items, w.menuAction(tr, gitStashID), w.menuAction(tr, gitUpdateID))
+		return items
+	})
+	previewDiff := iconButton(cx, "commit.preview-diff", tr.GitCommitPreviewDiff, icons.EditorPreview, 22, func() {
+		w.storeSetting(g.commitDiffPreview.Set(!g.commitDiffPreview.Get()))
+	})
+	previewDiff.Selected = g.commitDiffPreview.Get
+	previewDiff.StyleFunc = func() core.Style {
+		s := hoverStyle(cx)
+		if g.commitDiffPreview.Get() {
+			s.Background = cx.Palette().Selection
+			s.Color = role(cx, "strong")()
+		}
+		return s
+	}
+	locate := iconButton(cx, "commit.locate", tr.GitLocateOpenFile, icons.Locate, 22, func() {
+		if file := w.active.Get(); file != nil && controls.reveal != nil {
+			controls.reveal(file.path.Get())
+		}
+	})
+	locate.Disabled = func() bool { return w.active.Get() == nil }
+	expandAll := iconButton(cx, "commit.expand", tr.StructureExpandAll, icons.ExpandAll, 22, func() {
+		if controls.expandAll != nil {
+			controls.expandAll()
+		}
+	})
+	collapseAll := iconButton(cx, "commit.collapse", tr.StructureCollapseAll, icons.CollapseAll, 22, func() {
+		if controls.collapseAll != nil {
+			controls.collapseAll()
+		}
+	})
+	return core.View{
+		TestID: "commit.toolbar",
+		Role:   core.RoleToolbar,
+		Label:  tr.GitChanges(),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(2, 6), Gap: 2, Wrap: core.Wrap, Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			return core.Style{BorderColor: role(cx, "line")()}
+		},
+		Children: []core.Node{
+			iconButton(cx, "commit.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
+			rollback,
+			shelve,
+			showDiff,
+			viewOptions,
+			previewDiff,
+			core.View{Style: fill},
+			locate,
+			expandAll,
+			collapseAll,
+		},
+	}
+}
+
 func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.Node {
-	g := tree.git
-	return core.View{Style: fill, Children: []core.Node{
-		w.gitChangesTree(cx, tree, true, nil),
-		notice(cx, "commit-error", g.errorMessage),
-		core.View{Style: core.Style{Padding: core.All(8), Gap: 6}, Children: []core.Node{
-			w.commitMessageField(cx, tree, &g.messageRef),
-			w.commitCheckSummary(cx, tree),
-			core.View{Style: row.Merge(core.Style{Gap: 4, Wrap: core.Wrap}), Children: []core.Node{
-				w.commitButton(cx, tree),
-				w.commitPushButton(cx, tree),
-				w.commitOptionsView(cx, tree),
-			}},
-		}},
+	g, tr := tree.git, locales.For(cx)
+	var controls gitLocalChangesControls
+	changesTree := w.gitChangesTree(cx, tree, true, &controls)
+	mainPane := core.View{Style: fill, Children: []core.Node{
+		w.commitChangesToolbar(cx, tree, &controls),
+		changesTree,
+		core.View{
+			TestID: "commit.composer",
+			Style:  core.Style{Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink},
+			StyleFunc: func() core.Style {
+				return core.Style{BorderColor: role(cx, "line")()}
+			},
+			Children: []core.Node{
+				w.commitMessageHeaderBar(cx, tree, &g.messageRef, true),
+				w.commitMessageField(cx, tree, &g.messageRef, true),
+				core.Show{When: func() bool { return g.errorMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+					return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}}, Children: []core.Node{
+						notice(cx, "commit-error", g.errorMessage),
+					}}
+				}},
+				core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 2}}, Children: []core.Node{
+					w.commitCheckSummary(cx, tree),
+				}},
+				core.View{
+					TestID: "commit.actions",
+					Style:  row.Merge(core.Style{Gap: 6, Padding: core.Edges{Top: 6, Left: 8, Right: 6, Bottom: 8}}),
+					Children: []core.Node{
+						w.commitButton(cx, tree),
+						w.commitPushButton(cx, tree),
+						core.View{Style: fill},
+						w.commitOptionsView(cx, tree),
+					},
+				},
+			},
+		},
 	}}
+	return base.ResizablePanelGroup{
+		TestID:          "commit-preview-split",
+		Axis:            base.Vertical,
+		Style:           fill,
+		HandleLabel:     tr.ResizeGitDiff(),
+		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		Panels: []base.ResizablePanel{
+			{MinSize: 180, Children: []core.Node{mainPane}},
+			{TestID: "commit.preview-diff-pane", MinSize: 120, Visible: g.commitDiffPreview.Get, Children: []core.Node{
+				w.gitCommitDialogDiffPreview(cx, tree),
+			}},
+		},
+	}
 }
 
 func (w *workbench) commitButton(cx *core.Scope, tree *projectTree) ui.Button {
-	tr := locales.For(cx)
+	tr, g := locales.For(cx), tree.git
 	return ui.Button{TestID: "commit.apply", TextFunc: func() string {
 		if feedback := w.currentCommitFeedback(tree); feedback != nil && feedback.review.HasProblems() {
 			return tr.GitCommitAnyway()
 		}
+		if g.commitAmend.Get() {
+			return tr.GitCommitAmendButton()
+		}
 		return tr.Commit()
-	}, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, Disabled: tree.git.busy.Get,
-		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(52), Padding: core.Symmetric(0, 8)}, OnPress: func() { w.gitCommit(tree, gitCommitLocal) }}
+	}, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, Disabled: g.busy.Get,
+		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(52), FlexShrink: core.NoShrink},
+		OnPress: func() { w.gitCommit(tree, gitCommitLocal) }}
 }
 
 func (w *workbench) commitPushButton(cx *core.Scope, tree *projectTree) ui.Button {
-	return ui.Button{TestID: "commit.push", TextFunc: locales.For(cx).GitCommitAndPush, Variant: ui.ButtonOutline, Size: ui.SizeSmall,
-		Style: core.Style{CornerRadius: 4, Padding: core.Symmetric(0, 7)}, Disabled: tree.git.busy.Get,
+	tr, g := locales.For(cx), tree.git
+	return ui.Button{TestID: "commit.push", TextFunc: func() string {
+		if g.commitAmend.Get() {
+			return tr.GitCommitAmendAndPush()
+		}
+		return tr.GitCommitAndPush()
+	}, Variant: ui.ButtonOutline, Size: ui.SizeSmall,
+		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}, Disabled: g.busy.Get,
 		OnPress: func() { w.gitCommit(tree, gitCommitAndPush) }}
 }
