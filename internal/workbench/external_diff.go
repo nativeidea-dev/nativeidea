@@ -95,7 +95,7 @@ func (w *workbench) notifyExternalDiffFailure(tree *projectTree, err error) {
 	w.cx.Post(func() {
 		if w.project.Get() == tree {
 			tr := locales.For(w.cx)
-			w.notify(tree, icons.Warning, tr.SettingsExternalDiffTools(), tr.SettingsExternalDiffLaunchFailed(w.reason(err)))
+			w.notifyGroup(tree, notificationTools, icons.Warning, tr.SettingsExternalDiffTools(), tr.SettingsExternalDiffLaunchFailed(w.reason(err)))
 		}
 	})
 }

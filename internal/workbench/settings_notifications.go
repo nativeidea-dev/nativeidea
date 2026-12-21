@@ -23,8 +23,12 @@ const (
 type notificationGroup string
 
 const (
+	notificationSystem          notificationGroup = "system"
 	notificationLanguageServers notificationGroup = "lsp"
 	notificationVersionControl  notificationGroup = "vcs"
+	notificationRun             notificationGroup = "run"
+	notificationTools           notificationGroup = "tools"
+	notificationSearch          notificationGroup = "search"
 	notificationDistractionFree notificationGroup = "distractionFree"
 	notificationTerminal        notificationGroup = "terminal"
 )
@@ -35,15 +39,15 @@ type notificationGroupSpec struct {
 }
 
 var notificationGroups = []notificationGroupSpec{
-	{"system", locales.Messages.SettingsNotificationGroupSystem},
+	{notificationSystem, locales.Messages.SettingsNotificationGroupSystem},
 	{notificationLanguageServers, locales.Messages.SettingsNotificationGroupLanguageServers},
 	{notificationVersionControl, locales.Messages.VersionControlSettings},
-	{"run", locales.Messages.SettingsNotificationGroupRun},
-	{"tools", locales.Messages.SettingsNotificationGroupExternalTools},
-	{"search", locales.Messages.SettingsNotificationGroupFind},
-	{"plugins", locales.Messages.WelcomePlugins},
+	{notificationRun, locales.Messages.SettingsNotificationGroupRun},
+	{notificationTools, locales.Messages.SettingsNotificationGroupExternalTools},
+	{notificationSearch, locales.Messages.SettingsNotificationGroupFind},
+	{notificationPlugins, locales.Messages.WelcomePlugins},
 	{notificationTerminal, locales.Messages.Terminal},
-	{"updates", locales.Messages.SettingsNotificationGroupUpdates},
+	{notificationUpdates, locales.Messages.SettingsNotificationGroupUpdates},
 	{notificationDistractionFree, locales.Messages.SettingsNotificationGroupDistractionFree},
 }
 

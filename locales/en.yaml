@@ -254,7 +254,8 @@ deleteToolLayoutPrompt: "Delete the layout “{name}”?"
 notifications: Notifications
 noNotifications: No notifications
 notificationTimeline: Timeline
-clearAllNotifications: Clear All
+clearAllNotifications: Clear all
+notificationDontShowAgain: "Don't show again"
 oneFileCommitted: 1 file committed
 filesCommitted: "{count} files committed"
 commitNotification: "{result}: {message}"

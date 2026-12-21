@@ -637,11 +637,11 @@ func (w *workbench) currentExecution() *goExecution {
 
 func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
 	if option, ok := runConfigTypeOption(config.TypeID); ok && option.debugOnly {
-		w.notify(tree, icons.Info, config.Name, locales.RunConfigDebugOnly(w.cx))
+		w.notifyGroup(tree, notificationRun, icons.Info, config.Name, locales.RunConfigDebugOnly(w.cx))
 		return
 	}
 	if config.TypeID == "unity-editor" {
-		w.notify(tree, icons.Info, config.Name, locales.For(w.cx).RunConfigUnityUnavailable())
+		w.notifyGroup(tree, notificationRun, icons.Info, config.Name, locales.For(w.cx).RunConfigUnityUnavailable())
 		return
 	}
 	if config.TypeID == "compound" {
@@ -667,7 +667,7 @@ func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
 	}
 	target, remote, targetErr := w.runTargetForConfig(tree.root.Path, config)
 	if targetErr != nil {
-		w.notify(tree, icons.Warning, config.Name, targetErr.Error())
+		w.notifyGroup(tree, notificationRun, icons.Warning, config.Name, targetErr.Error())
 		return
 	}
 	if remote {

@@ -236,7 +236,7 @@ func (w *workbench) chooseDeploymentServer(kind deploymentTransferKind, explicit
 		paths = w.deploymentTargetPaths(tree)
 	}
 	if len(paths) == 0 {
-		w.notify(tree, icons.Warning, locales.For(w.cx).DeploymentUploadTo(), locales.For(w.cx).DeploymentNoTargets())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, locales.For(w.cx).DeploymentUploadTo(), locales.For(w.cx).DeploymentNoTargets())
 		return
 	}
 	settings := w.effectiveDeploymentSettings(tree.root.Path)
@@ -314,7 +314,7 @@ func (w *workbench) startDeploymentTransfer(tree *projectTree, settings workspac
 	}
 	tr := locales.For(w.cx)
 	if !w.deploymentCoverageOK(tree, settings, serverID, paths) {
-		w.notify(tree, icons.Warning, tr.DeploymentUploadTo(), tr.DeploymentNoMapping())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, tr.DeploymentUploadTo(), tr.DeploymentNoMapping())
 		return
 	}
 	settings = workspace.CloneDeploymentSettings(settings)
@@ -345,7 +345,7 @@ func (w *workbench) startDeploymentTransfer(tree *projectTree, settings workspac
 
 func (w *workbench) finishDeploymentTransfer(tree *projectTree, tr locales.Messages, report workspace.DeploymentTransferReport, err error, kind deploymentTransferKind, server string) {
 	if err != nil {
-		w.notify(tree, icons.Error, tr.DeploymentUploadTo(), tr.DeploymentTransferError(w.reason(err)))
+		w.notifyGroup(tree, notificationSystem, icons.Error, tr.DeploymentUploadTo(), tr.DeploymentTransferError(w.reason(err)))
 		return
 	}
 	action := tr.DeploymentUploadTo()
@@ -363,9 +363,9 @@ func (w *workbench) finishDeploymentTransfer(tree *projectTree, tr locales.Messa
 		body += " · " + tr.DeploymentTransferFailed(strconv.Itoa(len(report.Errors)))
 	}
 	if len(report.Errors) > 0 {
-		w.notify(tree, icons.Warning, action, body)
+		w.notifyGroup(tree, notificationSystem, icons.Warning, action, body)
 	} else {
-		w.notify(tree, icon, action, body)
+		w.notifyGroup(tree, notificationSystem, icon, action, body)
 	}
 }
 
@@ -391,14 +391,14 @@ func (w *workbench) toggleDeploymentAutoUpload() {
 		state.Global = settings
 	}
 	if err := w.deployment.Set(state); err != nil {
-		w.notify(tree, icons.Error, locales.For(w.cx).DeploymentToggleAutoUpload(), w.reason(err))
+		w.notifyGroup(tree, notificationSystem, icons.Error, locales.For(w.cx).DeploymentToggleAutoUpload(), w.reason(err))
 		return
 	}
 	tr := locales.For(w.cx)
 	if settings.AutoUpload == workspace.AutoUploadNever {
-		w.notify(tree, icons.Info, tr.DeploymentToggleAutoUpload(), tr.DeploymentAutoUploadDisabled())
+		w.notifyGroup(tree, notificationSystem, icons.Info, tr.DeploymentToggleAutoUpload(), tr.DeploymentAutoUploadDisabled())
 	} else {
-		w.notify(tree, icons.Success, tr.DeploymentToggleAutoUpload(), tr.DeploymentAutoUploadEnabled())
+		w.notifyGroup(tree, notificationSystem, icons.Success, tr.DeploymentToggleAutoUpload(), tr.DeploymentAutoUploadEnabled())
 	}
 }
 
@@ -450,12 +450,12 @@ func (w *workbench) openDeploymentInBrowser(explicit []string) {
 	settings := w.effectiveDeploymentSettings(tree.root.Path)
 	serverID := w.deploymentDefaultServerID(settings)
 	if serverID == "" || len(paths) == 0 {
-		w.notify(tree, icons.Warning, locales.For(w.cx).DeploymentOpenInBrowser(), locales.For(w.cx).DeploymentBrowserUnavailable())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, locales.For(w.cx).DeploymentOpenInBrowser(), locales.For(w.cx).DeploymentBrowserUnavailable())
 		return
 	}
 	target, ok := deploymentWebURL(tree, settings, serverID, paths[0])
 	if !ok {
-		w.notify(tree, icons.Warning, locales.For(w.cx).DeploymentOpenInBrowser(), locales.For(w.cx).DeploymentBrowserUnavailable())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, locales.For(w.cx).DeploymentOpenInBrowser(), locales.For(w.cx).DeploymentBrowserUnavailable())
 		return
 	}
 	w.cx.OpenURL(target, nil)
@@ -598,7 +598,7 @@ func (w *workbench) startDeploymentSync(tree *projectTree, settings workspace.De
 		_, ok = deploymentServerByID(settings, serverID)
 	}
 	if !ok {
-		w.notify(tree, icons.Warning, locales.For(w.cx).DeploymentSyncTitle(), locales.For(w.cx).DeploymentNoServers())
+		w.notifyGroup(tree, notificationSystem, icons.Warning, locales.For(w.cx).DeploymentSyncTitle(), locales.For(w.cx).DeploymentNoServers())
 		return
 	}
 	w.deploymentSyncDialog = &deploymentSyncDialog{tree: tree, settings: workspace.CloneDeploymentSettings(settings), serverID: serverID, targets: slices.Clone(paths), invoker: core.FocusedRef(w.cx), loading: core.NewSignal(w.cx, true), busy: core.NewSignal(w.cx, false), entries: core.NewSignalFunc(w.cx, []workspace.DeploymentSyncEntry(nil), slices.Equal), choices: core.NewSignalFunc(w.cx, map[string]workspace.DeploymentSyncAction{}, maps.Equal), selected: core.NewSignal(w.cx, ""), preview: core.NewSignal(w.cx, (*deploymentSyncPreview)(nil)), errorText: core.NewSignal(w.cx, "")}
@@ -881,7 +881,7 @@ func (w *workbench) deploymentSyncDialogContent(cx *core.Scope) core.Node {
 					d.errorText.Set(w.reason(err))
 					return
 				}
-				w.notify(d.tree, icons.Success, tr.DeploymentSyncTitle(), tr.DeploymentSyncApplied(strconv.Itoa(report.Files)))
+				w.notifyGroup(d.tree, notificationSystem, icons.Success, tr.DeploymentSyncTitle(), tr.DeploymentSyncApplied(strconv.Itoa(report.Files)))
 				close()
 			})
 		}()

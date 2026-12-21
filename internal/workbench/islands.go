@@ -115,6 +115,7 @@ var schemeColors = map[string][5]uint32{
 	"accent":               {0x3871e1, 0x3871e1, 0x8fb3ff, 0x1e7bc0, 0x1e7bc0},
 	"accentText":           {0xffffff, 0xffffff, 0x000000, 0xffffff, 0xffffff},
 	"link":                 {0x2f5eb9, 0x71a1fe, 0xa7c5ff, 0x268bd2, 0x268bd2},
+	"linkHover":            {0x2e4d89, 0x92b7ff, 0xd0dffe, 0x2aa198, 0x2aa198},
 	"danger":               {0xc54e58, 0xf57e84, 0xff9b9f, 0xdc322f, 0xdc322f},
 	"warning":              {0xa56906, 0xd59637, 0xf2c55c, 0xb58900, 0xb58900},
 	"success":              {0x338555, 0x6db083, 0x8ec39d, 0x859900, 0x859900},
@@ -298,6 +299,13 @@ func dialogShadows(p core.Palette) []core.BoxShadow {
 		return []core.BoxShadow{ui.Shadow(0, 10, 36, 0, c["dialogNearShadow"])}
 	}
 	return []core.BoxShadow{ui.Shadow(0, 0, 0, .5, c["dialogRim"]), ui.Shadow(0, 10, 24, 0, c["dialogNearShadow"]), ui.Shadow(0, 24, 72, 0, c["dialogFarShadow"])}
+}
+
+func balloonShadows(p core.Palette) []core.BoxShadow {
+	if shadow := p.Colors["popupShadow"]; shadow != 0 {
+		return []core.BoxShadow{ui.Shadow(0, 8, 24, 0, shadow)}
+	}
+	return dialogShadows(p)
 }
 
 func resolveAccentRGB(cx *core.Scope, accent uint32) uint32 {

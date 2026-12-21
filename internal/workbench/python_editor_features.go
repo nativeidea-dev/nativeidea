@@ -232,11 +232,11 @@ func (w *workbench) pythonIntentionItems(tree *projectTree, tab *buffer) []deskt
 								if out != "" {
 									msg = out
 								}
-								w.notify(tree, icons.Warning, "django-types", msg)
+								w.notifyGroup(tree, notificationSystem, icons.Warning, "django-types", msg)
 								return
 							}
 							w.pythonRevision.Update(func(n uint64) uint64 { return n + 1 })
-							w.notify(tree, icons.Success, "django-types", tr.SettingsPythonPackagesInstalled("django-types"))
+							w.notifyGroup(tree, notificationSystem, icons.Success, "django-types", tr.SettingsPythonPackagesInstalled("django-types"))
 						})
 					}()
 				},
@@ -291,7 +291,7 @@ func (w *workbench) createPytestTestForActive() {
 	}
 	tree.revision.Update(func(n int) int { return n + 1 })
 	w.openEditor(tree.root, stub.TestRelPath, editorOpening{})
-	w.notify(tree, icons.Success, tr.PythonCreateTest(), tr.PythonCreateTestCreated(stub.TestRelPath))
+	w.notifyGroup(tree, notificationSystem, icons.Success, tr.PythonCreateTest(), tr.PythonCreateTestCreated(stub.TestRelPath))
 }
 
 func (w *workbench) previewPythonLocalRename(r *renameGo, newName string) {

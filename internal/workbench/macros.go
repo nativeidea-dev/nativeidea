@@ -89,7 +89,7 @@ func (w *workbench) stopMacroRecording() {
 		w.macroRecorder = nil
 		w.macroRecording.Set(false)
 		if tree := w.project.Get(); tree != nil {
-			w.notify(tree, icons.Info, locales.Macro(w.cx), locales.MacroNothingRecorded(w.cx))
+			w.notifyGroup(tree, notificationSystem, icons.Info, locales.Macro(w.cx), locales.MacroNothingRecorded(w.cx))
 		}
 		return
 	}
@@ -103,7 +103,7 @@ func (w *workbench) stopMacroRecording() {
 	w.macroRecorder = nil
 	w.macroRecording.Set(false)
 	if tree := w.project.Get(); tree != nil {
-		w.notify(tree, icons.Info, locales.Macro(w.cx), locales.MacroRecorded(w.cx, item.Name))
+		w.notifyGroup(tree, notificationSystem, icons.Info, locales.Macro(w.cx), locales.MacroRecorded(w.cx, item.Name))
 	}
 }
 
@@ -188,7 +188,7 @@ func (w *workbench) playMacro(item macros.Macro) {
 	updated, finalSelection, err := macros.Replay(b.text, anchor, item.Steps)
 	if err != nil {
 		if tree := w.project.Get(); tree != nil {
-			w.notify(tree, icons.Warning, locales.Macro(w.cx), locales.MacroPlaybackFailed(w.cx, err.Error()))
+			w.notifyGroup(tree, notificationSystem, icons.Warning, locales.Macro(w.cx), locales.MacroPlaybackFailed(w.cx, err.Error()))
 		}
 		return
 	}

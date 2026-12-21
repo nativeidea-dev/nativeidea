@@ -101,7 +101,7 @@ func sshConfigurationName(configuration workspace.SSHConfiguration) string {
 
 func (w *workbench) rejectUnsupportedRunTarget(tree *projectTree, config goRunConfig) {
 	if tree != nil {
-		w.notify(tree, icons.Warning, config.Name, locales.RunTargetGoOnly(w.cx))
+		w.notifyGroup(tree, notificationRun, icons.Warning, config.Name, locales.RunTargetGoOnly(w.cx))
 	}
 }
 
