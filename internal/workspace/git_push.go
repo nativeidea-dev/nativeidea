@@ -72,8 +72,17 @@ func (f *Folder) GitReviewPush(ctx context.Context, remote GitRemote, source Git
 	}, nil
 }
 
+type GitPushTagsMode string
+
+const (
+	GitPushTagsNone          GitPushTagsMode = ""
+	GitPushTagsAll           GitPushTagsMode = "all"
+	GitPushTagsCurrentBranch GitPushTagsMode = "currentBranch"
+)
+
 type GitPushOptions struct {
-	ForceWithLease, SetUpstream, IncludeTags bool
+	ForceWithLease, SetUpstream, IncludeTags, NoVerify bool
+	TagsMode                                           GitPushTagsMode
 }
 
 func (f *Folder) GitPush(ctx context.Context, review GitPushReview, options GitPushOptions) error {
@@ -96,15 +105,27 @@ func (f *Folder) GitPush(ctx context.Context, review GitPushReview, options GitP
 	// The lease is meaningful only when the reviewed tracking ref came
 	// from the same endpoint the push will write to.
 	branch := "refs/heads/" + review.Target
-	args := []string{"push", "--no-follow-tags", "--no-mirror", "--progress"}
+	tagsMode := options.TagsMode
+	if tagsMode == GitPushTagsNone && options.IncludeTags {
+		tagsMode = GitPushTagsAll
+	}
+	args := []string{"push", "--no-mirror", "--progress"}
+	if tagsMode == GitPushTagsCurrentBranch {
+		args = append(args, "--follow-tags")
+	} else {
+		args = append(args, "--no-follow-tags")
+	}
 	if options.ForceWithLease {
 		if !current.ForceAllowed {
 			return ErrGitRemoteChanged
 		}
 		args = append(args, "--force-with-lease="+branch+":"+review.RemoteTip)
 	}
-	if options.IncludeTags {
+	if tagsMode == GitPushTagsAll {
 		args = append(args, "--tags")
+	}
+	if options.NoVerify {
+		args = append(args, "--no-verify")
 	}
 	source := review.Source.Tip
 	if options.SetUpstream {

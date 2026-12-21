@@ -74,17 +74,28 @@ type projectGit struct {
 	preparedMessage *core.Signal[string]
 	includeChanges  func() bool
 	useStagingArea  func() bool
-	commitFilter    *core.Persisted[string]
-	commitFeedback  *core.Signal[*gitCommitFeedback]
-	commitChecking   *core.Signal[bool]
-	commitSignOff    *core.Signal[gitPreference[bool]]
-	commitSignCommit *core.Signal[gitPreference[bool]]
-	savingCommit     bool
+	commitFilter       *core.Persisted[string]
+	commitFeedback     *core.Signal[*gitCommitFeedback]
+	commitChecking     *core.Signal[bool]
+	commitAmend        *core.Signal[bool]
+	commitAmendBefore  string
+	commitAmendMessage string
+	commitAmendSeq     uint64
+	commitAuthor       *core.Signal[string]
+	commitAuthorDate   *core.Signal[string]
+	commitRunHooks     *core.Signal[bool]
+	commitHistory      *core.Persisted[[]string]
+	commitRecentLog    *core.Signal[[]workspace.GitCommit]
+	commitDiffPreview  *core.Persisted[bool]
+	commitSignOff      *core.Signal[gitPreference[bool]]
+	commitSignCommit   *core.Signal[gitPreference[bool]]
+	savingCommit       bool
 
 	messageRef        core.Ref
 	dialogMessageRef  core.Ref
 	comparison        *core.Signal[*workspace.GitComparison]
 	ref               base.TreeRef
+	commitRef         base.TreeRef
 	tab               *core.Signal[gitTab]
 	commitTab         *core.Signal[gitTabKind]
 	combineStashShelf *core.Memo[bool]
@@ -134,12 +145,19 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		commitDrafts:    core.NewPersisted(cx, "gitCommitDrafts:"+canonical, map[string]string{}, core.PersistOptions{}),
 		preparedMessage: core.NewSignal(cx, ""),
 		includeChanges:  includeChanges,
-		commitFilter:    core.NewPersisted(cx, "commitTodoFilter:"+canonical, "", core.PersistOptions{}),
-		commitFeedback:  core.NewSignal(cx, (*gitCommitFeedback)(nil)),
-		commitChecking:   core.NewSignal(cx, false),
-		commitSignOff:    core.NewSignal(cx, gitPreference[bool]{}),
-		commitSignCommit: core.NewSignal(cx, gitPreference[bool]{}),
-		comparison:       core.NewSignal(cx, (*workspace.GitComparison)(nil)),
+		commitFilter:      core.NewPersisted(cx, "commitTodoFilter:"+canonical, "", core.PersistOptions{}),
+		commitFeedback:    core.NewSignal(cx, (*gitCommitFeedback)(nil)),
+		commitChecking:    core.NewSignal(cx, false),
+		commitAmend:       core.NewSignal(cx, false),
+		commitAuthor:      core.NewSignal(cx, ""),
+		commitAuthorDate:  core.NewSignal(cx, ""),
+		commitRunHooks:    core.NewSignal(cx, true),
+		commitHistory:     core.NewPersisted(cx, "gitCommitHistory:"+canonical, []string(nil), core.PersistOptions{}),
+		commitRecentLog:   core.NewSignalFunc(cx, []workspace.GitCommit(nil), nil),
+		commitDiffPreview: core.NewPersisted(cx, "gitCommitDiffPreview:"+canonical, false, core.PersistOptions{}),
+		commitSignOff:     core.NewSignal(cx, gitPreference[bool]{}),
+		commitSignCommit:  core.NewSignal(cx, gitPreference[bool]{}),
+		comparison:        core.NewSignal(cx, (*workspace.GitComparison)(nil)),
 
 		tab: core.NewSignal(cx, gitTab{kind: gitLogTab}), logTabs: core.NewSignalFunc(cx, []gitTab(nil), slices.Equal),
 		commitTab:      core.NewSignal(cx, gitChangesTab),

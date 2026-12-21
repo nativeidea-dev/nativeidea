@@ -21,11 +21,11 @@ type GitCommitFile struct {
 // GitCommitSelection commits the chosen versions of the files. Its result reports
 // whether Git created the commit, even if updating the original index failed.
 func (f *Folder) GitCommitSelection(ctx context.Context, reviewed GitStatus, files []GitCommitFile, message string) (bool, error) {
-	return f.gitCommitSelection(ctx, reviewed, files, message, false, nil, nil, nil)
+	return f.gitCommitSelection(ctx, reviewed, files, message, gitCommitWriteOptions{}, nil, nil)
 }
 
-func (f *Folder) gitCommitSelection(ctx context.Context, reviewed GitStatus, files []GitCommitFile, message string, signOff bool, signCommit *bool, check gitCommitGate, committed func(context.Context)) (bool, error) {
-	if strings.TrimSpace(message) == "" || len(files) == 0 {
+func (f *Folder) gitCommitSelection(ctx context.Context, reviewed GitStatus, files []GitCommitFile, message string, opts gitCommitWriteOptions, check gitCommitGate, committed func(context.Context)) (bool, error) {
+	if strings.TrimSpace(message) == "" || (len(files) == 0 && !opts.amend) {
 		return false, fs.ErrInvalid
 	}
 	f.project.saves.Lock()
@@ -125,7 +125,7 @@ func (f *Folder) gitCommitSelection(ctx context.Context, reviewed GitStatus, fil
 	if latest, err := f.readGitConflictContext(ctx); err != nil || latest != operation {
 		return false, errors.Join(ErrGitRefChanged, err)
 	}
-	if err := f.writeGitCommit(ctx, message, environment, signOff, signCommit); err != nil {
+	if err := f.writeGitCommit(ctx, message, environment, opts); err != nil {
 		return false, err
 	}
 	if committed != nil {

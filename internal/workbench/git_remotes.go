@@ -35,6 +35,7 @@ type gitRemoteDialog struct {
 	state        *core.Signal[*workspace.GitRemoteState]
 	rejection    *core.Signal[*workspace.GitRemoteRejectionError]
 	savedStash   *core.Signal[*workspace.GitUpdateStashError]
+	pushTitle    *core.Signal[string]
 	source       workspace.GitRef
 	isSaving     bool
 }
@@ -76,6 +77,7 @@ func (w *workbench) showGitRemoteDialog(kind string) {
 		state:        core.NewSignal(w.cx, (*workspace.GitRemoteState)(nil)),
 		rejection:    core.NewSignal(w.cx, (*workspace.GitRemoteRejectionError)(nil)),
 		savedStash:   core.NewSignal(w.cx, (*workspace.GitUpdateStashError)(nil)),
+		pushTitle:    core.NewSignal(w.cx, ""),
 	}
 	w.openDialog.Set(gitRemoteDialogID)
 }
@@ -175,6 +177,9 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 					return tr.GitUpdateProjectTitle()
 				}
 				if d.kind == gitPushID {
+					if title := d.pushTitle.Get(); title != "" {
+						return title
+					}
 					return tr.GitPushCommits()
 				}
 			}

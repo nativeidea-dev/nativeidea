@@ -358,6 +358,7 @@ type workbench struct {
 	worktreeDialog               *gitWorktreeDialog
 	stashDialog                  *gitStashDialog
 	commitDialog                 *gitCommitDialog
+	commitIdentityDialog         *gitCommitIdentityDialog
 	shelfDialog                  *gitShelfDialog
 	patchDialog                  *gitPatchDialog
 	changelistDialog             *gitChangelistDialog
