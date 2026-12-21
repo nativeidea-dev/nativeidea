@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -599,6 +600,194 @@ func TestLSPStatusBarCompactChipPopupLifecycleAndMultiServer(t *testing.T) {
 		return err == nil && st.ActiveVersion == "1.0.0"
 	})
 	app.WaitForGone("id:editor-lsp.install.basedpyright", uiWait)
+}
+
+func TestLSPStatusPopupButtonsSurviveConcurrentStatusRefresh(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock LSP wrapper requires a Unix-like host")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "app.py", "def run():\n    pass\n")
+	writeSearchFixture(t, root, "index.ts", "export const n = 1;\n")
+	writeSearchFixture(t, root, "pyproject.toml", "[project]\nname = 'demo'\n[tool.ruff]\nline-length = 100\n")
+
+	v1Body := []byte("#!/bin/sh\necho 1.0.0\n")
+	v1Sum := sha256.Sum256(v1Body)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write(v1Body)
+	}))
+	t.Cleanup(srv.Close)
+
+	binDir := t.TempDir()
+	pathTools := map[string]string{
+		"ruff": makeMockGenericLSPScript(t, binDir, "ruff", "ruff", ""),
+	}
+	provider := &testLSPReleaseProvider{
+		versions: map[string]string{
+			"basedpyright": "1.0.0",
+			"vtsls":        "1.0.0",
+		},
+		baseURL:  srv.URL,
+		shaByVer: map[string]string{"1.0.0": hex.EncodeToString(v1Sum[:])},
+	}
+	mgr := toolchain.NewManager(t.TempDir(),
+		toolchain.WithHTTPClient(srv.Client()),
+		toolchain.WithReleaseProvider(provider),
+		toolchain.WithLookPath(func(name string) (string, error) {
+			if p, ok := pathTools[name]; ok {
+				return p, nil
+			}
+			return "", errors.New("not found")
+		}),
+	)
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.toolchain = mgr
+		w.setProjectTrust(root, true, false)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1040, 720))
+
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:folder-entries >> text:app.py", uiWait)
+
+	// Open app.py and open the LSP status popup.
+	app.DoublePress("id:folder-entries >> text:app.py")
+	app.WaitFor("id:editor-text >> text:def run", uiWait)
+	app.WaitFor("id:editor-lsp.status", uiWait)
+	app.Press("id:editor-lsp.status")
+	app.WaitFor("id:editor-lsp.popup", uiWait)
+	app.WaitFor("id:editor-lsp.install.basedpyright", uiWait)
+	app.WaitFor("id:editor-lsp.entry.ruff", uiWait)
+
+	// 1. Sibling server state transitions and other-section changes must NOT unmount
+	//    basedpyright's Install or Settings button nodes.
+	installID := app.Find("id:editor-lsp.install.basedpyright").ID
+	settingsID := app.Find("id:editor-lsp.settings.basedpyright").ID
+	for _, st := range []lsp.SessionState{lsp.StateStarting, lsp.StateRunning, lsp.StateFailed, lsp.StateRunning} {
+		state := st
+		app.Post(func() {
+			tree := w.project.Get()
+			tree.lsp.mu.Lock()
+			tree.lsp.statusByServer["ruff"] = state
+			tree.lsp.statusByServer["java-analyzer"] = state
+			tree.lsp.mu.Unlock()
+			tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+		})
+		app.Settle()
+		if got := app.Find("id:editor-lsp.install.basedpyright").ID; got != installID {
+			t.Fatalf("install button remounted during sibling status refresh (%s): got ID %d, want %d", state, got, installID)
+		}
+		if got := app.Find("id:editor-lsp.settings.basedpyright").ID; got != settingsID {
+			t.Fatalf("settings button remounted during sibling status refresh (%s): got ID %d, want %d", state, got, settingsID)
+		}
+	}
+
+	// 2. Deterministic Issue #16 reproduction: queue an unsettled background OnStateChange
+	//    post (exactly like ruff finishing startup) right before Press("id:editor-lsp.install.basedpyright").
+	//    During Press, nsgotest blurs the focused popup and settles pending posts before
+	//    dispatching EventPress. The Install button must stay mounted and receive the press.
+	w.cx.Post(func() {
+		tree := w.project.Get()
+		if tree == nil || tree.lsp == nil {
+			return
+		}
+		tree.lsp.mu.Lock()
+		tree.lsp.statusByServer["ruff"] = lsp.StateStarting
+		tree.lsp.mu.Unlock()
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	app.Press("id:editor-lsp.install.basedpyright")
+	app.WaitUntil(uiWait, func() bool {
+		st, err := mgr.State("basedpyright")
+		return err == nil && st.ActiveVersion == "1.0.0"
+	})
+	app.WaitForGone("id:editor-lsp.install.basedpyright", uiWait)
+	if got := app.Find("id:editor-lsp.settings.basedpyright").ID; got != settingsID {
+		t.Fatalf("settings button remounted during install lifecycle: got ID %d, want %d", got, settingsID)
+	}
+
+	// 3. Clicking Stop on a server while that SAME server transitions Starting -> Running
+	//    must keep the Stop button mounted and deliver the click.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.lsp.mu.Lock()
+		tree.lsp.statusByServer["ruff"] = lsp.StateStarting
+		tree.lsp.mu.Unlock()
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	app.WaitFor("id:editor-lsp.stop.ruff", uiWait)
+	w.cx.Post(func() {
+		tree := w.project.Get()
+		if tree == nil || tree.lsp == nil {
+			return
+		}
+		tree.lsp.mu.Lock()
+		tree.lsp.statusByServer["ruff"] = lsp.StateRunning
+		tree.lsp.mu.Unlock()
+		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+	})
+	app.Press("id:editor-lsp.stop.ruff")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-lsp.state.ruff") &&
+			app.Find("id:editor-lsp.state.ruff").Text == "Stopped"
+	})
+
+	// 4. Stress test: concurrent background goroutine posting rapid status ticks while
+	//    clicking Install on vtsls in index.ts.
+	app.Key("Escape")
+	app.WaitForGone("id:editor-lsp.popup", uiWait)
+	app.DoublePress("id:folder-entries >> text:index.ts")
+	app.WaitFor("id:editor-text >> text:export const n", uiWait)
+	app.Press("id:editor-lsp.status")
+	app.WaitFor("id:editor-lsp.popup", uiWait)
+	app.WaitFor("id:editor-lsp.install.vtsls", uiWait)
+
+	stopTicks := make(chan struct{})
+	tickDone := make(chan struct{})
+	firstTick := make(chan struct{})
+	go func() {
+		defer close(tickDone)
+		states := []lsp.SessionState{lsp.StateStarting, lsp.StateRunning}
+		for i := range 25 {
+			select {
+			case <-stopTicks:
+				return
+			default:
+				st := states[i%len(states)]
+				w.cx.Post(func() {
+					tree := w.project.Get()
+					if tree == nil || tree.lsp == nil {
+						return
+					}
+					tree.lsp.mu.Lock()
+					tree.lsp.statusByServer["java-analyzer"] = st
+					tree.lsp.mu.Unlock()
+					tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+				})
+				if i == 0 {
+					close(firstTick)
+				}
+				time.Sleep(3 * time.Millisecond)
+			}
+		}
+	}()
+	<-firstTick
+	app.Press("id:editor-lsp.install.vtsls")
+	close(stopTicks)
+	<-tickDone
+	app.WaitUntil(uiWait, func() bool {
+		st, err := mgr.State("vtsls")
+		return err == nil && st.ActiveVersion == "1.0.0"
+	})
+	app.WaitForGone("id:editor-lsp.install.vtsls", uiWait)
 }
 
 func TestLSPDirectManagedInstallAndIsolation(t *testing.T) {
