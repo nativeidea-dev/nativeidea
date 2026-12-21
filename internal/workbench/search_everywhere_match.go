@@ -545,7 +545,6 @@ func (w *workbench) seSettingsCatalog(tr locales.Messages, hasProject bool) []se
 		goSettingsPage:                {"go", "golang", "sdk", "goroot"},
 		pythonSettingsPage:            {"python", "venv", "interpreter"},
 		gitSettingsPage:               {"git", "vcs", "version control"},
-		vimSettingsPage:               {"vim", "ideavim"},
 		fileTypesSettingsPage:         {"file types", "associations", "文件类型"},
 		fileEncodingsSettingsPage:     {"encoding", "utf-8", "编码"},
 		notificationSettingsPage:      {"notifications", "alerts", "通知"},

@@ -116,11 +116,13 @@ func TestWorkbenchStructuralParityScreenshotsMacOS(t *testing.T) {
 	posX := app.Find("id:goto-line.status").Bounds().Origin.X
 	lfX := app.Find("id:line-ending.status").Bounds().Origin.X
 	encX := app.Find("id:editor-encoding.status").Bounds().Origin.X
-	vimX := app.Find("id:vim.status").Bounds().Origin.X
 	indX := app.Find("id:editor-indentation.status").Bounds().Origin.X
 	roX := app.Find("id:editor-file-access").Bounds().Origin.X
-	if !(posX < lfX && lfX < encX && encX < vimX && vimX < indX && indX < roX) {
-		t.Fatalf("status bar order X = pos %.1f, lf %.1f, enc %.1f, vim %.1f, ind %.1f, ro %.1f", posX, lfX, encX, vimX, indX, roX)
+	if !(posX < lfX && lfX < encX && encX < indX && indX < roX) {
+		t.Fatalf("status bar order X = pos %.1f, lf %.1f, enc %.1f, ind %.1f, ro %.1f", posX, lfX, encX, indX, roX)
+	}
+	if app.Exists("id:vim.status") {
+		t.Fatal("static built-in vim.status widget should not appear in status bar")
 	}
 
 	saveShot(app, "main-chrome-parity.png")

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/nativeext"
+	"golang.org/x/mod/semver"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
@@ -123,6 +124,19 @@ func (v RegistryPluginVersion) SelectArtifact(target string) (string, RegistryAr
 func (v RegistryPluginVersion) TargetSupported(target string) bool {
 	_, _, err := v.SelectArtifact(target)
 	return err == nil
+}
+
+// CompatibleWithIDE checks whether currentIDEVersion satisfies v.MinIDEVersion.
+func (v RegistryPluginVersion) CompatibleWithIDE(currentIDEVersion string) bool {
+	if strings.TrimSpace(v.MinIDEVersion) == "" || strings.TrimSpace(currentIDEVersion) == "" {
+		return true
+	}
+	cur := normalizeSemver(currentIDEVersion)
+	minVer := normalizeSemver(v.MinIDEVersion)
+	if !semver.IsValid(cur) || !semver.IsValid(minVer) {
+		return true
+	}
+	return semver.Compare(cur, minVer) >= 0
 }
 
 // PublisherTrustTier resolves the trust tier advertised by the index for publisher.

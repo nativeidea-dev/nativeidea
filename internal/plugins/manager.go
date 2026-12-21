@@ -420,6 +420,7 @@ func (m *Manager) ApplyRevocations(revoked RegistryRevocations) []RevokedEvent {
 func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version, githubMirror string) (PluginStatus, error) {
 	m.mu.RLock()
 	idx := m.index
+	ideVer := m.ideVersion
 	m.mu.RUnlock()
 	if idx == nil {
 		return PluginStatus{}, errors.New("plugins: marketplace index not loaded")
@@ -453,6 +454,9 @@ func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version,
 		if !found {
 			return PluginStatus{}, fmt.Errorf("plugins: version %s not found for %s", version, pluginID)
 		}
+	}
+	if !chosenVer.CompatibleWithIDE(ideVer) {
+		return PluginStatus{}, fmt.Errorf("%w: requires %s, current %s", ErrIncompatibleIDE, chosenVer.MinIDEVersion, ideVer)
 	}
 	_, art, err := chosenVer.SelectArtifact(CurrentTargetName())
 	if err != nil {

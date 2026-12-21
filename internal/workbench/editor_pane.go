@@ -271,24 +271,6 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		e := e
 		cx.SetTheme(nil)
 		cx.SetSubtreeAppearance(core.AppearanceSystem)
-		cx.Effect(func() {
-			enabled, mode := w.vimSettings.Get().Enabled, b.vimMode.Get()
-			if enabled && mode == "" {
-				b.vimMode.Set("normal")
-			} else if !enabled && mode != "" {
-				w.vimFinishInsert(b)
-				b.vimSearchActive.Set(false)
-				b.vimSearchError.Set("")
-				b.vimExActive.Set(false)
-				b.vimExError.Set("")
-				b.vimPending = ""
-				b.vimMacroPending = false
-				b.vimRegister = ""
-				b.vimRegisterInput.Set(false)
-				b.vimKeySequence++
-				b.vimMode.Set("")
-			}
-		})
 		customScheme := func() bool {
 			return editorSchemeHasTheme(w.editorColorSchemeID.Get(), w.customEditorColorSchemes.Get(), w.editorColorScheme.Get())
 		}
@@ -397,7 +379,6 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		}
 		e.Decorations = func() []baseeditor.Decoration {
 			decorations := editorDecorations()
-			decorations = append(decorations, w.vimSearchDecorations(cx, b)...)
 			decorations = append(decorations, w.pluginEditorHighlights(cx, b)...)
 			decorations = append(decorations, w.inspectionTypoDecorations(cx, b)...)
 			decorations = append(decorations, w.definitionLinkDecorations(cx, b)...)
@@ -428,8 +409,6 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		}
 		view.Children = append(view.Children, w.editorIntentionBulb(cx, b))
 		view.Children = append(view.Children, w.editorBuildReloadBar(cx, b))
-		view.Children = append(view.Children, w.vimSearchPrompt(cx, b))
-		view.Children = append(view.Children, w.vimExPrompt(cx, b))
 		view.Children = append(view.Children, w.pluginEditorPrompt(cx, b))
 		w.foldNewDocument(cx, b)
 		if b.markdown != nil {
@@ -627,7 +606,6 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				return core.Group{}
 			},
 		})
-		view.Children = append(view.Children, w.vimEditorKeys(cx, b, focused, e.ReadOnly))
 		view.Children = append(view.Children, w.pluginEditorKeys(cx, b, focused, e.ReadOnly))
 		wrapped := annotations.wrap(cx, view)
 		lfsPointer := core.NewMemo(cx, func() workspace.GitLFSPointer {
@@ -1240,8 +1218,6 @@ func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
 					core.Show{When: func() bool { return t != nil }, Then: func(cx *core.Scope) core.Node { return w.lspEditorStatus(cx, t, b) }},
 					w.lineSeparatorStatus(cx, b),
 					w.editorEncodingStatus(cx, b),
-					core.Show{When: func() bool { return b.disk != nil && b.disk.Kind == workspace.TextFile && b.input == nil },
-						Then: func(cx *core.Scope) core.Node { return w.vimStatus(cx, b) }},
 					w.indentationStatus(cx, b),
 					w.readOnlyStatus(cx, b),
 				}}

@@ -651,3 +651,52 @@ func TestLinkUnlinkOfficialTierReadOnlyStagingAndOfflineFallback(t *testing.T) {
 		t.Fatalf("offline fallback failed: res=%+v err=%v", offlineRes, err)
 	}
 }
+
+func TestRegistryPluginVersionCompatibleWithIDE(t *testing.T) {
+	cases := []struct {
+		minIDE string
+		curIDE string
+		want   bool
+	}{
+		{"", "0.1.58", true},
+		{"0.1.0", "", true},
+		{"0.1.0", "0.1.58", true},
+		{"0.1.58", "0.1.58", true},
+		{"0.2.0", "0.1.58", false},
+		{"1.0.0", "0.9.9", false},
+		{"v0.1.58", "v0.2.0", true},
+	}
+	for _, tc := range cases {
+		v := RegistryPluginVersion{Version: "1.0.0", MinIDEVersion: tc.minIDE}
+		if got := v.CompatibleWithIDE(tc.curIDE); got != tc.want {
+			t.Errorf("CompatibleWithIDE(min=%q, cur=%q) = %v, want %v", tc.minIDE, tc.curIDE, got, tc.want)
+		}
+	}
+
+	mgr := NewManager(ManagerOptions{
+		RootDir:    tempPluginRoot(t),
+		IDEVersion: "0.1.58",
+	})
+	mgr.SetIndex(&RegistryIndex{
+		SchemaVersion: 1,
+		Plugins: []RegistryPlugin{
+			{
+				ID:        "acme.future",
+				Name:      "Future Plugin",
+				Publisher: "acme",
+				Versions: []RegistryPluginVersion{
+					{
+						Version:       "1.0.0",
+						MinIDEVersion: "9.0.0",
+						Artifacts: map[string]RegistryArtifact{
+							"universal": {URL: "https://example.com/future.niplugin", SHA256: strings.Repeat("a", 64)},
+						},
+					},
+				},
+			},
+		},
+	})
+	if _, err := mgr.InstallFromMarketplace(context.Background(), "acme.future", "", ""); !errors.Is(err, ErrIncompatibleIDE) {
+		t.Fatalf("InstallFromMarketplace incompatible IDE err = %v, want ErrIncompatibleIDE", err)
+	}
+}

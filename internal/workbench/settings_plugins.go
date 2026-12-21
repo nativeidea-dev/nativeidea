@@ -36,6 +36,49 @@ type pluginMarketGroups struct {
 	examples  []plugins.RegistryPlugin
 }
 
+type marketplaceCompatState int
+
+const (
+	marketplaceCompatOK marketplaceCompatState = iota
+	marketplaceCompatNoVersions
+	marketplaceCompatTargetUnavailable
+	marketplaceCompatIDEVersionTooOld
+)
+
+type marketplaceCompatibility struct {
+	state         marketplaceCompatState
+	latest        plugins.RegistryPluginVersion
+	hasLatest     bool
+	target        string
+	minIDEVersion string
+	currentIDE    string
+}
+
+func evaluateMarketplaceCompatibility(rp plugins.RegistryPlugin, target, currentIDEVersion string) marketplaceCompatibility {
+	latest, hasLatest := rp.LatestVersion()
+	res := marketplaceCompatibility{
+		latest:     latest,
+		hasLatest:  hasLatest,
+		target:     target,
+		currentIDE: strings.TrimSpace(currentIDEVersion),
+	}
+	if !hasLatest {
+		res.state = marketplaceCompatNoVersions
+		return res
+	}
+	if !latest.TargetSupported(target) {
+		res.state = marketplaceCompatTargetUnavailable
+		return res
+	}
+	if !latest.CompatibleWithIDE(res.currentIDE) {
+		res.state = marketplaceCompatIDEVersionTooOld
+		res.minIDEVersion = strings.TrimSpace(latest.MinIDEVersion)
+		return res
+	}
+	res.state = marketplaceCompatOK
+	return res
+}
+
 var pluginKnownCategories = []string{
 	"languages",
 	"themes",
@@ -505,6 +548,10 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				setStatus(tr.PluginActionFailed(tr.PluginErrorVersionNotFound()), true)
 				return
 			}
+		}
+		if !chosenVer.CompatibleWithIDE(w.appVersion) {
+			setStatus(tr.PluginActionFailed(tr.PluginIDEVersionIncompatible(chosenVer.MinIDEVersion, w.appVersion)), true)
+			return
 		}
 		_, art, err := chosenVer.SelectArtifact(plugins.CurrentTargetName())
 		if err != nil {
@@ -1704,8 +1751,8 @@ func (w *workbench) marketplacePluginRow(
 		itemTestID = "settings.plugins.marketplace." + groupKey + ".item." + rp.ID
 		actionTestID = "settings.plugins.marketplace." + groupKey + ".rowAction." + rp.ID
 	}
-	latest, hasLatest := rp.LatestVersion()
-	compatible := hasLatest && latest.TargetSupported(target)
+	compat := evaluateMarketplaceCompatibility(rp, target, w.appVersion)
+	latest, hasLatest := compat.latest, compat.hasLatest
 	installedPS, isInstalled := installedMap[rp.ID]
 	hasUpdate := isInstalled && hasLatest && plugins.CompareVersions(latest.Version, installedPS.State.ActiveVersion) > 0
 
@@ -1741,8 +1788,15 @@ func (w *workbench) marketplacePluginRow(
 
 	var actionNode core.Node
 	switch {
-	case !compatible:
+	case compat.state == marketplaceCompatNoVersions:
 		actionNode = core.View{
+			TestID:   actionTestID,
+			Style:    core.Style{Margin: core.Edges{Top: 10}, FlexShrink: core.NoShrink},
+			Children: []core.Node{pluginBadgeChip(cx, "", tr.PluginComingSoon(), "")},
+		}
+	case compat.state != marketplaceCompatOK:
+		actionNode = core.View{
+			TestID:   actionTestID,
 			Style:    core.Style{Margin: core.Edges{Top: 10}, FlexShrink: core.NoShrink},
 			Children: []core.Node{pluginBadgeChip(cx, "", tr.PluginIncompatible(), "warning")},
 		}
@@ -2206,9 +2260,10 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 		return pluginEmptyDetailState(cx, "settings.plugins.marketplace.detail", tr.PluginNoPluginSelected(), tr.PluginNoPluginsMatch())
 	}
 
-	latest, hasLatest := rp.LatestVersion()
 	target := plugins.CurrentTargetName()
-	compatible := hasLatest && latest.TargetSupported(target)
+	compat := evaluateMarketplaceCompatibility(*rp, target, w.appVersion)
+	latest, hasLatest := compat.latest, compat.hasLatest
+	compatible := compat.state == marketplaceCompatOK
 	tier := idx.PublisherTrustTier(rp.Publisher)
 	pubName := pluginPublisherDisplay(idx, *rp)
 
@@ -2299,8 +2354,13 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 	}
 
 	var notices []core.Node
-	if !compatible {
+	switch compat.state {
+	case marketplaceCompatNoVersions:
+		notices = append(notices, pluginDetailNotice(cx, tr.PluginNoPublishedVersionsNotice(), false))
+	case marketplaceCompatTargetUnavailable:
 		notices = append(notices, pluginDetailNotice(cx, tr.PluginTargetIncompatible(target), false))
+	case marketplaceCompatIDEVersionTooOld:
+		notices = append(notices, pluginDetailNotice(cx, tr.PluginIDEVersionIncompatible(compat.minIDEVersion, compat.currentIDE), false))
 	}
 	if rp.Example {
 		notices = append(notices, pluginDetailNotice(cx, tr.PluginExampleNote(), false))

@@ -94,11 +94,10 @@ func TestStatusBarAllWidgetsInteractive(t *testing.T) {
 	app.Key("Escape")
 	app.WaitForGone("id:goto-line", uiWait)
 
-	// 6. Vim status widget opens popup above status bar and toggles Vim mode.
-	app.Press("id:vim.status")
-	app.WaitFor(menu, uiWait)
-	app.Press(menu + ` >> role:menuitemcheckbox "Vim"`)
-	app.WaitFor("id:vim.status >> text:NORMAL", uiWait)
+	// 6. Static built-in Vim status widget must not appear unless a plugin contributes one.
+	if app.Exists("id:vim.status") {
+		t.Fatal("static built-in vim.status widget should not appear in status bar")
+	}
 }
 
 func TestLanguageServersRedesignFiltersAndBadges(t *testing.T) {

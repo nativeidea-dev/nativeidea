@@ -20,7 +20,6 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/macros"
 	"github.com/nativeidea-dev/nativeidea/internal/postfix"
 	"github.com/nativeidea-dev/nativeidea/internal/settingsync"
-	"github.com/nativeidea-dev/nativeidea/internal/vim"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -39,7 +38,6 @@ const (
 	postfixCompletionSettingsPage        = "editor.general.postfixCompletion"
 	inlayHintsSettingsPage               = "editor.inlayHints"
 	macrosSettingsPage                   = "editor.macros"
-	vimSettingsPage                      = "editor.vim"
 	nativeToASCIIActionID                = "editor.encodings.toggleNativeToAscii"
 	codeEditingSettingsPage              = "code-editing"
 	gitSettingsPage                      = "git"
@@ -213,8 +211,6 @@ type settingsDialog struct {
 	savedMacros                         macros.Settings
 	macroSelected                       *core.Signal[string]
 	macroName                           *core.Signal[string]
-	vim                                 *core.Signal[vim.Settings]
-	savedVim                            vim.Settings
 	autoImport                          *core.Signal[autoImportPreferences]
 	savedAutoImport                     autoImportPreferences
 	completion                          *core.Signal[completionPreferences]
@@ -520,7 +516,6 @@ func (w *workbench) showSettingsPage(page string) {
 		selectedPostfixTemplate = postfixTemplates[0].ID
 	}
 	macroSettings := macros.NormalizeSettings(w.macroSettings.Get())
-	vimSettings := vim.NormalizeSettings(w.vimSettings.Get())
 	selectedMacro := ""
 	selectedMacroName := ""
 	if len(macroSettings.Items) > 0 {
@@ -674,7 +669,6 @@ func (w *workbench) showSettingsPage(page string) {
 		postfixSelected: core.NewSignal(cx, selectedPostfixTemplate),
 		macros:          core.NewSignalFunc(cx, macroSettings, macros.EqualSettings), savedMacros: macros.CloneSettings(macroSettings),
 		macroSelected: core.NewSignal(cx, selectedMacro), macroName: core.NewSignal(cx, selectedMacroName),
-		vim: core.NewSignalFunc(cx, vimSettings, vim.EqualSettings), savedVim: vim.CloneSettings(vimSettings),
 		projectRoot: root, associated: core.NewSignalFunc(cx, associated, slices.Equal), savedAssociated: associated,
 		fileTypes: core.NewSignalFunc(cx, types, nil), savedFileTypes: types,
 		git: core.NewSignal(cx, git), savedGit: git,
@@ -855,7 +849,7 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 			return
 		}
 		switch id {
-		case appearanceSettingsPage, editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage, systemSettingsPage, languageSettingsPage, dateFormatsPage, proxySettingsPage, updatesSettingsPage, settingsSyncPage, markdownSettingsPage, stickySettingsPage, editorTabsSettingsPage, breadcrumbsSettingsPage, inlineCompletionSettingsPage, foldingSettingsPage, gutterIconsSettingsPage, richCopySettingsPage, smartKeysSettingsPage, fileTypesSettingsPage, fileEncodingsSettingsPage, fileAndCodeTemplatesSettingsPage, liveTemplatesSettingsPage, postfixCompletionSettingsPage, inlayHintsSettingsPage, macrosSettingsPage, vimSettingsPage, codeEditingSettingsPage, editorGeneralSettingsPage, editorAppearanceSettingsPage, editorFontPage, autoImportSettingsPage, completionSettingsPage, todoSettingsID, inspectionsSettingsPage, languageServersSettingsPage, schemasAndDTDsSettingsPage, jsonSchemaMappingsSettingsPage, goSettingsPage, goBuildTagsPage, goModulesPage, javaSettingsPage, jsRuntimeSettingsPage, prettierSettingsPage, oxfmtSettingsPage, biomeSettingsPage, dprintSettingsPage, pythonSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage, pythonRuffSettingsPage, pythonBlackSettingsPage, pythonDocstringsSettingsPage, pythonConsoleSettingsPage, phpSettingsPage, rubySettingsPage, typescriptSettingsPage, flutterDartSettingsPage, rustSettingsPage, zigSettingsPage, dotnetSettingsPage, cppSettingsPage, kotlinSettingsPage, swiftSettingsPage, webFrameworkSettingsPage, cucumberFrameworkSettingsPage, railsFrameworkSettingsPage, thymeleafFrameworkSettingsPage, projectTrustPage, gitSettingsPage, gitConfirmationPage, changelistsSettingsPage, commitSettingsPage, vcsMappingsSettingsPage, vcsLogSettingsPage, issueNavigationPage, shelfSettingsPage, githubSettingsPage, svnSettingsPage, terminalSettingsPage, sshSettingsPage, remoteDevelopmentSettingsPage, downloadMirrorsSettingsPage, externalToolsSettingsPage, externalDiffSettingsPage, consoleSettingsPage, compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, debuggerSettingsPage, debuggerDataViewsSettingsPage, debuggerSteppingSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage, deploymentOptionsSettingsPage, keymapSettingsPage, saveActionsSettingsPage, notificationSettingsPage, presentationSettingsPage, fileIconThemesPage, fileColorsSettingsPage, scopesSettingsPage, codeStyleSettingsPage, codeStyleGeneralPage, codeStyleFormatterPage, codeStyleOtherFilesPage:
+		case appearanceSettingsPage, editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage, systemSettingsPage, languageSettingsPage, dateFormatsPage, proxySettingsPage, updatesSettingsPage, settingsSyncPage, markdownSettingsPage, stickySettingsPage, editorTabsSettingsPage, breadcrumbsSettingsPage, inlineCompletionSettingsPage, foldingSettingsPage, gutterIconsSettingsPage, richCopySettingsPage, smartKeysSettingsPage, fileTypesSettingsPage, fileEncodingsSettingsPage, fileAndCodeTemplatesSettingsPage, liveTemplatesSettingsPage, postfixCompletionSettingsPage, inlayHintsSettingsPage, macrosSettingsPage, codeEditingSettingsPage, editorGeneralSettingsPage, editorAppearanceSettingsPage, editorFontPage, autoImportSettingsPage, completionSettingsPage, todoSettingsID, inspectionsSettingsPage, languageServersSettingsPage, schemasAndDTDsSettingsPage, jsonSchemaMappingsSettingsPage, goSettingsPage, goBuildTagsPage, goModulesPage, javaSettingsPage, jsRuntimeSettingsPage, prettierSettingsPage, oxfmtSettingsPage, biomeSettingsPage, dprintSettingsPage, pythonSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage, pythonRuffSettingsPage, pythonBlackSettingsPage, pythonDocstringsSettingsPage, pythonConsoleSettingsPage, phpSettingsPage, rubySettingsPage, typescriptSettingsPage, flutterDartSettingsPage, rustSettingsPage, zigSettingsPage, dotnetSettingsPage, cppSettingsPage, kotlinSettingsPage, swiftSettingsPage, webFrameworkSettingsPage, cucumberFrameworkSettingsPage, railsFrameworkSettingsPage, thymeleafFrameworkSettingsPage, projectTrustPage, gitSettingsPage, gitConfirmationPage, changelistsSettingsPage, commitSettingsPage, vcsMappingsSettingsPage, vcsLogSettingsPage, issueNavigationPage, shelfSettingsPage, githubSettingsPage, svnSettingsPage, terminalSettingsPage, sshSettingsPage, remoteDevelopmentSettingsPage, downloadMirrorsSettingsPage, externalToolsSettingsPage, externalDiffSettingsPage, consoleSettingsPage, compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, debuggerSettingsPage, debuggerDataViewsSettingsPage, debuggerSteppingSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage, deploymentOptionsSettingsPage, keymapSettingsPage, saveActionsSettingsPage, notificationSettingsPage, presentationSettingsPage, fileIconThemesPage, fileColorsSettingsPage, scopesSettingsPage, codeStyleSettingsPage, codeStyleGeneralPage, codeStyleFormatterPage, codeStyleOtherFilesPage:
 			if id == schemasAndDTDsSettingsPage {
 				id = jsonSchemaMappingsSettingsPage
 			}
@@ -1170,17 +1164,6 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 				d.message.Set(tr.SettingsSaveFailed(w.reason(err)))
 				return
 			}
-			if settings := vim.NormalizeSettings(d.vim.Get()); !vim.EqualSettings(settings, d.savedVim) {
-				if err := w.vimSettings.Set(settings); err != nil {
-					d.message.Set(tr.SettingsSaveFailed(w.reason(err)))
-					return
-				}
-				d.savedVim = vim.CloneSettings(settings)
-				d.vim.Set(vim.CloneSettings(settings))
-				if settings.Enabled {
-					w.reloadVimRC()
-				}
-			}
 			if prefs := d.autoImport.Get(); prefs != d.savedAutoImport {
 				if err := w.autoImportPreferences.Set(prefs); err != nil {
 					d.message.Set(tr.SettingsSaveFailed(w.reason(err)))
@@ -1483,7 +1466,7 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 			!slices.Equal(d.associated.Get(), d.savedAssociated) || !reflect.DeepEqual(d.fileTypes.Get(), d.savedFileTypes) ||
 			!reflect.DeepEqual(d.fileAndCodeTemplates.Get(), d.savedFileAndCodeTemplates) ||
 			!reflect.DeepEqual(d.liveTemplates.Get(), d.savedLiveTemplates) ||
-			!postfix.EqualSettings(d.postfix.Get(), d.savedPostfix) || !macroSettingsDraftIsSaved(d) || !vim.EqualSettings(d.vim.Get(), d.savedVim)
+			!postfix.EqualSettings(d.postfix.Get(), d.savedPostfix) || !macroSettingsDraftIsSaved(d)
 	}
 	buttonStyle := core.Style{MinWidth: core.Pt(72), CornerRadius: 4}
 	accept := ui.Button{TestID: "settings.ok", Text: tr.Ok(), Style: buttonStyle, Disabled: disabled, OnPress: func() { save(true) }}
@@ -1582,8 +1565,6 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 					return w.postfixCompletionSettingsView(cx, d)
 				case macrosSettingsPage:
 					return w.macrosSettingsView(cx, d)
-				case vimSettingsPage:
-					return w.vimSettingsView(cx, d)
 				case autoImportSettingsPage:
 					return w.autoImportSettingsView(cx, d.autoImport)
 				case completionSettingsPage:
@@ -1971,7 +1952,6 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		autoImport, editorAppearance, breadcrumbs, completion, folding, tabs, gutterIcons, inlineCompletion, postfixCompletion, richCopy, smartKeys, sticky,
 	}}
 	font := base.TreeItem{ID: editorFontPage, Label: tr.SettingsEditorFont()}
-	vimPage := base.TreeItem{ID: vimSettingsPage, Label: tr.VimSettings()}
 	editor := base.TreeItem{ID: "editor", Label: tr.EditorSettings(), Children: []base.TreeItem{
 		general, code, font, colorScheme, codeStyle, inspections, fileAndCodeTemplates, naturalLanguages, fileEncodings, liveTemplates,
 	}}
@@ -1980,7 +1960,7 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	if hasProject {
 		editor.Children = append(editor.Children, files)
 	}
-	editor.Children = append(editor.Children, inlayHints, todo, vimPage)
+	editor.Children = append(editor.Children, inlayHints, todo)
 	buildTags := base.TreeItem{ID: goBuildTagsPage, Label: tr.SettingsGoBuildTags()}
 	goModules := base.TreeItem{ID: goModulesPage, Label: tr.SettingsGoModules()}
 	goSDK := base.TreeItem{ID: goSettingsPage, Label: tr.SettingsGo(), Children: []base.TreeItem{buildTags, goModules}}
@@ -2267,7 +2247,6 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		{postfixCompletion, []string{tr.SettingsPostfixCompletion(), en.SettingsPostfixCompletion(), tr.SettingsPostfixEnabled(), en.SettingsPostfixEnabled(),
 			tr.SettingsPostfixExpandTab(), en.SettingsPostfixExpandTab(), tr.SettingsPostfixShowInCompletion(), en.SettingsPostfixShowInCompletion(),
 			"postfix", "postfix completion", "suffix", "dot completion"}},
-		{vimPage, []string{tr.VimSettings(), en.VimSettings(), tr.VimEnableEmulation(), en.VimEnableEmulation(), tr.VimShortcutConflicts(), en.VimShortcutConflicts(), "vim", "ideavim", "vimrc", "shortcut handler"}},
 		{trust, []string{tr.ProjectTrustSettings(), en.ProjectTrustSettings(), tr.SecuritySettings(), en.SecuritySettings()}},
 		{git, gitSettingsSearchTerms(tr, en)},
 		{confirmation, []string{tr.SettingsGitConfirmation(), en.SettingsGitConfirmation(), tr.GitShowUpdateOptions(), en.GitShowUpdateOptions(),

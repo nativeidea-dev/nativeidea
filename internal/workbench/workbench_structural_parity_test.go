@@ -169,14 +169,16 @@ func TestWorkbenchStructuralParityMainChromeStripesAndStatusBar(t *testing.T) {
 	}
 
 	// 3. Bottom status bar right-side order:
-	//    Line:Column -> Line Separator -> Encoding -> Vim -> Indentation -> Read-only.
+	//    Line:Column -> Line Separator -> Encoding -> Indentation -> Read-only.
 	statusSeq := []string{
 		"id:goto-line.status",
 		"id:line-ending.status",
 		"id:editor-encoding.status",
-		"id:vim.status",
 		"id:editor-indentation.status",
 		"id:editor-file-access",
+	}
+	if app.Exists("id:vim.status") {
+		t.Fatal("static built-in vim.status widget should not appear in status bar")
 	}
 	var prevStatusX core.Points
 	for i, sel := range statusSeq {
