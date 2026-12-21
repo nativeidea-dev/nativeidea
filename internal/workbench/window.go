@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/updater"
 
+	"github.com/nativeidea-dev/nativeidea/internal/docking"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -140,8 +141,17 @@ func (w *workbench) titlebar(cx *core.Scope, children ...core.Node) core.Node {
 			if cx.Env().Window().Width <= 560 {
 				gap = 2
 			}
+			btnSize := toolbarButtonSize
+			if w.compact.Get() {
+				btnSize = toolbarButtonCompactSize
+			}
+			stripeWidth := w.metrics().stripe
+			if w.project.Get() != nil && w.chromePreferences.Get().ToolWindowBars && !w.focusedViewMode() {
+				stripeWidth = w.stripeSize(docking.Right).width
+			}
+			right := max(core.Points(0), core.Points(4)+(stripeWidth-btnSize)/2)
 			return core.Style{Height: core.Pt(w.metrics().header), Gap: gap,
-				Padding: core.Edges{Left: max(left, edges.Left), Right: max(4, edges.Right)}}
+				Padding: core.Edges{Left: max(left, edges.Left), Right: max(right, edges.Right)}}
 		}, Children: children}
 }
 
@@ -203,16 +213,9 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 			}},
 		w.titlebar(cx,
 			core.Show{When: func() bool { return w.chromePreferences.Get().MainToolbar && !w.focusedViewMode() }, Then: func(cx *core.Scope) core.Node {
-				search := iconButton(cx, searchEverywhereID, func() string { return locales.SearchEverywhere(cx) }, icons.Search, 30, func() { w.runAction(searchEverywhereID) })
-				search.Children = []core.Node{w.chromeIcon(icons.Search)}
-				toolSpacing := func() core.Style {
-					left := core.Points(12)
-					if cx.Env().Window().Width <= 560 {
-						left = 2
-					}
-					return core.Style{Margin: core.Edges{Left: left}}
-				}
-				search.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx).Merge(toolSpacing()) }
+				search := iconButton(cx, searchEverywhereID, func() string { return locales.SearchEverywhere(cx) }, icons.Search, toolbarButtonSize, func() { w.runAction(searchEverywhereID) })
+				search.Children = []core.Node{w.toolbarIcon(icons.Search)}
+				search.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
 				return core.Group{
 					core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
 					core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
@@ -220,7 +223,7 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 					core.View{Style: fill},
 					core.Dynamic(func(cx *core.Scope) core.Node { return w.executionButton(cx, tree) }),
 					core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
-					core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, StyleFunc: toolSpacing, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
+					core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
 				}
 			}, Else: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "project-window-title", ContentFunc: func() string { return w.documentWindowTitle(cx) },

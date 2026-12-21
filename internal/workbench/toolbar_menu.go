@@ -12,12 +12,24 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
+const (
+	toolbarButtonSize        core.Points = 28
+	toolbarButtonCompactSize core.Points = 26
+	toolbarIconSize          core.Points = 16
+)
+
+func (w *workbench) toolbarIcon(icon glyph) core.Node {
+	return icons.View(icon, toolbarIconSize, ui.Inherited)
+}
+
 func (w *workbench) toolbarIconStyle(cx *core.Scope) core.Style {
 	style := hoverStyle(cx)
 	style.Color = role(cx, "icon")()
+	size, radius := toolbarButtonSize, core.Points(6)
 	if w.compact.Get() {
-		style.Width, style.Height, style.CornerRadius = core.Pt(26), core.Pt(26), 4
+		size, radius = toolbarButtonCompactSize, 4
 	}
+	style.Width, style.Height, style.CornerRadius = core.Pt(size), core.Pt(size), radius
 	return style
 }
 
@@ -185,9 +197,6 @@ func (w *workbench) toolbarSettingsMenu(cx *core.Scope) core.Node {
 		toggleToolbarItem("branch", tr.ToolbarItemBranch,
 			func(p mainToolbarPreferences) bool { return p.Branch },
 			func(p *mainToolbarPreferences, v bool) { p.Branch = v }),
-		toggleToolbarItem("build", tr.ToolbarItemBuild,
-			func(p mainToolbarPreferences) bool { return p.Build },
-			func(p *mainToolbarPreferences, v bool) { p.Build = v }),
 		toggleToolbarItem("run", tr.ToolbarItemRun,
 			func(p mainToolbarPreferences) bool { return p.Run },
 			func(p *mainToolbarPreferences, v bool) { p.Run = v }),
@@ -206,7 +215,7 @@ func (w *workbench) toolbarSettingsMenu(cx *core.Scope) core.Node {
 		runAnythingHint = "⌃⌃"
 	}
 
-	menu := toolbarMenu(cx, "appearance.menu", tr.ToolbarSettings, w.chromeIcon(icons.Settings), 30, 240,
+	menu := toolbarMenu(cx, "appearance.menu", tr.ToolbarSettings, w.toolbarIcon(icons.Settings), toolbarButtonSize, 240,
 		w.toolbarMenuActionHint(cx, runAnythingID, nil, icons.Terminal, runAnythingHint),
 		welcomeMenuSeparator(cx),
 		w.toolbarMenuAction(cx, projectStructureActionID, nil, icons.Module),

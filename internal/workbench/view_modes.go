@@ -18,7 +18,6 @@ const (
 type mainToolbarPreferences struct {
 	Project bool `json:"project"`
 	Branch  bool `json:"branch"`
-	Build   bool `json:"build"`
 	Run     bool `json:"run"`
 	Search  bool `json:"search"`
 }
@@ -26,7 +25,6 @@ type mainToolbarPreferences struct {
 var defaultMainToolbarPreferences = mainToolbarPreferences{
 	Project: true,
 	Branch:  true,
-	Build:   true,
 	Run:     true,
 	Search:  true,
 }

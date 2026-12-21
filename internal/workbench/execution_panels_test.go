@@ -73,7 +73,7 @@ func TestGoBuildToolWindowResults(t *testing.T) {
 		t.Fatal("Stop was enabled before a build started")
 	}
 	shot("build-empty")
-	app.Press("id:build.start")
+	app.Key("mod+f9")
 	app.WaitUntil(executionWait, func() bool {
 		return app.Exists("id:build-status") && app.Find("id:build-status").Text == tr.BuildFinished()
 	})
@@ -112,7 +112,7 @@ func TestGoBuildToolWindowResults(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "bad.go")); err != nil {
 		t.Fatal(err)
 	}
-	app.Press("id:build.start")
+	app.Key("mod+f9")
 	app.WaitForGone("id:build.stripe-count", uiWait)
 	app.WaitFor("id:build-tree >> text:已完成", executionWait)
 }

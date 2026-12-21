@@ -116,12 +116,14 @@ func TestWorkbenchStructuralParityMainChromeStripesAndStatusBar(t *testing.T) {
 	app.WaitFor("id:document-editor >> text:package main", uiWait)
 	app.WaitFor("id:git.branch", uiWait)
 
-	// 1. Top toolbar left-to-right order (excluding deferred Agents):
-	//    Project -> Branch -> [spacer] -> Build -> RunConfig -> Run -> Debug -> More -> Search -> Gear.
+	// 1. Top toolbar left-to-right order (excluding deferred Agents and standalone Build):
+	//    Project -> Branch -> [spacer] -> RunConfig -> Run -> Debug -> More -> Search -> Gear.
+	if app.Exists("id:build.start") {
+		t.Fatal("standalone Build button must not appear in top main toolbar")
+	}
 	toolbarSeq := []string{
 		"id:project.menu",
 		"id:git.branch",
-		"id:build.start",
 		"id:run.configurations",
 		"id:run.start",
 		"id:debug.start",
