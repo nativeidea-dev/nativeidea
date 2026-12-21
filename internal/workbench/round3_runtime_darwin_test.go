@@ -3,14 +3,10 @@
 package workbench
 
 import (
-	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-
-	"github.com/nativeidea-dev/nativeidea/internal/vim"
 )
 
 func TestRound3NativeMacOSFocusAndShortcuts(t *testing.T) {
@@ -89,26 +85,4 @@ func TestRound3NativeMacOSFocusAndShortcuts(t *testing.T) {
 	app.Key("Escape")
 	app.WaitForGone("role:menu", uiWait)
 	assertEditorFocused("Gear menu")
-
-	// Vim insert mode typing "egg get" works cleanly in native macOS window!
-	app.Post(func() {
-		s := vim.DefaultSettings()
-		s.Enabled = true
-		_ = w.vimSettings.Set(s)
-		b := w.active.Get()
-		b.ref.SetSelections([]editor.Selection{{Anchor: editor.Position{}, Head: editor.Position{}}})
-		b.ref.Focus()
-	})
-	app.WaitUntil(uiWait, func() bool {
-		b := w.active.Get()
-		return b != nil && b.editorFocus.Get() && b.vimMode.Get() == "normal"
-	})
-	app.Key("i")
-	for _, k := range []string{"e", "g", "g", "space", "g", "e", "t", "space"} {
-		app.Key(k)
-	}
-	app.Key("Escape")
-	app.WaitUntil(uiWait, func() bool {
-		return strings.HasPrefix(w.active.Get().text, "egg get package main")
-	})
 }

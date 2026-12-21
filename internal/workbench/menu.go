@@ -374,8 +374,6 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 			w.menuAction(tr, deploymentOpenBrowserID),
 			w.menuAction(tr, deploymentConfigureID),
 		}},
-		{Separator: true},
-		labeled(vimToggleID, tr.MenuVim()),
 	}
 
 	windowItems := []desktop.MenuItem{

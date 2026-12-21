@@ -92,24 +92,11 @@ func (w *workbench) newDocumentState(path, text, endings string) *document {
 
 func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) *buffer {
 	cx := w.cx
-	vimMode := ""
-	if w.vimSettings.Get().Enabled {
-		vimMode = "normal"
-	}
 	tab := &buffer{
 		owner: w, document: doc, group: g, scrollRef: core.NewSignal[*core.Ref](cx, nil),
 		caret: core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
-		editorFocus:      core.NewSignal(cx, false),
-		vimMode:          core.NewSignal(cx, vimMode),
-		vimRegisterInput: core.NewSignal(cx, false),
-		vimSearchActive:  core.NewSignal(cx, false),
-		vimSearchText:    core.NewSignal(cx, ""),
-		vimSearchError:   core.NewSignal(cx, ""),
-		vimSearchCurrent: -1,
-		vimExActive:      core.NewSignal(cx, false),
-		vimExText:        core.NewSignal(cx, ""),
-		vimExError:       core.NewSignal(cx, ""),
-		pinned:           core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
+		editorFocus: core.NewSignal(cx, false),
+		pinned:      core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
 		viewChanged:       core.NewSignal(cx, uint64(0)),
 		selectionMatch:    core.NewSignal(cx, selectionMatchState{}),
 		dartClosingLabels: core.NewSignalFunc(cx, dartls.ClosingLabelSnapshot{}, dartls.EqualClosingLabelSnapshots),

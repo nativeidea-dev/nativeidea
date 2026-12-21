@@ -89,8 +89,9 @@ func isTerminalShellControlShortcut(binding string, macOS bool) bool {
 
 // bindWorkbenchActionKeys binds root workbench shortcuts strictly when keymap
 // configuration changes (never on pane/focus/dialog transitions), so component
-// scopes such as base.Editor, editor_pane.go, Vim, Terminal, Find bars, and
-// modal dialogs remain registered after the root scope and keep priority.
+// scopes such as base.Editor, editor_pane.go, plugin key interceptors,
+// Terminal, Find bars, and modal dialogs remain registered after the root scope
+// and keep priority.
 // Conflicting root actions are grouped by normalized chord and gated
 // dynamically at keypress time by active dialog, pane, terminal, and editor
 // context.

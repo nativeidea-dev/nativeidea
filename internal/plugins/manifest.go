@@ -53,6 +53,7 @@ type PluginManifest struct {
 	MinIDEVersion    string            `yaml:"min_ide_version,omitempty" json:"min_ide_version,omitempty"`
 	Description      string            `yaml:"description,omitempty" json:"description,omitempty"`
 	Category         string            `yaml:"category,omitempty" json:"category,omitempty"`
+	Icon             string            `yaml:"icon,omitempty" json:"icon,omitempty"`
 	Homepage         string            `yaml:"homepage,omitempty" json:"homepage,omitempty"`
 	Repository       string            `yaml:"repository,omitempty" json:"repository,omitempty"`
 	ReleaseNotes     string            `yaml:"release_notes,omitempty" json:"release_notes,omitempty"`
@@ -179,6 +180,10 @@ func (m *PluginManifest) Validate() error {
 	if m.MinIDEVersion != "" && !semver.IsValid(normalizeSemver(m.MinIDEVersion)) {
 		return fmt.Errorf("%w: invalid min_ide_version %q", ErrInvalidPluginManifest, m.MinIDEVersion)
 	}
+	m.Icon = strings.TrimSpace(m.Icon)
+	if m.Icon != "" && !isSafeRelPath(m.Icon) {
+		return fmt.Errorf("%w: invalid icon path %q", ErrInvalidPluginManifest, m.Icon)
+	}
 	for _, ev := range m.ActivationEvents {
 		if !validActivationEvent(ev) {
 			return fmt.Errorf("%w: unsupported activation_event %q", ErrInvalidPluginManifest, ev)
@@ -219,15 +224,84 @@ func (m *PluginManifest) Validate() error {
 
 // CompatibleWithIDE checks whether currentIDEVersion satisfies m.MinIDEVersion.
 func (m *PluginManifest) CompatibleWithIDE(currentIDEVersion string) bool {
-	if m == nil || strings.TrimSpace(m.MinIDEVersion) == "" || strings.TrimSpace(currentIDEVersion) == "" {
+	if m == nil {
 		return true
 	}
-	cur := normalizeSemver(currentIDEVersion)
-	minVer := normalizeSemver(m.MinIDEVersion)
-	if !semver.IsValid(cur) || !semver.IsValid(minVer) {
-		return true
+	return ideVersionCompatible(m.MinIDEVersion, currentIDEVersion)
+}
+
+// ResolveIconPath safely resolves m.Icon inside pluginDir. It returns ("", false, nil)
+// when no icon is configured, or an error when the icon path is absolute, attempts
+// path traversal, or escapes pluginDir (including through symlinks on existing files
+// or on existing ancestor directories of not-yet-created files).
+func (m *PluginManifest) ResolveIconPath(pluginDir string) (string, bool, error) {
+	if m == nil {
+		return "", false, nil
 	}
-	return semver.Compare(cur, minVer) >= 0
+	raw := strings.TrimSpace(m.Icon)
+	if raw == "" {
+		return "", false, nil
+	}
+	if !isSafeRelPath(raw) {
+		return "", true, fmt.Errorf("%w: invalid icon path %q", ErrInvalidPluginManifest, raw)
+	}
+	pluginDir = strings.TrimSpace(pluginDir)
+	if pluginDir == "" {
+		return "", true, fmt.Errorf("%w: empty plugin directory for icon %q", ErrInvalidPluginManifest, raw)
+	}
+	absDir, err := filepath.Abs(pluginDir)
+	if err != nil {
+		return "", true, err
+	}
+	normalized := strings.ReplaceAll(raw, `\`, "/")
+	cleanRel := filepath.Clean(filepath.FromSlash(normalized))
+	target := filepath.Join(absDir, cleanRel)
+	if !pathStrictlyWithinDir(absDir, target) {
+		return "", true, fmt.Errorf("%w: icon path %q escapes plugin directory", ErrInvalidPluginManifest, raw)
+	}
+	realDir, err := filepath.EvalSymlinks(absDir)
+	if err != nil {
+		return "", true, fmt.Errorf("%w: resolve plugin directory: %v", ErrInvalidPluginManifest, err)
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err == nil {
+		if !pathStrictlyWithinDir(realDir, realTarget) {
+			return "", true, fmt.Errorf("%w: icon path %q escapes plugin directory via symlink", ErrInvalidPluginManifest, raw)
+		}
+		return target, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", true, fmt.Errorf("%w: resolve icon path %q: %v", ErrInvalidPluginManifest, raw, err)
+	}
+	// Target does not exist yet: walk upward to the nearest existing ancestor
+	// and ensure it stays within realDir (blocking symlinked parent escapes).
+	cur := filepath.Dir(target)
+	for {
+		realAnc, ancErr := filepath.EvalSymlinks(cur)
+		if ancErr == nil {
+			if realAnc != realDir && !pathStrictlyWithinDir(realDir, realAnc) {
+				return "", true, fmt.Errorf("%w: icon ancestor for %q escapes plugin directory via symlink", ErrInvalidPluginManifest, raw)
+			}
+			break
+		}
+		if !errors.Is(ancErr, os.ErrNotExist) {
+			return "", true, fmt.Errorf("%w: resolve icon ancestor for %q: %v", ErrInvalidPluginManifest, raw, ancErr)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", true, fmt.Errorf("%w: icon ancestor for %q escapes plugin directory", ErrInvalidPluginManifest, raw)
+		}
+		cur = parent
+	}
+	return target, true, nil
+}
+
+func pathStrictlyWithinDir(baseDir, candidate string) bool {
+	rel, err := filepath.Rel(baseDir, candidate)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // HasStartupActivation reports whether m explicitly declares onStartup.
@@ -378,8 +452,17 @@ func isSafeRelPath(p string) bool {
 	if len(p) >= 2 && p[1] == ':' {
 		return false
 	}
-	clean := filepath.Clean(filepath.FromSlash(p))
-	return clean != "." && clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
+	normalized := strings.ReplaceAll(p, `\`, "/")
+	if strings.HasPrefix(normalized, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	clean := filepath.Clean(filepath.FromSlash(normalized))
+	return filepath.VolumeName(clean) == "" && !filepath.IsAbs(clean) && clean != "." && clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }
 
 func normalizeSemver(v string) string {
@@ -387,10 +470,35 @@ func normalizeSemver(v string) string {
 	if v == "" {
 		return ""
 	}
-	if !strings.HasPrefix(v, "v") {
+	if strings.HasPrefix(v, "V") {
+		v = "v" + v[1:]
+	} else if !strings.HasPrefix(v, "v") {
 		v = "v" + v
 	}
 	return v
+}
+
+// ideVersionCompatible checks whether currentIDEVersion satisfies minIDEVersion.
+// A non-empty malformed minIDEVersion fails closed (returns false); an empty or
+// non-semver local development currentIDEVersion remains permissive.
+func ideVersionCompatible(minIDEVersion, currentIDEVersion string) bool {
+	minRaw := strings.TrimSpace(minIDEVersion)
+	if minRaw == "" {
+		return true
+	}
+	minVer := normalizeSemver(minRaw)
+	if !semver.IsValid(minVer) {
+		return false
+	}
+	curRaw := strings.TrimSpace(currentIDEVersion)
+	if curRaw == "" {
+		return true
+	}
+	cur := normalizeSemver(curRaw)
+	if !semver.IsValid(cur) {
+		return true
+	}
+	return semver.Compare(cur, minVer) >= 0
 }
 
 // CompareVersions compares two semver strings, returning -1, 0, or +1.

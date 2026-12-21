@@ -19,8 +19,6 @@ func (w *workbench) editorChanged(source *buffer, text string) {
 		return
 	}
 	before := doc.text
-	w.vimPrepareInsertChange(source, before, text)
-	w.vimRecordInsertChange(source, before, text)
 	w.recordMacroEdit(source, before, text)
 	source.smartPairs = rebaseSmartPairs(source.smartPairs, before, text)
 	doc.trackMarkdownImageImports(before, text)

@@ -1,10 +1,16 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -311,4 +317,465 @@ func TestSettingsPluginsUIInteractions(t *testing.T) {
 	s.WaitFor("id:settings.plugins.installed.item.acme.linked", uiWait)
 
 	s.Press("id:settings.cancel")
+}
+
+func TestEvaluateMarketplaceCompatibility(t *testing.T) {
+	noVer := plugins.RegistryPlugin{ID: "nativeidea.vim", Name: "NativeVim", Versions: nil}
+	if got := evaluateMarketplaceCompatibility(noVer, "macos_arm64", "0.1.58"); got.state != marketplaceCompatNoVersions {
+		t.Fatalf("no versions state = %v, want marketplaceCompatNoVersions", got.state)
+	}
+
+	otherTarget := plugins.RegistryPlugin{
+		ID:   "acme.linuxonly",
+		Name: "Linux Only",
+		Versions: []plugins.RegistryPluginVersion{
+			{
+				Version:       "1.0.0",
+				MinIDEVersion: "0.1.0",
+				Artifacts: map[string]plugins.RegistryArtifact{
+					"linux_x64": {URL: "https://example.com/linux.niplugin", SHA256: "aaaa"},
+				},
+			},
+		},
+	}
+	if got := evaluateMarketplaceCompatibility(otherTarget, "macos_arm64", "0.1.58"); got.state != marketplaceCompatTargetUnavailable {
+		t.Fatalf("unsupported target state = %v, want marketplaceCompatTargetUnavailable", got.state)
+	}
+
+	tooNewIDE := plugins.RegistryPlugin{
+		ID:   "acme.future",
+		Name: "Future Plugin",
+		Versions: []plugins.RegistryPluginVersion{
+			{
+				Version:       "2.0.0",
+				MinIDEVersion: "9.0.0",
+				Artifacts: map[string]plugins.RegistryArtifact{
+					"universal": {URL: "https://example.com/future.niplugin", SHA256: "bbbb"},
+				},
+			},
+		},
+	}
+	gotFuture := evaluateMarketplaceCompatibility(tooNewIDE, "macos_arm64", "0.1.58")
+	if gotFuture.state != marketplaceCompatIDEVersionTooOld || gotFuture.minIDEVersion != "9.0.0" || gotFuture.currentIDE != "0.1.58" {
+		t.Fatalf("future IDE state = %+v, want marketplaceCompatIDEVersionTooOld (9.0.0 vs 0.1.58)", gotFuture)
+	}
+
+	okPlugin := plugins.RegistryPlugin{
+		ID:   "acme.ready",
+		Name: "Ready Plugin",
+		Versions: []plugins.RegistryPluginVersion{
+			{
+				Version:       "1.0.0",
+				MinIDEVersion: "0.1.0",
+				Artifacts: map[string]plugins.RegistryArtifact{
+					"macos_arm64": {URL: "https://example.com/ready.niplugin", SHA256: "cccc"},
+				},
+			},
+		},
+	}
+	if got := evaluateMarketplaceCompatibility(okPlugin, "macos_arm64", "0.1.58"); got.state != marketplaceCompatOK {
+		t.Fatalf("compatible plugin state = %v, want marketplaceCompatOK", got.state)
+	}
+}
+
+func TestMarketplaceCompatibilityStatesUI(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless UI interaction test")
+	}
+	target := plugins.CurrentTargetName()
+	otherTarget := "windows_x64"
+	if target == otherTarget {
+		otherTarget = "linux_x64"
+	}
+
+	pluginRoot := t.TempDir()
+	t.Cleanup(func() { _ = plugins.RemoveReadOnlyTree(pluginRoot) })
+
+	idx := &plugins.RegistryIndex{
+		SchemaVersion: 1,
+		Publishers: map[string]plugins.RegistryPublisher{
+			"nativeidea": {Name: "NativeIDEA", Official: true, PublicKeys: []string{"AAAA"}},
+		},
+		Plugins: []plugins.RegistryPlugin{
+			{
+				ID:          "nativeidea.vim",
+				Name:        "NativeVim",
+				Publisher:   "nativeidea",
+				Description: "Official modal editing plugin.",
+				Category:    "tools",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "nativeidea.otheros",
+				Name:        "Other OS Tool",
+				Publisher:   "nativeidea",
+				Description: "Built for another target.",
+				Category:    "tools",
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version:       "1.0.0",
+						MinIDEVersion: "0.1.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							otherTarget: {URL: "https://example.com/other.niplugin", SHA256: "aaaa"},
+						},
+					},
+				},
+			},
+			{
+				ID:          "nativeidea.future",
+				Name:        "Future IDE Tool",
+				Publisher:   "nativeidea",
+				Description: "Requires a newer IDE version.",
+				Category:    "tools",
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version:       "1.0.0",
+						MinIDEVersion: "9.0.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							"universal": {URL: "https://example.com/future.niplugin", SHA256: "bbbb"},
+						},
+					},
+				},
+			},
+			{
+				ID:          "nativeidea.ready",
+				Name:        "Ready Tool",
+				Publisher:   "nativeidea",
+				Description: "Ready to install.",
+				Category:    "tools",
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version:       "1.0.0",
+						MinIDEVersion: "0.1.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							"universal": {URL: "https://example.com/ready.niplugin", SHA256: "cccc"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		w.appVersion = "0.1.58"
+		w.plugins.resetRoot(pluginRoot, plugins.DefaultTrustPolicy())
+		w.plugins.manager.SetIndex(idx)
+		w.plugins.marketplaceIndex.Set(idx)
+		return w.view()
+	}, nsgotest.Size(1120, 740), welcomeTestEnvironment, nsgotest.PendingAlerts())
+
+	s := openSettingsPage(t, app, "Plugins")
+	s.WaitFor("id:settings.plugins.marketplace.item.nativeidea.vim", uiWait)
+
+	// 1. Empty versions list: "Coming soon" chip & "No published versions" notice, NOT "Incompatible" / target unavailable.
+	s.Press("id:settings.plugins.marketplace.item.nativeidea.vim")
+	s.WaitFor("id:settings.plugins.marketplace.rowAction.nativeidea.vim >> text:Coming soon", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.rowAction.nativeidea.vim >> text:Incompatible") {
+		t.Fatal("empty-version plugin must not show Incompatible chip")
+	}
+	s.WaitFor("id:settings.plugins.marketplace.detail >> text:No published versions are available yet.", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.detail >> text:Unavailable for " + target) {
+		t.Fatalf("empty-version plugin must not claim Unavailable for %s", target)
+	}
+	if !s.Find("id:settings.plugins.marketplace.install.nativeidea.vim").Props.Disabled {
+		t.Fatal("empty-version plugin Install button must be disabled")
+	}
+
+	// 2. Target unavailable: "Incompatible" chip & "Unavailable for <target>" notice.
+	s.Press("id:settings.plugins.marketplace.item.nativeidea.otheros")
+	s.WaitFor("id:settings.plugins.marketplace.rowAction.nativeidea.otheros >> text:Incompatible", uiWait)
+	s.WaitFor("id:settings.plugins.marketplace.detail >> text:Unavailable for "+target, uiWait)
+	if !s.Find("id:settings.plugins.marketplace.install.nativeidea.otheros").Props.Disabled {
+		t.Fatal("target-incompatible plugin Install button must be disabled")
+	}
+
+	// 3. MinIDEVersion newer than current IDE: "Incompatible" chip & IDE version notice (NOT target unavailable).
+	s.Press("id:settings.plugins.marketplace.item.nativeidea.future")
+	s.WaitFor("id:settings.plugins.marketplace.rowAction.nativeidea.future >> text:Incompatible", uiWait)
+	s.WaitFor("id:settings.plugins.marketplace.detail >> text:Requires NativeIDEA 9.0.0 or later (current: 0.1.58).", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.detail >> text:Unavailable for " + target) {
+		t.Fatalf("IDE-version-incompatible plugin must not claim Unavailable for %s", target)
+	}
+	if !s.Find("id:settings.plugins.marketplace.install.nativeidea.future").Props.Disabled {
+		t.Fatal("IDE-version-incompatible plugin Install button must be disabled")
+	}
+
+	// 4. Compatible plugin: Install button enabled, no incompatibility notice.
+	s.Press("id:settings.plugins.marketplace.item.nativeidea.ready")
+	if s.Find("id:settings.plugins.marketplace.install.nativeidea.ready").Props.Disabled {
+		t.Fatal("compatible plugin Install button must be enabled")
+	}
+	if s.Exists("id:settings.plugins.marketplace.detail >> text:Unavailable for " + target) {
+		t.Fatal("compatible plugin must not show target unavailable notice")
+	}
+	if s.Exists("id:settings.plugins.marketplace.detail >> text:No published versions are available yet.") {
+		t.Fatal("compatible plugin must not show no published versions notice")
+	}
+
+	s.Press("id:settings.cancel")
+}
+
+func TestLegacyVimStorageLoadsCleanlyWithoutStaticVimUI(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless UI interaction test")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "main.go", "package main\n\nfunc main() {}\n")
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		// Simulate an upgraded user profile that still has legacy built-in Vim state persisted.
+		cx.Storage().SetItem("editor.vim.v1", `{"version":0,"value":{"enabled":true,"handlers":{"ctrl+a":"ide"}}}`)
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Size(1120, 740), welcomeTestEnvironment, nsgotest.PendingAlerts())
+
+	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
+	app.DoublePress("id:folder-entries >> text:main.go")
+	app.WaitFor("id:document-editor", uiWait)
+
+	if app.Exists("id:vim.status") {
+		t.Fatal("legacy editor.vim.v1 storage must not resurrect static vim.status widget")
+	}
+	for _, a := range wb.actions {
+		if a.id == "vim.toggle" || a.id == "vim.settings" || a.id == "vim.reloadRC" {
+			t.Fatalf("legacy built-in Vim action %q must be removed", a.id)
+		}
+	}
+}
+
+func makeTestPluginIconPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestSettingsPluginsCustomIconsAndFallbackUI(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless UI interaction test")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remotePNG := makeTestPluginIconPNG(t, 64, 64, color.NRGBA{R: 0x10, G: 0xB9, B: 0x81, A: 0xFF})
+	localPNG := makeTestPluginIconPNG(t, 64, 64, color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0xFF})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vim.png", "/fallback.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(remotePNG)
+		case "/broken.png":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>not an image</html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pluginRoot := t.TempDir()
+	t.Cleanup(func() { _ = plugins.RemoveReadOnlyTree(pluginRoot) })
+
+	// 1. Installed plugin WITH local manifest.Icon (assets/icon.png).
+	localIconStage := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localIconStage, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localIconStage, "assets", "icon.png"), localPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localManifest := "schema_version: 1\nid: acme.localicon\nname: Local Icon Plugin\npublisher: acme\nversion: 1.0.0\nicon: assets/icon.png\ndescription: Has local icon.\n"
+	if err := os.WriteFile(filepath.Join(localIconStage, plugins.PluginManifestFileName), []byte(localManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginapi.SignDirectory(localIconStage, "acme.localicon", "1.0.0", "universal", "acme-key", priv, true); err != nil {
+		t.Fatal(err)
+	}
+	localIconPkg, err := plugins.BuildPackageZIP(localIconStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Installed plugin WITHOUT local icon, whose marketplace entry has IconURL.
+	remoteFallbackPkg := makeStaticTestPluginPackage(t, "acme.fallbackicon", "acme", "Fallback Icon Plugin", "1.0.0", "Uses marketplace icon fallback.", "", priv)
+
+	// 3. Installed plugin WITHOUT local icon and WITHOUT marketplace IconURL.
+	noIconPkg := makeStaticTestPluginPackage(t, "acme.noicon", "acme", "No Icon Plugin", "1.0.0", "Renders monogram.", "", priv)
+
+	idx := &plugins.RegistryIndex{
+		SchemaVersion: 1,
+		Publishers: map[string]plugins.RegistryPublisher{
+			"acme": {Name: "Acme", Official: true, PublicKeys: []string{base64.StdEncoding.EncodeToString(pub)}},
+		},
+		Plugins: []plugins.RegistryPlugin{
+			{
+				ID:          "acme.marketicon",
+				Name:        "Market Icon Plugin",
+				Publisher:   "acme",
+				Description: "Custom remote PNG icon.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/vim.png",
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version: "1.0.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							"universal": {URL: "https://example.com/a.niplugin", SHA256: "aaaa"},
+						},
+					},
+				},
+			},
+			{
+				ID:          "acme.brokenicon",
+				Name:        "Broken Icon Plugin",
+				Publisher:   "acme",
+				Description: "Invalid remote icon falls back to monogram.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/broken.png",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "acme.plain",
+				Name:        "Plain Plugin",
+				Publisher:   "acme",
+				Description: "No icon URL configured.",
+				Category:    "tools",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "acme.localicon",
+				Name:        "Local Icon Plugin",
+				Publisher:   "acme",
+				Description: "Local icon should take priority over broken remote URL.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/broken.png",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "acme.fallbackicon",
+				Name:        "Fallback Icon Plugin",
+				Publisher:   "acme",
+				Description: "Installed plugin falling back to marketplace icon.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/fallback.png",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+		},
+	}
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		wb = w
+		w.appVersion = "0.1.58"
+		w.plugins.resetRoot(pluginRoot, plugins.TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		})
+		w.plugins.manager.Marketplace().AllowTestLocalHTTP = true
+		for _, pkg := range [][]byte{localIconPkg, remoteFallbackPkg, noIconPkg} {
+			if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), pkg, plugins.SourceMarketplace, false); err != nil {
+				t.Fatalf("install fixture: %v", err)
+			}
+		}
+		w.plugins.manager.SetIndex(idx)
+		w.plugins.marketplaceIndex.Set(idx)
+		return w.view()
+	}, nsgotest.Size(1120, 740), welcomeTestEnvironment, nsgotest.PendingAlerts())
+
+	s := openSettingsPage(t, app, "Plugins")
+
+	// Marketplace: valid remote icon renders image (36x36 in list, 48x48 in detail).
+	s.WaitFor("id:settings.plugins.marketplace.icon.acme.marketicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.marketplace.icon.acme.marketicon.image").Bounds().Size; sz.Width != 36 || sz.Height != 36 {
+		t.Fatalf("marketplace row icon size = %+v, want 36x36", sz)
+	}
+	s.Press("id:settings.plugins.marketplace.item.acme.marketicon")
+	s.WaitFor("id:settings.plugins.marketplace.detail.icon.acme.marketicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.marketplace.detail.icon.acme.marketicon.image").Bounds().Size; sz.Width != 48 || sz.Height != 48 {
+		t.Fatalf("marketplace detail icon size = %+v, want 48x48", sz)
+	}
+
+	// Marketplace: broken remote icon & missing icon both fall back to monogram.
+	s.WaitFor("id:settings.plugins.marketplace.icon.acme.brokenicon.monogram", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.icon.acme.brokenicon.image") {
+		t.Fatal("broken remote icon must fall back to monogram")
+	}
+	s.WaitFor("id:settings.plugins.marketplace.icon.acme.plain.monogram", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.icon.acme.plain.image") {
+		t.Fatal("plugin without IconURL must render monogram")
+	}
+
+	// Installed tab:
+	// 1. Local manifest.Icon renders image (even when marketplace IconURL is broken).
+	// 2. Installed plugin without local icon falls back to marketplace IconURL image.
+	// 3. Installed plugin without any icon renders monogram.
+	s.Press("id:settings.plugins.tab.installed")
+	s.WaitFor("id:settings.plugins.installed.icon.acme.localicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.installed.icon.acme.localicon.image").Bounds().Size; sz.Width != 36 || sz.Height != 36 {
+		t.Fatalf("installed row icon size = %+v, want 36x36", sz)
+	}
+	s.Press("id:settings.plugins.installed.item.acme.localicon")
+	s.WaitFor("id:settings.plugins.installed.detail.icon.acme.localicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.installed.detail.icon.acme.localicon.image").Bounds().Size; sz.Width != 48 || sz.Height != 48 {
+		t.Fatalf("installed detail icon size = %+v, want 48x48", sz)
+	}
+
+	s.WaitFor("id:settings.plugins.installed.icon.acme.fallbackicon.image", uiWait)
+	s.Press("id:settings.plugins.installed.item.acme.fallbackicon")
+	s.WaitFor("id:settings.plugins.installed.detail.icon.acme.fallbackicon.image", uiWait)
+
+	s.WaitFor("id:settings.plugins.installed.icon.acme.noicon.monogram", uiWait)
+	if s.Exists("id:settings.plugins.installed.icon.acme.noicon.image") {
+		t.Fatal("installed plugin without local or marketplace icon must render monogram")
+	}
+
+	s.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+	app.Post(func() {
+		if len(wb.plugins.iconCache) != 0 || wb.plugins.iconCacheBytes != 0 {
+			t.Errorf("closing Settings did not trim icon cache: entries=%d bytes=%d", len(wb.plugins.iconCache), wb.plugins.iconCacheBytes)
+		}
+		// Verify bounded LRU eviction & handleMemoryPressure trim.
+		sample := plugins.CachedIcon{Data: make([]byte, 1024), Ext: ".png", Width: 16, Height: 16}
+		for i := 0; i < maxPluginIconCacheEntries+20; i++ {
+			wb.plugins.putIconCacheEntry("url:https://example.com/"+string(rune('a'+(i%26)))+string(rune('0'+(i/26))), pluginIconReady, sample)
+		}
+		if len(wb.plugins.iconCache) > maxPluginIconCacheEntries {
+			t.Errorf("icon LRU exceeded cap: got %d, max %d", len(wb.plugins.iconCache), maxPluginIconCacheEntries)
+		}
+		staleGen := wb.plugins.iconGen
+		wb.handleMemoryPressure(core.MemoryPressureWarning)
+		if len(wb.plugins.iconCache) != 0 || wb.plugins.iconCacheBytes != 0 {
+			t.Errorf("handleMemoryPressure did not trim icon cache: entries=%d bytes=%d", len(wb.plugins.iconCache), wb.plugins.iconCacheBytes)
+		}
+		// Stale iconGen failure notification must be ignored.
+		wb.plugins.markPluginIconFailed("url:https://example.com/stale.png", staleGen)
+	})
+	app.Post(func() {
+		if len(wb.plugins.iconCache) != 0 {
+			t.Errorf("stale markPluginIconFailed mutated iconCache after trim: %d entries", len(wb.plugins.iconCache))
+		}
+	})
 }

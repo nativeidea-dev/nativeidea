@@ -651,3 +651,165 @@ func TestLinkUnlinkOfficialTierReadOnlyStagingAndOfflineFallback(t *testing.T) {
 		t.Fatalf("offline fallback failed: res=%+v err=%v", offlineRes, err)
 	}
 }
+
+func TestRegistryPluginVersionCompatibleWithIDE(t *testing.T) {
+	cases := []struct {
+		minIDE string
+		curIDE string
+		want   bool
+	}{
+		{"", "0.1.58", true},
+		{"0.1.0", "", true},
+		{"0.1.0", "dev", true},
+		{"0.1.0", "0.1.58", true},
+		{"0.1.58", "0.1.58", true},
+		{"0.2.0", "0.1.58", false},
+		{"1.0.0", "0.9.9", false},
+		{"v0.1.58", "v0.2.0", true},
+		{"V0.1.0", "V0.1.58", true},
+		{"not-a-semver", "0.1.58", false},
+		{"not-a-semver", "", false},
+		{"not-a-semver", "dev", false},
+	}
+	for _, tc := range cases {
+		v := RegistryPluginVersion{Version: "1.0.0", MinIDEVersion: tc.minIDE}
+		if got := v.CompatibleWithIDE(tc.curIDE); got != tc.want {
+			t.Errorf("CompatibleWithIDE(min=%q, cur=%q) = %v, want %v", tc.minIDE, tc.curIDE, got, tc.want)
+		}
+		pm := &PluginManifest{MinIDEVersion: tc.minIDE}
+		if got := pm.CompatibleWithIDE(tc.curIDE); got != tc.want {
+			t.Errorf("PluginManifest.CompatibleWithIDE(min=%q, cur=%q) = %v, want %v", tc.minIDE, tc.curIDE, got, tc.want)
+		}
+	}
+
+	mgr := NewManager(ManagerOptions{
+		RootDir:    tempPluginRoot(t),
+		IDEVersion: "0.1.58",
+	})
+	mgr.SetIndex(&RegistryIndex{
+		SchemaVersion: 1,
+		Plugins: []RegistryPlugin{
+			{
+				ID:        "acme.future",
+				Name:      "Future Plugin",
+				Publisher: "acme",
+				Versions: []RegistryPluginVersion{
+					{
+						Version:       "1.0.0",
+						MinIDEVersion: "9.0.0",
+						Artifacts: map[string]RegistryArtifact{
+							"universal": {URL: "https://example.com/future.niplugin", SHA256: strings.Repeat("a", 64)},
+						},
+					},
+				},
+			},
+		},
+	})
+	if _, err := mgr.InstallFromMarketplace(context.Background(), "acme.future", "", ""); !errors.Is(err, ErrIncompatibleIDE) {
+		t.Fatalf("InstallFromMarketplace incompatible IDE err = %v, want ErrIncompatibleIDE", err)
+	}
+}
+
+func TestManagerListUpdateVerFiltersIncompatibleVersions(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := tempPluginRoot(t)
+	mgr := NewManager(ManagerOptions{
+		RootDir:    root,
+		IDEVersion: "0.1.58",
+		Policy: TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		},
+	})
+
+	// Install acme.demo v1.0.0 and acme.stuck v1.0.0.
+	for _, id := range []string{"acme.demo", "acme.stuck"} {
+		stage := t.TempDir()
+		manifest := "schema_version: 1\nid: " + id + "\nname: " + id + "\npublisher: acme\nversion: 1.0.0\n"
+		if err := os.WriteFile(filepath.Join(stage, PluginManifestFileName), []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pluginapi.SignDirectory(stage, id, "1.0.0", "universal", "acme-key", priv, true); err != nil {
+			t.Fatal(err)
+		}
+		pkg, err := BuildPackageZIP(stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.InstallPackageBytes(context.Background(), pkg, SourceMarketplace, false); err != nil {
+			t.Fatalf("install %s: %v", id, err)
+		}
+	}
+
+	target := CurrentTargetName()
+	otherTarget := "windows_x64"
+	if target == otherTarget {
+		otherTarget = "linux_x64"
+	}
+
+	mgr.SetIndex(&RegistryIndex{
+		SchemaVersion: 1,
+		Plugins: []RegistryPlugin{
+			{
+				ID:        "acme.demo",
+				Name:      "Demo",
+				Publisher: "acme",
+				Versions: []RegistryPluginVersion{
+					{
+						Version:       "1.5.0",
+						MinIDEVersion: "0.1.0",
+						Artifacts:     map[string]RegistryArtifact{"universal": {URL: "https://example.com/150.niplugin", SHA256: strings.Repeat("a", 64)}},
+					},
+					{
+						Version:       "2.0.0",
+						MinIDEVersion: "0.1.0",
+						Artifacts:     map[string]RegistryArtifact{otherTarget: {URL: "https://example.com/200.niplugin", SHA256: strings.Repeat("b", 64)}},
+					},
+					{
+						Version:       "3.0.0",
+						MinIDEVersion: "9.0.0",
+						Artifacts:     map[string]RegistryArtifact{"universal": {URL: "https://example.com/300.niplugin", SHA256: strings.Repeat("c", 64)}},
+					},
+				},
+			},
+			{
+				ID:        "acme.stuck",
+				Name:      "Stuck",
+				Publisher: "acme",
+				Versions: []RegistryPluginVersion{
+					{
+						Version:       "2.0.0",
+						MinIDEVersion: "9.0.0",
+						Artifacts:     map[string]RegistryArtifact{"universal": {URL: "https://example.com/stuck200.niplugin", SHA256: strings.Repeat("d", 64)}},
+					},
+					{
+						Version:       "2.1.0",
+						MinIDEVersion: "0.1.0",
+						Artifacts:     map[string]RegistryArtifact{otherTarget: {URL: "https://example.com/stuck210.niplugin", SHA256: strings.Repeat("e", 64)}},
+					},
+				},
+			},
+		},
+	})
+
+	demo, ok := mgr.Get("acme.demo")
+	if !ok || demo.UpdateVer != "1.5.0" {
+		t.Fatalf("acme.demo UpdateVer = %q (ok=%v), want 1.5.0 (filtering incompatible 2.0.0 and 3.0.0)", demo.UpdateVer, ok)
+	}
+	stuck, ok := mgr.Get("acme.stuck")
+	if !ok || stuck.UpdateVer != "" {
+		t.Fatalf("acme.stuck UpdateVer = %q (ok=%v), want empty when all newer versions are incompatible", stuck.UpdateVer, ok)
+	}
+}
+
+func TestBuiltinOfficialPublicKeyEncoding(t *testing.T) {
+	if len(BuiltinOfficialPublicKey) != ed25519.PublicKeySize {
+		t.Fatalf("BuiltinOfficialPublicKey length = %d, want %d", len(BuiltinOfficialPublicKey), ed25519.PublicKeySize)
+	}
+	const wantBase64 = "Kov9uDxzwjU+kR2Bt5HGTYNRphFP3t7RRSq3VbUeC0A="
+	if got := base64.StdEncoding.EncodeToString(BuiltinOfficialPublicKey); got != wantBase64 {
+		t.Fatalf("BuiltinOfficialPublicKey base64 = %q, want %q", got, wantBase64)
+	}
+}

@@ -10,8 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base/terminal"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-
-	"github.com/nativeidea-dev/nativeidea/internal/vim"
 )
 
 func TestRound3EscapeReturnsFocusToEditorAcrossPopups(t *testing.T) {
@@ -217,69 +215,6 @@ func TestRound3KeymapPresetsShortcutsAndNoDeadBindings(t *testing.T) {
 	}
 }
 
-func TestRound3VimInsertModeGGAndInputIsolation(t *testing.T) {
-	app, w, input := vimRegisterEditorFixture(t, "hello\nworld")
-
-	// Enter Vim insert mode and type words containing "gg", "ge", and "g"+"shift+e" ("gE").
-	// None of these sequences may be intercepted by Vim's normal-mode sequence bindings.
-	app.Key("i")
-	app.WaitUntil(uiWait, func() bool { return w.active.Get().vimMode.Get() == "insert" })
-	for _, ch := range []string{"e", "g", "g", "space", "g", "e", "t", "space", "g", "shift+e", "space"} {
-		app.Key(ch)
-	}
-	// On real macOS, NSGo's macos/testsurface.go:874 passes unshifted k.chars ("e") in NSEvent for
-	// app.Key("shift+e"), so AppKit inserts "ge " while headless nsgotest inserts "gE ".
-	// Both confirm neither "g" nor "shift+e" was swallowed by Vim's "gE" sequence handler.
-	app.WaitUntil(uiWait, func() bool {
-		text := w.active.Get().text
-		return w.active.Get().vimMode.Get() == "insert" &&
-			(strings.HasPrefix(text, "egg get gE hello") || strings.HasPrefix(text, "egg get ge hello"))
-	})
-	// Also confirm literal "gE " text insertion works in insert mode before returning to normal mode.
-	app.Commit(input, "gE ")
-	app.WaitUntil(uiWait, func() bool {
-		text := w.active.Get().text
-		return strings.HasPrefix(text, "egg get gE gE hello") || strings.HasPrefix(text, "egg get ge gE hello")
-	})
-	app.Key("escape")
-	app.WaitUntil(uiWait, func() bool { return w.active.Get().vimMode.Get() == "normal" })
-
-	// Open Find bar in Vim normal mode and type Vim motion/delete keys ("h", "j", "k", "l", "x", "d").
-	// They MUST go into the Find input and NEVER mutate the editor buffer!
-	beforeText := w.active.Get().text
-	app.Key("meta+f")
-	app.WaitFor("id:editor-find.find", uiWait)
-	app.Type("id:editor-find.find", "hjklxd")
-	app.WaitUntil(uiWait, func() bool {
-		return w.active.Get().find.query.Get().Text == "hjklxd"
-	})
-	app.Post(func() {
-		if got := w.active.Get().text; got != beforeText {
-			t.Errorf("Vim keys bled from Find bar into editor: got %q, want %q", got, beforeText)
-		}
-	})
-	app.Key("Escape")
-	app.WaitForGone("id:editor-find.find", uiWait)
-
-	// Verify Search Everywhere modal also stays isolated from Vim single-key bindings.
-	app.Post(func() { w.runModifierAction("shift") })
-	app.WaitFor("id:find-action", uiWait)
-	app.Key("d")
-	app.Key("d")
-	app.Key("Escape")
-	app.WaitForGone("id:find-action", uiWait)
-	app.Post(func() {
-		if got := w.active.Get().text; got != beforeText {
-			t.Errorf("Vim keys bled from Search Everywhere into editor: got %q, want %q", got, beforeText)
-		}
-		// Ensure Vim is still enabled and ready.
-		if !w.vimSettings.Get().Enabled || w.active.Get().vimMode.Get() == "" {
-			t.Errorf("Vim state corrupted: enabled=%t mode=%q", w.vimSettings.Get().Enabled, w.active.Get().vimMode.Get())
-		}
-		_ = vim.DefaultSettings()
-	})
-}
-
 func TestRound3TerminalShortcutIsolation(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("uses a POSIX shell")
@@ -313,12 +248,6 @@ func TestRound3TerminalShortcutIsolation(t *testing.T) {
 	app.DoublePress("id:folder-entries >> text:main.go")
 	app.WaitFor("id:document-editor", uiWait)
 
-	// Enable Vim to verify Vim shortcuts never bleed into terminal either!
-	app.Post(func() {
-		s := vim.DefaultSettings()
-		s.Enabled = true
-		_ = w.vimSettings.Set(s)
-	})
 	beforeEditor := ""
 	app.Post(func() { beforeEditor = w.active.Get().text })
 

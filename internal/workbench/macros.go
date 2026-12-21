@@ -112,10 +112,6 @@ func (w *workbench) recordMacroEdit(source *buffer, before, after string) {
 	if recorder != nil && w.macroRecording.Get() && !w.macroPlayback && source.document == recorder.document && before != after {
 		recordMacroEditStep(recorder, before, after)
 	}
-	if source.vimInsertRecording && source.vimInsertRecorder != nil && !w.macroPlayback {
-		recordMacroEditStep(source.vimInsertRecorder, before, after)
-		source.vimInsertExpectSelection = true
-	}
 }
 
 func recordMacroEditStep(recorder *macroRecorder, before, after string) {
@@ -128,23 +124,9 @@ func recordMacroEditStep(recorder *macroRecorder, before, after string) {
 }
 
 func (w *workbench) recordMacroSelection(source *buffer, selections []editor.Selection) {
-	insertSelectionExpected := source.vimInsertExpectSelection
-	source.vimInsertExpectSelection = false
-	if source.vimInsertRecording && source.vimInsertRecorder != nil && !w.macroPlayback && !insertSelectionExpected && source.document == source.vimInsertRecorder.document && len(selections) > 0 {
-		index := workspace.IndexText(source.text)
-		selection := selections[len(selections)-1]
-		anchor := index.Offset(workspace.Position(selection.Anchor))
-		head := index.Offset(workspace.Position(selection.Head))
-		if anchor != source.vimInsertRecorder.anchor || head != source.vimInsertRecorder.anchor {
-			source.vimInsertReset = true
-		}
-	}
 	recorder := w.macroRecorder
 	if recorder != nil && w.macroRecording.Get() && !w.macroPlayback && source.document == recorder.document && len(selections) != 0 {
 		recordMacroSelectionStep(recorder, source, selections)
-	}
-	if source.vimInsertRecording && source.vimInsertRecorder != nil && !w.macroPlayback && !insertSelectionExpected && len(selections) != 0 {
-		recordMacroSelectionStep(source.vimInsertRecorder, source, selections)
 	}
 }
 

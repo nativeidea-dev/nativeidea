@@ -321,9 +321,10 @@ func (m *Manager) List() []PluginStatus {
 			HasBinary: mp.hasBinary,
 		}
 		if m.index != nil {
+			target := CurrentTargetName()
 			for _, rp := range m.index.Plugins {
 				if rp.ID == mp.state.ID {
-					if latest, ok := rp.LatestVersion(); ok && CompareVersions(latest.Version, mp.state.ActiveVersion) > 0 {
+					if latest, ok := rp.LatestCompatibleVersion(target, m.ideVersion); ok && CompareVersions(latest.Version, mp.state.ActiveVersion) > 0 {
 						ps.UpdateVer = latest.Version
 					}
 					break
@@ -420,6 +421,7 @@ func (m *Manager) ApplyRevocations(revoked RegistryRevocations) []RevokedEvent {
 func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version, githubMirror string) (PluginStatus, error) {
 	m.mu.RLock()
 	idx := m.index
+	ideVer := m.ideVersion
 	m.mu.RUnlock()
 	if idx == nil {
 		return PluginStatus{}, errors.New("plugins: marketplace index not loaded")
@@ -457,6 +459,9 @@ func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version,
 	_, art, err := chosenVer.SelectArtifact(CurrentTargetName())
 	if err != nil {
 		return PluginStatus{}, err
+	}
+	if !chosenVer.CompatibleWithIDE(ideVer) {
+		return PluginStatus{}, fmt.Errorf("%w: requires %s, current %s", ErrIncompatibleIDE, chosenVer.MinIDEVersion, ideVer)
 	}
 	if reason, revoked := idx.Revoked.IsRevoked(pluginID, art.SHA256); revoked {
 		return PluginStatus{}, fmt.Errorf("%w: %s", ErrPluginRevoked, reason)

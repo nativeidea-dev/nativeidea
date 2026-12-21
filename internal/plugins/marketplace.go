@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/nativeext"
@@ -57,6 +58,7 @@ type RegistryPlugin struct {
 	Description        string                  `json:"description"`
 	DescriptionLocales map[string]string       `json:"description_locales,omitempty"`
 	Category           string                  `json:"category"`
+	IconURL            string                  `json:"icon_url,omitempty"`
 	Homepage           string                  `json:"homepage,omitempty"`
 	Repository         string                  `json:"repository,omitempty"`
 	Downloads          int                     `json:"downloads,omitempty"`
@@ -105,6 +107,23 @@ func (p RegistryPlugin) LatestVersion() (RegistryPluginVersion, bool) {
 	return best, true
 }
 
+// LatestCompatibleVersion returns the highest semver version in p.Versions
+// that supports target (or "universal") and satisfies currentIDEVersion.
+func (p RegistryPlugin) LatestCompatibleVersion(target, currentIDEVersion string) (RegistryPluginVersion, bool) {
+	var best RegistryPluginVersion
+	found := false
+	for _, v := range p.Versions {
+		if !v.TargetSupported(target) || !v.CompatibleWithIDE(currentIDEVersion) {
+			continue
+		}
+		if !found || CompareVersions(v.Version, best.Version) > 0 {
+			best = v
+			found = true
+		}
+	}
+	return best, found
+}
+
 // SelectArtifact picks the artifact matching target (usually nativeext.CurrentTarget())
 // or falls back to "universal" for pure asset packs.
 func (v RegistryPluginVersion) SelectArtifact(target string) (string, RegistryArtifact, error) {
@@ -123,6 +142,11 @@ func (v RegistryPluginVersion) SelectArtifact(target string) (string, RegistryAr
 func (v RegistryPluginVersion) TargetSupported(target string) bool {
 	_, _, err := v.SelectArtifact(target)
 	return err == nil
+}
+
+// CompatibleWithIDE checks whether currentIDEVersion satisfies v.MinIDEVersion.
+func (v RegistryPluginVersion) CompatibleWithIDE(currentIDEVersion string) bool {
+	return ideVersionCompatible(v.MinIDEVersion, currentIDEVersion)
 }
 
 // PublisherTrustTier resolves the trust tier advertised by the index for publisher.
@@ -248,6 +272,14 @@ type FetchIndexResult struct {
 type MarketplaceClient struct {
 	CacheDir   string
 	HTTPClient *http.Client
+
+	// AllowTestLocalHTTP permits http:// and loopback (127.0.0.1 / ::1) icon URLs
+	// in unit tests only. Production always enforces https:// and rejects loopback,
+	// private, link-local, multicast, and unspecified icon targets.
+	AllowTestLocalHTTP bool
+
+	iconMu       sync.Mutex
+	iconInflight map[string]*iconFlight
 }
 
 // NewMarketplaceClient creates a MarketplaceClient caching under cacheDir.
@@ -256,8 +288,9 @@ func NewMarketplaceClient(cacheDir string, httpClient *http.Client) *Marketplace
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &MarketplaceClient{
-		CacheDir:   cacheDir,
-		HTTPClient: httpClient,
+		CacheDir:     cacheDir,
+		HTTPClient:   httpClient,
+		iconInflight: make(map[string]*iconFlight),
 	}
 }
 

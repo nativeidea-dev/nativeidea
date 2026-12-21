@@ -220,7 +220,6 @@ func (w *workbench) registerActions() actionCatalog {
 	actions = append(actions, w.formatActions(editableRequired)...)
 	actions = append(actions, w.liveTemplateActions(editorRequired, editableRequired)...)
 	actions = append(actions, w.macroActions(editorRequired, editableRequired)...)
-	actions = append(actions, w.vimActions()...)
 	actions = append(actions, w.semanticSearchActions(projectRequired)...)
 	actions = append(actions, w.goProblemsAction(projectRequired))
 	actions = append(actions, w.terminalActions(projectRequired)...)

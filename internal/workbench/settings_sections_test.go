@@ -45,10 +45,12 @@ func TestSettingsEditorNavigationOrderAndPostfixNesting(t *testing.T) {
 		fileTypesSettingsPage,
 		inlayHintsSettingsPage,
 		todoSettingsID,
-		vimSettingsPage,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("Editor settings pages = %v, want %v", got, want)
+	}
+	if find(editor.Children, "editor.vim") != nil {
+		t.Fatal("Static built-in Vim page appeared in Settings > Editor navigation")
 	}
 	if find(editor.Children, macrosSettingsPage) != nil {
 		t.Fatal("Macros appeared in the Settings > Editor navigation")

@@ -27,7 +27,6 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/settingsync"
 	"github.com/nativeidea-dev/nativeidea/internal/spelling"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
-	"github.com/nativeidea-dev/nativeidea/internal/vim"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -77,32 +76,6 @@ type buffer struct {
 	caret                    *core.Signal[baseeditor.Position]
 	composing                *core.Signal[bool]
 	editorFocus              *core.Signal[bool]
-	vimMode                  *core.Signal[string]
-	vimPending               string
-	vimRegisterInput         *core.Signal[bool]
-	vimRegister              string
-	vimKeySequence           uint64
-	vimInsertRecording       bool
-	vimInsertText            string
-	vimInsertOrigin          int
-	vimInsertInvalid         bool
-	vimInsertReset           bool
-	vimInsertExpectSelection bool
-	vimInsertRecorder        *macroRecorder
-	vimMacroPending          bool
-	vimMacroRegister         string
-	vimSearchActive          *core.Signal[bool]
-	vimSearchText            *core.Signal[string]
-	vimSearchError           *core.Signal[string]
-	vimSearchDirection       int
-	vimSearchCurrent         int
-	vimSearchRef             core.Ref
-	vimExActive              *core.Signal[bool]
-	vimExText                *core.Signal[string]
-	vimExError               *core.Signal[string]
-	vimExRef                 core.Ref
-	vimVisualAnchor          baseeditor.Position
-	vimVisualHead            baseeditor.Position
 	smartPairs               []smartPair
 	pinned                   *core.Signal[bool]
 	preview                  *core.Signal[bool]
@@ -197,11 +170,6 @@ type workbench struct {
 	fileAndCodeTemplatesSettings *core.Persisted[fileandcodetemplates.PersistentSettings]
 	liveTemplatesSettings        *core.Persisted[livetemplates.PersistentSettings]
 	postfixSettings              *core.Persisted[postfix.Settings]
-	vimSettings                  *core.Persisted[vim.Settings]
-	vimRegisters                 vim.Registers
-	vimInsertSteps               []macros.Step
-	vimRC                        *core.Signal[vim.RCStatus]
-	vimRCGeneration              uint64
 	autoImportPreferences        *core.Persisted[autoImportPreferences]
 	completionPreferences        *core.Persisted[completionPreferences]
 	editorAppearancePreferences  *core.Persisted[editorAppearancePreferences]
@@ -654,8 +622,6 @@ func newWorkbench(cx *core.Scope) *workbench {
 		}, core.PersistOptions{}),
 		liveTemplatesSettings:       core.NewPersisted(cx, "editor.liveTemplates.v1", livetemplates.DefaultSettings(), core.PersistOptions{}),
 		postfixSettings:             core.NewPersisted(cx, "editor.postfix.v1", postfix.DefaultSettings(), core.PersistOptions{}),
-		vimSettings:                 core.NewPersisted(cx, "editor.vim.v1", vim.DefaultSettings(), core.PersistOptions{}),
-		vimRC:                       core.NewSignalFunc(cx, vim.RCStatus{}, vim.EqualRCStatus),
 		macroSettings:               core.NewPersisted(cx, "editor.macros.v1", macros.Settings{}, core.PersistOptions{}),
 		macroRecording:              core.NewSignal(cx, false),
 		autoImportPreferences:       core.NewPersisted(cx, "autoImportPreferences", autoImportPreferences{}, core.PersistOptions{}),
@@ -781,9 +747,6 @@ func newWorkbench(cx *core.Scope) *workbench {
 			w.refreshWSLDistros()
 		}
 	})
-	if w.vimSettings.Get().Enabled {
-		w.reloadVimRC()
-	}
 	popupMenuKey.Provide(cx, w.contextMenu)
 	cx.Effect(func() {
 		w.project.Get()

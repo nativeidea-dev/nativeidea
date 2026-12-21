@@ -15,7 +15,6 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/livetemplates"
 	"github.com/nativeidea-dev/nativeidea/internal/macros"
 	"github.com/nativeidea-dev/nativeidea/internal/postfix"
-	"github.com/nativeidea-dev/nativeidea/internal/vim"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -560,9 +559,6 @@ func (d *settingsDialog) pageReset() settingsReset {
 	case keymapSettingsPage:
 		return settingsReset{pending: func() bool { return !maps.Equal(d.keymap.Get(), d.savedKeymap) },
 			discard: func() { d.keymap.Set(d.savedKeymap) }}
-	case vimSettingsPage:
-		return settingsReset{pending: func() bool { return !vim.EqualSettings(d.vim.Get(), d.savedVim) },
-			discard: func() { d.vim.Set(vim.CloneSettings(d.savedVim)) }}
 	case fileTypesSettingsPage:
 		return combinedSettingsReset(settingsFieldReset(d.fileTypes, &d.savedFileTypes, func(p *filetypes.Settings) *filetypes.Settings { return p }),
 			settingsReset{pending: func() bool { return !slices.Equal(d.associated.Get(), d.savedAssociated) },
