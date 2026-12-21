@@ -1,12 +1,10 @@
 package workbench
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -141,96 +139,25 @@ func (w *workbench) flutterDartSettingsView(cx *core.Scope, d *settingsDialog) c
 	discoveredFlutter := core.NewSignalFunc(cx, []workspace.FlutterSDKCandidate(nil), func(a, b []workspace.FlutterSDKCandidate) bool {
 		return slices.Equal(a, b)
 	})
-	discoveredDart := core.NewSignalFunc(cx, []workspace.DartSDKCandidate(nil), func(a, b []workspace.DartSDKCandidate) bool {
-		return slices.Equal(a, b)
-	})
 	projectHints := core.NewSignal(cx, workspace.FlutterDartProjectHints{})
+	var hintFolder *workspace.Folder
+	if tree := w.project.Get(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
+		hintFolder = tree.root
+	}
 	go func() {
 		flutters := workspace.DiscoverFlutterSDKs(d.projectRoot, "")
-		darts := workspace.DiscoverDartSDKs(d.projectRoot, "", "")
 		var hints workspace.FlutterDartProjectHints
-		if tree := w.project.GetUntracked(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
-			hints = tree.root.ReadFlutterDartProjectHints()
+		if hintFolder != nil {
+			hints = hintFolder.ReadFlutterDartProjectHints()
 		}
 		cx.Post(func() {
 			if w.settings != d {
 				return
 			}
 			discoveredFlutter.Set(flutters)
-			discoveredDart.Set(darts)
 			projectHints.Set(hints)
 		})
 	}()
-
-	type probeResult struct {
-		text string
-		bad  bool
-	}
-	status := core.NewSignal(cx, probeResult{})
-	validating := core.NewSignal(cx, false)
-	var cancelProbe context.CancelFunc
-	var probeRequest uint64
-	stopProbe := func() {
-		probeRequest++
-		if cancelProbe != nil {
-			cancelProbe()
-			cancelProbe = nil
-		}
-	}
-	cx.Cleanup(stopProbe)
-
-	cx.Effect(func() {
-		d.flutterDart.Get()
-		stopProbe()
-		validating.Set(false)
-	})
-
-	validate := func() {
-		tree := w.project.Get()
-		if tree == nil || tree.root == nil || (d.projectRoot != "" && tree.root.Path != d.projectRoot) {
-			status.Set(probeResult{text: tr.RequiresProject(), bad: true})
-			return
-		}
-		if !tree.trusted.Get() || tree.root.RequireTrust() != nil {
-			status.Set(probeResult{text: tr.ProjectRestricted(), bad: true})
-			return
-		}
-		prefs := preferences()
-		ctx, finish := context.WithTimeout(cx.Context(), 10*time.Second)
-		stopProbe()
-		req := probeRequest
-		cancelProbe = finish
-		validating.Set(true)
-		status.Set(probeResult{})
-		folder := tree.root
-		go func() {
-			defer finish()
-			info, err := folder.ProbeFlutterDartSDK(ctx, prefs)
-			cx.Post(func() {
-				if req != probeRequest || w.settings != d {
-					return
-				}
-				cancelProbe = nil
-				validating.Set(false)
-				if err != nil {
-					status.Set(probeResult{text: w.reason(err), bad: true})
-					return
-				}
-				var parts []string
-				if info.FlutterVersion != "" {
-					ver := info.FlutterVersion
-					if info.FlutterChannel != "" {
-						ver += " (" + info.FlutterChannel + ")"
-					}
-					parts = append(parts, tr.SettingsFlutterDetectedVersion(ver))
-				}
-				if info.DartVersion != "" {
-					parts = append(parts, tr.SettingsDartDetectedVersion(info.DartVersion))
-				}
-				status.Set(probeResult{text: strings.Join(parts, " • ")})
-			})
-		}()
-	}
 
 	var scope core.Node
 	if d.projectRoot != "" {
@@ -276,12 +203,6 @@ func (w *workbench) flutterDartSettingsView(cx *core.Scope, d *settingsDialog) c
 			Children: children}
 	}
 
-	validateBtn := ui.Button{
-		TestID: "settings.flutterDart.validate", TextFunc: tr.SettingsFlutterDartValidate, Variant: ui.ButtonOutline,
-		Style:    core.Style{Height: core.Pt(28), MinWidth: core.Pt(76), CornerRadius: 4, FlexShrink: core.NoShrink},
-		Disabled: func() bool { return validating.Get() || d.busy.Get() }, OnPress: validate,
-	}
-
 	discoveredFlutterRow := core.Dynamic(func(cx *core.Scope) core.Node {
 		items := discoveredFlutter.Get()
 		if len(items) == 0 {
@@ -321,35 +242,6 @@ func (w *workbench) flutterDartSettingsView(cx *core.Scope, d *settingsDialog) c
 		return fieldRow(tr.SettingsFlutterDiscovered, picker, nil)
 	})
 
-	discoveredDartRow := core.Dynamic(func(cx *core.Scope) core.Node {
-		items := discoveredDart.Get()
-		if len(items) == 0 {
-			return nil
-		}
-		options := make([]runConfigOption[string], 0, len(items)+1)
-		options = append(options, runConfigOption[string]{value: "", label: tr.SettingsAutomatic})
-		for _, item := range items {
-			item := item
-			options = append(options, runConfigOption[string]{
-				value: item.Path,
-				label: func() string { return fmt.Sprintf("%s (%s)", item.Path, item.Source) },
-			})
-		}
-		picker := runConfigSelect(cx, "settings.flutterDart.discoveredDart", tr.SettingsDartDiscovered,
-			func() string {
-				current := preferences().DartSDKPath
-				for _, item := range items {
-					if item.Path == current {
-						return current
-					}
-				}
-				return ""
-			},
-			func(val string) { change(func(p *workspace.FlutterDartSettings) { p.DartSDKPath = val }) },
-			options...)
-		return fieldRow(tr.SettingsDartDiscovered, picker, nil)
-	})
-
 	hintText := func() string {
 		h := projectHints.Get()
 		if !h.HasPubspec && h.FVMVersion == "" {
@@ -385,89 +277,15 @@ func (w *workbench) flutterDartSettingsView(cx *core.Scope, d *settingsDialog) c
 		}
 	}}
 
-	statusNode := core.Show{When: func() bool { return status.Get().text != "" }, Then: func(cx *core.Scope) core.Node {
-		return core.Text{
-			TestID:      "settings.flutterDart.status",
-			Role:        core.RoleStatus,
-			ContentFunc: func() string { return status.Get().text },
-			Style:       core.Style{FontSize: labelSize},
-			StyleFunc: func() core.Style {
-				if status.Get().bad {
-					return core.Style{Color: role(cx, "danger")()}
-				}
-				return core.Style{Color: role(cx, "success")()}
-			},
-		}
-	}}
-
-	enableDart := settingsCheckbox(cx, "settings.flutterDart.enableDart", tr.SettingsFlutterDartEnableDart,
-		func() bool { return preferences().EnableDartSupport },
-		func(on bool) { change(func(p *workspace.FlutterDartSettings) { p.EnableDartSupport = on }) })
-	dartDisabled := func() bool { return !preferences().EnableDartSupport }
-
-	analysisServer := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.flutterDart.analysisServer", tr.SettingsDartAnalysisServerEnable,
-			func() bool { return preferences().AnalysisServerEnabled },
-			func(on bool) { change(func(p *workspace.FlutterDartSettings) { p.AnalysisServerEnabled = on }) }),
-		dartDisabled)
-
-	analysisArgs := core.Input{
-		TestID: "settings.flutterDart.analysisArgs", LabelFunc: tr.SettingsDartAnalysisServerArgs,
-		PlaceholderFunc: tr.SettingsDartAnalysisServerArgsPlaceholder, NoAutoCorrect: true,
-		Value:     func() string { return preferences().AnalysisServerArgs },
-		OnChange:  func(s string) { change(func(p *workspace.FlutterDartSettings) { p.AnalysisServerArgs = s }) },
-		Style:     core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, MinWidth: core.Pt(180), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-	}
-
-	// Cleanly reuse the existing Dart closing-labels preference stored in inlayHintPreferences.
-	closingLabels := settingsCheckboxHint(cx,
-		settingsDependentCheckbox(cx,
-			settingsCheckbox(cx, "settings.flutterDart.closingLabels", tr.SettingsDartShowClosingLabels,
-				func() bool { return d.inlayHints.Get().ClosingLabels },
-				func(on bool) { d.updateInlayHints(func(p *inlayHintPreferences) { p.ClosingLabels = on }) }),
-			dartDisabled),
-		tr.SettingsDartClosingLabelsHint)
-
-	pubGetOnChange := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.flutterDart.pubGetOnChange", tr.SettingsDartPubGetOnChange,
-			func() bool { return preferences().PubGetOnPubspecChange },
-			func(on bool) { change(func(p *workspace.FlutterDartSettings) { p.PubGetOnPubspecChange = on }) }),
-		dartDisabled)
-	pubOffline := settingsDependentCheckbox(cx,
-		settingsCheckbox(cx, "settings.flutterDart.pubOffline", tr.SettingsDartPubOffline,
-			func() bool { return preferences().PubOffline },
-			func(on bool) { change(func(p *workspace.FlutterDartSettings) { p.PubOffline = on }) }),
-		dartDisabled)
-
-	heading := settingsSectionTitle(cx, tr.SettingsFlutterDartSDKs)
-	heading.Style.Margin.Top = 1
 	return settingsPageWithHeader(flutterDartSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsFlutterDart),
-		enableDart,
-		projectHintNode,
-		heading,
 		discoveredFlutterRow,
 		fieldRow(tr.SettingsFlutterSDKPath,
 			dirControl("flutterSDK", tr.SettingsFlutterSDKPath, tr.SettingsFlutterSDKPlaceholder,
 				func() string { return preferences().FlutterSDKPath },
 				func(s string) { change(func(p *workspace.FlutterDartSettings) { p.FlutterSDKPath = s }) },
 				tr.SettingsFlutterChooseSDK),
-			nil),
-		discoveredDartRow,
-		fieldRow(tr.SettingsDartSDKPath,
-			dirControl("dartSDK", tr.SettingsDartSDKPath, tr.SettingsDartSDKPlaceholder,
-				func() string { return preferences().DartSDKPath },
-				func(s string) { change(func(p *workspace.FlutterDartSettings) { p.DartSDKPath = s }) },
-				tr.SettingsDartChooseSDK, validateBtn),
-			statusNode),
-		settingsSectionTitle(cx, tr.SettingsDartAnalysisSection),
-		analysisServer,
-		fieldRow(tr.SettingsDartAnalysisServerArgs, analysisArgs, nil),
-		closingLabels,
-		settingsSectionTitle(cx, tr.SettingsDartPubSection),
-		pubGetOnChange,
-		pubOffline,
+			projectHintNode),
 	)
 }
 

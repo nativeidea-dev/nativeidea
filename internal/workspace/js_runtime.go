@@ -39,6 +39,7 @@ type JSRuntimeSettings struct {
 	RuntimePath        string
 	PackageManager     string
 	PackageManagerPath string
+	RunTarget          string
 }
 
 // JSDetectedRuntime describes a discovered or validated JavaScript runtime binary.
@@ -89,6 +90,7 @@ func NormalizeJSRuntimeSettings(s JSRuntimeSettings) JSRuntimeSettings {
 		s.PackageManager = JSPackageManagerAuto
 	}
 	s.PackageManagerPath = strings.TrimSpace(s.PackageManagerPath)
+	s.RunTarget = strings.TrimSpace(s.RunTarget)
 	return s
 }
 

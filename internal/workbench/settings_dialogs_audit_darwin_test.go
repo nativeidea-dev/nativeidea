@@ -168,7 +168,7 @@ func TestAuditSettingsDialogsAndWelcomeMacOS(t *testing.T) {
 			{mavenSettingsPage, "id:settings.maven.global", "settings-build-maven.png"},
 			{languageServersSettingsPage, "id:settings.languageServers.addCustom", "settings-language-servers.png"},
 			{goSettingsPage, "id:settings.go.global", "settings-go.png"},
-			{pythonSettingsPage, "id:settings.python.manageInterpreters", "settings-python.png"},
+			{pythonDependenciesSettingsPage, "id:settings.python.manageInterpreters", "settings-python.png"},
 			{rustSettingsPage, "id:settings.rust.global", "settings-rust.png"},
 			{terminalSettingsPage, "id:settings.terminal.environment", "settings-terminal.png"},
 			{updatesSettingsPage, "id:settings.updates.checkNow", "settings-updates.png"},

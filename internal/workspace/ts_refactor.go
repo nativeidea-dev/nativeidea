@@ -15,33 +15,50 @@ import (
 // TypeScriptCodeStyle holds TypeScript / JavaScript code-style preferences
 // (semicolons, quote style, and spacing).
 type TypeScriptCodeStyle struct {
-	UseSemicolons            bool   `json:"useSemicolons"`
-	QuoteStyle               string `json:"quoteStyle"` // "double" or "single"
-	SpacesWithinBraces       bool   `json:"spacesWithinBraces"`
-	SpaceBeforeFunctionParen bool   `json:"spaceBeforeFunctionParen"`
-	SpaceAfterComma          bool   `json:"spaceAfterComma"`
-	SpacesAroundOperators    bool   `json:"spacesAroundOperators"`
+	UseSemicolons               bool   `json:"useSemicolons"`
+	QuoteStyle                  string `json:"quoteStyle"` // "double" or "single"
+	SpacesWithinBraces          bool   `json:"spacesWithinBraces"`
+	SpaceBeforeFunctionParen    bool   `json:"spaceBeforeFunctionParen"`
+	SpaceAfterComma             bool   `json:"spaceAfterComma"`
+	SpacesAroundOperators       bool   `json:"spacesAroundOperators"`
+	ImportModuleSpecifier       string `json:"importModuleSpecifier,omitempty"`       // "shortest", "relative", "non-relative"
+	ImportModuleSpecifierEnding string `json:"importModuleSpecifierEnding,omitempty"` // "auto", "minimal", "index", "js"
+	AutoImportFileExclude       string `json:"autoImportFileExclude,omitempty"`       // semicolon-separated globs
 }
 
 // DefaultTypeScriptCodeStyle returns the standard TypeScript code style defaults.
 func DefaultTypeScriptCodeStyle() TypeScriptCodeStyle {
 	return TypeScriptCodeStyle{
-		UseSemicolons:            true,
-		QuoteStyle:               "double",
-		SpacesWithinBraces:       true,
-		SpaceBeforeFunctionParen: false,
-		SpaceAfterComma:          true,
-		SpacesAroundOperators:    true,
+		UseSemicolons:               true,
+		QuoteStyle:                  "double",
+		SpacesWithinBraces:          true,
+		SpaceBeforeFunctionParen:    false,
+		SpaceAfterComma:             true,
+		SpacesAroundOperators:       true,
+		ImportModuleSpecifier:       "shortest",
+		ImportModuleSpecifierEnding: "auto",
 	}
 }
 
-// NormalizeTypeScriptCodeStyle canonicalizes quote style values.
+// NormalizeTypeScriptCodeStyle canonicalizes quote style and import preference values.
 func NormalizeTypeScriptCodeStyle(s TypeScriptCodeStyle) TypeScriptCodeStyle {
 	switch strings.ToLower(strings.TrimSpace(s.QuoteStyle)) {
 	case "single":
 		s.QuoteStyle = "single"
 	default:
 		s.QuoteStyle = "double"
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ImportModuleSpecifier)) {
+	case "relative", "non-relative":
+		s.ImportModuleSpecifier = strings.ToLower(strings.TrimSpace(s.ImportModuleSpecifier))
+	default:
+		s.ImportModuleSpecifier = "shortest"
+	}
+	switch strings.ToLower(strings.TrimSpace(s.ImportModuleSpecifierEnding)) {
+	case "minimal", "index", "js":
+		s.ImportModuleSpecifierEnding = strings.ToLower(strings.TrimSpace(s.ImportModuleSpecifierEnding))
+	default:
+		s.ImportModuleSpecifierEnding = "auto"
 	}
 	return s
 }

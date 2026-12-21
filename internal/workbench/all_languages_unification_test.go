@@ -509,12 +509,10 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell stub scripts require a Unix-like host")
 	}
-	// Verify EN + zh-Hans Settings Search for all three new pages.
+	// Verify EN + zh-Hans Settings Search for Swift (C/C++ and Kotlin hidden pages are removed from search).
 	for _, tc := range []struct {
 		queryEN, queryZH, pageID, zhLabel string
 	}{
-		{"clangd", "clangd", cppSettingsPage, "C / C++"},
-		{"ktfmt", "Kotlin", kotlinSettingsPage, "Kotlin"},
 		{"sourcekit-lsp", "Swift", swiftSettingsPage, "Swift"},
 	} {
 		enItems := settingsSections(locales.In("en"), tc.queryEN, true, fileIconThemeSettings{}, actionCatalog{})
@@ -540,10 +538,24 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	skBin := writeFakeToolScript(t, binDir, "sourcekit-lsp", `echo "sourcekit-lsp 6.0.3"`)
 	swFmtBin := writeFakeToolScript(t, binDir, "swift-format", `echo "swift-format 6.0.3"`)
 
-	app := startLocalProject(t, root)
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1120, 760))
+	app.WaitFor("id:folder-entries", uiWait)
+
+	openDirect := func(pageID string) *nsgotest.Surface {
+		app.Post(func() { w.showSettingsPage(pageID) })
+		return app.Surface("id:settings.window")
+	}
 
 	// 1. C / C++ Settings: detect, Reset, Apply, Reopen, and Open CMake Settings link.
-	settings := openSettingsSearchResult(t, app, "clangd", "C / C++")
+	settings := openDirect(cppSettingsPage)
 	settings.WaitFor("id:languages.cpp", uiWait)
 	settings.Type("id:settings.cpp.clangdPath", clangdBin)
 	settings.Type("id:settings.cpp.clangFormatPath", clangFmtBin)
@@ -567,7 +579,7 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	waitSettingsWindowClosed(app)
 
 	// Reopen and verify C++ persisted.
-	settings = openSettingsSearchResult(t, app, "clangd", "C / C++")
+	settings = openDirect(cppSettingsPage)
 	settings.WaitFor("id:languages.cpp", uiWait)
 	if got := settings.Find("id:settings.cpp.clangdPath").Text; got != clangdBin {
 		t.Fatalf("reopened clangdPath = %q, want %q", got, clangdBin)
@@ -576,7 +588,7 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	waitSettingsWindowClosed(app)
 
 	// 2. Kotlin Settings: detect, Apply, Cancel/Reopen persistence.
-	settings = openSettingsSearchResult(t, app, "ktfmt", "Kotlin")
+	settings = openDirect(kotlinSettingsPage)
 	settings.WaitFor("id:languages.kotlin", uiWait)
 	settings.Type("id:settings.kotlin.serverPath", ktLSPBin)
 	settings.Type("id:settings.kotlin.formatterPath", ktfmtBin)
@@ -585,7 +597,7 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
-	settings = openSettingsSearchResult(t, app, "ktfmt", "Kotlin")
+	settings = openDirect(kotlinSettingsPage)
 	settings.WaitFor("id:languages.kotlin", uiWait)
 	if got := settings.Find("id:settings.kotlin.serverPath").Text; got != ktLSPBin {
 		t.Fatalf("reopened Kotlin serverPath = %q, want %q", got, ktLSPBin)
@@ -593,20 +605,21 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 
-	// 3. Swift Settings: detect, Apply, Reopen persistence.
-	settings = openSettingsSearchResult(t, app, "sourcekit-lsp", "Swift")
+	// 3. Swift Settings: aligned Xcode toolchain path, Apply, Reopen persistence.
+	_ = skBin
+	_ = swFmtBin
+	xcodeDir := t.TempDir()
+	settings = openSettingsSearchResult(t, app, "Xcode", "Swift")
 	settings.WaitFor("id:languages.swift", uiWait)
-	settings.Type("id:settings.swift.sourceKitPath", skBin)
-	settings.Type("id:settings.swift.swiftFormatPath", swFmtBin)
-	settings.Press("id:settings.swift.detect")
-	waitTextContains(t, settings, "id:settings.swift.status", "sourcekit-lsp 6.0.3")
+	settings.WaitFor("id:settings.swift.toolchainPath", uiWait)
+	settings.Type("id:settings.swift.toolchainPath", xcodeDir)
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
-	settings = openSettingsSearchResult(t, app, "sourcekit-lsp", "Swift")
+	settings = openSettingsSearchResult(t, app, "Xcode", "Swift")
 	settings.WaitFor("id:languages.swift", uiWait)
-	if got := settings.Find("id:settings.swift.sourceKitPath").Text; got != skBin {
-		t.Fatalf("reopened Swift sourceKitPath = %q, want %q", got, skBin)
+	if got := settings.Find("id:settings.swift.toolchainPath").Text; got != xcodeDir {
+		t.Fatalf("reopened Swift toolchainPath = %q, want %q", got, xcodeDir)
 	}
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)

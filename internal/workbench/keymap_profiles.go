@@ -25,6 +25,8 @@ const (
 	keymapVisualStudioWindows = "visual-studio-windows"
 	keymapReSharperMacOS      = "resharper-macos"
 	keymapReSharperWindows    = "resharper-windows"
+	keymapNetBeansMacOS       = "netbeans-macos"
+	keymapNetBeansWindows     = "netbeans-windows"
 )
 
 type keymapCustomProfile struct {
@@ -147,7 +149,8 @@ func knownKeymapProfile(profile string) bool {
 		keymapVSCodeMacOS, keymapVSCodeWindows,
 		keymapEclipseMacOS, keymapEclipseWindows,
 		keymapVisualStudioMacOS, keymapVisualStudioWindows,
-		keymapReSharperMacOS, keymapReSharperWindows:
+		keymapReSharperMacOS, keymapReSharperWindows,
+		keymapNetBeansMacOS, keymapNetBeansWindows:
 		return true
 	default:
 		return false
@@ -171,7 +174,7 @@ func keymapProfileShortcuts(profile, action string) ([]string, bool) {
 		}
 	}
 	if profile == keymapIntelliJMacOS || profile == keymapVSCodeMacOS || profile == keymapEclipseMacOS ||
-		profile == keymapVisualStudioMacOS || profile == keymapReSharperMacOS {
+		profile == keymapVisualStudioMacOS || profile == keymapReSharperMacOS || profile == keymapNetBeansMacOS {
 		keys = slices.Clone(keys)
 		for i, key := range keys {
 			keys[i] = strings.ReplaceAll(key, "mod+", "meta+")

@@ -50,8 +50,9 @@ func TestAllLanguagesSettingsAndActionsOnSaveNativeMacOS(t *testing.T) {
 	})
 	app.WaitFor("id:folder-entries >> text:main.cpp", uiWait)
 
-	// 1. Open C/C++ Settings in a real macOS Settings window, configure clangd & clang-format, verify CMake link, Apply.
-	settings := openSettingsSearchResult(t, app, "clangd", "C / C++")
+	// 1. Open C/C++ Settings directly in a real macOS Settings window, configure clangd & clang-format, verify CMake link, Apply.
+	app.Post(func() { w.showSettingsPage(cppSettingsPage) })
+	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:languages.cpp", uiWait)
 	settings.Type("id:settings.cpp.clangdPath", clangdStub)
 	settings.Type("id:settings.cpp.clangFormatPath", clangFmtStub)
@@ -64,8 +65,9 @@ func TestAllLanguagesSettingsAndActionsOnSaveNativeMacOS(t *testing.T) {
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 
-	// 2. Open Kotlin Settings in macOS native window and Apply.
-	settings = openSettingsSearchResult(t, app, "ktfmt", "Kotlin")
+	// 2. Open Kotlin Settings directly in macOS native window and Apply.
+	app.Post(func() { w.showSettingsPage(kotlinSettingsPage) })
+	settings = app.Surface("id:settings.window")
 	settings.WaitFor("id:languages.kotlin", uiWait)
 	settings.Type("id:settings.kotlin.serverPath", ktLSPStub)
 	settings.Press("id:settings.ok")

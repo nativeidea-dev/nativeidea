@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ const (
 	runTargetSSH     = workspace.RunTargetSSH
 	runTargetDocker  = workspace.RunTargetDocker
 	runTargetCompose = workspace.RunTargetCompose
+	runTargetWSL     = workspace.RunTargetWSL
 )
 
 func defaultRunTargetsSettings() runTargetsSettings {
@@ -94,6 +96,15 @@ func (w *workbench) applyRunTargetsSettings(d *settingsDialog) error {
 	next.Project = cloneRunTargetSet(next.Project)
 	if !next.dirty(saved) {
 		return nil
+	}
+	for _, list := range [][]runTarget{next.Global.Targets, next.Project.Targets} {
+		for _, target := range list {
+			if target.Kind == runTargetWSL && strings.TrimSpace(target.WSLDistro) != "" {
+				if err := workspace.ValidateWSLDistroName(strings.TrimSpace(target.WSLDistro)); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	settings := cloneRunTargetsSettings(w.runTargets.Get())
 	if !reflect.DeepEqual(next.Global, saved.Global) {
@@ -398,13 +409,18 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 	typePicker := func() core.Node {
 		labels := []func() string{tr.SettingsRunTargetsSSH, tr.SettingsRunTargetsDocker, tr.SettingsRunTargetsCompose}
 		values := []runTargetKind{runTargetSSH, runTargetDocker, runTargetCompose}
+		curTarget, hasCur := current()
+		if runtime.GOOS == "windows" || (hasCur && curTarget.Kind == runTargetWSL) {
+			labels = append(labels, tr.SettingsRunTargetsWSL)
+			values = append(values, runTargetWSL)
+		}
 		return labeledField(142, settingsLabelWithColon(cx, tr.SettingsRunTargetsType), w.welcomeSelect(cx, welcomePicker{id: prefix + "type", label: tr.SettingsRunTargetsType, options: labels,
 			selected: func() int {
 				target, ok := current()
 				if !ok {
 					return 0
 				}
-				return slices.Index(values, target.Kind)
+				return max(0, slices.Index(values, target.Kind))
 			}, choose: func(at int) {
 				flushTextDrafts()
 				updateCurrent(func(target *runTarget) { target.Kind = values[at] })
@@ -431,14 +447,74 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 				}, func(id string) {
 					updateCurrent(func(target *runTarget) { target.SSHProfileID = id })
 				})
+			sshProjectInput := core.Input{
+				TestID: prefix + "projectFolder", LabelFunc: tr.SettingsRunTargetsProjectFolder, NoAutoCorrect: true,
+				Value: func() string {
+					t, ok := current()
+					if !ok {
+						return ""
+					}
+					return getTextDraft(t, "projectFolder", func(rt runTarget) string { return rt.ProjectRoot }, func(rt *runTarget, v string) { rt.ProjectRoot = v }).value.Get()
+				},
+				OnChange: func(value string) {
+					if t, ok := current(); ok {
+						dr := getTextDraft(t, "projectFolder", func(rt runTarget) string { return rt.ProjectRoot }, func(rt *runTarget, v string) { rt.ProjectRoot = v })
+						dr.value.Set(value)
+						dr.dirty.Set(true)
+						if d.runTargetsDraftRevision != nil {
+							d.runTargetsDraftRevision.Update(func(rev uint64) uint64 { return rev + 1 })
+						}
+						if d.runTargetsDraftDirty != nil {
+							d.runTargetsDraftDirty.Set(true)
+						}
+					}
+				},
+				Style:     core.Style{Height: core.Pt(28), FlexGrow: 1, Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
+				StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+			}
+			sshProjectField := settingsLanguageRow(settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsRunTargetsProjectFolder)),
+				core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
+					sshProjectInput,
+					core.Text{ContentFunc: tr.SettingsRunTargetsProjectFolderHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{TestID: prefix + "projectFolder.remoteNote", ContentFunc: tr.SettingsRunTargetsSSHRemotePathNote, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				}})
 			fields = append(fields,
 				labeledField(142, settingsLabelWithColon(cx, tr.SettingsRunTargetsSSHProfile), profilePicker),
 				core.Show{When: func() bool { current, ok := current(); return ok && current.SSHProfileID == "" }, Then: func(cx *core.Scope) core.Node {
 					return textFieldHint("sshConfiguration", tr.SettingsRunTargetsSSHConfiguration, nil, tr.SettingsRunTargetsSSHConfigurationHint,
 						func(target runTarget) string { return target.SSHConfig }, func(target *runTarget, value string) { target.SSHConfig = value })
 				}},
-				textFieldHint("projectFolder", tr.SettingsRunTargetsProjectFolder, nil, tr.SettingsRunTargetsProjectFolderHint, func(target runTarget) string { return target.ProjectRoot }, func(target *runTarget, value string) { target.ProjectRoot = value }),
+				sshProjectField,
 				checkbox("syncBeforeRun", tr.SettingsRunTargetsUploadBeforeRun, func(target runTarget) bool { return target.SyncBeforeRun }, func(target *runTarget, value bool) { target.SyncBeforeRun = value }),
+			)
+		} else if target.Kind == runTargetWSL {
+			wslDistroError := core.Show{
+				When: func() bool {
+					t, ok := current()
+					if !ok {
+						return false
+					}
+					val := strings.TrimSpace(getTextDraft(t, "wslDistro", func(rt runTarget) string { return rt.WSLDistro }, func(rt *runTarget, v string) { rt.WSLDistro = v }).value.Get())
+					return val != "" && workspace.ValidateWSLDistroName(val) != nil
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      prefix + "wslDistro.error",
+						Role:        core.RoleStatus,
+						ContentFunc: tr.SettingsRunTargetsWSLDistroInvalid,
+						Style:       core.Style{FontSize: labelSize},
+						StyleFunc:   ui.Colored(role(cx, "danger")),
+					}
+				},
+			}
+			fields = append(fields,
+				textField("wslDistro", tr.SettingsRunTargetsWSLDistro, func() string { return "Ubuntu" },
+					func(target runTarget) string { return target.WSLDistro },
+					func(target *runTarget, value string) { target.WSLDistro = value }),
+				wslDistroError,
+				textFieldHint("wslProjectFolder", tr.SettingsRunTargetsWSLProjectFolder, func() string { return "/mnt/c/…" }, tr.SettingsRunTargetsWSLProjectFolderHint,
+					func(target runTarget) string { return target.ProjectRoot },
+					func(target *runTarget, value string) { target.ProjectRoot = value }),
 			)
 		} else {
 			fields = append(fields, core.Text{ContentFunc: tr.SettingsRunTargetsDockerContextHint,
@@ -478,6 +554,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 			textField("python", tr.SettingsRunTargetsPython, func() string { return "python3" }, func(target runTarget) string { return target.Python }, func(target *runTarget, value string) { target.Python = value }),
 			textField("node", tr.SettingsRunTargetsNode, func() string { return "node" }, func(target runTarget) string { return target.Node }, func(target *runTarget, value string) { target.Node = value }),
 			textField("java", tr.SettingsRunTargetsJava, func() string { return "java" }, func(target runTarget) string { return target.Java }, func(target *runTarget, value string) { target.Java = value }),
+			textField("php", tr.SettingsRunTargetsPHP, func() string { return "php" }, func(target runTarget) string { return target.PHP }, func(target *runTarget, value string) { target.PHP = value }),
 		)
 		return core.Scroll{TestID: prefix + "form.scroll", Style: fill, Children: []core.Node{core.View{Style: core.Style{Gap: 10, Padding: core.Edges{Left: 20, Right: 18, Bottom: 20}}, Children: fields}}}
 	})
@@ -553,6 +630,8 @@ func runTargetKindLabel(tr locales.Messages, kind runTargetKind) string {
 		return tr.SettingsRunTargetsDocker()
 	case runTargetCompose:
 		return tr.SettingsRunTargetsCompose()
+	case runTargetWSL:
+		return tr.SettingsRunTargetsWSL()
 	default:
 		return tr.SettingsRunTargetsSSH()
 	}
@@ -567,6 +646,11 @@ func runTargetSummary(tr locales.Messages, target runTarget) string {
 			return "compose"
 		}
 		return "compose:" + target.Service
+	case runTargetWSL:
+		if target.WSLDistro == "" {
+			return "wsl"
+		}
+		return "wsl:" + target.WSLDistro
 	default:
 		if target.SSHProfileID != "" {
 			return target.SSHProfileID

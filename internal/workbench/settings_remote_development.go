@@ -40,6 +40,7 @@ func defaultRemoteDevelopmentPreferences() remoteDevelopmentPreferences {
 		ProjectPath:           "~",
 		ReconnectOnDisconnect: true,
 		IdleTimeoutMinutes:    defaultRemoteIdleTimeoutMin,
+		CloseWindowAction:     "ask",
 	}
 }
 
@@ -124,130 +125,15 @@ func (w *workbench) remoteDevelopmentSettingsView(cx *core.Scope, d *settingsDia
 	edit := func(fn func(*remoteDevelopmentPreferences)) {
 		d.remoteDevelopment.Update(func(p remoteDevelopmentPreferences) remoteDevelopmentPreferences {
 			fn(&p)
-			// Keep the draft value exactly as entered. Normalizing on every
-			// keystroke makes it impossible to clear a controlled text field,
-			// because an empty project path is immediately replaced with "~".
-			// Apply performs the persisted-value normalization once the draft is
-			// complete.
 			return p
 		})
 	}
-	hostKinds := []string{remoteDevelopmentSSH}
-	hostLabels := []func() string{tr.SettingsRemoteHostSSH}
-	if cx.Env().OS() == core.OSWindows {
-		hostKinds = append(hostKinds, remoteDevelopmentWSL)
-		hostLabels = append(hostLabels, tr.SettingsRemoteHostWSL)
+	remoteActive := func() bool {
+		tree := w.project.Get()
+		return tree != nil && tree.remote != nil
 	}
-	hostKinds = append(hostKinds, remoteDevelopmentDevContainer)
-	hostLabels = append(hostLabels, tr.SettingsRemoteHostDevContainer)
-	hostPicker := w.welcomeSelect(cx, welcomePicker{
-		id:       "settings.remoteDevelopment.hostKind",
-		label:    tr.SettingsRemoteHostType,
-		options:  hostLabels,
-		minWidth: 220,
-		selected: func() int { return indexOfString(hostKinds, d.remoteDevelopment.Get().HostKind) },
-		choose: func(index int) {
-			hostKind := hostKinds[index]
-			edit(func(p *remoteDevelopmentPreferences) { p.HostKind = hostKind })
-			if hostKind == remoteDevelopmentWSL {
-				w.refreshWSLDistros()
-			}
-		},
-	})
-	sshOptions := make([]func() string, 0, len(d.sshConfigurations.Get()))
-	sshDetails := make([]func() string, 0, len(d.sshConfigurations.Get()))
-	sshIDs := make([]string, 0, len(d.sshConfigurations.Get()))
-	for _, configuration := range workspace.NormalizeSSHConfigurations(d.sshConfigurations.Get()) {
-		configuration := configuration
-		sshIDs = append(sshIDs, configuration.ID)
-		sshOptions = append(sshOptions, func() string {
-			if name := strings.TrimSpace(configuration.Name); name != "" {
-				return name
-			}
-			return workspace.SSHConfigurationLabel(configuration)
-		})
-		sshDetails = append(sshDetails, func() string { return workspace.SSHConfigurationLabel(configuration) })
-	}
-	sshPicker := w.welcomeSelect(cx, welcomePicker{
-		id:         "settings.remoteDevelopment.sshConfiguration",
-		label:      tr.SettingsRemoteSSHConfiguration,
-		options:    sshOptions,
-		details:    sshDetails,
-		minWidth:   220,
-		allowEmpty: true,
-		selected:   func() int { return indexOfString(sshIDs, d.remoteDevelopment.Get().SSHConfigurationID) },
-		choose: func(index int) {
-			if index < 0 || index >= len(sshIDs) {
-				return
-			}
-			edit(func(p *remoteDevelopmentPreferences) { p.SSHConfigurationID = sshIDs[index] })
-		},
-		disabled: func() bool {
-			return d.remoteDevelopment.Get().HostKind != remoteDevelopmentSSH || len(sshOptions) == 0
-		},
-	})
-	sshHint := tr.SettingsRemoteNoSSHConfigurations
-	if len(sshOptions) > 0 {
-		sshHint = tr.SettingsRemoteSSHHint
-	}
-	wslDistroPicker := func(cx *core.Scope) core.Node {
-		distros := w.wslDistros.Get()
-		options := make([]func() string, 0, len(distros))
-		for _, distro := range distros {
-			value := distro
-			options = append(options, func() string { return value })
-		}
-		return labeledField(160, tr.SettingsRemoteWSLDistro, w.welcomeSelect(cx, welcomePicker{
-			id: "settings.remoteDevelopment.wslDistro", label: tr.SettingsRemoteWSLDistro,
-			options: options, minWidth: 220,
-			allowEmpty: true,
-			selected:   func() int { return indexOfString(w.wslDistros.Get(), d.remoteDevelopment.Get().WSLDistro) },
-			choose: func(index int) {
-				distros := w.wslDistros.Get()
-				if index >= 0 && index < len(distros) {
-					edit(func(p *remoteDevelopmentPreferences) { p.WSLDistro = distros[index] })
-				}
-			},
-			disabled: func() bool { return w.wslLoading.Get() || len(w.wslDistros.Get()) == 0 },
-		}))
-	}
-	projectPath := core.Input{TestID: "settings.remoteDevelopment.projectPath", LabelFunc: tr.SettingsRemoteProjectDirectory,
-		PlaceholderFunc: tr.SettingsRemoteProjectDirectoryPlaceholder, NoAutoCorrect: true,
-		Value: func() string { return d.remoteProjectPath.Get() }, OnChange: func(value string) { d.remoteProjectPath.Set(value) },
-		OnBlur:    func() { edit(func(p *remoteDevelopmentPreferences) { p.ProjectPath = d.remoteProjectPath.Get() }) },
-		Style:     core.Style{Width: core.Pt(320), MaxWidth: core.Pct(100), Height: core.Pt(28), FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
-		StyleFunc: func() core.Style { return settingsFieldStyle(cx) }}
-
-	idle := remoteIdleTimeoutView(w, cx, d, edit)
+	idle := remoteIdleTimeoutView(w, cx, d, remoteActive, edit)
 	fields := []core.Node{
-		settingsSectionTitle(cx, tr.SettingsRemoteTarget),
-		labeledField(160, tr.SettingsRemoteHostType, hostPicker),
-		core.Show{When: func() bool { return d.remoteDevelopment.Get().HostKind == remoteDevelopmentSSH }, Then: func(cx *core.Scope) core.Node {
-			return core.Group{
-				labeledField(160, tr.SettingsRemoteSSHConfiguration, sshPicker),
-				core.Text{ContentFunc: sshHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-			}
-		}},
-		core.Show{When: func() bool { return d.remoteDevelopment.Get().HostKind == remoteDevelopmentWSL }, Then: func(cx *core.Scope) core.Node {
-			return core.Group{core.Dynamic(wslDistroPicker),
-				notice(cx, "settings.remoteDevelopment.wslError", w.wslError),
-				core.Show{When: func() bool { return w.wslError.Get() == "" && !w.wslLoading.Get() && len(w.wslDistros.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{ContentFunc: tr.SettingsRemoteNoWSLDistros,
-						Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-				}},
-			}
-		}},
-		labeledField(160, tr.SettingsRemoteProjectDirectory, projectPath),
-		core.Show{When: func() bool { return d.remoteDevelopment.Get().HostKind == remoteDevelopmentWSL }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{ContentFunc: tr.SettingsRemoteWSLPathHint,
-				Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-		}},
-		core.Show{When: func() bool { return d.remoteDevelopment.Get().HostKind == remoteDevelopmentDevContainer }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{TestID: "settings.remoteDevelopment.containerHint", ContentFunc: tr.SettingsRemoteContainerProjectHint,
-				Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-		}},
-		welcomeCheckbox(cx, "settings.remoteDevelopment.reconnect", tr.SettingsRemoteReconnect,
-			func() bool { return d.remoteDevelopment.Get().ReconnectOnDisconnect }, func(value bool) { edit(func(p *remoteDevelopmentPreferences) { p.ReconnectOnDisconnect = value }) }),
 		settingsSectionTitle(cx, tr.SettingsRemoteBackend),
 		idle,
 		labeledField(160, tr.SettingsRemoteCloseWindow, w.welcomeSelect(cx, welcomePicker{
@@ -270,7 +156,6 @@ func (w *workbench) remoteDevelopmentSettingsView(cx *core.Scope, d *settingsDia
 				edit(func(p *remoteDevelopmentPreferences) { p.CloseWindowAction = actions[index] })
 			},
 		})),
-		core.Text{ContentFunc: tr.SettingsRemoteLifecycleHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Top: 2}}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 	}
 	return settingsPage(cx, remoteDevelopmentSettingsPage, []func() string{tr.ToolsMenu, tr.SettingsRemoteDevelopment}, fields...)
 }
@@ -290,13 +175,14 @@ type remoteDurationUnit struct {
 	label func() string
 }
 
-func remoteIdleTimeoutView(w *workbench, cx *core.Scope, d *settingsDialog, edit func(func(*remoteDevelopmentPreferences))) core.Node {
+func remoteIdleTimeoutView(w *workbench, cx *core.Scope, d *settingsDialog, remoteActive func() bool, edit func(func(*remoteDevelopmentPreferences))) core.Node {
 	tr := locales.For(cx)
 	units := []remoteDurationUnit{{"minutes", 1, tr.SettingsRemoteMinutes}, {"hours", 60, tr.SettingsRemoteHours}, {"days", 1440, tr.SettingsRemoteDays}}
 	unitIndex := core.NewSignal(cx, 0)
 	draft := core.NewSignal(cx, "")
 	customSelected := core.NewSignal(cx, remoteIdleOptionIndex(d.remoteDevelopment.Get().IdleTimeoutMinutes) == 5)
 	value := func() int { return d.remoteDevelopment.Get().IdleTimeoutMinutes }
+	disabled := func() bool { return !remoteActive() }
 	format := func(minutes int) string {
 		unit := units[unitIndex.Get()]
 		return formatRemoteDuration(minutes, unit.scale)
@@ -344,28 +230,49 @@ func remoteIdleTimeoutView(w *workbench, cx *core.Scope, d *settingsDialog, edit
 		selected: unitIndex.Get,
 		choose:   func(index int) { unitIndex.Set(index); draft.Set("") },
 	})
-	custom := core.Show{When: func() bool { return customSelected.Get() && d.remoteDevelopment.Get().IdleTimeoutMinutes != 0 }, Then: func(cx *core.Scope) core.Node {
-		return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{amount, unit}}
+	custom := core.Show{When: func() bool { return !disabled() && customSelected.Get() && d.remoteDevelopment.Get().IdleTimeoutMinutes != 0 }, Then: func(cx *core.Scope) core.Node {
+		return labeledField(160, tr.SettingsRemoteCustomDuration, core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{amount, unit}})
 	}}
+	idleHint := func() string {
+		if !remoteActive() {
+			return tr.SettingsRemoteOpenRemoteWindowHint()
+		}
+		if value() == 0 {
+			return tr.SettingsRemoteIdleOffHint()
+		}
+		return tr.SettingsRemoteIdleActiveHint()
+	}
 	return core.Group{
-		labeledField(160, tr.SettingsRemoteStopBackend, w.welcomeSelect(cx, welcomePicker{
-			id:       "settings.remoteDevelopment.idleTimeout",
-			label:    tr.SettingsRemoteStopBackend,
-			options:  remoteIdleOptions(tr),
-			minWidth: 240,
-			selected: func() int { return remoteIdleOptionIndex(value()) },
-			choose: func(index int) {
-				minutes := remoteIdleOptionMinutes(index)
-				if minutes < 0 {
-					customSelected.Set(true)
-					minutes = value()
-				} else {
-					customSelected.Set(false)
-				}
-				edit(func(p *remoteDevelopmentPreferences) { p.IdleTimeoutMinutes = minutes })
-				draft.Set("")
+		labeledField(160, tr.SettingsRemoteStopBackend, core.View{
+			Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			Children: []core.Node{
+				w.welcomeSelect(cx, welcomePicker{
+					id:       "settings.remoteDevelopment.idleTimeout",
+					label:    tr.SettingsRemoteStopBackend,
+					options:  remoteIdleOptions(tr),
+					minWidth: 240,
+					disabled: disabled,
+					selected: func() int { return remoteIdleOptionIndex(value()) },
+					choose: func(index int) {
+						minutes := remoteIdleOptionMinutes(index)
+						if minutes < 0 {
+							customSelected.Set(true)
+							minutes = value()
+						} else {
+							customSelected.Set(false)
+						}
+						edit(func(p *remoteDevelopmentPreferences) { p.IdleTimeoutMinutes = minutes })
+						draft.Set("")
+					},
+				}),
+				core.Text{
+					TestID:      "settings.remoteDevelopment.idleHint",
+					ContentFunc: idleHint,
+					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), LineHeight: 16},
+					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				},
 			},
-		})),
+		}),
 		core.Show{When: invalid, Then: func(cx *core.Scope) core.Node {
 			return core.Text{ContentFunc: tr.SettingsRemoteDurationInvalid, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}}, StyleFunc: ui.Colored(role(cx, "danger"))}
 		}},

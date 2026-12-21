@@ -85,27 +85,24 @@ func TestDotnetSettingsDetectionAndLifecycle(t *testing.T) {
 	settings := openSettingsSearchResult(t, app, "global.json", ".NET")
 	settings.WaitFor("id:languages.dotnet", uiWait)
 	waitTextContains(t, settings, "id:settings.dotnet.globalJSON", "8.0.400")
-	settings.WaitFor("id:settings.dotnet.workspace >> text:Sample.sln", uiWait)
-	settings.WaitFor("id:settings.dotnet.workspace >> text:src/App/App.csproj", uiWait)
-	settings.WaitFor("id:settings.dotnet.workspace >> text:tests/App.Tests/App.Tests.csproj", uiWait)
+	settings.WaitFor("id:settings.dotnet.sdkInUse", uiWait)
+	settings.WaitFor("id:settings.dotnet.installedSDKs.empty", uiWait)
 
-	// Detect SDKs and verify global.json matching.
+	// Detect SDKs and verify global.json matching + installed SDKs list.
 	settings.Type("id:settings.dotnet.cliPath", dotnetPath)
 	settings.Press("id:settings.dotnet.detect")
 	gotStatus := waitTextContains(t, settings, "id:settings.dotnet.status", "SDK 8.0.404")
 	if !strings.Contains(gotStatus, "global.json matched") {
 		t.Fatalf("unexpected dotnet status: %q", gotStatus)
 	}
+	settings.WaitFor("id:settings.dotnet.installedSDKs", uiWait)
+	settings.WaitFor("id:settings.dotnet.installedSDKs.0", uiWait)
 
 	// Reset discards draft changes.
-	settings.Press("id:settings.dotnet.restoreOnLoad")
 	settings.WaitFor("id:settings.reset", uiWait)
 	settings.Press("id:settings.reset")
 	if got := settings.Find("id:settings.dotnet.cliPath").Text; got != "" {
 		t.Fatalf("Reset did not restore cliPath, got %q", got)
-	}
-	if !settings.Find("id:settings.dotnet.restoreOnLoad").Props.Checked {
-		t.Fatal("Reset did not restore restoreOnLoad")
 	}
 
 	// Cancel discards draft edits.
@@ -119,15 +116,12 @@ func TestDotnetSettingsDetectionAndLifecycle(t *testing.T) {
 		t.Fatalf("Cancel persisted cliPath = %q", got)
 	}
 
-	// Apply, OK, and Reopen persist CLI path, SDK version, Release configuration and restoreOnLoad.
+	// Apply, OK, and Reopen persist CLI path and SDK version.
 	settings.Type("id:settings.dotnet.cliPath", dotnetPath)
 	settings.Press("id:settings.dotnet.detect")
 	waitTextContains(t, settings, "id:settings.dotnet.status", "SDK 8.0.404")
 	settings.Press("id:settings.dotnet.sdkVersion")
 	settings.Press(`role:option "9.0.100"`)
-	settings.Press("id:settings.dotnet.configuration")
-	settings.Press(`role:option "Release"`)
-	settings.Press("id:settings.dotnet.restoreOnLoad")
 	settings.Press("id:settings.apply")
 	if !settings.Find("id:settings.apply").Props.Disabled {
 		t.Fatal("Apply left .NET settings pending")
@@ -140,15 +134,12 @@ func TestDotnetSettingsDetectionAndLifecycle(t *testing.T) {
 	if got := settings.Find("id:settings.dotnet.cliPath").Text; got != dotnetPath {
 		t.Fatalf("reopened cliPath = %q, want %q", got, dotnetPath)
 	}
-	if settings.Find("id:settings.dotnet.restoreOnLoad").Props.Checked {
-		t.Fatal("reopened restoreOnLoad did not persist false")
-	}
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 }
 
 func TestDotnetProjectIntegrationRunBuildTestAndTrust(t *testing.T) {
-	// Part 1: Untrusted project discovers .sln/.csproj in pure Go, but blocks all external dotnet actions.
+	// Part 1: Untrusted project blocks all external dotnet actions.
 	restrictedRoot := createDotnetFixtureProject(t)
 	marker := filepath.Join(t.TempDir(), "dotnet-restricted-ran")
 	restrictedDotnet := writeFakeDotnetCLI(t, marker)
@@ -172,9 +163,9 @@ func TestDotnetProjectIntegrationRunBuildTestAndTrust(t *testing.T) {
 		}
 	}
 
-	// Settings › .NET still shows pure-Go discovered project model, while Detect is blocked.
+	// Settings › .NET blocks Detect in Restricted Mode.
 	settings := openSettingsSearchResult(t, restrictedApp, "global.json", ".NET")
-	settings.WaitFor("id:settings.dotnet.workspace >> text:Sample.sln", uiWait)
+	settings.WaitFor("id:settings.dotnet.sdkInUse", uiWait)
 	settings.Type("id:settings.dotnet.cliPath", restrictedDotnet)
 	settings.Press("id:settings.dotnet.detect")
 	waitTextContains(t, settings, "id:settings.dotnet.status", "Restricted Mode")
@@ -195,14 +186,25 @@ func TestDotnetProjectIntegrationRunBuildTestAndTrust(t *testing.T) {
 	})
 	app.WaitFor("id:folder-entries", uiWait)
 
-	// Configure fake dotnet CLI and Release build configuration via Settings.
+	// Configure fake dotnet CLI via Settings and Release build configuration on backend preferences.
 	settings = openSettingsSearchResult(t, app, "global.json", ".NET")
-	settings.WaitFor("id:settings.dotnet.workspace >> text:Sample.sln", uiWait)
+	settings.WaitFor("id:settings.dotnet.cliPath", uiWait)
 	settings.Type("id:settings.dotnet.cliPath", dotnetPath)
-	settings.Press("id:settings.dotnet.configuration")
-	settings.Press(`role:option "Release"`)
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
+	app.Post(func() {
+		_ = w.dotnetPreferences.Update(func(s dotnetSettings) dotnetSettings {
+			next := cloneDotnetSettingsState(s)
+			p := next.Projects[w.project.Get().root.Path]
+			if p.CLIPath == "" {
+				p = next.Global
+			}
+			p.BuildConfiguration = "Release"
+			next.Projects[w.project.Get().root.Path] = p
+			return next
+		})
+	})
+	app.Settle()
 
 	// Run dotnet restore.
 	app.Post(func() { w.runAction(dotnetRestoreID) })
@@ -212,7 +214,7 @@ func TestDotnetProjectIntegrationRunBuildTestAndTrust(t *testing.T) {
 	// Run dotnet build (using configured Release configuration).
 	app.Post(func() { w.runAction(dotnetBuildID) })
 	app.WaitFor("id:build-tool-window >> text:Build succeeded cleanly", executionWait)
-	app.WaitFor("id:build-tool-window >> text:-c Release", executionWait)
+	app.WaitFor("id:build-tool-window >> text:-c Release >> nth=0", executionWait)
 
 	// Run dotnet run.
 	app.Post(func() { w.runAction(dotnetRunID) })

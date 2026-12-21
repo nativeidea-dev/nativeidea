@@ -22,7 +22,8 @@ func TestTerminalPreferencesUnmarshalDefaults(t *testing.T) {
 	}
 	if preferences.ShellPath != "/bin/zsh" || !preferences.UseEditorFont || !preferences.CloseOnExit ||
 		!preferences.MouseReporting || !preferences.AudibleBell || !preferences.OverrideIDEShortcuts ||
-		!preferences.PasteOnMiddle || !preferences.CursorBlink || preferences.NoLinkHighlight || preferences.OptionAsMeta ||
+		!preferences.PasteOnMiddle || !preferences.CursorBlink || !preferences.OSC52Clipboard ||
+		preferences.NoLinkHighlight || preferences.OptionAsMeta ||
 		preferences.Columns != 0 || preferences.Rows != 0 {
 		t.Fatalf("legacy terminal preferences lost defaults: %+v", preferences)
 	}
@@ -165,7 +166,10 @@ func TestSettingsTerminalPreferences(t *testing.T) {
 		t.Fatal("Cancel applied a terminal directory")
 	}
 	settings.Type(prefix+"directory", "tools/sub")
-	settings.Type(prefix+"environment", "NATIVEIDEA_TERMINAL_FIXTURE=active")
+	settings.Press(prefix + "environment.add")
+	settings.WaitFor(prefix+"environment.row.0.name", uiWait)
+	settings.Type(prefix+"environment.row.0.name", "NATIVEIDEA_TERMINAL_FIXTURE")
+	settings.Type(prefix+"environment.row.0.value", "active")
 	settings.Type(prefix+"tabName", "Tool Shell")
 	settings.Type(prefix+"shell", "/bin/sh")
 	settings.Press(prefix + "audibleBell")
@@ -312,76 +316,48 @@ func TestTerminalSizeAndInteractionSettings(t *testing.T) {
 	app.WaitFor("id:folder-entries", uiWait)
 	settings := openSettingsPage(t, app, "Terminal")
 	const prefix = "id:settings.terminal."
-	if !settings.Find(prefix+"linkHighlight").Props.Checked || settings.Find(prefix+"optionAsMeta").Props.Checked {
-		t.Fatal("terminal link and Option-as-Meta defaults are incorrect")
+	if !settings.Find(prefix+"linkHighlight").Props.Checked || settings.Find(prefix+"optionAsMeta").Props.Checked || !settings.Find(prefix+"osc52Clipboard").Props.Checked {
+		t.Fatal("terminal link, OSC 52, and Option-as-Meta defaults are incorrect")
+	}
+	if settings.Exists(prefix+"columns") || settings.Exists(prefix+"rows") {
+		t.Fatal("removed Terminal size fields should not render")
+	}
+	if got := settings.Find(prefix + "maxFps").Props.Value.Text; got != "Unlimited" {
+		t.Fatalf("default maximum refresh rate = %q, want Unlimited", got)
 	}
 	if nsgotest.Target() == "macos" {
 		settings.Screenshot("terminal-settings-top")
 		settings.ScrollIntoView(prefix + "optionAsMeta")
 		settings.Screenshot("terminal-settings-controls")
 	}
-	replaceNumberSetting(settings, prefix+"columns", 72)
-	replaceNumberSetting(settings, prefix+"rows", 18)
 	settings.Press(prefix + "linkHighlight")
 	settings.Press(prefix + "optionAsMeta")
+	settings.Press(prefix + "osc52Clipboard")
+	settings.Press(prefix + "maxFps")
+	settings.Press(prefix + `maxFps.options >> role:option "30 FPS"`)
 	settings.Press("id:settings.apply")
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 	app.Key("alt+f12")
 	app.WaitFor("id:terminal-session-screen", uiWait)
-	app.WaitUntil(uiWait, func() bool {
-		term := current.Load()
-		if term == nil {
-			return false
-		}
-		columns, rows := term.Size()
-		return columns == 72 && rows == 18
-	})
+	app.WaitUntil(uiWait, func() bool { return current.Load() != nil })
 
 	settings = openSettingsPage(t, app, "Terminal")
-	replaceNumberSetting(settings, prefix+"columns", 64)
-	replaceNumberSetting(settings, prefix+"rows", 14)
-	settings.Press("id:settings.cancel")
-	waitSettingsWindowClosed(app)
-	term := current.Load()
-	app.WaitUntil(uiWait, func() bool {
-		columns, rows := term.Size()
-		return columns == 72 && rows == 18
-	})
-	settings = openSettingsPage(t, app, "Terminal")
-	replaceNumberSetting(settings, prefix+"columns", 64)
-	replaceNumberSetting(settings, prefix+"rows", 14)
-	settings.Press("id:settings.apply")
-	app.WaitUntil(uiWait, func() bool {
-		columns, rows := term.Size()
-		return columns == 64 && rows == 14
-	})
-	settings.Press("id:settings.cancel")
-	waitSettingsWindowClosed(app)
-
-	settings = openSettingsPage(t, app, "Terminal")
-	if settings.Find(prefix+"linkHighlight").Props.Checked || !settings.Find(prefix+"optionAsMeta").Props.Checked {
+	if settings.Find(prefix+"linkHighlight").Props.Checked || !settings.Find(prefix+"optionAsMeta").Props.Checked || settings.Find(prefix+"osc52Clipboard").Props.Checked {
 		t.Fatal("applied terminal interaction settings were not retained")
 	}
-	columns := settings.Find(prefix + "columns >> role:spinbutton").Text
-	rows := settings.Find(prefix + "rows >> role:spinbutton").Text
-	if columns != "64" || rows != "14" {
-		t.Fatalf("terminal dimensions did not reopen at 64x14: columns=%q rows=%q", columns, rows)
+	if got := settings.Find(prefix + "maxFps").Props.Value.Text; got != "30 FPS" {
+		t.Fatalf("applied maximum refresh rate = %q, want 30 FPS", got)
 	}
-	replaceNumberSetting(settings, prefix+"columns", 40)
-	replaceNumberSetting(settings, prefix+"rows", 10)
+	settings.Press(prefix + "linkHighlight")
+	settings.Press(prefix + "maxFps")
+	settings.Press(prefix + `maxFps.options >> role:option "60 FPS"`)
 	settings.Press("id:settings.reset")
-	if settings.Find(prefix+"linkHighlight").Props.Checked || !settings.Find(prefix+"optionAsMeta").Props.Checked {
+	if settings.Find(prefix+"linkHighlight").Props.Checked || !settings.Find(prefix+"optionAsMeta").Props.Checked || settings.Find(prefix+"osc52Clipboard").Props.Checked {
 		t.Fatal("Reset did not restore the last applied terminal interaction settings")
 	}
-	if settings.Find(prefix+"columns >> role:spinbutton").Text != "64" || settings.Find(prefix+"rows >> role:spinbutton").Text != "14" {
-		t.Fatal("Reset did not restore the last applied terminal dimensions")
-	}
-	settings.Press("id:settings.cancel")
-	waitSettingsWindowClosed(app)
-	settings = openSettingsPage(t, app, "Terminal")
-	if settings.Find(prefix+"columns >> role:spinbutton").Text != "64" || settings.Find(prefix+"rows >> role:spinbutton").Text != "14" {
-		t.Fatal("Cancel after Reset changed the applied terminal dimensions")
+	if got := settings.Find(prefix + "maxFps").Props.Value.Text; got != "30 FPS" {
+		t.Fatalf("Reset did not restore maximum refresh rate: got %q, want 30 FPS", got)
 	}
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
@@ -390,7 +366,7 @@ func TestTerminalSizeAndInteractionSettings(t *testing.T) {
 	var got terminalPreferences
 	app.Post(func() { got = w.terminalPreferences.Get() })
 	app.Settle()
-	if got.Columns != 64 || got.Rows != 14 || !got.NoLinkHighlight || !got.OptionAsMeta {
+	if !got.NoLinkHighlight || !got.OptionAsMeta || got.OSC52Clipboard || got.MaxFPS != 30 {
 		t.Fatalf("effective terminal settings = %+v", got)
 	}
 }
@@ -424,7 +400,10 @@ func TestSettingsTerminalCommandNotifications(t *testing.T) {
 	app.WaitFor("id:folder-entries", uiWait)
 	settings := openSettingsPage(t, app, "Terminal")
 	settings.Type("id:settings.terminal.shell", shell)
-	settings.Type("id:settings.terminal.environment", "ZDOTDIR="+startup)
+	settings.Press("id:settings.terminal.environment.add")
+	settings.WaitFor("id:settings.terminal.environment.row.0.name", uiWait)
+	settings.Type("id:settings.terminal.environment.row.0.name", "ZDOTDIR")
+	settings.Type("id:settings.terminal.environment.row.0.value", startup)
 	if !settings.Find("id:settings.terminal.shellIntegration").Props.Checked {
 		t.Fatal("shell integration is off by default")
 	}

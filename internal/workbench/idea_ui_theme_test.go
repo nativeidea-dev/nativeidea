@@ -157,8 +157,9 @@ func TestSettingsRemoveIdeaUIThemePluginPreservesSharedTheme(t *testing.T) {
 	app, _ := viewerFixture(t, map[string][]byte{"main.go": []byte("package main\n\nfunc main() {}\n")})
 	app.DoublePress("id:folder-entries >> text:main.go")
 	const (
-		button = "id:settings.appearance.theme.import"
-		picker = "id:settings.appearance.uiTheme"
+		getMore = "id:settings.appearance.theme.getMore"
+		gear    = "id:settings.plugins.gear"
+		picker  = "id:settings.appearance.uiTheme"
 	)
 	const source = `{"name":"Harbor Shared","dark":true,"ui":{"MainWindow":{"background":"#20252f"},"Editor":{"background":"#282a36"}}}`
 	makeArchive := func(entryName string) []byte {
@@ -206,7 +207,11 @@ func TestSettingsRemoveIdeaUIThemePluginPreservesSharedTheme(t *testing.T) {
 		return app.Surface("id:settings.window")
 	}
 	importPackage := func(settings *nsgotest.Surface, row string) {
-		settings.Press(button)
+		settings.Press(getMore)
+		settings.WaitFor(gear, uiWait)
+		settings.Press(gear)
+		settings.Press(`role:menuitem "Import IntelliJ Theme from File…"`)
+		settings.Press(`id:settings.sections >> role:treeitem "Appearance"`)
 		settings.WaitFor(row+".enabled", uiWait)
 	}
 
@@ -247,10 +252,11 @@ func TestSettingsImportIdeaUITheme(t *testing.T) {
 	app, _ := viewerFixture(t, map[string][]byte{"main.go": []byte("package main\n\nfunc main() {}\n")})
 	app.DoublePress("id:folder-entries >> text:main.go")
 	const (
-		editor = "id:document-editor"
-		root   = "id:workbench"
-		button = "id:settings.appearance.theme.import"
-		picker = "id:settings.appearance.uiTheme"
+		editor  = "id:document-editor"
+		root    = "id:workbench"
+		getMore = "id:settings.appearance.theme.getMore"
+		gear    = "id:settings.plugins.gear"
+		picker  = "id:settings.appearance.uiTheme"
 	)
 	app.WaitFor(editor, uiWait)
 	initialBackground := app.Find(editor).Style.Background
@@ -273,14 +279,18 @@ func TestSettingsImportIdeaUITheme(t *testing.T) {
 		return app.Surface("id:settings.window")
 	}
 	importTheme := func(settings *nsgotest.Surface) {
-		settings.Press(button)
+		settings.Press(getMore)
+		settings.WaitFor(gear, uiWait)
+		settings.Press(gear)
+		settings.Press(`role:menuitem "Import IntelliJ Theme from File…"`)
+		settings.Press(`id:settings.sections >> role:treeitem "Appearance"`)
 		settings.WaitUntil(uiWait, func() bool {
 			return settings.Exists(picker) && settings.Find(picker).Props.Value.Text == "Harbor Dark"
 		})
 	}
 
 	settings := open()
-	settings.WaitFor(button, uiWait)
+	settings.WaitFor(getMore, uiWait)
 	importTheme(settings)
 	settings.WaitFor(pluginRow+".enabled", uiWait)
 	if !settings.Find(pluginRow + ".enabled").Props.Checked {
@@ -299,10 +309,7 @@ func TestSettingsImportIdeaUITheme(t *testing.T) {
 	if settings.Exists(picker) || settings.Exists(pluginRow) {
 		t.Fatal("Cancel saved the imported theme plugin")
 	}
-	settings.Press(button)
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Exists(picker) && settings.Find(picker).Props.Value.Text == "Harbor Dark"
-	})
+	importTheme(settings)
 	settings.Press("id:settings.apply")
 	app.WaitUntil(uiWait, func() bool {
 		return app.Find(root).Style.Background == core.RGB(0x20252f) && app.Find(editor).Style.Background == core.RGB(0x282a36)

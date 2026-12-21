@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -73,37 +72,31 @@ func TestJSRuntimeSettingsDiscoveryApplyCancelResetAndScopes(t *testing.T) {
 	}
 
 	s := open()
-	s.WaitFor("id:settings.js.detected.node.PATH", uiWait)
-	s.WaitFor("id:settings.js.detected.node.nvm", uiWait)
-	if text := s.Find("id:settings.js.packageManager.detected").Text; !strings.Contains(text, "pnpm") || !strings.Contains(text, "pnpm-lock.yaml") {
-		t.Fatalf("detected package manager text = %q, want pnpm (pnpm-lock.yaml)", text)
-	}
+	s.WaitFor("id:settings.js.runtimePath", uiWait)
+	s.WaitFor("id:settings.js.runTarget", uiWait)
 
-	// Selecting a detected runtime and cancelling must not persist.
-	s.Press("id:settings.js.detected.node.nvm")
-	s.WaitUntil(uiWait, func() bool { return s.Find("id:settings.js.runtimePath").Text == nvmNode })
-	s.Press("id:settings.js.runtimePath.validate")
-	s.WaitFor("id:settings.js.runtimeStatus", uiWait)
-	if status := s.Find("id:settings.js.runtimeStatus").Text; !strings.Contains(status, "20.17.0") {
-		t.Fatalf("runtime validation status = %q, want version 20.17.0", status)
-	}
+	// Editing runtime path and cancelling must not persist.
+	s.Type("id:settings.js.runtimePath", nvmNode)
 	s.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 	if got := w.effectiveJSRuntimePreferences(root); got.RuntimePath != "" || got.PackageManager != workspace.JSPackageManagerAuto {
 		t.Fatalf("Cancel persisted JS runtime settings: %+v", got)
 	}
 
-	// Reopen, apply project override, verify global stays untouched.
+	// Reopen, apply project override (runtime, Node interpreter, package manager, run target), verify global stays untouched.
 	s = open()
-	s.WaitFor("id:settings.js.detected.node.PATH", uiWait)
-	s.Press("id:settings.js.detected.node.PATH")
+	s.Press("id:settings.js.runtimeKind")
+	s.Press(`role:menuitemradio "Node.js"`)
+	s.Type("id:settings.js.runtimePath", fakeNode)
 	s.Press("id:settings.js.packageManager")
 	s.Press(`role:menuitemradio "yarn"`)
+	s.Press("id:settings.js.runTarget")
+	s.Press(`role:menuitemradio "Local machine"`)
 	s.Press("id:settings.apply")
-	if got := w.effectiveJSRuntimePreferences(root); got.RuntimeKind != workspace.JSRuntimeNode || got.RuntimePath != fakeNode || got.PackageManager != workspace.JSPackageManagerYarn {
+	if got := w.effectiveJSRuntimePreferences(root); got.RuntimeKind != workspace.JSRuntimeNode || got.RuntimePath != fakeNode || got.PackageManager != workspace.JSPackageManagerYarn || got.RunTarget != "local" {
 		t.Fatalf("Apply did not save project JS runtime override: %+v", got)
 	}
-	if other := w.effectiveJSRuntimePreferences("other-project"); other.RuntimePath != "" || other.PackageManager != workspace.JSPackageManagerAuto {
+	if other := w.effectiveJSRuntimePreferences("other-project"); other.RuntimePath != "" || other.PackageManager != workspace.JSPackageManagerAuto || other.RunTarget != "" {
 		t.Fatalf("project override leaked into global JS runtime settings: %+v", other)
 	}
 

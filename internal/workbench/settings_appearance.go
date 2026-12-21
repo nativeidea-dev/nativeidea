@@ -78,11 +78,18 @@ func (w *workbench) applyAppearanceSettings(d *settingsDialog) error {
 		}
 		d.savedUIThemePlugins = maps.Clone(d.uiThemePlugins.Get())
 	}
-	if !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) {
-		if err := w.customEditorColorSchemes.Set(maps.Clone(d.editorSchemes.Get())); err != nil {
+	if d.editorHighlight.Get() != d.savedEditorHighlight {
+		if err := w.editorHighlightPreferences.Set(d.editorHighlight.Get()); err != nil {
 			return err
 		}
-		d.savedEditorSchemes = maps.Clone(d.editorSchemes.Get())
+		d.savedEditorHighlight = d.editorHighlight.Get()
+	}
+	if !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) {
+		cloned := cloneEditorSchemes(d.editorSchemes.Get())
+		if err := w.customEditorColorSchemes.Set(cloned); err != nil {
+			return err
+		}
+		d.savedEditorSchemes = cloneEditorSchemes(cloned)
 	}
 	if next.preferred != saved.preferred {
 		if err := w.preferredThemes.Set(next.preferred); err != nil {
@@ -217,13 +224,13 @@ func (w *workbench) appearanceSettingsView(cx *core.Scope, d *settingsDialog) co
 					w.preferredThemePicker(cx, draft, change),
 				}},
 			}}),
-			base.Button{TestID: "settings.appearance.theme.import", LabelFunc: tr.SettingsUIThemeImport,
-				OnPress: func(core.PressEvent) { w.importIdeaUITheme(cx, d) },
+			base.Button{TestID: "settings.appearance.theme.getMore", LabelFunc: tr.SettingsAppearanceGetMoreThemes,
+				OnPress: func(core.PressEvent) { d.navigation.selectPage(fileIconThemesPage) },
 				Style:   core.Style{AlignSelf: core.AlignStart, MinHeight: core.Pt(15), Margin: core.Edges{Left: appearanceThemeControlInset}},
 				StyleFunc: func() core.Style {
 					return core.Style{FocusVisible: hoverStyle(cx).FocusVisible}
 				},
-				Children: []core.Node{core.Text{ContentFunc: tr.SettingsUIThemeImport, StyleFunc: ui.Colored(role(cx, "link"))}},
+				Children: []core.Node{core.Text{ContentFunc: tr.SettingsAppearanceGetMoreThemes, StyleFunc: ui.Colored(role(cx, "link"))}},
 			},
 		}},
 		core.Show{When: func() bool { return len(availableIdeaUIThemeIDs(w.mergedUIThemes(d.uiThemes.Get()), d.uiThemePlugins.Get())) > 0 }, Then: func(cx *core.Scope) core.Node {
@@ -332,6 +339,9 @@ func (w *workbench) editorSchemePicker(cx *core.Scope, id string, current func()
 			editorSchemeID(highContrast), editorSchemeID(solarizedLight), editorSchemeID(solarizedDark)}
 		customIDs := make([]string, 0, len(customSchemes))
 		for id := range customSchemes {
+			if _, builtIn := editorSchemeFromID(id); builtIn {
+				continue
+			}
 			customIDs = append(customIDs, id)
 		}
 		slices.SortFunc(customIDs, func(a, b string) int { return strings.Compare(customSchemes[a].Name, customSchemes[b].Name) })
@@ -402,7 +412,7 @@ func (w *workbench) importEditorColorScheme(cx *core.Scope, d *settingsDialog) {
 					d.message.Set(tr.SettingsEditorSchemeImportFailed(w.reason(parseErr)))
 					return
 				}
-				schemes := maps.Clone(d.editorSchemes.Get())
+				schemes := cloneEditorSchemes(d.editorSchemes.Get())
 				if existingID, exists, custom := editorSchemeNameConflict(scheme.Name, schemes, tr); exists {
 					d.editorSchemeConflict.Set(&editorSchemeImportConflict{
 						id: id, scheme: scheme, applied: applied, existingID: existingID, existingCustom: custom,

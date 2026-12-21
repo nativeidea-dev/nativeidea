@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -269,8 +270,8 @@ func saveActionsSettingsView(cx *core.Scope, draft *core.Signal[saveActionPrefer
 			base.TableBody{Children: []core.Node{
 				toggle("reformat", tr.SettingsReformatOnSave, tr.SettingsReformatOnSaveHint, func(p *saveActionValues) *bool { return &p.Reformat }),
 				toggle("imports", tr.SettingsOptimizeImports, tr.SettingsOptimizeImportsHint, func(p *saveActionValues) *bool { return &p.OrganizeImports }),
-				toggle("cleanup", tr.SettingsCleanupOnSave, tr.SettingsCleanupOnSaveHint, func(p *saveActionValues) *bool { return &p.Cleanup }),
 				toggle("rearrange", tr.SettingsRearrangeOnSave, tr.SettingsRearrangeOnSaveHint, func(p *saveActionValues) *bool { return &p.RearrangeCode }),
+				toggle("cleanup", tr.SettingsCleanupOnSave, tr.SettingsCleanupOnSaveHint, func(p *saveActionValues) *bool { return &p.Cleanup }),
 			}},
 		},
 	}
@@ -381,6 +382,57 @@ func formatterMarkersDisable(text string, formatter codeStyleFormatterPreference
 	if !formatter.TagsEnabled {
 		return false
 	}
+	type markerEvent struct {
+		pos     int
+		disable bool
+	}
+	resolveEvents := func(events []markerEvent) bool {
+		if len(events) == 0 {
+			return false
+		}
+		slices.SortFunc(events, func(a, b markerEvent) int {
+			if a.pos != b.pos {
+				return a.pos - b.pos
+			}
+			// If off and on somehow match at the same index, treat off as taking precedence.
+			if a.disable != b.disable {
+				if a.disable {
+					return -1
+				}
+				return 1
+			}
+			return 0
+		})
+		disabled := false
+		for _, ev := range events {
+			disabled = ev.disable
+		}
+		return disabled
+	}
+	if formatter.UseRegexp {
+		offExpr, onExpr := strings.TrimSpace(formatter.OffTag), strings.TrimSpace(formatter.OnTag)
+		if offExpr != "" {
+			if offRe, err := regexp.Compile(offExpr); err == nil {
+				var events []markerEvent
+				for _, loc := range offRe.FindAllStringIndex(text, -1) {
+					events = append(events, markerEvent{pos: loc[0], disable: true})
+				}
+				if len(events) == 0 {
+					return false
+				}
+				if onExpr == "" {
+					return true
+				}
+				if onRe, err := regexp.Compile(onExpr); err == nil {
+					for _, loc := range onRe.FindAllStringIndex(text, -1) {
+						events = append(events, markerEvent{pos: loc[0], disable: false})
+					}
+					return resolveEvents(events)
+				}
+				return true
+			}
+		}
+	}
 	if expression := strings.TrimSpace(formatter.TagsRegexp); expression != "" {
 		if pattern, err := regexp.Compile(expression); err == nil {
 			disabled, found := false, false
@@ -405,12 +457,28 @@ func formatterMarkersDisable(text string, formatter codeStyleFormatterPreference
 	if off == "" {
 		return false
 	}
-	offAt := strings.Index(text, off)
-	if offAt < 0 {
+	var events []markerEvent
+	for pos := 0; pos < len(text); {
+		idx := strings.Index(text[pos:], off)
+		if idx < 0 {
+			break
+		}
+		events = append(events, markerEvent{pos: pos + idx, disable: true})
+		pos += idx + len(off)
+	}
+	if len(events) == 0 {
 		return false
 	}
 	if on == "" {
 		return true
 	}
-	return strings.Index(text[offAt+len(off):], on) < 0
+	for pos := 0; pos < len(text); {
+		idx := strings.Index(text[pos:], on)
+		if idx < 0 {
+			break
+		}
+		events = append(events, markerEvent{pos: pos + idx, disable: false})
+		pos += idx + len(on)
+	}
+	return resolveEvents(events)
 }

@@ -81,38 +81,54 @@ func (w *workbench) effectiveJSFormattersPreferences(root string) workspace.JSFo
 	return settings.Global
 }
 
+func formatterHasLanguage(csv, lang string) bool {
+	for part := range strings.SplitSeq(csv, ",") {
+		if strings.TrimSpace(part) == lang {
+			return true
+		}
+	}
+	return false
+}
+
+func formatterToggleLanguage(csv, lang string, on bool) string {
+	var out []string
+	for part := range strings.SplitSeq(csv, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" || p == lang {
+			continue
+		}
+		out = append(out, p)
+	}
+	if on {
+		out = append(out, lang)
+	}
+	return strings.Join(out, ",")
+}
+
+var formatterLanguageLabels = map[string]string{
+	"markdown":        "Markdown, MDX",
+	"yaml":            "YAML",
+	"css":             "CSS",
+	"scss":            "SCSS",
+	"less":            "Less",
+	"html":            "HTML",
+	"graphql":         "GraphQL",
+	"javascript":      "JavaScript",
+	"javascriptreact": "JavaScript JSX",
+	"typescript":      "TypeScript",
+	"typescriptreact": "TypeScript JSX",
+	"json":            "JSON",
+	"jsonc":           "JSON with Comments",
+	"vue":             "Vue",
+	"python":          "Python",
+}
+
 func jsFormatterValidationError(tr locales.Messages, mode, manualPath, fileGlob string) string {
-	if mode == workspace.JSFormatterManual && strings.TrimSpace(manualPath) == "" {
-		return tr.SettingsJSFormatterManualPathRequired()
-	}
-	if mode != workspace.JSFormatterDisabled && workspace.ValidateJSFormatterGlob(fileGlob) != nil {
-		return tr.SettingsJSFormatterInvalidGlob()
-	}
 	return ""
 }
 
 func hasInvalidJSFormatterDraft(d *settingsDialog) bool {
-	if d == nil || d.jsFormatters == nil {
-		return false
-	}
-	draft := d.jsFormatters.Get()
-	current := draft.Global
-	if draft.ProjectScope {
-		current = draft.Project
-	}
-	en := locales.In("en")
-	switch d.page.Get() {
-	case prettierSettingsPage:
-		return jsFormatterValidationError(en, current.Prettier.Mode, current.Prettier.PackagePath, current.Prettier.FileGlob) != ""
-	case oxfmtSettingsPage:
-		return jsFormatterValidationError(en, current.Oxfmt.Mode, current.Oxfmt.ExecutablePath, current.Oxfmt.FileGlob) != ""
-	case biomeSettingsPage:
-		return jsFormatterValidationError(en, current.Biome.Mode, current.Biome.ExecutablePath, current.Biome.FileGlob) != ""
-	case dprintSettingsPage:
-		return jsFormatterValidationError(en, current.Dprint.Mode, current.Dprint.ExecutablePath, current.Dprint.FileGlob) != ""
-	default:
-		return false
-	}
+	return false
 }
 
 func (w *workbench) applyJSFormattersSettings(d *settingsDialog) error {
@@ -256,76 +272,90 @@ func (w *workbench) jsFormatterScopeControl(cx *core.Scope, d *settingsDialog, p
 	})
 }
 
+func jsFormatterEnabledLanguagesSection(cx *core.Scope, idPrefix string, langs []string, read func() string, write func(string)) core.Node {
+	if len(langs) == 0 {
+		return nil
+	}
+	tr := locales.For(cx)
+	items := make([]core.Node, 0, len(langs)+1)
+	items = append(items, settingsSectionTitle(cx, tr.SettingsFormatterEnabledLanguages))
+	for _, lang := range langs {
+		langID := lang
+		label := formatterLanguageLabels[langID]
+		if label == "" {
+			label = langID
+		}
+		items = append(items, settingsCheckbox(cx, idPrefix+".lang."+langID, func() string { return label },
+			func() bool { return formatterHasLanguage(read(), langID) },
+			func(on bool) { write(formatterToggleLanguage(read(), langID, on)) }))
+	}
+	return core.View{
+		TestID:   idPrefix + ".languages",
+		Style:    core.Style{Direction: core.Column, Gap: 6, AlignSelf: core.AlignStretch},
+		Children: items,
+	}
+}
+
+func jsFormatterSyncMode(path string, prefer, runOnSave bool) string {
+	if strings.TrimSpace(path) != "" {
+		return workspace.JSFormatterManual
+	}
+	if prefer || runOnSave {
+		return workspace.JSFormatterAutomatic
+	}
+	return workspace.JSFormatterDisabled
+}
+
 func (w *workbench) prettierSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.PrettierSettings { return read().Prettier }
-	disabled := func() bool { return prefs().Mode == workspace.JSFormatterDisabled }
-	validation := func() string {
-		p := prefs()
-		return jsFormatterValidationError(tr, p.Mode, p.PackagePath, p.FileGlob)
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 	}
-	detectedCfg := core.NewSignal(cx, "")
-	go func() {
-		cfg := workspace.DetectPrettierConfig(d.projectRoot)
-		cx.Post(func() {
-			if w.settings != d {
-				return
-			}
-			detectedCfg.Set(cfg)
-		})
-	}()
-	configText := func() string {
-		if cfg := detectedCfg.Get(); cfg != "" {
-			return tr.SettingsJSFormatterConfigDetected(cfg)
-		}
-		return tr.SettingsJSFormatterConfigNone()
-	}
-
-	modeControl := jsFormatterModeSelect(cx, "settings.prettier.mode",
-		func() string { return prefs().Mode },
-		func(mode string) { change(func(s *workspace.JSFormattersSettings) { s.Prettier.Mode = mode }) })
-
 	pathControl := jsFormatterFilePickerControl(cx, "settings.prettier.path",
-		tr.SettingsPrettierPackage, func() string { return "node_modules/.bin/prettier" }, tr.SettingsPrettierChoosePackage,
+		tr.SettingsPrettierPackage, tr.SettingsFormatterPathPlaceholder, tr.SettingsPrettierChoosePackage,
 		func() string { return prefs().PackagePath },
-		func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Prettier.PackagePath = val }) },
-		func() bool {
-			p := prefs()
-			return p.Mode == workspace.JSFormatterManual && strings.TrimSpace(p.PackagePath) == ""
-		})
-
-	globInput := core.Input{
-		TestID:          "settings.prettier.glob",
-		LabelFunc:       tr.SettingsJSFormatterRunForFiles,
-		PlaceholderFunc: func() string { return workspace.DefaultPrettierGlob },
-		Value:           func() string { return prefs().FileGlob },
-		NoAutoCorrect:   true,
-		OnChange:        func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Prettier.FileGlob = val }) },
-		Invalid:         func() bool { return !disabled() && workspace.ValidateJSFormatterGlob(prefs().FileGlob) != nil },
-		Style:           core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(260), MinWidth: core.Pt(160)},
-		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-
-	runOnReformat := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.prettier.runOnReformat", tr.SettingsJSFormatterRunOnReformat,
-		func() bool { return prefs().RunOnReformat },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Prettier.RunOnReformat = val }) }), disabled)
-
-	runOnSave := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.prettier.runOnSave", tr.SettingsJSFormatterRunOnSave,
+		func(val string) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Prettier.PackagePath = val
+				s.Prettier.Mode = jsFormatterSyncMode(val, s.Prettier.Prefer, s.Prettier.RunOnSave)
+			})
+		}, nil)
+	providerSelect := w.welcomeSelect(cx, welcomePicker{
+		id: "settings.prettier.provider", label: tr.SettingsFormatterProvider, minWidth: 240,
+		options: []func() string{tr.SettingsFormatterProviderAutoLSP, tr.SettingsPrettier},
+		selected: func() int {
+			if prefs().Prefer {
+				return 1
+			}
+			return 0
+		},
+		choose: func(idx int) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Prettier.Prefer = idx == 1
+				s.Prettier.Mode = jsFormatterSyncMode(s.Prettier.PackagePath, s.Prettier.Prefer, s.Prettier.RunOnSave)
+			})
+		},
+	})
+	runOnSave := settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.prettier.runOnSave", tr.SettingsFormatterRunOnSave,
 		func() bool { return prefs().RunOnSave },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Prettier.RunOnSave = val }) }), disabled)
-
+		func(val bool) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Prettier.RunOnSave = val
+				s.Prettier.Mode = jsFormatterSyncMode(s.Prettier.PackagePath, s.Prettier.Prefer, val)
+			})
+		}), tr.SettingsFormatterPrettierSaveHint)
+	langs := strings.Split(workspace.DefaultPrettierLanguages, ",")
 	return settingsPageWithHeader(prettierSettingsPage,
 		settingsBreadcrumbWithActions(cx, w.jsFormatterScopeControl(cx, d, "settings.prettier"), tr.LanguagesFrameworks, tr.SettingsPrettier),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterMode, modeControl,
-			core.Text{TestID: "settings.prettier.configDetected", ContentFunc: configText,
-				Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsPrettierPackage, pathControl,
-			core.Text{ContentFunc: tr.SettingsPrettierPackageHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterRunForFiles, globInput, nil),
-		runOnReformat,
+		settingsSectionTitle(cx, tr.SettingsPrettier),
+		jsFormatterSettingsRow(cx, tr.SettingsPrettierPackage, pathControl, hint(tr.SettingsFormatterPathHintJS)),
+		jsFormatterSettingsRow(cx, tr.SettingsFormatterProvider, providerSelect, nil),
 		runOnSave,
-		jsFormatterValidationNode(cx, "settings.prettier.validation", validation),
+		jsFormatterEnabledLanguagesSection(cx, "settings.prettier", langs,
+			func() string { return prefs().EnabledLanguages },
+			func(v string) { change(func(s *workspace.JSFormattersSettings) { s.Prettier.EnabledLanguages = v }) }),
 	)
 }
 
@@ -333,72 +363,52 @@ func (w *workbench) oxfmtSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	tr := locales.For(cx)
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.OxfmtSettings { return read().Oxfmt }
-	disabled := func() bool { return prefs().Mode == workspace.JSFormatterDisabled }
-	validation := func() string {
-		p := prefs()
-		return jsFormatterValidationError(tr, p.Mode, p.ExecutablePath, p.FileGlob)
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 	}
-	detectedCfg := core.NewSignal(cx, "")
-	go func() {
-		cfg := workspace.DetectOxfmtConfig(d.projectRoot)
-		cx.Post(func() {
-			if w.settings != d {
-				return
-			}
-			detectedCfg.Set(cfg)
-		})
-	}()
-	configText := func() string {
-		if cfg := detectedCfg.Get(); cfg != "" {
-			return tr.SettingsJSFormatterConfigDetected(cfg)
-		}
-		return tr.SettingsJSFormatterConfigNone()
-	}
-
-	modeControl := jsFormatterModeSelect(cx, "settings.oxfmt.mode",
-		func() string { return prefs().Mode },
-		func(mode string) { change(func(s *workspace.JSFormattersSettings) { s.Oxfmt.Mode = mode }) })
-
 	pathControl := jsFormatterFilePickerControl(cx, "settings.oxfmt.path",
-		tr.SettingsOxfmtExecutable, func() string { return "node_modules/.bin/oxfmt" }, tr.SettingsOxfmtChooseExecutable,
+		tr.SettingsOxfmtExecutable, tr.SettingsFormatterPathPlaceholder, tr.SettingsOxfmtChooseExecutable,
 		func() string { return prefs().ExecutablePath },
-		func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Oxfmt.ExecutablePath = val }) },
-		func() bool {
-			p := prefs()
-			return p.Mode == workspace.JSFormatterManual && strings.TrimSpace(p.ExecutablePath) == ""
-		})
-
-	globInput := core.Input{
-		TestID:          "settings.oxfmt.glob",
-		LabelFunc:       tr.SettingsJSFormatterRunForFiles,
-		PlaceholderFunc: func() string { return workspace.DefaultOxfmtGlob },
-		Value:           func() string { return prefs().FileGlob },
-		NoAutoCorrect:   true,
-		OnChange:        func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Oxfmt.FileGlob = val }) },
-		Invalid:         func() bool { return !disabled() && workspace.ValidateJSFormatterGlob(prefs().FileGlob) != nil },
-		Style:           core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(260), MinWidth: core.Pt(160)},
-		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-
-	runOnReformat := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.oxfmt.runOnReformat", tr.SettingsJSFormatterRunOnReformat,
-		func() bool { return prefs().RunOnReformat },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Oxfmt.RunOnReformat = val }) }), disabled)
-
-	runOnSave := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.oxfmt.runOnSave", tr.SettingsJSFormatterRunOnSave,
+		func(val string) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Oxfmt.ExecutablePath = val
+				s.Oxfmt.Mode = jsFormatterSyncMode(val, s.Oxfmt.Prefer, s.Oxfmt.RunOnSave)
+			})
+		}, nil)
+	providerSelect := w.welcomeSelect(cx, welcomePicker{
+		id: "settings.oxfmt.provider", label: tr.SettingsFormatterProvider, minWidth: 240,
+		options: []func() string{tr.SettingsFormatterProviderAutoLSP, tr.SettingsOxfmt},
+		selected: func() int {
+			if prefs().Prefer {
+				return 1
+			}
+			return 0
+		},
+		choose: func(idx int) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Oxfmt.Prefer = idx == 1
+				s.Oxfmt.Mode = jsFormatterSyncMode(s.Oxfmt.ExecutablePath, s.Oxfmt.Prefer, s.Oxfmt.RunOnSave)
+			})
+		},
+	})
+	runOnSave := settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.oxfmt.runOnSave", tr.SettingsFormatterRunOnSave,
 		func() bool { return prefs().RunOnSave },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Oxfmt.RunOnSave = val }) }), disabled)
-
+		func(val bool) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Oxfmt.RunOnSave = val
+				s.Oxfmt.Mode = jsFormatterSyncMode(s.Oxfmt.ExecutablePath, s.Oxfmt.Prefer, val)
+			})
+		}), tr.SettingsFormatterOxfmtSaveHint)
+	langs := strings.Split(workspace.DefaultOxfmtLanguages, ",")
 	return settingsPageWithHeader(oxfmtSettingsPage,
 		settingsBreadcrumbWithActions(cx, w.jsFormatterScopeControl(cx, d, "settings.oxfmt"), tr.LanguagesFrameworks, tr.SettingsOxfmt),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterMode, modeControl,
-			core.Text{TestID: "settings.oxfmt.configDetected", ContentFunc: configText,
-				Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsOxfmtExecutable, pathControl,
-			core.Text{ContentFunc: tr.SettingsOxfmtExecutableHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterRunForFiles, globInput, nil),
-		runOnReformat,
+		settingsSectionTitle(cx, tr.SettingsOxfmt),
+		jsFormatterSettingsRow(cx, tr.SettingsOxfmtExecutable, pathControl, hint(tr.SettingsFormatterPathHintJS)),
+		jsFormatterSettingsRow(cx, tr.SettingsFormatterProvider, providerSelect, hint(tr.SettingsFormatterOxfmtProviderHint)),
 		runOnSave,
-		jsFormatterValidationNode(cx, "settings.oxfmt.validation", validation),
+		jsFormatterEnabledLanguagesSection(cx, "settings.oxfmt", langs,
+			func() string { return prefs().EnabledLanguages },
+			func(v string) { change(func(s *workspace.JSFormattersSettings) { s.Oxfmt.EnabledLanguages = v }) }),
 	)
 }
 
@@ -406,97 +416,52 @@ func (w *workbench) biomeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	tr := locales.For(cx)
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.BiomeSettings { return read().Biome }
-	disabled := func() bool { return prefs().Mode == workspace.JSFormatterDisabled }
-	validation := func() string {
-		p := prefs()
-		return jsFormatterValidationError(tr, p.Mode, p.ExecutablePath, p.FileGlob)
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 	}
-	detectedCfg := core.NewSignal(cx, "")
-	var cfgSeq uint64
-	cx.Effect(func() {
-		cfgPath := prefs().ConfigPath
-		cfgSeq++
-		req := cfgSeq
-		root := d.projectRoot
-		go func() {
-			cfg := workspace.DetectBiomeConfig(root, cfgPath)
-			cx.Post(func() {
-				if w.settings != d || req != cfgSeq {
-					return
-				}
-				detectedCfg.Set(cfg)
-			})
-		}()
-	})
-	configText := func() string {
-		if cfg := detectedCfg.Get(); cfg != "" {
-			return tr.SettingsJSFormatterConfigDetected(cfg)
-		}
-		return tr.SettingsJSFormatterConfigNone()
-	}
-
-	modeControl := jsFormatterModeSelect(cx, "settings.biome.mode",
-		func() string { return prefs().Mode },
-		func(mode string) { change(func(s *workspace.JSFormattersSettings) { s.Biome.Mode = mode }) })
-
 	pathControl := jsFormatterFilePickerControl(cx, "settings.biome.path",
-		tr.SettingsBiomeExecutable, func() string { return "node_modules/.bin/biome" }, tr.SettingsBiomeChooseExecutable,
+		tr.SettingsBiomeExecutable, tr.SettingsFormatterPathPlaceholder, tr.SettingsBiomeChooseExecutable,
 		func() string { return prefs().ExecutablePath },
-		func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Biome.ExecutablePath = val }) },
-		func() bool {
-			p := prefs()
-			return p.Mode == workspace.JSFormatterManual && strings.TrimSpace(p.ExecutablePath) == ""
-		})
-
-	configControl := jsFormatterFilePickerControl(cx, "settings.biome.configPath",
-		tr.SettingsBiomeConfigPath, func() string { return "biome.json" }, tr.SettingsBiomeChooseConfig,
-		func() string { return prefs().ConfigPath },
-		func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Biome.ConfigPath = val }) },
-		nil)
-
-	globInput := core.Input{
-		TestID:          "settings.biome.glob",
-		LabelFunc:       tr.SettingsJSFormatterRunForFiles,
-		PlaceholderFunc: func() string { return workspace.DefaultBiomeGlob },
-		Value:           func() string { return prefs().FileGlob },
-		NoAutoCorrect:   true,
-		OnChange:        func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Biome.FileGlob = val }) },
-		Invalid:         func() bool { return !disabled() && workspace.ValidateJSFormatterGlob(prefs().FileGlob) != nil },
-		Style:           core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(260), MinWidth: core.Pt(160)},
-		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-
-	formatCode := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.biome.formatCode", tr.SettingsBiomeFormatCode,
-		func() bool { return prefs().FormatOnAction },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Biome.FormatOnAction = val }) }), disabled)
-
-	organizeImports := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.biome.organizeImports", tr.SettingsBiomeOrganizeImports,
-		func() bool { return prefs().OrganizeImports },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Biome.OrganizeImports = val }) }), disabled)
-
-	runOnReformat := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.biome.runOnReformat", tr.SettingsJSFormatterRunOnReformat,
-		func() bool { return prefs().RunOnReformat },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Biome.RunOnReformat = val }) }), disabled)
-
-	runOnSave := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.biome.runOnSave", tr.SettingsJSFormatterRunOnSave,
+		func(val string) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Biome.ExecutablePath = val
+				s.Biome.Mode = jsFormatterSyncMode(val, s.Biome.Prefer, s.Biome.RunOnSave)
+			})
+		}, nil)
+	providerSelect := w.welcomeSelect(cx, welcomePicker{
+		id: "settings.biome.provider", label: tr.SettingsFormatterProvider, minWidth: 240,
+		options: []func() string{tr.SettingsFormatterProviderAutoLSP, tr.SettingsBiome},
+		selected: func() int {
+			if prefs().Prefer {
+				return 1
+			}
+			return 0
+		},
+		choose: func(idx int) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Biome.Prefer = idx == 1
+				s.Biome.Mode = jsFormatterSyncMode(s.Biome.ExecutablePath, s.Biome.Prefer, s.Biome.RunOnSave)
+			})
+		},
+	})
+	runOnSave := settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.biome.runOnSave", tr.SettingsFormatterRunOnSave,
 		func() bool { return prefs().RunOnSave },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Biome.RunOnSave = val }) }), disabled)
-
+		func(val bool) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Biome.RunOnSave = val
+				s.Biome.Mode = jsFormatterSyncMode(s.Biome.ExecutablePath, s.Biome.Prefer, val)
+			})
+		}), tr.SettingsFormatterBiomeSaveHint)
+	langs := strings.Split(workspace.DefaultBiomeLanguages, ",")
 	return settingsPageWithHeader(biomeSettingsPage,
 		settingsBreadcrumbWithActions(cx, w.jsFormatterScopeControl(cx, d, "settings.biome"), tr.LanguagesFrameworks, tr.SettingsBiome),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterMode, modeControl,
-			core.Text{TestID: "settings.biome.configDetected", ContentFunc: configText,
-				Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsBiomeExecutable, pathControl,
-			core.Text{ContentFunc: tr.SettingsBiomeExecutableHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsBiomeConfigPath, configControl,
-			core.Text{ContentFunc: tr.SettingsBiomeConfigPathHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterRunForFiles, globInput, nil),
-		formatCode,
-		organizeImports,
-		runOnReformat,
+		settingsSectionTitle(cx, tr.SettingsBiome),
+		jsFormatterSettingsRow(cx, tr.SettingsBiomeExecutable, pathControl, hint(tr.SettingsFormatterPathHintJS)),
+		jsFormatterSettingsRow(cx, tr.SettingsFormatterProvider, providerSelect, hint(tr.SettingsFormatterBiomeProviderHint)),
 		runOnSave,
-		jsFormatterValidationNode(cx, "settings.biome.validation", validation),
+		jsFormatterEnabledLanguagesSection(cx, "settings.biome", langs,
+			func() string { return prefs().EnabledLanguages },
+			func(v string) { change(func(s *workspace.JSFormattersSettings) { s.Biome.EnabledLanguages = v }) }),
 	)
 }
 
@@ -504,87 +469,48 @@ func (w *workbench) dprintSettingsView(cx *core.Scope, d *settingsDialog) core.N
 	tr := locales.For(cx)
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.DprintSettings { return read().Dprint }
-	disabled := func() bool { return prefs().Mode == workspace.JSFormatterDisabled }
-	validation := func() string {
-		p := prefs()
-		return jsFormatterValidationError(tr, p.Mode, p.ExecutablePath, p.FileGlob)
+	hint := func(label func() string) core.Node {
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 	}
-	detectedCfg := core.NewSignal(cx, "")
-	var cfgSeq uint64
-	cx.Effect(func() {
-		cfgPath := prefs().ConfigPath
-		cfgSeq++
-		req := cfgSeq
-		root := d.projectRoot
-		go func() {
-			cfg := workspace.DetectDprintConfig(root, cfgPath)
-			cx.Post(func() {
-				if w.settings != d || req != cfgSeq {
-					return
-				}
-				detectedCfg.Set(cfg)
-			})
-		}()
-	})
-	configText := func() string {
-		if cfg := detectedCfg.Get(); cfg != "" {
-			return tr.SettingsJSFormatterConfigDetected(cfg)
-		}
-		return tr.SettingsJSFormatterConfigNone()
-	}
-
-	modeControl := jsFormatterModeSelect(cx, "settings.dprint.mode",
-		func() string { return prefs().Mode },
-		func(mode string) { change(func(s *workspace.JSFormattersSettings) { s.Dprint.Mode = mode }) })
-
 	pathControl := jsFormatterFilePickerControl(cx, "settings.dprint.path",
-		tr.SettingsDprintExecutable, func() string { return "node_modules/.bin/dprint" }, tr.SettingsDprintChooseExecutable,
+		tr.SettingsDprintExecutable, tr.SettingsFormatterPathPlaceholder, tr.SettingsDprintChooseExecutable,
 		func() string { return prefs().ExecutablePath },
-		func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Dprint.ExecutablePath = val }) },
-		func() bool {
-			p := prefs()
-			return p.Mode == workspace.JSFormatterManual && strings.TrimSpace(p.ExecutablePath) == ""
-		})
-
-	configControl := jsFormatterFilePickerControl(cx, "settings.dprint.configPath",
-		tr.SettingsDprintConfigPath, func() string { return "dprint.json" }, tr.SettingsDprintChooseConfig,
-		func() string { return prefs().ConfigPath },
-		func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Dprint.ConfigPath = val }) },
-		nil)
-
-	globInput := core.Input{
-		TestID:          "settings.dprint.glob",
-		LabelFunc:       tr.SettingsJSFormatterRunForFiles,
-		PlaceholderFunc: func() string { return workspace.DefaultDprintGlob },
-		Value:           func() string { return prefs().FileGlob },
-		NoAutoCorrect:   true,
-		OnChange:        func(val string) { change(func(s *workspace.JSFormattersSettings) { s.Dprint.FileGlob = val }) },
-		Invalid:         func() bool { return !disabled() && workspace.ValidateJSFormatterGlob(prefs().FileGlob) != nil },
-		Style:           core.Style{Height: core.Pt(28), FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(260), MinWidth: core.Pt(160)},
-		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-
-	runOnReformat := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.dprint.runOnReformat", tr.SettingsJSFormatterRunOnReformat,
-		func() bool { return prefs().RunOnReformat },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Dprint.RunOnReformat = val }) }), disabled)
-
-	runOnSave := settingsDependentCheckbox(cx, settingsCheckbox(cx, "settings.dprint.runOnSave", tr.SettingsJSFormatterRunOnSave,
+		func(val string) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Dprint.ExecutablePath = val
+				s.Dprint.Mode = jsFormatterSyncMode(val, s.Dprint.Prefer, s.Dprint.RunOnSave)
+			})
+		}, nil)
+	providerSelect := w.welcomeSelect(cx, welcomePicker{
+		id: "settings.dprint.provider", label: tr.SettingsFormatterProvider, minWidth: 240,
+		options: []func() string{tr.SettingsFormatterProviderAutoDprint, tr.SettingsDprint},
+		selected: func() int {
+			if prefs().Prefer {
+				return 1
+			}
+			return 0
+		},
+		choose: func(idx int) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Dprint.Prefer = idx == 1
+				s.Dprint.Mode = jsFormatterSyncMode(s.Dprint.ExecutablePath, s.Dprint.Prefer, s.Dprint.RunOnSave)
+			})
+		},
+	})
+	runOnSave := settingsCheckboxHint(cx, settingsCheckbox(cx, "settings.dprint.runOnSave", tr.SettingsFormatterRunOnSave,
 		func() bool { return prefs().RunOnSave },
-		func(val bool) { change(func(s *workspace.JSFormattersSettings) { s.Dprint.RunOnSave = val }) }), disabled)
-
+		func(val bool) {
+			change(func(s *workspace.JSFormattersSettings) {
+				s.Dprint.RunOnSave = val
+				s.Dprint.Mode = jsFormatterSyncMode(s.Dprint.ExecutablePath, s.Dprint.Prefer, val)
+			})
+		}), tr.SettingsFormatterDprintSaveHint)
 	return settingsPageWithHeader(dprintSettingsPage,
 		settingsBreadcrumbWithActions(cx, w.jsFormatterScopeControl(cx, d, "settings.dprint"), tr.LanguagesFrameworks, tr.SettingsDprint),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterMode, modeControl,
-			core.Text{TestID: "settings.dprint.configDetected", ContentFunc: configText,
-				Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsDprintExecutable, pathControl,
-			core.Text{ContentFunc: tr.SettingsDprintExecutableHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsDprintConfigPath, configControl,
-			core.Text{ContentFunc: tr.SettingsDprintConfigPathHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		jsFormatterSettingsRow(cx, tr.SettingsJSFormatterRunForFiles, globInput, nil),
-		runOnReformat,
+		settingsSectionTitle(cx, tr.SettingsDprint),
+		jsFormatterSettingsRow(cx, tr.SettingsDprintExecutable, pathControl, hint(tr.SettingsFormatterPathHintJS)),
+		jsFormatterSettingsRow(cx, tr.SettingsFormatterProvider, providerSelect, hint(tr.SettingsFormatterDprintProviderHint)),
 		runOnSave,
-		jsFormatterValidationNode(cx, "settings.dprint.validation", validation),
 	)
 }
 

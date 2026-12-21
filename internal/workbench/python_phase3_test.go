@@ -96,7 +96,7 @@ func TestPythonPhase3SettingsNormalizationAndScopes(t *testing.T) {
 }
 
 func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
-	// 1. Verify EN and ZH-Hans Settings search finds all 4 pages
+	// 1. Verify EN and ZH-Hans Settings search finds Ruff, Black, and Docstrings, and does NOT show removed Python Console page.
 	for _, tc := range []struct {
 		locale string
 		query  string
@@ -105,9 +105,7 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 		{"en", "Ruff", pythonRuffSettingsPage},
 		{"en", "Black", pythonBlackSettingsPage},
 		{"en", "Docstrings", pythonDocstringsSettingsPage},
-		{"en", "starting script", pythonConsoleSettingsPage},
 		{"zh-Hans", "文档字符串", pythonDocstringsSettingsPage},
-		{"zh-Hans", "控制台", pythonConsoleSettingsPage},
 		{"zh-Hans", "Ruff", pythonRuffSettingsPage},
 		{"zh-Hans", "Black", pythonBlackSettingsPage},
 	} {
@@ -115,6 +113,9 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 		if !settingsContainsPage(items, tc.pageID) {
 			t.Fatalf("locale %q query %q did not find page %q", tc.locale, tc.query, tc.pageID)
 		}
+	}
+	if items := settingsSections(locales.In("en"), "starting script", true, fileIconThemeSettings{}, actionCatalog{}); settingsContainsPage(items, pythonConsoleSettingsPage) {
+		t.Fatal("removed Python > Console page unexpectedly appeared in Settings search")
 	}
 
 	root := t.TempDir()
@@ -144,10 +145,10 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 	settings.Press("id:settings.reset")
 	settings.WaitForGone("id:settings.reset", uiWait)
 
-	// Re-toggle Fix on Save in Project scope, set Global OrganizeImports = false, Apply
+	// Re-toggle Fix on Save in Project scope, toggle Format on Save globally, Apply
 	settings.Press("id:settings.python.ruff.fixOnSave")
 	settings.Press("id:settings.python.ruff.global")
-	settings.Press("id:settings.python.ruff.organizeImports")
+	settings.Press("id:settings.python.ruff.runOnSave")
 	settings.Press("id:settings.apply")
 	settings.WaitForGone("id:settings.reset", uiWait)
 
@@ -160,14 +161,15 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 	if ruffGlobal.FixOnSave || !ruffProject.FixOnSave {
 		t.Fatalf("expected Ruff FixOnSave project-only override, global=%v project=%v", ruffGlobal.FixOnSave, ruffProject.FixOnSave)
 	}
-	if ruffGlobal.OrganizeImports || ruffProject.OrganizeImports {
-		t.Fatalf("expected Ruff OrganizeImports=false inherited from global, global=%v project=%v", ruffGlobal.OrganizeImports, ruffProject.OrganizeImports)
+	if !ruffGlobal.RunOnSave || !ruffProject.RunOnSave {
+		t.Fatalf("expected Ruff RunOnSave=true inherited from global, global=%v project=%v", ruffGlobal.RunOnSave, ruffProject.RunOnSave)
 	}
 
-	// 3. Navigate to Python › Black, enable Black + Use on Save, Apply, verify Cancel on unapplied edit
+	// 3. Navigate to Python › Black, select Black provider + Run on Save, Apply
 	app.Post(func() { w.showSettingsPage(pythonBlackSettingsPage) })
 	settings.WaitFor("id:settings.pythonBlack", uiWait)
-	settings.Press("id:settings.python.black.enabled")
+	settings.Press("id:settings.python.black.provider")
+	settings.Press(`role:option "Black formatter"`)
 	settings.Press("id:settings.python.black.useOnSave")
 	settings.Press("id:settings.apply")
 	settings.WaitForGone("id:settings.reset", uiWait)
@@ -179,11 +181,9 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 		t.Fatalf("expected Black Enabled+UseOnSave persisted, got %+v", blackEff)
 	}
 
-	// 4. Navigate to Python › Docstrings, change format to Google + insert types, Apply
+	// 4. Navigate to Python › Docstrings, change format to Google, Apply, and verify Cancel discards unapplied edits
 	app.Post(func() { w.showSettingsPage(pythonDocstringsSettingsPage) })
 	settings.WaitFor("id:settings.pythonDocstrings", uiWait)
-	settings.WaitFor("id:settings.python.docstrings.preview", uiWait)
-	settings.Press("id:settings.python.docstrings.insertTypes")
 	app.Post(func() {
 		setPythonDocstringsValue(w.settings.pythonDocstrings, "format",
 			func(p *pythonDocstringsPreferences) *workspace.PythonDocstringFormat { return &p.Format },
@@ -193,33 +193,23 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 	settings.Press("id:settings.apply")
 	settings.WaitForGone("id:settings.reset", uiWait)
 
-	var docEff pythonDocstringsPreferences
-	app.Post(func() { docEff = w.effectivePythonDocstringsPreferences(root) })
-	app.Settle()
-	if docEff.Format != workspace.PythonDocstringGoogle || !docEff.InsertTypePlaceholders {
-		t.Fatalf("expected Google + InsertTypePlaceholders persisted, got %+v", docEff)
-	}
-
-	// 5. Navigate to Python › Console, edit Working directory & Starting script, Apply, then test Cancel
-	app.Post(func() { w.showSettingsPage(pythonConsoleSettingsPage) })
-	settings.WaitFor("id:settings.pythonConsole", uiWait)
-	settings.Type("id:settings.python.console.workingDir", "src")
-	settings.Press("id:settings.apply")
-	settings.WaitForGone("id:settings.reset", uiWait)
-
-	// Unapplied edit + Cancel must be discarded
-	settings.Type("id:settings.python.console.workingDir", "/discarded")
+	app.Post(func() {
+		setPythonDocstringsValue(w.settings.pythonDocstrings, "format",
+			func(p *pythonDocstringsPreferences) *workspace.PythonDocstringFormat { return &p.Format },
+			workspace.PythonDocstringNumPy)
+	})
+	settings.Settle()
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
 
-	var conEff pythonConsolePreferences
-	app.Post(func() { conEff = w.effectivePythonConsolePreferences(root) })
+	var docEff pythonDocstringsPreferences
+	app.Post(func() { docEff = w.effectivePythonDocstringsPreferences(root) })
 	app.Settle()
-	if conEff.WorkingDirectory != "src" {
-		t.Fatalf("expected Cancel to preserve workingDir=src, got %q", conEff.WorkingDirectory)
+	if docEff.Format != workspace.PythonDocstringGoogle {
+		t.Fatalf("expected Google persisted and Cancel to discard NumPy, got %+v", docEff)
 	}
 
-	// 6. Reopen Settings and verify persisted values & responsive narrow widths (1120, 580, 520)
+	// 5. Reopen Settings and verify persisted values & responsive narrow widths (1120, 580, 520)
 	app.Post(func() { w.showSettingsPage(pythonRuffSettingsPage) })
 	settings = app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.pythonRuff", uiWait)
@@ -234,7 +224,6 @@ func TestPythonPhase3SettingsPagesLifecycleAndResponsive(t *testing.T) {
 		{pythonRuffSettingsPage, "settings.pythonRuff"},
 		{pythonBlackSettingsPage, "settings.pythonBlack"},
 		{pythonDocstringsSettingsPage, "settings.pythonDocstrings"},
-		{pythonConsoleSettingsPage, "settings.pythonConsole"},
 	} {
 		app.Post(func() { w.showSettingsPage(page.id) })
 		settings.WaitFor("id:"+page.testID, uiWait)

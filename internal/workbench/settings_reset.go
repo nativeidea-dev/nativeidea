@@ -66,8 +66,14 @@ func (d *settingsDialog) pageReset() settingsReset {
 	}
 	if editorColorSchemePageIsSubpage(page) {
 		return settingsReset{
-			pending: func() bool { return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) },
-			discard: func() { d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes)) },
+			pending: func() bool {
+				return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) ||
+					d.editorHighlight.Get() != d.savedEditorHighlight
+			},
+			discard: func() {
+				d.editorSchemes.Set(cloneEditorSchemes(d.savedEditorSchemes))
+				d.editorHighlight.Set(d.savedEditorHighlight)
+			},
 		}
 	}
 	if strings.HasPrefix(page, codeStyleLanguagePagePrefix) {
@@ -82,7 +88,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 	case appearanceSettingsPage:
 		return combinedSettingsReset(settingsDraftReset(d.appearance, &d.savedAppearance), settingsReset{
 			pending: func() bool { return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) },
-			discard: func() { d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes)) },
+			discard: func() { d.editorSchemes.Set(cloneEditorSchemes(d.savedEditorSchemes)) },
 		}, settingsReset{
 			pending: func() bool { return !reflect.DeepEqual(d.uiThemes.Get(), d.savedUIThemes) },
 			discard: func() { d.uiThemes.Set(maps.Clone(d.savedUIThemes)) },
@@ -102,7 +108,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 	case editorColorSchemeSettingsPage:
 		return settingsReset{
 			pending: func() bool { return !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) },
-			discard: func() { d.editorSchemes.Set(maps.Clone(d.savedEditorSchemes)) },
+			discard: func() { d.editorSchemes.Set(cloneEditorSchemes(d.savedEditorSchemes)) },
 		}
 	case fileIconThemesPage:
 		return settingsReset{
@@ -273,7 +279,15 @@ func (d *settingsDialog) pageReset() settingsReset {
 			},
 		}
 	case terminalSettingsPage:
-		return settingsDraftReset(d.terminal, &d.savedTerminal)
+		return settingsReset{
+			pending: func() bool { return d.terminal.Get().dirty(d.savedTerminal) },
+			discard: func() {
+				scope := d.terminal.Get().projectScope
+				saved := cloneTerminalSettings(d.savedTerminal)
+				saved.projectScope = scope
+				d.terminal.Set(saved)
+			},
+		}
 	case consoleSettingsPage:
 		return settingsReset{
 			pending: func() bool { return d.console.Get().dirty(d.savedConsole) },
@@ -391,7 +405,7 @@ func (d *settingsDialog) pageReset() settingsReset {
 				})
 			},
 		}
-	case pythonSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage:
+	case pythonSettingsPage, pythonDependenciesSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage:
 		return settingsReset{
 			pending: func() bool { return d.python.Get().dirty(d.savedPython) },
 			discard: func() {

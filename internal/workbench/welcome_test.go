@@ -96,8 +96,8 @@ func TestWelcomeRemoteDevelopmentOpensRemoteSettings(t *testing.T) {
 	app.Press("id:welcome.remote")
 	app.WaitFor("id:settings.dialog", uiWait)
 	app.WaitFor("id:tools.remoteDevelopment", uiWait)
-	if !app.Find("id:settings.remoteDevelopment.sshConfiguration").Props.Disabled {
-		t.Fatal("remote connection did not open Settings with the SSH profile requirement")
+	if !app.Find("id:settings.remoteDevelopment.idleTimeout").Props.Disabled {
+		t.Fatal("remote connection did not open Remote Development settings with idle timeout disabled outside a remote window")
 	}
 }
 

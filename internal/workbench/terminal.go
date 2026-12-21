@@ -309,7 +309,7 @@ func (w *workbench) newTerminalTab(tree *projectTree, group *terminalGroup, shel
 	cx, pane := w.cx, tree.terminals
 	pane.next++
 	tr := locales.For(cx)
-	prefs, project := w.terminalPreferences.Get(), w.terminalProjects.Get()[tree.root.Path]
+	prefs, project := w.effectiveTerminalPreferences(tree.root.Path), w.terminalProjects.Get()[tree.root.Path]
 	if label == "" {
 		label = strings.TrimSpace(prefs.TabName)
 		if label == "" {
@@ -366,7 +366,7 @@ func (w *workbench) launchTerminal(tree *projectTree, tab *terminalTab, relative
 	}
 	cx := w.cx
 	tr := locales.For(cx)
-	prefs, project := w.terminalPreferences.Get(), w.terminalProjects.Get()[tree.root.Path]
+	prefs, project := w.effectiveTerminalPreferences(tree.root.Path), w.terminalProjects.Get()[tree.root.Path]
 	shell, directory := tab.shell, tab.directory
 	command := slices.Clone(tab.command)
 	remoteConfiguration := tab.sshConfig

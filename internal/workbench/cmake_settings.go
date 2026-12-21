@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -578,6 +579,213 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 			})
 		})
 
+	showAdvancedCache := core.NewSignal(cx, false)
+	cacheNameDraft := core.NewSignal(cx, "")
+	cacheValueDraft := core.NewSignal(cx, "")
+	validCacheVarName := func(raw string) bool {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return false
+		}
+		baseName, typeSuffix, hasType := strings.Cut(raw, ":")
+		if baseName == "" {
+			return false
+		}
+		for i, r := range baseName {
+			isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+			isDigit := r >= '0' && r <= '9'
+			if i == 0 && !isLetter {
+				return false
+			}
+			if !isLetter && !isDigit && r != '-' && r != '.' {
+				return false
+			}
+		}
+		if hasType {
+			if typeSuffix == "" {
+				return false
+			}
+			for _, r := range typeSuffix {
+				if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_') {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	parseCacheEntry := func(arg string) (name, typeSuffix, value string, ok bool) {
+		if !strings.HasPrefix(arg, "-D") {
+			return "", "", "", false
+		}
+		body := strings.TrimPrefix(arg, "-D")
+		k, v, found := strings.Cut(body, "=")
+		if !found || strings.TrimSpace(k) == "" {
+			return "", "", "", false
+		}
+		baseName, typ, hasType := strings.Cut(k, ":")
+		baseName = strings.TrimSpace(baseName)
+		if baseName == "" {
+			return "", "", "", false
+		}
+		if hasType {
+			typ = strings.TrimSpace(typ)
+		}
+		return baseName, typ, v, true
+	}
+	setCacheVar := func(rawName, value string) {
+		rawName = strings.TrimSpace(rawName)
+		if !validCacheVarName(rawName) {
+			return
+		}
+		baseName, explicitType, _ := strings.Cut(rawName, ":")
+		change(func(p *workspace.CMakeProfile) {
+			next := make([]string, 0, len(p.CMakeArgs)+1)
+			replaced := false
+			for _, arg := range p.CMakeArgs {
+				if k, existingType, _, ok := parseCacheEntry(arg); ok && k == baseName {
+					if !replaced {
+						typ := explicitType
+						if typ == "" {
+							typ = existingType
+						}
+						key := baseName
+						if typ != "" {
+							key += ":" + typ
+						}
+						next = append(next, "-D"+key+"="+value)
+						replaced = true
+					}
+					continue
+				}
+				next = append(next, arg)
+			}
+			if !replaced {
+				key := baseName
+				if explicitType != "" {
+					key += ":" + explicitType
+				}
+				next = append(next, "-D"+key+"="+value)
+			}
+			p.CMakeArgs = next
+		})
+	}
+	removeCacheVar := func(name string) {
+		baseName, _, _ := strings.Cut(strings.TrimSpace(name), ":")
+		change(func(p *workspace.CMakeProfile) {
+			next := make([]string, 0, len(p.CMakeArgs))
+			for _, arg := range p.CMakeArgs {
+				if k, _, _, ok := parseCacheEntry(arg); ok && k == baseName {
+					continue
+				}
+				next = append(next, arg)
+			}
+			p.CMakeArgs = next
+		})
+	}
+	cacheAddBtn := iconButton(cx, "settings.cmake.cache.add", tr.AddConfiguration, icons.Plus, 26, func() {
+		name := strings.TrimSpace(cacheNameDraft.Get())
+		if !validCacheVarName(name) {
+			return
+		}
+		setCacheVar(name, cacheValueDraft.Get())
+		cacheNameDraft.Set("")
+		cacheValueDraft.Set("")
+	})
+	cacheAddBtn.Disabled = func() bool {
+		return !validCacheVarName(cacheNameDraft.Get())
+	}
+	cacheSection := core.View{
+		TestID: "settings.cmake.cache",
+		Style:  core.Style{Direction: core.Column, Gap: 6, AlignSelf: core.AlignStretch, MaxWidth: core.Pt(560)},
+		Children: []core.Node{
+			settingsCheckbox(cx, "settings.cmake.cache.showAdvanced", tr.SettingsCMakeCacheShowAdvanced,
+				showAdvancedCache.Get, showAdvancedCache.Set),
+			core.View{
+				Style: row.Merge(core.Style{Gap: 6, AlignItems: core.AlignCenter}),
+				Children: []core.Node{
+					core.Input{
+						TestID: "settings.cmake.cache.newName", LabelFunc: tr.SettingsCMakeCacheName, Placeholder: "CMAKE_CXX_STANDARD",
+						Value: cacheNameDraft.Get, OnChange: cacheNameDraft.Set, NoAutoCorrect: true,
+						Style:     core.Style{FlexGrow: 1, MinWidth: core.Pt(120), Height: core.Pt(26), Padding: core.Symmetric(0, 6), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
+						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+					},
+					core.Input{
+						TestID: "settings.cmake.cache.newValue", LabelFunc: tr.SettingsCMakeCacheValue, Placeholder: "20",
+						Value: cacheValueDraft.Get, OnChange: cacheValueDraft.Set, NoAutoCorrect: true,
+						Style:     core.Style{FlexGrow: 1, MinWidth: core.Pt(100), Height: core.Pt(26), Padding: core.Symmetric(0, 6), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont},
+						StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+					},
+					cacheAddBtn,
+				},
+			},
+			core.Show{
+				When: func() bool {
+					raw := strings.TrimSpace(cacheNameDraft.Get())
+					return raw != "" && !validCacheVarName(raw)
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      "settings.cmake.cache.nameError",
+						Role:        core.RoleStatus,
+						ContentFunc: tr.SettingsCMakeCacheInvalidName,
+						Style:       core.Style{FontSize: labelSize},
+						StyleFunc:   ui.Colored(role(cx, "danger")),
+					}
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				prof, ok := current()
+				if !ok {
+					return nil
+				}
+				type cacheRow struct{ name, displayName, value string }
+				var entries []cacheRow
+				for _, arg := range prof.CMakeArgs {
+					if k, typ, v, matched := parseCacheEntry(arg); matched {
+						if !showAdvancedCache.Get() && strings.HasPrefix(k, "_") {
+							continue
+						}
+						display := k
+						if typ != "" {
+							display = k + ":" + typ
+						}
+						entries = append(entries, cacheRow{name: k, displayName: display, value: v})
+					}
+				}
+				if len(entries) == 0 {
+					return core.Text{
+						TestID:      "settings.cmake.cache.empty",
+						ContentFunc: tr.SettingsCMakeCacheEmpty,
+						Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 2)},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					}
+				}
+				rows := make([]core.Node, 0, len(entries))
+				for idx, entry := range entries {
+					e := entry
+					rows = append(rows, core.View{
+						TestID: fmt.Sprintf("settings.cmake.cache.row.%d", idx),
+						Style:  row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}, AlignItems: core.AlignCenter}),
+						StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+						Children: []core.Node{
+							core.Text{Content: e.displayName, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}},
+							core.Text{Content: e.value, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							iconButton(cx, fmt.Sprintf("settings.cmake.cache.remove.%d", idx), tr.RemoveConfiguration, icons.Minus, 20, func() {
+								removeCacheVar(e.name)
+							}),
+						},
+					})
+				}
+				return core.View{
+					TestID:    "settings.cmake.cache.table",
+					Style:     core.Style{BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
+					StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+					Children:  rows,
+				}
+			}),
+		},
+	}
+
 	return settingsPageWithHeader(cmakeSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.SettingsBuildExecutionDeployment, tr.SettingsCMake),
 		settingsSectionTitle(cx, tr.SettingsCMakeProfiles),
@@ -594,6 +802,7 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		argsField("buildArgs", tr.SettingsCMakeBuildArguments, tr.SettingsCMakeBuildArgumentsHint,
 			func(profile workspace.CMakeProfile) []string { return profile.BuildArgs }, func(profile *workspace.CMakeProfile, args []string) { profile.BuildArgs = args }),
 		settingsSectionTitle(cx, tr.SettingsCMakeEnvironment), environment,
+		settingsSectionTitle(cx, tr.SettingsCMakeCacheVariables), cacheSection,
 		settingsSectionTitle(cx, tr.SettingsCMakePresets), usePresets,
 	)
 }

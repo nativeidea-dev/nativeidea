@@ -265,7 +265,6 @@ func (w *workbench) externalToolsSettingsView(cx *core.Scope, d *settingsDialog)
 	}}
 	return settingsPage(cx, externalToolsSettingsPage,
 		[]func() string{tr.ToolsMenu, tr.SettingsExternalTools},
-		settingsSectionTitle(cx, tr.SettingsExternalTools),
 		listBox, detail, help,
 	)
 }

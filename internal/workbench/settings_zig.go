@@ -1,10 +1,8 @@
 package workbench
 
 import (
-	"context"
 	"maps"
 	"strings"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -155,67 +153,6 @@ func (w *workbench) zigSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		})
 	}
 
-	type probeState struct {
-		text string
-		bad  bool
-	}
-	status := core.NewSignal(cx, probeState{})
-	probing := core.NewSignal(cx, false)
-	var cancelProbe context.CancelFunc
-	var probeSeq uint64
-	stopProbe := func() {
-		probeSeq++
-		if cancelProbe != nil {
-			cancelProbe()
-			cancelProbe = nil
-		}
-	}
-	cx.Cleanup(stopProbe)
-
-	detect := func() {
-		tree := w.project.Get()
-		if d.projectRoot != "" && (tree == nil || tree.root.Path != d.projectRoot || !tree.trusted.Get()) {
-			status.Set(probeState{text: tr.ProjectRestricted(), bad: true})
-			return
-		}
-		ctx, finish := context.WithTimeout(cx.Context(), 5*time.Second)
-		stopProbe()
-		seq := probeSeq
-		cancelProbe = finish
-		probing.Set(true)
-		status.Set(probeState{})
-		snapshot := read()
-		var folder *workspace.Folder
-		if tree != nil && tree.root.Path == d.projectRoot {
-			folder = tree.root
-		}
-		go func() {
-			defer finish()
-			var info workspace.ZigToolchainInfo
-			var err error
-			if folder != nil {
-				info, err = folder.DetectZigToolchain(ctx, snapshot)
-			} else {
-				info, err = workspace.DetectZigToolchainGlobal(ctx, snapshot)
-			}
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			}
-			cx.Post(func() {
-				if probeSeq != seq || w.settings != d {
-					return
-				}
-				cancelProbe = nil
-				probing.Set(false)
-				if err != nil {
-					status.Set(probeState{text: w.reason(err), bad: true})
-					return
-				}
-				status.Set(probeState{text: formatZigProbeSummary(info)})
-			})
-		}()
-	}
-
 	settingsRow := func(label func() string, control core.Node, hintNode core.Node) core.Node {
 		children := []core.Node{control}
 		if hintNode != nil {
@@ -263,84 +200,13 @@ func (w *workbench) zigSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		return core.View{Style: core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: controls}
 	}
 
-	detectBtn := ui.Button{
-		TestID: "settings.zig.detect", TextFunc: tr.SettingsZigDetect, Variant: ui.ButtonOutline,
-		Style:    core.Style{Height: core.Pt(28), MinWidth: core.Pt(72), CornerRadius: 4, FlexShrink: core.NoShrink},
-		Disabled: func() bool { return probing.Get() || d.busy.Get() },
-		OnPress:  detect,
-	}
-
-	semanticValues := []workspace.ZigSemanticTokensMode{
-		workspace.ZigSemanticTokensFull,
-		workspace.ZigSemanticTokensPartial,
-		workspace.ZigSemanticTokensNone,
-	}
-	semanticPicker := w.welcomeSelect(cx, welcomePicker{
-		id: "settings.zig.semanticTokens", label: tr.SettingsZigSemanticTokens, minWidth: 160,
-		options: []func() string{
-			tr.SettingsZigSemanticTokensFull,
-			tr.SettingsZigSemanticTokensPartial,
-			tr.SettingsZigSemanticTokensNone,
-		},
-		selected: func() int {
-			switch read().ZLS.SemanticTokens {
-			case workspace.ZigSemanticTokensPartial:
-				return 1
-			case workspace.ZigSemanticTokensNone:
-				return 2
-			default:
-				return 0
-			}
-		},
-		choose: func(idx int) {
-			if idx >= 0 && idx < len(semanticValues) {
-				change(func(p *workspace.ZigSettings) { p.ZLS.SemanticTokens = semanticValues[idx] })
-			}
-		},
-	})
-
-	heading := settingsSectionTitle(cx, tr.SettingsZigToolchainSection)
-	heading.Style.Margin.Top = 1
-
 	return settingsPageWithHeader(zigSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsZig),
-		heading,
-		settingsRow(tr.SettingsZigExecutable,
-			pathRow("executable", tr.SettingsZigExecutable, tr.SettingsZigExecutablePlaceholder, tr.SettingsZigChooseExecutable, true,
+		settingsRow(tr.SettingsZigToolchainSection,
+			pathRow("executable", tr.SettingsZigToolchainSection, tr.SettingsZigExecutablePlaceholder, tr.SettingsZigChooseExecutable, false,
 				func(p workspace.ZigSettings) string { return p.ExecutablePath },
-				func(p *workspace.ZigSettings, v string) { p.ExecutablePath = v }, detectBtn),
-			core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-				description("executable.hint", tr.SettingsZigExecutableHint),
-				core.Show{When: func() bool { return status.Get().text != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "settings.zig.status", Role: core.RoleStatus,
-						ContentFunc: func() string { return status.Get().text },
-						Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-						StyleFunc: func() core.Style {
-							if status.Get().bad {
-								return core.Style{Color: role(cx, "danger")()}
-							}
-							return core.Style{Color: role(cx, "success")()}
-						}}
-				}},
-			}}),
-		settingsSectionTitle(cx, tr.SettingsZigZLSSection),
-		settingsRow(tr.SettingsZigZLSExecutable,
-			pathRow("zlsPath", tr.SettingsZigZLSExecutable, tr.SettingsZigZLSExecutablePlaceholder, tr.SettingsZigChooseZLS, true,
-				func(p workspace.ZigSettings) string { return p.ZLS.ExecutablePath },
-				func(p *workspace.ZigSettings, v string) { p.ZLS.ExecutablePath = v }),
-			description("zlsPath.hint", tr.SettingsZigZLSExecutableHint)),
-		settingsRow(tr.SettingsZigStdlibPath,
-			pathRow("stdlibPath", tr.SettingsZigStdlibPath, tr.SettingsZigStdlibPathPlaceholder, tr.SettingsZigChooseStdlib, false,
-				func(p workspace.ZigSettings) string { return p.ZLS.ZigLibPath },
-				func(p *workspace.ZigSettings, v string) { p.ZLS.ZigLibPath = v }),
-			description("stdlibPath.hint", tr.SettingsZigStdlibPathHint)),
-		settingsCheckbox(cx, "settings.zig.buildOnSave", tr.SettingsZigBuildOnSave,
-			func() bool { return read().ZLS.BuildOnSave },
-			func(v bool) { change(func(p *workspace.ZigSettings) { p.ZLS.BuildOnSave = v }) }),
-		settingsRow(tr.SettingsZigSemanticTokens, semanticPicker, nil),
-		settingsCheckbox(cx, "settings.zig.inlayHints", tr.SettingsZigInlayHints,
-			func() bool { return read().ZLS.InlayHints },
-			func(v bool) { change(func(p *workspace.ZigSettings) { p.ZLS.InlayHints = v }) }),
+				func(p *workspace.ZigSettings, v string) { p.ExecutablePath = v }),
+			description("executable.hint", tr.SettingsZigToolchainHint)),
 	)
 }
 

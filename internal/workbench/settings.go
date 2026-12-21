@@ -65,6 +65,8 @@ type settingsDialog struct {
 	savedAppearance                     appearancePreferences
 	editorSchemes                       *core.Signal[map[string]importedEditorScheme]
 	savedEditorSchemes                  map[string]importedEditorScheme
+	editorHighlight                     *core.Signal[editorHighlightPreferences]
+	savedEditorHighlight                editorHighlightPreferences
 	editorSchemeConflict                *core.Signal[*editorSchemeImportConflict]
 	editorSchemeDeleteOpen              *core.Signal[bool]
 	uiThemes                            *core.Signal[map[string]importedIdeaUITheme]
@@ -354,7 +356,7 @@ func (w *workbench) showSettingsPage(page string) {
 	if tree := w.project.Get(); tree != nil {
 		root = tree.root.Path
 	}
-	if page == "" || page == fileTypesSettingsPage && root == "" || page == "agents" || page == mcpServerSettingsPage {
+	if page == "" || page == "agents" || page == mcpServerSettingsPage {
 		page = appearanceSettingsPage
 	}
 	w.settingsPage = page
@@ -400,12 +402,9 @@ func (w *workbench) showSettingsPage(page string) {
 		accessibility:      w.appearanceAccessibility.Get(),
 		zoom:               w.zoomPercent(),
 	}
-	editorSchemes := maps.Clone(w.customEditorColorSchemes.Get())
-	if editorSchemes == nil {
-		editorSchemes = map[string]importedEditorScheme{}
-	}
+	editorSchemes := cloneEditorSchemes(w.customEditorColorSchemes.Get())
 	for id, scheme := range editorSchemes {
-		editorSchemes[id] = normalizeImportedEditorScheme(scheme)
+		editorSchemes[id] = cloneImportedEditorScheme(normalizeImportedEditorScheme(scheme))
 	}
 	uiThemes := maps.Clone(w.customUIThemes.Get())
 	if uiThemes == nil {
@@ -428,7 +427,7 @@ func (w *workbench) showSettingsPage(page string) {
 	dates := w.datePreferences.Get()
 	dates.Pattern = dates.pattern()
 	language := i18n.Language(cx)
-	terminal := terminalSettings{application: w.terminalPreferences.Get(), project: w.terminalProjects.Get()[root]}
+	terminal := w.terminalSettingsDraft(root)
 	console := w.consoleSettingsDraft(root)
 	debuggerGeneral := w.debuggerGeneralSettingsDraft(root)
 	debuggerDataViews := w.debuggerDataViewSettingsDraft(root)
@@ -548,9 +547,10 @@ func (w *workbench) showSettingsPage(page string) {
 			return active != nil && active.editorFocus.Get()
 		}(),
 		appearance: core.NewSignal(cx, appearance), savedAppearance: appearance, applied: core.NewSignal[uint64](cx, 0),
-		editorSchemes: core.NewSignalFunc(cx, editorSchemes, func(a, b map[string]importedEditorScheme) bool {
+		editorSchemes: core.NewSignalFunc(cx, cloneEditorSchemes(editorSchemes), func(a, b map[string]importedEditorScheme) bool {
 			return reflect.DeepEqual(a, b)
-		}), savedEditorSchemes: maps.Clone(editorSchemes),
+		}), savedEditorSchemes: cloneEditorSchemes(editorSchemes),
+		editorHighlight: core.NewSignal(cx, w.editorHighlightPreferences.Get()), savedEditorHighlight: w.editorHighlightPreferences.Get(),
 		editorSchemeConflict: core.NewSignal[*editorSchemeImportConflict](cx, nil), editorSchemeDeleteOpen: core.NewSignal(cx, false),
 		uiThemes: core.NewSignalFunc(cx, uiThemes, func(a, b map[string]importedIdeaUITheme) bool {
 			return reflect.DeepEqual(a, b)
@@ -567,7 +567,7 @@ func (w *workbench) showSettingsPage(page string) {
 		system: core.NewSignal(cx, system), savedSystem: system,
 		dates: core.NewSignal(cx, dates), savedDates: dates,
 		language: core.NewSignal(cx, language), savedLanguage: language,
-		terminal: core.NewSignal(cx, terminal), savedTerminal: terminal,
+		terminal: core.NewSignalFunc(cx, cloneTerminalSettings(terminal), terminalSettingsEqual), savedTerminal: cloneTerminalSettings(terminal),
 		console: core.NewSignalFunc(cx, console, consoleSettingsDraftEqual), savedConsole: console,
 		debuggerGeneral: core.NewSignalFunc(cx, cloneDebuggerGeneralSettingsDraft(debuggerGeneral), debuggerGeneralSettingsDraftEqual), savedDebuggerGeneral: cloneDebuggerGeneralSettingsDraft(debuggerGeneral),
 		debuggerDataViews: core.NewSignalFunc(cx, debuggerDataViews, debuggerDataViewSettingsDraftEqual), savedDebuggerDataViews: debuggerDataViews,
@@ -800,11 +800,25 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 	settingsInterfaceSize.Provide(cx, func() core.Points { return settingsFontStyle(d.appearance.Get()).FontSize })
 	query := core.NewSignal(cx, "")
 	settingsQueryValue.Provide(cx, query.Get)
+	settingsQuerySetter.Provide(cx, query.Set)
 	settingsSearchPattern.Provide(cx, core.NewMemo(cx, func() *regexp.Regexp {
 		return settingsQueryPattern(query.Get())
 	}))
 	search := new(core.Ref)
 	sections := new(base.TreeRef)
+	fullSectionItems := core.NewMemoFunc(cx, func() []base.TreeItem {
+		w.externalTools.Get()
+		var pluginPages []pluginSettingsPageEntry
+		if w.plugins != nil {
+			pluginPages = w.plugins.sortedSettingsPages()
+		}
+		sections := settingsSections(tr, "", d.projectRoot != "", d.fileIconThemes.Get(), w.actions)
+		return appendPluginSettingsSections(sections, pluginPages, "")
+	}, func(a, b []base.TreeItem) bool { return reflect.DeepEqual(a, b) })
+	settingsBreadcrumbTargets.Provide(cx, func() []string {
+		ancestors, _ := settingsExpandedAncestors(fullSectionItems.Get(), d.page.Get())
+		return ancestors
+	})
 	sectionItems := core.NewMemoFunc(cx, func() []base.TreeItem {
 		w.externalTools.Get()
 		var pluginPages []pluginSettingsPageEntry
@@ -849,7 +863,9 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 			return
 		}
 		switch id {
-		case appearanceSettingsPage, editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage, systemSettingsPage, languageSettingsPage, dateFormatsPage, proxySettingsPage, updatesSettingsPage, settingsSyncPage, markdownSettingsPage, stickySettingsPage, editorTabsSettingsPage, breadcrumbsSettingsPage, inlineCompletionSettingsPage, foldingSettingsPage, gutterIconsSettingsPage, richCopySettingsPage, smartKeysSettingsPage, fileTypesSettingsPage, fileEncodingsSettingsPage, fileAndCodeTemplatesSettingsPage, liveTemplatesSettingsPage, postfixCompletionSettingsPage, inlayHintsSettingsPage, macrosSettingsPage, codeEditingSettingsPage, editorGeneralSettingsPage, editorAppearanceSettingsPage, editorFontPage, autoImportSettingsPage, completionSettingsPage, todoSettingsID, inspectionsSettingsPage, languageServersSettingsPage, schemasAndDTDsSettingsPage, jsonSchemaMappingsSettingsPage, goSettingsPage, goBuildTagsPage, goModulesPage, javaSettingsPage, jsRuntimeSettingsPage, prettierSettingsPage, oxfmtSettingsPage, biomeSettingsPage, dprintSettingsPage, pythonSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage, pythonRuffSettingsPage, pythonBlackSettingsPage, pythonDocstringsSettingsPage, pythonConsoleSettingsPage, phpSettingsPage, rubySettingsPage, typescriptSettingsPage, flutterDartSettingsPage, rustSettingsPage, zigSettingsPage, dotnetSettingsPage, cppSettingsPage, kotlinSettingsPage, swiftSettingsPage, webFrameworkSettingsPage, cucumberFrameworkSettingsPage, railsFrameworkSettingsPage, thymeleafFrameworkSettingsPage, projectTrustPage, gitSettingsPage, gitConfirmationPage, changelistsSettingsPage, commitSettingsPage, vcsMappingsSettingsPage, vcsLogSettingsPage, issueNavigationPage, shelfSettingsPage, githubSettingsPage, svnSettingsPage, terminalSettingsPage, sshSettingsPage, remoteDevelopmentSettingsPage, downloadMirrorsSettingsPage, externalToolsSettingsPage, externalDiffSettingsPage, consoleSettingsPage, compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, debuggerSettingsPage, debuggerDataViewsSettingsPage, debuggerSteppingSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage, deploymentOptionsSettingsPage, keymapSettingsPage, saveActionsSettingsPage, notificationSettingsPage, presentationSettingsPage, fileIconThemesPage, fileColorsSettingsPage, scopesSettingsPage, codeStyleSettingsPage, codeStyleGeneralPage, codeStyleFormatterPage, codeStyleOtherFilesPage:
+		case "appearance-and-behavior", "editor", "version-control", buildExecutionDeploymentSettingsPage, "languages", "tools":
+			d.navigation.selectPage(id)
+		case appearanceSettingsPage, editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage, systemSettingsPage, languageSettingsPage, dateFormatsPage, proxySettingsPage, updatesSettingsPage, settingsSyncPage, markdownSettingsPage, stickySettingsPage, editorTabsSettingsPage, breadcrumbsSettingsPage, inlineCompletionSettingsPage, foldingSettingsPage, gutterIconsSettingsPage, richCopySettingsPage, smartKeysSettingsPage, fileTypesSettingsPage, fileEncodingsSettingsPage, fileAndCodeTemplatesSettingsPage, liveTemplatesSettingsPage, postfixCompletionSettingsPage, inlayHintsSettingsPage, macrosSettingsPage, codeEditingSettingsPage, editorGeneralSettingsPage, editorAppearanceSettingsPage, editorFontPage, autoImportSettingsPage, completionSettingsPage, todoSettingsID, inspectionsSettingsPage, languageServersSettingsPage, schemasAndDTDsSettingsPage, jsonSchemaMappingsSettingsPage, goSettingsPage, goBuildTagsPage, goModulesPage, javaSettingsPage, jsRuntimeSettingsPage, prettierSettingsPage, oxfmtSettingsPage, biomeSettingsPage, dprintSettingsPage, pythonSettingsPage, pythonDependenciesSettingsPage, pythonInterpretersSettingsPage, pythonTestingSettingsPage, pythonProfilerSettingsPage, pythonRuffSettingsPage, pythonBlackSettingsPage, pythonDocstringsSettingsPage, pythonConsoleSettingsPage, phpSettingsPage, rubySettingsPage, typescriptSettingsPage, flutterDartSettingsPage, rustSettingsPage, zigSettingsPage, dotnetSettingsPage, cppSettingsPage, kotlinSettingsPage, swiftSettingsPage, webFrameworkSettingsPage, cucumberFrameworkSettingsPage, railsFrameworkSettingsPage, thymeleafFrameworkSettingsPage, projectTrustPage, gitSettingsPage, gitConfirmationPage, changelistsSettingsPage, commitSettingsPage, vcsMappingsSettingsPage, vcsLogSettingsPage, issueNavigationPage, shelfSettingsPage, githubSettingsPage, svnSettingsPage, terminalSettingsPage, sshSettingsPage, remoteDevelopmentSettingsPage, downloadMirrorsSettingsPage, externalToolsSettingsPage, externalDiffSettingsPage, consoleSettingsPage, compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, debuggerSettingsPage, debuggerDataViewsSettingsPage, debuggerSteppingSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage, deploymentOptionsSettingsPage, keymapSettingsPage, saveActionsSettingsPage, notificationSettingsPage, presentationSettingsPage, fileIconThemesPage, fileColorsSettingsPage, scopesSettingsPage, codeStyleSettingsPage, codeStyleGeneralPage, codeStyleFormatterPage, codeStyleOtherFilesPage:
 			if id == schemasAndDTDsSettingsPage {
 				id = jsonSchemaMappingsSettingsPage
 			}
@@ -1420,10 +1436,11 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 			encodingDraft.ProjectOverride != d.savedFileEncodings.ProjectOverride ||
 			encodingDraft.ProjectOverride && !sameFileEncodingPreferences(encodingDraft.Project, d.savedFileEncodings.Project) ||
 			d.appearance.Get() != d.savedAppearance || !reflect.DeepEqual(d.editorSchemes.Get(), d.savedEditorSchemes) ||
+			d.editorHighlight.Get() != d.savedEditorHighlight ||
 			!reflect.DeepEqual(d.uiThemes.Get(), d.savedUIThemes) || !reflect.DeepEqual(d.uiThemePlugins.Get(), d.savedUIThemePlugins) || d.fileIconThemesPending() || d.fileColors.Get().dirty(d.savedFileColors) ||
 			d.scopes.Get().dirty(d.savedScopes) || !sameSpellingDraft(d.spelling.Get(), d.savedSpelling) ||
 			d.system.Get() != d.savedSystem || d.dates.Get() != d.savedDates ||
-			d.language.Get() != d.savedLanguage || d.terminal.Get() != d.savedTerminal || d.console.Get().dirty(d.savedConsole) ||
+			d.language.Get() != d.savedLanguage || d.terminal.Get().dirty(d.savedTerminal) || d.console.Get().dirty(d.savedConsole) ||
 			d.debuggerGeneral.Get().dirty(d.savedDebuggerGeneral) ||
 			d.debuggerDataViews.Get().dirty(d.savedDebuggerDataViews) ||
 			d.debuggerStepping.Get().dirty(d.savedDebuggerStepping) ||
@@ -1515,6 +1532,8 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 					return w.pluginSettingsPageView(cx, d, page)
 				}
 				switch page {
+				case "appearance-and-behavior", "editor", "version-control", buildExecutionDeploymentSettingsPage, "languages", "tools":
+					return w.settingsGroupOverviewView(cx, d, page, fullSectionItems.Get())
 				case appearanceSettingsPage:
 					return w.appearanceSettingsView(cx, d)
 				case editorColorSchemeSettingsPage, editorColorSchemeGeneralPage, editorColorSchemeLanguageDefaultsPage:
@@ -1542,11 +1561,11 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 				case editorGeneralSettingsPage:
 					return w.editorGeneralSettingsView(cx, d)
 				case codeStyleSettingsPage:
-					return w.codeStyleSettingsView(cx, d)
+					return w.codeStyleSettingsViewWithTab(cx, d, "general")
 				case codeStyleGeneralPage:
-					return w.codeStyleGeneralSettingsView(cx, d)
+					return w.codeStyleSettingsViewWithTab(cx, d, "general")
 				case codeStyleFormatterPage:
-					return w.codeStyleFormatterSettingsView(cx, d)
+					return w.codeStyleSettingsViewWithTab(cx, d, "formatter")
 				case codeStyleOtherFilesPage:
 					return w.codeStyleOtherFilesSettingsView(cx, d)
 				case inspectionsSettingsPage:
@@ -1606,6 +1625,8 @@ func (w *workbench) localizedSettingsForm(cx *core.Scope, d *settingsDialog, clo
 				case languageServersSettingsPage:
 					return w.languageServersSettingsView(cx, d)
 				case pythonSettingsPage:
+					return w.settingsGroupOverviewView(cx, d, pythonSettingsPage, fullSectionItems.Get())
+				case pythonDependenciesSettingsPage:
 					return w.pythonSettingsView(cx, d)
 				case pythonInterpretersSettingsPage:
 					return w.pythonInterpretersSettingsView(cx, d)
@@ -1785,13 +1806,35 @@ func settingsBreadcrumbWithActionsResponsive(cx *core.Scope, controls core.Node,
 		if currentOnly && len(path) > 0 {
 			first = len(path) - 1
 		}
+		var targets []string
+		if fn := settingsBreadcrumbTargets.Use(cx); fn != nil {
+			targets = fn()
+		}
 		var nodes []core.Node
 		for i := first; i < len(path); i++ {
 			if i > first {
 				nodes = append(nodes, icons.View(icons.ChevronRight, 12, role(cx, "textMuted")))
 			}
+			isCurrent := i == len(path)-1
+			if !isCurrent && history != nil && i < len(targets) && targets[i] != "" {
+				target := targets[i]
+				labelFn := path[i]
+				nodes = append(nodes, base.Button{
+					TestID:    "settings.breadcrumb.parent." + target,
+					Role:      core.RoleLink,
+					LabelFunc: labelFn,
+					OnPress:   func(core.PressEvent) { history.selectPage(target) },
+					Style:     core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), Padding: core.Symmetric(1, 2), CornerRadius: 3},
+					StyleFunc: func() core.Style {
+						return core.Style{Color: role(cx, "textMuted")(), Hover: &core.Style{Color: role(cx, "link")()}}
+					},
+					Children: []core.Node{core.Text{ContentFunc: labelFn, MaxLines: 1,
+						Style: core.Style{FontWeight: ui.Medium, TextOverflow: core.EllipsizeTail}}},
+				})
+				continue
+			}
 			testID := ""
-			if i == len(path)-1 {
+			if isCurrent {
 				testID = "settings.breadcrumb.current"
 			}
 			nodes = append(nodes, core.Text{TestID: testID, ContentFunc: path[i], MaxLines: 1,
@@ -1838,15 +1881,37 @@ func settingsBreadcrumbWithActionsResponsive(cx *core.Scope, controls core.Node,
 }
 
 func settingsBreadcrumbWithActions(cx *core.Scope, controls core.Node, path ...func() string) core.Node {
+	history := settingsNavigation.Use(cx)
+	var targets []string
+	if fn := settingsBreadcrumbTargets.Use(cx); fn != nil {
+		targets = fn()
+	}
 	var children []core.Node
 	for i, label := range path {
 		if i > 0 {
 			children = append(children, icons.View(icons.ChevronRight, 12, role(cx, "textMuted")))
 		}
+		isCurrent := i == len(path)-1
+		if !isCurrent && history != nil && i < len(targets) && targets[i] != "" {
+			target := targets[i]
+			labelFn := label
+			children = append(children, base.Button{
+				TestID:    "settings.breadcrumb.parent." + target,
+				Role:      core.RoleLink,
+				LabelFunc: labelFn,
+				OnPress:   func(core.PressEvent) { history.selectPage(target) },
+				Style:     core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), Padding: core.Symmetric(1, 2), CornerRadius: 3},
+				StyleFunc: func() core.Style {
+					return core.Style{Color: role(cx, "textMuted")(), Hover: &core.Style{Color: role(cx, "link")()}}
+				},
+				Children: []core.Node{core.Text{ContentFunc: labelFn, Style: core.Style{FontWeight: ui.Medium}}},
+			})
+			continue
+		}
 		children = append(children, core.Text{ContentFunc: label, Style: core.Style{FontWeight: ui.Medium, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
 			StyleFunc: ui.Colored(role(cx, "strong"))})
 	}
-	if history := settingsNavigation.Use(cx); history != nil {
+	if history != nil {
 		children = append(children, core.View{Style: fill})
 		if reset := settingsResetButton(cx); reset != nil {
 			children = append(children, reset)
@@ -1858,6 +1923,71 @@ func settingsBreadcrumbWithActions(cx *core.Scope, controls core.Node, path ...f
 	}
 	return core.View{Role: core.RoleHeader, Style: row.Merge(core.Style{MinHeight: core.Pt(40), Padding: core.Edges{Left: 20, Right: 12}, Gap: 4}),
 		Children: children}
+}
+
+func (w *workbench) settingsGroupOverviewView(cx *core.Scope, d *settingsDialog, groupID string, tree []base.TreeItem) core.Node {
+	tr := locales.For(cx)
+	var breadcrumbs []func() string
+	var desc func() string
+	switch groupID {
+	case "appearance-and-behavior":
+		breadcrumbs, desc = []func() string{tr.AppearanceAndBehavior}, tr.SettingsGroupDescAppearance
+	case "editor":
+		breadcrumbs, desc = []func() string{tr.EditorSettings}, tr.SettingsGroupDescEditor
+	case "version-control":
+		breadcrumbs, desc = []func() string{tr.VersionControlSettings}, tr.SettingsGroupDescVcs
+	case buildExecutionDeploymentSettingsPage:
+		breadcrumbs, desc = []func() string{tr.SettingsBuildExecutionDeployment}, tr.SettingsGroupDescBuild
+	case "languages":
+		breadcrumbs, desc = []func() string{tr.LanguagesFrameworks}, tr.SettingsGroupDescLanguages
+	case "tools":
+		breadcrumbs, desc = []func() string{tr.ToolsMenu}, tr.SettingsGroupDescTools
+	case pythonSettingsPage:
+		breadcrumbs, desc = []func() string{tr.LanguagesFrameworks, tr.SettingsPython}, tr.SettingsGroupDescPython
+	default:
+		breadcrumbs = []func() string{func() string { return groupID }}
+	}
+	var children []base.TreeItem
+	var findChildren func([]base.TreeItem) []base.TreeItem
+	findChildren = func(items []base.TreeItem) []base.TreeItem {
+		for _, item := range items {
+			if item.ID == groupID {
+				return item.Children
+			}
+			if found := findChildren(item.Children); found != nil {
+				return found
+			}
+		}
+		return nil
+	}
+	children = findChildren(tree)
+	fields := make([]core.Node, 0, len(children)+1)
+	if desc != nil {
+		fields = append(fields, core.Text{
+			TestID:      "settings.group.description",
+			ContentFunc: desc,
+			Style:       core.Style{MaxWidth: core.Pt(600), LineHeight: 19, Margin: core.Edges{Bottom: 6}},
+			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		})
+	}
+	for _, child := range children {
+		childID := child.ID
+		childLabel := child.Label
+		fields = append(fields, base.Button{
+			TestID: "settings.group.link." + childID,
+			Role:   core.RoleLink,
+			Label:  childLabel,
+			OnPress: func(core.PressEvent) {
+				d.navigation.selectPage(childID)
+			},
+			Style: core.Style{Padding: core.Symmetric(3, 4), CornerRadius: 4, AlignSelf: core.AlignStart},
+			StyleFunc: func() core.Style {
+				return core.Style{Color: role(cx, "link")(), Hover: &core.Style{Background: role(cx, "treeHover")(), Color: role(cx, "strong")()}}
+			},
+			Children: []core.Node{core.Text{Content: childLabel}},
+		})
+	}
+	return settingsPage(cx, "settings.group."+groupID, breadcrumbs, fields...)
 }
 
 func settingsSectionTitle(cx *core.Scope, label func() string) core.View {
@@ -1922,8 +2052,6 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	code := base.TreeItem{ID: codeEditingSettingsPage, Label: tr.CodeEditing()}
 	colorScheme := base.TreeItem{ID: editorColorSchemeSettingsPage, Label: tr.SettingsColorScheme(), Children: editorColorSchemeSubpages(tr)}
 	codeStyleChildren := []base.TreeItem{
-		{ID: codeStyleGeneralPage, Label: tr.GeneralSettings()},
-		{ID: codeStyleFormatterPage, Label: tr.SettingsCodeStyleFormatter()},
 		{ID: codeStyleOtherFilesPage, Label: tr.SettingsCodeStyleOtherFileTypes()},
 	}
 	for _, id := range codeStyleLanguagePageIDs() {
@@ -1957,10 +2085,7 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	}}
 	files := base.TreeItem{ID: fileTypesSettingsPage, Label: tr.FileTypes()}
 	inlayHints := base.TreeItem{ID: inlayHintsSettingsPage, Label: tr.SettingsInlayHints()}
-	if hasProject {
-		editor.Children = append(editor.Children, files)
-	}
-	editor.Children = append(editor.Children, inlayHints, todo)
+	editor.Children = append(editor.Children, files, inlayHints, todo)
 	buildTags := base.TreeItem{ID: goBuildTagsPage, Label: tr.SettingsGoBuildTags()}
 	goModules := base.TreeItem{ID: goModulesPage, Label: tr.SettingsGoModules()}
 	goSDK := base.TreeItem{ID: goSettingsPage, Label: tr.SettingsGo(), Children: []base.TreeItem{buildTags, goModules}}
@@ -1972,13 +2097,13 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	dprint := base.TreeItem{ID: dprintSettingsPage, Label: tr.SettingsDprint()}
 	javascript := base.TreeItem{ID: jsRuntimeSettingsPage, Label: tr.SettingsJavaScript()}
 	pythonInterpreters := base.TreeItem{ID: pythonInterpretersSettingsPage, Label: tr.SettingsPythonInterpreters()}
+	pythonDependencies := base.TreeItem{ID: pythonDependenciesSettingsPage, Label: tr.SettingsPythonDependencies()}
 	pythonTesting := base.TreeItem{ID: pythonTestingSettingsPage, Label: tr.SettingsPythonTesting()}
 	pythonProfiler := base.TreeItem{ID: pythonProfilerSettingsPage, Label: tr.SettingsPythonProfiler()}
 	pythonRuff := base.TreeItem{ID: pythonRuffSettingsPage, Label: tr.SettingsPythonRuff()}
 	pythonBlack := base.TreeItem{ID: pythonBlackSettingsPage, Label: tr.SettingsPythonBlack()}
 	pythonDocstrings := base.TreeItem{ID: pythonDocstringsSettingsPage, Label: tr.SettingsPythonDocstrings()}
-	pythonConsole := base.TreeItem{ID: pythonConsoleSettingsPage, Label: tr.SettingsPythonConsole()}
-	pythonSDK := base.TreeItem{ID: pythonSettingsPage, Label: tr.SettingsPython(), Children: []base.TreeItem{pythonInterpreters, pythonDocstrings, pythonTesting, pythonProfiler, pythonRuff, pythonBlack, pythonConsole}}
+	pythonSDK := base.TreeItem{ID: pythonSettingsPage, Label: tr.SettingsPython(), Children: []base.TreeItem{pythonInterpreters, pythonDependencies, pythonDocstrings, pythonTesting, pythonProfiler, pythonRuff, pythonBlack}}
 	flutterDart := base.TreeItem{ID: flutterDartSettingsPage, Label: tr.SettingsFlutterDart()}
 	php := base.TreeItem{ID: phpSettingsPage, Label: tr.SettingsPHP()}
 	ruby := base.TreeItem{ID: rubySettingsPage, Label: tr.SettingsRuby()}
@@ -1986,13 +2111,7 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	rustPage := base.TreeItem{ID: rustSettingsPage, Label: tr.SettingsRust()}
 	zigPage := base.TreeItem{ID: zigSettingsPage, Label: tr.SettingsZig()}
 	dotnetPage := base.TreeItem{ID: dotnetSettingsPage, Label: tr.SettingsDotnet()}
-	cppPage := base.TreeItem{ID: cppSettingsPage, Label: tr.SettingsCpp()}
-	kotlinPage := base.TreeItem{ID: kotlinSettingsPage, Label: tr.SettingsKotlin()}
 	swiftPage := base.TreeItem{ID: swiftSettingsPage, Label: tr.SettingsSwift()}
-	webFramework := base.TreeItem{ID: webFrameworkSettingsPage, Label: tr.SettingsWeb()}
-	cucumberFramework := base.TreeItem{ID: cucumberFrameworkSettingsPage, Label: tr.SettingsCucumber()}
-	railsFramework := base.TreeItem{ID: railsFrameworkSettingsPage, Label: tr.SettingsRails()}
-	thymeleafFramework := base.TreeItem{ID: thymeleafFrameworkSettingsPage, Label: tr.SettingsThymeleaf()}
 	jsonSchemas := base.TreeItem{ID: jsonSchemaMappingsSettingsPage, Label: tr.SettingsJSONSchemaMappings()}
 	languageChildren := []base.TreeItem{
 		languageServers,
@@ -2015,9 +2134,6 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		typescript,
 		zigPage,
 	}
-	if strings.TrimSpace(query) != "" {
-		languageChildren = append(languageChildren, cppPage, kotlinPage, webFramework, cucumberFramework, railsFramework, thymeleafFramework)
-	}
 	languages := base.TreeItem{ID: "languages", Label: tr.LanguagesFrameworks(), Children: languageChildren}
 	git := base.TreeItem{ID: gitSettingsPage, Label: tr.Git()}
 	changelists := base.TreeItem{ID: changelistsSettingsPage, Label: tr.SettingsChangelists()}
@@ -2029,7 +2145,7 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 	github := base.TreeItem{ID: githubSettingsPage, Label: tr.SettingsGitHub()}
 	subversion := base.TreeItem{ID: svnSettingsPage, Label: tr.SettingsSubversion()}
 	vcsLog := base.TreeItem{ID: vcsLogSettingsPage, Label: tr.SettingsVcsLog()}
-	vcs := base.TreeItem{ID: "version-control", Label: tr.VersionControlSettings(), Children: []base.TreeItem{changelists, commit, confirmation, vcsMappings, issues, shelf, git, github, subversion, vcsLog}}
+	vcs := base.TreeItem{ID: "version-control", Label: tr.VersionControlSettings(), Children: []base.TreeItem{changelists, commit, confirmation, vcsMappings, issues, vcsLog, shelf, git, github, subversion}}
 	terminal := base.TreeItem{ID: terminalSettingsPage, Label: tr.Terminal()}
 	sshConfigs := base.TreeItem{ID: sshSettingsPage, Label: tr.SettingsSSHConfigurations()}
 	remoteDevelopment := base.TreeItem{ID: remoteDevelopmentSettingsPage, Label: tr.SettingsRemoteDevelopment()}
@@ -2209,13 +2325,13 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		{languageServers, languageServersSearchTerms(tr, en)},
 		{javaSDK, javaPageSearchTerms(tr)},
 		{pythonSDK, pythonSettingsSearchTerms(tr, en)},
+		{pythonDependencies, append([]string{tr.SettingsPythonDependencies(), en.SettingsPythonDependencies()}, pythonSettingsSearchTerms(tr, en)...)},
 		{pythonInterpreters, pythonInterpretersSearchTerms(tr, en)},
 		{pythonTesting, pythonTestingSearchTerms(tr, en)},
 		{pythonProfiler, pythonProfilerSearchTerms(tr, en)},
 		{pythonRuff, pythonRuffSearchTerms(tr, en)},
 		{pythonBlack, pythonBlackSearchTerms(tr, en)},
 		{pythonDocstrings, pythonDocstringsSearchTerms(tr, en)},
-		{pythonConsole, pythonConsoleSearchTerms(tr, en)},
 		{buildTags, []string{tr.SettingsGoBuildTags(), en.SettingsGoBuildTags(), tr.SettingsGoCustomTags(), en.SettingsGoCustomTags(),
 			tr.SettingsGoOperatingSystem(), en.SettingsGoOperatingSystem(), tr.SettingsGoArchitecture(), en.SettingsGoArchitecture(), "GOOS", "GOARCH", "CGO"}},
 		{goModules, append([]string{tr.SettingsGoModules(), en.SettingsGoModules(), tr.SettingsGoAutoVendor(), en.SettingsGoAutoVendor()}, workspace.GoModuleEnvironmentKeys[:]...)},
@@ -2233,13 +2349,7 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		{rustPage, rustSettingsSearchTerms(tr, en)},
 		{zigPage, zigSettingsSearchTerms(tr, en)},
 		{dotnetPage, dotnetSettingsSearchTerms(tr, en)},
-		{cppPage, cppSettingsSearchTerms(tr, en)},
-		{kotlinPage, kotlinSettingsSearchTerms(tr, en)},
 		{swiftPage, swiftSettingsSearchTerms(tr, en)},
-		{webFramework, webFrameworkSearchTerms(tr, en)},
-		{cucumberFramework, cucumberFrameworkSearchTerms(tr, en)},
-		{railsFramework, railsFrameworkSearchTerms(tr, en)},
-		{thymeleafFramework, thymeleafFrameworkSearchTerms(tr, en)},
 		{files, []string{tr.FileTypes(), en.FileTypes(), tr.AssociatedApplications(), en.AssociatedApplications(), tr.HashbangPatterns(), en.HashbangPatterns(), "extension"}},
 		{fileAndCodeTemplates, []string{tr.SettingsFileAndCodeTemplates(), en.SettingsFileAndCodeTemplates(), "file and code templates", "code templates", "includes", "template body", "name style", "new file"}},
 		{liveTemplates, []string{tr.SettingsLiveTemplates(), en.SettingsLiveTemplates(), tr.SettingsLiveTemplatesExpandTab(), en.SettingsLiveTemplatesExpandTab(),
@@ -2326,9 +2436,6 @@ func settingsSections(tr locales.Messages, query string, hasProject bool, iconTh
 		{notifications, notificationSettingsSearchTerms(tr, en)},
 		{presentation, []string{tr.SettingsPresentation(), en.SettingsPresentation(), tr.SettingsPresentationShow(), en.SettingsPresentationShow(), "screencast"}},
 	} {
-		if item.section.ID == fileTypesSettingsPage && !hasProject {
-			continue
-		}
 		if slices.ContainsFunc(item.terms, func(term string) bool { return strings.Contains(strings.ToLower(term), query) }) {
 			matches[item.section.ID] = true
 		}

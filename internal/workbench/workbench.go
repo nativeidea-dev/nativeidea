@@ -230,6 +230,7 @@ type workbench struct {
 	saveActionPreferences        *core.Persisted[saveActionPreferences]
 	datePreferences              *core.Persisted[datePreferences]
 	terminalPreferences          *core.Persisted[terminalPreferences]
+	terminalProjectApps          *core.Persisted[map[string]terminalPreferences]
 	terminalProjects             *core.Persisted[map[string]terminalProjectPreferences]
 	consolePreferences           *core.Persisted[consoleSettings]
 	cmakePreferences             *core.Persisted[cmakeSettings]
@@ -265,6 +266,7 @@ type workbench struct {
 	editorColorScheme            *core.Persisted[appearanceSetting]
 	editorColorSchemeID          *core.Persisted[string]
 	customEditorColorSchemes     *core.Persisted[map[string]importedEditorScheme]
+	editorHighlightPreferences   *core.Persisted[editorHighlightPreferences]
 	chromePreferences            *core.Persisted[chromePreferences]
 	background                   *core.Persisted[backgroundPreferences]
 	contrastScrollbars           *core.Persisted[bool]
@@ -371,6 +373,7 @@ type workbench struct {
 	gitMergeAutoApply            *core.Persisted[bool]
 	remoteDialog                 *gitRemoteDialog
 	gitPreferences               *core.Persisted[gitPreferences]
+	gitCredentialHosts           *core.Persisted[[]string]
 	svnPreferences               *core.Persisted[svnPreferences]
 	gitConfirmationPreferences   *core.Persisted[gitConfirmationPreferences]
 	autoChangelists              *core.Persisted[bool]
@@ -487,8 +490,9 @@ func newWorkbench(cx *core.Scope) *workbench {
 		activeFileIconTheme:      core.NewSignal(cx, resolvedFileIconTheme{}),
 		fileColors:               core.NewPersisted(cx, "fileColors", fileColorSettings{Global: workspace.DefaultFileColors()}, core.PersistOptions{}),
 		editorColorScheme:        editorColorScheme,
-		editorColorSchemeID:      core.NewPersisted(cx, "editorColorSchemeID", editorSchemeID(editorColorScheme.Get()), core.PersistOptions{}),
-		customEditorColorSchemes: core.NewPersisted(cx, "customEditorColorSchemes", map[string]importedEditorScheme{}, core.PersistOptions{}),
+		editorColorSchemeID:        core.NewPersisted(cx, "editorColorSchemeID", editorSchemeID(editorColorScheme.Get()), core.PersistOptions{}),
+		customEditorColorSchemes:   core.NewPersisted(cx, "customEditorColorSchemes", map[string]importedEditorScheme{}, core.PersistOptions{}),
+		editorHighlightPreferences: core.NewPersisted(cx, "editorHighlightPreferences", defaultEditorHighlightPreferences, core.PersistOptions{}),
 		chromePreferences:        core.NewPersisted(cx, "chromePreferences", defaultChromePreferences, core.PersistOptions{}),
 		background:               core.NewPersisted(cx, "backgroundImage", backgroundPreferences{Opacity: 15}, core.PersistOptions{}),
 		contrastScrollbars:       core.NewPersisted(cx, "contrastScrollbars", false, core.PersistOptions{}),
@@ -538,6 +542,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 		imageChessboard:            core.NewPersisted(cx, "imageChessboard", true, core.PersistOptions{}),
 		gitMergeAutoApply:          core.NewPersisted(cx, "gitMergeAutoApply", false, core.PersistOptions{}),
 		gitPreferences:             core.NewPersisted(cx, "gitUpdatePreferences", gitPreferences{}, core.PersistOptions{}),
+		gitCredentialHosts:         core.NewPersisted(cx, "gitCredentialHosts", []string{}, core.PersistOptions{}),
 		svnPreferences:             core.NewPersisted(cx, "svnPreferences", svnPreferences{}, core.PersistOptions{}),
 		gitConfirmationPreferences: core.NewPersisted(cx, "gitConfirmationPreferences", gitConfirmationPreferences{}, core.PersistOptions{}),
 		autoChangelists:            core.NewPersisted(cx, "autoChangelists", false, core.PersistOptions{}),
@@ -678,6 +683,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 		saveActionPreferences:       core.NewPersisted(cx, "saveActionPreferences", saveActionPreferences{}, core.PersistOptions{}),
 		datePreferences:             core.NewPersisted(cx, "datePreferences", defaultDatePreferences, core.PersistOptions{}),
 		terminalPreferences:         core.NewPersisted(cx, "terminalPreferences", defaultTerminalPreferences, core.PersistOptions{}),
+		terminalProjectApps:         core.NewPersisted(cx, "terminalProjectApps", map[string]terminalPreferences{}, core.PersistOptions{}),
 		terminalProjects:            core.NewPersisted(cx, "terminalProjects", map[string]terminalProjectPreferences{}, core.PersistOptions{}),
 		consolePreferences:          core.NewPersisted(cx, "consolePreferences", defaultConsoleSettings(), core.PersistOptions{}),
 		cmakePreferences:            core.NewPersisted(cx, "cmakePreferences", defaultCMakeSettings(), core.PersistOptions{}),

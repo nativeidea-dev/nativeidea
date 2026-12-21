@@ -196,17 +196,47 @@ func (w *workbench) loadGitHubPRToken(s *gitPRSession, host string) (string, err
 	return s.fallbackToken, nil
 }
 
+func (w *workbench) recordGitCredentialHost(host string) {
+	host = normalizeGitHubHost(host)
+	if host == "" || w.gitCredentialHosts == nil {
+		return
+	}
+	_ = w.gitCredentialHosts.Update(func(old []string) []string {
+		if slices.Contains(old, host) {
+			return old
+		}
+		next := append(slices.Clone(old), host)
+		slices.Sort(next)
+		return next
+	})
+}
+
+func (w *workbench) removeGitCredentialHost(host string) {
+	host = strings.TrimSpace(host)
+	if host == "" || w.gitCredentialHosts == nil {
+		return
+	}
+	_ = w.gitCredentialHosts.Update(func(old []string) []string {
+		return slices.DeleteFunc(slices.Clone(old), func(h string) bool { return h == host })
+	})
+}
+
 func (w *workbench) saveGitHubPRToken(s *gitPRSession, host, token string) error {
 	token = strings.TrimSpace(token)
 	s.fallbackToken = token
+	normHost := normalizeGitHubHost(host)
 	if token == "" {
 		err := w.cx.Secrets().Delete(githubPRSecretAccount(host))
+		w.removeGitCredentialHost(normHost)
 		if errors.Is(err, core.ErrSecretsUnavailable) {
 			return nil
 		}
 		return err
 	}
 	err := w.cx.Secrets().Set(githubPRSecretAccount(host), token)
+	if err == nil {
+		w.recordGitCredentialHost(normHost)
+	}
 	if errors.Is(err, core.ErrSecretsUnavailable) {
 		return nil
 	}

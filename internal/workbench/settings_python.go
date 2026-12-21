@@ -20,6 +20,7 @@ import (
 
 const (
 	pythonSettingsPage             = "languages.python"
+	pythonDependenciesSettingsPage = "languages.python.dependencies"
 	pythonInterpretersSettingsPage = "languages.python.interpreters"
 	pythonTestingSettingsPage      = "languages.python.testing"
 	pythonProfilerSettingsPage     = "languages.python.profiler"
@@ -1141,7 +1142,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 	}
 
 	return settingsPageWithHeader("settings.python",
-		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsPython),
+		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsPython, tr.SettingsPythonDependencies),
 		body,
 	)
 }

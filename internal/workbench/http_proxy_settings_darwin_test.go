@@ -87,7 +87,7 @@ func TestSettingsTreeAndHTTPProxyVisualMacOS(t *testing.T) {
 
 			// 2. Navigate to Settings Sync inside Appearance & Behavior > System Settings
 			mainWin.Post(func() { w.showSettingsPage(settingsSyncPage) })
-			settings.WaitFor("id:settings.sync.statusCard", uiWait)
+			settings.WaitFor("id:settings.sync.syncNow", uiWait)
 			snap(t, tc.winTitle, "settings-sync-"+tc.suffix+".png")
 
 			// 3. Navigate to Project Trust inside Appearance & Behavior

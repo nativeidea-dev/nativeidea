@@ -86,7 +86,10 @@ func TestUpdatesSettingsApplyResetCheckAndReopen(t *testing.T) {
 	settings.Press("id:settings.updates.source")
 	settings.Press("id:settings.updates.source.options >> role:option GitHub")
 	settings.Press("id:settings.updates.channel")
-	settings.Press("id:settings.updates.channel.options >> role:option Beta")
+	if settings.Exists("id:settings.updates.channel.options >> role:option Beta") {
+		t.Fatal("Beta channel should not be exposed in Updates channel dropdown")
+	}
+	settings.Press("id:settings.updates.channel.options >> role:option Nightly")
 	settings.Press("id:settings.updates.checkNow")
 	settings.WaitUntil(uiWait, func() bool {
 		return settings.Exists("id:settings.updates.status") &&

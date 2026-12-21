@@ -959,7 +959,7 @@ func TestPythonDualLSPSemanticWorkflowEndToEnd(t *testing.T) {
 	}
 
 	// 13. Verify switching interpreter in Settings updates LSP configuration (didChangeConfiguration) & External Libraries!
-	app.Post(func() { w.showSettingsPage(pythonSettingsPage) })
+	app.Post(func() { w.showSettingsPage(pythonDependenciesSettingsPage) })
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.python", uiWait)
 	app.Post(func() {
@@ -1047,15 +1047,15 @@ func TestPythonSettingsPagesSearchLifecycleScopesAndNarrowLayout(t *testing.T) {
 	}
 	// 1. Verify EN + ZH-Hans Settings search finds both Python pages.
 	enItems := settingsSections(locales.In("en"), "virtualenv", true, fileIconThemeSettings{}, actionCatalog{})
-	if !settingsContainsPage(enItems, pythonSettingsPage) {
-		t.Fatal("EN Settings search for 'virtualenv' did not find Python Interpreter & Dependencies page")
+	if !settingsContainsPage(enItems, pythonDependenciesSettingsPage) {
+		t.Fatal("EN Settings search for 'virtualenv' did not find Python Dependencies page")
 	}
 	enInv := settingsSections(locales.In("en"), "pyenv", true, fileIconThemeSettings{}, actionCatalog{})
 	if !settingsContainsPage(enInv, pythonInterpretersSettingsPage) {
 		t.Fatal("EN Settings search for 'pyenv' did not find Python Interpreters inventory page")
 	}
 	zhItems := settingsSections(locales.In("zh-Hans"), "解释器", true, fileIconThemeSettings{}, actionCatalog{})
-	if !settingsContainsPage(zhItems, pythonSettingsPage) || !settingsContainsPage(zhItems, pythonInterpretersSettingsPage) {
+	if !settingsContainsPage(zhItems, pythonDependenciesSettingsPage) || !settingsContainsPage(zhItems, pythonInterpretersSettingsPage) {
 		t.Fatal("ZH-Hans Settings search for '解释器' did not find both Python settings pages")
 	}
 
@@ -1092,8 +1092,8 @@ func TestPythonSettingsPagesSearchLifecycleScopesAndNarrowLayout(t *testing.T) {
 	app.Press("id:project-trust.accept")
 	app.WaitForGone("id:project-trust.dialog", uiWait)
 
-	// 2. Open Settings › Languages & Frameworks › Python (Interpreter & Dependencies).
-	app.Post(func() { w.showSettingsPage(pythonSettingsPage) })
+	// 2. Open Settings › Languages & Frameworks › Python › Dependencies.
+	app.Post(func() { w.showSettingsPage(pythonDependenciesSettingsPage) })
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.python", uiWait)
 
@@ -1191,7 +1191,7 @@ func TestPythonSettingsPagesSearchLifecycleScopesAndNarrowLayout(t *testing.T) {
 				LookPath:    func(string) (string, error) { return "", os.ErrNotExist },
 			}
 		}
-		nw.showSettingsPage(pythonSettingsPage)
+		nw.showSettingsPage(pythonDependenciesSettingsPage)
 		return nw.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(540, 680))
 	narrowSettings := narrowApp.Surface("id:settings.window")

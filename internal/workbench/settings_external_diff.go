@@ -63,16 +63,27 @@ func (w *workbench) externalDiffSettingsView(cx *core.Scope, d *settingsDialog) 
 	path := textField("path", tr.SettingsExternalDiffPath, func(preferences externalDiffPreferences) string {
 		return preferences.Path
 	}, func(preferences *externalDiffPreferences, value string) { preferences.Path = value }, "/usr/local/bin/bcomp")
-	parameters := textField("parameters", tr.SettingsExternalDiffParameters, func(preferences externalDiffPreferences) string {
-		return preferences.Parameters
-	}, func(preferences *externalDiffPreferences, value string) { preferences.Parameters = value }, "%1 %2 %3")
-	hint := core.View{Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 6, MaxWidth: core.Pct(100)}), Children: []core.Node{
-		core.Text{ContentFunc: tr.SettingsExternalDiffHint, Style: core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), LineHeight: 17},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
-	}}
+	hint := core.Text{ContentFunc: tr.SettingsExternalDiffHint, Style: core.Style{FontSize: labelSize, MinWidth: core.Pt(0), MaxWidth: core.Pt(520), FlexShrink: core.Shrink(1), LineHeight: 17},
+		StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	parametersInput := core.Input{
+		TestID: "settings.externalDiff.parameters", LabelFunc: tr.SettingsExternalDiffParameters, Placeholder: "%1 %2 %3", NoAutoCorrect: true,
+		Value: func() string { return d.externalDiff.Get().Parameters },
+		OnChange: func(value string) {
+			d.externalDiff.Update(func(preferences externalDiffPreferences) externalDiffPreferences {
+				preferences.Parameters = value
+				return preferences
+			})
+		},
+		Style: core.Style{Width: core.Pt(380), MaxWidth: core.Pct(100), Height: core.Pt(28), MinWidth: core.Pt(0),
+			FlexShrink: core.Shrink(1), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4,
+			FontFamily: codeFont},
+		StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+	}
+	parameters := settingsSearchRow(cx, tr.SettingsExternalDiffParameters,
+		labeledField(170, settingsLabelWithColon(cx, tr.SettingsExternalDiffParameters),
+			core.View{Style: core.Style{Direction: core.Column, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{parametersInput, hint}}))
 	return settingsPage(cx, externalDiffSettingsPage,
 		[]func() string{tr.ToolsMenu, tr.SettingsExternalDiffTools},
-		settingsSearchRow(cx, tr.SettingsExternalDiffTools, settingsSectionTitle(cx, tr.SettingsExternalDiffTools)),
-		enabled, path, parameters, settingsSearchRow(cx, tr.SettingsExternalDiffHint, hint),
+		enabled, path, parameters,
 	)
 }

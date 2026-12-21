@@ -199,10 +199,13 @@ func TestRound3SettingsPolishZhHans(t *testing.T) {
 	app.Post(func() { w.showSettingsPage(remoteDevelopmentSettingsPage) })
 	settings.WaitFor("id:settings.remoteDevelopment.idleTimeout >> text:3小时后（默认）", uiWait)
 
-	// Settings Sync status card labels must include colons.
+	// Settings Sync shows single auto-sync checkbox and inline Sync Now hint when empty.
 	app.Post(func() { w.showSettingsPage(settingsSyncPage) })
-	settings.WaitFor("id:settings.sync.statusCard", uiWait)
-	settings.WaitFor("id:settings.sync.statusCard >> text:状态：", uiWait)
+	settings.WaitFor("id:settings.sync.syncNow", uiWait)
+	settings.WaitFor("id:settings.sync.syncHint", uiWait)
+	if settings.Exists("id:settings.sync.statusCard") {
+		t.Fatal("removed Settings Sync statusCard should not render")
+	}
 
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)

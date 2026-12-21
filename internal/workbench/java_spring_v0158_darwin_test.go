@@ -96,12 +96,12 @@ public class OrderController {
 		}) == "src/main/java/com/example/OrderService.java"
 	})
 
-	// 3. Open Java Settings in real macOS Settings window: verify java-analyzer / jdtls LSP selector.
-	settings := openSettingsSearchResult(t, app, "java-analyzer", "Java")
-	settings.WaitFor("id:settings.java.languageServer", uiWait)
-	settings.Press("id:settings.java.languageServer")
-	settings.WaitFor(`role:menuitemradio "java-analyzer"`, uiWait)
-	settings.Press(`role:menuitemradio "java-analyzer"`)
+	// 3. Open Java Settings in real macOS Settings window: verify Share JDT LS and JVM options controls.
+	settings := openSettingsSearchResult(t, app, "jdtls", "Java")
+	settings.WaitFor("id:settings.java.shareJdtls", uiWait)
+	settings.Press("id:settings.java.shareJdtls")
+	settings.Clear("id:settings.java.jvmOptions")
+	settings.Type("id:settings.java.jvmOptions", "-Xmx4g")
 	settings.Press("id:settings.ok")
 	waitSettingsWindowClosed(app)
 

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -95,34 +94,30 @@ func TestRemoteDevelopmentSettingsSearchAndLifecycleDraft(t *testing.T) {
 	app.Key("mod+,")
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:tools.remoteDevelopment", uiWait)
-	if settings.Find("id:settings.remoteDevelopment.hostKind").Props.Value.Text != "SSH" {
-		t.Fatalf("default remote host = %q, want SSH", settings.Find("id:settings.remoteDevelopment.hostKind").Props.Value.Text)
+	if settings.Exists("id:settings.remoteDevelopment.hostKind") {
+		t.Fatal("removed Remote target hostKind control should not render")
 	}
+	if !settings.Find("id:settings.remoteDevelopment.idleTimeout").Props.Disabled {
+		t.Fatal("idle timeout should be disabled when no remote project window is active")
+	}
+	settings.WaitFor("id:settings.remoteDevelopment.idleHint", uiWait)
 	if settings.Find("id:settings.remoteDevelopment.idleTimeout").Props.Value.Text != "After 3 hours (default)" {
 		t.Fatalf("default idle timeout = %q", settings.Find("id:settings.remoteDevelopment.idleTimeout").Props.Value.Text)
 	}
-	settings.Press("id:settings.remoteDevelopment.hostKind")
-	settings.Press("id:settings.remoteDevelopment.hostKind.options >> role:option Dev Container")
-	if !strings.Contains(settings.Find("id:settings.remoteDevelopment.containerHint").Text, "local folder") {
-		t.Fatal("Dev Container mode did not clarify that the project path is local")
-	}
-	settings.Clear("id:settings.remoteDevelopment.projectPath")
-	settings.Type("id:settings.remoteDevelopment.projectPath", "workspace/app")
-	settings.Press("id:settings.remoteDevelopment.reconnect")
-	settings.Press("id:settings.remoteDevelopment.idleTimeout")
-	settings.Press("id:settings.remoteDevelopment.idleTimeout.options >> role:option Never")
+	settings.Press("id:settings.remoteDevelopment.closeWindowAction")
+	settings.Press(`id:settings.remoteDevelopment.closeWindowAction.options >> role:option "Keep backend running"`)
 	if settings.Find("id:settings.apply").Props.Disabled {
 		t.Fatal("editing Remote Development settings did not enable Apply")
 	}
 	settings.Press("id:settings.apply")
-	if got := w.remoteDevelopment.Get(); got.HostKind != remoteDevelopmentDevContainer || got.ProjectPath != "workspace/app" || got.ReconnectOnDisconnect || got.IdleTimeoutMinutes != 0 {
+	if got := w.remoteDevelopment.Get(); got.CloseWindowAction != "keep" {
 		t.Fatalf("applied remote development preferences = %#v", got)
 	}
-	settings.Clear("id:settings.remoteDevelopment.projectPath")
-	settings.Type("id:settings.remoteDevelopment.projectPath", "/discarded")
+	settings.Press("id:settings.remoteDevelopment.closeWindowAction")
+	settings.Press(`id:settings.remoteDevelopment.closeWindowAction.options >> role:option "Stop backend"`)
 	settings.Press("id:settings.reset")
-	if got := settings.Find("id:settings.remoteDevelopment.projectPath").Text; got != "workspace/app" {
-		t.Fatalf("Reset left project path %q", got)
+	if got := settings.Find("id:settings.remoteDevelopment.closeWindowAction").Props.Value.Text; got != "Keep backend running" {
+		t.Fatalf("Reset left closeWindowAction %q", got)
 	}
 	settings.Press("id:settings.cancel")
 }
@@ -140,31 +135,4 @@ func TestRemoteDevelopmentSettingsSelectsAnInstalledWSLDistro(t *testing.T) {
 	if distros, err := workspace.ListWSLDistros(context.Background(), "wsl.exe"); err != nil || !slices.Equal(distros, []string{"Ubuntu-24.04", "Debian"}) {
 		t.Fatalf("list fake WSL distributions = %#v, %v", distros, err)
 	}
-	var w *workbench
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		cx.ProvideStorage(t.Name(), 0)
-		cx.Storage().Clear()
-		cx.SetLocale("en")
-		w = newWorkbench(cx)
-		w.settingsPage = remoteDevelopmentSettingsPage
-		return w.view()
-	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(982, 720))
-	app.Post(func() { w.showSettings() })
-	app.WaitFor("id:settings.dialog", uiWait)
-	app.WaitFor("id:settings.remoteDevelopment.hostKind", uiWait)
-	app.Press("id:settings.remoteDevelopment.hostKind")
-	app.Press("id:settings.remoteDevelopment.hostKind.options >> role:option WSL")
-	app.WaitFor("id:settings.remoteDevelopment.wslDistro", uiWait)
-	app.WaitUntil(uiWait, func() bool { return !app.Find("id:settings.remoteDevelopment.wslDistro").Props.Disabled })
-	app.Press("id:settings.remoteDevelopment.wslDistro")
-	app.WaitFor("id:settings.remoteDevelopment.wslDistro.options >> role:option Ubuntu-24.04", uiWait)
-	app.Press("id:settings.remoteDevelopment.wslDistro.options >> role:option Ubuntu-24.04")
-	if got := w.settings.remoteDevelopment.Get(); got.WSLDistro != "Ubuntu-24.04" {
-		t.Fatalf("selected WSL distro draft = %#v", got)
-	}
-	app.Press("id:settings.apply")
-	if got := w.remoteDevelopment.Get(); got.HostKind != remoteDevelopmentWSL || got.WSLDistro != "Ubuntu-24.04" {
-		t.Fatalf("applied WSL settings = %#v", got)
-	}
-	app.Press("id:settings.cancel")
 }

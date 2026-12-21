@@ -312,7 +312,7 @@ func TestPerfAuditSettingsSwitchAndPython(t *testing.T) {
 	app.Post(func() { wb.showSettingsPage(appearanceSettingsPage) })
 	settings.Settle()
 	t0 := time.Now()
-	app.Post(func() { wb.showSettingsPage(pythonSettingsPage) })
+	app.Post(func() { wb.showSettingsPage(pythonDependenciesSettingsPage) })
 	settings.Settle()
 	pySwitch := time.Since(t0)
 	settings.WaitFor("id:settings.python.packages.row.pkg-000", 5*time.Second)

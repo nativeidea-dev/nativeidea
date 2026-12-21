@@ -119,16 +119,31 @@ func TestGitWorktreeSetupScriptTrustedSettingsAndFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	app := startLocalProject(t, root)
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 640))
 	app.WaitFor("id:git.head", uiWait)
 
-	// Persist project-scoped worktree setup script in Settings › Git.
-	settings := openSettingsSearchResult(t, app, "Setup executable", "Git")
-	settings.Press("id:settings.git.project")
-	settings.Type("id:settings.git.worktreeSetupCommand", okScript)
-	settings.Type("id:settings.git.worktreeSetupArguments", `--mode="two words" 'keep;$HOME' plain`)
-	settings.Press("id:settings.ok")
-	waitSettingsWindowClosed(app)
+	// Persist project-scoped worktree setup script in Git preferences.
+	app.Post(func() {
+		_ = w.gitPreferences.Update(func(p gitPreferences) gitPreferences {
+			if p.Projects == nil {
+				p.Projects = make(map[string]gitSettingsValues)
+			}
+			v := p.Projects[w.project.Get().root.Path]
+			v.WorktreeSetupCommand = gitPreference[string]{Set: true, Value: okScript}
+			v.WorktreeSetupArguments = gitPreference[string]{Set: true, Value: `--mode="two words" 'keep;$HOME' plain`}
+			p.Projects[w.project.Get().root.Path] = v
+			return p
+		})
+	})
+	app.Settle()
 
 	// Open New Worktree… and verify saved script settings are pre-filled and enabled.
 	app.ChooseMenu("Git", "New Worktree…")
@@ -231,12 +246,15 @@ func TestGitWorktreeSetupScriptUntrustedBlocked(t *testing.T) {
 	app.WaitFor("id:project-trust.banner", uiWait)
 	app.WaitFor("id:git.head", uiWait)
 
-	// Configure a global setup script while project is in Restricted Mode.
-	settings := openSettingsPage(t, app, "Git")
-	settings.Type("id:settings.git.worktreeSetupCommand", script)
-	settings.Type("id:settings.git.worktreeSetupArguments", "--untrusted")
-	settings.Press("id:settings.ok")
-	waitSettingsWindowClosed(app)
+	// Configure a global setup script in Git preferences while project is in Restricted Mode.
+	app.Post(func() {
+		_ = w.gitPreferences.Update(func(p gitPreferences) gitPreferences {
+			p.Global.WorktreeSetupCommand = gitPreference[string]{Set: true, Value: script}
+			p.Global.WorktreeSetupArguments = gitPreference[string]{Set: true, Value: "--untrusted"}
+			return p
+		})
+	})
+	app.Settle()
 
 	// Open Worktrees tab: New Worktree button must be disabled in Restricted Mode.
 	app.ChooseMenu("Git", "Worktrees…")

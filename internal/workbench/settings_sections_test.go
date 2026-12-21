@@ -102,7 +102,7 @@ func TestSettingsReferenceOrderAndNestedPages(t *testing.T) {
 		buildIDs[index] = item.ID
 	}
 	wantBuild := []string{
-		compilerSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, consoleSettingsPage,
+		compilerSettingsPage, toolchainsSettingsPage, cmakeSettingsPage, gradleSettingsPage, mavenSettingsPage, consoleSettingsPage,
 		debuggerSettingsPage, pythonDebuggerSettingsPage, runSettingsPage, runTargetsSettingsPage, deploymentSettingsPage,
 	}
 	if !slices.Equal(buildIDs, wantBuild) {

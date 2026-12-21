@@ -394,8 +394,8 @@ func main() {
 			waitID string
 			file   string
 		}{
-			{remoteDevelopmentSettingsPage, "id:settings.remoteDevelopment.hostKind", "dialog-remote.png"},
-			{settingsSyncPage, "id:settings.sync.statusCard", "settings-sync.png"},
+			{remoteDevelopmentSettingsPage, "id:settings.remoteDevelopment.idleTimeout", "dialog-remote.png"},
+			{settingsSyncPage, "id:settings.sync.syncNow", "settings-sync.png"},
 			{keymapSettingsPage, "id:settings.keymap", "settings-keymap.png"},
 			{codeStyleSettingsPage, "id:settings.codeStyle", "settings-code-style.png"},
 			{liveTemplatesSettingsPage, "id:settings.liveTemplates.split", "settings-live-templates.png"},

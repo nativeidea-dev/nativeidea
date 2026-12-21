@@ -638,71 +638,80 @@ func (w *workbench) phpSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		return core.View{TestID: "settings.php.mappings", Style: core.Style{Gap: 6, Width: core.Pct(100), AlignItems: core.AlignStart}, Children: rows}
 	})
 
-	parseCSV := func(text string) []string {
-		var out []string
-		for _, part := range strings.Split(text, ",") {
-			if v := strings.TrimSpace(part); v != "" {
-				out = append(out, v)
-			}
+	_ = mappingsView
+	_ = breakFirst
+	_ = maxConn
+	_ = zendPort
+	_ = xdebugPort
+	_ = validationNotice
+	_ = dockerServiceInput
+	_ = dockerComposeInput
+	_ = lspSelect
+	_ = validateBtn
+	_ = statusNode
+
+	runTargetSelect := core.Dynamic(func(cx *core.Scope) core.Node {
+		targets := d.runTargets.Get().targetSet().Targets
+		opts := []runConfigOption[string]{
+			{value: "", label: tr.SettingsRunInTargetDefault},
+			{value: "local", label: tr.SettingsRunInTargetLocal},
 		}
-		return out
-	}
-	includePathsInput := core.Input{
-		TestID: "settings.php.includePaths", LabelFunc: tr.SettingsPHPIncludePaths,
-		Placeholder: "/path/to/platform", Value: func() string { return strings.Join(preferences().IncludePaths, ", ") },
-		NoAutoCorrect: true,
-		OnChange:      func(s string) { change(func(p *workspace.PHPSettings) { p.IncludePaths = parseCSV(s) }) },
-		Style:         core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(240), MinWidth: core.Pt(140)},
-		StyleFunc:     func() core.Style { return settingsFieldStyle(cx) },
-	}
-	additionalStubsInput := core.Input{
-		TestID: "settings.php.additionalStubs", LabelFunc: tr.SettingsPHPAdditionalStubs,
-		Placeholder: "wordpress, redis", Value: func() string { return strings.Join(preferences().AdditionalStubs, ", ") },
-		NoAutoCorrect: true,
-		OnChange:      func(s string) { change(func(p *workspace.PHPSettings) { p.AdditionalStubs = parseCSV(s) }) },
-		Style:         core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexGrow: 1, FlexBasis: core.Pt(240), MinWidth: core.Pt(140)},
-		StyleFunc:     func() core.Style { return settingsFieldStyle(cx) },
+		cur := preferences().RunTarget
+		foundCur := cur == "" || cur == "local"
+		for _, t := range targets {
+			id, name := t.ID, t.Name
+			if id == cur {
+				foundCur = true
+			}
+			opts = append(opts, runConfigOption[string]{value: id, label: func() string { return name }})
+		}
+		if !foundCur {
+			missing := cur
+			opts = append(opts, runConfigOption[string]{value: missing, label: func() string { return missing }})
+		}
+		return runConfigSelect(cx, "settings.php.runTarget", tr.SettingsRunInTarget,
+			func() string { return preferences().RunTarget },
+			func(value string) { change(func(p *workspace.PHPSettings) { p.RunTarget = value }) },
+			opts...)
+	})
+
+	includePathsEditor := codeStyleGlobListEditor(cx, "settings.php.includePaths",
+		tr.SettingsPHPIncludePaths, tr.SettingsPHPIncludePathsHint, "/path/to/platform",
+		func() []string { return preferences().IncludePaths },
+		func(items []string) { change(func(p *workspace.PHPSettings) { p.IncludePaths = items }) })
+
+	additionalStubsEditor := codeStyleGlobListEditor(cx, "settings.php.additionalStubs",
+		tr.SettingsPHPAdditionalStubs, tr.SettingsPHPAdditionalStubsHint, "wordpress",
+		func() []string { return preferences().AdditionalStubs },
+		func(items []string) { change(func(p *workspace.PHPSettings) { p.AdditionalStubs = items }) })
+
+	phpstanHint := core.Text{
+		ContentFunc: tr.SettingsPHPStanConfigHint,
+		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
+		StyleFunc:   ui.Colored(role(cx, "textMuted")),
 	}
 
-	heading := settingsSectionTitle(cx, tr.SettingsPHPCLIInterpreter)
-	heading.Style.Margin.Top = 1
 	return settingsPageWithHeader(phpSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsPHP),
-		heading,
+		fieldRow(tr.SettingsPHPLanguageLevel, levelSelect, composerHint),
+		includePathsEditor,
+		additionalStubsEditor,
+		settingsSectionTitle(cx, tr.SettingsPHPStanSection),
+		fieldRow(tr.SettingsPHPStanConfig,
+			filePathControl("phpstanConfig", tr.SettingsPHPStanConfig, func() string { return "phpstan.neon, phpstan.neon.dist or phpstan.dist.neon" },
+				func() string { return preferences().PHPStanConfig },
+				func(s string) { change(func(p *workspace.PHPSettings) { p.PHPStanConfig = s }) },
+				tr.SettingsPHPStanConfig),
+			phpstanHint),
+		settingsSectionTitle(cx, tr.SettingsPHPCLIInterpreter),
+		fieldRow(tr.SettingsRunInTarget, runTargetSelect, nil),
 		discoveredRow,
 		fieldRow(tr.SettingsPHPInterpreterPath,
 			filePathControl("interpreter", tr.SettingsPHPInterpreterPath, tr.SettingsPHPInterpreterPlaceholder,
 				func() string { return preferences().InterpreterPath },
 				func(s string) { change(func(p *workspace.PHPSettings) { p.InterpreterPath = s }) },
-				tr.SettingsPHPChooseInterpreter, validateBtn),
-			statusNode),
-		fieldRow(tr.SettingsPHPLanguageLevel, levelSelect, composerHint),
-		fieldRow(tr.SettingsPHPIncludePaths, includePathsInput, nil),
-		fieldRow(tr.SettingsPHPAdditionalStubs, additionalStubsInput, nil),
-		fieldRow(tr.SettingsPHPLSPServer, lspSelect, nil),
-		settingsSectionTitle(cx, func() string { return "PHPStan" }),
-		fieldRow(tr.SettingsPHPStanConfig,
-			filePathControl("phpstanConfig", tr.SettingsPHPStanConfig, func() string { return "phpstan.neon, phpstan.neon.dist" },
-				func() string { return preferences().PHPStanConfig },
-				func(s string) { change(func(p *workspace.PHPSettings) { p.PHPStanConfig = s }) },
-				tr.SettingsPHPStanConfig),
+				tr.SettingsPHPChooseInterpreter),
 			nil),
-		settingsSectionTitle(cx, tr.SettingsPHPComposer),
-		fieldRow(tr.SettingsPHPComposerPath,
-			filePathControl("composer", tr.SettingsPHPComposerPath, tr.SettingsPHPComposerPlaceholder,
-				func() string { return preferences().ComposerPath },
-				func(s string) { change(func(p *workspace.PHPSettings) { p.ComposerPath = s }) },
-				tr.SettingsPHPChooseComposer),
-			nil),
-		settingsSectionTitle(cx, tr.SettingsPHPDockerSection),
-		fieldRow(tr.SettingsPHPDockerComposeFile, dockerComposeInput, nil),
-		fieldRow(tr.SettingsPHPDockerService, dockerServiceInput, nil),
-		settingsSectionTitle(cx, tr.SettingsPHPDebugger),
-		fieldRow(tr.SettingsPHPXdebugPort, xdebugPort, nil),
-		fieldRow(tr.SettingsPHPZendDebuggerPort, zendPort, nil),
-		fieldRow(tr.SettingsPHPMaxConnections, maxConn, validationNotice),
-		breakFirst,
-		fieldRow(tr.SettingsPHPPathMappings, mappingsView, nil),
 	)
 }
 
