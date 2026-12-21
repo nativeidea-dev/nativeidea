@@ -53,6 +53,7 @@ type PluginManifest struct {
 	MinIDEVersion    string            `yaml:"min_ide_version,omitempty" json:"min_ide_version,omitempty"`
 	Description      string            `yaml:"description,omitempty" json:"description,omitempty"`
 	Category         string            `yaml:"category,omitempty" json:"category,omitempty"`
+	Icon             string            `yaml:"icon,omitempty" json:"icon,omitempty"`
 	Homepage         string            `yaml:"homepage,omitempty" json:"homepage,omitempty"`
 	Repository       string            `yaml:"repository,omitempty" json:"repository,omitempty"`
 	ReleaseNotes     string            `yaml:"release_notes,omitempty" json:"release_notes,omitempty"`
@@ -179,6 +180,10 @@ func (m *PluginManifest) Validate() error {
 	if m.MinIDEVersion != "" && !semver.IsValid(normalizeSemver(m.MinIDEVersion)) {
 		return fmt.Errorf("%w: invalid min_ide_version %q", ErrInvalidPluginManifest, m.MinIDEVersion)
 	}
+	m.Icon = strings.TrimSpace(m.Icon)
+	if m.Icon != "" && !isSafeRelPath(m.Icon) {
+		return fmt.Errorf("%w: invalid icon path %q", ErrInvalidPluginManifest, m.Icon)
+	}
 	for _, ev := range m.ActivationEvents {
 		if !validActivationEvent(ev) {
 			return fmt.Errorf("%w: unsupported activation_event %q", ErrInvalidPluginManifest, ev)
@@ -228,6 +233,46 @@ func (m *PluginManifest) CompatibleWithIDE(currentIDEVersion string) bool {
 		return true
 	}
 	return semver.Compare(cur, minVer) >= 0
+}
+
+// ResolveIconPath safely resolves m.Icon inside pluginDir. It returns ("", false, nil)
+// when no icon is configured, or an error when the icon path is absolute, attempts
+// path traversal, or escapes pluginDir (including through symlinks).
+func (m *PluginManifest) ResolveIconPath(pluginDir string) (string, bool, error) {
+	if m == nil {
+		return "", false, nil
+	}
+	raw := strings.TrimSpace(m.Icon)
+	if raw == "" {
+		return "", false, nil
+	}
+	if !isSafeRelPath(raw) {
+		return "", true, fmt.Errorf("%w: invalid icon path %q", ErrInvalidPluginManifest, raw)
+	}
+	pluginDir = strings.TrimSpace(pluginDir)
+	if pluginDir == "" {
+		return "", true, fmt.Errorf("%w: empty plugin directory for icon %q", ErrInvalidPluginManifest, raw)
+	}
+	absDir, err := filepath.Abs(pluginDir)
+	if err != nil {
+		return "", true, err
+	}
+	normalized := strings.ReplaceAll(raw, `\`, "/")
+	cleanRel := filepath.Clean(filepath.FromSlash(normalized))
+	target := filepath.Join(absDir, cleanRel)
+	rel, err := filepath.Rel(absDir, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", true, fmt.Errorf("%w: icon path %q escapes plugin directory", ErrInvalidPluginManifest, raw)
+	}
+	if realDir, err := filepath.EvalSymlinks(absDir); err == nil {
+		if realTarget, err := filepath.EvalSymlinks(target); err == nil {
+			realRel, relErr := filepath.Rel(realDir, realTarget)
+			if relErr != nil || realRel == "." || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) || filepath.IsAbs(realRel) {
+				return "", true, fmt.Errorf("%w: icon path %q escapes plugin directory via symlink", ErrInvalidPluginManifest, raw)
+			}
+		}
+	}
+	return target, true, nil
 }
 
 // HasStartupActivation reports whether m explicitly declares onStartup.
@@ -378,8 +423,12 @@ func isSafeRelPath(p string) bool {
 	if len(p) >= 2 && p[1] == ':' {
 		return false
 	}
-	clean := filepath.Clean(filepath.FromSlash(p))
-	return clean != "." && clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
+	normalized := strings.ReplaceAll(p, `\`, "/")
+	if strings.HasPrefix(normalized, "/") {
+		return false
+	}
+	clean := filepath.Clean(filepath.FromSlash(normalized))
+	return !filepath.IsAbs(clean) && clean != "." && clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }
 
 func normalizeSemver(v string) string {

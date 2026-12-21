@@ -75,6 +75,20 @@ type pluginSettingsPageEntry struct {
 	req      pluginapi.RegisterSettingsPageRequest
 }
 
+type pluginIconState uint8
+
+const (
+	pluginIconNone pluginIconState = iota
+	pluginIconPending
+	pluginIconReady
+	pluginIconFailed
+)
+
+type pluginIconCacheEntry struct {
+	state pluginIconState
+	icon  plugins.CachedIcon
+}
+
 // pluginHost binds one nativeext.Host and plugins.Manager to a workbench root
 // scope and exposes NativeIDEA's versioned v1 host services.
 type pluginHost struct {
@@ -99,6 +113,10 @@ type pluginHost struct {
 	marketplaceBusy  *core.Signal[bool]
 	marketplaceError *core.Signal[string]
 	marketplaceGen   uint64
+
+	iconRev   *core.Signal[uint64]
+	iconCache map[string]pluginIconCacheEntry
+	iconGen   uint64
 }
 
 func (w *workbench) initPlugins(cx *core.Scope) {
@@ -122,6 +140,8 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		marketplaceIndex: core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
 		marketplaceBusy:  core.NewSignal(cx, false),
 		marketplaceError: core.NewSignal(cx, ""),
+		iconRev:          core.NewSignal[uint64](cx, 0),
+		iconCache:        make(map[string]pluginIconCacheEntry),
 	}
 	w.plugins = ph
 	w.restartIDE = func() {
@@ -184,6 +204,7 @@ func (ph *pluginHost) initManager(rootDir string) {
 				return
 			}
 			ph.syncStaticContributions()
+			ph.clearLocalPluginIcons()
 			ph.restartRequired.Set(ph.manager.RestartRequired())
 			ph.bump()
 		},
@@ -242,6 +263,9 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	ph.restartRequired.Set(false)
 	ph.marketplaceIndex.Set(nil)
 	ph.marketplaceError.Set("")
+	ph.iconCache = make(map[string]pluginIconCacheEntry)
+	ph.iconGen++
+	ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
 	ph.initManager(rootDir)
 	ph.manager.SetPolicy(policy)
 	ph.bump()
@@ -252,6 +276,148 @@ func (ph *pluginHost) bump() {
 		ph.w.actions = ph.w.registerActions()
 	}
 	ph.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (ph *pluginHost) clearLocalPluginIcons() {
+	if ph == nil || len(ph.iconCache) == 0 {
+		return
+	}
+	changed := false
+	for k := range ph.iconCache {
+		if strings.HasPrefix(k, "local:") {
+			delete(ph.iconCache, k)
+			changed = true
+		}
+	}
+	if changed {
+		ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (ph *pluginHost) clearFailedPluginIcons() {
+	if ph == nil || len(ph.iconCache) == 0 {
+		return
+	}
+	changed := false
+	for k, entry := range ph.iconCache {
+		if entry.state == pluginIconFailed {
+			delete(ph.iconCache, k)
+			changed = true
+		}
+	}
+	if changed {
+		ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (ph *pluginHost) markPluginIconFailed(key string) {
+	if ph == nil || key == "" {
+		return
+	}
+	ph.w.cx.Post(func() {
+		if ph.w.disposed {
+			return
+		}
+		if cur, ok := ph.iconCache[key]; ok && cur.state == pluginIconFailed {
+			return
+		}
+		ph.iconCache[key] = pluginIconCacheEntry{state: pluginIconFailed}
+		ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+	})
+}
+
+func (ph *pluginHost) marketplaceIconURL(pluginID string) string {
+	if ph == nil || pluginID == "" {
+		return ""
+	}
+	idx := ph.marketplaceIndex.Get()
+	if idx == nil && ph.manager != nil {
+		idx = ph.manager.Index()
+	}
+	if idx == nil {
+		return ""
+	}
+	for i := range idx.Plugins {
+		if idx.Plugins[i].ID == pluginID {
+			return strings.TrimSpace(idx.Plugins[i].IconURL)
+		}
+	}
+	return ""
+}
+
+// resolvePluginIcon returns a ready validated custom icon for a plugin without
+// blocking the NSGo engine goroutine. Local manifest.Icon takes precedence over
+// iconURL; cache misses trigger an async load/download and bump iconRev on completion.
+func (ph *pluginHost) resolvePluginIcon(stageDir string, manifest *plugins.PluginManifest, iconURL string) (string, plugins.CachedIcon, bool) {
+	if ph == nil {
+		return "", plugins.CachedIcon{}, false
+	}
+	if ph.iconCache == nil {
+		ph.iconCache = make(map[string]pluginIconCacheEntry)
+	}
+
+	if manifest != nil && strings.TrimSpace(manifest.Icon) != "" && strings.TrimSpace(stageDir) != "" {
+		localKey := "local:" + stageDir + "\x00" + strings.TrimSpace(manifest.Icon)
+		if entry, exists := ph.iconCache[localKey]; exists {
+			switch entry.state {
+			case pluginIconReady:
+				return localKey, entry.icon, true
+			case pluginIconPending:
+				return "", plugins.CachedIcon{}, false
+			case pluginIconFailed:
+				// Fall through to remote iconURL fallback if available.
+			}
+		} else {
+			ph.iconCache[localKey] = pluginIconCacheEntry{state: pluginIconPending}
+			gen := ph.iconGen
+			dir := stageDir
+			m := manifest
+			go func() {
+				icon, hasIcon, err := plugins.LoadLocalIcon(dir, m)
+				ph.w.cx.Post(func() {
+					if ph.w.disposed || ph.iconGen != gen {
+						return
+					}
+					if err == nil && hasIcon && len(icon.Data) > 0 {
+						ph.iconCache[localKey] = pluginIconCacheEntry{state: pluginIconReady, icon: icon}
+					} else {
+						ph.iconCache[localKey] = pluginIconCacheEntry{state: pluginIconFailed}
+					}
+					ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+				})
+			}()
+			return "", plugins.CachedIcon{}, false
+		}
+	}
+
+	normURL := strings.TrimSpace(iconURL)
+	if normURL != "" && ph.manager != nil {
+		urlKey := "url:" + normURL
+		if entry, exists := ph.iconCache[urlKey]; exists {
+			if entry.state == pluginIconReady {
+				return urlKey, entry.icon, true
+			}
+			return "", plugins.CachedIcon{}, false
+		}
+		ph.iconCache[urlKey] = pluginIconCacheEntry{state: pluginIconPending}
+		gen := ph.iconGen
+		client := ph.manager.Marketplace()
+		mirror := strings.TrimSpace(ph.w.toolDownloads.GetUntracked().GitHubMirror)
+		client.FetchIconAsync(context.Background(), normURL, mirror, func(icon plugins.CachedIcon, err error) {
+			ph.w.cx.Post(func() {
+				if ph.w.disposed || ph.iconGen != gen {
+					return
+				}
+				if err == nil && len(icon.Data) > 0 {
+					ph.iconCache[urlKey] = pluginIconCacheEntry{state: pluginIconReady, icon: icon}
+				} else {
+					ph.iconCache[urlKey] = pluginIconCacheEntry{state: pluginIconFailed}
+				}
+				ph.iconRev.Update(func(n uint64) uint64 { return n + 1 })
+			})
+		})
+	}
+	return "", plugins.CachedIcon{}, false
 }
 
 func (ph *pluginHost) notifyPluginBalloon(icon icons.Name, title, body string, actions ...notificationAction) {

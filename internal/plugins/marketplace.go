@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/nativeext"
@@ -58,6 +59,7 @@ type RegistryPlugin struct {
 	Description        string                  `json:"description"`
 	DescriptionLocales map[string]string       `json:"description_locales,omitempty"`
 	Category           string                  `json:"category"`
+	IconURL            string                  `json:"icon_url,omitempty"`
 	Homepage           string                  `json:"homepage,omitempty"`
 	Repository         string                  `json:"repository,omitempty"`
 	Downloads          int                     `json:"downloads,omitempty"`
@@ -262,6 +264,9 @@ type FetchIndexResult struct {
 type MarketplaceClient struct {
 	CacheDir   string
 	HTTPClient *http.Client
+
+	iconMu       sync.Mutex
+	iconInflight map[string]*iconFlight
 }
 
 // NewMarketplaceClient creates a MarketplaceClient caching under cacheDir.
@@ -270,8 +275,9 @@ func NewMarketplaceClient(cacheDir string, httpClient *http.Client) *Marketplace
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &MarketplaceClient{
-		CacheDir:   cacheDir,
-		HTTPClient: httpClient,
+		CacheDir:     cacheDir,
+		HTTPClient:   httpClient,
+		iconInflight: make(map[string]*iconFlight),
 	}
 }
 

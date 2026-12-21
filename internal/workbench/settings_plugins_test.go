@@ -1,10 +1,16 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -544,4 +550,203 @@ func TestLegacyVimStorageLoadsCleanlyWithoutStaticVimUI(t *testing.T) {
 			t.Fatalf("legacy built-in Vim action %q must be removed", a.id)
 		}
 	}
+}
+
+func makeTestPluginIconPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestSettingsPluginsCustomIconsAndFallbackUI(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless UI interaction test")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remotePNG := makeTestPluginIconPNG(t, 64, 64, color.NRGBA{R: 0x10, G: 0xB9, B: 0x81, A: 0xFF})
+	localPNG := makeTestPluginIconPNG(t, 64, 64, color.NRGBA{R: 0x3B, G: 0x82, B: 0xF6, A: 0xFF})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/vim.png", "/fallback.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(remotePNG)
+		case "/broken.png":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html>not an image</html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	pluginRoot := t.TempDir()
+	t.Cleanup(func() { _ = plugins.RemoveReadOnlyTree(pluginRoot) })
+
+	// 1. Installed plugin WITH local manifest.Icon (assets/icon.png).
+	localIconStage := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localIconStage, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localIconStage, "assets", "icon.png"), localPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localManifest := "schema_version: 1\nid: acme.localicon\nname: Local Icon Plugin\npublisher: acme\nversion: 1.0.0\nicon: assets/icon.png\ndescription: Has local icon.\n"
+	if err := os.WriteFile(filepath.Join(localIconStage, plugins.PluginManifestFileName), []byte(localManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginapi.SignDirectory(localIconStage, "acme.localicon", "1.0.0", "universal", "acme-key", priv, true); err != nil {
+		t.Fatal(err)
+	}
+	localIconPkg, err := plugins.BuildPackageZIP(localIconStage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Installed plugin WITHOUT local icon, whose marketplace entry has IconURL.
+	remoteFallbackPkg := makeStaticTestPluginPackage(t, "acme.fallbackicon", "acme", "Fallback Icon Plugin", "1.0.0", "Uses marketplace icon fallback.", "", priv)
+
+	// 3. Installed plugin WITHOUT local icon and WITHOUT marketplace IconURL.
+	noIconPkg := makeStaticTestPluginPackage(t, "acme.noicon", "acme", "No Icon Plugin", "1.0.0", "Renders monogram.", "", priv)
+
+	idx := &plugins.RegistryIndex{
+		SchemaVersion: 1,
+		Publishers: map[string]plugins.RegistryPublisher{
+			"acme": {Name: "Acme", Official: true, PublicKeys: []string{base64.StdEncoding.EncodeToString(pub)}},
+		},
+		Plugins: []plugins.RegistryPlugin{
+			{
+				ID:          "acme.marketicon",
+				Name:        "Market Icon Plugin",
+				Publisher:   "acme",
+				Description: "Custom remote PNG icon.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/vim.png",
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version: "1.0.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							"universal": {URL: "https://example.com/a.niplugin", SHA256: "aaaa"},
+						},
+					},
+				},
+			},
+			{
+				ID:          "acme.brokenicon",
+				Name:        "Broken Icon Plugin",
+				Publisher:   "acme",
+				Description: "Invalid remote icon falls back to monogram.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/broken.png",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "acme.plain",
+				Name:        "Plain Plugin",
+				Publisher:   "acme",
+				Description: "No icon URL configured.",
+				Category:    "tools",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "acme.localicon",
+				Name:        "Local Icon Plugin",
+				Publisher:   "acme",
+				Description: "Local icon should take priority over broken remote URL.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/broken.png",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+			{
+				ID:          "acme.fallbackicon",
+				Name:        "Fallback Icon Plugin",
+				Publisher:   "acme",
+				Description: "Installed plugin falling back to marketplace icon.",
+				Category:    "tools",
+				IconURL:     srv.URL + "/fallback.png",
+				Versions:    []plugins.RegistryPluginVersion{},
+			},
+		},
+	}
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		w.appVersion = "0.1.58"
+		w.plugins.resetRoot(pluginRoot, plugins.TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		})
+		for _, pkg := range [][]byte{localIconPkg, remoteFallbackPkg, noIconPkg} {
+			if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), pkg, plugins.SourceMarketplace, false); err != nil {
+				t.Fatalf("install fixture: %v", err)
+			}
+		}
+		w.plugins.manager.SetIndex(idx)
+		w.plugins.marketplaceIndex.Set(idx)
+		return w.view()
+	}, nsgotest.Size(1120, 740), welcomeTestEnvironment, nsgotest.PendingAlerts())
+
+	s := openSettingsPage(t, app, "Plugins")
+
+	// Marketplace: valid remote icon renders image (36x36 in list, 48x48 in detail).
+	s.WaitFor("id:settings.plugins.marketplace.icon.acme.marketicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.marketplace.icon.acme.marketicon.image").Bounds().Size; sz.Width != 36 || sz.Height != 36 {
+		t.Fatalf("marketplace row icon size = %+v, want 36x36", sz)
+	}
+	s.Press("id:settings.plugins.marketplace.item.acme.marketicon")
+	s.WaitFor("id:settings.plugins.marketplace.detail.icon.acme.marketicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.marketplace.detail.icon.acme.marketicon.image").Bounds().Size; sz.Width != 48 || sz.Height != 48 {
+		t.Fatalf("marketplace detail icon size = %+v, want 48x48", sz)
+	}
+
+	// Marketplace: broken remote icon & missing icon both fall back to monogram.
+	s.WaitFor("id:settings.plugins.marketplace.icon.acme.brokenicon.monogram", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.icon.acme.brokenicon.image") {
+		t.Fatal("broken remote icon must fall back to monogram")
+	}
+	s.WaitFor("id:settings.plugins.marketplace.icon.acme.plain.monogram", uiWait)
+	if s.Exists("id:settings.plugins.marketplace.icon.acme.plain.image") {
+		t.Fatal("plugin without IconURL must render monogram")
+	}
+
+	// Installed tab:
+	// 1. Local manifest.Icon renders image (even when marketplace IconURL is broken).
+	// 2. Installed plugin without local icon falls back to marketplace IconURL image.
+	// 3. Installed plugin without any icon renders monogram.
+	s.Press("id:settings.plugins.tab.installed")
+	s.WaitFor("id:settings.plugins.installed.icon.acme.localicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.installed.icon.acme.localicon.image").Bounds().Size; sz.Width != 36 || sz.Height != 36 {
+		t.Fatalf("installed row icon size = %+v, want 36x36", sz)
+	}
+	s.Press("id:settings.plugins.installed.item.acme.localicon")
+	s.WaitFor("id:settings.plugins.installed.detail.icon.acme.localicon.image", uiWait)
+	if sz := s.Find("id:settings.plugins.installed.detail.icon.acme.localicon.image").Bounds().Size; sz.Width != 48 || sz.Height != 48 {
+		t.Fatalf("installed detail icon size = %+v, want 48x48", sz)
+	}
+
+	s.WaitFor("id:settings.plugins.installed.icon.acme.fallbackicon.image", uiWait)
+	s.Press("id:settings.plugins.installed.item.acme.fallbackicon")
+	s.WaitFor("id:settings.plugins.installed.detail.icon.acme.fallbackicon.image", uiWait)
+
+	s.WaitFor("id:settings.plugins.installed.icon.acme.noicon.monogram", uiWait)
+	if s.Exists("id:settings.plugins.installed.icon.acme.noicon.image") {
+		t.Fatal("installed plugin without local or marketplace icon must render monogram")
+	}
+
+	s.Press("id:settings.cancel")
 }

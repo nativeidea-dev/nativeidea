@@ -423,6 +423,7 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 					return
 				}
 				mgr.SetIndex(res.Index)
+				w.plugins.clearFailedPluginIcons()
 				w.plugins.marketplaceIndex.Set(res.Index)
 			})
 		}()
@@ -1446,7 +1447,7 @@ func (w *workbench) installedPluginRow(
 				Padding:    core.Edges{Top: 10, Bottom: 12, Left: 12, Right: 0},
 			}),
 			Children: []core.Node{
-				pluginIconTile(cx, ps.State.ID, name, 40, disabled),
+				w.pluginCustomIconTile(cx, "settings.plugins.installed.icon."+ps.State.ID, ps.State.ID, name, ps.StageDir, ps.Manifest, "", 36, disabled),
 				core.View{
 					Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4, Padding: core.Edges{Top: 2}},
 					Children: []core.Node{
@@ -1747,9 +1748,11 @@ func (w *workbench) marketplacePluginRow(
 ) core.Node {
 	itemTestID := "settings.plugins.marketplace.item." + rp.ID
 	actionTestID := "settings.plugins.marketplace.rowAction." + rp.ID
+	iconTestIDPrefix := "settings.plugins.marketplace.icon." + rp.ID
 	if groupKey != "" && groupKey != "community" && groupKey != "examples" {
 		itemTestID = "settings.plugins.marketplace." + groupKey + ".item." + rp.ID
 		actionTestID = "settings.plugins.marketplace." + groupKey + ".rowAction." + rp.ID
+		iconTestIDPrefix = "settings.plugins.marketplace." + groupKey + ".icon." + rp.ID
 	}
 	compat := evaluateMarketplaceCompatibility(rp, target, w.appVersion)
 	latest, hasLatest := compat.latest, compat.hasLatest
@@ -1860,7 +1863,7 @@ func (w *workbench) marketplacePluginRow(
 					Padding:    core.Edges{Top: 10, Bottom: 12, Left: 12, Right: 0},
 				}),
 				Children: []core.Node{
-					pluginIconTile(cx, rp.ID, rp.Name, 40, false),
+					w.pluginCustomIconTile(cx, iconTestIDPrefix, rp.ID, rp.Name, "", nil, rp.IconURL, 36, false),
 					core.View{
 						Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4, Padding: core.Edges{Top: 2}},
 						Children: []core.Node{
@@ -2092,7 +2095,7 @@ func (w *workbench) pluginsInstalledDetailPane(
 		core.View{
 			Style: row.Merge(core.Style{Gap: 12, AlignItems: core.AlignStart}),
 			Children: []core.Node{
-				pluginIconTile(cx, ps.State.ID, name, 48, !ps.State.Enabled),
+				w.pluginCustomIconTile(cx, "settings.plugins.installed.detail.icon."+ps.State.ID, ps.State.ID, name, ps.StageDir, ps.Manifest, "", 48, !ps.State.Enabled),
 				core.View{
 					Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 5},
 					Children: []core.Node{
@@ -2327,7 +2330,7 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 			core.View{
 				Style: row.Merge(core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 12, AlignItems: core.AlignStart}),
 				Children: []core.Node{
-					pluginIconTile(cx, rp.ID, rp.Name, 48, false),
+					w.pluginCustomIconTile(cx, "settings.plugins.marketplace.detail.icon."+rp.ID, rp.ID, rp.Name, "", nil, rp.IconURL, 48, false),
 					core.View{
 						Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 5},
 						Children: []core.Node{
@@ -2504,11 +2507,78 @@ func pluginDetailSubTabs(
 	}
 }
 
+func (w *workbench) pluginCustomIconTile(
+	cx *core.Scope,
+	testIDPrefix, id, name, stageDir string,
+	manifest *plugins.PluginManifest,
+	iconURL string,
+	size core.Points,
+	dimmed bool,
+) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		if w.plugins != nil {
+			w.plugins.iconRev.Get()
+			effectiveURL := strings.TrimSpace(iconURL)
+			if effectiveURL == "" {
+				effectiveURL = w.plugins.marketplaceIconURL(id)
+			}
+			if cacheKey, icon, ok := w.plugins.resolvePluginIcon(stageDir, manifest, effectiveURL); ok {
+				radius := core.Points(6)
+				if size >= 48 {
+					radius = 8
+				}
+				capturedKey := cacheKey
+				return core.View{
+					TestID: testIDPrefix + ".image",
+					Style: center.Merge(core.Style{
+						Width:        core.Pt(size),
+						Height:       core.Pt(size),
+						CornerRadius: radius,
+						Overflow:     core.Hidden,
+						FlexShrink:   core.NoShrink,
+					}),
+					StyleFunc: func() core.Style {
+						if dimmed {
+							return core.Style{Opacity: core.Alpha(0.55)}
+						}
+						return core.Style{}
+					},
+					Children: []core.Node{
+						core.Image{
+							Source: core.ImageSource{
+								Data: icon.Data,
+								Size: core.Size{Width: core.Points(icon.Width), Height: core.Points(icon.Height)},
+							},
+							ResizeMode:     core.Contain,
+							Sampling:       core.ImageSamplingSmooth,
+							Still:          true,
+							ElementsHidden: true,
+							Style:          core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+							OnError: func(error) {
+								if w.plugins != nil {
+									w.plugins.markPluginIconFailed(capturedKey)
+								}
+							},
+						},
+					},
+				}
+			}
+		}
+		return pluginIconTileWithTestID(cx, testIDPrefix+".monogram", id, name, size, dimmed)
+	})
+}
+
 func pluginIconTile(cx *core.Scope, id, name string, size core.Points, dimmed bool) core.Node {
+	return pluginIconTileWithTestID(cx, "", id, name, size, dimmed)
+}
+
+func pluginIconTileWithTestID(cx *core.Scope, testID, id, name string, size core.Points, dimmed bool) core.Node {
 	letter, tone := pluginMonogram(id, name)
 	fontSize := core.Points(16)
+	radius := core.Points(6)
 	if size >= 48 {
 		fontSize = 20
+		radius = 8
 	}
 	toneColor := func() core.Color {
 		p := cx.Palette()
@@ -2528,10 +2598,11 @@ func pluginIconTile(cx *core.Scope, id, name string, size core.Points, dimmed bo
 		}
 	}
 	return core.View{
+		TestID: testID,
 		Style: center.Merge(core.Style{
 			Width:        core.Pt(size),
 			Height:       core.Pt(size),
-			CornerRadius: 6,
+			CornerRadius: radius,
 			FlexShrink:   core.NoShrink,
 		}),
 		StyleFunc: func() core.Style {
