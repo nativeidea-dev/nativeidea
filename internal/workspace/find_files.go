@@ -21,6 +21,8 @@ import (
 const (
 	// DefaultWorkspaceReadMaxBytes is the default 4 MiB read cap for plugin workspace.readFile.
 	DefaultWorkspaceReadMaxBytes = 4 << 20
+	// MaxWorkspaceReadMaxBytes is the hard upper bound (16 MiB) for plugin workspace.readFile.
+	MaxWorkspaceReadMaxBytes = 16 << 20
 	// DefaultWorkspaceFindFilesMaxResults is the default result cap for plugin workspace.findFiles.
 	DefaultWorkspaceFindFilesMaxResults = 5000
 	// MaxWorkspaceFindFilesResults is the hard upper bound for plugin workspace.findFiles.
@@ -94,19 +96,24 @@ func (f *Folder) FindFiles(ctx context.Context, includeGlobs, excludeGlobs []str
 
 // ReadProjectFile reads a regular UTF-8 text file inside the project root via
 // os.OpenRoot and openRegular (blocking path traversal, symlink escape, and
-// FIFOs). If the file exceeds maxBytes (defaulting to 4 MiB when <= 0), it
-// returns ErrFileTooLarge instead of silently truncating.
+// FIFOs). If maxBytes is negative or exceeds MaxWorkspaceReadMaxBytes (16 MiB),
+// it returns fs.ErrInvalid. If the file exceeds maxBytes (defaulting to 4 MiB
+// when == 0), it returns ErrFileTooLarge instead of silently truncating.
 func (f *Folder) ReadProjectFile(relPath string, maxBytes int) (text string, readOnly bool, err error) {
 	if f == nil || f.project == nil {
 		return "", false, fs.ErrInvalid
 	}
-	cleanSlash := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+	if maxBytes < 0 || maxBytes > MaxWorkspaceReadMaxBytes {
+		return "", false, fmt.Errorf("max_bytes %d exceeds allowed limit %d: %w", maxBytes, MaxWorkspaceReadMaxBytes, fs.ErrInvalid)
+	}
+	if maxBytes == 0 {
+		maxBytes = DefaultWorkspaceReadMaxBytes
+	}
+	normalized := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	cleanSlash := filepath.ToSlash(filepath.Clean(filepath.FromSlash(normalized)))
 	cleanLocal := filepath.FromSlash(cleanSlash)
 	if cleanSlash == "" || cleanSlash == "." || !filepath.IsLocal(cleanLocal) || !fs.ValidPath(cleanSlash) {
 		return "", false, &fs.PathError{Op: "read", Path: relPath, Err: fs.ErrInvalid}
-	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultWorkspaceReadMaxBytes
 	}
 
 	root, err := f.project.open()
@@ -146,7 +153,7 @@ func (f *Folder) CreateWorkspaceFile(relPath, text string, overwriteIfEmpty bool
 	if f == nil || f.project == nil {
 		return false, fs.ErrInvalid
 	}
-	cleanSlash := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+	cleanSlash := filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))))
 	if !projectEntry(cleanSlash) {
 		return false, &fs.PathError{Op: "create", Path: relPath, Err: fs.ErrInvalid}
 	}
@@ -191,12 +198,15 @@ func (f *Folder) CreateWorkspaceFile(relPath, text string, overwriteIfEmpty bool
 		if !entry.Mode().IsRegular() {
 			return false, ErrRegular
 		}
-		if entry.Size() != 0 {
-			return false, fmt.Errorf("%s is not empty: %w", cleanSlash, fs.ErrExist)
-		}
-		file, _, err := openRegular(root, target, os.O_WRONLY|os.O_TRUNC)
+		// Open without O_TRUNC and inspect the opened file descriptor's size so a
+		// concurrent external write cannot be silently truncated (TOCTOU safe).
+		file, info, err := openRegular(root, target, os.O_WRONLY)
 		if err != nil {
 			return false, err
+		}
+		if info.Size() != 0 {
+			_ = file.Close()
+			return false, fmt.Errorf("%s is not empty: %w", cleanSlash, fs.ErrExist)
 		}
 		_, writeErr := io.WriteString(file, text)
 		closeErr := file.Close()
@@ -230,7 +240,7 @@ func (f *Folder) RemoveWorkspaceFile(relPath string) error {
 	if f == nil || f.project == nil {
 		return fs.ErrInvalid
 	}
-	cleanSlash := filepath.ToSlash(filepath.Clean(strings.TrimSpace(relPath)))
+	cleanSlash := filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))))
 	if !projectEntry(cleanSlash) {
 		return fs.ErrInvalid
 	}
@@ -252,13 +262,41 @@ func (f *Folder) RemoveWorkspaceFile(relPath string) error {
 	return root.Remove(target)
 }
 
+// TruncateWorkspaceFileToEmpty restores a regular project-relative file back to
+// zero bytes under os.OpenRoot during rollback of an OverwriteIfEmpty operation.
+func (f *Folder) TruncateWorkspaceFileToEmpty(relPath string) error {
+	if f == nil || f.project == nil {
+		return fs.ErrInvalid
+	}
+	cleanSlash := filepath.ToSlash(filepath.Clean(filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))))
+	if !projectEntry(cleanSlash) {
+		return fs.ErrInvalid
+	}
+	f.project.saves.Lock()
+	defer f.project.saves.Unlock()
+	root, err := f.project.open()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	target := filepath.FromSlash(cleanSlash)
+	file, _, err := openRegular(root, target, os.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	truncErr := file.Truncate(0)
+	closeErr := file.Close()
+	return errors.Join(truncErr, closeErr)
+}
+
 func normalizeGlobs(patterns []string) ([]string, error) {
 	if len(patterns) == 0 {
 		return nil, nil
 	}
 	out := make([]string, 0, len(patterns))
 	for _, raw := range patterns {
-		p := strings.TrimLeft(strings.TrimPrefix(strings.TrimSpace(filepath.ToSlash(raw)), "./"), "/")
+		slashed := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+		p := strings.TrimLeft(strings.TrimPrefix(slashed, "./"), "/")
 		if p == "" {
 			continue
 		}

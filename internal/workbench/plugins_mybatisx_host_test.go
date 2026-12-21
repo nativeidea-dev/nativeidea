@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -519,11 +521,130 @@ func TestWorkspaceFolderFindAndReadSecurity(t *testing.T) {
 	if _, _, err := folder.ReadProjectFile("big.txt", 100); !errors.Is(err, workspace.ErrFileTooLarge) {
 		t.Fatalf("expected ErrFileTooLarge for big.txt with maxBytes=100, got %v", err)
 	}
+	// P0 #2: math.MaxInt, negative, and > MaxWorkspaceReadMaxBytes rejected with fs.ErrInvalid (zero OOM / int64 overflow).
+	for _, bad := range []int{-1, workspace.MaxWorkspaceReadMaxBytes + 1, math.MaxInt} {
+		if _, _, err := folder.ReadProjectFile("big.txt", bad); !errors.Is(err, fs.ErrInvalid) {
+			t.Fatalf("expected fs.ErrInvalid for maxBytes=%d, got %v", bad, err)
+		}
+	}
+	// P2 #8: backslash glob normalization works on all platforms.
+	winGlobs, _, err := folder.FindFiles(context.Background(), []string{`src\**\*.xml`}, nil, 10)
+	if err != nil || !slices.Equal(winGlobs, []string{"src/UserMapper.xml"}) {
+		t.Fatalf("backslash glob FindFiles = %v err=%v, want [src/UserMapper.xml]", winGlobs, err)
+	}
 	// Exact boundary succeeds.
 	got, _, err := folder.ReadProjectFile("big.txt", 256)
 	if err != nil || len(got) != 256 {
 		t.Fatalf("expected exact 256-byte read to succeed, got len=%d err=%v", len(got), err)
 	}
+}
+
+func TestPluginSVGUseBombAndLRUBound(t *testing.T) {
+	// P2 #12: SVG with >32 <use> elements rejected.
+	var b strings.Builder
+	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><path id="p" d="M0 0 L1 1"/></defs>`)
+	for i := 0; i < 40; i++ {
+		b.WriteString(`<use href="#p"/>`)
+	}
+	b.WriteString(`</svg>`)
+	if _, err := icons.ParseSanitizedSVG([]byte(b.String())); err == nil {
+		t.Fatalf("expected SVG with 40 <use> elements to be rejected")
+	}
+
+	// P2 #12: bounded LRU keeps at most maxPluginGutterSVGCacheEntries entries and preserves MRU.
+	st := &pluginEditorState{}
+	firstSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="1" height="1"/></svg>`
+	if _, err := st.cachedSanitizedSVG(firstSVG); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxPluginGutterSVGCacheEntries+20; i++ {
+		svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="%d" width="1" height="1"/></svg>`, i)
+		if _, err := st.cachedSanitizedSVG(svg); err != nil {
+			t.Fatal(err)
+		}
+		// Keep touching firstSVG so LRU retains it while evicting older untouched entries.
+		if i%50 == 0 {
+			_, _ = st.cachedSanitizedSVG(firstSVG)
+		}
+	}
+	if len(st.gutterSVGCache) != maxPluginGutterSVGCacheEntries {
+		t.Fatalf("gutterSVGCache len = %d, want %d", len(st.gutterSVGCache), maxPluginGutterSVGCacheEntries)
+	}
+	firstSum := sha256.Sum256([]byte(firstSVG))
+	if _, ok := st.gutterSVGCache[hex.EncodeToString(firstSum[:])]; !ok {
+		t.Fatalf("expected recently touched firstSVG to remain in LRU cache")
+	}
+}
+
+func TestPluginEditAggregationOverlapAndNegativeCoords(t *testing.T) {
+	root := t.TempDir()
+	absXML := filepath.Join(root, "src", "UserMapper.xml")
+
+	// P1 #6: Relative and absolute paths referring to the same file are aggregated cleanly.
+	edits, err := convertPluginLanguageEdits(root, map[string][]pluginapi.LanguageTextEdit{
+		"src/UserMapper.xml": {{StartLine: 0, StartColumn: 0, EndLine: 0, EndColumn: 3, NewText: "foo"}},
+		absXML:               {{StartLine: 2, StartColumn: 0, EndLine: 2, EndColumn: 3, NewText: "bar"}},
+	})
+	if err != nil {
+		t.Fatalf("convertPluginLanguageEdits aggregation failed: %v", err)
+	}
+	if len(edits) != 1 || len(edits[0].Edits) != 2 {
+		t.Fatalf("expected 1 aggregated file with 2 edits, got %+v", edits)
+	}
+
+	// P1 #6: Multi-line overlapping edits return ErrOverlappingEdits explicitly.
+	base := []workspace.FileEdits{{
+		Path: "src/UserMapper.xml",
+		Edits: []workspace.TextEdit{{
+			Start: workspace.Position{Line: 1, Column: 2},
+			End:   workspace.Position{Line: 4, Column: 5},
+			Text:  "A",
+		}},
+	}}
+	extra := []workspace.FileEdits{{
+		Path: "src/UserMapper.xml",
+		Edits: []workspace.TextEdit{{
+			Start: workspace.Position{Line: 3, Column: 0},
+			End:   workspace.Position{Line: 6, Column: 1},
+			Text:  "B",
+		}},
+	}}
+	if _, err := workspace.MergeFileEditsStrict(base, extra); !errors.Is(err, workspace.ErrOverlappingEdits) {
+		t.Fatalf("expected ErrOverlappingEdits for multi-line overlap, got %v", err)
+	}
+
+	// P2 #13: Negative edit coordinates rejected with fs.ErrInvalid instead of clamping.
+	if _, err := convertPluginLanguageEdits(root, map[string][]pluginapi.LanguageTextEdit{
+		"src/UserMapper.xml": {{StartLine: -1, StartColumn: 0, EndLine: 0, EndColumn: 1, NewText: "x"}},
+	}); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("expected fs.ErrInvalid for negative StartLine, got %v", err)
+	}
+
+	// P2 #11: Navigation path restricts absolute paths to projectRoot and externalLibraryRoots.
+	extLib := t.TempDir()
+	allowedExt := filepath.Join(extLib, "pkg", "Dep.java")
+	if got, err := resolvePluginNavigationPathWithRoots(root, []string{extLib}, allowedExt); err != nil || got != allowedExt {
+		t.Fatalf("expected externalLibraryRoots path to be allowed, got %q err=%v", got, err)
+	}
+	disallowedAbs := filepath.Join(t.TempDir(), "outside.txt")
+	if _, err := resolvePluginNavigationPathWithRoots(root, []string{extLib}, disallowedAbs); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("expected fs.ErrPermission for arbitrary external absolute path, got %v", err)
+	}
+}
+
+func TestDefinitionHoverCachePreservesPluginSourceRange(t *testing.T) {
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		tab := &buffer{document: &document{version: core.NewSignal[uint64](cx, 1)}}
+		w := &workbench{}
+		word := baseeditor.Range{Start: baseeditor.Position{Line: 1, Column: 14}, End: baseeditor.Position{Line: 1, Column: 20}}
+		pluginRange := baseeditor.Range{Start: baseeditor.Position{Line: 1, Column: 13}, End: baseeditor.Position{Line: 1, Column: 23}}
+		w.cacheDefinitionHoverRange(tab, 1, word, pluginRange, true)
+		_, cached, navigable, gotRange := w.beginDefinitionHover(tab, 1, word)
+		if !cached || !navigable || gotRange != pluginRange {
+			t.Errorf("cached hover = (cached=%v navigable=%v range=%+v), want (true, true, %+v)", cached, navigable, gotRange, pluginRange)
+		}
+		return core.View{}
+	})
 }
 
 func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
@@ -666,6 +787,14 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected error when prefer_buffer text exceeds max_bytes")
 	}
+	// P0 #2: math.MaxInt max_bytes rejected on ws.readFile (prevents overflow/OOM).
+	if _, err := invokeExt("ws.readFile", pluginapi.WorkspaceReadFileRequest{
+		Path:         "src/UserMapper.xml",
+		PreferBuffer: false,
+		MaxBytes:     math.MaxInt,
+	}); err == nil {
+		t.Fatalf("expected error for math.MaxInt max_bytes in ws.readFile")
+	}
 	rawDiskRead, err := invokeExt("ws.readFile", pluginapi.WorkspaceReadFileRequest{
 		Path:         "src/UserMapper.xml",
 		PreferBuffer: false,
@@ -727,7 +856,7 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 	if string(emptyBytes) != "filled\n" {
 		t.Fatalf("expected empty.txt to be overwritten, got %q", string(emptyBytes))
 	}
-	// Restore UserMapper.java via Refactor Undo to verify undo wiring!
+	// Restore UserMapper.java and empty.txt via Refactor Undo to verify undo wiring (including OverwriteIfEmpty)!
 	app.Post(func() {
 		if w.project.Get().refactorUndo.Get() == nil {
 			t.Errorf("expected tree.refactorUndo to be recorded")
@@ -737,8 +866,23 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 	})
 	app.WaitUntil(uiWait, func() bool {
 		b, _ := os.ReadFile(filepath.Join(root, "src/UserMapper.java"))
-		return strings.Contains(string(b), "void selectById();")
+		e, _ := os.ReadFile(filepath.Join(root, "empty.txt"))
+		return strings.Contains(string(b), "void selectById();") && len(e) == 0
 	})
+
+	// P1 #5: OverwriteIfEmpty rollback truncates overwritten empty file back to empty when a later create fails.
+	if _, err := invokeExt("ws.applyEdit", pluginapi.ApplyWorkspaceEditRequest{
+		Title: "Rollback OverwriteIfEmpty",
+		CreateFiles: []pluginapi.WorkspaceCreateFile{
+			{Path: "empty.txt", Text: "should-rollback\n", OverwriteIfEmpty: true},
+			{Path: "src/UserMapper.java", Text: "already-exists-conflict", OverwriteIfEmpty: false},
+		},
+	}); err == nil {
+		t.Fatalf("expected second CreateFiles entry to fail on existing UserMapper.java")
+	}
+	if rolledBack, _ := os.ReadFile(filepath.Join(root, "empty.txt")); len(rolledBack) != 0 {
+		t.Fatalf("expected empty.txt to be truncated back to 0 bytes on rollback, got %q", string(rolledBack))
+	}
 
 	// workspace.subscribeEvents received debounced document_changed / project_opened / active_changed!
 	app.WaitFor("id:plugin-status.p1.ws.events", uiWait)
@@ -784,7 +928,8 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 		}
 	})
 
-	// Overwrite with callback v1 then callback v2 -> clicking must invoke v2 (never v1!).
+	// Overwrite with callback v1 then callback v2, then update markers 3 times WITHOUT passing a new callback
+	// -> handle count must NOT grow on subsequent updates, and clicking must still invoke v2!
 	if _, err := invokeExt("ed.setGutterClickV1", pluginapi.SetGutterMarkersRequest{
 		Namespace: "mybatisx",
 		Path:      "src/UserMapper.xml",
@@ -799,11 +944,26 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("setGutterClickV2 failed: %v", err)
 	}
+	var handlesAfterV2 int
+	app.Post(func() { handlesAfterV2 = w.plugins.editor.gutterBoundHandles })
+	app.WaitUntil(uiWait, func() bool { return handlesAfterV2 > 0 })
+	for i := 0; i < 3; i++ {
+		if _, err := invokeExt("ed.setGutter", pluginapi.SetGutterMarkersRequest{
+			Namespace: "mybatisx",
+			Path:      "src/UserMapper.xml",
+			Markers:   []pluginapi.GutterMarker{{ID: fmt.Sprintf("cb-m-%d", i), Line: 1, IconSVG: validSVG, Tooltip: "XML->Java updated"}},
+		}); err != nil {
+			t.Fatalf("callback-reusing setGutterMarkers %d failed: %v", i, err)
+		}
+	}
 	app.Post(func() {
+		if w.plugins.editor.gutterBoundHandles != handlesAfterV2 {
+			t.Errorf("expected zero new handles when updating callback-bearing slot without new callback: got %d, want %d", w.plugins.editor.gutterBoundHandles, handlesAfterV2)
+		}
 		key := "acme.mxhost\x00mybatisx\x00src/UserMapper.xml"
 		set := w.plugins.editor.gutterMarkers[key]
 		if set == nil || len(set.markers) != 1 || set.cb == nil {
-			t.Errorf("expected single marker set with v2 callback")
+			t.Errorf("expected single marker set preserving v2 callback")
 			return
 		}
 		ev, _ := json.Marshal(pluginapi.GutterMarkerClickEvent{
@@ -819,7 +979,7 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 		t.Fatalf("expected gutter click status CLICK-NEW:1, got %q", got)
 	}
 
-	// 5. editor.v1 openLocation and showLocations (single vs multi-target chooser).
+	// 5. editor.v1 openLocation and showLocations (title + dialog-already-open returns Shown:false).
 	if _, err := invokeExt("ed.openLocation", pluginapi.OpenLocationRequest{
 		Path:   "src/UserMapper.java",
 		Line:   1,
@@ -833,18 +993,41 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 		return b != nil && filepath.ToSlash(b.path.Get()) == "src/UserMapper.java"
 	})
 
-	if _, err := invokeExt("ed.showLocations", pluginapi.ShowLocationsRequest{
+	rawShow1, err := invokeExt("ed.showLocations", pluginapi.ShowLocationsRequest{
 		Title: "Mapper targets",
 		Locations: []pluginapi.EditorLocation{
 			{Path: "src/UserMapper.java", Line: 0, Column: 2, EndLine: 0, EndColumn: 12},
 			{Path: "src/UserMapper.xml", Line: 1, Column: 2, EndLine: 1, EndColumn: 20},
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("ed.showLocations failed: %v", err)
 	}
+	var showResp1 pluginapi.ShowLocationsResponse
+	_ = json.Unmarshal(rawShow1, &showResp1)
+	if !showResp1.Shown {
+		t.Fatalf("expected first showLocations to return Shown=true")
+	}
 	app.WaitUntil(uiWait, func() bool {
-		return w.openDialog.Get() == findActionID && w.actionSearch != nil && len(w.actionSearch.locations) == 2
+		return w.openDialog.Get() == findActionID && w.actionSearch != nil &&
+			len(w.actionSearch.locations) == 2 && w.actionSearch.title == "Mapper targets"
 	})
+	// P2 #11: While dialog is already open, a second showLocations must report Shown=false.
+	rawShow2, err := invokeExt("ed.showLocations", pluginapi.ShowLocationsRequest{
+		Title: "Blocked while open",
+		Locations: []pluginapi.EditorLocation{
+			{Path: "src/UserMapper.java", Line: 0, Column: 2},
+			{Path: "src/UserMapper.xml", Line: 1, Column: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("second showLocations failed: %v", err)
+	}
+	var showResp2 pluginapi.ShowLocationsResponse
+	_ = json.Unmarshal(rawShow2, &showResp2)
+	if showResp2.Shown {
+		t.Fatalf("expected second showLocations while dialog open to return Shown=false")
+	}
 	app.Post(func() {
 		w.actionSearch = nil
 		w.openDialog.Set("")
@@ -944,12 +1127,12 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 		return comp != nil && slices.ContainsFunc(comp.items, func(it baseeditor.CompletionItem) bool { return it.Label == "selectByUserId" })
 	})
 
-	// 6d. Code Action Providers (provide + execute phase creating src/GeneratedMapper.xml).
+	// 6d. Code Action Providers: stale-version rejection (P1 #7) + valid execute creating src/GeneratedMapper.xml.
 	var providedActions []resolvedPluginCodeAction
 	app.Post(func() {
 		b := w.active.Get()
 		providers := w.matchingPluginCodeActionProviders(b.fileType, nil)
-		providedActions = invokePluginCodeActionProviders(context.Background(), providers, pluginapi.CodeActionProviderRequest{
+		providedActions = invokePluginCodeActionProviders(context.Background(), w.cx, true, nil, providers, pluginapi.CodeActionProviderRequest{
 			Path:       "src/UserMapper.java",
 			LanguageID: b.fileType,
 			Text:       b.text,
@@ -958,7 +1141,17 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 			t.Errorf("expected 2 plugin code actions, got %d", len(providedActions))
 			return
 		}
-		// Execute the CommandPayload action (phase="execute" -> creates src/GeneratedMapper.xml).
+		// P1 #7: Trigger execute then immediately mutate document version -> stale edit must be skipped!
+		w.applyPluginCodeAction(w.project.Get(), b, providedActions[1])
+		b.version.Update(func(v uint64) uint64 { return v + 1 })
+	})
+	app.Settle()
+	if _, statErr := os.Stat(filepath.Join(root, "src/GeneratedMapper.xml")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected stale CodeAction execute to be skipped after document version changed")
+	}
+	// Now execute without changing version -> src/GeneratedMapper.xml is created!
+	app.Post(func() {
+		b := w.active.Get()
 		w.applyPluginCodeAction(w.project.Get(), b, providedActions[1])
 	})
 	app.WaitUntil(uiWait, func() bool {
@@ -966,12 +1159,49 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 		return err == nil
 	})
 
+	// P0 #1: Verify concurrent background provider calls serialize strictly on the NSGo engine goroutine (max concurrency == 1)!
+	pluginEngineCallbackMaxConc.Store(0)
+	var defProviders []pluginDefinitionProvider
+	app.Post(func() { defProviders = w.matchingPluginDefinitionProviders("java") })
+	app.WaitUntil(uiWait, func() bool { return len(defProviders) == 1 })
+	bgDone := make(chan int, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			locs, _, _ := invokePluginDefinitionProviders(ctx, w.cx, false, nil, root, nil, defProviders, pluginapi.DefinitionProviderRequest{
+				Path:       "src/UserMapper.java",
+				LanguageID: "java",
+				Line:       1,
+				Column:     8,
+			})
+			bgDone <- len(locs)
+		}()
+	}
+	received := 0
+	app.WaitUntil(uiWait, func() bool {
+		for {
+			select {
+			case n := <-bgDone:
+				if n != 1 {
+					t.Errorf("expected 1 location from concurrent engine-dispatched definition call, got %d", n)
+				}
+				received++
+			default:
+				return received == 4
+			}
+		}
+	})
+	if maxConc := pluginEngineCallbackMaxConc.Load(); maxConc != 1 {
+		t.Fatalf("expected strictly serial engine-thread callback invocation (maxConc=1), got %d", maxConc)
+	}
+
 	// 6e. Rename Provider Mode=="augment" merges plugin XML edits with host Java edits into one refactorPlan!
 	app.Post(func() {
 		tree := w.project.Get()
 		providers := w.matchingPluginRenameProviders("java")
 		replaceEdits, augmentEdits, hasReplace, renErr := invokePluginRenameProvidersBackground(
-			context.Background(), tree.root.Path, providers,
+			context.Background(), w.cx, true, nil, tree.root.Path, providers,
 			pluginapi.RenameProviderRequest{
 				Path:       "src/UserMapper.java",
 				LanguageID: "java",
@@ -984,7 +1214,7 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 			t.Errorf("unexpected augment rename result: replace=%v augment=%v hasReplace=%v err=%v", replaceEdits, augmentEdits, hasReplace, renErr)
 			return
 		}
-		// Simulate LSP returning Java edit and merging with plugin augment XML edit.
+		// Simulate LSP returning Java edit and merging with plugin augment XML edit via MergeFileEditsStrict.
 		lspJavaEdits := []workspace.FileEdits{{
 			Path: filepath.FromSlash("src/UserMapper.java"),
 			Edits: []workspace.TextEdit{{
@@ -993,9 +1223,9 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 				Text:  "findById",
 			}},
 		}}
-		merged := workspace.MergeFileEdits(lspJavaEdits, augmentEdits)
-		if len(merged) != 2 {
-			t.Errorf("expected merged refactor edits across 2 files (Java + XML), got %d", len(merged))
+		merged, err := workspace.MergeFileEditsStrict(lspJavaEdits, augmentEdits)
+		if err != nil || len(merged) != 2 {
+			t.Errorf("expected merged refactor edits across 2 files (Java + XML), got %d err=%v", len(merged), err)
 			return
 		}
 		plan, err := readRefactorPlan(context.Background(), tree.root, w.refactorSources(), merged, "")
@@ -1005,6 +1235,13 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 		}
 		if len(plan.files) != 2 {
 			t.Errorf("expected 2 files in unified refactorPlan, got %d", len(plan.files))
+		}
+	})
+
+	// P2 #12: Once the onWorkspaceContains plugin is active, HasPendingWorkspaceTrigger returns false.
+	app.Post(func() {
+		if w.plugins.manager.HasPendingWorkspaceTrigger() {
+			t.Errorf("expected HasPendingWorkspaceTrigger() == false after plugin is already active")
 		}
 	})
 
@@ -1024,15 +1261,21 @@ func TestMybatisXPhase1HostServicesEndToEndHeadless(t *testing.T) {
 	})
 }
 
-func TestWorkspaceEventDebounceCleanupOnDeactivate(t *testing.T) {
+func TestWorkspaceEventDebounceCleanupOnDeactivateAndDocClose(t *testing.T) {
 	ws := newPluginWorkspaceState()
 	ws.debounceMu.Lock()
-	fired := false
-	ws.debounceTimers["1:doc1"] = time.AfterFunc(50*time.Millisecond, func() { fired = true })
+	subFired := false
+	docFired := false
+	ws.debounceTimers["1:doc1"] = time.AfterFunc(50*time.Millisecond, func() { subFired = true })
+	ws.debounceTimers["2:doc2"] = time.AfterFunc(50*time.Millisecond, func() { docFired = true })
 	ws.debounceMu.Unlock()
 	ws.stopTimersForSub(1)
+	ws.stopTimersForDoc("doc2")
 	time.Sleep(80 * time.Millisecond)
-	if fired {
+	if subFired {
 		t.Fatalf("expected debounced timer to be cancelled by stopTimersForSub")
+	}
+	if docFired {
+		t.Fatalf("expected debounced timer to be cancelled by stopTimersForDoc on document close")
 	}
 }

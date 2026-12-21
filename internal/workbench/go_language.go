@@ -432,10 +432,10 @@ func (w *workbench) goCodeDeclaration(tab *buffer, location editor.DefinitionReq
 		return
 	}
 	version, path := tab.version.Get(), tab.path.Get()
-	seq, cached, navigable := w.beginDefinitionHover(tab, version, word)
+	seq, cached, navigable, cachedRange := w.beginDefinitionHover(tab, version, word)
 	if cached {
 		if navigable {
-			w.presentDefinitionLink(tab, location.ID, seq, word)
+			w.presentDefinitionLink(tab, location.ID, seq, cachedRange)
 		} else {
 			w.clearDefinitionLink(tab)
 		}
@@ -501,6 +501,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 	path := tab.path.Get()
 	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
 	pluginProviders := w.matchingPluginDefinitionProviders(tab.fileType)
+	extRoots := tree.externalLibraryRoots()
 	pluginReq := pluginapi.DefinitionProviderRequest{
 		Path:       filepath.ToSlash(path),
 		LanguageID: tab.fileType,
@@ -509,6 +510,9 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 		Column:     position.Column,
 		Text:       tab.text,
 	}
+	stale := func() bool {
+		return w.disposed || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.path.Get() != path || w.openDialog.Get() != ""
+	}
 	w.fileError.Set("")
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 10*time.Second)
@@ -516,7 +520,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 		var sources []workspace.SourceLocation
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			pluginLocs, _, _ := invokePluginDefinitionProviders(pCtx, tree.root.Path, pluginProviders, pluginReq)
+			pluginLocs, _, _ := invokePluginDefinitionProviders(pCtx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
 			pCancel()
 			sources = mergeSourceLocations(sources, pluginLocs)
 		}
@@ -524,7 +528,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 			sources = mergeSourceLocations(sources, resolveLocalSymbolDefinitions(ctx, navSnap))
 		}
 		w.cx.Post(func() {
-			if w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.path.Get() != path || w.openDialog.Get() != "" {
+			if stale() {
 				return
 			}
 			if !fromPress && tab.caret.Get() != position {
@@ -571,16 +575,17 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 		return
 	}
 	version, path := tab.version.Get(), tab.path.Get()
-	seq, cached, navigable := w.beginDefinitionHover(tab, version, word)
+	seq, cached, navigable, cachedRange := w.beginDefinitionHover(tab, version, word)
 	if cached {
 		if navigable {
-			w.presentDefinitionLink(tab, location.ID, seq, word)
+			w.presentDefinitionLink(tab, location.ID, seq, cachedRange)
 		} else {
 			w.clearDefinitionLink(tab)
 		}
 		return
 	}
 	navSnap := w.snapshotSymbolNavigation(tree, tab, location.Position)
+	extRoots := tree.externalLibraryRoots()
 	pluginReq := pluginapi.DefinitionProviderRequest{
 		Path:       filepath.ToSlash(path),
 		LanguageID: tab.fileType,
@@ -590,13 +595,16 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 		Text:       tab.text,
 		HoverOnly:  true,
 	}
+	stale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get()
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 5*time.Second)
 		defer cancel()
 		found := false
 		linkRange := word
 		if len(pluginProviders) > 0 {
-			locs, srcRng, _ := invokePluginDefinitionProviders(ctx, tree.root.Path, pluginProviders, pluginReq)
+			locs, srcRng, _ := invokePluginDefinitionProviders(ctx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
 			if len(locs) > 0 {
 				found = true
 				if srcRng != nil {
@@ -608,10 +616,10 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 			found = len(resolveLocalSymbolDefinitions(ctx, navSnap)) > 0
 		}
 		w.cx.Post(func() {
-			if w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get() {
+			if stale() {
 				return
 			}
-			w.cacheDefinitionHover(tab, version, word, found)
+			w.cacheDefinitionHoverRange(tab, version, word, linkRange, found)
 			if found {
 				w.presentDefinitionLink(tab, location.ID, seq, linkRange)
 			}
@@ -700,12 +708,17 @@ func (w *workbench) openSourceLocation(tree *projectTree, at workspace.SourceLoc
 }
 
 func (w *workbench) showSourceLocations(tree *projectTree, locations []workspace.SourceLocation) {
+	_ = w.showSourceLocationsWithTitle(tree, locations, "")
+}
+
+func (w *workbench) showSourceLocationsWithTitle(tree *projectTree, locations []workspace.SourceLocation, title string) bool {
 	if w.actionSearch != nil || w.openDialog.Get() != "" {
-		return
+		return false
 	}
 	w.actionSearch = &actionSearch{
-		invoker: core.FocusedRef(w.cx), pane: w.pane.Get(), project: tree, locations: locations,
+		invoker: core.FocusedRef(w.cx), pane: w.pane.Get(), project: tree, title: strings.TrimSpace(title), locations: locations,
 		mode: core.NewSignal(w.cx, locationsScope),
 	}
 	w.openDialog.Set(findActionID)
+	return true
 }

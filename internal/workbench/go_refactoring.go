@@ -225,10 +225,13 @@ func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
 	r.pending.Set(true)
 	r.preview.Set(nil)
 	r.message.Set("")
+	stale := func() bool {
+		return w.disposed || w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 15*time.Second)
 		defer cancel()
-		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackground(ctx, tree.root.Path, providers, req)
+		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackground(ctx, w.cx, false, stale, tree.root.Path, providers, req)
 		var fileEdits []workspace.FileEdits
 		if err == nil {
 			if hasReplace {
@@ -242,7 +245,7 @@ func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
 			plan, err = readRefactorPlan(ctx, tree.root, original, fileEdits, "")
 		}
 		w.cx.Post(func() {
-			if w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID {
+			if stale() {
 				return
 			}
 			r.pending.Set(false)

@@ -27,6 +27,7 @@ const (
 	maxFileIconThemeMappings     = 20_000
 	maxFileIconThemeEntries      = 20_000
 	maxFileIconThemesPerPackage  = 16
+	maxSVGUseElements            = 32
 )
 
 const (
@@ -505,6 +506,7 @@ func sanitizeThemeSVG(source []byte, themeColor, tint string) (string, error) {
 	encoder := xml.NewEncoder(&output)
 	depth := 0
 	textDepth := 0
+	useCount := 0
 	rootSeen := false
 	rootClosed := false
 	for {
@@ -519,6 +521,12 @@ func sanitizeThemeSVG(source []byte, themeColor, tint string) (string, error) {
 		case xml.StartElement:
 			if _, ok := allowedSVGElements[value.Name.Local]; !ok || value.Name.Space != "" && value.Name.Space != svgNamespace {
 				return "", fmt.Errorf("unsupported SVG element %q", value.Name.Local)
+			}
+			if value.Name.Local == "use" {
+				useCount++
+				if useCount > maxSVGUseElements {
+					return "", fmt.Errorf("SVG contains more than %d <use> elements", maxSVGUseElements)
+				}
 			}
 			if !rootSeen && value.Name.Local != "svg" {
 				return "", errors.New("SVG root element must be <svg>")

@@ -32,6 +32,20 @@ type pluginWorkspaceSub struct {
 	active           bool
 }
 
+type pluginWorkspaceBufferSnap struct {
+	relSlash string
+	text     string
+	version  uint64
+	readOnly bool
+}
+
+type pluginWorkspaceReadSnap struct {
+	folder      *workspace.Folder
+	projectRoot string
+	ctx         context.Context
+	buffers     map[string]pluginWorkspaceBufferSnap
+}
+
 type pluginWorkspaceState struct {
 	subs            map[uint64]*pluginWorkspaceSub
 	nextSubID       uint64
@@ -39,6 +53,9 @@ type pluginWorkspaceState struct {
 	lastTrusted     bool
 	lastActiveDocID string
 	triggerGen      uint64
+
+	snapMu   sync.RWMutex
+	readSnap pluginWorkspaceReadSnap
 
 	debounceMu     sync.Mutex
 	debounceTimers map[string]*time.Timer
@@ -49,6 +66,25 @@ func newPluginWorkspaceState() *pluginWorkspaceState {
 		subs:           make(map[uint64]*pluginWorkspaceSub),
 		debounceTimers: make(map[string]*time.Timer),
 	}
+}
+
+func (s *pluginWorkspaceState) snapshot() pluginWorkspaceReadSnap {
+	if s == nil {
+		return pluginWorkspaceReadSnap{}
+	}
+	s.snapMu.RLock()
+	snap := s.readSnap
+	s.snapMu.RUnlock()
+	return snap
+}
+
+func (s *pluginWorkspaceState) setSnapshot(snap pluginWorkspaceReadSnap) {
+	if s == nil {
+		return
+	}
+	s.snapMu.Lock()
+	s.readSnap = snap
+	s.snapMu.Unlock()
 }
 
 func (s *pluginWorkspaceState) stopAllTimers() {
@@ -83,6 +119,25 @@ func (s *pluginWorkspaceState) stopTimersForSub(subID uint64) {
 	}
 }
 
+func (s *pluginWorkspaceState) stopTimersForDoc(docID string) {
+	if s == nil || docID == "" {
+		return
+	}
+	suffix := ":" + docID
+	s.debounceMu.Lock()
+	var toStop []*time.Timer
+	for k, t := range s.debounceTimers {
+		if strings.HasSuffix(k, suffix) {
+			toStop = append(toStop, t)
+			delete(s.debounceTimers, k)
+		}
+	}
+	s.debounceMu.Unlock()
+	for _, t := range toStop {
+		t.Stop()
+	}
+}
+
 func (s *pluginWorkspaceState) reset() {
 	if s == nil {
 		return
@@ -96,10 +151,54 @@ func (s *pluginWorkspaceState) reset() {
 	s.lastTrusted = false
 	s.lastActiveDocID = ""
 	s.triggerGen++
+	s.setSnapshot(pluginWorkspaceReadSnap{})
+}
+
+// syncWorkspaceReadSnapshot captures an immutable read-only view of the active
+// project root and open text buffers on the engine goroutine so thread-safe
+// findFiles and readFile calls can execute off the UI thread without races.
+func (ph *pluginHost) syncWorkspaceReadSnapshot() {
+	if ph == nil || ph.workspace == nil || ph.w == nil {
+		return
+	}
+	var snap pluginWorkspaceReadSnap
+	if tree := ph.w.project.Get(); tree != nil && tree.root != nil {
+		snap.folder = tree.root
+		snap.projectRoot = tree.root.Path
+		snap.ctx = tree.ctx
+	}
+	tabs := ph.w.allTabs()
+	if len(tabs) > 0 {
+		bufs := make(map[string]pluginWorkspaceBufferSnap, len(tabs))
+		for _, b := range tabs {
+			if b == nil || b.input != nil || (b.disk != nil && b.disk.Kind != workspace.TextFile) {
+				continue
+			}
+			bp := strings.TrimSpace(b.path.GetUntracked())
+			if bp == "" {
+				continue
+			}
+			relSlash, err := normalizePluginProjectRelPath(snap.projectRoot, bp)
+			if err != nil {
+				continue
+			}
+			bufs[relSlash] = pluginWorkspaceBufferSnap{
+				relSlash: relSlash,
+				text:     b.text,
+				version:  b.version.GetUntracked(),
+				readOnly: b.isReadOnly(),
+			}
+		}
+		if len(bufs) > 0 {
+			snap.buffers = bufs
+		}
+	}
+	ph.workspace.setSnapshot(snap)
 }
 
 func (ph *pluginHost) registerWorkspaceServices(opts nativeext.ServiceOptions) {
 	ws := ph.workspace
+	threadSafeOpts := nativeext.ServiceOptions{ThreadSafe: true}
 
 	// 1. info
 	_ = ph.host.RegisterService(pluginapi.ServiceWorkspace, pluginapi.MethodWorkspaceInfo, opts,
@@ -128,8 +227,8 @@ func (ph *pluginHost) registerWorkspaceServices(opts nativeext.ServiceOptions) {
 			return json.Marshal(resp)
 		})
 
-	// 2. findFiles
-	_ = ph.host.RegisterService(pluginapi.ServiceWorkspace, pluginapi.MethodWorkspaceFindFiles, opts,
+	// 2. findFiles (ThreadSafe: true so disk traversal never blocks the NSGo UI goroutine)
+	_ = ph.host.RegisterService(pluginapi.ServiceWorkspace, pluginapi.MethodWorkspaceFindFiles, threadSafeOpts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			var payload pluginapi.WorkspaceFindFilesRequest
 			if len(req.Payload) > 0 {
@@ -137,13 +236,17 @@ func (ph *pluginHost) registerWorkspaceServices(opts nativeext.ServiceOptions) {
 					return nil, fmt.Errorf("invalid findFiles payload: %w", err)
 				}
 			}
-			tree := ph.w.project.Get()
-			if tree == nil || tree.root == nil {
+			snap := ws.snapshot()
+			if snap.folder == nil {
 				return json.Marshal(pluginapi.WorkspaceFindFilesResponse{Files: []string{}})
 			}
-			ctx, cancel := context.WithTimeout(tree.ctx, 10*time.Second)
+			parentCtx := snap.ctx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 			defer cancel()
-			files, truncated, err := tree.root.FindFiles(ctx, payload.IncludeGlobs, payload.ExcludeGlobs, payload.MaxResults)
+			files, truncated, err := snap.folder.FindFiles(ctx, payload.IncludeGlobs, payload.ExcludeGlobs, payload.MaxResults)
 			if err != nil {
 				return nil, err
 			}
@@ -156,42 +259,46 @@ func (ph *pluginHost) registerWorkspaceServices(opts nativeext.ServiceOptions) {
 			})
 		})
 
-	// 3. readFile
-	_ = ph.host.RegisterService(pluginapi.ServiceWorkspace, pluginapi.MethodWorkspaceReadFile, opts,
+	// 3. readFile (ThreadSafe: true using immutable open-buffer snapshot + rooted disk I/O)
+	_ = ph.host.RegisterService(pluginapi.ServiceWorkspace, pluginapi.MethodWorkspaceReadFile, threadSafeOpts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			var payload pluginapi.WorkspaceReadFileRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, fmt.Errorf("invalid readFile payload: %w", err)
 			}
-			tree := ph.w.project.Get()
-			if tree == nil || tree.root == nil {
+			if payload.MaxBytes < 0 || payload.MaxBytes > workspace.MaxWorkspaceReadMaxBytes {
+				return nil, fmt.Errorf("max_bytes %d exceeds allowed limit %d: %w",
+					payload.MaxBytes, workspace.MaxWorkspaceReadMaxBytes, fs.ErrInvalid)
+			}
+			snap := ws.snapshot()
+			if snap.folder == nil {
 				return nil, nativeext.ErrNotFound
 			}
-			relSlash, err := normalizePluginProjectRelPath(tree.root.Path, payload.Path)
+			relSlash, err := normalizePluginProjectRelPath(snap.projectRoot, payload.Path)
 			if err != nil {
 				return nil, err
 			}
 			maxBytes := payload.MaxBytes
-			if maxBytes <= 0 {
+			if maxBytes == 0 {
 				maxBytes = workspace.DefaultWorkspaceReadMaxBytes
 			}
 
 			if payload.PreferBuffer {
-				if buf := ph.findOpenTextBuffer(relSlash); buf != nil {
+				if buf, ok := snap.buffers[relSlash]; ok {
 					if len(buf.text) > maxBytes {
 						return nil, fmt.Errorf("%w: %s (%d > %d)", workspace.ErrFileTooLarge, relSlash, len(buf.text), maxBytes)
 					}
 					return json.Marshal(pluginapi.WorkspaceReadFileResponse{
 						Path:       relSlash,
 						Text:       buf.text,
-						Version:    buf.version.GetUntracked(),
+						Version:    buf.version,
 						FromBuffer: true,
-						ReadOnly:   buf.isReadOnly(),
+						ReadOnly:   buf.readOnly,
 					})
 				}
 			}
 
-			text, readOnly, err := tree.root.ReadProjectFile(relSlash, maxBytes)
+			text, readOnly, err := snap.folder.ReadProjectFile(relSlash, maxBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -324,6 +431,8 @@ func normalizePluginProjectRelPath(projectRoot, raw string) (string, error) {
 			return "", &fs.PathError{Op: "path", Path: raw, Err: fs.ErrInvalid}
 		}
 		candidate = rel
+	} else {
+		candidate = strings.ReplaceAll(candidate, "\\", "/")
 	}
 	cleanLocal := filepath.Clean(filepath.FromSlash(candidate))
 	cleanSlash := filepath.ToSlash(cleanLocal)
@@ -333,29 +442,20 @@ func normalizePluginProjectRelPath(projectRoot, raw string) (string, error) {
 	return cleanSlash, nil
 }
 
-func (ph *pluginHost) findOpenTextBuffer(relSlash string) *buffer {
-	if ph == nil || ph.w == nil {
-		return nil
+func validateLanguageTextEdit(path string, e pluginapi.LanguageTextEdit) (workspace.TextEdit, error) {
+	if e.StartLine < 0 || e.StartColumn < 0 || e.EndLine < 0 || e.EndColumn < 0 {
+		return workspace.TextEdit{}, fmt.Errorf("%s: negative edit coordinates (%d:%d..%d:%d): %w",
+			path, e.StartLine, e.StartColumn, e.EndLine, e.EndColumn, fs.ErrInvalid)
 	}
-	tree := ph.w.project.Get()
-	projectRoot := ""
-	if tree != nil && tree.root != nil {
-		projectRoot = tree.root.Path
+	if e.EndLine < e.StartLine || (e.EndLine == e.StartLine && e.EndColumn < e.StartColumn) {
+		return workspace.TextEdit{}, fmt.Errorf("%s: inverted edit range (%d:%d..%d:%d): %w",
+			path, e.StartLine, e.StartColumn, e.EndLine, e.EndColumn, fs.ErrInvalid)
 	}
-	for _, b := range ph.w.allTabs() {
-		if b == nil || b.input != nil || (b.disk != nil && b.disk.Kind != workspace.TextFile) {
-			continue
-		}
-		bp := strings.TrimSpace(b.path.GetUntracked())
-		if bp == "" {
-			continue
-		}
-		norm, err := normalizePluginProjectRelPath(projectRoot, bp)
-		if err == nil && norm == relSlash {
-			return b
-		}
-	}
-	return nil
+	return workspace.TextEdit{
+		Start: workspace.Position{Line: e.StartLine, Column: e.StartColumn},
+		End:   workspace.Position{Line: e.EndLine, Column: e.EndColumn},
+		Text:  e.NewText,
+	}, nil
 }
 
 // applyPluginWorkspaceEdit atomically applies file creations and multi-file edits
@@ -378,6 +478,8 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		return pluginapi.ApplyWorkspaceEditResponse{}, workspace.ErrChanged
 	}
 
+	openSources := ph.w.refactorSources()
+
 	type normalizedCreate struct {
 		relSlash         string
 		text             string
@@ -385,6 +487,7 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 	}
 	createsByPath := make(map[string]int, len(createFiles))
 	creates := make([]normalizedCreate, 0, len(createFiles))
+	var openEmptyOverwrites []workspace.FileEdits
 	for _, cf := range createFiles {
 		relSlash, err := normalizePluginProjectRelPath(tree.root.Path, cf.Path)
 		if err != nil {
@@ -396,6 +499,26 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		if _, dup := createsByPath[relSlash]; dup {
 			return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("duplicate create_files entry %q", relSlash)
 		}
+		// If an OverwriteIfEmpty target is already open in an editor buffer, route
+		// the replacement through the open-buffer refactorPlan so the editor stays
+		// synchronized and receives a unified Undo step.
+		relLocal := filepath.FromSlash(relSlash)
+		if cf.OverwriteIfEmpty {
+			if openSrc, isOpen := openSources[relLocal]; isOpen && openSrc.tab != nil {
+				if openSrc.text != "" {
+					return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("%s is not empty: %w", relSlash, fs.ErrExist)
+				}
+				openEmptyOverwrites = append(openEmptyOverwrites, workspace.FileEdits{
+					Path: relLocal,
+					Edits: []workspace.TextEdit{{
+						Start: workspace.Position{Line: 0, Column: 0},
+						End:   workspace.Position{Line: 0, Column: 0},
+						Text:  cf.Text,
+					}},
+				})
+				continue
+			}
+		}
 		createsByPath[relSlash] = len(creates)
 		creates = append(creates, normalizedCreate{
 			relSlash:         relSlash,
@@ -404,10 +527,16 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		})
 	}
 
-	// Normalize and sort edit paths deterministically.
+	// Normalize, validate, and aggregate edit paths deterministically (including aliases pointing to the same file).
 	editPaths := make([]string, 0, len(edits))
 	normalizedEdits := make(map[string][]workspace.TextEdit, len(edits))
-	for rawPath, rawList := range edits {
+	rawKeys := make([]string, 0, len(edits))
+	for rawPath := range edits {
+		rawKeys = append(rawKeys, rawPath)
+	}
+	slices.Sort(rawKeys)
+	for _, rawPath := range rawKeys {
+		rawList := edits[rawPath]
 		if len(rawList) == 0 {
 			continue
 		}
@@ -420,11 +549,11 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		}
 		wsEdits := make([]workspace.TextEdit, 0, len(rawList))
 		for _, e := range rawList {
-			wsEdits = append(wsEdits, workspace.TextEdit{
-				Start: workspace.Position{Line: max(0, e.StartLine), Column: max(0, e.StartColumn)},
-				End:   workspace.Position{Line: max(0, e.EndLine), Column: max(0, e.EndColumn)},
-				Text:  e.NewText,
-			})
+			converted, err := validateLanguageTextEdit(relSlash, e)
+			if err != nil {
+				return pluginapi.ApplyWorkspaceEditResponse{}, err
+			}
+			wsEdits = append(wsEdits, converted)
 		}
 		if _, exists := normalizedEdits[relSlash]; !exists {
 			editPaths = append(editPaths, relSlash)
@@ -437,7 +566,11 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 	var existingFileEdits []workspace.FileEdits
 	for _, relSlash := range editPaths {
 		if idx, isCreated := createsByPath[relSlash]; isCreated {
-			updated, err := workspace.ApplyTextEdits(creates[idx].text, normalizedEdits[relSlash])
+			merged, err := workspace.MergeFileEditsStrict(nil, []workspace.FileEdits{{Path: relSlash, Edits: normalizedEdits[relSlash]}})
+			if err != nil {
+				return pluginapi.ApplyWorkspaceEditResponse{}, err
+			}
+			updated, err := workspace.ApplyTextEdits(creates[idx].text, merged[0].Edits)
 			if err != nil {
 				return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("apply edit to created file %s: %w", relSlash, err)
 			}
@@ -449,9 +582,21 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 			Edits: normalizedEdits[relSlash],
 		})
 	}
+	if len(openEmptyOverwrites) > 0 {
+		var err error
+		existingFileEdits, err = workspace.MergeFileEditsStrict(openEmptyOverwrites, existingFileEdits)
+		if err != nil {
+			return pluginapi.ApplyWorkspaceEditResponse{}, err
+		}
+	} else if len(existingFileEdits) > 0 {
+		var err error
+		existingFileEdits, err = workspace.MergeFileEditsStrict(nil, existingFileEdits)
+		if err != nil {
+			return pluginapi.ApplyWorkspaceEditResponse{}, err
+		}
+	}
 
 	// Build refactor plan for all existing files before mutating anything on disk.
-	openSources := ph.w.refactorSources()
 	var plan *refactorPlan
 	if len(existingFileEdits) > 0 {
 		var err error
@@ -485,15 +630,18 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		}
 	}
 
-	// 2. Create new files (or overwrite empty files) with rollback on failure.
+	// 2. Create new files (or overwrite empty files) with full rollback on failure.
 	var createdPaths []string
-	var overwrittenEmptyPaths []string
+	var overwrittenEmpty []normalizedCreate
 	for _, cf := range creates {
 		newlyCreated, err := tree.root.CreateWorkspaceFile(cf.relSlash, cf.text, cf.overwriteIfEmpty)
 		if err != nil {
-			// Roll back newly created files and any disk document edits.
+			// Roll back newly created files, overwritten empty files, and disk document edits.
 			for i := len(createdPaths) - 1; i >= 0; i-- {
 				_ = tree.root.RemoveWorkspaceFile(createdPaths[i])
+			}
+			for i := len(overwrittenEmpty) - 1; i >= 0; i-- {
+				_ = tree.root.TruncateWorkspaceFileToEmpty(overwrittenEmpty[i].relSlash)
 			}
 			if plan != nil && len(updatedDisks) > 0 {
 				var rollback []workspace.DocumentChange
@@ -511,16 +659,26 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		if newlyCreated {
 			createdPaths = append(createdPaths, cf.relSlash)
 		} else {
-			overwrittenEmptyPaths = append(overwrittenEmptyPaths, cf.relSlash)
+			overwrittenEmpty = append(overwrittenEmpty, cf)
 		}
 	}
 
-	// 3. Apply open buffer edits and record unified Undo plan.
+	// 3. Apply open buffer edits and record unified Undo plan (including OverwriteIfEmpty disk files).
 	var modifiedPaths []string
-	modifiedPaths = append(modifiedPaths, overwrittenEmptyPaths...)
+	undo := new(refactorPlan)
+	for _, ov := range overwrittenEmpty {
+		modifiedPaths = append(modifiedPaths, ov.relSlash)
+		relLocal := filepath.FromSlash(ov.relSlash)
+		if nextDisk, err := tree.root.OpenDocument(relLocal); err == nil {
+			undo.files = append(undo.files, refactorFile{
+				file:   workspace.FileEdits{Path: relLocal},
+				before: refactorSource{disk: nextDisk, text: ov.text},
+				after:  "",
+			})
+		}
+	}
 	if plan != nil && len(plan.files) > 0 {
 		openNow := ph.w.refactorSources()
-		undo := new(refactorPlan)
 		for _, item := range plan.files {
 			name := item.file.Path
 			modifiedPaths = append(modifiedPaths, filepath.ToSlash(name))
@@ -540,6 +698,8 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 			}
 			undo.files = append(undo.files, inverse)
 		}
+	}
+	if len(undo.files) > 0 {
 		tree.refactorUndo.Set(undo)
 	}
 
@@ -554,6 +714,7 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		if tree.todo != nil {
 			tree.todo.invalidate()
 		}
+		ph.syncWorkspaceReadSnapshot()
 	}
 
 	slices.Sort(createdPaths)
@@ -584,6 +745,11 @@ func (ph *pluginHost) triggerWorkspaceActivation(tree *projectTree) {
 	if ph == nil || ph.workspace == nil || ph.manager == nil || tree == nil || tree.root == nil {
 		return
 	}
+	// Skip scanning workspace files when no inactive enabled plugin declares
+	// an onWorkspaceContains:<glob> activation event.
+	if !ph.manager.HasPendingWorkspaceTrigger() {
+		return
+	}
 	ph.workspace.triggerGen++
 	gen := ph.workspace.triggerGen
 	root := tree.root
@@ -596,7 +762,7 @@ func (ph *pluginHost) triggerWorkspaceActivation(tree *projectTree) {
 			return
 		}
 		ph.w.cx.Post(func() {
-			if ph.w.disposed || ph.workspace.triggerGen != gen || ph.w.project.Get() != tree || ph.manager == nil {
+			if ph.w.cx.Disposed() || ph.w.disposed || ph.workspace.triggerGen != gen || ph.w.project.Get() != tree || ph.manager == nil {
 				return
 			}
 			_ = ph.manager.TriggerWorkspace(context.Background(), files)
@@ -635,6 +801,7 @@ func (ph *pluginHost) notifyWorkspaceProjectChanged(tree *projectTree) {
 	if ph == nil || ph.workspace == nil {
 		return
 	}
+	ph.syncWorkspaceReadSnapshot()
 	ws := ph.workspace
 	nextRoot := ""
 	nextTrusted := false
@@ -687,7 +854,11 @@ func (ph *pluginHost) notifyWorkspaceActiveChanged(b *buffer) {
 }
 
 func (ph *pluginHost) notifyWorkspaceDocumentOpened(b *buffer) {
-	if ph == nil || ph.workspace == nil || b == nil || b.input != nil || len(ph.workspace.subs) == 0 {
+	if ph == nil || ph.workspace == nil || b == nil || b.input != nil {
+		return
+	}
+	ph.syncWorkspaceReadSnapshot()
+	if len(ph.workspace.subs) == 0 {
 		return
 	}
 	ev := pluginapi.WorkspaceEvent{
@@ -702,7 +873,11 @@ func (ph *pluginHost) notifyWorkspaceDocumentOpened(b *buffer) {
 }
 
 func (ph *pluginHost) notifyWorkspaceDocumentSaved(b *buffer) {
-	if ph == nil || ph.workspace == nil || b == nil || b.input != nil || len(ph.workspace.subs) == 0 {
+	if ph == nil || ph.workspace == nil || b == nil || b.input != nil {
+		return
+	}
+	ph.syncWorkspaceReadSnapshot()
+	if len(ph.workspace.subs) == 0 {
 		return
 	}
 	ev := pluginapi.WorkspaceEvent{
@@ -717,7 +892,14 @@ func (ph *pluginHost) notifyWorkspaceDocumentSaved(b *buffer) {
 }
 
 func (ph *pluginHost) notifyWorkspaceDocumentClosed(b *buffer) {
-	if ph == nil || ph.workspace == nil || b == nil || b.input != nil || len(ph.workspace.subs) == 0 {
+	if ph == nil || ph.workspace == nil || b == nil || b.input != nil {
+		return
+	}
+	// Cancel any pending debounced document_changed timers for this document
+	// immediately so stale change events never fire after close.
+	ph.workspace.stopTimersForDoc(bufferDocID(b))
+	ph.syncWorkspaceReadSnapshot()
+	if len(ph.workspace.subs) == 0 {
 		return
 	}
 	ev := pluginapi.WorkspaceEvent{
@@ -732,7 +914,11 @@ func (ph *pluginHost) notifyWorkspaceDocumentClosed(b *buffer) {
 }
 
 func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
-	if ph == nil || ph.workspace == nil || b == nil || b.input != nil || len(ph.workspace.subs) == 0 {
+	if ph == nil || ph.workspace == nil || b == nil || b.input != nil {
+		return
+	}
+	ph.syncWorkspaceReadSnapshot()
+	if len(ph.workspace.subs) == 0 {
 		return
 	}
 	ws := ph.workspace
@@ -748,6 +934,7 @@ func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	cx := ph.w.cx
 	for _, id := range ids {
 		sub := ws.subs[id]
 		if sub == nil || !sub.active || sub.cb == nil {
@@ -785,11 +972,11 @@ func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
 				delete(ws.debounceTimers, timerKey)
 			}
 			ws.debounceMu.Unlock()
-			if ph.w.disposed {
+			if cx == nil || cx.Disposed() {
 				return
 			}
-			ph.w.cx.Post(func() {
-				if ph.w.disposed || !capturedSub.active || capturedSub.cb == nil {
+			cx.Post(func() {
+				if cx.Disposed() || ph.w.disposed || !capturedSub.active || capturedSub.cb == nil {
 					return
 				}
 				pRoot := ""

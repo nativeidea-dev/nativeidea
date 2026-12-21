@@ -487,19 +487,22 @@ func (w *workbench) lspCompletion(b *buffer, request editor.CompletionRequest) {
 		if tree != nil {
 			parentCtx = tree.ctx
 		}
+		stale := func() bool {
+			return w.disposed || w.project.Get() != tree || w.active.Get() != b || b.version.Get() != version ||
+				b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != ""
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 			defer cancel()
-			pluginItems := invokePluginCompletionProviders(ctx, pluginProviders, pluginReq, defaultRange)
+			pluginItems, pluginAddEdits := invokePluginCompletionProviders(ctx, w.cx, false, stale, pluginProviders, pluginReq, defaultRange)
 			w.cx.Post(func() {
-				if w.disposed || w.project.Get() != tree || w.active.Get() != b || b.version.Get() != version ||
-					b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != "" {
+				if stale() {
 					return
 				}
 				combined := make([]editor.CompletionItem, 0, len(pluginItems)+len(local))
 				combined = append(combined, pluginItems...)
 				combined = append(combined, local...)
-				w.showCompletions(b, request, sequence, prefs, combined)
+				w.showCompletionsWithAdditional(b, request, sequence, prefs, combined, pluginAddEdits)
 			})
 		}()
 		return
@@ -510,14 +513,21 @@ func (w *workbench) lspCompletion(b *buffer, request editor.CompletionRequest) {
 	snaps := w.lspSnapshotsForLanguage(tree, lang)
 	pos := lsp.Position{Line: request.Position.Line, Character: request.Position.Column}
 	toolsCtx := tree.tools
+	stale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != b || b.version.Get() != version ||
+			b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != "" || w.pane.Get() != "editor"
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(toolsCtx, 15*time.Second)
 		defer cancel()
-		var pluginItems []editor.CompletionItem
+		var (
+			pluginItems    []editor.CompletionItem
+			pluginAddEdits map[string][]editor.Edit
+		)
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			pluginItems = invokePluginCompletionProviders(pCtx, pluginProviders, pluginReq, defaultRange)
+			pluginItems, pluginAddEdits = invokePluginCompletionProviders(pCtx, w.cx, false, stale, pluginProviders, pluginReq, defaultRange)
 			pCancel()
 		}
 		err := syncLSPSnapshots(ctx, tree.lsp.router, snaps)
@@ -596,7 +606,7 @@ func (w *workbench) lspCompletion(b *buffer, request editor.CompletionRequest) {
 			combined = append(combined, webItems...)
 			combined = append(combined, liveTemplates...)
 			combined = append(combined, postfixTemplates...)
-			w.showCompletions(b, request, sequence, prefs, combined)
+			w.showCompletionsWithAdditional(b, request, sequence, prefs, combined, pluginAddEdits)
 		})
 	}()
 }
@@ -621,6 +631,7 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 	lang := tab.fileType
 	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
 	pluginProviders := w.matchingPluginDefinitionProviders(lang)
+	extRoots := tree.externalLibraryRoots()
 	pluginReq := pluginapi.DefinitionProviderRequest{
 		Path:       filepath.ToSlash(path),
 		LanguageID: lang,
@@ -628,6 +639,9 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 		Line:       position.Line,
 		Column:     position.Column,
 		Text:       tab.text,
+	}
+	stale := func() bool {
+		return w.disposed || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != ""
 	}
 	trusted := tree.tools != nil && tree.trusted.Get()
 	var (
@@ -656,7 +670,7 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 		)
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			pluginLocs, _, _ = invokePluginDefinitionProviders(pCtx, tree.root.Path, pluginProviders, pluginReq)
+			pluginLocs, _, _ = invokePluginDefinitionProviders(pCtx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
 			pCancel()
 		}
 		if trusted && serversKey != "" {
@@ -757,16 +771,17 @@ func (w *workbench) lspEditorDeclaration(tab *buffer, location editor.Definition
 		w.clearDefinitionLink(tab)
 		return
 	}
-	seq, cached, navigable := w.beginDefinitionHover(tab, version, word)
+	seq, cached, navigable, cachedRange := w.beginDefinitionHover(tab, version, word)
 	if cached {
 		if navigable {
-			w.presentDefinitionLink(tab, location.ID, seq, word)
+			w.presentDefinitionLink(tab, location.ID, seq, cachedRange)
 		} else {
 			w.clearDefinitionLink(tab)
 		}
 		return
 	}
 	navSnap := w.snapshotSymbolNavigation(tree, tab, location.Position)
+	extRoots := tree.externalLibraryRoots()
 	pluginReq := pluginapi.DefinitionProviderRequest{
 		Path:       filepath.ToSlash(path),
 		LanguageID: lang,
@@ -775,6 +790,9 @@ func (w *workbench) lspEditorDeclaration(tab *buffer, location editor.Definition
 		Column:     location.Position.Column,
 		Text:       tab.text,
 		HoverOnly:  true,
+	}
+	hoverStale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get()
 	}
 	trusted := tree.tools != nil && tree.trusted.Get()
 	var (
@@ -797,7 +815,7 @@ func (w *workbench) lspEditorDeclaration(tab *buffer, location editor.Definition
 		linkRange := word
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 4*time.Second)
-			locs, srcRng, _ := invokePluginDefinitionProviders(pCtx, tree.root.Path, pluginProviders, pluginReq)
+			locs, srcRng, _ := invokePluginDefinitionProviders(pCtx, w.cx, false, hoverStale, tree.root.Path, extRoots, pluginProviders, pluginReq)
 			pCancel()
 			if len(locs) > 0 {
 				found = true
@@ -819,10 +837,10 @@ func (w *workbench) lspEditorDeclaration(tab *buffer, location editor.Definition
 			}
 		}
 		w.cx.Post(func() {
-			if w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get() {
+			if hoverStale() {
 				return
 			}
-			w.cacheDefinitionHover(tab, version, word, found)
+			w.cacheDefinitionHoverRange(tab, version, word, linkRange, found)
 			if found {
 				w.presentDefinitionLink(tab, location.ID, seq, linkRange)
 			}
@@ -1142,14 +1160,17 @@ func (w *workbench) previewLSPRename(r *renameGo, newName string) {
 	r.pending.Set(true)
 	r.preview.Set(nil)
 	r.message.Set("")
+	renameStale := func() bool {
+		return w.disposed || w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(toolsCtx, 25*time.Second)
 		defer cancel()
 
-		replaceEdits, augmentEdits, hasReplace, pluginErr := invokePluginRenameProvidersBackground(ctx, tree.root.Path, pluginProviders, pluginReq)
+		replaceEdits, augmentEdits, hasReplace, pluginErr := invokePluginRenameProvidersBackground(ctx, w.cx, false, renameStale, tree.root.Path, pluginProviders, pluginReq)
 		if pluginErr != nil {
 			w.cx.Post(func() {
-				if w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID {
+				if renameStale() {
 					return
 				}
 				r.pending.Set(false)
@@ -1160,7 +1181,7 @@ func (w *workbench) previewLSPRename(r *renameGo, newName string) {
 		if hasReplace {
 			refPlan, err := readRefactorPlan(ctx, tree.root, original, replaceEdits, r.oldName)
 			w.cx.Post(func() {
-				if w.renameGo != r || w.project.Get() != tree || w.openDialog.Get() != renameGoID {
+				if renameStale() {
 					return
 				}
 				r.pending.Set(false)
@@ -1212,14 +1233,17 @@ func (w *workbench) previewLSPRename(r *renameGo, newName string) {
 		var refPlan *refactorPlan
 		if err == nil {
 			if len(augmentEdits) > 0 {
-				// Validate LSP edits against r.oldName first, then merge plugin augment edits
-				// into one unified refactorPlan preview and atomic commit.
+				// Validate LSP edits against r.oldName first, then strictly merge plugin
+				// augment edits so overlapping conflicts fail explicitly instead of silently dropping edits.
 				if len(fileEdits) > 0 {
 					_, err = readRefactorPlan(ctx, tree.root, original, fileEdits, r.oldName)
 				}
 				if err == nil {
-					merged := workspace.MergeFileEdits(fileEdits, augmentEdits)
-					refPlan, err = readRefactorPlan(ctx, tree.root, original, merged, "")
+					var merged []workspace.FileEdits
+					merged, err = workspace.MergeFileEditsStrict(fileEdits, augmentEdits)
+					if err == nil {
+						refPlan, err = readRefactorPlan(ctx, tree.root, original, merged, "")
+					}
 				}
 			} else {
 				refPlan, err = readRefactorPlan(ctx, tree.root, original, fileEdits, r.oldName)
@@ -1505,13 +1529,17 @@ func (w *workbench) lspCodeActionsForKinds(tree *projectTree, tab *buffer, only 
 		Diagnostics: w.pluginDiagnosticsInRange(tab, selection),
 	}
 
+	caStale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+			w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || (menu != nil && menu.generation != generation)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(toolsCtx, 15*time.Second)
 		defer cancel()
 		var pluginActions []resolvedPluginCodeAction
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			pluginActions = invokePluginCodeActionProviders(pCtx, pluginProviders, pluginReq, only)
+			pluginActions = invokePluginCodeActionProviders(pCtx, w.cx, false, caStale, pluginProviders, pluginReq, only)
 			pCancel()
 		}
 		var (

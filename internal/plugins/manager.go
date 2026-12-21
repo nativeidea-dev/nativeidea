@@ -22,15 +22,15 @@ import (
 
 // PluginStatus summarizes one installed, linked, or project-scoped plugin for UI and runtime.
 type PluginStatus struct {
-	State      PluginState
-	Manifest   *PluginManifest
-	NativeExt  *nativeext.Manifest
-	StageDir   string
-	Loaded     bool
-	Active     bool
-	Resident   bool
-	HasBinary  bool
-	UpdateVer  string // newer version available in marketplace index, if any
+	State     PluginState
+	Manifest  *PluginManifest
+	NativeExt *nativeext.Manifest
+	StageDir  string
+	Loaded    bool
+	Active    bool
+	Resident  bool
+	HasBinary bool
+	UpdateVer string // newer version available in marketplace index, if any
 }
 
 // RollbackEvent reports an automatic rollback from a failed newly upgraded version.
@@ -123,7 +123,6 @@ func NewManager(opts ManagerOptions) *Manager {
 		onRevoked:         opts.OnRevoked,
 	}
 }
-
 
 // Policy returns a copy of the active TrustPolicy.
 func (m *Manager) Policy() TrustPolicy {
@@ -1272,6 +1271,31 @@ func (m *Manager) TriggerLanguage(ctx context.Context, languageID string) error 
 	return m.triggerByMatcher(ctx, func(pm *PluginManifest) bool {
 		return pm.MatchesLanguage(languageID)
 	})
+}
+
+// HasPendingWorkspaceTrigger reports whether at least one enabled, inactive,
+// non-revoked plugin declares an onWorkspaceContains:<glob> activation event
+// that could be triggered for the current project trust state.
+func (m *Manager) HasPendingWorkspaceTrigger() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, mp := range m.plugins {
+		if !mp.state.Enabled || mp.active || mp.state.RevokedReason != "" || mp.state.PendingAction == PendingRemove {
+			continue
+		}
+		if mp.state.Source == SourceProject && !m.projectTrust {
+			continue
+		}
+		if mp.dual == nil || mp.dual.Plugin == nil {
+			continue
+		}
+		for _, ev := range mp.dual.Plugin.ActivationEvents {
+			if glob, ok := strings.CutPrefix(ev, "onWorkspaceContains:"); ok && glob != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // TriggerWorkspace lazily activates any enabled plugin listening to onWorkspaceContains:<glob>.

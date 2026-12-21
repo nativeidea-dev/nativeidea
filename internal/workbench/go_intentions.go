@@ -63,13 +63,16 @@ func (w *workbench) goIntentions() {
 		if tree != nil {
 			parentCtx = tree.ctx
 		}
+		stale := func() bool {
+			return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+				w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || (menu != nil && menu.generation != generation)
+		}
 		go func() {
 			ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 			defer cancel()
-			pluginActions := invokePluginCodeActionProviders(ctx, pluginProviders, pluginReq, nil)
+			pluginActions := invokePluginCodeActionProviders(ctx, w.cx, false, stale, pluginProviders, pluginReq, nil)
 			w.cx.Post(func() {
-				if w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
-					w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || (menu != nil && menu.generation != generation) {
+				if stale() {
 					return
 				}
 				w.showGoIntentionMenu(tree, tab, selection, nil, pluginActions)
@@ -81,13 +84,14 @@ func (w *workbench) goIntentions() {
 	menu.generation++
 	generation := menu.generation
 	lookup := w.goIntentionLookup(tab, selection)
+	version := tab.version.Get()
 	var pluginReq pluginapi.CodeActionProviderRequest
 	if len(pluginProviders) > 0 {
 		pluginReq = pluginapi.CodeActionProviderRequest{
 			Phase:      pluginapi.CodeActionPhaseProvide,
 			Path:       filepath.ToSlash(tab.path.Get()),
 			LanguageID: tab.fileType,
-			Version:    tab.version.Get(),
+			Version:    version,
 			Range: pluginapi.EditorRange{
 				Start: pluginapi.EditorPosition{Line: selection.Start.Line, Column: selection.Start.Column},
 				End:   pluginapi.EditorPosition{Line: selection.End.Line, Column: selection.End.Column},
@@ -95,6 +99,10 @@ func (w *workbench) goIntentions() {
 			Text:        tab.text,
 			Diagnostics: w.pluginDiagnosticsInRange(tab, selection),
 		}
+	}
+	goStale := func() bool {
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version ||
+			w.openDialog.Get() != "" || w.settings != nil || editorSelection(tab) != selection || menu.generation != generation
 	}
 	type goAndPluginActions struct {
 		goActions     []gols.CodeAction
@@ -104,7 +112,7 @@ func (w *workbench) goIntentions() {
 		var res goAndPluginActions
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			res.pluginActions = invokePluginCodeActionProviders(pCtx, pluginProviders, pluginReq, nil)
+			res.pluginActions = invokePluginCodeActionProviders(pCtx, w.cx, false, goStale, pluginProviders, pluginReq, nil)
 			pCancel()
 		}
 		actions, err := lookup(client, ctx, path)
@@ -258,6 +266,9 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			}
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
+			bulbStale := func() bool {
+				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
+			}
 			cx.AfterFunc(400*time.Millisecond, func() {
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -271,20 +282,18 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 					var pFound []resolvedPluginCodeAction
 					if len(pluginProviders) > 0 && reqCtx.Err() == nil {
 						pCtx, pCancel := context.WithTimeout(reqCtx, 5*time.Second)
-						pFound = invokePluginCodeActionProviders(pCtx, pluginProviders, pluginReq, nil)
+						pFound = invokePluginCodeActionProviders(pCtx, w.cx, false, bulbStale, pluginProviders, pluginReq, nil)
 						pCancel()
 					}
 					if (len(found) == 0 && len(pFound) == 0) || ctx.Err() != nil {
 						return
 					}
 					cx.Post(func() {
-						if ctx.Err() != nil || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version {
+						if bulbStale() {
 							return
 						}
-						if tab.editorFocus.Get() && w.settings == nil {
-							lspActions.Set(found)
-							pluginActions.Set(pFound)
-						}
+						lspActions.Set(found)
+						pluginActions.Set(pFound)
 					})
 				}()
 			})
@@ -308,21 +317,22 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			}
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
+			bulbStale := func() bool {
+				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
+			}
 			cx.AfterFunc(400*time.Millisecond, func() {
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 5*time.Second)
 					defer reqCancel()
-					pFound := invokePluginCodeActionProviders(reqCtx, pluginProviders, pluginReq, nil)
+					pFound := invokePluginCodeActionProviders(reqCtx, w.cx, false, bulbStale, pluginProviders, pluginReq, nil)
 					if len(pFound) == 0 || ctx.Err() != nil {
 						return
 					}
 					cx.Post(func() {
-						if ctx.Err() != nil || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version {
+						if bulbStale() {
 							return
 						}
-						if tab.editorFocus.Get() && w.settings == nil {
-							pluginActions.Set(pFound)
-						}
+						pluginActions.Set(pFound)
 					})
 				}()
 			})
@@ -332,9 +342,29 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			return
 		}
 		tab.version.Get()
-		lookup := w.goIntentionLookup(tab, selection.Get())
+		sel := selection.Get()
+		version := tab.version.Get()
+		lookup := w.goIntentionLookup(tab, sel)
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
+		var goPluginReq pluginapi.CodeActionProviderRequest
+		if len(pluginProviders) > 0 {
+			goPluginReq = pluginapi.CodeActionProviderRequest{
+				Phase:      pluginapi.CodeActionPhaseProvide,
+				Path:       filepath.ToSlash(tab.path.Get()),
+				LanguageID: tab.fileType,
+				Version:    version,
+				Range: pluginapi.EditorRange{
+					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+				},
+				Text:        tab.text,
+				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+			}
+		}
+		goBulbStale := func() bool {
+			return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
+		}
 		cx.AfterFunc(500*time.Millisecond, func() {
 			editorGoLookup(cx, w, tab, ctx, lookup, func(found []gols.CodeAction) {
 				hasIntention := slices.ContainsFunc(found, func(action gols.CodeAction) bool {
@@ -344,6 +374,22 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 					actions.Set(found)
 				}
 			})
+			if len(pluginProviders) > 0 {
+				go func() {
+					pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+					defer pCancel()
+					pFound := invokePluginCodeActionProviders(pCtx, w.cx, false, goBulbStale, pluginProviders, goPluginReq, nil)
+					if len(pFound) == 0 || ctx.Err() != nil {
+						return
+					}
+					cx.Post(func() {
+						if goBulbStale() {
+							return
+						}
+						pluginActions.Set(pFound)
+					})
+				}()
+			}
 		})
 	})
 	position := func() (core.Point, bool) {

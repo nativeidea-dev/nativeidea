@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -78,6 +79,11 @@ type pluginGutterMarkerSet struct {
 	gen       uint64
 }
 
+type pluginGutterSVGCacheEntry struct {
+	key string
+	svg *core.SVG
+}
+
 type pluginEditorState struct {
 	interceptors   []*pluginKeyInterceptor
 	interceptorRev *core.Signal[uint64]
@@ -95,7 +101,8 @@ type pluginEditorState struct {
 
 	gutterMarkers      map[string]*pluginGutterMarkerSet
 	gutterMarkersRev   *core.Signal[uint64]
-	gutterSVGCache     map[string]*core.SVG
+	gutterSVGCache     map[string]*list.Element
+	gutterSVGLRU       *list.List
 	gutterBoundHandles int
 
 	prompt       *core.Signal[*pluginPromptState]
@@ -115,7 +122,8 @@ func newPluginEditorState(cx *core.Scope) *pluginEditorState {
 		diagnosticsRev:   core.NewSignal[uint64](cx, 0),
 		gutterMarkers:    make(map[string]*pluginGutterMarkerSet),
 		gutterMarkersRev: core.NewSignal[uint64](cx, 0),
-		gutterSVGCache:   make(map[string]*core.SVG),
+		gutterSVGCache:   make(map[string]*list.Element),
+		gutterSVGLRU:     list.New(),
 		prompt:           core.NewSignal[*pluginPromptState](cx, nil),
 		promptText:       core.NewSignal(cx, ""),
 		promptError:      core.NewSignal(cx, ""),
@@ -137,7 +145,8 @@ func (s *pluginEditorState) reset() {
 		}
 	}
 	s.gutterMarkers = make(map[string]*pluginGutterMarkerSet)
-	s.gutterSVGCache = make(map[string]*core.SVG)
+	s.gutterSVGCache = make(map[string]*list.Element)
+	s.gutterSVGLRU = list.New()
 	s.gutterBoundHandles = 0
 	s.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.prompt.Set(nil)
@@ -150,19 +159,33 @@ func (s *pluginEditorState) cachedSanitizedSVG(raw string) (*core.SVG, error) {
 	if trimmed == "" {
 		return nil, nil
 	}
+	if s.gutterSVGCache == nil {
+		s.gutterSVGCache = make(map[string]*list.Element)
+	}
+	if s.gutterSVGLRU == nil {
+		s.gutterSVGLRU = list.New()
+	}
 	sum := sha256.Sum256([]byte(trimmed))
 	key := hex.EncodeToString(sum[:])
-	if cached, ok := s.gutterSVGCache[key]; ok {
-		return cached, nil
+	if elem, ok := s.gutterSVGCache[key]; ok {
+		s.gutterSVGLRU.MoveToFront(elem)
+		return elem.Value.(*pluginGutterSVGCacheEntry).svg, nil
 	}
 	parsed, err := icons.ParseSanitizedSVG([]byte(trimmed))
 	if err != nil {
 		return nil, err
 	}
-	if len(s.gutterSVGCache) >= maxPluginGutterSVGCacheEntries {
-		clear(s.gutterSVGCache)
+	elem := s.gutterSVGLRU.PushFront(&pluginGutterSVGCacheEntry{key: key, svg: parsed})
+	s.gutterSVGCache[key] = elem
+	for s.gutterSVGLRU.Len() > maxPluginGutterSVGCacheEntries {
+		back := s.gutterSVGLRU.Back()
+		if back == nil {
+			break
+		}
+		evicted := back.Value.(*pluginGutterSVGCacheEntry)
+		s.gutterSVGLRU.Remove(back)
+		delete(s.gutterSVGCache, evicted.key)
 	}
-	s.gutterSVGCache[key] = parsed
 	return parsed, nil
 }
 
@@ -719,7 +742,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			if tree == nil || tree.root == nil {
 				return json.Marshal(pluginapi.OpenLocationResponse{Opened: false})
 			}
-			targetPath, err := resolvePluginNavigationPath(tree.root.Path, payload.Path)
+			targetPath, err := resolvePluginNavigationPathWithRoots(tree.root.Path, tree.externalLibraryRoots(), payload.Path)
 			if err != nil {
 				return nil, err
 			}
@@ -744,9 +767,10 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			if tree == nil || tree.root == nil || len(payload.Locations) == 0 {
 				return json.Marshal(pluginapi.ShowLocationsResponse{Shown: false})
 			}
+			extRoots := tree.externalLibraryRoots()
 			sources := make([]workspace.SourceLocation, 0, len(payload.Locations))
 			for _, loc := range payload.Locations {
-				src, err := pluginEditorLocationToSource(tree.root.Path, loc)
+				src, err := pluginEditorLocationToSourceWithRoots(tree.root.Path, extRoots, loc)
 				if err != nil {
 					return nil, err
 				}
@@ -754,10 +778,10 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			}
 			if len(sources) == 1 {
 				ph.w.openSourceLocation(tree, sources[0])
-			} else {
-				ph.w.showSourceLocations(tree, sources)
+				return json.Marshal(pluginapi.ShowLocationsResponse{Shown: true})
 			}
-			return json.Marshal(pluginapi.ShowLocationsResponse{Shown: true})
+			shown := ph.w.showSourceLocationsWithTitle(tree, sources, payload.Title)
+			return json.Marshal(pluginapi.ShowLocationsResponse{Shown: shown})
 		})
 
 	// 15. setGutterMarkers
@@ -772,10 +796,12 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 				ns = "default"
 			}
 			projectRoot := ""
+			var extRoots []string
 			if tree := ph.w.project.Get(); tree != nil && tree.root != nil {
 				projectRoot = tree.root.Path
+				extRoots = tree.externalLibraryRoots()
 			}
-			cleanPath, err := normalizePluginGutterPath(projectRoot, payload.Path)
+			cleanPath, err := normalizePluginGutterPathWithRoots(projectRoot, extRoots, payload.Path)
 			if err != nil {
 				return nil, fmt.Errorf("setGutterMarkers invalid path: %w", err)
 			}
@@ -814,7 +840,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 				}
 				var targets []workspace.SourceLocation
 				for _, t := range m.Targets {
-					src, err := pluginEditorLocationToSource(projectRoot, t)
+					src, err := pluginEditorLocationToSourceWithRoots(projectRoot, extRoots, t)
 					if err != nil {
 						return nil, fmt.Errorf("gutter marker %q target invalid: %w", m.ID, err)
 					}
@@ -841,11 +867,13 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			}
 
 			// Idempotent overwrite by (pluginID, Namespace, Path):
-			// When no click callback is supplied and a callback-free slot is already
-			// bound for this key, update markers in place and reuse the existing handle
-			// so repeated updates never accumulate nativeext handles.
+			// When a slot already exists and no new callback is supplied, update markers
+			// in place and reuse the existing handle (and any existing click callback) so
+			// repeated updates accumulate zero nativeext handles. When a fresh callback is
+			// supplied, bind it and immediately detach the superseded callback; callers
+			// replacing callbacks can release the prior Handle via Handle.Release().
 			if !req.HasCallback {
-				if cur, exists := ph.editor.gutterMarkers[key]; exists && cur.cb == nil {
+				if cur, exists := ph.editor.gutterMarkers[key]; exists {
 					cur.markers = resolved
 					ph.editor.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
 					return nil, nil
@@ -884,6 +912,10 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 }
 
 func resolvePluginNavigationPath(projectRoot, raw string) (string, error) {
+	return resolvePluginNavigationPathWithRoots(projectRoot, nil, raw)
+}
+
+func resolvePluginNavigationPathWithRoots(projectRoot string, externalRoots []string, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", &fs.PathError{Op: "open", Path: raw, Err: fs.ErrInvalid}
@@ -895,9 +927,13 @@ func resolvePluginNavigationPath(projectRoot, raw string) (string, error) {
 				return rel, nil
 			}
 		}
-		return cleaned, nil
+		if libRoot, rel := resolveExternalLibraryPathInRoots(externalRoots, cleaned); libRoot != "" && rel != "" && rel != "." {
+			return cleaned, nil
+		}
+		return "", &fs.PathError{Op: "open", Path: raw, Err: fs.ErrPermission}
 	}
-	relLocal := filepath.Clean(filepath.FromSlash(trimmed))
+	slashed := strings.ReplaceAll(trimmed, "\\", "/")
+	relLocal := filepath.Clean(filepath.FromSlash(slashed))
 	relSlash := filepath.ToSlash(relLocal)
 	if relSlash == "" || relSlash == "." || !filepath.IsLocal(relLocal) || !fs.ValidPath(relSlash) {
 		return "", &fs.PathError{Op: "open", Path: raw, Err: fs.ErrInvalid}
@@ -906,7 +942,11 @@ func resolvePluginNavigationPath(projectRoot, raw string) (string, error) {
 }
 
 func normalizePluginGutterPath(projectRoot, raw string) (string, error) {
-	resolved, err := resolvePluginNavigationPath(projectRoot, raw)
+	return normalizePluginGutterPathWithRoots(projectRoot, nil, raw)
+}
+
+func normalizePluginGutterPathWithRoots(projectRoot string, externalRoots []string, raw string) (string, error) {
+	resolved, err := resolvePluginNavigationPathWithRoots(projectRoot, externalRoots, raw)
 	if err != nil {
 		return "", err
 	}
@@ -918,7 +958,11 @@ func normalizePluginGutterPath(projectRoot, raw string) (string, error) {
 // is 0-based, end positions on line 0 (EndLine == 0 && EndColumn > Column) are
 // preserved as valid ranges rather than treated as absent.
 func pluginEditorLocationToSource(projectRoot string, loc pluginapi.EditorLocation) (workspace.SourceLocation, error) {
-	targetPath, err := resolvePluginNavigationPath(projectRoot, loc.Path)
+	return pluginEditorLocationToSourceWithRoots(projectRoot, nil, loc)
+}
+
+func pluginEditorLocationToSourceWithRoots(projectRoot string, externalRoots []string, loc pluginapi.EditorLocation) (workspace.SourceLocation, error) {
+	targetPath, err := resolvePluginNavigationPathWithRoots(projectRoot, externalRoots, loc.Path)
 	if err != nil {
 		return workspace.SourceLocation{}, err
 	}
@@ -976,10 +1020,12 @@ func (w *workbench) watchPluginGutterIcons(cx *core.Scope, b *buffer) func() []e
 		}
 		tree := w.project.Get()
 		projectRoot := ""
+		var extRoots []string
 		if tree != nil && tree.root != nil {
 			projectRoot = tree.root.Path
+			extRoots = tree.externalLibraryRoots()
 		}
-		normPath, err := normalizePluginGutterPath(projectRoot, path)
+		normPath, err := normalizePluginGutterPathWithRoots(projectRoot, extRoots, path)
 		if err != nil {
 			return nil
 		}
