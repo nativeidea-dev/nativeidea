@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,11 +44,11 @@ type SingleJavaFileRunOptions struct {
 
 // JavaBuildResult summarizes a completed IDE Java build.
 type JavaBuildResult struct {
-	Layout           JavaClasspathLayout
-	CompiledSources  int
-	CompiledTests    int
-	MainOutputDir    string
-	TestOutputDir    string
+	Layout          JavaClasspathLayout
+	CompiledSources int
+	CompiledTests   int
+	MainOutputDir   string
+	TestOutputDir   string
 }
 
 // JavaRunOptions configures an IDE Java application launch (`java -cp ...`).
@@ -94,6 +93,18 @@ func (f *Folder) RunJavaBuild(ctx context.Context, opts JavaBuildOptions, emit f
 	if err != nil {
 		return JavaBuildResult{}, err
 	}
+	resolvedJDK := strings.TrimSpace(opts.JDKHome)
+	if resolvedJDK == "" {
+		if _, explicitEnvJDK := LookupEnvSlice(opts.Environment, "JAVA_HOME"); !explicitEnvJDK {
+			if res, resErr := f.ResolveProjectJDKForTarget("", opts.MavenLocalRepository); resErr == nil {
+				resolvedJDK = res.SDK.Home
+				if res.Warning != "" && emit != nil {
+					emit(GoEvent{Action: "output", Stream: GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+				}
+			}
+		}
+	}
+	opts.JDKHome = resolvedJDK
 	javacBin, err := JavaToolExecutable(opts.JDKHome, "javac")
 	if err != nil {
 		return JavaBuildResult{}, err
@@ -218,6 +229,18 @@ func (f *Folder) RunJavaApplication(ctx context.Context, opts JavaRunOptions, em
 	if err != nil {
 		return err
 	}
+	resolvedJDK := strings.TrimSpace(opts.JDKHome)
+	if resolvedJDK == "" {
+		if _, explicitEnvJDK := LookupEnvSlice(opts.Environment, "JAVA_HOME"); !explicitEnvJDK {
+			if res, resErr := f.ResolveProjectJDKForTarget("", opts.MavenLocalRepository); resErr == nil {
+				resolvedJDK = res.SDK.Home
+				if res.Warning != "" && emit != nil {
+					emit(GoEvent{Action: "output", Stream: GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+				}
+			}
+		}
+	}
+	opts.JDKHome = resolvedJDK
 	buildOpts := JavaBuildOptions{
 		JDKHome:              opts.JDKHome,
 		Directory:            opts.Directory,
@@ -262,16 +285,12 @@ func (f *Folder) RunJavaApplication(ctx context.Context, opts JavaRunOptions, em
 	args := make([]string, 0, len(vmOpts)+len(opts.ProgramArgs)+4)
 	args = append(args, vmOpts...)
 	if cp := joinClasspath(cpEntries); cp != "" {
-		if runtime.GOOS == "windows" || len(cp) > 4096 {
-			argFile, argErr := WriteJavaArgFile(cp)
-			if argErr != nil {
-				return argErr
-			}
-			defer os.Remove(argFile)
-			args = append(args, "@"+argFile)
-		} else {
-			args = append(args, "-cp", cp)
+		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgs(javaBin, cp)
+		if cpErr != nil {
+			return cpErr
 		}
+		defer cleanupCP()
+		args = append(args, cpArgs...)
 	}
 	args = append(args, mainClass)
 	args = append(args, opts.ProgramArgs...)
@@ -325,16 +344,12 @@ func (f *Folder) RunSingleJavaFile(ctx context.Context, opts SingleJavaFileRunOp
 	args := make([]string, 0, len(vmOpts)+len(opts.ProgramArgs)+4)
 	args = append(args, vmOpts...)
 	if cp := joinClasspath(opts.ExtraClasspath); cp != "" {
-		if runtime.GOOS == "windows" || len(cp) > 4096 {
-			argFile, argErr := WriteJavaArgFile(cp)
-			if argErr != nil {
-				return argErr
-			}
-			defer os.Remove(argFile)
-			args = append(args, "@"+argFile)
-		} else {
-			args = append(args, "-cp", cp)
+		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgs(javaBin, cp)
+		if cpErr != nil {
+			return cpErr
 		}
+		defer cleanupCP()
+		args = append(args, cpArgs...)
 	}
 	args = append(args, resolvedFile)
 	args = append(args, opts.ProgramArgs...)
@@ -406,6 +421,18 @@ func (f *Folder) RunJavaTests(ctx context.Context, opts JavaTestOptions, emit fu
 	if err != nil {
 		return err
 	}
+	resolvedJDK := strings.TrimSpace(opts.JDKHome)
+	if resolvedJDK == "" {
+		if _, explicitEnvJDK := LookupEnvSlice(opts.Environment, "JAVA_HOME"); !explicitEnvJDK {
+			if res, resErr := f.ResolveProjectJDKForTarget("", opts.MavenLocalRepository); resErr == nil {
+				resolvedJDK = res.SDK.Home
+				if res.Warning != "" && emit != nil {
+					emit(GoEvent{Action: "output", Stream: GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+				}
+			}
+		}
+	}
+	opts.JDKHome = resolvedJDK
 	buildOpts := JavaBuildOptions{
 		JDKHome:              opts.JDKHome,
 		Directory:            opts.Directory,
@@ -444,16 +471,12 @@ func (f *Folder) RunJavaTests(ctx context.Context, opts JavaTestOptions, emit fu
 	args := make([]string, 0, len(vmOpts)+len(runnerArgs)+2)
 	args = append(args, vmOpts...)
 	if cp := joinClasspath(cpEntries); cp != "" {
-		if runtime.GOOS == "windows" || len(cp) > 4096 {
-			argFile, argErr := WriteJavaArgFile(cp)
-			if argErr != nil {
-				return argErr
-			}
-			defer os.Remove(argFile)
-			args = append(args, "@"+argFile)
-		} else {
-			args = append(args, "-cp", cp)
+		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgs(javaBin, cp)
+		if cpErr != nil {
+			return cpErr
 		}
+		defer cleanupCP()
+		args = append(args, cpArgs...)
 	}
 	args = append(args, runnerArgs...)
 

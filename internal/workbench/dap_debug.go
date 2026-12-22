@@ -78,13 +78,20 @@ func isDebuggableRunConfig(config goRunConfig) bool {
 // unifiedDAPPlan captures all UI/preference state on the NSGo engine goroutine
 // before starting any debug adapter process or I/O.
 type unifiedDAPPlan struct {
-	spec           dapclient.AdapterSpec
-	opts           dapclient.LaunchOptions
-	adapterBinary  string
-	adapterArgs    []string
-	adapterEnv     []string
-	missingAdapter *dapclient.MissingAdapterError
-	err            error
+	spec               dapclient.AdapterSpec
+	opts               dapclient.LaunchOptions
+	adapterBinary      string
+	adapterArgs        []string
+	adapterEnv         []string
+	missingAdapter     *dapclient.MissingAdapterError
+	javaBuildBeforeRun bool
+	javaIncludeTests   bool
+	javaModuleDir      string
+	javaMainClass      string
+	javaJDKHome        string
+	javaMavenSettings  workspace.MavenExecutionSettings
+	javaOutputEncoding string
+	err                error
 }
 
 func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
@@ -243,6 +250,16 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 		Extra:           make(map[string]any),
 	}
 
+	var (
+		javaBuildBeforeRun bool
+		javaIncludeTests   bool
+		javaModuleDir      string
+		javaMainClass      string
+		javaJDKHome        string
+		javaMavenSettings  workspace.MavenExecutionSettings
+		javaOutputEncoding string
+	)
+
 	switch spec.ID {
 	case "rust-codelldb":
 		rustPrefs := w.effectiveRustSettings(root)
@@ -324,11 +341,8 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 	case "java-debug":
 		javaPrefs := w.effectiveJavaPreferences(root)
 		gradlePrefs := w.effectiveGradlePreferences(root)
-		if javaPrefs.JDKHome != "" {
-			if javaBin := findBinaryInToolchainDir(javaPrefs.JDKHome, "java"); javaBin != "" {
-				opts.RuntimeExecutable = javaBin
-			}
-		}
+		javaMavenSettings = w.effectiveMavenExecutionSettings(root)
+		javaOutputEncoding = w.effectiveConsolePreferences(root).Encoding
 		if gradlePrefs.IsolatedProjects {
 			opts.Extra["gradleIsolatedProjects"] = true
 		}
@@ -345,27 +359,46 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 			}
 			opts.Port = port
 		} else {
-			vmOpts, mainClass, progArgs := splitJavaLaunchArgs(args)
-			if len(vmOpts) > 0 {
-				opts.Extra["vmArgs"] = strings.Join(vmOpts, " ")
+			launch, launchErr := resolveJavaAppLaunch(config)
+			if launchErr != nil {
+				return unifiedDAPPlan{spec: spec, err: launchErr}
 			}
-			if mainClass != "" {
-				opts.MainClass = mainClass
-				opts.Arguments = progArgs
+			if resolvedEnv, envErr := resolveRunConfigEnv(root, config); envErr == nil && len(resolvedEnv) > 0 {
+				env = resolvedEnv
+				opts.Environment = resolvedEnv
+			}
+			javaJDKHome = w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, javaPrefs.JDKHome, javaMavenSettings.RunnerJRE))
+			if javaJDKHome != "" {
+				if javaBin := findBinaryInToolchainDir(javaJDKHome, "java"); javaBin != "" {
+					opts.RuntimeExecutable = javaBin
+				}
+			}
+			javaModuleDir = firstNonEmpty(launch.ModuleDir, strings.TrimSpace(config.ModuleDir))
+			javaBuildBeforeRun = launch.BuildBeforeRun
+			javaIncludeTests = launch.IncludeTests
+
+			if len(launch.VMOptions) > 0 {
+				opts.Extra["vmArgs"] = strings.Join(launch.VMOptions, " ")
+			}
+			if launch.MainClass != "" {
+				opts.MainClass = launch.MainClass
+				opts.Arguments = launch.ProgramArgs
 			} else if strings.TrimSpace(config.Executable) != "" &&
 				config.Executable != "java" && config.Executable != "mvn" && config.Executable != "gradle" && config.Executable != "kotlinc" {
 				opts.MainClass = config.Executable
 			} else {
 				opts.MainClass = "Main"
 			}
+			javaMainClass = opts.MainClass
+
 			addCP := func(entry string) {
 				if entry != "" && !slices.Contains(opts.Classpath, entry) {
 					opts.Classpath = append(opts.Classpath, entry)
 				}
 			}
-			if config.ModuleDir != "" && config.ModuleDir != "." {
+			if javaModuleDir != "" && javaModuleDir != "." {
 				for _, cpDir := range []string{"target/classes", "build/classes/java/main", "build/classes/kotlin/main"} {
-					full := filepath.Join(root, filepath.FromSlash(config.ModuleDir), cpDir)
+					full := filepath.Join(root, filepath.FromSlash(javaModuleDir), cpDir)
 					if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
 						addCP(full)
 					}
@@ -378,7 +411,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 				}
 			}
 			if tree.root.HasMavenProject() {
-				for _, entry := range tree.root.ReadCachedMavenClasspath(config.ModuleDir, false) {
+				for _, entry := range tree.root.ReadCachedMavenClasspath(javaModuleDir, javaIncludeTests) {
 					addCP(entry)
 				}
 			}
@@ -517,12 +550,19 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 
 	binary, adapterArgs, missing := w.resolveDAPAdapterBinary(root, spec, config)
 	return unifiedDAPPlan{
-		spec:           spec,
-		opts:           opts,
-		adapterBinary:  binary,
-		adapterArgs:    adapterArgs,
-		adapterEnv:     env,
-		missingAdapter: missing,
+		spec:               spec,
+		opts:               opts,
+		adapterBinary:      binary,
+		adapterArgs:        adapterArgs,
+		adapterEnv:         env,
+		missingAdapter:     missing,
+		javaBuildBeforeRun: javaBuildBeforeRun,
+		javaIncludeTests:   javaIncludeTests,
+		javaModuleDir:      javaModuleDir,
+		javaMainClass:      javaMainClass,
+		javaJDKHome:        javaJDKHome,
+		javaMavenSettings:  javaMavenSettings,
+		javaOutputEncoding: javaOutputEncoding,
 	}
 }
 
@@ -652,6 +692,58 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			return
 		}
 		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+
+		if plan.spec.ID == "java-debug" && plan.opts.Mode != "attach" {
+			emitBuild := func(ev workspace.GoEvent) {
+				if ev.Output == "" {
+					return
+				}
+				cx.Post(func() {
+					if valid() {
+						session.appendOutput([]runOutput{{stream: ev.Stream, text: ev.Output}})
+					}
+				})
+			}
+			resolvedJDKHome := plan.javaJDKHome
+			if tree.root.HasMavenProject() {
+				cpEntries, jdkHome, prepErr := tree.root.PrepareMavenJavaClasspath(ctx, workspace.MavenJavaRunOptions{
+					MavenSettings:  plan.javaMavenSettings,
+					JDKHome:        resolvedJDKHome,
+					ModuleDir:      plan.javaModuleDir,
+					Directory:      config.WorkingDirectory,
+					MainClass:      plan.javaMainClass,
+					Environment:    plan.opts.Environment,
+					OutputEncoding: plan.javaOutputEncoding,
+					BuildBeforeRun: plan.javaBuildBeforeRun,
+					IncludeTests:   plan.javaIncludeTests,
+				}, emitBuild)
+				if prepErr != nil {
+					finish(tr.DebugFailed(prepErr.Error()))
+					return
+				}
+				if jdkHome != "" {
+					resolvedJDKHome = jdkHome
+				}
+				if len(cpEntries) > 0 {
+					plan.opts.Classpath = cpEntries
+				}
+			} else if resolvedJDKHome == "" {
+				if res, resErr := tree.root.ResolveProjectJDKForTarget("", plan.javaMavenSettings.LocalRepository); resErr == nil {
+					resolvedJDKHome = res.SDK.Home
+					if res.Warning != "" {
+						emitBuild(workspace.GoEvent{Action: "output", Stream: workspace.GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+					}
+				}
+			}
+			if resolvedJDKHome != "" {
+				if plan.opts.RuntimeExecutable == "" {
+					if javaBin, binErr := workspace.JavaToolExecutable(resolvedJDKHome, "java"); binErr == nil {
+						plan.opts.RuntimeExecutable = javaBin
+					}
+				}
+				plan.adapterEnv = appendEnvIfUnset(plan.adapterEnv, "JAVA_HOME", resolvedJDKHome)
+			}
+		}
 
 		adapterID, requestType, launchArgs, err := plan.spec.BuildArgs(plan.opts)
 		if err != nil {

@@ -67,7 +67,7 @@ func javaProjectPresent(tree *projectTree) bool {
 }
 
 func isJavaBuildTool(tool string) bool {
-	return tool == "javac" || tool == "gradle-build"
+	return tool == "javac" || tool == "gradle-build" || tool == "maven-build"
 }
 
 func isTestExecutionConfig(config goRunConfig) bool {
@@ -275,6 +275,24 @@ func (w *workbench) startJavaBuild(tree *projectTree, includeTests bool) {
 	}
 	root := tree.root.Path
 	gradlePrefs := w.effectiveGradlePreferences(root)
+	mavenPrefsRaw := w.effectiveMavenPreferences(root)
+	mavenPrefs := w.effectiveMavenExecutionSettings(root)
+	if mavenProjectPresent(tree) && (mavenPrefsRaw.DelegateBuild || !gradleProjectPresent(tree)) {
+		encoding := w.effectiveConsolePreferences(root).Encoding
+		goal := "compile"
+		if includeTests {
+			goal = "test-compile"
+		}
+		config := goRunConfig{
+			Name:             filepath.Base(root) + " — Maven " + goal,
+			BuildTool:        "maven-build",
+			WorkingDirectory: ".",
+		}
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			return nil, tree.root.RunMaven(ctx, mavenPrefs, "mvn", []string{goal}, ".", nil, encoding, emit)
+		})
+		return
+	}
 	if gradleProjectPresent(tree) && gradlePrefs.RunUsing == "gradle" {
 		settings := w.effectiveGradleExecutionSettings(root)
 		encoding := w.effectiveConsolePreferences(root).Encoding
@@ -294,7 +312,6 @@ func (w *workbench) startJavaBuild(tree *projectTree, includeTests bool) {
 	}
 
 	jdkHome := w.effectiveJavaJDKForRoot(root, gradlePrefs.JVM)
-	mavenPrefs := w.effectiveMavenExecutionSettings(root)
 	if jdkHome == "" {
 		jdkHome = mavenPrefs.RunnerJRE
 	}
@@ -862,8 +879,37 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 			})
 			return true
 		}
-		// Non-Gradle project: if Executable is "java" or empty, use IDE JUnit execution;
-		// if Executable is "mvn" / "mvnw", let Maven handler run it.
+		// Non-Gradle project: when Maven RunTestsUsing == "maven", delegate JUnit tests to Maven Surefire;
+		// otherwise if Executable is "java" or empty, use IDE JUnit execution.
+		mavenPrefsRaw := w.effectiveMavenPreferences(root)
+		if mavenProjectPresent(tree) && mavenPrefsRaw.RunTestsUsing == "maven" {
+			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+				if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+					return nil, err
+				}
+				arguments, err := parseRunArguments(config.ArgumentsText)
+				if err != nil {
+					return nil, err
+				}
+				environment, err := resolveRunConfigEnv(root, config)
+				if err != nil {
+					return nil, err
+				}
+				testClass, extraArgs := splitJavaTestArgs(arguments)
+				mvnArgs := []string{"test"}
+				if mod := strings.TrimSpace(config.ModuleDir); mod != "" && mod != "." {
+					mvnArgs = append([]string{"-pl", mod, "-am"}, mvnArgs...)
+				}
+				if testClass != "" {
+					mvnArgs = append(mvnArgs, "-Dtest="+testClass)
+				}
+				mvnArgs = append(mvnArgs, extraArgs...)
+				mvnPrefs := mavenPrefs
+				mvnPrefs.SkipTests = false
+				return nil, tree.root.RunMaven(ctx, mvnPrefs, "mvn", mvnArgs, ".", environment, encoding, emit)
+			})
+			return true
+		}
 		if config.Executable == "" || config.Executable == "java" || config.BuildTool == "java-test" {
 			jdkHome := w.effectiveJavaJDKForRoot(root, mavenPrefs.RunnerJRE)
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {

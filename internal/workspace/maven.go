@@ -52,6 +52,18 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(settings.RunnerJRE) == "" {
+		if _, explicitEnvJDK := LookupEnvSlice(environment, "JAVA_HOME"); !explicitEnvJDK {
+			if target := f.DetectProjectJavaTarget(settings.LocalRepository); target.TargetMajor > 0 {
+				if res, resErr := ResolveProjectJDKForTarget("", target.TargetMajor, target.PreferredJDKName, JavaSDKDiscoveryOptions{}); resErr == nil {
+					settings.RunnerJRE = res.SDK.Home
+					if res.Warning != "" && emit != nil {
+						emit(GoEvent{Action: "output", Stream: GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+					}
+				}
+			}
+		}
+	}
 	settings, err = f.resolveMavenSettings(settings)
 	if err != nil {
 		return err

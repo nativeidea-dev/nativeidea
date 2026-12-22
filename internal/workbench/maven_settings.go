@@ -281,6 +281,9 @@ func (w *workbench) effectiveMavenExecutionSettings(root string) workspace.Maven
 		runnerJRE = w.effectiveJavaHome(root)
 	}
 	activeProfiles := mergeMavenActiveProfiles(preferences.ActiveProfiles, parseMavenProfileChoices(preferences.ProfileChoices))
+	if activeProfiles == "" && root != "" && strings.TrimSpace(preferences.ActiveProfiles) == "" && strings.TrimSpace(preferences.ProfileChoices) == "" {
+		activeProfiles = workspace.ResolveIdeaMavenActiveProfiles(root, workspace.ProjectPOMProfileIDs(root))
+	}
 	return workspace.MavenExecutionSettings{
 		Home: preferences.Home, UserSettings: preferences.UserSettings, LocalRepository: preferences.LocalRepository,
 		Toolchains: preferences.Toolchains, RunnerJRE: runnerJRE, ActiveProfiles: activeProfiles,

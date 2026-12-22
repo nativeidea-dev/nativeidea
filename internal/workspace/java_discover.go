@@ -1,7 +1,7 @@
 package workspace
 
 import (
-	"io/fs"
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const maxJavaDiscoveryFiles = 2000
+const maxJavaDiscoveryFiles = 20000
 
 // JavaRunTarget describes an auto-discovered runnable Java/Spring Boot main class in a project.
 type JavaRunTarget struct {
@@ -216,60 +216,81 @@ func (f *Folder) DiscoverJavaRunTargets() []JavaRunTarget {
 			if !dirExists(srcRoot) || scannedFiles >= maxJavaDiscoveryFiles {
 				continue
 			}
-			_ = filepath.WalkDir(srcRoot, func(p string, d fs.DirEntry, err error) error {
-				if err != nil {
-					return nil
+			// Breadth-first (shallow-first) traversal ensures root-package entry classes
+			// (e.g. com.example.app.DemoApplication) are always discovered before deep
+			// domain/model subpackages in large projects.
+			queue := []string{srcRoot}
+			for len(queue) > 0 && scannedFiles < maxJavaDiscoveryFiles {
+				dir := queue[0]
+				queue = queue[1:]
+				entries, readDirErr := os.ReadDir(dir)
+				if readDirErr != nil {
+					continue
 				}
-				if d.IsDir() {
-					name := d.Name()
-					if name == "target" || name == "build" || name == ".git" || name == "node_modules" || strings.HasPrefix(name, ".") {
-						return filepath.SkipDir
+				var subDirs []string
+				var javaFiles []os.DirEntry
+				for _, entry := range entries {
+					name := entry.Name()
+					if entry.IsDir() {
+						if name == "target" || name == "build" || name == ".git" || name == "node_modules" || strings.HasPrefix(name, ".") {
+							continue
+						}
+						subDirs = append(subDirs, filepath.Join(dir, name))
+						continue
 					}
-					return nil
+					if strings.EqualFold(filepath.Ext(name), ".java") {
+						javaFiles = append(javaFiles, entry)
+					}
 				}
-				if !strings.EqualFold(filepath.Ext(d.Name()), ".java") {
-					return nil
+				queue = append(queue, subDirs...)
+				for _, entry := range javaFiles {
+					if scannedFiles >= maxJavaDiscoveryFiles {
+						break
+					}
+					scannedFiles++
+					info, infoErr := entry.Info()
+					if infoErr != nil || info.Size() > 512<<10 {
+						continue
+					}
+					p := filepath.Join(dir, entry.Name())
+					data, readErr := os.ReadFile(p)
+					if readErr != nil {
+						continue
+					}
+					// Fast byte pre-filter skips >99% of non-entry source files without regex overhead.
+					if !bytes.Contains(data, []byte("main")) &&
+						!bytes.Contains(data, []byte("SpringBootApplication")) &&
+						!bytes.Contains(data, []byte("SpringApplication")) {
+						continue
+					}
+					text := string(data)
+					isSpring := IsSpringBootSource(text)
+					hasMain := len(DetectJavaMainMethods(text)) > 0
+					if !hasMain && !isSpring {
+						continue
+					}
+					fqcn := javaClassNameFromSource(p, text)
+					simple := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+					rel, relErr := filepath.Rel(f.Path, p)
+					if relErr != nil || !filepath.IsLocal(rel) {
+						continue
+					}
+					key := moduleDir + "\x00" + fqcn
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+					targets = append(targets, JavaRunTarget{
+						ClassName:    fqcn,
+						SimpleName:   simple,
+						FilePath:     filepath.ToSlash(rel),
+						ModuleDir:    moduleDir,
+						ModuleName:   moduleName,
+						BuildSystem:  buildSystem,
+						IsSpringBoot: isSpring,
+					})
 				}
-				scannedFiles++
-				if scannedFiles > maxJavaDiscoveryFiles {
-					return fs.SkipAll
-				}
-				info, infoErr := d.Info()
-				if infoErr != nil || info.Size() > 512<<10 {
-					return nil
-				}
-				data, readErr := os.ReadFile(p)
-				if readErr != nil {
-					return nil
-				}
-				text := string(data)
-				isSpring := IsSpringBootSource(text)
-				hasMain := len(DetectJavaMainMethods(text)) > 0
-				if !hasMain && !isSpring {
-					return nil
-				}
-				fqcn := javaClassNameFromSource(p, text)
-				simple := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
-				rel, relErr := filepath.Rel(f.Path, p)
-				if relErr != nil || !filepath.IsLocal(rel) {
-					return nil
-				}
-				key := moduleDir + "\x00" + fqcn
-				if seen[key] {
-					return nil
-				}
-				seen[key] = true
-				targets = append(targets, JavaRunTarget{
-					ClassName:    fqcn,
-					SimpleName:   simple,
-					FilePath:     filepath.ToSlash(rel),
-					ModuleDir:    moduleDir,
-					ModuleName:   moduleName,
-					BuildSystem:  buildSystem,
-					IsSpringBoot: isSpring,
-				})
-				return nil
-			})
+			}
 		}
 	}
 

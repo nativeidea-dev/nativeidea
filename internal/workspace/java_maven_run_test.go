@@ -234,7 +234,7 @@ func TestMultiModuleMavenEndToEndRealCompileAndRun(t *testing.T) {
 	if !strings.Contains(commands[0], "-pl sample-starter -am") || !strings.Contains(commands[0], "dependency:build-classpath") {
 		t.Fatalf("first run Maven command = %q, want -pl sample-starter -am + dependency:build-classpath", commands[0])
 	}
-	if !strings.Contains(commands[1], "-Dfile.encoding=UTF-8") || !strings.Contains(commands[1], "@") || !strings.Contains(commands[1], "com.example.sample.starter.SampleApplication") {
+	if !strings.Contains(commands[1], "-Dfile.encoding=UTF-8") || (!strings.Contains(commands[1], "@") && !strings.Contains(commands[1], "-cp")) || !strings.Contains(commands[1], "com.example.sample.starter.SampleApplication") {
 		t.Fatalf("java launch command = %q", commands[1])
 	}
 

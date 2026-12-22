@@ -887,12 +887,22 @@ func parsePomXML(path string) (string, string, []ModuleDependency) {
 		return "", "", nil
 	}
 	var pom struct {
-		ArtifactID   string `xml:"artifactId"`
-		Properties   struct {
+		ArtifactID string `xml:"artifactId"`
+		Properties struct {
 			Release string `xml:"maven.compiler.release"`
 			Source  string `xml:"maven.compiler.source"`
 			JavaVer string `xml:"java.version"`
 		} `xml:"properties"`
+		Build struct {
+			Plugins []struct {
+				ArtifactID    string `xml:"artifactId"`
+				Configuration struct {
+					Release string `xml:"release"`
+					Source  string `xml:"source"`
+					Target  string `xml:"target"`
+				} `xml:"configuration"`
+			} `xml:"plugins>plugin"`
+		} `xml:"build"`
 		Dependencies []struct {
 			GroupID    string `xml:"groupId"`
 			ArtifactID string `xml:"artifactId"`
@@ -903,7 +913,14 @@ func parsePomXML(path string) (string, string, []ModuleDependency) {
 	if xml.Unmarshal(data, &pom) != nil {
 		return "", "", nil
 	}
-	javaVer := firstNonEmpty(pom.Properties.Release, pom.Properties.JavaVer, pom.Properties.Source)
+	var pluginVer string
+	for _, pl := range pom.Build.Plugins {
+		if strings.EqualFold(strings.TrimSpace(pl.ArtifactID), "maven-compiler-plugin") {
+			pluginVer = firstNonEmpty(pl.Configuration.Release, pl.Configuration.Source, pl.Configuration.Target)
+			break
+		}
+	}
+	javaVer := firstNonEmpty(pluginVer, pom.Properties.Release, pom.Properties.JavaVer, pom.Properties.Source)
 	if javaVer != "" {
 		javaVer = "Java " + javaVer
 	}
