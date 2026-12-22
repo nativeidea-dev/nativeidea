@@ -131,7 +131,10 @@ func TestSettingsGitRemotePolicies(t *testing.T) {
 	}
 	app.Clear("id:git-push.target")
 	app.Type("id:git-push.target", "release/v1")
-	app.WaitFor("text:main → origin/release/v1", uiWait)
+	app.WaitFor("text:Push Commits to origin/release/v1", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	if !app.Find("id:git-push.force").Props.Disabled {
 		t.Fatal("Force Push was enabled on the protected release/v1 branch")
 	}

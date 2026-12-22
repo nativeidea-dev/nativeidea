@@ -247,6 +247,9 @@ func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
 	if !app.Find("id:git-push.upstream").Props.Checked {
 		t.Fatal("Set upstream should default to checked when branch has no upstream")
 	}
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitForGone("id:git-remote-dialog", uiWait)
 	app.WaitFor("id:notifications.balloon >> text:Pushed to origin/feature/sync", uiWait)
@@ -278,6 +281,9 @@ func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
 	app.ChooseMenu("Git", "Push…")
 	app.WaitFor("id:git-push.commits >> text:Local advance on feature", uiWait)
 	app.WaitFor("id:git-remote-dialog >> text:Push Commits to origin/feature/sync", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitFor("id:git-remote-dialog >> text:was rejected because the remote contains newer commits", uiWait)
 	app.WaitFor("id:git-push.rejection", uiWait)

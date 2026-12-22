@@ -269,7 +269,14 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 // so NSGo's InputConfig.Highlight preserves its contrast instead of fading an opaque
 // dark theme color down to 30% alpha.
 func commitMessageSelectionColor(cx *core.Scope) core.Color {
-	return role(cx, "editorSelection")().Faded(0.95)
+	c := role(cx, "editorSelection")()
+	if c == 0 {
+		c = cx.Palette().Selection
+	}
+	if c != 0 && c&0xff == 0xff {
+		return c.Faded(0.95)
+	}
+	return c
 }
 
 func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool) core.Node {

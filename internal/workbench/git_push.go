@@ -74,7 +74,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 	hasPrePushHook := core.NewSignal(cx, false)
 	runHooks := core.NewSignal(cx, true)
 	detail := core.NewSignal(cx, "")
-	review := core.NewSignal(cx, (*workspace.GitPushReview)(nil))
+	review := core.NewSignalFunc(cx, (*workspace.GitPushReview)(nil), gitPushReviewsEqual)
 	source := core.NewMemo(cx, func() workspace.GitRef {
 		if state := d.state.Get(); state != nil {
 			name := d.source.Name
@@ -132,16 +132,21 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 		if state == nil || d.disabled() {
 			return
 		}
-		review.Set(nil)
 		detail.Set("")
 		switch {
 		case src.Name == "":
+			review.Set(nil)
 			detail.Set(tr.GitPushNeedsBranch())
 		case r.Name == "":
+			review.Set(nil)
 			detail.Set(tr.GitPullNoRemotes())
 		case !workspace.ValidGitBranchName(t):
+			review.Set(nil)
 			detail.Set(tr.GitPushInvalidTarget())
 		default:
+			if cur := review.GetUntracked(); cur == nil || cur.Remote != r || cur.Source != src || cur.Target != t {
+				review.Set(nil)
+			}
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
 			go func() {
@@ -158,7 +163,10 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 						return
 					}
 					if err != nil {
-						detail.Set(w.gitError(err))
+						cx.Batch(func() {
+							review.Set(nil)
+							detail.Set(w.gitError(err))
+						})
 						return
 					}
 					cx.Batch(func() {
@@ -272,7 +280,10 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 						return ""
 					}
 					if data := review.Get(); data != nil && data.UpstreamRemote == "" && upstream.Get() {
-						return tr.GitPushNoUpstreamTrack(src)
+						if data.RemoteTip == "" {
+							return tr.GitPushNoUpstreamTrack(src)
+						}
+						return tr.GitPushNoUpstreamTrackExisting(src)
 					}
 					return src + " →"
 				},
@@ -358,11 +369,11 @@ func (w *workbench) gitPushRemotePicker(cx *core.Scope, d *gitRemoteDialog, valu
 	open := core.NewSignal(cx, false)
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		state := d.state.Get()
-		var remotes []workspace.GitRemote
-		if state != nil {
-			remotes = state.Remotes
+		if state == nil {
+			return nil
 		}
-		if len(remotes) == 0 && value() == "" {
+		remotes := state.Remotes
+		if len(remotes) == 0 {
 			return commitLink(cx, "git-push.remote", tr.GitDefineRemote, tr.GitDefineRemote, func() {
 				d.edit.Set(&workspace.GitRemote{})
 			})
@@ -528,7 +539,7 @@ func (w *workbench) pushTargetField(cx *core.Scope, d *gitRemoteDialog, target f
 	}
 	return core.View{Style: core.Style{Width: core.Pt(230), FlexShrink: core.Shrink(1)}, Children: []core.Node{
 		ui.Input{TestID: "git-push.target", Label: tr.GitPushTarget(), Value: target, Disabled: d.disabled, NoAutoCorrect: true,
-			Style: core.Style{Height: core.Pt(26), FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(0, 8)},
+			Style:    core.Style{Height: core.Pt(26), FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(0, 8)},
 			OnChange: func(text string) { change(text); open.Set(true) }, OnSubmit: func(_ string) {
 				if items := matches(); open.Get() && len(items) == 1 {
 					pick(items[0])
@@ -733,6 +744,19 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						},
 					},
 				}
+				if len(data.Commits) == 0 {
+					return core.View{
+						TestID:   "git-push.commits",
+						Role:     core.RoleRegion,
+						Label:    tr.GitCommits(),
+						Style:    fill.Merge(core.Style{BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden}),
+						OnLayout: func(b core.Bounds) { commitsHeight.Set(b.Size.Height) },
+						StyleFunc: func() core.Style {
+							return core.Style{BorderColor: role(cx, "border")(), Background: w.toolWindowSurface(cx)}
+						},
+						Children: []core.Node{commitsEmpty},
+					}
+				}
 				commitsPane := core.View{
 					Style: fill.Merge(core.Style{Padding: core.Edges{Right: 8}}),
 					Children: []core.Node{
@@ -812,20 +836,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 					},
 				}
 
-				if len(data.Commits) == 0 {
-					return core.View{
-						Style:    fill.Merge(core.Style{BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden}),
-						OnLayout: func(b core.Bounds) { commitsHeight.Set(b.Size.Height) },
-						StyleFunc: func() core.Style {
-							return core.Style{BorderColor: role(cx, "border")(), Background: w.toolWindowSurface(cx)}
-						},
-						Children: []core.Node{commitsEmpty},
-					}
-				}
-
 				type pushFileModel struct {
 					items []base.TreeItem
 					byID  map[string]workspace.GitChange
+					dirs  []string
 				}
 				fileTreeExpanded := core.NewSignalFunc(cx, []string(nil), slices.Equal)
 				fileItems := core.NewMemoFunc(cx, func() pushFileModel {
@@ -850,11 +864,18 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 							}
 						}
 						collect(grouped)
-						fileTreeExpanded.Set(dirs)
-						return pushFileModel{items: grouped, byID: byID}
+						return pushFileModel{items: grouped, byID: byID, dirs: dirs}
 					}
 					return pushFileModel{items: raw, byID: byID}
 				}, nil)
+				var lastDirs []string
+				cx.Effect(func() {
+					dirs := fileItems.Get().dirs
+					if !slices.Equal(dirs, lastDirs) {
+						lastDirs = slices.Clone(dirs)
+						fileTreeExpanded.Set(dirs)
+					}
+				})
 
 				groupBtn := iconButton(cx, "git-push.group-dir", tr.GitPushGroupByDirectory, icons.Folder, 22, func() {
 					groupByDir.Set(!groupByDir.Get())
@@ -1009,6 +1030,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						msg = c.Subject
 					}
 					subject, body, _ := strings.Cut(msg, "\n")
+					subject = strings.TrimRight(subject, "\r")
 					body = strings.TrimLeft(body, "\r\n")
 					meta := c.Short
 					if c.Author != "" {
@@ -1151,4 +1173,14 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 			}),
 		},
 	}
+}
+
+func gitPushReviewsEqual(a, b *workspace.GitPushReview) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
 }

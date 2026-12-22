@@ -435,261 +435,261 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 				},
 				ListStyle: core.Style{Padding: core.Symmetric(2, 6)},
 				Empty:     emptyState,
-		ItemStyleFunc: func() core.Style {
-			p := cx.Palette()
-			return core.Style{Height: core.Pt(w.metrics().row), CornerRadius: 4, Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Selection}}
-		},
-		Row: func(cx *core.Scope, info base.TreeRow) core.Node {
-			type rowShape struct {
-				id, label  string
-				depth      int
-				folder     bool
-				path       string
-				listID     string
-				isList     bool
-				draggable  bool
-				droppable  bool
-				targetList string
-				targetPath string
-			}
-			shape := core.NewMemo(cx, func() rowShape {
-				item := info.Entry()
-				if item.ID == "" {
-					return rowShape{}
-				}
-				data := model.Get()
-				list, isList := strings.CutPrefix(item.ID, gitChangelistGroupPrefix)
-				if strings.ContainsRune(list, '\x00') {
-					isList = false
-				}
-				selection := data.rows[item.ID]
-				canDrag := canDragChangelists()
-				targetList, targetPath, ok := dropTargetForRow(item.ID, data)
-				return rowShape{
-					id:         item.ID,
-					label:      item.Label,
-					depth:      item.Depth,
-					folder:     item.Folder,
-					path:       selection.change.Path,
-					listID:     list,
-					isList:     isList,
-					draggable:  canDrag && data.rowList[item.ID] != "" && selection.change.Path != "" && !selection.change.Untracked() && !selection.change.Conflicted(),
-					droppable:  canDrag && ok,
-					targetList: targetList,
-					targetPath: targetPath,
-				}
-			})
-			return core.Dynamic(func(cx *core.Scope) core.Node {
-				s := shape.Get()
-				if s.id == "" {
-					return nil
-				}
-				var icon core.Node = core.View{Style: core.Style{Width: core.Pt(16)}}
-				if s.folder {
-					icon = core.Dynamic(func(cx *core.Scope) core.Node {
-						chevron := icons.ChevronRight
-						if info.Expanded() {
-							chevron = icons.ChevronDown
-						}
-						return iconButton(cx, "", tr.ToggleFolder, chevron, 16, info.Toggle)
-					})
-				} else if s.path != "" {
-					icon = w.fileIconView(cx, "", func() string { return s.path }, 15, role(cx, "secondary"))
-				}
-				var check core.Node
-				if forCommit {
-					check = core.Dynamic(func(cx *core.Scope) core.Node {
-						if !listsEnabled() {
-							return nil
+				ItemStyleFunc: func() core.Style {
+					p := cx.Palette()
+					return core.Style{Height: core.Pt(w.metrics().row), CornerRadius: 4, Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Selection}}
+				},
+				Row: func(cx *core.Scope, info base.TreeRow) core.Node {
+					type rowShape struct {
+						id, label  string
+						depth      int
+						folder     bool
+						path       string
+						listID     string
+						isList     bool
+						draggable  bool
+						droppable  bool
+						targetList string
+						targetPath string
+					}
+					shape := core.NewMemo(cx, func() rowShape {
+						item := info.Entry()
+						if item.ID == "" {
+							return rowShape{}
 						}
 						data := model.Get()
-						changes := data.groups[s.id]
-						if sel := data.rows[s.id]; sel.change.Path != "" {
-							changes = []workspace.GitChange{sel.change}
+						list, isList := strings.CutPrefix(item.ID, gitChangelistGroupPrefix)
+						if strings.ContainsRune(list, '\x00') {
+							isList = false
 						}
-						if len(changes) > 0 && !changes[0].Conflicted() {
-							return gitCommitCheckbox(cx, g, base.TreeEntry{ID: s.id, Label: s.label}, changes)
+						selection := data.rows[item.ID]
+						canDrag := canDragChangelists()
+						targetList, targetPath, ok := dropTargetForRow(item.ID, data)
+						return rowShape{
+							id:         item.ID,
+							label:      item.Label,
+							depth:      item.Depth,
+							folder:     item.Folder,
+							path:       selection.change.Path,
+							listID:     list,
+							isList:     isList,
+							draggable:  canDrag && data.rowList[item.ID] != "" && selection.change.Path != "" && !selection.change.Untracked() && !selection.change.Conflicted(),
+							droppable:  canDrag && ok,
+							targetList: targetList,
+							targetPath: targetPath,
 						}
-						return core.View{Style: core.Style{Width: core.Pt(16)}}
 					})
-				}
-				indent := 6 + core.Points(s.depth)*14
-				gap := core.Points(5)
-				if !forCommit && controls != nil {
-					if s.path != "" {
-						indent += 24
-					} else {
-						indent, gap = 4+16*core.Points(s.depth), 4
-					}
-				}
-				leadA, leadB := icon, check
-				if !s.folder && check != nil {
-					leadA, leadB = check, icon
-				}
-				rowView := core.View{
-					Style: row.Merge(core.Style{Gap: gap, Width: core.Pct(100), Height: core.Pct(100), Padding: core.Edges{Left: indent}}),
-					StyleFunc: func() core.Style {
-						p := cx.Palette()
-						var style core.Style
-						if slices.Contains(g.selectedRows.Get(), s.id) && g.selectedRow.Get() != s.id {
-							style.Background = p.Selection
-							style.CornerRadius = 4
+					return core.Dynamic(func(cx *core.Scope) core.Node {
+						s := shape.Get()
+						if s.id == "" {
+							return nil
 						}
-						if d := drop.Get(); d.itemID == s.id {
-							if d.targetPath == "" {
-								style.Background = p.Accent.Faded(.16)
-								style.Borders = core.All(1)
-								style.BorderColor = p.Accent
-								style.CornerRadius = 4
-							} else if !d.after {
-								style.Borders = core.Edges{Top: 2}
-								style.BorderColor = p.Accent
+						var icon core.Node = core.View{Style: core.Style{Width: core.Pt(16)}}
+						if s.folder {
+							icon = core.Dynamic(func(cx *core.Scope) core.Node {
+								chevron := icons.ChevronRight
+								if info.Expanded() {
+									chevron = icons.ChevronDown
+								}
+								return iconButton(cx, "", tr.ToggleFolder, chevron, 16, info.Toggle)
+							})
+						} else if s.path != "" {
+							icon = w.fileIconView(cx, "", func() string { return s.path }, 15, role(cx, "secondary"))
+						}
+						var check core.Node
+						if forCommit {
+							check = core.Dynamic(func(cx *core.Scope) core.Node {
+								if !listsEnabled() {
+									return nil
+								}
+								data := model.Get()
+								changes := data.groups[s.id]
+								if sel := data.rows[s.id]; sel.change.Path != "" {
+									changes = []workspace.GitChange{sel.change}
+								}
+								if len(changes) > 0 && !changes[0].Conflicted() {
+									return gitCommitCheckbox(cx, g, base.TreeEntry{ID: s.id, Label: s.label}, changes)
+								}
+								return core.View{Style: core.Style{Width: core.Pt(16)}}
+							})
+						}
+						indent := 6 + core.Points(s.depth)*14
+						gap := core.Points(5)
+						if !forCommit && controls != nil {
+							if s.path != "" {
+								indent += 24
 							} else {
-								style.Borders = core.Edges{Bottom: 2}
-								style.BorderColor = p.Accent
+								indent, gap = 4+16*core.Points(s.depth), 4
 							}
 						}
-						return style
-					},
-					OnMouseDown: func(event core.MouseButtonEvent) {
-						if event.Button == core.MouseButtonLeft && (event.Modifiers.Platform || event.Modifiers.Control) && model.Get().rowList[s.id] != "" {
-							suppressNextSelect = true
-							toggleSelectRow(s.id)
-						} else {
-							suppressNextSelect = false
+						leadA, leadB := icon, check
+						if !s.folder && check != nil {
+							leadA, leadB = check, icon
 						}
-					},
-					OnContextMenu: func(event core.ContextMenuEvent) {
-						if s.isList {
-							showPopupMenu(cx, w.gitChangelistItems(tr, tree, s.listID, model.Get().groups[s.id]), event.PagePosition, nil)
-							return
-						}
-						selection := model.Get().rows[s.id]
-						if selection.change.Path == "" {
-							return
-						}
-						selected := selectRow(s.id)
-						if selected.change.Conflicted() {
-							showPopupMenu(cx, []desktop.MenuItem{w.menuAction(tr, gitResolveConflictsID)}, event.PagePosition, nil)
-							return
-						}
-						source := gitPatchOrigin{path: selected.change.Path, side: workspace.GitPatchUnstagedChanges}
-						if selected.index {
-							source.side = workspace.GitPatchStagedChanges
-						}
-						items := []desktop.MenuItem{w.menuAction(tr, gitShowDiffID), w.menuAction(tr, gitThreeSideDiffID), {Separator: true},
-							{Label: tr.GitCreatePatch(), OnSelect: func() { w.openGitPatch(tree, source) }},
-							{Label: tr.GitCopyPatch(), OnSelect: func() { w.copyGitPatch(tree, source) }},
-						}
-						if listsEnabled() {
-							items = append(items, desktop.MenuItem{Separator: true}, w.menuAction(tr, gitMoveChangelistID), w.menuAction(tr, gitNewChangelistID))
-							if !selected.change.Untracked() {
-								items = append([]desktop.MenuItem{{Label: tr.GitCommitFile(), OnSelect: func() {
-									w.includeChangelist(tree, []workspace.GitChange{selected.change})
-								}}}, items...)
-							}
-						} else {
-							items = append([]desktop.MenuItem{w.menuAction(tr, gitStageID), w.menuAction(tr, gitUnstageID), {Separator: true}}, items...)
-						}
-						if controls != nil && listsEnabled() {
-							items = append(items, desktop.MenuItem{Separator: true}, w.menuAction(tr, gitStageID), w.menuAction(tr, gitUnstageID))
-						}
-						items = append(items, w.deploymentContextMenuItems(tr, tree, selected.change.Path)...)
-						showPopupMenu(cx, items, event.PagePosition, nil)
-					}, Children: []core.Node{
-						leadA, leadB, core.Dynamic(func(cx *core.Scope) core.Node {
-							data := model.Get()
-							return gitChangesRowLabel(cx, s.label, data.rows[s.id].change, len(data.groups[s.id]), true, func() bool {
-								return controls != nil && g.localChanges.Get().GroupByDirectory
-							}, func() core.Style {
-								style := w.textStyle(bodySize)
-								if s.isList && s.listID != g.changelists.Get().Active {
-									style.Color = role(cx, "textMuted")()
+						rowView := core.View{
+							Style: row.Merge(core.Style{Gap: gap, Width: core.Pct(100), Height: core.Pct(100), Padding: core.Edges{Left: indent}}),
+							StyleFunc: func() core.Style {
+								p := cx.Palette()
+								var style core.Style
+								if slices.Contains(g.selectedRows.Get(), s.id) && g.selectedRow.Get() != s.id {
+									style.Background = p.Selection
+									style.CornerRadius = 4
+								}
+								if d := drop.Get(); d.itemID == s.id {
+									if d.targetPath == "" {
+										style.Background = p.Accent.Faded(.16)
+										style.Borders = core.All(1)
+										style.BorderColor = p.Accent
+										style.CornerRadius = 4
+									} else if !d.after {
+										style.Borders = core.Edges{Top: 2}
+										style.BorderColor = p.Accent
+									} else {
+										style.Borders = core.Edges{Bottom: 2}
+										style.BorderColor = p.Accent
+									}
 								}
 								return style
-							})
-						}),
-					}}
-				var node core.Node = rowView
-				if s.draggable {
-					node = dragdrop.Source{
-						View: rowView,
-						Data: func() any { return dragPayload(s.id, model.Get().rows[s.id].change) },
-						Preview: func(raw any) core.Node {
-							drag, _ := raw.(gitChangelistDrag)
-							label := filepath.Base(s.path)
-							if len(drag.paths) > 1 {
-								label = tr.GitLocalFileCount(strconv.Itoa(len(drag.paths)))
-							}
-							return core.View{
-								TestID: "git-changelist.drag-preview",
-								Style:  row.Merge(core.Style{Gap: 5, Padding: core.Symmetric(4, 8), BorderWidth: 1, CornerRadius: 6}),
-								StyleFunc: func() core.Style {
-									return core.Style{
-										Background:  role(cx, "raised")(),
-										BorderColor: role(cx, "popupBorder")(),
-										Color:       role(cx, "text")(),
-										Shadows:     dialogShadows(cx.Palette()),
+							},
+							OnMouseDown: func(event core.MouseButtonEvent) {
+								if event.Button == core.MouseButtonLeft && (event.Modifiers.Platform || event.Modifiers.Control) && model.Get().rowList[s.id] != "" {
+									suppressNextSelect = true
+									toggleSelectRow(s.id)
+								} else {
+									suppressNextSelect = false
+								}
+							},
+							OnContextMenu: func(event core.ContextMenuEvent) {
+								if s.isList {
+									showPopupMenu(cx, w.gitChangelistItems(tr, tree, s.listID, model.Get().groups[s.id]), event.PagePosition, nil)
+									return
+								}
+								selection := model.Get().rows[s.id]
+								if selection.change.Path == "" {
+									return
+								}
+								selected := selectRow(s.id)
+								if selected.change.Conflicted() {
+									showPopupMenu(cx, []desktop.MenuItem{w.menuAction(tr, gitResolveConflictsID)}, event.PagePosition, nil)
+									return
+								}
+								source := gitPatchOrigin{path: selected.change.Path, side: workspace.GitPatchUnstagedChanges}
+								if selected.index {
+									source.side = workspace.GitPatchStagedChanges
+								}
+								items := []desktop.MenuItem{w.menuAction(tr, gitShowDiffID), w.menuAction(tr, gitThreeSideDiffID), {Separator: true},
+									{Label: tr.GitCreatePatch(), OnSelect: func() { w.openGitPatch(tree, source) }},
+									{Label: tr.GitCopyPatch(), OnSelect: func() { w.copyGitPatch(tree, source) }},
+								}
+								if listsEnabled() {
+									items = append(items, desktop.MenuItem{Separator: true}, w.menuAction(tr, gitMoveChangelistID), w.menuAction(tr, gitNewChangelistID))
+									if !selected.change.Untracked() {
+										items = append([]desktop.MenuItem{{Label: tr.GitCommitFile(), OnSelect: func() {
+											w.includeChangelist(tree, []workspace.GitChange{selected.change})
+										}}}, items...)
+									}
+								} else {
+									items = append([]desktop.MenuItem{w.menuAction(tr, gitStageID), w.menuAction(tr, gitUnstageID), {Separator: true}}, items...)
+								}
+								if controls != nil && listsEnabled() {
+									items = append(items, desktop.MenuItem{Separator: true}, w.menuAction(tr, gitStageID), w.menuAction(tr, gitUnstageID))
+								}
+								items = append(items, w.deploymentContextMenuItems(tr, tree, selected.change.Path)...)
+								showPopupMenu(cx, items, event.PagePosition, nil)
+							}, Children: []core.Node{
+								leadA, leadB, core.Dynamic(func(cx *core.Scope) core.Node {
+									data := model.Get()
+									return gitChangesRowLabel(cx, s.label, data.rows[s.id].change, len(data.groups[s.id]), true, func() bool {
+										return controls != nil && g.localChanges.Get().GroupByDirectory
+									}, func() core.Style {
+										style := w.textStyle(bodySize)
+										if s.isList && s.listID != g.changelists.Get().Active {
+											style.Color = role(cx, "textMuted")()
+										}
+										return style
+									})
+								}),
+							}}
+						var node core.Node = rowView
+						if s.draggable {
+							node = dragdrop.Source{
+								View: rowView,
+								Data: func() any { return dragPayload(s.id, model.Get().rows[s.id].change) },
+								Preview: func(raw any) core.Node {
+									drag, _ := raw.(gitChangelistDrag)
+									label := filepath.Base(s.path)
+									if len(drag.paths) > 1 {
+										label = tr.GitLocalFileCount(strconv.Itoa(len(drag.paths)))
+									}
+									return core.View{
+										TestID: "git-changelist.drag-preview",
+										Style:  row.Merge(core.Style{Gap: 5, Padding: core.Symmetric(4, 8), BorderWidth: 1, CornerRadius: 6}),
+										StyleFunc: func() core.Style {
+											return core.Style{
+												Background:  role(cx, "raised")(),
+												BorderColor: role(cx, "popupBorder")(),
+												Color:       role(cx, "text")(),
+												Shadows:     dialogShadows(cx.Palette()),
+											}
+										},
+										Children: []core.Node{
+											w.fileIconView(cx, "", func() string { return s.path }, 14, role(cx, "secondary")),
+											core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: bodySize}},
+										},
 									}
 								},
-								Children: []core.Node{
-									w.fileIconView(cx, "", func() string { return s.path }, 14, role(cx, "secondary")),
-									core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: bodySize}},
+								OnStart: func(raw any) {
+									if drag, ok := raw.(gitChangelistDrag); ok && len(drag.ids) > 0 {
+										setSelection(drag.primaryID, drag.ids)
+									}
+								},
+								OnEnd: func(dragdrop.Result) {
+									drop.Set(gitChangelistDrop{})
 								},
 							}
-						},
-						OnStart: func(raw any) {
-							if drag, ok := raw.(gitChangelistDrag); ok && len(drag.ids) > 0 {
-								setSelection(drag.primaryID, drag.ids)
-							}
-						},
-						OnEnd: func(dragdrop.Result) {
-							drop.Set(gitChangelistDrop{})
-						},
-					}
-				}
-				if s.droppable {
-					updateHover := func(e dragdrop.Event) {
-						drag, ok := e.Data.(gitChangelistDrag)
-						if !ok {
-							return
 						}
-						after := false
-						if s.targetPath != "" {
-							after = computeDropAfter(drag, s.targetList, s.targetPath, e.Position.Y)
+						if s.droppable {
+							updateHover := func(e dragdrop.Event) {
+								drag, ok := e.Data.(gitChangelistDrag)
+								if !ok {
+									return
+								}
+								after := false
+								if s.targetPath != "" {
+									after = computeDropAfter(drag, s.targetList, s.targetPath, e.Position.Y)
+								}
+								drop.Set(gitChangelistDrop{itemID: s.id, listID: s.targetList, targetPath: s.targetPath, after: after})
+							}
+							node = dragdrop.Target{
+								View: core.View{
+									Style:    core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+									Children: []core.Node{node},
+								},
+								Accept:  func(raw any) bool { return acceptDrop(raw, s.targetList, s.targetPath) },
+								OnEnter: updateHover,
+								OnMove:  updateHover,
+								OnLeave: func(dragdrop.Event) {
+									if drop.Get().itemID == s.id {
+										drop.Set(gitChangelistDrop{})
+									}
+								},
+								OnDrop: func(e dragdrop.Event) {
+									drop.Set(gitChangelistDrop{})
+									drag, ok := e.Data.(gitChangelistDrag)
+									if !ok {
+										return
+									}
+									after := false
+									if s.targetPath != "" {
+										after = computeDropAfter(drag, s.targetList, s.targetPath, e.Position.Y)
+									}
+									applyChangelistDrop(drag, s.targetList, s.targetPath, after)
+								},
+							}
 						}
-						drop.Set(gitChangelistDrop{itemID: s.id, listID: s.targetList, targetPath: s.targetPath, after: after})
-					}
-					node = dragdrop.Target{
-						View: core.View{
-							Style:    core.Style{Width: core.Pct(100), Height: core.Pct(100)},
-							Children: []core.Node{node},
-						},
-						Accept:  func(raw any) bool { return acceptDrop(raw, s.targetList, s.targetPath) },
-						OnEnter: updateHover,
-						OnMove:  updateHover,
-						OnLeave: func(dragdrop.Event) {
-							if drop.Get().itemID == s.id {
-								drop.Set(gitChangelistDrop{})
-							}
-						},
-						OnDrop: func(e dragdrop.Event) {
-							drop.Set(gitChangelistDrop{})
-							drag, ok := e.Data.(gitChangelistDrag)
-							if !ok {
-								return
-							}
-							after := false
-							if s.targetPath != "" {
-								after = computeDropAfter(drag, s.targetList, s.targetPath, e.Position.Y)
-							}
-							applyChangelistDrop(drag, s.targetList, s.targetPath, after)
-						},
-					}
-				}
-				return node
-			})
-		},
+						return node
+					})
+				},
 			},
 		},
 	}

@@ -610,6 +610,7 @@ var Parameters = map[string][]string{
 	"GitPushCommitsTo":                              {"target"},
 	"GitPushInCommits":                              {"count"},
 	"GitPushNoUpstreamTrack":                        {"branch"},
+	"GitPushNoUpstreamTrackExisting":                {"branch"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -1169,6 +1170,7 @@ type Translation struct {
 	GitPushCommitsTo                              func(target string) string
 	GitPushInCommits                              func(count string) string
 	GitPushNoUpstreamTrack                        func(branch string) string
+	GitPushNoUpstreamTrackExisting                func(branch string) string
 }
 
 var supplyMu sync.Mutex
@@ -13864,6 +13866,7 @@ func init() {
 		i18n.MessageSpec{Key: "gitPushCommitsTo", Params: []i18n.Param{{Name: "target", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitPushInCommits", Params: []i18n.Param{{Name: "count", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitPushNoUpstreamTrack", Params: []i18n.Param{{Name: "branch", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "gitPushNoUpstreamTrackExisting", Params: []i18n.Param{{Name: "branch", Kind: i18n.ParamString}}},
 	)
 }
 
@@ -15549,6 +15552,9 @@ func Supply(lang string, t Translation) {
 	}
 	if t.GitPushNoUpstreamTrack != nil {
 		s.GitPushNoUpstreamTrack = t.GitPushNoUpstreamTrack
+	}
+	if t.GitPushNoUpstreamTrackExisting != nil {
+		s.GitPushNoUpstreamTrackExisting = t.GitPushNoUpstreamTrackExisting
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -89149,6 +89155,51 @@ func (msgs Messages) GitPushNoUpstreamTrack(branch string) string {
 			return msgs.arg(branch) + " has no upstream: it will be pushed as a new branch and tracked:"
 		case "zh-Hans":
 			return branch + " 没有上游：它将作为新分支推送并跟踪："
+		}
+	}
+}
+
+// GitPushNoUpstreamTrackExisting says "{branch} has no upstream: it will be pushed and tracked:"
+// in the language the app shows under cx.
+func GitPushNoUpstreamTrackExisting(cx *core.Scope, branch string) string {
+	return For(cx).GitPushNoUpstreamTrackExisting(branch)
+}
+
+// GitPushNoUpstreamTrackExisting is the package's GitPushNoUpstreamTrackExisting in the language of msgs.
+func (msgs Messages) GitPushNoUpstreamTrackExisting(branch string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.GitPushNoUpstreamTrackExisting(branch))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "gitPushNoUpstreamTrackExisting", branch); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].GitPushNoUpstreamTrackExisting; f != nil {
+					return f(branch)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "gitPushNoUpstreamTrackExisting", branch); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].GitPushNoUpstreamTrackExisting; f != nil {
+					return f(branch)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return msgs.arg(branch) + " has no upstream: it will be pushed and tracked:"
+		case "zh-Hans":
+			return branch + " 没有上游：它将推送并跟踪："
 		}
 	}
 }

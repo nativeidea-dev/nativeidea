@@ -184,7 +184,7 @@ func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, cont
 	update := iconButton(cx, "commit.update", tr.GitUpdateProject, icons.GitPull, 22, func() {
 		w.runAction(gitUpdateID)
 	})
-	update.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
+	update.Disabled = func() bool { return w.gitMultiRootWriteReason(tr) != "" }
 	option := func(label string, field func(*gitLocalChangesOptions) *bool, inverse bool) desktop.MenuItem {
 		current := g.localChanges.Get()
 		return desktop.MenuItem{Label: label, Checked: *field(&current) != inverse, Checkable: true, OnSelect: func() {
@@ -339,7 +339,7 @@ func (w *workbench) commitButton(cx *core.Scope, tree *projectTree) ui.Button {
 		}
 		return tr.Commit()
 	}, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, Disabled: g.busy.Get,
-		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(52), FlexShrink: core.NoShrink},
+		Style:   core.Style{CornerRadius: 4, MinWidth: core.Pt(52), FlexShrink: core.NoShrink},
 		OnPress: func() { w.gitCommit(tree, gitCommitLocal) }}
 }
 

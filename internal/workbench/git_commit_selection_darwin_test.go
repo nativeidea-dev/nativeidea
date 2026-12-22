@@ -69,21 +69,30 @@ func TestCommitMessageNativeSelectionAndPushVisualMacOS(t *testing.T) {
 		var alpha float64
 		onMain(func() {
 			nsApp := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
+			inspectWindow := func(ww objc.ID) bool {
+				if ww == 0 || !objc.Send[bool](ww, sel("isVisible")) {
+					return false
+				}
+				fr := ww.Send(sel("firstResponder"))
+				if fr == 0 || !objc.Send[bool](fr, sel("respondsToSelector:"), sel("selectedRange")) {
+					return false
+				}
+				r = objc.Send[nsRange](fr, sel("selectedRange"))
+				attrs := fr.Send(sel("selectedTextAttributes"))
+				if attrs != 0 {
+					key := objc.ID(objc.GetClass("NSString")).Send(sel("stringWithUTF8String:"), "NSBackgroundColor")
+					if col := attrs.Send(sel("objectForKey:"), key); col != 0 {
+						alpha = objc.Send[float64](col, sel("alphaComponent"))
+					}
+				}
+				return true
+			}
+			if inspectWindow(nsApp.Send(sel("keyWindow"))) {
+				return
+			}
 			windows := nsApp.Send(sel("windows"))
 			for i := range objc.Send[uint](windows, sel("count")) {
-				ww := windows.Send(sel("objectAtIndex:"), i)
-				if objc.Send[bool](ww, sel("isVisible")) {
-					fr := ww.Send(sel("firstResponder"))
-					if fr != 0 && objc.Send[bool](fr, sel("respondsToSelector:"), sel("selectedRange")) {
-						r = objc.Send[nsRange](fr, sel("selectedRange"))
-						attrs := fr.Send(sel("selectedTextAttributes"))
-						if attrs != 0 {
-							key := objc.ID(objc.GetClass("NSString")).Send(sel("stringWithUTF8String:"), "NSBackgroundColor")
-							if col := attrs.Send(sel("objectForKey:"), key); col != 0 {
-								alpha = objc.Send[float64](col, sel("alphaComponent"))
-							}
-						}
-					}
+				if inspectWindow(windows.Send(sel("objectAtIndex:"), i)) {
 					return
 				}
 			}
