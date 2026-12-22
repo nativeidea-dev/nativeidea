@@ -346,6 +346,10 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 	scroll := new(core.Ref)
 	hscroll := new(core.Ref)
 	viewportWidth := core.NewSignal(cx, core.Points(0))
+	var hOffset core.Points
+	var scrollOffset core.Points
+	draggingScroll := false
+	pendingDragEndFollow := false
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine {
 		return consoleOutputLines(session.output.Get())
 	}, nil)
@@ -361,11 +365,28 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 	cx.Effect(func() {
 		session.output.Get()
 		session.softWrap.Get()
-		cx.Post(func() { scroll.ScrollToEnd(false) })
+		if session.follow.Get() && !draggingScroll {
+			cx.Post(func() {
+				if !draggingScroll && session.follow.GetUntracked() {
+					scroll.ScrollToEnd(false)
+				}
+			})
+		}
 	})
 	cx.Effect(func() {
-		if session.softWrap.Get() || len(lines.Get()) == 0 {
+		softWrap := session.softWrap.Get()
+		cw := contentWidth.Get()
+		vw := viewportWidth.Get()
+		empty := len(lines.Get()) == 0
+		maxX := max(core.Points(0), cw-vw)
+		switch {
+		case softWrap || empty || !hasHorizontalOverflow():
+			hOffset = 0
 			cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+		case hOffset > maxX:
+			hOffset = maxX
+			target := maxX
+			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
 		}
 	})
 	list := core.List{
@@ -374,11 +395,36 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 		HideIndicator: true,
 		Style:         core.Style{Height: core.Pct(100), MinWidth: core.Pct(100), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
-			return consoleListWidthStyle(viewportWidth, contentWidth, session.softWrap.Get)
+			return consoleListLayoutStyle(viewportWidth, contentWidth, session.softWrap.Get)
 		},
 		EstimatedSize: 20,
 		Count:         func() int { return len(lines.Get()) },
 		Key:           func(index int) any { return index },
+		OnScrollDragStart: func(core.ScrollEvent) {
+			draggingScroll = true
+			pendingDragEndFollow = false
+			session.follow.Set(false)
+		},
+		OnScrollDragEnd: func(event core.ScrollEvent) {
+			draggingScroll = false
+			if event.Stale {
+				pendingDragEndFollow = true
+				return
+			}
+			pendingDragEndFollow = false
+			scrollOffset = event.Offset.Y
+			session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+		},
+		OnScroll: func(event core.ScrollEvent) {
+			if event.Stale || (scrollOffset == event.Offset.Y && !pendingDragEndFollow) {
+				return
+			}
+			scrollOffset = event.Offset.Y
+			if !draggingScroll {
+				pendingDragEndFollow = false
+				session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+			}
+		},
 		Row: func(rowScope *core.Scope, info core.ListRow) core.Node {
 			return core.Text{
 				TestIDFunc: func() string {
@@ -422,6 +468,11 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 				OnLayout: func(bounds core.Bounds) {
 					if bounds.Size.Width != viewportWidth.GetUntracked() {
 						viewportWidth.Set(bounds.Size.Width)
+					}
+				},
+				OnScroll: func(event core.ScrollEvent) {
+					if !event.Stale {
+						hOffset = event.Offset.X
 					}
 				},
 				Children: []core.Node{list},

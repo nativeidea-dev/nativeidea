@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -140,6 +141,7 @@ type executionConsole struct {
 	findOpen         *core.Signal[bool]
 	onSourceLink     func(workspace.PythonSourceLink)
 	outputFilter     func() []runOutput
+	outputFilterKey  func() string
 	onOutput         func(chunks []runOutput)
 }
 
@@ -503,30 +505,74 @@ func sameConsoleExpansion(a, b map[int]bool) bool {
 }
 
 const (
-	consoleHorizontalPadding  core.Points = 24 // Left: 12 + Right: 12
-	consoleScrollbarClearance core.Points = 16 // Keeps trailing text clear of the pinned vertical scrollbar
-	consoleFoldChevronWidth   core.Points = 18
-	consoleFoldButtonExtra    core.Points = 28
-	consoleWidthCandidates                = 4
+	consoleHorizontalPadding         core.Points = 24 // Left: 12 + Right: 12
+	consoleScrollbarClearance        core.Points = 16 // Keeps trailing text clear of the pinned vertical scrollbar
+	consoleHorizontalScrollbarHeight core.Points = 12 // Reserves space below the last row when horizontal scrolling is active
+	consoleFoldChevronWidth          core.Points = 18
+	consoleFoldButtonExtra           core.Points = 28
+	consoleWidthCandidates                       = 4
 )
 
-func consoleEstimatedVisualCols(text string) int {
-	cols := 0
+func consoleIsZeroWidthRune(r rune) bool {
+	if (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF) || r == 0x200D {
+		return true
+	}
+	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r)
+}
+
+// consoleIsWideRune reports whether r is an East Asian Wide/Fullwidth rune or
+// standard pictographic Emoji that typically occupies ~2 monospace cells.
+// Box Drawing (U+2500..U+257F) and other 1-cell symbols return false.
+func consoleIsWideRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115F) ||
+		r == 0x2329 || r == 0x232A ||
+		(r >= 0x2E80 && r <= 0x303E) ||
+		(r >= 0x3040 && r <= 0xA4CF) ||
+		(r >= 0xA960 && r <= 0xA97C) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE19) ||
+		(r >= 0xFE30 && r <= 0xFE6B) ||
+		(r >= 0xFF01 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1B000 && r <= 0x1B122) ||
+		(r >= 0x1F200 && r <= 0x1F251) ||
+		(r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x20000 && r <= 0x3FFFD)
+}
+
+func consoleEstimatedVisualColsAndRunes(text string) (cols, runes int) {
 	for i := 0; i < len(text); {
 		b := text[i]
 		if b < 0x80 {
-			if b == '\t' {
-				cols += 8
-			} else {
+			switch {
+			case b == '\t':
+				cols += 8 - cols%8
+				runes++
+			case b >= 0x20 && b != 0x7f:
 				cols++
+				runes++
 			}
 			i++
 			continue
 		}
-		_, size := utf8.DecodeRuneInString(text[i:])
-		cols += 2
+		r, size := utf8.DecodeRuneInString(text[i:])
 		i += size
+		if consoleIsZeroWidthRune(r) {
+			continue
+		}
+		runes++
+		if consoleIsWideRune(r) {
+			cols += 2
+		} else {
+			cols++
+		}
 	}
+	return cols, runes
+}
+
+func consoleEstimatedVisualCols(text string) int {
+	cols, _ := consoleEstimatedVisualColsAndRunes(text)
 	return cols
 }
 
@@ -538,9 +584,10 @@ func consoleFoldLabelText(tr locales.Messages, count int) string {
 }
 
 // consoleMaxContentWidth estimates the widest visible console row in O(rows)
-// without allocating and measures only the top candidates with the platform
-// text engine so large logs stay fast while unified horizontal scrolling has
-// an accurate scrollable width.
+// without allocating and measures only the top distinct candidates plus the
+// longest raw-character fallback candidate with the platform text engine so
+// large logs stay fast while unified horizontal scrolling never clips the true
+// widest line.
 func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []consoleDisplayRow, tr locales.Messages) core.Points {
 	type widthCandidate struct {
 		score        int
@@ -549,12 +596,23 @@ func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []co
 		foldExpanded bool
 		foldLabel    string
 	}
+	sameCandidate := func(a, b widthCandidate) bool {
+		return a.text == b.text &&
+			a.foldLabel == b.foldLabel &&
+			a.foldExpanded == b.foldExpanded &&
+			(a.stream == workspace.GoSystem) == (b.stream == workspace.GoSystem)
+	}
 	var top [consoleWidthCandidates]widthCandidate
 	count := 0
 	minScore := 0
 	insert := func(cand widthCandidate) {
 		if count == consoleWidthCandidates && cand.score <= minScore {
 			return
+		}
+		for i := range count {
+			if sameCandidate(top[i], cand) {
+				return
+			}
 		}
 		pos := count
 		if pos == consoleWidthCandidates {
@@ -572,59 +630,63 @@ func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []co
 		}
 	}
 
+	var longestFallback widthCandidate
+	longestFallbackLen := 0
+	considerRow := func(text string, stream workspace.GoOutputStream, foldExpanded bool, foldLabel string) {
+		extraCols := 0
+		if foldExpanded {
+			extraCols += 3
+		}
+		if foldLabel != "" {
+			extraCols += len(foldLabel) + 4
+		}
+		rawUpper := len(text) + len(foldLabel)
+		canBeatTop := count < consoleWidthCandidates || len(text)*8+extraCols > minScore
+		canBeatFallback := rawUpper > longestFallbackLen
+		if !canBeatTop && !canBeatFallback {
+			return
+		}
+		cols, runes := consoleEstimatedVisualColsAndRunes(text)
+		cand := widthCandidate{
+			score:        cols + extraCols,
+			text:         text,
+			stream:       stream,
+			foldExpanded: foldExpanded,
+			foldLabel:    foldLabel,
+		}
+		if runes+len(foldLabel) > longestFallbackLen {
+			longestFallbackLen = runes + len(foldLabel)
+			longestFallback = cand
+		}
+		if canBeatTop {
+			insert(cand)
+		}
+	}
+
 	if rows != nil {
 		for _, row := range rows {
 			if row.fold {
 				label := consoleFoldLabelText(tr, row.foldCount)
-				score := len(label) + 4
-				if count < consoleWidthCandidates || score > minScore {
-					insert(widthCandidate{score: score, foldLabel: label})
-				}
+				considerRow("", workspace.GoStdout, false, label)
 				continue
 			}
 			if row.line < 0 || row.line >= len(lines) {
 				continue
 			}
 			line := lines[row.line]
-			extraCols := 0
 			var foldLabel string
-			if row.foldExpanded {
-				extraCols += 3
-			} else if row.foldCount > 0 {
+			if !row.foldExpanded && row.foldCount > 0 {
 				foldLabel = consoleFoldLabelText(tr, row.foldCount)
-				extraCols += len(foldLabel) + 4
 			}
-			if count == consoleWidthCandidates && len(line.text)*8+extraCols <= minScore {
-				continue
-			}
-			score := consoleEstimatedVisualCols(line.text) + extraCols
-			if count == consoleWidthCandidates && score <= minScore {
-				continue
-			}
-			insert(widthCandidate{
-				score:        score,
-				text:         line.text,
-				stream:       lineStream(line),
-				foldExpanded: row.foldExpanded,
-				foldLabel:    foldLabel,
-			})
+			considerRow(line.text, lineStream(line), row.foldExpanded, foldLabel)
 		}
 	} else {
 		for _, line := range lines {
-			if count == consoleWidthCandidates && len(line.text)*8 <= minScore {
-				continue
-			}
-			score := consoleEstimatedVisualCols(line.text)
-			if count == consoleWidthCandidates && score <= minScore {
-				continue
-			}
-			insert(widthCandidate{score: score, text: line.text, stream: lineStream(line)})
+			considerRow(line.text, lineStream(line), false, "")
 		}
 	}
 
-	var widest core.Points
-	for i := range count {
-		cand := top[i]
+	measureCandidate := func(cand widthCandidate) core.Points {
 		width := consoleHorizontalPadding + consoleScrollbarClearance
 		if cand.text != "" {
 			font := core.Font{Family: codeFont, Size: bodySize, Italic: cand.stream == workspace.GoSystem}
@@ -636,7 +698,21 @@ func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []co
 		if cand.foldLabel != "" {
 			width += core.Points(cx.MeasureText(cand.foldLabel, core.Font{Size: labelSize}).Width) + consoleFoldButtonExtra
 		}
-		if width > widest {
+		return width
+	}
+
+	var widest core.Points
+	fallbackIncluded := longestFallbackLen == 0
+	for i := range count {
+		if !fallbackIncluded && sameCandidate(top[i], longestFallback) {
+			fallbackIncluded = true
+		}
+		if width := measureCandidate(top[i]); width > widest {
+			widest = width
+		}
+	}
+	if !fallbackIncluded {
+		if width := measureCandidate(longestFallback); width > widest {
 			widest = width
 		}
 	}
@@ -679,11 +755,15 @@ func (w *workbench) consoleVerticalScrollbar(cx *core.Scope, testID string, scro
 	}
 }
 
-func consoleListWidthStyle(viewportWidth *core.Signal[core.Points], contentWidth *core.Memo[core.Points], softWrap func() bool) core.Style {
+func consoleListLayoutStyle(viewportWidth *core.Signal[core.Points], contentWidth *core.Memo[core.Points], softWrap func() bool) core.Style {
 	vw := viewportWidth.Get()
 	if !softWrap() {
 		if cw := contentWidth.Get(); cw > vw && cw > 0 {
-			return core.Style{Width: core.Pt(cw)}
+			style := core.Style{Width: core.Pt(cw)}
+			if vw > 0 && cw > vw+1 {
+				style.Padding = core.Edges{Bottom: consoleHorizontalScrollbarHeight}
+			}
+			return style
 		}
 	}
 	if vw > 0 {
@@ -705,6 +785,9 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	hscroll := new(core.Ref)
 	viewportWidth := core.NewSignal(cx, core.Points(0))
 	var hOffset core.Points
+	var scrollOffset core.Points
+	draggingScroll := false
+	pendingDragEndFollow := false
 	currentOutput := func() []runOutput {
 		if session.outputFilter != nil {
 			if filtered := session.outputFilter(); filtered != nil {
@@ -728,7 +811,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	hasHorizontalOverflow := func() bool {
 		return !session.softWrap.Get() && contentWidth.Get() > viewportWidth.Get()+1
 	}
-	revealHorizontal := func(line consoleOutputLine, matchStart int) {
+	revealHorizontal := func(line consoleOutputLine, row consoleDisplayRow, matchStart int) {
 		if session.softWrap.Get() {
 			return
 		}
@@ -739,17 +822,25 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 		localStart := min(max(matchStart-line.start, 0), len(line.text))
 		font := core.Font{Family: codeFont, Size: bodySize, Italic: lineStream(line) == workspace.GoSystem}
 		x := core.Points(cx.MeasureText(line.text[:localStart], font).Width) + 12
+		if row.foldExpanded {
+			x += consoleFoldChevronWidth
+		}
+		maxX := max(core.Points(0), contentWidth.GetUntracked()-vw)
 		if x < hOffset || x > hOffset+vw-48 {
-			hscroll.ScrollTo(core.Point{X: max(core.Points(0), x-vw/3)}, false)
+			targetX := min(max(core.Points(0), x-vw/3), maxX)
+			hOffset = targetX
+			hscroll.ScrollTo(core.Point{X: targetX}, false)
 		}
 	}
 	reveal := func() {
 		items, text := matches.Get(), plain.Get()
 		i := active.Get()
 		if i < len(items) && items[i].End <= len(text) {
+			matchStart := items[i].Start
 			currentLines := lines.Get()
-			lineIndex := consoleLineForOffset(currentLines, items[i].Start)
-			rowIndex, foldStart, hidden := consoleVisibleRowForLine(rows.Get(), lineIndex)
+			lineIndex := consoleLineForOffset(currentLines, matchStart)
+			currentRows := rows.Get()
+			rowIndex, foldStart, hidden := consoleVisibleRowForLine(currentRows, lineIndex)
 			if hidden {
 				expanded.Update(func(current map[int]bool) map[int]bool {
 					next := maps.Clone(current)
@@ -757,17 +848,19 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 					return next
 				})
 				cx.Post(func() {
-					if visible, _, _ := consoleVisibleRowForLine(rows.Get(), lineIndex); visible >= 0 {
+					freshRows := rows.Get()
+					freshLines := lines.Get()
+					if visible, _, _ := consoleVisibleRowForLine(freshRows, lineIndex); visible >= 0 {
 						scroll.ScrollToIndex(visible, false)
-						if lineIndex >= 0 && lineIndex < len(currentLines) {
-							revealHorizontal(currentLines[lineIndex], items[i].Start)
+						if visible < len(freshRows) && lineIndex >= 0 && lineIndex < len(freshLines) {
+							revealHorizontal(freshLines[lineIndex], freshRows[visible], matchStart)
 						}
 					}
 				})
 			} else if rowIndex >= 0 {
 				scroll.ScrollToIndex(rowIndex, false)
-				if lineIndex >= 0 && lineIndex < len(currentLines) {
-					revealHorizontal(currentLines[lineIndex], items[i].Start)
+				if rowIndex < len(currentRows) && lineIndex >= 0 && lineIndex < len(currentLines) {
+					revealHorizontal(currentLines[lineIndex], currentRows[rowIndex], matchStart)
 				}
 			}
 		}
@@ -804,14 +897,52 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	cx.Effect(func() {
 		session.output.Get()
 		session.softWrap.Get()
-		if session.follow.Get() && !findOpen.Get() {
-			cx.Post(func() { scroll.ScrollToEnd(false) })
+		if session.follow.Get() && !findOpen.Get() && !draggingScroll {
+			cx.Post(func() {
+				if !draggingScroll && session.follow.GetUntracked() && !findOpen.GetUntracked() {
+					scroll.ScrollToEnd(false)
+				}
+			})
 		}
 	})
+	var prevFilterKey string
+	var hasPrevFilterKey bool
+	var prevFilterFirstLine string
+	var hasPrevFilterFirstLine bool
 	cx.Effect(func() {
-		if session.softWrap.Get() || len(rows.Get()) == 0 {
+		filterChanged := false
+		if session.outputFilterKey != nil {
+			key := session.outputFilterKey()
+			if hasPrevFilterKey && key != prevFilterKey {
+				filterChanged = true
+			}
+			prevFilterKey, hasPrevFilterKey = key, true
+		} else if session.outputFilter != nil {
+			filtered := session.outputFilter()
+			firstLine := ""
+			if filtered != nil {
+				if fl := consoleOutputLines(filtered); len(fl) > 0 {
+					firstLine = fl[0].text
+				}
+			}
+			if hasPrevFilterFirstLine && firstLine != prevFilterFirstLine {
+				filterChanged = true
+			}
+			prevFilterFirstLine, hasPrevFilterFirstLine = firstLine, true
+		}
+		softWrap := session.softWrap.Get()
+		cw := contentWidth.Get()
+		vw := viewportWidth.Get()
+		empty := len(rows.Get()) == 0
+		maxX := max(core.Points(0), cw-vw)
+		switch {
+		case softWrap || empty || filterChanged || !hasHorizontalOverflow():
 			hOffset = 0
 			cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+		case hOffset > maxX:
+			hOffset = maxX
+			target := maxX
+			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
 		}
 	})
 	nextMatch := func(direction int) {
@@ -826,16 +957,15 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			cx.Post(tree.docks.contentRefs[pane].Focus)
 		}
 	}
-	var scrollOffset core.Points
 	list := core.List{
 		TestID:        outputID + ".list",
 		Ref:           scroll,
 		HideIndicator: true,
 		Style:         core.Style{Height: core.Pct(100), MinWidth: core.Pct(100), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
-			return consoleListWidthStyle(viewportWidth, contentWidth, session.softWrap.Get)
+			return consoleListLayoutStyle(viewportWidth, contentWidth, session.softWrap.Get)
 		},
-		EstimatedSize: 20,
+		EstimatedSize: 28,
 		Count:         func() int { return len(rows.Get()) },
 		Key: func(index int) any {
 			current := rows.Get()
@@ -851,14 +981,34 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			}
 			return consoleRowKind(current[index])
 		},
-		OnScroll: func(event core.ScrollEvent) {
-			if event.Stale || scrollOffset == event.Offset.Y {
+		OnScrollDragStart: func(core.ScrollEvent) {
+			draggingScroll = true
+			pendingDragEndFollow = false
+			if !findOpen.Get() {
+				session.follow.Set(false)
+			}
+		},
+		OnScrollDragEnd: func(event core.ScrollEvent) {
+			draggingScroll = false
+			if event.Stale {
+				pendingDragEndFollow = true
 				return
 			}
+			pendingDragEndFollow = false
+			scrollOffset = event.Offset.Y
 			if !findOpen.Get() {
 				session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
 			}
+		},
+		OnScroll: func(event core.ScrollEvent) {
+			if event.Stale || (scrollOffset == event.Offset.Y && !pendingDragEndFollow) {
+				return
+			}
 			scrollOffset = event.Offset.Y
+			if !findOpen.Get() && !draggingScroll {
+				pendingDragEndFollow = false
+				session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+			}
 		},
 		Row: func(rowScope *core.Scope, info core.ListRow) core.Node {
 			getRow := func() consoleDisplayRow {
