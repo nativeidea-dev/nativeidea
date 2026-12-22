@@ -458,7 +458,7 @@ type workbench struct {
 
 // defaultAppVersion is the fallback version when running outside an nsgo build
 // bundle. nsgo build stamps core.App().Version from nsgo.yaml.
-var defaultAppVersion = "0.1.0"
+var defaultAppVersion = "0.1.1"
 
 func resolvedAppVersion() string {
 	if v := strings.TrimSpace(core.App().Version); v != "" {
