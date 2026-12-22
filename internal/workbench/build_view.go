@@ -342,23 +342,52 @@ func (w *workbench) buildMessageView(cx *core.Scope, msg workspace.GoBuildMessag
 }
 
 func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node {
+	tr := locales.For(cx)
 	scroll := new(core.Ref)
+	hscroll := new(core.Ref)
+	viewportWidth := core.NewSignal(cx, core.Points(0))
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine {
 		return consoleOutputLines(session.output.Get())
 	}, nil)
+	contentWidth := core.NewMemo(cx, func() core.Points {
+		if session.softWrap.Get() {
+			return 0
+		}
+		return consoleMaxContentWidth(cx, lines.Get(), nil, tr)
+	})
+	hasHorizontalOverflow := func() bool {
+		return !session.softWrap.Get() && contentWidth.Get() > viewportWidth.Get()+1
+	}
 	cx.Effect(func() {
 		session.output.Get()
+		session.softWrap.Get()
 		cx.Post(func() { scroll.ScrollToEnd(false) })
 	})
-	return core.List{
-		TestID:        "build-output",
+	cx.Effect(func() {
+		if session.softWrap.Get() || len(lines.Get()) == 0 {
+			cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+		}
+	})
+	list := core.List{
+		TestID:        "build-output.list",
 		Ref:           scroll,
-		Style:         fill,
+		HideIndicator: true,
+		Style:         core.Style{Height: core.Pct(100), MinWidth: core.Pct(100), FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			return consoleListWidthStyle(viewportWidth, contentWidth, session.softWrap.Get)
+		},
 		EstimatedSize: 20,
 		Count:         func() int { return len(lines.Get()) },
 		Key:           func(index int) any { return index },
 		Row: func(rowScope *core.Scope, info core.ListRow) core.Node {
 			return core.Text{
+				TestIDFunc: func() string {
+					n := info.Index()
+					if n <= 0 {
+						return "build-output.text"
+					}
+					return "build-output.text." + strconv.Itoa(n)
+				},
 				Selectable: core.SelectableOn,
 				SpansFunc: func() []core.Span {
 					current := lines.Get()
@@ -368,9 +397,36 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 					}
 					return w.consoleLineSpans(cx, current[idx], nil, -1, session.preferences.Get().LogColors, nil)
 				},
-				Style: core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: 20, WhiteSpace: core.WhiteSpaceNoWrap,
+				Style: core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: 20,
 					Padding: core.Edges{Left: 12, Right: 12}},
+				StyleFunc: func() core.Style {
+					if session.softWrap.Get() {
+						return core.Style{WhiteSpace: core.WhiteSpaceNormal, Width: core.Pct(100)}
+					}
+					return core.Style{WhiteSpace: core.WhiteSpaceNoWrap, FlexShrink: core.NoShrink}
+				},
 			}
+		},
+	}
+	return core.View{
+		TestID:    "build-output",
+		Role:      core.RoleRegion,
+		LabelFunc: tr.BuildMenu,
+		Style:     fill,
+		Children: []core.Node{
+			core.Scroll{
+				TestID:     "build-output.hscroll",
+				Ref:        hscroll,
+				Horizontal: true,
+				Style:      fill,
+				OnLayout: func(bounds core.Bounds) {
+					if bounds.Size.Width != viewportWidth.GetUntracked() {
+						viewportWidth.Set(bounds.Size.Width)
+					}
+				},
+				Children: []core.Node{list},
+			},
+			w.consoleVerticalScrollbar(cx, "build-output.vbar", scroll, hasHorizontalOverflow),
 		},
 	}
 }
