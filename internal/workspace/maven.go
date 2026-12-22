@@ -41,6 +41,9 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 			return fs.ErrInvalid
 		}
 	}
+	if strings.ContainsAny(settings.ActiveProfiles, "\x00\r\n") {
+		return fs.ErrInvalid
+	}
 	for _, entry := range environment {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok || key == "" || strings.ContainsAny(entry, "\x00\r\n") {
@@ -51,6 +54,18 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 	workingDirectory, err := f.taskDirectory(directory)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(settings.RunnerJRE) == "" {
+		if _, explicitEnvJDK := LookupEnvSlice(environment, "JAVA_HOME"); !explicitEnvJDK {
+			if target := f.DetectProjectJavaTarget(settings.LocalRepository); target.TargetMajor > 0 {
+				if res, resErr := ResolveProjectJDKForTarget("", target.TargetMajor, target.PreferredJDKName, JavaSDKDiscoveryOptions{}); resErr == nil {
+					settings.RunnerJRE = res.SDK.Home
+					if res.Warning != "" && emit != nil {
+						emit(GoEvent{Action: "output", Stream: GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+					}
+				}
+			}
+		}
 	}
 	settings, err = f.resolveMavenSettings(settings)
 	if err != nil {
@@ -240,9 +255,10 @@ func hasMavenOption(arguments []string, short, long string) bool {
 }
 
 func hasMavenProperty(arguments []string, name string) bool {
-	prefix := "-D" + name + "="
+	exact := "-D" + name
+	prefix := exact + "="
 	for _, argument := range arguments {
-		if strings.HasPrefix(argument, prefix) {
+		if argument == exact || strings.HasPrefix(argument, prefix) {
 			return true
 		}
 	}

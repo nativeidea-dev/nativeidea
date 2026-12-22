@@ -90,6 +90,8 @@ type MavenProjectModel struct {
 	Version            string
 	Packaging          string
 	SourceEncoding     string
+	TargetJavaVersion  string
+	TargetJavaMajor    int
 	EffectiveLocalRepo string
 	HasWrapper         bool
 	Properties         map[string]string
@@ -132,6 +134,8 @@ type GradleProjectModel struct {
 	WarOutputDir         string
 	GeneratedSourceDirs  []string
 	MainClass            string
+	TargetJavaVersion    string
+	TargetJavaMajor      int
 	Subprojects          []GradleSubproject
 	TaskGroups           []GradleTaskGroup
 	Dependencies         []JavaDependency
@@ -161,9 +165,14 @@ type mavenPluginExecutionXML struct {
 }
 
 type mavenPluginXML struct {
-	GroupID    string `xml:"groupId"`
-	ArtifactID string `xml:"artifactId"`
-	Version    string `xml:"version"`
+	GroupID       string `xml:"groupId"`
+	ArtifactID    string `xml:"artifactId"`
+	Version       string `xml:"version"`
+	Configuration struct {
+		Release string `xml:"release"`
+		Source  string `xml:"source"`
+		Target  string `xml:"target"`
+	} `xml:"configuration"`
 	Executions struct {
 		Execution []mavenPluginExecutionXML `xml:"execution"`
 	} `xml:"executions"`
@@ -176,9 +185,10 @@ type mavenPOMXML struct {
 	Packaging  string `xml:"packaging"`
 	Name       string `xml:"name"`
 	Parent     struct {
-		GroupID    string `xml:"groupId"`
-		ArtifactID string `xml:"artifactId"`
-		Version    string `xml:"version"`
+		GroupID      string  `xml:"groupId"`
+		ArtifactID   string  `xml:"artifactId"`
+		Version      string  `xml:"version"`
+		RelativePath *string `xml:"relativePath"`
 	} `xml:"parent"`
 	Properties mavenPropertiesXML `xml:"properties"`
 	Modules    struct {
@@ -358,6 +368,7 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 		sourceEncoding = "UTF-8"
 	}
 	effectiveRepo, _ := ResolveEffectiveMavenLocalRepository(f.Path, settings)
+	targetJavaVer, targetJavaMajor := resolveMavenTargetJavaVersion(pom, props, f.Path, effectiveRepo)
 
 	rootName := interpolateMavenProps(strings.TrimSpace(pom.Name), props, f.Path)
 	if rootName == "" {
@@ -382,6 +393,8 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 		Version:            version,
 		Packaging:          packaging,
 		SourceEncoding:     sourceEncoding,
+		TargetJavaVersion:  targetJavaVer,
+		TargetJavaMajor:    targetJavaMajor,
 		EffectiveLocalRepo: effectiveRepo,
 		HasWrapper:         rootFileExists(root, "mvnw") || rootFileExists(root, "mvnw.cmd"),
 		Properties:         props,
@@ -681,6 +694,194 @@ func parseMavenPOM(data []byte) (mavenPOMXML, error) {
 	return pom, nil
 }
 
+func validMavenCoordSegment(seg string) bool {
+	if seg == "" || seg == "." || seg == ".." {
+		return false
+	}
+	if strings.ContainsAny(seg, "/\\\x00:") || strings.Contains(seg, "${") || strings.Contains(seg, "}") {
+		return false
+	}
+	return filepath.IsLocal(seg)
+}
+
+func mavenParentRepoRelPath(group, artifact, version string) (string, bool) {
+	if !validMavenCoordSegment(artifact) || !validMavenCoordSegment(version) {
+		return "", false
+	}
+	if group == "" || strings.ContainsAny(group, "/\\\x00:") || strings.Contains(group, "${") {
+		return "", false
+	}
+	groupParts := strings.Split(group, ".")
+	if len(groupParts) == 0 {
+		return "", false
+	}
+	for _, seg := range groupParts {
+		if !validMavenCoordSegment(seg) {
+			return "", false
+		}
+	}
+	pomFile := artifact + "-" + version + ".pom"
+	if !validMavenCoordSegment(pomFile) {
+		return "", false
+	}
+	parts := make([]string, 0, len(groupParts)+3)
+	parts = append(parts, groupParts...)
+	parts = append(parts, artifact, version, pomFile)
+	return strings.Join(parts, "/"), true
+}
+
+func resolveMavenTargetJavaVersion(pom mavenPOMXML, props map[string]string, projectDir, localRepo string) (string, int) {
+	resolveCandidate := func(raw string, p map[string]string) (string, int) {
+		val := strings.TrimSpace(interpolateMavenProps(strings.TrimSpace(raw), p, projectDir))
+		if val == "" || strings.Contains(val, "${") {
+			return "", 0
+		}
+		if major := parseJavaMajorVersion(val); major >= 5 && major <= 99 {
+			return val, major
+		}
+		return "", 0
+	}
+
+	resolveCompilerPlugins := func(target mavenPOMXML, p map[string]string) (string, int) {
+		for _, list := range [][]mavenPluginXML{target.Build.Plugins.Plugin, target.Build.PluginManagement.Plugins.Plugin} {
+			for _, pl := range list {
+				if !strings.EqualFold(strings.TrimSpace(pl.ArtifactID), "maven-compiler-plugin") {
+					continue
+				}
+				for _, raw := range []string{pl.Configuration.Release, pl.Configuration.Source, pl.Configuration.Target} {
+					if val, major := resolveCandidate(raw, p); major > 0 {
+						return val, major
+					}
+				}
+			}
+		}
+		return "", 0
+	}
+
+	resolveStandardProps := func(p map[string]string) (string, int) {
+		for _, key := range []string{"maven.compiler.release", "java.version", "maven.compiler.source", "maven.compiler.target"} {
+			if val, major := resolveCandidate(p[key], p); major > 0 {
+				return val, major
+			}
+		}
+		return "", 0
+	}
+
+	// 1. Explicit maven-compiler-plugin configuration (<release>, <source>, <target>).
+	if val, major := resolveCompilerPlugins(pom, props); major > 0 {
+		return val, major
+	}
+
+	// 2. Standard POM properties.
+	if val, major := resolveStandardProps(props); major > 0 {
+		return val, major
+	}
+
+	// 3. Parent POM traversal (bounded, max 2 hops):
+	//    - First tries bounded <relativePath> confined within projectDir via os.OpenRoot.
+	//    - Falls back to validated GAV coordinates confined within localRepo via os.OpenRoot.
+	//    - Accumulates inherited properties across hops (child > parent > grandparent) and checks
+	//      both maven-compiler-plugin and standard properties.
+	mergedProps := make(map[string]string, len(props)+8)
+	for k, v := range props {
+		mergedProps[k] = v
+	}
+
+	var projRoot *os.Root
+	if strings.TrimSpace(projectDir) != "" {
+		if r, err := os.OpenRoot(projectDir); err == nil {
+			projRoot = r
+			defer projRoot.Close()
+		}
+	}
+	var repoRoot *os.Root
+	if strings.TrimSpace(localRepo) != "" {
+		if r, err := os.OpenRoot(localRepo); err == nil {
+			repoRoot = r
+			defer repoRoot.Close()
+		}
+	}
+
+	pomChain := []mavenPOMXML{pom}
+	curParent := pom.Parent
+	curPOMRelDir := "."
+	curPOMInProject := projRoot != nil
+
+	for depth := 0; depth < 2; depth++ {
+		var data []byte
+		var readErr error
+		loadedLocal := false
+
+		// 3a. Bounded <relativePath> inside projectDir (omitted defaults to ../pom.xml; empty <relativePath/> skips local lookup).
+		if curPOMInProject && projRoot != nil {
+			var relSpec string
+			if curParent.RelativePath == nil {
+				if curPOMRelDir != "." {
+					relSpec = "../pom.xml"
+				}
+			} else {
+				relSpec = strings.TrimSpace(interpolateMavenProps(strings.TrimSpace(*curParent.RelativePath), mergedProps, projectDir))
+			}
+			if relSpec != "" && !strings.Contains(relSpec, "${") && !strings.ContainsRune(relSpec, 0) {
+				joined := filepath.Clean(filepath.Join(filepath.FromSlash(curPOMRelDir), filepath.FromSlash(relSpec)))
+				if filepath.IsLocal(joined) {
+					candidate := filepath.ToSlash(joined)
+					if rootDirExists(projRoot, candidate) {
+						candidate = filepath.ToSlash(filepath.Join(joined, "pom.xml"))
+					}
+					if localData, err := readBoundedRootFile(projRoot, candidate); err == nil {
+						data = localData
+						loadedLocal = true
+						curPOMRelDir = filepath.ToSlash(filepath.Dir(filepath.FromSlash(candidate)))
+					}
+				}
+			}
+		}
+
+		// 3b. Local Maven repository fallback via os.OpenRoot with strict GAV coordinate validation.
+		if !loadedLocal {
+			if repoRoot == nil {
+				break
+			}
+			group := strings.TrimSpace(interpolateMavenProps(strings.TrimSpace(curParent.GroupID), mergedProps, projectDir))
+			artifact := strings.TrimSpace(interpolateMavenProps(strings.TrimSpace(curParent.ArtifactID), mergedProps, projectDir))
+			version := strings.TrimSpace(interpolateMavenProps(strings.TrimSpace(curParent.Version), mergedProps, projectDir))
+			relPath, ok := mavenParentRepoRelPath(group, artifact, version)
+			if !ok {
+				break
+			}
+			data, readErr = readBoundedRootFile(repoRoot, relPath)
+			if readErr != nil {
+				break
+			}
+			curPOMInProject = false
+		}
+
+		parentPOM, parseErr := parseMavenPOM(data)
+		if parseErr != nil {
+			break
+		}
+		for k, v := range parentPOM.Properties.toMap() {
+			if _, exists := mergedProps[k]; !exists {
+				mergedProps[k] = v
+			}
+		}
+		pomChain = append(pomChain, parentPOM)
+
+		for _, candidatePOM := range pomChain {
+			if val, major := resolveCompilerPlugins(candidatePOM, mergedProps); major > 0 {
+				return val, major
+			}
+		}
+		if val, major := resolveStandardProps(mergedProps); major > 0 {
+			return val, major
+		}
+		curParent = parentPOM.Parent
+	}
+
+	return "", 0
+}
+
 func extractMavenDependencies(pom mavenPOMXML, props map[string]string, projectDir string) []JavaDependency {
 	return extractMavenDependencyList(pom.Dependencies.Dependency, props, projectDir)
 }
@@ -719,7 +920,108 @@ var (
 	gradleMainClassPattern  = regexp.MustCompile(`mainClass(?:Name)?(?:\.set)?[ \t]*(?:=|\()[ \t]*["']([^"']+)["']`)
 	gradleCustomTaskPattern = regexp.MustCompile(`(?m)^[ \t]*(?:tasks\.register(?:[ \t]*<[^>]+>)?[ \t]*\([ \t]*["']([A-Za-z0-9_-]+)["']|task[ \t]+([A-Za-z0-9_-]+)\b)`)
 	gradleWarPluginPattern  = regexp.MustCompile(`(?m)(?:id\s*\(?\s*["']war["']\s*\)?|apply\s+plugin\s*:\s*["']war["']|\bwar\s*\{)`)
+	gradleToolchainPattern  = regexp.MustCompile(`JavaLanguageVersion\.of\s*\(\s*["']?([0-9]+(?:\.[0-9]+)?)["']?\s*\)`)
+	gradleCompatPattern     = regexp.MustCompile(`(?m)^\s*(?:sourceCompatibility|targetCompatibility)(?:\s*=\s*|\s+)(?:JavaVersion\.VERSION_([0-9_]+)|["']?([0-9]+(?:\.[0-9]+)?)["']?)`)
+	gradleJvmTargetPattern  = regexp.MustCompile(`jvmTarget(?:\.set)?(?:\s*(?:=|\()\s*|\s+)(?:JvmTarget\.JVM_([0-9_]+)|["']([0-9]+(?:\.[0-9]+)?)["'])`)
 )
+
+func stripGradleComments(text string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	inSingle := false
+	inDouble := false
+	inBlock := false
+	for i := 0; i < len(text); i++ {
+		ch := text[i]
+		if inBlock {
+			if ch == '*' && i+1 < len(text) && text[i+1] == '/' {
+				inBlock = false
+				i++
+			} else if ch == '\n' {
+				b.WriteByte('\n')
+			}
+			continue
+		}
+		if inSingle {
+			b.WriteByte(ch)
+			if ch == '\\' && i+1 < len(text) {
+				i++
+				b.WriteByte(text[i])
+			} else if ch == '\'' || ch == '\n' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			b.WriteByte(ch)
+			if ch == '\\' && i+1 < len(text) {
+				i++
+				b.WriteByte(text[i])
+			} else if ch == '"' || ch == '\n' {
+				inDouble = false
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(text) {
+			if text[i+1] == '/' {
+				for i < len(text) && text[i] != '\n' {
+					i++
+				}
+				if i < len(text) && text[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				continue
+			}
+			if text[i+1] == '*' {
+				inBlock = true
+				i++
+				continue
+			}
+		}
+		if ch == '\'' {
+			inSingle = true
+		} else if ch == '"' {
+			inDouble = true
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func parseGradleTargetJavaVersion(text string) (string, int) {
+	cleaned := stripGradleComments(text)
+	normalize := func(raw string) (string, int) {
+		val := strings.ReplaceAll(strings.TrimSpace(raw), "_", ".")
+		if major := parseJavaMajorVersion(val); major >= 5 && major <= 99 {
+			return val, major
+		}
+		return "", 0
+	}
+	if m := gradleToolchainPattern.FindStringSubmatch(cleaned); len(m) > 1 {
+		if val, major := normalize(m[1]); major > 0 {
+			return val, major
+		}
+	}
+	if m := gradleCompatPattern.FindStringSubmatch(cleaned); len(m) > 2 {
+		raw := m[1]
+		if raw == "" {
+			raw = m[2]
+		}
+		if val, major := normalize(raw); major > 0 {
+			return val, major
+		}
+	}
+	if m := gradleJvmTargetPattern.FindStringSubmatch(cleaned); len(m) > 2 {
+		raw := m[1]
+		if raw == "" {
+			raw = m[2]
+		}
+		if val, major := normalize(raw); major > 0 {
+			return val, major
+		}
+	}
+	return "", 0
+}
 
 // InspectGradleProject parses Gradle settings and build scripts read-only without executing Groovy/Kotlin.
 func (f *Folder) InspectGradleProject() (*GradleProjectModel, error) {
@@ -786,6 +1088,10 @@ func (f *Folder) InspectGradleProject() (*GradleProjectModel, error) {
 			text := string(data)
 			if match := gradleMainClassPattern.FindStringSubmatch(text); match != nil {
 				model.MainClass = strings.TrimSpace(match[1])
+			}
+			if javaVer, javaMajor := parseGradleTargetJavaVersion(text); javaMajor > 0 {
+				model.TargetJavaVersion = javaVer
+				model.TargetJavaMajor = javaMajor
 			}
 			if gradleWarPluginPattern.MatchString(text) {
 				model.HasWarPlugin = true

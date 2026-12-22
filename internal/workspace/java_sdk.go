@@ -14,8 +14,36 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+type cachedJavaMajorEntry struct {
+	modTime time.Time
+	size    int64
+	major   int
+}
+
+var (
+	javaMajorCacheMu sync.RWMutex
+	javaMajorCache   = make(map[string]cachedJavaMajorEntry)
+)
+
+// ProjectJDKResolution describes a resolved project JDK along with target-version match status.
+type ProjectJDKResolution struct {
+	SDK         JavaSDK
+	TargetMajor int
+	ExactMatch  bool
+	Warning     string
+}
+
+// ProjectJavaTarget summarizes the Java major version declared by a project's build files
+// and/or .idea/misc.xml metadata.
+type ProjectJavaTarget struct {
+	TargetMajor      int
+	PreferredJDKName string
+	Source           string
+}
 
 // JavaSDK describes a validated JDK installation discovered on the host or configured by the user.
 type JavaSDK struct {
@@ -32,14 +60,15 @@ type JavaSDK struct {
 // JavaSDKDiscoveryOptions configures the locations scanned by DiscoverJavaSDKs.
 // Empty fields fall back to standard host defaults unless UseExplicitOnly is true.
 type JavaSDKDiscoveryOptions struct {
-	JavaHome        string
-	PathEnv         string
-	MacJVMsDir      string
-	SDKManDir       string
-	MiseDir         string
-	AsdfDir         string
-	ExtraHomes      []string
-	UseExplicitOnly bool
+	JavaHome         string
+	PathEnv          string
+	MacJVMsDir       string
+	PlatformJVMsDirs []string
+	SDKManDir        string
+	MiseDir          string
+	AsdfDir          string
+	ExtraHomes       []string
+	UseExplicitOnly  bool
 }
 
 // JavaLanguageServerHook holds the resolved JDK and workspace metadata that a
@@ -48,6 +77,64 @@ type JavaLanguageServerHook struct {
 	JDK         JavaSDK
 	ProjectRoot string
 	BuildSystem string
+}
+
+func defaultPlatformJVMsDirs(goos, userHome string, getenv func(string) string) []string {
+	var dirs []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir != "" && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	switch goos {
+	case "linux":
+		add("/usr/lib/jvm")
+		add("/usr/lib64/jvm")
+		add("/usr/java")
+		add("/opt/java")
+		add("/opt/jdk")
+	case "windows":
+		vendors := []string{
+			"Java",
+			"Eclipse Adoptium",
+			"AdoptOpenJDK",
+			"Amazon Corretto",
+			"Zulu",
+			"Microsoft",
+			"BellSoft",
+			"Semeru",
+			"SapMachine",
+			"GraalVM",
+			"OpenJDK",
+		}
+		var bases []string
+		pf := strings.TrimSpace(getenv("ProgramFiles"))
+		if pf == "" {
+			pf = `C:\Program Files`
+		}
+		bases = append(bases, pf)
+		if pf86 := strings.TrimSpace(getenv("ProgramFiles(x86)")); pf86 != "" && !strings.EqualFold(pf86, pf) {
+			bases = append(bases, pf86)
+		}
+		if localAppData := strings.TrimSpace(getenv("LOCALAPPDATA")); localAppData != "" {
+			bases = append(bases, localAppData+`\Programs`)
+		}
+		for _, base := range bases {
+			base = strings.TrimRight(base, `\/`)
+			for _, vendor := range vendors {
+				add(base + `\` + vendor)
+			}
+		}
+	}
+	if userHome != "" {
+		if goos == "windows" {
+			add(strings.TrimRight(userHome, `\/`) + `\.jdks`)
+		} else {
+			add(filepath.Join(userHome, ".jdks"))
+		}
+	}
+	return dirs
 }
 
 // DefaultJavaSDKDiscoveryOptions returns standard host discovery paths.
@@ -60,8 +147,9 @@ func DefaultJavaSDKDiscoveryOptions() JavaSDKDiscoveryOptions {
 		}
 	}
 	opts := JavaSDKDiscoveryOptions{
-		JavaHome: javaHome,
-		PathEnv:  EffectivePATH(os.Getenv("PATH")),
+		JavaHome:         javaHome,
+		PathEnv:          EffectivePATH(os.Getenv("PATH")),
+		PlatformJVMsDirs: defaultPlatformJVMsDirs(runtime.GOOS, userHome, os.Getenv),
 	}
 	if runtime.GOOS == "darwin" {
 		opts.MacJVMsDir = "/Library/Java/JavaVirtualMachines"
@@ -95,6 +183,9 @@ func DiscoverJavaSDKs(opts JavaSDKDiscoveryOptions) []JavaSDK {
 		}
 		if opts.MacJVMsDir == "" {
 			opts.MacJVMsDir = defaults.MacJVMsDir
+		}
+		if len(opts.PlatformJVMsDirs) == 0 {
+			opts.PlatformJVMsDirs = defaults.PlatformJVMsDirs
 		}
 		if opts.SDKManDir == "" {
 			opts.SDKManDir = defaults.SDKManDir
@@ -137,6 +228,36 @@ func DiscoverJavaSDKs(opts JavaSDKDiscoveryOptions) []JavaSDK {
 				}
 				home := filepath.Join(opts.MacJVMsDir, entry.Name(), "Contents", "Home")
 				add(home, "macOS")
+			}
+		}
+	}
+	platformSource := "System"
+	switch runtime.GOOS {
+	case "linux":
+		platformSource = "Linux"
+	case "windows":
+		platformSource = "Windows"
+	case "darwin":
+		platformSource = "macOS"
+	}
+	for _, jvmDir := range opts.PlatformJVMsDirs {
+		if strings.TrimSpace(jvmDir) == "" {
+			continue
+		}
+		entries, err := os.ReadDir(jvmDir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			full := filepath.Join(jvmDir, entry.Name())
+			info, statErr := os.Stat(full)
+			if statErr != nil || !info.IsDir() {
+				continue
+			}
+			if contentsHome := filepath.Join(full, "Contents", "Home"); dirExists(contentsHome) {
+				add(contentsHome, platformSource)
+			} else {
+				add(full, platformSource)
 			}
 		}
 	}
@@ -563,6 +684,67 @@ func formatJavaSDKName(vendor, version string, major int, home string) string {
 	return "JDK"
 }
 
+func isMacOSJavaShim(goos, resolved string) bool {
+	return goos == "darwin" && filepath.Clean(resolved) == "/usr/bin/java"
+}
+
+// DetectJavaMajorVersion returns the major version (e.g. 8, 11, 17, 21) for a java executable
+// path, caching successful (major > 0) results per canonical executable path and file metadata.
+func DetectJavaMajorVersion(javaBin string) int {
+	javaBin = strings.TrimSpace(javaBin)
+	if javaBin == "" {
+		return 0
+	}
+	resolved := javaBin
+	if !filepath.IsAbs(resolved) {
+		if looked, err := exec.LookPath(resolved); err == nil {
+			resolved = looked
+		}
+	}
+	if realPath, err := filepath.EvalSymlinks(resolved); err == nil {
+		resolved = realPath
+	}
+	resolved = filepath.Clean(resolved)
+	if isMacOSJavaShim(runtime.GOOS, resolved) {
+		return 0
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || info.IsDir() {
+		return 0
+	}
+
+	javaMajorCacheMu.RLock()
+	if cached, ok := javaMajorCache[resolved]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
+		javaMajorCacheMu.RUnlock()
+		return cached.major
+	}
+	javaMajorCacheMu.RUnlock()
+
+	major := 0
+	if filepath.Base(filepath.Dir(resolved)) == "bin" {
+		home := filepath.Dir(filepath.Dir(resolved))
+		if version, _ := readJavaReleaseFile(filepath.Join(home, "release")); version != "" {
+			major = parseJavaMajorVersion(version)
+		}
+	}
+	if major == 0 {
+		if version, _ := probeJavaVersion(resolved); version != "" {
+			major = parseJavaMajorVersion(version)
+		}
+	}
+
+	if major > 0 {
+		javaMajorCacheMu.Lock()
+		javaMajorCache[resolved] = cachedJavaMajorEntry{
+			modTime: info.ModTime(),
+			size:    info.Size(),
+			major:   major,
+		}
+		javaMajorCacheMu.Unlock()
+	}
+	return major
+}
+
 // ResolveProjectJDK returns the validated JDK from configuredHome if provided,
 // or the highest-version discovered JDK when configuredHome is empty.
 func ResolveProjectJDK(configuredHome string, opts JavaSDKDiscoveryOptions) (JavaSDK, error) {
@@ -574,4 +756,154 @@ func ResolveProjectJDK(configuredHome string, opts JavaSDKDiscoveryOptions) (Jav
 		return JavaSDK{}, errors.New("no valid Java SDK found")
 	}
 	return sdks[0], nil
+}
+
+// ResolveProjectJDKForTarget resolves the best JDK for a project targeting targetMajor:
+//  1. Explicit configuredHome always takes precedence.
+//  2. When targetMajor > 0, prefers an installed JDK with the exact same major version
+//     (matching preferredName tokens such as "corretto" when multiple candidates share the major)
+//     rather than letting a newer shell JAVA_HOME override it.
+//  3. When targetMajor > 0 and no matching JDK is installed, falls back cleanly and populates
+//     Warning with an actionable diagnostic message.
+func ResolveProjectJDKForTarget(configuredHome string, targetMajor int, preferredName string, opts JavaSDKDiscoveryOptions) (ProjectJDKResolution, error) {
+	if strings.TrimSpace(configuredHome) != "" {
+		sdk, err := ValidateJavaSDK(configuredHome)
+		if err != nil {
+			return ProjectJDKResolution{}, err
+		}
+		return ProjectJDKResolution{
+			SDK:         sdk,
+			TargetMajor: targetMajor,
+			ExactMatch:  targetMajor <= 0 || sdk.Major == targetMajor,
+		}, nil
+	}
+
+	sdks := DiscoverJavaSDKs(opts)
+	if len(sdks) == 0 {
+		return ProjectJDKResolution{}, errors.New("no valid Java SDK found")
+	}
+
+	if targetMajor > 0 {
+		var matches []JavaSDK
+		for _, sdk := range sdks {
+			if sdk.Major == targetMajor {
+				matches = append(matches, sdk)
+			}
+		}
+		if len(matches) > 0 {
+			chosen := pickPreferredJavaSDK(matches, preferredName)
+			return ProjectJDKResolution{
+				SDK:         chosen,
+				TargetMajor: targetMajor,
+				ExactMatch:  true,
+			}, nil
+		}
+		fallback := pickFallbackJavaSDK(sdks)
+		warn := fmt.Sprintf(
+			"Project targets Java %d, but no JDK %d installation was found; falling back to %s (%s). Install JDK %d or configure a project JDK in Settings > Languages & Frameworks > Java.",
+			targetMajor, targetMajor, fallback.Name, fallback.Home, targetMajor,
+		)
+		return ProjectJDKResolution{
+			SDK:         fallback,
+			TargetMajor: targetMajor,
+			ExactMatch:  false,
+			Warning:     warn,
+		}, nil
+	}
+
+	chosen := pickFallbackJavaSDK(sdks)
+	return ProjectJDKResolution{
+		SDK:        chosen,
+		ExactMatch: true,
+	}, nil
+}
+
+func pickPreferredJavaSDK(matches []JavaSDK, preferredName string) JavaSDK {
+	if len(matches) == 1 {
+		return matches[0]
+	}
+	if pref := strings.ToLower(strings.TrimSpace(preferredName)); pref != "" {
+		bestIdx := -1
+		bestScore := 0
+		tokens := strings.FieldsFunc(pref, func(r rune) bool {
+			return r == '-' || r == '_' || r == ' ' || r == '.'
+		})
+		for i, sdk := range matches {
+			score := 0
+			haystack := strings.ToLower(sdk.Name + " " + sdk.Vendor + " " + filepath.Base(sdk.Home))
+			for _, tok := range tokens {
+				if len(tok) < 2 || (tok[0] >= '0' && tok[0] <= '9') {
+					continue
+				}
+				if strings.Contains(haystack, tok) {
+					score += 2
+				}
+			}
+			if score > bestScore {
+				bestScore = score
+				bestIdx = i
+			}
+		}
+		if bestIdx >= 0 {
+			return matches[bestIdx]
+		}
+	}
+	for _, sdk := range matches {
+		if sdk.Source == "JAVA_HOME" {
+			return sdk
+		}
+	}
+	return matches[0]
+}
+
+func pickFallbackJavaSDK(sdks []JavaSDK) JavaSDK {
+	for _, sdk := range sdks {
+		if sdk.Source == "JAVA_HOME" {
+			return sdk
+		}
+	}
+	return sdks[0]
+}
+
+// DetectProjectJavaTarget inspects pom.xml, build.gradle(.kts), and .idea/misc.xml read-only
+// to determine the project's declared Java target major version and optional preferred JDK name.
+func (f *Folder) DetectProjectJavaTarget(localRepo string) ProjectJavaTarget {
+	if f == nil || f.Path == "" {
+		return ProjectJavaTarget{}
+	}
+	var target ProjectJavaTarget
+	if f.HasMavenProject() {
+		settings := MavenExecutionSettings{LocalRepository: localRepo}
+		actCtx := DefaultMavenProfileActivationContext(f.Path, "", "")
+		if model, err := f.InspectMavenProjectWithOptions(actCtx, settings); err == nil && model != nil && model.TargetJavaMajor > 0 {
+			target.TargetMajor = model.TargetJavaMajor
+			target.Source = "pom.xml"
+		}
+	}
+	if target.TargetMajor == 0 && f.HasGradleProject() {
+		if model, err := f.InspectGradleProject(); err == nil && model != nil && model.TargetJavaMajor > 0 {
+			target.TargetMajor = model.TargetJavaMajor
+			target.Source = "build.gradle"
+		}
+	}
+	if idea, ok := ReadIdeaProjectDefaults(f.Path); ok {
+		target.PreferredJDKName = idea.JDKName
+		if target.TargetMajor == 0 && idea.TargetJavaMajor > 0 {
+			target.TargetMajor = idea.TargetJavaMajor
+			target.Source = ".idea/misc.xml"
+		}
+	}
+	return target
+}
+
+// ResolveProjectJDKForTarget resolves the best JDK for this folder by combining configuredHome,
+// build-file/IDEA Java target detection, and host JDK discovery.
+func (f *Folder) ResolveProjectJDKForTarget(configuredHome, localRepo string) (ProjectJDKResolution, error) {
+	return f.ResolveProjectJDKForTargetWithOptions(configuredHome, localRepo, JavaSDKDiscoveryOptions{})
+}
+
+// ResolveProjectJDKForTargetWithOptions resolves the best JDK for this folder using custom discovery options.
+func (f *Folder) ResolveProjectJDKForTargetWithOptions(configuredHome, localRepo string, opts JavaSDKDiscoveryOptions) (ProjectJDKResolution, error) {
+	target := f.DetectProjectJavaTarget(localRepo)
+	return ResolveProjectJDKForTarget(configuredHome, target.TargetMajor, target.PreferredJDKName, opts)
 }

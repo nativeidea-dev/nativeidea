@@ -788,12 +788,20 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 						if choice, hasChoice := choices[prof.ID]; hasChoice {
 							return choice
 						}
-						return prof.ActiveByDefault || prof.Active
+						return prof.Active
 					}
 					isDefault := func() bool {
-						choices := w.mavenProfileChoices(rootPath)
-						_, hasChoice := choices[prof.ID]
-						return !hasChoice && prof.ActiveByDefault
+						prefs := w.effectiveMavenPreferences(rootPath)
+						choices := parseMavenProfileChoices(prefs.ProfileChoices)
+						if _, hasChoice := choices[prof.ID]; hasChoice {
+							return false
+						}
+						if len(choices) == 0 && strings.TrimSpace(prefs.ActiveProfiles) == "" {
+							if _, inIdea := parseIdeaProfilesToChoices(w.cachedIdeaMavenActiveProfiles(rootPath))[prof.ID]; inIdea {
+								return false
+							}
+						}
+						return prof.Active && prof.ActiveByDefault
 					}
 					return core.View{
 						Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),

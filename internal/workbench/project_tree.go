@@ -10,99 +10,99 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
-	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 type projectTree struct {
-	w                 *workbench
-	root              *workspace.Folder
-	canonical         string
-	trusted           *core.Signal[bool]
-	tools             context.Context
-	stopTools         context.CancelFunc
-	scopeContext      *core.Signal[workspace.ScopeContext]
-	scopeRequest      uint64
-	sdkRequest        uint64
-	scopeView         projectScopeView
-	scratchDir        string
-	scratchFiles      *core.Signal[[]base.TreeItem]
-	dirs              map[string]*workspace.Folder
-	compactAliases    map[string]string
-	reads             map[string]uint64
-	revision          *core.Signal[int]
-	selected          *core.Signal[string]
-	deploymentTargets *core.Signal[[]string]
-	expanded          *core.Signal[[]string]
-	ref               base.TreeRef
-	ctx               context.Context
-	cancel            context.CancelFunc
-	syncing           bool
-	resync            bool
-	navigation        *core.Signal[navigationHistory]
-	find              *findDock
-	usages            *findDock
-	documentation     *core.Signal[documentationHistory]
-	docPopup          *core.Signal[*documentationPopup]
-	hierarchy         *goHierarchies
-	duplicates        *projectDuplicates
-	docRequest        uint64
-	structure         *structureState
-	goService         *core.Signal[*goSession]
-	goLastErr         *core.Signal[string]
-	goSDKVersion      *core.Signal[string]
-	pythonSDK         *core.Signal[workspace.PythonInterpreter]
-	pythonSDKRequest  uint64
-	externalDirs      map[string]*workspace.Folder
-	jarEntries        map[string][]string
-	dartService       *core.Signal[*dartSession]
+	w                  *workbench
+	root               *workspace.Folder
+	canonical          string
+	trusted            *core.Signal[bool]
+	tools              context.Context
+	stopTools          context.CancelFunc
+	scopeContext       *core.Signal[workspace.ScopeContext]
+	scopeRequest       uint64
+	sdkRequest         uint64
+	scopeView          projectScopeView
+	scratchDir         string
+	scratchFiles       *core.Signal[[]base.TreeItem]
+	dirs               map[string]*workspace.Folder
+	compactAliases     map[string]string
+	reads              map[string]uint64
+	revision           *core.Signal[int]
+	selected           *core.Signal[string]
+	deploymentTargets  *core.Signal[[]string]
+	expanded           *core.Signal[[]string]
+	ref                base.TreeRef
+	ctx                context.Context
+	cancel             context.CancelFunc
+	syncing            bool
+	resync             bool
+	navigation         *core.Signal[navigationHistory]
+	find               *findDock
+	usages             *findDock
+	documentation      *core.Signal[documentationHistory]
+	docPopup           *core.Signal[*documentationPopup]
+	hierarchy          *goHierarchies
+	duplicates         *projectDuplicates
+	docRequest         uint64
+	structure          *structureState
+	goService          *core.Signal[*goSession]
+	goLastErr          *core.Signal[string]
+	goSDKVersion       *core.Signal[string]
+	pythonSDK          *core.Signal[workspace.PythonInterpreter]
+	pythonSDKRequest   uint64
+	externalDirs       map[string]*workspace.Folder
+	jarEntries         map[string][]string
+	dartService        *core.Signal[*dartSession]
 	dotnetModel        *core.Signal[workspace.DotnetWorkspaceModel]
 	dotnetAutoRestored bool
 	swiftModel         *core.Signal[workspace.SwiftWorkspaceModel]
 	lsp                *projectLSP
-	goRevision        uint64
-	problems          *goProblems
-	terminals         *projectTerminal
-	pythonConsole     *projectPythonConsole
-	plots             *projectPlots
-	jupyter           *projectJupyter
-	docks             *projectDocks
-	executions        *projectExecutions
-	debug             *projectDebug
-	git               *projectGit
-	svn               *projectSVN
-	todo              *projectTODO
-	coverage          *projectCoverage
-	notifications     *projectNotifications
-	remoteHost        *deploymentRemoteHost
-	remote            *remoteProjectSession
-	remotePorts       *core.Signal[[]remotePortEntry]
-	remoteResources   *remoteResourceMonitor
-	localHistory      workspace.LocalHistory
-	goCache           string
-	http              *httpWorkbench
-	endpoints         *projectEndpoints
-	profiler          *projectProfiler
-	services          *projectServices
-	graphql           *graphqlWorkbench
-	maven             *mavenToolState
-	gradle            *gradleToolState
-	frameworks        *projectFrameworks
-	cssVars           *core.Signal[map[string]workspace.CSSCustomProperty]
-	jsDepsState       workspace.JSDependencyState
-	jsDepsPrompted    string
-	refactorUndo      *core.Signal[*refactorPlan]
-	bookmarksRef      core.Ref
-	recentChanges     *core.Signal[[]navigationPlace]
-	replaceRun        *replacementRun
-	writing           map[string]chan struct{}
-	writeRevision     uint64
+	goRevision         uint64
+	problems           *goProblems
+	terminals          *projectTerminal
+	pythonConsole      *projectPythonConsole
+	plots              *projectPlots
+	jupyter            *projectJupyter
+	docks              *projectDocks
+	executions         *projectExecutions
+	debug              *projectDebug
+	git                *projectGit
+	svn                *projectSVN
+	todo               *projectTODO
+	coverage           *projectCoverage
+	notifications      *projectNotifications
+	remoteHost         *deploymentRemoteHost
+	remote             *remoteProjectSession
+	remotePorts        *core.Signal[[]remotePortEntry]
+	remoteResources    *remoteResourceMonitor
+	localHistory       workspace.LocalHistory
+	goCache            string
+	http               *httpWorkbench
+	endpoints          *projectEndpoints
+	profiler           *projectProfiler
+	services           *projectServices
+	graphql            *graphqlWorkbench
+	maven              *mavenToolState
+	gradle             *gradleToolState
+	frameworks         *projectFrameworks
+	cssVars            *core.Signal[map[string]workspace.CSSCustomProperty]
+	jsDepsState        workspace.JSDependencyState
+	jsDepsPrompted     string
+	refactorUndo       *core.Signal[*refactorPlan]
+	bookmarksRef       core.Ref
+	recentChanges      *core.Signal[[]navigationPlace]
+	replaceRun         *replacementRun
+	writing            map[string]chan struct{}
+	writeRevision      uint64
 
 	defaultRunConfigsValid     bool
 	defaultRunConfigsRevision  int
@@ -111,6 +111,17 @@ type projectTree struct {
 	defaultRunConfigsHasDotnet bool
 	defaultRunConfigsHasSwift  bool
 	defaultRunConfigsItems     []goRunConfig
+
+	javaRunTargets        *core.Signal[[]workspace.JavaRunTarget]
+	javaRunTargetsStarted bool
+	javaRunTargetsRev     int
+	javaRunTargetsReq     uint64
+	javaRunTargetsCancel  context.CancelFunc
+
+	ideaMavenProfilesValid bool
+	ideaMavenProfilesRev   int
+	ideaMavenProfilesModel *workspace.MavenProjectModel
+	ideaMavenProfiles      string
 
 	pythonProjectCachedRev int
 	pythonProjectCachedVal bool
@@ -247,27 +258,28 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		executions: newProjectExecutions(w.cx), debug: newProjectDebug(w.cx), git: newProjectGit(w.cx, canonical, func() bool {
 			return w.commitPreferences.Get().enabled(root.Path, commitIncludeChanges)
 		}),
-		svn: newProjectSVN(w.cx, canonical),
+		svn:  newProjectSVN(w.cx, canonical),
 		todo: newProjectTODO(w.cx, canonical), coverage: newCoverage(w.cx), notifications: newProjectNotifications(w.cx), remoteHost: newDeploymentRemoteHost(w.cx),
-		remotePorts: core.NewSignalFunc(w.cx, []remotePortEntry(nil), func(a, b []remotePortEntry) bool { return slices.Equal(a, b) }),
+		remotePorts:     core.NewSignalFunc(w.cx, []remotePortEntry(nil), func(a, b []remotePortEntry) bool { return slices.Equal(a, b) }),
 		remoteResources: newRemoteResourceMonitor(w.cx),
-		localHistory:  workspace.NewLocalHistory(w.cx.DataDir(), canonical),
-		goCache:       w.goCache,
-		http:          newHTTPWorkbench(w.cx, root.Path),
-		endpoints:     newProjectEndpoints(w.cx),
-		profiler:      newProjectProfiler(w.cx),
-		services:      newProjectServices(w.cx),
-		graphql:       newGraphQLWorkbench(w.cx),
-		maven:         newMavenToolState(w.cx),
-		gradle:        newGradleToolState(w.cx),
-		frameworks:    newProjectFrameworks(w.cx),
-		cssVars:       core.NewSignalFunc(w.cx, map[string]workspace.CSSCustomProperty{}, nil),
-		refactorUndo:  core.NewSignal(w.cx, (*refactorPlan)(nil)),
-		recentChanges: core.NewSignalFunc(w.cx, []navigationPlace(nil), nil),
-		jvmLayout:     core.NewSignalFunc(w.cx, workspace.JVMProjectLayout{}, workspace.JVMProjectLayout.Equal),
-		jvmFiles:      make(map[string]jvmFileCacheEntry),
-		jvmPending:    make(map[string]bool),
-		jvmRev:        core.NewSignal(w.cx, 0)}
+		localHistory:    workspace.NewLocalHistory(w.cx.DataDir(), canonical),
+		goCache:         w.goCache,
+		http:            newHTTPWorkbench(w.cx, root.Path),
+		endpoints:       newProjectEndpoints(w.cx),
+		profiler:        newProjectProfiler(w.cx),
+		services:        newProjectServices(w.cx),
+		graphql:         newGraphQLWorkbench(w.cx),
+		maven:           newMavenToolState(w.cx),
+		gradle:          newGradleToolState(w.cx),
+		frameworks:      newProjectFrameworks(w.cx),
+		cssVars:         core.NewSignalFunc(w.cx, map[string]workspace.CSSCustomProperty{}, nil),
+		refactorUndo:    core.NewSignal(w.cx, (*refactorPlan)(nil)),
+		recentChanges:   core.NewSignalFunc(w.cx, []navigationPlace(nil), nil),
+		javaRunTargets:  core.NewSignalFunc(w.cx, []workspace.JavaRunTarget(nil), slices.Equal[[]workspace.JavaRunTarget]),
+		jvmLayout:       core.NewSignalFunc(w.cx, workspace.JVMProjectLayout{}, workspace.JVMProjectLayout.Equal),
+		jvmFiles:        make(map[string]jvmFileCacheEntry),
+		jvmPending:      make(map[string]bool),
+		jvmRev:          core.NewSignal(w.cx, 0)}
 	tree.lsp = newProjectLSP(w.cx, ctx, func(uri string, merged []lsp.Diagnostic) {
 		w.handleLSPMergedDiagnostics(tree, uri, merged)
 	})
