@@ -33,6 +33,9 @@ type gitRemoteDialog struct {
 	repo         *core.Signal[*workspace.Folder]
 	edit         *core.Signal[*workspace.GitRemote]
 	state        *core.Signal[*workspace.GitRemoteState]
+	stateLoading *core.Signal[bool]
+	stateRefresh *core.Signal[uint64]
+	reviewEpoch  *core.Signal[uint64]
 	rejection    *core.Signal[*workspace.GitRemoteRejectionError]
 	savedStash   *core.Signal[*workspace.GitUpdateStashError]
 	pushTitle    *core.Signal[string]
@@ -75,6 +78,9 @@ func (w *workbench) showGitRemoteDialog(kind string) {
 		repo:         core.NewSignal(w.cx, tree.root),
 		edit:         core.NewSignal(w.cx, (*workspace.GitRemote)(nil)),
 		state:        core.NewSignal(w.cx, (*workspace.GitRemoteState)(nil)),
+		stateLoading: core.NewSignal(w.cx, true),
+		stateRefresh: core.NewSignal(w.cx, ^uint64(0)),
+		reviewEpoch:  core.NewSignal(w.cx, uint64(0)),
 		rejection:    core.NewSignal(w.cx, (*workspace.GitRemoteRejectionError)(nil)),
 		savedStash:   core.NewSignal(w.cx, (*workspace.GitUpdateStashError)(nil)),
 		pushTitle:    core.NewSignal(w.cx, ""),
@@ -84,6 +90,14 @@ func (w *workbench) showGitRemoteDialog(kind string) {
 
 func (d *gitRemoteDialog) disabled() bool {
 	return d.tree.git.busy.Get() || !d.tree.trusted.Get()
+}
+
+func (d *gitRemoteDialog) stateStale() bool {
+	return d.stateLoading.Get() || d.stateRefresh.Get() != d.tree.git.refresh.Get()
+}
+
+func (d *gitRemoteDialog) invalidateReview() {
+	d.reviewEpoch.Update(func(n uint64) uint64 { return n + 1 })
 }
 
 func (w *workbench) fetchGitRemotes(tree *projectTree, repo *workspace.Folder, remote *workspace.GitRemote) {
@@ -123,6 +137,7 @@ func (w *workbench) fetchGitRemotes(tree *projectTree, repo *workspace.Folder, r
 		case err == nil:
 			if w.remoteDialog != nil && w.remoteDialog.tree == tree {
 				w.remoteDialog.rejection.Set(nil)
+				w.remoteDialog.invalidateReview()
 			}
 			w.notify(tree, icons.Info, tr.GitFetched(), "")
 		case errors.Is(err, context.Canceled):
@@ -227,11 +242,12 @@ func (w *workbench) gitRemoteBody(cx *core.Scope, d *gitRemoteDialog, close func
 	g := d.tree.git
 	roots := core.NewMemoFunc(cx, func() []workspace.GitRoot { return gitEffectiveRoots(d.tree) }, slices.Equal)
 	cx.Effect(func() {
-		g.refresh.Get()
+		rev := g.refresh.Get()
 		rel := d.selectedRoot.Get()
 		if d.disabled() {
 			return
 		}
+		d.stateLoading.Set(true)
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		go func() {
@@ -245,12 +261,18 @@ func (w *workbench) gitRemoteBody(cx *core.Scope, d *gitRemoteDialog, close func
 					return
 				}
 				if err != nil {
-					g.errorMessage.Set(w.gitError(err))
+					cx.Batch(func() {
+						d.stateRefresh.Set(rev)
+						d.stateLoading.Set(false)
+						g.errorMessage.Set(w.gitError(err))
+					})
 					return
 				}
 				cx.Batch(func() {
 					d.repo.Set(folder)
 					d.state.Set(&state)
+					d.stateRefresh.Set(rev)
+					d.stateLoading.Set(false)
 				})
 			})
 		}()
@@ -274,6 +296,7 @@ func (w *workbench) gitRemoteBody(cx *core.Scope, d *gitRemoteDialog, close func
 						cx.Batch(func() {
 							d.selectedRoot.Set(rel)
 							d.state.Set(nil)
+							d.invalidateReview()
 							d.rejection.Set(nil)
 							d.savedStash.Set(nil)
 							g.errorMessage.Set("")
@@ -523,6 +546,7 @@ func (w *workbench) editGitRemote(d *gitRemoteDialog, before, after workspace.Gi
 		func(err error) {
 			if err == nil {
 				d.edit.Set(nil)
+				d.invalidateReview()
 			}
 		})
 }

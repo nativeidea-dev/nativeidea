@@ -75,6 +75,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 	runHooks := core.NewSignal(cx, true)
 	detail := core.NewSignal(cx, "")
 	review := core.NewSignalFunc(cx, (*workspace.GitPushReview)(nil), gitPushReviewsEqual)
+	reviewLoading := core.NewSignal(cx, false)
 	source := core.NewMemo(cx, func() workspace.GitRef {
 		if state := d.state.Get(); state != nil {
 			name := d.source.Name
@@ -125,28 +126,40 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 			})
 		}()
 	})
+	lastEpoch := core.Untracked(cx, d.reviewEpoch.Get)
 	cx.Effect(func() {
 		r, src, t := remote.Get(), source.Get(), strings.TrimSpace(target.Get())
 		state := d.state.Get()
 		repo := d.currentRepo()
-		if state == nil || d.disabled() {
+		stale := d.stateStale()
+		epoch := d.reviewEpoch.Get()
+		if epoch != lastEpoch {
+			lastEpoch = epoch
+			review.Set(nil)
+		}
+		if state == nil || d.disabled() || stale {
+			reviewLoading.Set(false)
 			return
 		}
 		detail.Set("")
 		switch {
 		case src.Name == "":
 			review.Set(nil)
+			reviewLoading.Set(false)
 			detail.Set(tr.GitPushNeedsBranch())
 		case r.Name == "":
 			review.Set(nil)
+			reviewLoading.Set(false)
 			detail.Set(tr.GitPullNoRemotes())
 		case !workspace.ValidGitBranchName(t):
 			review.Set(nil)
+			reviewLoading.Set(false)
 			detail.Set(tr.GitPushInvalidTarget())
 		default:
 			if cur := review.GetUntracked(); cur == nil || cur.Remote != r || cur.Source != src || cur.Target != t {
 				review.Set(nil)
 			}
+			reviewLoading.Set(true)
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
 			go func() {
@@ -165,12 +178,14 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 					if err != nil {
 						cx.Batch(func() {
 							review.Set(nil)
+							reviewLoading.Set(false)
 							detail.Set(w.gitError(err))
 						})
 						return
 					}
 					cx.Batch(func() {
 						review.Set(&data)
+						reviewLoading.Set(false)
 						if !upstreamTouched.Get() {
 							upstream.Set(data.UpstreamRemote == "")
 						}
@@ -183,10 +198,13 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 		data := review.Get()
 		return data != nil && data.ForceAllowed
 	}
+	canRun := func() bool {
+		return !d.disabled() && !d.stateStale() && !reviewLoading.Get() && review.Get() != nil
+	}
 	run := func() {
 		data := review.Get()
-		if data == nil || data.Target != strings.TrimSpace(target.Get()) || data.Remote != remote.Get() ||
-			data.Source != source.Get() || d.disabled() {
+		if !canRun() || data == nil || data.Target != strings.TrimSpace(target.Get()) || data.Remote != remote.Get() ||
+			data.Source != source.Get() {
 			return
 		}
 		repo := d.currentRepo()
@@ -202,7 +220,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 			NoVerify:       hasPrePushHook.Get() && !runHooks.Get(),
 		}
 		push := func() {
-			if d.disabled() || w.project.Get() != d.tree || w.remoteDialog != d || review.Get() != data {
+			if !canRun() || w.project.Get() != d.tree || w.remoteDialog != d || review.Get() != data {
 				return
 			}
 			d.rejection.Set(nil)
@@ -326,7 +344,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 		w.gitPushReviewView(cx, d, review),
 		core.View{TestID: "git-push.footer", Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, Padding: core.Edges{Top: 2}}), Children: []core.Node{
 			ui.Checkbox{TestID: "git-push.force", Text: tr.GitPushForceWithLease(), Checked: force.Get, OnChange: force.Set,
-				Disabled: func() bool { return d.disabled() || !canForce() }},
+				Disabled: func() bool { return !canRun() || !canForce() }},
 			core.Show{When: hasPrePushHook.Get, Then: func(*core.Scope) core.Node {
 				return ui.Checkbox{TestID: "git-push.run-hooks", Text: tr.GitCommitRunHooks(), Checked: runHooks.Get, OnChange: runHooks.Set, Disabled: d.disabled}
 			}},
@@ -355,7 +373,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 					}
 					return tr.GitPushButton()
 				}, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, Style: core.Style{MinWidth: core.Pt(64)},
-					Disabled: func() bool { return d.disabled() || review.Get() == nil }, OnPress: run},
+					Disabled: func() bool { return !canRun() }, OnPress: run},
 				ui.Button{TestID: "git-push.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline, Size: ui.SizeSmall,
 					Style: core.Style{MinWidth: core.Pt(64)}, Disabled: d.tree.git.busy.Get, OnPress: close},
 			}},
@@ -486,6 +504,7 @@ func (w *workbench) recoverRejectedPushPull(d *gitRemoteDialog, remote workspace
 		}
 		d.rejection.Set(nil)
 		d.savedStash.Set(nil)
+		d.invalidateReview()
 		w.gitCancellableMutation(tree, tr.GitPullRunning(remote.Name+"/"+branch), func(ctx context.Context) error {
 			return repo.GitPullWithOptions(ctx, *state, remote, branch, workspace.GitPullOptions{Flags: flags})
 		}, func(err error) {

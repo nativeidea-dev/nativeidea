@@ -261,7 +261,7 @@ func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, cont
 		TestID: "commit.toolbar",
 		Role:   core.RoleToolbar,
 		Label:  tr.GitChanges(),
-		Style:  row.Merge(core.Style{MinHeight: core.Pt(32), Padding: core.Symmetric(2, 6), Gap: 8, Wrap: core.Wrap, FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(2, 6), Gap: 8, Wrap: core.Wrap, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			core.View{
 				Style: row.Merge(core.Style{Gap: 2, Wrap: core.Wrap}),
@@ -290,44 +290,51 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 	g, tr := tree.git, locales.For(cx)
 	var controls gitLocalChangesControls
 	changesTree := w.gitChangesTree(cx, tree, true, &controls)
-	mainPane := core.View{Style: fill, Children: []core.Node{
-		w.commitChangesToolbar(cx, tree, &controls),
-		changesTree,
-		core.View{
-			TestID: "commit.composer",
-			Style:  core.Style{Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink},
-			StyleFunc: func() core.Style {
-				return core.Style{BorderColor: role(cx, "line")()}
-			},
-			Children: []core.Node{
-				w.commitMessageHeaderBar(cx, tree, &g.messageRef, true),
-				w.commitMessageField(cx, tree, &g.messageRef, true),
-				core.Show{When: func() bool { return g.errorMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}}, Children: []core.Node{
-						notice(cx, "commit-error", g.errorMessage),
-					}}
-				}},
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					if !g.commitChecking.Get() && w.currentCommitFeedback(tree) == nil {
-						return nil
-					}
-					return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}}, Children: []core.Node{
-						w.commitCheckSummary(cx, tree),
-					}}
-				}),
-				core.View{
-					TestID: "commit.actions",
-					Style:  row.Merge(core.Style{Gap: 8, Padding: core.Edges{Top: 8, Left: 10, Right: 6, Bottom: 10}}),
-					Children: []core.Node{
-						w.commitButton(cx, tree),
-						w.commitPushButton(cx, tree),
-						core.View{Style: fill},
-						w.commitOptionsView(cx, tree),
+	compactComposer := core.NewSignal(cx, false)
+	mainPane := core.View{
+		Style: fill,
+		OnLayout: func(b core.Bounds) {
+			compactComposer.Set(b.Size.Height > 0 && b.Size.Height < 300)
+		},
+		Children: []core.Node{
+			w.commitChangesToolbar(cx, tree, &controls),
+			changesTree,
+			core.View{
+				TestID: "commit.composer",
+				Style:  core.Style{Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					return core.Style{BorderColor: role(cx, "line")()}
+				},
+				Children: []core.Node{
+					w.commitMessageHeaderBar(cx, tree, &g.messageRef, true),
+					w.commitMessageField(cx, tree, &g.messageRef, true, compactComposer.Get),
+					core.Show{When: func() bool { return g.errorMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+						return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}}, Children: []core.Node{
+							notice(cx, "commit-error", g.errorMessage),
+						}}
+					}},
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						if !g.commitChecking.Get() && w.currentCommitFeedback(tree) == nil {
+							return nil
+						}
+						return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}}, Children: []core.Node{
+							w.commitCheckSummary(cx, tree),
+						}}
+					}),
+					core.View{
+						TestID: "commit.actions",
+						Style:  row.Merge(core.Style{Gap: 8, Padding: core.Edges{Top: 6, Left: 10, Right: 6, Bottom: 8}}),
+						Children: []core.Node{
+							w.commitButton(cx, tree),
+							w.commitPushButton(cx, tree),
+							core.View{Style: fill},
+							w.commitOptionsView(cx, tree),
+						},
 					},
 				},
 			},
 		},
-	}}
+	}
 	return base.ResizablePanelGroup{
 		TestID:          "commit-preview-split",
 		Axis:            base.Vertical,
