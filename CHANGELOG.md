@@ -5,6 +5,29 @@ All notable changes to NativeIDEA are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-22
+
+### Added / 新增
+
+- **VCS Operations Popup, Multi-File Rollback Dialog & Full Git Menus / VCS 操作弹窗、多文件 Rollback 弹窗与完整 Git 菜单**: Added the numbered-shortcut VCS Operations Popup (`Ctrl+V` / `` Alt+` ``) and `Create Git Repository`, a multi-file Rollback Changes review dialog with checkbox selection, expanded top-level `Git` menu and context `Git` submenus across the project tree, editor, tabs, and Commit tree, and registered high-frequency VCS shortcuts ([Issue #20](https://github.com/nativeidea-dev/nativeidea/issues/20), [PR #26](https://github.com/nativeidea-dev/nativeidea/pull/26)).
+  新增带数字快捷键的 VCS Operations Popup（`Ctrl+V` / `` Alt+` ``）与 `Create Git Repository`；新增支持多文件勾选审查的 Rollback Changes 弹窗；补全顶部 `Git` 菜单及项目树、编辑器、标签页与 Commit 树右键 `Git` 子菜单，并补齐高频 VCS 快捷键注册（Issue #20、PR #26）。
+
+### Changed / 改进
+
+- **Diagnostic Wavy Underline Rendering / 诊断波浪线视觉优化**: Refined diagnostic wavy underline stroke width (`0.75pt`) and baseline offset (`1.5pt`) across the editor and diagnostics list, paired with upstream NSGo zigzag polyline enhancements (`nsgo-dev/nsgo#5333`) ([Issue #23](https://github.com/nativeidea-dev/nativeidea/issues/23), [PR #24](https://github.com/nativeidea-dev/nativeidea/pull/24)).
+  优化编辑器与诊断列表波浪线线宽（`0.75pt`）与基线偏移（`1.5pt`），配合上游 NSGo 锯齿折线增强（`nsgo-dev/nsgo#5333`）提升可读性（Issue #23、PR #24）。
+
+### Fixed / 修复
+
+- **Commit Message Selection Highlight & Commit/Push UI / 修复 Commit 消息框选区高亮与 Commit/Push 界面对齐**: Fixed invisible text selection highlighting in the Commit message field under dark themes and removed the extra blue focus border at the bottom; aligned the Commit toolbar's 9 left-aligned icons and polished the Push Commits dialog visuals and copy ([Issue #19](https://github.com/nativeidea-dev/nativeidea/issues/19), [PR #21](https://github.com/nativeidea-dev/nativeidea/pull/21)).
+  修复暗色主题下 Commit 消息框选区高亮不可见与底部多余蓝色聚焦边框；对齐 Commit 工具栏 9 图标左对齐布局，并优化 Push Commits 弹窗视觉与文案（Issue #19、PR #21）。
+- **Java 8, Maven & Spring Boot Compatibility / 全面修复 Java 8 / Maven / Spring Boot 项目兼容性**: Fixed build, launch, discovery, and debugging compatibility for Java 8, Maven, and Spring Boot projects—disabling `@argfile` for JDK <= 8 in favor of `-cp` / Classpath Manifest JAR, automatically resolving target Java versions from `pom.xml`/Gradle to match a same-major JDK, reading `.idea/misc.xml` JDK and default Maven Profile configuration read-only, introducing profile-aware classpath cache keys and resource overrides, raising main-class discovery limits for large projects, wiring Maven Build/Test delegation, and adding Java DAP pre-build preparation and `vmArgs` forwarding ([Issue #22](https://github.com/nativeidea-dev/nativeidea/issues/22), [PR #25](https://github.com/nativeidea-dev/nativeidea/pull/25)).
+  全面修复 Java 8 / Maven / Spring Boot 项目构建、启动、发现与调试兼容性：JDK <= 8 禁用 `@argfile` 改用 `-cp` / Classpath Manifest JAR，自动解析 `pom.xml`/Gradle 目标 Java 版本并匹配同大版本 JDK，只读参考 `.idea/misc.xml` JDK 与 Maven Profile 默认配置，引入 Profile 感知 Classpath 缓存键与资源覆写，放宽大项目主类发现上限，接线 Maven Build/Test 委托并补齐 Java DAP 调试预处理与 `vmArgs` 透传（Issue #22、PR #25）。
+- **Git Push Shortcut Routing & Multi-Root Repository Sync / 修复 Git Push 快捷键路由与多根仓库同步**: Fixed `Cmd+Shift+K` / `Ctrl+Shift+K` while focused in the editor to dispatch Git Push according to the active keymap instead of deleting a line; fixed editor tab Git status coloring across multi-root repositories and added silent multi-root `Update Project` support ([Issue #20](https://github.com/nativeidea-dev/nativeidea/issues/20), [PR #26](https://github.com/nativeidea-dev/nativeidea/pull/26)).
+  修复编辑器聚焦下 `Cmd+Shift+K` / `Ctrl+Shift+K` 按激活 Keymap 正确触发 Git Push 而非删行；修复多根仓库标签页 Git 着色并支持静默多根 Update Project（Issue #20、PR #26）。
+- **Commit Validation Border, Push Recovery Refresh & Compact Changelist Layout / 修复 Commit 校验边框、Push 恢复刷新与紧凑布局**: Fixed empty commit message validation border rendering, invalidated stale Push dialog review state after rejected-push rebase recovery, and tightened Commit pane layout sizing so changelist items remain visible in constrained panes ([Issue #27](https://github.com/nativeidea-dev/nativeidea/issues/27), [PR #28](https://github.com/nativeidea-dev/nativeidea/pull/28)).
+  修复 Commit 空消息校验错误边框显示、Push 拒绝经 rebase 恢复后的旧审查状态刷新问题，以及紧凑视图下 Commit 变更列表项的布局可见性（Issue #27、PR #28）。
+
 ## [0.1.1] - 2026-12-22
 
 ### Added / 新增
@@ -45,5 +68,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release of NativeIDEA, a native desktop IDE built with Go and NSGo, featuring an in-process Go backend, multi-platform release packaging (macOS, Windows, Linux), and NSGo native auto-updater support.
   NativeIDEA 首个公开版本发布：基于 Go 与 NSGo 构建的原生桌面 IDE，内置进程内 Go 后端，支持 macOS / Windows / Linux 多平台构建分发与 NSGo 原生自动更新。
 
+[0.1.2]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.0
