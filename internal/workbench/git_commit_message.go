@@ -264,7 +264,7 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 		TestID: "commit.message.bar",
 		Role:   core.RoleToolbar,
 		Label:  tr.CommitMessage(),
-		Style:  row.Merge(core.Style{MinHeight: core.Pt(32), Padding: core.Edges{Top: 2, Right: 6, Bottom: 2, Left: 12}, Gap: 4, FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Edges{Top: 2, Right: 6, Bottom: 2, Left: 12}, Gap: 4, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			amendCheck,
 			amendDropdown,
@@ -289,7 +289,7 @@ func commitMessageSelectionColor(cx *core.Scope) core.Color {
 	return c
 }
 
-func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool) core.Node {
+func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool, compact func() bool) core.Node {
 	tr, g := locales.For(cx), tree.git
 	path := tree.root.Path
 	state := func() commitPreferences { return w.commitPreferences.Get() }
@@ -356,7 +356,6 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 			Ref: ref, TestID: "commit.message", LabelFunc: tr.CommitMessage, PlaceholderFunc: tr.CommitMessage,
 			Multiline: true, Value: message,
 			Style: core.Style{
-				Height:            core.Pt(80),
 				MinHeight:         core.Pt(56),
 				Padding:           core.Symmetric(8, 10),
 				TextAlignVertical: core.TextAlignVerticalTop,
@@ -364,7 +363,12 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 			StyleFunc: func() core.Style {
 				current := font()
 				colors := ui.ColorsOf(cx)
+				height := core.Points(80)
+				if compact != nil && compact() {
+					height = 56
+				}
 				return core.Style{
+					Height:           core.Pt(height),
 					FontFamily:       current.Family,
 					FontSize:         current.Size,
 					FontWeight:       current.Weight,

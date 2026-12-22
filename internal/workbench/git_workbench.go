@@ -419,6 +419,9 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 						g.head.Set(nil)
 					} else {
 						g.head.Set(&head)
+						if g.errorMessage.Get() == locales.For(cx).NoGitRepository() {
+							g.errorMessage.Set("")
+						}
 					}
 					if headErr == nil || g.conflicts.Get().repo == nil || g.conflicts.Get().repo == tree.root {
 						g.conflicts.Set(gitOperationState{repo: tree.root, context: conflicts.GitConflictContext, unresolved: len(conflicts.Files), resolved: len(conflicts.Resolved)})

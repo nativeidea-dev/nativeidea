@@ -411,6 +411,7 @@ func TestCommitMessageSelectionHighlightAndFocusBorders(t *testing.T) {
 	app.Key("mod+k")
 	app.WaitFor("id:commit-tool-window", uiWait)
 	app.WaitFor("id:commit.message", uiWait)
+	app.WaitFor("id:commit-changes >> text:sample.txt", uiWait)
 
 	// Unfocused frameless commit message frame shows only Top:1 separator, no bottom border.
 	app.Focus("id:commit.refresh")
@@ -459,9 +460,18 @@ func TestCommitMessageSelectionHighlightAndFocusBorders(t *testing.T) {
 	app.Clear("id:commit.message")
 	app.Press("id:commit.apply")
 	app.WaitFor("id:commit-error", uiWait)
+	if got := app.Find("id:commit-error").Text; got != "Specify commit message" {
+		t.Fatalf("commit-error text = %q, want %q", got, "Specify commit message")
+	}
 	errFrame := app.Find("id:commit.message.frame")
 	if errFrame.Style.BorderWidth != 1 {
 		t.Fatalf("error commit.message.frame BorderWidth = %v (Borders=%+v), want 1", errFrame.Style.BorderWidth, errFrame.Style.Borders)
+	}
+	app.Type("id:commit.message", "valid commit message")
+	app.WaitForGone("id:commit-error", uiWait)
+	clearedFrame := app.Find("id:commit.message.frame")
+	if clearedFrame.Style.BorderWidth != 0 || clearedFrame.Style.Borders.Top != 1 || clearedFrame.Style.Borders.Bottom != 0 {
+		t.Fatalf("cleared commit.message.frame BorderWidth = %v (Borders=%+v), want 0 with Top:1", clearedFrame.Style.BorderWidth, clearedFrame.Style.Borders)
 	}
 	_ = wb
 }
