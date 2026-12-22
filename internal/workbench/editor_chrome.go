@@ -90,7 +90,7 @@ func (w *workbench) documentEditorStyles(cx *core.Scope, b *buffer, size, number
 		DiagnosticWarning:  w.inspectionTextStyle(cx, "diagnosticWarning", editorLanguage(b.fileType)),
 		DiagnosticInfo: core.Style{
 			TextDecoration: core.TextDecorationUnderline, TextDecorationStyle: core.DecorationDotted,
-			TextDecorationColor: p.TextMuted.Faded(.8), TextUnderlineOffset: core.Pt(3),
+			TextDecorationColor: p.TextMuted.Faded(.8), TextUnderlineOffset: core.Pt(diagnosticUnderlineOffset),
 		},
 		DiagnosticHint: core.Style{TextDecoration: core.TextDecorationNone},
 	}

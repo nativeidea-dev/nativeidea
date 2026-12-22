@@ -275,7 +275,13 @@ func (w *workbench) buildResultRow(cx *core.Scope, session *goExecution, entry b
 		}
 	} else if entry.Folder {
 		icon = w.fileIconView(cx, "", func() string { return msg.Path }, 16, nil)
-		style = core.Style{TextDecoration: core.TextDecorationUnderline, TextDecorationStyle: core.DecorationWavy, TextDecorationColor: role(cx, "danger")()}
+		style = core.Style{
+			TextDecoration:          core.TextDecorationUnderline,
+			TextDecorationStyle:     core.DecorationWavy,
+			TextDecorationColor:     role(cx, "danger")(),
+			TextDecorationThickness: core.Pt(diagnosticWavyThickness),
+			TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),
+		}
 		dir := filepath.Dir(msg.Path)
 		detail = buildErrorCount(tr, count)
 		if dir != "." {

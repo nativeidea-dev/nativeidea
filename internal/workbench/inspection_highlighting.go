@@ -11,13 +11,19 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
+const (
+	diagnosticWavyThickness   core.Points = 0.75
+	diagnosticUnderlineOffset core.Points = 1.5
+)
+
 func (w *workbench) inspectionTextStyle(cx *core.Scope, role, language string) core.Style {
 	colors := cx.Palette().Colors
 	style := core.Style{
-		TextDecoration:      core.TextDecorationUnderline,
-		TextDecorationStyle: core.DecorationWavy,
-		TextDecorationColor: colors[role],
-		TextUnderlineOffset: core.Pt(3),
+		TextDecoration:          core.TextDecorationUnderline,
+		TextDecorationStyle:     core.DecorationWavy,
+		TextDecorationColor:     colors[role],
+		TextDecorationThickness: core.Pt(diagnosticWavyThickness),
+		TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),
 	}
 	if role == "diagnosticWarning" {
 		style.Background = colors["diagnosticWarningBackground"]

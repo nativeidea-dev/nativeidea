@@ -222,7 +222,8 @@ func (w *workbench) problemFileRow(cx *core.Scope, entry base.TreeEntry, treeRow
 			s.TextDecoration = core.TextDecorationUnderline
 			s.TextDecorationStyle = core.DecorationWavy
 			s.TextDecorationColor = role(cx, "danger")()
-			s.TextUnderlineOffset = core.Pt(2)
+			s.TextDecorationThickness = core.Pt(diagnosticWavyThickness)
+			s.TextUnderlineOffset = core.Pt(diagnosticUnderlineOffset)
 		}
 		return s
 	}}
