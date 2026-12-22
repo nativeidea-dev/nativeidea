@@ -568,9 +568,11 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 					if cx.Env().OS() == core.OSMacOS {
 						shiftK = "mod+shift+k"
 					}
-					cx.OnKeyWith(shiftK, core.KeyOptions{When: core.KeyAlways}, func() {
-						w.runEditorMappedShortcut(shiftK)
-					})
+					if !w.hasMultiStrokePrefix(shiftK) {
+						cx.OnKeyWith(shiftK, core.KeyOptions{When: core.KeyAlways}, func() {
+							w.runEditorMappedShortcut(shiftK)
+						})
+					}
 				})
 				cx.OnKeyWith("shift+tab", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() {
 					if !w.liveTemplateTab(b, true) {

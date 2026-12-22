@@ -713,7 +713,7 @@ func (w *workbench) projectEntryMenu(tr locales.Messages, tree *projectTree, pat
 		withIcon(w.menuAction(tr, renameEntryID), icons.Edit),
 		withIcon(w.menuAction(tr, trashEntryID), icons.Delete),
 	}
-	if w.gitRepositoryRequired(tr) == "" {
+	if w.gitAnyRepositoryRequired(tr) == "" {
 		items = append(items, desktop.MenuItem{Separator: true}, desktop.MenuItem{
 			Label: tr.Git(),
 			Icon:  menuIcon(icons.Branch),

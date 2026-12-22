@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -37,10 +38,10 @@ func (w *workbench) gitRollbackAction() workbenchAction {
 		keyWhen:  core.KeyAlways,
 		keywords: []string{"git", "rollback", "revert", "discard"},
 		reason: func(tr locales.Messages) string {
-			if why := w.gitWriteReason(tr); why != "" {
+			if why := w.gitMultiRootWriteReason(tr); why != "" {
 				return why
 			}
-			status := w.project.Get().git.status.Get()
+			status := w.project.Get().git.projectTreeStatus()
 			if status == nil || len(gitRollbackCandidates(status.Changes)) == 0 {
 				return tr.GitRollbackNoChanges()
 			}
@@ -84,13 +85,14 @@ func (w *workbench) defaultRollbackSelection(tree *projectTree) []string {
 			return []string{sel}
 		}
 	}
+	status := tree.git.projectTreeStatus()
 	if pane == "project" {
 		if selected := strings.TrimSpace(tree.selected.Get()); selected != "" && selected != "." && !strings.HasPrefix(selected, "\x00") {
-			clean := filepath.ToSlash(filepath.Clean(selected))
-			if status := tree.git.status.Get(); status != nil {
+			clean := path.Clean(filepath.ToSlash(selected))
+			if status != nil {
 				var paths []string
 				for _, ch := range gitRollbackCandidates(status.Changes) {
-					p := filepath.ToSlash(filepath.Clean(ch.Path))
+					p := path.Clean(filepath.ToSlash(ch.Path))
 					if p == clean || strings.HasPrefix(p, clean+"/") {
 						paths = append(paths, ch.Path)
 					}
@@ -102,10 +104,10 @@ func (w *workbench) defaultRollbackSelection(tree *projectTree) []string {
 		}
 	}
 	if tab := w.active.Get(); tab != nil && tab.disk != nil && filepath.IsLocal(tab.path.Get()) {
-		clean := filepath.ToSlash(filepath.Clean(tab.path.Get()))
-		if status := tree.git.status.Get(); status != nil {
+		clean := path.Clean(filepath.ToSlash(tab.path.Get()))
+		if status != nil {
 			for _, ch := range gitRollbackCandidates(status.Changes) {
-				if filepath.ToSlash(filepath.Clean(ch.Path)) == clean {
+				if path.Clean(filepath.ToSlash(ch.Path)) == clean {
 					return []string{ch.Path}
 				}
 			}
@@ -114,10 +116,16 @@ func (w *workbench) defaultRollbackSelection(tree *projectTree) []string {
 	return nil
 }
 
+// gitRollbackRowPath extracts a file path from Commit/Local Changes tree row IDs,
+// accepting only concrete file row prefixes and rejecting group/changelist/folder rows.
 func gitRollbackRowPath(rowID string) string {
-	// Commit/Local Changes tree rows encode file IDs as "<prefix>\x00<path>".
-	if _, rest, ok := strings.Cut(rowID, "\x00"); ok && rest != "" && !strings.Contains(rest, "\x00") {
-		return rest
+	if rowID == "" || strings.Contains(rowID, "\x00") || strings.HasPrefix(rowID, gitChangelistGroupPrefix) {
+		return ""
+	}
+	for _, prefix := range []string{"staged:", "changed:", "untracked:", "conflicts:"} {
+		if rest, ok := strings.CutPrefix(rowID, prefix); ok {
+			return rest
+		}
 	}
 	return ""
 }
@@ -146,7 +154,7 @@ func (w *workbench) gitRollbackDialogView(cx *core.Scope) core.Node {
 		w.openDialog.Set("")
 		w.rollbackDialog = nil
 		if d != nil && d.invoker != nil && w.project.Get() == d.tree {
-			cx.Post(d.invoker.Focus)
+			w.cx.Post(d.invoker.Focus)
 		}
 	}
 	return ui.Dialog{
@@ -177,12 +185,32 @@ type gitRollbackGroup struct {
 	changes []workspace.GitChange
 }
 
+func stripGitRootPrefix(rootRel, fullPath string) string {
+	clean := path.Clean(filepath.ToSlash(fullPath))
+	if rootRel == "" || rootRel == "." {
+		return clean
+	}
+	prefix := strings.TrimSuffix(path.Clean(filepath.ToSlash(rootRel)), "/") + "/"
+	return strings.TrimPrefix(clean, prefix)
+}
+
+func gitRollbackEffectiveChanges(chosen []workspace.GitChange, deleteAdded bool) []workspace.GitChange {
+	var out []workspace.GitChange
+	for _, ch := range chosen {
+		if ch.Untracked() && !deleteAdded {
+			continue
+		}
+		out = append(out, ch)
+	}
+	return out
+}
+
 func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeDlg func()) core.Node {
 	tr, tree := locales.For(cx), d.tree
 	g := tree.git
 
 	allChanges := core.NewMemoFunc(cx, func() []workspace.GitChange {
-		status := g.status.Get()
+		status := g.projectTreeStatus()
 		if status == nil {
 			return nil
 		}
@@ -223,15 +251,21 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 
 	initialChecked := make(map[string]bool)
 	initialAll := core.Untracked(cx, allChanges.Get)
-	preSet := make(map[string]bool, len(d.preselected))
+	preSet := make([]string, 0, len(d.preselected))
 	for _, p := range d.preselected {
-		preSet[filepath.ToSlash(filepath.Clean(p))] = true
+		clean := path.Clean(filepath.ToSlash(strings.TrimSpace(p)))
+		if clean != "" && clean != "." {
+			preSet = append(preSet, clean)
+		}
 	}
 	onlyUntrackedPreselected := len(preSet) > 0
 	for _, ch := range initialAll {
-		clean := filepath.ToSlash(filepath.Clean(ch.Path))
+		clean := path.Clean(filepath.ToSlash(ch.Path))
 		if len(preSet) > 0 {
-			if preSet[clean] {
+			matched := slices.ContainsFunc(preSet, func(sel string) bool {
+				return clean == sel || strings.HasPrefix(clean, sel+"/")
+			})
+			if matched {
 				initialChecked[ch.Path] = true
 				if !ch.Untracked() {
 					onlyUntrackedPreselected = false
@@ -242,11 +276,17 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 			onlyUntrackedPreselected = false
 		}
 	}
-	if len(initialChecked) == 0 && len(initialAll) > 0 {
+	// Only default-check untracked items when no explicit preselection was supplied
+	// and there are no tracked changes at all. Never fall back to checking unrelated
+	// changes when explicit preselected paths matched nothing.
+	if len(preSet) == 0 && len(initialChecked) == 0 && len(initialAll) > 0 {
 		for _, ch := range initialAll {
 			initialChecked[ch.Path] = true
 		}
 		onlyUntrackedPreselected = !slices.ContainsFunc(initialAll, func(ch workspace.GitChange) bool { return !ch.Untracked() })
+	}
+	if len(initialChecked) == 0 {
+		onlyUntrackedPreselected = false
 	}
 
 	checked := core.NewSignalFunc(cx, initialChecked, maps.Equal)
@@ -267,12 +307,16 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 
 	hasAddedOrUntracked := core.NewMemo(cx, func() bool {
 		for _, ch := range selectedChanges.Get() {
-			if ch.Untracked() || ch.Index == 'A' {
+			if ch.Untracked() || ch.Index == 'A' || ch.Index == 'C' {
 				return true
 			}
 		}
 		return false
 	})
+
+	effectiveChanges := core.NewMemoFunc(cx, func() []workspace.GitChange {
+		return gitRollbackEffectiveChanges(selectedChanges.Get(), deleteAdded.Get())
+	}, slices.Equal)
 
 	setPaths := func(changes []workspace.GitChange, on bool) {
 		next := maps.Clone(checked.Get())
@@ -290,20 +334,43 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 	}
 
 	applyRollback := func() {
-		chosen := selectedChanges.Get()
-		if len(chosen) == 0 || busy() || w.project.Get() != tree {
+		effective := effectiveChanges.Get()
+		if len(effective) == 0 || busy() || w.project.Get() != tree {
 			return
 		}
 		removeAdded := deleteAdded.Get()
-		pathSet := make(map[string]bool, len(chosen)*2)
-		for _, ch := range chosen {
-			pathSet[filepath.ToSlash(filepath.Clean(ch.Path))] = true
+		type rootBatch struct {
+			rootRel string
+			changes []workspace.GitChange
+		}
+		var batches []rootBatch
+		batchIndex := make(map[string]int)
+		pathSet := make(map[string]bool, len(effective)*2)
+		for _, ch := range effective {
+			pathSet[path.Clean(filepath.ToSlash(ch.Path))] = true
 			if ch.Original != "" {
-				pathSet[filepath.ToSlash(filepath.Clean(ch.Original))] = true
+				pathSet[path.Clean(filepath.ToSlash(ch.Original))] = true
 			}
+			rootRel, repoRel, ok := resolveFileGitRoot(tree, ch.Path)
+			if !ok {
+				rootRel = "."
+				repoRel = path.Clean(filepath.ToSlash(ch.Path))
+			}
+			repoChange := ch
+			repoChange.Path = repoRel
+			if ch.Original != "" {
+				repoChange.Original = stripGitRootPrefix(rootRel, ch.Original)
+			}
+			idx, exists := batchIndex[rootRel]
+			if !exists {
+				idx = len(batches)
+				batchIndex[rootRel] = idx
+				batches = append(batches, rootBatch{rootRel: rootRel})
+			}
+			batches[idx].changes = append(batches[idx].changes, repoChange)
 		}
 		affected := slices.DeleteFunc(w.allTabs(), func(tab *buffer) bool {
-			return !pathSet[filepath.ToSlash(filepath.Clean(tab.path.Get()))]
+			return !pathSet[path.Clean(filepath.ToSlash(tab.path.Get()))]
 		})
 		w.saveBeforeClose(affected, func(clean bool) {
 			if !clean || w.project.Get() != tree || busy() {
@@ -311,7 +378,19 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 			}
 			problem.Set("")
 			w.gitMutation(tree, func(ctx context.Context) error {
-				return tree.root.GitRollbackChanges(ctx, chosen, removeAdded)
+				for _, batch := range batches {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					repo, err := tree.root.GitRootFolder(batch.rootRel)
+					if err != nil {
+						return err
+					}
+					if err := repo.GitRollbackChanges(ctx, batch.changes, removeAdded); err != nil {
+						return err
+					}
+				}
+				return nil
 			}, func(err error) {
 				if err != nil {
 					problem.Set(w.gitError(err))
@@ -319,8 +398,8 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 				}
 				closeDlg()
 				w.syncProject(tree)
-				msg := tr.GitRollbackManyDone(strconv.Itoa(len(chosen)))
-				if len(chosen) == 1 {
+				msg := tr.GitRollbackManyDone(strconv.Itoa(len(effective)))
+				if len(effective) == 1 {
 					msg = tr.GitRollbackOneDone()
 				}
 				w.notify(tree, icons.Info, msg, "")
@@ -420,7 +499,7 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 			var added, modified, deleted int
 			for _, ch := range chosen {
 				switch {
-				case ch.Untracked() || ch.Index == 'A':
+				case ch.Untracked() || ch.Index == 'A' || ch.Index == 'C':
 					added++
 				case ch.Index == 'D' || ch.Worktree == 'D':
 					deleted++
@@ -453,7 +532,7 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 				TestID:   "git-rollback.apply",
 				Text:     tr.GitLocalRollbackAction(),
 				Variant:  ui.ButtonPrimary,
-				Disabled: func() bool { return busy() || len(selectedChanges.Get()) == 0 },
+				Disabled: func() bool { return busy() || len(effectiveChanges.Get()) == 0 },
 				OnPress:  applyRollback,
 			},
 		),
@@ -468,7 +547,7 @@ func gitChangeColorRole(change workspace.GitChange) string {
 		return "vcsUntracked"
 	case change.Index == 'D' || change.Worktree == 'D':
 		return "vcsDeleted"
-	case change.Index == 'A':
+	case change.Index == 'A' || change.Index == 'C':
 		return "vcsAdded"
 	default:
 		return "vcsModified"

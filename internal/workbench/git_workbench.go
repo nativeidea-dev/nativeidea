@@ -55,25 +55,25 @@ type gitActiveOperation struct {
 }
 
 type projectGit struct {
-	roots           *core.Signal[[]workspace.GitRoot]
-	head            *core.Signal[*workspace.GitHead]
-	conflicts       *core.Signal[gitOperationState]
-	unmerged        *core.Signal[[]workspace.GitConflictFile]
-	status          *core.Signal[*workspace.GitStatus]
-	nestedStatus    *core.Signal[*workspace.GitStatus]
-	started, busy   *core.Signal[bool]
-	activeOp        *core.Signal[*gitActiveOperation]
-	refresh         *core.Signal[uint64]
-	selected        *core.Signal[trackedGitSelection]
-	selectedRow     *core.Persisted[string]
-	selectedRows    *core.Persisted[[]string]
-	errorMessage    *core.Signal[string]
-	changelists     *core.Persisted[workspace.GitChangelists]
-	commitIncludes  *core.Signal[map[string]bool]
-	commitDrafts    *core.Persisted[map[string]string]
-	preparedMessage *core.Signal[string]
-	includeChanges  func() bool
-	useStagingArea  func() bool
+	roots              *core.Signal[[]workspace.GitRoot]
+	head               *core.Signal[*workspace.GitHead]
+	conflicts          *core.Signal[gitOperationState]
+	unmerged           *core.Signal[[]workspace.GitConflictFile]
+	status             *core.Signal[*workspace.GitStatus]
+	nestedStatus       *core.Signal[*workspace.GitStatus]
+	started, busy      *core.Signal[bool]
+	activeOp           *core.Signal[*gitActiveOperation]
+	refresh            *core.Signal[uint64]
+	selected           *core.Signal[trackedGitSelection]
+	selectedRow        *core.Persisted[string]
+	selectedRows       *core.Persisted[[]string]
+	errorMessage       *core.Signal[string]
+	changelists        *core.Persisted[workspace.GitChangelists]
+	commitIncludes     *core.Signal[map[string]bool]
+	commitDrafts       *core.Persisted[map[string]string]
+	preparedMessage    *core.Signal[string]
+	includeChanges     func() bool
+	useStagingArea     func() bool
 	commitFilter       *core.Persisted[string]
 	commitFeedback     *core.Signal[*gitCommitFeedback]
 	commitChecking     *core.Signal[bool]
@@ -110,15 +110,15 @@ type projectGit struct {
 	consoleRef        core.Ref
 	console           *core.Signal[[]workspace.GitCommandResult]
 	localChanges      *core.Persisted[gitLocalChangesOptions]
-	worktreesRef    base.TreeRef
-	pullRequestsRef core.Ref
-	pullRequests    *gitPRSession
-	issuesRef       core.Ref
-	issues          *gitIssuesSession
-	actionsRef      core.Ref
-	actions         *gitActionsSession
-	actionsOpened   *core.Signal[bool]
-	shelfRef        base.TreeRef
+	worktreesRef      base.TreeRef
+	pullRequestsRef   core.Ref
+	pullRequests      *gitPRSession
+	issuesRef         core.Ref
+	issues            *gitIssuesSession
+	actionsRef        core.Ref
+	actions           *gitActionsSession
+	actionsOpened     *core.Signal[bool]
+	shelfRef          base.TreeRef
 	stashRef          base.TreeRef
 	shelves           *core.Signal[[]workspace.GitShelf]
 	shelfKey          *core.Signal[string]
@@ -131,21 +131,21 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		head: core.NewSignalFunc(cx, (*workspace.GitHead)(nil), func(a, b *workspace.GitHead) bool {
 			return a == b || a != nil && b != nil && *a == *b
 		}),
-		status: core.NewSignalFunc(cx, (*workspace.GitStatus)(nil), gitStatusEqual),
+		status:       core.NewSignalFunc(cx, (*workspace.GitStatus)(nil), gitStatusEqual),
 		nestedStatus: core.NewSignalFunc(cx, (*workspace.GitStatus)(nil), gitStatusEqual),
-		conflicts: core.NewSignal(cx, gitOperationState{}),
-		unmerged:  core.NewSignalFunc(cx, []workspace.GitConflictFile(nil), slices.Equal),
-		started:   core.NewSignal(cx, false), busy: core.NewSignal(cx, false),
+		conflicts:    core.NewSignal(cx, gitOperationState{}),
+		unmerged:     core.NewSignalFunc(cx, []workspace.GitConflictFile(nil), slices.Equal),
+		started:      core.NewSignal(cx, false), busy: core.NewSignal(cx, false),
 		activeOp: core.NewSignal(cx, (*gitActiveOperation)(nil)),
 		refresh:  core.NewSignal(cx, uint64(0)), selected: core.NewSignal(cx, trackedGitSelection{}),
-		selectedRow:     core.NewPersisted(cx, "gitSelectedRow:"+canonical, "", core.PersistOptions{}),
-		selectedRows:    core.NewPersisted(cx, "gitSelectedRows:"+canonical, []string(nil), core.PersistOptions{}),
-		errorMessage:    core.NewSignal(cx, ""),
-		changelists:     core.NewPersisted(cx, "gitChangelists:"+canonical, workspace.NewGitChangelists(), core.PersistOptions{}),
-		commitIncludes:  core.NewSignalFunc(cx, map[string]bool(nil), maps.Equal),
-		commitDrafts:    core.NewPersisted(cx, "gitCommitDrafts:"+canonical, map[string]string{}, core.PersistOptions{}),
-		preparedMessage: core.NewSignal(cx, ""),
-		includeChanges:  includeChanges,
+		selectedRow:       core.NewPersisted(cx, "gitSelectedRow:"+canonical, "", core.PersistOptions{}),
+		selectedRows:      core.NewPersisted(cx, "gitSelectedRows:"+canonical, []string(nil), core.PersistOptions{}),
+		errorMessage:      core.NewSignal(cx, ""),
+		changelists:       core.NewPersisted(cx, "gitChangelists:"+canonical, workspace.NewGitChangelists(), core.PersistOptions{}),
+		commitIncludes:    core.NewSignalFunc(cx, map[string]bool(nil), maps.Equal),
+		commitDrafts:      core.NewPersisted(cx, "gitCommitDrafts:"+canonical, map[string]string{}, core.PersistOptions{}),
+		preparedMessage:   core.NewSignal(cx, ""),
+		includeChanges:    includeChanges,
 		commitFilter:      core.NewPersisted(cx, "commitTodoFilter:"+canonical, "", core.PersistOptions{}),
 		commitFeedback:    core.NewSignal(cx, (*gitCommitFeedback)(nil)),
 		commitChecking:    core.NewSignal(cx, false),
@@ -162,15 +162,15 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		comparison:        core.NewSignal(cx, (*workspace.GitComparison)(nil)),
 
 		tab: core.NewSignal(cx, gitTab{kind: gitLogTab}), logTabs: core.NewSignalFunc(cx, []gitTab(nil), slices.Equal),
-		commitTab:      core.NewSignal(cx, gitChangesTab),
-		logQueries:     make(map[gitTab]string),
+		commitTab:       core.NewSignal(cx, gitChangesTab),
+		logQueries:      make(map[gitTab]string),
 		logBranch:       core.NewSignal(cx, gitLogBranch{ref: "HEAD", label: "HEAD"}),
 		logSelectFirst:  core.NewSignal(cx, false),
 		logTargetCommit: core.NewSignal(cx, ""),
-		console:        core.NewSignalFunc(cx, []workspace.GitCommandResult(nil), slices.Equal),
-		localChanges:   core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
-		actionsOpened:  core.NewSignal(cx, false),
-		shelves:        core.NewSignalFunc(cx, []workspace.GitShelf(nil), nil), shelfKey: core.NewSignal(cx, ""),
+		console:         core.NewSignalFunc(cx, []workspace.GitCommandResult(nil), slices.Equal),
+		localChanges:    core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
+		actionsOpened:   core.NewSignal(cx, false),
+		shelves:         core.NewSignalFunc(cx, []workspace.GitShelf(nil), nil), shelfKey: core.NewSignal(cx, ""),
 	}
 }
 

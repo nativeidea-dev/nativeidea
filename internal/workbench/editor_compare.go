@@ -492,7 +492,7 @@ func (w *workbench) showEditorComparisonMenu(cx *core.Scope, tab *buffer, at cor
 			w.menuAction(tr, pythonConsoleExecID),
 		)
 	}
-	if tree := w.project.Get(); tree != nil && w.gitRepositoryRequired(tr) == "" {
+	if tree := w.project.Get(); tree != nil && w.gitAnyRepositoryRequired(tr) == "" {
 		hasSelection := strings.TrimSpace(comparisonSelection(tab)) != ""
 		items = append(items,
 			desktop.MenuItem{Separator: true},

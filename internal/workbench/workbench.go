@@ -32,11 +32,11 @@ import (
 )
 
 type document struct {
-	pendingImageImports map[*pendingMarkdownImageImport]struct{}
-	disk                *workspace.Document
-	input               *editorInput
-	path                *core.Signal[string]
-	text                string
+	pendingImageImports   map[*pendingMarkdownImageImport]struct{}
+	disk                  *workspace.Document
+	input                 *editorInput
+	path                  *core.Signal[string]
+	text                  string
 	encoding              string
 	hasBOM                bool
 	nativeToASCII         bool
@@ -45,16 +45,16 @@ type document struct {
 	userReadOnly          *core.Signal[bool]
 	indentOverride        *core.Signal[*codeStyleLanguage]
 	dirty                 *core.Signal[bool]
-	saving              *core.Signal[bool]
-	conflict            *core.Signal[bool]
-	message             *core.Signal[string]
-	reload              *core.Signal[uint64]
-	version             *core.Signal[uint64]
-	afterSave           []func(bool)
-	undoOwner           *buffer
-	syncing             bool
-	refreshAfterSave    bool
-	sharedWindow        bool
+	saving                *core.Signal[bool]
+	conflict              *core.Signal[bool]
+	message               *core.Signal[string]
+	reload                *core.Signal[uint64]
+	version               *core.Signal[uint64]
+	afterSave             []func(bool)
+	undoOwner             *buffer
+	syncing               bool
+	refreshAfterSave      bool
+	sharedWindow          bool
 }
 
 type spellingReport struct {
@@ -68,44 +68,44 @@ type buffer struct {
 	paste      func()
 	focusInput func()
 	*document
-	fileType                 string
-	group                    *editorGroup
-	content                  *core.Holder
-	ref                      baseeditor.Ref
-	scrollRef                *core.Signal[*core.Ref]
-	caret                    *core.Signal[baseeditor.Position]
-	composing                *core.Signal[bool]
-	editorFocus              *core.Signal[bool]
-	smartPairs               []smartPair
-	pinned                   *core.Signal[bool]
-	preview                  *core.Signal[bool]
-	used                     uint64
-	initialView              *editorViewState
-	fontZoom                 int
-	editorFrame              core.Bounds
-	lastScroll               core.Point
-	viewChanged              *core.Signal[uint64]
-	selectionMatch           *core.Signal[selectionMatchState]
-	cachedIndexVersion       uint64
-	cachedIndex              workspace.TextIndex
-	dartClosingLabels        *core.Signal[dartls.ClosingLabelSnapshot]
-	find                     *editorFindState
-	httpBlocks               *core.Signal[[]workspace.HTTPRequestBlock]
-	graphqlSent              *core.Signal[[]workspace.ByteRange]
-	markdown                 *markdownState
-	svgPreview               *svgPreviewState
-	image                    *imageViewerState
-	hex                      *hexViewerState
-	viewerRef                core.Ref
-	outline                  *core.Signal[*fileOutline]
-	completion               *core.Signal[*editorCompletion]
-	completionListbox        *core.Signal[*core.Ref]
-	completionActive         *core.Signal[*core.Ref]
-	completionRequest        uint64
-	spelling                 *core.Signal[spellingReport]
-	annotations              *core.Signal[bool]
-	annotationHistory        *core.Signal[[]gitAnnotationRevision]
-	annotationSelected       *core.Signal[string]
+	fileType                   string
+	group                      *editorGroup
+	content                    *core.Holder
+	ref                        baseeditor.Ref
+	scrollRef                  *core.Signal[*core.Ref]
+	caret                      *core.Signal[baseeditor.Position]
+	composing                  *core.Signal[bool]
+	editorFocus                *core.Signal[bool]
+	smartPairs                 []smartPair
+	pinned                     *core.Signal[bool]
+	preview                    *core.Signal[bool]
+	used                       uint64
+	initialView                *editorViewState
+	fontZoom                   int
+	editorFrame                core.Bounds
+	lastScroll                 core.Point
+	viewChanged                *core.Signal[uint64]
+	selectionMatch             *core.Signal[selectionMatchState]
+	cachedIndexVersion         uint64
+	cachedIndex                workspace.TextIndex
+	dartClosingLabels          *core.Signal[dartls.ClosingLabelSnapshot]
+	find                       *editorFindState
+	httpBlocks                 *core.Signal[[]workspace.HTTPRequestBlock]
+	graphqlSent                *core.Signal[[]workspace.ByteRange]
+	markdown                   *markdownState
+	svgPreview                 *svgPreviewState
+	image                      *imageViewerState
+	hex                        *hexViewerState
+	viewerRef                  core.Ref
+	outline                    *core.Signal[*fileOutline]
+	completion                 *core.Signal[*editorCompletion]
+	completionListbox          *core.Signal[*core.Ref]
+	completionActive           *core.Signal[*core.Ref]
+	completionRequest          uint64
+	spelling                   *core.Signal[spellingReport]
+	annotations                *core.Signal[bool]
+	annotationHistory          *core.Signal[[]gitAnnotationRevision]
+	annotationSelected         *core.Signal[string]
 	annotationPopup            *core.Signal[*gitAnnotationPopupState]
 	viewOverrides              *core.Signal[bufferViewOverrides]
 	definitionLink             *core.Signal[baseeditor.Range]
@@ -124,9 +124,9 @@ type workbench struct {
 	project                      *core.Signal[*projectTree]
 	projectTabs                  *core.Signal[[]*projectTab]
 	lightEdit                    *core.Signal[bool]
-	auxiliaryEditor bool
-	disposed        bool
-	active          *core.Memo[*buffer]
+	auxiliaryEditor              bool
+	disposed                     bool
+	active                       *core.Memo[*buffer]
 	tabs                         *core.Memo[[]*buffer]
 	group                        *core.Signal[*editorGroup]
 	editorLayout                 *core.Signal[*editorLayout]
@@ -474,158 +474,158 @@ func newWorkbench(cx *core.Scope) *workbench {
 	fontSize := core.NewPersisted(cx, "interfaceFontSize", bodySize, core.PersistOptions{})
 	editorColorScheme := core.NewPersisted(cx, "editorColorScheme", followSystem, core.PersistOptions{})
 	w := &workbench{
-		cx:                       cx,
-		windowOwner:              cx,
-		appVersion:               resolvedAppVersion(),
-		worktreeWindows:          make(map[string]*core.Window),
-		keymap:                   core.NewPersisted(cx, "keymap", map[string]string{}, core.PersistOptions{}),
-		exitPreferences:          core.NewPersisted(cx, "exitPreferences", exitPreferences{Confirm: true}, core.PersistOptions{}),
-		exitPrompt:               core.NewSignal(cx, (*exitPrompt)(nil)),
-		alertDialog:              core.NewSignal(cx, (*workbenchAlertDialog)(nil)),
-		projectOpenPolicy:        core.NewPersisted(cx, "projectOpenPolicy", openProjectAsk, core.PersistOptions{}),
-		projectOpenPrompt:        core.NewSignal(cx, (*projectOpenPrompt)(nil)),
-		pane:                     core.NewSignal(cx, ""),
-		appearance:               core.NewPersisted(cx, "appearance", islandsLight, core.PersistOptions{}),
-		themeBeforeSync:          core.NewPersisted(cx, "themeBeforeSync", islandsLight, core.PersistOptions{}),
-		preferredThemes:          core.NewPersisted(cx, "preferredThemes", defaultPreferredThemes, core.PersistOptions{}),
-		uiThemeID:                core.NewPersisted(cx, "uiThemeID", "", core.PersistOptions{}),
-		customUIThemes:           core.NewPersisted(cx, "customUIThemes", map[string]importedIdeaUITheme{}, core.PersistOptions{}),
-		uiThemePlugins:           core.NewPersisted(cx, "uiThemePlugins", map[string]importedIdeaUIThemePlugin{}, core.PersistOptions{}),
-		fileIconThemes:           core.NewPersisted(cx, "fileIconThemes", fileIconThemeSettings{}, core.PersistOptions{}),
-		activeFileIconTheme:      core.NewSignal(cx, resolvedFileIconTheme{}),
-		fileColors:               core.NewPersisted(cx, "fileColors", fileColorSettings{Global: workspace.DefaultFileColors()}, core.PersistOptions{}),
-		editorColorScheme:        editorColorScheme,
+		cx:                         cx,
+		windowOwner:                cx,
+		appVersion:                 resolvedAppVersion(),
+		worktreeWindows:            make(map[string]*core.Window),
+		keymap:                     core.NewPersisted(cx, "keymap", map[string]string{}, core.PersistOptions{}),
+		exitPreferences:            core.NewPersisted(cx, "exitPreferences", exitPreferences{Confirm: true}, core.PersistOptions{}),
+		exitPrompt:                 core.NewSignal(cx, (*exitPrompt)(nil)),
+		alertDialog:                core.NewSignal(cx, (*workbenchAlertDialog)(nil)),
+		projectOpenPolicy:          core.NewPersisted(cx, "projectOpenPolicy", openProjectAsk, core.PersistOptions{}),
+		projectOpenPrompt:          core.NewSignal(cx, (*projectOpenPrompt)(nil)),
+		pane:                       core.NewSignal(cx, ""),
+		appearance:                 core.NewPersisted(cx, "appearance", islandsLight, core.PersistOptions{}),
+		themeBeforeSync:            core.NewPersisted(cx, "themeBeforeSync", islandsLight, core.PersistOptions{}),
+		preferredThemes:            core.NewPersisted(cx, "preferredThemes", defaultPreferredThemes, core.PersistOptions{}),
+		uiThemeID:                  core.NewPersisted(cx, "uiThemeID", "", core.PersistOptions{}),
+		customUIThemes:             core.NewPersisted(cx, "customUIThemes", map[string]importedIdeaUITheme{}, core.PersistOptions{}),
+		uiThemePlugins:             core.NewPersisted(cx, "uiThemePlugins", map[string]importedIdeaUIThemePlugin{}, core.PersistOptions{}),
+		fileIconThemes:             core.NewPersisted(cx, "fileIconThemes", fileIconThemeSettings{}, core.PersistOptions{}),
+		activeFileIconTheme:        core.NewSignal(cx, resolvedFileIconTheme{}),
+		fileColors:                 core.NewPersisted(cx, "fileColors", fileColorSettings{Global: workspace.DefaultFileColors()}, core.PersistOptions{}),
+		editorColorScheme:          editorColorScheme,
 		editorColorSchemeID:        core.NewPersisted(cx, "editorColorSchemeID", editorSchemeID(editorColorScheme.Get()), core.PersistOptions{}),
 		customEditorColorSchemes:   core.NewPersisted(cx, "customEditorColorSchemes", map[string]importedEditorScheme{}, core.PersistOptions{}),
 		editorHighlightPreferences: core.NewPersisted(cx, "editorHighlightPreferences", defaultEditorHighlightPreferences, core.PersistOptions{}),
-		chromePreferences:        core.NewPersisted(cx, "chromePreferences", defaultChromePreferences, core.PersistOptions{}),
-		background:               core.NewPersisted(cx, "backgroundImage", backgroundPreferences{Opacity: 15}, core.PersistOptions{}),
-		contrastScrollbars:       core.NewPersisted(cx, "contrastScrollbars", false, core.PersistOptions{}),
-		appearanceAccessibility:  core.NewPersisted(cx, "appearanceAccessibility", appearanceAccessibility{}, core.PersistOptions{}),
-		uiZoom:                   core.NewPersisted(cx, "uiZoom", 100, core.PersistOptions{}),
-		presentationPreferences:  core.NewPersisted(cx, "presentationPreferences", defaultPresentationPreferences, core.PersistOptions{}),
-		presentationAction:       core.NewSignal(cx, (*presentedAction)(nil)),
-		accent:                   core.NewPersisted(cx, "accent", defaultAccent, core.PersistOptions{}),
-		interfaceFontSize:        fontSize,
-		interfaceFont:            core.NewPersisted(cx, "interfaceFont", interfaceFontPreferences{Custom: fontSize.Get() != bodySize}, core.PersistOptions{}),
-		compact:                  core.NewPersisted(cx, "compact", false, core.PersistOptions{}),
-		toolNames:                core.NewPersisted(cx, "showToolWindowNames", false, core.PersistOptions{}),
-		moreToolsRight:           core.NewPersisted(cx, "moreToolWindowsOnRight", false, core.PersistOptions{}),
-		stripeSizes:              core.NewPersisted(cx, "toolWindowStripeSizes", [2]stripePreference{}, core.PersistOptions{}),
-		dockLayouts:              core.NewPersisted(cx, "toolWindowLayouts", savedDockLayouts{}, core.PersistOptions{}),
-		projectTrust:             core.NewPersisted(cx, "projectTrust", workspace.TrustDecisions{}, core.PersistOptions{}),
-		openDialog:               core.NewSignal(cx, ""),
-		contextMenu:              newPopupMenu(cx),
-		replaceConfirmation:      core.NewSignal(cx, (*replaceConfirmation)(nil)),
-		structurePreferences:     core.NewPersisted(cx, "structureOptions", structureOptions{ShowFields: true, ShowPrivate: true, Narrow: true}, core.PersistOptions{}),
-		runConfigurations:        core.NewPersisted(cx, "runConfigurations", map[string]projectRunConfigs{}, core.PersistOptions{}),
-		runTargets:               core.NewPersisted(cx, "run.targets.v1", workspace.DefaultRunTargetsSettings(), core.PersistOptions{}),
-		sshConfigurations:        core.NewPersisted(cx, "ssh.configurations.v1", []workspace.SSHConfiguration{}, core.PersistOptions{}),
-		remoteDevelopment:        core.NewPersisted(cx, "remoteDevelopment.v1", defaultRemoteDevelopmentPreferences(), core.PersistOptions{}),
-		wslDistros:               core.NewSignalFunc(cx, []string(nil), slices.Equal[[]string]),
-		wslLoading:               core.NewSignal(cx, false),
-		wslError:                 core.NewSignal(cx, ""),
-		toolDownloads:            core.NewPersisted(cx, "toolDownloads", toolDownloadPreferences{}, core.PersistOptions{}),
-		externalTools:            core.NewPersisted(cx, "externalTools", []externalTool{}, core.PersistOptions{}),
-		externalDiff:             core.NewPersisted(cx, "externalDiff", defaultExternalDiffPreferences, core.PersistOptions{}),
-		gitAnnotationPrefs:       core.NewPersisted(cx, "gitAnnotationOptions", defaultGitAnnotationOptions(), core.PersistOptions{}),
-		runChooser:               core.NewSignal(cx, runChooserClosed),
-		runChooserAnchor:         new(core.Ref),
-		commandHistory:           core.NewPersisted(cx, "runAnythingHistory", map[string][]string{}, core.PersistOptions{}),
-		httpEnvironments:         core.NewPersisted(cx, "httpEnvironments", map[string]string{}, core.PersistOptions{}),
-		httpProxy:                core.NewPersisted(cx, "httpProxy", workspace.HTTPProxySettings{}, core.PersistOptions{}),
-		settingsInSeparateWindow: core.NewPersisted(cx, "settingsInSeparateWindow", true, core.PersistOptions{}),
-		settingsWindowOpen:       core.NewSignal(cx, false),
-		scratchRecent:            core.NewPersisted(cx, "scratchRecent", []string{}, core.PersistOptions{}),
-		fileAssociations:         core.NewPersisted(cx, "fileAssociations", map[string][]string{}, core.PersistOptions{}),
-		fileTypes:                core.NewPersisted(cx, "fileTypes", map[string]filetypes.Settings{}, core.PersistOptions{}),
-		markdownDefault:          core.NewPersisted(cx, "markdownMode", markdownSplit, core.PersistOptions{}),
+		chromePreferences:          core.NewPersisted(cx, "chromePreferences", defaultChromePreferences, core.PersistOptions{}),
+		background:                 core.NewPersisted(cx, "backgroundImage", backgroundPreferences{Opacity: 15}, core.PersistOptions{}),
+		contrastScrollbars:         core.NewPersisted(cx, "contrastScrollbars", false, core.PersistOptions{}),
+		appearanceAccessibility:    core.NewPersisted(cx, "appearanceAccessibility", appearanceAccessibility{}, core.PersistOptions{}),
+		uiZoom:                     core.NewPersisted(cx, "uiZoom", 100, core.PersistOptions{}),
+		presentationPreferences:    core.NewPersisted(cx, "presentationPreferences", defaultPresentationPreferences, core.PersistOptions{}),
+		presentationAction:         core.NewSignal(cx, (*presentedAction)(nil)),
+		accent:                     core.NewPersisted(cx, "accent", defaultAccent, core.PersistOptions{}),
+		interfaceFontSize:          fontSize,
+		interfaceFont:              core.NewPersisted(cx, "interfaceFont", interfaceFontPreferences{Custom: fontSize.Get() != bodySize}, core.PersistOptions{}),
+		compact:                    core.NewPersisted(cx, "compact", false, core.PersistOptions{}),
+		toolNames:                  core.NewPersisted(cx, "showToolWindowNames", false, core.PersistOptions{}),
+		moreToolsRight:             core.NewPersisted(cx, "moreToolWindowsOnRight", false, core.PersistOptions{}),
+		stripeSizes:                core.NewPersisted(cx, "toolWindowStripeSizes", [2]stripePreference{}, core.PersistOptions{}),
+		dockLayouts:                core.NewPersisted(cx, "toolWindowLayouts", savedDockLayouts{}, core.PersistOptions{}),
+		projectTrust:               core.NewPersisted(cx, "projectTrust", workspace.TrustDecisions{}, core.PersistOptions{}),
+		openDialog:                 core.NewSignal(cx, ""),
+		contextMenu:                newPopupMenu(cx),
+		replaceConfirmation:        core.NewSignal(cx, (*replaceConfirmation)(nil)),
+		structurePreferences:       core.NewPersisted(cx, "structureOptions", structureOptions{ShowFields: true, ShowPrivate: true, Narrow: true}, core.PersistOptions{}),
+		runConfigurations:          core.NewPersisted(cx, "runConfigurations", map[string]projectRunConfigs{}, core.PersistOptions{}),
+		runTargets:                 core.NewPersisted(cx, "run.targets.v1", workspace.DefaultRunTargetsSettings(), core.PersistOptions{}),
+		sshConfigurations:          core.NewPersisted(cx, "ssh.configurations.v1", []workspace.SSHConfiguration{}, core.PersistOptions{}),
+		remoteDevelopment:          core.NewPersisted(cx, "remoteDevelopment.v1", defaultRemoteDevelopmentPreferences(), core.PersistOptions{}),
+		wslDistros:                 core.NewSignalFunc(cx, []string(nil), slices.Equal[[]string]),
+		wslLoading:                 core.NewSignal(cx, false),
+		wslError:                   core.NewSignal(cx, ""),
+		toolDownloads:              core.NewPersisted(cx, "toolDownloads", toolDownloadPreferences{}, core.PersistOptions{}),
+		externalTools:              core.NewPersisted(cx, "externalTools", []externalTool{}, core.PersistOptions{}),
+		externalDiff:               core.NewPersisted(cx, "externalDiff", defaultExternalDiffPreferences, core.PersistOptions{}),
+		gitAnnotationPrefs:         core.NewPersisted(cx, "gitAnnotationOptions", defaultGitAnnotationOptions(), core.PersistOptions{}),
+		runChooser:                 core.NewSignal(cx, runChooserClosed),
+		runChooserAnchor:           new(core.Ref),
+		commandHistory:             core.NewPersisted(cx, "runAnythingHistory", map[string][]string{}, core.PersistOptions{}),
+		httpEnvironments:           core.NewPersisted(cx, "httpEnvironments", map[string]string{}, core.PersistOptions{}),
+		httpProxy:                  core.NewPersisted(cx, "httpProxy", workspace.HTTPProxySettings{}, core.PersistOptions{}),
+		settingsInSeparateWindow:   core.NewPersisted(cx, "settingsInSeparateWindow", true, core.PersistOptions{}),
+		settingsWindowOpen:         core.NewSignal(cx, false),
+		scratchRecent:              core.NewPersisted(cx, "scratchRecent", []string{}, core.PersistOptions{}),
+		fileAssociations:           core.NewPersisted(cx, "fileAssociations", map[string][]string{}, core.PersistOptions{}),
+		fileTypes:                  core.NewPersisted(cx, "fileTypes", map[string]filetypes.Settings{}, core.PersistOptions{}),
+		markdownDefault:            core.NewPersisted(cx, "markdownMode", markdownSplit, core.PersistOptions{}),
 		markdownPreferences: core.NewPersisted(cx, "markdownPreferences", markdownPreferences{
 			Axis: axis, Sticky: true, StickyMarkdown: true, StickyLimit: 5,
 		}, core.PersistOptions{}),
-		markdownSizes:              core.NewPersisted(cx, "markdownSplitSizes", [2][2]core.Points{}, core.PersistOptions{}),
-		imageChessboard:            core.NewPersisted(cx, "imageChessboard", true, core.PersistOptions{}),
-		gitMergeAutoApply:          core.NewPersisted(cx, "gitMergeAutoApply", false, core.PersistOptions{}),
-		gitPreferences:             core.NewPersisted(cx, "gitUpdatePreferences", gitPreferences{}, core.PersistOptions{}),
-		gitCredentialHosts:         core.NewPersisted(cx, "gitCredentialHosts", []string{}, core.PersistOptions{}),
-		svnPreferences:             core.NewPersisted(cx, "svnPreferences", svnPreferences{}, core.PersistOptions{}),
-		gitConfirmationPreferences: core.NewPersisted(cx, "gitConfirmationPreferences", gitConfirmationPreferences{}, core.PersistOptions{}),
-		autoChangelists:            core.NewPersisted(cx, "autoChangelists", false, core.PersistOptions{}),
-		commitPreferences:          core.NewPersisted(cx, "commitPreferences", commitPreferences{}, core.PersistOptions{}),
-		issueNavigation:            core.NewPersisted(cx, "issueNavigation", issueNavigationSettings{}, core.PersistOptions{}),
-		shelfPreferences:           core.NewPersisted(cx, "shelfPreferences", shelfPreferences{}, core.PersistOptions{}),
-		githubReviewPreferences:    core.NewPersisted(cx, "githubReviewPreferences", githubReviewPreferences{}, core.PersistOptions{}),
-		githubPRAccount:            core.NewPersisted(cx, "githubPRAccount", githubPRAccountPrefs{Host: "github.com"}, core.PersistOptions{}),
-		updatePreferences:          core.NewPersisted(cx, "updatePreferences", defaultUpdatePreferences, core.PersistOptions{}),
-		updateLastChecked:          core.NewPersisted(cx, "updateLastChecked", int64(0), core.PersistOptions{}),
-		updateSession:              newUpdateSession(cx),
-		mcpServerPreferences:       core.NewPersisted(cx, "mcpServerPreferences", defaultMCPServerSettings, core.PersistOptions{}),
-		graphQLEnvironment:         core.NewPersisted(cx, "graphqlEnvironment", map[string]map[string]string{}, core.PersistOptions{}),
-		breakpoints:                core.NewPersisted(cx, "breakpoints", map[string]map[string][]int{}, core.PersistOptions{}),
-		breakpointConditions:       core.NewPersisted(cx, "breakpointConditions", map[string]map[string]string{}, core.PersistOptions{}),
-		branchExpansion:            core.NewPersisted(cx, "gitBranchExpansion", map[string][]string{}, core.PersistOptions{}),
-		branchPopupOptions:         persistedGitBranchPopupOptions(cx),
-		recentBranches:             core.NewPersisted(cx, "gitRecentBranches", map[string][]string{}, core.PersistOptions{}),
-		favoriteBranches:           core.NewPersisted(cx, "gitFavoriteBranches", map[string][]string{}, core.PersistOptions{}),
-		bookmarks:                  core.NewPersisted(cx, "bookmarks", map[string][]sourceBookmark{}, core.PersistOptions{}),
-		recentFiles:                core.NewPersisted(cx, "recentFiles", map[string][]string{}, core.PersistOptions{}),
-		recent:                     core.NewPersisted(cx, "recentProjects", []string{}, core.PersistOptions{}),
-		recentGroups:               core.NewPersisted(cx, "recentProjectGroups", []recentProjectGroup{}, core.PersistOptions{}),
-		recentRemoval:              core.NewSignal[*recentRemovalDialog](cx, nil),
-		projectAppearance:          core.NewPersisted(cx, "projectAppearance", map[string]projectAppearance{}, core.PersistOptions{}),
-		startupProject:             core.NewPersisted(cx, "startupProject", "", core.PersistOptions{}),
-		reopenLastProject:          core.NewPersisted(cx, "reopenLastProject", true, core.PersistOptions{}),
-		defaultProjectDirectory:    core.NewPersisted(cx, "defaultProjectDirectory", "", core.PersistOptions{}),
-		newProjectPreferences:      core.NewPersisted(cx, "newProjectWizard", projectWizardPreferences{}, core.PersistOptions{}),
-		clonePreferences:           core.NewPersisted(cx, "vcsClonePreferences", clonePreferences{}, core.PersistOptions{}),
-		openingStartupProject:      core.NewSignal(cx, ""),
-		openingRecentProject:       core.NewSignal(cx, ""),
-		recentActions:              core.NewPersisted(cx, "recentActions", []string{}, core.PersistOptions{}),
-		findHistory:                core.NewPersisted(cx, "findHistory", map[string]searchHistory{}, core.PersistOptions{}),
-		scrollToFind:               core.NewPersisted(cx, "scrollToFind", true, core.PersistOptions{}),
-		todoSettings:               core.NewPersisted(cx, "todoSettings", workspace.NormalizeTODOSettings(workspace.DefaultTODOSettings()), todoPersistOptions()),
-		todoPreview:                core.NewPersisted(cx, "todoPreview", true, core.PersistOptions{}),
-		todoAutoscroll:             core.NewPersisted(cx, "todoAutoscroll", false, core.PersistOptions{}),
-		hierarchyAutoscroll:        core.NewPersisted(cx, "hierarchyAutoscroll", false, core.PersistOptions{}),
-		duplicateOptions:           core.NewPersisted(cx, "duplicateOptions", workspace.DuplicateOptions{MinTokens: 60, AnonymizeIdentifiers: true, AnonymizeLiterals: true}, core.PersistOptions{}),
-		projectCompactFolders:      core.NewPersisted(cx, "projectCompactFolders", true, core.PersistOptions{}),
-		projectShowRootPaths:       core.NewPersisted(cx, "projectShowRootPaths", true, core.PersistOptions{}),
-		projectAlwaysSelectOpened:  core.NewPersisted(cx, "projectAlwaysSelectOpened", false, core.PersistOptions{}),
-		projectFoldersFirst:        core.NewPersisted(cx, "projectFoldersFirst", true, core.PersistOptions{}),
-		sessions:                   core.NewPersisted(cx, "editorSessions", map[string]editorSession{}, core.PersistOptions{}),
-		project:                    core.NewSignal(cx, (*projectTree)(nil)),
-		projectTabs:                core.NewSignalFunc(cx, []*projectTab(nil), slices.Equal[[]*projectTab]),
-		lightEdit:                  core.NewSignal(cx, false),
-		closedTabs:                 core.NewSignalFunc(cx, []closedTab(nil), slices.Equal[[]closedTab]),
-		editorTabPreferences:       persistedEditorTabPreferences(cx),
+		markdownSizes:               core.NewPersisted(cx, "markdownSplitSizes", [2][2]core.Points{}, core.PersistOptions{}),
+		imageChessboard:             core.NewPersisted(cx, "imageChessboard", true, core.PersistOptions{}),
+		gitMergeAutoApply:           core.NewPersisted(cx, "gitMergeAutoApply", false, core.PersistOptions{}),
+		gitPreferences:              core.NewPersisted(cx, "gitUpdatePreferences", gitPreferences{}, core.PersistOptions{}),
+		gitCredentialHosts:          core.NewPersisted(cx, "gitCredentialHosts", []string{}, core.PersistOptions{}),
+		svnPreferences:              core.NewPersisted(cx, "svnPreferences", svnPreferences{}, core.PersistOptions{}),
+		gitConfirmationPreferences:  core.NewPersisted(cx, "gitConfirmationPreferences", gitConfirmationPreferences{}, core.PersistOptions{}),
+		autoChangelists:             core.NewPersisted(cx, "autoChangelists", false, core.PersistOptions{}),
+		commitPreferences:           core.NewPersisted(cx, "commitPreferences", commitPreferences{}, core.PersistOptions{}),
+		issueNavigation:             core.NewPersisted(cx, "issueNavigation", issueNavigationSettings{}, core.PersistOptions{}),
+		shelfPreferences:            core.NewPersisted(cx, "shelfPreferences", shelfPreferences{}, core.PersistOptions{}),
+		githubReviewPreferences:     core.NewPersisted(cx, "githubReviewPreferences", githubReviewPreferences{}, core.PersistOptions{}),
+		githubPRAccount:             core.NewPersisted(cx, "githubPRAccount", githubPRAccountPrefs{Host: "github.com"}, core.PersistOptions{}),
+		updatePreferences:           core.NewPersisted(cx, "updatePreferences", defaultUpdatePreferences, core.PersistOptions{}),
+		updateLastChecked:           core.NewPersisted(cx, "updateLastChecked", int64(0), core.PersistOptions{}),
+		updateSession:               newUpdateSession(cx),
+		mcpServerPreferences:        core.NewPersisted(cx, "mcpServerPreferences", defaultMCPServerSettings, core.PersistOptions{}),
+		graphQLEnvironment:          core.NewPersisted(cx, "graphqlEnvironment", map[string]map[string]string{}, core.PersistOptions{}),
+		breakpoints:                 core.NewPersisted(cx, "breakpoints", map[string]map[string][]int{}, core.PersistOptions{}),
+		breakpointConditions:        core.NewPersisted(cx, "breakpointConditions", map[string]map[string]string{}, core.PersistOptions{}),
+		branchExpansion:             core.NewPersisted(cx, "gitBranchExpansion", map[string][]string{}, core.PersistOptions{}),
+		branchPopupOptions:          persistedGitBranchPopupOptions(cx),
+		recentBranches:              core.NewPersisted(cx, "gitRecentBranches", map[string][]string{}, core.PersistOptions{}),
+		favoriteBranches:            core.NewPersisted(cx, "gitFavoriteBranches", map[string][]string{}, core.PersistOptions{}),
+		bookmarks:                   core.NewPersisted(cx, "bookmarks", map[string][]sourceBookmark{}, core.PersistOptions{}),
+		recentFiles:                 core.NewPersisted(cx, "recentFiles", map[string][]string{}, core.PersistOptions{}),
+		recent:                      core.NewPersisted(cx, "recentProjects", []string{}, core.PersistOptions{}),
+		recentGroups:                core.NewPersisted(cx, "recentProjectGroups", []recentProjectGroup{}, core.PersistOptions{}),
+		recentRemoval:               core.NewSignal[*recentRemovalDialog](cx, nil),
+		projectAppearance:           core.NewPersisted(cx, "projectAppearance", map[string]projectAppearance{}, core.PersistOptions{}),
+		startupProject:              core.NewPersisted(cx, "startupProject", "", core.PersistOptions{}),
+		reopenLastProject:           core.NewPersisted(cx, "reopenLastProject", true, core.PersistOptions{}),
+		defaultProjectDirectory:     core.NewPersisted(cx, "defaultProjectDirectory", "", core.PersistOptions{}),
+		newProjectPreferences:       core.NewPersisted(cx, "newProjectWizard", projectWizardPreferences{}, core.PersistOptions{}),
+		clonePreferences:            core.NewPersisted(cx, "vcsClonePreferences", clonePreferences{}, core.PersistOptions{}),
+		openingStartupProject:       core.NewSignal(cx, ""),
+		openingRecentProject:        core.NewSignal(cx, ""),
+		recentActions:               core.NewPersisted(cx, "recentActions", []string{}, core.PersistOptions{}),
+		findHistory:                 core.NewPersisted(cx, "findHistory", map[string]searchHistory{}, core.PersistOptions{}),
+		scrollToFind:                core.NewPersisted(cx, "scrollToFind", true, core.PersistOptions{}),
+		todoSettings:                core.NewPersisted(cx, "todoSettings", workspace.NormalizeTODOSettings(workspace.DefaultTODOSettings()), todoPersistOptions()),
+		todoPreview:                 core.NewPersisted(cx, "todoPreview", true, core.PersistOptions{}),
+		todoAutoscroll:              core.NewPersisted(cx, "todoAutoscroll", false, core.PersistOptions{}),
+		hierarchyAutoscroll:         core.NewPersisted(cx, "hierarchyAutoscroll", false, core.PersistOptions{}),
+		duplicateOptions:            core.NewPersisted(cx, "duplicateOptions", workspace.DuplicateOptions{MinTokens: 60, AnonymizeIdentifiers: true, AnonymizeLiterals: true}, core.PersistOptions{}),
+		projectCompactFolders:       core.NewPersisted(cx, "projectCompactFolders", true, core.PersistOptions{}),
+		projectShowRootPaths:        core.NewPersisted(cx, "projectShowRootPaths", true, core.PersistOptions{}),
+		projectAlwaysSelectOpened:   core.NewPersisted(cx, "projectAlwaysSelectOpened", false, core.PersistOptions{}),
+		projectFoldersFirst:         core.NewPersisted(cx, "projectFoldersFirst", true, core.PersistOptions{}),
+		sessions:                    core.NewPersisted(cx, "editorSessions", map[string]editorSession{}, core.PersistOptions{}),
+		project:                     core.NewSignal(cx, (*projectTree)(nil)),
+		projectTabs:                 core.NewSignalFunc(cx, []*projectTab(nil), slices.Equal[[]*projectTab]),
+		lightEdit:                   core.NewSignal(cx, false),
+		closedTabs:                  core.NewSignalFunc(cx, []closedTab(nil), slices.Equal[[]closedTab]),
+		editorTabPreferences:        persistedEditorTabPreferences(cx),
 		breadcrumbPreferences:       core.NewPersisted(cx, "editorBreadcrumbs", breadcrumbPreferences{}, core.PersistOptions{}),
 		inlineCompletionPreferences: core.NewPersisted(cx, "editorInlineCompletion", inlineCompletionPreferences{}, core.PersistOptions{}),
 		vcsLogPreferences:           core.NewPersisted(cx, "vcsLogPreferences", vcsLogPreferences{}, core.PersistOptions{}),
 		vcsMappingsPreferences:      core.NewPersisted(cx, "vcsDirectoryMappings", vcsMappingsPreferences{}, core.PersistOptions{}),
 		toolchainsPreferences:       core.NewPersisted(cx, "buildToolchains", []toolchainConfig{defaultToolchainConfig()}, core.PersistOptions{}),
-		foldingPreferences:         core.NewPersisted(cx, "editorFolding", foldingPreferences{}, core.PersistOptions{}),
-		gutterIconPreferences:      core.NewPersisted(cx, "editorGutterIcons", gutterIconPreferences{}, core.PersistOptions{}),
-		smartKeysPreferences:       core.NewPersisted(cx, "editorSmartKeys", smartKeysPreferences{}, core.PersistOptions{}),
-		plainEditorClipboard:       core.NewPersisted(cx, "plainEditorClipboard", false, core.PersistOptions{}),
-		codeEditingPreferences:     core.NewPersisted(cx, "codeEditingPreferences", codeEditingPreferences{}, core.PersistOptions{}),
-		inlayHintPreferences:       core.NewPersisted(cx, "editor.inlayHints.v1", defaultInlayHintPreferences, core.PersistOptions{}),
-		problemsOptions:            core.NewPersisted(cx, "problemsOptions", problemsOptions{BySeverity: true}, core.PersistOptions{}),
-		editorGeneralPreferences:   core.NewPersisted(cx, "editorGeneralPreferences", defaultEditorGeneralPreferences, core.PersistOptions{}),
-		editorGeneralProjects:      core.NewPersisted(cx, "editorGeneralProjects", map[string]editorGeneralOverrides{}, core.PersistOptions{}),
-		codeStylePreferences:       core.NewPersisted(cx, "editorCodeStyle", defaultCodeStylePreferences(), core.PersistOptions{}),
-		codeStyleProjects:          core.NewPersisted(cx, "editorCodeStyleProjects", map[string]codeStylePreferences{}, core.PersistOptions{}),
-		inspectionPreferences:      core.NewPersisted(cx, "editorInspectionSettings", defaultInspectionPreferences(), core.PersistOptions{}),
-		inspectionProjects:         core.NewPersisted(cx, "editorInspectionProjects", map[string]inspectionProjectPreferences{}, core.PersistOptions{}),
-		inspectionSeenCodes:        core.NewPersisted(cx, "editorInspectionSeenCodes", []inspectionSeenCode{}, core.PersistOptions{}),
-		inspectionPaneRatio:        core.NewPersisted(cx, "editorInspectionPaneRatio", float32(0.5), core.PersistOptions{}),
-		spellingService:            spelling.NewService(),
-		spellingWords:              core.NewPersisted(cx, "spelling.ideWords", []string{}, core.PersistOptions{}),
-		spellingProjectWords:       core.NewPersisted(cx, "spelling.projectWords", map[string][]string{}, core.PersistOptions{}),
-		spellingDictionaries:       core.NewPersisted(cx, "spelling.customDictionaries", []string{}, core.PersistOptions{}),
-		spellingDefault:            core.NewPersisted(cx, "spelling.defaultDictionary", "", core.PersistOptions{}),
-		spellingRevision:           core.NewSignal[uint64](cx, 0),
-		fileEncodingPreferences:    core.NewPersisted(cx, "editor.fileEncodings", defaultFileEncodingPreferences(), core.PersistOptions{}),
-		fileEncodingProjects:       core.NewPersisted(cx, "editor.fileEncodingsProjects", map[string]fileEncodingPreferences{}, core.PersistOptions{}),
+		foldingPreferences:          core.NewPersisted(cx, "editorFolding", foldingPreferences{}, core.PersistOptions{}),
+		gutterIconPreferences:       core.NewPersisted(cx, "editorGutterIcons", gutterIconPreferences{}, core.PersistOptions{}),
+		smartKeysPreferences:        core.NewPersisted(cx, "editorSmartKeys", smartKeysPreferences{}, core.PersistOptions{}),
+		plainEditorClipboard:        core.NewPersisted(cx, "plainEditorClipboard", false, core.PersistOptions{}),
+		codeEditingPreferences:      core.NewPersisted(cx, "codeEditingPreferences", codeEditingPreferences{}, core.PersistOptions{}),
+		inlayHintPreferences:        core.NewPersisted(cx, "editor.inlayHints.v1", defaultInlayHintPreferences, core.PersistOptions{}),
+		problemsOptions:             core.NewPersisted(cx, "problemsOptions", problemsOptions{BySeverity: true}, core.PersistOptions{}),
+		editorGeneralPreferences:    core.NewPersisted(cx, "editorGeneralPreferences", defaultEditorGeneralPreferences, core.PersistOptions{}),
+		editorGeneralProjects:       core.NewPersisted(cx, "editorGeneralProjects", map[string]editorGeneralOverrides{}, core.PersistOptions{}),
+		codeStylePreferences:        core.NewPersisted(cx, "editorCodeStyle", defaultCodeStylePreferences(), core.PersistOptions{}),
+		codeStyleProjects:           core.NewPersisted(cx, "editorCodeStyleProjects", map[string]codeStylePreferences{}, core.PersistOptions{}),
+		inspectionPreferences:       core.NewPersisted(cx, "editorInspectionSettings", defaultInspectionPreferences(), core.PersistOptions{}),
+		inspectionProjects:          core.NewPersisted(cx, "editorInspectionProjects", map[string]inspectionProjectPreferences{}, core.PersistOptions{}),
+		inspectionSeenCodes:         core.NewPersisted(cx, "editorInspectionSeenCodes", []inspectionSeenCode{}, core.PersistOptions{}),
+		inspectionPaneRatio:         core.NewPersisted(cx, "editorInspectionPaneRatio", float32(0.5), core.PersistOptions{}),
+		spellingService:             spelling.NewService(),
+		spellingWords:               core.NewPersisted(cx, "spelling.ideWords", []string{}, core.PersistOptions{}),
+		spellingProjectWords:        core.NewPersisted(cx, "spelling.projectWords", map[string][]string{}, core.PersistOptions{}),
+		spellingDictionaries:        core.NewPersisted(cx, "spelling.customDictionaries", []string{}, core.PersistOptions{}),
+		spellingDefault:             core.NewPersisted(cx, "spelling.defaultDictionary", "", core.PersistOptions{}),
+		spellingRevision:            core.NewSignal[uint64](cx, 0),
+		fileEncodingPreferences:     core.NewPersisted(cx, "editor.fileEncodings", defaultFileEncodingPreferences(), core.PersistOptions{}),
+		fileEncodingProjects:        core.NewPersisted(cx, "editor.fileEncodingsProjects", map[string]fileEncodingPreferences{}, core.PersistOptions{}),
 		fileAndCodeTemplatesSettings: core.NewPersisted(cx, "editor.fileTemplates.v1", fileandcodetemplates.PersistentSettings{
 			Default:  fileandcodetemplates.Normalize(fileandcodetemplates.Preferences{}),
 			Projects: map[string]fileandcodetemplates.Preferences{},

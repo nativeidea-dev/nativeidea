@@ -3,7 +3,9 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/url"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -42,6 +44,44 @@ type gitOperationsPopupState struct {
 	invoker *core.Ref
 }
 
+func projectHasGitEntry(tree *projectTree) bool {
+	if tree == nil || tree.root == nil {
+		return false
+	}
+	return slices.ContainsFunc(tree.root.Entries, func(entry fs.DirEntry) bool { return entry.Name() == ".git" })
+}
+
+func resolvePathOrRootGitRoot(tree *projectTree, projectPath string) (rootRel, repoRel string, ok bool) {
+	if tree == nil {
+		return "", "", false
+	}
+	clean := path.Clean(filepath.ToSlash(strings.TrimSpace(projectPath)))
+	if clean == "" || clean == "." {
+		if tree.git.head.Get() != nil {
+			return ".", ".", true
+		}
+		return "", "", false
+	}
+	for _, root := range tree.git.roots.Get() {
+		if root.Relative == clean {
+			return root.Relative, ".", true
+		}
+	}
+	return resolveFileGitRoot(tree, clean)
+}
+
+func escapeURLPathSegments(raw string) string {
+	parts := strings.Split(strings.Trim(raw, "/"), "/")
+	escaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		escaped = append(escaped, url.PathEscape(seg))
+	}
+	return strings.Join(escaped, "/")
+}
+
 func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messages) string) actionCatalog {
 	macOS := w.cx.Env().OS() == core.OSMacOS
 	opsKey := "alt+`"
@@ -70,11 +110,14 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 				if why := projectRequired(tr); why != "" {
 					return why
 				}
+				if !w.gitIntegrationEnabled() {
+					return tr.GitIntegrationDisabled()
+				}
 				if why := w.trustedProjectReason(tr); why != "" {
 					return why
 				}
 				tree := w.project.Get()
-				if tree.git.head.Get() != nil {
+				if tree.git.head.Get() != nil || projectHasGitEntry(tree) {
 					return tr.GitCreateRepositoryExists()
 				}
 				if tree.git.busy.Get() {
@@ -92,7 +135,7 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			keyWhen:  core.KeyAlways,
 			keywords: []string{"git", "add", "stage", "track"},
 			reason: func(tr locales.Messages) string {
-				if why := w.gitWriteReason(tr); why != "" {
+				if why := w.gitMultiRootWriteReason(tr); why != "" {
 					return why
 				}
 				if w.gitContextTargetPath(w.project.Get()) == "" {
@@ -102,8 +145,8 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			},
 			run: func() {
 				tree := w.project.Get()
-				if path := w.gitContextTargetPath(tree); path != "" {
-					w.addPathsToGit(tree, []string{path})
+				if target := w.gitContextTargetPath(tree); target != "" {
+					w.addPathsToGit(tree, []string{target})
 				}
 			},
 		},
@@ -122,7 +165,6 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			label:    locales.Messages.GitToggleAmendAction,
 			menu:     locales.Messages.Git,
 			shortcut: amendKey,
-			keyWhen:  core.KeyAlways,
 			keywords: []string{"git", "amend", "commit"},
 			reason:   w.gitWriteReason,
 			checked: func() bool {
@@ -146,7 +188,6 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			label:    locales.Messages.GitShowMessageHistoryAction,
 			menu:     locales.Messages.Git,
 			shortcut: "ctrl+m",
-			keyWhen:  core.KeyAlways,
 			keywords: []string{"git", "commit", "history", "message"},
 			reason:   w.gitRepositoryRequired,
 			run: func() {
@@ -218,7 +259,7 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			label:    locales.Messages.GitCompareWithBranch,
 			menu:     locales.Messages.Git,
 			keywords: []string{"git", "compare", "branch", "diff"},
-			reason:   w.gitRepositoryRequired,
+			reason:   w.gitAnyRepositoryRequired,
 			run: func() {
 				w.showGitBranches(nil)
 			},
@@ -229,7 +270,7 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			menu:     locales.Messages.Git,
 			keywords: []string{"git", "history", "selection", "lines"},
 			reason: func(tr locales.Messages) string {
-				if why := w.gitRepositoryRequired(tr); why != "" {
+				if why := w.gitAnyRepositoryRequired(tr); why != "" {
 					return why
 				}
 				tab := w.active.Get()
@@ -238,6 +279,9 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 				}
 				if strings.TrimSpace(comparisonSelection(tab)) == "" {
 					return tr.RequiresTextEditor()
+				}
+				if _, _, ok := resolveFileGitRoot(w.project.Get(), tab.path.Get()); !ok {
+					return tr.NoGitRepository()
 				}
 				return ""
 			},
@@ -251,19 +295,22 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			menu:     locales.Messages.Git,
 			keywords: []string{"git", "ignore", "gitignore"},
 			reason: func(tr locales.Messages) string {
-				if why := w.gitWriteReason(tr); why != "" {
+				if why := w.gitMultiRootWriteReason(tr); why != "" {
 					return why
 				}
-				path := w.gitContextTargetPath(w.project.Get())
-				if path == "" || path == "." {
+				target := w.gitContextTargetPath(w.project.Get())
+				if target == "" || target == "." {
 					return tr.RequiresFile()
+				}
+				if _, _, ok := resolveFileGitRoot(w.project.Get(), target); !ok {
+					return tr.NoGitRepository()
 				}
 				return ""
 			},
 			run: func() {
 				tree := w.project.Get()
-				if path := w.gitContextTargetPath(tree); path != "" && path != "." {
-					w.addPathsToGitIgnore(tree, []string{path}, false)
+				if target := w.gitContextTargetPath(tree); target != "" && target != "." {
+					w.addPathsToGitIgnore(tree, []string{target}, false)
 				}
 			},
 		},
@@ -273,19 +320,22 @@ func (w *workbench) gitOperationsPopupActions(projectRequired func(locales.Messa
 			menu:     locales.Messages.Git,
 			keywords: []string{"git", "ignore", "exclude"},
 			reason: func(tr locales.Messages) string {
-				if why := w.gitWriteReason(tr); why != "" {
+				if why := w.gitMultiRootWriteReason(tr); why != "" {
 					return why
 				}
-				path := w.gitContextTargetPath(w.project.Get())
-				if path == "" || path == "." {
+				target := w.gitContextTargetPath(w.project.Get())
+				if target == "" || target == "." {
 					return tr.RequiresFile()
+				}
+				if _, _, ok := resolveFileGitRoot(w.project.Get(), target); !ok {
+					return tr.NoGitRepository()
 				}
 				return ""
 			},
 			run: func() {
 				tree := w.project.Get()
-				if path := w.gitContextTargetPath(tree); path != "" && path != "." {
-					w.addPathsToGitIgnore(tree, []string{path}, true)
+				if target := w.gitContextTargetPath(tree); target != "" && target != "." {
+					w.addPathsToGitIgnore(tree, []string{target}, true)
 				}
 			},
 		},
@@ -331,19 +381,19 @@ func (w *workbench) gitContextTargetPath(tree *projectTree) string {
 	if pane == "project" {
 		selected := strings.TrimSpace(tree.selected.Get())
 		if selected != "" && !strings.HasPrefix(selected, "\x00") {
-			return filepath.ToSlash(filepath.Clean(selected))
+			return path.Clean(filepath.ToSlash(selected))
 		}
 	}
 	if pane == commitPaneID || pane == gitPaneID {
 		if sel := tree.git.selected.Get().change.Path; sel != "" {
-			return filepath.ToSlash(filepath.Clean(sel))
+			return path.Clean(filepath.ToSlash(sel))
 		}
 	}
 	if tab := w.active.Get(); tab != nil && tab.disk != nil && filepath.IsLocal(tab.path.Get()) {
-		return filepath.ToSlash(filepath.Clean(tab.path.Get()))
+		return path.Clean(filepath.ToSlash(tab.path.Get()))
 	}
 	if selected := strings.TrimSpace(tree.selected.Get()); selected != "" && !strings.HasPrefix(selected, "\x00") {
-		return filepath.ToSlash(filepath.Clean(selected))
+		return path.Clean(filepath.ToSlash(selected))
 	}
 	return ""
 }
@@ -363,7 +413,8 @@ func (w *workbench) runGitCommitAndPush() {
 }
 
 func (w *workbench) createGitRepository(tree *projectTree) {
-	if tree == nil || !tree.trusted.Get() || tree.git.busy.Get() || tree.git.head.Get() != nil {
+	if tree == nil || !w.gitIntegrationEnabled() || !tree.trusted.Get() || tree.git.busy.Get() ||
+		tree.git.head.Get() != nil || projectHasGitEntry(tree) {
 		return
 	}
 	tr := locales.For(w.cx)
@@ -371,6 +422,7 @@ func (w *workbench) createGitRepository(tree *projectTree) {
 		return tree.root.GitInit(ctx)
 	}, func(err error) {
 		if err == nil {
+			w.syncProject(tree)
 			w.refreshGit(tree)
 			w.notify(tree, icons.Info, tr.GitCreateRepositoryDone(), filepath.Base(tree.root.Path))
 		}
@@ -378,12 +430,48 @@ func (w *workbench) createGitRepository(tree *projectTree) {
 }
 
 func (w *workbench) addPathsToGit(tree *projectTree, paths []string) {
-	if tree == nil || len(paths) == 0 || w.gitWriteReason(locales.For(w.cx)) != "" {
+	if tree == nil || len(paths) == 0 || w.gitMultiRootWriteReason(locales.For(w.cx)) != "" {
+		return
+	}
+	type rootBatch struct {
+		rootRel string
+		paths   []string
+	}
+	var batches []rootBatch
+	index := make(map[string]int)
+	for _, p := range paths {
+		rootRel, repoRel, ok := resolvePathOrRootGitRoot(tree, p)
+		if !ok {
+			continue
+		}
+		idx, exists := index[rootRel]
+		if !exists {
+			idx = len(batches)
+			index[rootRel] = idx
+			batches = append(batches, rootBatch{rootRel: rootRel})
+		}
+		if !slices.Contains(batches[idx].paths, repoRel) {
+			batches[idx].paths = append(batches[idx].paths, repoRel)
+		}
+	}
+	if len(batches) == 0 {
 		return
 	}
 	tr := locales.For(w.cx)
 	w.gitMutation(tree, func(ctx context.Context) error {
-		return tree.root.GitAddPaths(ctx, paths)
+		for _, batch := range batches {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			repo, err := tree.root.GitRootFolder(batch.rootRel)
+			if err != nil {
+				return err
+			}
+			if err := repo.GitAddPaths(ctx, batch.paths); err != nil {
+				return err
+			}
+		}
+		return nil
 	}, func(err error) {
 		if err == nil {
 			w.syncProject(tree)
@@ -393,7 +481,31 @@ func (w *workbench) addPathsToGit(tree *projectTree, paths []string) {
 }
 
 func (w *workbench) addPathsToGitIgnore(tree *projectTree, paths []string, local bool) {
-	if tree == nil || len(paths) == 0 || w.gitWriteReason(locales.For(w.cx)) != "" {
+	if tree == nil || len(paths) == 0 || w.gitMultiRootWriteReason(locales.For(w.cx)) != "" {
+		return
+	}
+	type rootBatch struct {
+		rootRel string
+		paths   []string
+	}
+	var batches []rootBatch
+	index := make(map[string]int)
+	for _, p := range paths {
+		rootRel, repoRel, ok := resolveFileGitRoot(tree, p)
+		if !ok || repoRel == "" || repoRel == "." {
+			continue
+		}
+		idx, exists := index[rootRel]
+		if !exists {
+			idx = len(batches)
+			index[rootRel] = idx
+			batches = append(batches, rootBatch{rootRel: rootRel})
+		}
+		if !slices.Contains(batches[idx].paths, repoRel) {
+			batches[idx].paths = append(batches[idx].paths, repoRel)
+		}
+	}
+	if len(batches) == 0 {
 		return
 	}
 	tr := locales.For(w.cx)
@@ -402,7 +514,19 @@ func (w *workbench) addPathsToGitIgnore(tree *projectTree, paths []string, local
 		fileLabel = tr.GitIgnoreLocal()
 	}
 	w.gitMutation(tree, func(ctx context.Context) error {
-		return tree.root.GitAddToIgnore(ctx, paths, local)
+		for _, batch := range batches {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			repo, err := tree.root.GitRootFolder(batch.rootRel)
+			if err != nil {
+				return err
+			}
+			if err := repo.GitAddToIgnore(ctx, batch.paths, local); err != nil {
+				return err
+			}
+		}
+		return nil
 	}, func(err error) {
 		if err == nil {
 			w.syncProject(tree)
@@ -419,7 +543,7 @@ func (w *workbench) showGitSelectionHistory(tree *projectTree, tab *buffer) {
 	if startLine < 1 || endLine < startLine {
 		return
 	}
-	target := fmt.Sprintf("%s\x00%d\x00%d", filepath.ToSlash(tab.path.Get()), startLine, endLine)
+	target := fmt.Sprintf("%s\x00%d\x00%d", path.Clean(filepath.ToSlash(tab.path.Get())), startLine, endLine)
 	w.showGitTab(tree, gitTab{kind: gitSelectionHistoryTab, target: target})
 }
 
@@ -448,13 +572,20 @@ func (w *workbench) openGitHubCompareOrPR(tree *projectTree, createPR bool) {
 		return
 	}
 	ctx := tree.tools
-	tab := w.active.Get()
-	var activePath string
-	if tab != nil && tab.disk != nil && filepath.IsLocal(tab.path.Get()) {
-		activePath = filepath.ToSlash(tab.path.Get())
+	rootRel := w.initialGitRoot(tree, gitEffectiveRoots(tree))
+	var repoFilePath string
+	if tab := w.active.Get(); tab != nil && tab.disk != nil && filepath.IsLocal(tab.path.Get()) {
+		if resolvedRoot, rel, ok := resolveFileGitRoot(tree, tab.path.Get()); ok {
+			rootRel = resolvedRoot
+			repoFilePath = rel
+		}
 	}
 	go func() {
-		state, err := tree.root.GitRemoteState(ctx)
+		repoFolder, err := tree.root.GitRootFolder(rootRel)
+		var state workspace.GitRemoteState
+		if err == nil {
+			state, err = repoFolder.GitRemoteState(ctx)
+		}
 		w.cx.Post(func() {
 			if ctx.Err() != nil || w.project.Get() != tree {
 				return
@@ -490,22 +621,22 @@ func (w *workbench) openGitHubCompareOrPR(tree *projectTree, createPR bool) {
 				w.notify(tree, icons.Warning, tr.MenuGitHub(), tr.GitHubNoRemoteURL())
 				return
 			}
-			baseURL := fmt.Sprintf("https://%s/%s/%s", repo.Host, repo.Owner, repo.Repo)
+			baseURL := fmt.Sprintf("https://%s/%s/%s", repo.Host, url.PathEscape(repo.Owner), url.PathEscape(repo.Repo))
 			target := baseURL
 			branch := state.Head.Branch
 			if createPR {
 				if branch != "" {
-					target = baseURL + "/compare/" + url.PathEscape(branch) + "?expand=1"
+					target = baseURL + "/compare/" + escapeURLPathSegments(branch) + "?expand=1"
 				} else {
 					target = baseURL + "/compare"
 				}
-			} else if activePath != "" {
+			} else if repoFilePath != "" {
 				ref := branch
 				if ref == "" {
 					ref = state.Head.Commit
 				}
 				if ref != "" {
-					target = baseURL + "/blob/" + url.PathEscape(ref) + "/" + activePath
+					target = baseURL + "/blob/" + escapeURLPathSegments(ref) + "/" + escapeURLPathSegments(repoFilePath)
 				}
 			}
 			w.cx.OpenURL(target, nil)
@@ -537,7 +668,7 @@ type gitOperationPopupItem struct {
 }
 
 func (w *workbench) gitOperationPopupItems(tr locales.Messages, tree *projectTree) []gitOperationPopupItem {
-	inGit := tree != nil && tree.git.head.Get() != nil && w.gitIntegrationEnabled()
+	inGit := tree != nil && w.gitIntegrationEnabled() && (tree.git.head.Get() != nil || len(tree.git.roots.Get()) > 0)
 	pane := w.pane.Get()
 	fromAction := func(id string, icon glyph) gitOperationPopupItem {
 		a := w.actions.byID(id)
@@ -611,25 +742,35 @@ func (w *workbench) gitOperationsPopupView(cx *core.Scope) core.Node {
 			active := core.NewSignal(cx, firstEnabled)
 			refs := make([]core.Ref, len(items))
 			closePopup := func(restoreFocus bool) {
-				if w.openDialog.Get() != gitOperationsPopupID {
+				if w.openDialog.Get() != gitOperationsPopupID || w.gitOpsPopup != d {
 					return
 				}
 				w.openDialog.Set("")
 				w.gitOpsPopup = nil
-				if restoreFocus && d.invoker != nil && w.project.Get() == d.tree {
-					w.cx.Post(d.invoker.Focus)
+				if restoreFocus && d.invoker != nil {
+					invoker, ownerTree := d.invoker, d.tree
+					w.cx.Post(func() {
+						if !w.closing.Get() && w.project.Get() == ownerTree && w.openDialog.Get() == "" {
+							invoker.Focus()
+						}
+					})
 				}
 			}
 			trigger := func(index int) {
-				if index < 0 || index >= len(items) {
+				if w.gitOpsPopup != d || index < 0 || index >= len(items) {
 					return
 				}
 				item := items[index]
 				if item.header || item.separator || item.disabled || item.run == nil {
 					return
 				}
+				ownerTree, run := d.tree, item.run
 				closePopup(false)
-				w.cx.Post(item.run)
+				w.cx.Post(func() {
+					if !w.closing.Get() && w.project.Get() == ownerTree && w.openDialog.Get() == "" {
+						run()
+					}
+				})
 			}
 			move := func(delta int) {
 				if len(actionIndices) == 0 {
@@ -648,7 +789,8 @@ func (w *workbench) gitOperationsPopupView(cx *core.Scope) core.Node {
 				}
 			}
 			cx.Post(func() {
-				if firstEnabled >= 0 && firstEnabled < len(refs) {
+				if w.gitOpsPopup == d && w.openDialog.Get() == gitOperationsPopupID &&
+					w.project.Get() == d.tree && firstEnabled >= 0 && firstEnabled < len(refs) {
 					refs[firstEnabled].Focus()
 				}
 			})
@@ -761,9 +903,9 @@ func (w *workbench) gitOperationsPopupView(cx *core.Scope) core.Node {
 
 // gitContextMenuItems builds the contextual Git submenu shared by Project Tree
 // (both files and directories), Editor Tabs, and Editor Content.
-func (w *workbench) gitContextMenuItems(cx *core.Scope, tree *projectTree, path string, isFile, hasSelection bool) []desktop.MenuItem {
+func (w *workbench) gitContextMenuItems(cx *core.Scope, tree *projectTree, targetPath string, isFile, hasSelection bool) []desktop.MenuItem {
 	tr := locales.For(cx)
-	cleanPath := filepath.ToSlash(filepath.Clean(strings.TrimSpace(path)))
+	cleanPath := path.Clean(filepath.ToSlash(strings.TrimSpace(targetPath)))
 	if cleanPath == "" {
 		cleanPath = "."
 	}
@@ -772,11 +914,11 @@ func (w *workbench) gitContextMenuItems(cx *core.Scope, tree *projectTree, path 
 		item.Icon = menuIcon(icon)
 		return item
 	}
-	writeDisabled := w.gitWriteReason(tr) != ""
+	writeDisabled := w.gitMultiRootWriteReason(tr) != ""
 	var matchingChanges []workspace.GitChange
 	if status := tree.git.projectTreeStatus(); status != nil {
 		for _, ch := range status.Changes {
-			chPath := filepath.ToSlash(filepath.Clean(ch.Path))
+			chPath := path.Clean(filepath.ToSlash(ch.Path))
 			if cleanPath == "." || chPath == cleanPath || strings.HasPrefix(chPath, cleanPath+"/") {
 				matchingChanges = append(matchingChanges, ch)
 			}
@@ -801,16 +943,17 @@ func (w *workbench) gitContextMenuItems(cx *core.Scope, tree *projectTree, path 
 			}
 		},
 	}
+	_, _, canAdd := resolvePathOrRootGitRoot(tree, cleanPath)
 	addItem := desktop.MenuItem{
 		Label:    tr.GitAddAction(),
 		Icon:     menuIcon(icons.Plus),
 		Shortcut: w.primaryShortcut(w.actions.byID(gitAddToVcsID)),
-		Disabled: writeDisabled,
+		Disabled: writeDisabled || !canAdd,
 		OnSelect: func() { w.addPathsToGit(tree, []string{cleanPath}) },
 	}
 
 	items := []desktop.MenuItem{commitItem, addItem}
-	if cleanPath != "." {
+	if _, _, canIgnore := resolveFileGitRoot(tree, cleanPath); cleanPath != "." && canIgnore {
 		items = append(items, desktop.MenuItem{
 			Label:    tr.GitAddToGitignore(),
 			Disabled: writeDisabled,
@@ -824,23 +967,25 @@ func (w *workbench) gitContextMenuItems(cx *core.Scope, tree *projectTree, path 
 
 	if isFile {
 		active := w.active.Get()
-		canAnnotate := active != nil && filepath.ToSlash(filepath.Clean(active.path.Get())) == cleanPath && w.canAnnotateBuffer(active)
+		canAnnotate := active != nil && path.Clean(filepath.ToSlash(active.path.Get())) == cleanPath && w.canAnnotateBuffer(active)
 		annotateItem := desktop.MenuItem{
 			Label:     tr.AnnotateWithGitBlame(),
 			Icon:      menuIcon(icons.History),
 			Checkable: canAnnotate,
 			Checked:   canAnnotate && active.annotations.Get(),
-			Disabled:  !canAnnotate && !filepath.IsLocal(cleanPath),
+			Disabled:  !canAnnotate && !filepath.IsLocal(filepath.FromSlash(cleanPath)),
 			OnSelect: func() {
-				if active != nil && filepath.ToSlash(filepath.Clean(active.path.Get())) == cleanPath {
+				if active != nil && path.Clean(filepath.ToSlash(active.path.Get())) == cleanPath {
 					w.toggleGitAnnotations(active)
 					return
 				}
-				w.openFile(tree.root, filepath.FromSlash(cleanPath), false)
-				cx.Post(func() {
-					if tab := w.active.Get(); tab != nil && filepath.ToSlash(filepath.Clean(tab.path.Get())) == cleanPath {
-						w.toggleGitAnnotations(tab)
-					}
+				w.openEditor(tree.root, filepath.FromSlash(cleanPath), editorOpening{
+					inEditor: true,
+					onReady: func(tab *buffer) {
+						if tab != nil && w.canAnnotateBuffer(tab) && !tab.annotations.Get() {
+							w.toggleGitAnnotations(tab)
+						}
+					},
 				})
 			},
 		}

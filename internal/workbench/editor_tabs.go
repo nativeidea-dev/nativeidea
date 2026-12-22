@@ -835,12 +835,12 @@ func (w *workbench) enforceTabLimit(g *editorGroup) {
 	if tree := w.project.Get(); prefs.CloseUnmodified && tree != nil {
 		if status := tree.git.projectTreeStatus(); status != nil {
 			for _, change := range status.Changes {
-				changed[filepath.Clean(change.Path)] = true
+				changed[filepath.Clean(filepath.FromSlash(change.Path))] = true
 			}
 		}
 	}
 	slices.SortStableFunc(candidates, func(a, b *buffer) int {
-		left, right := changed[a.path.Get()], changed[b.path.Get()]
+		left, right := changed[filepath.Clean(a.path.Get())], changed[filepath.Clean(b.path.Get())]
 		if left != right {
 			if left {
 				return 1

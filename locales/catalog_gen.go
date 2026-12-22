@@ -619,6 +619,7 @@ var Parameters = map[string][]string{
 	"GitRollbackCountDeleted":                       {"count"},
 	"GitRollbackManyDone":                           {"count"},
 	"GitUpdatedRepositories":                        {"count"},
+	"GitUpdatedRepositoriesPartial":                 {"updated", "total", "repo"},
 }
 
 // Translation is a language's messages another package supplies:
@@ -1187,6 +1188,7 @@ type Translation struct {
 	GitRollbackCountDeleted                       func(count string) string
 	GitRollbackManyDone                           func(count string) string
 	GitUpdatedRepositories                        func(count string) string
+	GitUpdatedRepositoriesPartial                 func(updated string, total string, repo string) string
 }
 
 var supplyMu sync.Mutex
@@ -13955,6 +13957,7 @@ func init() {
 		i18n.MessageSpec{Key: "gitRollbackCountDeleted", Params: []i18n.Param{{Name: "count", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitRollbackManyDone", Params: []i18n.Param{{Name: "count", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitUpdatedRepositories", Params: []i18n.Param{{Name: "count", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "gitUpdatedRepositoriesPartial", Params: []i18n.Param{{Name: "updated", Kind: i18n.ParamString}, {Name: "total", Kind: i18n.ParamString}, {Name: "repo", Kind: i18n.ParamString}}},
 	)
 }
 
@@ -15667,6 +15670,9 @@ func Supply(lang string, t Translation) {
 	}
 	if t.GitUpdatedRepositories != nil {
 		s.GitUpdatedRepositories = t.GitUpdatedRepositories
+	}
+	if t.GitUpdatedRepositoriesPartial != nil {
+		s.GitUpdatedRepositoriesPartial = t.GitUpdatedRepositoriesPartial
 	}
 	next[lang] = s
 	supplied.Store(&next)
@@ -89961,6 +89967,51 @@ func (msgs Messages) GitUpdatedRepositories(count string) string {
 			return "Updated " + msgs.arg(count) + " repositories"
 		case "zh-Hans":
 			return "已更新 " + count + " 个仓库"
+		}
+	}
+}
+
+// GitUpdatedRepositoriesPartial says "Updated {updated} of {total} repositories; failed on {repo}"
+// in the language the app shows under cx.
+func GitUpdatedRepositoriesPartial(cx *core.Scope, updated string, total string, repo string) string {
+	return For(cx).GitUpdatedRepositoriesPartial(updated, total, repo)
+}
+
+// GitUpdatedRepositoriesPartial is the package's GitUpdatedRepositoriesPartial in the language of msgs.
+func (msgs Messages) GitUpdatedRepositoriesPartial(updated string, total string, repo string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.GitUpdatedRepositoriesPartial(updated, total, repo))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "gitUpdatedRepositoriesPartial", updated, total, repo); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].GitUpdatedRepositoriesPartial; f != nil {
+					return f(updated, total, repo)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "gitUpdatedRepositoriesPartial", updated, total, repo); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].GitUpdatedRepositoriesPartial; f != nil {
+					return f(updated, total, repo)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Updated " + msgs.arg(updated) + " of " + msgs.arg(total) + " repositories; failed on " + msgs.arg(repo)
+		case "zh-Hans":
+			return "已更新 " + updated + "/" + total + " 个仓库；" + repo + " 更新失败"
 		}
 	}
 }

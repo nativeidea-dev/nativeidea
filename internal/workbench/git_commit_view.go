@@ -142,7 +142,19 @@ func (w *workbench) commitView(cx *core.Scope, tree *projectTree) core.Node {
 			})
 		}()
 	})
+	focused := core.NewSignal(cx, false)
+	cx.Effect(func() {
+		if !focused.Get() {
+			return
+		}
+		for _, id := range []string{gitToggleAmendID, gitShowMessageHistoryID} {
+			a := w.actions.byID(id)
+			a.keyWhen = core.KeyAlways
+			w.bindActionKeys(cx, a)
+		}
+	})
 	return core.View{TestID: "commit-tool-window", Role: core.RoleRegion, Label: tr.Commit(), Style: fill.Merge(core.Style{Overflow: core.Hidden}),
+		OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) },
 		StyleFunc: func() core.Style {
 			return core.Style{Background: w.toolWindowSurface(cx), CornerRadius: w.metrics().radius}
 		},
@@ -174,10 +186,10 @@ func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, cont
 		w.openGitRollbackDialog(tree, w.defaultRollbackSelection(tree))
 	})
 	rollback.Disabled = func() bool {
-		if w.gitWriteReason(tr) != "" {
+		if w.gitMultiRootWriteReason(tr) != "" {
 			return true
 		}
-		status := g.status.Get()
+		status := g.projectTreeStatus()
 		return status == nil || len(gitRollbackCandidates(status.Changes)) == 0
 	}
 	shelve := iconButton(cx, "commit.shelve", tr.GitShelveSilently, icons.Shelve, 22, func() {

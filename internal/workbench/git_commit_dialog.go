@@ -186,6 +186,26 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 		dialog.Children = []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() { core.TriggerBack(cx) })
+				macOS := cx.Env().OS() == core.OSMacOS
+				settings := w.keymap.Get()
+				for _, key := range w.actions.byID(gitToggleAmendID).shortcuts(settings, macOS) {
+					if !isMouseKeymapBinding(key) && !strings.Contains(key, " ") {
+						cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, func() {
+							if !g.busy.Get() {
+								w.toggleCommitAmend(tree, !g.commitAmend.Get(), &g.dialogMessageRef)
+							}
+						})
+					}
+				}
+				for _, key := range w.actions.byID(gitShowMessageHistoryID).shortcuts(settings, macOS) {
+					if !isMouseKeymapBinding(key) && !strings.Contains(key, " ") {
+						cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, func() {
+							if !g.busy.Get() {
+								g.commitHistoryTick.Update(func(n uint64) uint64 { return n + 1 })
+							}
+						})
+					}
+				}
 				return centeredDialogTitle(cx, dialog.LabelFunc, close, g.busy.Get)
 			}),
 			core.View{Style: core.Style{Gap: 8, FlexShrink: core.Shrink(1), MinHeight: core.Pt(0), Padding: core.Edges{Left: 14, Right: 14, Bottom: 12}},

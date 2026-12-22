@@ -115,7 +115,7 @@ func (w *workbench) bindWorkbenchActionKeys(cx *core.Scope) {
 			continue
 		}
 		switch a.id {
-		case findOpenInWindowID, renameEntryID, httpRunID, gitUnshelveSilentlyID, duplicateLineActionID:
+		case findOpenInWindowID, renameEntryID, httpRunID, gitUnshelveSilentlyID, gitToggleAmendID, gitShowMessageHistoryID, duplicateLineActionID:
 			continue
 		case gotoClassID:
 			if macOS {
@@ -131,6 +131,9 @@ func (w *workbench) bindWorkbenchActionKeys(cx *core.Scope) {
 				continue
 			}
 			label := keymapBindingLabel(key, macOS)
+			if !macOS && a.id == gitOperationsID && label == "Ctrl+V" {
+				continue
+			}
 			g, exists := groups[label]
 			if !exists {
 				g = &boundGroup{key: key, strokes: strokes, when: a.keyWhen}
@@ -197,6 +200,33 @@ func (w *workbench) bindWorkbenchActionKeys(cx *core.Scope) {
 		}
 		cx.OnKeyWith(g.key, core.KeyOptions{When: g.when}, run)
 	}
+}
+
+// hasMultiStrokePrefix reports whether any active multi-stroke shortcut in the
+// current keymap uses binding as its first stroke.
+func (w *workbench) hasMultiStrokePrefix(binding string) bool {
+	macOS := w.cx.Env().OS() == core.OSMacOS
+	target := keymapBindingLabel(binding, macOS)
+	if target == "" {
+		return false
+	}
+	settings := w.keymap.Get()
+	customProfiles := keymapCustomProfiles(settings)
+	for _, a := range w.actions {
+		if a.mouseSelection {
+			continue
+		}
+		for _, key := range a.shortcutsWithProfiles(settings, customProfiles, macOS) {
+			if isMouseKeymapBinding(key) {
+				continue
+			}
+			strokes := strings.Fields(key)
+			if len(strokes) > 1 && keymapBindingLabel(strokes[0], macOS) == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // runEditorMappedShortcut dispatches a chord (such as mod+shift+k) that the

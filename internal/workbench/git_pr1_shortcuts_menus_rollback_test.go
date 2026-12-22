@@ -522,11 +522,18 @@ func TestRegisteredVCSShortcutsAndKeymapVisibility(t *testing.T) {
 		}
 	}
 
-	// Verify keyWhen is core.KeyAlways on high-frequency Git actions.
-	for _, id := range []string{gitPushID, gitUpdateID, gitNewBranchID, gitShelveSilentlyID, gitOperationsID, gitRollbackID, gitCommitAndPushID, gitAddToVcsID, gitToggleAmendID, gitShowMessageHistoryID} {
+	// Verify keyWhen is core.KeyAlways on high-frequency global Git actions,
+	// while Commit-scoped shortcuts (toggleAmend, showMessageHistory) are NOT globally KeyAlways.
+	for _, id := range []string{gitPushID, gitUpdateID, gitNewBranchID, gitShelveSilentlyID, gitOperationsID, gitRollbackID, gitCommitAndPushID, gitAddToVcsID} {
 		action := wb.actions.byID(id)
 		if action.keyWhen != core.KeyAlways {
 			t.Errorf("action %q keyWhen = %v, want core.KeyAlways", id, action.keyWhen)
+		}
+	}
+	for _, id := range []string{gitToggleAmendID, gitShowMessageHistoryID} {
+		action := wb.actions.byID(id)
+		if action.keyWhen == core.KeyAlways {
+			t.Errorf("commit-scoped action %q should not be globally core.KeyAlways", id)
 		}
 	}
 
@@ -548,4 +555,312 @@ func TestRegisteredVCSShortcutsAndKeymapVisibility(t *testing.T) {
 			t.Errorf("action %q default macOS shortcuts = %v, want %q (%s)", id, got, want, wantLabel)
 		}
 	}
+}
+
+func TestNonMacOSCtrlVDoesNotHijackPasteForVCSOperations(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "main.go", "package main\n")
+	execGit(t, root, "add", "main.go")
+	execGit(t, root, "commit", "-qm", "Initial")
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	// Even if vcs.operations is explicitly overridden to ctrl+v on Windows, root key binding must not hijack Ctrl+V.
+	app.Post(func() {
+		next := map[string]string{gitOperationsID: "ctrl+v"}
+		wb.storeSetting(wb.keymap.Set(next))
+	})
+	app.DoublePress("id:folder-entries >> text:main.go")
+	app.WaitFor("id:document-editor", uiWait)
+	app.Focus(`label:"Code editor"`)
+	app.Key("ctrl+v")
+	if app.Exists("id:vcs-operations-popup") {
+		t.Fatal("Ctrl+V opened VCS Operations Popup on Windows instead of preserving Paste")
+	}
+}
+
+func TestCommitScopedAmendAndMessageHistoryShortcuts(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "main.go", "package main\n")
+	execGit(t, root, "add", "main.go")
+	execGit(t, root, "commit", "-qm", "Initial")
+	writeSearchFixture(t, root, "main.go", "package main\n// edit\n")
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.DoublePress("id:folder-entries >> text:main.go")
+	app.WaitFor("id:document-editor", uiWait)
+	app.Focus(`label:"Code editor"`)
+
+	// Outside Commit tool window, ctrl+alt+m and ctrl+m must NOT fire Commit-scoped actions.
+	app.Key("ctrl+alt+m")
+	app.Key("ctrl+m")
+	var checkedOutside bool
+	var amendOutside bool
+	var historyOutside uint64
+	app.Post(func() {
+		tree := wb.project.Get()
+		amendOutside = tree.git.commitAmend.Get()
+		historyOutside = tree.git.commitHistoryTick.Get()
+		checkedOutside = true
+	})
+	app.WaitUntil(uiWait, func() bool { return checkedOutside })
+	if amendOutside {
+		t.Fatal("ctrl+alt+m toggled Amend outside Commit context")
+	}
+	if historyOutside != 0 {
+		t.Fatalf("ctrl+m triggered Commit message history outside Commit context (tick=%d)", historyOutside)
+	}
+
+	// Inside focused Commit tool window, both Commit-scoped shortcuts work.
+	app.Key("mod+0")
+	app.WaitFor("id:commit-tool-window", uiWait)
+	app.WaitFor("id:commit.message", uiWait)
+	app.Focus("id:commit.message")
+	app.Key("ctrl+alt+m")
+	app.WaitUntil(uiWait, func() bool {
+		tree := wb.project.Get()
+		return tree != nil && tree.git.commitAmend.Get()
+	})
+	app.Key("ctrl+m")
+	app.WaitUntil(uiWait, func() bool {
+		tree := wb.project.Get()
+		return tree != nil && tree.git.commitHistoryTick.Get() > 0
+	})
+}
+
+func TestGitRollbackRowPathAndCommitMultiSelectRollback(t *testing.T) {
+	// Direct row ID parsing checks (colon prefixes only, excluding changelist & folder rows).
+	cases := []struct {
+		id   string
+		want string
+	}{
+		{id: "staged:a/b.go", want: "a/b.go"},
+		{id: "changed:pkg/x:y.go", want: "pkg/x:y.go"},
+		{id: "untracked:new.txt", want: "new.txt"},
+		{id: "conflicts:c.go", want: "c.go"},
+		{id: "changelist:default", want: ""},
+		{id: "changed:pkg\x00dir", want: ""},
+		{id: "other:foo.go", want: ""},
+		{id: "", want: ""},
+	}
+	for _, tc := range cases {
+		if got := gitRollbackRowPath(tc.id); got != tc.want {
+			t.Errorf("gitRollbackRowPath(%q) = %q, want %q", tc.id, got, tc.want)
+		}
+	}
+
+	// URL path segment escaping check (slashes preserved, special chars escaped).
+	if got, want := escapeURLPathSegments("feat/my branch/a#1"), "feat/my%20branch/a%231"; got != want {
+		t.Errorf("escapeURLPathSegments = %q, want %q", got, want)
+	}
+
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "a.txt", "a v1\n")
+	writeSearchFixture(t, root, "b.txt", "b v1\n")
+	writeSearchFixture(t, root, "c.txt", "c v1\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial")
+
+	writeSearchFixture(t, root, "a.txt", "a v2\n")
+	writeSearchFixture(t, root, "b.txt", "b v2\n")
+	writeSearchFixture(t, root, "c.txt", "c v2\n")
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.Key("mod+0")
+	app.WaitFor("id:commit-tool-window", uiWait)
+	app.WaitFor("id:commit-changes >> text:a.txt", uiWait)
+
+	// Simulate multi-selection in Commit changes tree including a changelist header + two file rows.
+	app.Post(func() {
+		tree := wb.project.Get()
+		wb.pane.Set(commitPaneID)
+		tree.git.selectedRows.Set([]string{"changelist:default", "changed:a.txt", "changed:b.txt"})
+	})
+	app.Key("mod+alt+z")
+	app.WaitFor("id:git-rollback-dialog", uiWait)
+	app.WaitFor("id:git-rollback.check.a.txt", uiWait)
+	if !app.Find("id:git-rollback.check.a.txt").Props.Checked {
+		t.Fatal("expected a.txt to be pre-checked from Commit multi-selection")
+	}
+	if !app.Find("id:git-rollback.check.b.txt").Props.Checked {
+		t.Fatal("expected b.txt to be pre-checked from Commit multi-selection")
+	}
+	if app.Find("id:git-rollback.check.c.txt").Props.Checked {
+		t.Fatal("expected c.txt NOT to be checked when only a.txt and b.txt were selected")
+	}
+
+	app.Press("id:git-rollback.apply")
+	app.WaitForGone("id:git-rollback-dialog", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Rolled back 2 files", uiWait)
+
+	diskEquals(t, filepath.Join(root, "a.txt"), "a v1\n")
+	diskEquals(t, filepath.Join(root, "b.txt"), "b v1\n")
+	diskEquals(t, filepath.Join(root, "c.txt"), "c v2\n")
+}
+
+func TestMultiRootRollbackDialogRoutingAndUntrackedGuard(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "root.txt", "root v1\n")
+	writeSearchFixture(t, root, ".gitignore", "subrepo/\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Root initial")
+
+	sub := filepath.Join(root, "subrepo")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, sub)
+	writeSearchFixture(t, sub, "app.go", "package sub\nconst V = 1\n")
+	execGit(t, sub, "add", ".")
+	execGit(t, sub, "commit", "-qm", "Sub initial")
+
+	// Modify files in BOTH roots and add an untracked file in subrepo.
+	writeSearchFixture(t, root, "root.txt", "root modified\n")
+	writeSearchFixture(t, sub, "app.go", "package sub\nconst V = 2\n")
+	writeSearchFixture(t, sub, "scratch.txt", "untracked sub\n")
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		tree := wb.project.Get()
+		return tree != nil && len(tree.git.roots.Get()) >= 2 && tree.git.nestedStatus.Get() != nil
+	})
+
+	// 1. Explicit preselection that matches nothing must NOT fall back to selecting root.txt.
+	app.Post(func() { wb.openGitRollbackDialog(wb.project.Get(), []string{"subrepo/clean.go"}) })
+	app.WaitFor("id:git-rollback-dialog", uiWait)
+	app.WaitFor("id:git-rollback.check.root.txt", uiWait)
+	if app.Find("id:git-rollback.check.root.txt").Props.Checked {
+		t.Fatal("unmatched explicit preselection fell back to checking unrelated root.txt")
+	}
+	if !app.Find("id:git-rollback.apply").Props.Disabled {
+		t.Fatal("apply button should be disabled when nothing is checked")
+	}
+	app.Key("Escape")
+	app.WaitForGone("id:git-rollback-dialog", uiWait)
+
+	// 2. Selecting only an untracked file disables Rollback when delete-added is unchecked.
+	app.Post(func() { wb.openGitRollbackDialog(wb.project.Get(), []string{"subrepo/scratch.txt"}) })
+	app.WaitFor("id:git-rollback-dialog", uiWait)
+	app.WaitFor("id:git-rollback.check.subrepo/scratch.txt", uiWait)
+	if !app.Find("id:git-rollback.delete-added").Props.Checked {
+		t.Fatal("expected delete-added to default on when only untracked files are preselected")
+	}
+	app.Press("id:git-rollback.delete-added")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:git-rollback.apply").Props.Disabled })
+	app.Key("Escape")
+	app.WaitForGone("id:git-rollback-dialog", uiWait)
+
+	// 3. Preselecting subrepo/app.go checks ONLY subrepo/app.go and rolls back via subrepo root without touching root.txt.
+	app.Post(func() { wb.openGitRollbackDialog(wb.project.Get(), []string{"subrepo/app.go"}) })
+	app.WaitFor("id:git-rollback-dialog", uiWait)
+	app.WaitFor("id:git-rollback.check.subrepo/app.go", uiWait)
+	if !app.Find("id:git-rollback.check.subrepo/app.go").Props.Checked {
+		t.Fatal("expected subrepo/app.go to be checked")
+	}
+	if app.Find("id:git-rollback.check.root.txt").Props.Checked {
+		t.Fatal("expected root.txt NOT to be checked when preselecting subrepo/app.go")
+	}
+	app.Press("id:git-rollback.apply")
+	app.WaitForGone("id:git-rollback-dialog", uiWait)
+	app.WaitFor("id:notifications.balloon >> text:Rolled back 1 file", uiWait)
+
+	diskEquals(t, filepath.Join(sub, "app.go"), "package sub\nconst V = 1\n")
+	diskEquals(t, filepath.Join(root, "root.txt"), "root modified\n")
+}
+
+func TestMultiRootContextMenuIgnoreRoutingAndUnopenedBlame(t *testing.T) {
+	// Root directory is NOT a Git repo; only nested subrepo is a Git repo.
+	root := t.TempDir()
+	sub := filepath.Join(root, "subrepo")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, sub)
+	writeSearchFixture(t, sub, "main.go", "package sub\n\nfunc Hello() {}\n")
+	execGit(t, sub, "add", "main.go")
+	execGit(t, sub, "commit", "-qm", "Sub initial")
+	writeSearchFixture(t, sub, "scratch.tmp", "temp\n")
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		wb = newWorkbench(cx)
+		openTrustedFixture(t, wb, root)
+		return wb.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.WaitUntil(uiWait, func() bool {
+		tree := wb.project.Get()
+		return tree != nil && len(tree.git.roots.Get()) >= 1
+	})
+
+	// Expand subrepo in Project Tree.
+	app.DoublePress("id:folder-entries >> text:subrepo")
+	app.WaitFor("id:folder-entries >> text:scratch.tmp", uiWait)
+
+	// 1. Right-click Git > Add to .gitignore > .gitignore writes to subrepo/.gitignore (not root/.gitignore).
+	app.RightClick("id:folder-entries >> text:scratch.tmp")
+	chooseWorkbenchMenu(app, "Git", "Add to .gitignore", ".gitignore")
+	app.WaitFor("id:notifications.balloon >> text:Added to .gitignore", uiWait)
+	subIgnore, err := os.ReadFile(filepath.Join(sub, ".gitignore"))
+	if err != nil || !strings.Contains(string(subIgnore), "scratch.tmp") {
+		t.Fatalf("subrepo/.gitignore = %q (err=%v), want scratch.tmp", string(subIgnore), err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".gitignore")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected root/.gitignore created for nested repo file: err=%v", err)
+	}
+
+	// 2. Right-click unopened subrepo/main.go > Git > Annotate with Git Blame opens editor and enables annotations via onReady.
+	app.RightClick("id:folder-entries >> text:main.go")
+	chooseWorkbenchMenu(app, "Git", "Annotate with Git Blame")
+	app.WaitFor("id:document-editor >> text:package sub", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		tab := wb.active.Get()
+		return tab != nil && tab.annotations.Get()
+	})
 }

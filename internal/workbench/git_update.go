@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path/filepath"
 	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -16,6 +17,9 @@ import (
 
 func (w *workbench) showGitUpdate() {
 	tree := w.project.Get()
+	if tree == nil || tree.tools == nil || !tree.trusted.Get() || tree.git.busy.Get() {
+		return
+	}
 	rebase := w.gitProjectSettings(tree.root.Path).rebaseOnUpdate()
 	if w.gitConfirmationFor(tree.root.Path).UpdateOptions == confirmationOn {
 		w.showGitRemoteDialog(gitUpdateID)
@@ -27,8 +31,9 @@ func (w *workbench) showGitUpdate() {
 		roots = []workspace.GitRoot{{Relative: w.initialGitRoot(tree, nil)}}
 	}
 	type rootTarget struct {
-		repo  *workspace.Folder
-		state workspace.GitRemoteState
+		relative string
+		repo     *workspace.Folder
+		state    workspace.GitRemoteState
 	}
 	go func() {
 		var targets []rootTarget
@@ -52,7 +57,7 @@ func (w *workbench) showGitUpdate() {
 				continue
 			}
 			if state.Upstream.Name != "" {
-				targets = append(targets, rootTarget{repo: repo, state: state})
+				targets = append(targets, rootTarget{relative: root.Relative, repo: repo, state: state})
 			}
 		}
 		w.cx.Post(func() {
@@ -70,7 +75,7 @@ func (w *workbench) showGitUpdate() {
 			default:
 				pairs := make([]gitUpdateTarget, len(targets))
 				for i, item := range targets {
-					pairs[i] = gitUpdateTarget{repo: item.repo, state: item.state}
+					pairs[i] = gitUpdateTarget{relative: item.relative, repo: item.repo, state: item.state}
 				}
 				w.updateGitProjectRoots(tree, pairs, rebase)
 			}
@@ -79,8 +84,9 @@ func (w *workbench) showGitUpdate() {
 }
 
 type gitUpdateTarget struct {
-	repo  *workspace.Folder
-	state workspace.GitRemoteState
+	relative string
+	repo     *workspace.Folder
+	state    workspace.GitRemoteState
 }
 
 func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdateTarget, rebase bool) {
@@ -93,6 +99,8 @@ func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdate
 		}
 		tr := locales.For(w.cx)
 		var failedRepo *workspace.Folder
+		var failedLabel string
+		total := len(targets)
 		updated := 0
 		w.gitCancellableMutation(tree, tr.GitUpdateRunning(), func(ctx context.Context) error {
 			for _, target := range targets {
@@ -101,6 +109,10 @@ func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdate
 				}
 				if err := target.repo.GitUpdate(ctx, target.state, rebase); err != nil {
 					failedRepo = target.repo
+					failedLabel = target.relative
+					if failedLabel == "" || failedLabel == "." {
+						failedLabel = filepath.Base(tree.root.Path)
+					}
 					return err
 				}
 				updated++
@@ -110,6 +122,12 @@ func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdate
 			var conflict *workspace.GitOperationConflictError
 			var saved *workspace.GitUpdateStashError
 			w.syncProject(tree)
+			partialTitle := func(fallback string) string {
+				if updated > 0 && failedLabel != "" {
+					return tr.GitUpdatedRepositoriesPartial(strconv.Itoa(updated), strconv.Itoa(total), failedLabel)
+				}
+				return fallback
+			}
 			switch {
 			case err == nil:
 				w.notify(tree, icons.Info, tr.GitUpdatedRepositories(strconv.Itoa(updated)), "")
@@ -117,7 +135,7 @@ func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdate
 				tree.git.errorMessage.Set("")
 				w.notify(tree, icons.Info, tr.GitSyncCancelled(tr.GitUpdateProjectTitle()), "")
 			case errors.As(err, &saved):
-				w.notify(tree, icons.Warning, tr.GitCheckoutStashSaved(saved.Stash), w.gitError(saved.Cause))
+				w.notify(tree, icons.Warning, partialTitle(tr.GitCheckoutStashSaved(saved.Stash)), w.gitError(saved.Cause))
 				if saved.Conflicts {
 					tree.git.errorMessage.Set("")
 					stash := saved.Stash
@@ -128,9 +146,12 @@ func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdate
 				}
 			case errors.As(err, &conflict):
 				tree.git.errorMessage.Set("")
+				if updated > 0 && failedLabel != "" {
+					w.notify(tree, icons.Warning, partialTitle(tr.GitUpdateProjectTitle()), w.gitError(err))
+				}
 				w.showGitConflictsFor(tree, failedRepo, "")
 			default:
-				w.notify(tree, icons.Warning, tr.GitUpdateProjectTitle(), w.gitError(err))
+				w.notify(tree, icons.Warning, partialTitle(tr.GitUpdateProjectTitle()), w.gitError(err))
 			}
 		})
 	})

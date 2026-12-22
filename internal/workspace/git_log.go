@@ -47,6 +47,10 @@ func (f *Folder) GitLog(ctx context.Context, ref, path, message string, limit in
 		}
 		return nil, err
 	}
+	return parseGitLogOutput(output), nil
+}
+
+func parseGitLogOutput(output string) []GitCommit {
 	fields := strings.Split(output, "\x00")
 	commits := make([]GitCommit, 0, len(fields)/7)
 	for i := 0; i+7 < len(fields); i += 7 {
@@ -74,7 +78,7 @@ func (f *Folder) GitLog(ctx context.Context, ref, path, message string, limit in
 		}
 		commits = append(commits, commit)
 	}
-	return commits, nil
+	return commits
 }
 
 type GitCommitDetails struct {

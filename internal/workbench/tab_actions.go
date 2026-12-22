@@ -277,7 +277,7 @@ func (w *workbench) projectFileTabItems(cx *core.Scope, tree *projectTree, b *bu
 		lh.Icon = desktop.MenuIcon{SVG: icons.History.SVG(cx.Dark(), 14)}
 		items = append(items, lh)
 	}
-	if w.gitRepositoryRequired(tr) == "" {
+	if w.gitAnyRepositoryRequired(tr) == "" {
 		items = append(items, desktop.MenuItem{
 			Label: tr.Git(),
 			Icon:  desktop.MenuIcon{SVG: icons.Branch.SVG(cx.Dark(), 14)},
