@@ -52,7 +52,7 @@ func TestCommitStripeBadgeHeaderToolbarAndFileRowsParity(t *testing.T) {
 		"commit.refresh",
 		"commit.rollback",
 		"commit.shelve",
-		"commit.diff",
+		"commit.update",
 		"commit.view-options",
 		"commit.preview-diff",
 		"commit.locate",
@@ -65,6 +65,14 @@ func TestCommitStripeBadgeHeaderToolbarAndFileRowsParity(t *testing.T) {
 		toolBoxes = append(toolBoxes, app.Find("id:"+id).Bounds())
 	}
 	assertHorizontalOrder(t, toolbarIDs, toolBoxes)
+	// Ensure the last three tree icons stay grouped on the left rather than being pushed to the far right edge.
+	groupGap := toolBoxes[6].Origin.X - (toolBoxes[5].Origin.X + toolBoxes[5].Size.Width)
+	if groupGap < 0 || groupGap > 16 {
+		t.Fatalf("commit toolbar split last 3 buttons across far right: gap=%v preview=%v locate=%v", groupGap, toolBoxes[5], toolBoxes[6])
+	}
+	if toolbarView := app.Find("id:commit.toolbar"); toolbarView.Style.Borders.Bottom != 0 {
+		t.Fatalf("commit toolbar should not draw a bottom divider border, got %+v", toolbarView.Style.Borders)
+	}
 
 	// 4. Changed file rows show filename in status color + muted relative parent directory.
 	app.WaitFor(`id:commit-changes >> text:"config.exp.yml"`, uiWait)
@@ -111,12 +119,20 @@ func TestCommitStripeBadgeHeaderToolbarAndFileRowsParity(t *testing.T) {
 			app.Find(`id:commit-changes >> role:treeitem root.txt`).Props.Selected
 	})
 
-	// Commit all 3 changes -> stripe badge disappears when 0 uncommitted changes remain.
+	// Commit all 3 changes -> stripe badge disappears and empty state is centered inside commit-changes.
 	app.Press(`id:commit-changes >> role:checkbox "Include extra.txt in commit"`)
 	app.Type("id:commit.message", "Commit all three changes")
 	app.Press("id:commit.apply")
 	app.WaitFor("id:notifications.balloon >> text:3 files committed: Commit all three changes", uiWait)
 	app.WaitForGone("id:project-stripe >> id:commit.stripe-count", uiWait)
+	app.WaitFor(`id:commit-changes >> text:"No local changes"`, uiWait)
+	treeBox := app.Find("id:commit-changes").Bounds()
+	emptyBox := app.Find(`id:commit-changes >> text:"No local changes"`).Bounds()
+	treeCenterY := treeBox.Origin.Y + treeBox.Size.Height/2
+	emptyCenterY := emptyBox.Origin.Y + emptyBox.Size.Height/2
+	if diff := treeCenterY - emptyCenterY; diff < -30 || diff > 30 {
+		t.Fatalf("No local changes empty state is not vertically centered: tree=%v empty=%v", treeBox, emptyBox)
+	}
 }
 
 func TestCommitAmendHistoryFramelessAndFooterAlignment(t *testing.T) {
@@ -143,6 +159,20 @@ func TestCommitAmendHistoryFramelessAndFooterAlignment(t *testing.T) {
 		app.Find("id:commit.amend-options").Bounds(),
 		app.Find("id:commit.message.history").Bounds(),
 	})
+
+	// Verify frameless commit message frame has only a subtle top border (no bottom border and no blue focus line)
+	// and uses a non-opaque selection color so dark-mode text selection keeps full contrast.
+	app.Focus("id:commit.message")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.message").Focused })
+	frameView := app.Find("id:commit.message.frame")
+	if frameView.Style.Borders.Top != 1 || frameView.Style.Borders.Bottom != 0 || frameView.Style.Borders.Left != 0 || frameView.Style.Borders.Right != 0 {
+		t.Fatalf("focused frameless commit.message.frame borders = %+v, want only Top:1", frameView.Style.Borders)
+	}
+	msgInput := app.Find("id:commit.message")
+	selColor := msgInput.Input.SelectionColor
+	if selColor == 0 || selColor&0xff == 0xff {
+		t.Fatalf("commit.message SelectionColor = %#08x, want non-zero translucent highlight color", uint32(selColor))
+	}
 
 	// Verify footer alignment: Commit and Commit and Push… on left, Settings gear pinned to far right edge.
 	applyBox := app.Find("id:commit.apply").Bounds()
@@ -305,6 +335,14 @@ func TestCommitAndPushDialogTwoPaneParity(t *testing.T) {
 	// Commit succeeds and opens Push Commits dialog with dynamic title and two-pane layout.
 	app.WaitFor("id:git-remote-dialog", uiWait)
 	app.WaitFor("id:git-remote-dialog >> text:Push Commits to origin/main", uiWait)
+	app.WaitFor("id:git-push.target-bar", uiWait)
+	app.WaitFor("id:git-push.target-bar >> text:main →", uiWait)
+	if app.Exists("id:git-push.fetch") {
+		t.Fatal("Push Commits target bar should not render an extraneous fetch button")
+	}
+	if app.Exists("id:git-push.upstream-status") {
+		t.Fatal("Push Commits should not render a separate Tracks upstream row when tracking is already configured")
+	}
 	app.WaitFor("id:git-push.commits >> text:Ship feature commit", uiWait)
 	app.WaitFor("id:git-push.files-pane", uiWait)
 	app.WaitFor(`id:git-push.files >> text:"service.txt"`, uiWait)
@@ -316,9 +354,15 @@ func TestCommitAndPushDialogTwoPaneParity(t *testing.T) {
 	filesBox := app.Find("id:git-push.files-pane").Bounds()
 	assertHorizontalOrder(t, []string{"git-push.commits", "git-push.files-pane"}, []core.Bounds{commitsBox, filesBox})
 
-	// Selecting the commit displays Commit Details; clicking a file opens inline diff preview.
+	// Selecting the commit displays Commit Details with subject above metadata; clicking a file opens inline diff preview.
 	app.Press("id:git-push.commits >> text:Ship feature commit")
 	app.WaitFor("id:git-push.commit-details >> text:Ship feature commit", uiWait)
+	app.WaitFor("id:git-push.commit-details-subject", uiWait)
+	app.WaitFor("id:git-push.commit-details-meta", uiWait)
+	assertVerticalOrder(t, []string{"commit-details-subject", "commit-details-meta"}, []core.Bounds{
+		app.Find("id:git-push.commit-details-subject").Bounds(),
+		app.Find("id:git-push.commit-details-meta").Bounds(),
+	})
 	app.Press(`id:git-push.files >> text:"shared.txt"`)
 	app.WaitFor("id:git-push.diff-preview", uiWait)
 	app.WaitFor("id:git-push.diff-view >> text:updated shared", uiWait)
@@ -348,4 +392,76 @@ func TestCommitAndPushDialogTwoPaneParity(t *testing.T) {
 	if got, want := strings.TrimSpace(execGit(t, bare, "rev-parse", "refs/heads/main")), strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != want {
 		t.Fatalf("remote main = %q, want %q", got, want)
 	}
+}
+
+func TestCommitMessageSelectionHighlightAndFocusBorders(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "sample.txt", "v1\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial")
+	writeSearchFixture(t, root, "sample.txt", "v2\n")
+
+	var wb *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(w *workbench) {
+		wb = w
+		w.setAppearance(islandsDark)
+	})
+	app.Resize(1100, 700)
+	app.Key("mod+k")
+	app.WaitFor("id:commit-tool-window", uiWait)
+	app.WaitFor("id:commit.message", uiWait)
+
+	// Unfocused frameless commit message frame shows only Top:1 separator, no bottom border.
+	app.Focus("id:commit.refresh")
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:commit.message").Focused })
+	unfocusedFrame := app.Find("id:commit.message.frame")
+	if unfocusedFrame.Style.Borders.Top != 1 || unfocusedFrame.Style.Borders.Bottom != 0 {
+		t.Fatalf("unfocused commit.message.frame borders = %+v, want Top:1 Bottom:0", unfocusedFrame.Style.Borders)
+	}
+
+	// Focused frameless commit message frame keeps Top:1 only (no stray bottom or blue focus line).
+	app.Focus("id:commit.message")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.message").Focused })
+	focusedFrame := app.Find("id:commit.message.frame")
+	if focusedFrame.Style.Borders.Top != 1 || focusedFrame.Style.Borders.Bottom != 0 || focusedFrame.Style.Borders.Left != 0 || focusedFrame.Style.Borders.Right != 0 {
+		t.Fatalf("focused commit.message.frame borders = %+v, want Top:1 only", focusedFrame.Style.Borders)
+	}
+	if focusedFrame.Style.BorderColor != unfocusedFrame.Style.BorderColor {
+		t.Fatalf("focused commit.message.frame border color changed from %#08x to %#08x (stray focus border)", uint32(unfocusedFrame.Style.BorderColor), uint32(focusedFrame.Style.BorderColor))
+	}
+
+	// Dark-theme SelectionColor must be translucent (alpha != 0xff) and well above 0x80 alpha
+	// so NSGo's InputConfig.Highlight preserves crisp contrast instead of fading it to 30%.
+	selColor := app.Find("id:commit.message").Input.SelectionColor
+	alpha := uint8(selColor & 0xff)
+	if alpha == 0xff || alpha < 0xc0 {
+		t.Fatalf("dark commit.message SelectionColor = %#08x (alpha=%#02x), want translucent high-contrast highlight", uint32(selColor), alpha)
+	}
+
+	// Typing, selecting a range, and replacing the selected text in commit.message work cleanly.
+	app.Type("id:commit.message", "hello world")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.message").Text == "hello world" })
+	app.Select("id:commit.message", 0, 5)
+	if got := app.Find("id:commit.message").Selection; got != (core.TextRange{Start: 0, End: 5}) {
+		t.Fatalf("commit.message partial selection = %+v, want {0 5}", got)
+	}
+	app.Select("id:commit.message", 0, len("hello world"))
+	if got := app.Find("id:commit.message").Selection; got != (core.TextRange{Start: 0, End: 11}) {
+		t.Fatalf("commit.message full selection = %+v, want {0 11}", got)
+	}
+	app.Key("backspace")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.message").Text == "" })
+	app.Type("id:commit.message", "replaced message")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.message").Text == "replaced message" })
+
+	// Empty-message validation switches frame to full danger border, and typing clears it.
+	app.Clear("id:commit.message")
+	app.Press("id:commit.apply")
+	app.WaitFor("id:commit-error", uiWait)
+	errFrame := app.Find("id:commit.message.frame")
+	if errFrame.Style.BorderWidth != 1 {
+		t.Fatalf("error commit.message.frame BorderWidth = %v (Borders=%+v), want 1", errFrame.Style.BorderWidth, errFrame.Style.Borders)
+	}
+	_ = wb
 }

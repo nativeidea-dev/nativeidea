@@ -391,29 +391,50 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 			}
 		}
 	}
-	return base.Tree{TestID: id, Label: tr.GitChanges(), Ref: ref, Style: fill, EstimatedSize: w.metrics().row,
-		Items: func() []base.TreeItem { return model.Get().items }, Expanded: expanded.Get, OnExpandedChange: expanded.Set,
-		Selected: func() *string { selected := g.selectedRow.Get(); return &selected },
-		OnSelectedChange: func(id string) {
-			if suppressNextSelect {
-				suppressNextSelect = false
-				return
+	treeHeight := core.NewSignal(cx, core.Points(0))
+	emptyState := core.View{
+		Style: center.Merge(core.Style{Width: core.Pct(100), Padding: core.All(16)}),
+		StyleFunc: func() core.Style {
+			if h := treeHeight.Get(); h > 0 {
+				return core.Style{MinHeight: core.Pt(max(48, h-8))}
 			}
-			selectRow(id)
-		}, OnAction: func(id string) {
-			selection := selectRow(id)
-			if selection.change.Conflicted() {
-				w.showGitConflicts(tree, "")
-			} else if selection.change.Path != "" {
-				if w.nonModalCommit(tree) || controls != nil && g.localChanges.Get().DoubleClickDiff {
-					w.openGitChangeDiff(tree, selection)
-				} else if selection.change.Index != 'D' && selection.change.Worktree != 'D' {
-					w.openFile(tree.root, selection.change.Path, false)
-				}
-			}
+			return core.Style{MinHeight: core.Pt(120)}
 		},
-		ListStyle: core.Style{Padding: core.Symmetric(2, 6)},
-		Empty:     core.Text{Content: tr.GitNoLocalChanges(), Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		Children: []core.Node{
+			core.Text{
+				Content:   tr.GitNoLocalChanges(),
+				Style:     core.Style{FontSize: bodySize, TextAlign: core.TextAlignCenter},
+				StyleFunc: ui.Colored(role(cx, "subtle")),
+			},
+		},
+	}
+	return core.View{
+		Style:    fill,
+		OnLayout: func(b core.Bounds) { treeHeight.Set(b.Size.Height) },
+		Children: []core.Node{
+			base.Tree{TestID: id, Label: tr.GitChanges(), Ref: ref, Style: fill, EstimatedSize: w.metrics().row,
+				Items: func() []base.TreeItem { return model.Get().items }, Expanded: expanded.Get, OnExpandedChange: expanded.Set,
+				Selected: func() *string { selected := g.selectedRow.Get(); return &selected },
+				OnSelectedChange: func(id string) {
+					if suppressNextSelect {
+						suppressNextSelect = false
+						return
+					}
+					selectRow(id)
+				}, OnAction: func(id string) {
+					selection := selectRow(id)
+					if selection.change.Conflicted() {
+						w.showGitConflicts(tree, "")
+					} else if selection.change.Path != "" {
+						if w.nonModalCommit(tree) || controls != nil && g.localChanges.Get().DoubleClickDiff {
+							w.openGitChangeDiff(tree, selection)
+						} else if selection.change.Index != 'D' && selection.change.Worktree != 'D' {
+							w.openFile(tree.root, selection.change.Path, false)
+						}
+					}
+				},
+				ListStyle: core.Style{Padding: core.Symmetric(2, 6)},
+				Empty:     emptyState,
 		ItemStyleFunc: func() core.Style {
 			p := cx.Palette()
 			return core.Style{Height: core.Pt(w.metrics().row), CornerRadius: 4, Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Selection}}
@@ -668,6 +689,8 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 				}
 				return node
 			})
+		},
+			},
 		},
 	}
 }

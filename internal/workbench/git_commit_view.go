@@ -181,10 +181,10 @@ func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, cont
 		w.runAction(gitShelveSilentlyID)
 	})
 	shelve.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
-	showDiff := iconButton(cx, "commit.diff", tr.ShowGitDiff, icons.Diff, 22, func() {
-		w.runAction(gitShowDiffID)
+	update := iconButton(cx, "commit.update", tr.GitUpdateProject, icons.GitPull, 22, func() {
+		w.runAction(gitUpdateID)
 	})
-	showDiff.Disabled = func() bool { return g.selected.Get().change.Path == "" }
+	update.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
 	option := func(label string, field func(*gitLocalChangesOptions) *bool, inverse bool) desktop.MenuItem {
 		current := g.localChanges.Get()
 		return desktop.MenuItem{Label: label, Checked: *field(&current) != inverse, Checkable: true, OnSelect: func() {
@@ -246,21 +246,27 @@ func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, cont
 		TestID: "commit.toolbar",
 		Role:   core.RoleToolbar,
 		Label:  tr.GitChanges(),
-		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Symmetric(2, 6), Gap: 2, Wrap: core.Wrap, Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
-		StyleFunc: func() core.Style {
-			return core.Style{BorderColor: role(cx, "line")()}
-		},
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(32), Padding: core.Symmetric(2, 6), Gap: 8, Wrap: core.Wrap, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
-			iconButton(cx, "commit.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
-			rollback,
-			shelve,
-			showDiff,
-			viewOptions,
-			previewDiff,
-			core.View{Style: fill},
-			locate,
-			expandAll,
-			collapseAll,
+			core.View{
+				Style: row.Merge(core.Style{Gap: 2, Wrap: core.Wrap}),
+				Children: []core.Node{
+					iconButton(cx, "commit.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
+					rollback,
+					shelve,
+					update,
+					viewOptions,
+					previewDiff,
+				},
+			},
+			core.View{
+				Style: row.Merge(core.Style{Gap: 2, Wrap: core.Wrap}),
+				Children: []core.Node{
+					locate,
+					expandAll,
+					collapseAll,
+				},
+			},
 		},
 	}
 }
@@ -286,12 +292,17 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 						notice(cx, "commit-error", g.errorMessage),
 					}}
 				}},
-				core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 2}}, Children: []core.Node{
-					w.commitCheckSummary(cx, tree),
-				}},
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					if !g.commitChecking.Get() && w.currentCommitFeedback(tree) == nil {
+						return nil
+					}
+					return core.View{Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}}, Children: []core.Node{
+						w.commitCheckSummary(cx, tree),
+					}}
+				}),
 				core.View{
 					TestID: "commit.actions",
-					Style:  row.Merge(core.Style{Gap: 6, Padding: core.Edges{Top: 6, Left: 8, Right: 6, Bottom: 8}}),
+					Style:  row.Merge(core.Style{Gap: 8, Padding: core.Edges{Top: 8, Left: 10, Right: 6, Bottom: 10}}),
 					Children: []core.Node{
 						w.commitButton(cx, tree),
 						w.commitPushButton(cx, tree),
