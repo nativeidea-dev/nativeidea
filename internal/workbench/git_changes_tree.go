@@ -577,9 +577,43 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 								if selected.index {
 									source.side = workspace.GitPatchStagedChanges
 								}
-								items := []desktop.MenuItem{w.menuAction(tr, gitShowDiffID), w.menuAction(tr, gitThreeSideDiffID), {Separator: true},
+								writeDisabled := w.gitWriteReason(tr) != ""
+								rollbackPaths := []string{selected.change.Path}
+								if rows := g.selectedRows.Get(); len(rows) > 1 {
+									var multi []string
+									for _, rowID := range rows {
+										if p := gitRollbackRowPath(rowID); p != "" && !slices.Contains(multi, p) {
+											multi = append(multi, p)
+										}
+									}
+									if len(multi) > 0 {
+										rollbackPaths = multi
+									}
+								}
+								items := []desktop.MenuItem{
+									w.menuAction(tr, gitShowDiffID),
+									w.menuAction(tr, gitThreeSideDiffID),
+									{Label: tr.GitJumpToSource(), OnSelect: func() { w.openFile(tree.root, selected.change.Path, false) }},
+									{Label: tr.MenuShowHistory(), Disabled: selected.change.Untracked(), OnSelect: func() { w.showGitFileHistory(tree, selected.change.Path) }},
+									{Separator: true},
+									{Label: tr.GitRollbackAction(), Shortcut: w.primaryShortcut(w.actions.byID(gitRollbackID)), Disabled: writeDisabled,
+										OnSelect: func() { w.openGitRollbackDialog(tree, rollbackPaths) }},
+									w.menuAction(tr, gitShelveID),
+									w.menuAction(tr, gitShelveSilentlyID),
+									{Separator: true},
 									{Label: tr.GitCreatePatch(), OnSelect: func() { w.openGitPatch(tree, source) }},
 									{Label: tr.GitCopyPatch(), OnSelect: func() { w.copyGitPatch(tree, source) }},
+								}
+								if selected.change.Untracked() {
+									items = append(items,
+										desktop.MenuItem{Separator: true},
+										desktop.MenuItem{Label: tr.GitAddAction(), Shortcut: w.primaryShortcut(w.actions.byID(gitAddToVcsID)), Disabled: writeDisabled,
+											OnSelect: func() { w.addPathsToGit(tree, []string{selected.change.Path}) }},
+										desktop.MenuItem{Label: tr.GitAddToGitignore(), Disabled: writeDisabled, Items: []desktop.MenuItem{
+											{Label: tr.GitIgnoreShared(), Disabled: writeDisabled, OnSelect: func() { w.addPathsToGitIgnore(tree, []string{selected.change.Path}, false) }},
+											{Label: tr.GitIgnoreLocal(), Disabled: writeDisabled, OnSelect: func() { w.addPathsToGitIgnore(tree, []string{selected.change.Path}, true) }},
+										}},
+									)
 								}
 								if listsEnabled() {
 									items = append(items, desktop.MenuItem{Separator: true}, w.menuAction(tr, gitMoveChangelistID), w.menuAction(tr, gitNewChangelistID))

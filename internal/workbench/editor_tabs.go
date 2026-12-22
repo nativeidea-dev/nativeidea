@@ -833,7 +833,7 @@ func (w *workbench) enforceTabLimit(g *editorGroup) {
 	}
 	changed := make(map[string]bool)
 	if tree := w.project.Get(); prefs.CloseUnmodified && tree != nil {
-		if status := tree.git.status.Get(); status != nil {
+		if status := tree.git.projectTreeStatus(); status != nil {
 			for _, change := range status.Changes {
 				changed[filepath.Clean(change.Path)] = true
 			}

@@ -85,6 +85,7 @@ type projectGit struct {
 	commitAuthorDate   *core.Signal[string]
 	commitRunHooks     *core.Signal[bool]
 	commitHistory      *core.Persisted[[]string]
+	commitHistoryTick  *core.Signal[uint64]
 	commitRecentLog    *core.Signal[[]workspace.GitCommit]
 	commitDiffPreview  *core.Persisted[bool]
 	commitSignOff      *core.Signal[gitPreference[bool]]
@@ -153,6 +154,7 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		commitAuthorDate:  core.NewSignal(cx, ""),
 		commitRunHooks:    core.NewSignal(cx, true),
 		commitHistory:     core.NewPersisted(cx, "gitCommitHistory:"+canonical, []string(nil), core.PersistOptions{}),
+		commitHistoryTick: core.NewSignal(cx, uint64(0)),
 		commitRecentLog:   core.NewSignalFunc(cx, []workspace.GitCommit(nil), nil),
 		commitDiffPreview: core.NewPersisted(cx, "gitCommitDiffPreview:"+canonical, false, core.PersistOptions{}),
 		commitSignOff:     core.NewSignal(cx, gitPreference[bool]{}),

@@ -492,11 +492,15 @@ func (w *workbench) showEditorComparisonMenu(cx *core.Scope, tab *buffer, at cor
 			w.menuAction(tr, pythonConsoleExecID),
 		)
 	}
-	if w.canAnnotateBuffer(tab) {
+	if tree := w.project.Get(); tree != nil && w.gitRepositoryRequired(tr) == "" {
+		hasSelection := strings.TrimSpace(comparisonSelection(tab)) != ""
 		items = append(items,
 			desktop.MenuItem{Separator: true},
-			desktop.MenuItem{Label: tr.AnnotateWithGitBlame(), Checkable: true, Checked: tab.annotations.Get(),
-				OnSelect: func() { w.toggleGitAnnotations(tab) }},
+			desktop.MenuItem{
+				Label: tr.Git(),
+				Icon:  desktop.MenuIcon{SVG: icons.Branch.SVG(cx.Dark(), 14)},
+				Items: w.gitContextMenuItems(cx, tree, tab.path.Get(), true, hasSelection),
+			},
 		)
 	}
 	showPopupMenu(cx, items, at, tab.ref.Focus)

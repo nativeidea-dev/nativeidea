@@ -373,6 +373,8 @@ type workbench struct {
 	conflictsDialog              *gitConflictDialog
 	gitMergeAutoApply            *core.Persisted[bool]
 	remoteDialog                 *gitRemoteDialog
+	gitOpsPopup                  *gitOperationsPopupState
+	rollbackDialog               *gitRollbackDialog
 	gitPreferences               *core.Persisted[gitPreferences]
 	gitCredentialHosts           *core.Persisted[[]string]
 	svnPreferences               *core.Persisted[svnPreferences]

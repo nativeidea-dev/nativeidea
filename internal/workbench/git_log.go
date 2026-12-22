@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -39,6 +40,7 @@ const (
 	gitActionsTab
 	gitBranchHistoryTab
 	gitFileHistoryTab
+	gitSelectionHistoryTab
 )
 
 type gitTab struct {
@@ -70,6 +72,12 @@ func (tab gitTab) title(tr locales.Messages) string {
 	case gitBranchHistoryTab:
 		return tr.GitBranchLog(tab.label)
 	case gitFileHistoryTab:
+		return tr.GitFileHistory(filepath.Base(tab.target))
+	case gitSelectionHistoryTab:
+		parts := strings.Split(tab.target, "\x00")
+		if len(parts) == 3 {
+			return tr.GitSelectionHistory(filepath.Base(parts[0]), parts[1], parts[2])
+		}
 		return tr.GitFileHistory(filepath.Base(tab.target))
 	default:
 		return tr.GitLog()
@@ -308,11 +316,20 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	branchVisible := core.NewSignal(cx, tab.kind == gitLogTab)
 	panelWidth := core.NewSignal[core.Points](cx, 0)
 	var ref, path string
+	var selStart, selEnd int
 	if tab.kind == gitBranchHistoryTab {
 		ref = tab.target
 	}
 	if tab.kind == gitFileHistoryTab {
 		path = tab.target
+	}
+	if tab.kind == gitSelectionHistoryTab {
+		parts := strings.Split(tab.target, "\x00")
+		if len(parts) == 3 {
+			path = parts[0]
+			selStart, _ = strconv.Atoi(parts[1])
+			selEnd, _ = strconv.Atoi(parts[2])
+		}
 	}
 	cx.Effect(func() {
 		message, maxCount := strings.TrimSpace(query.Get()), limit.Get()
@@ -336,7 +353,15 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		loading.Set(true)
 		errText.Set("")
 		go func() {
-			history, err := tree.root.GitLog(ctx, revision, path, message, maxCount+1)
+			var (
+				history []workspace.GitCommit
+				err     error
+			)
+			if tab.kind == gitSelectionHistoryTab && selStart > 0 && selEnd >= selStart && path != "" {
+				history, err = tree.root.GitLineRangeLog(ctx, path, selStart, selEnd, maxCount+1)
+			} else {
+				history, err = tree.root.GitLog(ctx, revision, path, message, maxCount+1)
+			}
 			cx.Post(func() {
 				if w.project.Get() != tree || ctx.Err() != nil {
 					return

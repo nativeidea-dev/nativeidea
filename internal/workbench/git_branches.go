@@ -175,7 +175,7 @@ func (w *workbench) gitBranchActions(projectRequired func(locales.Messages) stri
 	return actionCatalog{
 		{id: gitBranchesID, label: locales.Messages.GitBranches, menu: locales.Messages.Git, shortcut: branchesKey, reason: reason,
 			run: func() { w.showGitBranches(nil) }},
-		{id: gitNewBranchID, label: locales.Messages.NewGitBranch, menu: locales.Messages.Git, shortcut: "mod+alt+n", reason: reason,
+		{id: gitNewBranchID, label: locales.Messages.NewGitBranch, menu: locales.Messages.Git, shortcut: "mod+alt+n", keyWhen: core.KeyAlways, reason: reason,
 			run: func() { w.showGitBranches(&gitBranchForm{}) }},
 		{id: gitSyncCommitsID, label: locales.Messages.GitIncomingOutgoing, menu: locales.Messages.Git, reason: reason,
 			keywords: []string{"incoming", "outgoing", "ahead", "behind", "commits"},

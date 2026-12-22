@@ -173,6 +173,16 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 
 	historyOpen := core.NewSignal(cx, false)
 	historyItems := core.NewMemoFunc(cx, func() []string { return w.commitMessageHistoryItems(g) }, slices.Equal)
+	lastHistoryTick := core.Untracked(cx, g.commitHistoryTick.Get)
+	cx.Effect(func() {
+		tick := g.commitHistoryTick.Get()
+		if tick != lastHistoryTick {
+			lastHistoryTick = tick
+			if !g.busy.Get() && len(core.Untracked(cx, historyItems.Get)) > 0 {
+				historyOpen.Set(true)
+			}
+		}
+	})
 	historyButton := base.Popover{
 		TestID:       "commit.message.history",
 		LabelFunc:    tr.GitCommitMessageHistory,

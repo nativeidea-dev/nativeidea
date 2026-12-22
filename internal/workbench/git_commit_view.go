@@ -171,11 +171,14 @@ func (w *workbench) commitView(cx *core.Scope, tree *projectTree) core.Node {
 func (w *workbench) commitChangesToolbar(cx *core.Scope, tree *projectTree, controls *gitLocalChangesControls) core.Node {
 	tr, g := locales.For(cx), tree.git
 	rollback := iconButton(cx, "commit.rollback", tr.GitLocalRollback, icons.Undo, 22, func() {
-		w.rollbackGitLocalChange(tree, g.selected.Get())
+		w.openGitRollbackDialog(tree, w.defaultRollbackSelection(tree))
 	})
 	rollback.Disabled = func() bool {
-		selection := g.selected.Get().change
-		return w.gitWriteReason(tr) != "" || selection.Path == "" || selection.Untracked() || selection.Conflicted()
+		if w.gitWriteReason(tr) != "" {
+			return true
+		}
+		status := g.status.Get()
+		return status == nil || len(gitRollbackCandidates(status.Changes)) == 0
 	}
 	shelve := iconButton(cx, "commit.shelve", tr.GitShelveSilently, icons.Shelve, 22, func() {
 		w.runAction(gitShelveSilentlyID)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -21,12 +22,38 @@ func (w *workbench) showGitUpdate() {
 		return
 	}
 	ctx := tree.tools
-	initialRoot := w.initialGitRoot(tree, gitEffectiveRoots(tree))
+	roots := gitEffectiveRoots(tree)
+	if len(roots) == 0 {
+		roots = []workspace.GitRoot{{Relative: w.initialGitRoot(tree, nil)}}
+	}
+	type rootTarget struct {
+		repo  *workspace.Folder
+		state workspace.GitRemoteState
+	}
 	go func() {
-		repo, err := tree.root.GitRootFolder(initialRoot)
-		var state workspace.GitRemoteState
-		if err == nil {
-			state, err = repo.GitRemoteState(ctx)
+		var targets []rootTarget
+		var firstErr error
+		for _, root := range roots {
+			if ctx.Err() != nil {
+				return
+			}
+			repo, err := tree.root.GitRootFolder(root.Relative)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			state, err := repo.GitRemoteState(ctx)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if state.Upstream.Name != "" {
+				targets = append(targets, rootTarget{repo: repo, state: state})
+			}
 		}
 		w.cx.Post(func() {
 			if ctx.Err() != nil || tree != w.project.Get() || w.openDialog.Get() != "" || w.closing.Get() {
@@ -34,15 +61,79 @@ func (w *workbench) showGitUpdate() {
 			}
 			tr := locales.For(w.cx)
 			switch {
-			case err != nil:
-				w.notify(tree, icons.Warning, tr.GitUpdateProjectTitle(), w.gitError(err))
-			case state.Upstream.Name == "":
+			case len(targets) == 0 && firstErr != nil:
+				w.notify(tree, icons.Warning, tr.GitUpdateProjectTitle(), w.gitError(firstErr))
+			case len(targets) == 0:
 				w.notify(tree, icons.Warning, tr.GitUpdateProjectTitle(), tr.GitUpdateNoUpstream())
+			case len(targets) == 1:
+				w.updateGitProject(tree, targets[0].repo, nil, targets[0].state, rebase, false)
 			default:
-				w.updateGitProject(tree, repo, nil, state, rebase, false)
+				pairs := make([]gitUpdateTarget, len(targets))
+				for i, item := range targets {
+					pairs[i] = gitUpdateTarget{repo: item.repo, state: item.state}
+				}
+				w.updateGitProjectRoots(tree, pairs, rebase)
 			}
 		})
 	}()
+}
+
+type gitUpdateTarget struct {
+	repo  *workspace.Folder
+	state workspace.GitRemoteState
+}
+
+func (w *workbench) updateGitProjectRoots(tree *projectTree, targets []gitUpdateTarget, rebase bool) {
+	if len(targets) == 0 {
+		return
+	}
+	w.saveBeforeClose(w.allTabs(), func(clean bool) {
+		if !clean || w.project.Get() != tree || tree.git.busy.Get() || w.closing.Get() || !tree.trusted.Get() {
+			return
+		}
+		tr := locales.For(w.cx)
+		var failedRepo *workspace.Folder
+		updated := 0
+		w.gitCancellableMutation(tree, tr.GitUpdateRunning(), func(ctx context.Context) error {
+			for _, target := range targets {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err := target.repo.GitUpdate(ctx, target.state, rebase); err != nil {
+					failedRepo = target.repo
+					return err
+				}
+				updated++
+			}
+			return nil
+		}, func(err error) {
+			var conflict *workspace.GitOperationConflictError
+			var saved *workspace.GitUpdateStashError
+			w.syncProject(tree)
+			switch {
+			case err == nil:
+				w.notify(tree, icons.Info, tr.GitUpdatedRepositories(strconv.Itoa(updated)), "")
+			case errors.Is(err, context.Canceled):
+				tree.git.errorMessage.Set("")
+				w.notify(tree, icons.Info, tr.GitSyncCancelled(tr.GitUpdateProjectTitle()), "")
+			case errors.As(err, &saved):
+				w.notify(tree, icons.Warning, tr.GitCheckoutStashSaved(saved.Stash), w.gitError(saved.Cause))
+				if saved.Conflicts {
+					tree.git.errorMessage.Set("")
+					stash := saved.Stash
+					if errors.As(saved.Cause, &conflict) {
+						stash = ""
+					}
+					w.showGitConflictsFor(tree, failedRepo, stash)
+				}
+			case errors.As(err, &conflict):
+				tree.git.errorMessage.Set("")
+				w.showGitConflictsFor(tree, failedRepo, "")
+			default:
+				w.notify(tree, icons.Warning, tr.GitUpdateProjectTitle(), w.gitError(err))
+			}
+		})
+	})
 }
 
 func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func()) core.Node {

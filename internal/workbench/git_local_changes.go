@@ -45,11 +45,14 @@ func (w *workbench) gitLocalChangesToolbar(cx *core.Scope, tree *projectTree, co
 	})
 	locate.Disabled = func() bool { return w.active.Get() == nil }
 	rollback := iconButton(cx, "git-local.rollback", tr.GitLocalRollback, icons.Undo, 22, func() {
-		w.rollbackGitLocalChange(tree, g.selected.Get())
+		w.openGitRollbackDialog(tree, w.defaultRollbackSelection(tree))
 	})
 	rollback.Disabled = func() bool {
-		selection := g.selected.Get().change
-		return w.gitWriteReason(tr) != "" || selection.Path == "" || selection.Untracked() || selection.Conflicted()
+		if w.gitWriteReason(tr) != "" {
+			return true
+		}
+		status := g.status.Get()
+		return status == nil || len(gitRollbackCandidates(status.Changes)) == 0
 	}
 	option := func(label string, field func(*gitLocalChangesOptions) *bool, inverse bool) desktop.MenuItem {
 		current := g.localChanges.Get()

@@ -198,3 +198,51 @@ func (w *workbench) bindWorkbenchActionKeys(cx *core.Scope) {
 		cx.OnKeyWith(g.key, core.KeyOptions{When: g.when}, run)
 	}
 }
+
+// runEditorMappedShortcut dispatches a chord (such as mod+shift+k) that the
+// underlying text editor hardcodes, routing it strictly through the active
+// keymap profile and overrides instead of falling through to the hardcoded edit
+// command. Editor-scoped actions (e.g. code.deleteLine in VS Code, find.previous
+// in Eclipse) take priority before general actions (e.g. vcs.push in IntelliJ).
+func (w *workbench) runEditorMappedShortcut(binding string) {
+	if w.openDialog.Get() != "" || w.confirming || w.closing.Get() {
+		return
+	}
+	macOS := w.cx.Env().OS() == core.OSMacOS
+	target := keymapBindingLabel(binding, macOS)
+	if target == "" {
+		return
+	}
+	settings := w.keymap.Get()
+	customProfiles := keymapCustomProfiles(settings)
+	var editorIDs, generalIDs []string
+	for _, a := range w.actions {
+		if a.mouseSelection {
+			continue
+		}
+		for _, key := range a.shortcutsWithProfiles(settings, customProfiles, macOS) {
+			if isMouseKeymapBinding(key) || strings.Contains(key, " ") {
+				continue
+			}
+			if keymapBindingLabel(key, macOS) != target {
+				continue
+			}
+			if a.editorOnly {
+				editorIDs = append(editorIDs, a.id)
+			} else {
+				generalIDs = append(generalIDs, a.id)
+			}
+			break
+		}
+	}
+	for _, id := range editorIDs {
+		if w.runActionIn(id, "editor") {
+			return
+		}
+	}
+	for _, id := range generalIDs {
+		if w.runActionIn(id, "editor") {
+			return
+		}
+	}
+}

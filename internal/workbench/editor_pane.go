@@ -562,6 +562,16 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			Then: func(cx *core.Scope) core.Node {
 				w.bindSmartEditorKeys(cx, b, (*baseeditor.Editor)(&e))
 				w.bindActionKeys(cx, w.actions.byID(duplicateLineActionID))
+				cx.Effect(func() {
+					w.keymap.Get()
+					shiftK := "ctrl+shift+k"
+					if cx.Env().OS() == core.OSMacOS {
+						shiftK = "mod+shift+k"
+					}
+					cx.OnKeyWith(shiftK, core.KeyOptions{When: core.KeyAlways}, func() {
+						w.runEditorMappedShortcut(shiftK)
+					})
+				})
 				cx.OnKeyWith("shift+tab", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() {
 					if !w.liveTemplateTab(b, true) {
 						b.ref.Run(baseeditor.Outdent)
@@ -1044,7 +1054,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 								if tree.isFileDeprecated(b.path.Get()) {
 									s.TextDecoration = core.TextDecorationLineThrough
 								}
-								if color := gitStatusFileColor(tree.git.status.Get(), tree.root.Path, b.path.Get()); color != "" {
+								if color := gitStatusFileColor(tree.git.projectTreeStatus(), tree.root.Path, b.path.Get()); color != "" {
 									s.Color = role(cx, color)()
 								}
 							}
