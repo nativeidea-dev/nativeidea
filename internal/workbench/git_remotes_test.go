@@ -183,7 +183,10 @@ func TestGitPushReviewedTarget(t *testing.T) {
 	app.Type("id:git-push.target", "candidate")
 	app.WaitFor("id:git-push.targets >> text:release/candidate", uiWait)
 	app.Press("id:git-push.targets >> text:release/candidate")
-	app.WaitFor("text:main → origin/release/candidate", uiWait)
+	app.WaitFor("text:Push Commits to origin/release/candidate", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitFor("text:Pushed to origin/release/candidate", uiWait)
 	if got := execGit(t, bare, "rev-parse", "refs/heads/release/candidate"); got != head {
@@ -210,7 +213,10 @@ func TestGitForcePushRejectsMovedRemote(t *testing.T) {
 	app.Clear("id:git-push.target")
 	app.Type("id:git-push.target", "release")
 	app.Press("id:git-push.targets >> text:release")
-	app.WaitFor("text:main → origin/release", uiWait)
+	app.WaitFor("text:Push Commits to origin/release", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.force") && !app.Find("id:git-push.force").Props.Disabled
+	})
 	app.Press("id:git-push.force")
 	writeSearchFixture(t, peer, "shared.txt", "new remote history\n")
 	execGit(t, peer, "commit", "-qam", "Peer advance")
@@ -237,10 +243,13 @@ func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
 	app.WaitFor("id:git.head", uiWait)
 	app.ChooseMenu("Git", "Push…")
 	app.WaitFor("id:git-push.commits >> text:Feature initial", uiWait)
-	app.WaitFor("id:git-remote-dialog >> text:No upstream configured", uiWait)
+	app.WaitFor("id:git-push.target-bar >> text:feature/sync has no upstream: it will be pushed as a new branch and tracked:", uiWait)
 	if !app.Find("id:git-push.upstream").Props.Checked {
 		t.Fatal("Set upstream should default to checked when branch has no upstream")
 	}
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitForGone("id:git-remote-dialog", uiWait)
 	app.WaitFor("id:notifications.balloon >> text:Pushed to origin/feature/sync", uiWait)
@@ -271,7 +280,10 @@ func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
 	}
 	app.ChooseMenu("Git", "Push…")
 	app.WaitFor("id:git-push.commits >> text:Local advance on feature", uiWait)
-	app.WaitFor("id:git-remote-dialog >> text:Tracks origin/feature/sync", uiWait)
+	app.WaitFor("id:git-remote-dialog >> text:Push Commits to origin/feature/sync", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitFor("id:git-remote-dialog >> text:was rejected because the remote contains newer commits", uiWait)
 	app.WaitFor("id:git-push.rejection", uiWait)

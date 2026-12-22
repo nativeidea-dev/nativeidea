@@ -20,6 +20,24 @@ type GitPushReview struct {
 	pushURLs       string
 }
 
+func (r GitPushReview) Equal(other GitPushReview) bool {
+	if r.Remote != other.Remote || r.Source != other.Source || r.Target != other.Target ||
+		r.RemoteTip != other.RemoteTip || r.UpstreamRemote != other.UpstreamRemote ||
+		r.UpstreamBranch != other.UpstreamBranch || r.ForceAllowed != other.ForceAllowed ||
+		r.pushURLs != other.pushURLs || len(r.Commits) != len(other.Commits) {
+		return false
+	}
+	for i := range r.Commits {
+		a, b := r.Commits[i], other.Commits[i]
+		if a.Hash != b.Hash || a.Short != b.Short || a.Author != b.Author || a.Subject != b.Subject ||
+			a.Head != b.Head || !a.Date.Equal(b.Date) ||
+			!slices.Equal(a.Parents, b.Parents) || !slices.Equal(a.Refs, b.Refs) {
+			return false
+		}
+	}
+	return true
+}
+
 func (f *Folder) GitReviewPush(ctx context.Context, remote GitRemote, source GitRef, target string) (GitPushReview, error) {
 	if source.Kind != GitLocalBranch || !ValidGitBranchName(source.Name) || !ValidGitBranchName(target) ||
 		source.FullName != "refs/heads/"+source.Name || !fullGitHash(source.Tip) {
