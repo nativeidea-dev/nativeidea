@@ -41,6 +41,9 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 			return fs.ErrInvalid
 		}
 	}
+	if strings.ContainsAny(settings.ActiveProfiles, "\x00\r\n") {
+		return fs.ErrInvalid
+	}
 	for _, entry := range environment {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok || key == "" || strings.ContainsAny(entry, "\x00\r\n") {
@@ -252,9 +255,10 @@ func hasMavenOption(arguments []string, short, long string) bool {
 }
 
 func hasMavenProperty(arguments []string, name string) bool {
-	prefix := "-D" + name + "="
+	exact := "-D" + name
+	prefix := exact + "="
 	for _, argument := range arguments {
-		if strings.HasPrefix(argument, prefix) {
+		if argument == exact || strings.HasPrefix(argument, prefix) {
 			return true
 		}
 	}

@@ -12,15 +12,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
-	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
 
 func cmakeProjectPresent(tree *projectTree) bool {
@@ -506,6 +506,10 @@ func (w *workbench) cachedDefaultRunConfigs(tree *projectTree) []goRunConfig {
 	hasJava := mavenProjectPresent(tree) || gradleProjectPresent(tree)
 	hasDotnet := dotnetProjectPresent(tree)
 	hasSwift := swiftProjectPresent(tree)
+	if hasJava && tree.javaRunTargets != nil {
+		// Subscribe reactive callers to background Java target discovery updates.
+		tree.javaRunTargets.Get()
+	}
 	if tree.defaultRunConfigsValid &&
 		tree.defaultRunConfigsRevision == rev &&
 		tree.defaultRunConfigsHasGo == hasGo &&
@@ -692,8 +696,9 @@ func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
 	if config.TypeID == "gradle" {
 		settings := w.effectiveGradleExecutionSettings(tree.root.Path)
 		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		beforeSnap := w.snapshotBeforeLaunch(tree, config)
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			exe, arguments, workDir, err := resolveGradleLaunch(config)
@@ -714,8 +719,9 @@ func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
 	if config.TypeID == "maven" || config.TypeID == "junit" || config.TypeID == "spring-boot" {
 		preferences := w.effectiveMavenExecutionSettings(tree.root.Path)
 		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		beforeSnap := w.snapshotBeforeLaunch(tree, config)
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			exe, arguments, workDir, err := resolveMavenLaunch(config)
@@ -732,8 +738,9 @@ func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
 	}
 	if config.TypeID == "shell" {
 		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		beforeSnap := w.snapshotBeforeLaunch(tree, config)
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			exe, arguments, err := resolveShellLaunch(config)
@@ -767,8 +774,9 @@ func (w *workbench) startExecution(tree *projectTree, config goRunConfig) {
 	}
 	if config.TypeID != "" {
 		encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
+		beforeSnap := w.snapshotBeforeLaunch(tree, config)
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			arguments, err := parseRunArguments(config.ArgumentsText)

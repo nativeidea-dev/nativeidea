@@ -15,6 +15,7 @@ import (
 
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 func TestWorkbenchIdeaMiscProfileFallbackAndMavenBuildTestDelegation(t *testing.T) {
@@ -84,7 +85,21 @@ public class DemoApplication { public static void main(String[] args) {} }
 	})
 	app.WaitFor("id:build-output >> text:mvn-delegated-ok", executionWait)
 
-	// 3. JUnit run config with RunTestsUsing="maven" delegates to `mvnw ... test -Dtest=com.example.DemoTest`.
+	// 3. Build Project on pure Maven project with DelegateBuild=false falls through to IDE javac (NOT mvnw).
+	app.Post(func() {
+		w.updateMavenProjectPreferences(root, func(p *mavenPreferences) {
+			p.DelegateBuild = false
+		})
+		w.startJavaBuild(w.project.Get(), false)
+	})
+	app.WaitUntil(executionWait, func() bool {
+		return readOnUI(app, func() bool {
+			b := w.project.Get().executions.build.Get()
+			return b != nil && b.config.BuildTool == "javac" && !b.active.Get()
+		})
+	})
+
+	// 4. JUnit run config with RunTestsUsing="maven" delegates to `mvnw ... test -Dtest=com.example.DemoTest`.
 	app.Post(func() {
 		w.startExecution(w.project.Get(), goRunConfig{
 			ID:               "junit:demo",
@@ -97,6 +112,17 @@ public class DemoApplication { public static void main(String[] args) {} }
 	})
 	app.WaitFor("id:run-output >> text:mvn-delegated-ok", executionWait)
 
+	// 5. First Maven profile toggle materializes .idea/misc.xml defaults and inverts clicked profile.
+	app.Post(func() {
+		w.toggleMavenProfile(root, workspace.MavenProfile{ID: "staging", Active: true, ActiveByDefault: false})
+	})
+	afterFirstToggle := readOnUI(app, func() workspace.MavenExecutionSettings {
+		return w.effectiveMavenExecutionSettings(root)
+	})
+	if workspace.NormalizeMavenProfilesKey(afterFirstToggle.ActiveProfiles) != "!dev_local,!staging" {
+		t.Fatalf("after first toggle of .idea-enabled staging, ActiveProfiles = %q, want normalized !dev_local,!staging", afterFirstToggle.ActiveProfiles)
+	}
+
 	logged, err := os.ReadFile(mvnLog)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +133,52 @@ public class DemoApplication { public static void main(String[] args) {} }
 	}
 	if !strings.Contains(text, "MVN:-P staging,!dev_local test -Dtest=com.example.DemoTest") {
 		t.Fatalf("JUnit run did not delegate to Maven test:\n%s", text)
+	}
+}
+
+func TestBuildMavenJUnitArgsDeduplicatesProjectsAndAddsFailIfNoTests(t *testing.T) {
+	// 1. Submodule + test class adds -pl <mod> -am and -DfailIfNoTests=false.
+	args, err := buildMavenJUnitArgs("service-api", "com.example.FooTest", nil)
+	if err != nil {
+		t.Fatalf("buildMavenJUnitArgs: %v", err)
+	}
+	want := []string{"-pl", "service-api", "-am", "test", "-Dtest=com.example.FooTest", "-DfailIfNoTests=false"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+
+	// 2. Extra args already containing -pl or --projects must NOT prepend duplicate -pl.
+	args2, err := buildMavenJUnitArgs("service-api", "com.example.FooTest", []string{"-pl", "other-mod", "-am"})
+	if err != nil {
+		t.Fatalf("buildMavenJUnitArgs(existing -pl): %v", err)
+	}
+	plCount := 0
+	for _, a := range args2 {
+		if a == "-pl" || strings.HasPrefix(a, "-pl=") || a == "--projects" || strings.HasPrefix(a, "--projects=") {
+			plCount++
+		}
+	}
+	if plCount != 1 {
+		t.Fatalf("expected exactly one -pl flag, got %d in %v", plCount, args2)
+	}
+	if !slices.Contains(args2, "-DfailIfNoTests=false") {
+		t.Fatalf("expected -DfailIfNoTests=false when -am and -Dtest= present: %v", args2)
+	}
+
+	// 3. Respects explicit -DfailIfNoTests=true.
+	args3, err := buildMavenJUnitArgs("service-api", "com.example.FooTest", []string{"-DfailIfNoTests=true"})
+	if err != nil {
+		t.Fatalf("buildMavenJUnitArgs(explicit failIfNoTests): %v", err)
+	}
+	if slices.Contains(args3, "-DfailIfNoTests=false") {
+		t.Fatalf("must not override explicit -DfailIfNoTests=true: %v", args3)
+	}
+
+	// 4. Rejects unsafe ModuleDir escaping project root or flag injection.
+	for _, bad := range []string{"../outside", "-X", "mod\x00bad"} {
+		if _, err := buildMavenJUnitArgs(bad, "FooTest", nil); err == nil {
+			t.Fatalf("expected error for unsafe ModuleDir %q", bad)
+		}
 	}
 }
 
@@ -198,14 +270,14 @@ exit 0
 		WorkingDirectory: ".",
 		Params: map[string]string{
 			"mainClass":      "com.example.DemoApplication",
-			"vmOptions":      "-Xmx512m",
+			"vmOptions":      `-Xmx512m "-Dapp.title=Hello World"`,
 			"activeProfiles": "staging",
 			"programArgs":    "--server.port=8089",
 			"jre":            jdk8,
 		},
 	}
 
-	// Verify prepareUnifiedDAPPlan honors structured Params (mainClass, vmOptions, activeProfiles, programArgs, jre).
+	// Verify prepareUnifiedDAPPlan honors structured Params and passes vmArgs through BuildArgs (P0-2).
 	plan := readOnUI(app, func() unifiedDAPPlan {
 		return w.prepareUnifiedDAPPlan(w.project.Get(), cfg)
 	})
@@ -215,15 +287,29 @@ exit 0
 	if plan.opts.MainClass != "com.example.DemoApplication" {
 		t.Fatalf("plan.opts.MainClass = %q, want com.example.DemoApplication", plan.opts.MainClass)
 	}
-	if plan.opts.Extra["vmArgs"] != "-Xmx512m" {
-		t.Fatalf("plan.opts.Extra[vmArgs] = %v, want -Xmx512m", plan.opts.Extra["vmArgs"])
+	if _, legacyExtra := plan.opts.Extra["vmArgs"]; legacyExtra {
+		t.Fatalf("plan.opts.Extra[vmArgs] must not be used; got %v", plan.opts.Extra["vmArgs"])
+	}
+	if _, hasAdapterJDK := workspace.LookupEnvSlice(plan.adapterEnv, "JAVA_HOME"); hasAdapterJDK {
+		t.Fatalf("plan.adapterEnv must not receive target JDK 8 JAVA_HOME: %v", plan.adapterEnv)
+	}
+	_, _, builtLaunchArgs, buildErr := plan.spec.BuildArgs(plan.opts)
+	if buildErr != nil {
+		t.Fatalf("plan.spec.BuildArgs err: %v", buildErr)
+	}
+	vmArgsStr, _ := builtLaunchArgs["vmArgs"].(string)
+	for _, wantTok := range []string{"-Dfile.encoding=UTF-8", "-Xmx512m", `"-Dapp.title=Hello World"`} {
+		if !strings.Contains(vmArgsStr, wantTok) {
+			t.Fatalf("launchArgs[vmArgs] = %q, missing %q", vmArgsStr, wantTok)
+		}
 	}
 	if !slices.Contains(plan.opts.Arguments, "--spring.profiles.active=staging") ||
 		!slices.Contains(plan.opts.Arguments, "--server.port=8089") {
 		t.Fatalf("plan.opts.Arguments = %v, want spring profile and server.port", plan.opts.Arguments)
 	}
 
-	// Launch DAP and verify pre-debug Maven compile + classpath generation ran before starting adapter.
+	// Launch DAP and verify pre-debug Maven compile + classpath generation ran before starting adapter,
+	// and target JDK 8 JAVA_HOME is injected into opts.Environment (debuggee), NOT adapterEnv (P1-5).
 	app.Post(func() {
 		w.launchUnifiedDAPNow(w.project.Get(), cfg, nil)
 	})
@@ -245,4 +331,116 @@ exit 0
 	if !strings.HasPrefix(gotOpts.RuntimeExecutable, jdk8) {
 		t.Fatalf("DAP RuntimeExecutable = %q, want under %q", gotOpts.RuntimeExecutable, jdk8)
 	}
+	if gotJDKHome, ok := workspace.LookupEnvSlice(gotOpts.Environment, "JAVA_HOME"); !ok || gotJDKHome != jdk8 {
+		t.Fatalf("DAP debuggee opts.Environment JAVA_HOME = (%q, %v), want (%q, true)", gotJDKHome, ok, jdk8)
+	}
+	// Verify explicit user JAVA_HOME in run config is respected and not overwritten.
+	customJDK := filepath.Join(t.TempDir(), "custom-user-jdk")
+	cfgWithCustomEnv := cfg
+	cfgWithCustomEnv.GenericEnvironment = "JAVA_HOME=" + customJDK
+	app.Post(func() {
+		w.launchUnifiedDAPNow(w.project.Get(), cfgWithCustomEnv, nil)
+	})
+	app.WaitUntil(executionWait, func() bool {
+		select {
+		case <-capturedCh:
+			return true
+		default:
+			return false
+		}
+	})
+	mu.Lock()
+	gotCustomOpts := capturedOpts
+	mu.Unlock()
+	if gotJDKHome, ok := workspace.LookupEnvSlice(gotCustomOpts.Environment, "JAVA_HOME"); !ok || gotJDKHome != customJDK {
+		t.Fatalf("DAP debuggee must respect explicit user JAVA_HOME: got (%q, %v), want (%q, true)", gotJDKHome, ok, customJDK)
+	}
+}
+
+func TestWorkbenchDAPCancelStopsCleanlyAndBeforeLaunchSnapshotsSignals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake mvnw fixture")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", `<project><artifactId>cancel-demo</artifactId></project>`)
+	writeSearchFixture(t, root, "src/main/java/com/example/CancelApp.java", `package com.example;
+public class CancelApp { public static void main(String[] args) {} }
+`)
+	mvnw := filepath.Join(root, "mvnw")
+	if err := os.WriteFile(mvnw, []byte("#!/bin/sh\necho before-launch-ok\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	startedFactory := make(chan struct{}, 1)
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.dapClientFactory = func(ctx context.Context, spec dapclient.AdapterSpec, binary string, opts dapclient.LaunchOptions) (*dapclient.Client, error) {
+			select {
+			case startedFactory <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+	app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+
+	// 1. BeforeLaunch task executes cleanly under -race using UI-snapshotted settings.
+	app.Post(func() {
+		w.startExecution(w.project.Get(), goRunConfig{
+			ID:               "maven:before-launch",
+			Name:             "BeforeLaunchTest",
+			TypeID:           "maven",
+			Executable:       "mvn",
+			ArgumentsText:    "validate",
+			WorkingDirectory: ".",
+			BeforeLaunch: []runBeforeLaunchTask{
+				{Kind: "build"},
+			},
+		})
+	})
+	app.WaitFor("id:run-output >> text:before-launch-ok >> nth=0", executionWait)
+
+	// 2. Cancelling launchUnifiedDAPNow finishes with ExecutionStopped, not DebugFailed.
+	app.Post(func() {
+		w.launchUnifiedDAPNow(w.project.Get(), goRunConfig{
+			ID:               "java-app:.:com.example.CancelApp",
+			Name:             "CancelApp",
+			TypeID:           "application",
+			BuildTool:        "maven-java",
+			ModuleDir:        ".",
+			Executable:       "java",
+			WorkingDirectory: ".",
+			Params: map[string]string{
+				"mainClass": "com.example.CancelApp",
+			},
+		}, nil)
+	})
+	app.WaitUntil(executionWait, func() bool {
+		select {
+		case <-startedFactory:
+			return true
+		default:
+			return false
+		}
+	})
+	app.Post(func() {
+		if s := w.project.Get().debug.session.Get(); s != nil {
+			s.cancel()
+		}
+	})
+	wantStopped := locales.In("en").ExecutionStopped()
+	app.WaitUntil(executionWait, func() bool {
+		return readOnUI(app, func() bool {
+			s := w.project.Get().debug.session.Get()
+			return s != nil && !s.active.Get() && s.status.Get() == wantStopped
+		})
+	})
 }

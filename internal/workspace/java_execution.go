@@ -279,13 +279,15 @@ func (f *Folder) RunJavaApplication(ctx context.Context, opts JavaRunOptions, em
 	if err != nil {
 		return err
 	}
+	cleanVMOpts, userCP := extractVMOptionClasspath(opts.VMOptions)
 	cpEntries := append([]string{layout.MainOutputDir}, layout.ResourceDirs...)
 	cpEntries = append(cpEntries, layout.MainClasspath...)
-	vmOpts := JavaUTF8VMOptions(opts.VMOptions)
+	cpEntries = absolutizeClasspathEntries(workingDirectory, append(cpEntries, userCP...))
+	vmOpts := JavaUTF8VMOptions(cleanVMOpts)
 	args := make([]string, 0, len(vmOpts)+len(opts.ProgramArgs)+4)
 	args = append(args, vmOpts...)
 	if cp := joinClasspath(cpEntries); cp != "" {
-		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgs(javaBin, cp)
+		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgsInDir(javaBin, workingDirectory, cp)
 		if cpErr != nil {
 			return cpErr
 		}
@@ -340,11 +342,13 @@ func (f *Folder) RunSingleJavaFile(ctx context.Context, opts SingleJavaFileRunOp
 	if err != nil {
 		return err
 	}
-	vmOpts := JavaUTF8VMOptions(opts.VMOptions)
+	cleanVMOpts, userCP := extractVMOptionClasspath(opts.VMOptions)
+	cpEntries := absolutizeClasspathEntries(workingDirectory, append(slices.Clone(opts.ExtraClasspath), userCP...))
+	vmOpts := JavaUTF8VMOptions(cleanVMOpts)
 	args := make([]string, 0, len(vmOpts)+len(opts.ProgramArgs)+4)
 	args = append(args, vmOpts...)
-	if cp := joinClasspath(opts.ExtraClasspath); cp != "" {
-		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgs(javaBin, cp)
+	if cp := joinClasspath(cpEntries); cp != "" {
+		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgsInDir(javaBin, workingDirectory, cp)
 		if cpErr != nil {
 			return cpErr
 		}
@@ -461,17 +465,19 @@ func (f *Folder) RunJavaTests(ctx context.Context, opts JavaTestOptions, emit fu
 	if err != nil {
 		return err
 	}
+	cleanVMOpts, userCP := extractVMOptionClasspath(opts.VMOptions)
 	cpEntries := []string{layout.TestOutputDir, layout.MainOutputDir}
 	cpEntries = append(cpEntries, layout.TestResources...)
 	cpEntries = append(cpEntries, layout.ResourceDirs...)
 	cpEntries = append(cpEntries, layout.TestClasspath...)
+	cpEntries = absolutizeClasspathEntries(workingDirectory, append(cpEntries, userCP...))
 
 	runnerArgs := buildJavaTestRunnerArgs(cpEntries, layout.TestSourceDirs, strings.TrimSpace(opts.TestClass), opts.TestArgs)
-	vmOpts := JavaUTF8VMOptions(opts.VMOptions)
+	vmOpts := JavaUTF8VMOptions(cleanVMOpts)
 	args := make([]string, 0, len(vmOpts)+len(runnerArgs)+2)
 	args = append(args, vmOpts...)
 	if cp := joinClasspath(cpEntries); cp != "" {
-		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgs(javaBin, cp)
+		cpArgs, cleanupCP, cpErr := PrepareJavaClasspathArgsInDir(javaBin, workingDirectory, cp)
 		if cpErr != nil {
 			return cpErr
 		}

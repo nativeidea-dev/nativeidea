@@ -2,6 +2,8 @@ package workspace
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,7 +11,11 @@ import (
 	"strings"
 )
 
-const maxJavaDiscoveryFiles = 20000
+const (
+	maxJavaDiscoveryFiles     = 20000
+	maxJavaDiscoveryFileBytes = 512 << 10
+	javaDiscoveryRoundBatch   = 64
+)
 
 // JavaRunTarget describes an auto-discovered runnable Java/Spring Boot main class in a project.
 type JavaRunTarget struct {
@@ -178,23 +184,64 @@ func (f *Folder) DiscoverMavenReactorModules() []MavenModule {
 	return result
 }
 
+func readBoundedJavaFile(path string, limit int64) ([]byte, bool) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, false
+	}
+	return data, true
+}
+
 // DiscoverJavaRunTargets scans a Maven or Gradle project (including all multi-module reactor
 // modules / Gradle subprojects) for runnable Spring Boot and Java main classes.
-func (f *Folder) DiscoverJavaRunTargets() []JavaRunTarget {
-	if f == nil || f.Path == "" {
+// Scanning runs shallow-first and round-robin across modules so one large module cannot exhaust
+// the file quota before sibling modules are scanned, and honors ctx cancellation.
+func (f *Folder) DiscoverJavaRunTargets(ctx context.Context) []JavaRunTarget {
+	return f.discoverJavaRunTargets(ctx, maxJavaDiscoveryFiles)
+}
+
+func (f *Folder) discoverJavaRunTargets(ctx context.Context, maxFiles int) []JavaRunTarget {
+	if f == nil || f.Path == "" || maxFiles <= 0 {
 		return nil
 	}
-	var targets []JavaRunTarget
-	seen := make(map[string]bool)
-	scannedFiles := 0
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 
-	scanModuleSources := func(moduleDir, moduleName, buildSystem string) {
+	type moduleScanState struct {
+		moduleDir    string
+		moduleName   string
+		buildSystem  string
+		queue        []string
+		pendingFiles []string
+	}
+
+	var states []*moduleScanState
+	seenModules := make(map[string]bool)
+	enqueueModule := func(moduleDir, moduleName, buildSystem string) {
 		moduleAbs := f.Path
 		if moduleDir != "" && moduleDir != "." {
 			moduleAbs = filepath.Join(f.Path, filepath.FromSlash(moduleDir))
 		} else {
 			moduleDir = "."
 		}
+		modKey := buildSystem + "\x00" + moduleDir
+		if seenModules[modKey] {
+			return
+		}
+		seenModules[modKey] = true
 		if moduleName == "" {
 			if moduleDir == "." {
 				moduleName = filepath.Base(f.Path)
@@ -202,149 +249,183 @@ func (f *Folder) DiscoverJavaRunTargets() []JavaRunTarget {
 				moduleName = filepath.Base(moduleDir)
 			}
 		}
-		srcRoots := []string{
-			filepath.Join(moduleAbs, "src", "main", "java"),
+		var srcRoots []string
+		mainJava := filepath.Join(moduleAbs, "src", "main", "java")
+		if dirExists(mainJava) {
+			srcRoots = []string{mainJava}
+		} else if alt := filepath.Join(moduleAbs, "src"); dirExists(alt) && !dirExists(filepath.Join(moduleAbs, "src", "main")) {
+			srcRoots = []string{alt}
+		} else {
+			return
 		}
-		if !dirExists(srcRoots[0]) {
-			if alt := filepath.Join(moduleAbs, "src"); dirExists(alt) && !dirExists(filepath.Join(moduleAbs, "src", "main")) {
-				srcRoots = []string{alt}
-			} else {
-				return
-			}
-		}
-		for _, srcRoot := range srcRoots {
-			if !dirExists(srcRoot) || scannedFiles >= maxJavaDiscoveryFiles {
-				continue
-			}
-			// Breadth-first (shallow-first) traversal ensures root-package entry classes
-			// (e.g. com.example.app.DemoApplication) are always discovered before deep
-			// domain/model subpackages in large projects.
-			queue := []string{srcRoot}
-			for len(queue) > 0 && scannedFiles < maxJavaDiscoveryFiles {
-				dir := queue[0]
-				queue = queue[1:]
-				entries, readDirErr := os.ReadDir(dir)
-				if readDirErr != nil {
-					continue
-				}
-				var subDirs []string
-				var javaFiles []os.DirEntry
-				for _, entry := range entries {
-					name := entry.Name()
-					if entry.IsDir() {
-						if name == "target" || name == "build" || name == ".git" || name == "node_modules" || strings.HasPrefix(name, ".") {
-							continue
-						}
-						subDirs = append(subDirs, filepath.Join(dir, name))
-						continue
-					}
-					if strings.EqualFold(filepath.Ext(name), ".java") {
-						javaFiles = append(javaFiles, entry)
-					}
-				}
-				queue = append(queue, subDirs...)
-				for _, entry := range javaFiles {
-					if scannedFiles >= maxJavaDiscoveryFiles {
-						break
-					}
-					scannedFiles++
-					info, infoErr := entry.Info()
-					if infoErr != nil || info.Size() > 512<<10 {
-						continue
-					}
-					p := filepath.Join(dir, entry.Name())
-					data, readErr := os.ReadFile(p)
-					if readErr != nil {
-						continue
-					}
-					// Fast byte pre-filter skips >99% of non-entry source files without regex overhead.
-					if !bytes.Contains(data, []byte("main")) &&
-						!bytes.Contains(data, []byte("SpringBootApplication")) &&
-						!bytes.Contains(data, []byte("SpringApplication")) {
-						continue
-					}
-					text := string(data)
-					isSpring := IsSpringBootSource(text)
-					hasMain := len(DetectJavaMainMethods(text)) > 0
-					if !hasMain && !isSpring {
-						continue
-					}
-					fqcn := javaClassNameFromSource(p, text)
-					simple := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
-					rel, relErr := filepath.Rel(f.Path, p)
-					if relErr != nil || !filepath.IsLocal(rel) {
-						continue
-					}
-					key := moduleDir + "\x00" + fqcn
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
-					targets = append(targets, JavaRunTarget{
-						ClassName:    fqcn,
-						SimpleName:   simple,
-						FilePath:     filepath.ToSlash(rel),
-						ModuleDir:    moduleDir,
-						ModuleName:   moduleName,
-						BuildSystem:  buildSystem,
-						IsSpringBoot: isSpring,
-					})
-				}
-			}
-		}
+		states = append(states, &moduleScanState{
+			moduleDir:   moduleDir,
+			moduleName:  moduleName,
+			buildSystem: buildSystem,
+			queue:       srcRoots,
+		})
 	}
 
 	if f.HasMavenProject() {
+		if ctx.Err() != nil {
+			return nil
+		}
 		rootName := filepath.Base(f.Path)
 		if model, err := f.InspectMavenProject(); err == nil && model != nil && model.RootName != "" {
 			rootName = model.RootName
 		}
-		scanModuleSources(".", rootName, "maven")
+		enqueueModule(".", rootName, "maven")
 		for _, mod := range f.DiscoverMavenReactorModules() {
+			if ctx.Err() != nil {
+				return nil
+			}
 			modName := mod.ArtifactID
 			if modName == "" {
 				modName = mod.Name
 			}
-			scanModuleSources(mod.Path, modName, "maven")
+			enqueueModule(mod.Path, modName, "maven")
 		}
 	}
 
+	var gradleModel *GradleProjectModel
+	var gradleRootName string
 	if f.HasGradleProject() {
-		gradleModel, _ := f.InspectGradleProject()
-		rootName := filepath.Base(f.Path)
-		if gradleModel != nil && gradleModel.RootName != "" {
-			rootName = gradleModel.RootName
+		if ctx.Err() != nil {
+			return nil
 		}
-		scanModuleSources(".", rootName, "gradle")
+		gradleModel, _ = f.InspectGradleProject()
+		gradleRootName = filepath.Base(f.Path)
+		if gradleModel != nil && gradleModel.RootName != "" {
+			gradleRootName = gradleModel.RootName
+		}
+		enqueueModule(".", gradleRootName, "gradle")
 		if gradleModel != nil {
 			for _, sub := range gradleModel.Subprojects {
-				scanModuleSources(sub.Path, strings.TrimPrefix(sub.Name, ":"), "gradle")
+				enqueueModule(sub.Path, strings.TrimPrefix(sub.Name, ":"), "gradle")
 			}
-			if gradleModel.MainClass != "" {
-				key := ".\x00" + gradleModel.MainClass
-				alreadyFound := seen[key]
-				if !alreadyFound {
-					for _, t := range targets {
-						if t.ClassName == gradleModel.MainClass {
-							alreadyFound = true
-							break
+		}
+	}
+
+	var targets []JavaRunTarget
+	seen := make(map[string]bool)
+	scannedFiles := 0
+
+	// Round-robin shallow-first BFS across all modules so every module makes fair progress
+	// within the maxFiles budget.
+	for scannedFiles < maxFiles {
+		if ctx.Err() != nil {
+			return nil
+		}
+		anyActive := false
+		for _, st := range states {
+			if scannedFiles >= maxFiles || ctx.Err() != nil {
+				break
+			}
+			if len(st.pendingFiles) == 0 && len(st.queue) == 0 {
+				continue
+			}
+			anyActive = true
+			budget := javaDiscoveryRoundBatch
+			for budget > 0 && scannedFiles < maxFiles && ctx.Err() == nil {
+				for len(st.pendingFiles) == 0 && len(st.queue) > 0 && ctx.Err() == nil {
+					dir := st.queue[0]
+					st.queue = st.queue[1:]
+					entries, readDirErr := os.ReadDir(dir)
+					if readDirErr != nil {
+						continue
+					}
+					for _, entry := range entries {
+						name := entry.Name()
+						if entry.IsDir() {
+							if name == "target" || name == "build" || name == ".git" || name == "node_modules" || strings.HasPrefix(name, ".") {
+								continue
+							}
+							st.queue = append(st.queue, filepath.Join(dir, name))
+							continue
+						}
+						if strings.EqualFold(filepath.Ext(name), ".java") {
+							st.pendingFiles = append(st.pendingFiles, filepath.Join(dir, name))
 						}
 					}
 				}
-				if !alreadyFound {
-					simple := gradleModel.MainClass
-					if idx := strings.LastIndex(simple, "."); idx >= 0 {
-						simple = simple[idx+1:]
-					}
-					targets = append(targets, JavaRunTarget{
-						ClassName:   gradleModel.MainClass,
-						SimpleName:  simple,
-						ModuleDir:   ".",
-						ModuleName:  rootName,
-						BuildSystem: "gradle",
-					})
+				if len(st.pendingFiles) == 0 {
+					break
+				}
+				p := st.pendingFiles[0]
+				st.pendingFiles = st.pendingFiles[1:]
+				scannedFiles++
+				budget--
+
+				data, ok := readBoundedJavaFile(p, maxJavaDiscoveryFileBytes)
+				if !ok {
+					continue
+				}
+				// Fast byte pre-filter skips >99% of non-entry source files without regex overhead.
+				if !bytes.Contains(data, []byte("main")) &&
+					!bytes.Contains(data, []byte("SpringBootApplication")) &&
+					!bytes.Contains(data, []byte("SpringApplication")) {
+					continue
+				}
+				text := string(data)
+				isSpring := IsSpringBootSource(text)
+				hasMain := len(DetectJavaMainMethods(text)) > 0
+				if !hasMain && !isSpring {
+					continue
+				}
+				fqcn := javaClassNameFromSource(p, text)
+				simple := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+				rel, relErr := filepath.Rel(f.Path, p)
+				if relErr != nil || !filepath.IsLocal(rel) {
+					continue
+				}
+				key := st.moduleDir + "\x00" + fqcn
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				targets = append(targets, JavaRunTarget{
+					ClassName:    fqcn,
+					SimpleName:   simple,
+					FilePath:     filepath.ToSlash(rel),
+					ModuleDir:    st.moduleDir,
+					ModuleName:   st.moduleName,
+					BuildSystem:  st.buildSystem,
+					IsSpringBoot: isSpring,
+				})
+			}
+		}
+		if !anyActive {
+			break
+		}
+	}
+
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	if gradleModel != nil && gradleModel.MainClass != "" {
+		key := ".\x00" + gradleModel.MainClass
+		alreadyFound := seen[key]
+		if !alreadyFound {
+			for _, t := range targets {
+				if t.ClassName == gradleModel.MainClass {
+					alreadyFound = true
+					break
 				}
 			}
+		}
+		if !alreadyFound {
+			simple := gradleModel.MainClass
+			if idx := strings.LastIndex(simple, "."); idx >= 0 {
+				simple = simple[idx+1:]
+			}
+			targets = append(targets, JavaRunTarget{
+				ClassName:   gradleModel.MainClass,
+				SimpleName:  simple,
+				ModuleDir:   ".",
+				ModuleName:  gradleRootName,
+				BuildSystem: "gradle",
+			})
 		}
 	}
 

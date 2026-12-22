@@ -107,7 +107,7 @@ func TestMultiModuleMavenDiscoveryCommandsClasspathAndArgFile(t *testing.T) {
 	}
 
 	// 1. DiscoverJavaRunTargets finds SampleApplication as Spring Boot in sample-starter.
-	targets := folder.DiscoverJavaRunTargets()
+	targets := folder.DiscoverJavaRunTargets(context.Background())
 	if len(targets) != 1 {
 		t.Fatalf("DiscoverJavaRunTargets() = %+v, want 1 target", targets)
 	}

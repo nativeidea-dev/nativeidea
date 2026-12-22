@@ -887,13 +887,9 @@ func parsePomXML(path string) (string, string, []ModuleDependency) {
 		return "", "", nil
 	}
 	var pom struct {
-		ArtifactID string `xml:"artifactId"`
-		Properties struct {
-			Release string `xml:"maven.compiler.release"`
-			Source  string `xml:"maven.compiler.source"`
-			JavaVer string `xml:"java.version"`
-		} `xml:"properties"`
-		Build struct {
+		ArtifactID string             `xml:"artifactId"`
+		Properties mavenPropertiesXML `xml:"properties"`
+		Build      struct {
 			Plugins []struct {
 				ArtifactID    string `xml:"artifactId"`
 				Configuration struct {
@@ -902,6 +898,14 @@ func parsePomXML(path string) (string, string, []ModuleDependency) {
 					Target  string `xml:"target"`
 				} `xml:"configuration"`
 			} `xml:"plugins>plugin"`
+			PluginManagement []struct {
+				ArtifactID    string `xml:"artifactId"`
+				Configuration struct {
+					Release string `xml:"release"`
+					Source  string `xml:"source"`
+					Target  string `xml:"target"`
+				} `xml:"configuration"`
+			} `xml:"pluginManagement>plugins>plugin"`
 		} `xml:"build"`
 		Dependencies []struct {
 			GroupID    string `xml:"groupId"`
@@ -913,14 +917,49 @@ func parsePomXML(path string) (string, string, []ModuleDependency) {
 	if xml.Unmarshal(data, &pom) != nil {
 		return "", "", nil
 	}
+	props := pom.Properties.toMap()
+	pomDir := filepath.Dir(path)
+	resolveVer := func(raw string) string {
+		val := strings.TrimSpace(interpolateMavenProps(strings.TrimSpace(raw), props, pomDir))
+		if val == "" || strings.Contains(val, "${") {
+			return ""
+		}
+		return val
+	}
 	var pluginVer string
 	for _, pl := range pom.Build.Plugins {
 		if strings.EqualFold(strings.TrimSpace(pl.ArtifactID), "maven-compiler-plugin") {
-			pluginVer = firstNonEmpty(pl.Configuration.Release, pl.Configuration.Source, pl.Configuration.Target)
-			break
+			pluginVer = firstNonEmpty(
+				resolveVer(pl.Configuration.Release),
+				resolveVer(pl.Configuration.Source),
+				resolveVer(pl.Configuration.Target),
+			)
+			if pluginVer != "" {
+				break
+			}
 		}
 	}
-	javaVer := firstNonEmpty(pluginVer, pom.Properties.Release, pom.Properties.JavaVer, pom.Properties.Source)
+	if pluginVer == "" {
+		for _, pl := range pom.Build.PluginManagement {
+			if strings.EqualFold(strings.TrimSpace(pl.ArtifactID), "maven-compiler-plugin") {
+				pluginVer = firstNonEmpty(
+					resolveVer(pl.Configuration.Release),
+					resolveVer(pl.Configuration.Source),
+					resolveVer(pl.Configuration.Target),
+				)
+				if pluginVer != "" {
+					break
+				}
+			}
+		}
+	}
+	javaVer := firstNonEmpty(
+		pluginVer,
+		resolveVer(props["maven.compiler.release"]),
+		resolveVer(props["java.version"]),
+		resolveVer(props["maven.compiler.source"]),
+		resolveVer(props["maven.compiler.target"]),
+	)
 	if javaVer != "" {
 		javaVer = "Java " + javaVer
 	}

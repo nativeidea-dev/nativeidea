@@ -187,18 +187,85 @@ func (w *workbench) mavenProfileChoices(root string) map[string]bool {
 	return parseMavenProfileChoices(w.effectiveMavenPreferences(root).ProfileChoices)
 }
 
+func parseIdeaProfilesToChoices(activeProfiles string) map[string]bool {
+	out := make(map[string]bool)
+	for _, raw := range strings.Split(activeProfiles, ",") {
+		tok := strings.TrimSpace(raw)
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "!") || strings.HasPrefix(tok, "-") {
+			if id := strings.TrimSpace(strings.TrimLeft(tok, "!-")); id != "" {
+				out[id] = false
+			}
+			continue
+		}
+		if id := strings.TrimSpace(strings.TrimLeft(tok, "+")); id != "" {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func (w *workbench) cachedIdeaMavenActiveProfiles(root string) string {
+	if root == "" {
+		return ""
+	}
+	tree := w.project.Get()
+	if tree != nil && tree.root != nil && tree.root.Path == root {
+		rev := tree.revision.Get()
+		var model *workspace.MavenProjectModel
+		if tree.maven != nil {
+			model = tree.maven.model.GetUntracked()
+		}
+		if tree.ideaMavenProfilesValid && tree.ideaMavenProfilesRev == rev && tree.ideaMavenProfilesModel == model {
+			return tree.ideaMavenProfiles
+		}
+		var pomProfileIDs []string
+		if model != nil {
+			for _, p := range collectAllMavenProfiles([]*workspace.MavenProjectModel{model}) {
+				pomProfileIDs = append(pomProfileIDs, p.ID)
+			}
+		} else {
+			pomProfileIDs = workspace.ProjectPOMProfileIDs(root)
+		}
+		resolved := workspace.ResolveIdeaMavenActiveProfiles(root, pomProfileIDs)
+		tree.ideaMavenProfiles = resolved
+		tree.ideaMavenProfilesRev = rev
+		tree.ideaMavenProfilesModel = model
+		tree.ideaMavenProfilesValid = true
+		return resolved
+	}
+	return workspace.ResolveIdeaMavenActiveProfiles(root, workspace.ProjectPOMProfileIDs(root))
+}
+
 func (w *workbench) toggleMavenProfile(root string, profile workspace.MavenProfile) {
+	var ideaActive string
+	if root != "" {
+		curPrefs := w.effectiveMavenPreferences(root)
+		if strings.TrimSpace(curPrefs.ProfileChoices) == "" && strings.TrimSpace(curPrefs.ActiveProfiles) == "" {
+			ideaActive = w.cachedIdeaMavenActiveProfiles(root)
+		}
+	}
 	w.updateMavenProjectPreferences(root, func(p *mavenPreferences) {
 		choices := parseMavenProfileChoices(p.ProfileChoices)
+		if len(choices) == 0 && strings.TrimSpace(p.ActiveProfiles) == "" && ideaActive != "" {
+			// Materialize .idea/misc.xml defaults on the first toggle so other
+			// .idea-enabled/disabled profiles are preserved, then invert the clicked profile.
+			choices = parseIdeaProfilesToChoices(ideaActive)
+			choices[profile.ID] = !profile.Active
+			p.ProfileChoices = formatMavenProfileChoices(choices)
+			return
+		}
 		cur, exists := choices[profile.ID]
 		// Cycle matches IntelliJ / standard Maven toggle:
-		// explicit disabled -> explicit enabled -> default; from default -> opposite of activeByDefault.
+		// explicit disabled -> explicit enabled -> default; from default -> opposite of active state.
 		if exists && !cur {
 			choices[profile.ID] = true
 		} else if exists && cur {
 			delete(choices, profile.ID)
 		} else {
-			choices[profile.ID] = !profile.ActiveByDefault
+			choices[profile.ID] = !profile.Active
 		}
 		p.ProfileChoices = formatMavenProfileChoices(choices)
 	})
@@ -282,7 +349,7 @@ func (w *workbench) effectiveMavenExecutionSettings(root string) workspace.Maven
 	}
 	activeProfiles := mergeMavenActiveProfiles(preferences.ActiveProfiles, parseMavenProfileChoices(preferences.ProfileChoices))
 	if activeProfiles == "" && root != "" && strings.TrimSpace(preferences.ActiveProfiles) == "" && strings.TrimSpace(preferences.ProfileChoices) == "" {
-		activeProfiles = workspace.ResolveIdeaMavenActiveProfiles(root, workspace.ProjectPOMProfileIDs(root))
+		activeProfiles = w.cachedIdeaMavenActiveProfiles(root)
 	}
 	return workspace.MavenExecutionSettings{
 		Home: preferences.Home, UserSettings: preferences.UserSettings, LocalRepository: preferences.LocalRepository,

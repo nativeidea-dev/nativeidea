@@ -117,9 +117,9 @@ func TestPrepareJavaClasspathArgsJDK8AndJDK9Strategies(t *testing.T) {
 		t.Fatalf("unexpected manifest header:\n%q", manifest[:min(len(manifest), 120)])
 	}
 	for i, line := range strings.Split(strings.TrimSuffix(manifest, "\r\n"), "\r\n") {
-		if len(line) > 72 {
+		if len(line)+2 > 72 {
 			cleanup()
-			t.Fatalf("manifest line %d exceeds 72 UTF-8 bytes (%d): %q", i+1, len(line), line)
+			t.Fatalf("manifest line %d with CRLF exceeds 72 UTF-8 bytes (%d): %q", i+1, len(line)+2, line)
 		}
 	}
 	unfolded := strings.ReplaceAll(manifest, "\r\n ", "")
@@ -574,7 +574,7 @@ func TestDiscoverJavaRunTargetsLargeProjectOver2000Files(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets := folder.DiscoverJavaRunTargets()
+	targets := folder.DiscoverJavaRunTargets(context.Background())
 	var classes []string
 	for _, tgt := range targets {
 		classes = append(classes, tgt.ClassName)
@@ -582,5 +582,556 @@ func TestDiscoverJavaRunTargetsLargeProjectOver2000Files(t *testing.T) {
 	if !slices.Contains(classes, "com.example.demo.DemoRootApplication") ||
 		!slices.Contains(classes, "com.example.demo.zzz.web.LateWebApplication") {
 		t.Fatalf("DiscoverJavaRunTargets() on 2,202-file project = %v, want both DemoRootApplication and LateWebApplication", classes)
+	}
+}
+
+func TestParentPOMSecurityRelativePathCompilerPluginAndTwoHopProperties(t *testing.T) {
+	// 1. Strict GAV coordinate validation rejects traversal, empty segments, separators, NUL, colons.
+	badCoords := [][3]string{
+		{"", "parent", "1.0"},
+		{"com.example", "", "1.0"},
+		{"com.example", "parent", ""},
+		{"com..example", "parent", "1.0"},
+		{"../evil", "parent", "1.0"},
+		{"com.example", "../parent", "1.0"},
+		{"com.example", "parent", "../1.0"},
+		{"com/example", "parent", "1.0"},
+		{`com\example`, "parent", "1.0"},
+		{"com.example", "par\x00ent", "1.0"},
+		{"com.example", "parent", "1.0:evil"},
+	}
+	for _, c := range badCoords {
+		if rel, ok := mavenParentRepoRelPath(c[0], c[1], c[2]); ok {
+			t.Fatalf("mavenParentRepoRelPath(%q,%q,%q) unexpectedly succeeded with %q", c[0], c[1], c[2], rel)
+		}
+	}
+
+	// 2. Local repo symlink escaping outside localRepo must be blocked by os.OpenRoot(localRepo).
+	if runtime.GOOS != "windows" {
+		outsideDir := t.TempDir()
+		outsidePOM := filepath.Join(outsideDir, "secret.pom")
+		if err := os.WriteFile(outsidePOM, []byte(`<project><properties><java.version>1.8</java.version></properties></project>`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fakeM2 := t.TempDir()
+		pomDir := filepath.Join(fakeM2, "com", "example", "escaped-parent", "1.0.0")
+		if err := os.MkdirAll(pomDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsidePOM, filepath.Join(pomDir, "escaped-parent-1.0.0.pom")); err == nil {
+			root := t.TempDir()
+			childPOM := `<project>
+  <parent><groupId>com.example</groupId><artifactId>escaped-parent</artifactId><version>1.0.0</version><relativePath/></parent>
+  <artifactId>child</artifactId>
+</project>`
+			if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(childPOM), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			folder, err := OpenFolder(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := folder.DetectProjectJavaTarget(fakeM2); got.TargetMajor != 0 {
+				t.Fatalf("expected symlink escape in localRepo to be blocked, got %+v", got)
+			}
+		}
+	}
+
+	// 3. Bounded <relativePath> inside project root + parent maven-compiler-plugin + escape rejection.
+	relRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(relRoot, "parent-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parentInProj := `<project>
+  <artifactId>local-parent</artifactId>
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <artifactId>maven-compiler-plugin</artifactId>
+          <configuration><source>1.8</source><target>1.8</target></configuration>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+</project>`
+	if err := os.WriteFile(filepath.Join(relRoot, "parent-dir", "pom.xml"), []byte(parentInProj), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	childRelPOM := `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>local-parent</artifactId>
+    <version>1.0.0</version>
+    <relativePath>parent-dir/pom.xml</relativePath>
+  </parent>
+  <artifactId>child-rel</artifactId>
+</project>`
+	if err := os.WriteFile(filepath.Join(relRoot, "pom.xml"), []byte(childRelPOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relFolder, err := OpenFolder(relRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := relFolder.DetectProjectJavaTarget(""); got.TargetMajor != 8 {
+		t.Fatalf("bounded <relativePath> + parent pluginManagement target = %+v, want TargetMajor=8", got)
+	}
+
+	// 4. Two-hop property inheritance: child compiler plugin references ${java.version},
+	//    parent defines <java.version>${corp.jdk}</java.version>, grandparent defines <corp.jdk>1.8</corp.jdk>.
+	twoHopM2 := t.TempDir()
+	gpDir := filepath.Join(twoHopM2, "com", "example", "grandparent", "1.0.0")
+	pDir := filepath.Join(twoHopM2, "com", "example", "midparent", "1.0.0")
+	if err := os.MkdirAll(gpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gpPOM := `<project><properties><corp.jdk>1.8</corp.jdk></properties></project>`
+	midPOM := `<project>
+  <parent><groupId>com.example</groupId><artifactId>grandparent</artifactId><version>1.0.0</version></parent>
+  <properties><java.version>${corp.jdk}</java.version></properties>
+</project>`
+	if err := os.WriteFile(filepath.Join(gpDir, "grandparent-1.0.0.pom"), []byte(gpPOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pDir, "midparent-1.0.0.pom"), []byte(midPOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hopRoot := t.TempDir()
+	hopChild := `<project>
+  <parent><groupId>com.example</groupId><artifactId>midparent</artifactId><version>1.0.0</version><relativePath/></parent>
+  <artifactId>hop-child</artifactId>
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <configuration><source>${java.version}</source></configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>`
+	if err := os.WriteFile(filepath.Join(hopRoot, "pom.xml"), []byte(hopChild), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hopFolder, err := OpenFolder(hopRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hopFolder.DetectProjectJavaTarget(twoHopM2); got.TargetMajor != 8 {
+		t.Fatalf("two-hop property inheritance target = %+v, want TargetMajor=8", got)
+	}
+}
+
+func TestParsePomXMLPlaceholderExpansionAndFallback(t *testing.T) {
+	dir := t.TempDir()
+
+	// Case 1: maven-compiler-plugin uses ${java.version} defined in <properties>.
+	pom1 := filepath.Join(dir, "pom1.xml")
+	if err := os.WriteFile(pom1, []byte(`<project>
+  <artifactId>demo1</artifactId>
+  <properties><java.version>1.8</java.version></properties>
+  <build><plugins><plugin>
+    <artifactId>maven-compiler-plugin</artifactId>
+    <configuration><source>${java.version}</source><target>${java.version}</target></configuration>
+  </plugin></plugins></build>
+</project>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, ver1, _ := parsePomXML(pom1)
+	if ver1 != "Java 1.8" {
+		t.Fatalf("parsePomXML(expanded ${java.version}) = %q, want %q", ver1, "Java 1.8")
+	}
+
+	// Case 2: maven-compiler-plugin uses unresolvable ${missing.ver}; must NOT emit "Java ${missing.ver}", falls back to java.version.
+	pom2 := filepath.Join(dir, "pom2.xml")
+	if err := os.WriteFile(pom2, []byte(`<project>
+  <artifactId>demo2</artifactId>
+  <properties><java.version>17</java.version></properties>
+  <build><plugins><plugin>
+    <artifactId>maven-compiler-plugin</artifactId>
+    <configuration><release>${missing.ver}</release></configuration>
+  </plugin></plugins></build>
+</project>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, ver2, _ := parsePomXML(pom2)
+	if ver2 != "Java 17" || strings.Contains(ver2, "${") {
+		t.Fatalf("parsePomXML(unresolvable plugin placeholder) = %q, want %q", ver2, "Java 17")
+	}
+
+	// Case 3: all placeholders unresolved -> returns empty string, never "Java ${...}".
+	pom3 := filepath.Join(dir, "pom3.xml")
+	if err := os.WriteFile(pom3, []byte(`<project>
+  <artifactId>demo3</artifactId>
+  <properties><java.version>${parent.java.version}</java.version></properties>
+  <build><plugins><plugin>
+    <artifactId>maven-compiler-plugin</artifactId>
+    <configuration><source>${java.version}</source></configuration>
+  </plugin></plugins></build>
+</project>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, ver3, _ := parsePomXML(pom3)
+	if ver3 != "" {
+		t.Fatalf("parsePomXML(all unresolved) = %q, want empty string", ver3)
+	}
+}
+
+func TestNormalizeMavenProfilesKeyBuildBeforeRunFalseAndAtomicMeta(t *testing.T) {
+	// 1. Normalization of +id / -id and filtering of \r, \n, \x00.
+	got := NormalizeMavenProfilesKey(" +staging , -dev_local , !dev_local , prod , bad\nline , evil\x00id , foo\rbar ")
+	want := "!dev_local,prod,staging"
+	if got != want {
+		t.Fatalf("NormalizeMavenProfilesKey = %q, want %q", got, want)
+	}
+
+	// 2. hasMavenProperty handles both -Dname and -Dname=value.
+	if !hasMavenProperty([]string{"compile", "-Dmaven.resources.overwrite"}, "maven.resources.overwrite") {
+		t.Fatal("hasMavenProperty should match bare -Dmaven.resources.overwrite")
+	}
+	if !hasMavenProperty([]string{"compile", "-Dmaven.resources.overwrite=false"}, "maven.resources.overwrite") {
+		t.Fatal("hasMavenProperty should match -Dmaven.resources.overwrite=false")
+	}
+
+	// 3. BuildBeforeRun=false after profile switch must NOT prematurely write .meta
+	//    so the next BuildBeforeRun=true still passes -Dmaven.resources.overwrite=true.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(`<project><artifactId>demo</artifactId></project>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mvnLog := filepath.Join(t.TempDir(), "mvn-nobuild.log")
+	t.Setenv("DEMO_NOBUILD_MVN_LOG", mvnLog)
+	mvnw := filepath.Join(root, "mvnw")
+	script := `#!/bin/sh
+printf 'ARGS:%s\n' "$*" >> "$DEMO_NOBUILD_MVN_LOG"
+mkdir -p target/classes
+for a in "$@"; do
+  case "$a" in
+    -Dmdep.outputFile=*)
+      out="${a#-Dmdep.outputFile=}"
+      mkdir -p "$(dirname "$out")"
+      printf '/opt/m2/dep.jar' > "$out"
+      ;;
+  esac
+done
+exit 0
+`
+	if err := os.WriteFile(mvnw, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jdk8 := createSyntheticFakeJDK(t, filepath.Join(t.TempDir(), "jdk8"), "1.8.0_512", "Amazon Corretto", true, "")
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 1: BuildBeforeRun=true with dev_local -> writes .meta (profiles=dev_local).
+	if _, _, err := folder.PrepareMavenJavaClasspath(context.Background(), MavenJavaRunOptions{
+		MavenSettings:  MavenExecutionSettings{ActiveProfiles: "dev_local"},
+		JDKHome:        jdk8,
+		BuildBeforeRun: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Step 2: Switch to staging with BuildBeforeRun=false -> refreshes classpath, does NOT overwrite .meta.
+	if _, _, err := folder.PrepareMavenJavaClasspath(context.Background(), MavenJavaRunOptions{
+		MavenSettings:  MavenExecutionSettings{ActiveProfiles: "staging"},
+		JDKHome:        jdk8,
+		BuildBeforeRun: false,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cpAbs := filepath.Join(root, "target", "nativeidea-runtime-cp.txt")
+	if profs, ok := readMavenClasspathMetaProfiles(cpAbs); !ok || profs != "dev_local" {
+		t.Fatalf("after BuildBeforeRun=false, .meta profiles = (%q, %v), want (dev_local, true)", profs, ok)
+	}
+	// Step 3: BuildBeforeRun=true with staging -> MUST include -Dmaven.resources.overwrite=true and update .meta!
+	if _, _, err := folder.PrepareMavenJavaClasspath(context.Background(), MavenJavaRunOptions{
+		MavenSettings:  MavenExecutionSettings{ActiveProfiles: "staging"},
+		JDKHome:        jdk8,
+		BuildBeforeRun: true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if profs, ok := readMavenClasspathMetaProfiles(cpAbs); !ok || profs != "staging" {
+		t.Fatalf("after BuildBeforeRun=true, .meta profiles = (%q, %v), want (staging, true)", profs, ok)
+	}
+	// Ensure atomic write left no temporary .tmp files in target/.
+	entries, err := os.ReadDir(filepath.Join(root, "target"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("unexpected leftover temp file in target/: %s", e.Name())
+		}
+	}
+	logBytes, err := os.ReadFile(mvnLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 Maven calls, got %d:\n%s", len(lines), string(logBytes))
+	}
+	if strings.Contains(lines[1], "-Dmaven.resources.overwrite=true") {
+		t.Fatalf("BuildBeforeRun=false should not pass resources.overwrite: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], "-Dmaven.resources.overwrite=true") {
+		t.Fatalf("subsequent BuildBeforeRun=true missing -Dmaven.resources.overwrite=true: %s", lines[2])
+	}
+}
+
+func TestManifestRelativePathsAndUserVMOptionClasspathMerge(t *testing.T) {
+	// 1. Relative classpath entries must be absolutized against workingDir before file: URI encoding.
+	workDir := t.TempDir()
+	manifest := FormatJavaClasspathManifestForDir(workDir, "libs/custom.jar:target/classes")
+	unfolded := strings.ReplaceAll(manifest, "\r\n ", "")
+	wantJar := classpathEntryToFileURI(filepath.Join(workDir, "libs", "custom.jar"))
+	wantClasses := classpathEntryToFileURI(filepath.Join(workDir, "target", "classes"))
+	if !strings.Contains(unfolded, wantJar) || !strings.Contains(unfolded, wantClasses) {
+		t.Fatalf("manifest did not absolutize relative entries against workDir:\nwant: %s and %s\ngot:\n%s", wantJar, wantClasses, unfolded)
+	}
+
+	// 2. extractVMOptionClasspath extracts -cp, -classpath, --class-path and = forms without losing other VM flags.
+	cleanVM, userCP := extractVMOptionClasspath([]string{
+		"-Xmx512m",
+		"-cp", "extra/a.jar:extra/b.jar",
+		"-Dfoo=bar",
+		"-classpath", "/opt/c.jar",
+		"--class-path=/opt/d.jar",
+	})
+	if !slices.Equal(cleanVM, []string{"-Xmx512m", "-Dfoo=bar"}) {
+		t.Fatalf("cleanVM = %v, want [-Xmx512m -Dfoo=bar]", cleanVM)
+	}
+	if !slices.Equal(userCP, []string{"extra/a.jar", "extra/b.jar", "/opt/c.jar", "/opt/d.jar"}) {
+		t.Fatalf("userCP = %v", userCP)
+	}
+
+	// 3. End-to-end in RunMavenJavaApplication: user -cp in VMOptions is merged, never duplicated/shadowed.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "pom.xml"), []byte(`<project><artifactId>demo</artifactId></project>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "target", "classes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "target", "nativeidea-runtime-cp.txt"), []byte("/opt/m2/proj.jar"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	javaArgsFile := filepath.Join(t.TempDir(), "java.args")
+	t.Setenv("DEMO_MERGE_JAVA_ARGS", javaArgsFile)
+	jdk8 := createSyntheticFakeJDK(t, filepath.Join(t.TempDir(), "jdk8"), "1.8.0_512", "Amazon Corretto", true,
+		`printf '%s\n' "$@" > "$DEMO_MERGE_JAVA_ARGS"`)
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := folder.RunMavenJavaApplication(context.Background(), MavenJavaRunOptions{
+		JDKHome:        jdk8,
+		MainClass:      "com.example.App",
+		VMOptions:      []string{"-Xmx256m", "-cp", "libs/user-extra.jar"},
+		BuildBeforeRun: false,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	argsBytes, err := os.ReadFile(javaArgsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := strings.Split(strings.TrimSpace(string(argsBytes)), "\n")
+	cpCount := 0
+	cpVal := ""
+	for i, a := range argv {
+		if a == "-cp" || a == "-classpath" {
+			cpCount++
+			if i+1 < len(argv) {
+				cpVal = argv[i+1]
+			}
+		}
+	}
+	if cpCount != 1 {
+		t.Fatalf("expected exactly one -cp flag, got %d in %v", cpCount, argv)
+	}
+	wantAbsExtra := filepath.Join(root, "libs", "user-extra.jar")
+	if !strings.Contains(cpVal, "/opt/m2/proj.jar") || !strings.Contains(cpVal, wantAbsExtra) {
+		t.Fatalf("merged classpath %q missing project jar or absolutized user jar %q", cpVal, wantAbsExtra)
+	}
+}
+
+func TestPlatformJavaSDKDiscoveryAndDetectJavaMajorEdgeCases(t *testing.T) {
+	// 1. Multi-platform default JVM dirs (Linux & Windows).
+	linuxDirs := defaultPlatformJVMsDirs("linux", "/home/dev", func(string) string { return "" })
+	if !slices.Contains(linuxDirs, "/usr/lib/jvm") || !slices.Contains(linuxDirs, "/home/dev/.jdks") {
+		t.Fatalf("linux defaultPlatformJVMsDirs = %v, want /usr/lib/jvm and /home/dev/.jdks", linuxDirs)
+	}
+	winEnv := map[string]string{
+		"ProgramFiles":      `C:\Program Files`,
+		"ProgramFiles(x86)": `C:\Program Files (x86)`,
+		"LOCALAPPDATA":      `C:\Users\dev\AppData\Local`,
+	}
+	winDirs := defaultPlatformJVMsDirs("windows", `C:\Users\dev`, func(k string) string { return winEnv[k] })
+	for _, want := range []string{
+		`C:\Program Files\Java`,
+		`C:\Program Files\Eclipse Adoptium`,
+		`C:\Program Files\Amazon Corretto`,
+		`C:\Program Files\Zulu`,
+		`C:\Program Files\Microsoft`,
+		`C:\Users\dev\.jdks`,
+	} {
+		if !slices.Contains(winDirs, want) {
+			t.Fatalf("windows defaultPlatformJVMsDirs missing %q: %v", want, winDirs)
+		}
+	}
+
+	// DiscoverJavaSDKs scans PlatformJVMsDirs.
+	jvmParent := t.TempDir()
+	jdk11 := createSyntheticFakeJDK(t, filepath.Join(jvmParent, "temurin-11"), "11.0.22", "Eclipse Adoptium", true, "")
+	sdks := DiscoverJavaSDKs(JavaSDKDiscoveryOptions{
+		UseExplicitOnly:  true,
+		PlatformJVMsDirs: []string{jvmParent},
+	})
+	if len(sdks) != 1 || sdks[0].Home != jdk11 || sdks[0].Major != 11 {
+		t.Fatalf("DiscoverJavaSDKs(PlatformJVMsDirs) = %+v, want %s (11)", sdks, jdk11)
+	}
+
+	// 2. macOS /usr/bin/java shim detection.
+	if !isMacOSJavaShim("darwin", "/usr/bin/java") {
+		t.Fatal("expected isMacOSJavaShim(darwin, /usr/bin/java) == true")
+	}
+	if isMacOSJavaShim("linux", "/usr/bin/java") {
+		t.Fatal("expected isMacOSJavaShim(linux, /usr/bin/java) == false")
+	}
+
+	// 3. DetectJavaMajorVersion must NOT cache major == 0 on transient failure.
+	if runtime.GOOS != "windows" {
+		flagFile := filepath.Join(t.TempDir(), "ready.flag")
+		jdkDir := createSyntheticFakeJDK(t, filepath.Join(t.TempDir(), "flaky-jdk"), "17.0.1", "OpenJDK", false, "")
+		javaBin := filepath.Join(jdkDir, "bin", "java")
+		flakyScript := fmt.Sprintf("#!/bin/sh\nif [ ! -f %q ]; then exit 1; fi\necho 'openjdk version \"17.0.1\"' >&2\n", flagFile)
+		if err := os.WriteFile(javaBin, []byte(flakyScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := DetectJavaMajorVersion(javaBin); got != 0 {
+			t.Fatalf("first flaky DetectJavaMajorVersion = %d, want 0", got)
+		}
+		if err := os.WriteFile(flagFile, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := DetectJavaMajorVersion(javaBin); got != 17 {
+			t.Fatalf("second DetectJavaMajorVersion after recovery = %d, want 17 (0 must not be cached)", got)
+		}
+	}
+}
+
+func TestP2IdeaJDKNameGradleCommentsNestedProfilesAndRoundRobinDiscovery(t *testing.T) {
+	// P2-13: ParseIdeaJDKNameMajor handles relaxed tails and avoids leading arch/non-JDK numbers.
+	jdkNameCases := map[string]int{
+		"corretto-1.8":               8,
+		"corretto-1.8u392":           8,
+		"arm64-corretto-1.8":         8,
+		"jdk17u":                     17,
+		"x64-temurin-17":             17,
+		"Oracle OpenJDK 17 (64-bit)": 17,
+		"32bit-jdk-8":                8,
+		"azul-21 (2)":                21,
+		"temurin-11.0.21+9":          11,
+		"project-1-jdk-11":           11,
+	}
+	for input, want := range jdkNameCases {
+		if got := ParseIdeaJDKNameMajor(input); got != want {
+			t.Errorf("ParseIdeaJDKNameMajor(%q) = %d, want %d", input, got, want)
+		}
+	}
+
+	// P2-16: Gradle version parser ignores // and /* */ comments and supports Groovy syntax without '='.
+	gradleCases := []struct {
+		src       string
+		wantMajor int
+	}{
+		{"// languageVersion = JavaLanguageVersion.of(21)\nsourceCompatibility = '1.8'\n", 8},
+		{"/* sourceCompatibility = 17 */\nsourceCompatibility JavaVersion.VERSION_11\n", 11},
+		{"sourceCompatibility '1.8'\n", 8},
+		{"targetCompatibility 17\n", 17},
+		{"kotlinOptions { jvmTarget '1.8' }\n", 8},
+	}
+	for _, tc := range gradleCases {
+		if _, got := parseGradleTargetJavaVersion(tc.src); got != tc.wantMajor {
+			t.Errorf("parseGradleTargetJavaVersion(%q) major = %d, want %d", tc.src, got, tc.wantMajor)
+		}
+	}
+
+	// P2-17: ProjectPOMProfileIDs recurses across multi-level nested submodules.
+	nestedRoot := t.TempDir()
+	writeFile := func(rel, content string) {
+		full := filepath.Join(nestedRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("pom.xml", `<project><modules><module>group-a</module></modules><profiles><profile><id>root_prof</id></profile></profiles></project>`)
+	writeFile("group-a/pom.xml", `<project><modules><module>service-b</module></modules><profiles><profile><id>mid_prof</id></profile></profiles></project>`)
+	writeFile("group-a/service-b/pom.xml", `<project><profiles><profile><id>deep_prof</id></profile></profiles></project>`)
+	gotIDs := ProjectPOMProfileIDs(nestedRoot)
+	for _, want := range []string{"root_prof", "mid_prof", "deep_prof"} {
+		if !slices.Contains(gotIDs, want) {
+			t.Fatalf("ProjectPOMProfileIDs missing %q: %v", want, gotIDs)
+		}
+	}
+
+	// P2-15 + P1-6: Round-robin multi-module scanning prevents a large module from starving siblings,
+	// oversized symlinked .java files are bounded/skipped, and cancelled context exits immediately.
+	rrRoot := t.TempDir()
+	rrWrite := func(rel, content string) {
+		full := filepath.Join(rrRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rrWrite("pom.xml", `<project><modules><module>mod-aaa-huge</module><module>mod-zzz-starter</module></modules></project>`)
+	rrWrite("mod-aaa-huge/pom.xml", `<project><artifactId>mod-aaa-huge</artifactId></project>`)
+	rrWrite("mod-zzz-starter/pom.xml", `<project><artifactId>mod-zzz-starter</artifactId></project>`)
+	for i := range 300 {
+		rrWrite(fmt.Sprintf("mod-aaa-huge/src/main/java/com/example/huge/Dummy%03d.java", i), "package com.example.huge;\npublic class Dummy {}\n")
+	}
+	rrWrite("mod-zzz-starter/src/main/java/com/example/starter/StarterApplication.java",
+		"package com.example.starter;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n@SpringBootApplication\npublic class StarterApplication { public static void main(String[] args) {} }\n")
+	if runtime.GOOS != "windows" {
+		hugeTarget := filepath.Join(t.TempDir(), "huge.java")
+		if err := os.WriteFile(hugeTarget, make([]byte, maxJavaDiscoveryFileBytes+1024), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Symlink(hugeTarget, filepath.Join(rrRoot, "mod-zzz-starter", "src", "main", "java", "com", "example", "starter", "HugeLink.java"))
+	}
+
+	rrFolder, err := OpenFolder(rrRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With a tight budget (150 < 300 files in mod-aaa-huge), round-robin MUST still discover StarterApplication in mod-zzz-starter!
+	rrTargets := rrFolder.discoverJavaRunTargets(context.Background(), 150)
+	if len(rrTargets) != 1 || rrTargets[0].ClassName != "com.example.starter.StarterApplication" {
+		t.Fatalf("round-robin discoverJavaRunTargets(budget=150) = %+v, want StarterApplication", rrTargets)
+	}
+	// Cancelled context returns empty immediately.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if cancelled := rrFolder.DiscoverJavaRunTargets(cancelledCtx); len(cancelled) != 0 {
+		t.Fatalf("DiscoverJavaRunTargets(cancelled) = %+v, want empty", cancelled)
 	}
 }

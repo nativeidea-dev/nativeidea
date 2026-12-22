@@ -307,9 +307,17 @@ func WriteJavaArgFile(classpath string) (string, error) {
 }
 
 // FormatJavaClasspathManifest builds a JAR Specification-compliant META-INF/MANIFEST.MF
-// whose Class-Path header encodes every classpath entry as a file: URI folded to <= 72 bytes per line.
+// whose Class-Path header encodes every classpath entry as a file: URI folded so each
+// line including \r\n is strictly <= 72 UTF-8 bytes.
 func FormatJavaClasspathManifest(classpath string) string {
-	entries := SplitClasspath(classpath)
+	return FormatJavaClasspathManifestForDir("", classpath)
+}
+
+// FormatJavaClasspathManifestForDir absolutizes relative classpath entries against workingDir
+// (or the current working directory if workingDir is empty) before encoding them as file: URIs
+// in META-INF/MANIFEST.MF.
+func FormatJavaClasspathManifestForDir(workingDir, classpath string) string {
+	entries := absolutizeClasspathEntries(workingDir, SplitClasspath(classpath))
 	uris := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if uri := classpathEntryToFileURI(entry); uri != "" {
@@ -326,18 +334,21 @@ func FormatJavaClasspathManifest(classpath string) string {
 }
 
 func foldManifestLine(line string) string {
-	const maxBytes = 72
-	if len(line) <= maxBytes {
+	// JAR manifest lines must be <= 72 UTF-8 bytes INCLUDING the trailing "\r\n",
+	// leaving at most 70 content bytes on the first line and 69 bytes after the
+	// leading continuation space on subsequent lines.
+	const maxContentBytes = 70
+	if len(line) <= maxContentBytes {
 		return line + "\r\n"
 	}
 	var b strings.Builder
 	remaining := line
 	first := true
 	for len(remaining) > 0 {
-		limit := maxBytes
+		limit := maxContentBytes
 		if !first {
 			b.WriteByte(' ')
-			limit = maxBytes - 1
+			limit = maxContentBytes - 1
 		}
 		if len(remaining) <= limit {
 			b.WriteString(remaining)
@@ -361,6 +372,63 @@ func foldManifestLine(line string) string {
 
 func isASCIIAlpha(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isClasspathEntryAbs(entry string) bool {
+	if filepath.IsAbs(entry) || strings.HasPrefix(entry, "/") || strings.HasPrefix(entry, `\\`) || strings.HasPrefix(entry, "//") {
+		return true
+	}
+	return len(entry) >= 2 && isASCIIAlpha(entry[0]) && entry[1] == ':'
+}
+
+func absolutizeClasspathEntries(workingDir string, entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if !isClasspathEntryAbs(entry) {
+			if workingDir != "" {
+				entry = filepath.Clean(filepath.Join(workingDir, entry))
+			} else if abs, err := filepath.Abs(entry); err == nil {
+				entry = abs
+			}
+		}
+		if !slices.Contains(out, entry) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// extractVMOptionClasspath separates any user-supplied -cp / -classpath / --class-path
+// flags out of vmOpts so they can be merged into the effective classpath instead of being
+// silently shadowed by a trailing -cp or @argfile.
+func extractVMOptionClasspath(vmOpts []string) (cleanVMOpts []string, userCP []string) {
+	if len(vmOpts) == 0 {
+		return nil, nil
+	}
+	cleanVMOpts = make([]string, 0, len(vmOpts))
+	for i := 0; i < len(vmOpts); i++ {
+		opt := vmOpts[i]
+		switch {
+		case opt == "-cp" || opt == "-classpath" || opt == "--class-path":
+			if i+1 < len(vmOpts) {
+				userCP = append(userCP, SplitClasspath(vmOpts[i+1])...)
+				i++
+			}
+		case strings.HasPrefix(opt, "--class-path="):
+			userCP = append(userCP, SplitClasspath(strings.TrimPrefix(opt, "--class-path="))...)
+		case strings.HasPrefix(opt, "-classpath="):
+			userCP = append(userCP, SplitClasspath(strings.TrimPrefix(opt, "-classpath="))...)
+		case strings.HasPrefix(opt, "-cp="):
+			userCP = append(userCP, SplitClasspath(strings.TrimPrefix(opt, "-cp="))...)
+		default:
+			cleanVMOpts = append(cleanVMOpts, opt)
+		}
+	}
+	return cleanVMOpts, userCP
 }
 
 func classpathEntryToFileURI(entry string) string {
@@ -412,6 +480,12 @@ func classpathEntryToFileURI(entry string) string {
 // WriteJavaClasspathJar creates a temporary classpath-only JAR containing META-INF/MANIFEST.MF
 // for launching JDK <= 8 applications with long classpaths or on Windows without @argfile.
 func WriteJavaClasspathJar(classpath string) (string, error) {
+	return WriteJavaClasspathJarInDir("", classpath)
+}
+
+// WriteJavaClasspathJarInDir creates a temporary classpath-only JAR whose manifest Class-Path
+// entries are absolutized relative to workingDir before being converted to file: URIs.
+func WriteJavaClasspathJarInDir(workingDir, classpath string) (string, error) {
 	f, err := os.CreateTemp("", "nativeidea-cp-*.jar")
 	if err != nil {
 		return "", err
@@ -425,7 +499,7 @@ func WriteJavaClasspathJar(classpath string) (string, error) {
 		_ = os.Remove(name)
 		return "", err
 	}
-	if _, err := w.Write([]byte(FormatJavaClasspathManifest(classpath))); err != nil {
+	if _, err := w.Write([]byte(FormatJavaClasspathManifestForDir(workingDir, classpath))); err != nil {
 		_ = zw.Close()
 		_ = f.Close()
 		_ = os.Remove(name)
@@ -449,10 +523,20 @@ func WriteJavaClasspathJar(classpath string) (string, error) {
 //     Unix when len(classpath) < 128 KB, or a temporary Classpath-only Manifest JAR on Windows or
 //     when len(classpath) >= 128 KB.
 func PrepareJavaClasspathArgs(javaBin, classpath string) (args []string, cleanup func(), err error) {
-	return prepareJavaClasspathArgsFor(runtime.GOOS, DetectJavaMajorVersion(javaBin), classpath)
+	return PrepareJavaClasspathArgsInDir(javaBin, "", classpath)
+}
+
+// PrepareJavaClasspathArgsInDir behaves like PrepareJavaClasspathArgs and resolves any relative
+// classpath entries against workingDir before emitting a JDK <= 8 Manifest JAR.
+func PrepareJavaClasspathArgsInDir(javaBin, workingDir, classpath string) (args []string, cleanup func(), err error) {
+	return prepareJavaClasspathArgsForDir(runtime.GOOS, DetectJavaMajorVersion(javaBin), workingDir, classpath)
 }
 
 func prepareJavaClasspathArgsFor(goos string, javaMajor int, classpath string) (args []string, cleanup func(), err error) {
+	return prepareJavaClasspathArgsForDir(goos, javaMajor, "", classpath)
+}
+
+func prepareJavaClasspathArgsForDir(goos string, javaMajor int, workingDir, classpath string) (args []string, cleanup func(), err error) {
 	noop := func() {}
 	classpath = strings.TrimSpace(classpath)
 	if classpath == "" {
@@ -472,7 +556,7 @@ func prepareJavaClasspathArgsFor(goos string, javaMajor int, classpath string) (
 	if goos != "windows" && len(classpath) < javaUnixDirectClasspathLimit {
 		return []string{"-cp", classpath}, noop, nil
 	}
-	jarPath, jarErr := WriteJavaClasspathJar(classpath)
+	jarPath, jarErr := WriteJavaClasspathJarInDir(workingDir, classpath)
 	if jarErr != nil {
 		return nil, noop, jarErr
 	}
@@ -526,13 +610,36 @@ func BuildMavenJavaLaunchArgsWithCP(cpArgs, vmOptions []string, mainClass string
 	return args
 }
 
-// NormalizeMavenProfilesKey returns a canonical sorted comma-separated signature for ActiveProfiles.
+// NormalizeMavenProfilesKey returns a canonical sorted comma-separated signature for ActiveProfiles,
+// normalizing +id to id and -id to !id while filtering out control characters (\r, \n, \x00).
 func NormalizeMavenProfilesKey(activeProfiles string) string {
 	var tokens []string
 	seen := make(map[string]bool)
 	for _, raw := range strings.Split(activeProfiles, ",") {
 		tok := strings.TrimSpace(raw)
-		if tok == "" || seen[tok] {
+		if tok == "" || strings.ContainsAny(tok, "\r\n\x00") {
+			continue
+		}
+		negated := false
+		for len(tok) > 0 {
+			switch tok[0] {
+			case '+':
+				tok = strings.TrimSpace(tok[1:])
+			case '-', '!':
+				negated = true
+				tok = strings.TrimSpace(tok[1:])
+			default:
+				goto parsedPrefix
+			}
+		}
+	parsedPrefix:
+		if tok == "" || strings.ContainsAny(tok, "\r\n\x00") {
+			continue
+		}
+		if negated {
+			tok = "!" + tok
+		}
+		if seen[tok] {
 			continue
 		}
 		seen[tok] = true
@@ -560,8 +667,25 @@ func readMavenClasspathMetaProfiles(cpFileAbs string) (profiles string, exists b
 }
 
 func writeMavenClasspathMeta(cpFileAbs, activeProfiles string) {
+	metaPath := mavenClasspathMetaPath(cpFileAbs)
 	payload := "profiles=" + NormalizeMavenProfilesKey(activeProfiles) + "\n"
-	_ = os.WriteFile(mavenClasspathMetaPath(cpFileAbs), []byte(payload), 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(metaPath), ".nativeidea-cp-meta-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.WriteString(payload); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, metaPath); err != nil {
+		_ = os.Remove(tmpName)
+	}
 }
 
 // mavenClasspathCacheFresh reports whether cpFileAbs exists, is newer than all reactor pom.xml files,
@@ -628,6 +752,9 @@ func (f *Folder) ReadCachedMavenClasspath(moduleDir string, includeTests bool) [
 // as needed, ensures the profile-aware runtime/test classpath cache is fresh, resolves the
 // effective target JDK, and returns the assembled classpath entries and resolved JDK home.
 func (f *Folder) PrepareMavenJavaClasspath(ctx context.Context, opts MavenJavaRunOptions, emit func(GoEvent)) (cpEntries []string, resolvedJDKHome string, err error) {
+	if emit == nil {
+		emit = func(GoEvent) {}
+	}
 	if err := f.RequireTrust(); err != nil {
 		return nil, "", err
 	}
@@ -699,7 +826,7 @@ func (f *Folder) PrepareMavenJavaClasspath(ctx context.Context, opts MavenJavaRu
 		} else {
 			mvnDirRel, mvnArgs = BuildMavenCompileArgs(mCtx, mvnSettings, opts.IncludeTests)
 		}
-		if profileChanged && !hasMavenProperty(mvnArgs, "maven.resources.overwrite") {
+		if opts.BuildBeforeRun && profileChanged && !hasMavenProperty(mvnArgs, "maven.resources.overwrite") {
 			mvnArgs = append(mvnArgs, "-Dmaven.resources.overwrite=true")
 		}
 		mvnWorkDir, dirErr := f.taskDirectory(mvnDirRel)
@@ -716,11 +843,14 @@ func (f *Folder) PrepareMavenJavaClasspath(ctx context.Context, opts MavenJavaRu
 		if runErr := runTaskCommandWithTerminationTimeout(ctx, mvnCmd, false, opts.OutputEncoding, grace, emit); runErr != nil {
 			return nil, "", runErr
 		}
-		// Touch cache file mtime and persist active profile signature when Maven wrote it cleanly.
-		if _, statErr := os.Stat(cpFileAbs); statErr == nil {
-			now := time.Now()
-			_ = os.Chtimes(cpFileAbs, now, now)
-			writeMavenClasspathMeta(cpFileAbs, mvnSettings.ActiveProfiles)
+		// Only record .meta after a build-enabled invocation so a BuildBeforeRun=false run
+		// does not swallow -Dmaven.resources.overwrite=true for the next compile after a profile switch.
+		if opts.BuildBeforeRun {
+			if _, statErr := os.Stat(cpFileAbs); statErr == nil {
+				now := time.Now()
+				_ = os.Chtimes(cpFileAbs, now, now)
+				writeMavenClasspathMeta(cpFileAbs, mvnSettings.ActiveProfiles)
+			}
 		}
 	}
 
@@ -751,6 +881,9 @@ func (f *Folder) PrepareMavenJavaClasspath(ctx context.Context, opts MavenJavaRu
 // `-pl <module> -am`) and launches the target Java/Spring Boot main class with a JDK-version-aware
 // classpath strategy, complete reactor + dependency classpath, and UTF-8 console encoding flags.
 func (f *Folder) RunMavenJavaApplication(ctx context.Context, opts MavenJavaRunOptions, emit func(GoEvent)) error {
+	if emit == nil {
+		emit = func(GoEvent) {}
+	}
 	if err := f.RequireTrust(); err != nil {
 		return err
 	}
@@ -772,7 +905,7 @@ func (f *Folder) RunMavenJavaApplication(ctx context.Context, opts MavenJavaRunO
 	}
 
 	if mainClass == "" {
-		targets := f.DiscoverJavaRunTargets()
+		targets := f.DiscoverJavaRunTargets(ctx)
 		for _, t := range targets {
 			if t.ModuleDir == mCtx.OwningModuleDir {
 				mainClass = t.ClassName
@@ -792,20 +925,22 @@ func (f *Folder) RunMavenJavaApplication(ctx context.Context, opts MavenJavaRunO
 	if err != nil {
 		return err
 	}
+	cleanVMOpts, userCP := extractVMOptionClasspath(opts.VMOptions)
+	cpEntries = absolutizeClasspathEntries(workingDirectory, append(cpEntries, userCP...))
 	classpath := joinClasspath(cpEntries)
 
 	javaBin, err := JavaToolExecutable(resolvedJDKHome, "java")
 	if err != nil {
 		return err
 	}
-	cpArgs, cleanupCP, err := PrepareJavaClasspathArgs(javaBin, classpath)
+	cpArgs, cleanupCP, err := PrepareJavaClasspathArgsInDir(javaBin, workingDirectory, classpath)
 	if err != nil {
 		return err
 	}
 	defer cleanupCP()
 
 	grace := ProcessTerminationTimeout(ctx)
-	javaArgs := BuildMavenJavaLaunchArgsWithCP(cpArgs, opts.VMOptions, mainClass, opts.ProgramArgs)
+	javaArgs := BuildMavenJavaLaunchArgsWithCP(cpArgs, cleanVMOpts, mainClass, opts.ProgramArgs)
 	cmd := exec.CommandContext(ctx, javaBin, javaArgs...)
 	cmd.Dir = workingDirectory
 	cmd.Env = javaProcessEnvironment(os.Environ(), resolvedJDKHome, opts.Environment)

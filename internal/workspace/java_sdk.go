@@ -60,14 +60,15 @@ type JavaSDK struct {
 // JavaSDKDiscoveryOptions configures the locations scanned by DiscoverJavaSDKs.
 // Empty fields fall back to standard host defaults unless UseExplicitOnly is true.
 type JavaSDKDiscoveryOptions struct {
-	JavaHome        string
-	PathEnv         string
-	MacJVMsDir      string
-	SDKManDir       string
-	MiseDir         string
-	AsdfDir         string
-	ExtraHomes      []string
-	UseExplicitOnly bool
+	JavaHome         string
+	PathEnv          string
+	MacJVMsDir       string
+	PlatformJVMsDirs []string
+	SDKManDir        string
+	MiseDir          string
+	AsdfDir          string
+	ExtraHomes       []string
+	UseExplicitOnly  bool
 }
 
 // JavaLanguageServerHook holds the resolved JDK and workspace metadata that a
@@ -76,6 +77,64 @@ type JavaLanguageServerHook struct {
 	JDK         JavaSDK
 	ProjectRoot string
 	BuildSystem string
+}
+
+func defaultPlatformJVMsDirs(goos, userHome string, getenv func(string) string) []string {
+	var dirs []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir != "" && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	switch goos {
+	case "linux":
+		add("/usr/lib/jvm")
+		add("/usr/lib64/jvm")
+		add("/usr/java")
+		add("/opt/java")
+		add("/opt/jdk")
+	case "windows":
+		vendors := []string{
+			"Java",
+			"Eclipse Adoptium",
+			"AdoptOpenJDK",
+			"Amazon Corretto",
+			"Zulu",
+			"Microsoft",
+			"BellSoft",
+			"Semeru",
+			"SapMachine",
+			"GraalVM",
+			"OpenJDK",
+		}
+		var bases []string
+		pf := strings.TrimSpace(getenv("ProgramFiles"))
+		if pf == "" {
+			pf = `C:\Program Files`
+		}
+		bases = append(bases, pf)
+		if pf86 := strings.TrimSpace(getenv("ProgramFiles(x86)")); pf86 != "" && !strings.EqualFold(pf86, pf) {
+			bases = append(bases, pf86)
+		}
+		if localAppData := strings.TrimSpace(getenv("LOCALAPPDATA")); localAppData != "" {
+			bases = append(bases, localAppData+`\Programs`)
+		}
+		for _, base := range bases {
+			base = strings.TrimRight(base, `\/`)
+			for _, vendor := range vendors {
+				add(base + `\` + vendor)
+			}
+		}
+	}
+	if userHome != "" {
+		if goos == "windows" {
+			add(strings.TrimRight(userHome, `\/`) + `\.jdks`)
+		} else {
+			add(filepath.Join(userHome, ".jdks"))
+		}
+	}
+	return dirs
 }
 
 // DefaultJavaSDKDiscoveryOptions returns standard host discovery paths.
@@ -88,8 +147,9 @@ func DefaultJavaSDKDiscoveryOptions() JavaSDKDiscoveryOptions {
 		}
 	}
 	opts := JavaSDKDiscoveryOptions{
-		JavaHome: javaHome,
-		PathEnv:  EffectivePATH(os.Getenv("PATH")),
+		JavaHome:         javaHome,
+		PathEnv:          EffectivePATH(os.Getenv("PATH")),
+		PlatformJVMsDirs: defaultPlatformJVMsDirs(runtime.GOOS, userHome, os.Getenv),
 	}
 	if runtime.GOOS == "darwin" {
 		opts.MacJVMsDir = "/Library/Java/JavaVirtualMachines"
@@ -123,6 +183,9 @@ func DiscoverJavaSDKs(opts JavaSDKDiscoveryOptions) []JavaSDK {
 		}
 		if opts.MacJVMsDir == "" {
 			opts.MacJVMsDir = defaults.MacJVMsDir
+		}
+		if len(opts.PlatformJVMsDirs) == 0 {
+			opts.PlatformJVMsDirs = defaults.PlatformJVMsDirs
 		}
 		if opts.SDKManDir == "" {
 			opts.SDKManDir = defaults.SDKManDir
@@ -165,6 +228,36 @@ func DiscoverJavaSDKs(opts JavaSDKDiscoveryOptions) []JavaSDK {
 				}
 				home := filepath.Join(opts.MacJVMsDir, entry.Name(), "Contents", "Home")
 				add(home, "macOS")
+			}
+		}
+	}
+	platformSource := "System"
+	switch runtime.GOOS {
+	case "linux":
+		platformSource = "Linux"
+	case "windows":
+		platformSource = "Windows"
+	case "darwin":
+		platformSource = "macOS"
+	}
+	for _, jvmDir := range opts.PlatformJVMsDirs {
+		if strings.TrimSpace(jvmDir) == "" {
+			continue
+		}
+		entries, err := os.ReadDir(jvmDir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			full := filepath.Join(jvmDir, entry.Name())
+			info, statErr := os.Stat(full)
+			if statErr != nil || !info.IsDir() {
+				continue
+			}
+			if contentsHome := filepath.Join(full, "Contents", "Home"); dirExists(contentsHome) {
+				add(contentsHome, platformSource)
+			} else {
+				add(full, platformSource)
 			}
 		}
 	}
@@ -591,8 +684,12 @@ func formatJavaSDKName(vendor, version string, major int, home string) string {
 	return "JDK"
 }
 
+func isMacOSJavaShim(goos, resolved string) bool {
+	return goos == "darwin" && filepath.Clean(resolved) == "/usr/bin/java"
+}
+
 // DetectJavaMajorVersion returns the major version (e.g. 8, 11, 17, 21) for a java executable
-// path, caching results per canonical executable path and file metadata.
+// path, caching successful (major > 0) results per canonical executable path and file metadata.
 func DetectJavaMajorVersion(javaBin string) int {
 	javaBin = strings.TrimSpace(javaBin)
 	if javaBin == "" {
@@ -608,6 +705,9 @@ func DetectJavaMajorVersion(javaBin string) int {
 		resolved = realPath
 	}
 	resolved = filepath.Clean(resolved)
+	if isMacOSJavaShim(runtime.GOOS, resolved) {
+		return 0
+	}
 	info, err := os.Stat(resolved)
 	if err != nil || info.IsDir() {
 		return 0
@@ -633,13 +733,15 @@ func DetectJavaMajorVersion(javaBin string) int {
 		}
 	}
 
-	javaMajorCacheMu.Lock()
-	javaMajorCache[resolved] = cachedJavaMajorEntry{
-		modTime: info.ModTime(),
-		size:    info.Size(),
-		major:   major,
+	if major > 0 {
+		javaMajorCacheMu.Lock()
+		javaMajorCache[resolved] = cachedJavaMajorEntry{
+			modTime: info.ModTime(),
+			size:    info.Size(),
+			major:   major,
+		}
+		javaMajorCacheMu.Unlock()
 	}
-	javaMajorCacheMu.Unlock()
 	return major
 }
 

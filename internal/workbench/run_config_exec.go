@@ -293,35 +293,64 @@ func resolveShellLaunch(config goRunConfig) (exe string, args []string, err erro
 	}
 }
 
-// runBeforeLaunchTasks executes a configuration's Before launch tasks in order,
-// stopping on the first error.
-func (w *workbench) runBeforeLaunchTasks(
-	ctx context.Context,
-	tree *projectTree,
-	config goRunConfig,
-	emit func(workspace.GoEvent),
-) error {
+// beforeLaunchSnapshot captures UI Signal state on the NSGo engine goroutine
+// so background before-launch tasks never read reactive Signals off-thread.
+type beforeLaunchSnapshot struct {
+	root           string
+	encoding       string
+	hasMaven       bool
+	hasGradle      bool
+	mavenSettings  workspace.MavenExecutionSettings
+	gradleSettings workspace.GradleExecutionSettings
+}
+
+func (w *workbench) snapshotBeforeLaunch(tree *projectTree, config goRunConfig) beforeLaunchSnapshot {
 	if len(config.BeforeLaunch) == 0 || tree == nil || tree.root == nil {
-		return nil
+		return beforeLaunchSnapshot{}
 	}
 	root := tree.root.Path
-	encoding := w.effectiveConsolePreferences(root).Encoding
+	mvnPrefs := w.effectiveMavenExecutionSettings(root)
+	mvnPrefs.RunnerJRE = w.effectiveJavaJDKForRoot(root, mvnPrefs.RunnerJRE)
+	return beforeLaunchSnapshot{
+		root:           root,
+		encoding:       w.effectiveConsolePreferences(root).Encoding,
+		hasMaven:       mavenProjectPresent(tree),
+		hasGradle:      gradleProjectPresent(tree),
+		mavenSettings:  mvnPrefs,
+		gradleSettings: w.effectiveGradleExecutionSettings(root),
+	}
+}
+
+// runBeforeLaunchTasks executes a configuration's Before launch tasks in order,
+// stopping on the first error, using only snapshotted values safe for background goroutines.
+func runBeforeLaunchTasks(
+	ctx context.Context,
+	folder *workspace.Folder,
+	config goRunConfig,
+	snap beforeLaunchSnapshot,
+	emit func(workspace.GoEvent),
+) error {
+	if len(config.BeforeLaunch) == 0 || folder == nil {
+		return nil
+	}
+	root := snap.root
+	if root == "" {
+		root = folder.Path
+	}
+	encoding := snap.encoding
 	for _, task := range config.BeforeLaunch {
 		switch task.Kind {
 		case "build":
-			if mavenProjectPresent(tree) {
-				mvnPrefs := w.effectiveMavenExecutionSettings(root)
-				mvnPrefs.RunnerJRE = w.effectiveJavaJDKForRoot(root, mvnPrefs.RunnerJRE)
-				if err := tree.root.RunMaven(ctx, mvnPrefs, "mvn", []string{"compile"}, ".", nil, encoding, emit); err != nil {
+			if snap.hasMaven {
+				if err := folder.RunMaven(ctx, snap.mavenSettings, "mvn", []string{"compile"}, ".", nil, encoding, emit); err != nil {
 					return err
 				}
-			} else if gradleProjectPresent(tree) {
-				settings := w.effectiveGradleExecutionSettings(root)
-				if err := tree.root.RunGradle(ctx, settings, "gradle", []string{"classes"}, ".", nil, encoding, emit); err != nil {
+			} else if snap.hasGradle {
+				if err := folder.RunGradle(ctx, snap.gradleSettings, "gradle", []string{"classes"}, ".", nil, encoding, emit); err != nil {
 					return err
 				}
 			} else if projectHasGoFiles(root) {
-				if err := tree.root.RunGo(ctx, workspace.GoTask{Kind: workspace.GoBuild, Directory: ".", Package: "./..."}, emit); err != nil {
+				if err := folder.RunGo(ctx, workspace.GoTask{Kind: workspace.GoBuild, Directory: ".", Package: "./..."}, emit); err != nil {
 					return err
 				}
 			}
@@ -330,11 +359,15 @@ func (w *workbench) runBeforeLaunchTasks(
 			if mod == "" {
 				mod = config.ModuleDir
 			}
-			if mavenProjectPresent(tree) && mod != "" && mod != "." {
-				mvnPrefs := w.effectiveMavenExecutionSettings(root)
-				mvnPrefs.RunnerJRE = w.effectiveJavaJDKForRoot(root, mvnPrefs.RunnerJRE)
-				if err := tree.root.RunMaven(ctx, mvnPrefs, "mvn", []string{"-pl", mod, "-am", "compile"}, ".", nil, encoding, emit); err != nil {
+			if snap.hasMaven && mod != "" && mod != "." {
+				safeMod, err := sanitizeMavenModuleDir(mod)
+				if err != nil {
 					return err
+				}
+				if safeMod != "" {
+					if err := folder.RunMaven(ctx, snap.mavenSettings, "mvn", []string{"-pl", safeMod, "-am", "compile"}, ".", nil, encoding, emit); err != nil {
+						return err
+					}
 				}
 			}
 		case "maven":
@@ -343,10 +376,8 @@ func (w *workbench) runBeforeLaunchTasks(
 				return err
 			}
 			if len(args) > 0 {
-				mvnPrefs := w.effectiveMavenExecutionSettings(root)
-				mvnPrefs.RunnerJRE = w.effectiveJavaJDKForRoot(root, mvnPrefs.RunnerJRE)
 				dir := firstNonEmpty(task.ProjectDir, ".")
-				if err := tree.root.RunMaven(ctx, mvnPrefs, "mvn", args, dir, nil, encoding, emit); err != nil {
+				if err := folder.RunMaven(ctx, snap.mavenSettings, "mvn", args, dir, nil, encoding, emit); err != nil {
 					return err
 				}
 			}
@@ -356,9 +387,8 @@ func (w *workbench) runBeforeLaunchTasks(
 				return err
 			}
 			if len(args) > 0 {
-				settings := w.effectiveGradleExecutionSettings(root)
 				dir := firstNonEmpty(task.ProjectDir, ".")
-				if err := tree.root.RunGradle(ctx, settings, "gradle", args, dir, nil, encoding, emit); err != nil {
+				if err := folder.RunGradle(ctx, snap.gradleSettings, "gradle", args, dir, nil, encoding, emit); err != nil {
 					return err
 				}
 			}
@@ -372,7 +402,7 @@ func (w *workbench) runBeforeLaunchTasks(
 				shellBin, shellArgs = "cmd", []string{"/C", cmdText}
 			}
 			dir := firstNonEmpty(strings.TrimSpace(config.WorkingDirectory), ".")
-			if err := tree.root.RunExecutableWithEncoding(ctx, shellBin, shellArgs, dir, nil, encoding, emit); err != nil {
+			if err := folder.RunExecutableWithEncoding(ctx, shellBin, shellArgs, dir, nil, encoding, emit); err != nil {
 				return err
 			}
 		}

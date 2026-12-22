@@ -365,7 +365,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 			}
 			if resolvedEnv, envErr := resolveRunConfigEnv(root, config); envErr == nil && len(resolvedEnv) > 0 {
 				env = resolvedEnv
-				opts.Environment = resolvedEnv
+				opts.Environment = slices.Clone(resolvedEnv)
 			}
 			javaJDKHome = w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, javaPrefs.JDKHome, javaMavenSettings.RunnerJRE))
 			if javaJDKHome != "" {
@@ -377,9 +377,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 			javaBuildBeforeRun = launch.BuildBeforeRun
 			javaIncludeTests = launch.IncludeTests
 
-			if len(launch.VMOptions) > 0 {
-				opts.Extra["vmArgs"] = strings.Join(launch.VMOptions, " ")
-			}
+			opts.VMArgs = formatJavaDAPVMArgs(workspace.JavaUTF8VMOptions(launch.VMOptions))
 			if launch.MainClass != "" {
 				opts.MainClass = launch.MainClass
 				opts.Arguments = launch.ProgramArgs
@@ -408,11 +406,6 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 				full := filepath.Join(cwd, cpDir)
 				if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
 					addCP(full)
-				}
-			}
-			if tree.root.HasMavenProject() {
-				for _, entry := range tree.root.ReadCachedMavenClasspath(javaModuleDir, javaIncludeTests) {
-					addCP(entry)
 				}
 			}
 			if gradleModel, gErr := tree.root.InspectGradleProject(); gErr == nil {
@@ -566,6 +559,23 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 	}
 }
 
+func formatJavaDAPVMArgs(args []string) string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "" {
+			continue
+		}
+		if !strings.ContainsAny(arg, " \t\r\n\"'") {
+			out = append(out, arg)
+			continue
+		}
+		escaped := strings.ReplaceAll(arg, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		out = append(out, `"`+escaped+`"`)
+	}
+	return strings.Join(out, " ")
+}
+
 func resolveProgramPath(cwd, prog string) string {
 	prog = strings.TrimSpace(prog)
 	if prog == "" || filepath.IsAbs(prog) {
@@ -646,7 +656,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 	breakpointRevision := debug.breakpointRevision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	factory := w.dapClientFactory
-	valid := func() bool { return w.debugSessionCurrent(tree, session) }
+	valid := func() bool { return !cx.Disposed() && w.debugSessionCurrent(tree, session) }
 	finish := func(message string) {
 		cx.Post(func() {
 			if valid() {
@@ -718,7 +728,11 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 					IncludeTests:   plan.javaIncludeTests,
 				}, emitBuild)
 				if prepErr != nil {
-					finish(tr.DebugFailed(prepErr.Error()))
+					if ctx.Err() != nil {
+						finish(tr.ExecutionStopped())
+					} else {
+						finish(tr.DebugFailed(prepErr.Error()))
+					}
 					return
 				}
 				if jdkHome != "" {
@@ -741,13 +755,27 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 						plan.opts.RuntimeExecutable = javaBin
 					}
 				}
-				plan.adapterEnv = appendEnvIfUnset(plan.adapterEnv, "JAVA_HOME", resolvedJDKHome)
+				// Pass target JDK only to the debuggee JVM via opts.Environment (respecting
+				// user-configured JAVA_HOME, case-insensitively on Windows), NOT plan.adapterEnv
+				// which runs the debug adapter itself (which often requires a newer JDK).
+				if _, hasJavaHome := workspace.LookupEnvSlice(plan.opts.Environment, "JAVA_HOME"); !hasJavaHome {
+					plan.opts.Environment = append(slices.Clone(plan.opts.Environment), "JAVA_HOME="+resolvedJDKHome)
+				}
 			}
+		}
+
+		if ctx.Err() != nil {
+			finish(tr.ExecutionStopped())
+			return
 		}
 
 		adapterID, requestType, launchArgs, err := plan.spec.BuildArgs(plan.opts)
 		if err != nil {
-			finish(tr.DebugFailed(err.Error()))
+			if ctx.Err() != nil {
+				finish(tr.ExecutionStopped())
+			} else {
+				finish(tr.DebugFailed(err.Error()))
+			}
 			return
 		}
 
@@ -763,7 +791,11 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			rawClient, err = dapclient.StartProcess(ctx, cmd, grace)
 		}
 		if err != nil {
-			finish(tr.DebugFailed(err.Error()))
+			if ctx.Err() != nil {
+				finish(tr.ExecutionStopped())
+			} else {
+				finish(tr.DebugFailed(err.Error()))
+			}
 			return
 		}
 		client := godebug.FromDAP(rawClient)
@@ -808,6 +840,10 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			case err := <-launched:
 				launchPending = false
 				if err != nil {
+					if ctx.Err() != nil {
+						finish(tr.ExecutionStopped())
+						return
+					}
 					if stderr := rawClient.Stderr(); stderr != "" {
 						cx.Post(func() {
 							if valid() {
