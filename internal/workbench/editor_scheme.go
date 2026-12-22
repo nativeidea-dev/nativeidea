@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
+
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -541,6 +542,8 @@ func (attribute editorSchemeAttribute) style() core.Style {
 		case 3:
 			style.TextDecoration = core.TextDecorationUnderline
 			style.TextDecorationStyle = core.DecorationWavy
+			style.TextDecorationThickness = core.Pt(diagnosticWavyThickness)
+			style.TextUnderlineOffset = core.Pt(diagnosticUnderlineOffset)
 		case 5:
 			style.TextDecoration = core.TextDecorationLineThrough
 			style.TextDecorationStyle = core.DecorationSolid

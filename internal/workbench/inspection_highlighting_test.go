@@ -4,8 +4,10 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -57,4 +59,120 @@ func TestInspectionTypoRangePriority(t *testing.T) {
 	if len(got) != 1 || got[0].Range != span(2, 3) {
 		t.Fatal("an empty typo range did not expand to its character")
 	}
+}
+
+func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless unit test for diagnostic wavy underline metrics")
+	}
+	var w *workbench
+	var b *buffer
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.setAppearance(islandsDark)
+		b = &buffer{
+			fileType:    "go",
+			editorFocus: core.NewSignal(cx, true),
+		}
+		entry := base.TreeEntry{ID: "main.go", Label: "main.go", Depth: 1, Folder: true}
+		info := base.TreeRow{
+			Entry:    func() base.TreeEntry { return entry },
+			Expanded: func() bool { return true },
+			Toggle:   func() {},
+		}
+		session := &goExecution{build: core.NewSignal[*goBuildResult](cx, nil)}
+		msg := workspace.GoBuildMessage{
+			SourceLocation: workspace.SourceLocation{Path: "main.go"},
+			Text:           "undefined: foo",
+		}
+		return core.View{Children: []core.Node{
+			core.View{TestID: "test.problem.row", Style: row, Children: w.problemFileRow(cx, entry, info, [3]int{1, 0, 0})},
+			core.View{TestID: "test.build.row", Children: []core.Node{w.buildResultRow(cx, session, entry, info, msg, 1)}},
+		}}
+	}, nsgotest.Size(640, 200))
+
+	wantThickness := core.Pt(diagnosticWavyThickness)
+	wantOffset := core.Pt(diagnosticUnderlineOffset)
+
+	checkWavy := func(name string, got core.Style, wantColor core.Color) {
+		t.Helper()
+		if got.TextDecoration != core.TextDecorationUnderline || got.TextDecorationStyle != core.DecorationWavy {
+			t.Errorf("%s decoration = (%v, %v), want underline wavy", name, got.TextDecoration, got.TextDecorationStyle)
+		}
+		if got.TextDecorationColor != wantColor {
+			t.Errorf("%s color = %#x, want %#x", name, got.TextDecorationColor, wantColor)
+		}
+		if got.TextDecorationThickness != wantThickness {
+			t.Errorf("%s thickness = %v, want %v", name, got.TextDecorationThickness, wantThickness)
+		}
+		if got.TextUnderlineOffset != wantOffset {
+			t.Errorf("%s offset = %v, want %v", name, got.TextUnderlineOffset, wantOffset)
+		}
+	}
+
+	app.Post(func() {
+		w.cx.Run(func() {
+			// Islands Dark: Error, Warning, Typo all use thin wavy underlines close to the baseline.
+			darkStyles := w.documentEditorStyles(w.cx, b, 13, 20)
+			checkWavy("dark DiagnosticError", darkStyles.DiagnosticError, core.RGB(0xfa6675))
+			checkWavy("dark DiagnosticWarning", darkStyles.DiagnosticWarning, core.RGB(0xf2c55c))
+			if darkStyles.DiagnosticWarning.Background != core.Transparent {
+				t.Errorf("dark DiagnosticWarning background = %#x, want transparent", darkStyles.DiagnosticWarning.Background)
+			}
+			if darkStyles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || darkStyles.DiagnosticInfo.TextUnderlineOffset != wantOffset {
+				t.Errorf("dark DiagnosticInfo = (%v, offset=%v), want dotted at %v", darkStyles.DiagnosticInfo.TextDecorationStyle, darkStyles.DiagnosticInfo.TextUnderlineOffset, wantOffset)
+			}
+			if darkStyles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
+				t.Errorf("dark DiagnosticHint decoration = %v, want none", darkStyles.DiagnosticHint.TextDecoration)
+			}
+			checkWavy("dark diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x59a869))
+		})
+	})
+
+	// Non-editor tool-window file rows also render with the tuned wavy underline metrics.
+	for _, selector := range []string{
+		"id:test.problem.row >> text:main.go",
+		"id:test.build.row >> text:main.go",
+	} {
+		span := app.SpanStyle(selector)
+		if span.Decoration != core.TextDecorationUnderline || span.DecorationStyle != core.DecorationWavy {
+			t.Errorf("%s decoration = (%v, %v), want underline wavy", selector, span.Decoration, span.DecorationStyle)
+		}
+		if span.DecorationThickness != diagnosticWavyThickness {
+			t.Errorf("%s thickness = %v, want %v", selector, span.DecorationThickness, diagnosticWavyThickness)
+		}
+		if span.UnderlineOffset != wantOffset {
+			t.Errorf("%s offset = %v, want %v", selector, span.UnderlineOffset, wantOffset)
+		}
+	}
+
+	app.Post(func() {
+		w.setAppearance(islandsLight)
+	})
+	app.Post(func() {
+		w.cx.Run(func() {
+			// Islands Light: Error and Typo stay wavy with tuned metrics; Warning stays background-only.
+			lightStyles := w.documentEditorStyles(w.cx, b, 13, 20)
+			checkWavy("light DiagnosticError", lightStyles.DiagnosticError, core.RGB(0xf50000))
+			if lightStyles.DiagnosticWarning.TextDecoration != core.TextDecorationNone || lightStyles.DiagnosticWarning.Background != core.RGB(0xfcf4d4) {
+				t.Errorf("light DiagnosticWarning = (deco=%v, bg=%#x), want none + #fcf4d4", lightStyles.DiagnosticWarning.TextDecoration, lightStyles.DiagnosticWarning.Background)
+			}
+			if lightStyles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || lightStyles.DiagnosticInfo.TextUnderlineOffset != wantOffset {
+				t.Errorf("light DiagnosticInfo = (%v, offset=%v), want dotted at %v", lightStyles.DiagnosticInfo.TextDecorationStyle, lightStyles.DiagnosticInfo.TextUnderlineOffset, wantOffset)
+			}
+			checkWavy("light diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x3d9950))
+		})
+	})
+
+	// Imported .icls wavy effect (EFFECT_TYPE=3) shares the same wavy metrics.
+	wavyAttr := editorSchemeAttribute{
+		HasEffectType:  true,
+		EffectType:     3,
+		HasEffectColor: true,
+		EffectColor:    core.RGB(0xf2c55c),
+	}
+	checkWavy("icls EffectType=3", wavyAttr.style(), core.RGB(0xf2c55c))
 }
