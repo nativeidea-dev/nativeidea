@@ -66,7 +66,7 @@ func (w *workbench) gitShelfActions() actionCatalog {
 	return actionCatalog{
 		{id: gitShelveID, label: locales.Messages.GitShelve, menu: locales.Messages.Git,
 			reason: w.gitWriteReason, run: func() { w.openGitShelfDialog(w.project.Get(), gitShelveID, workspace.GitShelf{}, "") }},
-		{id: gitShelveSilentlyID, label: locales.Messages.GitShelveSilently, menu: locales.Messages.Git,
+		{id: gitShelveSilentlyID, label: locales.Messages.GitShelveSilently, menu: locales.Messages.Git, keyWhen: core.KeyAlways,
 			reason: w.gitWriteReason, run: func() { w.shelveGitChangesSilently(w.project.Get()) }},
 		{id: gitUnshelveID, label: locales.Messages.GitUnshelve, menu: locales.Messages.Git, reason: w.gitWriteReason, run: func() { unshelve(false) }},
 		{id: gitUnshelveSilentlyID, label: locales.Messages.GitUnshelveSilently, menu: locales.Messages.Git,

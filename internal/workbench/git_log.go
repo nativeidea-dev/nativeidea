@@ -4,17 +4,18 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/viewer"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/diff"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
-	"github.com/nativeidea-dev/nativeidea/internal/viewer"
-	"github.com/nativeidea-dev/nativeidea/internal/workspace"
-	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 const (
@@ -39,6 +40,7 @@ const (
 	gitActionsTab
 	gitBranchHistoryTab
 	gitFileHistoryTab
+	gitSelectionHistoryTab
 )
 
 type gitTab struct {
@@ -70,6 +72,12 @@ func (tab gitTab) title(tr locales.Messages) string {
 	case gitBranchHistoryTab:
 		return tr.GitBranchLog(tab.label)
 	case gitFileHistoryTab:
+		return tr.GitFileHistory(filepath.Base(tab.target))
+	case gitSelectionHistoryTab:
+		parts := strings.Split(tab.target, "\x00")
+		if len(parts) == 3 {
+			return tr.GitSelectionHistory(filepath.Base(parts[0]), parts[1], parts[2])
+		}
 		return tr.GitFileHistory(filepath.Base(tab.target))
 	default:
 		return tr.GitLog()
@@ -192,73 +200,73 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 				StyleFunc: func() core.Style { return core.Style{Height: core.Pt(w.metrics().header)} },
 				Children: []core.Node{
 					core.Text{Content: tr.Git(), Style: core.Style{FontWeight: ui.Semibold}},
-				core.Scroll{Horizontal: true, HideIndicator: true, Style: fill.Merge(core.Style{Height: core.Pt(28)}),
-					Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-						var tabs []gitTab
-						if hasHead.Get() {
-							if !w.nonModalCommit(tree) {
-								tabs = append(tabs, gitTab{kind: gitChangesTab})
-								for _, tab := range w.gitStashTabs(tree) {
-									if tab.kind != gitShelfTab || len(g.shelves.Get()) > 0 || g.tab.Get().kind == gitShelfTab {
-										tabs = append(tabs, tab)
-									}
-								}
-							}
-							tabs = append(tabs, gitTab{kind: gitLogTab})
-						}
-						tabs = append(tabs, g.logTabs.Get()...)
-						if hasHead.Get() {
-							tabs = append(tabs, gitTab{kind: gitConsoleTab}, gitTab{kind: gitWorktreesTab}, gitTab{kind: gitPullRequestsTab}, gitTab{kind: gitIssuesTab}, gitTab{kind: gitActionsTab})
-						}
-						nodes := make([]core.Node, 0, len(tabs))
-						for _, tab := range tabs {
-							title := tab.title(tr)
-							selected := func() bool {
-								return w.visibleGitTab(tree, g.tab.Get()) == tab
-							}
-							button := base.Button{Role: core.RoleTab, Label: title, Selected: selected,
-								Style: row.Merge(core.Style{Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
-								StyleFunc: func() core.Style {
-									style := hoverStyle(cx)
-									style.BorderColor = core.Transparent
-									style.Color = role(cx, "strong")()
-									if selected() {
-										style.Background, style.BorderColor = role(cx, "inactiveTabFill")(), role(cx, "inactiveTabEdge")()
-										if w.pane.Get() == gitPaneID {
-											style.Background, style.BorderColor = role(cx, "tabFill")(), role(cx, "tabEdge")()
+					core.Scroll{Horizontal: true, HideIndicator: true, Style: fill.Merge(core.Style{Height: core.Pt(28)}),
+						Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+							var tabs []gitTab
+							if hasHead.Get() {
+								if !w.nonModalCommit(tree) {
+									tabs = append(tabs, gitTab{kind: gitChangesTab})
+									for _, tab := range w.gitStashTabs(tree) {
+										if tab.kind != gitShelfTab || len(g.shelves.Get()) > 0 || g.tab.Get().kind == gitShelfTab {
+											tabs = append(tabs, tab)
 										}
 									}
-									return style
-								},
-								OnPress:  func(core.PressEvent) { w.showGitTab(tree, tab) },
-								Children: []core.Node{core.Text{Content: title, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(175)}}}}
-							if tab.kind == gitLogTab {
-								button.TestID = "git-log.tab"
-							} else if tab.kind == gitPullRequestsTab {
-								button.TestID = "git-pr.tab"
-							} else if tab.kind == gitIssuesTab {
-								button.TestID = "git-issues.tab"
-							} else if tab.kind == gitActionsTab {
-								button.TestID = "git-actions.tab"
+								}
+								tabs = append(tabs, gitTab{kind: gitLogTab})
 							}
-							cell := core.View{Style: row, Children: []core.Node{button}}
-							if tab.kind >= gitBranchHistoryTab {
-								cell.Children = append(cell.Children, iconButton(cx, "", tr.CloseTab, icons.Close, 20, func() {
-									if g.tab.Get() == tab {
-										w.showGitTab(tree, gitTab{kind: gitLogTab})
-									}
-									delete(g.logQueries, tab)
-									g.logTabs.Update(func(tabs []gitTab) []gitTab {
-										return slices.DeleteFunc(slices.Clone(tabs), func(t gitTab) bool { return t == tab })
-									})
-								}))
+							tabs = append(tabs, g.logTabs.Get()...)
+							if hasHead.Get() {
+								tabs = append(tabs, gitTab{kind: gitConsoleTab}, gitTab{kind: gitWorktreesTab}, gitTab{kind: gitPullRequestsTab}, gitTab{kind: gitIssuesTab}, gitTab{kind: gitActionsTab})
 							}
-							nodes = append(nodes, cell)
-						}
-						return core.View{Role: core.RoleTabList, Label: tr.Git(), Style: row.Merge(core.Style{Gap: 2}), Children: nodes}
-					})}},
-				w.dockControls(cx, tree, gitPaneID, "git.hide", tr.HideToolWindow),
-			}},
+							nodes := make([]core.Node, 0, len(tabs))
+							for _, tab := range tabs {
+								title := tab.title(tr)
+								selected := func() bool {
+									return w.visibleGitTab(tree, g.tab.Get()) == tab
+								}
+								button := base.Button{Role: core.RoleTab, Label: title, Selected: selected,
+									Style: row.Merge(core.Style{Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
+									StyleFunc: func() core.Style {
+										style := hoverStyle(cx)
+										style.BorderColor = core.Transparent
+										style.Color = role(cx, "strong")()
+										if selected() {
+											style.Background, style.BorderColor = role(cx, "inactiveTabFill")(), role(cx, "inactiveTabEdge")()
+											if w.pane.Get() == gitPaneID {
+												style.Background, style.BorderColor = role(cx, "tabFill")(), role(cx, "tabEdge")()
+											}
+										}
+										return style
+									},
+									OnPress:  func(core.PressEvent) { w.showGitTab(tree, tab) },
+									Children: []core.Node{core.Text{Content: title, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(175)}}}}
+								if tab.kind == gitLogTab {
+									button.TestID = "git-log.tab"
+								} else if tab.kind == gitPullRequestsTab {
+									button.TestID = "git-pr.tab"
+								} else if tab.kind == gitIssuesTab {
+									button.TestID = "git-issues.tab"
+								} else if tab.kind == gitActionsTab {
+									button.TestID = "git-actions.tab"
+								}
+								cell := core.View{Style: row, Children: []core.Node{button}}
+								if tab.kind >= gitBranchHistoryTab {
+									cell.Children = append(cell.Children, iconButton(cx, "", tr.CloseTab, icons.Close, 20, func() {
+										if g.tab.Get() == tab {
+											w.showGitTab(tree, gitTab{kind: gitLogTab})
+										}
+										delete(g.logQueries, tab)
+										g.logTabs.Update(func(tabs []gitTab) []gitTab {
+											return slices.DeleteFunc(slices.Clone(tabs), func(t gitTab) bool { return t == tab })
+										})
+									}))
+								}
+								nodes = append(nodes, cell)
+							}
+							return core.View{Role: core.RoleTabList, Label: tr.Git(), Style: row.Merge(core.Style{Gap: 2}), Children: nodes}
+						})}},
+					w.dockControls(cx, tree, gitPaneID, "git.hide", tr.HideToolWindow),
+				}},
 			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
 			notice(cx, "git-error", g.errorMessage),
 			core.Dynamic(func(cx *core.Scope) core.Node {
@@ -308,11 +316,20 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	branchVisible := core.NewSignal(cx, tab.kind == gitLogTab)
 	panelWidth := core.NewSignal[core.Points](cx, 0)
 	var ref, path string
+	var selStart, selEnd int
 	if tab.kind == gitBranchHistoryTab {
 		ref = tab.target
 	}
 	if tab.kind == gitFileHistoryTab {
 		path = tab.target
+	}
+	if tab.kind == gitSelectionHistoryTab {
+		parts := strings.Split(tab.target, "\x00")
+		if len(parts) == 3 {
+			path = parts[0]
+			selStart, _ = strconv.Atoi(parts[1])
+			selEnd, _ = strconv.Atoi(parts[2])
+		}
 	}
 	cx.Effect(func() {
 		message, maxCount := strings.TrimSpace(query.Get()), limit.Get()
@@ -335,8 +352,34 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		cx.Cleanup(cancel)
 		loading.Set(true)
 		errText.Set("")
+		var targetRoot, targetRepoPath string
+		if path != "" {
+			if rootRel, repoRel, ok := resolveFileGitRoot(tree, path); ok {
+				targetRoot, targetRepoPath = rootRel, repoRel
+			}
+		}
 		go func() {
-			history, err := tree.root.GitLog(ctx, revision, path, message, maxCount+1)
+			var (
+				history []workspace.GitCommit
+				err     error
+			)
+			repo := tree.root
+			repoPath := path
+			if targetRoot != "" {
+				if sub, rootErr := tree.root.GitRootFolder(targetRoot); rootErr == nil {
+					repo = sub
+					repoPath = targetRepoPath
+				} else {
+					err = rootErr
+				}
+			}
+			if err == nil {
+				if tab.kind == gitSelectionHistoryTab && selStart > 0 && selEnd >= selStart && repoPath != "" {
+					history, err = repo.GitLineRangeLog(ctx, repoPath, message, selStart, selEnd, maxCount+1)
+				} else {
+					history, err = repo.GitLog(ctx, revision, repoPath, message, maxCount+1)
+				}
+			}
 			cx.Post(func() {
 				if w.project.Get() != tree || ctx.Err() != nil {
 					return

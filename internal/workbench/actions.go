@@ -258,6 +258,8 @@ func (w *workbench) registerActions() actionCatalog {
 	actions = append(actions, w.gitConflictActions()...)
 	actions = append(actions, w.gitConflictMarkerActions(editorRequired, editableRequired)...)
 	actions = append(actions, w.gitOperationActions()...)
+	actions = append(actions, w.gitOperationsPopupActions(projectRequired)...)
+	actions = append(actions, w.gitRollbackAction())
 	actions = append(actions, w.gitRemoteActions()...)
 	actions = append(actions, w.gitStagingAction())
 	actions = append(actions, w.gitShelfActions()...)

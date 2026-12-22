@@ -300,7 +300,7 @@ func TestWelcomeClonesLocalRepository(t *testing.T) {
 	if got := execGit(t, checkout, "rev-parse", "--is-shallow-repository"); got != "true\n" {
 		t.Fatalf("shallow clone state = %q", got)
 	}
-	app.ChooseMenu("Git", "Clone…")
+	app.ChooseMenu("Git", "Get from Version Control…")
 	app.WaitFor("id:clone-project.url-history", uiWait)
 	if app.Find("id:clone-project.url-history").Props.Disabled {
 		t.Fatal("successful clone URL was not saved in recent URLs")

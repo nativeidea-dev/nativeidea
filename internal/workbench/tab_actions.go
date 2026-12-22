@@ -277,8 +277,12 @@ func (w *workbench) projectFileTabItems(cx *core.Scope, tree *projectTree, b *bu
 		lh.Icon = desktop.MenuIcon{SVG: icons.History.SVG(cx.Dark(), 14)}
 		items = append(items, lh)
 	}
-	if w.gitRepositoryRequired(tr) == "" {
-		items = append(items, desktop.MenuItem{Label: tr.Git(), Icon: desktop.MenuIcon{SVG: icons.Branch.SVG(cx.Dark(), 14)}, Items: []desktop.MenuItem{w.gitFileHistoryMenuItem(tr, tree, path)}})
+	if w.gitAnyRepositoryRequired(tr) == "" {
+		items = append(items, desktop.MenuItem{
+			Label: tr.Git(),
+			Icon:  desktop.MenuIcon{SVG: icons.Branch.SVG(cx.Dark(), 14)},
+			Items: w.gitContextMenuItems(cx, tree, path, true, false),
+		})
 	}
 	if b.disk.Kind == workspace.TextFile {
 		items = append(items, desktop.MenuItem{Separator: true})

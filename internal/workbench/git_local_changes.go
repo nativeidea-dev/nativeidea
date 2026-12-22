@@ -1,9 +1,6 @@
 package workbench
 
 import (
-	"context"
-	"slices"
-
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -45,11 +42,14 @@ func (w *workbench) gitLocalChangesToolbar(cx *core.Scope, tree *projectTree, co
 	})
 	locate.Disabled = func() bool { return w.active.Get() == nil }
 	rollback := iconButton(cx, "git-local.rollback", tr.GitLocalRollback, icons.Undo, 22, func() {
-		w.rollbackGitLocalChange(tree, g.selected.Get())
+		w.openGitRollbackDialog(tree, w.defaultRollbackSelection(tree))
 	})
 	rollback.Disabled = func() bool {
-		selection := g.selected.Get().change
-		return w.gitWriteReason(tr) != "" || selection.Path == "" || selection.Untracked() || selection.Conflicted()
+		if w.gitMultiRootWriteReason(tr) != "" {
+			return true
+		}
+		status := g.projectTreeStatus()
+		return status == nil || len(gitRollbackCandidates(status.Changes)) == 0
 	}
 	option := func(label string, field func(*gitLocalChangesOptions) *bool, inverse bool) desktop.MenuItem {
 		current := g.localChanges.Get()
@@ -85,42 +85,4 @@ func (w *workbench) gitLocalChangesToolbar(cx *core.Scope, tree *projectTree, co
 			iconButton(cx, "git-local.expand", tr.StructureExpandAll, icons.ExpandAll, 22, controls.expandAll),
 			iconButton(cx, "git-local.collapse", tr.StructureCollapseAll, icons.CollapseAll, 22, controls.collapseAll),
 		}}
-}
-
-func (w *workbench) rollbackGitLocalChange(tree *projectTree, selected trackedGitSelection) {
-	g, tr := tree.git, locales.For(w.cx)
-	if tree.tools == nil || g.busy.Get() || selected.change.Path == "" {
-		return
-	}
-	ctx := tree.tools
-	go func() {
-		review, err := tree.root.GitReviewRollback(ctx, selected.change)
-		w.cx.Post(func() {
-			if ctx.Err() != nil || tree != w.project.Get() || selected != g.selected.Get() || g.busy.Get() {
-				return
-			}
-			if err != nil {
-				g.errorMessage.Set(w.gitError(err))
-				return
-			}
-			w.confirmGitMerge(tr.GitLocalRollback(), tr.GitLocalRollbackPrompt(selected.change.Path), tr.GitLocalRollbackAction(), true, func() {
-				affected := slices.DeleteFunc(w.allTabs(), func(tab *buffer) bool {
-					path := tab.path.Get()
-					return path != selected.change.Path && path != selected.change.Original
-				})
-				w.saveBeforeClose(affected, func(clean bool) {
-					if !clean || w.project.Get() != tree || g.busy.Get() || !tree.trusted.Get() {
-						return
-					}
-					w.gitMutation(tree, func(ctx context.Context) error {
-						return tree.root.GitRollback(ctx, review)
-					}, func(err error) {
-						if err == nil {
-							w.syncProject(tree)
-						}
-					})
-				})
-			})
-		})
-	}()
 }

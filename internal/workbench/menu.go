@@ -319,6 +319,10 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 		w.menuAction(tr, gitAbortRebaseID),
 		w.menuAction(tr, gitContinueRebaseID),
 		w.menuAction(tr, gitSkipRebaseID),
+		w.menuAction(tr, "vcs.cherryPick.continue"),
+		w.menuAction(tr, "vcs.cherryPick.abort"),
+		w.menuAction(tr, "vcs.revert.continue"),
+		w.menuAction(tr, "vcs.revert.abort"),
 		w.menuAction(tr, gitResolveConflictsID),
 		{Separator: true},
 		w.menuAction(tr, gitBranchesID),
@@ -328,6 +332,10 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 		{Separator: true},
 		w.menuAction(tr, gitNewWorktreeID),
 		w.menuAction(tr, gitWorktreesID),
+		{Label: tr.GitSubmodules(), Items: []desktop.MenuItem{
+			w.menuAction(tr, "vcs.git.submoduleUpdate"),
+			w.menuAction(tr, "vcs.git.submoduleSync"),
+		}},
 		{Separator: true},
 		w.menuAction(tr, gitShowLogID),
 		{Label: tr.GitPatchMenu(), Items: []desktop.MenuItem{
@@ -339,21 +347,26 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 			w.menuAction(tr, gitShelveID),
 			w.menuAction(tr, gitShowShelfID),
 			w.menuAction(tr, gitStashID),
+			w.menuAction(tr, gitShowStashesID),
 			w.menuAction(tr, gitUnstashID),
+			w.menuAction(tr, gitRollbackID),
 		}},
 		{Label: tr.MenuGitCurrentFile(), Items: []desktop.MenuItem{
+			w.menuAction(tr, gitAddToVcsID),
 			w.menuAction(tr, gitAnnotateID),
 			w.menuAction(tr, gitShowDiffID),
+			labeled(gitCompareWithBranchID, tr.GitCompareWithBranchOrRevision()),
 			labeled(gitShowHistoryID, tr.MenuShowHistory()),
+			w.menuAction(tr, gitShowHistorySelectionID),
 			{Separator: true},
 			labeled(localHistoryActionID, tr.SettingsLocalHistory()),
 		}},
 		{Separator: true},
-		{Label: tr.MenuGitHub(), Items: []desktop.MenuItem{
-			labeled(gitPullRequestsID, tr.MenuViewPullRequests()),
-		}},
+		{Label: tr.MenuGitHub(), Items: w.gitHubSubmenuItems(tr)},
 		w.menuAction(tr, gitManageRemotesID),
 		labeled(cloneProjectID, tr.MenuGitClone()),
+		{Separator: true},
+		w.menuAction(tr, gitOperationsID),
 	}
 
 	toolsItems := []desktop.MenuItem{
