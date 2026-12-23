@@ -426,7 +426,7 @@ func invokePluginHostService(
 	return res
 }
 
-func TestPluginSecretsServicePermissionsAndIsolation(t *testing.T) {
+func TestWorkbenchPluginSecretsServicePermissionsAndIsolation(t *testing.T) {
 	if _, _, ok := nativeext.CurrentTarget(); !ok {
 		t.Skip("desktop target required")
 	}
@@ -782,7 +782,7 @@ func verifyEchoThroughAddr(t *testing.T, addr, message string) {
 	}
 }
 
-func TestPluginSSHServicePermissionsProfilesTunnelAndCleanup(t *testing.T) {
+func TestWorkbenchPluginSSHServicePermissionsProfilesTunnelAndCleanup(t *testing.T) {
 	if _, _, ok := nativeext.CurrentTarget(); !ok {
 		t.Skip("desktop target required")
 	}
@@ -1070,7 +1070,7 @@ func TestPluginSSHServicePermissionsProfilesTunnelAndCleanup(t *testing.T) {
 	}
 }
 
-func TestFormatPluginPermissionsLocalized(t *testing.T) {
+func TestWorkbenchPluginPermissionLabelsLocalized(t *testing.T) {
 	en := locales.In("en")
 	enPerms := formatPluginPermissions(en, []string{plugins.PermissionSecrets, plugins.PermissionSSHTunnel, "host_service"})
 	if len(enPerms) != 3 {
