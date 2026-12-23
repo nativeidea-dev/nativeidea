@@ -473,6 +473,9 @@ func lspStatusKindLabel(tr locales.Messages, state lspStatusKind, installing boo
 func lspStatusChipIcon(snap lspStatusSnapshot) (icons.Name, bool) {
 	if snap.filePath != "" {
 		icon := icons.File(snap.filePath)
+		if icon == icons.Java {
+			return icons.JavaBrand, false
+		}
 		if icon != "" && icon != icons.FileText && icon != icons.Name("expui/fileTypes/unknown") {
 			return icon, false
 		}
@@ -483,7 +486,7 @@ func lspStatusChipIcon(snap lspStatusSnapshot) (icons.Name, bool) {
 	}
 	switch lang {
 	case "java":
-		return icons.Java, false
+		return icons.JavaBrand, false
 	case "go", "gotmpl":
 		return icons.Go, false
 	case "go.mod":

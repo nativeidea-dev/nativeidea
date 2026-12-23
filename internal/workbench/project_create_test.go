@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -375,4 +376,53 @@ func TestCloneGitHubSourceRetainsSourceURLs(t *testing.T) {
 	app.WaitFor("id:clone-project.github.repo.0", uiWait)
 	app.Press("id:clone-project.cancel")
 	app.WaitForGone("id:clone-project.dialog", uiWait)
+}
+
+func TestNewProjectJavaUsesClassicIconPreservesMicronaut(t *testing.T) {
+	found := make(map[string]icons.Name)
+	for _, group := range projectGenerators {
+		if group.name != "Java" {
+			continue
+		}
+		for _, g := range group.generators {
+			found[string(g.id)] = g.icon
+		}
+	}
+	if got := found["java"]; got != icons.JavaBrand {
+		t.Fatalf("New Project Java template icon = %q, want %q", got, icons.JavaBrand)
+	}
+	if got := found["micronaut"]; got != icons.Java {
+		t.Fatalf("New Project Micronaut template icon = %q, want %q (must remain untouched)", got, icons.Java)
+	}
+	if got := found["spring-boot"]; got != icons.Name("brands/spring-boot") {
+		t.Fatalf("New Project Spring Boot template icon = %q, want brands/spring-boot", got)
+	}
+	if got := found["quarkus"]; got != icons.Name("brands/quarkus") {
+		t.Fatalf("New Project Quarkus template icon = %q, want brands/quarkus", got)
+	}
+	if found["java"] == found["micronaut"] {
+		t.Fatal("Java and Micronaut templates must not share the same icon asset")
+	}
+
+	// Verify both dark and light appearances render New Project sidebar with Java & Micronaut intact.
+	for _, tc := range []struct {
+		name       string
+		appearance appearanceSetting
+	}{
+		{"dark", islandsDark},
+		{"light", islandsLight},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := startWelcomeFixture(t, func(w *workbench) {
+				w.setAppearance(tc.appearance)
+			})
+			app.Press("id:file.newProject")
+			app.WaitFor("id:new-project.template.java", uiWait)
+			app.WaitFor("id:new-project.template.micronaut", uiWait)
+			takeExecutionScreenshot(t, app, "new-project-java-unselected-"+tc.name)
+			app.Press("id:new-project.template.java")
+			app.WaitUntil(uiWait, func() bool { return app.Find("id:new-project.template.java").Props.Selected })
+			takeExecutionScreenshot(t, app, "new-project-java-selected-"+tc.name)
+		})
+	}
 }

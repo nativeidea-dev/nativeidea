@@ -124,6 +124,81 @@ func TestSpringBootIdeaIconsDarkAndLight(t *testing.T) {
 	}
 }
 
+func TestClassicJavaBrandIconDarkAndLight(t *testing.T) {
+	if JavaBrand == Java {
+		t.Fatal("JavaBrand and Java file-type icon must remain distinct assets")
+	}
+	if got := File("Main.java"); got != Java {
+		t.Fatalf("File(\"Main.java\") = %q, want %q (must keep .java file icon untouched)", got, Java)
+	}
+	if keys := overrideNames[JavaBrand]; len(keys) != 1 || keys[0] != "project-java" {
+		t.Fatalf("overrideNames[JavaBrand] = %v, want [project-java]", keys)
+	}
+
+	lightRaw := svgSource(variant{JavaBrand, false, false})
+	darkRaw := svgSource(variant{JavaBrand, true, false})
+	if bytes.Equal(lightRaw, darkRaw) {
+		t.Fatal("JavaBrand light and dark SVGs must be distinct theme-aware variants")
+	}
+	for _, tc := range []struct {
+		name     string
+		dark     bool
+		raw      []byte
+		mustHave []string
+	}{
+		{"light", false, lightRaw, []string{"#E3322A", "#1B6AC2"}},
+		{"dark", true, darkRaw, []string{"#F65442", "#56A3FF"}},
+	} {
+		if len(tc.raw) == 0 {
+			t.Fatalf("JavaBrand %s SVG source is empty", tc.name)
+		}
+		if bytes.Contains(tc.raw, []byte("currentColor")) {
+			t.Fatalf("JavaBrand %s SVG must not flatten to monochrome currentColor", tc.name)
+		}
+		for _, tok := range tc.mustHave {
+			if !bytes.Contains(tc.raw, []byte(tok)) {
+				t.Errorf("JavaBrand %s SVG missing expected color %s", tc.name, tok)
+			}
+		}
+		svg := JavaBrand.SVG(tc.dark, 16)
+		if svg == nil {
+			t.Fatalf("JavaBrand %s SVG parsed to nil", tc.name)
+		}
+		if w, h := svg.Size(); w != 16 || h != 16 {
+			t.Errorf("JavaBrand %s SVG size = %v×%v, want 16×16", tc.name, w, h)
+		}
+		img, err := core.RasterizeSVG(svg, 32, 32, 0)
+		if err != nil {
+			t.Fatalf("RasterizeSVG JavaBrand %s: %v", tc.name, err)
+		}
+		// Corners must remain transparent (no solid background box).
+		for _, pt := range [][2]int{{0, 0}, {31, 0}, {0, 31}, {31, 31}} {
+			if _, _, _, a := img.At(pt[0], pt[1]).RGBA(); a != 0 {
+				t.Errorf("JavaBrand %s corner (%d,%d) alpha = %d, want 0", tc.name, pt[0], pt[1], a>>8)
+			}
+		}
+		var redPixels, bluePixels int
+		b := img.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				r, g, bl, a := img.At(x, y).RGBA()
+				if a>>8 < 128 {
+					continue
+				}
+				if r > bl*2 && r > g {
+					redPixels++
+				} else if bl > r*2 {
+					bluePixels++
+				}
+			}
+		}
+		if redPixels == 0 || bluePixels == 0 {
+			t.Errorf("JavaBrand %s rasterized redPixels=%d bluePixels=%d, want both red steam and blue cup pixels",
+				tc.name, redPixels, bluePixels)
+		}
+	}
+}
+
 func TestRightToolbar20x20IconAssets(t *testing.T) {
 	colored := []struct {
 		name          Name
