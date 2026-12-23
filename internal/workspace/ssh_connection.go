@@ -84,6 +84,18 @@ func (c *SSHConnection) NewSession() (*ssh.Session, error) {
 	return c.client.NewSession()
 }
 
+// DialContext opens a network connection through the authenticated SSH
+// connection (such as a direct-tcpip forwarding channel to remoteHost:remotePort).
+func (c *SSHConnection) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if c == nil || c.client == nil {
+		return nil, errors.New("SSH connection is closed")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return c.client.DialContext(ctx, network, address)
+}
+
 // Close releases the authenticated connection and its ProxyJump connections.
 func (c *SSHConnection) Close() error {
 	if c == nil {

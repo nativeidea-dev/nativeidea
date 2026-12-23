@@ -2350,7 +2350,7 @@ func (w *workbench) pluginsInstalledDetailPane(
 	overviewNodes = append(overviewNodes, pluginFactsGrid(cx, facts))
 
 	// Permissions section
-	overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), perms, tr.PluginNoSpecialPermissions(), true))
+	overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), formatPluginPermissions(tr, perms), tr.PluginNoSpecialPermissions(), true))
 
 	// Contributions section
 	if len(contribItems) > 0 {
@@ -2620,7 +2620,7 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 	overviewNodes = append(overviewNodes, pluginFactsGrid(cx, facts))
 
 	if len(rp.Permissions) > 0 {
-		overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), rp.Permissions, "", true))
+		overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), formatPluginPermissions(tr, rp.Permissions), "", true))
 	}
 	if len(rp.Contributions) > 0 {
 		overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginContributionsLabel(), rp.Contributions, "", false))
@@ -3090,7 +3090,7 @@ func (w *workbench) pluginInstallConfirmDialog(cx *core.Scope, tr locales.Messag
 			if c == nil {
 				return nil
 			}
-			perms := strings.Join(c.permissions, ", ")
+			perms := strings.Join(formatPluginPermissions(tr, c.permissions), ", ")
 			if perms == "" {
 				perms = "host_service"
 			}
@@ -3130,6 +3130,24 @@ func (w *workbench) pluginInstallConfirmDialog(cx *core.Scope, tr locales.Messag
 			}
 		})},
 	}
+}
+
+func formatPluginPermissions(tr locales.Messages, perms []string) []string {
+	if len(perms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(perms))
+	for _, perm := range perms {
+		switch strings.ToLower(strings.TrimSpace(perm)) {
+		case plugins.PermissionSecrets:
+			out = append(out, tr.PluginPermissionSecrets())
+		case plugins.PermissionSSHTunnel:
+			out = append(out, tr.PluginPermissionSSHTunnel())
+		default:
+			out = append(out, perm)
+		}
+	}
+	return out
 }
 
 func pluginDetailKV(cx *core.Scope, key, value string) core.Node {

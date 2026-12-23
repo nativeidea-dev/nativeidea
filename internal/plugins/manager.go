@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/nativeext"
+
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
 
 // ErrPluginPendingRemove is returned when an operation targets a resident
@@ -71,11 +73,13 @@ func isOffEngine(ctx context.Context) bool {
 
 // ManagerOptions configures a plugin Manager.
 type ManagerOptions struct {
-	RootDir    string
-	Host       *nativeext.Host
-	IDEVersion string
-	Policy     TrustPolicy
-	HTTPClient *http.Client
+	RootDir      string
+	DataRootDir  string
+	CacheRootDir string
+	Host         *nativeext.Host
+	IDEVersion   string
+	Policy       TrustPolicy
+	HTTPClient   *http.Client
 
 	RunOnEngine       func(ctx context.Context, fn func() error) error
 	OnChange          func()
@@ -110,6 +114,8 @@ type Manager struct {
 	pluginOpMu     sync.Mutex
 	pluginOpLocks  map[string]*sync.Mutex
 	rootDir        string
+	dataRootDir    string
+	cacheRootDir   string
 	host           *nativeext.Host
 	ideVersion     string
 	policy         TrustPolicy
@@ -215,8 +221,18 @@ func NewManager(opts ManagerOptions) *Manager {
 	if opts.RootDir != "" {
 		cacheDir = filepath.Join(opts.RootDir, "cache")
 	}
+	dataRootDir := strings.TrimSpace(opts.DataRootDir)
+	if dataRootDir == "" && opts.RootDir != "" {
+		dataRootDir = filepath.Join(opts.RootDir, "plugin-data")
+	}
+	cacheRootDir := strings.TrimSpace(opts.CacheRootDir)
+	if cacheRootDir == "" && opts.RootDir != "" {
+		cacheRootDir = filepath.Join(opts.RootDir, "plugin-cache")
+	}
 	return &Manager{
 		rootDir:           opts.RootDir,
+		dataRootDir:       dataRootDir,
+		cacheRootDir:      cacheRootDir,
 		host:              opts.Host,
 		ideVersion:        opts.IDEVersion,
 		policy:            policy,
@@ -263,6 +279,141 @@ func (m *Manager) RootDir() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.rootDir
+}
+
+// DataDir returns the deterministic, plugin-isolated persistent data directory
+// path (<AppDataDir>/plugin-data/<sanitizedPluginID>) for pluginID.
+func (m *Manager) DataDir(pluginID string) (string, error) {
+	seg, err := SanitizePluginDirID(pluginID)
+	if err != nil {
+		return "", err
+	}
+	m.mu.RLock()
+	base := m.dataRootDir
+	m.mu.RUnlock()
+	if base == "" {
+		return "", errors.New("plugins: plugin data root directory not configured")
+	}
+	return resolvePluginScopedDir(base, seg)
+}
+
+// CacheDir returns the deterministic, plugin-isolated disposable cache directory
+// path (<AppCacheDir>/plugin-cache/<sanitizedPluginID>) for pluginID.
+func (m *Manager) CacheDir(pluginID string) (string, error) {
+	seg, err := SanitizePluginDirID(pluginID)
+	if err != nil {
+		return "", err
+	}
+	m.mu.RLock()
+	base := m.cacheRootDir
+	m.mu.RUnlock()
+	if base == "" {
+		return "", errors.New("plugins: plugin cache root directory not configured")
+	}
+	return resolvePluginScopedDir(base, seg)
+}
+
+// EnsurePluginDirs validates pluginID and creates its isolated data_dir and
+// cache_dir with 0700 permissions when configured.
+func (m *Manager) EnsurePluginDirs(pluginID string) (dataDir string, cacheDir string, err error) {
+	seg, err := SanitizePluginDirID(pluginID)
+	if err != nil {
+		return "", "", err
+	}
+	m.mu.RLock()
+	dataRoot := m.dataRootDir
+	cacheRoot := m.cacheRootDir
+	m.mu.RUnlock()
+	if dataRoot != "" {
+		dataDir, err = ensurePluginScopedDir(dataRoot, seg)
+		if err != nil {
+			return "", "", fmt.Errorf("create plugin data_dir: %w", err)
+		}
+	}
+	if cacheRoot != "" {
+		cacheDir, err = ensurePluginScopedDir(cacheRoot, seg)
+		if err != nil {
+			return "", "", fmt.Errorf("create plugin cache_dir: %w", err)
+		}
+	}
+	return dataDir, cacheDir, nil
+}
+
+// HasPermission reports whether pluginID is a known, enabled, non-revoked
+// plugin whose manifest declares permission.
+func (m *Manager) HasPermission(pluginID, permission string) bool {
+	if m == nil {
+		return false
+	}
+	id := strings.ToLower(strings.TrimSpace(pluginID))
+	perm := strings.ToLower(strings.TrimSpace(permission))
+	if id == "" || perm == "" {
+		return false
+	}
+	m.mu.RLock()
+	mp, ok := m.plugins[id]
+	if !ok || mp == nil || mp.dual == nil || mp.dual.Plugin == nil {
+		m.mu.RUnlock()
+		return false
+	}
+	if !mp.state.Enabled || mp.state.RevokedReason != "" || mp.state.PendingAction == PendingRemove {
+		m.mu.RUnlock()
+		return false
+	}
+	has := mp.dual.Plugin.HasPermission(perm)
+	m.mu.RUnlock()
+	return has
+}
+
+func resolvePluginScopedDir(baseDir, sanitizedID string) (string, error) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(absBase, sanitizedID)
+	if !pathStrictlyWithinDir(absBase, target) {
+		return "", fmt.Errorf("%w: plugin directory %q escapes root", ErrInvalidPluginManifest, sanitizedID)
+	}
+	return target, nil
+}
+
+func ensurePluginScopedDir(baseDir, sanitizedID string) (string, error) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(absBase, 0o700); err != nil {
+		return "", err
+	}
+	target := filepath.Join(absBase, sanitizedID)
+	if !pathStrictlyWithinDir(absBase, target) {
+		return "", fmt.Errorf("%w: plugin directory %q escapes root", ErrInvalidPluginManifest, sanitizedID)
+	}
+	if info, statErr := os.Lstat(target); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return "", fmt.Errorf("%w: plugin directory %q must be a regular directory", ErrInvalidPluginManifest, sanitizedID)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", statErr
+	}
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(target, 0o700); err != nil {
+		return "", err
+	}
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		return "", err
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", err
+	}
+	if !pathStrictlyWithinDir(realBase, realTarget) {
+		return "", fmt.Errorf("%w: plugin directory %q escapes root via symlink", ErrInvalidPluginManifest, sanitizedID)
+	}
+	return target, nil
 }
 
 // RestartRequired reports whether any resident plugin upgrade/removal requires an IDE restart.
@@ -1559,18 +1710,27 @@ func (m *Manager) loadInitActivate(ctx context.Context, stageDir string, dual *D
 		AllowUnverified: false,
 	}
 	manifestPath := filepath.Join(stageDir, NativeExtManifestFileName)
-	cfg, _ := json.Marshal(map[string]string{
-		"plugin_id": dual.Plugin.ID,
-		"version":   dual.Plugin.Version,
-		"stage_dir": stageDir,
+	dataDir, cacheDir, err := m.EnsurePluginDirs(dual.Plugin.ID)
+	if err != nil {
+		return nil, fmt.Errorf("provision plugin dirs for %s: %w", dual.Plugin.ID, err)
+	}
+	cfg, err := json.Marshal(pluginapi.InitConfig{
+		PluginID: dual.Plugin.ID,
+		Version:  dual.Plugin.Version,
+		StageDir: stageDir,
+		DataDir:  dataDir,
+		CacheDir: cacheDir,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("encode init config for %s: %w", dual.Plugin.ID, err)
+	}
 
 	var (
 		handoffMu sync.Mutex
 		loadedExt *nativeext.Extension
 		abandoned bool
 	)
-	err := m.invokeOnEngine(ctx, func() error {
+	err = m.invokeOnEngine(ctx, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

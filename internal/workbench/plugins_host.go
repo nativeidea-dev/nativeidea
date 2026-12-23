@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -132,6 +133,7 @@ type pluginHost struct {
 	w               *workbench
 	host            *nativeext.Host
 	manager         *plugins.Manager
+	managerRef      atomic.Pointer[plugins.Manager]
 	revision        *core.Signal[uint64]
 	statusRev       *core.Signal[uint64]
 	restartRequired *core.Signal[bool]
@@ -146,6 +148,7 @@ type pluginHost struct {
 	editor              *pluginEditorState
 	workspace           *pluginWorkspaceState
 	ext                 *pluginExtV1State
+	secretsSSH          *pluginSecretsSSHState
 	statusGen           uint64
 	projectSyncCancel   context.CancelFunc
 
@@ -176,8 +179,15 @@ type pluginHost struct {
 
 func (w *workbench) initPlugins(cx *core.Scope) {
 	rootDir := ""
-	if dataDir := cx.DataDir(); dataDir != "" {
+	dataRootDir := ""
+	cacheRootDir := ""
+	if dataDir := strings.TrimSpace(cx.DataDir()); dataDir != "" {
 		rootDir = filepath.Join(dataDir, "plugins")
+		dataRootDir = filepath.Join(dataDir, "plugin-data")
+		cacheRootDir = filepath.Join(dataDir, "plugin-cache")
+	}
+	if cacheDir := strings.TrimSpace(cx.CacheDir()); cacheDir != "" {
+		cacheRootDir = filepath.Join(cacheDir, "plugin-cache")
 	}
 	iconCtx, iconCancel := context.WithCancel(context.Background())
 	ph := &pluginHost{
@@ -195,6 +205,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		editor:              newPluginEditorState(cx),
 		workspace:           newPluginWorkspaceState(),
 		ext:                 newPluginExtV1State(cx),
+		secretsSSH:          newPluginSecretsSSHState(cx.Context(), cx.Secrets()),
 		marketplaceIndex:    core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
 		marketplaceBusy:     core.NewSignal(cx, false),
 		marketplaceError:    core.NewSignal(cx, ""),
@@ -232,11 +243,21 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 			ph.ext.stopRunOutputCoalescer()
 			ph.ext.drainAllTimers()
 		}
+		if ph.secretsSSH != nil {
+			ph.secretsSSH.dispose()
+		}
 	})
 	ph.registerServices()
 	policy := plugins.DefaultTrustPolicy()
 	policy.AllowUnverified = w.pluginDevMode.Get()
-	ph.initManager(rootDir, policy, true)
+	ph.initManager(rootDir, dataRootDir, cacheRootDir, policy, true)
+
+	// Keep off-engine SSH profile snapshot synced with persisted SSH configurations.
+	cx.Effect(func() {
+		if ph.secretsSSH != nil {
+			ph.secretsSSH.setProfiles(w.sshConfigurations.Get())
+		}
+	})
 
 	// Keep developer mode policy synced with persisted setting.
 	cx.Effect(func() {
@@ -294,7 +315,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 	})
 }
 
-func (ph *pluginHost) initManager(rootDir string, policy plugins.TrustPolicy, asyncStartup bool) {
+func (ph *pluginHost) initManager(rootDir, dataRootDir, cacheRootDir string, policy plugins.TrustPolicy, asyncStartup bool) {
 	var mgr *plugins.Manager
 	var cxCtx context.Context
 	if ph.w != nil && ph.w.cx != nil {
@@ -312,11 +333,13 @@ func (ph *pluginHost) initManager(rootDir string, policy plugins.TrustPolicy, as
 		})
 	}
 	mgr = plugins.NewManager(plugins.ManagerOptions{
-		RootDir:    rootDir,
-		Host:       ph.host,
-		IDEVersion: ph.w.appVersion,
-		Policy:     policy,
-		HTTPClient: ph.w.proxyHTTPClient(2 * time.Minute),
+		RootDir:      rootDir,
+		DataRootDir:  dataRootDir,
+		CacheRootDir: cacheRootDir,
+		Host:         ph.host,
+		IDEVersion:   ph.w.appVersion,
+		Policy:       policy,
+		HTTPClient:   ph.w.proxyHTTPClient(2 * time.Minute),
 		RunOnEngine: func(ctx context.Context, fn func() error) error {
 			if ctx == nil {
 				ctx = context.Background()
@@ -397,6 +420,7 @@ func (ph *pluginHost) initManager(rootDir string, policy plugins.TrustPolicy, as
 		},
 	})
 	ph.manager = mgr
+	ph.managerRef.Store(mgr)
 	if rootDir != "" {
 		if asyncStartup {
 			bgCtx := ph.iconCtx
@@ -435,12 +459,15 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	if ph.ext != nil {
 		ph.ext.reset()
 	}
+	if ph.secretsSSH != nil {
+		ph.secretsSSH.closeAllTunnels()
+	}
 	ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
 	ph.restartRequired.Set(false)
 	ph.marketplaceIndex.Set(nil)
 	ph.marketplaceError.Set("")
 	ph.trimIconCache()
-	ph.initManager(rootDir, policy, false)
+	ph.initManager(rootDir, "", "", policy, false)
 	ph.bump()
 }
 
@@ -1504,6 +1531,9 @@ func (ph *pluginHost) registerServices() {
 
 	// 8-12. v1.x expanded services (projectview, vcs, tasks, languages, ui)
 	ph.registerExtV1Services(opts)
+
+	// 13-14. nativeidea.secrets.v1 and nativeidea.ssh.v1 (ThreadSafe: true)
+	ph.registerSecretsAndSSHServices()
 }
 
 func (ph *pluginHost) setScopedPreference(pluginID, key string, value any) error {
