@@ -108,6 +108,10 @@ func (w *workbench) applyMavenSettings(d *settingsDialog) error {
 	d.savedMaven = w.mavenSettingsDraft(d.projectRoot)
 	d.maven.Set(d.savedMaven)
 	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+	if tree := w.project.Get(); tree != nil && tree.root != nil &&
+		(d.projectRoot == "" || tree.root.Path == d.projectRoot) && mavenProjectPresent(tree) {
+		w.reloadMavenProject(tree)
+	}
 	return nil
 }
 

@@ -12,14 +12,14 @@ import (
 
 // MavenConfigFile represents options parsed from .mvn/maven.config.
 type MavenConfigFile struct {
-	RawArgs         []string
-	ActiveProfiles  []string
+	RawArgs          []string
+	ActiveProfiles   []string
 	InactiveProfiles []string
-	Properties      map[string]string
-	UserSettings    string
-	Toolchains      string
-	Threads         string
-	UpdateSnapshots bool
+	Properties       map[string]string
+	UserSettings     string
+	Toolchains       string
+	Threads          string
+	UpdateSnapshots  bool
 }
 
 // MavenProfile describes a Maven <profile> declared in pom.xml and its activation status.
@@ -31,6 +31,7 @@ type MavenProfile struct {
 	Properties       map[string]string
 	Dependencies     []JavaDependency
 	Modules          []string
+	rawBuild         mavenRawBuild
 }
 
 // MavenProfileActivationContext supplies host, project, JDK, property, and CLI inputs
@@ -366,9 +367,183 @@ type mavenProfileXML struct {
 	Modules    struct {
 		Module []string `xml:"module"`
 	} `xml:"modules"`
+	Build        mavenBuildXML `xml:"build"`
 	Dependencies struct {
 		Dependency []mavenDependencyXML `xml:"dependency"`
 	} `xml:"dependencies"`
+}
+
+type mavenResourceXML struct {
+	Directory string `xml:"directory"`
+}
+
+type mavenResourcesXML struct {
+	Resource []mavenResourceXML `xml:"resource"`
+}
+
+type mavenTestResourcesXML struct {
+	TestResource []mavenResourceXML `xml:"testResource"`
+}
+
+type mavenBuildXML struct {
+	Directory           string                 `xml:"directory"`
+	SourceDirectory     string                 `xml:"sourceDirectory"`
+	TestSourceDirectory string                 `xml:"testSourceDirectory"`
+	Resources           *mavenResourcesXML     `xml:"resources"`
+	TestResources       *mavenTestResourcesXML `xml:"testResources"`
+	Plugins             struct {
+		Plugin []mavenPluginXML `xml:"plugin"`
+	} `xml:"plugins"`
+	PluginManagement struct {
+		Plugins struct {
+			Plugin []mavenPluginXML `xml:"plugin"`
+		} `xml:"plugins"`
+	} `xml:"pluginManagement"`
+}
+
+type mavenRawBuild struct {
+	Directory           string
+	SourceDirectory     string
+	TestSourceDirectory string
+	HasResources        bool
+	Resources           []string
+	HasTestResources    bool
+	TestResources       []string
+}
+
+func (b mavenBuildXML) rawBuild() mavenRawBuild {
+	raw := mavenRawBuild{
+		Directory:           strings.TrimSpace(b.Directory),
+		SourceDirectory:     strings.TrimSpace(b.SourceDirectory),
+		TestSourceDirectory: strings.TrimSpace(b.TestSourceDirectory),
+	}
+	if b.Resources != nil {
+		raw.HasResources = true
+		for _, res := range b.Resources.Resource {
+			if dir := strings.TrimSpace(res.Directory); dir != "" {
+				raw.Resources = append(raw.Resources, dir)
+			}
+		}
+	}
+	if b.TestResources != nil {
+		raw.HasTestResources = true
+		for _, res := range b.TestResources.TestResource {
+			if dir := strings.TrimSpace(res.Directory); dir != "" {
+				raw.TestResources = append(raw.TestResources, dir)
+			}
+		}
+	}
+	return raw
+}
+
+func mergeMavenRawBuild(base, override mavenRawBuild) mavenRawBuild {
+	out := mavenRawBuild{
+		Directory:           base.Directory,
+		SourceDirectory:     base.SourceDirectory,
+		TestSourceDirectory: base.TestSourceDirectory,
+		HasResources:        base.HasResources,
+		Resources:           slices.Clone(base.Resources),
+		HasTestResources:    base.HasTestResources,
+		TestResources:       slices.Clone(base.TestResources),
+	}
+	if dir := strings.TrimSpace(override.Directory); dir != "" {
+		out.Directory = dir
+	}
+	if dir := strings.TrimSpace(override.SourceDirectory); dir != "" {
+		out.SourceDirectory = dir
+	}
+	if dir := strings.TrimSpace(override.TestSourceDirectory); dir != "" {
+		out.TestSourceDirectory = dir
+	}
+	if override.HasResources {
+		out.HasResources = true
+		out.Resources = slices.Clone(override.Resources)
+	}
+	if override.HasTestResources {
+		out.HasTestResources = true
+		out.TestResources = slices.Clone(override.TestResources)
+	}
+	return out
+}
+
+func applyMavenProfileRawBuilds(base mavenRawBuild, overrides []mavenRawBuild) mavenRawBuild {
+	out := mavenRawBuild{
+		Directory:           base.Directory,
+		SourceDirectory:     base.SourceDirectory,
+		TestSourceDirectory: base.TestSourceDirectory,
+		HasResources:        base.HasResources,
+		Resources:           slices.Clone(base.Resources),
+		HasTestResources:    base.HasTestResources,
+		TestResources:       slices.Clone(base.TestResources),
+	}
+	var anyResources, anyTestResources bool
+	var profResources, profTestResources []string
+	for _, ov := range overrides {
+		if dir := strings.TrimSpace(ov.Directory); dir != "" {
+			out.Directory = dir
+		}
+		if dir := strings.TrimSpace(ov.SourceDirectory); dir != "" {
+			out.SourceDirectory = dir
+		}
+		if dir := strings.TrimSpace(ov.TestSourceDirectory); dir != "" {
+			out.TestSourceDirectory = dir
+		}
+		if ov.HasResources {
+			anyResources = true
+			for _, dir := range ov.Resources {
+				if dir != "" && !slices.Contains(profResources, dir) {
+					profResources = append(profResources, dir)
+				}
+			}
+		}
+		if ov.HasTestResources {
+			anyTestResources = true
+			for _, dir := range ov.TestResources {
+				if dir != "" && !slices.Contains(profTestResources, dir) {
+					profTestResources = append(profTestResources, dir)
+				}
+			}
+		}
+	}
+	if anyResources {
+		out.HasResources = true
+		if base.HasResources && len(base.Resources) > 0 {
+			merged := make([]string, 0, len(base.Resources)+len(profResources))
+			for _, dir := range base.Resources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			for _, dir := range profResources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			out.Resources = merged
+		} else {
+			out.Resources = profResources
+		}
+	}
+	if anyTestResources {
+		out.HasTestResources = true
+		if base.HasTestResources && len(base.TestResources) > 0 {
+			merged := make([]string, 0, len(base.TestResources)+len(profTestResources))
+			for _, dir := range base.TestResources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			for _, dir := range profTestResources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			out.TestResources = merged
+		} else {
+			out.TestResources = profTestResources
+		}
+	}
+	return out
 }
 
 type mavenDependencyXML struct {
@@ -400,9 +575,15 @@ func evaluateMavenProfiles(rawProfiles []mavenProfileXML, ctx MavenProfileActiva
 			continue
 		}
 		if strings.HasPrefix(token, "!") || strings.HasPrefix(token, "-") {
-			explicitOff[strings.TrimSpace(token[1:])] = true
+			if id := strings.TrimSpace(token[1:]); id != "" {
+				explicitOff[id] = true
+				delete(explicitOn, id)
+			}
 		} else {
-			explicitOn[strings.TrimPrefix(token, "+")] = true
+			if id := strings.TrimSpace(strings.TrimPrefix(token, "+")); id != "" {
+				explicitOn[id] = true
+				delete(explicitOff, id)
+			}
 		}
 	}
 
@@ -435,6 +616,7 @@ func evaluateMavenProfiles(rawProfiles []mavenProfileXML, ctx MavenProfileActiva
 			Properties:      profileProps,
 			Dependencies:    deps,
 			Modules:         mods,
+			rawBuild:        rp.Build.rawBuild(),
 		}
 
 		if explicitOff[id] {
@@ -666,48 +848,66 @@ func parseVersionSegments(v string) []int {
 	return out
 }
 
+const (
+	maxMavenInterpolationDepth = 16
+	maxMavenInterpolations     = 64
+	maxMavenInterpolatedBytes  = 8192
+)
+
 func interpolateMavenProps(s string, props map[string]string, projectDir string) string {
 	if !strings.Contains(s, "${") {
 		return s
 	}
-	result := s
-	for range 4 {
-		changed := false
-		start := strings.Index(result, "${")
-		if start < 0 {
-			break
+	maxLen := max(maxMavenInterpolatedBytes, len(s)+1024)
+	expansions := 0
+	visiting := make(map[string]bool)
+	var expand func(input string, depth int) string
+	expand = func(input string, depth int) string {
+		if depth >= maxMavenInterpolationDepth || !strings.Contains(input, "${") {
+			return input
 		}
 		var b strings.Builder
+		b.Grow(len(input))
 		pos := 0
-		for pos < len(result) {
-			idx := strings.Index(result[pos:], "${")
+		for pos < len(input) {
+			idx := strings.Index(input[pos:], "${")
 			if idx < 0 {
-				b.WriteString(result[pos:])
+				b.WriteString(input[pos:])
 				break
 			}
-			b.WriteString(result[pos : pos+idx])
-			closeIdx := strings.IndexByte(result[pos+idx+2:], '}')
+			b.WriteString(input[pos : pos+idx])
+			closeIdx := strings.IndexByte(input[pos+idx+2:], '}')
 			if closeIdx < 0 {
-				b.WriteString(result[pos+idx:])
+				b.WriteString(input[pos+idx:])
 				break
 			}
-			key := strings.TrimSpace(result[pos+idx+2 : pos+idx+2+closeIdx])
+			token := input[pos+idx : pos+idx+2+closeIdx+1]
+			key := strings.TrimSpace(input[pos+idx+2 : pos+idx+2+closeIdx])
+			pos += idx + 2 + closeIdx + 1
+
+			if key == "" || visiting[key] || expansions >= maxMavenInterpolations {
+				b.WriteString(token)
+				continue
+			}
 			val, ok := props[key]
 			if !ok && (key == "project.basedir" || key == "basedir") && projectDir != "" {
 				val, ok = projectDir, true
 			}
-			if ok {
-				b.WriteString(val)
-				changed = true
-			} else {
-				b.WriteString(result[pos+idx : pos+idx+2+closeIdx+1])
+			if !ok {
+				b.WriteString(token)
+				continue
 			}
-			pos += idx + 2 + closeIdx + 1
+			expansions++
+			visiting[key] = true
+			resolved := expand(val, depth+1)
+			delete(visiting, key)
+			if b.Len()+len(resolved) > maxLen {
+				b.WriteString(token)
+				continue
+			}
+			b.WriteString(resolved)
 		}
-		result = b.String()
-		if !changed {
-			break
-		}
+		return b.String()
 	}
-	return result
+	return expand(s, 0)
 }

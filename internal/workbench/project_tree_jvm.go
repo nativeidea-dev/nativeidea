@@ -21,7 +21,7 @@ type jvmFileCacheEntry struct {
 }
 
 func (t *projectTree) refreshJVMLayout() {
-	if t == nil || t.root == nil {
+	if t == nil || t.root == nil || t.w == nil || t.w.cx.Disposed() || t.w.disposed {
 		return
 	}
 	t.jvmLayoutRequest++
@@ -32,17 +32,54 @@ func (t *projectTree) refreshJVMLayout() {
 	if t.maven != nil {
 		mavenModel = t.maven.model.GetUntracked()
 	}
+	var mavenSettings workspace.MavenExecutionSettings
+	var jdkHome string
+	var allowIdeaProfileFallback bool
+	needMavenInspect := mavenModel == nil
+	if needMavenInspect {
+		prefs := t.w.effectiveMavenPreferences(rootPath)
+		runnerJRE := prefs.RunnerJRE
+		if runnerJRE == "" {
+			runnerJRE = t.w.effectiveJavaHome(rootPath)
+		}
+		activeProfiles := mergeMavenActiveProfiles(prefs.ActiveProfiles, parseMavenProfileChoices(prefs.ProfileChoices))
+		allowIdeaProfileFallback = activeProfiles == "" && rootPath != "" &&
+			strings.TrimSpace(prefs.ActiveProfiles) == "" && strings.TrimSpace(prefs.ProfileChoices) == ""
+		mavenSettings = workspace.MavenExecutionSettings{
+			Home: prefs.Home, UserSettings: prefs.UserSettings, LocalRepository: prefs.LocalRepository,
+			Toolchains: prefs.Toolchains, RunnerJRE: runnerJRE, ActiveProfiles: activeProfiles,
+			Threads: prefs.Threads, DaemonHome: prefs.DaemonHome,
+			UpdateSnapshots: prefs.UpdateSnapshots, Daemon: prefs.Daemon,
+			Offline: prefs.Offline, SkipTests: prefs.SkipTests,
+		}
+		jdkHome = t.w.effectiveJavaJDKForRoot(rootPath, mavenSettings.RunnerJRE)
+	}
 	var gradleModel *workspace.GradleProjectModel
 	if t.gradle != nil {
 		gradleModel = t.gradle.model.GetUntracked()
 	}
 	go func() {
-		if t.ctx.Err() != nil {
+		if t.ctx.Err() != nil || t.w.cx.Disposed() {
 			return
 		}
+		if needMavenInspect && t.root.HasMavenProject() {
+			if allowIdeaProfileFallback {
+				mavenSettings.ActiveProfiles = workspace.ResolveIdeaMavenActiveProfiles(rootPath, workspace.ProjectPOMProfileIDs(rootPath))
+			}
+			// Read-only release file lookup only: never spawn `java -version` during layout refresh
+			// so project open and Restricted Mode never execute external binaries.
+			jdkVersion := workspace.ReadJavaSDKVersionFromRelease(jdkHome)
+			actCtx := workspace.DefaultMavenProfileActivationContext(rootPath, jdkVersion, mavenSettings.ActiveProfiles)
+			if inspected, err := t.root.InspectMavenProjectWithOptions(actCtx, mavenSettings); err == nil {
+				mavenModel = inspected
+			}
+		}
 		layout := workspace.DetectJVMProjectLayout(rootPath, mavenModel, gradleModel, structure)
+		if t.ctx.Err() != nil || t.w.cx.Disposed() {
+			return
+		}
 		t.w.cx.Post(func() {
-			if t.w.project.Get() != t || t.jvmLayoutRequest != req {
+			if t.ctx.Err() != nil || t.w.cx.Disposed() || t.w.disposed || t.w.project.Get() != t || t.jvmLayoutRequest != req {
 				return
 			}
 			t.jvmLayout.Set(layout)
