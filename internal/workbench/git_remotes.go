@@ -40,6 +40,7 @@ type gitRemoteDialog struct {
 	savedStash   *core.Signal[*workspace.GitUpdateStashError]
 	pushTitle    *core.Signal[string]
 	source       workspace.GitRef
+	sourceCommit string
 	isSaving     bool
 }
 

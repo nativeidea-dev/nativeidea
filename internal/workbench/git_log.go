@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/viewer"
@@ -19,11 +20,108 @@ import (
 )
 
 const (
-	gitShowLogID     = "vcs.showLog"
-	gitShowConsoleID = "vcs.showConsole"
-	gitShowHistoryID = "vcs.showHistory"
-	gitLogPage       = 100
+	gitShowLogID                   = "vcs.showLog"
+	gitShowConsoleID               = "vcs.showConsole"
+	gitShowHistoryID               = "vcs.showHistory"
+	gitLogChangesShowDiffID        = "vcs.log.changes.showDiff"
+	gitLogCopyCommitSubjectID      = "vcs.log.copyCommitSubject"
+	gitLogCopyRevisionID           = "vcs.log.copyRevision"
+	gitLogEditMessageID            = "vcs.log.editMessage"
+	gitLogGoToChildID              = "vcs.log.goToChild"
+	gitLogGoToParentID             = "vcs.log.goToParent"
+	gitLogGoToRefID                = "vcs.log.goToRef"
+	gitLogNewBranchID              = "vcs.log.newBranch"
+	gitLogToggleBookmarkID         = "vcs.log.toggleBookmark"
+	gitLogToggleBookmarkMnemonicID = "vcs.log.toggleBookmarkWithMnemonic"
+	gitLogFocusTextFilterID        = "vcs.log.focusTextFilter"
+	gitLogRefreshID                = "vcs.log.refresh"
+	gitLogPage                     = 100
 )
+
+type gitLogViewOptions struct {
+	SortOrder             workspace.GitLogSortOrder
+	FirstParent           bool
+	NoMerges              bool
+	CompactRefs           bool
+	RefsOnLeft            bool
+	HideTagNames          bool
+	HideColumnHeaders     bool
+	HideAuthor            bool
+	HideDate              bool
+	HideHash              bool
+	HideDetails           bool
+	HideDiffPreview       bool
+	FlatFiles             bool
+	HighlightMyCommits    bool
+	HighlightMergeCommits bool
+}
+
+func defaultGitLogViewOptions() gitLogViewOptions {
+	return gitLogViewOptions{}
+}
+
+type gitLogDateFilter struct {
+	preset string // "", "24h", "7d", "30d", "1y", "custom"
+	after  string
+	before string
+}
+
+func (f gitLogDateFilter) active() bool {
+	return f.preset != "" || strings.TrimSpace(f.after) != "" || strings.TrimSpace(f.before) != ""
+}
+
+func (f gitLogDateFilter) bounds(now time.Time) (after, before string) {
+	switch f.preset {
+	case "24h":
+		return now.Add(-24 * time.Hour).Format(time.RFC3339), ""
+	case "7d":
+		return now.AddDate(0, 0, -7).Format(time.RFC3339), ""
+	case "30d":
+		return now.AddDate(0, 0, -30).Format(time.RFC3339), ""
+	case "1y":
+		return now.AddDate(-1, 0, 0).Format(time.RFC3339), ""
+	default:
+		return strings.TrimSpace(f.after), strings.TrimSpace(f.before)
+	}
+}
+
+func (f gitLogDateFilter) label(tr locales.Messages) string {
+	switch f.preset {
+	case "24h":
+		return tr.GitLogDateLast24Hours()
+	case "7d":
+		return tr.GitLogDateLast7Days()
+	case "30d":
+		return tr.GitLogDateLast30Days()
+	case "1y":
+		return tr.GitLogDateLastYear()
+	default:
+		a, b := strings.TrimSpace(f.after), strings.TrimSpace(f.before)
+		switch {
+		case a != "" && b != "":
+			return a + ".." + b
+		case a != "":
+			return "≥ " + a
+		case b != "":
+			return "≤ " + b
+		default:
+			return ""
+		}
+	}
+}
+
+type gitLogHandle struct {
+	selectedCommits func() []workspace.GitCommit
+	selectedChange  func() workspace.GitChange
+	openChangeDiff  func()
+	selectCommit    func(hash string)
+	goToParent      func()
+	goToChild       func()
+	goToRef         func()
+	focusSearch     func()
+	refresh         func()
+	toggleBookmark  func()
+}
 
 type gitTabKind int
 
@@ -85,6 +183,33 @@ func (tab gitTab) title(tr locales.Messages) string {
 }
 
 func (w *workbench) gitLogActions() actionCatalog {
+	logReason := func(tr locales.Messages) string {
+		if reason := w.gitRepositoryRequired(tr); reason != "" {
+			return reason
+		}
+		if w.project.Get().git.activeLog == nil {
+			return tr.GitSelectDetailsCommit()
+		}
+		return ""
+	}
+	commitReason := func(tr locales.Messages) string {
+		if reason := logReason(tr); reason != "" {
+			return reason
+		}
+		if len(w.project.Get().git.activeLog.selectedCommits()) == 0 {
+			return tr.GitSelectDetailsCommit()
+		}
+		return ""
+	}
+	singleCommitWriteReason := func(tr locales.Messages) string {
+		if reason := w.gitWriteReason(tr); reason != "" {
+			return reason
+		}
+		if log := w.project.Get().git.activeLog; log == nil || len(log.selectedCommits()) != 1 {
+			return tr.GitSelectDetailsCommit()
+		}
+		return ""
+	}
 	return actionCatalog{
 		{id: gitShowLogID, label: locales.Messages.ShowGitLog, menu: locales.Messages.Git, reason: w.gitRepositoryRequired,
 			run: func() {
@@ -104,6 +229,103 @@ func (w *workbench) gitLogActions() actionCatalog {
 			}
 			return ""
 		}, run: func() { w.showGitFileHistory(w.project.Get(), w.active.Get().path.Get()) }},
+		{id: gitLogChangesShowDiffID, label: locales.Messages.ShowGitDiff, menu: locales.Messages.Git, reason: func(tr locales.Messages) string {
+			if reason := commitReason(tr); reason != "" {
+				return reason
+			}
+			if w.project.Get().git.activeLog.selectedChange().Path == "" {
+				return tr.SelectGitChange()
+			}
+			return ""
+		}, run: func() {
+			if log := w.project.Get().git.activeLog; log != nil && log.openChangeDiff != nil {
+				log.openChangeDiff()
+			}
+		}},
+		{id: gitLogCopyCommitSubjectID, label: locales.Messages.GitLogCopyCommitSubject, menu: locales.Messages.Git, reason: commitReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil {
+					chosen := log.selectedCommits()
+					if len(chosen) > 0 {
+						var subjects []string
+						for _, c := range chosen {
+							subjects = append(subjects, c.Subject)
+						}
+						w.cx.SetClipboard(strings.Join(subjects, "\n"))
+					}
+				}
+			}},
+		{id: gitLogCopyRevisionID, label: locales.Messages.GitCopyRevision, menu: locales.Messages.Git, reason: commitReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil {
+					if chosen := log.selectedCommits(); len(chosen) > 0 {
+						w.cx.SetClipboard(strings.Join(gitCommitHashes(chosen), " "))
+					}
+				}
+			}},
+		{id: gitLogEditMessageID, label: locales.Messages.GitLogEditCommitMessage, menu: locales.Messages.Git, reason: singleCommitWriteReason,
+			run: func() {
+				tree := w.project.Get()
+				if log := tree.git.activeLog; log != nil {
+					if chosen := log.selectedCommits(); len(chosen) == 1 {
+						w.openGitEditCommitMessage(tree, chosen[0])
+					}
+				}
+			}},
+		{id: gitLogGoToChildID, label: locales.Messages.GitLogGoToChild, menu: locales.Messages.Git, reason: commitReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil && log.goToChild != nil {
+					log.goToChild()
+				}
+			}},
+		{id: gitLogGoToParentID, label: locales.Messages.GitLogGoToParent, menu: locales.Messages.Git, reason: commitReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil && log.goToParent != nil {
+					log.goToParent()
+				}
+			}},
+		{id: gitLogGoToRefID, label: locales.Messages.GitLogGoToRef, menu: locales.Messages.Git, reason: logReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil && log.goToRef != nil {
+					log.goToRef()
+				}
+			}},
+		{id: gitLogNewBranchID, label: locales.Messages.GitLogNewBranchHere, menu: locales.Messages.Git, reason: singleCommitWriteReason,
+			run: func() {
+				tree := w.project.Get()
+				if log := tree.git.activeLog; log != nil {
+					if chosen := log.selectedCommits(); len(chosen) == 1 {
+						w.openGitNewBranchFromCommit(tree, chosen[0])
+					}
+				}
+			}},
+		{id: gitLogToggleBookmarkID, label: locales.Messages.GitLogToggleBookmark, menu: locales.Messages.Git, reason: commitReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil && log.toggleBookmark != nil {
+					log.toggleBookmark()
+				}
+			}},
+		{id: gitLogToggleBookmarkMnemonicID, label: locales.Messages.GitLogToggleBookmark, menu: locales.Messages.Git, reason: commitReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil && log.toggleBookmark != nil {
+					log.toggleBookmark()
+				}
+			}},
+		{id: gitLogFocusTextFilterID, label: locales.Messages.GitLogFocusTextFilter, menu: locales.Messages.Git, reason: logReason,
+			run: func() {
+				if log := w.project.Get().git.activeLog; log != nil && log.focusSearch != nil {
+					log.focusSearch()
+				}
+			}},
+		{id: gitLogRefreshID, label: locales.Messages.GitLogRefreshAction, menu: locales.Messages.Git, reason: w.gitRepositoryRequired,
+			run: func() {
+				tree := w.project.Get()
+				if log := tree.git.activeLog; log != nil && log.refresh != nil {
+					log.refresh()
+					return
+				}
+				w.refreshGit(tree)
+			}},
 	}
 }
 
@@ -154,6 +376,7 @@ func (w *workbench) showGitTab(tree *projectTree, tab gitTab) {
 	}
 	g.tab.Set(tab)
 	tree.docks.show(gitPaneID)
+	w.pane.Set(gitPaneID)
 	switch w.visibleStashTab(tree, tab.kind) {
 	case gitChangesTab:
 		w.cx.Post(g.ref.Focus)
@@ -184,6 +407,69 @@ func (w *workbench) visibleGitTab(tree *projectTree, tab gitTab) gitTab {
 	}
 	tab.kind = w.visibleStashTab(tree, tab.kind)
 	return tab
+}
+
+func (w *workbench) gitTabBadgeCount(tree *projectTree, kind gitTabKind) int {
+	g := tree.git
+	switch kind {
+	case gitChangesTab:
+		if status := g.status.Get(); status != nil {
+			return len(status.Changes)
+		}
+		return 0
+	case gitStashTab:
+		return len(g.stashes.Get())
+	case gitShelfTab:
+		return len(g.shelves.Get())
+	case gitStashShelfTab:
+		return len(g.stashes.Get()) + len(g.shelves.Get())
+	default:
+		return 0
+	}
+}
+
+func (w *workbench) gitTabCountBadge(cx *core.Scope, tree *projectTree, kind gitTabKind) core.Node {
+	var testID string
+	switch kind {
+	case gitChangesTab:
+		testID = "git-tab.badge.commit"
+	case gitStashTab:
+		testID = "git-tab.badge.stash"
+	case gitShelfTab:
+		testID = "git-tab.badge.shelf"
+	case gitStashShelfTab:
+		testID = "git-tab.badge.stash-shelf"
+	default:
+		return nil
+	}
+	return core.Show{
+		When: func() bool { return w.gitTabBadgeCount(tree, kind) > 0 },
+		Then: func(cx *core.Scope) core.Node {
+			return core.Text{
+				TestID: testID,
+				ContentFunc: func() string {
+					return strconv.Itoa(w.gitTabBadgeCount(tree, kind))
+				},
+				MaxLines: 1,
+				Style: core.Style{
+					FontSize:     tinySize,
+					FontFamily:   codeFont,
+					CornerRadius: 8,
+					Padding:      core.Symmetric(0, 5),
+					MinWidth:     core.Pt(16),
+					TextAlign:    core.TextAlignCenter,
+					FlexShrink:   core.NoShrink,
+				},
+				StyleFunc: func() core.Style {
+					p := cx.Palette()
+					return core.Style{
+						Background: p.Colors["badge"],
+						Color:      p.Colors["textMuted"],
+					}
+				},
+			}
+		},
+	}
 }
 
 func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
@@ -224,8 +510,12 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 								selected := func() bool {
 									return w.visibleGitTab(tree, g.tab.Get()) == tab
 								}
+								tabChildren := []core.Node{core.Text{Content: title, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(175)}}}
+								if badge := w.gitTabCountBadge(cx, tree, tab.kind); badge != nil {
+									tabChildren = append(tabChildren, badge)
+								}
 								button := base.Button{Role: core.RoleTab, Label: title, Selected: selected,
-									Style: row.Merge(core.Style{Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
+									Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
 									StyleFunc: func() core.Style {
 										style := hoverStyle(cx)
 										style.BorderColor = core.Transparent
@@ -239,7 +529,7 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 										return style
 									},
 									OnPress:  func(core.PressEvent) { w.showGitTab(tree, tab) },
-									Children: []core.Node{core.Text{Content: title, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(175)}}}}
+									Children: tabChildren}
 								if tab.kind == gitLogTab {
 									button.TestID = "git-log.tab"
 								} else if tab.kind == gitPullRequestsTab {
@@ -302,6 +592,13 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, searchRef *core.Ref) core.Node {
 	tr, g := locales.For(cx), tree.git
 	query := core.NewSignal(cx, g.logQueries[tab])
+	regexSearch := core.NewSignal(cx, false)
+	matchCase := core.NewSignal(cx, false)
+	userFilter := core.NewSignal(cx, "")
+	dateFilter := core.NewSignal(cx, gitLogDateFilter{})
+	pathsFilter := core.NewSignalFunc(cx, []string(nil), slices.Equal)
+	authors := core.NewSignalFunc(cx, []string(nil), slices.Equal)
+	selfName := core.NewSignal(cx, "")
 	limit := core.NewSignal(cx, gitLogPage)
 	more := core.NewSignal(cx, false)
 	loading := core.NewSignal(cx, true)
@@ -315,6 +612,14 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	selection := ui.NewSelection(cx, true)
 	branchVisible := core.NewSignal(cx, tab.kind == gitLogTab)
 	panelWidth := core.NewSignal[core.Points](cx, 0)
+	selectedChange := core.NewSignal(cx, workspace.GitChange{})
+	logFocused := core.NewSignal(cx, false)
+	searchFocused := core.NewSignal(cx, false)
+	listRef := new(core.Ref)
+	if searchRef == nil {
+		searchRef = new(core.Ref)
+	}
+
 	var ref, path string
 	var selStart, selEnd int
 	if tab.kind == gitBranchHistoryTab {
@@ -331,8 +636,32 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 			selEnd, _ = strconv.Atoi(parts[2])
 		}
 	}
+
+	// Load authors and user identity for User filter & My Commits highlight.
+	cx.Effect(func() {
+		g.refresh.Get()
+		ctx, cancel := context.WithCancel(cx.Context())
+		cx.Cleanup(cancel)
+		go func() {
+			list, _ := tree.root.GitLogAuthors(ctx, 250)
+			ident, _ := tree.root.GitUserIdentity(ctx)
+			cx.Post(func() {
+				if ctx.Err() == nil && w.project.Get() == tree {
+					authors.Set(list)
+					selfName.Set(strings.TrimSpace(ident.Name))
+				}
+			})
+		}()
+	})
+
 	cx.Effect(func() {
 		message, maxCount := strings.TrimSpace(query.Get()), limit.Get()
+		useRegex, caseSensitive := regexSearch.Get(), matchCase.Get()
+		authorVal := strings.TrimSpace(userFilter.Get())
+		df := dateFilter.Get()
+		afterStr, beforeStr := df.bounds(cx.WallTime())
+		filterPaths := pathsFilter.Get()
+		opts := g.logOptions.Get()
 		revision, selectFirst := ref, true
 		if tab.kind == gitLogTab {
 			revision, selectFirst = g.logBranch.Get().ref, g.logSelectFirst.Get()
@@ -377,7 +706,21 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 				if tab.kind == gitSelectionHistoryTab && selStart > 0 && selEnd >= selStart && repoPath != "" {
 					history, err = repo.GitLineRangeLog(ctx, repoPath, message, selStart, selEnd, maxCount+1)
 				} else {
-					history, err = repo.GitLog(ctx, revision, repoPath, message, maxCount+1)
+					history, err = repo.GitLogWithOptions(ctx, workspace.GitLogOptions{
+						Ref:         revision,
+						Path:        repoPath,
+						Paths:       filterPaths,
+						Query:       message,
+						Regex:       useRegex,
+						MatchCase:   caseSensitive,
+						Author:      authorVal,
+						After:       afterStr,
+						Before:      beforeStr,
+						SortOrder:   opts.SortOrder,
+						FirstParent: opts.FirstParent,
+						NoMerges:    opts.NoMerges,
+						Limit:       maxCount + 1,
+					})
 				}
 			}
 			cx.Post(func() {
@@ -429,59 +772,111 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 			})
 		}()
 	})
-	empty := core.Text{ContentFunc: func() string {
-		if loading.Get() {
-			return tr.Loading()
-		}
-		return tr.NoGitCommits()
-	}, Style: core.Style{Padding: core.All(6)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-	logFilterBar := w.gitLogFilterBar(cx, tree, tab, searchRef, query, limit, branchVisible, selection.Clear)
-	return base.ResizablePanelGroup{Axis: base.Horizontal, TestID: "git-log.columns", Style: fill, HandleLabel: tr.ResizeGitLog(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
-		OnLayout:        func(bounds core.Bounds) { panelWidth.Set(bounds.Size.Width) },
-		Panels: []base.ResizablePanel{
-			{TestID: "git-log.branch-column", MinSize: 120,
-				Size:    func() core.Points { return panelWidth.Get() * .18 },
-				Visible: branchVisible.Get, Children: []core.Node{w.gitLogBranches(cx, tree, branchVisible, selection.Clear)}},
-			{Children: []core.Node{
-				core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(2, 6), Gap: 4}), Children: []core.Node{
-					logFilterBar,
-					notice(cx, "git-log-error", errText),
-					w.gitLogCommitList(cx, tree, commits.Get, selection, empty),
-					core.Show{When: more.Get, Then: func(cx *core.Scope) core.Node {
-						return ui.Button{TestID: "git-log.load-more", Text: tr.LoadMoreGitCommits(), Variant: ui.ButtonGhost, Disabled: loading.Get,
-							OnPress: func() { limit.Update(func(n int) int { return n + gitLogPage }) }}
-					}},
-				}},
-			}},
-			{TestID: "git-log.details-column", MinSize: 130, Size: func() core.Points { return panelWidth.Get() * .28 },
-				Children: []core.Node{core.Show{When: func() bool { return len(selection.Keys()) > 0 },
-					Then: func(cx *core.Scope) core.Node { return w.gitLogDetailsView(cx, tree, selection) },
-					Else: func(cx *core.Scope) core.Node { return gitPanelEmpty(cx, tr.GitSelectDetailsCommit) },
-				}}},
-		}}
-}
 
-func (w *workbench) gitLogDetailsView(cx *core.Scope, tree *projectTree, selection *ui.Selection) core.Node {
-	tr := locales.For(cx)
+	selectedCommits := func() []workspace.GitCommit {
+		var chosen []workspace.GitCommit
+		for _, candidate := range commits.Get() {
+			if selection.Has(candidate.Hash) {
+				chosen = append(chosen, candidate)
+			}
+		}
+		return chosen
+	}
+
+	selectCommitHash := func(hash string) {
+		if hash == "" {
+			return
+		}
+		for _, c := range commits.Get() {
+			if c.Hash == hash {
+				selection.Set(hash)
+				selection.SetCursor(hash)
+				return
+			}
+		}
+		// Commit not currently in loaded/filtered commits: clear filters and target it.
+		cx.Batch(func() {
+			query.Set("")
+			userFilter.Set("")
+			dateFilter.Set(gitLogDateFilter{})
+			pathsFilter.Set(nil)
+			if tab.kind == gitLogTab {
+				g.logBranch.Set(gitLogBranch{})
+				g.logSelectFirst.Set(false)
+				g.logTargetCommit.Set(hash)
+			}
+		})
+	}
+
+	goToParent := func() {
+		chosen := selectedCommits()
+		if len(chosen) == 0 || len(chosen[0].Parents) == 0 {
+			return
+		}
+		selectCommitHash(chosen[0].Parents[0])
+	}
+
+	goToChild := func() {
+		chosen := selectedCommits()
+		if len(chosen) == 0 {
+			return
+		}
+		target := chosen[0].Hash
+		for _, c := range commits.Get() {
+			if slices.Contains(c.Parents, target) {
+				selectCommitHash(c.Hash)
+				return
+			}
+		}
+	}
+
+	toggleBookmark := func() {
+		chosen := selectedCommits()
+		if len(chosen) == 0 {
+			return
+		}
+		hash := chosen[0].Hash
+		w.storeSetting(g.logBookmarks.Update(func(list []string) []string {
+			next := slices.Clone(list)
+			if idx := slices.Index(next, hash); idx >= 0 {
+				return slices.Delete(next, idx, idx+1)
+			}
+			return append(next, hash)
+		}))
+	}
+
+	openGoToRef := func() {
+		w.openGitLogPrompt(&gitLogPromptState{
+			tree: tree,
+			kind: gitLogPromptGoToRef,
+			onText: func(hash string) {
+				selectCommitHash(hash)
+				cx.Post(listRef.Focus)
+			},
+		})
+	}
+
+	// Shared commit details & patch state so Details column and toggleable Diff Preview column stay synced.
 	details := core.NewSignalFunc(cx, workspace.GitCommitDetails{}, nil)
-	change := core.NewSignal(cx, workspace.GitChange{})
-	message := core.NewSignal(cx, "")
+	detailsErr := core.NewSignal(cx, "")
 	patch := core.NewSignal(cx, "")
-	hash := func() string {
+	patchError := core.NewSignal(cx, "")
+	primaryHash := func() string {
 		if keys := selection.Keys(); len(keys) != 0 {
-			return keys[0].(string)
+			if h, ok := keys[0].(string); ok {
+				return h
+			}
 		}
 		return ""
 	}
 	cx.Effect(func() {
-		commit := hash()
+		commit := primaryHash()
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		cx.Batch(func() {
 			details.Set(workspace.GitCommitDetails{})
-			change.Set(workspace.GitChange{})
-			message.Set("")
+			selectedChange.Set(workspace.GitChange{})
+			detailsErr.Set("")
 		})
 		if commit == "" {
 			return
@@ -493,16 +888,15 @@ func (w *workbench) gitLogDetailsView(cx *core.Scope, tree *projectTree, selecti
 					return
 				}
 				if err != nil {
-					message.Set(w.gitError(err))
+					detailsErr.Set(w.gitError(err))
 				} else {
 					details.Set(result)
 				}
 			})
 		}()
 	})
-	patchError := core.NewSignal(cx, "")
 	cx.Effect(func() {
-		commit, file := hash(), change.Get()
+		commit, file := primaryHash(), selectedChange.Get()
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		patch.Set("")
@@ -524,19 +918,709 @@ func (w *workbench) gitLogDetailsView(cx *core.Scope, tree *projectTree, selecti
 			})
 		}()
 	})
-	openDiff := func(path string) {
+
+	openCommitFileDiff := func(path string) {
+		commit := primaryHash()
+		all := details.Get().Changes
+		idx := slices.IndexFunc(all, func(f workspace.GitChange) bool { return f.Path == path })
+		if idx < 0 || commit == "" {
+			return
+		}
+		file := all[idx]
+		if viewer.IsComparableImagePath(path) {
+			beforePath := path
+			if file.Original != "" {
+				beforePath = file.Original
+			}
+			w.openGitImageDiff(&gitImageDiffSpec{
+				tree:        tree,
+				key:         "history-img\x00" + commit + "\x00" + path,
+				path:        path,
+				beforeLabel: commit + "~1",
+				afterLabel:  commit,
+				load: func(ctx context.Context) ([]byte, []byte, error) {
+					before, err := tree.root.GitShowBlob(ctx, commit+"~1", beforePath)
+					if err != nil {
+						return nil, nil, err
+					}
+					after, err := tree.root.GitShowBlob(ctx, commit, path)
+					return before, after, err
+				},
+			})
+			return
+		}
+		navItems := make([]gitFileDiffItem, 0, len(all))
+		startIdx := 0
+		for _, f := range all {
+			if viewer.IsComparableImagePath(f.Path) {
+				continue
+			}
+			fCopy := f
+			if f.Path == path {
+				startIdx = len(navItems)
+			}
+			navItems = append(navItems, gitFileDiffItem{
+				path:        fCopy.Path,
+				localPath:   fCopy.Path,
+				beforeLabel: commit[:min(7, len(commit))] + "~1",
+				afterLabel:  commit[:min(7, len(commit))],
+				loadWithOptions: func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
+					return tree.root.GitCommitPatchWithOptions(ctx, commit, fCopy, opts)
+				},
+			})
+		}
+		w.openGitFileDiff(&gitFileDiff{
+			tree:        tree,
+			key:         "history\x00" + commit + "\x00" + path,
+			path:        path,
+			localPath:   path,
+			id:          "git-file-diff.patch",
+			beforeLabel: commit[:min(7, len(commit))] + "~1",
+			afterLabel:  commit[:min(7, len(commit))],
+			files:       navItems,
+			index:       startIdx,
+			load:        func(ctx context.Context) (string, error) { return tree.root.GitCommitPatch(ctx, commit, file) },
+			loadWithOptions: func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
+				return tree.root.GitCommitPatchWithOptions(ctx, commit, file, opts)
+			},
+		})
+	}
+
+	handle := &gitLogHandle{
+		selectedCommits: selectedCommits,
+		selectedChange:  selectedChange.Get,
+		openChangeDiff: func() {
+			if f := selectedChange.Get(); f.Path != "" {
+				openCommitFileDiff(f.Path)
+			}
+		},
+		selectCommit:   selectCommitHash,
+		goToParent:     goToParent,
+		goToChild:      goToChild,
+		goToRef:        openGoToRef,
+		focusSearch:    func() { cx.Post(searchRef.Focus) },
+		refresh:        func() { w.refreshGit(tree) },
+		toggleBookmark: toggleBookmark,
+	}
+	g.activeLog = handle
+	cx.Cleanup(func() {
+		if g.activeLog == handle {
+			g.activeLog = nil
+		}
+	})
+
+	empty := core.Text{ContentFunc: func() string {
+		if loading.Get() {
+			return tr.Loading()
+		}
+		return tr.NoGitCommits()
+	}, Style: core.Style{Padding: core.All(6)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+
+	filterState := &gitLogFilterState{
+		tab:           tab,
+		searchRef:     searchRef,
+		query:         query,
+		regex:         regexSearch,
+		matchCase:     matchCase,
+		user:          userFilter,
+		date:          dateFilter,
+		paths:         pathsFilter,
+		authors:       authors,
+		selfName:      selfName,
+		limit:         limit,
+		branchVisible: branchVisible,
+		searchFocused: searchFocused,
+		clear:         selection.Clear,
+		selected:      selectedCommits,
+		selectCommit:  selectCommitHash,
+		goToRef:       openGoToRef,
+	}
+	logFilterBar := w.gitLogFilterBar(cx, tree, filterState)
+
+	detailsVisible := func() bool { return !g.logOptions.Get().HideDetails }
+	diffVisible := func() bool { return !g.logOptions.Get().HideDiffPreview && len(selection.Keys()) > 0 }
+
+	return core.View{
+		Style:      fill,
+		OnFocusIn:  func() { logFocused.Set(true); w.pane.Set(gitPaneID); g.activeLog = handle },
+		OnFocusOut: func() { logFocused.Set(false) },
+		Children: []core.Node{
+			base.ResizablePanelGroup{Axis: base.Horizontal, TestID: "git-log.columns", Style: fill, HandleLabel: tr.ResizeGitLog(),
+				HandleStyleFunc: ui.Filled(role(cx, "line")),
+				OnLayout:        func(bounds core.Bounds) { panelWidth.Set(bounds.Size.Width) },
+				Panels: []base.ResizablePanel{
+					{TestID: "git-log.branch-column", MinSize: 110,
+						Size:    func() core.Points { return panelWidth.Get() * .14 },
+						Visible: branchVisible.Get, Children: []core.Node{w.gitLogBranches(cx, tree, branchVisible, selection.Clear)}},
+					{MinSize: 240, Children: []core.Node{
+						core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(2, 6), Gap: 4}), Children: []core.Node{
+							logFilterBar,
+							notice(cx, "git-log-error", errText),
+							w.gitLogCommitList(cx, tree, commits.Get, selection, listRef, empty, selfName.Get, selectCommitHash, toggleBookmark),
+							core.Show{When: more.Get, Then: func(cx *core.Scope) core.Node {
+								return ui.Button{TestID: "git-log.load-more", Text: tr.LoadMoreGitCommits(), Variant: ui.ButtonGhost, Disabled: loading.Get,
+									OnPress: func() { limit.Update(func(n int) int { return n + gitLogPage }) }}
+							}},
+						}},
+					}},
+					{TestID: "git-log.details-column", MinSize: 150, Visible: detailsVisible,
+						Size: func() core.Points {
+							if diffVisible() {
+								return panelWidth.Get() * .20
+							}
+							return panelWidth.Get() * .26
+						},
+						Children: []core.Node{core.Show{When: func() bool { return len(selection.Keys()) > 0 },
+							Then: func(cx *core.Scope) core.Node {
+								return w.gitLogDetailsColumn(cx, tree, primaryHash, details, detailsErr, selectedChange, openCommitFileDiff, selectCommitHash)
+							},
+							Else: func(cx *core.Scope) core.Node { return gitPanelEmpty(cx, tr.GitSelectDetailsCommit) },
+						}}},
+					{TestID: "git-log.diff-column", MinSize: 140, Visible: diffVisible,
+						Size: func() core.Points { return panelWidth.Get() * .21 },
+						Children: []core.Node{
+							w.gitLogDiffPreviewColumn(cx, tree, primaryHash, selectedChange, patch, patchError, openCommitFileDiff),
+						}},
+				}},
+			core.Show{
+				When: func() bool {
+					return (logFocused.Get() || w.pane.Get() == gitPaneID) &&
+						w.openDialog.Get() == "" && w.alertDialog.Get() == nil && !w.confirming
+				},
+				Then: func(cx *core.Scope) core.Node {
+					cx.Effect(func() {
+						w.keymap.Get()
+						bind := func(id string, when core.KeyWhen) {
+							a := w.actions.byID(id)
+							if a.id == "" {
+								return
+							}
+							a.keyWhen = when
+							w.bindActionKeys(cx, a)
+						}
+						bind(gitLogGoToRefID, core.KeyAlways)
+						bind(gitLogFocusTextFilterID, core.KeyAlways)
+						bind(gitLogRefreshID, core.KeyAlways)
+						bind(gitLogEditMessageID, core.KeyAlways)
+						bind(gitLogToggleBookmarkID, core.KeyAlways)
+						bind(gitLogToggleBookmarkMnemonicID, core.KeyAlways)
+						bind(gitLogCopyRevisionID, core.KeyAlways)
+						bind(gitLogCopyCommitSubjectID, core.KeyAlways)
+						bind(gitLogNewBranchID, core.KeyAlways)
+						bind(gitLogChangesShowDiffID, core.KeyAlways)
+						if !searchFocused.Get() {
+							bind(gitLogGoToChildID, core.KeyNotEditing)
+							bind(gitLogGoToParentID, core.KeyNotEditing)
+						}
+					})
+					return nil
+				},
+			},
+		},
+	}
+}
+
+func (w *workbench) gitLogDetailsColumn(
+	cx *core.Scope,
+	tree *projectTree,
+	hash func() string,
+	details *core.Signal[workspace.GitCommitDetails],
+	detailsErr *core.Signal[string],
+	selectedChange *core.Signal[workspace.GitChange],
+	openDiff func(string),
+	selectCommit func(string),
+) core.Node {
+	tr, g := locales.For(cx), tree.git
+	expanded := core.NewSignalFunc(cx, []string(nil), slices.Equal)
+
+	// Auto-expand directory tree folders when commit details load.
+	cx.Effect(func() {
+		d := details.Get()
+		if g.logOptions.Get().FlatFiles {
+			return
+		}
+		var folders []string
+		seen := make(map[string]bool)
+		for _, f := range d.Changes {
+			dir := filepath.Dir(filepath.ToSlash(f.Path))
+			if dir == "." || dir == "" {
+				continue
+			}
+			id := "logfiles\x00"
+			for part := range strings.SplitSeq(dir, "/") {
+				id += "/" + part
+				if !seen[id] {
+					seen[id] = true
+					folders = append(folders, id)
+				}
+			}
+		}
+		expanded.Set(folders)
+	})
+
+	fileMap := core.NewMemoFunc(cx, func() map[string]workspace.GitChange {
+		d := details.Get()
+		m := make(map[string]workspace.GitChange, len(d.Changes))
+		for _, f := range d.Changes {
+			m[f.Path] = f
+		}
+		return m
+	}, nil)
+
+	collectFolders := func() []string {
+		d := details.Get()
+		var folders []string
+		seen := make(map[string]bool)
+		for _, f := range d.Changes {
+			dir := filepath.Dir(filepath.ToSlash(f.Path))
+			if dir == "." || dir == "" {
+				continue
+			}
+			id := "logfiles\x00"
+			for part := range strings.SplitSeq(dir, "/") {
+				id += "/" + part
+				if !seen[id] {
+					seen[id] = true
+					folders = append(folders, id)
+				}
+			}
+		}
+		return folders
+	}
+
+	restoreFile := func(file workspace.GitChange, revert bool) {
 		commit := hash()
-		for _, file := range details.Get().Changes {
-			if file.Path == path && commit != "" {
-				if viewer.IsComparableImagePath(path) {
-					beforePath := path
+		if commit == "" || w.gitWriteReason(tr) != "" {
+			return
+		}
+		short := commit[:min(7, len(commit))]
+		title, prompt := tr.GitLogGetFromRevision(), tr.GitLogGetFromRevisionPrompt(file.Path, short)
+		if revert {
+			title, prompt = tr.GitLogRevertSelectedChanges(), tr.GitLogRevertSelectedPrompt(file.Path, short)
+		}
+		w.openConfirmDialog(title, prompt, title, revert, func() {
+			w.saveBeforeClose(w.allTabs(), func(clean bool) {
+				if !clean || w.project.Get() != tree || w.gitWriteReason(tr) != "" {
+					return
+				}
+				w.gitMutation(tree, func(ctx context.Context) error {
+					return tree.root.GitRestoreFileFromCommit(ctx, commit, file, revert)
+				}, func(err error) {
+					w.syncProject(tree)
+					if err == nil {
+						w.notify(tree, icons.Info, tr.GitLogRestoredFile(file.Path), "")
+					}
+				})
+			})
+		})
+	}
+
+	showDiffBtn := iconButton(cx, "git-log-files.diff", tr.ShowGitDiff, icons.Diff, 20, func() {
+		if f := selectedChange.Get(); f.Path != "" {
+			openDiff(f.Path)
+		}
+	})
+	showDiffBtn.Disabled = func() bool { return selectedChange.Get().Path == "" }
+
+	togglePreviewBtn := iconButton(cx, "git-log-files.toggle-preview", tr.GitLogShowDiffPreview, icons.EditorPreview, 20, func() {
+		w.storeSetting(g.logOptions.Update(func(p gitLogViewOptions) gitLogViewOptions {
+			p.HideDiffPreview = !p.HideDiffPreview
+			return p
+		}))
+	})
+	togglePreviewBtn.Selected = func() bool { return !g.logOptions.Get().HideDiffPreview }
+	togglePreviewBtn.StyleFunc = func() core.Style {
+		style := hoverStyle(cx)
+		if togglePreviewBtn.Selected() {
+			style.Background = role(cx, "selection")()
+		}
+		return style
+	}
+
+	groupDirBtn := iconButton(cx, "git-log-files.group-dir", tr.GitLocalGroupByDirectory, icons.Folder, 20, func() {
+		w.storeSetting(g.logOptions.Update(func(p gitLogViewOptions) gitLogViewOptions {
+			p.FlatFiles = !p.FlatFiles
+			return p
+		}))
+	})
+	groupDirBtn.Selected = func() bool { return !g.logOptions.Get().FlatFiles }
+	groupDirBtn.StyleFunc = func() core.Style {
+		style := hoverStyle(cx)
+		if groupDirBtn.Selected() {
+			style.Background = role(cx, "selection")()
+		}
+		return style
+	}
+
+	filesToolbar := core.View{
+		TestID: "git-log-files.toolbar",
+		Role:   core.RoleToolbar,
+		Style:  row.Merge(core.Style{Gap: 2, Padding: core.Symmetric(2, 4), Height: core.Pt(26), FlexShrink: core.NoShrink}),
+		Children: []core.Node{
+			showDiffBtn,
+			togglePreviewBtn,
+			groupDirBtn,
+			iconButton(cx, "git-log-files.expand", tr.StructureExpandAll, icons.ExpandAll, 20, func() { expanded.Set(collectFolders()) }),
+			iconButton(cx, "git-log-files.collapse", tr.StructureCollapseAll, icons.CollapseAll, 20, func() { expanded.Set(nil) }),
+			core.View{Style: fill},
+			core.Text{
+				TestID: "git-log-files.summary",
+				ContentFunc: func() string {
+					d := details.Get()
+					if len(d.Changes) == 0 {
+						return ""
+					}
+					var added, deleted int
+					for _, st := range d.Stats {
+						added += st.Added
+						deleted += st.Deleted
+					}
+					count := tr.GitLocalFileCount(strconv.Itoa(len(d.Changes)))
+					if len(d.Changes) == 1 {
+						count = tr.GitLocalOneFile()
+					}
+					if added > 0 || deleted > 0 {
+						return count + " (+" + strconv.Itoa(added) + "/-" + strconv.Itoa(deleted) + ")"
+					}
+					return count
+				},
+				MaxLines:  1,
+				Style:     core.Style{FontSize: labelSize, FontFamily: codeFont, FlexShrink: core.NoShrink},
+				StyleFunc: ui.Colored(role(cx, "textMuted")),
+			},
+		},
+	}
+
+	filesTree := base.Tree{
+		TestID: "git-log-files", Label: tr.GitCommitFiles(), Style: fill, EstimatedSize: w.metrics().row,
+		Expanded: expanded.Get, OnExpandedChange: expanded.Set,
+		Selected: func() *string {
+			if path := selectedChange.Get().Path; path != "" {
+				return &path
+			}
+			return nil
+		},
+		Items: func() []base.TreeItem {
+			d := details.Get()
+			rows := make([]base.TreeItem, 0, len(d.Changes))
+			for _, file := range d.Changes {
+				rows = append(rows, base.TreeItem{ID: file.Path, Label: filepath.ToSlash(file.Path)})
+			}
+			if !g.logOptions.Get().FlatFiles {
+				return organizeGitChangeFolders("logfiles", rows)
+			}
+			return rows
+		},
+		OnSelectedChange: func(id string) {
+			if file, ok := fileMap.Get()[id]; ok {
+				selectedChange.Set(file)
+			}
+		},
+		OnAction: func(id string) {
+			if _, ok := fileMap.Get()[id]; ok {
+				openDiff(id)
+			}
+		},
+		ItemStyleFunc: func() core.Style {
+			p := cx.Palette()
+			return core.Style{Padding: core.Symmetric(0, 4), Height: core.Pt(w.metrics().row), CornerRadius: 4,
+				Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Selection}}
+		},
+		Row: func(cx *core.Scope, rowInfo base.TreeRow) core.Node {
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				entry := rowInfo.Entry()
+				if entry.Folder {
+					arrow := icons.ChevronRight
+					if rowInfo.Expanded() {
+						arrow = icons.ChevronDown
+					}
+					return core.View{
+						Style: row.Merge(core.Style{Gap: 4, Padding: core.Edges{Left: 4 + 14*core.Points(entry.Depth)}}),
+						Children: []core.Node{
+							iconButton(cx, "", tr.ToggleFolder, arrow, 16, rowInfo.Toggle),
+							icons.View(icons.Folder, 14, role(cx, "icon")),
+							core.Text{Content: entry.Label, MaxLines: 1, Style: fill},
+						},
+					}
+				}
+				file := fileMap.Get()[entry.ID]
+				display := entry.Label
+				if !g.logOptions.Get().FlatFiles {
+					display = filepath.Base(entry.Label)
+				}
+				colorRole := gitLocalFileColor(file)
+				stat := details.Get().Stats[file.Path]
+				var statNode core.Node
+				if !stat.Binary && (stat.Added > 0 || stat.Deleted > 0) {
+					statNode = core.View{
+						Style: row.Merge(core.Style{Gap: 3, FlexShrink: core.NoShrink}),
+						Children: []core.Node{
+							core.Show{When: func() bool { return stat.Added > 0 }, Then: func(cx *core.Scope) core.Node {
+								return core.Text{Content: "+" + strconv.Itoa(stat.Added), Style: core.Style{FontSize: tinySize, FontFamily: codeFont}, StyleFunc: ui.Colored(role(cx, "vcsAdded"))}
+							}},
+							core.Show{When: func() bool { return stat.Deleted > 0 }, Then: func(cx *core.Scope) core.Node {
+								return core.Text{Content: "-" + strconv.Itoa(stat.Deleted), Style: core.Style{FontSize: tinySize, FontFamily: codeFont}, StyleFunc: ui.Colored(role(cx, "danger"))}
+							}},
+						},
+					}
+				}
+				return core.View{
+					Style: row.Merge(core.Style{Gap: 4, Padding: core.Edges{Left: 4 + 14*core.Points(entry.Depth)}}),
+					OnContextMenu: func(event core.ContextMenuEvent) {
+						selectedChange.Set(file)
+						commitHash := hash()
+						commitObj := workspace.GitCommit{Hash: commitHash, Short: commitHash[:min(7, len(commitHash))]}
+						writeDisabled := w.gitWriteReason(tr) != ""
+						showPopupMenu(cx, []desktop.MenuItem{
+							{Label: tr.ShowGitDiff(), OnSelect: func() { openDiff(entry.ID) }},
+							{Label: tr.GitLogCompareWithLocal(), OnSelect: func() { w.openGitCompareCommitWithLocal(tree, commitObj, file.Path) }},
+							{Label: tr.GitJumpToSource(), OnSelect: func() { w.openFile(tree.root, file.Path, false) }},
+							{Separator: true},
+							{Label: tr.GitCreatePatch(), OnSelect: func() {
+								w.openGitPatch(tree, gitPatchOrigin{commits: []workspace.GitCommit{commitObj}, path: file.Path})
+							}},
+							{Label: tr.GitCopyPatch(), OnSelect: func() {
+								ctx := tree.ctx
+								go func() {
+									p, err := tree.root.GitCommitPatch(ctx, commitHash, file)
+									cx.Post(func() {
+										if err == nil && p != "" {
+											cx.SetClipboard(p)
+											w.notify(tree, icons.Info, tr.GitPatchCopied(), "")
+										}
+									})
+								}()
+							}},
+							{Separator: true},
+							{Label: tr.GitLogRevertSelectedChanges(), Disabled: writeDisabled, OnSelect: func() { restoreFile(file, true) }},
+							{Label: tr.GitLogGetFromRevision(), Disabled: writeDisabled, OnSelect: func() { restoreFile(file, false) }},
+							{Separator: true},
+							{Label: tr.ShowGitFileHistory(), OnSelect: func() { w.showGitFileHistory(tree, file.Path) }},
+							{Label: tr.GitLogCopyPath(), OnSelect: func() { cx.SetClipboard(filepath.ToSlash(file.Path)) }},
+						}, event.PagePosition, nil)
+					},
+					Children: []core.Node{
+						w.fileIconView(cx, "", func() string { return entry.ID }, 14, role(cx, "textMuted")),
+						core.Text{Content: display, MaxLines: 1, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}), StyleFunc: ui.Colored(role(cx, colorRole))},
+						statNode,
+					},
+				}
+			})
+		},
+	}
+
+	metaRow := func(label func() string, content core.Node) core.Node {
+		return core.View{
+			Style: row.Merge(core.Style{Gap: 6, AlignItems: core.AlignStart}),
+			Children: []core.Node{
+				core.Text{
+					ContentFunc: label,
+					MaxLines:    1,
+					Style:       core.Style{Width: core.Pt(68), FlexShrink: core.NoShrink, FontSize: labelSize},
+					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				},
+				content,
+			},
+		}
+	}
+
+	metadataPanel := core.Scroll{
+		TestID: "git-log.metadata",
+		Style:  fill.Merge(core.Style{Padding: core.All(6)}),
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Gap: 6},
+				Children: []core.Node{
+					notice(cx, "git-log-details-error", detailsErr),
+					core.Show{
+						When: func() bool { return details.Get().Message != "" },
+						Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								TestID:    "git-log-message",
+								SpansFunc: w.gitIssueSpans(cx, tree, func() string { return details.Get().Message }),
+								Style:     core.Style{Padding: core.Symmetric(2, 0)},
+							}
+						},
+					},
+					core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						d := details.Get()
+						if d.Hash == "" {
+							return nil
+						}
+						short := d.Short
+						if short == "" && len(d.Hash) >= 7 {
+							short = d.Hash[:7]
+						}
+						author := d.AuthorName
+						if d.AuthorEmail != "" {
+							author += " <" + d.AuthorEmail + ">"
+						}
+						rows := []core.Node{
+							metaRow(tr.GitLogMetaCommit, core.View{
+								Style: row.Merge(fill).Merge(core.Style{Gap: 4}),
+								Children: []core.Node{
+									core.Text{
+										TestID:   "git-log.meta-hash",
+										Content:  d.Hash,
+										MaxLines: 1,
+										Style:    fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
+									},
+									iconButton(cx, "git-log.copy-hash", tr.GitCopyRevision, icons.Copy, 18, func() {
+										cx.SetClipboard(d.Hash)
+									}),
+								},
+							}),
+							metaRow(tr.GitLogMetaAuthor, core.Text{
+								TestID:   "git-log.meta-author",
+								Content:  author,
+								MaxLines: 1,
+								Style:    fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
+							}),
+						}
+						if !d.AuthorDate.IsZero() {
+							rows = append(rows, metaRow(tr.GitLogMetaDate, core.Text{
+								TestID:   "git-log.meta-date",
+								Content:  w.datePreferences.Get().format(cx, d.AuthorDate, cx.WallTime().Local()),
+								MaxLines: 1,
+								Style:    fill.Merge(core.Style{FontSize: labelSize}),
+							}))
+						}
+						if d.CommitterName != "" && (d.CommitterName != d.AuthorName || d.CommitterEmail != d.AuthorEmail || !d.CommitterDate.Equal(d.AuthorDate)) {
+							committer := d.CommitterName
+							if d.CommitterEmail != "" {
+								committer += " <" + d.CommitterEmail + ">"
+							}
+							if !d.CommitterDate.IsZero() {
+								committer += " · " + w.datePreferences.Get().format(cx, d.CommitterDate, cx.WallTime().Local())
+							}
+							rows = append(rows, metaRow(tr.GitLogMetaCommitter, core.Text{
+								TestID:   "git-log.meta-committer",
+								Content:  committer,
+								MaxLines: 1,
+								Style:    fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
+							}))
+						}
+						if len(d.Parents) > 0 {
+							parentLinks := make([]core.Node, 0, len(d.Parents))
+							for _, pHash := range d.Parents {
+								pFull := pHash
+								pShort := pFull[:min(7, len(pFull))]
+								parentLinks = append(parentLinks, base.Button{
+									TestID: "git-log.parent." + pShort,
+									Label:  pShort,
+									Style:  core.Style{Padding: core.Symmetric(1, 4), CornerRadius: 3},
+									StyleFunc: func() core.Style {
+										s := hoverStyle(cx)
+										s.Color = role(cx, "link")()
+										return s
+									},
+									OnPress: func(core.PressEvent) { selectCommit(pFull) },
+									Children: []core.Node{
+										core.Text{Content: pShort, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
+									},
+								})
+							}
+							rows = append(rows, metaRow(tr.GitLogMetaParents, core.View{
+								Style:    row.Merge(fill).Merge(core.Style{Gap: 4, Wrap: core.Wrap}),
+								Children: parentLinks,
+							}))
+						}
+						if len(d.Branches) > 0 {
+							limitBranches := d.Branches
+							if len(limitBranches) > 6 {
+								limitBranches = limitBranches[:6]
+							}
+							rows = append(rows, metaRow(tr.GitLogMetaBranches, core.Text{
+								Content:   strings.Join(limitBranches, ", "),
+								MaxLines:  2,
+								Style:     fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
+								StyleFunc: ui.Colored(role(cx, "textMuted")),
+							}))
+						}
+						_ = short
+						return core.View{Style: core.Style{Gap: 4}, Children: rows}
+					}),
+				},
+			},
+		},
+	}
+
+	return base.ResizablePanelGroup{
+		Axis:            base.Vertical,
+		TestID:          "git-log.details-split",
+		Style:           fill,
+		HandleLabel:     tr.ResizeGitDiff(),
+		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		Panels: []base.ResizablePanel{
+			{MinSize: 90, Size: func() core.Points { return 210 }, Children: []core.Node{
+				core.View{Style: fill, Children: []core.Node{
+					filesToolbar,
+					core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+					filesTree,
+				}},
+			}},
+			{MinSize: 90, Children: []core.Node{metadataPanel}},
+		},
+	}
+}
+
+func (w *workbench) gitLogDiffPreviewColumn(
+	cx *core.Scope,
+	tree *projectTree,
+	hash func() string,
+	selectedChange *core.Signal[workspace.GitChange],
+	patch *core.Signal[string],
+	patchError *core.Signal[string],
+	openDiff func(string),
+) core.Node {
+	tr, g := locales.For(cx), tree.git
+	return core.View{
+		Style: fill,
+		Children: []core.Node{
+			core.View{
+				Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(2, 6), Height: core.Pt(26), FlexShrink: core.NoShrink}),
+				Children: []core.Node{
+					core.Text{
+						ContentFunc: func() string {
+							if f := selectedChange.Get(); f.Path != "" {
+								return filepath.ToSlash(f.Path)
+							}
+							return tr.GitLogShowDiffPreview()
+						},
+						MaxLines:  1,
+						Style:     fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
+						StyleFunc: ui.Colored(role(cx, "textMuted")),
+					},
+					core.Show{When: func() bool { return selectedChange.Get().Path != "" }, Then: func(cx *core.Scope) core.Node {
+						return iconButton(cx, "git-log.open-diff-viewer", tr.ShowGitDiff, icons.ExternalLink, 20, func() {
+							openDiff(selectedChange.Get().Path)
+						})
+					}},
+					iconButton(cx, "git-log.close-diff-preview", tr.GitLogCloseDiffPreview, icons.Close, 20, func() {
+						w.storeSetting(g.logOptions.Update(func(p gitLogViewOptions) gitLogViewOptions {
+							p.HideDiffPreview = true
+							return p
+						}))
+					}),
+				},
+			},
+			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			notice(cx, "git-log-patch-error", patchError),
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				commit, file := hash(), selectedChange.Get()
+				if commit == "" || file.Path == "" {
+					return gitPanelEmpty(cx, tr.GitLogSelectFilePreview)
+				}
+				if viewer.IsComparableImagePath(file.Path) {
+					beforePath := file.Path
 					if file.Original != "" {
 						beforePath = file.Original
 					}
-					w.openGitImageDiff(&gitImageDiffSpec{
+					return w.gitImageDiffView(cx, &gitImageDiffSpec{
 						tree:        tree,
-						key:         "history-img\x00" + commit + "\x00" + path,
-						path:        path,
+						key:         "log-inline-img\x00" + commit + "\x00" + file.Path,
+						path:        file.Path,
 						beforeLabel: commit + "~1",
 						afterLabel:  commit,
 						load: func(ctx context.Context) ([]byte, []byte, error) {
@@ -544,95 +1628,17 @@ func (w *workbench) gitLogDetailsView(cx *core.Scope, tree *projectTree, selecti
 							if err != nil {
 								return nil, nil, err
 							}
-							after, err := tree.root.GitShowBlob(ctx, commit, path)
+							after, err := tree.root.GitShowBlob(ctx, commit, file.Path)
 							return before, after, err
 						},
 					})
-					return
 				}
-				w.openGitFileDiff(&gitFileDiff{tree: tree, key: "history\x00" + commit + "\x00" + path,
-					path: path, id: "git-file-diff.patch",
-					load: func(ctx context.Context) (string, error) { return tree.root.GitCommitPatch(ctx, commit, file) }})
-				return
-			}
-		}
+				return diff.View{
+					TestID: "git-log-diff", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
+					StylesFunc: w.gitDiffStyles(cx),
+					FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill,
+				}
+			}),
+		},
 	}
-	files := base.Tree{TestID: "git-log-files", Label: tr.GitCommitFiles(), Style: fill, EstimatedSize: w.metrics().row,
-		Selected: func() *string {
-			if path := change.Get().Path; path != "" {
-				return &path
-			}
-			return nil
-		},
-		Items: func() []base.TreeItem {
-			var rows []base.TreeItem
-			for _, file := range details.Get().Changes {
-				rows = append(rows, base.TreeItem{ID: file.Path, Label: filepath.ToSlash(file.Path)})
-			}
-			return rows
-		},
-		OnSelectedChange: func(path string) {
-			for _, file := range details.Get().Changes {
-				if file.Path == path {
-					change.Set(file)
-					return
-				}
-			}
-		},
-		OnAction: openDiff,
-		ItemStyleFunc: func() core.Style {
-			p := cx.Palette()
-			return core.Style{Padding: core.Symmetric(0, 6), Height: core.Pt(w.metrics().row), CornerRadius: 4,
-				Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Selection}}
-		},
-		RenderItem: func(entry base.TreeEntry) core.Node {
-			return core.View{Style: row.Merge(core.Style{Gap: 4}), OnContextMenu: func(event core.ContextMenuEvent) {
-				showPopupMenu(cx, []desktop.MenuItem{{Label: tr.ShowGitDiff(), OnSelect: func() { openDiff(entry.ID) }}}, event.PagePosition, nil)
-			}, Children: []core.Node{
-				w.fileIconView(cx, "", func() string { return entry.ID }, 14, role(cx, "textMuted")), core.Text{Content: entry.Label, MaxLines: 1, Style: fill},
-			}}
-		}}
-	return core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(2, 6), Gap: 4}), Children: []core.Node{
-		notice(cx, "git-log-details-error", message),
-		core.Show{When: func() bool { return details.Get().Message != "" }, Then: func(cx *core.Scope) core.Node {
-			return core.Scroll{Style: core.Style{MaxHeight: core.Pt(66)}, Children: []core.Node{
-				core.Text{TestID: "git-log-message", SpansFunc: w.gitIssueSpans(cx, tree, func() string { return details.Get().Message }),
-					Style: core.Style{Padding: core.All(4)}},
-			}}
-		}},
-		base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(),
-			Panels: []base.ResizablePanel{
-				{Size: func() core.Points { return 148 }, Children: []core.Node{files}},
-				{Children: []core.Node{
-					notice(cx, "git-log-patch-error", patchError),
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						commit, file := hash(), change.Get()
-						if commit != "" && file.Path != "" && viewer.IsComparableImagePath(file.Path) {
-							beforePath := file.Path
-							if file.Original != "" {
-								beforePath = file.Original
-							}
-							return w.gitImageDiffView(cx, &gitImageDiffSpec{
-								tree:        tree,
-								key:         "log-inline-img\x00" + commit + "\x00" + file.Path,
-								path:        file.Path,
-								beforeLabel: commit + "~1",
-								afterLabel:  commit,
-								load: func(ctx context.Context) ([]byte, []byte, error) {
-									before, err := tree.root.GitShowBlob(ctx, commit+"~1", beforePath)
-									if err != nil {
-										return nil, nil, err
-									}
-									after, err := tree.root.GitShowBlob(ctx, commit, file.Path)
-									return before, after, err
-								},
-							})
-						}
-						return diff.View{TestID: "git-log-diff", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
-							StylesFunc: w.gitDiffStyles(cx),
-							FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill}
-					}),
-				}},
-			}},
-	}}
 }

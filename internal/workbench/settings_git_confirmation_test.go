@@ -290,8 +290,8 @@ func TestSettingsGitDiffPresentationAndDirtyDirectory(t *testing.T) {
 	window.Key("Escape")
 	waitSettingsWindowClosed(app)
 	app.ChooseMenu("Git", "Show Git Log")
-	app.WaitFor("id:git-log-files >> text:pkg/notes.txt", uiWait)
-	app.RightClick("id:git-log-files >> text:pkg/notes.txt")
+	app.WaitFor(`id:git-log-files >> text:"notes.txt"`, uiWait)
+	app.RightClick(`id:git-log-files >> text:"notes.txt"`)
 	chooseWorkbenchMenu(app, "Show Diff")
 	app.Surface("index:1").WaitFor(diff+" >> text:original", uiWait)
 }
