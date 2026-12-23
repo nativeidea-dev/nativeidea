@@ -632,6 +632,49 @@ func TestPluginViewsV040HelpersAndIcons(t *testing.T) {
 	if got := sanitizePluginDataTable(pluginapi.ViewDataTable{PageOffset: -42}).PageOffset; got != 0 {
 		t.Fatalf("sanitizePluginDataTable negative PageOffset = %d, want 0", got)
 	}
+
+	// NSGo v0.7.0 scope ownership regression: creating a pluginViewSurface or
+	// syncing a DataTable synchronously inside a transient owner (such as a
+	// button OnPress callback) must attach child scopes to parentCX / surface.scope,
+	// NOT the transient owner, so disposing the transient owner never prematurely
+	// disposes surface.scope or tableScope.
+	rootScope := core.NewRoot(core.RootOptions{Post: func(fn func()) { fn() }})
+	defer rootScope.Dispose()
+	var transient *core.Scope
+	rootScope.Run(func() {
+		transient = rootScope.Child()
+	})
+	var surf *pluginViewSurface
+	transient.Run(func() {
+		surf = newPluginViewSurface(
+			rootScope,
+			pluginapi.SurfaceKindEditorTab,
+			"transient-test",
+			"acme.test",
+			pluginapi.LayoutModeFill,
+			nil,
+			pluginapi.ViewNode{
+				ID:    "tbl-a",
+				Type:  pluginapi.NodeDataTable,
+				Table: &pluginapi.ViewDataTable{Columns: []pluginapi.ViewTableColumn{{Key: "k", Title: "K"}}},
+			},
+			nil,
+		)
+	})
+	transient.Dispose()
+	if surf.scope.Disposed() {
+		t.Fatal("surface.scope was prematurely disposed with transient owner")
+	}
+	if entry := surf.tableEntry("tbl-a"); entry == nil || entry.scope.Disposed() {
+		t.Fatal("tableEntry scope was prematurely disposed with transient owner")
+	}
+	if !surf.updateExistingTable("tbl-a", pluginapi.ViewDataTable{Columns: []pluginapi.ViewTableColumn{{Key: "k", Title: "K2"}}}) {
+		t.Fatal("expected updateExistingTable to succeed after transient owner disposal")
+	}
+	surf.dispose()
+	if !surf.scope.Disposed() {
+		t.Fatal("expected surface.dispose() to dispose surface.scope")
+	}
 }
 
 // TestViewsV040ToolWindowChromeTreeControlsAndDataTable exercises every v0.4.0

@@ -181,19 +181,25 @@ func newPluginViewSurface(
 	root pluginapi.ViewNode,
 	cb *nativeext.Callback,
 ) *pluginViewSurface {
-	scope := parentCX.Child()
-	s := &pluginViewSurface{
-		kind:       kind,
-		id:         id,
-		pluginID:   pluginID,
-		scope:      scope,
-		layoutMode: core.NewSignal(scope, normalizePluginLayoutMode(layoutMode)),
-		toolbar:    core.NewSignalFunc(scope, slices.Clone(toolbar), nil),
-		root:       core.NewSignalFunc(scope, root, nil),
-		tables:     make(map[string]*pluginTableEntry),
-		cb:         cb,
-	}
-	s.syncTablesFromRoot(root)
+	var scope *core.Scope
+	parentCX.Run(func() {
+		scope = parentCX.Child()
+	})
+	var s *pluginViewSurface
+	scope.Run(func() {
+		s = &pluginViewSurface{
+			kind:       kind,
+			id:         id,
+			pluginID:   pluginID,
+			scope:      scope,
+			layoutMode: core.NewSignal(scope, normalizePluginLayoutMode(layoutMode)),
+			toolbar:    core.NewSignalFunc(scope, slices.Clone(toolbar), nil),
+			root:       core.NewSignalFunc(scope, root, nil),
+			tables:     make(map[string]*pluginTableEntry),
+			cb:         cb,
+		}
+		s.syncTablesFromRoot(root)
+	})
 	return s
 }
 
@@ -273,10 +279,17 @@ func (s *pluginViewSurface) syncTablesFromRoot(root pluginapi.ViewNode) {
 					if node.Table != nil {
 						seed = sanitizePluginDataTable(*node.Table)
 					}
-					tableScope := s.scope.Child()
+					var tableScope *core.Scope
+					s.scope.Run(func() {
+						tableScope = s.scope.Child()
+					})
+					var sig *core.Signal[pluginapi.ViewDataTable]
+					tableScope.Run(func() {
+						sig = core.NewSignalFunc(tableScope, seed, nil)
+					})
 					s.tables[key] = &pluginTableEntry{
 						scope: tableScope,
-						sig:   core.NewSignalFunc(tableScope, seed, nil),
+						sig:   sig,
 					}
 				} else if node.Table != nil {
 					entry.sig.Set(sanitizePluginDataTable(*node.Table))
