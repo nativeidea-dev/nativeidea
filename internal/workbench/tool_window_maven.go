@@ -127,6 +127,7 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 				state.model.Set(nil)
 				state.linkedModels.Set(nil)
 				state.errorText.Set(w.reason(err))
+				tree.refreshJVMLayout()
 				return
 			}
 			state.model.Set(model)

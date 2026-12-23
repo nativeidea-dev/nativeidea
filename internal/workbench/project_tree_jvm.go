@@ -32,6 +32,28 @@ func (t *projectTree) refreshJVMLayout() {
 	if t.maven != nil {
 		mavenModel = t.maven.model.GetUntracked()
 	}
+	var mavenSettings workspace.MavenExecutionSettings
+	var jdkHome string
+	var allowIdeaProfileFallback bool
+	needMavenInspect := mavenModel == nil
+	if needMavenInspect {
+		prefs := t.w.effectiveMavenPreferences(rootPath)
+		runnerJRE := prefs.RunnerJRE
+		if runnerJRE == "" {
+			runnerJRE = t.w.effectiveJavaHome(rootPath)
+		}
+		activeProfiles := mergeMavenActiveProfiles(prefs.ActiveProfiles, parseMavenProfileChoices(prefs.ProfileChoices))
+		allowIdeaProfileFallback = activeProfiles == "" && rootPath != "" &&
+			strings.TrimSpace(prefs.ActiveProfiles) == "" && strings.TrimSpace(prefs.ProfileChoices) == ""
+		mavenSettings = workspace.MavenExecutionSettings{
+			Home: prefs.Home, UserSettings: prefs.UserSettings, LocalRepository: prefs.LocalRepository,
+			Toolchains: prefs.Toolchains, RunnerJRE: runnerJRE, ActiveProfiles: activeProfiles,
+			Threads: prefs.Threads, DaemonHome: prefs.DaemonHome,
+			UpdateSnapshots: prefs.UpdateSnapshots, Daemon: prefs.Daemon,
+			Offline: prefs.Offline, SkipTests: prefs.SkipTests,
+		}
+		jdkHome = t.w.effectiveJavaJDKForRoot(rootPath, mavenSettings.RunnerJRE)
+	}
 	var gradleModel *workspace.GradleProjectModel
 	if t.gradle != nil {
 		gradleModel = t.gradle.model.GetUntracked()
@@ -39,6 +61,21 @@ func (t *projectTree) refreshJVMLayout() {
 	go func() {
 		if t.ctx.Err() != nil {
 			return
+		}
+		if needMavenInspect && t.root.HasMavenProject() {
+			if allowIdeaProfileFallback {
+				mavenSettings.ActiveProfiles = workspace.ResolveIdeaMavenActiveProfiles(rootPath, workspace.ProjectPOMProfileIDs(rootPath))
+			}
+			jdkVersion := ""
+			if jdkHome != "" {
+				if sdk, err := workspace.ValidateJavaSDK(jdkHome); err == nil {
+					jdkVersion = sdk.Version
+				}
+			}
+			actCtx := workspace.DefaultMavenProfileActivationContext(rootPath, jdkVersion, mavenSettings.ActiveProfiles)
+			if inspected, err := t.root.InspectMavenProjectWithOptions(actCtx, mavenSettings); err == nil {
+				mavenModel = inspected
+			}
 		}
 		layout := workspace.DetectJVMProjectLayout(rootPath, mavenModel, gradleModel, structure)
 		t.w.cx.Post(func() {
