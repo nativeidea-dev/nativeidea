@@ -412,14 +412,17 @@ func TestToggleToolWindowsOnShortcutPreference(t *testing.T) {
 	// Reopen Project, return focus to editor, enable ToggleToolWindowsOnShortcut -> shortcut hides directly.
 	app.Key("mod+1")
 	app.WaitFor("id:project-pane", uiWait)
+	var setErr error
 	app.Post(func() {
 		prefs := w.chromePreferences.Get()
 		prefs.ToggleToolWindowsOnShortcut = true
-		if err := w.chromePreferences.Set(prefs); err != nil {
-			t.Error(err)
-		}
+		setErr = w.chromePreferences.Set(prefs)
 		w.focusActiveEditor()
 	})
+	app.Settle()
+	if setErr != nil {
+		t.Error(setErr)
+	}
 	app.WaitUntil(uiWait, func() bool { return w.pane.Get() == "editor" && app.Exists("id:project-pane") })
 	app.Key("mod+1")
 	app.WaitForGone("id:project-pane", uiWait)

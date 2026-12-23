@@ -280,21 +280,30 @@ func (w *workbench) runConfigBeforeLaunchEditor(
 		}
 	}, core.AlignStart, nil)
 
+	beforeLaunchShape := core.NewMemoFunc(cx, func() []string {
+		tasks := current().BeforeLaunch
+		shape := make([]string, len(tasks))
+		for i, t := range tasks {
+			shape[i] = t.Kind
+		}
+		return shape
+	}, slices.Equal)
+
 	return core.View{TestID: "run-config.beforeLaunch", Style: core.Style{Gap: 4}, Children: []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node {
-			tasks := current().BeforeLaunch
-			if len(tasks) == 0 {
+			kinds := beforeLaunchShape.Get()
+			if len(kinds) == 0 {
 				return core.Group{}
 			}
-			rows := make([]core.Node, 0, len(tasks))
-			for idx, task := range tasks {
-				i, t := idx, task
+			rows := make([]core.Node, 0, len(kinds))
+			for idx, kind := range kinds {
+				i, k := idx, kind
 				var body core.Node
-				if t.Kind == "command" || t.Kind == "maven" || t.Kind == "gradle" {
+				if k == "command" || k == "maven" || k == "gradle" {
 					placeholder := tr.RunConfigBeforeLaunchShellPlaceholder
-					if t.Kind == "maven" {
+					if k == "maven" {
 						placeholder = tr.RunConfigFieldGoals
-					} else if t.Kind == "gradle" {
+					} else if k == "gradle" {
 						placeholder = tr.RunConfigFieldTasks
 					}
 					body = core.Input{
@@ -322,7 +331,17 @@ func (w *workbench) runConfigBeforeLaunchEditor(
 						},
 					}
 				} else {
-					body = core.Text{Content: taskLabel(t), MaxLines: 1, Style: fill.Merge(core.Style{FontSize: labelSize})}
+					body = core.Text{
+						ContentFunc: func() string {
+							cur := current().BeforeLaunch
+							if i < len(cur) {
+								return taskLabel(cur[i])
+							}
+							return ""
+						},
+						MaxLines: 1,
+						Style:    fill.Merge(core.Style{FontSize: labelSize}),
+					}
 				}
 				removeBtn := iconButton(cx, "run-config.beforeLaunch.remove."+strconv.Itoa(i), tr.RemoveRunConfiguration, icons.Close, 18, func() {
 					change(func(c *goRunConfig) {

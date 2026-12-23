@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,6 +52,23 @@ type RevokedEvent struct {
 	Reason   string
 }
 
+type offEngineCtxKey struct{}
+
+// WithOffEngine marks ctx as running off the NSGo engine goroutine so Manager
+// marshals native extension lifecycle calls (Initialize, Activate, Deactivate,
+// Close) onto ManagerOptions.RunOnEngine while keeping disk I/O, verification,
+// and dynamic library loading on the caller's background goroutine.
+func WithOffEngine(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, offEngineCtxKey{}, true)
+}
+
+func isOffEngine(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(offEngineCtxKey{}) != nil
+}
+
 // ManagerOptions configures a plugin Manager.
 type ManagerOptions struct {
 	RootDir    string
@@ -59,6 +77,7 @@ type ManagerOptions struct {
 	Policy     TrustPolicy
 	HTTPClient *http.Client
 
+	RunOnEngine       func(ctx context.Context, fn func() error) error
 	OnChange          func()
 	OnRollback        func(RollbackEvent)
 	OnRestartRequired func(pluginID string, reason string)
@@ -76,30 +95,96 @@ type managedPlugin struct {
 	hasBinary bool
 }
 
+type activationFlight struct {
+	done      chan struct{}
+	err       error
+	offEngine bool
+	cancel    context.CancelFunc
+}
+
 // Manager owns plugin staging, verification, persistence, lazy activation,
 // first-boot rollback, resident restart tracking, local links, project plugins,
 // and marketplace operations.
 type Manager struct {
-	mu            sync.RWMutex
-	pluginOpMu    sync.Mutex
-	pluginOpLocks map[string]*sync.Mutex
-	rootDir       string
-	host          *nativeext.Host
-	ideVersion    string
-	policy        TrustPolicy
-	marketplace   *MarketplaceClient
-	index         *RegistryIndex
-	revocations   RegistryRevocations
-	state         RegistryState
-	plugins       map[string]*managedPlugin
-	projectRoot   string
-	projectTrust  bool
-	restartReq    bool
+	mu             sync.RWMutex
+	pluginOpMu     sync.Mutex
+	pluginOpLocks  map[string]*sync.Mutex
+	rootDir        string
+	host           *nativeext.Host
+	ideVersion     string
+	policy         TrustPolicy
+	marketplace    *MarketplaceClient
+	index          *RegistryIndex
+	revocations    RegistryRevocations
+	state          RegistryState
+	plugins        map[string]*managedPlugin
+	activating     map[string]*activationFlight
+	projectRoot    string
+	projectTrust   bool
+	projectSyncSeq uint64
+	restartReq     bool
 
+	runOnEngine       func(ctx context.Context, fn func() error) error
 	onChange          func()
 	onRollback        func(RollbackEvent)
 	onRestartRequired func(pluginID string, reason string)
 	onRevoked         func(RevokedEvent)
+}
+
+func isContextErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (m *Manager) invokeOnEngine(ctx context.Context, fn func() error) error {
+	if isOffEngine(ctx) && m.runOnEngine != nil {
+		return m.runOnEngine(ctx, fn)
+	}
+	return fn()
+}
+
+func (m *Manager) closeOnEngine(ctx context.Context, ext *nativeext.Extension) {
+	if ext == nil {
+		return
+	}
+	if isOffEngine(ctx) && m.runOnEngine != nil {
+		_ = m.runOnEngine(context.Background(), ext.Close)
+		return
+	}
+	_ = ext.Close()
+}
+
+func (m *Manager) deactivateOnEngine(ctx context.Context, ext *nativeext.Extension) {
+	if ext == nil {
+		return
+	}
+	if isOffEngine(ctx) && m.runOnEngine != nil {
+		_ = m.runOnEngine(context.Background(), ext.Deactivate)
+		return
+	}
+	_ = ext.Deactivate()
+}
+
+func (m *Manager) isCurrentProjectSync(ctx context.Context, seq uint64) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	m.mu.RLock()
+	current := m.projectSyncSeq == seq
+	m.mu.RUnlock()
+	return current
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (m *Manager) lockPluginOp(pluginID string) func() {
@@ -138,6 +223,8 @@ func NewManager(opts ManagerOptions) *Manager {
 		marketplace:       NewMarketplaceClient(cacheDir, opts.HTTPClient),
 		state:             RegistryState{SchemaVersion: 1, Plugins: make(map[string]PluginState)},
 		plugins:           make(map[string]*managedPlugin),
+		activating:        make(map[string]*activationFlight),
+		runOnEngine:       opts.RunOnEngine,
 		onChange:          opts.OnChange,
 		onRollback:        opts.OnRollback,
 		onRestartRequired: opts.OnRestartRequired,
@@ -1063,34 +1150,47 @@ func (m *Manager) Unlink(id string) error {
 // trusted is false (Restricted Mode), no project plugin is ever read or loaded,
 // and any previously loaded project plugins are immediately deactivated.
 func (m *Manager) SyncProjectPlugins(ctx context.Context, projectRoot string, trusted bool) error {
-	// Deactivate/clear existing project plugins first.
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	// Atomically advance the sync generation, update project root/trust, and
+	// remove existing project plugins before any off-engine disk I/O.
 	m.mu.Lock()
-	var oldProjectIDs []string
+	if ctx != nil && ctx.Err() != nil {
+		m.mu.Unlock()
+		return ctx.Err()
+	}
+	m.projectSyncSeq++
+	seq := m.projectSyncSeq
+	var oldProjectExts []*nativeext.Extension
+	hadOld := false
 	for id, mp := range m.plugins {
 		if mp.state.Source == SourceProject {
-			oldProjectIDs = append(oldProjectIDs, id)
+			hadOld = true
+			if mp.ext != nil {
+				oldProjectExts = append(oldProjectExts, mp.ext)
+			}
+			delete(m.plugins, id)
 		}
 	}
 	m.projectRoot = projectRoot
 	m.projectTrust = trusted
 	m.mu.Unlock()
 
-	for _, id := range oldProjectIDs {
-		m.mu.Lock()
-		mp := m.plugins[id]
-		var ext *nativeext.Extension
-		if mp != nil {
-			ext = mp.ext
+	for _, ext := range oldProjectExts {
+		m.deactivateOnEngine(ctx, ext)
+	}
+
+	if !m.isCurrentProjectSync(ctx, seq) {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
-		delete(m.plugins, id)
-		m.mu.Unlock()
-		if ext != nil {
-			_ = ext.Deactivate()
-		}
+		return nil
 	}
 
 	if !trusted || strings.TrimSpace(projectRoot) == "" {
-		if len(oldProjectIDs) > 0 {
+		if hadOld {
 			m.emitChange()
 		}
 		return nil
@@ -1098,8 +1198,14 @@ func (m *Manager) SyncProjectPlugins(ctx context.Context, projectRoot string, tr
 
 	pluginsDir := filepath.Join(projectRoot, ".nativeidea", "plugins")
 	entries, err := os.ReadDir(pluginsDir)
+	if !m.isCurrentProjectSync(ctx, seq) {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
 	if err != nil {
-		if len(oldProjectIDs) > 0 {
+		if hadOld {
 			m.emitChange()
 		}
 		if errors.Is(err, os.ErrNotExist) {
@@ -1112,8 +1218,19 @@ func (m *Manager) SyncProjectPlugins(ctx context.Context, projectRoot string, tr
 	policy := m.policy
 	m.mu.RUnlock()
 
-	var startupIDs []string
+	type discoveredProjectPlugin struct {
+		dir    string
+		dual   *DualManifest
+		verRes VerificationResult
+	}
+	var discovered []discoveredProjectPlugin
 	for _, entry := range entries {
+		if !m.isCurrentProjectSync(ctx, seq) {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return nil
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -1126,126 +1243,266 @@ func (m *Manager) SyncProjectPlugins(ctx context.Context, projectRoot string, tr
 		if err != nil {
 			continue
 		}
-		m.mu.Lock()
+		discovered = append(discovered, discoveredProjectPlugin{dir: dir, dual: dm, verRes: verRes})
+	}
+
+	var startupIDs []string
+	m.mu.Lock()
+	if (ctx != nil && ctx.Err() != nil) || m.projectSyncSeq != seq || !m.projectTrust || m.projectRoot != projectRoot {
+		m.mu.Unlock()
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	for _, item := range discovered {
+		dm := item.dual
 		if _, exists := m.plugins[dm.Plugin.ID]; !exists {
 			st := PluginState{
 				ID:            dm.Plugin.ID,
 				ActiveVersion: dm.Plugin.Version,
 				Enabled:       true,
 				Source:        SourceProject,
-				LinkedDir:     dir,
-				TrustTier:     verRes.Tier,
+				LinkedDir:     item.dir,
+				TrustTier:     item.verRes.Tier,
 			}
 			m.plugins[dm.Plugin.ID] = &managedPlugin{
 				state:     st,
 				dual:      dm,
-				stageDir:  dir,
+				stageDir:  item.dir,
 				hasBinary: dm.NativeExt != nil,
 			}
 			if dm.Plugin.HasStartupActivation() {
 				startupIDs = append(startupIDs, dm.Plugin.ID)
 			}
 		}
-		m.mu.Unlock()
+	}
+	m.mu.Unlock()
+
+	if !m.isCurrentProjectSync(ctx, seq) {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
 	}
 
 	m.emitChange()
 	for _, id := range startupIDs {
+		if !m.isCurrentProjectSync(ctx, seq) {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return nil
+		}
 		_ = m.ActivatePlugin(ctx, id)
 	}
 	return nil
 }
 
 // ActivatePlugin loads (if needed), initializes, and activates plugin id.
-// If BootPending is true and any step fails, it automatically rolls back to
-// PreviousVersion, clears BootPending, records LastError, and fires OnRollback.
+// Concurrent activations for the same plugin ID are deduplicated via an
+// in-flight singleflight table without holding pluginOpLocks across engine
+// hops. If an on-engine caller arrives while an off-engine activation is in
+// flight, it cancels and supersedes the off-engine flight instead of waiting
+// on it (preventing engine <-> background AB-BA deadlocks). Context
+// cancellations do not record LastError or trigger BootPending rollbacks.
 func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
-	m.mu.Lock()
-	mp, ok := m.plugins[id]
-	if !ok {
-		m.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
-	}
-	if mp.state.PendingAction == PendingRemove {
-		m.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrPluginPendingRemove, id)
-	}
-	if !mp.state.Enabled {
-		m.mu.Unlock()
-		return fmt.Errorf("plugins: %s is disabled", id)
-	}
-	if mp.state.RevokedReason != "" {
-		reason := mp.state.RevokedReason
-		m.mu.Unlock()
-		return fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
-	}
-	if mp.state.Source == SourceProject && !m.projectTrust {
-		m.mu.Unlock()
-		return ErrProjectUntrusted
-	}
-	if mp.active {
-		m.mu.Unlock()
-		return nil
-	}
-	if !mp.hasBinary {
-		mp.active = true
-		if mp.state.BootPending {
-			mp.state.BootPending = false
-			mp.state.LastError = ""
-			m.persistStateLocked(mp)
+	callerOffEngine := isOffEngine(ctx)
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
-		m.mu.Unlock()
-		m.emitChange()
-		return nil
-	}
-	if m.host == nil {
-		m.mu.Unlock()
-		return errors.New("plugins: nativeext host not configured")
-	}
 
-	// If already loaded and deactivated, reactivate directly.
-	if mp.loaded && mp.ext != nil && mp.ext.Status().State == nativeext.StateDeactivated {
-		ext := mp.ext
-		m.mu.Unlock()
-		if err := ext.Activate(); err != nil {
-			return err
-		}
 		m.mu.Lock()
-		mp.active = true
-		mp.state.LastError = ""
-		m.persistStateLocked(mp)
-		m.mu.Unlock()
-		m.emitChange()
-		return nil
-	}
-
-	stageDir := mp.stageDir
-	dual := mp.dual
-	policy := m.policy
-	bootPending := mp.state.BootPending
-	prevVer := mp.state.PreviousVersion
-	failedVer := mp.state.ActiveVersion
-	source := mp.state.Source
-	m.mu.Unlock()
-
-	ext, err := m.loadInitActivate(ctx, stageDir, dual, policy)
-	if err != nil {
-		if bootPending {
-			m.performRollback(ctx, id, failedVer, prevVer, source, err)
-		} else {
-			m.mu.Lock()
-			if cur, exists := m.plugins[id]; exists {
-				cur.state.LastError = err.Error()
-				m.persistStateLocked(cur)
+		if ctx != nil && ctx.Err() != nil {
+			m.mu.Unlock()
+			return ctx.Err()
+		}
+		mp, ok := m.plugins[id]
+		if !ok {
+			m.mu.Unlock()
+			return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
+		}
+		if mp.state.PendingAction == PendingRemove {
+			m.mu.Unlock()
+			return fmt.Errorf("%w: %s", ErrPluginPendingRemove, id)
+		}
+		if !mp.state.Enabled {
+			m.mu.Unlock()
+			return fmt.Errorf("plugins: %s is disabled", id)
+		}
+		if mp.state.RevokedReason != "" {
+			reason := mp.state.RevokedReason
+			m.mu.Unlock()
+			return fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
+		}
+		if mp.state.Source == SourceProject && !m.projectTrust {
+			m.mu.Unlock()
+			return ErrProjectUntrusted
+		}
+		if mp.active {
+			m.mu.Unlock()
+			return nil
+		}
+		if !mp.hasBinary {
+			mp.active = true
+			if mp.state.BootPending {
+				mp.state.BootPending = false
+				mp.state.LastError = ""
+				m.persistStateLocked(mp)
 			}
 			m.mu.Unlock()
 			m.emitChange()
+			return nil
 		}
-		return err
-	}
+		if m.host == nil {
+			m.mu.Unlock()
+			return errors.New("plugins: nativeext host not configured")
+		}
 
-	m.mu.Lock()
-	if cur, exists := m.plugins[id]; exists {
+		if flight, inFlight := m.activating[id]; inFlight {
+			if !callerOffEngine && flight.offEngine {
+				// Never block the engine goroutine waiting on a background flight
+				// that may itself be waiting on RunOnEngine (AB-BA deadlock).
+				// Cancel the background flight and take over directly on-engine.
+				if flight.cancel != nil {
+					flight.cancel()
+				}
+			} else {
+				m.mu.Unlock()
+				if ctx == nil {
+					<-flight.done
+					if isContextErr(flight.err) {
+						continue
+					}
+					return flight.err
+				}
+				select {
+				case <-flight.done:
+					if isContextErr(flight.err) && ctx.Err() == nil {
+						continue
+					}
+					return flight.err
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+
+		flightCtx := ctx
+		var flightCancel context.CancelFunc
+		if callerOffEngine {
+			baseCtx := ctx
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			flightCtx, flightCancel = context.WithCancel(baseCtx)
+		}
+		flight := &activationFlight{
+			done:      make(chan struct{}),
+			offEngine: callerOffEngine,
+			cancel:    flightCancel,
+		}
+		if m.activating == nil {
+			m.activating = make(map[string]*activationFlight)
+		}
+		m.activating[id] = flight
+
+		alreadyLoaded := mp.loaded && mp.ext != nil && mp.ext.Status().State == nativeext.StateDeactivated
+		existingExt := mp.ext
+		stageDir := mp.stageDir
+		dual := mp.dual
+		policy := m.policy
+		bootPending := mp.state.BootPending
+		prevVer := mp.state.PreviousVersion
+		failedVer := mp.state.ActiveVersion
+		source := mp.state.Source
+		expectedProjectRoot := m.projectRoot
+		expectedVersion := mp.state.ActiveVersion
+		m.mu.Unlock()
+
+		finishFlight := func(err error) error {
+			if flightCancel != nil {
+				flightCancel()
+			}
+			m.mu.Lock()
+			flight.err = err
+			if m.activating[id] == flight {
+				delete(m.activating, id)
+			}
+			close(flight.done)
+			m.mu.Unlock()
+			return err
+		}
+
+		// If already loaded and deactivated, reactivate directly on the engine goroutine.
+		if alreadyLoaded {
+			if err := m.invokeOnEngine(flightCtx, existingExt.Activate); err != nil {
+				return finishFlight(err)
+			}
+			m.mu.Lock()
+			cur, exists := m.plugins[id]
+			superseded := m.activating[id] != flight
+			alreadyActiveSame := exists && cur == mp && cur.ext == existingExt && cur.active
+			stillValid := !superseded && exists && cur == mp && cur.ext == existingExt &&
+				cur.state.Enabled && cur.state.PendingAction != PendingRemove &&
+				cur.state.RevokedReason == "" &&
+				(cur.state.Source != SourceProject || (m.projectTrust && m.projectRoot == expectedProjectRoot))
+			if !stillValid {
+				m.mu.Unlock()
+				if !alreadyActiveSame {
+					m.deactivateOnEngine(flightCtx, existingExt)
+				}
+				return finishFlight(context.Canceled)
+			}
+			cur.active = true
+			cur.state.LastError = ""
+			m.persistStateLocked(cur)
+			m.mu.Unlock()
+			_ = finishFlight(nil)
+			m.emitChange()
+			return nil
+		}
+
+		ext, err := m.loadInitActivate(flightCtx, stageDir, dual, policy)
+		if err != nil {
+			m.mu.RLock()
+			superseded := m.activating[id] != flight
+			m.mu.RUnlock()
+			if !superseded && !isContextErr(err) && (flightCtx == nil || flightCtx.Err() == nil) {
+				if bootPending {
+					m.performRollback(flightCtx, id, failedVer, prevVer, source, err)
+				} else {
+					m.mu.Lock()
+					if m.activating[id] == flight {
+						if cur, exists := m.plugins[id]; exists && cur == mp && cur.stageDir == stageDir {
+							cur.state.LastError = err.Error()
+							m.persistStateLocked(cur)
+						}
+					}
+					m.mu.Unlock()
+					m.emitChange()
+				}
+			}
+			if superseded && !isContextErr(err) {
+				return finishFlight(context.Canceled)
+			}
+			return finishFlight(err)
+		}
+
+		m.mu.Lock()
+		cur, exists := m.plugins[id]
+		stillValid := m.activating[id] == flight &&
+			exists && cur == mp && !cur.active &&
+			cur.state.Enabled && cur.state.PendingAction != PendingRemove &&
+			cur.state.RevokedReason == "" &&
+			cur.state.ActiveVersion == expectedVersion && cur.stageDir == stageDir &&
+			(cur.state.Source != SourceProject || (m.projectTrust && m.projectRoot == expectedProjectRoot))
+		if !stillValid {
+			m.mu.Unlock()
+			m.closeOnEngine(flightCtx, ext)
+			return finishFlight(context.Canceled)
+		}
 		cur.ext = ext
 		cur.loaded = true
 		cur.active = true
@@ -1253,45 +1510,110 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 		cur.state.BootPending = false
 		cur.state.LastError = ""
 		m.persistStateLocked(cur)
+		m.mu.Unlock()
+		_ = finishFlight(nil)
+		m.emitChange()
+		return nil
 	}
-	m.mu.Unlock()
-	m.emitChange()
-	return nil
 }
 
 func (m *Manager) loadInitActivate(ctx context.Context, stageDir string, dual *DualManifest, policy TrustPolicy) (*nativeext.Extension, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// Re-verify signature and digests right before dlopen (mitigating tampering/TOCTOU).
-	verifier := func(_ context.Context, _ nativeext.VerificationInfo) error {
-		_, err := VerifyPluginDir(stageDir, dual, policy)
-		return err
-	}
-	// Always keep AllowUnverified false on LoadOptions; verification is enforced
-	// through our Verifier + manifest SHA-256.
-	loadOpts := nativeext.LoadOptions{
-		AllowedCapabilities: nativeext.CapAll,
-		Verifier:            verifier,
-		AllowUnverified:     false,
-	}
-	manifestPath := filepath.Join(stageDir, NativeExtManifestFileName)
-	ext, err := m.host.LoadManifest(ctx, manifestPath, loadOpts)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Run pure-Go signature, trust policy, and digest verification off the engine
+	// goroutine before entering nativeext.Host.LoadManifest on the engine thread.
+	if _, err := VerifyPluginDir(stageDir, dual, policy); err != nil {
+		return nil, err
+	}
+	expectedSHA := ""
+	if dual.NativeExt != nil {
+		if target, _, ok := nativeext.CurrentTarget(); ok {
+			if art, binPath, err := dual.NativeExt.ResolveTarget(target); err == nil {
+				if art.SHA256 != "" {
+					expectedSHA = art.SHA256
+				} else if h, err := fileSHA256Hex(binPath); err == nil {
+					expectedSHA = h
+				}
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Always keep AllowUnverified false on LoadOptions; the in-engine Verifier
+	// enforces an O(1) digest check against the staged binary to prevent TOCTOU
+	// tampering without repeating full-tree verification on the engine thread.
+	loadOpts := nativeext.LoadOptions{
+		AllowedCapabilities: nativeext.CapAll,
+		Verifier: func(_ context.Context, info nativeext.VerificationInfo) error {
+			if expectedSHA != "" && !strings.EqualFold(info.SHA256, expectedSHA) {
+				return fmt.Errorf("%w: staged artifact digest mismatch", ErrTamperedPackage)
+			}
+			return nil
+		},
+		AllowUnverified: false,
+	}
+	manifestPath := filepath.Join(stageDir, NativeExtManifestFileName)
 	cfg, _ := json.Marshal(map[string]string{
 		"plugin_id": dual.Plugin.ID,
 		"version":   dual.Plugin.Version,
 		"stage_dir": stageDir,
 	})
-	if err := ext.Initialize(cfg); err != nil {
-		_ = ext.Close()
-		return nil, fmt.Errorf("initialize %s: %w", dual.Plugin.ID, err)
+
+	var (
+		handoffMu sync.Mutex
+		loadedExt *nativeext.Extension
+		abandoned bool
+	)
+	err := m.invokeOnEngine(ctx, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ext, err := m.host.LoadManifest(ctx, manifestPath, loadOpts)
+		if err != nil {
+			return err
+		}
+		if err := ext.Initialize(cfg); err != nil {
+			_ = ext.Close()
+			return fmt.Errorf("initialize %s: %w", dual.Plugin.ID, err)
+		}
+		if err := ext.Activate(); err != nil {
+			_ = ext.Close()
+			return fmt.Errorf("activate %s: %w", dual.Plugin.ID, err)
+		}
+		handoffMu.Lock()
+		if abandoned || ctx.Err() != nil {
+			handoffMu.Unlock()
+			_ = ext.Close()
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return context.Canceled
+		}
+		loadedExt = ext
+		handoffMu.Unlock()
+		return nil
+	})
+	handoffMu.Lock()
+	if err != nil {
+		abandoned = true
+		orphan := loadedExt
+		loadedExt = nil
+		handoffMu.Unlock()
+		if orphan != nil {
+			m.closeOnEngine(ctx, orphan)
+		}
+		return nil, err
 	}
-	if err := ext.Activate(); err != nil {
-		_ = ext.Close()
-		return nil, fmt.Errorf("activate %s: %w", dual.Plugin.ID, err)
+	ext := loadedExt
+	handoffMu.Unlock()
+	if ext == nil {
+		return nil, context.Canceled
 	}
 	return ext, nil
 }
@@ -1357,7 +1679,8 @@ func (m *Manager) performRollback(ctx context.Context, id, failedVer, prevVer st
 }
 
 // Disable transitions an active plugin to deactivated (detaching all host-bound
-// handles cleanly) and marks it disabled in persisted state.
+// handles cleanly) and marks it disabled in persisted state. Must be called on
+// the engine goroutine when a native extension is active.
 func (m *Manager) Disable(id string) error {
 	m.mu.Lock()
 	mp, ok := m.plugins[id]
@@ -1413,7 +1736,8 @@ func (m *Manager) Enable(ctx context.Context, id string) error {
 // Uninstall closes and removes plugin id. When a loaded native library stays
 // resident (RestartRequired == true), Uninstall marks PendingAction="remove",
 // leaves the mapped binary directory intact until next Startup(), and emits
-// OnRestartRequired.
+// OnRestartRequired. Must be called on the engine goroutine when a native
+// extension is loaded.
 func (m *Manager) Uninstall(id string) error {
 	unlockOp := m.lockPluginOp(id)
 	m.mu.Lock()
@@ -1551,15 +1875,21 @@ func (m *Manager) ReloadPlugin(ctx context.Context, id string) error {
 }
 
 // RollBack switches plugin id back to its stored PreviousVersion when present.
+// Must be called on the engine goroutine.
 func (m *Manager) RollBack(ctx context.Context, id string) error {
 	return m.RollBackWithProgress(ctx, id, nil)
 }
 
 // RollBackWithProgress switches plugin id back to its stored PreviousVersion
-// while reporting progress and honoring ctx cancellation.
+// while reporting progress and honoring ctx cancellation. Must be called on
+// the engine goroutine (never with WithOffEngine) so closing a loaded native
+// extension never hops across threads while holding pluginOpLocks.
 func (m *Manager) RollBackWithProgress(ctx context.Context, id string, onProgress ProgressFunc) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if isOffEngine(ctx) {
+		return errors.New("plugins: RollBackWithProgress must be called on the engine goroutine")
 	}
 	if err := ctx.Err(); err != nil {
 		return err

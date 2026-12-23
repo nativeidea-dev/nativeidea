@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nativeext"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -877,7 +878,11 @@ func (ph *pluginHost) triggerWorkspaceActivationForTrees(trees []*projectTree) {
 			if len(files) == 0 {
 				return
 			}
-			_ = ph.manager.TriggerWorkspace(context.Background(), files)
+			mgr := ph.manager
+			bgCtx := ph.iconCtx
+			go func() {
+				_ = mgr.TriggerWorkspace(plugins.WithOffEngine(bgCtx), files)
+			}()
 		})
 	}()
 }
@@ -905,7 +910,7 @@ func (ph *pluginHost) emitWorkspaceEvent(ev pluginapi.WorkspaceEvent) {
 				continue
 			}
 		}
-		_, _ = sub.cb.Invoke(data)
+		_, _ = sub.cb.InvokeOnce(data, pluginEventReplyLimit)
 	}
 }
 
@@ -1065,7 +1070,7 @@ func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
 				Document:    workspaceEventDoc(b, true),
 			}
 			if data, err := json.Marshal(ev); err == nil {
-				_, _ = sub.cb.Invoke(data)
+				_, _ = sub.cb.InvokeOnce(data, pluginEventReplyLimit)
 			}
 			continue
 		}
@@ -1104,7 +1109,7 @@ func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
 					Document:    workspaceEventDoc(capturedBuf, true),
 				}
 				if data, err := json.Marshal(ev); err == nil {
-					_, _ = capturedSub.cb.Invoke(data)
+					_, _ = capturedSub.cb.InvokeOnce(data, pluginEventReplyLimit)
 				}
 			})
 		})

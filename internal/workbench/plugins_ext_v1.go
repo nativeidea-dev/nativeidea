@@ -135,28 +135,28 @@ type pluginExtV1State struct {
 	completionRev        *core.Signal[uint64]
 	fileIconOverridesRev *core.Signal[uint64]
 
-	projectPanes        map[string]*pluginProjectViewPane
-	vcsCommands         map[string]pluginVCSBranchCommand
-	lifecycleSubs       map[uint64]pluginRunLifecycleSub
-	nextLifecycleSubID  uint64
-	runOutputSubs       map[uint64]*pluginRunOutputSub
-	nextRunOutputSubID  uint64
-	runOutputSubCount   atomic.Int32
-	runOutputWindow     time.Duration
-	runOutputMu         sync.Mutex
-	runOutputQueue      []runOutputBufferedChunk
-	runOutputTimer      *time.Timer
+	projectPanes           map[string]*pluginProjectViewPane
+	vcsCommands            map[string]pluginVCSBranchCommand
+	lifecycleSubs          map[uint64]pluginRunLifecycleSub
+	nextLifecycleSubID     uint64
+	runOutputSubs          map[uint64]*pluginRunOutputSub
+	nextRunOutputSubID     uint64
+	runOutputSubCount      atomic.Int32
+	runOutputWindow        time.Duration
+	runOutputMu            sync.Mutex
+	runOutputQueue         []runOutputBufferedChunk
+	runOutputTimer         *time.Timer
 	runOutputPostScheduled bool
-	runOutputStopped    bool
-	buildHooks          map[string]pluginBuildHook
-	renameProviders     map[string]pluginRenameProvider
-	completionResolvers map[string]pluginCompletionResolver
-	definitionProviders map[string]pluginDefinitionProvider
-	completionProviders map[string]pluginCompletionProvider
-	codeActionProviders map[string]pluginCodeActionProvider
-	hoverProviders      map[string]pluginHoverProvider
-	formattingProviders map[string]pluginFormattingProvider
-	providerNextGen     uint64
+	runOutputStopped       bool
+	buildHooks             map[string]pluginBuildHook
+	renameProviders        map[string]pluginRenameProvider
+	completionResolvers    map[string]pluginCompletionResolver
+	definitionProviders    map[string]pluginDefinitionProvider
+	completionProviders    map[string]pluginCompletionProvider
+	codeActionProviders    map[string]pluginCodeActionProvider
+	hoverProviders         map[string]pluginHoverProvider
+	formattingProviders    map[string]pluginFormattingProvider
+	providerNextGen        uint64
 
 	fileIconOverrides    map[string]*pluginFileIconOverrideSet
 	fileIconSVGCache     map[string]*list.Element
@@ -655,7 +655,7 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 						if entry.stopped.Load() {
 							return
 						}
-						_, _ = entry.cb.Invoke(data)
+						_, _ = entry.cb.InvokeOnce(data, pluginEventReplyLimit)
 					})
 					select {
 					case <-fired:
@@ -868,7 +868,7 @@ func (w *workbench) handlePluginProjectViewAction(tree *projectTree, scopeID, tr
 			NodeID:    nodeID,
 			EventType: eventType,
 		})
-		_, _ = pane.cb.Invoke(payload)
+		_, _ = pane.cb.InvokeOnce(payload, pluginEventReplyLimit)
 	}
 	return true
 }
@@ -924,7 +924,7 @@ func (w *workbench) pluginVCSBranchMenuItems(tree *projectTree, ref workspace.Gi
 					ProjectPath: projectPath,
 				})
 				if captured.cb != nil {
-					_, _ = captured.cb.Invoke(payload)
+					_, _ = captured.cb.InvokeOnce(payload, pluginEventReplyLimit)
 				}
 			},
 		})
@@ -948,7 +948,7 @@ func (w *workbench) notifyPluginRunLifecycle(ev pluginapi.RunLifecycleEvent) {
 			continue
 		}
 		if sub.cb != nil {
-			_, _ = sub.cb.Invoke(data)
+			_, _ = sub.cb.InvokeOnce(data, pluginEventReplyLimit)
 		}
 	}
 }
@@ -1083,6 +1083,30 @@ func invokeCallbackWithContext(
 	cb *nativeext.Callback,
 	payload []byte,
 ) ([]byte, error) {
+	return invokeCallbackWithContextMode(ctx, cx, onEngine, stale, cb, payload, -1)
+}
+
+func invokeCallbackOnceWithContext(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	cb *nativeext.Callback,
+	payload []byte,
+	maxReplySize int,
+) ([]byte, error) {
+	return invokeCallbackWithContextMode(ctx, cx, onEngine, stale, cb, payload, maxReplySize)
+}
+
+func invokeCallbackWithContextMode(
+	ctx context.Context,
+	cx *core.Scope,
+	onEngine bool,
+	stale func() bool,
+	cb *nativeext.Callback,
+	payload []byte,
+	maxReplySize int,
+) ([]byte, error) {
 	if cb == nil {
 		return nil, nativeext.ErrInvalidHandle
 	}
@@ -1110,6 +1134,9 @@ func invokeCallbackWithContext(
 			}
 		}
 		defer pluginEngineCallbackInFlight.Add(-1)
+		if maxReplySize >= 0 {
+			return cb.InvokeOnce(payload, maxReplySize)
+		}
 		return cb.Invoke(payload)
 	}
 	if onEngine {
@@ -1716,7 +1743,7 @@ func (w *workbench) applyPluginCodeAction(tree *projectTree, tab *buffer, item r
 	go func() {
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		defer cancel()
-		raw, callErr := invokeCallbackWithContext(ctx, w.cx, false, stale, cb, payload)
+		raw, callErr := invokeCallbackOnceWithContext(ctx, w.cx, false, stale, cb, payload, pluginCodeActionReplyLimit)
 		var resp pluginapi.CodeActionProviderResponse
 		if callErr == nil && len(raw) > 0 {
 			_ = json.Unmarshal(raw, &resp)
@@ -1768,7 +1795,7 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 					Values:    maps.Clone(state.values.GetUntracked()),
 				}
 				data, _ := json.Marshal(res)
-				_, _ = state.cb.Invoke(data)
+				_, _ = state.cb.InvokeOnce(data, pluginEventReplyLimit)
 			}
 		}
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/apple"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -56,13 +57,11 @@ func TestCommitMessageNativeSelectionAndPushVisualMacOS(t *testing.T) {
 	type nsRange struct{ Loc, Len uint }
 	onMain := func(fn func()) {
 		done := make(chan struct{})
-		block := objc.NewBlock(func(objc.Block) {
+		apple.OnMain(func() {
 			defer close(done)
 			fn()
 		})
-		objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
 		<-done
-		block.Release()
 	}
 	readSelection := func() (nsRange, float64) {
 		var r nsRange

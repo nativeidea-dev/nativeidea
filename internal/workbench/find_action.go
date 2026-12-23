@@ -1574,17 +1574,19 @@ func (w *workbench) searchEverywherePreview(cx *core.Scope, tree *projectTree, a
 		}
 		ctx := cx.Context()
 		go func() {
-			var text, errMsg string
+			var text string
+			var openErr error
+			var externalMissing bool
 			if m.previewExternal {
 				if src, ok := seReadAbsFileForIndex(m.previewPath); ok {
 					text = src
 				} else {
-					errMsg = tr.OpenFileFailed(m.previewDisplay, "")
+					externalMissing = true
 				}
 			} else {
 				doc, err := tree.root.OpenDocument(m.previewPath)
 				if err != nil {
-					errMsg = tr.OpenFileFailed(m.previewDisplay, w.reason(err))
+					openErr = err
 				} else {
 					text = doc.Text
 				}
@@ -1592,6 +1594,12 @@ func (w *workbench) searchEverywherePreview(cx *core.Scope, tree *projectTree, a
 			cx.Post(func() {
 				if ctx.Err() != nil || tree != w.project.Get() {
 					return
+				}
+				var errMsg string
+				if externalMissing {
+					errMsg = tr.OpenFileFailed(m.previewDisplay, "")
+				} else if openErr != nil {
+					errMsg = tr.OpenFileFailed(m.previewDisplay, w.reason(openErr))
 				}
 				docSig.Set(&previewDoc{
 					path: m.previewPath, display: m.previewDisplay, text: text, errMsg: errMsg,

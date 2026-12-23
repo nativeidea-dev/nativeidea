@@ -213,11 +213,15 @@ func (w *workbench) phpSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		return slices.Equal(a, b)
 	})
 	projectHints := core.NewSignal(cx, workspace.PHPProjectHints{})
+	var projectFolder *workspace.Folder
+	if tree := w.project.GetUntracked(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
+		projectFolder = tree.root
+	}
 	go func() {
 		candidates := workspace.DiscoverPHPInterpreters("")
 		var hints workspace.PHPProjectHints
-		if tree := w.project.GetUntracked(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
-			hints = tree.root.ReadPHPProjectHints()
+		if projectFolder != nil {
+			hints = projectFolder.ReadPHPProjectHints()
 		}
 		cx.Post(func() {
 			if w.settings != d {

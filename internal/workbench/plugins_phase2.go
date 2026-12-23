@@ -670,7 +670,7 @@ func (w *workbench) flushPluginRunOutput() {
 					break
 				}
 			}
-			_, _ = sub.cb.Invoke(payload)
+			_, _ = sub.cb.InvokeOnce(payload, pluginEventReplyLimit)
 			pluginEngineCallbackInFlight.Add(-1)
 		}
 	}

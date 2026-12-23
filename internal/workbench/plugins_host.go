@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nativeext"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
@@ -28,12 +29,14 @@ import (
 )
 
 const (
-	pluginPanePrefix          = "plugin:"
-	pluginActionPrefix        = "toolwindow.plugin."
-	pluginSettingsPagePrefix  = "plugins.ext."
-	notificationPlugins       = notificationGroup("plugins")
-	maxPluginIconCacheEntries = 128
-	maxPluginIconCacheBytes   = 16 << 20
+	pluginPanePrefix           = "plugin:"
+	pluginActionPrefix         = "toolwindow.plugin."
+	pluginSettingsPagePrefix   = "plugins.ext."
+	notificationPlugins        = notificationGroup("plugins")
+	maxPluginIconCacheEntries  = 128
+	maxPluginIconCacheBytes    = 16 << 20
+	pluginEventReplyLimit      = 4096
+	pluginCodeActionReplyLimit = 1 << 20
 )
 
 type pluginLiveAction struct {
@@ -133,16 +136,18 @@ type pluginHost struct {
 	statusRev       *core.Signal[uint64]
 	restartRequired *core.Signal[bool]
 
-	liveActions    map[string]pluginLiveAction
-	toolWindows    map[string]*pluginToolWindow
-	statusItems    map[string]pluginStatusItem
-	uiThemes       map[string]pluginUIThemeEntry
-	fileIconThemes map[string]pluginFileIconThemeEntry
-	settingsPages  map[string]pluginSettingsPageEntry
-	editor         *pluginEditorState
-	workspace      *pluginWorkspaceState
-	ext            *pluginExtV1State
-	statusGen      uint64
+	liveActions         map[string]pluginLiveAction
+	toolWindows         map[string]*pluginToolWindow
+	statusItems         map[string]pluginStatusItem
+	uiThemes            map[string]pluginUIThemeEntry
+	fileIconThemes      map[string]pluginFileIconThemeEntry
+	loadingStaticThemes map[string]bool
+	settingsPages       map[string]pluginSettingsPageEntry
+	editor              *pluginEditorState
+	workspace           *pluginWorkspaceState
+	ext                 *pluginExtV1State
+	statusGen           uint64
+	projectSyncCancel   context.CancelFunc
 
 	marketplaceIndex *core.Signal[*plugins.RegistryIndex]
 	marketplaceBusy  *core.Signal[bool]
@@ -176,42 +181,47 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 	}
 	iconCtx, iconCancel := context.WithCancel(context.Background())
 	ph := &pluginHost{
-		w:                w,
-		revision:         core.NewSignal[uint64](cx, 0),
-		statusRev:        core.NewSignal[uint64](cx, 0),
-		restartRequired:  core.NewSignal(cx, false),
-		liveActions:      make(map[string]pluginLiveAction),
-		toolWindows:      make(map[string]*pluginToolWindow),
-		statusItems:      make(map[string]pluginStatusItem),
-		uiThemes:         make(map[string]pluginUIThemeEntry),
-		fileIconThemes:   make(map[string]pluginFileIconThemeEntry),
-		settingsPages:    make(map[string]pluginSettingsPageEntry),
-		editor:           newPluginEditorState(cx),
-		workspace:        newPluginWorkspaceState(),
-		ext:              newPluginExtV1State(cx),
-		marketplaceIndex: core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
-		marketplaceBusy:  core.NewSignal(cx, false),
-		marketplaceError: core.NewSignal(cx, ""),
-		installJobs:      make(map[string]*pluginInstallJob),
-		installListRev:   core.NewSignal[uint64](cx, 0),
-		installSignals:   make(map[string]*core.Signal[pluginInstallSnapshot]),
-		installNotice:    core.NewSignal(cx, pluginInstallNotice{}),
-		knownEnabled:     make(map[string]string),
-		iconResetRev:     core.NewSignal[uint64](cx, 0),
-		iconSignals:      make(map[string]*core.Signal[uint64]),
-		iconCache:        make(map[string]*list.Element),
-		iconLRU:          list.New(),
-		iconCtx:          iconCtx,
-		iconCancel:       iconCancel,
+		w:                   w,
+		revision:            core.NewSignal[uint64](cx, 0),
+		statusRev:           core.NewSignal[uint64](cx, 0),
+		restartRequired:     core.NewSignal(cx, false),
+		liveActions:         make(map[string]pluginLiveAction),
+		toolWindows:         make(map[string]*pluginToolWindow),
+		statusItems:         make(map[string]pluginStatusItem),
+		uiThemes:            make(map[string]pluginUIThemeEntry),
+		fileIconThemes:      make(map[string]pluginFileIconThemeEntry),
+		loadingStaticThemes: make(map[string]bool),
+		settingsPages:       make(map[string]pluginSettingsPageEntry),
+		editor:              newPluginEditorState(cx),
+		workspace:           newPluginWorkspaceState(),
+		ext:                 newPluginExtV1State(cx),
+		marketplaceIndex:    core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
+		marketplaceBusy:     core.NewSignal(cx, false),
+		marketplaceError:    core.NewSignal(cx, ""),
+		installJobs:         make(map[string]*pluginInstallJob),
+		installListRev:      core.NewSignal[uint64](cx, 0),
+		installSignals:      make(map[string]*core.Signal[pluginInstallSnapshot]),
+		installNotice:       core.NewSignal(cx, pluginInstallNotice{}),
+		knownEnabled:        make(map[string]string),
+		iconResetRev:        core.NewSignal[uint64](cx, 0),
+		iconSignals:         make(map[string]*core.Signal[uint64]),
+		iconCache:           make(map[string]*list.Element),
+		iconLRU:             list.New(),
+		iconCtx:             iconCtx,
+		iconCancel:          iconCancel,
 	}
 	w.plugins = ph
 	w.restartIDE = func() {
-		w.cx.Restart()
+		desktop.RequestRestart(w.cx)
 	}
 
 	ph.host = nativeext.NewHost(cx, nativeext.HostOptions{})
 	cx.Cleanup(func() {
 		ph.cancelAllInstalls()
+		if ph.projectSyncCancel != nil {
+			ph.projectSyncCancel()
+			ph.projectSyncCancel = nil
+		}
 		if ph.iconCancel != nil {
 			ph.iconCancel()
 		}
@@ -224,7 +234,9 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		}
 	})
 	ph.registerServices()
-	ph.initManager(rootDir)
+	policy := plugins.DefaultTrustPolicy()
+	policy.AllowUnverified = w.pluginDevMode.Get()
+	ph.initManager(rootDir, policy, true)
 
 	// Keep developer mode policy synced with persisted setting.
 	cx.Effect(func() {
@@ -241,14 +253,27 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 			ph.notifyWorkspaceProjectChanged(tree)
 			return
 		}
+		if ph.projectSyncCancel != nil {
+			ph.projectSyncCancel()
+			ph.projectSyncCancel = nil
+		}
+		mgr := ph.manager
+		syncCtx, cancel := context.WithCancel(ph.iconCtx)
+		ph.projectSyncCancel = cancel
 		if tree == nil {
-			_ = ph.manager.SyncProjectPlugins(context.Background(), "", false)
+			go func() {
+				defer cancel()
+				_ = mgr.SyncProjectPlugins(plugins.WithOffEngine(syncCtx), "", false)
+			}()
 			ph.notifyWorkspaceProjectChanged(nil)
 			return
 		}
 		trusted := tree.trusted.Get()
 		root := tree.root.Path
-		_ = ph.manager.SyncProjectPlugins(context.Background(), root, trusted)
+		go func() {
+			defer cancel()
+			_ = mgr.SyncProjectPlugins(plugins.WithOffEngine(syncCtx), root, trusted)
+		}()
 		ph.notifyWorkspaceProjectChanged(tree)
 		ph.triggerWorkspaceActivation(tree)
 	})
@@ -260,65 +285,127 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		if buf == nil || ph.manager == nil || buf.fileType == "" {
 			return
 		}
-		_ = ph.manager.TriggerLanguage(context.Background(), buf.fileType)
+		mgr := ph.manager
+		ft := buf.fileType
+		bgCtx := ph.iconCtx
+		go func() {
+			_ = mgr.TriggerLanguage(plugins.WithOffEngine(bgCtx), ft)
+		}()
 	})
 }
 
-func (ph *pluginHost) initManager(rootDir string) {
-	policy := plugins.DefaultTrustPolicy()
-	policy.AllowUnverified = ph.w.pluginDevMode.Get()
-	ph.manager = plugins.NewManager(plugins.ManagerOptions{
+func (ph *pluginHost) initManager(rootDir string, policy plugins.TrustPolicy, asyncStartup bool) {
+	var mgr *plugins.Manager
+	var cxCtx context.Context
+	if ph.w != nil && ph.w.cx != nil {
+		cxCtx = ph.w.cx.Context()
+	}
+	postIfCurrent := func(fn func()) {
+		if ph.w == nil || ph.w.cx == nil || ph.w.cx.Disposed() {
+			return
+		}
+		ph.w.cx.Post(func() {
+			if ph.w.disposed || ph.w.cx.Disposed() || ph.manager != mgr {
+				return
+			}
+			fn()
+		})
+	}
+	mgr = plugins.NewManager(plugins.ManagerOptions{
 		RootDir:    rootDir,
 		Host:       ph.host,
 		IDEVersion: ph.w.appVersion,
 		Policy:     policy,
 		HTTPClient: ph.w.proxyHTTPClient(2 * time.Minute),
+		RunOnEngine: func(ctx context.Context, fn func() error) error {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if ph.w == nil || ph.w.cx == nil || ph.w.cx.Disposed() {
+				return context.Canceled
+			}
+			done := make(chan error, 1)
+			ph.w.cx.Post(func() {
+				if err := ctx.Err(); err != nil {
+					done <- err
+					return
+				}
+				if ph.w.disposed || ph.w.cx.Disposed() || ph.manager != mgr {
+					done <- context.Canceled
+					return
+				}
+				done <- fn()
+			})
+			if cxCtx != nil {
+				select {
+				case err := <-done:
+					return err
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-cxCtx.Done():
+					return context.Canceled
+				}
+			}
+			select {
+			case err := <-done:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
 		OnChange: func() {
-			if ph.w.cx.Disposed() {
-				return
-			}
-			ph.syncStaticContributions()
-			ph.clearLocalPluginIcons()
-			ph.restartRequired.Set(ph.manager.RestartRequired())
-			newlyEnabled := ph.syncKnownEnabledPlugins()
-			ph.bump()
-			if newlyEnabled {
-				ph.scheduleOpenContextsActivation()
-			}
+			postIfCurrent(func() {
+				ph.syncStaticContributions()
+				ph.clearLocalPluginIcons()
+				ph.restartRequired.Set(mgr.RestartRequired())
+				newlyEnabled := ph.syncKnownEnabledPlugins()
+				ph.bump()
+				if newlyEnabled {
+					ph.scheduleOpenContextsActivation()
+				}
+			})
 		},
 		OnRollback: func(ev plugins.RollbackEvent) {
-			if ph.w.cx.Disposed() {
-				return
-			}
-			tr := locales.For(ph.w.cx)
-			body := tr.PluginRollbackBody(ev.PluginID, ev.FailedVersion, ev.RolledBackTo, ev.Reason)
-			if ev.RolledBackTo == "" {
-				body = tr.PluginActivationFailed(ev.PluginID, ev.FailedVersion, ev.Reason)
-			}
-			ph.notifyPluginBalloon(icons.Warning, tr.PluginRollbackTitle(), body)
+			postIfCurrent(func() {
+				tr := locales.For(ph.w.cx)
+				body := tr.PluginRollbackBody(ev.PluginID, ev.FailedVersion, ev.RolledBackTo, ev.Reason)
+				if ev.RolledBackTo == "" {
+					body = tr.PluginActivationFailed(ev.PluginID, ev.FailedVersion, ev.Reason)
+				}
+				ph.notifyPluginBalloon(icons.Warning, tr.PluginRollbackTitle(), body)
+			})
 		},
 		OnRestartRequired: func(pluginID, reason string) {
-			if ph.w.cx.Disposed() {
-				return
-			}
-			ph.restartRequired.Set(true)
-			tr := locales.For(ph.w.cx)
-			ph.notifyPluginBalloon(icons.Info, tr.PluginRestartRequiredTitle(), tr.PluginRestartRequiredBody(),
-				notificationAction{
-					label: tr.PluginRestartIDE(),
-					run:   ph.w.requestPluginRestart,
-				})
+			postIfCurrent(func() {
+				ph.restartRequired.Set(true)
+				tr := locales.For(ph.w.cx)
+				ph.notifyPluginBalloon(icons.Info, tr.PluginRestartRequiredTitle(), tr.PluginRestartRequiredBody(),
+					notificationAction{
+						label: tr.PluginRestartIDE(),
+						run:   ph.w.requestPluginRestart,
+					})
+			})
 		},
 		OnRevoked: func(ev plugins.RevokedEvent) {
-			if ph.w.cx.Disposed() {
-				return
-			}
-			tr := locales.For(ph.w.cx)
-			ph.notifyPluginBalloon(icons.Warning, tr.PluginRevokedTitle(), tr.PluginRevokedBody(ev.PluginID, ev.Reason))
+			postIfCurrent(func() {
+				tr := locales.For(ph.w.cx)
+				ph.notifyPluginBalloon(icons.Warning, tr.PluginRevokedTitle(), tr.PluginRevokedBody(ev.PluginID, ev.Reason))
+			})
 		},
 	})
+	ph.manager = mgr
 	if rootDir != "" {
-		_ = ph.manager.Startup(context.Background())
+		if asyncStartup {
+			bgCtx := ph.iconCtx
+			go func() {
+				_ = mgr.Startup(plugins.WithOffEngine(bgCtx))
+			}()
+		} else {
+			_ = mgr.Startup(context.Background())
+		}
 	}
 }
 
@@ -326,11 +413,16 @@ func (ph *pluginHost) initManager(rootDir string) {
 // (used by headless and native tests).
 func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	ph.cancelAllInstalls()
+	if ph.projectSyncCancel != nil {
+		ph.projectSyncCancel()
+		ph.projectSyncCancel = nil
+	}
 	ph.liveActions = make(map[string]pluginLiveAction)
 	ph.toolWindows = make(map[string]*pluginToolWindow)
 	ph.statusItems = make(map[string]pluginStatusItem)
 	ph.uiThemes = make(map[string]pluginUIThemeEntry)
 	ph.fileIconThemes = make(map[string]pluginFileIconThemeEntry)
+	ph.loadingStaticThemes = make(map[string]bool)
 	ph.settingsPages = make(map[string]pluginSettingsPageEntry)
 	ph.knownEnabled = make(map[string]string)
 	ph.hotActivateQueued = false
@@ -348,8 +440,7 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	ph.marketplaceIndex.Set(nil)
 	ph.marketplaceError.Set("")
 	ph.trimIconCache()
-	ph.initManager(rootDir)
-	ph.manager.SetPolicy(policy)
+	ph.initManager(rootDir, policy, false)
 	ph.bump()
 }
 
@@ -1489,6 +1580,24 @@ func (ph *pluginHost) syncStaticContributions() {
 		}
 	}
 
+	type pendingUIThemeLoad struct {
+		pluginID string
+		key      string
+		name     string
+		fullPath string
+	}
+	type pendingIconThemeLoad struct {
+		pluginID string
+		key      string
+		name     string
+		fullPath string
+	}
+	var pendingUI []pendingUIThemeLoad
+	var pendingIcons []pendingIconThemeLoad
+	if ph.loadingStaticThemes == nil {
+		ph.loadingStaticThemes = make(map[string]bool)
+	}
+
 	// Register static contributions from enabled plugins.
 	for id, ps := range enabledSet {
 		if ps.Manifest == nil {
@@ -1511,27 +1620,26 @@ func (ph *pluginHost) syncStaticContributions() {
 		}
 		for _, th := range ps.Manifest.Contributes.UIThemes {
 			key := "plugin-static:" + id + ":" + th.ID
-			if _, exists := ph.uiThemes[key]; !exists && ps.StageDir != "" {
-				if raw, err := os.ReadFile(filepath.Join(ps.StageDir, filepath.FromSlash(th.Path))); err == nil {
-					if parsed, _, err := parseIdeaUITheme(raw, th.Name); err == nil {
-						ph.uiThemes[key] = pluginUIThemeEntry{pluginID: id, id: key, theme: parsed}
-					}
-				}
+			if _, exists := ph.uiThemes[key]; !exists && ps.StageDir != "" && !ph.loadingStaticThemes["ui:"+key] {
+				ph.loadingStaticThemes["ui:"+key] = true
+				pendingUI = append(pendingUI, pendingUIThemeLoad{
+					pluginID: id,
+					key:      key,
+					name:     th.Name,
+					fullPath: filepath.Join(ps.StageDir, filepath.FromSlash(th.Path)),
+				})
 			}
 		}
 		for _, ic := range ps.Manifest.Contributes.FileIconThemes {
 			key := "plugin-static:" + id + ":" + ic.ID
-			if _, exists := ph.fileIconThemes[key]; !exists && ps.StageDir != "" {
-				fullPath := filepath.Join(ps.StageDir, filepath.FromSlash(ic.Path))
-				if raw, err := os.ReadFile(fullPath); err == nil {
-					if parsed, err := icons.ParseFileIconThemePackage(filepath.Base(fullPath), raw); err == nil && len(parsed) > 0 {
-						theme := parsed[0]
-						if ic.Name != "" {
-							theme.Name = ic.Name
-						}
-						ph.fileIconThemes[key] = pluginFileIconThemeEntry{pluginID: id, id: key, theme: theme}
-					}
-				}
+			if _, exists := ph.fileIconThemes[key]; !exists && ps.StageDir != "" && !ph.loadingStaticThemes["icon:"+key] {
+				ph.loadingStaticThemes["icon:"+key] = true
+				pendingIcons = append(pendingIcons, pendingIconThemeLoad{
+					pluginID: id,
+					key:      key,
+					name:     ic.Name,
+					fullPath: filepath.Join(ps.StageDir, filepath.FromSlash(ic.Path)),
+				})
 			}
 		}
 		for _, sp := range ps.Manifest.Contributes.SettingsSchema {
@@ -1563,6 +1671,66 @@ func (ph *pluginHost) syncStaticContributions() {
 				}
 			}
 		}
+	}
+	if len(pendingUI) > 0 || len(pendingIcons) > 0 {
+		mgr := ph.manager
+		cx := ph.w.cx
+		go func() {
+			var loadedUI []pluginUIThemeEntry
+			for _, req := range pendingUI {
+				if raw, err := os.ReadFile(req.fullPath); err == nil {
+					if parsed, _, err := parseIdeaUITheme(raw, req.name); err == nil {
+						loadedUI = append(loadedUI, pluginUIThemeEntry{pluginID: req.pluginID, id: req.key, theme: parsed})
+					}
+				}
+			}
+			var loadedIcons []pluginFileIconThemeEntry
+			for _, req := range pendingIcons {
+				if raw, err := os.ReadFile(req.fullPath); err == nil {
+					if parsed, err := icons.ParseFileIconThemePackage(filepath.Base(req.fullPath), raw); err == nil && len(parsed) > 0 {
+						theme := parsed[0]
+						if req.name != "" {
+							theme.Name = req.name
+						}
+						loadedIcons = append(loadedIcons, pluginFileIconThemeEntry{pluginID: req.pluginID, id: req.key, theme: theme})
+					}
+				}
+			}
+			if cx == nil || cx.Disposed() {
+				return
+			}
+			cx.Post(func() {
+				if ph.w.disposed || cx.Disposed() || ph.manager != mgr {
+					return
+				}
+				for _, req := range pendingUI {
+					delete(ph.loadingStaticThemes, "ui:"+req.key)
+				}
+				for _, req := range pendingIcons {
+					delete(ph.loadingStaticThemes, "icon:"+req.key)
+				}
+				changed := false
+				for _, entry := range loadedUI {
+					if ps, ok := mgr.Get(entry.pluginID); ok && ps.State.Enabled && ps.State.RevokedReason == "" {
+						if _, exists := ph.uiThemes[entry.id]; !exists {
+							ph.uiThemes[entry.id] = entry
+							changed = true
+						}
+					}
+				}
+				for _, entry := range loadedIcons {
+					if ps, ok := mgr.Get(entry.pluginID); ok && ps.State.Enabled && ps.State.RevokedReason == "" {
+						if _, exists := ph.fileIconThemes[entry.id]; !exists {
+							ph.fileIconThemes[entry.id] = entry
+							changed = true
+						}
+					}
+				}
+				if changed {
+					ph.bump()
+				}
+			})
+		}()
 	}
 	ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
 
@@ -1762,7 +1930,7 @@ func (w *workbench) invokePluginAction(actionID string) {
 		ev.ActiveFile = buf.path.Get()
 	}
 	payload, _ := json.Marshal(ev)
-	_, _ = act.cb.Invoke(payload)
+	_, _ = act.cb.InvokeOnce(payload, pluginEventReplyLimit)
 }
 
 func (w *workbench) togglePluginToolWindow(twID string) {

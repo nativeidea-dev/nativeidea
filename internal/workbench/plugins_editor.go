@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"container/list"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -616,7 +616,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 							return
 						}
 						data, _ := json.Marshal(pluginapi.ClipboardResponse{Text: text})
-						_, _ = cb.Invoke(data)
+						_, _ = cb.InvokeOnce(data, pluginEventReplyLimit)
 					})
 					return nil, nil
 				}
@@ -1091,7 +1091,7 @@ func (w *workbench) watchPluginGutterIcons(cx *core.Scope, b *buffer) func() []e
 								Payload:   marker.payload,
 							}
 							if data, err := json.Marshal(ev); err == nil {
-								_, _ = capturedSet.cb.Invoke(data)
+								_, _ = capturedSet.cb.InvokeOnce(data, pluginEventReplyLimit)
 							}
 						}
 					},
@@ -1292,9 +1292,19 @@ func (ph *pluginHost) triggerLanguageActivationForOpenEditors() {
 		collectWB(candidate)
 	}
 	slices.Sort(langs)
-	for _, lang := range langs {
-		_ = ph.manager.TriggerLanguage(context.Background(), lang)
+	if len(langs) == 0 {
+		return
 	}
+	mgr := ph.manager
+	bgCtx := ph.iconCtx
+	go func(langs []string) {
+		for _, lang := range langs {
+			if bgCtx != nil && bgCtx.Err() != nil {
+				return
+			}
+			_ = mgr.TriggerLanguage(plugins.WithOffEngine(bgCtx), lang)
+		}
+	}(langs)
 }
 
 func bufferDocID(b *buffer) string {
@@ -1687,7 +1697,7 @@ func (w *workbench) pluginEditorPrompt(cx *core.Scope, b *buffer) core.Node {
 						EventType: pluginapi.PromptEventCancel,
 						Value:     val,
 					})
-					_, _ = st.cb.Invoke(ev)
+					_, _ = st.cb.InvokeOnce(ev, pluginEventReplyLimit)
 				}
 			})
 			return core.View{
@@ -1761,7 +1771,7 @@ func (w *workbench) pluginEditorPrompt(cx *core.Scope, b *buffer) core.Node {
 								EventType: pluginapi.PromptEventSubmit,
 								Value:     val,
 							})
-							out, err := st.cb.Invoke(ev)
+							out, err := st.cb.InvokeOnce(ev, pluginEventReplyLimit)
 							if err != nil {
 								ed.promptError.Set(err.Error())
 								return
