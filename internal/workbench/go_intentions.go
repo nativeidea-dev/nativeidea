@@ -27,7 +27,7 @@ func (w *workbench) goIntentions() {
 	if tab == nil {
 		return
 	}
-	if tree != nil && w.usesUnifiedLSP(tree, tab) && (tab.disk == nil || !tab.disk.ReadOnly) {
+	if tree != nil && w.usesUnifiedLSP(tree, tab) && !tab.isReadOnly() {
 		if tree.tools != nil || len(w.matchingPluginCodeActionProviders(tab.fileType, nil)) > 0 {
 			w.lspIntentions(tree, tab)
 			return

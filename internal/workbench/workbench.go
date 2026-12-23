@@ -74,6 +74,7 @@ type buffer struct {
 	group                      *editorGroup
 	content                    *core.Holder
 	ref                        baseeditor.Ref
+	editorMounted              bool
 	scrollRef                  *core.Signal[*core.Ref]
 	caret                      *core.Signal[baseeditor.Position]
 	composing                  *core.Signal[bool]
@@ -420,6 +421,7 @@ type workbench struct {
 	lineJump                     *lineJump
 	actions                      actionCatalog
 	pendingActionArgs            json.RawMessage
+	actionExecDepth              int
 	keymap                       *core.Persisted[map[string]string]
 	recent                       *core.Persisted[[]string]
 	recentGroups                 *core.Persisted[[]recentProjectGroup]

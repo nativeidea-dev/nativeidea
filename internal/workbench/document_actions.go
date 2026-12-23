@@ -96,7 +96,7 @@ func (w *workbench) guardCloseDocuments(tabs []*buffer, keepOtherWindows bool, d
 			return
 		}
 		tr := locales.For(w.cx)
-		title := tr.UnsavedTitle(dirty[0].path.Get())
+		title := tr.UnsavedTitle(bufferDisplayTitle(dirty[0]))
 		if len(dirty) > 1 {
 			title = tr.UnsavedFilesTitle(strconv.Itoa(len(dirty)))
 		}
@@ -193,7 +193,7 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 	}
 	tree := w.project.Get()
 	limit, now := w.historyLimit.Get(), w.cx.WallTime()
-	recordHistory := tree != nil && !asCopy && filepath.IsLocal(b.path.Get())
+	recordHistory := tree != nil && !asCopy && b.virtualDoc == nil && filepath.IsLocal(b.path.Get())
 	if asCopy {
 		save = baseline.SaveCopy
 	} else if separator := b.lineSeparatorOverride; separator != "" {
@@ -203,7 +203,7 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 	} else if separator := w.effectiveCodeStyle().General.LineSeparator; separator != "" && separator != "Auto" {
 		save = func(text string) (*workspace.Document, error) { return baseline.SaveWithLineSeparator(text, separator) }
 	}
-	if tree != nil && tree.remote != nil && !asCopy {
+	if tree != nil && tree.remote != nil && !asCopy && b.virtualDoc == nil {
 		localSave := save
 		save = func(text string) (*workspace.Document, error) {
 			next, err := localSave(text)
@@ -253,7 +253,7 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 					if owner == nil || owner.owner.disposed {
 						owner = b
 					}
-					owner.ref.Edit([]editor.Edit{editorReplacement(text, formatted)})
+					_ = w.applyBufferEdits(owner, []editor.Edit{editorReplacement(text, formatted)})
 				}
 				path := next.Path
 				if filepath.IsAbs(b.path.Get()) {
@@ -263,7 +263,7 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 				b.endings.Set(next.LineEndings)
 				b.conflict.Set(false)
 				b.dirty.Set(b.text != next.Text)
-				if tree != nil && tree.remote == nil && w.project.Get() == tree {
+				if tree != nil && tree.remote == nil && b.virtualDoc == nil && w.project.Get() == tree {
 					w.checkJSDependenciesChanged(tree, next.Path)
 					switch strings.ToLower(filepath.Ext(next.Path)) {
 					case ".css", ".scss", ".sass", ".less", ".vue", ".svelte", ".html", ".tsx", ".jsx", ".ts", ".js":

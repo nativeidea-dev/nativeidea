@@ -638,7 +638,7 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 	var diskChanges []workspace.DocumentChange
 	if plan != nil {
 		for _, item := range plan.files {
-			if item.before.disk == nil {
+			if item.before.disk == nil || (item.before.tab != nil && item.before.tab.virtualDoc != nil) {
 				continue
 			}
 			change := workspace.DocumentChange{Before: item.before.disk}
@@ -712,15 +712,26 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 			modifiedPaths = append(modifiedPaths, filepath.ToSlash(name))
 			inverse := refactorFile{file: workspace.FileEdits{Path: name}, after: item.before.text}
 			if state := openNow[name]; state.tab != nil {
+				var edits []baseeditor.Edit
 				if len(item.file.Edits) == 0 {
-					state.tab.ref.Edit([]baseeditor.Edit{editorReplacement(state.text, item.after)})
+					edits = []baseeditor.Edit{editorReplacement(state.text, item.after)}
 				} else {
-					state.tab.ref.Edit(workbenchTextEdits(item.file.Edits))
+					edits = workbenchTextEdits(item.file.Edits)
 				}
-				if actual := state.tab.ref.Value(); actual != state.tab.text {
-					ph.w.editorChanged(state.tab, actual)
+				if err := ph.w.applyBufferEdits(state.tab, edits); err != nil {
+					return pluginapi.ApplyWorkspaceEditResponse{}, err
 				}
-				inverse.before = refactorSource{tab: state.tab, version: state.tab.version.GetUntracked(), disk: state.disk, text: item.after}
+				nextDisk := state.disk
+				if state.tab.virtualDoc != nil && state.tab.disk != nil {
+					saved, saveErr := state.tab.disk.Save(state.tab.text)
+					if saveErr != nil {
+						return pluginapi.ApplyWorkspaceEditResponse{}, saveErr
+					}
+					state.tab.disk = saved
+					state.tab.dirty.Set(state.tab.text != saved.Text)
+					nextDisk = saved
+				}
+				inverse.before = refactorSource{tab: state.tab, version: state.tab.version.GetUntracked(), disk: nextDisk, text: item.after}
 			} else {
 				inverse.before = refactorSource{disk: updatedDisks[name], text: item.after}
 			}

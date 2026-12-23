@@ -351,7 +351,11 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.goEditorDeclaration(b, request) }
 		}
 		focused := b.editorFocus
-		cx.Cleanup(func() { focused.Set(false) })
+		b.editorMounted = true
+		cx.Cleanup(func() {
+			b.editorMounted = false
+			focused.Set(false)
+		})
 		e.OnFocus = func() {
 			focused.Set(true)
 			if b.markdown != nil {

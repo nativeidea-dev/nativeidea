@@ -8,12 +8,14 @@ import (
 	"maps"
 	"mime"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
@@ -123,11 +125,17 @@ func (t *pluginTimerEntry) stopAndDrain() {
 	<-t.doneCh
 }
 
+const (
+	maxModalBodyDepth = 16
+	maxModalBodyNodes = 512
+)
+
 type pluginModalDialogState struct {
 	pluginID       string
 	id             string
 	width          int
 	buttons        []pluginapi.ModalDialogButton
+	scope          *core.Scope
 	title          *core.Signal[string]
 	message        *core.Signal[string]
 	fields         *core.Signal[[]pluginapi.SettingsField]
@@ -141,6 +149,14 @@ type pluginModalDialogState struct {
 	cb             *nativeext.Callback
 	settled        bool
 	gen            uint64
+}
+
+func (s *pluginModalDialogState) dispose() {
+	if s == nil || s.scope == nil {
+		return
+	}
+	s.scope.Dispose()
+	s.scope = nil
 }
 
 type pluginExtV1State struct {
@@ -180,9 +196,10 @@ type pluginExtV1State struct {
 	timerMu sync.Mutex
 	timers  map[string]*pluginTimerEntry
 
-	modalDialog   *core.Signal[*pluginModalDialogState]
-	modalNextGen  uint64
-	modalMountSeq uint64
+	modalDialog        *core.Signal[*pluginModalDialogState]
+	modalNextGen       uint64
+	modalMountSeq      uint64
+	modalFieldMountSeq uint64
 
 	// Test injection hooks for native OS file/save pickers (nil uses cx.*).
 	pickFilesHook       func(core.PickFilesOptions, func([]core.File, error))
@@ -251,8 +268,11 @@ func (s *pluginExtV1State) reset() {
 	if cur := s.modalDialog.GetUntracked(); cur != nil {
 		cur.settled = true
 		cur.cb = nil
+		s.modalDialog.Set(nil)
+		cur.dispose()
+	} else {
+		s.modalDialog.Set(nil)
 	}
-	s.modalDialog.Set(nil)
 	s.pickFilesHook = nil
 	s.pickDirectoriesHook = nil
 	s.chooseSaveHook = nil
@@ -746,6 +766,16 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			if payload.ID == "" || payload.Title == "" {
 				return nil, fmt.Errorf("modal dialog requires id and title")
 			}
+			if err := validateModalBodyNode(payload.Body, maxModalBodyDepth, maxModalBodyNodes); err != nil {
+				return nil, fmt.Errorf("invalid modal dialog body: %w", err)
+			}
+			if err := validateModalTabs(payload.Tabs); err != nil {
+				return nil, err
+			}
+			prev := ext.modalDialog.GetUntracked()
+			if prev != nil && !prev.settled && prev.pluginID != req.ExtensionID {
+				return nil, fmt.Errorf("another plugin modal dialog is already open")
+			}
 			if len(payload.Buttons) == 0 {
 				payload.Buttons = []pluginapi.ModalDialogButton{
 					{ID: "cancel", Label: "Cancel"},
@@ -790,6 +820,9 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			ext.modalNextGen++
 			gen := ext.modalNextGen
 			var state *pluginModalDialogState
+			// Note (NSGo nativeext v0.7.0): the host API does not expose host-initiated
+			// ReleaseHandle; Go-side settled/cb/scope cleanup prevents use-after-close
+			// immediately while the C-ABI handle slot releases on plugin release_handle or deactivation.
 			_, cb, err := sctx.BindHandle(func() {
 				if state != nil && state.gen == gen {
 					state.settled = true
@@ -797,35 +830,56 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 					if cur := ext.modalDialog.GetUntracked(); cur == state {
 						ext.modalDialog.Set(nil)
 					}
+					state.dispose()
 				}
 			})
 			if err != nil {
 				return nil, err
 			}
-			if prev := ext.modalDialog.GetUntracked(); prev != nil {
+			var prevCancelCB *nativeext.Callback
+			var prevCancelID string
+			var prevCancelVals map[string]any
+			if prev != nil && !prev.settled && prev.pluginID == req.ExtensionID {
+				prevCancelCB = prev.cb
+				prevCancelID = prev.id
+				prevCancelVals = maps.Clone(prev.values.GetUntracked())
 				prev.settled = true
 				prev.cb = nil
 			}
-			cx := ph.w.cx
+			dialogScope := ph.w.cx.Child()
 			state = &pluginModalDialogState{
 				pluginID:       req.ExtensionID,
 				id:             payload.ID,
 				width:          payload.Width,
 				buttons:        slices.Clone(payload.Buttons),
-				title:          core.NewSignal(cx, payload.Title),
-				message:        core.NewSignal(cx, payload.Message),
-				fields:         core.NewSignalFunc(cx, slices.Clone(payload.Fields), nil),
-				tabs:           core.NewSignalFunc(cx, slices.Clone(payload.Tabs), nil),
-				activeTab:      core.NewSignal(cx, initialTabID),
-				body:           core.NewSignalFunc(cx, initBody, nil),
-				statusBanner:   core.NewSignalFunc(cx, initBanner, nil),
-				values:         core.NewSignalFunc(cx, initVals, nil),
-				fieldDisabled:  core.NewSignalFunc(cx, make(map[string]bool), nil),
-				buttonDisabled: core.NewSignalFunc(cx, initBtnDisabled, nil),
+				scope:          dialogScope,
+				title:          core.NewSignal(dialogScope, payload.Title),
+				message:        core.NewSignal(dialogScope, payload.Message),
+				fields:         core.NewSignalFunc(dialogScope, slices.Clone(payload.Fields), nil),
+				tabs:           core.NewSignalFunc(dialogScope, slices.Clone(payload.Tabs), nil),
+				activeTab:      core.NewSignal(dialogScope, initialTabID),
+				body:           core.NewSignalFunc(dialogScope, initBody, nil),
+				statusBanner:   core.NewSignalFunc(dialogScope, initBanner, nil),
+				values:         core.NewSignalFunc(dialogScope, initVals, nil),
+				fieldDisabled:  core.NewSignalFunc(dialogScope, make(map[string]bool), nil),
+				buttonDisabled: core.NewSignalFunc(dialogScope, initBtnDisabled, nil),
 				cb:             cb,
 				gen:            gen,
 			}
 			ext.modalDialog.Set(state)
+			if prev != nil {
+				prev.dispose()
+			}
+			if prevCancelCB != nil {
+				res := pluginapi.ModalDialogResult{
+					DialogID:  prevCancelID,
+					ButtonID:  "",
+					Cancelled: true,
+					Values:    prevCancelVals,
+				}
+				data, _ := json.Marshal(res)
+				_, _ = prevCancelCB.InvokeOnce(data, pluginEventReplyLimit)
+			}
 			return nil, nil
 		})
 
@@ -834,6 +888,14 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			var payload pluginapi.UpdateModalDialogRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, fmt.Errorf("invalid updateModalDialog payload: %w", err)
+			}
+			if err := validateModalBodyNode(payload.Body, maxModalBodyDepth, maxModalBodyNodes); err != nil {
+				return nil, fmt.Errorf("invalid modal dialog body: %w", err)
+			}
+			if len(payload.Tabs) > 0 {
+				if err := validateModalTabs(payload.Tabs); err != nil {
+					return nil, err
+				}
 			}
 			dialogID := strings.TrimSpace(payload.ID)
 			state := ext.modalDialog.GetUntracked()
@@ -933,10 +995,12 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			if state == nil || state.settled || state.pluginID != req.ExtensionID || state.id != dialogID {
 				return nil, nativeext.ErrNotFound
 			}
-			// Close silently and detach handle WITHOUT emitting a Cancelled: true callback.
+			// Close silently and detach callback/scope WITHOUT emitting a Cancelled: true callback.
+			// Note (NSGo nativeext v0.7.0): C-ABI handle slot releases on plugin release_handle or deactivation.
 			state.settled = true
 			state.cb = nil
 			ext.modalDialog.Set(nil)
+			state.dispose()
 			return nil, nil
 		})
 
@@ -951,8 +1015,22 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			if !req.HasCallback {
 				return nil, fmt.Errorf("pickFiles requires a callback")
 			}
+			if strings.ContainsRune(payload.StartDir, '\x00') {
+				return nil, fmt.Errorf("invalid pickFiles startDir: contains NUL byte")
+			}
+			var types []string
+			var typesName string
+			if !payload.Directories {
+				var err error
+				types, typesName, err = convertPluginFileDialogFilters(payload.Filters)
+				if err != nil {
+					return nil, err
+				}
+			}
 			active := true
 			var cb *nativeext.Callback
+			// Note (NSGo nativeext v0.7.0): Go-side active/cb guard prevents use-after-close
+			// immediately; C-ABI handle slot releases on plugin release_handle or deactivation.
 			_, boundCB, err := sctx.BindHandle(func() {
 				active = false
 				cb = nil
@@ -970,7 +1048,7 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			}
 
 			deliver := func(res pluginapi.PickFilesResult) {
-				if !active || ph.w.disposed || cb == nil {
+				if !active || ph.w.disposed || ph.w.cx == nil || ph.w.cx.Disposed() || cb == nil {
 					return
 				}
 				active = false
@@ -1011,7 +1089,6 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 				return nil, nil
 			}
 
-			types, typesName := convertPluginFileDialogFilters(payload.Filters)
 			fileOpts := core.PickFilesOptions{
 				Title:     strings.TrimSpace(payload.Title),
 				Multiple:  payload.Multiple,
@@ -1055,8 +1132,17 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 			if !req.HasCallback {
 				return nil, fmt.Errorf("chooseSaveDestination requires a callback")
 			}
+			if strings.ContainsRune(payload.StartDir, '\x00') {
+				return nil, fmt.Errorf("invalid chooseSaveDestination startDir: contains NUL byte")
+			}
+			types, _, err := convertPluginFileDialogFilters(payload.Filters)
+			if err != nil {
+				return nil, err
+			}
 			active := true
 			var cb *nativeext.Callback
+			// Note (NSGo nativeext v0.7.0): Go-side active/cb guard prevents use-after-close
+			// immediately; C-ABI handle slot releases on plugin release_handle or deactivation.
 			_, boundCB, err := sctx.BindHandle(func() {
 				active = false
 				cb = nil
@@ -1076,13 +1162,13 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 				Name:  strings.TrimSpace(payload.DefaultName),
 				Start: startDir,
 			}
-			if types, _ := convertPluginFileDialogFilters(payload.Filters); len(types) > 0 {
+			if len(types) > 0 {
 				if extMIME := mime.TypeByExtension(types[0]); extMIME != "" {
 					saveOpts.MIME = extMIME
 				}
 			}
 			done := func(destPath string, saveErr error) {
-				if !active || ph.w.disposed || cb == nil {
+				if !active || ph.w.disposed || ph.w.cx == nil || ph.w.cx.Disposed() || cb == nil {
 					return
 				}
 				active = false
@@ -2183,9 +2269,69 @@ func (w *workbench) applyPluginCodeAction(tree *projectTree, tab *buffer, item r
 	}()
 }
 
-func convertPluginFileDialogFilters(filters []pluginapi.FileDialogFilter) (types []string, typesName string) {
+func validateModalBodyNode(node *pluginapi.ViewNode, maxDepth, maxNodes int) error {
+	if node == nil {
+		return nil
+	}
+	if maxDepth <= 0 {
+		maxDepth = maxModalBodyDepth
+	}
+	if maxNodes <= 0 {
+		maxNodes = maxModalBodyNodes
+	}
+	count := 0
+	var walk func(n *pluginapi.ViewNode, depth int) error
+	walk = func(n *pluginapi.ViewNode, depth int) error {
+		if depth > maxDepth {
+			return fmt.Errorf("modal body exceeds maximum nesting depth %d", maxDepth)
+		}
+		count++
+		if count > maxNodes {
+			return fmt.Errorf("modal body exceeds maximum node count %d", maxNodes)
+		}
+		for i := range n.Children {
+			if err := walk(&n.Children[i], depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return walk(node, 1)
+}
+
+func validateModalTabs(tabs []pluginapi.ModalDialogTab) error {
+	if len(tabs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(tabs))
+	for i := range tabs {
+		id := strings.TrimSpace(tabs[i].ID)
+		if id == "" {
+			return fmt.Errorf("modal dialog tab %d requires non-empty id", i)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("modal dialog has duplicate tab id %q", id)
+		}
+		seen[id] = struct{}{}
+		tabs[i].ID = id
+		if err := validateModalBodyNode(tabs[i].Body, maxModalBodyDepth, maxModalBodyNodes); err != nil {
+			return fmt.Errorf("modal dialog tab %q: %w", id, err)
+		}
+	}
+	return nil
+}
+
+func equalSettingsFieldList(a, b []pluginapi.SettingsField) bool {
+	return reflect.DeepEqual(a, b)
+}
+
+func equalViewNodePtr(a, b *pluginapi.ViewNode) bool {
+	return reflect.DeepEqual(a, b)
+}
+
+func convertPluginFileDialogFilters(filters []pluginapi.FileDialogFilter) (types []string, typesName string, err error) {
 	if len(filters) == 0 {
-		return nil, ""
+		return nil, "", nil
 	}
 	var names []string
 	seen := make(map[string]struct{})
@@ -2194,9 +2340,18 @@ func convertPluginFileDialogFilters(filters []pluginapi.FileDialogFilter) (types
 			names = append(names, n)
 		}
 		for _, rawExt := range f.Extensions {
-			ext := strings.TrimPrefix(strings.TrimSpace(rawExt), ".")
-			if ext == "" || ext == "*" {
+			trimmed := strings.TrimSpace(rawExt)
+			if trimmed == "" || trimmed == "*" || trimmed == "*.*" {
 				continue
+			}
+			ext := strings.TrimPrefix(strings.TrimPrefix(trimmed, "*."), ".")
+			if ext == "" || strings.HasPrefix(ext, ".") || strings.HasSuffix(ext, ".") || strings.Contains(ext, "..") {
+				return nil, "", fmt.Errorf("invalid file dialog filter extension %q", rawExt)
+			}
+			for _, r := range ext {
+				if r == '/' || r == '\\' || r == '*' || r == '?' || r == ':' || r == '<' || r == '>' || r == '|' || r == '"' || r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+					return nil, "", fmt.Errorf("invalid file dialog filter extension %q", rawExt)
+				}
 			}
 			dotted := "." + ext
 			key := strings.ToLower(dotted)
@@ -2210,7 +2365,7 @@ func convertPluginFileDialogFilters(filters []pluginapi.FileDialogFilter) (types
 	if len(names) > 0 {
 		typesName = strings.Join(names, ", ")
 	}
-	return types, typesName
+	return types, typesName, nil
 }
 
 // pluginModalDialogOverlay renders any active modal popup dialog opened via nativeidea.ui.v1.showModalDialog.
@@ -2231,18 +2386,20 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 			if state.settled {
 				return
 			}
+			vals := maps.Clone(state.values.GetUntracked())
 			state.settled = true
 			if w.plugins.ext.modalDialog.GetUntracked() == state {
 				w.plugins.ext.modalDialog.Set(nil)
 			}
 			cb := state.cb
 			state.cb = nil
+			state.dispose()
 			if cb != nil {
 				res := pluginapi.ModalDialogResult{
 					DialogID:  state.id,
 					ButtonID:  "",
 					Cancelled: true,
-					Values:    maps.Clone(state.values.GetUntracked()),
+					Values:    vals,
 				}
 				data, _ := json.Marshal(res)
 				_, _ = cb.InvokeOnce(data, pluginEventReplyLimit)
@@ -2266,18 +2423,20 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 				}
 				return
 			}
+			vals := maps.Clone(state.values.GetUntracked())
 			state.settled = true
 			if w.plugins.ext.modalDialog.GetUntracked() == state {
 				w.plugins.ext.modalDialog.Set(nil)
 			}
 			cb := state.cb
 			state.cb = nil
+			state.dispose()
 			if cb != nil {
 				res := pluginapi.ModalDialogResult{
 					DialogID:  state.id,
 					ButtonID:  b.ID,
 					Cancelled: b.ID == "cancel",
-					Values:    maps.Clone(state.values.GetUntracked()),
+					Values:    vals,
 				}
 				data, _ := json.Marshal(res)
 				_, _ = cb.InvokeOnce(data, pluginEventReplyLimit)
@@ -2285,6 +2444,7 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 		}
 
 		renderField := func(cx *core.Scope, f pluginapi.SettingsField) core.Node {
+			w.plugins.ext.modalFieldMountSeq++
 			field := f
 			key := field.Key
 			readVal := func() any {
@@ -2379,14 +2539,15 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 			},
 		}
 
-		// Tabbed form dialog: native NSGo tab bar + persistent panels toggled via DisplayNone/DisplayFlex
-		// so field values and controls survive tab switches without remounting or losing focus.
+		// Tabbed form dialog: native NSGo tab bar + persistent panels toggled via DisplayNone/DisplayFlex.
+		// Fields and read-only Body are rendered in separate reactive containers so updating StatusBanner,
+		// Title, or Body never remounts form inputs or breaks focus/IME composition.
 		bodyChildren = append(bodyChildren, core.Show{
 			When: func() bool { return len(state.tabs.Get()) > 0 },
 			Then: func(cx *core.Scope) core.Node {
 				tabBar := ui.Tabs[string]{
-					TestID: "plugin-modal.tabs",
-					Label:  state.title.GetUntracked(),
+					TestID:    "plugin-modal.tabs",
+					LabelFunc: state.title.Get,
 					OptionsFunc: func() []ui.Option[string] {
 						tabs := state.tabs.Get()
 						opts := make([]ui.Option[string], 0, len(tabs))
@@ -2405,6 +2566,34 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 				panels := core.Each(state.tabs.Get, func(t pluginapi.ModalDialogTab) string { return t.ID },
 					func(cx *core.Scope, tab func() pluginapi.ModalDialogTab, _ func() int) core.Node {
 						tabID := tab().ID
+						tabFields := core.NewMemoFunc(cx, func() []pluginapi.SettingsField {
+							return tab().Fields
+						}, equalSettingsFieldList)
+						tabBody := core.NewMemoFunc(cx, func() *pluginapi.ViewNode {
+							return tab().Body
+						}, equalViewNodePtr)
+						fieldsNode := core.View{
+							Style: core.Style{Gap: 10},
+							Children: []core.Node{
+								core.Each(tabFields.Get, func(f pluginapi.SettingsField) string {
+									return f.Key + ":" + strings.ToLower(strings.TrimSpace(f.Type))
+								}, func(cx *core.Scope, fieldSig func() pluginapi.SettingsField, _ func() int) core.Node {
+									return renderField(cx, fieldSig())
+								}),
+							},
+						}
+						bodyNode := core.Show{
+							When: func() bool { return tabBody.Get() != nil },
+							Then: func(cx *core.Scope) core.Node {
+								return core.Dynamic(func(cx *core.Scope) core.Node {
+									node := tabBody.Get()
+									if node == nil {
+										return nil
+									}
+									return w.renderPluginModalReadOnlyNode(cx, "plugin-modal.tab."+tabID+".body", *node)
+								})
+							},
+						}
 						return core.View{
 							TestID: "plugin-modal.tab-panel." + tabID,
 							Style:  core.Style{Gap: 10},
@@ -2414,19 +2603,7 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 								}
 								return core.Style{Display: core.DisplayFlex}
 							},
-							Children: []core.Node{
-								core.Dynamic(func(cx *core.Scope) core.Node {
-									curTab := tab()
-									nodes := make([]core.Node, 0, len(curTab.Fields)+1)
-									for _, f := range curTab.Fields {
-										nodes = append(nodes, renderField(cx, f))
-									}
-									if curTab.Body != nil {
-										nodes = append(nodes, w.renderPluginModalReadOnlyNode(cx, "plugin-modal.tab."+tabID+".body", *curTab.Body))
-									}
-									return core.View{Style: core.Style{Gap: 10}, Children: nodes}
-								}),
-							},
+							Children: []core.Node{fieldsNode, bodyNode},
 						}
 					})
 				return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{tabBar, panels}}
@@ -2434,9 +2611,11 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 		})
 
 		// Non-tabbed fields (if declared on the top-level request).
-		for _, field := range state.fields.GetUntracked() {
-			bodyChildren = append(bodyChildren, renderField(cx, field))
-		}
+		bodyChildren = append(bodyChildren, core.Each(state.fields.Get, func(f pluginapi.SettingsField) string {
+			return f.Key + ":" + strings.ToLower(strings.TrimSpace(f.Type))
+		}, func(cx *core.Scope, fieldSig func() pluginapi.SettingsField, _ func() int) core.Node {
+			return renderField(cx, fieldSig())
+		}))
 
 		// Optional dialog-level read-only Body.
 		bodyChildren = append(bodyChildren, core.Show{
@@ -2482,7 +2661,7 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 
 		dialog := centeredDialog(cx, width)
 		dialog.TestID = "plugin-modal." + state.id
-		dialog.Label = state.title.GetUntracked()
+		dialog.LabelFunc = state.title.Get
 		dialog.Open = func() bool { return w.plugins.ext.modalDialog.Get() == state }
 		dialog.OnOpenChange = func(open bool, reason base.Reason) {
 			if !open && reason != base.ReasonSelect {
@@ -2511,8 +2690,17 @@ func (w *workbench) pluginModalDialogOverlay(cx *core.Scope) core.Node {
 }
 
 // renderPluginModalReadOnlyNode renders strictly read-only declarative nodes
-// allowed in ShowModalDialogRequest.Body and ModalDialogTab.Body.
+// allowed in ShowModalDialogRequest.Body and ModalDialogTab.Body with bounded depth and node count.
 func (w *workbench) renderPluginModalReadOnlyNode(cx *core.Scope, prefix string, node pluginapi.ViewNode) core.Node {
+	budget := maxModalBodyNodes
+	return w.renderPluginModalReadOnlyNodeBounded(cx, prefix, node, 1, &budget)
+}
+
+func (w *workbench) renderPluginModalReadOnlyNodeBounded(cx *core.Scope, prefix string, node pluginapi.ViewNode, depth int, remaining *int) core.Node {
+	if depth > maxModalBodyDepth || remaining == nil || *remaining <= 0 {
+		return core.Group{}
+	}
+	*remaining--
 	testID := ""
 	if node.ID != "" {
 		testID = prefix + "." + node.ID
@@ -2521,14 +2709,20 @@ func (w *workbench) renderPluginModalReadOnlyNode(cx *core.Scope, prefix string,
 	case "", pluginapi.NodeColumn:
 		children := make([]core.Node, 0, len(node.Children))
 		for _, ch := range node.Children {
-			children = append(children, w.renderPluginModalReadOnlyNode(cx, prefix, ch))
+			if *remaining <= 0 {
+				break
+			}
+			children = append(children, w.renderPluginModalReadOnlyNodeBounded(cx, prefix, ch, depth+1, remaining))
 		}
 		return core.View{TestID: testID, Style: core.Style{Gap: 6}, Children: children}
 
 	case pluginapi.NodeRow:
 		children := make([]core.Node, 0, len(node.Children))
 		for _, ch := range node.Children {
-			children = append(children, w.renderPluginModalReadOnlyNode(cx, prefix, ch))
+			if *remaining <= 0 {
+				break
+			}
+			children = append(children, w.renderPluginModalReadOnlyNodeBounded(cx, prefix, ch, depth+1, remaining))
 		}
 		return core.View{TestID: testID, Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, AlignItems: core.AlignCenter}), Children: children}
 

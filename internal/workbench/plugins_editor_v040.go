@@ -9,18 +9,26 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/nsgo-dev/nsgo/base"
+	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nativeext"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+	"github.com/nativeidea-dev/nativeidea/internal/filetypes"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
-const pluginVirtualDocPrefix = "virtual:"
+const (
+	pluginVirtualDocPrefix   = "virtual:"
+	maxPluginActionArgsBytes = 256 << 10
+)
 
 type pluginVirtualDocument struct {
 	pluginID    string
@@ -29,15 +37,38 @@ type pluginVirtualDocument struct {
 	languageID  string
 	persistPath string
 	readOnly    bool
+	scope       *core.Scope
 	title       *core.Signal[string]
+	titleText   string
 	doc         *document
 	gen         uint64
 }
 
+func (v *pluginVirtualDocument) dispose() {
+	if v == nil {
+		return
+	}
+	if v.scope != nil && !v.scope.Disposed() {
+		v.scope.Dispose()
+	}
+	v.scope = nil
+}
+
+func (v *pluginVirtualDocument) currentTitle() string {
+	if v == nil {
+		return ""
+	}
+	if v.scope != nil && !v.scope.Disposed() && v.title != nil {
+		return v.title.GetUntracked()
+	}
+	return v.titleText
+}
+
 type resolvedEditorToolbarItem struct {
-	item pluginapi.ViewToolbarItem
-	svg  *core.SVG
-	icon icons.Name
+	stableKey string
+	item      pluginapi.ViewToolbarItem
+	svg       *core.SVG
+	icon      icons.Name
 }
 
 type pluginEditorToolbar struct {
@@ -46,9 +77,21 @@ type pluginEditorToolbar struct {
 	documentID string
 	languageID string
 	glob       string
+	scope      *core.Scope
+	itemsSig   *core.Signal[[]resolvedEditorToolbarItem]
 	items      []resolvedEditorToolbarItem
 	cb         *nativeext.Callback
 	gen        uint64
+}
+
+func (tb *pluginEditorToolbar) dispose() {
+	if tb == nil {
+		return
+	}
+	if tb.scope != nil && !tb.scope.Disposed() {
+		tb.scope.Dispose()
+	}
+	tb.scope = nil
 }
 
 func pluginVirtualDocumentID(pluginID, id string) string {
@@ -69,32 +112,226 @@ func bufferPluginPath(b *buffer) string {
 	return bufferDocID(b)
 }
 
+func bufferDisplayTitle(b *buffer) string {
+	if b == nil {
+		return ""
+	}
+	if b.virtualDoc != nil {
+		if t := strings.TrimSpace(b.virtualDoc.currentTitle()); t != "" {
+			return t
+		}
+		if b.virtualDoc.id != "" {
+			return b.virtualDoc.id
+		}
+	}
+	return b.path.GetUntracked()
+}
+
+func untitledSaveFileName(b *buffer) string {
+	if b == nil {
+		return "untitled.txt"
+	}
+	if b.virtualDoc != nil {
+		name := strings.TrimSpace(b.virtualDoc.currentTitle())
+		if name == "" {
+			name = strings.TrimSpace(b.virtualDoc.id)
+		}
+		if name == "" {
+			name = "untitled"
+		}
+		// Strip any path separators from virtual doc title.
+		name = strings.ReplaceAll(name, "/", "_")
+		name = strings.ReplaceAll(name, "\\", "_")
+		if filepath.Ext(name) != "" {
+			return name
+		}
+		if ext := defaultExtensionForLanguage(b.fileType); ext != "" {
+			return name + "." + ext
+		}
+		return name + ".txt"
+	}
+	path := b.path.Get()
+	if filepath.Ext(path) != "" {
+		return path
+	}
+	return path + ".txt"
+}
+
+func defaultExtensionForLanguage(langID string) string {
+	id := strings.ToLower(strings.TrimSpace(langID))
+	if id == "" {
+		return ""
+	}
+	if lang := filetypes.ByID(id); lang.ID != "" {
+		if sample := lang.SampleName(); sample != "" {
+			if ext := strings.TrimPrefix(filepath.Ext(sample), "."); ext != "" {
+				return ext
+			}
+		}
+	}
+	for _, sc := range scratchLanguages {
+		if strings.EqualFold(sc.extension, id) || strings.EqualFold(sc.name, id) {
+			return sc.extension
+		}
+	}
+	return ""
+}
+
+// isEditorMounted reports whether b's underlying NSGo baseeditor.Ref is
+// actively mounted in the view tree. Background tabs that have never been
+// focused have an unbound Ref (LineCount == 0), where calling b.ref.Edit or
+// b.ref.Value would silently discard edits or return "".
+func (b *buffer) isEditorMounted() bool {
+	return b != nil && b.editorMounted && b.ref.LineCount() > 0
+}
+
+func utf8OffsetToUTF16(text string, utf8Off int) int {
+	if utf8Off <= 0 {
+		return 0
+	}
+	if utf8Off > len(text) {
+		utf8Off = len(text)
+	}
+	n := 0
+	for _, r := range text[:utf8Off] {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// applyBufferEdits applies editor edits safely whether b's NSGo editor widget
+// is currently mounted or sitting unmounted in a background tab.
+func (w *workbench) applyBufferEdits(b *buffer, edits []baseeditor.Edit) error {
+	if b == nil || len(edits) == 0 {
+		return nil
+	}
+	if b.isReadOnly() {
+		return fmt.Errorf("document is read-only")
+	}
+	if b.isEditorMounted() {
+		b.ref.Edit(edits)
+		if actual := b.ref.Value(); actual != b.text {
+			w.editorChanged(b, actual)
+		}
+		return nil
+	}
+	wsEdits := make([]workspace.TextEdit, 0, len(edits))
+	for _, ed := range edits {
+		wsEdits = append(wsEdits, workspace.TextEdit{
+			Start: workspace.Position{Line: ed.Range.Start.Line, Column: ed.Range.Start.Column},
+			End:   workspace.Position{Line: ed.Range.End.Line, Column: ed.Range.End.Column},
+			Text:  ed.Text,
+		})
+	}
+	nextText, err := workspace.ApplyTextEdits(b.text, wsEdits)
+	if err != nil {
+		return err
+	}
+	if nextText != b.text {
+		w.editorChanged(b, nextText)
+		b.reload.Update(func(n uint64) uint64 { return n + 1 })
+	}
+	return nil
+}
+
+// setBufferSelections updates the buffer's caret and selections whether the
+// underlying editor widget is mounted or still unmounted in a background tab.
+func (w *workbench) setBufferSelections(b *buffer, sels []baseeditor.Selection) {
+	if b == nil || len(sels) == 0 {
+		return
+	}
+	head := sels[len(sels)-1].Head
+	if b.caret != nil {
+		b.caret.Set(head)
+	}
+	if b.isEditorMounted() {
+		b.ref.SetSelections(sels)
+		return
+	}
+	if b.initialView == nil {
+		b.initialView = &editorViewState{}
+	}
+	b.initialView.Selections = slices.Clone(sels)
+}
+
+// isPluginExecutableAction enforces a strict allowlist when a plugin calls
+// nativeidea.editor.v1.executeAction: plugin-owned actions and plugin tool
+// window toggles are always permitted, while built-in actions are restricted
+// to safe editor, navigation, search, view, refactor, and non-destructive file
+// actions (blocking privileged actions such as app exit, trust changes, project
+// deletion, plugin management, terminal/run/debug execution, and git mutations).
+func (ph *pluginHost) isPluginExecutableAction(id string) bool {
+	if ph == nil || id == "" {
+		return false
+	}
+	if _, live := ph.liveActions[id]; live {
+		return true
+	}
+	if strings.HasPrefix(id, pluginActionPrefix) {
+		return true
+	}
+	if ph.manager != nil {
+		for _, ps := range ph.manager.List() {
+			if !ps.State.Enabled || ps.State.RevokedReason != "" || ps.State.PendingAction == plugins.PendingRemove || ps.Manifest == nil {
+				continue
+			}
+			for _, a := range ps.Manifest.Contributes.Actions {
+				if a.ID == id {
+					return true
+				}
+			}
+		}
+	}
+	switch id {
+	case "file.save", "file.saveAll", "file.newScratchFile", "file.reload", "document.save", "document.reload":
+		return true
+	}
+	for _, prefix := range []string{
+		"navigate.",
+		"find.",
+		"code.",
+		"edit.",
+		"editor.",
+		"refactor.",
+		"view.",
+		"toolwindow.",
+		"appearance.",
+	} {
+		if strings.HasPrefix(id, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (ph *pluginHost) pluginDataDir(pluginID string) string {
 	if ph == nil {
 		return ""
 	}
 	if ph.manager != nil {
-		if dir := ph.manager.PluginDataDir(pluginID); dir != "" {
+		if dir, err := ph.manager.DataDir(pluginID); err == nil && dir != "" {
 			return dir
 		}
 	}
-	id := strings.TrimSpace(pluginID)
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\:`+"\x00") || strings.Contains(id, "..") {
+	seg, err := plugins.SanitizePluginDirID(pluginID)
+	if err != nil || seg == "" {
 		return ""
 	}
 	if ph.w != nil && ph.w.cx != nil {
 		if dataDir := ph.w.cx.DataDir(); dataDir != "" {
-			return filepath.Join(dataDir, "plugins", "data", id)
+			return filepath.Join(dataDir, "plugin-data", seg)
 		}
 	}
 	return ""
 }
 
 // resolveConfinedVirtualPersistPath validates that rawPath is strictly confined
-// inside either the plugin's data_dir or the host's scratch directory.
-// Relative paths are rooted inside dataDir. Any "..", drive/absolute escape,
-// or symlink component (directory or file) is rejected using os.Root.
-func resolveConfinedVirtualPersistPath(dataDir, scratchDir, rawPath string) (rootDir, relPath, absPath string, err error) {
+// inside the calling plugin's own data_dir (per SDK v0.4.0 contract).
+// Relative paths are rooted inside dataDir; absolute paths must resolve inside
+// dataDir. Any "..", drive/absolute escape, or symlink component (including
+// dataDir itself or any intermediate directory/file) is rejected via os.Lstat
+// and os.Root.
+func resolveConfinedVirtualPersistPath(dataDir, rawPath string) (rootDir, relPath, absPath string, err error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return "", "", "", fmt.Errorf("persist_path is empty")
@@ -102,44 +339,44 @@ func resolveConfinedVirtualPersistPath(dataDir, scratchDir, rawPath string) (roo
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrInvalid}
 	}
-
-	tryUnderRoot := func(baseDir, candidate string) (string, string, bool, error) {
-		if strings.TrimSpace(baseDir) == "" {
-			return "", "", false, nil
-		}
-		cleanBase := filepath.Clean(baseDir)
-		if rel, relErr := filepath.Rel(cleanBase, candidate); relErr == nil && rel != "." && filepath.IsLocal(rel) && fs.ValidPath(filepath.ToSlash(rel)) {
-			return cleanBase, filepath.ToSlash(rel), true, nil
-		}
-		if evalBase, evalErr := filepath.EvalSymlinks(cleanBase); evalErr == nil {
-			evalBase = filepath.Clean(evalBase)
-			if rel, relErr := filepath.Rel(evalBase, candidate); relErr == nil && rel != "." && filepath.IsLocal(rel) && fs.ValidPath(filepath.ToSlash(rel)) {
-				return evalBase, filepath.ToSlash(rel), true, nil
-			}
-		}
-		return "", "", false, nil
+	cleanDataDir := filepath.Clean(strings.TrimSpace(dataDir))
+	if cleanDataDir == "" || cleanDataDir == "." {
+		return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrPermission}
 	}
 
-	var chosenRoot string
-	var chosenRel string
-
-	if filepath.IsAbs(trimmed) || (len(trimmed) >= 2 && trimmed[1] == ':') || strings.HasPrefix(trimmed, `\\`) {
-		cleanAbs := filepath.Clean(trimmed)
-		if r, rel, ok, e := tryUnderRoot(dataDir, cleanAbs); e != nil {
-			return "", "", "", e
-		} else if ok {
-			chosenRoot, chosenRel = r, rel
-		} else if r, rel, ok, e := tryUnderRoot(scratchDir, cleanAbs); e != nil {
-			return "", "", "", e
-		} else if ok {
-			chosenRoot, chosenRel = r, rel
-		} else {
+	// Verify dataDir itself is not a symlink (creating it only if absent).
+	if info, lerr := os.Lstat(cleanDataDir); lerr == nil {
+		if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+			return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrPermission}
+		}
+	} else if errors.Is(lerr, fs.ErrNotExist) {
+		if mkErr := os.MkdirAll(cleanDataDir, 0o700); mkErr != nil {
+			return "", "", "", mkErr
+		}
+		if info, lerr2 := os.Lstat(cleanDataDir); lerr2 != nil || info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 			return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrPermission}
 		}
 	} else {
-		if strings.TrimSpace(dataDir) == "" {
+		return "", "", "", lerr
+	}
+
+	var chosenRel string
+	if filepath.IsAbs(trimmed) || (len(trimmed) >= 2 && trimmed[1] == ':') || strings.HasPrefix(trimmed, `\\`) {
+		cleanAbs := filepath.Clean(trimmed)
+		if rel, relErr := filepath.Rel(cleanDataDir, cleanAbs); relErr == nil && rel != "." && filepath.IsLocal(rel) && fs.ValidPath(filepath.ToSlash(rel)) {
+			chosenRel = filepath.ToSlash(rel)
+		} else if canonBase, evalErr := filepath.EvalSymlinks(cleanDataDir); evalErr == nil {
+			// Allow OS-level system mount aliases on the root prefix (e.g. macOS /var -> /private/var)
+			// only after confirming cleanDataDir itself is not a symlink via os.Lstat above.
+			canonBase = filepath.Clean(canonBase)
+			if rel, relErr := filepath.Rel(canonBase, cleanAbs); relErr == nil && rel != "." && filepath.IsLocal(rel) && fs.ValidPath(filepath.ToSlash(rel)) {
+				chosenRel = filepath.ToSlash(rel)
+			}
+		}
+		if chosenRel == "" {
 			return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrPermission}
 		}
+	} else {
 		slashed := strings.ReplaceAll(trimmed, "\\", "/")
 		if strings.HasPrefix(slashed, "/") {
 			return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrPermission}
@@ -155,18 +392,10 @@ func resolveConfinedVirtualPersistPath(dataDir, scratchDir, rawPath string) (roo
 		if cleanSlash == "" || cleanSlash == "." || !filepath.IsLocal(cleanLocal) || !fs.ValidPath(cleanSlash) {
 			return "", "", "", &fs.PathError{Op: "persist", Path: rawPath, Err: fs.ErrInvalid}
 		}
-		chosenRoot = filepath.Clean(dataDir)
 		chosenRel = cleanSlash
 	}
 
-	if err := os.MkdirAll(chosenRoot, 0o700); err != nil {
-		return "", "", "", err
-	}
-	if canon, evalErr := filepath.EvalSymlinks(chosenRoot); evalErr == nil {
-		chosenRoot = filepath.Clean(canon)
-	}
-
-	root, err := os.OpenRoot(chosenRoot)
+	root, err := os.OpenRoot(cleanDataDir)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -193,15 +422,17 @@ func resolveConfinedVirtualPersistPath(dataDir, scratchDir, rawPath string) (roo
 		}
 	}
 
-	return chosenRoot, chosenRel, filepath.Join(chosenRoot, filepath.FromSlash(chosenRel)), nil
+	return cleanDataDir, chosenRel, filepath.Join(cleanDataDir, filepath.FromSlash(chosenRel)), nil
 }
 
-// ensureConfinedVirtualPersistFile creates parent directories and initializes
-// the file via os.Root if it does not already exist.
-func ensureConfinedVirtualPersistFile(rootDir, relPath, initialContent string) (created bool, err error) {
+// openConfinedVirtualPersistDocument creates parent directories and the target
+// file strictly through os.Root(rootDir), then opens it via a rooted workspace
+// Folder. If any step after creation fails (or if the target is a non-text
+// binary/image file), any newly created file is cleaned up before returning err.
+func openConfinedVirtualPersistDocument(rootDir, relPath, initialContent string) (*workspace.Document, bool, error) {
 	root, err := os.OpenRoot(rootDir)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	defer root.Close()
 
@@ -211,40 +442,64 @@ func ensureConfinedVirtualPersistFile(rootDir, relPath, initialContent string) (
 		info, statErr := root.Lstat(dir)
 		if statErr == nil {
 			if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-				return false, &fs.PathError{Op: "mkdir", Path: dir, Err: fs.ErrPermission}
+				return nil, false, &fs.PathError{Op: "mkdir", Path: dir, Err: fs.ErrPermission}
 			}
 			continue
 		}
 		if !errors.Is(statErr, fs.ErrNotExist) {
-			return false, statErr
+			return nil, false, statErr
 		}
 		if mkErr := root.Mkdir(dir, 0o700); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-			return false, mkErr
+			return nil, false, mkErr
 		}
 	}
 
+	created := false
 	info, statErr := root.Lstat(relPath)
 	if statErr == nil {
 		if info.Mode()&fs.ModeSymlink != 0 || info.IsDir() {
-			return false, &fs.PathError{Op: "open", Path: relPath, Err: fs.ErrPermission}
+			return nil, false, &fs.PathError{Op: "open", Path: relPath, Err: fs.ErrPermission}
 		}
-		return false, nil
+	} else if errors.Is(statErr, fs.ErrNotExist) {
+		f, err := root.OpenFile(relPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, false, err
+		}
+		if _, err := f.WriteString(initialContent); err != nil {
+			_ = f.Close()
+			_ = root.Remove(relPath)
+			return nil, false, err
+		}
+		if err := f.Close(); err != nil {
+			_ = root.Remove(relPath)
+			return nil, false, err
+		}
+		created = true
+	} else {
+		return nil, false, statErr
 	}
-	if !errors.Is(statErr, fs.ErrNotExist) {
-		return false, statErr
-	}
-	f, err := root.OpenFile(relPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+
+	folder, err := workspace.OpenFolder(rootDir)
 	if err != nil {
-		return false, err
+		if created {
+			_ = root.Remove(relPath)
+		}
+		return nil, false, err
 	}
-	if _, err := f.WriteString(initialContent); err != nil {
-		_ = f.Close()
-		return false, err
+	diskDoc, err := folder.OpenEditorDocumentWithEncoding(filepath.FromSlash(relPath), false, workspace.EncodingOptions{Fallback: "utf-8"})
+	if err != nil {
+		if created {
+			_ = root.Remove(relPath)
+		}
+		return nil, false, err
 	}
-	if err := f.Close(); err != nil {
-		return false, err
+	if diskDoc.Kind != workspace.TextFile {
+		if created {
+			_ = root.Remove(relPath)
+		}
+		return nil, false, fmt.Errorf("persist_path %q is not a text file", relPath)
 	}
-	return true, nil
+	return diskDoc, created, nil
 }
 
 func (ph *pluginHost) findVirtualBuffer(idOrPath string) *buffer {
@@ -382,6 +637,19 @@ func (ph *pluginHost) notifyVirtualDocumentClosed(b *buffer) {
 	if cur, ok := ph.editor.virtualDocs[vdoc.documentID]; ok && cur == vdoc {
 		delete(ph.editor.virtualDocs, vdoc.documentID)
 	}
+	vdoc.dispose()
+}
+
+func (ph *pluginHost) detachVirtualDocument(b *buffer) {
+	if b == nil || b.virtualDoc == nil {
+		return
+	}
+	if ph != nil {
+		ph.notifyVirtualDocumentClosed(b)
+	} else {
+		b.virtualDoc.dispose()
+	}
+	b.virtualDoc = nil
 }
 
 func (ph *pluginHost) cleanupVirtualDocument(docID string, gen uint64) {
@@ -393,6 +661,7 @@ func (ph *pluginHost) cleanupVirtualDocument(docID string, gen uint64) {
 		return
 	}
 	delete(ph.editor.virtualDocs, docID)
+	vdoc.dispose()
 	if vdoc.doc != nil && !ph.w.disposed {
 		tabs := ph.w.documentTabs(vdoc.doc)
 		if len(tabs) > 0 {
@@ -403,6 +672,11 @@ func (ph *pluginHost) cleanupVirtualDocument(docID string, gen uint64) {
 
 func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) {
 	// 16. openVirtualDocument
+	// Note on NSGo nativeext v0.7.0 handle boundary: nativeext.Host does not
+	// expose a host-initiated release_handle call; the Go host detaches and
+	// disposes all virtual-doc signals/state on tab close (preventing any
+	// Go-side use-after-close), while the nativeext handle slot releases when
+	// the plugin deactivates or closes.
 	_ = ph.host.RegisterService(pluginapi.ServiceEditor, pluginapi.MethodEditorOpenVirtualDocument, opts,
 		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			var payload pluginapi.OpenVirtualDocumentRequest
@@ -420,13 +694,12 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 			langID := strings.ToLower(strings.TrimSpace(payload.LanguageID))
 			docID := pluginVirtualDocumentID(req.ExtensionID, payload.ID)
 
-			// Validate PersistPath confinement strictly before mutating any state.
+			// Validate PersistPath confinement strictly inside this plugin's data_dir before mutating state.
 			var rootDir, relPath, absPersist string
 			if strings.TrimSpace(payload.PersistPath) != "" {
 				var err error
 				rootDir, relPath, absPersist, err = resolveConfinedVirtualPersistPath(
 					ph.pluginDataDir(req.ExtensionID),
-					ph.w.scratchDirectory(),
 					payload.PersistPath,
 				)
 				if err != nil {
@@ -439,7 +712,10 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 				if tabs := ph.w.documentTabs(existing.doc); len(tabs) > 0 {
 					tab := tabs[0]
 					needReload := false
-					existing.title.Set(payload.Title)
+					existing.titleText = payload.Title
+					if existing.scope != nil && !existing.scope.Disposed() && existing.title != nil {
+						existing.title.Set(payload.Title)
+					}
 					if existing.readOnly != payload.ReadOnly {
 						existing.readOnly = payload.ReadOnly
 						if existing.doc.disk != nil {
@@ -454,7 +730,9 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 						}
 						needReload = true
 					}
-					if payload.Content != "" && payload.Content != existing.doc.text {
+					// Protect unsaved user edits: only update content in place when the
+					// existing virtual document is not dirty.
+					if payload.Content != "" && !existing.doc.dirty.GetUntracked() {
 						normalized := strings.ReplaceAll(payload.Content, "\r\n", "\n")
 						if normalized != existing.doc.text {
 							existing.doc.text = normalized
@@ -479,19 +757,16 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 					})
 				}
 				// Tab was closed out from under us; clean stale entry and create fresh.
+				existing.dispose()
 				delete(ph.editor.virtualDocs, docID)
 			}
 
 			content := strings.ReplaceAll(payload.Content, "\r\n", "\n")
 			var doc *document
 			if absPersist != "" {
-				created, err := ensureConfinedVirtualPersistFile(rootDir, relPath, content)
+				diskDoc, created, err := openConfinedVirtualPersistDocument(rootDir, relPath, content)
 				if err != nil {
 					return nil, fmt.Errorf("openVirtualDocument persist file: %w", err)
-				}
-				diskDoc, err := openLooseDocument(absPersist, workspace.EncodingOptions{Fallback: "utf-8"})
-				if err != nil {
-					return nil, fmt.Errorf("openVirtualDocument open persisted file: %w", err)
 				}
 				diskDoc.ReadOnly = payload.ReadOnly
 				doc = ph.w.newDocument(diskDoc, absPersist)
@@ -511,6 +786,7 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 				return nil, err
 			}
 
+			vdocScope := ph.w.cx.Child()
 			vdoc := &pluginVirtualDocument{
 				pluginID:    req.ExtensionID,
 				id:          payload.ID,
@@ -518,7 +794,9 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 				languageID:  langID,
 				persistPath: absPersist,
 				readOnly:    payload.ReadOnly,
-				title:       core.NewSignal(ph.w.cx, payload.Title),
+				scope:       vdocScope,
+				title:       core.NewSignal(vdocScope, payload.Title),
+				titleText:   payload.Title,
 				doc:         doc,
 				gen:         gen,
 			}
@@ -599,6 +877,7 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 			if len(payload.Items) == 0 {
 				if old, ok := ph.editor.toolbars[key]; ok {
 					old.cb = nil
+					old.dispose()
 					delete(ph.editor.toolbars, key)
 					ph.editor.toolbarsRev.Update(func(n uint64) uint64 { return n + 1 })
 				}
@@ -607,6 +886,7 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 
 			// Validate and sanitize every toolbar item before mutating host state.
 			resolved := make([]resolvedEditorToolbarItem, 0, len(payload.Items))
+			seenKeys := make(map[string]int, len(payload.Items))
 			for i, it := range payload.Items {
 				var parsedSVG *core.SVG
 				if strings.TrimSpace(it.IconSVG) != "" {
@@ -621,10 +901,25 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 					iconName = parsePluginToolbarIcon(it.Icon)
 				}
 				it.Options = slices.Clone(it.Options)
+				kind := strings.ToLower(strings.TrimSpace(it.Kind))
+				if kind == "" {
+					kind = pluginapi.ToolbarItemButton
+				}
+				itemID := strings.TrimSpace(it.ID)
+				if itemID == "" {
+					itemID = fmt.Sprintf("item-%d", i)
+				}
+				baseKey := kind + ":" + itemID
+				seenKeys[baseKey]++
+				stableKey := baseKey
+				if seenKeys[baseKey] > 1 {
+					stableKey = fmt.Sprintf("%s#%d", baseKey, seenKeys[baseKey])
+				}
 				resolved = append(resolved, resolvedEditorToolbarItem{
-					item: it,
-					svg:  parsedSVG,
-					icon: iconName,
+					stableKey: stableKey,
+					item:      it,
+					svg:       parsedSVG,
+					icon:      iconName,
 				})
 			}
 
@@ -633,13 +928,20 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 			globFilter := strings.TrimSpace(payload.Glob)
 
 			// Idempotent update in place when no new callback is provided and slot exists.
+			// Updating tb.itemsSig updates individual toolbar items without remounting inputs/selects!
 			if !req.HasCallback {
 				if cur, exists := ph.editor.toolbars[key]; exists {
+					filterChanged := cur.documentID != docFilter || cur.languageID != langFilter || cur.glob != globFilter
 					cur.documentID = docFilter
 					cur.languageID = langFilter
 					cur.glob = globFilter
 					cur.items = resolved
-					ph.editor.toolbarsRev.Update(func(n uint64) uint64 { return n + 1 })
+					if cur.scope != nil && !cur.scope.Disposed() && cur.itemsSig != nil {
+						cur.itemsSig.Set(resolved)
+					}
+					if filterChanged {
+						ph.editor.toolbarsRev.Update(func(n uint64) uint64 { return n + 1 })
+					}
 					return nil, nil
 				}
 			}
@@ -649,6 +951,7 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 			_, cb, err := sctx.BindHandle(func() {
 				if cur, ok := ph.editor.toolbars[key]; ok && cur.gen == gen {
 					cur.cb = nil
+					cur.dispose()
 					delete(ph.editor.toolbars, key)
 					ph.editor.toolbarsRev.Update(func(n uint64) uint64 { return n + 1 })
 				}
@@ -656,15 +959,35 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 			if err != nil {
 				return nil, err
 			}
+
+			// Preserve existing toolbar object when replacing callback on same slot so
+			// mounted toolbar inputs/selects keep focus and IME composition intact.
 			if old, exists := ph.editor.toolbars[key]; exists {
-				old.cb = nil
+				filterChanged := old.documentID != docFilter || old.languageID != langFilter || old.glob != globFilter
+				old.cb = cb
+				old.gen = gen
+				old.documentID = docFilter
+				old.languageID = langFilter
+				old.glob = globFilter
+				old.items = resolved
+				if old.scope != nil && !old.scope.Disposed() && old.itemsSig != nil {
+					old.itemsSig.Set(resolved)
+				}
+				if filterChanged {
+					ph.editor.toolbarsRev.Update(func(n uint64) uint64 { return n + 1 })
+				}
+				return nil, nil
 			}
+
+			tbScope := ph.w.cx.Child()
 			ph.editor.toolbars[key] = &pluginEditorToolbar{
 				pluginID:   req.ExtensionID,
 				id:         payload.ID,
 				documentID: docFilter,
 				languageID: langFilter,
 				glob:       globFilter,
+				scope:      tbScope,
+				itemsSig:   core.NewSignalFunc(tbScope, resolved, nil),
 				items:      resolved,
 				cb:         cb,
 				gen:        gen,
@@ -746,7 +1069,7 @@ func bufferMatchesPluginGlob(b *buffer, pattern string) bool {
 		}
 	}
 	if b.virtualDoc != nil {
-		if t := strings.TrimSpace(b.virtualDoc.title.Get()); t != "" {
+		if t := strings.TrimSpace(b.virtualDoc.currentTitle()); t != "" {
 			candidates = append(candidates, filepath.ToSlash(t))
 		}
 	}
@@ -804,44 +1127,46 @@ func (w *workbench) dispatchPluginEditorToolbarEvent(tb *pluginEditorToolbar, b 
 
 // pluginEditorToolbars renders matching plugin-registered header toolbars in
 // the same slot used by httpToolbar / graphqlEditorToolbar.
+// Both the toolbar list and each toolbar's items use keyed core.Each + signals
+// so in-place toolbar updates preserve input focus and IME composition.
 func (w *workbench) pluginEditorToolbars(cx *core.Scope, b *buffer) core.Node {
 	if w == nil || w.plugins == nil || w.plugins.editor == nil {
 		return core.Group{}
 	}
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		toolbars := w.matchingPluginEditorToolbars(b)
-		if len(toolbars) == 0 {
-			return nil
-		}
-		bars := make([]core.Node, 0, len(toolbars))
-		for _, toolbar := range toolbars {
-			tb := toolbar
-			children := make([]core.Node, 0, len(tb.items))
-			for idx, resolved := range tb.items {
-				children = append(children, w.renderPluginEditorToolbarItem(cx, tb, b, idx, resolved))
-			}
-			bars = append(bars, core.View{
-				TestID: "plugin-editor-toolbar." + tb.id,
-				Role:   core.RoleToolbar,
-				Label:  tb.id,
-				Style: row.Merge(core.Style{
-					Gap:        6,
-					Padding:    core.Symmetric(3, 8),
-					Borders:    core.Edges{Bottom: 1},
-					FlexShrink: core.NoShrink,
-					AlignItems: core.AlignCenter,
+	matching := core.NewMemoFunc(cx, func() []*pluginEditorToolbar {
+		return w.matchingPluginEditorToolbars(b)
+	}, slices.Equal)
+
+	return core.Each(matching.Get, func(tb *pluginEditorToolbar) string {
+		return tb.pluginID + "\x00" + tb.id
+	}, func(cx *core.Scope, tbFn func() *pluginEditorToolbar, _ func() int) core.Node {
+		tb := tbFn()
+		return core.View{
+			TestID: "plugin-editor-toolbar." + tb.id,
+			Role:   core.RoleToolbar,
+			Label:  tb.id,
+			Style: row.Merge(core.Style{
+				Gap:        6,
+				Padding:    core.Symmetric(3, 8),
+				Borders:    core.Edges{Bottom: 1},
+				FlexShrink: core.NoShrink,
+				AlignItems: core.AlignCenter,
+			}),
+			StyleFunc: func() core.Style {
+				p := cx.Palette()
+				return core.Style{
+					Background:  p.Colors["raised"],
+					BorderColor: p.Colors["line"],
+				}
+			},
+			Children: []core.Node{
+				core.Each(tb.itemsSig.Get, func(r resolvedEditorToolbarItem) string {
+					return r.stableKey
+				}, func(cx *core.Scope, itemFn func() resolvedEditorToolbarItem, idxFn func() int) core.Node {
+					return w.renderPluginEditorToolbarItem(cx, tb, b, itemFn, idxFn)
 				}),
-				StyleFunc: func() core.Style {
-					p := cx.Palette()
-					return core.Style{
-						Background:  p.Colors["raised"],
-						BorderColor: p.Colors["line"],
-					}
-				},
-				Children: children,
-			})
+			},
 		}
-		return core.Group(bars)
 	})
 }
 
@@ -849,16 +1174,16 @@ func (w *workbench) renderPluginEditorToolbarItem(
 	cx *core.Scope,
 	tb *pluginEditorToolbar,
 	b *buffer,
-	idx int,
-	resolved resolvedEditorToolbarItem,
+	itemFn func() resolvedEditorToolbarItem,
+	idxFn func() int,
 ) core.Node {
-	it := resolved.item
-	itemID := it.ID
+	initial := itemFn()
+	itemID := strings.TrimSpace(initial.item.ID)
 	if itemID == "" {
-		itemID = fmt.Sprintf("item-%d", idx)
+		itemID = fmt.Sprintf("item-%d", idxFn())
 	}
 	testID := "plugin-editor-toolbar." + tb.id + "." + itemID
-	kind := strings.ToLower(strings.TrimSpace(it.Kind))
+	kind := strings.ToLower(strings.TrimSpace(initial.item.Kind))
 
 	switch kind {
 	case pluginapi.ToolbarItemSeparator:
@@ -874,76 +1199,149 @@ func (w *workbench) renderPluginEditorToolbarItem(
 		return core.View{TestID: testID, Style: fill}
 
 	case pluginapi.ToolbarItemBadge:
-		label := it.Label
-		if label == "" {
-			label = it.Value
+		return core.View{
+			TestID: testID,
+			Style: center.Merge(core.Style{
+				Height:       core.Pt(20),
+				Padding:      core.Symmetric(0, 6),
+				CornerRadius: 6,
+				FlexShrink:   core.NoShrink,
+			}),
+			StyleFunc: func() core.Style {
+				it := itemFn().item
+				p := cx.Palette()
+				bg := p.Colors["inactiveRow"]
+				fg := p.Colors["secondary"]
+				if it.Primary {
+					bg = p.Selection
+					fg = p.Accent
+				} else if it.Danger {
+					bg = p.Danger.Faded(0.16)
+					fg = p.Danger
+				}
+				return core.Style{Background: bg, Color: fg}
+			},
+			Children: []core.Node{
+				core.Text{
+					ContentFunc: func() string {
+						it := itemFn().item
+						if it.Label != "" {
+							return it.Label
+						}
+						return it.Value
+					},
+					Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold},
+				},
+			},
 		}
-		variant := ""
-		if it.Primary {
-			variant = "primary"
-		} else if it.Danger {
-			variant = "danger"
-		}
-		return pluginBadgeChip(cx, testID, label, variant)
 
 	case pluginapi.ToolbarItemToggle:
-		active := core.NewSignal(cx, it.Active)
-		label := it.Label
-		if label == "" {
-			label = it.Tooltip
-		}
-		var iconFn func() *core.SVG
-		if resolved.svg != nil {
-			svg := resolved.svg
-			iconFn = func() *core.SVG { return svg }
-		} else if resolved.icon != "" {
-			iconName := resolved.icon
-			iconFn = func() *core.SVG { return iconName.SVG(cx.Dark(), 14) }
-		}
-		return core.Dynamic(func(cx *core.Scope) core.Node {
-			variant := ui.ButtonGhost
-			if active.Get() {
-				variant = ui.ButtonTinted
-			}
-			return ui.Button{
-				TestID:   testID,
-				Text:     label,
-				Label:    firstNonEmpty(it.Tooltip, label, itemID),
-				Icon:     iconFn,
-				Variant:  variant,
-				Size:     ui.SizeSmall,
-				Disabled: func() bool { return it.Disabled },
-				Style:    core.Style{Height: core.Pt(24), CornerRadius: 4, FlexShrink: core.NoShrink},
-				OnPress: func() {
-					next := !active.GetUntracked()
-					active.Set(next)
-					w.dispatchPluginEditorToolbarEvent(tb, b, pluginapi.ViewEvent{
-						ItemID:    it.ID,
-						EventType: pluginapi.ViewEventChange,
-						BoolValue: next,
-					})
-				},
+		active := core.NewSignal(cx, initial.item.Active)
+		lastRemoteActive := initial.item.Active
+		cx.Effect(func() {
+			remote := itemFn().item.Active
+			if remote != lastRemoteActive {
+				lastRemoteActive = remote
+				active.Set(remote)
 			}
 		})
+		var children []core.Node
+		if initial.svg != nil || initial.icon != "" {
+			children = append(children, core.SVGView{
+				SVGFunc: func() *core.SVG {
+					r := itemFn()
+					if r.svg != nil {
+						return r.svg
+					}
+					if r.icon != "" {
+						return r.icon.SVG(cx.Dark(), 14)
+					}
+					return nil
+				},
+				Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)},
+			})
+		}
+		children = append(children, core.Text{
+			ContentFunc: func() string {
+				it := itemFn().item
+				return firstNonEmpty(it.Label, it.Tooltip)
+			},
+			Style: core.Style{FontSize: labelSize, FontWeight: ui.Medium},
+		})
+		return base.Button{
+			TestID: testID,
+			LabelFunc: func() string {
+				it := itemFn().item
+				return firstNonEmpty(it.Tooltip, it.Label, itemID)
+			},
+			Selected: active.Get,
+			Disabled: func() bool { return itemFn().item.Disabled },
+			Style: row.Merge(core.Style{
+				Height:       core.Pt(24),
+				Padding:      core.Symmetric(0, 8),
+				Gap:          4,
+				CornerRadius: 4,
+				AlignItems:   core.AlignCenter,
+				FlexShrink:   core.NoShrink,
+			}),
+			StyleFunc: func() core.Style {
+				p := cx.Palette()
+				st := core.Style{
+					Background:   core.Transparent,
+					Color:        p.Text,
+					Hover:        &core.Style{Background: p.SurfaceHover},
+					FocusVisible: hoverStyle(cx).FocusVisible,
+				}
+				if active.Get() {
+					st.Background = p.Selection
+					st.Color = p.Accent
+				}
+				return st
+			},
+			OnPress: func(core.PressEvent) {
+				next := !active.GetUntracked()
+				active.Set(next)
+				w.dispatchPluginEditorToolbarEvent(tb, b, pluginapi.ViewEvent{
+					ItemID:    itemFn().item.ID,
+					EventType: pluginapi.ViewEventChange,
+					BoolValue: next,
+				})
+			},
+			Children: children,
+		}
 
 	case pluginapi.ToolbarItemSelect:
-		selected := core.NewSignal(cx, it.Value)
-		opts := make([]ui.Option[string], 0, len(it.Options))
-		for _, opt := range it.Options {
-			opts = append(opts, ui.Option[string]{Value: opt, Label: opt})
-		}
+		selected := core.NewSignal(cx, initial.item.Value)
+		lastRemoteVal := initial.item.Value
+		cx.Effect(func() {
+			remote := itemFn().item.Value
+			if remote != lastRemoteVal {
+				lastRemoteVal = remote
+				selected.Set(remote)
+			}
+		})
 		return ui.Select[string]{
-			TestID:      testID,
-			Label:       firstNonEmpty(it.Label, it.Tooltip, itemID),
-			Placeholder: it.Placeholder,
-			Options:     opts,
-			Value:       selected.Get,
-			Disabled:    func() bool { return it.Disabled },
-			Style:       core.Style{Width: core.Pt(140), Height: core.Pt(24), FlexShrink: core.NoShrink},
+			TestID: testID,
+			LabelFunc: func() string {
+				it := itemFn().item
+				return firstNonEmpty(it.Label, it.Tooltip, itemID)
+			},
+			PlaceholderFunc: func() string { return itemFn().item.Placeholder },
+			OptionsFunc: func() []ui.Option[string] {
+				raw := itemFn().item.Options
+				opts := make([]ui.Option[string], 0, len(raw))
+				for _, opt := range raw {
+					opts = append(opts, ui.Option[string]{Value: opt, Label: opt})
+				}
+				return opts
+			},
+			Value:    selected.Get,
+			Disabled: func() bool { return itemFn().item.Disabled },
+			Style:    core.Style{Width: core.Pt(140), Height: core.Pt(24), FlexShrink: core.NoShrink},
 			OnChange: func(val string) {
 				selected.Set(val)
 				w.dispatchPluginEditorToolbarEvent(tb, b, pluginapi.ViewEvent{
-					ItemID:    it.ID,
+					ItemID:    itemFn().item.ID,
 					EventType: pluginapi.ViewEventChange,
 					Value:     val,
 				})
@@ -951,20 +1349,31 @@ func (w *workbench) renderPluginEditorToolbarItem(
 		}
 
 	case pluginapi.ToolbarItemInput:
-		val := core.NewSignal(cx, it.Value)
+		val := core.NewSignal(cx, initial.item.Value)
+		lastRemoteVal := initial.item.Value
+		cx.Effect(func() {
+			remote := itemFn().item.Value
+			if remote != lastRemoteVal {
+				lastRemoteVal = remote
+				val.Set(remote)
+			}
+		})
 		return ui.Input{
-			TestID:         testID,
-			Label:          firstNonEmpty(it.Label, it.Placeholder, it.Tooltip, itemID),
-			Placeholder:    it.Placeholder,
-			Value:          val.Get,
-			Disabled:       func() bool { return it.Disabled },
-			NoAutoCorrect:  true,
-			SubmitBehavior: core.SubmitBehaviorSubmit,
-			Style:          core.Style{Width: core.Pt(160), Height: core.Pt(24), Padding: core.Symmetric(0, 6), CornerRadius: 4, FlexShrink: core.NoShrink},
+			TestID: testID,
+			LabelFunc: func() string {
+				it := itemFn().item
+				return firstNonEmpty(it.Label, it.Placeholder, it.Tooltip, itemID)
+			},
+			PlaceholderFunc: func() string { return itemFn().item.Placeholder },
+			Value:           val.Get,
+			Disabled:        func() bool { return itemFn().item.Disabled },
+			NoAutoCorrect:   true,
+			SubmitBehavior:  core.SubmitBehaviorSubmit,
+			Style:           core.Style{Width: core.Pt(160), Height: core.Pt(24), Padding: core.Symmetric(0, 6), CornerRadius: 4, FlexShrink: core.NoShrink},
 			OnChange: func(text string) {
 				val.Set(text)
 				w.dispatchPluginEditorToolbarEvent(tb, b, pluginapi.ViewEvent{
-					ItemID:    it.ID,
+					ItemID:    itemFn().item.ID,
 					EventType: pluginapi.ViewEventChange,
 					Value:     text,
 				})
@@ -972,7 +1381,7 @@ func (w *workbench) renderPluginEditorToolbarItem(
 			OnSubmit: func(text string) {
 				val.Set(text)
 				w.dispatchPluginEditorToolbarEvent(tb, b, pluginapi.ViewEvent{
-					ItemID:    it.ID,
+					ItemID:    itemFn().item.ID,
 					EventType: pluginapi.ViewEventSubmit,
 					Value:     text,
 				})
@@ -981,33 +1390,41 @@ func (w *workbench) renderPluginEditorToolbarItem(
 
 	default: // ToolbarItemButton
 		variant := ui.ButtonOutline
-		if it.Primary {
+		if initial.item.Primary {
 			variant = ui.ButtonPrimary
-		} else if it.Danger {
+		} else if initial.item.Danger {
 			variant = ui.ButtonDanger
-		} else if it.Label == "" {
+		} else if initial.item.Label == "" {
 			variant = ui.ButtonGhost
 		}
 		var iconFn func() *core.SVG
-		if resolved.svg != nil {
-			svg := resolved.svg
-			iconFn = func() *core.SVG { return svg }
-		} else if resolved.icon != "" {
-			iconName := resolved.icon
-			iconFn = func() *core.SVG { return iconName.SVG(cx.Dark(), 14) }
+		if initial.svg != nil || initial.icon != "" {
+			iconFn = func() *core.SVG {
+				r := itemFn()
+				if r.svg != nil {
+					return r.svg
+				}
+				if r.icon != "" {
+					return r.icon.SVG(cx.Dark(), 14)
+				}
+				return nil
+			}
 		}
 		return ui.Button{
 			TestID:   testID,
-			Text:     it.Label,
-			Label:    firstNonEmpty(it.Tooltip, it.Label, itemID),
+			TextFunc: func() string { return itemFn().item.Label },
+			LabelFunc: func() string {
+				it := itemFn().item
+				return firstNonEmpty(it.Tooltip, it.Label, itemID)
+			},
 			Icon:     iconFn,
 			Variant:  variant,
 			Size:     ui.SizeSmall,
-			Disabled: func() bool { return it.Disabled },
+			Disabled: func() bool { return itemFn().item.Disabled },
 			Style:    core.Style{Height: core.Pt(24), CornerRadius: 4, FlexShrink: core.NoShrink},
 			OnPress: func() {
 				w.dispatchPluginEditorToolbarEvent(tb, b, pluginapi.ViewEvent{
-					ItemID:    it.ID,
+					ItemID:    itemFn().item.ID,
 					EventType: pluginapi.ViewEventToolbar,
 				})
 			},

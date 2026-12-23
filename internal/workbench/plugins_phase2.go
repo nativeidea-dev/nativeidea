@@ -895,9 +895,8 @@ func (w *workbench) applyPluginFormattingEdits(
 	if len(edits) == 0 || after == expectedText {
 		return false, nil
 	}
-	tab.ref.Edit(workbenchTextEdits(edits))
-	if actual := tab.ref.Value(); actual != tab.text {
-		w.editorChanged(tab, actual)
+	if err := w.applyBufferEdits(tab, workbenchTextEdits(edits)); err != nil {
+		return false, err
 	}
 	return true, nil
 }

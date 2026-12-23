@@ -24,6 +24,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/plugins"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestPluginVirtualDocPersistPathConfinement(t *testing.T) {
@@ -46,29 +47,29 @@ func TestPluginVirtualDocPersistPathConfinement(t *testing.T) {
 	}
 
 	// 1. Relative path inside plugin data_dir succeeds.
-	rootDir, rel, absPath, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, "consoles/query-1.sql")
+	rootDir, rel, absPath, err := resolveConfinedVirtualPersistPath(dataDir, "consoles/query-1.sql")
 	if err != nil {
 		t.Fatalf("expected valid relative persist path, got err=%v", err)
 	}
 	if rel != "consoles/query-1.sql" {
 		t.Fatalf("unexpected rel=%q", rel)
 	}
-	created, err := ensureConfinedVirtualPersistFile(rootDir, rel, "SELECT 1;")
-	if err != nil || !created {
-		t.Fatalf("ensureConfinedVirtualPersistFile: created=%v err=%v", created, err)
+	diskDoc, created, err := openConfinedVirtualPersistDocument(rootDir, rel, "SELECT 1;")
+	if err != nil || !created || diskDoc == nil {
+		t.Fatalf("openConfinedVirtualPersistDocument: doc=%v created=%v err=%v", diskDoc, created, err)
 	}
 	if raw, err := os.ReadFile(absPath); err != nil || string(raw) != "SELECT 1;" {
 		t.Fatalf("persisted file mismatch: raw=%q err=%v", string(raw), err)
 	}
 
 	// 2. Absolute path inside plugin data_dir succeeds.
-	if _, rel2, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, filepath.Join(dataDir, "nested", "q2.sql")); err != nil || rel2 != "nested/q2.sql" {
+	if _, rel2, _, err := resolveConfinedVirtualPersistPath(dataDir, filepath.Join(dataDir, "nested", "q2.sql")); err != nil || rel2 != "nested/q2.sql" {
 		t.Fatalf("expected abs path inside dataDir to succeed, rel=%q err=%v", rel2, err)
 	}
 
-	// 3. Absolute path inside host scratchDir succeeds.
-	if _, rel3, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, filepath.Join(scratchDir, "scratch.sql")); err != nil || rel3 != "scratch.sql" {
-		t.Fatalf("expected abs path inside scratchDir to succeed, rel=%q err=%v", rel3, err)
+	// 3. Shared host scratchDir MUST now be REJECTED (P1-3: strictly confined to calling plugin data_dir).
+	if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, filepath.Join(scratchDir, "scratch.sql")); err == nil {
+		t.Fatalf("expected shared scratchDir path to be rejected")
 	}
 
 	// 4. Traversal and out-of-bounds paths MUST be rejected.
@@ -86,46 +87,87 @@ func TestPluginVirtualDocPersistPathConfinement(t *testing.T) {
 		"consoles", // existing directory
 	}
 	for _, bad := range badPaths {
-		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, bad); err == nil {
+		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, bad); err == nil {
 			t.Fatalf("expected persist_path %q to be rejected", bad)
 		}
 	}
 
-	// 5. Symlink escape (both directory symlink and file symlink) MUST be rejected.
+	// 5. Symlink escape (root data_dir symlink, directory symlink, and file symlink) MUST be rejected.
+	symlinkRoot := filepath.Join(base, "plugins", "data", "acme.symlinkroot")
+	if err := os.Symlink(outsideDir, symlinkRoot); err == nil {
+		if _, _, _, err := resolveConfinedVirtualPersistPath(symlinkRoot, "escape.sql"); err == nil {
+			t.Fatalf("expected symlink data_dir root to be rejected")
+		}
+	}
 	dirLink := filepath.Join(dataDir, "escape-dir")
 	if err := os.Symlink(outsideDir, dirLink); err == nil {
-		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, "escape-dir/pwn.sql"); err == nil {
+		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, "escape-dir/pwn.sql"); err == nil {
 			t.Fatalf("expected relative symlink dir escape to be rejected")
 		}
-		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, filepath.Join(dirLink, "pwn.sql")); err == nil {
+		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, filepath.Join(dirLink, "pwn.sql")); err == nil {
 			t.Fatalf("expected absolute symlink dir escape to be rejected")
 		}
 	}
 	fileLink := filepath.Join(dataDir, "escape-file.sql")
 	if err := os.Symlink(outsideFile, fileLink); err == nil {
-		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, "escape-file.sql"); err == nil {
+		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, "escape-file.sql"); err == nil {
 			t.Fatalf("expected file symlink escape to be rejected")
 		}
 	}
-	scratchLink := filepath.Join(scratchDir, "scratch-link")
-	if err := os.Symlink(outsideDir, scratchLink); err == nil {
-		if _, _, _, err := resolveConfinedVirtualPersistPath(dataDir, scratchDir, filepath.Join(scratchLink, "pwn.sql")); err == nil {
-			t.Fatalf("expected scratchDir symlink escape to be rejected")
-		}
+
+	// 6. Binary/non-text file MUST be rejected by openConfinedVirtualPersistDocument, and newly created
+	// non-text files must be cleaned up rather than leaving residual files on disk.
+	binPath := filepath.Join(dataDir, "existing.bin")
+	if err := os.WriteFile(binPath, []byte{0x89, 'P', 'N', 'G', 0x00, 0x01, 0x02}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openConfinedVirtualPersistDocument(dataDir, "existing.bin", ""); err == nil {
+		t.Fatalf("expected existing binary persist file to be rejected")
+	}
+	newBinAbs := filepath.Join(dataDir, "fresh-binary.dat")
+	if _, _, err := openConfinedVirtualPersistDocument(dataDir, "fresh-binary.dat", "bad\x00binary"); err == nil {
+		t.Fatalf("expected newly created binary persist file to be rejected")
+	}
+	if _, statErr := os.Stat(newBinAbs); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rejected newly created binary file to be cleaned up, statErr=%v", statErr)
 	}
 }
 
 func TestPluginFileDialogFilterConversion(t *testing.T) {
-	types, name := convertPluginFileDialogFilters([]pluginapi.FileDialogFilter{
-		{Name: "SQL Files", Extensions: []string{"sql", ".SQL", "ddl", "*", ""}},
-		{Name: "CSV", Extensions: []string{"csv", ".json"}},
+	types, name, err := convertPluginFileDialogFilters([]pluginapi.FileDialogFilter{
+		{Name: "SQL Files", Extensions: []string{"*.sql", ".SQL", "ddl", "*", "*.*", ""}},
+		{Name: "CSV", Extensions: []string{"*.csv", ".json"}},
 	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	wantTypes := []string{".sql", ".ddl", ".csv", ".json"}
 	if !slices.Equal(types, wantTypes) {
 		t.Fatalf("types = %v, want %v", types, wantTypes)
 	}
 	if name != "SQL Files, CSV" {
 		t.Fatalf("typesName = %q, want %q", name, "SQL Files, CSV")
+	}
+
+	// Invalid filter extensions MUST be rejected (P1-4).
+	badFilters := []string{
+		".",
+		"*.",
+		"..",
+		"a/b",
+		`a\b`,
+		"a*b",
+		"a b",
+		"a\x00b",
+		"sql.",
+		".a..b",
+	}
+	for _, bad := range badFilters {
+		if _, _, err := convertPluginFileDialogFilters([]pluginapi.FileDialogFilter{
+			{Name: "Bad", Extensions: []string{bad}},
+		}); err == nil {
+			t.Fatalf("expected invalid filter extension %q to be rejected", bad)
+		}
 	}
 }
 
@@ -153,6 +195,8 @@ static nsgo_nativeext_host_v1 g_host;
 static char g_init_config[2048] = "";
 static char g_last_action_event[2048] = "";
 static int g_action_calls = 0;
+static char g_recursive_action[256] = "";
+static int g_recursive_last_status = 0;
 
 static char g_toolbar_events[8192] = "[";
 static int g_toolbar_event_count = 0;
@@ -237,10 +281,23 @@ static void extract_json_path(const nsgo_nativeext_bytes_v1 *in, char *dst, size
 	dst[i] = '\0';
 }
 
+static nsgo_nativeext_status_t invoke_host(
+	const char *svc, const char *method, const char *json_in,
+	nsgo_nativeext_handler_fn cb, nsgo_nativeext_buffer_v1 *out
+);
+
 static nsgo_nativeext_status_t on_action(nsgo_nativeext_handle_t i, nsgo_nativeext_handle_t h, const nsgo_nativeext_bytes_v1 *in, nsgo_nativeext_buffer_v1 *out, uintptr_t ud) {
 	(void)i; (void)h; (void)ud;
 	g_action_calls++;
 	copy_in_str(g_last_action_event, sizeof(g_last_action_event), in);
+	if (g_recursive_action[0] != '\0') {
+		char req[512];
+		snprintf(req, sizeof(req), "{\"action_id\":\"%s\",\"scope\":\"editor\"}", g_recursive_action);
+		nsgo_nativeext_status_t rst = invoke_host("nativeidea.editor.v1", "executeAction", req, NULL, NULL);
+		if (rst != NSGO_NATIVEEXT_OK) {
+			g_recursive_last_status = (int)rst;
+		}
+	}
 	return write_resp(out, "{\"ok\":true}");
 }
 
@@ -405,6 +462,15 @@ static nsgo_nativeext_status_t p_invoke(
 
 	if (strcmp(mname, "init_config") == 0) {
 		st = write_resp(out, g_init_config);
+	} else if (strcmp(mname, "set_recursive_action") == 0) {
+		strncpy(g_recursive_action, in_str, sizeof(g_recursive_action) - 1);
+		g_recursive_action[sizeof(g_recursive_action) - 1] = '\0';
+		g_recursive_last_status = 0;
+		g_action_calls = 0;
+	} else if (strcmp(mname, "recursive_status") == 0) {
+		char buf[128];
+		snprintf(buf, sizeof(buf), "{\"calls\":%d,\"last_status\":%d}", g_action_calls, g_recursive_last_status);
+		st = write_resp(out, buf);
 	} else if (strcmp(mname, "set_vdoc_lang_target") == 0) {
 		strncpy(g_vdoc_id_for_lang, in_str, sizeof(g_vdoc_id_for_lang) - 1);
 		g_vdoc_id_for_lang[sizeof(g_vdoc_id_for_lang) - 1] = '\0';
@@ -451,6 +517,10 @@ static nsgo_nativeext_status_t p_invoke(
 		st = invoke_host("nativeidea.editor.v1", "setDiagnostics", in_str, NULL, out);
 	} else if (strcmp(mname, "editor.executeAction") == 0) {
 		st = invoke_host("nativeidea.editor.v1", "executeAction", in_str, NULL, out);
+	} else if (strcmp(mname, "editor.showLocations") == 0) {
+		st = invoke_host("nativeidea.editor.v1", "showLocations", in_str, NULL, out);
+	} else if (strcmp(mname, "workspace.applyWorkspaceEdit") == 0) {
+		st = invoke_host("nativeidea.workspace.v1", "applyWorkspaceEdit", in_str, NULL, out);
 	} else if (strcmp(mname, "actions.register") == 0) {
 		st = invoke_host("nativeidea.actions.v1", "register", in_str, on_action, out);
 	} else if (strcmp(mname, "actions.hasAction") == 0) {
@@ -535,14 +605,9 @@ NSGO_NATIVEEXT_EXPORT nsgo_nativeext_status_t nsgo_nativeext_entry_v1(
 	return outPath, target, format, hex.EncodeToString(sum[:])
 }
 
-func startBatchBHostFixture(t *testing.T, pluginID string) (*nsgotest.App, *workbench, string, func(method string, payload any) ([]byte, error)) {
+func buildBatchBPluginPackage(t *testing.T, pluginID string, priv ed25519.PrivateKey) []byte {
 	t.Helper()
 	libPath, target, format, libSHA := compileBatchBFixturePlugin(t, pluginID, "Batch B Fixture", "1.0.0")
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	stageDir := t.TempDir()
 	libName := filepath.Base(libPath)
 	if err := os.MkdirAll(filepath.Join(stageDir, "lib"), 0o755); err != nil {
@@ -596,6 +661,19 @@ targets:
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pkgBytes
+}
+
+func startBatchBHostFixtures(t *testing.T, pluginIDs ...string) (*nsgotest.App, *workbench, string, func(pluginID, method string, payload any) ([]byte, error)) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgs := make([][]byte, 0, len(pluginIDs))
+	for _, pid := range pluginIDs {
+		pkgs = append(pkgs, buildBatchBPluginPackage(t, pid, priv))
+	}
 
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -621,18 +699,28 @@ targets:
 	}
 	app.Post(func() {
 		w.plugins.resetRoot(pluginRoot, policy)
-		if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), pkgBytes, plugins.SourceLocal, false); err != nil {
-			t.Errorf("InstallPackageBytes failed: %v", err)
-			return
+		for _, pkgBytes := range pkgs {
+			if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), pkgBytes, plugins.SourceLocal, false); err != nil {
+				t.Errorf("InstallPackageBytes failed: %v", err)
+				return
+			}
 		}
 		w.openProject(root)
 	})
 	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
 	app.WaitUntil(uiWait, func() bool {
-		return w.project.Get() != nil && w.project.Get().trusted.Get() && findLoadedExtension(w.plugins.host, pluginID) != nil
+		if w.project.Get() == nil || !w.project.Get().trusted.Get() {
+			return false
+		}
+		for _, pid := range pluginIDs {
+			if findLoadedExtension(w.plugins.host, pid) == nil {
+				return false
+			}
+		}
+		return true
 	})
 
-	invokeExt := func(method string, payload any) ([]byte, error) {
+	invokeExt := func(pluginID, method string, payload any) ([]byte, error) {
 		var (
 			out  []byte
 			err  error
@@ -663,6 +751,14 @@ targets:
 	}
 
 	return app, w, root, invokeExt
+}
+
+func startBatchBHostFixture(t *testing.T, pluginID string) (*nsgotest.App, *workbench, string, func(method string, payload any) ([]byte, error)) {
+	t.Helper()
+	app, w, root, invokeFor := startBatchBHostFixtures(t, pluginID)
+	return app, w, root, func(method string, payload any) ([]byte, error) {
+		return invokeFor(pluginID, method, payload)
+	}
 }
 
 func TestPluginV040BatchBEditorAndActionsEndToEnd(t *testing.T) {
@@ -1419,5 +1515,666 @@ func TestPluginV040BatchBUIStatefulDialogAndPickersEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(rawSaveCancel, &saveRes)
 	if !saveRes.Cancelled || saveRes.Path != "" {
 		t.Fatalf("expected Cancelled chooseSaveDestination result, got %+v", saveRes)
+	}
+}
+
+func buildDeepModalViewNode(depth int) *pluginapi.ViewNode {
+	node := &pluginapi.ViewNode{ID: "leaf", Type: pluginapi.NodeText, Text: "leaf"}
+	for d := 1; d < depth; d++ {
+		node = &pluginapi.ViewNode{
+			ID:       fmt.Sprintf("n%d", d),
+			Type:     pluginapi.NodeColumn,
+			Children: []pluginapi.ViewNode{*node},
+		}
+	}
+	return node
+}
+
+func buildWideModalViewNode(totalNodes int) *pluginapi.ViewNode {
+	children := make([]pluginapi.ViewNode, 0, totalNodes-1)
+	for i := 0; i < totalNodes-1; i++ {
+		children = append(children, pluginapi.ViewNode{
+			ID:   fmt.Sprintf("c%d", i),
+			Type: pluginapi.NodeText,
+			Text: "x",
+		})
+	}
+	return &pluginapi.ViewNode{
+		ID:       "root",
+		Type:     pluginapi.NodeColumn,
+		Children: children,
+	}
+}
+
+func TestPluginV040ReviewRegressionsEditorAndActions(t *testing.T) {
+	const pluginID = "acme.batchbreg"
+	app, w, _, invokeExt := startBatchBHostFixture(t, pluginID)
+
+	// Open main.go as the active foreground tab so subsequent Focus:false tabs stay unmounted.
+	app.Post(func() {
+		w.openFile(w.project.Get().root, "main.go", false)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return w.active.Get() != nil && w.active.Get().path.Get() == "main.go"
+	})
+
+	// P0-1: Background unmounted tab (Focus: false) -> applyEdit AND applyWorkspaceEdit must NOT wipe text to "".
+	bgRaw, err := invokeExt("editor.openVirtualDocument", pluginapi.OpenVirtualDocumentRequest{
+		ID:         "bg-unmounted",
+		Title:      "Background.sql",
+		LanguageID: "sql",
+		Content:    "select id from users;",
+		Focus:      false,
+	})
+	if err != nil {
+		t.Fatalf("openVirtualDocument background: %v", err)
+	}
+	var bgResp pluginapi.OpenVirtualDocumentResponse
+	_ = json.Unmarshal(bgRaw, &bgResp)
+
+	var bgInitiallyMounted bool
+	app.Post(func() {
+		vb := w.plugins.findVirtualBuffer(bgResp.DocumentID)
+		bgInitiallyMounted = vb != nil && vb.isEditorMounted()
+	})
+	app.WaitUntil(uiWait, func() bool { return true })
+	if bgInitiallyMounted {
+		t.Fatalf("expected Focus:false background tab to start unmounted")
+	}
+
+	// ApplyEdit on unmounted background tab: replace "select" -> "SELECT".
+	s0, e6 := 0, 6
+	if _, err := invokeExt("editor.applyEdit", pluginapi.ApplyEditRequest{
+		DocumentID: bgResp.DocumentID,
+		Edits:      []pluginapi.EditorTextEdit{{StartOffsetUTF8: &s0, EndOffsetUTF8: &e6, Text: "SELECT"}},
+	}); err != nil {
+		t.Fatalf("applyEdit on background tab: %v", err)
+	}
+	docRaw, err := invokeExt("editor.getDocument", pluginapi.GetDocumentRequest{DocumentID: bgResp.DocumentID})
+	if err != nil {
+		t.Fatalf("getDocument after background applyEdit: %v", err)
+	}
+	var bgDoc pluginapi.GetDocumentResponse
+	_ = json.Unmarshal(docRaw, &bgDoc)
+	if !bgDoc.HasDocument || bgDoc.Document == nil || bgDoc.Document.Text != "SELECT id from users;" || !bgDoc.Document.Dirty {
+		t.Fatalf("P0-1 regression: background applyEdit corrupted buffer: %+v", bgDoc.Document)
+	}
+
+	// ApplyWorkspaceEdit on the SAME unmounted background tab: replace "users" -> "orders".
+	if _, err := invokeExt("workspace.applyWorkspaceEdit", pluginapi.ApplyWorkspaceEditRequest{
+		Edits: map[string][]pluginapi.LanguageTextEdit{
+			bgResp.DocumentID: {{
+				StartLine:   0,
+				StartColumn: 15,
+				EndLine:     0,
+				EndColumn:   20,
+				NewText:     "orders",
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("applyWorkspaceEdit on background tab: %v", err)
+	}
+	docRaw2, err := invokeExt("editor.getDocument", pluginapi.GetDocumentRequest{DocumentID: bgResp.DocumentID})
+	if err != nil {
+		t.Fatalf("getDocument after background workspaceEdit: %v", err)
+	}
+	var bgDoc2 pluginapi.GetDocumentResponse
+	_ = json.Unmarshal(docRaw2, &bgDoc2)
+	if !bgDoc2.HasDocument || bgDoc2.Document == nil || bgDoc2.Document.Text != "SELECT id from orders;" {
+		t.Fatalf("P0-1 regression: background workspaceEdit corrupted buffer: %+v", bgDoc2.Document)
+	}
+
+	// Now bring the background tab to the foreground and verify the mounted editor displays the updated text.
+	app.Post(func() {
+		vb := w.plugins.findVirtualBuffer(bgResp.DocumentID)
+		w.activateTab(vb, true)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.active.Get()
+		return cur != nil && cur.virtualDoc != nil && cur.virtualDoc.documentID == bgResp.DocumentID && cur.isEditorMounted()
+	})
+	var mountedText string
+	app.Post(func() {
+		vb := w.plugins.findVirtualBuffer(bgResp.DocumentID)
+		mountedText = vb.ref.Value()
+	})
+	app.WaitUntil(uiWait, func() bool { return mountedText != "" })
+	if mountedText != "SELECT id from orders;" {
+		t.Fatalf("P0-1 regression: mounted editor text = %q, want %q", mountedText, "SELECT id from orders;")
+	}
+
+	// P1-7: Reuse dirty virtual doc MUST NOT overwrite user's unsaved edits; title updates and helpers work.
+	if _, err := invokeExt("editor.openVirtualDocument", pluginapi.OpenVirtualDocumentRequest{
+		ID:         "bg-unmounted",
+		Title:      "Query 1",
+		LanguageID: "sql",
+		Content:    "OVERWRITTEN_BY_PLUGIN",
+		Focus:      true,
+	}); err != nil {
+		t.Fatalf("openVirtualDocument dirty reuse: %v", err)
+	}
+	var dirtyText, displayTitle, saveFileName string
+	app.Post(func() {
+		vb := w.plugins.findVirtualBuffer(bgResp.DocumentID)
+		dirtyText = vb.text
+		displayTitle = bufferDisplayTitle(vb)
+		saveFileName = untitledSaveFileName(vb)
+	})
+	app.WaitUntil(uiWait, func() bool { return dirtyText != "" })
+	if dirtyText != "SELECT id from orders;" {
+		t.Fatalf("P1-7 regression: dirty virtual doc was overwritten: got %q", dirtyText)
+	}
+	if displayTitle != "Query 1" {
+		t.Fatalf("P1-7 regression: bufferDisplayTitle = %q, want %q", displayTitle, "Query 1")
+	}
+	if saveFileName != "Query 1.sql" {
+		t.Fatalf("P1-7 regression: untitledSaveFileName = %q, want %q", saveFileName, "Query 1.sql")
+	}
+
+	// P0-4: Persisted virtual doc (PersistPath != "") Rename via applyRefactor AND CodeAction via applyPluginWorkspaceEdit.
+	persistedRaw, err := invokeExt("editor.openVirtualDocument", pluginapi.OpenVirtualDocumentRequest{
+		ID:          "persisted-refactor",
+		Title:       "Refactor.sql",
+		LanguageID:  "sql",
+		Content:     "select * from users;",
+		PersistPath: "consoles/refactor.sql",
+		Focus:       true,
+	})
+	if err != nil {
+		t.Fatalf("openVirtualDocument persisted: %v", err)
+	}
+	var persistedResp pluginapi.OpenVirtualDocumentResponse
+	_ = json.Unmarshal(persistedRaw, &persistedResp)
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.active.Get()
+		return cur != nil && cur.virtualDoc != nil && cur.virtualDoc.documentID == persistedResp.DocumentID && cur.isEditorMounted()
+	})
+
+	// Rename on persisted virtual doc via applyRefactor: "users" -> "accounts".
+	var refactorErr error
+	var refactorDone bool
+	app.Post(func() {
+		edits := []workspace.FileEdits{{
+			Path: persistedResp.DocumentID,
+			Edits: []workspace.TextEdit{{
+				Start: workspace.Position{Line: 0, Column: 14},
+				End:   workspace.Position{Line: 0, Column: 19},
+				Text:  "accounts",
+			}},
+		}}
+		plan, err := readRefactorPlan(context.Background(), w.project.Get().root, w.refactorSources(), edits, "")
+		if err != nil {
+			refactorErr = err
+			refactorDone = true
+			return
+		}
+		w.applyRefactor(w.project.Get(), plan, true, func(applyErr error) {
+			refactorErr = applyErr
+			refactorDone = true
+		})
+	})
+	app.WaitUntil(uiWait, func() bool { return refactorDone })
+	if refactorErr != nil {
+		t.Fatalf("P0-4 applyRefactor failed: %v", refactorErr)
+	}
+	var afterRenameText string
+	var afterRenameDirty bool
+	app.Post(func() {
+		vb := w.plugins.findVirtualBuffer(persistedResp.DocumentID)
+		afterRenameText = vb.text
+		afterRenameDirty = vb.dirty.GetUntracked()
+	})
+	app.WaitUntil(uiWait, func() bool { return afterRenameText != "" })
+	if afterRenameText != "select * from accounts;" || afterRenameDirty {
+		t.Fatalf("P0-4 regression: persisted virtual doc rename text=%q dirty=%v", afterRenameText, afterRenameDirty)
+	}
+	if diskRaw, err := os.ReadFile(persistedResp.Path); err != nil || string(diskRaw) != "select * from accounts;" {
+		t.Fatalf("P0-4 regression: persisted virtual doc disk content after rename = %q (err=%v)", string(diskRaw), err)
+	}
+
+	// CodeAction / WorkspaceEdit on persisted virtual doc: "select" -> "SELECT".
+	if _, err := invokeExt("workspace.applyWorkspaceEdit", pluginapi.ApplyWorkspaceEditRequest{
+		Edits: map[string][]pluginapi.LanguageTextEdit{
+			persistedResp.DocumentID: {{
+				StartLine:   0,
+				StartColumn: 0,
+				EndLine:     0,
+				EndColumn:   6,
+				NewText:     "SELECT",
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("P0-4 applyWorkspaceEdit on persisted virtual doc: %v", err)
+	}
+	if diskRaw, err := os.ReadFile(persistedResp.Path); err != nil || string(diskRaw) != "SELECT * from accounts;" {
+		t.Fatalf("P0-4 regression: persisted virtual doc disk content after workspaceEdit = %q (err=%v)", string(diskRaw), err)
+	}
+
+	// P0-3: goIntentions MUST NOT enter Unified LSP / code actions on ReadOnly virtual docs (in-memory OR persisted).
+	if _, err := invokeExt("languages.registerAll", nil); err != nil {
+		t.Fatalf("languages.registerAll: %v", err)
+	}
+	roMemRaw, err := invokeExt("editor.openVirtualDocument", pluginapi.OpenVirtualDocumentRequest{
+		ID:         "ro-mem-sql",
+		Title:      "ROMem.sql",
+		LanguageID: "sql",
+		Content:    "select 1;",
+		ReadOnly:   true,
+		Focus:      true,
+	})
+	if err != nil {
+		t.Fatalf("openVirtualDocument ro-mem: %v", err)
+	}
+	var roMemResp pluginapi.OpenVirtualDocumentResponse
+	_ = json.Unmarshal(roMemRaw, &roMemResp)
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.active.Get()
+		return cur != nil && cur.virtualDoc != nil && cur.virtualDoc.documentID == roMemResp.DocumentID
+	})
+	var roMemDiskNil, roMemReadOnly bool
+	app.Post(func() {
+		tab := w.active.Get()
+		roMemDiskNil = tab.disk == nil
+		roMemReadOnly = tab.isReadOnly()
+		w.goIntentions()
+	})
+	app.WaitUntil(uiWait, func() bool { return roMemReadOnly })
+	if !roMemDiskNil || !roMemReadOnly {
+		t.Fatalf("expected in-memory read-only virtual doc with disk==nil and isReadOnly==true, got diskNil=%v readOnly=%v", roMemDiskNil, roMemReadOnly)
+	}
+
+	roPersistedRaw, err := invokeExt("editor.openVirtualDocument", pluginapi.OpenVirtualDocumentRequest{
+		ID:          "ro-persisted-sql",
+		Title:       "ROPersisted.sql",
+		LanguageID:  "sql",
+		Content:     "select 1;",
+		ReadOnly:    true,
+		PersistPath: "consoles/ro-persisted.sql",
+		Focus:       true,
+	})
+	if err != nil {
+		t.Fatalf("openVirtualDocument ro-persisted: %v", err)
+	}
+	var roPersistedResp pluginapi.OpenVirtualDocumentResponse
+	_ = json.Unmarshal(roPersistedRaw, &roPersistedResp)
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.active.Get()
+		return cur != nil && cur.virtualDoc != nil && cur.virtualDoc.documentID == roPersistedResp.DocumentID
+	})
+	var roTabReadOnly bool
+	app.Post(func() {
+		tab := w.active.Get()
+		roTabReadOnly = tab.isReadOnly()
+		w.goIntentions()
+	})
+	app.WaitUntil(uiWait, func() bool { return roTabReadOnly })
+	time.Sleep(30 * time.Millisecond)
+	statsRaw, _ := invokeExt("stats", nil)
+	if !strings.Contains(string(statsRaw), `"code_action_calls":0`) {
+		t.Fatalf("P0-3 regression: goIntentions invoked code action provider on read-only virtual doc: %s", statsRaw)
+	}
+
+	// P2-1: showLocations navigates to and focuses a virtual document by DocumentID.
+	if _, err := invokeExt("editor.showLocations", pluginapi.ShowLocationsRequest{
+		Title: "Jump to Virtual Doc",
+		Locations: []pluginapi.EditorLocation{{
+			Path:   bgResp.DocumentID,
+			Line:   0,
+			Column: 7,
+		}},
+	}); err != nil {
+		t.Fatalf("P2-1 showLocations on virtual doc: %v", err)
+	}
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.active.Get()
+		return cur != nil && cur.virtualDoc != nil && cur.virtualDoc.documentID == bgResp.DocumentID
+	})
+
+	// P1-1 & P1-2: Editor toolbar in-place update keeps input control alive and disposes child scope on clear.
+	if _, err := invokeExt("editor.setEditorToolbar", pluginapi.SetEditorToolbarRequest{
+		ID:         "inplace-bar",
+		DocumentID: bgResp.DocumentID,
+		Items: []pluginapi.ViewToolbarItem{
+			{ID: "limit", Kind: pluginapi.ToolbarItemInput, Value: "100"},
+			{ID: "status", Kind: pluginapi.ToolbarItemBadge, Label: "v1"},
+		},
+	}); err != nil {
+		t.Fatalf("setEditorToolbar initial: %v", err)
+	}
+	app.WaitFor("id:plugin-editor-toolbar.inplace-bar.status >> text:v1", uiWait)
+	var tbScope *core.Scope
+	app.Post(func() {
+		if tb := w.plugins.editor.toolbars[pluginID+"\x00inplace-bar"]; tb != nil {
+			tbScope = tb.scope
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return tbScope != nil })
+	// Update badge in place with same toolbar ID & input ID.
+	if _, err := invokeExt("editor.setEditorToolbar", pluginapi.SetEditorToolbarRequest{
+		ID:         "inplace-bar",
+		DocumentID: bgResp.DocumentID,
+		Items: []pluginapi.ViewToolbarItem{
+			{ID: "limit", Kind: pluginapi.ToolbarItemInput, Value: "100"},
+			{ID: "status", Kind: pluginapi.ToolbarItemBadge, Label: "v2"},
+		},
+	}); err != nil {
+		t.Fatalf("setEditorToolbar update: %v", err)
+	}
+	app.WaitFor("id:plugin-editor-toolbar.inplace-bar.status >> text:v2", uiWait)
+	if !app.Exists("id:plugin-editor-toolbar.inplace-bar.limit") {
+		t.Fatalf("P1-2 regression: toolbar input missing after in-place update")
+	}
+	// Clear toolbar -> child scope MUST be disposed (P1-1).
+	if _, err := invokeExt("editor.setEditorToolbar", pluginapi.SetEditorToolbarRequest{
+		ID:    "inplace-bar",
+		Items: nil,
+	}); err != nil {
+		t.Fatalf("setEditorToolbar clear: %v", err)
+	}
+	var tbDisposed bool
+	app.Post(func() { tbDisposed = tbScope.Disposed() })
+	app.WaitUntil(uiWait, func() bool { return tbDisposed })
+
+	// Close virtual doc -> its child scope MUST be disposed (P1-1).
+	var vdocScope *core.Scope
+	app.Post(func() {
+		if vd := w.plugins.editor.virtualDocs[roPersistedResp.DocumentID]; vd != nil {
+			vdocScope = vd.scope
+		}
+		if vb := w.plugins.findVirtualBuffer(roPersistedResp.DocumentID); vb != nil {
+			w.removeTabs([]*buffer{vb})
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return vdocScope != nil && vdocScope.Disposed() })
+
+	// P1-6: executeAction recursion guard, Args > 256 KiB rejection, Args: null -> nil, built-in allowlist.
+	if _, err := invokeExt("actions.register", pluginapi.RegisterActionRequest{
+		ID:    "acme.batchbreg.recurse",
+		Title: "Recursive Action",
+	}); err != nil {
+		t.Fatalf("actions.register recurse: %v", err)
+	}
+
+	// Args: null is normalized to nil (omitted in ActionInvokeEvent).
+	if _, err := invokeExt("editor.executeAction", pluginapi.ExecuteActionRequest{
+		ActionID: "acme.batchbreg.recurse",
+		Args:     json.RawMessage("null"),
+	}); err != nil {
+		t.Fatalf("executeAction with null args: %v", err)
+	}
+	evRaw, _ := invokeExt("last_action_event", nil)
+	var ev pluginapi.ActionInvokeEvent
+	_ = json.Unmarshal(evRaw, &ev)
+	if len(ev.Args) != 0 {
+		t.Fatalf("P1-6 regression: expected Args: null to normalize to nil, got %s", ev.Args)
+	}
+
+	// Args > 256 KiB MUST be rejected.
+	bigArgs := json.RawMessage(`"` + strings.Repeat("a", maxPluginActionArgsBytes+16) + `"`)
+	if _, err := invokeExt("editor.executeAction", pluginapi.ExecuteActionRequest{
+		ActionID: "acme.batchbreg.recurse",
+		Args:     bigArgs,
+	}); err == nil {
+		t.Fatalf("P1-6 regression: expected executeAction with oversized Args to be rejected")
+	}
+
+	// Privileged built-in actions MUST be denied; safe built-in actions allowed.
+	for _, deniedID := range []string{"project.close", "project.openFolder", "app.checkForUpdates"} {
+		if _, err := invokeExt("editor.executeAction", pluginapi.ExecuteActionRequest{ActionID: deniedID}); err == nil {
+			t.Fatalf("P1-6 regression: expected privileged built-in action %q to be denied", deniedID)
+		}
+	}
+	if _, err := invokeExt("editor.executeAction", pluginapi.ExecuteActionRequest{ActionID: "appearance.compact"}); err != nil {
+		t.Fatalf("P1-6 regression: expected safe built-in action appearance.compact to succeed, got %v", err)
+	}
+
+	// Synchronous self-recursion MUST stop at maxPluginActionDepth (8) without stack overflow.
+	if _, err := invokeExt("set_recursive_action", "acme.batchbreg.recurse"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := invokeExt("editor.executeAction", pluginapi.ExecuteActionRequest{ActionID: "acme.batchbreg.recurse"}); err != nil {
+		t.Fatalf("top-level recursive executeAction: %v", err)
+	}
+	recRaw, _ := invokeExt("recursive_status", nil)
+	var recStatus struct {
+		Calls      int `json:"calls"`
+		LastStatus int `json:"last_status"`
+	}
+	_ = json.Unmarshal(recRaw, &recStatus)
+	if recStatus.Calls != maxPluginActionDepth || recStatus.LastStatus == 0 {
+		t.Fatalf("P1-6 regression: expected recursion guard to stop at %d calls with non-zero error status, got %+v", maxPluginActionDepth, recStatus)
+	}
+	_, _ = invokeExt("set_recursive_action", "")
+}
+
+func TestPluginV040ReviewRegressionsModalAndPickers(t *testing.T) {
+	const pluginA = "acme.modal.one"
+	const pluginB = "acme.modal.two"
+	app, w, _, invokeFor := startBatchBHostFixtures(t, pluginA, pluginB)
+
+	// P0-2 & P2-4: Depth > 16, nodes > 512, and empty/duplicate tab IDs MUST be rejected in showModalDialog.
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "too-deep",
+		Title: "Too Deep",
+		Body:  buildDeepModalViewNode(maxModalBodyDepth + 1),
+	}); err == nil {
+		t.Fatalf("P0-2 regression: expected depth %d modal Body to be rejected", maxModalBodyDepth+1)
+	}
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "tab-too-deep",
+		Title: "Tab Too Deep",
+		Tabs: []pluginapi.ModalDialogTab{{
+			ID:    "t1",
+			Title: "T1",
+			Body:  buildDeepModalViewNode(maxModalBodyDepth + 1),
+		}},
+	}); err == nil {
+		t.Fatalf("P0-2 regression: expected depth %d tab Body to be rejected", maxModalBodyDepth+1)
+	}
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "too-wide",
+		Title: "Too Wide",
+		Body:  buildWideModalViewNode(maxModalBodyNodes + 1),
+	}); err == nil {
+		t.Fatalf("P0-2 regression: expected %d-node modal Body to be rejected", maxModalBodyNodes+1)
+	}
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "empty-tab-id",
+		Title: "Empty Tab ID",
+		Tabs:  []pluginapi.ModalDialogTab{{ID: "  ", Title: "Bad"}},
+	}); err == nil {
+		t.Fatalf("P2-4 regression: expected empty tab ID to be rejected")
+	}
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "dup-tab-id",
+		Title: "Dup Tab ID",
+		Tabs: []pluginapi.ModalDialogTab{
+			{ID: "same", Title: "A"},
+			{ID: "same", Title: "B"},
+		},
+	}); err == nil {
+		t.Fatalf("P2-4 regression: expected duplicate tab ID to be rejected")
+	}
+
+	// Open a valid tabbed modal dialog from Plugin A.
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "dlg-a",
+		Title: "Plugin A Dialog",
+		Tabs: []pluginapi.ModalDialogTab{
+			{
+				ID:     "tab1",
+				Title:  "Tab 1",
+				Fields: []pluginapi.SettingsField{{Key: "host", Type: pluginapi.FieldString, Label: "Host", Default: "localhost"}},
+			},
+			{
+				ID:     "tab2",
+				Title:  "Tab 2",
+				Fields: []pluginapi.SettingsField{{Key: "port", Type: pluginapi.FieldString, Label: "Port", Default: "5432"}},
+				Body:   &pluginapi.ViewNode{ID: "b1", Type: pluginapi.NodeText, Text: "Initial body"},
+			},
+		},
+		Buttons: []pluginapi.ModalDialogButton{
+			{ID: "ok", Label: "OK", Primary: true},
+		},
+	}); err != nil {
+		t.Fatalf("showModalDialog pluginA: %v", err)
+	}
+	app.WaitFor("id:plugin-modal.dlg-a", uiWait)
+
+	var dlgAScope *core.Scope
+	var fieldMountsBefore uint64
+	app.Post(func() {
+		if st := w.plugins.ext.modalDialog.GetUntracked(); st != nil {
+			dlgAScope = st.scope
+		}
+		fieldMountsBefore = w.plugins.ext.modalFieldMountSeq
+	})
+	app.WaitUntil(uiWait, func() bool { return dlgAScope != nil && fieldMountsBefore > 0 })
+
+	// P0-2 on updateModalDialog: over-deep Body and over-wide Tab Body MUST be rejected without disturbing dialog.
+	if _, err := invokeFor(pluginA, "ui.updateModalDialog", pluginapi.UpdateModalDialogRequest{
+		ID:   "dlg-a",
+		Body: buildDeepModalViewNode(maxModalBodyDepth + 1),
+	}); err == nil {
+		t.Fatalf("P0-2 regression: expected updateModalDialog over-deep Body to be rejected")
+	}
+	if _, err := invokeFor(pluginA, "ui.updateModalDialog", pluginapi.UpdateModalDialogRequest{
+		ID: "dlg-a",
+		Tabs: []pluginapi.ModalDialogTab{{
+			ID:    "tab1",
+			Title: "Tab 1",
+			Body:  buildWideModalViewNode(maxModalBodyNodes + 1),
+		}},
+	}); err == nil {
+		t.Fatalf("P0-2 regression: expected updateModalDialog over-wide Tab Body to be rejected")
+	}
+
+	// P1-2: updateModalDialog updating Title, StatusBanner, Body, FieldValues, AND Tab Body MUST NOT remount Fields!
+	if _, err := invokeFor(pluginA, "ui.updateModalDialog", pluginapi.UpdateModalDialogRequest{
+		ID:    "dlg-a",
+		Title: "Plugin A Dialog v2",
+		StatusBanner: &pluginapi.ModalStatusBanner{
+			Severity: pluginapi.SeverityInfo,
+			Text:     "Testing...",
+		},
+		FieldValues: map[string]any{"host": "db.prod"},
+		Body:        &pluginapi.ViewNode{ID: "footer", Type: pluginapi.NodeText, Text: "Updated footer"},
+		Tabs: []pluginapi.ModalDialogTab{
+			{
+				ID:     "tab1",
+				Title:  "Tab 1",
+				Fields: []pluginapi.SettingsField{{Key: "host", Type: pluginapi.FieldString, Label: "Host", Default: "localhost"}},
+			},
+			{
+				ID:     "tab2",
+				Title:  "Tab 2",
+				Fields: []pluginapi.SettingsField{{Key: "port", Type: pluginapi.FieldString, Label: "Port", Default: "5432"}},
+				Body:   &pluginapi.ViewNode{ID: "b1", Type: pluginapi.NodeText, Text: "Updated body"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("updateModalDialog pluginA: %v", err)
+	}
+	app.WaitFor("id:plugin-modal.dlg-a >> text:Updated footer", uiWait)
+	var fieldMountsAfter uint64
+	app.Post(func() { fieldMountsAfter = w.plugins.ext.modalFieldMountSeq })
+	app.WaitUntil(uiWait, func() bool { return fieldMountsAfter > 0 })
+	if fieldMountsAfter != fieldMountsBefore {
+		t.Fatalf("P1-2 regression: updateModalDialog remounted form fields! before=%d after=%d", fieldMountsBefore, fieldMountsAfter)
+	}
+
+	// P1-5: Multi-plugin isolation — Plugin B MUST NOT update, close, or hijack Plugin A's open dialog!
+	if _, err := invokeFor(pluginB, "ui.updateModalDialog", pluginapi.UpdateModalDialogRequest{
+		ID:    "dlg-a",
+		Title: "Hijacked",
+	}); err == nil {
+		t.Fatalf("P1-5 regression: Plugin B was allowed to update Plugin A's modal dialog")
+	}
+	if _, err := invokeFor(pluginB, "ui.closeModalDialog", pluginapi.CloseModalDialogRequest{
+		ID: "dlg-a",
+	}); err == nil {
+		t.Fatalf("P1-5 regression: Plugin B was allowed to close Plugin A's modal dialog")
+	}
+	if _, err := invokeFor(pluginB, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "dlg-b",
+		Title: "Plugin B Hijack",
+	}); err == nil {
+		t.Fatalf("P1-5 regression: Plugin B was allowed to overwrite Plugin A's open modal dialog")
+	}
+	if !app.Exists("id:plugin-modal.dlg-a") {
+		t.Fatalf("P1-5 regression: Plugin A dialog disappeared after rejected Plugin B calls")
+	}
+
+	// P1-5 + P1-1: Same plugin opening a second dialog emits Cancelled: true for the first and disposes its scope.
+	if _, err := invokeFor(pluginA, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "dlg-a2",
+		Title: "Plugin A Replacement",
+	}); err != nil {
+		t.Fatalf("showModalDialog replacement by same plugin: %v", err)
+	}
+	app.WaitFor("id:plugin-modal.dlg-a2", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		raw, _ := invokeFor(pluginA, "modal_results", nil)
+		var res []pluginapi.ModalDialogResult
+		_ = json.Unmarshal(raw, &res)
+		return len(res) == 1 && res[0].DialogID == "dlg-a" && res[0].Cancelled
+	})
+	var firstScopeDisposed bool
+	var dlgA2Scope *core.Scope
+	app.Post(func() {
+		firstScopeDisposed = dlgAScope.Disposed()
+		if st := w.plugins.ext.modalDialog.GetUntracked(); st != nil {
+			dlgA2Scope = st.scope
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return firstScopeDisposed && dlgA2Scope != nil })
+
+	// Close dlg-a2 silently via closeModalDialog -> scope MUST be disposed (P1-1).
+	if _, err := invokeFor(pluginA, "ui.closeModalDialog", pluginapi.CloseModalDialogRequest{ID: "dlg-a2"}); err != nil {
+		t.Fatalf("closeModalDialog dlg-a2: %v", err)
+	}
+	app.WaitUntil(uiWait, func() bool { return !app.Exists("id:plugin-modal.dlg-a2") && dlgA2Scope.Disposed() })
+
+	// Now Plugin B can open its own dialog cleanly; submit non-KeepOpen button -> scope disposed (P1-1).
+	if _, err := invokeFor(pluginB, "ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "dlg-b-ok",
+		Title: "Plugin B Dialog",
+		Buttons: []pluginapi.ModalDialogButton{
+			{ID: "done", Label: "Done", Primary: true},
+		},
+	}); err != nil {
+		t.Fatalf("showModalDialog pluginB after pluginA closed: %v", err)
+	}
+	app.WaitFor("id:plugin-modal.dlg-b-ok", uiWait)
+	var dlgBScope *core.Scope
+	app.Post(func() {
+		if st := w.plugins.ext.modalDialog.GetUntracked(); st != nil {
+			dlgBScope = st.scope
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return dlgBScope != nil })
+	app.Press("id:plugin-modal.button.done")
+	app.WaitUntil(uiWait, func() bool { return !app.Exists("id:plugin-modal.dlg-b-ok") && dlgBScope.Disposed() })
+
+	// P2-3 & P1-4: pickFiles and chooseSaveDestination reject NUL in StartDir and invalid filter extensions.
+	if _, err := invokeFor(pluginA, "ui.pickFiles", pluginapi.PickFilesRequest{
+		StartDir: "/tmp/bad\x00dir",
+	}); err == nil {
+		t.Fatalf("P2-3 regression: expected pickFiles NUL StartDir to be rejected")
+	}
+	if _, err := invokeFor(pluginA, "ui.chooseSaveDestination", pluginapi.ChooseSaveDestinationRequest{
+		StartDir: "/tmp/bad\x00dir",
+	}); err == nil {
+		t.Fatalf("P2-3 regression: expected chooseSaveDestination NUL StartDir to be rejected")
+	}
+	if _, err := invokeFor(pluginA, "ui.pickFiles", pluginapi.PickFilesRequest{
+		Filters: []pluginapi.FileDialogFilter{{Name: "Bad", Extensions: []string{"../bad"}}},
+	}); err == nil {
+		t.Fatalf("P1-4 regression: expected pickFiles invalid filter to be rejected")
+	}
+	if _, err := invokeFor(pluginA, "ui.chooseSaveDestination", pluginapi.ChooseSaveDestinationRequest{
+		Filters: []pluginapi.FileDialogFilter{{Name: "Bad", Extensions: []string{"a*b"}}},
+	}); err == nil {
+		t.Fatalf("P1-4 regression: expected chooseSaveDestination invalid filter to be rejected")
 	}
 }
