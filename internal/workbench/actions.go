@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -321,10 +322,30 @@ func (w *workbench) runAction(id string) bool {
 	return w.runActionIn(id, w.pane.Get())
 }
 
+const maxPluginActionDepth = 8
+
 func (w *workbench) runActionIn(id, pane string) bool {
+	return w.runActionInWithArgs(id, pane, nil)
+}
+
+func (w *workbench) runActionInWithArgs(id, pane string, args json.RawMessage) bool {
+	if w.actionExecDepth >= maxPluginActionDepth {
+		return false
+	}
 	a := w.actions.byID(id)
 	tr := locales.For(w.cx)
 	if a.run != nil && w.openDialog.Get() == "" && !w.confirming && !w.closing.Get() && a.unavailable(tr, pane) == "" {
+		w.actionExecDepth++
+		prevArgs := w.pendingActionArgs
+		if len(args) > 0 {
+			w.pendingActionArgs = append(json.RawMessage(nil), args...)
+		} else {
+			w.pendingActionArgs = nil
+		}
+		defer func() {
+			w.pendingActionArgs = prevArgs
+			w.actionExecDepth--
+		}()
 		a.run()
 		w.presentAction(a, tr)
 		return true

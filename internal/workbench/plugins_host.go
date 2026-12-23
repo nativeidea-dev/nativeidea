@@ -1320,6 +1320,22 @@ func (ph *pluginHost) registerServices() {
 			return nil, nil
 		})
 
+	_ = ph.host.RegisterService(pluginapi.ServiceActions, pluginapi.MethodActionHas, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.HasActionRequest
+			if len(req.Payload) > 0 {
+				if err := json.Unmarshal(req.Payload, &payload); err != nil {
+					return nil, fmt.Errorf("invalid hasAction payload: %w", err)
+				}
+			}
+			id := strings.TrimSpace(payload.ID)
+			if id == "" {
+				return json.Marshal(pluginapi.HasActionResponse{Exists: false})
+			}
+			exists := ph.hasAction(id)
+			return json.Marshal(pluginapi.HasActionResponse{Exists: exists})
+		})
+
 	// 2. nativeidea.views.v1
 	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, opts,
 		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
@@ -2265,7 +2281,40 @@ func (w *workbench) makePluginWorkbenchAction(req pluginapi.RegisterActionReques
 	}
 }
 
+func (ph *pluginHost) hasAction(id string) bool {
+	if ph == nil || id == "" {
+		return false
+	}
+	if _, ok := ph.liveActions[id]; ok {
+		return true
+	}
+	if ph.manager != nil {
+		for _, ps := range ph.manager.List() {
+			if !ps.State.Enabled || ps.State.RevokedReason != "" || ps.State.PendingAction == plugins.PendingRemove || ps.Manifest == nil {
+				continue
+			}
+			for _, a := range ps.Manifest.Contributes.Actions {
+				if a.ID == id {
+					return true
+				}
+			}
+		}
+	}
+	lookupID := id
+	if mapped, ok := ideaKeymapActions[id]; ok {
+		lookupID = mapped
+	}
+	if ph.w != nil && slices.ContainsFunc(ph.w.actions, func(a workbenchAction) bool { return a.id == lookupID || a.id == id }) {
+		return true
+	}
+	return false
+}
+
 func (w *workbench) invokePluginAction(actionID string) {
+	w.invokePluginActionWithArgs(actionID, w.pendingActionArgs)
+}
+
+func (w *workbench) invokePluginActionWithArgs(actionID string, args json.RawMessage) {
 	if w.plugins == nil || w.plugins.manager == nil {
 		return
 	}
@@ -2283,7 +2332,10 @@ func (w *workbench) invokePluginAction(actionID string) {
 		ev.ProjectPath = tree.root.Path
 	}
 	if buf := w.active.Get(); buf != nil {
-		ev.ActiveFile = buf.path.Get()
+		ev.ActiveFile = bufferPluginPath(buf)
+	}
+	if len(args) > 0 {
+		ev.Args = append(json.RawMessage(nil), args...)
 	}
 	payload, _ := json.Marshal(ev)
 	_, _ = act.cb.InvokeOnce(payload, pluginEventReplyLimit)

@@ -27,7 +27,7 @@ func (w *workbench) goIntentions() {
 	if tab == nil {
 		return
 	}
-	if tree != nil && w.usesUnifiedLSP(tree, tab) && (tab.disk == nil || !tab.disk.ReadOnly) {
+	if tree != nil && w.usesUnifiedLSP(tree, tab) && !tab.isReadOnly() {
 		if tree.tools != nil || len(w.matchingPluginCodeActionProviders(tab.fileType, nil)) > 0 {
 			w.lspIntentions(tree, tab)
 			return
@@ -35,8 +35,8 @@ func (w *workbench) goIntentions() {
 	}
 	selection := editorSelection(tab)
 	pluginProviders := w.matchingPluginCodeActionProviders(tab.fileType, nil)
-	if tree == nil || tree.tools == nil || !goFile(tab.path.Get()) || tab.disk != nil && tab.disk.ReadOnly {
-		if len(pluginProviders) == 0 || (tab.disk != nil && tab.disk.ReadOnly) {
+	if tree == nil || tree.tools == nil || !goFile(tab.path.Get()) || tab.isReadOnly() {
+		if len(pluginProviders) == 0 || tab.isReadOnly() {
 			w.showGoIntentionMenu(tree, tab, selection, nil, nil)
 			return
 		}
@@ -49,7 +49,7 @@ func (w *workbench) goIntentions() {
 		version := tab.version.Get()
 		pluginReq := pluginapi.CodeActionProviderRequest{
 			Phase:      pluginapi.CodeActionPhaseProvide,
-			Path:       filepath.ToSlash(tab.path.Get()),
+			Path:       filepath.ToSlash(bufferPluginPath(tab)),
 			LanguageID: tab.fileType,
 			Version:    version,
 			Range: pluginapi.EditorRange{

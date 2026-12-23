@@ -254,7 +254,7 @@ func (w *workbench) saveUntitled(b *buffer, done func(bool)) {
 			callback(saved && err == nil && !b.dirty.Get())
 		}
 	}
-	w.cx.SaveFile(core.SaveOptions{Name: path + ".txt", Data: data, Accept: func(target string) error {
+	w.cx.SaveFile(core.SaveOptions{Name: untitledSaveFileName(b), Data: data, Accept: func(target string) error {
 		if slices.ContainsFunc(w.allTabs(), func(tab *buffer) bool { return tab != b && tab.path.Get() == target }) {
 			return errors.New(locales.WelcomeFileAlreadyOpen(w.cx))
 		}
@@ -269,6 +269,9 @@ func (w *workbench) saveUntitled(b *buffer, done func(bool)) {
 			disk, err := openLooseDocument(destination, options)
 			w.cx.Post(func() {
 				if err == nil {
+					if b.virtualDoc != nil && w.plugins != nil {
+						w.plugins.detachVirtualDocument(b)
+					}
 					b.disk = disk
 					b.encoding, b.hasBOM, b.nativeToASCII = disk.Encoding, disk.HasBOM, disk.NativeToASCII
 					b.path.Set(destination)

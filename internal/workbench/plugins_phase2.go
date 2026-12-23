@@ -888,16 +888,15 @@ func (w *workbench) applyPluginFormattingEdits(
 	if tab.version.Get() != expectedVersion || tab.text != expectedText {
 		return false, workspace.ErrChanged
 	}
-	edits, after, err := validateAndConvertPluginFormatEdits(filepath.ToSlash(tab.path.Get()), expectedText, rawEdits)
+	edits, after, err := validateAndConvertPluginFormatEdits(filepath.ToSlash(bufferPluginPath(tab)), expectedText, rawEdits)
 	if err != nil {
 		return false, err
 	}
 	if len(edits) == 0 || after == expectedText {
 		return false, nil
 	}
-	tab.ref.Edit(workbenchTextEdits(edits))
-	if actual := tab.ref.Value(); actual != tab.text {
-		w.editorChanged(tab, actual)
+	if err := w.applyBufferEdits(tab, workbenchTextEdits(edits)); err != nil {
+		return false, err
 	}
 	return true, nil
 }

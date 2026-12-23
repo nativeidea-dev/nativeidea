@@ -52,7 +52,7 @@ func (w *workbench) liveTemplateCompletion(b *buffer, request editor.CompletionR
 	from := completionQueryStartPosition(b.text, request)
 	defaultRange := editor.Range{Start: from, End: request.Position}
 	pluginReq := pluginapi.CompletionProviderRequest{
-		Path:        filepath.ToSlash(b.path.Get()),
+		Path:        filepath.ToSlash(bufferPluginPath(b)),
 		LanguageID:  b.fileType,
 		Version:     version,
 		Line:        request.Position.Line,

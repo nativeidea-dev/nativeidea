@@ -120,7 +120,7 @@ func (w *workbench) showGoDocumentation() {
 		tree.docRequest++
 		request, position := tree.docRequest, tab.caret.Get()
 		version := tab.version.Get()
-		path, lang, text := tab.path.Get(), tab.fileType, tab.text
+		path, lang, text := bufferPluginPath(tab), tab.fileType, tab.text
 		hoverReq := pluginapi.HoverProviderRequest{
 			Path:       filepath.ToSlash(path),
 			LanguageID: lang,
@@ -165,7 +165,7 @@ func (w *workbench) showGoDocumentation() {
 	version := tab.version.Get()
 	pluginHovers := w.matchingPluginHoverProviders(tab.fileType)
 	if len(pluginHovers) > 0 {
-		path, lang, text := tab.path.Get(), tab.fileType, tab.text
+		path, lang, text := bufferPluginPath(tab), tab.fileType, tab.text
 		hoverReq := pluginapi.HoverProviderRequest{
 			Path:       filepath.ToSlash(path),
 			LanguageID: lang,

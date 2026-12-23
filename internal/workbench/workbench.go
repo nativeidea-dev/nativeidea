@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -35,6 +36,7 @@ type document struct {
 	pendingImageImports   map[*pendingMarkdownImageImport]struct{}
 	disk                  *workspace.Document
 	input                 *editorInput
+	virtualDoc            *pluginVirtualDocument
 	path                  *core.Signal[string]
 	text                  string
 	encoding              string
@@ -72,6 +74,7 @@ type buffer struct {
 	group                      *editorGroup
 	content                    *core.Holder
 	ref                        baseeditor.Ref
+	editorMounted              bool
 	scrollRef                  *core.Signal[*core.Ref]
 	caret                      *core.Signal[baseeditor.Position]
 	composing                  *core.Signal[bool]
@@ -417,6 +420,8 @@ type workbench struct {
 	lspResolveCache              map[lspResolveCacheKey]lspResolveCacheEntry
 	lineJump                     *lineJump
 	actions                      actionCatalog
+	pendingActionArgs            json.RawMessage
+	actionExecDepth              int
 	keymap                       *core.Persisted[map[string]string]
 	recent                       *core.Persisted[[]string]
 	recentGroups                 *core.Persisted[[]recentProjectGroup]

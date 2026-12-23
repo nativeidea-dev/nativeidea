@@ -121,7 +121,7 @@ func (w *workbench) fileProblems(b *buffer) []editor.Diagnostic {
 	b.version.Get()
 	return slices.Concat(
 		w.editorProblems(b),
-		w.pluginProblems(b.path.Get()),
+		w.pluginProblemsForBuffer(b),
 		w.graphqlDiagnostics(b),
 		w.styledCSSDiagnostics(b),
 		w.spellingDiagnostics(b),
@@ -137,8 +137,8 @@ func (w *workbench) collectFileProblems() map[string][]editor.Diagnostic {
 	}
 	openPaths := make(map[string]bool)
 	for _, tab := range w.allTabs() {
-		path := tab.path.Get()
-		if tab.disk == nil || openPaths[path] {
+		path := bufferPluginPath(tab)
+		if (tab.disk == nil && tab.virtualDoc == nil) || path == "" || openPaths[path] {
 			continue
 		}
 		openPaths[path] = true
