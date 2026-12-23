@@ -177,15 +177,15 @@ viewMenu: 视图
 toolWindows: 工具窗口
 rightToolWindows: 右侧工具窗口
 moreToolWindows: 更多工具窗口
-moveMoreToolWindows: 移动更多工具窗口按钮
+moveMoreToolWindows: 移动“更多工具窗口”按钮
 hideAllToolWindows: 隐藏所有工具窗口
 restoreToolWindows: 恢复工具窗口
 hideActiveToolWindow: 隐藏活动工具窗口
 jumpToLastToolWindow: 跳转到上一个工具窗口
 hideToolWindowButton: 隐藏
 moveTo: 移动到
-moveToLeft: 移至左侧
-moveToRight: 移至右侧
+moveToLeft: 移到左侧
+moveToRight: 移到右侧
 leftTop: 左上
 leftBottom: 左下
 rightTop: 右上
@@ -194,8 +194,8 @@ bottomLeft: 底部左侧
 bottomRight: 底部右侧
 resizeSideDock: 调整侧边工具窗口大小
 resizeToolWindowSplit: 调整工具窗口分栏大小
-resizeToolWindowBar: 调整工具窗口栏宽度
-resizeRightToolWindowBar: 调整右侧工具窗口栏宽度
+resizeToolWindowBar: 调整工具窗口栏大小
+resizeRightToolWindowBar: 调整右侧工具窗口栏大小
 projectTrustSettings: 项目信任
 securitySettings: 安全
 trustAndOpenProject: 信任并打开项目？
@@ -220,10 +220,10 @@ activeToolWindow: 活动工具窗口
 noActiveToolWindow: 请先聚焦一个工具窗口。
 toolWindowOptions: 工具窗口选项
 toolWindowViewMode: 视图模式
-dockPinned: 停靠并固定
-dockUnpinned: 停靠但不固定
+dockPinned: 停靠固定
+dockUnpinned: 停靠取消固定
 undock: 取消停靠
-hideSideToolWindows: 隐藏同侧工具窗口
+hideSideToolWindows: 隐藏侧边工具窗口
 maximizeToolWindow: 最大化工具窗口
 restoreToolWindowSize: 恢复工具窗口大小
 maximize: 最大化
@@ -699,7 +699,7 @@ showGitBranchDiff: 显示分支差异
 resizeGitBranchComparison: 调整分支对比窗格大小
 gitCompareChanges: "{branch} 与 {current} 之间的变更"
 noGitComparisonChanges: 两个版本之间没有差异
-compare: 比较
+compare: 对比
 compareGitWorkingTree: 显示与工作树的差异
 noGitWorktreeComparison: 请选择要与工作树比较的版本。
 goToSource: 跳转到源代码
@@ -2583,7 +2583,7 @@ settingsFullWindowPath: 始终在窗口标题中显示完整路径
 settingsProjectColors: 在主工具栏中使用项目颜色
 settingsProjectColorsHint: 在主工具栏中用不同颜色区分项目
 settingsShowToolWindowBars: 显示工具窗口栏
-settingsToolWindowBadges: 显示工具窗口徽标
+settingsToolWindowBadges: 显示工具窗口角标
 settingsWidescreenToolWindows: 宽屏工具窗口布局
 settingsWidescreenHint: 两侧工具窗口占用全部高度，底部窗口位于两者之间
 settingsRememberToolWindowSizes: 记住每个工具窗口的大小
@@ -5184,7 +5184,7 @@ settingsPythonCondaCreated: "已创建 Conda 环境：{name}"
 settingsPythonPackagesEditable: "可编辑安装（-e）"
 settingsPythonPackagesBrowseLocal: "本地目录…"
 settingsPythonPackagesInstallHint: "PyPI 包名、VCS URL（git+https://...）或本地目录"
-plotsToolWindow: "图表"
+plotsToolWindow: "绘图"
 plotsEmptyTitle: "尚未捕获图表"
 plotsEmptyHint: "在 Python 控制台、运行会话或 Jupyter 笔记本中执行 matplotlib 代码，图表将显示在此处。"
 plotsPrevious: "上一张图表"
@@ -5605,7 +5605,7 @@ settingsSmartCycleCase: "循环切换标识符大小写"
 settingsShowDiagnosticSourceOnHover: "悬停时显示诊断来源和规则代码"
 settingsShowDiagnosticSourceOnHoverHint: "在编辑器工具提示中每个问题下方显示语言服务器和规则代码。问题工具窗口始终显示它们。"
 settingsProjectColorStrength: "项目颜色强度"
-settingsDndWithAltOnly: "仅在按住 Alt 时启用拖放"
+settingsDndWithAltOnly: "仅在按住 Alt 时拖放"
 settingsDndWithAltOnlyHint: "适用于编辑器标签页和工具窗口按钮"
 settingsMenuIcons: "在菜单项中显示图标"
 settingsMainMenuAlt: "单独按 Alt 键打开主菜单"
@@ -5616,8 +5616,8 @@ settingsAntialiasingEditor: "编辑器"
 settingsAntialiasingSubpixel: "子像素"
 settingsAntialiasingGreyscale: "灰度"
 settingsAntialiasingNone: "无抗锯齿"
-settingsToolWindowBadgesHint: "条纹图标上的计数，例如已更改的文件数"
-settingsToggleToolWindowsOnShortcut: "按快捷键时隐藏已打开的工具窗口"
+settingsToolWindowBadgesHint: "侧栏图标上的数字，例如已更改的文件数"
+settingsToggleToolWindowsOnShortcut: "按快捷键时直接隐藏已打开的工具窗口"
 settingsToggleToolWindowsOnShortcutHint: "关闭时，快捷键会先聚焦未聚焦的工具窗口，再隐藏它"
 settingsSyncCategories: "同步内容"
 settingsSyncCatAppearance: "外观与主题"

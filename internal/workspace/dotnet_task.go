@@ -400,13 +400,14 @@ func (f *Folder) DotnetBuildMessages(output string) []GoBuildMessage {
 		if match == nil {
 			continue
 		}
+		sev := strings.ToLower(match[4])
 		path := match[1]
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(root, path)
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil || !filepath.IsLocal(rel) {
-			messages = append(messages, GoBuildMessage{Text: trimmed})
+			messages = append(messages, GoBuildMessage{Text: trimmed, Severity: sev})
 			continue
 		}
 		row, _ := strconv.Atoi(match[2])
@@ -419,7 +420,7 @@ func (f *Folder) DotnetBuildMessages(output string) []GoBuildMessage {
 			linesByFile[rel] = lines
 		}
 		if row < 1 || row > len(lines) || col < 1 {
-			messages = append(messages, GoBuildMessage{Text: match[5] + ": " + match[6]})
+			messages = append(messages, GoBuildMessage{Text: match[5] + ": " + match[6], Severity: sev})
 			continue
 		}
 		text := lines[row-1]
@@ -427,6 +428,7 @@ func (f *Folder) DotnetBuildMessages(output string) []GoBuildMessage {
 		messages = append(messages, GoBuildMessage{
 			SourceLocation: SourceLocation{Path: rel, Start: at, End: at},
 			Text:           match[5] + ": " + match[6],
+			Severity:       sev,
 		})
 	}
 	return messages

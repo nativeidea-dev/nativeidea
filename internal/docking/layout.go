@@ -37,15 +37,16 @@ const (
 )
 
 type Layout struct {
-	Visible     Visible
-	Placements  map[string]Slot
-	Orders      map[string]int
-	Buttons     map[string]bool
-	ViewModes   map[string]ViewMode
-	Sizes       [SideCount]float32
-	WindowSizes map[string][SideCount]float32
-	Splits      [SideCount]float32
-	Maximized   string
+	Visible          Visible
+	Placements       map[string]Slot
+	Orders           map[string]int
+	Buttons          map[string]bool
+	ViewModes        map[string]ViewMode
+	Sizes            [SideCount]float32
+	WindowSizes      map[string][SideCount]float32
+	Splits           [SideCount]float32
+	Maximized        string
+	MaximizedWindows map[string]bool
 }
 
 func Default() Layout {
@@ -94,6 +95,25 @@ func (l *Layout) SetButton(id string, visible bool) {
 	l.Buttons[id] = visible
 }
 
+func (l *Layout) SetMaximized(id string, maximized bool) {
+	if id == "" {
+		return
+	}
+	l.MaximizedWindows = maps.Clone(l.MaximizedWindows)
+	if !maximized {
+		delete(l.MaximizedWindows, id)
+		if l.Maximized == id {
+			l.Maximized = ""
+		}
+		return
+	}
+	if l.MaximizedWindows == nil {
+		l.MaximizedWindows = make(map[string]bool)
+	}
+	l.MaximizedWindows[id] = true
+	l.Maximized = id
+}
+
 func (l *Layout) SetViewMode(id string, mode ViewMode) {
 	l.ViewModes = maps.Clone(l.ViewModes)
 	if mode == DockPinned {
@@ -118,9 +138,9 @@ func (l *Layout) Move(id string, from, to Slot) {
 	if l.Visible[from] == id {
 		l.Visible[from] = ""
 		l.Visible[to] = id
-		if l.Maximized == id && from.Side() != to.Side() {
-			l.Maximized = ""
-		}
+	}
+	if from.Side() != to.Side() && (l.Maximized == id || l.MaximizedWindows[id]) {
+		l.SetMaximized(id, false)
 	}
 }
 

@@ -62,10 +62,10 @@ type projectServices struct {
 	tomcatListRef  base.TreeRef
 
 	// Spring Boot live output tracking (protected by mu)
-	mu                   sync.Mutex
-	springLiveLogs       map[string]string
-	springActive         map[string]bool
-	springRevision       *core.Signal[uint64]
+	mu             sync.Mutex
+	springLiveLogs map[string]string
+	springActive   map[string]bool
+	springRevision *core.Signal[uint64]
 }
 
 func newProjectServices(cx *core.Scope) *projectServices {
@@ -122,6 +122,35 @@ func (s *projectServices) markSpringBootStopped(configID string) {
 	s.springActive[configID] = false
 	s.mu.Unlock()
 	s.springRevision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (w *workbench) runningServicesCount(tree *projectTree) int {
+	if tree == nil {
+		return 0
+	}
+	total := 0
+	if svc := tree.services; svc != nil {
+		for _, c := range svc.dockerContainers.Get() {
+			if strings.EqualFold(c.State, "running") {
+				total++
+			}
+		}
+		if svc.tomcatRunning.Get() {
+			total++
+		}
+		_ = svc.springRevision.Get()
+		svc.mu.Lock()
+		for _, active := range svc.springActive {
+			if active {
+				total++
+			}
+		}
+		svc.mu.Unlock()
+	}
+	if tree.http != nil && tree.http.running.Get() != nil {
+		total++
+	}
+	return total
 }
 
 func (s *projectServices) activeSpringBootBaseURL() string {
@@ -585,7 +614,7 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 									Style: row.Merge(fill).Merge(core.Style{Gap: 6}),
 									Children: []core.Node{
 										core.View{
-											Style: core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, FlexShrink: core.NoShrink},
+											Style:     core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, FlexShrink: core.NoShrink},
 											StyleFunc: ui.Filled(role(cx, tone)),
 										},
 										core.Text{Content: label, MaxLines: 1, Style: core.Style{FlexGrow: 1, TextOverflow: core.EllipsizeTail}},

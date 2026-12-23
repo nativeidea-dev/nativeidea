@@ -580,6 +580,7 @@ func (f *Folder) JavaBuildMessages(directory, stderr string) []GoBuildMessage {
 		if fields == nil {
 			continue
 		}
+		sev := strings.ToLower(fields[4])
 		path := fields[1]
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(workingDirectory, path)
@@ -589,7 +590,7 @@ func (f *Folder) JavaBuildMessages(directory, stderr string) []GoBuildMessage {
 		}
 		name, relErr := filepath.Rel(root, path)
 		if relErr != nil || !filepath.IsLocal(name) {
-			messages = append(messages, GoBuildMessage{Text: trimmed})
+			messages = append(messages, GoBuildMessage{Text: trimmed, Severity: sev})
 			continue
 		}
 		row, _ := strconv.Atoi(fields[2])
@@ -610,6 +611,7 @@ func (f *Folder) JavaBuildMessages(directory, stderr string) []GoBuildMessage {
 			messages = append(messages, GoBuildMessage{
 				SourceLocation: SourceLocation{Path: name, Start: Position{Line: max(0, row-1)}},
 				Text:           fields[5],
+				Severity:       sev,
 			})
 			continue
 		}
@@ -618,6 +620,7 @@ func (f *Folder) JavaBuildMessages(directory, stderr string) []GoBuildMessage {
 		messages = append(messages, GoBuildMessage{
 			SourceLocation: SourceLocation{Path: name, Start: at, End: at},
 			Text:           fields[5],
+			Severity:       sev,
 		})
 	}
 	return messages

@@ -69,9 +69,11 @@ func (w *workbench) toggleDockMaximize(tree *projectTree, id string) {
 	if slot := slices.Index(layout.Visible[:], id); slot >= 0 {
 		side := docking.Slot(slot).Side()
 		if layout.Maximized != "" && sideShown(layout, side) {
-			layout.Maximized = ""
+			prev := layout.Maximized
+			layout.SetMaximized(prev, false)
+			layout.SetMaximized(id, false)
 		} else {
-			layout.Maximized = id
+			layout.SetMaximized(id, true)
 		}
 		d.layout.Set(layout)
 		w.focusDock(tree, id, func() { d.contentRefs[id].Focus() })
