@@ -1,14 +1,18 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -20,8 +24,8 @@ import (
 )
 
 const (
-	gitRunCommitChecksID    = "vcs.runCommitChecks"
-	gitCommitIdentityDlgID  = "git-identity-dialog"
+	gitRunCommitChecksID   = "vcs.runCommitChecks"
+	gitCommitIdentityDlgID = "git-identity-dialog"
 )
 
 type gitCommitIdentityDialog struct {
@@ -48,6 +52,13 @@ type gitCommitAttempt struct {
 	listID, message, filter string
 	indexOnly, check, after bool
 	analyze                 bool
+	reformat                bool
+	optimizeImports         bool
+	cleanup                 bool
+	fixRuff                 bool
+	commitAllIfUnstaged     bool
+	runTests                bool
+	testConfigID            string
 	clearMessage            bool
 	amend                   bool
 	runHooks                bool
@@ -73,17 +84,27 @@ func (w *workbench) commitAttempt(tree *projectTree) gitCommitAttempt {
 	g := tree.git
 	prefs := w.commitPreferences.Get()
 	attempt := gitCommitAttempt{
-		status: g.status.Get(), listID: w.gitCommitMessageList(g), indexOnly: w.commitUsesIndex(g),
-		check: prefs.enabled(tree.root.Path, commitCheckTODO), after: w.nonModalCommit(tree) && prefs.enabled(tree.root.Path, commitPostponeChecks),
-		analyze:      prefs.enabled(tree.root.Path, commitAnalyzeCode),
-		clearMessage: prefs.enabled(tree.root.Path, commitClearMessage),
-		amend:        g.commitAmend.Get(),
-		runHooks:     g.commitRunHooks.Get(),
-		author:       strings.TrimSpace(g.commitAuthor.Get()),
-		authorDate:   strings.TrimSpace(g.commitAuthorDate.Get()),
-		signOff:      w.gitCommitSignOff(tree),
-		signCommit:   w.gitCommitSign(tree),
-		warnings:     w.gitProjectSettings(tree.root.Path).commitWarnings(),
+		status:              g.status.Get(),
+		listID:              w.gitCommitMessageList(g),
+		indexOnly:           w.commitUsesIndex(g),
+		check:               prefs.enabled(tree.root.Path, commitCheckTODO),
+		after:               w.nonModalCommit(tree) && prefs.enabled(tree.root.Path, commitPostponeChecks),
+		analyze:             prefs.enabled(tree.root.Path, commitAnalyzeCode),
+		reformat:            prefs.enabled(tree.root.Path, commitReformat),
+		optimizeImports:     prefs.enabled(tree.root.Path, commitOptimizeImport),
+		cleanup:             prefs.enabled(tree.root.Path, commitCleanup),
+		fixRuff:             prefs.enabled(tree.root.Path, commitFixRuff),
+		commitAllIfUnstaged: prefs.enabled(tree.root.Path, commitAllWhenNothingStaged),
+		runTests:            w.nonModalCommit(tree) && prefs.enabled(tree.root.Path, commitRunTests),
+		testConfigID:        g.commitTestConfig.Get(),
+		clearMessage:        prefs.enabled(tree.root.Path, commitClearMessage),
+		amend:               g.commitAmend.Get(),
+		runHooks:            g.commitRunHooks.Get(),
+		author:              strings.TrimSpace(g.commitAuthor.Get()),
+		authorDate:          strings.TrimSpace(g.commitAuthorDate.Get()),
+		signOff:             w.gitCommitSignOff(tree),
+		signCommit:          w.gitCommitSign(tree),
+		warnings:            w.gitProjectSettings(tree.root.Path).commitWarnings(),
 	}
 	attempt.message = w.gitCommitMessage(g, attempt.listID)
 	if attempt.check {
@@ -105,6 +126,16 @@ func (w *workbench) commitAttempt(tree *projectTree) gitCommitAttempt {
 				}
 			}
 		}
+		if !attempt.conflicts && attempt.indexOnly && len(attempt.files) == 0 && g.useStagingArea() && attempt.commitAllIfUnstaged {
+			for _, change := range attempt.status.Changes {
+				if !change.Untracked() && !gitCanceledAddition(change) {
+					attempt.files = append(attempt.files, workspace.GitCommitFile{Change: change, WorkingTree: true})
+				}
+			}
+			if len(attempt.files) > 0 {
+				attempt.indexOnly = false
+			}
+		}
 	}
 	return attempt
 }
@@ -112,7 +143,12 @@ func (w *workbench) commitAttempt(tree *projectTree) gitCommitAttempt {
 func (a gitCommitAttempt) matches(b gitCommitAttempt) bool {
 	return a.status == b.status && a.conflicts == b.conflicts && a.listID == b.listID &&
 		a.message == b.message && a.filter == b.filter && a.indexOnly == b.indexOnly &&
-		a.check == b.check && a.analyze == b.analyze && a.after == b.after && a.clearMessage == b.clearMessage &&
+		a.check == b.check && a.analyze == b.analyze && a.after == b.after &&
+		a.reformat == b.reformat && a.optimizeImports == b.optimizeImports &&
+		a.cleanup == b.cleanup && a.fixRuff == b.fixRuff &&
+		a.commitAllIfUnstaged == b.commitAllIfUnstaged &&
+		a.runTests == b.runTests && a.testConfigID == b.testConfigID &&
+		a.clearMessage == b.clearMessage &&
 		a.amend == b.amend && a.runHooks == b.runHooks && a.author == b.author && a.authorDate == b.authorDate &&
 		a.signOff == b.signOff && a.signCommit == b.signCommit && a.warnings == b.warnings &&
 		slices.Equal(a.files, b.files) && reflect.DeepEqual(a.todo, b.todo)
@@ -154,6 +190,10 @@ func (w *workbench) gitCommit(tree *projectTree, operation gitCommitOperation) {
 		} else {
 			g.errorMessage.Set(tr.SelectFilesToCommit())
 		}
+		return
+	}
+	if _, ok := workspace.NormalizeGitAuthorDate(attempt.authorDate, time.Local); !ok {
+		g.errorMessage.Set(tr.GitCommitAuthorDateInvalid())
 		return
 	}
 	previous := w.currentCommitFeedback(tree)
@@ -293,13 +333,23 @@ func (w *workbench) gitCommitIdentityDialogView(cx *core.Scope) core.Node {
 				core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{
 					core.Text{ContentFunc: tr.GitCommitIdentityName, Style: core.Style{Width: core.Pt(64), FlexShrink: core.NoShrink}},
 					ui.Input{TestID: "git-identity.name", LabelFunc: tr.GitCommitIdentityName, AutoFocus: true, NoAutoCorrect: true,
-						Value: name.Get, Disabled: saving.Get, Style: fill, OnChange: func(v string) { name.Set(v); if submitted.Get() { errText.Set(validation()) } }},
+						Value: name.Get, Disabled: saving.Get, Style: fill, OnChange: func(v string) {
+							name.Set(v)
+							if submitted.Get() {
+								errText.Set(validation())
+							}
+						}},
 				}},
 				core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{
 					core.Text{ContentFunc: tr.GitCommitIdentityEmail, Style: core.Style{Width: core.Pt(64), FlexShrink: core.NoShrink}},
 					ui.Input{TestID: "git-identity.email", LabelFunc: tr.GitCommitIdentityEmail, NoAutoCorrect: true,
 						Value: email.Get, Disabled: saving.Get, Style: fill,
-						OnChange: func(v string) { email.Set(v); if submitted.Get() { errText.Set(validation()) } },
+						OnChange: func(v string) {
+							email.Set(v)
+							if submitted.Get() {
+								errText.Set(validation())
+							}
+						},
 						OnSubmit: func(string) { apply() }},
 				}},
 				core.Show{When: func() bool { return errText.Get() != "" }, Then: func(cx *core.Scope) core.Node {
@@ -316,6 +366,346 @@ func (w *workbench) gitCommitIdentityDialogView(cx *core.Scope) core.Node {
 	}}
 }
 
+type commitFileModPlan struct {
+	relPath       string
+	language      string
+	isGo          bool
+	isPython      bool
+	stagedOnly    bool
+	change        workspace.GitChange
+	opts          workspace.FormatOptions
+	fctx          formatExecutionContext
+	uri           string
+	snaps         []lspDocSnapshot
+	organizePlan  workspace.FormatPlan
+	cleanupPlan   workspace.FormatPlan
+	reformatPlan  workspace.FormatPlan
+	ruffCLI       string
+	allowReformat bool
+}
+
+func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt gitCommitAttempt) []commitFileModPlan {
+	if !attempt.reformat && !attempt.optimizeImports && !attempt.cleanup && !attempt.fixRuff {
+		return nil
+	}
+	if tree == nil || tree.root == nil || !tree.trusted.Get() || len(attempt.files) == 0 {
+		return nil
+	}
+	root := tree.root.Path
+	codeStyle := cloneCodeStyle(w.codeStylePreferences.Get())
+	ruffPrefs := w.effectivePythonRuffPreferences(root)
+	blackPrefs := w.effectivePythonBlackPreferences(root)
+	fileRules := w.fileTypes.Get()[root]
+	fctx := w.snapshotFormatExecutionContext(root, false)
+	ruffCLI := w.resolvePythonToolExecutable(root, "ruff", ruffPrefs.Source, ruffPrefs.ExecutablePath)
+
+	plans := make([]commitFileModPlan, 0, len(attempt.files))
+	for _, file := range attempt.files {
+		relPath := file.Change.Path
+		if relPath == "" || !filepath.IsLocal(relPath) {
+			continue
+		}
+		if file.Change.Worktree == 'D' || (file.Change.Index == 'D' && !file.WorkingTree) {
+			continue
+		}
+		fileType := fileRules.Detect(relPath, "")
+		language := editorLanguage(fileType)
+		isGo := goFile(relPath) || language == "go"
+		isPython := pythonFile(relPath) || language == "python"
+		if isGo {
+			language = "go"
+		} else if isPython {
+			language = "python"
+		}
+		opts := w.buildFormatOptions(tree, relPath, language, codeStyle, ruffPrefs, blackPrefs)
+		p := commitFileModPlan{
+			relPath:       relPath,
+			language:      language,
+			isGo:          isGo,
+			isPython:      isPython,
+			stagedOnly:    attempt.indexOnly && file.Change.Staged() && !file.Change.Modified(),
+			change:        file.Change,
+			opts:          opts,
+			fctx:          fctx,
+			uri:           w.lspDocumentURI(tree, relPath),
+			snaps:         w.lspSnapshotsForLanguage(tree, fileType),
+			ruffCLI:       ruffCLI,
+			allowReformat: codeStylePathAllowed(relPath, codeStyle.Formatter),
+		}
+		if attempt.optimizeImports && !isGo {
+			p.organizePlan = w.formatPlanForLanguage(tree, language, relPath, workspace.FormatActionOrganizeImports, false)
+		}
+		if attempt.cleanup && !isGo {
+			p.cleanupPlan = w.formatPlanForLanguage(tree, language, relPath, workspace.FormatActionCleanup, false)
+		}
+		if attempt.reformat && !isGo && p.allowReformat {
+			p.reformatPlan = w.formatPlanForLanguage(tree, language, relPath, workspace.FormatActionReformat, false)
+		}
+		plans = append(plans, p)
+	}
+	return plans
+}
+
+func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTree, plans []commitFileModPlan, attempt gitCommitAttempt) []string {
+	if len(plans) == 0 || tree == nil || tree.root == nil {
+		return nil
+	}
+	const maxCommitModifyBytes = 2 << 20
+	var modified []string
+	var goClient *gols.Client
+	var goClientTried bool
+	getGoClient := func(files map[string]string) *gols.Client {
+		if !goClientTried {
+			goClientTried = true
+			startCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if c, err := gols.Start(startCtx, tree.root.Path, tree.goCache, tree.root.GoSettings(), nil); err == nil {
+				goClient = c
+			}
+		}
+		if goClient != nil && len(files) > 0 {
+			syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := goClient.Synchronize(syncCtx, 1, files); err != nil {
+				return nil
+			}
+		}
+		return goClient
+	}
+
+	for _, p := range plans {
+		if ctx.Err() != nil {
+			break
+		}
+		abs := filepath.Join(tree.root.Path, filepath.FromSlash(p.relPath))
+		info, err := os.Stat(abs)
+		if err != nil || info.IsDir() || info.Size() > maxCommitModifyBytes {
+			continue
+		}
+		rawBytes, err := os.ReadFile(abs)
+		if err != nil || bytes.IndexByte(rawBytes, 0) >= 0 || !utf8.Valid(rawBytes) {
+			continue
+		}
+		crlf := bytes.Contains(rawBytes, []byte("\r\n"))
+		orig := strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
+		cur := orig
+
+		runPlan := func(action workspace.FormatActionKind, plan workspace.FormatPlan) {
+			if len(plan.Steps()) == 0 || ctx.Err() != nil {
+				return
+			}
+			stepCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			req := workspace.FormatRequest{
+				LanguageID:  p.language,
+				ProjectRoot: tree.root.Path,
+				FilePath:    p.relPath,
+				Text:        cur,
+				Action:      action,
+				Trusted:     true,
+				Options:     p.opts,
+			}
+			if res, err := w.executeFormatPlan(stepCtx, tree, plan, req, p.fctx, p.uri, 1, slices.Clone(p.snaps)); err == nil && res.Changed {
+				cur = res.Text
+			}
+		}
+
+		if attempt.optimizeImports {
+			if p.isGo {
+				applied := false
+				if client := getGoClient(map[string]string{p.relPath: cur}); client != nil {
+					actCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					edits := client.SourceActionEdits(actCtx, p.relPath, cur, "source.organizeImports")
+					cancel()
+					if len(edits) > 0 {
+						if next, ok := applyWorkspaceTextEdits(cur, edits); ok {
+							cur = next
+							applied = true
+						}
+					}
+				}
+				if !applied {
+					if next, err := workspace.OptimizeGoImports(cur); err == nil && next != "" {
+						cur = next
+					}
+				}
+			} else {
+				runPlan(workspace.FormatActionOrganizeImports, p.organizePlan)
+			}
+		}
+
+		if attempt.cleanup {
+			if p.isGo {
+				if client := getGoClient(map[string]string{p.relPath: cur}); client != nil {
+					actCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					edits := client.SourceActionEdits(actCtx, p.relPath, cur, "source.fixAll")
+					cancel()
+					if len(edits) > 0 {
+						if next, ok := applyWorkspaceTextEdits(cur, edits); ok {
+							cur = next
+						}
+					}
+				}
+			} else {
+				runPlan(workspace.FormatActionCleanup, p.cleanupPlan)
+			}
+		}
+
+		if attempt.fixRuff && p.isPython && p.ruffCLI != "" && ctx.Err() == nil {
+			stepCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			req := workspace.FormatRequest{
+				LanguageID:  "python",
+				ProjectRoot: tree.root.Path,
+				FilePath:    p.relPath,
+				Text:        cur,
+				Action:      workspace.FormatActionCleanup,
+				Trusted:     true,
+				Options:     p.opts,
+			}
+			res, err := workspace.RunRuffFixOnlyCLI(stepCtx, p.ruffCLI, req)
+			cancel()
+			if err == nil && res.Changed {
+				cur = res.Text
+			}
+		}
+
+		if attempt.reformat && p.allowReformat && ctx.Err() == nil {
+			if p.isGo {
+				if formatted, err := workspace.FormatGoSource(cur, p.fctx.GoStrict); err == nil && formatted != "" {
+					cur = formatted
+				}
+			} else {
+				runPlan(workspace.FormatActionReformat, p.reformatPlan)
+			}
+		}
+
+		if cur == orig {
+			continue
+		}
+		out := cur
+		if crlf {
+			out = strings.ReplaceAll(cur, "\n", "\r\n")
+		}
+		if err := os.WriteFile(abs, []byte(out), info.Mode().Perm()); err != nil {
+			continue
+		}
+		modified = append(modified, p.relPath)
+		if attempt.indexOnly && p.stagedOnly {
+			_ = tree.root.GitStage(ctx, p.change, false)
+		}
+	}
+	return modified
+}
+
+func applyWorkspaceTextEdits(text string, edits []workspace.TextEdit) (string, bool) {
+	if len(edits) == 0 {
+		return text, false
+	}
+	index := workspace.IndexText(text)
+	type byteEdit struct {
+		start, end int
+		newText    string
+	}
+	converted := make([]byteEdit, 0, len(edits))
+	for _, e := range edits {
+		s := index.Offset(e.Start)
+		end := index.Offset(e.End)
+		if s < 0 || end < s || end > len(text) {
+			return text, false
+		}
+		converted = append(converted, byteEdit{start: s, end: end, newText: e.Text})
+	}
+	slices.SortFunc(converted, func(a, b byteEdit) int {
+		if a.start != b.start {
+			return b.start - a.start
+		}
+		return b.end - a.end
+	})
+	out := text
+	for _, e := range converted {
+		out = out[:e.start] + e.newText + out[e.end:]
+	}
+	return out, out != text
+}
+
+func (w *workbench) reloadCleanTabsFromDisk(tree *projectTree, relPaths []string) {
+	if len(relPaths) == 0 || tree == nil || w.project.Get() != tree {
+		return
+	}
+	wanted := make(map[string]bool, len(relPaths))
+	for _, p := range relPaths {
+		wanted[filepath.ToSlash(p)] = true
+	}
+	for _, tab := range w.allTabs() {
+		if tab == nil || tab.disk == nil || tab.dirty.Get() || tab.saving.Get() {
+			continue
+		}
+		if !wanted[filepath.ToSlash(tab.path.Get())] {
+			continue
+		}
+		b, baseline, prevText := tab, tab.disk, tab.text
+		go func() {
+			next, err := baseline.ReadEditorCurrent()
+			if err != nil {
+				return
+			}
+			w.cx.Post(func() {
+				open := w.allTabs()
+				if w.project.Get() != tree || !slices.ContainsFunc(open, func(t *buffer) bool { return t.document == b.document }) ||
+					b.saving.Get() || b.dirty.Get() || b.disk != baseline || b.text != prevText || w.closing.Get() {
+					return
+				}
+				w.useDiskVersion(b.document, open, next, false)
+			})
+		}()
+	}
+}
+
+func (w *workbench) runCommitTestsBlocking(ctx context.Context, tree *projectTree, cfg goRunConfig) (bool, error) {
+	sessionCh := make(chan *goExecution, 1)
+	w.cx.Post(func() {
+		if ctx.Err() != nil || w.project.Get() != tree || tree.tools == nil {
+			sessionCh <- nil
+			return
+		}
+		before := tree.executions.run.Get()
+		runCfg := cfg
+		runCfg.HideToolWindow = true
+		w.startExecution(tree, runCfg)
+		after := tree.executions.run.Get()
+		if after == nil || after == before {
+			sessionCh <- nil
+			return
+		}
+		sessionCh <- after
+	})
+	var session *goExecution
+	select {
+	case session = <-sessionCh:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	if session == nil {
+		return true, nil
+	}
+	select {
+	case <-session.done:
+	case <-ctx.Done():
+		session.cancel()
+		return false, ctx.Err()
+	}
+	failedCh := make(chan bool, 1)
+	w.cx.Post(func() {
+		failedCh <- session.failed.Get()
+	})
+	select {
+	case failed := <-failedCh:
+		return !failed, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
 func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt, previous *gitCommitFeedback, operation gitCommitOperation) {
 	g := tree.git
 	onlyChecks := operation == gitCommitChecksOnly
@@ -324,7 +714,9 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 	options.Amend = attempt.amend
 	options.NoVerify = !attempt.runHooks
 	options.Author = attempt.author
-	options.AuthorDate = attempt.authorDate
+	if normalized, ok := workspace.NormalizeGitAuthorDate(attempt.authorDate, time.Local); ok {
+		options.AuthorDate = normalized
+	}
 	options.SignOff = attempt.signOff
 	signCommitVal := attempt.signCommit
 	options.SignCommit = &signCommitVal
@@ -343,19 +735,95 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 	if !onlyChecks && previous != nil && previous.after == options.AfterCommit && previous.review.HasProblems() {
 		options.Accepted = previous.review
 	}
+	var modPlans []commitFileModPlan
+	if !onlyChecks {
+		modPlans = w.snapshotCommitModificationPlans(tree, attempt)
+	}
+	var testCfg goRunConfig
+	var hasTestCfg bool
+	if attempt.runTests {
+		testCfg, hasTestCfg = w.resolveCommitTestConfig(tree, attempt.testConfigID)
+	}
+	runTestsBefore := hasTestCfg && !options.AfterCommit &&
+		(onlyChecks || previous == nil || previous.review == nil || previous.review.TestFailure == "")
+
 	g.commitFeedback.Set(nil)
-	g.commitChecking.Set(onlyChecks || (attempt.check || attempt.analyze) && !options.AfterCommit)
+	g.commitChecking.Set(onlyChecks || (attempt.check || attempt.analyze || runTestsBefore) && !options.AfterCommit)
 	var result workspace.GitCommitOutcome
+	var modifiedPaths []string
+	var refreshedStatus *workspace.GitStatus
 	w.gitMutation(tree, func(ctx context.Context) error {
 		var err error
 		var status workspace.GitStatus
 		if attempt.status != nil {
 			status = *attempt.status
 		}
-		result, err = tree.root.GitCommitWithChecks(ctx, status, attempt.files, attempt.message, attempt.indexOnly, options)
+		commitFiles := slices.Clone(attempt.files)
+		if len(modPlans) > 0 {
+			modifiedPaths = w.runCommitModifications(ctx, tree, modPlans, attempt)
+			if len(modifiedPaths) > 0 {
+				fresh, statusErr := tree.root.GitStatus(ctx)
+				if statusErr != nil {
+					return statusErr
+				}
+				status = fresh
+				copyFresh := fresh
+				refreshedStatus = &copyFresh
+				modSet := make(map[string]bool, len(modifiedPaths))
+				for _, p := range modifiedPaths {
+					modSet[p] = true
+				}
+				byPath := make(map[string]workspace.GitChange, len(fresh.Changes))
+				for _, ch := range fresh.Changes {
+					byPath[ch.Path] = ch
+				}
+				rebuilt := make([]workspace.GitCommitFile, 0, len(commitFiles))
+				for _, f := range commitFiles {
+					ch, ok := byPath[f.Change.Path]
+					if !ok {
+						continue
+					}
+					if attempt.indexOnly {
+						if ch.Staged() {
+							rebuilt = append(rebuilt, workspace.GitCommitFile{Change: ch})
+						}
+					} else {
+						rebuilt = append(rebuilt, workspace.GitCommitFile{
+							Change:      ch,
+							WorkingTree: f.WorkingTree || modSet[ch.Path],
+						})
+					}
+				}
+				commitFiles = rebuilt
+			}
+		}
+		if runTestsBefore {
+			passed, testErr := w.runCommitTestsBlocking(ctx, tree, testCfg)
+			if testErr != nil {
+				return testErr
+			}
+			if !passed {
+				checkOpts := options
+				checkOpts.CheckOnly = true
+				checkResult, checkErr := tree.root.GitCommitWithChecks(ctx, status, commitFiles, attempt.message, attempt.indexOnly, checkOpts)
+				if checkErr != nil {
+					return checkErr
+				}
+				if checkResult.Review == nil {
+					checkResult.Review = &workspace.GitCommitReview{}
+				}
+				checkResult.Review.TestFailure = testCfg.Name
+				result = checkResult
+				return nil
+			}
+		}
+		result, err = tree.root.GitCommitWithChecks(ctx, status, commitFiles, attempt.message, attempt.indexOnly, options)
 		return err
 	}, func(err error) {
 		g.commitChecking.Set(false)
+		if len(modifiedPaths) > 0 {
+			w.reloadCleanTabsFromDisk(tree, modifiedPaths)
+		}
 		if result.Committed {
 			w.finishGitCommit(tree, attempt)
 			if w.openDialog.Get() == gitCommitDialogID {
@@ -364,11 +832,17 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 			if result.Revision != "" && options.AfterCommit {
 				w.checkCommittedChanges(tree, result.Revision, options)
 			}
+			if hasTestCfg && options.AfterCommit {
+				w.startExecution(tree, testCfg)
+			}
 			if err == nil && operation == gitCommitAndPush {
 				w.pushAfterCommit(tree, result.Revision)
 			}
-		} else if err == nil && (onlyChecks || result.Review.HasProblems()) && attempt.matches(w.commitAttempt(tree)) {
-			g.commitFeedback.Set(&gitCommitFeedback{attempt: attempt, review: result.Review, after: options.AfterCommit})
+		} else if err == nil && (onlyChecks || result.Review.HasProblems()) && (len(modifiedPaths) > 0 || attempt.matches(w.commitAttempt(tree))) {
+			if refreshedStatus != nil {
+				g.status.Set(refreshedStatus)
+			}
+			g.commitFeedback.Set(&gitCommitFeedback{attempt: w.commitAttempt(tree), review: result.Review, after: options.AfterCommit})
 		} else if err != nil {
 			if options.Accepted != nil && attempt.matches(w.commitAttempt(tree)) {
 				g.commitFeedback.Set(previous)
@@ -392,11 +866,13 @@ func (w *workbench) finishGitCommit(tree *projectTree, attempt gitCommitAttempt)
 	g.commitAmend.Set(false)
 	g.commitAmendBefore = ""
 	g.commitAmendMessage = ""
-	g.commitAuthor.Set("")
-	g.commitAuthorDate.Set("")
-	g.commitRunHooks.Set(true)
-	g.commitSignOff.Set(gitPreference[bool]{})
-	g.commitSignCommit.Set(gitPreference[bool]{})
+	g.commitAmendBeforeAuthor = ""
+	g.commitAmendBeforeAuthorDate = ""
+	g.commitAmendAuthor = ""
+	if attempt.amend {
+		g.commitAuthor.Set("")
+		g.commitAuthorDate.Set("")
+	}
 	next := maps.Clone(g.commitIncludes.Get())
 	for _, file := range attempt.files {
 		delete(next, file.Change.Path)

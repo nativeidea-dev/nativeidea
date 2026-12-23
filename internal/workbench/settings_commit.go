@@ -14,26 +14,28 @@ const commitSettingsPage = "vcs.commit"
 type commitSetting string
 
 const (
-	commitNonModal       commitSetting = "nonModal"
-	commitIncludeChanges commitSetting = "includeChangesByDefault"
-	commitCheckTODO      commitSetting = "checkTodo"
-	commitAnalyzeCode    commitSetting = "analyzeCode"
-	commitPostponeChecks commitSetting = "postponeSlowChecks"
-	commitClearMessage   commitSetting = "clearInitialMessage"
-	commitBlankLine      commitSetting = "blankLineAfterSubject"
-	commitLimitSubject   commitSetting = "limitSubject"
-	commitLimitBody      commitSetting = "limitBody"
-	commitShowMargin     commitSetting = "showRightMargin"
-	commitWrapAtMargin   commitSetting = "wrapAtMargin"
-	commitCleanup        commitSetting = "cleanup"
-	commitFixRuff        commitSetting = "fixOnCommit"
-	commitReformat       commitSetting = "reformat"
-	commitOptimizeImport commitSetting = "optimizeImports"
+	commitNonModal             commitSetting = "nonModal"
+	commitIncludeChanges       commitSetting = "includeChangesByDefault"
+	commitCheckTODO            commitSetting = "checkTodo"
+	commitAnalyzeCode          commitSetting = "analyzeCode"
+	commitPostponeChecks       commitSetting = "postponeSlowChecks"
+	commitClearMessage         commitSetting = "clearInitialMessage"
+	commitBlankLine            commitSetting = "blankLineAfterSubject"
+	commitLimitSubject         commitSetting = "limitSubject"
+	commitLimitBody            commitSetting = "limitBody"
+	commitShowMargin           commitSetting = "showRightMargin"
+	commitWrapAtMargin         commitSetting = "wrapAtMargin"
+	commitCleanup              commitSetting = "cleanup"
+	commitFixRuff              commitSetting = "fixOnCommit"
+	commitReformat             commitSetting = "reformat"
+	commitOptimizeImport       commitSetting = "optimizeImports"
+	commitAllWhenNothingStaged commitSetting = "commitAllWhenNothingStaged"
+	commitRunTests             commitSetting = "runTests"
 )
 
 func (key commitSetting) defaultValue() bool {
 	switch key {
-	case commitClearMessage, commitLimitBody, commitWrapAtMargin, commitCleanup, commitFixRuff, commitReformat, commitOptimizeImport:
+	case commitClearMessage, commitLimitBody, commitWrapAtMargin, commitCleanup, commitFixRuff, commitReformat, commitOptimizeImport, commitRunTests:
 		return false
 	default:
 		return true

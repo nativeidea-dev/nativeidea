@@ -291,6 +291,48 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 	var controls gitLocalChangesControls
 	changesTree := w.gitChangesTree(cx, tree, true, &controls)
 	compactComposer := core.NewSignal(cx, false)
+	optionsOpen := core.NewSignal(cx, false)
+	focusAuthor := core.NewSignal(cx, false)
+	authorSummary := core.Show{
+		When: func() bool {
+			return strings.TrimSpace(g.commitAuthor.Get()) != "" || strings.TrimSpace(g.commitAuthorDate.Get()) != ""
+		},
+		Then: func(cx *core.Scope) core.Node {
+			openAuthor := func() {
+				focusAuthor.Set(true)
+				optionsOpen.Set(true)
+			}
+			link := commitLink(cx, "commit.author-summary.edit", tr.GitCommitEditAuthor, func() string {
+				if author := strings.TrimSpace(g.commitAuthor.Get()); author != "" {
+					return author
+				}
+				return strings.TrimSpace(g.commitAuthorDate.Get())
+			}, openAuthor)
+			link.Disabled = g.busy.Get
+			return core.View{
+				TestID: "commit.author-summary",
+				Style:  row.Merge(core.Style{Padding: core.Edges{Top: 4, Left: 12, Right: 8}, Gap: 4, Wrap: core.Wrap, FlexShrink: core.NoShrink}),
+				Children: []core.Node{
+					core.Text{ContentFunc: tr.GitCommitBy, Style: core.Style{FontSize: labelSize, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					link,
+					core.Show{
+						When: func() bool {
+							return strings.TrimSpace(g.commitAuthor.Get()) != "" && strings.TrimSpace(g.commitAuthorDate.Get()) != ""
+						},
+						Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								TestID:      "commit.author-summary.date",
+								ContentFunc: func() string { return strings.TrimSpace(g.commitAuthorDate.Get()) },
+								MaxLines:    1,
+								Style:       core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							}
+						},
+					},
+				},
+			}
+		},
+	}
 	mainPane := core.View{
 		Style: fill,
 		OnLayout: func(b core.Bounds) {
@@ -306,6 +348,7 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 					return core.Style{BorderColor: role(cx, "line")()}
 				},
 				Children: []core.Node{
+					authorSummary,
 					w.commitMessageHeaderBar(cx, tree, &g.messageRef, true),
 					w.commitMessageField(cx, tree, &g.messageRef, true, compactComposer.Get),
 					core.Show{When: func() bool { return g.errorMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
@@ -328,7 +371,7 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 							w.commitButton(cx, tree),
 							w.commitPushButton(cx, tree),
 							core.View{Style: fill},
-							w.commitOptionsView(cx, tree),
+							w.commitOptionsView(cx, tree, optionsOpen, focusAuthor),
 						},
 					},
 				},

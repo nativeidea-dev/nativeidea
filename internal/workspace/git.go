@@ -293,6 +293,65 @@ type gitCommitWriteOptions struct {
 	authorDate string
 }
 
+// NormalizeGitAuthorDate validates and normalizes a user-entered commit author
+// date into an ISO-8601 timestamp with local timezone offset (YYYY-MM-DDTHH:MM:SS±HH:MM).
+// Empty input returns ("", true).
+func NormalizeGitAuthorDate(input string, loc *time.Location) (string, bool) {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return "", true
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	if strings.HasPrefix(trimmed, "@") {
+		secStr, tzStr, hasTZ := strings.Cut(trimmed[1:], " ")
+		if secs, err := strconv.ParseInt(strings.TrimSpace(secStr), 10, 64); err == nil {
+			t := time.Unix(secs, 0).In(loc)
+			if hasTZ {
+				if parsedTZ, err := time.Parse("-0700", strings.TrimSpace(tzStr)); err == nil {
+					t = t.In(parsedTZ.Location())
+				}
+			}
+			return t.Format("2006-01-02T15:04:05-07:00"), true
+		}
+	}
+	// Layouts with explicit timezone.
+	withTZ := []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04-07:00",
+		"2006-01-02T15:04-0700",
+		"2006-01-02 15:04:05 -0700",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05 -07:00",
+		"2006-01-02 15:04:05Z07:00",
+		time.RFC1123Z,
+		time.RFC1123,
+		time.RFC822Z,
+	}
+	for _, layout := range withTZ {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.Format("2006-01-02T15:04:05-07:00"), true
+		}
+	}
+	// Local date/time layouts without explicit timezone.
+	localLayouts := []string{
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	}
+	for _, layout := range localLayouts {
+		if t, err := time.ParseInLocation(layout, trimmed, loc); err == nil {
+			return t.Format("2006-01-02T15:04:05-07:00"), true
+		}
+	}
+	return "", false
+}
+
 func (f *Folder) GitCommit(ctx context.Context, reviewed, message string) error {
 	_, err := f.gitCommitIndex(ctx, reviewed, message, gitCommitWriteOptions{}, nil, nil)
 	return err
