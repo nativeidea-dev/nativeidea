@@ -584,12 +584,14 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 	type pythonConsoleViewConfig struct {
 		noLinkHighlight bool
 		optionAsMeta    bool
+		escapeToEditor  bool
 	}
 	consoleViewCfg := core.NewMemo(cx, func() pythonConsoleViewConfig {
 		p := w.effectiveTerminalPreferences(projectRootPath(tree))
 		return pythonConsoleViewConfig{
 			noLinkHighlight: p.NoLinkHighlight,
 			optionAsMeta:    p.OptionAsMeta,
+			escapeToEditor:  p.EscapeToEditor,
 		}
 	})
 
@@ -627,6 +629,10 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 		}
 		palette := theme.Get()
 		cfg := consoleViewCfg.Get()
+		var passKeys []string
+		if cfg.escapeToEditor {
+			passKeys = []string{"escape"}
+		}
 		return core.View{
 			TestID: "pythonConsole.output",
 			Style:  fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
@@ -636,7 +642,8 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 					Terminal: session, Ref: &console.ref, Font: font.Get(),
 					LabelFunc: tr.PythonConsole, TestID: "pythonConsole-session", Style: fill,
 					NoLinkHighlight: cfg.noLinkHighlight, OptionAsMeta: cfg.optionAsMeta,
-					Theme: &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
+					PassKeys: passKeys,
+					Theme:    &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
 					RightClickAction: terminal.RightClickIgnore,
 					MouseReporting:   func() bool { return w.effectiveTerminalPreferences(projectRootPath(tree)).MouseReporting },
 					OnOpenLink:       func(link terminal.Link) bool { return w.openTerminalLink(tree, link) },

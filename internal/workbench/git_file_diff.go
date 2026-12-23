@@ -778,6 +778,13 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 			}),
 			func() core.Node {
 				hasHunks := core.NewMemo(cx, func() bool { return strings.Contains(patch.Get(), "\n@@ ") })
+				showRevertAction := core.NewMemo(cx, func() bool {
+					item := currentItem()
+					return item.revertHunk != nil &&
+						whitespace.Get() == workspace.GitDiffWhitespaceDefault &&
+						collapseUnchanged.Get() &&
+						d.tree.trusted.Get()
+				})
 				return core.Dynamic(func(cx *core.Scope) core.Node {
 					if !hasHunks.Get() {
 						return core.Scroll{TestID: d.id, Style: fill, Children: []core.Node{
@@ -810,7 +817,7 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 						SeparatorHeight: 22,
 						Style:           fill,
 					}
-					if canRevert() {
+					if showRevertAction.Get() {
 						view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
 							btn := iconButton(cx, "git-file-diff.hunk-revert."+strconv.Itoa(sep.Gap), tr.GitDiffRevertHunk, icons.Undo, 20, func() {
 								requestRevertHunk(sep.Gap)

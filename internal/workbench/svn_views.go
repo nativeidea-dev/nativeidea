@@ -187,7 +187,7 @@ func (w *workbench) svnLocalChangesView(cx *core.Scope, tree *projectTree, s *pr
 						core.Text{ContentFunc: s.diffText.Get, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
 					}}
 				}
-				return diff.View{TestID: "svn.diff-view", Patch: s.diffText.Get, UnifiedFunc: func() bool { return true }, Selectable: true, SoftWrap: true,
+				return diff.View{TestID: "svn.diff-view", Patch: s.diffText.Get, Unified: true, Selectable: true, SoftWrap: true,
 					StylesFunc: w.gitDiffStyles(cx), FontFamily: codeFont, FontSize: labelSize, Style: fill}
 			})
 		}(),

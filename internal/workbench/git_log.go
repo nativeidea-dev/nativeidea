@@ -1871,7 +1871,7 @@ func (w *workbench) gitLogDiffPreviewColumn(
 						})
 					}
 					return diff.View{
-						TestID: "git-log-diff", Patch: patch.Get, UnifiedFunc: func() bool { return true }, Selectable: true, SoftWrap: true,
+						TestID: "git-log-diff", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
 						StylesFunc: w.gitDiffStyles(cx),
 						FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill,
 					}

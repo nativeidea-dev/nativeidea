@@ -50,7 +50,8 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 			return
 		}
 		pane := w.pane.Get()
-		escapesToEditor := (pane != terminalPaneID && pane != pythonConsolePaneID) || w.terminalPreferences.Get().EscapeToEditor
+		escapesToEditor := (pane != terminalPaneID && pane != pythonConsolePaneID) ||
+			w.effectiveTerminalPreferences(projectRootPath(tree)).EscapeToEditor
 		if pane == runPaneID {
 			session := tree.executions.run.Get()
 			escapesToEditor = session == nil || !session.findOpen.Get()

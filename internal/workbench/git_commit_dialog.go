@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -88,7 +89,7 @@ func (w *workbench) gitCommitDialogDiffPreview(cx *core.Scope, tree *projectTree
 					return "empty"
 				}
 				if viewer.IsComparableImagePath(sel.change.Path) {
-					return "image:" + sel.change.Path
+					return "image:" + sel.change.Path + "\x00" + strconv.FormatBool(sel.index) + "\x00" + strconv.FormatBool(sel.change.Staged())
 				}
 				if loading.Get() {
 					return "loading"
@@ -127,7 +128,7 @@ func (w *workbench) gitCommitDialogDiffPreview(cx *core.Scope, tree *projectTree
 					}
 					return w.gitImageDiffView(cx, &gitImageDiffSpec{
 						tree:        tree,
-						key:         "commit-img\x00" + sel.change.Path,
+						key:         "commit-img\x00" + sel.change.Path + "\x00" + strconv.FormatBool(sel.index) + "\x00" + strconv.FormatBool(sel.change.Staged()),
 						path:        sel.change.Path,
 						beforeLabel: beforeRev,
 						afterLabel:  afterRev,
@@ -156,7 +157,7 @@ func (w *workbench) gitCommitDialogDiffPreview(cx *core.Scope, tree *projectTree
 				default:
 					return core.View{Style: fill, Children: []core.Node{
 						lfsBanner,
-						diff.View{TestID: "commit.dialog.diff-view", Patch: patch.Get, UnifiedFunc: func() bool { return true }, Selectable: true, SoftWrap: true,
+						diff.View{TestID: "commit.dialog.diff-view", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
 							StylesFunc: w.gitDiffStyles(cx), FontFamily: codeFont, FontSize: labelSize, Style: fill},
 					}}
 				}

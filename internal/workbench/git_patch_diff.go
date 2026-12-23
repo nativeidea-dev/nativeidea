@@ -181,14 +181,6 @@ func (w *workbench) gitPatchVersionsView(cx *core.Scope, path string, versions w
 		}}
 	}
 	name := filepath.Base(path)
-	if versions.Base == nil {
-		return core.View{Style: fill, Children: []core.Node{
-			core.View{Style: row, Children: []core.Node{caption(tr.GitPatchLocalVersion()), caption(tr.GitPatchPatchedVersion())}},
-			diff.View{TestID: "git-patch.preview", StylesFunc: w.gitDiffStyles(cx), OldValue: func() string { return versions.Local },
-				NewValue: func() string { return versions.Patched }, Language: name, Style: fill,
-				SoftWrap: true, Selectable: true, FontFamily: codeFont, FontSize: bodySize},
-		}}
-	}
 	pane := func(id, title, text string) base.ResizablePanel {
 		return base.ResizablePanel{MinSize: 100, Children: []core.Node{
 			core.View{Style: row, Children: []core.Node{caption(title)}},

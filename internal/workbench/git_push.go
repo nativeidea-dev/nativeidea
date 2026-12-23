@@ -1175,15 +1175,15 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 										return core.Text{ContentFunc: tr.GitStagingNoDiff, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 									default:
 										return diff.View{
-											TestID:      "git-push.diff-view",
-											Patch:       diffPatch.Get,
-											UnifiedFunc: func() bool { return true },
-											Selectable:  true,
-											SoftWrap:    true,
-											StylesFunc:  w.gitDiffStyles(cx),
-											FontFamily:  codeFont,
-											FontSize:    labelSize,
-											Style:       fill,
+											TestID:     "git-push.diff-view",
+											Patch:      diffPatch.Get,
+											Unified:    true,
+											Selectable: true,
+											SoftWrap:   true,
+											StylesFunc: w.gitDiffStyles(cx),
+											FontFamily: codeFont,
+											FontSize:   labelSize,
+											Style:      fill,
 										}
 									}
 								})

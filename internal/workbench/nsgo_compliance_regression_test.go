@@ -3,7 +3,9 @@ package workbench
 import (
 	"bytes"
 	"image"
+	"image/color"
 	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -13,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/internal/viewer"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -289,5 +292,203 @@ func TestAsyncDecodedImageCacheBoundedLRUAndPerKeySignal(t *testing.T) {
 	app.Settle()
 	if count != 2 || hasA || !hasB || !hasC {
 		t.Fatalf("LRU eviction state = (count=%d, a=%v, b=%v, c=%v), want (2, false, true, true)", count, hasA, hasB, hasC)
+	}
+}
+
+func writeTestPNG(t *testing.T, path string, base color.RGBA, changedPixels int, accent color.RGBA) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := range 4 {
+		for x := range 4 {
+			img.SetRGBA(x, y, base)
+		}
+	}
+	for i := range changedPixels {
+		img.SetRGBA(i%4, i/4, accent)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitDialogPartiallyStagedImageDiffRefreshesOnToggle(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, root)
+	imgPath := filepath.Join(root, "icon.png")
+	red := color.RGBA{R: 220, G: 40, B: 40, A: 255}
+	green := color.RGBA{R: 40, G: 200, B: 60, A: 255}
+	blue := color.RGBA{R: 40, G: 90, B: 230, A: 255}
+
+	// HEAD: solid red 4x4 PNG.
+	writeTestPNG(t, imgPath, red, 0, red)
+	execGit(t, root, "add", "icon.png")
+	execGit(t, root, "commit", "-qm", "Add icon")
+
+	// Staged (:0): 1 pixel changed from HEAD.
+	writeTestPNG(t, imgPath, red, 1, green)
+	execGit(t, root, "add", "icon.png")
+
+	// Worktree: 3 pixels changed relative to :0 (pixels 0, 1, 2 -> blue).
+	writeTestPNG(t, imgPath, red, 3, blue)
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 800))
+	app.WaitFor("id:git.head", uiWait)
+
+	change := workspace.GitChange{Path: "icon.png", Index: 'M', Worktree: 'M'}
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.git.selected.Set(trackedGitSelection{change: change, index: true})
+		w.openGitCommitDialog(tree)
+	})
+	app.WaitFor("id:commit.dialog.diff-preview", uiWait)
+	app.WaitFor("id:git-image-diff >> text:1 / 16 pixels changed", uiWait)
+
+	// Switch to the unstaged entry for the exact same partially-staged image path.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.git.selected.Set(trackedGitSelection{change: change, index: false})
+	})
+	app.WaitFor("id:git-image-diff >> text:3 / 16 pixels changed", uiWait)
+}
+
+func TestTerminalEscapeToEditorGlobalAndProjectOverride(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.terminalPreferences.Update(func(p terminalPreferences) terminalPreferences {
+			p.DisableIntegration = true
+			p.EscapeToEditor = true
+			return p
+		})
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 740))
+	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
+
+	// Open an editor file so Focus Editor has a target.
+	app.Post(func() { w.openFile(w.project.Get().root, "main.go", false) })
+	app.WaitFor("id:document-editor", uiWait)
+
+	paneNow := func() string {
+		var p string
+		readOnEngine(app, func() { p = w.pane.GetUntracked() })
+		return p
+	}
+
+	focusTerminal := func() {
+		app.WaitFor("id:terminal-session-screen", uiWait)
+		app.Post(func() {
+			if tab := w.project.Get().terminals.active.Get(); tab != nil {
+				tab.ref.Focus()
+			}
+		})
+		app.WaitUntil(uiWait, func() bool { return paneNow() == terminalPaneID })
+	}
+
+	// Open and focus the terminal.
+	app.Press("id:terminal.toggle")
+	focusTerminal()
+
+	// 1. Global EscapeToEditor=true: Escape passes through terminal and focuses editor.
+	app.Key("Escape")
+	app.WaitUntil(uiWait, func() bool { return paneNow() == "editor" })
+
+	// 2. Global EscapeToEditor=false: Escape stays inside terminal.
+	app.Post(func() {
+		w.terminalPreferences.Update(func(p terminalPreferences) terminalPreferences {
+			p.EscapeToEditor = false
+			return p
+		})
+	})
+	app.Settle()
+	focusTerminal()
+	app.Key("Escape")
+	app.Settle()
+	if pane := paneNow(); pane != terminalPaneID {
+		t.Fatalf("Escape left terminal when EscapeToEditor=false: pane = %q, want %q", pane, terminalPaneID)
+	}
+
+	// 3. Project override EscapeToEditor=true overrides global false.
+	app.Post(func() {
+		override := w.terminalPreferences.GetUntracked()
+		override.EscapeToEditor = true
+		w.terminalProjectApps.Set(map[string]terminalPreferences{root: override})
+	})
+	app.Settle()
+	focusTerminal()
+	app.Key("Escape")
+	app.WaitUntil(uiWait, func() bool { return paneNow() == "editor" })
+}
+
+func TestGitFileDiffBusyToggleDoesNotRemountDiffView(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "main.go", "package main\n\nfunc main() {\n\tprintln(\"v1\")\n}\n")
+	execGit(t, root, "add", "main.go")
+	execGit(t, root, "commit", "-qm", "Initial")
+	writeSearchFixture(t, root, "main.go", "package main\n\nfunc main() {\n\tprintln(\"v2\")\n}\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 800))
+	app.WaitFor("id:git.head", uiWait)
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.openGitChangeDiff(tree, trackedGitSelection{
+			change: workspace.GitChange{Path: "main.go", Index: ' ', Worktree: 'M'},
+			index:  false,
+		})
+	})
+	app.WaitFor("id:git-file-diff.patch", uiWait)
+
+	beforeID := app.Find("id:git-file-diff.patch").ID
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.git.busy.Set(true)
+	})
+	app.Settle()
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.git.busy.Set(false)
+	})
+	app.Settle()
+
+	afterID := app.Find("id:git-file-diff.patch").ID
+	if afterID != beforeID {
+		t.Fatalf("git file diff view remounted on git.busy toggle: node ID %d -> %d", beforeID, afterID)
 	}
 }

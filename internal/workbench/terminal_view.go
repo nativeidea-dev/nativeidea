@@ -314,18 +314,16 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 				type terminalViewConfig struct {
 					noLinkHighlight      bool
 					optionAsMeta         bool
-					columns              int
-					rows                 int
 					overrideIDEShortcuts bool
+					escapeToEditor       bool
 				}
 				viewCfg := core.NewMemo(cx, func() terminalViewConfig {
 					p := w.effectiveTerminalPreferences(projectRootPath(tree))
 					return terminalViewConfig{
 						noLinkHighlight:      p.NoLinkHighlight,
 						optionAsMeta:         p.OptionAsMeta,
-						columns:              p.Columns,
-						rows:                 p.Rows,
 						overrideIDEShortcuts: p.OverrideIDEShortcuts,
+						escapeToEditor:       p.EscapeToEditor,
 					}
 				})
 				return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -336,6 +334,11 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 					// The terminal inherits the project scheme and keeps the screen inside the pane's text inset.
 					palette := theme.Get()
 					cfg := viewCfg.Get()
+					var initialCols, initialRows int
+					cx.Untrack(func() {
+						p := w.effectiveTerminalPreferences(projectRootPath(tree))
+						initialCols, initialRows = p.Columns, p.Rows
+					})
 					termBoxRef := new(core.Ref)
 					var passKeys []string
 					if cfg.overrideIDEShortcuts {
@@ -349,6 +352,9 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 							bind("mod+k", func() { session.ClearScreen() })
 						}
 						bind("mod+f", showFind)
+					}
+					if cfg.escapeToEditor {
+						passKeys = append(passKeys, "escape")
 					}
 					return core.View{Ref: termBoxRef, Style: fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
 						OnMouseDown: w.withMouseKeymap(nil),
@@ -365,7 +371,7 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 							}
 						}, Children: []core.Node{terminal.View{
 							Terminal: session, Ref: &tab.ref, Font: font.Get(), LabelFunc: tr.Terminal, TestID: "terminal-session", Style: fill,
-							NoLinkHighlight: cfg.noLinkHighlight, OptionAsMeta: cfg.optionAsMeta, Cols: cfg.columns, Rows: cfg.rows,
+							NoLinkHighlight: cfg.noLinkHighlight, OptionAsMeta: cfg.optionAsMeta, Cols: initialCols, Rows: initialRows,
 							PassKeys: passKeys,
 							Theme:    &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
 							RightClickAction: terminal.RightClickIgnore, MouseReporting: func() bool { return w.effectiveTerminalPreferences(projectRootPath(tree)).MouseReporting },
