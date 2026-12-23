@@ -39,6 +39,7 @@ type comparisonView struct {
 	offsets      [2]core.Point
 	tops         [2]*core.Signal[core.Points]
 	heights      [2]*core.Signal[core.Points]
+	annotate     [2]*core.Signal[bool]
 	loadRevision uint64
 	host         fileDiffHost
 }
@@ -57,6 +58,7 @@ func (w *workbench) fileComparisonView(cx *core.Scope, d fileComparison, host fi
 		p.scrollRefs[side] = core.NewSignal[*core.Ref](cx, nil)
 		p.tops[side] = core.NewSignal(cx, core.Points(0))
 		p.heights[side] = core.NewSignal(cx, core.Points(0))
+		p.annotate[side] = core.NewSignal(cx, false)
 	}
 	p.text = core.NewMemo(cx, func() comparisonText {
 		sources, options := p.sources.Get(), p.options.Get()

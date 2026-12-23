@@ -107,6 +107,8 @@ type buffer struct {
 	annotationHistory          *core.Signal[[]gitAnnotationRevision]
 	annotationSelected         *core.Signal[string]
 	annotationPopup            *core.Signal[*gitAnnotationPopupState]
+	gitGutter                  *core.Signal[editorGitGutterState]
+	gitGutterPopup             *core.Signal[*editorGitGutterPopupState]
 	viewOverrides              *core.Signal[bufferViewOverrides]
 	definitionLink             *core.Signal[baseeditor.Range]
 	definitionLinkSeq          uint64

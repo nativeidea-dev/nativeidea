@@ -360,6 +360,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		e.OnBlur = func() { focused.Set(false) }
 		w.bindEditorAppearance(cx, b, (*baseeditor.Editor)(&e))
 		w.watchEditorBoldWeight(cx, b, (*baseeditor.Editor)(&e))
+		w.bindEditorGitGutter(cx, b, (*baseeditor.Editor)(&e))
 		annotations := w.bindEditorGitAnnotations(cx, b, (*baseeditor.Editor)(&e))
 		var sharedBlame func() []workspace.GitBlameLine
 		if annotations != nil {
@@ -382,6 +383,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		}
 		e.Decorations = func() []baseeditor.Decoration {
 			decorations := editorDecorations()
+			decorations = append(decorations, w.editorGitGutterOverviewDecorations(cx, b)...)
 			decorations = append(decorations, w.pluginEditorHighlights(cx, b)...)
 			decorations = append(decorations, w.inspectionTypoDecorations(cx, b)...)
 			decorations = append(decorations, w.definitionLinkDecorations(cx, b)...)
@@ -411,6 +413,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			view.Children = append(view.Children, w.goParameterInfo(cx, b))
 		}
 		view.Children = append(view.Children, w.editorIntentionBulb(cx, b))
+		view.Children = append(view.Children, w.editorGitGutterPopup(cx, b))
 		view.Children = append(view.Children, w.editorBuildReloadBar(cx, b))
 		view.Children = append(view.Children, w.pluginEditorPrompt(cx, b))
 		w.foldNewDocument(cx, b)
@@ -452,7 +455,8 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 					gutter.OnContextMenu = func(event core.ContextMenuEvent) { w.gutterSettingsMenu(cx, b, event) }
 					gutter.Children = append([]core.Node{gutterCaretRow(cx, b, e.LineHeight)}, gutter.Children...)
 					gutter.Children = append(gutter.Children, w.editorLineNumbers(cx, b, (*baseeditor.Editor)(&e), appearance, numberEdge),
-						w.editorGutterIconLayer(cx, b, e.LineHeight, numberEdge, marks), w.debugBreakpointLayer(cx, b, (*baseeditor.Editor)(&e), numberEdge))
+						w.editorGutterIconLayer(cx, b, e.LineHeight, numberEdge, marks), w.debugBreakpointLayer(cx, b, (*baseeditor.Editor)(&e), numberEdge),
+						w.editorGitGutterLayer(cx, b, e.LineHeight, gutterWidth))
 					content.Children[0] = gutter
 				}
 				decorateText := func(node core.Node) core.Node {
@@ -606,7 +610,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 						cx.Effect(func() { w.bindActionKeys(cx, a) })
 					}
 				}
-				for _, id := range []string{navigateBackID, navigateForwardID, findInFileID, replaceInFileID, findNextID, findPreviousID, lastDockID} {
+				for _, id := range []string{navigateBackID, navigateForwardID, findInFileID, replaceInFileID, findNextID, findPreviousID, lastDockID, gitNextChangeID, gitPrevChangeID} {
 					a := w.actions.byID(id)
 					cx.Effect(func() { w.bindActionKeys(cx, a) })
 				}

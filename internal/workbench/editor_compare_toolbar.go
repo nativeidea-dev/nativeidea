@@ -224,5 +224,19 @@ func (p *comparisonView) showContextMenu(cx *core.Scope, side int, at core.Point
 		{Label: tr.GitDiffPrevious(), OnSelect: func() { p.step(-1) }},
 		{Label: tr.GitDiffNext(), OnSelect: func() { p.step(1) }},
 	}
+	if _, _, ok := p.gitBlameTarget(side); ok {
+		checked := p.annotate[side].Get()
+		menu = append(menu,
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{
+				Label:     tr.AnnotateWithGitBlame(),
+				Checkable: true,
+				Checked:   checked,
+				OnSelect: func() {
+					p.annotate[side].Set(!checked)
+				},
+			},
+		)
+	}
 	showPopupMenu(cx, menu, at, ref.Focus)
 }

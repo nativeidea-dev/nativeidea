@@ -108,6 +108,8 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		annotationHistory:  core.NewSignalFunc(cx, []gitAnnotationRevision(nil), slices.Equal),
 		annotationSelected: core.NewSignal(cx, ""),
 		annotationPopup:    core.NewSignal(cx, (*gitAnnotationPopupState)(nil)),
+		gitGutter:          core.NewSignalFunc(cx, editorGitGutterState{}, equalEditorGitGutterState),
+		gitGutterPopup:     core.NewSignal(cx, (*editorGitGutterPopupState)(nil)),
 		outline:            core.NewSignal(cx, (*fileOutline)(nil)),
 		completion:         core.NewSignal(cx, (*editorCompletion)(nil)),
 		completionListbox:  core.NewSignal[*core.Ref](cx, nil),

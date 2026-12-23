@@ -204,7 +204,7 @@ func (w *workbench) gitActions(projectRequired func(locales.Messages) string) ac
 			return ""
 		}
 	}
-	return actionCatalog{
+	return append(actionCatalog{
 		{id: gitToolID, label: locales.Messages.Git, menu: locales.Messages.ViewMenu, shortcut: gitKey, keyWhen: core.KeyAlways,
 			reason: projectRequired, run: w.toggleGit},
 		{id: commitToolID, label: locales.Messages.Commit, menu: locales.Messages.ViewMenu, shortcut: commitKey, keyWhen: core.KeyAlways,
@@ -251,7 +251,7 @@ func (w *workbench) gitActions(projectRequired func(locales.Messages) string) ac
 			keywords: []string{"git", "blame", "annotate", "revision"},
 			reason:   w.gitAnnotateUnavailable,
 			run:      func() { w.openGitAnnotateRevisionDialog(w.active.Get()) }},
-	}
+	}, w.gitGutterActions()...)
 }
 
 func gitStatusEqual(a, b *workspace.GitStatus) bool {

@@ -23,6 +23,9 @@ const gitFileDiffDialogID = "git-file-diff-dialog"
 type gitFileDiffItem struct {
 	path            string
 	localPath       string
+	rootRel         string
+	revision        string
+	noBlame         bool
 	beforeLabel     string
 	afterLabel      string
 	load            func(context.Context) (string, error)
@@ -46,6 +49,9 @@ type gitFileDiff struct {
 	tree            *projectTree
 	key, path, id   string
 	localPath       string
+	rootRel         string
+	revision        string
+	noBlame         bool
 	beforeLabel     string
 	afterLabel      string
 	files           []gitFileDiffItem
@@ -124,6 +130,8 @@ func (w *workbench) openGitChangeDiff(tree *projectTree, selected trackedGitSele
 		item := gitFileDiffItem{
 			path:        c.Path,
 			localPath:   c.Path,
+			rootRel:     ".",
+			noBlame:     c.Untracked() || c.Index == 'D' || c.Worktree == 'D',
 			beforeLabel: before,
 			afterLabel:  after,
 			load: func(ctx context.Context) (string, error) {
@@ -165,6 +173,8 @@ func (w *workbench) openGitChangeDiff(tree *projectTree, selected trackedGitSele
 		key:             "changes\x00" + selected.change.Path + "\x00" + strconv.FormatBool(selected.index),
 		path:            selected.change.Path,
 		localPath:       selected.change.Path,
+		rootRel:         ".",
+		noBlame:         primary.noBlame,
 		id:              "git-file-diff.patch",
 		beforeLabel:     primary.beforeLabel,
 		afterLabel:      primary.afterLabel,
@@ -388,7 +398,6 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 			})
 		}()
 	})
-
 	prevFile := func() {
 		if idx := fileIndex.Get(); idx > 0 {
 			fileIndex.Set(idx - 1)
@@ -712,6 +721,45 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 		Style:      fill,
 		OnFocusIn:  func() { diffFocused.Set(true) },
 		OnFocusOut: func() { diffFocused.Set(false) },
+		OnContextMenu: func(event core.ContextMenuEvent) {
+			if d.tree == nil {
+				return
+			}
+			item := currentItem()
+			if item.path == "" || item.noBlame {
+				return
+			}
+			body := patch.GetUntracked()
+			if strings.Contains(body, "\n+++ /dev/null\n") || strings.Contains(body, "\n--- /dev/null\n") {
+				return
+			}
+			rootRel := item.rootRel
+			if rootRel == "" {
+				rootRel = d.rootRel
+			}
+			if rootRel == "" {
+				rootRel = "."
+			}
+			rev := item.revision
+			if rev == "" {
+				rev = d.revision
+			}
+			items := []desktop.MenuItem{
+				{
+					Label: tr.AnnotateWithGitBlame(),
+					OnSelect: func() {
+						if host.modal && host.close != nil {
+							host.close()
+						}
+						w.openFileWithGitBlame(d.tree, rootRel, item.path, rev)
+						if host.detached {
+							w.cx.CurrentWindow().Focus()
+						}
+					},
+				},
+			}
+			showPopupMenu(cx, items, event.PagePosition, nil)
+		},
 		StyleFunc: func() core.Style {
 			return core.Style{Background: cx.Palette().Surface, Color: cx.Palette().Text}
 		},
