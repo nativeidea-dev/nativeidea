@@ -254,14 +254,14 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 	frame := core.NewSignal(cx, core.Size{})
 	findRef := new(core.Ref)
 	font := core.NewMemoFunc(cx, func() core.Font {
-		return w.terminalPreferences.Get().font(w.currentEditorFont.Get())
+		return w.effectiveTerminalPreferences(tree.root.Path).font(w.currentEditorFont.Get())
 	}, core.Font.Equal)
 	cx.Effect(func() {
-		prefs := w.terminalPreferences.Get()
+		prefs := w.effectiveTerminalPreferences(tree.root.Path)
 		tab.ref.SetGridSize(prefs.Columns, prefs.Rows)
 	})
 	cursorBlink := core.NewMemo(cx, func() bool {
-		return w.terminalPreferences.Get().CursorBlink
+		return w.effectiveTerminalPreferences(tree.root.Path).CursorBlink
 	})
 	var syncedSession *terminal.Terminal
 	var syncedBlink bool
@@ -317,10 +317,10 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 				}
 				// The terminal inherits the project scheme and keeps the screen inside the pane's text inset.
 				palette := theme.Get()
-				prefs := w.terminalPreferences.Get()
+				prefs := w.effectiveTerminalPreferences(tree.root.Path)
 				focused := core.NewSignal(cx, false)
 				cx.Effect(func() {
-					if focused.Get() && w.terminalPreferences.Get().OverrideIDEShortcuts {
+					if focused.Get() && w.effectiveTerminalPreferences(tree.root.Path).OverrideIDEShortcuts {
 						bind := func(key string, run func()) { cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, run) }
 						if cx.Env().AppleKeys() {
 							bind("mod+t", func() { w.newTerminalNeighbor(tree, tab) })
@@ -333,7 +333,7 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 				return core.View{Style: fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
 					OnMouseDown: w.withMouseKeymap(nil),
 					OnMouseUp: func(event core.MouseButtonEvent) {
-						prefs := w.terminalPreferences.Get()
+						prefs := w.effectiveTerminalPreferences(tree.root.Path)
 						if event.Button == core.MouseButtonMiddle && prefs.PasteOnMiddle {
 							tab.ref.Paste()
 						} else if event.Button == core.MouseButtonLeft && prefs.CopyOnSelection {
@@ -347,7 +347,7 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 						Terminal: session, Ref: &tab.ref, Font: font.Get(), Label: tr.Terminal(), TestID: "terminal-session", Style: fill,
 						NoLinkHighlight: prefs.NoLinkHighlight, OptionAsMeta: prefs.OptionAsMeta, Cols: prefs.Columns, Rows: prefs.Rows,
 						Theme: &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
-						RightClickAction: terminal.RightClickIgnore, MouseReporting: func() bool { return w.terminalPreferences.Get().MouseReporting },
+						RightClickAction: terminal.RightClickIgnore, MouseReporting: func() bool { return w.effectiveTerminalPreferences(tree.root.Path).MouseReporting },
 						OnOpenLink: func(link terminal.Link) bool { return w.openTerminalLink(tree, link) },
 						OnFocus: func() {
 							focused.Set(true)

@@ -783,27 +783,31 @@ func TestConsoleMaxContentWidthUnit(t *testing.T) {
 	var emptyWidth, shortWidth, longWidth, foldedWidth, expandedWidth core.Points
 	var boxPlusASCIIWidth, pureASCII140Width core.Points
 	var cjkPlusASCIIWidth, pureASCII180Width core.Points
+	var largeFontWidth core.Points
+	defaultFont := resolveConsoleFont(defaultTerminalPreferences, defaultEditorFontPreferences)
+	largeFont := resolveConsoleFont(terminalPreferences{UseEditorFont: false, FontFamily: codeFont, FontSize: 24}, defaultEditorFontPreferences)
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		tr := locales.In("en")
-		emptyWidth = consoleMaxContentWidth(cx, nil, nil, tr)
+		emptyWidth = consoleMaxContentWidth(cx, nil, nil, tr, defaultFont)
 
 		shortLines := consoleOutputLines([]runOutput{{text: "short line\n"}})
 		shortRows := consoleDisplayRows(shortLines, nil, nil)
-		shortWidth = consoleMaxContentWidth(cx, shortLines, shortRows, tr)
+		shortWidth = consoleMaxContentWidth(cx, shortLines, shortRows, tr, defaultFont)
 
 		longLines := consoleOutputLines([]runOutput{{
 			text: "short\n" + strings.Repeat("long-entry-", 40) + "\n",
 		}})
 		longRows := consoleDisplayRows(longLines, nil, nil)
-		longWidth = consoleMaxContentWidth(cx, longLines, longRows, tr)
+		longWidth = consoleMaxContentWidth(cx, longLines, longRows, tr, defaultFont)
+		largeFontWidth = consoleMaxContentWidth(cx, longLines, longRows, tr, largeFont)
 
 		foldLines := consoleOutputLines([]runOutput{{
 			text: "header\nINTERNAL " + strings.Repeat("hidden-wide-frame-", 30) + "\n",
 		}})
 		collapsedRows := consoleDisplayRows(foldLines, []string{"INTERNAL"}, nil)
 		expandedRows := consoleDisplayRows(foldLines, []string{"INTERNAL"}, map[int]bool{1: true})
-		foldedWidth = consoleMaxContentWidth(cx, foldLines, collapsedRows, tr)
-		expandedWidth = consoleMaxContentWidth(cx, foldLines, expandedRows, tr)
+		foldedWidth = consoleMaxContentWidth(cx, foldLines, collapsedRows, tr, defaultFont)
+		expandedWidth = consoleMaxContentWidth(cx, foldLines, expandedRows, tr, defaultFont)
 
 		// 4 repeated 80-char box-drawing separator lines + 140-char ASCII line must never truncate the 140-char line.
 		sep1 := strings.Repeat("─", 80)
@@ -812,9 +816,9 @@ func TestConsoleMaxContentWidthUnit(t *testing.T) {
 		boxLines := consoleOutputLines([]runOutput{{
 			text: sep1 + "\n" + sep1 + "\n" + sep2 + "\n" + sep2 + "\n" + ascii140 + "\n",
 		}})
-		boxPlusASCIIWidth = consoleMaxContentWidth(cx, boxLines, consoleDisplayRows(boxLines, nil, nil), tr)
+		boxPlusASCIIWidth = consoleMaxContentWidth(cx, boxLines, consoleDisplayRows(boxLines, nil, nil), tr, defaultFont)
 		ascii140Lines := consoleOutputLines([]runOutput{{text: ascii140 + "\n"}})
-		pureASCII140Width = consoleMaxContentWidth(cx, ascii140Lines, consoleDisplayRows(ascii140Lines, nil, nil), tr)
+		pureASCII140Width = consoleMaxContentWidth(cx, ascii140Lines, consoleDisplayRows(ascii140Lines, nil, nil), tr, defaultFont)
 
 		// 4 distinct wide CJK/Emoji lines + 180-char ASCII line: fallback candidate guarantees the 180-char line is measured.
 		ascii180 := strings.Repeat("W", 180)
@@ -825,9 +829,9 @@ func TestConsoleMaxContentWidthUnit(t *testing.T) {
 				strings.Repeat("🚀", 92) + "4\n" +
 				ascii180 + "\n",
 		}})
-		cjkPlusASCIIWidth = consoleMaxContentWidth(cx, mixedLines, consoleDisplayRows(mixedLines, nil, nil), tr)
+		cjkPlusASCIIWidth = consoleMaxContentWidth(cx, mixedLines, consoleDisplayRows(mixedLines, nil, nil), tr, defaultFont)
 		ascii180Lines := consoleOutputLines([]runOutput{{text: ascii180 + "\n"}})
-		pureASCII180Width = consoleMaxContentWidth(cx, ascii180Lines, consoleDisplayRows(ascii180Lines, nil, nil), tr)
+		pureASCII180Width = consoleMaxContentWidth(cx, ascii180Lines, consoleDisplayRows(ascii180Lines, nil, nil), tr, defaultFont)
 
 		// Verify consoleListLayoutStyle reserves bottom padding only when horizontal overflow is active.
 		vw := core.NewSignal(cx, core.Points(400))
@@ -853,6 +857,9 @@ func TestConsoleMaxContentWidthUnit(t *testing.T) {
 	}
 	if shortWidth <= 0 || longWidth <= shortWidth {
 		t.Fatalf("expected longWidth (%v) > shortWidth (%v) > 0", longWidth, shortWidth)
+	}
+	if largeFontWidth <= longWidth {
+		t.Fatalf("expected largeFontWidth (%v) > longWidth (%v)", largeFontWidth, longWidth)
 	}
 	if expandedWidth <= foldedWidth {
 		t.Fatalf("expected expanding a wide folded line to increase content width: folded=%v expanded=%v", foldedWidth, expandedWidth)
