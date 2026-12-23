@@ -107,20 +107,6 @@ func (w *workbench) applyCppSettings(d *settingsDialog) error {
 	return nil
 }
 
-func cppSettingsSearchTerms(tr, en locales.Messages) []string {
-	return []string{
-		tr.SettingsCpp(), en.SettingsCpp(),
-		tr.SettingsCppClangdPath(), en.SettingsCppClangdPath(),
-		tr.SettingsCppClangdArgs(), en.SettingsCppClangdArgs(),
-		tr.SettingsCppClangFormatPath(), en.SettingsCppClangFormatPath(),
-		tr.SettingsCppClangFormatStyle(), en.SettingsCppClangFormatStyle(),
-		tr.SettingsCppCompileCommandsDir(), en.SettingsCppCompileCommandsDir(),
-		tr.SettingsCppFallbackFlags(), en.SettingsCppFallbackFlags(),
-		tr.SettingsCppInlayHints(), en.SettingsCppInlayHints(),
-		"c", "c++", "cpp", "clangd", "clang-format", "compile_commands.json", "objective-c", "cmake", "gdb", "lldb-dap", "debugger",
-	}
-}
-
 func (w *workbench) cppSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	read := func() workspace.CppSettings {

@@ -182,11 +182,6 @@ func (w *workbench) integrateGitBranch(d *gitBranchDialog, head workspace.GitHea
 	})
 }
 
-func (w *workbench) controlGitOperation(tree *projectTree, reviewed workspace.GitConflictContext,
-	control workspace.GitOperationControl, label string) {
-	w.controlGitOperationFor(tree, tree.root, reviewed, control, label)
-}
-
 func (w *workbench) controlGitOperationFor(tree *projectTree, repo *workspace.Folder, reviewed workspace.GitConflictContext,
 	control workspace.GitOperationControl, label string) {
 	if repo == nil {

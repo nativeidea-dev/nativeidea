@@ -16,7 +16,6 @@ import (
 
 const (
 	iconThemePicker  = "id:" + fileIconThemeControl
-	iconThemeImport  = "id:settings.plugins.fileIconThemes.import"
 	iconThemeSelect  = "id:settings.plugins.fileIconThemes.select"
 	iconThemeRemove  = "id:settings.plugins.fileIconThemes.remove"
 	iconThemeGroup   = "id:settings.fileIconTheme.options.0.0.tests"

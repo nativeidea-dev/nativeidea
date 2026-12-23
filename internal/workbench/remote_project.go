@@ -516,14 +516,6 @@ func resolveSSHProfileCredential(secrets core.Secrets, configuration workspace.S
 	return workspace.SSHProfileCredential{Configuration: configuration, Secret: secret}, nil
 }
 
-func (w *workbench) remoteDevelopmentCredential(preferences remoteDevelopmentPreferences) (workspace.SSHProfileCredential, error) {
-	configuration, err := w.remoteDevelopmentSSHConfig(preferences)
-	if err != nil {
-		return workspace.SSHProfileCredential{}, err
-	}
-	return resolveSSHProfileCredential(w.cx.Secrets(), configuration)
-}
-
 func (w *workbench) finishRemoteProjectConnect(request uint64, err error, preferences remoteDevelopmentPreferences, reconnect bool) {
 	w.cx.Post(func() {
 		if request != w.projectRequest || w.closing.Get() {

@@ -384,10 +384,6 @@ func (w *workbench) startJavaBuild(tree *projectTree, includeTests bool) {
 	})
 }
 
-func (w *workbench) startMavenGoal(tree *projectTree, goal string) {
-	w.startMavenGoalForModule(tree, "", "", goal)
-}
-
 func (w *workbench) startMavenGoalForModule(tree *projectTree, projectDir, modulePath, goal string) {
 	tr := locales.For(w.cx)
 	goal = strings.TrimSpace(goal)
@@ -1066,11 +1062,6 @@ func splitJavaLaunchArgs(args []string) (vmOpts []string, mainClass string, prog
 		programArgs = args[i+1:]
 	}
 	return vmOpts, mainClass, programArgs
-}
-
-func splitJavaApplicationArgs(args []string) (mainClass string, programArgs []string) {
-	_, mainClass, programArgs = splitJavaLaunchArgs(args)
-	return mainClass, programArgs
 }
 
 func splitJavaTestArgs(args []string) (testClass string, extraArgs []string) {

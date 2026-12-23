@@ -107,19 +107,6 @@ func (w *workbench) applyKotlinSettings(d *settingsDialog) error {
 	return nil
 }
 
-func kotlinSettingsSearchTerms(tr, en locales.Messages) []string {
-	return []string{
-		tr.SettingsKotlin(), en.SettingsKotlin(),
-		tr.SettingsKotlinToolchainPath(), en.SettingsKotlinToolchainPath(),
-		tr.SettingsKotlinServerPath(), en.SettingsKotlinServerPath(),
-		tr.SettingsKotlinFormatterEngine(), en.SettingsKotlinFormatterEngine(),
-		tr.SettingsKotlinFormatterPath(), en.SettingsKotlinFormatterPath(),
-		tr.SettingsKotlinKtfmtStyle(), en.SettingsKotlinKtfmtStyle(),
-		tr.SettingsKotlinJVMTarget(), en.SettingsKotlinJVMTarget(),
-		"kotlin", "kotlinc", "kotlin-language-server", "ktfmt", "ktlint", "jvm", "gradle",
-	}
-}
-
 func (w *workbench) kotlinSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 	tr := locales.For(cx)
 	read := func() workspace.KotlinSettings {

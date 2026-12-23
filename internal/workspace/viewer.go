@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 )
 
 type FileKind uint8
@@ -57,10 +56,6 @@ func IsRSTPath(path string) bool {
 		return true
 	}
 	return false
-}
-
-func IsPreviewMarkupPath(path string) bool {
-	return IsMarkdownPath(path) || IsMDXPath(path) || IsRSTPath(path)
 }
 
 func (d *Document) Size() int64 {
@@ -184,20 +179,6 @@ func (f *Folder) OpenEditorDocumentWithEncoding(path string, asText bool, option
 	doc.sourceNativeToASCII = doc.NativeToASCII
 	doc.ReadOnly = info.Size() > LargeFileThreshold
 	return doc, nil
-}
-
-func validUTF8Prefix(data []byte) bool {
-	for len(data) > 0 {
-		if !utf8.FullRune(data) {
-			return true
-		}
-		r, n := utf8.DecodeRune(data)
-		if r == utf8.RuneError && n == 1 {
-			return false
-		}
-		data = data[n:]
-	}
-	return true
 }
 
 func (d *Document) ReadEditorCurrent() (*Document, error) {

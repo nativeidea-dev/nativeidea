@@ -34,36 +34,6 @@ func (f *Folder) CreateTextFile(dir, name, text string, mode fs.FileMode) (strin
 	return target, err
 }
 
-// CreateFileBytes creates a project file from already encoded bytes. The file
-// is allocated exclusively and is removed when writing fails.
-func (f *Folder) CreateFileBytes(dir, name string, data []byte, mode fs.FileMode) (string, error) {
-	if !projectEntry(dir) && dir != "." || !projectChildName(name) {
-		return "", fs.ErrInvalid
-	}
-	target := filepath.Join(dir, name)
-	f.project.saves.Lock()
-	defer f.project.saves.Unlock()
-	root, err := f.project.open()
-	if err != nil {
-		return "", err
-	}
-	defer root.Close()
-	file, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return "", err
-	}
-	if _, err = file.Write(data); err != nil {
-		_ = file.Close()
-		_ = root.Remove(target)
-		return "", err
-	}
-	if err = file.Close(); err != nil {
-		_ = root.Remove(target)
-		return "", err
-	}
-	return target, nil
-}
-
 // CreatePathFileBytes creates a file below the project root, making missing
 // parent directories as needed. The file is allocated exclusively and is
 // removed when writing fails.

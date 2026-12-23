@@ -1142,10 +1142,6 @@ func gitChangeStatusColor(change workspace.GitChange) string {
 	}
 }
 
-func gitStatusFileColors(status *workspace.GitStatus) map[string]string {
-	return gitProjectTreeColors(status, false).direct
-}
-
 func gitStatusFileColor(status *workspace.GitStatus, root, path string) string {
 	if status == nil {
 		return ""

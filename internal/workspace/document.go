@@ -50,10 +50,6 @@ func (d *Document) AbsolutePath() string {
 	return filepath.Join(d.project.path, d.Path)
 }
 
-func (d *Document) ReadCurrent() (*Document, error) {
-	return d.Folder().OpenDocument(d.Path)
-}
-
 // SameDiskVersion compares two readings of the same project-relative path.
 func (d *Document) SameDiskVersion(other *Document) bool {
 	return d.Path == other.Path && os.SameFile(d.info, other.info) &&

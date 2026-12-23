@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"maps"
 	"slices"
 	"strings"
 
@@ -455,8 +454,4 @@ func javaPageSearchTerms(tr locales.Messages) []string {
 		tr.SettingsJavaLibrarySources(), en.SettingsJavaLibrarySources(),
 		"java", "jdk", "sdk", "javac", "jvm", "temurin", "openjdk", "java-analyzer", "jdtls", "attach sources", "vmargs",
 	}
-}
-
-func copyJavaSettingsMap(src map[string]javaSDKPreferences) map[string]javaSDKPreferences {
-	return maps.Clone(src)
 }

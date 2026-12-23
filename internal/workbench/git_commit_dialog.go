@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -81,62 +82,87 @@ func (w *workbench) gitCommitDialogDiffPreview(cx *core.Scope, tree *projectTree
 					return tr.GitCommitDiffPreview()
 				}, MaxLines: 1, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 			}},
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			sel := g.selected.Get()
-			if sel.change.Path == "" {
-				return gitPanelEmpty(cx, tr.SelectGitChange)
-			}
-			if viewer.IsComparableImagePath(sel.change.Path) {
-				beforeRev, afterRev := "HEAD", "WORKTREE"
-				if sel.index {
-					afterRev = ":0"
-				} else if sel.change.Staged() {
-					beforeRev = ":0"
+		func() core.Node {
+			previewMode := core.NewMemo(cx, func() string {
+				sel := g.selected.Get()
+				if sel.change.Path == "" {
+					return "empty"
 				}
-				return w.gitImageDiffView(cx, &gitImageDiffSpec{
-					tree:        tree,
-					key:         "commit-img\x00" + sel.change.Path,
-					path:        sel.change.Path,
-					beforeLabel: beforeRev,
-					afterLabel:  afterRev,
-					load: func(ctx context.Context) ([]byte, []byte, error) {
-						before, err := tree.root.GitShowBlob(ctx, beforeRev, sel.change.Path)
-						if err != nil {
-							return nil, nil, err
-						}
-						after, err := tree.root.GitShowBlob(ctx, afterRev, sel.change.Path)
-						return before, after, err
-					},
-				})
-			}
-			if loading.Get() {
-				return gitPanelEmpty(cx, tr.Loading)
-			}
-			if msg := errText.Get(); msg != "" {
-				return gitPanelEmpty(cx, func() string { return msg })
-			}
-			body := patch.Get()
-			if body == "" {
-				return gitPanelEmpty(cx, tr.GitStagingNoDiff)
-			}
-			var banner core.Node
-			if ptr, ok := workspace.ParseGitLFSPointerFromDiff(body); ok {
-				banner = w.gitLFSPointerBanner(cx, tree, "commit.dialog.lfs-banner", sel.change.Path, ptr)
-			}
-			if !strings.Contains(body, "\n@@ ") {
-				return core.View{Style: fill, Children: []core.Node{
-					banner,
-					core.Scroll{Style: fill, Children: []core.Node{
-						core.Text{Content: body, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.All(6)}},
-					}},
-				}}
-			}
-			return core.View{Style: fill, Children: []core.Node{
-				banner,
-				diff.View{TestID: "commit.dialog.diff-view", Patch: func() string { return body }, Unified: true, Selectable: true, SoftWrap: true,
-					StylesFunc: w.gitDiffStyles(cx), FontFamily: codeFont, FontSize: labelSize, Style: fill},
-			}}
-		}),
+				if viewer.IsComparableImagePath(sel.change.Path) {
+					return "image:" + sel.change.Path + "\x00" + strconv.FormatBool(sel.index) + "\x00" + strconv.FormatBool(sel.change.Staged())
+				}
+				if loading.Get() {
+					return "loading"
+				}
+				if errText.Get() != "" {
+					return "error"
+				}
+				body := patch.Get()
+				if body == "" {
+					return "nodiff"
+				}
+				if !strings.Contains(body, "\n@@ ") {
+					return "plain"
+				}
+				return "diff"
+			})
+			lfsBanner := core.Dynamic(func(cx *core.Scope) core.Node {
+				sel := g.selected.Get()
+				if ptr, ok := workspace.ParseGitLFSPointerFromDiff(patch.Get()); ok {
+					return w.gitLFSPointerBanner(cx, tree, "commit.dialog.lfs-banner", sel.change.Path, ptr)
+				}
+				return core.Group{}
+			})
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				mode := previewMode.Get()
+				switch {
+				case mode == "empty":
+					return gitPanelEmpty(cx, tr.SelectGitChange)
+				case strings.HasPrefix(mode, "image:"):
+					sel := g.selected.GetUntracked()
+					beforeRev, afterRev := "HEAD", "WORKTREE"
+					if sel.index {
+						afterRev = ":0"
+					} else if sel.change.Staged() {
+						beforeRev = ":0"
+					}
+					return w.gitImageDiffView(cx, &gitImageDiffSpec{
+						tree:        tree,
+						key:         "commit-img\x00" + sel.change.Path + "\x00" + strconv.FormatBool(sel.index) + "\x00" + strconv.FormatBool(sel.change.Staged()),
+						path:        sel.change.Path,
+						beforeLabel: beforeRev,
+						afterLabel:  afterRev,
+						load: func(ctx context.Context) ([]byte, []byte, error) {
+							before, err := tree.root.GitShowBlob(ctx, beforeRev, sel.change.Path)
+							if err != nil {
+								return nil, nil, err
+							}
+							after, err := tree.root.GitShowBlob(ctx, afterRev, sel.change.Path)
+							return before, after, err
+						},
+					})
+				case mode == "loading":
+					return gitPanelEmpty(cx, tr.Loading)
+				case mode == "error":
+					return gitPanelEmpty(cx, errText.Get)
+				case mode == "nodiff":
+					return gitPanelEmpty(cx, tr.GitStagingNoDiff)
+				case mode == "plain":
+					return core.View{Style: fill, Children: []core.Node{
+						lfsBanner,
+						core.Scroll{Style: fill, Children: []core.Node{
+							core.Text{ContentFunc: patch.Get, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.All(6)}},
+						}},
+					}}
+				default:
+					return core.View{Style: fill, Children: []core.Node{
+						lfsBanner,
+						diff.View{TestID: "commit.dialog.diff-view", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
+							StylesFunc: w.gitDiffStyles(cx), FontFamily: codeFont, FontSize: labelSize, Style: fill},
+					}}
+				}
+			})
+		}(),
 	}}
 }
 

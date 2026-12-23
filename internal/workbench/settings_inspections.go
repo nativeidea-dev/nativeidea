@@ -61,10 +61,8 @@ type inspectionDraft struct {
 }
 
 const (
-	inspectionGroupGo           = "group:Go"
-	inspectionGroupProofreading = "group:Proofreading"
-	inspectionProfileDefault    = "default"
-	inspectionProfileProject    = "project"
+	inspectionProfileDefault = "default"
+	inspectionProfileProject = "project"
 )
 
 func defaultInspectionPreferences() inspectionPreferences {

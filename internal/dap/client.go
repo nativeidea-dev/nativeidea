@@ -455,13 +455,13 @@ func (c *Client) Request(ctx context.Context, method string, value godap.Request
 func (c *Client) Initialize(ctx context.Context, adapterID string) (godap.Capabilities, error) {
 	resp, err := c.Request(ctx, "initialize", &godap.InitializeRequest{
 		Arguments: godap.InitializeRequestArguments{
-			AdapterID:             adapterID,
-			PathFormat:            "path",
-			LinesStartAt1:         true,
-			ColumnsStartAt1:       true,
-			SupportsVariableType:  true,
+			AdapterID:                adapterID,
+			PathFormat:               "path",
+			LinesStartAt1:            true,
+			ColumnsStartAt1:          true,
+			SupportsVariableType:     true,
 			SupportsMemoryReferences: true,
-			SupportsMemoryEvent:   true,
+			SupportsMemoryEvent:      true,
 		},
 	})
 	if err != nil {
@@ -629,20 +629,9 @@ func (c *Client) Evaluate(ctx context.Context, frame int, expression string, eva
 	return result.(*godap.EvaluateResponse).Body, nil
 }
 
-// Continue resumes execution of thread.
-func (c *Client) Continue(ctx context.Context, thread int) error {
-	return c.advance(ctx, "continue", thread, "")
-}
-
 // Next steps over the current line on thread.
 func (c *Client) Next(ctx context.Context, thread int) error {
 	return c.advance(ctx, "next", thread, "")
-}
-
-// NextWithGranularity steps over on thread using the given DAP SteppingGranularity
-// (e.g. "instruction", "statement", "line").
-func (c *Client) NextWithGranularity(ctx context.Context, thread int, granularity string) error {
-	return c.advance(ctx, "next", thread, granularity)
 }
 
 // StepIn steps into the current call on thread.

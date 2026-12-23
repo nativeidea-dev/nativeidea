@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -73,13 +72,13 @@ type BiomeSettings struct {
 
 // DprintSettings configures the dprint formatter.
 type DprintSettings struct {
-	Mode             string
-	ExecutablePath   string
-	ConfigPath       string
-	FileGlob         string
-	RunOnReformat    bool
-	RunOnSave        bool
-	Prefer           bool
+	Mode           string
+	ExecutablePath string
+	ConfigPath     string
+	FileGlob       string
+	RunOnReformat  bool
+	RunOnSave      bool
+	Prefer         bool
 }
 
 // JSFormattersSettings groups settings for Prettier, oxfmt, Biome, and dprint.
@@ -801,41 +800,4 @@ func (f *Folder) FormatWithDprint(ctx context.Context, settings DprintSettings, 
 		Formatted: out,
 		Changed:   out != req.Content,
 	}, nil
-}
-
-// FormatJavaScript runs the first enabled and matching JS formatter (Biome, dprint, oxfmt, or Prettier).
-func (f *Folder) FormatJavaScript(ctx context.Context, settings JSFormattersSettings, req JSFormatRequest) (JSFormatResult, error) {
-	if err := f.RequireTrust(); err != nil {
-		return JSFormatResult{}, err
-	}
-	settings = NormalizeJSFormattersSettings(settings)
-	if settings.Biome.Mode != JSFormatterDisabled && MatchJSFormatterGlob(settings.Biome.FileGlob, req.RelativePath) {
-		res, err := f.FormatWithBiome(ctx, settings.Biome, req)
-		if err != nil || !res.Skipped {
-			return res, err
-		}
-	}
-	if settings.Dprint.Mode != JSFormatterDisabled && MatchJSFormatterGlob(settings.Dprint.FileGlob, req.RelativePath) {
-		res, err := f.FormatWithDprint(ctx, settings.Dprint, req)
-		if err != nil || !res.Skipped {
-			return res, err
-		}
-	}
-	if settings.Oxfmt.Mode != JSFormatterDisabled && MatchJSFormatterGlob(settings.Oxfmt.FileGlob, req.RelativePath) {
-		res, err := f.FormatWithOxfmt(ctx, settings.Oxfmt, req)
-		if err != nil || !res.Skipped {
-			return res, err
-		}
-	}
-	if settings.Prettier.Mode != JSFormatterDisabled && MatchJSFormatterGlob(settings.Prettier.FileGlob, req.RelativePath) {
-		res, err := f.FormatWithPrettier(ctx, settings.Prettier, req)
-		if err != nil || !res.Skipped {
-			return res, err
-		}
-	}
-	return JSFormatResult{Formatted: req.Content, Skipped: true, SkipReason: "no matching formatter enabled"}, nil
-}
-
-func isWindowsHost() bool {
-	return runtime.GOOS == "windows"
 }

@@ -661,26 +661,6 @@ func editorSchemeTheme(id string, custom map[string]importedEditorScheme, fallba
 	return theme, look, true
 }
 
-func uniqueEditorSchemeName(name string, custom map[string]importedEditorScheme) string {
-	used := func(candidate string) bool {
-		for _, scheme := range custom {
-			if strings.EqualFold(scheme.Name, candidate) {
-				return true
-			}
-		}
-		return false
-	}
-	if !used(name) {
-		return name
-	}
-	for suffix := 2; ; suffix++ {
-		candidate := fmt.Sprintf("%s (%d)", name, suffix)
-		if !used(candidate) {
-			return candidate
-		}
-	}
-}
-
 func editorSchemeName(id string, custom map[string]importedEditorScheme, tr locales.Messages) string {
 	if scheme, ok := editorSchemeFromID(id); ok {
 		if scheme == followSystem {

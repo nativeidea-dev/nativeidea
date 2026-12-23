@@ -84,15 +84,6 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithUpdateCheckInterval overrides the quiet update-check throttle window (default 24h).
-func WithUpdateCheckInterval(d time.Duration) Option {
-	return func(m *Manager) {
-		if d > 0 {
-			m.checkInterval = d
-		}
-	}
-}
-
 // WithLookPath overrides system PATH lookup (useful for deterministic tests).
 func WithLookPath(fn func(string) (string, error)) Option {
 	return func(m *Manager) {
@@ -1517,8 +1508,4 @@ func scorePlatformAsset(name, goos, goarch string) int {
 		score += 2
 	}
 	return score
-}
-
-func matchesPlatformAsset(name, goos, goarch string) bool {
-	return scorePlatformAsset(name, goos, goarch) >= 60
 }

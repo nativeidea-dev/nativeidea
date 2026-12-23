@@ -1018,13 +1018,6 @@ func formatAnnotationAuthorName(author string, mode gitAnnotationNameMode) strin
 	return chosen
 }
 
-func formatAnnotationAuthor(author string, shortNames bool) string {
-	if !shortNames {
-		return formatAnnotationAuthorName(author, gitAnnotationNameFullName)
-	}
-	return formatAnnotationAuthorName(author, gitAnnotationNameLastName)
-}
-
 func formatAnnotationCoordinate(line workspace.GitBlameLine) string {
 	if line.OriginalPath != "" && line.OriginalLine > 0 {
 		return line.OriginalPath + ":" + strconv.Itoa(line.OriginalLine)

@@ -88,16 +88,6 @@ type FormatResult struct {
 	Reason     string
 }
 
-// FormatProvider is the language-neutral contract implemented by LSP, CLI, and
-// in-process formatters (Python Ruff/Black, Go, and future Prettier/oxfmt/Biome/Java).
-type FormatProvider interface {
-	ID() string
-	Languages() []string
-	Supports(action FormatActionKind) bool
-	Backend() FormatBackendKind
-	Format(ctx context.Context, req FormatRequest) (FormatResult, error)
-}
-
 // FormatPlanStep represents a concrete execution attempt in priority order.
 type FormatPlanStep struct {
 	ProviderID string

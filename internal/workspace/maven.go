@@ -137,15 +137,6 @@ func (f *Folder) resolveMavenCommand(settings MavenExecutionSettings, configured
 	})
 }
 
-func (f *Folder) mavenCommand(settings MavenExecutionSettings, configured, projectDirectory, workingDirectory string,
-	environment []string) (string, error) {
-	resolved, err := f.resolveMavenCommand(settings, configured, projectDirectory, workingDirectory, environment)
-	if err != nil {
-		return "", err
-	}
-	return resolved.Executable, nil
-}
-
 func (f *Folder) findMavenWrapper(projectDirectory string) (string, error) {
 	if !filepath.IsLocal(projectDirectory) {
 		return "", fs.ErrInvalid
@@ -291,10 +282,6 @@ func ValidMavenThreadCount(value string) bool {
 	}
 	count, err := strconv.ParseFloat(value, 64)
 	return err == nil && count > 0
-}
-
-func mavenEnvironment(base []string, settings MavenExecutionSettings, configured []string) []string {
-	return mavenEnvironmentWithResolved(base, settings, ResolvedMaven{}, configured)
 }
 
 func mavenEnvironmentWithResolved(base []string, settings MavenExecutionSettings, resolved ResolvedMaven, configured []string) []string {

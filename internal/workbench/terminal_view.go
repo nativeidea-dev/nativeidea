@@ -310,18 +310,42 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 			core.Show{When: findOpen.Get, Then: func(cx *core.Scope) core.Node {
 				return w.terminalFindBar(cx, tab, query, searchOpts, searchErr, findRef, frame, closeFind)
 			}},
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				session := tab.terminal.Get()
-				if session == nil {
-					return nil
+			func() core.Node {
+				type terminalViewConfig struct {
+					noLinkHighlight      bool
+					optionAsMeta         bool
+					overrideIDEShortcuts bool
+					escapeToEditor       bool
 				}
-				// The terminal inherits the project scheme and keeps the screen inside the pane's text inset.
-				palette := theme.Get()
-				prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
-				focused := core.NewSignal(cx, false)
-				cx.Effect(func() {
-					if focused.Get() && w.effectiveTerminalPreferences(projectRootPath(tree)).OverrideIDEShortcuts {
-						bind := func(key string, run func()) { cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, run) }
+				viewCfg := core.NewMemo(cx, func() terminalViewConfig {
+					p := w.effectiveTerminalPreferences(projectRootPath(tree))
+					return terminalViewConfig{
+						noLinkHighlight:      p.NoLinkHighlight,
+						optionAsMeta:         p.OptionAsMeta,
+						overrideIDEShortcuts: p.OverrideIDEShortcuts,
+						escapeToEditor:       p.EscapeToEditor,
+					}
+				})
+				return core.Dynamic(func(cx *core.Scope) core.Node {
+					session := tab.terminal.Get()
+					if session == nil {
+						return nil
+					}
+					// The terminal inherits the project scheme and keeps the screen inside the pane's text inset.
+					palette := theme.Get()
+					cfg := viewCfg.Get()
+					var initialCols, initialRows int
+					cx.Untrack(func() {
+						p := w.effectiveTerminalPreferences(projectRootPath(tree))
+						initialCols, initialRows = p.Columns, p.Rows
+					})
+					termBoxRef := new(core.Ref)
+					var passKeys []string
+					if cfg.overrideIDEShortcuts {
+						bind := func(key string, run func()) {
+							passKeys = append(passKeys, key)
+							cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways, FocusWithin: termBoxRef}, run)
+						}
 						if cx.Env().AppleKeys() {
 							bind("mod+t", func() { w.newTerminalNeighbor(tree, tab) })
 							bind("mod+w", func() { w.requestCloseTerminals(tree, []*terminalTab{tab}) })
@@ -329,37 +353,39 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 						}
 						bind("mod+f", showFind)
 					}
-				})
-				return core.View{Style: fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
-					OnMouseDown: w.withMouseKeymap(nil),
-					OnMouseUp: func(event core.MouseButtonEvent) {
-						prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
-						if event.Button == core.MouseButtonMiddle && prefs.PasteOnMiddle {
-							tab.ref.Paste()
-						} else if event.Button == core.MouseButtonLeft && prefs.CopyOnSelection {
-							cx.Post(func() {
-								if tab.ref.Selected() {
-									tab.ref.Copy()
-								}
-							})
-						}
-					}, Children: []core.Node{terminal.View{
-						Terminal: session, Ref: &tab.ref, Font: font.Get(), Label: tr.Terminal(), TestID: "terminal-session", Style: fill,
-						NoLinkHighlight: prefs.NoLinkHighlight, OptionAsMeta: prefs.OptionAsMeta, Cols: prefs.Columns, Rows: prefs.Rows,
-						Theme: &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
-						RightClickAction: terminal.RightClickIgnore, MouseReporting: func() bool { return w.effectiveTerminalPreferences(projectRootPath(tree)).MouseReporting },
-						OnOpenLink: func(link terminal.Link) bool { return w.openTerminalLink(tree, link) },
-						OnFocus: func() {
-							focused.Set(true)
-							if tab.group.Get() != nil {
-								tree.terminals.selectTab(tab)
-							} else {
-								tab.unseenDone.Set(false)
+					if cfg.escapeToEditor {
+						passKeys = append(passKeys, "escape")
+					}
+					return core.View{Ref: termBoxRef, Style: fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
+						OnMouseDown: w.withMouseKeymap(nil),
+						OnMouseUp: func(event core.MouseButtonEvent) {
+							prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
+							if event.Button == core.MouseButtonMiddle && prefs.PasteOnMiddle {
+								tab.ref.Paste()
+							} else if event.Button == core.MouseButtonLeft && prefs.CopyOnSelection {
+								cx.Post(func() {
+									if tab.ref.Selected() {
+										tab.ref.Copy()
+									}
+								})
 							}
-							w.autoSaveOnSwitch()
-						},
-						OnBlur: func() { focused.Set(false) },
-					}}}
-			}),
+						}, Children: []core.Node{terminal.View{
+							Terminal: session, Ref: &tab.ref, Font: font.Get(), LabelFunc: tr.Terminal, TestID: "terminal-session", Style: fill,
+							NoLinkHighlight: cfg.noLinkHighlight, OptionAsMeta: cfg.optionAsMeta, Cols: initialCols, Rows: initialRows,
+							PassKeys: passKeys,
+							Theme:    &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
+							RightClickAction: terminal.RightClickIgnore, MouseReporting: func() bool { return w.effectiveTerminalPreferences(projectRootPath(tree)).MouseReporting },
+							OnOpenLink: func(link terminal.Link) bool { return w.openTerminalLink(tree, link) },
+							OnFocus: func() {
+								if tab.group.Get() != nil {
+									tree.terminals.selectTab(tab)
+								} else {
+									tab.unseenDone.Set(false)
+								}
+								w.autoSaveOnSwitch()
+							},
+						}}}
+				})
+			}(),
 		}}
 }

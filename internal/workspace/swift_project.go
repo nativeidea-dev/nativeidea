@@ -13,7 +13,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -391,23 +390,6 @@ func parseSimctlRuntime(runtimeID string) (platform, version string) {
 	default:
 		return osName + " Simulator", ver
 	}
-}
-
-// DiscoverXcodeDestinations queries `xcrun simctl list devices available -j` on macOS.
-func (f *Folder) DiscoverXcodeDestinations(ctx context.Context) ([]XcodeDestination, error) {
-	if runtime.GOOS != "darwin" {
-		return []XcodeDestination{{ID: "macos", Name: "My Mac", Platform: "macOS", State: "Available"}}, nil
-	}
-	if err := f.RequireTrust(); err != nil {
-		return nil, err
-	}
-	cmd := exec.CommandContext(ctx, "xcrun", "simctl", "list", "devices", "available", "-j")
-	cmd.Dir = f.Path
-	out, err := cmd.Output()
-	if err != nil {
-		return []XcodeDestination{{ID: "macos", Name: "My Mac", Platform: "macOS", State: "Available"}}, err
-	}
-	return ParseSimctlDevicesJSON(out)
 }
 
 // ResolveSwiftBinPath runs `swift build --show-bin-path` to locate the compiled

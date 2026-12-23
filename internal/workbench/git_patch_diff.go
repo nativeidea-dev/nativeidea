@@ -88,30 +88,85 @@ func (w *workbench) openGitPatchDiff(cx *core.Scope, d *gitPatchDialog, repo *wo
 					return core.Text{Role: core.RoleStatus, ContentFunc: func() string { return file().Problem },
 						Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "warning"))}
 				}},
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					current := file()
-					switch {
-					case current.Binary:
-						return core.Text{Content: tr.HexBinaryFile(), Style: core.Style{Padding: core.All(12)}}
-					case !strings.Contains(current.Diff, "\n@@ "):
-						return core.Scroll{Style: fill, Children: []core.Node{
-							core.Text{Content: current.Diff, Style: core.Style{FontFamily: codeFont, Padding: core.All(8)}}},
+				func() core.Node {
+					patchMode := core.NewMemo(cx, func() string {
+						current := file()
+						if current.Binary {
+							return "binary"
 						}
-					}
-					preview := loaded.Get()
-					if preview == nil || preview.path != current.Path {
-						return core.Text{Content: tr.Loading(), Style: core.Style{Padding: core.All(12)}}
-					}
-					if preview.err == nil {
-						return w.gitPatchVersionsView(cx, current.Path, preview.versions)
-					}
-					return core.View{Style: fill, Children: []core.Node{
-						core.Text{TestID: "git-patch-diff.error", Role: core.RoleStatus, Content: w.gitError(preview.err),
-							Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "warning"))},
-						diff.View{TestID: "git-patch.preview", StylesFunc: w.gitDiffStyles(cx), Patch: func() string { return current.Diff },
-							Style: fill, SoftWrap: true, Selectable: true, FontFamily: codeFont, FontSize: bodySize},
-					}}
-				}),
+						if !strings.Contains(current.Diff, "\n@@ ") {
+							return "plain"
+						}
+						preview := loaded.Get()
+						if preview == nil || preview.path != current.Path {
+							return "loading"
+						}
+						if preview.err != nil {
+							return "error"
+						}
+						if preview.versions.Base == nil {
+							return "two-way"
+						}
+						return "three-way:" + current.Path
+					})
+					return core.Dynamic(func(cx *core.Scope) core.Node {
+						mode := patchMode.Get()
+						switch {
+						case mode == "binary":
+							return core.Text{ContentFunc: tr.HexBinaryFile, Style: core.Style{Padding: core.All(12)}}
+						case mode == "plain":
+							return core.Scroll{Style: fill, Children: []core.Node{
+								core.Text{ContentFunc: func() string { return file().Diff }, Style: core.Style{FontFamily: codeFont, Padding: core.All(8)}}},
+							}
+						case mode == "loading":
+							return core.Text{ContentFunc: tr.Loading, Style: core.Style{Padding: core.All(12)}}
+						case mode == "error":
+							return core.View{Style: fill, Children: []core.Node{
+								core.Text{TestID: "git-patch-diff.error", Role: core.RoleStatus,
+									ContentFunc: func() string {
+										if p := loaded.Get(); p != nil && p.err != nil {
+											return w.gitError(p.err)
+										}
+										return ""
+									},
+									Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "warning"))},
+								diff.View{TestID: "git-patch.preview", StylesFunc: w.gitDiffStyles(cx),
+									Patch: func() string { return file().Diff },
+									Style: fill, SoftWrap: true, Selectable: true, FontFamily: codeFont, FontSize: bodySize},
+							}}
+						case mode == "two-way":
+							caption := func(title func() string) core.Node {
+								return core.Text{ContentFunc: title, MaxLines: 1, Style: fill.Merge(core.Style{
+									Height: core.Pt(26), Padding: core.Symmetric(4, 8), FontSize: labelSize, Borders: core.Edges{Bottom: 1},
+								}), StyleFunc: func() core.Style {
+									return core.Style{Background: role(cx, "raised")(), BorderColor: role(cx, "line")(), Color: role(cx, "secondary")()}
+								}}
+							}
+							return core.View{Style: fill, Children: []core.Node{
+								core.View{Style: row, Children: []core.Node{caption(tr.GitPatchLocalVersion), caption(tr.GitPatchPatchedVersion)}},
+								diff.View{TestID: "git-patch.preview", StylesFunc: w.gitDiffStyles(cx),
+									OldValue: func() string {
+										if p := loaded.Get(); p != nil {
+											return p.versions.Local
+										}
+										return ""
+									},
+									NewValue: func() string {
+										if p := loaded.Get(); p != nil {
+											return p.versions.Patched
+										}
+										return ""
+									},
+									LanguageFunc: func() string { return filepath.Base(file().Path) },
+									Style:        fill, SoftWrap: true, Selectable: true, FontFamily: codeFont, FontSize: bodySize},
+							}}
+						default:
+							current := file()
+							preview := loaded.GetUntracked()
+							return w.gitPatchVersionsView(cx, current.Path, preview.versions)
+						}
+					})
+				}(),
 			}}
 	})
 }
@@ -126,14 +181,6 @@ func (w *workbench) gitPatchVersionsView(cx *core.Scope, path string, versions w
 		}}
 	}
 	name := filepath.Base(path)
-	if versions.Base == nil {
-		return core.View{Style: fill, Children: []core.Node{
-			core.View{Style: row, Children: []core.Node{caption(tr.GitPatchLocalVersion()), caption(tr.GitPatchPatchedVersion())}},
-			diff.View{TestID: "git-patch.preview", StylesFunc: w.gitDiffStyles(cx), OldValue: func() string { return versions.Local },
-				NewValue: func() string { return versions.Patched }, Language: name, Style: fill,
-				SoftWrap: true, Selectable: true, FontFamily: codeFont, FontSize: bodySize},
-		}}
-	}
 	pane := func(id, title, text string) base.ResizablePanel {
 		return base.ResizablePanel{MinSize: 100, Children: []core.Node{
 			core.View{Style: row, Children: []core.Node{caption(title)}},

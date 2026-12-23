@@ -213,11 +213,3 @@ func (s *Service) Install(ctx context.Context, staged StagedUpdate) (InstallResu
 	}
 	return installer.Install(ctx, staged)
 }
-
-// ClearStaged removes staged update artifacts and metadata from StagingDir.
-func (s *Service) ClearStaged() error {
-	if strings.TrimSpace(s.cfg.StagingDir) == "" {
-		return nil
-	}
-	return os.RemoveAll(s.cfg.StagingDir)
-}

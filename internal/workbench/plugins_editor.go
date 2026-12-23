@@ -912,10 +912,6 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 		})
 }
 
-func resolvePluginNavigationPath(projectRoot, raw string) (string, error) {
-	return resolvePluginNavigationPathWithRoots(projectRoot, nil, raw)
-}
-
 func resolvePluginNavigationPathWithRoots(projectRoot string, externalRoots []string, raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -940,10 +936,6 @@ func resolvePluginNavigationPathWithRoots(projectRoot string, externalRoots []st
 		return "", &fs.PathError{Op: "open", Path: raw, Err: fs.ErrInvalid}
 	}
 	return relLocal, nil
-}
-
-func normalizePluginGutterPath(projectRoot, raw string) (string, error) {
-	return normalizePluginGutterPathWithRoots(projectRoot, nil, raw)
 }
 
 func normalizePluginGutterPathWithRoots(projectRoot string, externalRoots []string, raw string) (string, error) {

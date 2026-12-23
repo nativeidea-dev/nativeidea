@@ -51,14 +51,6 @@ type Frame struct {
 	Children     []*Frame
 }
 
-// ZeroBasedLine returns the zero-based editor line index for this frame.
-func (f *Frame) ZeroBasedLine() int {
-	if f == nil || f.Line <= 0 {
-		return 0
-	}
-	return f.Line - 1
-}
-
 // HotSpot aggregates self and inclusive metrics for one method/function location.
 type HotSpot struct {
 	Key          string
@@ -71,14 +63,6 @@ type HotSpot struct {
 	SelfPercent  float64
 	TotalPercent float64
 	CallCount    int64
-}
-
-// ZeroBasedLine returns the zero-based editor line index for this hot spot.
-func (h HotSpot) ZeroBasedLine() int {
-	if h.Line <= 0 {
-		return 0
-	}
-	return h.Line - 1
 }
 
 // FlameBar is a flattened rectangle in the icicle/flame visualization.
@@ -95,14 +79,6 @@ type FlameBar struct {
 	TotalValue   int64
 	SelfPercent  float64
 	TotalPercent float64
-}
-
-// ZeroBasedLine returns the zero-based editor line index for this flame bar.
-func (b FlameBar) ZeroBasedLine() int {
-	if b.Line <= 0 {
-		return 0
-	}
-	return b.Line - 1
 }
 
 // Finalize computes inclusive totals, percentages, aggregated hot spots, and flame bars.

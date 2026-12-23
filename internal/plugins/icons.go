@@ -58,13 +58,6 @@ type iconFlight struct {
 	err     error
 }
 
-// DetectIconFormat inspects the magic bytes of data and returns the canonical
-// file extension (".png", ".jpg", or ".webp") when recognized.
-func DetectIconFormat(data []byte) (string, bool) {
-	ext, _, ok := detectIconFormat(data)
-	return ext, ok
-}
-
 func detectIconFormat(data []byte) (ext, format string, ok bool) {
 	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
 		return ".png", "png", true

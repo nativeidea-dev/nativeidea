@@ -197,10 +197,6 @@ func loadGitHubPRTokenFromSecrets(secrets core.Secrets, fallbackToken, host stri
 	return fallbackToken, nil
 }
 
-func (w *workbench) loadGitHubPRToken(s *gitPRSession, host string) (string, error) {
-	return loadGitHubPRTokenFromSecrets(w.cx.Secrets(), s.fallbackToken, host)
-}
-
 func (w *workbench) recordGitCredentialHost(host string) {
 	host = normalizeGitHubHost(host)
 	if host == "" || w.gitCredentialHosts == nil {
@@ -303,10 +299,6 @@ func newGitHubPRClientWithSecrets(secrets core.Secrets, fallbackToken string, ht
 		return nil, false, err
 	}
 	return client, true, nil
-}
-
-func (w *workbench) newGitHubPRClient(s *gitPRSession, prefs githubPRAccountPrefs) (*workspace.GitHubPRClient, bool, error) {
-	return newGitHubPRClientWithSecrets(w.cx.Secrets(), s.fallbackToken, w.proxyHTTPClient(20*time.Second), prefs)
 }
 
 func (w *workbench) githubPRErrorText(err error) string {

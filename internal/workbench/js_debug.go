@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/go-dap"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -308,103 +307,4 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 			}
 		}
 	}()
-}
-
-func (w *workbench) nodeRemoteRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(value string) { change(func(config *goRunConfig) { set(config, value) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				style := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				style.FontFamily = codeFont
-				return style
-			}}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	host := input("run-config.node-remote.host", tr.RunConfigRemoteHost, nil,
-		func(config goRunConfig) string { return config.RemoteHost }, func(config *goRunConfig, value string) { config.RemoteHost = value })
-	host.Invalid = func() bool { return strings.TrimSpace(current().RemoteHost) == "" }
-	port := input("run-config.node-remote.port", tr.RunConfigRemotePort, nil,
-		func(config goRunConfig) string { return config.RemotePort }, func(config *goRunConfig, value string) { config.RemotePort = value })
-	port.Invalid = func() bool { return !validDebugPort(current().RemotePort) }
-	localRoot := input("run-config.node-remote.localRoot", tr.RunConfigLocalRoot, tr.SettingsTerminalProjectRoot,
-		func(config goRunConfig) string { return config.LocalRoot }, func(config *goRunConfig, value string) { config.LocalRoot = value })
-	localRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().LocalRoot)
-		return value != "" && !filepath.IsLocal(value)
-	}
-	remoteRoot := input("run-config.node-remote.remoteRoot", tr.RunConfigRemoteRoot, nil,
-		func(config goRunConfig) string { return config.RemoteRoot }, func(config *goRunConfig, value string) { config.RemoteRoot = value })
-	remoteRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().RemoteRoot)
-		return value != "" && !filepath.IsAbs(value)
-	}
-	autoReconnect := welcomeCheckbox(cx, "run-config.node-remote.autoReconnect", tr.RunConfigNodeAutoReconnect,
-		func() bool { return current().AutoReconnect },
-		func(v bool) { change(func(config *goRunConfig) { config.AutoReconnect = v }) })
-	content := core.View{TestID: "run-config.node-remote.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		core.Text{TestID: "run-config.node-remote.hint", ContentFunc: tr.RunConfigNodeRemoteHint,
-			Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			field(tr.RunConfigRemoteHost, host), field(tr.RunConfigRemotePort, port),
-		}},
-		autoReconnect,
-		field(tr.RunConfigLocalRoot, localRoot),
-		field(tr.RunConfigRemoteRoot, remoteRoot),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
-}
-
-func (w *workbench) jsBrowserRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(value string) { change(func(config *goRunConfig) { set(config, value) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				style := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				style.FontFamily = codeFont
-				return style
-			}}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	urlField := input("run-config.js-browser.url", tr.RunConfigJSBrowserURL, func() string { return "http://localhost:3000" },
-		func(config goRunConfig) string { return config.DebugURL }, func(config *goRunConfig, value string) { config.DebugURL = value })
-	host := input("run-config.js-browser.host", tr.RunConfigRemoteHost, nil,
-		func(config goRunConfig) string { return config.RemoteHost }, func(config *goRunConfig, value string) { config.RemoteHost = value })
-	port := input("run-config.js-browser.port", tr.RunConfigRemotePort, nil,
-		func(config goRunConfig) string { return config.RemotePort }, func(config *goRunConfig, value string) { config.RemotePort = value })
-	port.Invalid = func() bool { return !validDebugPort(current().RemotePort) }
-	localRoot := input("run-config.js-browser.localRoot", tr.RunConfigLocalRoot, tr.SettingsTerminalProjectRoot,
-		func(config goRunConfig) string { return config.LocalRoot }, func(config *goRunConfig, value string) { config.LocalRoot = value })
-	localRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().LocalRoot)
-		return value != "" && !filepath.IsLocal(value)
-	}
-	content := core.View{TestID: "run-config.js-browser.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		core.Text{TestID: "run-config.js-browser.hint", ContentFunc: tr.RunConfigJSBrowserHint,
-			Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		field(tr.RunConfigJSBrowserURL, urlField),
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			field(tr.RunConfigRemoteHost, host), field(tr.RunConfigRemotePort, port),
-		}},
-		field(tr.RunConfigLocalRoot, localRoot),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
 }

@@ -295,12 +295,6 @@ func (f *Folder) RunCommandLineWithTerminationTimeout(ctx context.Context, line 
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, "", grace, emit)
 }
 
-// RunExecutable starts a configured program from a project-relative working directory.
-func (f *Folder) RunExecutable(ctx context.Context, executable string, arguments []string, directory string,
-	environment []string, emit func(GoEvent)) error {
-	return f.RunExecutableWithEncoding(ctx, executable, arguments, directory, environment, "", emit)
-}
-
 // RunExecutableWithEncoding starts a configured program and decodes its output with encodingName.
 func (f *Folder) RunExecutableWithEncoding(ctx context.Context, executable string, arguments []string, directory string,
 	environment []string, encodingName string, emit func(GoEvent)) error {

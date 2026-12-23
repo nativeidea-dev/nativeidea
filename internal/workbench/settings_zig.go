@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"maps"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -208,23 +207,4 @@ func (w *workbench) zigSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 				func(p *workspace.ZigSettings, v string) { p.ExecutablePath = v }),
 			description("executable.hint", tr.SettingsZigToolchainHint)),
 	)
-}
-
-func formatZigProbeSummary(info workspace.ZigToolchainInfo) string {
-	var parts []string
-	if info.ZigVersion != "" {
-		parts = append(parts, "zig "+info.ZigVersion)
-	}
-	if info.StdlibPath != "" {
-		parts = append(parts, "std_dir: "+info.StdlibPath)
-	} else if info.Env.LibDir != "" {
-		parts = append(parts, "lib_dir: "+info.Env.LibDir)
-	}
-	if info.ZLSVersion != "" {
-		parts = append(parts, "zls "+info.ZLSVersion)
-	}
-	if len(info.Warnings) > 0 {
-		parts = append(parts, "warnings: "+strings.Join(info.Warnings, "; "))
-	}
-	return strings.Join(parts, " · ")
 }

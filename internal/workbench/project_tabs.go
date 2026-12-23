@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -504,25 +503,6 @@ func (w *workbench) openMergedProjectTabs(paths []string) {
 	w.loadProjectWithMode(next, false, func(*workbench, *projectTree) {
 		w.openMergedProjectTabs(rest)
 	}, false, true)
-}
-
-func (w *workbench) openRecentMenuItems(tr locales.Messages) []desktop.MenuItem {
-	recent := w.recent.Get()
-	if len(recent) == 0 {
-		return nil
-	}
-	limit := min(len(recent), 15)
-	items := make([]desktop.MenuItem, 0, limit)
-	for _, path := range recent[:limit] {
-		p := path
-		items = append(items, desktop.MenuItem{
-			Label: filepath.Base(p),
-			OnSelect: func() {
-				w.openRecentProject(p, false)
-			},
-		})
-	}
-	return items
 }
 
 func (w *workbench) showProjectTabMenu(cx *core.Scope, tab *projectTab, at core.Point) {

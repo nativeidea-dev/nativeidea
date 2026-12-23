@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -22,8 +21,8 @@ type RemotePathMapping struct {
 // RemoteDebugSpec describes the direct-argv launch command, loopback port
 // forwarding, and DAP path mappings for debugging Python or Node.js on a remote RunTarget.
 type RemoteDebugSpec struct {
-	Language     string              // "python" or "node"
-	AdapterID    string              // "debugpy" or "js-debug"
+	Language     string // "python" or "node"
+	AdapterID    string // "debugpy" or "js-debug"
 	Target       RunTarget
 	LocalRoot    string
 	RemoteRoot   string
@@ -438,10 +437,4 @@ func stripJSONC(input string) string {
 func (s RemoteDebugSpec) Summary() string {
 	return fmt.Sprintf("Remote %s debug (%s) -> 127.0.0.1:%d (remote :%d, %s <-> %s)",
 		s.Language, s.Target.Kind, s.LocalPort, s.RemotePort, s.LocalRoot, s.RemoteRoot)
-}
-
-// IsValidRemotePort validates a TCP port string.
-func IsValidRemotePort(portStr string) (int, bool) {
-	p, err := strconv.Atoi(strings.TrimSpace(portStr))
-	return p, err == nil && p > 0 && p <= 65535
 }

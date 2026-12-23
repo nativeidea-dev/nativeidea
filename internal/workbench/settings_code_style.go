@@ -330,10 +330,6 @@ func (w *workbench) applyCodeStyle(d *settingsDialog) error {
 	return nil
 }
 
-func (w *workbench) codeStyleSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
-	return w.codeStyleSettingsViewWithTab(cx, d, "general")
-}
-
 func (w *workbench) codeStyleSettingsViewWithTab(cx *core.Scope, d *settingsDialog, initialTab string) core.Node {
 	tr := locales.For(cx)
 	activeTab := core.NewSignal(cx, initialTab)
@@ -682,7 +678,9 @@ func (w *workbench) codeStyleFormatterTabContent(cx *core.Scope, d *settingsDial
 			codeStyleGlobListEditor(cx, "settings.codeStyle.formatter.doNotFormat",
 				tr.SettingsCodeStyleDoNotFormat, tr.SettingsCodeStyleDoNotFormatHint, "*.min.js",
 				func() []string { return parseCodeStyleGlobs(read().DoNotFormat) },
-				func(globs []string) { change(func(p *codeStyleFormatterPreferences) { p.DoNotFormat = formatCodeStyleGlobs(globs) }) }),
+				func(globs []string) {
+					change(func(p *codeStyleFormatterPreferences) { p.DoNotFormat = formatCodeStyleGlobs(globs) })
+				}),
 			settingsCheckbox(cx, "settings.codeStyle.formatter.tagsEnabled", tr.SettingsCodeStyleFormatterTags,
 				func() bool { return read().TagsEnabled },
 				func(value bool) { change(func(p *codeStyleFormatterPreferences) { p.TagsEnabled = value }) }),
@@ -848,7 +846,9 @@ func (w *workbench) codeStyleLanguageSettingsView(cx *core.Scope, d *settingsDia
 			labeledField(170, settingsLabelWithColon(cx, tr.SettingsTSCodeStyleQuoteStyle), w.welcomeSelect(cx, welcomePicker{
 				id: "settings.codeStyle." + id + ".quoteStyle", label: tr.SettingsTSCodeStyleQuoteStyle, minWidth: 180, options: quoteLabels,
 				selected: func() int { return max(0, slicesIndex(quoteValues, readTS().QuoteStyle)) },
-				choose:   func(index int) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.QuoteStyle = quoteValues[index] }) },
+				choose: func(index int) {
+					changeTS(func(s *workspace.TypeScriptCodeStyle) { s.QuoteStyle = quoteValues[index] })
+				},
 			})),
 			settingsCheckbox(cx, "settings.codeStyle."+id+".spacesBraces", tr.SettingsTSCodeStyleSpacesBraces,
 				func() bool { return readTS().SpacesWithinBraces },
@@ -868,19 +868,25 @@ func (w *workbench) codeStyleLanguageSettingsView(cx *core.Scope, d *settingsDia
 					w.welcomeSelect(cx, welcomePicker{
 						id: "settings.codeStyle." + id + ".importPaths", label: tr.SettingsCodeStyleImportPaths, minWidth: 180, options: importPathLabels,
 						selected: func() int { return max(0, slicesIndex(importPathValues, readTS().ImportModuleSpecifier)) },
-						choose:   func(index int) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifier = importPathValues[index] }) },
+						choose: func(index int) {
+							changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifier = importPathValues[index] })
+						},
 					}),
 					core.Text{ContentFunc: tr.SettingsCodeStyleImportPathsHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				}}),
 			labeledField(170, settingsLabelWithColon(cx, tr.SettingsCodeStyleImportPathEnding), w.welcomeSelect(cx, welcomePicker{
 				id: "settings.codeStyle." + id + ".importPathEnding", label: tr.SettingsCodeStyleImportPathEnding, minWidth: 180, options: importEndingLabels,
 				selected: func() int { return max(0, slicesIndex(importEndingValues, readTS().ImportModuleSpecifierEnding)) },
-				choose:   func(index int) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifierEnding = importEndingValues[index] }) },
+				choose: func(index int) {
+					changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifierEnding = importEndingValues[index] })
+				},
 			})),
 			codeStyleGlobListEditor(cx, "settings.codeStyle."+id+".doNotAutoImport",
 				tr.SettingsCodeStyleDoNotAutoImportFrom, tr.SettingsCodeStyleDoNotAutoImportFromHint, "**/index.ts",
 				func() []string { return parseCodeStyleGlobs(readTS().AutoImportFileExclude) },
-				func(globs []string) { changeTS(func(s *workspace.TypeScriptCodeStyle) { s.AutoImportFileExclude = formatCodeStyleGlobs(globs) }) }),
+				func(globs []string) {
+					changeTS(func(s *workspace.TypeScriptCodeStyle) { s.AutoImportFileExclude = formatCodeStyleGlobs(globs) })
+				}),
 		}
 	}
 	pageNodes := []core.Node{
@@ -920,13 +926,4 @@ func slicesIndex(values []string, value string) int {
 		}
 	}
 	return 0
-}
-
-func (w *workbench) codeStyleReset(d *settingsDialog) settingsReset {
-	return settingsReset{pending: func() bool { return d.codeStyle.Get().dirty(d.savedCodeStyle) }, discard: func() {
-		saved := d.savedCodeStyle
-		saved.Global = cloneCodeStyle(saved.Global)
-		saved.Project = cloneCodeStyle(saved.Project)
-		d.codeStyle.Set(saved)
-	}}
 }

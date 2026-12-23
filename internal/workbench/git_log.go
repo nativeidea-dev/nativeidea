@@ -368,10 +368,6 @@ func (w *workbench) showGitCommitInLog(tree *projectTree, commit string) {
 	w.showGitTab(tree, gitTab{kind: gitLogTab})
 }
 
-func (w *workbench) gitFileHistoryMenuItem(tr locales.Messages, tree *projectTree, path string) desktop.MenuItem {
-	return desktop.MenuItem{Label: tr.ShowGitFileHistory(), OnSelect: func() { w.showGitFileHistory(tree, path) }}
-}
-
 func (w *workbench) showGitTab(tree *projectTree, tab gitTab) {
 	if w.project.Get() != tree {
 		return
@@ -1823,51 +1819,64 @@ func (w *workbench) gitLogDiffPreviewColumn(
 			},
 			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
 			notice(cx, "git-log-patch-error", patchError),
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				commit, file := hash(), selectedChange.Get()
-				if commit == "" || file.Path == "" {
-					return gitPanelEmpty(cx, tr.GitLogSelectFilePreview)
-				}
-				if viewer.IsComparableImagePath(file.Path) {
-					beforePath := file.Path
-					if file.Original != "" {
-						beforePath = file.Original
+			func() core.Node {
+				previewMode := core.NewMemo(cx, func() string {
+					commit, file := hash(), selectedChange.Get()
+					if commit == "" || file.Path == "" {
+						return "empty"
 					}
-					rootRel := targetRoot()
-					isRootCommit := len(details.Get().Parents) == 0
-					beforeLabel := commit + "~1"
-					if isRootCommit {
-						beforeLabel = tr.GitDiffMissingFile()
+					if viewer.IsComparableImagePath(file.Path) {
+						return "image:" + targetRoot() + "\x00" + commit + "\x00" + file.Path
 					}
-					return w.gitImageDiffView(cx, &gitImageDiffSpec{
-						tree:        tree,
-						key:         "log-inline-img\x00" + rootRel + "\x00" + commit + "\x00" + file.Path,
-						path:        projectPathForFile(file.Path),
-						beforeLabel: beforeLabel,
-						afterLabel:  commit,
-						load: func(ctx context.Context) ([]byte, []byte, error) {
-							repo, err := openRepo(rootRel)
-							if err != nil {
-								return nil, nil, err
-							}
-							var before []byte
-							if !isRootCommit {
-								before, err = repo.GitShowBlob(ctx, commit+"~1", beforePath)
+					return "diff"
+				})
+				return core.Dynamic(func(cx *core.Scope) core.Node {
+					mode := previewMode.Get()
+					if mode == "empty" {
+						return gitPanelEmpty(cx, tr.GitLogSelectFilePreview)
+					}
+					if strings.HasPrefix(mode, "image:") {
+						commit, file := hash(), selectedChange.GetUntracked()
+						beforePath := file.Path
+						if file.Original != "" {
+							beforePath = file.Original
+						}
+						rootRel := targetRoot()
+						isRootCommit := len(details.Get().Parents) == 0
+						beforeLabel := commit + "~1"
+						if isRootCommit {
+							beforeLabel = tr.GitDiffMissingFile()
+						}
+						return w.gitImageDiffView(cx, &gitImageDiffSpec{
+							tree:        tree,
+							key:         "log-inline-img\x00" + rootRel + "\x00" + commit + "\x00" + file.Path,
+							path:        projectPathForFile(file.Path),
+							beforeLabel: beforeLabel,
+							afterLabel:  commit,
+							load: func(ctx context.Context) ([]byte, []byte, error) {
+								repo, err := openRepo(rootRel)
 								if err != nil {
 									return nil, nil, err
 								}
-							}
-							after, err := repo.GitShowBlob(ctx, commit, file.Path)
-							return before, after, err
-						},
-					})
-				}
-				return diff.View{
-					TestID: "git-log-diff", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
-					StylesFunc: w.gitDiffStyles(cx),
-					FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill,
-				}
-			}),
+								var before []byte
+								if !isRootCommit {
+									before, err = repo.GitShowBlob(ctx, commit+"~1", beforePath)
+									if err != nil {
+										return nil, nil, err
+									}
+								}
+								after, err := repo.GitShowBlob(ctx, commit, file.Path)
+								return before, after, err
+							},
+						})
+					}
+					return diff.View{
+						TestID: "git-log-diff", Patch: patch.Get, Unified: true, Selectable: true, SoftWrap: true,
+						StylesFunc: w.gitDiffStyles(cx),
+						FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill,
+					}
+				})
+			}(),
 		},
 	}
 }
