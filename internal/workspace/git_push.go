@@ -11,6 +11,7 @@ import (
 type GitPushReview struct {
 	Remote         GitRemote
 	Source         GitRef
+	SourceCommit   string
 	Target         string
 	RemoteTip      string
 	UpstreamRemote string
@@ -21,8 +22,8 @@ type GitPushReview struct {
 }
 
 func (r GitPushReview) Equal(other GitPushReview) bool {
-	if r.Remote != other.Remote || r.Source != other.Source || r.Target != other.Target ||
-		r.RemoteTip != other.RemoteTip || r.UpstreamRemote != other.UpstreamRemote ||
+	if r.Remote != other.Remote || r.Source != other.Source || r.SourceCommit != other.SourceCommit ||
+		r.Target != other.Target || r.RemoteTip != other.RemoteTip || r.UpstreamRemote != other.UpstreamRemote ||
 		r.UpstreamBranch != other.UpstreamBranch || r.ForceAllowed != other.ForceAllowed ||
 		r.pushURLs != other.pushURLs || len(r.Commits) != len(other.Commits) {
 		return false
@@ -39,8 +40,15 @@ func (r GitPushReview) Equal(other GitPushReview) bool {
 }
 
 func (f *Folder) GitReviewPush(ctx context.Context, remote GitRemote, source GitRef, target string) (GitPushReview, error) {
+	return f.GitReviewPushCommit(ctx, remote, source, "", target)
+}
+
+func (f *Folder) GitReviewPushCommit(ctx context.Context, remote GitRemote, source GitRef, commitHash, target string) (GitPushReview, error) {
 	if source.Kind != GitLocalBranch || !ValidGitBranchName(source.Name) || !ValidGitBranchName(target) ||
 		source.FullName != "refs/heads/"+source.Name || !fullGitHash(source.Tip) {
+		return GitPushReview{}, fs.ErrInvalid
+	}
+	if commitHash != "" && !fullGitHash(commitHash) {
 		return GitPushReview{}, fs.ErrInvalid
 	}
 	remotes, err := f.GitRemotes(ctx)
@@ -53,14 +61,21 @@ func (f *Folder) GitReviewPush(ctx context.Context, remote GitRemote, source Git
 	if err := f.checkGitRef(ctx, source); err != nil {
 		return GitPushReview{}, err
 	}
+	tip := source.Tip
+	if commitHash != "" {
+		if _, err := f.git(ctx, "", "merge-base", "--is-ancestor", commitHash, source.Tip); err != nil {
+			return GitPushReview{}, fs.ErrInvalid
+		}
+		tip = commitHash
+	}
 	urls, err := f.git(ctx, "", "remote", "get-url", "--push", "--all", "--", remote.Name)
 	if err != nil {
 		return GitPushReview{}, err
 	}
 	tracked, _ := f.gitCommitID(ctx, "refs/remotes/"+remote.Name+"/"+target)
-	revision := source.Tip
+	revision := tip
 	if fullGitHash(tracked) {
-		revision = tracked + ".." + source.Tip
+		revision = tracked + ".." + tip
 	}
 	commits, err := f.GitLog(ctx, revision, "", "", 100)
 	if err != nil {
@@ -81,6 +96,7 @@ func (f *Folder) GitReviewPush(ctx context.Context, remote GitRemote, source Git
 		Remote:         remote,
 		Target:         target,
 		Source:         source,
+		SourceCommit:   commitHash,
 		RemoteTip:      tracked,
 		UpstreamRemote: upstreamRemote,
 		UpstreamBranch: upstreamBranch,
@@ -113,7 +129,7 @@ func (f *Folder) GitPush(ctx context.Context, review GitPushReview, options GitP
 	if review.pushURLs == "" {
 		return fs.ErrInvalid
 	}
-	current, err := f.GitReviewPush(ctx, review.Remote, review.Source, review.Target)
+	current, err := f.GitReviewPushCommit(ctx, review.Remote, review.Source, review.SourceCommit, review.Target)
 	if err != nil {
 		return err
 	}
@@ -146,7 +162,9 @@ func (f *Folder) GitPush(ctx context.Context, review GitPushReview, options GitP
 		args = append(args, "--no-verify")
 	}
 	source := review.Source.Tip
-	if options.SetUpstream {
+	if review.SourceCommit != "" {
+		source = review.SourceCommit
+	} else if options.SetUpstream {
 		args = append(args, "--set-upstream")
 		source = review.Source.FullName
 	}

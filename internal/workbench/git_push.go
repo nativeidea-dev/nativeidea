@@ -170,7 +170,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 					return
 				case <-timer.C:
 				}
-				data, err := repo.GitReviewPush(ctx, r, src, t)
+				data, err := repo.GitReviewPushCommit(ctx, r, src, d.sourceCommit, t)
 				cx.Post(func() {
 					if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d || d.currentRepo() != repo {
 						return

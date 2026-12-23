@@ -111,6 +111,9 @@ type projectGit struct {
 	logBranch         *core.Signal[gitLogBranch]
 	logSelectFirst    *core.Signal[bool]
 	logTargetCommit   *core.Signal[string]
+	logOptions        *core.Persisted[gitLogViewOptions]
+	logBookmarks      *core.Persisted[[]string]
+	activeLog         *gitLogHandle
 	consoleRef        core.Ref
 	console           *core.Signal[[]workspace.GitCommandResult]
 	localChanges      *core.Persisted[gitLocalChangesOptions]
@@ -124,6 +127,7 @@ type projectGit struct {
 	actionsOpened     *core.Signal[bool]
 	shelfRef          base.TreeRef
 	stashRef          base.TreeRef
+	stashes           *core.Signal[[]workspace.GitStash]
 	shelves           *core.Signal[[]workspace.GitShelf]
 	shelfKey          *core.Signal[string]
 	shelfSaving       bool
@@ -172,9 +176,12 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		logBranch:       core.NewSignal(cx, gitLogBranch{ref: "HEAD", label: "HEAD"}),
 		logSelectFirst:  core.NewSignal(cx, false),
 		logTargetCommit: core.NewSignal(cx, ""),
+		logOptions:      core.NewPersisted(cx, "gitLogViewOptions:"+canonical, defaultGitLogViewOptions(), core.PersistOptions{}),
+		logBookmarks:    core.NewPersisted(cx, "gitLogBookmarks:"+canonical, []string(nil), core.PersistOptions{}),
 		console:         core.NewSignalFunc(cx, []workspace.GitCommandResult(nil), slices.Equal),
 		localChanges:    core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
 		actionsOpened:   core.NewSignal(cx, false),
+		stashes:         core.NewSignalFunc(cx, []workspace.GitStash(nil), slices.Equal),
 		shelves:         core.NewSignalFunc(cx, []workspace.GitShelf(nil), nil), shelfKey: core.NewSignal(cx, ""),
 	}
 }

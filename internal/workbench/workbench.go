@@ -369,6 +369,7 @@ type workbench struct {
 	comparisonRequest            uint64
 	gitDropDialog                *gitDropDialog
 	gitInteractiveRebaseDialog   *gitInteractiveRebaseDialog
+	gitLogPrompt                 *gitLogPromptState
 	patchRequest                 uint64
 	conflictsDialog              *gitConflictDialog
 	gitMergeAutoApply            *core.Persisted[bool]

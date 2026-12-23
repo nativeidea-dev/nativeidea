@@ -115,7 +115,7 @@ func (w *workbench) view() core.Node {
 			w.runConfigChooser(cx), w.runConfigDialog(cx), w.evaluateDebugDialog(cx), w.renameGoDialog(cx), w.tsRefactorDialog(cx), w.pythonChangeSignatureDialog(cx), w.pythonMoveSymbolDialog(cx), w.jupyterRemoteServerDialog(cx), w.projectEntryDialog(cx), w.projectWizardDialog(cx), w.cloneProjectDialog(cx), w.gitBranchesDialog(cx), w.gitSyncCommitsView(cx), w.gitTagView(cx), w.gitResetView(cx), w.gitIntegrationView(cx), w.gitMergeBlockersView(cx),
 			w.gitWorktreeDialogView(cx), w.gitStashDialogView(cx), w.gitCommitDialogView(cx), w.gitCommitIdentityDialogView(cx), w.gitConflictsView(cx), w.gitRemoteView(cx), w.gitOperationsPopupView(cx), w.gitRollbackDialogView(cx), w.runAnythingView(cx), w.graphqlEnvironmentView(cx),
 			core.Func(w.settingsView), w.scratchChooser(cx), w.dockLayoutDialog(cx), w.projectTrustDialog(cx), w.gitShelfDialogView(cx), w.gitPatchView(cx), w.gitChangelistView(cx),
-			w.gitEntryConfirmationView(cx), w.gitFileDiffDialog(cx), w.gitDropView(cx), w.gitInteractiveRebaseView(cx), w.gitHubShareDialogView(cx), w.gitHubGistDialogView(cx), w.gitAnnotateRevisionDialogView(cx), w.deploymentSyncDialogView(cx), w.deploymentRemoteHostPromptView(cx),
+			w.gitEntryConfirmationView(cx), w.gitFileDiffDialog(cx), w.gitDropView(cx), w.gitInteractiveRebaseView(cx), w.gitLogPromptView(cx), w.gitHubShareDialogView(cx), w.gitHubGistDialogView(cx), w.gitAnnotateRevisionDialogView(cx), w.deploymentSyncDialogView(cx), w.deploymentRemoteHostPromptView(cx),
 			w.recentGroupView(cx), w.recentRemovalView(cx), w.projectColorView(cx), w.exitConfirmationView(cx), w.projectOpenPromptView(cx),
 			w.presentationView(cx), w.projectStructureDialog(cx), w.runRerunConfirmationView(cx), w.externalToolPromptDialog(cx), w.contextMenu.view(), w.alertDialogView(cx),
 			core.Show{When: w.settingsWindowOpen.Get, Then: func(*core.Scope) core.Node {
@@ -192,6 +192,7 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 	w.watchGitSettings(cx, tree)
 	w.watchGit(cx, tree)
 	w.watchGitShelves(cx, tree)
+	w.watchGitStashes(cx, tree)
 	w.watchSVNSettings(cx, tree)
 	w.watchSVN(cx, tree)
 	w.watchTODOs(cx, tree)
