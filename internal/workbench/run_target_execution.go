@@ -260,8 +260,8 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 	}
 
 	plan, planErr := w.prepareRemoteTargetDebugPlan(tree, config, target)
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	bpDraft := w.captureDebugBreakpoints(tree, 0)
+	breakpointRevision := bpDraft.revision
 	stepping := w.effectiveDebuggerSteppingPreferences(tree.root.Path)
 	pyDebug := w.effectivePythonDebuggerPreferences(tree.root.Path)
 	valid := func() bool { return w.debugSessionCurrent(tree, session) }
@@ -342,7 +342,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 		if root == "" {
 			root = plan.LocalRoot
 		}
-		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+		breakpoints := bpDraft.snapshot(root)
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(plan.LocalPort))
 
 		if plan.Language == "node" {

@@ -24,29 +24,90 @@ var (
 	ErrAdapterBinaryMissing = errors.New("debug adapter binary not found")
 	// ErrUnsupportedMode reports that an adapter does not support the requested launch/attach mode.
 	ErrUnsupportedMode = errors.New("unsupported debug session mode")
+	// ErrFunctionBreakpointsUnsupported reports that the active adapter does not support DAP setFunctionBreakpoints.
+	ErrFunctionBreakpointsUnsupported = errors.New("debug adapter does not support function breakpoints")
+	// ErrDataBreakpointsUnsupported reports that the active adapter does not support DAP data breakpoints.
+	ErrDataBreakpointsUnsupported = errors.New("debug adapter does not support data breakpoints")
 )
 
 // Capabilities describes optional features supported by a debug adapter.
 type Capabilities struct {
-	SupportsLaunch                 bool `json:"supportsLaunch,omitempty"`
-	SupportsAttach                 bool `json:"supportsAttach,omitempty"`
-	SupportsLiveWatches            bool `json:"supportsLiveWatches,omitempty"`
-	SupportsJustMyCode             bool `json:"supportsJustMyCode,omitempty"`
-	SupportsSubProcess             bool `json:"supportsSubProcess,omitempty"`
-	SupportsConditionalBreakpoints bool `json:"supportsConditionalBreakpoints,omitempty"`
-	SupportsSkipFiles              bool `json:"supportsSkipFiles,omitempty"`
-	SupportsPathMappings           bool `json:"supportsPathMappings,omitempty"`
-	SupportsReadMemory             bool `json:"supportsReadMemory,omitempty"`
-	SupportsDisassemble            bool `json:"supportsDisassemble,omitempty"`
-	SupportsInstructionStepping    bool `json:"supportsInstructionStepping,omitempty"`
+	SupportsLaunch                    bool `json:"supportsLaunch,omitempty"`
+	SupportsAttach                    bool `json:"supportsAttach,omitempty"`
+	SupportsLiveWatches               bool `json:"supportsLiveWatches,omitempty"`
+	SupportsJustMyCode                bool `json:"supportsJustMyCode,omitempty"`
+	SupportsSubProcess                bool `json:"supportsSubProcess,omitempty"`
+	SupportsConditionalBreakpoints    bool `json:"supportsConditionalBreakpoints,omitempty"`
+	SupportsHitConditionalBreakpoints bool `json:"supportsHitConditionalBreakpoints,omitempty"`
+	SupportsLogPoints                 bool `json:"supportsLogPoints,omitempty"`
+	SupportsFunctionBreakpoints       bool `json:"supportsFunctionBreakpoints,omitempty"`
+	SupportsDataBreakpoints           bool `json:"supportsDataBreakpoints,omitempty"`
+	SupportsSkipFiles                 bool `json:"supportsSkipFiles,omitempty"`
+	SupportsPathMappings              bool `json:"supportsPathMappings,omitempty"`
+	SupportsReadMemory                bool `json:"supportsReadMemory,omitempty"`
+	SupportsDisassemble               bool `json:"supportsDisassemble,omitempty"`
+	SupportsInstructionStepping       bool `json:"supportsInstructionStepping,omitempty"`
 }
 
-// Breakpoints is an immutable snapshot of a project's enabled line breakpoints.
+// FunctionBreakpoint describes a method/function breakpoint passed to DAP `setFunctionBreakpoints`.
+type FunctionBreakpoint struct {
+	ID           string
+	Name         string
+	Condition    string
+	HitCondition string
+	LogMessage   string
+	MethodEntry  bool
+	MethodExit   bool
+}
+
+// DataBreakpointAccessType matches DAP DataBreakpointAccessType ("read", "write", "readWrite").
+type DataBreakpointAccessType string
+
+const (
+	DataBreakpointRead      DataBreakpointAccessType = "read"
+	DataBreakpointWrite     DataBreakpointAccessType = "write"
+	DataBreakpointReadWrite DataBreakpointAccessType = "readWrite"
+)
+
+// DataBreakpoint describes a field watchpoint resolved via `dataBreakpointInfo`
+// and synchronized with DAP `setDataBreakpoints`.
+type DataBreakpoint struct {
+	ID                 string
+	Name               string
+	LookupName         string
+	VariablesReference int
+	FrameID            int
+	AccessType         DataBreakpointAccessType
+	Condition          string
+	HitCondition       string
+}
+
+// DataBreakpointInfo holds the parsed response of DAP `dataBreakpointInfo`.
+type DataBreakpointInfo struct {
+	DataID      string
+	Description string
+	AccessTypes []DataBreakpointAccessType
+	CanPersist  bool
+}
+
+// BreakpointStatus describes the verification result of one method or data breakpoint.
+type BreakpointStatus struct {
+	Verified bool
+	Message  string
+	DataID   string
+}
+
+// Breakpoints is an immutable snapshot of a project's enabled breakpoints.
 // Lines are zero-based and files use the paths known to the debug adapter.
 type Breakpoints struct {
-	Revision   uint64
-	Files      map[string][]int
-	Conditions map[SourceLine]string
+	Revision      uint64
+	Files         map[string][]int
+	Conditions    map[SourceLine]string
+	HitConditions map[SourceLine]string
+	LogMessages   map[SourceLine]string
+	Functions     []FunctionBreakpoint
+	Data          []DataBreakpoint
+	ActiveFrameID int
 }
 
 // SourceLine identifies a zero-based line in a source file.
@@ -57,9 +118,13 @@ type SourceLine struct {
 
 // BreakpointVerification describes the enabled project breakpoints last sent to the adapter.
 type BreakpointVerification struct {
-	Revision uint64
-	Verified map[SourceLine]bool
-	Messages map[SourceLine]string
+	Revision          uint64
+	Verified          map[SourceLine]bool
+	Messages          map[SourceLine]string
+	FunctionSupported bool
+	FunctionVerified  map[string]BreakpointStatus
+	DataSupported     bool
+	DataVerified      map[string]BreakpointStatus
 }
 
 // Execution describes a stepping or resumption request sent to an active DAP session.

@@ -5,16 +5,41 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	godap "github.com/google/go-dap"
 )
 
 type configuredBreakpoints struct {
-	lines      []int
-	conditions []string
-	verified   []bool
-	messages   []string
+	lines         []int
+	conditions    []string
+	hitConditions []string
+	logMessages   []string
+	verified      []bool
+	messages      []string
+}
+
+type configuredDataBreakpoint struct {
+	key        string
+	dataID     string
+	accessType DataBreakpointAccessType
+	condition  string
+	hitCond    string
+}
+
+func functionBreakpointKey(bp FunctionBreakpoint) string {
+	if bp.ID != "" {
+		return bp.ID
+	}
+	return bp.Name
+}
+
+func dataBreakpointKey(bp DataBreakpoint) string {
+	if bp.ID != "" {
+		return bp.ID
+	}
+	return bp.Name
 }
 
 // BreakpointVerification returns the last breakpoint verification snapshot received from the adapter.
@@ -24,7 +49,95 @@ func (c *Client) BreakpointVerification() BreakpointVerification {
 	return c.verification
 }
 
-// UpdateBreakpoints synchronizes the project's enabled line & conditional breakpoints with the adapter.
+// SetFunctionBreakpoints sends a DAP `setFunctionBreakpoints` request directly.
+// Returns ErrFunctionBreakpointsUnsupported when the adapter did not advertise
+// `supportsFunctionBreakpoints`.
+func (c *Client) SetFunctionBreakpoints(ctx context.Context, breakpoints []FunctionBreakpoint) ([]godap.Breakpoint, error) {
+	if !c.Capabilities().SupportsFunctionBreakpoints {
+		return nil, ErrFunctionBreakpointsUnsupported
+	}
+	reqBPs := make([]godap.FunctionBreakpoint, 0, len(breakpoints))
+	for _, bp := range breakpoints {
+		name := strings.TrimSpace(bp.Name)
+		if name == "" {
+			continue
+		}
+		reqBPs = append(reqBPs, godap.FunctionBreakpoint{
+			Name:         name,
+			Condition:    strings.TrimSpace(bp.Condition),
+			HitCondition: strings.TrimSpace(bp.HitCondition),
+		})
+	}
+	value, err := c.Request(ctx, "setFunctionBreakpoints", &godap.SetFunctionBreakpointsRequest{
+		Arguments: godap.SetFunctionBreakpointsArguments{Breakpoints: reqBPs},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return value.(*godap.SetFunctionBreakpointsResponse).Body.Breakpoints, nil
+}
+
+// DataBreakpointInfo queries DAP `dataBreakpointInfo` for a variable or expression.
+// Returns ErrDataBreakpointsUnsupported when the adapter did not advertise
+// `supportsDataBreakpoints`.
+func (c *Client) DataBreakpointInfo(ctx context.Context, frameID int, variablesReference int, name string) (DataBreakpointInfo, error) {
+	if !c.Capabilities().SupportsDataBreakpoints {
+		return DataBreakpointInfo{}, ErrDataBreakpointsUnsupported
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return DataBreakpointInfo{}, errors.New("data breakpoint name is required")
+	}
+	value, err := c.Request(ctx, "dataBreakpointInfo", &godap.DataBreakpointInfoRequest{
+		Arguments: godap.DataBreakpointInfoArguments{
+			VariablesReference: variablesReference,
+			Name:               name,
+			FrameId:            frameID,
+		},
+	})
+	if err != nil {
+		return DataBreakpointInfo{}, err
+	}
+	body := value.(*godap.DataBreakpointInfoResponse).Body
+	var dataID string
+	if raw, ok := body.DataId.(string); ok {
+		dataID = strings.TrimSpace(raw)
+	}
+	accessTypes := make([]DataBreakpointAccessType, 0, len(body.AccessTypes))
+	for _, at := range body.AccessTypes {
+		if trimmed := strings.TrimSpace(string(at)); trimmed != "" {
+			accessTypes = append(accessTypes, DataBreakpointAccessType(trimmed))
+		}
+	}
+	return DataBreakpointInfo{
+		DataID:      dataID,
+		Description: strings.TrimSpace(body.Description),
+		AccessTypes: accessTypes,
+		CanPersist:  body.CanPersist,
+	}, nil
+}
+
+// SetDataBreakpoints sends a DAP `setDataBreakpoints` request directly.
+// Returns ErrDataBreakpointsUnsupported when the adapter did not advertise
+// `supportsDataBreakpoints`.
+func (c *Client) SetDataBreakpoints(ctx context.Context, breakpoints []godap.DataBreakpoint) ([]godap.Breakpoint, error) {
+	if !c.Capabilities().SupportsDataBreakpoints {
+		return nil, ErrDataBreakpointsUnsupported
+	}
+	if breakpoints == nil {
+		breakpoints = []godap.DataBreakpoint{}
+	}
+	value, err := c.Request(ctx, "setDataBreakpoints", &godap.SetDataBreakpointsRequest{
+		Arguments: godap.SetDataBreakpointsArguments{Breakpoints: breakpoints},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return value.(*godap.SetDataBreakpointsResponse).Body.Breakpoints, nil
+}
+
+// UpdateBreakpoints synchronizes the project's enabled line, method/function, and
+// field/data breakpoints with the adapter.
 func (c *Client) UpdateBreakpoints(ctx context.Context, update Breakpoints) error {
 	c.breakpointMu.Lock()
 	defer c.breakpointMu.Unlock()
@@ -65,6 +178,10 @@ func (c *Client) Execute(owner context.Context, cmd Execution, update Breakpoint
 	}
 	c.overridden = true
 	err := c.configureBreakpoints(ctx, files, cmd.Cursor)
+	if err == nil && cmd.IgnoreBreakpoints {
+		c.configureFunctionBreakpoints(ctx, nil)
+		c.configureDataBreakpoints(ctx, nil, 0)
+	}
 	if err == nil {
 		err = c.advance(ctx, cmd.Method, cmd.Thread, cmd.Granularity)
 	}
@@ -102,6 +219,9 @@ func (c *Client) configureProjectBreakpoints(ctx context.Context) error {
 	if err := c.configureBreakpoints(ctx, c.breakpoints.Files, nil); err != nil {
 		return err
 	}
+	c.configureFunctionBreakpoints(ctx, c.breakpoints.Functions)
+	c.configureDataBreakpoints(ctx, c.breakpoints.Data, c.breakpoints.ActiveFrameID)
+
 	verified := make(map[SourceLine]bool)
 	var messages map[SourceLine]string
 	for path, placed := range c.configured {
@@ -118,8 +238,235 @@ func (c *Client) configureProjectBreakpoints(ctx context.Context) error {
 			}
 		}
 	}
-	c.verification = BreakpointVerification{Revision: c.breakpoints.Revision, Verified: verified, Messages: messages}
+	caps := c.Capabilities()
+	c.verification = BreakpointVerification{
+		Revision:          c.breakpoints.Revision,
+		Verified:          verified,
+		Messages:          messages,
+		FunctionSupported: caps.SupportsFunctionBreakpoints,
+		FunctionVerified:  maps.Clone(c.functionStatuses),
+		DataSupported:     caps.SupportsDataBreakpoints,
+		DataVerified:      maps.Clone(c.dataStatuses),
+	}
 	return nil
+}
+
+func (c *Client) configureFunctionBreakpoints(ctx context.Context, functions []FunctionBreakpoint) {
+	caps := c.Capabilities()
+	var active []FunctionBreakpoint
+	for _, fn := range functions {
+		if strings.TrimSpace(fn.Name) != "" {
+			fn.Name = strings.TrimSpace(fn.Name)
+			fn.Condition = strings.TrimSpace(fn.Condition)
+			fn.HitCondition = strings.TrimSpace(fn.HitCondition)
+			active = append(active, fn)
+		}
+	}
+	if !caps.SupportsFunctionBreakpoints {
+		c.configuredFunctions = nil
+		if len(active) == 0 {
+			c.functionStatuses = nil
+			return
+		}
+		statuses := make(map[string]BreakpointStatus, len(active))
+		for _, fn := range active {
+			statuses[functionBreakpointKey(fn)] = BreakpointStatus{
+				Verified: false,
+				Message:  ErrFunctionBreakpointsUnsupported.Error(),
+			}
+		}
+		c.functionStatuses = statuses
+		return
+	}
+	if len(active) == 0 && len(c.configuredFunctions) == 0 {
+		c.functionStatuses = nil
+		return
+	}
+	if c.functionStatuses != nil && slices.Equal(active, c.configuredFunctions) {
+		return
+	}
+	reqBPs := make([]godap.FunctionBreakpoint, 0, len(active))
+	for _, fn := range active {
+		reqBPs = append(reqBPs, godap.FunctionBreakpoint{
+			Name:         fn.Name,
+			Condition:    fn.Condition,
+			HitCondition: fn.HitCondition,
+		})
+	}
+	value, err := c.Request(ctx, "setFunctionBreakpoints", &godap.SetFunctionBreakpointsRequest{
+		Arguments: godap.SetFunctionBreakpointsArguments{Breakpoints: reqBPs},
+	})
+	statuses := make(map[string]BreakpointStatus, len(active))
+	if err != nil {
+		// Graceful degradation: never block line breakpoints or session startup.
+		c.configuredFunctions = nil
+		for _, fn := range active {
+			statuses[functionBreakpointKey(fn)] = BreakpointStatus{
+				Verified: false,
+				Message:  err.Error(),
+			}
+		}
+		c.functionStatuses = statuses
+		return
+	}
+	result := value.(*godap.SetFunctionBreakpointsResponse).Body.Breakpoints
+	for i, fn := range active {
+		var status BreakpointStatus
+		if i < len(result) {
+			status.Verified = result[i].Verified
+			status.Message = result[i].Message
+		}
+		statuses[functionBreakpointKey(fn)] = status
+	}
+	c.configuredFunctions = slices.Clone(active)
+	c.functionStatuses = statuses
+}
+
+func pickDataAccessType(wanted DataBreakpointAccessType, supported []DataBreakpointAccessType) DataBreakpointAccessType {
+	if wanted == "" {
+		wanted = DataBreakpointWrite
+	}
+	if len(supported) == 0 || slices.Contains(supported, wanted) {
+		return wanted
+	}
+	if wanted == DataBreakpointReadWrite {
+		if slices.Contains(supported, DataBreakpointWrite) {
+			return DataBreakpointWrite
+		}
+		if slices.Contains(supported, DataBreakpointRead) {
+			return DataBreakpointRead
+		}
+	}
+	return supported[0]
+}
+
+func (c *Client) configureDataBreakpoints(ctx context.Context, data []DataBreakpoint, activeFrameID int) {
+	caps := c.Capabilities()
+	var active []DataBreakpoint
+	for _, bp := range data {
+		if strings.TrimSpace(bp.Name) != "" {
+			bp.Name = strings.TrimSpace(bp.Name)
+			bp.LookupName = strings.TrimSpace(bp.LookupName)
+			bp.Condition = strings.TrimSpace(bp.Condition)
+			bp.HitCondition = strings.TrimSpace(bp.HitCondition)
+			active = append(active, bp)
+		}
+	}
+	if !caps.SupportsDataBreakpoints {
+		c.configuredData = nil
+		if len(active) == 0 {
+			c.dataStatuses = nil
+			return
+		}
+		statuses := make(map[string]BreakpointStatus, len(active))
+		for _, bp := range active {
+			statuses[dataBreakpointKey(bp)] = BreakpointStatus{
+				Verified: false,
+				Message:  ErrDataBreakpointsUnsupported.Error(),
+			}
+		}
+		c.dataStatuses = statuses
+		return
+	}
+	if len(active) == 0 && len(c.configuredData) == 0 {
+		c.dataStatuses = nil
+		return
+	}
+	statuses := make(map[string]BreakpointStatus, len(active))
+	resolved := make([]configuredDataBreakpoint, 0, len(active))
+	for _, bp := range active {
+		key := dataBreakpointKey(bp)
+		frameID := bp.FrameID
+		if frameID == 0 {
+			frameID = activeFrameID
+		}
+		var (
+			info DataBreakpointInfo
+			err  error
+		)
+		if bp.VariablesReference > 0 && bp.LookupName != "" {
+			info, err = c.DataBreakpointInfo(ctx, frameID, bp.VariablesReference, bp.LookupName)
+			if (err != nil || info.DataID == "") && bp.Name != "" {
+				info, err = c.DataBreakpointInfo(ctx, frameID, 0, bp.Name)
+			}
+		} else {
+			info, err = c.DataBreakpointInfo(ctx, frameID, bp.VariablesReference, bp.Name)
+		}
+		if err != nil {
+			statuses[key] = BreakpointStatus{Verified: false, Message: err.Error()}
+			continue
+		}
+		if info.DataID == "" {
+			msg := info.Description
+			if msg == "" {
+				if frameID == 0 && bp.VariablesReference == 0 {
+					msg = "pause execution to resolve field watchpoint"
+				} else {
+					msg = "field watchpoint cannot be resolved in the current frame"
+				}
+			}
+			statuses[key] = BreakpointStatus{Verified: false, Message: msg}
+			continue
+		}
+		access := pickDataAccessType(bp.AccessType, info.AccessTypes)
+		resolved = append(resolved, configuredDataBreakpoint{
+			key:        key,
+			dataID:     info.DataID,
+			accessType: access,
+			condition:  bp.Condition,
+			hitCond:    bp.HitCondition,
+		})
+	}
+	if len(resolved) == 0 && len(c.configuredData) == 0 {
+		c.dataStatuses = statuses
+		return
+	}
+	if len(resolved) > 0 && slices.Equal(resolved, c.configuredData) && c.dataStatuses != nil {
+		allKnown := true
+		for _, r := range resolved {
+			if st, ok := c.dataStatuses[r.key]; ok {
+				statuses[r.key] = st
+			} else {
+				allKnown = false
+				break
+			}
+		}
+		if allKnown {
+			c.dataStatuses = statuses
+			return
+		}
+	}
+	reqBPs := make([]godap.DataBreakpoint, 0, len(resolved))
+	for _, r := range resolved {
+		reqBPs = append(reqBPs, godap.DataBreakpoint{
+			DataId:       r.dataID,
+			AccessType:   godap.DataBreakpointAccessType(r.accessType),
+			Condition:    r.condition,
+			HitCondition: r.hitCond,
+		})
+	}
+	value, err := c.Request(ctx, "setDataBreakpoints", &godap.SetDataBreakpointsRequest{
+		Arguments: godap.SetDataBreakpointsArguments{Breakpoints: reqBPs},
+	})
+	if err != nil {
+		c.configuredData = nil
+		for _, r := range resolved {
+			statuses[r.key] = BreakpointStatus{Verified: false, Message: err.Error(), DataID: r.dataID}
+		}
+		c.dataStatuses = statuses
+		return
+	}
+	result := value.(*godap.SetDataBreakpointsResponse).Body.Breakpoints
+	for i, r := range resolved {
+		status := BreakpointStatus{DataID: r.dataID}
+		if i < len(result) {
+			status.Verified = result[i].Verified
+			status.Message = result[i].Message
+		}
+		statuses[r.key] = status
+	}
+	c.configuredData = resolved
+	c.dataStatuses = statuses
 }
 
 func (c *Client) configureBreakpoints(ctx context.Context, files map[string][]int, cursor *SourceLine) error {
@@ -133,16 +480,30 @@ func (c *Client) configureBreakpoints(ctx context.Context, files map[string][]in
 	for _, path := range slices.Sorted(maps.Keys(paths)) {
 		lines, current := files[path], c.configured[path]
 		conditions := make([]string, len(lines))
+		hitConditions := make([]string, len(lines))
+		logMessages := make([]string, len(lines))
 		for i, line := range lines {
-			conditions[i] = c.breakpoints.Conditions[SourceLine{Path: path, Line: line}]
+			pos := SourceLine{Path: path, Line: line}
+			conditions[i] = c.breakpoints.Conditions[pos]
+			hitConditions[i] = c.breakpoints.HitConditions[pos]
+			logMessages[i] = c.breakpoints.LogMessages[pos]
 		}
 		verify := cursor != nil && cursor.Path == path
-		if !verify && current.verified != nil && slices.Equal(lines, current.lines) && slices.Equal(conditions, current.conditions) {
+		if !verify && current.verified != nil &&
+			slices.Equal(lines, current.lines) &&
+			slices.Equal(conditions, current.conditions) &&
+			slices.Equal(hitConditions, current.hitConditions) &&
+			slices.Equal(logMessages, current.logMessages) {
 			continue
 		}
 		breakpoints := make([]godap.SourceBreakpoint, 0, len(lines))
 		for i, line := range lines {
-			breakpoints = append(breakpoints, godap.SourceBreakpoint{Line: line + 1, Condition: conditions[i]})
+			breakpoints = append(breakpoints, godap.SourceBreakpoint{
+				Line:         line + 1,
+				Condition:    conditions[i],
+				HitCondition: hitConditions[i],
+				LogMessage:   logMessages[i],
+			})
 		}
 		// A failed request may have already modified the adapter's breakpoints.
 		c.configured[path] = configuredBreakpoints{}
@@ -162,7 +523,14 @@ func (c *Client) configureBreakpoints(ctx context.Context, files map[string][]in
 				verified[i] = result[i].Verified
 				messages[i] = result[i].Message
 			}
-			c.configured[path] = configuredBreakpoints{lines: lines, conditions: conditions, verified: verified, messages: messages}
+			c.configured[path] = configuredBreakpoints{
+				lines:         lines,
+				conditions:    conditions,
+				hitConditions: hitConditions,
+				logMessages:   logMessages,
+				verified:      verified,
+				messages:      messages,
+			}
 		}
 		if verify {
 			index := slices.Index(lines, cursor.Line)

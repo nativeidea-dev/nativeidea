@@ -42,12 +42,16 @@ type Client struct {
 	stderrMu  sync.Mutex
 	stderrBuf strings.Builder
 
-	breakpointMu sync.Mutex
-	breakpoints  Breakpoints
-	configured   map[string]configuredBreakpoints
-	verification BreakpointVerification
-	overridden   bool
-	terminate    bool
+	breakpointMu        sync.Mutex
+	breakpoints         Breakpoints
+	configured          map[string]configuredBreakpoints
+	configuredFunctions []FunctionBreakpoint
+	functionStatuses    map[string]BreakpointStatus
+	configuredData      []configuredDataBreakpoint
+	dataStatuses        map[string]BreakpointStatus
+	verification        BreakpointVerification
+	overridden          bool
+	terminate           bool
 }
 
 // NewFailed returns a closed Client whose requests fail with err.

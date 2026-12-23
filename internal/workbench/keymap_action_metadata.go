@@ -18,6 +18,7 @@ var keymapActionMetadata = map[string]struct {
 	"debug.rerun":                         {category: "Debug", icon: "expui/run/rerun"},
 	"debug.showExecutionPoint":            {category: "Debug", icon: "expui/run/showCurrentFrame"},
 	"debug.toggleBreakpoint":              {category: "Debug", icon: "expui/breakpoints/breakpoint"},
+	"debug.viewBreakpoints":               {category: "Debug", icon: "expui/run/viewBreakpoints"},
 	"diff.compareWith":                    {category: "Diff", icon: "expui/vcs/diff", keywords: []string{"diff", "compare files", "compare folders"}},
 	"diff.compareWithClipboard":           {category: "Diff", icon: "expui/vcs/diff"},
 	"editor.closeTab":                     {category: "Window", icon: "expui/general/close"},

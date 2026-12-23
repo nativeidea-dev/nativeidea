@@ -176,9 +176,37 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 		})
 }
 
+func gutterLineAtPageY(b *buffer, pageY core.Points) int {
+	if b == nil {
+		return -1
+	}
+	lines := strings.Split(b.text, "\n")
+	visible := b.ref.VisibleRange()
+	for line := max(0, visible.Start.Line); line <= min(visible.End.Line, len(lines)-1); line++ {
+		if !b.refLineVisible(line) {
+			continue
+		}
+		boxes := editorLineBoxes(&b.ref, lines, line)
+		if len(boxes) == 0 {
+			continue
+		}
+		frame := boxes[0].Page
+		if pageY >= frame.Origin.Y && pageY < frame.Origin.Y+frame.Size.Height {
+			return line
+		}
+	}
+	return b.caret.GetUntracked().Line
+}
+
 func (w *workbench) gutterSettingsMenu(cx *core.Scope, b *buffer, event core.ContextMenuEvent) {
 	tr := locales.For(cx)
 	var items []desktop.MenuItem
+	if line := gutterLineAtPageY(b, event.PagePosition.Y); line >= 0 {
+		if bpItems := w.breakpointContextMenuItems(cx, b, line); len(bpItems) > 0 {
+			items = append(items, bpItems...)
+			items = append(items, desktop.MenuItem{Separator: true})
+		}
+	}
 	if w.canAnnotateBuffer(b) {
 		label := tr.AnnotateWithGitBlame()
 		if b.annotations.Get() {

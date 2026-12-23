@@ -304,6 +304,7 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 		w.menuAction(tr, coverageHideID),
 		{Separator: true},
 		w.menuAction(tr, toggleBreakpointID),
+		w.menuAction(tr, debugViewBreakpointsID),
 	}
 
 	gitItems := []desktop.MenuItem{

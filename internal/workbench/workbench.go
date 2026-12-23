@@ -339,6 +339,8 @@ type workbench struct {
 	runAnything                  *runAnythingDialog
 	breakpoints                  *core.Persisted[map[string]map[string][]int]
 	breakpointConditions         *core.Persisted[map[string]map[string]string]
+	breakpointsExtra             *core.Persisted[map[string]projectBreakpointsExtra]
+	breakpointsDialogPrefill     *core.Signal[*breakpointAddPrefill]
 	pythonDebugClientFactory     func(context.Context, godebug.PythonLaunch) (*godebug.Client, error)
 	dapRegistry                  *dapclient.Registry
 	dapClientFactory             func(context.Context, dapclient.AdapterSpec, string, dapclient.LaunchOptions) (*dapclient.Client, error)
@@ -566,6 +568,8 @@ func newWorkbench(cx *core.Scope) *workbench {
 		graphQLEnvironment:          core.NewPersisted(cx, "graphqlEnvironment", map[string]map[string]string{}, core.PersistOptions{}),
 		breakpoints:                 core.NewPersisted(cx, "breakpoints", map[string]map[string][]int{}, core.PersistOptions{}),
 		breakpointConditions:        core.NewPersisted(cx, "breakpointConditions", map[string]map[string]string{}, core.PersistOptions{}),
+		breakpointsExtra:            core.NewPersisted(cx, "breakpointsExtra", map[string]projectBreakpointsExtra{}, core.PersistOptions{}),
+		breakpointsDialogPrefill:    core.NewSignal(cx, (*breakpointAddPrefill)(nil)),
 		branchExpansion:             core.NewPersisted(cx, "gitBranchExpansion", map[string][]string{}, core.PersistOptions{}),
 		branchPopupOptions:          persistedGitBranchPopupOptions(cx),
 		recentBranches:              core.NewPersisted(cx, "gitRecentBranches", map[string][]string{}, core.PersistOptions{}),

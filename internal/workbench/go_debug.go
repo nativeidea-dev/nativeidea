@@ -49,6 +49,7 @@ type projectDebug struct {
 	tabs               *core.Signal[[]*goDebugSession]
 	muted              *core.Signal[bool]
 	breakpointRevision uint64
+	fieldWatchHints    map[string]fieldWatchHint
 }
 
 type goDebugSession struct {
@@ -163,6 +164,8 @@ func (w *workbench) debugActions(projectRequired, editorRequired func(locales.Me
 				}
 				return ""
 			}, editorOnly: true, run: w.toggleGoBreakpoint},
+		{id: debugViewBreakpointsID, label: locales.Messages.DebugBreakpoints, menu: locales.Messages.RunMenu, shortcut: "mod+shift+f8", keyWhen: core.KeyAlways,
+			reason: projectRequired, run: func() { w.openBreakpointsDialog(nil) }},
 		step(debugContinueID, "f9", "continue", false, locales.Messages.Resume),
 		step(debugStepOverID, "f8", "next", false, locales.Messages.StepOver),
 		step(debugStepInID, "f7", "stepIn", false, locales.Messages.StepInto),
@@ -278,6 +281,7 @@ func (w *workbench) toggleGoBreakpointAt(tree *projectTree, path string, line in
 	if i := slices.Index(lines, line); i >= 0 {
 		lines = slices.Delete(lines, i, i+1)
 		w.clearBreakpointCondition(tree, path, line)
+		w.clearLineBreakpointProps(tree, path, line)
 	} else {
 		if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).BreakpointsAnyFile && !w.isDebuggableFilePath(tree, path) {
 			tr := locales.For(w.cx)
@@ -389,8 +393,12 @@ func (w *workbench) updateDebugBreakpoints(tree *projectTree) {
 }
 
 func (w *workbench) syncDebugBreakpoints(tree *projectTree, session *goDebugSession, client *godebug.Client) {
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	snapshot := debugBreakpointSnapshot(session.root, tree.debug.breakpointRevision, files, conditions)
+	activeFrameID := 0
+	if session.stopped.GetUntracked() != nil {
+		activeFrameID = session.frame.GetUntracked()
+	}
+	draft := w.captureDebugBreakpoints(tree, activeFrameID)
+	snapshot := draft.snapshot(session.root)
 	go func() {
 		ctx, cancel := context.WithTimeout(session.ctx, 4*time.Second)
 		defer cancel()
@@ -556,8 +564,8 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 			w.focusDockContent(tree, debugPaneID)
 		}
 	}
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	bpDraft := w.captureDebugBreakpoints(tree, 0)
+	breakpointRevision := bpDraft.revision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	var pyPlan pythonDebugPlan
 	if isPythonConfig(config) {
@@ -585,7 +593,7 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 			finish(tr.DebugFailed(err.Error()))
 			return
 		}
-		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+		breakpoints := bpDraft.snapshot(root)
 		var dir, binary string
 		var remoteTarget *workspace.RemoteDebugTarget
 		var remoteForward workspace.RemotePortForward
@@ -908,6 +916,9 @@ func (w *workbench) loadDebugThread(tree *projectTree, session *goDebugSession, 
 				session.frame.Set(frames[0].Id)
 				session.vars.Set(variables)
 				w.syncNativeDebugFrame(tree, session, frames[0])
+				if w.hasEnabledFieldWatchpoints(tree) && client.Capabilities().SupportsDataBreakpoints {
+					w.syncDebugBreakpoints(tree, session, client)
+				}
 				if tree.debug.session.Get() == session {
 					w.openDebuggerFrame(tree, session, frames[0], focus)
 				}
@@ -930,6 +941,9 @@ func (w *workbench) selectDebugFrame(tree *projectTree, session *goDebugSession,
 	session.frame.Set(frame.Id)
 	session.vars.Set(nil)
 	w.syncNativeDebugFrame(tree, session, frame)
+	if w.hasEnabledFieldWatchpoints(tree) && client.Capabilities().SupportsDataBreakpoints {
+		w.syncDebugBreakpoints(tree, session, client)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(session.ctx, 5*time.Second)
 		defer cancel()
@@ -990,8 +1004,7 @@ func (w *workbench) goDebugAdvance(cmd godebug.Execution) {
 		return
 	}
 	cmd.Thread = paused.thread
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	snapshot := debugBreakpointSnapshot(session.root, tree.debug.breakpointRevision, files, conditions)
+	snapshot := w.captureDebugBreakpoints(tree, session.frame.GetUntracked()).snapshot(session.root)
 	variables := session.vars.Get()
 	session.frameRequest++
 	request := session.frameRequest

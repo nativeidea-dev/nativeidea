@@ -357,3 +357,33 @@ func TestAppIconAssetsZeroWhiteBorder(t *testing.T) {
 		t.Fatalf("Icon.icns has invalid header or length (%d bytes)", len(icnsData))
 	}
 }
+
+func TestBreakpointMethodAndFieldIcons(t *testing.T) {
+	names := []Name{
+		BreakpointDisabled,
+		BreakpointMethod,
+		BreakpointMethodValid,
+		BreakpointMethodDisabled,
+		BreakpointField,
+		BreakpointFieldValid,
+		BreakpointFieldDisabled,
+	}
+	for _, name := range names {
+		for _, dark := range []bool{false, true} {
+			svg := name.SVG(dark, 14)
+			if svg == nil {
+				t.Fatalf("%s dark=%t resolved to nil", name, dark)
+			}
+			if w, h := svg.Size(); w != 14 || h != 14 {
+				t.Errorf("%s dark=%t size = %v×%v, want 14×14", name, dark, w, h)
+			}
+			raw := svgSource(variant{name, dark, false})
+			if len(raw) == 0 {
+				t.Errorf("%s dark=%t returned empty SVG source", name, dark)
+			}
+			if bytes.Contains(raw, []byte("currentColor")) {
+				t.Errorf("%s dark=%t should keep breakpoint colors instead of monochrome currentColor", name, dark)
+			}
+		}
+	}
+}
