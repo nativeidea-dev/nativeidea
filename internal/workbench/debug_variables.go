@@ -425,11 +425,21 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 		}
 		return tr.DebugEvalConsole()
 	}
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	input := core.Input{TestID: "debug.console.input", LabelFunc: tr.DebugConsoleInput, PlaceholderFunc: placeholder,
 		Value: command.Get, OnChange: command.Set, MaxLength: 4096, NoAutoCorrect: true,
 		Disabled: func() bool { return s.stopped.Get() == nil || s.frame.Get() == 0 },
-		Style:    fill.Merge(core.Style{Height: core.Pt(26), FontSize: bodySize}), StyleFunc: func() core.Style {
-			return core.Style{Color: role(cx, "text")(), PlaceholderColor: role(cx, "textMuted")()}
+		Style:    fill, StyleFunc: func() core.Style {
+			f := font.Get()
+			return core.Style{
+				Height:           core.Pt(max(core.Points(26), f.RowHeight+6)),
+				FontFamily:       f.Family,
+				FontSize:         f.Size,
+				FontWeight:       f.Weight,
+				FontFeatures:     f.Features,
+				Color:            role(cx, "text")(),
+				PlaceholderColor: role(cx, "textMuted")(),
+			}
 		}}
 	submit := func() {
 		text := strings.TrimSpace(command.Get())
@@ -446,9 +456,19 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 			s.appendOutput([]runOutput{chunk})
 		})
 	}
-	evaluate := core.View{Style: row.Merge(core.Style{Height: core.Pt(29), Gap: 6, Borders: core.Edges{Top: 1}}),
-		StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }, Children: []core.Node{
-			core.Text{Content: "›", StyleFunc: ui.Colored(role(cx, "textMuted"))},
+	evaluate := core.View{TestID: "debug.console.evaluate", Style: row.Merge(core.Style{Gap: 6, Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			f := font.Get()
+			return core.Style{
+				Height:      core.Pt(max(core.Points(29), f.RowHeight+9)),
+				BorderColor: role(cx, "line")(),
+			}
+		}, Children: []core.Node{
+			core.Text{TestID: "debug.console.prompt", Content: "›", StyleFunc: func() core.Style {
+				style := font.Get().textStyle()
+				style.Color = role(cx, "textMuted")()
+				return style
+			}},
 			debugExpressionField(cx, input, submit),
 		}}
 	s.onSourceLink = func(link workspace.PythonSourceLink) {
@@ -458,7 +478,7 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 		tools,
 		core.View{Style: fill, Children: []core.Node{
 			w.executionConsole(cx, debugPaneID, "debug-console", tr.DebugConsole, &s.executionConsole, findRef),
-			core.View{Style: core.Style{Padding: core.Symmetric(0, 12)}, Children: []core.Node{evaluate}},
+			core.View{Style: core.Style{Padding: core.Symmetric(0, 12), FlexShrink: core.NoShrink}, Children: []core.Node{evaluate}},
 		}},
 	}}
 }

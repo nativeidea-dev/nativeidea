@@ -327,17 +327,25 @@ func buildLocation(msg workspace.GoBuildMessage, withPath bool) string {
 }
 
 func (w *workbench) buildMessageView(cx *core.Scope, msg workspace.GoBuildMessage, open func()) core.Node {
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	return core.Scroll{TestID: "build.detail", Style: fill, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Edges{Top: 4, Left: 12, Right: 12}, AlignItems: core.AlignStart,
-			FontFamily: codeFont, FontSize: bodySize, LineHeight: 20}, Children: []core.Node{
-			core.Show{When: func() bool { return msg.Path != "" }, Then: func(cx *core.Scope) core.Node {
-				location := buildLocation(msg, true)
-				return base.Button{TestID: "build.source", Role: core.RoleLink, Label: location,
-					OnPress: func(core.PressEvent) { open() }, StyleFunc: ui.Colored(role(cx, "link")),
-					Children: []core.Node{core.Text{Content: location}}}
-			}},
-			core.Text{Content: msg.Text, Selectable: core.SelectableOn, StyleFunc: ui.Colored(role(cx, "danger"))},
-		}},
+		core.View{
+			Style:     core.Style{Padding: core.Edges{Top: 4, Left: 12, Right: 12}, AlignItems: core.AlignStart},
+			StyleFunc: func() core.Style { return font.Get().textStyle() },
+			Children: []core.Node{
+				core.Show{When: func() bool { return msg.Path != "" }, Then: func(cx *core.Scope) core.Node {
+					location := buildLocation(msg, true)
+					return base.Button{TestID: "build.source", Role: core.RoleLink, Label: location,
+						OnPress: func(core.PressEvent) { open() }, StyleFunc: ui.Colored(role(cx, "link")),
+						Children: []core.Node{core.Text{Content: location, StyleFunc: func() core.Style { return font.Get().textStyle() }}}}
+				}},
+				core.Text{Content: msg.Text, Selectable: core.SelectableOn, StyleFunc: func() core.Style {
+					style := font.Get().textStyle()
+					style.Color = role(cx, "danger")()
+					return style
+				}},
+			},
+		},
 	}}
 }
 
@@ -350,6 +358,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 	var scrollOffset core.Points
 	draggingScroll := false
 	pendingDragEndFollow := false
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine {
 		return consoleOutputLines(session.output.Get())
 	}, nil)
@@ -357,7 +366,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 		if session.softWrap.Get() {
 			return 0
 		}
-		return consoleMaxContentWidth(cx, lines.Get(), nil, tr)
+		return consoleMaxContentWidth(cx, lines.Get(), nil, tr, font.Get())
 	})
 	hasHorizontalOverflow := func() bool {
 		return !session.softWrap.Get() && contentWidth.Get() > viewportWidth.Get()+1
@@ -365,6 +374,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 	cx.Effect(func() {
 		session.output.Get()
 		session.softWrap.Get()
+		font.Get()
 		if session.follow.Get() && !draggingScroll {
 			cx.Post(func() {
 				if !draggingScroll && session.follow.GetUntracked() {
@@ -373,6 +383,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 			})
 		}
 	})
+	var hadOverflow bool
 	cx.Effect(func() {
 		softWrap := session.softWrap.Get()
 		cw := contentWidth.Get()
@@ -381,13 +392,17 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 		maxX := max(core.Points(0), cw-vw)
 		switch {
 		case softWrap || empty || !hasHorizontalOverflow():
+			needReset := hOffset != 0 || hadOverflow || softWrap
 			hOffset = 0
-			cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+			if needReset {
+				cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+			}
 		case hOffset > maxX:
 			hOffset = maxX
 			target := maxX
 			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
 		}
+		hadOverflow = !softWrap && !empty && hasHorizontalOverflow()
 	})
 	list := core.List{
 		TestID:        "build-output.list",
@@ -397,7 +412,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 		StyleFunc: func() core.Style {
 			return consoleListLayoutStyle(viewportWidth, contentWidth, session.softWrap.Get)
 		},
-		EstimatedSize: 20,
+		EstimatedSize: font.GetUntracked().RowHeight,
 		Count:         func() int { return len(lines.Get()) },
 		Key:           func(index int) any { return index },
 		OnScrollDragStart: func(core.ScrollEvent) {
@@ -443,13 +458,19 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 					}
 					return w.consoleLineSpans(cx, current[idx], nil, -1, session.preferences.Get().LogColors, nil)
 				},
-				Style: core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: 20,
-					Padding: core.Edges{Left: 12, Right: 12}},
+				Style: core.Style{Padding: core.Edges{Left: 12, Right: 12}},
 				StyleFunc: func() core.Style {
+					f := font.Get()
+					style := f.textStyle()
+					style.MinHeight = core.Pt(f.RowHeight)
 					if session.softWrap.Get() {
-						return core.Style{WhiteSpace: core.WhiteSpaceNormal, Width: core.Pct(100)}
+						style.WhiteSpace = core.WhiteSpaceNormal
+						style.Width = core.Pct(100)
+						return style
 					}
-					return core.Style{WhiteSpace: core.WhiteSpaceNoWrap, FlexShrink: core.NoShrink}
+					style.WhiteSpace = core.WhiteSpaceNoWrap
+					style.FlexShrink = core.NoShrink
+					return style
 				},
 			}
 		},

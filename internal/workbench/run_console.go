@@ -588,7 +588,7 @@ func consoleFoldLabelText(tr locales.Messages, count int) string {
 // longest raw-character fallback candidate with the platform text engine so
 // large logs stay fast while unified horizontal scrolling never clips the true
 // widest line.
-func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []consoleDisplayRow, tr locales.Messages) core.Points {
+func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []consoleDisplayRow, tr locales.Messages, fontSpec consoleFontSpec) core.Points {
 	type widthCandidate struct {
 		score        int
 		text         string
@@ -689,8 +689,7 @@ func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []co
 	measureCandidate := func(cand widthCandidate) core.Points {
 		width := consoleHorizontalPadding + consoleScrollbarClearance
 		if cand.text != "" {
-			font := core.Font{Family: codeFont, Size: bodySize, Italic: cand.stream == workspace.GoSystem}
-			width += core.Points(cx.MeasureText(cand.text, font).Width)
+			width += core.Points(cx.MeasureText(cand.text, fontSpec.measureFont(cand.stream == workspace.GoSystem)).Width)
 		}
 		if cand.foldExpanded {
 			width += consoleFoldChevronWidth
@@ -799,6 +798,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	plain := core.NewMemo(cx, func() string { return plainRunOutput(currentOutput()) })
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine { return consoleOutputLines(currentOutput()) }, nil)
 	expanded := core.NewSignalFunc(cx, map[int]bool{}, sameConsoleExpansion)
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	rows := core.NewMemoFunc(cx, func() []consoleDisplayRow {
 		return consoleDisplayRows(lines.Get(), session.preferences.Get().FoldPatterns, expanded.Get())
 	}, nil)
@@ -806,7 +806,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 		if session.softWrap.Get() {
 			return 0
 		}
-		return consoleMaxContentWidth(cx, lines.Get(), rows.Get(), tr)
+		return consoleMaxContentWidth(cx, lines.Get(), rows.Get(), tr, font.Get())
 	})
 	hasHorizontalOverflow := func() bool {
 		return !session.softWrap.Get() && contentWidth.Get() > viewportWidth.Get()+1
@@ -820,8 +820,8 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			return
 		}
 		localStart := min(max(matchStart-line.start, 0), len(line.text))
-		font := core.Font{Family: codeFont, Size: bodySize, Italic: lineStream(line) == workspace.GoSystem}
-		x := core.Points(cx.MeasureText(line.text[:localStart], font).Width) + 12
+		measureFont := font.GetUntracked().measureFont(lineStream(line) == workspace.GoSystem)
+		x := core.Points(cx.MeasureText(line.text[:localStart], measureFont).Width) + 12
 		if row.foldExpanded {
 			x += consoleFoldChevronWidth
 		}
@@ -897,6 +897,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	cx.Effect(func() {
 		session.output.Get()
 		session.softWrap.Get()
+		font.Get()
 		if session.follow.Get() && !findOpen.Get() && !draggingScroll {
 			cx.Post(func() {
 				if !draggingScroll && session.follow.GetUntracked() && !findOpen.GetUntracked() {
@@ -909,6 +910,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	var hasPrevFilterKey bool
 	var prevFilterFirstLine string
 	var hasPrevFilterFirstLine bool
+	var hadOverflow bool
 	cx.Effect(func() {
 		filterChanged := false
 		if session.outputFilterKey != nil {
@@ -937,13 +939,17 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 		maxX := max(core.Points(0), cw-vw)
 		switch {
 		case softWrap || empty || filterChanged || !hasHorizontalOverflow():
+			needReset := hOffset != 0 || hadOverflow || filterChanged || softWrap
 			hOffset = 0
-			cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+			if needReset {
+				cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+			}
 		case hOffset > maxX:
 			hOffset = maxX
 			target := maxX
 			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
 		}
+		hadOverflow = !softWrap && !empty && hasHorizontalOverflow()
 	})
 	nextMatch := func(direction int) {
 		if n := len(matches.Get()); n > 0 && !composing.Get() {
@@ -965,7 +971,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 		StyleFunc: func() core.Style {
 			return consoleListLayoutStyle(viewportWidth, contentWidth, session.softWrap.Get)
 		},
-		EstimatedSize: 28,
+		EstimatedSize: font.GetUntracked().RowHeight,
 		Count:         func() int { return len(rows.Get()) },
 		Key: func(index int) any {
 			current := rows.Get()
@@ -1021,9 +1027,15 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			}
 			kind, _ := info.Type().(consoleListRowKind)
 			if kind == consoleRowFoldSummary {
-				return core.View{Style: core.Style{Height: core.Pt(20), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 12}}, Children: []core.Node{
-					consoleFoldButtonOf(cx, getRow, true, tr, expanded),
-				}}
+				return core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 12}},
+					StyleFunc: func() core.Style {
+						return core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
+					},
+					Children: []core.Node{
+						consoleFoldButtonOf(cx, getRow, true, tr, expanded),
+					},
+				}
 			}
 			getLine := func() (consoleOutputLine, bool) {
 				r := getRow()
@@ -1054,10 +1066,12 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 					}
 					return w.consoleLineSpans(cx, line, matches.Get(), active.Get(), session.preferences.Get().LogColors, session.onSourceLink)
 				},
-				Style: core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: 20,
-					Padding: core.Edges{Left: 12, Right: 12, Top: 4, Bottom: 4}},
+				Style: core.Style{Padding: core.Edges{Left: 12, Right: 12}},
 				StyleFunc: func() core.Style {
-					style := core.Style{Color: cx.Palette().Text, WhiteSpace: core.WhiteSpaceNoWrap, FlexShrink: core.NoShrink}
+					style := font.Get().textStyle()
+					style.Color = cx.Palette().Text
+					style.WhiteSpace = core.WhiteSpaceNoWrap
+					style.FlexShrink = core.NoShrink
 					if line, ok := getLine(); ok {
 						if lineStream(line) == workspace.GoStderr {
 							style.Color = cx.Palette().Danger
@@ -1080,8 +1094,11 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			}
 			return core.View{
 				TestIDFunc: func() string { return outputID + ".row." + strconv.Itoa(getRow().line) },
-				Style:      core.Style{Direction: core.Row, AlignItems: core.AlignCenter, MinHeight: core.Pt(20)},
-				Children:   children,
+				Style:      core.Style{Direction: core.Row, AlignItems: core.AlignCenter},
+				StyleFunc: func() core.Style {
+					return core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
+				},
+				Children: children,
 				OnContextMenu: func(event core.ContextMenuEvent) {
 					line, ok := getLine()
 					if !ok {
