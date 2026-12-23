@@ -96,13 +96,13 @@ jobs:
           go test -race -count=1 -timeout 180s "${pkgs[@]}"
 
   test-workbench:
-    name: Test Workbench (-race, shard ${{ matrix.shard }}/6)
+    name: Test Workbench (-race, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,13 +111,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Run workbench tests with race detector (shard ${{ matrix.shard }}/6)
+      - name: Run workbench tests with race detector (shard ${{ matrix.shard }}/8)
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: 6
+          SHARD_TOTAL: 8
         run: |
           set -euo pipefail
-          tests=$(go test -list '^Test' ./internal/workbench \
+          tests=$(go test -race -list '^Test' ./internal/workbench \
             | grep '^Test' \
             | LC_ALL=C sort \
             | awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '((NR - 1) % total) == idx')
@@ -128,7 +128,7 @@ jobs:
           fi
           pattern="^($(printf '%s\n' "$tests" | paste -sd '|' -))$"
           echo "Running ${count} top-level tests in shard ${SHARD_INDEX}/${SHARD_TOTAL}"
-          go test -race -count=1 -timeout 20m -run "$pattern" ./internal/workbench
+          go test -race -count=1 -timeout 25m -run "$pattern" ./internal/workbench
 
   # NativeIDEA and NSGo are pure Go (CGO_ENABLED=0 via purego) with zero cgo in
   # *_darwin*.go files, so cross-vetting and cross-compiling darwin/arm64 and

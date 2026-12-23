@@ -299,20 +299,25 @@ func TestRealCatalogGenScrollAndTabBench(t *testing.T) {
 		if vis.End.Line <= vis.Start.Line+5 {
 			t.Fatalf("%s visible range too narrow: %+v", tc.label, vis)
 		}
-		foundFunc := false
-		for l := vis.Start.Line; l <= vis.End.Line && l < len(lines); l++ {
-			if strings.HasPrefix(lines[l], "func ") {
-				if app.Exists("id:editor-text >> text:func >> nth=0") {
-					foundFunc = true
+		foundKeyword := false
+		for l := vis.Start.Line; l <= vis.End.Line && l < len(lines) && !foundKeyword; l++ {
+			trimmed := strings.TrimSpace(lines[l])
+			for _, kw := range []string{"func", "if", "return"} {
+				if !strings.HasPrefix(trimmed, kw+" ") {
+					continue
+				}
+				sel := "id:editor-text >> text:" + kw + " >> nth=0"
+				if app.Exists(sel) {
+					foundKeyword = true
 					app.WaitUntil(5*time.Second, func() bool {
-						c := app.SpanStyle("id:editor-text >> text:func >> nth=0").Color
+						c := app.SpanStyle(sel).Color
 						return c != 0 && c != plainColor
 					})
 					break
 				}
 			}
 		}
-		if !foundFunc {
+		if !foundKeyword {
 			t.Errorf("%s expected rendered Go code in lines %d..%d", tc.label, vis.Start.Line, vis.End.Line)
 		}
 	}

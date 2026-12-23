@@ -43,6 +43,9 @@ type Document struct {
 }
 
 func (d *Document) Folder() *Folder {
+	if d == nil || d.project == nil {
+		return nil
+	}
 	return &Folder{Path: d.project.path, Dir: ".", project: d.project}
 }
 

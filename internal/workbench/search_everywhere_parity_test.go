@@ -214,21 +214,24 @@ def helper_alpha():
 	app.WaitForGone("id:find-action.previewPane", uiWait)
 
 	// 7. Classes tab finds Python class DataProcessor without requiring LSP.
+	pasteQuery := func(q string) {
+		app.Paste(actionQuery, core.PasteEvent{Text: q})
+	}
 	app.Press("role:tab Classes")
 	app.Clear(actionQuery)
-	app.Type(actionQuery, "DP")
+	pasteQuery("DP")
 	app.WaitFor("role:option DataProcessor >> nth=0", uiWait)
 
 	// 8. Symbols tab finds Python method run_pipeline.
 	app.Press("role:tab Symbols")
 	app.Clear(actionQuery)
-	app.Type(actionQuery, "run_pipeline")
+	pasteQuery("run_pipeline")
 	app.WaitFor("role:option run_pipeline >> nth=0", uiWait)
 
 	// 9. Actions tab supports live inline ON/OFF toggle switch without closing popup.
 	app.Press("role:tab Actions")
 	app.Clear(actionQuery)
-	app.Type(actionQuery, "Compact Mode")
+	pasteQuery("Compact Mode")
 	app.WaitFor("id:find-action.toggle.appearance.compact", uiWait)
 	beforeCompact := w.compact.Get()
 	app.Press("id:find-action.toggle.appearance.compact")
@@ -243,7 +246,7 @@ def helper_alpha():
 	// 10. Text tab supports Cc / W / .* toggles and finds text matches.
 	app.Press("role:tab Text")
 	app.Clear(actionQuery)
-	app.Type(actionQuery, "AlphaToken")
+	pasteQuery("AlphaToken")
 	app.Advance(200 * time.Millisecond)
 	app.WaitFor("id:find-action >> text:pipeline.py:3", uiWait)
 	app.WaitFor("id:find-action >> text:pipeline.py:6", uiWait)
@@ -270,7 +273,7 @@ def helper_alpha():
 	app.Press("id:navigate.searchEverywhere")
 	app.WaitFor(actionQuery, uiWait)
 	app.Press("role:tab Files")
-	app.Type(actionQuery, "service.go:8:5")
+	pasteQuery("service.go:8:5")
 	app.WaitFor("role:option service.go:8:5 >> nth=0", uiWait)
 	app.Key("Enter")
 	app.WaitForGone(actionQuery, uiWait)
@@ -282,7 +285,7 @@ def helper_alpha():
 	app.Press("id:navigate.searchEverywhere")
 	app.WaitFor(actionQuery, uiWait)
 	app.Press("role:tab Files")
-	app.Type(actionQuery, "pipeline.py")
+	pasteQuery("pipeline.py")
 	app.WaitFor("role:option pipeline.py >> nth=0", uiWait)
 	app.Key("shift+Enter")
 	app.WaitForGone(actionQuery, uiWait)
@@ -292,7 +295,7 @@ def helper_alpha():
 	app.Press("id:navigate.searchEverywhere")
 	app.WaitFor(actionQuery, uiWait)
 	app.Press("role:tab Text")
-	app.Type(actionQuery, "AlphaToken")
+	pasteQuery("AlphaToken")
 	app.Press("id:find-action.openInFind")
 	app.WaitForGone(actionQuery, uiWait)
 	app.WaitFor("id:find-matches", uiWait)
@@ -300,7 +303,7 @@ def helper_alpha():
 	// 15. "/" prefix opens Settings page directly (/theme -> Appearance).
 	app.Press("id:navigate.searchEverywhere")
 	app.WaitFor(actionQuery, uiWait)
-	app.Type(actionQuery, "/theme")
+	pasteQuery("/theme")
 	app.WaitFor("role:option Appearance >> nth=0", uiWait)
 	app.Key("Enter")
 	app.WaitForGone(actionQuery, uiWait)

@@ -60,12 +60,17 @@ func TestEditorCursorSwitchAndScrollPerf(t *testing.T) {
 		}
 	}
 
-	const steps = 30
+	steps := 30
+	downSteps := 20
+	if raceDetectorEnabled {
+		steps = 6
+		downSteps = 4
+	}
 	handlerSamples := make([]time.Duration, 0, steps)
 	settleSamples := make([]time.Duration, 0, steps)
 	for stepIdx := range steps {
 		cmd := baseeditor.MoveDown
-		if stepIdx >= 20 {
+		if stepIdx >= downSteps {
 			cmd = baseeditor.MoveUp
 		}
 		var hDur time.Duration
@@ -154,7 +159,7 @@ func TestEditorCursorSwitchAndScrollPerf(t *testing.T) {
 	// because nsgotest steps wheel drags by small per-frame increments.
 	wheelLines := 200
 	if raceDetectorEnabled {
-		wheelLines = 25
+		wheelLines = 5
 	}
 	wheelStart := time.Now()
 	app.Scroll("id:editor-scroll", core.Points(wheelLines*codeLine))

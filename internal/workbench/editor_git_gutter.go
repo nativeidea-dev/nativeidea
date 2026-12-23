@@ -184,7 +184,7 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 	cx.Effect(func() {
 		tree := w.project.Get()
 		path := b.path.Get()
-		if tree == nil || b.disk == nil || b.disk.Folder().Path != tree.root.Path || !w.gitIntegrationEnabled() {
+		if tree == nil || b.disk == nil || b.disk.Folder() == nil || b.disk.Folder().Path != tree.root.Path || !w.gitIntegrationEnabled() {
 			baseSnap.Set(baseSnapshot{})
 			return
 		}

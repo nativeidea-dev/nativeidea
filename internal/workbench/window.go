@@ -149,7 +149,7 @@ func (w *workbench) titlebar(cx *core.Scope, children ...core.Node) core.Node {
 			if w.project.Get() != nil && w.chromePreferences.Get().ToolWindowBars && !w.focusedViewMode() {
 				stripeWidth = w.stripeSize(docking.Right).width
 			}
-			right := max(core.Points(0), core.Points(4)+(stripeWidth-btnSize)/2)
+			right := max(core.Points(0), w.stripeHorizontalPadding()+(stripeWidth-btnSize)/2)
 			return core.Style{Height: core.Pt(w.metrics().header), Gap: gap,
 				Padding: core.Edges{Left: max(left, edges.Left), Right: max(right, edges.Right)}}
 		}, Children: children}
