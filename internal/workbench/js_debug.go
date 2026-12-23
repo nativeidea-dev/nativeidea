@@ -133,8 +133,9 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		}
 	}
 
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
+	breakpointRevision := bpDraft.revision
 	jsCfg := w.buildJSDebugLaunchConfig(tree, config)
 	valid := func() bool { return w.debugSessionCurrent(tree, session) }
 	finish := func(message string) {
@@ -166,7 +167,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		autoReconnect := config.TypeID == "node-remote" && jsCfg.AutoReconnect
 		backoff := 500 * time.Millisecond
 		for {
-			breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+			breakpoints := bpDraft.snapshot(root)
 			client, err := tree.root.DialJSDebugAdapter(ctx, jsCfg.Host, jsCfg.Port)
 			if err != nil {
 				if autoReconnect && ctx.Err() == nil {

@@ -652,8 +652,9 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		}
 	}
 
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
+	breakpointRevision := bpDraft.revision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	factory := w.dapClientFactory
 	valid := func() bool { return !cx.Disposed() && w.debugSessionCurrent(tree, session) }
@@ -701,7 +702,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			finish(tr.DebugFailed(err.Error()))
 			return
 		}
-		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+		breakpoints := bpDraft.snapshot(root)
 
 		if plan.spec.ID == "java-debug" && plan.opts.Mode != "attach" {
 			emitBuild := func(ev workspace.GoEvent) {

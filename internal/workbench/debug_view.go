@@ -162,7 +162,6 @@ func (w *workbench) debugSessionView(cx *core.Scope, tree *projectTree, session 
 	}
 	sep := core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Margin: core.Symmetric(0, 5)},
 		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "border")()} }}
-	showBreakpoints := core.NewSignal(cx, false)
 	mute := runToggle(cx, "debug.mute", func() string {
 		if tree.debug.muted.Get() {
 			return tr.DebugUnmute()
@@ -174,7 +173,7 @@ func (w *workbench) debugSessionView(cx *core.Scope, tree *projectTree, session 
 			button(debugRerunID, icons.Rerun), stop, sep,
 			button(debugContinueID, icons.Resume), button(debugPauseID, icons.Pause),
 			button(debugStepOverID, icons.StepOver), button(debugStepInID, icons.StepInto), button(debugStepOutID, icons.StepOut), sep,
-			iconButton(cx, "debug.breakpoints", tr.DebugBreakpoints, icons.ViewBreakpoints, 24, func() { showBreakpoints.Set(true) }),
+			iconButton(cx, "debug.breakpoints", tr.DebugBreakpoints, icons.ViewBreakpoints, 24, func() { w.openBreakpointsDialog(nil) }),
 			mute,
 			popupButton(iconButton(cx, "debug.more", tr.DebugMore, icons.MoreVertical, 24, nil), func() []desktop.MenuItem {
 				menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
@@ -269,9 +268,6 @@ func (w *workbench) debugSessionView(cx *core.Scope, tree *projectTree, session 
 				return w.debugInspectView(cx, tree, session, side)
 			}
 		}),
-		core.Show{When: showBreakpoints.Get, Then: func(cx *core.Scope) core.Node {
-			return w.debugBreakpointsDialog(cx, tree, func() { showBreakpoints.Set(false) })
-		}},
 	}}
 }
 

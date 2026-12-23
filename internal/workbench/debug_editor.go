@@ -1,7 +1,7 @@
 package workbench
 
 import (
-	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,7 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 
-	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -22,8 +21,12 @@ type debugInlineValue struct {
 
 func (w *workbench) debugBreakpointLayer(cx *core.Scope, b *buffer, e *editor.Editor, numberEdge func() core.Points) core.Node {
 	type breakpointMark struct {
-		line int
-		top  core.Points
+		line    int
+		kind    debugBreakpointKind
+		id      string
+		name    string
+		enabled bool
+		top     core.Points
 	}
 	linesOf := core.NewMemoFunc(cx, func() []string {
 		b.version.Get()
@@ -34,50 +37,87 @@ func (w *workbench) debugBreakpointLayer(cx *core.Scope, b *buffer, e *editor.Ed
 		if tree == nil {
 			return nil
 		}
-		lines := w.breakpoints.Get()[tree.root.Path][b.path.Get()]
-		if len(lines) == 0 {
+		path := b.path.Get()
+		lineBPs := w.breakpoints.Get()[tree.root.Path][path]
+		extra := w.projectExtraBreakpoints(tree)
+		byLine := make(map[int]breakpointMark, len(lineBPs))
+		for _, line := range lineBPs {
+			byLine[line] = breakpointMark{
+				line:    line,
+				kind:    breakpointKindLine,
+				enabled: !extra.LineProps[breakpointConditionKey(path, line)].Disabled,
+			}
+		}
+		for _, m := range extra.Methods {
+			if m.Path == path && m.Line >= 0 {
+				byLine[m.Line] = breakpointMark{
+					line:    m.Line,
+					kind:    breakpointKindMethod,
+					id:      m.ID,
+					name:    m.Name,
+					enabled: m.Enabled,
+				}
+			}
+		}
+		for _, f := range extra.Fields {
+			if f.Path == path && f.Line >= 0 {
+				byLine[f.Line] = breakpointMark{
+					line:    f.Line,
+					kind:    breakpointKindField,
+					id:      f.ID,
+					name:    f.Name,
+					enabled: f.Enabled,
+				}
+			}
+		}
+		if len(byLine) == 0 {
 			return nil
 		}
 		b.viewChanged.Get()
 		visible := b.ref.VisibleRange()
 		source := linesOf.Get()
 		var rows []breakpointMark
-		for _, line := range lines {
-			if line < visible.Start.Line || line > visible.End.Line || line < 0 || line >= len(source) || !b.refLineVisible(line) {
+		for _, m := range byLine {
+			if m.line < visible.Start.Line || m.line > visible.End.Line || m.line < 0 || m.line >= len(source) || !b.refLineVisible(m.line) {
 				continue
 			}
-			boxes := editorLineBoxes(&b.ref, source, line)
+			boxes := editorLineBoxes(&b.ref, source, m.line)
 			if len(boxes) > 0 {
-				rows = append(rows, breakpointMark{line, boxes[0].Frame.Origin.Y + b.ref.ScrollOffset().Y})
+				m.top = boxes[0].Frame.Origin.Y + b.ref.ScrollOffset().Y
+				rows = append(rows, m)
 			}
 		}
+		slices.SortFunc(rows, func(a, b breakpointMark) int { return a.line - b.line })
 		return rows
+	}
+	resolveIcon := func(m breakpointMark) glyph {
+		tree := w.project.Get()
+		if tree == nil {
+			return breakpointGutterIcon(m.kind, m.enabled, false, false, false, false)
+		}
+		muted := tree.debug.muted.Get()
+		switch m.kind {
+		case breakpointKindMethod:
+			active, _, verified, known, _ := w.methodBreakpointStatus(tree, m.id)
+			return breakpointGutterIcon(m.kind, m.enabled, muted, active, verified, known)
+		case breakpointKindField:
+			active, _, verified, known, _ := w.fieldWatchpointStatus(tree, m.id)
+			return breakpointGutterIcon(m.kind, m.enabled, muted, active, verified, known)
+		default:
+			active, verified, known, _ := w.lineBreakpointStatus(tree, b.path.Get(), m.line)
+			return breakpointGutterIcon(breakpointKindLine, m.enabled, muted, active, verified, known)
+		}
 	}
 	return core.Each(marks, func(m breakpointMark) int { return m.line }, func(cx *core.Scope, mark func() breakpointMark, _ func() int) core.Node {
 		return core.View{TestID: "debug.breakpoint.mark", PointerEvents: core.PointerEventsNone,
+			LabelFunc: func() string {
+				m := mark()
+				return string(resolveIcon(m))
+			},
 			Style: center.Merge(core.Style{Position: core.Absolute, Height: core.Pt(e.LineHeight), Width: core.Pt(16)}),
 			StyleFunc: func() core.Style {
 				return core.Style{Left: core.Pt(numberEdge() + 6), Top: core.Pt(mark().top), Background: role(cx, "surface")()}
-			}, Children: []core.Node{icons.ViewOf(func() glyph {
-				if tree := w.project.Get(); tree != nil {
-					if tree.debug.muted.Get() {
-						return icons.BreakpointMuted
-					}
-					if session := tree.debug.session.Get(); session != nil && session.active.Get() {
-						placed := session.verification.Get()
-						if placed.Revision == tree.debug.breakpointRevision {
-							line := godebug.SourceLine{Path: filepath.Join(session.root, b.path.Get()), Line: mark().line}
-							if verified, ok := placed.Verified[line]; ok {
-								if verified {
-									return icons.BreakpointValid
-								}
-								return icons.BreakpointInvalid
-							}
-						}
-					}
-				}
-				return icons.Breakpoint
-			}, 14, nil)}}
+			}, Children: []core.Node{icons.ViewOf(func() glyph { return resolveIcon(mark()) }, 14, nil)}}
 	})
 }
 

@@ -120,14 +120,14 @@ func TestPythonDAPHandshakeBreakpointsSteppingAndSettings(t *testing.T) {
 	defer serverConn.Close()
 
 	var (
-		mu                sync.Mutex
-		capturedLaunch    map[string]any
-		capturedBPs       []dap.SourceBreakpoint
-		capturedCommands  []string
-		gotDisconnect     bool
-		disconnectTerm    bool
-		gotReverseResp    bool
-		serverErr         error
+		mu               sync.Mutex
+		capturedLaunch   map[string]any
+		capturedBPs      []dap.SourceBreakpoint
+		capturedCommands []string
+		gotDisconnect    bool
+		disconnectTerm   bool
+		gotReverseResp   bool
+		serverErr        error
 	)
 
 	serverDone := make(chan struct{})
@@ -171,7 +171,10 @@ func TestPythonDAPHandshakeBreakpointsSteppingAndSettings(t *testing.T) {
 			case *dap.InitializeRequest:
 				send(&dap.InitializeResponse{
 					Response: dap.Response{RequestSeq: req.Seq, Success: true, Command: "initialize"},
-					Body:     dap.Capabilities{SupportsConfigurationDoneRequest: true},
+					Body: dap.Capabilities{
+						SupportsConfigurationDoneRequest: true,
+						SupportsConditionalBreakpoints:   true,
+					},
 				})
 			case *dap.LaunchRequest:
 				var args map[string]any
