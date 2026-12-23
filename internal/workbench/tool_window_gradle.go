@@ -226,17 +226,7 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 				if entry.ID == "" {
 					return nil
 				}
-				icon := icons.Folder
-				switch {
-				case entry.ID == "gradle:root":
-					icon = icons.Gradle
-				case strings.HasPrefix(entry.ID, "gradle:sub:"):
-					icon = icons.Module
-				case strings.HasPrefix(entry.ID, "gradle:task:"):
-					icon = icons.Run
-				case strings.HasPrefix(entry.ID, "gradle:dep:"):
-					icon = icons.Library
-				}
+				icon := gradleNodeIcon(entry.ID)
 				return core.View{
 					Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
 					Children: []core.Node{
@@ -268,5 +258,20 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 			return core.Style{Background: w.toolWindowSurface(cx), CornerRadius: w.metrics().radius}
 		},
 		Children: []core.Node{header, body},
+	}
+}
+
+func gradleNodeIcon(id string) icons.Name {
+	switch {
+	case id == "gradle:root":
+		return icons.GradleProject
+	case strings.HasPrefix(id, "gradle:sub:"):
+		return icons.GradleModule
+	case strings.HasPrefix(id, "gradle:task:"):
+		return icons.Run
+	case strings.HasPrefix(id, "gradle:dep:"):
+		return icons.Library
+	default:
+		return icons.Folder
 	}
 }

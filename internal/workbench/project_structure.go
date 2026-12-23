@@ -870,12 +870,12 @@ func (w *workbench) projectStructureProjectView(cx *core.Scope, st *projectStruc
 		Children: []core.Node{
 			core.View{
 				Style: core.Style{
-					FlexGrow:     1,
-					MinWidth:     core.Pt(0),
-					Height:       core.Pt(30),
-					Padding:      core.Symmetric(0, 10),
-					CornerRadius: 5,
-					BorderWidth:  1,
+					FlexGrow:       1,
+					MinWidth:       core.Pt(0),
+					Height:         core.Pt(30),
+					Padding:        core.Symmetric(0, 10),
+					CornerRadius:   5,
+					BorderWidth:    1,
 					JustifyContent: core.JustifyCenter,
 				},
 				StyleFunc: func() core.Style {
@@ -884,10 +884,10 @@ func (w *workbench) projectStructureProjectView(cx *core.Scope, st *projectStruc
 				},
 				Children: []core.Node{
 					core.Text{
-						TestID:   "project-structure.project.location",
-						Content:  st.root,
-						MaxLines: 1,
-						Style:    core.Style{FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeMiddle},
+						TestID:    "project-structure.project.location",
+						Content:   st.root,
+						MaxLines:  1,
+						Style:     core.Style{FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeMiddle},
 						StyleFunc: ui.Colored(role(cx, "strong")),
 					},
 				},
@@ -1038,7 +1038,7 @@ func psModuleIcon(kindID string) glyph {
 	case "maven":
 		return icons.Maven
 	case "gradle":
-		return icons.Gradle
+		return icons.GradleProject
 	case "cmake":
 		return icons.FileConfig
 	default:
@@ -1128,7 +1128,7 @@ func (w *workbench) projectStructureModulesView(cx *core.Scope, st *projectStruc
 					}
 				},
 				Children: []core.Node{
-					icons.View(psModuleIcon(mod.KindID), 15, nil),
+					icons.View(psModuleIcon(mod.KindID), 15, role(cx, "icon")),
 					core.View{
 						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Direction: core.Column, AlignItems: core.AlignStart, Gap: 1},
 						Children: []core.Node{
@@ -1188,7 +1188,7 @@ func (w *workbench) projectStructureModulesView(cx *core.Scope, st *projectStruc
 						core.View{
 							Style: row.Merge(core.Style{Gap: 6}),
 							Children: []core.Node{
-								icons.View(psModuleIcon(activeMod.KindID), 16, nil),
+								icons.View(psModuleIcon(activeMod.KindID), 16, role(cx, "icon")),
 								core.Text{Content: activeMod.Name, Style: core.Style{FontWeight: ui.Semibold, FontSize: 14}, StyleFunc: ui.Colored(role(cx, "strong"))},
 								core.Text{Content: activeMod.Manifest, Style: core.Style{FontSize: labelSize, FontFamily: "monospace"}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 							},

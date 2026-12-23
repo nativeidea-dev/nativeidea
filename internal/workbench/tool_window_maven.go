@@ -896,6 +896,42 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 		},
 	}
 
+	staleBanner := core.Show{
+		When: state.reloadPending.Get,
+		Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				TestID: "maven.staleBanner",
+				Style: row.Merge(core.Style{
+					Padding:    core.Symmetric(3, 10),
+					Gap:        6,
+					MinHeight:  core.Pt(28),
+					Borders:    core.Edges{Bottom: 1},
+					FlexShrink: core.NoShrink,
+				}),
+				StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+				Children: []core.Node{
+					icons.View(icons.MavenLoadChanges, 16, nil),
+					core.Text{
+						ContentFunc: tr.BuildFilesChangedSinceReload,
+						MaxLines:    1,
+						Style:       core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					},
+					ui.Button{
+						TestID:   "maven.staleBanner.reload",
+						TextFunc: tr.LoadMavenChanges,
+						Variant:  ui.ButtonGhost,
+						Size:     ui.SizeSmall,
+						Disabled: state.loading.Get,
+						OnPress: func() {
+							w.triggerFloatingBuildReload(tree, "maven")
+						},
+					},
+				},
+			}
+		},
+	}
+
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if errText := state.errorText.Get(); errText != "" {
 			return core.Text{TestID: "maven.error", Content: errText, Style: core.Style{Padding: core.All(12)}, StyleFunc: ui.Colored(role(cx, "danger"))}
@@ -903,7 +939,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 		if state.model.Get() == nil && len(state.linkedModels.Get()) == 0 {
 			return executionEmpty(cx, "maven.empty", tr.MavenToolWindow, core.Text{ContentFunc: tr.MavenToolWindowNeedsProject})
 		}
-		return core.View{Style: fill, Children: []core.Node{toolbar, executeGoalBar, treeView}}
+		return core.View{Style: fill, Children: []core.Node{toolbar, staleBanner, executeGoalBar, treeView}}
 	})
 
 	return core.View{

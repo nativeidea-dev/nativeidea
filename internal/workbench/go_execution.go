@@ -1075,13 +1075,27 @@ func (s *goExecution) update(events []workspace.GoEvent) {
 		key := event.Package + "\x00" + event.Test
 		item := s.tests[key]
 		if item == nil {
-			item = &goTestResult{name: event.Test, pkg: event.Package, action: "run"}
+			initialAction := "run"
+			if event.Action == "pending" {
+				initialAction = "pending"
+			}
+			item = &goTestResult{name: event.Test, pkg: event.Package, action: initialAction}
 			s.tests[key] = item
 			s.order = append(s.order, key)
 			testsChanged = true
 		}
 		switch event.Action {
-		case "pass", "fail", "skip", "error":
+		case "pending":
+			if item.action == "" {
+				item.action = "pending"
+				testsChanged = true
+			}
+		case "run":
+			if item.action != "run" {
+				item.action = "run"
+				testsChanged = true
+			}
+		case "pass", "fail", "skip", "ignored", "error":
 			item.action, item.elapsed = event.Action, event.Elapsed
 			if event.Action == "pass" {
 				item.snapshotFailed = false
@@ -1392,14 +1406,16 @@ func (w *workbench) goTestTree(cx *core.Scope, tree *projectTree, s *goExecution
 			rank := func(a string) int {
 				switch a {
 				case "error":
-					return 5
+					return 6
 				case "fail":
-					return 4
+					return 5
 				case "run":
-					return 3
+					return 4
 				case "pass":
+					return 3
+				case "skip", "ignored":
 					return 2
-				case "skip":
+				case "pending":
 					return 1
 				default:
 					return 0
@@ -1536,24 +1552,10 @@ func (w *workbench) goTestTree(cx *core.Scope, tree *projectTree, s *goExecution
 				p := cx.Palette()
 				icon, color, state := icons.Package, p.TextMuted, tr.TestResults()
 				elapsed := ""
-				applyStatus := func(action string) {
-					switch action {
-					case "pass":
-						icon, color, state = icons.Check, p.Success, tr.TestPassed()
-					case "fail":
-						icon, color, state = icons.Close, p.Danger, tr.TestFailed()
-					case "error":
-						icon, color, state = icons.Error, p.Danger, tr.TestError()
-					case "skip":
-						icon, color, state = icons.Minus, p.TextMuted, tr.TestSkipped()
-					case "run":
-						icon, color, state = icons.Run, p.Accent, tr.ExecutionRunning()
-					}
-				}
 				var updateSnapshotBtn core.Node
 				if test := s.tests[entry.ID]; test != nil {
-					applyStatus(test.action)
-					if test.action != "run" {
+					icon, color, state = goTestStatusPresentation(test.action, tr, p)
+					if test.action != "run" && test.action != "pending" && test.action != "" {
 						elapsed = fmt.Sprintf("%.2fs", test.elapsed)
 					}
 					if test.snapshotFailed && isJSWatchableTestConfig(s.config) {
@@ -1568,7 +1570,7 @@ func (w *workbench) goTestTree(cx *core.Scope, tree *projectTree, s *goExecution
 						}
 					}
 				} else if grpAction := model.Get().groupStatus[entry.ID]; grpAction != "" {
-					applyStatus(grpAction)
+					icon, color, state = goTestStatusPresentation(grpAction, tr, p)
 				}
 				var arrow core.Node = core.View{Style: core.Style{Width: core.Pt(16)}}
 				if entry.Folder {
@@ -1585,5 +1587,24 @@ func (w *workbench) goTestTree(cx *core.Scope, tree *projectTree, s *goExecution
 				return core.View{Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}), Children: rowChildren}
 			})
 		},
+	}
+}
+
+func goTestStatusPresentation(action string, tr locales.Messages, p core.Palette) (icons.Name, core.Color, string) {
+	switch action {
+	case "pass":
+		return icons.TestPassed, p.Success, tr.TestPassed()
+	case "fail":
+		return icons.TestFailed, p.Danger, tr.TestFailed()
+	case "error":
+		return icons.Error, p.Danger, tr.TestError()
+	case "skip", "ignored":
+		return icons.TestIgnored, p.TextMuted, tr.TestSkipped()
+	case "run":
+		return icons.Run, p.Accent, tr.ExecutionRunning()
+	case "pending", "":
+		return icons.TestPending, p.TextMuted, tr.TestPending()
+	default:
+		return icons.TestPending, p.TextMuted, tr.TestPending()
 	}
 }
