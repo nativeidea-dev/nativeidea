@@ -50,6 +50,8 @@ type projectDebug struct {
 	muted              *core.Signal[bool]
 	breakpointRevision uint64
 	fieldWatchHints    map[string]fieldWatchHint
+	bpSyncStop         func() bool
+	bpSyncPending      bool
 }
 
 type goDebugSession struct {
@@ -256,6 +258,7 @@ func (w *workbench) handleDebugSessionTerminated(tree *projectTree) {
 	if tree == nil {
 		return
 	}
+	w.clearFieldWatchHints(tree, nil)
 	if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).HideOnTermination {
 		return
 	}
@@ -309,10 +312,13 @@ func (w *workbench) breakpointCondition(tree *projectTree, path string, line int
 }
 
 func (w *workbench) setBreakpointCondition(tree *projectTree, path string, line int, condition string) {
+	w.storeBreakpointCondition(tree, path, line, condition, false)
+}
+
+func (w *workbench) storeBreakpointCondition(tree *projectTree, path string, line int, condition string, debounced bool) {
 	if tree == nil || !filepath.IsLocal(path) || line < 0 {
 		return
 	}
-	condition = strings.TrimSpace(condition)
 	all := maps.Clone(w.breakpointConditions.Get())
 	if all == nil {
 		all = make(map[string]map[string]string)
@@ -322,7 +328,7 @@ func (w *workbench) setBreakpointCondition(tree *projectTree, path string, line 
 		proj = make(map[string]string)
 	}
 	key := breakpointConditionKey(path, line)
-	if condition == "" {
+	if strings.TrimSpace(condition) == "" {
 		delete(proj, key)
 	} else {
 		proj[key] = condition
@@ -333,7 +339,11 @@ func (w *workbench) setBreakpointCondition(tree *projectTree, path string, line 
 		all[tree.root.Path] = proj
 	}
 	w.storeSetting(w.breakpointConditions.Set(all))
-	w.updateDebugBreakpoints(tree)
+	if debounced {
+		w.scheduleDebugBreakpointSync(tree)
+	} else {
+		w.updateDebugBreakpoints(tree)
+	}
 }
 
 func (w *workbench) clearBreakpointCondition(tree *projectTree, path string, line int) {
@@ -357,33 +367,52 @@ func (w *workbench) clearBreakpointCondition(tree *projectTree, path string, lin
 	w.storeSetting(w.breakpointConditions.Set(nextAll))
 }
 
-func debugBreakpointSnapshot(root string, revision uint64, files map[string][]int, conditions map[string]string) godebug.Breakpoints {
-	snapshot := godebug.Breakpoints{Revision: revision, Files: make(map[string][]int, len(files))}
-	for path, lines := range files {
-		if filepath.IsLocal(path) && len(lines) > 0 {
-			full := filepath.Join(root, path)
-			snapshot.Files[full] = lines
-			for _, line := range lines {
-				if cond := strings.TrimSpace(conditions[breakpointConditionKey(path, line)]); cond != "" {
-					if snapshot.Conditions == nil {
-						snapshot.Conditions = make(map[godebug.SourceLine]string)
-					}
-					snapshot.Conditions[godebug.SourceLine{Path: full, Line: line}] = cond
-				}
-			}
-		}
+const debugBreakpointSyncDebounce = 250 * time.Millisecond
+
+func (w *workbench) scheduleDebugBreakpointSync(tree *projectTree) {
+	if tree == nil || w.cx == nil {
+		return
 	}
-	return snapshot
+	if tree.debug.bpSyncStop != nil {
+		tree.debug.bpSyncStop()
+		tree.debug.bpSyncStop = nil
+	}
+	tree.debug.bpSyncPending = true
+	w.cx.Run(func() {
+		tree.debug.bpSyncStop = w.cx.AfterFunc(debugBreakpointSyncDebounce, func() {
+			tree.debug.bpSyncStop = nil
+			if !tree.debug.bpSyncPending {
+				return
+			}
+			tree.debug.bpSyncPending = false
+			if w.project.GetUntracked() == tree {
+				w.updateDebugBreakpoints(tree)
+			}
+		})
+	})
 }
 
-func (w *workbench) enabledDebugBreakpoints(tree *projectTree) (map[string][]int, map[string]string) {
-	if tree.debug.muted.Get() {
-		return nil, nil
+func (w *workbench) flushDebugBreakpointSync(tree *projectTree) {
+	if tree == nil || !tree.debug.bpSyncPending {
+		return
 	}
-	return w.breakpoints.Get()[tree.root.Path], w.breakpointConditions.Get()[tree.root.Path]
+	if tree.debug.bpSyncStop != nil {
+		tree.debug.bpSyncStop()
+		tree.debug.bpSyncStop = nil
+	}
+	tree.debug.bpSyncPending = false
+	w.updateDebugBreakpoints(tree)
 }
 
 func (w *workbench) updateDebugBreakpoints(tree *projectTree) {
+	if tree == nil {
+		return
+	}
+	if tree.debug.bpSyncStop != nil {
+		tree.debug.bpSyncStop()
+		tree.debug.bpSyncStop = nil
+	}
+	tree.debug.bpSyncPending = false
 	tree.debug.breakpointRevision++
 	for _, session := range tree.debug.tabs.Get() {
 		if client := session.client.Get(); client != nil && session.active.Get() {
@@ -397,7 +426,7 @@ func (w *workbench) syncDebugBreakpoints(tree *projectTree, session *goDebugSess
 	if session.stopped.GetUntracked() != nil {
 		activeFrameID = session.frame.GetUntracked()
 	}
-	draft := w.captureDebugBreakpoints(tree, activeFrameID)
+	draft := w.captureDebugBreakpoints(tree, session, activeFrameID)
 	snapshot := draft.snapshot(session.root)
 	go func() {
 		ctx, cancel := context.WithTimeout(session.ctx, 4*time.Second)
@@ -564,7 +593,8 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 			w.focusDockContent(tree, debugPaneID)
 		}
 	}
-	bpDraft := w.captureDebugBreakpoints(tree, 0)
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
 	breakpointRevision := bpDraft.revision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	var pyPlan pythonDebugPlan
@@ -913,6 +943,7 @@ func (w *workbench) loadDebugThread(tree *projectTree, session *goDebugSession, 
 			session.stopped.Set(loaded)
 			session.lastStop.Set(loaded)
 			if len(frames) > 0 {
+				w.clearFieldWatchHints(tree, session)
 				session.frame.Set(frames[0].Id)
 				session.vars.Set(variables)
 				w.syncNativeDebugFrame(tree, session, frames[0])
@@ -1004,7 +1035,7 @@ func (w *workbench) goDebugAdvance(cmd godebug.Execution) {
 		return
 	}
 	cmd.Thread = paused.thread
-	snapshot := w.captureDebugBreakpoints(tree, session.frame.GetUntracked()).snapshot(session.root)
+	snapshot := w.captureDebugBreakpoints(tree, session, session.frame.GetUntracked()).snapshot(session.root)
 	variables := session.vars.Get()
 	session.frameRequest++
 	request := session.frameRequest

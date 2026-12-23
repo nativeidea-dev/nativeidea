@@ -110,7 +110,7 @@ func TestBreakpointsPersistenceAndBackwardCompatibility(t *testing.T) {
 		fieldID = fw.ID
 
 		// Verify snapshot omits disabled line 11 and carries enabled line 7 + method + field.
-		snap := w1.captureDebugBreakpoints(tree, 42).snapshot(root)
+		snap := w1.captureDebugBreakpoints(tree, nil, 42).snapshot(root)
 		fullMain := filepath.Join(root, "main.go")
 		if !slices.Equal(snap.Files[fullMain], []int{7}) {
 			t.Errorf("snapshot lines = %v, want [7]", snap.Files[fullMain])
@@ -352,20 +352,33 @@ func TestBreakpointsDialogAddEditToggleRemove(t *testing.T) {
 	app.WaitFor("id:debug.breakpoints-dialog >> text:main.go:4", uiWait)
 	app.WaitFor("id:debug.breakpoints.group.line", uiWait)
 
-	// Open + menu -> add Method Breakpoint with Entry & Exit + condition.
+	// Open + menu -> add Method Breakpoint (Method exit is disabled as unsupported by DAP).
 	tr := locales.For(w.cx)
 	app.Press("id:debug.breakpoints.add")
 	app.WaitFor("id:"+popupMenuID+" >> label:"+tr.DebugAddMethodBreakpoint(), uiWait)
 	app.Press("id:" + popupMenuID + " >> label:" + tr.DebugAddMethodBreakpoint())
 	app.WaitFor("id:debug.breakpoints.add.form", uiWait)
+	if !app.Find("id:debug.breakpoints.add.exit").Props.Disabled {
+		t.Fatal("expected Method exit checkbox to be disabled (unsupported by DAP)")
+	}
+	if app.Exists("id:debug.breakpoints.add.logMessage") {
+		t.Fatal("Method breakpoint add form should not expose unsupported logMessage input")
+	}
 	app.Type("id:debug.breakpoints.add.name", "main.compute")
-	app.Press("id:debug.breakpoints.add.exit")
 	app.Type("id:debug.breakpoints.add.condition", "x > 10")
 	app.Type("id:debug.breakpoints.add.hitCount", "2")
-	app.Type("id:debug.breakpoints.add.logMessage", "calling compute")
 	app.Press("id:debug.breakpoints.add.confirm")
 	app.WaitFor("id:debug.breakpoints.group.method", uiWait)
 	app.WaitFor("id:debug.breakpoint.row.method >> text:main.compute", uiWait)
+
+	// Select Line Breakpoint and verify typing a condition with spaces preserves spaces cleanly.
+	app.Press("id:debug.breakpoint.row.line >> text:main.go:4")
+	app.WaitFor("id:debug.breakpoint.condition", uiWait)
+	app.Type("id:debug.breakpoint.condition", "x is not None")
+	app.Submit("id:debug.breakpoint.condition")
+	app.WaitUntil(uiWait, func() bool {
+		return w.breakpointCondition(w.project.Get(), "main.go", 3) == "x is not None"
+	})
 
 	// Open + menu -> add Field Watchpoint with Access & Modification.
 	app.Press("id:debug.breakpoints.add")
@@ -379,6 +392,25 @@ func TestBreakpointsDialogAddEditToggleRemove(t *testing.T) {
 	app.WaitFor("id:debug.breakpoints.group.field", uiWait)
 	app.WaitFor("id:debug.breakpoint.row.field >> text:account.balance", uiWait)
 
+	// Verify Access & Modification cannot both be unchecked simultaneously.
+	app.Press("id:debug.breakpoint.field.access")
+	app.WaitUntil(uiWait, func() bool {
+		fields := w.fieldWatchpoints(w.project.Get())
+		return len(fields) == 1 && !fields[0].WatchAccess && fields[0].WatchModification
+	})
+	app.Press("id:debug.breakpoint.field.modification")
+	app.Settle()
+	app.WaitUntil(uiWait, func() bool {
+		fields := w.fieldWatchpoints(w.project.Get())
+		return len(fields) == 1 && !fields[0].WatchAccess && fields[0].WatchModification
+	})
+	// Re-enable Access so both are checked before toggling Enabled.
+	app.Press("id:debug.breakpoint.field.access")
+	app.WaitUntil(uiWait, func() bool {
+		fields := w.fieldWatchpoints(w.project.Get())
+		return len(fields) == 1 && fields[0].WatchAccess && fields[0].WatchModification
+	})
+
 	// Toggle Enabled off in detail pane for the selected Field Watchpoint.
 	app.Press("id:debug.breakpoint.detail.enabled")
 	app.WaitUntil(uiWait, func() bool {
@@ -390,17 +422,31 @@ func TestBreakpointsDialogAddEditToggleRemove(t *testing.T) {
 	app.Press("id:debug.breakpoints.remove")
 	app.WaitForGone("id:debug.breakpoints.group.field", uiWait)
 
-	// Verify Method Breakpoint persisted its Entry/Exit/Condition/HitCount/LogMessage.
+	// Verify Method Breakpoint persisted its Entry/Condition/HitCount and deduplication preserves Path/Line.
 	verified := false
 	app.Post(func() {
-		methods := w.methodBreakpoints(w.project.Get())
+		tree := w.project.Get()
+		methods := w.methodBreakpoints(tree)
 		if len(methods) != 1 {
 			t.Errorf("methods = %+v, want 1", methods)
 			return
 		}
 		m := methods[0]
-		if m.Name != "main.compute" || !m.MethodEntry || !m.MethodExit || m.Condition != "x > 10" || m.HitCount != "2" || m.LogMessage != "calling compute" {
+		if m.Name != "main.compute" || !m.MethodEntry || m.MethodExit || m.Condition != "x > 10" || m.HitCount != "2" {
 			t.Errorf("method breakpoint = %+v", m)
+			return
+		}
+		// Deduplication checks (P2 #4): adding without location keeps existing Path/Line.
+		mLoc := w.addMethodBreakpoint(tree, methodBreakpoint{Path: "main.go", Line: 2, Name: "main.work", MethodEntry: true, Enabled: true})
+		mDup := w.addMethodBreakpoint(tree, methodBreakpoint{Line: -1, Name: "main.work", MethodEntry: true, Enabled: true, Condition: "y > 0"})
+		if mDup.ID != mLoc.ID || mDup.Path != "main.go" || mDup.Line != 2 {
+			t.Errorf("method dedup lost location: orig=%+v dup=%+v", mLoc, mDup)
+			return
+		}
+		fLoc := w.addFieldWatchpoint(tree, fieldWatchpoint{Path: "main.go", Line: 1, Name: "counter", WatchModification: true, Enabled: true}, nil)
+		fDup := w.addFieldWatchpoint(tree, fieldWatchpoint{Line: -1, Name: "counter", WatchAccess: true, WatchModification: true, Enabled: true}, nil)
+		if fDup.ID != fLoc.ID || fDup.Path != "main.go" || fDup.Line != 1 {
+			t.Errorf("field dedup lost location: orig=%+v dup=%+v", fLoc, fDup)
 			return
 		}
 		verified = true
@@ -417,6 +463,7 @@ func TestBreakpointsDialogAddEditToggleRemove(t *testing.T) {
 type mockWorkbenchDAPState struct {
 	mu           sync.Mutex
 	caps         dap.Capabilities
+	frameID      int
 	functionReqs []dap.SetFunctionBreakpointsArguments
 	dataInfoReqs []dap.DataBreakpointInfoArguments
 	setDataReqs  []dap.SetDataBreakpointsArguments
@@ -535,11 +582,17 @@ func newMockWorkbenchDAPClient(t *testing.T, state *mockWorkbenchDAPState, mainP
 					Body:     dap.ThreadsResponseBody{Threads: []dap.Thread{{Id: 1, Name: "main"}}},
 				})
 			case *dap.StackTraceRequest:
+				state.mu.Lock()
+				fid := state.frameID
+				state.mu.Unlock()
+				if fid == 0 {
+					fid = 101
+				}
 				send(&dap.StackTraceResponse{
 					Response: dap.Response{RequestSeq: base.Seq, Success: true, Command: base.Command},
 					Body: dap.StackTraceResponseBody{
 						StackFrames: []dap.StackFrame{{
-							Id: 101, Name: "main", Line: 3, Column: 1,
+							Id: fid, Name: "main", Line: 3, Column: 1,
 							Source: &dap.Source{Path: mainPath},
 						}},
 						TotalFrames: 1,
@@ -595,9 +648,11 @@ func TestLiveDAPMethodFieldBreakpointsAndVariablesWatchField(t *testing.T) {
 	supportedState := &mockWorkbenchDAPState{
 		caps: dap.Capabilities{
 			SupportsConfigurationDoneRequest: true,
+			SupportsConditionalBreakpoints:   true,
 			SupportsFunctionBreakpoints:      true,
 			SupportsDataBreakpoints:          true,
 		},
+		frameID: 101,
 	}
 
 	var w *workbench
@@ -669,6 +724,59 @@ func TestLiveDAPMethodFieldBreakpointsAndVariablesWatchField(t *testing.T) {
 	}
 	supportedState.mu.Unlock()
 
+	// Start a second supported session with a DIFFERENT frameId (303) to verify stale
+	// Variables hints from session 1 (frame 101, varRef 202) were cleared and watchpoint resolves in frame 303.
+	session2State := &mockWorkbenchDAPState{
+		caps: dap.Capabilities{
+			SupportsConfigurationDoneRequest: true,
+			SupportsConditionalBreakpoints:   true,
+			SupportsFunctionBreakpoints:      true,
+			SupportsDataBreakpoints:          true,
+		},
+		frameID: 303,
+	}
+	app.Post(func() {
+		if s := w.goDebugSession(); s != nil {
+			s.cancel()
+		}
+	})
+	app.WaitUntil(goLanguageWait, func() bool {
+		s := w.goDebugSession()
+		return s != nil && !s.active.Get()
+	})
+	app.Post(func() {
+		w.dapClientFactory = func(_ context.Context, _ dapclient.AdapterSpec, _ string, _ dapclient.LaunchOptions) (*dapclient.Client, error) {
+			return newMockWorkbenchDAPClient(t, session2State, mainPath), nil
+		}
+		w.debugGoConfig(w.project.Get(), goRunConfig{
+			ID: "rust-bp-test-session2", Name: "Cargo Run Session 2", TypeID: "cargo-run",
+			Executable: "cargo", ArgumentsText: "run", WorkingDirectory: ".",
+		})
+	})
+	app.WaitUntil(goLanguageWait, func() bool {
+		s := w.goDebugSession()
+		if s == nil || s.stopped.Get() == nil {
+			return false
+		}
+		st := s.verification.Get().DataVerified[watchID]
+		return st.Verified && st.DataID == "data:account.balance"
+	})
+	session2State.mu.Lock()
+	sawFrame303 := false
+	for _, req := range session2State.dataInfoReqs {
+		if req.FrameId == 101 || req.VariablesReference == 202 {
+			session2State.mu.Unlock()
+			t.Fatalf("session 2 sent stale frame/varRef hint from session 1: %+v", req)
+		}
+		if req.FrameId == 303 && req.Name == "account.balance" {
+			sawFrame303 = true
+		}
+	}
+	session2State.mu.Unlock()
+	if !sawFrame303 {
+		t.Fatal("expected session 2 to resolve watchpoint with fresh frameId 303")
+	}
+
 	// Now switch factory to an adapter that does NOT support function/data breakpoints and verify graceful fallback.
 	unsupportedState := &mockWorkbenchDAPState{
 		caps: dap.Capabilities{
@@ -676,6 +784,7 @@ func TestLiveDAPMethodFieldBreakpointsAndVariablesWatchField(t *testing.T) {
 			SupportsFunctionBreakpoints:      false,
 			SupportsDataBreakpoints:          false,
 		},
+		frameID: 404,
 	}
 	app.Post(func() {
 		if s := w.goDebugSession(); s != nil {
@@ -714,4 +823,18 @@ func TestLiveDAPMethodFieldBreakpointsAndVariablesWatchField(t *testing.T) {
 	app.WaitFor("id:debug.breakpoint.status >> text:"+locales.For(w.cx).DebugBreakpointMethodUnsupported(), uiWait)
 	app.Press("id:debug.breakpoints.close")
 	app.WaitForGone("id:debug.breakpoints-dialog", uiWait)
+
+	// Re-enabling an existing disabled field watchpoint on an unsupported adapter must still notify (P2 #4).
+	notified := false
+	app.Post(func() {
+		tree := w.project.Get()
+		before := len(tree.notifications.items.Get())
+		w.updateFieldWatchpoint(tree, watchID, func(f *fieldWatchpoint) { f.Enabled = false })
+		w.watchDebugVariableField(tree, w.goDebugSession(), "account.balance", "balance", 202)
+		notified = len(tree.notifications.items.Get()) > before
+	})
+	app.Settle()
+	if !notified {
+		t.Fatal("expected unsupported data breakpoint notification when re-enabling an existing disabled watchpoint")
+	}
 }

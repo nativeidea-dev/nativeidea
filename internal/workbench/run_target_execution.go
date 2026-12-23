@@ -260,7 +260,8 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 	}
 
 	plan, planErr := w.prepareRemoteTargetDebugPlan(tree, config, target)
-	bpDraft := w.captureDebugBreakpoints(tree, 0)
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
 	breakpointRevision := bpDraft.revision
 	stepping := w.effectiveDebuggerSteppingPreferences(tree.root.Path)
 	pyDebug := w.effectivePythonDebuggerPreferences(tree.root.Path)
@@ -274,6 +275,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				w.clearFieldWatchHints(tree, session)
 			}
 		})
 	}

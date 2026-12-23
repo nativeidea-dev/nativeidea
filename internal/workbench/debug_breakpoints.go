@@ -96,9 +96,29 @@ func (e projectBreakpointsExtra) empty() bool {
 }
 
 type fieldWatchHint struct {
+	session            *goDebugSession
 	variablesReference int
 	lookupName         string
 	frameID            int
+}
+
+func (w *workbench) clearFieldWatchHints(tree *projectTree, session *goDebugSession) {
+	if tree == nil || len(tree.debug.fieldWatchHints) == 0 {
+		return
+	}
+	if session == nil {
+		for id, hint := range tree.debug.fieldWatchHints {
+			if hint.session == nil || !hint.session.active.GetUntracked() {
+				delete(tree.debug.fieldWatchHints, id)
+			}
+		}
+		return
+	}
+	for id, hint := range tree.debug.fieldWatchHints {
+		if hint.session == nil || hint.session == session || !hint.session.active.GetUntracked() {
+			delete(tree.debug.fieldWatchHints, id)
+		}
+	}
 }
 
 type breakpointAddPrefill struct {
@@ -162,6 +182,10 @@ func (w *workbench) lineBreakpointEnabled(tree *projectTree, path string, line i
 }
 
 func (w *workbench) updateLineBreakpointProps(tree *projectTree, path string, line int, mutate func(*lineBreakpointProps)) {
+	w.storeLineBreakpointProps(tree, path, line, mutate, false)
+}
+
+func (w *workbench) storeLineBreakpointProps(tree *projectTree, path string, line int, mutate func(*lineBreakpointProps), debounced bool) {
 	if tree == nil || !filepath.IsLocal(path) || line < 0 {
 		return
 	}
@@ -178,7 +202,11 @@ func (w *workbench) updateLineBreakpointProps(tree *projectTree, path string, li
 			proj.LineProps[key] = props
 		}
 	})
-	w.updateDebugBreakpoints(tree)
+	if debounced {
+		w.scheduleDebugBreakpointSync(tree)
+	} else {
+		w.updateDebugBreakpoints(tree)
+	}
 }
 
 func (w *workbench) setLineBreakpointEnabled(tree *projectTree, path string, line int, enabled bool) {
@@ -264,14 +292,17 @@ func (w *workbench) addMethodBreakpoint(tree *projectTree, bp methodBreakpoint) 
 	}
 	var saved methodBreakpoint
 	w.mutateProjectExtraBreakpoints(tree, func(proj *projectBreakpointsExtra) {
-		if bp.hasLocation() {
-			for i, existing := range proj.Methods {
-				if existing.Path == bp.Path && existing.Line == bp.Line {
-					bp.ID = existing.ID
-					proj.Methods[i] = bp
-					saved = bp
-					return
+		for i, existing := range proj.Methods {
+			if (bp.hasLocation() && existing.Path == bp.Path && existing.Line == bp.Line) ||
+				(!bp.hasLocation() && existing.Name == bp.Name) {
+				bp.ID = existing.ID
+				if !bp.hasLocation() && existing.hasLocation() {
+					bp.Path = existing.Path
+					bp.Line = existing.Line
 				}
+				proj.Methods[i] = bp
+				saved = bp
+				return
 			}
 		}
 		if bp.ID == "" {
@@ -286,6 +317,10 @@ func (w *workbench) addMethodBreakpoint(tree *projectTree, bp methodBreakpoint) 
 }
 
 func (w *workbench) updateMethodBreakpoint(tree *projectTree, id string, mutate func(*methodBreakpoint)) {
+	w.storeMethodBreakpoint(tree, id, mutate, false)
+}
+
+func (w *workbench) storeMethodBreakpoint(tree *projectTree, id string, mutate func(*methodBreakpoint), debounced bool) {
 	if tree == nil || id == "" {
 		return
 	}
@@ -300,7 +335,11 @@ func (w *workbench) updateMethodBreakpoint(tree *projectTree, id string, mutate 
 		}
 	})
 	if changed {
-		w.updateDebugBreakpoints(tree)
+		if debounced {
+			w.scheduleDebugBreakpointSync(tree)
+		} else {
+			w.updateDebugBreakpoints(tree)
+		}
 	}
 }
 
@@ -377,6 +416,10 @@ func (w *workbench) addFieldWatchpoint(tree *projectTree, bp fieldWatchpoint, hi
 			if (bp.hasLocation() && existing.Path == bp.Path && existing.Line == bp.Line) ||
 				(!bp.hasLocation() && existing.Name == bp.Name) {
 				bp.ID = existing.ID
+				if !bp.hasLocation() && existing.hasLocation() {
+					bp.Path = existing.Path
+					bp.Line = existing.Line
+				}
 				proj.Fields[i] = bp
 				saved = bp
 				return
@@ -400,6 +443,10 @@ func (w *workbench) addFieldWatchpoint(tree *projectTree, bp fieldWatchpoint, hi
 }
 
 func (w *workbench) updateFieldWatchpoint(tree *projectTree, id string, mutate func(*fieldWatchpoint)) {
+	w.storeFieldWatchpoint(tree, id, mutate, false)
+}
+
+func (w *workbench) storeFieldWatchpoint(tree *projectTree, id string, mutate func(*fieldWatchpoint), debounced bool) {
 	if tree == nil || id == "" {
 		return
 	}
@@ -414,7 +461,11 @@ func (w *workbench) updateFieldWatchpoint(tree *projectTree, id string, mutate f
 		}
 	})
 	if changed {
-		w.updateDebugBreakpoints(tree)
+		if debounced {
+			w.scheduleDebugBreakpointSync(tree)
+		} else {
+			w.updateDebugBreakpoints(tree)
+		}
 	}
 }
 
@@ -450,9 +501,18 @@ func (w *workbench) watchDebugVariableField(tree *projectTree, session *goDebugS
 		frameID = session.frame.GetUntracked()
 	}
 	hint := &fieldWatchHint{
+		session:            session,
 		variablesReference: parentVariablesRef,
 		lookupName:         strings.TrimSpace(lookupName),
 		frameID:            frameID,
+	}
+	notifyUnsupported := func() {
+		if session != nil {
+			if client := session.client.GetUntracked(); client != nil && !client.Capabilities().SupportsDataBreakpoints {
+				tr := locales.For(w.cx)
+				w.notifyGroup(tree, notificationRun, icons.Warning, tr.DebugFieldWatchpoints(), tr.DebugBreakpointFieldUnsupported())
+			}
+		}
 	}
 	if existing, ok := w.fieldWatchpointByName(tree, exprName); ok {
 		if tree.debug.fieldWatchHints == nil {
@@ -465,6 +525,7 @@ func (w *workbench) watchDebugVariableField(tree *projectTree, session *goDebugS
 		} else {
 			w.updateDebugBreakpoints(tree)
 		}
+		notifyUnsupported()
 		return existing
 	}
 	saved := w.addFieldWatchpoint(tree, fieldWatchpoint{
@@ -473,18 +534,13 @@ func (w *workbench) watchDebugVariableField(tree *projectTree, session *goDebugS
 		WatchModification: true,
 		Enabled:           true,
 	}, hint)
-	if session != nil {
-		if client := session.client.GetUntracked(); client != nil && !client.Capabilities().SupportsDataBreakpoints {
-			tr := locales.For(w.cx)
-			w.notifyGroup(tree, notificationRun, icons.Warning, tr.DebugFieldWatchpoints(), tr.DebugBreakpointFieldUnsupported())
-		}
-	}
+	notifyUnsupported()
 	return saved
 }
 
 // captureDebugBreakpoints collects a race-free snapshot of all project breakpoints
 // on the NSGo engine goroutine before dispatching DAP requests off-thread.
-func (w *workbench) captureDebugBreakpoints(tree *projectTree, activeFrameID int) debugBreakpointsDraft {
+func (w *workbench) captureDebugBreakpoints(tree *projectTree, session *goDebugSession, activeFrameID int) debugBreakpointsDraft {
 	if tree == nil {
 		return debugBreakpointsDraft{}
 	}
@@ -519,8 +575,15 @@ func (w *workbench) captureDebugBreakpoints(tree *projectTree, activeFrameID int
 			draft.fields = slices.Clone(extra.Fields)
 		}
 	}
-	if len(tree.debug.fieldWatchHints) > 0 {
-		draft.fieldHints = maps.Clone(tree.debug.fieldWatchHints)
+	if activeFrameID > 0 && len(tree.debug.fieldWatchHints) > 0 {
+		for id, hint := range tree.debug.fieldWatchHints {
+			if hint.frameID == activeFrameID && (session == nil || hint.session == session) {
+				if draft.fieldHints == nil {
+					draft.fieldHints = make(map[string]fieldWatchHint)
+				}
+				draft.fieldHints[id] = hint
+			}
+		}
 	}
 	return draft
 }
@@ -967,6 +1030,7 @@ func (w *workbench) breakpointsDialogView(cx *core.Scope) core.Node {
 				return nil
 			}
 			closeDialog := func() {
+				w.flushDebugBreakpointSync(tree)
 				if w.breakpointsDialogPrefill != nil {
 					w.breakpointsDialogPrefill.Set(nil)
 				}
@@ -1033,12 +1097,10 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 	draftPath := core.NewSignal(cx, "")
 	draftLine := core.NewSignal(cx, -1)
 	draftEntry := core.NewSignal(cx, true)
-	draftExit := core.NewSignal(cx, false)
 	draftAccess := core.NewSignal(cx, false)
 	draftModification := core.NewSignal(cx, true)
 	draftCondition := core.NewSignal(cx, "")
 	draftHitCount := core.NewSignal(cx, "")
-	draftLogMessage := core.NewSignal(cx, "")
 
 	startAdd := func(kind debugBreakpointKind, prefill *breakpointAddPrefill) {
 		cx.Batch(func() {
@@ -1053,12 +1115,10 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				draftLine.Set(-1)
 			}
 			draftEntry.Set(true)
-			draftExit.Set(false)
 			draftAccess.Set(false)
 			draftModification.Set(true)
 			draftCondition.Set("")
 			draftHitCount.Set("")
-			draftLogMessage.Set("")
 		})
 	}
 	if w.breakpointsDialogPrefill != nil {
@@ -1074,20 +1134,15 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 		}
 		switch addingKind.Get() {
 		case breakpointKindMethod:
-			entry, exit := draftEntry.Get(), draftExit.Get()
-			if !entry && !exit {
-				entry = true
-			}
 			saved := w.addMethodBreakpoint(tree, methodBreakpoint{
 				Path:        draftPath.Get(),
 				Line:        draftLine.Get(),
 				Name:        name,
-				MethodEntry: entry,
-				MethodExit:  exit,
+				MethodEntry: true,
+				MethodExit:  false,
 				Enabled:     true,
 				Condition:   draftCondition.Get(),
 				HitCount:    draftHitCount.Get(),
-				LogMessage:  draftLogMessage.Get(),
 			})
 			cx.Batch(func() {
 				addingKind.Set("")
@@ -1107,7 +1162,6 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				Enabled:           true,
 				Condition:         draftCondition.Get(),
 				HitCount:          draftHitCount.Get(),
-				LogMessage:        draftLogMessage.Get(),
 			}, nil)
 			cx.Batch(func() {
 				addingKind.Set("")
@@ -1131,22 +1185,30 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 		selected.Set(initialSel())
 	}
 
-	inputField := func(testID string, label, placeholder func() string, value func() string, onChange func(string)) core.Node {
+	inputField := func(testID string, label, placeholder func() string, value func() string, onChange func(string), onBlur, onSubmit func()) core.Node {
+		inp := core.Input{
+			TestID:          testID,
+			LabelFunc:       label,
+			PlaceholderFunc: placeholder,
+			NoAutoCorrect:   true,
+			Value:           value,
+			OnChange:        onChange,
+			Style: core.Style{
+				Height: core.Pt(26), Padding: core.Symmetric(0, 8),
+				CornerRadius: 4, BorderWidth: 1, FontFamily: codeFont, FontSize: labelSize,
+			},
+			StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
+		}
+		if onBlur != nil {
+			inp.OnBlur = onBlur
+		}
+		if onSubmit != nil {
+			inp.SubmitBehavior = core.SubmitBehaviorSubmit
+			inp.OnSubmit = func(string) { onSubmit() }
+		}
 		return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			core.Input{
-				TestID:          testID,
-				LabelFunc:       label,
-				PlaceholderFunc: placeholder,
-				NoAutoCorrect:   true,
-				Value:           value,
-				OnChange:        onChange,
-				Style: core.Style{
-					Height: core.Pt(26), Padding: core.Symmetric(0, 8),
-					CornerRadius: 4, BorderWidth: 1, FontFamily: codeFont, FontSize: labelSize,
-				},
-				StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-			},
+			inp,
 		}}
 	}
 
@@ -1406,6 +1468,31 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 			return nil
 		}
 		if verified {
+			if strings.TrimSpace(message) != "" {
+				return core.View{
+					TestID: "debug.breakpoint.status",
+					Style:  core.Style{Gap: 4},
+					Children: []core.Node{
+						core.View{
+							Style: row.Merge(core.Style{Gap: 6}),
+							Children: []core.Node{
+								icons.View(icons.Success, 14, role(cx, "success")),
+								core.Text{ContentFunc: tr.DebugBreakpointVerified, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "success"))},
+							},
+						},
+						core.View{
+							Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 8), CornerRadius: 4}),
+							StyleFunc: func() core.Style {
+								return core.Style{Background: role(cx, "raised")()}
+							},
+							Children: []core.Node{
+								icons.View(icons.Warning, 14, role(cx, "warning")),
+								core.Text{Content: strings.TrimSpace(message), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "warning"))},
+							},
+						},
+					},
+				}
+			}
 			return core.View{
 				TestID: "debug.breakpoint.status",
 				Style:  row.Merge(core.Style{Gap: 6}),
@@ -1449,23 +1536,56 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 					}
 					var modeControls core.Node
 					if kind == breakpointKindMethod {
-						modeControls = core.View{Style: row.Merge(core.Style{Gap: 14}), Children: []core.Node{
-							ui.Checkbox{TestID: "debug.breakpoints.add.entry", TextFunc: tr.DebugBreakpointMethodEntry, Checked: draftEntry.Get, OnChange: draftEntry.Set},
-							ui.Checkbox{TestID: "debug.breakpoints.add.exit", TextFunc: tr.DebugBreakpointMethodExit, Checked: draftExit.Get, OnChange: draftExit.Set},
+						modeControls = core.View{Style: row.Merge(core.Style{Gap: 14, Wrap: core.Wrap}), Children: []core.Node{
+							ui.Checkbox{
+								TestID:   "debug.breakpoints.add.entry",
+								TextFunc: tr.DebugBreakpointMethodEntry,
+								Checked:  draftEntry.Get,
+								OnChange: func(on bool) {
+									if on {
+										draftEntry.Set(true)
+									}
+								},
+							},
+							ui.Checkbox{
+								TestID:   "debug.breakpoints.add.exit",
+								TextFunc: tr.DebugBreakpointMethodExitUnsupported,
+								Checked:  func() bool { return false },
+								Disabled: func() bool { return true },
+							},
 						}}
 					} else {
 						modeControls = core.View{Style: row.Merge(core.Style{Gap: 14}), Children: []core.Node{
-							ui.Checkbox{TestID: "debug.breakpoints.add.access", TextFunc: tr.DebugBreakpointFieldAccess, Checked: draftAccess.Get, OnChange: draftAccess.Set},
-							ui.Checkbox{TestID: "debug.breakpoints.add.modification", TextFunc: tr.DebugBreakpointFieldModification, Checked: draftModification.Get, OnChange: draftModification.Set},
+							ui.Checkbox{
+								TestID:   "debug.breakpoints.add.access",
+								TextFunc: tr.DebugBreakpointFieldAccess,
+								Checked:  draftAccess.Get,
+								OnChange: func(on bool) {
+									if !on && !draftModification.GetUntracked() {
+										return
+									}
+									draftAccess.Set(on)
+								},
+							},
+							ui.Checkbox{
+								TestID:   "debug.breakpoints.add.modification",
+								TextFunc: tr.DebugBreakpointFieldModification,
+								Checked:  draftModification.Get,
+								OnChange: func(on bool) {
+									if !on && !draftAccess.GetUntracked() {
+										return
+									}
+									draftModification.Set(on)
+								},
+							},
 						}}
 					}
 					return core.View{TestID: "debug.breakpoints.add.form", Style: core.Style{Gap: 8}, Children: []core.Node{
 						core.Text{ContentFunc: titleFn, Style: core.Style{FontWeight: core.FontWeightSemibold}},
-						inputField("debug.breakpoints.add.name", nameLabelFn, namePlaceholderFn, draftName.Get, draftName.Set),
+						inputField("debug.breakpoints.add.name", nameLabelFn, namePlaceholderFn, draftName.Get, draftName.Set, nil, commitAdd),
 						modeControls,
-						inputField("debug.breakpoints.add.condition", tr.DebugBreakpointCondition, tr.DebugBreakpointConditionPlaceholder, draftCondition.Get, draftCondition.Set),
-						inputField("debug.breakpoints.add.hitCount", tr.DebugBreakpointHitCount, tr.DebugBreakpointHitCountPlaceholder, draftHitCount.Get, draftHitCount.Set),
-						inputField("debug.breakpoints.add.logMessage", tr.DebugBreakpointLogMessage, tr.DebugBreakpointLogMessagePlaceholder, draftLogMessage.Get, draftLogMessage.Set),
+						inputField("debug.breakpoints.add.condition", tr.DebugBreakpointCondition, tr.DebugBreakpointConditionPlaceholder, draftCondition.Get, draftCondition.Set, nil, commitAdd),
+						inputField("debug.breakpoints.add.hitCount", tr.DebugBreakpointHitCount, tr.DebugBreakpointHitCountPlaceholder, draftHitCount.Get, draftHitCount.Set, nil, commitAdd),
 						core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd, Padding: core.Edges{Top: 4}}), Children: []core.Node{
 							ui.Button{TestID: "debug.breakpoints.add.cancel", TextFunc: tr.Cancel, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { addingKind.Set("") }},
 							ui.Button{
@@ -1480,6 +1600,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 					}}
 				}
 
+				flushSync := func() { w.flushDebugBreakpointSync(tree) }
 				sel := selected.Get()
 				switch sel.kind {
 				case breakpointKindLine:
@@ -1496,10 +1617,10 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 							iconButton(cx, "debug.breakpoint.remove", tr.DebugRemoveBreakpoint, icons.Delete, 24, removeSelected),
 						}},
 						core.Text{
-							Content:   sel.path + " (line " + strconv.Itoa(sel.line+1) + ")",
-							MaxLines:  1,
-							Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							ContentFunc: func() string { return tr.DebugBreakpointLineLocation(sel.path, strconv.Itoa(sel.line+1)) },
+							MaxLines:    1,
+							Style:       core.Style{FontFamily: codeFont, FontSize: labelSize},
+							StyleFunc:   ui.Colored(role(cx, "textMuted")),
 						},
 						ui.Checkbox{
 							TestID:   "debug.breakpoint.detail.enabled",
@@ -1513,17 +1634,20 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 						}),
 						inputField("debug.breakpoint.condition", tr.DebugBreakpointCondition, tr.DebugBreakpointConditionPlaceholder,
 							func() string { return w.breakpointCondition(tree, sel.path, sel.line) },
-							func(v string) { w.setBreakpointCondition(tree, sel.path, sel.line, v) }),
+							func(v string) { w.storeBreakpointCondition(tree, sel.path, sel.line, v, true) },
+							flushSync, flushSync),
 						inputField("debug.breakpoint.hitCount", tr.DebugBreakpointHitCount, tr.DebugBreakpointHitCountPlaceholder,
 							func() string { return w.lineBreakpointPropsFor(tree, sel.path, sel.line).HitCount },
 							func(v string) {
-								w.updateLineBreakpointProps(tree, sel.path, sel.line, func(p *lineBreakpointProps) { p.HitCount = v })
-							}),
+								w.storeLineBreakpointProps(tree, sel.path, sel.line, func(p *lineBreakpointProps) { p.HitCount = v }, true)
+							},
+							flushSync, flushSync),
 						inputField("debug.breakpoint.logMessage", tr.DebugBreakpointLogMessage, tr.DebugBreakpointLogMessagePlaceholder,
 							func() string { return w.lineBreakpointPropsFor(tree, sel.path, sel.line).LogMessage },
 							func(v string) {
-								w.updateLineBreakpointProps(tree, sel.path, sel.line, func(p *lineBreakpointProps) { p.LogMessage = v })
-							}),
+								w.storeLineBreakpointProps(tree, sel.path, sel.line, func(p *lineBreakpointProps) { p.LogMessage = v }, true)
+							},
+							flushSync, flushSync),
 					}}
 
 				case breakpointKindMethod:
@@ -1563,32 +1687,42 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 						}),
 						inputField("debug.breakpoint.method.name", tr.DebugBreakpointMethodName, tr.DebugBreakpointMethodNamePlaceholder,
 							func() string { cur, _ := w.methodBreakpointByID(tree, m.ID); return cur.Name },
-							func(v string) { w.updateMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.Name = v }) }),
-						core.View{Style: row.Merge(core.Style{Gap: 14}), Children: []core.Node{
+							func(v string) {
+								w.storeMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.Name = v }, true)
+							},
+							flushSync, flushSync),
+						core.View{Style: row.Merge(core.Style{Gap: 14, Wrap: core.Wrap}), Children: []core.Node{
 							ui.Checkbox{
 								TestID:   "debug.breakpoint.method.entry",
 								TextFunc: tr.DebugBreakpointMethodEntry,
 								Checked:  func() bool { cur, _ := w.methodBreakpointByID(tree, m.ID); return cur.MethodEntry },
 								OnChange: func(on bool) {
+									cur, ok := w.methodBreakpointByIDUntracked(tree, m.ID)
+									if !ok || (!on && !cur.MethodExit) {
+										return
+									}
 									w.updateMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.MethodEntry = on })
 								},
 							},
 							ui.Checkbox{
 								TestID:   "debug.breakpoint.method.exit",
-								TextFunc: tr.DebugBreakpointMethodExit,
-								Checked:  func() bool { cur, _ := w.methodBreakpointByID(tree, m.ID); return cur.MethodExit },
-								OnChange: func(on bool) { w.updateMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.MethodExit = on }) },
+								TextFunc: tr.DebugBreakpointMethodExitUnsupported,
+								Checked:  func() bool { return false },
+								Disabled: func() bool { return true },
 							},
 						}},
 						inputField("debug.breakpoint.condition", tr.DebugBreakpointCondition, tr.DebugBreakpointConditionPlaceholder,
 							func() string { cur, _ := w.methodBreakpointByID(tree, m.ID); return cur.Condition },
-							func(v string) { w.updateMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.Condition = v }) }),
+							func(v string) {
+								w.storeMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.Condition = v }, true)
+							},
+							flushSync, flushSync),
 						inputField("debug.breakpoint.hitCount", tr.DebugBreakpointHitCount, tr.DebugBreakpointHitCountPlaceholder,
 							func() string { cur, _ := w.methodBreakpointByID(tree, m.ID); return cur.HitCount },
-							func(v string) { w.updateMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.HitCount = v }) }),
-						inputField("debug.breakpoint.logMessage", tr.DebugBreakpointLogMessage, tr.DebugBreakpointLogMessagePlaceholder,
-							func() string { cur, _ := w.methodBreakpointByID(tree, m.ID); return cur.LogMessage },
-							func(v string) { w.updateMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.LogMessage = v }) }),
+							func(v string) {
+								w.storeMethodBreakpoint(tree, m.ID, func(mb *methodBreakpoint) { mb.HitCount = v }, true)
+							},
+							flushSync, flushSync),
 					}}
 
 				case breakpointKindField:
@@ -1628,32 +1762,48 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 						}),
 						inputField("debug.breakpoint.field.name", tr.DebugBreakpointFieldName, tr.DebugBreakpointFieldNamePlaceholder,
 							func() string { cur, _ := w.fieldWatchpointByID(tree, f.ID); return cur.Name },
-							func(v string) { w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.Name = v }) }),
+							func(v string) {
+								w.storeFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.Name = v }, true)
+							},
+							flushSync, flushSync),
 						core.View{Style: row.Merge(core.Style{Gap: 14}), Children: []core.Node{
 							ui.Checkbox{
 								TestID:   "debug.breakpoint.field.access",
 								TextFunc: tr.DebugBreakpointFieldAccess,
 								Checked:  func() bool { cur, _ := w.fieldWatchpointByID(tree, f.ID); return cur.WatchAccess },
-								OnChange: func(on bool) { w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.WatchAccess = on }) },
+								OnChange: func(on bool) {
+									cur, ok := w.fieldWatchpointByIDUntracked(tree, f.ID)
+									if !ok || (!on && !cur.WatchModification) {
+										return
+									}
+									w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.WatchAccess = on })
+								},
 							},
 							ui.Checkbox{
 								TestID:   "debug.breakpoint.field.modification",
 								TextFunc: tr.DebugBreakpointFieldModification,
 								Checked:  func() bool { cur, _ := w.fieldWatchpointByID(tree, f.ID); return cur.WatchModification },
 								OnChange: func(on bool) {
+									cur, ok := w.fieldWatchpointByIDUntracked(tree, f.ID)
+									if !ok || (!on && !cur.WatchAccess) {
+										return
+									}
 									w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.WatchModification = on })
 								},
 							},
 						}},
 						inputField("debug.breakpoint.condition", tr.DebugBreakpointCondition, tr.DebugBreakpointConditionPlaceholder,
 							func() string { cur, _ := w.fieldWatchpointByID(tree, f.ID); return cur.Condition },
-							func(v string) { w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.Condition = v }) }),
+							func(v string) {
+								w.storeFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.Condition = v }, true)
+							},
+							flushSync, flushSync),
 						inputField("debug.breakpoint.hitCount", tr.DebugBreakpointHitCount, tr.DebugBreakpointHitCountPlaceholder,
 							func() string { cur, _ := w.fieldWatchpointByID(tree, f.ID); return cur.HitCount },
-							func(v string) { w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.HitCount = v }) }),
-						inputField("debug.breakpoint.logMessage", tr.DebugBreakpointLogMessage, tr.DebugBreakpointLogMessagePlaceholder,
-							func() string { cur, _ := w.fieldWatchpointByID(tree, f.ID); return cur.LogMessage },
-							func(v string) { w.updateFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.LogMessage = v }) }),
+							func(v string) {
+								w.storeFieldWatchpoint(tree, f.ID, func(fw *fieldWatchpoint) { fw.HitCount = v }, true)
+							},
+							flushSync, flushSync),
 					}}
 
 				default:

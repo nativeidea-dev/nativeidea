@@ -652,7 +652,8 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		}
 	}
 
-	bpDraft := w.captureDebugBreakpoints(tree, 0)
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
 	breakpointRevision := bpDraft.revision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	factory := w.dapClientFactory

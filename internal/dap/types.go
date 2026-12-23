@@ -118,13 +118,16 @@ type SourceLine struct {
 
 // BreakpointVerification describes the enabled project breakpoints last sent to the adapter.
 type BreakpointVerification struct {
-	Revision          uint64
-	Verified          map[SourceLine]bool
-	Messages          map[SourceLine]string
-	FunctionSupported bool
-	FunctionVerified  map[string]BreakpointStatus
-	DataSupported     bool
-	DataVerified      map[string]BreakpointStatus
+	Revision             uint64
+	Verified             map[SourceLine]bool
+	Messages             map[SourceLine]string
+	ConditionalSupported bool
+	HitCountSupported    bool
+	LogPointsSupported   bool
+	FunctionSupported    bool
+	FunctionVerified     map[string]BreakpointStatus
+	DataSupported        bool
+	DataVerified         map[string]BreakpointStatus
 }
 
 // Execution describes a stepping or resumption request sent to an active DAP session.

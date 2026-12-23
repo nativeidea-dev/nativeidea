@@ -279,7 +279,7 @@ while True:
 
     if cmd == "initialize":
         write_msg({"type": "response", "request_seq": rseq, "success": True, "command": cmd,
-                   "body": {"supportsConfigurationDoneRequest": True}})
+                   "body": {"supportsConfigurationDoneRequest": True, "supportsConditionalBreakpoints": True}})
     elif cmd == "launch":
         state["launch"] = args
         save_state()

@@ -6175,3 +6175,5 @@ debugBreakpointMethodUnsupported: "Current debug adapter does not support method
 debugBreakpointFieldUnsupported: "Current debug adapter does not support field watchpoints."
 debugBreakpointSelectHint: "Select a breakpoint to edit its properties or use + to add a method breakpoint or field watchpoint."
 debugBreakpointAddConfirm: "Add"
+debugBreakpointLineLocation: "{path} (line {line})"
+debugBreakpointMethodExitUnsupported: "Method exit (unsupported by DAP)"

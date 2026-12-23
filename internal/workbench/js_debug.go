@@ -133,7 +133,8 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		}
 	}
 
-	bpDraft := w.captureDebugBreakpoints(tree, 0)
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
 	breakpointRevision := bpDraft.revision
 	jsCfg := w.buildJSDebugLaunchConfig(tree, config)
 	valid := func() bool { return w.debugSessionCurrent(tree, session) }

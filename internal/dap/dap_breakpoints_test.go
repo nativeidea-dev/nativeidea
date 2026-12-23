@@ -13,13 +13,18 @@ import (
 )
 
 type recordedBPRequests struct {
-	mu               sync.Mutex
-	sourceReqs       []godap.SetBreakpointsArguments
-	functionReqs     []godap.SetFunctionBreakpointsArguments
-	dataInfoReqs     []godap.DataBreakpointInfoArguments
-	setDataReqs      []godap.SetDataBreakpointsArguments
-	caps             godap.Capabilities
-	failFunctionOnce bool
+	mu                 sync.Mutex
+	sourceReqs         []godap.SetBreakpointsArguments
+	functionReqs       []godap.SetFunctionBreakpointsArguments
+	dataInfoReqs       []godap.DataBreakpointInfoArguments
+	setDataReqs        []godap.SetDataBreakpointsArguments
+	nextReqs           int
+	caps               godap.Capabilities
+	failFunctionOnce   bool
+	failDataClearOnce  bool
+	failFuncClearOnce  bool
+	rejectFrameIDs     map[int]bool
+	outOfScopeFrameIDs map[int]bool
 }
 
 func startMockBreakpointDAPServer(t *testing.T, rec *recordedBPRequests) *Client {
@@ -87,6 +92,10 @@ func startMockBreakpointDAPServer(t *testing.T, rec *recordedBPRequests) *Client
 				rec.functionReqs = append(rec.functionReqs, m.Arguments)
 				fail := rec.failFunctionOnce
 				rec.failFunctionOnce = false
+				if len(m.Arguments.Breakpoints) == 0 && rec.failFuncClearOnce {
+					fail = true
+					rec.failFuncClearOnce = false
+				}
 				rec.mu.Unlock()
 				if fail {
 					send(&godap.Response{RequestSeq: base.Seq, Success: false, Command: base.Command, Message: "function breakpoints temporarily unavailable"})
@@ -107,11 +116,19 @@ func startMockBreakpointDAPServer(t *testing.T, rec *recordedBPRequests) *Client
 			case *godap.DataBreakpointInfoRequest:
 				rec.mu.Lock()
 				rec.dataInfoReqs = append(rec.dataInfoReqs, m.Arguments)
+				rejectFrame := rec.rejectFrameIDs[m.Arguments.FrameId]
+				outOfScopeFrame := rec.outOfScopeFrameIDs[m.Arguments.FrameId]
 				rec.mu.Unlock()
+				if rejectFrame {
+					send(&godap.Response{RequestSeq: base.Seq, Success: false, Command: base.Command, Message: "stale frame id"})
+					continue
+				}
 				body := godap.DataBreakpointInfoResponseBody{
 					Description: "cannot watch without frame",
 				}
-				if m.Arguments.VariablesReference == 999 {
+				if outOfScopeFrame {
+					body = godap.DataBreakpointInfoResponseBody{Description: "variable not in scope in selected frame"}
+				} else if m.Arguments.VariablesReference == 999 {
 					// Simulate stale variablesReference so client falls back to frame+name.
 					body = godap.DataBreakpointInfoResponseBody{Description: "stale variable reference"}
 				} else if m.Arguments.VariablesReference > 0 || m.Arguments.FrameId > 0 {
@@ -137,7 +154,15 @@ func startMockBreakpointDAPServer(t *testing.T, rec *recordedBPRequests) *Client
 			case *godap.SetDataBreakpointsRequest:
 				rec.mu.Lock()
 				rec.setDataReqs = append(rec.setDataReqs, m.Arguments)
+				failClear := len(m.Arguments.Breakpoints) == 0 && rec.failDataClearOnce
+				if failClear {
+					rec.failDataClearOnce = false
+				}
 				rec.mu.Unlock()
+				if failClear {
+					send(&godap.Response{RequestSeq: base.Seq, Success: false, Command: base.Command, Message: "failed to clear data breakpoints"})
+					continue
+				}
 				bps := make([]godap.Breakpoint, len(m.Arguments.Breakpoints))
 				for i := range m.Arguments.Breakpoints {
 					bps[i] = godap.Breakpoint{Verified: true}
@@ -149,6 +174,9 @@ func startMockBreakpointDAPServer(t *testing.T, rec *recordedBPRequests) *Client
 			case *godap.ConfigurationDoneRequest:
 				send(&godap.ConfigurationDoneResponse{Response: godap.Response{RequestSeq: base.Seq, Success: true, Command: base.Command}})
 			case *godap.NextRequest:
+				rec.mu.Lock()
+				rec.nextReqs++
+				rec.mu.Unlock()
 				send(&godap.NextResponse{Response: godap.Response{RequestSeq: base.Seq, Success: true, Command: base.Command}})
 			case *godap.DisconnectRequest:
 				send(&godap.DisconnectResponse{Response: godap.Response{RequestSeq: base.Seq, Success: true, Command: base.Command}})
@@ -169,6 +197,7 @@ func TestFunctionBreakpointsSyncAndVerification(t *testing.T) {
 			SupportsConfigurationDoneRequest:  true,
 			SupportsConditionalBreakpoints:    true,
 			SupportsHitConditionalBreakpoints: true,
+			SupportsLogPoints:                 true,
 			SupportsFunctionBreakpoints:       true,
 		},
 	}
@@ -245,6 +274,7 @@ func TestDataBreakpointsInfoAndSync(t *testing.T) {
 	rec := &recordedBPRequests{
 		caps: godap.Capabilities{
 			SupportsConfigurationDoneRequest: true,
+			SupportsConditionalBreakpoints:   true,
 			SupportsFunctionBreakpoints:      true,
 			SupportsDataBreakpoints:          true,
 		},
@@ -380,5 +410,275 @@ func TestMethodAndFieldBreakpointsGracefulDegradation(t *testing.T) {
 	}
 	if _, err := client.SetDataBreakpoints(ctx, nil); !errors.Is(err, ErrDataBreakpointsUnsupported) {
 		t.Fatalf("SetDataBreakpoints err = %v, want ErrDataBreakpointsUnsupported", err)
+	}
+}
+
+func TestDataBreakpointsStaleFrameIDFallback(t *testing.T) {
+	rec := &recordedBPRequests{
+		caps: godap.Capabilities{
+			SupportsConfigurationDoneRequest: true,
+			SupportsDataBreakpoints:          true,
+		},
+		rejectFrameIDs: map[int]bool{55: true},
+	}
+	client := startMockBreakpointDAPServer(t, rec)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := client.LaunchDAP(ctx, "mock", map[string]any{"program": "/proj/main.go"}, Breakpoints{Revision: 1}); err != nil {
+		t.Fatalf("LaunchDAP: %v", err)
+	}
+
+	// Pass both a stale FrameID (55) and a stale VariablesReference (999) while ActiveFrameID is 202.
+	// Fallback must resolve against ActiveFrameID (202), not stale FrameID (55).
+	err := client.UpdateBreakpoints(ctx, Breakpoints{
+		Revision:      2,
+		ActiveFrameID: 202,
+		Data: []DataBreakpoint{
+			{
+				ID:                 "field:1",
+				Name:               "user.balance",
+				LookupName:         "balance",
+				VariablesReference: 999,
+				FrameID:            55,
+				AccessType:         DataBreakpointWrite,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("UpdateBreakpoints: %v", err)
+	}
+	v := client.BreakpointVerification()
+	st := v.DataVerified["field:1"]
+	if !st.Verified || st.DataID != "watch:user.balance" {
+		t.Fatalf("field:1 status = %+v, want verified watch:user.balance via activeFrameID fallback", st)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.dataInfoReqs) < 2 {
+		t.Fatalf("expected primary + fallback dataBreakpointInfo calls, got %+v", rec.dataInfoReqs)
+	}
+	last := rec.dataInfoReqs[len(rec.dataInfoReqs)-1]
+	if last.FrameId != 202 || last.VariablesReference != 0 || last.Name != "user.balance" {
+		t.Fatalf("fallback dataBreakpointInfo = %+v, want FrameId=202 VariablesReference=0 Name=user.balance", last)
+	}
+}
+
+func TestDataBreakpointsPreservedWhileRunningAndSwitchingFrames(t *testing.T) {
+	rec := &recordedBPRequests{
+		caps: godap.Capabilities{
+			SupportsConfigurationDoneRequest: true,
+			SupportsDataBreakpoints:          true,
+		},
+		outOfScopeFrameIDs: map[int]bool{102: true},
+	}
+	client := startMockBreakpointDAPServer(t, rec)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Launch and resolve watchpoint in frame 101.
+	bp1 := Breakpoints{
+		Revision:      1,
+		Files:         map[string][]int{"/proj/main.go": {4}},
+		ActiveFrameID: 101,
+		Data: []DataBreakpoint{
+			{ID: "field:1", Name: "account.balance", AccessType: DataBreakpointWrite},
+		},
+	}
+	if err := client.LaunchDAP(ctx, "mock", map[string]any{"program": "/proj/main.go"}, bp1); err != nil {
+		t.Fatalf("LaunchDAP: %v", err)
+	}
+	if !client.BreakpointVerification().DataVerified["field:1"].Verified {
+		t.Fatal("expected field:1 verified initially")
+	}
+
+	// 2. While running (ActiveFrameID == 0), toggle an unrelated line breakpoint.
+	//    Watchpoint must remain active and setDataBreakpoints([]) must NOT be sent.
+	bpRunning := Breakpoints{
+		Revision:      2,
+		Files:         map[string][]int{"/proj/main.go": {4, 12}},
+		ActiveFrameID: 0,
+		Data:          bp1.Data,
+	}
+	if err := client.UpdateBreakpoints(ctx, bpRunning); err != nil {
+		t.Fatalf("UpdateBreakpoints running: %v", err)
+	}
+	if st := client.BreakpointVerification().DataVerified["field:1"]; !st.Verified || st.DataID != "watch:account.balance" {
+		t.Fatalf("watchpoint lost while running: %+v", st)
+	}
+	rec.mu.Lock()
+	if len(rec.setDataReqs) != 1 {
+		rec.mu.Unlock()
+		t.Fatalf("setDataReqs while running = %+v, want no redundant clear/reset", rec.setDataReqs)
+	}
+	rec.mu.Unlock()
+
+	// 3. Switch to caller frame 102 where account.balance is out of scope.
+	//    Already-configured watchpoint must stay alive.
+	bpOtherFrame := Breakpoints{
+		Revision:      3,
+		Files:         bpRunning.Files,
+		ActiveFrameID: 102,
+		Data:          bp1.Data,
+	}
+	if err := client.UpdateBreakpoints(ctx, bpOtherFrame); err != nil {
+		t.Fatalf("UpdateBreakpoints other frame: %v", err)
+	}
+	if st := client.BreakpointVerification().DataVerified["field:1"]; !st.Verified || st.DataID != "watch:account.balance" {
+		t.Fatalf("watchpoint lost on frame switch: %+v", st)
+	}
+	rec.mu.Lock()
+	if len(rec.setDataReqs) != 1 {
+		rec.mu.Unlock()
+		t.Fatalf("setDataReqs on frame switch = %+v, want watchpoint preserved without clearing", rec.setDataReqs)
+	}
+	rec.mu.Unlock()
+
+	// 4. Explicitly removing the watchpoint must send setDataBreakpoints([]).
+	if err := client.UpdateBreakpoints(ctx, Breakpoints{Revision: 4, Files: bpRunning.Files, ActiveFrameID: 102}); err != nil {
+		t.Fatalf("UpdateBreakpoints remove: %v", err)
+	}
+	rec.mu.Lock()
+	if len(rec.setDataReqs) != 2 || len(rec.setDataReqs[1].Breakpoints) != 0 {
+		rec.mu.Unlock()
+		t.Fatalf("expected explicit removal to send empty setDataBreakpoints, got %+v", rec.setDataReqs)
+	}
+	rec.mu.Unlock()
+}
+
+func TestClearFailureRetainsCacheAndIgnoreBreakpointsRollback(t *testing.T) {
+	rec := &recordedBPRequests{
+		caps: godap.Capabilities{
+			SupportsConfigurationDoneRequest: true,
+			SupportsFunctionBreakpoints:      true,
+			SupportsDataBreakpoints:          true,
+		},
+	}
+	client := startMockBreakpointDAPServer(t, rec)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	active := Breakpoints{
+		Revision:      1,
+		Files:         map[string][]int{"/proj/main.go": {5}},
+		ActiveFrameID: 101,
+		Functions:     []FunctionBreakpoint{{ID: "method:1", Name: "main.work", MethodEntry: true}},
+		Data:          []DataBreakpoint{{ID: "field:1", Name: "count", AccessType: DataBreakpointWrite}},
+	}
+	if err := client.LaunchDAP(ctx, "mock", map[string]any{"program": "/proj/main.go"}, active); err != nil {
+		t.Fatalf("LaunchDAP: %v", err)
+	}
+
+	// 1. Fail clearing function breakpoints once; cache must be retained so retry sends clear again.
+	rec.mu.Lock()
+	rec.failFuncClearOnce = true
+	rec.mu.Unlock()
+	if err := client.UpdateBreakpoints(ctx, Breakpoints{Revision: 2, Files: active.Files, ActiveFrameID: 101, Data: active.Data}); err != nil {
+		t.Fatalf("UpdateBreakpoints with failed function clear: %v", err)
+	}
+	if err := client.UpdateBreakpoints(ctx, Breakpoints{Revision: 3, Files: active.Files, ActiveFrameID: 101, Data: active.Data}); err != nil {
+		t.Fatalf("UpdateBreakpoints retry clear: %v", err)
+	}
+	rec.mu.Lock()
+	if len(rec.functionReqs) != 3 || len(rec.functionReqs[1].Breakpoints) != 0 || len(rec.functionReqs[2].Breakpoints) != 0 {
+		rec.mu.Unlock()
+		t.Fatalf("expected failed clear followed by retried clear, got %+v", rec.functionReqs)
+	}
+	rec.mu.Unlock()
+
+	// Re-arm function breakpoint before testing Force Step Over (IgnoreBreakpoints: true) rollback.
+	active.Revision = 4
+	if err := client.UpdateBreakpoints(ctx, active); err != nil {
+		t.Fatalf("re-arm: %v", err)
+	}
+
+	// 2. Fail clearing data breakpoints during Execute(IgnoreBreakpoints: true).
+	//    Execute must return an error, NOT send `next`, and roll back source + function breakpoints.
+	rec.mu.Lock()
+	rec.failDataClearOnce = true
+	beforeNext := rec.nextReqs
+	rec.mu.Unlock()
+	active.Revision = 5
+	err := client.Execute(ctx, Execution{Method: "next", Thread: 1, IgnoreBreakpoints: true}, active)
+	if err == nil {
+		t.Fatal("Execute(IgnoreBreakpoints: true) should fail when clearing data breakpoints fails")
+	}
+	rec.mu.Lock()
+	afterNext := rec.nextReqs
+	lastFuncReq := rec.functionReqs[len(rec.functionReqs)-1]
+	lastSrcReq := rec.sourceReqs[len(rec.sourceReqs)-1]
+	rec.mu.Unlock()
+	if afterNext != beforeNext {
+		t.Fatalf("next should not have been sent after failed breakpoint clear (before=%d after=%d)", beforeNext, afterNext)
+	}
+	if len(lastFuncReq.Breakpoints) != 1 || lastFuncReq.Breakpoints[0].Name != "main.work" {
+		t.Fatalf("expected function breakpoint restored on rollback, got %+v", lastFuncReq)
+	}
+	if len(lastSrcReq.Breakpoints) != 1 || lastSrcReq.Breakpoints[0].Line != 6 {
+		t.Fatalf("expected source breakpoint restored on rollback, got %+v", lastSrcReq)
+	}
+}
+
+func TestBreakpointCapabilityFilteringAndHints(t *testing.T) {
+	rec := &recordedBPRequests{
+		caps: godap.Capabilities{
+			SupportsConfigurationDoneRequest:  true,
+			SupportsConditionalBreakpoints:    false,
+			SupportsHitConditionalBreakpoints: false,
+			SupportsLogPoints:                 false,
+			SupportsFunctionBreakpoints:       true,
+			SupportsDataBreakpoints:           true,
+		},
+	}
+	client := startMockBreakpointDAPServer(t, rec)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	bp := Breakpoints{
+		Revision:      1,
+		ActiveFrameID: 101,
+		Files:         map[string][]int{"/proj/main.go": {4}},
+		Conditions:    map[SourceLine]string{{Path: "/proj/main.go", Line: 4}: "x > 0"},
+		HitConditions: map[SourceLine]string{{Path: "/proj/main.go", Line: 4}: ">= 2"},
+		LogMessages:   map[SourceLine]string{{Path: "/proj/main.go", Line: 4}: "hit {x}"},
+		Functions: []FunctionBreakpoint{
+			{ID: "method:1", Name: "main.compute", Condition: "x > 0", HitCondition: "3", MethodEntry: true},
+		},
+		Data: []DataBreakpoint{
+			{ID: "field:1", Name: "count", AccessType: DataBreakpointWrite, Condition: "count > 5", HitCondition: "2"},
+		},
+	}
+	if err := client.LaunchDAP(ctx, "mock", map[string]any{"program": "/proj/main.go"}, bp); err != nil {
+		t.Fatalf("LaunchDAP: %v", err)
+	}
+
+	rec.mu.Lock()
+	srcBP := rec.sourceReqs[0].Breakpoints[0]
+	fnBP := rec.functionReqs[0].Breakpoints[0]
+	dataBP := rec.setDataReqs[0].Breakpoints[0]
+	rec.mu.Unlock()
+
+	if srcBP.Condition != "" || srcBP.HitCondition != "" || srcBP.LogMessage != "" {
+		t.Fatalf("expected unsupported source breakpoint fields stripped, got %+v", srcBP)
+	}
+	if fnBP.Condition != "" || fnBP.HitCondition != "" {
+		t.Fatalf("expected unsupported function breakpoint fields stripped, got %+v", fnBP)
+	}
+	if dataBP.Condition != "" || dataBP.HitCondition != "" {
+		t.Fatalf("expected unsupported data breakpoint fields stripped, got %+v", dataBP)
+	}
+
+	v := client.BreakpointVerification()
+	if v.ConditionalSupported || v.HitCountSupported || v.LogPointsSupported {
+		t.Fatalf("expected capability flags false, got %+v", v)
+	}
+	if msg := v.Messages[SourceLine{Path: "/proj/main.go", Line: 4}]; msg == "" {
+		t.Fatal("expected degradation message for filtered source breakpoint options")
+	}
+	if st := v.FunctionVerified["method:1"]; !st.Verified || st.Message == "" {
+		t.Fatalf("expected verified method breakpoint with degradation message, got %+v", st)
+	}
+	if st := v.DataVerified["field:1"]; !st.Verified || st.Message == "" {
+		t.Fatalf("expected verified data breakpoint with degradation message, got %+v", st)
 	}
 }
