@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"container/list"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -1292,9 +1292,19 @@ func (ph *pluginHost) triggerLanguageActivationForOpenEditors() {
 		collectWB(candidate)
 	}
 	slices.Sort(langs)
-	for _, lang := range langs {
-		_ = ph.manager.TriggerLanguage(context.Background(), lang)
+	if len(langs) == 0 {
+		return
 	}
+	mgr := ph.manager
+	bgCtx := ph.iconCtx
+	go func(langs []string) {
+		for _, lang := range langs {
+			if bgCtx != nil && bgCtx.Err() != nil {
+				return
+			}
+			_ = mgr.TriggerLanguage(plugins.WithOffEngine(bgCtx), lang)
+		}
+	}(langs)
 }
 
 func bufferDocID(b *buffer) string {

@@ -103,7 +103,7 @@ func (w *workbench) dispatchPluginViewEvent(tw *pluginToolWindow, ev pluginapi.V
 	ev.ToolWindowID = tw.id
 	if tw.cb != nil {
 		payload, _ := json.Marshal(ev)
-		_, _ = tw.cb.Invoke(payload)
+		_, _ = tw.cb.InvokeOnce(payload, pluginEventReplyLimit)
 		return
 	}
 	if ev.ActionID != "" {

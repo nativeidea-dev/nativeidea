@@ -70,6 +70,12 @@ func (b *consoleBatcher[T]) Add(item T) {
 	}
 	wait := b.interval - since
 	b.timer = time.AfterFunc(wait, func() {
+		b.mu.Lock()
+		stopped := b.stopped
+		b.mu.Unlock()
+		if stopped {
+			return
+		}
 		b.post(b.flushPosted)
 	})
 	b.mu.Unlock()

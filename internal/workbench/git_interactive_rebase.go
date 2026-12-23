@@ -190,63 +190,159 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 			{Value: workspace.GitRebaseFixupEdit, Label: tr.GitRebaseFixupEdit()},
 			{Value: workspace.GitRebaseDrop, Label: tr.GitRebaseDrop()},
 		}
-		list := ui.List{TestID: "git-rebase-plan", Label: tr.GitInteractiveRebasePlan(), Style: core.Style{Height: core.Pt(420), MinHeight: core.Pt(140)},
-			EstimatedSize: 84, Count: func() int { return len(entries.Get()) },
-			Key:      func(i int) any { return entries.Get()[i].Commit.Hash },
-			RowLabel: func(i int) string { return entries.Get()[i].Commit.Subject },
-			RowStyle: core.Style{Padding: core.Symmetric(5, 8), AlignItems: core.AlignStart},
+		type rebaseRowKind struct {
+			hash   string
+			reword bool
+		}
+		innerList := core.List{
+			Style:         core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(4)},
+			EstimatedSize: 84, MaxCells: 64,
+			Count: func() int { return len(entries.Get()) },
+			Key:   func(i int) any { return entries.Get()[i].Commit.Hash },
+			RowType: func(i int) any {
+				plan := entries.Get()
+				if i < 0 || i >= len(plan) {
+					return rebaseRowKind{}
+				}
+				return rebaseRowKind{hash: plan[i].Commit.Hash, reword: plan[i].Action == workspace.GitRebaseReword}
+			},
 			Row: func(rowScope *core.Scope, listRow core.ListRow) core.Node {
-				return core.Dynamic(func(rowScope *core.Scope) core.Node {
-					index := listRow.Index()
+				kind, _ := listRow.Type().(rebaseRowKind)
+				entryAt := func() (workspace.GitInteractiveRebaseEntry, int, bool) {
+					idx := listRow.Index()
 					plan := entries.Get()
-					if index < 0 || index >= len(plan) {
-						return nil
+					if idx < 0 || idx >= len(plan) {
+						return workspace.GitInteractiveRebaseEntry{}, -1, false
 					}
-					entry := plan[index]
-					id := entry.Commit.Hash
-					selectAction := ui.Select[workspace.GitRebaseAction]{TestID: "git-rebase-plan.action." + id,
-						LabelFunc: func() string { return tr.GitInteractiveRebaseActionFor(entry.Commit.Short) }, Options: options,
-						Value: func() workspace.GitRebaseAction { return entry.Action }, Disabled: busy,
-						OnChange: func(action workspace.GitRebaseAction) {
-							if action == workspace.GitRebaseReword {
-								if messages[id] == nil {
-									messages[id] = core.NewSignal(cx, entry.Commit.Message)
-								} else {
-									messages[id].Set(entry.Commit.Message)
+					return plan[idx], idx, true
+				}
+				id := kind.hash
+				if id == "" {
+					if e, _, ok := entryAt(); ok {
+						id = e.Commit.Hash
+					}
+				}
+				selectAction := ui.Select[workspace.GitRebaseAction]{TestID: "git-rebase-plan.action." + id,
+					LabelFunc: func() string {
+						if e, _, ok := entryAt(); ok {
+							return tr.GitInteractiveRebaseActionFor(e.Commit.Short)
+						}
+						return ""
+					},
+					Options: options,
+					Value: func() workspace.GitRebaseAction {
+						if e, _, ok := entryAt(); ok {
+							return e.Action
+						}
+						return workspace.GitRebasePick
+					},
+					Disabled: busy,
+					OnChange: func(action workspace.GitRebaseAction) {
+						e, _, ok := entryAt()
+						if !ok {
+							return
+						}
+						hash := e.Commit.Hash
+						if action == workspace.GitRebaseReword {
+							if messages[hash] == nil {
+								messages[hash] = core.NewSignal(cx, e.Commit.Message)
+							} else {
+								messages[hash].Set(e.Commit.Message)
+							}
+						}
+						setEntry(hash, func(current *workspace.GitInteractiveRebaseEntry) {
+							current.Action = action
+							if action != workspace.GitRebaseReword {
+								current.Message = current.Commit.Message
+							}
+						})
+					}}
+				controls := core.View{Style: row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink}), Children: []core.Node{
+					selectAction,
+					ui.Button{TestID: "git-rebase-plan.move-up." + id, TextFunc: tr.GitInteractiveRebaseMoveUp, Size: ui.SizeSmall, Variant: ui.ButtonOutline,
+						Disabled: func() bool { return busy() || listRow.Index() == 0 },
+						OnPress: func() {
+							if e, _, ok := entryAt(); ok {
+								moveEntry(e.Commit.Hash, -1)
+							}
+						}},
+					ui.Button{TestID: "git-rebase-plan.move-down." + id, TextFunc: tr.GitInteractiveRebaseMoveDown, Size: ui.SizeSmall, Variant: ui.ButtonOutline,
+						Disabled: func() bool { return busy() || listRow.Index() >= len(entries.Get())-1 },
+						OnPress: func() {
+							if e, _, ok := entryAt(); ok {
+								moveEntry(e.Commit.Hash, 1)
+							}
+						}},
+				}}
+				children := []core.Node{
+					core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
+						core.Text{
+							ContentFunc: func() string {
+								if e, _, ok := entryAt(); ok {
+									return e.Commit.Short
+								}
+								return ""
+							},
+							Style:     core.Style{FontFamily: "monospace", FlexShrink: core.NoShrink},
+							StyleFunc: ui.Colored(role(rowScope, "textMuted")),
+						},
+						core.Text{
+							ContentFunc: func() string {
+								if e, _, ok := entryAt(); ok {
+									return e.Commit.Subject
+								}
+								return ""
+							},
+							MaxLines: 1,
+							Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)},
+						},
+						controls,
+					}},
+				}
+				if kind.reword {
+					children = append(children, ui.Input{TestID: "git-rebase-plan.message." + id,
+						LabelFunc: func() string {
+							if e, _, ok := entryAt(); ok {
+								return tr.GitInteractiveRebaseMessageFor(e.Commit.Short)
+							}
+							return ""
+						},
+						Value: func() string {
+							if e, _, ok := entryAt(); ok {
+								if msg := messages[e.Commit.Hash]; msg != nil {
+									return msg.Get()
+								}
+								return e.Commit.Message
+							}
+							return ""
+						},
+						OnChange: func(v string) {
+							if e, _, ok := entryAt(); ok {
+								if msg := messages[e.Commit.Hash]; msg != nil {
+									msg.Set(v)
 								}
 							}
-							setEntry(id, func(current *workspace.GitInteractiveRebaseEntry) {
-								current.Action = action
-								if action != workspace.GitRebaseReword {
-									current.Message = current.Commit.Message
-								}
-							})
-						}}
-					controls := core.View{Style: row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink}), Children: []core.Node{
-						selectAction,
-						ui.Button{TestID: "git-rebase-plan.move-up." + id, Text: tr.GitInteractiveRebaseMoveUp(), Size: ui.SizeSmall, Variant: ui.ButtonOutline,
-							Disabled: func() bool { return busy() || index == 0 }, OnPress: func() { moveEntry(id, -1) }},
-						ui.Button{TestID: "git-rebase-plan.move-down." + id, Text: tr.GitInteractiveRebaseMoveDown(), Size: ui.SizeSmall, Variant: ui.ButtonOutline,
-							Disabled: func() bool { return busy() || index == len(entries.Get())-1 }, OnPress: func() { moveEntry(id, 1) }},
-					}}
-					children := []core.Node{
-						core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-							core.Text{Content: entry.Commit.Short, Style: core.Style{FontFamily: "monospace", FlexShrink: core.NoShrink},
-								StyleFunc: ui.Colored(role(rowScope, "textMuted"))},
-							core.Text{Content: entry.Commit.Subject, MaxLines: 1, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}},
-							controls,
-						}},
-					}
-					if entry.Action == workspace.GitRebaseReword {
-						message := messages[id]
-						children = append(children, ui.Input{TestID: "git-rebase-plan.message." + id,
-							LabelFunc: func() string { return tr.GitInteractiveRebaseMessageFor(entry.Commit.Short) },
-							Value:     message.Get, OnChange: message.Set,
-							Multiline: true, Disabled: busy, Style: core.Style{Height: core.Pt(78), MinWidth: core.Pt(0)}})
-					}
-					return core.View{TestID: "git-rebase-plan-row." + id, Style: core.Style{Gap: 5, MinWidth: core.Pt(0)}, Children: children}
-				})
+						},
+						Multiline: true, Disabled: busy, Style: core.Style{Height: core.Pt(78), MinWidth: core.Pt(0)}})
+				}
+				return core.View{
+					TestIDFunc: func() string {
+						if e, _, ok := entryAt(); ok {
+							return "git-rebase-plan-row." + e.Commit.Hash
+						}
+						return "git-rebase-plan-row." + id
+					},
+					Style:     core.Style{Gap: 5, MinWidth: core.Pt(0), Padding: core.Symmetric(5, 8)},
+					StyleFunc: func() core.Style { return core.Style{Color: ui.ColorsOf(rowScope).Now().Text} },
+					Children:  children,
+				}
 			},
+		}
+		list := core.View{
+			TestID:    "git-rebase-plan",
+			LabelFunc: tr.GitInteractiveRebasePlan,
+			Style:     core.Style{Height: core.Pt(420), MinHeight: core.Pt(140), CornerRadius: ui.RadiusControl},
+			Children:  []core.Node{innerList},
 		}
 		dialog := ui.Dialog{TestID: gitInteractiveRebaseID, Open: func() bool { return true },
 			TitleFunc:              func() string { return tr.GitInteractiveRebaseTitle(d.target.Short) },

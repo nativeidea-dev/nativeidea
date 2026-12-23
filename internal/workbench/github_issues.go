@@ -132,13 +132,15 @@ func (w *workbench) gitHubIssuesActions() actionCatalog {
 }
 
 type githubClientRequest struct {
-	host       string
-	apiBaseURL string
-	token      string
-	readOnly   bool
-	useGHCLI   bool
-	trusted    bool
-	httpClient *http.Client
+	host          string
+	apiBaseURL    string
+	token         string
+	readOnly      bool
+	useGHCLI      bool
+	secrets       core.Secrets
+	fallbackToken string
+	trusted       bool
+	httpClient    *http.Client
 }
 
 // snapshotGitHubClientRequest reads all reactive NSGo signals on the engine
@@ -153,29 +155,32 @@ func (w *workbench) snapshotGitHubClientRequest(tree *projectTree, remoteHost, f
 	reviewPrefs := w.githubReviewPreferences.Get()
 	prefs := w.resolveGitHubAccount(root, remoteHost)
 	host := normalizeGitHubHost(prefs.Host)
-	token := ""
-	if secret, found, err := w.cx.Secrets().Get(githubPRSecretAccount(host)); err == nil && found && strings.TrimSpace(secret) != "" {
-		token = strings.TrimSpace(secret)
-	}
-	if token == "" && strings.TrimSpace(fallbackToken) != "" {
-		token = strings.TrimSpace(fallbackToken)
-	}
-	if token == "" && tree != nil && tree.git.pullRequests != nil && strings.TrimSpace(tree.git.pullRequests.fallbackToken) != "" {
-		token = strings.TrimSpace(tree.git.pullRequests.fallbackToken)
+	fallback := strings.TrimSpace(fallbackToken)
+	if fallback == "" && tree != nil && tree.git.pullRequests != nil {
+		fallback = strings.TrimSpace(tree.git.pullRequests.fallbackToken)
 	}
 	return githubClientRequest{
-		host:       host,
-		apiBaseURL: prefs.APIBaseURL,
-		token:      token,
-		readOnly:   prefs.ReadOnly,
-		useGHCLI:   reviewPrefs.UseGHCLI,
-		trusted:    trusted,
-		httpClient: w.proxyHTTPClient(20 * time.Second),
+		host:          host,
+		apiBaseURL:    prefs.APIBaseURL,
+		secrets:       w.cx.Secrets(),
+		fallbackToken: fallback,
+		readOnly:      prefs.ReadOnly,
+		useGHCLI:      reviewPrefs.UseGHCLI,
+		trusted:       trusted,
+		httpClient:    w.proxyHTTPClient(20 * time.Second),
 	}
 }
 
 func (r githubClientRequest) build(ctx context.Context) (*workspace.GitHubPRClient, bool, error) {
-	token := r.token
+	token := strings.TrimSpace(r.token)
+	if token == "" {
+		if secret, found, err := r.secrets.Get(githubPRSecretAccount(r.host)); err == nil && found && strings.TrimSpace(secret) != "" {
+			token = strings.TrimSpace(secret)
+		}
+	}
+	if token == "" && r.fallbackToken != "" {
+		token = r.fallbackToken
+	}
 	if token == "" && r.useGHCLI && r.trusted {
 		if cliToken, err := workspace.GitHubAuthTokenFromCLI(ctx, r.host); err == nil && cliToken != "" {
 			token = cliToken

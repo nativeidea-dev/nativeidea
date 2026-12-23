@@ -68,15 +68,23 @@ func TestUnifiedDAPAndRunConfigsNativeMacOS(t *testing.T) {
 	// Step Over in real macOS window.
 	app.Press("id:debug.stepOver")
 	app.WaitUntil(goLanguageWait, func() bool {
-		s := w.goDebugSession()
-		return s != nil && s.stopped.Get() != nil && len(s.vars.Get()) > 0 && s.vars.Get()[0].Value == "43"
+		var ok bool
+		readOnEngine(app, func() {
+			s := w.goDebugSession()
+			ok = s != nil && s.stopped.Get() != nil && len(s.vars.Get()) > 0 && s.vars.Get()[0].Value == "43"
+		})
+		return ok
 	})
 
 	// Resume to completion.
 	app.Press("id:debug.resume")
 	app.WaitUntil(goLanguageWait, func() bool {
-		s := w.goDebugSession()
-		return s != nil && !s.active.Get()
+		var ok bool
+		readOnEngine(app, func() {
+			s := w.goDebugSession()
+			ok = s != nil && !s.active.Get()
+		})
+		return ok
 	})
 
 	// 2. Launch PHP debug without php-debug-adapter installed -> verify missing-adapter banner & Settings button in real macOS window.

@@ -3,6 +3,7 @@ package workbench
 import (
 	"maps"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -68,6 +69,19 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 	if ownerContext == nil {
 		return
 	}
+	var writeSeqMu sync.Mutex
+	writeSeq := make(map[string]uint64)
+	nextWriteSeq := func(path string) uint64 {
+		writeSeqMu.Lock()
+		defer writeSeqMu.Unlock()
+		writeSeq[path]++
+		return writeSeq[path]
+	}
+	isCurrentWriteSeq := func(path string, seq uint64) bool {
+		writeSeqMu.Lock()
+		defer writeSeqMu.Unlock()
+		return writeSeq[path] == seq
+	}
 	tree.w.cx.Effect(func() {
 		if ownerContext.Err() != nil || tree.ctx.Err() != nil || tree.w.project.Get() != tree || tree.remote != s {
 			return
@@ -111,10 +125,11 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 				if draft.doc.version.Get() != draft.version || !draft.doc.dirty.Get() {
 					continue
 				}
-				go func(draft pendingDraft) {
+				seq := nextWriteSeq(draft.snapshot.Path)
+				go func(draft pendingDraft, seq uint64) {
 					s.draftWriteMu.Lock()
 					defer s.draftWriteMu.Unlock()
-					if ownerContext.Err() != nil || tree.ctx.Err() != nil || draft.doc.version.Get() != draft.version || !draft.doc.dirty.Get() {
+					if ownerContext.Err() != nil || tree.ctx.Err() != nil || !isCurrentWriteSeq(draft.snapshot.Path, seq) {
 						return
 					}
 					if err := writeRemoteDraftSnapshot(s.cacheRoot, draft.snapshot); err != nil {
@@ -135,13 +150,14 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 					}
 					s.protected[draft.snapshot.Path] = true
 					s.mu.Unlock()
-				}(draft)
+				}(draft, seq)
 			}
 			for _, name := range remove {
-				go func(name string) {
+				seq := nextWriteSeq(name)
+				go func(name string, seq uint64) {
 					s.draftWriteMu.Lock()
 					defer s.draftWriteMu.Unlock()
-					if ownerContext.Err() != nil || tree.ctx.Err() != nil {
+					if ownerContext.Err() != nil || tree.ctx.Err() != nil || !isCurrentWriteSeq(name, seq) {
 						return
 					}
 					if err := removeRemoteDraftSnapshot(s.cacheRoot, name); err == nil {
@@ -150,7 +166,7 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 						delete(s.draftConflicts, name)
 						s.mu.Unlock()
 					}
-				}(name)
+				}(name, seq)
 			}
 		})
 	})

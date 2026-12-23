@@ -261,7 +261,7 @@ func (w *workbench) gitPRDetailPane(cx *core.Scope, tree *projectTree, s *gitPRS
 						core.Text{TestID: "git-pr.detail-title", Content: "#" + strconv.Itoa(detail.Summary.Number) + " " + detail.Summary.Title,
 							MaxLines: 1, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
 						core.Text{TestID: "git-pr.detail-state", Content: stateLabel,
-							Style: core.Style{FontSize: labelSize, Padding: core.Symmetric(2, 6), CornerRadius: 4},
+							Style:     core.Style{FontSize: labelSize, Padding: core.Symmetric(2, 6), CornerRadius: 4},
 							StyleFunc: ui.Filled(role(cx, "inactiveRow"))},
 						core.Show{When: func() bool { return decisionLabel != "" }, Then: func(cx *core.Scope) core.Node {
 							return core.Text{TestID: "git-pr.review-decision", Content: decisionLabel,
@@ -535,50 +535,82 @@ func (w *workbench) gitPRAccountDialog(cx *core.Scope, s *gitPRSession) core.Nod
 			saved := w.githubPRAccount.Get()
 			host := core.NewSignal(cx, normalizeGitHubHost(saved.Host))
 			apiBase := core.NewSignal(cx, saved.APIBaseURL)
-			existingToken, _ := w.loadGitHubPRToken(s, saved.Host)
-			token := core.NewSignal(cx, existingToken)
+			token := core.NewSignal(cx, s.fallbackToken)
+			tokenEdited := core.NewSignal(cx, false)
+			savingToken := core.NewSignal(cx, false)
 			readOnly := core.NewSignal(cx, saved.ReadOnly)
 			errText := core.NewSignal(cx, "")
+			secrets := w.cx.Secrets()
+			fallback := s.fallbackToken
+			savedHost := saved.Host
+			dialogCtx := cx.Context()
+			go func() {
+				loaded, _ := loadGitHubPRTokenFromSecrets(secrets, fallback, savedHost)
+				cx.Post(func() {
+					if dialogCtx.Err() != nil || cx.Disposed() || tokenEdited.Get() {
+						return
+					}
+					if loaded != "" {
+						token.Set(loaded)
+					}
+				})
+			}()
 			save := func() {
+				if savingToken.Get() {
+					return
+				}
 				h := normalizeGitHubHost(host.Get())
 				tok := strings.TrimSpace(token.Get())
 				if tok == "" {
 					errText.Set(tr.GitPRNotSignedIn())
 					return
 				}
-				if _, err := workspace.ResolveGitHubAPIBase(h, apiBase.Get()); err != nil {
+				apiBaseVal := strings.TrimSpace(apiBase.Get())
+				if _, err := workspace.ResolveGitHubAPIBase(h, apiBaseVal); err != nil {
 					errText.Set(err.Error())
 					return
 				}
-				if err := w.saveGitHubPRToken(s, h, tok); err != nil {
-					errText.Set(err.Error())
-					return
-				}
-				w.storeSetting(w.githubPRAccount.Set(githubPRAccountPrefs{
-					Host:       h,
-					APIBaseURL: strings.TrimSpace(apiBase.Get()),
-					Login:      saved.Login,
-					ReadOnly:   readOnly.Get(),
-				}))
-				s.accountDialogOpen.Set(false)
-				s.errorMessage.Set("")
-				s.statusMessage.Set("")
-				s.triggerRefresh()
+				readOnlyVal := readOnly.Get()
+				savingToken.Set(true)
+				errText.Set("")
+				w.saveGitHubPRTokenAsync(s, h, tok, func(err error) {
+					savingToken.Set(false)
+					if err != nil {
+						errText.Set(err.Error())
+						return
+					}
+					w.storeSetting(w.githubPRAccount.Set(githubPRAccountPrefs{
+						Host:       h,
+						APIBaseURL: apiBaseVal,
+						Login:      saved.Login,
+						ReadOnly:   readOnlyVal,
+					}))
+					s.accountDialogOpen.Set(false)
+					s.errorMessage.Set("")
+					s.statusMessage.Set("")
+					s.triggerRefresh()
+				})
 			}
 			signOut := func() {
-				_ = w.saveGitHubPRToken(s, saved.Host, "")
-				w.storeSetting(w.githubPRAccount.Set(githubPRAccountPrefs{Host: normalizeGitHubHost(saved.Host)}))
-				s.signedIn.Set(false)
-				s.viewer.Set(workspace.GitHubViewer{})
-				s.pulls.Set(nil)
-				s.detail.Set(nil)
-				s.selectedNumber.Set(0)
-				s.accountDialogOpen.Set(false)
+				if savingToken.Get() {
+					return
+				}
+				savingToken.Set(true)
+				w.saveGitHubPRTokenAsync(s, saved.Host, "", func(error) {
+					savingToken.Set(false)
+					w.storeSetting(w.githubPRAccount.Set(githubPRAccountPrefs{Host: normalizeGitHubHost(saved.Host)}))
+					s.signedIn.Set(false)
+					s.viewer.Set(workspace.GitHubViewer{})
+					s.pulls.Set(nil)
+					s.detail.Set(nil)
+					s.selectedNumber.Set(0)
+					s.accountDialogOpen.Set(false)
+				})
 			}
 			return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
 				gitPatchField(tr.GitPRHost(), ui.Input{TestID: "git-pr.account.host", Label: tr.GitPRHost(), Value: host.Get, OnChange: host.Set, NoAutoCorrect: true}),
 				gitPatchField(tr.GitPRAPIEndpoint(), ui.Input{TestID: "git-pr.account.api-base", Label: tr.GitPRAPIEndpoint(), Value: apiBase.Get, OnChange: apiBase.Set, NoAutoCorrect: true}),
-				gitPatchField(tr.GitPRToken(), ui.Input{TestID: "git-pr.account.token", Label: tr.GitPRToken(), Masked: true, Value: token.Get, OnChange: token.Set, NoAutoCorrect: true}),
+				gitPatchField(tr.GitPRToken(), ui.Input{TestID: "git-pr.account.token", Label: tr.GitPRToken(), Masked: true, Value: token.Get, OnChange: func(v string) { tokenEdited.Set(true); token.Set(v) }, NoAutoCorrect: true}),
 				core.Text{Content: tr.GitPRTokenHint(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				ui.Checkbox{TestID: "git-pr.account.readonly", Text: tr.GitPRReadOnlyMode(), Checked: readOnly.Get, OnChange: readOnly.Set},
 				notice(cx, "git-pr.account.error", errText),
@@ -689,13 +721,13 @@ func (w *workbench) gitPRReviewDialog(cx *core.Scope, tree *projectTree, s *gitP
 			return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
 				ui.RadioGroup{Label: tr.GitPRReviewEvent(), Children: []core.Node{
 					ui.Radio{TestID: "git-pr.review.comment", Text: tr.GitPRReviewComment(),
-						Checked: func() bool { return event.Get() == workspace.GitHubReviewEventComment },
+						Checked:  func() bool { return event.Get() == workspace.GitHubReviewEventComment },
 						OnChange: func(bool) { event.Set(workspace.GitHubReviewEventComment) }},
 					ui.Radio{TestID: "git-pr.review.approve", Text: tr.GitPRReviewApprove(),
-						Checked: func() bool { return event.Get() == workspace.GitHubReviewEventApprove },
+						Checked:  func() bool { return event.Get() == workspace.GitHubReviewEventApprove },
 						OnChange: func(bool) { event.Set(workspace.GitHubReviewEventApprove) }},
 					ui.Radio{TestID: "git-pr.review.request-changes", Text: tr.GitPRReviewRequestChanges(),
-						Checked: func() bool { return event.Get() == workspace.GitHubReviewEventRequestChanges },
+						Checked:  func() bool { return event.Get() == workspace.GitHubReviewEventRequestChanges },
 						OnChange: func(bool) { event.Set(workspace.GitHubReviewEventRequestChanges) }},
 				}},
 				gitPatchField(tr.GitPRReviewBody(), ui.Input{TestID: "git-pr.review.body", Label: tr.GitPRReviewBody(),

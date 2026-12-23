@@ -142,11 +142,15 @@ func (w *workbench) rubySettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		return slices.Equal(a, b)
 	})
 	projectHints := core.NewSignal(cx, workspace.RubyProjectHints{})
+	var projectFolder *workspace.Folder
+	if tree := w.project.GetUntracked(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
+		projectFolder = tree.root
+	}
 	go func() {
 		candidates := workspace.DiscoverRubyInterpreters("")
 		var hints workspace.RubyProjectHints
-		if tree := w.project.GetUntracked(); tree != nil && tree.root != nil && tree.root.Path == d.projectRoot {
-			hints = tree.root.ReadRubyProjectHints()
+		if projectFolder != nil {
+			hints = projectFolder.ReadRubyProjectHints()
 		}
 		cx.Post(func() {
 			if w.settings != d {

@@ -25,6 +25,24 @@ const (
 	jupyterConvertToIpynbID = "jupyter.convertToIpynb"
 )
 
+func jupyterOutputsEqual(a, b []workspace.JupyterOutput) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].OutputType != b[i].OutputType || a[i].Name != b[i].Name || a[i].Text != b[i].Text ||
+			a[i].EName != b[i].EName || a[i].EValue != b[i].EValue || len(a[i].Data) != len(b[i].Data) {
+			return false
+		}
+		for k, v := range a[i].Data {
+			if b[i].Data[k] != v {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func isJupyterNotebookFile(path string) bool {
 	return strings.EqualFold(filepath.Ext(strings.TrimSpace(path)), ".ipynb")
 }
@@ -236,6 +254,8 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 			return
 		}
 		code := cell.Source + "\n" + workspace.JupyterInspectVariablesSnippet
+		extraPaths := w.effectivePythonExtraPaths(tree.root.Path)
+		notebookName := filepath.Base(b.path.Get())
 		go func() {
 			ctx, cancel := context.WithTimeout(tree.ctx, 30*time.Second)
 			defer cancel()
@@ -253,7 +273,7 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 			if shimErr == nil {
 				defer os.RemoveAll(shimDir)
 			}
-			extra := w.effectivePythonExtraPaths(tree.root.Path)
+			extra := extraPaths
 			var env []string
 			if shimErr == nil {
 				extra = append([]string{shimDir}, extra...)
@@ -288,7 +308,7 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 					continue
 				}
 				if fp, title, ok := workspace.ParsePlotMarkerLine(line); ok {
-					if fig, lErr := workspace.LoadPlotFigureFromFile(fp, title, filepath.Base(b.path.Get())); lErr == nil {
+					if fig, lErr := workspace.LoadPlotFigureFromFile(fp, title, notebookName); lErr == nil {
 						capturedPlots = append(capturedPlots, fig)
 					}
 					continue
@@ -365,9 +385,9 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 					ctx, cancel := context.WithTimeout(tree.ctx, 15*time.Second)
 					defer cancel()
 					_, err = client.SendDebugRequest(ctx, kernelID, 1, "initialize", map[string]any{
-						"clientID":       "nativeidea",
-						"adapterID":      "python",
-						"linesStartAt1":  true,
+						"clientID":        "nativeidea",
+						"adapterID":       "python",
+						"linesStartAt1":   true,
 						"columnsStartAt1": true,
 					})
 					if err == nil {
@@ -506,70 +526,51 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 			},
 		}
 
+		plotDecodeCache := newAsyncDecodedImageCache(cx)
+		cellTypes := core.NewMemoFunc(cx, func() []string {
+			cells := nbSignal.Get().Cells
+			types := make([]string, len(cells))
+			for i, c := range cells {
+				types[i] = c.CellType
+			}
+			return types
+		}, slices.Equal)
+
 		cellsView := core.Scroll{
 			TestID: "jupyter.cells",
 			Style:  fill,
 			Children: []core.Node{
 				core.Dynamic(func(cx *core.Scope) core.Node {
-					nb := nbSignal.Get()
-					sel := selectedCell.Get()
-					nodes := make([]core.Node, 0, len(nb.Cells))
-					for i, cell := range nb.Cells {
+					types := cellTypes.Get()
+					nodes := make([]core.Node, 0, len(types))
+					for i, cellType := range types {
 						idx := i
-						c := cell
-						isSelected := idx == sel
-						execBadge := "[ ]"
-						if c.CellType == "markdown" {
-							execBadge = "MD"
-						} else if c.ExecutionCount != nil {
-							execBadge = fmt.Sprintf("[%d]", *c.ExecutionCount)
-						}
-
-						var outputNodes []core.Node
-						for outIdx, out := range c.Outputs {
-							if out.Text != "" {
-								colorRole := "textMuted"
-								if out.Name == "stderr" {
-									colorRole = "danger"
-								}
-								outputNodes = append(outputNodes, core.Text{
-									TestID:    fmt.Sprintf("jupyter.cell.%d.output.%d", idx, outIdx),
-									Content:   strings.TrimRight(out.Text, "\n"),
-									Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
-									StyleFunc: ui.Colored(role(cx, colorRole)),
-								})
-							}
-							if plain, ok := out.Data["text/plain"]; ok && plain != "" {
-								outputNodes = append(outputNodes, core.Text{
-									Content: plain,
-									Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
-								})
-							}
-							if pngB64, ok := out.Data["image/png"]; ok && pngB64 != "" {
-								if fig, err := workspace.DecodeBase64PlotFigure(pngB64, "png", "Cell Plot", b.path.Get()); err == nil {
-									if im, dErr := viewer.DecodeImage(fig.Data, "cell.png"); dErr == nil {
-										outputNodes = append(outputNodes, im.View(fmt.Sprintf("jupyter.cell.%d.plot.%d", idx, outIdx), "Cell Plot", func() core.Style {
-											return core.Style{Width: core.Pt(260), Height: core.Pt(180)}
-										}, nil, nil))
-									}
-								}
-							}
-							if out.EName != "" {
-								outputNodes = append(outputNodes, core.Text{
-									Content:   fmt.Sprintf("%s: %s", out.EName, out.EValue),
-									Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
-									StyleFunc: ui.Colored(role(cx, "danger")),
-								})
-							}
-						}
+						ct := cellType
 
 						cellHeader := core.View{
 							Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 8), AlignItems: core.AlignCenter}),
 							Children: []core.Node{
-								core.Text{Content: execBadge, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-								core.Text{Content: strings.ToUpper(c.CellType), Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{
+									ContentFunc: func() string {
+										cells := nbSignal.Get().Cells
+										if idx >= len(cells) {
+											return ""
+										}
+										c := cells[idx]
+										if c.CellType == "markdown" {
+											return "MD"
+										}
+										if c.ExecutionCount != nil {
+											return fmt.Sprintf("[%d]", *c.ExecutionCount)
+										}
+										return "[ ]"
+									},
+									Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold},
+									StyleFunc: ui.Colored(role(cx, "textMuted")),
+								},
+								core.Text{Content: strings.ToUpper(ct), Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 								core.View{Style: fill},
-								core.Show{When: func() bool { return c.CellType == "code" }, Then: func(cx *core.Scope) core.Node {
+								core.Show{When: func() bool { return ct == "code" }, Then: func(cx *core.Scope) core.Node {
 									return core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
 										iconButton(cx, fmt.Sprintf("jupyter.cell.%d.run", idx), tr.JupyterRunCell, icons.Run, 20, func() { selectedCell.Set(idx); executeCell(idx) }),
 										iconButton(cx, fmt.Sprintf("jupyter.cell.%d.debug", idx), tr.JupyterDebugCell, icons.Debug, 20, func() { selectedCell.Set(idx); debugCell(idx) }),
@@ -609,32 +610,91 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 							},
 						}
 
-						cardChildren := []core.Node{cellHeader, cellSource}
-						if len(outputNodes) > 0 {
-							cardChildren = append(cardChildren, core.View{
+						cellOutputs := core.NewMemoFunc(cx, func() []workspace.JupyterOutput {
+							cells := nbSignal.Get().Cells
+							if idx >= len(cells) {
+								return nil
+							}
+							return cells[idx].Outputs
+						}, jupyterOutputsEqual)
+
+						outputsView := core.Dynamic(func(cx *core.Scope) core.Node {
+							outs := cellOutputs.Get()
+							if len(outs) == 0 {
+								return core.Group{}
+							}
+							outputNodes := make([]core.Node, 0, len(outs))
+							nbPath := b.path.GetUntracked()
+							for outIdx, out := range outs {
+								if out.Text != "" {
+									colorRole := "textMuted"
+									if out.Name == "stderr" {
+										colorRole = "danger"
+									}
+									outputNodes = append(outputNodes, core.Text{
+										TestID:    fmt.Sprintf("jupyter.cell.%d.output.%d", idx, outIdx),
+										Content:   strings.TrimRight(out.Text, "\n"),
+										Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
+										StyleFunc: ui.Colored(role(cx, colorRole)),
+									})
+								}
+								if plain, ok := out.Data["text/plain"]; ok && plain != "" {
+									outputNodes = append(outputNodes, core.Text{
+										Content: plain,
+										Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
+									})
+								}
+								if pngB64, ok := out.Data["image/png"]; ok && pngB64 != "" {
+									rawB64 := pngB64
+									srcPath := nbPath
+									key := hashDecodedImageKey("nb-png", []byte(rawB64))
+									if im, dErr, ready := plotDecodeCache.get(key, func() (*viewer.Image, error) {
+										fig, err := workspace.DecodeBase64PlotFigure(rawB64, "png", "Cell Plot", srcPath)
+										if err != nil {
+											return nil, err
+										}
+										return viewer.DecodeImage(fig.Data, "cell.png")
+									}); ready && dErr == nil && im != nil {
+										outputNodes = append(outputNodes, im.View(fmt.Sprintf("jupyter.cell.%d.plot.%d", idx, outIdx), "Cell Plot", func() core.Style {
+											return core.Style{Width: core.Pt(260), Height: core.Pt(180)}
+										}, nil, nil))
+									}
+								}
+								if out.EName != "" {
+									outputNodes = append(outputNodes, core.Text{
+										Content:   fmt.Sprintf("%s: %s", out.EName, out.EValue),
+										Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
+										StyleFunc: ui.Colored(role(cx, "danger")),
+									})
+								}
+							}
+							if len(outputNodes) == 0 {
+								return core.Group{}
+							}
+							return core.View{
 								Style: core.Style{Gap: 4, Padding: core.Symmetric(4, 6), CornerRadius: 4},
 								StyleFunc: func() core.Style {
 									return core.Style{Background: role(cx, "raised")()}
 								},
 								Children: outputNodes,
-							})
-						}
+							}
+						})
 
 						nodes = append(nodes, base.Button{
-							TestID:   fmt.Sprintf("jupyter.cell.%d", idx),
-							Label:    fmt.Sprintf("Cell %d (%s)", idx+1, c.CellType),
-							NoFocus:  true,
-							OnPress:  func(core.PressEvent) { selectedCell.Set(idx) },
-							Style:    core.Style{Padding: core.All(8), Gap: 6, CornerRadius: 6, BorderWidth: 1, AlignSelf: core.AlignStretch, AlignItems: core.AlignStretch},
+							TestID:  fmt.Sprintf("jupyter.cell.%d", idx),
+							Label:   fmt.Sprintf("Cell %d (%s)", idx+1, ct),
+							NoFocus: true,
+							OnPress: func(core.PressEvent) { selectedCell.Set(idx) },
+							Style:   core.Style{Padding: core.All(8), Gap: 6, CornerRadius: 6, BorderWidth: 1, AlignSelf: core.AlignStretch, AlignItems: core.AlignStretch},
 							StyleFunc: func() core.Style {
 								p := cx.Palette()
 								border := role(cx, "line")()
-								if isSelected {
+								if selectedCell.Get() == idx {
 									border = p.Accent
 								}
 								return core.Style{Background: p.Surface, BorderColor: border}
 							},
-							Children: cardChildren,
+							Children: []core.Node{cellHeader, cellSource, outputsView},
 						})
 					}
 					if len(nodes) == 0 {

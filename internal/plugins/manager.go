@@ -51,6 +51,23 @@ type RevokedEvent struct {
 	Reason   string
 }
 
+type offEngineCtxKey struct{}
+
+// WithOffEngine marks ctx as running off the NSGo engine goroutine so Manager
+// marshals native extension lifecycle calls (Initialize, Activate, Deactivate,
+// Close) onto ManagerOptions.RunOnEngine while keeping disk I/O, verification,
+// and dynamic library loading on the caller's background goroutine.
+func WithOffEngine(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, offEngineCtxKey{}, true)
+}
+
+func isOffEngine(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(offEngineCtxKey{}) != nil
+}
+
 // ManagerOptions configures a plugin Manager.
 type ManagerOptions struct {
 	RootDir    string
@@ -59,6 +76,7 @@ type ManagerOptions struct {
 	Policy     TrustPolicy
 	HTTPClient *http.Client
 
+	RunOnEngine       func(ctx context.Context, fn func() error) error
 	OnChange          func()
 	OnRollback        func(RollbackEvent)
 	OnRestartRequired func(pluginID string, reason string)
@@ -96,10 +114,18 @@ type Manager struct {
 	projectTrust  bool
 	restartReq    bool
 
+	runOnEngine       func(ctx context.Context, fn func() error) error
 	onChange          func()
 	onRollback        func(RollbackEvent)
 	onRestartRequired func(pluginID string, reason string)
 	onRevoked         func(RevokedEvent)
+}
+
+func (m *Manager) invokeOnEngine(ctx context.Context, fn func() error) error {
+	if isOffEngine(ctx) && m.runOnEngine != nil {
+		return m.runOnEngine(ctx, fn)
+	}
+	return fn()
 }
 
 func (m *Manager) lockPluginOp(pluginID string) func() {
@@ -138,6 +164,7 @@ func NewManager(opts ManagerOptions) *Manager {
 		marketplace:       NewMarketplaceClient(cacheDir, opts.HTTPClient),
 		state:             RegistryState{SchemaVersion: 1, Plugins: make(map[string]PluginState)},
 		plugins:           make(map[string]*managedPlugin),
+		runOnEngine:       opts.RunOnEngine,
 		onChange:          opts.OnChange,
 		onRollback:        opts.OnRollback,
 		onRestartRequired: opts.OnRestartRequired,
@@ -1085,7 +1112,7 @@ func (m *Manager) SyncProjectPlugins(ctx context.Context, projectRoot string, tr
 		delete(m.plugins, id)
 		m.mu.Unlock()
 		if ext != nil {
-			_ = ext.Deactivate()
+			_ = m.invokeOnEngine(ctx, ext.Deactivate)
 		}
 	}
 
@@ -1207,7 +1234,7 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 	if mp.loaded && mp.ext != nil && mp.ext.Status().State == nativeext.StateDeactivated {
 		ext := mp.ext
 		m.mu.Unlock()
-		if err := ext.Activate(); err != nil {
+		if err := m.invokeOnEngine(ctx, ext.Activate); err != nil {
 			return err
 		}
 		m.mu.Lock()
@@ -1285,13 +1312,18 @@ func (m *Manager) loadInitActivate(ctx context.Context, stageDir string, dual *D
 		"version":   dual.Plugin.Version,
 		"stage_dir": stageDir,
 	})
-	if err := ext.Initialize(cfg); err != nil {
-		_ = ext.Close()
-		return nil, fmt.Errorf("initialize %s: %w", dual.Plugin.ID, err)
-	}
-	if err := ext.Activate(); err != nil {
-		_ = ext.Close()
-		return nil, fmt.Errorf("activate %s: %w", dual.Plugin.ID, err)
+	if err := m.invokeOnEngine(ctx, func() error {
+		if err := ext.Initialize(cfg); err != nil {
+			_ = ext.Close()
+			return fmt.Errorf("initialize %s: %w", dual.Plugin.ID, err)
+		}
+		if err := ext.Activate(); err != nil {
+			_ = ext.Close()
+			return fmt.Errorf("activate %s: %w", dual.Plugin.ID, err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return ext, nil
 }

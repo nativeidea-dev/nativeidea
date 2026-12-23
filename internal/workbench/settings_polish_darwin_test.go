@@ -10,6 +10,7 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/apple"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -126,7 +127,7 @@ func captureWindowWithAllVisiblePopupsPNG(t *testing.T, winTitle, outPath string
 		t.Fatal(err)
 	}
 	ch := make(chan bool, 1)
-	block := objc.NewBlock(func(objc.Block) {
+	apple.OnMain(func() {
 		app := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
 		all := app.Send(sel("windows"))
 		n := objc.Send[uint](all, sel("count"))
@@ -199,9 +200,7 @@ func captureWindowWithAllVisiblePopupsPNG(t *testing.T, winTitle, outPath string
 		nsPath := objc.ID(objc.GetClass("NSString")).Send(sel("stringWithUTF8String:"), outPath)
 		ch <- objc.Send[bool](pngData, sel("writeToFile:atomically:"), nsPath, true)
 	})
-	objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
 	ok := <-ch
-	block.Release()
 	if !ok {
 		t.Fatalf("failed to capture composite PNG for window %q", winTitle)
 	}

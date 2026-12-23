@@ -34,10 +34,15 @@ func (w *workbench) terminalFindBar(cx *core.Scope, tab *terminalTab, query *cor
 		field.Focus()
 	}
 	focused := core.NewSignal(cx, false)
+	composing := core.NewSignal(cx, false)
 	cx.Effect(func() {
 		if focused.Get() {
 			keys := core.KeyOptions{When: core.KeyAlways}
-			cx.OnKeyWith("escape", keys, close)
+			cx.OnKeyWith("escape", keys, func() {
+				if !composing.Get() {
+					close()
+				}
+			})
 			cx.OnKeyWith("alt+c", keys, func() { toggleOpt(func(o *terminal.SearchOptions) { o.CaseSensitive = !o.CaseSensitive }) })
 			cx.OnKeyWith("alt+w", keys, func() { toggleOpt(func(o *terminal.SearchOptions) { o.WholeWord = !o.WholeWord }) })
 			cx.OnKeyWith("alt+x", keys, func() { toggleOpt(func(o *terminal.SearchOptions) { o.Regex = !o.Regex }) })
@@ -76,9 +81,18 @@ func (w *workbench) terminalFindBar(cx *core.Scope, tab *terminalTab, query *cor
 		},
 		Children: []core.Node{
 			core.Input{TestID: "terminal.find.query", Ref: field, LabelFunc: tr.TerminalFind, PlaceholderFunc: tr.TerminalFind,
-				Value: query.Get, OnChange: query.Set, NoAutoCorrect: true, OnSubmit: func(string) { move(core.KeyHeld(cx, "shift")) },
-				Style:     fill.Merge(core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 4)}),
-				StyleFunc: func() core.Style { return w.textStyle(bodySize).Merge(core.Style{Color: cx.Palette().Text, PlaceholderColor: role(cx, "faint")()}) }},
+				Value: query.Get, OnChange: query.Set, NoAutoCorrect: true,
+				OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
+				OnBlur:              func() { composing.Set(false) },
+				OnSubmit: func(string) {
+					if !composing.Get() {
+						move(core.KeyHeld(cx, "shift"))
+					}
+				},
+				Style: fill.Merge(core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 4)}),
+				StyleFunc: func() core.Style {
+					return w.textStyle(bodySize).Merge(core.Style{Color: cx.Palette().Text, PlaceholderColor: role(cx, "faint")()})
+				}},
 			optButton("terminal.find.case", tr.MatchCase, icons.MatchCase, func(o *terminal.SearchOptions) *bool { return &o.CaseSensitive }),
 			optButton("terminal.find.words", tr.WholeWords, icons.WholeWord, func(o *terminal.SearchOptions) *bool { return &o.WholeWord }),
 			optButton("terminal.find.regex", tr.RegularExpression, icons.Regex, func(o *terminal.SearchOptions) *bool { return &o.Regex }),

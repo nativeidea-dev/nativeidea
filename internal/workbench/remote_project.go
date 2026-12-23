@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
+
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -138,7 +140,7 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 		return
 	}
 	preferences = normalizeRemoteDevelopmentPreferences(preferences, w.sshConfigurations.Get())
-	var profile workspace.SSHProfileCredential
+	var sshConfig workspace.SSHConfiguration
 	var localFolder *workspace.Folder
 	var containerFolder, containerCanonical, cliPath, dockerPath, wslLauncher string
 	if preferences.HostKind == remoteDevelopmentDevContainer {
@@ -189,7 +191,7 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 		}
 	} else {
 		var err error
-		profile, err = w.remoteDevelopmentCredential(preferences)
+		sshConfig, err = w.remoteDevelopmentSSHConfig(preferences)
 		if err != nil {
 			w.folderError.Set(err.Error())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
@@ -234,7 +236,9 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 	w.remoteConnectCancel = cancel
 	w.openingRecentProject.Set("remote:" + preferences.ProjectPath)
 	w.folderError.Set("")
+	secrets := w.cx.Secrets()
 	go func() {
+		var profile workspace.SSHProfileCredential
 		var server remoteProjectService
 		var project remoteserver.ProjectInfo
 		var identity, trustPath string
@@ -288,6 +292,13 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 			identity = remoteWSLIdentity(preferences.WSLDistro, project.Path)
 			trustPath = identity
 		} else {
+			var err error
+			profile, err = resolveSSHProfileCredential(secrets, sshConfig)
+			if err != nil {
+				cancel()
+				w.finishRemoteProjectConnect(request, err, preferences, reconnect)
+				return
+			}
 			remoteServer, err := workspace.ConnectRemoteGoServer(ctx, profile)
 			if err != nil {
 				cancel()
@@ -477,29 +488,40 @@ func (w *workbench) cancelRemoteProjectConnect() {
 	}
 }
 
-func (w *workbench) remoteDevelopmentCredential(preferences remoteDevelopmentPreferences) (workspace.SSHProfileCredential, error) {
+func (w *workbench) remoteDevelopmentSSHConfig(preferences remoteDevelopmentPreferences) (workspace.SSHConfiguration, error) {
 	tr := locales.For(w.cx)
 	if preferences.SSHConfigurationID == "" {
-		return workspace.SSHProfileCredential{}, errors.New(tr.SettingsRemoteNoSSHConfigurations())
+		return workspace.SSHConfiguration{}, errors.New(tr.SettingsRemoteNoSSHConfigurations())
 	}
 	for _, configuration := range workspace.NormalizeSSHConfigurations(w.sshConfigurations.Get()) {
-		if configuration.ID != preferences.SSHConfigurationID {
-			continue
+		if configuration.ID == preferences.SSHConfigurationID {
+			return configuration, nil
 		}
-		secret := ""
-		if configuration.Auth != workspace.SSHAuthenticationOpenSSH {
-			stored, found, err := w.cx.Secrets().Get(sshSecretAccount(configuration.ID, configuration.Auth))
-			if err != nil {
-				return workspace.SSHProfileCredential{}, err
-			}
-			if !found {
-				return workspace.SSHProfileCredential{}, fmt.Errorf("SSH profile %q has no saved credential", sshConfigurationName(configuration))
-			}
-			secret = stored
-		}
-		return workspace.SSHProfileCredential{Configuration: configuration, Secret: secret}, nil
 	}
-	return workspace.SSHProfileCredential{}, fmt.Errorf("SSH profile %q is no longer configured", preferences.SSHConfigurationID)
+	return workspace.SSHConfiguration{}, fmt.Errorf("SSH profile %q is no longer configured", preferences.SSHConfigurationID)
+}
+
+func resolveSSHProfileCredential(secrets core.Secrets, configuration workspace.SSHConfiguration) (workspace.SSHProfileCredential, error) {
+	secret := ""
+	if configuration.Auth != workspace.SSHAuthenticationOpenSSH {
+		stored, found, err := secrets.Get(sshSecretAccount(configuration.ID, configuration.Auth))
+		if err != nil {
+			return workspace.SSHProfileCredential{}, err
+		}
+		if !found {
+			return workspace.SSHProfileCredential{}, fmt.Errorf("SSH profile %q has no saved credential", sshConfigurationName(configuration))
+		}
+		secret = stored
+	}
+	return workspace.SSHProfileCredential{Configuration: configuration, Secret: secret}, nil
+}
+
+func (w *workbench) remoteDevelopmentCredential(preferences remoteDevelopmentPreferences) (workspace.SSHProfileCredential, error) {
+	configuration, err := w.remoteDevelopmentSSHConfig(preferences)
+	if err != nil {
+		return workspace.SSHProfileCredential{}, err
+	}
+	return resolveSSHProfileCredential(w.cx.Secrets(), configuration)
 }
 
 func (w *workbench) finishRemoteProjectConnect(request uint64, err error, preferences remoteDevelopmentPreferences, reconnect bool) {

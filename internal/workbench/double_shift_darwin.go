@@ -1,9 +1,12 @@
+//go:build darwin && !ios
+
 package workbench
 
 import (
 	"time"
 
 	"github.com/ebitengine/purego/objc"
+	"github.com/nsgo-dev/nsgo/apple"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -11,19 +14,20 @@ import (
 // local monitor sees modifier-only gestures in that field and leaves all
 // events available to the native input control and NSGo.
 func observeNativeModifierTaps(cx *core.Scope, activate func(key, title string)) bool {
-	eventClass := objc.ID(objc.GetClass("NSEvent"))
-	if cx.Env().OS() != core.OSMacOS || eventClass == 0 {
+	if cx.Env().OS() != core.OSMacOS {
+		return false
+	}
+	var eventClass objc.ID
+	apple.WithAutoreleasePool(func() {
+		eventClass = objc.ID(objc.GetClass("NSEvent"))
+	})
+	if eventClass == 0 {
 		return false
 	}
 	ctx := cx.Context()
 	sel := objc.RegisterName
-	onMain := func(fn func()) {
-		task := objc.NewBlock(func(objc.Block) { fn() })
-		objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), task)
-		task.Release()
-	}
 	var monitor objc.ID
-	onMain(func() {
+	apple.OnMain(func() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -43,7 +47,7 @@ func observeNativeModifierTaps(cx *core.Scope, activate func(key, title string))
 			shift.interrupt(now, typing)
 			control.interrupt(now, typing)
 		}
-		handler := objc.NewBlock(func(_ objc.Block, event objc.ID) objc.ID {
+		handler := apple.NewBlock(func(_ objc.Block, event objc.ID) objc.ID {
 			window := event.Send(sel("window"))
 			if window != previousWindow {
 				reset(time.Now(), false)
@@ -90,7 +94,7 @@ func observeNativeModifierTaps(cx *core.Scope, activate func(key, title string))
 		handler.Release()
 	})
 	cx.Cleanup(func() {
-		onMain(func() {
+		apple.OnMain(func() {
 			if monitor != 0 {
 				eventClass.Send(sel("removeMonitor:"), monitor)
 				monitor.Send(sel("release"))
