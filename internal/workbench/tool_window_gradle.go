@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -280,11 +281,7 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 						if model != nil {
 							for _, sub := range model.Subprojects {
 								if sub.Name == subName {
-									bf := "build.gradle"
-									if strings.HasSuffix(rootBuildFile, ".kts") {
-										bf = "build.gradle.kts"
-									}
-									subBuildFile = filepath.ToSlash(filepath.Join(sub.Path, bf))
+									subBuildFile = resolveGradleSubprojectBuildFile(tree.root.Path, sub.Path, rootBuildFile)
 									break
 								}
 							}
@@ -348,7 +345,7 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 						}
 					}
 					if len(menuItems) > 0 {
-						showPopupMenu(rowCx, menuItems, event.PagePosition, nil)
+						showPopupMenu(cx, menuItems, event.PagePosition, nil)
 					}
 				},
 				Children: []core.Node{
@@ -400,4 +397,18 @@ func gradleNodeIcon(id string) icons.Name {
 	default:
 		return icons.Folder
 	}
+}
+
+func resolveGradleSubprojectBuildFile(rootPath, subPath, rootBuildFile string) string {
+	candidates := []string{"build.gradle.kts", "build.gradle"}
+	if !strings.HasSuffix(strings.ToLower(rootBuildFile), ".kts") {
+		candidates = []string{"build.gradle", "build.gradle.kts"}
+	}
+	for _, name := range candidates {
+		rel := filepath.ToSlash(filepath.Join(subPath, name))
+		if info, err := os.Stat(filepath.Join(rootPath, filepath.FromSlash(rel))); err == nil && !info.IsDir() {
+			return rel
+		}
+	}
+	return filepath.ToSlash(filepath.Join(subPath, candidates[0]))
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -29,6 +30,12 @@ const (
 	DependencySourceMavenPOM     DependencyResolutionSource = "maven-pom"
 	DependencySourceGradleCLI    DependencyResolutionSource = "gradle-cli"
 	DependencySourceGradleScript DependencyResolutionSource = "gradle-script"
+)
+
+const (
+	defaultDependencyCLITimeout = 3 * time.Minute
+	maxDependencyCLIOutputBytes = 32 << 20 // 32 MiB stdout cap
+	maxDependencyCLIErrBytes    = 64 << 10 // 64 KiB stderr summary cap
 )
 
 // DependencyNode represents one edge/occurrence in a module's dependency tree.
@@ -180,6 +187,10 @@ type AnalyzeDependenciesOptions struct {
 	OutputEncoding  string
 	SkipCLI         bool
 	LinkedMavenPOMs []string
+	// CLITimeout overrides the default CLI timeout when > 0.
+	CLITimeout time.Duration
+	// MaxCLIOutputBytes overrides the default stdout capture limit when > 0.
+	MaxCLIOutputBytes int
 }
 
 // Node finds a dependency node by its ID.
@@ -339,15 +350,42 @@ func (f *Folder) AnalyzeDependencies(ctx context.Context, opts AnalyzeDependenci
 	}
 }
 
+// readJavaVersionFromReleaseOnly reads JAVA_VERSION purely from the JDK's release
+// file without executing `java -version`, keeping Restricted Mode and SkipCLI
+// strictly free of external subprocesses.
+func readJavaVersionFromReleaseOnly(home string) string {
+	home = strings.TrimSpace(home)
+	if home == "" || strings.ContainsRune(home, 0) {
+		return ""
+	}
+	expanded, err := expandJavaHomePath(home)
+	if err != nil {
+		return ""
+	}
+	home = filepath.Clean(expanded)
+	if version, _ := readJavaReleaseFile(filepath.Join(home, "release")); version != "" {
+		return version
+	}
+	if version, _ := readJavaReleaseFile(filepath.Join(home, "Contents", "Home", "release")); version != "" {
+		return version
+	}
+	return ""
+}
+
 func (f *Folder) analyzeMavenDependencies(ctx context.Context, opts AnalyzeDependenciesOptions) (*DependencyAnalysisResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
+	trustErr := f.RequireTrust()
 	jdkVersion := ""
 	if opts.JDKHome != "" {
-		if sdk, err := ValidateJavaSDK(opts.JDKHome); err == nil {
-			jdkVersion = sdk.Version
+		if !opts.SkipCLI && trustErr == nil {
+			if sdk, err := ValidateJavaSDK(opts.JDKHome); err == nil {
+				jdkVersion = sdk.Version
+			}
+		} else {
+			jdkVersion = readJavaVersionFromReleaseOnly(opts.JDKHome)
 		}
 	}
 	actCtx := DefaultMavenProfileActivationContext(f.Path, jdkVersion, opts.MavenSettings.ActiveProfiles)
@@ -355,7 +393,7 @@ func (f *Folder) analyzeMavenDependencies(ctx context.Context, opts AnalyzeDepen
 
 	var fallbackReason string
 	if !opts.SkipCLI {
-		if trustErr := f.RequireTrust(); trustErr != nil {
+		if trustErr != nil {
 			fallbackReason = trustErr.Error()
 		} else {
 			res, cliErr := f.analyzeMavenViaCLI(ctx, opts, model)
@@ -373,13 +411,58 @@ func (f *Folder) analyzeMavenDependencies(ctx context.Context, opts AnalyzeDepen
 		}
 	}
 
-	if modelErr != nil {
+	var linked []*MavenProjectModel
+	rootPOM := filepath.Clean(filepath.Join(f.Path, "pom.xml"))
+	for _, pomPath := range opts.LinkedMavenPOMs {
+		clean := filepath.Clean(strings.TrimSpace(pomPath))
+		if clean == "" || clean == rootPOM {
+			continue
+		}
+		extCtx := DefaultMavenProfileActivationContext(filepath.Dir(clean), jdkVersion, opts.MavenSettings.ActiveProfiles)
+		if extModel, extErr := InspectMavenPOMFile(clean, extCtx, opts.MavenSettings); extErr == nil && extModel != nil {
+			linked = append(linked, extModel)
+		}
+	}
+
+	if modelErr != nil && len(linked) == 0 {
 		return nil, modelErr
 	}
-	res := f.buildMavenPOMFallback(model, fallbackReason)
+	res := f.buildMavenPOMFallback(model, linked, fallbackReason)
 	f.enrichBuildFileLines(res)
 	finalizeDependencyAnalysis(res)
 	return res, nil
+}
+
+func dependencyCLICaps(opts AnalyzeDependenciesOptions) (time.Duration, int) {
+	timeout := opts.CLITimeout
+	if timeout <= 0 {
+		timeout = defaultDependencyCLITimeout
+	}
+	limit := opts.MaxCLIOutputBytes
+	if limit <= 0 {
+		limit = maxDependencyCLIOutputBytes
+	}
+	return timeout, limit
+}
+
+func withDependencyCLITimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= timeout {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func summarizeStderr(stderr string) string {
+	for _, raw := range strings.Split(stripANSI(stderr), "\n") {
+		line := strings.TrimSpace(raw)
+		if line != "" {
+			if len(line) > 200 {
+				return line[:200] + "…"
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 func (f *Folder) analyzeMavenViaCLI(ctx context.Context, opts AnalyzeDependenciesOptions, model *MavenProjectModel) (*DependencyAnalysisResult, error) {
@@ -390,24 +473,59 @@ func (f *Folder) analyzeMavenViaCLI(ctx context.Context, opts AnalyzeDependencie
 		return nil, err
 	}
 
+	timeout, maxOut := dependencyCLICaps(opts)
+	cliCtx, cliCancel := withDependencyCLITimeout(ctx, timeout)
+	defer cliCancel()
+
 	settings := opts.MavenSettings
+	// Force single-threaded reactor so `[INFO]` dependency tree output never interleaves across modules.
+	settings.Threads = ""
 	if strings.TrimSpace(settings.RunnerJRE) == "" && strings.TrimSpace(opts.JDKHome) != "" {
 		settings.RunnerJRE = opts.JDKHome
 	}
-	var out strings.Builder
+
+	var stdoutBuf, stderrBuf strings.Builder
+	outputExceeded := false
 	args := []string{"dependency:tree", "-Dverbose", "-B"}
-	err := f.RunMaven(ctx, settings, "mvn", args, ".", nil, opts.OutputEncoding, func(ev GoEvent) {
-		if ev.Action == "output" {
-			out.WriteString(ev.Output)
+	err := f.RunMaven(cliCtx, settings, "mvn", args, ".", nil, opts.OutputEncoding, func(ev GoEvent) {
+		if ev.Action != "output" || ev.Output == "" {
+			return
 		}
+		if ev.Stream == GoStderr {
+			if stderrBuf.Len() < maxDependencyCLIErrBytes {
+				remain := maxDependencyCLIErrBytes - stderrBuf.Len()
+				chunk := ev.Output
+				if len(chunk) > remain {
+					chunk = chunk[:remain]
+				}
+				stderrBuf.WriteString(chunk)
+			}
+			return
+		}
+		if stdoutBuf.Len()+len(ev.Output) > maxOut {
+			if !outputExceeded {
+				outputExceeded = true
+				cliCancel()
+			}
+			return
+		}
+		stdoutBuf.WriteString(ev.Output)
 	})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	output := out.String()
-	parsed := ParseMavenDependencyTreeOutput(output, model)
+	if outputExceeded {
+		return nil, fmt.Errorf("maven dependency:tree output exceeded %d byte limit", maxOut)
+	}
+	if errors.Is(cliCtx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("maven dependency:tree timed out after %s", timeout)
+	}
+	parsed := ParseMavenDependencyTreeOutput(stdoutBuf.String(), model)
 	if len(parsed.Modules) == 0 {
 		if err != nil {
+			if detail := summarizeStderr(stderrBuf.String()); detail != "" {
+				return nil, fmt.Errorf("%w: %s", err, detail)
+			}
 			return nil, err
 		}
 		return nil, errors.New("maven dependency:tree returned no dependency graph")
@@ -460,6 +578,10 @@ func (f *Folder) analyzeGradleViaCLI(ctx context.Context, opts AnalyzeDependenci
 		return nil, err
 	}
 
+	timeout, maxOut := dependencyCLICaps(opts)
+	cliCtx, cliCancel := withDependencyCLITimeout(ctx, timeout)
+	defer cliCancel()
+
 	settings := opts.GradleSettings
 	if strings.TrimSpace(settings.JVM) == "" && strings.TrimSpace(opts.JDKHome) != "" {
 		settings.JVM = opts.JDKHome
@@ -467,7 +589,7 @@ func (f *Folder) analyzeGradleViaCLI(ctx context.Context, opts AnalyzeDependenci
 	tasks := []string{"dependencies"}
 	if model != nil {
 		for _, sub := range model.Subprojects {
-			name := strings.TrimSpace(sub.Name)
+			name := strings.TrimRight(strings.TrimSpace(sub.Name), ":")
 			if name == "" {
 				continue
 			}
@@ -478,18 +600,47 @@ func (f *Folder) analyzeGradleViaCLI(ctx context.Context, opts AnalyzeDependenci
 		}
 	}
 	args := append(tasks, "--console=plain")
-	var out strings.Builder
-	err := f.RunGradle(ctx, settings, "gradle", args, ".", nil, opts.OutputEncoding, func(ev GoEvent) {
-		if ev.Action == "output" {
-			out.WriteString(ev.Output)
+	var stdoutBuf, stderrBuf strings.Builder
+	outputExceeded := false
+	err := f.RunGradle(cliCtx, settings, "gradle", args, ".", nil, opts.OutputEncoding, func(ev GoEvent) {
+		if ev.Action != "output" || ev.Output == "" {
+			return
 		}
+		if ev.Stream == GoStderr {
+			if stderrBuf.Len() < maxDependencyCLIErrBytes {
+				remain := maxDependencyCLIErrBytes - stderrBuf.Len()
+				chunk := ev.Output
+				if len(chunk) > remain {
+					chunk = chunk[:remain]
+				}
+				stderrBuf.WriteString(chunk)
+			}
+			return
+		}
+		if stdoutBuf.Len()+len(ev.Output) > maxOut {
+			if !outputExceeded {
+				outputExceeded = true
+				cliCancel()
+			}
+			return
+		}
+		stdoutBuf.WriteString(ev.Output)
 	})
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	parsed := ParseGradleDependenciesOutput(out.String(), model)
+	if outputExceeded {
+		return nil, fmt.Errorf("gradle dependencies output exceeded %d byte limit", maxOut)
+	}
+	if errors.Is(cliCtx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("gradle dependencies timed out after %s", timeout)
+	}
+	parsed := ParseGradleDependenciesOutput(stdoutBuf.String(), model)
 	if len(parsed.Modules) == 0 {
 		if err != nil {
+			if detail := summarizeStderr(stderrBuf.String()); detail != "" {
+				return nil, fmt.Errorf("%w: %s", err, detail)
+			}
 			return nil, err
 		}
 		return nil, errors.New("gradle dependencies returned no dependency graph")
@@ -499,16 +650,23 @@ func (f *Folder) analyzeGradleViaCLI(ctx context.Context, opts AnalyzeDependenci
 }
 
 var (
-	depAnsiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-	mavenTreeHeaderRegex = regexp.MustCompile(`---\s+[^:]*dependency[^:]*:[^:]+:tree\b.*@\s+(.+?)\s+---`)
-	gradleTaskHeaderRe   = regexp.MustCompile(`^>\s+Task\s+(:?[^:\s]+(?::[^:\s]+)*):dependencies\b|^>\s+Task\s+:dependencies\b`)
-	gradleProjectHdrRe   = regexp.MustCompile(`^(?:Root project|Project)\s+'([^']+)'`)
-	gradleConfigHdrRe    = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_.-]*)(?:\s+-\s+(.*))?$`)
-	gradleMapDepPattern  = regexp.MustCompile(`(?m)^[ \t]*(implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly|testCompileOnly|annotationProcessor|kapt|ksp|providedCompile|providedRuntime)\b[^\r\n]*\bgroup[ \t]*[:=][ \t]*["']([^"']+)["'][^\r\n]*\bname[ \t]*[:=][ \t]*["']([^"']+)["'](?:[^\r\n]*\bversion[ \t]*[:=][ \t]*["']([^"']+)["'])?`)
+	depAnsiEscapePattern   = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	mavenTreeHeaderRegex   = regexp.MustCompile(`---\s+[^:]*dependency[^:]*:[^:]+:tree\b.*@\s+(.+?)\s+---`)
+	gradleTaskHeaderRe     = regexp.MustCompile(`^>\s+Task\s+(:?[^:\s]+(?::[^:\s]+)*):dependencies\b|^>\s+Task\s+:dependencies\b`)
+	gradleRootProjectHdrRe = regexp.MustCompile(`^Root project\s+'([^']*)'`)
+	gradleSubprojectHdrRe  = regexp.MustCompile(`^Project\s+'([^']+)'`)
+	gradleConfigHdrRe      = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_.-]*)(?:\s+-\s+(.*))?$`)
+	gradleMapDepPattern    = regexp.MustCompile(`(?m)^[ \t]*(implementation|api|compileOnly|runtimeOnly|testImplementation|testRuntimeOnly|testCompileOnly|annotationProcessor|kapt|ksp|providedCompile|providedRuntime)\b[^\r\n]*\bgroup[ \t]*[:=][ \t]*["']([^"']+)["'][^\r\n]*\bname[ \t]*[:=][ \t]*["']([^"']+)["'](?:[^\r\n]*\bversion[ \t]*[:=][ \t]*["']([^"']+)["'])?`)
+	validDepCoordPartRe    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 func stripANSI(s string) string {
 	return depAnsiEscapePattern.ReplaceAllString(s, "")
+}
+
+// ValidateDependencyCoordinatePart reports whether part is a safe Maven/Gradle groupId or artifactId token.
+func ValidateDependencyCoordinatePart(part string) bool {
+	return validDepCoordPartRe.MatchString(part)
 }
 
 // NormalizeDependencyScope maps Maven scopes and Gradle configurations to unified scope buckets.
@@ -549,7 +707,6 @@ func ParseMavenDependencyTreeOutput(output string, model *MavenProjectModel) *De
 		GeneratedAt: time.Now(),
 	}
 
-	// Build a lookup from module artifactId/name to known MavenModule metadata.
 	type mavenModInfo struct {
 		id, name, path, buildFile string
 	}
@@ -589,9 +746,9 @@ func ParseMavenDependencyTreeOutput(output string, model *MavenProjectModel) *De
 		walk(model.Modules)
 	}
 
-	var currentModIdx = -1
-	var pendingHeaderName string
-	var stack []string // stack[depth] = nodeID
+	currentModIdx := -1
+	pendingHeaderName := ""
+	var stack []string
 	nodeSeq := 0
 
 	ensureModule := func(modCoord, headerName string) int {
@@ -645,7 +802,6 @@ func ParseMavenDependencyTreeOutput(output string, model *MavenProjectModel) *De
 		if trimmed == "" {
 			continue
 		}
-		// Strip standard Maven log prefix "[INFO] "
 		body := line
 		if idx := strings.Index(line, "[INFO]"); idx >= 0 {
 			body = line[idx+len("[INFO]"):]
@@ -663,7 +819,6 @@ func ParseMavenDependencyTreeOutput(output string, model *MavenProjectModel) *De
 			continue
 		}
 
-		// Tree branch line?
 		depth, payload, isBranch := parseMavenTreeLinePrefix(body)
 		if isBranch {
 			if currentModIdx < 0 {
@@ -702,7 +857,6 @@ func ParseMavenDependencyTreeOutput(output string, model *MavenProjectModel) *De
 			continue
 		}
 
-		// Check if line is a module root coordinate: group:artifact:packaging:version
 		cleanBody := strings.TrimSpace(body)
 		if looksLikeMavenRootCoordinate(cleanBody) {
 			currentModIdx = ensureModule(cleanBody, pendingHeaderName)
@@ -721,21 +875,22 @@ func parseMavenTreeLinePrefix(body string) (depth int, payload string, ok bool) 
 		switch {
 		case strings.HasPrefix(body[i:], "+- "), strings.HasPrefix(body[i:], `\- `):
 			return depth, strings.TrimSpace(body[i+3:]), true
-		case strings.HasPrefix(body[i:], "├── "), strings.HasPrefix(body[i:], "└── "):
-			prefixLen := len("├── ")
-			if strings.HasPrefix(body[i:], "└── ") {
-				prefixLen = len("└── ")
-			}
-			return depth, strings.TrimSpace(body[i+prefixLen:]), true
-		case strings.HasPrefix(body[i:], "|  "), strings.HasPrefix(body[i:], "   "):
-			depth++
-			i += 3
-		case strings.HasPrefix(body[i:], "│  "):
-			depth++
-			i += len("│  ")
+		case strings.HasPrefix(body[i:], "├── "):
+			return depth, strings.TrimSpace(body[i+len("├── "):]), true
+		case strings.HasPrefix(body[i:], "└── "):
+			return depth, strings.TrimSpace(body[i+len("└── "):]), true
 		case strings.HasPrefix(body[i:], "│   "):
 			depth++
 			i += len("│   ")
+		case strings.HasPrefix(body[i:], "|   "):
+			depth++
+			i += 4
+		case strings.HasPrefix(body[i:], "│  "):
+			depth++
+			i += len("│  ")
+		case strings.HasPrefix(body[i:], "|  "), strings.HasPrefix(body[i:], "   "):
+			depth++
+			i += 3
 		default:
 			return 0, "", false
 		}
@@ -761,29 +916,36 @@ func parseMavenDependencyPayload(payload string) (DependencyNode, bool) {
 	}
 
 	var node DependencyNode
-	var notes string
+	var noteGroups []string
 
 	// Omitted entries in `mvn dependency:tree -Dverbose` are wrapped in outer parentheses:
 	//   (org.slf4j:slf4j-api:jar:1.7.36:compile - omitted for conflict with 2.0.9)
-	//   (org.slf4j:slf4j-api:jar:2.0.9:compile - omitted for duplicate)
-	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+	//   (org.slf4j:slf4j-api:jar:1.7.36:compile - omitted for conflict with 2.0.9; version managed from 1.7.30)
+	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") && matchingOuterParen(s) {
 		inner := strings.TrimSpace(s[1 : len(s)-1])
 		if coordPart, notePart, hasNote := strings.Cut(inner, " - "); hasNote {
 			s = strings.TrimSpace(coordPart)
-			notes = strings.TrimSpace(notePart)
+			noteGroups = append(noteGroups, strings.TrimSpace(notePart))
 		} else {
 			s = inner
 		}
 		node.Omitted = true
-	} else if idx := strings.Index(s, " ("); idx > 0 && strings.HasSuffix(s, ")") {
-		notes = strings.TrimSpace(s[idx+2 : len(s)-1])
-		s = strings.TrimSpace(s[:idx])
 	}
 
-	// Parse coordinates:
-	//   5 parts: group:artifact:packaging:version:scope
-	//   6 parts: group:artifact:packaging:classifier:version:scope
-	//   4 parts: group:artifact:packaging:version (rare)
+	// Extract all trailing parenthetical groups, e.g.:
+	//   org.example:foo:jar:2.0:compile (optional) (version managed from 1.0)
+	for strings.HasSuffix(s, ")") {
+		openIdx := lastBalancedParenOpen(s)
+		if openIdx <= 0 || s[openIdx-1] != ' ' {
+			break
+		}
+		note := strings.TrimSpace(s[openIdx+1 : len(s)-1])
+		if note != "" {
+			noteGroups = append(noteGroups, note)
+		}
+		s = strings.TrimSpace(s[:openIdx])
+	}
+
 	parts := strings.Split(s, ":")
 	switch len(parts) {
 	case 4:
@@ -817,8 +979,10 @@ func parseMavenDependencyPayload(payload string) (DependencyNode, bool) {
 	node.NormalizedScope = NormalizeDependencyScope(node.Scope)
 	node.ResolvedVersion = node.Version
 
-	if notes != "" {
-		for _, segment := range strings.Split(notes, ";") {
+	var conflictWinner string
+	var managedFrom string
+	for _, group := range noteGroups {
+		for _, segment := range strings.Split(group, ";") {
 			seg := strings.TrimSpace(segment)
 			lower := strings.ToLower(seg)
 			switch {
@@ -832,8 +996,7 @@ func parseMavenDependencyPayload(payload string) (DependencyNode, bool) {
 				node.OmittedReason = "conflict"
 				node.Conflict = true
 				if winner != "" {
-					node.ConflictWinner = winner
-					node.ResolvedVersion = winner
+					conflictWinner = winner
 				}
 			case strings.Contains(lower, "omitted for duplicate"):
 				node.Omitted = true
@@ -850,18 +1013,67 @@ func parseMavenDependencyPayload(payload string) (DependencyNode, bool) {
 				from := strings.TrimSpace(seg[idx+len("version managed from "):])
 				from = strings.TrimRight(from, ")")
 				if from != "" {
-					node.ManagedFrom = from
-					if from != node.Version {
-						node.Conflict = true
-						node.ConflictWinner = node.Version
-						node.ResolvedVersion = node.Version
-					}
+					managedFrom = from
 				}
 			}
 		}
 	}
 
+	if managedFrom != "" {
+		node.ManagedFrom = managedFrom
+		if managedFrom != node.Version {
+			node.Conflict = true
+			if node.ConflictWinner == "" {
+				node.ConflictWinner = node.Version
+			}
+		}
+	}
+	// `omitted for conflict with <winner>` always takes precedence over `version managed from`.
+	if conflictWinner != "" {
+		node.Conflict = true
+		node.ConflictWinner = conflictWinner
+		node.ResolvedVersion = conflictWinner
+	}
+
 	return node, true
+}
+
+func matchingOuterParen(s string) bool {
+	if len(s) < 2 || s[0] != '(' || s[len(s)-1] != ')' {
+		return false
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i < len(s)-1 {
+				return false
+			}
+		}
+	}
+	return depth == 0
+}
+
+func lastBalancedParenOpen(s string) int {
+	if !strings.HasSuffix(s, ")") {
+		return -1
+	}
+	depth := 0
+	for i := len(s) - 1; i >= 0; i-- {
+		switch s[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // ParseGradleDependenciesOutput parses `./gradlew dependencies` output into a unified analysis result.
@@ -911,17 +1123,23 @@ func ParseGradleDependenciesOutput(output string, model *GradleProjectModel) *De
 
 	currentModIdx := -1
 	currentConfig := ""
+	ignoringConfig := false
 	var stack []string
 	nodeSeq := 0
 
-	ensureModule := func(rawName string) int {
-		key := strings.ToLower(strings.TrimSpace(rawName))
-		info, ok := knownByKey[key]
-		if !ok {
-			if rawName == "" || rawName == ":" {
-				info = knownByKey["."]
-			} else {
-				clean := strings.TrimPrefix(strings.TrimSpace(rawName), ":")
+	ensureModule := func(rawName string, isRoot bool) int {
+		var info gradleModInfo
+		if isRoot || rawName == "" || rawName == ":" || rawName == "." {
+			info = knownByKey["."]
+			if isRoot && strings.TrimSpace(rawName) != "" && (info.name == "root" || info.name == "") {
+				info.name = strings.TrimSpace(rawName)
+			}
+		} else {
+			key := strings.ToLower(strings.TrimSpace(rawName))
+			var ok bool
+			info, ok = knownByKey[key]
+			if !ok {
+				clean := strings.Trim(strings.TrimSpace(rawName), ":")
 				rel := filepath.ToSlash(strings.ReplaceAll(clean, ":", "/"))
 				bf := filepath.ToSlash(filepath.Join(rel, "build.gradle"))
 				if strings.HasSuffix(rootBuildFile, ".kts") {
@@ -968,26 +1186,39 @@ func ParseGradleDependenciesOutput(output string, model *GradleProjectModel) *De
 		if m := gradleTaskHeaderRe.FindStringSubmatch(trimmed); m != nil {
 			sub := strings.TrimSpace(m[1])
 			if sub == "" {
-				currentModIdx = ensureModule(":")
+				currentModIdx = ensureModule(":", true)
 			} else {
-				currentModIdx = ensureModule(sub)
+				currentModIdx = ensureModule(sub, false)
 			}
 			currentConfig = ""
+			ignoringConfig = false
 			stack = nil
 			continue
 		}
 
-		if m := gradleProjectHdrRe.FindStringSubmatch(trimmed); len(m) > 1 {
-			currentModIdx = ensureModule(m[1])
+		if m := gradleRootProjectHdrRe.FindStringSubmatch(trimmed); m != nil {
+			currentModIdx = ensureModule(m[1], true)
 			currentConfig = ""
+			ignoringConfig = false
+			stack = nil
+			continue
+		}
+
+		if m := gradleSubprojectHdrRe.FindStringSubmatch(trimmed); len(m) > 1 {
+			currentModIdx = ensureModule(m[1], false)
+			currentConfig = ""
+			ignoringConfig = false
 			stack = nil
 			continue
 		}
 
 		depth, payload, isBranch := parseGradleTreeLinePrefix(line)
 		if isBranch {
+			if ignoringConfig {
+				continue
+			}
 			if currentModIdx < 0 {
-				currentModIdx = ensureModule(":")
+				currentModIdx = ensureModule(":", true)
 			}
 			if currentConfig == "" {
 				currentConfig = "compileClasspath"
@@ -1025,18 +1256,27 @@ func ParseGradleDependenciesOutput(output string, model *GradleProjectModel) *De
 			continue
 		}
 
-		// Configuration header line: e.g., "compileClasspath - Compile classpath for source set 'main'."
+		// Configuration header line: e.g. "compileClasspath - Compile classpath..." or "checkstyle - ..." or standalone "shadow".
 		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") &&
 			!strings.HasPrefix(trimmed, "BUILD ") && !strings.HasPrefix(trimmed, "A web-based") &&
-			!strings.HasPrefix(trimmed, "To see a list") && !strings.HasPrefix(trimmed, "Deprecated") {
+			!strings.HasPrefix(trimmed, "To see a list") && !strings.HasPrefix(trimmed, "Deprecated") &&
+			!strings.HasPrefix(trimmed, "FAILURE:") && !strings.HasPrefix(trimmed, "Starting ") {
 			if m := gradleConfigHdrRe.FindStringSubmatch(trimmed); len(m) > 1 {
 				cfg := m[1]
-				if isGradleConfigurationName(cfg) {
+				hasDesc := strings.Contains(trimmed, " - ")
+				singleIdent := trimmed == cfg
+				if hasDesc || singleIdent {
 					if currentModIdx < 0 {
-						currentModIdx = ensureModule(":")
+						currentModIdx = ensureModule(":", true)
 					}
-					currentConfig = cfg
 					stack = nil
+					if isGradleConfigurationName(cfg) {
+						currentConfig = cfg
+						ignoringConfig = false
+					} else {
+						currentConfig = ""
+						ignoringConfig = true
+					}
 				}
 			}
 		}
@@ -1067,12 +1307,10 @@ func parseGradleTreeLinePrefix(line string) (depth int, payload string, ok bool)
 		switch {
 		case strings.HasPrefix(line[i:], "+--- "), strings.HasPrefix(line[i:], `\--- `):
 			return depth, strings.TrimSpace(line[i+5:]), true
-		case strings.HasPrefix(line[i:], "├── "), strings.HasPrefix(line[i:], "└── "):
-			prefixLen := len("├── ")
-			if strings.HasPrefix(line[i:], "└── ") {
-				prefixLen = len("└── ")
-			}
-			return depth, strings.TrimSpace(line[i+prefixLen:]), true
+		case strings.HasPrefix(line[i:], "├── "):
+			return depth, strings.TrimSpace(line[i+len("├── "):]), true
+		case strings.HasPrefix(line[i:], "└── "):
+			return depth, strings.TrimSpace(line[i+len("└── "):]), true
 		case strings.HasPrefix(line[i:], "|    "), strings.HasPrefix(line[i:], "     "):
 			depth++
 			i += 5
@@ -1101,7 +1339,6 @@ func parseGradleDependencyPayload(payload, config string) (DependencyNode, bool)
 		Packaging:       "jar",
 	}
 
-	// Strip trailing Gradle markers: (*), (c), (n)
 	for {
 		trimmed := strings.TrimSpace(s)
 		switch {
@@ -1123,7 +1360,6 @@ func parseGradleDependencyPayload(payload, config string) (DependencyNode, bool)
 	}
 markersDone:
 
-	// Handle project dependencies: "project :core"
 	if strings.HasPrefix(s, "project ") {
 		proj := strings.TrimSpace(strings.TrimPrefix(s, "project "))
 		if idx := strings.Index(proj, " -> "); idx >= 0 {
@@ -1134,7 +1370,6 @@ markersDone:
 		return node, proj != ""
 	}
 
-	// Handle resolution arrow: "group:artifact:1.0 -> 2.0" or "group:artifact -> 2.0"
 	var resolved string
 	if left, right, hasArrow := strings.Cut(s, " -> "); hasArrow {
 		s = strings.TrimSpace(left)
@@ -1155,14 +1390,13 @@ markersDone:
 	}
 	if resolved != "" {
 		node.ResolvedVersion = resolved
-		// Detect conflict when a concrete requested version was upgraded/downgraded to a different resolved version.
 		reqClean := cleanGradleConstraintVersion(node.Version)
 		if reqClean != "" && reqClean != resolved && !strings.ContainsAny(reqClean, "+[](),") {
 			node.Conflict = true
 			node.ConflictWinner = resolved
 		}
 	} else {
-		node.ResolvedVersion = node.Version
+		node.ResolvedVersion = cleanGradleConstraintVersion(node.Version)
 	}
 
 	return node, true
@@ -1177,11 +1411,12 @@ func cleanGradleConstraintVersion(v string) string {
 				return strings.TrimSpace(strings.TrimPrefix(inner, prefix))
 			}
 		}
+		return inner
 	}
 	return v
 }
 
-func (f *Folder) buildMavenPOMFallback(model *MavenProjectModel, fallbackReason string) *DependencyAnalysisResult {
+func (f *Folder) buildMavenPOMFallback(model *MavenProjectModel, linked []*MavenProjectModel, fallbackReason string) *DependencyAnalysisResult {
 	res := &DependencyAnalysisResult{
 		BuildSystem:    DependencyBuildSystemMaven,
 		Source:         DependencySourceMavenPOM,
@@ -1189,12 +1424,14 @@ func (f *Folder) buildMavenPOMFallback(model *MavenProjectModel, fallbackReason 
 		NodeByID:       make(map[string]int),
 		GeneratedAt:    time.Now(),
 	}
-	if model == nil {
-		return res
-	}
 
 	nodeSeq := 0
+	seenModules := make(map[string]bool)
 	addModule := func(id, name, modPath, buildFile, coord string, deps []JavaDependency) {
+		if seenModules[id] {
+			return
+		}
+		seenModules[id] = true
 		mod := DependencyModule{
 			ID:          id,
 			Name:        name,
@@ -1233,21 +1470,54 @@ func (f *Folder) buildMavenPOMFallback(model *MavenProjectModel, fallbackReason 
 		res.Modules = append(res.Modules, mod)
 	}
 
-	rootCoord := formatMavenCoord(model.GroupID, model.ArtifactID, model.Packaging, model.Version)
-	addModule(".", depFirstNonEmpty(model.RootName, model.ArtifactID, filepath.Base(f.Path)), "", "pom.xml", rootCoord, model.Dependencies)
-
-	var walk func(mods []MavenModule)
-	walk = func(mods []MavenModule) {
-		for _, m := range mods {
-			bf := filepath.ToSlash(filepath.Join(m.Path, "pom.xml"))
-			coord := formatMavenCoord(m.GroupID, m.ArtifactID, m.Packaging, m.Version)
-			addModule(m.Path, depFirstNonEmpty(m.Name, m.ArtifactID, filepath.Base(m.Path)), m.Path, bf, coord, m.Dependencies)
-			if len(m.Submodules) > 0 {
-				walk(m.Submodules)
+	addProjectModel := func(m *MavenProjectModel, isPrimary bool) {
+		if m == nil {
+			return
+		}
+		basePrefix := ""
+		rootID := "."
+		rootBuildFile := "pom.xml"
+		if !isPrimary {
+			if rel, err := filepath.Rel(f.Path, m.ProjectDir); err == nil && filepath.IsLocal(filepath.Clean(rel)) && rel != "." {
+				basePrefix = filepath.ToSlash(filepath.Clean(rel))
+				rootID = basePrefix
+				rootBuildFile = filepath.ToSlash(filepath.Join(basePrefix, "pom.xml"))
+			} else {
+				rootID = filepath.ToSlash(filepath.Clean(m.ProjectDir))
+				rootBuildFile = filepath.ToSlash(filepath.Clean(m.POMPath))
 			}
 		}
+		rootCoord := formatMavenCoord(m.GroupID, m.ArtifactID, m.Packaging, m.Version)
+		addModule(rootID, depFirstNonEmpty(m.RootName, m.ArtifactID, filepath.Base(m.ProjectDir)), basePrefix, rootBuildFile, rootCoord, m.Dependencies)
+
+		var walk func(mods []MavenModule)
+		walk = func(mods []MavenModule) {
+			for _, sub := range mods {
+				subPath := sub.Path
+				subBuildFile := filepath.ToSlash(filepath.Join(sub.Path, "pom.xml"))
+				if !isPrimary {
+					if basePrefix != "" {
+						subPath = filepath.ToSlash(filepath.Join(basePrefix, sub.Path))
+						subBuildFile = filepath.ToSlash(filepath.Join(subPath, "pom.xml"))
+					} else {
+						subPath = filepath.ToSlash(filepath.Join(m.ProjectDir, sub.Path))
+						subBuildFile = filepath.ToSlash(filepath.Join(subPath, "pom.xml"))
+					}
+				}
+				coord := formatMavenCoord(sub.GroupID, sub.ArtifactID, sub.Packaging, sub.Version)
+				addModule(subPath, depFirstNonEmpty(sub.Name, sub.ArtifactID, filepath.Base(sub.Path)), subPath, subBuildFile, coord, sub.Dependencies)
+				if len(sub.Submodules) > 0 {
+					walk(sub.Submodules)
+				}
+			}
+		}
+		walk(m.Modules)
 	}
-	walk(model.Modules)
+
+	addProjectModel(model, true)
+	for _, ext := range linked {
+		addProjectModel(ext, false)
+	}
 	return res
 }
 
@@ -1397,28 +1667,40 @@ func (f *Folder) enrichBuildFileLines(res *DependencyAnalysisResult) {
 	defer root.Close()
 
 	contentCache := make(map[string]string)
-	loadFile := func(rel string) string {
-		rel = filepath.ToSlash(filepath.Clean(rel))
-		if rel == "" || rel == "." || !filepath.IsLocal(rel) {
+	loadFile := func(path string) string {
+		clean := filepath.ToSlash(filepath.Clean(path))
+		if clean == "" || clean == "." {
 			return ""
 		}
-		if text, ok := contentCache[rel]; ok {
+		if text, ok := contentCache[clean]; ok {
 			return text
 		}
-		data, readErr := readBoundedRootFile(root, rel)
+		var data []byte
+		var readErr error
+		if filepath.IsLocal(clean) {
+			data, readErr = readBoundedRootFile(root, clean)
+		} else if filepath.IsAbs(path) {
+			// Read-only bounded inspection for linked Maven POMs outside root.
+			if raw, err := os.ReadFile(filepath.Clean(path)); err == nil && len(raw) <= maxBuildModelBytes {
+				data = raw
+			} else {
+				readErr = fs.ErrNotExist
+			}
+		} else {
+			readErr = fs.ErrInvalid
+		}
 		if readErr != nil {
-			contentCache[rel] = ""
+			contentCache[clean] = ""
 			return ""
 		}
 		text := string(data)
-		contentCache[rel] = text
+		contentCache[clean] = text
 		return text
 	}
 
-	// Ensure module build files exist (preferring .kts when present for Gradle).
 	for i := range res.Modules {
 		bf := res.Modules[i].BuildFile
-		if bf != "" && res.BuildSystem == DependencyBuildSystemGradle && !rootFileExists(root, bf) {
+		if bf != "" && res.BuildSystem == DependencyBuildSystemGradle && filepath.IsLocal(bf) && !rootFileExists(root, bf) {
 			alt := strings.TrimSuffix(bf, ".kts")
 			if alt == bf {
 				alt = bf + ".kts"
@@ -1464,16 +1746,18 @@ func finalizeDependencyAnalysis(res *DependencyAnalysisResult) {
 		}
 	}
 
-	// Group occurrences by group:artifact to aggregate versions, scopes, and cross-module conflicts.
 	type agg struct {
-		summary       DependencyArtifactSummary
-		activeVers    map[string]bool
-		requestedVers map[string]bool
-		scopes        map[string]bool
-		rawScopes     map[string]bool
-		modules       map[string]bool
-		nodeIndices   []int
-		winner        string
+		summary         DependencyArtifactSummary
+		activeVers      map[string]bool
+		activeOrder     []string
+		requestedVers   map[string]bool
+		requestedOrder  []string
+		scopes          map[string]bool
+		rawScopes       map[string]bool
+		modules         map[string]bool
+		nodeIndices     []int
+		winner          string
+		moduleActiveVer map[string]string
 	}
 	byKey := make(map[string]*agg)
 	var keys []string
@@ -1496,11 +1780,12 @@ func finalizeDependencyAnalysis(res *DependencyAnalysisResult) {
 					GroupID:    n.GroupID,
 					ArtifactID: n.ArtifactID,
 				},
-				activeVers:    make(map[string]bool),
-				requestedVers: make(map[string]bool),
-				scopes:        make(map[string]bool),
-				rawScopes:     make(map[string]bool),
-				modules:       make(map[string]bool),
+				activeVers:      make(map[string]bool),
+				requestedVers:   make(map[string]bool),
+				scopes:          make(map[string]bool),
+				rawScopes:       make(map[string]bool),
+				modules:         make(map[string]bool),
+				moduleActiveVer: make(map[string]string),
 			}
 			byKey[k] = entry
 			keys = append(keys, k)
@@ -1517,17 +1802,29 @@ func finalizeDependencyAnalysis(res *DependencyAnalysisResult) {
 			entry.summary.HasConflict = true
 		}
 		if n.ConflictWinner != "" && entry.winner == "" {
-			entry.winner = n.ConflictWinner
+			entry.winner = cleanGradleConstraintVersion(n.ConflictWinner)
 		}
-		if n.Version != "" {
-			entry.requestedVers[n.Version] = true
+		if cleanReq := cleanGradleConstraintVersion(n.Version); cleanReq != "" {
+			if !entry.requestedVers[cleanReq] {
+				entry.requestedVers[cleanReq] = true
+				entry.requestedOrder = append(entry.requestedOrder, cleanReq)
+			}
 		}
-		if n.ManagedFrom != "" {
-			entry.requestedVers[n.ManagedFrom] = true
+		if cleanManaged := cleanGradleConstraintVersion(n.ManagedFrom); cleanManaged != "" {
+			if !entry.requestedVers[cleanManaged] {
+				entry.requestedVers[cleanManaged] = true
+				entry.requestedOrder = append(entry.requestedOrder, cleanManaged)
+			}
 		}
 		if !n.Omitted {
-			if eff := n.EffectiveVersion(); eff != "" {
-				entry.activeVers[eff] = true
+			if eff := cleanGradleConstraintVersion(n.EffectiveVersion()); eff != "" {
+				if !entry.activeVers[eff] {
+					entry.activeVers[eff] = true
+					entry.activeOrder = append(entry.activeOrder, eff)
+				}
+				if _, hasMod := entry.moduleActiveVer[n.ModuleID]; !hasMod {
+					entry.moduleActiveVer[n.ModuleID] = eff
+				}
 				if entry.winner == "" {
 					entry.winner = eff
 				}
@@ -1548,21 +1845,19 @@ func finalizeDependencyAnalysis(res *DependencyAnalysisResult) {
 	artifacts := make([]DependencyArtifactSummary, 0, len(keys))
 	for _, k := range keys {
 		entry := byKey[k]
-		// If multiple distinct requested or active versions exist across modules/edges, mark conflict.
 		if len(entry.activeVers) > 1 || len(entry.requestedVers) > 1 {
 			entry.summary.HasConflict = true
 		}
-		if entry.winner == "" {
-			for v := range entry.activeVers {
-				entry.winner = v
-				break
-			}
+		// Deterministic winner selection when no explicit conflict winner was set.
+		if entry.winner == "" && len(entry.activeOrder) > 0 {
+			sorted := slices.Clone(entry.activeOrder)
+			slices.Sort(sorted)
+			entry.winner = sorted[len(sorted)-1]
 		}
-		if entry.winner == "" {
-			for v := range entry.requestedVers {
-				entry.winner = v
-				break
-			}
+		if entry.winner == "" && len(entry.requestedOrder) > 0 {
+			sorted := slices.Clone(entry.requestedOrder)
+			slices.Sort(sorted)
+			entry.winner = sorted[len(sorted)-1]
 		}
 		entry.summary.ResolvedVersion = entry.winner
 
@@ -1570,21 +1865,26 @@ func finalizeDependencyAnalysis(res *DependencyAnalysisResult) {
 			conflictCount++
 			for _, idx := range entry.nodeIndices {
 				n := &res.Nodes[idx]
-				if n.ConflictWinner == "" && entry.winner != "" {
-					n.ConflictWinner = entry.winner
+				cleanReq := cleanGradleConstraintVersion(n.Version)
+				modWinner := entry.moduleActiveVer[n.ModuleID]
+				if modWinner == "" {
+					modWinner = entry.winner
 				}
-				if n.Version != "" && entry.winner != "" && n.Version != entry.winner {
+				if n.ConflictWinner == "" && modWinner != "" {
+					n.ConflictWinner = modWinner
+				}
+				// Mark version mismatches as conflicted without overwriting a module's
+				// own legitimately resolved active version with another module's version.
+				if cleanReq != "" && entry.winner != "" && cleanReq != entry.winner {
 					n.Conflict = true
-					if n.ResolvedVersion == "" || n.ResolvedVersion == n.Version {
-						n.ResolvedVersion = entry.winner
+					if n.Omitted && (n.ResolvedVersion == "" || cleanGradleConstraintVersion(n.ResolvedVersion) == cleanReq) && modWinner != "" {
+						n.ResolvedVersion = modWinner
 					}
 				}
 			}
 		}
 
-		for v := range entry.requestedVers {
-			entry.summary.RequestedVersions = append(entry.summary.RequestedVersions, v)
-		}
+		entry.summary.RequestedVersions = slices.Clone(entry.requestedOrder)
 		slices.Sort(entry.summary.RequestedVersions)
 		for sc := range entry.scopes {
 			entry.summary.Scopes = append(entry.summary.Scopes, sc)
@@ -1637,75 +1937,39 @@ func FindDependencyLineInBuildFile(content string, buildSystem DependencyBuildSy
 	if strings.TrimSpace(content) == "" || strings.TrimSpace(artifactID) == "" {
 		return 0
 	}
-	lines := strings.Split(content, "\n")
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	if buildSystem == DependencyBuildSystemGradle {
+		if line, _, ok := findGradleDependencyDeclaration(normalized, groupID, artifactID); ok {
+			return line
+		}
+		// Fallback scan outside explicit dependencies { } block, skipping comments.
+		cleaned := stripGradleComments(normalized)
 		coord := artifactID
 		if groupID != "" {
 			coord = groupID + ":" + artifactID
 		}
-		for i, raw := range lines {
-			trimmed := strings.TrimSpace(raw)
-			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
-				continue
-			}
-			if strings.Contains(raw, coord) {
-				return i + 1
-			}
-			if groupID != "" && strings.Contains(raw, groupID) && strings.Contains(raw, artifactID) {
+		for i, raw := range strings.Split(cleaned, "\n") {
+			if strings.Contains(raw, coord) || (groupID != "" && strings.Contains(raw, groupID) && strings.Contains(raw, artifactID)) {
 				return i + 1
 			}
 		}
 		return 0
 	}
 
-	// Maven pom.xml: match inside <dependency>...</dependency> blocks.
-	inDep := false
-	depStartLine := 0
-	foundGroup := false
-	foundArtifact := false
-	artifactLine := 0
-	groupTag := "<groupId>" + groupID + "</groupId>"
-	artifactTag := "<artifactId>" + artifactID + "</artifactId>"
-	for i, raw := range lines {
-		lineNum := i + 1
-		if strings.Contains(raw, "<dependency>") || strings.Contains(raw, "<dependency ") {
-			inDep = true
-			depStartLine = lineNum
-			foundGroup = groupID == ""
-			foundArtifact = false
-			artifactLine = 0
+	if blk, ok := findMavenDependencyBlock(normalized, groupID, artifactID); ok {
+		if blk.artifactLine > 0 {
+			return blk.artifactLine
 		}
-		if inDep {
-			if groupID != "" && strings.Contains(raw, groupTag) {
-				foundGroup = true
-			}
-			if strings.Contains(raw, artifactTag) {
-				foundArtifact = true
-				artifactLine = lineNum
-			}
-			if strings.Contains(raw, "</dependency>") {
-				if foundGroup && foundArtifact {
-					if artifactLine > 0 {
-						return artifactLine
-					}
-					return depStartLine
-				}
-				inDep = false
-			}
-		}
-	}
-	// Fallback: match standalone <artifactId> line if groupId came from a property.
-	for i, raw := range lines {
-		if strings.Contains(raw, artifactTag) {
-			return i + 1
-		}
+		return lineOfOffset(normalized, blk.startByte)
 	}
 	return 0
 }
 
 // BuildMavenExclusionSnippet returns the Maven XML <exclusion> snippet for groupID:artifactID.
 func BuildMavenExclusionSnippet(groupID, artifactID string) string {
-	return fmt.Sprintf("<exclusion>\n  <groupId>%s</groupId>\n  <artifactId>%s</artifactId>\n</exclusion>", groupID, artifactID)
+	g := sanitizeXMLCoordText(groupID)
+	a := sanitizeXMLCoordText(artifactID)
+	return fmt.Sprintf("<exclusion>\n  <groupId>%s</groupId>\n  <artifactId>%s</artifactId>\n</exclusion>", g, a)
 }
 
 // BuildGradleExclusionSnippet returns the Gradle exclude(...) snippet for groupID:artifactID.
@@ -1713,14 +1977,22 @@ func BuildGradleExclusionSnippet(groupID, artifactID string, kotlinDSL bool) str
 	if kotlinDSL {
 		return fmt.Sprintf(`exclude(group = %q, module = %q)`, groupID, artifactID)
 	}
-	return fmt.Sprintf(`exclude group: '%s', module: '%s'`, groupID, artifactID)
+	return fmt.Sprintf(`exclude group: %q, module: %q`, groupID, artifactID)
+}
+
+func sanitizeXMLCoordText(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;")
+	return r.Replace(strings.TrimSpace(s))
 }
 
 // ExcludeDependencyInBuildFile inserts an exclusion for excludeGroup:excludeArtifact into
 // the declaration of directGroup:directArtifact within a Maven pom.xml or Gradle build script.
 // Returns the updated content, the 1-based line of the exclusion, whether a change was made, and any error.
 func ExcludeDependencyInBuildFile(content string, buildSystem DependencyBuildSystem, kotlinDSL bool, directGroup, directArtifact, excludeGroup, excludeArtifact string) (string, int, bool, error) {
-	if directArtifact == "" || excludeGroup == "" || excludeArtifact == "" {
+	if (directGroup != "" && !ValidateDependencyCoordinatePart(directGroup)) ||
+		!ValidateDependencyCoordinatePart(directArtifact) ||
+		!ValidateDependencyCoordinatePart(excludeGroup) ||
+		!ValidateDependencyCoordinatePart(excludeArtifact) {
 		return content, 0, false, fs.ErrInvalid
 	}
 	if buildSystem == DependencyBuildSystemGradle {
@@ -1729,106 +2001,754 @@ func ExcludeDependencyInBuildFile(content string, buildSystem DependencyBuildSys
 	return excludeInMavenPOM(content, directGroup, directArtifact, excludeGroup, excludeArtifact)
 }
 
+type mavenXMLToken struct {
+	kind      uint8 // 1=open, 2=close, 3=selfClose, 4=text
+	name      string
+	text      string
+	startByte int
+	endByte   int
+}
+
+func tokenizeMavenXML(src string) []mavenXMLToken {
+	var tokens []mavenXMLToken
+	n := len(src)
+	i := 0
+	for i < n {
+		if strings.HasPrefix(src[i:], "<!--") {
+			end := strings.Index(src[i+4:], "-->")
+			if end < 0 {
+				break
+			}
+			i += 4 + end + 3
+			continue
+		}
+		if strings.HasPrefix(src[i:], "<![CDATA[") {
+			end := strings.Index(src[i+9:], "]]>")
+			if end < 0 {
+				break
+			}
+			tokens = append(tokens, mavenXMLToken{
+				kind:      4,
+				text:      src[i+9 : i+9+end],
+				startByte: i,
+				endByte:   i + 9 + end + 3,
+			})
+			i += 9 + end + 3
+			continue
+		}
+		if strings.HasPrefix(src[i:], "<?") {
+			end := strings.Index(src[i+2:], "?>")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 2
+			continue
+		}
+		if src[i] == '<' {
+			start := i
+			gt := findTagEnd(src, i+1)
+			if gt < 0 {
+				break
+			}
+			raw := strings.TrimSpace(src[i+1 : gt])
+			i = gt + 1
+			if raw == "" || strings.HasPrefix(raw, "!") {
+				continue
+			}
+			if strings.HasPrefix(raw, "/") {
+				name := xmlLocalName(strings.TrimSpace(raw[1:]))
+				tokens = append(tokens, mavenXMLToken{kind: 2, name: name, startByte: start, endByte: i})
+				continue
+			}
+			selfClose := strings.HasSuffix(raw, "/")
+			if selfClose {
+				raw = strings.TrimSpace(raw[:len(raw)-1])
+			}
+			nameEnd := strings.IndexAny(raw, " \t\r\n")
+			name := raw
+			if nameEnd >= 0 {
+				name = raw[:nameEnd]
+			}
+			kind := uint8(1)
+			if selfClose {
+				kind = 3
+			}
+			tokens = append(tokens, mavenXMLToken{kind: kind, name: xmlLocalName(name), startByte: start, endByte: i})
+			continue
+		}
+		start := i
+		next := strings.IndexByte(src[i:], '<')
+		if next < 0 {
+			next = n - i
+		}
+		tokens = append(tokens, mavenXMLToken{kind: 4, text: src[start : start+next], startByte: start, endByte: start + next})
+		i = start + next
+	}
+	return tokens
+}
+
+func findTagEnd(src string, from int) int {
+	var quote byte
+	for i := from; i < len(src); i++ {
+		c := src[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func xmlLocalName(name string) string {
+	if _, local, ok := strings.Cut(name, ":"); ok {
+		return local
+	}
+	return name
+}
+
+type mavenExclusionEntry struct {
+	groupID    string
+	artifactID string
+	line       int
+}
+
+type mavenDepBlock struct {
+	startByte           int
+	closeStartByte      int
+	endByte             int
+	artifactLine        int
+	inDepManagement     bool
+	hasExclusions       bool
+	exclusionsSelfClose bool
+	exclusionsStartByte int
+	exclusionsCloseByte int
+	exclusionsEndByte   int
+	exclusions          []mavenExclusionEntry
+}
+
+func findMavenDependencyBlock(normalized, directGroup, directArtifact string) (mavenDepBlock, bool) {
+	tokens := tokenizeMavenXML(normalized)
+	var stack []string
+	var curDep *mavenDepBlock
+	curDepGroup := ""
+	curDepArtifact := ""
+	inExclusions := false
+	inExclusion := false
+	curExGroup := ""
+	curExArtifact := ""
+	curExLine := 0
+
+	var bestRegular *mavenDepBlock
+	var bestManaged *mavenDepBlock
+
+	hasAncestor := func(name string) bool {
+		return slices.Contains(stack, name)
+	}
+	topTag := func() string {
+		if len(stack) == 0 {
+			return ""
+		}
+		return stack[len(stack)-1]
+	}
+
+	for _, tok := range tokens {
+		switch tok.kind {
+		case 1: // open
+			if tok.name == "dependency" && curDep == nil && topTag() == "dependencies" && !hasAncestor("plugin") && !hasAncestor("plugins") {
+				curDep = &mavenDepBlock{
+					startByte:       tok.startByte,
+					inDepManagement: hasAncestor("dependencyManagement"),
+				}
+				curDepGroup = ""
+				curDepArtifact = ""
+				inExclusions = false
+				inExclusion = false
+			} else if curDep != nil && tok.name == "exclusions" && topTag() == "dependency" {
+				inExclusions = true
+				curDep.hasExclusions = true
+				curDep.exclusionsStartByte = tok.startByte
+			} else if curDep != nil && inExclusions && tok.name == "exclusion" && topTag() == "exclusions" {
+				inExclusion = true
+				curExGroup = ""
+				curExArtifact = ""
+				curExLine = lineOfOffset(normalized, tok.startByte)
+			}
+			stack = append(stack, tok.name)
+
+		case 3: // self-closing
+			if curDep != nil && tok.name == "exclusions" && topTag() == "dependency" {
+				curDep.hasExclusions = true
+				curDep.exclusionsSelfClose = true
+				curDep.exclusionsStartByte = tok.startByte
+				curDep.exclusionsCloseByte = tok.startByte
+				curDep.exclusionsEndByte = tok.endByte
+			}
+
+		case 4: // text
+			if curDep == nil {
+				continue
+			}
+			val := strings.TrimSpace(tok.text)
+			if val == "" {
+				continue
+			}
+			parent := topTag()
+			if inExclusion {
+				switch parent {
+				case "groupId":
+					curExGroup += val
+				case "artifactId":
+					curExArtifact += val
+				}
+			} else if !inExclusions && len(stack) >= 2 && stack[len(stack)-2] == "dependency" {
+				switch parent {
+				case "groupId":
+					curDepGroup += val
+				case "artifactId":
+					curDepArtifact += val
+					if curDep.artifactLine == 0 {
+						curDep.artifactLine = lineOfOffset(normalized, tok.startByte)
+					}
+				}
+			}
+
+		case 2: // close
+			if curDep != nil {
+				if inExclusion && tok.name == "exclusion" {
+					curDep.exclusions = append(curDep.exclusions, mavenExclusionEntry{
+						groupID:    strings.TrimSpace(curExGroup),
+						artifactID: strings.TrimSpace(curExArtifact),
+						line:       curExLine,
+					})
+					inExclusion = false
+				} else if inExclusions && tok.name == "exclusions" {
+					curDep.exclusionsCloseByte = tok.startByte
+					curDep.exclusionsEndByte = tok.endByte
+					inExclusions = false
+				} else if tok.name == "dependency" && topTag() == "dependency" {
+					curDep.closeStartByte = tok.startByte
+					curDep.endByte = tok.endByte
+					groupOK := directGroup == "" || strings.TrimSpace(curDepGroup) == directGroup
+					artOK := strings.TrimSpace(curDepArtifact) == directArtifact
+					if groupOK && artOK {
+						matched := *curDep
+						if !matched.inDepManagement {
+							if bestRegular == nil {
+								bestRegular = &matched
+							}
+						} else if bestManaged == nil {
+							bestManaged = &matched
+						}
+					}
+					curDep = nil
+					inExclusions = false
+					inExclusion = false
+				}
+			}
+			for j := len(stack) - 1; j >= 0; j-- {
+				if stack[j] == tok.name {
+					stack = stack[:j]
+					break
+				}
+			}
+		}
+	}
+
+	if bestRegular != nil {
+		return *bestRegular, true
+	}
+	if bestManaged != nil {
+		return *bestManaged, true
+	}
+	return mavenDepBlock{}, false
+}
+
+func lineOfOffset(s string, offset int) int {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(s) {
+		offset = len(s)
+	}
+	return strings.Count(s[:offset], "\n") + 1
+}
+
+func lineStartOfOffset(s string, offset int) int {
+	if offset > len(s) {
+		offset = len(s)
+	}
+	idx := strings.LastIndexByte(s[:offset], '\n')
+	if idx < 0 {
+		return 0
+	}
+	return idx + 1
+}
+
 func excludeInMavenPOM(content, directGroup, directArtifact, excludeGroup, excludeArtifact string) (string, int, bool, error) {
 	lineEnding := "\n"
 	if strings.Contains(content, "\r\n") {
 		lineEnding = "\r\n"
 	}
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
 
-	groupTag := "<groupId>" + directGroup + "</groupId>"
-	artifactTag := "<artifactId>" + directArtifact + "</artifactId>"
-
-	depStart, depEnd := -1, -1
-	inDep := false
-	foundGroup := false
-	foundArtifact := false
-	for i, line := range lines {
-		if strings.Contains(line, "<dependency>") || strings.Contains(line, "<dependency ") {
-			inDep = true
-			depStart = i
-			foundGroup = directGroup == ""
-			foundArtifact = false
-		}
-		if inDep {
-			if directGroup != "" && strings.Contains(line, groupTag) {
-				foundGroup = true
-			}
-			if strings.Contains(line, artifactTag) {
-				foundArtifact = true
-			}
-			if strings.Contains(line, "</dependency>") {
-				if foundGroup && foundArtifact {
-					depEnd = i
-					break
-				}
-				inDep = false
-				depStart = -1
-			}
-		}
-	}
-	if depStart < 0 || depEnd < 0 {
+	blk, ok := findMavenDependencyBlock(normalized, directGroup, directArtifact)
+	if !ok {
 		return content, 0, false, errors.New("direct dependency declaration not found in pom.xml")
 	}
 
-	block := strings.Join(lines[depStart:depEnd+1], "\n")
-	if strings.Contains(block, "<groupId>"+excludeGroup+"</groupId>") &&
-		strings.Contains(block, "<artifactId>"+excludeArtifact+"</artifactId>") &&
-		strings.Contains(block, "<exclusions>") {
-		return content, depStart + 1, false, nil
-	}
-
-	depIndent := depLeadingWhitespace(lines[depStart])
-	childIndent := depIndent + "  "
-	for i := depStart + 1; i < depEnd; i++ {
-		if strings.TrimSpace(lines[i]) != "" {
-			childIndent = depLeadingWhitespace(lines[i])
-			break
+	// Exact per-<exclusion> idempotency check (never cross-matches across distinct exclusions).
+	for _, ex := range blk.exclusions {
+		if ex.groupID == excludeGroup && ex.artifactID == excludeArtifact {
+			return content, ex.line, false, nil
 		}
 	}
+
+	depLineStart := lineStartOfOffset(normalized, blk.startByte)
+	depIndent := depLeadingWhitespace(normalized[depLineStart:blk.startByte])
 	unit := "  "
-	if strings.HasPrefix(childIndent, depIndent) && len(childIndent) > len(depIndent) {
-		unit = childIndent[len(depIndent):]
-	}
-
-	// If <exclusions> already exists inside this <dependency>, insert before </exclusions>.
-	exclusionsClose := -1
-	for i := depStart + 1; i < depEnd; i++ {
-		if strings.Contains(lines[i], "</exclusions>") {
-			exclusionsClose = i
+	// Detect indentation unit from child lines inside the <dependency> block when multiline.
+	depSlice := normalized[blk.startByte:blk.endByte]
+	if strings.Contains(depSlice, "\n") {
+		for _, ln := range strings.Split(depSlice, "\n")[1:] {
+			if strings.TrimSpace(ln) == "" || strings.TrimSpace(ln) == "</dependency>" {
+				continue
+			}
+			ws := depLeadingWhitespace(ln)
+			if strings.HasPrefix(ws, depIndent) && len(ws) > len(depIndent) {
+				unit = ws[len(depIndent):]
+			}
 			break
 		}
 	}
+	childIndent := depIndent + unit
 
-	var insertAt int
-	var toInsert []string
-	if exclusionsClose >= 0 {
-		exIndent := depLeadingWhitespace(lines[exclusionsClose])
-		insertAt = exclusionsClose
-		toInsert = []string{
-			exIndent + unit + "<exclusion>",
-			exIndent + unit + unit + "<groupId>" + excludeGroup + "</groupId>",
-			exIndent + unit + unit + "<artifactId>" + excludeArtifact + "</artifactId>",
-			exIndent + unit + "</exclusion>",
+	var out string
+	var insertLine int
+
+	if blk.hasExclusions {
+		exLineStart := lineStartOfOffset(normalized, blk.exclusionsStartByte)
+		exIndent := childIndent
+		if strings.TrimSpace(normalized[exLineStart:blk.exclusionsStartByte]) == "" {
+			exIndent = depLeadingWhitespace(normalized[exLineStart:blk.exclusionsStartByte])
+		}
+		if blk.exclusionsSelfClose {
+			block := strings.Join([]string{
+				"<exclusions>",
+				exIndent + unit + "<exclusion>",
+				exIndent + unit + unit + "<groupId>" + excludeGroup + "</groupId>",
+				exIndent + unit + unit + "<artifactId>" + excludeArtifact + "</artifactId>",
+				exIndent + unit + "</exclusion>",
+				exIndent + "</exclusions>",
+			}, "\n")
+			out = normalized[:blk.exclusionsStartByte] + block + normalized[blk.exclusionsEndByte:]
+			insertLine = lineOfOffset(out, blk.exclusionsStartByte) + 1
+		} else {
+			closeLineStart := lineStartOfOffset(normalized, blk.exclusionsCloseByte)
+			closeOnOwnLine := strings.TrimSpace(normalized[closeLineStart:blk.exclusionsCloseByte]) == ""
+			if closeOnOwnLine {
+				closeIndent := depLeadingWhitespace(normalized[closeLineStart:blk.exclusionsCloseByte])
+				snippet := strings.Join([]string{
+					closeIndent + unit + "<exclusion>",
+					closeIndent + unit + unit + "<groupId>" + excludeGroup + "</groupId>",
+					closeIndent + unit + unit + "<artifactId>" + excludeArtifact + "</artifactId>",
+					closeIndent + unit + "</exclusion>",
+				}, "\n") + "\n"
+				out = normalized[:closeLineStart] + snippet + normalized[closeLineStart:]
+				insertLine = lineOfOffset(out, closeLineStart)
+			} else {
+				// Single-line <exclusions>...</exclusions>: insert cleanly before </exclusions>.
+				snippet := "\n" + strings.Join([]string{
+					exIndent + unit + "<exclusion>",
+					exIndent + unit + unit + "<groupId>" + excludeGroup + "</groupId>",
+					exIndent + unit + unit + "<artifactId>" + excludeArtifact + "</artifactId>",
+					exIndent + unit + "</exclusion>",
+				}, "\n") + "\n" + exIndent
+				out = normalized[:blk.exclusionsCloseByte] + snippet + normalized[blk.exclusionsCloseByte:]
+				insertLine = lineOfOffset(out, blk.exclusionsCloseByte) + 1
+			}
 		}
 	} else {
-		insertAt = depEnd
-		toInsert = []string{
+		closeLineStart := lineStartOfOffset(normalized, blk.closeStartByte)
+		closeOnOwnLine := strings.TrimSpace(normalized[closeLineStart:blk.closeStartByte]) == ""
+		exclusionsBlock := strings.Join([]string{
 			childIndent + "<exclusions>",
 			childIndent + unit + "<exclusion>",
 			childIndent + unit + unit + "<groupId>" + excludeGroup + "</groupId>",
 			childIndent + unit + unit + "<artifactId>" + excludeArtifact + "</artifactId>",
 			childIndent + unit + "</exclusion>",
 			childIndent + "</exclusions>",
+		}, "\n")
+		if closeOnOwnLine {
+			out = normalized[:closeLineStart] + exclusionsBlock + "\n" + normalized[closeLineStart:]
+			insertLine = lineOfOffset(out, closeLineStart) + 1
+		} else {
+			// Single-line <dependency>...</dependency>: expand cleanly before </dependency>.
+			out = normalized[:blk.closeStartByte] + "\n" + exclusionsBlock + "\n" + depIndent + normalized[blk.closeStartByte:]
+			insertLine = lineOfOffset(out, blk.closeStartByte) + 2
 		}
 	}
 
-	updated := make([]string, 0, len(lines)+len(toInsert))
-	updated = append(updated, lines[:insertAt]...)
-	updated = append(updated, toInsert...)
-	updated = append(updated, lines[insertAt:]...)
-	return strings.Join(updated, lineEnding), insertAt + 1, true, nil
+	if lineEnding == "\r\n" {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
+	}
+	return out, insertLine, true, nil
+}
+
+type gradleSpan struct {
+	start int
+	end   int
+}
+
+func findGradleDependenciesBlocks(src string) []gradleSpan {
+	var blocks []gradleSpan
+	n := len(src)
+	i := 0
+	for i < n {
+		if next, skipped := skipGradleTrivia(src, i); skipped {
+			i = next
+			continue
+		}
+		if isIdentStart(src[i]) {
+			start := i
+			for i < n && isIdentPart(src[i]) {
+				i++
+			}
+			ident := src[start:i]
+			if ident == "dependencies" {
+				j := skipGradleSpaceAndComments(src, i)
+				if j < n && src[j] == '{' {
+					closeIdx := findMatchingBrace(src, j)
+					if closeIdx > j {
+						blocks = append(blocks, gradleSpan{start: j + 1, end: closeIdx})
+						i = closeIdx + 1
+						continue
+					}
+				}
+			}
+			continue
+		}
+		i++
+	}
+	return blocks
+}
+
+func isIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+func isIdentPart(b byte) bool {
+	return isIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+func skipGradleTrivia(src string, i int) (int, bool) {
+	n := len(src)
+	if i >= n {
+		return i, false
+	}
+	if src[i] == '/' && i+1 < n {
+		if src[i+1] == '/' {
+			i += 2
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			return i, true
+		}
+		if src[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			} else {
+				i = n
+			}
+			return i, true
+		}
+	}
+	if src[i] == '"' || src[i] == '\'' {
+		q := src[i]
+		if i+2 < n && src[i+1] == q && src[i+2] == q {
+			i += 3
+			for i+2 < n && !(src[i] == q && src[i+1] == q && src[i+2] == q) {
+				i++
+			}
+			if i+2 < n {
+				i += 3
+			} else {
+				i = n
+			}
+			return i, true
+		}
+		i++
+		for i < n && src[i] != '\n' {
+			if src[i] == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
+			if src[i] == q {
+				i++
+				break
+			}
+			i++
+		}
+		return i, true
+	}
+	return i, false
+}
+
+func skipGradleSpaceAndComments(src string, i int) int {
+	n := len(src)
+	for i < n {
+		if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' {
+			i++
+			continue
+		}
+		if src[i] == '/' && i+1 < n && (src[i+1] == '/' || src[i+1] == '*') {
+			next, _ := skipGradleTrivia(src, i)
+			i = next
+			continue
+		}
+		break
+	}
+	return i
+}
+
+func findMatchingBrace(src string, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(src) || src[openIdx] != '{' {
+		return -1
+	}
+	depth := 0
+	for i := openIdx; i < len(src); {
+		if next, skipped := skipGradleTrivia(src, i); skipped {
+			i = next
+			continue
+		}
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+// splitGradleLineComment splits a single line into code (before any unquoted // comment)
+// and trailing comment text (including the leading //). Rejects lines containing unclosed
+// block comments or string literals.
+func splitGradleLineComment(line string) (code string, comment string, ok bool) {
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inSingle {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if c == '\'' {
+			inSingle = true
+			continue
+		}
+		if c == '"' {
+			inDouble = true
+			continue
+		}
+		if c == '/' && i+1 < len(line) {
+			if line[i+1] == '/' {
+				return strings.TrimRight(line[:i], " \t"), strings.TrimSpace(line[i:]), true
+			}
+			if line[i+1] == '*' {
+				end := strings.Index(line[i+2:], "*/")
+				if end < 0 {
+					return "", "", false
+				}
+				i += 2 + end + 1
+				continue
+			}
+		}
+	}
+	if inSingle || inDouble {
+		return "", "", false
+	}
+	return strings.TrimRight(line, " \t"), "", true
+}
+
+func findGradleDependencyDeclaration(normalized, groupID, artifactID string) (lineNum int, lineOffset int, ok bool) {
+	blocks := findGradleDependenciesBlocks(normalized)
+	if len(blocks) == 0 {
+		return 0, 0, false
+	}
+	cleaned := stripGradleComments(normalized)
+	cleanedLines := strings.Split(cleaned, "\n")
+
+	coord := artifactID
+	if groupID != "" {
+		coord = groupID + ":" + artifactID
+	}
+	lineStarts := make([]int, len(cleanedLines))
+	off := 0
+	for i, ln := range cleanedLines {
+		lineStarts[i] = off
+		off += len(ln) + 1
+	}
+
+	for _, blk := range blocks {
+		startLine := lineOfOffset(normalized, blk.start)
+		endLine := lineOfOffset(normalized, blk.end)
+		for ln := startLine; ln <= endLine && ln <= len(cleanedLines); ln++ {
+			codeLine := strings.TrimSpace(cleanedLines[ln-1])
+			if codeLine == "" || strings.HasPrefix(codeLine, "exclude") {
+				continue
+			}
+			if strings.Contains(codeLine, coord) {
+				return ln, lineStarts[ln-1], true
+			}
+			if groupID != "" &&
+				(strings.Contains(codeLine, `"`+groupID+`"`) || strings.Contains(codeLine, `'`+groupID+`'`)) &&
+				(strings.Contains(codeLine, `"`+artifactID+`"`) || strings.Contains(codeLine, `'`+artifactID+`'`)) {
+				return ln, lineStarts[ln-1], true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func gradleLineHasUnbalancedParensOrMultipleStmts(code string) bool {
+	inSingle, inDouble := false, false
+	parens := 0
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if inSingle {
+			if c == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '(':
+			parens++
+		case ')':
+			parens--
+			if parens < 0 {
+				return true
+			}
+		case ';':
+			return true
+		}
+	}
+	return parens != 0 || inSingle || inDouble
+}
+
+var gradleSimpleConfigCallRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)[ \t]+(.+)$`)
+
+func parenthesizeGroovyDependencyCall(code string) (string, bool) {
+	indent := depLeadingWhitespace(code)
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" || strings.HasSuffix(trimmed, `\`) {
+		return "", false
+	}
+	// Reject complex chained expressions we cannot safely rewrite.
+	if strings.Contains(trimmed, " as ") || strings.Contains(trimmed, "/*") {
+		return "", false
+	}
+	if gradleLineHasUnbalancedParensOrMultipleStmts(trimmed) {
+		return "", false
+	}
+	// Already parenthesized: e.g. implementation("a:b:1.0") or implementation(group: 'a', name: 'b', version: '1.0')
+	if openIdx := strings.IndexByte(trimmed, '('); openIdx > 0 {
+		prefix := strings.TrimSpace(trimmed[:openIdx])
+		if isAllIdent(prefix) && strings.HasSuffix(trimmed, ")") {
+			return indent + trimmed, true
+		}
+		return "", false
+	}
+	// Parenthesis-less Groovy call: e.g. implementation 'a:b:1.0' or implementation group: 'a', name: 'b', version: '1.0'
+	m := gradleSimpleConfigCallRe.FindStringSubmatch(trimmed)
+	if len(m) != 3 {
+		return "", false
+	}
+	cfg := m[1]
+	args := strings.TrimSpace(m[2])
+	if args == "" {
+		return "", false
+	}
+	return indent + cfg + "(" + args + ")", true
+}
+
+func isAllIdent(s string) bool {
+	if s == "" || !isIdentStart(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isIdentPart(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func gradleBlockContainsExclusion(blockBody, excludeGroup, excludeArtifact string) (int, bool) {
+	cleaned := stripGradleComments(blockBody)
+	for i, raw := range strings.Split(cleaned, "\n") {
+		t := strings.TrimSpace(raw)
+		if !strings.Contains(t, "exclude") {
+			continue
+		}
+		hasGroup := strings.Contains(t, `"`+excludeGroup+`"`) || strings.Contains(t, `'`+excludeGroup+`'`)
+		hasArt := strings.Contains(t, `"`+excludeArtifact+`"`) || strings.Contains(t, `'`+excludeArtifact+`'`)
+		if hasGroup && hasArt {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 func excludeInGradleBuildFile(content string, kotlinDSL bool, directGroup, directArtifact, excludeGroup, excludeArtifact string) (string, int, bool, error) {
@@ -1839,39 +2759,89 @@ func excludeInGradleBuildFile(content string, kotlinDSL bool, directGroup, direc
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
-	targetLine := FindDependencyLineInBuildFile(normalized, DependencyBuildSystemGradle, directGroup, directArtifact)
-	if targetLine <= 0 || targetLine > len(lines) {
-		return content, 0, false, errors.New("direct dependency declaration not found in Gradle build file")
+	targetLine, _, found := findGradleDependencyDeclaration(normalized, directGroup, directArtifact)
+	if !found || targetLine <= 0 || targetLine > len(lines) {
+		return content, 0, false, errors.New("direct dependency declaration not found in Gradle dependencies block")
 	}
 	idx := targetLine - 1
-	line := lines[idx]
-	indent := depLeadingWhitespace(line)
+	rawLine := lines[idx]
+	code, trailingComment, ok := splitGradleLineComment(rawLine)
+	if !ok || strings.TrimSpace(code) == "" {
+		return content, 0, false, errors.New("dependency declaration syntax cannot be safely rewritten")
+	}
+	indent := depLeadingWhitespace(code)
 	excludeStmt := BuildGradleExclusionSnippet(excludeGroup, excludeArtifact, kotlinDSL)
 
-	// Check if this declaration already opens a configuration block.
-	if strings.HasSuffix(strings.TrimSpace(line), "{") {
-		// Check if already excluded in this block.
-		for j := idx + 1; j < len(lines); j++ {
-			t := strings.TrimSpace(lines[j])
-			if t == "}" {
-				break
-			}
-			if strings.Contains(t, excludeGroup) && strings.Contains(t, excludeArtifact) && strings.Contains(t, "exclude") {
-				return content, j + 1, false, nil
-			}
-		}
-		toInsert := []string{indent + "    " + excludeStmt}
-		updated := make([]string, 0, len(lines)+1)
-		updated = append(updated, lines[:idx+1]...)
-		updated = append(updated, toInsert...)
-		updated = append(updated, lines[idx+1:]...)
-		return strings.Join(updated, lineEnding), idx + 2, true, nil
+	// Locate offset of rawLine in normalized.
+	lineOffset := 0
+	for k := 0; k < idx; k++ {
+		lineOffset += len(lines[k]) + 1
 	}
 
-	// Single-line dependency: append `{ ... }` block.
-	trimmedRight := strings.TrimRight(line, " \t")
+	// Case 1: Declaration already has a `{ ... }` configuration closure on this line.
+	openBraceRel := findUnquotedBrace(code)
+	if openBraceRel >= 0 {
+		openAbs := lineOffset + openBraceRel
+		closeAbs := findMatchingBrace(normalized, openAbs)
+		if closeAbs <= openAbs {
+			return content, 0, false, errors.New("unmatched brace in Gradle dependency block")
+		}
+		blockBody := normalized[openAbs+1 : closeAbs]
+		if relLine, exists := gradleBlockContainsExclusion(blockBody, excludeGroup, excludeArtifact); exists {
+			return content, lineOfOffset(normalized, openAbs) + relLine, false, nil
+		}
+
+		// Insert exclusion cleanly inside `{ ... }`, handling both single-line and multi-line blocks.
+		closeLineStart := lineStartOfOffset(normalized, closeAbs)
+		closeOnOwnLine := strings.TrimSpace(normalized[closeLineStart:closeAbs]) == ""
+		var out string
+		var insertLine int
+		if closeOnOwnLine {
+			bodyIndent := indent + "    "
+			// Match existing child indentation when available.
+			for _, ln := range strings.Split(blockBody, "\n") {
+				if strings.TrimSpace(ln) != "" {
+					ws := depLeadingWhitespace(ln)
+					if len(ws) > len(indent) {
+						bodyIndent = ws
+					}
+					break
+				}
+			}
+			out = normalized[:closeLineStart] + bodyIndent + excludeStmt + "\n" + normalized[closeLineStart:]
+			insertLine = lineOfOffset(out, closeLineStart)
+		} else {
+			// Single-line closure: e.g. `implementation("a:b:1.0") { isTransitive = true }`
+			inner := strings.TrimSpace(blockBody)
+			var expanded string
+			if inner == "" {
+				expanded = "\n" + indent + "    " + excludeStmt + "\n" + indent
+			} else {
+				expanded = "\n" + indent + "    " + inner + "\n" + indent + "    " + excludeStmt + "\n" + indent
+			}
+			out = normalized[:openAbs+1] + expanded + normalized[closeAbs:]
+			insertLine = lineOfOffset(out, openAbs) + 1
+			if inner != "" {
+				insertLine++
+			}
+		}
+		if lineEnding == "\r\n" {
+			out = strings.ReplaceAll(out, "\n", "\r\n")
+		}
+		return out, insertLine, true, nil
+	}
+
+	// Case 2: Single-line dependency declaration -> normalize Groovy parenthesis-less syntax and open `{ ... }`.
+	callExpr, safe := parenthesizeGroovyDependencyCall(code)
+	if !safe {
+		return content, 0, false, errors.New("complex Gradle dependency expression cannot be safely rewritten")
+	}
+	openLine := callExpr + " {"
+	if trailingComment != "" {
+		openLine += " " + trailingComment
+	}
 	replacement := []string{
-		trimmedRight + " {",
+		openLine,
 		indent + "    " + excludeStmt,
 		indent + "}",
 	}
@@ -1880,6 +2850,42 @@ func excludeInGradleBuildFile(content string, kotlinDSL bool, directGroup, direc
 	updated = append(updated, replacement...)
 	updated = append(updated, lines[idx+1:]...)
 	return strings.Join(updated, lineEnding), idx + 2, true, nil
+}
+
+func findUnquotedBrace(code string) int {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if inSingle {
+			if c == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(code) {
+				i++
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '{':
+			return i
+		}
+	}
+	return -1
 }
 
 func depLeadingWhitespace(s string) string {

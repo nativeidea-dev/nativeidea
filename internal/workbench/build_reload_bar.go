@@ -44,14 +44,20 @@ func (w *workbench) noteBuildFileChanged(tree *projectTree, path string) {
 	if isMavenBuildFile(path) && tree.maven != nil {
 		tree.maven.reloadPending.Set(true)
 	}
-	if isMavenBuildFile(path) && tree.depAnalyzer != nil && tree.depAnalyzer.maven != nil && tree.depAnalyzer.maven.result.GetUntracked() != nil {
-		tree.depAnalyzer.maven.stale.Set(true)
+	if isMavenBuildFile(path) && tree.depAnalyzer != nil && tree.depAnalyzer.maven != nil {
+		tree.depAnalyzer.maven.buildFileRev++
+		if tree.depAnalyzer.maven.result.GetUntracked() != nil {
+			tree.depAnalyzer.maven.stale.Set(true)
+		}
 	}
 	if isGradleBuildFile(path) && tree.gradle != nil {
 		tree.gradle.reloadPending.Set(true)
 	}
-	if isGradleBuildFile(path) && tree.depAnalyzer != nil && tree.depAnalyzer.gradle != nil && tree.depAnalyzer.gradle.result.GetUntracked() != nil {
-		tree.depAnalyzer.gradle.stale.Set(true)
+	if isGradleBuildFile(path) && tree.depAnalyzer != nil && tree.depAnalyzer.gradle != nil {
+		tree.depAnalyzer.gradle.buildFileRev++
+		if tree.depAnalyzer.gradle.result.GetUntracked() != nil {
+			tree.depAnalyzer.gradle.stale.Set(true)
+		}
 	}
 }
 

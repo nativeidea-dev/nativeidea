@@ -30,6 +30,7 @@ const (
 type dependencyAnalyzerTarget struct {
 	buildSystem workspace.DependencyBuildSystem
 	moduleID    string
+	keepModule  bool
 	coordinate  string
 }
 
@@ -52,6 +53,8 @@ type dependencyAnalyzerState struct {
 	pendingSelect   string
 	cancel          context.CancelFunc
 	request         uint64
+	buildFileRev    uint64
+	activeViews     int
 }
 
 type projectDependencyAnalyzers struct {
@@ -108,6 +111,23 @@ func (a *projectDependencyAnalyzers) cancelAll() {
 	}
 }
 
+func resolveMavenNodePOMPath(rootPath, projectDir, modulePath string) string {
+	if projectDir != "" && filepath.Clean(projectDir) != filepath.Clean(rootPath) {
+		full := filepath.Join(projectDir, filepath.FromSlash(modulePath), "pom.xml")
+		if rel, err := filepath.Rel(rootPath, full); err == nil {
+			cleanRel := filepath.Clean(rel)
+			if filepath.IsLocal(cleanRel) {
+				return filepath.ToSlash(cleanRel)
+			}
+		}
+		return filepath.Clean(full)
+	}
+	if modulePath != "" {
+		return filepath.ToSlash(filepath.Join(modulePath, "pom.xml"))
+	}
+	return "pom.xml"
+}
+
 func (w *workbench) dependencyAnalyzerAction(projectRequired func(locales.Messages) string) workbenchAction {
 	return workbenchAction{
 		id:       analyzeDependenciesID,
@@ -152,14 +172,16 @@ func (w *workbench) openDependencyAnalyzer(tree *projectTree, target dependencyA
 		return
 	}
 
-	if target.moduleID != "" {
+	if !target.keepModule {
 		state.selectedModule.Set(target.moduleID)
 	}
 	if target.coordinate != "" {
 		artifactKey := depArtifactKeyFromCoordinate(target.coordinate)
-		state.pendingSelect = artifactKey
-		if state.result.GetUntracked() != nil {
-			state.selectedDepID.Set(depListRowID(artifactKey))
+		if res := state.result.GetUntracked(); res != nil {
+			state.pendingSelect = ""
+			w.selectDependencyArtifact(state, res, artifactKey)
+		} else {
+			state.pendingSelect = artifactKey
 		}
 	}
 
@@ -200,6 +222,7 @@ func (w *workbench) runDependencyAnalysis(tree *projectTree, state *dependencyAn
 	state.cancel = cancel
 	state.request++
 	req := state.request
+	startRev := state.buildFileRev
 	state.loading.Set(true)
 	state.errorText.Set("")
 
@@ -211,43 +234,97 @@ func (w *workbench) runDependencyAnalysis(tree *projectTree, state *dependencyAn
 		jdkHome = w.effectiveJavaJDKForRoot(rootPath, gradleSettings.JVM)
 	}
 	encoding := w.effectiveConsolePreferences(rootPath).Encoding
+	linkedPOMs := w.mavenLinkedPOMs(rootPath)
 	opts := workspace.AnalyzeDependenciesOptions{
-		BuildSystem:    state.buildSystem,
-		MavenSettings:  mavenSettings,
-		GradleSettings: gradleSettings,
-		JDKHome:        jdkHome,
-		OutputEncoding: encoding,
+		BuildSystem:     state.buildSystem,
+		MavenSettings:   mavenSettings,
+		GradleSettings:  gradleSettings,
+		JDKHome:         jdkHome,
+		OutputEncoding:  encoding,
+		LinkedMavenPOMs: linkedPOMs,
 	}
 
 	go func() {
+		defer cancel()
 		res, err := tree.root.AnalyzeDependencies(ctx, opts)
+		canceled := ctx.Err() != nil
 		w.cx.Post(func() {
-			if w.project.Get() != tree || state.request != req || ctx.Err() != nil {
+			if w.cx.Disposed() || w.disposed || w.project.Get() != tree || state.request != req || canceled {
 				return
 			}
+			state.cancel = nil
 			state.loading.Set(false)
 			if err != nil {
 				state.errorText.Set(w.reason(err))
 				return
 			}
-			state.stale.Set(false)
+			state.stale.Set(state.buildFileRev != startRev)
 			state.result.Set(res)
 			w.applyInitialDependencyAnalyzerSelection(state, res)
 		})
 	}()
 }
 
+func (w *workbench) selectDependencyArtifact(state *dependencyAnalyzerState, res *workspace.DependencyAnalysisResult, artifactKey string) {
+	if state == nil || res == nil || artifactKey == "" {
+		return
+	}
+	if state.viewMode.GetUntracked() == depAnalyzerViewTree {
+		modFilter := state.selectedModule.GetUntracked()
+		var matchedNode *workspace.DependencyNode
+		for i := range res.Nodes {
+			n := &res.Nodes[i]
+			if n.Key() != artifactKey {
+				continue
+			}
+			if modFilter != "" && n.ModuleID != modFilter {
+				continue
+			}
+			matchedNode = n
+			if n.Conflict || n.Direct {
+				break
+			}
+		}
+		if matchedNode != nil {
+			expanded := slices.Clone(state.depExpanded.GetUntracked())
+			addExp := func(id string) {
+				if !slices.Contains(expanded, id) {
+					expanded = append(expanded, id)
+				}
+			}
+			addExp(depTreeModuleRowID(matchedNode.ModuleID))
+			cur := *matchedNode
+			for cur.ParentID != "" {
+				parent, ok := res.Node(cur.ParentID)
+				if !ok {
+					break
+				}
+				addExp(depTreeNodeRowID(parent.ID))
+				cur = parent
+			}
+			state.depExpanded.Set(expanded)
+			state.selectedDepID.Set(depTreeNodeRowID(matchedNode.ID))
+			return
+		}
+	}
+	for _, a := range res.Artifacts {
+		if a.Key == artifactKey {
+			state.selectedDepID.Set(depListRowID(a.Key))
+			return
+		}
+	}
+	state.query.Set(artifactKey)
+}
+
 func (w *workbench) applyInitialDependencyAnalyzerSelection(state *dependencyAnalyzerState, res *workspace.DependencyAnalysisResult) {
 	if state == nil || res == nil {
 		return
 	}
-	// Validate selected module still exists in the refreshed result.
 	if modID := state.selectedModule.GetUntracked(); modID != "" {
 		if _, ok := res.Module(modID); !ok {
 			state.selectedModule.Set("")
 		}
 	}
-	// Expand module roots for tree view.
 	var expanded []string
 	for _, m := range res.Modules {
 		expanded = append(expanded, depTreeModuleRowID(m.ID))
@@ -257,16 +334,18 @@ func (w *workbench) applyInitialDependencyAnalyzerSelection(state *dependencyAna
 	if state.pendingSelect != "" {
 		key := state.pendingSelect
 		state.pendingSelect = ""
-		for _, a := range res.Artifacts {
-			if a.Key == key {
-				state.selectedDepID.Set(depListRowID(a.Key))
-				return
-			}
-		}
-		// Fallback to filtering if exact coordinate key wasn't found directly.
-		state.query.Set(key)
+		w.selectDependencyArtifact(state, res, key)
+		return
 	}
 	if cur := state.selectedDepID.GetUntracked(); cur == "" && len(res.Artifacts) > 0 {
+		if state.viewMode.GetUntracked() == depAnalyzerViewTree {
+			for _, m := range res.Modules {
+				if len(m.RootNodeIDs) > 0 {
+					state.selectedDepID.Set(depTreeNodeRowID(m.RootNodeIDs[0]))
+					return
+				}
+			}
+		}
 		state.selectedDepID.Set(depListRowID(res.Artifacts[0].Key))
 	}
 }
@@ -318,9 +397,10 @@ type depRowMeta struct {
 }
 
 type depTreeSnapshot struct {
-	items        []base.TreeItem
-	meta         map[string]depRowMeta
-	visibleCount int
+	items         []base.TreeItem
+	meta          map[string]depRowMeta
+	visibleCount  int
+	conflictCount int
 }
 
 type usageRowKind uint8
@@ -370,6 +450,26 @@ func buildDependenciesSnapshot(
 		return snap
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
+
+	// Compute conflict count scoped to the active module/scope/query filters (independent of conflictsOnly toggle).
+	for _, art := range res.Artifacts {
+		if !art.HasConflict {
+			continue
+		}
+		if moduleFilter != "" && !slices.Contains(art.ModuleIDs, moduleFilter) {
+			continue
+		}
+		if scopeFilter != "" && !slices.Contains(art.Scopes, scopeFilter) {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(art.Key + ":" + art.ResolvedVersion + " " + strings.Join(art.RequestedVersions, " ") + " " + strings.Join(art.Scopes, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		snap.conflictCount++
+	}
 
 	nodeMatches := func(n workspace.DependencyNode) bool {
 		if moduleFilter != "" && n.ModuleID != moduleFilter {
@@ -456,7 +556,6 @@ func buildDependenciesSnapshot(
 		return snap
 	}
 
-	// Tree mode: modules -> direct dependencies -> transitive dependencies.
 	var buildNodeItem func(nodeID string, visited map[string]bool) (base.TreeItem, bool)
 	buildNodeItem = func(nodeID string, visited map[string]bool) (base.TreeItem, bool) {
 		if visited[nodeID] {
@@ -611,7 +710,6 @@ func buildUsagesSnapshot(
 		snap.chains[chain.ID] = chain
 		snap.chainOrder = append(snap.chainOrder, chain.ID)
 
-		// Build nested chain from target (Path[0]) -> parent (Path[1]) -> ... -> direct (Path[n-1]) -> module leaf.
 		modRowID := chain.ID + ":module"
 		detail := chain.BuildFile
 		if detail != "" && chain.BuildFileLine > 0 {
@@ -725,13 +823,19 @@ func (w *workbench) jumpToDependencyBuildFile(tree *projectTree, buildFile strin
 	if tree == nil || buildFile == "" {
 		return
 	}
-	clean := filepath.ToSlash(filepath.Clean(buildFile))
+	target := buildFile
 	open := editorOpening{}
+	if !filepath.IsAbs(target) {
+		target = filepath.ToSlash(filepath.Clean(target))
+	} else {
+		target = filepath.Clean(target)
+		open.externalReadOnly = true
+	}
 	if line > 0 {
 		pos := editor.Position{Line: line - 1, Column: 0}
 		open.position = &pos
 	}
-	w.openEditor(tree.root, clean, open)
+	w.openEditor(tree.root, target, open)
 }
 
 func (w *workbench) copyDependencyCoordinate(tree *projectTree, coord string) {
@@ -755,7 +859,6 @@ func (w *workbench) excludeDependencyFromChain(tree *projectTree, state *depende
 		return
 	}
 
-	// Direct dependencies cannot be excluded via <exclusions>; jump directly to the build file.
 	if len(chain.Path) == 1 {
 		w.notify(tree, icons.Info, tr.DependencyAnalyzerExcludeDependency(), tr.DependencyAnalyzerExcludeDirectHint(buildFile))
 		w.jumpToDependencyBuildFile(tree, buildFile, chain.BuildFileLine)
@@ -776,6 +879,30 @@ func (w *workbench) excludeDependencyFromChain(tree *projectTree, state *depende
 	)
 }
 
+func (w *workbench) applyBufferReplacement(tab *buffer, updated string) {
+	if tab == nil {
+		return
+	}
+	owner := tab.undoOwner
+	if owner == nil || owner.owner.disposed {
+		owner = tab
+	}
+	before := owner.text
+	if before == updated {
+		return
+	}
+	edit := editorReplacement(before, updated)
+	owner.ref.Edit([]editor.Edit{edit})
+	if actual := owner.ref.Value(); actual == updated {
+		w.editorChanged(owner, actual)
+		return
+	}
+	// When the buffer is not currently mounted in an active editor view, sync the
+	// document state directly and reload so the next mount displays updated text.
+	w.editorChanged(owner, updated)
+	owner.reload.Update(func(n uint64) uint64 { return n + 1 })
+}
+
 func (w *workbench) applyDependencyExclusion(
 	tree *projectTree,
 	state *dependencyAnalyzerState,
@@ -794,9 +921,18 @@ func (w *workbench) applyDependencyExclusion(
 		snippet = workspace.BuildGradleExclusionSnippet(excludeGroup, excludeArtifact, kotlinDSL)
 	}
 
-	// If the build file is open and dirty in an editor buffer, patch the open buffer in place so unsaved edits are preserved.
+	cleanTarget := filepath.ToSlash(filepath.Clean(buildFile))
 	for _, tab := range w.allTabs() {
-		if filepath.ToSlash(filepath.Clean(tab.path.Get())) == filepath.ToSlash(filepath.Clean(buildFile)) && tab.dirty.Get() {
+		if filepath.ToSlash(filepath.Clean(tab.path.Get())) != cleanTarget {
+			continue
+		}
+		if tab.isReadOnly() {
+			w.cx.SetClipboard(snippet)
+			w.notify(tree, icons.Warning, tr.DependencyAnalyzerExcludeDependency(), tr.DependencyAnalyzerExcludeReadOnly(buildFile))
+			w.jumpToDependencyBuildFile(tree, buildFile, fallbackLine)
+			return
+		}
+		if tab.dirty.Get() {
 			updated, line, changed, err := workspace.ExcludeDependencyInBuildFile(tab.text, bs, kotlinDSL, directGroup, directArtifact, excludeGroup, excludeArtifact)
 			if err != nil {
 				w.cx.SetClipboard(snippet)
@@ -809,19 +945,18 @@ func (w *workbench) applyDependencyExclusion(
 				w.jumpToDependencyBuildFile(tree, buildFile, line)
 				return
 			}
-			w.editorChanged(tab, updated)
+			w.applyBufferReplacement(tab, updated)
 			w.notify(tree, icons.Info, tr.DependencyAnalyzerExcludeDependency(), tr.DependencyAnalyzerExcludeApplied(excludeGroup+":"+excludeArtifact, directGroup+":"+directArtifact, buildFile))
 			w.jumpToDependencyBuildFile(tree, buildFile, line)
 			return
 		}
 	}
 
-	// Otherwise patch safely on a background goroutine through workspace.Folder.
 	go func() {
 		doc, err := tree.root.OpenDocument(buildFile)
 		if err != nil {
 			w.cx.Post(func() {
-				if w.project.Get() != tree {
+				if w.cx.Disposed() || w.disposed || w.project.Get() != tree {
 					return
 				}
 				w.cx.SetClipboard(snippet)
@@ -830,10 +965,21 @@ func (w *workbench) applyDependencyExclusion(
 			})
 			return
 		}
+		if doc.ReadOnly {
+			w.cx.Post(func() {
+				if w.cx.Disposed() || w.disposed || w.project.Get() != tree {
+					return
+				}
+				w.cx.SetClipboard(snippet)
+				w.notify(tree, icons.Warning, tr.DependencyAnalyzerExcludeDependency(), tr.DependencyAnalyzerExcludeReadOnly(buildFile))
+				w.jumpToDependencyBuildFile(tree, buildFile, fallbackLine)
+			})
+			return
+		}
 		updated, line, changed, patchErr := workspace.ExcludeDependencyInBuildFile(doc.Text, bs, kotlinDSL, directGroup, directArtifact, excludeGroup, excludeArtifact)
 		if patchErr != nil {
 			w.cx.Post(func() {
-				if w.project.Get() != tree {
+				if w.cx.Disposed() || w.disposed || w.project.Get() != tree {
 					return
 				}
 				w.cx.SetClipboard(snippet)
@@ -844,7 +990,7 @@ func (w *workbench) applyDependencyExclusion(
 		}
 		if !changed {
 			w.cx.Post(func() {
-				if w.project.Get() != tree {
+				if w.cx.Disposed() || w.disposed || w.project.Get() != tree {
 					return
 				}
 				w.notify(tree, icons.Info, tr.DependencyAnalyzerExcludeDependency(), tr.DependencyAnalyzerExcludeAlreadyPresent(excludeGroup+":"+excludeArtifact, buildFile))
@@ -854,7 +1000,7 @@ func (w *workbench) applyDependencyExclusion(
 		}
 		savedDoc, saveErr := doc.Save(updated)
 		w.cx.Post(func() {
-			if w.project.Get() != tree {
+			if w.cx.Disposed() || w.disposed || w.project.Get() != tree {
 				return
 			}
 			if saveErr != nil {
@@ -863,9 +1009,8 @@ func (w *workbench) applyDependencyExclusion(
 				w.jumpToDependencyBuildFile(tree, buildFile, fallbackLine)
 				return
 			}
-			// Keep any clean open tab for this build file in sync with disk.
 			for _, tab := range w.allTabs() {
-				if filepath.ToSlash(filepath.Clean(tab.path.Get())) == filepath.ToSlash(filepath.Clean(buildFile)) && !tab.dirty.Get() {
+				if filepath.ToSlash(filepath.Clean(tab.path.Get())) == cleanTarget && !tab.dirty.Get() {
 					tab.disk = savedDoc
 					tab.text = savedDoc.Text
 					tab.endings.Set(savedDoc.LineEndings)
@@ -882,6 +1027,22 @@ func (w *workbench) applyDependencyExclusion(
 func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, state *dependencyAnalyzerState) core.Node {
 	tr := locales.For(cx)
 	modIcon := depAnalyzerModuleIcon(state.buildSystem)
+
+	state.activeViews++
+	cx.Cleanup(func() {
+		state.activeViews--
+		if state.activeViews <= 0 {
+			state.activeViews = 0
+			if state.cancel != nil {
+				state.cancel()
+				state.cancel = nil
+			}
+			state.request++
+			if !w.cx.Disposed() && !w.disposed {
+				state.loading.Set(false)
+			}
+		}
+	})
 
 	effectiveQuery := core.NewSignal(cx, state.query.GetUntracked())
 	cx.Effect(func() {
@@ -914,7 +1075,6 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 		)
 	}, nil)
 
-	// Auto-expand usage paths when the selected dependency changes.
 	cx.Effect(func() {
 		snap := usageSnap.Get()
 		if len(snap.expandIDs) > 0 {
@@ -1073,9 +1233,8 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 			}),
 			core.Text{
 				ContentFunc: func() string {
-					res := state.result.Get()
-					if res != nil && res.ConflictCount > 0 {
-						return tr.DependencyAnalyzerShowConflictsOnly() + " (" + strconv.Itoa(res.ConflictCount) + ")"
+					if count := depSnap.Get().conflictCount; count > 0 {
+						return tr.DependencyAnalyzerShowConflictsOnly() + " (" + strconv.Itoa(count) + ")"
 					}
 					return tr.DependencyAnalyzerShowConflictsOnly()
 				},
@@ -1291,7 +1450,6 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 		},
 	}
 
-	// Left Pane: Dependencies Tree/List (strictly NO core.Dynamic inside Row!).
 	depTree := base.Tree{
 		TestID:           "dep-analyzer.dependencies",
 		Label:            tr.DependencyAnalyzerDependenciesHeader(),
@@ -1373,7 +1531,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 						})
 					}
 					if len(items) > 0 {
-						showPopupMenu(rowCx, items, ev.PagePosition, nil)
+						showPopupMenu(cx, items, ev.PagePosition, nil)
 					}
 				},
 				Children: []core.Node{
@@ -1483,18 +1641,13 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 			},
 			core.Show{
 				When: func() bool {
-					res := state.result.Get()
-					return res != nil && res.ConflictCount > 0
+					return depSnap.Get().conflictCount > 0
 				},
 				Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						TestID: "dep-analyzer.conflictSummary",
 						ContentFunc: func() string {
-							res := state.result.Get()
-							if res == nil {
-								return ""
-							}
-							return tr.DependencyAnalyzerConflictsCount(strconv.Itoa(res.ConflictCount))
+							return tr.DependencyAnalyzerConflictsCount(strconv.Itoa(depSnap.Get().conflictCount))
 						},
 						MaxLines: 1,
 						Style:    core.Style{FontSize: tinySize, CornerRadius: 4, Padding: core.Symmetric(1, 6)},
@@ -1517,7 +1670,6 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 		},
 	}
 
-	// Right Pane: Usages reverse dependency tree + actions.
 	goToBuildBtn := ui.Button{
 		TestID:   "dep-analyzer.goToBuildFile",
 		TextFunc: tr.DependencyAnalyzerGoToBuildFile,
@@ -1664,7 +1816,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 						})
 					}
 					if len(items) > 0 {
-						showPopupMenu(rowCx, items, ev.PagePosition, nil)
+						showPopupMenu(cx, items, ev.PagePosition, nil)
 					}
 				},
 				Children: []core.Node{

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -368,4 +369,267 @@ dependencies {
 	// Command Palette action build.analyzeDependencies works directly.
 	chooseActionByID(t, app, analyzeDependenciesID)
 	app.WaitFor("id:dependency-analyzer", uiWait)
+}
+
+func TestDependencyAnalyzerExcludeDirtyAndReadOnlyBuffer(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "pom.xml", `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>dirty-demo</artifactId>
+  <version>1.0.0</version>
+  <dependencies>
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>2.15.2</version>
+    </dependency>
+  </dependencies>
+</project>
+`)
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1280, 840))
+
+	app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+	app.DoublePress("id:folder-entries >> text:pom.xml")
+	app.WaitFor("id:editor-text >> text:jackson-databind", uiWait)
+
+	// Make a dirty edit in the mounted editor before opening Dependency Analyzer.
+	app.Post(func() {
+		b := w.active.Get()
+		w.applyBufferReplacement(b, b.text+"<!-- unsaved comment -->\n")
+	})
+	app.WaitFor("id:editor-text >> text:unsaved comment", uiWait)
+
+	// Open Dependency Analyzer and inject a parsed transitive conflict.
+	parsed := workspace.ParseMavenDependencyTreeOutput(`
+[INFO] --- dependency:3.6.1:tree (default-cli) @ dirty-demo ---
+[INFO] com.example:dirty-demo:jar:1.0.0
+[INFO] \- com.fasterxml.jackson.core:jackson-databind:jar:2.15.2:compile
+[INFO]    \- (org.slf4j:slf4j-api:jar:1.7.36:compile - omitted for conflict with 2.0.9)
+`, &workspace.MavenProjectModel{RootName: "dirty-demo", ArtifactID: "dirty-demo"})
+	for i := range parsed.Nodes {
+		if parsed.Nodes[i].Direct {
+			parsed.Nodes[i].BuildFileLine = 9
+		}
+	}
+
+	app.Post(func() {
+		w.openDependencyAnalyzer(w.project.Get(), dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemMaven,
+		})
+		st := w.project.Get().depAnalyzer.maven
+		if st.cancel != nil {
+			st.cancel()
+			st.cancel = nil
+		}
+		st.request++
+		st.loading.Set(false)
+		st.result.Set(parsed)
+		st.selectedDepID.Set(depListRowID("org.slf4j:slf4j-api"))
+	})
+	app.WaitFor("id:dep-analyzer.exclude", uiWait)
+
+	// Exclude Dependency against the open dirty pom.xml buffer.
+	app.Press("id:dep-analyzer.exclude")
+	app.WaitFor("id:"+workbenchAlertDialogID, uiWait)
+	app.Key("Enter")
+	app.WaitForGone("id:"+workbenchAlertDialogID, uiWait)
+
+	// Native editor view switches to pom.xml and immediately shows BOTH the prior dirty edit and the new exclusion!
+	app.WaitFor("id:editor-text >> text:<exclusions>", uiWait)
+	app.WaitFor("id:editor-text >> text:slf4j-api", uiWait)
+	app.WaitFor("id:editor-text >> text:unsaved comment", uiWait)
+
+	// Verify the native editor widget's actual value matches and subsequent typing does NOT drop <exclusions>.
+	app.Post(func() {
+		b := w.active.Get()
+		if !strings.Contains(b.ref.Value(), "<exclusions>") || !strings.Contains(b.ref.Value(), "slf4j-api") {
+			t.Errorf("mounted editor ref.Value() missing exclusion: %q", b.ref.Value())
+		}
+	})
+	app.Commit("label:Code editor", "\n")
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			b := w.active.Get()
+			return b != nil && strings.Contains(b.text, "<exclusions>") && strings.Contains(b.ref.Value(), "<exclusions>")
+		})
+	})
+
+	// Undo reverts edits cleanly through native editor history.
+	app.Key("mod+z")
+	app.Settle()
+
+	// Read-only tab must NOT silently skip or mutate text; instead copy exclusion snippet to clipboard.
+	var beforeReadOnly string
+	app.Post(func() {
+		b := w.active.Get()
+		beforeReadOnly = b.text
+		b.userReadOnly.Set(true)
+		w.applyDependencyExclusion(
+			w.project.Get(),
+			w.project.Get().depAnalyzer.maven,
+			"pom.xml",
+			"com.fasterxml.jackson.core", "jackson-databind",
+			"commons-logging", "commons-logging",
+			9,
+		)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return strings.Contains(app.Clipboard, "<artifactId>commons-logging</artifactId>")
+	})
+	readOnUI(app, func() bool {
+		b := w.active.Get()
+		if b.text != beforeReadOnly {
+			t.Errorf("read-only buffer was mutated by Exclude Dependency")
+		}
+		return true
+	})
+}
+
+func TestDependencyAnalyzerLifecycleReopenFiltersAndHelpers(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "pom.xml", `<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>life-demo</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules><module>core</module><module>web</module></modules>
+</project>
+`)
+	writeSearchFixture(t, root, "core/pom.xml", `<project><modelVersion>4.0.0</modelVersion><artifactId>core</artifactId></project>`)
+	writeSearchFixture(t, root, "web/pom.xml", `<project><modelVersion>4.0.0</modelVersion><artifactId>web</artifactId></project>`)
+	writeSearchFixture(t, root, "sub/mixed-groovy/build.gradle", "plugins { id 'java' }\n")
+	writeSearchFixture(t, root, "sub/mixed-kts/build.gradle.kts", "plugins { java }\n")
+
+	// Verify P1-4 linked POM path helper & P2-4 mixed Gradle subproject build file helper.
+	if got := resolveMavenNodePOMPath(root, filepath.Join(root, "linked-sub"), "child"); got != "linked-sub/child/pom.xml" {
+		t.Fatalf("resolveMavenNodePOMPath = %q, want linked-sub/child/pom.xml", got)
+	}
+	if got := resolveGradleSubprojectBuildFile(root, "sub/mixed-groovy", "build.gradle.kts"); got != "sub/mixed-groovy/build.gradle" {
+		t.Fatalf("resolveGradleSubprojectBuildFile(groovy) = %q, want sub/mixed-groovy/build.gradle", got)
+	}
+	if got := resolveGradleSubprojectBuildFile(root, "sub/mixed-kts", "build.gradle"); got != "sub/mixed-kts/build.gradle.kts" {
+		t.Fatalf("resolveGradleSubprojectBuildFile(kts) = %q, want sub/mixed-kts/build.gradle.kts", got)
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1280, 840))
+
+	app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+
+	parsed := workspace.ParseMavenDependencyTreeOutput(`
+[INFO] --- dependency:3.6.1:tree (default-cli) @ core ---
+[INFO] com.example:core:jar:1.0.0
+[INFO] +- org.slf4j:slf4j-api:jar:2.0.9:compile
+[INFO] \- com.fasterxml.jackson.core:jackson-databind:jar:2.15.2:compile
+[INFO]    \- (org.slf4j:slf4j-api:jar:1.7.36:compile - omitted for conflict with 2.0.9)
+[INFO] --- dependency:3.6.1:tree (default-cli) @ web ---
+[INFO] com.example:web:jar:1.0.0
+[INFO] \- org.junit.jupiter:junit-jupiter:jar:5.10.0:test
+`, &workspace.MavenProjectModel{
+		RootName:   "life-demo",
+		ArtifactID: "life-demo",
+		Modules: []workspace.MavenModule{
+			{Name: "core", ArtifactID: "core", Path: "core"},
+			{Name: "web", ArtifactID: "web", Path: "web"},
+		},
+	})
+
+	// Open analyzer filtered to "core", inject parsed result, then re-open from root ("") -> must reset module filter.
+	app.Post(func() {
+		tree := w.project.Get()
+		st := tree.depAnalyzer.maven
+		st.result.Set(parsed)
+		w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemMaven,
+			moduleID:    "core",
+		})
+	})
+	app.WaitFor("id:dependency-analyzer", uiWait)
+	if got := readOnUI(app, func() string { return w.project.Get().depAnalyzer.maven.selectedModule.Get() }); got != "core" {
+		t.Fatalf("selectedModule = %q, want core", got)
+	}
+
+	// Filtered conflict summary updates per module: "web" has 0 conflicts, "core" has 1 conflict.
+	app.Post(func() {
+		w.project.Get().depAnalyzer.maven.selectedModule.Set("web")
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return !app.Exists("id:dep-analyzer.conflictSummary")
+	})
+	app.Post(func() {
+		w.openDependencyAnalyzer(w.project.Get(), dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemMaven,
+			moduleID:    "",
+		})
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() string { return w.project.Get().depAnalyzer.maven.selectedModule.Get() }) == "" &&
+			app.Exists("id:dep-analyzer.conflictSummary")
+	})
+
+	// Tree-mode coordinate targeting clears pendingSelect and selects the tree node row.
+	app.Post(func() {
+		tree := w.project.Get()
+		st := tree.depAnalyzer.maven
+		st.viewMode.Set(depAnalyzerViewTree)
+		w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemMaven,
+			coordinate:  "org.slf4j:slf4j-api:2.0.9",
+		})
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			st := w.project.Get().depAnalyzer.maven
+			return st.pendingSelect == "" && strings.HasPrefix(st.selectedDepID.Get(), "dep-node:")
+		})
+	})
+
+	// Closing the Dependency Analyzer tab cancels any in-flight context and resets loading.
+	var inflightCtx context.Context
+	app.Post(func() {
+		st := w.project.Get().depAnalyzer.maven
+		ctx, cancel := context.WithCancel(context.Background())
+		inflightCtx = ctx
+		st.cancel = cancel
+		st.loading.Set(true)
+		w.closeFile()
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return inflightCtx.Err() != nil && !readOnUI(app, func() bool { return w.project.Get().depAnalyzer.maven.loading.Get() })
+	})
+
+	// disposeProjectTree invokes cancelAll().
+	var disposeCtx context.Context
+	app.Post(func() {
+		tree := w.project.Get()
+		ctx, cancel := context.WithCancel(context.Background())
+		disposeCtx = ctx
+		tree.depAnalyzer.gradle.cancel = cancel
+		w.disposeProjectTree(tree)
+	})
+	app.WaitUntil(uiWait, func() bool { return disposeCtx.Err() != nil })
 }

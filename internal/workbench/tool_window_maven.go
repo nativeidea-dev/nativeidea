@@ -903,10 +903,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 					OnContextMenu: func(event core.ContextMenuEvent) {
 						state.selected.Set(entry.ID)
 						var menuItems []desktop.MenuItem
-						pomRel := "pom.xml"
-						if meta.modulePath != "" {
-							pomRel = filepath.ToSlash(filepath.Join(meta.modulePath, "pom.xml"))
-						}
+						pomRel := resolveMavenNodePOMPath(rootPath, meta.projectDir, meta.modulePath)
 						switch meta.kind {
 						case mavenNodeProject:
 							menuItems = []desktop.MenuItem{
