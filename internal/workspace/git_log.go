@@ -78,8 +78,16 @@ func (f *Folder) GitLogWithOptions(ctx context.Context, opts GitLogOptions) ([]G
 	case GitLogSortAuthorDate:
 		orderFlag = "--author-date-order"
 	}
+	author := strings.TrimSpace(opts.Author)
+	postFilterAuthor := author != "" && opts.Query != "" && (opts.Regex || opts.MatchCase)
+	format := "%H%x00%h%x00%P%x00%an%x00%at%x00%s%x00%D"
+	maxCount := opts.Limit
+	if postFilterAuthor {
+		format = "%H%x00%h%x00%P%x00%an%x00%at%x00%s%x00%D%x00%ae"
+		maxCount = max(opts.Limit*20, 5000)
+	}
 	args := []string{"log", orderFlag, "--decorate=full", "--encoding=UTF-8", "-z",
-		"--format=%H%x00%h%x00%P%x00%an%x00%at%x00%s%x00%D", "--max-count=" + strconv.Itoa(opts.Limit)}
+		"--format=" + format, "--max-count=" + strconv.Itoa(maxCount)}
 	if opts.FirstParent {
 		args = append(args, "--first-parent")
 	}
@@ -97,8 +105,8 @@ func (f *Folder) GitLogWithOptions(ctx context.Context, opts GitLogOptions) ([]G
 		}
 		args = append(args, "--grep="+opts.Query)
 	}
-	if author := strings.TrimSpace(opts.Author); author != "" {
-		if !opts.Regex && opts.Query == "" {
+	if author != "" && !postFilterAuthor {
+		if opts.Query == "" {
 			args = append(args, "--fixed-strings", "--regexp-ignore-case")
 		}
 		args = append(args, "--author="+author)
@@ -133,6 +141,9 @@ func (f *Folder) GitLogWithOptions(ctx context.Context, opts GitLogOptions) ([]G
 		}
 		return nil, err
 	}
+	if postFilterAuthor {
+		return parseGitLogOutputFilteredByAuthor(output, author, opts.Limit), nil
+	}
 	return parseGitLogOutput(output), nil
 }
 
@@ -146,6 +157,15 @@ func (f *Folder) GitLogAuthors(ctx context.Context, limit int) ([]string, error)
 	}
 	out, err := f.git(ctx, "", "log", "--all", "--encoding=UTF-8", "--format=%an", "--max-count="+strconv.Itoa(limit))
 	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "does not have any commits yet") || strings.Contains(msg, "bad default revision") {
+			return nil, nil
+		}
+		if head, headErr := f.GitHead(ctx); headErr == nil && head.Branch != "" && head.Commit == "" {
+			if _, revErr := f.gitCommitID(ctx, "HEAD"); revErr != nil {
+				return nil, nil
+			}
+		}
 		return nil, err
 	}
 	seen := make(map[string]bool)
@@ -182,9 +202,24 @@ func (f *Folder) GitResolveRef(ctx context.Context, rev string) (string, error) 
 }
 
 func parseGitLogOutput(output string) []GitCommit {
+	return parseGitLogOutputStride(output, 7, "", 0)
+}
+
+func parseGitLogOutputFilteredByAuthor(output, author string, limit int) []GitCommit {
+	return parseGitLogOutputStride(output, 8, strings.ToLower(author), limit)
+}
+
+func parseGitLogOutputStride(output string, stride int, authorNeedle string, limit int) []GitCommit {
 	fields := strings.Split(output, "\x00")
-	commits := make([]GitCommit, 0, len(fields)/7)
-	for i := 0; i+7 < len(fields); i += 7 {
+	commits := make([]GitCommit, 0, len(fields)/stride)
+	for i := 0; i+stride < len(fields); i += stride {
+		if authorNeedle != "" {
+			email := fields[i+7]
+			haystack := strings.ToLower(fields[i+3] + " <" + email + ">")
+			if !strings.Contains(haystack, authorNeedle) {
+				continue
+			}
+		}
 		unix, _ := strconv.ParseInt(fields[i+4], 10, 64)
 		commit := GitCommit{
 			Hash: fields[i], Short: fields[i+1], Parents: strings.Fields(fields[i+2]),
@@ -208,6 +243,9 @@ func parseGitLogOutput(output string) []GitCommit {
 			}
 		}
 		commits = append(commits, commit)
+		if limit > 0 && len(commits) >= limit {
+			break
+		}
 	}
 	return commits
 }
@@ -440,11 +478,18 @@ func (f *Folder) GitUndoCommit(ctx context.Context, hash string) error {
 	if head != hash {
 		return ErrGitRefChanged
 	}
-	parent, err := f.gitCommitID(ctx, "HEAD~1")
-	if err != nil || !fullGitHash(parent) {
+	parentsRaw, err := f.git(ctx, "", "show", "--no-patch", "--format=%P", "HEAD", "--")
+	if err != nil {
+		return err
+	}
+	parents := strings.Fields(parentsRaw)
+	if len(parents) == 0 || !fullGitHash(parents[0]) {
 		return ErrGitDropLastCommit
 	}
-	_, err = f.git(ctx, "", "reset", "--soft", parent)
+	if len(parents) > 1 {
+		return ErrGitMergeMainline
+	}
+	_, err = f.git(ctx, "", "reset", "--soft", parents[0])
 	return err
 }
 
@@ -564,7 +609,7 @@ func (f *Folder) GitRestoreFileFromCommit(ctx context.Context, hash string, chan
 			targetPath = change.Original
 		}
 	}
-	exists, err := f.gitPathExistsInRef(ctx, sourceRef, targetPath)
+	mode, objType, exists, err := f.gitTreeEntryInRef(ctx, sourceRef, targetPath)
 	if err != nil {
 		return err
 	}
@@ -576,6 +621,12 @@ func (f *Folder) GitRestoreFileFromCommit(ctx context.Context, hash string, chan
 	if !exists {
 		return removePathWithinRoot(root, change.Path)
 	}
+	if mode == "120000" {
+		return fs.ErrPermission
+	}
+	if objType != "blob" {
+		return fs.ErrInvalid
+	}
 	if revert && change.Original != "" && change.Original != change.Path {
 		if err := removePathWithinRoot(root, change.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -583,6 +634,29 @@ func (f *Folder) GitRestoreFileFromCommit(ctx context.Context, hash string, chan
 	}
 	_, err = f.git(ctx, "", "restore", "--source="+sourceRef, "--worktree", "--", targetPath)
 	return err
+}
+
+func (f *Folder) gitTreeEntryInRef(ctx context.Context, ref, rel string) (mode, objType string, exists bool, err error) {
+	if ref == "" || rel == "" {
+		return "", "", false, nil
+	}
+	out, err := f.git(ctx, "", "ls-tree", "-z", ref, "--", rel)
+	if err != nil {
+		return "", "", false, err
+	}
+	entry := strings.TrimSuffix(out, "\x00")
+	if entry == "" {
+		return "", "", false, nil
+	}
+	header, name, ok := strings.Cut(entry, "\t")
+	if !ok || name != rel {
+		return "", "", false, fs.ErrInvalid
+	}
+	fields := strings.Fields(header)
+	if len(fields) != 3 {
+		return "", "", false, fs.ErrInvalid
+	}
+	return fields[0], fields[1], true, nil
 }
 
 // GitCommitsChanges returns the combined changed files across one or more

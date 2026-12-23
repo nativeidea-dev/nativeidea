@@ -696,6 +696,13 @@ func (f *Folder) verifyNoSymlinkTraversal(rel string) error {
 		if info.Mode()&fs.ModeSymlink != 0 {
 			return fs.ErrPermission
 		}
+		if i < len(parts) {
+			if !info.IsDir() {
+				return fs.ErrInvalid
+			}
+		} else if !info.Mode().IsRegular() {
+			return ErrRegular
+		}
 	}
 	return nil
 }

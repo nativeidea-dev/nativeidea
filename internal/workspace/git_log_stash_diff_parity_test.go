@@ -134,6 +134,36 @@ func TestGitLogWithOptionsFiltersAndSorting(t *testing.T) {
 	if _, err := folder.GitResolveRef(ctx, "--bad-flag"); !errors.Is(err, fs.ErrInvalid) {
 		t.Fatalf("GitResolveRef(--bad-flag) err = %v, want ErrInvalid", err)
 	}
+
+	// P2 #1: Query + Author combined with Regex & MatchCase isolates author filtering
+	// so regex metacharacters and case differences in Author still match literally.
+	writeFile("cpp.txt", "cpp\n")
+	runGitCmd(t, root, "add", "cpp.txt")
+	runGitCmdWithEnv(t, root, []string{
+		"GIT_AUTHOR_NAME=Ada (C++ Team)", "GIT_AUTHOR_EMAIL=ada@example.com",
+	}, "commit", "-qm", "FIX-42 regex author test")
+	isolated, err := folder.GitLogWithOptions(ctx, GitLogOptions{
+		Query:     "FIX-[0-9]+",
+		Regex:     true,
+		MatchCase: true,
+		Author:    "ada (c++ team)",
+		Limit:     10,
+	})
+	if err != nil || len(isolated) != 1 || isolated[0].Subject != "FIX-42 regex author test" {
+		t.Fatalf("isolated regex+author query = %+v (err=%v)", isolated, err)
+	}
+
+	// P2 #5: GitLogAuthors on unborn repo returns empty slice with nil error.
+	unborn := t.TempDir()
+	initTestGitRepo(t, unborn)
+	unbornFolder, err := OpenFolder(unborn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unbornAuthors, err := unbornFolder.GitLogAuthors(ctx, 50)
+	if err != nil || len(unbornAuthors) != 0 {
+		t.Fatalf("unborn GitLogAuthors = %+v, err=%v; want empty, nil", unbornAuthors, err)
+	}
 }
 
 func TestGitCommitDetailsMetadataAndStats(t *testing.T) {
@@ -291,6 +321,43 @@ func TestGitLogCommitOperationsEditUndoFixupSquashAndRestore(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(root, "f.txt")); string(got) != "v4\n" {
 		t.Fatalf("f.txt after undo = %q, want v4", string(got))
 	}
+
+	// P1 #2: GitUndoCommit rejects merge commits.
+	runGitCmd(t, root, "commit", "-qam", "Restore v4")
+	runGitCmd(t, root, "switch", "-qc", "merge-branch")
+	if err := os.WriteFile(filepath.Join(root, "side.txt"), []byte("side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, root, "add", "side.txt")
+	runGitCmd(t, root, "commit", "-qm", "Side change")
+	runGitCmd(t, root, "switch", "-q", "main")
+	runGitCmd(t, root, "merge", "--no-ff", "-m", "Merge side", "merge-branch")
+	mergeHash := strings.TrimSpace(runGitCmd(t, root, "rev-parse", "HEAD"))
+	if err := folder.GitUndoCommit(ctx, mergeHash); !errors.Is(err, ErrGitMergeMainline) {
+		t.Fatalf("GitUndoCommit(merge) err = %v, want ErrGitMergeMainline", err)
+	}
+
+	// P1 #5: GitRestoreFileFromCommit refuses restoring 120000 symlink objects.
+	if err := os.Symlink("f.txt", filepath.Join(root, "sym.txt")); err == nil {
+		runGitCmd(t, root, "add", "sym.txt")
+		runGitCmd(t, root, "commit", "-qm", "Add symlink")
+		symHash := strings.TrimSpace(runGitCmd(t, root, "rev-parse", "HEAD"))
+		_ = os.Remove(filepath.Join(root, "sym.txt"))
+		if err := folder.GitRestoreFileFromCommit(ctx, symHash, GitChange{Path: "sym.txt"}, false); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("GitRestoreFileFromCommit(120000 symlink) err = %v, want ErrPermission", err)
+		}
+	}
+
+	// P0 #2: verifyNoSymlinkTraversal checks intermediate IsDir() and target IsRegular().
+	if err := os.MkdirAll(filepath.Join(root, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := folder.verifyNoSymlinkTraversal("f.txt/child.txt"); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("non-dir intermediate err = %v, want ErrInvalid", err)
+	}
+	if err := folder.verifyNoSymlinkTraversal("adir"); !errors.Is(err, ErrRegular) {
+		t.Fatalf("directory target err = %v, want ErrRegular", err)
+	}
 }
 
 func TestGitStashFilesDiffAndClear(t *testing.T) {
@@ -354,6 +421,28 @@ func TestGitStashFilesDiffAndClear(t *testing.T) {
 	if err != nil || !strings.Contains(localDiff, "-draft local") || !strings.Contains(localDiff, "+stashed tracked") {
 		t.Fatalf("localDiff = %q, %v", localDiff, err)
 	}
+
+	// P1 #4: GitStashFileDiff with withParent==false forwards GitDiffOptions (ignore whitespace).
+	wsDiff, err := folder.GitStashFileDiff(ctx, stashes[0], tracked, false, map[string]string{"tracked.txt": "stashed   tracked   \n"}, GitDiffOptions{Whitespace: GitDiffIgnoreAllSpace})
+	if err != nil || wsDiff != "" {
+		t.Fatalf("localDiff ignoring whitespace = %q, err=%v; want empty", wsDiff, err)
+	}
+
+	// P1 #3: GitPushStash and GitUseStash enforce RequireTrust before mutating state.
+	folder.SetRestricted(true)
+	if err := folder.GitPushStash(ctx, "blocked", false, false); !errors.Is(err, ErrRestricted) {
+		t.Fatalf("untrusted GitPushStash err = %v, want ErrRestricted", err)
+	}
+	sentinel := &gitManualStash{head: stashes[0].Hash, files: []GitConflictFile{{Path: "tracked.txt"}}}
+	folder.project.manualStash = sentinel
+	if err := folder.GitUseStash(ctx, stashes[0], GitStashApply, false, ""); !errors.Is(err, ErrRestricted) {
+		t.Fatalf("untrusted GitUseStash err = %v, want ErrRestricted", err)
+	}
+	if folder.project.manualStash != sentinel {
+		t.Fatal("untrusted GitUseStash cleared manualStash before failing RequireTrust")
+	}
+	folder.project.manualStash = nil
+	folder.SetRestricted(false)
 
 	if err := folder.GitClearStashes(ctx); err != nil {
 		t.Fatalf("GitClearStashes = %v", err)
@@ -468,5 +557,28 @@ func TestGitReviewPushCommitUpToHere(t *testing.T) {
 	}
 	if remoteTip := strings.TrimSpace(runGitCmd(t, remote, "rev-parse", "refs/heads/main")); remoteTip != secondHash {
 		t.Fatalf("remote tip = %q, want %q", remoteTip, secondHash)
+	}
+
+	// P1 #3: GitReviewPushCommit rejects commit hashes that are not ancestors of source.Tip.
+	runGitCmd(t, root, "switch", "-qc", "diverged", "HEAD~2")
+	if err := os.WriteFile(filepath.Join(root, "diverged.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, root, "add", "diverged.txt")
+	runGitCmd(t, root, "commit", "-qm", "Diverged")
+	divergedHash := strings.TrimSpace(runGitCmd(t, root, "rev-parse", "HEAD"))
+	runGitCmd(t, root, "switch", "-q", "main")
+	state2, err := folder.GitRemoteState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range state2.References {
+		if r.Kind == GitLocalBranch && r.Name == "main" {
+			mainRef = r
+			break
+		}
+	}
+	if _, err := folder.GitReviewPushCommit(ctx, state2.Remotes[0], mainRef, divergedHash, "main"); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("GitReviewPushCommit(non-ancestor) err = %v, want ErrInvalid", err)
 	}
 }

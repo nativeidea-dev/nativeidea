@@ -63,6 +63,9 @@ func (f *Folder) GitReviewPushCommit(ctx context.Context, remote GitRemote, sour
 	}
 	tip := source.Tip
 	if commitHash != "" {
+		if _, err := f.git(ctx, "", "merge-base", "--is-ancestor", commitHash, source.Tip); err != nil {
+			return GitPushReview{}, fs.ErrInvalid
+		}
 		tip = commitHash
 	}
 	urls, err := f.git(ctx, "", "remote", "get-url", "--push", "--all", "--", remote.Name)

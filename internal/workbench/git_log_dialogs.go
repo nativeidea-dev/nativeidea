@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -28,19 +29,17 @@ const (
 )
 
 type gitLogPromptState struct {
-	tree      *projectTree
-	kind      gitLogPromptKind
-	invoker   *core.Ref
-	initial   string
-	initial2  string
-	commit    workspace.GitCommit
-	commits   []workspace.GitCommit
-	stash     workspace.GitStash
-	onText    func(string)
-	onDate    func(after, before string)
-	composing *core.Signal[bool]
-	busy      *core.Signal[bool]
-	errText   *core.Signal[string]
+	tree     *projectTree
+	rootRel  string
+	kind     gitLogPromptKind
+	invoker  *core.Ref
+	initial  string
+	initial2 string
+	commit   workspace.GitCommit
+	commits  []workspace.GitCommit
+	stash    workspace.GitStash
+	onText   func(string)
+	onDate   func(after, before string)
 }
 
 func (w *workbench) openGitLogPrompt(state *gitLogPromptState) {
@@ -48,9 +47,6 @@ func (w *workbench) openGitLogPrompt(state *gitLogPromptState) {
 		return
 	}
 	state.invoker = core.FocusedRef(w.cx)
-	state.composing = core.NewSignal(w.cx, false)
-	state.busy = core.NewSignal(w.cx, false)
-	state.errText = core.NewSignal(w.cx, "")
 	w.gitLogPrompt = state
 	w.openDialog.Set(gitLogPromptDialogID)
 }
@@ -63,11 +59,11 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 		if d == nil {
 			return nil
 		}
-		isBusy := func() bool { return d.busy.Get() || d.tree.git.busy.Get() }
-		close := func() {
-			if isBusy() || d.composing.Get() {
-				return
-			}
+		composing := core.NewSignal(cx, false)
+		busy := core.NewSignal(cx, false)
+		errText := core.NewSignal(cx, "")
+		isBusy := func() bool { return busy.Get() || d.tree.git.busy.Get() }
+		dismiss := func() {
 			w.gitLogPrompt = nil
 			w.openDialog.Set("")
 			w.cx.Post(func() {
@@ -75,6 +71,12 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 					d.invoker.Focus()
 				}
 			})
+		}
+		close := func() {
+			if isBusy() || composing.Get() {
+				return
+			}
+			dismiss()
 		}
 		cx.Effect(func() {
 			if w.project.Get() != d.tree || w.closing.Get() {
@@ -131,7 +133,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 			return ""
 		}
 		canSubmit := func() bool {
-			if isBusy() || d.composing.Get() || validationProblem() != "" {
+			if isBusy() || composing.Get() || validationProblem() != "" {
 				return false
 			}
 			switch d.kind {
@@ -141,11 +143,34 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 				return strings.TrimSpace(val1.Get()) != ""
 			}
 		}
+		handleRebaseResult := func(err error, successTitle string) {
+			w.syncProject(d.tree)
+			var stash *workspace.GitUpdateStashError
+			var conflict *workspace.GitOperationConflictError
+			switch {
+			case err == nil:
+				dismiss()
+				w.notify(d.tree, icons.Info, successTitle, "")
+			case errors.As(err, &stash):
+				dismiss()
+				w.notify(d.tree, icons.Warning, tr.GitRebase(), w.gitError(stash.Cause))
+				if stash.Conflicts || errors.As(stash.Cause, &conflict) {
+					d.tree.git.errorMessage.Set("")
+					w.showGitConflicts(d.tree, "")
+				}
+			case errors.As(err, &conflict):
+				dismiss()
+				d.tree.git.errorMessage.Set("")
+				w.showGitConflicts(d.tree, "")
+			default:
+				errText.Set(w.gitError(err))
+			}
+		}
 		submit := func() {
 			if !canSubmit() || w.gitLogPrompt != d {
 				return
 			}
-			d.errText.Set("")
+			errText.Set("")
 			v1, v2 := strings.TrimSpace(val1.Get()), strings.TrimSpace(val2.Get())
 			switch d.kind {
 			case gitLogPromptFilterUser, gitLogPromptFilterPaths:
@@ -161,17 +186,26 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 					cb(v1, v2)
 				}
 			case gitLogPromptGoToRef:
-				d.busy.Set(true)
+				busy.Set(true)
 				ctx := d.tree.ctx
+				rootRel := d.rootRel
 				go func() {
-					hash, err := d.tree.root.GitResolveRef(ctx, v1)
+					repo := d.tree.root
+					var err error
+					if rootRel != "" && rootRel != "." {
+						repo, err = d.tree.root.GitRootFolder(rootRel)
+					}
+					var hash string
+					if err == nil {
+						hash, err = repo.GitResolveRef(ctx, v1)
+					}
 					cx.Post(func() {
 						if w.gitLogPrompt != d || w.project.Get() != d.tree {
 							return
 						}
-						d.busy.Set(false)
+						busy.Set(false)
 						if err != nil {
-							d.errText.Set(tr.GitLogGoToRefNotFound(v1))
+							errText.Set(tr.GitLogGoToRefNotFound(v1))
 							return
 						}
 						cb := d.onText
@@ -191,17 +225,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 					w.gitMutation(d.tree, func(ctx context.Context) error {
 						return d.tree.root.GitEditCommitMessage(ctx, commit.Hash, msg)
 					}, func(err error) {
-						if err != nil {
-							d.errText.Set(w.gitError(err))
-							return
-						}
-						w.syncProject(d.tree)
-						w.gitLogPrompt = nil
-						w.openDialog.Set("")
-						if d.invoker != nil {
-							w.cx.Post(d.invoker.Focus)
-						}
-						w.notify(d.tree, icons.Info, tr.GitLogEditedCommitMessage(), "")
+						handleRebaseResult(err, tr.GitLogEditedCommitMessage())
 					})
 				})
 			case gitLogPromptSquash:
@@ -214,17 +238,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 					w.gitMutation(d.tree, func(ctx context.Context) error {
 						return d.tree.root.GitSquashCommits(ctx, hashes, false, msg)
 					}, func(err error) {
-						if err != nil {
-							d.errText.Set(w.gitError(err))
-							return
-						}
-						w.syncProject(d.tree)
-						w.gitLogPrompt = nil
-						w.openDialog.Set("")
-						if d.invoker != nil {
-							w.cx.Post(d.invoker.Focus)
-						}
-						w.notify(d.tree, icons.Info, tr.GitLogSquashedCommits(), "")
+						handleRebaseResult(err, tr.GitLogSquashedCommits())
 					})
 				})
 			case gitLogPromptStashBranch:
@@ -238,15 +252,11 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 						return d.tree.root.GitUseStash(ctx, stash, workspace.GitStashBranch, false, branchName)
 					}, func(err error) {
 						if err != nil {
-							d.errText.Set(w.gitError(err))
+							errText.Set(w.gitError(err))
 							return
 						}
 						w.syncProject(d.tree)
-						w.gitLogPrompt = nil
-						w.openDialog.Set("")
-						if d.invoker != nil {
-							w.cx.Post(d.invoker.Focus)
-						}
+						dismiss()
 						w.notify(d.tree, icons.Info, tr.GitCheckedOut(branchName), "")
 					})
 				})
@@ -268,12 +278,12 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 				core.Text{ContentFunc: tr.GitLogDateAfter, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				ui.Input{TestID: "git-log-prompt.after", LabelFunc: tr.GitLogDateAfter, PlaceholderFunc: tr.GitLogDateAfter,
 					AutoFocus: true, NoAutoCorrect: true, Value: val1.Get, OnChange: val1.Set, Disabled: isBusy,
-					OnCompositionChange: func(e core.Composition) { d.composing.Set(e.Composing) },
+					OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
 					OnSubmit:            func(string) { submit() }},
 				core.Text{ContentFunc: tr.GitLogDateBefore, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				ui.Input{TestID: "git-log-prompt.before", LabelFunc: tr.GitLogDateBefore, PlaceholderFunc: tr.GitLogDateBefore,
 					NoAutoCorrect: true, Value: val2.Get, OnChange: val2.Set, Disabled: isBusy,
-					OnCompositionChange: func(e core.Composition) { d.composing.Set(e.Composing) },
+					OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
 					OnSubmit:            func(string) { submit() }},
 			)
 		} else {
@@ -281,7 +291,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 				TestID: "git-log-prompt.input", LabelFunc: title, PlaceholderFunc: placeholder,
 				AutoFocus: true, NoAutoCorrect: true, Multiline: multiline,
 				Value: val1.Get, OnChange: val1.Set, Disabled: isBusy,
-				OnCompositionChange: func(e core.Composition) { d.composing.Set(e.Composing) },
+				OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
 			}
 			if multiline {
 				input.Style = core.Style{Height: core.Pt(110)}
@@ -295,7 +305,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 			core.Show{When: func() bool { return validationProblem() != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{ContentFunc: validationProblem, StyleFunc: ui.Colored(role(cx, "danger"))}
 			}},
-			notice(cx, "git-log-prompt.error", d.errText),
+			notice(cx, "git-log-prompt.error", errText),
 			gitDialogButtons(
 				ui.Button{TestID: "git-log-prompt.cancel", TextFunc: tr.Cancel, Variant: ui.ButtonOutline, Disabled: isBusy, OnPress: close},
 				ui.Button{TestID: "git-log-prompt.apply", TextFunc: submitLabel, Variant: ui.ButtonPrimary,
@@ -307,7 +317,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 		dialog.NoCloseOnEscape, dialog.OnCancel = true, close
 		dialog.Children = []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				if !isBusy() && !d.composing.Get() && w.alertDialog.Get() == nil {
+				if !isBusy() && !composing.Get() && w.alertDialog.Get() == nil {
 					cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, close)
 					if multiline {
 						cx.OnKeyWith("ctrl+enter", core.KeyOptions{When: core.KeyAlways}, submit)
@@ -324,6 +334,9 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 
 func (w *workbench) openGitEditCommitMessage(tree *projectTree, commit workspace.GitCommit) {
 	if tree == nil || commit.Hash == "" || w.gitWriteReason(locales.For(w.cx)) != "" {
+		return
+	}
+	if head := tree.git.head.Get(); head == nil || head.Branch == "" {
 		return
 	}
 	ctx := tree.ctx
@@ -382,9 +395,21 @@ func (w *workbench) fixupGitCommits(tree *projectTree, commits []workspace.GitCo
 			return tree.root.GitSquashCommits(ctx, hashes, true, "")
 		}, func(err error) {
 			w.syncProject(tree)
-			if err == nil {
+			var stash *workspace.GitUpdateStashError
+			var conflict *workspace.GitOperationConflictError
+			switch {
+			case err == nil:
 				w.notify(tree, icons.Info, tr.GitLogSquashedCommits(), "")
-			} else {
+			case errors.As(err, &stash):
+				w.notify(tree, icons.Warning, tr.GitLogFixupCommit(), w.gitError(stash.Cause))
+				if stash.Conflicts || errors.As(stash.Cause, &conflict) {
+					tree.git.errorMessage.Set("")
+					w.showGitConflicts(tree, "")
+				}
+			case errors.As(err, &conflict):
+				tree.git.errorMessage.Set("")
+				w.showGitConflicts(tree, "")
+			default:
 				w.notify(tree, icons.Warning, tr.GitLogFixupCommit(), w.gitDropError(err))
 			}
 		})
@@ -392,7 +417,7 @@ func (w *workbench) fixupGitCommits(tree *projectTree, commits []workspace.GitCo
 }
 
 func (w *workbench) undoGitCommit(tree *projectTree, commit workspace.GitCommit) {
-	if tree == nil || commit.Hash == "" || w.gitWriteReason(locales.For(w.cx)) != "" {
+	if tree == nil || commit.Hash == "" || len(commit.Parents) != 1 || w.gitWriteReason(locales.For(w.cx)) != "" {
 		return
 	}
 	tr := locales.For(w.cx)
@@ -436,7 +461,7 @@ func (w *workbench) checkoutGitCommitDirect(tree *projectTree, commit workspace.
 }
 
 func (w *workbench) openGitNewBranchFromCommit(tree *projectTree, commit workspace.GitCommit) {
-	if tree == nil || commit.Hash == "" {
+	if tree == nil || commit.Hash == "" || w.gitWriteReason(locales.For(w.cx)) != "" {
 		return
 	}
 	w.showGitBranches(&gitBranchForm{
@@ -445,6 +470,7 @@ func (w *workbench) openGitNewBranchFromCommit(tree *projectTree, commit workspa
 			FullName: commit.Hash,
 			Tip:      commit.Hash,
 		},
+		emptyInitial: true,
 	})
 }
 
@@ -459,26 +485,42 @@ func (w *workbench) openGitPushUpToCommit(tree *projectTree, commit workspace.Gi
 }
 
 func (w *workbench) openGitCompareCommitWithLocal(tree *projectTree, commit workspace.GitCommit, path string) {
+	w.openGitCompareCommitWithLocalInRoot(tree, "", commit, path, path)
+}
+
+func (w *workbench) openGitCompareCommitWithLocalInRoot(tree *projectTree, rootRel string, commit workspace.GitCommit, repoPath, projectPath string) {
 	if tree == nil || commit.Hash == "" {
 		return
 	}
-	display := path
+	display := projectPath
+	if display == "" {
+		display = repoPath
+	}
 	if display == "" {
 		display = commit.Short
 	}
+	loadInRepo := func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
+		repo := tree.root
+		if rootRel != "" && rootRel != "." {
+			sub, err := tree.root.GitRootFolder(rootRel)
+			if err != nil {
+				return "", err
+			}
+			repo = sub
+		}
+		return repo.GitCompareCommitWithLocal(ctx, commit.Hash, repoPath, opts)
+	}
 	w.openGitFileDiff(&gitFileDiff{
 		tree:        tree,
-		key:         "commit-local\x00" + commit.Hash + "\x00" + path,
+		key:         "commit-local\x00" + rootRel + "\x00" + commit.Hash + "\x00" + repoPath,
 		path:        display,
-		localPath:   path,
+		localPath:   projectPath,
 		id:          "git-file-diff.patch",
 		beforeLabel: commit.Short,
 		afterLabel:  locales.For(w.cx).GitLocalVersion(),
 		load: func(ctx context.Context) (string, error) {
-			return tree.root.GitCompareCommitWithLocal(ctx, commit.Hash, path, workspace.GitDiffOptions{})
+			return loadInRepo(ctx, workspace.GitDiffOptions{})
 		},
-		loadWithOptions: func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
-			return tree.root.GitCompareCommitWithLocal(ctx, commit.Hash, path, opts)
-		},
+		loadWithOptions: loadInRepo,
 	})
 }

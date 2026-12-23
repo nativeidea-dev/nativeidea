@@ -27,8 +27,9 @@ const (
 )
 
 type gitBranchForm struct {
-	source workspace.GitRef
-	rename bool
+	source       workspace.GitRef
+	rename       bool
+	emptyInitial bool
 }
 
 type gitBranchPopupOptions struct {
@@ -439,12 +440,16 @@ func (form *gitBranchForm) title(tr locales.Messages) string {
 func (w *workbench) gitBranchNameForm(cx *core.Scope, d *gitBranchDialog, form *gitBranchForm, refs func() []workspace.GitRef, loaded func() bool, dismiss func()) core.Node {
 	tr := locales.For(cx)
 	initial, label := form.source.Name, tr.CreateProject()
-	if form.source.Kind == workspace.GitRemoteBranch {
-		_, initial, _ = strings.Cut(initial, "/")
-	}
-	if initial == "" {
-		if head := d.tree.git.head.Get(); head != nil {
-			initial = head.Branch
+	if form.emptyInitial {
+		initial = ""
+	} else {
+		if form.source.Kind == workspace.GitRemoteBranch {
+			_, initial, _ = strings.Cut(initial, "/")
+		}
+		if initial == "" {
+			if head := d.tree.git.head.Get(); head != nil {
+				initial = head.Branch
+			}
 		}
 	}
 	if form.rename {

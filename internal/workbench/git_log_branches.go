@@ -359,86 +359,140 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 						Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Colors["inactiveRow"]}}
 				},
 				Row: func(cx *core.Scope, rowInfo base.TreeRow) core.Node {
-					return core.Dynamic(func(cx *core.Scope) core.Node {
+					lookupRef := func() (workspace.GitRef, bool) {
 						entry := rowInfo.Entry()
-						ref, isRef := refByID.Get()[entry.ID]
-						icon := icons.Branch
-						iconColor := role(cx, "textMuted")
-						var disclosure core.Node
-						if entry.ID == "HEAD" {
-							icon = icons.Commit
-						} else if strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) {
-							icon = icons.RepositoryFolder
-						} else if entry.Folder {
-							icon = icons.Folder
-							arrow := icons.ChevronRight
-							if rowInfo.Expanded() {
-								arrow = icons.ChevronDown
+						ref, ok := refByID.Get()[entry.ID]
+						return ref, ok
+					}
+					disclosure := base.Button{
+						LabelFunc: tr.ToggleFolder,
+						Style:     core.Style{Width: core.Pt(16), Height: core.Pt(16), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 3, FlexShrink: core.NoShrink},
+						StyleFunc: func() core.Style {
+							entry := rowInfo.Entry()
+							if entry.ID == "HEAD" || strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) || !entry.Folder {
+								return core.Style{Display: core.DisplayNone}
 							}
-							disclosure = iconButton(cx, "", tr.ToggleFolder, arrow, 16, rowInfo.Toggle)
-						} else if isRef {
-							switch {
-							case ref.Current:
-								icon = icons.CurrentBranch
-								iconColor = nil
-							case ref.Kind == workspace.GitTag:
-								icon = icons.Tag
-								iconColor = role(cx, "warning")
-							case ref.Kind == workspace.GitRemoteBranch:
-								iconColor = role(cx, "info")
-							default:
-								iconColor = role(cx, "vcsAdded")
-							}
-						}
-						labelStyle := fill.Merge(core.Style{TextOverflow: core.EllipsizeTail})
-						if isRef && ref.Current {
-							labelStyle.FontWeight = ui.Semibold
-						}
-						children := []core.Node{
-							disclosure,
-							icons.View(icon, 14, iconColor),
-							core.Text{Content: entry.Label, MaxLines: 1, Style: labelStyle},
-						}
-						if isRef && ref.Kind == workspace.GitLocalBranch && (ref.Behind > 0 || ref.Ahead > 0) {
-							var badges []core.Node
-							if ref.Behind > 0 {
-								badges = append(badges, core.Text{
-									Content:   "↓" + formatGitCommitCount(ref.Behind),
-									Style:     core.Style{FontSize: tinySize, FontFamily: codeFont, FlexShrink: core.NoShrink},
-									StyleFunc: ui.Colored(role(cx, "accent")),
-								})
-							}
-							if ref.Ahead > 0 {
-								badges = append(badges, core.Text{
-									Content:   "↑" + formatGitCommitCount(ref.Ahead),
-									Style:     core.Style{FontSize: tinySize, FontFamily: codeFont, FlexShrink: core.NoShrink},
-									StyleFunc: ui.Colored(role(cx, "vcsAdded")),
-								})
-							}
-							children = append(children, core.View{Style: row.Merge(core.Style{Gap: 3, FlexShrink: core.NoShrink}), Children: badges})
-						}
-						view := core.View{Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: 4 + 16*core.Points(entry.Depth), Right: 4}}),
-							Children: children}
-						if entry.ID == "submodules" || strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) {
-							subPath := strings.TrimPrefix(entry.ID, gitSubmoduleRowPrefix)
-							if entry.ID == "submodules" {
-								subPath = ""
-							}
-							view.OnContextMenu = func(event core.ContextMenuEvent) {
+							return hoverStyle(cx)
+						},
+						OnPress: func(core.PressEvent) { rowInfo.Toggle() },
+						Children: []core.Node{
+							icons.ViewOf(func() icons.Name {
+								if rowInfo.Expanded() {
+									return icons.ChevronDown
+								}
+								return icons.ChevronRight
+							}, 12, role(cx, "textMuted")),
+						},
+					}
+					return core.View{
+						Style: row.Merge(core.Style{Gap: 5}),
+						StyleFunc: func() core.Style {
+							return core.Style{Padding: core.Edges{Left: 4 + 16*core.Points(rowInfo.Entry().Depth), Right: 4}}
+						},
+						OnContextMenu: func(event core.ContextMenuEvent) {
+							entry := rowInfo.Entry()
+							if entry.ID == "submodules" || strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) {
+								subPath := strings.TrimPrefix(entry.ID, gitSubmoduleRowPrefix)
+								if entry.ID == "submodules" {
+									subPath = ""
+								}
 								disabled := w.gitWriteReason(tr) != ""
 								showPopupMenu(cx, []desktop.MenuItem{
 									{Label: tr.GitSubmoduleUpdateInit(), Disabled: disabled, OnSelect: func() { w.runGitSubmoduleUpdate(tree, subPath) }},
 									{Label: tr.GitSubmoduleSync(), Disabled: disabled, OnSelect: func() { w.runGitSubmoduleSync(tree, subPath) }},
 									{Label: tr.RefreshGit(), OnSelect: func() { w.refreshGit(tree) }},
 								}, event.PagePosition, nil)
+								return
 							}
-						} else if isRef {
-							view.OnContextMenu = func(event core.ContextMenuEvent) {
+							if ref, isRef := lookupRef(); isRef {
 								showPopupMenu(cx, w.gitLogBranchContextMenu(cx, tree, ref, clear), event.PagePosition, nil)
 							}
-						}
-						return view
-					})
+						},
+						Children: []core.Node{
+							disclosure,
+							icons.ViewOf(func() icons.Name {
+								entry := rowInfo.Entry()
+								switch {
+								case entry.ID == "HEAD":
+									return icons.Commit
+								case strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix):
+									return icons.RepositoryFolder
+								case entry.Folder:
+									return icons.Folder
+								}
+								if ref, isRef := lookupRef(); isRef {
+									switch {
+									case ref.Current:
+										return icons.CurrentBranch
+									case ref.Kind == workspace.GitTag:
+										return icons.Tag
+									}
+								}
+								return icons.Branch
+							}, 14, func() core.Color {
+								entry := rowInfo.Entry()
+								if entry.ID != "HEAD" && !strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) && !entry.Folder {
+									if ref, isRef := lookupRef(); isRef {
+										switch {
+										case ref.Current:
+											var none core.Color
+											return none
+										case ref.Kind == workspace.GitTag:
+											return role(cx, "warning")()
+										case ref.Kind == workspace.GitRemoteBranch:
+											return role(cx, "info")()
+										default:
+											return role(cx, "vcsAdded")()
+										}
+									}
+								}
+								return role(cx, "textMuted")()
+							}),
+							core.Text{
+								ContentFunc: func() string { return rowInfo.Entry().Label },
+								MaxLines:    1,
+								Style:       fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
+								StyleFunc: func() core.Style {
+									if ref, isRef := lookupRef(); isRef && ref.Current {
+										return core.Style{FontWeight: ui.Semibold}
+									}
+									return core.Style{}
+								},
+							},
+							core.Text{
+								ContentFunc: func() string {
+									if ref, isRef := lookupRef(); isRef && ref.Kind == workspace.GitLocalBranch && ref.Behind > 0 {
+										return "↓" + formatGitCommitCount(ref.Behind)
+									}
+									return ""
+								},
+								MaxLines: 1,
+								Style:    core.Style{FontSize: tinySize, FontFamily: codeFont, FlexShrink: core.NoShrink},
+								StyleFunc: func() core.Style {
+									if ref, isRef := lookupRef(); isRef && ref.Kind == workspace.GitLocalBranch && ref.Behind > 0 {
+										return core.Style{Color: role(cx, "accent")()}
+									}
+									return core.Style{Display: core.DisplayNone}
+								},
+							},
+							core.Text{
+								ContentFunc: func() string {
+									if ref, isRef := lookupRef(); isRef && ref.Kind == workspace.GitLocalBranch && ref.Ahead > 0 {
+										return "↑" + formatGitCommitCount(ref.Ahead)
+									}
+									return ""
+								},
+								MaxLines: 1,
+								Style:    core.Style{FontSize: tinySize, FontFamily: codeFont, FlexShrink: core.NoShrink},
+								StyleFunc: func() core.Style {
+									if ref, isRef := lookupRef(); isRef && ref.Kind == workspace.GitLocalBranch && ref.Ahead > 0 {
+										return core.Style{Color: role(cx, "vcsAdded")()}
+									}
+									return core.Style{Display: core.DisplayNone}
+								},
+							},
+						},
+					}
 				}},
 		}},
 	}}

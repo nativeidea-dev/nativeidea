@@ -295,6 +295,8 @@ func (w *workbench) gitRemoteBody(cx *core.Scope, d *gitRemoteDialog, close func
 							return
 						}
 						cx.Batch(func() {
+							d.source = workspace.GitRef{}
+							d.sourceCommit = ""
 							d.selectedRoot.Set(rel)
 							d.state.Set(nil)
 							d.invalidateReview()

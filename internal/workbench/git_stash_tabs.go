@@ -259,7 +259,21 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 			return
 		}
 		withParent := w.gitPreferences.Get().CompareStashWithParent
-		drafts := collectDrafts()
+		beforeLabel, afterLabel := tr.GitLocalVersion(), stash.Name
+		if withParent {
+			beforeLabel, afterLabel = stash.Name+"^1", stash.Name
+		}
+		makePrepare := func(target workspace.GitChange) func(workspace.GitDiffOptions) func(context.Context) (string, error) {
+			return func(opts workspace.GitDiffOptions) func(context.Context) (string, error) {
+				var drafts map[string]string
+				if !withParent {
+					drafts = collectDrafts()
+				}
+				return func(ctx context.Context) (string, error) {
+					return tree.root.GitStashFileDiff(ctx, stash, target, withParent, drafts, opts)
+				}
+			}
+		}
 		all := files.Get()
 		navItems := make([]gitFileDiffItem, 0, len(all))
 		startIdx := 0
@@ -271,11 +285,9 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 			navItems = append(navItems, gitFileDiffItem{
 				path:        fCopy.Path,
 				localPath:   fCopy.Path,
-				beforeLabel: stash.Name,
-				afterLabel:  tr.GitLocalVersion(),
-				loadWithOptions: func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
-					return tree.root.GitStashFileDiff(ctx, stash, fCopy, withParent, drafts, opts)
-				},
+				beforeLabel: beforeLabel,
+				afterLabel:  afterLabel,
+				prepareLoad: makePrepare(fCopy),
 			})
 		}
 		w.openGitFileDiff(&gitFileDiff{
@@ -284,16 +296,11 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 			path:        file.Path,
 			localPath:   file.Path,
 			id:          "git-file-diff.patch",
-			beforeLabel: stash.Name,
-			afterLabel:  tr.GitLocalVersion(),
+			beforeLabel: beforeLabel,
+			afterLabel:  afterLabel,
 			files:       navItems,
 			index:       startIdx,
-			load: func(ctx context.Context) (string, error) {
-				return tree.root.GitStashFileDiff(ctx, stash, file, withParent, drafts, workspace.GitDiffOptions{})
-			},
-			loadWithOptions: func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
-				return tree.root.GitStashFileDiff(ctx, stash, file, withParent, drafts, opts)
-			},
+			prepareLoad: makePrepare(file),
 		})
 	}
 
@@ -401,10 +408,10 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 					When: func() bool { return stashListWidth.Get() >= 340 },
 					Then: func(cx *core.Scope) core.Node {
 						return core.Text{
-							Content:   w.datePreferences.Get().format(cx, stash.Date, cx.WallTime().Local()),
-							MaxLines:  1,
-							Style:     core.Style{FontSize: tinySize, FlexShrink: core.NoShrink},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							ContentFunc: func() string { return w.datePreferences.Get().format(cx, stash.Date, cx.WallTime().Local()) },
+							MaxLines:    1,
+							Style:       core.Style{FontSize: tinySize, FlexShrink: core.NoShrink},
+							StyleFunc:   ui.Colored(role(cx, "textMuted")),
 						}
 					},
 				}

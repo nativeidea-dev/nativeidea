@@ -27,7 +27,19 @@ type gitFileDiffItem struct {
 	afterLabel      string
 	load            func(context.Context) (string, error)
 	loadWithOptions func(context.Context, workspace.GitDiffOptions) (string, error)
+	prepareLoad     func(workspace.GitDiffOptions) func(context.Context) (string, error)
 	revertHunk      func(ctx context.Context, reviewed string, hunk int) error
+}
+
+type gitFileDiffViewState struct {
+	fileIndex         int
+	unified           bool
+	whitespace        workspace.GitDiffWhitespace
+	syntaxHighlight   bool
+	highlightWords    bool
+	collapseUnchanged bool
+	softWrap          bool
+	initialized       bool
 }
 
 type gitFileDiff struct {
@@ -40,7 +52,9 @@ type gitFileDiff struct {
 	index           int
 	load            func(context.Context) (string, error)
 	loadWithOptions func(context.Context, workspace.GitDiffOptions) (string, error)
+	prepareLoad     func(workspace.GitDiffOptions) func(context.Context) (string, error)
 	revertHunk      func(ctx context.Context, reviewed string, hunk int) error
+	state           *gitFileDiffViewState
 }
 
 type fileDiffPresentation struct {
@@ -286,21 +300,47 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 			afterLabel:      d.afterLabel,
 			load:            d.load,
 			loadWithOptions: d.loadWithOptions,
+			prepareLoad:     d.prepareLoad,
 			revertHunk:      d.revertHunk,
 		}}
 	}
-	startIdx := min(max(d.index, 0), len(items)-1)
+	if d.state == nil {
+		d.state = &gitFileDiffViewState{}
+	}
+	st := d.state
+	if !st.initialized {
+		st.fileIndex = min(max(d.index, 0), len(items)-1)
+		st.unified = false
+		st.whitespace = workspace.GitDiffWhitespaceDefault
+		st.syntaxHighlight = true
+		st.highlightWords = true
+		st.collapseUnchanged = true
+		st.softWrap = true
+		st.initialized = true
+	}
+	startIdx := min(max(st.fileIndex, 0), len(items)-1)
 	fileIndex := core.NewSignal(cx, startIdx)
 	message := core.NewSignal(cx, tr.Loading())
 	patch := core.NewSignal(cx, "")
-	unified := core.NewSignal(cx, false)
-	whitespace := core.NewSignal(cx, workspace.GitDiffWhitespaceDefault)
-	syntaxHighlight := core.NewSignal(cx, true)
-	highlightWords := core.NewSignal(cx, true)
-	collapseUnchanged := core.NewSignal(cx, true)
-	softWrap := core.NewSignal(cx, true)
+	unified := core.NewSignal(cx, st.unified)
+	whitespace := core.NewSignal(cx, st.whitespace)
+	syntaxHighlight := core.NewSignal(cx, st.syntaxHighlight)
+	highlightWords := core.NewSignal(cx, st.highlightWords)
+	collapseUnchanged := core.NewSignal(cx, st.collapseUnchanged)
+	softWrap := core.NewSignal(cx, st.softWrap)
 	pendingRevertHunk := core.NewSignal(cx, -1)
+	diffFocused := core.NewSignal(cx, false)
 	diffRef := new(basediff.Ref)
+
+	cx.Effect(func() {
+		st.fileIndex = fileIndex.Get()
+		st.unified = unified.Get()
+		st.whitespace = whitespace.Get()
+		st.syntaxHighlight = syntaxHighlight.Get()
+		st.highlightWords = highlightWords.Get()
+		st.collapseUnchanged = collapseUnchanged.Get()
+		st.softWrap = softWrap.Get()
+	})
 
 	currentItem := func() gitFileDiffItem {
 		idx := min(max(fileIndex.Get(), 0), len(items)-1)
@@ -315,17 +355,24 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		message.Set(tr.Loading())
+		opts := workspace.GitDiffOptions{Whitespace: ws, UnifiedContext: 3}
+		if !collapsed {
+			opts.UnifiedContext = 99999
+		}
+		var runLoad func(context.Context) (string, error)
+		switch {
+		case item.prepareLoad != nil:
+			runLoad = item.prepareLoad(opts)
+		case item.loadWithOptions != nil:
+			runLoad = func(ctx context.Context) (string, error) { return item.loadWithOptions(ctx, opts) }
+		case item.load != nil:
+			runLoad = item.load
+		}
 		go func() {
-			opts := workspace.GitDiffOptions{Whitespace: ws, UnifiedContext: 3}
-			if !collapsed {
-				opts.UnifiedContext = 99999
-			}
 			var body string
 			var err error
-			if item.loadWithOptions != nil {
-				body, err = item.loadWithOptions(ctx, opts)
-			} else if item.load != nil {
-				body, err = item.load(ctx)
+			if runLoad != nil {
+				body, err = runLoad(ctx)
 			}
 			cx.Post(func() {
 				if ctx.Err() != nil || d.tree != w.project.Get() {
@@ -391,20 +438,65 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 		if item.revertHunk == nil || hunk < 0 || d.tree.git.busy.Get() || !d.tree.trusted.Get() {
 			return
 		}
-		w.gitMutation(d.tree, func(ctx context.Context) error {
-			return item.revertHunk(ctx, reviewed, hunk)
-		}, func(err error) {
-			if err == nil {
-				w.syncProject(d.tree)
+		target := item.localPath
+		if target == "" {
+			target = item.path
+		}
+		var targetTabs []*buffer
+		for _, tab := range w.allTabs() {
+			if tab.path.Get() == target && (tab.dirty.Get() || tab.saving.Get()) {
+				targetTabs = append(targetTabs, tab)
 			}
-		})
+		}
+		runRevert := func() {
+			if d.tree != w.project.Get() || d.tree.git.busy.Get() || !d.tree.trusted.Get() {
+				return
+			}
+			w.gitMutation(d.tree, func(ctx context.Context) error {
+				return item.revertHunk(ctx, reviewed, hunk)
+			}, func(err error) {
+				if err == nil {
+					w.syncProject(d.tree)
+				} else {
+					message.Set(w.gitError(err))
+				}
+			})
+		}
+		if len(targetTabs) > 0 {
+			w.saveBeforeClose(targetTabs, func(clean bool) {
+				if !clean {
+					return
+				}
+				runRevert()
+			})
+			return
+		}
+		runRevert()
 	}
 
-	cx.OnKeyWith("f7", core.KeyOptions{When: core.KeyNotEditing}, func() { diffRef.NextHunk() })
-	cx.OnKeyWith("shift+f7", core.KeyOptions{When: core.KeyNotEditing}, func() { diffRef.PreviousHunk() })
-	cx.OnKeyWith("ctrl+shift+left", core.KeyOptions{When: core.KeyNotEditing}, prevFile)
-	cx.OnKeyWith("ctrl+shift+right", core.KeyOptions{When: core.KeyNotEditing}, nextFile)
-	cx.OnKeyWith("f4", core.KeyOptions{When: core.KeyNotEditing}, jumpToSource)
+	shortcutsActive := func() bool {
+		if host.detached {
+			return true
+		}
+		if host.modal {
+			return w.openDialog.Get() == gitFileDiffDialogID && w.alertDialog.Get() == nil && !w.confirming
+		}
+		return host.tab != nil &&
+			w.active.Get() == host.tab &&
+			(diffFocused.Get() || w.pane.Get() == "editor") &&
+			w.openDialog.Get() == "" && w.alertDialog.Get() == nil && !w.confirming
+	}
+	shortcutBindings := core.Show{
+		When: shortcutsActive,
+		Then: func(cx *core.Scope) core.Node {
+			cx.OnKeyWith("f7", core.KeyOptions{When: core.KeyNotEditing}, func() { diffRef.NextHunk() })
+			cx.OnKeyWith("shift+f7", core.KeyOptions{When: core.KeyNotEditing}, func() { diffRef.PreviousHunk() })
+			cx.OnKeyWith("ctrl+shift+left", core.KeyOptions{When: core.KeyNotEditing}, prevFile)
+			cx.OnKeyWith("ctrl+shift+right", core.KeyOptions{When: core.KeyNotEditing}, nextFile)
+			cx.OnKeyWith("f4", core.KeyOptions{When: core.KeyNotEditing}, jumpToSource)
+			return nil
+		},
+	}
 
 	modeBtn := func(testID string, label func() string, icon icons.Name, isUnified bool) core.Node {
 		btn := iconButton(cx, testID, label, icon, 22, func() { unified.Set(isUnified) })
@@ -447,11 +539,13 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 	}
 
 	revertBtn := iconButton(cx, "git-file-diff.revert-hunk", tr.GitDiffRevertHunk, icons.Undo, 22, func() {
-		hunk := 0
+		block := 0
 		if cur, ok := diffRef.CurrentHunk(); ok {
-			hunk = cur
+			block = cur
 		}
-		requestRevertHunk(hunk)
+		if unifiedIdx, ok := unifiedHunkIndexForDiffBlock(patch.Get(), block); ok {
+			requestRevertHunk(unifiedIdx)
+		}
 	})
 	revertBtn.Disabled = func() bool { return !canRevert() }
 
@@ -614,73 +708,79 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 		},
 	}
 
-	return core.View{Style: fill, StyleFunc: func() core.Style {
-		return core.Style{Background: cx.Palette().Surface, Color: cx.Palette().Text}
-	}, Children: []core.Node{
-		toolbar,
-		core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
-		revertConfirmBar,
-		sideHeaders,
-		notice(cx, d.id+".message", message),
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			body := patch.Get()
-			var lfsBanner core.Node
-			if ptr, ok := workspace.ParseGitLFSPointerFromDiff(body); ok {
-				lfsBanner = w.gitLFSPointerBanner(cx, d.tree, "git-diff.lfs-banner", currentItem().path, ptr)
-			}
-			if !strings.Contains(body, "\n@@ ") {
-				return core.View{Style: fill, Children: []core.Node{
-					lfsBanner,
-					core.Scroll{TestID: d.id, Style: fill, Children: []core.Node{
-						core.Text{Content: body, Style: core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}},
-					}},
-				}}
-			}
-			inlineMode := basediff.InlineWordAlt
-			if !highlightWords.Get() {
-				inlineMode = basediff.InlineNone
-			}
-			var customHL func(string) basediff.Highlighter
-			if !syntaxHighlight.Get() {
-				customHL = func(string) basediff.Highlighter {
-					return diffPlainHighlighter{}
+	return core.View{
+		Style:      fill,
+		OnFocusIn:  func() { diffFocused.Set(true) },
+		OnFocusOut: func() { diffFocused.Set(false) },
+		StyleFunc: func() core.Style {
+			return core.Style{Background: cx.Palette().Surface, Color: cx.Palette().Text}
+		},
+		Children: []core.Node{
+			shortcutBindings,
+			toolbar,
+			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			revertConfirmBar,
+			sideHeaders,
+			notice(cx, d.id+".message", message),
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				body := patch.Get()
+				var lfsBanner core.Node
+				if ptr, ok := workspace.ParseGitLFSPointerFromDiff(body); ok {
+					lfsBanner = w.gitLFSPointerBanner(cx, d.tree, "git-diff.lfs-banner", currentItem().path, ptr)
 				}
-			}
-			view := diff.View{
-				TestID:          d.id,
-				Ref:             diffRef,
-				Patch:           patch.Get,
-				Unified:         unified.Get(),
-				Inline:          inlineMode,
-				Highlighter:     customHL,
-				ExpandAll:       !collapseUnchanged.Get(),
-				Selectable:      true,
-				SoftWrap:        softWrap.Get(),
-				StylesFunc:      w.gitDiffStyles(cx),
-				FontFamily:      codeFont,
-				FontSize:        bodySize,
-				SeparatorHeight: 22,
-				Style:           fill,
-			}
-			if canRevert() {
-				view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
-					btn := iconButton(cx, "git-file-diff.hunk-revert."+strconv.Itoa(sep.Gap), tr.GitDiffRevertHunk, icons.Undo, 20, func() {
-						requestRevertHunk(sep.Gap)
-					})
-					btn.Disabled = func() bool { return !canRevert() }
-					return core.View{
-						Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
-						Children: []core.Node{
-							core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}),
-								StyleFunc: ui.Colored(role(cx, "textMuted"))},
-							btn,
-						},
+				if !strings.Contains(body, "\n@@ ") {
+					return core.View{Style: fill, Children: []core.Node{
+						lfsBanner,
+						core.Scroll{TestID: d.id, Style: fill, Children: []core.Node{
+							core.Text{Content: body, Style: core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}},
+						}},
+					}}
+				}
+				inlineMode := basediff.InlineWordAlt
+				if !highlightWords.Get() {
+					inlineMode = basediff.InlineNone
+				}
+				var customHL func(string) basediff.Highlighter
+				if !syntaxHighlight.Get() {
+					customHL = func(string) basediff.Highlighter {
+						return diffPlainHighlighter{}
 					}
 				}
-			}
-			return core.View{Style: fill, Children: []core.Node{lfsBanner, view}}
-		}),
-	}}
+				view := diff.View{
+					TestID:          d.id,
+					Ref:             diffRef,
+					Patch:           patch.Get,
+					Unified:         unified.Get(),
+					Inline:          inlineMode,
+					Highlighter:     customHL,
+					ExpandAll:       !collapseUnchanged.Get(),
+					Selectable:      true,
+					SoftWrap:        softWrap.Get(),
+					StylesFunc:      w.gitDiffStyles(cx),
+					FontFamily:      codeFont,
+					FontSize:        bodySize,
+					SeparatorHeight: 22,
+					Style:           fill,
+				}
+				if canRevert() {
+					view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
+						btn := iconButton(cx, "git-file-diff.hunk-revert."+strconv.Itoa(sep.Gap), tr.GitDiffRevertHunk, icons.Undo, 20, func() {
+							requestRevertHunk(sep.Gap)
+						})
+						btn.Disabled = func() bool { return !canRevert() }
+						return core.View{
+							Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
+							Children: []core.Node{
+								core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}),
+									StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								btn,
+							},
+						}
+					}
+				}
+				return core.View{Style: fill, Children: []core.Node{lfsBanner, view}}
+			}),
+		}}
 }
 
 type diffPlainHighlighter struct{}
@@ -690,4 +790,99 @@ func (diffPlainHighlighter) Highlight(_ []string, from, to int) [][]basediff.Tok
 		return nil
 	}
 	return make([][]basediff.Token, to-from)
+}
+
+// unifiedHunkIndexForDiffBlock maps NSGo base/diff's 0-based change-block index
+// (each contiguous run of '-'/'+' lines separated by unchanged context lines)
+// back to the owning unified diff '@@' hunk index for a single-file patch.
+func unifiedHunkIndexForDiffBlock(patch string, blockIndex int) (int, bool) {
+	if blockIndex < 0 {
+		return -1, false
+	}
+	fileCount := 0
+	unifiedIdx := -1
+	oldLeft, newLeft := 0, 0
+	inBlock := false
+	var blockToUnified []int
+	for line := range strings.SplitSeq(strings.ReplaceAll(patch, "\r\n", "\n"), "\n") {
+		if unifiedIdx >= 0 && (oldLeft > 0 || newLeft > 0) {
+			switch {
+			case strings.HasPrefix(line, "-"):
+				oldLeft--
+				if !inBlock {
+					inBlock = true
+					blockToUnified = append(blockToUnified, unifiedIdx)
+				}
+				continue
+			case strings.HasPrefix(line, "+"):
+				newLeft--
+				if !inBlock {
+					inBlock = true
+					blockToUnified = append(blockToUnified, unifiedIdx)
+				}
+				continue
+			case strings.HasPrefix(line, " ") || line == "":
+				oldLeft--
+				newLeft--
+				inBlock = false
+				continue
+			}
+		}
+		switch {
+		case strings.HasPrefix(line, `\ `):
+			continue
+		case strings.HasPrefix(line, "diff --git "):
+			fileCount++
+		case strings.HasPrefix(line, "@@ "):
+			oc, nc, ok := parseUnifiedHunkCounts(line)
+			if !ok {
+				return -1, false
+			}
+			unifiedIdx++
+			oldLeft, newLeft = oc, nc
+		}
+	}
+	if fileCount != 1 || blockIndex >= len(blockToUnified) {
+		return -1, false
+	}
+	return blockToUnified[blockIndex], true
+}
+
+func parseUnifiedHunkCounts(header string) (oldCount, newCount int, ok bool) {
+	rest, found := strings.CutPrefix(header, "@@ ")
+	if !found {
+		return 0, 0, false
+	}
+	rangeText, _, found := strings.Cut(rest, " @@")
+	if !found {
+		return 0, 0, false
+	}
+	ranges := strings.Fields(rangeText)
+	if len(ranges) < 2 {
+		return 0, 0, false
+	}
+	oc, ok1 := parseUnifiedRangeCount(ranges[0], '-')
+	nc, ok2 := parseUnifiedRangeCount(ranges[1], '+')
+	if !ok1 || !ok2 {
+		return 0, 0, false
+	}
+	return oc, nc, true
+}
+
+func parseUnifiedRangeCount(spec string, sign byte) (int, bool) {
+	if len(spec) < 2 || spec[0] != sign {
+		return 0, false
+	}
+	startStr, countStr, hasCount := strings.Cut(spec[1:], ",")
+	if _, err := strconv.Atoi(startStr); err != nil {
+		return 0, false
+	}
+	if !hasCount {
+		return 1, true
+	}
+	n, err := strconv.Atoi(countStr)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }

@@ -168,6 +168,9 @@ func (f *Folder) GitStashDiff(ctx context.Context, stash GitStash) (string, erro
 func (f *Folder) GitPushStash(ctx context.Context, message string, keepIndex, includeUntracked bool) error {
 	f.project.saves.Lock()
 	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
 	if err := f.checkGitRoot(ctx); err != nil {
 		return err
 	}
@@ -188,6 +191,9 @@ func (f *Folder) GitPushStash(ctx context.Context, message string, keepIndex, in
 func (f *Folder) GitUseStash(ctx context.Context, selected GitStash, action GitStashAction, restoreIndex bool, branch string) error {
 	f.project.saves.Lock()
 	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
 	stashes, err := f.GitStashes(ctx)
 	if err != nil {
 		return err

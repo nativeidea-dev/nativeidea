@@ -343,13 +343,173 @@ func TestGitFileDiffViewerToolbarRevertAndWindowToggle(t *testing.T) {
 		t.Fatalf("first.txt after revert hunk = %q", string(diskBytes))
 	}
 
-	// Move from Editor Tab -> Separate Window -> back to Editor Tab
+	// Move from Editor Tab -> Separate Window -> back to Editor Tab while preserving fileIndex & unified mode
+	app.Press("id:git-file-diff.unified")
+	app.Press("id:git-file-diff.next-file")
+	app.WaitFor("id:git-file-diff.patch >> text:second changed", uiWait)
 	app.Press("id:git-file-diff.move")
 	detached := app.Surface("index:1")
 	detached.WaitFor("id:git-file-diff.toolbar", uiWait)
-	detached.WaitFor("id:git-file-diff.patch >> text:line 10 modified", uiWait)
+	detached.WaitFor("id:git-file-diff.patch >> text:second changed", uiWait)
+	if !detached.Find("id:git-file-diff.unified").Props.Selected {
+		t.Fatal("move to separate window did not preserve unified mode")
+	}
 	detached.Press("id:git-file-diff.move")
 	app.WaitUntil(uiWait, func() bool { return len(app.Surfaces()) == 1 })
 	app.WaitFor(`role:tab "Diff: first.txt"`, uiWait)
+	app.WaitFor("id:git-file-diff.patch >> text:second changed", uiWait)
+	if !app.Find("id:git-file-diff.unified").Props.Selected {
+		t.Fatal("move back to editor tab did not preserve unified mode")
+	}
+
+	// P0 #3: Diff viewer shortcuts must NOT fire when the diff tab is hidden in group.warm
+	app.Key("mod+1")
+	app.WaitFor(`id:folder-entries >> text:"first.txt"`, uiWait)
+	app.DoublePress(`id:folder-entries >> text:"first.txt"`)
+	app.WaitFor("id:document-editor", uiWait)
+	app.Key("ctrl+shift+left")
+	// Switch back to diff tab and confirm it is still on second.txt (not switched by warm tab shortcut)
+	app.Press(`role:tab "Diff: first.txt"`)
+	app.WaitFor("id:git-file-diff.patch >> text:second changed", uiWait)
+
+	// P0 #2: Dirty editor tab protection on Revert Hunk preserves unsaved edits via saveBeforeClose
+	app.Press(`role:tab "first.txt"`)
+	app.WaitFor("id:document-editor", uiWait)
+	app.Type("id:document-editor", "unsaved ")
+	app.Press(`role:tab "Diff: first.txt"`)
+	app.Press("id:git-file-diff.prev-file")
 	app.WaitFor("id:git-file-diff.patch >> text:line 10 modified", uiWait)
+	app.Press("id:git-file-diff.revert-hunk")
+	app.WaitFor("id:git-file-diff.revert-confirm", uiWait)
+	app.Press("id:git-file-diff.revert-apply")
+	app.WaitForGone("id:git-file-diff.revert-confirm", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		b, err := os.ReadFile(filepath.Join(root, "first.txt"))
+		return err == nil && strings.Contains(string(b), "unsaved ")
+	})
+}
+
+func TestUnifiedHunkIndexForDiffBlock(t *testing.T) {
+	// Unified hunk 0 contains TWO separate +/- change blocks separated by one context line;
+	// unified hunk 1 contains ONE change block.
+	patch := strings.Join([]string{
+		"diff --git a/sample.txt b/sample.txt",
+		"index 1111111..2222222 100644",
+		"--- a/sample.txt",
+		"+++ b/sample.txt",
+		"@@ -1,5 +1,5 @@",
+		"-line 1",
+		"+line 1 edited",
+		" line 2",
+		"-line 3",
+		"+line 3 edited",
+		" line 4",
+		" line 5",
+		"@@ -20,3 +20,3 @@",
+		" line 20",
+		"-line 21",
+		"+line 21 edited",
+		" line 22",
+	}, "\n") + "\n"
+
+	cases := []struct {
+		block int
+		want  int
+		ok    bool
+	}{
+		{0, 0, true},
+		{1, 0, true},
+		{2, 1, true},
+		{3, -1, false},
+		{-1, -1, false},
+	}
+	for _, tc := range cases {
+		got, ok := unifiedHunkIndexForDiffBlock(patch, tc.block)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("unifiedHunkIndexForDiffBlock(block=%d) = (%d, %v), want (%d, %v)", tc.block, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestGitLogShortcutIsolationNewBranchEmptyAndMultiRootHistory(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "root.txt", "root v1\n")
+	execGit(t, root, "add", "root.txt")
+	execGit(t, root, "commit", "-qm", "Root initial")
+	writeSearchFixture(t, root, "root.txt", "root v2\n")
+	execGit(t, root, "commit", "-qam", "Root second")
+
+	subDir := filepath.Join(root, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, subDir)
+	writeSearchFixture(t, subDir, "app.go", "package sub\n// v1\n")
+	execGit(t, subDir, "add", "app.go")
+	execGit(t, subDir, "commit", "-qm", "Subrepo initial")
+	writeSearchFixture(t, subDir, "app.go", "package sub\n// v2\n")
+	execGit(t, subDir, "commit", "-qam", "Subrepo second")
+
+	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Show Git Log")
+
+	const commits = "id:git-log-commits"
+	app.WaitFor(commits+` >> role:option "Root second"`, uiWait)
+	app.Press(commits + ` >> role:option "Root second"`)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-log-message") && strings.Contains(app.Find("id:git-log-message").Text, "Root second")
+	})
+
+	// P0 #3: Pressing Right while focus is in the changed-files tree must NOT hijack commit navigation
+	app.WaitFor(`id:git-log-files >> text:"root.txt"`, uiWait)
+	app.Press(`id:git-log-files >> text:"root.txt"`)
+	app.Focus("id:git-log-files")
+	app.Key("Right")
+	app.Settle()
+	if !app.Exists("id:git-log-message") || !strings.Contains(app.Find("id:git-log-message").Text, "Root second") {
+		t.Fatalf("Right key in files tree hijacked commit navigation")
+	}
+	// When commits list itself is focused, Right navigates to parent and Left returns to child
+	app.Focus(commits)
+	app.Key("Right")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-log-message") && strings.Contains(app.Find("id:git-log-message").Text, "Root initial")
+	})
+	app.Key("Left")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-log-message") && strings.Contains(app.Find("id:git-log-message").Text, "Root second")
+	})
+
+	// P2 #4: New Branch from commit does not prefill short hash
+	app.RightClick(commits + ` >> text:"Root second"`)
+	chooseWorkbenchMenu(app, "New Branch…")
+	app.WaitFor("id:git-branch.name", uiWait)
+	if got := app.Find("id:git-branch.name").Text; got != "" {
+		t.Fatalf("New Branch from commit prefilled %q, want empty", got)
+	}
+	app.Key("Escape")
+	app.WaitForGone("id:git-branches", uiWait)
+
+	// P2 #6: Root commit diff beforeLabel avoids "<hash>~1"
+	app.Press(commits + ` >> role:option "Root initial"`)
+	app.WaitFor(`id:git-log-files >> text:"root.txt"`, uiWait)
+	app.DoublePress(`id:git-log-files >> text:"root.txt"`)
+	app.WaitFor("id:git-file-diff.before", uiWait)
+	if before := app.Find("id:git-file-diff.before").Text; strings.Contains(before, "~1") {
+		t.Fatalf("root commit diff beforeLabel = %q, should not contain ~1", before)
+	}
+
+	// P1 #1: Multi-root File History resolves details & patch against subrepo GitRootFolder
+	app.DoublePress(`id:folder-entries >> text:"sub"`)
+	app.WaitFor(`id:folder-entries >> text:"app.go"`, uiWait)
+	app.RightClick(`id:folder-entries >> text:"app.go"`)
+	chooseWorkbenchMenu(app, "Git", "Show History for File")
+	app.WaitFor(`role:tab "History: app.go"`, uiWait)
+	app.WaitFor(commits+` >> role:option "Subrepo second"`, uiWait)
+	app.Press(commits + ` >> role:option "Subrepo second"`)
+	app.WaitFor(`id:git-log-files >> text:"app.go"`, uiWait)
+	app.Press(`id:git-log-files >> text:"app.go"`)
+	app.WaitFor(`id:git-log-diff >> text:"// v2"`, uiWait)
 }

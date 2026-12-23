@@ -13,7 +13,7 @@ import (
 // GitStashLocalDiff compares exactly the files changed by the stash with the
 // current checkout. The caller can supply unsaved editor text for those paths.
 func (f *Folder) GitStashLocalDiff(ctx context.Context, stash GitStash, drafts map[string]string) (string, error) {
-	return f.gitStashLocalDiffFor(ctx, stash, drafts, "")
+	return f.gitStashLocalDiffFor(ctx, stash, drafts, "", GitDiffOptions{})
 }
 
 // GitStashFileDiff returns the unified diff for a single file in a stash,
@@ -28,7 +28,7 @@ func (f *Folder) GitStashFileDiff(ctx context.Context, stash GitStash, file GitC
 		return "", err
 	}
 	if !withParent {
-		return f.gitStashLocalDiffFor(ctx, stash, drafts, file.Path)
+		return f.gitStashLocalDiffFor(ctx, stash, drafts, file.Path, opts)
 	}
 	parentsRaw, err := f.git(ctx, "", "show", "--no-patch", "--format=%P", stash.Hash, "--")
 	if err != nil {
@@ -51,7 +51,7 @@ func (f *Folder) GitStashFileDiff(ctx context.Context, stash GitStash, file GitC
 	return f.git(ctx, "", append(args, gitPaths(file)...)...)
 }
 
-func (f *Folder) gitStashLocalDiffFor(ctx context.Context, stash GitStash, drafts map[string]string, onlyPath string) (string, error) {
+func (f *Folder) gitStashLocalDiffFor(ctx context.Context, stash GitStash, drafts map[string]string, onlyPath string, opts GitDiffOptions) (string, error) {
 	if !fullGitHash(stash.Hash) {
 		return "", fs.ErrInvalid
 	}
@@ -117,7 +117,10 @@ func (f *Folder) gitStashLocalDiffFor(ctx context.Context, stash GitStash, draft
 		if left == right {
 			return nil
 		}
-		raw, diffErr := f.git(ctx, "", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", left, right)
+		diffArgs := []string{"diff", "--no-index", "--no-ext-diff", "--no-textconv"}
+		diffArgs = append(diffArgs, opts.gitArgs()...)
+		diffArgs = append(diffArgs, "--", left, right)
+		raw, diffErr := f.git(ctx, "", diffArgs...)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -21,6 +21,7 @@ func (w *workbench) gitLogCommitList(
 	commits func() []workspace.GitCommit,
 	selection *ui.Selection,
 	listRef *core.Ref,
+	commitsFocused *core.Signal[bool],
 	empty core.Node,
 	selfName func() string,
 	selectCommit func(string),
@@ -44,21 +45,30 @@ func (w *workbench) gitLogCommitList(
 	}
 	listWidth := core.NewSignal[core.Points](cx, 0)
 	colAuthorW := func() core.Points {
-		if w := listWidth.Get(); w > 0 && w < 420 {
-			return 64
+		if w := listWidth.Get(); w > 0 && w < 520 {
+			return 76
 		}
 		return 104
 	}
 	colDateW := func() core.Points {
-		if w := listWidth.Get(); w > 0 && w < 420 {
-			return 84
+		if w := listWidth.Get(); w > 0 && w < 520 {
+			return 92
 		}
 		return 118
 	}
 	const colHashW core.Points = 58
-	showAuthor := func() bool { return !g.logOptions.Get().HideAuthor }
-	showDate := func() bool { return !g.logOptions.Get().HideDate }
-	showHash := func() bool { return !g.logOptions.Get().HideHash }
+	showAuthor := func() bool {
+		lw := listWidth.Get()
+		return !g.logOptions.Get().HideAuthor && (lw == 0 || lw >= 460)
+	}
+	showDate := func() bool {
+		lw := listWidth.Get()
+		return !g.logOptions.Get().HideDate && (lw == 0 || lw >= 430)
+	}
+	showHash := func() bool {
+		lw := listWidth.Get()
+		return !g.logOptions.Get().HideHash && (lw == 0 || lw >= 300)
+	}
 	showHeaders := func() bool { return !g.logOptions.Get().HideColumnHeaders }
 
 	headerCell := func(label func() string, width func() core.Points, grow bool) core.Node {
@@ -112,8 +122,10 @@ func (w *workbench) gitLogCommitList(
 	}
 
 	return core.View{
-		Style:    fill,
-		OnLayout: func(b core.Bounds) { listWidth.Set(b.Size.Width) },
+		Style:      fill,
+		OnLayout:   func(b core.Bounds) { listWidth.Set(b.Size.Width) },
+		OnFocusIn:  func() { commitsFocused.Set(true) },
+		OnFocusOut: func() { commitsFocused.Set(false) },
 		OnPressDown: func(core.PressEvent) {
 			if listRef != nil {
 				cx.Post(listRef.Focus)
@@ -183,7 +195,7 @@ func (w *workbench) gitLogCommitList(
 							{Separator: true},
 							{Label: tr.GitLogEditCommitMessage(), Disabled: len(chosen) != 1 || writeDisabled || !onBranch,
 								OnSelect: func() { w.openGitEditCommitMessage(tree, selected) }},
-							{Label: tr.GitLogUndoCommit(), Disabled: len(chosen) != 1 || !selected.Head || len(selected.Parents) == 0 || writeDisabled || !onBranch,
+							{Label: tr.GitLogUndoCommit(), Disabled: len(chosen) != 1 || !selected.Head || len(selected.Parents) != 1 || writeDisabled || !onBranch,
 								OnSelect: func() { w.undoGitCommit(tree, selected) }},
 							{Label: tr.GitLogFixupCommit(), Disabled: applyUnavailable || !onBranch || (len(chosen) == 1 && len(selected.Parents) == 0),
 								OnSelect: func() { w.fixupGitCommits(tree, chosen) }},
@@ -240,12 +252,22 @@ func (w *workbench) gitLogCommitList(
 					}
 
 					refBadges := func(leftSide bool) core.Node {
-						return core.Dynamic(func(cx *core.Scope) core.Node {
+						return gitLogRefPills(cx, func() []workspace.GitRef {
 							opts := g.logOptions.Get()
 							if opts.RefsOnLeft != leftSide {
 								return nil
 							}
-							return gitLogRefLabels(cx, commit().Refs, opts.CompactRefs, !opts.HideTagNames)
+							return commit().Refs
+						}, func() bool {
+							lw := listWidth.Get()
+							return g.logOptions.Get().CompactRefs || (lw > 0 && lw < 460)
+						}, func() bool {
+							return !g.logOptions.Get().HideTagNames
+						}, func() core.Points {
+							if lw := listWidth.Get(); lw > 0 && lw < 460 {
+								return 110
+							}
+							return 210
 						})
 					}
 
@@ -257,14 +279,21 @@ func (w *workbench) gitLogCommitList(
 								roles := [...]string{"link", "vcsAdded", "warning", "info", "danger"}
 								return role(cx, roles[max(line, 0)%len(roles)])()
 							}},
-							core.Show{When: isBookmarked, Then: func(cx *core.Scope) core.Node {
-								return icons.View(icons.Bookmark, 12, role(cx, "warning"))
-							}},
+							core.View{
+								Style: core.Style{FlexShrink: core.NoShrink},
+								StyleFunc: func() core.Style {
+									if !isBookmarked() {
+										return core.Style{Display: core.DisplayNone}
+									}
+									return core.Style{}
+								},
+								Children: []core.Node{icons.View(icons.Bookmark, 12, role(cx, "warning"))},
+							},
 							refBadges(true),
 							core.Text{
 								SpansFunc: w.gitIssueSpans(cx, tree, func() string { return commit().Subject }),
 								MaxLines:  1,
-								Style:     fill.Merge(core.Style{MinWidth: core.Pt(60), TextOverflow: core.EllipsizeTail}),
+								Style:     fill.Merge(core.Style{MinWidth: core.Pt(96), TextOverflow: core.EllipsizeTail}),
 								StyleFunc: subjectStyle,
 							},
 							refBadges(false),
@@ -307,82 +336,153 @@ func (w *workbench) gitLogCommitList(
 	}
 }
 
-func gitLogRefLabels(cx *core.Scope, refs []workspace.GitRef, compact bool, showTags bool) core.Node {
-	if len(refs) == 0 {
-		return nil
+const gitLogMaxRefPillSlots = 3
+
+func gitLogRefVisual(ref workspace.GitRef) (icon icons.Name, colorRole string, weight core.FontWeight) {
+	icon = icons.Branch
+	colorRole = "vcsAdded"
+	switch {
+	case ref.Current:
+		icon = icons.CurrentBranch
+		colorRole = "accent"
+		weight = ui.Semibold
+	case ref.Kind == workspace.GitRemoteBranch:
+		icon = icons.Branch
+		colorRole = "info"
+	case ref.Kind == workspace.GitTag:
+		icon = icons.Tag
+		colorRole = "warning"
 	}
-	var filtered []workspace.GitRef
-	for _, ref := range refs {
-		if ref.Kind == workspace.GitTag && !showTags {
-			continue
+	return icon, colorRole, weight
+}
+
+// gitLogRefPills renders commit ref pills using a fixed pool of recycled nodes
+// (no core.Dynamic) so ui.List cell recycling stays intact while scrolling.
+func gitLogRefPills(
+	cx *core.Scope,
+	refs func() []workspace.GitRef,
+	compact func() bool,
+	showTags func() bool,
+	maxWidth func() core.Points,
+) core.Node {
+	resolve := func() (visible []workspace.GitRef, overflow int) {
+		all := refs()
+		if len(all) == 0 {
+			return nil, 0
 		}
-		filtered = append(filtered, ref)
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	visible := filtered
-	overflow := 0
-	if compact && len(filtered) > 1 {
-		visible = filtered[:1]
-		overflow = len(filtered) - 1
-	}
-	var labels []core.Node
-	for _, ref := range visible {
-		icon := icons.Branch
-		colorRole := "vcsAdded"
-		var weight core.FontWeight
-		switch {
-		case ref.Current:
-			icon = icons.CurrentBranch
-			colorRole = "accent"
-			weight = ui.Semibold
-		case ref.Kind == workspace.GitRemoteBranch:
-			icon = icons.Branch
-			colorRole = "info"
-		case ref.Kind == workspace.GitTag:
-			icon = icons.Tag
-			colorRole = "warning"
+		tags := showTags()
+		filtered := make([]workspace.GitRef, 0, len(all))
+		for _, r := range all {
+			if r.Kind == workspace.GitTag && !tags {
+				continue
+			}
+			filtered = append(filtered, r)
 		}
-		cRole := colorRole
-		var iconTint func() core.Color
-		if !ref.Current {
-			iconTint = role(cx, cRole)
+		if len(filtered) == 0 {
+			return nil, 0
 		}
-		labels = append(labels, core.View{
+		capPills := gitLogMaxRefPillSlots
+		if compact() {
+			capPills = 1
+		}
+		if len(filtered) > capPills {
+			return filtered[:capPills], len(filtered) - capPills
+		}
+		return filtered, 0
+	}
+
+	slotRef := func(slot int) (workspace.GitRef, bool) {
+		vis, _ := resolve()
+		if slot < len(vis) {
+			return vis[slot], true
+		}
+		return workspace.GitRef{}, false
+	}
+
+	children := make([]core.Node, 0, gitLogMaxRefPillSlots+1)
+	for slot := range gitLogMaxRefPillSlots {
+		s := slot
+		children = append(children, core.View{
 			Style: row.Merge(core.Style{
 				Gap: 3, Padding: core.Symmetric(1, 5), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink,
 			}),
 			StyleFunc: func() core.Style {
-				c := role(cx, cRole)()
+				ref, ok := slotRef(s)
+				if !ok {
+					return core.Style{Display: core.DisplayNone}
+				}
+				_, colorRole, _ := gitLogRefVisual(ref)
+				c := role(cx, colorRole)()
 				return core.Style{
 					Background:  c.Faded(.14),
 					BorderColor: c.Faded(.38),
 				}
 			},
 			Children: []core.Node{
-				icons.View(icon, 11, iconTint),
+				icons.ViewOf(func() icons.Name {
+					ref, ok := slotRef(s)
+					if !ok {
+						return ""
+					}
+					icon, _, _ := gitLogRefVisual(ref)
+					return icon
+				}, 11, func() core.Color {
+					ref, ok := slotRef(s)
+					if !ok || ref.Current {
+						var none core.Color
+						return none
+					}
+					_, colorRole, _ := gitLogRefVisual(ref)
+					return role(cx, colorRole)()
+				}),
 				core.Text{
-					Content:   ref.Name,
-					MaxLines:  1,
-					Style:     core.Style{FontSize: tinySize, FontWeight: weight, MaxWidth: core.Pt(110), TextOverflow: core.EllipsizeTail},
-					StyleFunc: ui.Colored(role(cx, cRole)),
+					ContentFunc: func() string {
+						if ref, ok := slotRef(s); ok {
+							return ref.Name
+						}
+						return ""
+					},
+					MaxLines: 1,
+					Style:    core.Style{FontSize: tinySize, MaxWidth: core.Pt(92), TextOverflow: core.EllipsizeTail},
+					StyleFunc: func() core.Style {
+						ref, ok := slotRef(s)
+						if !ok {
+							return core.Style{}
+						}
+						_, colorRole, weight := gitLogRefVisual(ref)
+						return core.Style{Color: role(cx, colorRole)(), FontWeight: weight}
+					},
 				},
 			},
 		})
 	}
-	if overflow > 0 {
-		labels = append(labels, core.Text{
-			Content:  "+" + strconv.Itoa(overflow),
-			MaxLines: 1,
-			Style:    core.Style{FontSize: tinySize, FontFamily: codeFont, Padding: core.Symmetric(1, 4), CornerRadius: 4, FlexShrink: core.NoShrink},
-			StyleFunc: func() core.Style {
-				return core.Style{Background: cx.Palette().Colors["badge"], Color: role(cx, "textMuted")()}
-			},
-		})
-	}
+	children = append(children, core.Text{
+		ContentFunc: func() string {
+			_, overflow := resolve()
+			if overflow <= 0 {
+				return ""
+			}
+			return "+" + strconv.Itoa(overflow)
+		},
+		MaxLines: 1,
+		Style:    core.Style{FontSize: tinySize, FontFamily: codeFont, Padding: core.Symmetric(1, 4), CornerRadius: 4, FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			_, overflow := resolve()
+			if overflow <= 0 {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{Background: cx.Palette().Colors["badge"], Color: role(cx, "textMuted")()}
+		},
+	})
 	return core.View{
-		Style:    row.Merge(core.Style{MaxWidth: core.Pt(210), FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 3, Overflow: core.Hidden}),
-		Children: labels,
+		Style: row.Merge(core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 3, Overflow: core.Hidden}),
+		StyleFunc: func() core.Style {
+			vis, _ := resolve()
+			if len(vis) == 0 {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{MaxWidth: core.Pt(maxWidth())}
+		},
+		Children: children,
 	}
 }
