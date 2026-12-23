@@ -76,9 +76,9 @@ func TestReleaseIconAssets(t *testing.T) {
 
 func TestSpringBootIdeaIconsDarkAndLight(t *testing.T) {
 	for _, tc := range []struct {
-		name           Name
-		lightMustHave  []string
-		darkMustHave   []string
+		name          Name
+		lightMustHave []string
+		darkMustHave  []string
 	}{
 		{
 			name:          SpringBoot,
@@ -121,6 +121,69 @@ func TestSpringBootIdeaIconsDarkAndLight(t *testing.T) {
 	}
 	if SpringBoot == SpringBootApplication {
 		t.Fatal("SpringBoot and SpringBootApplication must be distinct icon assets")
+	}
+}
+
+func TestRightToolbar20x20IconAssets(t *testing.T) {
+	colored := []struct {
+		name          Name
+		lightMustHave []string
+		darkMustHave  []string
+	}{
+		{
+			name:          Run,
+			lightMustHave: []string{"#208A3C", "#F2FCF3"},
+			darkMustHave:  []string{"#57965C", "#253627"},
+		},
+		{
+			name:          Debug,
+			lightMustHave: []string{"#208A3C", "#F2FCF3"},
+			darkMustHave:  []string{"#57965C", "#253627"},
+		},
+	}
+	for _, tc := range colored {
+		for _, sz := range []core.Points{16, 20} {
+			for _, dark := range []bool{false, true} {
+				svg := tc.name.SVG(dark, sz)
+				if svg == nil {
+					t.Fatalf("%s dark=%t size=%v resolved to nil", tc.name, dark, sz)
+				}
+				if w, h := svg.Size(); w != sz || h != sz {
+					t.Errorf("%s dark=%t size=%v native SVG dimensions = %v×%v, want %v×%v", tc.name, dark, sz, w, h, sz, sz)
+				}
+				raw := svgSource(variant{tc.name, dark, sz >= 18})
+				if bytes.Contains(raw, []byte("currentColor")) {
+					t.Errorf("%s dark=%t size=%v must not flatten to monochrome currentColor", tc.name, dark, sz)
+				}
+				tokens := tc.lightMustHave
+				if dark {
+					tokens = tc.darkMustHave
+				}
+				for _, tok := range tokens {
+					if !bytes.Contains(raw, []byte(tok)) {
+						t.Errorf("%s dark=%t size=%v missing expected color %s", tc.name, dark, sz, tok)
+					}
+				}
+			}
+		}
+	}
+
+	for _, name := range []Name{MoreVertical, Search, Settings} {
+		for _, sz := range []core.Points{16, 20} {
+			for _, dark := range []bool{false, true} {
+				svg := name.SVG(dark, sz)
+				if svg == nil {
+					t.Fatalf("%s dark=%t size=%v resolved to nil", name, dark, sz)
+				}
+				if w, h := svg.Size(); w != sz || h != sz {
+					t.Errorf("%s dark=%t size=%v native SVG dimensions = %v×%v, want %v×%v", name, dark, sz, w, h, sz, sz)
+				}
+				raw := svgSource(variant{name, dark, sz >= 18})
+				if !bytes.Contains(raw, []byte("currentColor")) {
+					t.Errorf("%s dark=%t size=%v lost its monochrome currentColor tint", name, dark, sz)
+				}
+			}
+		}
 	}
 }
 
