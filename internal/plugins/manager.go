@@ -20,6 +20,10 @@ import (
 	"github.com/nsgo-dev/nsgo/nativeext"
 )
 
+// ErrPluginPendingRemove is returned when an operation targets a resident
+// plugin that has been uninstalled and is waiting for an IDE restart.
+var ErrPluginPendingRemove = errors.New("plugins: plugin is pending removal until IDE restart")
+
 // PluginStatus summarizes one installed, linked, or project-scoped plugin for UI and runtime.
 type PluginStatus struct {
 	State     PluginState
@@ -76,24 +80,41 @@ type managedPlugin struct {
 // first-boot rollback, resident restart tracking, local links, project plugins,
 // and marketplace operations.
 type Manager struct {
-	mu           sync.RWMutex
-	rootDir      string
-	host         *nativeext.Host
-	ideVersion   string
-	policy       TrustPolicy
-	marketplace  *MarketplaceClient
-	index        *RegistryIndex
-	revocations  RegistryRevocations
-	state        RegistryState
-	plugins      map[string]*managedPlugin
-	projectRoot  string
-	projectTrust bool
-	restartReq   bool
+	mu            sync.RWMutex
+	pluginOpMu    sync.Mutex
+	pluginOpLocks map[string]*sync.Mutex
+	rootDir       string
+	host          *nativeext.Host
+	ideVersion    string
+	policy        TrustPolicy
+	marketplace   *MarketplaceClient
+	index         *RegistryIndex
+	revocations   RegistryRevocations
+	state         RegistryState
+	plugins       map[string]*managedPlugin
+	projectRoot   string
+	projectTrust  bool
+	restartReq    bool
 
 	onChange          func()
 	onRollback        func(RollbackEvent)
 	onRestartRequired func(pluginID string, reason string)
 	onRevoked         func(RevokedEvent)
+}
+
+func (m *Manager) lockPluginOp(pluginID string) func() {
+	m.pluginOpMu.Lock()
+	if m.pluginOpLocks == nil {
+		m.pluginOpLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := m.pluginOpLocks[pluginID]
+	if !ok {
+		mu = &sync.Mutex{}
+		m.pluginOpLocks[pluginID] = mu
+	}
+	m.pluginOpMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewManager creates a plugin Manager rooted at opts.RootDir.
@@ -219,9 +240,12 @@ func (m *Manager) Startup(ctx context.Context) error {
 			if st.PendingVersion != "" {
 				if st.ActiveVersion != "" && st.ActiveVersion != st.PendingVersion {
 					st.PreviousVersion = st.ActiveVersion
+					st.PreviousDir = st.ActiveDir
 				}
 				st.ActiveVersion = st.PendingVersion
+				st.ActiveDir = st.PendingDir
 				st.PendingVersion = ""
+				st.PendingDir = ""
 				st.PendingAction = PendingNone
 				st.BootPending = true
 				st.UpdatedAt = time.Now().UTC()
@@ -231,7 +255,7 @@ func (m *Manager) Startup(ctx context.Context) error {
 		}
 	}
 
-	// Clean orphaned version directories (keep only ActiveVersion & PreviousVersion).
+	// Clean orphaned version directories (keep only active, previous, and pending dirs).
 	for id, st := range regState.Plugins {
 		if st.Source == SourceLinked || st.Source == SourceProject {
 			continue
@@ -241,12 +265,15 @@ func (m *Manager) Startup(ctx context.Context) error {
 		if readErr != nil {
 			continue
 		}
+		activeDir := versionDirName(st.ActiveVersion, st.ActiveDir)
+		prevDir := versionDirName(st.PreviousVersion, st.PreviousDir)
+		pendDir := versionDirName(st.PendingVersion, st.PendingDir)
 		for _, entry := range entries {
 			if !entry.IsDir() {
 				continue
 			}
 			ver := entry.Name()
-			if ver != st.ActiveVersion && ver != st.PreviousVersion && ver != st.PendingVersion {
+			if ver != activeDir && ver != prevDir && ver != pendDir {
 				_ = RemoveReadOnlyTree(filepath.Join(pluginDir, ver))
 			}
 		}
@@ -297,7 +324,7 @@ func (m *Manager) resolvePluginDirLocked(st PluginState) string {
 	if st.LinkedDir != "" {
 		return st.LinkedDir
 	}
-	return filepath.Join(m.rootDir, st.ID, st.ActiveVersion)
+	return filepath.Join(m.rootDir, st.ID, versionDirName(st.ActiveVersion, st.ActiveDir))
 }
 
 // List returns a deterministic snapshot of all installed, linked, and active project plugins.
@@ -306,9 +333,6 @@ func (m *Manager) List() []PluginStatus {
 	defer m.mu.RUnlock()
 	out := make([]PluginStatus, 0, len(m.plugins))
 	for _, mp := range m.plugins {
-		if mp.state.PendingAction == PendingRemove {
-			continue
-		}
 		ps := PluginStatus{
 			State:     mp.state,
 			Manifest:  mp.dual.Plugin,
@@ -319,11 +343,15 @@ func (m *Manager) List() []PluginStatus {
 			Resident:  mp.resident,
 			HasBinary: mp.hasBinary,
 		}
-		if m.index != nil {
+		if m.index != nil && mp.state.PendingAction != PendingRemove {
 			target := CurrentTargetName()
+			effectiveVer := mp.state.ActiveVersion
+			if mp.state.PendingAction == PendingActivate && mp.state.PendingVersion != "" && CompareVersions(mp.state.PendingVersion, effectiveVer) > 0 {
+				effectiveVer = mp.state.PendingVersion
+			}
 			for _, rp := range m.index.Plugins {
 				if rp.ID == mp.state.ID {
-					if latest, ok := rp.LatestCompatibleVersion(target, m.ideVersion); ok && CompareVersions(latest.Version, mp.state.ActiveVersion) > 0 {
+					if latest, ok := rp.LatestCompatibleVersion(target, m.ideVersion); ok && CompareVersions(latest.Version, effectiveVer) > 0 {
 						ps.UpdateVer = latest.Version
 					}
 					break
@@ -418,6 +446,29 @@ func (m *Manager) ApplyRevocations(revoked RegistryRevocations) []RevokedEvent {
 // for pluginID (latest version if version == ""), verifies SHA-256 and Ed25519,
 // and installs or stages an upgrade.
 func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version, githubMirror string) (PluginStatus, error) {
+	return m.InstallFromMarketplaceWithProgress(ctx, pluginID, version, githubMirror, nil)
+}
+
+// InstallFromMarketplaceWithProgress downloads, verifies, and installs (or
+// stages an upgrade for) pluginID while reporting stage and byte progress and
+// honoring ctx cancellation.
+func (m *Manager) InstallFromMarketplaceWithProgress(
+	ctx context.Context,
+	pluginID, version, githubMirror string,
+	onProgress ProgressFunc,
+) (PluginStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+	reportProgress(onProgress, InstallProgress{
+		PluginID: pluginID,
+		Version:  version,
+		Stage:    InstallStageResolving,
+	})
+
 	m.mu.RLock()
 	idx := m.index
 	ideVer := m.ideVersion
@@ -465,16 +516,98 @@ func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version,
 	if reason, revoked := idx.Revoked.IsRevoked(pluginID, art.SHA256); revoked {
 		return PluginStatus{}, fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
 	}
-	data, _, err := m.marketplace.DownloadArtifact(ctx, art, githubMirror)
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+
+	var wrapped ProgressFunc
+	if onProgress != nil {
+		resolvedVer := chosenVer.Version
+		wrapped = func(p InstallProgress) {
+			if p.PluginID == "" {
+				p.PluginID = pluginID
+			}
+			if p.Version == "" {
+				p.Version = resolvedVer
+			}
+			onProgress(p)
+		}
+	}
+
+	data, _, err := m.marketplace.DownloadArtifactWithProgress(ctx, art, githubMirror, wrapped)
 	if err != nil {
 		return PluginStatus{}, err
 	}
-	return m.InstallPackageBytes(ctx, data, SourceMarketplace, false)
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+	return m.InstallPackageBytesWithProgress(ctx, data, SourceMarketplace, false, wrapped)
 }
 
-// InstallPackageBytes safely extracts, verifies, stages read-only, and installs
-// (or stages an upgrade for) a .niplugin ZIP archive.
-func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source PluginSource, allowUnverifiedOverride bool) (PluginStatus, error) {
+// PreparedInstall represents an extracted, verified, read-only staged plugin
+// package ready to be committed to a Manager's in-memory registry and state.
+// PreparePackageBytesWithProgress performs all heavy disk/crypto work off the
+// UI thread, while CommitPreparedInstall performs the lightweight state commit
+// and optional startup activation on the host thread.
+type PreparedInstall struct {
+	mu           sync.Mutex
+	root         string
+	pluginID     string
+	version      string
+	subdir       string
+	source       PluginSource
+	dual         *DualManifest
+	finalDir     string
+	pluginParent string
+	trustTier    TrustTier
+	pkgSHA       string
+	artSHA       string
+	committed    bool
+	cleaned      bool
+}
+
+// Cleanup removes the prepared staging directory if it has not been committed.
+func (p *PreparedInstall) Cleanup() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.committed || p.cleaned {
+		p.mu.Unlock()
+		return
+	}
+	p.cleaned = true
+	finalDir := p.finalDir
+	parentDir := p.pluginParent
+	p.mu.Unlock()
+
+	if finalDir != "" {
+		_ = RemoveReadOnlyTree(finalDir)
+	}
+	if parentDir != "" {
+		_ = os.Remove(parentDir)
+	}
+}
+
+// PreparePackageBytesWithProgress extracts, validates, verifies signatures, and
+// stages a .niplugin archive into an isolated read-only directory without
+// mutating existing installed directories or Manager state. Safe to execute on
+// background goroutines; call CommitPreparedInstall to finish or Cleanup to
+// discard.
+func (m *Manager) PreparePackageBytesWithProgress(
+	ctx context.Context,
+	data []byte,
+	source PluginSource,
+	allowUnverifiedOverride bool,
+	onProgress ProgressFunc,
+) (*PreparedInstall, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	m.mu.RLock()
 	root := m.rootDir
 	policy := m.policy
@@ -483,7 +616,7 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 	m.mu.RUnlock()
 
 	if root == "" {
-		return PluginStatus{}, errors.New("plugins: manager root directory not configured")
+		return nil, errors.New("plugins: manager root directory not configured")
 	}
 	if allowUnverifiedOverride {
 		policy.AllowUnverified = true
@@ -501,15 +634,21 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 		}
 	}()
 
-	if err := ExtractPackageZIP(data, tmpDir); err != nil {
-		return PluginStatus{}, err
+	reportProgress(onProgress, InstallProgress{
+		Stage: InstallStageExtracting,
+	})
+	if err := ExtractPackageZIPContext(ctx, data, tmpDir); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	dm, err := LoadDualManifest(tmpDir)
 	if err != nil {
-		return PluginStatus{}, err
+		return nil, err
 	}
 	if !dm.Plugin.CompatibleWithIDE(ideVer) {
-		return PluginStatus{}, fmt.Errorf("%w: requires %s, current %s", ErrIncompatibleIDE, dm.Plugin.MinIDEVersion, ideVer)
+		return nil, fmt.Errorf("%w: requires %s, current %s", ErrIncompatibleIDE, dm.Plugin.MinIDEVersion, ideVer)
 	}
 	var artSHA string
 	if dm.NativeExt != nil {
@@ -524,130 +663,329 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 		}
 	}
 	if reason, isRev := revoked.IsRevoked(dm.Plugin.ID, pkgSHA, artSHA); isRev {
-		return PluginStatus{}, fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
+		return nil, fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
+	reportProgress(onProgress, InstallProgress{
+		PluginID: dm.Plugin.ID,
+		Version:  dm.Plugin.Version,
+		Stage:    InstallStageVerifying,
+	})
 	verRes, err := VerifyPluginDir(tmpDir, dm, policy)
 	if err != nil {
-		return PluginStatus{}, err
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	// Stage read-only under <root>/<id>/<version>/ without overwriting any mapped version.
-	finalDir := filepath.Join(root, dm.Plugin.ID, dm.Plugin.Version)
-	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
-		return PluginStatus{}, err
+	reportProgress(onProgress, InstallProgress{
+		PluginID: dm.Plugin.ID,
+		Version:  dm.Plugin.Version,
+		Stage:    InstallStageInstalling,
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	m.mu.Lock()
+	// Atomically pick a conflict-free destination under <root>/<id>/ without
+	// ever removing or overwriting an existing directory before commit succeeds.
+	unlockOp := m.lockPluginOp(dm.Plugin.ID)
+	pluginParentDir := filepath.Join(root, dm.Plugin.ID)
+	candidateDir := filepath.Join(pluginParentDir, dm.Plugin.Version)
+
+	m.mu.RLock()
 	existing := m.plugins[dm.Plugin.ID]
-	sameVersionLoaded := existing != nil && existing.loaded && existing.state.ActiveVersion == dm.Plugin.Version
-	m.mu.Unlock()
-	if sameVersionLoaded {
-		// Never overwrite a mapped version directory; stage under a distinct suffix.
-		finalDir = filepath.Join(root, dm.Plugin.ID, dm.Plugin.Version+"-"+nonce)
-	} else {
-		_ = RemoveReadOnlyTree(finalDir)
+	hasConflict := false
+	if existing != nil {
+		activeDir := filepath.Join(pluginParentDir, versionDirName(existing.state.ActiveVersion, existing.state.ActiveDir))
+		prevDir := ""
+		if existing.state.PreviousVersion != "" {
+			prevDir = filepath.Join(pluginParentDir, versionDirName(existing.state.PreviousVersion, existing.state.PreviousDir))
+		}
+		pendDir := ""
+		if existing.state.PendingVersion != "" {
+			pendDir = filepath.Join(pluginParentDir, versionDirName(existing.state.PendingVersion, existing.state.PendingDir))
+		}
+		if existing.stageDir == candidateDir ||
+			activeDir == candidateDir ||
+			prevDir == candidateDir ||
+			pendDir == candidateDir ||
+			existing.state.ActiveVersion == dm.Plugin.Version ||
+			existing.state.PreviousVersion == dm.Plugin.Version ||
+			existing.state.PendingVersion == dm.Plugin.Version {
+			hasConflict = true
+		}
+	}
+	m.mu.RUnlock()
+
+	if !hasConflict {
+		if _, statErr := os.Lstat(candidateDir); statErr == nil {
+			hasConflict = true
+		}
 	}
 
+	finalDir := candidateDir
+	subdir := dm.Plugin.Version
+	if hasConflict {
+		subdir = dm.Plugin.Version + "-" + nonce
+		finalDir = filepath.Join(pluginParentDir, subdir)
+	}
+
+	if err := ctx.Err(); err != nil {
+		unlockOp()
+		return nil, err
+	}
+	if err := os.MkdirAll(pluginParentDir, 0o755); err != nil {
+		unlockOp()
+		return nil, err
+	}
 	if err := os.Rename(tmpDir, finalDir); err != nil {
-		return PluginStatus{}, err
+		_ = os.Remove(pluginParentDir)
+		unlockOp()
+		return nil, err
 	}
 	cleanupTmp = false
+	unlockOp()
+
+	cleanupFinal := true
+	defer func() {
+		if cleanupFinal {
+			_ = RemoveReadOnlyTree(finalDir)
+			_ = os.Remove(pluginParentDir)
+		}
+	}()
+
 	if err := MakeTreeReadOnly(finalDir); err != nil {
-		return PluginStatus{}, err
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// Reload DualManifest with finalDir as Dir.
 	dm, err = LoadDualManifest(finalDir)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	cleanupFinal = false
+	return &PreparedInstall{
+		root:         root,
+		pluginID:     dm.Plugin.ID,
+		version:      dm.Plugin.Version,
+		subdir:       subdir,
+		source:       source,
+		dual:         dm,
+		finalDir:     finalDir,
+		pluginParent: pluginParentDir,
+		trustTier:    verRes.Tier,
+		pkgSHA:       pkgSHA,
+		artSHA:       artSHA,
+	}, nil
+}
+
+// CommitPreparedInstall commits a previously prepared plugin stage into Manager
+// state, handles resident restart transitions, cleans up any superseded
+// unmapped directory only after state commit succeeds, and activates onStartup
+// plugins.
+func (m *Manager) CommitPreparedInstall(ctx context.Context, prep *PreparedInstall) (PluginStatus, error) {
+	if prep == nil {
+		return PluginStatus{}, errors.New("plugins: nil prepared install")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		prep.Cleanup()
+		return PluginStatus{}, err
+	}
+
+	unlockOp := m.lockPluginOp(prep.pluginID)
+
+	prep.mu.Lock()
+	if prep.committed || prep.cleaned {
+		prep.mu.Unlock()
+		unlockOp()
+		return PluginStatus{}, errors.New("plugins: prepared install already finalized")
+	}
+	prep.mu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		unlockOp()
+		prep.Cleanup()
 		return PluginStatus{}, err
 	}
 
 	now := time.Now().UTC()
 	var needsRestart bool
 	var activateNow bool
+	var dirsToRemove []string
+
+	customSubdir := ""
+	if prep.subdir != prep.version {
+		customSubdir = prep.subdir
+	}
 
 	m.mu.Lock()
-	existing = m.plugins[dm.Plugin.ID]
-	if existing != nil && existing.loaded && existing.ext != nil {
-		// Close currently loaded extension; if resident, defer activation until restart.
-		ext := existing.ext
-		m.mu.Unlock()
-		_ = ext.Close()
-		st := ext.Status()
-		m.mu.Lock()
-		existing.active = false
-		if st.RestartRequired {
-			existing.resident = true
+	existing := m.plugins[prep.pluginID]
+	if existing != nil && (existing.resident || (existing.loaded && existing.ext != nil)) {
+		if existing.resident {
+			existing.active = false
+			if existing.state.PendingAction == PendingActivate && existing.state.PendingVersion != "" {
+				oldPendDir := filepath.Join(prep.root, prep.pluginID, versionDirName(existing.state.PendingVersion, existing.state.PendingDir))
+				if oldPendDir != prep.finalDir && oldPendDir != existing.stageDir {
+					dirsToRemove = append(dirsToRemove, oldPendDir)
+				}
+			}
+			existing.state.Enabled = true
 			existing.state.PendingAction = PendingActivate
-			existing.state.PendingVersion = dm.Plugin.Version
+			existing.state.PendingVersion = prep.version
+			existing.state.PendingDir = customSubdir
+			existing.state.RevokedReason = ""
+			existing.state.LastError = ""
 			existing.state.UpdatedAt = now
-			m.state.Plugins[dm.Plugin.ID] = existing.state
+			m.state.Plugins[prep.pluginID] = existing.state
 			m.restartReq = true
-			_ = saveRegistryState(root, m.state)
+			_ = saveRegistryState(prep.root, m.state)
 			needsRestart = true
 		} else {
-			existing.loaded = false
-			existing.ext = nil
+			// Close currently loaded extension; if resident, defer activation until restart.
+			ext := existing.ext
+			m.mu.Unlock()
+			_ = ext.Close()
+			st := ext.Status()
+			m.mu.Lock()
+			existing = m.plugins[prep.pluginID]
+			if existing != nil {
+				existing.active = false
+				if st.RestartRequired {
+					existing.resident = true
+					existing.state.Enabled = true
+					existing.state.PendingAction = PendingActivate
+					existing.state.PendingVersion = prep.version
+					existing.state.PendingDir = customSubdir
+					existing.state.RevokedReason = ""
+					existing.state.LastError = ""
+					existing.state.UpdatedAt = now
+					m.state.Plugins[prep.pluginID] = existing.state
+					m.restartReq = true
+					_ = saveRegistryState(prep.root, m.state)
+					needsRestart = true
+				} else {
+					existing.loaded = false
+					existing.ext = nil
+				}
+			}
 		}
 	}
 
 	if !needsRestart {
 		prevVer := ""
+		prevDir := ""
 		installedAt := now
 		bootPending := false
 		if existing != nil {
 			installedAt = existing.state.InstalledAt
-			if existing.state.ActiveVersion != "" && existing.state.ActiveVersion != dm.Plugin.Version {
+			if existing.state.ActiveVersion != "" && existing.state.ActiveVersion != prep.version {
 				prevVer = existing.state.ActiveVersion
+				prevDir = existing.state.ActiveDir
 				bootPending = true
+			} else if existing.stageDir != "" && existing.stageDir != prep.finalDir &&
+				existing.state.Source != SourceLinked && existing.state.Source != SourceProject {
+				// Same-version reinstall of an unmapped plugin: remove superseded directory after commit.
+				dirsToRemove = append(dirsToRemove, existing.stageDir)
 			}
 		}
 		st := PluginState{
-			ID:              dm.Plugin.ID,
-			ActiveVersion:   dm.Plugin.Version,
+			ID:              prep.pluginID,
+			ActiveVersion:   prep.version,
+			ActiveDir:       customSubdir,
 			PreviousVersion: prevVer,
+			PreviousDir:     prevDir,
 			Enabled:         true,
 			BootPending:     bootPending,
 			PendingAction:   PendingNone,
-			Source:          source,
-			TrustTier:       verRes.Tier,
-			PackageSHA256:   pkgSHA,
-			ArtifactSHA256:  artSHA,
+			PendingVersion:  "",
+			PendingDir:      "",
+			Source:          prep.source,
+			TrustTier:       prep.trustTier,
+			PackageSHA256:   prep.pkgSHA,
+			ArtifactSHA256:  prep.artSHA,
 			InstalledAt:     installedAt,
 			UpdatedAt:       now,
 		}
-		m.state.Plugins[dm.Plugin.ID] = st
-		_ = saveRegistryState(root, m.state)
-		m.plugins[dm.Plugin.ID] = &managedPlugin{
+		m.state.Plugins[prep.pluginID] = st
+		_ = saveRegistryState(prep.root, m.state)
+		m.plugins[prep.pluginID] = &managedPlugin{
 			state:     st,
-			dual:      dm,
-			stageDir:  finalDir,
-			hasBinary: dm.NativeExt != nil,
+			dual:      prep.dual,
+			stageDir:  prep.finalDir,
+			hasBinary: prep.dual.NativeExt != nil,
 		}
-		activateNow = dm.Plugin.HasStartupActivation()
+		activateNow = prep.dual.Plugin.HasStartupActivation()
 	}
+
+	prep.mu.Lock()
+	prep.committed = true
+	prep.mu.Unlock()
+
 	restartCB := m.onRestartRequired
 	m.mu.Unlock()
+
+	for _, dir := range dirsToRemove {
+		_ = RemoveReadOnlyTree(dir)
+	}
+	unlockOp()
 
 	m.emitChange()
 
 	if needsRestart {
 		if restartCB != nil {
-			restartCB(dm.Plugin.ID, "upgrade staged for restart")
+			restartCB(prep.pluginID, "upgrade staged for restart")
 		}
-		ps, _ := m.Get(dm.Plugin.ID)
+		ps, _ := m.Get(prep.pluginID)
 		return ps, nil
 	}
 	if activateNow {
-		if err := m.ActivatePlugin(ctx, dm.Plugin.ID); err != nil {
+		if err := m.ActivatePlugin(ctx, prep.pluginID); err != nil {
 			// If rollback occurred, ActivatePlugin handled it; return current status and error.
-			ps, _ := m.Get(dm.Plugin.ID)
+			ps, _ := m.Get(prep.pluginID)
 			return ps, err
 		}
 	}
-	ps, _ := m.Get(dm.Plugin.ID)
+	ps, _ := m.Get(prep.pluginID)
 	return ps, nil
+}
+
+// InstallPackageBytes safely extracts, verifies, stages read-only, and installs
+// (or stages an upgrade for) a .niplugin ZIP archive.
+func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source PluginSource, allowUnverifiedOverride bool) (PluginStatus, error) {
+	return m.InstallPackageBytesWithProgress(ctx, data, source, allowUnverifiedOverride, nil)
+}
+
+// InstallPackageBytesWithProgress safely extracts, verifies, stages read-only,
+// and installs (or stages an upgrade for) a .niplugin ZIP archive while
+// reporting stage progress and cleaning up temporary staging files if ctx is
+// cancelled or an error occurs.
+func (m *Manager) InstallPackageBytesWithProgress(
+	ctx context.Context,
+	data []byte,
+	source PluginSource,
+	allowUnverifiedOverride bool,
+	onProgress ProgressFunc,
+) (PluginStatus, error) {
+	prep, err := m.PreparePackageBytesWithProgress(ctx, data, source, allowUnverifiedOverride, onProgress)
+	if err != nil {
+		return PluginStatus{}, err
+	}
+	return m.CommitPreparedInstall(ctx, prep)
 }
 
 // LinkDir links a local plugin development directory without copying it.
@@ -682,6 +1020,7 @@ func (m *Manager) LinkDir(ctx context.Context, dir string) (PluginStatus, error)
 		UpdatedAt:     now,
 	}
 
+	unlockOp := m.lockPluginOp(dm.Plugin.ID)
 	m.mu.Lock()
 	m.state.Plugins[dm.Plugin.ID] = st
 	if root != "" {
@@ -695,6 +1034,7 @@ func (m *Manager) LinkDir(ctx context.Context, dir string) (PluginStatus, error)
 	}
 	activateNow := dm.Plugin.HasStartupActivation()
 	m.mu.Unlock()
+	unlockOp()
 
 	m.emitChange()
 	if activateNow {
@@ -825,6 +1165,10 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
+	}
+	if mp.state.PendingAction == PendingRemove {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrPluginPendingRemove, id)
 	}
 	if !mp.state.Enabled {
 		m.mu.Unlock()
@@ -961,8 +1305,9 @@ func (m *Manager) performRollback(ctx context.Context, id, failedVer, prevVer st
 	}
 	root := m.rootDir
 	prevDir := ""
+	prevSubdir := mp.state.PreviousDir
 	if prevVer != "" && source != SourceLinked && source != SourceProject {
-		candidate := filepath.Join(root, id, prevVer)
+		candidate := filepath.Join(root, id, versionDirName(prevVer, prevSubdir))
 		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
 			prevDir = candidate
 		}
@@ -978,7 +1323,9 @@ func (m *Manager) performRollback(ctx context.Context, id, failedVer, prevVer st
 	if prevDir != "" {
 		if prevDual, err := LoadDualManifest(prevDir); err == nil {
 			mp.state.ActiveVersion = prevVer
+			mp.state.ActiveDir = prevSubdir
 			mp.state.PreviousVersion = ""
+			mp.state.PreviousDir = ""
 			mp.state.BootPending = false
 			mp.state.LastError = fmt.Sprintf("Rolled back from %s: %v", failedVer, cause)
 			mp.state.UpdatedAt = time.Now().UTC()
@@ -1042,6 +1389,10 @@ func (m *Manager) Enable(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
 	}
+	if mp.state.PendingAction == PendingRemove {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrPluginPendingRemove, id)
+	}
 	if mp.state.RevokedReason != "" {
 		reason := mp.state.RevokedReason
 		m.mu.Unlock()
@@ -1064,19 +1415,22 @@ func (m *Manager) Enable(ctx context.Context, id string) error {
 // leaves the mapped binary directory intact until next Startup(), and emits
 // OnRestartRequired.
 func (m *Manager) Uninstall(id string) error {
+	unlockOp := m.lockPluginOp(id)
 	m.mu.Lock()
 	mp, ok := m.plugins[id]
 	if !ok {
 		m.mu.Unlock()
+		unlockOp()
 		return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
 	}
 	ext := mp.ext
+	alreadyResident := mp.resident
 	source := mp.state.Source
 	root := m.rootDir
 	m.mu.Unlock()
 
-	var restartRequired bool
-	if ext != nil {
+	restartRequired := alreadyResident
+	if ext != nil && !alreadyResident {
 		_ = ext.Close()
 		st := ext.Status()
 		restartRequired = st.RestartRequired
@@ -1090,6 +1444,8 @@ func (m *Manager) Uninstall(id string) error {
 			mp.resident = true
 			mp.state.Enabled = false
 			mp.state.PendingAction = PendingRemove
+			mp.state.PendingVersion = ""
+			mp.state.PendingDir = ""
 			mp.state.UpdatedAt = time.Now().UTC()
 			if source != SourceProject {
 				m.state.Plugins[id] = mp.state
@@ -1109,6 +1465,7 @@ func (m *Manager) Uninstall(id string) error {
 	}
 	cb := m.onRestartRequired
 	m.mu.Unlock()
+	unlockOp()
 
 	m.emitChange()
 	if restartRequired && cb != nil {
@@ -1152,11 +1509,18 @@ func (m *Manager) SetAllDownloadedEnabled(ctx context.Context, enabled bool) err
 
 // ReloadPlugin re-reads a plugin's manifest from disk and refreshes its status.
 func (m *Manager) ReloadPlugin(ctx context.Context, id string) error {
+	unlockOp := m.lockPluginOp(id)
 	m.mu.RLock()
 	mp, ok := m.plugins[id]
 	if !ok {
 		m.mu.RUnlock()
+		unlockOp()
 		return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
+	}
+	if mp.state.PendingAction == PendingRemove {
+		m.mu.RUnlock()
+		unlockOp()
+		return fmt.Errorf("%w: %s", ErrPluginPendingRemove, id)
 	}
 	stageDir := mp.stageDir
 	policy := m.policy
@@ -1164,14 +1528,16 @@ func (m *Manager) ReloadPlugin(ctx context.Context, id string) error {
 
 	dm, err := LoadDualManifest(stageDir)
 	if err != nil {
+		unlockOp()
 		return err
 	}
 	verRes, err := VerifyPluginDir(stageDir, dm, policy)
 	if err != nil {
+		unlockOp()
 		return err
 	}
 	m.mu.Lock()
-	if cur, exists := m.plugins[id]; exists {
+	if cur, exists := m.plugins[id]; exists && cur.state.PendingAction != PendingRemove {
 		cur.dual = dm
 		cur.hasBinary = dm.NativeExt != nil
 		cur.state.TrustTier = verRes.Tier
@@ -1179,41 +1545,80 @@ func (m *Manager) ReloadPlugin(ctx context.Context, id string) error {
 		m.persistStateLocked(cur)
 	}
 	m.mu.Unlock()
+	unlockOp()
 	m.emitChange()
 	return nil
 }
 
 // RollBack switches plugin id back to its stored PreviousVersion when present.
 func (m *Manager) RollBack(ctx context.Context, id string) error {
+	return m.RollBackWithProgress(ctx, id, nil)
+}
+
+// RollBackWithProgress switches plugin id back to its stored PreviousVersion
+// while reporting progress and honoring ctx cancellation.
+func (m *Manager) RollBackWithProgress(ctx context.Context, id string, onProgress ProgressFunc) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	unlockOp := m.lockPluginOp(id)
 	m.mu.Lock()
 	mp, ok := m.plugins[id]
 	if !ok {
 		m.mu.Unlock()
+		unlockOp()
 		return fmt.Errorf("%w: %s", ErrPluginNotFound, id)
 	}
+	if mp.state.PendingAction == PendingRemove {
+		m.mu.Unlock()
+		unlockOp()
+		return fmt.Errorf("%w: %s", ErrPluginPendingRemove, id)
+	}
 	prevVer := mp.state.PreviousVersion
+	prevSubdir := mp.state.PreviousDir
 	if prevVer == "" || mp.state.Source == SourceLinked || mp.state.Source == SourceProject {
 		m.mu.Unlock()
+		unlockOp()
 		return fmt.Errorf("plugins: %s has no previous version to roll back to", id)
 	}
-	prevDir := filepath.Join(m.rootDir, id, prevVer)
+	prevDir := filepath.Join(m.rootDir, id, versionDirName(prevVer, prevSubdir))
 	if info, statErr := os.Stat(prevDir); statErr != nil || !info.IsDir() {
 		m.mu.Unlock()
+		unlockOp()
 		return fmt.Errorf("plugins: previous version %s for %s is unavailable", prevVer, id)
 	}
 	ext := mp.ext
 	wasLoaded := mp.loaded
+	alreadyResident := mp.resident
 	m.mu.Unlock()
 
-	var restartRequired bool
-	if ext != nil && wasLoaded {
-		_ = ext.Close()
-		restartRequired = ext.Status().RestartRequired
+	reportProgress(onProgress, InstallProgress{
+		PluginID: id,
+		Version:  prevVer,
+		Stage:    InstallStageRollingBack,
+	})
+	if err := ctx.Err(); err != nil {
+		unlockOp()
+		return err
 	}
 
 	prevDual, err := LoadDualManifest(prevDir)
 	if err != nil {
+		unlockOp()
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		unlockOp()
+		return err
+	}
+
+	restartRequired := alreadyResident
+	if ext != nil && wasLoaded && !alreadyResident {
+		_ = ext.Close()
+		restartRequired = ext.Status().RestartRequired
 	}
 
 	m.mu.Lock()
@@ -1223,13 +1628,17 @@ func (m *Manager) RollBack(ctx context.Context, id string) error {
 			mp.resident = true
 			mp.state.PendingAction = PendingActivate
 			mp.state.PendingVersion = prevVer
+			mp.state.PendingDir = prevSubdir
 			mp.state.UpdatedAt = time.Now().UTC()
 			m.restartReq = true
 		} else {
 			mp.state.ActiveVersion = prevVer
+			mp.state.ActiveDir = prevSubdir
 			mp.state.PreviousVersion = ""
+			mp.state.PreviousDir = ""
 			mp.state.PendingAction = PendingNone
 			mp.state.PendingVersion = ""
+			mp.state.PendingDir = ""
 			mp.state.BootPending = false
 			mp.state.LastError = ""
 			mp.state.UpdatedAt = time.Now().UTC()
@@ -1244,6 +1653,7 @@ func (m *Manager) RollBack(ctx context.Context, id string) error {
 	}
 	cb := m.onRestartRequired
 	m.mu.Unlock()
+	unlockOp()
 
 	m.emitChange()
 	if restartRequired && cb != nil {

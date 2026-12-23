@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1237,6 +1238,63 @@ func (ph *pluginHost) activeTextBuffer(docID string) *buffer {
 		return nil
 	}
 	return b
+}
+
+// triggerLanguageActivationForOpenEditors runs TriggerLanguage for every unique
+// language currently open across all editor tabs (active and inactive) on the
+// NSGo engine goroutine.
+func (ph *pluginHost) triggerLanguageActivationForOpenEditors() {
+	if ph == nil || ph.w == nil || ph.manager == nil {
+		return
+	}
+	seenLangs := make(map[string]struct{})
+	var langs []string
+	addBuffer := func(b *buffer) {
+		if b == nil || b.input != nil {
+			return
+		}
+		lang := strings.TrimSpace(b.fileType)
+		if lang == "" {
+			return
+		}
+		if _, ok := seenLangs[lang]; !ok {
+			seenLangs[lang] = struct{}{}
+			langs = append(langs, lang)
+		}
+	}
+	collectLayout := func(layout *editorLayout) {
+		if layout == nil {
+			return
+		}
+		for _, g := range layout.groups() {
+			if g == nil {
+				continue
+			}
+			for _, b := range g.tabs.GetUntracked() {
+				addBuffer(b)
+			}
+		}
+	}
+	collectWB := func(wb *workbench) {
+		if wb == nil || wb.disposed {
+			return
+		}
+		addBuffer(wb.active.GetUntracked())
+		collectLayout(wb.editorLayout.GetUntracked())
+		for _, pt := range wb.projectTabs.GetUntracked() {
+			if pt != nil {
+				collectLayout(pt.editorLayout)
+			}
+		}
+	}
+	collectWB(ph.w)
+	for _, candidate := range ph.w.liveWorkbenches() {
+		collectWB(candidate)
+	}
+	slices.Sort(langs)
+	for _, lang := range langs {
+		_ = ph.manager.TriggerLanguage(context.Background(), lang)
+	}
 }
 
 func bufferDocID(b *buffer) string {

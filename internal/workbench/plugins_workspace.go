@@ -752,8 +752,57 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 
 // --- Workspace Event Emitters & Activation Triggers ---
 
+func (ph *pluginHost) openProjectTrees() []*projectTree {
+	if ph == nil || ph.w == nil {
+		return nil
+	}
+	seenPaths := make(map[string]bool)
+	seenPtrs := make(map[*projectTree]bool)
+	var out []*projectTree
+	add := func(tree *projectTree) {
+		if tree == nil || tree.root == nil || seenPtrs[tree] {
+			return
+		}
+		if tree.root.Path != "" && seenPaths[tree.root.Path] {
+			return
+		}
+		seenPtrs[tree] = true
+		if tree.root.Path != "" {
+			seenPaths[tree.root.Path] = true
+		}
+		out = append(out, tree)
+	}
+	collectWB := func(wb *workbench) {
+		if wb == nil || wb.disposed {
+			return
+		}
+		add(wb.project.GetUntracked())
+		for _, pt := range wb.projectTabs.GetUntracked() {
+			if pt != nil {
+				add(pt.tree)
+			}
+		}
+	}
+	collectWB(ph.w)
+	for _, candidate := range ph.w.liveWorkbenches() {
+		collectWB(candidate)
+	}
+	return out
+}
+
+func (ph *pluginHost) triggerWorkspaceActivationForOpenProjects() {
+	ph.triggerWorkspaceActivationForTrees(ph.openProjectTrees())
+}
+
 func (ph *pluginHost) triggerWorkspaceActivation(tree *projectTree) {
-	if ph == nil || ph.workspace == nil || ph.manager == nil || tree == nil || tree.root == nil {
+	if tree == nil || tree.root == nil {
+		return
+	}
+	ph.triggerWorkspaceActivationForTrees([]*projectTree{tree})
+}
+
+func (ph *pluginHost) triggerWorkspaceActivationForTrees(trees []*projectTree) {
+	if ph == nil || ph.workspace == nil || ph.manager == nil || len(trees) == 0 {
 		return
 	}
 	// Skip scanning workspace files when no inactive enabled plugin declares
@@ -761,19 +810,71 @@ func (ph *pluginHost) triggerWorkspaceActivation(tree *projectTree) {
 	if !ph.manager.HasPendingWorkspaceTrigger() {
 		return
 	}
+	type scanTarget struct {
+		tree *projectTree
+		root *workspace.Folder
+		ctx  context.Context
+	}
+	targets := make([]scanTarget, 0, len(trees))
+	for _, tree := range trees {
+		if tree == nil || tree.root == nil {
+			continue
+		}
+		targets = append(targets, scanTarget{
+			tree: tree,
+			root: tree.root,
+			ctx:  tree.ctx,
+		})
+	}
+	if len(targets) == 0 {
+		return
+	}
 	ph.workspace.triggerGen++
 	gen := ph.workspace.triggerGen
-	root := tree.root
-	treeCtx := tree.ctx
+	type scannedTreeFiles struct {
+		tree  *projectTree
+		files []string
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(treeCtx, 8*time.Second)
-		defer cancel()
-		files, _, err := root.FindFiles(ctx, nil, nil, pluginWorkspaceTriggerScanMaxFiles)
-		if err != nil || len(files) == 0 || ctx.Err() != nil {
+		results := make([]scannedTreeFiles, 0, len(targets))
+		for _, target := range targets {
+			parentCtx := target.ctx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+			found, _, err := target.root.FindFiles(ctx, nil, nil, pluginWorkspaceTriggerScanMaxFiles)
+			cancel()
+			if err != nil || parentCtx.Err() != nil || len(found) == 0 {
+				continue
+			}
+			results = append(results, scannedTreeFiles{
+				tree:  target.tree,
+				files: found,
+			})
+		}
+		if len(results) == 0 {
 			return
 		}
 		ph.w.cx.Post(func() {
-			if ph.w.cx.Disposed() || ph.w.disposed || ph.workspace.triggerGen != gen || ph.w.project.Get() != tree || ph.manager == nil {
+			if ph.w.cx.Disposed() || ph.w.disposed || ph.workspace.triggerGen != gen || ph.manager == nil {
+				return
+			}
+			openNow := ph.openProjectTrees()
+			seen := make(map[string]struct{})
+			var files []string
+			for _, res := range results {
+				if !slices.Contains(openNow, res.tree) {
+					continue
+				}
+				for _, f := range res.files {
+					if _, ok := seen[f]; !ok {
+						seen[f] = struct{}{}
+						files = append(files, f)
+					}
+				}
+			}
+			if len(files) == 0 {
 				return
 			}
 			_ = ph.manager.TriggerWorkspace(context.Background(), files)

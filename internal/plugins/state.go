@@ -32,11 +32,14 @@ const (
 type PluginState struct {
 	ID              string       `json:"id"`
 	ActiveVersion   string       `json:"activeVersion"`
+	ActiveDir       string       `json:"activeDir,omitempty"`
 	PreviousVersion string       `json:"previousVersion,omitempty"`
+	PreviousDir     string       `json:"previousDir,omitempty"`
 	Enabled         bool         `json:"enabled"`
 	BootPending     bool         `json:"bootPending,omitempty"`
 	PendingAction   string       `json:"pendingAction,omitempty"`
 	PendingVersion  string       `json:"pendingVersion,omitempty"`
+	PendingDir      string       `json:"pendingDir,omitempty"`
 	Source          PluginSource `json:"source"`
 	LinkedDir       string       `json:"linkedDir,omitempty"`
 	TrustTier       TrustTier    `json:"trustTier"`
@@ -46,6 +49,13 @@ type PluginState struct {
 	RevokedReason   string       `json:"revokedReason,omitempty"`
 	InstalledAt     time.Time    `json:"installedAt,omitempty"`
 	UpdatedAt       time.Time    `json:"updatedAt,omitempty"`
+}
+
+func versionDirName(version, customDir string) string {
+	if customDir != "" {
+		return customDir
+	}
+	return version
 }
 
 // RegistryState is persisted as JSON under <pluginsRoot>/state.json.
@@ -94,9 +104,31 @@ func saveRegistryState(rootDir string, st RegistryState) error {
 		return err
 	}
 	data = append(data, '\n')
-	tmp := filepath.Join(rootDir, stateFileName+".tmp")
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(rootDir, stateFileName+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(rootDir, stateFileName))
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(rootDir, stateFileName)); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }

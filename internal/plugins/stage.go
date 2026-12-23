@@ -3,6 +3,7 @@ package plugins
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,21 +14,33 @@ import (
 )
 
 const (
-	MaxPackageArchiveBytes   int64 = 64 << 20  // 64 MiB compressed .niplugin
-	MaxPackageEntryBytes     int64 = 32 << 20  // 32 MiB single entry
-	MaxPackageTotalBytes     int64 = 128 << 20 // 128 MiB extracted total
-	MaxPackageEntryCount           = 2048
+	MaxPackageArchiveBytes int64 = 64 << 20  // 64 MiB compressed .niplugin
+	MaxPackageEntryBytes   int64 = 32 << 20  // 32 MiB single entry
+	MaxPackageTotalBytes   int64 = 128 << 20 // 128 MiB extracted total
+	MaxPackageEntryCount         = 2048
 )
 
 var (
-	ErrUnsafeArchive    = errors.New("plugins: unsafe .niplugin archive")
-	ErrArchiveTooLarge  = errors.New("plugins: .niplugin archive exceeds size limit")
+	ErrUnsafeArchive   = errors.New("plugins: unsafe .niplugin archive")
+	ErrArchiveTooLarge = errors.New("plugins: .niplugin archive exceeds size limit")
 )
 
 // ExtractPackageZIP safely extracts a .niplugin ZIP payload into destDir.
 // It rejects path traversal (".."), absolute paths, Windows drive letters,
 // symlinks, special file modes, duplicate entries, and oversized payloads.
 func ExtractPackageZIP(data []byte, destDir string) error {
+	return ExtractPackageZIPContext(context.Background(), data, destDir)
+}
+
+// ExtractPackageZIPContext safely extracts a .niplugin ZIP payload into destDir
+// while honoring cancellation via ctx.
+func ExtractPackageZIPContext(ctx context.Context, data []byte, destDir string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if int64(len(data)) > MaxPackageArchiveBytes {
 		return fmt.Errorf("%w: compressed size %d exceeds %d bytes", ErrArchiveTooLarge, len(data), MaxPackageArchiveBytes)
 	}
@@ -52,8 +65,12 @@ func ExtractPackageZIP(data []byte, destDir string) error {
 
 	seen := make(map[string]struct{}, len(zr.File))
 	var totalBytes int64
+	copyBuf := make([]byte, 32<<10)
 
 	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
 			return fmt.Errorf("%w: symlink entry %q is not allowed", ErrUnsafeArchive, f.Name)
@@ -103,7 +120,7 @@ func ExtractPackageZIP(data []byte, destDir string) error {
 			_ = rc.Close()
 			return err
 		}
-		n, copyErr := io.Copy(out, io.LimitReader(rc, MaxPackageEntryBytes+1))
+		n, copyErr := copyWithContext(ctx, out, io.LimitReader(rc, MaxPackageEntryBytes+1), copyBuf)
 		closeOutErr := out.Close()
 		closeInErr := rc.Close()
 		if copyErr != nil {
@@ -124,6 +141,34 @@ func ExtractPackageZIP(data []byte, destDir string) error {
 		}
 	}
 	return nil
+}
+
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader, buf []byte) (int64, error) {
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		nr, rerr := src.Read(buf)
+		if nr > 0 {
+			nw, werr := dst.Write(buf[:nr])
+			if nw > 0 {
+				written += int64(nw)
+			}
+			if werr != nil {
+				return written, werr
+			}
+			if nr != nw {
+				return written, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return written, nil
+			}
+			return written, rerr
+		}
+	}
 }
 
 func sanitizeZipPath(raw string, isDir bool) (string, bool, error) {

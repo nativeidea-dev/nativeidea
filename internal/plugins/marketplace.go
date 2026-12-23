@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -405,6 +406,24 @@ func (c *MarketplaceClient) FetchIndex(ctx context.Context, registryURL, githubM
 // DownloadArtifact downloads the .niplugin package for art (applying
 // githubMirror when art.URL is GitHub-hosted) and verifies its SHA-256 digest.
 func (c *MarketplaceClient) DownloadArtifact(ctx context.Context, art RegistryArtifact, githubMirror string) ([]byte, string, error) {
+	return c.DownloadArtifactWithProgress(ctx, art, githubMirror, nil)
+}
+
+// DownloadArtifactWithProgress downloads the .niplugin package for art while
+// reporting byte-level download and verification progress and honoring ctx
+// cancellation.
+func (c *MarketplaceClient) DownloadArtifactWithProgress(
+	ctx context.Context,
+	art RegistryArtifact,
+	githubMirror string,
+	onProgress ProgressFunc,
+) ([]byte, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
 	effectiveURL := RewriteDownloadURL(art.URL, githubMirror)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, effectiveURL, nil)
 	if err != nil {
@@ -412,21 +431,82 @@ func (c *MarketplaceClient) DownloadArtifact(ctx context.Context, art RegistryAr
 	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, "", ctxErr
+		}
 		return nil, "", fmt.Errorf("plugins: download %s: %w", effectiveURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", fmt.Errorf("plugins: download %s returned HTTP %d", effectiveURL, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxPackageArchiveBytes+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if int64(len(data)) > MaxPackageArchiveBytes {
+	if resp.ContentLength > MaxPackageArchiveBytes {
 		return nil, "", ErrArchiveTooLarge
 	}
-	sum := sha256.Sum256(data)
-	actualHex := hex.EncodeToString(sum[:])
+
+	total := art.Size
+	if resp.ContentLength > 0 {
+		total = resp.ContentLength
+	}
+	reportProgress(onProgress, InstallProgress{
+		Stage:           InstallStageDownloading,
+		BytesDownloaded: 0,
+		TotalBytes:      total,
+	})
+
+	var buf bytes.Buffer
+	if resp.ContentLength > 0 && resp.ContentLength <= MaxPackageArchiveBytes {
+		buf.Grow(int(resp.ContentLength))
+	} else if total > 0 {
+		buf.Grow(int(min(total, 1<<20)))
+	}
+	hasher := sha256.New()
+	chunk := make([]byte, 32<<10)
+	var downloaded int64
+	limited := io.LimitReader(resp.Body, MaxPackageArchiveBytes+1)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		n, rerr := limited.Read(chunk)
+		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > MaxPackageArchiveBytes {
+				return nil, "", ErrArchiveTooLarge
+			}
+			_, _ = buf.Write(chunk[:n])
+			_, _ = hasher.Write(chunk[:n])
+			reportProgress(onProgress, InstallProgress{
+				Stage:           InstallStageDownloading,
+				BytesDownloaded: downloaded,
+				TotalBytes:      total,
+			})
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", ctxErr
+			}
+			return nil, "", rerr
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if total <= 0 {
+		total = downloaded
+	}
+	reportProgress(onProgress, InstallProgress{
+		Stage:           InstallStageVerifying,
+		BytesDownloaded: downloaded,
+		TotalBytes:      total,
+	})
+
+	sum := hasher.Sum(nil)
+	actualHex := hex.EncodeToString(sum)
 
 	expected := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(art.SHA256, "sha256:")))
 	if expected == "" {
@@ -436,10 +516,10 @@ func (c *MarketplaceClient) DownloadArtifact(ctx context.Context, art RegistryAr
 	if err != nil || len(wantBytes) != sha256.Size {
 		return nil, "", fmt.Errorf("%w: invalid expected sha256 %q", ErrDownloadIntegrity, art.SHA256)
 	}
-	if subtle.ConstantTimeCompare(sum[:], wantBytes) != 1 {
+	if subtle.ConstantTimeCompare(sum, wantBytes) != 1 {
 		return nil, actualHex, fmt.Errorf("%w: got %s, want %s", ErrDownloadIntegrity, actualHex, expected)
 	}
-	return data, actualHex, nil
+	return buf.Bytes(), actualHex, nil
 }
 
 // CurrentTargetName returns the current desktop target identifier or "".
