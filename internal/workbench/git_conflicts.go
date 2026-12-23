@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 
@@ -129,7 +130,9 @@ func (w *workbench) gitConflictsView(cx *core.Scope) core.Node {
 				}},
 				ui.Button{TestID: "git-conflicts.continue", Text: label, Variant: ui.ButtonPrimary,
 					Disabled: func() bool { return len(info.Files) != 0 || d.tree.git.busy.Get() || !d.tree.trusted.Get() },
-					OnPress:  func() { w.controlGitOperationFor(d.tree, d.folder(), info.GitConflictContext, workspace.GitContinueOperation, label) }},
+					OnPress: func() {
+						w.controlGitOperationFor(d.tree, d.folder(), info.GitConflictContext, workspace.GitContinueOperation, label)
+					}},
 				closeButton,
 			}
 		})},
@@ -218,14 +221,17 @@ func (w *workbench) gitConflictList(cx *core.Scope, d *gitConflictDialog) core.N
 					loadError.Set(w.gitError(err))
 					return
 				}
-				first := state.Get() == nil
+				prev := state.Get()
+				first := prev == nil
 				if first && len(result.Files) == 0 && len(result.Resolved) == 0 && result.Operation == "" {
 					w.openDialog.Set("")
 					w.notify(tree, icons.Info, tr.GitNoMergeConflicts(), "")
 					return
 				}
 				loadError.Set("")
-				state.Set(&result)
+				if first || !reflect.DeepEqual(*prev, result) {
+					state.Set(&result)
+				}
 				var kept []any
 				var firstPath string
 				for _, file := range slices.Concat(result.Files, result.Resolved) {

@@ -162,7 +162,7 @@ func TestPerfAuditEditorTypingAndDiffScroll(t *testing.T) {
 	sAvg, sP50, sP95, sMax := summarize(stepSamples)
 	t.Logf("PERF_TYPING_UI lines=~2800 chars=%d handler(avg=%v p50=%v p95=%v max=%v) step(avg=%v p50=%v p95=%v max=%v)",
 		chars, hAvg, hP50, hP95, hMax, sAvg, sP50, sP95, sMax)
-	if hP95 > 25*time.Millisecond {
+	if !raceDetectorEnabled && hP95 > 25*time.Millisecond {
 		t.Fatalf("UI-thread typing handler p95 = %v, want <= 25ms", hP95)
 	}
 

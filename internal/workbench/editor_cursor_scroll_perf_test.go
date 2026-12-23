@@ -150,9 +150,14 @@ func TestEditorCursorSwitchAndScrollPerf(t *testing.T) {
 		nsgotest.Target(), progElapsed, progTargetLine, progMarker, progVis.Start.Line, progVis.End.Line, uint32(progColor), uint32(plainTextColor), progColor != 0 && progColor != plainTextColor)
 	t.Log(progLine)
 
-	// Also test wheel scroll (app.Scroll) down 200 lines.
+	// Also test wheel scroll (app.Scroll). Use a shorter distance under -race
+	// because nsgotest steps wheel drags by small per-frame increments.
+	wheelLines := 200
+	if raceDetectorEnabled {
+		wheelLines = 25
+	}
 	wheelStart := time.Now()
-	app.Scroll("id:editor-scroll", core.Points(200*codeLine))
+	app.Scroll("id:editor-scroll", core.Points(wheelLines*codeLine))
 	wheelElapsed := time.Since(wheelStart)
 	wheelVis := activeTab.ref.VisibleRange()
 	wheelMarker := ""

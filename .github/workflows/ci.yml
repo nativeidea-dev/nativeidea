@@ -96,13 +96,13 @@ jobs:
           go test -race -count=1 -timeout 180s "${pkgs[@]}"
 
   test-workbench:
-    name: Test Workbench (-race, shard ${{ matrix.shard }}/3)
+    name: Test Workbench (-race, shard ${{ matrix.shard }}/6)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,16 +111,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Run workbench tests with race detector (shard ${{ matrix.shard }}/3)
+      - name: Run workbench tests with race detector (shard ${{ matrix.shard }}/6)
         env:
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_TOTAL: 3
+          SHARD_TOTAL: 6
         run: |
           set -euo pipefail
           tests=$(go test -list '^Test' ./internal/workbench \
             | grep '^Test' \
             | LC_ALL=C sort \
-            | awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '((NR - 1) % total) + 1 == idx')
+            | awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '((NR - 1) % total) == idx')
           count=$(printf '%s\n' "$tests" | sed '/^$/d' | wc -l)
           if [ "$count" -eq 0 ]; then
             echo "No tests assigned to shard ${SHARD_INDEX}/${SHARD_TOTAL}."
@@ -128,11 +128,15 @@ jobs:
           fi
           pattern="^($(printf '%s\n' "$tests" | paste -sd '|' -))$"
           echo "Running ${count} top-level tests in shard ${SHARD_INDEX}/${SHARD_TOTAL}"
-          go test -race -count=1 -timeout 10m -run "$pattern" ./internal/workbench
+          go test -race -count=1 -timeout 20m -run "$pattern" ./internal/workbench
 
+  # NativeIDEA and NSGo are pure Go (CGO_ENABLED=0 via purego) with zero cgo in
+  # *_darwin*.go files, so cross-vetting and cross-compiling darwin/arm64 and
+  # darwin/amd64 on ubuntu-24.04 covers all macOS code & tests reliably without
+  # hitting hosted macOS arm64 runner capacity cancellations.
   check-macos:
     name: Vet & Compile Check (macOS)
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -142,11 +146,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Vet macOS targets
+      - name: Vet macOS targets (arm64, amd64)
         run: |
           set -euo pipefail
-          go vet ./...
-      - name: Compile macOS workbench test binary
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go vet ./...
+      - name: Cross-build macOS packages and workbench test binaries
         run: |
           set -euo pipefail
-          go test -c -o /dev/null ./internal/workbench
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -c -o /dev/null ./internal/workbench
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c -o /dev/null ./internal/workbench

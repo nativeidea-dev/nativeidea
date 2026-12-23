@@ -103,7 +103,8 @@ func TestGitInteractiveRebaseEditCanContinueOrAbort(t *testing.T) {
 		app.Press("id:git-rebase-plan.start")
 		app.WaitFor("id:git-conflicts.continue", uiWait)
 		app.WaitUntil(uiWait, func() bool {
-			return strings.Contains(app.Find("id:git-conflicts.count").Text, "Rebase paused at "+first[:8])
+			return strings.Contains(app.Find("id:git-conflicts.count").Text, "Rebase paused at "+first[:8]) &&
+				app.Exists("id:git-conflicts.abort") && !app.Find("id:git-conflicts.abort").Props.Disabled
 		})
 	}
 	startEdit()
