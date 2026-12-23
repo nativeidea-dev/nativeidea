@@ -221,9 +221,16 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 					core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
 					w.gitOperationWidget(cx, tree),
 					core.View{Style: fill},
-					core.Dynamic(func(cx *core.Scope) core.Node { return w.executionButton(cx, tree) }),
-					core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
-					core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
+					core.View{
+						Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+						Style:     row.Merge(core.Style{Gap: toolbarItemGap, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}),
+						StyleFunc: func() core.Style { return w.toolbarItemGapStyle(cx) },
+						Children: []core.Node{
+							core.Dynamic(func(cx *core.Scope) core.Node { return w.executionButton(cx, tree) }),
+							core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
+							core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
+						},
+					},
 				}
 			}, Else: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "project-window-title", ContentFunc: func() string { return w.documentWindowTitle(cx) },

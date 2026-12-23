@@ -1196,9 +1196,10 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 			Padding:      core.Edges{Left: 8, Right: 6},
 			Gap:          5,
 			Height:       core.Pt(toolbarButtonSize),
+			MinWidth:     core.Pt(48),
 			MaxWidth:     core.Pt(196),
 			CornerRadius: 6,
-			FlexShrink:   core.NoShrink,
+			FlexShrink:   core.Shrink(1),
 		}),
 		StyleFunc: func() core.Style {
 			style := hoverStyle(cx)
@@ -1221,7 +1222,7 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 						return icons.File("")
 					}
 					return runConfigGlyph(c.Items[c.Selected])
-				}, toolbarIconSize, nil),
+				}, toolbarIconCompactSize, nil),
 				core.Show{When: func() bool { return running() != nil || debugging() != nil }, Then: func(cx *core.Scope) core.Node {
 					return core.View{Style: core.Style{Position: core.Absolute, Right: core.Pt(-2), Top: core.Pt(-2),
 						Height: core.Pt(7), Width: core.Pt(7), CornerRadius: 4, PointerEvents: core.PointerEventsNone},
@@ -1241,16 +1242,10 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 				}}
 			}},
 		}}
-	toolbarGap := func() core.Style {
-		gap := core.Points(4)
-		if cx.Env().Window().Width <= 560 {
-			gap = 2
-		}
-		return core.Style{Gap: gap}
-	}
+	toolbarGap := func() core.Style { return w.toolbarItemGapStyle(cx) }
 	actions := core.Dynamic(func(cx *core.Scope) core.Node {
 		run, debug := running(), debugging()
-		style := row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink})
+		style := row.Merge(core.Style{Gap: toolbarItemGap, FlexShrink: core.NoShrink})
 		if run == nil && debug == nil {
 			runButton := iconButton(cx, "run.start", tr.Run, icons.Run, toolbarButtonSize, func() { w.runAction(goRunID) })
 			debugButton := iconButton(cx, "debug.start", tr.Debug, icons.Debug, toolbarButtonSize, func() { w.runAction(debugGoID) })
@@ -1289,7 +1284,7 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 		}
 		filled := func(id string, label func() string, icon glyph, tone string, action func()) core.Node {
 			b := iconButton(cx, id, label, icon, toolbarButtonSize, action)
-			b.Children = []core.Node{w.toolbarIcon(icon)}
+			b.Children = []core.Node{icons.View(icon, toolbarIconCompactSize, ui.Inherited)}
 			b.StyleFunc = func() core.Style {
 				style := w.toolbarIconStyle(cx)
 				style.Background, style.Color = role(cx, tone)(), role(cx, "accentText")()
@@ -1322,11 +1317,16 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 		toolbarMenuItem(cx, "toolbar.run.reload", tr.ReloadRunConfigurations, icons.Refresh, "", func() { w.loadSharedRunConfigs(w.cx, tree) }, nil, nil),
 	)
 	moreMenu.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+	actionsAndMore := core.View{
+		Style:     row.Merge(core.Style{Gap: toolbarItemGap, FlexShrink: core.NoShrink}),
+		StyleFunc: toolbarGap,
+		Children:  []core.Node{actions, moreMenu},
+	}
 	return core.View{
 		Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style:     row.Merge(core.Style{Gap: 4}),
-		StyleFunc: toolbarGap,
-		Children:  []core.Node{selectConfig, actions, moreMenu},
+		Style:     row.Merge(core.Style{Gap: toolbarConfigGap, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}),
+		StyleFunc: func() core.Style { return w.toolbarConfigGapStyle(cx) },
+		Children:  []core.Node{selectConfig, actionsAndMore},
 	}
 }
 

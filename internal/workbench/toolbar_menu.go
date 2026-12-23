@@ -13,13 +13,43 @@ import (
 )
 
 const (
-	toolbarButtonSize        core.Points = 28
+	toolbarButtonSize        core.Points = 30
 	toolbarButtonCompactSize core.Points = 26
-	toolbarIconSize          core.Points = 16
+	toolbarIconSize          core.Points = 20
+	toolbarIconCompactSize   core.Points = 16
+	toolbarItemGap           core.Points = 10
+	toolbarItemNarrowGap     core.Points = 2
+	toolbarConfigGap         core.Points = 4
+	toolbarConfigNarrowGap   core.Points = 2
 )
 
+func (w *workbench) toolbarIconDim() core.Points {
+	if w.compact.Get() {
+		return toolbarIconCompactSize
+	}
+	return toolbarIconSize
+}
+
 func (w *workbench) toolbarIcon(icon glyph) core.Node {
-	return icons.View(icon, toolbarIconSize, ui.Inherited)
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		return icons.View(icon, w.toolbarIconDim(), ui.Inherited)
+	})
+}
+
+func (w *workbench) toolbarItemGapStyle(cx *core.Scope) core.Style {
+	gap := toolbarItemGap
+	if cx.Env().Window().Width <= 560 {
+		gap = toolbarItemNarrowGap
+	}
+	return core.Style{Gap: gap}
+}
+
+func (w *workbench) toolbarConfigGapStyle(cx *core.Scope) core.Style {
+	gap := toolbarConfigGap
+	if cx.Env().Window().Width <= 560 {
+		gap = toolbarConfigNarrowGap
+	}
+	return core.Style{Gap: gap}
 }
 
 func (w *workbench) toolbarIconStyle(cx *core.Scope) core.Style {
@@ -30,6 +60,7 @@ func (w *workbench) toolbarIconStyle(cx *core.Scope) core.Style {
 		size, radius = toolbarButtonCompactSize, 4
 	}
 	style.Width, style.Height, style.CornerRadius = core.Pt(size), core.Pt(size), radius
+	style.FlexShrink = core.NoShrink
 	return style
 }
 

@@ -101,7 +101,7 @@ func TestToolbarSpacingCleanupNativeMacOS(t *testing.T) {
 	}
 	app.Settle()
 
-	assertRightToolbarGeometry(t, app, toolbarButtonSize, 4, "macos-dark")
+	assertRightToolbarGeometry(t, app, toolbarButtonSize, toolbarIconSize, toolbarConfigGap, toolbarItemGap, "macos-dark")
 
 	capture := func(label string) image.Image {
 		img := app.Capture()
@@ -117,7 +117,7 @@ func TestToolbarSpacingCleanupNativeMacOS(t *testing.T) {
 		w.setAppearance(islandsLight)
 	})
 	app.Settle()
-	assertRightToolbarGeometry(t, app, toolbarButtonSize, 4, "macos-light")
+	assertRightToolbarGeometry(t, app, toolbarButtonSize, toolbarIconSize, toolbarConfigGap, toolbarItemGap, "macos-light")
 	lightImg := capture("light")
 
 	shotDir := os.Getenv("NATIVEIDEA_TOOLBAR_SHOT_DIR")
