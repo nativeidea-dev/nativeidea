@@ -45,8 +45,9 @@ func TestBuildMessageSeverityAndIsError(t *testing.T) {
 	}
 
 	xcodeMsgs := folder.XcodeBuildMessages(filepath.Join(dir, "App.swift") + ":1:5: warning: immutable value never used\n" +
-		filepath.Join(dir, "App.swift") + ":1:9: error: cannot find 'missing'\n")
-	if len(xcodeMsgs) != 2 || xcodeMsgs[0].IsError() || !xcodeMsgs[1].IsError() {
+		filepath.Join(dir, "App.swift") + ":1:9: error: cannot find 'missing'\n" +
+		filepath.Join(dir, "main.c") + ":1:1: fatal error: 'missing.h' file not found\n")
+	if len(xcodeMsgs) != 3 || xcodeMsgs[0].IsError() || !xcodeMsgs[1].IsError() || !xcodeMsgs[2].IsError() {
 		t.Fatalf("XcodeBuildMessages = %+v", xcodeMsgs)
 	}
 }

@@ -23,6 +23,16 @@ type goBuildResult struct {
 	failed    bool
 }
 
+func buildMessageErrorCount(messages []workspace.GoBuildMessage) int {
+	total := 0
+	for _, msg := range messages {
+		if msg.IsError() {
+			total++
+		}
+	}
+	return total
+}
+
 func projectHasGoBuild(tree *projectTree) bool {
 	if tree == nil {
 		return false
@@ -175,7 +185,9 @@ func (w *workbench) buildResults(cx *core.Scope, tree *projectTree, session *goE
 				}
 				group := &root.Children[index]
 				group.Children = append(group.Children, item)
-				r.counts[group.ID]++
+				if message.IsError() {
+					r.counts[group.ID]++
+				}
 			}
 		}
 		r.items = []base.TreeItem{root}
@@ -265,11 +277,14 @@ func (w *workbench) buildResultRow(cx *core.Scope, session *goExecution, entry b
 			icon, detail = ui.Spinner{Size: 14, LabelFunc: tr.BuildInProgress}, tr.ExecutionRunning()
 		} else {
 			elapsed = formatBuildDuration(result.elapsed)
+			errors := buildMessageErrorCount(result.messages)
 			switch {
 			case result.cancelled:
 				icon, detail = icons.View(icons.Warning, 14, nil), tr.ExecutionStopped()
-			case len(result.messages) != 0:
-				detail = buildErrorCount(tr, len(result.messages))
+			case errors != 0:
+				detail = buildErrorCount(tr, errors)
+			case result.failed:
+				detail = tr.ExecutionFailed("")
 			default:
 				icon, detail = icons.View(icons.Success, 14, nil), tr.BuildFinished()
 			}
@@ -284,10 +299,16 @@ func (w *workbench) buildResultRow(cx *core.Scope, session *goExecution, entry b
 			TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),
 		}
 		dir := filepath.Dir(msg.Path)
-		detail = buildErrorCount(tr, count)
-		if dir != "." {
-			detail = filepath.ToSlash(dir) + "  " + detail
+		if count > 0 {
+			detail = buildErrorCount(tr, count)
+			if dir != "." {
+				detail = filepath.ToSlash(dir) + "  " + detail
+			}
+		} else if dir != "." {
+			detail = filepath.ToSlash(dir)
 		}
+	} else if !msg.IsError() {
+		icon = icons.View(icons.Warning, 14, nil)
 	}
 	id := ""
 	if entry.Depth == 0 {

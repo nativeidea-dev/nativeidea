@@ -933,12 +933,15 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 				} else {
 					result.messages = tree.root.GoBuildMessages(config.Task.Directory, compilerOutput.String())
 				}
-				if len(result.messages) == 0 {
+				hasError := slices.ContainsFunc(result.messages, func(msg workspace.GoBuildMessage) bool {
+					return msg.IsError()
+				})
+				if !hasError {
 					message := strings.TrimSpace(compilerOutput.String())
 					if message == "" {
 						message = err.Error()
 					}
-					result.messages = []workspace.GoBuildMessage{{Text: message, Severity: "error"}}
+					result.messages = append(result.messages, workspace.GoBuildMessage{Text: message, Severity: "error"})
 				}
 			}
 		}

@@ -497,6 +497,30 @@ func TestStripeDndWithAltOnlyAndEscapeCancel(t *testing.T) {
 	if app.Exists(left + " >> " + problems) {
 		t.Fatal("cancelled stripe drag moved the tool window")
 	}
+
+	// Opening a modal dialog mid-drag clears active stripeDrag and ghost overlay.
+	app.Post(func() {
+		tree := w.project.Get()
+		win, _ := tree.docks.windowByID(problemsPaneID)
+		w.dragToolWindow(tree, win, core.PanEvent{Phase: core.GestureBegan, PagePosition: rightTarget}, false)
+	})
+	app.WaitFor("id:stripe.drag.ghost", uiWait)
+	app.Post(func() { w.openDialog.Set(locateDuplicatesID) })
+	app.WaitForGone("id:stripe.drag.ghost", uiWait)
+	app.Post(func() { w.openDialog.Set("") })
+
+	// Unmounting the dragged stripe button cleans up stale stripeDrag state.
+	app.Post(func() {
+		tree := w.project.Get()
+		win, _ := tree.docks.windowByID(problemsPaneID)
+		w.dragToolWindow(tree, win, core.PanEvent{Phase: core.GestureBegan, PagePosition: rightTarget}, false)
+	})
+	app.WaitFor("id:stripe.drag.ghost", uiWait)
+	app.Post(func() { w.removeDockButton(w.project.Get(), problemsPaneID) })
+	app.WaitForGone("id:stripe.drag.ghost", uiWait)
+	if got := w.project.Get().docks.stripeDrag.GetUntracked().id; got != "" {
+		t.Fatalf("stripeDrag.id = %q after dragged button unmounted, want empty", got)
+	}
 }
 
 func TestStripeTooltipsShowShortcutAndSidePlacement(t *testing.T) {
@@ -694,7 +718,9 @@ func TestStripeGitDisabledAndSessionContentRestore(t *testing.T) {
 	app.Find("id:project-stripe >> id:git.toggle")
 	app.Find("id:right-tool-stripe >> id:endpoints.toggle")
 
-	// Disable Git integration -> Git disappears from left stripe and More Tool Windows menu.
+	// Open Git dock, then disable Git integration -> Git disappears from stripe, More menu, and hides open dock.
+	app.Post(func() { w.project.Get().docks.show(gitPaneID) })
+	app.WaitUntil(uiWait, func() bool { return w.project.Get().docks.visible(gitPaneID) })
 	app.Post(func() {
 		prefs := w.gitPreferences.Get()
 		prefs.DisableGitIntegration = true
@@ -703,6 +729,7 @@ func TestStripeGitDisabledAndSessionContentRestore(t *testing.T) {
 		}
 	})
 	app.WaitForGone("id:git.toggle", uiWait)
+	app.WaitUntil(uiWait, func() bool { return !w.project.Get().docks.visible(gitPaneID) })
 	app.Press("id:toolwindow.more")
 	app.WaitFor("id:"+popupMenuID, uiWait)
 	if app.Exists("id:" + popupMenuID + ` >> role:menuitem "Git"`) {
@@ -838,6 +865,24 @@ func TestStripeFocusStyleAndMaximizedWindowMemory(t *testing.T) {
 	app.Key("mod+2")
 	app.WaitFor("id:bookmarks-tool-window", uiWait)
 	app.Find("id:editor-island")
+
+	// Legacy layout with Maximized set (and nil MaximizedWindows) backfills MaximizedWindows on apply,
+	// and cloneDockLayout isolates MaximizedWindows mutations.
+	app.Post(func() {
+		legacy := docking.Default()
+		legacy.Visible[docking.LeftTop] = projectPaneID
+		legacy.Maximized = projectPaneID
+		w.project.Get().applyDockLayout(legacy)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return w.project.Get().docks.layout.Get().MaximizedWindows[projectPaneID]
+	})
+	orig := w.project.Get().docks.layout.Get()
+	cloned := cloneDockLayout(orig)
+	cloned.SetMaximized(bookmarksPaneID, true)
+	if orig.MaximizedWindows[bookmarksPaneID] {
+		t.Fatal("cloneDockLayout aliased MaximizedWindows map")
+	}
 }
 
 func TestTerminalStripeDropDocksEditorTabBack(t *testing.T) {

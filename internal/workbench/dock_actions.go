@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"cmp"
 	"slices"
 	"time"
 
@@ -205,8 +204,12 @@ func (t *projectTree) applyDockLayout(layout docking.Layout) {
 			t.graphql.used.Set(true)
 		}
 	}
-	if layout.Maximized != "" && !slices.Contains(layout.Visible[:], layout.Maximized) {
-		layout.Maximized = ""
+	if layout.Maximized != "" {
+		if !slices.Contains(layout.Visible[:], layout.Maximized) {
+			layout.Maximized = ""
+		} else if !layout.MaximizedWindows[layout.Maximized] {
+			layout.SetMaximized(layout.Maximized, true)
+		}
 	}
 	t.docks.layout.Set(layout)
 	t.docks.stashed.Set(nil)
@@ -513,8 +516,8 @@ func (w *workbench) toolWindowMenu(tr locales.Messages, overflow bool) []desktop
 	if tree != nil {
 		windows = tree.docks.allWindows()
 	}
+	collator := collate.New(language.Make(w.cx.Env().Locale()), collate.Loose, collate.Numeric)
 	if overflow {
-		collator := collate.New(language.Make(w.cx.Env().Locale()), collate.Loose, collate.Numeric)
 		name := func(window toolWindow) string { return w.actions.byID(window.action).label(tr) }
 		windows = slices.SortedStableFunc(slices.Values(windows), func(a, b toolWindow) int {
 			return collator.CompareString(name(a), name(b))
@@ -556,7 +559,7 @@ func (w *workbench) toolWindowMenu(tr locales.Messages, overflow bool) []desktop
 		menu = append(menu, item)
 	}
 	if !overflow {
-		slices.SortStableFunc(menu, func(a, b desktop.MenuItem) int { return cmp.Compare(a.Label, b.Label) })
+		slices.SortStableFunc(menu, func(a, b desktop.MenuItem) int { return collator.CompareString(a.Label, b.Label) })
 		return append(menu, desktop.MenuItem{Separator: true}, w.menuAction(tr, hideAllDocksID))
 	}
 	return menu

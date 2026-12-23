@@ -276,21 +276,27 @@ func (w *workbench) projectTODOCount(tree *projectTree) int {
 		return 0
 	}
 	todo := tree.todo
-	items := maps.Clone(todo.disk.Get())
-	if items == nil {
-		items = make(map[string][]workspace.TODOItem)
-	}
+	disk := todo.disk.Get()
 	drafts := w.draftOverlays()
 	live := todo.live.Get()
 	liveCurrent := sameTODOScanSettings(live.settings, w.todoSettings.Get())
-	for path, text := range drafts {
-		if file, ok := live.files[path]; liveCurrent && ok && file.text == text {
-			items[path] = file.items
-		}
-	}
 	total := 0
-	for _, list := range items {
+	for path, list := range disk {
+		if liveCurrent {
+			if text, ok := drafts[path]; ok {
+				if file, ok := live.files[path]; ok && file.text == text {
+					continue
+				}
+			}
+		}
 		total += len(list)
+	}
+	if liveCurrent {
+		for path, text := range drafts {
+			if file, ok := live.files[path]; ok && file.text == text {
+				total += len(file.items)
+			}
+		}
 	}
 	return total
 }

@@ -138,9 +138,9 @@ func (l *Layout) Move(id string, from, to Slot) {
 	if l.Visible[from] == id {
 		l.Visible[from] = ""
 		l.Visible[to] = id
-		if l.Maximized == id && from.Side() != to.Side() {
-			l.Maximized = ""
-		}
+	}
+	if from.Side() != to.Side() && (l.Maximized == id || l.MaximizedWindows[id]) {
+		l.SetMaximized(id, false)
 	}
 }
 

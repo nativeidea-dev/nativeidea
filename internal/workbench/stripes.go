@@ -144,9 +144,6 @@ func (w *workbench) stripeWindowVisible(tree *projectTree, window toolWindow) bo
 	if !tree.toolWindowAvailable(window.id) {
 		return false
 	}
-	if window.id == gitPaneID && !w.gitIntegrationEnabled() {
-		return false
-	}
 	if window.id == commitPaneID && !w.nonModalCommit(tree) {
 		return false
 	}
@@ -259,6 +256,7 @@ func (w *workbench) toolStripe(cx *core.Scope, tree *projectTree, right bool) co
 		}
 	})
 	return core.View{Ref: &refs.bar, TestID: id, Role: core.RoleToolbar, Label: label,
+		Style:     core.Style{Overflow: core.Hidden},
 		OnLayout:  func(b core.Bounds) { barHeight.Set(b.Size.Height) },
 		OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) },
 		StyleFunc: func() core.Style {
@@ -350,6 +348,9 @@ func (w *workbench) stripeGroup(tree *projectTree, side docking.Side, refs *stri
 			if refs.buttons[win.id] == ref {
 				delete(refs.buttons, win.id)
 			}
+			if tree.docks.stripeDrag.GetUntracked().id == win.id {
+				tree.docks.stripeDrag.Set(stripeDrag{})
+			}
 		})
 		return w.dockStripeButton(cx, tree, side, win, ref, sizing)
 	})
@@ -414,7 +415,7 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, side doc
 		s.Width = core.Pt(size.width)
 		if size.names {
 			s.MinHeight = core.Pt(m.namedStripeHeight)
-			s.Padding = core.Symmetric(4, 2)
+			s.Padding = core.Symmetric(2, 2)
 			s.Gap = 3
 		} else {
 			s.Height = core.Pt(m.stripe)
@@ -501,13 +502,7 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, side doc
 			if result == nil || result.cancelled || (!failed && !result.failed) {
 				return 0
 			}
-			total := 0
-			for _, msg := range result.messages {
-				if msg.IsError() {
-					total++
-				}
-			}
-			return total
+			return buildMessageErrorCount(result.messages)
 		}
 	case runPaneID:
 		count = func() int {
@@ -555,7 +550,7 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, side doc
 		}
 	}
 	if count != nil {
-		button.Children[0] = w.toolStripeCountIcon(button.Children[0], id, count)
+		button.Children[0] = w.toolStripeCountIcon(cx, button.Children[0], id, count)
 	}
 	var altDown bool
 	wrapper := core.View{
@@ -654,12 +649,13 @@ func (w *workbench) moveDockMenu(tree *projectTree, window toolWindow, tr locale
 	return move
 }
 
-func (w *workbench) toolStripeCountIcon(icon core.Node, id string, count func() int) core.Node {
+func (w *workbench) toolStripeCountIcon(cx *core.Scope, icon core.Node, id string, count func() int) core.Node {
+	value := core.NewMemo(cx, count)
 	return core.View{Children: []core.Node{icon, core.Show{
-		When: func() bool { return !w.chromePreferences.Get().HideToolWindowBadges && count() > 0 },
+		When: func() bool { return !w.chromePreferences.Get().HideToolWindowBadges && value.Get() > 0 },
 		Then: func(cx *core.Scope) core.Node {
 			return core.Text{TestID: id + ".stripe-count", ContentFunc: func() string {
-				n := count()
+				n := value.Get()
 				if n > 99 {
 					return "99+"
 				}

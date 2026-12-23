@@ -17,9 +17,22 @@ func TestLayoutSetMaximizedMemory(t *testing.T) {
 		t.Fatal("SetMaximized mutated aliased MaximizedWindows map")
 	}
 
-	// Restoring clears both active Maximized and per-window memory.
-	layout.SetMaximized("terminal", false)
+	// Cross-side Move clears both active Maximized and per-window MaximizedWindows memory.
+	layout.Move("terminal", BottomLeft, RightTop)
 	if layout.Maximized != "" || layout.MaximizedWindows["terminal"] {
+		t.Fatalf("after cross-side Move: Maximized=%q MaximizedWindows=%v", layout.Maximized, layout.MaximizedWindows)
+	}
+
+	// Same-side Move keeps per-window MaximizedWindows memory intact.
+	layout.SetMaximized("project", true)
+	layout.Move("project", LeftTop, LeftBottom)
+	if !layout.MaximizedWindows["project"] {
+		t.Fatalf("after same-side Move: MaximizedWindows=%v, want project preserved", layout.MaximizedWindows)
+	}
+
+	// Restoring clears both active Maximized and per-window memory.
+	layout.SetMaximized("project", false)
+	if layout.Maximized != "" || layout.MaximizedWindows["project"] {
 		t.Fatalf("after restore: Maximized=%q MaximizedWindows=%v", layout.Maximized, layout.MaximizedWindows)
 	}
 }

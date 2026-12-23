@@ -16,6 +16,7 @@ func cloneDockLayout(l docking.Layout) docking.Layout {
 	l.Buttons = maps.Clone(l.Buttons)
 	l.ViewModes = maps.Clone(l.ViewModes)
 	l.WindowSizes = maps.Clone(l.WindowSizes)
+	l.MaximizedWindows = maps.Clone(l.MaximizedWindows)
 	return l
 }
 

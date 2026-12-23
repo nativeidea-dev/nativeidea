@@ -94,6 +94,9 @@ func (d *projectDocks) stripeDrop(id string, point core.Point) stripeDrag {
 				marker = separator.Origin.Y + separator.Size.Height
 			}
 		}
+		clampMarker := func(y core.Points) core.Points {
+			return min(max(0, bar.Size.Height-2), max(0, y))
+		}
 		for _, window := range d.windowsInSlot(d.layout.Get(), slot, true) {
 			ref := refs.buttons[window.id]
 			if ref == nil {
@@ -101,12 +104,12 @@ func (d *projectDocks) stripeDrop(id string, point core.Point) stripeDrag {
 			}
 			if bounds, ok := ref.Bounds(); ok {
 				if point.Y < bounds.Origin.Y+bounds.Size.Height/2 {
-					return stripeDrag{id: id, slot: slot, before: window.id, marker: bounds.Origin.Y - bar.Origin.Y - 2}
+					return stripeDrag{id: id, slot: slot, before: window.id, marker: clampMarker(bounds.Origin.Y - bar.Origin.Y - 2)}
 				}
 				marker = bounds.Origin.Y + bounds.Size.Height + 1
 			}
 		}
-		return stripeDrag{id: id, slot: slot, marker: marker - bar.Origin.Y}
+		return stripeDrag{id: id, slot: slot, marker: clampMarker(marker - bar.Origin.Y)}
 	}
 	return stripeDrag{id: id, slot: docking.SlotCount}
 }

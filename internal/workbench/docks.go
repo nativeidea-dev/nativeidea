@@ -31,6 +31,18 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 	d := tree.docks
 	tr := locales.For(cx)
 	cx.Effect(func() {
+		if w.openDialog.Get() != "" || w.focusedViewMode() || !w.chromePreferences.Get().ToolWindowBars || cx.Env().Lifecycle() != core.LifecycleActive {
+			if d.stripeDrag.GetUntracked().id != "" {
+				d.stripeDrag.Set(stripeDrag{})
+			}
+		}
+	})
+	cx.Effect(func() {
+		if !w.gitIntegrationEnabled() && d.visible(gitPaneID) {
+			w.hideDock(tree, gitPaneID)
+		}
+	})
+	cx.Effect(func() {
 		if d.stripeDrag.Get().id != "" {
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
 				d.stripeDrag.Set(stripeDrag{})
@@ -153,8 +165,9 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 		w.toolStripe(cx, tree, true),
 		core.Show{When: func() bool { return d.stripeDrag.Get().id != "" }, Then: func(cx *core.Scope) core.Node {
 			return core.View{
-				TestID: "stripe.drag.ghost",
-				Style:  center.Merge(core.Style{Position: core.Absolute, ZIndex: 20, PointerEvents: core.PointerEventsNone, Opacity: core.Alpha(0.9), BorderWidth: 1}),
+				TestID:    "stripe.drag.ghost",
+				LabelFunc: func() string { return d.stripeDrag.Get().label },
+				Style:     center.Merge(core.Style{Position: core.Absolute, ZIndex: 20, PointerEvents: core.PointerEventsNone, Opacity: core.Alpha(0.9), BorderWidth: 1}),
 				StyleFunc: func() core.Style {
 					drag := d.stripeDrag.Get()
 					m, p := w.metrics(), cx.Palette()

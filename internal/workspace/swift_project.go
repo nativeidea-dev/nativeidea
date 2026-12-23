@@ -642,7 +642,7 @@ func FindSwiftTestsInSource(source string) []SwiftTestMarker {
 // --- xcodebuild & SwiftLint Parsers ---
 
 var (
-	xcodeDiagLine     = regexp.MustCompile(`^(.+?\.(?:swift|m|mm|c|cc|cpp|h|hpp)):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$`)
+	xcodeDiagLine     = regexp.MustCompile(`^(.+?\.(?:swift|m|mm|c|cc|cpp|h|hpp)):(\d+):(\d+):\s*(fatal error|error|warning|note):\s*(.+)$`)
 	swiftLintTextLine = regexp.MustCompile(`^(.+?):(\d+):(\d+):\s*(warning|error):\s*(.+?)(?:\s+\(([a-zA-Z0-9_]+)\))?$`)
 )
 
@@ -689,10 +689,14 @@ func (f *Folder) XcodeBuildMessages(output string) []GoBuildMessage {
 		row, _ := strconv.Atoi(m[2])
 		col, _ := strconv.Atoi(m[3])
 		pos := Position{Line: max(0, row-1), Column: max(0, col-1)}
+		sev := strings.ToLower(m[4])
+		if sev == "fatal error" {
+			sev = "error"
+		}
 		messages = append(messages, GoBuildMessage{
 			SourceLocation: SourceLocation{Path: filePath, Start: pos, End: pos},
 			Text:           fmt.Sprintf("%s: %s", m[4], strings.TrimSpace(m[5])),
-			Severity:       strings.ToLower(m[4]),
+			Severity:       sev,
 		})
 	}
 	return messages
