@@ -440,7 +440,7 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, side doc
 		}
 		return s
 	}
-	button.Children = []core.Node{w.chromeIcon(window.icon),
+	button.Children = []core.Node{w.dockStripeIcon(cx, window),
 		core.Show{When: func() bool { return sizing().names }, Then: func(cx *core.Scope) core.Node {
 			twoLines := core.NewMemo(cx, func() bool {
 				return sizing().width > 62 && len(strings.Fields(label())) > 1

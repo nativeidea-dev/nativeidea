@@ -1015,6 +1015,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 					Then: func(*core.Scope) core.Node {
 						return core.Text{ContentFunc: func() string {
 							if b.input != nil {
+								if b.input.tooltip != nil {
+									if tip := b.input.tooltip(); tip != "" {
+										return tip
+									}
+								}
 								return name()
 							}
 							return absoluteDocumentPath(w.project.Get(), b.path.Get())
@@ -1035,6 +1040,9 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 				Children: []core.Node{
 					core.Show{When: func() bool { return !w.editorTabPreferences.Get().HideIcon }, Then: func(cx *core.Scope) core.Node {
 						if b.input != nil {
+							if b.input.iconView != nil {
+								return b.input.iconView(cx)
+							}
 							return icons.View(b.input.icon, 14, role(cx, "textMuted"))
 						}
 						return w.fileIconView(cx, "document-tab-icon", b.path.Get, 14, role(cx, "textMuted"))
@@ -1046,7 +1054,8 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 							}}
 					}},
 					core.Text{TestID: "document-name", ContentFunc: func() string {
-						if b.dirty.Get() && w.editorTabPreferences.Get().MarkModified {
+						dirty := b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty())
+						if dirty && w.editorTabPreferences.Get().MarkModified {
 							return "*" + fileName()
 						}
 						return fileName()
@@ -1067,7 +1076,9 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 						}
 						return s
 					}},
-					core.Show{When: b.dirty.Get, Then: func(cx *core.Scope) core.Node {
+					core.Show{When: func() bool {
+						return b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty())
+					}, Then: func(cx *core.Scope) core.Node {
 						return core.View{TestID: "document-dirty", LabelFunc: func() string { return locales.Unsaved(cx) }, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3}, StyleFunc: ui.Filled(role(cx, "textMuted"))}
 					}},
 				}},

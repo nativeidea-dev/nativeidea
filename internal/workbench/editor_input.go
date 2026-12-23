@@ -13,6 +13,11 @@ type editorInput struct {
 	key      string
 	title    func(locales.Messages) string
 	icon     glyph
+	iconView func(*core.Scope) core.Node
+	dirty    func() bool
+	tooltip  func() string
+	onClose  func()
+	noReopen bool
 	view     func(*core.Scope, *buffer) core.Node
 	terminal *terminalTab
 	// A draft input confirms discarding at the last close and has no
@@ -23,18 +28,22 @@ type editorInput struct {
 }
 
 func (w *workbench) openInput(input *editorInput) {
+	w.openInputWithOptions(input, editorOpening{})
+}
+
+func (w *workbench) openInputWithOptions(input *editorInput, open editorOpening) {
 	g := w.group.Get()
 	find := func(b *buffer) bool { return b.input != nil && b.input.key == input.key }
 	if i := slices.IndexFunc(g.tabs.Get(), find); i >= 0 {
-		w.activateTab(g.tabs.Get()[i], true)
+		w.activateTab(g.tabs.Get()[i], !open.keepFocus)
 		return
 	}
 	tabs := w.allTabs()
 	if i := slices.IndexFunc(tabs, find); i >= 0 {
-		w.insertTab(g, tabs[i].document, editorOpening{})
+		w.insertTab(g, tabs[i].document, open)
 		return
 	}
-	w.insertTab(g, w.inputDocument(input), editorOpening{})
+	w.insertTab(g, w.inputDocument(input), open)
 }
 
 func (w *workbench) inputDocument(input *editorInput) *document {

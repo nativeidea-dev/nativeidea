@@ -14,7 +14,7 @@ require (
 	github.com/go-text/typesetting v0.3.5
 	github.com/google/go-dap v0.12.0
 	github.com/kayrus/putty v1.0.5
-	github.com/nativeidea-dev/nativeidea-plugin-sdk v0.3.0
+	github.com/nativeidea-dev/nativeidea-plugin-sdk v0.4.0
 	github.com/nsgo-dev/nsgo v0.7.0
 	github.com/nsgo-dev/nsgo-rich v0.0.0-20261218093521-474a7c442d37
 	github.com/odvcencio/gotreesitter v0.59.0

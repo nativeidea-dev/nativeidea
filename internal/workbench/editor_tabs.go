@@ -696,7 +696,7 @@ func (w *workbench) removeTabs(targets []*buffer) {
 	var closed []closedTab
 	for _, g := range groups {
 		for i, b := range g.tabs.Get() {
-			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil) {
+			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil && !b.input.noReopen) {
 				closed = append(closed, closedTab{path: b.path.Get(), index: i, pinned: b.pinned.Get(), group: g, input: b.input})
 			}
 		}
@@ -785,6 +785,9 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 			if tree := w.project.Get(); tree != nil && b.input != nil && b.input.terminal != nil && b.input.terminal.group.Get() == nil {
 				w.closeTerminal(tree, b.input.terminal)
 			}
+		}
+		if len(tabs) == 0 && b.input != nil && b.input.onClose != nil {
+			b.input.onClose()
 		}
 		if len(tabs) == 0 && w.plugins != nil {
 			w.plugins.notifyWorkspaceDocumentClosed(b)
