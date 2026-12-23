@@ -344,6 +344,27 @@ func DiscoverJavaSDKs(opts JavaSDKDiscoveryOptions) []JavaSDK {
 	return sdks
 }
 
+// ReadJavaSDKVersionFromRelease reads JAVA_VERSION from a JDK home's release file
+// without spawning any subprocess (safe in Restricted Mode and during project open).
+func ReadJavaSDKVersionFromRelease(home string) string {
+	home = strings.TrimSpace(home)
+	if home == "" || strings.ContainsRune(home, 0) {
+		return ""
+	}
+	expanded, err := expandJavaHomePath(home)
+	if err != nil {
+		return ""
+	}
+	home = filepath.Clean(expanded)
+	if version, _ := readJavaReleaseFile(filepath.Join(home, "release")); version != "" {
+		return version
+	}
+	if version, _ := readJavaReleaseFile(filepath.Join(home, "Contents", "Home", "release")); version != "" {
+		return version
+	}
+	return ""
+}
+
 // ValidateJavaSDK validates that home contains usable java and javac executables
 // and parses version/vendor metadata from the release file or `java -version`.
 func ValidateJavaSDK(home string) (JavaSDK, error) {

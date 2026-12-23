@@ -1,13 +1,16 @@
 package workbench
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testing.T) {
@@ -29,9 +32,9 @@ func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testin
       </properties>
     </profile>
     <profile>
-      <id>aliyun-test</id>
+      <id>cloud-test</id>
       <properties>
-        <profile.env>aliyun-test</profile.env>
+        <profile.env>cloud-test</profile.env>
       </properties>
     </profile>
     <profile>
@@ -62,7 +65,7 @@ func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testin
 	writeSearchFixture(t, root, "service-app/src/test/java/com/example/AppTest.java", "package com.example;\npublic class AppTest {}\n")
 	writeSearchFixture(t, root, "service-app/src/main/resources/common/logback.xml", "<configuration/>\n")
 	writeSearchFixture(t, root, "service-app/src/main/resources/exp/application.yml", "env: exp\n")
-	writeSearchFixture(t, root, "service-app/src/main/resources/aliyun-test/application.yml", "env: aliyun-test\n")
+	writeSearchFixture(t, root, "service-app/src/main/resources/cloud-test/application.yml", "env: cloud-test\n")
 	writeSearchFixture(t, root, "service-app/src/main/resources/prod/application.yml", "env: prod\n")
 	writeSearchFixture(t, root, "service-app/src/test/resources/application-test.yml", "env: test\n")
 	writeSearchFixture(t, root, "service-app/target/classes/placeholder.txt", "compiled\n")
@@ -90,7 +93,7 @@ func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testin
 			"service-app/src/main/resources",
 			"service-app/src/main/resources/common",
 			"service-app/src/main/resources/exp",
-			"service-app/src/main/resources/aliyun-test",
+			"service-app/src/main/resources/cloud-test",
 			"service-app/src/main/resources/prod",
 			"service-app/src/test",
 			"service-app/src/test/java",
@@ -127,8 +130,8 @@ func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testin
 	if ic, _ := iconOf("service-app/src/main/resources/"); ic != "" {
 		t.Fatalf("parent src/main/resources icon = %q, want plain folder (\"\")", ic)
 	}
-	if ic, _ := iconOf("service-app/src/main/resources/aliyun-test/"); ic != "" {
-		t.Fatalf("inactive aliyun-test icon = %q, want plain folder (\"\")", ic)
+	if ic, _ := iconOf("service-app/src/main/resources/cloud-test/"); ic != "" {
+		t.Fatalf("inactive cloud-test icon = %q, want plain folder (\"\")", ic)
 	}
 	if ic, _ := iconOf("service-app/src/main/resources/prod/"); ic != "" {
 		t.Fatalf("inactive prod icon = %q, want plain folder (\"\")", ic)
@@ -154,27 +157,27 @@ func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testin
 	app.Post(func() {
 		w.project.Get().maven.expanded.Set([]string{"mvn:profiles", "mvn:project:0"})
 	})
-	app.WaitFor("id:maven.tree >> id:maven.profile.aliyun-test", uiWait)
+	app.WaitFor("id:maven.tree >> id:maven.profile.cloud-test", uiWait)
 	app.WaitFor("id:maven.tree >> id:maven.profile.prod", uiWait)
 
-	// 3. Check `aliyun-test` in Maven tool window -> ResourcesRoot moves immediately to aliyun-test.
-	app.Press("id:maven.profile.aliyun-test")
+	// 3. Check `cloud-test` in Maven tool window -> ResourcesRoot moves immediately to cloud-test.
+	app.Press("id:maven.profile.cloud-test")
 	app.WaitUntil(uiWait, func() bool {
-		ic, _ := iconOf("service-app/src/main/resources/aliyun-test/")
+		ic, _ := iconOf("service-app/src/main/resources/cloud-test/")
 		return ic == icons.ResourcesRoot
 	})
 	if ic, _ := iconOf("service-app/src/main/resources/exp/"); ic != "" {
-		t.Fatalf("after switching to aliyun-test, exp icon = %q, want plain folder (\"\")", ic)
+		t.Fatalf("after switching to cloud-test, exp icon = %q, want plain folder (\"\")", ic)
 	}
 	if ic, _ := iconOf("service-app/src/main/resources/"); ic != "" {
-		t.Fatalf("after switching to aliyun-test, parent resources icon = %q, want plain folder (\"\")", ic)
+		t.Fatalf("after switching to cloud-test, parent resources icon = %q, want plain folder (\"\")", ic)
 	}
 	if ic, _ := iconOf("service-app/src/main/resources/common/"); ic != icons.ResourcesRoot {
-		t.Fatalf("after switching to aliyun-test, common icon = %q, want %q", ic, icons.ResourcesRoot)
+		t.Fatalf("after switching to cloud-test, common icon = %q, want %q", ic, icons.ResourcesRoot)
 	}
 
-	// 4. Uncheck `aliyun-test` and check `prod` -> ResourcesRoot migrates to prod.
-	app.Press("id:maven.profile.aliyun-test")
+	// 4. Uncheck `cloud-test` and check `prod` -> ResourcesRoot migrates to prod.
+	app.Press("id:maven.profile.cloud-test")
 	app.WaitUntil(uiWait, func() bool {
 		ic, _ := iconOf("service-app/src/main/resources/exp/")
 		return ic == icons.ResourcesRoot
@@ -184,8 +187,8 @@ func TestWorkbenchMavenProfileSwitchUpdatesProjectTreeIconsDynamically(t *testin
 		ic, _ := iconOf("service-app/src/main/resources/prod/")
 		return ic == icons.ResourcesRoot
 	})
-	if ic, _ := iconOf("service-app/src/main/resources/aliyun-test/"); ic != "" {
-		t.Fatalf("after switching to prod, aliyun-test icon = %q, want plain folder (\"\")", ic)
+	if ic, _ := iconOf("service-app/src/main/resources/cloud-test/"); ic != "" {
+		t.Fatalf("after switching to prod, cloud-test icon = %q, want plain folder (\"\")", ic)
 	}
 	if ic, _ := iconOf("service-app/src/main/resources/exp/"); ic != "" {
 		t.Fatalf("after switching to prod, exp icon = %q, want plain folder (\"\")", ic)
@@ -305,5 +308,110 @@ func TestWorkbenchMavenProfileBuildOverrideUpdatesIconsDynamically(t *testing.T)
 	}
 	if ic, _ := iconOf("target/"); ic != icons.ExcludeRoot {
 		t.Fatalf("after unchecking prod, target icon = %q, want %q", ic, icons.ExcludeRoot)
+	}
+}
+
+func TestWorkbenchMavenRestrictedModeNeverSpawnsJavaSubprocess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX trap executable fixture")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>restricted-demo</artifactId>
+  <version>1.0.0</version>
+  <profiles>
+    <profile>
+      <id>exp</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <properties><env>exp</env></properties>
+    </profile>
+    <profile>
+      <id>prod</id>
+      <properties><env>prod</env></properties>
+    </profile>
+  </profiles>
+  <build>
+    <resources>
+      <resource><directory>src/main/resources/${env}</directory></resource>
+    </resources>
+  </build>
+</project>
+`)
+	writeSearchFixture(t, root, "src/main/resources/exp/application.yml", "env: exp\n")
+	writeSearchFixture(t, root, "src/main/resources/prod/application.yml", "env: prod\n")
+
+	// Fake JDK without a release file whose bin/java writes a sentinel if ever spawned.
+	fakeJDK := t.TempDir()
+	sentinel := filepath.Join(t.TempDir(), "restricted-java-ran")
+	for _, bin := range []string{"java", "javac"} {
+		p := filepath.Join(fakeJDK, "bin", bin)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho ran > '"+sentinel+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.updateMavenProjectPreferences(root, func(p *mavenPreferences) {
+			p.RunnerJRE = fakeJDK
+		})
+		canonical, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.projectTrust.Update(func(d workspace.TrustDecisions) workspace.TrustDecisions {
+			d.SetProject(canonical, false)
+			return d
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w.openProject(root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1240, 780))
+
+	app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+
+	iconOf := func(rel string) icons.Name {
+		var icon icons.Name
+		readOnUI(app, func() bool {
+			tree := w.project.Get()
+			icon, _ = tree.projectTreeJVMIcon(rel, true, tree.jvmLayout.Get())
+			return true
+		})
+		return icon
+	}
+
+	// Verify project is untrusted (Restricted Mode) yet activeByDefault profile icons still resolve.
+	if readOnUI(app, func() bool { return w.project.Get().trusted.Get() }) {
+		t.Fatal("expected project to open in Restricted Mode (untrusted)")
+	}
+	app.WaitUntil(uiWait, func() bool {
+		return iconOf("src/main/resources/exp/") == icons.ResourcesRoot
+	})
+
+	// Open Maven tool window and toggle `prod` in Restricted Mode.
+	app.WaitFor("id:right-tool-stripe >> id:maven.toggle", uiWait)
+	app.Press("id:maven.toggle")
+	app.WaitFor("id:maven-tool-window", uiWait)
+	app.WaitFor(`id:maven.tree >> role:treeitem "Profiles"`, uiWait)
+	app.Post(func() {
+		w.project.Get().maven.expanded.Set([]string{"mvn:profiles", "mvn:project:0"})
+	})
+	app.WaitFor("id:maven.tree >> id:maven.profile.prod", uiWait)
+	app.Press("id:maven.profile.prod")
+	app.WaitUntil(uiWait, func() bool {
+		return iconOf("src/main/resources/prod/") == icons.ResourcesRoot
+	})
+
+	if _, err := os.Stat(sentinel); err == nil {
+		t.Fatal("Restricted Mode spawned fake JDK bin/java subprocess during layout refresh or Maven reload")
 	}
 }

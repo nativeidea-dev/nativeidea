@@ -309,7 +309,9 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 		actCtx.OSArch = runtime.GOARCH
 	}
 
-	// Merge .mvn/maven.config properties and profile flags.
+	// Merge .mvn/maven.config properties and profile flags ahead of caller/UI overrides
+	// so explicit UI profile selections take precedence over .mvn/maven.config entries.
+	var orderedProfiles []string
 	if mvnCfg, ok := ReadMavenConfig(f.Path); ok {
 		for k, v := range mvnCfg.Properties {
 			if _, exists := actCtx.Properties[k]; !exists {
@@ -317,42 +319,56 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 			}
 		}
 		for _, p := range mvnCfg.ActiveProfiles {
-			if !slices.Contains(actCtx.ExplicitProfiles, p) {
-				actCtx.ExplicitProfiles = append(actCtx.ExplicitProfiles, p)
+			if p = strings.TrimSpace(p); p != "" {
+				orderedProfiles = append(orderedProfiles, p)
 			}
 		}
 		for _, p := range mvnCfg.InactiveProfiles {
-			token := "!" + p
-			if !slices.Contains(actCtx.ExplicitProfiles, token) {
-				actCtx.ExplicitProfiles = append(actCtx.ExplicitProfiles, token)
+			if p = strings.TrimSpace(p); p != "" {
+				orderedProfiles = append(orderedProfiles, "!"+p)
 			}
+		}
+	}
+	for _, p := range actCtx.ExplicitProfiles {
+		if p = strings.TrimSpace(p); p != "" {
+			orderedProfiles = append(orderedProfiles, p)
 		}
 	}
 	if strings.TrimSpace(settings.ActiveProfiles) != "" {
 		for _, p := range strings.Split(settings.ActiveProfiles, ",") {
-			p = strings.TrimSpace(p)
-			if p != "" && !slices.Contains(actCtx.ExplicitProfiles, p) {
-				actCtx.ExplicitProfiles = append(actCtx.ExplicitProfiles, p)
+			if p = strings.TrimSpace(p); p != "" {
+				orderedProfiles = append(orderedProfiles, p)
 			}
 		}
 	}
+	actCtx.ExplicitProfiles = orderedProfiles
 
-	seenProfiles := make(map[string]bool)
+	seenProfileIdx := make(map[string]int)
 	var discoveredProfiles []MavenProfile
 	var discoveredActive []string
 	recordProfiles := func(profs []MavenProfile) {
 		for _, p := range profs {
-			if !seenProfiles[p.ID] {
-				seenProfiles[p.ID] = true
+			if idx, exists := seenProfileIdx[p.ID]; !exists {
+				seenProfileIdx[p.ID] = len(discoveredProfiles)
 				discoveredProfiles = append(discoveredProfiles, p)
 				if p.Active && !slices.Contains(discoveredActive, p.ID) {
+					discoveredActive = append(discoveredActive, p.ID)
+				}
+			} else if p.Active {
+				if !discoveredProfiles[idx].Active {
+					discoveredProfiles[idx].Active = true
+					if discoveredProfiles[idx].ActivationReason == "" {
+						discoveredProfiles[idx].ActivationReason = p.ActivationReason
+					}
+				}
+				if !slices.Contains(discoveredActive, p.ID) {
 					discoveredActive = append(discoveredActive, p.ID)
 				}
 			}
 		}
 	}
 
-	rootParentState := resolveLocalMavenParentState(root, f.Path, "", pom, actCtx, nil, recordProfiles)
+	rootParentState := resolveLocalMavenParentState(root, f.Path, "", pom, actCtx, nil, 0, recordProfiles)
 
 	rootBaseProps := cloneStringMap(rootParentState.baseProps)
 	for k, v := range pom.Properties.toMap() {
@@ -385,7 +401,7 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 	recordProfiles(profiles)
 
 	rootActiveProfileProps := cloneStringMap(rootParentState.activeProfileProps)
-	rootActiveProfileBuilds := slices.Clone(rootParentState.activeProfileBuilds)
+	var rootLocalProfileBuilds []mavenRawBuild
 	var profileDeps []JavaDependency
 	var profileModules []string
 	for _, prof := range profiles {
@@ -395,7 +411,7 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 		for k, v := range prof.Properties {
 			rootActiveProfileProps[k] = v
 		}
-		rootActiveProfileBuilds = append(rootActiveProfileBuilds, prof.rawBuild)
+		rootLocalProfileBuilds = append(rootLocalProfileBuilds, prof.rawBuild)
 		profileDeps = append(profileDeps, prof.Dependencies...)
 		profileModules = append(profileModules, prof.Modules...)
 	}
@@ -408,7 +424,7 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 	props["basedir"] = f.Path
 
 	rootBaseBuild := mergeMavenRawBuild(rootParentState.baseBuild, pom.Build.rawBuild())
-	rootEffectiveBuild := applyMavenProfileRawBuilds(rootBaseBuild, rootActiveProfileBuilds)
+	rootEffectiveBuild := applyMavenProfileRawBuilds(rootBaseBuild, rootLocalProfileBuilds)
 	rootBuildDirs := resolveMavenBuildDirectories(root, f.Path, "", rootEffectiveBuild, props)
 
 	sourceEncoding := strings.TrimSpace(interpolateMavenProps(props["project.build.sourceEncoding"], props, f.Path))
@@ -455,14 +471,13 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 	}
 
 	rootInherit := mavenInheritedState{
-		pomRelPath:          "pom.xml",
-		baseProps:           rootBaseProps,
-		activeProfileProps:  rootActiveProfileProps,
-		baseBuild:           rootBaseBuild,
-		activeProfileBuilds: rootActiveProfileBuilds,
-		groupID:             groupID,
-		artifactID:          artifactID,
-		version:             version,
+		pomRelPath:         "pom.xml",
+		baseProps:          rootBaseProps,
+		activeProfileProps: rootActiveProfileProps,
+		baseBuild:          rootEffectiveBuild,
+		groupID:            groupID,
+		artifactID:         artifactID,
+		version:            version,
 	}
 
 	allModuleNames := append(slices.Clone(pom.Modules.Module), profileModules...)
@@ -544,7 +559,7 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 					recordProfiles(subProfiles)
 
 					subActiveProfileProps := cloneStringMap(inherited.activeProfileProps)
-					subActiveProfileBuilds := slices.Clone(inherited.activeProfileBuilds)
+					var subLocalProfileBuilds []mavenRawBuild
 					var subProfileDeps []JavaDependency
 					var subProfileModules []string
 					for _, sp := range subProfiles {
@@ -552,7 +567,7 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 							for k, v := range sp.Properties {
 								subActiveProfileProps[k] = v
 							}
-							subActiveProfileBuilds = append(subActiveProfileBuilds, sp.rawBuild)
+							subLocalProfileBuilds = append(subLocalProfileBuilds, sp.rawBuild)
 							subProfileDeps = append(subProfileDeps, sp.Dependencies...)
 							subProfileModules = append(subProfileModules, sp.Modules...)
 						}
@@ -566,20 +581,19 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 					subProps["basedir"] = modDir
 
 					subBaseBuild := mergeMavenRawBuild(inherited.baseBuild, subPOM.Build.rawBuild())
-					subEffectiveBuild := applyMavenProfileRawBuilds(subBaseBuild, subActiveProfileBuilds)
+					subEffectiveBuild := applyMavenProfileRawBuilds(subBaseBuild, subLocalProfileBuilds)
 					entry.BuildDirs = resolveMavenBuildDirectories(root, f.Path, modRel, subEffectiveBuild, subProps)
 					entry.Dependencies = append(extractMavenDependencies(subPOM, subProps, modDir), subProfileDeps...)
 					entry.Plugins = extractMavenPlugins(subPOM, subProps, modDir, entry.Packaging)
 
 					subInherit := mavenInheritedState{
-						pomRelPath:          modRel + "/pom.xml",
-						baseProps:           subBaseProps,
-						activeProfileProps:  subActiveProfileProps,
-						baseBuild:           subBaseBuild,
-						activeProfileBuilds: subActiveProfileBuilds,
-						groupID:             entry.GroupID,
-						artifactID:          entry.ArtifactID,
-						version:             entry.Version,
+						pomRelPath:         modRel + "/pom.xml",
+						baseProps:          subBaseProps,
+						activeProfileProps: subActiveProfileProps,
+						baseBuild:          subEffectiveBuild,
+						groupID:            entry.GroupID,
+						artifactID:         entry.ArtifactID,
+						version:            entry.Version,
 					}
 					nestedNames := append(slices.Clone(subPOM.Modules.Module), subProfileModules...)
 					if len(nestedNames) > 0 {
@@ -601,14 +615,13 @@ func (f *Folder) InspectMavenProjectWithOptions(actCtx MavenProfileActivationCon
 }
 
 type mavenInheritedState struct {
-	pomRelPath          string
-	baseProps           map[string]string
-	activeProfileProps  map[string]string
-	baseBuild           mavenRawBuild
-	activeProfileBuilds []mavenRawBuild
-	groupID             string
-	artifactID          string
-	version             string
+	pomRelPath         string
+	baseProps          map[string]string
+	activeProfileProps map[string]string
+	baseBuild          mavenRawBuild
+	groupID            string
+	artifactID         string
+	version            string
 }
 
 func cloneStringMap(m map[string]string) map[string]string {
@@ -679,35 +692,54 @@ func resolveLocalParentPOMRelPath(root *os.Root, curRelDir string, pom mavenPOMX
 	return candidate, true
 }
 
+func mavenParentGAVMatches(wantGroup, wantArtifact, gotGroup, gotArtifact string) bool {
+	wantArtifact = strings.TrimSpace(wantArtifact)
+	gotArtifact = strings.TrimSpace(gotArtifact)
+	if wantArtifact != "" && gotArtifact != wantArtifact {
+		return false
+	}
+	wantGroup = strings.TrimSpace(wantGroup)
+	gotGroup = strings.TrimSpace(gotGroup)
+	if wantGroup != "" && gotGroup != "" && gotGroup != wantGroup {
+		return false
+	}
+	return true
+}
+
 func resolveSubmoduleParentState(root *os.Root, repoRoot, modRel string, subPOM mavenPOMXML, actCtx MavenProfileActivationContext,
 	enclosing mavenInheritedState, recordProfiles func([]MavenProfile)) mavenInheritedState {
 	// If the submodule omits <parent>, keep inheriting from the enclosing aggregator for compatibility.
 	if subPOM.Parent.ArtifactID == "" && subPOM.Parent.GroupID == "" && subPOM.Parent.RelativePath == nil {
 		return enclosing
 	}
+	wantGroup := strings.TrimSpace(subPOM.Parent.GroupID)
+	wantArtifact := strings.TrimSpace(subPOM.Parent.ArtifactID)
+	enclosingMatches := enclosing.artifactID != "" && mavenParentGAVMatches(wantGroup, wantArtifact, enclosing.groupID, enclosing.artifactID)
 	// Explicit empty <relativePath/> skips local parent file lookup unless the enclosing reactor POM matches its GAV.
 	if subPOM.Parent.RelativePath != nil && strings.TrimSpace(*subPOM.Parent.RelativePath) == "" {
-		if enclosing.artifactID != "" && strings.TrimSpace(subPOM.Parent.ArtifactID) == enclosing.artifactID &&
-			(strings.TrimSpace(subPOM.Parent.GroupID) == "" || strings.TrimSpace(subPOM.Parent.GroupID) == enclosing.groupID) {
+		if enclosingMatches {
 			return enclosing
 		}
 		return mavenInheritedState{}
 	}
 	if target, ok := resolveLocalParentPOMRelPath(root, modRel, subPOM); ok {
 		if target == enclosing.pomRelPath {
-			return enclosing
+			if enclosingMatches {
+				return enclosing
+			}
+			return mavenInheritedState{}
 		}
 		visited := map[string]bool{modRel + "/pom.xml": true}
-		return loadLocalMavenParentState(root, repoRoot, target, actCtx, visited, 0, recordProfiles)
+		return loadLocalMavenParentState(root, repoRoot, target, wantGroup, wantArtifact, actCtx, visited, 0, recordProfiles)
 	}
-	if enclosing.artifactID != "" && strings.TrimSpace(subPOM.Parent.ArtifactID) == enclosing.artifactID {
+	if enclosingMatches {
 		return enclosing
 	}
 	return mavenInheritedState{}
 }
 
 func resolveLocalMavenParentState(root *os.Root, repoRoot, curRelDir string, pom mavenPOMXML, actCtx MavenProfileActivationContext,
-	visited map[string]bool, recordProfiles func([]MavenProfile)) mavenInheritedState {
+	visited map[string]bool, depth int, recordProfiles func([]MavenProfile)) mavenInheritedState {
 	target, ok := resolveLocalParentPOMRelPath(root, curRelDir, pom)
 	if !ok {
 		return mavenInheritedState{}
@@ -720,10 +752,10 @@ func resolveLocalMavenParentState(root *os.Root, repoRoot, curRelDir string, pom
 		curPOM = curRelDir + "/pom.xml"
 	}
 	visited[curPOM] = true
-	return loadLocalMavenParentState(root, repoRoot, target, actCtx, visited, 0, recordProfiles)
+	return loadLocalMavenParentState(root, repoRoot, target, pom.Parent.GroupID, pom.Parent.ArtifactID, actCtx, visited, depth, recordProfiles)
 }
 
-func loadLocalMavenParentState(root *os.Root, repoRoot, pomRelPath string, actCtx MavenProfileActivationContext,
+func loadLocalMavenParentState(root *os.Root, repoRoot, pomRelPath, wantGroup, wantArtifact string, actCtx MavenProfileActivationContext,
 	visited map[string]bool, depth int, recordProfiles func([]MavenProfile)) mavenInheritedState {
 	if depth >= 4 || visited[pomRelPath] {
 		return mavenInheritedState{}
@@ -746,7 +778,16 @@ func loadLocalMavenParentState(root *os.Root, repoRoot, pomRelPath string, actCt
 		dirAbs = filepath.Join(repoRoot, filepath.FromSlash(dirRel))
 	}
 
-	grandParent := resolveLocalMavenParentState(root, repoRoot, dirRel, pom, actCtx, visited, recordProfiles)
+	// Quick artifactId check when uninterpolated so mismatched external-parent POMs stop before recursing.
+	rawArtifact := strings.TrimSpace(pom.ArtifactID)
+	if wantArtifact = strings.TrimSpace(wantArtifact); wantArtifact != "" && rawArtifact != "" && !strings.Contains(rawArtifact, "${") && rawArtifact != wantArtifact {
+		return mavenInheritedState{}
+	}
+
+	var grandParentProfiles []MavenProfile
+	grandParent := resolveLocalMavenParentState(root, repoRoot, dirRel, pom, actCtx, visited, depth+1, func(profs []MavenProfile) {
+		grandParentProfiles = append(grandParentProfiles, profs...)
+	})
 	pomProps := pom.Properties.toMap()
 	baseProps := cloneStringMap(grandParent.baseProps)
 	for k, v := range pomProps {
@@ -768,7 +809,11 @@ func loadLocalMavenParentState(root *os.Root, repoRoot, pomRelPath string, actCt
 	if version == "" {
 		version = grandParent.version
 	}
-	artifactID := interpolateMavenProps(strings.TrimSpace(pom.ArtifactID), evalProps, dirAbs)
+	artifactID := interpolateMavenProps(rawArtifact, evalProps, dirAbs)
+	if !mavenParentGAVMatches(wantGroup, wantArtifact, groupID, artifactID) {
+		return mavenInheritedState{}
+	}
+
 	evalProps["project.groupId"] = groupID
 	evalProps["project.artifactId"] = artifactID
 	evalProps["project.version"] = version
@@ -777,10 +822,13 @@ func loadLocalMavenParentState(root *os.Root, repoRoot, pomRelPath string, actCt
 	pActCtx.ProjectDir = dirAbs
 	profs := evaluateMavenProfiles(pom.Profiles.Profile, pActCtx, evalProps)
 	if recordProfiles != nil {
+		if len(grandParentProfiles) > 0 {
+			recordProfiles(grandParentProfiles)
+		}
 		recordProfiles(profs)
 	}
 	activeProfProps := cloneStringMap(grandParent.activeProfileProps)
-	activeProfBuilds := slices.Clone(grandParent.activeProfileBuilds)
+	var localProfBuilds []mavenRawBuild
 	for _, prof := range profs {
 		if !prof.Active {
 			continue
@@ -788,18 +836,19 @@ func loadLocalMavenParentState(root *os.Root, repoRoot, pomRelPath string, actCt
 		for k, v := range prof.Properties {
 			activeProfProps[k] = v
 		}
-		activeProfBuilds = append(activeProfBuilds, prof.rawBuild)
+		localProfBuilds = append(localProfBuilds, prof.rawBuild)
 	}
 
+	effectiveBaseBuild := applyMavenProfileRawBuilds(mergeMavenRawBuild(grandParent.baseBuild, pom.Build.rawBuild()), localProfBuilds)
+
 	return mavenInheritedState{
-		pomRelPath:          pomRelPath,
-		baseProps:           baseProps,
-		activeProfileProps:  activeProfProps,
-		baseBuild:           mergeMavenRawBuild(grandParent.baseBuild, pom.Build.rawBuild()),
-		activeProfileBuilds: activeProfBuilds,
-		groupID:             groupID,
-		artifactID:          artifactID,
-		version:             version,
+		pomRelPath:         pomRelPath,
+		baseProps:          baseProps,
+		activeProfileProps: activeProfProps,
+		baseBuild:          effectiveBaseBuild,
+		groupID:            groupID,
+		artifactID:         artifactID,
+		version:            version,
 	}
 }
 
@@ -826,7 +875,7 @@ func resolveConfinedMavenDir(root *os.Root, repoRoot, modRel, rawDir string, pro
 			return "", false
 		}
 		cleanRel = filepath.ToSlash(filepath.Clean(rel))
-	} else if isWindowsDriveOrUNCPath(expanded) {
+	} else if isWindowsDriveOrUNCPath(expanded) || strings.HasPrefix(expanded, "/") || strings.HasPrefix(expanded, `\`) {
 		return "", false
 	} else {
 		slash := strings.ReplaceAll(expanded, `\`, "/")
@@ -866,7 +915,8 @@ func resolveMavenBuildDirectories(root *os.Root, repoRoot, modRel string, raw ma
 	} else {
 		outRaw = "target"
 	}
-	if outRel, ok := resolveConfinedMavenDir(root, repoRoot, modRel, outRaw, evalProps, modAbsDir); ok && outRel != modRel {
+	if outRel, ok := resolveConfinedMavenDir(root, repoRoot, modRel, outRaw, evalProps, modAbsDir); ok &&
+		outRel != modRel && !(modRel != "" && strings.HasPrefix(modRel, outRel+"/")) {
 		bd.OutputDir = outRel
 		if _, exists := evalProps["project.build.directory"]; !exists {
 			evalProps["project.build.directory"] = filepath.Join(repoRoot, filepath.FromSlash(outRel))

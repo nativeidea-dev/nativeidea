@@ -21,7 +21,7 @@ type jvmFileCacheEntry struct {
 }
 
 func (t *projectTree) refreshJVMLayout() {
-	if t == nil || t.root == nil {
+	if t == nil || t.root == nil || t.w == nil || t.w.cx.Disposed() || t.w.disposed {
 		return
 	}
 	t.jvmLayoutRequest++
@@ -59,27 +59,27 @@ func (t *projectTree) refreshJVMLayout() {
 		gradleModel = t.gradle.model.GetUntracked()
 	}
 	go func() {
-		if t.ctx.Err() != nil {
+		if t.ctx.Err() != nil || t.w.cx.Disposed() {
 			return
 		}
 		if needMavenInspect && t.root.HasMavenProject() {
 			if allowIdeaProfileFallback {
 				mavenSettings.ActiveProfiles = workspace.ResolveIdeaMavenActiveProfiles(rootPath, workspace.ProjectPOMProfileIDs(rootPath))
 			}
-			jdkVersion := ""
-			if jdkHome != "" {
-				if sdk, err := workspace.ValidateJavaSDK(jdkHome); err == nil {
-					jdkVersion = sdk.Version
-				}
-			}
+			// Read-only release file lookup only: never spawn `java -version` during layout refresh
+			// so project open and Restricted Mode never execute external binaries.
+			jdkVersion := workspace.ReadJavaSDKVersionFromRelease(jdkHome)
 			actCtx := workspace.DefaultMavenProfileActivationContext(rootPath, jdkVersion, mavenSettings.ActiveProfiles)
 			if inspected, err := t.root.InspectMavenProjectWithOptions(actCtx, mavenSettings); err == nil {
 				mavenModel = inspected
 			}
 		}
 		layout := workspace.DetectJVMProjectLayout(rootPath, mavenModel, gradleModel, structure)
+		if t.ctx.Err() != nil || t.w.cx.Disposed() {
+			return
+		}
 		t.w.cx.Post(func() {
-			if t.w.project.Get() != t || t.jvmLayoutRequest != req {
+			if t.ctx.Err() != nil || t.w.cx.Disposed() || t.w.disposed || t.w.project.Get() != t || t.jvmLayoutRequest != req {
 				return
 			}
 			t.jvmLayout.Set(layout)

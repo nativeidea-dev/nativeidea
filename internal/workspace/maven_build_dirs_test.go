@@ -44,9 +44,9 @@ func TestMavenBuildDirsProfilePropertyInterpolation(t *testing.T) {
       </properties>
     </profile>
     <profile>
-      <id>aliyun-test</id>
+      <id>cloud-test</id>
       <properties>
-        <profile.dir>aliyun-test</profile.dir>
+        <profile.dir>cloud-test</profile.dir>
       </properties>
     </profile>
     <profile>
@@ -69,7 +69,7 @@ func TestMavenBuildDirsProfilePropertyInterpolation(t *testing.T) {
 		"src/main/java/com/example",
 		"src/test/java/com/example",
 		"src/main/resources/exp",
-		"src/main/resources/aliyun-test",
+		"src/main/resources/cloud-test",
 		"src/main/resources/prod",
 		"src/test/resources",
 		"target/classes",
@@ -92,8 +92,8 @@ func TestMavenBuildDirsProfilePropertyInterpolation(t *testing.T) {
 	if got := layoutDefault.FolderRoleFor("src/main/resources"); got != FolderRoleNone {
 		t.Fatalf("parent src/main/resources role = %q, want plain folder (%q)", got, FolderRoleNone)
 	}
-	if got := layoutDefault.FolderRoleFor("src/main/resources/aliyun-test"); got != FolderRoleNone {
-		t.Fatalf("inactive aliyun-test role = %q, want %q", got, FolderRoleNone)
+	if got := layoutDefault.FolderRoleFor("src/main/resources/cloud-test"); got != FolderRoleNone {
+		t.Fatalf("inactive cloud-test role = %q, want %q", got, FolderRoleNone)
 	}
 	if got := layoutDefault.FolderRoleFor("src/main/java"); got != FolderRoleSource {
 		t.Fatalf("src/main/java role = %q, want %q", got, FolderRoleSource)
@@ -117,15 +117,15 @@ func TestMavenBuildDirsProfilePropertyInterpolation(t *testing.T) {
 		t.Fatalf("nil-model parent src/main/resources role = %q, want %q", got, FolderRoleNone)
 	}
 
-	// 2. Explicit profile activation (-P aliyun-test) overrides activeByDefault.
-	actCtx := DefaultMavenProfileActivationContext(root, "", "aliyun-test")
-	modelTest, err := folder.InspectMavenProjectWithOptions(actCtx, MavenExecutionSettings{ActiveProfiles: "aliyun-test"})
+	// 2. Explicit profile activation (-P cloud-test) overrides activeByDefault.
+	actCtx := DefaultMavenProfileActivationContext(root, "", "cloud-test")
+	modelTest, err := folder.InspectMavenProjectWithOptions(actCtx, MavenExecutionSettings{ActiveProfiles: "cloud-test"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	layoutTest := DetectJVMProjectLayout(root, modelTest, nil, ProjectStructureConfig{})
-	if got := layoutTest.FolderRoleFor("src/main/resources/aliyun-test"); got != FolderRoleResources {
-		t.Fatalf("aliyun-test role = %q, want %q", got, FolderRoleResources)
+	if got := layoutTest.FolderRoleFor("src/main/resources/cloud-test"); got != FolderRoleResources {
+		t.Fatalf("cloud-test role = %q, want %q", got, FolderRoleResources)
 	}
 	if got := layoutTest.FolderRoleFor("src/main/resources/exp"); got != FolderRoleNone {
 		t.Fatalf("deactivated exp role = %q, want %q", got, FolderRoleNone)
@@ -144,8 +144,8 @@ func TestMavenBuildDirsProfilePropertyInterpolation(t *testing.T) {
 	if got := layoutProd.FolderRoleFor("src/main/resources/prod"); got != FolderRoleResources {
 		t.Fatalf("prod role = %q, want %q", got, FolderRoleResources)
 	}
-	if got := layoutProd.FolderRoleFor("src/main/resources/aliyun-test"); got != FolderRoleNone {
-		t.Fatalf("previous aliyun-test role = %q, want %q", got, FolderRoleNone)
+	if got := layoutProd.FolderRoleFor("src/main/resources/cloud-test"); got != FolderRoleNone {
+		t.Fatalf("previous cloud-test role = %q, want %q", got, FolderRoleNone)
 	}
 }
 
@@ -630,5 +630,386 @@ func TestMavenBuildDirsNonMavenGradleUnaffected(t *testing.T) {
 	}
 	if got := layout.FolderRoleFor("build"); got != FolderRoleExcluded {
 		t.Fatalf("gradle build role = %q, want %q", got, FolderRoleExcluded)
+	}
+}
+
+func TestMavenBuildDirsProfileMergesBaseResourcesAndChildOverridesParentProfile(t *testing.T) {
+	root := t.TempDir()
+	writeMavenFixtureFile(t, root, "pom.xml", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>merge-root</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>child-merge</module>
+    <module>child-explicit</module>
+    <module>child-inherit</module>
+  </modules>
+  <profiles>
+    <profile>
+      <id>extra</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <build>
+        <directory>parent-out</directory>
+        <resources>
+          <resource><directory>src/main/resources/parent-prof</directory></resource>
+        </resources>
+        <testResources>
+          <testResource><directory>src/test/resources/parent-prof</directory></testResource>
+        </testResources>
+      </build>
+    </profile>
+  </profiles>
+</project>
+`)
+	// child-merge declares base <resources> AND its own active profile adds another <resource> -> merged!
+	writeMavenFixtureFile(t, root, "child-merge/pom.xml", `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>merge-root</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>child-merge</artifactId>
+  <build>
+    <resources>
+      <resource><directory>src/main/resources/base</directory></resource>
+    </resources>
+    <testResources>
+      <testResource><directory>src/test/resources/base</directory></testResource>
+    </testResources>
+  </build>
+  <profiles>
+    <profile>
+      <id>extra</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+      <build>
+        <resources>
+          <resource><directory>src/main/resources/prof-extra</directory></resource>
+        </resources>
+        <testResources>
+          <testResource><directory>src/test/resources/prof-extra</directory></testResource>
+        </testResources>
+      </build>
+    </profile>
+  </profiles>
+</project>
+`)
+	// child-explicit overrides parent profile's <build><resources> and <directory>.
+	writeMavenFixtureFile(t, root, "child-explicit/pom.xml", `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>merge-root</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>child-explicit</artifactId>
+  <build>
+    <directory>child-out</directory>
+    <resources>
+      <resource><directory>src/main/resources/child-only</directory></resource>
+    </resources>
+  </build>
+</project>
+`)
+	// child-inherit omits <build><resources> and <directory> -> inherits parent profile's <build>.
+	writeMavenFixtureFile(t, root, "child-inherit/pom.xml", `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>merge-root</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>child-inherit</artifactId>
+</project>
+`)
+	makeMavenFixtureDirs(t, root,
+		"child-merge/src/main/resources/base",
+		"child-merge/src/main/resources/prof-extra",
+		"child-merge/src/main/resources/parent-prof",
+		"child-merge/src/test/resources/base",
+		"child-merge/src/test/resources/prof-extra",
+		"child-explicit/src/main/resources/child-only",
+		"child-explicit/src/main/resources/parent-prof",
+		"child-explicit/child-out",
+		"child-explicit/parent-out",
+		"child-inherit/src/main/resources/parent-prof",
+		"child-inherit/src/test/resources/parent-prof",
+		"child-inherit/parent-out",
+	)
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := folder.InspectMavenProject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := DetectJVMProjectLayout(root, model, nil, ProjectStructureConfig{})
+
+	// P1-1a: child-merge merges base + profile resources (and testResources) without dropping base!
+	for _, want := range []string{"child-merge/src/main/resources/base", "child-merge/src/main/resources/prof-extra"} {
+		if got := layout.FolderRoleFor(want); got != FolderRoleResources {
+			t.Fatalf("%s role = %q, want %q", want, got, FolderRoleResources)
+		}
+	}
+	for _, want := range []string{"child-merge/src/test/resources/base", "child-merge/src/test/resources/prof-extra"} {
+		if got := layout.FolderRoleFor(want); got != FolderRoleTestResources {
+			t.Fatalf("%s role = %q, want %q", want, got, FolderRoleTestResources)
+		}
+	}
+	if got := layout.FolderRoleFor("child-merge/src/main/resources"); got != FolderRoleNone {
+		t.Fatalf("child-merge parent resources role = %q, want %q", got, FolderRoleNone)
+	}
+	if got := layout.FolderRoleFor("child-merge/src/main/resources/parent-prof"); got != FolderRoleNone {
+		t.Fatalf("child-merge should override parent profile resources, got %q", got)
+	}
+
+	// P1-1b: child-explicit <build> wins over parent profile <build>.
+	if got := layout.FolderRoleFor("child-explicit/src/main/resources/child-only"); got != FolderRoleResources {
+		t.Fatalf("child-explicit child-only role = %q, want %q", got, FolderRoleResources)
+	}
+	if got := layout.FolderRoleFor("child-explicit/src/main/resources/parent-prof"); got != FolderRoleNone {
+		t.Fatalf("child-explicit parent-prof role = %q, want %q", got, FolderRoleNone)
+	}
+	if got := layout.FolderRoleFor("child-explicit/child-out"); got != FolderRoleExcluded {
+		t.Fatalf("child-explicit child-out role = %q, want %q", got, FolderRoleExcluded)
+	}
+	if got := layout.FolderRoleFor("child-explicit/parent-out"); got != FolderRoleNone {
+		t.Fatalf("child-explicit parent-out role = %q, want %q", got, FolderRoleNone)
+	}
+
+	// child-inherit receives parent profile <build>.
+	if got := layout.FolderRoleFor("child-inherit/src/main/resources/parent-prof"); got != FolderRoleResources {
+		t.Fatalf("child-inherit parent-prof role = %q, want %q", got, FolderRoleResources)
+	}
+	if got := layout.FolderRoleFor("child-inherit/parent-out"); got != FolderRoleExcluded {
+		t.Fatalf("child-inherit parent-out role = %q, want %q", got, FolderRoleExcluded)
+	}
+}
+
+func TestMavenBuildDirsLocalParentDepthCapAndGAVValidation(t *testing.T) {
+	// P1-2: 5-hop local parent chain must stop at depth >= 4 (hop 5 property is NOT inherited).
+	t.Run("depth-cap", func(t *testing.T) {
+		root := t.TempDir()
+		writeMavenFixtureFile(t, root, "p5/pom.xml", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>p5</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <properties><from.p5>too-deep</from.p5></properties>
+</project>`)
+		writeMavenFixtureFile(t, root, "p4/pom.xml", `<project>
+  <parent><groupId>com.example</groupId><artifactId>p5</artifactId><version>1.0.0</version><relativePath>../p5/pom.xml</relativePath></parent>
+  <artifactId>p4</artifactId>
+  <packaging>pom</packaging>
+  <properties><from.p4>ok-depth-3</from.p4></properties>
+</project>`)
+		writeMavenFixtureFile(t, root, "p3/pom.xml", `<project>
+  <parent><groupId>com.example</groupId><artifactId>p4</artifactId><version>1.0.0</version><relativePath>../p4/pom.xml</relativePath></parent>
+  <artifactId>p3</artifactId>
+  <packaging>pom</packaging>
+</project>`)
+		writeMavenFixtureFile(t, root, "p2/pom.xml", `<project>
+  <parent><groupId>com.example</groupId><artifactId>p3</artifactId><version>1.0.0</version><relativePath>../p3/pom.xml</relativePath></parent>
+  <artifactId>p2</artifactId>
+  <packaging>pom</packaging>
+</project>`)
+		writeMavenFixtureFile(t, root, "p1/pom.xml", `<project>
+  <parent><groupId>com.example</groupId><artifactId>p2</artifactId><version>1.0.0</version><relativePath>../p2/pom.xml</relativePath></parent>
+  <artifactId>p1</artifactId>
+  <packaging>pom</packaging>
+</project>`)
+		writeMavenFixtureFile(t, root, "pom.xml", `<project>
+  <parent><groupId>com.example</groupId><artifactId>p1</artifactId><version>1.0.0</version><relativePath>p1/pom.xml</relativePath></parent>
+  <artifactId>leaf</artifactId>
+</project>`)
+
+		folder, err := OpenFolder(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model, err := folder.InspectMavenProject()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.Properties["from.p4"] != "ok-depth-3" {
+			t.Fatalf("expected 4th ancestor (depth 3) property from.p4, got %q", model.Properties["from.p4"])
+		}
+		if model.Properties["from.p5"] != "" {
+			t.Fatalf("5th ancestor (depth 4) must be bounded by depth cap, got from.p5=%q", model.Properties["from.p5"])
+		}
+	})
+
+	// P1-3: Submodule declaring an external <parent> without <relativePath/> must NOT inherit reactor root POM.
+	t.Run("gav-mismatch-ignores-reactor-parent", func(t *testing.T) {
+		root := t.TempDir()
+		writeMavenFixtureFile(t, root, "pom.xml", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>reactor-aggregator</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>external-parent-app</module>
+  </modules>
+  <properties><root.only>should-not-leak</root.only></properties>
+  <build>
+    <resources>
+      <resource><directory>src/main/resources/root-only</directory></resource>
+    </resources>
+  </build>
+</project>`)
+		writeMavenFixtureFile(t, root, "external-parent-app/pom.xml", `<project>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.2.5</version>
+  </parent>
+  <groupId>com.example</groupId>
+  <artifactId>external-parent-app</artifactId>
+  <version>1.0.0</version>
+</project>`)
+		makeMavenFixtureDirs(t, root,
+			"external-parent-app/src/main/resources",
+			"external-parent-app/src/main/resources/root-only",
+		)
+
+		folder, err := OpenFolder(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		model, err := folder.InspectMavenProject()
+		if err != nil {
+			t.Fatal(err)
+		}
+		layout := DetectJVMProjectLayout(root, model, nil, ProjectStructureConfig{})
+		if got := layout.FolderRoleFor("external-parent-app/src/main/resources"); got != FolderRoleResources {
+			t.Fatalf("external-parent-app default src/main/resources role = %q, want %q", got, FolderRoleResources)
+		}
+		if got := layout.FolderRoleFor("external-parent-app/src/main/resources/root-only"); got != FolderRoleNone {
+			t.Fatalf("external-parent-app must not inherit mismatched reactor parent resources, got %q", got)
+		}
+	})
+}
+
+func TestMavenBuildDirsP2EdgeCasesAndReleaseReadOnly(t *testing.T) {
+	root := t.TempDir()
+	// .mvn/maven.config deactivates exp; later UI ActiveProfiles="+ exp" must override it!
+	writeMavenFixtureFile(t, root, ".mvn/maven.config", "-P !exp\n")
+	writeMavenFixtureFile(t, root, "pom.xml", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>p2-root</artifactId>
+  <version>1.0.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>services/app</module>
+  </modules>
+  <profiles>
+    <profile>
+      <id>exp</id>
+      <properties><env>exp</env></properties>
+    </profile>
+    <profile>
+      <id>sub-active</id>
+      <activation><property><name>never.set.prop</name></property></activation>
+    </profile>
+  </profiles>
+</project>`)
+	// Nested submodule tries <directory>..</directory> (must NOT exclude parent "services"),
+	// leading "/" and "\" resource paths (must be rejected even on Windows),
+	// custom non-existent output dir vs stale target/classes, and activates "sub-active".
+	writeMavenFixtureFile(t, root, "services/app/pom.xml", `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>p2-root</artifactId>
+    <version>1.0.0</version>
+    <relativePath>../../pom.xml</relativePath>
+  </parent>
+  <artifactId>app</artifactId>
+  <profiles>
+    <profile>
+      <id>sub-active</id>
+      <activation><activeByDefault>true</activeByDefault></activation>
+    </profile>
+  </profiles>
+  <build>
+    <directory>..</directory>
+    <resources>
+      <resource><directory>/etc</directory></resource>
+      <resource><directory>\Windows\System32</directory></resource>
+      <resource><directory>src/main/resources/${env}</directory></resource>
+    </resources>
+  </build>
+</project>`)
+	makeMavenFixtureDirs(t, root,
+		"services/app/src/main/resources/exp",
+		"services/app/etc",
+		"services/app/target/classes",
+	)
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actCtx := DefaultMavenProfileActivationContext(root, "", "+ exp")
+	model, err := folder.InspectMavenProjectWithOptions(actCtx, MavenExecutionSettings{ActiveProfiles: "+ exp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout := DetectJVMProjectLayout(root, model, nil, ProjectStructureConfig{})
+
+	// P2-3: UI "+ exp" overrides .mvn/maven.config "!exp".
+	if got := layout.FolderRoleFor("services/app/src/main/resources/exp"); got != FolderRoleResources {
+		t.Fatalf("UI + exp must override .mvn/maven.config !exp, got %q", got)
+	}
+	// P2-1: Leading "/" must not resolve to services/app/etc.
+	if got := layout.FolderRoleFor("services/app/etc"); got != FolderRoleNone {
+		t.Fatalf("leading /etc must be rejected, got %q", got)
+	}
+	// P2-2: <directory>..</directory> must NOT exclude ancestor "services".
+	if got := layout.FolderRoleFor("services"); got != FolderRoleNone {
+		t.Fatalf("ancestor services must not be excluded by <directory>..</directory>, got %q", got)
+	}
+	// P2-4: Custom <directory> configured (even though rejected/uncreated) must NOT misclassify stale target/classes.
+	if got := layout.OutputFolderKind("services/app/target/classes"); got != "" {
+		t.Fatalf("stale target/classes must not match when custom <directory> is set, got %q", got)
+	}
+	// P2-3: Submodule activation of same-name profile updates model.Profiles & model.ActiveProfiles.
+	if !slices.Contains(model.ActiveProfiles, "sub-active") {
+		t.Fatalf("expected sub-active in model.ActiveProfiles, got %v", model.ActiveProfiles)
+	}
+	var foundSubActive bool
+	for _, p := range model.Profiles {
+		if p.ID == "sub-active" && p.Active {
+			foundSubActive = true
+		}
+	}
+	if !foundSubActive {
+		t.Fatalf("expected sub-active to be marked Active in model.Profiles: %+v", model.Profiles)
+	}
+}
+
+func TestReadJavaSDKVersionFromReleaseNoSubprocess(t *testing.T) {
+	jdkWithRelease := t.TempDir()
+	writeMavenFixtureFile(t, jdkWithRelease, "release", "IMPLEMENTOR=\"Example\"\nJAVA_VERSION=\"21.0.4\"\n")
+	if got := ReadJavaSDKVersionFromRelease(jdkWithRelease); got != "21.0.4" {
+		t.Fatalf("ReadJavaSDKVersionFromRelease(with release) = %q, want 21.0.4", got)
+	}
+
+	if runtime.GOOS != "windows" {
+		jdkNoRelease := t.TempDir()
+		sentinel := filepath.Join(t.TempDir(), "java-was-executed")
+		javaBin := filepath.Join(jdkNoRelease, "bin", "java")
+		if err := os.MkdirAll(filepath.Dir(javaBin), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\necho executed > '" + sentinel + "'\n"
+		if err := os.WriteFile(javaBin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := ReadJavaSDKVersionFromRelease(jdkNoRelease); got != "" {
+			t.Fatalf("ReadJavaSDKVersionFromRelease(no release) = %q, want empty", got)
+		}
+		if _, err := os.Stat(sentinel); err == nil {
+			t.Fatal("ReadJavaSDKVersionFromRelease executed bin/java subprocess")
+		}
 	}
 }

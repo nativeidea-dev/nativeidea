@@ -507,11 +507,41 @@ func applyMavenProfileRawBuilds(base mavenRawBuild, overrides []mavenRawBuild) m
 	}
 	if anyResources {
 		out.HasResources = true
-		out.Resources = profResources
+		if base.HasResources && len(base.Resources) > 0 {
+			merged := make([]string, 0, len(base.Resources)+len(profResources))
+			for _, dir := range base.Resources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			for _, dir := range profResources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			out.Resources = merged
+		} else {
+			out.Resources = profResources
+		}
 	}
 	if anyTestResources {
 		out.HasTestResources = true
-		out.TestResources = profTestResources
+		if base.HasTestResources && len(base.TestResources) > 0 {
+			merged := make([]string, 0, len(base.TestResources)+len(profTestResources))
+			for _, dir := range base.TestResources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			for _, dir := range profTestResources {
+				if dir != "" && !slices.Contains(merged, dir) {
+					merged = append(merged, dir)
+				}
+			}
+			out.TestResources = merged
+		} else {
+			out.TestResources = profTestResources
+		}
 	}
 	return out
 }
@@ -545,9 +575,15 @@ func evaluateMavenProfiles(rawProfiles []mavenProfileXML, ctx MavenProfileActiva
 			continue
 		}
 		if strings.HasPrefix(token, "!") || strings.HasPrefix(token, "-") {
-			explicitOff[strings.TrimSpace(token[1:])] = true
+			if id := strings.TrimSpace(token[1:]); id != "" {
+				explicitOff[id] = true
+				delete(explicitOn, id)
+			}
 		} else {
-			explicitOn[strings.TrimPrefix(token, "+")] = true
+			if id := strings.TrimSpace(strings.TrimPrefix(token, "+")); id != "" {
+				explicitOn[id] = true
+				delete(explicitOff, id)
+			}
 		}
 	}
 

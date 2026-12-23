@@ -84,7 +84,7 @@ func newMavenToolState(cx *core.Scope) *mavenToolState {
 }
 
 func (w *workbench) reloadMavenProject(tree *projectTree) {
-	if tree == nil || tree.maven == nil {
+	if tree == nil || tree.root == nil || tree.maven == nil || w.cx.Disposed() || w.disposed {
 		return
 	}
 	state := tree.maven
@@ -94,12 +94,16 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 	state.reloadPending.Set(false)
 	state.errorText.Set("")
 	rootPath := tree.root.Path
+	trusted := tree.trusted != nil && tree.trusted.GetUntracked()
 	mavenSettings := w.effectiveMavenExecutionSettings(rootPath)
 	jdkHome := w.effectiveJavaJDKForRoot(rootPath, mavenSettings.RunnerJRE)
 	linkedPOMs := w.mavenLinkedPOMs(rootPath)
 	go func() {
-		jdkVersion := ""
-		if jdkHome != "" {
+		if tree.ctx.Err() != nil || w.cx.Disposed() {
+			return
+		}
+		jdkVersion := workspace.ReadJavaSDKVersionFromRelease(jdkHome)
+		if jdkVersion == "" && trusted && jdkHome != "" {
 			if sdk, err := workspace.ValidateJavaSDK(jdkHome); err == nil {
 				jdkVersion = sdk.Version
 			}
@@ -118,8 +122,11 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 				linked = append(linked, extModel)
 			}
 		}
+		if tree.ctx.Err() != nil || w.cx.Disposed() {
+			return
+		}
 		w.cx.Post(func() {
-			if w.project.Get() != tree || state.request != req {
+			if tree.ctx.Err() != nil || w.cx.Disposed() || w.disposed || w.project.Get() != tree || state.request != req {
 				return
 			}
 			state.loading.Set(false)
