@@ -156,15 +156,15 @@ func setupPerfGitProject(t *testing.T) (string, []string) {
 	root := t.TempDir()
 	initialFiles := map[string]string{
 		"go.mod":             "module example.com/perftest\n\ngo 1.24\n",
-		"server.go":          buildPerfGoFile("main", 65, false),     // ~1150 lines
-		"service.go":         buildPerfGoFile("main", 55, false),     // ~970 lines
-		"worker.py":          buildPerfPythonFile(75, false),         // ~900 lines
-		"AppController.java": buildPerfJavaFile(65, false),           // ~900 lines
-		"dashboard.ts":       buildPerfTSFile(75, false),             // ~950 lines
-		"README.md":          buildPerfMarkdownFile(45),              // ~600 lines
-		"config.json":        buildPerfJSONFile(160),                 // ~1120 lines
-		"large.go":           buildPerfGoFile("main", 160, false),    // ~2800 lines
-		"analytics.ts":       buildPerfTSFile(65, false),             // ~820 lines
+		"server.go":          buildPerfGoFile("main", 65, false),  // ~1150 lines
+		"service.go":         buildPerfGoFile("main", 55, false),  // ~970 lines
+		"worker.py":          buildPerfPythonFile(75, false),      // ~900 lines
+		"AppController.java": buildPerfJavaFile(65, false),        // ~900 lines
+		"dashboard.ts":       buildPerfTSFile(75, false),          // ~950 lines
+		"README.md":          buildPerfMarkdownFile(45),           // ~600 lines
+		"config.json":        buildPerfJSONFile(160),              // ~1120 lines
+		"large.go":           buildPerfGoFile("main", 160, false), // ~2800 lines
+		"analytics.ts":       buildPerfTSFile(65, false),          // ~820 lines
 	}
 	for name, content := range initialFiles {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
@@ -363,7 +363,7 @@ func TestEditorTabSwitchLatency(t *testing.T) {
 	}
 
 	// Regression guard: synchronous UI-thread tab activation must stay well under one 60Hz frame (16ms).
-	if uiP95 > 16*time.Millisecond {
+	if !raceDetectorEnabled && uiP95 > 16*time.Millisecond {
 		t.Fatalf("UI-thread activateTab p95 = %v, want <= 16ms", uiP95)
 	}
 }

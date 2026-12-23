@@ -161,7 +161,11 @@ func TestLanguageServersSwitchDoesNotBlockUIThreadOnSlowDiscovery(t *testing.T) 
 	}
 	switchDur := time.Since(start)
 	t.Logf("first switch with 6ms/tool slow LookPath: %v (slowCalls so far=%d)", switchDur, slowCalls.Load())
-	if switchDur > 100*time.Millisecond {
+	maxSwitch := 100 * time.Millisecond
+	if raceDetectorEnabled {
+		maxSwitch = 1 * time.Second
+	}
+	if switchDur > maxSwitch {
 		t.Fatalf("switching to Language Servers blocked UI thread for %v (slowCalls=%d); expected non-blocking render", switchDur, slowCalls.Load())
 	}
 

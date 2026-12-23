@@ -64,6 +64,7 @@ func (w *workbench) startExternalTool(tree *projectTree, tool externalTool, macr
 		ArgumentsText: tool.Arguments, WorkingDirectory: command.WorkingDirectory,
 		HideToolWindow: !tool.OpenConsole, FocusToolWindow: tool.OpenConsole}
 	config.TypeID = "external-tool:" + tool.ID
+	encoding := w.effectiveConsolePreferences(tree.root.Path).Encoding
 	w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
 		completed := func() {
 			if tool.SynchronizeAfter && w.project.Get() == tree {
@@ -71,7 +72,7 @@ func (w *workbench) startExternalTool(tree *projectTree, tool externalTool, macr
 			}
 		}
 		return completed, tree.root.RunExecutableWithEncoding(ctx, command.Program, command.Arguments,
-			command.WorkingDirectory, nil, w.effectiveConsolePreferences(tree.root.Path).Encoding, emit)
+			command.WorkingDirectory, nil, encoding, emit)
 	})
 }
 

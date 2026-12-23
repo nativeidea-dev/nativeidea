@@ -92,7 +92,7 @@ func TestGoBuildAndRunConfiguration(t *testing.T) {
 	app, path, _ := editorFixture(t)
 	root := filepath.Dir(filepath.Dir(path))
 	writeSearchFixture(t, root, "go.mod", "module example.org/project\n\ngo 1.22\n")
-	writeSearchFixture(t, root, "main.go", "package main\nimport (\"fmt\"; \"os\"; \"time\")\nfunc main(){fmt.Print(os.Args[1]);time.Sleep(time.Hour)}\n")
+	writeSearchFixture(t, root, "main.go", "package main\nimport (\"fmt\"; \"os\"; \"time\")\nfunc main(){fmt.Print(\"running:\" + os.Args[1]);time.Sleep(time.Hour)}\n")
 
 	app.ChooseMenu("Build", "Build Project")
 	app.WaitUntil(executionWait, func() bool {
@@ -110,7 +110,7 @@ func TestGoBuildAndRunConfiguration(t *testing.T) {
 	app.WaitForGone("id:run-config-dialog", uiWait)
 	app.WaitFor("text:Fixture Run", uiWait)
 	app.Press("id:run.start")
-	app.WaitFor("id:run-output >> text:ready to stop", executionWait)
+	app.WaitFor("id:run-output >> text:running:ready to stop", executionWait)
 	app.WaitFor("id:run.tabs >> role:tab Fixture Run", uiWait)
 	app.Press("id:run.tab.close")
 	app.WaitFor("id:run.terminate", uiWait)

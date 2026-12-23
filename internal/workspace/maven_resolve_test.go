@@ -11,9 +11,12 @@ import (
 	"testing"
 )
 
-func strippedMacGUIEnv() []string {
+func strippedMacGUIEnv(t *testing.T) []string {
+	t.Helper()
+	// Use an empty directory rather than the host /usr/bin so Linux runners
+	// with a system-installed /usr/bin/mvn do not short-circuit fallback checks.
 	return []string{
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH=" + t.TempDir(),
 		"MAVEN_HOME=",
 		"M2_HOME=",
 		"JAVA_HOME=",
@@ -56,7 +59,7 @@ func TestResolveMavenSettingsHomeDirBinDirAndDirectBinary(t *testing.T) {
 	resolved, err := DetectMaven(context.Background(), MavenResolveOptions{
 		Settings:             MavenExecutionSettings{Home: mavenHome},
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		UseExplicitWellKnown: true,
 	})
@@ -71,7 +74,7 @@ func TestResolveMavenSettingsHomeDirBinDirAndDirectBinary(t *testing.T) {
 	resolvedBinDir, err := ResolveMaven(MavenResolveOptions{
 		Settings:             MavenExecutionSettings{Home: filepath.Join(mavenHome, "bin")},
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		UseExplicitWellKnown: true,
 	})
@@ -88,7 +91,7 @@ func TestResolveMavenSettingsHomeDirBinDirAndDirectBinary(t *testing.T) {
 	resolvedDirect, err := ResolveMaven(MavenResolveOptions{
 		Settings:             MavenExecutionSettings{Home: directBin},
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		UseExplicitWellKnown: true,
 	})
@@ -103,7 +106,7 @@ func TestResolveMavenSettingsHomeDirBinDirAndDirectBinary(t *testing.T) {
 	_, err = ResolveMaven(MavenResolveOptions{
 		Settings:             MavenExecutionSettings{Home: filepath.Join(tmp, "does-not-exist")},
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		UseExplicitWellKnown: true,
 	})
@@ -138,7 +141,7 @@ func TestResolveMavenWrapperRootAndMultiModuleChild(t *testing.T) {
 	resRoot, err := DetectMaven(context.Background(), MavenResolveOptions{
 		ProjectRoot:          root,
 		WorkingDir:           root,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		UseExplicitWellKnown: true,
 	})
@@ -153,7 +156,7 @@ func TestResolveMavenWrapperRootAndMultiModuleChild(t *testing.T) {
 	resChild, err := ResolveMaven(MavenResolveOptions{
 		ProjectRoot:          root,
 		WorkingDir:           child,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		UseExplicitWellKnown: true,
 	})
@@ -185,7 +188,7 @@ func TestResolveMavenStrippedGUILoginEnvFallbackAndNotFound(t *testing.T) {
 
 	resEnv, err := ResolveMaven(MavenResolveOptions{
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		LoginEnv:             map[string]string{"MAVEN_HOME": envMavenHome, "PATH": "/usr/bin:/bin"},
 		UseExplicitWellKnown: true,
 	})
@@ -203,7 +206,7 @@ func TestResolveMavenStrippedGUILoginEnvFallbackAndNotFound(t *testing.T) {
 
 	resPath, err := ResolveMaven(MavenResolveOptions{
 		ProjectRoot: projectRoot,
-		BaseEnv:     strippedMacGUIEnv(),
+		BaseEnv:     strippedMacGUIEnv(t),
 		LoginEnv: map[string]string{
 			"MAVEN_HOME": filepath.Join(tmp, "stale-deleted-homebrew-cellar-maven"),
 			"PATH":       miseBinDir + ":/usr/bin:/bin",
@@ -224,7 +227,7 @@ func TestResolveMavenStrippedGUILoginEnvFallbackAndNotFound(t *testing.T) {
 
 	resWellKnown, err := ResolveMaven(MavenResolveOptions{
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		WellKnownDirs:        []string{homebrewDir},
 		UseExplicitWellKnown: true,
@@ -239,7 +242,7 @@ func TestResolveMavenStrippedGUILoginEnvFallbackAndNotFound(t *testing.T) {
 	// 4. Not installed anywhere returns MavenNotFoundError with checked locations and Settings hint.
 	_, err = ResolveMaven(MavenResolveOptions{
 		ProjectRoot:          projectRoot,
-		BaseEnv:              strippedMacGUIEnv(),
+		BaseEnv:              strippedMacGUIEnv(t),
 		DisableLoginEnv:      true,
 		WellKnownDirs:        nil,
 		UseExplicitWellKnown: true,
