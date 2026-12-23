@@ -23,23 +23,30 @@ import (
 )
 
 const (
-	maxPluginSecretKeyLen = 256
-	maxPluginSSHHostLen   = 255
-	pluginSSHDialTimeout  = 15 * time.Second
+	maxPluginSecretKeyLen        = 256
+	maxPluginSecretValueLen      = 2048
+	maxPluginSSHHostLen          = 255
+	pluginSSHDialTimeout         = 15 * time.Second
+	maxPluginSSHTunnelsPerPlugin = 16
+	maxPluginSSHTunnelsGlobal    = 64
 )
 
 type pluginSSHDialFunc func(ctx context.Context, cfg workspace.SSHConfiguration, secret string) (*workspace.SSHConnection, error)
 
 type pluginSecretsSSHState struct {
-	mu       sync.RWMutex
-	closed   bool
-	baseCtx  context.Context
-	secrets  core.Secrets
-	profiles []workspace.SSHConfiguration
-	tunnels  map[string]*pluginSSHTunnel
-	byHandle map[nativeext.Handle]*pluginSSHTunnel
-	dialFunc pluginSSHDialFunc
-	nextSeq  atomic.Uint64
+	mu             sync.RWMutex
+	closed         bool
+	baseCtx        context.Context
+	secrets        core.Secrets
+	profiles       []workspace.SSHConfiguration
+	tunnels        map[string]*pluginSSHTunnel
+	byHandle       map[nativeext.Handle]*pluginSSHTunnel
+	perPluginSlots map[string]int
+	globalSlots    int
+	maxPerPlugin   int
+	maxGlobal      int
+	dialFunc       pluginSSHDialFunc
+	nextSeq        atomic.Uint64
 }
 
 func newPluginSecretsSSHState(baseCtx context.Context, secrets core.Secrets) *pluginSecretsSSHState {
@@ -47,11 +54,14 @@ func newPluginSecretsSSHState(baseCtx context.Context, secrets core.Secrets) *pl
 		baseCtx = context.Background()
 	}
 	return &pluginSecretsSSHState{
-		baseCtx:  baseCtx,
-		secrets:  secrets,
-		tunnels:  make(map[string]*pluginSSHTunnel),
-		byHandle: make(map[nativeext.Handle]*pluginSSHTunnel),
-		dialFunc: workspace.ConnectSSH,
+		baseCtx:        baseCtx,
+		secrets:        secrets,
+		tunnels:        make(map[string]*pluginSSHTunnel),
+		byHandle:       make(map[nativeext.Handle]*pluginSSHTunnel),
+		perPluginSlots: make(map[string]int),
+		maxPerPlugin:   maxPluginSSHTunnelsPerPlugin,
+		maxGlobal:      maxPluginSSHTunnelsGlobal,
+		dialFunc:       workspace.ConnectSSH,
 	}
 }
 
@@ -118,11 +128,74 @@ func (s *pluginSecretsSSHState) dialSSH(ctx context.Context, cfg workspace.SSHCo
 	return fn(ctx, cfg, secret)
 }
 
-func (s *pluginSecretsSSHState) registerTunnel(t *pluginSSHTunnel) error {
+func (s *pluginSecretsSSHState) reserveTunnelSlot(pluginID string) error {
+	if s == nil {
+		return nativeext.ErrDisposed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nativeext.ErrDisposed
+	}
+	maxGlobal := s.maxGlobal
+	if maxGlobal <= 0 {
+		maxGlobal = maxPluginSSHTunnelsGlobal
+	}
+	maxPerPlugin := s.maxPerPlugin
+	if maxPerPlugin <= 0 {
+		maxPerPlugin = maxPluginSSHTunnelsPerPlugin
+	}
+	if s.globalSlots >= maxGlobal {
+		return fmt.Errorf("%w: global SSH tunnel limit (%d) reached", nativeext.ErrBusy, maxGlobal)
+	}
+	if s.perPluginSlots == nil {
+		s.perPluginSlots = make(map[string]int)
+	}
+	if s.perPluginSlots[pluginID] >= maxPerPlugin {
+		return fmt.Errorf("%w: plugin %q SSH tunnel limit (%d) reached", nativeext.ErrBusy, pluginID, maxPerPlugin)
+	}
+	s.globalSlots++
+	s.perPluginSlots[pluginID]++
+	return nil
+}
+
+func (s *pluginSecretsSSHState) releaseTunnelSlot(pluginID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.globalSlots > 0 {
+		s.globalSlots--
+	}
+	if n := s.perPluginSlots[pluginID]; n <= 1 {
+		delete(s.perPluginSlots, pluginID)
+	} else {
+		s.perPluginSlots[pluginID] = n - 1
+	}
+	s.mu.Unlock()
+}
+
+func (s *pluginSecretsSSHState) registerTunnel(
+	t *pluginSSHTunnel,
+	handle nativeext.Handle,
+	checkPerm func() bool,
+) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		t.Close()
 		return nativeext.ErrDisposed
+	}
+	if t.isClosed() {
+		s.mu.Unlock()
+		t.Close()
+		return nativeext.ErrCancelled
+	}
+	if checkPerm != nil && !checkPerm() {
+		s.mu.Unlock()
+		t.Close()
+		return fmt.Errorf("%w: plugin %q lacks %q permission",
+			nativeext.ErrCapabilityDenied, t.pluginID, plugins.PermissionSSHTunnel)
 	}
 	if s.tunnels == nil {
 		s.tunnels = make(map[string]*pluginSSHTunnel)
@@ -130,30 +203,32 @@ func (s *pluginSecretsSSHState) registerTunnel(t *pluginSSHTunnel) error {
 	if s.byHandle == nil {
 		s.byHandle = make(map[nativeext.Handle]*pluginSSHTunnel)
 	}
+	t.handle = handle
 	s.tunnels[t.id] = t
-	if t.handle.Valid() {
-		s.byHandle[t.handle] = t
+	if handle.Valid() {
+		s.byHandle[handle] = t
 	}
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *pluginSecretsSSHState) closeByID(tunnelID string) {
-	if s == nil || tunnelID == "" {
+func (s *pluginSecretsSSHState) unregisterAndCloseTunnel(t *pluginSSHTunnel) {
+	if t == nil {
 		return
 	}
-	s.mu.Lock()
-	t, ok := s.tunnels[tunnelID]
-	if ok {
-		delete(s.tunnels, t.id)
-		if t.handle.Valid() {
-			delete(s.byHandle, t.handle)
+	if s != nil {
+		s.mu.Lock()
+		if cur, ok := s.tunnels[t.id]; ok && cur == t {
+			delete(s.tunnels, t.id)
 		}
+		if t.handle.Valid() {
+			if cur, ok := s.byHandle[t.handle]; ok && cur == t {
+				delete(s.byHandle, t.handle)
+			}
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
-	if t != nil {
-		t.Close()
-	}
+	t.Close()
 }
 
 func (s *pluginSecretsSSHState) closeOwned(pluginID, tunnelID string, handle nativeext.Handle) error {
@@ -238,21 +313,35 @@ func (s *pluginSecretsSSHState) activeTunnelCount() int {
 	return n
 }
 
+func (s *pluginSecretsSSHState) reservedSlotCounts(pluginID string) (pluginSlots, globalSlots int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.RLock()
+	pluginSlots = s.perPluginSlots[pluginID]
+	globalSlots = s.globalSlots
+	s.mu.RUnlock()
+	return pluginSlots, globalSlots
+}
+
 type pluginSSHTunnel struct {
-	id         string
-	pluginID   string
-	handle     nativeext.Handle
-	remoteAddr string
-	listener   net.Listener
-	sshConn    *workspace.SSHConnection
-	ctx        context.Context
-	cancel     context.CancelFunc
+	id          string
+	pluginID    string
+	handle      nativeext.Handle // guarded by pluginSecretsSSHState.mu
+	remoteAddr  string
+	listener    net.Listener
+	sshConn     *workspace.SSHConnection
+	ctx         context.Context
+	cancel      context.CancelFunc
+	releaseSlot func()
 
 	mu        sync.Mutex
+	started   bool
 	closed    bool
 	active    map[net.Conn]struct{}
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+	slotOnce  sync.Once
 }
 
 func newPluginSSHTunnel(
@@ -260,26 +349,51 @@ func newPluginSSHTunnel(
 	id, pluginID, remoteAddr string,
 	listener net.Listener,
 	sshConn *workspace.SSHConnection,
+	releaseSlot func(),
 ) *pluginSSHTunnel {
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parentCtx)
 	return &pluginSSHTunnel{
-		id:         id,
-		pluginID:   pluginID,
-		remoteAddr: remoteAddr,
-		listener:   listener,
-		sshConn:    sshConn,
-		ctx:        ctx,
-		cancel:     cancel,
-		active:     make(map[net.Conn]struct{}),
+		id:          id,
+		pluginID:    pluginID,
+		remoteAddr:  remoteAddr,
+		listener:    listener,
+		sshConn:     sshConn,
+		ctx:         ctx,
+		cancel:      cancel,
+		releaseSlot: releaseSlot,
+		active:      make(map[net.Conn]struct{}),
 	}
 }
 
-func (t *pluginSSHTunnel) start() {
+func (t *pluginSSHTunnel) isClosed() bool {
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	return closed
+}
+
+// start launches the accept loop under t.mu so wg.Add(1) can never race with
+// Close()'s wg.Wait(). Must be called before exposing t to BindHandle or state maps.
+func (t *pluginSSHTunnel) start() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	if t.closed || t.started {
+		t.mu.Unlock()
+		return false
+	}
+	t.started = true
 	t.wg.Add(1)
+	t.mu.Unlock()
 	go t.acceptLoop()
+	return true
 }
 
 func (t *pluginSSHTunnel) acceptLoop() {
@@ -364,12 +478,19 @@ func (t *pluginSSHTunnel) Close() {
 		}
 		t.mu.Unlock()
 
-		_ = t.listener.Close()
+		if t.listener != nil {
+			_ = t.listener.Close()
+		}
 		for _, c := range conns {
 			_ = c.Close()
 		}
-		_ = t.sshConn.Close()
+		if t.sshConn != nil {
+			_ = t.sshConn.Close()
+		}
 		t.wg.Wait()
+		if t.releaseSlot != nil {
+			t.slotOnce.Do(t.releaseSlot)
+		}
 	})
 }
 
@@ -407,13 +528,14 @@ func validatePluginSecretKey(key string) error {
 }
 
 func pluginSecretAccount(extensionID, key string) (string, error) {
-	if _, err := plugins.SanitizePluginDirID(extensionID); err != nil {
+	seg, err := plugins.SanitizePluginDirID(extensionID)
+	if err != nil {
 		return "", pluginInvalidArgError("secrets", "invalid extension id")
 	}
 	if err := validatePluginSecretKey(key); err != nil {
 		return "", err
 	}
-	return "plugin:" + extensionID + ":" + key, nil
+	return "plugin:" + seg + ":" + key, nil
 }
 
 func validatePluginSSHRemoteHost(host string) (string, error) {
@@ -502,11 +624,12 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 			if !ph.hasPluginPermission(req.ExtensionID, plugins.PermissionSecrets) {
 				return json.Marshal(pluginapi.SecretsAvailableResponse{Available: false})
 			}
-			if _, err := plugins.SanitizePluginDirID(req.ExtensionID); err != nil {
+			seg, err := plugins.SanitizePluginDirID(req.ExtensionID)
+			if err != nil {
 				return json.Marshal(pluginapi.SecretsAvailableResponse{Available: false})
 			}
 			store := ph.secretsSSH.secretsStore()
-			_, _, err := store.Get("plugin-probe:" + req.ExtensionID)
+			_, _, err = store.Get("plugin-probe:" + seg)
 			return json.Marshal(pluginapi.SecretsAvailableResponse{Available: err == nil})
 		})
 
@@ -551,6 +674,10 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 			account, err := pluginSecretAccount(req.ExtensionID, payload.Key)
 			if err != nil {
 				return nil, err
+			}
+			if len(payload.Value) > maxPluginSecretValueLen {
+				return nil, pluginInvalidArgError("secrets.set",
+					fmt.Sprintf("value length exceeds %d bytes", maxPluginSecretValueLen))
 			}
 			store := ph.secretsSSH.secretsStore()
 			if err := store.Set(account, payload.Value); err != nil {
@@ -621,9 +748,10 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 
 	_ = ph.host.RegisterService(pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel, tsOpts,
 		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
-			if !ph.hasPluginPermission(req.ExtensionID, plugins.PermissionSSHTunnel) {
+			extID := req.ExtensionID
+			if !ph.hasPluginPermission(extID, plugins.PermissionSSHTunnel) {
 				return nil, fmt.Errorf("%w: plugin %q requires %q permission",
-					nativeext.ErrCapabilityDenied, req.ExtensionID, plugins.PermissionSSHTunnel)
+					nativeext.ErrCapabilityDenied, extID, plugins.PermissionSSHTunnel)
 			}
 			var payload pluginapi.SSHOpenTunnelRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
@@ -646,6 +774,16 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 				return nil, fmt.Errorf("%w: SSH profile %q", nativeext.ErrNotFound, profileID)
 			}
 
+			if err := ph.secretsSSH.reserveTunnelSlot(extID); err != nil {
+				return nil, err
+			}
+			slotOwnedByHandler := true
+			defer func() {
+				if slotOwnedByHandler {
+					ph.secretsSSH.releaseTunnelSlot(extID)
+				}
+			}()
+
 			secret, err := resolvePluginSSHProfileSecret(ph.secretsSSH.secretsStore(), cfg)
 			if err != nil {
 				return nil, err
@@ -658,6 +796,13 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 				return nil, fmt.Errorf("dial SSH profile %q: %w", cfg.ID, err)
 			}
 
+			// Re-verify permission/active state after potentially blocking SSH dial.
+			if !ph.hasPluginPermission(extID, plugins.PermissionSSHTunnel) {
+				_ = sshConn.Close()
+				return nil, fmt.Errorf("%w: plugin %q no longer has %q permission",
+					nativeext.ErrCapabilityDenied, extID, plugins.PermissionSSHTunnel)
+			}
+
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				_ = sshConn.Close()
@@ -666,22 +811,44 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 
 			tunnelID := fmt.Sprintf("ssh-tunnel-%d", ph.secretsSSH.nextSeq.Add(1))
 			remoteAddr := net.JoinHostPort(remoteHost, strconv.Itoa(payload.RemotePort))
-			tunnel := newPluginSSHTunnel(ph.secretsSSH.baseCtx, tunnelID, req.ExtensionID, remoteAddr, listener, sshConn)
+			tunnel := newPluginSSHTunnel(
+				ph.secretsSSH.baseCtx,
+				tunnelID,
+				extID,
+				remoteAddr,
+				listener,
+				sshConn,
+				func() { ph.secretsSSH.releaseTunnelSlot(extID) },
+			)
+			// Quota slot ownership transfers to tunnel.Close() from this point onward.
+			slotOwnedByHandler = false
+
+			// Start acceptLoop under t.mu BEFORE exposing tunnel to BindHandle or
+			// state maps so wg.Add(1) can never race with an early Close()'s wg.Wait().
+			if !tunnel.start() {
+				tunnel.Close()
+				return nil, nativeext.ErrCancelled
+			}
 
 			handle, _, err := sctx.BindHandle(func() {
-				ph.secretsSSH.closeByID(tunnelID)
+				ph.secretsSSH.unregisterAndCloseTunnel(tunnel)
 			})
 			if err != nil {
 				tunnel.Close()
 				return nil, err
 			}
-			tunnel.handle = handle
 
-			if err := ph.secretsSSH.registerTunnel(tunnel); err != nil {
-				tunnel.Close()
+			permCheck := func() bool {
+				return ph.hasPluginPermission(extID, plugins.PermissionSSHTunnel)
+			}
+			if err := ph.secretsSSH.registerTunnel(tunnel, handle, permCheck); err != nil {
 				return nil, err
 			}
-			tunnel.start()
+			if !permCheck() {
+				ph.secretsSSH.unregisterAndCloseTunnel(tunnel)
+				return nil, fmt.Errorf("%w: plugin %q no longer has %q permission",
+					nativeext.ErrCapabilityDenied, extID, plugins.PermissionSSHTunnel)
+			}
 
 			tcpAddr := listener.Addr().(*net.TCPAddr)
 			resp := pluginapi.SSHOpenTunnelResponse{
@@ -693,12 +860,22 @@ func (ph *pluginHost) registerSecretsAndSSHServices() {
 			}
 			out, err := json.Marshal(resp)
 			if err != nil {
-				ph.secretsSSH.closeByID(tunnelID)
+				ph.secretsSSH.unregisterAndCloseTunnel(tunnel)
 				return nil, err
 			}
 			return out, nil
 		})
 
+	// closeTunnel intentionally checks strict per-plugin tunnel ownership without
+	// re-gating on the "ssh_tunnel" permission so a plugin whose permissions are
+	// being revoked can still tear down tunnels it already owns.
+	//
+	// Note on nsgo@v0.7.0 nativeext handle boundary: nativeext does not expose a
+	// host-side ReleaseHandle API to proactively evict an entry from the
+	// extension's private handle table. Instead, closeTunnel immediately closes
+	// the tunnel listener, active sockets, SSH session, and quota slot, leaving
+	// the bound handle's onRelease callback as an idempotent O(1) no-op until
+	// the extension calls release_handle or deactivates.
 	_ = ph.host.RegisterService(pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel, tsOpts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			var payload pluginapi.SSHCloseTunnelRequest

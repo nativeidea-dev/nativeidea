@@ -94,6 +94,24 @@ func TestSanitizePluginDirIDAndPathProvisioning(t *testing.T) {
 		".hidden",
 		"-leading-dash",
 		"trailing-dot.",
+		"trailing-dash-",
+		"acme.demo-",
+		"con",
+		"CON",
+		"con.demo",
+		"CON.plugin",
+		"prn",
+		"prn.app",
+		"aux",
+		"aux.ext",
+		"nul",
+		"NUL.plugin",
+		"com1",
+		"com1.demo",
+		"com9.test",
+		"lpt1",
+		"lpt1.demo",
+		"lpt9.test",
 		"C:drive",
 		"acme.demo\x00evil",
 		"acme.demo\nline",
@@ -116,6 +134,40 @@ func TestSanitizePluginDirIDAndPathProvisioning(t *testing.T) {
 	}
 
 	if runtime.GOOS != "windows" {
+		// Existing looser parent directories (0755) must be tightened to 0700.
+		tightRoot := t.TempDir()
+		looseDataBase := filepath.Join(tightRoot, "plugin-data")
+		looseCacheBase := filepath.Join(tightRoot, "plugin-cache")
+		if err := os.MkdirAll(looseDataBase, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(looseDataBase, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(looseCacheBase, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(looseCacheBase, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tightMgr := NewManager(ManagerOptions{
+			RootDir:      filepath.Join(tightRoot, "plugins"),
+			DataRootDir:  looseDataBase,
+			CacheRootDir: looseCacheBase,
+		})
+		if _, _, err := tightMgr.EnsurePluginDirs("acme.tight"); err != nil {
+			t.Fatalf("EnsurePluginDirs(acme.tight): %v", err)
+		}
+		for _, base := range []string{looseDataBase, looseCacheBase} {
+			info, err := os.Lstat(base)
+			if err != nil {
+				t.Fatalf("Lstat(%q): %v", base, err)
+			}
+			if info.Mode().Perm() != 0o700 {
+				t.Fatalf("parent dir %q permissions = %#o, want 0700", base, info.Mode().Perm())
+			}
+		}
+
 		// Reject a pre-planted symlink pointing outside plugin-data.
 		outside := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(appData, "plugin-data"), 0o700); err != nil {
@@ -128,6 +180,148 @@ func TestSanitizePluginDirIDAndPathProvisioning(t *testing.T) {
 		if _, _, err := mgr.EnsurePluginDirs("acme.symlinked"); err == nil {
 			t.Fatal("EnsurePluginDirs accepted symlinked plugin data directory, want error")
 		}
+
+		// Reject symlinked plugin-data or plugin-cache parent directories.
+		parentSymlinkRoot := t.TempDir()
+		outsideParent := t.TempDir()
+		symlinkDataBase := filepath.Join(parentSymlinkRoot, "plugin-data")
+		if err := os.Symlink(outsideParent, symlinkDataBase); err != nil {
+			t.Fatal(err)
+		}
+		parentSymlinkMgr := NewManager(ManagerOptions{
+			RootDir:      filepath.Join(parentSymlinkRoot, "plugins"),
+			DataRootDir:  symlinkDataBase,
+			CacheRootDir: filepath.Join(parentSymlinkRoot, "plugin-cache"),
+		})
+		if _, _, err := parentSymlinkMgr.EnsurePluginDirs("acme.parentsym"); err == nil {
+			t.Fatal("EnsurePluginDirs accepted symlinked plugin-data parent directory, want error")
+		}
+
+		cacheSymlinkRoot := t.TempDir()
+		symlinkCacheBase := filepath.Join(cacheSymlinkRoot, "plugin-cache")
+		if err := os.Symlink(outsideParent, symlinkCacheBase); err != nil {
+			t.Fatal(err)
+		}
+		cacheSymlinkMgr := NewManager(ManagerOptions{
+			RootDir:      filepath.Join(cacheSymlinkRoot, "plugins"),
+			DataRootDir:  filepath.Join(cacheSymlinkRoot, "plugin-data"),
+			CacheRootDir: symlinkCacheBase,
+		})
+		if _, _, err := cacheSymlinkMgr.EnsurePluginDirs("acme.cachesym"); err == nil {
+			t.Fatal("EnsurePluginDirs accepted symlinked plugin-cache parent directory, want error")
+		}
+	}
+}
+
+func TestManagerHasPermissionProjectTrustAndConcurrentRace(t *testing.T) {
+	root := tempPluginRoot(t)
+	projectRoot := t.TempDir()
+	projPluginDir := filepath.Join(projectRoot, ".nativeidea", "plugins", "acme.projsec")
+	if err := os.MkdirAll(projPluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projManifest := []byte(`
+schema_version: 1
+id: acme.projsec
+name: Project Secret Plugin
+publisher: acme
+version: 1.0.0
+permissions:
+  - secrets
+  - ssh_tunnel
+`)
+	if err := os.WriteFile(filepath.Join(projPluginDir, PluginManifestFileName), projManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	policy := DefaultTrustPolicy()
+	policy.AllowUnverified = true
+	mgr := NewManager(ManagerOptions{RootDir: root, Policy: policy})
+
+	// Untrusted project: project plugin is never loaded and has no permissions.
+	if err := mgr.SyncProjectPlugins(context.Background(), projectRoot, false); err != nil {
+		t.Fatalf("SyncProjectPlugins(untrusted): %v", err)
+	}
+	if mgr.HasPermission("acme.projsec", PermissionSecrets) {
+		t.Fatal("expected untrusted project plugin HasPermission = false")
+	}
+
+	// Trusted project: project plugin is loaded and granted declared permissions.
+	if err := mgr.SyncProjectPlugins(context.Background(), projectRoot, true); err != nil {
+		t.Fatalf("SyncProjectPlugins(trusted): %v", err)
+	}
+	if !mgr.HasPermission("acme.projsec", PermissionSecrets) || !mgr.HasPermission("acme.projsec", PermissionSSHTunnel) {
+		t.Fatal("expected trusted project plugin HasPermission = true")
+	}
+
+	// Defense-in-depth: even if projectTrust flips false directly on Manager state,
+	// HasPermission must deny SourceProject plugins immediately.
+	mgr.mu.Lock()
+	mgr.projectTrust = false
+	mgr.mu.Unlock()
+	if mgr.HasPermission("acme.projsec", PermissionSecrets) {
+		t.Fatal("expected SourceProject plugin HasPermission = false when projectTrust=false")
+	}
+	mgr.mu.Lock()
+	mgr.projectTrust = true
+	mgr.mu.Unlock()
+
+	// Concurrent HasPermission reads racing with Enable/Disable toggles.
+	linkedDir := filepath.Join(t.TempDir(), "linked-race")
+	if err := os.MkdirAll(linkedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkedManifest := []byte(`
+schema_version: 1
+id: acme.raceperm
+name: Race Perm Plugin
+publisher: acme
+version: 1.0.0
+permissions:
+  - secrets
+  - ssh_tunnel
+`)
+	if err := os.WriteFile(filepath.Join(linkedDir, PluginManifestFileName), linkedManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.LinkDir(context.Background(), linkedDir); err != nil {
+		t.Fatalf("LinkDir: %v", err)
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{}, 4)
+	for range 4 {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_ = mgr.HasPermission("acme.raceperm", PermissionSecrets)
+					_ = mgr.HasPermission("acme.raceperm", PermissionSSHTunnel)
+					_ = mgr.HasPermission("acme.raceperm", "unknown")
+				}
+			}
+		}()
+	}
+	for range 30 {
+		if err := mgr.Disable("acme.raceperm"); err != nil {
+			t.Fatalf("Disable: %v", err)
+		}
+		if mgr.HasPermission("acme.raceperm", PermissionSecrets) {
+			t.Fatal("HasPermission returned true immediately after Disable")
+		}
+		if err := mgr.Enable(context.Background(), "acme.raceperm"); err != nil {
+			t.Fatalf("Enable: %v", err)
+		}
+		if !mgr.HasPermission("acme.raceperm", PermissionSecrets) {
+			t.Fatal("HasPermission returned false immediately after Enable")
+		}
+	}
+	close(stop)
+	for range 4 {
+		<-done
 	}
 }
 

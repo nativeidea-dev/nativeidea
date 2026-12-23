@@ -166,6 +166,15 @@ static void *bg_thread_main(void *arg) {
 	execute_call((bg_call_args_t *)arg);
 	return NULL;
 }
+
+typedef struct {
+	pthread_t tid;
+	char *buf;
+	bg_call_args_t args;
+	int active;
+} async_bg_slot_t;
+
+static async_bg_slot_t g_async_slot;
 #endif
 
 static size_t json_escape(char *dst, size_t cap, const char *src, size_t n) {
@@ -213,6 +222,42 @@ static nsgo_nativeext_status_t p_invoke(
 ) {
 	(void)inst;
 	if (!method || !method->ptr) return NSGO_NATIVEEXT_ERR_INVALID_ARG;
+#ifndef _WIN32
+	if (method->len == 13 && memcmp(method->ptr, "call_bg_start", 13) == 0) {
+		if (g_async_slot.active) return NSGO_NATIVEEXT_ERR_BUSY;
+		memset(&g_async_slot, 0, sizeof(g_async_slot));
+		size_t in_len = in ? (size_t)in->len : 0;
+		g_async_slot.buf = (char *)malloc(in_len + 1);
+		if (!g_async_slot.buf) return NSGO_NATIVEEXT_ERR_INTERNAL;
+		if (in_len > 0 && in && in->ptr) memcpy(g_async_slot.buf, in->ptr, in_len);
+		g_async_slot.buf[in_len] = '\0';
+		split_request(g_async_slot.buf, in_len,
+			&g_async_slot.args.svc, &g_async_slot.args.svc_len,
+			&g_async_slot.args.method, &g_async_slot.args.method_len,
+			&g_async_slot.args.payload, &g_async_slot.args.payload_len);
+		if (pthread_create(&g_async_slot.tid, NULL, bg_thread_main, &g_async_slot.args) != 0) {
+			free(g_async_slot.buf);
+			g_async_slot.buf = NULL;
+			return NSGO_NATIVEEXT_ERR_INTERNAL;
+		}
+		g_async_slot.active = 1;
+		return write_resp(out, "{}", 2);
+	}
+	if (method->len == 12 && memcmp(method->ptr, "call_bg_wait", 12) == 0) {
+		if (!g_async_slot.active) return NSGO_NATIVEEXT_ERR_INVALID_STATE;
+		pthread_join(g_async_slot.tid, NULL);
+		g_async_slot.active = 0;
+		char escaped[32768];
+		json_escape(escaped, sizeof(escaped), g_async_slot.args.out_buf, g_async_slot.args.out_len);
+		char resp[34000];
+		int n = snprintf(resp, sizeof(resp), "{\"status\":%d,\"handle\":%llu,\"output\":\"%s\"}",
+			(int)g_async_slot.args.status, (unsigned long long)g_async_slot.args.handle, escaped);
+		free(g_async_slot.buf);
+		g_async_slot.buf = NULL;
+		if (n < 0) return NSGO_NATIVEEXT_ERR_INTERNAL;
+		return write_resp(out, resp, (size_t)n);
+	}
+#endif
 	int run_bg = (method->len == 7 && memcmp(method->ptr, "call_bg", 7) == 0);
 	int run_fg = (method->len == 4 && memcmp(method->ptr, "call", 4) == 0);
 	if (!run_fg && !run_bg) return NSGO_NATIVEEXT_ERR_NOT_FOUND;
@@ -250,6 +295,19 @@ static nsgo_nativeext_status_t p_invoke(
 	return write_resp(out, resp, (size_t)n);
 }
 
+static nsgo_nativeext_status_t p_destroy(nsgo_nativeext_handle_t inst) {
+	(void)inst;
+#ifndef _WIN32
+	if (g_async_slot.active) {
+		pthread_join(g_async_slot.tid, NULL);
+		g_async_slot.active = 0;
+		free(g_async_slot.buf);
+		g_async_slot.buf = NULL;
+	}
+#endif
+	return NSGO_NATIVEEXT_OK;
+}
+
 NSGO_NATIVEEXT_EXPORT nsgo_nativeext_status_t nsgo_nativeext_entry_v1(
 	const nsgo_nativeext_handshake_v1 *hs,
 	nsgo_nativeext_descriptor_v1 *out
@@ -264,6 +322,7 @@ NSGO_NATIVEEXT_EXPORT nsgo_nativeext_status_t nsgo_nativeext_entry_v1(
 	out->name = sb("` + name + `");
 	out->version = sb("` + version + `");
 	out->initialize = p_init;
+	out->destroy = p_destroy;
 	out->invoke = p_invoke;
 	return NSGO_NATIVEEXT_OK;
 }
@@ -578,12 +637,32 @@ func TestWorkbenchPluginSecretsServicePermissionsAndIsolation(t *testing.T) {
 		t.Fatalf("plugin B db-pass affected by plugin A delete: %+v", gotB)
 	}
 
-	// 5. Key validation rejects empty, oversized, and control characters.
+	// 5. Key validation rejects empty, oversized, and control characters;
+	// value validation enforces maxPluginSecretValueLen (2048 bytes).
 	for _, badKey := range []string{"", "bad\x00key", "bad\nkey", "bad\tkey", strings.Repeat("k", maxPluginSecretKeyLen+1)} {
 		r := invokePluginHostService(t, app, extA, pluginapi.ServiceSecrets, pluginapi.MethodSecretsSet, pluginapi.SecretsSetRequest{Key: badKey, Value: "v"}, true)
 		if r.Status != int(nativeext.StatusInvalidArg) {
 			t.Fatalf("set bad key %q status = %d, want StatusInvalidArg (%d)", badKey, r.Status, nativeext.StatusInvalidArg)
 		}
+	}
+	maxVal := strings.Repeat("x", maxPluginSecretValueLen)
+	if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSecrets, pluginapi.MethodSecretsSet, pluginapi.SecretsSetRequest{Key: "bounded", Value: maxVal}, true); r.Status != int(nativeext.StatusOK) {
+		t.Fatalf("set max-length (%dB) secret status = %d, want OK", maxPluginSecretValueLen, r.Status)
+	}
+	if gotMax := readVal(extA, "bounded"); !gotMax.Found || gotMax.Value != maxVal {
+		t.Fatalf("read max-length secret len=%d found=%v, want len=%d", len(gotMax.Value), gotMax.Found, len(maxVal))
+	}
+	tooLongVal := strings.Repeat("y", maxPluginSecretValueLen+1)
+	if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSecrets, pluginapi.MethodSecretsSet, pluginapi.SecretsSetRequest{Key: "bounded", Value: tooLongVal}, true); r.Status != int(nativeext.StatusInvalidArg) {
+		t.Fatalf("set oversized (%dB) secret status = %d, want StatusInvalidArg (%d)", len(tooLongVal), r.Status, nativeext.StatusInvalidArg)
+	}
+	// Existing value must remain untouched after rejected oversized write.
+	if gotMax := readVal(extA, "bounded"); !gotMax.Found || gotMax.Value != maxVal {
+		t.Fatalf("existing secret altered after oversized write: found=%v len=%d", gotMax.Found, len(gotMax.Value))
+	}
+	// Canonical lowercased extension ID isolation check.
+	if acct, err := pluginSecretAccount("Acme.Secrets-A", "k"); err != nil || acct != "plugin:acme.secrets-a:k" {
+		t.Fatalf("pluginSecretAccount canonical = (%q, %v), want plugin:acme.secrets-a:k", acct, err)
 	}
 
 	// 6. Unavailable secret store reports Available: false and errors on get/set/delete.
@@ -976,7 +1055,7 @@ func TestWorkbenchPluginSSHServicePermissionsProfilesTunnelAndCleanup(t *testing
 		t.Fatal("tunnel local listener remained open after closeTunnel by TunnelID")
 	}
 
-	// 5. closeTunnel by Handle.
+	// 5. closeTunnel by Handle + conflicting TunnelID/Handle rejection.
 	openRes2 := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
 		pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true)
 	if openRes2.Status != int(nativeext.StatusOK) {
@@ -986,18 +1065,329 @@ func TestWorkbenchPluginSSHServicePermissionsProfilesTunnelAndCleanup(t *testing
 	if err := json.Unmarshal([]byte(openRes2.Output), &tunnel2); err != nil {
 		t.Fatalf("unmarshal openTunnel #2: %v", err)
 	}
-	verifyEchoThroughAddr(t, tunnel2.LocalAddr, "tunnel-two-by-handle")
+	openRes2b := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+		pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true)
+	if openRes2b.Status != int(nativeext.StatusOK) {
+		t.Fatalf("openTunnel #2b status = %d", openRes2b.Status)
+	}
+	var tunnel2b pluginapi.SSHOpenTunnelResponse
+	if err := json.Unmarshal([]byte(openRes2b.Output), &tunnel2b); err != nil {
+		t.Fatalf("unmarshal openTunnel #2b: %v", err)
+	}
+	// Conflicting TunnelID (from tunnel2) + Handle (from tunnel2b) must fail with StatusNotFound
+	// and leave BOTH tunnels open.
+	if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel,
+		pluginapi.SSHCloseTunnelRequest{TunnelID: tunnel2.TunnelID, Handle: tunnel2b.Handle}, true); r.Status != int(nativeext.StatusNotFound) {
+		t.Fatalf("conflicting closeTunnel(id2, handle2b) status = %d, want StatusNotFound (%d)", r.Status, nativeext.StatusNotFound)
+	}
+	verifyEchoThroughAddr(t, tunnel2.LocalAddr, "tunnel-two-still-alive")
+	verifyEchoThroughAddr(t, tunnel2b.LocalAddr, "tunnel-twob-still-alive")
 	if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel,
 		pluginapi.SSHCloseTunnelRequest{Handle: tunnel2.Handle}, true); r.Status != int(nativeext.StatusOK) {
 		t.Fatalf("closeTunnel by Handle status = %d, want OK", r.Status)
 	}
+	if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel,
+		pluginapi.SSHCloseTunnelRequest{TunnelID: tunnel2b.TunnelID, Handle: tunnel2b.Handle}, true); r.Status != int(nativeext.StatusOK) {
+		t.Fatalf("closeTunnel by matching TunnelID+Handle status = %d, want OK", r.Status)
+	}
 	if got := w.plugins.secretsSSH.activeTunnelCount(); got != 0 {
 		t.Fatalf("activeTunnelCount after close by Handle = %d, want 0", got)
+	}
+	if pSlots, gSlots := w.plugins.secretsSSH.reservedSlotCounts("acme.ssh-a"); pSlots != 0 || gSlots != 0 {
+		t.Fatalf("reserved slots after close = (%d, %d), want (0, 0)", pSlots, gSlots)
 	}
 	if probe, err := net.DialTimeout("tcp", tunnel2.LocalAddr, 200*time.Millisecond); err == nil {
 		_ = probe.Close()
 		t.Fatal("tunnel local listener remained open after closeTunnel by Handle")
 	}
+
+	// 5b. Per-plugin (16) and global quota enforcement + slot recovery on close.
+	t.Run("Quotas", func(t *testing.T) {
+		opened := make([]pluginapi.SSHOpenTunnelResponse, 0, maxPluginSSHTunnelsPerPlugin)
+		for i := range maxPluginSSHTunnelsPerPlugin {
+			r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+				pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true)
+			if r.Status != int(nativeext.StatusOK) {
+				t.Fatalf("openTunnel quota #%d status = %d, want OK", i+1, r.Status)
+			}
+			var tr pluginapi.SSHOpenTunnelResponse
+			if err := json.Unmarshal([]byte(r.Output), &tr); err != nil {
+				t.Fatal(err)
+			}
+			opened = append(opened, tr)
+		}
+		// 17th tunnel for plugin A must fail with StatusBusy.
+		if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+			pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true); r.Status != int(nativeext.StatusBusy) {
+			t.Fatalf("17th openTunnel status = %d, want StatusBusy (%d)", r.Status, nativeext.StatusBusy)
+		}
+		// Closing one tunnel frees a slot immediately.
+		if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel,
+			pluginapi.SSHCloseTunnelRequest{TunnelID: opened[0].TunnelID}, true); r.Status != int(nativeext.StatusOK) {
+			t.Fatalf("closeTunnel to free quota status = %d", r.Status)
+		}
+		rRepl := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+			pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true)
+		if rRepl.Status != int(nativeext.StatusOK) {
+			t.Fatalf("replacement openTunnel after close status = %d, want OK", rRepl.Status)
+		}
+		var repl pluginapi.SSHOpenTunnelResponse
+		if err := json.Unmarshal([]byte(rRepl.Output), &repl); err != nil {
+			t.Fatal(err)
+		}
+		opened[0] = repl
+		for _, tr := range opened {
+			if r := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel,
+				pluginapi.SSHCloseTunnelRequest{TunnelID: tr.TunnelID}, true); r.Status != int(nativeext.StatusOK) {
+				t.Fatalf("cleanup closeTunnel(%s) status = %d", tr.TunnelID, r.Status)
+			}
+		}
+		if pSlots, gSlots := w.plugins.secretsSSH.reservedSlotCounts("acme.ssh-a"); pSlots != 0 || gSlots != 0 {
+			t.Fatalf("slots after per-plugin quota test = (%d, %d), want (0, 0)", pSlots, gSlots)
+		}
+
+		// Verify global quota across two plugins.
+		w.plugins.secretsSSH.mu.Lock()
+		prevMaxGlobal := w.plugins.secretsSSH.maxGlobal
+		w.plugins.secretsSSH.maxGlobal = 2
+		w.plugins.secretsSSH.mu.Unlock()
+		defer func() {
+			w.plugins.secretsSSH.mu.Lock()
+			w.plugins.secretsSSH.maxGlobal = prevMaxGlobal
+			w.plugins.secretsSSH.mu.Unlock()
+		}()
+
+		rA := invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+			pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true)
+		rB := invokePluginHostService(t, app, extB, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+			pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true)
+		if rA.Status != int(nativeext.StatusOK) || rB.Status != int(nativeext.StatusOK) {
+			t.Fatalf("global quota initial opens = (%d, %d), want (OK, OK)", rA.Status, rB.Status)
+		}
+		if rOver := invokePluginHostService(t, app, extB, pluginapi.ServiceSSH, pluginapi.MethodSSHOpenTunnel,
+			pluginapi.SSHOpenTunnelRequest{ProfileID: pwProfile.ID, RemoteHost: "127.0.0.1", RemotePort: echoPort}, true); rOver.Status != int(nativeext.StatusBusy) {
+			t.Fatalf("over global quota status = %d, want StatusBusy (%d)", rOver.Status, nativeext.StatusBusy)
+		}
+		var tA, tB pluginapi.SSHOpenTunnelResponse
+		_ = json.Unmarshal([]byte(rA.Output), &tA)
+		_ = json.Unmarshal([]byte(rB.Output), &tB)
+		_ = invokePluginHostService(t, app, extA, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel, pluginapi.SSHCloseTunnelRequest{TunnelID: tA.TunnelID}, true)
+		_ = invokePluginHostService(t, app, extB, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel, pluginapi.SSHCloseTunnelRequest{TunnelID: tB.TunnelID}, true)
+		if _, gSlots := w.plugins.secretsSSH.reservedSlotCounts("acme.ssh-a"); gSlots != 0 {
+			t.Fatalf("global slots after global quota test = %d, want 0", gSlots)
+		}
+	})
+
+	// 5c. P0-1 regression: early release between BindHandle and registerTunnel,
+	// WaitGroup start/Close race, and cross-dialSSH Disable/Revoke bypass.
+	t.Run("EarlyReleaseAndCrossDialDisableRevoke", func(t *testing.T) {
+		// (a) Early release before registerTunnel must never leak tunnel/listener/slot
+		// or panic on WaitGroup under -race.
+		st := newPluginSecretsSSHState(context.Background(), core.Secrets{})
+		if err := st.reserveTunnelSlot("acme.early"); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		earlyAddr := ln.Addr().String()
+		tun := newPluginSSHTunnel(context.Background(), "ssh-tunnel-early", "acme.early", "127.0.0.1:1", ln, nil, func() {
+			st.releaseTunnelSlot("acme.early")
+		})
+		if !tun.start() {
+			t.Fatal("expected tunnel.start() = true")
+		}
+		// Simulate BindHandle onRelease firing BEFORE registerTunnel runs.
+		st.unregisterAndCloseTunnel(tun)
+		if err := st.registerTunnel(tun, nativeext.Handle(99), func() bool { return true }); !errors.Is(err, nativeext.ErrCancelled) {
+			t.Fatalf("registerTunnel after early release = %v, want ErrCancelled", err)
+		}
+		if st.activeTunnelCount() != 0 {
+			t.Fatalf("activeTunnelCount after early release = %d, want 0", st.activeTunnelCount())
+		}
+		if pSlots, gSlots := st.reservedSlotCounts("acme.early"); pSlots != 0 || gSlots != 0 {
+			t.Fatalf("slots after early release = (%d, %d), want (0, 0)", pSlots, gSlots)
+		}
+		if probe, dialErr := net.DialTimeout("tcp", earlyAddr, 200*time.Millisecond); dialErr == nil {
+			_ = probe.Close()
+			t.Fatal("early-released tunnel listener remained open")
+		}
+
+		// (b) Cross-dialSSH Disable and ApplyRevocations bypass checks on Unix pthread.
+		if runtime.GOOS != "windows" {
+			runCrossDialGate := func(actionName string, trigger func()) {
+				dialEntered := make(chan struct{})
+				dialRelease := make(chan struct{})
+				w.plugins.secretsSSH.mu.Lock()
+				origDial := w.plugins.secretsSSH.dialFunc
+				w.plugins.secretsSSH.dialFunc = func(ctx context.Context, cfg workspace.SSHConfiguration, secret string) (*workspace.SSHConnection, error) {
+					close(dialEntered)
+					<-dialRelease
+					return origDial(ctx, cfg, secret)
+				}
+				w.plugins.secretsSSH.mu.Unlock()
+				defer func() {
+					w.plugins.secretsSSH.mu.Lock()
+					w.plugins.secretsSSH.dialFunc = origDial
+					w.plugins.secretsSSH.mu.Unlock()
+				}()
+
+				payloadBytes, _ := json.Marshal(pluginapi.SSHOpenTunnelRequest{
+					ProfileID:  pwProfile.ID,
+					RemoteHost: "127.0.0.1",
+					RemotePort: echoPort,
+				})
+				wire := []byte(pluginapi.ServiceSSH + "\n" + pluginapi.MethodSSHOpenTunnel + "\n" + string(payloadBytes))
+
+				var startErr error
+				var started atomic.Bool
+				app.Post(func() {
+					defer started.Store(true)
+					_, startErr = extB.Invoke("call_bg_start", wire)
+				})
+				app.WaitUntil(uiWait, started.Load)
+				if startErr != nil {
+					t.Fatalf("%s call_bg_start: %v", actionName, startErr)
+				}
+
+				select {
+				case <-dialEntered:
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%s timed out waiting for dialSSH entry", actionName)
+				}
+
+				// Disable or revoke plugin B while openTunnel is mid-dialSSH.
+				var actDone atomic.Bool
+				app.Post(func() {
+					defer actDone.Store(true)
+					trigger()
+				})
+				app.WaitUntil(uiWait, actDone.Load)
+
+				// Let dialSSH finish with a live SSH connection; host must reject & clean up.
+				close(dialRelease)
+
+				// Re-activate only AFTER waiting? Wait: extB is deactivated so extB.Invoke
+				// would reject StateDeactivated! Instead, poll reserved slots and active
+				// tunnel count until the in-flight openTunnel finishes and releases its slot,
+				// then re-enable (if Disable) to read call_bg_wait result.
+				app.WaitUntil(5*time.Second, func() bool {
+					pSlots, gSlots := w.plugins.secretsSSH.reservedSlotCounts("acme.ssh-b")
+					return pSlots == 0 && gSlots == 0 && w.plugins.secretsSSH.activeTunnelCount() == 0
+				})
+				if actionName == "Disable" {
+					var reenableErr error
+					var reenabled atomic.Bool
+					app.Post(func() {
+						defer reenabled.Store(true)
+						reenableErr = w.plugins.manager.Enable(context.Background(), "acme.ssh-b")
+					})
+					app.WaitUntil(uiWait, reenabled.Load)
+					if reenableErr != nil {
+						t.Fatalf("re-enable acme.ssh-b: %v", reenableErr)
+					}
+					var raw []byte
+					var waitErr error
+					var waited atomic.Bool
+					app.Post(func() {
+						defer waited.Store(true)
+						raw, waitErr = extB.Invoke("call_bg_wait", nil)
+					})
+					app.WaitUntil(uiWait, waited.Load)
+					if waitErr != nil {
+						t.Fatalf("call_bg_wait after Disable: %v", waitErr)
+					}
+					var res secretsSSHCallResult
+					if err := json.Unmarshal(raw, &res); err != nil {
+						t.Fatalf("unmarshal call_bg_wait: %v", err)
+					}
+					if res.Status != int(nativeext.StatusCapability) {
+						t.Fatalf("cross-dial Disable openTunnel status = %d, want StatusCapability (%d)",
+							res.Status, nativeext.StatusCapability)
+					}
+				}
+			}
+
+			runCrossDialGate("Disable", func() {
+				if err := w.plugins.manager.Disable("acme.ssh-b"); err != nil {
+					t.Errorf("Disable(acme.ssh-b): %v", err)
+				}
+			})
+
+			// (c) Concurrent openTunnel + closeTunnel + Disable/Enable -race stress.
+			for iter := range 6 {
+				payloadBytes, _ := json.Marshal(pluginapi.SSHOpenTunnelRequest{
+					ProfileID:  pwProfile.ID,
+					RemoteHost: "127.0.0.1",
+					RemotePort: echoPort,
+				})
+				wire := []byte(pluginapi.ServiceSSH + "\n" + pluginapi.MethodSSHOpenTunnel + "\n" + string(payloadBytes))
+				var startErr error
+				var started atomic.Bool
+				app.Post(func() {
+					defer started.Store(true)
+					_, startErr = extB.Invoke("call_bg_start", wire)
+				})
+				app.WaitUntil(uiWait, started.Load)
+				if startErr != nil {
+					t.Fatalf("stress iter %d call_bg_start: %v", iter, startErr)
+				}
+				if iter%2 == 0 {
+					// Race Disable while openTunnel is in flight.
+					var disDone atomic.Bool
+					app.Post(func() {
+						defer disDone.Store(true)
+						_ = w.plugins.manager.Disable("acme.ssh-b")
+					})
+					app.WaitUntil(uiWait, disDone.Load)
+					app.WaitUntil(5*time.Second, func() bool {
+						pSlots, _ := w.plugins.secretsSSH.reservedSlotCounts("acme.ssh-b")
+						return pSlots == 0 && w.plugins.secretsSSH.activeTunnelCount() == 0
+					})
+					var enDone atomic.Bool
+					app.Post(func() {
+						defer enDone.Store(true)
+						_ = w.plugins.manager.Enable(context.Background(), "acme.ssh-b")
+					})
+					app.WaitUntil(uiWait, enDone.Load)
+					var waitDone atomic.Bool
+					app.Post(func() {
+						defer waitDone.Store(true)
+						_, _ = extB.Invoke("call_bg_wait", nil)
+					})
+					app.WaitUntil(uiWait, waitDone.Load)
+				} else {
+					// Wait for openTunnel, then closeTunnel immediately.
+					var raw []byte
+					var waitDone atomic.Bool
+					app.Post(func() {
+						defer waitDone.Store(true)
+						raw, _ = extB.Invoke("call_bg_wait", nil)
+					})
+					app.WaitUntil(uiWait, waitDone.Load)
+					var callRes secretsSSHCallResult
+					if err := json.Unmarshal(raw, &callRes); err == nil && callRes.Status == int(nativeext.StatusOK) {
+						var opened pluginapi.SSHOpenTunnelResponse
+						if err := json.Unmarshal([]byte(callRes.Output), &opened); err == nil && opened.TunnelID != "" {
+							_ = invokePluginHostService(t, app, extB, pluginapi.ServiceSSH, pluginapi.MethodSSHCloseTunnel,
+								pluginapi.SSHCloseTunnelRequest{TunnelID: opened.TunnelID}, true)
+						}
+					}
+				}
+			}
+			if pSlots, gSlots := w.plugins.secretsSSH.reservedSlotCounts("acme.ssh-b"); pSlots != 0 || gSlots != 0 || w.plugins.secretsSSH.activeTunnelCount() != 0 {
+				t.Fatalf("leaked tunnels/slots after stress: pSlots=%d gSlots=%d active=%d",
+					pSlots, gSlots, w.plugins.secretsSSH.activeTunnelCount())
+			}
+
+			runCrossDialGate("ApplyRevocations", func() {
+				w.plugins.manager.ApplyRevocations(plugins.RegistryRevocations{
+					PluginIDs: []string{"acme.ssh-b"},
+				})
+			})
+		}
+	})
 
 	// 6. Automatic cleanup on plugin deactivation with zero goroutine leaks.
 	// Allow any prior server-side goroutines to settle before recording baseline.

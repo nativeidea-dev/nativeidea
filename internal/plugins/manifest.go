@@ -338,7 +338,8 @@ func (m *PluginManifest) HasPermission(permission string) bool {
 // SanitizePluginDirID strictly validates pluginID for use as a single
 // host-provisioned directory segment under plugin-data/ and plugin-cache/.
 // It rejects empty IDs, whitespace, path separators, drive/colon characters,
-// parent-directory traversal (".."), leading/trailing dots, and control chars.
+// parent-directory traversal (".."), leading/trailing dots or dashes, Windows
+// reserved device names (including dotted forms like "con.demo"), and control chars.
 func SanitizePluginDirID(pluginID string) (string, error) {
 	if pluginID == "" || strings.TrimSpace(pluginID) != pluginID {
 		return "", fmt.Errorf("%w: empty or whitespace-padded plugin id %q", ErrInvalidPluginManifest, pluginID)
@@ -352,7 +353,8 @@ func SanitizePluginDirID(pluginID string) (string, error) {
 	if strings.ContainsAny(pluginID, `/\:`+"\x00") {
 		return "", fmt.Errorf("%w: unsafe path characters in plugin id %q", ErrInvalidPluginManifest, pluginID)
 	}
-	if pluginID[0] == '.' || pluginID[0] == '-' || pluginID[len(pluginID)-1] == '.' {
+	first, last := pluginID[0], pluginID[len(pluginID)-1]
+	if first == '.' || first == '-' || last == '.' || last == '-' {
 		return "", fmt.Errorf("%w: invalid plugin id boundary characters in %q", ErrInvalidPluginManifest, pluginID)
 	}
 	for i := 0; i < len(pluginID); i++ {
@@ -364,10 +366,25 @@ func SanitizePluginDirID(pluginID string) (string, error) {
 		}
 	}
 	seg := strings.ToLower(pluginID)
+	if isWindowsReservedDeviceName(seg) {
+		return "", fmt.Errorf("%w: reserved device name in plugin id %q", ErrInvalidPluginManifest, pluginID)
+	}
 	if filepath.Base(seg) != seg || seg == "." || seg == ".." {
 		return "", fmt.Errorf("%w: unsafe plugin id %q", ErrInvalidPluginManifest, pluginID)
 	}
 	return seg, nil
+}
+
+func isWindowsReservedDeviceName(lowerName string) bool {
+	stem, _, _ := strings.Cut(lowerName, ".")
+	switch stem {
+	case "con", "prn", "aux", "nul",
+		"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+		"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
+		return true
+	default:
+		return false
+	}
 }
 
 func containsControlChar(s string) bool {

@@ -339,8 +339,8 @@ func (m *Manager) EnsurePluginDirs(pluginID string) (dataDir string, cacheDir st
 	return dataDir, cacheDir, nil
 }
 
-// HasPermission reports whether pluginID is a known, enabled, non-revoked
-// plugin whose manifest declares permission.
+// HasPermission reports whether pluginID is a known, enabled, non-revoked,
+// trusted plugin whose manifest declares permission.
 func (m *Manager) HasPermission(pluginID, permission string) bool {
 	if m == nil {
 		return false
@@ -360,9 +360,21 @@ func (m *Manager) HasPermission(pluginID, permission string) bool {
 		m.mu.RUnlock()
 		return false
 	}
+	if mp.state.Source == SourceProject && !m.projectTrust {
+		m.mu.RUnlock()
+		return false
+	}
+	ext := mp.ext
+	wasActive := mp.active
 	has := mp.dual.Plugin.HasPermission(perm)
 	m.mu.RUnlock()
-	return has
+	if !has {
+		return false
+	}
+	if wasActive && ext != nil && ext.Status().State != nativeext.StateActive {
+		return false
+	}
+	return true
 }
 
 func resolvePluginScopedDir(baseDir, sanitizedID string) (string, error) {
@@ -382,28 +394,33 @@ func ensurePluginScopedDir(baseDir, sanitizedID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(absBase, 0o700); err != nil {
+	appRoot := filepath.Dir(absBase)
+	if appRoot == absBase {
+		return "", fmt.Errorf("%w: invalid plugin base directory %q", ErrInvalidPluginManifest, absBase)
+	}
+	if err := os.MkdirAll(appRoot, 0o700); err != nil {
 		return "", err
 	}
-	target := filepath.Join(absBase, sanitizedID)
-	if !pathStrictlyWithinDir(absBase, target) {
-		return "", fmt.Errorf("%w: plugin directory %q escapes root", ErrInvalidPluginManifest, sanitizedID)
-	}
-	if info, statErr := os.Lstat(target); statErr == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return "", fmt.Errorf("%w: plugin directory %q must be a regular directory", ErrInvalidPluginManifest, sanitizedID)
-		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return "", statErr
-	}
-	if err := os.MkdirAll(target, 0o700); err != nil {
+	if err := ensureRegularDir0700(absBase, "plugin base directory"); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(target, 0o700); err != nil {
+	realAppRoot, err := filepath.EvalSymlinks(appRoot)
+	if err != nil {
 		return "", err
 	}
 	realBase, err := filepath.EvalSymlinks(absBase)
 	if err != nil {
+		return "", err
+	}
+	if !pathStrictlyWithinDir(realAppRoot, realBase) {
+		return "", fmt.Errorf("%w: plugin base directory %q escapes app directory via symlink", ErrInvalidPluginManifest, absBase)
+	}
+
+	target := filepath.Join(absBase, sanitizedID)
+	if !pathStrictlyWithinDir(absBase, target) {
+		return "", fmt.Errorf("%w: plugin directory %q escapes root", ErrInvalidPluginManifest, sanitizedID)
+	}
+	if err := ensureRegularDir0700(target, fmt.Sprintf("plugin directory %q", sanitizedID)); err != nil {
 		return "", err
 	}
 	realTarget, err := filepath.EvalSymlinks(target)
@@ -414,6 +431,37 @@ func ensurePluginScopedDir(baseDir, sanitizedID string) (string, error) {
 		return "", fmt.Errorf("%w: plugin directory %q escapes root via symlink", ErrInvalidPluginManifest, sanitizedID)
 	}
 	return target, nil
+}
+
+// ensureRegularDir0700 creates dir via os.Mkdir (never following symlinks),
+// verifies via os.Lstat that an existing path is a regular directory rather
+// than a symlink, and re-verifies via os.Lstat before tightening permissions
+// to 0700.
+func ensureRegularDir0700(dir, label string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, statErr := os.Lstat(dir)
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("%w: %s must be a regular directory", ErrInvalidPluginManifest, label)
+		}
+	}
+	// Re-check via Lstat immediately before Chmod to avoid following a swapped symlink.
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: %s must be a regular directory", ErrInvalidPluginManifest, label)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	return nil
 }
 
 // RestartRequired reports whether any resident plugin upgrade/removal requires an IDE restart.
