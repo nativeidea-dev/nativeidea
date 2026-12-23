@@ -55,6 +55,7 @@ type GitCommitReview struct {
 	CodeText    map[string]string
 	CodeError   error
 	TestFailure string
+	TestStopped bool
 	Revision    string
 	snapshot    [sha256.Size]byte
 	project     *project

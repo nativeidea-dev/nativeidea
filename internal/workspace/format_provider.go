@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -463,13 +464,16 @@ func RunRuffFixOnlyCLI(ctx context.Context, exePath string, req FormatRequest) (
 	if strings.TrimSpace(exePath) == "" {
 		return FormatResult{}, errors.New("ruff executable path is empty")
 	}
+	if strings.ContainsRune(req.FilePath, 0) || strings.ContainsRune(req.Options.ConfigPath, 0) {
+		return FormatResult{}, fs.ErrInvalid
+	}
 	filename := req.FilePath
 	if filename == "" {
 		filename = "stdin.py"
 	}
-	args := []string{"check", "--fix-only", "--exit-zero", "--stdin-filename", filename}
+	args := []string{"check", "--fix-only", "--exit-zero", "--stdin-filename=" + filename}
 	if cfg := strings.TrimSpace(req.Options.ConfigPath); cfg != "" {
-		args = append(args, "--config", cfg)
+		args = append(args, "--config="+cfg)
 	}
 	args = append(args, "-")
 	out, err := runFormatProviderCommand(ctx, exePath, args, req.ProjectRoot, req.Text)

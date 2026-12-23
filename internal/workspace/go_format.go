@@ -25,8 +25,9 @@ func FormatGoSource(source string, strict bool) (string, error) {
 	return string(formatted), err
 }
 
-// OptimizeGoImports conservatively removes unreferenced imports and sorts
-// import declarations into standard-library and third-party groups.
+// OptimizeGoImports conservatively removes unreferenced standard-library and
+// explicitly aliased imports, and sorts uncommented import groups in place
+// without disturbing blank-line grouping or comments.
 func OptimizeGoImports(source string) (string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "", source, parser.ParseComments)
@@ -63,15 +64,27 @@ func OptimizeGoImports(source string) (string, error) {
 			decls = append(decls, decl)
 			continue
 		}
-		var kept []ast.Spec
-		for _, spec := range gen.Specs {
+		type groupedSpec struct {
+			spec  ast.Spec
+			group int
+		}
+		var kept []groupedSpec
+		group := 0
+		for i, spec := range gen.Specs {
+			if i > 0 {
+				prevLine := fset.Position(gen.Specs[i-1].End()).Line
+				curLine := fset.Position(spec.Pos()).Line
+				if curLine-prevLine > 1 {
+					group++
+				}
+			}
 			imp, ok := spec.(*ast.ImportSpec)
 			if !ok {
-				kept = append(kept, spec)
+				kept = append(kept, groupedSpec{spec: spec, group: group})
 				continue
 			}
 			if goImportUsed(imp, used) {
-				kept = append(kept, imp)
+				kept = append(kept, groupedSpec{spec: imp, group: group})
 			} else {
 				changed = true
 			}
@@ -80,15 +93,29 @@ func OptimizeGoImports(source string) (string, error) {
 			changed = true
 			continue
 		}
-		if len(kept) > 1 {
-			sorted := slices.Clone(kept)
-			slices.SortStableFunc(sorted, compareGoImportSpecs)
-			if !slices.Equal(sorted, kept) {
-				kept = sorted
-				changed = true
+		specs := make([]ast.Spec, len(kept))
+		for i, item := range kept {
+			specs[i] = item.spec
+		}
+		if len(kept) > 1 && !genDeclHasInteriorComments(fset, file, gen) {
+			groupStart := 0
+			for i := 1; i <= len(kept); i++ {
+				if i < len(kept) && kept[i].group == kept[i-1].group {
+					continue
+				}
+				sub := specs[groupStart:i]
+				if len(sub) > 1 {
+					sorted := slices.Clone(sub)
+					slices.SortStableFunc(sorted, compareGoImportSpecs)
+					if !slices.Equal(sorted, sub) {
+						copy(sub, sorted)
+						changed = true
+					}
+				}
+				groupStart = i
 			}
 		}
-		gen.Specs = kept
+		gen.Specs = specs
 		if len(kept) == 1 && !gen.Lparen.IsValid() {
 			gen.Rparen = token.NoPos
 		}
@@ -105,6 +132,21 @@ func OptimizeGoImports(source string) (string, error) {
 	return buf.String(), nil
 }
 
+func genDeclHasInteriorComments(fset *token.FileSet, file *ast.File, gen *ast.GenDecl) bool {
+	for _, spec := range gen.Specs {
+		if imp, ok := spec.(*ast.ImportSpec); ok && (imp.Doc != nil || imp.Comment != nil) {
+			return true
+		}
+	}
+	start, end := gen.Pos(), gen.End()
+	for _, cg := range file.Comments {
+		if cg.Pos() >= start && cg.End() <= end {
+			return true
+		}
+	}
+	return false
+}
+
 func goImportUsed(spec *ast.ImportSpec, used map[string]bool) bool {
 	if spec.Name != nil {
 		if spec.Name.Name == "_" || spec.Name.Name == "." {
@@ -113,39 +155,16 @@ func goImportUsed(spec *ast.ImportSpec, used map[string]bool) bool {
 		return used[spec.Name.Name]
 	}
 	importPath, err := strconv.Unquote(spec.Path.Value)
-	if err != nil || importPath == "" {
+	if err != nil || importPath == "" || importPath == "C" {
 		return true
 	}
-	if importPath == "C" {
+	// Third-party packages frequently declare a package name that differs from
+	// their directory path; leave unaliased non-stdlib imports to gopls.
+	if !isStdlibGoImport(importPath) {
 		return true
 	}
 	base := path.Base(importPath)
-	if isGoMajorVersionSegment(base) {
-		base = path.Base(path.Dir(importPath))
-	}
-	if dot := strings.IndexByte(base, '.'); dot > 0 {
-		base = base[:dot]
-	}
-	if strings.ContainsAny(base, "-+") {
-		// External packages with hyphens often declare a different package name.
-		if _, after, ok := strings.Cut(base, "-"); ok && used[after] {
-			return true
-		}
-		return true
-	}
 	return used[base]
-}
-
-func isGoMajorVersionSegment(seg string) bool {
-	if len(seg) < 2 || seg[0] != 'v' {
-		return false
-	}
-	for i := 1; i < len(seg); i++ {
-		if seg[i] < '0' || seg[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func compareGoImportSpecs(a, b ast.Spec) int {

@@ -24,26 +24,37 @@ func (w *workbench) commitOptionsView(cx *core.Scope, tree *projectTree, open, f
 		focusAuthor = core.NewSignal(cx, false)
 	}
 	var authorRef, focusGuardRef core.Ref
+	focusGuardActive := core.NewSignal(cx, false)
 	return base.Popover{TestID: "commit.options", LabelFunc: tr.GitCommitOptions, Tooltip: core.Text{ContentFunc: tr.GitCommitOptions},
 		Open: open.Get,
 		OnPress: func() bool {
 			focusAuthor.Set(false)
+			focusGuardActive.Set(true)
 			return true
 		},
 		OnOpenChange: func(value bool, _ base.Reason) {
 			if !value {
 				focusAuthor.Set(false)
+				focusGuardActive.Set(false)
+			} else if !focusAuthor.Get() {
+				focusGuardActive.Set(true)
 			}
 			open.Set(value)
 		},
 		OnOpen: func() {
 			if focusAuthor.Get() {
+				focusGuardActive.Set(false)
 				authorRef.Focus()
 				if current := tree.git.commitAuthor.Get(); current != "" {
 					authorRef.SetSelection(0, workspace.UTF16Len(current))
 				}
 			} else {
-				focusGuardRef.Focus()
+				focusGuardActive.Set(true)
+				cx.Post(func() {
+					if open.Get() && !focusAuthor.Get() && focusGuardActive.Get() {
+						focusGuardRef.Focus()
+					}
+				})
 			}
 		},
 		Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 6,
@@ -59,7 +70,7 @@ func (w *workbench) commitOptionsView(cx *core.Scope, tree *projectTree, open, f
 		},
 		Children: []core.Node{
 			core.Scroll{Style: fill, Children: []core.Node{
-				w.commitOptionsBody(cx, tree, &authorRef, &focusGuardRef, func() { open.Set(false) }),
+				w.commitOptionsBody(cx, tree, &authorRef, &focusGuardRef, focusGuardActive, func() { open.Set(false) }),
 			}},
 		},
 	}
@@ -100,7 +111,7 @@ func (w *workbench) commitTestRunConfigs(tree *projectTree) []goRunConfig {
 		if option, ok := runConfigTypeOption(cfg.TypeID); ok && option.debugOnly {
 			continue
 		}
-		if cfg.TypeID == "unity-editor" {
+		if cfg.TypeID == "unity-editor" || cfg.TypeID == "compound" || isBuildOnlyRunConfig(cfg) {
 			continue
 		}
 		if isTestRunConfig(cfg) {
@@ -124,7 +135,7 @@ func (w *workbench) resolveCommitTestConfig(tree *projectTree, id string) (goRun
 	return goRunConfig{}, false
 }
 
-func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, authorRef, focusGuardRef *core.Ref, done func()) core.Node {
+func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, authorRef, focusGuardRef *core.Ref, focusGuardActive *core.Signal[bool], done func()) core.Node {
 	tr, g := locales.For(cx), tree.git
 	check := func(key commitSetting, label func() string) base.Checkbox {
 		b := commitOptionsCheckbox(cx, "commit.options."+string(key), label, func() bool {
@@ -336,10 +347,12 @@ func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, authorR
 	}
 
 	var focusGuard core.Node
-	if focusGuardRef != nil {
-		focusGuard = base.Button{
+	if focusGuardRef != nil && focusGuardActive != nil {
+		focusGuard = core.View{
 			TestID:    "commit.options.focus-guard",
 			Ref:       focusGuardRef,
+			Focusable: focusGuardActive.Get,
+			OnBlur:    func() { focusGuardActive.Set(false) },
 			LabelFunc: tr.GitCommitOptions,
 			Style:     core.Style{Width: core.Pt(1), Height: core.Pt(0), Overflow: core.Hidden, Opacity: core.Alpha(0)},
 		}
@@ -433,7 +446,11 @@ func (w *workbench) commitCheckSummary(cx *core.Scope, tree *projectTree) core.N
 			rows = append(rows, commitCheckRow(cx, tr.GitCommitCodeFailed(), nil, nil))
 		}
 		if review.TestFailure != "" {
-			rows = append(rows, commitCheckRow(cx, tr.GitCommitTestsFailed(review.TestFailure), nil, nil))
+			msg := tr.GitCommitTestsFailed(review.TestFailure)
+			if review.TestStopped {
+				msg = tr.GitCommitTestsStopped(review.TestFailure)
+			}
+			rows = append(rows, commitCheckRow(cx, msg, nil, nil))
 		}
 		if review.HasTODOs() {
 			show := commitLink(cx, "commit.checks.review", tr.GitCommitReviewTodos, tr.GitCommitReviewTodos, func() {

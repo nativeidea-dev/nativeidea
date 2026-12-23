@@ -120,7 +120,7 @@ func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core
 			}
 			if message != "" {
 				current := w.gitCommitMessage(g, listID)
-				if strings.TrimSpace(current) != message {
+				if current == g.commitAmendBefore && strings.TrimSpace(current) != message {
 					if strings.TrimSpace(current) != "" && g.commitAmendMessage == "" {
 						w.recordCommitMessageHistory(g, current)
 					}

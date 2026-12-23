@@ -174,7 +174,7 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 				})}},
 			{MinSize: 200, Children: []core.Node{
 				core.Scroll{TestID: "commit.dialog.options-scroll", Style: fill.Merge(core.Style{Padding: core.Edges{Top: 4, Right: 16, Bottom: 12, Left: 16}}),
-					Children: []core.Node{w.commitOptionsBody(cx, tree, nil, nil, func() {})}},
+					Children: []core.Node{w.commitOptionsBody(cx, tree, nil, nil, nil, func() {})}},
 			}},
 		}}
 		pane := base.ResizablePanelGroup{Axis: base.Vertical, Style: fill, HandleLabel: tr.ResizeGitDiff(),

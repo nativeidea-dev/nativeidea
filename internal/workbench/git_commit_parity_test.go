@@ -1,14 +1,18 @@
 package workbench
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestCommitStripeBadgeHeaderToolbarAndFileRowsParity(t *testing.T) {
@@ -216,7 +220,10 @@ func TestCommitAmendHistoryFramelessAndFooterAlignment(t *testing.T) {
 	app.Press(`id:commit-changes >> role:checkbox "Include main.txt in commit"`)
 	app.Press("id:commit.amend-options")
 	chooseWorkbenchMenu(app, "Amend Last Commit — First feature commit")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:commit.amend").Props.Checked })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:commit.amend").Props.Checked &&
+			app.Find("id:commit.message").Text == "First feature commit"
+	})
 	app.Clear("id:commit.message")
 	app.Type("id:commit.message", "Amended feature commit")
 	app.Press("id:commit.apply")
@@ -1001,4 +1008,192 @@ func TestCommitRunTestsBeforeAndAfterCommit(t *testing.T) {
 	if !launched {
 		t.Fatal("postponed Run Tests configuration was not launched after commit")
 	}
+}
+
+func TestCommitBeforeCommitSafetySymlinkPartialStagingAndNoChanges(t *testing.T) {
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "go.mod", "module example.com/commitsafe\n\ngo 1.24\n")
+	writeSearchFixture(t, root, "partial.go", "package main\n\nfunc main() {}\n")
+	writeSearchFixture(t, root, "onlyws.go", "package main\n\nfunc helper() {}\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial")
+
+	// 1. Symlink pointing outside the repository must NEVER be overwritten by before-commit formatter.
+	outsideFile := filepath.Join(outsideDir, "outside.go")
+	outsideContent := "package main\nfunc   outside(){}\n"
+	if err := os.WriteFile(outsideFile, []byte(outsideContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(outsideFile, filepath.Join(root, "escape.go")); err != nil {
+			t.Fatal(err)
+		}
+		execGit(t, root, "add", "escape.go")
+	}
+
+	// 2. Partially staged (MM) file in Staging Area mode: staged content differs from working tree.
+	stagedGo := "package main\n\nfunc main() {\n\tprintln(\"staged\")\n}\n"
+	unstagedGo := "package main\n\nfunc main() {\nprintln(\"unstaged\")\n}\n"
+	writeSearchFixture(t, root, "partial.go", stagedGo)
+	execGit(t, root, "add", "partial.go")
+	writeSearchFixture(t, root, "partial.go", unstagedGo)
+
+	var wb *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(w *workbench) { wb = w })
+	app.Resize(1100, 700)
+	app.Post(func() {
+		wb.gitPreferences.Update(func(p gitPreferences) gitPreferences {
+			if p.Projects == nil {
+				p.Projects = make(map[string]gitSettingsValues)
+			}
+			vals := p.Projects[wb.project.Get().root.Path]
+			vals.StagingArea = gitPreference[bool]{Value: true, Set: true}
+			p.Projects[wb.project.Get().root.Path] = vals
+			return p
+		})
+	})
+	app.Settle()
+	app.Key("mod+k")
+	app.WaitFor("id:commit-changes >> text:partial.go >> nth=0", uiWait)
+
+	// Enable Reformat code and commit in Staging Area mode.
+	app.Press("id:commit.options")
+	app.WaitFor("id:commit.options.reformat", uiWait)
+	app.Press("id:commit.options.reformat")
+	app.Press("id:commit.options")
+	app.WaitForGone("id:commit.options.reformat", uiWait)
+
+	app.Type("id:commit.message", "Safe staged commit")
+	app.Press("id:commit.apply")
+	app.WaitFor("id:notifications.balloon >> text:Safe staged commit", uiWait)
+
+	// Symlink target outside repo must remain byte-for-byte unchanged.
+	gotOutside, err := os.ReadFile(outsideFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotOutside) != outsideContent {
+		t.Fatalf("symlink target outside repo was modified:\n%s", string(gotOutside))
+	}
+	// Partially staged file committed ONLY the staged hunk and preserved the unstaged working-tree edit.
+	if gotHead := execGit(t, root, "show", "HEAD:partial.go"); gotHead != stagedGo {
+		t.Fatalf("HEAD:partial.go = %q, want staged version %q", gotHead, stagedGo)
+	}
+	gotDisk, err := os.ReadFile(filepath.Join(root, "partial.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotDisk) != unstagedGo {
+		t.Fatalf("working tree partial.go was unexpectedly overwritten: %q", string(gotDisk))
+	}
+
+	// 3. Whitespace-only unformatted change that becomes identical to HEAD after gofmt -> readable message.
+	execGit(t, root, "checkout", "--", "partial.go")
+	writeSearchFixture(t, root, "onlyws.go", "package main\n\nfunc   helper()   {}\n")
+	execGit(t, root, "add", "onlyws.go")
+	app.Press("id:commit.refresh")
+	app.WaitFor("id:commit-changes >> text:onlyws.go", uiWait)
+	app.Clear("id:commit.message")
+	app.Type("id:commit.message", "Formatting cancels diff")
+	app.Press("id:commit.apply")
+	app.WaitFor("id:commit-error", uiWait)
+	if got := app.Find("id:commit-error").Text; got != "No changes remain to commit after before-commit checks." {
+		t.Fatalf("commit-error = %q, want readable no-changes message", got)
+	}
+}
+
+func TestCommitRunTestsCancellationMissingConfigAndFilter(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "go.mod", "module example.com/testcancel\n\ngo 1.24\n")
+	writeSearchFixture(t, root, "slow_test.go", "package testcancel\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSlow(t *testing.T) { time.Sleep(5 * time.Second) }\n")
+	writeSearchFixture(t, root, "notes.txt", "base\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial")
+	writeSearchFixture(t, root, "notes.txt", "change\n")
+
+	var wb *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(w *workbench) { wb = w })
+	app.Resize(1100, 700)
+	app.Key("mod+k")
+	app.WaitFor("id:commit-changes >> text:notes.txt", uiWait)
+
+	// 1. Run Tests checked with no configuration selected -> clear error instead of silent pass.
+	app.Press("id:commit.options")
+	app.WaitFor("id:commit.options.runTests", uiWait)
+	app.Press("id:commit.options.runTests")
+	app.Press("id:commit.options")
+	app.WaitForGone("id:commit.options.runTests", uiWait)
+	app.Type("id:commit.message", "Missing test config")
+	app.Press("id:commit.apply")
+	app.WaitFor("id:commit-error", uiWait)
+	if got := app.Find("id:commit-error").Text; got != "Choose a test run configuration or uncheck Run Tests." {
+		t.Fatalf("commit-error = %q", got)
+	}
+
+	// 2. Deleted/nonexistent configuration -> clear error.
+	app.Post(func() { wb.project.Get().git.commitTestConfig.Set("deleted-config-id") })
+	app.Settle()
+	app.Press("id:commit.apply")
+	app.WaitFor("id:commit-error", uiWait)
+	if got := app.Find("id:commit-error").Text; !strings.Contains(got, "no longer exists") {
+		t.Fatalf("commit-error for deleted config = %q", got)
+	}
+
+	// 3. Compound and build-only configs are excluded from commitTestRunConfigs and rejected by runCommitTestsBlocking.
+	var tree *projectTree
+	app.Post(func() { tree = wb.project.Get() })
+	if got, err := wb.runCommitTestsBlocking(context.Background(), tree, goRunConfig{ID: "cmp", Name: "All", TypeID: "compound"}); err != nil || got != commitTestStartFailed {
+		t.Fatalf("compound config result = (%v, %v), want (commitTestStartFailed, nil)", got, err)
+	}
+	if got, err := wb.runCommitTestsBlocking(context.Background(), tree, goRunConfig{ID: "bld", Name: "Build", Task: workspace.GoTask{Kind: workspace.GoBuild}}); err != nil || got != commitTestStartFailed {
+		t.Fatalf("build-only config result = (%v, %v), want (commitTestStartFailed, nil)", got, err)
+	}
+
+	// 4. Cancelling a running test config must return commitTestStopped, NEVER commitTestSucceeded.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	testCfg := goRunConfig{ID: "go:test", Name: "go test ./...", Task: workspace.GoTask{Kind: workspace.GoTest, Directory: ".", Package: "./..."}}
+	if got, err := wb.runCommitTestsBlocking(cancelCtx, tree, testCfg); err != nil || got != commitTestStopped {
+		t.Fatalf("cancelled test result = (%v, %v), want (commitTestStopped, nil)", got, err)
+	}
+}
+
+func TestCommitAuthorValidationAndAmendCommitterIdentity(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "file.txt", "v1\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial by Alice", "--author=Alice Example <alice@example.invalid>")
+	writeSearchFixture(t, root, "file.txt", "v2\n")
+
+	var wb *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(w *workbench) { wb = w })
+	app.Resize(1100, 700)
+	app.Key("mod+k")
+	app.WaitFor("id:commit-changes >> text:file.txt", uiWait)
+
+	// 1. Author containing newline is rejected before invoking git.
+	app.Post(func() { wb.project.Get().git.commitAuthor.Set("Alice\nInjected <a@example.invalid>") })
+	app.Settle()
+	app.Type("id:commit.message", "Bad author check")
+	app.Press("id:commit.apply")
+	app.WaitFor("id:commit-error", uiWait)
+	if got := app.Find("id:commit-error").Text; got != "Author must not contain line breaks or control characters." {
+		t.Fatalf("commit-error = %q", got)
+	}
+	app.Post(func() { wb.project.Get().git.commitAuthor.Set("") })
+	app.Settle()
+
+	// 2. Even when Amend prefills Alice as Author, missing local committer identity still opens Git Identity dialog.
+	execGit(t, root, "config", "--local", "user.name", "")
+	execGit(t, root, "config", "--local", "user.email", "")
+	app.Press("id:commit.amend")
+	app.WaitFor("id:commit.author-summary.edit >> text:Alice Example <alice@example.invalid>", uiWait)
+	app.Press("id:commit.apply")
+	app.WaitFor("id:git-identity-dialog", uiWait)
+	app.Press("id:git-identity.cancel")
+	app.WaitForGone("id:git-identity-dialog", uiWait)
 }

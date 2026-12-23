@@ -1,18 +1,16 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"maps"
-	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -22,6 +20,8 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
+
+var errCommitNoChangesAfterModify = errors.New("no changes remain after before-commit modifications")
 
 const (
 	gitRunCommitChecksID   = "vcs.runCommitChecks"
@@ -126,7 +126,7 @@ func (w *workbench) commitAttempt(tree *projectTree) gitCommitAttempt {
 				}
 			}
 		}
-		if !attempt.conflicts && attempt.indexOnly && len(attempt.files) == 0 && g.useStagingArea() && attempt.commitAllIfUnstaged {
+		if !attempt.conflicts && !g.conflicts.Get().context.InProgress() && attempt.indexOnly && len(attempt.files) == 0 && g.useStagingArea() && attempt.commitAllIfUnstaged {
 			for _, change := range attempt.status.Changes {
 				if !change.Untracked() && !gitCanceledAddition(change) {
 					attempt.files = append(attempt.files, workspace.GitCommitFile{Change: change, WorkingTree: true})
@@ -192,9 +192,23 @@ func (w *workbench) gitCommit(tree *projectTree, operation gitCommitOperation) {
 		}
 		return
 	}
+	if !workspace.ValidateGitAuthor(attempt.author) {
+		g.errorMessage.Set(tr.GitCommitAuthorInvalid())
+		return
+	}
 	if _, ok := workspace.NormalizeGitAuthorDate(attempt.authorDate, time.Local); !ok {
 		g.errorMessage.Set(tr.GitCommitAuthorDateInvalid())
 		return
+	}
+	if attempt.runTests {
+		if _, ok := w.resolveCommitTestConfig(tree, attempt.testConfigID); !ok {
+			if strings.TrimSpace(attempt.testConfigID) == "" {
+				g.errorMessage.Set(tr.GitCommitTestsSelectConfig())
+			} else {
+				g.errorMessage.Set(tr.GitCommitTestsMissingConfig())
+			}
+			return
+		}
 	}
 	previous := w.currentCommitFeedback(tree)
 	dialog := w.openDialog.Get()
@@ -211,7 +225,7 @@ func (w *workbench) gitCommit(tree *projectTree, operation gitCommitOperation) {
 			g.errorMessage.Set(tr.GitDiffChanged())
 			return
 		}
-		if operation == gitCommitChecksOnly || attempt.author != "" || tree.tools == nil {
+		if operation == gitCommitChecksOnly || tree.tools == nil {
 			w.executeGitCommit(tree, attempt, previous, operation)
 			return
 		}
@@ -368,6 +382,8 @@ func (w *workbench) gitCommitIdentityDialogView(cx *core.Scope) core.Node {
 
 type commitFileModPlan struct {
 	relPath       string
+	rootRel       string
+	repoRelPath   string
 	language      string
 	isGo          bool
 	isPython      bool
@@ -384,6 +400,24 @@ type commitFileModPlan struct {
 	allowReformat bool
 }
 
+func resolveCommitModRoot(roots []workspace.GitRoot, relPath string) (rootRel, repoRelPath string) {
+	slashPath := path.Clean(filepath.ToSlash(relPath))
+	best := ""
+	for _, r := range roots {
+		rel := path.Clean(filepath.ToSlash(strings.TrimSpace(r.Relative)))
+		if rel == "" || rel == "." {
+			continue
+		}
+		if strings.HasPrefix(slashPath, rel+"/") && len(rel) > len(best) {
+			best = rel
+		}
+	}
+	if best == "" {
+		return "", relPath
+	}
+	return best, strings.TrimPrefix(slashPath, best+"/")
+}
+
 func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt gitCommitAttempt) []commitFileModPlan {
 	if !attempt.reformat && !attempt.optimizeImports && !attempt.cleanup && !attempt.fixRuff {
 		return nil
@@ -398,6 +432,7 @@ func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt g
 	fileRules := w.fileTypes.Get()[root]
 	fctx := w.snapshotFormatExecutionContext(root, false)
 	ruffCLI := w.resolvePythonToolExecutable(root, "ruff", ruffPrefs.Source, ruffPrefs.ExecutablePath)
+	roots := tree.git.roots.Get()
 
 	plans := make([]commitFileModPlan, 0, len(attempt.files))
 	for _, file := range attempt.files {
@@ -408,6 +443,16 @@ func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt g
 		if file.Change.Worktree == 'D' || (file.Change.Index == 'D' && !file.WorkingTree) {
 			continue
 		}
+		// Never run working-tree in-place edits on partially staged (MM) files:
+		// modifying or re-staging them would corrupt or silently include unstaged hunks.
+		if attempt.indexOnly {
+			if !file.Change.Staged() || file.Change.Modified() {
+				continue
+			}
+		} else if !file.WorkingTree && file.Change.Modified() {
+			continue
+		}
+		rootRel, repoRelPath := resolveCommitModRoot(roots, relPath)
 		fileType := fileRules.Detect(relPath, "")
 		language := editorLanguage(fileType)
 		isGo := goFile(relPath) || language == "go"
@@ -420,6 +465,8 @@ func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt g
 		opts := w.buildFormatOptions(tree, relPath, language, codeStyle, ruffPrefs, blackPrefs)
 		p := commitFileModPlan{
 			relPath:       relPath,
+			rootRel:       rootRel,
+			repoRelPath:   repoRelPath,
 			language:      language,
 			isGo:          isGo,
 			isPython:      isPython,
@@ -446,25 +493,28 @@ func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt g
 	return plans
 }
 
-func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTree, plans []commitFileModPlan, attempt gitCommitAttempt) []string {
+func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTree, plans []commitFileModPlan, attempt gitCommitAttempt) ([]string, error) {
 	if len(plans) == 0 || tree == nil || tree.root == nil {
-		return nil
+		return nil, nil
 	}
 	const maxCommitModifyBytes = 2 << 20
 	var modified []string
+
+	// Keep the gopls session context alive for the entire modification batch
+	// so Start's child process stays running across Synchronize and SourceActionEdits.
+	goCtx, stopGo := context.WithCancel(ctx)
+	defer stopGo()
 	var goClient *gols.Client
 	var goClientTried bool
 	getGoClient := func(files map[string]string) *gols.Client {
 		if !goClientTried {
 			goClientTried = true
-			startCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			if c, err := gols.Start(startCtx, tree.root.Path, tree.goCache, tree.root.GoSettings(), nil); err == nil {
+			if c, err := gols.Start(goCtx, tree.root.Path, tree.goCache, tree.root.GoSettings(), nil); err == nil {
 				goClient = c
 			}
 		}
 		if goClient != nil && len(files) > 0 {
-			syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			syncCtx, cancel := context.WithTimeout(goCtx, 8*time.Second)
 			defer cancel()
 			if err := goClient.Synchronize(syncCtx, 1, files); err != nil {
 				return nil
@@ -473,21 +523,37 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 		return goClient
 	}
 
+	rootFolders := make(map[string]*workspace.Folder)
+	resolveFolder := func(rootRel string) (*workspace.Folder, error) {
+		if rootRel == "" || rootRel == "." {
+			return tree.root, nil
+		}
+		if f, ok := rootFolders[rootRel]; ok {
+			return f, nil
+		}
+		sub, err := tree.root.GitRootFolder(rootRel)
+		if err != nil {
+			return nil, err
+		}
+		rootFolders[rootRel] = sub
+		return sub, nil
+	}
+
 	for _, p := range plans {
 		if ctx.Err() != nil {
-			break
+			return modified, ctx.Err()
 		}
-		abs := filepath.Join(tree.root.Path, filepath.FromSlash(p.relPath))
-		info, err := os.Stat(abs)
-		if err != nil || info.IsDir() || info.Size() > maxCommitModifyBytes {
+		repoFolder, err := resolveFolder(p.rootRel)
+		if err != nil {
 			continue
 		}
-		rawBytes, err := os.ReadFile(abs)
-		if err != nil || bytes.IndexByte(rawBytes, 0) >= 0 || !utf8.Valid(rawBytes) {
+		// OpenDocument enforces os.Root confinement, Lstat regular-file checks
+		// (skipping symlinks, FIFOs, and directories), and UTF-8 text validation.
+		doc, err := repoFolder.OpenDocument(p.repoRelPath)
+		if err != nil || doc.Kind != workspace.TextFile || doc.ReadOnly || len(doc.Text) > maxCommitModifyBytes {
 			continue
 		}
-		crlf := bytes.Contains(rawBytes, []byte("\r\n"))
-		orig := strings.ReplaceAll(string(rawBytes), "\r\n", "\n")
+		orig := doc.Text
 		cur := orig
 
 		runPlan := func(action workspace.FormatActionKind, plan workspace.FormatPlan) {
@@ -498,8 +564,8 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 			defer cancel()
 			req := workspace.FormatRequest{
 				LanguageID:  p.language,
-				ProjectRoot: tree.root.Path,
-				FilePath:    p.relPath,
+				ProjectRoot: repoFolder.Path,
+				FilePath:    p.repoRelPath,
 				Text:        cur,
 				Action:      action,
 				Trusted:     true,
@@ -514,7 +580,7 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 			if p.isGo {
 				applied := false
 				if client := getGoClient(map[string]string{p.relPath: cur}); client != nil {
-					actCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					actCtx, cancel := context.WithTimeout(goCtx, 8*time.Second)
 					edits := client.SourceActionEdits(actCtx, p.relPath, cur, "source.organizeImports")
 					cancel()
 					if len(edits) > 0 {
@@ -537,7 +603,7 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 		if attempt.cleanup {
 			if p.isGo {
 				if client := getGoClient(map[string]string{p.relPath: cur}); client != nil {
-					actCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+					actCtx, cancel := context.WithTimeout(goCtx, 8*time.Second)
 					edits := client.SourceActionEdits(actCtx, p.relPath, cur, "source.fixAll")
 					cancel()
 					if len(edits) > 0 {
@@ -555,8 +621,8 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 			stepCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			req := workspace.FormatRequest{
 				LanguageID:  "python",
-				ProjectRoot: tree.root.Path,
-				FilePath:    p.relPath,
+				ProjectRoot: repoFolder.Path,
+				FilePath:    p.repoRelPath,
 				Text:        cur,
 				Action:      workspace.FormatActionCleanup,
 				Trusted:     true,
@@ -582,19 +648,21 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 		if cur == orig {
 			continue
 		}
-		out := cur
-		if crlf {
-			out = strings.ReplaceAll(cur, "\n", "\r\n")
-		}
-		if err := os.WriteFile(abs, []byte(out), info.Mode().Perm()); err != nil {
+		// doc.Save atomically replaces the file under os.Root while verifying
+		// inode identity, write permission (rejecting read-only files), and line endings.
+		if _, err := doc.Save(cur); err != nil {
 			continue
 		}
 		modified = append(modified, p.relPath)
 		if attempt.indexOnly && p.stagedOnly {
-			_ = tree.root.GitStage(ctx, p.change, false)
+			stageChange := p.change
+			stageChange.Path = p.repoRelPath
+			if err := repoFolder.GitStage(ctx, stageChange, false); err != nil {
+				return modified, err
+			}
 		}
 	}
-	return modified
+	return modified, nil
 }
 
 func applyWorkspaceTextEdits(text string, edits []workspace.TextEdit) (string, bool) {
@@ -661,48 +729,63 @@ func (w *workbench) reloadCleanTabsFromDisk(tree *projectTree, relPaths []string
 	}
 }
 
-func (w *workbench) runCommitTestsBlocking(ctx context.Context, tree *projectTree, cfg goRunConfig) (bool, error) {
+type commitTestResult uint8
+
+const (
+	commitTestSucceeded commitTestResult = iota
+	commitTestFailed
+	commitTestStopped
+	commitTestStartFailed
+)
+
+func (w *workbench) runCommitTestsBlocking(ctx context.Context, tree *projectTree, cfg goRunConfig) (commitTestResult, error) {
+	if cfg.TypeID == "compound" || cfg.TypeID == "unity-editor" || isBuildOnlyRunConfig(cfg) {
+		return commitTestStartFailed, nil
+	}
+	if option, ok := runConfigTypeOption(cfg.TypeID); ok && option.debugOnly {
+		return commitTestStartFailed, nil
+	}
 	sessionCh := make(chan *goExecution, 1)
 	w.cx.Post(func() {
 		if ctx.Err() != nil || w.project.Get() != tree || tree.tools == nil {
 			sessionCh <- nil
 			return
 		}
-		before := tree.executions.run.Get()
-		runCfg := cfg
+		var launched *goExecution
+		runCfg := cloneRunConfig(cfg)
 		runCfg.HideToolWindow = true
-		w.startExecution(tree, runCfg)
-		after := tree.executions.run.Get()
-		if after == nil || after == before {
-			sessionCh <- nil
-			return
+		runCfg.skipRerunConfirm = true
+		runCfg.onLaunch = func(s *goExecution) {
+			launched = s
 		}
-		sessionCh <- after
+		w.startExecution(tree, runCfg)
+		sessionCh <- launched
 	})
 	var session *goExecution
 	select {
 	case session = <-sessionCh:
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return commitTestStopped, nil
 	}
 	if session == nil {
-		return true, nil
+		if ctx.Err() != nil {
+			return commitTestStopped, nil
+		}
+		return commitTestStartFailed, nil
 	}
 	select {
 	case <-session.done:
 	case <-ctx.Done():
 		session.cancel()
-		return false, ctx.Err()
+		return commitTestStopped, nil
 	}
-	failedCh := make(chan bool, 1)
-	w.cx.Post(func() {
-		failedCh <- session.failed.Get()
-	})
-	select {
-	case failed := <-failedCh:
-		return !failed, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
+	switch executionOutcome(session.outcome.Load()) {
+	case executionOutcomeSucceeded:
+		return commitTestSucceeded, nil
+	case executionOutcomeStopped:
+		return commitTestStopped, nil
+	default:
+		return commitTestFailed, nil
 	}
 }
 
@@ -760,19 +843,27 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 		}
 		commitFiles := slices.Clone(attempt.files)
 		if len(modPlans) > 0 {
-			modifiedPaths = w.runCommitModifications(ctx, tree, modPlans, attempt)
+			var modErr error
+			modifiedPaths, modErr = w.runCommitModifications(ctx, tree, modPlans, attempt)
+			if modErr != nil {
+				return modErr
+			}
 			if len(modifiedPaths) > 0 {
 				fresh, statusErr := tree.root.GitStatus(ctx)
 				if statusErr != nil {
 					return statusErr
 				}
-				status = fresh
-				copyFresh := fresh
-				refreshedStatus = &copyFresh
 				modSet := make(map[string]bool, len(modifiedPaths))
 				for _, p := range modifiedPaths {
 					modSet[p] = true
 				}
+				// Verify that no staged entry outside modifiedPaths changed externally.
+				if fresh.Branch != status.Branch || !workspace.GitIndexSnapshotMatchesExcept(status.Index, fresh.Index, modSet) {
+					return workspace.ErrGitIndexChanged
+				}
+				status = fresh
+				copyFresh := fresh
+				refreshedStatus = &copyFresh
 				byPath := make(map[string]workspace.GitChange, len(fresh.Changes))
 				for _, ch := range fresh.Changes {
 					byPath[ch.Path] = ch
@@ -790,19 +881,22 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 					} else {
 						rebuilt = append(rebuilt, workspace.GitCommitFile{
 							Change:      ch,
-							WorkingTree: f.WorkingTree || modSet[ch.Path],
+							WorkingTree: f.WorkingTree,
 						})
 					}
 				}
 				commitFiles = rebuilt
+				if len(commitFiles) == 0 && !attempt.amend {
+					return errCommitNoChangesAfterModify
+				}
 			}
 		}
 		if runTestsBefore {
-			passed, testErr := w.runCommitTestsBlocking(ctx, tree, testCfg)
+			testOutcome, testErr := w.runCommitTestsBlocking(ctx, tree, testCfg)
 			if testErr != nil {
 				return testErr
 			}
-			if !passed {
+			if testOutcome != commitTestSucceeded {
 				checkOpts := options
 				checkOpts.CheckOnly = true
 				checkResult, checkErr := tree.root.GitCommitWithChecks(ctx, status, commitFiles, attempt.message, attempt.indexOnly, checkOpts)
@@ -813,6 +907,7 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 					checkResult.Review = &workspace.GitCommitReview{}
 				}
 				checkResult.Review.TestFailure = testCfg.Name
+				checkResult.Review.TestStopped = testOutcome == commitTestStopped
 				result = checkResult
 				return nil
 			}
@@ -833,7 +928,9 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 				w.checkCommittedChanges(tree, result.Revision, options)
 			}
 			if hasTestCfg && options.AfterCommit {
-				w.startExecution(tree, testCfg)
+				runCfg := cloneRunConfig(testCfg)
+				runCfg.skipRerunConfirm = true
+				w.startExecution(tree, runCfg)
 			}
 			if err == nil && operation == gitCommitAndPush {
 				w.pushAfterCommit(tree, result.Revision)
@@ -847,7 +944,12 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 			if options.Accepted != nil && attempt.matches(w.commitAttempt(tree)) {
 				g.commitFeedback.Set(previous)
 			}
-			w.notify(tree, icons.Error, locales.For(w.cx).GitCommitFailedTitle(), w.gitError(err))
+			msg := w.gitError(err)
+			if errors.Is(err, errCommitNoChangesAfterModify) {
+				msg = locales.For(w.cx).GitCommitNoChangesAfterModify()
+				g.errorMessage.Set(msg)
+			}
+			w.notify(tree, icons.Error, locales.For(w.cx).GitCommitFailedTitle(), msg)
 		}
 	})
 }

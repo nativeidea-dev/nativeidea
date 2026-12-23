@@ -293,6 +293,59 @@ type gitCommitWriteOptions struct {
 	authorDate string
 }
 
+// ValidateGitAuthor reports whether an explicit --author value is free of
+// line breaks and NUL bytes.
+func ValidateGitAuthor(author string) bool {
+	return !strings.ContainsAny(author, "\r\n\x00")
+}
+
+// GitIndexSnapshotMatchesExcept reports whether two raw NUL-delimited cached
+// index snapshots (from gitIndexSnapshot) match on every path outside allowedPaths.
+func GitIndexSnapshotMatchesExcept(before, after string, allowedPaths map[string]bool) bool {
+	if before == after {
+		return true
+	}
+	bMap, bOK := parseGitIndexSnapshot(before)
+	aMap, aOK := parseGitIndexSnapshot(after)
+	if !bOK || !aOK {
+		return false
+	}
+	for p, header := range bMap {
+		if allowedPaths[p] {
+			continue
+		}
+		if aMap[p] != header {
+			return false
+		}
+	}
+	for p, header := range aMap {
+		if allowedPaths[p] {
+			continue
+		}
+		if bMap[p] != header {
+			return false
+		}
+	}
+	return true
+}
+
+func parseGitIndexSnapshot(raw string) (map[string]string, bool) {
+	entries := make(map[string]string)
+	for raw != "" {
+		header, rest, ok := strings.Cut(raw, "\x00")
+		if !ok || header == "" {
+			return nil, false
+		}
+		p, rest, ok := strings.Cut(rest, "\x00")
+		if !ok || p == "" {
+			return nil, false
+		}
+		entries[p] = header
+		raw = rest
+	}
+	return entries, true
+}
+
 // NormalizeGitAuthorDate validates and normalizes a user-entered commit author
 // date into an ISO-8601 timestamp with local timezone offset (YYYY-MM-DDTHH:MM:SS±HH:MM).
 // Empty input returns ("", true).
@@ -306,15 +359,31 @@ func NormalizeGitAuthorDate(input string, loc *time.Location) (string, bool) {
 	}
 	if strings.HasPrefix(trimmed, "@") {
 		secStr, tzStr, hasTZ := strings.Cut(trimmed[1:], " ")
-		if secs, err := strconv.ParseInt(strings.TrimSpace(secStr), 10, 64); err == nil {
-			t := time.Unix(secs, 0).In(loc)
-			if hasTZ {
-				if parsedTZ, err := time.Parse("-0700", strings.TrimSpace(tzStr)); err == nil {
-					t = t.In(parsedTZ.Location())
-				}
-			}
-			return t.Format("2006-01-02T15:04:05-07:00"), true
+		secs, err := strconv.ParseInt(strings.TrimSpace(secStr), 10, 64)
+		if err != nil {
+			return "", false
 		}
+		t := time.Unix(secs, 0).In(loc)
+		if hasTZ {
+			tz := strings.TrimSpace(tzStr)
+			if tz == "" {
+				return "", false
+			}
+			switch {
+			case tz == "Z" || tz == "z":
+				t = t.In(time.UTC)
+			default:
+				parsedTZ, tzErr := time.Parse("-0700", tz)
+				if tzErr != nil {
+					parsedTZ, tzErr = time.Parse("-07:00", tz)
+				}
+				if tzErr != nil {
+					return "", false
+				}
+				t = t.In(parsedTZ.Location())
+			}
+		}
+		return t.Format("2006-01-02T15:04:05-07:00"), true
 	}
 	// Layouts with explicit timezone.
 	withTZ := []string{
@@ -409,6 +478,9 @@ func (f *Folder) writeGitCommit(ctx context.Context, message string, env []strin
 		args = append(args, "--no-verify")
 	}
 	if author := strings.TrimSpace(opts.author); author != "" {
+		if !ValidateGitAuthor(author) {
+			return fs.ErrInvalid
+		}
 		args = append(args, "--author="+author)
 	}
 	if date := strings.TrimSpace(opts.authorDate); date != "" {
