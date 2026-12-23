@@ -657,11 +657,21 @@ func (ph *pluginHost) startMarketplaceInstall(
 	var progMu sync.Mutex
 	var lastPost time.Time
 	var lastStage plugins.InstallStage
+	var reachedTotal bool
 
 	postProgress := func(p plugins.InstallProgress) {
 		now := time.Now()
 		progMu.Lock()
-		force := p.Stage != lastStage || p.BytesDownloaded == 0 || (p.TotalBytes > 0 && p.BytesDownloaded >= p.TotalBytes)
+		stageChanged := p.Stage != lastStage
+		if stageChanged {
+			reachedTotal = false
+		}
+		hitTotal := false
+		if !reachedTotal && p.TotalBytes > 0 && p.BytesDownloaded >= p.TotalBytes {
+			reachedTotal = true
+			hitTotal = true
+		}
+		force := stageChanged || p.BytesDownloaded == 0 || hitTotal
 		if !force && now.Sub(lastPost) < 40*time.Millisecond {
 			progMu.Unlock()
 			return
@@ -693,8 +703,7 @@ func (ph *pluginHost) startMarketplaceInstall(
 		})
 	}
 
-	go func() {
-		data, _, dlErr := client.DownloadArtifactWithProgress(ctx, art, mirror, postProgress)
+	postFailure := func(runErr error) {
 		ph.w.cx.Post(func() {
 			if ph.w.disposed || ph.w.cx.Disposed() {
 				cancel()
@@ -706,40 +715,72 @@ func (ph *pluginHost) startMarketplaceInstall(
 				return
 			}
 			trNow := locales.For(ph.w.cx)
-			if dlErr != nil || ctx.Err() != nil {
-				ph.finishInstallJob(pluginID, seq)
-				if errors.Is(dlErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-					ph.setInstallNotice(trNow.PluginInstallCancelled(pluginName), false)
-					if onDone != nil {
-						onDone(plugins.PluginStatus{}, true, nil)
-					}
-					return
-				}
-				errToReport := dlErr
-				if errToReport == nil {
-					errToReport = ctx.Err()
-				}
-				ph.setInstallNotice(trNow.PluginActionFailed(errToReport.Error()), true)
+			ph.finishInstallJob(pluginID, seq)
+			if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				ph.setInstallNotice(trNow.PluginInstallCancelled(pluginName), false)
 				if onDone != nil {
-					onDone(plugins.PluginStatus{}, false, errToReport)
+					onDone(plugins.PluginStatus{}, true, nil)
+				}
+				return
+			}
+			errToReport := runErr
+			if errToReport == nil {
+				errToReport = ctx.Err()
+			}
+			ph.setInstallNotice(trNow.PluginActionFailed(errToReport.Error()), true)
+			if onDone != nil {
+				onDone(plugins.PluginStatus{}, false, errToReport)
+			}
+		})
+	}
+
+	go func() {
+		data, _, dlErr := client.DownloadArtifactWithProgress(ctx, art, mirror, postProgress)
+		if dlErr != nil || ctx.Err() != nil {
+			postFailure(dlErr)
+			return
+		}
+
+		// Perform ZIP extraction, SHA-256/Ed25519 verification, staging, and
+		// MakeTreeReadOnly off the NSGo engine goroutine so UI remains responsive
+		// and stage progress renders & cancels cleanly.
+		prep, prepErr := mgr.PreparePackageBytesWithProgress(ctx, data, plugins.SourceMarketplace, false, postProgress)
+		if prepErr != nil || ctx.Err() != nil {
+			if prep != nil {
+				prep.Cleanup()
+			}
+			postFailure(prepErr)
+			return
+		}
+
+		if ph.w.cx.Disposed() {
+			prep.Cleanup()
+			return
+		}
+		ph.w.cx.Post(func() {
+			if ph.w.disposed || ph.w.cx.Disposed() {
+				prep.Cleanup()
+				cancel()
+				return
+			}
+			cur, ok := ph.installJobs[pluginID]
+			if !ok || cur.seq != seq {
+				prep.Cleanup()
+				cancel()
+				return
+			}
+			trNow := locales.For(ph.w.cx)
+			if ctx.Err() != nil {
+				prep.Cleanup()
+				ph.finishInstallJob(pluginID, seq)
+				ph.setInstallNotice(trNow.PluginInstallCancelled(pluginName), false)
+				if onDone != nil {
+					onDone(plugins.PluginStatus{}, true, nil)
 				}
 				return
 			}
 
-			ps, instErr := mgr.InstallPackageBytesWithProgress(ctx, data, plugins.SourceMarketplace, false, func(p plugins.InstallProgress) {
-				snap := pluginInstallSnapshot{
-					active:          true,
-					pluginID:        pluginID,
-					pluginName:      pluginName,
-					version:         resolvedVer,
-					isUpdate:        alreadyInstalled,
-					stage:           p.Stage,
-					bytesDownloaded: p.BytesDownloaded,
-					totalBytes:      p.TotalBytes,
-				}
-				cur.snap = snap
-				ph.installJobSignal(pluginID).Set(snap)
-			})
+			ps, instErr := mgr.CommitPreparedInstall(ctx, prep)
 			ph.finishInstallJob(pluginID, seq)
 
 			if instErr != nil {

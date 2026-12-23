@@ -455,8 +455,10 @@ func (c *MarketplaceClient) DownloadArtifactWithProgress(
 	})
 
 	var buf bytes.Buffer
-	if total > 0 && total <= MaxPackageArchiveBytes {
-		buf.Grow(int(total))
+	if resp.ContentLength > 0 && resp.ContentLength <= MaxPackageArchiveBytes {
+		buf.Grow(int(resp.ContentLength))
+	} else if total > 0 {
+		buf.Grow(int(min(total, 1<<20)))
 	}
 	hasher := sha256.New()
 	chunk := make([]byte, 32<<10)

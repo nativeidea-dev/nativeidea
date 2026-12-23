@@ -603,14 +603,42 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				return
 			}
 			file := files[0]
+			mgr := w.plugins.manager
 			go func() {
 				data, readErr := readThemeFile(file, plugins.MaxPackageArchiveBytes)
+				if readErr != nil {
+					w.cx.Post(func() {
+						if !cx.Disposed() {
+							setStatus(tr.PluginActionFailed(w.reason(readErr)), true)
+						}
+					})
+					return
+				}
+				prep, prepErr := mgr.PreparePackageBytesWithProgress(context.Background(), data, plugins.SourceLocal, false, nil)
+				if prepErr != nil {
+					if prep != nil {
+						prep.Cleanup()
+					}
+					w.cx.Post(func() {
+						if !cx.Disposed() {
+							setStatus(tr.PluginActionFailed(prepErr.Error()), true)
+						}
+					})
+					return
+				}
+				if w.cx.Disposed() {
+					prep.Cleanup()
+					return
+				}
 				w.cx.Post(func() {
-					if readErr != nil {
-						setStatus(tr.PluginActionFailed(w.reason(readErr)), true)
+					if w.disposed || w.cx.Disposed() {
+						prep.Cleanup()
 						return
 					}
-					ps, instErr := w.plugins.manager.InstallPackageBytes(context.Background(), data, plugins.SourceLocal, false)
+					ps, instErr := mgr.CommitPreparedInstall(context.Background(), prep)
+					if cx.Disposed() {
+						return
+					}
 					if instErr != nil {
 						setStatus(tr.PluginActionFailed(instErr.Error()), true)
 						return
@@ -666,7 +694,11 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				return
 			}
 			installedSelected.Set(ps.State.ID)
-			activeTab.Set("installed")
+			hasOtherActive := w.plugins != nil && len(w.plugins.installJobs) > 0
+			viewingTarget := activeTab.GetUntracked() == "marketplace" && marketSelected.GetUntracked() == ps.State.ID
+			if !hasOtherActive || viewingTarget {
+				activeTab.Set("installed")
+			}
 		})
 	}
 

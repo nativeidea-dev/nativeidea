@@ -831,9 +831,12 @@ func (ph *pluginHost) triggerWorkspaceActivationForTrees(trees []*projectTree) {
 	}
 	ph.workspace.triggerGen++
 	gen := ph.workspace.triggerGen
+	type scannedTreeFiles struct {
+		tree  *projectTree
+		files []string
+	}
 	go func() {
-		seen := make(map[string]struct{})
-		var files []string
+		results := make([]scannedTreeFiles, 0, len(targets))
 		for _, target := range targets {
 			parentCtx := target.ctx
 			if parentCtx == nil {
@@ -842,17 +845,15 @@ func (ph *pluginHost) triggerWorkspaceActivationForTrees(trees []*projectTree) {
 			ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 			found, _, err := target.root.FindFiles(ctx, nil, nil, pluginWorkspaceTriggerScanMaxFiles)
 			cancel()
-			if err != nil || parentCtx.Err() != nil {
+			if err != nil || parentCtx.Err() != nil || len(found) == 0 {
 				continue
 			}
-			for _, f := range found {
-				if _, ok := seen[f]; !ok {
-					seen[f] = struct{}{}
-					files = append(files, f)
-				}
-			}
+			results = append(results, scannedTreeFiles{
+				tree:  target.tree,
+				files: found,
+			})
 		}
-		if len(files) == 0 {
+		if len(results) == 0 {
 			return
 		}
 		ph.w.cx.Post(func() {
@@ -860,14 +861,20 @@ func (ph *pluginHost) triggerWorkspaceActivationForTrees(trees []*projectTree) {
 				return
 			}
 			openNow := ph.openProjectTrees()
-			stillOpen := false
-			for _, target := range targets {
-				if slices.Contains(openNow, target.tree) {
-					stillOpen = true
-					break
+			seen := make(map[string]struct{})
+			var files []string
+			for _, res := range results {
+				if !slices.Contains(openNow, res.tree) {
+					continue
+				}
+				for _, f := range res.files {
+					if _, ok := seen[f]; !ok {
+						seen[f] = struct{}{}
+						files = append(files, f)
+					}
 				}
 			}
-			if !stillOpen {
+			if len(files) == 0 {
 				return
 			}
 			_ = ph.manager.TriggerWorkspace(context.Background(), files)

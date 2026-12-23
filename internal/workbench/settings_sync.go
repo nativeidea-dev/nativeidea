@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/settingsync"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -79,6 +80,9 @@ func (w *workbench) exportSyncablePlugins() []settingsync.PluginEntry {
 	installed := w.plugins.manager.List()
 	out := make([]settingsync.PluginEntry, 0, len(installed))
 	for _, p := range installed {
+		if p.State.PendingAction == plugins.PendingRemove {
+			continue
+		}
 		out = append(out, settingsync.PluginEntry{
 			ID:      p.State.ID,
 			Version: p.State.ActiveVersion,

@@ -287,6 +287,279 @@ func TestSettingsPluginsInlineProgressCancelAndStatusBar(t *testing.T) {
 	waitSettingsWindowClosed(app)
 }
 
+// TestPendingRemoveExcludedFromSettingsSyncAndReinstallEnabled verifies:
+//   - exportSyncablePlugins excludes resident plugins in PendingRemove state.
+//   - Enable/ReloadPlugin reject PendingRemove with ErrPluginPendingRemove.
+//   - Reinstalling over a PendingRemove resident plugin resets Enabled=true and
+//     stages PendingActivate for next restart.
+func TestPendingRemoveExcludedFromSettingsSyncAndReinstallEnabled(t *testing.T) {
+	if !nativeext.Supported {
+		t.Skip("desktop target required")
+	}
+	if nsgotest.Target() != "" {
+		t.Skip("headless sync & PendingRemove regression test")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Bytes, _ := buildWorkbenchSignedPluginPackage(t, "acme.syncrm", "acme", "Sync Remove Plugin", "1.0.0", false, priv)
+
+	pluginRoot := t.TempDir()
+	t.Cleanup(func() { _ = plugins.RemoveReadOnlyTree(pluginRoot) })
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		wb = w
+		w.plugins.resetRoot(pluginRoot, plugins.TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		})
+		if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), v1Bytes, plugins.SourceMarketplace, false); err != nil {
+			t.Fatalf("install v1: %v", err)
+		}
+		if err := w.plugins.manager.ActivatePlugin(context.Background(), "acme.syncrm"); err != nil {
+			t.Fatalf("activate v1: %v", err)
+		}
+		return w.view()
+	}, nsgotest.Size(1120, 740), welcomeTestEnvironment, nsgotest.PendingAlerts())
+
+	var beforeFound bool
+	app.Post(func() {
+		for _, entry := range wb.exportSyncablePlugins() {
+			if entry.ID == "acme.syncrm" {
+				beforeFound = true
+			}
+		}
+	})
+	app.Settle()
+	if !beforeFound {
+		t.Fatal("expected acme.syncrm in exportSyncablePlugins before uninstall")
+	}
+
+	var (
+		afterFound  bool
+		enableErr   error
+		reloadErr   error
+		reinstalled plugins.PluginStatus
+		reinstErr   error
+	)
+	app.Post(func() {
+		if err := wb.plugins.manager.Uninstall("acme.syncrm"); err != nil {
+			t.Errorf("Uninstall: %v", err)
+			return
+		}
+		for _, entry := range wb.exportSyncablePlugins() {
+			if entry.ID == "acme.syncrm" {
+				afterFound = true
+			}
+		}
+		enableErr = wb.plugins.manager.Enable(context.Background(), "acme.syncrm")
+		reloadErr = wb.plugins.manager.ReloadPlugin(context.Background(), "acme.syncrm")
+		reinstalled, reinstErr = wb.plugins.manager.InstallPackageBytes(context.Background(), v1Bytes, plugins.SourceMarketplace, false)
+	})
+	app.Settle()
+
+	if afterFound {
+		t.Fatal("exportSyncablePlugins must skip plugins in PendingRemove state")
+	}
+	if !errors.Is(enableErr, plugins.ErrPluginPendingRemove) {
+		t.Fatalf("Enable on PendingRemove = %v, want ErrPluginPendingRemove", enableErr)
+	}
+	if !errors.Is(reloadErr, plugins.ErrPluginPendingRemove) {
+		t.Fatalf("ReloadPlugin on PendingRemove = %v, want ErrPluginPendingRemove", reloadErr)
+	}
+	if reinstErr != nil {
+		t.Fatalf("reinstall over PendingRemove failed: %v", reinstErr)
+	}
+	if reinstalled.State.PendingAction != plugins.PendingActivate || !reinstalled.State.Enabled {
+		t.Fatalf("expected PendingActivate with Enabled=true after reinstall, got %+v", reinstalled.State)
+	}
+}
+
+// TestConcurrentMarketplaceInstallsStatusBarAndNonInterruptingTab verifies:
+//   - Concurrent installs show "Installing 2 plugins…" in the status bar without
+//     the ambiguous single-job cancel button.
+//   - Finishing one install while another is still active and the user is browsing
+//     a different Marketplace plugin does not force-switch away from Marketplace.
+func TestConcurrentMarketplaceInstallsStatusBarAndNonInterruptingTab(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless UI interaction test")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1Bytes, p1SHA := buildStaticWorkbenchPackage(t, "acme.bg1", "acme", "Background One", "1.0.0", 32<<10, priv)
+	p2Bytes, p2SHA := buildStaticWorkbenchPackage(t, "acme.bg2", "acme", "Background Two", "1.0.0", 32<<10, priv)
+
+	p1Chunk := make(chan struct{}, 2)
+	p2Chunk := make(chan struct{}, 2)
+	releaseP1 := make(chan struct{})
+	releaseP2 := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		switch r.URL.Path {
+		case "/p1.niplugin":
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(p1Bytes)))
+			half := len(p1Bytes) / 2
+			_, _ = w.Write(p1Bytes[:half])
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case p1Chunk <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseP1:
+				_, _ = w.Write(p1Bytes[half:])
+			case <-r.Context().Done():
+			}
+		case "/p2.niplugin":
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(p2Bytes)))
+			half := len(p2Bytes) / 2
+			_, _ = w.Write(p2Bytes[:half])
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case p2Chunk <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseP2:
+				_, _ = w.Write(p2Bytes[half:])
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	idx := &plugins.RegistryIndex{
+		SchemaVersion: 1,
+		Publishers: map[string]plugins.RegistryPublisher{
+			"acme": {
+				Name:       "Acme",
+				Official:   true,
+				PublicKeys: []string{base64.StdEncoding.EncodeToString(pub)},
+			},
+		},
+		Plugins: []plugins.RegistryPlugin{
+			{
+				ID:        "acme.bg1",
+				Name:      "Background One",
+				Publisher: "acme",
+				Category:  "tools",
+				Downloads: 200,
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version: "1.0.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							"universal": {URL: srv.URL + "/p1.niplugin", SHA256: p1SHA, Size: int64(len(p1Bytes))},
+						},
+					},
+				},
+			},
+			{
+				ID:        "acme.bg2",
+				Name:      "Background Two",
+				Publisher: "acme",
+				Category:  "tools",
+				Downloads: 100,
+				Versions: []plugins.RegistryPluginVersion{
+					{
+						Version: "1.0.0",
+						Artifacts: map[string]plugins.RegistryArtifact{
+							"universal": {URL: srv.URL + "/p2.niplugin", SHA256: p2SHA, Size: int64(len(p2Bytes))},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pluginRoot := t.TempDir()
+	t.Cleanup(func() { _ = plugins.RemoveReadOnlyTree(pluginRoot) })
+	projectRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectRoot, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var wb *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		wb = w
+		w.plugins.resetRoot(pluginRoot, plugins.TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		})
+		w.plugins.manager.Marketplace().HTTPClient = srv.Client()
+		w.plugins.manager.SetIndex(idx)
+		w.plugins.marketplaceIndex.Set(idx)
+		openTrustedFixture(t, w, projectRoot)
+		return w.view()
+	}, nsgotest.Size(1180, 760), welcomeTestEnvironment, nsgotest.PendingAlerts())
+
+	s := openSettingsPage(t, app, "Plugins")
+	s.WaitFor("id:settings.plugins.marketplace.item.acme.bg1", uiWait)
+
+	// Start installing acme.bg1.
+	s.Press("id:settings.plugins.marketplace.item.acme.bg1")
+	s.WaitFor("id:settings.plugins.marketplace.install.acme.bg1", uiWait)
+	s.Press("id:settings.plugins.marketplace.install.acme.bg1")
+	s.WaitFor("id:settings.plugins.installConfirm.accept", uiWait)
+	s.Press("id:settings.plugins.installConfirm.accept")
+	<-p1Chunk
+
+	// Start installing acme.bg2 while acme.bg1 is still in flight (leaving acme.bg2 selected in Marketplace).
+	s.Press("id:settings.plugins.marketplace.item.acme.bg2")
+	s.WaitFor("id:settings.plugins.marketplace.install.acme.bg2", uiWait)
+	s.Press("id:settings.plugins.marketplace.install.acme.bg2")
+	s.WaitFor("id:settings.plugins.installConfirm.accept", uiWait)
+	s.Press("id:settings.plugins.installConfirm.accept")
+	<-p2Chunk
+
+	// Status bar shows multi-job summary and omits single-job cancel button.
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:status-bar.plugin-install.text") &&
+			strings.Contains(app.Find("id:status-bar.plugin-install.text").Text, "Installing 2 plugins")
+	})
+	if app.Exists("id:status-bar.plugin-install.cancel") {
+		t.Fatal("multi-job status bar must not render ambiguous single-job cancel button")
+	}
+
+	// Finish acme.bg1 while acme.bg2 is selected & still installing -> stay on Marketplace tab!
+	close(releaseP1)
+	app.WaitUntil(uiWait, func() bool {
+		_, ok := wb.plugins.manager.Get("acme.bg1")
+		return ok
+	})
+	// Single remaining job restores single-job cancel button in status bar, and Marketplace list stays visible.
+	app.WaitFor("id:status-bar.plugin-install.cancel", uiWait)
+	if !s.Exists("id:settings.plugins.marketplace.list") {
+		t.Fatal("finishing one background install while viewing another plugin interrupted Marketplace tab")
+	}
+
+	// Finish acme.bg2 cleanly.
+	close(releaseP2)
+	app.WaitUntil(uiWait, func() bool {
+		_, ok := wb.plugins.manager.Get("acme.bg2")
+		return ok
+	})
+	app.WaitForGone("id:status-bar.plugin-install", uiWait)
+	s.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+}
+
 // TestPluginHotActivationOnAlreadyOpenProjectAndEditors verifies that freshly
 // installing or re-enabling a workspace-activated or language-activated plugin
 // immediately activates it against already-open project roots and already-open

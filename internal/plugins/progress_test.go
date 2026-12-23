@@ -484,3 +484,229 @@ func TestRollBackWithProgressAndPendingRestartUpdateSuppression(t *testing.T) {
 		t.Fatalf("after rollback ActiveVersion = %q, want 1.0.0", afterRB.State.ActiveVersion)
 	}
 }
+
+func TestPrepareCommitAtomicSameVersionReinstallAndConcurrency(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Zip, _ := buildStaticSignedTestZip(t, "acme.atomic", "acme", "Atomic Plugin", "1.0.0", bytes.Repeat([]byte("V1"), 16<<10), priv)
+	v1RebuildZip, _ := buildStaticSignedTestZip(t, "acme.atomic", "acme", "Atomic Plugin", "1.0.0", bytes.Repeat([]byte("V2"), 16<<10), priv)
+
+	root := tempPluginRoot(t)
+	mgr := NewManager(ManagerOptions{
+		RootDir:    root,
+		IDEVersion: "0.2.0",
+		Policy: TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		},
+	})
+
+	// 1. Initial install (unloaded static plugin).
+	origPS, err := mgr.InstallPackageBytes(context.Background(), v1Zip, SourceLocal, false)
+	if err != nil {
+		t.Fatalf("initial install: %v", err)
+	}
+	origDir := origPS.StageDir
+	origManifest, err := os.ReadFile(filepath.Join(origDir, PluginManifestFileName))
+	if err != nil {
+		t.Fatalf("read original manifest: %v", err)
+	}
+
+	// 2. Cancel same-version reinstall during Prepare (InstallStageInstalling):
+	//    existing unloaded plugin directory MUST remain completely intact!
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	if _, err := mgr.PreparePackageBytesWithProgress(cancelCtx, v1RebuildZip, SourceLocal, false, func(p InstallProgress) {
+		if p.Stage == InstallStageInstalling {
+			cancel()
+		}
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled during prepare, got %v", err)
+	}
+	afterManifest, err := os.ReadFile(filepath.Join(origDir, PluginManifestFileName))
+	if err != nil || !bytes.Equal(afterManifest, origManifest) {
+		t.Fatalf("cancelled same-version prepare damaged existing dir %s: err=%v", origDir, err)
+	}
+
+	// 3. Prepare succeeds on background goroutine, then Commit is cancelled:
+	//    Cleanup removes only the new <version>-<nonce> stage and preserves origDir.
+	prepCh := make(chan *PreparedInstall, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		p, pErr := mgr.PreparePackageBytesWithProgress(context.Background(), v1RebuildZip, SourceLocal, false, nil)
+		prepCh <- p
+		errCh <- pErr
+	}()
+	prep := <-prepCh
+	if pErr := <-errCh; pErr != nil {
+		t.Fatalf("background PreparePackageBytesWithProgress: %v", pErr)
+	}
+	if prep.finalDir == origDir {
+		t.Fatalf("expected conflict-free staged dir distinct from %s", origDir)
+	}
+	preCancelled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	if _, err := mgr.CommitPreparedInstall(preCancelled, prep); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on CommitPreparedInstall, got %v", err)
+	}
+	if _, statErr := os.Stat(prep.finalDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("aborted prepared dir %s was not cleaned up: %v", prep.finalDir, statErr)
+	}
+	if _, err := os.ReadFile(filepath.Join(origDir, PluginManifestFileName)); err != nil {
+		t.Fatalf("existing dir %s damaged after aborted commit: %v", origDir, err)
+	}
+
+	// 4. Successful same-version reinstall commits new <version>-<nonce>, removes old dir,
+	//    and survives Startup() cleanly without being purged as an orphan!
+	reinstalled, err := mgr.InstallPackageBytesWithProgress(context.Background(), v1RebuildZip, SourceLocal, false, nil)
+	if err != nil {
+		t.Fatalf("same-version reinstall: %v", err)
+	}
+	if reinstalled.StageDir == origDir {
+		t.Fatalf("expected reinstalled stageDir to be new unique dir, still got %s", origDir)
+	}
+	if _, statErr := os.Stat(origDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("superseded unmapped dir %s should be cleaned after commit: %v", origDir, statErr)
+	}
+	mgrRestart := NewManager(ManagerOptions{
+		RootDir:    root,
+		IDEVersion: "0.2.0",
+		Policy: TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		},
+	})
+	if err := mgrRestart.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup after same-version reinstall: %v", err)
+	}
+	reloaded, ok := mgrRestart.Get("acme.atomic")
+	if !ok || reloaded.StageDir != reinstalled.StageDir || reloaded.State.ActiveVersion != "1.0.0" {
+		t.Fatalf("Startup lost same-version reinstalled plugin: ok=%v reloaded=%+v wantStage=%s", ok, reloaded, reinstalled.StageDir)
+	}
+
+	// 5. Concurrent same-pluginID installs + reloads serialize cleanly under -race.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		pkg := v1Zip
+		if i%2 == 1 {
+			pkg = v1RebuildZip
+		}
+		go func(data []byte) {
+			defer wg.Done()
+			if _, instErr := mgrRestart.InstallPackageBytesWithProgress(context.Background(), data, SourceLocal, false, nil); instErr != nil {
+				errs <- instErr
+			}
+		}(pkg)
+	}
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if relErr := mgrRestart.ReloadPlugin(context.Background(), "acme.atomic"); relErr != nil {
+				errs <- relErr
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent per-pluginID op failed: %v", e)
+	}
+	finalPS, ok := mgrRestart.Get("acme.atomic")
+	if !ok {
+		t.Fatal("acme.atomic missing after concurrent operations")
+	}
+	if _, err := LoadDualManifest(finalPS.StageDir); err != nil {
+		t.Fatalf("final StageDir %s invalid after concurrent ops: %v", finalPS.StageDir, err)
+	}
+}
+
+func TestPendingRemoveStateMachineAndReinstallEnables(t *testing.T) {
+	if !nativeext.Supported {
+		t.Skip("desktop target required")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Zip, _ := buildSignedPluginZip(t, "acme.pendrem", "acme", "Pending Remove Fixture", "1.0.0", []string{"onCommand:acme.pendrem.cmd"}, false, priv)
+	v2Zip, _ := buildSignedPluginZip(t, "acme.pendrem", "acme", "Pending Remove Fixture", "1.1.0", []string{"onStartup"}, false, priv)
+	v3Zip, _ := buildSignedPluginZip(t, "acme.pendrem", "acme", "Pending Remove Fixture", "1.2.0", []string{"onStartup"}, false, priv)
+
+	root := tempPluginRoot(t)
+	host := nativeext.NewHost(nil, nativeext.HostOptions{Scheduler: inlineScheduler{}})
+	_ = host.RegisterService("nativeidea.actions.v1", "register", nativeext.ServiceOptions{},
+		func(_ *nativeext.ServiceContext, _ nativeext.ServiceRequest) ([]byte, error) { return nil, nil })
+
+	mgr := NewManager(ManagerOptions{
+		RootDir:    root,
+		Host:       host,
+		IDEVersion: "0.2.0",
+		Policy: TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		},
+	})
+
+	// Install v1.0.0 (lazy), upgrade to v1.1.0 (onStartup -> activates resident, PreviousVersion="1.0.0"),
+	// then stage v1.2.0 (PendingActivate, PendingVersion="1.2.0").
+	if _, err := mgr.InstallPackageBytes(context.Background(), v1Zip, SourceMarketplace, false); err != nil {
+		t.Fatalf("install v1: %v", err)
+	}
+	if _, err := mgr.InstallPackageBytes(context.Background(), v2Zip, SourceMarketplace, false); err != nil {
+		t.Fatalf("install v2: %v", err)
+	}
+	if _, err := mgr.InstallPackageBytes(context.Background(), v3Zip, SourceMarketplace, false); err != nil {
+		t.Fatalf("stage v3: %v", err)
+	}
+
+	// Uninstall resident plugin -> PendingRemove must clear PendingVersion and reject Enable/Activate/Reload/RollBack.
+	if err := mgr.Uninstall("acme.pendrem"); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
+	ps, ok := mgr.Get("acme.pendrem")
+	if !ok || ps.State.PendingAction != PendingRemove || ps.State.PendingVersion != "" || ps.State.Enabled {
+		t.Fatalf("unexpected PendingRemove state: ok=%v state=%+v", ok, ps.State)
+	}
+	if err := mgr.Enable(context.Background(), "acme.pendrem"); !errors.Is(err, ErrPluginPendingRemove) {
+		t.Fatalf("Enable on PendingRemove = %v, want ErrPluginPendingRemove", err)
+	}
+	if err := mgr.ActivatePlugin(context.Background(), "acme.pendrem"); !errors.Is(err, ErrPluginPendingRemove) {
+		t.Fatalf("ActivatePlugin on PendingRemove = %v, want ErrPluginPendingRemove", err)
+	}
+	if err := mgr.ReloadPlugin(context.Background(), "acme.pendrem"); !errors.Is(err, ErrPluginPendingRemove) {
+		t.Fatalf("ReloadPlugin on PendingRemove = %v, want ErrPluginPendingRemove", err)
+	}
+	if err := mgr.RollBackWithProgress(context.Background(), "acme.pendrem", nil); !errors.Is(err, ErrPluginPendingRemove) {
+		t.Fatalf("RollBackWithProgress on PendingRemove = %v, want ErrPluginPendingRemove", err)
+	}
+
+	// Reinstalling while in PendingRemove must transition to PendingActivate with Enabled=true!
+	reinstalled, err := mgr.InstallPackageBytes(context.Background(), v3Zip, SourceMarketplace, false)
+	if err != nil {
+		t.Fatalf("reinstall over PendingRemove: %v", err)
+	}
+	if reinstalled.State.PendingAction != PendingActivate || reinstalled.State.PendingVersion != "1.2.0" || !reinstalled.State.Enabled {
+		t.Fatalf("expected PendingActivate 1.2.0 with Enabled=true, got %+v", reinstalled.State)
+	}
+
+	// Simulated restart applies PendingActivate and activates v1.2.0 enabled.
+	host2 := nativeext.NewHost(nil, nativeext.HostOptions{Scheduler: inlineScheduler{}})
+	_ = host2.RegisterService("nativeidea.actions.v1", "register", nativeext.ServiceOptions{},
+		func(_ *nativeext.ServiceContext, _ nativeext.ServiceRequest) ([]byte, error) { return nil, nil })
+	mgr2 := NewManager(ManagerOptions{
+		RootDir:    root,
+		Host:       host2,
+		IDEVersion: "0.2.0",
+		Policy: TrustPolicy{
+			PublisherKeys: map[string][]ed25519.PublicKey{"acme": {pub}},
+		},
+	})
+	if err := mgr2.Startup(context.Background()); err != nil {
+		t.Fatalf("Startup2: %v", err)
+	}
+	afterRestart, ok := mgr2.Get("acme.pendrem")
+	if !ok || !afterRestart.State.Enabled || afterRestart.State.ActiveVersion != "1.2.0" || afterRestart.State.PendingAction != PendingNone {
+		t.Fatalf("after restart expected enabled v1.2.0, got ok=%v state=%+v", ok, afterRestart.State)
+	}
+}

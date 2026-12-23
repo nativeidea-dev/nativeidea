@@ -363,67 +363,76 @@ func (w *workbench) pluginInstallStatusBar(cx *core.Scope) core.Node {
 		primary := jobs[0]
 		primaryID := primary.pluginID
 		totalCount := len(jobs)
-		sig := w.plugins.installJobSignal(primaryID)
 
-		summaryFn := func() string {
-			snap := sig.Get()
-			if totalCount > 1 {
+		var summaryFn func() string
+		var indeterminateFn func() bool
+		var valueFn func() float32
+		if totalCount == 1 {
+			sig := w.plugins.installJobSignal(primaryID)
+			summaryFn = func() string {
+				snap := sig.Get()
+				stageText := pluginInstallStageSummary(tr, snap, false)
+				if snap.isUpdate {
+					return tr.PluginStatusBarUpdating(snap.pluginName, stageText)
+				}
+				return tr.PluginStatusBarInstalling(snap.pluginName, stageText)
+			}
+			indeterminateFn = func() bool {
+				_, ind := pluginInstallProgressPercent(sig.Get())
+				return ind
+			}
+			valueFn = func() float32 {
+				pct, _ := pluginInstallProgressPercent(sig.Get())
+				return pct
+			}
+		} else {
+			summaryFn = func() string {
 				return tr.PluginStatusBarInstallingMultiple(fmt.Sprintf("%d", totalCount))
 			}
-			stageText := pluginInstallStageSummary(tr, snap, false)
-			if snap.isUpdate {
-				return tr.PluginStatusBarUpdating(snap.pluginName, stageText)
-			}
-			return tr.PluginStatusBarInstalling(snap.pluginName, stageText)
+			indeterminateFn = func() bool { return true }
+			valueFn = func() float32 { return 0 }
 		}
-		indeterminateFn := func() bool {
-			if totalCount > 1 {
-				return true
-			}
-			_, ind := pluginInstallProgressPercent(sig.Get())
-			return ind
+
+		children := []core.Node{
+			base.Button{
+				TestID:    "status-bar.plugin-install.open",
+				LabelFunc: summaryFn,
+				Tooltip:   core.Text{ContentFunc: tr.PluginStatusBarTooltip},
+				OnPress:   func(core.PressEvent) { w.showSettingsPage(fileIconThemesPage) },
+				StyleFunc: func() core.Style {
+					return statusBarButtonStyle(cx, w.metrics().status).Merge(core.Style{Gap: 6})
+				},
+				Children: []core.Node{
+					w.busySpinner(cx, 12, summaryFn),
+					core.Text{
+						TestID:      "status-bar.plugin-install.text",
+						ContentFunc: summaryFn,
+						MaxLines:    1,
+						Style:       core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+					},
+					ui.Progress{
+						TestID:        "status-bar.plugin-install.progress",
+						LabelFunc:     summaryFn,
+						Indeterminate: indeterminateFn,
+						Value:         valueFn,
+						Style:         core.Style{Width: core.Pt(64), Height: core.Pt(4), FlexShrink: core.NoShrink},
+					},
+				},
+			},
 		}
-		valueFn := func() float32 {
-			pct, _ := pluginInstallProgressPercent(sig.Get())
-			return pct
+		if totalCount == 1 {
+			children = append(children, iconButton(cx, "status-bar.plugin-install.cancel", tr.PluginCancelInstall, icons.Close, 18, func() {
+				if w.plugins != nil {
+					w.plugins.cancelInstall(primaryID)
+				}
+			}))
 		}
 
 		return core.View{
-			TestID: "status-bar.plugin-install",
-			Role:   core.RoleStatus,
-			Style:  row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter, Height: core.Pct(100), FlexShrink: core.NoShrink}),
-			Children: []core.Node{
-				base.Button{
-					TestID:    "status-bar.plugin-install.open",
-					LabelFunc: summaryFn,
-					Tooltip:   core.Text{ContentFunc: tr.PluginStatusBarTooltip},
-					OnPress:   func(core.PressEvent) { w.showSettingsPage(fileIconThemesPage) },
-					StyleFunc: func() core.Style {
-						return statusBarButtonStyle(cx, w.metrics().status).Merge(core.Style{Gap: 6})
-					},
-					Children: []core.Node{
-						w.busySpinner(cx, 12, summaryFn),
-						core.Text{
-							TestID:      "status-bar.plugin-install.text",
-							ContentFunc: summaryFn,
-							MaxLines:    1,
-							Style:       core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-						},
-						ui.Progress{
-							TestID:        "status-bar.plugin-install.progress",
-							LabelFunc:     summaryFn,
-							Indeterminate: indeterminateFn,
-							Value:         valueFn,
-							Style:         core.Style{Width: core.Pt(64), Height: core.Pt(4), FlexShrink: core.NoShrink},
-						},
-					},
-				},
-				iconButton(cx, "status-bar.plugin-install.cancel", tr.PluginCancelInstall, icons.Close, 18, func() {
-					if w.plugins != nil {
-						w.plugins.cancelInstall(primaryID)
-					}
-				}),
-			},
+			TestID:   "status-bar.plugin-install",
+			Role:     core.RoleStatus,
+			Style:    row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter, Height: core.Pct(100), FlexShrink: core.NoShrink}),
+			Children: children,
 		}
 	})
 }
