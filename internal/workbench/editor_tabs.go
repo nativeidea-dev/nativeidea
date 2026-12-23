@@ -635,6 +635,10 @@ func (w *workbench) closeFile() {
 	w.runTabAction(closeTabID, w.active.Get())
 }
 
+func (b *buffer) isDirtyTab() bool {
+	return b != nil && (b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty()))
+}
+
 func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
 	if tab == nil {
 		return nil
@@ -657,7 +661,7 @@ func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
 		}
 		if (id == closeOtherTabsID && b != tab) || id == closeUnpinnedID ||
 			(id == closeLeftID && i < at) || (id == closeRightID && i > at) ||
-			(id == closeUnmodifiedID && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput()) ||
+			(id == closeUnmodifiedID && !b.isDirtyTab() && !b.saving.Get() && !b.modifiedInput()) ||
 			(id == closeReadOnlyID && b.disk != nil && b.disk.ReadOnly) {
 			targets = append(targets, b)
 		}
@@ -696,7 +700,7 @@ func (w *workbench) removeTabs(targets []*buffer) {
 	var closed []closedTab
 	for _, g := range groups {
 		for i, b := range g.tabs.Get() {
-			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil) {
+			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil && !b.input.noReopen) {
 				closed = append(closed, closedTab{path: b.path.Get(), index: i, pinned: b.pinned.Get(), group: g, input: b.input})
 			}
 		}
@@ -786,6 +790,9 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 				w.closeTerminal(tree, b.input.terminal)
 			}
 		}
+		if len(tabs) == 0 && b.input != nil && b.input.onClose != nil {
+			b.input.onClose()
+		}
 		if len(tabs) == 0 && w.plugins != nil {
 			w.plugins.notifyWorkspaceDocumentClosed(b)
 		}
@@ -829,7 +836,7 @@ func (w *workbench) enforceTabLimit(g *editorGroup) {
 	}
 	var candidates []*buffer
 	for _, b := range tabs {
-		if b != active && !b.pinned.Get() && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput() {
+		if b != active && !b.pinned.Get() && !b.isDirtyTab() && !b.saving.Get() && !b.modifiedInput() {
 			candidates = append(candidates, b)
 		}
 	}

@@ -31,6 +31,7 @@ import (
 
 const (
 	pluginPanePrefix           = "plugin:"
+	pluginEditorTabKeyPrefix   = "plugin-editor-tab:"
 	pluginActionPrefix         = "toolwindow.plugin."
 	pluginSettingsPagePrefix   = "plugins.ext."
 	notificationPlugins        = notificationGroup("plugins")
@@ -46,17 +47,60 @@ type pluginLiveAction struct {
 	cb       *nativeext.Callback
 }
 
+type pluginTableEntry struct {
+	scope *core.Scope
+	sig   *core.Signal[pluginapi.ViewDataTable]
+}
+
+type pluginViewSurface struct {
+	kind       string
+	id         string
+	pluginID   string
+	scope      *core.Scope
+	layoutMode *core.Signal[string]
+	toolbar    *core.Signal[[]pluginapi.ViewToolbarItem]
+	root       *core.Signal[pluginapi.ViewNode]
+	tables     map[string]*pluginTableEntry
+	cb         *nativeext.Callback
+	closed     bool
+}
+
 type pluginToolWindow struct {
 	pluginID string
 	id       string
 	paneID   string
 	actionID string
 	title    string
+	titleSig *core.Signal[string]
 	slot     docking.Slot
 	icon     icons.Name
-	root     *core.Signal[pluginapi.ViewNode]
-	cb       *nativeext.Callback
+	iconSig  *core.Signal[icons.Name]
+	lightSVG *core.Signal[*core.SVG]
+	darkSVG  *core.Signal[*core.SVG]
+	surface  *pluginViewSurface
 	live     bool
+	gen      uint64
+}
+
+type pluginEditorTabKey struct {
+	pluginID string
+	tabID    string
+}
+
+type pluginEditorTab struct {
+	pluginID string
+	id       string
+	key      string
+	title    *core.Signal[string]
+	subtitle *core.Signal[string]
+	dirty    *core.Signal[bool]
+	icon     *core.Signal[icons.Name]
+	lightSVG *core.Signal[*core.SVG]
+	darkSVG  *core.Signal[*core.SVG]
+	surface  *pluginViewSurface
+	input    *editorInput
+	closing  bool
+	gen      uint64
 }
 
 type pluginStatusItem struct {
@@ -140,6 +184,7 @@ type pluginHost struct {
 
 	liveActions         map[string]pluginLiveAction
 	toolWindows         map[string]*pluginToolWindow
+	editorTabs          map[pluginEditorTabKey]*pluginEditorTab
 	statusItems         map[string]pluginStatusItem
 	uiThemes            map[string]pluginUIThemeEntry
 	fileIconThemes      map[string]pluginFileIconThemeEntry
@@ -150,6 +195,7 @@ type pluginHost struct {
 	ext                 *pluginExtV1State
 	secretsSSH          *pluginSecretsSSHState
 	statusGen           uint64
+	viewsGen            uint64
 	projectSyncCancel   context.CancelFunc
 
 	marketplaceIndex *core.Signal[*plugins.RegistryIndex]
@@ -197,6 +243,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		restartRequired:     core.NewSignal(cx, false),
 		liveActions:         make(map[string]pluginLiveAction),
 		toolWindows:         make(map[string]*pluginToolWindow),
+		editorTabs:          make(map[pluginEditorTabKey]*pluginEditorTab),
 		statusItems:         make(map[string]pluginStatusItem),
 		uiThemes:            make(map[string]pluginUIThemeEntry),
 		fileIconThemes:      make(map[string]pluginFileIconThemeEntry),
@@ -441,8 +488,15 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 		ph.projectSyncCancel()
 		ph.projectSyncCancel = nil
 	}
+	ph.closeAllPluginEditorTabs()
+	for _, tw := range ph.toolWindows {
+		if tw != nil && tw.surface != nil {
+			tw.surface.dispose()
+		}
+	}
 	ph.liveActions = make(map[string]pluginLiveAction)
 	ph.toolWindows = make(map[string]*pluginToolWindow)
+	ph.editorTabs = make(map[pluginEditorTabKey]*pluginEditorTab)
 	ph.statusItems = make(map[string]pluginStatusItem)
 	ph.uiThemes = make(map[string]pluginUIThemeEntry)
 	ph.fileIconThemes = make(map[string]pluginFileIconThemeEntry)
@@ -1278,13 +1332,31 @@ func (ph *pluginHost) registerServices() {
 			if payload.ID == "" || payload.Title == "" {
 				return nil, fmt.Errorf("tool window requires id and title")
 			}
+			if existing, exists := ph.toolWindows[payload.ID]; exists && existing.pluginID != req.ExtensionID {
+				return nil, fmt.Errorf("tool window %q is owned by another plugin", payload.ID)
+			}
+			if err := validatePluginToolbar(payload.Toolbar); err != nil {
+				return nil, fmt.Errorf("tool window %q toolbar rejected: %w", payload.ID, err)
+			}
+			if err := validatePluginViewTree(payload.Root); err != nil {
+				return nil, fmt.Errorf("tool window %q view rejected: %w", payload.ID, err)
+			}
+			lightSVG, darkSVG, err := ph.parsePluginIconSVGPair(payload.IconSVG, payload.IconSVGDark)
+			if err != nil {
+				return nil, fmt.Errorf("tool window %q icon svg rejected: %w", payload.ID, err)
+			}
 			twID := payload.ID
 			paneID := pluginPanePrefix + twID
+			ph.viewsGen++
+			gen := ph.viewsGen
 			_, cb, err := sctx.BindHandle(func() {
-				if cur, ok := ph.toolWindows[twID]; ok && cur.pluginID == req.ExtensionID {
+				if cur, ok := ph.toolWindows[twID]; ok && cur.pluginID == req.ExtensionID && cur.gen == gen {
 					if tree := ph.w.project.Get(); tree != nil {
 						ph.w.hideDock(tree, cur.paneID)
 						delete(tree.docks.contentRefs, cur.paneID)
+					}
+					if cur.surface != nil {
+						cur.surface.dispose()
 					}
 					delete(ph.toolWindows, twID)
 					ph.bump()
@@ -1293,25 +1365,46 @@ func (ph *pluginHost) registerServices() {
 			if err != nil {
 				return nil, err
 			}
+			layoutMode := normalizePluginLayoutMode(payload.LayoutMode)
+			toolbar := slices.Clone(payload.Toolbar)
+			iconName := parsePluginIcon(payload.Icon)
 			tw, exists := ph.toolWindows[twID]
 			if !exists {
+				surface := newPluginViewSurface(ph.w.cx, pluginapi.SurfaceKindToolWindow, twID, req.ExtensionID, layoutMode, toolbar, payload.Root, cb)
 				tw = &pluginToolWindow{
 					pluginID: req.ExtensionID,
 					id:       twID,
 					paneID:   paneID,
 					actionID: pluginActionPrefix + twID,
-					root:     core.NewSignalFunc(ph.w.cx, payload.Root, nil),
+					title:    payload.Title,
+					titleSig: core.NewSignal(surface.scope, payload.Title),
+					slot:     parsePluginDockSlot(payload.Slot),
+					icon:     iconName,
+					iconSig:  core.NewSignal(surface.scope, iconName),
+					lightSVG: core.NewSignal(surface.scope, lightSVG),
+					darkSVG:  core.NewSignal(surface.scope, darkSVG),
+					surface:  surface,
+					live:     true,
+					gen:      gen,
 				}
 				ph.toolWindows[twID] = tw
 			} else {
 				tw.pluginID = req.ExtensionID
-				tw.root.Set(payload.Root)
+				tw.title = payload.Title
+				tw.titleSig.Set(payload.Title)
+				tw.slot = parsePluginDockSlot(payload.Slot)
+				tw.icon = iconName
+				tw.iconSig.Set(iconName)
+				tw.lightSVG.Set(lightSVG)
+				tw.darkSVG.Set(darkSVG)
+				tw.surface.pluginID = req.ExtensionID
+				tw.surface.cb = cb
+				tw.surface.layoutMode.Set(layoutMode)
+				tw.surface.toolbar.Set(toolbar)
+				tw.surface.setRoot(payload.Root)
+				tw.live = true
+				tw.gen = gen
 			}
-			tw.title = payload.Title
-			tw.slot = parsePluginDockSlot(payload.Slot)
-			tw.icon = parsePluginIcon(payload.Icon)
-			tw.cb = cb
-			tw.live = true
 			ph.bump()
 			return nil, nil
 		})
@@ -1326,10 +1419,46 @@ func (ph *pluginHost) registerServices() {
 			if !ok || tw.pluginID != req.ExtensionID {
 				return nil, nativeext.ErrNotFound
 			}
-			if title := strings.TrimSpace(payload.Title); title != "" {
-				tw.title = title
+			if err := validatePluginToolbar(payload.Toolbar); err != nil {
+				return nil, fmt.Errorf("tool window %q toolbar rejected: %w", tw.id, err)
 			}
-			tw.root.Set(payload.Root)
+			if err := validatePluginViewTree(payload.Root); err != nil {
+				return nil, fmt.Errorf("tool window %q view rejected: %w", tw.id, err)
+			}
+			var lightSVG, darkSVG *core.SVG
+			hasLight := strings.TrimSpace(payload.IconSVG) != ""
+			hasDark := strings.TrimSpace(payload.IconSVGDark) != ""
+			if hasLight || hasDark {
+				var err error
+				lightSVG, darkSVG, err = ph.parsePluginIconSVGPair(payload.IconSVG, payload.IconSVGDark)
+				if err != nil {
+					return nil, fmt.Errorf("tool window %q icon svg rejected: %w", tw.id, err)
+				}
+			}
+			titleChanged := false
+			if title := strings.TrimSpace(payload.Title); title != "" && title != tw.title {
+				tw.title = title
+				tw.titleSig.Set(title)
+				titleChanged = true
+			}
+			if hasLight {
+				tw.lightSVG.Set(lightSVG)
+			}
+			if hasDark {
+				tw.darkSVG.Set(darkSVG)
+			}
+			if strings.TrimSpace(payload.LayoutMode) != "" {
+				tw.surface.layoutMode.Set(normalizePluginLayoutMode(payload.LayoutMode))
+			}
+			if len(payload.Toolbar) > 0 {
+				tw.surface.toolbar.Set(slices.Clone(payload.Toolbar))
+			} else if payload.UpdateToolbar {
+				tw.surface.toolbar.Set(nil)
+			}
+			tw.surface.setRoot(payload.Root)
+			if titleChanged {
+				ph.bump()
+			}
 			return nil, nil
 		})
 
@@ -1340,7 +1469,7 @@ func (ph *pluginHost) registerServices() {
 				return nil, fmt.Errorf("invalid showToolWindow payload: %w", err)
 			}
 			tw, ok := ph.toolWindows[strings.TrimSpace(payload.ID)]
-			if !ok {
+			if !ok || tw.pluginID != req.ExtensionID {
 				return nil, nativeext.ErrNotFound
 			}
 			if tree := ph.w.project.Get(); tree != nil {
@@ -1353,6 +1482,194 @@ func (ph *pluginHost) registerServices() {
 					})
 				}
 			}
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewUpdateDataTable, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.UpdateDataTableRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid updateDataTable payload: %w", err)
+			}
+			nodeID := strings.TrimSpace(payload.NodeID)
+			surfaceID := strings.TrimSpace(payload.SurfaceID)
+			if nodeID == "" || surfaceID == "" {
+				return nil, fmt.Errorf("updateDataTable requires surface_id and node_id")
+			}
+			if err := validatePluginDataTable(&payload.Table); err != nil {
+				return nil, fmt.Errorf("updateDataTable %q rejected: %w", nodeID, err)
+			}
+			var surface *pluginViewSurface
+			switch strings.ToLower(strings.TrimSpace(payload.SurfaceKind)) {
+			case "", pluginapi.SurfaceKindToolWindow:
+				if tw, ok := ph.toolWindows[surfaceID]; ok && tw.pluginID == req.ExtensionID {
+					surface = tw.surface
+				}
+			case pluginapi.SurfaceKindEditorTab:
+				etKey := pluginEditorTabKey{pluginID: req.ExtensionID, tabID: surfaceID}
+				if et, ok := ph.editorTabs[etKey]; ok && et.pluginID == req.ExtensionID {
+					surface = et.surface
+				}
+			default:
+				return nil, fmt.Errorf("unsupported surface_kind %q", payload.SurfaceKind)
+			}
+			if surface == nil || surface.closed {
+				return nil, nativeext.ErrNotFound
+			}
+			if !surface.updateExistingTable(nodeID, payload.Table) {
+				return nil, nativeext.ErrNotFound
+			}
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewOpenEditorTab, opts,
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.OpenEditorTabRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid openEditorTab payload: %w", err)
+			}
+			payload.ID = strings.TrimSpace(payload.ID)
+			payload.Title = strings.TrimSpace(payload.Title)
+			if payload.ID == "" || payload.Title == "" {
+				return nil, fmt.Errorf("openEditorTab requires id and title")
+			}
+			if err := validatePluginToolbar(payload.Toolbar); err != nil {
+				return nil, fmt.Errorf("editor tab %q toolbar rejected: %w", payload.ID, err)
+			}
+			if err := validatePluginViewTree(payload.Root); err != nil {
+				return nil, fmt.Errorf("editor tab %q view rejected: %w", payload.ID, err)
+			}
+			lightSVG, darkSVG, err := ph.parsePluginIconSVGPair(payload.IconSVG, payload.IconSVGDark)
+			if err != nil {
+				return nil, fmt.Errorf("editor tab %q icon svg rejected: %w", payload.ID, err)
+			}
+			tabID := payload.ID
+			etMapKey := pluginEditorTabKey{pluginID: req.ExtensionID, tabID: tabID}
+			ph.viewsGen++
+			gen := ph.viewsGen
+			handle, cb, err := sctx.BindHandle(func() {
+				if cur, ok := ph.editorTabs[etMapKey]; ok && cur.pluginID == req.ExtensionID && cur.gen == gen {
+					ph.closePluginEditorTabInternal(cur, false)
+				}
+			})
+			if err != nil {
+				return nil, err
+			}
+			layoutMode := normalizePluginLayoutMode(payload.LayoutMode)
+			toolbar := slices.Clone(payload.Toolbar)
+			iconName := parsePluginIcon(payload.Icon)
+			et, exists := ph.editorTabs[etMapKey]
+			if !exists || et.surface == nil || et.surface.closed {
+				surface := newPluginViewSurface(ph.w.cx, pluginapi.SurfaceKindEditorTab, tabID, req.ExtensionID, layoutMode, toolbar, payload.Root, cb)
+				et = &pluginEditorTab{
+					pluginID: req.ExtensionID,
+					id:       tabID,
+					key:      pluginEditorTabKeyPrefix + req.ExtensionID + "\x00" + tabID,
+					title:    core.NewSignal(surface.scope, payload.Title),
+					subtitle: core.NewSignal(surface.scope, strings.TrimSpace(payload.Subtitle)),
+					dirty:    core.NewSignal(surface.scope, payload.Dirty),
+					icon:     core.NewSignal(surface.scope, iconName),
+					lightSVG: core.NewSignal(surface.scope, lightSVG),
+					darkSVG:  core.NewSignal(surface.scope, darkSVG),
+					surface:  surface,
+					gen:      gen,
+				}
+				et.input = ph.buildPluginEditorTabInput(et)
+				ph.editorTabs[etMapKey] = et
+			} else {
+				et.gen = gen
+				et.closing = false
+				et.title.Set(payload.Title)
+				et.subtitle.Set(strings.TrimSpace(payload.Subtitle))
+				et.dirty.Set(payload.Dirty)
+				et.icon.Set(iconName)
+				et.lightSVG.Set(lightSVG)
+				et.darkSVG.Set(darkSVG)
+				et.surface.cb = cb
+				et.surface.layoutMode.Set(layoutMode)
+				et.surface.toolbar.Set(toolbar)
+				et.surface.setRoot(payload.Root)
+			}
+			ph.w.openInputWithOptions(et.input, editorOpening{keepFocus: !payload.Focus})
+			return json.Marshal(pluginapi.OpenEditorTabResponse{
+				ID:     tabID,
+				Handle: pluginapi.Handle(handle),
+			})
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewUpdateEditorTab, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.UpdateEditorTabRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid updateEditorTab payload: %w", err)
+			}
+			etKey := pluginEditorTabKey{pluginID: req.ExtensionID, tabID: strings.TrimSpace(payload.ID)}
+			et, ok := ph.editorTabs[etKey]
+			if !ok || et.pluginID != req.ExtensionID || et.surface == nil || et.surface.closed {
+				return nil, nativeext.ErrNotFound
+			}
+			if err := validatePluginToolbar(payload.Toolbar); err != nil {
+				return nil, fmt.Errorf("editor tab %q toolbar rejected: %w", et.id, err)
+			}
+			if payload.Root != nil {
+				if err := validatePluginViewTree(*payload.Root); err != nil {
+					return nil, fmt.Errorf("editor tab %q view rejected: %w", et.id, err)
+				}
+			}
+			hasLight := strings.TrimSpace(payload.IconSVG) != ""
+			hasDark := strings.TrimSpace(payload.IconSVGDark) != ""
+			var lightSVG, darkSVG *core.SVG
+			if hasLight || hasDark {
+				var err error
+				lightSVG, darkSVG, err = ph.parsePluginIconSVGPair(payload.IconSVG, payload.IconSVGDark)
+				if err != nil {
+					return nil, fmt.Errorf("editor tab %q icon svg rejected: %w", et.id, err)
+				}
+			}
+			if title := strings.TrimSpace(payload.Title); title != "" {
+				et.title.Set(title)
+			}
+			if payload.Subtitle != "" {
+				et.subtitle.Set(strings.TrimSpace(payload.Subtitle))
+			}
+			if strings.TrimSpace(payload.Icon) != "" {
+				et.icon.Set(parsePluginIcon(payload.Icon))
+			}
+			if hasLight {
+				et.lightSVG.Set(lightSVG)
+			}
+			if hasDark {
+				et.darkSVG.Set(darkSVG)
+			}
+			if payload.Dirty != nil {
+				et.dirty.Set(*payload.Dirty)
+			}
+			if strings.TrimSpace(payload.LayoutMode) != "" {
+				et.surface.layoutMode.Set(normalizePluginLayoutMode(payload.LayoutMode))
+			}
+			if len(payload.Toolbar) > 0 {
+				et.surface.toolbar.Set(slices.Clone(payload.Toolbar))
+			} else if payload.UpdateToolbar {
+				et.surface.toolbar.Set(nil)
+			}
+			if payload.Root != nil {
+				et.surface.setRoot(*payload.Root)
+			}
+			return nil, nil
+		})
+
+	_ = ph.host.RegisterService(pluginapi.ServiceViews, pluginapi.MethodViewCloseEditorTab, opts,
+		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			var payload pluginapi.CloseEditorTabRequest
+			if err := json.Unmarshal(req.Payload, &payload); err != nil {
+				return nil, fmt.Errorf("invalid closeEditorTab payload: %w", err)
+			}
+			etKey := pluginEditorTabKey{pluginID: req.ExtensionID, tabID: strings.TrimSpace(payload.ID)}
+			et, ok := ph.editorTabs[etKey]
+			if !ok || et.pluginID != req.ExtensionID {
+				return nil, nativeext.ErrNotFound
+			}
+			ph.closePluginEditorTabInternal(et, false)
 			return nil, nil
 		})
 
@@ -1573,6 +1890,9 @@ func (ph *pluginHost) syncStaticContributions() {
 					ph.w.hideDock(tree, tw.paneID)
 					delete(tree.docks.contentRefs, tw.paneID)
 				}
+				if tw.surface != nil {
+					tw.surface.dispose()
+				}
 				delete(ph.toolWindows, id)
 			}
 		}
@@ -1635,15 +1955,21 @@ func (ph *pluginHost) syncStaticContributions() {
 		}
 		for _, twc := range ps.Manifest.Contributes.ToolWindows {
 			if _, exists := ph.toolWindows[twc.ID]; !exists {
+				iconName := parsePluginIcon(twc.Icon)
+				surface := newPluginViewSurface(ph.w.cx, pluginapi.SurfaceKindToolWindow, twc.ID, id, pluginapi.LayoutModeScroll, nil, pluginapi.ViewNode{Type: pluginapi.NodeColumn}, nil)
 				ph.toolWindows[twc.ID] = &pluginToolWindow{
 					pluginID: id,
 					id:       twc.ID,
 					paneID:   pluginPanePrefix + twc.ID,
 					actionID: pluginActionPrefix + twc.ID,
 					title:    twc.Title,
+					titleSig: core.NewSignal(surface.scope, twc.Title),
 					slot:     parsePluginDockSlot(twc.Slot),
-					icon:     parsePluginIcon(twc.Icon),
-					root:     core.NewSignalFunc(ph.w.cx, pluginapi.ViewNode{Type: pluginapi.NodeColumn}, nil),
+					icon:     iconName,
+					iconSig:  core.NewSignal(surface.scope, iconName),
+					lightSVG: core.NewSignal[*core.SVG](surface.scope, nil),
+					darkSVG:  core.NewSignal[*core.SVG](surface.scope, nil),
+					surface:  surface,
 					live:     false,
 				}
 			}
@@ -2260,24 +2586,95 @@ func parsePluginDockSlot(slot string) docking.Slot {
 }
 
 func parsePluginIcon(name string) icons.Name {
+	if resolved := parsePluginIconOptional(name); resolved != "" {
+		return resolved
+	}
+	return icons.ToolServices
+}
+
+func parsePluginIconOptional(name string) icons.Name {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "terminal":
+	case "":
+		return ""
+	case "database", "db":
+		return icons.ToolDatabase
+	case "terminal", "console":
 		return icons.Terminal
 	case "info":
 		return icons.Info
 	case "warning":
 		return icons.Warning
+	case "error":
+		return icons.Error
+	case "success", "check":
+		return icons.Success
 	case "search", "find":
 		return icons.ToolFind
+	case "filter":
+		return icons.Filter
 	case "debug":
 		return icons.ToolDebug
-	case "run":
+	case "run", "play":
 		return icons.ToolRun
+	case "stop":
+		return icons.Stop
+	case "pause":
+		return icons.Pause
 	case "git", "branch":
 		return icons.Branch
-	case "settings":
+	case "settings", "gear":
 		return icons.Settings
-	default:
+	case "refresh", "reload":
+		return icons.Refresh
+	case "add", "plus":
+		return icons.Plus
+	case "remove", "minus":
+		return icons.Minus
+	case "delete", "trash":
+		return icons.Delete
+	case "edit", "pencil":
+		return icons.Edit
+	case "copy":
+		return icons.Copy
+	case "save":
+		return icons.Save
+	case "export":
+		return icons.Export
+	case "download":
+		return icons.Download
+	case "folder", "schema", "catalog":
+		return icons.Folder
+	case "file", "document":
+		return icons.FileText
+	case "code", "sql", "query":
+		return icons.FileCode
+	case "table", "layers", "view":
+		return icons.Layers
+	case "server", "remote", "host":
+		return icons.Remote
+	case "lock", "readonly", "key":
+		return icons.Lock
+	case "unlock":
+		return icons.Unlock
+	case "close":
+		return icons.Close
+	case "more":
+		return icons.More
+	case "history":
+		return icons.History
+	case "bookmark":
+		return icons.Bookmark
+	case "expand_all":
+		return icons.ExpandAll
+	case "collapse_all":
+		return icons.CollapseAll
+	case "split_horizontal":
+		return icons.SplitHorizontally
+	case "split_vertical":
+		return icons.SplitVertically
+	case "services":
 		return icons.ToolServices
+	default:
+		return ""
 	}
 }

@@ -60,6 +60,8 @@ func (name Name) SVG(dark bool, size core.Points) *core.SVG {
 		return lucide.Moon()
 	case Sun:
 		return lucide.Sun()
+	case ToolDatabase:
+		return lucide.Database()
 	case "":
 		return nil
 	}
