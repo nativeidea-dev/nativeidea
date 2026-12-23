@@ -368,6 +368,35 @@ func (t *projectTree) isJavaFileDeprecated(id string) bool {
 	return false
 }
 
+// isJavaFileRunnable reports whether the cached JVM classification marks a Project Tree
+// Java class file as runnable and eligible for the RunnableMark overlay (excluding
+// Spring Boot applications and JVM tests, which already carry dedicated icons).
+func (t *projectTree) isJavaFileRunnable(id string, layout workspace.JVMProjectLayout) bool {
+	if t == nil || strings.HasPrefix(id, "\x00") || filepath.IsAbs(id) {
+		return false
+	}
+	rel := cleanTreeRelPath(id)
+	if rel == "" {
+		return false
+	}
+	baseName := filepath.Base(rel)
+	if !strings.EqualFold(filepath.Ext(baseName), ".java") {
+		return false
+	}
+	srcRole, inSrc := layout.IsInJVMSourceOrTestRoot(rel)
+	if !inSrc || srcRole == workspace.FolderRoleTest || workspace.IsJVMTestFileName(baseName) {
+		return false
+	}
+	entry, ok := t.jvmFiles[rel]
+	if !ok || !entry.loaded || entry.pres.Kind == workspace.JavaKindNone {
+		return false
+	}
+	if entry.pres.SpringBoot {
+		return false
+	}
+	return entry.pres.Runnable
+}
+
 // semanticFileIcon resolves the cached semantic icon for a project file across
 // Editor Tabs, Breadcrumbs, Recent Files, Search Everywhere and other file lists.
 // It subscribes to jvmLayout and jvmRev so icons update reactively without any

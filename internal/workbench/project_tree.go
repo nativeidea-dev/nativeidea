@@ -909,11 +909,26 @@ func (t *projectTree) row(cx *core.Scope, r base.TreeRow, gitColors func() proje
 		jvmIcon, dimJVMIcon := t.projectTreeJVMIcon(e.ID, e.Folder, layout)
 		icon := w.pathIcon(cx, "project-entry-icon", svg, 16, true, tint)
 		if !hasPluginFileIcon && jvmIcon != "" {
+			iconStyle := core.Style{Width: core.Pt(16), Height: core.Pt(16), Position: core.Relative, FlexShrink: core.NoShrink}
 			if dimJVMIcon {
-				icon = core.View{TestID: "project-entry-icon", Style: core.Style{Opacity: core.Alpha(0.65)}, Children: []core.Node{icons.View(jvmIcon, 16, tint)}}
-			} else {
-				icon = core.View{TestID: "project-entry-icon", Children: []core.Node{icons.View(jvmIcon, 16, tint)}}
+				iconStyle.Opacity = core.Alpha(0.65)
 			}
+			iconChildren := []core.Node{icons.View(jvmIcon, 16, tint)}
+			if !e.Folder && t.isJavaFileRunnable(e.ID, layout) {
+				iconChildren = append(iconChildren, core.View{
+					TestID:        "project-entry-runnable-mark",
+					PointerEvents: core.PointerEventsNone,
+					Style: core.Style{
+						Position: core.Absolute,
+						Top:      core.Pt(0),
+						Left:     core.Pt(0),
+						Width:    core.Pt(16),
+						Height:   core.Pt(16),
+					},
+					Children: []core.Node{icons.View(icons.RunnableMark, 16, nil)},
+				})
+			}
+			icon = core.View{TestID: "project-entry-icon", Style: iconStyle, Children: iconChildren}
 		} else if !hasPluginFileIcon && specialIcon != "" {
 			icon = icons.View(specialIcon, 16, nil)
 		}

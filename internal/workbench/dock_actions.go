@@ -60,7 +60,7 @@ var toolWindows = []toolWindow{
 	{bookmarksPaneID, bookmarksToolID, docking.LeftBottom, icons.ToolBookmarks, true},
 	{notificationsPane, notificationsID, docking.RightTop, icons.ToolNotifications, false},
 	{mavenPaneID, mavenToolID, docking.RightTop, icons.ToolMaven, false},
-	{gradlePaneID, gradleToolID, docking.RightTop, icons.Gradle, false},
+	{gradlePaneID, gradleToolID, docking.RightTop, icons.GradleProject, false},
 	{remoteHostPaneID, remoteHostToolID, docking.RightTop, icons.Remote, true},
 	{coveragePaneID, coverageToolID, docking.RightTop, icons.ToolCoverage, true},
 	{hierarchyPaneID, hierarchyToolID, docking.RightTop, icons.ToolHierarchy, true},
