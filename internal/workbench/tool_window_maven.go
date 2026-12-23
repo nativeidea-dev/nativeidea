@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -681,6 +682,14 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 		state.expanded.Set(nil)
 	})
 
+	analyzeDepsBtn := iconButton(cx, "maven.analyzeDependencies", tr.AnalyzeDependencies, icons.BuildDependencies, 20, func() {
+		_, modPath := currentTarget()
+		w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemMaven,
+			moduleID:    modPath,
+		})
+	})
+
 	settingsBtn := iconButton(cx, "maven.settings", tr.MavenToolSettings, icons.Settings, 20, func() {
 		w.showSettingsPage(mavenSettingsPage)
 	})
@@ -704,6 +713,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 			runGoalBtn,
 			executeGoalBtn,
 			downloadSourcesBtn,
+			analyzeDepsBtn,
 			offlineToggleBtn,
 			skipTestsToggleBtn,
 			toolbarDivider(),
@@ -897,7 +907,84 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 				}
 
 				return core.View{
-					Style:    row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
+					Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
+					OnContextMenu: func(event core.ContextMenuEvent) {
+						state.selected.Set(entry.ID)
+						var menuItems []desktop.MenuItem
+						pomRel := resolveMavenNodePOMPath(rootPath, meta.projectDir, meta.modulePath)
+						switch meta.kind {
+						case mavenNodeProject:
+							menuItems = []desktop.MenuItem{
+								{
+									Label: tr.AnalyzeDependencies(),
+									Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+											buildSystem: workspace.DependencyBuildSystemMaven,
+										})
+									},
+								},
+								{
+									Label:    tr.MavenToolReload(),
+									Icon:     desktop.MenuIcon{SVG: icons.Refresh.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.reloadMavenProject(tree) },
+								},
+								{
+									Label:    tr.DependencyAnalyzerGoToPOM(),
+									Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.jumpToDependencyBuildFile(tree, pomRel, 0) },
+								},
+							}
+						case mavenNodeModule, mavenNodeDependencies:
+							modID := meta.modulePath
+							menuItems = []desktop.MenuItem{
+								{
+									Label: tr.AnalyzeDependencies(),
+									Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+											buildSystem: workspace.DependencyBuildSystemMaven,
+											moduleID:    modID,
+										})
+									},
+								},
+								{
+									Label:    tr.DependencyAnalyzerGoToPOM(),
+									Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.jumpToDependencyBuildFile(tree, pomRel, 0) },
+								},
+							}
+						case mavenNodeDependency:
+							coord := meta.label
+							modID := meta.modulePath
+							menuItems = []desktop.MenuItem{
+								{
+									Label: tr.AnalyzeDependencies(),
+									Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+											buildSystem: workspace.DependencyBuildSystemMaven,
+											moduleID:    modID,
+											coordinate:  coord,
+										})
+									},
+								},
+								{
+									Label:    tr.DependencyAnalyzerCopyCoordinates(),
+									Icon:     desktop.MenuIcon{SVG: icons.Copy.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.copyDependencyCoordinate(tree, coord) },
+								},
+								{
+									Label:    tr.DependencyAnalyzerGoToPOM(),
+									Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.jumpToDependencyBuildFile(tree, pomRel, 0) },
+								},
+							}
+						}
+						if len(menuItems) > 0 {
+							showPopupMenu(cx, menuItems, event.PagePosition, nil)
+						}
+					},
 					Children: children,
 				}
 			})

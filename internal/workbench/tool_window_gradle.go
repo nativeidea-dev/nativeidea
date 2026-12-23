@@ -1,11 +1,14 @@
 package workbench
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -116,12 +119,23 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 		Children: []core.Node{core.Text{ContentFunc: modeLabel, Style: core.Style{FontSize: labelSize}}},
 	}
 
+	analyzeDepsBtn := iconButton(cx, "gradle.analyzeDependencies", tr.AnalyzeDependencies, icons.BuildDependencies, 20, func() {
+		modID := ""
+		if sub, ok := strings.CutPrefix(state.selected.Get(), "gradle:sub:"); ok && sub != "" {
+			modID = sub
+		}
+		w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemGradle,
+			moduleID:    modID,
+		})
+	})
+
 	settingsBtn := iconButton(cx, "gradle.settings", tr.SettingsGradle, icons.Settings, 20, func() {
 		w.showSettingsPage(gradleSettingsPage)
 	})
 
 	header := w.executionHeader(cx, tree, gradlePaneID, tr.GradleToolWindow, hovered.Get, menuOpen, nil,
-		reloadBtn, runTaskBtn, settingsBtn)
+		reloadBtn, runTaskBtn, analyzeDepsBtn, settingsBtn)
 
 	modeBar := core.View{
 		TestID: "gradle.modeBar",
@@ -220,22 +234,131 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 				AriaSelected: &core.Style{Background: role(cx, "selection")()},
 			}
 		},
-		Row: func(cx *core.Scope, info base.TreeRow) core.Node {
-			return core.Dynamic(func(cx *core.Scope) core.Node {
-				entry := info.Entry()
-				if entry.ID == "" {
-					return nil
-				}
-				icon := gradleNodeIcon(entry.ID)
-				return core.View{
-					Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
-					Children: []core.Node{
-						workbenchTreeDisclosure(cx, info, ""),
-						icons.View(icon, 14, role(cx, "icon")),
-						core.Text{Content: entry.Label, MaxLines: 1, Style: fill, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
+		Row: func(rowCx *core.Scope, info base.TreeRow) core.Node {
+			return core.View{
+				Style: row.Merge(core.Style{Gap: 5}),
+				StyleFunc: func() core.Style {
+					return core.Style{Padding: core.Edges{Left: core.Points(info.Entry().Depth) * 12, Right: 6}}
+				},
+				OnContextMenu: func(event core.ContextMenuEvent) {
+					entry := info.Entry()
+					if entry.ID == "" {
+						return
+					}
+					state.selected.Set(entry.ID)
+					model := state.model.Get()
+					rootBuildFile := "build.gradle"
+					if model != nil && model.BuildFile != "" {
+						rootBuildFile = model.BuildFile
+					}
+					var menuItems []desktop.MenuItem
+					switch {
+					case entry.ID == "gradle:root":
+						menuItems = []desktop.MenuItem{
+							{
+								Label: tr.AnalyzeDependencies(),
+								Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+								OnSelect: func() {
+									w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+										buildSystem: workspace.DependencyBuildSystemGradle,
+									})
+								},
+							},
+							{
+								Label:    tr.GradleToolReload(),
+								Icon:     desktop.MenuIcon{SVG: icons.Refresh.SVG(cx.Dark(), 14)},
+								OnSelect: func() { w.reloadGradleProject(tree) },
+							},
+							{
+								Label:    tr.DependencyAnalyzerGoToBuildFile(),
+								Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+								OnSelect: func() { w.jumpToDependencyBuildFile(tree, rootBuildFile, 0) },
+							},
+						}
+					case strings.HasPrefix(entry.ID, "gradle:sub:"):
+						subName := strings.TrimPrefix(entry.ID, "gradle:sub:")
+						subBuildFile := rootBuildFile
+						if model != nil {
+							for _, sub := range model.Subprojects {
+								if sub.Name == subName {
+									subBuildFile = resolveGradleSubprojectBuildFile(tree.root.Path, sub.Path, rootBuildFile)
+									break
+								}
+							}
+						}
+						menuItems = []desktop.MenuItem{
+							{
+								Label: tr.AnalyzeDependencies(),
+								Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+								OnSelect: func() {
+									w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+										buildSystem: workspace.DependencyBuildSystemGradle,
+										moduleID:    subName,
+									})
+								},
+							},
+							{
+								Label:    tr.DependencyAnalyzerGoToBuildFile(),
+								Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+								OnSelect: func() { w.jumpToDependencyBuildFile(tree, subBuildFile, 0) },
+							},
+						}
+					case entry.ID == "gradle:dependencies":
+						menuItems = []desktop.MenuItem{
+							{
+								Label: tr.AnalyzeDependencies(),
+								Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+								OnSelect: func() {
+									w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+										buildSystem: workspace.DependencyBuildSystemGradle,
+									})
+								},
+							},
+						}
+					case strings.HasPrefix(entry.ID, "gradle:dep:") && entry.ID != "gradle:dep:empty":
+						rest := strings.TrimPrefix(entry.ID, "gradle:dep:")
+						_, coord, hasCoord := strings.Cut(rest, ":")
+						if !hasCoord {
+							coord = rest
+						}
+						menuItems = []desktop.MenuItem{
+							{
+								Label: tr.AnalyzeDependencies(),
+								Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+								OnSelect: func() {
+									w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+										buildSystem: workspace.DependencyBuildSystemGradle,
+										coordinate:  coord,
+									})
+								},
+							},
+							{
+								Label:    tr.DependencyAnalyzerCopyCoordinates(),
+								Icon:     desktop.MenuIcon{SVG: icons.Copy.SVG(cx.Dark(), 14)},
+								OnSelect: func() { w.copyDependencyCoordinate(tree, coord) },
+							},
+							{
+								Label:    tr.DependencyAnalyzerGoToBuildFile(),
+								Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+								OnSelect: func() { w.jumpToDependencyBuildFile(tree, rootBuildFile, 0) },
+							},
+						}
+					}
+					if len(menuItems) > 0 {
+						showPopupMenu(cx, menuItems, event.PagePosition, nil)
+					}
+				},
+				Children: []core.Node{
+					depAnalyzerDisclosure(rowCx, info),
+					icons.ViewOf(func() icons.Name { return gradleNodeIcon(info.Entry().ID) }, 14, role(rowCx, "icon")),
+					core.Text{
+						ContentFunc: func() string { return info.Entry().Label },
+						MaxLines:    1,
+						Style:       fill,
+						StyleFunc:   func() core.Style { return w.textStyle(bodySize) },
 					},
-				}
-			})
+				},
+			}
 		},
 	}
 
@@ -274,4 +397,18 @@ func gradleNodeIcon(id string) icons.Name {
 	default:
 		return icons.Folder
 	}
+}
+
+func resolveGradleSubprojectBuildFile(rootPath, subPath, rootBuildFile string) string {
+	candidates := []string{"build.gradle.kts", "build.gradle"}
+	if !strings.HasSuffix(strings.ToLower(rootBuildFile), ".kts") {
+		candidates = []string{"build.gradle", "build.gradle.kts"}
+	}
+	for _, name := range candidates {
+		rel := filepath.ToSlash(filepath.Join(subPath, name))
+		if info, err := os.Stat(filepath.Join(rootPath, filepath.FromSlash(rel))); err == nil && !info.IsDir() {
+			return rel
+		}
+	}
+	return filepath.ToSlash(filepath.Join(subPath, candidates[0]))
 }

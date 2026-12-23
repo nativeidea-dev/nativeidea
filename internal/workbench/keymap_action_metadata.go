@@ -9,6 +9,7 @@ var keymapActionMetadata = map[string]struct {
 	keywords []string
 }{
 	"analyze.locateDuplicates":            {category: "Code", icon: "", keywords: []string{"duplicates", "clones", "copy paste", "cpd"}},
+	"build.analyzeDependencies":           {category: "Build", icon: icons.BuildDependencies, keywords: []string{"maven", "gradle", "dependencies", "conflicts", "usages", "dependency analyzer"}},
 	"build.stop":                          {category: "Build", icon: "expui/run/stop"},
 	"coverage.hide":                       {category: "Run", icon: "expui/general/close"},
 	"coverage.importReport":               {category: "Run", icon: "expui/nodes/folder", keywords: []string{"coverage", "lcov", "jacoco", "ci", "import"}},

@@ -148,6 +148,9 @@ func (w *workbench) disposeProjectTree(tree *projectTree) {
 		return
 	}
 	w.stopTypeScriptWatch(tree)
+	if tree.depAnalyzer != nil {
+		tree.depAnalyzer.cancelAll()
+	}
 	tree.cancel()
 	if tree.remote != nil {
 		tree.remote.close()

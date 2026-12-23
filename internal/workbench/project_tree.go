@@ -93,6 +93,7 @@ type projectTree struct {
 	graphql            *graphqlWorkbench
 	maven              *mavenToolState
 	gradle             *gradleToolState
+	depAnalyzer        *projectDependencyAnalyzers
 	frameworks         *projectFrameworks
 	cssVars            *core.Signal[map[string]workspace.CSSCustomProperty]
 	jsDepsState        workspace.JSDependencyState
@@ -271,6 +272,7 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		graphql:         newGraphQLWorkbench(w.cx),
 		maven:           newMavenToolState(w.cx),
 		gradle:          newGradleToolState(w.cx),
+		depAnalyzer:     newProjectDependencyAnalyzers(w.cx),
 		frameworks:      newProjectFrameworks(w.cx),
 		cssVars:         core.NewSignalFunc(w.cx, map[string]workspace.CSSCustomProperty{}, nil),
 		refactorUndo:    core.NewSignal(w.cx, (*refactorPlan)(nil)),
