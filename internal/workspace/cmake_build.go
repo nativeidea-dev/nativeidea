@@ -22,13 +22,17 @@ func (f *Folder) CMakeBuildMessages(stderr string) []GoBuildMessage {
 		if fields == nil {
 			continue
 		}
+		sev := "error"
+		if strings.EqualFold(fields[4], "warning") {
+			sev = "warning"
+		}
 		path := fields[1]
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(root, path)
 		}
 		name, err := filepath.Rel(root, path)
 		if err != nil || !filepath.IsLocal(name) {
-			messages = append(messages, GoBuildMessage{Text: strings.TrimSpace(line)})
+			messages = append(messages, GoBuildMessage{Text: strings.TrimSpace(line), Severity: sev})
 			continue
 		}
 		row, _ := strconv.Atoi(fields[2])
@@ -41,13 +45,13 @@ func (f *Folder) CMakeBuildMessages(stderr string) []GoBuildMessage {
 			linesByFile[name] = lines
 		}
 		if row < 1 || row > len(lines) || column < 1 {
-			messages = append(messages, GoBuildMessage{Text: strings.TrimSpace(line)})
+			messages = append(messages, GoBuildMessage{Text: strings.TrimSpace(line), Severity: sev})
 			continue
 		}
 		text := lines[row-1]
 		at := Position{Line: row - 1, Column: UTF16Len(text[:min(column-1, len(text))])}
 		messages = append(messages, GoBuildMessage{
-			SourceLocation: SourceLocation{Path: name, Start: at, End: at}, Text: fields[5],
+			SourceLocation: SourceLocation{Path: name, Start: at, End: at}, Text: fields[5], Severity: sev,
 		})
 	}
 	return messages

@@ -196,25 +196,6 @@ func (w *workbench) toggleNotifications() {
 	}
 }
 
-func (w *workbench) notificationBadge(cx *core.Scope, tree *projectTree, button core.Node) core.Node {
-	n := tree.notifications
-	count := core.NewMemo(cx, func() int {
-		unread := 0
-		for _, item := range n.items.Get() {
-			if item.unread {
-				unread++
-			}
-		}
-		return unread
-	})
-	return core.View{Children: []core.Node{button, core.Show{When: func() bool { return !w.chromePreferences.Get().HideToolWindowBadges && count.Get() > 0 }, Then: func(cx *core.Scope) core.Node {
-		return core.Text{TestID: "notifications.unread", ContentFunc: func() string { return strconv.Itoa(count.Get()) },
-			Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(1), FontSize: 10,
-				MinWidth: core.Pt(14), TextAlign: core.TextAlignCenter, CornerRadius: 6, PointerEvents: core.PointerEventsNone},
-			StyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Accent, Color: cx.Palette().AccentText} }}
-	}}}}
-}
-
 func (w *workbench) notificationsView(cx *core.Scope, tree *projectTree) core.Node {
 	n, tr := tree.notifications, locales.For(cx)
 	history := func() []notification {

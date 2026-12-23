@@ -920,7 +920,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 		stopped := ctx.Err() != nil
 		var result *goBuildResult
 		if build {
-			result = &goBuildResult{elapsed: time.Since(started), cancelled: stopped}
+			result = &goBuildResult{elapsed: time.Since(started), cancelled: stopped, failed: !stopped && err != nil}
 			if !stopped && err != nil {
 				if config.BuildTool == "cmake" {
 					result.messages = tree.root.CMakeBuildMessages(compilerOutput.String())
@@ -938,7 +938,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 					if message == "" {
 						message = err.Error()
 					}
-					result.messages = []workspace.GoBuildMessage{{Text: message}}
+					result.messages = []workspace.GoBuildMessage{{Text: message, Severity: "error"}}
 				}
 			}
 		}

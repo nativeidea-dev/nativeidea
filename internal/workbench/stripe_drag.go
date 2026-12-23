@@ -7,6 +7,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nativeidea-dev/nativeidea/internal/docking"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 type stripeRefs struct {
@@ -18,6 +20,9 @@ type stripeDrag struct {
 	id, before string
 	slot       docking.Slot
 	marker     core.Points
+	point      core.Point
+	icon       icons.Name
+	label      string
 }
 
 func (d *projectDocks) windowsInSlot(layout docking.Layout, slot docking.Slot, stripeOnly bool) []toolWindow {
@@ -106,12 +111,34 @@ func (d *projectDocks) stripeDrop(id string, point core.Point) stripeDrag {
 	return stripeDrag{id: id, slot: docking.SlotCount}
 }
 
-func (w *workbench) dragToolWindow(tree *projectTree, window toolWindow, event core.PanEvent) {
+func (w *workbench) dragToolWindow(tree *projectTree, window toolWindow, event core.PanEvent, altDown bool) {
 	d := tree.docks
 	switch event.Phase {
-	case core.GestureBegan, core.GestureChanged:
-		d.stripeDrag.Set(d.stripeDrop(window.id, event.PagePosition))
+	case core.GestureBegan:
+		if w.chromePreferences.Get().DndWithAltOnly && !altDown && !core.Untracked(w.cx, func() bool { return core.KeyHeld(w.cx, "alt") }) {
+			d.stripeDrag.Set(stripeDrag{})
+			return
+		}
+		drag := d.stripeDrop(window.id, event.PagePosition)
+		drag.point = event.PagePosition
+		drag.icon = window.icon
+		drag.label = w.actions.byID(window.action).label(locales.For(w.cx))
+		d.stripeDrag.Set(drag)
+	case core.GestureChanged:
+		current := d.stripeDrag.GetUntracked()
+		if current.id != window.id {
+			return
+		}
+		drag := d.stripeDrop(window.id, event.PagePosition)
+		drag.point = event.PagePosition
+		drag.icon = current.icon
+		drag.label = current.label
+		d.stripeDrag.Set(drag)
 	case core.GestureEnded:
+		current := d.stripeDrag.GetUntracked()
+		if current.id != window.id {
+			return
+		}
 		target := d.stripeDrop(window.id, event.PagePosition)
 		d.stripeDrag.Set(stripeDrag{})
 		if target.slot < docking.SlotCount {
@@ -135,7 +162,9 @@ func (d *projectDocks) moveStripeFocus(side docking.Side, key string) {
 		}
 		for _, window := range d.windowsInSlot(layout, slot, true) {
 			if ref := refs.buttons[window.id]; ref != nil {
-				buttons = append(buttons, ref)
+				if _, shown := ref.Bounds(); shown {
+					buttons = append(buttons, ref)
+				}
 			}
 		}
 	}

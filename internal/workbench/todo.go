@@ -271,6 +271,30 @@ type todoResults struct {
 	order  []string
 }
 
+func (w *workbench) projectTODOCount(tree *projectTree) int {
+	if tree == nil || tree.todo == nil {
+		return 0
+	}
+	todo := tree.todo
+	items := maps.Clone(todo.disk.Get())
+	if items == nil {
+		items = make(map[string][]workspace.TODOItem)
+	}
+	drafts := w.draftOverlays()
+	live := todo.live.Get()
+	liveCurrent := sameTODOScanSettings(live.settings, w.todoSettings.Get())
+	for path, text := range drafts {
+		if file, ok := live.files[path]; liveCurrent && ok && file.text == text {
+			items[path] = file.items
+		}
+	}
+	total := 0
+	for _, list := range items {
+		total += len(list)
+	}
+	return total
+}
+
 func (w *workbench) todoResults(tree *projectTree) *todoResults {
 	todo := tree.todo
 	items := maps.Clone(todo.disk.Get())

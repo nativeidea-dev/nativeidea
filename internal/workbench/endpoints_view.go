@@ -222,58 +222,71 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	}
 
 	header := core.View{
-		Role: core.RoleToolbar,
-		Style: row.Merge(core.Style{
-			Gap:     6,
-			Padding: core.Symmetric(2, 8),
-			Borders: core.Edges{Bottom: 1},
-		}),
+		Style: core.Style{Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
-			return core.Style{Height: core.Pt(w.metrics().header), BorderColor: role(cx, "line")()}
+			return core.Style{BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.Endpoints, Style: core.Style{FontWeight: ui.Semibold}},
-			core.Text{
-				TestID: "endpoints.count",
-				ContentFunc: func() string {
-					if state.loading.Get() {
-						return tr.EndpointsScanning()
-					}
-					return fmt.Sprintf("(%d)", len(filtered.Get()))
+			core.View{
+				Role:  core.RoleToolbar,
+				Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 8)}),
+				StyleFunc: func() core.Style {
+					return core.Style{Height: core.Pt(w.metrics().header)}
 				},
-				StyleFunc: func() core.Style { return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "textMuted")()}) },
+				Children: []core.Node{
+					core.Text{ContentFunc: tr.Endpoints, Style: core.Style{FontWeight: ui.Semibold}},
+					core.Text{
+						TestID: "endpoints.count",
+						ContentFunc: func() string {
+							if state.loading.Get() {
+								return tr.EndpointsScanning()
+							}
+							return fmt.Sprintf("(%d)", len(filtered.Get()))
+						},
+						StyleFunc: func() core.Style { return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "textMuted")()}) },
+					},
+					core.View{Style: fill},
+					iconButton(cx, "endpoints.refresh", tr.EndpointsRefresh, icons.Refresh, 24, func() { w.refreshEndpoints(tree) }),
+					w.dockControls(cx, tree, endpointsPaneID, "endpoints.hide", tr.HideToolWindow),
+				},
 			},
-			core.Input{
-				TestID:          "endpoints.query",
-				Role:            core.RoleSearchField,
-				LabelFunc:       tr.EndpointsFilterPlaceholder,
-				PlaceholderFunc: tr.EndpointsFilterPlaceholder,
-				Value:           state.query.Get,
-				OnChange:        state.query.Set,
-				NoAutoCorrect:   true,
-				Style:           core.Style{Width: core.Pt(180), Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
-				StyleFunc:       func() core.Style { return w.textStyle(labelSize).Merge(settingsFieldStyle(cx)) },
+			core.View{
+				Style: row.Merge(core.Style{
+					Wrap:    core.Wrap,
+					Gap:     6,
+					Padding: core.Edges{Left: 8, Right: 8, Bottom: 6},
+				}),
+				Children: []core.Node{
+					core.Input{
+						TestID:          "endpoints.query",
+						Role:            core.RoleSearchField,
+						LabelFunc:       tr.EndpointsFilterPlaceholder,
+						PlaceholderFunc: tr.EndpointsFilterPlaceholder,
+						Value:           state.query.Get,
+						OnChange:        state.query.Set,
+						NoAutoCorrect:   true,
+						Style:           core.Style{FlexGrow: 1, MinWidth: core.Pt(120), Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1},
+						StyleFunc:       func() core.Style { return w.textStyle(labelSize).Merge(settingsFieldStyle(cx)) },
+					},
+					ui.Select[string]{
+						TestID:      "endpoints.method",
+						Label:       tr.EndpointsMethodFilter(),
+						Style:       core.Style{Width: core.Pt(88)},
+						Value:       state.methodFilter.Get,
+						OnChange:    state.methodFilter.Set,
+						OptionsFunc: func() []ui.Option[string] { return methodOptions },
+					},
+					ui.Select[string]{
+						TestID:      "endpoints.framework",
+						Label:       tr.EndpointsFrameworkFilter(),
+						Style:       core.Style{Width: core.Pt(116)},
+						Value:       state.frameworkFilter.Get,
+						OnChange:    state.frameworkFilter.Set,
+						OptionsFunc: frameworkOptions,
+					},
+					openHTTPBtn,
+				},
 			},
-			ui.Select[string]{
-				TestID:      "endpoints.method",
-				Label:       tr.EndpointsMethodFilter(),
-				Style:       core.Style{Width: core.Pt(92)},
-				Value:       state.methodFilter.Get,
-				OnChange:    state.methodFilter.Set,
-				OptionsFunc: func() []ui.Option[string] { return methodOptions },
-			},
-			ui.Select[string]{
-				TestID:      "endpoints.framework",
-				Label:       tr.EndpointsFrameworkFilter(),
-				Style:       core.Style{Width: core.Pt(126)},
-				Value:       state.frameworkFilter.Get,
-				OnChange:    state.frameworkFilter.Set,
-				OptionsFunc: frameworkOptions,
-			},
-			iconButton(cx, "endpoints.refresh", tr.EndpointsRefresh, icons.Refresh, 24, func() { w.refreshEndpoints(tree) }),
-			openHTTPBtn,
-			core.View{Style: fill},
-			w.dockControls(cx, tree, endpointsPaneID, "endpoints.hide", tr.HideToolWindow),
 		},
 	}
 
@@ -352,8 +365,8 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						},
 						Children: []core.Node{
 							core.Text{
-								Content: ep.Method,
-								Style:   core.Style{FontSize: tinySize, FontWeight: ui.Semibold, FontFamily: codeFont},
+								Content:   ep.Method,
+								Style:     core.Style{FontSize: tinySize, FontWeight: ui.Semibold, FontFamily: codeFont},
 								StyleFunc: ui.Colored(role(cx, methodTone)),
 							},
 						},
@@ -367,9 +380,9 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						},
 					},
 					core.Text{
-						Content:  ep.Handler,
-						MaxLines: 1,
-						Style:    core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MaxWidth: core.Pt(220), TextOverflow: core.EllipsizeTail},
+						Content:   ep.Handler,
+						MaxLines:  1,
+						Style:     core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MaxWidth: core.Pt(220), TextOverflow: core.EllipsizeTail},
 						StyleFunc: ui.Colored(role(cx, "secondary")),
 					},
 					core.View{
@@ -382,9 +395,9 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						},
 					},
 					core.Text{
-						Content:  location,
-						MaxLines: 1,
-						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
+						Content:   location,
+						MaxLines:  1,
+						Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
 						StyleFunc: ui.Colored(role(cx, "textMuted")),
 					},
 				},

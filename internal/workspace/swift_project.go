@@ -47,12 +47,12 @@ type SwiftPackageModel struct {
 
 // XcodeScheme describes a scheme discovered in an .xcodeproj or .xcworkspace.
 type XcodeScheme struct {
-	Name           string
-	Path           string // project-relative path to .xcscheme
-	ContainerPath  string // .xcodeproj or .xcworkspace path
-	BuildableName  string
-	TestTargets    []string
-	IsWorkspace    bool
+	Name          string
+	Path          string // project-relative path to .xcscheme
+	ContainerPath string // .xcodeproj or .xcworkspace path
+	BuildableName string
+	TestTargets   []string
+	IsWorkspace   bool
 }
 
 // XcodeDestination represents a runnable Apple destination (Mac or iOS/tvOS/watchOS/visionOS Simulator).
@@ -77,11 +77,11 @@ func (d XcodeDestination) DestinationArg() string {
 
 // SwiftWorkspaceModel holds read-only SwiftPM, Xcode, and CocoaPods metadata.
 type SwiftWorkspaceModel struct {
-	Package     SwiftPackageModel
-	Workspaces  []string // .xcworkspace relative paths
-	Projects    []string // .xcodeproj relative paths
-	Schemes     []XcodeScheme
-	HasPodfile  bool
+	Package      SwiftPackageModel
+	Workspaces   []string // .xcworkspace relative paths
+	Projects     []string // .xcodeproj relative paths
+	Schemes      []XcodeScheme
+	HasPodfile   bool
 	HasSwiftLint bool
 }
 
@@ -91,11 +91,11 @@ func (m SwiftWorkspaceModel) HasSwiftProject() bool {
 }
 
 var (
-	swiftPkgNameRe         = regexp.MustCompile(`name\s*:\s*"([^"]+)"`)
-	swiftExecProductRe     = regexp.MustCompile(`\.executable\s*\(\s*name\s*:\s*"([^"]+)"`)
-	swiftExecTargetRe      = regexp.MustCompile(`\.executableTarget\s*\(\s*name\s*:\s*"([^"]+)"`)
-	swiftTestTargetRe      = regexp.MustCompile(`\.testTarget\s*\(\s*name\s*:\s*"([^"]+)"`)
-	swiftRegularTargetRe   = regexp.MustCompile(`\.target\s*\(\s*name\s*:\s*"([^"]+)"`)
+	swiftPkgNameRe       = regexp.MustCompile(`name\s*:\s*"([^"]+)"`)
+	swiftExecProductRe   = regexp.MustCompile(`\.executable\s*\(\s*name\s*:\s*"([^"]+)"`)
+	swiftExecTargetRe    = regexp.MustCompile(`\.executableTarget\s*\(\s*name\s*:\s*"([^"]+)"`)
+	swiftTestTargetRe    = regexp.MustCompile(`\.testTarget\s*\(\s*name\s*:\s*"([^"]+)"`)
+	swiftRegularTargetRe = regexp.MustCompile(`\.target\s*\(\s*name\s*:\s*"([^"]+)"`)
 )
 
 // ParseSwiftPackageManifest parses Package.swift text in pure Go without running swift.
@@ -692,6 +692,7 @@ func (f *Folder) XcodeBuildMessages(output string) []GoBuildMessage {
 		messages = append(messages, GoBuildMessage{
 			SourceLocation: SourceLocation{Path: filePath, Start: pos, End: pos},
 			Text:           fmt.Sprintf("%s: %s", m[4], strings.TrimSpace(m[5])),
+			Severity:       strings.ToLower(m[4]),
 		})
 	}
 	return messages

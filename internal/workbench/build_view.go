@@ -20,6 +20,7 @@ type goBuildResult struct {
 	messages  []workspace.GoBuildMessage
 	elapsed   time.Duration
 	cancelled bool
+	failed    bool
 }
 
 func projectHasGoBuild(tree *projectTree) bool {
