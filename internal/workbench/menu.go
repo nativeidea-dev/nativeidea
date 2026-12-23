@@ -355,6 +355,8 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 			w.menuAction(tr, gitAddToVcsID),
 			w.menuAction(tr, gitAnnotateID),
 			w.menuAction(tr, gitShowDiffID),
+			w.menuAction(tr, gitNextChangeID),
+			w.menuAction(tr, gitPrevChangeID),
 			labeled(gitCompareWithBranchID, tr.GitCompareWithBranchOrRevision()),
 			labeled(gitShowHistoryID, tr.MenuShowHistory()),
 			w.menuAction(tr, gitShowHistorySelectionID),

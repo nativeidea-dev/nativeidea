@@ -1,9 +1,11 @@
 package workbench
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
@@ -102,7 +104,7 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 				Ref: ref, Value: func() string { previous = value(); return previous },
 				ReadOnly: readOnly.Get(), Language: language,
 				NoHighlighting: largeText.Get(),
-				NoFolding: true, NoIndentGuides: true, NoActiveLine: true, SoftWrap: wrap.Get(), ScrollBeyondLastLine: -1,
+				NoFolding:      true, NoIndentGuides: true, NoActiveLine: true, SoftWrap: wrap.Get(), ScrollBeyondLastLine: -1,
 				FontFamily: font.fontFamily(), FontSize: size, LineHeight: height, Style: style,
 				OnFocus: func() { focused.Set(true); p.focused.Set(side) },
 				OnBlur:  func() { focused.Set(false) },
@@ -193,8 +195,187 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 					return core.Group{}
 				},
 			})
-			return view
+			return p.wrapPaneWithBlame(cx, side, name, height, view)
 		})}}
+}
+
+func (p *comparisonView) gitBlameTarget(side int) (rootRel, repoRel string, ok bool) {
+	if p.request.tree == nil {
+		return "", "", false
+	}
+	src := p.sources.Get()[side]
+	candidate := src.projectPath
+	if candidate == "" && src.disk != nil {
+		candidate = src.disk.Path
+	}
+	if candidate == "" {
+		return "", "", false
+	}
+	return resolveFileGitRoot(p.request.tree, candidate)
+}
+
+func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string, lineHeight core.Points, content core.View) core.Node {
+	blameSnap := core.NewSignalFunc(cx, gitBlameSnapshot{}, func(a, b gitBlameSnapshot) bool {
+		return a.rootRel == b.rootRel && a.repoRel == b.repoRel && a.loading == b.loading &&
+			a.err == b.err && slices.Equal(a.lines, b.lines)
+	})
+	cx.Effect(func() {
+		if !p.annotate[side].Get() {
+			blameSnap.Set(gitBlameSnapshot{})
+			return
+		}
+		tree := p.request.tree
+		rootRel, repoRel, ok := p.gitBlameTarget(side)
+		if tree == nil || !ok {
+			blameSnap.Set(gitBlameSnapshot{err: locales.For(cx).NoGitRepository()})
+			return
+		}
+		textCopy := p.text.Get().value[side]
+		opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
+		blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, loading: true})
+		ctx, cancel := context.WithCancel(cx.Context())
+		cx.Cleanup(cancel)
+		go func() {
+			reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+			defer reqCancel()
+			repo, err := tree.root.GitRootFolder(rootRel)
+			if err != nil {
+				cx.Post(func() {
+					if ctx.Err() == nil {
+						blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, err: p.w.gitError(err)})
+					}
+				})
+				return
+			}
+			lines, err := repo.GitBlameWithOptions(reqCtx, repoRel, workspace.GitBlameOptions{
+				Contents:                   &textCopy,
+				IgnoreWhitespace:           opts.IgnoreWhitespace,
+				DetectMovementsWithinFile:  opts.Movement == gitAnnotationMovementWithinFile,
+				DetectMovementsAcrossFiles: opts.Movement == gitAnnotationMovementAcrossFiles,
+			})
+			cx.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, err: formatGitBlameError(cx, err)})
+					return
+				}
+				blameSnap.Set(gitBlameSnapshot{lines: lines, rootRel: rootRel, repoRel: repoRel})
+			})
+		}()
+	})
+
+	tr := locales.For(cx)
+	colRef := new(core.Ref)
+	colBounds := core.NewSignal(cx, core.Bounds{})
+	blameColumn := core.Show{
+		When: p.annotate[side].Get,
+		Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				TestID:   "comparison.blame." + name,
+				Ref:      colRef,
+				Role:     core.RoleRegion,
+				Label:    tr.AnnotateWithGitBlame(),
+				OnLayout: func(bounds core.Bounds) { colBounds.Set(bounds) },
+				Style:    core.Style{FlexShrink: core.NoShrink, Overflow: core.Hidden},
+				StyleFunc: func() core.Style {
+					snap := blameSnap.Get()
+					opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
+					ageIdx := buildBlameCommitAgeIndex(snap.lines)
+					layout := computeBlameColumnLayout(cx, snap.lines, ageIdx.latestCommit, opts, cx.WallTime().Local(), p.w.datePreferences.Get())
+					return core.Style{
+						Width:       core.Pt(layout.totalWidth),
+						Background:  role(cx, "editorSurface")(),
+						Borders:     core.Edges{Right: 1},
+						BorderColor: role(cx, "editorGutterBorder")(),
+					}
+				},
+				Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+					p.tops[side].Get()
+					p.heights[side].Get()
+					colBounds.Get()
+					snap := blameSnap.Get()
+					opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
+					if snap.loading && len(snap.lines) == 0 {
+						return core.Text{Content: tr.Loading(), Style: core.Style{Padding: core.All(6), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					}
+					if snap.err != "" && len(snap.lines) == 0 {
+						return core.Text{Content: snap.err, Style: core.Style{Padding: core.All(6), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					}
+					frame, attached := colRef.Bounds()
+					if !attached {
+						return nil
+					}
+					vis := p.refs[side].VisibleRange()
+					ageIdx := buildBlameCommitAgeIndex(snap.lines)
+					now := cx.WallTime().Local()
+					datePrefs := p.w.datePreferences.Get()
+					colLayout := computeBlameColumnLayout(cx, snap.lines, ageIdx.latestCommit, opts, now, datePrefs)
+					var rows core.Group
+					for i, line := range snap.lines {
+						if i < vis.Start.Line || i > vis.End.Line {
+							continue
+						}
+						boxes := p.refs[side].RangeBounds(baseeditor.Range{Start: baseeditor.Position{Line: i}, End: baseeditor.Position{Line: i + 1}})
+						if len(boxes) == 0 {
+							continue
+						}
+						rowTop := boxes[0].Page.Origin.Y - frame.Origin.Y
+						var parts []string
+						var cells []core.Node
+						if line.Committed() {
+							if opts.ShowRevision {
+								parts = append(parts, line.ShortCommit())
+								cells = append(cells, core.Text{Content: line.ShortCommit(), MaxLines: 1, Style: core.Style{Width: core.Pt(colLayout.revWidth), FlexShrink: core.NoShrink}})
+							}
+							if opts.showDate() {
+								dt := formatAnnotationDate(cx, line.Date, now, datePrefs)
+								parts = append(parts, dt)
+								cells = append(cells, core.Text{Content: dt, MaxLines: 1, Style: core.Style{Width: core.Pt(colLayout.dateWidth), FlexShrink: core.NoShrink}})
+							}
+							if opts.showAuthor() {
+								author := formatAnnotationAuthorName(line.Author, opts.NameMode)
+								parts = append(parts, author)
+								cells = append(cells, core.Text{Content: author, MaxLines: 1, Style: core.Style{Width: core.Pt(colLayout.authorWidth), FlexShrink: core.NoShrink}})
+							}
+						}
+						l := line
+						rows = append(rows, core.View{
+							TestID: "comparison.blame-row." + name,
+							Label:  strings.Join(parts, "  "),
+							Style: core.Style{
+								Position:   core.Absolute,
+								Left:       core.Pt(0),
+								Width:      core.Pct(100),
+								Top:        core.Pt(rowTop),
+								Height:     core.Pt(lineHeight),
+								Direction:  core.Row,
+								AlignItems: core.AlignCenter,
+								Gap:        4,
+								Padding:    core.Edges{Left: 4, Right: 8},
+								FontSize:   labelSize,
+								LineHeight: lineHeight,
+							},
+							StyleFunc: func() core.Style {
+								bg, _ := gitAnnotationRowColorOnSurface(ageIdx, l, opts.ColorMode, role(cx, "editorSurface")())
+								return core.Style{Background: bg, Color: role(cx, "secondary")()}
+							},
+							Children: cells,
+						})
+					}
+					return rows
+				})},
+			}
+		},
+	}
+	return core.View{
+		Style: fill.Merge(core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Overflow: core.Hidden}),
+		Children: []core.Node{
+			blameColumn,
+			core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{content}},
+		},
+	}
 }
 
 // Keep NSGo's virtualized gutter rows in the same scroll view as the text.

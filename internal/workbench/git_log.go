@@ -1031,6 +1031,9 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 			navItems = append(navItems, gitFileDiffItem{
 				path:        fCopy.Path,
 				localPath:   projectPathForLogFile(fCopy.Path),
+				rootRel:     targetRoot,
+				revision:    commit,
+				noBlame:     fCopy.Index == 'D',
 				beforeLabel: beforeTextLabel,
 				afterLabel:  shortCommit,
 				loadWithOptions: func(ctx context.Context, opts workspace.GitDiffOptions) (string, error) {
@@ -1047,6 +1050,9 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 			key:         "history\x00" + targetRoot + "\x00" + commit + "\x00" + filePath,
 			path:        filePath,
 			localPath:   projectPathForLogFile(filePath),
+			rootRel:     targetRoot,
+			revision:    commit,
+			noBlame:     file.Index == 'D',
 			id:          "git-file-diff.patch",
 			beforeLabel: beforeTextLabel,
 			afterLabel:  shortCommit,

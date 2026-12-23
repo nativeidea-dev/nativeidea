@@ -15,10 +15,12 @@ type GitStaging struct {
 	gitHead           string
 	entry             gitStage
 	raw               string
+	hasHead           bool
 	project           *project
 }
 
 func (s GitStaging) HasIndex() bool { return s.entry.object != "" }
+func (s GitStaging) HasHead() bool  { return s.hasHead }
 
 func (f *Folder) GitStaging(ctx context.Context, change GitChange) (GitStaging, error) {
 	f.project.saves.Lock()
@@ -70,6 +72,7 @@ func (f *Folder) readGitStaging(ctx context.Context, change GitChange) (GitStagi
 				return result, err
 			}
 			result.Head = editorText(raw)
+			result.hasHead = true
 		}
 	}
 	worktree, err := f.OpenEditorDocument(change.Path, false)

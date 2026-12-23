@@ -143,30 +143,47 @@ func (w *workbench) gitLocalDiffView(cx *core.Scope, tree *projectTree, preview 
 	if ptr, ok := workspace.ParseGitLFSPointerFromDiff(preview.patch); ok {
 		lfsBanner = w.gitLFSPointerBanner(cx, tree, "git-local-diff.lfs-banner", selection.change.Path, ptr)
 	}
-	return core.View{Style: fill, Children: []core.Node{
-		core.View{Role: core.RoleToolbar, LabelFunc: tr.ShowGitDiff, Style: row.Merge(core.Style{
-			MinHeight: core.Pt(39), Padding: core.Symmetric(2, 6), Wrap: core.Wrap, AlignContent: core.AlignCenter,
-		}), Children: toolbar},
-		core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
-		lfsBanner,
-		core.View{Style: row.Merge(core.Style{Height: core.Pt(23)}),
-			Children: []core.Node{side("git-diff.before", before+"  "+filepath.Base(selection.change.Path)), side("git-diff.after", after)}},
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			settings := git.localChanges.Get()
-			view := diff.View{TestID: "git-diff", Ref: ref, Patch: func() string { return preview.patch },
-				Unified: settings.UnifiedDiff, Selectable: true, StylesFunc: w.gitDiffStyles(cx), SoftWrap: !settings.DisableDiffWrap,
-				FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill}
-			if canStage {
-				view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
-					button := iconButton(cx, "git.hunk."+strconv.Itoa(sep.Gap), stageLabel, stageIcon, 20, func() { stage(sep.Gap) })
-					button.Disabled = git.busy.Get
-					return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
-						Children: []core.Node{core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{
-							FontFamily: codeFont, FontSize: labelSize,
-						}), StyleFunc: ui.Colored(role(cx, "textMuted"))}, button}}
-				}
+	return core.View{
+		Style: fill,
+		OnContextMenu: func(event core.ContextMenuEvent) {
+			if selection.change.Path == "" || selection.change.Untracked() {
+				return
 			}
-			return view
-		}),
-	}}
+			items := []desktop.MenuItem{
+				{
+					Label: tr.AnnotateWithGitBlame(),
+					OnSelect: func() {
+						w.openFileWithGitBlame(tree, ".", selection.change.Path, "")
+					},
+				},
+			}
+			showPopupMenu(cx, items, event.PagePosition, nil)
+		},
+		Children: []core.Node{
+			core.View{Role: core.RoleToolbar, LabelFunc: tr.ShowGitDiff, Style: row.Merge(core.Style{
+				MinHeight: core.Pt(39), Padding: core.Symmetric(2, 6), Wrap: core.Wrap, AlignContent: core.AlignCenter,
+			}), Children: toolbar},
+			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			lfsBanner,
+			core.View{Style: row.Merge(core.Style{Height: core.Pt(23)}),
+				Children: []core.Node{side("git-diff.before", before+"  "+filepath.Base(selection.change.Path)), side("git-diff.after", after)}},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				settings := git.localChanges.Get()
+				view := diff.View{TestID: "git-diff", Ref: ref, Patch: func() string { return preview.patch },
+					Unified: settings.UnifiedDiff, Selectable: true, StylesFunc: w.gitDiffStyles(cx), SoftWrap: !settings.DisableDiffWrap,
+					FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill}
+				if canStage {
+					view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
+						button := iconButton(cx, "git.hunk."+strconv.Itoa(sep.Gap), stageLabel, stageIcon, 20, func() { stage(sep.Gap) })
+						button.Disabled = git.busy.Get
+						return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
+							Children: []core.Node{core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{
+								FontFamily: codeFont, FontSize: labelSize,
+							}), StyleFunc: ui.Colored(role(cx, "textMuted"))}, button}}
+					}
+				}
+				return view
+			}),
+		},
+	}
 }
