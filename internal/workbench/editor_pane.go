@@ -1054,8 +1054,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 							}}
 					}},
 					core.Text{TestID: "document-name", ContentFunc: func() string {
-						dirty := b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty())
-						if dirty && w.editorTabPreferences.Get().MarkModified {
+						if b.isDirtyTab() && w.editorTabPreferences.Get().MarkModified {
 							return "*" + fileName()
 						}
 						return fileName()
@@ -1076,9 +1075,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 						}
 						return s
 					}},
-					core.Show{When: func() bool {
-						return b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty())
-					}, Then: func(cx *core.Scope) core.Node {
+					core.Show{When: b.isDirtyTab, Then: func(cx *core.Scope) core.Node {
 						return core.View{TestID: "document-dirty", LabelFunc: func() string { return locales.Unsaved(cx) }, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3}, StyleFunc: ui.Filled(role(cx, "textMuted"))}
 					}},
 				}},

@@ -105,18 +105,28 @@ func (w *workbench) renderPluginDataTable(
 	surface *pluginViewSurface,
 	popupHost *popupMenu,
 	testID, nodeID string,
-	initial *pluginapi.ViewDataTable,
+	nodeAt func() pluginapi.ViewNode,
 	inFill bool,
 ) core.Node {
-	var tableSig *core.Signal[pluginapi.ViewDataTable]
-	if nodeID != "" {
-		tableSig = surface.tableSignal(w.cx, nodeID, initial)
+	trimmedID := strings.TrimSpace(nodeID)
+	var tableGet func() pluginapi.ViewDataTable
+	var tableGetUntracked func() pluginapi.ViewDataTable
+	if entry := surface.tableEntry(trimmedID); entry != nil {
+		sig := entry.sig
+		tableGet = sig.Get
+		tableGetUntracked = sig.GetUntracked
 	} else {
-		var seed pluginapi.ViewDataTable
-		if initial != nil {
-			seed = *initial
+		// Anonymous / empty-ID tables follow nodeAt().Table reactively without
+		// allocating any root-scoped signal on w.cx.
+		tableGet = func() pluginapi.ViewDataTable {
+			if t := nodeAt().Table; t != nil {
+				return sanitizePluginDataTable(*t)
+			}
+			return pluginapi.ViewDataTable{}
 		}
-		tableSig = core.NewSignalFunc(cx, seed, nil)
+		tableGetUntracked = func() pluginapi.ViewDataTable {
+			return core.Untracked(cx, tableGet)
+		}
 	}
 
 	editingCell := core.NewSignal[*pluginTableCellEdit](cx, nil)
@@ -126,7 +136,7 @@ func (w *workbench) renderPluginDataTable(
 	var lastPressed datatable.Selection = datatable.NoTableSelection
 
 	startEditCell := func(row, col int) {
-		t := tableSig.GetUntracked()
+		t := tableGetUntracked()
 		if !t.Editable || row < 0 || row >= len(t.Rows) || col < 0 || col >= len(t.Columns) {
 			return
 		}
@@ -158,7 +168,7 @@ func (w *workbench) renderPluginDataTable(
 		}
 		editingCell.Set(nil)
 		w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-			NodeID:    nodeID,
+			NodeID:    trimmedID,
 			EventType: pluginapi.ViewEventEditCell,
 			ColumnKey: ed.colKey,
 			Row:       pluginIntPtr(ed.row),
@@ -173,7 +183,7 @@ func (w *workbench) renderPluginDataTable(
 	}
 
 	currentSelectionMeta := func() (*int, *int, []int) {
-		t := tableSig.GetUntracked()
+		t := tableGetUntracked()
 		if t.MultiSelect {
 			rows := tableRef.SelectedRows()
 			var rPtr, cPtr *int
@@ -275,7 +285,7 @@ func (w *workbench) renderPluginDataTable(
 		multiSelect bool
 	}
 	cfgMemo := core.NewMemo(cx, func() tableConfig {
-		t := tableSig.Get()
+		t := tableGet()
 		return tableConfig{rowHeader: t.RowHeader, multiSelect: t.MultiSelect}
 	})
 
@@ -284,7 +294,7 @@ func (w *workbench) renderPluginDataTable(
 		return datatable.DataTable{
 			Ref:          tableRef,
 			TestID:       testID,
-			Label:        pluginFirstNonEmpty(nodeID, "Data table"),
+			Label:        pluginFirstNonEmpty(trimmedID, "Data table"),
 			RowHeight:    26,
 			HeaderHeight: 28,
 			FontSize:     labelSize,
@@ -292,9 +302,9 @@ func (w *workbench) renderPluginDataTable(
 			NoRowHeader:  !cfg.rowHeader,
 			MultiSelect:  cfg.multiSelect,
 			Stripe:       func() bool { return true },
-			CellSelect:   func() bool { return tableSig.Get().CellSelect },
+			CellSelect:   func() bool { return tableGet().CellSelect },
 			Columns: func() []datatable.Column {
-				t := tableSig.Get()
+				t := tableGet()
 				cols := make([]datatable.Column, len(t.Columns))
 				for i, c := range t.Columns {
 					cols[i] = datatable.Column{
@@ -310,10 +320,10 @@ func (w *workbench) renderPluginDataTable(
 				return cols
 			},
 			RowCount: func() int {
-				return len(tableSig.Get().Rows)
+				return len(tableGet().Rows)
 			},
 			Text: func(row, col int) string {
-				vc, ok := pluginTableCellAt(tableSig.Get(), row, col)
+				vc, ok := pluginTableCellAt(tableGet(), row, col)
 				if !ok {
 					return ""
 				}
@@ -323,23 +333,24 @@ func (w *workbench) renderPluginDataTable(
 				return vc.Value
 			},
 			CellTooltip: func(row, col int) string {
-				vc, ok := pluginTableCellAt(tableSig.Get(), row, col)
+				vc, ok := pluginTableCellAt(tableGet(), row, col)
 				if !ok {
 					return ""
 				}
 				return vc.Tooltip
 			},
 			Sort: func() datatable.Sort {
-				t := tableSig.Get()
+				t := tableGet()
 				if t.Sort == nil {
 					return datatable.Sort{}
 				}
 				return datatable.Sort{Key: t.Sort.ColumnKey, Descending: t.Sort.Descending}
 			},
-			Loading: func() bool { return tableSig.Get().Loading },
+			Loading: func() bool { return tableGet().Loading },
 			HasMore: func() bool {
-				t := tableSig.Get()
-				return t.TotalRows > t.PageOffset+len(t.Rows)
+				t := tableGet()
+				offset := max(0, t.PageOffset)
+				return t.TotalRows > offset+len(t.Rows)
 			},
 			LoadingView: core.View{
 				TestID: testID + ".loading",
@@ -356,7 +367,7 @@ func (w *workbench) renderPluginDataTable(
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
 				Children: []core.Node{
 					core.Text{
-						ContentFunc: func() string { return tableSig.Get().EmptyText },
+						ContentFunc: func() string { return tableGet().EmptyText },
 						StyleFunc: func() core.Style {
 							return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "textMuted")()})
 						},
@@ -366,7 +377,7 @@ func (w *workbench) renderPluginDataTable(
 			RenderHeaderCell: func(cx *core.Scope, header func() datatable.HeaderCell) core.Node {
 				typeLabel := func() string {
 					h := header()
-					t := tableSig.Get()
+					t := tableGet()
 					if h.Column >= 0 && h.Column < len(t.Columns) {
 						return t.Columns[h.Column].TypeLabel
 					}
@@ -402,7 +413,7 @@ func (w *workbench) renderPluginDataTable(
 			RenderCell: func(cx *core.Scope, cell func() datatable.Cell) core.Node {
 				cellData := func() (pluginapi.ViewTableCell, string) {
 					c := cell()
-					t := tableSig.Get()
+					t := tableGet()
 					vc, _ := pluginTableCellAt(t, c.Row, c.Column)
 					align := ""
 					if c.Column >= 0 && c.Column < len(t.Columns) {
@@ -480,7 +491,7 @@ func (w *workbench) renderPluginDataTable(
 			},
 			OnSortChange: func(next datatable.Sort) {
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:     nodeID,
+					NodeID:     trimmedID,
 					EventType:  pluginapi.ViewEventSort,
 					ColumnKey:  next.Key,
 					Descending: next.Descending,
@@ -503,7 +514,7 @@ func (w *workbench) renderPluginDataTable(
 					cPtr = pluginIntPtr(sel.Column)
 				}
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:       nodeID,
+					NodeID:       trimmedID,
 					EventType:    pluginapi.ViewEventSelect,
 					Row:          rPtr,
 					Column:       cPtr,
@@ -516,7 +527,7 @@ func (w *workbench) renderPluginDataTable(
 					rPtr = pluginIntPtr(rows[0])
 				}
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:       nodeID,
+					NodeID:       trimmedID,
 					EventType:    pluginapi.ViewEventSelect,
 					Row:          rPtr,
 					SelectedRows: slices.Clone(rows),
@@ -531,7 +542,7 @@ func (w *workbench) renderPluginDataTable(
 					cPtr = pluginIntPtr(col)
 				}
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:    nodeID,
+					NodeID:    trimmedID,
 					EventType: pluginapi.ViewEventActivate,
 					Row:       pluginIntPtr(row),
 					Column:    cPtr,
@@ -539,7 +550,11 @@ func (w *workbench) renderPluginDataTable(
 				startEditCell(row, col)
 			},
 			OnContextMenu: func(cm datatable.ContextMenu) {
-				t := tableSig.GetUntracked()
+				if surface == nil || surface.closed {
+					tableRef.ClearMenuTarget()
+					return
+				}
+				t := tableGetUntracked()
 				if len(t.ContextMenu) == 0 || popupHost == nil {
 					tableRef.ClearMenuTarget()
 					return
@@ -561,7 +576,7 @@ func (w *workbench) renderPluginDataTable(
 				menuItems := buildPluginContextMenuItems(t.ContextMenu, func(mi pluginapi.ViewMenuItem) {
 					tableRef.ClearMenuTarget()
 					w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-						NodeID:       nodeID,
+						NodeID:       trimmedID,
 						MenuItemID:   mi.ID,
 						EventType:    pluginapi.ViewEventContextMenu,
 						Row:          rPtr,
@@ -576,7 +591,7 @@ func (w *workbench) renderPluginDataTable(
 			},
 			OnLoadMore: func() {
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:    nodeID,
+					NodeID:    trimmedID,
 					EventType: pluginapi.ViewEventLoadMore,
 				})
 			},
@@ -603,7 +618,7 @@ func (w *workbench) renderPluginDataTable(
 						tableRef.Copy()
 						rPtr, cPtr, rows := currentSelectionMeta()
 						w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-							NodeID:       nodeID,
+							NodeID:       trimmedID,
 							EventType:    pluginapi.ViewEventCopy,
 							Row:          rPtr,
 							Column:       cPtr,

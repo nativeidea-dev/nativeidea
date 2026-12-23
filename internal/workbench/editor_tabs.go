@@ -635,6 +635,10 @@ func (w *workbench) closeFile() {
 	w.runTabAction(closeTabID, w.active.Get())
 }
 
+func (b *buffer) isDirtyTab() bool {
+	return b != nil && (b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty()))
+}
+
 func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
 	if tab == nil {
 		return nil
@@ -657,7 +661,7 @@ func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
 		}
 		if (id == closeOtherTabsID && b != tab) || id == closeUnpinnedID ||
 			(id == closeLeftID && i < at) || (id == closeRightID && i > at) ||
-			(id == closeUnmodifiedID && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput()) ||
+			(id == closeUnmodifiedID && !b.isDirtyTab() && !b.saving.Get() && !b.modifiedInput()) ||
 			(id == closeReadOnlyID && b.disk != nil && b.disk.ReadOnly) {
 			targets = append(targets, b)
 		}
@@ -832,7 +836,7 @@ func (w *workbench) enforceTabLimit(g *editorGroup) {
 	}
 	var candidates []*buffer
 	for _, b := range tabs {
-		if b != active && !b.pinned.Get() && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput() {
+		if b != active && !b.pinned.Get() && !b.isDirtyTab() && !b.saving.Get() && !b.modifiedInput() {
 			candidates = append(candidates, b)
 		}
 	}

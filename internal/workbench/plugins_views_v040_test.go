@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -501,25 +503,134 @@ func TestPluginViewsV040HelpersAndIcons(t *testing.T) {
 		t.Fatalf("unexpected flattened items: %+v", flat)
 	}
 
-	// Verify computePluginViewShape ignores text/value/items/active_tab changes so inputs stay mounted.
+	// Verify pluginViewNodeLocalKey is isolated from child/sibling changes and tracks dynamic button variants.
 	n1 := pluginapi.ViewNode{
 		ID: "col", Type: pluginapi.NodeColumn,
 		Children: []pluginapi.ViewNode{
 			{ID: "in", Type: pluginapi.NodeInput, Value: "a"},
-			{ID: "txt", Type: pluginapi.NodeText, Text: "old"},
-			{ID: "tabs", Type: pluginapi.NodeTabs, ActiveTab: "t1", Tabs: []pluginapi.ViewTab{{ID: "t1", Title: "One", Root: pluginapi.ViewNode{ID: "g", Type: pluginapi.NodeDataTable}}}},
 		},
 	}
 	n2 := pluginapi.ViewNode{
 		ID: "col", Type: pluginapi.NodeColumn,
 		Children: []pluginapi.ViewNode{
 			{ID: "in", Type: pluginapi.NodeInput, Value: "abc"},
-			{ID: "txt", Type: pluginapi.NodeText, Text: "new"},
-			{ID: "tabs", Type: pluginapi.NodeTabs, ActiveTab: "t2", Tabs: []pluginapi.ViewTab{{ID: "t1", Title: "Renamed", Root: pluginapi.ViewNode{ID: "g", Type: pluginapi.NodeDataTable}}}},
+			{ID: "added", Type: pluginapi.NodeBadge, Text: "NEW"},
 		},
 	}
-	if computePluginViewShape(n1) != computePluginViewShape(n2) {
-		t.Fatalf("shape should remain identical for reactive prop updates: %q != %q", computePluginViewShape(n1), computePluginViewShape(n2))
+	if pluginViewNodeLocalKey(n1) != pluginViewNodeLocalKey(n2) {
+		t.Fatalf("local key should stay invariant across child additions: %q != %q", pluginViewNodeLocalKey(n1), pluginViewNodeLocalKey(n2))
+	}
+	if pluginViewNodeLocalKey(pluginapi.ViewNode{ID: "b", Type: pluginapi.NodeButton, Variant: "outline"}) ==
+		pluginViewNodeLocalKey(pluginapi.ViewNode{ID: "b", Type: pluginapi.NodeButton, Variant: "primary"}) {
+		t.Fatal("expected NodeButton local key to reflect Variant changes")
+	}
+
+	// P0-1: Hard validation caps for depth, node count, list items, toolbar, context menu, and datatable.
+	deepNode := pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "leaf"}
+	for i := 0; i < maxPluginViewNodeDepth; i++ {
+		deepNode = pluginapi.ViewNode{Type: pluginapi.NodeColumn, Children: []pluginapi.ViewNode{deepNode}}
+	}
+	if err := validatePluginViewTree(deepNode); err == nil {
+		t.Fatal("expected validatePluginViewTree to reject depth > 32")
+	}
+	wideChildren := make([]pluginapi.ViewNode, maxPluginViewNodeCount)
+	for i := range wideChildren {
+		wideChildren[i] = pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "x"}
+	}
+	if err := validatePluginViewTree(pluginapi.ViewNode{Type: pluginapi.NodeColumn, Children: wideChildren}); err == nil {
+		t.Fatal("expected validatePluginViewTree to reject > 1024 total nodes")
+	}
+
+	deepList := pluginapi.ViewListItem{ID: "leaf", Title: "Leaf", Expanded: true}
+	for i := 0; i < maxPluginListItemDepth; i++ {
+		deepList = pluginapi.ViewListItem{ID: fmt.Sprintf("d-%d", i), Title: "Node", Expanded: true, Children: []pluginapi.ViewListItem{deepList}}
+	}
+	if err := validatePluginViewTree(pluginapi.ViewNode{Type: pluginapi.NodeTree, Items: []pluginapi.ViewListItem{deepList}}); err == nil {
+		t.Fatal("expected validatePluginViewTree to reject list/tree depth > 32")
+	}
+	if truncated := flattenPluginListItems([]pluginapi.ViewListItem{deepList}, true); len(truncated) > maxPluginListItemDepth {
+		t.Fatalf("expected flattenPluginListItems defensive depth truncation <= %d, got %d", maxPluginListItemDepth, len(truncated))
+	}
+
+	hugeList := make([]pluginapi.ViewListItem, maxPluginListItemCount+1)
+	for i := range hugeList {
+		hugeList[i] = pluginapi.ViewListItem{ID: fmt.Sprintf("i-%d", i), Title: "Item"}
+	}
+	if err := validatePluginViewTree(pluginapi.ViewNode{Type: pluginapi.NodeList, Items: hugeList}); err == nil {
+		t.Fatal("expected validatePluginViewTree to reject > 5000 list items")
+	}
+	if truncated := flattenPluginListItems(hugeList, false); len(truncated) != maxPluginListItemCount {
+		t.Fatalf("expected flattenPluginListItems defensive count cap %d, got %d", maxPluginListItemCount, len(truncated))
+	}
+
+	if err := validatePluginToolbar(make([]pluginapi.ViewToolbarItem, maxPluginToolbarItems+1)); err == nil {
+		t.Fatal("expected validatePluginToolbar to reject > 64 items")
+	}
+	if err := validatePluginContextMenu(make([]pluginapi.ViewMenuItem, maxPluginContextMenuItems+1)); err == nil {
+		t.Fatal("expected validatePluginContextMenu to reject > 64 items")
+	}
+	if err := validatePluginDataTable(&pluginapi.ViewDataTable{Columns: make([]pluginapi.ViewTableColumn, maxPluginDataTableColumns+1)}); err == nil {
+		t.Fatal("expected validatePluginDataTable to reject > 512 columns")
+	}
+	if err := validatePluginDataTable(&pluginapi.ViewDataTable{Rows: make([][]pluginapi.ViewTableCell, maxPluginDataTableRows+1)}); err == nil {
+		t.Fatal("expected validatePluginDataTable to reject > 50000 rows")
+	}
+	manyCellRows := make([][]pluginapi.ViewTableCell, 1001)
+	for i := range manyCellRows {
+		manyCellRows[i] = make([]pluginapi.ViewTableCell, 500)
+	}
+	if err := validatePluginDataTable(&pluginapi.ViewDataTable{Rows: manyCellRows}); err == nil {
+		t.Fatal("expected validatePluginDataTable to reject > 500000 total cells")
+	}
+
+	// P1-1: NodeTabs empty and duplicate Tab.ID validation.
+	if err := validatePluginViewTree(pluginapi.ViewNode{
+		ID:   "tabs",
+		Type: pluginapi.NodeTabs,
+		Tabs: []pluginapi.ViewTab{{ID: "   ", Title: "Blank"}},
+	}); err == nil {
+		t.Fatal("expected validatePluginViewTree to reject empty/whitespace Tab.ID")
+	}
+	if err := validatePluginViewTree(pluginapi.ViewNode{
+		ID:   "tabs",
+		Type: pluginapi.NodeTabs,
+		Tabs: []pluginapi.ViewTab{
+			{ID: "dup", Title: "One"},
+			{ID: " dup ", Title: "Two"},
+		},
+	}); err == nil {
+		t.Fatal("expected validatePluginViewTree to reject duplicate Tab.ID")
+	}
+
+	// P1-5: NodeProgress 0..1 ratio clamping & NaN/Inf protection.
+	progressCases := []struct {
+		in   float64
+		want float32
+	}{
+		{math.NaN(), 0},
+		{math.Inf(-1), 0},
+		{-0.25, 0},
+		{0, 0},
+		{0.65, 65},
+		{1.0, 100},
+		{1.05, 100},
+		{math.Inf(1), 100},
+	}
+	for _, tc := range progressCases {
+		if got := pluginProgressPercent(tc.in); got != tc.want {
+			t.Fatalf("pluginProgressPercent(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	// P2-3: NodeCode.MaxLines cap and ViewDataTable.PageOffset >= 0 clamp.
+	if got := clampPluginCodeMaxLines(999); got != maxPluginCodeMaxLines {
+		t.Fatalf("clampPluginCodeMaxLines(999) = %d, want %d", got, maxPluginCodeMaxLines)
+	}
+	if got := clampPluginCodeMaxLines(12); got != 12 {
+		t.Fatalf("clampPluginCodeMaxLines(12) = %d, want 12", got)
+	}
+	if got := sanitizePluginDataTable(pluginapi.ViewDataTable{PageOffset: -42}).PageOffset; got != 0 {
+		t.Fatalf("sanitizePluginDataTable negative PageOffset = %d, want 0", got)
 	}
 }
 
@@ -1084,7 +1195,7 @@ func TestViewsV040CustomEditorTabsAndDeactivationCleanup(t *testing.T) {
 	var tabStillTracked bool
 	var doneCheck bool
 	app.Post(func() {
-		_, tabStillTracked = w.plugins.editorTabs["tab.users"]
+		_, tabStillTracked = w.plugins.editorTabs[pluginEditorTabKey{pluginID: "acme.tabs", tabID: "tab.users"}]
 		doneCheck = true
 	})
 	app.WaitUntil(uiWait, func() bool { return doneCheck })
@@ -1144,5 +1255,416 @@ func TestViewsV040CustomEditorTabsAndDeactivationCleanup(t *testing.T) {
 	app.WaitUntil(uiWait, func() bool { return checkDone })
 	if remainingTabs != 0 {
 		t.Fatalf("expected 0 remaining plugin editor tabs after deactivation, got %d", remainingTabs)
+	}
+}
+
+// TestViewsV040SecurityLifecycleAndRegressionFixes verifies all PR #65 code
+// review fixes end-to-end:
+//   - P0-1: RPC-level rejection of over-deep trees, over-limit toolbars & datatables
+//   - P0-2: Child-scoped table signals, undeclared nodeID rejection, pruned table cleanup,
+//     and closed-surface context-menu callback short-circuit
+//   - P0-3 & P2-5: Cross-plugin tool window hijack/show blocking & per-plugin composite editor tab isolation
+//   - P1-1: RPC rejection of empty/duplicate NodeTabs Tab.ID
+//   - P1-2: Trimmed DataTable nodeID alignment & reactive empty-ID table updates
+//   - P1-3: Sibling branch isolation preserving NodeInput focus + stale async echo suppression
+//   - P1-4: Background projectTabs cleanup on closeEditorTab and plugin deactivation
+//   - P2-1/P2-2/P2-4: Independent dark SVG updates, SubmitOnEnter guard, dynamic button/tooltip,
+//     and Dirty custom editor tab protection in closeUnmodifiedTabs & enforceTabLimit
+func TestViewsV040SecurityLifecycleAndRegressionFixes(t *testing.T) {
+	app, w, callHost, drainEvents := startViewsV040BridgeHost(t, "acme.alpha", "acme.beta")
+
+	lightSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="#111111"/></svg>`
+	darkSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5" fill="#eeeeee"/></svg>`
+
+	// --- P0-1 & P1-1: RPC-level hard validation caps ---
+	deep := pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "deep"}
+	for i := 0; i < maxPluginViewNodeDepth; i++ {
+		deep = pluginapi.ViewNode{Type: pluginapi.NodeColumn, Children: []pluginapi.ViewNode{deep}}
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, pluginapi.RegisterToolWindowRequest{
+		ID: "tw.deep", Title: "Deep", Root: deep,
+	}); res.Status == 0 {
+		t.Fatal("expected over-deep registerToolWindow to be rejected")
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewOpenEditorTab, true, pluginapi.OpenEditorTabRequest{
+		ID: "tab.deep", Title: "Deep", Root: deep,
+	}); res.Status == 0 {
+		t.Fatal("expected over-deep openEditorTab to be rejected")
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, pluginapi.RegisterToolWindowRequest{
+		ID: "tw.duptab", Title: "DupTabs",
+		Root: pluginapi.ViewNode{
+			ID: "t", Type: pluginapi.NodeTabs,
+			Tabs: []pluginapi.ViewTab{{ID: "a", Title: "A"}, {ID: "a", Title: "B"}},
+		},
+	}); res.Status == 0 {
+		t.Fatal("expected duplicate Tab.ID to be rejected by registerToolWindow")
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, pluginapi.RegisterToolWindowRequest{
+		ID: "tw.bigtb", Title: "BigTB",
+		Toolbar: make([]pluginapi.ViewToolbarItem, maxPluginToolbarItems+1),
+		Root:    pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "ok"},
+	}); res.Status == 0 {
+		t.Fatal("expected > 64 toolbar items to be rejected")
+	}
+
+	// --- P0-3 & P2-5: Cross-plugin tool window hijack & showToolWindow blocked ---
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, pluginapi.RegisterToolWindowRequest{
+		ID:         "shared.tw",
+		Title:      "Alpha Window",
+		LayoutMode: pluginapi.LayoutModeFill,
+		Root: pluginapi.ViewNode{
+			ID:   "root-col",
+			Type: pluginapi.NodeColumn,
+			Children: []pluginapi.ViewNode{
+				{ID: "q", Type: pluginapi.NodeInput, Value: "a", SubmitOnEnter: true},
+				{ID: "no-sub", Type: pluginapi.NodeInput, Value: "plain", SubmitOnEnter: false},
+				{
+					ID:   "res-col",
+					Type: pluginapi.NodeColumn,
+					Children: []pluginapi.ViewNode{
+						{ID: "act-btn", Type: pluginapi.NodeButton, Text: "Run", Variant: "outline"},
+						{
+							ID:   " padded-grid ",
+							Type: pluginapi.NodeDataTable,
+							Table: &pluginapi.ViewDataTable{
+								Columns: []pluginapi.ViewTableColumn{{Key: "k", Title: "K"}},
+								Rows:    [][]pluginapi.ViewTableCell{{{Value: "v0"}}},
+							},
+						},
+						{
+							ID:   "",
+							Type: pluginapi.NodeDataTable,
+							Table: &pluginapi.ViewDataTable{
+								Columns: []pluginapi.ViewTableColumn{{Key: "a", Title: "Anon"}},
+								Rows:    [][]pluginapi.ViewTableCell{{{Value: "anon-v1"}}},
+							},
+						},
+					},
+				},
+			},
+		},
+	}); res.Status != 0 {
+		t.Fatalf("alpha registerToolWindow(shared.tw) failed: %d", res.Status)
+	}
+	if res := callHost("acme.beta", pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, pluginapi.RegisterToolWindowRequest{
+		ID: "shared.tw", Title: "Beta Hijack", Root: pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "pwn"},
+	}); res.Status == 0 {
+		t.Fatal("expected beta registerToolWindow on alpha-owned tool window ID to fail")
+	}
+	if res := callHost("acme.beta", pluginapi.ServiceViews, pluginapi.MethodViewShowToolWindow, false, pluginapi.ShowToolWindowRequest{
+		ID: "shared.tw", Focus: true,
+	}); res.Status == 0 {
+		t.Fatal("expected beta showToolWindow on alpha-owned tool window ID to fail")
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewShowToolWindow, false, pluginapi.ShowToolWindowRequest{
+		ID: "shared.tw", Focus: true,
+	}); res.Status != 0 {
+		t.Fatalf("alpha showToolWindow(shared.tw) failed: %d", res.Status)
+	}
+	app.WaitFor("id:plugin-tool-window.shared.tw", uiWait)
+	app.WaitFor("id:plugin-view.shared.tw.padded-grid >> text:v0", uiWait)
+
+	// --- P0-2 & P1-2: Undeclared nodeID rejected, trimmed nodeID updated, empty-ID table reactive ---
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewUpdateDataTable, false, pluginapi.UpdateDataTableRequest{
+		SurfaceKind: pluginapi.SurfaceKindToolWindow,
+		SurfaceID:   "shared.tw",
+		NodeID:      "never-declared",
+		Table:       pluginapi.ViewDataTable{Columns: []pluginapi.ViewTableColumn{{Key: "k", Title: "K"}}},
+	}); res.Status == 0 {
+		t.Fatal("expected updateDataTable on undeclared nodeID to fail")
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewUpdateDataTable, false, pluginapi.UpdateDataTableRequest{
+		SurfaceKind: pluginapi.SurfaceKindToolWindow,
+		SurfaceID:   "shared.tw",
+		NodeID:      "padded-grid",
+		Table: pluginapi.ViewDataTable{
+			Columns: make([]pluginapi.ViewTableColumn, maxPluginDataTableColumns+1),
+		},
+	}); res.Status == 0 {
+		t.Fatal("expected updateDataTable with > 512 columns to be rejected")
+	}
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewUpdateDataTable, false, pluginapi.UpdateDataTableRequest{
+		SurfaceKind: pluginapi.SurfaceKindToolWindow,
+		SurfaceID:   "shared.tw",
+		NodeID:      "padded-grid",
+		Table: pluginapi.ViewDataTable{
+			Columns: []pluginapi.ViewTableColumn{{Key: "k", Title: "K"}},
+			Rows:    [][]pluginapi.ViewTableCell{{{Value: "v1-trimmed"}}},
+		},
+	}); res.Status != 0 {
+		t.Fatalf("updateDataTable on trimmed nodeID failed: %d", res.Status)
+	}
+	app.WaitFor("id:plugin-view.shared.tw.padded-grid >> text:v1-trimmed", uiWait)
+
+	// --- P1-3 & P2-2: Sibling branch mutation keeps NodeInput focus & suppresses stale async echo ---
+	// Also test SubmitOnEnter: false does NOT emit submit, and empty-ID table updates reactively.
+	app.Type("id:plugin-view.shared.tw.no-sub", "x")
+	_ = drainEvents("acme.alpha")
+	app.KeyPress("id:plugin-view.shared.tw.no-sub", "Enter")
+	if evs := drainEvents("acme.alpha"); slices.ContainsFunc(evs, func(ev pluginapi.ViewEvent) bool {
+		return ev.EventType == pluginapi.ViewEventSubmit && ev.NodeID == "no-sub"
+	}) {
+		t.Fatalf("expected SubmitOnEnter=false input not to emit submit event, got %+v", evs)
+	}
+
+	app.Type("id:plugin-view.shared.tw.q", "b")
+	app.Type("id:plugin-view.shared.tw.q", "c")
+	_ = drainEvents("acme.alpha")
+	if got := app.Find("id:plugin-view.shared.tw.q").Text; got != "abc" {
+		t.Fatalf("expected input text abc before async update, got %q", got)
+	}
+
+	// Now updateToolWindow:
+	//  - adds a brand new sibling badge inside res-col
+	//  - drops "padded-grid" (P0-2 pruning!)
+	//  - updates empty-ID table to "anon-v2" (P1-2!)
+	//  - changes act-btn Variant to "primary" (P2-2!)
+	//  - sends STALE async echo Value: "ab" on focused input "q" (P1-3!)
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewUpdateToolWindow, false, pluginapi.UpdateToolWindowRequest{
+		ID: "shared.tw",
+		Root: pluginapi.ViewNode{
+			ID:   "root-col",
+			Type: pluginapi.NodeColumn,
+			Children: []pluginapi.ViewNode{
+				{ID: "q", Type: pluginapi.NodeInput, Value: "ab", SubmitOnEnter: true},
+				{ID: "no-sub", Type: pluginapi.NodeInput, Value: "plainx", SubmitOnEnter: false},
+				{
+					ID:   "res-col",
+					Type: pluginapi.NodeColumn,
+					Children: []pluginapi.ViewNode{
+						{ID: "new-badge", Type: pluginapi.NodeBadge, Text: "LIVE", Variant: "success"},
+						{ID: "act-btn", Type: pluginapi.NodeButton, Text: "Run", Variant: "primary"},
+						{
+							ID:   "",
+							Type: pluginapi.NodeDataTable,
+							Table: &pluginapi.ViewDataTable{
+								Columns: []pluginapi.ViewTableColumn{{Key: "a", Title: "Anon"}},
+								Rows:    [][]pluginapi.ViewTableCell{{{Value: "anon-v2"}}},
+							},
+						},
+					},
+				},
+			},
+		},
+	}); res.Status != 0 {
+		t.Fatalf("updateToolWindow sibling mutation failed: %d", res.Status)
+	}
+	app.WaitFor("id:plugin-view.shared.tw.new-badge", uiWait)
+	app.WaitFor("id:plugin-tool-window.shared.tw >> text:anon-v2", uiWait)
+
+	// Input "q" MUST still hold focus AND still have "abc" (not overwritten by stale echo "ab")!
+	qView := app.Find("id:plugin-view.shared.tw.q")
+	if !qView.Focused {
+		t.Fatal("expected NodeInput q to preserve focus when sibling branch adds/removes nodes")
+	}
+	if qView.Text != "abc" {
+		t.Fatalf("expected stale async echo 'ab' not to overwrite focused input 'abc', got %q", qView.Text)
+	}
+
+	// P0-2: Removed table "padded-grid" must have been pruned and reject further updateDataTable!
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewUpdateDataTable, false, pluginapi.UpdateDataTableRequest{
+		SurfaceKind: pluginapi.SurfaceKindToolWindow,
+		SurfaceID:   "shared.tw",
+		NodeID:      "padded-grid",
+		Table:       pluginapi.ViewDataTable{Columns: []pluginapi.ViewTableColumn{{Key: "k", Title: "K"}}},
+	}); res.Status == 0 {
+		t.Fatal("expected updateDataTable on pruned table padded-grid to fail")
+	}
+
+	// --- P0-3: Per-plugin composite key isolation for openEditorTab ("query-1" in BOTH plugins) ---
+	// --- P2-1: Independent IconSVGDark update preserves existing IconSVG ---
+	// --- P2-4: Dirty custom editor tab protected in closeUnmodifiedTabs & enforceTabLimit ---
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewOpenEditorTab, true, pluginapi.OpenEditorTabRequest{
+		ID:         "query-1",
+		Title:      "Alpha Query",
+		IconSVG:    lightSVG,
+		Dirty:      true,
+		LayoutMode: pluginapi.LayoutModeFill,
+		Root: pluginapi.ViewNode{
+			ID:   "alpha-tree",
+			Type: pluginapi.NodeTree,
+			Items: []pluginapi.ViewListItem{
+				{
+					ID:    "row-a",
+					Title: "Alpha Item",
+					ContextMenu: []pluginapi.ViewMenuItem{
+						{ID: "run-a", Label: "Run Alpha Item"},
+					},
+				},
+			},
+		},
+		Focus: true,
+	}); res.Status != 0 {
+		t.Fatalf("alpha openEditorTab(query-1) failed: %d", res.Status)
+	}
+	if res := callHost("acme.beta", pluginapi.ServiceViews, pluginapi.MethodViewOpenEditorTab, true, pluginapi.OpenEditorTabRequest{
+		ID:         "query-1",
+		Title:      "Beta Query",
+		LayoutMode: pluginapi.LayoutModeFill,
+		Root: pluginapi.ViewNode{
+			ID:   "beta-grid",
+			Type: pluginapi.NodeDataTable,
+			Table: &pluginapi.ViewDataTable{
+				Columns: []pluginapi.ViewTableColumn{{Key: "v", Title: "V"}},
+				Rows:    [][]pluginapi.ViewTableCell{{{Value: "beta-1"}}},
+			},
+		},
+		Focus: true,
+	}); res.Status != 0 {
+		t.Fatalf("beta openEditorTab(query-1) failed: %d", res.Status)
+	}
+
+	// Verify both exist simultaneously under distinct composite keys.
+	var bothExist bool
+	var checkBothDone bool
+	app.Post(func() {
+		_, aOK := w.plugins.editorTabs[pluginEditorTabKey{pluginID: "acme.alpha", tabID: "query-1"}]
+		_, bOK := w.plugins.editorTabs[pluginEditorTabKey{pluginID: "acme.beta", tabID: "query-1"}]
+		bothExist = aOK && bOK
+		checkBothDone = true
+	})
+	app.WaitUntil(uiWait, func() bool { return checkBothDone })
+	if !bothExist {
+		t.Fatal("expected alpha and beta editor tabs with same ID 'query-1' to coexist")
+	}
+
+	// P2-1: Updating ONLY IconSVGDark on alpha's tab must keep its existing lightSVG intact!
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewUpdateEditorTab, false, pluginapi.UpdateEditorTabRequest{
+		ID:          "query-1",
+		IconSVGDark: darkSVG,
+	}); res.Status != 0 {
+		t.Fatalf("alpha updateEditorTab(IconSVGDark only) failed: %d", res.Status)
+	}
+	var bothSVGsPresent bool
+	var checkSVGDone bool
+	app.Post(func() {
+		et := w.plugins.editorTabs[pluginEditorTabKey{pluginID: "acme.alpha", tabID: "query-1"}]
+		bothSVGsPresent = et != nil && et.lightSVG.GetUntracked() != nil && et.darkSVG.GetUntracked() != nil
+		checkSVGDone = true
+	})
+	app.WaitUntil(uiWait, func() bool { return checkSVGDone })
+	if !bothSVGsPresent {
+		t.Fatal("expected IconSVGDark-only update to preserve existing lightSVG")
+	}
+
+	// P2-4: Alpha's dirty custom tab must be excluded from closeUnmodifiedTabs and enforceTabLimit.
+	var alphaProtectedUnmodified, alphaProtectedLimit bool
+	var checkDirtyDone bool
+	app.Post(func() {
+		var alphaBuf *buffer
+		for _, b := range w.allTabs() {
+			if b.input != nil && strings.Contains(b.input.key, "acme.alpha\x00query-1") {
+				alphaBuf = b
+				break
+			}
+		}
+		if alphaBuf != nil {
+			unmodTargets := w.tabTargets(closeUnmodifiedID, alphaBuf)
+			alphaProtectedUnmodified = !slices.Contains(unmodTargets, alphaBuf)
+			prefs := w.editorTabPreferences.GetUntracked()
+			origLimit := prefs.Limit
+			prefs.Limit = 1
+			_ = w.editorTabPreferences.Set(prefs)
+			w.enforceTabLimit(alphaBuf.group)
+			alphaProtectedLimit = slices.Contains(w.allTabs(), alphaBuf)
+			prefs.Limit = origLimit
+			_ = w.editorTabPreferences.Set(prefs)
+		}
+		checkDirtyDone = true
+	})
+	app.WaitUntil(uiWait, func() bool { return checkDirtyDone })
+	if !alphaProtectedUnmodified || !alphaProtectedLimit {
+		t.Fatalf("expected dirty custom tab protection: unmodified=%v limit=%v", alphaProtectedUnmodified, alphaProtectedLimit)
+	}
+
+	// Beta closing "query-1" must NOT close Alpha's "query-1"!
+	if res := callHost("acme.beta", pluginapi.ServiceViews, pluginapi.MethodViewCloseEditorTab, false, pluginapi.CloseEditorTabRequest{
+		ID: "query-1",
+	}); res.Status != 0 {
+		t.Fatalf("beta closeEditorTab(query-1) failed: %d", res.Status)
+	}
+	var alphaStillOpen, betaGone bool
+	var checkIsoDone bool
+	app.Post(func() {
+		_, alphaStillOpen = w.plugins.editorTabs[pluginEditorTabKey{pluginID: "acme.alpha", tabID: "query-1"}]
+		_, betaStillOpen := w.plugins.editorTabs[pluginEditorTabKey{pluginID: "acme.beta", tabID: "query-1"}]
+		betaGone = !betaStillOpen
+		checkIsoDone = true
+	})
+	app.WaitUntil(uiWait, func() bool { return checkIsoDone })
+	if !alphaStillOpen || !betaGone {
+		t.Fatalf("expected beta close to leave alpha open: alphaStillOpen=%v betaGone=%v", alphaStillOpen, betaGone)
+	}
+
+	// --- P0-2: Stale context menu on closed surface must NOT invoke plugin callback ---
+	app.WaitFor("id:plugin-view.query-1.item.row-a", uiWait)
+	app.RightClick("id:plugin-view.query-1.item.row-a")
+	app.WaitFor("id:workbench-menu", uiWait)
+	_ = drainEvents("acme.alpha")
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewCloseEditorTab, false, pluginapi.CloseEditorTabRequest{
+		ID: "query-1",
+	}); res.Status != 0 {
+		t.Fatalf("alpha closeEditorTab(query-1) failed: %d", res.Status)
+	}
+	// Menu is still mounted in outer popupHost; clicking it must short-circuit cleanly!
+	app.Press("id:workbench-menu >> text:Run Alpha Item")
+	if evs := drainEvents("acme.alpha"); len(evs) != 0 {
+		t.Fatalf("expected 0 events from stale context menu on closed surface, got %+v", evs)
+	}
+
+	// --- P1-4: Background projectTabs cleanup on closeEditorTab ---
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewOpenEditorTab, true, pluginapi.OpenEditorTabRequest{
+		ID:    "bg-tab",
+		Title: "Background Tab",
+		Root:  pluginapi.ViewNode{ID: "bg-txt", Type: pluginapi.NodeText, Text: "In Project A"},
+		Focus: true,
+	}); res.Status != 0 {
+		t.Fatalf("alpha openEditorTab(bg-tab) failed: %d", res.Status)
+	}
+	app.WaitFor("id:plugin-editor-tab.bg-tab", uiWait)
+
+	// Open a second project in a new project tab so Project A moves into background w.projectTabs!
+	projectB, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectB, "b.go"), []byte("package b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.Post(func() {
+		w.setProjectTrust(projectB, true, false)
+		w.openProjectInTab(projectB)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return len(w.projectTabs.Get()) >= 2 && w.project.Get() != nil && w.project.Get().root.Path == projectB
+	})
+
+	// Close bg-tab while Project A is inactive in background w.projectTabs!
+	if res := callHost("acme.alpha", pluginapi.ServiceViews, pluginapi.MethodViewCloseEditorTab, false, pluginapi.CloseEditorTabRequest{
+		ID: "bg-tab",
+	}); res.Status != 0 {
+		t.Fatalf("alpha closeEditorTab(bg-tab) failed: %d", res.Status)
+	}
+	var bgZombieFound bool
+	var checkBGDone bool
+	app.Post(func() {
+		for _, pt := range w.projectTabs.GetUntracked() {
+			if pt == nil || pt.editorLayout == nil {
+				continue
+			}
+			for _, g := range pt.editorLayout.groups() {
+				for _, b := range g.tabs.GetUntracked() {
+					if b.input != nil && strings.Contains(b.input.key, "bg-tab") {
+						bgZombieFound = true
+					}
+				}
+			}
+		}
+		checkBGDone = true
+	})
+	app.WaitUntil(uiWait, func() bool { return checkBGDone })
+	if bgZombieFound {
+		t.Fatal("expected closeEditorTab to purge custom editor tab from inactive background projectTabs")
 	}
 }

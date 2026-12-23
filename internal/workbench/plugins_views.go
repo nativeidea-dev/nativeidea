@@ -3,6 +3,7 @@ package workbench
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,19 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
+const (
+	maxPluginViewNodeDepth    = 32
+	maxPluginViewNodeCount    = 1024
+	maxPluginListItemDepth    = 32
+	maxPluginListItemCount    = 5000
+	maxPluginToolbarItems     = 64
+	maxPluginContextMenuItems = 64
+	maxPluginDataTableColumns = 512
+	maxPluginDataTableRows    = 50_000
+	maxPluginDataTableCells   = 500_000
+	maxPluginCodeMaxLines     = 200
+)
+
 func normalizePluginLayoutMode(mode string) string {
 	if strings.EqualFold(strings.TrimSpace(mode), pluginapi.LayoutModeFill) {
 		return pluginapi.LayoutModeFill
@@ -26,195 +40,317 @@ func normalizePluginLayoutMode(mode string) string {
 	return pluginapi.LayoutModeScroll
 }
 
+func validatePluginToolbar(items []pluginapi.ViewToolbarItem) error {
+	if len(items) > maxPluginToolbarItems {
+		return fmt.Errorf("toolbar exceeds maximum of %d items (got %d)", maxPluginToolbarItems, len(items))
+	}
+	return nil
+}
+
+func validatePluginContextMenu(items []pluginapi.ViewMenuItem) error {
+	if len(items) > maxPluginContextMenuItems {
+		return fmt.Errorf("context menu exceeds maximum of %d items (got %d)", maxPluginContextMenuItems, len(items))
+	}
+	return nil
+}
+
+func validatePluginDataTable(tbl *pluginapi.ViewDataTable) error {
+	if tbl == nil {
+		return nil
+	}
+	if len(tbl.Columns) > maxPluginDataTableColumns {
+		return fmt.Errorf("datatable exceeds maximum of %d columns (got %d)", maxPluginDataTableColumns, len(tbl.Columns))
+	}
+	if len(tbl.Rows) > maxPluginDataTableRows {
+		return fmt.Errorf("datatable exceeds maximum of %d rows (got %d)", maxPluginDataTableRows, len(tbl.Rows))
+	}
+	totalCells := 0
+	for _, row := range tbl.Rows {
+		totalCells += len(row)
+		if totalCells > maxPluginDataTableCells {
+			return fmt.Errorf("datatable exceeds maximum of %d total cells", maxPluginDataTableCells)
+		}
+	}
+	if err := validatePluginContextMenu(tbl.ContextMenu); err != nil {
+		return fmt.Errorf("datatable %w", err)
+	}
+	return nil
+}
+
+func validatePluginListItems(items []pluginapi.ViewListItem, depth int, total *int) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if depth > maxPluginListItemDepth {
+		return fmt.Errorf("list/tree exceeds maximum depth of %d", maxPluginListItemDepth)
+	}
+	for _, it := range items {
+		*total++
+		if *total > maxPluginListItemCount {
+			return fmt.Errorf("list/tree exceeds maximum of %d items", maxPluginListItemCount)
+		}
+		if err := validatePluginContextMenu(it.ContextMenu); err != nil {
+			return fmt.Errorf("list item %q %w", it.ID, err)
+		}
+		if len(it.Children) > 0 {
+			if err := validatePluginListItems(it.Children, depth+1, total); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validatePluginViewTree(root pluginapi.ViewNode) error {
+	totalNodes := 0
+	return validatePluginViewNode(root, 1, &totalNodes)
+}
+
+func validatePluginViewNode(node pluginapi.ViewNode, depth int, totalNodes *int) error {
+	if depth > maxPluginViewNodeDepth {
+		return fmt.Errorf("view tree exceeds maximum depth of %d", maxPluginViewNodeDepth)
+	}
+	*totalNodes++
+	if *totalNodes > maxPluginViewNodeCount {
+		return fmt.Errorf("view tree exceeds maximum of %d nodes", maxPluginViewNodeCount)
+	}
+	if err := validatePluginToolbar(node.ToolbarItems); err != nil {
+		return err
+	}
+	if err := validatePluginDataTable(node.Table); err != nil {
+		return err
+	}
+	if len(node.Items) > 0 {
+		itemCount := 0
+		if err := validatePluginListItems(node.Items, 1, &itemCount); err != nil {
+			return err
+		}
+	}
+	nodeType := strings.ToLower(strings.TrimSpace(node.Type))
+	if nodeType == pluginapi.NodeTabs {
+		seenTabs := make(map[string]struct{}, len(node.Tabs))
+		for i, tab := range node.Tabs {
+			tabID := strings.TrimSpace(tab.ID)
+			if tabID == "" {
+				return fmt.Errorf("tabs node %q tab %d requires a non-empty id", node.ID, i)
+			}
+			if _, dup := seenTabs[tabID]; dup {
+				return fmt.Errorf("tabs node %q contains duplicate tab id %q", node.ID, tabID)
+			}
+			seenTabs[tabID] = struct{}{}
+			if err := validatePluginViewNode(tab.Root, depth+1, totalNodes); err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, tab := range node.Tabs {
+			if err := validatePluginViewNode(tab.Root, depth+1, totalNodes); err != nil {
+				return err
+			}
+		}
+	}
+	if node.First != nil {
+		if err := validatePluginViewNode(*node.First, depth+1, totalNodes); err != nil {
+			return err
+		}
+	}
+	if node.Second != nil {
+		if err := validatePluginViewNode(*node.Second, depth+1, totalNodes); err != nil {
+			return err
+		}
+	}
+	for _, ch := range node.Children {
+		if err := validatePluginViewNode(ch, depth+1, totalNodes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sanitizePluginDataTable(tbl pluginapi.ViewDataTable) pluginapi.ViewDataTable {
+	if tbl.PageOffset < 0 {
+		tbl.PageOffset = 0
+	}
+	return tbl
+}
+
 func newPluginViewSurface(
-	cx *core.Scope,
+	parentCX *core.Scope,
 	kind, id, pluginID, layoutMode string,
 	toolbar []pluginapi.ViewToolbarItem,
 	root pluginapi.ViewNode,
 	cb *nativeext.Callback,
 ) *pluginViewSurface {
+	scope := parentCX.Child()
 	s := &pluginViewSurface{
 		kind:       kind,
 		id:         id,
 		pluginID:   pluginID,
-		layoutMode: core.NewSignal(cx, normalizePluginLayoutMode(layoutMode)),
-		toolbar:    core.NewSignalFunc(cx, slices.Clone(toolbar), nil),
-		root:       core.NewSignalFunc(cx, root, nil),
-		shape:      core.NewSignal(cx, computePluginViewShape(root)),
-		tables:     make(map[string]*core.Signal[pluginapi.ViewDataTable]),
+		scope:      scope,
+		layoutMode: core.NewSignal(scope, normalizePluginLayoutMode(layoutMode)),
+		toolbar:    core.NewSignalFunc(scope, slices.Clone(toolbar), nil),
+		root:       core.NewSignalFunc(scope, root, nil),
+		tables:     make(map[string]*pluginTableEntry),
 		cb:         cb,
 	}
-	s.syncTablesFromNode(cx, root)
+	s.syncTablesFromRoot(root)
 	return s
 }
 
-func (s *pluginViewSurface) setRoot(cx *core.Scope, root pluginapi.ViewNode) {
-	if s == nil {
+func (s *pluginViewSurface) dispose() {
+	if s == nil || s.closed {
 		return
 	}
-	nextShape := computePluginViewShape(root)
-	cx.Batch(func() {
-		s.syncTablesFromNode(cx, root)
+	s.closed = true
+	s.cb = nil
+	for id, entry := range s.tables {
+		if entry != nil && entry.scope != nil && !entry.scope.Disposed() {
+			entry.scope.Dispose()
+		}
+		delete(s.tables, id)
+	}
+	s.tables = nil
+	if s.scope != nil && !s.scope.Disposed() {
+		s.root.Set(pluginapi.ViewNode{})
+		s.toolbar.Set(nil)
+		s.scope.Dispose()
+	}
+}
+
+func (s *pluginViewSurface) setRoot(root pluginapi.ViewNode) {
+	if s == nil || s.closed || s.scope == nil || s.scope.Disposed() {
+		return
+	}
+	s.scope.Batch(func() {
+		s.syncTablesFromRoot(root)
 		s.root.Set(root)
-		s.shape.Set(nextShape)
 	})
 }
 
-func (s *pluginViewSurface) tableSignal(cx *core.Scope, nodeID string, initial *pluginapi.ViewDataTable) *core.Signal[pluginapi.ViewDataTable] {
-	if s.tables == nil {
-		s.tables = make(map[string]*core.Signal[pluginapi.ViewDataTable])
+func (s *pluginViewSurface) tableEntry(nodeID string) *pluginTableEntry {
+	if s == nil || s.closed || s.tables == nil {
+		return nil
 	}
-	sig, ok := s.tables[nodeID]
-	if !ok {
-		var seed pluginapi.ViewDataTable
-		if initial != nil {
-			seed = *initial
-		}
-		sig = core.NewSignalFunc(cx, seed, nil)
-		s.tables[nodeID] = sig
+	key := strings.TrimSpace(nodeID)
+	if key == "" {
+		return nil
 	}
-	return sig
+	return s.tables[key]
 }
 
-func (s *pluginViewSurface) setTable(cx *core.Scope, nodeID string, table pluginapi.ViewDataTable) {
-	if s == nil || nodeID == "" {
+func (s *pluginViewSurface) updateExistingTable(nodeID string, table pluginapi.ViewDataTable) bool {
+	if s == nil || s.closed || s.scope == nil || s.scope.Disposed() {
+		return false
+	}
+	entry := s.tableEntry(nodeID)
+	if entry == nil || entry.scope == nil || entry.scope.Disposed() {
+		return false
+	}
+	entry.sig.Set(sanitizePluginDataTable(table))
+	return true
+}
+
+func (s *pluginViewSurface) syncTablesFromRoot(root pluginapi.ViewNode) {
+	if s == nil || s.closed || s.scope == nil || s.scope.Disposed() {
 		return
 	}
-	sig := s.tableSignal(cx, nodeID, nil)
-	sig.Set(table)
-}
-
-func (s *pluginViewSurface) syncTablesFromNode(cx *core.Scope, node pluginapi.ViewNode) {
-	if strings.EqualFold(strings.TrimSpace(node.Type), pluginapi.NodeDataTable) && node.Table != nil {
-		key := strings.TrimSpace(node.ID)
-		if key != "" {
-			s.setTable(cx, key, *node.Table)
+	if s.tables == nil {
+		s.tables = make(map[string]*pluginTableEntry)
+	}
+	declared := make(map[string]struct{})
+	var walk func(node pluginapi.ViewNode, depth int)
+	walk = func(node pluginapi.ViewNode, depth int) {
+		if depth > maxPluginViewNodeDepth {
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(node.Type), pluginapi.NodeDataTable) {
+			key := strings.TrimSpace(node.ID)
+			if key != "" {
+				declared[key] = struct{}{}
+				entry, exists := s.tables[key]
+				if !exists || entry == nil || entry.scope == nil || entry.scope.Disposed() {
+					var seed pluginapi.ViewDataTable
+					if node.Table != nil {
+						seed = sanitizePluginDataTable(*node.Table)
+					}
+					tableScope := s.scope.Child()
+					s.tables[key] = &pluginTableEntry{
+						scope: tableScope,
+						sig:   core.NewSignalFunc(tableScope, seed, nil),
+					}
+				} else if node.Table != nil {
+					entry.sig.Set(sanitizePluginDataTable(*node.Table))
+				}
+			}
+		}
+		for _, ch := range node.Children {
+			walk(ch, depth+1)
+		}
+		if node.First != nil {
+			walk(*node.First, depth+1)
+		}
+		if node.Second != nil {
+			walk(*node.Second, depth+1)
+		}
+		for _, tab := range node.Tabs {
+			walk(tab.Root, depth+1)
 		}
 	}
-	for _, ch := range node.Children {
-		s.syncTablesFromNode(cx, ch)
-	}
-	if node.First != nil {
-		s.syncTablesFromNode(cx, *node.First)
-	}
-	if node.Second != nil {
-		s.syncTablesFromNode(cx, *node.Second)
-	}
-	for _, tab := range node.Tabs {
-		s.syncTablesFromNode(cx, tab.Root)
-	}
-}
+	walk(root, 1)
 
-type pluginViewPathStep struct {
-	kind  uint8 // 0=child, 1=splitFirst, 2=splitSecond, 3=tab
-	index int
-}
-
-func resolvePluginViewNode(root pluginapi.ViewNode, path []pluginViewPathStep) (pluginapi.ViewNode, bool) {
-	cur := root
-	for _, step := range path {
-		switch step.kind {
-		case 0:
-			if step.index < 0 || step.index >= len(cur.Children) {
-				return pluginapi.ViewNode{}, false
+	// Prune table signals removed from the new view tree.
+	for id, entry := range s.tables {
+		if _, keep := declared[id]; !keep {
+			if entry != nil && entry.scope != nil && !entry.scope.Disposed() {
+				entry.scope.Dispose()
 			}
-			cur = cur.Children[step.index]
-		case 1:
-			if cur.First == nil {
-				return pluginapi.ViewNode{}, false
-			}
-			cur = *cur.First
-		case 2:
-			if cur.Second == nil {
-				return pluginapi.ViewNode{}, false
-			}
-			cur = *cur.Second
-		case 3:
-			if step.index < 0 || step.index >= len(cur.Tabs) {
-				return pluginapi.ViewNode{}, false
-			}
-			cur = cur.Tabs[step.index].Root
+			delete(s.tables, id)
 		}
 	}
-	return cur, true
 }
 
-func computePluginViewShape(root pluginapi.ViewNode) string {
-	var b strings.Builder
-	writePluginViewNodeShape(&b, root)
-	return b.String()
-}
-
-func writePluginViewNodeShape(b *strings.Builder, node pluginapi.ViewNode) {
+// pluginViewNodeLocalKey computes a local-only identity key for one node
+// (never hashing its children or sibling branches) so adding/removing nodes
+// in one branch never remounts sibling inputs, splits, or tables.
+func pluginViewNodeLocalKey(node pluginapi.ViewNode) string {
 	t := strings.ToLower(strings.TrimSpace(node.Type))
 	if t == "" {
 		t = pluginapi.NodeColumn
 	}
+	id := strings.TrimSpace(node.ID)
+	var b strings.Builder
 	b.WriteString(t)
 	b.WriteByte('#')
-	b.WriteString(node.ID)
+	b.WriteString(id)
 	switch t {
-	case pluginapi.NodeColumn, pluginapi.NodeRow:
-		b.WriteByte('[')
-		b.WriteString(strconv.Itoa(len(node.Children)))
-		for _, ch := range node.Children {
-			b.WriteByte(',')
-			writePluginViewNodeShape(b, ch)
-		}
-		b.WriteByte(']')
 	case pluginapi.NodeSplit:
-		b.WriteByte('(')
-		b.WriteString(strings.ToLower(strings.TrimSpace(node.Direction)))
 		b.WriteByte(':')
+		b.WriteString(strings.ToLower(strings.TrimSpace(node.Direction)))
 		if node.First != nil {
-			writePluginViewNodeShape(b, *node.First)
+			b.WriteString(":1")
+		} else {
+			b.WriteString(":0")
 		}
-		b.WriteByte('|')
 		if node.Second != nil {
-			writePluginViewNodeShape(b, *node.Second)
+			b.WriteString(":1")
+		} else {
+			b.WriteString(":0")
 		}
-		b.WriteByte(')')
-	case pluginapi.NodeTabs:
-		b.WriteByte('{')
-		b.WriteString(strconv.Itoa(len(node.Tabs)))
-		for _, tab := range node.Tabs {
-			b.WriteByte(',')
-			b.WriteString(tab.ID)
-			if tab.Closeable {
-				b.WriteString(":x")
-			}
-			b.WriteByte('=')
-			writePluginViewNodeShape(b, tab.Root)
-		}
-		b.WriteByte('}')
-	case pluginapi.NodeToolbar:
-		b.WriteByte('<')
-		writePluginToolbarShape(b, node.ToolbarItems)
-		b.WriteByte('>')
 	case pluginapi.NodeInput:
 		if node.ReadOnly {
 			b.WriteString(":ro")
 		}
+		if node.SubmitOnEnter {
+			b.WriteString(":sub")
+		}
 	case pluginapi.NodeCode:
 		b.WriteByte(':')
 		b.WriteString(strings.ToLower(strings.TrimSpace(node.Language)))
-	}
-}
-
-func computePluginToolbarShape(items []pluginapi.ViewToolbarItem) string {
-	var b strings.Builder
-	writePluginToolbarShape(&b, items)
-	return b.String()
-}
-
-func writePluginToolbarShape(b *strings.Builder, items []pluginapi.ViewToolbarItem) {
-	b.WriteString(strconv.Itoa(len(items)))
-	for _, it := range items {
-		b.WriteByte(',')
-		b.WriteString(strings.ToLower(strings.TrimSpace(it.Kind)))
+	case pluginapi.NodeButton:
 		b.WriteByte(':')
-		b.WriteString(it.ID)
+		b.WriteString(strings.ToLower(strings.TrimSpace(node.Variant)))
 	}
+	return b.String()
 }
 
 func (ph *pluginHost) parsePluginIconSVGPair(lightRaw, darkRaw string) (*core.SVG, *core.SVG, error) {
@@ -232,9 +368,6 @@ func (ph *pluginHost) parsePluginIconSVGPair(lightRaw, darkRaw string) (*core.SV
 			return nil, nil, fmt.Errorf("icon_svg_dark: %w", err)
 		}
 		darkSVG = svg
-		if lightSVG == nil {
-			lightSVG = darkSVG
-		}
 	}
 	return lightSVG, darkSVG, nil
 }
@@ -286,12 +419,14 @@ func (ph *pluginHost) closePluginEditorTabInternal(et *pluginEditorTab, fromUI b
 	if ph == nil || et == nil {
 		return
 	}
-	if cur, ok := ph.editorTabs[et.id]; ok && cur == et {
-		delete(ph.editorTabs, et.id)
+	mapKey := pluginEditorTabKey{pluginID: et.pluginID, tabID: et.id}
+	if cur, ok := ph.editorTabs[mapKey]; ok && cur == et {
+		delete(ph.editorTabs, mapKey)
 	}
 	wasClosing := et.closing
 	et.closing = true
 	if !fromUI && ph.w != nil {
+		// Remove from active project editor groups.
 		var matching []*buffer
 		for _, b := range ph.w.allTabs() {
 			if b.input != nil && b.input.key == et.key {
@@ -301,11 +436,58 @@ func (ph *pluginHost) closePluginEditorTabInternal(et *pluginEditorTab, fromUI b
 		if len(matching) > 0 {
 			ph.w.removeTabs(matching)
 		}
+		// Remove from all inactive background project tabs as well.
+		activeTree := ph.w.project.GetUntracked()
+		for _, pt := range ph.w.projectTabs.GetUntracked() {
+			if pt == nil || pt.tree == activeTree || pt.editorLayout == nil {
+				continue
+			}
+			layout := pt.editorLayout
+			for _, g := range layout.groups() {
+				var bgMatch []*buffer
+				for _, b := range g.tabs.GetUntracked() {
+					if b.input != nil && b.input.key == et.key {
+						bgMatch = append(bgMatch, b)
+					}
+				}
+				if len(bgMatch) == 0 {
+					continue
+				}
+				ph.w.detachTabs(g, bgMatch)
+				for _, b := range bgMatch {
+					b.content.Dispose()
+					if b.undoOwner != nil && b.undoOwner != b {
+						b.undoOwner.content.Dispose()
+						b.undoOwner = nil
+					}
+				}
+				if len(g.tabs.GetUntracked()) == 0 && layout.group == nil {
+					if pt.group == g {
+						groups := layout.groups()
+						idx := slices.Index(groups, g)
+						if idx > 0 {
+							pt.group = groups[idx-1]
+						} else if len(groups) > 1 {
+							pt.group = groups[1]
+						}
+					}
+					layout = layout.replace(g, nil)
+					g.content.Dispose()
+				}
+			}
+			pt.editorLayout = layout
+			pt.closedTabs = slices.DeleteFunc(pt.closedTabs, func(c closedTab) bool {
+				return c.input != nil && c.input.key == et.key
+			})
+		}
 	}
 	if fromUI && !wasClosing {
 		ph.w.dispatchPluginSurfaceEvent(et.surface, pluginapi.ViewEvent{
 			EventType: pluginapi.ViewEventClosed,
 		})
+	}
+	if et.surface != nil {
+		et.surface.dispose()
 	}
 }
 
@@ -333,7 +515,7 @@ func (w *workbench) dockStripeIcon(cx *core.Scope, window toolWindow) core.Node 
 	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		tw := twMemo.Get()
-		if tw == nil {
+		if tw == nil || tw.surface == nil || tw.surface.closed {
 			return w.chromeIcon(window.icon)
 		}
 		size := core.Points(20)
@@ -361,6 +543,11 @@ func (w *workbench) pluginResolvedIconNode(
 			}
 			if lightFn != nil {
 				if svg := lightFn(); svg != nil {
+					return svg
+				}
+			}
+			if !cx.Dark() && darkFn != nil {
+				if svg := darkFn(); svg != nil {
 					return svg
 				}
 			}
@@ -410,7 +597,7 @@ func (w *workbench) pluginToolWindowView(cx *core.Scope, tree *projectTree, pane
 	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		tw := twMemo.Get()
-		if tw == nil || tw.surface == nil {
+		if tw == nil || tw.surface == nil || tw.surface.closed {
 			return nil
 		}
 		popupHost := popupMenuKey.Use(cx)
@@ -457,7 +644,7 @@ func (w *workbench) pluginToolWindowView(cx *core.Scope, tree *projectTree, pane
 }
 
 func (w *workbench) pluginEditorTabView(cx *core.Scope, et *pluginEditorTab) core.Node {
-	if et == nil || et.surface == nil {
+	if et == nil || et.surface == nil || et.surface.closed {
 		return nil
 	}
 	popupHost := popupMenuKey.Use(cx)
@@ -514,10 +701,8 @@ func (w *workbench) pluginEditorTabView(cx *core.Scope, et *pluginEditorTab) cor
 func (w *workbench) renderPluginSurfaceBody(cx *core.Scope, surface *pluginViewSurface, popupHost *popupMenu) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		mode := surface.layoutMode.Get()
-		surface.shape.Get()
-		initial := surface.root.GetUntracked()
 		inFill := mode == pluginapi.LayoutModeFill
-		content := w.renderPluginViewNode(cx, surface, popupHost, nil, initial, inFill)
+		content := w.renderPluginViewNodeSlot(cx, surface, popupHost, surface.root.Get, inFill)
 		if inFill {
 			return core.View{
 				TestID:   "plugin-surface.body." + surface.id,
@@ -539,7 +724,7 @@ func (w *workbench) renderPluginSurfaceBody(cx *core.Scope, surface *pluginViewS
 }
 
 func (w *workbench) dispatchPluginSurfaceEvent(surface *pluginViewSurface, ev pluginapi.ViewEvent) {
-	if surface == nil {
+	if surface == nil || surface.closed {
 		return
 	}
 	if surface.kind == pluginapi.SurfaceKindEditorTab {
@@ -568,67 +753,143 @@ func pluginViewNodeFillable(node pluginapi.ViewNode) bool {
 	}
 }
 
+// renderPluginViewNodeSlot mounts a single declarative node isolated by its
+// local key so updates inside sibling branches never unmount or reset this node.
+func (w *workbench) renderPluginViewNodeSlot(
+	cx *core.Scope,
+	surface *pluginViewSurface,
+	popupHost *popupMenu,
+	nodeFn func() pluginapi.ViewNode,
+	inFill bool,
+) core.Node {
+	localKey := core.NewMemo(cx, func() string {
+		return pluginViewNodeLocalKey(nodeFn())
+	})
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		localKey.Get()
+		initial := core.Untracked(cx, nodeFn)
+		return w.renderPluginViewNode(cx, surface, popupHost, initial, nodeFn, inFill)
+	})
+}
+
+type pluginChildSlot struct {
+	key  string
+	fill bool
+}
+
+func buildPluginChildSlots(children []pluginapi.ViewNode, parentFill bool) []pluginChildSlot {
+	out := make([]pluginChildSlot, len(children))
+	seen := make(map[string]int, len(children))
+	for i, ch := range children {
+		t := strings.ToLower(strings.TrimSpace(ch.Type))
+		if t == "" {
+			t = pluginapi.NodeColumn
+		}
+		var baseKey string
+		if id := strings.TrimSpace(ch.ID); id != "" {
+			baseKey = t + "#" + id
+		} else {
+			baseKey = t + "@" + strconv.Itoa(i)
+		}
+		key := baseKey
+		if n := seen[baseKey]; n > 0 {
+			key = baseKey + "~" + strconv.Itoa(n)
+		}
+		seen[baseKey]++
+		out[i] = pluginChildSlot{
+			key:  key,
+			fill: parentFill && pluginViewNodeFillable(ch),
+		}
+	}
+	return out
+}
+
 func (w *workbench) renderPluginViewNode(
 	cx *core.Scope,
 	surface *pluginViewSurface,
 	popupHost *popupMenu,
-	path []pluginViewPathStep,
 	initial pluginapi.ViewNode,
+	nodeAt func() pluginapi.ViewNode,
 	inFill bool,
 ) core.Node {
-	nodePath := slices.Clone(path)
-	nodeAt := func() pluginapi.ViewNode {
-		if resolved, ok := resolvePluginViewNode(surface.root.Get(), nodePath); ok {
-			return resolved
-		}
-		return initial
-	}
 	nodeAtUntracked := func() pluginapi.ViewNode {
-		if resolved, ok := resolvePluginViewNode(surface.root.GetUntracked(), nodePath); ok {
-			return resolved
-		}
-		return initial
+		return core.Untracked(cx, nodeAt)
 	}
 
+	trimmedID := strings.TrimSpace(initial.ID)
 	testID := ""
-	if initial.ID != "" {
-		testID = "plugin-view." + surface.id + "." + initial.ID
+	if trimmedID != "" {
+		testID = "plugin-view." + surface.id + "." + trimmedID
 	}
 
 	switch strings.ToLower(strings.TrimSpace(initial.Type)) {
 	case "", pluginapi.NodeColumn:
-		children := make([]core.Node, 0, len(initial.Children))
-		hasFillChild := false
-		if inFill {
-			for _, ch := range initial.Children {
-				if pluginViewNodeFillable(ch) {
-					hasFillChild = true
-					break
+		slots := core.NewMemoFunc(cx, func() []pluginChildSlot {
+			return buildPluginChildSlots(nodeAt().Children, inFill)
+		}, slices.Equal)
+		hasFillChild := core.NewMemo(cx, func() bool {
+			if !inFill {
+				return false
+			}
+			for _, s := range slots.Get() {
+				if s.fill {
+					return true
 				}
 			}
+			return false
+		})
+		return core.View{
+			TestID: testID,
+			StyleFunc: func() core.Style {
+				if !inFill {
+					return core.Style{Gap: 8}
+				}
+				style := fill.Merge(core.Style{MinHeight: core.Pt(0), MinWidth: core.Pt(0)})
+				if !hasFillChild.Get() {
+					style.Gap = 8
+					style.Padding = core.All(10)
+				}
+				return style
+			},
+			Children: []core.Node{
+				core.Each(slots.Get, func(s pluginChildSlot) string { return s.key },
+					func(cx *core.Scope, slotFn func() pluginChildSlot, idxFn func() int) core.Node {
+						childFill := core.Untracked(cx, slotFn).fill
+						childFn := func() pluginapi.ViewNode {
+							kids := nodeAt().Children
+							idx := idxFn()
+							if idx >= 0 && idx < len(kids) {
+								return kids[idx]
+							}
+							return pluginapi.ViewNode{}
+						}
+						return w.renderPluginViewNodeSlot(cx, surface, popupHost, childFn, childFill)
+					}),
+			},
 		}
-		for i, ch := range initial.Children {
-			childPath := append(slices.Clone(nodePath), pluginViewPathStep{kind: 0, index: i})
-			childFill := inFill && pluginViewNodeFillable(ch)
-			children = append(children, w.renderPluginViewNode(cx, surface, popupHost, childPath, ch, childFill))
-		}
-		style := core.Style{Gap: 8}
-		if inFill {
-			style = fill.Merge(core.Style{MinHeight: core.Pt(0), MinWidth: core.Pt(0)})
-			if !hasFillChild {
-				style.Gap = 8
-				style.Padding = core.All(10)
-			}
-		}
-		return core.View{TestID: testID, Style: style, Children: children}
 
 	case pluginapi.NodeRow:
-		children := make([]core.Node, 0, len(initial.Children))
-		for i, ch := range initial.Children {
-			childPath := append(slices.Clone(nodePath), pluginViewPathStep{kind: 0, index: i})
-			children = append(children, w.renderPluginViewNode(cx, surface, popupHost, childPath, ch, false))
+		slots := core.NewMemoFunc(cx, func() []pluginChildSlot {
+			return buildPluginChildSlots(nodeAt().Children, false)
+		}, slices.Equal)
+		return core.View{
+			TestID: testID,
+			Style:  row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, FlexShrink: core.NoShrink}),
+			Children: []core.Node{
+				core.Each(slots.Get, func(s pluginChildSlot) string { return s.key },
+					func(cx *core.Scope, _ func() pluginChildSlot, idxFn func() int) core.Node {
+						childFn := func() pluginapi.ViewNode {
+							kids := nodeAt().Children
+							idx := idxFn()
+							if idx >= 0 && idx < len(kids) {
+								return kids[idx]
+							}
+							return pluginapi.ViewNode{}
+						}
+						return w.renderPluginViewNodeSlot(cx, surface, popupHost, childFn, false)
+					}),
+			},
 		}
-		return core.View{TestID: testID, Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, FlexShrink: core.NoShrink}), Children: children}
 
 	case pluginapi.NodeHeading:
 		return core.Text{
@@ -709,7 +970,7 @@ func (w *workbench) renderPluginViewNode(
 			OnPress: func() {
 				cur := nodeAtUntracked()
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:    cur.ID,
+					NodeID:    strings.TrimSpace(cur.ID),
 					EventType: pluginapi.ViewEventClick,
 					ActionID:  cur.ActionID,
 					Payload:   cur.Payload,
@@ -719,19 +980,19 @@ func (w *workbench) renderPluginViewNode(
 
 	case pluginapi.NodeList, pluginapi.NodeTree:
 		isTree := strings.EqualFold(strings.TrimSpace(initial.Type), pluginapi.NodeTree)
-		return w.renderPluginTreeOrList(cx, surface, popupHost, testID, initial.ID, nodeAt, isTree, inFill)
+		return w.renderPluginTreeOrList(cx, surface, popupHost, testID, trimmedID, nodeAt, isTree, inFill)
 
 	case pluginapi.NodeDataTable:
-		return w.renderPluginDataTable(cx, surface, popupHost, testID, initial.ID, initial.Table, inFill)
+		return w.renderPluginDataTable(cx, surface, popupHost, testID, trimmedID, nodeAt, inFill)
 
 	case pluginapi.NodeTabs:
-		return w.renderPluginTabs(cx, surface, popupHost, nodePath, testID, initial, nodeAt, inFill)
+		return w.renderPluginTabs(cx, surface, popupHost, testID, trimmedID, initial, nodeAt, inFill)
 
 	case pluginapi.NodeSplit:
-		return w.renderPluginSplit(cx, surface, popupHost, nodePath, testID, initial, nodeAt, inFill)
+		return w.renderPluginSplit(cx, surface, popupHost, testID, initial, nodeAt, inFill)
 
 	case pluginapi.NodeToolbar:
-		return w.renderPluginToolbarNode(cx, surface, testID, initial.ID, func() []pluginapi.ViewToolbarItem {
+		return w.renderPluginToolbarNode(cx, surface, testID, trimmedID, func() []pluginapi.ViewToolbarItem {
 			return nodeAt().ToolbarItems
 		})
 
@@ -773,7 +1034,13 @@ func flattenPluginListItems(items []pluginapi.ViewListItem, isTree bool) []flatP
 	seen := make(map[string]int, len(items))
 	var walk func(list []pluginapi.ViewListItem, depth int)
 	walk = func(list []pluginapi.ViewListItem, depth int) {
+		if depth >= maxPluginListItemDepth || len(out) >= maxPluginListItemCount {
+			return
+		}
 		for _, it := range list {
+			if len(out) >= maxPluginListItemCount {
+				return
+			}
 			baseKey := it.ID
 			if baseKey == "" {
 				baseKey = fmt.Sprintf("idx-%d-%d", depth, len(out))
@@ -791,7 +1058,7 @@ func flattenPluginListItems(items []pluginapi.ViewListItem, isTree bool) []flatP
 				isTree:  isTree,
 				hasKids: hasKids,
 			})
-			if isTree && it.Expanded && len(it.Children) > 0 {
+			if isTree && it.Expanded && len(it.Children) > 0 && depth+1 < maxPluginListItemDepth {
 				walk(it.Children, depth+1)
 			}
 		}
@@ -1090,6 +1357,9 @@ func (w *workbench) renderPluginFlatListItem(
 			}
 		},
 		OnContextMenu: func(e core.ContextMenuEvent) {
+			if surface == nil || surface.closed {
+				return
+			}
 			cur := core.Untracked(cx, rowFn)
 			if len(cur.item.ContextMenu) == 0 || popupHost == nil {
 				return
@@ -1147,124 +1417,79 @@ func openPluginPopupMenu(popupHost *popupMenu, items []contextMenuItem, at core.
 
 // --- NodeTabs ---
 
+type pluginTabStripSlot struct {
+	id        string
+	closeable bool
+}
+
 func (w *workbench) renderPluginTabs(
 	cx *core.Scope,
 	surface *pluginViewSurface,
 	popupHost *popupMenu,
-	nodePath []pluginViewPathStep,
-	testID string,
+	testID, nodeID string,
 	initial pluginapi.ViewNode,
 	nodeAt func() pluginapi.ViewNode,
 	inFill bool,
 ) core.Node {
 	defaultActive := func(n pluginapi.ViewNode) string {
-		if n.ActiveTab != "" {
+		target := strings.TrimSpace(n.ActiveTab)
+		if target != "" {
 			for _, t := range n.Tabs {
-				if t.ID == n.ActiveTab {
-					return t.ID
+				if strings.TrimSpace(t.ID) == target {
+					return target
 				}
 			}
 		}
 		if len(n.Tabs) > 0 {
-			return n.Tabs[0].ID
+			return strings.TrimSpace(n.Tabs[0].ID)
 		}
 		return ""
 	}
-	lastPluginActive := initial.ActiveTab
+	lastPluginActive := strings.TrimSpace(initial.ActiveTab)
 	activeTab := core.NewSignal(cx, defaultActive(initial))
 	cx.Effect(func() {
 		n := nodeAt()
-		if n.ActiveTab != lastPluginActive {
-			lastPluginActive = n.ActiveTab
+		pluginActive := strings.TrimSpace(n.ActiveTab)
+		if pluginActive != lastPluginActive {
+			lastPluginActive = pluginActive
 			if next := defaultActive(n); next != "" {
 				activeTab.Set(next)
+				return
 			}
+		}
+		cur := activeTab.GetUntracked()
+		found := false
+		for _, t := range n.Tabs {
+			if strings.TrimSpace(t.ID) == cur {
+				found = true
+				break
+			}
+		}
+		if !found {
+			activeTab.Set(defaultActive(n))
 		}
 	})
 
-	tabButtons := make([]core.Node, 0, len(initial.Tabs))
-	for idx, tab := range initial.Tabs {
-		i := idx
-		tabID := tab.ID
-		tabTestID := "plugin-view." + surface.id + "." + initial.ID + ".tab." + tabID
-		tabMeta := func() pluginapi.ViewTab {
-			n := nodeAt()
-			if i >= 0 && i < len(n.Tabs) {
-				return n.Tabs[i]
+	tabSlots := core.NewMemoFunc(cx, func() []pluginTabStripSlot {
+		tabs := nodeAt().Tabs
+		out := make([]pluginTabStripSlot, 0, len(tabs))
+		for _, t := range tabs {
+			id := strings.TrimSpace(t.ID)
+			if id == "" {
+				continue
 			}
-			return tab
+			out = append(out, pluginTabStripSlot{id: id, closeable: t.Closeable})
 		}
-		selected := func() bool { return activeTab.Get() == tabID }
+		return out
+	}, slices.Equal)
 
-		btnChildren := []core.Node{
-			core.Text{
-				ContentFunc: func() string { return tabMeta().Title },
-				MaxLines:    1,
-				StyleFunc: func() core.Style {
-					s := w.textStyle(labelSize)
-					if selected() {
-						s.FontWeight = ui.Semibold
-						s.Color = role(cx, "strong")()
-					} else {
-						s.Color = role(cx, "secondary")()
-					}
-					return s
-				},
-			},
-			core.Show{
-				When: func() bool { return tabMeta().Badge != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return pluginReactiveBadgeChip(cx, "", func() string { return tabMeta().Badge }, func() string { return "" })
-				},
-			},
+	findTab := func(id string) (pluginapi.ViewTab, bool) {
+		for _, t := range nodeAt().Tabs {
+			if strings.TrimSpace(t.ID) == id {
+				return t, true
+			}
 		}
-
-		btn := base.Button{
-			TestID:    tabTestID,
-			Role:      core.RoleTab,
-			LabelFunc: func() string { return tabMeta().Title },
-			Selected:  selected,
-			Style:     row.Merge(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 8), Gap: 5, CornerRadius: 4}),
-			StyleFunc: func() core.Style {
-				p := cx.Palette()
-				s := core.Style{Hover: &core.Style{Background: p.SurfaceHover}}
-				if selected() {
-					s.Background = p.Colors["tabFill"]
-					if s.Background == core.Transparent {
-						s.Background = p.Selection
-					}
-					s.Borders = core.Edges{Bottom: 2}
-					s.BorderColor = p.Accent
-				}
-				return s
-			},
-			OnPress: func(core.PressEvent) {
-				activeTab.Set(tabID)
-				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:    initial.ID,
-					EventType: pluginapi.ViewEventTabSelect,
-					TabID:     tabID,
-				})
-			},
-			Children: btnChildren,
-		}
-
-		if tab.Closeable {
-			closeBtn := iconButton(cx, tabTestID+".close", locales.For(cx).Close, icons.Close, 18, func() {
-				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-					NodeID:    initial.ID,
-					EventType: pluginapi.ViewEventTabClose,
-					TabID:     tabID,
-				})
-			})
-			closeBtn.Children = []core.Node{icons.View(icons.Close, 10, role(cx, "textMuted"))}
-			tabButtons = append(tabButtons, core.View{
-				Style:    row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
-				Children: []core.Node{btn, closeBtn},
-			})
-		} else {
-			tabButtons = append(tabButtons, btn)
-		}
+		return pluginapi.ViewTab{}, false
 	}
 
 	strip := core.View{
@@ -1276,22 +1501,107 @@ func (w *workbench) renderPluginTabs(
 				BorderColor: role(cx, "line")(),
 			}
 		},
-		Children: tabButtons,
+		Children: []core.Node{
+			core.Each(tabSlots.Get, func(s pluginTabStripSlot) string { return s.id },
+				func(cx *core.Scope, slotFn func() pluginTabStripSlot, _ func() int) core.Node {
+					tabID := core.Untracked(cx, slotFn).id
+					tabTestID := "plugin-view." + surface.id + "." + nodeID + ".tab." + tabID
+					tabMeta := func() pluginapi.ViewTab {
+						if t, ok := findTab(tabID); ok {
+							return t
+						}
+						return pluginapi.ViewTab{ID: tabID}
+					}
+					selected := func() bool { return activeTab.Get() == tabID }
+
+					btnChildren := []core.Node{
+						core.Text{
+							ContentFunc: func() string { return tabMeta().Title },
+							MaxLines:    1,
+							StyleFunc: func() core.Style {
+								s := w.textStyle(labelSize)
+								if selected() {
+									s.FontWeight = ui.Semibold
+									s.Color = role(cx, "strong")()
+								} else {
+									s.Color = role(cx, "secondary")()
+								}
+								return s
+							},
+						},
+						core.Show{
+							When: func() bool { return tabMeta().Badge != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return pluginReactiveBadgeChip(cx, "", func() string { return tabMeta().Badge }, func() string { return "" })
+							},
+						},
+					}
+
+					btn := base.Button{
+						TestID:    tabTestID,
+						Role:      core.RoleTab,
+						LabelFunc: func() string { return tabMeta().Title },
+						Selected:  selected,
+						Style:     row.Merge(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 8), Gap: 5, CornerRadius: 4}),
+						StyleFunc: func() core.Style {
+							p := cx.Palette()
+							s := core.Style{Hover: &core.Style{Background: p.SurfaceHover}}
+							if selected() {
+								s.Background = p.Colors["tabFill"]
+								if s.Background == core.Transparent {
+									s.Background = p.Selection
+								}
+								s.Borders = core.Edges{Bottom: 2}
+								s.BorderColor = p.Accent
+							}
+							return s
+						},
+						OnPress: func(core.PressEvent) {
+							activeTab.Set(tabID)
+							w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
+								NodeID:    nodeID,
+								EventType: pluginapi.ViewEventTabSelect,
+								TabID:     tabID,
+							})
+						},
+						Children: btnChildren,
+					}
+
+					closeBtn := core.Show{
+						When: func() bool { return slotFn().closeable },
+						Then: func(cx *core.Scope) core.Node {
+							b := iconButton(cx, tabTestID+".close", locales.For(cx).Close, icons.Close, 18, func() {
+								w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
+									NodeID:    nodeID,
+									EventType: pluginapi.ViewEventTabClose,
+									TabID:     tabID,
+								})
+							})
+							b.Children = []core.Node{icons.View(icons.Close, 10, role(cx, "textMuted"))}
+							return b
+						},
+					}
+
+					return core.View{
+						Style:    row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
+						Children: []core.Node{btn, closeBtn},
+					}
+				}),
+		},
 	}
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		curID := activeTab.Get()
-		for i, tab := range initial.Tabs {
-			if tab.ID == curID {
-				tabPath := append(slices.Clone(nodePath), pluginViewPathStep{kind: 3, index: i})
-				curTabRoot := tab.Root
-				if resolved, ok := resolvePluginViewNode(surface.root.GetUntracked(), tabPath); ok {
-					curTabRoot = resolved
-				}
-				return w.renderPluginViewNode(cx, surface, popupHost, tabPath, curTabRoot, inFill)
-			}
+		if curID == "" {
+			return nil
 		}
-		return nil
+		tabRootFn := func() pluginapi.ViewNode {
+			if t, ok := findTab(curID); ok {
+				return t.Root
+			}
+			return pluginapi.ViewNode{}
+		}
+		return w.renderPluginViewNodeSlot(cx, surface, popupHost, tabRootFn, inFill)
 	})
 
 	containerStyle := core.Style{Gap: 0}
@@ -1311,7 +1621,6 @@ func (w *workbench) renderPluginSplit(
 	cx *core.Scope,
 	surface *pluginViewSurface,
 	popupHost *popupMenu,
-	nodePath []pluginViewPathStep,
 	testID string,
 	initial pluginapi.ViewNode,
 	nodeAt func() pluginapi.ViewNode,
@@ -1322,7 +1631,7 @@ func (w *workbench) renderPluginSplit(
 		axis = base.Vertical
 	}
 	clampRatio := func(r float64) float64 {
-		if r <= 0 || r >= 1 {
+		if math.IsNaN(r) || r <= 0 || r >= 1 {
 			return 0.5
 		}
 		return min(0.95, max(0.05, r))
@@ -1333,7 +1642,7 @@ func (w *workbench) renderPluginSplit(
 		r := nodeAt().Ratio
 		if r != lastPluginRatio {
 			lastPluginRatio = r
-			if r > 0 && r < 1 {
+			if !math.IsNaN(r) && r > 0 && r < 1 {
 				ratio.Set(clampRatio(r))
 			}
 		}
@@ -1342,12 +1651,20 @@ func (w *workbench) renderPluginSplit(
 
 	var firstNode, secondNode core.Node
 	if initial.First != nil {
-		firstPath := append(slices.Clone(nodePath), pluginViewPathStep{kind: 1})
-		firstNode = w.renderPluginViewNode(cx, surface, popupHost, firstPath, *initial.First, true)
+		firstNode = w.renderPluginViewNodeSlot(cx, surface, popupHost, func() pluginapi.ViewNode {
+			if f := nodeAt().First; f != nil {
+				return *f
+			}
+			return pluginapi.ViewNode{}
+		}, true)
 	}
 	if initial.Second != nil {
-		secondPath := append(slices.Clone(nodePath), pluginViewPathStep{kind: 2})
-		secondNode = w.renderPluginViewNode(cx, surface, popupHost, secondPath, *initial.Second, true)
+		secondNode = w.renderPluginViewNodeSlot(cx, surface, popupHost, func() pluginapi.ViewNode {
+			if s := nodeAt().Second; s != nil {
+				return *s
+			}
+			return pluginapi.ViewNode{}
+		}, true)
 	}
 
 	groupStyle := fill
@@ -1395,6 +1712,37 @@ func (w *workbench) renderPluginSplit(
 
 // --- NodeToolbar & Surface Header Toolbar ---
 
+type pluginToolbarSlot struct {
+	key  string
+	kind string
+	id   string
+}
+
+func buildPluginToolbarSlots(items []pluginapi.ViewToolbarItem) []pluginToolbarSlot {
+	out := make([]pluginToolbarSlot, len(items))
+	seen := make(map[string]int, len(items))
+	for i, it := range items {
+		kind := strings.ToLower(strings.TrimSpace(it.Kind))
+		if kind == "" {
+			kind = pluginapi.ToolbarItemButton
+		}
+		id := strings.TrimSpace(it.ID)
+		var baseKey string
+		if id != "" {
+			baseKey = kind + "#" + id
+		} else {
+			baseKey = kind + "@" + strconv.Itoa(i)
+		}
+		key := baseKey
+		if n := seen[baseKey]; n > 0 {
+			key = baseKey + "~" + strconv.Itoa(n)
+		}
+		seen[baseKey]++
+		out[i] = pluginToolbarSlot{key: key, kind: kind, id: id}
+	}
+	return out
+}
+
 func (w *workbench) renderPluginToolbarNode(
 	cx *core.Scope,
 	surface *pluginViewSurface,
@@ -1428,39 +1776,137 @@ func (w *workbench) renderPluginToolbarGroup(
 	itemsFn func() []pluginapi.ViewToolbarItem,
 	testIDPrefix string,
 ) core.Node {
-	shapeMemo := core.NewMemo(cx, func() string {
-		return computePluginToolbarShape(itemsFn())
-	})
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		shapeMemo.Get()
-		initial := core.Untracked(cx, itemsFn)
-		if len(initial) == 0 {
-			return nil
-		}
-		children := make([]core.Node, 0, len(initial))
-		for idx, item := range initial {
-			i := idx
-			itemAt := func() pluginapi.ViewToolbarItem {
-				cur := itemsFn()
-				if i >= 0 && i < len(cur) {
-					return cur[i]
-				}
-				return item
+	slots := core.NewMemoFunc(cx, func() []pluginToolbarSlot {
+		return buildPluginToolbarSlots(itemsFn())
+	}, slices.Equal)
+	return core.Show{
+		When: func() bool { return len(slots.Get()) > 0 },
+		Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink}),
+				Children: []core.Node{
+					core.Each(slots.Get, func(s pluginToolbarSlot) string { return s.key },
+						func(cx *core.Scope, _ func() pluginToolbarSlot, idxFn func() int) core.Node {
+							initial := core.Untracked(cx, func() pluginapi.ViewToolbarItem {
+								items := itemsFn()
+								idx := idxFn()
+								if idx >= 0 && idx < len(items) {
+									return items[idx]
+								}
+								return pluginapi.ViewToolbarItem{}
+							})
+							itemAt := func() pluginapi.ViewToolbarItem {
+								items := itemsFn()
+								idx := idxFn()
+								if idx >= 0 && idx < len(items) {
+									return items[idx]
+								}
+								return initial
+							}
+							itemAtUntracked := func() pluginapi.ViewToolbarItem {
+								return core.Untracked(cx, itemAt)
+							}
+							return w.renderPluginToolbarItem(cx, surface, parentNodeID, testIDPrefix, initial, itemAt, itemAtUntracked)
+						}),
+				},
 			}
-			itemAtUntracked := func() pluginapi.ViewToolbarItem {
-				cur := core.Untracked(cx, itemsFn)
-				if i >= 0 && i < len(cur) {
-					return cur[i]
-				}
-				return item
+		},
+	}
+}
+
+// pluginControlledInputState coordinates local user input, IME composition, and
+// asynchronous plugin Value echoes so delayed echoes never overwrite newer typing
+// while genuine programmatic changes (such as clearing on submit) still apply.
+type pluginControlledInputState struct {
+	localVal          *core.Signal[string]
+	focused           *core.Signal[bool]
+	composing         *core.Signal[bool]
+	lastPluginVal     string
+	pendingEchoes     []string
+	deferredPluginVal string
+	hasDeferred       bool
+}
+
+func newPluginControlledInputState(cx *core.Scope, initial string, pluginValFn func() string) *pluginControlledInputState {
+	st := &pluginControlledInputState{
+		localVal:      core.NewSignal(cx, initial),
+		focused:       core.NewSignal(cx, false),
+		composing:     core.NewSignal(cx, false),
+		lastPluginVal: initial,
+	}
+	cx.Effect(func() {
+		next := pluginValFn()
+		if next == st.lastPluginVal {
+			return
+		}
+		st.lastPluginVal = next
+		if next == st.localVal.GetUntracked() {
+			if idx := slices.Index(st.pendingEchoes, next); idx >= 0 {
+				st.pendingEchoes = st.pendingEchoes[idx+1:]
+			} else {
+				st.pendingEchoes = nil
 			}
-			children = append(children, w.renderPluginToolbarItem(cx, surface, parentNodeID, testIDPrefix, item, itemAt, itemAtUntracked))
+			st.hasDeferred = false
+			return
 		}
-		return core.View{
-			Style:    row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink}),
-			Children: children,
+		if st.composing.GetUntracked() {
+			st.deferredPluginVal = next
+			st.hasDeferred = true
+			return
 		}
+		if st.focused.GetUntracked() {
+			if idx := slices.Index(st.pendingEchoes, next); idx >= 0 {
+				// Delayed async echo of an earlier keystroke the user already typed past.
+				st.pendingEchoes = st.pendingEchoes[idx+1:]
+				return
+			}
+		}
+		st.pendingEchoes = nil
+		st.hasDeferred = false
+		st.localVal.Set(next)
 	})
+	return st
+}
+
+func (st *pluginControlledInputState) onChange(s string) {
+	st.localVal.Set(s)
+	st.hasDeferred = false
+	if len(st.pendingEchoes) >= 32 {
+		st.pendingEchoes = st.pendingEchoes[1:]
+	}
+	st.pendingEchoes = append(st.pendingEchoes, s)
+}
+
+func (st *pluginControlledInputState) onFocus() {
+	st.focused.Set(true)
+}
+
+func (st *pluginControlledInputState) onBlur() {
+	st.focused.Set(false)
+	st.pendingEchoes = nil
+	if st.hasDeferred && !st.composing.GetUntracked() {
+		next := st.deferredPluginVal
+		st.hasDeferred = false
+		if next != st.localVal.GetUntracked() {
+			st.localVal.Set(next)
+		}
+	}
+}
+
+func (st *pluginControlledInputState) onCompositionChange(ev core.Composition) {
+	st.composing.Set(ev.Composing)
+	if !ev.Composing && st.hasDeferred {
+		next := st.deferredPluginVal
+		st.hasDeferred = false
+		if next != st.localVal.GetUntracked() {
+			if idx := slices.Index(st.pendingEchoes, next); idx >= 0 {
+				st.pendingEchoes = st.pendingEchoes[idx+1:]
+				return
+			}
+			st.pendingEchoes = nil
+			st.localVal.Set(next)
+		}
+	}
 }
 
 func (w *workbench) renderPluginToolbarItem(
@@ -1472,18 +1918,18 @@ func (w *workbench) renderPluginToolbarItem(
 	itemAtUntracked func() pluginapi.ViewToolbarItem,
 ) core.Node {
 	itemTestID := ""
-	if initial.ID != "" {
-		itemTestID = testIDPrefix + initial.ID
+	if trimmed := strings.TrimSpace(initial.ID); trimmed != "" {
+		itemTestID = testIDPrefix + trimmed
 	}
 	targetNodeID := func(cur pluginapi.ViewToolbarItem) string {
-		if cur.ID != "" {
-			return cur.ID
+		if id := strings.TrimSpace(cur.ID); id != "" {
+			return id
 		}
 		return parentNodeID
 	}
 	targetItemID := func(cur pluginapi.ViewToolbarItem) string {
 		if parentNodeID != "" {
-			return cur.ID
+			return strings.TrimSpace(cur.ID)
 		}
 		return ""
 	}
@@ -1522,26 +1968,20 @@ func (w *workbench) renderPluginToolbarItem(
 		})
 
 	case pluginapi.ToolbarItemInput:
-		lastPluginVal := initial.Value
-		localVal := core.NewSignal(cx, initial.Value)
-		cx.Effect(func() {
-			next := itemAt().Value
-			if next != lastPluginVal {
-				lastPluginVal = next
-				if next != localVal.GetUntracked() {
-					localVal.Set(next)
-				}
-			}
-		})
+		inputState := newPluginControlledInputState(cx, initial.Value, func() string { return itemAt().Value })
 		return ui.Input{
-			TestID:          itemTestID,
-			LabelFunc:       func() string { return pluginFirstNonEmpty(itemAt().Label, itemAt().Placeholder, itemAt().ID) },
-			PlaceholderFunc: func() string { return itemAt().Placeholder },
-			Value:           localVal.Get,
-			Disabled:        func() bool { return itemAt().Disabled },
-			Style:           core.Style{Width: core.Pt(140), Height: core.Pt(24), Padding: core.Symmetric(0, 6), FontSize: labelSize, FlexShrink: core.NoShrink},
+			TestID:              itemTestID,
+			LabelFunc:           func() string { return pluginFirstNonEmpty(itemAt().Label, itemAt().Placeholder, itemAt().ID) },
+			PlaceholderFunc:     func() string { return itemAt().Placeholder },
+			Value:               inputState.localVal.Get,
+			Disabled:            func() bool { return itemAt().Disabled },
+			SubmitBehavior:      core.SubmitBehaviorSubmit,
+			Style:               core.Style{Width: core.Pt(140), Height: core.Pt(24), Padding: core.Symmetric(0, 6), FontSize: labelSize, FlexShrink: core.NoShrink},
+			OnFocus:             inputState.onFocus,
+			OnBlur:              inputState.onBlur,
+			OnCompositionChange: inputState.onCompositionChange,
 			OnChange: func(s string) {
-				localVal.Set(s)
+				inputState.onChange(s)
 				cur := itemAtUntracked()
 				w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
 					NodeID:    targetNodeID(cur),
@@ -1679,9 +2119,11 @@ func (w *workbench) renderPluginToolbarButton(
 			}
 		},
 	}
-	var tooltipNode core.Node
-	if core.Untracked(cx, itemAt).Tooltip != "" {
-		tooltipNode = core.Text{ContentFunc: func() string { return itemAt().Tooltip }}
+	tooltipNode := core.Show{
+		When: func() bool { return itemAt().Tooltip != "" },
+		Then: func(*core.Scope) core.Node {
+			return core.Text{ContentFunc: func() string { return itemAt().Tooltip }}
+		},
 	}
 	return base.Button{
 		TestID:    testID,
@@ -1736,30 +2178,28 @@ func (w *workbench) renderPluginInputNode(
 	nodeAt func() pluginapi.ViewNode,
 	nodeAtUntracked func() pluginapi.ViewNode,
 ) core.Node {
-	lastPluginVal := initial.Value
-	localVal := core.NewSignal(cx, initial.Value)
-	cx.Effect(func() {
-		next := nodeAt().Value
-		if next != lastPluginVal {
-			lastPluginVal = next
-			if next != localVal.GetUntracked() {
-				localVal.Set(next)
-			}
-		}
-	})
+	inputState := newPluginControlledInputState(cx, initial.Value, func() string { return nodeAt().Value })
+	submitBehavior := core.SubmitBehaviorDefault
+	if initial.SubmitOnEnter {
+		submitBehavior = core.SubmitBehaviorSubmit
+	}
 	return ui.Input{
-		TestID:          testID,
-		LabelFunc:       func() string { return pluginFirstNonEmpty(nodeAt().Label, nodeAt().Placeholder, nodeAt().ID) },
-		PlaceholderFunc: func() string { return nodeAt().Placeholder },
-		Value:           localVal.Get,
-		Readonly:        initial.ReadOnly,
-		Disabled:        func() bool { return nodeAt().Disabled },
-		Style:           core.Style{Height: core.Pt(26), AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink},
+		TestID:              testID,
+		LabelFunc:           func() string { return pluginFirstNonEmpty(nodeAt().Label, nodeAt().Placeholder, nodeAt().ID) },
+		PlaceholderFunc:     func() string { return nodeAt().Placeholder },
+		Value:               inputState.localVal.Get,
+		Readonly:            initial.ReadOnly,
+		Disabled:            func() bool { return nodeAt().Disabled },
+		SubmitBehavior:      submitBehavior,
+		Style:               core.Style{Height: core.Pt(26), AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink},
+		OnFocus:             inputState.onFocus,
+		OnBlur:              inputState.onBlur,
+		OnCompositionChange: inputState.onCompositionChange,
 		OnChange: func(s string) {
-			localVal.Set(s)
+			inputState.onChange(s)
 			cur := nodeAtUntracked()
 			w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-				NodeID:    cur.ID,
+				NodeID:    strings.TrimSpace(cur.ID),
 				EventType: pluginapi.ViewEventChange,
 				ActionID:  cur.ActionID,
 				Payload:   cur.Payload,
@@ -1768,8 +2208,11 @@ func (w *workbench) renderPluginInputNode(
 		},
 		OnSubmit: func(s string) {
 			cur := nodeAtUntracked()
+			if !cur.SubmitOnEnter {
+				return
+			}
 			w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-				NodeID:    cur.ID,
+				NodeID:    strings.TrimSpace(cur.ID),
 				EventType: pluginapi.ViewEventSubmit,
 				ActionID:  cur.ActionID,
 				Payload:   cur.Payload,
@@ -1810,7 +2253,7 @@ func (w *workbench) renderPluginSelectNode(
 			localVal.Set(val)
 			cur := nodeAtUntracked()
 			w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-				NodeID:    cur.ID,
+				NodeID:    strings.TrimSpace(cur.ID),
 				EventType: pluginapi.ViewEventChange,
 				ActionID:  cur.ActionID,
 				Payload:   cur.Payload,
@@ -1847,7 +2290,7 @@ func (w *workbench) renderPluginCheckboxNode(
 			localChecked.Set(v)
 			cur := nodeAtUntracked()
 			w.dispatchPluginSurfaceEvent(surface, pluginapi.ViewEvent{
-				NodeID:    cur.ID,
+				NodeID:    strings.TrimSpace(cur.ID),
 				EventType: pluginapi.ViewEventChange,
 				ActionID:  cur.ActionID,
 				Payload:   cur.Payload,
@@ -1858,6 +2301,13 @@ func (w *workbench) renderPluginCheckboxNode(
 }
 
 // --- NodeCode, NodeSpinner, NodeProgress ---
+
+func clampPluginCodeMaxLines(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	return min(n, maxPluginCodeMaxLines)
+}
 
 func (w *workbench) renderPluginCodeNode(
 	cx *core.Scope,
@@ -1889,8 +2339,8 @@ func (w *workbench) renderPluginCodeNode(
 				s.Background = p.Surface
 			}
 			n := nodeAt()
-			if n.MaxLines > 0 {
-				s.Height = core.Pt(core.Points(n.MaxLines)*lineHeight + 12)
+			if capped := clampPluginCodeMaxLines(n.MaxLines); capped > 0 {
+				s.Height = core.Pt(core.Points(capped)*lineHeight + 12)
 				s.FlexShrink = core.NoShrink
 			} else if !inFill {
 				lines := max(3, min(14, strings.Count(n.Text, "\n")+1))
@@ -1940,19 +2390,21 @@ func (w *workbench) renderPluginSpinnerNode(cx *core.Scope, testID string, nodeA
 	}
 }
 
+// pluginProgressPercent converts a normalized [0, 1] progress ratio into
+// ui.Progress's [0, 100] percentage scale with NaN/Inf/out-of-range guards.
+func pluginProgressPercent(v float64) float32 {
+	if math.IsNaN(v) || v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 100
+	}
+	return float32(v * 100)
+}
+
 func (w *workbench) renderPluginProgressNode(cx *core.Scope, testID string, nodeAt func() pluginapi.ViewNode) core.Node {
 	progressPct := func() float32 {
-		v := nodeAt().Progress
-		if v <= 0 {
-			return 0
-		}
-		if v <= 1.0 {
-			v *= 100
-		}
-		if v > 100 {
-			v = 100
-		}
-		return float32(v)
+		return pluginProgressPercent(nodeAt().Progress)
 	}
 	return core.View{
 		TestID: testID,
