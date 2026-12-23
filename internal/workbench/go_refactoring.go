@@ -129,6 +129,14 @@ func (w *workbench) showGoRename() {
 func (w *workbench) refactorSources() map[string]refactorSource {
 	open := make(map[string]refactorSource)
 	for _, b := range w.allTabs() {
+		if b.virtualDoc != nil && !b.isReadOnly() {
+			src := refactorSource{tab: b, version: b.version.Get(), disk: b.disk, text: b.text}
+			open[b.virtualDoc.documentID] = src
+			if p := strings.TrimSpace(b.path.Get()); p != "" {
+				open[p] = src
+			}
+			continue
+		}
 		if b.disk != nil && b.disk.Kind == workspace.TextFile && !b.disk.ReadOnly {
 			open[b.path.Get()] = refactorSource{tab: b, version: b.version.Get(), disk: b.disk, text: b.text}
 		}
@@ -210,10 +218,11 @@ func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
 		r.message.Set(locales.ProjectRestricted(w.cx))
 		return
 	}
-	path := r.source.path.Get()
+	path := bufferPluginPath(r.source)
 	lang := r.source.fileType
 	original := w.refactorSources()
 	providers := w.matchingPluginRenameProviders(lang)
+	virtualSnap := w.plugins.snapshotVirtualDocKeys(true)
 	req := pluginapi.RenameProviderRequest{
 		Path:       path,
 		LanguageID: lang,
@@ -231,7 +240,7 @@ func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 15*time.Second)
 		defer cancel()
-		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackground(ctx, w.cx, false, stale, tree.root.Path, providers, req)
+		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackgroundWithVirtual(ctx, w.cx, false, stale, tree.root.Path, virtualSnap, providers, req)
 		var fileEdits []workspace.FileEdits
 		if err == nil {
 			if hasReplace {
@@ -323,6 +332,9 @@ func (w *workbench) applyRefactor(tree *projectTree, plan *refactorPlan, remembe
 	w.confirming = true
 	changes := make([]workspace.DocumentChange, 0, len(plan.files))
 	for _, item := range plan.files {
+		if item.before.disk == nil {
+			continue
+		}
 		change := workspace.DocumentChange{Before: item.before.disk}
 		if item.before.tab == nil {
 			text := item.after
@@ -331,7 +343,11 @@ func (w *workbench) applyRefactor(tree *projectTree, plan *refactorPlan, remembe
 		changes = append(changes, change)
 	}
 	go func() {
-		disks, err := tree.root.ChangeDocuments(tree.ctx, changes)
+		var disks map[string]*workspace.Document
+		var err error
+		if len(changes) > 0 {
+			disks, err = tree.root.ChangeDocuments(tree.ctx, changes)
+		}
 		w.cx.Post(func() {
 			if w.project.Get() != tree {
 				w.confirming = false

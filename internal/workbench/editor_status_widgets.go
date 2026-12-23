@@ -15,14 +15,14 @@ import (
 )
 
 func (b *buffer) isSystemReadOnly() bool {
-	return b != nil && b.disk != nil && b.disk.ReadOnly
+	return b != nil && ((b.disk != nil && b.disk.ReadOnly) || (b.virtualDoc != nil && b.virtualDoc.readOnly))
 }
 
 func (b *buffer) isReadOnly() bool {
 	if b == nil {
 		return false
 	}
-	if b.disk != nil && b.disk.ReadOnly {
+	if b.isSystemReadOnly() {
 		return true
 	}
 	return b.userReadOnly != nil && b.userReadOnly.Get()

@@ -888,7 +888,7 @@ func (w *workbench) applyPluginFormattingEdits(
 	if tab.version.Get() != expectedVersion || tab.text != expectedText {
 		return false, workspace.ErrChanged
 	}
-	edits, after, err := validateAndConvertPluginFormatEdits(filepath.ToSlash(tab.path.Get()), expectedText, rawEdits)
+	edits, after, err := validateAndConvertPluginFormatEdits(filepath.ToSlash(bufferPluginPath(tab)), expectedText, rawEdits)
 	if err != nil {
 		return false, err
 	}

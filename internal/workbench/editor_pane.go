@@ -141,6 +141,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 		core.Show{When: func() bool { return w.project.Get() != nil && workspace.IsGraphQLFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
 			return w.graphqlEditorToolbar(cx, w.project.Get(), b)
 		}},
+		w.pluginEditorToolbars(cx, b),
 		core.Show{When: func() bool { return isJavaClassFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
 			tr := locales.For(cx)
 			return core.View{
@@ -202,7 +203,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				}
 			},
 			Diagnostics: func() []baseeditor.Diagnostic {
-				return slices.Concat(w.editorProblems(b), w.pluginProblems(b.path.Get()), w.graphqlDiagnostics(b), w.spellingDiagnostics(b), w.filteredInspections("merge-conflict-markers", conflicts.Get()))
+				return slices.Concat(w.editorProblems(b), w.pluginProblemsForBuffer(b), w.graphqlDiagnostics(b), w.spellingDiagnostics(b), w.filteredInspections("merge-conflict-markers", conflicts.Get()))
 			},
 			OnChange: func(text string) {
 				before := b.text
@@ -314,6 +315,10 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				e.Completion = true
 				e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"."})
 				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.goCompletion(b, request) }
+			} else if w.hasPluginCompletionProviders(b.fileType) {
+				e.Completion = true
+				e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, nil)
+				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.liveTemplateCompletion(b, request) }
 			}
 		} else if w.usesUnifiedLSP(w.project.Get(), b) {
 			e.Completion = true
@@ -828,6 +833,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 		if b.input != nil {
 			return b.input.title(locales.For(cx))
 		}
+		if b.virtualDoc != nil {
+			if title := strings.TrimSpace(b.virtualDoc.title.Get()); title != "" {
+				return title
+			}
+		}
 		path := b.path.Get()
 		title := filepath.Base(path)
 		prefs := w.editorTabPreferences.Get()
@@ -837,7 +847,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 		return title
 	}
 	directory := core.NewMemo(cx, func() string {
-		if b.input != nil || w.editorTabPreferences.Get().HideDirectory {
+		if b.input != nil || b.virtualDoc != nil || w.editorTabPreferences.Get().HideDirectory {
 			return ""
 		}
 		return tabDirectory(b.group.tabs.Get(), b, b.path.Get())
@@ -1011,7 +1021,9 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 					if !wasDown || e.Keyboard {
 						w.activateTab(b, true)
 					}
-				}, Tooltip: core.Show{When: func() bool { return b.input != nil || !w.editorTabPreferences.Get().HideFullPath },
+				}, Tooltip: core.Show{When: func() bool {
+					return b.input != nil || b.virtualDoc != nil || !w.editorTabPreferences.Get().HideFullPath
+				},
 					Then: func(*core.Scope) core.Node {
 						return core.Text{ContentFunc: func() string {
 							if b.input != nil {
@@ -1019,6 +1031,12 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 									if tip := b.input.tooltip(); tip != "" {
 										return tip
 									}
+								}
+								return name()
+							}
+							if b.virtualDoc != nil {
+								if p := strings.TrimSpace(b.virtualDoc.persistPath); p != "" {
+									return p
 								}
 								return name()
 							}
@@ -1045,7 +1063,17 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 							}
 							return icons.View(b.input.icon, 14, role(cx, "textMuted"))
 						}
-						return w.fileIconView(cx, "document-tab-icon", b.path.Get, 14, role(cx, "textMuted"))
+						return w.fileIconView(cx, "document-tab-icon", func() string {
+							if p := b.path.Get(); p != "" {
+								return p
+							}
+							if b.virtualDoc != nil {
+								if t := strings.TrimSpace(b.virtualDoc.title.Get()); t != "" {
+									return t
+								}
+							}
+							return ""
+						}, 14, role(cx, "textMuted"))
 					}},
 					core.Show{When: func() bool { return directory.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 						return core.Text{TestID: "document-directory", ContentFunc: directory.Get, MaxLines: 1,

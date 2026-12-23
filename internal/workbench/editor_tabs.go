@@ -373,6 +373,11 @@ func (w *workbench) orderEditorTabs(tabs []*buffer) []*buffer {
 		if tab.input != nil {
 			return tab.input.title(tr)
 		}
+		if tab.virtualDoc != nil {
+			if title := strings.TrimSpace(tab.virtualDoc.title.Get()); title != "" {
+				return title
+			}
+		}
 		return filepath.Base(tab.path.Get())
 	}
 	sorted := slices.Clone(tabs)
@@ -486,7 +491,7 @@ func (w *workbench) setActiveTab(b *buffer) {
 		if b != nil {
 			w.group.Set(b.group)
 			b.group.active.Set(b)
-			if tree := w.project.Get(); b.disk != nil && tree != nil {
+			if tree := w.project.Get(); b.disk != nil && b.virtualDoc == nil && tree != nil {
 				path := b.path.Get()
 				if filepath.IsLocal(path) || scratchFilePath(tree.scratchDir, path) {
 					tree.selected.Set(path)
@@ -562,6 +567,19 @@ func (w *workbench) configureViewerTab(b *buffer) {
 		}
 		b.markdown, b.svgPreview, b.image = nil, nil, nil
 	default:
+		if b.virtualDoc != nil {
+			if lang := strings.TrimSpace(b.virtualDoc.languageID); lang != "" {
+				b.fileType = lang
+			} else {
+				hint := b.path.Get()
+				if hint == "" {
+					hint = b.virtualDoc.title.Get()
+				}
+				b.fileType = w.detectFileType(hint, disk.Text)
+			}
+			b.image, b.hex, b.markdown, b.svgPreview = nil, nil, nil, nil
+			return
+		}
 		if isJavaClassFile(b.path.Get()) {
 			b.fileType = "java"
 		} else if _, entry, ok := splitJarEntryPath(b.path.Get()); ok && strings.EqualFold(filepath.Ext(entry), ".java") {
@@ -700,7 +718,7 @@ func (w *workbench) removeTabs(targets []*buffer) {
 	var closed []closedTab
 	for _, g := range groups {
 		for i, b := range g.tabs.Get() {
-			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil && !b.input.noReopen) {
+			if slices.Contains(targets, b) && b.virtualDoc == nil && (b.disk != nil || b.input != nil && b.input.draftModified == nil && !b.input.noReopen) {
 				closed = append(closed, closedTab{path: b.path.Get(), index: i, pinned: b.pinned.Get(), group: g, input: b.input})
 			}
 		}
@@ -794,6 +812,7 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 			b.input.onClose()
 		}
 		if len(tabs) == 0 && w.plugins != nil {
+			w.plugins.notifyVirtualDocumentClosed(b)
 			w.plugins.notifyWorkspaceDocumentClosed(b)
 		}
 	}

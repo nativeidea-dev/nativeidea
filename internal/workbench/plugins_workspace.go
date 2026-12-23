@@ -547,30 +547,39 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		rawKeys = append(rawKeys, rawPath)
 	}
 	slices.Sort(rawKeys)
+	virtualSnap := ph.snapshotVirtualDocKeys(true)
 	for _, rawPath := range rawKeys {
 		rawList := edits[rawPath]
 		if len(rawList) == 0 {
 			continue
 		}
-		relSlash, err := normalizePluginProjectRelPath(tree.root.Path, rawPath)
-		if err != nil {
-			return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("invalid edit path %q: %w", rawPath, err)
-		}
-		if strings.EqualFold(strings.Split(relSlash, "/")[0], ".git") {
-			return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("refused to edit inside .git: %s", relSlash)
+		var targetKey string
+		if vdocID, isVirt := virtualSnap[strings.TrimSpace(rawPath)]; isVirt {
+			targetKey = vdocID
+		} else if vdocID, isVirt := virtualSnap[filepath.ToSlash(strings.TrimSpace(rawPath))]; isVirt {
+			targetKey = vdocID
+		} else {
+			relSlash, err := normalizePluginProjectRelPath(tree.root.Path, rawPath)
+			if err != nil {
+				return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("invalid edit path %q: %w", rawPath, err)
+			}
+			if strings.EqualFold(strings.Split(relSlash, "/")[0], ".git") {
+				return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("refused to edit inside .git: %s", relSlash)
+			}
+			targetKey = relSlash
 		}
 		wsEdits := make([]workspace.TextEdit, 0, len(rawList))
 		for _, e := range rawList {
-			converted, err := validateLanguageTextEdit(relSlash, e)
+			converted, err := validateLanguageTextEdit(targetKey, e)
 			if err != nil {
 				return pluginapi.ApplyWorkspaceEditResponse{}, err
 			}
 			wsEdits = append(wsEdits, converted)
 		}
-		if _, exists := normalizedEdits[relSlash]; !exists {
-			editPaths = append(editPaths, relSlash)
+		if _, exists := normalizedEdits[targetKey]; !exists {
+			editPaths = append(editPaths, targetKey)
 		}
-		normalizedEdits[relSlash] = append(normalizedEdits[relSlash], wsEdits...)
+		normalizedEdits[targetKey] = append(normalizedEdits[targetKey], wsEdits...)
 	}
 	slices.Sort(editPaths)
 
@@ -589,8 +598,12 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 			creates[idx].text = updated
 			continue
 		}
+		targetPath := filepath.FromSlash(relSlash)
+		if isPluginVirtualDocumentID(relSlash) {
+			targetPath = relSlash
+		}
 		existingFileEdits = append(existingFileEdits, workspace.FileEdits{
-			Path:  filepath.FromSlash(relSlash),
+			Path:  targetPath,
 			Edits: normalizedEdits[relSlash],
 		})
 	}
@@ -625,6 +638,9 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 	var diskChanges []workspace.DocumentChange
 	if plan != nil {
 		for _, item := range plan.files {
+			if item.before.disk == nil {
+				continue
+			}
 			change := workspace.DocumentChange{Before: item.before.disk}
 			if item.before.tab == nil {
 				text := item.after

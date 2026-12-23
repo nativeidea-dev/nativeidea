@@ -106,6 +106,10 @@ type pluginEditorState struct {
 	gutterSVGLRU       *list.List
 	gutterBoundHandles int
 
+	virtualDocs map[string]*pluginVirtualDocument
+	toolbars    map[string]*pluginEditorToolbar
+	toolbarsRev *core.Signal[uint64]
+
 	prompt       *core.Signal[*pluginPromptState]
 	promptText   *core.Signal[string]
 	promptError  *core.Signal[string]
@@ -125,6 +129,9 @@ func newPluginEditorState(cx *core.Scope) *pluginEditorState {
 		gutterMarkersRev: core.NewSignal[uint64](cx, 0),
 		gutterSVGCache:   make(map[string]*list.Element),
 		gutterSVGLRU:     list.New(),
+		virtualDocs:      make(map[string]*pluginVirtualDocument),
+		toolbars:         make(map[string]*pluginEditorToolbar),
+		toolbarsRev:      core.NewSignal[uint64](cx, 0),
 		prompt:           core.NewSignal[*pluginPromptState](cx, nil),
 		promptText:       core.NewSignal(cx, ""),
 		promptError:      core.NewSignal(cx, ""),
@@ -150,6 +157,14 @@ func (s *pluginEditorState) reset() {
 	s.gutterSVGLRU = list.New()
 	s.gutterBoundHandles = 0
 	s.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
+	s.virtualDocs = make(map[string]*pluginVirtualDocument)
+	for _, tb := range s.toolbars {
+		if tb != nil {
+			tb.cb = nil
+		}
+	}
+	s.toolbars = make(map[string]*pluginEditorToolbar)
+	s.toolbarsRev.Update(func(n uint64) uint64 { return n + 1 })
 	s.prompt.Set(nil)
 	s.promptText.Set("")
 	s.promptError.Set("")
@@ -296,11 +311,11 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, fmt.Errorf("invalid applyEdit payload: %w", err)
 			}
-			b := ph.activeTextBuffer(payload.DocumentID)
+			b := ph.findTextBuffer(payload.DocumentID)
 			if b == nil {
 				return nil, nativeext.ErrNotFound
 			}
-			if b.disk != nil && b.disk.ReadOnly {
+			if b.isReadOnly() {
 				return nil, fmt.Errorf("document is read-only")
 			}
 			curVersion := b.version.GetUntracked()
@@ -375,7 +390,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, fmt.Errorf("invalid setSelection payload: %w", err)
 			}
-			b := ph.activeTextBuffer(payload.DocumentID)
+			b := ph.findTextBuffer(payload.DocumentID)
 			if b == nil {
 				return nil, nativeext.ErrNotFound
 			}
@@ -504,7 +519,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			if scope == "" {
 				scope = "editor"
 			}
-			ok := ph.w.runActionIn(id, scope)
+			ok := ph.w.runActionInWithArgs(id, scope, payload.Args)
 			return json.Marshal(pluginapi.ExecuteActionResponse{Executed: ok, ActionID: id})
 		})
 
@@ -679,7 +694,15 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, fmt.Errorf("invalid setDiagnostics payload: %w", err)
 			}
-			cleanPath := filepath.Clean(strings.TrimSpace(payload.Path))
+			rawPath := strings.TrimSpace(payload.Path)
+			cleanPath := ""
+			if vdocID, isVirtual := ph.resolveVirtualDocumentKey(rawPath); isVirtual {
+				cleanPath = vdocID
+			} else if isPluginVirtualDocumentID(rawPath) {
+				cleanPath = rawPath
+			} else {
+				cleanPath = filepath.Clean(rawPath)
+			}
 			if cleanPath == "" || cleanPath == "." {
 				return nil, fmt.Errorf("setDiagnostics requires a document path")
 			}
@@ -738,6 +761,20 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			var payload pluginapi.OpenLocationRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, fmt.Errorf("invalid openLocation payload: %w", err)
+			}
+			if vb := ph.findVirtualBuffer(payload.Path); vb != nil {
+				pos := baseeditor.Position{Line: max(0, payload.Line), Column: max(0, payload.Column)}
+				ph.w.activateTab(vb, payload.Focus || !payload.Preview)
+				ph.w.cx.Post(func() {
+					if ph.w.active.Get() == vb && ph.w.openDialog.Get() == "" {
+						if payload.Preview && !payload.Focus {
+							ph.w.revealEditorPosition(vb, pos, false)
+						} else {
+							ph.w.jumpTo(vb, pos, false)
+						}
+					}
+				})
+				return json.Marshal(pluginapi.OpenLocationResponse{Opened: true})
 			}
 			tree := ph.w.project.Get()
 			if tree == nil || tree.root == nil {
@@ -802,9 +839,15 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 				projectRoot = tree.root.Path
 				extRoots = tree.externalLibraryRoots()
 			}
-			cleanPath, err := normalizePluginGutterPathWithRoots(projectRoot, extRoots, payload.Path)
-			if err != nil {
-				return nil, fmt.Errorf("setGutterMarkers invalid path: %w", err)
+			var cleanPath string
+			if vdocID, isVirtual := ph.resolveVirtualDocumentKey(payload.Path); isVirtual {
+				cleanPath = vdocID
+			} else {
+				var err error
+				cleanPath, err = normalizePluginGutterPathWithRoots(projectRoot, extRoots, payload.Path)
+				if err != nil {
+					return nil, fmt.Errorf("setGutterMarkers invalid path: %w", err)
+				}
 			}
 			key := req.ExtensionID + "\x00" + ns + "\x00" + cleanPath
 
@@ -824,6 +867,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 					return nil, fmt.Errorf("gutter marker %d has negative line %d", i, m.Line)
 				}
 				var lightSVG, darkSVG *core.SVG
+				var err error
 				if strings.TrimSpace(m.IconSVG) != "" {
 					lightSVG, err = ph.editor.cachedSanitizedSVG(m.IconSVG)
 					if err != nil {
@@ -841,9 +885,20 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 				}
 				var targets []workspace.SourceLocation
 				for _, t := range m.Targets {
-					src, err := pluginEditorLocationToSourceWithRoots(projectRoot, extRoots, t)
-					if err != nil {
-						return nil, fmt.Errorf("gutter marker %q target invalid: %w", m.ID, err)
+					var src workspace.SourceLocation
+					if vdocID, isVirtual := ph.resolveVirtualDocumentKey(t.Path); isVirtual {
+						startPos := workspace.Position{Line: max(0, t.Line), Column: max(0, t.Column)}
+						endPos := startPos
+						if t.EndLine > t.Line || (t.EndLine == t.Line && t.EndColumn > t.Column) {
+							endPos = workspace.Position{Line: max(0, t.EndLine), Column: max(0, t.EndColumn)}
+						}
+						src = workspace.SourceLocation{Path: vdocID, Start: startPos, End: endPos}
+					} else {
+						var targetErr error
+						src, targetErr = pluginEditorLocationToSourceWithRoots(projectRoot, extRoots, t)
+						if targetErr != nil {
+							return nil, fmt.Errorf("gutter marker %q target invalid: %w", m.ID, targetErr)
+						}
 					}
 					targets = append(targets, src)
 				}
@@ -910,6 +965,8 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 			ph.editor.gutterMarkersRev.Update(func(n uint64) uint64 { return n + 1 })
 			return nil, nil
 		})
+
+	ph.registerEditorV040Services(opts)
 }
 
 func resolvePluginNavigationPathWithRoots(projectRoot string, externalRoots []string, raw string) (string, error) {
@@ -1007,24 +1064,33 @@ func (w *workbench) watchPluginGutterIcons(cx *core.Scope, b *buffer) func() []e
 		if w.gutterIconPreferences.Get().Disabled&gutterPlugin != 0 {
 			return nil
 		}
-		path := strings.TrimSpace(b.path.Get())
-		if path == "" {
-			return nil
-		}
-		tree := w.project.Get()
-		projectRoot := ""
-		var extRoots []string
-		if tree != nil && tree.root != nil {
-			projectRoot = tree.root.Path
-			extRoots = tree.externalLibraryRoots()
-		}
-		normPath, err := normalizePluginGutterPathWithRoots(projectRoot, extRoots, path)
-		if err != nil {
-			return nil
+		var normPaths []string
+		if b.virtualDoc != nil {
+			normPaths = append(normPaths, b.virtualDoc.documentID)
+			if b.virtualDoc.persistPath != "" {
+				normPaths = append(normPaths, filepath.ToSlash(b.virtualDoc.persistPath))
+			}
+		} else {
+			path := strings.TrimSpace(b.path.Get())
+			if path == "" {
+				return nil
+			}
+			tree := w.project.Get()
+			projectRoot := ""
+			var extRoots []string
+			if tree != nil && tree.root != nil {
+				projectRoot = tree.root.Path
+				extRoots = tree.externalLibraryRoots()
+			}
+			normPath, err := normalizePluginGutterPathWithRoots(projectRoot, extRoots, path)
+			if err != nil {
+				return nil
+			}
+			normPaths = append(normPaths, normPath)
 		}
 		var keys []string
 		for k, set := range w.plugins.editor.gutterMarkers {
-			if set != nil && set.path == normPath && len(set.markers) > 0 {
+			if set != nil && len(set.markers) > 0 && slices.Contains(normPaths, set.path) {
 				keys = append(keys, k)
 			}
 		}
@@ -1143,7 +1209,10 @@ func (w *workbench) pluginDiagnosticsGrouped(path string) []struct {
 	if len(w.plugins.editor.diagnostics) == 0 {
 		return nil
 	}
-	clean := filepath.Clean(path)
+	clean := path
+	if !isPluginVirtualDocumentID(path) {
+		clean = filepath.Clean(path)
+	}
 	overrides := w.activeInspectionOverrides()
 	var keys []string
 	for k, set := range w.plugins.editor.diagnostics {
@@ -1183,6 +1252,21 @@ func (w *workbench) pluginProblems(path string) []baseeditor.Diagnostic {
 		out = append(out, g.items...)
 	}
 	return out
+}
+
+func (w *workbench) pluginProblemsForBuffer(b *buffer) []baseeditor.Diagnostic {
+	if w == nil || b == nil {
+		return nil
+	}
+	if b.virtualDoc != nil {
+		var out []baseeditor.Diagnostic
+		out = append(out, w.pluginProblems(b.virtualDoc.documentID)...)
+		if p := strings.TrimSpace(b.path.Get()); p != "" && p != b.virtualDoc.documentID {
+			out = append(out, w.pluginProblems(p)...)
+		}
+		return out
+	}
+	return w.pluginProblems(b.path.Get())
 }
 
 func (w *workbench) allPluginDiagnosticPaths() []string {
@@ -1303,6 +1387,9 @@ func bufferDocID(b *buffer) string {
 	if b == nil {
 		return ""
 	}
+	if b.virtualDoc != nil && b.virtualDoc.documentID != "" {
+		return b.virtualDoc.documentID
+	}
 	if p := b.path.GetUntracked(); p != "" {
 		return p
 	}
@@ -1333,7 +1420,8 @@ func snapshotBuffer(b *buffer) pluginapi.EditorDocumentSnapshot {
 		Version:          b.version.GetUntracked(),
 		Text:             text,
 		Encoding:         b.encoding,
-		ReadOnly:         b.disk != nil && b.disk.ReadOnly,
+		ReadOnly:         b.isReadOnly(),
+		Dirty:            b.dirty.GetUntracked(),
 		CaretOffsetUTF8:  utf8Off,
 		CaretOffsetUTF16: utf16Off,
 		Caret:            pluginapi.EditorPosition{Line: head.Line, Column: head.Column},
