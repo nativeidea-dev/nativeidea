@@ -130,7 +130,9 @@ func TestGitToolWindowLayoutAndPreview(t *testing.T) {
 	app.Press("id:git-local.shelve")
 	app.WaitFor("id:notifications.balloon >> text:Shelved Uncommitted changes", uiWait)
 	diskEquals(t, root+"/shared.txt", "before\n")
-	app.WaitFor("id:git-tab.badge.shelf >> text:1", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-tab.badge.shelf") && app.Find("id:git-tab.badge.shelf").Text == "1"
+	})
 	app.Press("id:git-tool-window >> role:tab Shelf")
 	app.WaitFor("id:git-shelf.preview >> text:shelve this revision", uiWait)
 }
