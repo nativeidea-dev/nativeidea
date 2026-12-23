@@ -47,7 +47,7 @@ func (g generatorGroup) label(tr locales.Messages) string {
 var projectGenerators = []generatorGroup{
 	{"New Project", []projectGenerator{{workspace.EmptyProjectTemplate, "Empty Project", icons.Folder}}},
 	{"Java", []projectGenerator{
-		{"java", "Java", "brands/java"},
+		{"java", "Java", icons.JavaBrand},
 		{"spring-boot", "Spring Boot", "brands/spring-boot"},
 		{"quarkus", "Quarkus", "brands/quarkus"},
 		{"micronaut", "Micronaut", "expui/fileTypes/java"},

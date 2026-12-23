@@ -79,6 +79,7 @@ const (
 	GradleModule       Name = "expui/gradle/gradleSubproject"
 	GradleProject      Name = "expui/gradle/gradle"
 	Java               Name = "expui/fileTypes/java"
+	JavaBrand          Name = "brands/java"
 	JavadocFolder      Name = "expui/nodes/javaDocFolder"
 	JVMTest            Name = "expui/nodes/test"
 	Maven              Name = "expui/fileTypes/maven"
