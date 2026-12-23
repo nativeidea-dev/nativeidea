@@ -18,6 +18,8 @@ github.com/arbovm/levenshtein v0.0.0-20160628152529-48b4e1c0c4d0 h1:jfIu9sQUG6Ig
 github.com/arbovm/levenshtein v0.0.0-20160628152529-48b4e1c0c4d0/go.mod h1:t2tdKJDJF9BV14lnkjHmOQgcvEKgtqs5a1N3LNdJhGE=
 github.com/bmatcuk/doublestar/v4 v4.10.7 h1:zcFCzVP2tosKRCXLXISX2dQ9YWXAvB3u7bhc1CDLc64=
 github.com/bmatcuk/doublestar/v4 v4.10.7/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
+github.com/caelyreth/untie v0.5.1 h1:DBAb3iy9VYV+x6thEtxOwd8RcKNfoDA/FudOnaMxvbE=
+github.com/caelyreth/untie v0.5.1/go.mod h1:5/Y+ktLaE+mTqFbl4IjAEQMMMjA3eEykEib+/ZIpVDg=
 github.com/cilium/ebpf v0.22.0 h1:v2ktp0roffpMOj2MMf3idtCQZOsAoC4BJbAJN+ke2bY=
 github.com/cilium/ebpf v0.22.0/go.mod h1:CDzZbe2hC5JjlDC+CY3KFCzlYwN4gbxppYM+Z10bQt4=
 github.com/client9/gospell v0.9.2 h1:V5pgM+r1VN+kdDyhD8VhwhGnp9Ph5cv87JjNsbT4+mg=
@@ -40,8 +42,8 @@ github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/evanw/esbuild v0.28.2 h1:A2uETn4jrQTcXaT/shwTDTYBxDjl7fV7nXmUrJxfA2w=
 github.com/evanw/esbuild v0.28.2/go.mod h1:D2vIQZqV/vIf/VRHtViaUtViZmG7o+kKmlBfVQuRi48=
-github.com/firede/limu v0.5.1 h1:+WoIMshmxvE8oo+pG3MTzd6orn5uz9qT9ogepAphEKY=
-github.com/firede/limu v0.5.1/go.mod h1:vPSswABi3Jlw18HeH3nBThCXvNC9TsYlEVUn5+2SYRo=
+github.com/firede/limu v0.5.2 h1:3Fdvpt7i7SEufKswNUuHkQ8N+S51OEret3naxHv1x3w=
+github.com/firede/limu v0.5.2/go.mod h1:vPSswABi3Jlw18HeH3nBThCXvNC9TsYlEVUn5+2SYRo=
 github.com/gdamore/encoding v1.0.1 h1:YzKZckdBL6jVt2Gc+5p82qhrGiqMdG/eNs6Wy0u3Uhw=
 github.com/gdamore/encoding v1.0.1/go.mod h1:0Z0cMFinngz9kS1QfMjCP8TY7em3bZYeeklsSDPivEo=
 github.com/gdamore/tcell/v3 v3.6.0 h1:jW20qS6Tm38KVDqLHq9KWSvyjNl00FbhbD8rIAnHBws=
@@ -54,6 +56,8 @@ github.com/go-text/typesetting v0.3.5 h1:XZPUooClHY0Vf/rFyUyuPRNEkawARaFzLMQcXLS
 github.com/go-text/typesetting v0.3.5/go.mod h1:XZO1hD+nQVyvVa5IicQk7FsCa4PFQaJ2soWAP1f//68=
 github.com/go-text/typesetting-utils v0.0.0-20260419141703-4ffe8874dabc h1:8FGo2It5K75XkavhTiCKExUfVaVDS1feBnLCru5qeoY=
 github.com/go-text/typesetting-utils v0.0.0-20260419141703-4ffe8874dabc/go.mod h1:3/62I4La/HBRX9TcTpBj4eipLiwzf+vhI+7whTc9V7o=
+github.com/go-typeset/bidi v0.3.1 h1:fsTa0b9txt2SkH7M55EZ06+q3N9C4O0Oerf+SPLLGFs=
+github.com/go-typeset/bidi v0.3.1/go.mod h1:ct3cmYT8Qt1FGJQ+2QaakrUxqaP4ZysgdQQg2ym5+Xo=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
 github.com/golang-jwt/jwt/v5 v5.3.1/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/google/go-cmp v0.5.2/go.mod h1:v8dTdLbMG2kIc/vJvl+f65V22dbkXbowE6jgT/gNBxE=
@@ -100,8 +104,8 @@ github.com/nativeidea-dev/nativeidea-plugin-sdk v0.3.0 h1:2L1ymiu1iMahB73rp1AFA6
 github.com/nativeidea-dev/nativeidea-plugin-sdk v0.3.0/go.mod h1:keMWYeTocx0mk772LFsCTqTvFP/L1WQnNML1oPM6e0M=
 github.com/nsgo-dev/nsgo v0.7.0 h1:FgBxBdPpr+Z5nFxN3E5vl4V5QCkBqwCcBAXb/o/Orb8=
 github.com/nsgo-dev/nsgo v0.7.0/go.mod h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=
-github.com/nsgo-dev/nsgo-diagram v0.0.0-20261203130021-0ab7cd224942 h1:+QlTkZGdRo7uvo/lAa5VUHVAEHpStgNAOpm6L+H6jGM=
-github.com/nsgo-dev/nsgo-diagram v0.0.0-20261203130021-0ab7cd224942/go.mod h1:hPFVtrDsKYmEQIccroSc3+4IZVF5/xdakEldzVKzoAo=
+github.com/nsgo-dev/nsgo-rich v0.0.0-20261218093521-474a7c442d37 h1:nK0/qVGhlz5yZIp6fhZqK+Y4COGlvHitHCTTL9+8EfY=
+github.com/nsgo-dev/nsgo-rich v0.0.0-20261218093521-474a7c442d37/go.mod h1:OqQOzbdDAaxnIkVzoRmYr/cG1MyQNvDIqwRsvk/Jfbc=
 github.com/odvcencio/gotreesitter v0.59.0 h1:dV+ToYtz58Kn6jnVko71TvwQeWPVIL9qnup2zA9axbU=
 github.com/odvcencio/gotreesitter v0.59.0/go.mod h1:hBVkghd0paaYAVwd2087vfwdeU984bQbMo9LvpE0moo=
 github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=

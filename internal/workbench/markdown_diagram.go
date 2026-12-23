@@ -1,12 +1,12 @@
 package workbench
 
 import (
-	diagram "github.com/nsgo-dev/nsgo-diagram"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/viewer"
+	"github.com/nsgo-dev/nsgo-rich/diagram"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
-	"github.com/nativeidea-dev/nativeidea/internal/viewer"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -16,7 +16,7 @@ func (w *workbench) markdownDiagram(cx *core.Scope, b *buffer, code textview.Cod
 	full, saving := core.NewSignal(cx, false), core.NewSignal(cx, false)
 	message := core.NewSignal(cx, "")
 	makeDiagram := func(id string) core.Node {
-		return diagram.View{Source: code.Code, TestID: id, Style: core.Style{AlignSelf: core.AlignCenter}, ErrorStyle: core.Style{FontFamily: codeFont},
+		return diagram.View{Source: code.Code, TestID: id, NoImages: true, Style: core.Style{AlignSelf: core.AlignCenter}, ErrorStyle: core.Style{FontFamily: codeFont},
 			ThemeFunc: func() *diagram.Theme {
 				p := cx.Palette()
 				return &diagram.Theme{Background: p.Surface, Surface: p.Colors["raised"], SurfaceAlt: p.Background,
