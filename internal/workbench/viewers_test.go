@@ -224,6 +224,77 @@ func TestMarkdownRichPreview(t *testing.T) {
 	app.WaitFor("id:markdown-preview >> text:Footnote content.", uiWait)
 }
 
+func TestMarkdownFormulaRenderingAndFallback(t *testing.T) {
+	md := strings.Join([]string{
+		"# Formulas",
+		"",
+		"Inline $E = mc^2$ in prose.",
+		"",
+		`$$\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}$$`,
+		"",
+		`Malformed inline $\unknowncmd{x}$ stays safe.`,
+		"",
+		`$$\frac{1}{$$`,
+		"",
+	}, "\n")
+	rst := strings.Join([]string{
+		"RST Math",
+		"========",
+		"",
+		"Inline :math:`a^2 + b^2 = c^2`.",
+		"",
+		".. math::",
+		"",
+		"   x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+		"",
+	}, "\n")
+	app, _ := viewerFixture(t, map[string][]byte{
+		"formulas.md": []byte(md),
+		"math.rst":    []byte(rst),
+	})
+
+	app.DoublePress("id:folder-entries >> text:formulas.md")
+	app.WaitFor("id:markdown-preview >> text:Formulas", uiWait)
+	app.Press("id:markdown.previewOnly")
+	app.WaitUntil(uiWait, func() bool {
+		nodes := app.Query("id:markdown-formula")
+		if len(nodes) != 4 {
+			return false
+		}
+		for _, node := range nodes {
+			if b := node.Bounds(); b.Size.Width <= 0 || b.Size.Height <= 0 {
+				return false
+			}
+		}
+		return true
+	})
+	for i, node := range app.Query("id:markdown-formula") {
+		if node.Kind != nsgotest.KindCanvas {
+			t.Fatalf("markdown formula %d rendered as %v, want native formula canvas", i, node.Kind)
+		}
+	}
+
+	app.DoublePress("id:folder-entries >> text:math.rst")
+	app.WaitFor("id:markdown-preview >> text:RST Math", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		nodes := app.Query("id:markdown-formula")
+		if len(nodes) != 2 {
+			return false
+		}
+		for _, node := range nodes {
+			if b := node.Bounds(); b.Size.Width <= 0 || b.Size.Height <= 0 {
+				return false
+			}
+		}
+		return true
+	})
+	for i, node := range app.Query("id:markdown-formula") {
+		if node.Kind != nsgotest.KindCanvas {
+			t.Fatalf("reST formula %d rendered as %v, want native formula canvas", i, node.Kind)
+		}
+	}
+}
+
 func TestMarkdownScrollSync(t *testing.T) {
 	draft := "# Wrapped source\n\n" + strings.Repeat("Long line with text and an emoji 😀 to wrap. ", 135) + "\n"
 	var table, tallTable strings.Builder

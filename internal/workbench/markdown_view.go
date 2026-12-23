@@ -10,13 +10,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nsgo-dev/nsgo-rich/formula"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/base/textview/highlight"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -416,7 +417,12 @@ func (w *workbench) markdownPreviewView(cx *core.Scope, b *buffer) core.Node {
 								},
 								Plugins: []textview.Plugin{
 									{RenderMath: func(cx *core.Scope, math textview.Math) core.Node {
-										return w.markdownFormulaFallback(cx, m, math)
+										return formula.View{
+											Source:     math.TeX,
+											Display:    math.Display,
+											TestID:     "markdown-formula",
+											ErrorStyle: core.Style{FontFamily: codeFont},
+										}
 									}},
 									{CodeLanguage: "mermaid", RenderCode: func(cx *core.Scope, code textview.CodeBlock) core.Node {
 										return w.markdownDiagram(cx, b, code)
@@ -468,70 +474,6 @@ func (w *workbench) markdownPartStyle(cx *core.Scope, m *markdownState, part tex
 		return core.Style{Color: cx.Palette().Colors["link"]}
 	}
 	return core.Style{}
-}
-
-// TODO: switch to github.com/nsgo-dev/nsgo-rich/formula once upstream adapts to
-// core.CurrentColor (driver.DeferredColor) in nsgo v0.6.1-nightly.20261216.
-func (w *workbench) markdownFormulaFallback(cx *core.Scope, m *markdownState, math textview.Math) core.Node {
-	tex := strings.TrimSpace(math.TeX)
-	if math.Display {
-		return core.View{
-			TestID: "markdown-formula",
-			StyleFunc: func() core.Style {
-				p := cx.Palette().Colors
-				return core.Style{
-					Background:   p["currentLine"],
-					BorderWidth:  1,
-					BorderColor:  p["editorGutterBorder"],
-					CornerRadius: 6,
-					Padding:      core.Symmetric(8, 12),
-					Margin:       core.Edges{Top: 6, Bottom: 6},
-					AlignItems:   core.AlignCenter,
-				}
-			},
-			Children: []core.Node{
-				core.Text{
-					Content: tex,
-					StyleFunc: func() core.Style {
-						scale := w.markdownPreviewScale(m)
-						return core.Style{
-							FontFamily: codeFont,
-							FontSize:   bodySize * scale,
-							LineHeight: codeLine * scale,
-							FontStyle:  core.FontStyleItalic,
-							Color:      cx.Palette().Colors["editorText"],
-						}
-					},
-				},
-			},
-		}
-	}
-	return core.View{
-		TestID: "markdown-formula",
-		StyleFunc: func() core.Style {
-			return core.Style{
-				Background:   cx.Palette().Colors["currentLine"],
-				CornerRadius: 4,
-				Padding:      core.Symmetric(1, 5),
-				AlignSelf:    core.AlignStart,
-			}
-		},
-		Children: []core.Node{
-			core.Text{
-				Content: tex,
-				StyleFunc: func() core.Style {
-					scale := w.markdownPreviewScale(m)
-					return core.Style{
-						FontFamily: codeFont,
-						FontSize:   bodySize * scale,
-						LineHeight: codeLine * scale,
-						FontStyle:  core.FontStyleItalic,
-						Color:      cx.Palette().Colors["editorText"],
-					}
-				},
-			},
-		},
-	}
 }
 
 func (w *workbench) markdownImage(cx *core.Scope, b *buffer, image textview.Image) core.Node {
