@@ -4,12 +4,12 @@ import (
 	"context"
 	"path/filepath"
 
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/diff"
-	"github.com/nativeidea-dev/nativeidea/internal/workspace"
-	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 func (w *workbench) gitLocalChangesPreview(cx *core.Scope, tree *projectTree, id, head string, paths []string, files map[string]workspace.GitChange) core.Node {
@@ -78,10 +78,6 @@ type gitMergeBlockers struct {
 	tree    *projectTree
 	repo    *workspace.Folder
 	problem *workspace.GitLocalChangesProblem
-}
-
-func (w *workbench) showGitMergeBlockers(tree *projectTree, problem *workspace.GitLocalChangesProblem) {
-	w.showGitMergeBlockersFor(tree, tree.root, problem)
 }
 
 func (w *workbench) showGitMergeBlockersFor(tree *projectTree, repo *workspace.Folder, problem *workspace.GitLocalChangesProblem) {

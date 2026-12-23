@@ -866,25 +866,6 @@ func (f *Folder) SVNExport(ctx context.Context, source, dest, revision string, f
 	return f.svn(ctx, true, args...)
 }
 
-func (f *Folder) SVNPropGet(ctx context.Context, propName, target string) (string, error) {
-	if err := f.checkSVNWorkingCopy(); err != nil {
-		return "", err
-	}
-	propName = strings.TrimSpace(propName)
-	target = strings.TrimSpace(target)
-	if propName == "" || strings.HasPrefix(propName, "-") || !validSVNRelativeTarget(target) {
-		return "", fs.ErrInvalid
-	}
-	if target == "" {
-		target = "."
-	}
-	out, err := f.svn(ctx, false, "propget", propName, "--", filepath.ToSlash(target))
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(out, "\r\n"), nil
-}
-
 func (f *Folder) SVNPropList(ctx context.Context, target string) (map[string]string, error) {
 	if err := f.checkSVNWorkingCopy(); err != nil {
 		return nil, err

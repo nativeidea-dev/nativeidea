@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -403,12 +402,6 @@ func (c *MarketplaceClient) FetchIndex(ctx context.Context, registryURL, githubM
 	}, nil
 }
 
-// DownloadArtifact downloads the .niplugin package for art (applying
-// githubMirror when art.URL is GitHub-hosted) and verifies its SHA-256 digest.
-func (c *MarketplaceClient) DownloadArtifact(ctx context.Context, art RegistryArtifact, githubMirror string) ([]byte, string, error) {
-	return c.DownloadArtifactWithProgress(ctx, art, githubMirror, nil)
-}
-
 // DownloadArtifactWithProgress downloads the .niplugin package for art while
 // reporting byte-level download and verification progress and honoring ctx
 // cancellation.
@@ -529,25 +522,4 @@ func CurrentTargetName() string {
 		return ""
 	}
 	return target
-}
-
-// Categories returns sorted unique category names present in idx.
-func (idx *RegistryIndex) Categories() []string {
-	if idx == nil {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	var out []string
-	for _, p := range idx.Plugins {
-		cat := strings.TrimSpace(p.Category)
-		if cat == "" {
-			continue
-		}
-		if _, ok := seen[cat]; !ok {
-			seen[cat] = struct{}{}
-			out = append(out, cat)
-		}
-	}
-	slices.Sort(out)
-	return out
 }

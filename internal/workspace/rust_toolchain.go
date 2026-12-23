@@ -233,17 +233,6 @@ func (f *Folder) DetectRustToolchain(ctx context.Context, settings RustSettings)
 	return detectRustToolchain(ctx, dir, hint, settings)
 }
 
-// DetectRustToolchainGlobal probes global Rust settings when no project is open.
-func DetectRustToolchainGlobal(ctx context.Context, settings RustSettings) (RustToolchainInfo, error) {
-	settings = NormalizeRustSettings(settings)
-	for _, path := range []string{settings.ToolchainLocation, settings.StandardLibrary, settings.Analyzer.ExecutablePath} {
-		if path != "" && !filepath.IsAbs(expandUserHome(path)) && filepath.Base(path) != path {
-			return RustToolchainInfo{}, fs.ErrInvalid
-		}
-	}
-	return detectRustToolchain(ctx, "", RustToolchainHint{}, settings)
-}
-
 func detectRustToolchain(ctx context.Context, projectDir string, hint RustToolchainHint, settings RustSettings) (RustToolchainInfo, error) {
 	settings = NormalizeRustSettings(settings)
 	info := RustToolchainInfo{ChannelHint: hint}

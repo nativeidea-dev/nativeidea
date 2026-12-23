@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"net"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -265,52 +264,6 @@ func (f *Folder) DialJSDebugAdapter(ctx context.Context, host string, port int) 
 	return godebug.ConnectRemote(ctx, net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
-// StartJSDebugStdioAdapter launches a trusted stdio DAP adapter binary with explicit argv
-// and wraps its stdin/stdout as a DAP client connection.
-func (f *Folder) StartJSDebugStdioAdapter(ctx context.Context, binary string, args []string) (*godebug.Client, error) {
-	if err := f.RequireTrust(); err != nil {
-		return nil, err
-	}
-	binary = strings.TrimSpace(binary)
-	if binary == "" || strings.ContainsRune(binary, 0) {
-		return nil, fs.ErrInvalid
-	}
-	for _, arg := range args {
-		if strings.ContainsRune(arg, 0) {
-			return nil, fs.ErrInvalid
-		}
-	}
-	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Dir = f.Path
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, err
-	}
-	conn := &stdioConn{
-		reader: stdout,
-		writer: stdin,
-		closeFn: func() error {
-			err1 := stdin.Close()
-			err2 := stdout.Close()
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
-			_ = cmd.Wait()
-			return errors.Join(err1, err2)
-		},
-	}
-	return godebug.NewWithConn(ctx, conn, true), nil
-}
-
 type stdioConn struct {
 	reader  io.ReadCloser
 	writer  io.WriteCloser
@@ -329,11 +282,11 @@ func (c *stdioConn) Close() error {
 	})
 	return err
 }
-func (c *stdioConn) LocalAddr() net.Addr                { return stdioAddr("local") }
-func (c *stdioConn) RemoteAddr() net.Addr               { return stdioAddr("remote") }
-func (c *stdioConn) SetDeadline(time.Time) error        { return nil }
-func (c *stdioConn) SetReadDeadline(time.Time) error    { return nil }
-func (c *stdioConn) SetWriteDeadline(time.Time) error   { return nil }
+func (c *stdioConn) LocalAddr() net.Addr              { return stdioAddr("local") }
+func (c *stdioConn) RemoteAddr() net.Addr             { return stdioAddr("remote") }
+func (c *stdioConn) SetDeadline(time.Time) error      { return nil }
+func (c *stdioConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *stdioConn) SetWriteDeadline(time.Time) error { return nil }
 
 type stdioAddr string
 

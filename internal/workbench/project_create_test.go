@@ -8,20 +8,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
-
-func welcomeFixture(t *testing.T) *nsgotest.App {
-	t.Helper()
-	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		cx.ProvideStorage(t.Name(), 0)
-		cx.Storage().Clear()
-		cx.SetLocale("en")
-		return Root(cx)
-	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 640))
-}
 
 func TestWelcomeCreatesGoProject(t *testing.T) {
 	t.Setenv("GOWORK", "off")

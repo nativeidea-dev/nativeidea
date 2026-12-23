@@ -10,11 +10,11 @@ import (
 type PythonDocstringFormat string
 
 const (
-	PythonDocstringPlain    PythonDocstringFormat = "Plain"
-	PythonDocstringReST     PythonDocstringFormat = "reStructuredText"
-	PythonDocstringGoogle   PythonDocstringFormat = "Google"
-	PythonDocstringNumPy    PythonDocstringFormat = "NumPy"
-	PythonDocstringEpytext  PythonDocstringFormat = "Epytext"
+	PythonDocstringPlain   PythonDocstringFormat = "Plain"
+	PythonDocstringReST    PythonDocstringFormat = "reStructuredText"
+	PythonDocstringGoogle  PythonDocstringFormat = "Google"
+	PythonDocstringNumPy   PythonDocstringFormat = "NumPy"
+	PythonDocstringEpytext PythonDocstringFormat = "Epytext"
 )
 
 // AllPythonDocstringFormats lists the supported docstring formats in Settings order.
@@ -81,7 +81,7 @@ var (
 )
 
 // PythonDocstringStubForTrigger generates a docstring stub when the user presses
-// Enter after typing `"""` or `'''` inside a Python function/class or module.
+// Enter after typing `"""` or `”'` inside a Python function/class or module.
 func PythonDocstringStubForTrigger(source string, offset int, opts PythonDocstringOptions) (start, end int, replacement string, caretRel int, ok bool) {
 	if offset < 0 || offset > len(source) {
 		return 0, 0, "", 0, false
@@ -138,16 +138,6 @@ func PythonDocstringStubForDeclaration(source string, offset int, opts PythonDoc
 	prefix := "\n" + indent + quote
 	body, caret := formatDocstringBody(info, opts.AnalyzeDocstrings, indent, quote, opts)
 	return insertAt, prefix + body, len(prefix) + caret, true
-}
-
-// FormatPythonDocstring renders a complete triple-quoted docstring for info and opts.
-func FormatPythonDocstring(info PythonDeclarationInfo, indent, quote string, opts PythonDocstringOptions) (string, int) {
-	if quote == "" {
-		quote = `"""`
-	}
-	prefix := indent + quote
-	body, caret := formatDocstringBody(info, true, indent, quote, opts)
-	return prefix + body, len(prefix) + caret
 }
 
 func formatDocstringBody(info PythonDeclarationInfo, analyze bool, indent, quote string, opts PythonDocstringOptions) (string, int) {

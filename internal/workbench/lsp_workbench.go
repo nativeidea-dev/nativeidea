@@ -881,61 +881,6 @@ func (w *workbench) installManagedLSP(tree *projectTree, spec lsp.ServerSpec, on
 	}()
 }
 
-func (w *workbench) setProjectPrimaryLSP(tree *projectTree, languageID, serverID string) {
-	if tree == nil || languageID == "" || serverID == "" {
-		return
-	}
-	root := tree.root.Path
-	_ = w.lspProjectPreferences.Update(func(old map[string]languageServersProjectPreferences) map[string]languageServersProjectPreferences {
-		next := make(map[string]languageServersProjectPreferences, len(old)+1)
-		maps.Copy(next, old)
-		proj := cloneLSPProjectPreferences(next[root])
-		if proj.PrimaryByLang == nil {
-			proj.PrimaryByLang = make(map[string]string)
-		}
-		proj.PrimaryByLang[languageID] = serverID
-		if cfg, ok := proj.Overrides[serverID]; ok && cfg.Disabled != nil && *cfg.Disabled {
-			f := false
-			cfg.Disabled = &f
-			proj.Overrides[serverID] = cfg
-		}
-		next[root] = normalizeLSPProjectPreferences(proj)
-		return next
-	})
-	tree.lsp.appendLog(serverID, "selected as primary for "+languageID)
-	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
-	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
-}
-
-func (w *workbench) setProjectAuxiliaryLSPEnabled(tree *projectTree, serverID string, enabled bool) {
-	if tree == nil || serverID == "" {
-		return
-	}
-	root := tree.root.Path
-	_ = w.lspProjectPreferences.Update(func(old map[string]languageServersProjectPreferences) map[string]languageServersProjectPreferences {
-		next := make(map[string]languageServersProjectPreferences, len(old)+1)
-		maps.Copy(next, old)
-		proj := cloneLSPProjectPreferences(next[root])
-		if proj.Overrides == nil {
-			proj.Overrides = make(map[string]lsp.ServerConfig)
-		}
-		cfg := proj.Overrides[serverID]
-		disabled := !enabled
-		cfg.Disabled = &disabled
-		proj.Overrides[serverID] = cfg
-		next[root] = normalizeLSPProjectPreferences(proj)
-		return next
-	})
-	if enabled {
-		tree.lsp.appendLog(serverID, "auxiliary server enabled for project")
-	} else {
-		tree.lsp.appendLog(serverID, "auxiliary server disabled for project")
-		tree.lsp.router.RemoveSession(context.Background(), serverID)
-	}
-	tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
-	w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
-}
-
 func (p *projectLSP) invalidateOpenedDocsForServer(serverID string) {
 	if p == nil || serverID == "" {
 		return

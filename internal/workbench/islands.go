@@ -510,10 +510,6 @@ func initials(name string) string {
 	return strings.ToUpper(string(result))
 }
 
-func projectBadge(cx *core.Scope, name string, size core.Points) core.Node {
-	return projectInitials(cx, name, size, tinySize, func() [2]uint32 { return projectColour(name) })
-}
-
 func projectInitials(cx *core.Scope, name string, size, font core.Points, colors func() [2]uint32) core.Node {
 	radius := core.Points(4)
 	if size >= 24 {

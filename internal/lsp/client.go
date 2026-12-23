@@ -588,50 +588,12 @@ func (c *Client) convertWorkspaceEditFromWire(edit *WorkspaceEdit) {
 	}
 }
 
-// DocumentRevision returns the latest tracked revision for uri.
-func (c *Client) DocumentRevision(uri string) (uint64, bool) {
-	uri = c.URI(uri)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	doc, ok := c.docs[uri]
-	return doc.revision, ok
-}
-
-// OpenDocumentsSnapshot returns a copy of currently open documents (used to re-sync after restart).
-func (c *Client) OpenDocumentsSnapshot() []OpenDocument {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]OpenDocument, 0, len(c.docs))
-	for uri, doc := range c.docs {
-		out = append(out, OpenDocument{
-			URI:        uri,
-			LanguageID: doc.languageID,
-			Revision:   doc.revision,
-			Text:       doc.text,
-		})
-	}
-	return out
-}
-
 // OpenDocument describes a tracked document snapshot.
 type OpenDocument struct {
 	URI        string
 	LanguageID string
 	Revision   uint64
 	Text       string
-}
-
-func (c *Client) checkRevision(uri string, expectedRevision uint64) error {
-	if expectedRevision == 0 {
-		return nil
-	}
-	c.mu.Lock()
-	doc, ok := c.docs[uri]
-	c.mu.Unlock()
-	if ok && doc.revision != expectedRevision {
-		return ErrStaleResult
-	}
-	return nil
 }
 
 func (c *Client) docCall(ctx context.Context, uri string, revision uint64, method string, params any, out any) error {
@@ -840,11 +802,11 @@ func (c *Client) PrepareRename(ctx context.Context, uri string, revision uint64,
 		return nil, err
 	}
 	var obj struct {
-		Range           *Range `json:"range,omitempty"`
-		Placeholder     string `json:"placeholder,omitempty"`
+		Range           *Range    `json:"range,omitempty"`
+		Placeholder     string    `json:"placeholder,omitempty"`
 		Start           *Position `json:"start,omitempty"`
 		End             *Position `json:"end,omitempty"`
-		DefaultBehavior bool   `json:"defaultBehavior,omitempty"`
+		DefaultBehavior bool      `json:"defaultBehavior,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err

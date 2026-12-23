@@ -159,8 +159,10 @@ func (w *workbench) svnLocalChangesView(cx *core.Scope, tree *projectTree, s *pr
 					PlaceholderFunc: tr.SvnCommitMessagePlaceholder, Value: s.commitMessage.Get, OnChange: s.commitMessage.Set},
 				core.View{Style: row.Merge(core.Style{JustifyContent: core.JustifyEnd}), Children: []core.Node{
 					ui.Button{TestID: "svn.commit-btn", TextFunc: tr.SvnCommit, Variant: ui.ButtonPrimary,
-						Disabled: func() bool { return !canWrite() || strings.TrimSpace(s.commitMessage.Get()) == "" || len(svnCheckedPaths(s)) == 0 },
-						OnPress:  doCommit},
+						Disabled: func() bool {
+							return !canWrite() || strings.TrimSpace(s.commitMessage.Get()) == "" || len(svnCheckedPaths(s)) == 0
+						},
+						OnPress: doCommit},
 				}},
 			}},
 	}}
@@ -177,16 +179,18 @@ func (w *workbench) svnLocalChangesView(cx *core.Scope, tree *projectTree, s *pr
 				}, MaxLines: 1, Style: fill.Merge(core.Style{FontSize: labelSize, FontWeight: ui.Semibold})},
 				settingsCheckbox(cx, "svn.prop-diff-toggle", tr.SvnPropertiesDiff, s.propDiffMode.Get, s.propDiffMode.Set),
 			}},
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			body := s.diffText.Get()
-			if !strings.Contains(body, "\n@@ ") {
-				return core.Scroll{TestID: "svn.diff-view", Style: fill.Merge(core.Style{Padding: core.All(8)}), Children: []core.Node{
-					core.Text{Content: body, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
-				}}
-			}
-			return diff.View{TestID: "svn.diff-view", Patch: s.diffText.Get, Unified: true, Selectable: true, SoftWrap: true,
-				StylesFunc: w.gitDiffStyles(cx), FontFamily: codeFont, FontSize: labelSize, Style: fill}
-		}),
+		func() core.Node {
+			isUnifiedDiff := core.NewMemo(cx, func() bool { return strings.Contains(s.diffText.Get(), "\n@@ ") })
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				if !isUnifiedDiff.Get() {
+					return core.Scroll{TestID: "svn.diff-view", Style: fill.Merge(core.Style{Padding: core.All(8)}), Children: []core.Node{
+						core.Text{ContentFunc: s.diffText.Get, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
+					}}
+				}
+				return diff.View{TestID: "svn.diff-view", Patch: s.diffText.Get, UnifiedFunc: func() bool { return true }, Selectable: true, SoftWrap: true,
+					StylesFunc: w.gitDiffStyles(cx), FontFamily: codeFont, FontSize: labelSize, Style: fill}
+			})
+		}(),
 	}}
 
 	return base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(),
@@ -322,7 +326,7 @@ func (w *workbench) svnLogView(cx *core.Scope, tree *projectTree, s *projectSVN)
 							core.Text{Content: "r" + entry.Revision + " · " + entry.Author + " · " + entry.Date, Style: core.Style{FontWeight: ui.Semibold}},
 							core.Text{Content: entry.Message},
 							core.View{Style: core.Style{Gap: 2}, Children: pathNodes},
-							core.Text{Content: s.logDiffText.Get(), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
+							core.Text{ContentFunc: s.logDiffText.Get, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
 						}}
 					}),
 				}},
@@ -514,8 +518,8 @@ func (w *workbench) svnRepoBrowserView(cx *core.Scope, tree *projectTree, s *pro
 						ic = icons.Folder
 					}
 					rows = append(rows, base.Button{
-						Label: entry.Name,
-						Style: row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), CornerRadius: 4}),
+						Label:     entry.Name,
+						Style:     row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), CornerRadius: 4}),
 						StyleFunc: func() core.Style { return hoverStyle(cx) },
 						OnPress: func(core.PressEvent) {
 							if entry.Kind == "dir" {

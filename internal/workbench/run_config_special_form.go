@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,56 +88,6 @@ func (w *workbench) unsupportedDebugRunConfigForm(cx *core.Scope, tree *projectT
 	return w.specialRunConfigForm(cx, tree, current, change, config,
 		core.Text{TestID: "run-config.adapter.note", ContentFunc: locales.For(cx).RunConfigDebugTypeUnavailable,
 			Style: core.Style{MaxWidth: core.Pct(100)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
-}
-
-func (w *workbench) goRemoteRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(value string) { change(func(config *goRunConfig) { set(config, value) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				style := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				style.FontFamily = codeFont
-				return style
-			}}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	host := input("run-config.remote.host", tr.RunConfigRemoteHost, nil,
-		func(config goRunConfig) string { return config.RemoteHost }, func(config *goRunConfig, value string) { config.RemoteHost = value })
-	host.Invalid = func() bool { return strings.TrimSpace(current().RemoteHost) == "" }
-	port := input("run-config.remote.port", tr.RunConfigRemotePort, nil,
-		func(config goRunConfig) string { return config.RemotePort }, func(config *goRunConfig, value string) { config.RemotePort = value })
-	port.Invalid = func() bool { return !validDebugPort(current().RemotePort) }
-	localRoot := input("run-config.remote.localRoot", tr.RunConfigLocalRoot, tr.SettingsTerminalProjectRoot,
-		func(config goRunConfig) string { return config.LocalRoot }, func(config *goRunConfig, value string) { config.LocalRoot = value })
-	localRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().LocalRoot)
-		return value != "" && !filepath.IsLocal(value)
-	}
-	remoteRoot := input("run-config.remote.remoteRoot", tr.RunConfigRemoteRoot, nil,
-		func(config goRunConfig) string { return config.RemoteRoot }, func(config *goRunConfig, value string) { config.RemoteRoot = value })
-	remoteRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().RemoteRoot)
-		return value != "" && !filepath.IsAbs(value)
-	}
-	content := core.View{TestID: "run-config.remote.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		core.Text{TestID: "run-config.remote.hint", ContentFunc: tr.RunConfigGoRemoteHint, Style: core.Style{FontFamily: codeFont, FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			field(tr.RunConfigRemoteHost, host), field(tr.RunConfigRemotePort, port),
-		}},
-		field(tr.RunConfigLocalRoot, localRoot),
-		field(tr.RunConfigRemoteRoot, remoteRoot),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
 }
 
 func validDebugPort(value string) bool {

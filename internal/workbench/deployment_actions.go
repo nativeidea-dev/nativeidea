@@ -970,8 +970,3 @@ func (w *workbench) deploymentSyncDialogContent(cx *core.Scope) core.Node {
 	}
 	return dialog
 }
-
-func (w *workbench) deploymentSyncKindMenuItems(tree *projectTree, paths []string) []desktop.MenuItem {
-	settings := w.effectiveDeploymentSettings(tree.root.Path)
-	return w.deploymentServerMenu(locales.For(w.cx), tree, settings, paths, deploymentSyncKind)
-}

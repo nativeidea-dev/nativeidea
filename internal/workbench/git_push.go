@@ -1152,29 +1152,42 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 							return core.Style{BorderColor: role(cx, "border")()}
 						},
 						Children: []core.Node{
-							core.Dynamic(func(cx *core.Scope) core.Node {
-								if diffLoading.Get() {
-									return core.View{Style: fill.Merge(center), Children: []core.Node{ui.Spinner{Size: 14, Label: tr.Loading()}}}
-								}
-								if msg := diffErr.Get(); msg != "" {
-									return core.Text{Content: msg, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "danger"))}
-								}
-								patch := diffPatch.Get()
-								if patch == "" {
-									return core.Text{Content: tr.GitStagingNoDiff(), Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-								}
-								return diff.View{
-									TestID:     "git-push.diff-view",
-									Patch:      func() string { return patch },
-									Unified:    true,
-									Selectable: true,
-									SoftWrap:   true,
-									StylesFunc: w.gitDiffStyles(cx),
-									FontFamily: codeFont,
-									FontSize:   labelSize,
-									Style:      fill,
-								}
-							}),
+							func() core.Node {
+								diffMode := core.NewMemo(cx, func() string {
+									if diffLoading.Get() {
+										return "loading"
+									}
+									if diffErr.Get() != "" {
+										return "error"
+									}
+									if diffPatch.Get() == "" {
+										return "empty"
+									}
+									return "diff"
+								})
+								return core.Dynamic(func(cx *core.Scope) core.Node {
+									switch diffMode.Get() {
+									case "loading":
+										return core.View{Style: fill.Merge(center), Children: []core.Node{ui.Spinner{Size: 14, LabelFunc: tr.Loading}}}
+									case "error":
+										return core.Text{ContentFunc: diffErr.Get, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+									case "empty":
+										return core.Text{ContentFunc: tr.GitStagingNoDiff, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+									default:
+										return diff.View{
+											TestID:      "git-push.diff-view",
+											Patch:       diffPatch.Get,
+											UnifiedFunc: func() bool { return true },
+											Selectable:  true,
+											SoftWrap:    true,
+											StylesFunc:  w.gitDiffStyles(cx),
+											FontFamily:  codeFont,
+											FontSize:    labelSize,
+											Style:       fill,
+										}
+									}
+								})
+							}(),
 						},
 					},
 				}}

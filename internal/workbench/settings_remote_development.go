@@ -160,15 +160,6 @@ func (w *workbench) remoteDevelopmentSettingsView(cx *core.Scope, d *settingsDia
 	return settingsPage(cx, remoteDevelopmentSettingsPage, []func() string{tr.ToolsMenu, tr.SettingsRemoteDevelopment}, fields...)
 }
 
-func indexOfString(values []string, value string) int {
-	for index, candidate := range values {
-		if candidate == value {
-			return index
-		}
-	}
-	return -1
-}
-
 type remoteDurationUnit struct {
 	name  string
 	scale int
@@ -230,7 +221,9 @@ func remoteIdleTimeoutView(w *workbench, cx *core.Scope, d *settingsDialog, remo
 		selected: unitIndex.Get,
 		choose:   func(index int) { unitIndex.Set(index); draft.Set("") },
 	})
-	custom := core.Show{When: func() bool { return !disabled() && customSelected.Get() && d.remoteDevelopment.Get().IdleTimeoutMinutes != 0 }, Then: func(cx *core.Scope) core.Node {
+	custom := core.Show{When: func() bool {
+		return !disabled() && customSelected.Get() && d.remoteDevelopment.Get().IdleTimeoutMinutes != 0
+	}, Then: func(cx *core.Scope) core.Node {
 		return labeledField(160, tr.SettingsRemoteCustomDuration, core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{amount, unit}})
 	}}
 	idleHint := func() string {

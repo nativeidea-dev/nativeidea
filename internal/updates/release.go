@@ -39,8 +39,6 @@ const (
 )
 
 var (
-	// ErrNoMatchingRelease reports that no release matched the channel and platform.
-	ErrNoMatchingRelease = errors.New("no matching release found")
 	// ErrNoPlatformAsset reports that a release has no asset matching OS/arch.
 	ErrNoPlatformAsset = errors.New("no matching asset for current platform")
 )
@@ -161,19 +159,6 @@ func CompareSemver(a, b Semver) int {
 		}
 	}
 	return cmpInt(len(ap), len(bp))
-}
-
-// CompareVersion parses and compares two version strings.
-func CompareVersion(a, b string) (int, error) {
-	va, err := ParseVersion(a)
-	if err != nil {
-		return 0, err
-	}
-	vb, err := ParseVersion(b)
-	if err != nil {
-		return 0, err
-	}
-	return CompareSemver(va, vb), nil
 }
 
 func cmpInt(a, b int) int {

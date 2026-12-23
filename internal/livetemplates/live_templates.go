@@ -417,10 +417,6 @@ func hasUnstrippableLine(lines []string, prefix string) bool {
 	return false
 }
 
-func ApplicableFor(template Template, language string) bool {
-	return template.Enabled && (slices.Contains(template.Contexts, "any") || slices.Contains(template.Contexts, language))
-}
-
 func commentStart(language string) string {
 	switch language {
 	case "python", "shell", "shellscript", "ruby", "yaml", "toml", "makefile", "dockerfile":

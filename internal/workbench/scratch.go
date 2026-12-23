@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -128,10 +128,6 @@ func (w *workbench) scratchDirectory() string {
 
 func scratchFilePath(dir, path string) bool {
 	return dir != "" && filepath.IsAbs(path) && filepath.Clean(path) == path && filepath.Dir(path) == dir && filepath.Base(path) != "."
-}
-
-func openWorkbenchDocument(root *workspace.Folder, scratches, path string, options ...workspace.EncodingOptions) (*workspace.Document, error) {
-	return openWorkbenchDocumentAs(root, scratches, path, false, options...)
 }
 
 func openWorkbenchDocumentAs(root *workspace.Folder, scratches, path string, asText bool, options ...workspace.EncodingOptions) (*workspace.Document, error) {

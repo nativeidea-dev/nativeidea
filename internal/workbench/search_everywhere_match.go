@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"cmp"
 	"context"
 	"io/fs"
 	"os"
@@ -982,29 +981,4 @@ func seReadAbsFileForIndex(absPath string) (string, bool) {
 		return "", false
 	}
 	return string(raw), true
-}
-
-func seSortScored[T any](items []struct {
-	item  T
-	score int
-	name  string
-}) []T {
-	slices.SortStableFunc(items, func(a, b struct {
-		item  T
-		score int
-		name  string
-	}) int {
-		if a.score != b.score {
-			return cmp.Compare(b.score, a.score)
-		}
-		if len(a.name) != len(b.name) {
-			return cmp.Compare(len(a.name), len(b.name))
-		}
-		return strings.Compare(a.name, b.name)
-	})
-	out := make([]T, len(items))
-	for i, s := range items {
-		out[i] = s.item
-	}
-	return out
 }

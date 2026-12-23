@@ -1,15 +1,10 @@
 package workspace
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"encoding/xml"
-	"fmt"
 	"io/fs"
-	"os/exec"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -171,8 +166,8 @@ func ParseDotnetVulnerableJSON(data []byte) (DotnetVulnerabilityReport, error) {
 		Projects []struct {
 			Path       string `json:"path"`
 			Frameworks []struct {
-				Framework          string `json:"framework"`
-				TopLevelPackages   []struct {
+				Framework        string `json:"framework"`
+				TopLevelPackages []struct {
 					ID              string `json:"id"`
 					ResolvedVersion string `json:"resolvedVersion"`
 					Vulnerabilities []struct {
@@ -271,51 +266,6 @@ func ParseDotnetVulnerableText(text string) DotnetVulnerabilityReport {
 		}
 	}
 	return report
-}
-
-// RunDotnetVulnerabilityAudit executes `dotnet list package --vulnerable --include-transitive --format json`
-// in a trusted project folder.
-func (f *Folder) RunDotnetVulnerabilityAudit(ctx context.Context, settings DotnetSettings, target string) (DotnetVulnerabilityReport, error) {
-	if err := f.RequireTrust(); err != nil {
-		return DotnetVulnerabilityReport{}, err
-	}
-	dir, err := f.taskDirectory(".")
-	if err != nil {
-		return DotnetVulnerabilityReport{}, err
-	}
-	cli, err := resolveDotnetCLI(dir, settings.CLIPath)
-	if err != nil {
-		return DotnetVulnerabilityReport{}, err
-	}
-	args := []string{"list"}
-	if t := strings.TrimSpace(target); t != "" {
-		cleaned := filepath.Clean(filepath.FromSlash(t))
-		if !filepath.IsLocal(cleaned) {
-			return DotnetVulnerabilityReport{}, fs.ErrInvalid
-		}
-		args = append(args, filepath.ToSlash(cleaned))
-	}
-	args = append(args, "package", "--vulnerable", "--include-transitive", "--format", "json")
-	cmd := exec.CommandContext(ctx, cli, args...)
-	cmd.Dir = dir
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	runErr := cmd.Run()
-	if stdout.Len() > 0 {
-		if report, parseErr := ParseDotnetVulnerableJSON(stdout.Bytes()); parseErr == nil {
-			return report, nil
-		}
-		return ParseDotnetVulnerableText(stdout.String()), nil
-	}
-	if runErr != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return DotnetVulnerabilityReport{}, fmt.Errorf("%w: %s", runErr, msg)
-		}
-		return DotnetVulnerabilityReport{}, runErr
-	}
-	return DotnetVulnerabilityReport{}, nil
 }
 
 // WriteDotnetGlobalJSON writes or updates global.json at the project root to pin the .NET SDK version.

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base/editor"
-	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -244,99 +243,6 @@ func jsContextRunConfigForTab(tab *buffer) (goRunConfig, bool) {
 }
 
 // --- Node.js & JS Test Run Configuration Forms ---
-
-func (w *workbench) nodeRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{
-			TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(v string) { change(func(c *goRunConfig) { set(c, v) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				s := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				s.FontFamily = codeFont
-				return s
-			},
-		}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	script := input("run-config.node.script", tr.RunConfigNodeScript, tr.RunConfigNodeScriptPlaceholder,
-		func(c goRunConfig) string { return c.JSTestTarget }, func(c *goRunConfig, v string) { c.JSTestTarget = v })
-	args := input("run-config.node.args", tr.RunProgramArguments, nil,
-		func(c goRunConfig) string { return c.ArgumentsText }, func(c *goRunConfig, v string) { c.ArgumentsText = v })
-	dir := input("run-config.node.dir", tr.WorkingDirectory, tr.SettingsTerminalProjectRoot,
-		func(c goRunConfig) string { return c.WorkingDirectory }, func(c *goRunConfig, v string) { c.WorkingDirectory = v })
-	env := input("run-config.node.env", tr.RunEnvironment, nil,
-		func(c goRunConfig) string { return c.GenericEnvironment }, func(c *goRunConfig, v string) { c.GenericEnvironment = v })
-
-	content := core.View{TestID: "run-config.node.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		field(tr.RunConfigNodeScript, script),
-		field(tr.RunProgramArguments, args),
-		field(tr.WorkingDirectory, dir),
-		field(tr.RunEnvironment, env),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
-}
-
-func (w *workbench) jsTestConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{
-			TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(v string) { change(func(c *goRunConfig) { set(c, v) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				s := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				s.FontFamily = codeFont
-				return s
-			},
-		}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	target := input("run-config.js-test.target", tr.RunConfigJSTestTarget, tr.RunConfigJSTestTargetPlaceholder,
-		func(c goRunConfig) string { return c.JSTestTarget }, func(c *goRunConfig, v string) { c.JSTestTarget = v })
-	pattern := input("run-config.js-test.pattern", tr.RunConfigJSTestPattern, tr.RunConfigJSTestPatternPlaceholder,
-		func(c goRunConfig) string { return c.JSTestPattern }, func(c *goRunConfig, v string) { c.JSTestPattern = v })
-	args := input("run-config.js-test.args", tr.RunProgramArguments, nil,
-		func(c goRunConfig) string { return c.ArgumentsText }, func(c *goRunConfig, v string) { c.ArgumentsText = v })
-	dir := input("run-config.js-test.dir", tr.WorkingDirectory, tr.SettingsTerminalProjectRoot,
-		func(c goRunConfig) string { return c.WorkingDirectory }, func(c *goRunConfig, v string) { c.WorkingDirectory = v })
-	env := input("run-config.js-test.env", tr.RunEnvironment, nil,
-		func(c goRunConfig) string { return c.GenericEnvironment }, func(c *goRunConfig, v string) { c.GenericEnvironment = v })
-
-	watchCheck := core.Show{
-		When: func() bool { return isJSWatchableTestConfig(current()) },
-		Then: func(cx *core.Scope) core.Node {
-			return welcomeCheckbox(cx, "run-config.js-test.watch", tr.RunConfigJSTestWatchMode,
-				func() bool { return current().WatchMode },
-				func(v bool) { change(func(c *goRunConfig) { c.WatchMode = v }) })
-		},
-	}
-
-	content := core.View{TestID: "run-config.js-test.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		field(tr.RunConfigJSTestTarget, target),
-		field(tr.RunConfigJSTestPattern, pattern),
-		watchCheck,
-		field(tr.RunProgramArguments, args),
-		field(tr.WorkingDirectory, dir),
-		field(tr.RunEnvironment, env),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
-}
 
 // --- Non-blocking package.json / Lockfile Dependency Change Notification ---
 

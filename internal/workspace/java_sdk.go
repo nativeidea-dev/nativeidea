@@ -71,14 +71,6 @@ type JavaSDKDiscoveryOptions struct {
 	UseExplicitOnly  bool
 }
 
-// JavaLanguageServerHook holds the resolved JDK and workspace metadata that a
-// future Java language-server (jdtls) adapter can consume once internal/lsp lands.
-type JavaLanguageServerHook struct {
-	JDK         JavaSDK
-	ProjectRoot string
-	BuildSystem string
-}
-
 func defaultPlatformJVMsDirs(goos, userHome string, getenv func(string) string) []string {
 	var dirs []string
 	add := func(dir string) {
@@ -406,12 +398,6 @@ func ValidateJavaSDK(home string) (JavaSDK, error) {
 		JavaExecutable:  javaBin,
 		JavacExecutable: javacBin,
 	}, nil
-}
-
-// ResolveEffectiveJavaHome returns the best JAVA_HOME directory for spawning Java/Maven/Gradle tools
-// without overriding explicit user Run Configuration environment entries.
-func ResolveEffectiveJavaHome(preferred string, configured, base []string) string {
-	return resolveEffectiveJavaHomeWithEnv(preferred, configured, base, LoginShellEnv())
 }
 
 func resolveEffectiveJavaHomeWithEnv(preferred string, configured, base []string, loginEnv map[string]string) string {
@@ -743,19 +729,6 @@ func DetectJavaMajorVersion(javaBin string) int {
 		javaMajorCacheMu.Unlock()
 	}
 	return major
-}
-
-// ResolveProjectJDK returns the validated JDK from configuredHome if provided,
-// or the highest-version discovered JDK when configuredHome is empty.
-func ResolveProjectJDK(configuredHome string, opts JavaSDKDiscoveryOptions) (JavaSDK, error) {
-	if strings.TrimSpace(configuredHome) != "" {
-		return ValidateJavaSDK(configuredHome)
-	}
-	sdks := DiscoverJavaSDKs(opts)
-	if len(sdks) == 0 {
-		return JavaSDK{}, errors.New("no valid Java SDK found")
-	}
-	return sdks[0], nil
 }
 
 // ResolveProjectJDKForTarget resolves the best JDK for a project targeting targetMajor:

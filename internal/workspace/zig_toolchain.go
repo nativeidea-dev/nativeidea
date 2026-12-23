@@ -145,17 +145,6 @@ func (f *Folder) DetectZigToolchain(ctx context.Context, settings ZigSettings) (
 	return detectZigToolchain(ctx, dir, settings)
 }
 
-// DetectZigToolchainGlobal probes global Zig/ZLS settings when no project is open.
-func DetectZigToolchainGlobal(ctx context.Context, settings ZigSettings) (ZigToolchainInfo, error) {
-	settings = NormalizeZigSettings(settings)
-	for _, path := range []string{settings.ExecutablePath, settings.ZLS.ExecutablePath, settings.ZLS.ZigLibPath} {
-		if path != "" && !filepath.IsAbs(expandUserHome(path)) && filepath.Base(path) != path {
-			return ZigToolchainInfo{}, fs.ErrInvalid
-		}
-	}
-	return detectZigToolchain(ctx, "", settings)
-}
-
 func detectZigToolchain(ctx context.Context, projectDir string, settings ZigSettings) (ZigToolchainInfo, error) {
 	settings = NormalizeZigSettings(settings)
 	var info ZigToolchainInfo
@@ -252,21 +241,4 @@ func zigStandardBinDirs() []string {
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, "zig"))
 	}
 	return dirs
-}
-
-// ZLSConfiguration produces ZLS configuration options from ZigSettings.
-func ZLSConfiguration(settings ZigSettings) map[string]any {
-	settings = NormalizeZigSettings(settings)
-	cfg := map[string]any{
-		"enable_build_on_save": settings.ZLS.BuildOnSave,
-		"semantic_tokens":      string(settings.ZLS.SemanticTokens),
-		"enable_inlay_hints":   settings.ZLS.InlayHints,
-	}
-	if settings.ExecutablePath != "" {
-		cfg["zig_exe_path"] = settings.ExecutablePath
-	}
-	if settings.ZLS.ZigLibPath != "" {
-		cfg["zig_lib_path"] = settings.ZLS.ZigLibPath
-	}
-	return cfg
 }

@@ -3190,39 +3190,6 @@ func pluginTrustLabel(tr locales.Messages, tier plugins.TrustTier) string {
 	}
 }
 
-func pluginSourceBadge(cx *core.Scope, tr locales.Messages, source plugins.PluginSource) core.Node {
-	return pluginBadgeChip(cx, "", pluginSourceLabel(tr, source), "")
-}
-
-func pluginSourceLabel(tr locales.Messages, source plugins.PluginSource) string {
-	switch source {
-	case plugins.SourceMarketplace:
-		return tr.PluginSourceMarketplace()
-	case plugins.SourceLinked:
-		return tr.PluginSourceLinked()
-	case plugins.SourceProject:
-		return tr.PluginSourceProject()
-	default:
-		return tr.PluginSourceLocal()
-	}
-}
-
-func pluginLifecycleLabel(tr locales.Messages, ps plugins.PluginStatus) string {
-	if ps.State.RevokedReason != "" {
-		return tr.PluginStateRevoked()
-	}
-	if ps.State.PendingAction != "" {
-		return tr.PluginStatePendingRestart()
-	}
-	if !ps.State.Enabled {
-		return tr.PluginStateDisabled()
-	}
-	if ps.Active {
-		return tr.PluginStateActive()
-	}
-	return tr.PluginStateLazy()
-}
-
 // appendPluginSettingsSections adds plugin-contributed settings pages under
 // the Plugins section in the Settings tree without changing settingsSections'
 // signature.

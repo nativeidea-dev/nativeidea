@@ -306,13 +306,6 @@ func WriteJavaArgFile(classpath string) (string, error) {
 	return name, nil
 }
 
-// FormatJavaClasspathManifest builds a JAR Specification-compliant META-INF/MANIFEST.MF
-// whose Class-Path header encodes every classpath entry as a file: URI folded so each
-// line including \r\n is strictly <= 72 UTF-8 bytes.
-func FormatJavaClasspathManifest(classpath string) string {
-	return FormatJavaClasspathManifestForDir("", classpath)
-}
-
 // FormatJavaClasspathManifestForDir absolutizes relative classpath entries against workingDir
 // (or the current working directory if workingDir is empty) before encoding them as file: URIs
 // in META-INF/MANIFEST.MF.
@@ -477,12 +470,6 @@ func classpathEntryToFileURI(entry string) string {
 	return "file://" + encoded
 }
 
-// WriteJavaClasspathJar creates a temporary classpath-only JAR containing META-INF/MANIFEST.MF
-// for launching JDK <= 8 applications with long classpaths or on Windows without @argfile.
-func WriteJavaClasspathJar(classpath string) (string, error) {
-	return WriteJavaClasspathJarInDir("", classpath)
-}
-
 // WriteJavaClasspathJarInDir creates a temporary classpath-only JAR whose manifest Class-Path
 // entries are absolutized relative to workingDir before being converted to file: URIs.
 func WriteJavaClasspathJarInDir(workingDir, classpath string) (string, error) {
@@ -515,15 +502,6 @@ func WriteJavaClasspathJarInDir(workingDir, classpath string) (string, error) {
 		return "", err
 	}
 	return name, nil
-}
-
-// PrepareJavaClasspathArgs selects the optimal, JDK-version-compatible way to pass classpath to java:
-//   - JDK >= 9: uses @argfile on Windows or when len(classpath) > 4096; otherwise direct -cp.
-//   - JDK <= 8 (or unknown): NEVER uses @argfile (unsupported before JEP 293). Uses direct -cp on
-//     Unix when len(classpath) < 128 KB, or a temporary Classpath-only Manifest JAR on Windows or
-//     when len(classpath) >= 128 KB.
-func PrepareJavaClasspathArgs(javaBin, classpath string) (args []string, cleanup func(), err error) {
-	return PrepareJavaClasspathArgsInDir(javaBin, "", classpath)
 }
 
 // PrepareJavaClasspathArgsInDir behaves like PrepareJavaClasspathArgs and resolves any relative
@@ -725,27 +703,6 @@ func mavenClasspathCacheFresh(projectRoot string, mCtx MavenModuleContext, cpFil
 		}
 	}
 	return true
-}
-
-// ReadCachedMavenClasspath reads the cached runtime classpath file for a Maven module if present.
-func (f *Folder) ReadCachedMavenClasspath(moduleDir string, includeTests bool) []string {
-	mCtx, err := f.ResolveMavenModuleContext(moduleDir, "")
-	if err != nil {
-		return nil
-	}
-	relFile := mavenRuntimeClasspathRelFile
-	if includeTests {
-		relFile = mavenTestClasspathRelFile
-	}
-	owningAbs := f.Path
-	if mCtx.OwningModuleDir != "" && mCtx.OwningModuleDir != "." {
-		owningAbs = filepath.Join(f.Path, filepath.FromSlash(mCtx.OwningModuleDir))
-	}
-	data, err := os.ReadFile(filepath.Join(owningAbs, filepath.FromSlash(relFile)))
-	if err != nil {
-		return AssembleMavenRuntimeClasspath(f.Path, mCtx, includeTests, "", nil)
-	}
-	return AssembleMavenRuntimeClasspath(f.Path, mCtx, includeTests, string(data), nil)
 }
 
 // PrepareMavenJavaClasspath compiles the owning Maven module (and upstream sibling modules)

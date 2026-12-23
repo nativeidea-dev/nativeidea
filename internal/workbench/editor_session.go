@@ -104,10 +104,6 @@ func (w *workbench) storeProjectSession(tree *projectTree, layout *editorLayout,
 	w.storeSetting(w.sessions.Set(next))
 }
 
-func (w *workbench) snapshotLayout(l *editorLayout) *savedEditorLayout {
-	return w.snapshotLayoutFor(l, w.group.Get())
-}
-
 func (w *workbench) snapshotLayoutFor(l *editorLayout, focused *editorGroup) *savedEditorLayout {
 	if l.group == nil {
 		first, second := w.snapshotLayoutFor(l.first, focused), w.snapshotLayoutFor(l.second, focused)

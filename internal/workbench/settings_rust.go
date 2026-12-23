@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"maps"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -279,27 +278,4 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 				StyleFunc:     func() core.Style { return settingsFieldStyle(cx) },
 			}, nil),
 	)
-}
-
-func formatRustProbeSummary(info workspace.RustToolchainInfo) string {
-	var parts []string
-	if info.RustcVersion != "" {
-		parts = append(parts, info.RustcVersion)
-	}
-	if info.CargoVersion != "" {
-		parts = append(parts, info.CargoVersion)
-	}
-	if info.ActiveToolchain != "" {
-		parts = append(parts, "toolchain: "+info.ActiveToolchain)
-	}
-	if info.StdlibPath != "" {
-		parts = append(parts, "stdlib: "+info.StdlibPath)
-	}
-	if info.AnalyzerVersion != "" {
-		parts = append(parts, info.AnalyzerVersion)
-	}
-	if len(info.Warnings) > 0 {
-		parts = append(parts, "warnings: "+strings.Join(info.Warnings, "; "))
-	}
-	return strings.Join(parts, " · ")
 }

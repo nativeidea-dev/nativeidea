@@ -771,63 +771,64 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 			sideHeaders,
 			notice(cx, d.id+".message", message),
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				body := patch.Get()
-				var lfsBanner core.Node
-				if ptr, ok := workspace.ParseGitLFSPointerFromDiff(body); ok {
-					lfsBanner = w.gitLFSPointerBanner(cx, d.tree, "git-diff.lfs-banner", currentItem().path, ptr)
+				if ptr, ok := workspace.ParseGitLFSPointerFromDiff(patch.Get()); ok {
+					return w.gitLFSPointerBanner(cx, d.tree, "git-diff.lfs-banner", currentItem().path, ptr)
 				}
-				if !strings.Contains(body, "\n@@ ") {
-					return core.View{Style: fill, Children: []core.Node{
-						lfsBanner,
-						core.Scroll{TestID: d.id, Style: fill, Children: []core.Node{
-							core.Text{Content: body, Style: core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}},
-						}},
-					}}
-				}
-				inlineMode := basediff.InlineWordAlt
-				if !highlightWords.Get() {
-					inlineMode = basediff.InlineNone
-				}
-				var customHL func(string) basediff.Highlighter
-				if !syntaxHighlight.Get() {
-					customHL = func(string) basediff.Highlighter {
-						return diffPlainHighlighter{}
+				return core.Group{}
+			}),
+			func() core.Node {
+				hasHunks := core.NewMemo(cx, func() bool { return strings.Contains(patch.Get(), "\n@@ ") })
+				return core.Dynamic(func(cx *core.Scope) core.Node {
+					if !hasHunks.Get() {
+						return core.Scroll{TestID: d.id, Style: fill, Children: []core.Node{
+							core.Text{ContentFunc: patch.Get, Style: core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}},
+						}}
 					}
-				}
-				view := diff.View{
-					TestID:          d.id,
-					Ref:             diffRef,
-					Patch:           patch.Get,
-					Unified:         unified.Get(),
-					Inline:          inlineMode,
-					Highlighter:     customHL,
-					ExpandAll:       !collapseUnchanged.Get(),
-					Selectable:      true,
-					SoftWrap:        softWrap.Get(),
-					StylesFunc:      w.gitDiffStyles(cx),
-					FontFamily:      codeFont,
-					FontSize:        bodySize,
-					SeparatorHeight: 22,
-					Style:           fill,
-				}
-				if canRevert() {
-					view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
-						btn := iconButton(cx, "git-file-diff.hunk-revert."+strconv.Itoa(sep.Gap), tr.GitDiffRevertHunk, icons.Undo, 20, func() {
-							requestRevertHunk(sep.Gap)
-						})
-						btn.Disabled = func() bool { return !canRevert() }
-						return core.View{
-							Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
-							Children: []core.Node{
-								core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}),
-									StyleFunc: ui.Colored(role(cx, "textMuted"))},
-								btn,
-							},
+					inlineMode := basediff.InlineWordAlt
+					if !highlightWords.Get() {
+						inlineMode = basediff.InlineNone
+					}
+					var customHL func(string) basediff.Highlighter
+					if !syntaxHighlight.Get() {
+						customHL = func(string) basediff.Highlighter {
+							return diffPlainHighlighter{}
 						}
 					}
-				}
-				return core.View{Style: fill, Children: []core.Node{lfsBanner, view}}
-			}),
+					view := diff.View{
+						TestID:          d.id,
+						Ref:             diffRef,
+						Patch:           patch.Get,
+						UnifiedFunc:     unified.Get,
+						Inline:          inlineMode,
+						Highlighter:     customHL,
+						ExpandAll:       !collapseUnchanged.Get(),
+						Selectable:      true,
+						SoftWrap:        softWrap.Get(),
+						StylesFunc:      w.gitDiffStyles(cx),
+						FontFamily:      codeFont,
+						FontSize:        bodySize,
+						SeparatorHeight: 22,
+						Style:           fill,
+					}
+					if canRevert() {
+						view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
+							btn := iconButton(cx, "git-file-diff.hunk-revert."+strconv.Itoa(sep.Gap), tr.GitDiffRevertHunk, icons.Undo, 20, func() {
+								requestRevertHunk(sep.Gap)
+							})
+							btn.Disabled = func() bool { return !canRevert() }
+							return core.View{
+								Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
+								Children: []core.Node{
+									core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}),
+										StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									btn,
+								},
+							}
+						}
+					}
+					return view
+				})
+			}(),
 		}}
 }
 

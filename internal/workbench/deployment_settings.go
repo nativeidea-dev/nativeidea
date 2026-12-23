@@ -105,8 +105,6 @@ type deploymentListItem struct {
 	group              bool
 }
 
-func deploymentID(kind string, index int) string { return kind + "-" + strconv.Itoa(index+1) }
-
 func nextDeploymentID(settings workspace.DeploymentSettings, kind string) string {
 	for index := 1; ; index++ {
 		id := kind + "-" + strconv.Itoa(index)
@@ -115,19 +113,6 @@ func nextDeploymentID(settings workspace.DeploymentSettings, kind string) string
 		if !used {
 			return id
 		}
-	}
-}
-
-func deploymentTypeLabel(tr locales.Messages, kind workspace.DeploymentType) func() string {
-	switch kind {
-	case workspace.DeploymentFTP:
-		return tr.SettingsDeploymentFTP
-	case workspace.DeploymentFTPS:
-		return tr.SettingsDeploymentFTPS
-	case workspace.DeploymentLocal:
-		return tr.SettingsDeploymentLocal
-	default:
-		return tr.SettingsDeploymentSFTP
 	}
 }
 

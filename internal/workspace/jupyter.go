@@ -585,40 +585,6 @@ func (c *JupyterClient) StartKernel(ctx context.Context, kernelName string) (Jup
 	return info, nil
 }
 
-// InterruptKernel interrupts a running kernel via POST /api/kernels/{id}/interrupt.
-func (c *JupyterClient) InterruptKernel(ctx context.Context, kernelID string) error {
-	req, err := c.newRequest(ctx, http.MethodPost, "/api/kernels/"+url.PathEscape(kernelID)+"/interrupt", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("interrupt kernel failed: HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
-
-// RestartKernel restarts a kernel via POST /api/kernels/{id}/restart.
-func (c *JupyterClient) RestartKernel(ctx context.Context, kernelID string) error {
-	req, err := c.newRequest(ctx, http.MethodPost, "/api/kernels/"+url.PathEscape(kernelID)+"/restart", nil)
-	if err != nil {
-		return err
-	}
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("restart kernel failed: HTTP %d", resp.StatusCode)
-	}
-	return nil
-}
-
 // BuildExecuteRequest constructs a Jupyter wire protocol execute_request message.
 func (c *JupyterClient) BuildExecuteRequest(code string, silent bool) JupyterWireMessage {
 	return JupyterWireMessage{

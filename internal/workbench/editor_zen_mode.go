@@ -27,16 +27,6 @@ type zenModeSnapshot struct {
 	dockLayout         *docking.Layout
 }
 
-func (w *workbench) isZenOrDistractionFree() bool {
-	if w == nil {
-		return false
-	}
-	if w.zenMode != nil && w.zenMode.Get() {
-		return true
-	}
-	return w.distractionFree != nil && w.distractionFree.Get()
-}
-
 func (w *workbench) toggleZenMode() {
 	if w.zenMode.Get() {
 		w.exitZenMode()

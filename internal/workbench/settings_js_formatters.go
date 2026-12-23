@@ -123,10 +123,6 @@ var formatterLanguageLabels = map[string]string{
 	"python":          "Python",
 }
 
-func jsFormatterValidationError(tr locales.Messages, mode, manualPath, fileGlob string) string {
-	return ""
-}
-
 func hasInvalidJSFormatterDraft(d *settingsDialog) bool {
 	return false
 }
@@ -207,14 +203,6 @@ func jsFormatterSettingsRow(cx *core.Scope, label func() string, control, hint c
 		}}
 }
 
-func jsFormatterModeSelect(cx *core.Scope, id string, value func() string, set func(string)) core.Node {
-	tr := locales.For(cx)
-	return runConfigSelect(cx, id, tr.SettingsJSFormatterMode, value, set,
-		runConfigOption[string]{value: workspace.JSFormatterDisabled, label: tr.SettingsJSFormatterDisabled},
-		runConfigOption[string]{value: workspace.JSFormatterAutomatic, label: tr.SettingsJSFormatterAutomatic},
-		runConfigOption[string]{value: workspace.JSFormatterManual, label: tr.SettingsJSFormatterManual})
-}
-
 func jsFormatterFilePickerControl(cx *core.Scope, id string, label, placeholder, browseTitle func() string,
 	value func() string, onChange func(string), invalid func() bool) core.Node {
 	input := core.Input{
@@ -242,21 +230,6 @@ func jsFormatterFilePickerControl(cx *core.Scope, id string, label, placeholder,
 	return core.View{
 		Style:    core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		Children: []core.Node{input, browse},
-	}
-}
-
-func jsFormatterValidationNode(cx *core.Scope, id string, errFunc func() string) core.Node {
-	return core.Show{
-		When: func() bool { return errFunc() != "" },
-		Then: func(cx *core.Scope) core.Node {
-			return core.Text{
-				TestID:      id,
-				Role:        core.RoleAlert,
-				ContentFunc: errFunc,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)},
-				StyleFunc:   ui.Colored(role(cx, "danger")),
-			}
-		},
 	}
 }
 

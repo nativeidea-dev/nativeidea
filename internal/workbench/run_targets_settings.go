@@ -35,14 +35,6 @@ const (
 	runTargetWSL     = workspace.RunTargetWSL
 )
 
-func defaultRunTargetsSettings() runTargetsSettings {
-	return workspace.DefaultRunTargetsSettings()
-}
-
-func normalizeRunTargetsSettings(settings runTargetsSettings) runTargetsSettings {
-	return workspace.NormalizeRunTargetsSettings(settings)
-}
-
 func cloneRunTargetsSettings(settings runTargetsSettings) runTargetsSettings {
 	return workspace.CloneRunTargetsSettings(settings)
 }
@@ -622,19 +614,6 @@ func splitRunTargetList(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool {
 		return r == ',' || r == ';' || r == '\n' || r == '\r' || r == '\t' || r == ' '
 	})
-}
-
-func runTargetKindLabel(tr locales.Messages, kind runTargetKind) string {
-	switch kind {
-	case runTargetDocker:
-		return tr.SettingsRunTargetsDocker()
-	case runTargetCompose:
-		return tr.SettingsRunTargetsCompose()
-	case runTargetWSL:
-		return tr.SettingsRunTargetsWSL()
-	default:
-		return tr.SettingsRunTargetsSSH()
-	}
 }
 
 func runTargetSummary(tr locales.Messages, target runTarget) string {

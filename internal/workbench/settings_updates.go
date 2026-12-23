@@ -62,17 +62,6 @@ func normalizeUpdatePreferences(p updatePreferences) updatePreferences {
 	return p
 }
 
-func updateSourceLabel(tr locales.Messages, source updateSource) string {
-	switch source {
-	case updateSourceGitHub:
-		return tr.SettingsUpdatesGitHub()
-	case updateSourceCNB:
-		return tr.SettingsUpdatesCNB()
-	default:
-		return tr.SettingsUpdatesAutomatic()
-	}
-}
-
 func (s updateSource) toBackend() updates.Source {
 	switch s {
 	case updateSourceGitHub:

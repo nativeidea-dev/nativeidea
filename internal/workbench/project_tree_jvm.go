@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -423,13 +421,4 @@ func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMPr
 	}
 	_, role := layout.ContainingRootRole(rel)
 	return role == workspace.FolderRoleExcluded
-}
-
-func (t *projectTree) ensureJVMSignals(cx *core.Scope) {
-	if t.jvmLayout == nil {
-		t.jvmLayout = core.NewSignalFunc(cx, workspace.JVMProjectLayout{}, workspace.JVMProjectLayout.Equal)
-	}
-	if t.jvmRev == nil {
-		t.jvmRev = core.NewSignal(cx, 0)
-	}
 }

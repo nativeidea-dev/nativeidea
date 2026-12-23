@@ -82,7 +82,7 @@ func (w *workbench) problemPreview(cx *core.Scope, selected func() goProblem) co
 		}
 		return nil
 	})
-	return core.View{TestID: "problems.preview", Style: fill, StyleFunc: func() core.Style {
+	return core.View{TestID: "problems.preview", LabelFunc: tr.TodoShowPreview, Style: fill, StyleFunc: func() core.Style {
 		return core.Style{Background: w.toolWindowSurface(cx)}
 	}, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 		doc := document.Get()
@@ -102,7 +102,8 @@ func (w *workbench) problemPreview(cx *core.Scope, selected func() goProblem) co
 			Style:    fill.Merge(core.Style{Padding: core.Edges{Top: 4, Left: 12}}),
 			ReadOnly: true, NoFolding: true, NoIndentGuides: true, ScrollBeyondLastLine: -1,
 			NoHighlighting: len(doc.text) > 1<<20,
-			Language: filepath.Base(doc.path.Get()), FontFamily: codeFont, FontSize: bodySize, LineHeight: 19,
+			LanguageFunc:   func() string { return filepath.Base(doc.path.Get()) },
+			FontFamily:     codeFont, FontSize: bodySize, LineHeight: 19,
 			Value: func() string { doc.version.Get(); return doc.text },
 			StylesFunc: func() baseeditor.Styles {
 				return baseeditor.Styles{

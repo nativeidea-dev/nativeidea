@@ -209,7 +209,6 @@ var (
 	rstInlineCodeRe   = regexp.MustCompile("``([^`]+)``")
 	rstRoleRe         = regexp.MustCompile(":([a-zA-Z0-9_:-]+):`([^`]+)`")
 	rstAnonymousRefRe = regexp.MustCompile(`^\s*\.\.\s+_([^:]+):\s+(\S+)\s*$`)
-	rstCommentRe      = regexp.MustCompile(`^\s*\.\.\s*(?:$|\S)`)
 )
 
 // ConvertRSTToMarkdown converts reStructuredText syntax (headings, directives,
