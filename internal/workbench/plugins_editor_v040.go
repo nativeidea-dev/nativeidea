@@ -44,6 +44,17 @@ type pluginVirtualDocument struct {
 	gen         uint64
 }
 
+// newWorkbenchChildScope creates a disposable child scope explicitly owned by
+// root (the workbench scope) rather than whichever transient component owner
+// (such as a closing modal dialog button's OnPress handler) is currently active.
+func newWorkbenchChildScope(root *core.Scope) *core.Scope {
+	var child *core.Scope
+	root.Run(func() {
+		child = root.Child()
+	})
+	return child
+}
+
 func (v *pluginVirtualDocument) dispose() {
 	if v == nil {
 		return
@@ -786,7 +797,7 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 				return nil, err
 			}
 
-			vdocScope := ph.w.cx.Child()
+			vdocScope := newWorkbenchChildScope(ph.w.cx)
 			vdoc := &pluginVirtualDocument{
 				pluginID:    req.ExtensionID,
 				id:          payload.ID,
@@ -979,7 +990,7 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 				return nil, nil
 			}
 
-			tbScope := ph.w.cx.Child()
+			tbScope := newWorkbenchChildScope(ph.w.cx)
 			ph.editor.toolbars[key] = &pluginEditorToolbar{
 				pluginID:   req.ExtensionID,
 				id:         payload.ID,

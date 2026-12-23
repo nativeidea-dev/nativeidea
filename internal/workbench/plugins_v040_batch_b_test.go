@@ -204,6 +204,11 @@ static int g_toolbar_event_count = 0;
 static char g_modal_results[8192] = "[";
 static int g_modal_result_count = 0;
 static int g_modal_return_error = 0;
+static int g_modal_chain_on_submit = 0;
+static int g_chain_vdoc_status = -1;
+static int g_chain_tb_status = -1;
+static int g_chain_dlg_status = -1;
+static char g_chain_vdoc_resp[1024] = "";
 
 static char g_pick_result[2048] = "";
 static int g_pick_count = 0;
@@ -310,6 +315,35 @@ static nsgo_nativeext_status_t on_toolbar(nsgo_nativeext_handle_t i, nsgo_native
 static nsgo_nativeext_status_t on_modal(nsgo_nativeext_handle_t i, nsgo_nativeext_handle_t h, const nsgo_nativeext_bytes_v1 *in, nsgo_nativeext_buffer_v1 *out, uintptr_t ud) {
 	(void)i; (void)h; (void)out; (void)ud;
 	append_json_array(g_modal_results, sizeof(g_modal_results), &g_modal_result_count, in);
+	if (g_modal_chain_on_submit) {
+		g_modal_chain_on_submit = 0;
+		nsgo_nativeext_buffer_v1 vdoc_out;
+		memset(&vdoc_out, 0, sizeof(vdoc_out));
+		vdoc_out.ptr = (uint8_t *)g_chain_vdoc_resp;
+		vdoc_out.cap = sizeof(g_chain_vdoc_resp) - 1;
+		g_chain_vdoc_status = (int)invoke_host(
+			"nativeidea.editor.v1",
+			"openVirtualDocument",
+			"{\"id\":\"chained-vdoc\",\"title\":\"Chained.sql\",\"language_id\":\"sql\",\"content\":\"SELECT 99;\",\"focus\":true}",
+			NULL,
+			&vdoc_out
+		);
+		g_chain_vdoc_resp[vdoc_out.len < sizeof(g_chain_vdoc_resp) ? vdoc_out.len : sizeof(g_chain_vdoc_resp) - 1] = '\0';
+		g_chain_tb_status = (int)invoke_host(
+			"nativeidea.editor.v1",
+			"setEditorToolbar",
+			"{\"id\":\"chained-bar\",\"language_id\":\"sql\",\"items\":[{\"id\":\"status\",\"kind\":\"badge\",\"label\":\"chained-v1\"}]}",
+			on_toolbar,
+			NULL
+		);
+		g_chain_dlg_status = (int)invoke_host(
+			"nativeidea.ui.v1",
+			"showModalDialog",
+			"{\"id\":\"chained-dlg-2\",\"title\":\"Chained Dialog 2\",\"status_banner\":{\"severity\":\"info\",\"text\":\"Step 2\"},\"buttons\":[{\"id\":\"close\",\"label\":\"Close\",\"primary\":true}]}",
+			on_modal,
+			NULL
+		);
+	}
 	if (g_modal_return_error) {
 		return NSGO_NATIVEEXT_ERR_INTERNAL;
 	}
@@ -476,6 +510,18 @@ static nsgo_nativeext_status_t p_invoke(
 		g_vdoc_id_for_lang[sizeof(g_vdoc_id_for_lang) - 1] = '\0';
 	} else if (strcmp(mname, "set_modal_error") == 0) {
 		g_modal_return_error = atoi(in_str);
+	} else if (strcmp(mname, "set_modal_chain") == 0) {
+		g_modal_chain_on_submit = atoi(in_str);
+		g_chain_vdoc_status = -1;
+		g_chain_tb_status = -1;
+		g_chain_dlg_status = -1;
+		g_chain_vdoc_resp[0] = '\0';
+	} else if (strcmp(mname, "chain_status") == 0) {
+		char buf[1536];
+		snprintf(buf, sizeof(buf), "{\"vdoc_status\":%d,\"tb_status\":%d,\"dlg_status\":%d,\"vdoc_resp\":%s}",
+			g_chain_vdoc_status, g_chain_tb_status, g_chain_dlg_status,
+			g_chain_vdoc_resp[0] ? g_chain_vdoc_resp : "null");
+		st = write_resp(out, buf);
 	} else if (strcmp(mname, "reset_modal_results") == 0) {
 		strcpy(g_modal_results, "[");
 		g_modal_result_count = 0;
@@ -2177,4 +2223,131 @@ func TestPluginV040ReviewRegressionsModalAndPickers(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("P1-4 regression: expected chooseSaveDestination invalid filter to be rejected")
 	}
+}
+
+// TestPluginV040ChainedModalCallbackChildScopeOwnership verifies R2-P1-1:
+// when a plugin's non-KeepOpen modal button callback synchronously calls
+// openVirtualDocument, setEditorToolbar, and showModalDialog while the old
+// modal dialog is closing, all three child scopes MUST be owned by the
+// workbench root scope (via newWorkbenchChildScope) rather than the transient
+// closing button owner, so none are prematurely disposed and subsequent
+// in-place updates continue to propagate to the UI.
+func TestPluginV040ChainedModalCallbackChildScopeOwnership(t *testing.T) {
+	const pluginID = "acme.batchbchain"
+	app, w, _, invokeExt := startBatchBHostFixture(t, pluginID)
+
+	if _, err := invokeExt("ui.showModalDialog", pluginapi.ShowModalDialogRequest{
+		ID:    "chain-dlg-1",
+		Title: "Step 1",
+		Buttons: []pluginapi.ModalDialogButton{
+			{ID: "next", Label: "Next", Primary: true},
+		},
+	}); err != nil {
+		t.Fatalf("showModalDialog step 1: %v", err)
+	}
+	app.WaitFor("id:plugin-modal.chain-dlg-1", uiWait)
+
+	var dlg1Scope *core.Scope
+	app.Post(func() {
+		if st := w.plugins.ext.modalDialog.GetUntracked(); st != nil {
+			dlg1Scope = st.scope
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return dlg1Scope != nil })
+
+	// Arm synchronous chaining inside the non-KeepOpen button callback.
+	if _, err := invokeExt("set_modal_chain", "1"); err != nil {
+		t.Fatalf("set_modal_chain: %v", err)
+	}
+	app.Press("id:plugin-modal.button.next")
+
+	// Wait for all three chained resources to render after Dialog 1 closes.
+	app.WaitFor("id:plugin-modal.chained-dlg-2", uiWait)
+	app.WaitFor("id:document-tab >> text:Chained.sql", uiWait)
+	app.WaitFor("id:plugin-editor-toolbar.chained-bar.status >> text:chained-v1", uiWait)
+
+	chainRaw, err := invokeExt("chain_status", nil)
+	if err != nil {
+		t.Fatalf("chain_status: %v", err)
+	}
+	var chainStatus struct {
+		VDocStatus int                                   `json:"vdoc_status"`
+		TBStatus   int                                   `json:"tb_status"`
+		DlgStatus  int                                   `json:"dlg_status"`
+		VDocResp   pluginapi.OpenVirtualDocumentResponse `json:"vdoc_resp"`
+	}
+	if err := json.Unmarshal(chainRaw, &chainStatus); err != nil {
+		t.Fatalf("decode chain_status: %v (%s)", err, chainRaw)
+	}
+	if chainStatus.VDocStatus != 0 || chainStatus.TBStatus != 0 || chainStatus.DlgStatus != 0 || chainStatus.VDocResp.DocumentID == "" {
+		t.Fatalf("chained callbacks failed: %+v", chainStatus)
+	}
+
+	var (
+		scopesChecked bool
+		dlg1Disposed  bool
+		vdocScope     *core.Scope
+		tbScope       *core.Scope
+		dlg2Scope     *core.Scope
+	)
+	app.Post(func() {
+		dlg1Disposed = dlg1Scope.Disposed()
+		if vd := w.plugins.editor.virtualDocs[chainStatus.VDocResp.DocumentID]; vd != nil {
+			vdocScope = vd.scope
+		}
+		if tb := w.plugins.editor.toolbars[pluginID+"\x00chained-bar"]; tb != nil {
+			tbScope = tb.scope
+		}
+		if st := w.plugins.ext.modalDialog.GetUntracked(); st != nil && st.id == "chained-dlg-2" {
+			dlg2Scope = st.scope
+		}
+		scopesChecked = true
+	})
+	app.WaitUntil(uiWait, func() bool { return scopesChecked })
+
+	if !dlg1Disposed {
+		t.Fatalf("expected closed dialog 1 scope to be disposed")
+	}
+	if vdocScope == nil || vdocScope.Disposed() {
+		t.Fatalf("R2-P1-1 regression: chained virtual doc scope is nil or prematurely disposed: %v", vdocScope)
+	}
+	if tbScope == nil || tbScope.Disposed() {
+		t.Fatalf("R2-P1-1 regression: chained toolbar scope is nil or prematurely disposed: %v", tbScope)
+	}
+	if dlg2Scope == nil || dlg2Scope.Disposed() {
+		t.Fatalf("R2-P1-1 regression: chained dialog 2 scope is nil or prematurely disposed: %v", dlg2Scope)
+	}
+
+	// Verify subsequent in-place updates still propagate reactively for all three resources.
+	if _, err := invokeExt("editor.openVirtualDocument", pluginapi.OpenVirtualDocumentRequest{
+		ID:         "chained-vdoc",
+		Title:      "Chained Updated.sql",
+		LanguageID: "sql",
+		Focus:      true,
+	}); err != nil {
+		t.Fatalf("update chained virtual doc: %v", err)
+	}
+	app.WaitFor("id:document-tab >> text:Chained Updated.sql", uiWait)
+
+	if _, err := invokeExt("editor.setEditorToolbar", pluginapi.SetEditorToolbarRequest{
+		ID:         "chained-bar",
+		LanguageID: "sql",
+		Items:      []pluginapi.ViewToolbarItem{{ID: "status", Kind: pluginapi.ToolbarItemBadge, Label: "chained-v2"}},
+	}); err != nil {
+		t.Fatalf("update chained toolbar: %v", err)
+	}
+	app.WaitFor("id:plugin-editor-toolbar.chained-bar.status >> text:chained-v2", uiWait)
+
+	if _, err := invokeExt("ui.updateModalDialog", pluginapi.UpdateModalDialogRequest{
+		ID:    "chained-dlg-2",
+		Title: "Chained Dialog 2 Updated",
+		StatusBanner: &pluginapi.ModalStatusBanner{
+			Severity: pluginapi.SeveritySuccess,
+			Text:     "Step 2 OK",
+		},
+	}); err != nil {
+		t.Fatalf("update chained dialog 2: %v", err)
+	}
+	app.WaitFor("id:plugin-modal.chained-dlg-2 >> text:Chained Dialog 2 Updated", uiWait)
+	app.WaitFor("id:plugin-modal.status-banner >> text:Step 2 OK", uiWait)
 }

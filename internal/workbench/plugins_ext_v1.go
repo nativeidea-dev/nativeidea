@@ -846,7 +846,7 @@ func (ph *pluginHost) registerExtV1Services(opts nativeext.ServiceOptions) {
 				prev.settled = true
 				prev.cb = nil
 			}
-			dialogScope := ph.w.cx.Child()
+			dialogScope := newWorkbenchChildScope(ph.w.cx)
 			state = &pluginModalDialogState{
 				pluginID:       req.ExtensionID,
 				id:             payload.ID,
