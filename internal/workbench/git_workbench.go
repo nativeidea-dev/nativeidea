@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -182,8 +183,17 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		localChanges:    core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
 		actionsOpened:   core.NewSignal(cx, false),
 		stashes:         core.NewSignalFunc(cx, []workspace.GitStash(nil), slices.Equal),
-		shelves:         core.NewSignalFunc(cx, []workspace.GitShelf(nil), nil), shelfKey: core.NewSignal(cx, ""),
+		shelves:         core.NewSignalFunc(cx, []workspace.GitShelf(nil), gitShelvesEqual), shelfKey: core.NewSignal(cx, ""),
 	}
+}
+
+func gitShelvesEqual(a, b []workspace.GitShelf) bool {
+	return slices.EqualFunc(a, b, func(x, y workspace.GitShelf) bool {
+		return x.ID == y.ID && x.Name == y.Name && x.Head == y.Head && x.Created.Equal(y.Created) &&
+			slices.EqualFunc(x.Files, y.Files, func(fx, fy workspace.GitShelfFile) bool {
+				return fx.Path == fy.Path && fx.Original == fy.Original && bytes.Equal(fx.Patch, fy.Patch)
+			})
+	})
 }
 
 func (w *workbench) gitActions(projectRequired func(locales.Messages) string) actionCatalog {

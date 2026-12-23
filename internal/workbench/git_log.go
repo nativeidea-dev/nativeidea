@@ -483,6 +483,10 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 	tr, g := locales.For(cx), tree.git
 	hasHead := core.NewMemo(cx, func() bool { return g.head.Get() != nil })
 	gitEnabled := core.NewMemo(cx, w.gitIntegrationEnabled)
+	nonModal := core.NewMemo(cx, func() bool { return w.nonModalCommit(tree) })
+	showShelfTab := core.NewMemo(cx, func() bool {
+		return len(g.shelves.Get()) > 0 || g.tab.Get().kind == gitShelfTab
+	})
 	activeTab := core.NewMemo(cx, func() gitTab { return w.visibleGitTab(tree, g.tab.Get()) })
 	return core.View{TestID: "git-tool-window", Role: core.RoleRegion, Label: tr.Git(), Style: fill.Merge(core.Style{Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
@@ -497,10 +501,10 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 						Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 							var tabs []gitTab
 							if hasHead.Get() {
-								if !w.nonModalCommit(tree) {
+								if !nonModal.Get() {
 									tabs = append(tabs, gitTab{kind: gitChangesTab})
 									for _, tab := range w.gitStashTabs(tree) {
-										if tab.kind != gitShelfTab || len(g.shelves.Get()) > 0 || g.tab.Get().kind == gitShelfTab {
+										if tab.kind != gitShelfTab || showShelfTab.Get() {
 											tabs = append(tabs, tab)
 										}
 									}
