@@ -82,8 +82,10 @@ func parseGitLogOutput(output string) []GitCommit {
 }
 
 type GitCommitDetails struct {
-	Message string
-	Changes []GitChange
+	AuthorName  string
+	AuthorEmail string
+	Message     string
+	Changes     []GitChange
 }
 
 func fullGitHash(hash string) bool {
@@ -97,16 +99,28 @@ func (f *Folder) GitCommitDetails(ctx context.Context, hash string) (GitCommitDe
 	if err := f.checkGitRoot(ctx); err != nil {
 		return GitCommitDetails{}, err
 	}
-	message, err := f.git(ctx, "", "show", "--no-patch", "--encoding=UTF-8", "--format=%B", hash, "--")
+	raw, err := f.git(ctx, "", "show", "--no-patch", "--encoding=UTF-8", "--format=%an%x00%ae%x00%B", hash, "--")
 	if err != nil {
 		return GitCommitDetails{}, err
+	}
+	authorName, rest, ok := strings.Cut(raw, "\x00")
+	var authorEmail, message string
+	if ok {
+		authorEmail, message, _ = strings.Cut(rest, "\x00")
+	} else {
+		message = raw
 	}
 	output, err := f.git(ctx, "", "diff-tree", "--root", "--first-parent", "-m", "--no-commit-id",
 		"-r", "--name-status", "-z", "--find-renames", hash, "--")
 	if err != nil {
 		return GitCommitDetails{}, err
 	}
-	return GitCommitDetails{Message: strings.TrimRight(message, "\n"), Changes: parseGitNameStatus(output)}, nil
+	return GitCommitDetails{
+		AuthorName:  strings.TrimSpace(authorName),
+		AuthorEmail: strings.TrimSpace(authorEmail),
+		Message:     strings.TrimRight(message, "\n"),
+		Changes:     parseGitNameStatus(output),
+	}, nil
 }
 
 func parseGitNameStatus(output string) []GitChange {

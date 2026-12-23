@@ -48,15 +48,17 @@ type GitCommitTODOFile struct {
 }
 
 type GitCommitReview struct {
-	Files     []GitCommitTODOFile
-	Warnings  GitCommitWarnings
-	Skipped   []string
-	Code      []GitCommitCodeIssue
-	CodeText  map[string]string
-	CodeError error
-	Revision  string
-	snapshot  [sha256.Size]byte
-	project   *project
+	Files       []GitCommitTODOFile
+	Warnings    GitCommitWarnings
+	Skipped     []string
+	Code        []GitCommitCodeIssue
+	CodeText    map[string]string
+	CodeError   error
+	TestFailure string
+	TestStopped bool
+	Revision    string
+	snapshot    [sha256.Size]byte
+	project     *project
 }
 
 func (r *GitCommitReview) TODOCount() int {
@@ -68,7 +70,7 @@ func (r *GitCommitReview) TODOCount() int {
 }
 
 func (r *GitCommitReview) HasProblems() bool {
-	return r != nil && (r.HasTODOs() || len(r.Code) != 0 || r.CodeError != nil || r.Warnings.any())
+	return r != nil && (r.HasTODOs() || len(r.Code) != 0 || r.CodeError != nil || r.Warnings.any() || r.TestFailure != "")
 }
 
 func (r *GitCommitReview) HasTODOs() bool {

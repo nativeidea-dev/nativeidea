@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -450,6 +451,41 @@ func RunRuffCLI(ctx context.Context, exePath string, req FormatRequest) (FormatR
 		ProviderID: FormatProviderRuff,
 		Backend:    FormatBackendCLI,
 		Reason:     "Ruff CLI",
+	}, nil
+}
+
+// RunRuffFixOnlyCLI runs `ruff check --fix-only` over stdin/stdout on Python code,
+// gated by Project Trust. Unlike `ruff check --fix`, `--fix-only` applies safe fixes
+// and exits 0 without failing on unfixable lint diagnostics.
+func RunRuffFixOnlyCLI(ctx context.Context, exePath string, req FormatRequest) (FormatResult, error) {
+	if !req.Trusted {
+		return FormatResult{}, ErrRestricted
+	}
+	if strings.TrimSpace(exePath) == "" {
+		return FormatResult{}, errors.New("ruff executable path is empty")
+	}
+	if strings.ContainsRune(req.FilePath, 0) || strings.ContainsRune(req.Options.ConfigPath, 0) {
+		return FormatResult{}, fs.ErrInvalid
+	}
+	filename := req.FilePath
+	if filename == "" {
+		filename = "stdin.py"
+	}
+	args := []string{"check", "--fix-only", "--exit-zero", "--stdin-filename=" + filename}
+	if cfg := strings.TrimSpace(req.Options.ConfigPath); cfg != "" {
+		args = append(args, "--config="+cfg)
+	}
+	args = append(args, "-")
+	out, err := runFormatProviderCommand(ctx, exePath, args, req.ProjectRoot, req.Text)
+	if err != nil {
+		return FormatResult{}, err
+	}
+	return FormatResult{
+		Text:       out,
+		Changed:    out != req.Text,
+		ProviderID: FormatProviderRuff,
+		Backend:    FormatBackendCLI,
+		Reason:     "Ruff CLI (fix-only)",
 	}, nil
 }
 

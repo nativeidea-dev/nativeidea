@@ -60,16 +60,29 @@ func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core
 	seq := g.commitAmendSeq
 	if !enabled {
 		before, amended := g.commitAmendBefore, g.commitAmendMessage
+		beforeAuthor, beforeDate, amendedAuthor := g.commitAmendBeforeAuthor, g.commitAmendBeforeAuthorDate, g.commitAmendAuthor
 		g.commitAmendBefore, g.commitAmendMessage = "", ""
+		g.commitAmendBeforeAuthor, g.commitAmendBeforeAuthorDate, g.commitAmendAuthor = "", "", ""
 		g.commitAmend.Set(false)
 		if amended != "" && w.gitCommitMessage(g, listID) == amended {
 			w.setGitCommitMessage(g, listID, before)
+		}
+		if g.commitAuthor.Get() == amendedAuthor {
+			g.commitAuthor.Set(beforeAuthor)
+		}
+		if g.commitAuthorDate.Get() == "" {
+			g.commitAuthorDate.Set(beforeDate)
 		}
 		return
 	}
 	if !g.commitAmend.Get() {
 		g.commitAmendBefore = w.gitCommitMessage(g, listID)
 		g.commitAmendMessage = ""
+		g.commitAmendBeforeAuthor = g.commitAuthor.Get()
+		g.commitAmendBeforeAuthorDate = g.commitAuthorDate.Get()
+		g.commitAmendAuthor = ""
+		g.commitAuthor.Set("")
+		g.commitAuthorDate.Set("")
 	}
 	g.commitAmend.Set(true)
 	g.errorMessage.Set("")
@@ -79,25 +92,41 @@ func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core
 	}
 	go func() {
 		commits, err := tree.root.GitLog(ctx, "HEAD", "", "", 1)
-		var message string
+		var message, headAuthor string
 		if err == nil && len(commits) > 0 {
-			if details, derr := tree.root.GitCommitDetails(ctx, commits[0].Hash); derr == nil && strings.TrimSpace(details.Message) != "" {
-				message = strings.TrimSpace(details.Message)
+			if details, derr := tree.root.GitCommitDetails(ctx, commits[0].Hash); derr == nil {
+				if strings.TrimSpace(details.Message) != "" {
+					message = strings.TrimSpace(details.Message)
+				} else {
+					message = strings.TrimSpace(commits[0].Subject)
+				}
+				if details.AuthorName != "" && details.AuthorEmail != "" {
+					identity, idErr := tree.root.GitUserIdentity(ctx)
+					if idErr == nil && (details.AuthorName != identity.Name || details.AuthorEmail != identity.Email) {
+						headAuthor = details.AuthorName + " <" + details.AuthorEmail + ">"
+					}
+				}
 			} else {
 				message = strings.TrimSpace(commits[0].Subject)
 			}
 		}
 		w.cx.Post(func() {
-			if ctx.Err() != nil || w.project.Get() != tree || g.commitAmendSeq != seq || !g.commitAmend.Get() || message == "" {
+			if ctx.Err() != nil || w.project.Get() != tree || g.commitAmendSeq != seq || !g.commitAmend.Get() {
 				return
 			}
-			current := w.gitCommitMessage(g, listID)
-			if strings.TrimSpace(current) != message {
-				if strings.TrimSpace(current) != "" && g.commitAmendMessage == "" {
-					w.recordCommitMessageHistory(g, current)
+			if headAuthor != "" && g.commitAuthor.Get() == "" {
+				g.commitAmendAuthor = headAuthor
+				g.commitAuthor.Set(headAuthor)
+			}
+			if message != "" {
+				current := w.gitCommitMessage(g, listID)
+				if current == g.commitAmendBefore && strings.TrimSpace(current) != message {
+					if strings.TrimSpace(current) != "" && g.commitAmendMessage == "" {
+						w.recordCommitMessageHistory(g, current)
+					}
+					g.commitAmendMessage = message
+					w.setGitCommitMessage(g, listID, message)
 				}
-				g.commitAmendMessage = message
-				w.setGitCommitMessage(g, listID, message)
 			}
 			if ref != nil {
 				ref.Focus()

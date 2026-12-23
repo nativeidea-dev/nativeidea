@@ -55,42 +55,46 @@ type gitActiveOperation struct {
 }
 
 type projectGit struct {
-	roots              *core.Signal[[]workspace.GitRoot]
-	head               *core.Signal[*workspace.GitHead]
-	conflicts          *core.Signal[gitOperationState]
-	unmerged           *core.Signal[[]workspace.GitConflictFile]
-	status             *core.Signal[*workspace.GitStatus]
-	nestedStatus       *core.Signal[*workspace.GitStatus]
-	started, busy      *core.Signal[bool]
-	activeOp           *core.Signal[*gitActiveOperation]
-	refresh            *core.Signal[uint64]
-	selected           *core.Signal[trackedGitSelection]
-	selectedRow        *core.Persisted[string]
-	selectedRows       *core.Persisted[[]string]
-	errorMessage       *core.Signal[string]
-	changelists        *core.Persisted[workspace.GitChangelists]
-	commitIncludes     *core.Signal[map[string]bool]
-	commitDrafts       *core.Persisted[map[string]string]
-	preparedMessage    *core.Signal[string]
-	includeChanges     func() bool
-	useStagingArea     func() bool
-	commitFilter       *core.Persisted[string]
-	commitFeedback     *core.Signal[*gitCommitFeedback]
-	commitChecking     *core.Signal[bool]
-	commitAmend        *core.Signal[bool]
-	commitAmendBefore  string
-	commitAmendMessage string
-	commitAmendSeq     uint64
-	commitAuthor       *core.Signal[string]
-	commitAuthorDate   *core.Signal[string]
-	commitRunHooks     *core.Signal[bool]
-	commitHistory      *core.Persisted[[]string]
-	commitHistoryTick  *core.Signal[uint64]
-	commitRecentLog    *core.Signal[[]workspace.GitCommit]
-	commitDiffPreview  *core.Persisted[bool]
-	commitSignOff      *core.Signal[gitPreference[bool]]
-	commitSignCommit   *core.Signal[gitPreference[bool]]
-	savingCommit       bool
+	roots                       *core.Signal[[]workspace.GitRoot]
+	head                        *core.Signal[*workspace.GitHead]
+	conflicts                   *core.Signal[gitOperationState]
+	unmerged                    *core.Signal[[]workspace.GitConflictFile]
+	status                      *core.Signal[*workspace.GitStatus]
+	nestedStatus                *core.Signal[*workspace.GitStatus]
+	started, busy               *core.Signal[bool]
+	activeOp                    *core.Signal[*gitActiveOperation]
+	refresh                     *core.Signal[uint64]
+	selected                    *core.Signal[trackedGitSelection]
+	selectedRow                 *core.Persisted[string]
+	selectedRows                *core.Persisted[[]string]
+	errorMessage                *core.Signal[string]
+	changelists                 *core.Persisted[workspace.GitChangelists]
+	commitIncludes              *core.Signal[map[string]bool]
+	commitDrafts                *core.Persisted[map[string]string]
+	preparedMessage             *core.Signal[string]
+	includeChanges              func() bool
+	useStagingArea              func() bool
+	commitFilter                *core.Persisted[string]
+	commitFeedback              *core.Signal[*gitCommitFeedback]
+	commitChecking              *core.Signal[bool]
+	commitAmend                 *core.Signal[bool]
+	commitAmendBefore           string
+	commitAmendMessage          string
+	commitAmendBeforeAuthor     string
+	commitAmendBeforeAuthorDate string
+	commitAmendAuthor           string
+	commitAmendSeq              uint64
+	commitAuthor                *core.Signal[string]
+	commitAuthorDate            *core.Signal[string]
+	commitRunHooks              *core.Signal[bool]
+	commitTestConfig            *core.Persisted[string]
+	commitHistory               *core.Persisted[[]string]
+	commitHistoryTick           *core.Signal[uint64]
+	commitRecentLog             *core.Signal[[]workspace.GitCommit]
+	commitDiffPreview           *core.Persisted[bool]
+	commitSignOff               *core.Signal[gitPreference[bool]]
+	commitSignCommit            *core.Signal[gitPreference[bool]]
+	savingCommit                bool
 
 	messageRef        core.Ref
 	dialogMessageRef  core.Ref
@@ -153,6 +157,7 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		commitAuthor:      core.NewSignal(cx, ""),
 		commitAuthorDate:  core.NewSignal(cx, ""),
 		commitRunHooks:    core.NewSignal(cx, true),
+		commitTestConfig:  core.NewPersisted(cx, "commitTestConfig:"+canonical, "", core.PersistOptions{}),
 		commitHistory:     core.NewPersisted(cx, "gitCommitHistory:"+canonical, []string(nil), core.PersistOptions{}),
 		commitHistoryTick: core.NewSignal(cx, uint64(0)),
 		commitRecentLog:   core.NewSignalFunc(cx, []workspace.GitCommit(nil), nil),

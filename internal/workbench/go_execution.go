@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -103,6 +104,18 @@ type goRunConfig struct {
 	Shared, LocalTarget, NoDebug           bool
 	HideToolWindow, FocusToolWindow        bool
 	ProgramText, ToolText, EnvironmentText *string
+	skipRerunConfirm                       bool
+	onLaunch                               func(*goExecution)
+}
+
+func isBuildOnlyRunConfig(config goRunConfig) bool {
+	if config.Task.Kind == workspace.GoBuild || config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "xcode" || config.BuildTool == "swift" || config.BuildTool == "cocoapods" {
+		return true
+	}
+	if config.BuildTool == "dotnet" && config.TypeID != "dotnet-test" {
+		return true
+	}
+	return false
 }
 
 func cloneRunConfig(c goRunConfig) goRunConfig {
@@ -132,6 +145,8 @@ func cloneRunConfig(c goRunConfig) goRunConfig {
 		v := *c.EnvironmentText
 		c.EnvironmentText = &v
 	}
+	c.skipRerunConfirm = false
+	c.onLaunch = nil
 	return c
 }
 
@@ -161,12 +176,22 @@ type projectExecutions struct {
 	shared     *core.Signal[*sharedRunConfigFile]
 }
 
+type executionOutcome uint32
+
+const (
+	executionOutcomeRunning executionOutcome = iota
+	executionOutcomeSucceeded
+	executionOutcomeFailed
+	executionOutcomeStopped
+)
+
 type goExecution struct {
 	executionConsole
 	config       goRunConfig
 	rerun        func()
 	cancel       context.CancelFunc
 	done         chan struct{}
+	outcome      atomic.Uint32
 	active       *core.Signal[bool]
 	failed       *core.Signal[bool]
 	pinned       *core.Signal[bool]
@@ -815,7 +840,7 @@ func (w *workbench) launchExecution(tree *projectTree, config goRunConfig, run f
 		return
 	}
 	build := config.Task.Kind == workspace.GoBuild || config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet" || config.BuildTool == "xcode" || config.BuildTool == "swift" || config.BuildTool == "cocoapods"
-	if !build && w.confirmRunRerun(tree, config, true, func() {
+	if !build && !config.skipRerunConfirm && w.confirmRunRerun(tree, config, true, func() {
 		w.launchExecutionNow(tree, config, run, reuse)
 	}) {
 		return
@@ -884,6 +909,9 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 			}
 		}
 	})
+	if config.onLaunch != nil {
+		config.onLaunch(session)
+	}
 	valid := func() bool {
 		return w.project.Get() == tree && ((build && executions.build.Get() == session) || (!build && slices.Contains(executions.tabs.Get(), session)))
 	}
@@ -918,6 +946,14 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 			batcher.Add(event)
 		})
 		stopped := ctx.Err() != nil
+		switch {
+		case stopped:
+			session.outcome.Store(uint32(executionOutcomeStopped))
+		case err == nil:
+			session.outcome.Store(uint32(executionOutcomeSucceeded))
+		default:
+			session.outcome.Store(uint32(executionOutcomeFailed))
+		}
 		var result *goBuildResult
 		if build {
 			result = &goBuildResult{elapsed: time.Since(started), cancelled: stopped, failed: !stopped && err != nil}

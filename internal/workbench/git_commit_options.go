@@ -3,6 +3,7 @@ package workbench
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -14,44 +15,130 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
-func (w *workbench) commitOptionsView(cx *core.Scope, tree *projectTree) core.Node {
+func (w *workbench) commitOptionsView(cx *core.Scope, tree *projectTree, open, focusAuthor *core.Signal[bool]) core.Node {
 	tr := locales.For(cx)
-	open := core.NewSignal(cx, false)
+	if open == nil {
+		open = core.NewSignal(cx, false)
+	}
+	if focusAuthor == nil {
+		focusAuthor = core.NewSignal(cx, false)
+	}
+	var authorRef, focusGuardRef core.Ref
+	focusGuardActive := core.NewSignal(cx, false)
 	return base.Popover{TestID: "commit.options", LabelFunc: tr.GitCommitOptions, Tooltip: core.Text{ContentFunc: tr.GitCommitOptions},
-		Open: open.Get, OnOpenChange: func(value bool, _ base.Reason) { open.Set(value) },
-		Placement: core.PlaceTop, Align: core.AlignEnd, Offset: 4, Margin: 8,
-		Style:      center.Merge(core.Style{Width: core.Pt(24), Height: core.Pt(24), CornerRadius: 5, FlexShrink: core.NoShrink}),
+		Open: open.Get,
+		OnPress: func() bool {
+			focusAuthor.Set(false)
+			focusGuardActive.Set(true)
+			return true
+		},
+		OnOpenChange: func(value bool, _ base.Reason) {
+			if !value {
+				focusAuthor.Set(false)
+				focusGuardActive.Set(false)
+			} else if !focusAuthor.Get() {
+				focusGuardActive.Set(true)
+			}
+			open.Set(value)
+		},
+		OnOpen: func() {
+			if focusAuthor.Get() {
+				focusGuardActive.Set(false)
+				authorRef.Focus()
+				if current := tree.git.commitAuthor.Get(); current != "" {
+					authorRef.SetSelection(0, workspace.UTF16Len(current))
+				}
+			} else {
+				focusGuardActive.Set(true)
+				cx.Post(func() {
+					if open.Get() && !focusAuthor.Get() && focusGuardActive.Get() {
+						focusGuardRef.Focus()
+					}
+				})
+			}
+		},
+		Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 6,
+		Style:      center.Merge(core.Style{Width: core.Pt(20), Height: core.Pt(20), CornerRadius: 4, FlexShrink: core.NoShrink}),
 		StyleFunc:  func() core.Style { return hoverStyle(cx) },
-		Trigger:    icons.View(icons.Settings, 15, ui.Inherited),
-		PopupStyle: core.Style{Width: core.Pt(368), Padding: core.Edges{Top: 8, Right: 14, Bottom: 12, Left: 14}},
+		Trigger:    icons.View(icons.Settings, 16, ui.Inherited),
+		PopupStyle: core.Style{Width: core.Pt(384), Padding: core.Edges{Top: 4, Right: 16, Bottom: 12, Left: 16}},
 		PopupStyleFunc: func() core.Style {
 			return welcomeMenuSurface(cx).Merge(core.Style{
-				MaxWidth:  core.Pt(max(220, min(384, cx.Env().Window().Width-16))),
-				MaxHeight: core.Pt(max(200, min(540, cx.Env().Window().Height-32))),
+				MaxWidth:  core.Pt(max(220, cx.Env().Window().Width-12)),
+				MaxHeight: core.Pt(max(120, min(560, cx.Env().Window().Height*0.8))),
 			})
 		},
 		Children: []core.Node{
 			core.Scroll{Style: fill, Children: []core.Node{
-				w.commitOptionsBody(cx, tree, func() { open.Set(false) }),
+				w.commitOptionsBody(cx, tree, &authorRef, &focusGuardRef, focusGuardActive, func() { open.Set(false) }),
 			}},
 		},
 	}
 }
 
-func commitOptionsSection(cx *core.Scope, title func() string, children ...core.Node) core.Node {
-	return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			core.Text{Role: core.RoleHeader, ContentFunc: title, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.NoShrink}},
+func commitOptionsSection(cx *core.Scope, id string, first bool, title func() string, children ...core.Node) core.Node {
+	outer := core.Style{}
+	if !first {
+		outer.Margin = core.Edges{Top: 6}
+	}
+	return core.View{TestID: id, Style: outer, Children: []core.Node{
+		core.View{Style: row.Merge(core.Style{Gap: 8, Margin: core.Edges{Top: 10, Bottom: 6}}), Children: []core.Node{
+			core.Text{TestID: id + ".title", Role: core.RoleHeader, ContentFunc: title, MaxLines: 1,
+				Style: core.Style{FontSize: bodySize, FontWeight: ui.Regular, FlexShrink: core.NoShrink}},
 			core.View{Style: fill.Merge(core.Style{Height: core.Pt(1)}), StyleFunc: ui.Filled(role(cx, "line"))},
 		}},
-		core.View{Style: core.Style{Gap: 6, Padding: core.Edges{Left: 12}}, Children: children},
+		core.View{TestID: id + ".body", Style: core.Style{Gap: 6, Padding: core.Edges{Left: 16}}, Children: children},
 	}}
 }
 
-func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, done func()) core.Node {
+func commitOptionsCheckbox(cx *core.Scope, id string, label func() string, checked func() bool, change func(bool)) base.Checkbox {
+	b := welcomeCheckbox(cx, id, label, checked, change)
+	b.IndicatorStyle.CornerRadius = 3
+	return b
+}
+
+func commitRunConfigID(cfg goRunConfig) string {
+	if cfg.ID != "" {
+		return cfg.ID
+	}
+	return cfg.Name
+}
+
+func (w *workbench) commitTestRunConfigs(tree *projectTree) []goRunConfig {
+	configs := w.runConfigs(tree).Items
+	var tests, others []goRunConfig
+	for _, cfg := range configs {
+		if option, ok := runConfigTypeOption(cfg.TypeID); ok && option.debugOnly {
+			continue
+		}
+		if cfg.TypeID == "unity-editor" || cfg.TypeID == "compound" || isBuildOnlyRunConfig(cfg) {
+			continue
+		}
+		if isTestRunConfig(cfg) {
+			tests = append(tests, cfg)
+		} else {
+			others = append(others, cfg)
+		}
+	}
+	return append(tests, others...)
+}
+
+func (w *workbench) resolveCommitTestConfig(tree *projectTree, id string) (goRunConfig, bool) {
+	if id == "" {
+		return goRunConfig{}, false
+	}
+	for _, cfg := range w.commitTestRunConfigs(tree) {
+		if commitRunConfigID(cfg) == id || cfg.Name == id {
+			return cfg, true
+		}
+	}
+	return goRunConfig{}, false
+}
+
+func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, authorRef, focusGuardRef *core.Ref, focusGuardActive *core.Signal[bool], done func()) core.Node {
 	tr, g := locales.For(cx), tree.git
 	check := func(key commitSetting, label func() string) base.Checkbox {
-		b := welcomeCheckbox(cx, "commit.options."+string(key), label, func() bool {
+		b := commitOptionsCheckbox(cx, "commit.options."+string(key), label, func() bool {
 			return w.commitPreferences.Get().enabled(tree.root.Path, key)
 		}, func(on bool) {
 			if !g.busy.Get() && w.project.Get() == tree {
@@ -98,7 +185,7 @@ func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, done fu
 		w.gitCommit(tree, gitCommitChecksOnly)
 	})
 	run.Disabled = g.busy.Get
-	signOff := welcomeCheckbox(cx, "commit.options.signOff", tr.SettingsGitSignOff, func() bool {
+	signOff := commitOptionsCheckbox(cx, "commit.options.signOff", tr.SettingsGitSignOff, func() bool {
 		return w.gitCommitSignOff(tree)
 	}, func(on bool) {
 		if !g.busy.Get() && w.project.Get() == tree {
@@ -106,85 +193,224 @@ func (w *workbench) commitOptionsBody(cx *core.Scope, tree *projectTree, done fu
 		}
 	})
 	signOff.Disabled = g.busy.Get
-	signCommit := welcomeCheckbox(cx, "commit.options.signCommit", tr.CommitSignCommit, func() bool {
-		return w.gitCommitSign(tree)
-	}, func(on bool) {
-		if !g.busy.Get() && w.project.Get() == tree {
-			g.commitSignCommit.Set(gitPreference[bool]{Value: on, Set: true})
-		}
-	})
-	signCommit.Disabled = g.busy.Get
-	runHooks := welcomeCheckbox(cx, "commit.options.runHooks", tr.GitCommitRunHooks, g.commitRunHooks.Get, func(on bool) {
+	runHooks := commitOptionsCheckbox(cx, "commit.options.runHooks", tr.GitCommitRunHooks, g.commitRunHooks.Get, func(on bool) {
 		if !g.busy.Get() && w.project.Get() == tree {
 			g.commitRunHooks.Set(on)
 		}
 	})
 	runHooks.Disabled = g.busy.Get
-	authorRow := core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-		core.Text{ContentFunc: tr.GitCommitAuthor, Style: core.Style{Width: core.Pt(78), FlexShrink: core.NoShrink}},
-		ui.Input{
-			TestID:          "commit.options.author",
-			LabelFunc:       tr.GitCommitAuthor,
-			PlaceholderFunc: tr.GitCommitAuthorPlaceholder,
-			Value:           g.commitAuthor.Get,
-			Disabled:        g.busy.Get,
-			NoAutoCorrect:   true,
-			Style:           fill.Merge(core.Style{Height: core.Pt(24)}),
-			OnChange:        g.commitAuthor.Set,
-		},
-	}}
-	authorDateRow := core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-		core.Text{ContentFunc: tr.GitCommitAuthorDate, Style: core.Style{Width: core.Pt(78), FlexShrink: core.NoShrink}},
-		ui.Input{
-			TestID:        "commit.options.authorDate",
-			LabelFunc:     tr.GitCommitAuthorDate,
-			Placeholder:   "YYYY-MM-DD HH:MM:SS",
-			Value:         g.commitAuthorDate.Get,
+
+	identityWidth := core.NewSignal(cx, core.Points(336))
+	narrowIdentity := core.NewMemo(cx, func() bool {
+		width := identityWidth.Get()
+		return width > 0 && width < 328
+	})
+	labelWidth := func() core.Points {
+		font := core.Font{Family: w.interfaceFont.Get().fontFamily(), Size: bodySize, Weight: ui.Regular}
+		w1 := cx.MeasureText(tr.GitCommitAuthor(), font).Width
+		w2 := cx.MeasureText(tr.GitCommitAuthorDate(), font).Width
+		want := core.Points(max(w1, w2) + 4)
+		if cw := identityWidth.Get(); cw > 0 {
+			if limit := cw * 0.32; want > limit {
+				want = limit
+			}
+		}
+		return want
+	}
+	fieldHeight := func() core.Points { return w.metrics().control }
+	authorTooltip := func() string {
+		if g.commitAmend.Get() {
+			return tr.GitCommitAuthorAmendTooltip()
+		}
+		return tr.GitCommitAuthorTooltip()
+	}
+	authorDateTooltip := func() string {
+		if g.commitAmend.Get() {
+			return tr.GitCommitAuthorDateAmendTooltip()
+		}
+		return tr.GitCommitAuthorDateTooltip()
+	}
+	authorDateInvalid := func() bool {
+		_, ok := workspace.NormalizeGitAuthorDate(g.commitAuthorDate.Get(), time.Local)
+		return !ok
+	}
+	identityFieldStyle := func() core.Style {
+		if narrowIdentity.Get() {
+			return core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 4}
+		}
+		return row.Merge(core.Style{Gap: 8})
+	}
+	identityLabelStyle := func() core.Style {
+		s := core.Style{Color: role(cx, "text")(), FontSize: bodySize, FlexShrink: core.NoShrink}
+		if !narrowIdentity.Get() {
+			s.Width = core.Pt(labelWidth())
+		}
+		return s
+	}
+	authorInput := ui.Tooltip{
+		TestID:   "commit.options.author.tooltip",
+		TextFunc: authorTooltip,
+		Style:    fill,
+		Trigger: ui.Input{
+			Ref:           authorRef,
+			TestID:        "commit.options.author",
+			LabelFunc:     tr.GitCommitAuthor,
+			Value:         g.commitAuthor.Get,
 			Disabled:      g.busy.Get,
 			NoAutoCorrect: true,
-			Style:         fill.Merge(core.Style{Height: core.Pt(24)}),
-			OnChange:      g.commitAuthorDate.Set,
+			Style:         fill.Merge(core.Style{Padding: core.Symmetric(0, 8)}),
+			StyleFunc:     func() core.Style { return core.Style{Height: core.Pt(fieldHeight())} },
+			OnChange:      g.commitAuthor.Set,
 		},
-		core.Show{When: func() bool { return g.commitAuthorDate.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-			btn := iconButton(cx, "commit.options.authorDate.clear", tr.GitCommitClearAuthorDate, icons.Close, 20, func() {
-				g.commitAuthorDate.Set("")
-			})
-			btn.Disabled = g.busy.Get
-			return btn
-		}},
-	}}
-	return core.View{Role: core.RoleGroup, LabelFunc: tr.GitCommitOptions, Style: core.Style{Gap: 10},
+	}
+	authorDateInput := core.View{
+		Style: row.Merge(core.Style{Gap: 4, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}),
 		Children: []core.Node{
-			commitOptionsSection(cx, tr.Git,
-				authorRow,
-				authorDateRow,
+			ui.Tooltip{
+				TestID:   "commit.options.authorDate.tooltip",
+				TextFunc: authorDateTooltip,
+				Style:    fill,
+				Trigger: ui.Input{
+					TestID:        "commit.options.authorDate",
+					LabelFunc:     tr.GitCommitAuthorDate,
+					Placeholder:   "YYYY-MM-DD HH:MM:SS",
+					Value:         g.commitAuthorDate.Get,
+					Invalid:       authorDateInvalid,
+					Disabled:      g.busy.Get,
+					NoAutoCorrect: true,
+					Style:         fill.Merge(core.Style{Padding: core.Symmetric(0, 8)}),
+					StyleFunc:     func() core.Style { return core.Style{Height: core.Pt(fieldHeight())} },
+					OnChange:      g.commitAuthorDate.Set,
+				},
+			},
+			core.Show{When: func() bool { return g.commitAuthorDate.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+				btn := iconButton(cx, "commit.options.authorDate.clear", tr.GitCommitClearAuthorDate, icons.Close, 20, func() {
+					g.commitAuthorDate.Set("")
+				})
+				btn.Disabled = g.busy.Get
+				return btn
+			}},
+		},
+	}
+	identityFields := core.View{
+		TestID: "commit.options.identity",
+		Style:  core.Style{Gap: 6},
+		OnLayout: func(b core.Bounds) {
+			if b.Size.Width > 0 {
+				identityWidth.Set(b.Size.Width)
+			}
+		},
+		Children: []core.Node{
+			core.View{StyleFunc: identityFieldStyle, Children: []core.Node{
+				core.Text{TestID: "commit.options.author.label", ContentFunc: tr.GitCommitAuthor, MaxLines: 1, StyleFunc: identityLabelStyle},
+				authorInput,
+			}},
+			core.View{StyleFunc: identityFieldStyle, Children: []core.Node{
+				core.Text{TestID: "commit.options.authorDate.label", ContentFunc: tr.GitCommitAuthorDate, MaxLines: 1, StyleFunc: identityLabelStyle},
+				authorDateInput,
+			}},
+		},
+	}
+
+	testConfigSelect := ui.Tooltip{
+		TestID:   "commit.options.testConfig.tooltip",
+		TextFunc: tr.GitCommitTestsWorkingTreeHint,
+		Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(120)},
+		Trigger: ui.Select[string]{
+			TestID:          "commit.options.testConfig",
+			LabelFunc:       tr.GitCommitTestRunConfiguration,
+			PlaceholderFunc: tr.GitCommitChooseConfiguration,
+			Searchable:      true,
+			Disabled:        g.busy.Get,
+			OptionsFunc: func() []ui.Option[string] {
+				cfgs := w.commitTestRunConfigs(tree)
+				opts := make([]ui.Option[string], 0, len(cfgs))
+				for _, cfg := range cfgs {
+					opts = append(opts, ui.Option[string]{Value: commitRunConfigID(cfg), Label: cfg.Name})
+				}
+				return opts
+			},
+			Value: g.commitTestConfig.Get,
+			OnChange: func(id string) {
+				if !g.busy.Get() && w.project.Get() == tree {
+					w.storeSetting(g.commitTestConfig.Set(id))
+				}
+			},
+			Style: core.Style{
+				Width:       core.Pct(100),
+				Height:      core.Pt(24),
+				Padding:     core.Symmetric(0, 8),
+				BorderWidth: 0,
+				Background:  core.Transparent,
+			},
+		},
+	}
+
+	var focusGuard core.Node
+	if focusGuardRef != nil && focusGuardActive != nil {
+		focusGuard = core.View{
+			TestID:    "commit.options.focus-guard",
+			Ref:       focusGuardRef,
+			Focusable: focusGuardActive.Get,
+			OnBlur:    func() { focusGuardActive.Set(false) },
+			LabelFunc: tr.GitCommitOptions,
+			Style:     core.Style{Width: core.Pt(1), Height: core.Pt(0), Overflow: core.Hidden, Opacity: core.Alpha(0)},
+		}
+	}
+
+	return core.View{TestID: "commit.options.body", Role: core.RoleGroup, LabelFunc: tr.GitCommitOptions,
+		Children: []core.Node{
+			focusGuard,
+			commitOptionsSection(cx, "commit.options.section.git", true, tr.Git,
+				identityFields,
 				signOff,
-				signCommit,
+				core.Show{When: g.useStagingArea, Then: func(*core.Scope) core.Node {
+					return check(commitAllWhenNothingStaged, tr.SettingsCommitAllWhenNothingStaged)
+				}},
 			),
-			commitOptionsSection(cx, tr.GitCommitChecksSection,
+			commitOptionsSection(cx, "commit.options.section.checks", false, tr.GitCommitChecksSection,
 				check(commitReformat, tr.SettingsCommitReformat),
 				check(commitOptimizeImport, tr.SettingsCommitOptimizeImports),
 				check(commitCleanup, tr.SettingsCommitCleanup),
+				check(commitFixRuff, tr.SettingsCommitFixRuff),
 				runHooks,
 			),
-			commitOptionsSection(cx, tr.GitAdvancedCommitChecks,
+			commitOptionsSection(cx, "commit.options.section.advanced", false, tr.GitAdvancedCommitChecks,
 				core.Show{When: func() bool { return w.nonModalCommit(tree) }, Then: func(*core.Scope) core.Node {
 					return check(commitPostponeChecks, tr.SettingsCommitPostpone)
 				}},
 				check(commitAnalyzeCode, tr.SettingsCommitAnalyze),
-				core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{check(commitCheckTODO, tr.SettingsCommitCheckTodo), choices}},
+				core.View{TestID: "commit.options.todoRow", Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap}), Children: []core.Node{
+					check(commitCheckTODO, tr.SettingsCommitCheckTodo), choices,
+				}},
+				core.Show{When: func() bool { return w.nonModalCommit(tree) }, Then: func(*core.Scope) core.Node {
+					return core.View{TestID: "commit.options.testRow", Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap}), Children: []core.Node{
+						check(commitRunTests, tr.GitCommitRunTests),
+						testConfigSelect,
+					}}
+				}},
 			),
-			run,
+			core.View{Style: core.Style{Margin: core.Edges{Top: 10}}, Children: []core.Node{run}},
 		},
 	}
 }
 
 func commitLink(cx *core.Scope, id string, title, label func() string, run func()) base.Button {
-	return base.Button{TestID: id, LabelFunc: title, OnPress: func(core.PressEvent) { run() },
-		Style: core.Style{MinHeight: core.Pt(20)}, StyleFunc: func() core.Style {
-			return core.Style{Color: role(cx, "info")(), FocusVisible: hoverStyle(cx).FocusVisible,
-				Hover: &core.Style{Color: role(cx, "strong")()}, Disabled: &core.Style{Color: role(cx, "textMuted")()}}
-		}, Children: []core.Node{core.Text{ContentFunc: label, MaxLines: 1}}}
+	return base.Button{TestID: id, LabelFunc: title, OnPress: func(core.PressEvent) {
+		if run != nil {
+			run()
+		}
+	}, StyleFunc: func() core.Style {
+		return core.Style{
+			Color:        role(cx, "link")(),
+			FocusVisible: hoverStyle(cx).FocusVisible,
+			Hover: &core.Style{
+				Color:          role(cx, "linkHover")(),
+				TextDecoration: core.TextDecorationUnderline,
+			},
+			Disabled: &core.Style{Color: role(cx, "textMuted")()},
+		}
+	}, Children: []core.Node{core.Text{ContentFunc: label, MaxLines: 1}}}
 }
 
 func (w *workbench) commitCheckSummary(cx *core.Scope, tree *projectTree) core.Node {
@@ -218,6 +444,13 @@ func (w *workbench) commitCheckSummary(cx *core.Scope, tree *projectTree) core.N
 		}
 		if review.CodeError != nil {
 			rows = append(rows, commitCheckRow(cx, tr.GitCommitCodeFailed(), nil, nil))
+		}
+		if review.TestFailure != "" {
+			msg := tr.GitCommitTestsFailed(review.TestFailure)
+			if review.TestStopped {
+				msg = tr.GitCommitTestsStopped(review.TestFailure)
+			}
+			rows = append(rows, commitCheckRow(cx, msg, nil, nil))
 		}
 		if review.HasTODOs() {
 			show := commitLink(cx, "commit.checks.review", tr.GitCommitReviewTodos, tr.GitCommitReviewTodos, func() {
