@@ -177,12 +177,7 @@ func (p *terminalPreferences) UnmarshalJSON(data []byte) error {
 }
 
 func (p terminalPreferences) font(editor editorFontPreferences) core.Font {
-	spec := resolveConsoleFont(p, editor)
-	return core.Font{
-		Family: spec.Family,
-		Size:   spec.Size,
-		Weight: spec.Weight,
-	}
+	return resolveConsoleFont(p, editor).measureFont(false)
 }
 
 type terminalEnvRow struct {

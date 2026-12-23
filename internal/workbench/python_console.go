@@ -104,7 +104,7 @@ func (w *workbench) preparePythonConsoleLaunch(tree *projectTree) (pythonConsole
 	if !tree.trusted.Get() || tree.tools == nil {
 		return pythonConsoleLaunchConfig{}, workspace.ErrRestricted
 	}
-	root := tree.root.Path
+	root := projectRootPath(tree)
 	prefs := w.effectivePythonConsolePreferences(root)
 
 	interp := tree.pythonSDK.Get()
@@ -296,7 +296,7 @@ func (w *workbench) startPythonConsole(tree *projectTree, initialSnippet string)
 
 	cx := w.cx
 	tr := locales.For(cx)
-	prefs := w.effectiveTerminalPreferences(tree.root.Path)
+	prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
 	go func() {
 		session, startErr := terminal.New(terminal.Options{
 			Command:     cfg.Args,
@@ -490,11 +490,11 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 	})
 
 	font := core.NewMemoFunc(cx, func() core.Font {
-		return w.effectiveTerminalPreferences(tree.root.Path).font(w.currentEditorFont.Get())
+		return w.effectiveTerminalPreferences(projectRootPath(tree)).font(w.currentEditorFont.Get())
 	}, core.Font.Equal)
 	theme := core.NewMemo(cx, func() terminal.Theme { return w.terminalTheme(cx) })
 	cursorBlink := core.NewMemo(cx, func() bool {
-		return w.effectiveTerminalPreferences(tree.root.Path).CursorBlink
+		return w.effectiveTerminalPreferences(projectRootPath(tree)).CursorBlink
 	})
 	var syncedSession *terminal.Terminal
 	var syncedBlink bool
@@ -614,7 +614,7 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 			}
 		}
 		palette := theme.Get()
-		prefs := w.effectiveTerminalPreferences(tree.root.Path)
+		prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
 		return core.View{
 			TestID: "pythonConsole.output",
 			Style:  fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
@@ -626,7 +626,7 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 					NoLinkHighlight: prefs.NoLinkHighlight, OptionAsMeta: prefs.OptionAsMeta,
 					Theme: &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
 					RightClickAction: terminal.RightClickIgnore,
-					MouseReporting:   func() bool { return w.effectiveTerminalPreferences(tree.root.Path).MouseReporting },
+					MouseReporting:   func() bool { return w.effectiveTerminalPreferences(projectRootPath(tree)).MouseReporting },
 					OnOpenLink:       func(link terminal.Link) bool { return w.openTerminalLink(tree, link) },
 					OnFocus:          func() { w.autoSaveOnSwitch() },
 				},

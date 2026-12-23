@@ -383,6 +383,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 			})
 		}
 	})
+	var hadOverflow bool
 	cx.Effect(func() {
 		softWrap := session.softWrap.Get()
 		cw := contentWidth.Get()
@@ -391,7 +392,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 		maxX := max(core.Points(0), cw-vw)
 		switch {
 		case softWrap || empty || !hasHorizontalOverflow():
-			needReset := hOffset != 0 || softWrap
+			needReset := hOffset != 0 || hadOverflow || softWrap
 			hOffset = 0
 			if needReset {
 				cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
@@ -401,6 +402,7 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 			target := maxX
 			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
 		}
+		hadOverflow = !softWrap && !empty && hasHorizontalOverflow()
 	})
 	list := core.List{
 		TestID:        "build-output.list",

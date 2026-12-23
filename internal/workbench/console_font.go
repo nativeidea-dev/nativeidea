@@ -69,14 +69,31 @@ func consoleFontWeight(weight int, fallback core.FontWeight) core.FontWeight {
 }
 
 func consoleFontFamilyStack(primary, fallback string) string {
-	family := strings.TrimSpace(primary)
-	if family == "" {
-		family = codeFont
+	var families []string
+	seen := make(map[string]struct{})
+	appendList := func(raw string) bool {
+		added := false
+		for part := range strings.SplitSeq(raw, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			families = append(families, name)
+			added = true
+		}
+		return added
 	}
-	if fb := strings.TrimSpace(fallback); fb != "" {
-		return family + ", " + fb + ", " + core.FontMonospace
+	if !appendList(primary) {
+		appendList(codeFont)
 	}
-	return family + ", " + core.FontMonospace
+	appendList(fallback)
+	appendList(core.FontMonospace)
+	return strings.Join(families, ", ")
 }
 
 func resolveConsoleFont(term terminalPreferences, editor editorFontPreferences) consoleFontSpec {
@@ -111,10 +128,13 @@ func resolveConsoleFont(term terminalPreferences, editor editorFontPreferences) 
 	}
 }
 
-func (w *workbench) currentConsoleFont() consoleFontSpec {
-	root := ""
-	if tree := w.project.Get(); tree != nil {
-		root = tree.root.Path
+func projectRootPath(tree *projectTree) string {
+	if tree == nil || tree.root == nil {
+		return ""
 	}
-	return resolveConsoleFont(w.effectiveTerminalPreferences(root), w.currentEditorFont.Get())
+	return tree.root.Path
+}
+
+func (w *workbench) currentConsoleFont() consoleFontSpec {
+	return resolveConsoleFont(w.effectiveTerminalPreferences(projectRootPath(w.project.Get())), w.currentEditorFont.Get())
 }

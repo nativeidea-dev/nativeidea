@@ -156,10 +156,52 @@ func TestResolveConsoleFontUnit(t *testing.T) {
 		if fEd.Family != codeFont+", "+core.FontMonospace || fEd.Size != 6 || fEd.Weight != 500 {
 			t.Fatalf("terminalPreferences.font(editor) = %+v", fEd)
 		}
+		if fEd.Features["liga"] != 0 || fEd.Features["calt"] != 0 {
+			t.Fatalf("terminalPreferences.font(editor) default ligatures should be disabled, got %+v", fEd.Features)
+		}
+
+		edLig := defaultEditorFontPreferences
+		edLig.Ligatures = true
+		fEdLig := terminalPreferences{UseEditorFont: true}.font(edLig)
+		if len(fEdLig.Features) != 0 {
+			t.Fatalf("terminalPreferences.font(editor) with Ligatures=true Features = %+v, want empty", fEdLig.Features)
+		}
 
 		fCustom := terminalPreferences{UseEditorFont: false, FontFamily: "Menlo", FontFallback: "PingFang SC", FontSize: 99}.font(defaultEditorFontPreferences)
 		if fCustom.Family != "Menlo, PingFang SC, "+core.FontMonospace || fCustom.Size != 72 || fCustom.Weight != 400 {
 			t.Fatalf("terminalPreferences.font(custom) = %+v", fCustom)
+		}
+		if fCustom.Features["liga"] != 0 || fCustom.Features["calt"] != 0 {
+			t.Fatalf("terminalPreferences.font(custom) default ligatures should be disabled, got %+v", fCustom.Features)
+		}
+
+		fCustomLig := terminalPreferences{UseEditorFont: false, FontFamily: "Menlo", FontSize: 14}.font(edLig)
+		if len(fCustomLig.Features) != 0 {
+			t.Fatalf("terminalPreferences.font(custom) with Ligatures=true Features = %+v, want empty", fCustomLig.Features)
+		}
+	})
+
+	t.Run("family stack deduplicates comma-separated entries and monospace", func(t *testing.T) {
+		if got := consoleFontFamilyStack("Menlo, monospace", ""); got != "Menlo, monospace" {
+			t.Fatalf("primary with monospace = %q, want %q", got, "Menlo, monospace")
+		}
+		if got := consoleFontFamilyStack("Menlo, Monospace", "PingFang SC, monospace"); got != "Menlo, Monospace, PingFang SC" {
+			t.Fatalf("case-insensitive monospace dedupe = %q, want %q", got, "Menlo, Monospace, PingFang SC")
+		}
+		if got := consoleFontFamilyStack("Fira Code, Menlo", "Menlo, PingFang SC, monospace"); got != "Fira Code, Menlo, PingFang SC, monospace" {
+			t.Fatalf("cross-list dedupe = %q", got)
+		}
+		if got := consoleFontFamilyStack(" , , ", "PingFang SC"); got != codeFont+", PingFang SC, "+core.FontMonospace {
+			t.Fatalf("empty comma primary = %q", got)
+		}
+	})
+
+	t.Run("projectRootPath handles nil tree and nil root", func(t *testing.T) {
+		if got := projectRootPath(nil); got != "" {
+			t.Fatalf("projectRootPath(nil) = %q, want empty", got)
+		}
+		if got := projectRootPath(&projectTree{}); got != "" {
+			t.Fatalf("projectRootPath(empty tree) = %q, want empty", got)
 		}
 	})
 
@@ -531,7 +573,15 @@ func TestConsoleFontGrowthUpdatesHorizontalScrollAndReveal(t *testing.T) {
 		t.Fatalf("expected build console horizontal overflow at 24pt: content=%v frame=%v", buildLarge.Content.Width, buildLarge.Frame.Size.Width)
 	}
 
-	// Shrink font back to 10pt: build console horizontal overflow disappears and offset stays 0.
+	// Scroll build console horizontally while overflowing at 24pt, then shrink back to 10pt
+	// and verify horizontal scroll offset resets to 0.
+	app.ScrollTo("id:build-output.hscroll", core.Point{X: 120})
+	app.Settle()
+	if got := app.Find("id:build-output.hscroll").Offset.X; got <= 80 {
+		t.Fatalf("expected build console to scroll horizontally at 24pt, got Offset.X=%v", got)
+	}
+
+	// Shrink font back to 10pt: build console horizontal overflow disappears and offset resets to 0.
 	app.Post(func() {
 		_ = w.terminalPreferences.Update(func(p terminalPreferences) terminalPreferences {
 			p.FontSize = 10
@@ -540,8 +590,25 @@ func TestConsoleFontGrowthUpdatesHorizontalScrollAndReveal(t *testing.T) {
 	})
 	app.WaitUntil(uiWait, func() bool {
 		hs := app.Find("id:build-output.hscroll")
-		return hs.Content.Width <= hs.Frame.Size.Width+1
+		return hs.Content.Width <= hs.Frame.Size.Width+1 && hs.Offset.X == 0
 	})
+	app.Settle()
+	if got := app.Find("id:build-output.hscroll").Offset.X; got != 0 {
+		t.Fatalf("expected build console Offset.X == 0 after shrinking to 10pt, got %v", got)
+	}
+
+	// Switch back to Run console (which was scrolled horizontally at 24pt via Find)
+	// and confirm its horizontal offset also resets to 0 at 10pt.
+	app.Post(func() { w.project.Get().docks.show(runPaneID) })
+	app.WaitFor("id:run-output.hscroll", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		hs := app.Find("id:run-output.hscroll")
+		return hs.Content.Width <= hs.Frame.Size.Width+1 && hs.Offset.X == 0
+	})
+	app.Settle()
+	if got := app.Find("id:run-output.hscroll").Offset.X; got != 0 {
+		t.Fatalf("expected run console Offset.X == 0 after shrinking to 10pt, got %v", got)
+	}
 }
 
 func TestTerminalProjectScopedFontOverrideLive(t *testing.T) {

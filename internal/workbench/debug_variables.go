@@ -456,7 +456,7 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 			s.appendOutput([]runOutput{chunk})
 		})
 	}
-	evaluate := core.View{TestID: "debug.console.evaluate", Style: row.Merge(core.Style{Gap: 6, Borders: core.Edges{Top: 1}}),
+	evaluate := core.View{TestID: "debug.console.evaluate", Style: row.Merge(core.Style{Gap: 6, Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink}),
 		StyleFunc: func() core.Style {
 			f := font.Get()
 			return core.Style{
@@ -478,7 +478,7 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 		tools,
 		core.View{Style: fill, Children: []core.Node{
 			w.executionConsole(cx, debugPaneID, "debug-console", tr.DebugConsole, &s.executionConsole, findRef),
-			core.View{Style: core.Style{Padding: core.Symmetric(0, 12)}, Children: []core.Node{evaluate}},
+			core.View{Style: core.Style{Padding: core.Symmetric(0, 12), FlexShrink: core.NoShrink}, Children: []core.Node{evaluate}},
 		}},
 	}}
 }

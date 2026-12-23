@@ -910,6 +910,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	var hasPrevFilterKey bool
 	var prevFilterFirstLine string
 	var hasPrevFilterFirstLine bool
+	var hadOverflow bool
 	cx.Effect(func() {
 		filterChanged := false
 		if session.outputFilterKey != nil {
@@ -938,7 +939,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 		maxX := max(core.Points(0), cw-vw)
 		switch {
 		case softWrap || empty || filterChanged || !hasHorizontalOverflow():
-			needReset := hOffset != 0 || filterChanged || softWrap
+			needReset := hOffset != 0 || hadOverflow || filterChanged || softWrap
 			hOffset = 0
 			if needReset {
 				cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
@@ -948,6 +949,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			target := maxX
 			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
 		}
+		hadOverflow = !softWrap && !empty && hasHorizontalOverflow()
 	})
 	nextMatch := func(direction int) {
 		if n := len(matches.Get()); n > 0 && !composing.Get() {
@@ -1028,7 +1030,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 				return core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 12}},
 					StyleFunc: func() core.Style {
-						return core.Style{Height: core.Pt(font.Get().RowHeight)}
+						return core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
 					},
 					Children: []core.Node{
 						consoleFoldButtonOf(cx, getRow, true, tr, expanded),
