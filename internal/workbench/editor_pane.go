@@ -1201,6 +1201,7 @@ func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
 			core.Show{When: func() bool { return t != nil && w.chromePreferences.Get().Navigation == navigationInStatusBar },
 				Then: func(cx *core.Scope) core.Node { return w.projectBreadcrumbs(cx, t) },
 				Else: func(*core.Scope) core.Node { return core.View{Style: fill} }},
+			w.pluginInstallStatusBar(cx),
 			w.pluginStatusBarItems(cx),
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				b := w.active.Get()

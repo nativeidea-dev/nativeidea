@@ -2,15 +2,17 @@ package workbench
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
-	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
+	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 func (w *workbench) pluginToolWindowWrapper(cx *core.Scope, tree *projectTree, paneID string) core.Node {
@@ -221,9 +223,9 @@ func (w *workbench) renderPluginViewNode(cx *core.Scope, tw *pluginToolWindow, n
 			rows = append(rows, w.renderPluginListItem(cx, tw, node.ID, item, 0, isTree))
 		}
 		return core.View{
-			TestID: testID,
-			Role:   core.RoleGroup,
-			Style:  core.Style{Gap: 2, AlignSelf: core.AlignStretch},
+			TestID:   testID,
+			Role:     core.RoleGroup,
+			Style:    core.Style{Gap: 2, AlignSelf: core.AlignStretch},
 			Children: rows,
 		}
 
@@ -343,6 +345,133 @@ func pluginBadgeChip(cx *core.Scope, testID, text, variant string) core.Node {
 				Style:   core.Style{FontSize: tinySize, FontWeight: ui.Semibold},
 			},
 		},
+	}
+}
+
+// pluginInstallStatusBar renders an active background plugin install/update
+// progress indicator in the bottom status bar with click-to-open and cancel.
+func (w *workbench) pluginInstallStatusBar(cx *core.Scope) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		if w.plugins == nil {
+			return nil
+		}
+		jobs := w.plugins.activeInstallJobs()
+		if len(jobs) == 0 {
+			return nil
+		}
+		tr := locales.For(cx)
+		primary := jobs[0]
+		primaryID := primary.pluginID
+		totalCount := len(jobs)
+		sig := w.plugins.installJobSignal(primaryID)
+
+		summaryFn := func() string {
+			snap := sig.Get()
+			if totalCount > 1 {
+				return tr.PluginStatusBarInstallingMultiple(fmt.Sprintf("%d", totalCount))
+			}
+			stageText := pluginInstallStageSummary(tr, snap, false)
+			if snap.isUpdate {
+				return tr.PluginStatusBarUpdating(snap.pluginName, stageText)
+			}
+			return tr.PluginStatusBarInstalling(snap.pluginName, stageText)
+		}
+		indeterminateFn := func() bool {
+			if totalCount > 1 {
+				return true
+			}
+			_, ind := pluginInstallProgressPercent(sig.Get())
+			return ind
+		}
+		valueFn := func() float32 {
+			pct, _ := pluginInstallProgressPercent(sig.Get())
+			return pct
+		}
+
+		return core.View{
+			TestID: "status-bar.plugin-install",
+			Role:   core.RoleStatus,
+			Style:  row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter, Height: core.Pct(100), FlexShrink: core.NoShrink}),
+			Children: []core.Node{
+				base.Button{
+					TestID:    "status-bar.plugin-install.open",
+					LabelFunc: summaryFn,
+					Tooltip:   core.Text{ContentFunc: tr.PluginStatusBarTooltip},
+					OnPress:   func(core.PressEvent) { w.showSettingsPage(fileIconThemesPage) },
+					StyleFunc: func() core.Style {
+						return statusBarButtonStyle(cx, w.metrics().status).Merge(core.Style{Gap: 6})
+					},
+					Children: []core.Node{
+						w.busySpinner(cx, 12, summaryFn),
+						core.Text{
+							TestID:      "status-bar.plugin-install.text",
+							ContentFunc: summaryFn,
+							MaxLines:    1,
+							Style:       core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+						},
+						ui.Progress{
+							TestID:        "status-bar.plugin-install.progress",
+							LabelFunc:     summaryFn,
+							Indeterminate: indeterminateFn,
+							Value:         valueFn,
+							Style:         core.Style{Width: core.Pt(64), Height: core.Pt(4), FlexShrink: core.NoShrink},
+						},
+					},
+				},
+				iconButton(cx, "status-bar.plugin-install.cancel", tr.PluginCancelInstall, icons.Close, 18, func() {
+					if w.plugins != nil {
+						w.plugins.cancelInstall(primaryID)
+					}
+				}),
+			},
+		}
+	})
+}
+
+func pluginInstallProgressPercent(snap pluginInstallSnapshot) (float32, bool) {
+	if snap.stage != plugins.InstallStageDownloading || snap.totalBytes <= 0 {
+		return 0, true
+	}
+	pct := float32(snap.bytesDownloaded) * 100 / float32(snap.totalBytes)
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return pct, false
+}
+
+func pluginInstallStageSummary(tr locales.Messages, snap pluginInstallSnapshot, detailed bool) string {
+	switch snap.stage {
+	case plugins.InstallStageResolving, "":
+		return tr.PluginStageResolving()
+	case plugins.InstallStageDownloading:
+		if snap.totalBytes > 0 {
+			pct := min(max(int(snap.bytesDownloaded*100/snap.totalBytes), 0), 100)
+			if detailed {
+				return tr.PluginStageDownloadingDetail(
+					fmt.Sprintf("%d", pct),
+					formatByteCount(snap.bytesDownloaded),
+					formatByteCount(snap.totalBytes),
+				)
+			}
+			return tr.PluginStageDownloadingPercent(fmt.Sprintf("%d", pct))
+		}
+		if snap.bytesDownloaded > 0 {
+			return tr.PluginStageDownloadingBytes(formatByteCount(snap.bytesDownloaded))
+		}
+		return tr.PluginStageDownloading()
+	case plugins.InstallStageVerifying:
+		return tr.PluginStageVerifying()
+	case plugins.InstallStageExtracting:
+		return tr.PluginStageExtracting()
+	case plugins.InstallStageInstalling:
+		return tr.PluginStageInstalling()
+	case plugins.InstallStageRollingBack:
+		return tr.PluginStageRollingBack()
+	default:
+		return tr.PluginStageInstalling()
 	}
 }
 

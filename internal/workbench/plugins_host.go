@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -94,6 +96,33 @@ type pluginIconCacheEntry struct {
 	bytes int64
 }
 
+type pluginInstallSnapshot struct {
+	active          bool
+	pluginID        string
+	pluginName      string
+	version         string
+	isUpdate        bool
+	stage           plugins.InstallStage
+	bytesDownloaded int64
+	totalBytes      int64
+}
+
+type pluginInstallJob struct {
+	seq        uint64
+	pluginID   string
+	pluginName string
+	version    string
+	isUpdate   bool
+	cancel     context.CancelFunc
+	snap       pluginInstallSnapshot
+}
+
+type pluginInstallNotice struct {
+	seq     uint64
+	message string
+	isError bool
+}
+
 // pluginHost binds one nativeext.Host and plugins.Manager to a workbench root
 // scope and exposes NativeIDEA's versioned v1 host services.
 type pluginHost struct {
@@ -119,6 +148,16 @@ type pluginHost struct {
 	marketplaceBusy  *core.Signal[bool]
 	marketplaceError *core.Signal[string]
 	marketplaceGen   uint64
+
+	installJobs       map[string]*pluginInstallJob
+	installOrder      []string
+	installSeq        uint64
+	installListRev    *core.Signal[uint64]
+	installSignals    map[string]*core.Signal[pluginInstallSnapshot]
+	installNotice     *core.Signal[pluginInstallNotice]
+	installNoticeSeq  uint64
+	knownEnabled      map[string]string
+	hotActivateQueued bool
 
 	iconResetRev   *core.Signal[uint64]
 	iconSignals    map[string]*core.Signal[uint64]
@@ -153,6 +192,11 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		marketplaceIndex: core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
 		marketplaceBusy:  core.NewSignal(cx, false),
 		marketplaceError: core.NewSignal(cx, ""),
+		installJobs:      make(map[string]*pluginInstallJob),
+		installListRev:   core.NewSignal[uint64](cx, 0),
+		installSignals:   make(map[string]*core.Signal[pluginInstallSnapshot]),
+		installNotice:    core.NewSignal(cx, pluginInstallNotice{}),
+		knownEnabled:     make(map[string]string),
 		iconResetRev:     core.NewSignal[uint64](cx, 0),
 		iconSignals:      make(map[string]*core.Signal[uint64]),
 		iconCache:        make(map[string]*list.Element),
@@ -167,6 +211,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 
 	ph.host = nativeext.NewHost(cx, nativeext.HostOptions{})
 	cx.Cleanup(func() {
+		ph.cancelAllInstalls()
 		if ph.iconCancel != nil {
 			ph.iconCancel()
 		}
@@ -235,7 +280,11 @@ func (ph *pluginHost) initManager(rootDir string) {
 			ph.syncStaticContributions()
 			ph.clearLocalPluginIcons()
 			ph.restartRequired.Set(ph.manager.RestartRequired())
+			newlyEnabled := ph.syncKnownEnabledPlugins()
 			ph.bump()
+			if newlyEnabled {
+				ph.scheduleOpenContextsActivation()
+			}
 		},
 		OnRollback: func(ev plugins.RollbackEvent) {
 			if ph.w.cx.Disposed() {
@@ -276,12 +325,15 @@ func (ph *pluginHost) initManager(rootDir string) {
 // resetRoot reinitializes the plugin manager on an isolated root directory
 // (used by headless and native tests).
 func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
+	ph.cancelAllInstalls()
 	ph.liveActions = make(map[string]pluginLiveAction)
 	ph.toolWindows = make(map[string]*pluginToolWindow)
 	ph.statusItems = make(map[string]pluginStatusItem)
 	ph.uiThemes = make(map[string]pluginUIThemeEntry)
 	ph.fileIconThemes = make(map[string]pluginFileIconThemeEntry)
 	ph.settingsPages = make(map[string]pluginSettingsPageEntry)
+	ph.knownEnabled = make(map[string]string)
+	ph.hotActivateQueued = false
 	if ph.editor != nil {
 		ph.editor.reset()
 	}
@@ -299,6 +351,426 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	ph.initManager(rootDir)
 	ph.manager.SetPolicy(policy)
 	ph.bump()
+}
+
+func (ph *pluginHost) syncKnownEnabledPlugins() bool {
+	if ph == nil || ph.manager == nil {
+		return false
+	}
+	if ph.knownEnabled == nil {
+		ph.knownEnabled = make(map[string]string)
+	}
+	current := make(map[string]string)
+	newlyEnabled := false
+	for _, ps := range ph.manager.List() {
+		if !ps.State.Enabled || ps.State.RevokedReason != "" || ps.State.PendingAction == plugins.PendingRemove {
+			continue
+		}
+		current[ps.State.ID] = ps.State.ActiveVersion
+		prevVer, existed := ph.knownEnabled[ps.State.ID]
+		if (!existed || prevVer != ps.State.ActiveVersion) && !ps.Active {
+			newlyEnabled = true
+		}
+	}
+	ph.knownEnabled = current
+	return newlyEnabled
+}
+
+func (ph *pluginHost) scheduleOpenContextsActivation() {
+	if ph == nil || ph.w == nil || ph.w.cx == nil || ph.w.cx.Disposed() || ph.hotActivateQueued {
+		return
+	}
+	ph.hotActivateQueued = true
+	ph.w.cx.Post(func() {
+		ph.hotActivateQueued = false
+		if ph.w.cx.Disposed() || ph.w.disposed || ph.manager == nil {
+			return
+		}
+		ph.triggerOpenContextsActivation()
+	})
+}
+
+func (ph *pluginHost) triggerOpenContextsActivation() {
+	if ph == nil || ph.w == nil || ph.manager == nil {
+		return
+	}
+	ph.syncWorkspaceReadSnapshot()
+	ph.triggerLanguageActivationForOpenEditors()
+	ph.triggerWorkspaceActivationForOpenProjects()
+}
+
+func (ph *pluginHost) ensureInstallState() {
+	if ph.installJobs == nil {
+		ph.installJobs = make(map[string]*pluginInstallJob)
+	}
+	if ph.installSignals == nil {
+		ph.installSignals = make(map[string]*core.Signal[pluginInstallSnapshot])
+	}
+	if ph.installListRev == nil && ph.w != nil && ph.w.cx != nil {
+		ph.installListRev = core.NewSignal[uint64](ph.w.cx, 0)
+	}
+	if ph.installNotice == nil && ph.w != nil && ph.w.cx != nil {
+		ph.installNotice = core.NewSignal(ph.w.cx, pluginInstallNotice{})
+	}
+}
+
+func (ph *pluginHost) installJobSignal(pluginID string) *core.Signal[pluginInstallSnapshot] {
+	ph.ensureInstallState()
+	sig, ok := ph.installSignals[pluginID]
+	if !ok {
+		initial := pluginInstallSnapshot{}
+		if job, exists := ph.installJobs[pluginID]; exists {
+			initial = job.snap
+		}
+		sig = core.NewSignal(ph.w.cx, initial)
+		ph.installSignals[pluginID] = sig
+	}
+	return sig
+}
+
+func (ph *pluginHost) isInstalling(pluginID string) bool {
+	if ph == nil || pluginID == "" {
+		return false
+	}
+	if ph.installListRev != nil {
+		ph.installListRev.Get()
+	}
+	_, ok := ph.installJobs[pluginID]
+	return ok
+}
+
+func (ph *pluginHost) activeInstallJobs() []*pluginInstallJob {
+	if ph == nil {
+		return nil
+	}
+	if ph.installListRev != nil {
+		ph.installListRev.Get()
+	}
+	if len(ph.installOrder) == 0 {
+		return nil
+	}
+	out := make([]*pluginInstallJob, 0, len(ph.installOrder))
+	for _, id := range ph.installOrder {
+		if job, ok := ph.installJobs[id]; ok {
+			out = append(out, job)
+		}
+	}
+	return out
+}
+
+func (ph *pluginHost) setInstallNotice(message string, isError bool) {
+	if ph == nil || ph.installNotice == nil || ph.w == nil || ph.w.cx.Disposed() {
+		return
+	}
+	ph.installNoticeSeq++
+	ph.installNotice.Set(pluginInstallNotice{
+		seq:     ph.installNoticeSeq,
+		message: message,
+		isError: isError,
+	})
+}
+
+func (ph *pluginHost) finishInstallJob(pluginID string, seq uint64) {
+	if ph == nil {
+		return
+	}
+	job, ok := ph.installJobs[pluginID]
+	if !ok || (seq != 0 && job.seq != seq) {
+		return
+	}
+	if job.cancel != nil {
+		job.cancel()
+	}
+	delete(ph.installJobs, pluginID)
+	ph.installOrder = slices.DeleteFunc(ph.installOrder, func(id string) bool { return id == pluginID })
+	if sig, exists := ph.installSignals[pluginID]; exists {
+		sig.Set(pluginInstallSnapshot{})
+	}
+	if ph.installListRev != nil && ph.w != nil && !ph.w.cx.Disposed() {
+		ph.installListRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+func (ph *pluginHost) cancelInstall(pluginID string) {
+	if ph == nil {
+		return
+	}
+	job, ok := ph.installJobs[pluginID]
+	if !ok {
+		return
+	}
+	if job.cancel != nil {
+		job.cancel()
+	}
+}
+
+func (ph *pluginHost) cancelAllInstalls() {
+	if ph == nil || len(ph.installJobs) == 0 {
+		return
+	}
+	ids := slices.Clone(ph.installOrder)
+	for _, id := range ids {
+		if job, ok := ph.installJobs[id]; ok && job.cancel != nil {
+			job.cancel()
+		}
+		delete(ph.installJobs, id)
+		if sig, exists := ph.installSignals[id]; exists && ph.w != nil && !ph.w.cx.Disposed() {
+			sig.Set(pluginInstallSnapshot{})
+		}
+	}
+	ph.installOrder = nil
+	if ph.installListRev != nil && ph.w != nil && !ph.w.cx.Disposed() {
+		ph.installListRev.Update(func(n uint64) uint64 { return n + 1 })
+	}
+}
+
+// startMarketplaceInstall runs a cancellable marketplace download + install in
+// the background while streaming stage and byte progress to both Settings and
+// the bottom status bar.
+func (ph *pluginHost) startMarketplaceInstall(
+	pluginID, version string,
+	onDone func(ps plugins.PluginStatus, cancelled bool, err error),
+) {
+	if ph == nil || ph.manager == nil || ph.w == nil {
+		return
+	}
+	ph.ensureInstallState()
+	if _, active := ph.installJobs[pluginID]; active {
+		return
+	}
+	tr := locales.For(ph.w.cx)
+	mgr := ph.manager
+	idx := mgr.Index()
+	if idx == nil {
+		err := errors.New(tr.PluginErrorIndexNotLoaded())
+		ph.setInstallNotice(tr.PluginActionFailed(err.Error()), true)
+		if onDone != nil {
+			onDone(plugins.PluginStatus{}, false, err)
+		}
+		return
+	}
+	var chosen *plugins.RegistryPlugin
+	for i := range idx.Plugins {
+		if idx.Plugins[i].ID == pluginID {
+			chosen = &idx.Plugins[i]
+			break
+		}
+	}
+	if chosen == nil {
+		err := errors.New(tr.PluginErrorNotFoundInMarketplace())
+		ph.setInstallNotice(tr.PluginActionFailed(err.Error()), true)
+		if onDone != nil {
+			onDone(plugins.PluginStatus{}, false, err)
+		}
+		return
+	}
+	var chosenVer plugins.RegistryPluginVersion
+	if version == "" {
+		var ok bool
+		chosenVer, ok = chosen.LatestVersion()
+		if !ok {
+			err := errors.New(tr.PluginErrorNoPublishedVersions())
+			ph.setInstallNotice(tr.PluginActionFailed(err.Error()), true)
+			if onDone != nil {
+				onDone(plugins.PluginStatus{}, false, err)
+			}
+			return
+		}
+	} else {
+		found := false
+		for _, v := range chosen.Versions {
+			if v.Version == version {
+				chosenVer = v
+				found = true
+				break
+			}
+		}
+		if !found {
+			err := errors.New(tr.PluginErrorVersionNotFound())
+			ph.setInstallNotice(tr.PluginActionFailed(err.Error()), true)
+			if onDone != nil {
+				onDone(plugins.PluginStatus{}, false, err)
+			}
+			return
+		}
+	}
+	_, art, err := chosenVer.SelectArtifact(plugins.CurrentTargetName())
+	if err != nil {
+		ph.setInstallNotice(tr.PluginActionFailed(err.Error()), true)
+		if onDone != nil {
+			onDone(plugins.PluginStatus{}, false, err)
+		}
+		return
+	}
+	if !chosenVer.CompatibleWithIDE(ph.w.appVersion) {
+		msg := tr.PluginIDEVersionIncompatible(chosenVer.MinIDEVersion, ph.w.appVersion)
+		ph.setInstallNotice(tr.PluginActionFailed(msg), true)
+		if onDone != nil {
+			onDone(plugins.PluginStatus{}, false, errors.New(msg))
+		}
+		return
+	}
+	if reason, revoked := idx.Revoked.IsRevoked(pluginID, art.SHA256); revoked {
+		ph.setInstallNotice(tr.PluginActionFailed(reason), true)
+		if onDone != nil {
+			onDone(plugins.PluginStatus{}, false, errors.New(reason))
+		}
+		return
+	}
+
+	_, alreadyInstalled := mgr.Get(pluginID)
+	pluginName := strings.TrimSpace(chosen.Name)
+	if pluginName == "" {
+		pluginName = pluginID
+	}
+	resolvedVer := chosenVer.Version
+	ctx, cancel := context.WithCancel(context.Background())
+
+	ph.installSeq++
+	seq := ph.installSeq
+	initialSnap := pluginInstallSnapshot{
+		active:     true,
+		pluginID:   pluginID,
+		pluginName: pluginName,
+		version:    resolvedVer,
+		isUpdate:   alreadyInstalled,
+		stage:      plugins.InstallStageResolving,
+		totalBytes: art.Size,
+	}
+	job := &pluginInstallJob{
+		seq:        seq,
+		pluginID:   pluginID,
+		pluginName: pluginName,
+		version:    resolvedVer,
+		isUpdate:   alreadyInstalled,
+		cancel:     cancel,
+		snap:       initialSnap,
+	}
+	ph.installJobs[pluginID] = job
+	ph.installOrder = append(ph.installOrder, pluginID)
+	ph.installJobSignal(pluginID).Set(initialSnap)
+	ph.installListRev.Update(func(n uint64) uint64 { return n + 1 })
+
+	mirror := strings.TrimSpace(ph.w.toolDownloads.GetUntracked().GitHubMirror)
+	client := mgr.Marketplace()
+
+	var progMu sync.Mutex
+	var lastPost time.Time
+	var lastStage plugins.InstallStage
+
+	postProgress := func(p plugins.InstallProgress) {
+		now := time.Now()
+		progMu.Lock()
+		force := p.Stage != lastStage || p.BytesDownloaded == 0 || (p.TotalBytes > 0 && p.BytesDownloaded >= p.TotalBytes)
+		if !force && now.Sub(lastPost) < 40*time.Millisecond {
+			progMu.Unlock()
+			return
+		}
+		lastPost = now
+		lastStage = p.Stage
+		progMu.Unlock()
+
+		snap := pluginInstallSnapshot{
+			active:          true,
+			pluginID:        pluginID,
+			pluginName:      pluginName,
+			version:         resolvedVer,
+			isUpdate:        alreadyInstalled,
+			stage:           p.Stage,
+			bytesDownloaded: p.BytesDownloaded,
+			totalBytes:      p.TotalBytes,
+		}
+		ph.w.cx.Post(func() {
+			if ph.w.disposed || ph.w.cx.Disposed() {
+				return
+			}
+			cur, ok := ph.installJobs[pluginID]
+			if !ok || cur.seq != seq {
+				return
+			}
+			cur.snap = snap
+			ph.installJobSignal(pluginID).Set(snap)
+		})
+	}
+
+	go func() {
+		data, _, dlErr := client.DownloadArtifactWithProgress(ctx, art, mirror, postProgress)
+		ph.w.cx.Post(func() {
+			if ph.w.disposed || ph.w.cx.Disposed() {
+				cancel()
+				return
+			}
+			cur, ok := ph.installJobs[pluginID]
+			if !ok || cur.seq != seq {
+				cancel()
+				return
+			}
+			trNow := locales.For(ph.w.cx)
+			if dlErr != nil || ctx.Err() != nil {
+				ph.finishInstallJob(pluginID, seq)
+				if errors.Is(dlErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+					ph.setInstallNotice(trNow.PluginInstallCancelled(pluginName), false)
+					if onDone != nil {
+						onDone(plugins.PluginStatus{}, true, nil)
+					}
+					return
+				}
+				errToReport := dlErr
+				if errToReport == nil {
+					errToReport = ctx.Err()
+				}
+				ph.setInstallNotice(trNow.PluginActionFailed(errToReport.Error()), true)
+				if onDone != nil {
+					onDone(plugins.PluginStatus{}, false, errToReport)
+				}
+				return
+			}
+
+			ps, instErr := mgr.InstallPackageBytesWithProgress(ctx, data, plugins.SourceMarketplace, false, func(p plugins.InstallProgress) {
+				snap := pluginInstallSnapshot{
+					active:          true,
+					pluginID:        pluginID,
+					pluginName:      pluginName,
+					version:         resolvedVer,
+					isUpdate:        alreadyInstalled,
+					stage:           p.Stage,
+					bytesDownloaded: p.BytesDownloaded,
+					totalBytes:      p.TotalBytes,
+				}
+				cur.snap = snap
+				ph.installJobSignal(pluginID).Set(snap)
+			})
+			ph.finishInstallJob(pluginID, seq)
+
+			if instErr != nil {
+				if errors.Is(instErr, context.Canceled) {
+					ph.setInstallNotice(trNow.PluginInstallCancelled(pluginName), false)
+					if onDone != nil {
+						onDone(plugins.PluginStatus{}, true, nil)
+					}
+					return
+				}
+				ph.setInstallNotice(trNow.PluginActionFailed(instErr.Error()), true)
+				if onDone != nil {
+					onDone(plugins.PluginStatus{}, false, instErr)
+				}
+				return
+			}
+
+			name := ps.State.ID
+			if ps.Manifest != nil && strings.TrimSpace(ps.Manifest.Name) != "" {
+				name = ps.Manifest.Name
+			}
+			ver := ps.State.ActiveVersion
+			if ps.State.PendingAction == plugins.PendingActivate && ps.State.PendingVersion != "" {
+				ver = ps.State.PendingVersion
+			}
+			ph.setInstallNotice(trNow.PluginInstallSucceeded(name, ver), false)
+			if onDone != nil {
+				onDone(ps, false, nil)
+			}
+		})
+	}()
 }
 
 func (ph *pluginHost) bump() {

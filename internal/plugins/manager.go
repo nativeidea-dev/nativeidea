@@ -306,9 +306,6 @@ func (m *Manager) List() []PluginStatus {
 	defer m.mu.RUnlock()
 	out := make([]PluginStatus, 0, len(m.plugins))
 	for _, mp := range m.plugins {
-		if mp.state.PendingAction == PendingRemove {
-			continue
-		}
 		ps := PluginStatus{
 			State:     mp.state,
 			Manifest:  mp.dual.Plugin,
@@ -319,11 +316,15 @@ func (m *Manager) List() []PluginStatus {
 			Resident:  mp.resident,
 			HasBinary: mp.hasBinary,
 		}
-		if m.index != nil {
+		if m.index != nil && mp.state.PendingAction != PendingRemove {
 			target := CurrentTargetName()
+			effectiveVer := mp.state.ActiveVersion
+			if mp.state.PendingAction == PendingActivate && mp.state.PendingVersion != "" && CompareVersions(mp.state.PendingVersion, effectiveVer) > 0 {
+				effectiveVer = mp.state.PendingVersion
+			}
 			for _, rp := range m.index.Plugins {
 				if rp.ID == mp.state.ID {
-					if latest, ok := rp.LatestCompatibleVersion(target, m.ideVersion); ok && CompareVersions(latest.Version, mp.state.ActiveVersion) > 0 {
+					if latest, ok := rp.LatestCompatibleVersion(target, m.ideVersion); ok && CompareVersions(latest.Version, effectiveVer) > 0 {
 						ps.UpdateVer = latest.Version
 					}
 					break
@@ -418,6 +419,29 @@ func (m *Manager) ApplyRevocations(revoked RegistryRevocations) []RevokedEvent {
 // for pluginID (latest version if version == ""), verifies SHA-256 and Ed25519,
 // and installs or stages an upgrade.
 func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version, githubMirror string) (PluginStatus, error) {
+	return m.InstallFromMarketplaceWithProgress(ctx, pluginID, version, githubMirror, nil)
+}
+
+// InstallFromMarketplaceWithProgress downloads, verifies, and installs (or
+// stages an upgrade for) pluginID while reporting stage and byte progress and
+// honoring ctx cancellation.
+func (m *Manager) InstallFromMarketplaceWithProgress(
+	ctx context.Context,
+	pluginID, version, githubMirror string,
+	onProgress ProgressFunc,
+) (PluginStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+	reportProgress(onProgress, InstallProgress{
+		PluginID: pluginID,
+		Version:  version,
+		Stage:    InstallStageResolving,
+	})
+
 	m.mu.RLock()
 	idx := m.index
 	ideVer := m.ideVersion
@@ -465,16 +489,58 @@ func (m *Manager) InstallFromMarketplace(ctx context.Context, pluginID, version,
 	if reason, revoked := idx.Revoked.IsRevoked(pluginID, art.SHA256); revoked {
 		return PluginStatus{}, fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
 	}
-	data, _, err := m.marketplace.DownloadArtifact(ctx, art, githubMirror)
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+
+	var wrapped ProgressFunc
+	if onProgress != nil {
+		resolvedVer := chosenVer.Version
+		wrapped = func(p InstallProgress) {
+			if p.PluginID == "" {
+				p.PluginID = pluginID
+			}
+			if p.Version == "" {
+				p.Version = resolvedVer
+			}
+			onProgress(p)
+		}
+	}
+
+	data, _, err := m.marketplace.DownloadArtifactWithProgress(ctx, art, githubMirror, wrapped)
 	if err != nil {
 		return PluginStatus{}, err
 	}
-	return m.InstallPackageBytes(ctx, data, SourceMarketplace, false)
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+	return m.InstallPackageBytesWithProgress(ctx, data, SourceMarketplace, false, wrapped)
 }
 
 // InstallPackageBytes safely extracts, verifies, stages read-only, and installs
 // (or stages an upgrade for) a .niplugin ZIP archive.
 func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source PluginSource, allowUnverifiedOverride bool) (PluginStatus, error) {
+	return m.InstallPackageBytesWithProgress(ctx, data, source, allowUnverifiedOverride, nil)
+}
+
+// InstallPackageBytesWithProgress safely extracts, verifies, stages read-only,
+// and installs (or stages an upgrade for) a .niplugin ZIP archive while
+// reporting stage progress and cleaning up temporary staging files if ctx is
+// cancelled or an error occurs.
+func (m *Manager) InstallPackageBytesWithProgress(
+	ctx context.Context,
+	data []byte,
+	source PluginSource,
+	allowUnverifiedOverride bool,
+	onProgress ProgressFunc,
+) (PluginStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+
 	m.mu.RLock()
 	root := m.rootDir
 	policy := m.policy
@@ -501,7 +567,13 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 		}
 	}()
 
-	if err := ExtractPackageZIP(data, tmpDir); err != nil {
+	reportProgress(onProgress, InstallProgress{
+		Stage: InstallStageExtracting,
+	})
+	if err := ExtractPackageZIPContext(ctx, data, tmpDir); err != nil {
+		return PluginStatus{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return PluginStatus{}, err
 	}
 	dm, err := LoadDualManifest(tmpDir)
@@ -526,22 +598,43 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 	if reason, isRev := revoked.IsRevoked(dm.Plugin.ID, pkgSHA, artSHA); isRev {
 		return PluginStatus{}, fmt.Errorf("%w: %s", ErrPluginRevoked, reason)
 	}
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
 
+	reportProgress(onProgress, InstallProgress{
+		PluginID: dm.Plugin.ID,
+		Version:  dm.Plugin.Version,
+		Stage:    InstallStageVerifying,
+	})
 	verRes, err := VerifyPluginDir(tmpDir, dm, policy)
 	if err != nil {
 		return PluginStatus{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+
+	reportProgress(onProgress, InstallProgress{
+		PluginID: dm.Plugin.ID,
+		Version:  dm.Plugin.Version,
+		Stage:    InstallStageInstalling,
+	})
 
 	// Stage read-only under <root>/<id>/<version>/ without overwriting any mapped version.
 	finalDir := filepath.Join(root, dm.Plugin.ID, dm.Plugin.Version)
-	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
-		return PluginStatus{}, err
-	}
+	pluginParentDir := filepath.Dir(finalDir)
 
 	m.mu.Lock()
 	existing := m.plugins[dm.Plugin.ID]
 	sameVersionLoaded := existing != nil && existing.loaded && existing.state.ActiveVersion == dm.Plugin.Version
 	m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return PluginStatus{}, err
+	}
+	if err := os.MkdirAll(pluginParentDir, 0o755); err != nil {
+		return PluginStatus{}, err
+	}
 	if sameVersionLoaded {
 		// Never overwrite a mapped version directory; stage under a distinct suffix.
 		finalDir = filepath.Join(root, dm.Plugin.ID, dm.Plugin.Version+"-"+nonce)
@@ -550,16 +643,31 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 	}
 
 	if err := os.Rename(tmpDir, finalDir); err != nil {
+		_ = os.Remove(pluginParentDir)
 		return PluginStatus{}, err
 	}
 	cleanupTmp = false
+	cleanupFinal := true
+	defer func() {
+		if cleanupFinal {
+			_ = RemoveReadOnlyTree(finalDir)
+			_ = os.Remove(pluginParentDir)
+		}
+	}()
+
 	if err := MakeTreeReadOnly(finalDir); err != nil {
+		return PluginStatus{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return PluginStatus{}, err
 	}
 
 	// Reload DualManifest with finalDir as Dir.
 	dm, err = LoadDualManifest(finalDir)
 	if err != nil {
+		return PluginStatus{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return PluginStatus{}, err
 	}
 
@@ -627,6 +735,7 @@ func (m *Manager) InstallPackageBytes(ctx context.Context, data []byte, source P
 		}
 		activateNow = dm.Plugin.HasStartupActivation()
 	}
+	cleanupFinal = false
 	restartCB := m.onRestartRequired
 	m.mu.Unlock()
 
@@ -1185,6 +1294,18 @@ func (m *Manager) ReloadPlugin(ctx context.Context, id string) error {
 
 // RollBack switches plugin id back to its stored PreviousVersion when present.
 func (m *Manager) RollBack(ctx context.Context, id string) error {
+	return m.RollBackWithProgress(ctx, id, nil)
+}
+
+// RollBackWithProgress switches plugin id back to its stored PreviousVersion
+// while reporting progress and honoring ctx cancellation.
+func (m *Manager) RollBackWithProgress(ctx context.Context, id string, onProgress ProgressFunc) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	mp, ok := m.plugins[id]
 	if !ok {
@@ -1205,15 +1326,27 @@ func (m *Manager) RollBack(ctx context.Context, id string) error {
 	wasLoaded := mp.loaded
 	m.mu.Unlock()
 
-	var restartRequired bool
-	if ext != nil && wasLoaded {
-		_ = ext.Close()
-		restartRequired = ext.Status().RestartRequired
+	reportProgress(onProgress, InstallProgress{
+		PluginID: id,
+		Version:  prevVer,
+		Stage:    InstallStageRollingBack,
+	})
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	prevDual, err := LoadDualManifest(prevDir)
 	if err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	var restartRequired bool
+	if ext != nil && wasLoaded {
+		_ = ext.Close()
+		restartRequired = ext.Status().RestartRequired
 	}
 
 	m.mu.Lock()
