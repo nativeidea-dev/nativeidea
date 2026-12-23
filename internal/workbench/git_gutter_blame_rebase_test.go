@@ -279,6 +279,7 @@ func TestGitBlameRevisionChooserBilingualTermsAndDiffEditorBlame(t *testing.T) {
 	execGit(t, root, "add", "story.txt")
 	execGit(t, root, "-c", "user.name=Grace Hopper", "-c", "user.email=grace@example.invalid",
 		"commit", "-qm", "Second chapter")
+	c2 := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD"))
 
 	writeSearchFixture(t, root, "story.txt", "chapter 1\nchapter 2\nchapter 3\n")
 	execGit(t, root, "add", "story.txt")
@@ -313,22 +314,53 @@ func TestGitBlameRevisionChooserBilingualTermsAndDiffEditorBlame(t *testing.T) {
 		return strings.Contains(app.Find("id:editor-git-annotations.revision-label").Text, c1[:8])
 	})
 
-	// Re-open chooser and submit manual ref "HEAD~1".
+	// Re-open chooser: invalid ref (-bad and nonexistent ref) keeps dialog open and shows error.
 	chooseActionByID(t, app, gitAnnotateRevisionID)
 	app.WaitFor("id:git-annotate-revision-dialog", uiWait)
+	app.Type("id:git-annotate-revision.input", "-bad")
+	app.Press("id:git-annotate-revision.submit")
+	app.WaitFor("id:git-annotate-revision.error", uiWait)
+	if !app.Exists("id:git-annotate-revision-dialog") {
+		t.Fatal("dialog closed on invalid ref -bad")
+	}
+
+	// Replace with valid manual ref "HEAD~1" -> resolves to c2, closes dialog, renders real blame lines with no error!
+	app.Clear("id:git-annotate-revision.input")
 	app.Type("id:git-annotate-revision.input", "HEAD~1")
 	app.Press("id:git-annotate-revision.submit")
 	app.WaitForGone("id:git-annotate-revision-dialog", uiWait)
 	app.WaitUntil(uiWait, func() bool {
-		return strings.Contains(app.Find("id:editor-git-annotations.revision-label").Text, "HEAD~1")
+		return strings.Contains(app.Find("id:editor-git-annotations.revision-label").Text, c2[:8])
 	})
+	app.WaitUntil(uiWait, func() bool {
+		rows := app.Query("id:editor-git-annotation")
+		return len(rows) == 2 && strings.Contains(rows[0].Props.Label, "Lovelace") && strings.Contains(rows[1].Props.Label, "Hopper")
+	})
+	if app.Exists("id:editor-git-annotations.error") {
+		t.Fatalf("unexpected blame error after manual HEAD~1 ref: %q", app.Find("id:editor-git-annotations.error").Text)
+	}
 
-	// Right-click inside Diff editor (Compare With…) enables inline Git Blame in the Diff pane.
-	otherPath := filepath.Join(root, "other.txt")
-	app.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: otherPath}} }
+	// Right-click inside Diff editor (Compare With…): project file supports Blame,
+	// while an external loose file with the SAME basename does NOT falsely blame the project file.
+	outsideDir := t.TempDir()
+	outsideSameName := filepath.Join(outsideDir, "story.txt")
+	writeSearchFixture(t, outsideDir, "story.txt", "external loose story\n")
+	app.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: outsideSameName}} }
 	app.RightClick("id:folder-entries >> text:story.txt")
 	chooseWorkbenchMenu(app, "Compare With…")
 	app.WaitFor("id:comparison.editor.left >> text:chapter 3", uiWait)
+	app.WaitFor("id:comparison.editor.right >> text:external loose story", uiWait)
+
+	// Right-clicking external loose file on the right pane must NOT offer Annotate with Git Blame.
+	app.RightClick("id:comparison.editor.right >> text:external loose story")
+	app.WaitFor("role:menu", uiWait)
+	if app.Exists(`role:menuitemcheckbox "Annotate with Git Blame"`) || app.Exists(`role:menuitem "Annotate with Git Blame"`) {
+		t.Fatal("external loose file in diff editor should not offer Annotate with Git Blame")
+	}
+	app.Key("Escape")
+	app.WaitForGone("role:menu", uiWait)
+
+	// Right-clicking tracked project file on the left pane enables inline Git Blame.
 	app.RightClick("id:comparison.editor.left >> text:chapter 3")
 	chooseWorkbenchMenu(app, "Annotate with Git Blame")
 	app.WaitFor("id:comparison.blame.left", uiWait)
@@ -336,6 +368,64 @@ func TestGitBlameRevisionChooserBilingualTermsAndDiffEditorBlame(t *testing.T) {
 		rows := app.Query("id:comparison.blame-row.left")
 		return len(rows) >= 3 && strings.Contains(rows[0].Props.Label, "Lovelace")
 	})
+}
+
+func TestEditorGitGutterDirtyBufferSavesBeforeStageAndIMEGuard(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "draft.txt", "alpha\nbeta\ngamma\n")
+	execGit(t, root, "add", "draft.txt")
+	execGit(t, root, "commit", "-qm", "initial")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Locale: "en", Idiom: core.IdiomDesktop}), nsgotest.Size(1200, 720))
+
+	postSync := func(fn func()) {
+		done := false
+		app.Post(func() {
+			fn()
+			done = true
+		})
+		app.WaitUntil(uiWait, func() bool { return done })
+	}
+
+	app.WaitFor("id:git.head", uiWait)
+	app.WaitFor("id:folder-entries >> text:draft.txt", uiWait)
+	app.DoublePress("id:folder-entries >> text:draft.txt")
+	app.WaitFor("id:document-editor >> text:alpha", uiWait)
+
+	// Edit in editor without saving (dirty buffer).
+	app.Focus("label:Code editor")
+	app.Commit("label:Code editor", "edited ")
+	app.WaitFor("id:document-editor >> text:edited alpha", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return len(app.Query("id:editor-git-gutter-marker")) == 1
+	})
+
+	// Open popup and press Stage -> must save dirty file to disk before updating git index.
+	app.Press("id:editor-git-gutter-marker >> nth=0")
+	app.WaitFor("id:editor-git-gutter-popup", uiWait)
+	app.Press("id:editor-git-gutter-popup.stage")
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-git-gutter-popup.stage-badge") &&
+			app.Find("id:editor-git-gutter-popup.stage-badge").Text == "Staged"
+	})
+	diskEquals(t, filepath.Join(root, "draft.txt"), "edited alpha\nbeta\ngamma\n")
+	if got := execGit(t, root, "show", ":draft.txt"); got != "edited alpha\nbeta\ngamma\n" {
+		t.Fatalf("index after dirty-buffer stage = %q", got)
+	}
+
+	// Entering IME composition while popup is open auto-dismisses the popup.
+	postSync(func() { w.active.Get().composing.Set(true) })
+	app.WaitForGone("id:editor-git-gutter-popup", uiWait)
+	postSync(func() { w.active.Get().composing.Set(false) })
 }
 
 func TestGitInteractiveRebasePreviewAndQuickActions(t *testing.T) {
@@ -380,6 +470,11 @@ func TestGitInteractiveRebasePreviewAndQuickActions(t *testing.T) {
 	app.WaitUntil(uiWait, func() bool {
 		return strings.Contains(app.Find(msgID).Text, "updated")
 	})
+	// Re-clicking Reword must preserve the user's edited commit message.
+	app.Press("id:git-rebase-plan.quick.reword")
+	if got := app.Find(msgID).Text; !strings.Contains(got, "updated") {
+		t.Fatalf("re-clicking Reword overwrote edited message: %q", got)
+	}
 
 	// Quick toolbar Drop then Pick toggles action cleanly; Move Up reorders second above first.
 	app.Press("id:git-rebase-plan.quick.drop")

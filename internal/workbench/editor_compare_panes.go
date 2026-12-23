@@ -205,7 +205,10 @@ func (p *comparisonView) gitBlameTarget(side int) (rootRel, repoRel string, ok b
 	}
 	src := p.sources.Get()[side]
 	candidate := src.projectPath
-	if candidate == "" && src.disk != nil {
+	if candidate == "" {
+		if src.disk == nil || src.disk.Folder() == nil || src.disk.Folder().Path != p.request.tree.root.Path {
+			return "", "", false
+		}
 		candidate = src.disk.Path
 	}
 	if candidate == "" {
@@ -219,52 +222,83 @@ func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string
 		return a.rootRel == b.rootRel && a.repoRel == b.repoRel && a.loading == b.loading &&
 			a.err == b.err && slices.Equal(a.lines, b.lines)
 	})
+	var lastTargetKey string
 	cx.Effect(func() {
 		if !p.annotate[side].Get() {
+			lastTargetKey = ""
 			blameSnap.Set(gitBlameSnapshot{})
 			return
 		}
 		tree := p.request.tree
 		rootRel, repoRel, ok := p.gitBlameTarget(side)
 		if tree == nil || !ok {
+			lastTargetKey = ""
 			blameSnap.Set(gitBlameSnapshot{err: locales.For(cx).NoGitRepository()})
 			return
 		}
 		textCopy := p.text.Get().value[side]
 		opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
-		blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, loading: true})
+		targetKey := rootRel + "\x00" + repoRel
+		immediate := targetKey != lastTargetKey
+		lastTargetKey = targetKey
+		if immediate {
+			blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, loading: true})
+		}
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
-		go func() {
-			reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
-			defer reqCancel()
-			repo, err := tree.root.GitRootFolder(rootRel)
-			if err != nil {
-				cx.Post(func() {
-					if ctx.Err() == nil {
-						blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, err: p.w.gitError(err)})
-					}
-				})
+		run := func() {
+			if ctx.Err() != nil {
 				return
 			}
-			lines, err := repo.GitBlameWithOptions(reqCtx, repoRel, workspace.GitBlameOptions{
-				Contents:                   &textCopy,
-				IgnoreWhitespace:           opts.IgnoreWhitespace,
-				DetectMovementsWithinFile:  opts.Movement == gitAnnotationMovementWithinFile,
-				DetectMovementsAcrossFiles: opts.Movement == gitAnnotationMovementAcrossFiles,
-			})
-			cx.Post(func() {
-				if ctx.Err() != nil {
-					return
-				}
+			go func() {
+				reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+				defer reqCancel()
+				repo, err := tree.root.GitRootFolder(rootRel)
 				if err != nil {
-					blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, err: formatGitBlameError(cx, err)})
+					cx.Post(func() {
+						if ctx.Err() == nil {
+							blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, err: p.w.gitError(err)})
+						}
+					})
 					return
 				}
-				blameSnap.Set(gitBlameSnapshot{lines: lines, rootRel: rootRel, repoRel: repoRel})
-			})
-		}()
+				lines, err := repo.GitBlameWithOptions(reqCtx, repoRel, workspace.GitBlameOptions{
+					Contents:                   &textCopy,
+					IgnoreWhitespace:           opts.IgnoreWhitespace,
+					DetectMovementsWithinFile:  opts.Movement == gitAnnotationMovementWithinFile,
+					DetectMovementsAcrossFiles: opts.Movement == gitAnnotationMovementAcrossFiles,
+				})
+				cx.Post(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					if err != nil {
+						blameSnap.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, err: formatGitBlameError(cx, err)})
+						return
+					}
+					blameSnap.Set(gitBlameSnapshot{lines: lines, rootRel: rootRel, repoRel: repoRel})
+				})
+			}()
+		}
+		if immediate {
+			run()
+		} else {
+			stop := cx.AfterFunc(250*time.Millisecond, run)
+			cx.Cleanup(func() { stop() })
+		}
 	})
+
+	type diffBlameMetrics struct {
+		ageIdx blameCommitAgeIndex
+		layout blameColumnLayout
+	}
+	metricsMemo := core.NewMemoFunc(cx, func() diffBlameMetrics {
+		snap := blameSnap.Get()
+		opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
+		ageIdx := buildBlameCommitAgeIndex(snap.lines)
+		layout := computeBlameColumnLayout(cx, snap.lines, ageIdx.latestCommit, opts, cx.WallTime().Local(), p.w.datePreferences.Get())
+		return diffBlameMetrics{ageIdx: ageIdx, layout: layout}
+	}, func(a, b diffBlameMetrics) bool { return false })
 
 	tr := locales.For(cx)
 	colRef := new(core.Ref)
@@ -280,12 +314,9 @@ func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string
 				OnLayout: func(bounds core.Bounds) { colBounds.Set(bounds) },
 				Style:    core.Style{FlexShrink: core.NoShrink, Overflow: core.Hidden},
 				StyleFunc: func() core.Style {
-					snap := blameSnap.Get()
-					opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
-					ageIdx := buildBlameCommitAgeIndex(snap.lines)
-					layout := computeBlameColumnLayout(cx, snap.lines, ageIdx.latestCommit, opts, cx.WallTime().Local(), p.w.datePreferences.Get())
+					m := metricsMemo.Get()
 					return core.Style{
-						Width:       core.Pt(layout.totalWidth),
+						Width:       core.Pt(m.layout.totalWidth),
 						Background:  role(cx, "editorSurface")(),
 						Borders:     core.Edges{Right: 1},
 						BorderColor: role(cx, "editorGutterBorder")(),
@@ -308,10 +339,11 @@ func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string
 						return nil
 					}
 					vis := p.refs[side].VisibleRange()
-					ageIdx := buildBlameCommitAgeIndex(snap.lines)
+					m := metricsMemo.Get()
+					ageIdx := m.ageIdx
+					colLayout := m.layout
 					now := cx.WallTime().Local()
 					datePrefs := p.w.datePreferences.Get()
-					colLayout := computeBlameColumnLayout(cx, snap.lines, ageIdx.latestCommit, opts, now, datePrefs)
 					var rows core.Group
 					for i, line := range snap.lines {
 						if i < vis.Start.Line || i > vis.End.Line {

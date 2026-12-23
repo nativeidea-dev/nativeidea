@@ -12,6 +12,13 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/merge"
 )
 
+const (
+	// GitGutterMaxBytes caps file/blob size for live editor gutter hunk diffs.
+	GitGutterMaxBytes = 2 << 20
+	// GitGutterMaxLines caps line count for live editor gutter hunk diffs.
+	GitGutterMaxLines = 50000
+)
+
 // GitGutterKind classifies a line-level Git change shown in the editor gutter.
 type GitGutterKind uint8
 
@@ -58,6 +65,11 @@ type GitGutterBase struct {
 	Staging  GitStaging
 }
 
+// ExceedsGitGutterLimit reports whether text is too large for live gutter diffs.
+func ExceedsGitGutterLimit(text string) bool {
+	return len(text) > GitGutterMaxBytes || strings.Count(text, "\n") >= GitGutterMaxLines
+}
+
 func checkNoSymlinkPathInRoot(root *os.Root, rel string) error {
 	clean := path.Clean(filepath.ToSlash(strings.TrimSpace(rel)))
 	if clean == "" || clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "../") || clean == ".." {
@@ -68,9 +80,6 @@ func checkNoSymlinkPathInRoot(root *os.Root, rel string) error {
 		sub := strings.Join(parts[:i], "/")
 		info, err := root.Lstat(sub)
 		if errors.Is(err, fs.ErrNotExist) {
-			if i == len(parts) {
-				return nil
-			}
 			return nil
 		}
 		if err != nil {
@@ -85,7 +94,7 @@ func checkNoSymlinkPathInRoot(root *os.Root, rel string) error {
 
 // GitGutterBase loads HEAD and Index text blobs for relPath within a Git root,
 // rejecting symlinks via os.Root/Lstat and returning an empty baseline for
-// untracked files.
+// untracked or oversized files.
 func (f *Folder) GitGutterBase(ctx context.Context, relPath, originalPath string) (GitGutterBase, error) {
 	if err := f.checkGitRoot(ctx); err != nil {
 		return GitGutterBase{}, err
@@ -120,6 +129,9 @@ func (f *Folder) GitGutterBase(ctx context.Context, relPath, originalPath string
 		if blobErr != nil {
 			return GitGutterBase{}, blobErr
 		}
+		if ExceedsGitGutterLimit(raw) {
+			return GitGutterBase{}, nil
+		}
 		staging.raw = raw
 		staging.Index = editorText(raw)
 	}
@@ -147,7 +159,12 @@ func (f *Folder) GitGutterBase(ctx context.Context, relPath, originalPath string
 			if blobErr != nil {
 				return GitGutterBase{}, blobErr
 			}
+			if ExceedsGitGutterLimit(raw) {
+				return GitGutterBase{}, nil
+			}
 			staging.Head = editorText(raw)
+			staging.headRaw = raw
+			staging.headMode = fields[0]
 			staging.hasHead = true
 		}
 	}
@@ -209,13 +226,21 @@ func ComputeGitGutterHunks(base GitGutterBase, bufferText string) []GitGutterHun
 	if !base.HasHead && !base.HasIndex {
 		return nil
 	}
+	if ExceedsGitGutterLimit(bufferText) || ExceedsGitGutterLimit(base.Head) || ExceedsGitGutterLimit(base.Index) {
+		return nil
+	}
 	head := ""
 	if base.HasHead {
 		head = base.Head
 	}
-	index := head
+	// When HasHead && !HasIndex (e.g. git rm --cached), the index entry is empty.
+	index := ""
 	if base.HasIndex {
 		index = base.Index
+	}
+
+	if head == bufferText && (!base.HasIndex || index == bufferText) {
+		return nil
 	}
 
 	headToBuf := merge.LineEdits(head, bufferText)
@@ -223,20 +248,37 @@ func ComputeGitGutterHunks(base GitGutterBase, bufferText string) []GitGutterHun
 		return nil
 	}
 
-	indexToBuf := merge.LineEdits(index, bufferText)
-	unstagedBufRanges := make([]merge.Range, 0, len(indexToBuf))
-	unstagedShift := 0
-	for _, edit := range indexToBuf {
-		bStart := edit.Start + unstagedShift
-		bEnd := bStart + len(edit.Text)
-		unstagedBufRanges = append(unstagedBufRanges, merge.Range{Start: bStart, End: bEnd})
-		unstagedShift += len(edit.Text) - (edit.End - edit.Start)
-	}
-
-	headToIndex := merge.LineEdits(head, index)
-	stagedHeadRanges := make([]merge.Range, 0, len(headToIndex))
-	for _, edit := range headToIndex {
-		stagedHeadRanges = append(stagedHeadRanges, edit.Range)
+	var unstagedBufRanges []merge.Range
+	var stagedHeadRanges []merge.Range
+	if base.HasIndex && index == head {
+		// Fast path: index matches HEAD (no staged changes at all).
+		unstagedBufRanges = make([]merge.Range, 0, len(headToBuf))
+		shift := 0
+		for _, edit := range headToBuf {
+			bStart := edit.Start + shift
+			bEnd := bStart + len(edit.Text)
+			unstagedBufRanges = append(unstagedBufRanges, merge.Range{Start: bStart, End: bEnd})
+			shift += len(edit.Text) - (edit.End - edit.Start)
+		}
+	} else {
+		if index != bufferText {
+			indexToBuf := merge.LineEdits(index, bufferText)
+			unstagedBufRanges = make([]merge.Range, 0, len(indexToBuf))
+			unstagedShift := 0
+			for _, edit := range indexToBuf {
+				bStart := edit.Start + unstagedShift
+				bEnd := bStart + len(edit.Text)
+				unstagedBufRanges = append(unstagedBufRanges, merge.Range{Start: bStart, End: bEnd})
+				unstagedShift += len(edit.Text) - (edit.End - edit.Start)
+			}
+		}
+		if head != index {
+			headToIndex := merge.LineEdits(head, index)
+			stagedHeadRanges = make([]merge.Range, 0, len(headToIndex))
+			for _, edit := range headToIndex {
+				stagedHeadRanges = append(stagedHeadRanges, edit.Range)
+			}
+		}
 	}
 
 	hunks := make([]GitGutterHunk, 0, len(headToBuf))
@@ -306,10 +348,10 @@ func ComputeGitGutterHunks(base GitGutterBase, bufferText string) []GitGutterHun
 // StageGitGutterHunk returns the next Index content with only the unstaged
 // edits belonging to hunk applied from bufferText.
 func StageGitGutterHunk(base GitGutterBase, bufferText string, hunk GitGutterHunk) (string, bool) {
-	index := ""
-	if base.HasIndex {
-		index = base.Index
+	if !base.HasIndex {
+		return "", false
 	}
+	index := base.Index
 	edits := merge.LineEdits(index, bufferText)
 	if len(edits) == 0 {
 		return index, false
@@ -385,6 +427,9 @@ func UnstageGitGutterHunk(base GitGutterBase, hunk GitGutterHunk) (nextIndex str
 // GitStageGutterHunk stages or unstages a single editor gutter hunk into the
 // repository index while verifying index integrity and symlink safety.
 func (f *Folder) GitStageGutterHunk(ctx context.Context, base GitGutterBase, bufferText string, hunk GitGutterHunk, unstage bool) error {
+	if !base.HasIndex {
+		return ErrGitIndexChanged
+	}
 	if unstage {
 		nextIndex, removeFromIndex, changed := UnstageGitGutterHunk(base, hunk)
 		if !changed {

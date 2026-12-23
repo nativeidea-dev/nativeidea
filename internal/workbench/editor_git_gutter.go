@@ -33,9 +33,10 @@ type editorGitGutterState struct {
 }
 
 func equalEditorGitGutterState(a, b editorGitGutterState) bool {
-	return a.rootRel == b.rootRel && a.repoRel == b.repoRel && a.version == b.version &&
-		a.base.HasHead == b.base.HasHead && a.base.HasIndex == b.base.HasIndex &&
-		a.base.Head == b.base.Head && a.base.Index == b.base.Index &&
+	return a.rootRel == b.rootRel && a.repoRel == b.repoRel &&
+		a.version == b.version && a.base.HasHead == b.base.HasHead &&
+		a.base.HasIndex == b.base.HasIndex &&
+		a.base.Staging.RevisionKey() == b.base.Staging.RevisionKey() &&
 		slices.Equal(a.hunks, b.hunks)
 }
 
@@ -172,14 +173,12 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 		rootRel string
 		repoRel string
 		base    workspace.GitGutterBase
-		seq     uint64
 	}
 	baseSnap := core.NewSignalFunc(cx, baseSnapshot{}, func(a, b baseSnapshot) bool {
-		return a.loaded == b.loaded && a.rootRel == b.rootRel && a.repoRel == b.repoRel && a.seq == b.seq &&
+		return a.loaded == b.loaded && a.rootRel == b.rootRel && a.repoRel == b.repoRel &&
 			a.base.HasHead == b.base.HasHead && a.base.HasIndex == b.base.HasIndex &&
-			a.base.Head == b.base.Head && a.base.Index == b.base.Index
+			a.base.Staging.RevisionKey() == b.base.Staging.RevisionKey()
 	})
-	var nextSeq uint64
 
 	// Reload HEAD/Index baseline when repository state or path changes (not on every edit).
 	cx.Effect(func() {
@@ -211,6 +210,11 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 			defer reqCancel()
 			repo, err := tree.root.GitRootFolder(rootRel)
 			if err != nil {
+				cx.Post(func() {
+					if ctx.Err() == nil && w.project.Get() == tree && b.path.Get() == path {
+						baseSnap.Set(baseSnapshot{})
+					}
+				})
 				return
 			}
 			base, err := repo.GitGutterBase(reqCtx, repoRel, original)
@@ -222,38 +226,49 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 					baseSnap.Set(baseSnapshot{})
 					return
 				}
-				nextSeq++
 				baseSnap.Set(baseSnapshot{
 					loaded:  true,
 					rootRel: rootRel,
 					repoRel: repoRel,
 					base:    base,
-					seq:     nextSeq,
 				})
 			})
 		}()
 	})
 
 	// Recompute line-level hunks asynchronously (debounced during active edits).
-	var lastBaseSeq uint64
+	var lastBaseKey [2]string
+	var lastBaseLoaded bool
+	var diffSeq uint64
 	cx.Effect(func() {
 		snap := baseSnap.Get()
 		version := b.version.Get()
 		path := b.path.Get()
-		if !snap.loaded || (!snap.base.HasHead && !snap.base.HasIndex) || len(b.text) > workspace.LargeFileThreshold {
+		if !snap.loaded || (!snap.base.HasHead && !snap.base.HasIndex) || workspace.ExceedsGitGutterLimit(b.text) {
+			lastBaseLoaded = false
 			b.gitGutter.Set(editorGitGutterState{})
 			return
 		}
 		textCopy := b.text
-		immediate := snap.seq != lastBaseSeq
-		lastBaseSeq = snap.seq
+		curKey := snap.base.Staging.RevisionKey()
+		immediate := !lastBaseLoaded || curKey != lastBaseKey
+		lastBaseLoaded = true
+		lastBaseKey = curKey
+		diffSeq++
+		myDiffSeq := diffSeq
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		run := func() {
+			if ctx.Err() != nil {
+				return
+			}
 			go func() {
+				if ctx.Err() != nil {
+					return
+				}
 				hunks := workspace.ComputeGitGutterHunks(snap.base, textCopy)
 				cx.Post(func() {
-					if ctx.Err() != nil || b.path.Get() != path || b.version.Get() != version {
+					if ctx.Err() != nil || diffSeq != myDiffSeq || b.path.Get() != path || b.version.Get() != version {
 						return
 					}
 					b.gitGutter.Set(editorGitGutterState{
@@ -568,7 +583,9 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 			b.gitGutterPopup.Set(nil)
 		}
 		cx.Effect(func() {
-			if w.active.Get() != b || w.openDialog.Get() != "" || len(b.gitGutter.Get().hunks) == 0 {
+			if w.active.Get() != b || w.openDialog.Get() != "" ||
+				b.version.Get() != popup.version || b.composing.Get() ||
+				len(b.gitGutter.Get().hunks) == 0 {
 				closePopup()
 			}
 		})
@@ -606,7 +623,7 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 
 		rollbackHunk := func() {
 			cur := b.gitGutter.GetUntracked()
-			if b.isReadOnly() || cur.version != b.version.GetUntracked() || idx >= len(cur.hunks) {
+			if b.isReadOnly() || b.composing.GetUntracked() || cur.version != b.version.GetUntracked() || idx >= len(cur.hunks) {
 				return
 			}
 			h := cur.hunks[idx]
@@ -663,32 +680,51 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 			stageIcon = icons.Minus
 		}
 		stageHunk := func() {
-			if tree == nil || !tree.trusted.Get() || tree.git.busy.Get() {
+			if tree == nil || !tree.trusted.Get() || tree.git.busy.Get() || b.saving.GetUntracked() || b.composing.GetUntracked() {
 				return
 			}
 			cur := b.gitGutter.GetUntracked()
-			if idx >= len(cur.hunks) {
+			if idx >= len(cur.hunks) || !cur.base.HasIndex {
 				return
 			}
-			h := cur.hunks[idx]
-			textSnapshot := b.text
-			baseSnapshot := cur.base
-			rootRel := cur.rootRel
-			w.gitMutation(tree, func(ctx context.Context) error {
-				repo, err := tree.root.GitRootFolder(rootRel)
-				if err != nil {
-					return err
+			runStage := func() {
+				latest := b.gitGutter.GetUntracked()
+				if tree != w.project.Get() || !tree.trusted.Get() || tree.git.busy.Get() || idx >= len(latest.hunks) || !latest.base.HasIndex {
+					return
 				}
-				return repo.GitStageGutterHunk(ctx, baseSnapshot, textSnapshot, h, unstage)
-			}, func(err error) {
-				if err != nil {
-					w.notify(tree, icons.Warning, stageLabel(), w.gitError(err))
+				if !unstage && b.dirty.GetUntracked() {
+					return
 				}
-			})
+				h := latest.hunks[idx]
+				textSnapshot := b.text
+				baseSnapshot := latest.base
+				rootRel := latest.rootRel
+				w.gitMutation(tree, func(ctx context.Context) error {
+					repo, err := tree.root.GitRootFolder(rootRel)
+					if err != nil {
+						return err
+					}
+					return repo.GitStageGutterHunk(ctx, baseSnapshot, textSnapshot, h, unstage)
+				}, func(err error) {
+					if err != nil {
+						w.notify(tree, icons.Warning, stageLabel(), w.gitError(err))
+					}
+				})
+			}
+			if !unstage && b.dirty.GetUntracked() {
+				w.saveDocument(b, false, func(saved bool) {
+					if saved {
+						runStage()
+					}
+				})
+				return
+			}
+			runStage()
 		}
 
-		canStage := func() bool {
-			return tree == nil || !tree.trusted.Get() || tree.git.busy.Get()
+		disableStage := func() bool {
+			return tree == nil || !tree.trusted.Get() || tree.git.busy.Get() ||
+				b.saving.Get() || b.composing.Get() || !b.gitGutter.Get().base.HasIndex
 		}
 
 		prevBtn := iconButton(cx, "editor-git-gutter-popup.prev", tr.GitPrevChange, icons.Up, 22, func() { stepHunk(-1) })
@@ -696,12 +732,12 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 		nextBtn := iconButton(cx, "editor-git-gutter-popup.next", tr.GitNextChange, icons.Down, 22, func() { stepHunk(1) })
 		nextBtn.Disabled = func() bool { return total <= 1 }
 		rollbackBtn := iconButton(cx, "editor-git-gutter-popup.rollback", tr.GitGutterRollback, icons.Undo, 22, rollbackHunk)
-		rollbackBtn.Disabled = func() bool { return b.isReadOnly() }
+		rollbackBtn.Disabled = func() bool { return b.isReadOnly() || b.composing.Get() }
 		copyBtn := iconButton(cx, "editor-git-gutter-popup.copy", tr.GitGutterCopyOldText, icons.Copy, 22, copyOldText)
 		copyBtn.Disabled = func() bool { return hunk.OldText == "" }
 		diffBtn := iconButton(cx, "editor-git-gutter-popup.show-diff", tr.ShowGitDiff, icons.Diff, 22, showDiff)
 		stageBtn := iconButton(cx, "editor-git-gutter-popup.stage", stageLabel, stageIcon, 22, stageHunk)
-		stageBtn.Disabled = canStage
+		stageBtn.Disabled = disableStage
 
 		var bodyNode core.Node
 		if hunk.OldText != "" {

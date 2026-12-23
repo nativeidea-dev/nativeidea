@@ -15,12 +15,18 @@ type GitStaging struct {
 	gitHead           string
 	entry             gitStage
 	raw               string
+	headRaw           string
+	headMode          string
 	hasHead           bool
 	project           *project
 }
 
 func (s GitStaging) HasIndex() bool { return s.entry.object != "" }
 func (s GitStaging) HasHead() bool  { return s.hasHead }
+
+// RevisionKey returns the compact Git HEAD commit and stage-zero blob object
+// IDs identifying this baseline without comparing full file contents.
+func (s GitStaging) RevisionKey() [2]string { return [2]string{s.gitHead, s.entry.object} }
 
 func (f *Folder) GitStaging(ctx context.Context, change GitChange) (GitStaging, error) {
 	f.project.saves.Lock()
@@ -72,6 +78,8 @@ func (f *Folder) readGitStaging(ctx context.Context, change GitChange) (GitStagi
 				return result, err
 			}
 			result.Head = editorText(raw)
+			result.headRaw = raw
+			result.headMode = fields[0]
 			result.hasHead = true
 		}
 	}
@@ -153,18 +161,38 @@ func (f *Folder) GitWriteIndex(ctx context.Context, seen GitStaging, text string
 	}
 	mode := entry.mode
 	if mode == "" {
-		if seen.Worktree == nil {
+		switch {
+		case seen.Worktree != nil:
+			mode = "100644"
+			if seen.Worktree.info.Mode().Perm()&0100 != 0 {
+				mode = "100755"
+			}
+		case seen.headMode != "":
+			mode = seen.headMode
+		default:
 			return fs.ErrInvalid
 		}
-		mode = "100644"
-		if seen.Worktree.info.Mode().Perm()&0100 != 0 {
-			mode = "100755"
-		}
 	}
-	// Stage zero is a blob from Git. Preserve its line endings and avoid
-	// reapplying a worktree clean filter to the bytes already in the index.
-	original := &Document{Text: seen.Index, raw: seen.raw}
-	hash, err := f.git(ctx, original.diskText(text), "hash-object", "-w", "--stdin")
+	// Stage zero is a blob from Git. Preserve its UTF-8 BOM and line endings,
+	// avoiding reapplying a worktree clean filter to bytes already in the index.
+	rawBaseline := seen.raw
+	baseText := seen.Index
+	if rawBaseline == "" && seen.Worktree != nil {
+		rawBaseline = seen.Worktree.raw
+		baseText = seen.Worktree.Text
+	}
+	if rawBaseline == "" && seen.headRaw != "" {
+		rawBaseline = seen.headRaw
+		baseText = seen.Head
+	}
+	hasBOM := strings.HasPrefix(rawBaseline, bom)
+	sourceText := strings.TrimPrefix(rawBaseline, bom)
+	original := &Document{Text: baseText, sourceText: sourceText, raw: rawBaseline}
+	encoded := original.diskText(text)
+	if hasBOM && !strings.HasPrefix(encoded, bom) {
+		encoded = bom + encoded
+	}
+	hash, err := f.git(ctx, encoded, "hash-object", "-w", "--stdin")
 	if err != nil {
 		return err
 	}

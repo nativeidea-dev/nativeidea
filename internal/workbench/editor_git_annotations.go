@@ -105,10 +105,22 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 		rev := core.NewSignal(cx, "")
 		commits := core.NewSignalFunc(cx, []workspace.GitCommit(nil), nil)
 		loading := core.NewSignal(cx, true)
+		resolving := core.NewSignal(cx, false)
 		loadErr := core.NewSignal(cx, "")
 		selectedHash := core.NewSignal(cx, "")
-		closeDlg := func() { w.openDialog.Set("") }
+		var resolveCancel context.CancelFunc
+		closeDlg := func() {
+			if resolveCancel != nil {
+				resolveCancel()
+				resolveCancel = nil
+			}
+			w.openDialog.Set("")
+		}
 		cx.Cleanup(func() {
+			if resolveCancel != nil {
+				resolveCancel()
+				resolveCancel = nil
+			}
 			if w.annotateRevisionDialog == d {
 				w.annotateRevisionDialog = nil
 			}
@@ -118,9 +130,10 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 				}
 			})
 		})
+		rootRel, repoRel, hasGitRoot := "", "", false
 		if tree != nil {
-			rootRel, repoRel, ok := resolveFileGitRoot(tree, d.tab.path.GetUntracked())
-			if ok {
+			rootRel, repoRel, hasGitRoot = resolveFileGitRoot(tree, d.tab.path.GetUntracked())
+			if hasGitRoot {
 				cx.Effect(func() {
 					ctx, cancel := context.WithCancel(cx.Context())
 					cx.Cleanup(cancel)
@@ -144,6 +157,11 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 							}
 							loading.Set(false)
 							if err != nil {
+								msg := err.Error()
+								if strings.Contains(msg, "bad revision 'HEAD'") || strings.Contains(msg, "does not have any commits yet") {
+									commits.Set(nil)
+									return
+								}
 								loadErr.Set(w.gitError(err))
 								return
 							}
@@ -179,19 +197,51 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 			return out
 		}, nil)
 
-		applyRevision := func(target string) {
-			target = strings.TrimSpace(target)
-			if target == "" {
-				return
-			}
+		applyResolvedCommit := func(resolvedHash string) {
 			d.tab.annotations.Set(true)
 			d.tab.annotationPopup.Set(nil)
 			d.tab.annotationSelected.Set("")
 			d.tab.annotationHistory.Update(func(stack []gitAnnotationRevision) []gitAnnotationRevision {
-				return append(slices.Clone(stack), gitAnnotationRevision{commit: target})
+				return append(slices.Clone(stack), gitAnnotationRevision{commit: resolvedHash})
 			})
 			w.openDialog.Set("")
 			d.tab.ref.Focus()
+		}
+		applyRevision := func(target string) {
+			target = strings.TrimSpace(target)
+			if target == "" || resolving.GetUntracked() {
+				return
+			}
+			if tree == nil || !hasGitRoot {
+				loadErr.Set(tr.NoGitRepository())
+				return
+			}
+			loadErr.Set("")
+			if resolveCancel != nil {
+				resolveCancel()
+			}
+			ctx, cancel := context.WithCancel(cx.Context())
+			resolveCancel = cancel
+			resolving.Set(true)
+			go func() {
+				reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+				defer reqCancel()
+				repo, err := tree.root.GitRootFolder(rootRel)
+				if err == nil {
+					target, err = repo.GitResolveCommitRevision(reqCtx, target)
+				}
+				cx.Post(func() {
+					if ctx.Err() != nil || w.annotateRevisionDialog != d {
+						return
+					}
+					resolving.Set(false)
+					if err != nil {
+						loadErr.Set(tr.GitRevisionNotFound())
+						return
+					}
+					applyResolvedCommit(target)
+				})
+			}()
 		}
 		submit := func() {
 			target := strings.TrimSpace(rev.Get())
@@ -329,6 +379,7 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 					Value:           rev.Get,
 					OnChange: func(v string) {
 						rev.Set(v)
+						loadErr.Set("")
 						if strings.TrimSpace(v) != "" {
 							selectedHash.Set("")
 						}
@@ -338,7 +389,9 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 				},
 				notice(cx, "git-annotate-revision.error", loadErr),
 				core.View{
-					Style: core.Style{CornerRadius: 6, BorderWidth: 1, Overflow: core.Hidden},
+					Role:      core.RoleListbox,
+					LabelFunc: tr.GitBlameRevisionHistory,
+					Style:     core.Style{CornerRadius: 6, BorderWidth: 1, Overflow: core.Hidden},
 					StyleFunc: func() core.Style {
 						return core.Style{Background: role(cx, "surface")(), BorderColor: role(cx, "line")()}
 					},
@@ -369,8 +422,9 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 						TestID:   "git-annotate-revision.submit",
 						TextFunc: tr.AnnotateWithGitBlame,
 						Variant:  ui.ButtonPrimary,
+						Busy:     resolving.Get,
 						Disabled: func() bool {
-							return strings.TrimSpace(rev.Get()) == "" && strings.TrimSpace(selectedHash.Get()) == ""
+							return resolving.Get() || (strings.TrimSpace(rev.Get()) == "" && strings.TrimSpace(selectedHash.Get()) == "")
 						},
 						OnPress: submit,
 					},

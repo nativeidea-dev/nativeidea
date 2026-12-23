@@ -146,7 +146,8 @@ func (w *workbench) gitLocalDiffView(cx *core.Scope, tree *projectTree, preview 
 	return core.View{
 		Style: fill,
 		OnContextMenu: func(event core.ContextMenuEvent) {
-			if selection.change.Path == "" || selection.change.Untracked() {
+			if selection.change.Path == "" || selection.change.Untracked() ||
+				selection.change.Index == 'D' || selection.change.Worktree == 'D' {
 				return
 			}
 			items := []desktop.MenuItem{
