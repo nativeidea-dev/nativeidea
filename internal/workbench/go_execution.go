@@ -287,6 +287,7 @@ func (w *workbench) executionActions(projectRequired func(locales.Messages) stri
 			run: func() { w.startCMakeExecution(true) }},
 		{id: javaBuildID, label: locales.Messages.JavaBuildProject, menu: locales.Messages.BuildMenu, reason: buildRequired,
 			run: func() { w.startJavaBuild(w.project.Get(), false) }},
+		w.dependencyAnalyzerAction(projectRequired),
 		buildAction(buildModuleID, "", locales.Messages.BuildModule, true, false),
 		buildAction(rebuildProjectID, "", locales.Messages.RebuildProject, false, true),
 		buildAction(buildArtifactsID, "", locales.Messages.BuildArtifacts, true, false),
