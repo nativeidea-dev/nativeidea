@@ -394,9 +394,7 @@ func TestTerminalEscapeToEditorGlobalAndProjectOverride(t *testing.T) {
 	app.WaitFor("id:document-editor", uiWait)
 
 	paneNow := func() string {
-		var p string
-		readOnEngine(app, func() { p = w.pane.GetUntracked() })
-		return p
+		return readOnUI(app, w.pane.GetUntracked)
 	}
 
 	focusTerminal := func() {
