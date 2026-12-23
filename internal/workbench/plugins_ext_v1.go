@@ -868,7 +868,7 @@ func (w *workbench) handlePluginProjectViewAction(tree *projectTree, scopeID, tr
 			NodeID:    nodeID,
 			EventType: eventType,
 		})
-		_, _ = pane.cb.Invoke(payload)
+		_, _ = pane.cb.InvokeOnce(payload, pluginEventReplyLimit)
 	}
 	return true
 }
@@ -924,7 +924,7 @@ func (w *workbench) pluginVCSBranchMenuItems(tree *projectTree, ref workspace.Gi
 					ProjectPath: projectPath,
 				})
 				if captured.cb != nil {
-					_, _ = captured.cb.Invoke(payload)
+					_, _ = captured.cb.InvokeOnce(payload, pluginEventReplyLimit)
 				}
 			},
 		})
@@ -948,7 +948,7 @@ func (w *workbench) notifyPluginRunLifecycle(ev pluginapi.RunLifecycleEvent) {
 			continue
 		}
 		if sub.cb != nil {
-			_, _ = sub.cb.Invoke(data)
+			_, _ = sub.cb.InvokeOnce(data, pluginEventReplyLimit)
 		}
 	}
 }

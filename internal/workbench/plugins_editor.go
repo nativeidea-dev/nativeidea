@@ -616,7 +616,7 @@ func (ph *pluginHost) registerEditorServices(opts nativeext.ServiceOptions) {
 							return
 						}
 						data, _ := json.Marshal(pluginapi.ClipboardResponse{Text: text})
-						_, _ = cb.Invoke(data)
+						_, _ = cb.InvokeOnce(data, pluginEventReplyLimit)
 					})
 					return nil, nil
 				}
@@ -1091,7 +1091,7 @@ func (w *workbench) watchPluginGutterIcons(cx *core.Scope, b *buffer) func() []e
 								Payload:   marker.payload,
 							}
 							if data, err := json.Marshal(ev); err == nil {
-								_, _ = capturedSet.cb.Invoke(data)
+								_, _ = capturedSet.cb.InvokeOnce(data, pluginEventReplyLimit)
 							}
 						}
 					},
@@ -1697,7 +1697,7 @@ func (w *workbench) pluginEditorPrompt(cx *core.Scope, b *buffer) core.Node {
 						EventType: pluginapi.PromptEventCancel,
 						Value:     val,
 					})
-					_, _ = st.cb.Invoke(ev)
+					_, _ = st.cb.InvokeOnce(ev, pluginEventReplyLimit)
 				}
 			})
 			return core.View{
@@ -1771,7 +1771,7 @@ func (w *workbench) pluginEditorPrompt(cx *core.Scope, b *buffer) core.Node {
 								EventType: pluginapi.PromptEventSubmit,
 								Value:     val,
 							})
-							out, err := st.cb.Invoke(ev)
+							out, err := st.cb.InvokeOnce(ev, pluginEventReplyLimit)
 							if err != nil {
 								ed.promptError.Set(err.Error())
 								return

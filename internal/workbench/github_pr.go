@@ -250,7 +250,6 @@ func (w *workbench) saveGitHubPRToken(s *gitPRSession, host, token string) error
 
 func (w *workbench) saveGitHubPRTokenAsync(s *gitPRSession, host, token string, done func(error)) {
 	token = strings.TrimSpace(token)
-	s.fallbackToken = token
 	normHost := normalizeGitHubHost(host)
 	account := githubPRSecretAccount(host)
 	secrets := w.cx.Secrets()
@@ -266,13 +265,16 @@ func (w *workbench) saveGitHubPRTokenAsync(s *gitPRSession, host, token string, 
 			if cx.Disposed() || w.disposed {
 				return
 			}
-			if token == "" {
-				w.removeGitCredentialHost(normHost)
-			} else if err == nil {
-				w.recordGitCredentialHost(normHost)
-			}
 			if errors.Is(err, core.ErrSecretsUnavailable) {
 				err = nil
+			}
+			if err == nil {
+				s.fallbackToken = token
+				if token == "" {
+					w.removeGitCredentialHost(normHost)
+				} else {
+					w.recordGitCredentialHost(normHost)
+				}
 			}
 			if done != nil {
 				done(err)

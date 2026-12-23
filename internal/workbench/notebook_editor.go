@@ -647,18 +647,22 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 								if pngB64, ok := out.Data["image/png"]; ok && pngB64 != "" {
 									rawB64 := pngB64
 									srcPath := nbPath
+									plotTestID := fmt.Sprintf("jupyter.cell.%d.plot.%d", idx, outIdx)
 									key := hashDecodedImageKey("nb-png", []byte(rawB64))
-									if im, dErr, ready := plotDecodeCache.get(key, func() (*viewer.Image, error) {
-										fig, err := workspace.DecodeBase64PlotFigure(rawB64, "png", "Cell Plot", srcPath)
-										if err != nil {
-											return nil, err
+									outputNodes = append(outputNodes, core.Dynamic(func(cx *core.Scope) core.Node {
+										if im, dErr, ready := plotDecodeCache.get(key, func() (*viewer.Image, error) {
+											fig, err := workspace.DecodeBase64PlotFigure(rawB64, "png", "Cell Plot", srcPath)
+											if err != nil {
+												return nil, err
+											}
+											return viewer.DecodeImage(fig.Data, "cell.png")
+										}); ready && dErr == nil && im != nil {
+											return im.View(plotTestID, "Cell Plot", func() core.Style {
+												return core.Style{Width: core.Pt(260), Height: core.Pt(180)}
+											}, nil, nil)
 										}
-										return viewer.DecodeImage(fig.Data, "cell.png")
-									}); ready && dErr == nil && im != nil {
-										outputNodes = append(outputNodes, im.View(fmt.Sprintf("jupyter.cell.%d.plot.%d", idx, outIdx), "Cell Plot", func() core.Style {
-											return core.Style{Width: core.Pt(260), Height: core.Pt(180)}
-										}, nil, nil))
-									}
+										return core.Group{}
+									}))
 								}
 								if out.EName != "" {
 									outputNodes = append(outputNodes, core.Text{

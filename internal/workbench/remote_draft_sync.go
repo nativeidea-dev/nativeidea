@@ -82,6 +82,13 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 		defer writeSeqMu.Unlock()
 		return writeSeq[path] == seq
 	}
+	clearWriteSeqIfCurrent := func(path string, seq uint64) {
+		writeSeqMu.Lock()
+		if writeSeq[path] == seq {
+			delete(writeSeq, path)
+		}
+		writeSeqMu.Unlock()
+	}
 	tree.w.cx.Effect(func() {
 		if ownerContext.Err() != nil || tree.ctx.Err() != nil || tree.w.project.Get() != tree || tree.remote != s {
 			return
@@ -165,6 +172,7 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 						delete(s.drafts, name)
 						delete(s.draftConflicts, name)
 						s.mu.Unlock()
+						clearWriteSeqIfCurrent(name, seq)
 					}
 				}(name, seq)
 			}

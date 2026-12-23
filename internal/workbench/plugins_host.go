@@ -318,20 +318,27 @@ func (ph *pluginHost) initManager(rootDir string, policy plugins.TrustPolicy, as
 		Policy:     policy,
 		HTTPClient: ph.w.proxyHTTPClient(2 * time.Minute),
 		RunOnEngine: func(ctx context.Context, fn func() error) error {
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if ph.w == nil || ph.w.cx == nil || ph.w.cx.Disposed() {
 				return context.Canceled
 			}
 			done := make(chan error, 1)
 			ph.w.cx.Post(func() {
+				if err := ctx.Err(); err != nil {
+					done <- err
+					return
+				}
 				if ph.w.disposed || ph.w.cx.Disposed() || ph.manager != mgr {
 					done <- context.Canceled
 					return
 				}
 				done <- fn()
 			})
-			if ctx == nil {
-				ctx = context.Background()
-			}
 			if cxCtx != nil {
 				select {
 				case err := <-done:

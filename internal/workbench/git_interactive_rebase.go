@@ -190,10 +190,6 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 			{Value: workspace.GitRebaseFixupEdit, Label: tr.GitRebaseFixupEdit()},
 			{Value: workspace.GitRebaseDrop, Label: tr.GitRebaseDrop()},
 		}
-		type rebaseRowKind struct {
-			hash   string
-			reword bool
-		}
 		innerList := core.List{
 			Style:         core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(4)},
 			EstimatedSize: 84, MaxCells: 64,
@@ -202,12 +198,12 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 			RowType: func(i int) any {
 				plan := entries.Get()
 				if i < 0 || i >= len(plan) {
-					return rebaseRowKind{}
+					return false
 				}
-				return rebaseRowKind{hash: plan[i].Commit.Hash, reword: plan[i].Action == workspace.GitRebaseReword}
+				return plan[i].Action == workspace.GitRebaseReword
 			},
 			Row: func(rowScope *core.Scope, listRow core.ListRow) core.Node {
-				kind, _ := listRow.Type().(rebaseRowKind)
+				reword, _ := listRow.Type().(bool)
 				entryAt := func() (workspace.GitInteractiveRebaseEntry, int, bool) {
 					idx := listRow.Index()
 					plan := entries.Get()
@@ -216,11 +212,9 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 					}
 					return plan[idx], idx, true
 				}
-				id := kind.hash
-				if id == "" {
-					if e, _, ok := entryAt(); ok {
-						id = e.Commit.Hash
-					}
+				id := ""
+				if e, _, ok := entryAt(); ok {
+					id = e.Commit.Hash
 				}
 				selectAction := ui.Select[workspace.GitRebaseAction]{TestID: "git-rebase-plan.action." + id,
 					LabelFunc: func() string {
@@ -299,7 +293,7 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 						controls,
 					}},
 				}
-				if kind.reword {
+				if reword {
 					children = append(children, ui.Input{TestID: "git-rebase-plan.message." + id,
 						LabelFunc: func() string {
 							if e, _, ok := entryAt(); ok {

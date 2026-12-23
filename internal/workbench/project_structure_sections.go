@@ -184,6 +184,8 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 		Style:           core.Style{Width: core.Pt(200), Height: core.Pt(28)},
 	}
 
+	libCount := core.NewMemo(cx, func() int { return len(st.draft.Get().Config.Libraries) })
+
 	return core.View{
 		TestID: "project-structure.section.libraries",
 		Style:  core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 12},
@@ -252,7 +254,6 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 				Children: []core.Node{
 					core.Text{ContentFunc: tr.ProjectStructureCustomLibraries, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize}, StyleFunc: ui.Colored(role(cx, "strong"))},
 					core.Dynamic(func(cx *core.Scope) core.Node {
-						libCount := core.NewMemo(cx, func() int { return len(st.draft.Get().Config.Libraries) })
 						effectiveSel := func() int {
 							n := len(st.draft.Get().Config.Libraries)
 							if n == 0 {

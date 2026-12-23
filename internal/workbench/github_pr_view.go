@@ -574,6 +574,9 @@ func (w *workbench) gitPRAccountDialog(cx *core.Scope, s *gitPRSession) core.Nod
 				savingToken.Set(true)
 				errText.Set("")
 				w.saveGitHubPRTokenAsync(s, h, tok, func(err error) {
+					if dialogCtx.Err() != nil || cx.Disposed() {
+						return
+					}
 					savingToken.Set(false)
 					if err != nil {
 						errText.Set(err.Error())
@@ -596,8 +599,15 @@ func (w *workbench) gitPRAccountDialog(cx *core.Scope, s *gitPRSession) core.Nod
 					return
 				}
 				savingToken.Set(true)
-				w.saveGitHubPRTokenAsync(s, saved.Host, "", func(error) {
+				w.saveGitHubPRTokenAsync(s, saved.Host, "", func(err error) {
+					if dialogCtx.Err() != nil || cx.Disposed() {
+						return
+					}
 					savingToken.Set(false)
+					if err != nil {
+						errText.Set(err.Error())
+						return
+					}
 					w.storeSetting(w.githubPRAccount.Set(githubPRAccountPrefs{Host: normalizeGitHubHost(saved.Host)}))
 					s.signedIn.Set(false)
 					s.viewer.Set(workspace.GitHubViewer{})

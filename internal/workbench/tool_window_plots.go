@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,30 +25,54 @@ import (
 )
 
 const (
-	plotsPaneID = "plots"
-	plotsToolID = "toolwindow.plots"
+	plotsPaneID               = "plots"
+	plotsToolID               = "toolwindow.plots"
+	maxAsyncDecodedImages     = 64
+	maxAsyncDecodedImageBytes = 64 << 20
 )
 
 type asyncDecodedImageEntry struct {
-	ready bool
-	img   *viewer.Image
-	err   error
+	key      string
+	elem     *list.Element
+	ready    bool
+	img      *viewer.Image
+	err      error
+	bytes    int64
+	readySig *core.Signal[bool]
 }
 
 type asyncDecodedImageCache struct {
-	cx      *core.Scope
-	ctx     context.Context
-	entries map[string]*asyncDecodedImageEntry
-	rev     *core.Signal[uint64]
+	cx         *core.Scope
+	ctx        context.Context
+	entries    map[string]*asyncDecodedImageEntry
+	lru        *list.List
+	totalBytes int64
+	maxEntries int
+	maxBytes   int64
 }
 
 func newAsyncDecodedImageCache(cx *core.Scope) *asyncDecodedImageCache {
 	return &asyncDecodedImageCache{
-		cx:      cx,
-		ctx:     cx.Context(),
-		entries: make(map[string]*asyncDecodedImageEntry),
-		rev:     core.NewSignal[uint64](cx, 0),
+		cx:         cx,
+		ctx:        cx.Context(),
+		entries:    make(map[string]*asyncDecodedImageEntry),
+		lru:        list.New(),
+		maxEntries: maxAsyncDecodedImages,
+		maxBytes:   maxAsyncDecodedImageBytes,
 	}
+}
+
+func estimateDecodedImageBytes(img *viewer.Image) int64 {
+	const minEntryBytes = 4096
+	if img == nil {
+		return minEntryBytes
+	}
+	sz := img.Size()
+	est := int64(sz.Width) * int64(sz.Height) * 4
+	if est < minEntryBytes {
+		return minEntryBytes
+	}
+	return est
 }
 
 func hashDecodedImageKey(prefix string, data []byte) string {
@@ -55,16 +80,45 @@ func hashDecodedImageKey(prefix string, data []byte) string {
 	return prefix + ":" + hex.EncodeToString(sum[:16])
 }
 
+func (c *asyncDecodedImageCache) evictIfNeeded(keepKey string) {
+	for c.lru.Len() > c.maxEntries || (c.totalBytes > c.maxBytes && c.lru.Len() > 1) {
+		var victim *list.Element
+		for e := c.lru.Back(); e != nil; e = e.Prev() {
+			if e.Value.(*asyncDecodedImageEntry).key != keepKey {
+				victim = e
+				break
+			}
+		}
+		if victim == nil {
+			break
+		}
+		old := victim.Value.(*asyncDecodedImageEntry)
+		c.lru.Remove(victim)
+		delete(c.entries, old.key)
+		c.totalBytes -= old.bytes
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+	}
+}
+
 func (c *asyncDecodedImageCache) get(key string, decode func() (*viewer.Image, error)) (*viewer.Image, error, bool) {
-	c.rev.Get()
 	if entry, ok := c.entries[key]; ok {
+		c.lru.MoveToFront(entry.elem)
+		entry.readySig.Get()
 		if entry.ready {
 			return entry.img, entry.err, true
 		}
 		return nil, nil, false
 	}
-	entry := &asyncDecodedImageEntry{}
+	entry := &asyncDecodedImageEntry{
+		key:      key,
+		readySig: core.NewSignal(c.cx, false),
+	}
+	entry.elem = c.lru.PushFront(entry)
 	c.entries[key] = entry
+	c.evictIfNeeded(key)
+	entry.readySig.Get()
 	ctx := c.ctx
 	cx := c.cx
 	go func() {
@@ -76,10 +130,17 @@ func (c *asyncDecodedImageCache) get(key string, decode func() (*viewer.Image, e
 			if ctx.Err() != nil || cx.Disposed() {
 				return
 			}
+			if c.entries[key] != entry {
+				return
+			}
 			entry.img = img
 			entry.err = err
+			entry.bytes = estimateDecodedImageBytes(img)
+			c.totalBytes += entry.bytes
 			entry.ready = true
-			c.rev.Update(func(n uint64) uint64 { return n + 1 })
+			c.lru.MoveToFront(entry.elem)
+			c.evictIfNeeded(key)
+			entry.readySig.Set(true)
 		})
 	}()
 	return nil, nil, false
