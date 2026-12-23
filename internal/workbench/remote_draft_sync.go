@@ -69,13 +69,17 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 	if ownerContext == nil {
 		return
 	}
-	var writeSeqMu sync.Mutex
-	writeSeq := make(map[string]uint64)
+	var (
+		writeSeqMu sync.Mutex
+		nextSeq    uint64
+		writeSeq   = make(map[string]uint64)
+	)
 	nextWriteSeq := func(path string) uint64 {
 		writeSeqMu.Lock()
 		defer writeSeqMu.Unlock()
-		writeSeq[path]++
-		return writeSeq[path]
+		nextSeq++
+		writeSeq[path] = nextSeq
+		return nextSeq
 	}
 	isCurrentWriteSeq := func(path string, seq uint64) bool {
 		writeSeqMu.Lock()

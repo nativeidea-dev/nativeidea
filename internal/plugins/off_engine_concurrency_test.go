@@ -391,3 +391,130 @@ activation_events:
 		}
 	}
 }
+
+func TestOnEngineActivateSupersedesInFlightOffEngineWithoutDeadlock(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgBytes, _ := buildSignedPluginZip(t, "acme.abba", "acme", "NoDeadlock", "1.0.0",
+		[]string{"onCommand:acme.abba.run"}, false, priv)
+
+	sched := newChanEngineScheduler(t)
+	host := nativeext.NewHost(nil, nativeext.HostOptions{
+		Scheduler: sched,
+	})
+	t.Cleanup(func() {
+		_ = sched.runOnEngine(context.Background(), func() error {
+			_ = host.Close()
+			return nil
+		})
+	})
+
+	var activeHandles atomic.Int32
+	var registerCalls atomic.Int32
+	if err := host.RegisterService(pluginapi.ServiceActions, pluginapi.MethodActionRegister,
+		nativeext.ServiceOptions{},
+		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
+			registerCalls.Add(1)
+			activeHandles.Add(1)
+			_, _, err := sctx.BindHandle(func() {
+				activeHandles.Add(-1)
+			})
+			return nil, err
+		}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the engine goroutine while a background WithOffEngine ActivatePlugin
+	// enters RunOnEngine (and also while a second background waiter joins the
+	// same flight), then synchronously call ActivatePlugin directly on the
+	// engine goroutine. Previously this AB-BA deadlocked permanently.
+	engineHolding := make(chan struct{})
+	offEnginePosted := make(chan struct{})
+	var engineErr error
+	engineDone := make(chan struct{})
+
+	var mgr *Manager
+	mgr = NewManager(ManagerOptions{
+		RootDir:    tempPluginRoot(t),
+		Host:       host,
+		IDEVersion: "1.0.0",
+		Policy:     TrustPolicy{OfficialKeys: []ed25519.PublicKey{pub}},
+		RunOnEngine: func(ctx context.Context, fn func() error) error {
+			select {
+			case <-offEnginePosted:
+			default:
+				close(offEnginePosted)
+			}
+			return sched.runOnEngine(ctx, fn)
+		},
+	})
+
+	if _, err := mgr.InstallPackageBytes(context.Background(), pkgBytes, SourceLocal, false); err != nil {
+		t.Fatalf("InstallPackageBytes: %v", err)
+	}
+
+	// Block the engine goroutine until the background flight reaches RunOnEngine,
+	// then invoke ActivatePlugin synchronously on the engine goroutine.
+	sched.Post(func() {
+		close(engineHolding)
+		<-offEnginePosted
+		engineErr = mgr.ActivatePlugin(context.Background(), "acme.abba")
+		close(engineDone)
+	})
+	<-engineHolding
+
+	bgLeaderErr := make(chan error, 1)
+	go func() {
+		bgLeaderErr <- mgr.ActivatePlugin(WithOffEngine(context.Background()), "acme.abba")
+	}()
+	<-offEnginePosted
+
+	// Second background caller joins while the engine goroutine is taking over.
+	bgWaiterErr := make(chan error, 1)
+	go func() {
+		bgWaiterErr <- mgr.ActivatePlugin(WithOffEngine(context.Background()), "acme.abba")
+	}()
+
+	select {
+	case <-engineDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AB-BA deadlock: on-engine ActivatePlugin blocked on in-flight off-engine activation")
+	}
+	if engineErr != nil {
+		t.Fatalf("on-engine ActivatePlugin failed: %v", engineErr)
+	}
+
+	select {
+	case err := <-bgLeaderErr:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("superseded background leader returned unexpected error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("superseded background leader did not exit")
+	}
+
+	select {
+	case err := <-bgWaiterErr:
+		if err != nil {
+			t.Fatalf("background waiter returned unexpected error after engine takeover: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("background waiter did not complete")
+	}
+
+	// Drain engine queue so any canceled closure / cleanup settles.
+	_ = sched.runOnEngine(context.Background(), func() error { return nil })
+
+	if got := registerCalls.Load(); got != 1 {
+		t.Fatalf("native activate register calls = %d, want 1", got)
+	}
+	if got := activeHandles.Load(); got != 1 {
+		t.Fatalf("active handles = %d, want 1 (zero orphan extension leak)", got)
+	}
+	ps, ok := mgr.Get("acme.abba")
+	if !ok || !ps.Active || ps.State.LastError != "" {
+		t.Fatalf("unexpected plugin state after engine takeover: %+v (ok=%v)", ps, ok)
+	}
+}

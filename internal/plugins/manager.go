@@ -96,8 +96,10 @@ type managedPlugin struct {
 }
 
 type activationFlight struct {
-	done chan struct{}
-	err  error
+	done      chan struct{}
+	err       error
+	offEngine bool
+	cancel    context.CancelFunc
 }
 
 // Manager owns plugin staging, verification, persistence, lazy activation,
@@ -1300,9 +1302,12 @@ func (m *Manager) SyncProjectPlugins(ctx context.Context, projectRoot string, tr
 // ActivatePlugin loads (if needed), initializes, and activates plugin id.
 // Concurrent activations for the same plugin ID are deduplicated via an
 // in-flight singleflight table without holding pluginOpLocks across engine
-// hops. Context cancellations do not record LastError or trigger BootPending
-// rollbacks.
+// hops. If an on-engine caller arrives while an off-engine activation is in
+// flight, it cancels and supersedes the off-engine flight instead of waiting
+// on it (preventing engine <-> background AB-BA deadlocks). Context
+// cancellations do not record LastError or trigger BootPending rollbacks.
 func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
+	callerOffEngine := isOffEngine(ctx)
 	for {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
@@ -1356,26 +1361,48 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 		}
 
 		if flight, inFlight := m.activating[id]; inFlight {
-			m.mu.Unlock()
-			if ctx == nil {
-				<-flight.done
-				if isContextErr(flight.err) {
-					continue
+			if !callerOffEngine && flight.offEngine {
+				// Never block the engine goroutine waiting on a background flight
+				// that may itself be waiting on RunOnEngine (AB-BA deadlock).
+				// Cancel the background flight and take over directly on-engine.
+				if flight.cancel != nil {
+					flight.cancel()
 				}
-				return flight.err
-			}
-			select {
-			case <-flight.done:
-				if isContextErr(flight.err) && ctx.Err() == nil {
-					continue
+			} else {
+				m.mu.Unlock()
+				if ctx == nil {
+					<-flight.done
+					if isContextErr(flight.err) {
+						continue
+					}
+					return flight.err
 				}
-				return flight.err
-			case <-ctx.Done():
-				return ctx.Err()
+				select {
+				case <-flight.done:
+					if isContextErr(flight.err) && ctx.Err() == nil {
+						continue
+					}
+					return flight.err
+				case <-ctx.Done():
+					return ctx.Err()
+				}
 			}
 		}
 
-		flight := &activationFlight{done: make(chan struct{})}
+		flightCtx := ctx
+		var flightCancel context.CancelFunc
+		if callerOffEngine {
+			baseCtx := ctx
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			flightCtx, flightCancel = context.WithCancel(baseCtx)
+		}
+		flight := &activationFlight{
+			done:      make(chan struct{}),
+			offEngine: callerOffEngine,
+			cancel:    flightCancel,
+		}
 		if m.activating == nil {
 			m.activating = make(map[string]*activationFlight)
 		}
@@ -1395,6 +1422,9 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 		m.mu.Unlock()
 
 		finishFlight := func(err error) error {
+			if flightCancel != nil {
+				flightCancel()
+			}
 			m.mu.Lock()
 			flight.err = err
 			if m.activating[id] == flight {
@@ -1407,18 +1437,22 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 
 		// If already loaded and deactivated, reactivate directly on the engine goroutine.
 		if alreadyLoaded {
-			if err := m.invokeOnEngine(ctx, existingExt.Activate); err != nil {
+			if err := m.invokeOnEngine(flightCtx, existingExt.Activate); err != nil {
 				return finishFlight(err)
 			}
 			m.mu.Lock()
 			cur, exists := m.plugins[id]
-			stillValid := exists && cur == mp && cur.ext == existingExt &&
+			superseded := m.activating[id] != flight
+			alreadyActiveSame := exists && cur == mp && cur.ext == existingExt && cur.active
+			stillValid := !superseded && exists && cur == mp && cur.ext == existingExt &&
 				cur.state.Enabled && cur.state.PendingAction != PendingRemove &&
 				cur.state.RevokedReason == "" &&
 				(cur.state.Source != SourceProject || (m.projectTrust && m.projectRoot == expectedProjectRoot))
 			if !stillValid {
 				m.mu.Unlock()
-				m.deactivateOnEngine(ctx, existingExt)
+				if !alreadyActiveSame {
+					m.deactivateOnEngine(flightCtx, existingExt)
+				}
 				return finishFlight(context.Canceled)
 			}
 			cur.active = true
@@ -1430,34 +1464,43 @@ func (m *Manager) ActivatePlugin(ctx context.Context, id string) error {
 			return nil
 		}
 
-		ext, err := m.loadInitActivate(ctx, stageDir, dual, policy)
+		ext, err := m.loadInitActivate(flightCtx, stageDir, dual, policy)
 		if err != nil {
-			if !isContextErr(err) {
+			m.mu.RLock()
+			superseded := m.activating[id] != flight
+			m.mu.RUnlock()
+			if !superseded && !isContextErr(err) && (flightCtx == nil || flightCtx.Err() == nil) {
 				if bootPending {
-					m.performRollback(ctx, id, failedVer, prevVer, source, err)
+					m.performRollback(flightCtx, id, failedVer, prevVer, source, err)
 				} else {
 					m.mu.Lock()
-					if cur, exists := m.plugins[id]; exists && cur == mp && cur.stageDir == stageDir {
-						cur.state.LastError = err.Error()
-						m.persistStateLocked(cur)
+					if m.activating[id] == flight {
+						if cur, exists := m.plugins[id]; exists && cur == mp && cur.stageDir == stageDir {
+							cur.state.LastError = err.Error()
+							m.persistStateLocked(cur)
+						}
 					}
 					m.mu.Unlock()
 					m.emitChange()
 				}
+			}
+			if superseded && !isContextErr(err) {
+				return finishFlight(context.Canceled)
 			}
 			return finishFlight(err)
 		}
 
 		m.mu.Lock()
 		cur, exists := m.plugins[id]
-		stillValid := exists && cur == mp &&
+		stillValid := m.activating[id] == flight &&
+			exists && cur == mp && !cur.active &&
 			cur.state.Enabled && cur.state.PendingAction != PendingRemove &&
 			cur.state.RevokedReason == "" &&
 			cur.state.ActiveVersion == expectedVersion && cur.stageDir == stageDir &&
 			(cur.state.Source != SourceProject || (m.projectTrust && m.projectRoot == expectedProjectRoot))
 		if !stillValid {
 			m.mu.Unlock()
-			m.closeOnEngine(ctx, ext)
+			m.closeOnEngine(flightCtx, ext)
 			return finishFlight(context.Canceled)
 		}
 		cur.ext = ext
@@ -1832,15 +1875,21 @@ func (m *Manager) ReloadPlugin(ctx context.Context, id string) error {
 }
 
 // RollBack switches plugin id back to its stored PreviousVersion when present.
+// Must be called on the engine goroutine.
 func (m *Manager) RollBack(ctx context.Context, id string) error {
 	return m.RollBackWithProgress(ctx, id, nil)
 }
 
 // RollBackWithProgress switches plugin id back to its stored PreviousVersion
-// while reporting progress and honoring ctx cancellation.
+// while reporting progress and honoring ctx cancellation. Must be called on
+// the engine goroutine (never with WithOffEngine) so closing a loaded native
+// extension never hops across threads while holding pluginOpLocks.
 func (m *Manager) RollBackWithProgress(ctx context.Context, id string, onProgress ProgressFunc) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if isOffEngine(ctx) {
+		return errors.New("plugins: RollBackWithProgress must be called on the engine goroutine")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1898,7 +1947,7 @@ func (m *Manager) RollBackWithProgress(ctx context.Context, id string, onProgres
 
 	restartRequired := alreadyResident
 	if ext != nil && wasLoaded && !alreadyResident {
-		m.closeOnEngine(ctx, ext)
+		_ = ext.Close()
 		restartRequired = ext.Status().RestartRequired
 	}
 
