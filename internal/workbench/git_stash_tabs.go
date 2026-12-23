@@ -79,13 +79,36 @@ func (w *workbench) gitStashTabContent(cx *core.Scope, tree *projectTree, kind g
 func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.Node {
 	tr, g := locales.For(cx), tree.git
 	stashes := g.stashes
-	selected := core.NewSignal(cx, workspace.GitStash{})
+	initialStashes := stashes.GetUntracked()
+	var initialSelected workspace.GitStash
+	if len(initialStashes) > 0 {
+		initialSelected = initialStashes[0]
+	}
+	selected := core.NewSignal(cx, initialSelected)
 	files := core.NewSignalFunc(cx, []workspace.GitChange(nil), slices.Equal)
 	selectedFile := core.NewSignal(cx, workspace.GitChange{})
 	preview := core.NewSignal(cx, false)
 	patch := core.NewSignal(cx, "")
-	loading := core.NewSignal(cx, true)
+	loading := core.NewSignal(cx, len(initialStashes) == 0)
 	busy := g.busy.Get
+
+	syncSelected := func(list []workspace.GitStash) {
+		if !slices.Contains(list, selected.GetUntracked()) {
+			if len(list) > 0 {
+				selected.Set(list[0])
+			} else {
+				selected.Set(workspace.GitStash{})
+			}
+		}
+	}
+
+	cx.Effect(func() {
+		list := stashes.Get()
+		syncSelected(list)
+		if len(list) > 0 && loading.GetUntracked() {
+			loading.Set(false)
+		}
+	})
 
 	cx.Effect(func() {
 		g.refresh.Get()
@@ -100,19 +123,18 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 				if ctx.Err() != nil || w.project.Get() != tree {
 					return
 				}
-				loading.Set(false)
 				if err != nil {
-					g.errorMessage.Set(w.gitError(err))
+					cx.Batch(func() {
+						loading.Set(false)
+						g.errorMessage.Set(w.gitError(err))
+					})
 					return
 				}
-				stashes.Set(list)
-				if !slices.Contains(list, selected.Get()) {
-					if len(list) > 0 {
-						selected.Set(list[0])
-					} else {
-						selected.Set(workspace.GitStash{})
-					}
-				}
+				cx.Batch(func() {
+					loading.Set(false)
+					stashes.Set(list)
+					syncSelected(list)
+				})
 			})
 		}()
 	})
@@ -555,12 +577,16 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 
 func (w *workbench) commitTabs(cx *core.Scope, tree *projectTree) core.Node {
 	tr := locales.For(cx)
+	hasHead := core.NewMemo(cx, func() bool { return tree.git.head.Get() != nil })
+	showShelfTab := core.NewMemo(cx, func() bool {
+		return len(tree.git.shelves.Get()) > 0 || tree.git.commitTab.Get() == gitShelfTab
+	})
 	return core.Scroll{Horizontal: true, HideIndicator: true, Style: fill.Merge(core.Style{Height: core.Pt(26)}),
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			tabs := []gitTab{{kind: gitChangesTab}}
-			if tree.git.head.Get() != nil {
+			if hasHead.Get() {
 				for _, tab := range w.gitStashTabs(tree) {
-					if tab.kind != gitShelfTab || len(tree.git.shelves.Get()) > 0 || tree.git.commitTab.Get() == gitShelfTab {
+					if tab.kind != gitShelfTab || showShelfTab.Get() {
 						tabs = append(tabs, tab)
 					}
 				}

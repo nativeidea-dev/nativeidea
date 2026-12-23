@@ -835,6 +835,7 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 	var result workspace.GitCommitOutcome
 	var modifiedPaths []string
 	var refreshedStatus *workspace.GitStatus
+	var postCommitStatus *workspace.GitStatus
 	w.gitMutation(tree, func(ctx context.Context) error {
 		var err error
 		var status workspace.GitStatus
@@ -913,6 +914,11 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 			}
 		}
 		result, err = tree.root.GitCommitWithChecks(ctx, status, commitFiles, attempt.message, attempt.indexOnly, options)
+		if result.Committed {
+			if post, statusErr := tree.root.GitStatus(ctx); statusErr == nil {
+				postCommitStatus = &post
+			}
+		}
 		return err
 	}, func(err error) {
 		g.commitChecking.Set(false)
@@ -920,6 +926,9 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 			w.reloadCleanTabsFromDisk(tree, modifiedPaths)
 		}
 		if result.Committed {
+			if postCommitStatus != nil {
+				w.updateGitChanges(g, *postCommitStatus, g.useStagingArea(), g.conflicts.Get().context, false, workspace.GitPendingChangelist{})
+			}
 			w.finishGitCommit(tree, attempt)
 			if w.openDialog.Get() == gitCommitDialogID {
 				w.openDialog.Set("")
