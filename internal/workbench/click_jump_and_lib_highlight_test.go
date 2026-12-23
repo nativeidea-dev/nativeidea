@@ -3,8 +3,8 @@ package workbench
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -48,11 +48,10 @@ func startLocalProjectWithWorkbench(t *testing.T, root string, capture func(*wor
 	return app
 }
 
+// primaryJumpModifier matches the modifier expected by startLocalProjectWithWorkbench,
+// which configures core.OSMacOS on headless targets as well as native macOS runs.
 func primaryJumpModifier() core.Modifiers {
-	if nsgotest.Target() == "macos" || runtime.GOOS == "darwin" {
-		return core.Modifiers{Platform: true}
-	}
-	return core.Modifiers{Control: true}
+	return core.Modifiers{Platform: true}
 }
 
 // editorPointForSubstring computes the point inside id:editor-text for the
@@ -524,6 +523,9 @@ func assertHighlightedEditorColors(t *testing.T, app *nsgotest.App, fileLabel st
 }
 
 func TestCmdClickGoMethodNavigation(t *testing.T) {
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skip("gopls is required")
+	}
 	root := t.TempDir()
 	fixture := map[string]string{
 		"go.work":        "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n",

@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
@@ -465,6 +466,9 @@ func TestCmdHoverHandCursorAndDefinitionLink(t *testing.T) {
 	})
 
 	// 7. Cmd+Click on ComputeValue jumps to helper.go definition and restores CursorText!
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skip("gopls is required for Go Cmd+Click navigation")
+	}
 	app.KeyDown("meta")
 	app.HoverAt("id:editor-text", callPt)
 	app.WaitUntil(uiWait, func() bool {
