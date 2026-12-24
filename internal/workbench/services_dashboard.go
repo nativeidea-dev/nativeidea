@@ -56,6 +56,7 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 			return core.Style{Background: role(cx, "raised")(), BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
+			icons.View(icons.ServiceDashboard, 14, role(cx, "secondary")),
 			icons.View(icons.SpringBoot, 15, nil),
 			core.Text{Content: tr.ServicesSpringBoot() + " · " + tr.ServicesDashboard(), Style: core.Style{FontWeight: ui.Semibold}},
 			core.Text{
@@ -306,6 +307,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 			return core.Style{Background: role(cx, "raised")(), BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
+			icons.View(icons.ServiceDashboard, 14, role(cx, "secondary")),
 			icons.View(groupIcon, 15, nil),
 			core.Text{Content: groupLabel + " · " + tr.ServicesDashboard(), Style: core.Style{FontWeight: ui.Semibold}},
 			core.Text{

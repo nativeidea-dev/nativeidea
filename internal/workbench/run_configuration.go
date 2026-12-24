@@ -39,7 +39,18 @@ func (w *workbench) showRunConfigFor(id string, invoker *core.Ref) {
 	if w.project.Get() == nil || w.openDialog.Get() != "" {
 		return
 	}
+	w.runConfigDraftSeed = nil
 	w.runConfigTarget, w.runConfigInvoker = id, invoker
+	w.openDialog.Set(goConfigureID)
+}
+
+func (w *workbench) showRunConfigWithDraft(cfg goRunConfig, invoker *core.Ref) {
+	if w.project.Get() == nil || w.openDialog.Get() != "" {
+		return
+	}
+	seed := cloneRunConfig(cfg)
+	w.runConfigDraftSeed = &seed
+	w.runConfigTarget, w.runConfigInvoker = seed.ID, invoker
 	w.openDialog.Set(goConfigureID)
 }
 
@@ -61,8 +72,12 @@ func newGoRunConfig(tr locales.Messages, kind workspace.GoTaskKind) goRunConfig 
 func (w *workbench) runConfigContent(cx *core.Scope, tree *projectTree) core.Node {
 	tr := locales.For(cx)
 	configs := w.runConfigs(tree)
+	initialItems := cloneRunConfigs(configs.Items)
+	if w.runConfigDraftSeed != nil && !slices.ContainsFunc(initialItems, func(c goRunConfig) bool { return c.ID == w.runConfigDraftSeed.ID }) {
+		initialItems = append(initialItems, cloneRunConfig(*w.runConfigDraftSeed))
+	}
 	d := &runConfigDraft{
-		items: core.NewSignalFunc(cx, cloneRunConfigs(configs.Items), nil), treeItems: core.NewSignalFunc(cx, cloneRunConfigs(configs.Items), nil),
+		items: core.NewSignalFunc(cx, cloneRunConfigs(initialItems), nil), treeItems: core.NewSignalFunc(cx, cloneRunConfigs(initialItems), nil),
 		templates: core.NewSignalFunc(cx, cloneRunConfigs(configs.Templates), nil),
 		folders:   core.NewSignalFunc(cx, slices.Clone(configs.Folders), nil), selected: core.NewSignal(cx, w.runConfigTarget),
 		templateTypeID: core.NewSignal(cx, "application"), editingTemplates: core.NewSignal(cx, false),
@@ -88,7 +103,7 @@ func (w *workbench) runConfigContent(cx *core.Scope, tree *projectTree) core.Nod
 	invoker := w.runConfigInvoker
 	closeDialog := func(restore bool) {
 		w.openDialog.Set("")
-		w.runConfigInvoker, w.runConfigTarget = nil, ""
+		w.runConfigInvoker, w.runConfigTarget, w.runConfigDraftSeed = nil, "", nil
 		if restore && invoker != nil {
 			w.cx.Post(invoker.Focus)
 		}
@@ -817,7 +832,7 @@ func (w *workbench) runConfigSidebar(cx *core.Scope, d *runConfigDraft, width fu
 				Anchor: add.Ref, Placement: core.PlaceBottom, Align: core.AlignStart, Offset: 3, Margin: 8, HoldToRoom: true,
 				OnCancel:       func() { addOpen.Set(false); add.Ref.Focus() },
 				OnPressOutside: func(core.Point) { addOpen.Set(false) },
-				Style: core.Style{Width: core.Pt(280), MaxHeight: core.Pct(75), Padding: core.All(0), Overflow: core.Hidden, CornerRadius: 9, BorderWidth: 1},
+				Style:          core.Style{Width: core.Pt(280), MaxHeight: core.Pct(75), Padding: core.All(0), Overflow: core.Hidden, CornerRadius: 9, BorderWidth: 1},
 				StyleFunc: func() core.Style {
 					p := cx.Palette()
 					maxH := min(core.Points(460), cx.Env().Window().Height*.75)

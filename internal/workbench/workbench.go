@@ -319,6 +319,7 @@ type workbench struct {
 	runChooser                   *core.Signal[runChooserMode]
 	runChooserAnchor             *core.Ref
 	runConfigTarget              string
+	runConfigDraftSeed           *goRunConfig
 	runConfigInvoker             *core.Ref
 	commandHistory               *core.Persisted[map[string][]string]
 	httpEnvironments             *core.Persisted[map[string]string]

@@ -228,6 +228,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 					})
 				},
 				Children: []core.Node{
+					icons.View(icons.ServicePerformance, 14, nil),
 					icons.View(icons.Left, 12, role(cx, "secondary")),
 					core.Text{
 						ContentFunc: tr.ServicesPerformance,
@@ -284,6 +285,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 				return core.Style{Background: role(cx, "raised")(), BorderColor: role(cx, "line")()}
 			},
 			Children: []core.Node{
+				icons.View(icons.ServicePerformance, 14, nil),
 				core.Text{ContentFunc: tr.ServicesPerformance, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}},
 				pidBadge,
 				core.View{Style: fill},

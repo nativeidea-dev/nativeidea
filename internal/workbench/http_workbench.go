@@ -135,7 +135,7 @@ func (w *workbench) createHTTPRequestFile(tree *projectTree, work func() (string
 	go func() {
 		path, err := work()
 		w.cx.Post(func() {
-			if w.project.Get() != tree {
+			if tree.ctx != nil && tree.ctx.Err() != nil {
 				return
 			}
 			if err != nil {
@@ -317,7 +317,7 @@ func (w *workbench) refreshHTTPHistory(tree *projectTree) {
 	go func() {
 		entries, err := h.store.List()
 		w.cx.Post(func() {
-			if w.project.Get() != tree || revision != h.listRevision {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || revision != h.listRevision {
 				return
 			}
 			if err != nil {
@@ -350,7 +350,7 @@ func (w *workbench) selectHTTPExchange(tree *projectTree, id string) {
 			entry = &httpExchange{HTTPExchange: exchange, formatted: exchange.Response.FormattedBody()}
 		}
 		w.cx.Post(func() {
-			if w.project.Get() != tree || h.selected.Get() != id {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || h.selected.Get() != id {
 				return
 			}
 			if err != nil {
@@ -371,7 +371,7 @@ func (w *workbench) clearHTTPHistory(tree *projectTree) {
 	go func() {
 		err := h.store.Clear()
 		w.cx.Post(func() {
-			if w.project.Get() != tree {
+			if tree.ctx != nil && tree.ctx.Err() != nil {
 				return
 			}
 			h.clearing.Set(false)
