@@ -667,7 +667,7 @@ func sortTextEditsDesc(edits []TextEdit) {
 
 // PytestStubResult describes a generated pytest test file path and stub contents.
 type PytestStubResult struct {
-	TestRelPath  string
+	TestRelPath string
 	ModuleImport string
 	FunctionName string
 	StubCode     string

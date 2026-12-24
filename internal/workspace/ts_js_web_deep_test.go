@@ -137,8 +137,8 @@ func TestTypeScriptRefactoringsAndRearrange(t *testing.T) {
 	// 3. Move to File with relative & aliased import updates
 	root := t.TempDir()
 	files := map[string]string{
-		"src/utils.ts":      "export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function helper() {\n  return formatDate(new Date());\n}\n",
-		"src/app.ts":        "import { formatDate, helper } from \"./utils\";\n\nconsole.log(formatDate(new Date()), helper());\n",
+		"src/utils.ts": "export function formatDate(d: Date): string {\n  return d.toISOString();\n}\n\nexport function helper() {\n  return formatDate(new Date());\n}\n",
+		"src/app.ts":   "import { formatDate, helper } from \"./utils\";\n\nconsole.log(formatDate(new Date()), helper());\n",
 		"src/pages/home.ts": "import { formatDate } from \"@/utils\";\n\nexport const now = formatDate(new Date());\n",
 	}
 	aliases := []BundlerAlias{{Find: "@", Replacement: "src", Source: "vite.config.ts"}}
@@ -437,9 +437,7 @@ func TestJSTestRunnersSnapshotAndCommands(t *testing.T) {
 	var vitestEvents []GoEvent
 	vitestParser.FeedLine(" ✓ src/math.test.ts > Math > adds 5ms", GoStdout, func(ev GoEvent) { vitestEvents = append(vitestEvents, ev) })
 	vitestParser.FeedLine(" × src/math.test.ts > Math > subtracts 3ms", GoStdout, func(ev GoEvent) { vitestEvents = append(vitestEvents, ev) })
-	if !slices.ContainsFunc(vitestEvents, func(e GoEvent) bool {
-		return e.Action == "pass" && e.Package == "src/math.test.ts" && e.Test == "Math/adds"
-	}) {
+	if !slices.ContainsFunc(vitestEvents, func(e GoEvent) bool { return e.Action == "pass" && e.Package == "src/math.test.ts" && e.Test == "Math/adds" }) {
 		t.Fatalf("missing vitest pass event: %+v", vitestEvents)
 	}
 	if !slices.ContainsFunc(vitestEvents, func(e GoEvent) bool { return e.Action == "fail" && e.Test == "Math/subtracts" }) {
@@ -458,9 +456,7 @@ func TestJSTestRunnersSnapshotAndCommands(t *testing.T) {
 	} {
 		cyParser.FeedLine(line, GoStdout, func(ev GoEvent) { cyEvents = append(cyEvents, ev) })
 	}
-	if !slices.ContainsFunc(cyEvents, func(e GoEvent) bool {
-		return e.Action == "pass" && e.Package == "cypress/e2e/auth.cy.ts" && e.Test == "Authentication/logs in successfully"
-	}) {
+	if !slices.ContainsFunc(cyEvents, func(e GoEvent) bool { return e.Action == "pass" && e.Package == "cypress/e2e/auth.cy.ts" && e.Test == "Authentication/logs in successfully" }) {
 		t.Fatalf("missing cypress pass event: %+v", cyEvents)
 	}
 	if !slices.ContainsFunc(cyEvents, func(e GoEvent) bool { return e.Action == "fail" && e.Test == "Authentication/rejects invalid password" }) {

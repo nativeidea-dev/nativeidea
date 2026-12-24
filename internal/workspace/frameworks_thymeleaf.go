@@ -38,7 +38,7 @@ type ThymeleafVariable struct {
 // ThymeleafValidationIssue represents a static Thymeleaf validation hint.
 type ThymeleafValidationIssue struct {
 	Path    string
-	Line    int    // 0-based line number
+	Line    int // 0-based line number
 	Code    string // "unresolved-template", "unresolved-fragment", "unbalanced-expression"
 	Message string
 }

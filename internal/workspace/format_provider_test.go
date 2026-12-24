@@ -142,13 +142,13 @@ func TestResolvePythonFormatPlanPriorityChain(t *testing.T) {
 
 	t.Run("CLI fallback when no LSP is active", func(t *testing.T) {
 		plan := ResolvePythonFormatPlan(FormatResolutionInput{
-			LanguageID:  "python",
-			ProjectRoot: emptyDir,
-			Action:      FormatActionReformat,
-			Trusted:     true,
-			RuffEnabled: true,
-			RuffFormat:  true,
-			RuffCLIPath: "/usr/bin/ruff",
+			LanguageID:   "python",
+			ProjectRoot:  emptyDir,
+			Action:       FormatActionReformat,
+			Trusted:      true,
+			RuffEnabled:  true,
+			RuffFormat:   true,
+			RuffCLIPath:  "/usr/bin/ruff",
 		})
 		if plan.Primary.ProviderID != FormatProviderRuff || plan.Primary.Backend != FormatBackendCLI {
 			t.Fatalf("Primary = %+v, want ruff CLI fallback", plan.Primary)

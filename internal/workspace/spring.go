@@ -223,15 +223,15 @@ func AnalyzeSpringSources(files []endpointSourceFile) *SpringModel {
 	pointcuts := make(map[string]string) // "Class.method" and "method" -> pointcut expr
 
 	type parsedClass struct {
-		pkg          string
-		name         string
-		isInterface  bool
-		isBean       bool
-		isAspect     bool
-		file         string
-		line         int
-		superTypes   []string
-		constructors []struct {
+		pkg           string
+		name          string
+		isInterface   bool
+		isBean        bool
+		isAspect      bool
+		file          string
+		line          int
+		superTypes    []string
+		constructors  []struct {
 			line      int
 			autowired bool
 			params    string

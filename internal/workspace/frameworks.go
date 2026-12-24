@@ -30,21 +30,21 @@ type WebFrameworkSettings struct {
 
 // CucumberFrameworkSettings configures Gherkin feature scanning and runner invocation.
 type CucumberFrameworkSettings struct {
-	FeatureDirs    string `json:"featureDirs,omitempty"`   // comma-separated feature dirs, e.g. "features,src/test/resources/features"
-	GluePaths      string `json:"gluePaths,omitempty"`     // comma-separated glue/step-definition dirs or packages
-	RunnerCommand  string `json:"runnerCommand,omitempty"` // e.g. "cucumber", "bundle exec cucumber", "npx cucumber-js"
-	TagsFilter     string `json:"tagsFilter,omitempty"`    // e.g. "not @wip"
-	AutoDetectGlue bool   `json:"autoDetectGlue"`          // scan standard step-definition file patterns automatically
+	FeatureDirs    string `json:"featureDirs,omitempty"`    // comma-separated feature dirs, e.g. "features,src/test/resources/features"
+	GluePaths      string `json:"gluePaths,omitempty"`      // comma-separated glue/step-definition dirs or packages
+	RunnerCommand  string `json:"runnerCommand,omitempty"`  // e.g. "cucumber", "bundle exec cucumber", "npx cucumber-js"
+	TagsFilter     string `json:"tagsFilter,omitempty"`     // e.g. "not @wip"
+	AutoDetectGlue bool   `json:"autoDetectGlue"`           // scan standard step-definition file patterns automatically
 }
 
 // RailsFrameworkSettings configures Ruby on Rails facet discovery and CLI invocation.
 type RailsFrameworkSettings struct {
-	RailsRoot      string `json:"railsRoot,omitempty"`     // project-relative Rails root, default "."
-	Environment    string `json:"environment,omitempty"`   // "development", "test", "production"
-	UseBundleExec  bool   `json:"useBundleExec"`           // prefer "bundle exec rails" over "bin/rails"
-	PreferBinRails bool   `json:"preferBinRails"`          // use bin/rails when present
-	AutoRefresh    bool   `json:"autoRefresh"`             // auto-refresh routes/models/controllers on tree changes
-	RunnerCommand  string `json:"runnerCommand,omitempty"` // optional executable override for tests or custom installations
+	RailsRoot       string `json:"railsRoot,omitempty"`       // project-relative Rails root, default "."
+	Environment     string `json:"environment,omitempty"`     // "development", "test", "production"
+	UseBundleExec   bool   `json:"useBundleExec"`             // prefer "bundle exec rails" over "bin/rails"
+	PreferBinRails  bool   `json:"preferBinRails"`            // use bin/rails when present
+	AutoRefresh     bool   `json:"autoRefresh"`               // auto-refresh routes/models/controllers on tree changes
+	RunnerCommand   string `json:"runnerCommand,omitempty"`   // optional executable override for tests or custom installations
 }
 
 // ThymeleafFrameworkSettings configures Spring/Thymeleaf template resolution and static checks.

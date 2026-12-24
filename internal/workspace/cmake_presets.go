@@ -93,10 +93,10 @@ func (p CMakeConfigurePreset) ToCMakeProfile() CMakeProfile {
 }
 
 type rawCMakePresetsFile struct {
-	Version          int                     `json:"version"`
-	ConfigurePresets []rawCMakeConfigureItem `json:"configurePresets"`
-	BuildPresets     []rawCMakeBuildItem     `json:"buildPresets"`
-	TestPresets      []CMakeTestPreset       `json:"testPresets"`
+	Version          int                      `json:"version"`
+	ConfigurePresets []rawCMakeConfigureItem  `json:"configurePresets"`
+	BuildPresets     []rawCMakeBuildItem      `json:"buildPresets"`
+	TestPresets      []CMakeTestPreset        `json:"testPresets"`
 }
 
 type rawCMakeConfigureItem struct {

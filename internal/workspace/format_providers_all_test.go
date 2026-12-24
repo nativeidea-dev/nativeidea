@@ -208,13 +208,9 @@ func TestCLIFormatProvidersTrustGateAndExecution(t *testing.T) {
 		{"rustfmt", func() (FormatResult, error) { return RunRustfmtCLI(context.Background(), stdinStub, reqUntrusted) }},
 		{"zig-fmt", func() (FormatResult, error) { return RunZigFmtCLI(context.Background(), stdinStub, reqUntrusted) }},
 		{"dart-format", func() (FormatResult, error) { return RunDartFormatCLI(context.Background(), stdinStub, reqUntrusted) }},
-		{"clang-format", func() (FormatResult, error) {
-			return RunClangFormatCLI(context.Background(), stdinStub, "LLVM", reqUntrusted)
-		}},
+		{"clang-format", func() (FormatResult, error) { return RunClangFormatCLI(context.Background(), stdinStub, "LLVM", reqUntrusted) }},
 		{"swift-format", func() (FormatResult, error) { return RunSwiftFormatCLI(context.Background(), stdinStub, reqUntrusted) }},
-		{"ktfmt", func() (FormatResult, error) {
-			return RunKtfmtCLI(context.Background(), stdinStub, "google", reqUntrusted)
-		}},
+		{"ktfmt", func() (FormatResult, error) { return RunKtfmtCLI(context.Background(), stdinStub, "google", reqUntrusted) }},
 		{"ktlint", func() (FormatResult, error) { return RunKtlintCLI(context.Background(), stdinStub, reqUntrusted) }},
 		{"dotnet-format", func() (FormatResult, error) { return RunDotnetFormatCLI(context.Background(), stdinStub, reqUntrusted) }},
 		{"php-cs-fixer", func() (FormatResult, error) { return RunPHPCSFixerCLI(context.Background(), fileStub, reqUntrusted) }},
