@@ -659,11 +659,36 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 		}
 	})
 
+	type pushFilesCacheEntry struct {
+		changes []workspace.GitChange
+		message string
+	}
+	var (
+		cacheRepo   *workspace.Folder
+		cacheReview *workspace.GitPushReview
+		filesCache  map[string]pushFilesCacheEntry
+	)
+	resetCache := func(repo *workspace.Folder, data *workspace.GitPushReview) {
+		if repo == nil || data == nil {
+			cacheRepo = nil
+			cacheReview = nil
+			filesCache = nil
+			return
+		}
+		if repo != cacheRepo || cacheReview == nil || !cacheReview.Equal(*data) {
+			snapshot := *data
+			cacheRepo = repo
+			cacheReview = &snapshot
+			filesCache = make(map[string]pushFilesCacheEntry)
+		}
+	}
+
 	cx.Effect(func() {
 		data := review.Get()
 		selected := selectedCommit.Get()
 		repo := d.currentRepo()
 		if data == nil || repo == nil || len(data.Commits) == 0 {
+			resetCache(nil, nil)
 			cx.Batch(func() {
 				files.Set(nil)
 				filesLoading.Set(false)
@@ -677,13 +702,46 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 		if selected != "" && !slices.ContainsFunc(data.Commits, func(c workspace.GitCommit) bool { return c.Hash == selected }) {
 			selected = ""
 		}
+		resetCache(repo, data)
+		if cached, ok := filesCache[selected]; ok {
+			cx.Batch(func() {
+				files.Set(cached.changes)
+				filesLoading.Set(false)
+				filesErr.Set("")
+				commitMessage.Set(cached.message)
+				selectedFile.Set(nil)
+				diffPatch.Set("")
+			})
+			return
+		}
+		var reusedFiles []workspace.GitChange
+		hasReusedFiles := false
+		if selected != "" && gitPushSingleCommitMatchesReview(data, selected) {
+			if cached, ok := filesCache[""]; ok {
+				reusedFiles = cached.changes
+				hasReusedFiles = true
+			}
+		} else if selected == "" && len(data.Commits) == 1 && gitPushSingleCommitMatchesReview(data, data.Commits[0].Hash) {
+			if cached, ok := filesCache[data.Commits[0].Hash]; ok {
+				reusedFiles = cached.changes
+				hasReusedFiles = true
+			}
+		}
 		snapshot := *data
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
-		filesLoading.Set(true)
-		filesErr.Set("")
-		selectedFile.Set(nil)
-		diffPatch.Set("")
+		cx.Batch(func() {
+			if hasReusedFiles {
+				files.Set(reusedFiles)
+				filesLoading.Set(false)
+			} else {
+				filesLoading.Set(true)
+			}
+			filesErr.Set("")
+			commitMessage.Set("")
+			selectedFile.Set(nil)
+			diffPatch.Set("")
+		})
 		go func() {
 			var changes []workspace.GitChange
 			var msg string
@@ -695,7 +753,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				changes, err = repo.GitPushReviewChanges(ctx, snapshot)
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d {
+				if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d || d.currentRepo() != repo {
 					return
 				}
 				cx.Batch(func() {
@@ -705,6 +763,9 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						files.Set(nil)
 						commitMessage.Set("")
 						return
+					}
+					if cacheRepo == repo && cacheReview != nil && cacheReview.Equal(snapshot) {
+						filesCache[selected] = pushFilesCacheEntry{changes: slices.Clone(changes), message: msg}
 					}
 					files.Set(changes)
 					commitMessage.Set(msg)
@@ -742,7 +803,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				patch, err = repo.GitPushReviewPatch(ctx, snapshot, change)
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d {
+				if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d || d.currentRepo() != repo {
 					return
 				}
 				cx.Batch(func() {
@@ -1344,6 +1405,21 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 			}),
 		},
 	}
+}
+
+func gitPushSingleCommitMatchesReview(data *workspace.GitPushReview, hash string) bool {
+	if data == nil || len(data.Commits) != 1 || hash == "" || data.RemoteTip == "" {
+		return false
+	}
+	c := data.Commits[0]
+	if c.Hash != hash || len(c.Parents) != 1 || c.Parents[0] != data.RemoteTip {
+		return false
+	}
+	tip := data.Source.Tip
+	if data.SourceCommit != "" {
+		tip = data.SourceCommit
+	}
+	return c.Hash == tip
 }
 
 func gitPushReviewsEqual(a, b *workspace.GitPushReview) bool {

@@ -385,6 +385,7 @@ func TestCommitAndPushDialogTwoPaneParity(t *testing.T) {
 		app.Find("id:git-push.commit-details-subject").Bounds(),
 		app.Find("id:git-push.commit-details-meta").Bounds(),
 	})
+	app.WaitFor(`id:git-push.files >> text:"shared.txt"`, uiWait)
 	app.Press(`id:git-push.files >> text:"shared.txt"`)
 	app.WaitFor("id:git-push.diff-preview", uiWait)
 	app.WaitFor("id:git-push.diff-view >> text:updated shared", uiWait)
