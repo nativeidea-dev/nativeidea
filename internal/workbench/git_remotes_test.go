@@ -791,3 +791,60 @@ func TestGitPushDialogMergeDiffTreeAndLayoutParity(t *testing.T) {
 		app.WaitForGone(dlg, uiWait)
 	})
 }
+
+func TestGitPushSingleCommitMatchesReview(t *testing.T) {
+	const (
+		remoteTip = "1111111111111111111111111111111111111111"
+		otherTip  = "2222222222222222222222222222222222222222"
+		commitTip = "3333333333333333333333333333333333333333"
+	)
+	baseReview := workspace.GitPushReview{
+		Source:    workspace.GitRef{Tip: commitTip},
+		RemoteTip: remoteTip,
+		Commits: []workspace.GitCommit{
+			{Hash: commitTip, Parents: []string{remoteTip}},
+		},
+	}
+
+	if !gitPushSingleCommitMatchesReview(&baseReview, commitTip) {
+		t.Fatal("expected single non-merge commit with parent == RemoteTip to match net review diff")
+	}
+
+	mergeReview := baseReview
+	mergeReview.Commits = []workspace.GitCommit{
+		{Hash: commitTip, Parents: []string{remoteTip, otherTip}},
+	}
+	if gitPushSingleCommitMatchesReview(&mergeReview, commitTip) {
+		t.Fatal("merge commit must not reuse net review diff instead of --cc combined diff")
+	}
+
+	multiReview := baseReview
+	multiReview.Commits = []workspace.GitCommit{
+		{Hash: commitTip, Parents: []string{otherTip}},
+		{Hash: otherTip, Parents: []string{remoteTip}},
+	}
+	if gitPushSingleCommitMatchesReview(&multiReview, commitTip) {
+		t.Fatal("multi-commit review must not reuse net review diff for a single selected commit")
+	}
+
+	divergedReview := baseReview
+	divergedReview.Commits = []workspace.GitCommit{
+		{Hash: commitTip, Parents: []string{otherTip}},
+	}
+	if gitPushSingleCommitMatchesReview(&divergedReview, commitTip) {
+		t.Fatal("diverged commit whose parent differs from RemoteTip must not reuse net review diff")
+	}
+
+	newBranchReview := baseReview
+	newBranchReview.RemoteTip = ""
+	if gitPushSingleCommitMatchesReview(&newBranchReview, commitTip) {
+		t.Fatal("brand-new remote branch without RemoteTip must not assume single commit matches net review diff")
+	}
+
+	if gitPushSingleCommitMatchesReview(&baseReview, "") {
+		t.Fatal("empty selected commit hash must not match")
+	}
+	if gitPushSingleCommitMatchesReview(nil, commitTip) {
+		t.Fatal("nil review must not match")
+	}
+}
