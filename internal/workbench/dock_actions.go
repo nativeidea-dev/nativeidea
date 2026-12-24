@@ -456,7 +456,7 @@ func (w *workbench) dockActions(projectRequired func(locales.Messages) string) a
 		activate(debugToolID, debugPaneID, modifier+"5", locales.Messages.Debug, projectRequired),
 		activate(usagesToolID, usagesPaneID, "", locales.Messages.GoFindUsages, projectRequired),
 		{id: servicesToolID, label: locales.Messages.Services, menu: windowMenu, shortcut: modifier + "8", keyWhen: core.KeyAlways,
-			reason: projectRequired, run: w.toggleHTTPClient},
+			reason: projectRequired, run: w.toggleServices},
 		{id: endpointsToolID, label: locales.Messages.Endpoints, menu: windowMenu, keyWhen: core.KeyAlways,
 			reason: projectRequired, run: w.toggleEndpoints},
 		{id: compareToolID, label: locales.Messages.Compare, menu: windowMenu, reason: func(tr locales.Messages) string {

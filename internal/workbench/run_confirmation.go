@@ -34,6 +34,13 @@ func (w *workbench) confirmRunRerun(tree *projectTree, config goRunConfig, promp
 			instances = append(instances, runInstance{stop: session.cancel, done: session.done})
 		}
 	}
+	if tree.services != nil {
+		for _, session := range tree.services.allRunSessions() {
+			if session.active.Get() && sameRunConfig(config, session.config) && session.done != nil {
+				instances = append(instances, runInstance{stop: session.cancel, done: session.done})
+			}
+		}
+	}
 	for _, session := range tree.debug.tabs.Get() {
 		if session.active.Get() && sameRunConfig(config, session.config) && session.done != nil {
 			instances = append(instances, runInstance{stop: session.cancel, done: session.done})

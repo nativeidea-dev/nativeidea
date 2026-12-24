@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-dap"
@@ -56,27 +58,119 @@ type projectDebug struct {
 
 type goDebugSession struct {
 	executionConsole
-	config         goRunConfig
-	isJavaScript   bool
-	adapterID      string
-	ctx            context.Context
-	client         *core.Signal[*godebug.Client]
-	verification   *core.Signal[godebug.BreakpointVerification]
-	status         *core.Signal[string]
-	stopped        *core.Signal[*goDebugStop]
-	lastStop       *core.Signal[*goDebugStop]
-	vars           *core.Signal[[]dap.Variable]
-	frame          *core.Signal[int]
-	active         *core.Signal[bool]
-	consoleTab     *core.Signal[bool]
-	native         *nativeDebugViewState
-	pinned         *core.Signal[bool]
-	missingDebugpy *core.Signal[string]
-	missingAdapter *core.Signal[*dapclient.MissingAdapterError]
-	cancel         context.CancelFunc
-	done           chan struct{}
-	root           string
-	frameRequest   uint64
+	config            goRunConfig
+	isJavaScript      bool
+	adapterID         string
+	ctx               context.Context
+	cmdPID            atomic.Int64 // Controlled debuggee PID from DAP ProcessEvent ONLY; cleared on exit.
+	jvmPID            atomic.Int64 // Read-only JVM PID parsed from stdout banner (for jstack/jcmd ONLY; NEVER killed).
+	finished          atomic.Bool
+	gracefulExiting   atomic.Bool
+	managedInServices bool
+	client            *core.Signal[*godebug.Client]
+	verification      *core.Signal[godebug.BreakpointVerification]
+	status            *core.Signal[string]
+	stopped           *core.Signal[*goDebugStop]
+	lastStop          *core.Signal[*goDebugStop]
+	vars              *core.Signal[[]dap.Variable]
+	frame             *core.Signal[int]
+	active            *core.Signal[bool]
+	stopping          *core.Signal[bool]
+	consoleTab        *core.Signal[bool]
+	native            *nativeDebugViewState
+	pinned            *core.Signal[bool]
+	missingDebugpy    *core.Signal[string]
+	missingAdapter    *core.Signal[*dapclient.MissingAdapterError]
+	cancel            context.CancelFunc
+	done              chan struct{}
+	root              string
+	frameRequest      uint64
+}
+
+func (s *goDebugSession) processID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	return int(s.cmdPID.Load())
+}
+
+func (s *goDebugSession) jvmProcessID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	if pid := int(s.jvmPID.Load()); pid > 0 {
+		return pid
+	}
+	return int(s.cmdPID.Load())
+}
+
+func (s *goDebugSession) markFinished() {
+	if s == nil {
+		return
+	}
+	s.finished.Store(true)
+	s.cmdPID.Store(0)
+	s.jvmPID.Store(0)
+	s.gracefulExiting.Store(false)
+}
+
+func (s *goDebugSession) stopOrForceKill() {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if s.stopping != nil && s.stopping.Get() {
+		pid := s.processID()
+		if pid > 0 {
+			go func() { _ = workspace.ForceKillProcess(pid) }()
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func (s *goDebugSession) gracefulExit(ownerCtx context.Context, baseURL string, onNotice func(string)) {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if !s.gracefulExiting.CompareAndSwap(false, true) {
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if baseURL != "" && workspace.IsLoopbackURL(baseURL) {
+		cancel := s.cancel
+		parent := ownerCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		go func() {
+			defer s.gracefulExiting.Store(false)
+			reqCtx, reqCancel := context.WithTimeout(parent, 2*time.Second)
+			defer reqCancel()
+			if err := workspace.RequestActuatorShutdown(reqCtx, baseURL); err != nil {
+				if onNotice != nil {
+					onNotice(fmt.Sprintf("Graceful shutdown fallback (%v); sending termination signal…\n", err))
+				}
+				if cancel != nil {
+					cancel()
+				}
+			}
+		}()
+		return
+	}
+	s.gracefulExiting.Store(false)
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 type goDebugStop struct {
@@ -566,9 +660,14 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	} else if isPythonConfig(config) {
 		status = tr.DebugStartingPython()
 	}
+	managedInServices := w.isManagedInServices(tree, config)
+	sessionID := config.ID
+	if sessionID == "" {
+		sessionID = config.Name
+	}
 	session := &goDebugSession{
-		config: config, ctx: ctx, executionConsole: console,
-		status: core.NewSignal(cx, status), active: core.NewSignal(cx, true),
+		config: config, ctx: ctx, executionConsole: console, managedInServices: managedInServices,
+		status: core.NewSignal(cx, status), active: core.NewSignal(cx, true), stopping: core.NewSignal(cx, false),
 		client: core.NewSignal(cx, (*godebug.Client)(nil)), stopped: core.NewSignal(cx, (*goDebugStop)(nil)),
 		verification: core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
 		lastStop:     core.NewSignal(cx, (*goDebugStop)(nil)),
@@ -591,11 +690,19 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	cx.Batch(func() {
 		debug.tabs.Set(tabs)
 		debug.session.Set(session)
+		if managedInServices && tree.services != nil {
+			tree.services.attachDebugSession(session)
+			tree.services.selectNode(servicesRunNodeID(sessionID))
+		}
 	})
 	if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
-		tree.docks.show(debugPaneID)
-		if config.FocusToolWindow {
-			w.focusDockContent(tree, debugPaneID)
+		targetPane := debugPaneID
+		if managedInServices {
+			targetPane = servicesPaneID
+		}
+		tree.docks.show(targetPane)
+		if config.FocusToolWindow || managedInServices {
+			w.focusDockContent(tree, targetPane)
 		}
 	}
 	w.clearFieldWatchHints(tree, nil)
@@ -611,17 +718,26 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		cx.Post(func() {
 			if valid() {
 				session.active.Set(false)
+				session.stopping.Set(false)
 				session.client.Set(nil)
 				session.stopped.Set(nil)
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				if tree.services != nil {
+					if config.TypeID == "spring-boot" {
+						tree.services.syncSpringBootActive(sessionID)
+					} else if managedInServices {
+						tree.services.bumpRevision()
+					}
+				}
 				w.handleDebugSessionTerminated(tree)
 			}
 		})
 	}
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		root, err := filepath.EvalSymlinks(tree.root.Path)
 		if err != nil {
@@ -855,6 +971,10 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 					return
 				}
 				switch event := event.(type) {
+				case *dap.ProcessEvent:
+					if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+						session.cmdPID.Store(int64(event.Body.SystemProcessId))
+					}
 				case *dap.StoppedEvent:
 					restore, cancel := context.WithTimeout(ctx, 4*time.Second)
 					err := client.RestoreBreakpoints(restore)

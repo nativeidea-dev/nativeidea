@@ -105,6 +105,7 @@ type goRunConfig struct {
 	HideToolWindow, FocusToolWindow        bool
 	ProgramText, ToolText, EnvironmentText *string
 	skipRerunConfirm                       bool
+	keepDashboardSelection                 bool
 	onLaunch                               func(*goExecution)
 }
 
@@ -146,6 +147,7 @@ func cloneRunConfig(c goRunConfig) goRunConfig {
 		c.EnvironmentText = &v
 	}
 	c.skipRerunConfirm = false
+	c.keepDashboardSelection = false
 	c.onLaunch = nil
 	return c
 }
@@ -187,20 +189,117 @@ const (
 
 type goExecution struct {
 	executionConsole
-	config       goRunConfig
-	rerun        func()
-	cancel       context.CancelFunc
-	done         chan struct{}
-	outcome      atomic.Uint32
-	active       *core.Signal[bool]
-	failed       *core.Signal[bool]
-	pinned       *core.Signal[bool]
-	status       *core.Signal[string]
-	change       *core.Signal[uint64]
-	selectedTest *core.Signal[string]
-	tests        map[string]*goTestResult
-	order        []string
-	build        *core.Signal[*goBuildResult]
+	config            goRunConfig
+	rerun             func()
+	cancel            context.CancelFunc
+	done              chan struct{}
+	cmdPID            atomic.Int64 // Controlled subprocess PID from GoEvent{Action:"pid"} ONLY; cleared on exit.
+	jvmPID            atomic.Int64 // Read-only JVM PID parsed from stdout banner (for jstack/jcmd ONLY; NEVER killed).
+	finished          atomic.Bool
+	gracefulExiting   atomic.Bool
+	outcome           atomic.Uint32
+	managedInServices bool
+	active            *core.Signal[bool]
+	stopping          *core.Signal[bool]
+	failed            *core.Signal[bool]
+	pinned            *core.Signal[bool]
+	status            *core.Signal[string]
+	change            *core.Signal[uint64]
+	selectedTest      *core.Signal[string]
+	tests             map[string]*goTestResult
+	order             []string
+	build             *core.Signal[*goBuildResult]
+}
+
+// processID returns the controlled subprocess PID while the process is still running.
+// It never returns a stdout-parsed banner PID.
+func (s *goExecution) processID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	return int(s.cmdPID.Load())
+}
+
+// jvmProcessID returns the best PID for read-only diagnostics (e.g. jstack/jcmd),
+// preferring a banner-reported child JVM PID and falling back to the controlled process PID.
+func (s *goExecution) jvmProcessID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	if pid := int(s.jvmPID.Load()); pid > 0 {
+		return pid
+	}
+	return int(s.cmdPID.Load())
+}
+
+func (s *goExecution) markFinished() {
+	if s == nil {
+		return
+	}
+	s.finished.Store(true)
+	s.cmdPID.Store(0)
+	s.jvmPID.Store(0)
+	s.gracefulExiting.Store(false)
+}
+
+func (s *goExecution) stopOrForceKill() {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if s.stopping != nil && s.stopping.Get() {
+		// Only ever force-kill the IDE-launched controlled cmdPID, never a stdout banner PID.
+		pid := s.processID()
+		if pid > 0 {
+			go func() { _ = workspace.ForceKillProcess(pid) }()
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func (s *goExecution) gracefulExit(ownerCtx context.Context, baseURL string, onNotice func(string)) {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if !s.gracefulExiting.CompareAndSwap(false, true) {
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if baseURL != "" && workspace.IsLoopbackURL(baseURL) {
+		cancel := s.cancel
+		parent := ownerCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		go func() {
+			defer s.gracefulExiting.Store(false)
+			reqCtx, reqCancel := context.WithTimeout(parent, 2*time.Second)
+			defer reqCancel()
+			if err := workspace.RequestActuatorShutdown(reqCtx, baseURL); err != nil {
+				if onNotice != nil {
+					onNotice(fmt.Sprintf("Graceful shutdown fallback (%v); sending termination signal…\n", err))
+				}
+				if cancel != nil {
+					cancel()
+				}
+			}
+		}()
+		return
+	}
+	s.gracefulExiting.Store(false)
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 type runOutput struct {
@@ -656,11 +755,21 @@ func (w *workbench) currentExecution() *goExecution {
 	if tree == nil {
 		return nil
 	}
+	if w.pane.Get() == servicesPaneID && tree.services != nil {
+		if svcExec := tree.services.selectedRunSession(); svcExec != nil {
+			return svcExec
+		}
+	}
 	if w.pane.Get() == buildPaneID || tree.docks.visible(buildPaneID) && !tree.docks.visible(runPaneID) {
 		return tree.executions.build.Get()
 	}
 	if which := tree.executions.run.Get(); which != nil {
 		return which
+	}
+	if tree.services != nil {
+		if svcExec := tree.services.selectedRunSession(); svcExec != nil {
+			return svcExec
+		}
 	}
 	return tree.executions.build.Get()
 }
@@ -856,7 +965,11 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 	executions := tree.executions
 	build := config.Task.Kind == workspace.GoBuild || config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet" || config.BuildTool == "xcode" || config.BuildTool == "swift" || config.BuildTool == "cocoapods"
 	runPreferences := w.effectiveRunPreferences(tree.root.Path)
+	managedInServices := !build && w.isManagedInServices(tree, config)
 	pane := runPaneID
+	if managedInServices {
+		pane = servicesPaneID
+	}
 	processOwner := workspace.WithProcessTerminationTimeout(tree.tools,
 		time.Duration(runPreferences.TerminationTimeout)*time.Millisecond)
 	ctx, cancel := context.WithCancel(processOwner)
@@ -864,7 +977,8 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
 	console.onOutput = w.pluginRunOutputTap(config)
 	session := &goExecution{
-		config: config, cancel: cancel, done: make(chan struct{}), active: core.NewSignal(cx, true), status: core.NewSignal(cx, tr.ExecutionRunning()),
+		config: config, cancel: cancel, done: make(chan struct{}), managedInServices: managedInServices,
+		active: core.NewSignal(cx, true), stopping: core.NewSignal(cx, false), status: core.NewSignal(cx, tr.ExecutionRunning()),
 		executionConsole: console, failed: core.NewSignal(cx, false), pinned: core.NewSignal(cx, runPreferences.PinTabs),
 		change: core.NewSignal(cx, uint64(0)), selectedTest: core.NewSignal(cx, ""), tests: make(map[string]*goTestResult),
 	}
@@ -898,6 +1012,11 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 				previous.cancel()
 			}
 			executions.build.Set(session)
+		} else if managedInServices && tree.services != nil {
+			tree.services.attachRunSession(session)
+			if !config.keepDashboardSelection {
+				tree.services.selectNode(servicesRunNodeID(sessionID))
+			}
 		} else {
 			executions.openRunTab(session, reuse)
 		}
@@ -905,7 +1024,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 			w.showBuildToolWindow(tree, false)
 		} else if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
 			tree.docks.show(pane)
-			if config.FocusToolWindow {
+			if config.FocusToolWindow || managedInServices {
 				w.focusDockContent(tree, pane)
 			}
 		}
@@ -914,10 +1033,20 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 		config.onLaunch(session)
 	}
 	valid := func() bool {
-		return w.project.Get() == tree && ((build && executions.build.Get() == session) || (!build && slices.Contains(executions.tabs.Get(), session)))
+		if tree.ctx != nil && tree.ctx.Err() != nil {
+			return false
+		}
+		if build {
+			return executions.build.Get() == session
+		}
+		if managedInServices && tree.services != nil {
+			return tree.services.runSession(sessionID) == session
+		}
+		return slices.Contains(executions.tabs.Get(), session)
 	}
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		started := time.Now()
 		var compilerMu sync.Mutex
@@ -931,12 +1060,20 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 						chunk.WriteString(ev.Output)
 					}
 					if chunk.Len() > 0 {
-						tree.services.recordSpringBootOutput(config.ID, chunk.String(), true)
+						tree.services.recordSpringBootOutput(sessionID, chunk.String(), true)
 					}
 				}
 			}
 		})
 		completed, err := run(ctx, func(event workspace.GoEvent) {
+			if event.Action == "pid" && event.PID > 0 && !session.finished.Load() {
+				session.cmdPID.Store(int64(event.PID))
+			}
+			if event.Output != "" && !session.finished.Load() {
+				if bannerPID := workspace.ExtractSpringBootPID(event.Output); bannerPID > 0 {
+					session.jvmPID.Store(int64(bannerPID))
+				}
+			}
 			if build && (event.Stream == workspace.GoStderr || (config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet") && event.Stream == workspace.GoStdout) {
 				compilerMu.Lock()
 				if compilerOutput.Len() < 256<<10 {
@@ -989,8 +1126,13 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 				return
 			}
 			session.active.Set(false)
-			if config.TypeID == "spring-boot" && tree.services != nil {
-				tree.services.markSpringBootStopped(config.ID)
+			session.stopping.Set(false)
+			if tree.services != nil {
+				if config.TypeID == "spring-boot" {
+					tree.services.syncSpringBootActive(sessionID)
+				} else if managedInServices {
+					tree.services.bumpRevision()
+				}
 			}
 			if build {
 				session.build.Set(result)
@@ -1060,7 +1202,18 @@ func (s *goExecution) update(events []workspace.GoEvent) {
 	var output []runOutput
 	testsChanged := false
 	for _, event := range events {
+		if event.Action == "pid" && event.PID > 0 {
+			if !s.finished.Load() {
+				s.cmdPID.Store(int64(event.PID))
+			}
+			continue
+		}
 		if event.Output != "" {
+			if !s.finished.Load() {
+				if bannerPID := workspace.ExtractSpringBootPID(event.Output); bannerPID > 0 {
+					s.jvmPID.Store(int64(bannerPID))
+				}
+			}
 			output = append(output, runOutput{stream: event.Stream, text: event.Output})
 		}
 		if event.Action == "watch-reset" {
@@ -1226,10 +1379,19 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 	tr := locales.For(cx)
 	selected := func() goRunConfig { return w.selectedRunConfig(tree) }
 	running := func() *goExecution {
+		sel := selected()
 		tabs := tree.executions.tabs.Get()
 		for _, session := range slices.Backward(tabs) {
-			if session.active.Get() && sameRunConfig(session.config, selected()) {
+			if session.active.Get() && sameRunConfig(session.config, sel) {
 				return session
+			}
+		}
+		if tree.services != nil {
+			tree.services.sessionBindRevision.Get()
+			for _, session := range tree.services.allRunSessions() {
+				if session.active.Get() && sameRunConfig(session.config, sel) {
+					return session
+				}
 			}
 		}
 		return nil

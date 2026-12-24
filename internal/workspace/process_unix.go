@@ -4,6 +4,7 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"sync"
@@ -66,4 +67,24 @@ func useProcessGroupWithGrace(cmd *exec.Cmd, grace time.Duration) func() {
 		}
 		mu.Unlock()
 	}
+}
+
+// ForceKillProcess immediately terminates pid (preferring its process group).
+// It refuses invalid, system, or self/process-group PIDs to prevent collateral SIGKILL.
+func ForceKillProcess(pid int) error {
+	if pid <= 1 || pid == os.Getpid() || pid == syscall.Getpgrp() {
+		return fmt.Errorf("refusing to force-kill unsafe pid %d", pid)
+	}
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if err == nil {
+		return nil
+	}
+	// When pid is not a process group leader, Kill(-pid) returns ESRCH; fall back to killing pid directly.
+	if err2 := syscall.Kill(pid, syscall.SIGKILL); err2 != nil {
+		if errors.Is(err2, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err2
+	}
+	return nil
 }

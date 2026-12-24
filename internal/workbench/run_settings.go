@@ -1,11 +1,15 @@
 package workbench
 
 import (
+	"encoding/json"
 	"maps"
+	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -17,11 +21,12 @@ const (
 )
 
 type runPreferences struct {
-	ConfirmRerun       bool
-	ConfirmTerminate   bool
-	ShowOnStart        bool
-	PinTabs            bool
-	TerminationTimeout int
+	ConfirmRerun        bool
+	ConfirmTerminate    bool
+	ShowOnStart         bool
+	PinTabs             bool
+	TerminationTimeout  int
+	ServicesConfigTypes []string
 }
 
 type runSettings struct {
@@ -35,18 +40,66 @@ type runSettingsDraft struct {
 	ProjectScope bool
 }
 
+func defaultServicesConfigTypes() []string {
+	return []string{"spring-boot", "docker-compose", "docker-image", "docker-dockerfile", "tomcat"}
+}
+
+func normalizeServicesConfigTypes(types []string) []string {
+	if types == nil {
+		return defaultServicesConfigTypes()
+	}
+	out := make([]string, 0, len(types))
+	for _, raw := range types {
+		id := strings.TrimSpace(raw)
+		if id == "" || slices.Contains(out, id) {
+			continue
+		}
+		opt, ok := runConfigTypeOption(id)
+		if !ok || opt.debugOnly {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+func cloneRunPreferences(preferences runPreferences) runPreferences {
+	preferences.ServicesConfigTypes = slices.Clone(preferences.ServicesConfigTypes)
+	return preferences
+}
+
+func runPreferencesEqual(a, b runPreferences) bool {
+	return a.ConfirmRerun == b.ConfirmRerun &&
+		a.ConfirmTerminate == b.ConfirmTerminate &&
+		a.ShowOnStart == b.ShowOnStart &&
+		a.PinTabs == b.PinTabs &&
+		a.TerminationTimeout == b.TerminationTimeout &&
+		slices.Equal(a.ServicesConfigTypes, b.ServicesConfigTypes)
+}
+
+func isZeroRunPreferences(p runPreferences) bool {
+	return !p.ConfirmRerun && !p.ConfirmTerminate && !p.ShowOnStart && !p.PinTabs && p.TerminationTimeout == 0 && p.ServicesConfigTypes == nil
+}
+
 func defaultRunPreferences() runPreferences {
-	return runPreferences{ConfirmRerun: true, ConfirmTerminate: true, ShowOnStart: true, TerminationTimeout: defaultTerminationTimeout}
+	return runPreferences{
+		ConfirmRerun:        true,
+		ConfirmTerminate:    true,
+		ShowOnStart:         true,
+		TerminationTimeout:  defaultTerminationTimeout,
+		ServicesConfigTypes: defaultServicesConfigTypes(),
+	}
 }
 
 func normalizeRunPreferences(preferences runPreferences) runPreferences {
 	defaults := defaultRunPreferences()
-	if preferences == (runPreferences{}) {
+	if isZeroRunPreferences(preferences) {
 		return defaults
 	}
 	if preferences.TerminationTimeout < minimumTerminationTimeout || preferences.TerminationTimeout > maximumTerminationTimeout {
 		preferences.TerminationTimeout = defaults.TerminationTimeout
 	}
+	preferences.ServicesConfigTypes = normalizeServicesConfigTypes(preferences.ServicesConfigTypes)
 	return preferences
 }
 
@@ -55,7 +108,7 @@ func defaultRunSettings() runSettings {
 }
 
 func cloneRunSettings(settings runSettings) runSettings {
-	settings.Global = normalizeRunPreferences(settings.Global)
+	settings.Global = cloneRunPreferences(normalizeRunPreferences(settings.Global))
 	settings.Projects = maps.Clone(settings.Projects)
 	if settings.Projects == nil {
 		settings.Projects = make(map[string]editorGeneralOverrides)
@@ -73,13 +126,13 @@ func (w *workbench) runSettingsDraft(root string) runSettingsDraft {
 
 func (d runSettingsDraft) preferences() runPreferences {
 	if d.ProjectScope {
-		return normalizeRunPreferences(applyEditorOverrides(d.Project, d.Global))
+		return normalizeRunPreferences(applyEditorOverrides(d.Project, cloneRunPreferences(d.Global)))
 	}
-	return normalizeRunPreferences(d.Global)
+	return normalizeRunPreferences(cloneRunPreferences(d.Global))
 }
 
 func (d runSettingsDraft) dirty(saved runSettingsDraft) bool {
-	return d.Global != saved.Global || !d.Project.equal(saved.Project)
+	return !runPreferencesEqual(d.Global, saved.Global) || !d.Project.equal(saved.Project)
 }
 
 func runSettingsDraftEqual(a, b runSettingsDraft) bool {
@@ -104,9 +157,90 @@ func setRunValue[T comparable](draft *core.Signal[runSettingsDraft], key string,
 func (w *workbench) effectiveRunPreferences(root string) runPreferences {
 	settings := cloneRunSettings(w.runPreferences.Get())
 	if overrides, ok := settings.Projects[root]; root != "" && ok {
-		return normalizeRunPreferences(applyEditorOverrides(overrides, settings.Global))
+		return normalizeRunPreferences(applyEditorOverrides(overrides, cloneRunPreferences(settings.Global)))
 	}
 	return settings.Global
+}
+
+func runConfigEffectiveTypeID(config goRunConfig) string {
+	if config.TypeID != "" {
+		return config.TypeID
+	}
+	switch config.Task.Kind {
+	case workspace.GoRun:
+		return "go"
+	case workspace.GoTest:
+		return "go-test"
+	default:
+		return ""
+	}
+}
+
+func (w *workbench) servicesConfigTypes(tree *projectTree) []string {
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	return w.effectiveRunPreferences(root).ServicesConfigTypes
+}
+
+func (w *workbench) isManagedInServices(tree *projectTree, config goRunConfig) bool {
+	if tree == nil || tree.root == nil || tree.services == nil || isBuildOnlyRunConfig(config) {
+		return false
+	}
+	typeID := runConfigEffectiveTypeID(config)
+	if typeID == "" {
+		return false
+	}
+	return slices.Contains(w.servicesConfigTypes(tree), typeID)
+}
+
+func (w *workbench) setServicesConfigTypes(tree *projectTree, types []string) {
+	normalized := normalizeServicesConfigTypes(types)
+	settings := cloneRunSettings(w.runPreferences.Get())
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	if root != "" {
+		overrides := maps.Clone(settings.Projects[root])
+		if overrides == nil {
+			overrides = make(editorGeneralOverrides)
+		}
+		if slices.Equal(normalized, settings.Global.ServicesConfigTypes) {
+			delete(overrides, "ServicesConfigTypes")
+		} else {
+			raw, _ := json.Marshal(normalized)
+			overrides["ServicesConfigTypes"] = raw
+		}
+		if len(overrides) == 0 {
+			delete(settings.Projects, root)
+		} else {
+			settings.Projects[root] = overrides
+		}
+	} else {
+		settings.Global.ServicesConfigTypes = normalized
+	}
+	w.storeSetting(w.runPreferences.Set(settings))
+	if tree != nil && tree.services != nil {
+		tree.services.bumpRevision()
+	}
+}
+
+func (w *workbench) toggleServicesConfigType(tree *projectTree, typeID string) bool {
+	typeID = strings.TrimSpace(typeID)
+	if typeID == "" {
+		return false
+	}
+	current := slices.Clone(w.servicesConfigTypes(tree))
+	if idx := slices.Index(current, typeID); idx >= 0 {
+		current = slices.Delete(current, idx, idx+1)
+		w.setServicesConfigTypes(tree, current)
+		return false
+	}
+	current = append(current, typeID)
+	w.setServicesConfigTypes(tree, current)
+	return true
 }
 
 func (w *workbench) applyRunSettings(d *settingsDialog) error {
@@ -116,8 +250,8 @@ func (w *workbench) applyRunSettings(d *settingsDialog) error {
 		return nil
 	}
 	settings := cloneRunSettings(w.runPreferences.Get())
-	if next.Global != saved.Global {
-		settings.Global = next.Global
+	if !runPreferencesEqual(next.Global, saved.Global) {
+		settings.Global = cloneRunPreferences(next.Global)
 	}
 	if d.projectRoot != "" && !next.Project.equal(saved.Project) {
 		if len(next.Project) == 0 {
@@ -162,13 +296,66 @@ func (w *workbench) runSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		}},
 		core.Text{ContentFunc: tr.SettingsRunTerminationTimeoutHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 	}}
+	setServicesTypes := func(next []string) {
+		normalized := normalizeServicesConfigTypes(next)
+		d.run.Update(func(draft runSettingsDraft) runSettingsDraft {
+			if draft.ProjectScope {
+				cur := draft.preferences().ServicesConfigTypes
+				if slices.Equal(cur, normalized) {
+					return draft
+				}
+				overrides := maps.Clone(draft.Project)
+				if overrides == nil {
+					overrides = make(editorGeneralOverrides)
+				}
+				if slices.Equal(normalized, draft.Global.ServicesConfigTypes) {
+					delete(overrides, "ServicesConfigTypes")
+				} else {
+					raw, _ := json.Marshal(normalized)
+					overrides["ServicesConfigTypes"] = raw
+				}
+				draft.Project = overrides
+				return draft
+			}
+			draft.Global.ServicesConfigTypes = normalized
+			return draft
+		})
+	}
+	quickTypes := []string{"spring-boot", "docker-compose", "docker-image", "docker-dockerfile", "tomcat", "go", "node", "python"}
+	serviceTypeChecks := make([]core.Node, 0, len(quickTypes))
+	for _, tid := range quickTypes {
+		typeID := tid
+		label := func() string { return runConfigTypeLabel(tr, typeID) }
+		serviceTypeChecks = append(serviceTypeChecks, settingsCheckbox(cx, "settings.run.servicesType."+typeID, label, func() bool {
+			return slices.Contains(read().ServicesConfigTypes, typeID)
+		}, func(on bool) {
+			cur := slices.Clone(read().ServicesConfigTypes)
+			idx := slices.Index(cur, typeID)
+			if on && idx < 0 {
+				cur = append(cur, typeID)
+			} else if !on && idx >= 0 {
+				cur = slices.Delete(cur, idx, idx+1)
+			}
+			setServicesTypes(cur)
+		}))
+	}
+	servicesTypesSection := core.View{
+		TestID: "settings.run.servicesTypes",
+		Style:  core.Style{Gap: 6, Margin: core.Edges{Top: 6}},
+		Children: []core.Node{
+			settingsLabel(cx, tr.SettingsRunServicesTypes),
+			core.Text{ContentFunc: tr.SettingsRunServicesTypesHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.View{Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 10}), Children: serviceTypeChecks},
+		},
+	}
 	return settingsPageWithHeader(runSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.SettingsBuildExecutionDeployment, tr.SettingsRunDebug),
 		check("confirmRerun", "ConfirmRerun", tr.SettingsRunConfirmRerun, func(p *runPreferences) *bool { return &p.ConfirmRerun }),
 		check("confirmTerminate", "ConfirmTerminate", tr.SettingsRunConfirmTerminate, func(p *runPreferences) *bool { return &p.ConfirmTerminate }),
 		check("showOnStart", "ShowOnStart", tr.SettingsRunShowOnStart, func(p *runPreferences) *bool { return &p.ShowOnStart }),
 		settingsCheckboxHint(cx, check("pinTabs", "PinTabs", tr.SettingsRunPinTabs, func(p *runPreferences) *bool { return &p.PinTabs }), tr.SettingsRunPinTabsHint),
-		timeout)
+		timeout,
+		servicesTypesSection)
 }
 
 func runSettingsSearchTerms(tr locales.Messages) []string {
@@ -178,6 +365,7 @@ func runSettingsSearchTerms(tr locales.Messages) []string {
 		tr.SettingsRunConfirmTerminate(), en.SettingsRunConfirmTerminate(), tr.SettingsRunShowOnStart(), en.SettingsRunShowOnStart(),
 		tr.SettingsRunPinTabs(), en.SettingsRunPinTabs(), tr.SettingsRunPinTabsHint(), en.SettingsRunPinTabsHint(),
 		tr.SettingsRunTerminationTimeout(), en.SettingsRunTerminationTimeout(), tr.SettingsRunTerminationTimeoutHint(), en.SettingsRunTerminationTimeoutHint(),
-		"run configuration", "rerun", "terminate", "process", "launch", "termination", "termination timeout", "process termination timeout",
+		tr.SettingsRunServicesTypes(), en.SettingsRunServicesTypes(), tr.SettingsRunServicesTypesHint(), en.SettingsRunServicesTypesHint(),
+		"run configuration", "rerun", "terminate", "process", "launch", "termination", "termination timeout", "process termination timeout", "services",
 	}
 }

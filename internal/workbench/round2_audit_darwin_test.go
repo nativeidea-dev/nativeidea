@@ -478,7 +478,8 @@ func main() {
 		// 6. Services + Endpoints tool windows
 		app.Post(func() { w.runAction(servicesToolID) })
 		win.WaitFor("id:services-tool-window", uiWait)
-		win.Press("id:services.tab.spring")
+		win.WaitFor("id:services.tree", uiWait)
+		win.Press("id:services.tree.row.group:spring-boot")
 		win.WaitFor("id:services.spring.panel", uiWait)
 		snap(mainWinTitle(), "toolwindow-services.png")
 

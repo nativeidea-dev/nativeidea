@@ -145,17 +145,25 @@ type executionConsole struct {
 	softWrapOverride *core.Signal[bool]
 	preferences      *core.Signal[consolePreferences]
 	findOpen         *core.Signal[bool]
+	activeLinkIndex  *core.Signal[int]
 	onSourceLink     func(workspace.PythonSourceLink)
 	outputFilter     func() []runOutput
 	outputFilterKey  func() string
 	onOutput         func(chunks []runOutput)
 }
 
+type consoleLinkNav struct {
+	step     func(int)
+	hasLinks func() bool
+}
+
 func newExecutionConsole(cx *core.Scope) executionConsole {
 	return executionConsole{
 		output: core.NewSignalFunc(cx, []runOutput(nil), nil),
 		follow: core.NewSignal(cx, true), softWrap: core.NewSignal(cx, false), softWrapOverride: core.NewSignal(cx, false),
-		preferences: core.NewSignalFunc(cx, defaultConsolePreferences(), consolePreferencesEqual), findOpen: core.NewSignal(cx, false),
+		preferences:     core.NewSignalFunc(cx, defaultConsolePreferences(), consolePreferencesEqual),
+		findOpen:        core.NewSignal(cx, false),
+		activeLinkIndex: core.NewSignal(cx, -1),
 	}
 }
 
@@ -778,6 +786,11 @@ func consoleListLayoutStyle(viewportWidth *core.Signal[core.Points], contentWidt
 }
 
 func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, label func() string, session *executionConsole, findField *core.Ref) core.Node {
+	node, _ := w.executionConsoleWithNav(cx, pane, outputID, label, session, findField)
+	return node
+}
+
+func (w *workbench) executionConsoleWithNav(cx *core.Scope, pane, outputID string, label func() string, session *executionConsole, findField *core.Ref) (core.Node, consoleLinkNav) {
 	findOpen := session.findOpen
 	tr := locales.For(cx)
 	query := core.NewSignal(cx, workspace.TextQuery{})
@@ -803,11 +816,75 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	}
 	plain := core.NewMemo(cx, func() string { return plainRunOutput(currentOutput()) })
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine { return consoleOutputLines(currentOutput()) }, nil)
+	linkLines := core.NewMemoFunc(cx, func() []int {
+		cur := lines.Get()
+		var indices []int
+		for i, line := range cur {
+			if lineStream(line) == workspace.GoSystem {
+				continue
+			}
+			if len(workspace.ParseConsoleSourceLinks(line.text)) > 0 {
+				indices = append(indices, i)
+			}
+		}
+		return indices
+	}, slices.Equal)
+	activeLink := session.activeLinkIndex
+	if activeLink == nil {
+		activeLink = core.NewSignal(cx, -1)
+	}
 	expanded := core.NewSignalFunc(cx, map[int]bool{}, sameConsoleExpansion)
 	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	rows := core.NewMemoFunc(cx, func() []consoleDisplayRow {
 		return consoleDisplayRows(lines.Get(), session.preferences.Get().FoldPatterns, expanded.Get())
 	}, nil)
+	nav := consoleLinkNav{
+		hasLinks: func() bool { return len(linkLines.Get()) > 0 },
+		step: func(delta int) {
+			targets := linkLines.GetUntracked()
+			if len(targets) == 0 {
+				activeLink.Set(-1)
+				return
+			}
+			idx := activeLink.GetUntracked()
+			if idx < 0 || idx >= len(targets) {
+				if delta < 0 {
+					idx = len(targets) - 1
+				} else {
+					idx = 0
+				}
+			} else {
+				idx = (idx + delta + len(targets)) % len(targets)
+			}
+			activeLink.Set(idx)
+			lineIndex := targets[idx]
+			session.follow.Set(false)
+			currentRows := rows.GetUntracked()
+			rowIndex, foldStart, hidden := consoleVisibleRowForLine(currentRows, lineIndex)
+			if hidden {
+				expanded.Update(func(current map[int]bool) map[int]bool {
+					next := maps.Clone(current)
+					next[foldStart] = true
+					return next
+				})
+				cx.Post(func() {
+					if visible, _, _ := consoleVisibleRowForLine(rows.GetUntracked(), lineIndex); visible >= 0 {
+						scroll.ScrollToIndex(visible, false)
+					}
+				})
+			} else if rowIndex >= 0 {
+				scroll.ScrollToIndex(rowIndex, false)
+			}
+			if session.onSourceLink != nil {
+				currentLines := lines.GetUntracked()
+				if lineIndex >= 0 && lineIndex < len(currentLines) {
+					if link, ok := workspace.ParseConsoleSourceLink(currentLines[lineIndex].text); ok {
+						session.onSourceLink(link)
+					}
+				}
+			}
+		},
+	}
 	contentWidth := core.NewMemo(cx, func() core.Points {
 		if session.softWrap.Get() {
 			return 0
@@ -1102,7 +1179,14 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 				TestIDFunc: func() string { return outputID + ".row." + strconv.Itoa(getRow().line) },
 				Style:      core.Style{Direction: core.Row, AlignItems: core.AlignCenter},
 				StyleFunc: func() core.Style {
-					return core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
+					st := core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
+					if idx := activeLink.Get(); idx >= 0 {
+						targets := linkLines.Get()
+						if idx < len(targets) && getRow().line == targets[idx] {
+							st.Background = cx.Palette().Selection
+						}
+					}
+					return st
 				},
 				Children: children,
 				OnContextMenu: func(event core.ContextMenuEvent) {
@@ -1125,7 +1209,10 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 							w.showSettingsPage(consoleSettingsPage + "#" + pattern)
 						}},
 						desktop.MenuItem{Separator: true},
-						desktop.MenuItem{Label: tr.RunClearAll(), OnSelect: func() { session.output.Set(nil) }},
+						desktop.MenuItem{Label: tr.RunClearAll(), OnSelect: func() {
+							session.output.Set(nil)
+							activeLink.Set(-1)
+						}},
 					)
 					showPopupMenu(rowScope, menu, event.PagePosition, nil)
 				},
@@ -1167,7 +1254,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 				w.consoleVerticalScrollbar(cx, outputID+".vbar", scroll, hasHorizontalOverflow),
 			},
 		},
-	}}
+	}}, nav
 }
 
 func (w *workbench) consoleLineSpans(cx *core.Scope, line consoleOutputLine, matches []workspace.TextMatch, active int,
@@ -1355,4 +1442,92 @@ func (w *workbench) runConsoleFind(cx *core.Scope, pane string, field *core.Ref,
 		core.View{Style: fill},
 		iconButton(cx, pane+".find.close", tr.Close, icons.Close, 22, close),
 	}}
+}
+
+func (w *workbench) executionConsoleWithVerticalToolbar(cx *core.Scope, pane, outputID string, label func() string,
+	session *executionConsole, findField *core.Ref, extraBottom ...core.Node) core.Node {
+	tr := locales.For(cx)
+	findOpen := session.findOpen
+	toggleFind := func() {
+		findOpen.Set(!findOpen.Get())
+		if findOpen.Get() && findField != nil {
+			cx.Post(findField.Focus)
+		}
+	}
+	consoleNode, nav := w.executionConsoleWithNav(cx, pane, outputID, label, session, findField)
+
+	stackBtn := func(id string, tip func() string, icon glyph, delta int) base.Button {
+		btn := iconButton(cx, id, tip, icon, 22, func() { nav.step(delta) })
+		btn.Disabled = func() bool { return !nav.hasLinks() }
+		btn.StyleFunc = func() core.Style {
+			st := hoverStyle(cx)
+			if btn.Disabled() {
+				st.Opacity = core.Alpha(.42)
+			}
+			return st
+		}
+		return btn
+	}
+
+	wrap := runToggle(cx, outputID+".wrap", tr.RunSoftWrap, icons.SoftWrap, session.softWrap.Get, func() {
+		session.softWrapOverride.Set(true)
+		session.softWrap.Set(!session.softWrap.Get())
+	})
+	follow := runToggle(cx, outputID+".follow", tr.RunScrollToEnd, icons.ScrollDown, session.follow.Get, func() {
+		session.follow.Set(!session.follow.Get())
+	})
+	find := runToggle(cx, outputID+".find", tr.RunFind, icons.Search, findOpen.Get, toggleFind)
+	clearBtn := iconButton(cx, outputID+".clear", tr.RunClearAll, icons.Delete, 22, func() {
+		session.output.Set(nil)
+		if session.activeLinkIndex != nil {
+			session.activeLinkIndex.Set(-1)
+		}
+	})
+	sep := core.View{
+		Style: core.Style{Width: core.Pt(16), Height: core.Pt(1), Margin: core.Symmetric(2, 0), FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: role(cx, "line")()}
+		},
+	}
+
+	vbarChildren := []core.Node{
+		stackBtn(outputID+".prev-stack", tr.ServicesPrevStackTrace, icons.Up, -1),
+		stackBtn(outputID+".next-stack", tr.ServicesNextStackTrace, icons.Down, 1),
+		sep,
+		wrap,
+		follow,
+		find,
+		clearBtn,
+	}
+	if len(extraBottom) > 0 {
+		vbarChildren = append(vbarChildren, core.View{Style: fill})
+		vbarChildren = append(vbarChildren, extraBottom...)
+	}
+
+	vbar := core.View{
+		TestID:    outputID + ".vtoolbar",
+		Role:      core.RoleToolbar,
+		LabelFunc: tr.RunActions,
+		Style: core.Style{
+			Direction:  core.Column,
+			AlignItems: core.AlignCenter,
+			Width:      core.Pt(28),
+			Gap:        2,
+			Padding:    core.Symmetric(4, 2),
+			Borders:    core.Edges{Left: 1},
+			FlexShrink: core.NoShrink,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{BorderColor: role(cx, "line")()}
+		},
+		Children: vbarChildren,
+	}
+
+	return core.View{
+		Style: core.Style{Direction: core.Row, FlexGrow: 1, MinHeight: core.Pt(0), MinWidth: core.Pt(0)},
+		Children: []core.Node{
+			core.View{Style: fill.Merge(core.Style{MinWidth: core.Pt(0)}), Children: []core.Node{consoleNode}},
+			vbar,
+		},
+	}
 }
