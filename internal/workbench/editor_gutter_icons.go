@@ -24,6 +24,7 @@ type editorGutterIcon struct {
 	color core.Color
 	label string
 	run   func()
+	menu  func(cx *core.Scope) []desktop.MenuItem
 }
 
 func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) func() []editorGutterIcon {
@@ -31,6 +32,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 	goIcons := w.watchGoGutterIcons(cx, b, readOnly)
 	pyIcons := w.watchPythonGutterIcons(cx, b, readOnly)
 	springIcons := w.watchSpringGutterIcons(cx, b, readOnly)
+	endpointIcons := w.watchEndpointGutterIcons(cx, b, readOnly)
 	pluginIcons := w.watchPluginGutterIcons(cx, b)
 	colors := w.watchColorGutterIcons(cx, b)
 	return core.NewMemoFunc(cx, func() []editorGutterIcon {
@@ -78,12 +80,13 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 				}
 			}
 		}
-		return append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), pluginIcons()...), colors()...)
+		return append(append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), endpointIcons()...), pluginIcons()...), colors()...)
 	}, nil).Get
 }
 
 func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight core.Points, numberEdge func() core.Points,
 	marks func() []editorGutterIcon) core.Node {
+	layerCx := cx
 	type iconRow struct {
 		line  int
 		top   core.Points
@@ -136,23 +139,41 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 				Tooltip: core.Text{ContentFunc: func() string { return first().label }},
 				OnPress: func(event core.PressEvent) {
 					prefs := w.gutterIconPreferences.Get()
-					tree, path, version := w.project.Get(), b.path.Get(), b.version.Get()
-					var items []desktop.MenuItem
+					tree, path, version := w.bufferProjectTree(b), b.path.Get(), b.version.Get()
+					if w.project.Get() != tree {
+						return
+					}
+					var active []editorGutterIcon
 					for _, mark := range value().marks {
-						if !prefs.shows(mark.group) {
+						if prefs.shows(mark.group) {
+							active = append(active, mark)
+						}
+					}
+					if len(active) == 1 && active[0].menu != nil {
+						if menuItems := active[0].menu(layerCx); len(menuItems) > 0 {
+							showPopupMenu(layerCx, menuItems, event.PagePosition, nil)
+						}
+						return
+					}
+					var items []desktop.MenuItem
+					for _, mark := range active {
+						m := mark
+						if m.menu != nil {
+							items = append(items, desktop.MenuItem{Label: m.label, Items: m.menu(layerCx)})
 							continue
 						}
-						items = append(items, desktop.MenuItem{Label: mark.label, OnSelect: func() {
-							if w.project.Get() == tree && b.path.Get() == path && b.version.Get() == version &&
-								b.group.active.Get() == b && w.gutterIconPreferences.Get().shows(mark.group) {
-								mark.run()
+						items = append(items, desktop.MenuItem{Label: m.label, OnSelect: func() {
+							if w.bufferProjectTree(b) == tree && w.project.Get() == tree &&
+								b.path.Get() == path && b.version.Get() == version &&
+								b.group.active.Get() == b && w.gutterIconPreferences.Get().shows(m.group) {
+								m.run()
 							}
 						}})
 					}
 					if len(items) == 1 {
 						items[0].OnSelect()
 					} else if len(items) > 1 {
-						showPopupMenu(cx, items, event.PagePosition, nil)
+						showPopupMenu(layerCx, items, event.PagePosition, nil)
 					}
 				},
 				Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {

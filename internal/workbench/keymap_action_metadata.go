@@ -86,6 +86,7 @@ var keymapActionMetadata = map[string]struct {
 	"navigate.toggleBookmark":             {category: "Bookmarks", icon: "expui/bookmarks/bookmark"},
 	"navigate.toggleBookmarkWithMnemonic": {category: "Bookmarks", icon: ""},
 	"navigate.typeHierarchy":              {category: "Navigate", icon: ""},
+	"navigate.urlMapping":                 {category: "Navigate", icon: "expui/toolwindows/endpoints", keywords: []string{"endpoint", "url", "route", "rest", "api", "mapping"}},
 	"project.delete":                      {category: "Project View", icon: "expui/general/delete", keywords: []string{"remove", "trash"}},
 	"project.newFile":                     {category: "File", icon: "expui/fileTypes/text", keywords: []string{"create"}},
 	"project.refresh":                     {category: "File", icon: "expui/general/refresh", keywords: []string{"synchronize", "refresh"}},

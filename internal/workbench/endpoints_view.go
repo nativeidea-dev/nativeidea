@@ -91,6 +91,9 @@ type projectEndpoints struct {
 	loaded             bool
 	dirty              bool
 	requestID          uint64
+	inFlightCancel     context.CancelFunc
+	inFlightSeq        uint64
+	pendingCompletions map[*buffer]func([]workspace.Endpoint)
 	index              *workspace.EndpointIndex
 	listRef            base.TreeRef
 }
@@ -140,6 +143,10 @@ func (ep *projectEndpoints) invalidate(paths ...string) {
 	}
 	ep.dirty = true
 	ep.refreshSeq.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (ep *projectEndpoints) hasCurrentInFlight() bool {
+	return ep != nil && ep.inFlightCancel != nil && ep.inFlightSeq == ep.refreshSeq.GetUntracked()
 }
 
 func (ep *projectEndpoints) touchHTTPKey(epID string) {
@@ -237,7 +244,7 @@ func (w *workbench) toggleEndpoints() {
 		return
 	}
 	tree.docks.show(endpointsPaneID)
-	if !tree.endpoints.loaded || tree.endpoints.dirty {
+	if (!tree.endpoints.loaded || tree.endpoints.dirty) && !tree.endpoints.hasCurrentInFlight() {
 		w.refreshEndpoints(tree)
 	}
 	w.focusDock(tree, endpointsPaneID, tree.endpoints.listRef.Focus)
@@ -248,41 +255,60 @@ func (w *workbench) refreshEndpoints(tree *projectTree) {
 		return
 	}
 	ep := tree.endpoints
-	ep.loaded = true
-	ep.dirty = false
+	if ep.inFlightCancel != nil {
+		ep.inFlightCancel()
+		ep.inFlightCancel = nil
+	}
+	seq := ep.refreshSeq.GetUntracked()
 	ep.requestID++
 	reqID := ep.requestID
+	ep.inFlightSeq = seq
 	ep.loading.Set(true)
 	ep.errorText.Set("")
 	// Always snapshot overlays belonging exclusively to this project tree (multi-project safe).
 	overlays := w.draftOverlaysFor(tree)
-	ctx := tree.ctx
-	if ctx == nil {
-		ctx = context.Background()
+	parentCtx := tree.ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
 	}
+	runCtx, cancel := context.WithCancel(parentCtx)
+	ep.inFlightCancel = cancel
 	root := tree.root
 	idx := ep.index
 	go func() {
+		defer cancel()
 		var (
 			found []workspace.Endpoint
 			err   error
 		)
 		if idx != nil {
-			found, err = idx.Discover(ctx, root, overlays)
+			found, err = idx.Discover(runCtx, root, overlays)
 		} else {
-			found, err = workspace.DiscoverEndpoints(ctx, root, overlays)
+			found, err = workspace.DiscoverEndpoints(runCtx, root, overlays)
 		}
 		w.cx.Post(func() {
 			// Guard by project lifecycle ctx and requestID only (not w.project.Get() == tree)
 			// so background project tabs never stay stuck in "Scanning…".
-			if ctx.Err() != nil || ep.requestID != reqID {
+			if parentCtx.Err() != nil || ep.requestID != reqID {
 				return
 			}
+			ep.inFlightCancel = nil
 			ep.loading.Set(false)
 			if err != nil {
-				ep.errorText.Set(w.reason(err))
+				if runCtx.Err() == nil {
+					ep.errorText.Set(w.reason(err))
+				}
+				ep.pendingCompletions = nil
 				return
 			}
+			if ep.refreshSeq.GetUntracked() != seq {
+				// A newer invalidation happened while discovery was in flight:
+				// preserve dirty and avoid overwriting items with stale results.
+				ep.pendingCompletions = nil
+				return
+			}
+			ep.loaded = true
+			ep.dirty = false
 			ep.items.Set(found)
 			if cur := ep.selected.Get(); cur != "" && !strings.HasPrefix(cur, "group:") {
 				if !slices.ContainsFunc(found, func(item workspace.Endpoint) bool { return item.ID() == cur }) {
@@ -297,6 +323,13 @@ func (w *workbench) refreshEndpoints(tree *projectTree) {
 			if ep.selected.Get() == "" && len(found) > 0 {
 				ep.selected.Set(found[0].ID())
 				ep.lastEndpointID.Set(found[0].ID())
+			}
+			if len(ep.pendingCompletions) > 0 {
+				waiters := ep.pendingCompletions
+				ep.pendingCompletions = nil
+				for _, fn := range waiters {
+					fn(found)
+				}
 			}
 		})
 	}()
@@ -362,8 +395,20 @@ func (w *workbench) endpointRequestContent(tree *projectTree, ep workspace.Endpo
 	return workspace.FormatEndpointHTTPRequest(w.resolveEndpointEffective(tree, ep))
 }
 
+func endpointCanOpenInBrowser(ep workspace.Endpoint) bool {
+	if ep.Protocol != "" && ep.Protocol != workspace.EndpointProtocolHTTP && ep.Protocol != workspace.EndpointProtocolOpenAPI {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(ep.Method)) {
+	case "", "GET", "HEAD", "ANY":
+		return true
+	default:
+		return false
+	}
+}
+
 func (w *workbench) openEndpointInHTTPClient(tree *projectTree, ep workspace.Endpoint) {
-	if tree == nil {
+	if tree == nil || w.project.Get() != tree {
 		return
 	}
 	content := w.endpointRequestContent(tree, ep)
@@ -371,7 +416,7 @@ func (w *workbench) openEndpointInHTTPClient(tree *projectTree, ep workspace.End
 }
 
 func (w *workbench) openEndpointInBrowser(tree *projectTree, ep workspace.Endpoint) {
-	if tree == nil || tree.endpoints == nil {
+	if tree == nil || tree.endpoints == nil || w.project.Get() != tree || !endpointCanOpenInBrowser(ep) {
 		return
 	}
 	if !w.requireEndpointsTrust(tree, tree.endpoints.errorText.Set) {
@@ -461,7 +506,7 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 					}
 					tree.endpoints.statusText.Set(tr.EndpointsSavedSpec(baseName))
 					if !isRemote && savedPath != "" {
-						if rel, err := filepath.Rel(rootPath, savedPath); err == nil && filepath.IsLocal(rel) {
+						if rel, err := filepath.Rel(rootPath, savedPath); err == nil && rel != "." && filepath.IsLocal(rel) {
 							tree.read(filepath.Dir(rel))
 							if w.project.Get() == tree {
 								w.openFile(rootFolder, rel, false)
@@ -758,8 +803,7 @@ func (w *workbench) endpointContextMenuItems(tr locales.Messages, tree *projectT
 	icon := func(name icons.Name) desktop.MenuIcon { return desktop.MenuIcon{SVG: name.SVG(w.cx.Dark(), 14)} }
 	resolved := w.resolveEndpointEffective(tree, ep)
 	fullURL := endpointResolvedURL(resolved)
-	canBrowser := (ep.Protocol == "" || ep.Protocol == workspace.EndpointProtocolHTTP || ep.Protocol == workspace.EndpointProtocolOpenAPI) &&
-		(ep.Method == "GET" || ep.Method == "HEAD" || ep.Method == "ANY" || ep.Method == "")
+	canBrowser := endpointCanOpenInBrowser(ep)
 	canRun := ep.Protocol != workspace.EndpointProtocolGRPC && ep.Protocol != workspace.EndpointProtocolWebSocket
 
 	return []desktop.MenuItem{
@@ -775,7 +819,8 @@ func (w *workbench) endpointContextMenuItems(tr locales.Messages, tree *projectT
 		{Separator: true},
 		{Label: tr.EndpointsCopyURL(), Icon: icon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(fullURL) }},
 		{Label: tr.EndpointsCopyPath(), Icon: icon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(ep.Path) }},
-		{Label: tr.EndpointsCopyCurl(), Icon: icon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(workspace.FormatEndpointExamples(resolved, "curl")) }},
+		{Label: tr.EndpointsCopyCurl(), Icon: icon(icons.Copy), OnSelect: func() { w.copyEndpointAsCurl(tree, ep) }},
+		{Label: tr.EndpointsFindUsages(), Icon: icon(icons.ToolUsages), OnSelect: func() { w.findEndpointUsages(tree, ep) }},
 		{Label: tr.EndpointsOpenInBrowser(), Icon: icon(icons.ExternalLink), Disabled: !canBrowser, OnSelect: func() { w.openEndpointInBrowser(tree, ep) }},
 		{Separator: true},
 		{Label: tr.EndpointsShowOpenAPI(), Icon: icon(icons.EndpointOpenAPI), OnSelect: func() {
@@ -794,7 +839,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 
 	// Initial lazy scan or deferred dirty rescan when tool window becomes visible.
 	cx.Effect(func() {
-		if tree.docks.visible(endpointsPaneID) && (!state.loaded || state.dirty) {
+		if tree.docks.visible(endpointsPaneID) && (!state.loaded || state.dirty) && !state.hasCurrentInFlight() {
 			w.refreshEndpoints(tree)
 		}
 	})
@@ -1144,7 +1189,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.module",
-						Label:       tr.EndpointsModuleFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsModuleFilter() },
 						Style:       core.Style{Width: core.Pt(104)},
 						Value:       state.moduleFilter.Get,
 						OnChange:    state.moduleFilter.Set,
@@ -1152,7 +1197,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.type",
-						Label:       tr.EndpointsTypeFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsTypeFilter() },
 						Style:       core.Style{Width: core.Pt(92)},
 						Value:       state.typeFilter.Get,
 						OnChange:    state.typeFilter.Set,
@@ -1160,7 +1205,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.framework",
-						Label:       tr.EndpointsFrameworkFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsFrameworkFilter() },
 						Style:       core.Style{Width: core.Pt(110)},
 						Value:       state.frameworkFilter.Get,
 						OnChange:    state.frameworkFilter.Set,
@@ -1168,7 +1213,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.method",
-						Label:       tr.EndpointsMethodFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsMethodFilter() },
 						Style:       core.Style{Width: core.Pt(86)},
 						Value:       state.methodFilter.Get,
 						OnChange:    state.methodFilter.Set,
@@ -1176,7 +1221,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.direction",
-						Label:       tr.EndpointsDirectionFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsDirectionFilter() },
 						Style:       core.Style{Width: core.Pt(94)},
 						Value:       state.directionFilter.Get,
 						OnChange:    state.directionFilter.Set,

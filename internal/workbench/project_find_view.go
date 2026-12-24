@@ -6,13 +6,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/editor"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -273,46 +273,46 @@ func (w *workbench) projectFindScope(cx *core.Scope, find *projectFind) core.Nod
 	return core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(5, 10), Wrap: core.Wrap, Borders: core.Edges{Bottom: 1}}),
 		StyleFunc: func() core.Style { return core.Style{BorderColor: cx.Palette().Colors["line"]} },
 		Children: []core.Node{
-		core.View{Role: core.RoleTabList, Label: tr.SearchScope(), Style: row.Merge(core.Style{Gap: 3}), Children: tabs},
-		core.Dynamic(func(*core.Scope) core.Node {
-			switch find.scope.Get() {
-			case findDirectory:
-				return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4, MinWidth: core.Pt(160)}), Children: []core.Node{
-					ui.Input{TestID: "project-find.directory", Label: tr.SearchDirectory(), Placeholder: tr.SearchDirectory(),
-						Value: find.directory.Get, OnChange: find.directory.Set, NoAutoCorrect: true, Style: fill.Merge(core.Style{Height: core.Pt(26)})},
-					iconButton(cx, "project-find.browse", tr.BrowseDirectory, icons.OpenFolder, 24, func() {
-						cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.BrowseDirectory()}, func(dirs []core.Directory, err error) {
-							if w.projectFind == find && err == nil && len(dirs) > 0 {
-								find.directory.Set(relativeSearchDirectory(find.project.root.Path, dirs[0].Path))
-							}
-						})
-					}),
-				}}
-			case findModule:
-				return ui.Select[string]{TestID: "project-find.module", Label: tr.SearchModule(), Value: find.module.Get, OnChange: find.module.Set,
-					Style: core.Style{Height: core.Pt(26)}, OptionsFunc: func() []ui.Option[string] {
-						var options []ui.Option[string]
-						for _, dir := range find.modules.Get() {
-							name := filepath.Base(dir)
-							if dir == "." {
-								name = filepath.Base(find.project.root.Path)
-							}
-							options = append(options, ui.Option[string]{Value: dir, Label: name})
-						}
-						return options
+			core.View{Role: core.RoleTabList, Label: tr.SearchScope(), Style: row.Merge(core.Style{Gap: 3}), Children: tabs},
+			core.Dynamic(func(*core.Scope) core.Node {
+				switch find.scope.Get() {
+				case findDirectory:
+					return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4, MinWidth: core.Pt(160)}), Children: []core.Node{
+						ui.Input{TestID: "project-find.directory", Label: tr.SearchDirectory(), Placeholder: tr.SearchDirectory(),
+							Value: find.directory.Get, OnChange: find.directory.Set, NoAutoCorrect: true, Style: fill.Merge(core.Style{Height: core.Pt(26)})},
+						iconButton(cx, "project-find.browse", tr.BrowseDirectory, icons.OpenFolder, 24, func() {
+							cx.PickDirectories(core.PickDirectoriesOptions{Title: tr.BrowseDirectory()}, func(dirs []core.Directory, err error) {
+								if w.projectFind == find && err == nil && len(dirs) > 0 {
+									find.directory.Set(relativeSearchDirectory(find.project.root.Path, dirs[0].Path))
+								}
+							})
+						}),
 					}}
-			case findNamed:
-				return ui.Select[namedFindScope]{TestID: "project-find.named", Label: tr.SearchNamedScope(), Value: find.named.Get, OnChange: find.named.Set,
-					Style: core.Style{Height: core.Pt(26)}, Options: []ui.Option[namedFindScope]{
-						{Value: findProjectFiles, Label: tr.SearchProjectFiles()}, {Value: findProduction, Label: tr.SearchProductionFiles()},
-						{Value: findTests, Label: tr.SearchTestFiles()}, {Value: findOpenFiles, Label: tr.SearchOpenFiles()},
-						{Value: findRecentFiles, Label: tr.SearchRecentFiles()},
-					}}
-			default:
-				return nil
-			}
-		}),
-	}}
+				case findModule:
+					return ui.Select[string]{TestID: "project-find.module", Label: tr.SearchModule(), Value: find.module.Get, OnChange: find.module.Set,
+						Style: core.Style{Height: core.Pt(26)}, OptionsFunc: func() []ui.Option[string] {
+							var options []ui.Option[string]
+							for _, dir := range find.modules.Get() {
+								name := filepath.Base(dir)
+								if dir == "." {
+									name = filepath.Base(find.project.root.Path)
+								}
+								options = append(options, ui.Option[string]{Value: dir, Label: name})
+							}
+							return options
+						}}
+				case findNamed:
+					return ui.Select[namedFindScope]{TestID: "project-find.named", Label: tr.SearchNamedScope(), Value: find.named.Get, OnChange: find.named.Set,
+						Style: core.Style{Height: core.Pt(26)}, Options: []ui.Option[namedFindScope]{
+							{Value: findProjectFiles, Label: tr.SearchProjectFiles()}, {Value: findProduction, Label: tr.SearchProductionFiles()},
+							{Value: findTests, Label: tr.SearchTestFiles()}, {Value: findOpenFiles, Label: tr.SearchOpenFiles()},
+							{Value: findRecentFiles, Label: tr.SearchRecentFiles()},
+						}}
+				default:
+					return nil
+				}
+			}),
+		}}
 }
 
 func (w *workbench) findTab(cx *core.Scope, label string, selected func() bool, run func()) core.Node {
@@ -614,7 +614,7 @@ func (w *workbench) findResultsDockView(cx *core.Scope, tree *projectTree, dock 
 					Style: fill,
 					Children: []core.Node{
 						core.Dynamic(func(cx *core.Scope) core.Node {
-							if r.usages != nil {
+							if r.usages != nil || r.endpointUsages != nil {
 								return w.goUsagesResults(cx, tree, r)
 							}
 							return core.Group{
@@ -681,7 +681,13 @@ func (w *workbench) goUsagesResults(cx *core.Scope, tree *projectTree, results *
 					if results.running.Get() {
 						return tr.Searching()
 					}
-					return tr.NoUsages(filepath.Base(results.usages.symbol))
+					symbol := ""
+					if results.usages != nil {
+						symbol = filepath.Base(results.usages.symbol)
+					} else if results.endpointUsages != nil {
+						symbol = results.endpointUsages.label
+					}
+					return tr.NoUsages(symbol)
 				},
 				Style: core.Style{Padding: core.Symmetric(6, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted")),
 			},

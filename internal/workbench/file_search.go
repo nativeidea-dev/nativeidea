@@ -49,6 +49,8 @@ type seItemMeta struct {
 	isExternal      bool
 	isSlash         bool
 	slashTab        searchScope
+	endpointBadge   string
+	endpointMethod  string
 }
 
 func parseFileQuery(input, root string) (string, *editor.Position) {
@@ -470,6 +472,14 @@ func (w *workbench) chooseSearchResult(search *actionSearch) {
 	}
 	if pageID, ok := strings.CutPrefix(search.chosen, "setting:"); ok {
 		w.showSettingsPage(pageID)
+		return
+	}
+	if strings.HasPrefix(search.chosen, "endpoint:") {
+		if ep, ok := search.endpoints[search.chosen]; ok && ep.File != "" &&
+			search.project != nil && search.project == w.project.Get() {
+			pos := editor.Position{Line: max(0, ep.Line), Column: max(0, ep.Column)}
+			w.openEditorInSplit(search.project.root, ep.File, editorOpening{position: &pos}, search.splitRight)
+		}
 		return
 	}
 	if path, position, ok := searchExternalPosition(search.chosen); ok {

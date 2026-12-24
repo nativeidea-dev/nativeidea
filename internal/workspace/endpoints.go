@@ -340,6 +340,32 @@ func matchGitignoreRule(r gitignoreRule, rel, base string) bool {
 	return false
 }
 
+// GitignoreMatcher evaluates root .gitignore rules for project-relative slash paths.
+type GitignoreMatcher struct {
+	rules []gitignoreRule
+}
+
+// LoadGitignoreMatcher loads root .gitignore rules from overlays (if present) or rootFS.
+func LoadGitignoreMatcher(rootFS *os.Root, overlays map[string]string) *GitignoreMatcher {
+	var rules []gitignoreRule
+	if giText, ok := overlays[".gitignore"]; ok {
+		if len(giText) <= endpointMaxFileSize {
+			rules = parseGitignore(giText)
+		}
+	} else if data, ok := readEndpointRootFile(rootFS, ".gitignore", endpointMaxFileSize); ok {
+		rules = parseGitignore(string(data))
+	}
+	return &GitignoreMatcher{rules: rules}
+}
+
+// Match reports whether the project-relative slash path is matched by .gitignore rules.
+func (m *GitignoreMatcher) Match(rel string, isDir bool) bool {
+	if m == nil {
+		return false
+	}
+	return matchesGitignore(m.rules, rel, isDir)
+}
+
 func isEndpointSourceExt(ext string) bool {
 	switch ext {
 	case ".java", ".kt", ".py", ".php", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".go", ".proto", ".yaml", ".yml", ".json":
@@ -829,6 +855,255 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 			return c
 		}
 		return cmp.Compare(a.Line, b.Line)
+	})
+	return dedup, nil
+}
+
+// DiscoverForFile parses endpoints for a single project-relative file without
+// walking the workspace directory tree. When the index already has cached
+// cross-file context for the same root (Spring base types, Python/JS router
+// mounts, DTOs, port hints), it reuses a read-only snapshot of that context.
+func (idx *EndpointIndex) DiscoverForFile(ctx context.Context, root *Folder, relPath, text string) ([]Endpoint, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if root == nil || root.Path == "" || len(text) > endpointMaxFileSize {
+		return nil, nil
+	}
+	rel := relPath
+	if filepath.IsAbs(rel) {
+		r, err := filepath.Rel(root.Path, rel)
+		if err != nil || !filepath.IsLocal(r) {
+			return nil, nil
+		}
+		rel = r
+	}
+	nativeRel := filepath.Clean(rel)
+	if !filepath.IsLocal(nativeRel) {
+		return nil, nil
+	}
+	slashRel := filepath.ToSlash(nativeRel)
+	if slashRel == "" || slashRel == "." {
+		return nil, nil
+	}
+	baseName := path.Base(slashRel)
+	ext := strings.ToLower(path.Ext(baseName))
+
+	if IsGraphQLFile(baseName) || IsGraphQLConfig(baseName) {
+		gqlEndpoints := discoverGraphQLEndpoints(ctx, root, map[string]string{slashRel: text})
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var result []Endpoint
+		seenID := make(map[string]bool, len(gqlEndpoints))
+		for _, ep := range gqlEndpoints {
+			if filepath.ToSlash(filepath.Clean(ep.File)) != slashRel {
+				continue
+			}
+			ep = ep.Clone()
+			ep.Method = strings.ToUpper(strings.TrimSpace(ep.Method))
+			if ep.Method == "" {
+				ep.Method = "ANY"
+			}
+			if ep.Protocol == "" {
+				ep.Protocol = EndpointProtocolGraphQL
+			}
+			if ep.Direction == "" {
+				ep.Direction = EndpointDirectionSpec
+			}
+			if ep.SourceKind == "" {
+				ep.SourceKind = "graphql"
+			}
+			id := ep.ID()
+			if seenID[id] {
+				continue
+			}
+			seenID[id] = true
+			result = append(result, ep)
+		}
+		slices.SortStableFunc(result, func(a, b Endpoint) int {
+			return cmp.Or(
+				cmp.Compare(a.Line, b.Line),
+				cmp.Compare(a.Column, b.Column),
+				cmp.Compare(a.Path, b.Path),
+				cmp.Compare(a.Method, b.Method),
+			)
+		})
+		return result, nil
+	}
+
+	if !isEndpointSourceExt(ext) {
+		return nil, nil
+	}
+	if ext == ".go" && strings.HasSuffix(strings.ToLower(baseName), "_test.go") {
+		return nil, nil
+	}
+	if isSpecOrConfigExt(ext) && isIgnoredJSONYAMLName(strings.ToLower(baseName)) {
+		return nil, nil
+	}
+
+	rootFS, err := os.OpenRoot(root.Path)
+	if err != nil {
+		return nil, nil
+	}
+	defer rootFS.Close()
+
+	entry := parseSingleEndpointFile(endpointSourceFile{
+		rel:  slashRel,
+		ext:  ext,
+		text: text,
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Snapshot any previously indexed cross-file context for this root without walking disk.
+	var cachedEntries map[string]cachedEndpointFile
+	if idx != nil {
+		idx.mu.Lock()
+		if idx.rootPath == root.Path && len(idx.entries) > 0 {
+			cachedEntries = maps.Clone(idx.entries)
+		}
+		idx.mu.Unlock()
+	}
+
+	var allSpringTypes []springTypeInfo
+	pyMounts := make(map[string]string)
+	jsMounts := make(map[string]string)
+	globalDTOs := make(map[string][]EndpointField)
+	modulePortHints := make(map[string]string)
+	modResolver := newEndpointModuleResolver(root.Path, rootFS, map[string]string{slashRel: text})
+
+	if len(cachedEntries) > 0 {
+		keys := make([]string, 0, len(cachedEntries))
+		for k := range cachedEntries {
+			if k != slashRel {
+				keys = append(keys, k)
+			}
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			ce := cachedEntries[k]
+			allSpringTypes = append(allSpringTypes, ce.springTypes...)
+			for mk, mv := range ce.pyMounts {
+				pyMounts[mk] = mv
+			}
+			for mk, mv := range ce.jsMounts {
+				jsMounts[mk] = mv
+			}
+			for dk, dv := range ce.dtos {
+				if _, exists := globalDTOs[dk]; !exists {
+					globalDTOs[dk] = dv
+				}
+			}
+			if ce.portHint != "" {
+				_, modDir := modResolver.resolve(k)
+				if modulePortHints[modDir] == "" {
+					modulePortHints[modDir] = ce.portHint
+				}
+			}
+		}
+	}
+
+	allSpringTypes = append(allSpringTypes, entry.springTypes...)
+	for mk, mv := range entry.pyMounts {
+		pyMounts[mk] = mv
+	}
+	for mk, mv := range entry.jsMounts {
+		jsMounts[mk] = mv
+	}
+	for dk, dv := range entry.dtos {
+		globalDTOs[dk] = dv
+	}
+	if entry.portHint != "" {
+		_, modDir := modResolver.resolve(slashRel)
+		modulePortHints[modDir] = entry.portHint
+	}
+
+	var raw []Endpoint
+	for _, ep := range entry.endpoints {
+		raw = append(raw, ep.Clone())
+	}
+	for _, pr := range entry.pyRoutes {
+		ep := pr.ep.Clone()
+		prefix := joinEndpointPaths(pyMounts[pr.receiver], pr.localPrefix)
+		ep.Path = joinEndpointPaths(prefix, pr.rawPath)
+		ep.Params = mergeEndpointParams(extractPathParams(ep.Path), ep.Params)
+		if ep.RequestBody == nil && pr.bodyTypeCandidate != "" {
+			if _, ok := globalDTOs[pr.bodyTypeCandidate]; ok {
+				ep.RequestBody = &EndpointBody{
+					ContentType: "application/json",
+					TypeName:    pr.bodyTypeCandidate,
+				}
+			}
+		}
+		raw = append(raw, ep)
+	}
+	for _, jr := range entry.jsRoutes {
+		ep := jr.ep.Clone()
+		ep.Path = joinEndpointPaths(jsMounts[jr.receiver], jr.localPrefix, jr.rawPath)
+		ep.Params = mergeEndpointParams(extractPathParams(ep.Path), ep.Params)
+		raw = append(raw, ep)
+	}
+	if len(entry.springTypes) > 0 {
+		for _, ep := range resolveSpringTypes(allSpringTypes) {
+			if filepath.ToSlash(filepath.Clean(ep.File)) == slashRel {
+				raw = append(raw, ep)
+			}
+		}
+	}
+
+	dedup := make([]Endpoint, 0, len(raw))
+	seenID := make(map[string]bool, len(raw))
+	for _, ep := range raw {
+		if filepath.ToSlash(filepath.Clean(ep.File)) != slashRel {
+			continue
+		}
+		ep.Method = strings.ToUpper(strings.TrimSpace(ep.Method))
+		if ep.Method == "" {
+			ep.Method = "ANY"
+		}
+		if ep.Protocol == "" {
+			ep.Protocol = EndpointProtocolHTTP
+		}
+		if ep.Direction == "" {
+			ep.Direction = EndpointDirectionServer
+		}
+		if ep.SourceKind == "" {
+			ep.SourceKind = "code"
+		}
+		if ep.Protocol != EndpointProtocolGraphQL {
+			ep.Path = normalizeEndpointPath(ep.Path)
+		}
+		if len(ep.Params) == 0 && ep.Protocol != EndpointProtocolGRPC && ep.Protocol != EndpointProtocolGraphQL {
+			ep.Params = extractPathParams(ep.Path)
+		}
+		hydrateEndpointDTOs(&ep, globalDTOs)
+		modName, modDir := modResolver.resolve(ep.File)
+		if ep.Module == "" {
+			ep.Module = modName
+		}
+		if ep.BaseURL == "" && ep.Direction == EndpointDirectionServer && (ep.Protocol == EndpointProtocolHTTP || ep.Protocol == EndpointProtocolWebSocket) {
+			ep.BaseURL = modResolver.resolveBaseURL(modDir, ep.Framework, modulePortHints[modDir])
+		}
+		id := ep.ID()
+		if seenID[id] {
+			continue
+		}
+		seenID[id] = true
+		dedup = append(dedup, ep)
+	}
+
+	slices.SortStableFunc(dedup, func(a, b Endpoint) int {
+		return cmp.Or(
+			cmp.Compare(a.Line, b.Line),
+			cmp.Compare(a.Column, b.Column),
+			cmp.Compare(a.Path, b.Path),
+			cmp.Compare(a.Method, b.Method),
+		)
 	})
 	return dedup, nil
 }

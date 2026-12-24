@@ -662,9 +662,9 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 			}),
 			stopBtn,
 			ui.Select[string]{
-				TestID: "endpoints.http.env",
-				Label:  tr.HttpEnvironment(),
-				Style:  core.Style{Width: core.Pt(118)},
+				TestID:    "endpoints.http.env",
+				LabelFunc: func() string { return locales.For(cx).HttpEnvironment() },
+				Style:     core.Style{Width: core.Pt(118)},
 				Value: func() string {
 					cur := state.httpEnv.Get()
 					if slices.Contains(state.httpEnvOptions.Get(), cur) {
@@ -968,7 +968,7 @@ func (w *workbench) endpointsExamplesTab(cx *core.Scope, state *projectEndpoints
 		Children: []core.Node{
 			ui.Select[string]{
 				TestID:      "endpoints.examples.lang",
-				Label:       tr.EndpointsExampleLanguage(),
+				LabelFunc:   func() string { return locales.For(cx).EndpointsExampleLanguage() },
 				Style:       core.Style{Width: core.Pt(156)},
 				Value:       state.exampleLang.Get,
 				OnChange:    state.exampleLang.Set,
