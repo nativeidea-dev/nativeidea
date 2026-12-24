@@ -469,6 +469,10 @@ type workbench struct {
 	pluginRegistryURL            *core.Persisted[string]
 	pluginDevMode                *core.Persisted[bool]
 	pluginPreferences            *core.Persisted[map[string]map[string]any]
+	mainWindowBounds             *core.Persisted[savedWindowBounds]
+	pendingWindowBounds          *savedWindowBounds
+	stopWindowBoundsTimer        func() bool
+	restoreFullScreenPending     bool
 	restartIDE                   func()
 }
 
@@ -727,6 +731,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 		pluginRegistryURL:           core.NewPersisted(cx, "pluginRegistryURL", plugins.DefaultRegistryURL, core.PersistOptions{}),
 		pluginDevMode:               core.NewPersisted(cx, "pluginDevMode", false, core.PersistOptions{}),
 		pluginPreferences:           core.NewPersisted(cx, "pluginPreferences", map[string]map[string]any{}, core.PersistOptions{}),
+		mainWindowBounds:            core.NewPersisted(cx, mainWindowBoundsKey, savedWindowBounds{}, core.PersistOptions{}),
 	}
 	first := w.newEditorGroup()
 	w.httpProxyRuntime = newHTTPProxyRuntime(cx, w.httpProxy)
@@ -790,6 +795,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 	})
 	w.installWindowCloseHandlers()
 	cx.OnMemoryPressure(w.handleMemoryPressure)
+	w.watchMainWindowBounds()
 	w.watchEditorSession()
 	w.watchWindowActivation()
 	w.watchAutoSave()

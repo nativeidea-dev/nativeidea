@@ -169,16 +169,39 @@ func editorViewport(cx *core.Scope, scroll *core.Scroll, content *core.View, b *
 			return
 		}
 		prev := viewport.GetUntracked()
-		viewport.Set(bounds.Size)
-		if b != nil && bounds.Size != prev {
-			b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })
-		}
+		cx.Batch(func() {
+			viewport.Set(bounds.Size)
+			restored := applyInitialEditorView(b)
+			if b != nil && (bounds.Size != prev || restored) {
+				b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
 	}
 	style := content.StyleFunc
 	content.StyleFunc = func() core.Style {
 		return style().Merge(core.Style{MinHeight: core.Pt(viewport.Get().Height)})
 	}
 	return viewport, gutter
+}
+
+// applyInitialEditorView restores saved folds, selections and scroll offset
+// after the editor's scroll viewport has been laid out so clamping, reveal and
+// viewport-dependent overlays (such as sticky lines) see the real viewport size.
+func applyInitialEditorView(b *buffer) bool {
+	if b == nil || b.initialView == nil {
+		return false
+	}
+	state := b.initialView
+	b.initialView = nil
+	if len(state.Folds) != 0 {
+		b.ref.SetFolds(state.Folds)
+	}
+	if len(state.Selections) > 0 {
+		b.ref.SetSelections(state.Selections)
+	}
+	b.ref.SetScrollOffset(state.Scroll)
+	b.lastScroll = b.ref.ScrollOffset()
+	return true
 }
 
 func (w *workbench) editorHorizontalScrollbar(cx *core.Scope, ref *core.Ref, viewport *core.Signal[core.Size], gutter *core.Signal[core.Points]) core.Node {

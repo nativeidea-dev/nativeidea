@@ -33,8 +33,15 @@ func startupViewWithOpenFiles(cx, owner *core.Scope, takePending func() []string
 }
 
 func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []string, takePendingLaunch func() [][]byte, onReady func(*workbench)) core.Node {
+	return startupViewWithLaunchOptions(cx, owner, takePendingOpen, takePendingLaunch, false, onReady)
+}
+
+func startupViewWithLaunchOptions(cx, owner *core.Scope, takePendingOpen func() []string, takePendingLaunch func() [][]byte, restoreFullScreen bool, onReady func(*workbench)) core.Node {
 	w := newWorkbench(cx)
 	w.windowOwner = owner
+	if restoreFullScreen {
+		w.beginFullScreenRestore()
+	}
 	ready := core.NewSignal(cx, false)
 	w.prepareToolCache(func() {
 		var pendingLaunch [][]byte
@@ -623,7 +630,7 @@ func Run() {
 		},
 	})
 	opts := []nsgo.Option{
-		nsgo.WindowSize(1120, 760),
+		nsgo.WindowSize(defaultMainWindowWidth, defaultMainWindowHeight),
 		nsgo.LaunchData(parseCLILaunchData),
 		nsgo.LaunchFiles(parseCLILaunchFiles),
 	}
@@ -634,6 +641,7 @@ func Run() {
 		app.OnMemoryPressure(func(core.MemoryPressure) { trimGlobalCaches() })
 		launch := newDesktopLaunchCoordinator(app)
 		launch.wire()
+		launch.applySavedWindowBounds()
 		nsgo.SetMainView(app, launch.openWindow)
 	}, opts...)
 }
