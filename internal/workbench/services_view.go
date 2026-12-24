@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -97,8 +99,16 @@ type projectServices struct {
 	springLiveLogs      map[string]string
 	springActive        map[string]bool
 	springResolvedURL   map[string]string
+	springResolvedSig   map[string]string
 	springRevision      *core.Signal[uint64]
 	sessionBindRevision *core.Signal[uint64]
+
+	// Live Actuator tabs & collapsible Performance drawer state (engine goroutine owned)
+	actuatorStates        map[string]*serviceActuatorState
+	perfStates            map[string]*servicePerformanceState
+	actuatorHTTPClient    *http.Client  // optional override for tests (still wrapped by loopback client)
+	metricsPollInterval   time.Duration // optional override for tests (default 1s)
+	healthRefreshInterval time.Duration // optional override for tests (default 5s)
 }
 
 func newProjectServices(cx *core.Scope) *projectServices {
@@ -127,7 +137,7 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		activeSubTabs:       core.NewSignalFunc(cx, map[string]string{}, nil),
 		threadDumps:         core.NewSignalFunc(cx, map[string][]*serviceThreadDump{}, nil),
 		springHasDefaultCfg: core.NewSignal(cx, false),
-		springDefaultInfo:   core.NewSignal(cx, workspace.SpringBootServiceInfo{}),
+		springDefaultInfo:   core.NewSignalFunc(cx, workspace.SpringBootServiceInfo{}, nil),
 		dockerContainers:    core.NewSignalFunc(cx, []workspace.DockerContainer(nil), slices.Equal),
 		dockerSelected:      core.NewSignal(cx, ""),
 		dockerLoading:       core.NewSignal(cx, false),
@@ -150,8 +160,11 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		springLiveLogs:      make(map[string]string),
 		springActive:        make(map[string]bool),
 		springResolvedURL:   make(map[string]string),
+		springResolvedSig:   make(map[string]string),
 		springRevision:      core.NewSignal(cx, uint64(0)),
 		sessionBindRevision: core.NewSignal(cx, uint64(0)),
+		actuatorStates:      make(map[string]*serviceActuatorState),
+		perfStates:          make(map[string]*servicePerformanceState),
 	}
 }
 
@@ -255,6 +268,12 @@ func (s *projectServices) attachRunSession(session *goExecution) {
 		s.expandGroup(servicesGroupIDForType(typeID))
 	}
 	s.setSubTabFor(id, servicesDetailTabConsole)
+	if st := s.actuatorStates[id]; st != nil {
+		st.reset()
+	}
+	if perf := s.perfStates[id]; perf != nil {
+		perf.reset()
+	}
 	s.bumpSessionBind()
 	s.bumpRevision()
 }
@@ -278,6 +297,12 @@ func (s *projectServices) attachDebugSession(session *goDebugSession) {
 		s.expandGroup(servicesGroupIDForType(typeID))
 	}
 	s.setSubTabFor(id, servicesDetailTabConsole)
+	if st := s.actuatorStates[id]; st != nil {
+		st.reset()
+	}
+	if perf := s.perfStates[id]; perf != nil {
+		perf.reset()
+	}
 	s.bumpSessionBind()
 	s.bumpRevision()
 }
@@ -383,8 +408,8 @@ func (s *projectServices) setSubTabFor(configID, tabID string) {
 }
 
 // recordSpringBootOutput appends live log text into a rolling 64 KiB buffer and ONLY
-// increments springRevision when active state or resolved HTTP BaseURL actually changes.
-// Ordinary log chunks never trigger Services tree/header/console invalidations.
+// increments springRevision when active state or resolved HTTP/Management/Actuator/PID
+// metadata actually changes. Ordinary log chunks never trigger Services tree/header/console invalidations.
 func (s *projectServices) recordSpringBootOutput(configID, chunk string, active bool) {
 	if s == nil || configID == "" {
 		return
@@ -397,10 +422,13 @@ func (s *projectServices) recordSpringBootOutput(configID, chunk string, active 
 	s.springLiveLogs[configID] = combined
 	prevActive := s.springActive[configID]
 	s.springActive[configID] = active
+	resolved := workspace.ResolveSpringBootService("", configID, "", nil, nil, combined, active)
 	prevURL := s.springResolvedURL[configID]
-	nextURL := workspace.ResolveSpringBootService("", configID, "", nil, nil, combined, active).BaseURL
-	s.springResolvedURL[configID] = nextURL
-	changed := prevActive != active || prevURL != nextURL
+	s.springResolvedURL[configID] = resolved.BaseURL
+	nextSig := fmt.Sprintf("%s|%s|%s|%d", resolved.BaseURL, resolved.ManagementBaseURL, resolved.ActuatorBasePath, resolved.JVMPID)
+	prevSig := s.springResolvedSig[configID]
+	s.springResolvedSig[configID] = nextSig
+	changed := prevActive != active || prevURL != resolved.BaseURL || prevSig != nextSig
 	s.mu.Unlock()
 	if changed {
 		s.springRevision.Update(func(n uint64) uint64 { return n + 1 })
@@ -979,6 +1007,14 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		tabNodes := []core.Node{
 			subTabPill(servicesDetailTabConsole, "services.detail.tab.console", tr.ServicesConsole, false, nil),
 		}
+		if w.isSpringBootServiceConfig(tree, configID) {
+			tabNodes = append(tabNodes,
+				subTabPill(servicesDetailTabBeans, "services.detail.tab.beans", tr.ServicesTabBeans, false, nil),
+				subTabPill(servicesDetailTabHealth, "services.detail.tab.health", tr.ServicesTabHealth, false, nil),
+				subTabPill(servicesDetailTabMappings, "services.detail.tab.mappings", tr.ServicesTabMappings, false, nil),
+				subTabPill(servicesDetailTabEnv, "services.detail.tab.env", tr.ServicesTabEnvironment, false, nil),
+			)
+		}
 		for _, d := range dumps {
 			dump := d
 			tabID := servicesDumpTabPrefix + dump.id
@@ -1079,6 +1115,10 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 	// and port metadata updates NEVER remount the console, find bar, or scroll state.
 	bindingMemo := core.NewMemo(cx, func() serviceConsoleBinding {
 		activeTab := svc.subTabFor(configID)
+		switch activeTab {
+		case servicesDetailTabBeans, servicesDetailTabHealth, servicesDetailTabMappings, servicesDetailTabEnv:
+			return serviceConsoleBinding{tabID: activeTab}
+		}
 		if dumpID, ok := strings.CutPrefix(activeTab, servicesDumpTabPrefix); ok {
 			for _, d := range svc.threadDumps.Get()[configID] {
 				if d.id == dumpID {
@@ -1112,8 +1152,27 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		return serviceConsoleBinding{tabID: servicesDetailTabConsole}
 	})
 
+	baseURLOnly := func() string {
+		_, u := currentServiceMeta()
+		return u
+	}
+
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		bind := bindingMemo.Get()
+		switch bind.tabID {
+		case servicesDetailTabBeans:
+			_, hasCfg := currentConfig()
+			return w.servicesActuatorBeansView(cx, tree, configID, isActive, runAction, hasCfg)
+		case servicesDetailTabHealth:
+			_, hasCfg := currentConfig()
+			return w.servicesActuatorHealthView(cx, tree, configID, isActive, runAction, hasCfg)
+		case servicesDetailTabMappings:
+			_, hasCfg := currentConfig()
+			return w.servicesActuatorMappingsView(cx, tree, configID, isActive, baseURLOnly, runAction, hasCfg)
+		case servicesDetailTabEnv:
+			_, hasCfg := currentConfig()
+			return w.servicesActuatorEnvView(cx, tree, configID, isActive, runAction, hasCfg)
+		}
 		if bind.dump != nil {
 			return w.serviceThreadDumpView(cx, tree, bind.workDir, bind.dump)
 		}
@@ -1145,13 +1204,20 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 					}},
 				)
 			}
-			return core.View{
+			emptyView := core.View{
 				TestID: "services.detail.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 				Children: []core.Node{
 					core.Text{Content: serviceName, Style: core.Style{FontWeight: ui.Semibold}},
 					core.Text{ContentFunc: tr.ServicesRunHint, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 					core.View{Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap}), Children: emptyBtns},
+				},
+			}
+			return core.View{
+				Style: core.Style{Direction: core.Row, FlexGrow: 1, MinHeight: core.Pt(0), MinWidth: core.Pt(0)},
+				Children: []core.Node{
+					emptyView,
+					w.servicesPerformancePanel(cx, tree, configID, isActive, baseURLOnly),
 				},
 			}
 		}
@@ -1168,7 +1234,14 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 				})
 			}
 		})
-		return w.executionConsoleWithVerticalToolbar(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
+		consoleWithToolbar := w.executionConsoleWithVerticalToolbar(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
+		return core.View{
+			Style: core.Style{Direction: core.Row, FlexGrow: 1, MinHeight: core.Pt(0), MinWidth: core.Pt(0)},
+			Children: []core.Node{
+				consoleWithToolbar,
+				w.servicesPerformancePanel(cx, tree, configID, isActive, baseURLOnly),
+			},
+		}
 	})
 
 	return core.View{

@@ -99,6 +99,13 @@ func newLoopbackHTTPClient(base *http.Client, timeout time.Duration) *http.Clien
 		tr = &http.Transport{}
 	}
 	tr.Proxy = nil
+	tr.IdleConnTimeout = 30 * time.Second
+	if tr.MaxIdleConns == 0 || tr.MaxIdleConns > 8 {
+		tr.MaxIdleConns = 8
+	}
+	if tr.MaxIdleConnsPerHost == 0 || tr.MaxIdleConnsPerHost > 4 {
+		tr.MaxIdleConnsPerHost = 4
+	}
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
