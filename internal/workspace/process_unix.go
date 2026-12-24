@@ -67,3 +67,16 @@ func useProcessGroupWithGrace(cmd *exec.Cmd, grace time.Duration) func() {
 		mu.Unlock()
 	}
 }
+
+// ForceKillProcess immediately terminates pid (preferring its process group).
+func ForceKillProcess(pid int) error {
+	if pid <= 0 {
+		return os.ErrProcessDone
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		if err2 := syscall.Kill(pid, syscall.SIGKILL); err2 != nil && !errors.Is(err2, syscall.ESRCH) {
+			return err2
+		}
+	}
+	return nil
+}

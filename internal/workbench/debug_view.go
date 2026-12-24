@@ -195,7 +195,8 @@ func (w *workbench) debugSessionView(cx *core.Scope, tree *projectTree, session 
 					item(debugEvaluateID, icons.EvaluateExpression),
 					{Label: tr.DebugResetFrame(), Icon: menuIcon(icons.RestartFrame), Disabled: true},
 					{Separator: true},
-					{Label: tr.DebugDumpThreads(), Icon: menuIcon(icons.ThreadDump), Disabled: true},
+					{Label: tr.DebugDumpThreads(), Icon: menuIcon(icons.ThreadDump), Disabled: !session.active.Get(),
+						OnSelect: func() { w.captureDebugThreadDump(tree, session) }},
 				}
 			}),
 		}}
@@ -242,6 +243,10 @@ func (w *workbench) debugSessionView(cx *core.Scope, tree *projectTree, session 
 				viewTab(debugViewDisassembly, "debug.disassembly-tab", tr.DebugDisassembly),
 			)
 		}
+		ns := session.ensureNativeState(cx)
+		if ns.threadDumpBusy.Get() || ns.threadDumpText.Get() != "" || ns.threadDumpErr.Get() != "" {
+			tabNodes = append(tabNodes, viewTab(debugViewThreadDump, "debug.threaddump-tab", tr.ServicesThreadDump))
+		}
 		return base.Tabs{LabelFunc: tr.DebugViews, Style: row.Merge(core.Style{Gap: 2}), Children: tabNodes}
 	})
 	return core.View{Style: fill, Children: []core.Node{
@@ -263,6 +268,8 @@ func (w *workbench) debugSessionView(cx *core.Scope, tree *projectTree, session 
 				return w.debugMemoryView(cx, tree, session)
 			case debugViewDisassembly:
 				return w.debugDisassemblyView(cx, tree, session)
+			case debugViewThreadDump:
+				return w.debugThreadDumpView(cx, tree, session)
 			default:
 				side := tree.docks.layout.Get().Slot(debugPaneID, docking.BottomLeft).Side() != docking.Bottom
 				return w.debugInspectView(cx, tree, session, side)

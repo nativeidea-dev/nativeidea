@@ -187,20 +187,74 @@ const (
 
 type goExecution struct {
 	executionConsole
-	config       goRunConfig
-	rerun        func()
-	cancel       context.CancelFunc
-	done         chan struct{}
-	outcome      atomic.Uint32
-	active       *core.Signal[bool]
-	failed       *core.Signal[bool]
-	pinned       *core.Signal[bool]
-	status       *core.Signal[string]
-	change       *core.Signal[uint64]
-	selectedTest *core.Signal[string]
-	tests        map[string]*goTestResult
-	order        []string
-	build        *core.Signal[*goBuildResult]
+	config            goRunConfig
+	rerun             func()
+	cancel            context.CancelFunc
+	done              chan struct{}
+	pid               atomic.Int64
+	outcome           atomic.Uint32
+	managedInServices bool
+	active            *core.Signal[bool]
+	stopping          *core.Signal[bool]
+	failed            *core.Signal[bool]
+	pinned            *core.Signal[bool]
+	status            *core.Signal[string]
+	change            *core.Signal[uint64]
+	selectedTest      *core.Signal[string]
+	tests             map[string]*goTestResult
+	order             []string
+	build             *core.Signal[*goBuildResult]
+}
+
+func (s *goExecution) processID() int {
+	if s == nil {
+		return 0
+	}
+	return int(s.pid.Load())
+}
+
+func (s *goExecution) stopOrForceKill() {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if s.stopping != nil && s.stopping.Get() {
+		pid := s.processID()
+		if pid > 0 {
+			go func() { _ = workspace.ForceKillProcess(pid) }()
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func (s *goExecution) gracefulExit(baseURL string) {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if baseURL != "" && workspace.IsLoopbackURL(baseURL) {
+		cancel := s.cancel
+		go func() {
+			err := workspace.RequestActuatorShutdown(context.Background(), baseURL)
+			if err != nil && cancel != nil {
+				cancel()
+			}
+		}()
+		return
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 type runOutput struct {
@@ -656,11 +710,21 @@ func (w *workbench) currentExecution() *goExecution {
 	if tree == nil {
 		return nil
 	}
+	if w.pane.Get() == servicesPaneID && tree.services != nil {
+		if svcExec := tree.services.selectedRunSession(); svcExec != nil {
+			return svcExec
+		}
+	}
 	if w.pane.Get() == buildPaneID || tree.docks.visible(buildPaneID) && !tree.docks.visible(runPaneID) {
 		return tree.executions.build.Get()
 	}
 	if which := tree.executions.run.Get(); which != nil {
 		return which
+	}
+	if tree.services != nil {
+		if svcExec := tree.services.selectedRunSession(); svcExec != nil {
+			return svcExec
+		}
 	}
 	return tree.executions.build.Get()
 }
@@ -856,7 +920,11 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 	executions := tree.executions
 	build := config.Task.Kind == workspace.GoBuild || config.BuildTool == "cmake" || isJavaBuildTool(config.BuildTool) || config.BuildTool == "dotnet" || config.BuildTool == "xcode" || config.BuildTool == "swift" || config.BuildTool == "cocoapods"
 	runPreferences := w.effectiveRunPreferences(tree.root.Path)
+	managedInServices := !build && w.isManagedInServices(tree, config)
 	pane := runPaneID
+	if managedInServices {
+		pane = servicesPaneID
+	}
 	processOwner := workspace.WithProcessTerminationTimeout(tree.tools,
 		time.Duration(runPreferences.TerminationTimeout)*time.Millisecond)
 	ctx, cancel := context.WithCancel(processOwner)
@@ -864,7 +932,8 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
 	console.onOutput = w.pluginRunOutputTap(config)
 	session := &goExecution{
-		config: config, cancel: cancel, done: make(chan struct{}), active: core.NewSignal(cx, true), status: core.NewSignal(cx, tr.ExecutionRunning()),
+		config: config, cancel: cancel, done: make(chan struct{}), managedInServices: managedInServices,
+		active: core.NewSignal(cx, true), stopping: core.NewSignal(cx, false), status: core.NewSignal(cx, tr.ExecutionRunning()),
 		executionConsole: console, failed: core.NewSignal(cx, false), pinned: core.NewSignal(cx, runPreferences.PinTabs),
 		change: core.NewSignal(cx, uint64(0)), selectedTest: core.NewSignal(cx, ""), tests: make(map[string]*goTestResult),
 	}
@@ -898,6 +967,9 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 				previous.cancel()
 			}
 			executions.build.Set(session)
+		} else if managedInServices && tree.services != nil {
+			tree.services.attachRunSession(session)
+			tree.services.selectNode(servicesRunNodeID(sessionID))
 		} else {
 			executions.openRunTab(session, reuse)
 		}
@@ -905,7 +977,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 			w.showBuildToolWindow(tree, false)
 		} else if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
 			tree.docks.show(pane)
-			if config.FocusToolWindow {
+			if config.FocusToolWindow || managedInServices {
 				w.focusDockContent(tree, pane)
 			}
 		}
@@ -914,7 +986,16 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 		config.onLaunch(session)
 	}
 	valid := func() bool {
-		return w.project.Get() == tree && ((build && executions.build.Get() == session) || (!build && slices.Contains(executions.tabs.Get(), session)))
+		if w.project.Get() != tree {
+			return false
+		}
+		if build {
+			return executions.build.Get() == session
+		}
+		if managedInServices && tree.services != nil {
+			return tree.services.runSession(sessionID) == session
+		}
+		return slices.Contains(executions.tabs.Get(), session)
 	}
 	go func() {
 		defer close(session.done)
@@ -931,7 +1012,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 						chunk.WriteString(ev.Output)
 					}
 					if chunk.Len() > 0 {
-						tree.services.recordSpringBootOutput(config.ID, chunk.String(), true)
+						tree.services.recordSpringBootOutput(sessionID, chunk.String(), true)
 					}
 				}
 			}
@@ -989,8 +1070,11 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 				return
 			}
 			session.active.Set(false)
+			session.stopping.Set(false)
 			if config.TypeID == "spring-boot" && tree.services != nil {
-				tree.services.markSpringBootStopped(config.ID)
+				tree.services.markSpringBootStopped(sessionID)
+			} else if managedInServices && tree.services != nil {
+				tree.services.bumpRevision()
 			}
 			if build {
 				session.build.Set(result)
@@ -1060,7 +1144,14 @@ func (s *goExecution) update(events []workspace.GoEvent) {
 	var output []runOutput
 	testsChanged := false
 	for _, event := range events {
+		if event.Action == "pid" && event.PID > 0 {
+			s.pid.Store(int64(event.PID))
+			continue
+		}
 		if event.Output != "" {
+			if bannerPID := workspace.ExtractSpringBootPID(event.Output); bannerPID > 0 {
+				s.pid.Store(int64(bannerPID))
+			}
 			output = append(output, runOutput{stream: event.Stream, text: event.Output})
 		}
 		if event.Action == "watch-reset" {

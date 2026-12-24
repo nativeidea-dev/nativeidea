@@ -114,12 +114,17 @@ func (w *workbench) httpActions(projectRequired, editorRequired func(locales.Mes
 
 func (w *workbench) toggleHTTPClient() {
 	tree := w.project.Get()
-	if w.hideFocusedDock(tree, servicesPaneID) {
+	if tree == nil {
+		return
+	}
+	if tree.services != nil && tree.docks.visible(servicesPaneID) && w.pane.Get() == servicesPaneID &&
+		(tree.services.selectedNode.Get() == servicesGroupHTTP || strings.HasPrefix(tree.services.selectedNode.Get(), servicesHTTPPrefix)) {
+		w.hideDock(tree, servicesPaneID)
 		return
 	}
 	tree.http.used.Set(true)
 	if tree.services != nil {
-		tree.services.section.Set(servicesTabHTTP)
+		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
 	w.refreshHTTPHistory(tree)
@@ -209,7 +214,7 @@ func (w *workbench) runHTTPRequests(b *buffer, all bool, line int) {
 	run := &requestRun{cancel: done}
 	tree.http.used.Set(true)
 	if tree.services != nil {
-		tree.services.section.Set(servicesTabHTTP)
+		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
 	history.message.Set(locales.HttpSending(w.cx))

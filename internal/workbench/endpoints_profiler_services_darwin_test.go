@@ -73,12 +73,13 @@ public class PingController {
 	app.WaitFor("id:document-editor >> text:function compute", uiWait)
 	app.WaitUntil(uiWait, func() bool { return strings.HasPrefix(app.Find("id:caret-position").Text, "4:") })
 
-	// Services tool window -> Tomcat & Spring Boot tabs
+	// Services tool window -> Tomcat & Spring Boot groups in unified tree
 	app.Post(func() { w.runAction(servicesToolID) })
 	app.WaitFor("id:services-tool-window", uiWait)
-	app.Press("id:services.tab.tomcat")
+	app.WaitFor("id:services.tree", uiWait)
+	app.Press("id:services.tree.row.group:tomcat")
 	app.WaitFor("id:services.tomcat.panel", uiWait)
-	app.Press("id:services.tab.spring")
+	app.Press("id:services.tree.row.group:spring-boot")
 	app.WaitFor("id:services.spring.panel >> text:http://localhost:8095", uiWait)
 
 	// Remote Host Resource Indicator & Popover

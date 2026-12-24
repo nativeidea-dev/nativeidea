@@ -15,6 +15,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -23,6 +24,7 @@ const (
 	debugViewConsole     = "console"
 	debugViewMemory      = "memory"
 	debugViewDisassembly = "disassembly"
+	debugViewThreadDump  = "threaddump"
 
 	debugStepOverInstrID = "debug.stepOverInstruction"
 	debugStepInInstrID   = "debug.stepIntoInstruction"
@@ -45,6 +47,12 @@ type nativeDebugViewState struct {
 	disasmBusy  *core.Signal[bool]
 	currentPC   *core.Signal[string]
 	disasmReq   uint64
+
+	threadDumpText   *core.Signal[string]
+	threadDumpErr    *core.Signal[string]
+	threadDumpBusy   *core.Signal[bool]
+	threadDumpSource *core.Signal[string]
+	threadDumpReq    uint64
 }
 
 func newNativeDebugViewState(cx *core.Scope, startConsole bool) *nativeDebugViewState {
@@ -53,17 +61,21 @@ func newNativeDebugViewState(cx *core.Scope, startConsole bool) *nativeDebugView
 		initial = debugViewConsole
 	}
 	return &nativeDebugViewState{
-		viewTab:     core.NewSignal(cx, initial),
-		memoryExpr:  core.NewSignal(cx, ""),
-		memoryCount: core.NewSignal(cx, 256),
-		memoryDump:  core.NewSignal[*dapclient.MemoryDump](cx, nil),
-		memoryErr:   core.NewSignal(cx, ""),
-		memoryBusy:  core.NewSignal(cx, false),
-		disasmRef:   core.NewSignal(cx, ""),
-		disasmLines: core.NewSignalFunc(cx, []dap.DisassembledInstruction(nil), nil),
-		disasmErr:   core.NewSignal(cx, ""),
-		disasmBusy:  core.NewSignal(cx, false),
-		currentPC:   core.NewSignal(cx, ""),
+		viewTab:          core.NewSignal(cx, initial),
+		memoryExpr:       core.NewSignal(cx, ""),
+		memoryCount:      core.NewSignal(cx, 256),
+		memoryDump:       core.NewSignal[*dapclient.MemoryDump](cx, nil),
+		memoryErr:        core.NewSignal(cx, ""),
+		memoryBusy:       core.NewSignal(cx, false),
+		disasmRef:        core.NewSignal(cx, ""),
+		disasmLines:      core.NewSignalFunc(cx, []dap.DisassembledInstruction(nil), nil),
+		disasmErr:        core.NewSignal(cx, ""),
+		disasmBusy:       core.NewSignal(cx, false),
+		currentPC:        core.NewSignal(cx, ""),
+		threadDumpText:   core.NewSignal(cx, ""),
+		threadDumpErr:    core.NewSignal(cx, ""),
+		threadDumpBusy:   core.NewSignal(cx, false),
+		threadDumpSource: core.NewSignal(cx, ""),
 	}
 }
 
@@ -335,9 +347,9 @@ func (w *workbench) debugMemoryView(cx *core.Scope, tree *projectTree, session *
 		}
 		rows := make([]core.Node, 0, len(dump.Rows)+1)
 		rows = append(rows, core.Text{
-			TestID:  "debug.memory.header",
-			Content: fmt.Sprintf("Base %s · %d bytes", dump.Address, len(dump.Data)),
-			Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Bottom: 4}},
+			TestID:    "debug.memory.header",
+			Content:   fmt.Sprintf("Base %s · %d bytes", dump.Address, len(dump.Data)),
+			Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Bottom: 4}},
 			StyleFunc: ui.Colored(role(cx, "textMuted")),
 		})
 		for idx, r := range dump.Rows {
@@ -358,11 +370,11 @@ func (w *workbench) debugMemoryView(cx *core.Scope, tree *projectTree, session *
 	})
 
 	return core.View{
-		TestID: "debug.memory-view",
-		Role:   core.RoleRegion,
+		TestID:    "debug.memory-view",
+		Role:      core.RoleRegion,
 		LabelFunc: tr.DebugMemory,
-		Style:  fill,
-		Children: []core.Node{toolbar, body},
+		Style:     fill,
+		Children:  []core.Node{toolbar, body},
 	}
 }
 
@@ -487,10 +499,117 @@ func (w *workbench) debugDisassemblyView(cx *core.Scope, tree *projectTree, sess
 	})
 
 	return core.View{
-		TestID: "debug.disassembly-view",
-		Role:   core.RoleRegion,
+		TestID:    "debug.disassembly-view",
+		Role:      core.RoleRegion,
 		LabelFunc: tr.DebugDisassembly,
-		Style:  fill,
-		Children: []core.Node{toolbar, body},
+		Style:     fill,
+		Children:  []core.Node{toolbar, body},
+	}
+}
+
+func (w *workbench) captureDebugThreadDump(tree *projectTree, session *goDebugSession) {
+	if tree == nil || session == nil {
+		return
+	}
+	ns := session.ensureNativeState(w.cx)
+	ns.threadDumpReq++
+	reqID := ns.threadDumpReq
+	ns.threadDumpBusy.Set(true)
+	ns.threadDumpErr.Set("")
+	session.setDebugViewTab(w.cx, debugViewThreadDump)
+
+	pid := session.processID()
+	jdkHome := ""
+	baseURL := ""
+	if tree.root != nil {
+		jdkHome = w.effectiveJavaHome(tree.root.Path)
+		if session.config.TypeID == "spring-boot" {
+			args, _ := parseRunArguments(session.config.ArgumentsText)
+			env, _ := parseRunEnvironment(session.config.GenericEnvironment)
+			info := workspace.ResolveSpringBootService(tree.root.Path, session.config.ID, session.config.Name, args, env, plainRunOutput(session.output.GetUntracked()), session.active.GetUntracked())
+			baseURL = info.BaseURL
+		}
+	}
+	ctx := session.ctx
+	if ctx == nil {
+		ctx = tree.ctx
+	}
+	go func() {
+		dump, source, err := workspace.CaptureThreadDump(ctx, workspace.CaptureThreadDumpOptions{
+			PID:             pid,
+			JDKHome:         jdkHome,
+			ActuatorBaseURL: baseURL,
+		})
+		w.cx.Post(func() {
+			if w.project.Get() != tree || ns.threadDumpReq != reqID {
+				return
+			}
+			ns.threadDumpBusy.Set(false)
+			if err != nil {
+				ns.threadDumpErr.Set(locales.For(w.cx).ServicesThreadDumpFailed(w.reason(err)))
+				return
+			}
+			ns.threadDumpSource.Set(source)
+			ns.threadDumpText.Set(dump)
+		})
+	}()
+}
+
+func (w *workbench) debugThreadDumpView(cx *core.Scope, tree *projectTree, session *goDebugSession) core.Node {
+	tr := locales.For(cx)
+	ns := session.ensureNativeState(cx)
+	toolbar := core.View{
+		Role:  core.RoleToolbar,
+		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 8), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			return core.Style{Background: role(cx, "raised")(), BorderColor: role(cx, "line")()}
+		},
+		Children: []core.Node{
+			core.Text{ContentFunc: tr.ServicesThreadDump, Style: core.Style{FontWeight: ui.Semibold, FontSize: labelSize}},
+			core.Text{
+				ContentFunc: func() string {
+					if ns.threadDumpBusy.Get() {
+						return tr.ServicesThreadDumpCapturing()
+					}
+					if src := ns.threadDumpSource.Get(); src != "" {
+						return "(" + src + ")"
+					}
+					return ""
+				},
+				StyleFunc: func() core.Style { return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "textMuted")()}) },
+			},
+			core.View{Style: fill},
+			iconButton(cx, "debug.threaddump.refresh", tr.Refresh, icons.Refresh, 24, func() { w.captureDebugThreadDump(tree, session) }),
+		},
+	}
+	return core.View{
+		TestID:    "debug.threaddump-view",
+		Role:      core.RoleRegion,
+		LabelFunc: tr.ServicesThreadDump,
+		Style:     fill,
+		Children: []core.Node{
+			toolbar,
+			notice(cx, "debug.threaddump.error", ns.threadDumpErr),
+			core.Scroll{
+				TestID: "debug.threaddump.scroll",
+				Style:  fill.Merge(core.Style{Padding: core.All(10)}),
+				Children: []core.Node{
+					core.Text{
+						TestID: "debug.threaddump.text",
+						ContentFunc: func() string {
+							if txt := ns.threadDumpText.Get(); txt != "" {
+								return txt
+							}
+							if ns.threadDumpBusy.Get() {
+								return tr.ServicesThreadDumpCapturing()
+							}
+							return tr.ServicesThreadDumpUnavailable()
+						},
+						Selectable: core.SelectableOn,
+						Style:      core.Style{FontFamily: codeFont, FontSize: labelSize, LineHeight: 18},
+					},
+				},
+			},
+		},
 	}
 }

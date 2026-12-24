@@ -50,6 +50,7 @@ type GoEvent struct {
 	Action, Package, Test, Output string
 	Elapsed                       float64
 	Stream                        GoOutputStream
+	PID                           int
 }
 
 func (f *Folder) taskDirectory(name string) (string, error) {
@@ -355,7 +356,16 @@ func runTaskCommandWithTerminationTimeout(ctx context.Context, cmd *exec.Cmd, te
 	stderr := &goTaskOutput{report: report, stream: GoStderr, encodingName: encodingName}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	emit(GoEvent{Action: "command", Stream: GoSystem, Output: renderTaskCommand(append([]string{cmd.Path}, cmd.Args[1:]...))})
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	if cmd.Process != nil && cmd.Process.Pid > 0 {
+		report(GoEvent{Action: "pid", PID: cmd.Process.Pid, Stream: GoSystem})
+	}
+	err := cmd.Wait()
 	stdout.flush()
 	stderr.flush()
 	if err != nil && ctx.Err() != nil {

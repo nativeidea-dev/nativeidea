@@ -1,0 +1,185 @@
+package workspace
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestExtractSpringBootPID(t *testing.T) {
+	logs := `
+2026-04-01 10:00:00 INFO Starting DemoApplication using Java 21.0.2 with PID 41234 (/app/classes)
+2026-04-01 10:05:00 INFO Starting DemoApplication using Java 21.0.2 with PID 52981 (/app/classes)
+`
+	if got := ExtractSpringBootPID(logs); got != 52981 {
+		t.Fatalf("ExtractSpringBootPID = %d, want 52981", got)
+	}
+	if got := ExtractSpringBootPID("no pid here"); got != 0 {
+		t.Fatalf("ExtractSpringBootPID(empty) = %d, want 0", got)
+	}
+}
+
+func TestIsLoopbackURL(t *testing.T) {
+	valid := []string{
+		"http://localhost:8080",
+		"https://127.0.0.1:8443/api",
+		"http://[::1]:8080/actuator",
+	}
+	for _, u := range valid {
+		if !IsLoopbackURL(u) {
+			t.Errorf("IsLoopbackURL(%q) = false, want true", u)
+		}
+	}
+	invalid := []string{
+		"",
+		"http://example.com:8080",
+		"http://10.0.0.5:8080",
+		"ftp://localhost:21",
+		"file:///etc/passwd",
+	}
+	for _, u := range invalid {
+		if IsLoopbackURL(u) {
+			t.Errorf("IsLoopbackURL(%q) = true, want false", u)
+		}
+	}
+}
+
+func TestRunExecutableEmitsPIDEvent(t *testing.T) {
+	root := t.TempDir()
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder.SetRestricted(false)
+
+	exe := "sh"
+	args := []string{"-c", "echo hello-pid"}
+	if runtime.GOOS == "windows" {
+		exe = "cmd"
+		args = []string{"/c", "echo hello-pid"}
+	}
+
+	var mu sync.Mutex
+	var gotPID int
+	var out strings.Builder
+	err = folder.RunExecutableWithEncoding(context.Background(), exe, args, ".", nil, "", func(ev GoEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ev.Action == "pid" && ev.PID > 0 {
+			gotPID = ev.PID
+		}
+		out.WriteString(ev.Output)
+	})
+	if err != nil {
+		t.Fatalf("RunExecutableWithEncoding: %v", err)
+	}
+	if gotPID <= 0 {
+		t.Fatalf("expected emitted PID > 0, got %d", gotPID)
+	}
+	if !strings.Contains(out.String(), "hello-pid") {
+		t.Fatalf("output = %q, want hello-pid", out.String())
+	}
+}
+
+func TestCaptureThreadDumpJStackAndTruncation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture runs on Unix")
+	}
+	fakeJStack := filepath.Join(t.TempDir(), "jstack")
+	script := `#!/bin/sh
+echo '"main" #1 prio=5 runnable'
+echo '   java.lang.Thread.State: RUNNABLE'
+echo '	at com.example.DemoController.hello(DemoController.java:42)'
+echo 'extra-padding-0123456789012345678901234567890123456789'
+`
+	if err := os.WriteFile(fakeJStack, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	text, src, err := CaptureThreadDump(context.Background(), CaptureThreadDumpOptions{
+		PID:       12345,
+		JStackBin: fakeJStack,
+		MaxBytes:  140,
+	})
+	if err != nil {
+		t.Fatalf("CaptureThreadDump: %v", err)
+	}
+	if src != "jstack" {
+		t.Fatalf("source = %q, want jstack", src)
+	}
+	if !strings.Contains(text, "DemoController.java:42") {
+		t.Fatalf("dump missing stack frame: %q", text)
+	}
+	if !strings.Contains(text, "[output truncated]") {
+		t.Fatalf("expected truncation marker for MaxBytes=120, got %q", text)
+	}
+}
+
+func TestCaptureThreadDumpActuatorFallbackAndShutdown(t *testing.T) {
+	var shutdownCalled bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/actuator/threaddump":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"threads": [
+					{
+						"threadName": "http-nio-8080-exec-1",
+						"threadId": 27,
+						"threadState": "RUNNABLE",
+						"daemon": true,
+						"priority": 5,
+						"stackTrace": [
+							{"className": "com.example.OrderController", "methodName": "list", "fileName": "OrderController.java", "lineNumber": 88}
+						]
+					}
+				]
+			}`))
+		case "/actuator/shutdown":
+			if r.Method == http.MethodPost {
+				shutdownCalled = true
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"message":"Shutting down, bye..."}`))
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	text, src, err := CaptureThreadDump(context.Background(), CaptureThreadDumpOptions{
+		ActuatorBaseURL: srv.URL,
+		HTTPClient:      srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("CaptureThreadDump(actuator): %v", err)
+	}
+	if src != "actuator" {
+		t.Fatalf("source = %q, want actuator", src)
+	}
+	if !strings.Contains(text, `"http-nio-8080-exec-1" #27 daemon prio=5`) {
+		t.Fatalf("formatted thread header missing: %q", text)
+	}
+	links := ParseConsoleSourceLinks(text)
+	if len(links) == 0 || links[0].Path != "OrderController.java" || links[0].Line != 88 {
+		t.Fatalf("ParseConsoleSourceLinks(%q) = %+v, want OrderController.java:88", text, links)
+	}
+
+	if err := RequestActuatorShutdown(context.Background(), srv.URL); err != nil {
+		t.Fatalf("RequestActuatorShutdown: %v", err)
+	}
+	if !shutdownCalled {
+		t.Fatal("expected POST /actuator/shutdown to be called")
+	}
+	if err := RequestActuatorShutdown(context.Background(), "http://example.com:8080"); err == nil {
+		t.Fatal("expected non-loopback shutdown URL to be rejected")
+	}
+}

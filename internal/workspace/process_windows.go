@@ -92,3 +92,23 @@ func terminateWindowsProcessTree(proc *os.Process) error {
 	}
 	return nil
 }
+
+// ForceKillProcess immediately terminates the Windows process tree rooted at pid.
+func ForceKillProcess(pid int) error {
+	if pid <= 0 {
+		return os.ErrProcessDone
+	}
+	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+	kill.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windowsCreateNoWindow}
+	if err := kill.Run(); err == nil {
+		return nil
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	if err := proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
+}
