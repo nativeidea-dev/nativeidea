@@ -190,7 +190,7 @@ func (w *workbench) watchFrameworks(cx *core.Scope, tree *projectTree) {
 			}
 			snap, err := tree.root.DiscoverFrameworks(ctx, settings)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil {
 					return
 				}
 				fw.discovering.Set(false)

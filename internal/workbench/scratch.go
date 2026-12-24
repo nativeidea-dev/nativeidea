@@ -247,6 +247,9 @@ func (t *projectTree) javaExternalLibraryNodes(tr locales.Messages, open map[str
 		ID:    externalJavaJDKID,
 		Label: tr.ProjectJavaJDK(jdkLabel),
 	})
+	if !open[externalLibrariesRootID] && !open[externalJavaDepsID] {
+		return nodes
+	}
 
 	var depItems []base.TreeItem
 	seen := make(map[string]bool)

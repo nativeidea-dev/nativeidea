@@ -77,7 +77,7 @@ func (w *workbench) watchGitStashes(cx *core.Scope, tree *projectTree) {
 		go func() {
 			list, err := tree.root.GitStashes(ctx)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil {
 					return
 				}
 				if err == nil {

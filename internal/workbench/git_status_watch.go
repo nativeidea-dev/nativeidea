@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	gitStatusWatchInterval = 1200 * time.Millisecond
-	gitStatusWatchDebounce = 250 * time.Millisecond
-	gitStatusWatchMaxStats = 2048
+	gitStatusWatchInterval       = 1200 * time.Millisecond
+	gitStatusWatchBackgroundSkip = 4
+	gitStatusWatchDebounce       = 250 * time.Millisecond
+	gitStatusWatchMaxStats       = 2048
 )
 
 func (w *workbench) watchNestedGitStatuses(cx *core.Scope, tree *projectTree) {
@@ -78,7 +79,7 @@ func (w *workbench) watchNestedGitStatuses(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || g.refresh.Get() != revision || g.busy.Get() {
+				if ctx.Err() != nil || g.refresh.Get() != revision || g.busy.Get() {
 					return
 				}
 				if len(merged.Changes) == 0 && len(merged.Ignored) == 0 {
@@ -123,11 +124,23 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 	}
 	g := tree.git
 	var active atomic.Bool
+	var foreground atomic.Bool
 	var enabled atomic.Bool
+	wake := make(chan struct{}, 1)
 	snap := &gitWatchSnapshot{}
 
 	cx.Effect(func() {
 		active.Store(cx.Env().Lifecycle() == core.LifecycleActive)
+	})
+	cx.Effect(func() {
+		isFG := w.project.Get() == tree
+		prev := foreground.Swap(isFG)
+		if isFG && !prev {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 	})
 	cx.Effect(func() {
 		enabled.Store(w.gitIntegrationEnabled())
@@ -175,15 +188,29 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			lastMetaHash uint64
 			lastExpanded []string
 			lastDirMtime map[string]int64
+			bgTicks      int
 		)
 		for {
+			woke := false
 			select {
 			case <-ctx.Done():
 				return
+			case <-wake:
+				woke = true
+				bgTicks = 0
 			case <-ticker.C:
 			}
 			if !enabled.Load() || !active.Load() {
 				continue
+			}
+			if !woke && !foreground.Load() {
+				bgTicks++
+				if bgTicks < gitStatusWatchBackgroundSkip {
+					continue
+				}
+				bgTicks = 0
+			} else {
+				bgTicks = 0
 			}
 			roots, expanded := snap.get()
 			if len(roots) == 0 {
@@ -218,7 +245,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			lastExpanded = expanded
 			lastDirMtime = dirMtime
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || !w.gitIntegrationEnabled() || g.busy.Get() {
+				if ctx.Err() != nil || !w.gitIntegrationEnabled() || g.busy.Get() {
 					return
 				}
 				for _, dir := range changedDirs {

@@ -42,7 +42,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 			// Per-editor override explicitly enabled gutter icons even though global is hidden.
 			prefs.Hidden = false
 		}
-		path, tree := b.path.Get(), w.project.Get()
+		path, tree := b.path.Get(), w.bufferProjectTree(b)
 		var marks []editorGutterIcon
 		if tree != nil {
 			if prefs.shows(gutterBookmarks) {

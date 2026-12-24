@@ -40,12 +40,12 @@ func (w *workbench) bindGoInlayHints(cx *core.Scope, tab *buffer, e *editor.Edit
 		return
 	}
 	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })
-	enabled := func() bool { return w.goInlayHintsEnabled(w.project.Get(), tab) }
+	enabled := func() bool { return w.goInlayHintsEnabled(w.bufferProjectTree(tab), tab) }
 	source := core.NewMemoFunc(cx, func() goInlaySource {
 		if !enabled() {
 			return goInlaySource{}
 		}
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(tab)
 		return goInlaySource{tree: tree, revision: tree.revision.Get(), files: w.goDocuments(tree)}
 	}, func(a, b goInlaySource) bool {
 		return a.tree == b.tree && a.revision == b.revision && maps.Equal(a.files.files, b.files.files)

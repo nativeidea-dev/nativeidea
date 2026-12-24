@@ -156,7 +156,7 @@ func (w *workbench) watchGitShelves(cx *core.Scope, tree *projectTree) {
 		go func() {
 			items, err := store.List()
 			cx.Post(func() {
-				if ctx.Err() != nil || tree != w.project.Get() {
+				if ctx.Err() != nil {
 					return
 				}
 				if err != nil {

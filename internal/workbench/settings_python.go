@@ -352,7 +352,7 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 				return
 			}
 			w.cx.Post(func() {
-				if w.project.Get() != tree || tree.pythonSDKRequest != req {
+				if ctx.Err() != nil || tree.ctx.Err() != nil || tree.pythonSDKRequest != req {
 					return
 				}
 				prev := tree.pythonSDK.GetUntracked()
@@ -389,7 +389,7 @@ func (w *workbench) watchPythonSettings(cx *core.Scope, tree *projectTree) {
 							probed.Name = customName
 						}
 						w.cx.Post(func() {
-							if w.project.Get() != tree || tree.pythonSDKRequest != req {
+							if ctx.Err() != nil || tree.ctx.Err() != nil || tree.pythonSDKRequest != req {
 								return
 							}
 							cur := tree.pythonSDK.GetUntracked()

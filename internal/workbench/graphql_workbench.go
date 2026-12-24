@@ -148,8 +148,9 @@ func (w *workbench) toggleGraphQL() {
 
 func (w *workbench) watchGraphQL(cx *core.Scope, tree *projectTree) {
 	g := tree.graphql
+	activeBuf := w.activeBufferFor(cx, tree)
 	cx.Effect(func() {
-		b := w.active.Get()
+		b := activeBuf.Get()
 		active := b != nil && (workspace.IsGraphQLFile(b.path.Get()) || workspace.IsGraphQLConfig(b.path.Get()))
 		if !g.used.Get() && g.reload.Get() == 0 && !active {
 			g.discovering.Set(false)
@@ -158,7 +159,7 @@ func (w *workbench) watchGraphQL(cx *core.Scope, tree *projectTree) {
 		g.reload.Get()
 		tree.revision.Get()
 		drafts := make(map[string]string)
-		for _, tab := range w.allTabs() {
+		for _, tab := range w.projectTreeBuffers(tree) {
 			path := tab.path.Get()
 			if tab.disk != nil && !tab.disk.ReadOnly && (workspace.IsGraphQLConfig(path) || workspace.IsGraphQLFile(path)) {
 				tab.version.Get()
@@ -177,7 +178,7 @@ func (w *workbench) watchGraphQL(cx *core.Scope, tree *projectTree) {
 			}
 			schemas, err := tree.root.DiscoverGraphQL(ctx, drafts)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil {
 					return
 				}
 				g.discovering.Set(false)
@@ -346,9 +347,12 @@ func (w *workbench) graphqlSentDecorations(cx *core.Scope, b *buffer) []editor.D
 }
 
 func (w *workbench) graphqlDiagnostics(b *buffer) []editor.Diagnostic {
-	tree := w.project.Get()
 	path := b.path.Get()
-	if tree == nil || !workspace.IsGraphQLFile(path) && !workspace.IsGraphQLConfig(path) {
+	if !workspace.IsGraphQLFile(path) && !workspace.IsGraphQLConfig(path) {
+		return nil
+	}
+	tree := w.bufferProjectTree(b)
+	if tree == nil {
 		return nil
 	}
 	schema := tree.graphql.schema(path)
@@ -363,7 +367,7 @@ func (w *workbench) graphqlDiagnostics(b *buffer) []editor.Diagnostic {
 				Severity: editor.SeverityError, Message: problem.Message, Source: "GraphQL"})
 		}
 	}
-	return w.filteredInspections("syntax", diagnostics)
+	return w.filteredInspectionsFor(tree, "syntax", diagnostics)
 }
 
 func (w *workbench) graphqlComplete(b *buffer, request editor.CompletionRequest) {

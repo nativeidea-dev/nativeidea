@@ -108,7 +108,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	w.watchEditorFind(cx, b)
 	w.watchEditorOutline(cx, b)
 	w.watchSpelling(cx, b)
-	if w.project.Get() != nil {
+	if w.project.GetUntracked() != nil {
 		w.watchHTTPBlocks(cx, b)
 	}
 	readOnly := b.isReadOnly()
@@ -135,11 +135,11 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	})
 	methodSeparators := w.editorMethodSeparators(cx, b)
 	return core.View{Style: fill, Children: []core.Node{
-		core.Show{When: func() bool { return w.project.Get() != nil && isHTTPRequestFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
-			return w.httpToolbar(cx, w.project.Get(), b)
+		core.Show{When: func() bool { return isHTTPRequestFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
+			return w.httpToolbar(cx, w.bufferProjectTree(b), b)
 		}},
-		core.Show{When: func() bool { return w.project.Get() != nil && workspace.IsGraphQLFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
-			return w.graphqlEditorToolbar(cx, w.project.Get(), b)
+		core.Show{When: func() bool { return workspace.IsGraphQLFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
+			return w.graphqlEditorToolbar(cx, w.bufferProjectTree(b), b)
 		}},
 		w.pluginEditorToolbars(cx, b),
 		core.Show{When: func() bool { return isJavaClassFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
@@ -203,7 +203,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				}
 			},
 			Diagnostics: func() []baseeditor.Diagnostic {
-				return slices.Concat(w.editorProblems(b), w.pluginProblemsForBuffer(b), w.graphqlDiagnostics(b), w.spellingDiagnostics(b), w.filteredInspections("merge-conflict-markers", conflicts.Get()))
+				return slices.Concat(w.editorProblems(b), w.pluginProblemsForBuffer(b), w.graphqlDiagnostics(b), w.spellingDiagnostics(b), w.filteredInspectionsFor(w.bufferProjectTree(b), "merge-conflict-markers", conflicts.Get()))
 			},
 			OnChange: func(text string) {
 				before := b.text
@@ -390,6 +390,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		if e.NoFolding || e.NoLineNumbers {
 			e.GutterDecorationsWidth = gutterIconWidth
 		}
+		ownerTree := w.projectTreeForBuffer(b)
 		e.Decorations = func() []baseeditor.Decoration {
 			decorations := editorDecorations()
 			decorations = append(decorations, w.editorGitGutterOverviewDecorations(cx, b)...)
@@ -402,7 +403,11 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			} else {
 				prefs.Hidden = true
 			}
-			goMarks := e.Language == "go" && !e.ReadOnly && w.project.Get() != nil && w.project.Get().trusted.Get() &&
+			tree := ownerTree
+			if tree == nil {
+				tree = w.project.Get()
+			}
+			goMarks := e.Language == "go" && !e.ReadOnly && tree != nil && tree.trusted.Get() &&
 				(prefs.shows(gutterRun) || prefs.shows(gutterInheritors) || prefs.shows(gutterSupers))
 			if goMarks || len(marks()) != 0 {
 				decorations = append(decorations, baseeditor.Decoration{Gutter: &baseeditor.GutterMark{}})
@@ -654,7 +659,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				if ptr.OID == "" {
 					return nil
 				}
-				return w.gitLFSPointerBanner(cx, w.project.Get(), "editor.git-lfs-banner", b.path.Get(), ptr)
+				return w.gitLFSPointerBanner(cx, w.bufferProjectTree(b), "editor.git-lfs-banner", b.path.Get(), ptr)
 			}),
 			wrapped,
 		}}
@@ -955,7 +960,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 				}
 			}
 			if b.input == nil {
-				color := w.fileColor(cx, w.project.Get(), absoluteDocumentPath(w.project.Get(), b.path.Get()), false, true)
+				tree := w.projectTreeForBuffer(b)
+				if tree == nil {
+					tree = w.project.Get()
+				}
+				color := w.fileColor(cx, tree, absoluteDocumentPath(tree, b.path.Get()), false, true)
 				if color != core.Transparent {
 					if selected() {
 						background = color.Faded(.09).Over(background)
@@ -1044,7 +1053,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 								}
 								return name()
 							}
-							return absoluteDocumentPath(w.project.Get(), b.path.Get())
+							tree := w.projectTreeForBuffer(b)
+							if tree == nil {
+								tree = w.project.Get()
+							}
+							return absoluteDocumentPath(tree, b.path.Get())
 						}}
 					}},
 				Style: row.Merge(core.Style{Gap: 6, Height: core.Pct(100), FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}),
@@ -1096,7 +1109,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 							s.FontStyle = core.FontStyleItalic
 						}
 						if b.input == nil {
-							if tree := w.project.Get(); tree != nil {
+							tree := w.projectTreeForBuffer(b)
+							if tree == nil {
+								tree = w.project.Get()
+							}
+							if tree != nil {
 								if tree.isFileDeprecated(b.path.Get()) {
 									s.TextDecoration = core.TextDecorationLineThrough
 								}
@@ -1143,9 +1160,10 @@ func (w *workbench) conflictBanner(cx *core.Scope, tab *buffer) core.Node {
 }
 
 func (w *workbench) projectBreadcrumbs(cx *core.Scope, t *projectTree) core.Node {
+	activeBuf := w.activeBufferFor(cx, t)
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		parts := []string{filepath.Base(t.root.Path)}
-		b := w.active.Get()
+		b := activeBuf.Get()
 		if b != nil && b.disk != nil {
 			if p := b.path.Get(); filepath.IsAbs(p) {
 				if scratchFilePath(t.scratchDir, p) {
@@ -1230,6 +1248,10 @@ func statusBarButtonStyle(cx *core.Scope, barHeight core.Points) core.Style {
 }
 
 func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
+	var activeBuf *core.Memo[*buffer]
+	if t != nil {
+		activeBuf = w.activeBufferFor(cx, t)
+	}
 	return core.View{TestID: "status-bar", Style: row.Merge(core.Style{Gap: 10, Padding: core.Edges{Left: 12, Right: 10}, Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			s := w.textStyle(labelSize)
@@ -1248,7 +1270,12 @@ func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
 			w.pluginInstallStatusBar(cx),
 			w.pluginStatusBarItems(cx),
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				b := w.active.Get()
+				var b *buffer
+				if activeBuf != nil {
+					b = activeBuf.Get()
+				} else {
+					b = w.active.Get()
+				}
 				if b == nil || (b.disk == nil && b.input != nil) {
 					if t == nil {
 						return nil

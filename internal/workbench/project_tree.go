@@ -783,7 +783,7 @@ func (t *projectTree) view(cx *core.Scope) core.Node {
 			return nil
 		}
 		folders := make(map[string]bool)
-		for _, tab := range w.allTabs() {
+		for _, tab := range w.projectTreeBuffers(t) {
 			if tab.disk == nil || tab.disk.Folder().Path != t.root.Path {
 				continue
 			}

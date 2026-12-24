@@ -43,6 +43,9 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	})
 	cx.Effect(func() {
+		if w.project.Get() != tree {
+			return
+		}
 		if d.stripeDrag.Get().id != "" {
 			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
 				d.stripeDrag.Set(stripeDrag{})
@@ -387,6 +390,7 @@ func (w *workbench) islandSurfaceStyle(cx *core.Scope, background core.Color) co
 }
 
 func (w *workbench) editorIsland(cx *core.Scope, tree *projectTree) core.Node {
+	tabLayout := w.editorLayoutFor(cx, tree)
 	return core.View{TestID: "editor-island", Style: fill.Merge(core.Style{Overflow: core.Hidden}), StyleFunc: func() core.Style {
 		return w.islandSurfaceStyle(cx, cx.Palette().Surface)
 	},
@@ -396,7 +400,11 @@ func (w *workbench) editorIsland(cx *core.Scope, tree *projectTree) core.Node {
 			}
 		},
 		Children: []core.Node{notice(cx, "document-error", w.fileError), core.Dynamic(func(cx *core.Scope) core.Node {
-			return w.editorLayoutView(cx, w.editorLayout.Get())
+			layout := tabLayout.Get()
+			if layout == nil {
+				return nil
+			}
+			return w.editorLayoutView(cx, layout)
 		})}}
 }
 

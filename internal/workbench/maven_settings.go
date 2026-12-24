@@ -215,7 +215,7 @@ func (w *workbench) cachedIdeaMavenActiveProfiles(root string) string {
 	if root == "" {
 		return ""
 	}
-	tree := w.project.Get()
+	tree := w.projectTreeForPath(root)
 	if tree != nil && tree.root != nil && tree.root.Path == root {
 		rev := tree.revision.Get()
 		var model *workspace.MavenProjectModel

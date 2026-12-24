@@ -682,7 +682,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 			state.Set(gitBlameSnapshot{})
 			return
 		}
-		tree, path, version := w.project.Get(), tab.path.Get(), tab.version.Get()
+		tree, path, version := w.bufferProjectTree(tab), tab.path.Get(), tab.version.Get()
 		if tree == nil || tab.disk == nil || tab.disk.Folder().Path != tree.root.Path {
 			cachedValid = false
 			state.Set(gitBlameSnapshot{})
@@ -735,7 +735,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 				repo, err := tree.root.GitRootFolder(rootRel)
 				if err != nil {
 					cx.Post(func() {
-						if ctx.Err() == nil && w.project.Get() == tree && tab.path.Get() == path && tab.version.Get() == version {
+						if ctx.Err() == nil && tab.path.Get() == path && tab.version.Get() == version {
 							cachedValid = false
 							state.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, rev: rev, err: w.gitError(err)})
 						}
@@ -758,7 +758,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 				}
 				blame, err := repo.GitBlameWithOptions(request, targetPath, opts)
 				cx.Post(func() {
-					if ctx.Err() != nil || w.project.Get() != tree || tab.path.Get() != path || tab.version.Get() != version {
+					if ctx.Err() != nil || tab.path.Get() != path || tab.version.Get() != version {
 						return
 					}
 					if err != nil {

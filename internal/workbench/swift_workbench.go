@@ -62,7 +62,7 @@ func (w *workbench) watchSwiftProject(cx *core.Scope, tree *projectTree) {
 				return
 			}
 			cx.Post(func() {
-				if w.project.Get() != tree || seq != req {
+				if tree.ctx.Err() != nil || seq != req {
 					return
 				}
 				tree.swiftModel.Set(model)

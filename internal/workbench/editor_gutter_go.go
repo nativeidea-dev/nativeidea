@@ -40,7 +40,7 @@ func (w *workbench) watchGoGutterIcons(cx *core.Scope, b *buffer, readOnly bool)
 	// Effect 1: AST-based run/relation target discovery. Does NOT depend on
 	// w.active so switching tabs never wipes or re-parses unchanged Go files.
 	cx.Effect(func() {
-		tree, prefs := w.project.Get(), w.gutterIconPreferences.Get()
+		tree, prefs := w.bufferProjectTree(b), w.gutterIconPreferences.Get()
 		if tree == nil || tree.tools == nil || !tree.trusted.Get() || prefs.Hidden || !filepath.IsLocal(b.path.Get()) {
 			if len(run.GetUntracked()) > 0 {
 				run.Set(nil)
@@ -67,7 +67,7 @@ func (w *workbench) watchGoGutterIcons(cx *core.Scope, b *buffer, readOnly bool)
 			go func() {
 				targets := goGutterTargets(path, text)
 				cx.Post(func() {
-					if ctx.Err() != nil || w.project.Get() != tree || b.version.Get() != version || b.path.Get() != path {
+					if ctx.Err() != nil || b.version.Get() != version || b.path.Get() != path {
 						return
 					}
 					var buttons []editorGutterIcon
@@ -100,7 +100,7 @@ func (w *workbench) watchGoGutterIcons(cx *core.Scope, b *buffer, readOnly bool)
 	}
 	var cachedRelKey relationKey
 	cx.Effect(func() {
-		tree, prefs := w.project.Get(), w.gutterIconPreferences.Get()
+		tree, prefs := w.bufferProjectTree(b), w.gutterIconPreferences.Get()
 		cur := parsed.Get()
 		showInh := !prefs.Hidden && prefs.shows(gutterInheritors)
 		showSup := !prefs.Hidden && prefs.shows(gutterSupers)

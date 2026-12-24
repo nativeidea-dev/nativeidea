@@ -23,15 +23,29 @@ type problemsOptions struct {
 
 func (w *workbench) goProblemsView(cx *core.Scope, tree *projectTree) core.Node {
 	tr, pane := locales.For(cx), tree.problems
+	activeBuf := w.activeBufferFor(cx, tree)
 	currentPath := core.NewMemo(cx, func() string {
-		if b := w.active.Get(); b != nil && b.disk != nil {
+		if b := activeBuf.Get(); b != nil && b.disk != nil {
 			return b.path.Get()
 		}
 		return ""
 	})
+	type problemsSnapshot struct {
+		rev   uint64
+		files map[string][]editor.Diagnostic
+	}
+	var lastProblems problemsSnapshot
+	treeProblems := core.NewMemoFunc(cx, func() problemsSnapshot {
+		if w.project.Get() == tree {
+			lastProblems = problemsSnapshot{rev: lastProblems.rev + 1, files: w.problemFiles.Get()}
+		}
+		return lastProblems
+	}, func(a, b problemsSnapshot) bool {
+		return a.rev == b.rev
+	})
 	fileCount := core.NewMemo(cx, func() int {
 		count := 0
-		for _, item := range w.problemFiles.Get()[currentPath.Get()] {
+		for _, item := range treeProblems.Get().files[currentPath.Get()] {
 			if item.Severity <= editor.SeverityWarning {
 				count++
 			}
@@ -51,7 +65,7 @@ func (w *workbench) goProblemsView(cx *core.Scope, tree *projectTree) core.Node 
 			return makeProblemResults(pane.tsWatch.diagnostics.Get(), "", true, pane.filter.Get(),
 				order[0], order[1], collator.Get().CompareString)
 		}
-		return makeProblemResults(w.problemFiles.Get(), currentPath.Get(), pane.wholeProject.Get(), pane.filter.Get(),
+		return makeProblemResults(treeProblems.Get().files, currentPath.Get(), pane.wholeProject.Get(), pane.filter.Get(),
 			order[0], order[1], collator.Get().CompareString)
 	})
 	selection := core.NewSignal(cx, "")

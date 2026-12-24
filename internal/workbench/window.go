@@ -73,6 +73,7 @@ func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []strin
 func (w *workbench) view() core.Node {
 	cx := w.cx
 	w.installMenu()
+	hasProject := core.NewMemo(cx, func() bool { return w.project.Get() != nil })
 	return dragdrop.Area{Children: []core.Node{core.View{TestID: "workbench", Style: fill,
 		OnMouseDown: w.withMouseKeymap(nil), OnWheel: w.withWheelKeymap(cx, nil),
 		OnFocusIn: func() {
@@ -98,8 +99,8 @@ func (w *workbench) view() core.Node {
 			p := cx.Palette()
 			return w.interfaceStyle(bodySize).Merge(core.Style{Background: p.Background, Color: p.Text}).Merge(w.zoomStyle(cx))
 		}, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-			if project := w.project.Get(); project != nil {
-				return w.projectView(cx, project)
+			if hasProject.Get() {
+				return core.Func(w.projectShell)
 			}
 			if w.lightEdit.Get() {
 				if w.auxiliaryEditor {
@@ -180,7 +181,127 @@ func (w *workbench) documentWindowTitle(cx *core.Scope) string {
 	return title + " – " + name
 }
 
-func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
+func (w *workbench) projectShell(cx *core.Scope) core.Node {
+	shellCX := cx
+	ensureTabContent := func(tab *projectTab) *core.Holder {
+		if tab == nil || tab.tree == nil {
+			return nil
+		}
+		if tab.content == nil {
+			tree := tab.tree
+			holder := core.NewHolder(shellCX, func(cx *core.Scope) core.Node {
+				return w.projectTabBody(cx, tree)
+			})
+			tab.content = holder
+			shellCX.Run(func() {
+				shellCX.Cleanup(func() {
+					if tab.content == holder {
+						tab.content = nil
+					}
+				})
+			})
+		}
+		return tab.content
+	}
+	activeTab := core.NewMemo(cx, func() *projectTab {
+		tree := w.project.Get()
+		if tree == nil {
+			return nil
+		}
+		for _, tab := range w.projectTabs.Get() {
+			if tab.tree == tree {
+				return tab
+			}
+		}
+		return nil
+	})
+	activeFallbackTree := core.NewMemo(cx, func() *projectTree {
+		if activeTab.Get() != nil {
+			return nil
+		}
+		return w.project.Get()
+	})
+	return core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{
+		core.View{TestID: "project-frame-tint", Style: core.Style{Position: core.Absolute, Left: core.Pt(-500), Top: core.Pt(0), Width: core.Pt(1200), Height: core.Pt(300), PointerEvents: core.PointerEventsNone},
+			StyleFunc: func() core.Style {
+				tree := w.project.Get()
+				prefs := w.chromePreferences.Get()
+				if tree == nil || !prefs.ProjectColors || !prefs.MainToolbar || w.focusedViewMode() {
+					return core.Style{Display: core.DisplayNone}
+				}
+				name := filepath.Base(tree.root.Path)
+				color := core.RGB(w.projectColors(tree.root.Path, name)[0])
+				wash := core.RadialGradient(color.Faded(.22), color.Faded(0))
+				wash.Extent = core.ExtentFarthestSide
+				wash.Center = core.ObjectPosition{X: core.PositionCenter, Y: core.PositionStart}
+				return core.Style{Gradients: []core.Gradient{wash}}
+			}},
+		w.titlebar(cx,
+			core.Show{When: func() bool { return w.chromePreferences.Get().MainToolbar && !w.focusedViewMode() }, Then: func(cx *core.Scope) core.Node {
+				search := iconButton(cx, searchEverywhereID, func() string { return locales.SearchEverywhere(cx) }, icons.Search, toolbarButtonSize, func() { w.runAction(searchEverywhereID) })
+				search.Children = []core.Node{w.toolbarIcon(icons.Search)}
+				search.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
+				return core.Group{
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						tree := w.project.Get()
+						if tree == nil {
+							return nil
+						}
+						return core.Func(func(cx *core.Scope) core.Node {
+							return core.Group{
+								core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
+								core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
+								w.gitOperationWidget(cx, tree),
+							}
+						})
+					}),
+					core.View{Style: fill},
+					core.View{
+						Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+						Style:     row.Merge(core.Style{Gap: toolbarItemGap, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}),
+						StyleFunc: func() core.Style { return w.toolbarItemGapStyle(cx) },
+						Children: []core.Node{
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								tree := w.project.Get()
+								if tree == nil {
+									return nil
+								}
+								return w.executionButton(cx, tree)
+							}),
+							core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
+							core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
+						},
+					},
+				}
+			}, Else: func(cx *core.Scope) core.Node {
+				return core.Text{TestID: "project-window-title", ContentFunc: func() string { return w.documentWindowTitle(cx) },
+					MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
+					StyleFunc: ui.Colored(role(cx, "strong"))}
+			}},
+		),
+		w.projectTabBar(cx),
+		notice(cx, "folder-error", w.folderError),
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			if tab := activeTab.Get(); tab != nil {
+				if holder := ensureTabContent(tab); holder != nil {
+					return holder.Place()
+				}
+			}
+			if tree := activeFallbackTree.Get(); tree != nil {
+				return core.Func(func(cx *core.Scope) core.Node {
+					return w.projectTabBody(cx, tree)
+				})
+			}
+			return nil
+		}),
+		w.projectBackground(cx),
+		w.pasteHistoryDialog(cx),
+		w.saveAsTemplateDialog(cx),
+		w.pluginModalDialogOverlay(cx),
+	}}
+}
+
+func (w *workbench) projectTabBody(cx *core.Scope, tree *projectTree) core.Node {
 	w.watchTrust(cx, tree)
 	w.watchGoDocuments(cx, tree)
 	w.watchGoSettings(cx, tree)
@@ -198,67 +319,21 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 	w.watchTODOs(cx, tree)
 	w.watchGraphQL(cx, tree)
 	w.watchFrameworks(cx, tree)
-	name := filepath.Base(tree.root.Path)
 	return core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{
-		core.View{TestID: "project-frame-tint", Style: core.Style{Position: core.Absolute, Left: core.Pt(-500), Top: core.Pt(0), Width: core.Pt(1200), Height: core.Pt(300), PointerEvents: core.PointerEventsNone},
-			StyleFunc: func() core.Style {
-				prefs := w.chromePreferences.Get()
-				if !prefs.ProjectColors || !prefs.MainToolbar || w.focusedViewMode() {
-					return core.Style{Display: core.DisplayNone}
-				}
-				color := core.RGB(w.projectColors(tree.root.Path, name)[0])
-				wash := core.RadialGradient(color.Faded(.22), color.Faded(0))
-				wash.Extent = core.ExtentFarthestSide
-				wash.Center = core.ObjectPosition{X: core.PositionCenter, Y: core.PositionStart}
-				return core.Style{Gradients: []core.Gradient{wash}}
-			}},
-		w.titlebar(cx,
-			core.Show{When: func() bool { return w.chromePreferences.Get().MainToolbar && !w.focusedViewMode() }, Then: func(cx *core.Scope) core.Node {
-				search := iconButton(cx, searchEverywhereID, func() string { return locales.SearchEverywhere(cx) }, icons.Search, toolbarButtonSize, func() { w.runAction(searchEverywhereID) })
-				search.Children = []core.Node{w.toolbarIcon(icons.Search)}
-				search.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
-				return core.Group{
-					core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
-					core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
-					w.gitOperationWidget(cx, tree),
-					core.View{Style: fill},
-					core.View{
-						Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-						Style:     row.Merge(core.Style{Gap: toolbarItemGap, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}),
-						StyleFunc: func() core.Style { return w.toolbarItemGapStyle(cx) },
-						Children: []core.Node{
-							core.Dynamic(func(cx *core.Scope) core.Node { return w.executionButton(cx, tree) }),
-							core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
-							core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
-						},
-					},
-				}
-			}, Else: func(cx *core.Scope) core.Node {
-				return core.Text{TestID: "project-window-title", ContentFunc: func() string { return w.documentWindowTitle(cx) },
-					MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
-					StyleFunc: ui.Colored(role(cx, "strong"))}
-			}},
-		),
-		w.projectTabBar(cx),
 		core.Show{When: func() bool {
 			return w.chromePreferences.Get().Navigation == navigationAtTop && !w.focusedViewMode()
 		}, Then: func(cx *core.Scope) core.Node {
 			return core.View{Style: row.Merge(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 12)}),
 				StyleFunc: ui.Colored(role(cx, "textMuted")), Children: []core.Node{w.projectBreadcrumbs(cx, tree)}}
 		}},
-		notice(cx, "folder-error", w.folderError),
 		w.restrictedBanner(cx, tree),
 		w.dockFrame(cx, tree),
 		core.Show{When: func() bool { return w.chromePreferences.Get().StatusBar && !w.focusedViewMode() }, Then: func(cx *core.Scope) core.Node { return w.statusBar(cx, tree) }},
-		w.projectBackground(cx),
 		w.notificationBalloons(cx, tree),
 		w.quickDocumentationPopup(cx, tree),
 		w.remotePortsDialog(cx, tree),
 		w.duplicatesDialog(cx, tree),
 		w.lspLogDialogView(cx, tree),
-		w.pasteHistoryDialog(cx),
-		w.saveAsTemplateDialog(cx),
-		w.pluginModalDialogOverlay(cx),
 	}}
 }
 

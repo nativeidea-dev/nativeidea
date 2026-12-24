@@ -445,13 +445,13 @@ func (w *workbench) httpToolbar(cx *core.Scope, tree *projectTree, tab *buffer) 
 		if filepath.IsAbs(path) {
 			path = filepath.Base(path)
 		}
-		overlays := core.Untracked(cx, w.draftOverlays)
+		overlays := core.Untracked(cx, func() map[string]string { return w.draftOverlaysFor(tree) })
 		ctx := cx.Context()
 		go func() {
 			data, err := tree.root.ReadHTTPEnvironments(path, overlays)
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
-					if err != nil {
+				if ctx.Err() == nil {
+					if err != nil && w.project.GetUntracked() == tree {
 						w.fileError.Set(tr.HttpFailed(w.reason(err)))
 					}
 					options.Set(data.Names())

@@ -74,6 +74,7 @@ func (w *workbench) saveEditorSession() {
 func (w *workbench) saveClosingEditorSession() {
 	w.flushRecentFiles()
 	w.storeEditorSession(!w.exitPreferences.Get().CloseTabs)
+	w.flushPendingStartupProject()
 }
 
 func (w *workbench) storeEditorSession(keepTabs bool) {
@@ -88,6 +89,27 @@ func (w *workbench) storeProjectSession(tree *projectTree, layout *editorLayout,
 	if tree == nil {
 		return
 	}
+	session := w.buildProjectSession(tree, layout, focused, keepTabs)
+	sessions := w.sessions.GetUntracked()
+	next := make(map[string]editorSession, len(sessions)+1)
+	maps.Copy(next, sessions)
+	next[tree.root.Path] = session
+	// Also flush any background tabs queued during recent project-tab switches
+	// in the same single storage write.
+	if len(w.pendingSessionTabs) > 0 {
+		openTabs := w.projectTabs.GetUntracked()
+		for tab := range w.pendingSessionTabs {
+			if tab == nil || tab.tree == nil || tab.tree == tree || !slices.Contains(openTabs, tab) {
+				continue
+			}
+			next[tab.tree.root.Path] = w.buildProjectSession(tab.tree, tab.editorLayout, tab.group, true)
+		}
+		clear(w.pendingSessionTabs)
+	}
+	w.storeSetting(w.sessions.Set(next))
+}
+
+func (w *workbench) buildProjectSession(tree *projectTree, layout *editorLayout, focused *editorGroup, keepTabs bool) editorSession {
 	dockLayout := tree.docks.layout.Get()
 	session := editorSession{
 		Expanded:     slices.Clone(tree.expanded.Get()),
@@ -97,11 +119,7 @@ func (w *workbench) storeProjectSession(tree *projectTree, layout *editorLayout,
 	if keepTabs && layout != nil {
 		session.Layout = w.snapshotLayoutFor(layout, focused)
 	}
-	sessions := w.sessions.Get()
-	next := make(map[string]editorSession, len(sessions)+1)
-	maps.Copy(next, sessions)
-	next[tree.root.Path] = session
-	w.storeSetting(w.sessions.Set(next))
+	return session
 }
 
 func (w *workbench) snapshotLayoutFor(l *editorLayout, focused *editorGroup) *savedEditorLayout {

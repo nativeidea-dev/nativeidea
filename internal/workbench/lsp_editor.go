@@ -1311,7 +1311,7 @@ func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Edi
 		return
 	}
 	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })
-	enabledMemo := core.NewMemo(cx, func() bool { return w.lspInlayHintsEnabled(w.project.Get(), tab) })
+	enabledMemo := core.NewMemo(cx, func() bool { return w.lspInlayHintsEnabled(w.bufferProjectTree(tab), tab) })
 	enabled := enabledMemo.Get
 	lineCountMemo := core.NewMemo(cx, func() int {
 		tab.version.Get()
@@ -1326,7 +1326,7 @@ func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Edi
 		if !isActive.Get() {
 			return lspInlayRequest{}
 		}
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(tab)
 		if tree == nil || !enabled() {
 			return lspInlayRequest{}
 		}
