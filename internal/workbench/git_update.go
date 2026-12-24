@@ -198,37 +198,111 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 			tr.GitResetUpstream(), true, func() { w.updateGitProject(d.tree, repo, d, state, false, true) })
 	}
 	option := func(value bool, id, label, command string) core.Node {
-		return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-			ui.Radio{TestID: id, Text: label, Checked: func() bool { return rebase.Get() == value },
-				Disabled: d.disabled, OnChange: func(bool) { rebase.Set(value) }},
-			core.Text{Content: command, Style: core.Style{Padding: core.Edges{Left: 24}, FontFamily: codeFont, FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		}}
+		return ui.Radio{
+			TestID:   id,
+			Label:    label,
+			Checked:  func() bool { return rebase.Get() == value },
+			Disabled: d.disabled,
+			OnChange: func(bool) { rebase.Set(value) },
+			Style:    core.Style{AlignItems: core.AlignStart, Padding: core.Symmetric(2, 0)},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Gap: 2, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+					Children: []core.Node{
+						core.Text{
+							Content:   label,
+							Style:     core.Style{FontSize: bodySize},
+							StyleFunc: ui.Colored(role(cx, "text")),
+						},
+						core.Text{
+							Content:   command,
+							Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
+							StyleFunc: ui.Colored(role(cx, "textMuted")),
+						},
+					},
+				},
+			},
+		}
 	}
 	return core.View{Style: core.Style{Gap: 12}, Children: []core.Node{
-		core.Text{ContentFunc: func() string {
-			state := d.state.Get()
-			if state == nil {
-				return tr.Loading()
-			}
-			if state.Upstream.Name == "" {
-				return tr.GitUpdateNoUpstream()
-			}
-			return tr.GitUpdateFrom(state.Head.Branch, state.Upstream.Name+"/"+state.Branch)
+		core.Text{
+			TestID: "git-update.summary",
+			ContentFunc: func() string {
+				state := d.state.Get()
+				if state == nil {
+					return tr.Loading()
+				}
+				if state.Upstream.Name == "" {
+					return tr.GitUpdateNoUpstream()
+				}
+				branch := state.Head.Branch
+				if branch == "" {
+					branch = "HEAD"
+				}
+				upstream := state.Upstream.Name + "/" + state.Branch
+				if behind := gitUpdateIncomingCount(state, d.tree.git.status.Get(), d.selectedRoot.Get()); behind > 0 {
+					return tr.GitUpdateFromIncoming(branch, upstream, strconv.Itoa(behind))
+				}
+				return tr.GitUpdateFrom(branch, upstream)
+			},
+			Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, LineHeightEm: 1.5},
+			StyleFunc: ui.Colored(role(cx, "textMuted")),
+		},
+		core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
+				core.Text{
+					TestID:    "git-update.type-label",
+					Content:   tr.GitUpdateTypeLabel(),
+					Style:     core.Style{FontSize: bodySize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink},
+					StyleFunc: ui.Colored(role(cx, "strong")),
+				},
+				core.View{
+					Style:     core.Style{FlexGrow: 1, Height: core.Pt(1)},
+					StyleFunc: ui.Filled(role(cx, "popupBorder")),
+				},
+			}},
+			ui.RadioGroup{TestID: "git-update.type", Label: tr.GitUpdateType(), Style: core.Style{Gap: 8}, Children: []core.Node{
+				option(false, "git-update.merge", tr.GitUpdateMerge(), "git pull --no-rebase --ff"),
+				option(true, "git-update.rebase", tr.GitUpdateRebase(), "git pull --rebase"),
+			}},
 		}},
-		ui.RadioGroup{Label: tr.GitUpdateType(), Children: []core.Node{
-			option(false, "git-update.merge", tr.GitUpdateMerge(), "git pull --no-rebase --ff"),
-			option(true, "git-update.rebase", tr.GitUpdateRebase(), "git pull --rebase"),
-		}},
-		core.Text{Content: tr.GitUpdateStash(), StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
-			ui.Button{TestID: "git-update.reset", Text: tr.GitResetUpstream(), Variant: ui.ButtonOutline, Disabled: disabled, OnPress: reset},
-			ui.Checkbox{TestID: "git-update.hide", Text: tr.GitUpdateDontShow(), Checked: hide.Get, OnChange: hide.Set, Disabled: d.disabled},
+		core.Text{
+			TestID:    "git-update.hint",
+			Content:   tr.GitUpdateStash(),
+			Style:     core.Style{FontSize: labelSize, LineHeightEm: 1.5},
+			StyleFunc: ui.Colored(role(cx, "textMuted")),
+		},
+		core.View{TestID: "git-update.footer", Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, Padding: core.Edges{Top: 4}}), Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}), Children: []core.Node{
+				ui.Button{TestID: "git-update.reset", Text: tr.GitResetUpstream(), Variant: ui.ButtonOutline, Style: core.Style{CornerRadius: 4}, Disabled: disabled, OnPress: reset},
+				ui.Checkbox{TestID: "git-update.hide", Text: tr.GitUpdateDontShow(), Checked: hide.Get, OnChange: hide.Set, Disabled: d.disabled},
+			}},
 			core.View{Style: fill},
-			ui.Button{TestID: "git-update.run", Text: tr.Ok(), Variant: ui.ButtonPrimary, Disabled: disabled, OnPress: run},
-			ui.Button{Text: tr.Cancel(), Variant: ui.ButtonOutline, OnPress: close, Disabled: d.tree.git.busy.Get},
+			core.View{Style: row.Merge(core.Style{Gap: 8, FlexShrink: core.NoShrink}), Children: []core.Node{
+				ui.Button{TestID: "git-update.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline, Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4}, OnPress: close, Disabled: d.tree.git.busy.Get},
+				ui.Button{TestID: "git-update.run", Text: tr.Ok(), Variant: ui.ButtonPrimary, Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4}, Disabled: disabled, OnPress: run},
+			}},
 		}},
 	}}
+}
+
+func gitUpdateIncomingCount(state *workspace.GitRemoteState, status *workspace.GitStatus, selectedRoot string) int {
+	if state == nil || state.Upstream.Name == "" {
+		return 0
+	}
+	for _, ref := range state.References {
+		if ref.Kind == workspace.GitLocalBranch && (ref.Current || (state.Head.Branch != "" && ref.Name == state.Head.Branch)) {
+			if ref.Behind > 0 {
+				return ref.Behind
+			}
+			break
+		}
+	}
+	if (selectedRoot == "" || selectedRoot == ".") && status != nil && status.Behind > 0 &&
+		(status.Branch == "" || state.Head.Branch == "" || status.Branch == state.Head.Branch) {
+		return status.Behind
+	}
+	return 0
 }
 
 func (w *workbench) updateGitProject(tree *projectTree, repo *workspace.Folder, d *gitRemoteDialog, state workspace.GitRemoteState, rebase, reset bool) {
