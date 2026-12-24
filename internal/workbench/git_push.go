@@ -160,15 +160,18 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 				review.Set(nil)
 			}
 			reviewLoading.Set(true)
+			debounce := targetEdit.GetUntracked() != nil
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
 			go func() {
-				timer := time.NewTimer(130 * time.Millisecond)
-				defer timer.Stop()
-				select {
-				case <-ctx.Done():
-					return
-				case <-timer.C:
+				if debounce {
+					timer := time.NewTimer(130 * time.Millisecond)
+					defer timer.Stop()
+					select {
+					case <-ctx.Done():
+						return
+					case <-timer.C:
+					}
 				}
 				data, err := repo.GitReviewPushCommit(ctx, r, src, d.sourceCommit, t)
 				cx.Post(func() {
@@ -342,40 +345,42 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 		rejectionRecovery,
 		notice(cx, "git-push.review-error", detail),
 		w.gitPushReviewView(cx, d, review),
-		core.View{TestID: "git-push.footer", Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, Padding: core.Edges{Top: 2}}), Children: []core.Node{
-			ui.Checkbox{TestID: "git-push.force", Text: tr.GitPushForceWithLease(), Checked: force.Get, OnChange: force.Set,
-				Disabled: func() bool { return !canRun() || !canForce() }},
-			core.Show{When: hasPrePushHook.Get, Then: func(*core.Scope) core.Node {
-				return ui.Checkbox{TestID: "git-push.run-hooks", Text: tr.GitCommitRunHooks(), Checked: runHooks.Get, OnChange: runHooks.Set, Disabled: d.disabled}
-			}},
-			ui.Checkbox{TestID: "git-push.upstream", Text: tr.GitPushSetUpstream(), Checked: upstream.Get,
-				OnChange: func(checked bool) { upstreamTouched.Set(true); upstream.Set(checked) }, Disabled: d.disabled},
-			core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-				ui.Checkbox{TestID: "git-push.tags", Text: tr.GitPushTags(), Checked: tags.Get, OnChange: tags.Set, Disabled: d.disabled},
-				ui.Select[workspace.GitPushTagsMode]{
-					TestID:   "git-push.tags-mode",
-					Label:    tr.GitPushTagsModeLabel(),
-					Style:    core.Style{Width: core.Pt(114), Height: core.Pt(26), FontSize: labelSize, Padding: core.Symmetric(0, 8)},
-					Disabled: func() bool { return d.disabled() || !tags.Get() },
-					Value:    tagsMode.Get,
-					OnChange: tagsMode.Set,
-					Options: []ui.Option[workspace.GitPushTagsMode]{
-						{Value: workspace.GitPushTagsAll, Label: tr.GitPushTagsAll()},
-						{Value: workspace.GitPushTagsCurrentBranch, Label: tr.GitPushTagsCurrentBranch()},
+		core.View{TestID: "git-push.footer", Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, Padding: core.Edges{Top: 4}}), Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}), Children: []core.Node{
+				ui.Checkbox{TestID: "git-push.force", Text: tr.GitPushForceWithLease(), Checked: force.Get, OnChange: force.Set,
+					Disabled: func() bool { return !canRun() || !canForce() }},
+				core.Show{When: hasPrePushHook.Get, Then: func(*core.Scope) core.Node {
+					return ui.Checkbox{TestID: "git-push.run-hooks", Text: tr.GitCommitRunHooks(), Checked: runHooks.Get, OnChange: runHooks.Set, Disabled: d.disabled}
+				}},
+				ui.Checkbox{TestID: "git-push.upstream", Text: tr.GitPushSetUpstream(), Checked: upstream.Get,
+					OnChange: func(checked bool) { upstreamTouched.Set(true); upstream.Set(checked) }, Disabled: d.disabled},
+				core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
+					ui.Checkbox{TestID: "git-push.tags", Text: tr.GitPushTags(), Checked: tags.Get, OnChange: tags.Set, Disabled: d.disabled},
+					ui.Select[workspace.GitPushTagsMode]{
+						TestID:   "git-push.tags-mode",
+						Label:    tr.GitPushTagsModeLabel(),
+						Style:    core.Style{Width: core.Pt(114), Height: core.Pt(26), FontSize: labelSize, Padding: core.Symmetric(0, 8)},
+						Disabled: func() bool { return d.disabled() || !tags.Get() },
+						Value:    tagsMode.Get,
+						OnChange: tagsMode.Set,
+						Options: []ui.Option[workspace.GitPushTagsMode]{
+							{Value: workspace.GitPushTagsAll, Label: tr.GitPushTagsAll()},
+							{Value: workspace.GitPushTagsCurrentBranch, Label: tr.GitPushTagsCurrentBranch()},
+						},
 					},
-				},
+				}},
 			}},
 			core.View{Style: fill},
-			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 8, FlexShrink: core.NoShrink}), Children: []core.Node{
+				ui.Button{TestID: "git-push.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline,
+					Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4}, Disabled: d.tree.git.busy.Get, OnPress: close},
 				ui.Button{TestID: "git-push.run", TextFunc: func() string {
 					if force.Get() && canForce() {
 						return tr.GitForcePush()
 					}
 					return tr.GitPushButton()
-				}, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, Style: core.Style{MinWidth: core.Pt(64)},
+				}, Variant: ui.ButtonPrimary, Style: core.Style{MinWidth: core.Pt(68), CornerRadius: 4},
 					Disabled: func() bool { return !canRun() }, OnPress: run},
-				ui.Button{TestID: "git-push.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline, Size: ui.SizeSmall,
-					Style: core.Style{MinWidth: core.Pt(64)}, Disabled: d.tree.git.busy.Get, OnPress: close},
 			}},
 		}},
 	}}
@@ -541,7 +546,14 @@ func (w *workbench) recoverRejectedPushPull(d *gitRemoteDialog, remote workspace
 
 func (w *workbench) pushTargetField(cx *core.Scope, d *gitRemoteDialog, target func() string, change func(string), branches func() []string) core.Node {
 	tr := locales.For(cx)
+	targetRef := new(core.Ref)
+	focused := core.NewSignal(cx, false)
 	open := core.NewSignal(cx, false)
+	cx.Post(func() {
+		if targetRef.HoldsFocus() {
+			targetRef.Blur()
+		}
+	})
 	matches := func() []string {
 		query := strings.ToLower(strings.TrimSpace(target()))
 		var results []string
@@ -557,8 +569,24 @@ func (w *workbench) pushTargetField(cx *core.Scope, d *gitRemoteDialog, target f
 		open.Set(false)
 	}
 	return core.View{Style: core.Style{Width: core.Pt(230), FlexShrink: core.Shrink(1)}, Children: []core.Node{
-		ui.Input{TestID: "git-push.target", Label: tr.GitPushTarget(), Value: target, Disabled: d.disabled, NoAutoCorrect: true,
-			Style:    core.Style{Height: core.Pt(26), FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(0, 8)},
+		ui.Input{Ref: targetRef, TestID: "git-push.target", Label: tr.GitPushTarget(), Value: target, Disabled: d.disabled, NoAutoCorrect: true,
+			Style: core.Style{Height: core.Pt(26), FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(0, 8), CornerRadius: 4},
+			StyleFunc: func() core.Style {
+				p := cx.Palette()
+				s := core.Style{
+					BorderWidth: 1,
+					BorderColor: role(cx, "border")(),
+					Background:  p.Colors["field"],
+					Hover:       &core.Style{BorderColor: role(cx, "faint")()},
+				}
+				if focused.Get() {
+					s.BorderColor = p.Accent
+					s.Hover = nil
+				}
+				return s
+			},
+			OnFocus:  func() { focused.Set(true) },
+			OnBlur:   func() { focused.Set(false) },
 			OnChange: func(text string) { change(text); open.Set(true) }, OnSubmit: func(_ string) {
 				if items := matches(); open.Get() && len(items) == 1 {
 					pick(items[0])
@@ -586,7 +614,7 @@ func (w *workbench) pushTargetField(cx *core.Scope, d *gitRemoteDialog, target f
 func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review *core.Signal[*workspace.GitPushReview]) core.Node {
 	tr := locales.For(cx)
 	selectedCommit := core.NewSignal(cx, "")
-	groupByDir := core.NewSignal(cx, false)
+	groupByDir := core.NewSignal(cx, true)
 	files := core.NewSignalFunc(cx, []workspace.GitChange(nil), slices.Equal)
 	filesLoading := core.NewSignal(cx, false)
 	filesErr := core.NewSignal(cx, "")
@@ -596,29 +624,19 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 	diffLoading := core.NewSignal(cx, false)
 	diffErr := core.NewSignal(cx, "")
 
-	activeCommits := core.NewMemoFunc(cx, func() []workspace.GitCommit {
+	selectedCommitEntry := core.NewMemo(cx, func() *workspace.GitCommit {
 		data := review.Get()
-		if data == nil || len(data.Commits) == 0 {
+		hash := selectedCommit.Get()
+		if data == nil || hash == "" {
 			return nil
 		}
-		if hash := selectedCommit.Get(); hash != "" {
-			for _, c := range data.Commits {
-				if c.Hash == hash {
-					return []workspace.GitCommit{c}
-				}
+		for i := range data.Commits {
+			if data.Commits[i].Hash == hash {
+				c := data.Commits[i]
+				return &c
 			}
 		}
-		return data.Commits
-	}, func(a, b []workspace.GitCommit) bool {
-		if len(a) != len(b) {
-			return false
-		}
-		for i := range a {
-			if a[i].Hash != b[i].Hash {
-				return false
-			}
-		}
-		return true
+		return nil
 	})
 
 	cx.Effect(func() {
@@ -642,9 +660,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 	})
 
 	cx.Effect(func() {
-		commits := activeCommits.Get()
+		data := review.Get()
+		selected := selectedCommit.Get()
 		repo := d.currentRepo()
-		if repo == nil || len(commits) == 0 {
+		if data == nil || repo == nil || len(data.Commits) == 0 {
 			cx.Batch(func() {
 				files.Set(nil)
 				filesLoading.Set(false)
@@ -655,6 +674,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 			})
 			return
 		}
+		if selected != "" && !slices.ContainsFunc(data.Commits, func(c workspace.GitCommit) bool { return c.Hash == selected }) {
+			selected = ""
+		}
+		snapshot := *data
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		filesLoading.Set(true)
@@ -665,11 +688,11 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 			var changes []workspace.GitChange
 			var msg string
 			var err error
-			if len(commits) == 1 {
-				details, derr := repo.GitCommitDetails(ctx, commits[0].Hash)
+			if selected != "" {
+				details, derr := repo.GitPushCommitDetails(ctx, selected)
 				changes, msg, err = details.Changes, details.Message, derr
 			} else {
-				changes, err = repo.GitCommitsChanges(ctx, commits)
+				changes, err = repo.GitPushReviewChanges(ctx, snapshot)
 			}
 			cx.Post(func() {
 				if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d {
@@ -692,21 +715,32 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 
 	cx.Effect(func() {
 		file := selectedFile.Get()
-		commits := activeCommits.Get()
+		data := review.Get()
+		selected := selectedCommit.Get()
 		repo := d.currentRepo()
-		if file == nil || repo == nil || len(commits) == 0 {
+		if file == nil || data == nil || repo == nil || len(data.Commits) == 0 {
 			diffPatch.Set("")
 			diffLoading.Set(false)
 			diffErr.Set("")
 			return
 		}
+		if selected != "" && !slices.ContainsFunc(data.Commits, func(c workspace.GitCommit) bool { return c.Hash == selected }) {
+			selected = ""
+		}
+		snapshot := *data
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		diffLoading.Set(true)
 		diffErr.Set("")
 		change := *file
 		go func() {
-			patch, err := repo.GitCommitsPatch(ctx, commits, change)
+			var patch string
+			var err error
+			if selected != "" {
+				patch, err = repo.GitPushCommitPatch(ctx, selected, change)
+			} else {
+				patch, err = repo.GitPushReviewPatch(ctx, snapshot, change)
+			}
 			cx.Post(func() {
 				if ctx.Err() != nil || w.project.Get() != d.tree || w.remoteDialog != d {
 					return
@@ -813,38 +847,51 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 										return &h
 									},
 									OnSelectedChange: func(id string) {
-										if selectedCommit.Get() == id {
-											selectedCommit.Set("")
-										} else {
-											selectedCommit.Set(id)
-										}
+										selectedCommit.Set(id)
 									},
 									Empty: commitsEmpty,
 									Row: func(cx *core.Scope, info base.TreeRow) core.Node {
-										entry := info.Entry()
-										var commit workspace.GitCommit
-										for _, c := range data.Commits {
-											if c.Hash == entry.ID {
-												commit = c
-												break
+										lookupCommit := func() workspace.GitCommit {
+											id := info.Entry().ID
+											for _, c := range data.Commits {
+												if c.Hash == id {
+													return c
+												}
 											}
-										}
-										meta := commit.Short
-										if commit.Author != "" {
-											meta += " · " + commit.Author
-										}
-										if !commit.Date.IsZero() {
-											meta += " · " + commit.Date.Format("2006-01-02 15:04")
+											return workspace.GitCommit{}
 										}
 										return core.View{
-											Style:   row.Merge(core.Style{Padding: core.Symmetric(0, 8), Width: core.Pct(100)}),
-											Tooltip: core.Text{Content: meta + "\n" + commit.Subject},
+											NoFocus: true,
+											Style:   row.Merge(core.Style{Padding: core.Symmetric(0, 8), Width: core.Pct(100), Height: core.Pct(100)}),
+											OnPress: func(core.PressEvent) {
+												id := info.Entry().ID
+												if id == "" {
+													return
+												}
+												if selectedCommit.GetUntracked() == id {
+													selectedCommit.Set("")
+												} else {
+													selectedCommit.Set(id)
+												}
+												info.TakeKeys()
+											},
+											Tooltip: core.Text{ContentFunc: func() string {
+												commit := lookupCommit()
+												meta := commit.Short
+												if commit.Author != "" {
+													meta += " · " + commit.Author
+												}
+												if !commit.Date.IsZero() {
+													meta += " · " + commit.Date.Format("2006-01-02 15:04")
+												}
+												return meta + "\n" + commit.Subject
+											}},
 											Children: []core.Node{
 												core.Text{
-													Content:   commit.Subject,
-													MaxLines:  1,
-													Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-													StyleFunc: ui.Colored(role(cx, "strong")),
+													ContentFunc: func() string { return lookupCommit().Subject },
+													MaxLines:    1,
+													Style:       core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
+													StyleFunc:   ui.Colored(role(cx, "strong")),
 												},
 											},
 										}
@@ -856,9 +903,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				}
 
 				type pushFileModel struct {
-					items []base.TreeItem
-					byID  map[string]workspace.GitChange
-					dirs  []string
+					items        []base.TreeItem
+					byID         map[string]workspace.GitChange
+					folderCounts map[string]int
+					dirs         []string
 				}
 				fileTreeExpanded := core.NewSignalFunc(cx, []string(nil), slices.Equal)
 				fileItems := core.NewMemoFunc(cx, func() pushFileModel {
@@ -871,19 +919,26 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						raw = append(raw, base.TreeItem{ID: id, Label: filepath.ToSlash(ch.Path)})
 					}
 					if groupByDir.Get() {
-						grouped := organizeGitChangeFolders("push-files", raw)
+						grouped := compactGitPushFolders(organizeGitChangeFolders("push-files", raw))
+						folderCounts := make(map[string]int)
 						var dirs []string
-						var collect func([]base.TreeItem)
-						collect = func(items []base.TreeItem) {
+						var collect func([]base.TreeItem) int
+						collect = func(items []base.TreeItem) int {
+							total := 0
 							for _, item := range items {
 								if len(item.Children) > 0 {
 									dirs = append(dirs, item.ID)
-									collect(item.Children)
+									count := collect(item.Children)
+									folderCounts[item.ID] = count
+									total += count
+								} else {
+									total++
 								}
 							}
+							return total
 						}
 						collect(grouped)
-						return pushFileModel{items: grouped, byID: byID, dirs: dirs}
+						return pushFileModel{items: grouped, byID: byID, folderCounts: folderCounts, dirs: dirs}
 					}
 					return pushFileModel{items: raw, byID: byID}
 				}, nil)
@@ -900,11 +955,15 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 					groupByDir.Set(!groupByDir.Get())
 				})
 				groupBtn.Selected = groupByDir.Get
+				groupBtn.Style = center.Merge(core.Style{Width: core.Pt(22), Height: core.Pt(22), CornerRadius: 5})
 				groupBtn.StyleFunc = func() core.Style {
+					p := cx.Palette()
 					s := hoverStyle(cx)
 					if groupByDir.Get() {
-						s.Background = cx.Palette().Selection
-						s.Color = role(cx, "strong")()
+						s.Background = ui.Alpha(p.Accent, 0.16)
+						s.BorderWidth = 1
+						s.BorderColor = ui.Alpha(p.Accent, 0.35)
+						s.Color = p.Accent
 					}
 					return s
 				}
@@ -914,19 +973,20 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 					Style:  row.Merge(core.Style{MinHeight: core.Pt(24), Padding: core.Edges{Bottom: 4}, Gap: 6, FlexShrink: core.NoShrink}),
 					Children: []core.Node{
 						core.Text{
+							TestID: "git-push.files-count",
 							ContentFunc: func() string {
+								if filesLoading.Get() {
+									return tr.GitCommitFiles()
+								}
 								n := len(files.Get())
 								var countText string
-								switch n {
-								case 0:
-									countText = tr.GitCommitFiles()
-								case 1:
+								if n == 1 {
 									countText = tr.GitLocalOneFile()
-								default:
+								} else {
 									countText = tr.GitLocalFileCount(strconv.Itoa(n))
 								}
-								if c := len(activeCommits.Get()); c > 1 {
-									countText += " " + tr.GitPushInCommits(strconv.Itoa(c))
+								if selectedCommit.Get() == "" && len(data.Commits) > 1 {
+									countText += " " + tr.GitPushInCommits(strconv.Itoa(len(data.Commits)))
 								}
 								return countText
 							},
@@ -936,7 +996,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						},
 						core.View{Style: fill},
 						core.Show{
-							When: func() bool { return selectedCommit.Get() != "" && len(data.Commits) > 1 },
+							When: func() bool { return selectedCommit.Get() != "" },
 							Then: func(cx *core.Scope) core.Node {
 								return commitLink(cx, "git-push.show-all", tr.GitPushShowAllCommits, tr.GitPushShowAllCommits, func() {
 									selectedCommit.Set("")
@@ -961,7 +1021,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 								return core.Text{Content: msg, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "danger"))}
 							}
 							model := fileItems.Get()
-							items, byID := model.items, model.byID
+							items, byID, folderCounts := model.items, model.byID, model.folderCounts
 							return base.Tree{
 								TestID: "git-push.files", Label: tr.GitCommitFiles(), Style: fill, EstimatedSize: w.metrics().row,
 								ListStyle: core.Style{Padding: core.All(4)},
@@ -995,40 +1055,120 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 									}
 								},
 								Row: func(cx *core.Scope, info base.TreeRow) core.Node {
-									entry := info.Entry()
-									ch, isFile := byID[entry.ID]
-									indent := 6 + core.Points(entry.Depth)*14
-									if !isFile {
-										return core.View{
-											Style: row.Merge(core.Style{Gap: 4, Padding: core.Edges{Left: indent}}),
-											Children: []core.Node{
-												icons.View(icons.Folder, 14, role(cx, "secondary")),
-												core.Text{Content: entry.Label, MaxLines: 1, Style: core.Style{FontSize: bodySize}},
-											},
-										}
+									lookup := func() (base.TreeEntry, workspace.GitChange, bool) {
+										e := info.Entry()
+										ch, isFile := byID[e.ID]
+										return e, ch, isFile
 									}
-									parent := ""
-									if !groupByDir.Get() {
-										if dir := filepath.Dir(ch.Path); dir != "." {
-											parent = filepath.ToSlash(dir)
-										}
-									}
-									colorRole := gitLocalFileColor(ch)
-									return core.View{
-										Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: indent}, Width: core.Pct(100)}),
+									disclosure := base.Button{
+										LabelFunc: tr.ToggleFolder,
+										Style:     core.Style{Width: core.Pt(14), Height: core.Pt(14), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 3, FlexShrink: core.NoShrink},
+										StyleFunc: func() core.Style {
+											_, _, isFile := lookup()
+											if isFile {
+												return core.Style{Display: core.DisplayNone}
+											}
+											return hoverStyle(cx)
+										},
+										OnPress: func(core.PressEvent) { info.Toggle() },
 										Children: []core.Node{
-											w.fileIconView(cx, "", func() string { return ch.Path }, 14, role(cx, "secondary")),
+											icons.ViewOf(func() icons.Name {
+												if info.Expanded() {
+													return icons.ChevronDown
+												}
+												return icons.ChevronRight
+											}, 11, role(cx, "textMuted")),
+										},
+									}
+									folderIcon := core.View{
+										Style: core.Style{FlexShrink: core.NoShrink},
+										StyleFunc: func() core.Style {
+											_, _, isFile := lookup()
+											if isFile {
+												return core.Style{Display: core.DisplayNone}
+											}
+											return core.Style{}
+										},
+										Children: []core.Node{icons.View(icons.Folder, 14, role(cx, "secondary"))},
+									}
+									fileIcon := core.View{
+										Style: core.Style{FlexShrink: core.NoShrink},
+										StyleFunc: func() core.Style {
+											_, _, isFile := lookup()
+											if !isFile {
+												return core.Style{Display: core.DisplayNone}
+											}
+											return core.Style{}
+										},
+										Children: []core.Node{w.fileIconView(cx, "", func() string {
+											_, ch, isFile := lookup()
+											if !isFile {
+												return ""
+											}
+											return ch.Path
+										}, 14, role(cx, "secondary"))},
+									}
+									return core.View{
+										Style: row.Merge(core.Style{Gap: 5, Width: core.Pct(100)}),
+										StyleFunc: func() core.Style {
+											e, _, isFile := lookup()
+											indent := 6 + core.Points(e.Depth)*14
+											if isFile && groupByDir.Get() && e.Depth > 0 {
+												indent += 4
+											}
+											return core.Style{Padding: core.Edges{Left: indent, Right: 6}}
+										},
+										Children: []core.Node{
+											disclosure,
+											folderIcon,
+											fileIcon,
 											core.Text{
-												Content:   filepath.Base(ch.Path),
-												MaxLines:  1,
-												Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-												StyleFunc: ui.Colored(role(cx, colorRole)),
+												ContentFunc: func() string {
+													e, ch, isFile := lookup()
+													if !isFile {
+														return e.Label
+													}
+													return filepath.Base(ch.Path)
+												},
+												MaxLines: 1,
+												Style:    core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
+												StyleFunc: func() core.Style {
+													_, ch, isFile := lookup()
+													if !isFile {
+														return core.Style{FontSize: bodySize, Color: role(cx, "strong")()}
+													}
+													return core.Style{FontSize: bodySize, Color: role(cx, gitLocalFileColor(ch))()}
+												},
 											},
 											core.Text{
-												Content:   parent,
-												MaxLines:  1,
-												Style:     core.Style{FlexShrink: core.Shrink(2), MinWidth: core.Pt(0)},
-												StyleFunc: ui.Colored(role(cx, "textMuted")),
+												ContentFunc: func() string {
+													e, ch, isFile := lookup()
+													if !isFile {
+														count := folderCounts[e.ID]
+														if count == 1 {
+															return tr.GitLocalOneFile()
+														}
+														if count > 1 {
+															return tr.GitLocalFileCount(strconv.Itoa(count))
+														}
+														return ""
+													}
+													if !groupByDir.Get() {
+														if dir := filepath.Dir(ch.Path); dir != "." {
+															return filepath.ToSlash(dir)
+														}
+													}
+													return ""
+												},
+												MaxLines: 1,
+												Style:    core.Style{FlexShrink: core.NoShrink, FontSize: tinySize},
+												StyleFunc: func() core.Style {
+													_, _, isFile := lookup()
+													if !isFile {
+														return core.Style{Color: role(cx, "textMuted")(), Padding: core.Edges{Left: 2}}
+													}
+													return core.Style{Color: role(cx, "textMuted")(), FlexShrink: core.Shrink(2), MinWidth: core.Pt(0), FontSize: labelSize}
+												},
 											},
 										},
 									}
@@ -1039,11 +1179,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				}
 
 				commitDetails := core.Dynamic(func(cx *core.Scope) core.Node {
-					commits := activeCommits.Get()
-					if len(commits) != 1 {
+					c := selectedCommitEntry.Get()
+					if c == nil {
 						return nil
 					}
-					c := commits[0]
 					msg := strings.TrimRight(commitMessage.Get(), "\r\n")
 					if msg == "" {
 						msg = c.Subject
@@ -1105,7 +1244,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 					HandleStyleFunc: ui.Filled(role(cx, "line")),
 					Panels: []base.ResizablePanel{
 						{MinSize: 90, Children: []core.Node{filesTreeBox}},
-						{MinSize: 72, Size: func() core.Points { return 96 }, Visible: func() bool { return len(activeCommits.Get()) == 1 }, Children: []core.Node{commitDetails}},
+						{MinSize: 72, Size: func() core.Points { return 96 }, Visible: func() bool { return selectedCommitEntry.Get() != nil }, Children: []core.Node{commitDetails}},
 					},
 				}
 
@@ -1215,4 +1354,31 @@ func gitPushReviewsEqual(a, b *workspace.GitPushReview) bool {
 		return false
 	}
 	return a.Equal(*b)
+}
+
+func compactGitPushFolders(items []base.TreeItem) []base.TreeItem {
+	out := make([]base.TreeItem, len(items))
+	for i, item := range items {
+		if len(item.Children) > 0 {
+			item.Children = compactGitPushFolders(item.Children)
+			for len(item.Children) == 1 && len(item.Children[0].Children) > 0 {
+				child := item.Children[0]
+				item.ID = child.ID
+				item.Label = item.Label + "/" + child.Label
+				item.Children = child.Children
+			}
+		}
+		out[i] = item
+	}
+	slices.SortStableFunc(out, func(a, b base.TreeItem) int {
+		aDir, bDir := len(a.Children) > 0, len(b.Children) > 0
+		if aDir != bDir {
+			if aDir {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
+	})
+	return out
 }

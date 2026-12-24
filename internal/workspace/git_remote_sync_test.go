@@ -458,3 +458,189 @@ func TestGitRemoteSyncProgressAndCancellation(t *testing.T) {
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
+
+func TestGitPushReviewMergeCommitDiffSemantics(t *testing.T) {
+	ctx := t.Context()
+	folder, local, peer, _, gitAt := remoteSyncFixture(t)
+
+	writeFile := func(dir, rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Peer advances origin/main with 3 separate commits touching 3 remote-only files.
+	writeFile(peer, "remote1.txt", "remote one\n")
+	gitAt(peer, "add", "remote1.txt")
+	gitAt(peer, "commit", "-qm", "Remote commit 1")
+	writeFile(peer, "remote2.txt", "remote two\n")
+	gitAt(peer, "add", "remote2.txt")
+	gitAt(peer, "commit", "-qm", "Remote commit 2")
+	writeFile(peer, "nested/remote3.txt", "remote three\n")
+	gitAt(peer, "add", "nested/remote3.txt")
+	gitAt(peer, "commit", "-qm", "Remote commit 3")
+	gitAt(peer, "push", "-q", "origin", "main")
+
+	// Local makes 1 commit touching 1 local file, then merges origin/main (clean 2-parent merge commit).
+	writeFile(local, "src/app/local.go", "package app\n\nfunc Local() {}\n")
+	gitAt(local, "add", "src/app/local.go")
+	gitAt(local, "commit", "-qm", "Local feature commit")
+	localCommitHash := strings.TrimSpace(gitAt(local, "rev-parse", "HEAD"))
+
+	gitAt(local, "fetch", "-q", "origin")
+	gitAt(local, "merge", "--no-edit", "origin/main")
+	cleanMergeHash := strings.TrimSpace(gitAt(local, "rev-parse", "HEAD"))
+
+	state, err := folder.GitRemoteState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mainRef GitRef
+	for _, ref := range state.References {
+		if ref.Kind == GitLocalBranch && ref.Name == "main" {
+			mainRef = ref
+			break
+		}
+	}
+	review, err := folder.GitReviewPush(ctx, state.Upstream, mainRef, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(review.Commits) != 2 {
+		t.Fatalf("outgoing commits = %d, want 2 (%+v)", len(review.Commits), review.Commits)
+	}
+
+	// 1. Net outgoing push files (origin/main..HEAD) MUST contain ONLY the 1 local file, never the 3 remote files.
+	changes, err := folder.GitPushReviewChanges(ctx, review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Path != "src/app/local.go" {
+		t.Fatalf("GitPushReviewChanges = %+v, want only [src/app/local.go]", changes)
+	}
+	patch, err := folder.GitPushReviewPatch(ctx, review, changes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(patch, "func Local()") {
+		t.Fatalf("GitPushReviewPatch missing local file diff:\n%s", patch)
+	}
+
+	// 2. Selecting the regular 1-parent commit shows its 1 changed file.
+	localDetails, err := folder.GitPushCommitDetails(ctx, localCommitHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(localDetails.Changes) != 1 || localDetails.Changes[0].Path != "src/app/local.go" {
+		t.Fatalf("regular commit changes = %+v, want only [src/app/local.go]", localDetails.Changes)
+	}
+
+	// 3. Selecting the clean 2-parent merge commit returns 0 files (combined diff --cc).
+	cleanMergeDetails, err := folder.GitPushCommitDetails(ctx, cleanMergeHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleanMergeDetails.Changes) != 0 {
+		t.Fatalf("clean merge commit changes = %+v, want 0 files", cleanMergeDetails.Changes)
+	}
+
+	// 4. Conflict-resolution merge commit returns ONLY the conflict-resolved file (never sibling remote files).
+	writeFile(peer, "shared.txt", "peer conflict edit\n")
+	writeFile(peer, "remote4.txt", "remote four\n")
+	gitAt(peer, "add", "shared.txt", "remote4.txt")
+	gitAt(peer, "commit", "-qm", "Peer conflict and remote4")
+	gitAt(peer, "push", "-q", "origin", "main")
+
+	writeFile(local, "shared.txt", "local conflict edit\n")
+	gitAt(local, "add", "shared.txt")
+	gitAt(local, "commit", "-qm", "Local conflict edit")
+	gitAt(local, "fetch", "-q", "origin")
+
+	mergeCmd := exec.CommandContext(ctx, "git", "merge", "--no-edit", "origin/main")
+	mergeCmd.Dir, mergeCmd.Env = local, gitEnvironment()
+	if err := mergeCmd.Run(); err == nil {
+		t.Fatal("expected merge conflict on shared.txt")
+	}
+	writeFile(local, "shared.txt", "resolved conflict content\n")
+	gitAt(local, "add", "shared.txt")
+	gitAt(local, "commit", "-qm", "Merge origin/main with conflict resolution")
+	conflictMergeHash := strings.TrimSpace(gitAt(local, "rev-parse", "HEAD"))
+
+	conflictDetails, err := folder.GitPushCommitDetails(ctx, conflictMergeHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conflictDetails.Changes) != 1 || conflictDetails.Changes[0].Path != "shared.txt" {
+		t.Fatalf("conflict merge changes = %+v, want only [shared.txt]", conflictDetails.Changes)
+	}
+	conflictPatch, err := folder.GitPushCommitPatch(ctx, conflictMergeHash, conflictDetails.Changes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(conflictPatch, "resolved conflict content") {
+		t.Fatalf("conflict merge patch missing resolution:\n%s", conflictPatch)
+	}
+
+	// Net push diff now includes src/app/local.go and shared.txt, and STILL excludes all 4 remote-only files.
+	state2, err := folder.GitRemoteState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range state2.References {
+		if ref.Kind == GitLocalBranch && ref.Name == "main" {
+			mainRef = ref
+			break
+		}
+	}
+	review2, err := folder.GitReviewPush(ctx, state2.Upstream, mainRef, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes2, err := folder.GitPushReviewChanges(ctx, review2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths2 []string
+	for _, ch := range changes2 {
+		paths2 = append(paths2, ch.Path)
+	}
+	if len(paths2) != 2 || paths2[0] != "shared.txt" || paths2[1] != "src/app/local.go" {
+		t.Fatalf("net push changes after conflict merge = %v, want [shared.txt src/app/local.go]", paths2)
+	}
+
+	// 5. Brand-new branch with no remote target ref yet diffs cleanly against merge-base with origin/main.
+	gitAt(local, "switch", "-qc", "feature/new-branch", "origin/main")
+	writeFile(local, "feat/new.go", "package feat\n")
+	gitAt(local, "add", "feat/new.go")
+	gitAt(local, "commit", "-qm", "Add new feature branch file")
+	state3, err := folder.GitRemoteState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var featRef GitRef
+	for _, ref := range state3.References {
+		if ref.Kind == GitLocalBranch && ref.Name == "feature/new-branch" {
+			featRef = ref
+			break
+		}
+	}
+	featReview, err := folder.GitReviewPush(ctx, state3.Remotes[0], featRef, "feature/new-branch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if featReview.RemoteTip != "" {
+		t.Fatalf("brand-new branch RemoteTip = %q, want empty", featReview.RemoteTip)
+	}
+	featChanges, err := folder.GitPushReviewChanges(ctx, featReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(featChanges) != 1 || featChanges[0].Path != "feat/new.go" {
+		t.Fatalf("brand-new branch changes = %+v, want only [feat/new.go]", featChanges)
+	}
+}

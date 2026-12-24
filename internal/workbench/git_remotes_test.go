@@ -630,3 +630,164 @@ func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
 		app.WaitForGone(dlg, uiWait)
 	})
 }
+
+func TestGitPushDialogMergeDiffTreeAndLayoutParity(t *testing.T) {
+	setupPullMergeRepo := func(t *testing.T) string {
+		t.Helper()
+		root, peer, _ := remoteGitFixture(t)
+		// Advance remote with 3 remote-only files.
+		writeSearchFixture(t, peer, "remote1.txt", "remote 1\n")
+		execGit(t, peer, "add", "remote1.txt")
+		execGit(t, peer, "commit", "-qm", "Remote commit 1")
+		writeSearchFixture(t, peer, "remote2.txt", "remote 2\n")
+		execGit(t, peer, "add", "remote2.txt")
+		execGit(t, peer, "commit", "-qm", "Remote commit 2")
+		writeSearchFixture(t, peer, "remote-dir/remote3.txt", "remote 3\n")
+		execGit(t, peer, "add", "remote-dir/remote3.txt")
+		execGit(t, peer, "commit", "-qm", "Remote commit 3")
+		execGit(t, peer, "push", "-q", "origin", "main")
+
+		// Local makes 1 commit touching 1 nested file, then pulls/merges origin/main (creating a 2-parent merge commit).
+		writeSearchFixture(t, root, "src/main/java/LocalOnly.java", "class LocalOnly {}\n")
+		execGit(t, root, "add", "src/main/java/LocalOnly.java")
+		execGit(t, root, "commit", "-qm", "Add LocalOnly class")
+		execGit(t, root, "fetch", "-q", "origin")
+		execGit(t, root, "merge", "--no-edit", "origin/main")
+		return root
+	}
+
+	t.Run("english pull merge shows only local file in compact directory tree and aligns footer", func(t *testing.T) {
+		root := setupPullMergeRepo(t)
+		app := startLocalProject(t, root)
+		app.Resize(1200, 760)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "Push…")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg, uiWait)
+		app.WaitFor("id:git-push.commits >> text:Add LocalOnly class", uiWait)
+		app.WaitFor("id:git-push.files >> text:LocalOnly.java", uiWait)
+
+		// (a) Default directory-grouped tree mode is active with compact folder collapsing and file count badge,
+		//     and displays ONLY the 1 local file (never the 3 remote-only files).
+		if !app.Find("id:git-push.group-dir").Props.Selected {
+			t.Fatal("expected Group by Directory toggle to be active by default")
+		}
+		app.WaitFor(`id:git-push.files >> text:"src/main/java"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"1 file"`, uiWait)
+		for _, remoteFile := range []string{"remote1.txt", "remote2.txt", "remote3.txt"} {
+			if app.Exists(`id:git-push.files >> text:"` + remoteFile + `"`) {
+				t.Fatalf("remote-only file %q leaked into Push dialog file tree", remoteFile)
+			}
+		}
+
+		// (b) Header shows 1 file and 2 commits, and default All Outgoing Commits mode hides commit details clutter.
+		app.WaitFor(`id:git-push.files-header >> text:"1 file (2 commits)"`, uiWait)
+		if got := app.Find("id:git-push.files-count").Text; got != "1 file (2 commits)" {
+			t.Fatalf("files header count = %q, want %q", got, "1 file (2 commits)")
+		}
+		if app.Exists("id:git-push.commit-details") {
+			t.Fatal("commit details card should not be shown in default All Outgoing Commits mode")
+		}
+
+		// Target branch input must NOT grab unsolicited initial focus on dialog open.
+		if app.Find("id:git-push.target").Focused {
+			t.Fatal("git-push.target should not be focused immediately on dialog open")
+		}
+
+		// Clicking the local file opens the net diff against origin/main.
+		app.Press(`id:git-push.files >> text:"LocalOnly.java"`)
+		app.WaitFor("id:git-push.diff-preview", uiWait)
+		app.WaitFor("id:git-push.diff-view >> text:class LocalOnly", uiWait)
+		app.Press("id:git-push.diff-close")
+		app.WaitForGone("id:git-push.diff-preview", uiWait)
+
+		// Selecting the clean merge commit shows 0 files (combined diff --cc) and commit details, never remote files.
+		app.Press("id:git-push.commits >> text:Merge remote-tracking branch")
+		app.WaitFor("id:git-push.commit-details", uiWait)
+		app.WaitFor(`id:git-push.files-header >> text:"0 files"`, uiWait)
+		for _, remoteFile := range []string{"remote1.txt", "remote2.txt", "remote3.txt"} {
+			if app.Exists(`id:git-push.files >> text:"` + remoteFile + `"`) {
+				t.Fatalf("remote-only file %q leaked when selecting clean merge commit", remoteFile)
+			}
+		}
+
+		// Clicking the selected merge commit again toggles back to All Outgoing Commits mode cleanly.
+		app.Press("id:git-push.commits >> text:Merge remote-tracking branch")
+		app.WaitForGone("id:git-push.commit-details", uiWait)
+		app.WaitFor(`id:git-push.files-header >> text:"1 file (2 commits)"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"LocalOnly.java"`, uiWait)
+
+		// (c) Footer button order: Cancel strictly to the left of primary Push button on the same row.
+		app.WaitUntil(uiWait, func() bool {
+			return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+		})
+		cancelRect := app.Find("id:git-push.cancel").Bounds()
+		pushRect := app.Find("id:git-push.run").Bounds()
+		if !(cancelRect.Origin.X < pushRect.Origin.X) {
+			t.Fatalf("expected Cancel (%v) to be strictly to the left of Push (%v)", cancelRect, pushRect)
+		}
+		assertHorizontalOrder(t, []string{"cancel", "push"}, []core.Bounds{cancelRect, pushRect})
+		if diff := cancelRect.Origin.Y - pushRect.Origin.Y; diff < -2 || diff > 2 {
+			t.Fatalf("expected Cancel (%v) and Push (%v) to share the same row", cancelRect, pushRect)
+		}
+		dlgBox := app.Find(dlg).Bounds()
+		assertWithinBounds(t, "push dialog", dlgBox, core.Bounds{Size: core.Size{Width: 1200, Height: 760}})
+		assertWithinBounds(t, "push footer", app.Find("id:git-push.footer").Bounds(), dlgBox)
+
+		app.Press("id:git-push.cancel")
+		app.WaitForGone(dlg, uiWait)
+	})
+
+	t.Run("zh-Hans copy header count and footer button order", func(t *testing.T) {
+		root := setupPullMergeRepo(t)
+		// Publish an unprotected tracking branch at origin/main so feature/push-parity has the same
+		// 2 outgoing commits (1 local + 1 pull-merge) and Force (with lease) is enabled.
+		execGit(t, root, "push", "-q", "origin", "origin/main:refs/heads/feature/push-parity")
+		execGit(t, root, "fetch", "-q", "origin")
+		execGit(t, root, "switch", "-qc", "feature/push-parity", "main")
+		execGit(t, root, "branch", "--set-upstream-to=origin/feature/push-parity", "feature/push-parity")
+
+		app := startLocalProjectWithWorkbench(t, root, func(w *workbench) {
+			w.cx.SetLocale("zh-Hans")
+		}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+		app.Resize(1200, 760)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "推送…")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"LocalOnly.java"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"src/main/java"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"1 个文件"`, uiWait)
+		app.WaitFor(`id:git-push.files-header >> text:"1 个文件 (共 2 个提交)"`, uiWait)
+		if got := app.Find("id:git-push.files-count").Text; got != "1 个文件 (共 2 个提交)" {
+			t.Fatalf("zh-Hans files header count = %q, want %q", got, "1 个文件 (共 2 个提交)")
+		}
+		for _, remoteFile := range []string{"remote1.txt", "remote2.txt", "remote3.txt"} {
+			if app.Exists(`id:git-push.files >> text:"` + remoteFile + `"`) {
+				t.Fatalf("zh-Hans: remote-only file %q leaked into Push dialog file tree", remoteFile)
+			}
+		}
+		app.WaitFor("id:git-push.cancel >> text:取消", uiWait)
+		app.WaitFor("id:git-push.run >> text:推送", uiWait)
+		app.WaitUntil(uiWait, func() bool {
+			return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+		})
+
+		if app.Find("id:git-push.force").Props.Disabled {
+			t.Fatal("Force (with lease) should be enabled on non-protected remote branch")
+		}
+		cancelRect := app.Find("id:git-push.cancel").Bounds()
+		pushRect := app.Find("id:git-push.run").Bounds()
+		if !(cancelRect.Origin.X < pushRect.Origin.X) {
+			t.Fatalf("zh-Hans: expected 取消 (%v) to be strictly to the left of 推送 (%v)", cancelRect, pushRect)
+		}
+		assertHorizontalOrder(t, []string{"cancel", "push"}, []core.Bounds{cancelRect, pushRect})
+
+		app.Press("id:git-push.cancel")
+		app.WaitForGone(dlg, uiWait)
+	})
+}

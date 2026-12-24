@@ -86457,7 +86457,7 @@ func GitPushShowAllCommits(cx *core.Scope) string { return textFor(cx, textGitPu
 // GitPushShowAllCommits is the package's GitPushShowAllCommits in the language of msgs.
 func (msgs Messages) GitPushShowAllCommits() string { return msgs.text(textGitPushShowAllCommits) }
 
-// GitPushInCommits says "in {count} commits"
+// GitPushInCommits says "({count} commits)"
 // in the language the app shows under cx.
 func GitPushInCommits(cx *core.Scope, count string) string { return For(cx).GitPushInCommits(count) }
 
@@ -86493,9 +86493,9 @@ func (msgs Messages) GitPushInCommits(count string) string {
 		}
 		switch lang {
 		case "", "en":
-			return "in " + msgs.arg(count) + " commits"
+			return "(" + msgs.arg(count) + " commits)"
 		case "zh-Hans":
-			return "共 " + count + " 个提交"
+			return "(共 " + count + " 个提交)"
 		}
 	}
 }

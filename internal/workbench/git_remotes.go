@@ -204,7 +204,7 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 		TitleStyleFunc: func() core.Style {
 			if d := w.remoteDialog; d != nil && d.edit.Get() == nil {
 				if d.kind == gitPushID {
-					return core.Style{FontSize: bodySize + 1, FontWeight: ui.Semibold}
+					return core.Style{FontSize: bodySize + 1, FontWeight: ui.Semibold, Color: role(cx, "strong")()}
 				}
 				if d.kind == gitUpdateID {
 					return core.Style{FontSize: bodySize, FontWeight: ui.Semibold, Color: role(cx, "strong")()}
@@ -233,11 +233,16 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 						Shadows:      dialogShadows(p),
 					}
 				} else if d.kind == gitPushID {
-					width = 800
+					p := cx.Palette()
+					width = 820
 					extra = core.Style{
-						CornerRadius: 12,
-						Padding:      core.Edges{Top: 14, Right: 16, Bottom: 14, Left: 16},
-						Gap:          8,
+						CornerRadius: 10,
+						Padding:      core.Edges{Top: 14, Right: 16, Bottom: 16, Left: 16},
+						Gap:          10,
+						Background:   p.Colors["dialog"],
+						Color:        p.Colors["strong"],
+						BorderColor:  p.Colors["popupBorder"],
+						Shadows:      dialogShadows(p),
 					}
 				}
 			}
