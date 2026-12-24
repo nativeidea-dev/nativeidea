@@ -349,7 +349,8 @@ func (w *workbench) startDockerLogsStream(tree *projectTree, containerID string)
 		}
 		defer stopTimer()
 		flush := func() {
-			if len(batch) == 0 {
+			if len(batch) == 0 || ctx.Err() != nil {
+				batch = batch[:0]
 				return
 			}
 			chunk := batch

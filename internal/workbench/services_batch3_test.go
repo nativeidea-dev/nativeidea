@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -512,13 +513,38 @@ func TestServicesBatch3CustomRunConfigTypesAndPerformanceDrawer(t *testing.T) {
 	})
 }
 
+func lastPIDInFile(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if pid, err := strconv.Atoi(strings.TrimSpace(lines[i])); err == nil && pid > 0 {
+			return pid
+		}
+	}
+	return 0
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return p.Signal(syscall.Signal(0)) == nil
+}
+
 func TestServicesBatch3RestrictedModeZeroDockerCLIAndLogStreamCancel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fake-docker fixture requires POSIX sh")
 	}
 	root := t.TempDir()
 	invokeLog := filepath.Join(t.TempDir(), "invocations.log")
-	tickFile := filepath.Join(t.TempDir(), "logs.ticks")
+	launchesFile := filepath.Join(t.TempDir(), "logs.pids")
 	fakeDocker := filepath.Join(t.TempDir(), "fake-docker")
 	script := `#!/bin/sh
 echo "$*" >> "` + invokeLog + `"
@@ -531,14 +557,10 @@ case "$cmd" in
   images|volume|network)
     ;;
   logs)
+    echo "$$" >> "` + launchesFile + `"
     echo "stream-log-ready"
-    i=0
-    while [ "$i" -lt 200 ]; do
-      echo "tick-$i" >> "` + tickFile + `"
-      echo "tick-$i"
-      sleep 0.1
-      i=$((i + 1))
-    done
+    echo "stream-log-line-2"
+    exec sleep 60
     ;;
 esac
 `
@@ -575,10 +597,31 @@ esac
 		w.startDockerLogsStream(tree, "c-stream")
 	})
 	app.Settle()
-	time.Sleep(150 * time.Millisecond)
 	if got := countLinesInFile(invokeLog); got != 0 {
 		raw, _ := os.ReadFile(invokeLog)
 		t.Fatalf("Restricted Mode executed Docker CLI %d times:\n%s", got, string(raw))
+	}
+
+	waitForLiveLogPID := func(minLaunches int) (int, int) {
+		t.Helper()
+		var pid, launches int
+		app.WaitUntil(uiWait, func() bool {
+			launches = countLinesInFile(launchesFile)
+			if launches < minLaunches {
+				return false
+			}
+			pid = lastPIDInFile(launchesFile)
+			return pid > 0 && isProcessAlive(pid)
+		})
+		return pid, launches
+	}
+
+	waitForPIDDead := func(pid int, reason string) {
+		t.Helper()
+		app.WaitUntil(uiWait, func() bool { return !isProcessAlive(pid) })
+		if isProcessAlive(pid) {
+			t.Fatalf("docker logs --follow PID %d stayed alive after %s", pid, reason)
+		}
 	}
 
 	// Now trust the project through the real Trust flow: Docker loads and container Log tab streams logs reactively.
@@ -597,21 +640,16 @@ esac
 	})
 	app.WaitFor("id:services.docker.container.panel", uiWait)
 	app.WaitFor("id:services.docker.logs >> text:stream-log-ready", uiWait)
-	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) >= 2 })
+	pid1, launches := waitForLiveLogPID(1)
 
-	// 1. Hiding Services dock cancels docker logs --follow immediately.
+	// 1. Hiding Services dock cancels and terminates docker logs --follow immediately.
 	app.Post(func() { w.hideDock(w.project.Get(), servicesPaneID) })
 	app.WaitUntil(uiWait, func() bool { return !w.project.Get().docks.visible(servicesPaneID) })
-	time.Sleep(200 * time.Millisecond)
-	afterHide := countLinesInFile(tickFile)
-	time.Sleep(350 * time.Millisecond)
-	if got := countLinesInFile(tickFile); got != afterHide {
-		t.Fatalf("docker logs --follow kept running while Services dock was hidden: before=%d after=%d", afterHide, got)
-	}
+	waitForPIDDead(pid1, "hiding Services dock")
 
-	// 2. Re-showing dock resumes; switching project tab cancels docker logs --follow immediately.
+	// 2. Re-showing dock resumes; switching project tab cancels and terminates docker logs --follow immediately.
 	app.Post(func() { w.project.Get().docks.show(servicesPaneID) })
-	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) > afterHide })
+	pid2, launches := waitForLiveLogPID(launches + 1)
 	otherRoot := t.TempDir()
 	var origTab *projectTab
 	app.Post(func() {
@@ -622,32 +660,22 @@ esac
 		w.openProjectInTab(otherRoot)
 	})
 	app.WaitUntil(uiWait, func() bool { return len(w.projectTabs.Get()) >= 2 && origTab != nil && w.project.Get() != origTab.tree })
-	time.Sleep(200 * time.Millisecond)
-	afterSwitch := countLinesInFile(tickFile)
-	time.Sleep(350 * time.Millisecond)
-	if got := countLinesInFile(tickFile); got != afterSwitch {
-		t.Fatalf("docker logs --follow kept running while another project tab was active: before=%d after=%d", afterSwitch, got)
-	}
+	waitForPIDDead(pid2, "switching project tab")
 
-	// 3. Restoring tab resumes; window inactive cancels docker logs --follow immediately.
+	// 3. Restoring tab resumes; window inactive cancels and terminates docker logs --follow immediately.
 	app.Post(func() { w.switchProjectTab(origTab) })
-	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) > afterSwitch })
+	pid3, launches := waitForLiveLogPID(launches + 1)
 	app.SetWindowEnvironment("", func(env *core.Environment) {
 		env.Lifecycle = core.LifecycleBackground
 	})
 	app.Settle()
-	time.Sleep(200 * time.Millisecond)
-	afterBG := countLinesInFile(tickFile)
-	time.Sleep(350 * time.Millisecond)
-	if got := countLinesInFile(tickFile); got != afterBG {
-		t.Fatalf("docker logs --follow kept running while window was inactive: before=%d after=%d", afterBG, got)
-	}
+	waitForPIDDead(pid3, "window becoming inactive")
+
+	// 4. Window active resumes; revoking trust cancels and terminates docker logs --follow immediately.
 	app.SetWindowEnvironment("", func(env *core.Environment) {
 		env.Lifecycle = core.LifecycleActive
 	})
-	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) > afterBG })
-
-	// 4. Revoking trust cancels docker logs --follow immediately.
+	pid4, _ := waitForLiveLogPID(launches + 1)
 	app.Post(func() {
 		tree := w.project.Get()
 		if tree.stopTools != nil {
@@ -658,12 +686,7 @@ esac
 		tree.trusted.Set(false)
 	})
 	app.WaitFor("id:project-trust.banner", uiWait)
-	time.Sleep(200 * time.Millisecond)
-	afterUntrust := countLinesInFile(tickFile)
-	time.Sleep(350 * time.Millisecond)
-	if got := countLinesInFile(tickFile); got != afterUntrust {
-		t.Fatalf("docker logs --follow kept running after trust revocation: before=%d after=%d", afterUntrust, got)
-	}
+	waitForPIDDead(pid4, "revoking project trust")
 }
 
 func TestServicesBatch3TomcatFocusPreservationConcurrentRedeployAndDraftCancel(t *testing.T) {
