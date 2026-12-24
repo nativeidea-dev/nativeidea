@@ -1,0 +1,7 @@
+<!-- NativeIDEA ExpUI: Endpoint gutter icon (14x14 dark) -->
+<svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+<circle cx="6.5" cy="6.5" r="4.5" fill="#25324D" stroke="#548AF7"/>
+<path d="M2.2 6.5H10.8" stroke="#548AF7"/>
+<path d="M6.5 2C7.65 3.25 8.3 4.8 8.3 6.5C8.3 8.2 7.65 9.75 6.5 11C5.35 9.75 4.7 8.2 4.7 6.5C4.7 4.8 5.35 3.25 6.5 2Z" stroke="#548AF7"/>
+<path d="M9 8.2L12.7 10.35L9 12.5V8.2Z" fill="#253627" stroke="#57965C" stroke-linejoin="round"/>
+</svg>

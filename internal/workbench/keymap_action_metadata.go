@@ -167,7 +167,7 @@ var keymapActionMetadata = map[string]struct {
 	"view.resetZoom":                      {category: "View", icon: "", keywords: []string{"zoom", "scale", "100%", "accessibility"}},
 	"view.zoomIn":                         {category: "View", icon: "", keywords: []string{"zoom", "scale", "bigger", "accessibility"}},
 	"view.zoomOut":                        {category: "View", icon: "", keywords: []string{"zoom", "scale", "smaller", "accessibility"}},
-	"toolwindow.endpoints":                {category: "Tool Windows", icon: "expui/ide/externalLink", keywords: []string{"endpoints", "routes", "http", "rest", "api"}},
+	"toolwindow.endpoints":                {category: "Tool Windows", icon: "expui/toolwindows/endpoints", keywords: []string{"endpoints", "routes", "http", "rest", "api"}},
 	"toolwindow.profiler":                 {category: "Tool Windows", icon: "nativeidea/general/sliders", keywords: []string{"profiler", "flame", "cpuprofile", "pprof", "pstats"}},
 	"profiler.open":                       {category: "Run", icon: "expui/nodes/folder", keywords: []string{"profiler", "snapshot", "cpuprofile", "pprof"}},
 	"run.profiler":                        {category: "Run", icon: "nativeidea/general/sliders", keywords: []string{"profile", "profiler", "cpu", "flame"}},

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -31,18 +32,20 @@ type projectEndpoints struct {
 	selected        *core.Signal[string]
 	loaded          bool
 	requestID       uint64
+	index           *workspace.EndpointIndex
 	listRef         base.TreeRef
 }
 
 func newProjectEndpoints(cx *core.Scope) *projectEndpoints {
 	return &projectEndpoints{
-		items:           core.NewSignalFunc(cx, []workspace.Endpoint(nil), slices.Equal),
+		items:           core.NewSignalFunc(cx, []workspace.Endpoint(nil), func(a, b []workspace.Endpoint) bool { return slices.EqualFunc(a, b, workspace.Endpoint.Equal) }),
 		loading:         core.NewSignal(cx, false),
 		errorText:       core.NewSignal(cx, ""),
 		query:           core.NewSignal(cx, ""),
 		methodFilter:    core.NewSignal(cx, "ALL"),
 		frameworkFilter: core.NewSignal(cx, "ALL"),
 		selected:        core.NewSignal(cx, ""),
+		index:           workspace.NewEndpointIndex(),
 	}
 }
 
@@ -77,8 +80,17 @@ func (w *workbench) refreshEndpoints(tree *projectTree) {
 		ctx = context.Background()
 	}
 	root := tree.root
+	idx := ep.index
 	go func() {
-		found, err := workspace.DiscoverEndpoints(ctx, root, overlays)
+		var (
+			found []workspace.Endpoint
+			err   error
+		)
+		if idx != nil {
+			found, err = idx.Discover(ctx, root, overlays)
+		} else {
+			found, err = workspace.DiscoverEndpoints(ctx, root, overlays)
+		}
 		w.cx.Post(func() {
 			if w.project.Get() != tree || ep.requestID != reqID {
 				return
@@ -113,9 +125,14 @@ func (w *workbench) openEndpointInHTTPClient(tree *projectTree, ep workspace.End
 	if tree == nil {
 		return
 	}
-	// If Spring Boot has a resolved active base URL for this project, prefer it.
-	if ep.BaseURL == "" && tree.services != nil {
-		if sb := tree.services.activeSpringBootBaseURL(); sb != "" {
+	// Prefer an active Spring Boot service only when it matches this endpoint's module
+	// (or when the endpoint has no explicit static BaseURL), avoiding cross-module clobbering.
+	if tree.services != nil && strings.HasPrefix(ep.Framework, "Spring") && ep.Direction != workspace.EndpointDirectionClient {
+		rootName := ""
+		if tree.root != nil {
+			rootName = filepath.Base(tree.root.Path)
+		}
+		if sb := tree.services.activeSpringBootBaseURLForModule(ep.Module, rootName, ep.BaseURL != ""); sb != "" {
 			ep.BaseURL = sb
 		}
 	}
@@ -171,7 +188,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 
 	filtered := core.NewMemoFunc(cx, func() []workspace.Endpoint {
 		return filterEndpoints(state.items.Get(), state.methodFilter.Get(), state.frameworkFilter.Get(), state.query.Get())
-	}, slices.Equal)
+	}, func(a, b []workspace.Endpoint) bool { return slices.EqualFunc(a, b, workspace.Endpoint.Equal) })
 
 	selectedEndpoint := func() (workspace.Endpoint, bool) {
 		id := state.selected.Get()

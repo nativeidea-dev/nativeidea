@@ -154,20 +154,44 @@ func (w *workbench) runningServicesCount(tree *projectTree) int {
 }
 
 func (s *projectServices) activeSpringBootBaseURL() string {
+	return s.activeSpringBootBaseURLForModule("", "", false)
+}
+
+func (s *projectServices) activeSpringBootBaseURLForModule(module, rootName string, hasStaticBaseURL bool) string {
 	if s == nil {
 		return ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	modLower := strings.ToLower(strings.TrimSpace(module))
+	rootLower := strings.ToLower(strings.TrimSpace(rootName))
+	var fallback string
 	for id, active := range s.springActive {
-		if active {
-			info := workspace.ResolveSpringBootService("", id, "", nil, nil, s.springLiveLogs[id], true)
-			if info.BaseURL != "" {
-				return info.BaseURL
-			}
+		if !active {
+			continue
+		}
+		info := workspace.ResolveSpringBootService("", id, "", nil, nil, s.springLiveLogs[id], true)
+		if info.BaseURL == "" {
+			continue
+		}
+		idLower := strings.ToLower(strings.TrimSpace(id))
+		// Exact or module-matched active Spring Boot run configuration wins.
+		if modLower != "" && (idLower == modLower || strings.Contains(idLower, modLower) || strings.Contains(modLower, idLower)) {
+			return info.BaseURL
+		}
+		// Default single-module service matches root module or endpoints without an explicit static BaseURL.
+		if idLower == "spring-default" && (modLower == "" || modLower == rootLower || !hasStaticBaseURL) {
+			return info.BaseURL
+		}
+		if fallback == "" {
+			fallback = info.BaseURL
 		}
 	}
-	return ""
+	// Do not clobber another module's explicit static application.properties BaseURL with an unrelated service.
+	if hasStaticBaseURL {
+		return ""
+	}
+	return fallback
 }
 
 func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
