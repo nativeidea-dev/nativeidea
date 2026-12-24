@@ -2,7 +2,10 @@ package workbench
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -170,17 +173,59 @@ func TestHTTPProxySettingsRadioModesValidationAndAutoDetectClient(t *testing.T) 
 }
 
 func TestWorkbenchToolchainLiveProxySwitchAndSubprocessEnv(t *testing.T) {
+	releaseTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ruff-1.0.0":
+			_, _ = io.WriteString(w, "#!/bin/sh\necho v1.0.0\n")
+		case "/ruff-2.0.0":
+			_, _ = io.WriteString(w, "#!/bin/sh\necho v2.0.0\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(releaseTLS.Close)
+
 	var hitsA, hitsB atomic.Int32
-	serveBin := func(counter *atomic.Int32, version string) *httptest.Server {
+	startConnectProxy := func(counter *atomic.Int32, backendAddr string) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect {
+				http.Error(w, "expected CONNECT", http.StatusMethodNotAllowed)
+				return
+			}
 			counter.Add(1)
-			_, _ = io.WriteString(w, "#!/bin/sh\necho "+version+"\n")
+			backend, err := net.Dial("tcp", backendAddr)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				_ = backend.Close()
+				http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+				return
+			}
+			clientConn, _, err := hj.Hijack()
+			if err != nil {
+				_ = backend.Close()
+				return
+			}
+			_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+			go func() {
+				defer backend.Close()
+				defer clientConn.Close()
+				_, _ = io.Copy(backend, clientConn)
+			}()
+			go func() {
+				defer backend.Close()
+				defer clientConn.Close()
+				_, _ = io.Copy(clientConn, backend)
+			}()
 		}))
 		t.Cleanup(srv.Close)
 		return srv
 	}
-	proxyA := serveBin(&hitsA, "v1.0.0")
-	proxyB := serveBin(&hitsB, "v2.0.0")
+	proxyA := startConnectProxy(&hitsA, releaseTLS.Listener.Addr().String())
+	proxyB := startConnectProxy(&hitsB, releaseTLS.Listener.Addr().String())
 	urlB, _ := url.Parse(proxyB.URL)
 	portB, _ := strconv.Atoi(urlB.Port())
 
@@ -191,10 +236,21 @@ func TestWorkbenchToolchainLiveProxySwitchAndSubprocessEnv(t *testing.T) {
 	var w *workbench
 	app := startWelcomeFixture(t, func(wb *workbench) { w = wb })
 
+	certPool := x509.NewCertPool()
+	certPool.AddCert(releaseTLS.Certificate())
+
 	var mgr *toolchain.Manager
 	var ready atomic.Bool
 	app.Post(func() {
 		mgr = w.toolchainManager()
+		w.httpProxyRuntime.mu.Lock()
+		for _, tr := range w.httpProxyRuntime.transports {
+			tr.TLSClientConfig = &tls.Config{
+				RootCAs:    certPool,
+				ServerName: "127.0.0.1",
+			}
+		}
+		w.httpProxyRuntime.mu.Unlock()
 		ready.Store(true)
 	})
 	app.WaitUntil(uiWait, ready.Load)
@@ -204,11 +260,11 @@ func TestWorkbenchToolchainLiveProxySwitchAndSubprocessEnv(t *testing.T) {
 		t.Fatal("ruff spec missing")
 	}
 
-	// 1. Under Auto mode, toolchain.Manager downloads through auto-detected Proxy A
-	// and proxyProcessEnv injects Proxy A's URL.
+	// 1. Under Auto mode, toolchain.Manager downloads over HTTPS through auto-detected
+	// Proxy A (CONNECT tunnel) and proxyProcessEnv injects Proxy A's URL.
 	state, err := mgr.Install(context.Background(), spec, toolchain.ReleaseAsset{
 		Version: "1.0.0",
-		URL:     "http://release.nativeidea.test/ruff-1.0.0",
+		URL:     "https://release.nativeidea.test/ruff-1.0.0",
 		Format:  toolchain.ArchiveRaw,
 	}, nil)
 	if err != nil {
@@ -232,7 +288,7 @@ func TestWorkbenchToolchainLiveProxySwitchAndSubprocessEnv(t *testing.T) {
 	}
 
 	// 2. Switch live to Manual Proxy B without restarting NativeIDEA -> subsequent
-	// download immediately routes through Proxy B and subprocess env updates.
+	// HTTPS download immediately routes through Proxy B and subprocess env updates.
 	var switched atomic.Bool
 	app.Post(func() {
 		_ = w.httpProxy.Set(workspace.HTTPProxySettings{
@@ -247,7 +303,7 @@ func TestWorkbenchToolchainLiveProxySwitchAndSubprocessEnv(t *testing.T) {
 	beforeA := hitsA.Load()
 	state2, err := mgr.Install(context.Background(), spec, toolchain.ReleaseAsset{
 		Version: "2.0.0",
-		URL:     "http://release.nativeidea.test/ruff-2.0.0",
+		URL:     "https://release.nativeidea.test/ruff-2.0.0",
 		Format:  toolchain.ArchiveRaw,
 	}, nil)
 	if err != nil {
