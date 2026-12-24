@@ -42,6 +42,16 @@ func newServicePerformanceState(cx *core.Scope) *servicePerformanceState {
 	}
 }
 
+func (p *servicePerformanceState) reset() {
+	if p == nil {
+		return
+	}
+	p.buf.Clear()
+	p.samples.Set(nil)
+	p.source.Set("")
+	p.errText.Set("")
+}
+
 func (s *projectServices) performanceState(cx *core.Scope, configID string) *servicePerformanceState {
 	if s == nil || configID == "" {
 		return nil
@@ -79,23 +89,26 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 	perf := svc.performanceState(w.cx, configID)
 
 	// 1 Hz sampling goroutine: ONLY runs while drawer is expanded, not paused, service is active,
-	// and project is trusted. Collapsing, pausing, stopping, or closing cancels immediately via cx.Cleanup.
+	// Services dock is visible, this project tab is active, window lifecycle is active, and project is trusted.
+	// Also subscribes to springRevision so ephemeral port / Actuator path / PID discoveries restart sampling cleanly.
 	cx.Effect(func() {
-		if !perf.open.Get() || perf.paused.Get() || !isActive() {
+		open := perf.open.Get()
+		paused := perf.paused.Get()
+		active := isActive()
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		lifecycleActive := cx.Env().Lifecycle() == core.LifecycleActive
+		trusted := tree.trusted.Get()
+		_ = svc.springRevision.Get()
+
+		if !open || paused || !active || !visible || !activeProject || !lifecycleActive {
 			return
 		}
-		if tree.root == nil {
-			perf.errText.Set(tr.ServicesPerformanceUnavailable())
-			return
-		}
-		if err := tree.root.RequireTrust(); err != nil {
+		if err := w.checkServiceTrust(tree, trusted); err != nil {
 			perf.errText.Set(err.Error())
 			return
 		}
-		if tree.tools == nil {
-			perf.errText.Set(tr.ServicesPerformanceUnavailable())
-			return
-		}
+		perf.errText.Set("")
 
 		pollInterval := svc.metricsPollInterval
 		if pollInterval <= 0 {
@@ -121,6 +134,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 				}
 				if workspace.IsLoopbackURL(info.ManagementBaseURL) {
 					actuatorClient = workspace.NewActuatorClient(info.ManagementBaseURL, info.ActuatorBasePath, httpClient)
+					defer actuatorClient.CloseIdleConnections()
 				}
 			}
 
@@ -130,7 +144,6 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 				}
 				pid := resolvedPID
 				if pid == 0 {
-					// Check live session PID safely (atomic read).
 					svc.mu.Lock()
 					rs := svc.runSessions[configID]
 					ds := svc.debugSessions[configID]
@@ -283,14 +296,16 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			"services.perf.cpu",
 			tr.ServicesPerformanceCPU,
 			func() string {
-				if s, ok := latestSample(); ok && s.CPUPercent >= 0 {
+				if s, ok := latestSample(); ok && isFiniteMetric(s.CPUPercent) && s.CPUPercent >= 0 {
 					return fmt.Sprintf("%.1f%%", s.CPUPercent)
 				}
 				return "—"
 			},
 			"info",
 			perf.samples.Get,
-			func(s workspace.ProcessMetricSample) (float64, bool) { return s.CPUPercent, s.CPUPercent >= 0 },
+			func(s workspace.ProcessMetricSample) (float64, bool) {
+				return s.CPUPercent, isFiniteMetric(s.CPUPercent) && s.CPUPercent >= 0
+			},
 			100,
 			"%",
 			nil,
@@ -301,13 +316,13 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			tr.ServicesPerformanceMemory,
 			func() string {
 				if s, ok := latestSample(); ok {
-					if s.HeapUsedMB >= 0 {
-						if s.HeapMaxMB > 0 {
+					if isFiniteMetric(s.HeapUsedMB) && s.HeapUsedMB >= 0 {
+						if isFiniteMetric(s.HeapMaxMB) && s.HeapMaxMB > 0 {
 							return fmt.Sprintf("%s %.0f / %.0f MB", tr.ServicesPerformanceHeap(), s.HeapUsedMB, s.HeapMaxMB)
 						}
 						return fmt.Sprintf("%s %.1f MB", tr.ServicesPerformanceHeap(), s.HeapUsedMB)
 					}
-					if s.RSSMB >= 0 {
+					if isFiniteMetric(s.RSSMB) && s.RSSMB >= 0 {
 						return fmt.Sprintf("%s %.1f MB", tr.ServicesPerformanceRSS(), s.RSSMB)
 					}
 				}
@@ -316,10 +331,10 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			"success",
 			perf.samples.Get,
 			func(s workspace.ProcessMetricSample) (float64, bool) {
-				if s.HeapUsedMB >= 0 {
+				if isFiniteMetric(s.HeapUsedMB) && s.HeapUsedMB >= 0 {
 					return s.HeapUsedMB, true
 				}
-				if s.RSSMB >= 0 {
+				if isFiniteMetric(s.RSSMB) && s.RSSMB >= 0 {
 					return s.RSSMB, true
 				}
 				return 0, false
@@ -356,6 +371,24 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			dumpQuickBtn,
 		)
 
+		trustPromptBar := core.Show{
+			When: func() bool { return !tree.trusted.Get() },
+			Then: func(cx *core.Scope) core.Node {
+				return core.View{
+					Style: row.Merge(core.Style{Padding: core.Symmetric(4, 8)}),
+					Children: []core.Node{
+						ui.Button{
+							TestID:   "services.perf.trust",
+							TextFunc: tr.TrustProject,
+							Variant:  ui.ButtonOutline,
+							Size:     ui.SizeSmall,
+							OnPress:  func() { w.promptServiceTrust(tree, nil) },
+						},
+					},
+				}
+			},
+		}
+
 		statusHint := core.Show{
 			When: func() bool { return !isActive() && len(perf.samples.Get()) == 0 },
 			Then: func(cx *core.Scope) core.Node {
@@ -368,9 +401,9 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 		}
 
 		return core.View{
-			TestID: "services.perf.drawer",
-			Role:   core.RoleRegion,
-			Label:  tr.ServicesPerformance(),
+			TestID:    "services.perf.drawer",
+			Role:      core.RoleRegion,
+			LabelFunc: tr.ServicesPerformance,
 			Style: core.Style{
 				Width:      core.Pt(perfDrawerWidth),
 				Borders:    core.Edges{Left: 1},
@@ -382,6 +415,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			Children: []core.Node{
 				drawerHeader,
 				notice(cx, "services.perf.error", perf.errText),
+				trustPromptBar,
 				statusHint,
 				core.Scroll{
 					Style: fill,
@@ -395,6 +429,10 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			},
 		}
 	})
+}
+
+func isFiniteMetric(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func perfMetricCard(
@@ -460,7 +498,7 @@ func perfMetricCard(
 			var vals []float64
 			maxVal := fixedMinMax
 			for _, s := range rawSamples {
-				if v, ok := extract(s); ok {
+				if v, ok := extract(s); ok && isFiniteMetric(v) && v >= 0 {
 					vals = append(vals, v)
 					if v > maxVal {
 						maxVal = v
@@ -470,7 +508,7 @@ func perfMetricCard(
 			if len(vals) == 0 {
 				return
 			}
-			if maxVal <= 0 {
+			if !isFiniteMetric(maxVal) || maxVal <= 0 {
 				maxVal = 1
 			} else if fixedMinMax == 0 {
 				// Round scale ceiling up gently for smooth visual headroom.
@@ -491,7 +529,7 @@ func perfMetricCard(
 					x = padL + (float32(i)/float32(len(vals)-1))*plotW
 				}
 				norm := float32(v / maxVal)
-				if norm < 0 {
+				if math.IsNaN(float64(norm)) || math.IsInf(float64(norm), 0) || norm < 0 {
 					norm = 0
 				}
 				if norm > 1 {

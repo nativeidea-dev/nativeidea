@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -30,19 +31,81 @@ const (
 	servicesDetailTabMappings = "mappings"
 	servicesDetailTabEnv      = "env"
 
+	javaSourceMaxReadBytes = 2 << 20 // 2 MiB hard cap for source jump scans
+
 	actuatorConfigSnippet = `# application.properties
 management.endpoints.web.exposure.include=health,beans,mappings,env,metrics,threaddump
 management.endpoint.health.show-details=always
 `
 )
 
-type serviceActuatorState struct {
+// actuatorEndpointState holds independent request/error/availability signals for one Actuator tab
+// so a 404 or in-flight request on one endpoint never affects other tabs.
+type actuatorEndpointState struct {
 	loading         *core.Signal[bool]
-	errorText       *core.Signal[string]
 	unavailable     *core.Signal[bool]
 	unavailableNote *core.Signal[string]
-	copiedSnippet   *core.Signal[bool]
+	errorText       *core.Signal[string]
 	lastUpdated     *core.Signal[string]
+	reqID           uint64
+	fetchedRev      uint64
+	hasFetchedRev   bool
+	trustBlocked    bool
+	cancel          context.CancelFunc
+}
+
+func newActuatorEndpointState(cx *core.Scope) *actuatorEndpointState {
+	return &actuatorEndpointState{
+		loading:         core.NewSignal(cx, false),
+		unavailable:     core.NewSignal(cx, false),
+		unavailableNote: core.NewSignal(cx, ""),
+		errorText:       core.NewSignal(cx, ""),
+		lastUpdated:     core.NewSignal(cx, ""),
+	}
+}
+
+func (e *actuatorEndpointState) cancelInFlight() {
+	if e == nil {
+		return
+	}
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	e.reqID++
+	if e.loading.GetUntracked() {
+		e.loading.Set(false)
+		e.hasFetchedRev = false
+	}
+}
+
+func (e *actuatorEndpointState) reset() {
+	if e == nil {
+		return
+	}
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	e.reqID++
+	e.hasFetchedRev = false
+	e.fetchedRev = 0
+	e.trustBlocked = false
+	e.loading.Set(false)
+	e.unavailable.Set(false)
+	e.unavailableNote.Set("")
+	e.errorText.Set("")
+	e.lastUpdated.Set("")
+}
+
+type serviceActuatorState struct {
+	copiedSnippet *core.Signal[bool]
+
+	// Independent per-endpoint request states
+	beansState    *actuatorEndpointState
+	healthState   *actuatorEndpointState
+	mappingsState *actuatorEndpointState
+	envState      *actuatorEndpointState
 
 	// Beans
 	beans            *core.Signal[*workspace.ActuatorBeansSnapshot]
@@ -51,14 +114,12 @@ type serviceActuatorState struct {
 	beansSelected    *core.Signal[string]
 	beansExpanded    *core.Signal[[]string]
 	beansTreeRef     base.TreeRef
-	beansReqID       uint64
 
 	// Health
 	health            *core.Signal[*workspace.ActuatorHealthSnapshot]
 	healthAutoRefresh *core.Signal[bool]
 	healthExpanded    *core.Signal[[]string]
 	healthTreeRef     base.TreeRef
-	healthReqID       uint64
 
 	// Mappings
 	mappings              *core.Signal[*workspace.ActuatorMappingsSnapshot]
@@ -66,24 +127,21 @@ type serviceActuatorState struct {
 	mappingsMethod        *core.Signal[string]
 	mappingsShowFramework *core.Signal[bool]
 	mappingsSelected      *core.Signal[string]
-	mappingsReqID         uint64
 
 	// Environment
 	env         *core.Signal[*workspace.ActuatorEnvSnapshot]
 	envQuery    *core.Signal[string]
 	envExpanded *core.Signal[[]string]
 	envTreeRef  base.TreeRef
-	envReqID    uint64
 }
 
 func newServiceActuatorState(cx *core.Scope) *serviceActuatorState {
 	return &serviceActuatorState{
-		loading:               core.NewSignal(cx, false),
-		errorText:             core.NewSignal(cx, ""),
-		unavailable:           core.NewSignal(cx, false),
-		unavailableNote:       core.NewSignal(cx, ""),
 		copiedSnippet:         core.NewSignal(cx, false),
-		lastUpdated:           core.NewSignal(cx, ""),
+		beansState:            newActuatorEndpointState(cx),
+		healthState:           newActuatorEndpointState(cx),
+		mappingsState:         newActuatorEndpointState(cx),
+		envState:              newActuatorEndpointState(cx),
 		beans:                 core.NewSignal(cx, (*workspace.ActuatorBeansSnapshot)(nil)),
 		beansQuery:            core.NewSignal(cx, ""),
 		beansShowLibrary:      core.NewSignal(cx, false),
@@ -103,6 +161,38 @@ func newServiceActuatorState(cx *core.Scope) *serviceActuatorState {
 	}
 }
 
+func (s *serviceActuatorState) endpointState(endpoint string) *actuatorEndpointState {
+	if s == nil {
+		return nil
+	}
+	switch endpoint {
+	case servicesDetailTabBeans:
+		return s.beansState
+	case servicesDetailTabHealth:
+		return s.healthState
+	case servicesDetailTabMappings:
+		return s.mappingsState
+	case servicesDetailTabEnv:
+		return s.envState
+	default:
+		return nil
+	}
+}
+
+func (s *serviceActuatorState) reset() {
+	if s == nil {
+		return
+	}
+	s.beansState.reset()
+	s.healthState.reset()
+	s.mappingsState.reset()
+	s.envState.reset()
+	s.beans.Set(nil)
+	s.health.Set(nil)
+	s.mappings.Set(nil)
+	s.env.Set(nil)
+}
+
 func (s *projectServices) actuatorState(cx *core.Scope, configID string) *serviceActuatorState {
 	if s == nil || configID == "" {
 		return nil
@@ -120,9 +210,52 @@ func (w *workbench) isSpringBootServiceConfig(tree *projectTree, configID string
 		return true
 	}
 	if cfg, ok := w.findRunConfigByID(tree, configID); ok {
-		return runConfigEffectiveTypeID(cfg) == "spring-boot"
+		if runConfigEffectiveTypeID(cfg) == "spring-boot" {
+			return true
+		}
+	}
+	if tree != nil && tree.services != nil {
+		if rs := tree.services.runSession(configID); rs != nil && runConfigEffectiveTypeID(rs.config) == "spring-boot" {
+			return true
+		}
+		if ds := tree.services.debugSession(configID); ds != nil && runConfigEffectiveTypeID(ds.config) == "spring-boot" {
+			return true
+		}
 	}
 	return false
+}
+
+// checkServiceTrust enforces Restricted Mode both reactively (via trusted bool read from tree.trusted.Get())
+// and via tree.root.RequireTrust() + tree.tools availability.
+func (w *workbench) checkServiceTrust(tree *projectTree, trusted bool) error {
+	if tree == nil || tree.root == nil {
+		return errors.New(locales.For(w.cx).ServicesActuatorUnavailableTitle())
+	}
+	if !trusted {
+		if err := tree.root.RequireTrust(); err != nil {
+			return err
+		}
+		return workspace.ErrRestricted
+	}
+	if err := tree.root.RequireTrust(); err != nil {
+		return err
+	}
+	if tree.tools == nil {
+		return errors.New(locales.For(w.cx).ServicesActuatorUnavailableTitle())
+	}
+	return nil
+}
+
+// promptServiceTrust opens the standard trust dialog, routing remote projects to trustPromptForRemote.
+func (w *workbench) promptServiceTrust(tree *projectTree, onTrusted func()) {
+	if tree == nil {
+		return
+	}
+	if tree.remote != nil {
+		w.trustPromptForRemote(tree.canonical, onTrusted, nil)
+		return
+	}
+	w.trustPromptFor(tree.canonical, onTrusted)
 }
 
 func (w *workbench) resolveSpringServiceOptionsSnapshot(tree *projectTree, configID string) workspace.ResolveSpringBootServiceOptions {
@@ -165,23 +298,18 @@ func (w *workbench) fetchActuatorEndpoint(tree *projectTree, configID, endpoint 
 	}
 	svc := tree.services
 	st := svc.actuatorState(w.cx, configID)
-	if st == nil {
+	ep := st.endpointState(endpoint)
+	if st == nil || ep == nil {
 		return
 	}
 
 	// Restricted Mode trust gate: never issue loopback HTTP requests on untrusted projects.
-	if tree.root == nil {
-		st.errorText.Set(locales.For(w.cx).ServicesActuatorUnavailableTitle())
-		return
-	}
-	if err := tree.root.RequireTrust(); err != nil {
-		st.unavailable.Set(false)
-		st.errorText.Set(err.Error())
-		return
-	}
-	if tree.tools == nil {
-		st.unavailable.Set(true)
-		st.errorText.Set(locales.For(w.cx).ServicesActuatorUnavailableTitle())
+	trusted := tree.trusted.GetUntracked()
+	if err := w.checkServiceTrust(tree, trusted); err != nil {
+		ep.cancelInFlight()
+		ep.trustBlocked = true
+		ep.unavailable.Set(false)
+		ep.errorText.Set(err.Error())
 		return
 	}
 
@@ -189,31 +317,26 @@ func (w *workbench) fetchActuatorEndpoint(tree *projectTree, configID, endpoint 
 	httpClient := svc.actuatorHTTPClient
 	parentCtx := tree.tools
 
-	var reqID uint64
-	switch endpoint {
-	case servicesDetailTabBeans:
-		st.beansReqID++
-		reqID = st.beansReqID
-	case servicesDetailTabHealth:
-		st.healthReqID++
-		reqID = st.healthReqID
-	case servicesDetailTabMappings:
-		st.mappingsReqID++
-		reqID = st.mappingsReqID
-	case servicesDetailTabEnv:
-		st.envReqID++
-		reqID = st.envReqID
-	default:
-		return
+	if ep.cancel != nil {
+		ep.cancel()
+		ep.cancel = nil
 	}
-
-	st.loading.Set(true)
-	st.errorText.Set("")
+	reqCtx, cancel := context.WithCancel(parentCtx)
+	ep.cancel = cancel
+	ep.reqID++
+	reqID := ep.reqID
+	ep.fetchedRev = svc.springRevision.GetUntracked()
+	ep.hasFetchedRev = true
+	ep.trustBlocked = false
+	ep.loading.Set(true)
+	ep.errorText.Set("")
 
 	go func() {
+		defer cancel()
 		// Resolve full multi-module/profile config off the engine goroutine.
 		info := workspace.ResolveSpringBootServiceWithOptions(opts)
 		client := workspace.NewActuatorClient(info.ManagementBaseURL, info.ActuatorBasePath, httpClient)
+		defer client.CloseIdleConnections()
 
 		var (
 			beansSnap    *workspace.ActuatorBeansSnapshot
@@ -224,58 +347,41 @@ func (w *workbench) fetchActuatorEndpoint(tree *projectTree, configID, endpoint 
 		)
 		switch endpoint {
 		case servicesDetailTabBeans:
-			beansSnap, err = client.FetchActuatorBeans(parentCtx)
+			beansSnap, err = client.FetchActuatorBeans(reqCtx)
 		case servicesDetailTabHealth:
-			healthSnap, err = client.FetchActuatorHealth(parentCtx)
+			healthSnap, err = client.FetchActuatorHealth(reqCtx)
 		case servicesDetailTabMappings:
-			mappingsSnap, err = client.FetchActuatorMappings(parentCtx)
+			mappingsSnap, err = client.FetchActuatorMappings(reqCtx)
 		case servicesDetailTabEnv:
-			envSnap, err = client.FetchActuatorEnv(parentCtx)
+			envSnap, err = client.FetchActuatorEnv(reqCtx)
 		}
 
 		w.cx.Post(func() {
-			if tree.ctx != nil && tree.ctx.Err() != nil {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || ep.reqID != reqID {
 				return
 			}
-			switch endpoint {
-			case servicesDetailTabBeans:
-				if st.beansReqID != reqID {
-					return
-				}
-			case servicesDetailTabHealth:
-				if st.healthReqID != reqID {
-					return
-				}
-			case servicesDetailTabMappings:
-				if st.mappingsReqID != reqID {
-					return
-				}
-			case servicesDetailTabEnv:
-				if st.envReqID != reqID {
-					return
-				}
-			}
+			ep.cancel = nil
 
-			st.loading.Set(false)
+			ep.loading.Set(false)
 			if err != nil {
 				if errors.Is(err, workspace.ErrActuatorUnavailable) || errors.Is(err, workspace.ErrActuatorEndpointNotExposed) {
-					st.unavailable.Set(true)
-					st.unavailableNote.Set(err.Error())
-					st.errorText.Set("")
+					ep.unavailable.Set(true)
+					ep.unavailableNote.Set(err.Error())
+					ep.errorText.Set("")
 					if endpoint == servicesDetailTabMappings && tree.endpoints != nil && !tree.endpoints.loaded {
 						w.refreshEndpoints(tree)
 					}
 					return
 				}
-				st.unavailable.Set(false)
-				st.errorText.Set(w.reason(err))
+				ep.unavailable.Set(false)
+				ep.errorText.Set(w.reason(err))
 				return
 			}
 
-			st.unavailable.Set(false)
-			st.unavailableNote.Set("")
-			st.errorText.Set("")
-			st.lastUpdated.Set(time.Now().Format("15:04:05"))
+			ep.unavailable.Set(false)
+			ep.unavailableNote.Set("")
+			ep.errorText.Set("")
+			ep.lastUpdated.Set(time.Now().Format("15:04:05"))
 
 			switch endpoint {
 			case servicesDetailTabBeans:
@@ -314,16 +420,20 @@ func (w *workbench) fetchActuatorEndpoint(tree *projectTree, configID, endpoint 
 	}()
 }
 
+var reValidJavaFQCN = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$`)
+
 // navigateToJavaClassOrMethod locates a Java/Kotlin class (and optional method line) off the engine goroutine
 // and opens it in the editor.
 func (w *workbench) navigateToJavaClassOrMethod(tree *projectTree, moduleDir, fqcn, methodName string) {
 	if tree == nil || tree.root == nil || strings.TrimSpace(fqcn) == "" {
 		return
 	}
-	// Strip inner class suffix ($Inner) for file lookup.
 	cleanClass := strings.TrimSpace(fqcn)
 	if dollar := strings.IndexByte(cleanClass, '$'); dollar >= 0 {
 		cleanClass = cleanClass[:dollar]
+	}
+	if !isSafeJavaFQCN(cleanClass) {
+		return
 	}
 	root := tree.root
 	rootPath := root.Path
@@ -347,81 +457,109 @@ func (w *workbench) navigateToJavaClassOrMethod(tree *projectTree, moduleDir, fq
 	}()
 }
 
+func isSafeJavaFQCN(fqcn string) bool {
+	if fqcn == "" || strings.Contains(fqcn, "..") || strings.ContainsAny(fqcn, "/\\\x00") {
+		return false
+	}
+	return reValidJavaFQCN.MatchString(fqcn)
+}
+
 func resolveJavaClassSourceFile(ctx context.Context, rootPath, moduleDir, fqcn, methodName string) (string, int) {
-	relBase := strings.ReplaceAll(fqcn, ".", string(filepath.Separator))
+	if strings.TrimSpace(rootPath) == "" || !isSafeJavaFQCN(fqcn) {
+		return "", 0
+	}
+	cleanRoot := filepath.Clean(rootPath)
+	osRoot, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return "", 0
+	}
+	defer osRoot.Close()
+
+	relBase := strings.ReplaceAll(fqcn, ".", "/")
 	simpleName := fqcn
 	if idx := strings.LastIndexByte(fqcn, '.'); idx >= 0 {
 		simpleName = fqcn[idx+1:]
 	}
-	var sourceRoots []string
-	if mod := strings.TrimSpace(moduleDir); mod != "" && mod != "." {
-		modAbs := filepath.Join(rootPath, filepath.FromSlash(mod))
-		sourceRoots = append(sourceRoots,
-			filepath.Join(modAbs, "src", "main", "java"),
-			filepath.Join(modAbs, "src", "main", "kotlin"),
-		)
-	}
-	sourceRoots = append(sourceRoots,
-		filepath.Join(rootPath, "src", "main", "java"),
-		filepath.Join(rootPath, "src", "main", "kotlin"),
-	)
 
-	var foundAbs string
-	for _, sr := range sourceRoots {
+	var relRoots []string
+	if mod := strings.TrimSpace(moduleDir); mod != "" && mod != "." {
+		cand := mod
+		if !filepath.IsAbs(cand) {
+			cand = filepath.Join(cleanRoot, filepath.FromSlash(mod))
+		}
+		cand = filepath.Clean(cand)
+		if relMod, rErr := filepath.Rel(cleanRoot, cand); rErr == nil && relMod != "." && relMod != ".." && !strings.HasPrefix(relMod, ".."+string(filepath.Separator)) && !filepath.IsAbs(relMod) {
+			relModSlash := filepath.ToSlash(relMod)
+			relRoots = append(relRoots,
+				relModSlash+"/src/main/java",
+				relModSlash+"/src/main/kotlin",
+			)
+		}
+	}
+	relRoots = append(relRoots, "src/main/java", "src/main/kotlin")
+
+	var foundRel string
+	for _, sr := range relRoots {
 		for _, ext := range []string{".java", ".kt"} {
-			cand := filepath.Join(sr, relBase+ext)
-			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-				foundAbs = cand
+			candRel := sr + "/" + relBase + ext
+			if info, sErr := osRoot.Lstat(candRel); sErr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+				foundRel = candRel
 				break
 			}
 		}
-		if foundAbs != "" {
+		if foundRel != "" {
 			break
 		}
 	}
 
-	if foundAbs == "" {
-		// Bounded fallback walk for non-standard/multi-module layouts.
+	if foundRel == "" {
+		// Bounded fallback walk via osRoot.FS() so symlinks cannot escape projectRoot.
 		javaTarget := simpleName + ".java"
 		ktTarget := simpleName + ".kt"
 		visited := 0
-		_ = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || ctx.Err() != nil {
-				return filepath.SkipDir
+		_ = fs.WalkDir(osRoot.FS(), ".", func(p string, d fs.DirEntry, wErr error) error {
+			if wErr != nil || ctx.Err() != nil {
+				return fs.SkipDir
 			}
 			visited++
 			if visited > 4000 {
 				return fs.SkipAll
 			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 			if d.IsDir() {
 				name := d.Name()
 				if name == ".git" || name == "target" || name == "build" || name == "node_modules" || name == ".gradle" {
-					return filepath.SkipDir
+					return fs.SkipDir
 				}
 				return nil
 			}
 			name := d.Name()
 			if name == javaTarget || name == ktTarget {
-				foundAbs = path
+				foundRel = p
 				return fs.SkipAll
 			}
 			return nil
 		})
 	}
-	if foundAbs == "" {
+	if foundRel == "" {
 		return "", 0
 	}
-	rel, err := filepath.Rel(rootPath, foundAbs)
-	if err != nil {
-		return "", 0
-	}
-	rel = filepath.ToSlash(rel)
-	line := findMethodOrClassLine(foundAbs, simpleName, methodName)
-	return rel, line
+	line := findMethodOrClassLineInRoot(osRoot, foundRel, simpleName, methodName)
+	return foundRel, line
 }
 
-func findMethodOrClassLine(absPath, simpleClass, methodName string) int {
-	raw, err := os.ReadFile(absPath)
+func findMethodOrClassLineInRoot(osRoot *os.Root, relPath, simpleClass, methodName string) int {
+	f, err := osRoot.Open(relPath)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, javaSourceMaxReadBytes))
 	if err != nil {
 		return 0
 	}
@@ -466,6 +604,26 @@ func (w *workbench) actuatorNotRunningView(cx *core.Scope, tr locales.Messages, 
 		Children: []core.Node{
 			core.Text{ContentFunc: tr.ServicesActuatorNotRunning, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 			core.View{Style: row.Merge(core.Style{Gap: 6}), Children: actions},
+		},
+	}
+}
+
+func (w *workbench) actuatorTrustBar(cx *core.Scope, tree *projectTree, tr locales.Messages, testID string, onTrusted func()) core.Node {
+	return core.Show{
+		When: func() bool { return !tree.trusted.Get() },
+		Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				Style: row.Merge(core.Style{Padding: core.Symmetric(4, 10)}),
+				Children: []core.Node{
+					ui.Button{
+						TestID:   testID,
+						TextFunc: tr.TrustProject,
+						Variant:  ui.ButtonOutline,
+						Size:     ui.SizeSmall,
+						OnPress:  func() { w.promptServiceTrust(tree, onTrusted) },
+					},
+				},
+			}
 		},
 	}
 }
@@ -557,6 +715,37 @@ func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages,
 	}
 }
 
+// shouldAutoFetchActuator centralizes reactive gating for initial and springRevision-triggered Actuator fetches.
+func (w *workbench) shouldAutoFetchActuator(cx *core.Scope, tree *projectTree, ep *actuatorEndpointState, isActive func() bool, hasSnapshot bool) bool {
+	active := isActive()
+	visible := tree.docks.visible(servicesPaneID)
+	activeProject := w.project.Get() == tree
+	lifecycleActive := cx.Env().Lifecycle() == core.LifecycleActive
+	trusted := tree.trusted.Get()
+	rev := tree.services.springRevision.Get()
+
+	if !active || !visible || !activeProject || !lifecycleActive {
+		ep.cancelInFlight()
+		return false
+	}
+	if err := w.checkServiceTrust(tree, trusted); err != nil {
+		ep.cancelInFlight()
+		ep.trustBlocked = true
+		ep.errorText.Set(err.Error())
+		return false
+	}
+	if ep.trustBlocked {
+		ep.trustBlocked = false
+		ep.errorText.Set("")
+	}
+	// Trigger fetch when never fetched, or when springRevision advanced (e.g., server.port=0 bound to real port).
+	revChanged := !ep.hasFetchedRev || ep.fetchedRev != rev
+	if revChanged {
+		return true
+	}
+	return !hasSnapshot && !ep.loading.GetUntracked() && !ep.unavailable.GetUntracked() && ep.errorText.GetUntracked() == ""
+}
+
 // --- 1. Beans Tab ---
 
 type actuatorBeanRow struct {
@@ -577,9 +766,10 @@ type actuatorBeanTreeModel struct {
 func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree, configID string, isActive func() bool, runAction func(), hasCfg bool) core.Node {
 	tr := locales.For(cx)
 	st := tree.services.actuatorState(w.cx, configID)
+	ep := st.beansState
 
 	cx.Effect(func() {
-		if isActive() && st.beans.Get() == nil && !st.loading.GetUntracked() && !st.unavailable.GetUntracked() && st.errorText.GetUntracked() == "" {
+		if w.shouldAutoFetchActuator(cx, tree, ep, isActive, st.beans.Get() != nil) {
 			w.fetchActuatorEndpoint(tree, configID, servicesDetailTabBeans)
 		}
 	})
@@ -888,12 +1078,12 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 		if !isActive() && st.beans.Get() == nil {
 			return w.actuatorNotRunningView(cx, tr, runAction, hasCfg)
 		}
-		if st.unavailable.Get() && st.beans.Get() == nil {
+		if ep.unavailable.Get() && st.beans.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabBeans)
 			}, false)
 		}
-		if st.loading.Get() && st.beans.Get() == nil {
+		if ep.loading.Get() && st.beans.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
 				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 			}}
@@ -919,7 +1109,10 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			notice(cx, "services.actuator.beans.error", st.errorText),
+			notice(cx, "services.actuator.beans.error", ep.errorText),
+			w.actuatorTrustBar(cx, tree, tr, "services.actuator.beans.trust", func() {
+				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabBeans)
+			}),
 			content,
 		},
 	}
@@ -956,25 +1149,50 @@ func healthStatusRole(status string) string {
 func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree, configID string, isActive func() bool, runAction func(), hasCfg bool) core.Node {
 	tr := locales.For(cx)
 	st := tree.services.actuatorState(w.cx, configID)
+	ep := st.healthState
 
 	cx.Effect(func() {
-		if isActive() && st.health.Get() == nil && !st.loading.GetUntracked() && !st.unavailable.GetUntracked() && st.errorText.GetUntracked() == "" {
+		if w.shouldAutoFetchActuator(cx, tree, ep, isActive, st.health.Get() != nil) {
 			w.fetchActuatorEndpoint(tree, configID, servicesDetailTabHealth)
 		}
 	})
 
-	// 5s Auto-refresh timer bound strictly to view lifetime + active state + toggle.
+	// 5s Auto-refresh timer bound strictly to view lifetime, dock visibility, active project tab,
+	// active window lifecycle, active service, and trust state.
 	cx.Effect(func() {
-		if !st.healthAutoRefresh.Get() || !isActive() {
+		auto := st.healthAutoRefresh.Get()
+		active := isActive()
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		lifecycleActive := cx.Env().Lifecycle() == core.LifecycleActive
+		trusted := tree.trusted.Get()
+		if !auto || !active || !visible || !activeProject || !lifecycleActive {
+			if !active || !visible || !activeProject || !lifecycleActive {
+				ep.cancelInFlight()
+			}
 			return
 		}
-		if tree.root == nil || tree.root.RequireTrust() != nil || tree.tools == nil {
+		if err := w.checkServiceTrust(tree, trusted); err != nil {
+			ep.cancelInFlight()
+			ep.trustBlocked = true
+			ep.errorText.Set(err.Error())
 			return
+		}
+		if ep.trustBlocked {
+			ep.trustBlocked = false
+			ep.errorText.Set("")
+		}
+		interval := tree.services.healthRefreshInterval
+		if interval <= 0 {
+			interval = 5 * time.Second
 		}
 		timerCtx, cancel := context.WithCancel(tree.tools)
-		cx.Cleanup(cancel)
+		cx.Cleanup(func() {
+			cancel()
+			ep.cancelInFlight()
+		})
 		go func() {
-			ticker := time.NewTicker(5 * time.Second)
+			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
 			for {
 				select {
@@ -1071,7 +1289,7 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 			core.Text{
 				TestID: "services.health.updated",
 				ContentFunc: func() string {
-					if ts := st.lastUpdated.Get(); ts != "" {
+					if ts := ep.lastUpdated.Get(); ts != "" {
 						return tr.ServicesActuatorLastUpdated(ts)
 					}
 					return ""
@@ -1198,12 +1416,12 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 		if !isActive() && st.health.Get() == nil {
 			return w.actuatorNotRunningView(cx, tr, runAction, hasCfg)
 		}
-		if st.unavailable.Get() && st.health.Get() == nil {
+		if ep.unavailable.Get() && st.health.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabHealth)
 			}, false)
 		}
-		if st.loading.Get() && st.health.Get() == nil {
+		if ep.loading.Get() && st.health.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
 				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 			}}
@@ -1221,7 +1439,10 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			notice(cx, "services.actuator.health.error", st.errorText),
+			notice(cx, "services.actuator.health.error", ep.errorText),
+			w.actuatorTrustBar(cx, tree, tr, "services.actuator.health.trust", func() {
+				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabHealth)
+			}),
 			content,
 		},
 	}
@@ -1243,12 +1464,13 @@ type mappingDisplayRow struct {
 func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTree, configID string, isActive func() bool, baseURL func() string, runAction func(), hasCfg bool) core.Node {
 	tr := locales.For(cx)
 	st := tree.services.actuatorState(w.cx, configID)
+	ep := st.mappingsState
 
 	cx.Effect(func() {
-		if isActive() && st.mappings.Get() == nil && !st.loading.GetUntracked() && !st.unavailable.GetUntracked() && st.errorText.GetUntracked() == "" {
+		if w.shouldAutoFetchActuator(cx, tree, ep, isActive, st.mappings.Get() != nil) {
 			w.fetchActuatorEndpoint(tree, configID, servicesDetailTabMappings)
 		}
-		if st.unavailable.Get() && st.mappings.Get() == nil && tree.endpoints != nil && !tree.endpoints.loaded {
+		if ep.unavailable.Get() && st.mappings.Get() == nil && tree.endpoints != nil && !tree.endpoints.loaded {
 			w.refreshEndpoints(tree)
 		}
 	})
@@ -1296,24 +1518,24 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		}
 
 		// Static source endpoint fallback when live Actuator mappings are unavailable.
-		if st.unavailable.Get() && tree.endpoints != nil {
-			for _, ep := range tree.endpoints.items.Get() {
-				if !strings.HasPrefix(ep.Framework, "Spring") && ep.Framework != "" {
+		if ep.unavailable.Get() && tree.endpoints != nil {
+			for _, item := range tree.endpoints.items.Get() {
+				if !strings.HasPrefix(item.Framework, "Spring") && item.Framework != "" {
 					continue
 				}
-				meth := strings.ToUpper(firstNonEmpty(ep.Method, "ANY"))
+				meth := strings.ToUpper(firstNonEmpty(item.Method, "ANY"))
 				if methodFilter != "" && methodFilter != "ALL" && meth != methodFilter {
 					continue
 				}
-				if q != "" && !strings.Contains(strings.ToLower(meth+" "+ep.Path+" "+ep.Handler+" "+ep.File), q) {
+				if q != "" && !strings.Contains(strings.ToLower(meth+" "+item.Path+" "+item.Handler+" "+item.File), q) {
 					continue
 				}
-				epCopy := ep
+				epCopy := item
 				out = append(out, mappingDisplayRow{
-					id:       "static:" + ep.ID(),
+					id:       "static:" + item.ID(),
 					method:   meth,
-					pattern:  ep.Path,
-					handler:  ep.Handler,
+					pattern:  item.Path,
+					handler:  item.Handler,
 					staticEp: &epCopy,
 				})
 			}
@@ -1328,9 +1550,9 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		}
 		// Prefer exact static endpoint match if already indexed, otherwise resolve Java/Kotlin class off-engine.
 		if tree.endpoints != nil {
-			for _, ep := range tree.endpoints.items.GetUntracked() {
-				if ep.Path == r.pattern && (strings.EqualFold(ep.Method, r.method) || r.method == "ANY") {
-					w.jumpToEndpointSource(tree, ep)
+			for _, item := range tree.endpoints.items.GetUntracked() {
+				if item.Path == r.pattern && (strings.EqualFold(item.Method, r.method) || r.method == "ANY") {
+					w.jumpToEndpointSource(tree, item)
 					return
 				}
 			}
@@ -1371,15 +1593,6 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		})
 	}
 
-	methodOptions := []ui.Option[string]{
-		{Value: "ALL", Label: tr.EndpointsAllMethods()},
-		{Value: "GET", Label: "GET"},
-		{Value: "POST", Label: "POST"},
-		{Value: "PUT", Label: "PUT"},
-		{Value: "DELETE", Label: "DELETE"},
-		{Value: "PATCH", Label: "PATCH"},
-	}
-
 	toolbar := core.View{
 		Role:  core.RoleToolbar,
 		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 8), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
@@ -1399,12 +1612,21 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 				StyleFunc:       func() core.Style { return w.textStyle(labelSize).Merge(settingsFieldStyle(cx)) },
 			},
 			ui.Select[string]{
-				TestID:      "services.mappings.method",
-				Label:       tr.EndpointsMethodFilter(),
-				Style:       core.Style{Width: core.Pt(88)},
-				Value:       st.mappingsMethod.Get,
-				OnChange:    st.mappingsMethod.Set,
-				OptionsFunc: func() []ui.Option[string] { return methodOptions },
+				TestID:    "services.mappings.method",
+				LabelFunc: tr.EndpointsMethodFilter,
+				Style:     core.Style{Width: core.Pt(88)},
+				Value:     st.mappingsMethod.Get,
+				OnChange:  st.mappingsMethod.Set,
+				OptionsFunc: func() []ui.Option[string] {
+					return []ui.Option[string]{
+						{Value: "ALL", Label: tr.EndpointsAllMethods()},
+						{Value: "GET", Label: "GET"},
+						{Value: "POST", Label: "POST"},
+						{Value: "PUT", Label: "PUT"},
+						{Value: "DELETE", Label: "DELETE"},
+						{Value: "PATCH", Label: "PATCH"},
+					}
+				},
 			},
 			ui.Checkbox{
 				TestID:    "services.mappings.show-framework",
@@ -1564,12 +1786,12 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		if !isActive() && st.mappings.Get() == nil {
 			return w.actuatorNotRunningView(cx, tr, runAction, hasCfg)
 		}
-		if st.loading.Get() && st.mappings.Get() == nil && !st.unavailable.Get() {
+		if ep.loading.Get() && st.mappings.Get() == nil && !ep.unavailable.Get() {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
 				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 			}}
 		}
-		if st.unavailable.Get() && st.mappings.Get() == nil {
+		if ep.unavailable.Get() && st.mappings.Get() == nil {
 			banner := w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabMappings)
 			}, true)
@@ -1602,7 +1824,10 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			notice(cx, "services.actuator.mappings.error", st.errorText),
+			notice(cx, "services.actuator.mappings.error", ep.errorText),
+			w.actuatorTrustBar(cx, tree, tr, "services.actuator.mappings.trust", func() {
+				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabMappings)
+			}),
 			content,
 		},
 	}
@@ -1628,9 +1853,10 @@ type envTreeModel struct {
 func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, configID string, isActive func() bool, runAction func(), hasCfg bool) core.Node {
 	tr := locales.For(cx)
 	st := tree.services.actuatorState(w.cx, configID)
+	ep := st.envState
 
 	cx.Effect(func() {
-		if isActive() && st.env.Get() == nil && !st.loading.GetUntracked() && !st.unavailable.GetUntracked() && st.errorText.GetUntracked() == "" {
+		if w.shouldAutoFetchActuator(cx, tree, ep, isActive, st.env.Get() != nil) {
 			w.fetchActuatorEndpoint(tree, configID, servicesDetailTabEnv)
 		}
 	})
@@ -1873,12 +2099,12 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 		if !isActive() && st.env.Get() == nil {
 			return w.actuatorNotRunningView(cx, tr, runAction, hasCfg)
 		}
-		if st.unavailable.Get() && st.env.Get() == nil {
+		if ep.unavailable.Get() && st.env.Get() == nil {
 			return w.actuatorUnavailableCard(cx, tr, st, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabEnv)
 			}, false)
 		}
-		if st.loading.Get() && st.env.Get() == nil {
+		if ep.loading.Get() && st.env.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
 				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 			}}
@@ -1896,7 +2122,10 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			notice(cx, "services.actuator.env.error", st.errorText),
+			notice(cx, "services.actuator.env.error", ep.errorText),
+			w.actuatorTrustBar(cx, tree, tr, "services.actuator.env.trust", func() {
+				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabEnv)
+			}),
 			content,
 		},
 	}

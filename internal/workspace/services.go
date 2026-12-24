@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -501,7 +502,7 @@ var (
 	reSpringLogExposing   = regexp.MustCompile(`(?i)Exposing\s+(\d+)\s+endpoint(?:\(s\)|s)?\s+beneath\s+base\s+path\s+['"]([^'"]*)['"]`)
 	reSpringLogProfiles   = regexp.MustCompile(`(?i)The\s+following\s+\d+\s+profiles?\s+(?:is|are)\s+active:\s*([^\r\n]+)`)
 	reSpringBannerVersion = regexp.MustCompile(`::\s*Spring\s+Boot\s*::\s*\(v?([0-9][0-9A-Za-z._-]+)\)`)
-	reSpringSafeProfile   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	reSpringSafeProfile   = regexp.MustCompile(`^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$`)
 	// Kept for package-level callers such as endpoints.go.
 	reSpringPropPort = regexp.MustCompile(`(?m)^\s*server\.port\s*[:=]\s*(\d+)`)
 	reSpringPropCtx  = regexp.MustCompile(`(?m)^\s*server\.servlet\.context-path\s*[:=]\s*([^\s#]+)`)
@@ -537,6 +538,7 @@ func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) S
 	}
 	scheme := "http"
 	mgmtScheme := ""
+	mgmtHost := "localhost"
 	mgmtPort := 0
 	mgmtBasePath := ""
 	hasExplicitMgmtPort := false
@@ -598,7 +600,7 @@ func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) S
 			}
 		}
 		for _, profile := range profiles {
-			if !reSpringSafeProfile.MatchString(profile) {
+			if !isSafeSpringProfile(profile) {
 				continue
 			}
 			for _, dir := range searchDirs {
@@ -628,6 +630,10 @@ func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) S
 			props["server.ssl.enabled"] = v
 		case "MANAGEMENT_SERVER_PORT":
 			props["management.server.port"] = v
+		case "MANAGEMENT_SERVER_ADDRESS":
+			props["management.server.address"] = v
+		case "MANAGEMENT_SERVER_SSL_ENABLED":
+			props["management.server.ssl.enabled"] = v
 		case "MANAGEMENT_SERVER_BASE_PATH":
 			props["management.server.base-path"] = v
 		case "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH":
@@ -656,11 +662,23 @@ func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) S
 		mgmtPort = p
 		hasExplicitMgmtPort = true
 	}
+	if addr := strings.TrimSpace(props["management.server.address"]); addr != "" {
+		if host, ok := safeLoopbackHost(addr); ok {
+			mgmtHost = host
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(props["management.server.ssl.enabled"]), "true") {
+		mgmtScheme = "https"
+	} else if strings.EqualFold(strings.TrimSpace(props["management.server.ssl.enabled"]), "false") {
+		mgmtScheme = "http"
+	}
 	if mp := strings.TrimSpace(props["management.server.base-path"]); mp != "" {
 		mgmtBasePath = mp
 	}
 	if abp, ok := props["management.endpoints.web.base-path"]; ok {
-		info.ActuatorBasePath = normalizeURLPath(abp)
+		if sanitized, valid := sanitizeActuatorBasePath(abp); valid {
+			info.ActuatorBasePath = sanitized
+		}
 	}
 	if inc := strings.TrimSpace(props["management.endpoints.web.exposure.include"]); inc != "" {
 		info.ExposedEndpoints = parseSpringCommaList(inc)
@@ -675,7 +693,9 @@ func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) S
 		expMatches := reSpringLogExposing.FindAllStringSubmatch(opts.ConsoleOutput, -1)
 		if len(expMatches) > 0 {
 			lastExp := expMatches[len(expMatches)-1]
-			info.ActuatorBasePath = normalizeURLPath(lastExp[2])
+			if sanitized, valid := sanitizeActuatorBasePath(lastExp[2]); valid {
+				info.ActuatorBasePath = sanitized
+			}
 		}
 		portMatches := reSpringLogPort.FindAllStringSubmatch(opts.ConsoleOutput, -1)
 		if len(portMatches) > 0 {
@@ -733,8 +753,59 @@ func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) S
 	if effectiveMgmtPath != "" && !strings.HasPrefix(effectiveMgmtPath, "/") {
 		effectiveMgmtPath = "/" + effectiveMgmtPath
 	}
-	info.ManagementBaseURL = fmt.Sprintf("%s://%s:%d%s", mgmtScheme, info.Host, effectiveMgmtPort, strings.TrimRight(effectiveMgmtPath, "/"))
+	info.ManagementBaseURL = fmt.Sprintf("%s://%s:%d%s", mgmtScheme, mgmtHost, effectiveMgmtPort, strings.TrimRight(effectiveMgmtPath, "/"))
 	return info
+}
+
+func isSafeSpringProfile(profile string) bool {
+	if profile == "" || profile == "." || strings.Contains(profile, "..") {
+		return false
+	}
+	return reSpringSafeProfile.MatchString(profile)
+}
+
+func safeLoopbackHost(addr string) (string, bool) {
+	host := strings.Trim(strings.TrimSpace(addr), "[]")
+	if strings.EqualFold(host, "localhost") {
+		return "localhost", true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return "", false
+	}
+	if ip.To4() == nil {
+		return "[" + ip.String() + "]", true
+	}
+	return ip.String(), true
+}
+
+// sanitizeActuatorBasePath validates and normalizes a Spring Boot management web base path.
+// It rejects query/fragment/userinfo/whitespace/control characters and ".." segments,
+// while preserving explicit root "/" exposure as distinct from unset default "/actuator".
+func sanitizeActuatorBasePath(raw string) (string, bool) {
+	if raw == "" || raw == "/" {
+		return "/", true
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '\r' || r == '\n' ||
+			r == '?' || r == '#' || r == '@' || r == '\\' {
+			return "", false
+		}
+	}
+	s := raw
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	trimmed := strings.TrimRight(s, "/")
+	if trimmed == "" {
+		return "/", true
+	}
+	return trimmed, true
 }
 
 func parseValidPort(raw string) (int, bool) {
@@ -743,17 +814,6 @@ func parseValidPort(raw string) (int, bool) {
 		return 0, false
 	}
 	return p, true
-}
-
-func normalizeURLPath(raw string) string {
-	s := strings.TrimSpace(strings.Trim(raw, `"'`))
-	if s == "" || s == "/" {
-		return ""
-	}
-	if !strings.HasPrefix(s, "/") {
-		s = "/" + s
-	}
-	return strings.TrimRight(s, "/")
 }
 
 func parseSpringCommaList(raw string) []string {
@@ -858,32 +918,49 @@ func isPathWithinRoot(root, target string) bool {
 }
 
 func readBoundedSpringFile(projectRoot, path string) ([]byte, bool) {
-	info, err := os.Lstat(path)
-	if err != nil || info.IsDir() {
+	if strings.TrimSpace(projectRoot) == "" {
 		return nil, false
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		if projectRoot == "" {
-			return nil, false
-		}
-		realRoot, err1 := filepath.EvalSymlinks(projectRoot)
-		realTarget, err2 := filepath.EvalSymlinks(path)
-		if err1 != nil || err2 != nil || !isPathWithinRoot(realRoot, realTarget) {
-			return nil, false
-		}
-		info, err = os.Stat(realTarget)
-		if err != nil || info.IsDir() {
-			return nil, false
-		}
-	}
-	if info.Size() > springConfigMaxBytes {
+	cleanRoot := filepath.Clean(projectRoot)
+	rel, err := filepath.Rel(cleanRoot, filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return nil, false
 	}
-	f, err := os.Open(path)
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return nil, false
+	}
+	defer root.Close()
+
+	// Check every path prefix via root.Lstat to reject symlinks at any directory or leaf level
+	// while os.Root itself blocks any symlink escaping projectRoot without TOCTOU.
+	relSlash := filepath.ToSlash(rel)
+	parts := strings.Split(relSlash, "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return nil, false
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		st, lErr := root.Lstat(cur)
+		if lErr != nil || st.Mode()&os.ModeSymlink != 0 {
+			return nil, false
+		}
+	}
+
+	f, err := root.Open(relSlash)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() > springConfigMaxBytes {
+		return nil, false
+	}
 	data, err := io.ReadAll(io.LimitReader(f, springConfigMaxBytes+1))
 	if err != nil || len(data) > springConfigMaxBytes {
 		return nil, false

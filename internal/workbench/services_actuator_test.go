@@ -5,10 +5,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -339,12 +345,14 @@ func TestServicesActuatorAndPerformanceRestrictedModeBlocked(t *testing.T) {
 	})
 	app.WaitFor("id:services-console >> text:Tomcat started on port "+port, uiWait)
 
-	// Switch workspace into Restricted Mode (untrusted + nil tools context).
+	// Switch workspace into Restricted Mode (reactive tree.trusted = false + root restricted + nil tools).
 	app.Post(func() {
 		tree := w.project.Get()
+		tree.trusted.Set(false)
 		tree.root.SetRestricted(true)
 		tree.tools = nil
 	})
+	app.WaitFor("id:project-trust.banner", uiWait)
 
 	// Open Health tab -> must show trust error and make ZERO HTTP hits.
 	app.Press("id:services.detail.tab.health")
@@ -395,7 +403,7 @@ func TestServicesPerformanceDrawerCanvasAndZeroLeakStop(t *testing.T) {
 	cfg := goRunConfig{ID: "sb-perf", Name: "PerfBoot", TypeID: "spring-boot"}
 	app.Post(func() {
 		tree := w.project.Get()
-		tree.services.metricsPollInterval = 50 * time.Millisecond
+		tree.services.metricsPollInterval = 100 * time.Millisecond
 		w.recordRunConfiguration(tree, cfg)
 		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
 			emit(workspace.GoEvent{
@@ -437,10 +445,444 @@ func TestServicesPerformanceDrawerCanvasAndZeroLeakStop(t *testing.T) {
 	// Collapse drawer -> sampling goroutine must cancel immediately (zero background leak).
 	app.Press("id:services.perf.close")
 	app.WaitFor("id:services.perf.toggle", uiWait)
-	time.Sleep(80 * time.Millisecond)
+	time.Sleep(120 * time.Millisecond)
 	afterCollapse := hits.Load()
-	time.Sleep(180 * time.Millisecond)
+	time.Sleep(260 * time.Millisecond)
 	if hits.Load() != afterCollapse {
 		t.Fatalf("Performance sampler kept polling after collapse: before=%d after=%d", afterCollapse, hits.Load())
+	}
+
+	// P0-1: Re-expand, hide Services dock -> polling must stop immediately; re-show -> polling resumes.
+	app.Press("id:services.perf.toggle")
+	app.WaitFor("id:services.perf.drawer", uiWait)
+	app.WaitUntil(uiWait, func() bool { return hits.Load() > afterCollapse })
+	app.Post(func() {
+		w.hideDock(w.project.Get(), servicesPaneID)
+	})
+	app.WaitUntil(uiWait, func() bool { return !w.project.Get().docks.visible(servicesPaneID) })
+	time.Sleep(120 * time.Millisecond)
+	afterHide := hits.Load()
+	time.Sleep(260 * time.Millisecond)
+	if hits.Load() != afterHide {
+		t.Fatalf("Performance sampler kept polling while Services dock was hidden: before=%d after=%d", afterHide, hits.Load())
+	}
+
+	// Re-show dock -> polling resumes, then switch active project tab -> polling stops immediately.
+	app.Post(func() {
+		w.project.Get().docks.show(servicesPaneID)
+	})
+	app.WaitUntil(uiWait, func() bool { return hits.Load() > afterHide })
+	otherRoot := t.TempDir()
+	var origTab *projectTab
+	app.Post(func() {
+		if tabs := w.projectTabs.Get(); len(tabs) > 0 {
+			origTab = tabs[0]
+		}
+		trustProjectPath(t, w, otherRoot)
+		w.openProjectInTab(otherRoot)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return len(w.projectTabs.Get()) >= 2 && w.project.Get() != nil && origTab != nil && w.project.Get() != origTab.tree
+	})
+	time.Sleep(120 * time.Millisecond)
+	afterSwitch := hits.Load()
+	time.Sleep(260 * time.Millisecond)
+	if hits.Load() != afterSwitch {
+		t.Fatalf("Performance sampler kept polling while another project tab was active: before=%d after=%d", afterSwitch, hits.Load())
+	}
+	app.Post(func() {
+		w.switchProjectTab(origTab)
+	})
+	app.WaitUntil(uiWait, func() bool { return hits.Load() > afterSwitch })
+
+	// Window moves to LifecycleBackground -> polling stops immediately; returns to Active -> resumes.
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleBackground
+	})
+	app.Settle()
+	time.Sleep(120 * time.Millisecond)
+	afterBG := hits.Load()
+	time.Sleep(260 * time.Millisecond)
+	if hits.Load() != afterBG {
+		t.Fatalf("Performance sampler kept polling while window was inactive: before=%d after=%d", afterBG, hits.Load())
+	}
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleActive
+	})
+	app.WaitUntil(uiWait, func() bool { return hits.Load() > afterBG })
+
+	// Revoke project trust -> polling stops immediately; restore trust -> resumes cleanly.
+	var prevTools context.Context
+	app.Post(func() {
+		tree := w.project.Get()
+		prevTools = tree.tools
+		tree.root.SetRestricted(true)
+		tree.tools = nil
+		tree.trusted.Set(false)
+	})
+	app.Settle()
+	time.Sleep(120 * time.Millisecond)
+	afterUntrust := hits.Load()
+	time.Sleep(260 * time.Millisecond)
+	if hits.Load() != afterUntrust {
+		t.Fatalf("Performance sampler kept polling after trust revocation: before=%d after=%d", afterUntrust, hits.Load())
+	}
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.root.SetRestricted(false)
+		tree.tools = prevTools
+		tree.trusted.Set(true)
+	})
+	app.WaitUntil(uiWait, func() bool { return hits.Load() > afterUntrust })
+}
+
+func TestServicesActuatorHealthAutoRefreshLifecycleAndTrust(t *testing.T) {
+	root := t.TempDir()
+	var healthHits atomic.Int64
+	var blockNext atomic.Bool
+	inFlightStarted := make(chan struct{}, 4)
+	inFlightCancelled := make(chan struct{}, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/actuator/health" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if blockNext.CompareAndSwap(true, false) {
+			select {
+			case inFlightStarted <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			select {
+			case inFlightCancelled <- struct{}{}:
+			default:
+			}
+			return
+		}
+		healthHits.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.spring-boot.actuator.v3+json")
+		_, _ = w.Write([]byte(`{"status":"UP","components":{"ping":{"status":"UP"}}}`))
+	}))
+	defer srv.Close()
+	parsedURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := parsedURL.Port()
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	release := make(chan struct{})
+	defer close(release)
+
+	cfg := goRunConfig{ID: "sb-health-life", Name: "HealthLifeBoot", TypeID: "spring-boot"}
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.healthRefreshInterval = 150 * time.Millisecond
+		w.recordRunConfiguration(tree, cfg)
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{
+				Action: "output",
+				Stream: workspace.GoStdout,
+				Output: "Tomcat started on port " + port + " (http) with context path ''\n",
+			})
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return nil, nil
+			}
+		}, nil)
+	})
+	app.WaitFor("id:services-console >> text:Tomcat started on port "+port, uiWait)
+
+	// Open Health tab and enable Auto-refresh (5s in prod, 150ms in test).
+	app.Press("id:services.detail.tab.health")
+	app.WaitFor("id:services.health.status >> text:UP", uiWait)
+	app.Press("id:services.health.auto-refresh")
+	initialHits := healthHits.Load()
+	app.WaitUntil(uiWait, func() bool { return healthHits.Load() >= initialHits+2 })
+
+	// 1. Trigger an in-flight health request and hide Services dock -> must cancel in-flight request & stop timer.
+	blockNext.Store(true)
+	app.WaitUntil(uiWait, func() bool {
+		select {
+		case <-inFlightStarted:
+			return true
+		default:
+			return false
+		}
+	})
+	app.Post(func() {
+		w.hideDock(w.project.Get(), servicesPaneID)
+	})
+	app.WaitUntil(uiWait, func() bool { return !w.project.Get().docks.visible(servicesPaneID) })
+	select {
+	case <-inFlightCancelled:
+	case <-time.After(uiWait):
+		t.Fatal("hiding Services dock did not cancel in-flight health request")
+	}
+	time.Sleep(120 * time.Millisecond)
+	afterHide := healthHits.Load()
+	time.Sleep(350 * time.Millisecond)
+	if healthHits.Load() != afterHide {
+		t.Fatalf("Health auto-refresh kept polling while dock hidden: before=%d after=%d", afterHide, healthHits.Load())
+	}
+
+	// 2. Re-show dock -> resumes; switch project tab -> stops; restore -> resumes.
+	app.Post(func() {
+		w.project.Get().docks.show(servicesPaneID)
+	})
+	app.WaitUntil(uiWait, func() bool { return healthHits.Load() > afterHide })
+	otherRoot := t.TempDir()
+	var origTab *projectTab
+	app.Post(func() {
+		if tabs := w.projectTabs.Get(); len(tabs) > 0 {
+			origTab = tabs[0]
+		}
+		trustProjectPath(t, w, otherRoot)
+		w.openProjectInTab(otherRoot)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return len(w.projectTabs.Get()) >= 2 && w.project.Get() != nil && origTab != nil && w.project.Get() != origTab.tree
+	})
+	time.Sleep(120 * time.Millisecond)
+	afterSwitch := healthHits.Load()
+	time.Sleep(350 * time.Millisecond)
+	if healthHits.Load() != afterSwitch {
+		t.Fatalf("Health auto-refresh kept polling while another project tab was active: before=%d after=%d", afterSwitch, healthHits.Load())
+	}
+	app.Post(func() {
+		w.switchProjectTab(origTab)
+	})
+	app.WaitUntil(uiWait, func() bool { return healthHits.Load() > afterSwitch })
+
+	// 3. Window inactive -> stops; active -> resumes.
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleBackground
+	})
+	app.Settle()
+	time.Sleep(120 * time.Millisecond)
+	afterBG := healthHits.Load()
+	time.Sleep(350 * time.Millisecond)
+	if healthHits.Load() != afterBG {
+		t.Fatalf("Health auto-refresh kept polling while window inactive: before=%d after=%d", afterBG, healthHits.Load())
+	}
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleActive
+	})
+	app.WaitUntil(uiWait, func() bool { return healthHits.Load() > afterBG })
+
+	// 4. Revoke trust -> stops immediately; restore trust -> resumes cleanly.
+	var prevTools context.Context
+	app.Post(func() {
+		tree := w.project.Get()
+		prevTools = tree.tools
+		tree.root.SetRestricted(true)
+		tree.tools = nil
+		tree.trusted.Set(false)
+	})
+	app.Settle()
+	time.Sleep(120 * time.Millisecond)
+	afterUntrust := healthHits.Load()
+	time.Sleep(350 * time.Millisecond)
+	if healthHits.Load() != afterUntrust {
+		t.Fatalf("Health auto-refresh kept polling after trust revocation: before=%d after=%d", afterUntrust, healthHits.Load())
+	}
+
+	// P1-1: promptServiceTrust must route remote projects to trustPromptForRemote (allowFolder=false).
+	var remoteAllowFolder bool
+	app.Post(func() {
+		remoteTree := &projectTree{canonical: "remote://dev/app", remote: &remoteProjectSession{}}
+		w.promptServiceTrust(remoteTree, nil)
+		if w.trustPrompt != nil {
+			remoteAllowFolder = w.trustPrompt.allowFolder
+		}
+		w.openDialog.Set("")
+		w.trustPrompt = nil
+	})
+	app.Settle()
+	if remoteAllowFolder {
+		t.Fatal("promptServiceTrust must route remote projects to trustPromptForRemote (allowFolder=false)")
+	}
+
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.root.SetRestricted(false)
+		tree.tools = prevTools
+		tree.trusted.Set(true)
+	})
+	app.WaitUntil(uiWait, func() bool { return healthHits.Load() > afterUntrust })
+
+	// P1-5: Rerun via launchExecutionNow -> attachRunSession must increment all 4 reqIDs, clear stale loading flags, and clear perf samples.
+	var rerunOK bool
+	app.Post(func() {
+		tree := w.project.Get()
+		svc := tree.services
+		st := svc.actuatorState(w.cx, cfg.ID)
+		perf := svc.performanceState(w.cx, cfg.ID)
+		st.beansState.loading.Set(true)
+		st.healthState.loading.Set(true)
+		st.mappingsState.loading.Set(true)
+		st.envState.loading.Set(true)
+		b0, h0, m0, e0 := st.beansState.reqID, st.healthState.reqID, st.mappingsState.reqID, st.envState.reqID
+		perf.buf.Push(workspace.ProcessMetricSample{CPUPercent: 12})
+		perf.samples.Set(perf.buf.Snapshot())
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, nil)
+		rerunOK = st.beansState.reqID > b0 &&
+			st.healthState.reqID > h0 &&
+			st.mappingsState.reqID > m0 &&
+			st.envState.reqID > e0 &&
+			!st.beansState.loading.GetUntracked() &&
+			!st.healthState.loading.GetUntracked() &&
+			!st.mappingsState.loading.GetUntracked() &&
+			!st.envState.loading.GetUntracked() &&
+			len(perf.buf.Snapshot()) == 0 &&
+			len(perf.samples.GetUntracked()) == 0
+	})
+	app.Settle()
+	if !rerunOK {
+		t.Fatal("attachRunSession rerun did not increment all 4 reqIDs, clear loading flags, and reset perf buffer")
+	}
+}
+
+func TestServicesActuatorPerTabIsolationAndDynamicPortRefresh(t *testing.T) {
+	root := t.TempDir()
+	// P0-2: Beans returns 404 while Health returns 200 UP, and Env waits on a gate to exercise mid-request tab switching.
+	envStarted := make(chan struct{}, 2)
+	envRelease := make(chan struct{})
+	var releaseEnvOnce sync.Once
+	releaseEnv := func() { releaseEnvOnce.Do(func() { close(envRelease) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.spring-boot.actuator.v3+json")
+		switch r.URL.Path {
+		case "/actuator/health":
+			_, _ = w.Write([]byte(`{"status":"UP","components":{"ping":{"status":"UP"}}}`))
+		case "/actuator/env":
+			select {
+			case envStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-envRelease:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte(`{"activeProfiles":["dev"],"propertySources":[{"name":"app","properties":{"app.mode":{"value":"ready"}}}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	defer releaseEnv()
+	parsedURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := parsedURL.Port()
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	release := make(chan struct{})
+	defer close(release)
+
+	cfg := goRunConfig{ID: "sb-iso", Name: "IsoBootApp", TypeID: "spring-boot"}
+	app.Post(func() {
+		tree := w.project.Get()
+		w.recordRunConfiguration(tree, cfg)
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			// Initially start WITHOUT logging the bound port (simulates server.port=0 before bind).
+			emit(workspace.GoEvent{
+				Action: "output",
+				Stream: workspace.GoStdout,
+				Output: "Starting IsoBootApp...\n",
+			})
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return nil, nil
+			}
+		}, nil)
+	})
+	app.WaitFor("id:services-console >> text:Starting IsoBootApp", uiWait)
+
+	// Open Health tab before port is known (will fail/unavailable), then emit real bound port ->
+	// P1-5: springRevision bump must automatically re-fetch Health and display UP!
+	app.Press("id:services.detail.tab.health")
+	app.WaitFor("id:services.actuator.health.panel", uiWait)
+
+	app.Post(func() {
+		w.project.Get().services.recordSpringBootOutput("sb-iso", "Tomcat started on port "+port+" (http) with context path ''\n", true)
+	})
+	app.WaitFor("id:services.health.status >> text:UP", uiWait)
+
+	// P0-2: Switch to Beans (returns 404 -> unavailable), then switch back to Health ->
+	// Health MUST remain UP and unaffected by Beans' 404!
+	app.Press("id:services.detail.tab.beans")
+	app.WaitFor("id:services.actuator.unavailable", uiWait)
+	app.Press("id:services.detail.tab.health")
+	app.WaitFor("id:services.health.status >> text:UP", uiWait)
+
+	// P0-2: Switch to Env (blocks mid-request), switch away to Health (still UP), unblock Env,
+	// and switch back to Env -> Env must render its data (never left blank).
+	app.Press("id:services.detail.tab.env")
+	select {
+	case <-envStarted:
+	case <-time.After(uiWait):
+		t.Fatal("timed out waiting for in-flight /actuator/env request")
+	}
+	app.Press("id:services.detail.tab.health")
+	app.WaitFor("id:services.health.status >> text:UP", uiWait)
+	releaseEnv()
+	app.Press("id:services.detail.tab.env")
+	app.WaitFor("id:services.env.tree >> text:app.mode", uiWait)
+}
+
+func TestResolveJavaClassSourceFileSecurityBoundaries(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/java/com/example/SafeApp.java", "package com.example;\npublic class SafeApp {\n    public void run() {}\n}\n")
+
+	// Valid lookup succeeds.
+	rel, line := resolveJavaClassSourceFile(context.Background(), root, "", "com.example.SafeApp", "run")
+	if rel != "src/main/java/com/example/SafeApp.java" || line != 2 {
+		t.Fatalf("valid lookup = (%q, %d), want (src/main/java/com/example/SafeApp.java, 2)", rel, line)
+	}
+
+	// Malicious FQCNs must be rejected immediately.
+	for _, bad := range []string{"../../etc/passwd", "com/example/SafeApp", `com\example\SafeApp`, "com..example.SafeApp", "com.example.SafeApp\x00"} {
+		if r, _ := resolveJavaClassSourceFile(context.Background(), root, "", bad, ""); r != "" {
+			t.Fatalf("malicious fqcn %q must be rejected, got %q", bad, r)
+		}
+	}
+
+	// Escaping moduleDir (absolute or relative "..") must be ignored safely (does not escape root).
+	outside := t.TempDir()
+	writeSearchFixture(t, outside, "src/main/java/com/evil/Secret.java", "package com.evil;\npublic class Secret {}\n")
+	if r, _ := resolveJavaClassSourceFile(context.Background(), root, outside, "com.evil.Secret", ""); r != "" {
+		t.Fatalf("escaping absolute moduleDir must be rejected, got %q", r)
+	}
+	if r, _ := resolveJavaClassSourceFile(context.Background(), root, "../"+filepath.Base(outside), "com.evil.Secret", ""); r != "" {
+		t.Fatalf("escaping relative moduleDir must be rejected, got %q", r)
+	}
+
+	// Parent directory symlink escaping project root must be blocked by os.OpenRoot.
+	if runtime.GOOS != "windows" {
+		symRoot := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(symRoot, "src", "main"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "src", "main", "java"), filepath.Join(symRoot, "src", "main", "java")); err != nil {
+			t.Fatal(err)
+		}
+		if r, _ := resolveJavaClassSourceFile(context.Background(), symRoot, "", "com.evil.Secret", ""); r != "" {
+			t.Fatalf("parent directory symlink escape must be rejected, got %q", r)
+		}
 	}
 }

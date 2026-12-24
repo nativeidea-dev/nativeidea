@@ -482,3 +482,175 @@ func TestActuatorClientSecuritySSRFRedirectAndSizeCap(t *testing.T) {
 		t.Fatalf("expected ErrActuatorEndpointNotExposed, got %v", err)
 	}
 }
+
+func TestActuatorReviewRegressionsClientReuseRootBasePathMaskingAndSymlinks(t *testing.T) {
+	ctx := context.Background()
+
+	// P0-3: ActuatorClient reuses one hardened http.Client + bounded Transport across requests.
+	cReuse := NewActuatorClient("http://127.0.0.1:8080", "/actuator", nil)
+	hc1 := cReuse.httpClient()
+	hc2 := cReuse.httpClient()
+	if hc1 != hc2 {
+		t.Fatal("ActuatorClient must reuse the same *http.Client across calls")
+	}
+	tr, ok := hc1.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", hc1.Transport)
+	}
+	if tr.IdleConnTimeout <= 0 || tr.MaxIdleConns == 0 || tr.MaxIdleConnsPerHost == 0 {
+		t.Fatalf("expected bounded Transport pool/idle timeout, got idle=%v max=%d perHost=%d", tr.IdleConnTimeout, tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
+	}
+
+	// P1-3: Explicit root base-path "/" must hit /health directly (NOT /actuator/health),
+	// and malformed base paths with ?, #, @, .., or whitespace must be rejected.
+	var hitPaths []string
+	rootSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitPaths = append(hitPaths, r.URL.Path)
+		if r.URL.Path == "/health" {
+			_, _ = w.Write([]byte(`{"status":"UP"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer rootSrv.Close()
+
+	cfgRoot := t.TempDir()
+	writeTestFile(t, cfgRoot, "src/main/resources/application.yml", `server:
+  port: 8080
+management:
+  server:
+    address: 127.0.0.1
+    ssl:
+      enabled: true
+  endpoints:
+    web:
+      base-path: /
+`)
+	rootInfo := ResolveSpringBootService(cfgRoot, "root-act", "RootAct", nil, nil, "", false)
+	if rootInfo.ActuatorBasePath != "/" {
+		t.Fatalf("ActuatorBasePath = %q, want \"/\"", rootInfo.ActuatorBasePath)
+	}
+	if !strings.HasPrefix(rootInfo.ManagementBaseURL, "https://127.0.0.1:") {
+		t.Fatalf("expected https://127.0.0.1 management URL (P2-2), got %q", rootInfo.ManagementBaseURL)
+	}
+	// Non-loopback management.server.address must be ignored in favor of localhost.
+	nonLoopRoot := t.TempDir()
+	writeTestFile(t, nonLoopRoot, "src/main/resources/application.properties", "management.server.address=10.20.30.40\nmanagement.server.port=9091\n")
+	nonLoopInfo := ResolveSpringBootService(nonLoopRoot, "nl", "NonLoop", nil, nil, "", false)
+	if !strings.HasPrefix(nonLoopInfo.ManagementBaseURL, "http://localhost:9091") {
+		t.Fatalf("non-loopback management.server.address must fall back to localhost, got %q", nonLoopInfo.ManagementBaseURL)
+	}
+	cRoot := NewActuatorClient(rootSrv.URL, rootInfo.ActuatorBasePath, nil)
+	defer cRoot.CloseIdleConnections()
+	h, err := cRoot.FetchActuatorHealth(ctx)
+	if err != nil || h.Status != "UP" {
+		t.Fatalf("root-mounted /health failed: %+v, %v (hits=%v)", h, err, hitPaths)
+	}
+	if !slices.Equal(hitPaths, []string{"/health"}) {
+		t.Fatalf("expected single hit to /health, got %v", hitPaths)
+	}
+	for _, badBase := range []string{"/act?x=1", "/act#frag", "/act@evil", "/../etc", "/act path", "/act\n"} {
+		cBad := NewActuatorClient(rootSrv.URL, badBase, nil)
+		if _, err := cBad.FetchActuatorHealth(ctx); !errors.Is(err, ErrActuatorNonLoopback) {
+			t.Fatalf("expected invalid basePath %q to be rejected with ErrActuatorNonLoopback, got %v", badBase, err)
+		}
+	}
+
+	// P1-4: Extended sensitive key regex + value-level URL/JDBC/query credential redaction.
+	envJSON := []byte(`{
+		"activeProfiles": ["prod"],
+		"propertySources": [{
+			"name": "config",
+			"properties": {
+				"spring.datasource.url": {"value": "jdbc:postgresql://admin:dbSecret99@db.internal:5432/shop?password=qpass&ssl=true"},
+				"spring.data.redis.url": {"value": "redis://:redisPass42@127.0.0.1:6379"},
+				"app.jdbc.extra": {"value": "jdbc:sqlserver://host;password=semiSecret;encrypt=true"},
+				"app.webhook.url": {"value": "https://hooks.internal/notify?token=tok_abc123&env=prod"},
+				"app.session.cookie": {"value": "sid=xyz"},
+				"app.auth.bearer": {"value": "eyJhbGciOi"},
+				"app.signing.alg": {"value": "hmac-secret"},
+				"app.db.dsn": {"value": "postgres://u:p@h/db"},
+				"app.db.passwd": {"value": "pw1"},
+				"app.db.pwd": {"value": "pw2"},
+				"app.azure.connection_string": {"value": "AccountKey=secret"},
+				"app.azure.connection-string": {"value": "AccountKey=secret2"},
+				"app.azure.connectionString": {"value": "AccountKey=secret3"},
+				"app.public.url": {"value": "https://docs.example.com/guide"}
+			}
+		}]
+	}`)
+	envSnap, err := ParseActuatorEnv(envJSON)
+	if err != nil {
+		t.Fatalf("ParseActuatorEnv: %v", err)
+	}
+	gotProps := make(map[string]ActuatorEnvProperty)
+	for _, p := range envSnap.PropertySources[0].Properties {
+		gotProps[p.Key] = p
+	}
+	for _, leaked := range []string{"dbSecret99", "qpass", "redisPass42", "semiSecret", "tok_abc123", "sid=xyz", "eyJhbGciOi", "hmac-secret", "pw1", "pw2", "AccountKey=secret"} {
+		for _, p := range gotProps {
+			if strings.Contains(p.Value, leaked) {
+				t.Fatalf("secret %q leaked in property %q: %q", leaked, p.Key, p.Value)
+			}
+		}
+	}
+	if !strings.Contains(gotProps["spring.datasource.url"].Value, "admin:******@db.internal") ||
+		!strings.Contains(gotProps["spring.datasource.url"].Value, "password=******") {
+		t.Fatalf("unexpected redacted datasource url: %+v", gotProps["spring.datasource.url"])
+	}
+	if !strings.Contains(gotProps["spring.data.redis.url"].Value, "redis://:******@127.0.0.1:6379") || !gotProps["spring.data.redis.url"].Masked {
+		t.Fatalf("unexpected redacted redis url: %+v", gotProps["spring.data.redis.url"])
+	}
+	if gotProps["app.public.url"].Value != "https://docs.example.com/guide" || gotProps["app.public.url"].Masked {
+		t.Fatalf("public URL should not be masked: %+v", gotProps["app.public.url"])
+	}
+
+	// P2-2: Deeply nested health components are capped cleanly at maxHealthComponentDepth.
+	deep := `{"status":"UP"}`
+	for i := 0; i < 24; i++ {
+		deep = `{"status":"UP","components":{"nested":` + deep + `}}`
+	}
+	deepSnap, err := ParseActuatorHealth([]byte(deep))
+	if err != nil || deepSnap.Status != "UP" {
+		t.Fatalf("deep health parse failed: %+v, %v", deepSnap, err)
+	}
+	depth := 0
+	cur := deepSnap.Components
+	for len(cur) > 0 {
+		depth++
+		cur = cur[0].Components
+	}
+	if depth > maxHealthComponentDepth {
+		t.Fatalf("health component depth %d exceeded cap %d", depth, maxHealthComponentDepth)
+	}
+
+	// P2-5: Unsafe profile names containing ".." are rejected by both regex and helper.
+	for _, badProfile := range []string{"..", "foo..bar", ".", ".hidden", "trail."} {
+		if reSpringSafeProfile.MatchString(badProfile) || isSafeSpringProfile(badProfile) {
+			t.Fatalf("unsafe profile %q must be rejected", badProfile)
+		}
+	}
+	if !reSpringSafeProfile.MatchString("prod-v1.2") || !isSafeSpringProfile("prod-v1.2") {
+		t.Fatal("valid profile name prod-v1.2 should be accepted")
+	}
+
+	// P1-2: Parent directory symlink escaping projectRoot must be rejected by os.OpenRoot.
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "application.yml"), []byte("server:\n  port: 7777\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		projRoot := t.TempDir()
+		mainDir := filepath.Join(projRoot, "src", "main")
+		if err := os.MkdirAll(mainDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(mainDir, "resources")); err != nil {
+			t.Fatal(err)
+		}
+		gotEsc := ResolveSpringBootService(projRoot, "esc", "EscApp", nil, nil, "", false)
+		if gotEsc.Port != 8080 {
+			t.Fatalf("parent-directory symlink escape must be blocked (port 8080), got %d", gotEsc.Port)
+		}
+	}
+}

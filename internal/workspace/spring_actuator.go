@@ -6,18 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	defaultActuatorTimeout  = 2 * time.Second
 	defaultActuatorMaxBytes = 4 << 20 // 4 MiB hard cap
+	maxHealthComponentDepth = 16
 )
 
 var (
@@ -31,7 +35,11 @@ var (
 	ErrActuatorResponseTooLarge = errors.New("actuator response exceeds maximum allowed size")
 )
 
-var reSensitiveEnvKey = regexp.MustCompile(`(?i)(password|secret|token|key|credential|auth|apikey|private|passphrase|jdbc.*pass)`)
+var (
+	reSensitiveEnvKey       = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|key|credential|auth|apikey|private|passphrase|cookie|dsn|connection[-_]?string|bearer|signing|jdbc.*pass)`)
+	reURLUserInfo           = regexp.MustCompile(`(://)([^/\s@:]*):([^/\s@]*)@|(://)([^/\s@:]+)@`)
+	reSensitiveParamInValue = regexp.MustCompile(`(?i)([?&;](?:password|passwd|pwd|secret|token|apikey|api_key|access_token|auth|credential|key|private_key)=)([^&;\s]+)`)
+)
 
 // IsSensitiveEnvKey reports whether an environment property name should be masked in UI display.
 func IsSensitiveEnvKey(key string) bool {
@@ -39,6 +47,7 @@ func IsSensitiveEnvKey(key string) bool {
 }
 
 // MaskActuatorEnvValue applies defense-in-depth client-side masking for sensitive keys
+// AND value-level credential redaction (URLs with userinfo or sensitive query/JDBC params),
 // while preserving Spring Boot's own ****** masks.
 func MaskActuatorEnvValue(key string, raw any) (display string, masked bool) {
 	str := formatActuatorScalar(raw)
@@ -48,7 +57,48 @@ func MaskActuatorEnvValue(key string, raw any) (display string, masked bool) {
 	if IsSensitiveEnvKey(key) && str != "" {
 		return "******", true
 	}
+	redacted, changed := redactSensitiveEnvValue(str)
+	if changed {
+		return redacted, true
+	}
 	return str, false
+}
+
+func redactSensitiveEnvValue(val string) (string, bool) {
+	if val == "" {
+		return val, false
+	}
+	out := val
+	changed := false
+	if strings.Contains(out, "://") && strings.Contains(out, "@") {
+		replaced := reURLUserInfo.ReplaceAllStringFunc(out, func(m string) string {
+			sub := reURLUserInfo.FindStringSubmatch(m)
+			if len(sub) < 6 {
+				return m
+			}
+			// Branch 1: "://<user>:<pass>@" (including empty user like "redis://:pass@host").
+			if sub[1] != "" {
+				return sub[1] + sub[2] + ":******@"
+			}
+			// Branch 2: "://<token>@" without colon.
+			if sub[4] != "" {
+				return sub[4] + "******@"
+			}
+			return m
+		})
+		if replaced != out {
+			out = replaced
+			changed = true
+		}
+	}
+	if reSensitiveParamInValue.MatchString(out) {
+		replaced := reSensitiveParamInValue.ReplaceAllString(out, "${1}******")
+		if replaced != out {
+			out = replaced
+			changed = true
+		}
+	}
+	return out, changed
 }
 
 // ActuatorClient communicates with a local loopback Spring Boot Actuator server.
@@ -58,16 +108,41 @@ type ActuatorClient struct {
 	HTTPClient       *http.Client
 	Timeout          time.Duration
 	MaxResponseBytes int64
+
+	clientOnce   sync.Once
+	cachedClient atomic.Pointer[http.Client]
 }
 
 // NewActuatorClient constructs a loopback-only Actuator client from a base URL and optional base path.
+// An empty basePath defaults to "/actuator"; an explicit "/" is preserved as root-mounted Actuator.
 func NewActuatorClient(baseURL, basePath string, httpClient *http.Client) *ActuatorClient {
+	bp := basePath
+	if bp == "" {
+		bp = "/actuator"
+	}
 	return &ActuatorClient{
 		BaseURL:          strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		ActuatorBasePath: normalizeURLPath(firstNonEmptyString(basePath, "/actuator")),
+		ActuatorBasePath: bp,
 		HTTPClient:       httpClient,
 		Timeout:          defaultActuatorTimeout,
 		MaxResponseBytes: defaultActuatorMaxBytes,
+	}
+}
+
+func (c *ActuatorClient) httpClient() *http.Client {
+	c.clientOnce.Do(func() {
+		c.cachedClient.Store(newLoopbackHTTPClient(c.HTTPClient, c.timeout()))
+	})
+	return c.cachedClient.Load()
+}
+
+// CloseIdleConnections releases idle keep-alive connections held by this client's transport.
+func (c *ActuatorClient) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+	if hc := c.cachedClient.Load(); hc != nil {
+		hc.CloseIdleConnections()
 	}
 }
 
@@ -96,17 +171,36 @@ func (c *ActuatorClient) endpointURL(rel string) (string, error) {
 	if !IsLoopbackURL(base) {
 		return "", ErrActuatorNonLoopback
 	}
-	basePath := c.ActuatorBasePath
-	if basePath == "" {
+	rawBasePath := c.ActuatorBasePath
+	var basePath string
+	if rawBasePath == "" {
 		basePath = "/actuator"
-	} else if !strings.HasPrefix(basePath, "/") {
-		basePath = "/" + basePath
+	} else {
+		var ok bool
+		basePath, ok = sanitizeActuatorBasePath(rawBasePath)
+		if !ok {
+			return "", fmt.Errorf("%w: invalid actuator base path %q", ErrActuatorNonLoopback, c.ActuatorBasePath)
+		}
 	}
 	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
-	if rel == "" {
-		return base + basePath, nil
+	if strings.ContainsAny(rel, "?#@ \t\r\n\\") || strings.Contains(rel, "..") {
+		return "", fmt.Errorf("%w: invalid actuator endpoint %q", ErrActuatorNonLoopback, rel)
 	}
-	return base + basePath + "/" + rel, nil
+	var fullURL string
+	switch {
+	case basePath == "/" && rel == "":
+		fullURL = base + "/"
+	case basePath == "/":
+		fullURL = base + "/" + rel
+	case rel == "":
+		fullURL = base + basePath
+	default:
+		fullURL = base + basePath + "/" + rel
+	}
+	if !IsLoopbackURL(fullURL) {
+		return "", ErrActuatorNonLoopback
+	}
+	return fullURL, nil
 }
 
 func (c *ActuatorClient) getJSON(ctx context.Context, rel string, accept503 bool) ([]byte, int, error) {
@@ -127,7 +221,7 @@ func (c *ActuatorClient) getJSON(ctx context.Context, rel string, accept503 bool
 	}
 	req.Header.Set("Accept", "application/vnd.spring-boot.actuator.v3+json, application/vnd.spring-boot.actuator.v2+json, application/json")
 
-	client := newLoopbackHTTPClient(c.HTTPClient, timeout)
+	client := c.httpClient()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %v", ErrActuatorUnavailable, err)
@@ -404,12 +498,12 @@ func ParseActuatorHealth(raw []byte) (*ActuatorHealthSnapshot, error) {
 		sort.Strings(snap.Groups)
 	}
 	if comps, ok := top["components"].(map[string]any); ok {
-		snap.Components = parseHealthComponents("", comps)
+		snap.Components = parseHealthComponents("", comps, 0)
 	}
 	if details, ok := top["details"].(map[string]any); ok {
 		// In Spring Boot 2.0/2.1, root "details" held sub-components (maps with "status").
 		if len(snap.Components) == 0 && looksLikeHealthComponentMap(details) {
-			snap.Components = parseHealthComponents("", details)
+			snap.Components = parseHealthComponents("", details, 0)
 		} else {
 			snap.Details = parseHealthDetails("", details)
 		}
@@ -431,7 +525,10 @@ func looksLikeHealthComponentMap(m map[string]any) bool {
 	return false
 }
 
-func parseHealthComponents(prefix string, raw map[string]any) []ActuatorHealthComponent {
+func parseHealthComponents(prefix string, raw map[string]any, depth int) []ActuatorHealthComponent {
+	if depth >= maxHealthComponentDepth || len(raw) == 0 {
+		return nil
+	}
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
 		keys = append(keys, k)
@@ -454,11 +551,11 @@ func parseHealthComponents(prefix string, raw map[string]any) []ActuatorHealthCo
 			Status: strings.ToUpper(strings.TrimSpace(firstNonEmptyString(st, "UNKNOWN"))),
 		}
 		if nested, ok := sub["components"].(map[string]any); ok {
-			comp.Components = parseHealthComponents(id, nested)
+			comp.Components = parseHealthComponents(id, nested, depth+1)
 		}
 		if det, ok := sub["details"].(map[string]any); ok {
 			if len(comp.Components) == 0 && looksLikeHealthComponentMap(det) {
-				comp.Components = parseHealthComponents(id, det)
+				comp.Components = parseHealthComponents(id, det, depth+1)
 			} else {
 				comp.Details = parseHealthDetails(k, det)
 			}
@@ -926,7 +1023,7 @@ func (c *ActuatorClient) FetchActuatorPerformanceSample(ctx context.Context) (Pr
 	gotAny := false
 
 	if m, err := c.FetchActuatorMetric(ctx, "process.cpu.usage"); err == nil {
-		if v, ok := m.PrimaryValue(); ok && v >= 0 {
+		if v, ok := m.PrimaryValue(); ok && isFiniteNonNeg(v) {
 			sample.CPUPercent = v * 100.0
 			gotAny = true
 		}
@@ -935,19 +1032,19 @@ func (c *ActuatorClient) FetchActuatorPerformanceSample(ctx context.Context) (Pr
 	}
 
 	if m, err := c.FetchActuatorMetric(ctx, "jvm.memory.used"); err == nil {
-		if v, ok := m.PrimaryValue(); ok && v >= 0 {
+		if v, ok := m.PrimaryValue(); ok && isFiniteNonNeg(v) {
 			sample.HeapUsedMB = v / (1024 * 1024)
 			gotAny = true
 		}
 	}
 	if m, err := c.FetchActuatorMetric(ctx, "jvm.memory.max"); err == nil {
-		if v, ok := m.PrimaryValue(); ok && v > 0 {
+		if v, ok := m.PrimaryValue(); ok && isFiniteNonNeg(v) && v > 0 {
 			sample.HeapMaxMB = v / (1024 * 1024)
 			gotAny = true
 		}
 	}
 	if m, err := c.FetchActuatorMetric(ctx, "jvm.threads.live"); err == nil {
-		if v, ok := m.PrimaryValue(); ok && v >= 0 {
+		if v, ok := m.PrimaryValue(); ok && isFiniteNonNeg(v) {
 			sample.ThreadCount = int(v + 0.5)
 			gotAny = true
 		}
@@ -956,6 +1053,10 @@ func (c *ActuatorClient) FetchActuatorPerformanceSample(ctx context.Context) (Pr
 		return sample, ErrActuatorEndpointNotExposed
 	}
 	return sample, nil
+}
+
+func isFiniteNonNeg(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
 }
 
 func formatActuatorScalar(v any) string {

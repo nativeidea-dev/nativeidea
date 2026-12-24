@@ -67,6 +67,13 @@ func TestProcessMetricsParsers(t *testing.T) {
 	if !ok2 || cpu2 != 4.2 || rss2 != 10.0 {
 		t.Fatalf("ParsePSMetrics comma locale = (%v, %v, %v)", cpu2, rss2, ok2)
 	}
+	// P2-1: NaN / Inf values must be rejected.
+	if _, _, badOK := ParsePSMetrics("NaN 1024\n"); badOK {
+		t.Fatal("ParsePSMetrics must reject NaN")
+	}
+	if _, _, badOK := ParsePSMetrics("Inf 1024\n"); badOK {
+		t.Fatal("ParsePSMetrics must reject Inf")
+	}
 
 	// 2. macOS ps -M thread count
 	psM := "USER PID TT %CPU STAT PRI STIME UTIME COMMAND\nuser 123 ?? 0.0 S 31T 0:00.01 0:00.02 java\nuser 123 ?? 0.0 S 31T 0:00.01 0:00.02\nuser 123 ?? 0.0 S 31T 0:00.01 0:00.02\n"

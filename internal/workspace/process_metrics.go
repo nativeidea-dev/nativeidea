@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -129,21 +130,22 @@ func (b *MetricsRingBuffer) Clear() {
 
 // SampleProcessMetrics collects one live metric sample, preferring loopback Actuator /actuator/metrics
 // (zero subprocesses) and falling back to OS process stats + optional jstat -gc.
+// All attempts share a single bounded timeout budget (1.5s).
 func SampleProcessMetrics(ctx context.Context, opts ProcessMetricsOptions) (ProcessMetricSample, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	sampleCtx, cancel := context.WithTimeout(ctx, defaultMetricsTimeout)
+	defer cancel()
+
 	if opts.ActuatorClient != nil && IsLoopbackURL(opts.ActuatorClient.BaseURL) {
-		if sample, err := opts.ActuatorClient.FetchActuatorPerformanceSample(ctx); err == nil {
+		if sample, err := opts.ActuatorClient.FetchActuatorPerformanceSample(sampleCtx); err == nil {
 			return sample, nil
 		}
 	}
-	if opts.PID <= 0 {
+	if opts.PID <= 0 || sampleCtx.Err() != nil {
 		return ProcessMetricSample{}, ErrProcessMetricsUnavailable
 	}
-
-	sampleCtx, cancel := context.WithTimeout(ctx, defaultMetricsTimeout)
-	defer cancel()
 
 	sample, err := sampleOSProcessMetrics(sampleCtx, opts.PID)
 	gotOS := err == nil
@@ -201,7 +203,7 @@ func ParsePSMetrics(output string) (cpuPct float64, rssMB float64, ok bool) {
 		}
 		cpu, err1 := strconv.ParseFloat(strings.ReplaceAll(fields[0], ",", "."), 64)
 		rssKB, err2 := strconv.ParseFloat(fields[1], 64)
-		if err1 != nil || err2 != nil {
+		if err1 != nil || err2 != nil || math.IsNaN(cpu) || math.IsInf(cpu, 0) || math.IsNaN(rssKB) || math.IsInf(rssKB, 0) {
 			continue
 		}
 		if cpu < 0 {
@@ -282,7 +284,7 @@ func ParseJStatGC(output string) (heapUsedMB float64, heapCapMB float64, ok bool
 	col := make(map[string]float64, len(header))
 	for i, name := range header {
 		v, err := strconv.ParseFloat(strings.ReplaceAll(values[i], ",", "."), 64)
-		if err != nil {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			continue
 		}
 		col[name] = v

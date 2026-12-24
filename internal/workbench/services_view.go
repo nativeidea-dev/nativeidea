@@ -99,14 +99,16 @@ type projectServices struct {
 	springLiveLogs      map[string]string
 	springActive        map[string]bool
 	springResolvedURL   map[string]string
+	springResolvedSig   map[string]string
 	springRevision      *core.Signal[uint64]
 	sessionBindRevision *core.Signal[uint64]
 
 	// Live Actuator tabs & collapsible Performance drawer state (engine goroutine owned)
-	actuatorStates      map[string]*serviceActuatorState
-	perfStates          map[string]*servicePerformanceState
-	actuatorHTTPClient  *http.Client  // optional override for tests (still wrapped by loopback client)
-	metricsPollInterval time.Duration // optional override for tests (default 1s)
+	actuatorStates        map[string]*serviceActuatorState
+	perfStates            map[string]*servicePerformanceState
+	actuatorHTTPClient    *http.Client  // optional override for tests (still wrapped by loopback client)
+	metricsPollInterval   time.Duration // optional override for tests (default 1s)
+	healthRefreshInterval time.Duration // optional override for tests (default 5s)
 }
 
 func newProjectServices(cx *core.Scope) *projectServices {
@@ -158,6 +160,7 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		springLiveLogs:      make(map[string]string),
 		springActive:        make(map[string]bool),
 		springResolvedURL:   make(map[string]string),
+		springResolvedSig:   make(map[string]string),
 		springRevision:      core.NewSignal(cx, uint64(0)),
 		sessionBindRevision: core.NewSignal(cx, uint64(0)),
 		actuatorStates:      make(map[string]*serviceActuatorState),
@@ -266,12 +269,10 @@ func (s *projectServices) attachRunSession(session *goExecution) {
 	}
 	s.setSubTabFor(id, servicesDetailTabConsole)
 	if st := s.actuatorStates[id]; st != nil {
-		st.unavailable.Set(false)
-		st.errorText.Set("")
-		st.beans.Set(nil)
-		st.health.Set(nil)
-		st.mappings.Set(nil)
-		st.env.Set(nil)
+		st.reset()
+	}
+	if perf := s.perfStates[id]; perf != nil {
+		perf.reset()
 	}
 	s.bumpSessionBind()
 	s.bumpRevision()
@@ -297,12 +298,10 @@ func (s *projectServices) attachDebugSession(session *goDebugSession) {
 	}
 	s.setSubTabFor(id, servicesDetailTabConsole)
 	if st := s.actuatorStates[id]; st != nil {
-		st.unavailable.Set(false)
-		st.errorText.Set("")
-		st.beans.Set(nil)
-		st.health.Set(nil)
-		st.mappings.Set(nil)
-		st.env.Set(nil)
+		st.reset()
+	}
+	if perf := s.perfStates[id]; perf != nil {
+		perf.reset()
 	}
 	s.bumpSessionBind()
 	s.bumpRevision()
@@ -409,8 +408,8 @@ func (s *projectServices) setSubTabFor(configID, tabID string) {
 }
 
 // recordSpringBootOutput appends live log text into a rolling 64 KiB buffer and ONLY
-// increments springRevision when active state or resolved HTTP BaseURL actually changes.
-// Ordinary log chunks never trigger Services tree/header/console invalidations.
+// increments springRevision when active state or resolved HTTP/Management/Actuator/PID
+// metadata actually changes. Ordinary log chunks never trigger Services tree/header/console invalidations.
 func (s *projectServices) recordSpringBootOutput(configID, chunk string, active bool) {
 	if s == nil || configID == "" {
 		return
@@ -423,10 +422,13 @@ func (s *projectServices) recordSpringBootOutput(configID, chunk string, active 
 	s.springLiveLogs[configID] = combined
 	prevActive := s.springActive[configID]
 	s.springActive[configID] = active
+	resolved := workspace.ResolveSpringBootService("", configID, "", nil, nil, combined, active)
 	prevURL := s.springResolvedURL[configID]
-	nextURL := workspace.ResolveSpringBootService("", configID, "", nil, nil, combined, active).BaseURL
-	s.springResolvedURL[configID] = nextURL
-	changed := prevActive != active || prevURL != nextURL
+	s.springResolvedURL[configID] = resolved.BaseURL
+	nextSig := fmt.Sprintf("%s|%s|%s|%d", resolved.BaseURL, resolved.ManagementBaseURL, resolved.ActuatorBasePath, resolved.JVMPID)
+	prevSig := s.springResolvedSig[configID]
+	s.springResolvedSig[configID] = nextSig
+	changed := prevActive != active || prevURL != resolved.BaseURL || prevSig != nextSig
 	s.mu.Unlock()
 	if changed {
 		s.springRevision.Update(func(n uint64) uint64 { return n + 1 })
