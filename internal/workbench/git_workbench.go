@@ -378,7 +378,7 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || g.refresh.Get() != revision || g.busy.Get() {
+				if ctx.Err() != nil || g.refresh.Get() != revision || g.busy.Get() {
 					return
 				}
 				cx.Batch(func() {
@@ -433,7 +433,7 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || g.refresh.Get() != revision || g.busy.Get() {
+				if ctx.Err() != nil || g.refresh.Get() != revision || g.busy.Get() {
 					return
 				}
 				cx.Batch(func() {

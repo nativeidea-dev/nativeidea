@@ -40,7 +40,7 @@ type goUsageCount struct {
 }
 
 func (w *workbench) watchGoUsageHints(cx *core.Scope, tab *buffer) func() []goUsageCount {
-	enabled := func() bool { return w.goUsageHintsEnabled(w.project.Get(), tab) }
+	enabled := func() bool { return w.goUsageHintsEnabled(w.bufferProjectTree(tab), tab) }
 	type usageSource struct {
 		tree    *projectTree
 		version int
@@ -50,7 +50,7 @@ func (w *workbench) watchGoUsageHints(cx *core.Scope, tab *buffer) func() []goUs
 		if !enabled() {
 			return usageSource{}
 		}
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(tab)
 		return usageSource{tree: tree, version: tree.revision.Get(), files: w.goDocuments(tree)}
 	}, func(a, b usageSource) bool {
 		return a.tree == b.tree && a.version == b.version && maps.Equal(a.files.files, b.files.files)
@@ -118,7 +118,7 @@ func (w *workbench) watchGoUsageHints(cx *core.Scope, tab *buffer) func() []goUs
 					}
 				}
 				cx.Post(func() {
-					if ctx.Err() == nil && w.project.Get() == project.tree && tab.path.Get() == path && tab.version.Get() == version &&
+					if ctx.Err() == nil && tab.path.Get() == path && tab.version.Get() == version &&
 						project.tree.goService.Get() == session && source.Get().version == project.version &&
 						maps.Equal(source.Get().files.files, project.files.files) && len(counts) != 0 {
 						hints.Set(append(slices.Clone(hints.Get()), counts...))

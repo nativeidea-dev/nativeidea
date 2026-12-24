@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -182,7 +182,7 @@ func (w *workbench) showCoverage(tree *projectTree) {
 }
 
 func (w *workbench) coverageDecorations(cx *core.Scope, tab *buffer) []editor.Decoration {
-	tree := w.project.Get()
+	tree := w.bufferProjectTree(tab)
 	if tree == nil || !tree.docks.visible(coveragePaneID) || tab.dirty.Get() {
 		return nil
 	}

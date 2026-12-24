@@ -92,8 +92,25 @@ func (w *workbench) newDocumentState(path, text, endings string) *document {
 
 func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) *buffer {
 	cx := w.cx
+	var ownerTree *projectTree
+	if doc != nil && doc.disk != nil {
+		folder := doc.disk.Folder()
+		if cur := w.project.GetUntracked(); cur != nil && cur.root == folder {
+			ownerTree = cur
+		} else {
+			for _, pt := range w.projectTabs.GetUntracked() {
+				if pt.tree != nil && pt.tree.root == folder {
+					ownerTree = pt.tree
+					break
+				}
+			}
+		}
+	}
+	if ownerTree == nil {
+		ownerTree = w.project.GetUntracked()
+	}
 	tab := &buffer{
-		owner: w, document: doc, group: g, scrollRef: core.NewSignal[*core.Ref](cx, nil),
+		owner: w, document: doc, group: g, project: ownerTree, scrollRef: core.NewSignal[*core.Ref](cx, nil),
 		caret: core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
 		editorFocus: core.NewSignal(cx, false),
 		pinned:      core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
@@ -126,7 +143,9 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 	tab.content = core.NewHolder(cx, func(cx *core.Scope) core.Node {
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			doc.reload.Get()
-			return w.bufferEditor(cx, tab)
+			return core.Func(func(cx *core.Scope) core.Node {
+				return w.bufferEditor(cx, tab)
+			})
 		})
 	})
 	return tab

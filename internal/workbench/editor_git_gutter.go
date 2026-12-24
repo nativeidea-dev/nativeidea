@@ -182,7 +182,7 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 
 	// Reload HEAD/Index baseline when repository state or path changes (not on every edit).
 	cx.Effect(func() {
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(b)
 		path := b.path.Get()
 		if tree == nil || b.disk == nil || b.disk.Folder() == nil || b.disk.Folder().Path != tree.root.Path || !w.gitIntegrationEnabled() {
 			baseSnap.Set(baseSnapshot{})
@@ -211,7 +211,7 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 			repo, err := tree.root.GitRootFolder(rootRel)
 			if err != nil {
 				cx.Post(func() {
-					if ctx.Err() == nil && w.project.Get() == tree && b.path.Get() == path {
+					if ctx.Err() == nil && b.path.Get() == path {
 						baseSnap.Set(baseSnapshot{})
 					}
 				})
@@ -219,7 +219,7 @@ func (w *workbench) bindEditorGitGutter(cx *core.Scope, b *buffer, e *baseeditor
 			}
 			base, err := repo.GitGutterBase(reqCtx, repoRel, original)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || b.path.Get() != path {
+				if ctx.Err() != nil || b.path.Get() != path {
 					return
 				}
 				if err != nil {

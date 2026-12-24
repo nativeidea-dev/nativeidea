@@ -212,7 +212,7 @@ func (w *workbench) watchSVN(cx *core.Scope, tree *projectTree) {
 			info, infoErr := tree.root.SVNInfo(ctx)
 			changes, stErr := tree.root.SVNStatus(ctx)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil {
 					return
 				}
 				if errors.Is(infoErr, workspace.ErrSVNNotInstalled) || errors.Is(stErr, workspace.ErrSVNNotInstalled) {
@@ -277,11 +277,11 @@ func (w *workbench) svnToolWindowView(cx *core.Scope, tree *projectTree) core.No
 		tk := t
 		selected := func() bool { return s.tab.Get() == tk.kind }
 		tabNodes = append(tabNodes, base.Button{
-			TestID:   tk.id,
-			Role:     core.RoleTab,
+			TestID:    tk.id,
+			Role:      core.RoleTab,
 			LabelFunc: tk.label,
-			Selected: selected,
-			Style:    row.Merge(core.Style{Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
+			Selected:  selected,
+			Style:     row.Merge(core.Style{Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
 			StyleFunc: func() core.Style {
 				style := hoverStyle(cx)
 				style.BorderColor = core.Transparent
@@ -326,7 +326,9 @@ func (w *workbench) svnToolWindowView(cx *core.Scope, tree *projectTree) core.No
 			notice(cx, "svn.error", s.errorMessage),
 			core.Show{When: func() bool { return s.statusMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.View{TestID: "svn.status", Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 10), Borders: core.Edges{Bottom: 1}}),
-					StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")(), Background: role(cx, "inactiveRow")()} },
+					StyleFunc: func() core.Style {
+						return core.Style{BorderColor: role(cx, "line")(), Background: role(cx, "inactiveRow")()}
+					},
 					Children: []core.Node{
 						icons.View(icons.Info, 14, role(cx, "accent")),
 						core.Text{Role: core.RoleStatus, ContentFunc: s.statusMessage.Get, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)}},

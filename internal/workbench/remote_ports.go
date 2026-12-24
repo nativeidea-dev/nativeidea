@@ -67,7 +67,11 @@ func (w *workbench) remotePortsDialog(cx *core.Scope, tree *projectTree) core.No
 	}
 
 	return base.Dialog{Animation: core.ModalNone, TestID: "remote-ports.dialog", LabelFunc: tr.RemoteForwardPortDialog,
-		Open: func() bool { return w.openDialog.Get() == remoteForwardPortID }, OnCancel: close, OnClose: close,
+		Open: func() bool { return w.project.Get() == tree && w.openDialog.Get() == remoteForwardPortID }, OnCancel: close, OnClose: func() {
+			if w.project.Get() == tree {
+				close()
+			}
+		},
 		PopupStyle: core.Style{Width: core.Pt(480), MaxWidth: core.Pct(92), Padding: core.All(18), CornerRadius: 10, BorderWidth: 1},
 		PopupStyleFunc: func() core.Style {
 			p := cx.Palette()

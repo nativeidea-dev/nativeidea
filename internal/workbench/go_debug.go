@@ -466,7 +466,12 @@ func (w *workbench) debuggerDecorations(cx *core.Scope, b *buffer) []editor.Deco
 }
 
 func (w *workbench) debugFrameFor(b *buffer) (*goDebugSession, int, bool) {
-	if session := w.goDebugSession(); session != nil {
+	tree := w.bufferProjectTree(b)
+	var session *goDebugSession
+	if tree != nil {
+		session = tree.debug.session.Get()
+	}
+	if session != nil {
 		stop, selected := session.stopped.Get(), session.frame.Get()
 		if stop != nil && selected != 0 {
 			path := filepath.Join(session.root, b.path.Get())

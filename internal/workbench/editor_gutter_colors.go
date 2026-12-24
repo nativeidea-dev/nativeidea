@@ -38,7 +38,7 @@ func (w *workbench) watchColorGutterIcons(cx *core.Scope, b *buffer) func() []ed
 		}
 		version, source, language := b.version.Get(), b.text, b.fileType
 		var cssVars map[string]workspace.CSSCustomProperty
-		if tree := w.project.Get(); tree != nil && tree.cssVars != nil {
+		if tree := w.bufferProjectTree(b); tree != nil && tree.cssVars != nil {
 			cssVars = tree.cssVars.Get()
 		}
 		ctx := cx.Context()

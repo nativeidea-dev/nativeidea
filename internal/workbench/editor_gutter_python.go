@@ -19,7 +19,7 @@ func (w *workbench) watchPythonGutterIcons(cx *core.Scope, b *buffer, readOnly b
 	tr := locales.For(cx)
 	cx.Effect(func() {
 		runIcons.Set(nil)
-		tree, prefs := w.project.Get(), w.gutterIconPreferences.Get()
+		tree, prefs := w.bufferProjectTree(b), w.gutterIconPreferences.Get()
 		if tree == nil || tree.tools == nil || !tree.trusted.Get() || prefs.Hidden || !prefs.shows(gutterRun) || !filepath.IsLocal(b.path.Get()) {
 			return
 		}
@@ -29,7 +29,7 @@ func (w *workbench) watchPythonGutterIcons(cx *core.Scope, b *buffer, readOnly b
 			go func() {
 				targets := workspace.FindPythonRunnableTargets(path, text)
 				cx.Post(func() {
-					if ctx.Err() != nil || w.project.Get() != tree || b.version.Get() != version || b.path.Get() != path {
+					if ctx.Err() != nil || b.version.Get() != version || b.path.Get() != path {
 						return
 					}
 					var buttons []editorGutterIcon

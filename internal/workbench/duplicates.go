@@ -58,7 +58,7 @@ func newProjectDuplicates(cx *core.Scope) *projectDuplicates {
 }
 
 func (w *workbench) duplicatesDialog(cx *core.Scope, tree *projectTree) core.Node {
-	return core.Show{When: func() bool { return w.openDialog.Get() == locateDuplicatesID }, Then: func(cx *core.Scope) core.Node {
+	return core.Show{When: func() bool { return w.project.Get() == tree && w.openDialog.Get() == locateDuplicatesID }, Then: func(cx *core.Scope) core.Node {
 		tr := locales.For(cx)
 		path, directory := "", tree.root.Path
 		if tab := w.active.Get(); tab != nil && filepath.IsLocal(tab.path.Get()) && !tab.disk.ReadOnly {
@@ -117,7 +117,7 @@ func (w *workbench) duplicatesDialog(cx *core.Scope, tree *projectTree) core.Nod
 		dialog.TestID, dialog.DefaultOpen, dialog.LabelFunc = "duplicates-dialog", true, tr.LocateDuplicatesTitle
 		dialog.OnCancel = close
 		dialog.OnClose = func() {
-			if !tree.docks.visible(duplicatesPaneID) {
+			if w.project.Get() == tree && !tree.docks.visible(duplicatesPaneID) {
 				w.focusActiveEditor()
 			}
 		}

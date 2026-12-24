@@ -48,7 +48,8 @@ func (w *workbench) inspectionTextStyle(cx *core.Scope, role, language string) c
 }
 
 func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []editor.Decoration {
-	overrides := w.activeInspectionOverrides()
+	tree := w.bufferProjectTree(b)
+	overrides := w.inspectionOverridesFor(tree)
 	var typos []editor.Range
 	var diagnostics []editor.Diagnostic
 	addProducer := func(producer string, items []editor.Diagnostic) {
@@ -59,9 +60,9 @@ func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []edito
 			}
 		}
 	}
-	if tree := w.project.Get(); tree != nil {
+	if tree != nil {
 		if report := tree.problems.reports.Get()[b.path.Get()]; len(report.items) > 0 && report.text == b.text {
-			addProducer("gopls", w.filteredInspections("gopls", report.items))
+			addProducer("gopls", w.filteredInspectionsFor(tree, "gopls", report.items))
 		}
 		for _, g := range w.lspEditorProblemsGrouped(tree, b.path.Get()) {
 			addProducer(g.producer, g.items)
@@ -77,7 +78,7 @@ func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []edito
 		return nil
 	}
 	b.version.Get()
-	conflicts := w.filteredInspections("merge-conflict-markers", gitMarkerDiagnostics(cx, b.text))
+	conflicts := w.filteredInspectionsFor(tree, "merge-conflict-markers", gitMarkerDiagnostics(cx, b.text))
 	diagnostics = append(diagnostics, conflicts...)
 	if mergeTypo {
 		for _, item := range conflicts {

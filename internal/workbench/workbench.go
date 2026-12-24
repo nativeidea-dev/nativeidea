@@ -72,6 +72,7 @@ type buffer struct {
 	*document
 	fileType                   string
 	group                      *editorGroup
+	project                    *projectTree
 	content                    *core.Holder
 	ref                        baseeditor.Ref
 	editorMounted              bool
@@ -128,6 +129,9 @@ type workbench struct {
 	windowTitle                  string
 	project                      *core.Signal[*projectTree]
 	projectTabs                  *core.Signal[[]*projectTab]
+	pendingSessionTabs           map[*projectTab]bool
+	pendingStartupProjectDirty   bool
+	pendingProjectPersistStop    func() bool
 	lightEdit                    *core.Signal[bool]
 	auxiliaryEditor              bool
 	disposed                     bool
@@ -956,25 +960,28 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 		w.clearProjectOpening()
 		w.saveEditorSession()
 		w.syncActiveProjectTab()
-		if w.openDialog.Get() == gotoLineID {
-			w.openDialog.Set("")
-		}
 		first := w.newEditorGroup()
-		w.group.Set(first)
-		w.editorLayout.Set(&editorLayout{group: first})
-		w.closedTabs.Set(nil)
-		w.fileError.Set("")
-		w.folderError.Set("")
-		w.pane.Set("")
-		w.lightEdit.Set(false)
 		tree := newProjectTree(w, root, canonical)
-		tab := &projectTab{tree: tree, editorLayout: w.editorLayout.Get(), group: first}
-		w.projectTabs.Set(append(slices.Clone(w.projectTabs.Get()), tab))
-		w.project.Set(tree)
+		tab := w.newProjectTab(tree, &editorLayout{group: first}, first)
+		w.cx.Batch(func() {
+			if w.openDialog.Get() == gotoLineID {
+				w.openDialog.Set("")
+			}
+			w.group.Set(first)
+			w.editorLayout.Set(tab.editorLayout)
+			w.closedTabs.Set(nil)
+			w.fileError.Set("")
+			w.folderError.Set("")
+			w.pane.Set("")
+			w.lightEdit.Set(false)
+			w.projectTabs.Set(append(slices.Clone(w.projectTabs.Get()), tab))
+			w.project.Set(tree)
+		})
 		tree.readScratches()
 		w.restoreEditorSession(tree, session, reads)
 		w.syncActiveProjectTab()
 		w.rememberRecent(w.recent, root.Path, 0)
+		w.cancelPendingProjectTabPersist()
 		w.storeSetting(w.startupProject.Set(root.Path))
 		if afterOpen != nil {
 			w.cx.Post(func() {
@@ -989,15 +996,27 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 		w.clearProjectOpening()
 		if ok && id == w.projectRequest {
 			w.saveEditorSession()
+			w.cancelPendingProjectTabPersist()
 			previous := w.project.Get()
+			tabs := slices.Clone(w.projectTabs.Get())
+			var previousTab *projectTab
+			for _, existing := range tabs {
+				if existing.tree == previous {
+					previousTab = existing
+					break
+				}
+			}
+			if previousTab != nil && previousTab.content != nil {
+				previousTab.content.Dispose()
+				previousTab.content = nil
+			}
 			if previous != nil {
 				w.disposeProjectTree(previous)
 			}
 			w.clearTabs()
 			w.lightEdit.Set(false)
 			tree := newProjectTree(w, root, canonical)
-			tab := &projectTab{tree: tree, editorLayout: w.editorLayout.Get(), group: w.group.Get()}
-			tabs := slices.Clone(w.projectTabs.Get())
+			tab := w.newProjectTab(tree, w.editorLayout.Get(), w.group.Get())
 			replaced := false
 			for i, existing := range tabs {
 				if existing.tree == previous {
@@ -1009,8 +1028,10 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 			if !replaced {
 				tabs = []*projectTab{tab}
 			}
-			w.projectTabs.Set(tabs)
-			w.project.Set(tree)
+			w.cx.Batch(func() {
+				w.projectTabs.Set(tabs)
+				w.project.Set(tree)
+			})
 			tree.readScratches()
 			w.restoreEditorSession(tree, session, reads)
 			w.syncActiveProjectTab()
@@ -1117,6 +1138,13 @@ func (w *workbench) closeProject() {
 
 func (w *workbench) leaveProject() {
 	w.saveClosingEditorSession()
+	w.cancelPendingProjectTabPersist()
+	for _, tab := range w.projectTabs.GetUntracked() {
+		if tab.content != nil {
+			tab.content.Dispose()
+			tab.content = nil
+		}
+	}
 	if tree := w.project.Get(); tree != nil {
 		w.disposeProjectTree(tree)
 		if w.startupProject.Get() == tree.root.Path {

@@ -33,7 +33,7 @@ func (w *workbench) debugBreakpointLayer(cx *core.Scope, b *buffer, e *editor.Ed
 		return strings.Split(b.text, "\n")
 	}, nil)
 	marks := func() []breakpointMark {
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(b)
 		if tree == nil {
 			return nil
 		}
@@ -91,7 +91,7 @@ func (w *workbench) debugBreakpointLayer(cx *core.Scope, b *buffer, e *editor.Ed
 		return rows
 	}
 	resolveIcon := func(m breakpointMark) glyph {
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(b)
 		if tree == nil {
 			return breakpointGutterIcon(m.kind, m.enabled, false, false, false, false)
 		}

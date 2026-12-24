@@ -73,7 +73,7 @@ func (w *workbench) bindEditorCodeVision(cx *core.Scope, tab *buffer, e *editor.
 			return nil
 		}
 		var usageList []goUsageCount
-		showUsages := p.CodeVisionUsages && w.goUsageHintsEnabled(w.project.Get(), tab)
+		showUsages := p.CodeVisionUsages && w.goUsageHintsEnabled(w.bufferProjectTree(tab), tab)
 		if showUsages {
 			usageList = counts()
 		}
