@@ -18,7 +18,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
-func (w *workbench) endpointsDetailPane(cx *core.Scope, tree *projectTree, state *projectEndpoints, selectedEndpoint func() (workspace.Endpoint, bool)) core.Node {
+func (w *workbench) endpointsDetailPane(cx *core.Scope, tree *projectTree, state *projectEndpoints, activeSelection *core.Memo[endpointSelection]) core.Node {
 	tr := locales.For(cx)
 
 	detailTabBtn := func(testID string, iconName icons.Name, label func() string, idx int) core.Node {
@@ -81,30 +81,45 @@ func (w *workbench) endpointsDetailPane(cx *core.Scope, tree *projectTree, state
 		},
 	}
 
+	// Only switch tab panels when (hasSelection, detailTab) changes — never unmount the
+	// embedded HTTP/OpenAPI/Examples editors on background refreshes, filters, or grouping changes.
+	hasSelection := core.NewMemo(cx, func() bool { return activeSelection.Get().ok })
+	resolvedSelection := core.NewMemoFunc(cx, func() endpointSelection {
+		sel := activeSelection.Get()
+		if !sel.ok {
+			return endpointSelection{}
+		}
+		return endpointSelection{ep: w.resolveEndpointEffective(tree, sel.ep), ok: true}
+	}, endpointSelection.equal)
+
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
-		ep, ok := selectedEndpoint()
-		if !ok {
+		if !hasSelection.Get() {
 			return core.View{
 				Style: fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
 				Children: []core.Node{
 					core.Text{
-						TestID:    "endpoints.detail.empty",
-						Content:   tr.EndpointsSelectPrompt(),
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						TestID:      "endpoints.detail.empty",
+						ContentFunc: tr.EndpointsSelectPrompt,
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
 					},
 				},
 			}
 		}
-		resolved := w.resolveEndpointEffective(tree, ep)
 		switch state.detailTab.Get() {
 		case endpointsTabHTTP:
-			return w.endpointsHTTPClientTab(cx, tree, state, resolved)
+			return w.endpointsHTTPClientTab(cx, tree, state, resolvedSelection)
 		case endpointsTabOpenAPI:
-			return w.endpointsOpenAPITab(cx, tree, state, resolved)
+			return w.endpointsOpenAPITab(cx, tree, state, resolvedSelection)
 		case endpointsTabExamples:
-			return w.endpointsExamplesTab(cx, state, resolved)
+			return w.endpointsExamplesTab(cx, state, resolvedSelection)
 		default:
-			return w.endpointsDocumentationTab(cx, tree, resolved)
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				sel := resolvedSelection.Get()
+				if !sel.ok {
+					return nil
+				}
+				return w.endpointsDocumentationTab(cx, tree, sel.ep)
+			})
 		}
 	})
 
@@ -124,17 +139,19 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 	tr := locales.For(cx)
 	fullURL := endpointResolvedURL(ep)
 
-	chip := func(text string, fg, bg core.Color) core.Node {
+	chip := func(text func() string, colors func() (fg, bg core.Color)) core.Node {
 		return core.View{
 			Style: center.Merge(core.Style{Height: core.Pt(18), Padding: core.Symmetric(0, 6), CornerRadius: 4, FlexShrink: core.NoShrink}),
 			StyleFunc: func() core.Style {
+				_, bg := colors()
 				return core.Style{Background: bg}
 			},
 			Children: []core.Node{
 				core.Text{
-					Content: text,
-					Style:   core.Style{FontSize: tinySize, FontWeight: ui.Semibold},
+					ContentFunc: text,
+					Style:       core.Style{FontSize: tinySize, FontWeight: ui.Semibold},
 					StyleFunc: func() core.Style {
+						fg, _ := colors()
 						return core.Style{Color: fg}
 					},
 				},
@@ -142,24 +159,24 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		}
 	}
 
-	sectionTitle := func(text string) core.Node {
+	sectionTitle := func(text func() string) core.Node {
 		return core.Text{
-			Content: text,
-			Style:   core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Margin: core.Edges{Top: 10, Bottom: 4}},
+			ContentFunc: text,
+			Style:       core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Margin: core.Edges{Top: 10, Bottom: 4}},
 			StyleFunc: func() core.Style {
 				return core.Style{Color: role(cx, "strong")()}
 			},
 		}
 	}
 
-	metaRow := func(label string, value core.Node) core.Node {
+	metaRow := func(label func() string, value core.Node) core.Node {
 		return core.View{
 			Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignStart}),
 			Children: []core.Node{
 				core.Text{
-					Content:   label,
-					Style:     core.Style{Width: core.Pt(82), FontSize: labelSize, FlexShrink: core.NoShrink},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					ContentFunc: label,
+					Style:       core.Style{Width: core.Pt(82), FontSize: labelSize, FlexShrink: core.NoShrink},
+					StyleFunc:   ui.Colored(role(cx, "textMuted")),
 				},
 				value,
 			},
@@ -167,29 +184,54 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 	}
 
 	var chips []core.Node
-	fg, bg := endpointMethodColors(cx.Dark(), ep.Method)
-	chips = append(chips, chip(ep.Method, fg, bg))
+	chips = append(chips, chip(
+		func() string { return ep.Method },
+		func() (core.Color, core.Color) { return endpointMethodColors(cx.Dark(), ep.Method) },
+	))
 	if ep.Protocol != "" {
-		chips = append(chips, chip(string(ep.Protocol), role(cx, "secondary")(), role(cx, "raised")()))
+		proto := string(ep.Protocol)
+		chips = append(chips, chip(
+			func() string { return proto },
+			func() (core.Color, core.Color) { return role(cx, "secondary")(), role(cx, "raised")() },
+		))
 	}
 	if ep.Framework != "" {
-		chips = append(chips, chip(ep.Framework, role(cx, "secondary")(), role(cx, "raised")()))
+		fw := ep.Framework
+		chips = append(chips, chip(
+			func() string { return fw },
+			func() (core.Color, core.Color) { return role(cx, "secondary")(), role(cx, "raised")() },
+		))
 	}
 	if ep.Direction != "" {
-		dirLabel := tr.EndpointsDirectionServer()
-		if ep.Direction == workspace.EndpointDirectionClient {
-			dirLabel = tr.EndpointsDirectionClient()
-		} else if ep.Direction == workspace.EndpointDirectionSpec {
-			dirLabel = tr.EndpointsDirectionSpec()
-		}
-		chips = append(chips, chip(dirLabel, role(cx, "info")(), role(cx, "info")().Faded(0.14)))
+		dir := ep.Direction
+		chips = append(chips, chip(
+			func() string {
+				t := locales.For(cx)
+				if dir == workspace.EndpointDirectionClient {
+					return t.EndpointsDirectionClient()
+				}
+				if dir == workspace.EndpointDirectionSpec {
+					return t.EndpointsDirectionSpec()
+				}
+				return t.EndpointsDirectionServer()
+			},
+			func() (core.Color, core.Color) {
+				c := role(cx, "info")()
+				return c, c.Faded(0.14)
+			},
+		))
 	}
 	if ep.Deprecated {
-		chips = append(chips, chip(tr.EndpointsDeprecated(), role(cx, "danger")(), role(cx, "danger")().Faded(0.14)))
+		chips = append(chips, chip(
+			tr.EndpointsDeprecated,
+			func() (core.Color, core.Color) {
+				c := role(cx, "danger")()
+				return c, c.Faded(0.14)
+			},
+		))
 	}
 
 	var sections []core.Node
-	// Banner
 	sections = append(sections,
 		core.View{
 			Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 6}),
@@ -213,7 +255,6 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		},
 	)
 
-	// Summary & Description
 	if ep.Summary != "" {
 		sections = append(sections, core.Text{
 			TestID:     "endpoints.doc.summary",
@@ -231,9 +272,8 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		})
 	}
 
-	// Metadata rows
 	metaChildren := []core.Node{
-		metaRow(tr.EndpointsBaseURL(), core.Text{
+		metaRow(tr.EndpointsBaseURL, core.Text{
 			TestID:     "endpoints.doc.url",
 			Content:    fullURL,
 			Selectable: core.SelectableOn,
@@ -245,7 +285,7 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		if ep.Handler != "" {
 			locText = ep.Handler + " — " + locText
 		}
-		metaChildren = append(metaChildren, metaRow(tr.EndpointsSource(), base.Button{
+		metaChildren = append(metaChildren, metaRow(tr.EndpointsSource, base.Button{
 			TestID:    "endpoints.doc.source-link",
 			Label:     locText,
 			NoFocus:   true,
@@ -264,16 +304,16 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		}))
 	}
 	if ep.Module != "" {
-		metaChildren = append(metaChildren, metaRow(tr.EndpointsModuleFilter(), core.Text{Content: ep.Module, Style: core.Style{FontSize: labelSize}}))
+		metaChildren = append(metaChildren, metaRow(tr.EndpointsModuleFilter, core.Text{Content: ep.Module, Style: core.Style{FontSize: labelSize}}))
 	}
 	if len(ep.Consumes) > 0 {
-		metaChildren = append(metaChildren, metaRow(tr.EndpointsConsumes(), core.Text{Content: strings.Join(ep.Consumes, ", "), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}))
+		metaChildren = append(metaChildren, metaRow(tr.EndpointsConsumes, core.Text{Content: strings.Join(ep.Consumes, ", "), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}))
 	}
 	if len(ep.Produces) > 0 {
-		metaChildren = append(metaChildren, metaRow(tr.EndpointsProduces(), core.Text{Content: strings.Join(ep.Produces, ", "), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}))
+		metaChildren = append(metaChildren, metaRow(tr.EndpointsProduces, core.Text{Content: strings.Join(ep.Produces, ", "), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}))
 	}
 	if len(ep.Tags) > 0 {
-		metaChildren = append(metaChildren, metaRow(tr.EndpointsTags(), core.Text{Content: strings.Join(ep.Tags, ", "), Style: core.Style{FontSize: labelSize}}))
+		metaChildren = append(metaChildren, metaRow(tr.EndpointsTags, core.Text{Content: strings.Join(ep.Tags, ", "), Style: core.Style{FontSize: labelSize}}))
 	}
 	sections = append(sections, core.View{
 		Style: core.Style{Gap: 4, Padding: core.All(8), CornerRadius: 6, BorderWidth: 1},
@@ -284,35 +324,36 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 	})
 
 	// Parameters table
-	sections = append(sections, sectionTitle(tr.EndpointsParameters()))
+	sections = append(sections, sectionTitle(tr.EndpointsParameters))
 	if len(ep.Params) == 0 {
-		sections = append(sections, core.Text{Content: tr.EndpointsNoParameters(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		sections = append(sections, core.Text{ContentFunc: tr.EndpointsNoParameters, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
 	} else {
 		rows := make([]core.Node, 0, len(ep.Params)+1)
 		rows = append(rows, base.TableRow{
 			Style:     core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}},
 			StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 			Children: []core.Node{
-				base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{Content: tr.EndpointsParamName(), Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{Content: tr.EndpointsParamIn(), Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{Content: tr.EndpointsParamType(), Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{Content: tr.EndpointsParamRequired(), Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: fill, Children: []core.Node{core.Text{Content: tr.EndpointsParamDefault(), Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamName, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamIn, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamType, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamRequired, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+				base.TableCell{Style: fill, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamDefault, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
 			},
 		})
 		for _, p := range ep.Params {
-			reqText := "no"
-			if p.Required {
-				reqText = "yes"
+			param := p
+			reqLabel := tr.EndpointsNo
+			if param.Required {
+				reqLabel = tr.EndpointsYes
 			}
 			rows = append(rows, base.TableRow{
 				Style: core.Style{Gap: 8, Padding: core.Symmetric(3, 6)},
 				Children: []core.Node{
-					base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{Content: p.Name, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{Content: p.In, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{Content: p.Type, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{Content: reqText, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-					base.TableCell{Style: fill, Children: []core.Node{core.Text{Content: p.Default, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{Content: param.Name, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{Content: param.In, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{Content: param.Type, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{ContentFunc: reqLabel, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+					base.TableCell{Style: fill, Children: []core.Node{core.Text{Content: param.Default, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
 				},
 			})
 		}
@@ -329,20 +370,23 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 
 	// Request Body
 	if ep.RequestBody != nil {
-		bodyTitle := tr.EndpointsRequestBody()
-		if ep.RequestBody.TypeName != "" {
-			bodyTitle += " — " + ep.RequestBody.TypeName
+		rb := ep.RequestBody
+		sections = append(sections, sectionTitle(func() string {
+			bodyTitle := locales.For(cx).EndpointsRequestBody()
+			if rb.TypeName != "" {
+				bodyTitle += " — " + rb.TypeName
+			}
+			if rb.ContentType != "" {
+				bodyTitle += " (" + rb.ContentType + ")"
+			}
+			return bodyTitle
+		}))
+		if len(rb.Fields) > 0 {
+			sections = append(sections, w.endpointFieldsTable(cx, tr, rb.Fields))
 		}
-		if ep.RequestBody.ContentType != "" {
-			bodyTitle += " (" + ep.RequestBody.ContentType + ")"
-		}
-		sections = append(sections, sectionTitle(bodyTitle))
-		if len(ep.RequestBody.Fields) > 0 {
-			sections = append(sections, w.endpointFieldsTable(cx, tr, ep.RequestBody.Fields))
-		}
-		if strings.TrimSpace(ep.RequestBody.SampleJSON) != "" {
+		if strings.TrimSpace(rb.SampleJSON) != "" {
 			sections = append(sections,
-				core.Text{Content: tr.EndpointsSamplePayload(), Style: core.Style{FontSize: tinySize, Margin: core.Edges{Top: 6, Bottom: 2}}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.EndpointsSamplePayload, Style: core.Style{FontSize: tinySize, Margin: core.Edges{Top: 6, Bottom: 2}}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				core.View{
 					Style: core.Style{Padding: core.All(8), CornerRadius: 6, BorderWidth: 1},
 					StyleFunc: func() core.Style {
@@ -351,7 +395,7 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 					Children: []core.Node{
 						core.Text{
 							TestID:     "endpoints.doc.sample-json",
-							Content:    ep.RequestBody.SampleJSON,
+							Content:    rb.SampleJSON,
 							Selectable: core.SelectableOn,
 							Style:      core.Style{FontFamily: codeFont, FontSize: labelSize},
 						},
@@ -363,7 +407,7 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 
 	// Responses
 	if len(ep.Responses) > 0 {
-		sections = append(sections, sectionTitle(tr.EndpointsResponses()))
+		sections = append(sections, sectionTitle(tr.EndpointsResponses))
 		for _, resp := range ep.Responses {
 			headerLine := resp.Status
 			if resp.TypeName != "" {
@@ -409,16 +453,23 @@ func (w *workbench) endpointFieldsTable(cx *core.Scope, tr locales.Messages, fie
 	appendFields = func(list []workspace.EndpointField, prefix string) {
 		for _, f := range list {
 			name := prefix + f.Name
-			req := ""
-			if f.Required {
-				req = "required"
-			}
+			ftype := f.Type
+			required := f.Required
 			rows = append(rows, base.TableRow{
 				Style: core.Style{Gap: 8, Padding: core.Symmetric(2, 6)},
 				Children: []core.Node{
 					base.TableCell{Style: core.Style{Width: core.Pct(38)}, Children: []core.Node{core.Text{Content: name, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(34)}, Children: []core.Node{core.Text{Content: f.Type, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-					base.TableCell{Style: fill, Children: []core.Node{core.Text{Content: req, Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "secondary"))}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(34)}, Children: []core.Node{core.Text{Content: ftype, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+					base.TableCell{Style: fill, Children: []core.Node{core.Text{
+						ContentFunc: func() string {
+							if required {
+								return locales.For(cx).EndpointsRequiredBadge()
+							}
+							return ""
+						},
+						Style:     core.Style{FontSize: tinySize},
+						StyleFunc: ui.Colored(role(cx, "secondary")),
+					}}},
 				},
 			})
 			if len(f.Children) > 0 {
@@ -446,9 +497,8 @@ func (w *workbench) runEndpointHTTPRequest(tree *projectTree, ep workspace.Endpo
 	}
 	tr := locales.For(w.cx)
 	state := tree.endpoints
-	if !tree.trusted.Get() || tree.tools == nil {
-		state.httpMessage.Set(tr.EndpointsRestrictedRun())
-		w.trustPromptFor(tree.canonical, nil)
+	epID := ep.ID()
+	if !w.requireEndpointsTrust(tree, func(msg string) { state.setHTTPMessage(epID, msg) }) {
 		return
 	}
 	if before := state.httpRunning.Get(); before != nil {
@@ -457,7 +507,7 @@ func (w *workbench) runEndpointHTTPRequest(tree *projectTree, ep workspace.Endpo
 	ctx, cancel := context.WithCancel(tree.tools)
 	run := &requestRun{cancel: cancel}
 	state.httpRunning.Set(run)
-	state.httpMessage.Set(tr.HttpSending())
+	state.setHTTPMessage(epID, tr.HttpSending())
 
 	env := state.httpEnv.Get()
 	overlays := w.draftOverlaysFor(tree)
@@ -469,6 +519,7 @@ func (w *workbench) runEndpointHTTPRequest(tree *projectTree, ep workspace.Endpo
 		sourceFile = "endpoints.http"
 	}
 	sourceLine := ep.Line
+	treeCtx := tree.ctx
 
 	go func() {
 		defer cancel()
@@ -479,11 +530,11 @@ func (w *workbench) runEndpointHTTPRequest(tree *projectTree, ep workspace.Endpo
 		parsed := workspace.ParseHTTPFile(rawText)
 		if err == nil && len(parsed.Requests) == 0 {
 			w.cx.Post(func() {
-				if w.project.Get() != tree || state.httpRunning.Get() != run {
+				if (treeCtx != nil && treeCtx.Err() != nil) || state.httpRunning.Get() != run {
 					return
 				}
 				state.httpRunning.Set(nil)
-				state.httpMessage.Set(tr.NoHTTPRequestAtCaret())
+				state.setHTTPMessage(epID, tr.NoHTTPRequestAtCaret())
 			})
 			return
 		}
@@ -512,18 +563,20 @@ func (w *workbench) runEndpointHTTPRequest(tree *projectTree, ep workspace.Endpo
 		}
 		stopped := ctx.Err() != nil
 		w.cx.Post(func() {
-			if w.project.Get() != tree || state.httpRunning.Get() != run {
+			// Guard by tree lifecycle and run handle (not w.project.Get() == tree)
+			// so background project tabs never stay stuck in "Sending…".
+			if (treeCtx != nil && treeCtx.Err() != nil) || state.httpRunning.Get() != run {
 				return
 			}
 			state.httpRunning.Set(nil)
 			switch {
 			case stopped:
-				state.httpMessage.Set(tr.HttpStopped())
+				state.setHTTPMessage(epID, tr.HttpStopped())
 			case err != nil:
-				state.httpMessage.Set(tr.HttpFailed(w.reason(err)))
+				state.setHTTPMessage(epID, tr.HttpFailed(w.reason(err)))
 			case entry != nil:
-				state.httpMessage.Set("")
-				state.httpExchange.Set(entry)
+				state.setHTTPMessage(epID, "")
+				state.setHTTPExchange(epID, entry)
 				if history != nil {
 					history.add(entry)
 					if storeErr != nil {
@@ -537,18 +590,32 @@ func (w *workbench) runEndpointHTTPRequest(tree *projectTree, ep workspace.Endpo
 	}()
 }
 
-func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, state *projectEndpoints, ep workspace.Endpoint) core.Node {
+func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, state *projectEndpoints, resolvedSelection *core.Memo[endpointSelection]) core.Node {
 	tr := locales.For(cx)
-	epID := ep.ID()
-	generated := workspace.FormatEndpointHTTPRequest(ep)
+
+	currentEp := func() (workspace.Endpoint, string, bool) {
+		sel := resolvedSelection.Get()
+		if !sel.ok {
+			return workspace.Endpoint{}, "", false
+		}
+		return sel.ep, sel.ep.ID(), true
+	}
 
 	draftValue := func() string {
-		if d, ok := state.httpDrafts.Get()[epID]; ok {
+		ep, epID, ok := currentEp()
+		if !ok {
+			return ""
+		}
+		if d, exists := state.httpDrafts.Get()[epID]; exists {
 			return d
 		}
-		return generated
+		return workspace.FormatEndpointHTTPRequest(ep)
 	}
 	setDraft := func(text string) {
+		_, epID, ok := currentEp()
+		if !ok {
+			return
+		}
 		state.httpDrafts.Update(func(prev map[string]string) map[string]string {
 			next := maps.Clone(prev)
 			if next == nil {
@@ -559,8 +626,12 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 		})
 	}
 	resetDraft := func() {
+		_, epID, ok := currentEp()
+		if !ok {
+			return
+		}
 		state.httpDrafts.Update(func(prev map[string]string) map[string]string {
-			if _, ok := prev[epID]; !ok {
+			if _, exists := prev[epID]; !exists {
 				return prev
 			}
 			next := maps.Clone(prev)
@@ -585,7 +656,9 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 		},
 		Children: []core.Node{
 			iconButton(cx, "endpoints.http.run", tr.RunHTTPRequest, icons.Run, 24, func() {
-				w.runEndpointHTTPRequest(tree, ep, draftValue())
+				if ep, _, ok := currentEp(); ok {
+					w.runEndpointHTTPRequest(tree, ep, draftValue())
+				}
 			}),
 			stopBtn,
 			ui.Select[string]{
@@ -601,7 +674,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 				},
 				OnChange: state.httpEnv.Set,
 				OptionsFunc: func() []ui.Option[string] {
-					opts := []ui.Option[string]{{Value: "", Label: tr.HttpNoEnvironment()}}
+					opts := []ui.Option[string]{{Value: "", Label: locales.For(cx).HttpNoEnvironment()}}
 					for _, name := range state.httpEnvOptions.Get() {
 						opts = append(opts, ui.Option[string]{Value: name, Label: name})
 					}
@@ -609,20 +682,29 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 				},
 			},
 			iconButton(cx, "endpoints.http.curl", tr.EndpointsCopyCurl, icons.Copy, 24, func() {
+				ep, epID, ok := currentEp()
+				if !ok {
+					return
+				}
+				// Trust-gate environment & body-file resolution identically to runEndpointHTTPRequest / httpCurlID.
+				if !w.requireEndpointsTrust(tree, func(msg string) { state.setHTTPMessage(epID, msg) }) {
+					return
+				}
 				raw := draftValue()
 				parsed := workspace.ParseHTTPFile(raw)
 				if len(parsed.Requests) > 0 {
 					env := state.httpEnv.Get()
 					overlays := w.draftOverlaysFor(tree)
 					folder := tree.root
+					toolsCtx := tree.tools
 					go func() {
 						settings, _ := folder.ReadHTTPEnvironments("endpoints.http", overlays)
 						if !slices.Contains(settings.Names(), env) {
 							env = ""
 						}
-						req, err := folder.ResolveHTTPRequest(tree.ctx, "endpoints.http", parsed.Requests[0], parsed.Variables, settings, env)
+						req, err := folder.ResolveHTTPRequest(toolsCtx, "endpoints.http", parsed.Requests[0], parsed.Variables, settings, env)
 						w.cx.Post(func() {
-							if w.project.Get() != tree {
+							if toolsCtx.Err() != nil || w.project.Get() != tree {
 								return
 							}
 							if err != nil {
@@ -658,11 +740,26 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 		Style:                fill,
 	}
 
+	activeMessage := func() string {
+		_, epID, ok := currentEp()
+		if !ok {
+			return ""
+		}
+		return state.httpMessages.Get()[epID]
+	}
+	activeExchange := core.NewMemo(cx, func() *httpExchange {
+		_, epID, ok := currentEp()
+		if !ok {
+			return nil
+		}
+		return state.httpExchanges.Get()[epID]
+	})
+
 	responsePane := core.View{
 		Style: fill,
 		Children: []core.Node{
 			core.Show{
-				When: func() bool { return state.httpMessage.Get() != "" },
+				When: func() bool { return activeMessage() != "" },
 				Then: func(cx *core.Scope) core.Node {
 					return core.View{
 						Style: core.Style{Padding: core.Symmetric(4, 8), Borders: core.Edges{Bottom: 1}},
@@ -672,7 +769,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 						Children: []core.Node{
 							core.Text{
 								TestID:      "endpoints.http.status",
-								ContentFunc: state.httpMessage.Get,
+								ContentFunc: activeMessage,
 								LiveRegion:  core.LiveRegionPolite,
 								StyleFunc:   ui.Colored(role(cx, "textMuted")),
 							},
@@ -681,13 +778,13 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 				},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				if ex := state.httpExchange.Get(); ex != nil {
+				if ex := activeExchange.Get(); ex != nil {
 					return w.httpExchangeView(cx, tree, ex)
 				}
 				return core.View{
 					Style: fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
 					Children: []core.Node{
-						core.Text{Content: tr.NoHTTPResponses(), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.NoHTTPResponses, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 					},
 				}
 			}),
@@ -705,6 +802,14 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 				Style:       fill,
 				HandleLabel: tr.ResizeHTTPResponse(),
 				OnLayout:    func(b core.Bounds) { splitHeight.Set(b.Size.Height) },
+				OnResize: func(sizes []core.Points) {
+					if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
+						ratio := float32(sizes[0] / (sizes[0] + sizes[1]))
+						if ratio >= 0.15 && ratio <= 0.85 {
+							state.httpSplitRatio.Set(ratio)
+						}
+					}
+				},
 				HandleStyleFunc: func() core.Style {
 					return core.Style{Background: role(cx, "line")()}
 				},
@@ -713,7 +818,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 						MinSize: 60,
 						Size: func() core.Points {
 							if h := splitHeight.Get(); h > 0 {
-								return min(160, max(60, h*0.48))
+								return max(60, h*core.Points(state.httpSplitRatio.Get()))
 							}
 							return 110
 						},
@@ -728,25 +833,49 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 
 // --- 3. Live OpenAPI Tab ---
 
-func (w *workbench) endpointsOpenAPITab(cx *core.Scope, tree *projectTree, state *projectEndpoints, ep workspace.Endpoint) core.Node {
+func (w *workbench) endpointsOpenAPITab(cx *core.Scope, tree *projectTree, state *projectEndpoints, resolvedSelection *core.Memo[endpointSelection]) core.Node {
 	tr := locales.For(cx)
 
 	specText := core.NewMemo(cx, func() string {
-		return workspace.GenerateEndpointOpenAPI(ep, state.openAPIFormat.Get())
+		sel := resolvedSelection.Get()
+		if !sel.ok {
+			return ""
+		}
+		return workspace.GenerateEndpointOpenAPI(sel.ep, state.openAPIFormat.Get())
 	})
 
 	fmtBtn := func(testID, val, label string) core.Node {
-		return ui.Button{
-			TestID: testID,
-			Text:   label,
-			Size:   ui.SizeSmall,
-			Variant: func() ui.ButtonVariant {
-				if state.openAPIFormat.Get() == val {
-					return ui.ButtonPrimary
+		selected := func() bool { return state.openAPIFormat.Get() == val }
+		return base.Button{
+			TestID:   testID,
+			Label:    label,
+			Selected: selected,
+			NoFocus:  true,
+			Style:    center.Merge(core.Style{Height: core.Pt(22), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
+			StyleFunc: func() core.Style {
+				p := cx.Palette()
+				if selected() {
+					return core.Style{Background: p.Accent, BorderColor: p.Accent}
 				}
-				return ui.ButtonOutline
-			}(),
-			OnPress: func() { state.openAPIFormat.Set(val) },
+				return core.Style{
+					Background:  core.Transparent,
+					BorderColor: role(cx, "line")(),
+					Hover:       &core.Style{Background: p.SurfaceHover},
+				}
+			},
+			OnPress: func(core.PressEvent) { state.openAPIFormat.Set(val) },
+			Children: []core.Node{
+				core.Text{
+					Content: label,
+					Style:   core.Style{FontSize: tinySize, FontWeight: ui.Semibold},
+					StyleFunc: func() core.Style {
+						if selected() {
+							return core.Style{Color: cx.Palette().AccentText}
+						}
+						return core.Style{Color: role(cx, "strong")()}
+					},
+				},
+			},
 		}
 	}
 
@@ -758,15 +887,8 @@ func (w *workbench) endpointsOpenAPITab(cx *core.Scope, tree *projectTree, state
 			return core.Style{BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				return core.View{
-					Style: row.Merge(core.Style{Gap: 4}),
-					Children: []core.Node{
-						fmtBtn("endpoints.openapi.yaml", "yaml", "YAML"),
-						fmtBtn("endpoints.openapi.json", "json", "JSON"),
-					},
-				}
-			}),
+			fmtBtn("endpoints.openapi.yaml", "yaml", "YAML"),
+			fmtBtn("endpoints.openapi.json", "json", "JSON"),
 			core.View{Style: fill},
 			iconButton(cx, "endpoints.openapi.copy", tr.EndpointsCopySpec, icons.Copy, 24, func() {
 				w.cx.SetClipboard(specText.Get())
@@ -784,50 +906,56 @@ func (w *workbench) endpointsOpenAPITab(cx *core.Scope, tree *projectTree, state
 		},
 	}
 
+	// Reactive LanguageFunc without outer core.Dynamic — zero editor remounting on YAML/JSON toggle.
 	return core.View{
 		TestID: "endpoints.detail.openapi",
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				lang := "yaml"
-				if state.openAPIFormat.Get() == "json" {
-					lang = "json"
-				}
-				return codeditor.Editor{
-					TestID:               "endpoints.openapi.editor",
-					Label:                tr.EndpointsTabOpenAPI(),
-					Language:             lang,
-					Value:                specText.Get,
-					ReadOnly:             true,
-					NoActiveLine:         true,
-					NoFolding:            true,
-					ScrollBeyondLastLine: -1,
-					FontFamily:           codeFont,
-					FontSize:             bodySize,
-					LineHeight:           codeLine,
-					Style:                fill,
-				}
-			}),
+			codeditor.Editor{
+				TestID: "endpoints.openapi.editor",
+				Label:  tr.EndpointsTabOpenAPI(),
+				LanguageFunc: func() string {
+					if state.openAPIFormat.Get() == "json" {
+						return "json"
+					}
+					return "yaml"
+				},
+				Value:                specText.Get,
+				ReadOnly:             true,
+				NoActiveLine:         true,
+				NoFolding:            true,
+				ScrollBeyondLastLine: -1,
+				FontFamily:           codeFont,
+				FontSize:             bodySize,
+				LineHeight:           codeLine,
+				Style:                fill,
+			},
 		},
 	}
 }
 
 // --- 4. Examples Tab ---
 
-func (w *workbench) endpointsExamplesTab(cx *core.Scope, state *projectEndpoints, ep workspace.Endpoint) core.Node {
+func (w *workbench) endpointsExamplesTab(cx *core.Scope, state *projectEndpoints, resolvedSelection *core.Memo[endpointSelection]) core.Node {
 	tr := locales.For(cx)
 
 	exampleText := core.NewMemo(cx, func() string {
-		return workspace.FormatEndpointExamples(ep, state.exampleLang.Get())
+		sel := resolvedSelection.Get()
+		if !sel.ok {
+			return ""
+		}
+		return workspace.FormatEndpointExamples(sel.ep, state.exampleLang.Get())
 	})
 
-	langOptions := []ui.Option[string]{
-		{Value: "curl", Label: "cURL"},
-		{Value: "http", Label: "HTTP"},
-		{Value: "fetch", Label: "JavaScript (fetch)"},
-		{Value: "go", Label: "Go (net/http)"},
-		{Value: "python", Label: "Python (requests)"},
+	langOptions := func() []ui.Option[string] {
+		return []ui.Option[string]{
+			{Value: "curl", Label: "cURL"},
+			{Value: "http", Label: "HTTP"},
+			{Value: "fetch", Label: "JavaScript (fetch)"},
+			{Value: "go", Label: "Go (net/http)"},
+			{Value: "python", Label: "Python (requests)"},
+		}
 	}
 
 	toolbar := core.View{
@@ -844,7 +972,7 @@ func (w *workbench) endpointsExamplesTab(cx *core.Scope, state *projectEndpoints
 				Style:       core.Style{Width: core.Pt(156)},
 				Value:       state.exampleLang.Get,
 				OnChange:    state.exampleLang.Set,
-				OptionsFunc: func() []ui.Option[string] { return langOptions },
+				OptionsFunc: langOptions,
 			},
 			core.View{Style: fill},
 			iconButton(cx, "endpoints.examples.copy", tr.EndpointsCopyExample, icons.Copy, 24, func() {
@@ -853,42 +981,45 @@ func (w *workbench) endpointsExamplesTab(cx *core.Scope, state *projectEndpoints
 		},
 	}
 
+	// Reactive LanguageFunc + dynamic Highlighter without outer core.Dynamic.
 	return core.View{
 		TestID: "endpoints.detail.examples",
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				lang := "bash"
-				switch state.exampleLang.Get() {
-				case "http":
-					lang = "http"
-				case "fetch":
-					lang = "javascript"
-				case "go":
-					lang = "go"
-				case "python":
-					lang = "python"
-				}
-				ed := codeditor.Editor{
-					TestID:               "endpoints.examples.editor",
-					Label:                tr.EndpointsTabExamples(),
-					Language:             lang,
-					Value:                exampleText.Get,
-					ReadOnly:             true,
-					NoActiveLine:         true,
-					NoFolding:            true,
-					ScrollBeyondLastLine: -1,
-					FontFamily:           codeFont,
-					FontSize:             bodySize,
-					LineHeight:           codeLine,
-					Style:                fill,
-				}
-				if lang == "http" {
-					ed.Highlighter = func(string) editor.Highlighter { return httpHighlighter{} }
-				}
-				return ed
-			}),
+			codeditor.Editor{
+				TestID: "endpoints.examples.editor",
+				Label:  tr.EndpointsTabExamples(),
+				LanguageFunc: func() string {
+					switch state.exampleLang.Get() {
+					case "http":
+						return "http"
+					case "fetch":
+						return "javascript"
+					case "go":
+						return "go"
+					case "python":
+						return "python"
+					default:
+						return "bash"
+					}
+				},
+				Highlighter: func(lang string) editor.Highlighter {
+					if lang == "http" {
+						return httpHighlighter{}
+					}
+					return nil
+				},
+				Value:                exampleText.Get,
+				ReadOnly:             true,
+				NoActiveLine:         true,
+				NoFolding:            true,
+				ScrollBeyondLastLine: -1,
+				FontFamily:           codeFont,
+				FontSize:             bodySize,
+				LineHeight:           codeLine,
+				Style:                fill,
+			},
 		},
 	}
 }

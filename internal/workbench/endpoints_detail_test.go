@@ -7,8 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestEndpointsFiltersGroupingAndDetailTabs(t *testing.T) {
@@ -64,6 +69,8 @@ paths:
 
 	var w *workbench
 	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+	saveDest := filepath.Join(root, "exported-openapi.yaml")
+	app.SaveFile = func(nsgotest.FileSave) string { return saveDest }
 
 	app.Post(func() { w.runAction(endpointsToolID) })
 	app.WaitFor("id:endpoints-tool-window", uiWait)
@@ -111,11 +118,19 @@ paths:
 	app.Press(`role:option "All modules"`)
 	app.WaitFor(`id:endpoints.list >> text:"/gateway/ping"`, uiWait)
 
-	// 5. Group By Module renders group rows and keeps children visible
+	// 5. Group By Module renders group rows, supports selecting group headers for arrow navigation,
+	// and resolves the group's first endpoint into the Detail Pane.
 	app.Post(func() { w.project.Get().endpoints.groupBy.Set(endpointsGroupModule) })
 	app.WaitFor(`id:endpoints.list >> text:"billing-service"`, uiWait)
 	app.WaitFor(`id:endpoints.list >> text:"go-gateway"`, uiWait)
 	app.WaitFor(`id:endpoints.list >> text:"/payments/{tenant}"`, uiWait)
+	app.Post(func() {
+		w.project.Get().endpoints.selected.Set("group:module:billing-service")
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return w.project.Get().endpoints.selected.Get() == "group:module:billing-service" &&
+			app.Find("id:endpoints.doc.path").Text == "/payments/{tenant}"
+	})
 	app.Post(func() { w.project.Get().endpoints.groupBy.Set(endpointsGroupNone) })
 
 	// 6. Documentation detail tab shows Base URL, summary, params, DTO sample JSON, and clickable source link
@@ -128,7 +143,7 @@ paths:
 	})
 	app.WaitFor(`id:endpoints.doc.params >> text:"dryRun"`, uiWait)
 
-	// 7. OpenAPI tab: YAML -> JSON format switch and full project export to openapi.yaml
+	// 7. OpenAPI tab: YAML -> JSON format switch (reactive LanguageFunc, zero remount) and safe SaveFile export
 	app.Press("id:endpoints.tab.openapi")
 	app.WaitFor("id:endpoints.detail.openapi", uiWait)
 	app.WaitFor(`id:endpoints.openapi.editor >> text:"openapi: 3.0.3"`, uiWait)
@@ -138,7 +153,7 @@ paths:
 
 	app.Post(func() { w.exportFullOpenAPI(w.project.Get(), "yaml", "save") })
 	app.WaitUntil(uiWait, func() bool {
-		data, err := os.ReadFile(filepath.Join(root, "openapi.yaml"))
+		data, err := os.ReadFile(saveDest)
 		return err == nil && strings.Contains(string(data), "/payments/{tenant}")
 	})
 
@@ -150,7 +165,7 @@ paths:
 	app.WaitFor(`id:endpoints.examples.editor >> text:"import requests"`, uiWait)
 }
 
-func TestEndpointsEmbeddedHTTPClientRunHistoryAndTrustGate(t *testing.T) {
+func TestEndpointsEmbeddedHTTPClientRunHistoryIsolationAndTrustGates(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -167,46 +182,74 @@ func TestEndpointsEmbeddedHTTPClientRunHistoryAndTrustGate(t *testing.T) {
 	writeSearchFixture(t, root, "main.go", `package main
 import "net/http"
 func main() {
-    http.HandleFunc("GET /ping", handlePing)
+    http.HandleFunc("GET /alpha", handleAlpha)
+    http.HandleFunc("GET /beta", handleBeta)
 }
 `)
 	writeSearchFixture(t, root, "http-client.env.json", `{"dev":{"host":"`+srv.URL+`","token":"dev-secret"}}`)
 
 	var w *workbench
+	var openedURL string
+	var saveCalled atomic.Bool
 	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+	app.OpenURL = func(target string) bool { openedURL = target; return true }
+	app.SaveFile = func(nsgotest.FileSave) string { saveCalled.Store(true); return filepath.Join(root, "blocked.yaml") }
 
 	app.Post(func() { w.runAction(endpointsToolID) })
-	app.WaitFor(`id:endpoints.list >> text:"/ping"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/alpha"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/beta"`, uiWait)
 
-	// Switch to embedded HTTP Client tab and configure env + custom request draft
+	// Switch to embedded HTTP Client tab and run /alpha
+	app.Press(`id:endpoints.list >> text:"/alpha"`)
 	app.Press("id:endpoints.tab.http")
 	app.WaitFor("id:endpoints.detail.http", uiWait)
 	app.WaitUntil(uiWait, func() bool {
 		return len(w.project.Get().endpoints.httpEnvOptions.Get()) > 0
 	})
+
+	var alphaID, betaID string
 	app.Post(func() {
 		tree := w.project.Get()
 		tree.endpoints.httpEnv.Set("dev")
-		epID := tree.endpoints.items.Get()[0].ID()
+		for _, ep := range tree.endpoints.items.Get() {
+			if ep.Path == "/alpha" {
+				alphaID = ep.ID()
+			} else if ep.Path == "/beta" {
+				betaID = ep.ID()
+			}
+		}
+		tree.endpoints.selected.Set(alphaID)
+		tree.endpoints.lastEndpointID.Set(alphaID)
 		tree.endpoints.httpDrafts.Set(map[string]string{
-			epID: "GET {{host}}/ping\nX-Token: {{token}}\nAccept: application/json\n",
+			alphaID: "GET {{host}}/alpha\nX-Token: {{token}}\nAccept: application/json\n",
 		})
 	})
 
-	// Run request from embedded HTTP Client tab
 	app.Press("id:endpoints.http.run")
 	app.WaitFor("id:http-status", uiWait)
 	app.WaitUntil(uiWait, func() bool {
-		return strings.Contains(app.Find("id:http-status").Text, "200 OK")
-	})
-	app.WaitUntil(uiWait, func() bool {
-		ex := w.project.Get().endpoints.httpExchange.Get()
+		ex := w.project.Get().endpoints.httpExchanges.Get()[alphaID]
 		return ex != nil && strings.Contains(ex.formatted, "dev-secret")
 	})
-	app.WaitFor("id:http-result", uiWait)
 	if hits.Load() != 1 {
 		t.Fatalf("expected 1 HTTP hit, got %d", hits.Load())
 	}
+
+	// Per-endpoint response isolation: selecting /beta must NOT show /alpha's response
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.endpoints.selected.Set(betaID)
+		tree.endpoints.lastEndpointID.Set(betaID)
+	})
+	app.WaitForGone("id:http-status", uiWait)
+
+	// Switching back to /alpha restores /alpha's cached response
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.endpoints.selected.Set(alphaID)
+		tree.endpoints.lastEndpointID.Set(alphaID)
+	})
+	app.WaitFor("id:http-status", uiWait)
 
 	// Verify exchange persisted into project HTTP Client history
 	app.WaitUntil(uiWait, func() bool {
@@ -214,19 +257,127 @@ func main() {
 		return err == nil && len(entries) >= 1
 	})
 
-	// Revoke trust (Restricted Mode): Run & Open in Browser must block and open Trust Project dialog
+	// Dangerous non-http(s) URL scheme must never open in browser even when trusted
+	app.Post(func() {
+		w.openEndpointInBrowser(w.project.Get(), workspace.Endpoint{
+			Method:   "GET",
+			Protocol: workspace.EndpointProtocolHTTP,
+			BaseURL:  "javascript:alert(1)",
+			Path:     "/",
+		})
+	})
+	if openedURL != "" {
+		t.Fatalf("dangerous URL scheme opened in browser: %q", openedURL)
+	}
+
+	// Revoke trust (Restricted Mode): Run, Copy as cURL, Save OpenAPI, and Open in Browser must all be blocked
 	app.Post(func() {
 		tree := w.project.Get()
 		w.setProjectTrust(tree.canonical, false, false)
 	})
 	app.WaitUntil(uiWait, func() bool { return !w.project.Get().trusted.Get() })
 
+	// 1) Embedded Run blocked
 	app.Press("id:endpoints.http.run")
 	app.WaitFor("id:project-trust.dialog", uiWait)
 	app.WaitFor("id:endpoints.http.status", uiWait)
 	if hits.Load() != 1 {
 		t.Fatalf("Restricted Mode allowed HTTP request execution: hits=%d, want 1", hits.Load())
 	}
+	app.Press("id:project-trust.cancel")
+	app.WaitForGone("id:project-trust.dialog", uiWait)
+
+	// 2) Copy as cURL blocked
+	app.Press("id:endpoints.http.curl")
+	app.WaitFor("id:project-trust.dialog", uiWait)
+	app.Press("id:project-trust.cancel")
+	app.WaitForGone("id:project-trust.dialog", uiWait)
+
+	// 3) Save OpenAPI blocked before touching SaveFile
+	app.Post(func() { w.exportFullOpenAPI(w.project.Get(), "yaml", "save") })
+	app.WaitFor("id:project-trust.dialog", uiWait)
+	if saveCalled.Load() {
+		t.Fatal("Restricted Mode allowed OpenAPI SaveFile")
+	}
+	app.Press("id:project-trust.cancel")
+	app.WaitForGone("id:project-trust.dialog", uiWait)
+
+	// 4) Open in Browser blocked
+	app.Post(func() {
+		w.openEndpointInBrowser(w.project.Get(), workspace.Endpoint{
+			Method:   "GET",
+			Protocol: workspace.EndpointProtocolHTTP,
+			BaseURL:  "http://localhost:8080",
+			Path:     "/alpha",
+		})
+	})
+	app.WaitFor("id:project-trust.dialog", uiWait)
+	if openedURL != "" {
+		t.Fatalf("Restricted Mode allowed Open in Browser: %q", openedURL)
+	}
+}
+
+func TestEndpointsMultiProjectBackgroundCompletion(t *testing.T) {
+	gate := make(chan struct{})
+	var closeGateOnce sync.Once
+	releaseGate := func() { closeGateOnce.Do(func() { close(gate) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = rw.Write([]byte(`{"project":"A"}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(releaseGate)
+
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	writeSearchFixture(t, rootA, "main.go", `package main
+import "net/http"
+func main() { http.HandleFunc("GET /proj-a", handleA) }
+`)
+	writeSearchFixture(t, rootB, "main.go", `package main
+import "net/http"
+func main() { http.HandleFunc("GET /proj-b", handleB) }
+`)
+
+	var w *workbench
+	var treeA *projectTree
+	app := startWorkbenchProjectWithHandle(t, rootA, func(wb *workbench) { w = wb })
+	app.Post(func() {
+		treeA = w.project.Get()
+		w.runAction(endpointsToolID)
+	})
+	app.WaitFor(`id:endpoints.list >> text:"/proj-a"`, uiWait)
+
+	// Start an in-flight HTTP request and refresh on Project A, then switch active project tab to Project B.
+	var epA workspace.Endpoint
+	app.Post(func() {
+		epA = treeA.endpoints.items.Get()[0]
+		w.runEndpointHTTPRequest(treeA, epA, "GET "+srv.URL+"/proj-a\n")
+		w.refreshEndpoints(treeA)
+		canonicalB, err := filepath.EvalSymlinks(rootB)
+		if err != nil {
+			canonicalB = rootB
+		}
+		w.setProjectTrust(canonicalB, true, false)
+		w.openProjectInTab(rootB)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.project.Get()
+		return cur != nil && cur != treeA
+	})
+
+	// Release server gate while Project B is foreground; Project A must finish cleanly (never stuck).
+	releaseGate()
+	app.WaitUntil(uiWait, func() bool {
+		return !treeA.endpoints.loading.Get() &&
+			treeA.endpoints.httpRunning.Get() == nil &&
+			treeA.endpoints.httpExchanges.Get()[epA.ID()] != nil
+	})
 }
 
 func TestEndpointsIncrementalRefreshOnInvalidate(t *testing.T) {

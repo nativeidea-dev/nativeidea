@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -44,7 +43,18 @@ const (
 	endpointsSplitAuto       = "auto"
 	endpointsSplitHorizontal = "horizontal"
 	endpointsSplitVertical   = "vertical"
+
+	endpointsHTTPResponseCap = 50
 )
+
+type endpointSelection struct {
+	ep workspace.Endpoint
+	ok bool
+}
+
+func (a endpointSelection) equal(b endpointSelection) bool {
+	return a.ok == b.ok && (!a.ok || a.ep.Equal(b.ep))
+}
 
 type projectEndpoints struct {
 	items              *core.Signal[[]workspace.Endpoint]
@@ -60,9 +70,12 @@ type projectEndpoints struct {
 	groupBy            *core.Signal[string]
 	expanded           *core.Signal[[]string]
 	selected           *core.Signal[string]
+	lastEndpointID     *core.Signal[string]
 	detailTab          *core.Signal[int]
 	showDetail         *core.Signal[bool]
 	splitMode          *core.Signal[string]
+	splitRatio         *core.Signal[float32]
+	httpSplitRatio     *core.Signal[float32]
 	autoscrollToSource *core.Signal[bool]
 	openAPIFormat      *core.Signal[string]
 	exampleLang        *core.Signal[string]
@@ -71,10 +84,12 @@ type projectEndpoints struct {
 	httpEnvOptions     *core.Signal[[]string]
 	httpEnvReload      *core.Signal[uint64]
 	httpRunning        *core.Signal[*requestRun]
-	httpMessage        *core.Signal[string]
-	httpExchange       *core.Signal[*httpExchange]
+	httpMessages       *core.Signal[map[string]string]
+	httpExchanges      *core.Signal[map[string]*httpExchange]
+	httpOrder          []string
 	refreshSeq         *core.Signal[uint64]
 	loaded             bool
+	dirty              bool
 	requestID          uint64
 	index              *workspace.EndpointIndex
 	listRef            base.TreeRef
@@ -95,9 +110,12 @@ func newProjectEndpoints(cx *core.Scope) *projectEndpoints {
 		groupBy:            core.NewSignal(cx, endpointsGroupNone),
 		expanded:           core.NewSignalFunc(cx, []string(nil), slices.Equal),
 		selected:           core.NewSignal(cx, ""),
+		lastEndpointID:     core.NewSignal(cx, ""),
 		detailTab:          core.NewSignal(cx, endpointsTabDoc),
 		showDetail:         core.NewSignal(cx, true),
 		splitMode:          core.NewSignal(cx, endpointsSplitAuto),
+		splitRatio:         core.NewSignal[float32](cx, 0.44),
+		httpSplitRatio:     core.NewSignal[float32](cx, 0.48),
 		autoscrollToSource: core.NewSignal(cx, true),
 		openAPIFormat:      core.NewSignal(cx, "yaml"),
 		exampleLang:        core.NewSignal(cx, "curl"),
@@ -106,8 +124,8 @@ func newProjectEndpoints(cx *core.Scope) *projectEndpoints {
 		httpEnvOptions:     core.NewSignalFunc(cx, []string(nil), slices.Equal),
 		httpEnvReload:      core.NewSignal(cx, uint64(0)),
 		httpRunning:        core.NewSignal(cx, (*requestRun)(nil)),
-		httpMessage:        core.NewSignal(cx, ""),
-		httpExchange:       core.NewSignal(cx, (*httpExchange)(nil)),
+		httpMessages:       core.NewSignalFunc(cx, map[string]string{}, maps.Equal),
+		httpExchanges:      core.NewSignalFunc(cx, map[string]*httpExchange{}, maps.Equal),
 		refreshSeq:         core.NewSignal(cx, uint64(0)),
 		index:              workspace.NewEndpointIndex(),
 	}
@@ -120,7 +138,94 @@ func (ep *projectEndpoints) invalidate(paths ...string) {
 	if ep.index != nil {
 		ep.index.Invalidate(paths...)
 	}
+	ep.dirty = true
 	ep.refreshSeq.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (ep *projectEndpoints) touchHTTPKey(epID string) {
+	if epID == "" {
+		return
+	}
+	if idx := slices.Index(ep.httpOrder, epID); idx >= 0 {
+		ep.httpOrder = slices.Delete(ep.httpOrder, idx, idx+1)
+	}
+	ep.httpOrder = append(ep.httpOrder, epID)
+	for len(ep.httpOrder) > endpointsHTTPResponseCap {
+		evict := ep.httpOrder[0]
+		ep.httpOrder = ep.httpOrder[1:]
+		ep.httpExchanges.Update(func(prev map[string]*httpExchange) map[string]*httpExchange {
+			if _, ok := prev[evict]; !ok {
+				return prev
+			}
+			next := maps.Clone(prev)
+			delete(next, evict)
+			return next
+		})
+		ep.httpMessages.Update(func(prev map[string]string) map[string]string {
+			if _, ok := prev[evict]; !ok {
+				return prev
+			}
+			next := maps.Clone(prev)
+			delete(next, evict)
+			return next
+		})
+	}
+}
+
+func (ep *projectEndpoints) setHTTPMessage(epID, msg string) {
+	if ep == nil || epID == "" {
+		return
+	}
+	ep.touchHTTPKey(epID)
+	ep.httpMessages.Update(func(prev map[string]string) map[string]string {
+		next := maps.Clone(prev)
+		if next == nil {
+			next = make(map[string]string)
+		}
+		if msg == "" {
+			delete(next, epID)
+		} else {
+			next[epID] = msg
+		}
+		return next
+	})
+}
+
+func (ep *projectEndpoints) setHTTPExchange(epID string, ex *httpExchange) {
+	if ep == nil || epID == "" {
+		return
+	}
+	ep.touchHTTPKey(epID)
+	ep.httpExchanges.Update(func(prev map[string]*httpExchange) map[string]*httpExchange {
+		next := maps.Clone(prev)
+		if next == nil {
+			next = make(map[string]*httpExchange)
+		}
+		if ex == nil {
+			delete(next, epID)
+		} else {
+			next[epID] = ex
+		}
+		return next
+	})
+}
+
+func (w *workbench) requireEndpointsTrust(tree *projectTree, setMsg func(string)) bool {
+	if tree == nil || tree.root == nil {
+		return false
+	}
+	if tree.trusted.Get() && tree.tools != nil && tree.root.RequireTrust() == nil {
+		return true
+	}
+	if setMsg != nil {
+		setMsg(locales.For(w.cx).EndpointsRestrictedRun())
+	}
+	if tree.remote != nil {
+		w.trustPromptForRemote(tree.canonical, nil, nil)
+	} else {
+		w.trustPromptFor(tree.canonical, nil)
+	}
+	return false
 }
 
 func (w *workbench) toggleEndpoints() {
@@ -132,7 +237,7 @@ func (w *workbench) toggleEndpoints() {
 		return
 	}
 	tree.docks.show(endpointsPaneID)
-	if !tree.endpoints.loaded {
+	if !tree.endpoints.loaded || tree.endpoints.dirty {
 		w.refreshEndpoints(tree)
 	}
 	w.focusDock(tree, endpointsPaneID, tree.endpoints.listRef.Focus)
@@ -144,11 +249,13 @@ func (w *workbench) refreshEndpoints(tree *projectTree) {
 	}
 	ep := tree.endpoints
 	ep.loaded = true
+	ep.dirty = false
 	ep.requestID++
 	reqID := ep.requestID
 	ep.loading.Set(true)
 	ep.errorText.Set("")
-	overlays := w.draftOverlays()
+	// Always snapshot overlays belonging exclusively to this project tree (multi-project safe).
+	overlays := w.draftOverlaysFor(tree)
 	ctx := tree.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -166,7 +273,9 @@ func (w *workbench) refreshEndpoints(tree *projectTree) {
 			found, err = workspace.DiscoverEndpoints(ctx, root, overlays)
 		}
 		w.cx.Post(func() {
-			if ctx.Err() != nil || w.project.Get() != tree || ep.requestID != reqID {
+			// Guard by project lifecycle ctx and requestID only (not w.project.Get() == tree)
+			// so background project tabs never stay stuck in "Scanning…".
+			if ctx.Err() != nil || ep.requestID != reqID {
 				return
 			}
 			ep.loading.Set(false)
@@ -175,13 +284,19 @@ func (w *workbench) refreshEndpoints(tree *projectTree) {
 				return
 			}
 			ep.items.Set(found)
-			if cur := ep.selected.Get(); cur != "" {
+			if cur := ep.selected.Get(); cur != "" && !strings.HasPrefix(cur, "group:") {
 				if !slices.ContainsFunc(found, func(item workspace.Endpoint) bool { return item.ID() == cur }) {
 					ep.selected.Set("")
 				}
 			}
+			if last := ep.lastEndpointID.Get(); last != "" {
+				if !slices.ContainsFunc(found, func(item workspace.Endpoint) bool { return item.ID() == last }) {
+					ep.lastEndpointID.Set("")
+				}
+			}
 			if ep.selected.Get() == "" && len(found) > 0 {
 				ep.selected.Set(found[0].ID())
+				ep.lastEndpointID.Set(found[0].ID())
 			}
 		})
 	}()
@@ -259,10 +374,7 @@ func (w *workbench) openEndpointInBrowser(tree *projectTree, ep workspace.Endpoi
 	if tree == nil || tree.endpoints == nil {
 		return
 	}
-	tr := locales.For(w.cx)
-	if !tree.trusted.Get() {
-		tree.endpoints.errorText.Set(tr.EndpointsRestrictedRun())
-		w.trustPromptFor(tree.canonical, nil)
+	if !w.requireEndpointsTrust(tree, tree.endpoints.errorText.Set) {
 		return
 	}
 	resolved := w.resolveEndpointEffective(tree, ep)
@@ -278,6 +390,9 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 	if tree == nil || tree.root == nil || tree.endpoints == nil {
 		return
 	}
+	if mode == "save" && !w.requireEndpointsTrust(tree, tree.endpoints.errorText.Set) {
+		return
+	}
 	tr := locales.For(w.cx)
 	title := filepath.Base(tree.root.Path)
 	raw := tree.endpoints.items.GetUntracked()
@@ -291,6 +406,7 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 	}
 	rootPath := tree.root.Path
 	rootFolder := tree.root
+	isRemote := tree.remote != nil
 	go func() {
 		spec := workspace.GenerateProjectOpenAPI(title, resolved, format)
 		if ctx.Err() != nil {
@@ -299,7 +415,7 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 		switch mode {
 		case "copy":
 			w.cx.Post(func() {
-				if w.project.Get() != tree {
+				if ctx.Err() != nil || w.project.Get() != tree {
 					return
 				}
 				w.cx.SetClipboard(spec)
@@ -307,38 +423,52 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 			})
 		case "save":
 			filename := "openapi.yaml"
+			mimeType := "application/yaml"
 			if strings.EqualFold(format, "json") {
 				filename = "openapi.json"
+				mimeType = "application/json"
 			}
-			rootFS, err := os.OpenRoot(rootPath)
-			if err == nil {
-				func() {
-					defer rootFS.Close()
-					f, createErr := rootFS.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-					if createErr != nil {
-						err = createErr
-						return
-					}
-					_, writeErr := f.WriteString(spec)
-					closeErr := f.Close()
-					if writeErr != nil {
-						err = writeErr
-					} else {
-						err = closeErr
-					}
-				}()
+			startDir := rootPath
+			if isRemote {
+				startDir = ""
 			}
 			w.cx.Post(func() {
-				if w.project.Get() != tree {
+				if ctx.Err() != nil || w.project.Get() != tree {
 					return
 				}
-				if err != nil {
-					tree.endpoints.errorText.Set(w.reason(err))
+				if !w.requireEndpointsTrust(tree, tree.endpoints.errorText.Set) {
 					return
 				}
-				tree.read(".")
-				tree.endpoints.statusText.Set(tr.EndpointsSavedSpec(filename))
-				w.openFile(rootFolder, filename, false)
+				w.cx.SaveFile(core.SaveOptions{
+					Name:  filename,
+					MIME:  mimeType,
+					Start: startDir,
+					Data:  []byte(spec),
+				}, func(saved bool, savedPath string, saveErr error) {
+					if ctx.Err() != nil {
+						return
+					}
+					if saveErr != nil {
+						tree.endpoints.errorText.Set(w.reason(saveErr))
+						return
+					}
+					if !saved {
+						return
+					}
+					baseName := filepath.Base(savedPath)
+					if baseName == "" || baseName == "." {
+						baseName = filename
+					}
+					tree.endpoints.statusText.Set(tr.EndpointsSavedSpec(baseName))
+					if !isRemote && savedPath != "" {
+						if rel, err := filepath.Rel(rootPath, savedPath); err == nil && filepath.IsLocal(rel) {
+							tree.read(filepath.Dir(rel))
+							if w.project.Get() == tree {
+								w.openFile(rootFolder, rel, false)
+							}
+						}
+					}
+				})
 			})
 		default:
 			ext := "yaml"
@@ -346,7 +476,7 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 				ext = "json"
 			}
 			w.cx.Post(func() {
-				if w.project.Get() != tree {
+				if ctx.Err() != nil || w.project.Get() != tree {
 					return
 				}
 				w.createScratch("openapi", ext, spec, nil)
@@ -546,6 +676,7 @@ type endpointsTreeSnapshot struct {
 	byID        map[string]workspace.Endpoint
 	groupCounts map[string]int
 	groupKeys   map[string]string
+	groupFirst  map[string]workspace.Endpoint
 	groupIDs    []string
 }
 
@@ -554,6 +685,7 @@ func buildEndpointsTree(filtered []workspace.Endpoint, groupBy string) endpoints
 		byID:        make(map[string]workspace.Endpoint, len(filtered)),
 		groupCounts: make(map[string]int),
 		groupKeys:   make(map[string]string),
+		groupFirst:  make(map[string]workspace.Endpoint),
 	}
 	for _, ep := range filtered {
 		snap.byID[ep.ID()] = ep
@@ -609,6 +741,9 @@ func buildEndpointsTree(filtered []workspace.Endpoint, groupBy string) endpoints
 		}
 		snap.groupCounts[gid] = len(children)
 		snap.groupKeys[gid] = key
+		if len(buckets[key]) > 0 {
+			snap.groupFirst[gid] = buckets[key][0]
+		}
 		snap.groupIDs = append(snap.groupIDs, gid)
 		snap.items = append(snap.items, base.TreeItem{
 			ID:       gid,
@@ -632,6 +767,7 @@ func (w *workbench) endpointContextMenuItems(tr locales.Messages, tree *projectT
 		{Label: tr.EndpointsGenerateHTTPRequest(), Icon: icon(icons.HTTPClient), OnSelect: func() { w.openEndpointInHTTPClient(tree, ep) }},
 		{Label: tr.EndpointsRunRequest(), Icon: icon(icons.Run), Disabled: !canRun, OnSelect: func() {
 			tree.endpoints.selected.Set(ep.ID())
+			tree.endpoints.lastEndpointID.Set(ep.ID())
 			tree.endpoints.showDetail.Set(true)
 			tree.endpoints.detailTab.Set(endpointsTabHTTP)
 			w.runEndpointHTTPRequest(tree, ep, w.endpointRequestContent(tree, ep))
@@ -644,6 +780,7 @@ func (w *workbench) endpointContextMenuItems(tr locales.Messages, tree *projectT
 		{Separator: true},
 		{Label: tr.EndpointsShowOpenAPI(), Icon: icon(icons.EndpointOpenAPI), OnSelect: func() {
 			tree.endpoints.selected.Set(ep.ID())
+			tree.endpoints.lastEndpointID.Set(ep.ID())
 			tree.endpoints.showDetail.Set(true)
 			tree.endpoints.detailTab.Set(endpointsTabOpenAPI)
 		}},
@@ -651,34 +788,44 @@ func (w *workbench) endpointContextMenuItems(tr locales.Messages, tree *projectT
 }
 
 func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
+	viewCx := cx
 	tr := locales.For(cx)
 	state := tree.endpoints
 
-	// Initial lazy scan when tool window becomes visible.
+	// Initial lazy scan or deferred dirty rescan when tool window becomes visible.
 	cx.Effect(func() {
-		if tree.docks.visible(endpointsPaneID) && !state.loaded {
+		if tree.docks.visible(endpointsPaneID) && (!state.loaded || state.dirty) {
 			w.refreshEndpoints(tree)
 		}
 	})
 
 	// 400ms debounced incremental refresh on workspace file saves / syncProject.
+	// When the tool window is hidden, keep dirty=true and defer scanning until opened.
 	cx.Effect(func() {
 		rev := state.refreshSeq.Get()
 		if rev == 0 || !state.loaded {
 			return
 		}
+		if !tree.docks.visible(endpointsPaneID) {
+			state.dirty = true
+			return
+		}
 		ctx := cx.Context()
 		cx.AfterFunc(400*time.Millisecond, func() {
-			if ctx.Err() != nil || w.project.Get() != tree {
+			if ctx.Err() != nil || (tree.ctx != nil && tree.ctx.Err() != nil) {
 				return
 			}
 			w.refreshEndpoints(tree)
 		})
 	})
 
-	// Refresh HTTP environment list when HTTP Client tab or reload signal changes.
+	// Refresh HTTP environment list when http-client.env.json reloads, project syncs, or reload triggers.
 	cx.Effect(func() {
 		state.httpEnvReload.Get()
+		state.refreshSeq.Get()
+		if tree.http != nil {
+			tree.http.reload.Get()
+		}
 		if !tree.docks.visible(endpointsPaneID) {
 			return
 		}
@@ -687,7 +834,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		go func() {
 			data, err := tree.root.ReadHTTPEnvironments("endpoints.http", overlays)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil || (tree.ctx != nil && tree.ctx.Err() != nil) {
 					return
 				}
 				if err == nil {
@@ -713,41 +860,61 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		return buildEndpointsTree(filtered.Get(), state.groupBy.Get())
 	}, nil)
 
-	// Automatically expand groups whenever grouping mode changes or search query is active.
+	// Only auto-expand groups when groupBy changes or a non-empty search query changes,
+	// so manual user group collapses are never clobbered by background refreshes.
+	prevGroupBy := state.groupBy.GetUntracked()
+	prevQuery := state.query.GetUntracked()
 	cx.Effect(func() {
 		gb := state.groupBy.Get()
-		_ = state.query.Get()
-		snap := treeSnap.Get()
-		if gb != endpointsGroupNone && len(snap.groupIDs) > 0 {
-			state.expanded.Set(slices.Clone(snap.groupIDs))
+		q := strings.TrimSpace(state.query.Get())
+		groupChanged := gb != prevGroupBy
+		queryActivated := q != "" && q != prevQuery
+		prevGroupBy = gb
+		prevQuery = q
+		if gb != endpointsGroupNone && (groupChanged || queryActivated) {
+			snap := treeSnap.GetUntracked()
+			if len(snap.groupIDs) > 0 {
+				state.expanded.Set(slices.Clone(snap.groupIDs))
+			}
 		}
 	})
 
-	selectedEndpoint := func() (workspace.Endpoint, bool) {
+	// Stable memoized selection using Endpoint.Equal so background refreshes/re-groupings
+	// do not tear down or reset the Detail Pane / embedded HTTP editor.
+	activeSelection := core.NewMemoFunc(cx, func() endpointSelection {
 		snap := treeSnap.Get()
-		id := state.selected.Get()
-		if ep, ok := snap.byID[id]; ok {
-			return ep, true
+		selID := state.selected.Get()
+		if ep, ok := snap.byID[selID]; ok {
+			return endpointSelection{ep: ep, ok: true}
+		}
+		if ep, ok := snap.groupFirst[selID]; ok {
+			return endpointSelection{ep: ep, ok: true}
+		}
+		if lastID := state.lastEndpointID.Get(); lastID != "" {
+			if ep, ok := snap.byID[lastID]; ok {
+				return endpointSelection{ep: ep, ok: true}
+			}
 		}
 		if items := filtered.Get(); len(items) > 0 {
-			return items[0], true
+			return endpointSelection{ep: items[0], ok: true}
 		}
-		return workspace.Endpoint{}, false
-	}
+		return endpointSelection{}
+	}, endpointSelection.equal)
 
-	// F4 jumps to selected endpoint source when Endpoints tool window has focus.
+	// F4 jumps to selected endpoint source only when THIS project is active and Endpoints is focused.
 	cx.Effect(func() {
-		if w.pane.Get() == endpointsPaneID && w.openDialog.Get() == "" {
+		if w.project.Get() == tree && w.pane.Get() == endpointsPaneID && w.openDialog.Get() == "" {
 			cx.OnKeyWith("f4", core.KeyOptions{When: core.KeyNotEditing}, func() {
-				if ep, ok := selectedEndpoint(); ok {
-					w.jumpToEndpointSource(tree, ep)
+				if sel := activeSelection.GetUntracked(); sel.ok {
+					w.jumpToEndpointSource(tree, sel.ep)
 				}
 			})
 		}
 	})
 
 	moduleOptions := func() []ui.Option[string] {
-		opts := []ui.Option[string]{{Value: "ALL", Label: tr.EndpointsAllModules()}}
+		t := locales.For(cx)
+		opts := []ui.Option[string]{{Value: "ALL", Label: t.EndpointsAllModules()}}
 		seen := make(map[string]bool)
 		var mods []string
 		for _, ep := range state.items.Get() {
@@ -763,17 +930,21 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		return opts
 	}
 
-	typeOptions := []ui.Option[string]{
-		{Value: "ALL", Label: tr.EndpointsAllTypes()},
-		{Value: string(workspace.EndpointProtocolHTTP), Label: "HTTP"},
-		{Value: string(workspace.EndpointProtocolWebSocket), Label: "WebSocket"},
-		{Value: string(workspace.EndpointProtocolGraphQL), Label: "GraphQL"},
-		{Value: string(workspace.EndpointProtocolGRPC), Label: "gRPC"},
-		{Value: string(workspace.EndpointProtocolOpenAPI), Label: "OpenAPI"},
+	typeOptions := func() []ui.Option[string] {
+		t := locales.For(cx)
+		return []ui.Option[string]{
+			{Value: "ALL", Label: t.EndpointsAllTypes()},
+			{Value: string(workspace.EndpointProtocolHTTP), Label: "HTTP"},
+			{Value: string(workspace.EndpointProtocolWebSocket), Label: "WebSocket"},
+			{Value: string(workspace.EndpointProtocolGraphQL), Label: "GraphQL"},
+			{Value: string(workspace.EndpointProtocolGRPC), Label: "gRPC"},
+			{Value: string(workspace.EndpointProtocolOpenAPI), Label: "OpenAPI"},
+		}
 	}
 
 	frameworkOptions := func() []ui.Option[string] {
-		opts := []ui.Option[string]{{Value: "ALL", Label: tr.EndpointsAllFrameworks()}}
+		t := locales.For(cx)
+		opts := []ui.Option[string]{{Value: "ALL", Label: t.EndpointsAllFrameworks()}}
 		seen := make(map[string]bool)
 		var fws []string
 		for _, ep := range state.items.Get() {
@@ -789,32 +960,39 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		return opts
 	}
 
-	methodOptions := []ui.Option[string]{
-		{Value: "ALL", Label: tr.EndpointsAllMethods()},
-		{Value: "GET", Label: "GET"},
-		{Value: "POST", Label: "POST"},
-		{Value: "PUT", Label: "PUT"},
-		{Value: "DELETE", Label: "DELETE"},
-		{Value: "PATCH", Label: "PATCH"},
-		{Value: "HEAD", Label: "HEAD"},
-		{Value: "OPTIONS", Label: "OPTIONS"},
-		{Value: "WS", Label: "WS"},
-		{Value: "RPC", Label: "RPC"},
-		{Value: "QUERY", Label: "QUERY"},
-		{Value: "MUTATION", Label: "MUTATION"},
-		{Value: "ANY", Label: "ANY"},
+	methodOptions := func() []ui.Option[string] {
+		t := locales.For(cx)
+		return []ui.Option[string]{
+			{Value: "ALL", Label: t.EndpointsAllMethods()},
+			{Value: "GET", Label: "GET"},
+			{Value: "POST", Label: "POST"},
+			{Value: "PUT", Label: "PUT"},
+			{Value: "DELETE", Label: "DELETE"},
+			{Value: "PATCH", Label: "PATCH"},
+			{Value: "HEAD", Label: "HEAD"},
+			{Value: "OPTIONS", Label: "OPTIONS"},
+			{Value: "WS", Label: "WS"},
+			{Value: "RPC", Label: "RPC"},
+			{Value: "QUERY", Label: "QUERY"},
+			{Value: "MUTATION", Label: "MUTATION"},
+			{Value: "ANY", Label: "ANY"},
+		}
 	}
 
-	directionOptions := []ui.Option[string]{
-		{Value: "ALL", Label: tr.EndpointsDirectionAll()},
-		{Value: string(workspace.EndpointDirectionServer), Label: tr.EndpointsDirectionServer()},
-		{Value: string(workspace.EndpointDirectionClient), Label: tr.EndpointsDirectionClient()},
-		{Value: string(workspace.EndpointDirectionSpec), Label: tr.EndpointsDirectionSpec()},
+	directionOptions := func() []ui.Option[string] {
+		t := locales.For(cx)
+		return []ui.Option[string]{
+			{Value: "ALL", Label: t.EndpointsDirectionAll()},
+			{Value: string(workspace.EndpointDirectionServer), Label: t.EndpointsDirectionServer()},
+			{Value: string(workspace.EndpointDirectionClient), Label: t.EndpointsDirectionClient()},
+			{Value: string(workspace.EndpointDirectionSpec), Label: t.EndpointsDirectionSpec()},
+		}
 	}
 
 	groupByBtn := menuButton(
 		iconButton(cx, "endpoints.group-by", tr.EndpointsGroupBy, icons.GroupBy, 24, nil),
 		func() []desktop.MenuItem {
+			t := locales.For(cx)
 			cur := state.groupBy.Get()
 			opt := func(val, label string) desktop.MenuItem {
 				return desktop.MenuItem{
@@ -825,13 +1003,13 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 				}
 			}
 			return []desktop.MenuItem{
-				opt(endpointsGroupNone, tr.EndpointsGroupNone()),
+				opt(endpointsGroupNone, t.EndpointsGroupNone()),
 				{Separator: true},
-				opt(endpointsGroupModule, tr.EndpointsGroupModule()),
-				opt(endpointsGroupFramework, tr.EndpointsGroupFramework()),
-				opt(endpointsGroupType, tr.EndpointsGroupType()),
-				opt(endpointsGroupFile, tr.EndpointsGroupFile()),
-				opt(endpointsGroupPrefix, tr.EndpointsGroupPrefix()),
+				opt(endpointsGroupModule, t.EndpointsGroupModule()),
+				opt(endpointsGroupFramework, t.EndpointsGroupFramework()),
+				opt(endpointsGroupType, t.EndpointsGroupType()),
+				opt(endpointsGroupFile, t.EndpointsGroupFile()),
+				opt(endpointsGroupPrefix, t.EndpointsGroupPrefix()),
 			}
 		},
 		core.AlignEnd,
@@ -841,15 +1019,16 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	exportBtn := menuButton(
 		iconButton(cx, "endpoints.export-openapi", tr.EndpointsExportOpenAPI, icons.Export, 24, nil),
 		func() []desktop.MenuItem {
+			t := locales.For(cx)
 			return []desktop.MenuItem{
-				{Label: tr.EndpointsExportOpenAPIYAML(), OnSelect: func() { w.exportFullOpenAPI(tree, "yaml", "scratch") }},
-				{Label: tr.EndpointsExportOpenAPIJSON(), OnSelect: func() { w.exportFullOpenAPI(tree, "json", "scratch") }},
+				{Label: t.EndpointsExportOpenAPIYAML(), OnSelect: func() { w.exportFullOpenAPI(tree, "yaml", "scratch") }},
+				{Label: t.EndpointsExportOpenAPIJSON(), OnSelect: func() { w.exportFullOpenAPI(tree, "json", "scratch") }},
 				{Separator: true},
-				{Label: tr.EndpointsCopyFullOpenAPIYAML(), OnSelect: func() { w.exportFullOpenAPI(tree, "yaml", "copy") }},
-				{Label: tr.EndpointsCopyFullOpenAPIJSON(), OnSelect: func() { w.exportFullOpenAPI(tree, "json", "copy") }},
+				{Label: t.EndpointsCopyFullOpenAPIYAML(), OnSelect: func() { w.exportFullOpenAPI(tree, "yaml", "copy") }},
+				{Label: t.EndpointsCopyFullOpenAPIJSON(), OnSelect: func() { w.exportFullOpenAPI(tree, "json", "copy") }},
 				{Separator: true},
-				{Label: tr.EndpointsSaveOpenAPIYAML(), OnSelect: func() { w.exportFullOpenAPI(tree, "yaml", "save") }},
-				{Label: tr.EndpointsSaveOpenAPIJSON(), OnSelect: func() { w.exportFullOpenAPI(tree, "json", "save") }},
+				{Label: t.EndpointsSaveOpenAPIYAML(), OnSelect: func() { w.exportFullOpenAPI(tree, "yaml", "save") }},
+				{Label: t.EndpointsSaveOpenAPIJSON(), OnSelect: func() { w.exportFullOpenAPI(tree, "json", "save") }},
 			}
 		},
 		core.AlignEnd,
@@ -859,30 +1038,31 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	viewOptionsBtn := menuButton(
 		iconButton(cx, "endpoints.view-options", tr.EndpointsViewOptions, icons.MoreVertical, 24, nil),
 		func() []desktop.MenuItem {
+			t := locales.For(cx)
 			sm := state.splitMode.Get()
 			return []desktop.MenuItem{
 				{
-					Label:     tr.EndpointsShowDetails(),
+					Label:     t.EndpointsShowDetails(),
 					Checkable: true,
 					Checked:   state.showDetail.Get(),
 					OnSelect:  func() { state.showDetail.Set(!state.showDetail.Get()) },
 				},
 				{Separator: true},
 				{
-					Label:     tr.EndpointsSplitSideBySide(),
+					Label:     t.EndpointsSplitSideBySide(),
 					Checkable: true,
 					Checked:   sm == endpointsSplitHorizontal,
 					OnSelect:  func() { state.splitMode.Set(endpointsSplitHorizontal) },
 				},
 				{
-					Label:     tr.EndpointsSplitTopBottom(),
+					Label:     t.EndpointsSplitTopBottom(),
 					Checkable: true,
 					Checked:   sm == endpointsSplitVertical,
 					OnSelect:  func() { state.splitMode.Set(endpointsSplitVertical) },
 				},
 				{Separator: true},
 				{
-					Label:     tr.EndpointsAutoscrollToSource(),
+					Label:     t.EndpointsAutoscrollToSource(),
 					Checkable: true,
 					Checked:   state.autoscrollToSource.Get(),
 					OnSelect:  func() { state.autoscrollToSource.Set(!state.autoscrollToSource.Get()) },
@@ -898,10 +1078,10 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		TextFunc: tr.EndpointsOpenInHTTPClient,
 		Variant:  ui.ButtonOutline,
 		Size:     ui.SizeSmall,
-		Disabled: func() bool { _, ok := selectedEndpoint(); return !ok },
+		Disabled: func() bool { return !activeSelection.Get().ok },
 		OnPress: func() {
-			if ep, ok := selectedEndpoint(); ok {
-				w.openEndpointInHTTPClient(tree, ep)
+			if sel := activeSelection.Get(); sel.ok {
+				w.openEndpointInHTTPClient(tree, sel.ep)
 			}
 		},
 	}
@@ -925,7 +1105,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						TestID: "endpoints.count",
 						ContentFunc: func() string {
 							if state.loading.Get() {
-								return tr.EndpointsScanning()
+								return locales.For(cx).EndpointsScanning()
 							}
 							all := len(state.items.Get())
 							shown := len(filtered.Get())
@@ -976,7 +1156,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						Style:       core.Style{Width: core.Pt(92)},
 						Value:       state.typeFilter.Get,
 						OnChange:    state.typeFilter.Set,
-						OptionsFunc: func() []ui.Option[string] { return typeOptions },
+						OptionsFunc: typeOptions,
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.framework",
@@ -992,7 +1172,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						Style:       core.Style{Width: core.Pt(86)},
 						Value:       state.methodFilter.Get,
 						OnChange:    state.methodFilter.Set,
-						OptionsFunc: func() []ui.Option[string] { return methodOptions },
+						OptionsFunc: methodOptions,
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.direction",
@@ -1000,7 +1180,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						Style:       core.Style{Width: core.Pt(94)},
 						Value:       state.directionFilter.Get,
 						OnChange:    state.directionFilter.Set,
-						OptionsFunc: func() []ui.Option[string] { return directionOptions },
+						OptionsFunc: directionOptions,
 					},
 					openHTTPBtn,
 				},
@@ -1009,6 +1189,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	}
 
 	// Virtualized master tree using base.Tree.Row and Empty (ZERO core.Dynamic in rows!).
+	// Allows selecting group: nodes so Up/Down arrow navigation flows smoothly through grouped trees.
 	list := base.Tree{
 		TestID:           "endpoints.list",
 		Ref:              &state.listRef,
@@ -1026,19 +1207,20 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			return nil
 		},
 		OnSelectedChange: func(id string) {
-			if strings.HasPrefix(id, "group:") {
-				return
-			}
 			state.selected.Set(id)
-			if state.autoscrollToSource.Get() {
-				if ep, ok := treeSnap.GetUntracked().byID[id]; ok {
+			snap := treeSnap.GetUntracked()
+			if ep, ok := snap.byID[id]; ok {
+				state.lastEndpointID.Set(id)
+				if state.autoscrollToSource.Get() {
 					w.jumpToEndpointSource(tree, ep)
 				}
 			}
 		},
 		OnAction: func(id string) {
-			if ep, ok := treeSnap.GetUntracked().byID[id]; ok {
+			snap := treeSnap.GetUntracked()
+			if ep, ok := snap.byID[id]; ok {
 				state.selected.Set(id)
+				state.lastEndpointID.Set(id)
 				w.jumpToEndpointSource(tree, ep)
 			}
 		},
@@ -1048,17 +1230,18 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 				core.Text{
 					TestID: "endpoints.empty",
 					ContentFunc: func() string {
+						t := locales.For(cx)
 						if state.loading.Get() {
-							return tr.EndpointsScanning()
+							return t.EndpointsScanning()
 						}
-						return tr.EndpointsEmpty()
+						return t.EndpointsEmpty()
 					},
 					StyleFunc: ui.Colored(role(cx, "textMuted")),
 				},
 			},
 		},
-		Row: func(cx *core.Scope, info base.TreeRow) core.Node {
-			return w.endpointsTreeRow(cx, tree, state, treeSnap, info)
+		Row: func(rowCx *core.Scope, info base.TreeRow) core.Node {
+			return w.endpointsTreeRow(viewCx, rowCx, tree, state, treeSnap, info)
 		},
 	}
 
@@ -1093,16 +1276,25 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			HandleStyleFunc: func() core.Style {
 				return core.Style{Background: role(cx, "line")()}
 			},
+			OnResize: func(sizes []core.Points) {
+				if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
+					ratio := float32(sizes[0] / (sizes[0] + sizes[1]))
+					if ratio >= 0.15 && ratio <= 0.85 {
+						state.splitRatio.Set(ratio)
+					}
+				}
+			},
 			Panels: []base.ResizablePanel{
 				{
 					MinSize: 120,
 					Size: func() core.Points {
 						b := paneBounds.Get()
+						r := core.Points(state.splitRatio.Get())
 						if axis == base.Horizontal && b.Width > 0 {
-							return max(180, b.Width*0.44)
+							return max(140, b.Width*r)
 						}
 						if axis == base.Vertical && b.Height > 0 {
-							return max(140, b.Height*0.44)
+							return max(120, b.Height*r)
 						}
 						return 220
 					},
@@ -1110,7 +1302,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 				},
 				{
 					MinSize:  120,
-					Children: []core.Node{w.endpointsDetailPane(cx, tree, state, selectedEndpoint)},
+					Children: []core.Node{w.endpointsDetailPane(cx, tree, state, activeSelection)},
 				},
 			},
 		}
@@ -1151,7 +1343,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 
 // endpointsTreeRow renders a single virtualized group or endpoint row with ZERO core.Dynamic.
 // Every field reads info.Entry() reactively so NSGo virtualized slot recycling stays 100% fresh.
-func (w *workbench) endpointsTreeRow(cx *core.Scope, tree *projectTree, state *projectEndpoints, treeSnap *core.Memo[endpointsTreeSnapshot], info base.TreeRow) core.Node {
+func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, state *projectEndpoints, treeSnap *core.Memo[endpointsTreeSnapshot], info base.TreeRow) core.Node {
 	lookup := func() (base.TreeEntry, endpointsTreeSnapshot, workspace.Endpoint, bool) {
 		e := info.Entry()
 		snap := treeSnap.Get()
@@ -1175,7 +1367,7 @@ func (w *workbench) endpointsTreeRow(cx *core.Scope, tree *projectTree, state *p
 			CornerRadius: 4,
 			Hover:        &core.Style{Background: p.SurfaceHover},
 		}
-		if !e.Folder && e.ID != "" && state.selected.Get() == e.ID {
+		if e.ID != "" && state.selected.Get() == e.ID {
 			s.Background = selBg
 			s.Hover = &core.Style{Background: selBg}
 		}
@@ -1279,11 +1471,12 @@ func (w *workbench) endpointsTreeRow(cx *core.Scope, tree *projectTree, state *p
 				return
 			}
 			info.TakeKeys()
+			state.selected.Set(e.ID)
 			if e.Folder {
 				info.Toggle()
 				return
 			}
-			state.selected.Set(e.ID)
+			state.lastEndpointID.Set(e.ID)
 			if ep, ok := treeSnap.GetUntracked().byID[e.ID]; ok {
 				if event.Clicks >= 2 || state.autoscrollToSource.Get() {
 					w.jumpToEndpointSource(tree, ep)
@@ -1297,7 +1490,9 @@ func (w *workbench) endpointsTreeRow(cx *core.Scope, tree *projectTree, state *p
 			}
 			if ep, ok := treeSnap.GetUntracked().byID[e.ID]; ok {
 				state.selected.Set(ep.ID())
-				showPopupMenu(cx, w.endpointContextMenuItems(locales.For(cx), tree, ep), event.PagePosition, nil)
+				state.lastEndpointID.Set(ep.ID())
+				// Use outer persistent viewCx so popup menu survives transient virtualized row recycling.
+				showPopupMenu(viewCx, w.endpointContextMenuItems(locales.For(viewCx), tree, ep), event.PagePosition, nil)
 			}
 		},
 		Children: []core.Node{
