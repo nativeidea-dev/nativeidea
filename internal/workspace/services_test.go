@@ -161,3 +161,118 @@ func TestTomcatCommandAndDeployAndSpringBootResolution(t *testing.T) {
 		t.Fatalf("sb3 = %+v", sb3)
 	}
 }
+
+func TestDockerImagesVolumesNetworksInspectMaskingAndStats(t *testing.T) {
+	// 1. Images / Volumes / Networks parsers
+	imgs, err := ParseDockerImagesJSONLines([]byte("{\"ID\":\"img123456789\",\"Repository\":\"nginx\",\"Tag\":\"alpine\",\"Size\":\"42.1MB\",\"CreatedSince\":\"2 days ago\"}\n"))
+	if err != nil || len(imgs) != 1 || imgs[0].Repository != "nginx" || imgs[0].Tag != "alpine" {
+		t.Fatalf("ParseDockerImagesJSONLines = %+v, %v", imgs, err)
+	}
+	vols, err := ParseDockerVolumesJSONLines([]byte("{\"Name\":\"pg_data\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/pg_data/_data\",\"Scope\":\"local\"}\n"))
+	if err != nil || len(vols) != 1 || vols[0].Name != "pg_data" {
+		t.Fatalf("ParseDockerVolumesJSONLines = %+v, %v", vols, err)
+	}
+	nets, err := ParseDockerNetworksJSONLines([]byte("{\"ID\":\"net987654321\",\"Name\":\"shop_default\",\"Driver\":\"bridge\",\"Scope\":\"local\"}\n"))
+	if err != nil || len(nets) != 1 || nets[0].Name != "shop_default" {
+		t.Fatalf("ParseDockerNetworksJSONLines = %+v, %v", nets, err)
+	}
+
+	// 2. Inspect parser: properties, mounts, networks, loopback port URLs, AND Batch 2 secret/URL redaction.
+	inspectRaw := []byte(`[{
+		"Id": "abc123456789deadbeef",
+		"Name": "/shop-api",
+		"Created": "2026-12-20T10:00:00Z",
+		"State": {"Status": "running", "Running": true},
+		"Config": {
+			"Image": "shop/api:1.2",
+			"Env": [
+				"APP_ENV=prod",
+				"DB_PASSWORD=superSecretPassword1",
+				"API_TOKEN=tok_live_987",
+				"SESSION_COOKIE=sid=cookieSecret",
+				"DATABASE_URL=postgres://admin:dbPass42@db.internal:5432/shop?password=qSecret&sslmode=disable",
+				"REDIS_URL=redis://:redisPass88@127.0.0.1:6379/0",
+				"AZURE_CONNECTION_STRING=AccountKey=connSecret"
+			]
+		},
+		"Mounts": [
+			{"Type": "bind", "Source": "/srv/data", "Destination": "/app/data", "Mode": "rw", "RW": true}
+		],
+		"NetworkSettings": {
+			"Ports": {
+				"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18080"}],
+				"8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18443"}],
+				"9000/tcp": [{"HostIp": "10.20.30.40", "HostPort": "19000"}]
+			},
+			"Networks": {"shop_default": {}, "bridge": {}}
+		}
+	}]`)
+	insp, err := ParseDockerInspectJSON(inspectRaw)
+	if err != nil {
+		t.Fatalf("ParseDockerInspectJSON: %v", err)
+	}
+	if insp.Name != "shop-api" || insp.Image != "shop/api:1.2" || len(insp.Mounts) != 1 || len(insp.Networks) != 2 {
+		t.Fatalf("unexpected inspect metadata: %+v", insp)
+	}
+	portURLs := map[string]string{}
+	for _, pb := range insp.Ports {
+		portURLs[pb.ContainerPort] = pb.URL
+	}
+	if portURLs["8080"] != "http://localhost:18080" {
+		t.Fatalf("8080 URL = %q, want http://localhost:18080", portURLs["8080"])
+	}
+	if portURLs["8443"] != "https://127.0.0.1:18443" {
+		t.Fatalf("8443 URL = %q, want https://127.0.0.1:18443", portURLs["8443"])
+	}
+	if portURLs["9000"] != "" {
+		t.Fatalf("non-loopback HostIp must not produce clickable URL, got %q", portURLs["9000"])
+	}
+	envMap := map[string]DockerEnvEntry{}
+	for _, e := range insp.Env {
+		envMap[e.Key] = e
+	}
+	for _, leaked := range []string{"superSecretPassword1", "tok_live_987", "cookieSecret", "dbPass42", "qSecret", "redisPass88", "connSecret"} {
+		for _, e := range insp.Env {
+			if strings.Contains(e.Value, leaked) {
+				t.Fatalf("Docker inspect env leaked secret %q in %s=%q", leaked, e.Key, e.Value)
+			}
+		}
+	}
+	if envMap["APP_ENV"].Value != "prod" || envMap["APP_ENV"].Masked {
+		t.Fatalf("non-sensitive APP_ENV should stay unmasked: %+v", envMap["APP_ENV"])
+	}
+	if !strings.Contains(envMap["DATABASE_URL"].Value, "admin:******@db.internal") || !envMap["DATABASE_URL"].Masked {
+		t.Fatalf("DATABASE_URL should redact credentials: %+v", envMap["DATABASE_URL"])
+	}
+	if !strings.Contains(envMap["REDIS_URL"].Value, "redis://:******@127.0.0.1:6379/0") || !envMap["REDIS_URL"].Masked {
+		t.Fatalf("REDIS_URL should redact empty-user password: %+v", envMap["REDIS_URL"])
+	}
+
+	// 3. Stats parser (valid + NaN/Inf rejection)
+	stats, err := ParseDockerStatsJSON([]byte(`{"CPUPerc":"14.25%","MemUsage":"256MiB / 2GiB","MemPerc":"12.50%","NetIO":"1.2MB / 340kB","BlockIO":"4MB / 0B","PIDs":"18"}`))
+	if err != nil {
+		t.Fatalf("ParseDockerStatsJSON: %v", err)
+	}
+	if stats.CPUPercent != 14.25 || stats.MemUsedMB != 256 || stats.MemLimitMB != 2048 || stats.PIDs != 18 {
+		t.Fatalf("unexpected parsed stats: %+v", stats)
+	}
+	badStats, err := ParseDockerStatsJSON([]byte(`{"CPUPerc":"NaN%","MemUsage":"InfMiB / --","MemPerc":"--","PIDs":"--"}`))
+	if err != nil {
+		t.Fatalf("ParseDockerStatsJSON bad values: %v", err)
+	}
+	if badStats.CPUPercent >= 0 || badStats.MemUsedMB >= 0 || badStats.PIDs >= 0 {
+		t.Fatalf("NaN/Inf/-- stats must stay unavailable (-1), got %+v", badStats)
+	}
+
+	// 4. Batch container action arg validation
+	batchArgs, err := DockerContainersBatchActionArgs("", "restart", []string{"c1", "c2"})
+	if err != nil || len(batchArgs) != 3 || batchArgs[0] != "restart" {
+		t.Fatalf("DockerContainersBatchActionArgs = %v, %v", batchArgs, err)
+	}
+	if _, err := DockerContainersBatchActionArgs("", "rm", []string{"c1"}); err == nil {
+		t.Fatal("unsupported batch action must be rejected")
+	}
+	if _, err := DockerContainersBatchActionArgs("", "stop", []string{"--bad"}); err == nil {
+		t.Fatal("flag-like container ID must be rejected")
+	}
+}

@@ -483,3 +483,80 @@ func TestEndpointsIdeaExpUIIconsDarkAndLight(t *testing.T) {
 		}
 	}
 }
+
+func TestServicesIdeaExpUIIconsDarkAndLight(t *testing.T) {
+	if SpringBean == SpringBoot {
+		t.Fatal("SpringBean must be a distinct asset from SpringBoot")
+	}
+
+	// Colored ExpUI icons must preserve distinct light and dark palettes.
+	colored := []struct {
+		name          Name
+		lightMustHave []string
+		darkMustHave  []string
+	}{
+		{SpringBean, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
+		{ServiceHealth, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
+		{ServiceMappings, []string{"#3574F0", "#EDF3FF"}, []string{"#548AF7", "#25324D"}},
+		{ServiceEnvironment, []string{"#3574F0", "#6C707E", "#EDF3FF"}, []string{"#548AF7", "#CED0D6", "#25324D"}},
+		{ServicePerformance, []string{"#3574F0", "#208A3C", "#6C707E"}, []string{"#548AF7", "#57965C", "#CED0D6"}},
+	}
+	for _, tc := range colored {
+		lightRaw := svgSource(variant{tc.name, false, false})
+		darkRaw := svgSource(variant{tc.name, true, false})
+		if bytes.Equal(lightRaw, darkRaw) {
+			t.Errorf("%s light and dark SVGs must be distinct theme-aware variants", tc.name)
+		}
+		for _, dark := range []bool{false, true} {
+			svg := tc.name.SVG(dark, 16)
+			if svg == nil {
+				t.Fatalf("%s dark=%t parsed to nil", tc.name, dark)
+			}
+			if w, h := svg.Size(); w != 16 || h != 16 {
+				t.Errorf("%s dark=%t size = %v×%v, want 16×16", tc.name, dark, w, h)
+			}
+			raw := lightRaw
+			tokens := tc.lightMustHave
+			if dark {
+				raw = darkRaw
+				tokens = tc.darkMustHave
+			}
+			if bytes.Contains(raw, []byte("currentColor")) {
+				t.Errorf("%s dark=%t must not flatten to monochrome currentColor", tc.name, dark)
+			}
+			for _, tok := range tokens {
+				if !bytes.Contains(raw, []byte(tok)) {
+					t.Errorf("%s dark=%t missing expected ExpUI color %s", tc.name, dark, tok)
+				}
+			}
+		}
+	}
+
+	// Monochrome ServiceDashboard must auto-adapt via currentColor and parse at 16x16.
+	for _, dark := range []bool{false, true} {
+		raw := svgSource(variant{ServiceDashboard, dark, false})
+		if !bytes.Contains(raw, []byte("currentColor")) {
+			t.Errorf("ServiceDashboard dark=%t should resolve to monochrome currentColor", dark)
+		}
+		svg := ServiceDashboard.SVG(dark, 16)
+		if svg == nil {
+			t.Fatalf("ServiceDashboard dark=%t parsed to nil", dark)
+		}
+		if w, h := svg.Size(); w != 16 || h != 16 {
+			t.Errorf("ServiceDashboard dark=%t size = %v×%v, want 16×16", dark, w, h)
+		}
+	}
+
+	// Exposed built-in Docker, HTTP, and Tomcat icons must parse cleanly at 16x16 in both themes.
+	for _, builtin := range []Name{Docker, HTTP, HTTPClient, Tomcat} {
+		for _, dark := range []bool{false, true} {
+			svg := builtin.SVG(dark, 16)
+			if svg == nil {
+				t.Fatalf("built-in service icon %s dark=%t resolved to nil", builtin, dark)
+			}
+			if w, h := svg.Size(); w != 16 || h != 16 {
+				t.Errorf("built-in service icon %s dark=%t size = %v×%v, want 16×16", builtin, dark, w, h)
+			}
+		}
+	}
+}

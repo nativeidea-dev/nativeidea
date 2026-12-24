@@ -3,6 +3,7 @@ package workbench
 import (
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -46,23 +47,27 @@ func servicesRunNodeID(configID string) string {
 }
 
 type serviceTreeRow struct {
-	id         string
-	parentID   string
-	isGroup    bool
-	groupType  string
-	label      string
-	secondary  string
-	icon       glyph
-	running    bool
-	debugging  bool
-	failed     bool
-	configID   string
-	baseURL    string
-	container  string
-	tomcatID   string
-	exchangeID string
-	totalCount int
-	runCount   int
+	id             string
+	parentID       string
+	isGroup        bool
+	groupType      string
+	label          string
+	secondary      string
+	icon           glyph
+	running        bool
+	debugging      bool
+	failed         bool
+	configID       string
+	baseURL        string
+	container      string
+	composeProject string
+	tomcatID       string
+	exchangeID     string
+	httpCode       int
+	httpMethod     string
+	httpCodeText   string
+	totalCount     int
+	runCount       int
 }
 
 type serviceTreeModel struct {
@@ -269,13 +274,71 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		addGroup(servicesGroupIDForType(typeID), typeID, runConfigTypeLabel(tr, typeID), runConfigTypeIcon(typeID), children)
 	}
 
-	// 3. Docker group.
+	// 3. Docker group: Docker Run Configs + Containers (grouped by Compose project when present), Images, Volumes, Networks.
 	dockerManaged := slices.Contains(managedTypes, "docker-compose") ||
 		slices.Contains(managedTypes, "docker-image") ||
 		slices.Contains(managedTypes, "docker-dockerfile")
 	containers := svc.dockerContainers.Get()
-	if dockerManaged || len(containers) > 0 {
-		var children []serviceTreeRow
+	images := svc.dockerImages.Get()
+	volumes := svc.dockerVolumes.Get()
+	networks := svc.dockerNetworks.Get()
+	var dockerRunCfgs []goRunConfig
+	for _, cfg := range allConfigs {
+		t := runConfigEffectiveTypeID(cfg)
+		if t == "docker-compose" || t == "docker-image" || t == "docker-dockerfile" {
+			dockerRunCfgs = append(dockerRunCfgs, cfg)
+		}
+	}
+	if dockerManaged || len(containers) > 0 || len(images) > 0 || len(volumes) > 0 || len(networks) > 0 || len(dockerRunCfgs) > 0 {
+		var dockerChildrenItems []base.TreeItem
+		totalDockerRunning := 0
+		totalDockerItems := 0
+
+		// 3a. Docker Run Configurations (docker-compose / docker-image / docker-dockerfile)
+		for _, cfg := range dockerRunCfgs {
+			cfgID := firstNonEmpty(cfg.ID, cfg.Name)
+			if cfgID == "" {
+				continue
+			}
+			runSess := svc.runSession(cfgID)
+			dbgSess := svc.debugSession(cfgID)
+			active := (runSess != nil && runSess.active.Get()) || (dbgSess != nil && dbgSess.active.Get())
+			debugging := dbgSess != nil && dbgSess.active.Get()
+			failed := runSess != nil && runSess.failed.Get()
+			if hideStopped && !active {
+				continue
+			}
+			if !matchesFilter(cfg.Name, cfg.TypeID) {
+				continue
+			}
+			row := serviceTreeRow{
+				id:        servicesRunNodeID(cfgID),
+				parentID:  servicesGroupDocker,
+				groupType: runConfigEffectiveTypeID(cfg),
+				label:     cfg.Name,
+				icon:      icons.Docker,
+				running:   active,
+				debugging: debugging,
+				failed:    failed,
+				configID:  cfgID,
+			}
+			model.byID[row.id] = row
+			totalDockerItems++
+			if active {
+				totalDockerRunning++
+			}
+			if !groupByType {
+				model.items = append(model.items, base.TreeItem{ID: row.id, Label: row.label})
+			} else {
+				dockerChildrenItems = append(dockerChildrenItems, base.TreeItem{ID: row.id, Label: row.label})
+			}
+		}
+
+		// 3b. Containers (sub-grouped by Compose project when ComposeProject != "")
+		composeGroups := make(map[string][]workspace.DockerContainer)
+		var standalone []workspace.DockerContainer
+		contRunning := 0
+		contCount := 0
 		for _, c := range containers {
 			running := strings.EqualFold(c.State, "running")
 			if hideStopped && !running {
@@ -283,34 +346,277 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 			}
 			label := c.Name
 			if c.ComposeService != "" {
-				label = c.ComposeProject + "/" + c.ComposeService
+				label = c.ComposeService
 			}
-			if !matchesFilter(label, c.Image+" "+c.Status) {
+			if !matchesFilter(label+" "+c.ComposeProject, c.Image+" "+c.Status) {
 				continue
 			}
-			children = append(children, serviceTreeRow{
+			contCount++
+			totalDockerItems++
+			if running {
+				contRunning++
+				totalDockerRunning++
+			}
+			if c.ComposeProject != "" {
+				composeGroups[c.ComposeProject] = append(composeGroups[c.ComposeProject], c)
+			} else {
+				standalone = append(standalone, c)
+			}
+		}
+		var containerTreeItems []base.TreeItem
+		composeNames := make([]string, 0, len(composeGroups))
+		for p := range composeGroups {
+			composeNames = append(composeNames, p)
+		}
+		sort.Strings(composeNames)
+		for _, proj := range composeNames {
+			stack := composeGroups[proj]
+			stackID := servicesDockerComposePrefix + proj
+			stackRunning := 0
+			stackItems := make([]base.TreeItem, 0, len(stack))
+			for _, c := range stack {
+				running := strings.EqualFold(c.State, "running")
+				if running {
+					stackRunning++
+				}
+				cRow := serviceTreeRow{
+					id:             servicesDockerPref + c.ID,
+					parentID:       stackID,
+					groupType:      "docker",
+					label:          firstNonEmpty(c.ComposeService, c.Name),
+					secondary:      c.Image,
+					icon:           icons.Docker,
+					running:        running,
+					container:      c.ID,
+					composeProject: proj,
+				}
+				model.byID[cRow.id] = cRow
+				if !groupByType {
+					model.items = append(model.items, base.TreeItem{ID: cRow.id, Label: cRow.label})
+				} else {
+					stackItems = append(stackItems, base.TreeItem{ID: cRow.id, Label: cRow.label})
+				}
+			}
+			if groupByType {
+				stackSec := strconv.Itoa(len(stack))
+				if stackRunning > 0 {
+					stackSec = fmt.Sprintf("%d/%d", stackRunning, len(stack))
+				}
+				model.byID[stackID] = serviceTreeRow{
+					id:             stackID,
+					parentID:       servicesDockerSectionConts,
+					isGroup:        true,
+					groupType:      "docker-compose",
+					label:          proj,
+					secondary:      stackSec,
+					icon:           icons.Docker,
+					running:        stackRunning > 0,
+					composeProject: proj,
+					totalCount:     len(stack),
+					runCount:       stackRunning,
+				}
+				model.allGroupIDs = append(model.allGroupIDs, stackID)
+				containerTreeItems = append(containerTreeItems, base.TreeItem{ID: stackID, Label: proj, Children: stackItems})
+			}
+		}
+		for _, c := range standalone {
+			running := strings.EqualFold(c.State, "running")
+			cRow := serviceTreeRow{
 				id:        servicesDockerPref + c.ID,
-				parentID:  servicesGroupDocker,
+				parentID:  servicesDockerSectionConts,
 				groupType: "docker",
-				label:     label,
+				label:     c.Name,
 				secondary: c.Image,
 				icon:      icons.Docker,
 				running:   running,
 				container: c.ID,
+			}
+			model.byID[cRow.id] = cRow
+			if !groupByType {
+				model.items = append(model.items, base.TreeItem{ID: cRow.id, Label: cRow.label})
+			} else {
+				containerTreeItems = append(containerTreeItems, base.TreeItem{ID: cRow.id, Label: cRow.label})
+			}
+		}
+		if groupByType {
+			contSec := ""
+			if contCount > 0 {
+				if contRunning > 0 {
+					contSec = fmt.Sprintf("%d/%d", contRunning, contCount)
+				} else {
+					contSec = strconv.Itoa(contCount)
+				}
+			}
+			model.byID[servicesDockerSectionConts] = serviceTreeRow{
+				id:         servicesDockerSectionConts,
+				parentID:   servicesGroupDocker,
+				isGroup:    true,
+				groupType:  "docker",
+				label:      tr.ServicesDockerContainers(),
+				secondary:  contSec,
+				icon:       icons.Docker,
+				running:    contRunning > 0,
+				totalCount: contCount,
+				runCount:   contRunning,
+			}
+			model.allGroupIDs = append(model.allGroupIDs, servicesDockerSectionConts)
+			dockerChildrenItems = append(dockerChildrenItems, base.TreeItem{
+				ID:       servicesDockerSectionConts,
+				Label:    tr.ServicesDockerContainers(),
+				Children: containerTreeItems,
+			})
+
+			// 3c. Images
+			imgItems := make([]base.TreeItem, 0, len(images))
+			for _, img := range images {
+				name := img.Repository
+				if img.Tag != "" && img.Tag != "<none>" {
+					name += ":" + img.Tag
+				}
+				if !matchesFilter(name, img.ID+" "+img.Size) {
+					continue
+				}
+				id := servicesDockerImagePrefix + img.ID + ":" + img.Tag
+				model.byID[id] = serviceTreeRow{
+					id:        id,
+					parentID:  servicesDockerSectionImages,
+					groupType: "docker-image",
+					label:     name,
+					secondary: img.Size,
+					icon:      icons.Docker,
+				}
+				imgItems = append(imgItems, base.TreeItem{ID: id, Label: name})
+			}
+			imgSec := ""
+			if len(imgItems) > 0 {
+				imgSec = strconv.Itoa(len(imgItems))
+			}
+			model.byID[servicesDockerSectionImages] = serviceTreeRow{
+				id:        servicesDockerSectionImages,
+				parentID:  servicesGroupDocker,
+				isGroup:   true,
+				groupType: "docker",
+				label:     tr.ServicesDockerImages(),
+				secondary: imgSec,
+				icon:      icons.Folder,
+			}
+			model.allGroupIDs = append(model.allGroupIDs, servicesDockerSectionImages)
+			dockerChildrenItems = append(dockerChildrenItems, base.TreeItem{
+				ID:       servicesDockerSectionImages,
+				Label:    tr.ServicesDockerImages(),
+				Children: imgItems,
+			})
+
+			// 3d. Volumes
+			volItems := make([]base.TreeItem, 0, len(volumes))
+			for _, vol := range volumes {
+				if !matchesFilter(vol.Name, vol.Driver) {
+					continue
+				}
+				id := servicesDockerVolumePrefix + vol.Name
+				model.byID[id] = serviceTreeRow{
+					id:        id,
+					parentID:  servicesDockerSectionVols,
+					groupType: "docker-volume",
+					label:     vol.Name,
+					secondary: vol.Driver,
+					icon:      icons.Folder,
+				}
+				volItems = append(volItems, base.TreeItem{ID: id, Label: vol.Name})
+			}
+			volSec := ""
+			if len(volItems) > 0 {
+				volSec = strconv.Itoa(len(volItems))
+			}
+			model.byID[servicesDockerSectionVols] = serviceTreeRow{
+				id:        servicesDockerSectionVols,
+				parentID:  servicesGroupDocker,
+				isGroup:   true,
+				groupType: "docker",
+				label:     tr.ServicesDockerVolumes(),
+				secondary: volSec,
+				icon:      icons.Folder,
+			}
+			model.allGroupIDs = append(model.allGroupIDs, servicesDockerSectionVols)
+			dockerChildrenItems = append(dockerChildrenItems, base.TreeItem{
+				ID:       servicesDockerSectionVols,
+				Label:    tr.ServicesDockerVolumes(),
+				Children: volItems,
+			})
+
+			// 3e. Networks
+			netItems := make([]base.TreeItem, 0, len(networks))
+			for _, n := range networks {
+				if !matchesFilter(n.Name, n.Driver) {
+					continue
+				}
+				id := servicesDockerNetworkPrefix + n.ID
+				model.byID[id] = serviceTreeRow{
+					id:        id,
+					parentID:  servicesDockerSectionNets,
+					groupType: "docker-network",
+					label:     n.Name,
+					secondary: n.Driver,
+					icon:      icons.Layers,
+				}
+				netItems = append(netItems, base.TreeItem{ID: id, Label: n.Name})
+			}
+			netSec := ""
+			if len(netItems) > 0 {
+				netSec = strconv.Itoa(len(netItems))
+			}
+			model.byID[servicesDockerSectionNets] = serviceTreeRow{
+				id:        servicesDockerSectionNets,
+				parentID:  servicesGroupDocker,
+				isGroup:   true,
+				groupType: "docker",
+				label:     tr.ServicesDockerNetworks(),
+				secondary: netSec,
+				icon:      icons.Layers,
+			}
+			model.allGroupIDs = append(model.allGroupIDs, servicesDockerSectionNets)
+			dockerChildrenItems = append(dockerChildrenItems, base.TreeItem{
+				ID:       servicesDockerSectionNets,
+				Label:    tr.ServicesDockerNetworks(),
+				Children: netItems,
+			})
+
+			dockerSec := ""
+			if totalDockerItems > 0 {
+				if totalDockerRunning > 0 {
+					dockerSec = fmt.Sprintf("%d/%d", totalDockerRunning, totalDockerItems)
+				} else {
+					dockerSec = strconv.Itoa(totalDockerItems)
+				}
+			}
+			model.byID[servicesGroupDocker] = serviceTreeRow{
+				id:         servicesGroupDocker,
+				isGroup:    true,
+				groupType:  "docker",
+				label:      tr.ServicesDocker(),
+				secondary:  dockerSec,
+				icon:       icons.Docker,
+				running:    totalDockerRunning > 0,
+				totalCount: totalDockerItems,
+				runCount:   totalDockerRunning,
+			}
+			model.allGroupIDs = append(model.allGroupIDs, servicesGroupDocker)
+			model.items = append(model.items, base.TreeItem{
+				ID:       servicesGroupDocker,
+				Label:    tr.ServicesDocker(),
+				Children: dockerChildrenItems,
 			})
 		}
-		addGroup(servicesGroupDocker, "docker", tr.ServicesDocker(), icons.Docker, children)
 	}
 
-	// 4. Tomcat group.
+	// 4. Tomcat group (persisted TypeID=="tomcat" project Run Configurations).
 	tomcatManaged := slices.Contains(managedTypes, "tomcat")
-	tomcats := svc.tomcatConfigs.Get()
+	tomcats := w.projectTomcatConfigs(tree)
 	if tomcatManaged || len(tomcats) > 0 {
 		var children []serviceTreeRow
-		tRunning := svc.tomcatRunning.Get()
-		tSel := svc.tomcatSelected.Get()
 		for _, tc := range tomcats {
-			active := tRunning && (tc.ID == tSel || tSel == "")
+			rt := svc.tomcatRuntime(w.cx, tc.ID)
+			active := rt != nil && rt.running.Get()
 			if hideStopped && !active {
 				continue
 			}
@@ -352,18 +658,21 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				continue
 			}
 			children = append(children, serviceTreeRow{
-				id:         servicesHTTPPrefix + entry.ID,
-				parentID:   servicesGroupHTTP,
-				groupType:  "http",
-				label:      entry.Label,
-				secondary:  code,
-				icon:       icons.HTTPClient,
-				running:    httpRunning,
-				failed:     entry.Code == 0 || entry.Code >= 400,
-				exchangeID: entry.ID,
+				id:           servicesHTTPPrefix + entry.ID,
+				parentID:     servicesGroupHTTP,
+				groupType:    "http",
+				label:        entry.Label,
+				secondary:    entry.Time.Local().Format("15:04:05"),
+				icon:         icons.HTTP,
+				running:      httpRunning,
+				failed:       entry.Code == 0 || entry.Code >= 400,
+				exchangeID:   entry.ID,
+				httpCode:     entry.Code,
+				httpMethod:   entry.Method,
+				httpCodeText: code,
 			})
 		}
-		addGroup(servicesGroupHTTP, "http", tr.ServicesHTTPRequests(), icons.HTTPClient, children)
+		addGroup(servicesGroupHTTP, "http", tr.ServicesHTTPRequests(), icons.HTTP, children)
 	}
 
 	return model
@@ -410,6 +719,16 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 	})
 
 	editBtn := iconButton(cx, "services.edit-config", tr.ServicesEditConfiguration, icons.Edit, 24, func() {
+		sel := svc.selectedNode.Get()
+		if tid, ok := strings.CutPrefix(sel, servicesTomcatPref); ok && tid != "" {
+			if _, found := w.findRunConfigByID(tree, tid); !found {
+				if tc, idx := w.selectedTomcatConfig(tree); idx >= 0 {
+					w.upsertProjectRunConfig(tree, runConfigFromTomcatConfig(tc, nil))
+				}
+			}
+			w.showRunConfigFor(tid, core.FocusedRef(w.cx))
+			return
+		}
 		if cfgID := selectedConfigID(); cfgID != "" {
 			w.showRunConfigFor(cfgID, core.FocusedRef(w.cx))
 		} else {
@@ -418,7 +737,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 	})
 	editBtn.Disabled = func() bool {
 		sel := svc.selectedNode.Get()
-		return !strings.HasPrefix(sel, servicesRunPrefix) && sel != servicesGroupSpring
+		return !strings.HasPrefix(sel, servicesRunPrefix) && !strings.HasPrefix(sel, servicesTomcatPref) && sel != servicesGroupSpring
 	}
 	editBtn.StyleFunc = func() core.Style {
 		st := hoverStyle(cx)
@@ -559,7 +878,13 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			w.selectServiceNode(tree, id)
 			if r, ok := treeModel.GetUntracked().byID[id]; ok {
 				switch {
-				case id == servicesGroupDocker || strings.HasPrefix(id, servicesDockerPref):
+				case id == servicesGroupDocker ||
+					strings.HasPrefix(id, servicesDockerPref) ||
+					strings.HasPrefix(id, servicesDockerSectionPrefix) ||
+					strings.HasPrefix(id, servicesDockerComposePrefix) ||
+					strings.HasPrefix(id, servicesDockerImagePrefix) ||
+					strings.HasPrefix(id, servicesDockerVolumePrefix) ||
+					strings.HasPrefix(id, servicesDockerNetworkPrefix):
 					if !svc.dockerLoaded {
 						w.refreshDockerContainers(tree)
 					}
@@ -622,26 +947,106 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 				},
 			}
 
-			statusDot := core.View{
-				Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, FlexShrink: core.NoShrink},
+			// Composite service icon with status badge overlay (running green dot, debugging bug/info badge, failed red dot).
+			iconWithBadge := core.View{
+				Style: core.Style{Position: core.Relative, Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+				Children: []core.Node{
+					icons.ViewOf(func() glyph {
+						if cur, found := currentRow(); found && cur.icon != "" {
+							return cur.icon
+						}
+						return icons.ToolServices
+					}, 14, nil),
+					core.View{
+						Style: core.Style{
+							Position:     core.Absolute,
+							Right:        core.Pt(0),
+							Bottom:       core.Pt(0),
+							Width:        core.Pt(6),
+							Height:       core.Pt(6),
+							CornerRadius: 3,
+							BorderWidth:  1,
+						},
+						StyleFunc: func() core.Style {
+							cur, found := currentRow()
+							if info.Entry().Folder || !found || cur.isGroup || cur.exchangeID != "" || cur.debugging || (!cur.running && !cur.failed) {
+								return core.Style{Display: core.DisplayNone}
+							}
+							bg := role(cx, "success")()
+							if cur.failed {
+								bg = cx.Palette().Danger
+							}
+							return core.Style{Background: bg, BorderColor: cx.Palette().Surface}
+						},
+					},
+					core.View{
+						Style: core.Style{
+							Position:       core.Absolute,
+							Right:          core.Pt(-1),
+							Bottom:         core.Pt(-1),
+							Width:          core.Pt(9),
+							Height:         core.Pt(9),
+							CornerRadius:   4,
+							AlignItems:     core.AlignCenter,
+							JustifyContent: core.JustifyCenter,
+						},
+						StyleFunc: func() core.Style {
+							cur, found := currentRow()
+							if info.Entry().Folder || !found || cur.isGroup || !cur.debugging {
+								return core.Style{Display: core.DisplayNone}
+							}
+							return core.Style{Background: cx.Palette().Surface}
+						},
+						Children: []core.Node{
+							icons.View(icons.Debug, 8, role(cx, "info")),
+						},
+					},
+				},
+			}
+
+			httpBadge := core.View{
+				Style: core.Style{Padding: core.Symmetric(0, 4), CornerRadius: 3, FlexShrink: core.NoShrink},
 				StyleFunc: func() core.Style {
 					cur, found := currentRow()
-					if info.Entry().Folder || (found && cur.isGroup) {
+					if !found || cur.exchangeID == "" {
 						return core.Style{Display: core.DisplayNone}
 					}
-					if !found {
-						return core.Style{Background: role(cx, "textMuted")(), Opacity: core.Alpha(0.45)}
+					c := role(cx, httpStatusRole(cur.httpCode))()
+					return core.Style{Background: ui.Mix(cx.Palette().Surface, c, 0.16)}
+				},
+				Children: []core.Node{
+					core.Text{
+						ContentFunc: func() string {
+							if cur, found := currentRow(); found && cur.exchangeID != "" {
+								return cur.httpCodeText
+							}
+							return ""
+						},
+						Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FontWeight: ui.Semibold},
+						StyleFunc: func() core.Style {
+							if cur, found := currentRow(); found && cur.exchangeID != "" {
+								return core.Style{Color: role(cx, httpStatusRole(cur.httpCode))()}
+							}
+							return core.Style{}
+						},
+					},
+				},
+			}
+
+			httpMethodText := core.Text{
+				ContentFunc: func() string {
+					if cur, found := currentRow(); found && cur.exchangeID != "" {
+						return cur.httpMethod
 					}
-					switch {
-					case cur.failed:
-						return core.Style{Background: cx.Palette().Danger}
-					case cur.debugging:
-						return core.Style{Background: role(cx, "info")()}
-					case cur.running:
-						return core.Style{Background: role(cx, "success")()}
-					default:
-						return core.Style{Background: role(cx, "textMuted")(), Opacity: core.Alpha(0.45)}
+					return ""
+				},
+				Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					cur, found := currentRow()
+					if !found || cur.exchangeID == "" {
+						return core.Style{Display: core.DisplayNone}
 					}
+					return core.Style{Color: role(cx, "secondary")()}
 				},
 			}
 
@@ -674,13 +1079,9 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 				},
 				Children: []core.Node{
 					disclosure,
-					statusDot,
-					icons.ViewOf(func() glyph {
-						if cur, found := currentRow(); found && cur.icon != "" {
-							return cur.icon
-						}
-						return icons.ToolServices
-					}, 14, nil),
+					iconWithBadge,
+					httpBadge,
+					httpMethodText,
 					core.Text{
 						ContentFunc: func() string {
 							if cur, found := currentRow(); found {
@@ -696,7 +1097,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 							if found && cur.isGroup {
 								st.FontWeight = ui.Semibold
 							}
-							if found && cur.failed {
+							if found && cur.failed && cur.exchangeID == "" {
 								st.Color = cx.Palette().Danger
 							}
 							return st
@@ -739,6 +1140,19 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 		switch r.groupType {
 		case "docker":
 			items = append(items, desktop.MenuItem{Label: tr.Refresh(), Icon: menuIcon(icons.Refresh), OnSelect: func() { w.refreshDockerContainers(tree) }})
+		case "docker-compose":
+			proj := r.composeProject
+			var ids []string
+			for _, c := range tree.services.dockerContainers.GetUntracked() {
+				if c.ComposeProject == proj {
+					ids = append(ids, c.ID)
+				}
+			}
+			items = append(items,
+				desktop.MenuItem{Label: tr.ServicesStartAll(), Icon: menuIcon(icons.Run), Disabled: len(ids) == 0, OnSelect: func() { w.performDockerBatchAction(tree, "start", ids) }},
+				desktop.MenuItem{Label: tr.ServicesStopAll(), Icon: menuIcon(icons.Stop), Disabled: len(ids) == 0, OnSelect: func() { w.performDockerBatchAction(tree, "stop", ids) }},
+				desktop.MenuItem{Label: tr.ServicesDockerRestartAll(), Icon: menuIcon(icons.Rerun), Disabled: len(ids) == 0, OnSelect: func() { w.performDockerBatchAction(tree, "restart", ids) }},
+			)
 		case "tomcat":
 			items = append(items, desktop.MenuItem{Label: tr.ServicesAddTomcatServer(), Icon: menuIcon(icons.Plus), OnSelect: func() { w.addTomcatConfigAndSelect(tree) }})
 		case "http":
