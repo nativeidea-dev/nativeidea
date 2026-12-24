@@ -36,7 +36,9 @@ const (
 	ArchiveRaw   ArchiveFormat = "raw"
 	ArchiveGzip  ArchiveFormat = "gz"
 	ArchiveTarGz ArchiveFormat = "tar.gz"
+	ArchiveTarXz ArchiveFormat = "tar.xz"
 	ArchiveZip   ArchiveFormat = "zip"
+	ArchiveVSIX  ArchiveFormat = "vsix"
 )
 
 var (
@@ -48,6 +50,8 @@ var (
 	ErrNoReleaseProvider  = errors.New("no release provider configured for tool")
 	ErrUnsafeArchiveEntry = errors.New("unsafe path in archive")
 	ErrInvalidDownloadURL = errors.New("invalid download URL")
+	ErrDownloadTooLarge   = errors.New("downloaded artifact exceeds safety limit")
+	ErrArchiveTooLarge    = errors.New("unpacked archive exceeds safety limit")
 )
 
 // PackageInstallSpec describes how to install a tool into NativeIDEA's
@@ -57,6 +61,11 @@ type PackageInstallSpec struct {
 	GoPackage     string   `json:"goPackage,omitempty"`
 	NPMPackages   []string `json:"npmPackages,omitempty"`
 	PipPackages   []string `json:"pipPackages,omitempty"`
+	GemPackages   []string `json:"gemPackages,omitempty"`
+	DotnetTool    string   `json:"dotnetTool,omitempty"`
+	CargoPackage  string   `json:"cargoPackage,omitempty"`
+	CargoGitURL   string   `json:"cargoGitUrl,omitempty"`
+	PythonModule  string   `json:"pythonModule,omitempty"`
 	PreferPackage bool     `json:"preferPackage,omitempty"`
 }
 
@@ -67,6 +76,21 @@ type ToolSpec struct {
 	BinaryName         string              `json:"binaryName"`
 	Homepage           string              `json:"homepage,omitempty"`
 	GitHubRepo         string              `json:"githubRepo,omitempty"`
+	OpenVSXExtension   string              `json:"openVsxExtension,omitempty"`
+	MavenCoordinate    string              `json:"mavenCoordinate,omitempty"`
+	HashiCorpProduct   string              `json:"hashiCorpProduct,omitempty"`
+	EclipseJDTLS       bool                `json:"eclipseJdtls,omitempty"`
+	ZigDownloadIndex   bool                `json:"zigDownloadIndex,omitempty"`
+	ReleaseTagPrefix   string              `json:"releaseTagPrefix,omitempty"`
+	AssetPrefix        string              `json:"assetPrefix,omitempty"`
+	AllowVSIX          bool                `json:"allowVsix,omitempty"`
+	AllowPhar          bool                `json:"allowPhar,omitempty"`
+	AllowJarFallback   bool                `json:"allowJarFallback,omitempty"`
+	BinaryAliases      []string            `json:"binaryAliases,omitempty"`
+	BinaryPrefixes     []string            `json:"binaryPrefixes,omitempty"`
+	JarEntryPattern    string              `json:"jarEntryPattern,omitempty"`
+	NodeEntryPoint     string              `json:"nodeEntryPoint,omitempty"`
+	PythonEntryPoint   string              `json:"pythonEntryPoint,omitempty"`
 	PackageInstall     *PackageInstallSpec `json:"packageInstall,omitempty"`
 	ProjectEnvRelPaths []string            `json:"projectEnvRelPaths,omitempty"`
 	// PreferManaged places IDE-managed binaries ahead of PATH (used by devcontainer CLI).

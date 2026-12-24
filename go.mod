@@ -25,6 +25,7 @@ require (
 	github.com/sourcegraph/jsonrpc2 v0.2.1
 	github.com/srwiley/oksvg v0.0.0-20261126071609-7c888656762b
 	github.com/srwiley/rasterx v0.0.0-20210519020934-456a8d69b780
+	github.com/ulikunitz/xz v0.5.15
 	github.com/vektah/gqlparser/v2 v2.5.64
 	github.com/yuin/goldmark v1.8.7
 	go.yaml.in/yaml/v3 v3.0.6

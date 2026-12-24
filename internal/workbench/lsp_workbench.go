@@ -788,17 +788,18 @@ func (w *workbench) notifyMissingLSP(tree *projectTree, spec lsp.ServerSpec, lan
 		command = spec.Name
 	}
 	var noteID uint64
-	noteID = w.notifyGroup(tree, notificationLanguageServers, icons.Warning,
-		tr.LspMissingTitle(spec.Name),
-		tr.LspMissingBody(langLabel, command),
-		notificationAction{
+	actions := make([]notificationAction, 0, 3)
+	if w.toolchainManager().CanInstall(w.toolSpecForLSP(spec)) {
+		actions = append(actions, notificationAction{
 			testID: "lsp.missing.install",
 			label:  tr.LspMissingInstall(),
 			run: func() {
 				tree.notifications.dismiss(noteID, false)
 				w.installManagedLSP(tree, spec, nil)
 			},
-		},
+		})
+	}
+	actions = append(actions,
 		notificationAction{
 			testID: "lsp.missing.settings",
 			label:  tr.LspMissingLanguageServers(),
@@ -815,6 +816,11 @@ func (w *workbench) notifyMissingLSP(tree *projectTree, spec lsp.ServerSpec, lan
 				tree.notifications.dismiss(noteID, true)
 			},
 		},
+	)
+	noteID = w.notifyGroup(tree, notificationLanguageServers, icons.Warning,
+		tr.LspMissingTitle(spec.Name),
+		tr.LspMissingBody(langLabel, command),
+		actions...,
 	)
 }
 
