@@ -13,8 +13,9 @@ var (
 	rePathColonParam = regexp.MustCompile(`/:([A-Za-z_][A-Za-z0-9_]*)`)
 	rePathAngleParam = regexp.MustCompile(`<(?:([A-Za-z_][A-Za-z0-9_]*):)?([A-Za-z_][A-Za-z0-9_]*)>`)
 	reNextDynamicSeg = regexp.MustCompile(`^\[\.\.\.([^\]]+)\]$|^\[([^\]]+)\]$`)
-	reCodePortHint   = regexp.MustCompile(`(?:ListenAndServe\s*\(\s*":(\d{2,5})"|\.listen\s*\(\s*(\d{2,5})\b|port\s*=\s*(\d{2,5})\b)`)
+	reCodePortHint   = regexp.MustCompile(`(?:ListenAndServe\s*\(\s*":(\d{2,5})"|\.listen\s*\(\s*(\d{2,5})\b|(?:uvicorn\.run|app\.run)\s*\([^)]*\bport\s*=\s*(\d{2,5})\b)`)
 	reEnvPortLine    = regexp.MustCompile(`(?m)^\s*(?:SERVER_PORT|PORT)\s*=\s*["']?(\d{2,5})["']?`)
+	reInlineJavaAnno = regexp.MustCompile(`@[A-Za-z0-9_]+(?:\([^)]*\))?\s*`)
 )
 
 func extractPathParams(routePath string) []EndpointParam {
@@ -553,7 +554,7 @@ func parseSpringMethodParamsAndBody(sigLine string) ([]EndpointParam, *EndpointB
 		anno, args := am[1], am[2]
 		// Strip annotations to find type and var name.
 		clean := strings.TrimSpace(reSpringParamAnno.ReplaceAllString(seg, ""))
-		clean = strings.TrimSpace(regexp.MustCompile(`@[A-Za-z0-9_]+(?:\([^)]*\))?\s*`).ReplaceAllString(clean, ""))
+		clean = strings.TrimSpace(reInlineJavaAnno.ReplaceAllString(clean, ""))
 		clean = strings.TrimPrefix(clean, "final ")
 		toks := strings.Fields(clean)
 		var paramType, varName string
@@ -635,7 +636,7 @@ func parseSpringReturnType(sigLine string, isKotlin bool) string {
 		return ""
 	}
 	before := strings.TrimSpace(sigLine[:open])
-	before = strings.TrimSpace(regexp.MustCompile(`@[A-Za-z0-9_]+(?:\([^)]*\))?\s*`).ReplaceAllString(before, ""))
+	before = strings.TrimSpace(reInlineJavaAnno.ReplaceAllString(before, ""))
 	toks := strings.Fields(before)
 	if len(toks) < 2 {
 		return ""
@@ -1248,13 +1249,19 @@ func nextJSAppRouterPath(slashRel string) (string, bool) {
 		return "", false
 	}
 	dir := path.Dir(slashRel)
-	idx := strings.Index(dir, "app/api")
-	if idx < 0 {
+	parts := strings.Split(strings.Trim(dir, "/"), "/")
+	apiStart := -1
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "app" && parts[i+1] == "api" {
+			apiStart = i + 1
+			break
+		}
+	}
+	if apiStart < 0 {
 		return "", false
 	}
-	sub := strings.TrimPrefix(dir[idx:], "app")
 	var out []string
-	for _, seg := range strings.Split(strings.Trim(sub, "/"), "/") {
+	for _, seg := range parts[apiStart:] {
 		if seg == "" || (strings.HasPrefix(seg, "(") && strings.HasSuffix(seg, ")")) {
 			continue
 		}
@@ -1315,45 +1322,54 @@ var (
 	rePyParamTyped = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*([^=]+))?(?:=\s*(.+))?$`)
 )
 
-func discoverExtraPythonEndpoints(f endpointSourceFile, mountPrefixes map[string]string, dtos map[string][]EndpointField) []Endpoint {
-	var endpoints []Endpoint
+func parseFastAPIWebSocketRoutes(f endpointSourceFile) []pythonPendingExport {
+	if !strings.Contains(f.text, ".websocket(") {
+		return nil
+	}
 	lines := strings.Split(f.text, "\n")
-
-	// 1. FastAPI WebSocket routes
-	if strings.Contains(f.text, ".websocket(") {
-		localPrefixes := make(map[string]string)
-		for _, m := range rePyRouterDecl.FindAllStringSubmatch(f.text, -1) {
-			if pm := rePyPrefixArg.FindStringSubmatch(m[3]); len(pm) > 1 {
-				localPrefixes[m[1]] = pm[1]
-			}
+	localPrefixes := make(map[string]string)
+	for _, m := range rePyRouterDecl.FindAllStringSubmatch(f.text, -1) {
+		if pm := rePyPrefixArg.FindStringSubmatch(m[3]); len(pm) > 1 {
+			localPrefixes[m[1]] = pm[1]
 		}
-		for lineNum, raw := range lines {
-			if m := rePyWSRoute.FindStringSubmatch(raw); len(m) > 2 {
-				recv, route := m[1], m[2]
-				full := joinEndpointPaths(mountPrefixes[recv], localPrefixes[recv], route)
-				handler := "websocket"
-				if lineNum+1 < len(lines) {
-					if dm := rePyDef.FindStringSubmatch(lines[lineNum+1]); len(dm) > 1 {
-						handler = dm[1]
-					}
+	}
+	var out []pythonPendingExport
+	for lineNum, raw := range lines {
+		if m := rePyWSRoute.FindStringSubmatch(raw); len(m) > 2 {
+			recv, route := m[1], m[2]
+			handler := "websocket"
+			if lineNum+1 < len(lines) {
+				if dm := rePyDef.FindStringSubmatch(lines[lineNum+1]); len(dm) > 1 {
+					handler = dm[1]
 				}
-				endpoints = append(endpoints, Endpoint{
+			}
+			out = append(out, pythonPendingExport{
+				receiver:    recv,
+				localPrefix: localPrefixes[recv],
+				rawPath:     route,
+				ep: Endpoint{
 					Method:     "WS",
-					Path:       full,
+					Path:       route,
 					Framework:  "FastAPI",
 					Protocol:   EndpointProtocolWebSocket,
 					Direction:  EndpointDirectionServer,
 					Handler:    handler,
 					File:       f.rel,
 					Line:       lineNum,
-					Params:     extractPathParams(full),
+					Params:     extractPathParams(route),
 					SourceKind: "code",
-				})
-			}
+				},
+			})
 		}
 	}
+	return out
+}
 
-	// 2. Django urls.py & DRF routers
+func discoverExtraPythonEndpoints(f endpointSourceFile) []Endpoint {
+	var endpoints []Endpoint
+	lines := strings.Split(f.text, "\n")
+
+	// Django urls.py & DRF routers
 	if strings.Contains(f.text, "django") || strings.Contains(f.text, "urlpatterns") || strings.Contains(f.text, "rest_framework") {
 		for lineNum, raw := range lines {
 			trimmed := strings.TrimSpace(raw)
@@ -1434,10 +1450,10 @@ func discoverExtraPythonEndpoints(f endpointSourceFile, mountPrefixes map[string
 	return endpoints
 }
 
-func parsePythonHandlerParams(rawLine string, pathParams []EndpointParam, dtos map[string][]EndpointField) ([]EndpointParam, *EndpointBody) {
+func parsePythonHandlerParams(rawLine string, pathParams []EndpointParam, dtos map[string][]EndpointField) ([]EndpointParam, *EndpointBody, string) {
 	dm := rePyDefFull.FindStringSubmatch(rawLine)
 	if len(dm) < 3 {
-		return pathParams, nil
+		return pathParams, nil, ""
 	}
 	pathSet := make(map[string]int, len(pathParams))
 	out := make([]EndpointParam, len(pathParams))
@@ -1446,6 +1462,7 @@ func parsePythonHandlerParams(rawLine string, pathParams []EndpointParam, dtos m
 		pathSet[p.Name] = i
 	}
 	var body *EndpointBody
+	var candidateBodyType string
 	for _, seg := range splitEndpointTopLevelCommas(dm[2]) {
 		seg = strings.TrimSpace(seg)
 		if seg == "" || seg == "self" || seg == "cls" || seg == "request" || seg == "req" {
@@ -1476,6 +1493,11 @@ func parsePythonHandlerParams(rawLine string, pathParams []EndpointParam, dtos m
 				continue
 			}
 		}
+		// Candidate cross-file Pydantic/DTO model type (PascalCase non-primitive identifier).
+		if body == nil && candidateBodyType == "" && isLikelyPythonModelType(typ) {
+			candidateBodyType = typ
+			continue
+		}
 		if typ != "" || defVal != "" {
 			if typ == "" {
 				typ = "string"
@@ -1489,7 +1511,22 @@ func parsePythonHandlerParams(rawLine string, pathParams []EndpointParam, dtos m
 			})
 		}
 	}
-	return out, body
+	return out, body, candidateBodyType
+}
+
+func isLikelyPythonModelType(typ string) bool {
+	typ = strings.TrimSpace(typ)
+	if len(typ) < 2 || typ[0] < 'A' || typ[0] > 'Z' {
+		return false
+	}
+	if strings.ContainsAny(typ, "[]()|, ") {
+		return false
+	}
+	switch typ {
+	case "Any", "Optional", "Union", "List", "Dict", "Set", "Tuple", "UUID", "Decimal", "Date", "Datetime", "BackgroundTasks", "UploadFile", "WebSocket":
+		return false
+	}
+	return true
 }
 
 // --- Extra Go Frameworks: Fiber, Gorilla Mux, WebSocket ---

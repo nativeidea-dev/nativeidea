@@ -2,6 +2,9 @@ package workspace
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -371,20 +374,179 @@ func TestEndpointIndexIncrementalAndConcurrent(t *testing.T) {
 		t.Fatalf("overlay discover = %+v, %v", second, err)
 	}
 
-	// Concurrent discovery and invalidation must be race-free.
+	// Concurrent discovery and invalidation must be race-free (including cross-file DTO hydration).
+	writeTestFile(t, root, "dto.go", "package main\ntype OrderReq struct {\n\tOldField string `json:\"old_field\"`\n}\n")
+	writeTestFile(t, root, "handler.go", "package main\nimport (\n\t\"encoding/json\"\n\t\"net/http\"\n)\nfunc createOrder(w http.ResponseWriter, r *http.Request) {\n\tvar req OrderReq\n\t_ = json.NewDecoder(r.Body).Decode(&req)\n}\nfunc init() { http.HandleFunc(\"POST /v1/orders\", createOrder) }\n")
+
+	// Prime cache with OldField.
+	primed, err := idx.Discover(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("primed discover: %v", err)
+	}
+	var primedOrder *Endpoint
+	for i := range primed {
+		if primed[i].Path == "/v1/orders" {
+			primedOrder = &primed[i]
+		}
+	}
+	if primedOrder == nil || primedOrder.RequestBody == nil || !strings.Contains(primedOrder.RequestBody.SampleJSON, `"old_field"`) {
+		t.Fatalf("expected initial DTO hydration with old_field, got %+v", primedOrder)
+	}
+
+	// Mutating only dto.go via overlay must hydrate fresh NewField without mutating cached handler.go.
+	updated, err := idx.Discover(context.Background(), folder, map[string]string{
+		"dto.go": "package main\ntype OrderReq struct {\n\tNewField int `json:\"new_field\"`\n}\n",
+	})
+	if err != nil {
+		t.Fatalf("updated dto discover: %v", err)
+	}
+	var updatedOrder *Endpoint
+	for i := range updated {
+		if updated[i].Path == "/v1/orders" {
+			updatedOrder = &updated[i]
+		}
+	}
+	if updatedOrder == nil || updatedOrder.RequestBody == nil || !strings.Contains(updatedOrder.RequestBody.SampleJSON, `"new_field"`) || strings.Contains(updatedOrder.RequestBody.SampleJSON, `"old_field"`) {
+		t.Fatalf("stale DTO cache after dto.go update: got %+v", updatedOrder)
+	}
+
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 12; i++ {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
-			if n%2 == 0 {
+			switch n % 3 {
+			case 0:
 				idx.Invalidate("main.go")
+			case 1:
+				idx.Invalidate()
 			}
-			eps, err := idx.Discover(context.Background(), folder, nil)
-			if err != nil || len(eps) != 1 {
+			var ov map[string]string
+			if n%2 == 0 {
+				ov = map[string]string{
+					"dto.go": "package main\ntype OrderReq struct {\n\tConcurrentField string `json:\"concurrent_field\"`\n}\n",
+				}
+			}
+			eps, err := idx.Discover(context.Background(), folder, ov)
+			if err != nil || len(eps) < 2 {
 				t.Errorf("concurrent discover %d failed: %v (%d)", n, err, len(eps))
 			}
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestDiscoverEndpointsSymlinkEscapeAndSizeCap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	outside := t.TempDir()
+	writeTestFile(t, outside, "secret.go", "package sec\nimport \"net/http\"\nfunc init(){ http.HandleFunc(\"GET /leaked-file\", h) }\n")
+	writeTestFile(t, outside, "dir/nested.go", "package sec\nimport \"net/http\"\nfunc init(){ http.HandleFunc(\"GET /leaked-dir\", h) }\n")
+	writeTestFile(t, outside, "pom.xml", "<project><artifactId>leaked-module</artifactId></project>")
+
+	root := t.TempDir()
+	writeTestFile(t, root, "ok.go", "package main\nimport \"net/http\"\nfunc init(){ http.HandleFunc(\"GET /ok\", h) }\n")
+	// Oversize source file (> 512 KiB) must be skipped safely.
+	huge := "package main\nimport \"net/http\"\n// " + strings.Repeat("A", endpointMaxFileSize+1024) + "\nfunc init(){ http.HandleFunc(\"GET /oversize\", h) }\n"
+	writeTestFile(t, root, "huge.go", huge)
+
+	if err := os.Symlink(filepath.Join(outside, "secret.go"), filepath.Join(root, "link_secret.go")); err != nil {
+		t.Fatalf("symlink file: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "dir"), filepath.Join(root, "link_dir")); err != nil {
+		t.Fatalf("symlink dir: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "pom.xml"), filepath.Join(root, "pom.xml")); err != nil {
+		t.Fatalf("symlink pom.xml: %v", err)
+	}
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	eps, err := DiscoverEndpoints(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("DiscoverEndpoints: %v", err)
+	}
+	if len(eps) != 1 || eps[0].Path != "/ok" {
+		t.Fatalf("expected only /ok endpoint (no symlink/oversize leaks), got %+v", eps)
+	}
+	if eps[0].Module == "leaked-module" {
+		t.Fatalf("symlinked pom.xml leaked module name %q", eps[0].Module)
+	}
+}
+
+func TestPythonCrossFileDTOWebSocketMountNextJSBoundaryAndPortHint(t *testing.T) {
+	root := t.TempDir()
+
+	// Python cross-file Pydantic DTO + cross-file FastAPI WebSocket router mount + non-server port=5432 noise
+	writeTestFile(t, root, "svc/models.py", `from pydantic import BaseModel
+class CreateTicket(BaseModel):
+    title: str
+    priority: int = 1
+`)
+	writeTestFile(t, root, "svc/routes.py", `from fastapi import APIRouter
+from .models import CreateTicket
+ws_router = APIRouter(prefix="/rt")
+
+@ws_router.post("/tickets")
+async def create_ticket(payload: CreateTicket):
+    return {}
+
+@ws_router.websocket("/stream")
+async def stream():
+    pass
+`)
+	writeTestFile(t, root, "svc/main.py", `from fastapi import FastAPI
+from .routes import ws_router
+db_dsn = connect(port=5432)
+app = FastAPI()
+app.include_router(ws_router, prefix="/api/v2")
+`)
+
+	// Next.js segment boundary: myapp/api/route.ts and app/apiv2/route.ts must NOT match.
+	writeTestFile(t, root, "myapp/api/users/route.ts", "export async function GET() {}\n")
+	writeTestFile(t, root, "app/apiv2/users/route.ts", "export async function GET() {}\n")
+	writeTestFile(t, root, "src/app/api/valid/[id]/route.ts", "export async function GET() {}\n")
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	eps, err := DiscoverEndpoints(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("DiscoverEndpoints: %v", err)
+	}
+
+	find := func(method, route string) *Endpoint {
+		for i := range eps {
+			if eps[i].Method == method && eps[i].Path == route {
+				return &eps[i]
+			}
+		}
+		return nil
+	}
+
+	ticket := find("POST", "/api/v2/rt/tickets")
+	if ticket == nil {
+		t.Fatalf("missing cross-file FastAPI route /api/v2/rt/tickets; got %+v", eps)
+	}
+	if ticket.RequestBody == nil || !strings.Contains(ticket.RequestBody.SampleJSON, `"title"`) {
+		t.Fatalf("expected cross-file Pydantic DTO hydration, got %+v", ticket.RequestBody)
+	}
+	if ticket.BaseURL == "http://localhost:5432" {
+		t.Fatalf("non-server connect(port=5432) falsely detected as HTTP BaseURL")
+	}
+	if ws := find("WS", "/api/v2/rt/stream"); ws == nil || ws.Protocol != EndpointProtocolWebSocket {
+		t.Fatalf("missing cross-file mounted FastAPI WebSocket /api/v2/rt/stream; got %+v", eps)
+	}
+	if find("GET", "/api/valid/{id}") == nil {
+		t.Fatalf("missing valid Next.js route /api/valid/{id}")
+	}
+	for _, ep := range eps {
+		if ep.Framework == "Next.js" && ep.Path != "/api/valid/{id}" {
+			t.Fatalf("false-positive Next.js route discovered: %+v", ep)
+		}
+	}
 }

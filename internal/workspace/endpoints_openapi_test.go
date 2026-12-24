@@ -131,3 +131,107 @@ func TestGenerateOpenAPIAndExamples(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAPI303SpecComplianceExamplesAndHeaderSafety(t *testing.T) {
+	// 1. Python literal formatting for JSON booleans/null, and non-JSON body safety in Python & Fetch.
+	jsonBoolEp := Endpoint{
+		Method: "POST", Path: "/flags", Protocol: EndpointProtocolHTTP,
+		RequestBody: &EndpointBody{
+			ContentType: "application/json",
+			SampleJSON:  `{"active": true, "deleted": false, "note": null}`,
+		},
+	}
+	pyOut := FormatEndpointExamples(jsonBoolEp, "python")
+	for _, want := range []string{`"active": True`, `"deleted": False`, `"note": None`, `json=payload`} {
+		if !strings.Contains(pyOut, want) {
+			t.Errorf("Python JSON example missing %q:\n%s", want, pyOut)
+		}
+	}
+
+	xmlEp := Endpoint{
+		Method: "POST", Path: "/xml", Protocol: EndpointProtocolHTTP,
+		RequestBody: &EndpointBody{
+			ContentType: "application/xml",
+			SampleJSON:  "<order><id>1</id></order>",
+		},
+	}
+	pyXML := FormatEndpointExamples(xmlEp, "python")
+	if !strings.Contains(pyXML, `data = "<order><id>1</id></order>"`) || !strings.Contains(pyXML, `data=data`) {
+		t.Errorf("Python non-JSON example should use data=:\n%s", pyXML)
+	}
+	fetchXML := FormatEndpointExamples(xmlEp, "fetch")
+	if strings.Contains(fetchXML, "JSON.stringify(") || !strings.Contains(fetchXML, `body: "<order><id>1</id></order>"`) {
+		t.Errorf("Fetch non-JSON example should escape string literal instead of JSON.stringify:\n%s", fetchXML)
+	}
+
+	// 2. GraphQL examples must not double-append /graphql#Query.user and must include real GraphQL JSON query body.
+	gqlEp := Endpoint{
+		Protocol: EndpointProtocolGraphQL,
+		Method:   "QUERY",
+		Path:     "/graphql#Query.user",
+		BaseURL:  "http://localhost:4000/graphql",
+		Handler:  "Query.user",
+		Params:   []EndpointParam{{Name: "id", In: "argument", Type: "ID!"}},
+	}
+	for _, lang := range []string{"curl", "fetch", "go", "python"} {
+		out := FormatEndpointExamples(gqlEp, lang)
+		if strings.Contains(out, "/graphql#Query.user") {
+			t.Errorf("GraphQL %s example leaked fragment path:\n%s", lang, out)
+		}
+		if !strings.Contains(out, "http://localhost:4000/graphql") || !strings.Contains(out, "query { user(") {
+			t.Errorf("GraphQL %s example missing URL or query payload:\n%s", lang, out)
+		}
+	}
+
+	// 3. OpenAPI 3.0.3 compliance: path template normalization, auto path param backfill, operationId dedup, explicit GET > ANY.
+	specJSON := GenerateProjectOpenAPI("Compliance API", []Endpoint{
+		{Method: "ANY", Path: "/items/:itemId", Handler: "handleItem", Summary: "Fallback ANY"},
+		{Method: "GET", Path: "/items/:itemId", Handler: "handleItem", Summary: "Explicit GET"},
+		{Method: "POST", Path: "/jobs/<int:job_id>", Handler: "handleItem"},
+	}, "json")
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(specJSON), &parsed); err != nil {
+		t.Fatalf("invalid OpenAPI JSON: %v\n%s", err, specJSON)
+	}
+	paths := parsed["paths"].(map[string]any)
+	itemPath, ok := paths["/items/{itemId}"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected normalized /items/{itemId}, got paths: %v", paths)
+	}
+	getOp := itemPath["get"].(map[string]any)
+	if getOp["summary"] != "Explicit GET" {
+		t.Errorf("explicit GET was overwritten by ANY: got summary=%v", getOp["summary"])
+	}
+	itemParams, _ := getOp["parameters"].([]any)
+	if len(itemParams) != 1 || itemParams[0].(map[string]any)["name"] != "itemId" || itemParams[0].(map[string]any)["required"] != true {
+		t.Errorf("missing auto-backfilled required path param itemId: %+v", itemParams)
+	}
+	jobPath, ok := paths["/jobs/{job_id}"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected normalized /jobs/{job_id}, got paths: %v", paths)
+	}
+	postOp := jobPath["post"].(map[string]any)
+	if getOp["operationId"] == postOp["operationId"] {
+		t.Errorf("duplicate operationId not deduplicated: both %v", getOp["operationId"])
+	}
+	if postOp["operationId"] != "handleItem_2" {
+		t.Errorf("deduplicated operationId = %v, want handleItem_2", postOp["operationId"])
+	}
+
+	// 4. CRLF injection stripping in .http generation.
+	injected := FormatEndpointHTTPRequest(Endpoint{
+		Method:  "GET",
+		BaseURL: "http://localhost:8080\r\nX-Evil: 1",
+		Path:    "/safe\nX-Injected: 2",
+		Params: []EndpointParam{
+			{Name: "X-Custom\r\nBcc", In: "header", Default: "ok\r\nEvil-Header: boom"},
+		},
+	})
+	for _, line := range strings.Split(injected, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "X-Evil:") ||
+			strings.HasPrefix(strings.TrimSpace(line), "X-Injected:") ||
+			strings.HasPrefix(strings.TrimSpace(line), "Evil-Header:") {
+			t.Fatalf("CRLF header injection leaked forged header line %q:\n%s", line, injected)
+		}
+	}
+}

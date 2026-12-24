@@ -18,6 +18,14 @@ import (
 const (
 	openAPIMaxRefDepth     = 8
 	openAPIMaxSchemaFields = 64
+	openAPIMaxSchemaNodes  = 256
+	openAPIMaxExampleNodes = 256
+	openAPIMaxExampleDepth = 8
+)
+
+var (
+	reOpenAPIYAMLHead = regexp.MustCompile(`(?m)^openapi\s*:`)
+	reSwaggerYAMLHead = regexp.MustCompile(`(?m)^swagger\s*:`)
 )
 
 // isOpenAPICandidateFile returns true when a YAML/JSON file is likely an OpenAPI/Swagger specification.
@@ -37,8 +45,8 @@ func isOpenAPICandidateFile(rel, text string) bool {
 	}
 	return strings.Contains(head, `"openapi"`) ||
 		strings.Contains(head, `"swagger"`) ||
-		regexp.MustCompile(`(?m)^openapi\s*:`).MatchString(head) ||
-		regexp.MustCompile(`(?m)^swagger\s*:`).MatchString(head)
+		reOpenAPIYAMLHead.MatchString(head) ||
+		reSwaggerYAMLHead.MatchString(head)
 }
 
 // discoverOpenAPIEndpoints parses OpenAPI 3.0/3.1 and Swagger 2.0 YAML/JSON specifications
@@ -332,9 +340,10 @@ func buildEndpointBodyFromSchema(root *yaml.Node, contentType string, schemaNode
 			typeName = path.Base(ref)
 		}
 	}
-	fields := extractOpenAPISchemaFields(root, schemaNode, map[string]bool{}, 0)
+	budget := openAPIMaxSchemaNodes
+	fields := extractOpenAPISchemaFields(root, schemaNode, map[string]bool{}, 0, &budget)
 	sample := ""
-	if exampleNode != nil {
+	if exampleNode != nil && validateSafeYAMLNode(exampleNode, openAPIMaxExampleNodes, openAPIMaxExampleDepth) {
 		var raw any
 		if err := exampleNode.Decode(&raw); err == nil && raw != nil {
 			if data, err := json.MarshalIndent(raw, "", "  "); err == nil {
@@ -389,7 +398,8 @@ func parseOpenAPIResponses(root, node *yaml.Node, produces []string) []EndpointR
 				} else if t := yamlScalar(yamlMapGet(schemaNode, "type")); t != "" {
 					resp.TypeName = t
 				}
-				resp.Fields = extractOpenAPISchemaFields(root, schemaNode, map[string]bool{}, 0)
+				budget := openAPIMaxSchemaNodes
+				resp.Fields = extractOpenAPISchemaFields(root, schemaNode, map[string]bool{}, 0, &budget)
 			}
 		} else if schemaNode := yamlMapGet(rNode, "schema"); schemaNode != nil {
 			// Swagger 2.0 response schema
@@ -401,17 +411,45 @@ func parseOpenAPIResponses(root, node *yaml.Node, produces []string) []EndpointR
 			} else if t := yamlScalar(yamlMapGet(schemaNode, "type")); t != "" {
 				resp.TypeName = t
 			}
-			resp.Fields = extractOpenAPISchemaFields(root, schemaNode, map[string]bool{}, 0)
+			budget := openAPIMaxSchemaNodes
+			resp.Fields = extractOpenAPISchemaFields(root, schemaNode, map[string]bool{}, 0, &budget)
 		}
 		out = append(out, resp)
 	}
 	return out
 }
 
-func extractOpenAPISchemaFields(root, schemaNode *yaml.Node, visited map[string]bool, depth int) []EndpointField {
-	if schemaNode == nil || depth >= openAPIMaxRefDepth {
+// validateSafeYAMLNode rejects YAML aliases (preventing billion-laughs alias bombs)
+// and enforces strict total node count and nesting depth caps before Decode.
+func validateSafeYAMLNode(node *yaml.Node, maxNodes, maxDepth int) bool {
+	remaining := maxNodes
+	var walk func(n *yaml.Node, depth int) bool
+	walk = func(n *yaml.Node, depth int) bool {
+		if n == nil {
+			return true
+		}
+		if n.Kind == yaml.AliasNode || n.Alias != nil {
+			return false
+		}
+		if depth > maxDepth || remaining <= 0 {
+			return false
+		}
+		remaining--
+		for _, child := range n.Content {
+			if !walk(child, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return walk(node, 0)
+}
+
+func extractOpenAPISchemaFields(root, schemaNode *yaml.Node, visited map[string]bool, depth int, remaining *int) []EndpointField {
+	if schemaNode == nil || depth >= openAPIMaxRefDepth || remaining == nil || *remaining <= 0 {
 		return nil
 	}
+	*remaining--
 	if schemaNode.Kind == yaml.MappingNode {
 		if ref := yamlScalar(yamlMapGet(schemaNode, "$ref")); ref != "" {
 			if visited[ref] {
@@ -420,19 +458,22 @@ func extractOpenAPISchemaFields(root, schemaNode *yaml.Node, visited map[string]
 			visited[ref] = true
 			defer delete(visited, ref)
 			resolved := resolveYAMLRef(root, schemaNode, map[string]bool{}, 0)
-			return extractOpenAPISchemaFields(root, resolved, visited, depth+1)
+			return extractOpenAPISchemaFields(root, resolved, visited, depth+1, remaining)
 		}
 	}
 	if schemaNode.Kind != yaml.MappingNode {
 		return nil
 	}
 
-	// Handle allOf composition safely.
+	// Handle allOf composition safely under the shared node budget.
 	if allOf := yamlMapGet(schemaNode, "allOf"); allOf != nil && allOf.Kind == yaml.SequenceNode {
 		var combined []EndpointField
 		seen := make(map[string]bool)
 		for _, sub := range allOf.Content {
-			for _, f := range extractOpenAPISchemaFields(root, sub, visited, depth+1) {
+			if *remaining <= 0 {
+				break
+			}
+			for _, f := range extractOpenAPISchemaFields(root, sub, visited, depth+1, remaining) {
 				if !seen[f.Name] && len(combined) < openAPIMaxSchemaFields {
 					seen[f.Name] = true
 					combined = append(combined, f)
@@ -454,14 +495,17 @@ func extractOpenAPISchemaFields(root, schemaNode *yaml.Node, visited map[string]
 		return nil
 	}
 	var fields []EndpointField
-	for i := 0; i+1 < len(props.Content) && len(fields) < openAPIMaxSchemaFields; i += 2 {
+	for i := 0; i+1 < len(props.Content) && len(fields) < openAPIMaxSchemaFields && *remaining > 0; i += 2 {
+		*remaining--
 		name := props.Content[i].Value
 		propNode := props.Content[i+1]
 		resolved := propNode
 		typeName := ""
+		propRef := ""
 		if propNode.Kind == yaml.MappingNode {
 			if ref := yamlScalar(yamlMapGet(propNode, "$ref")); ref != "" {
 				typeName = path.Base(ref)
+				propRef = ref
 				if !visited[ref] {
 					resolved = resolveYAMLRef(root, propNode, map[string]bool{}, 0)
 				} else {
@@ -479,8 +523,14 @@ func extractOpenAPISchemaFields(root, schemaNode *yaml.Node, visited map[string]
 				}
 			}
 			example = yamlScalar(yamlMapGet(resolved, "example"))
-			if yamlMapGet(resolved, "properties") != nil || yamlMapGet(resolved, "allOf") != nil {
-				children = extractOpenAPISchemaFields(root, resolved, visited, depth+1)
+			if *remaining > 0 && (yamlMapGet(resolved, "properties") != nil || yamlMapGet(resolved, "allOf") != nil) {
+				if propRef != "" {
+					visited[propRef] = true
+					children = extractOpenAPISchemaFields(root, resolved, visited, depth+1, remaining)
+					delete(visited, propRef)
+				} else {
+					children = extractOpenAPISchemaFields(root, resolved, visited, depth+1, remaining)
+				}
 			}
 		}
 		if typeName == "" {

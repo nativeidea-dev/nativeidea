@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -124,9 +125,14 @@ func (w *workbench) openEndpointInHTTPClient(tree *projectTree, ep workspace.End
 	if tree == nil {
 		return
 	}
-	// Active running Spring Boot service takes highest priority over static config ports.
+	// Prefer an active Spring Boot service only when it matches this endpoint's module
+	// (or when the endpoint has no explicit static BaseURL), avoiding cross-module clobbering.
 	if tree.services != nil && strings.HasPrefix(ep.Framework, "Spring") && ep.Direction != workspace.EndpointDirectionClient {
-		if sb := tree.services.activeSpringBootBaseURL(); sb != "" {
+		rootName := ""
+		if tree.root != nil {
+			rootName = filepath.Base(tree.root.Path)
+		}
+		if sb := tree.services.activeSpringBootBaseURLForModule(ep.Module, rootName, ep.BaseURL != ""); sb != "" {
 			ep.BaseURL = sb
 		}
 	}

@@ -6,10 +6,26 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
+
+// sanitizeHTTPSingleLine strips CR/LF and NUL characters to prevent HTTP header or request-line injection.
+func sanitizeHTTPSingleLine(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\x00", "")
+	return strings.TrimSpace(s)
+}
+
+// sanitizeHTTPHeaderName strips CR/LF/colon/whitespace from header names to prevent header injection.
+func sanitizeHTTPHeaderName(s string) string {
+	s = sanitizeHTTPSingleLine(s)
+	s = strings.ReplaceAll(s, ":", "")
+	return strings.TrimSpace(s)
+}
 
 // FormatEndpointHTTPRequest builds a runnable .http request document for an endpoint.
 func FormatEndpointHTTPRequest(ep Endpoint) string {
@@ -27,45 +43,50 @@ func FormatEndpointHTTPRequest(ep Endpoint) string {
 		return formatGraphQLHTTPRequest(ep)
 	}
 
-	method := strings.ToUpper(strings.TrimSpace(ep.Method))
+	method := strings.ToUpper(sanitizeHTTPSingleLine(ep.Method))
 	if method == "" || method == "ANY" {
 		method = "GET"
 	}
 	target := resolveEndpointRequestURL(ep)
 
 	var b strings.Builder
-	title := method + " " + ep.Path
-	if ep.Path == "" {
-		title = method + " /"
+	titlePath := sanitizeHTTPSingleLine(ep.Path)
+	if titlePath == "" {
+		titlePath = "/"
 	}
-	if ep.Handler != "" {
-		title += " (" + ep.Handler + ")"
+	title := method + " " + titlePath
+	if h := sanitizeHTTPSingleLine(ep.Handler); h != "" {
+		title += " (" + h + ")"
 	}
 	b.WriteString("### " + title + "\n")
 	if ep.File != "" {
-		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", ep.File, ep.Line+1, ep.Framework))
+		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", sanitizeHTTPSingleLine(ep.File), ep.Line+1, sanitizeHTTPSingleLine(ep.Framework)))
 	}
 	b.WriteString(method + " " + target + "\n")
 
 	accept := "application/json"
-	if len(ep.Produces) > 0 && strings.TrimSpace(ep.Produces[0]) != "" {
-		accept = strings.TrimSpace(ep.Produces[0])
+	if len(ep.Produces) > 0 && sanitizeHTTPSingleLine(ep.Produces[0]) != "" {
+		accept = sanitizeHTTPSingleLine(ep.Produces[0])
 	}
 	hasAccept := false
 	hasContentType := false
 	for _, p := range ep.Params {
-		if strings.EqualFold(p.In, "header") && p.Name != "" {
-			if strings.EqualFold(p.Name, "Accept") {
+		if strings.EqualFold(p.In, "header") {
+			name := sanitizeHTTPHeaderName(p.Name)
+			if name == "" {
+				continue
+			}
+			if strings.EqualFold(name, "Accept") {
 				hasAccept = true
 			}
-			if strings.EqualFold(p.Name, "Content-Type") {
+			if strings.EqualFold(name, "Content-Type") {
 				hasContentType = true
 			}
-			val := p.Default
+			val := sanitizeHTTPSingleLine(p.Default)
 			if val == "" {
-				val = exampleValueForParam(p)
+				val = sanitizeHTTPSingleLine(exampleValueForParam(p))
 			}
-			b.WriteString(fmt.Sprintf("%s: %s\n", p.Name, val))
+			b.WriteString(fmt.Sprintf("%s: %s\n", name, val))
 		}
 	}
 	if !hasAccept {
@@ -75,10 +96,10 @@ func FormatEndpointHTTPRequest(ep Endpoint) string {
 	needsBody := method == "POST" || method == "PUT" || method == "PATCH" || ep.RequestBody != nil
 	if needsBody {
 		ct := "application/json"
-		if ep.RequestBody != nil && strings.TrimSpace(ep.RequestBody.ContentType) != "" {
-			ct = strings.TrimSpace(ep.RequestBody.ContentType)
-		} else if len(ep.Consumes) > 0 && strings.TrimSpace(ep.Consumes[0]) != "" {
-			ct = strings.TrimSpace(ep.Consumes[0])
+		if ep.RequestBody != nil && sanitizeHTTPSingleLine(ep.RequestBody.ContentType) != "" {
+			ct = sanitizeHTTPSingleLine(ep.RequestBody.ContentType)
+		} else if len(ep.Consumes) > 0 && sanitizeHTTPSingleLine(ep.Consumes[0]) != "" {
+			ct = sanitizeHTTPSingleLine(ep.Consumes[0])
 		}
 		if !hasContentType {
 			b.WriteString("Content-Type: " + ct + "\n")
@@ -99,11 +120,11 @@ func FormatEndpointHTTPRequest(ep Endpoint) string {
 }
 
 func resolveEndpointRequestURL(ep Endpoint) string {
-	baseURL := strings.TrimRight(strings.TrimSpace(ep.BaseURL), "/")
+	baseURL := strings.TrimRight(sanitizeHTTPSingleLine(ep.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = "http://localhost:8080"
 	}
-	route := strings.TrimSpace(ep.Path)
+	route := sanitizeHTTPSingleLine(ep.Path)
 	if route == "" {
 		route = "/"
 	} else if !strings.HasPrefix(route, "/") && !strings.HasPrefix(route, "http://") && !strings.HasPrefix(route, "https://") && !strings.HasPrefix(route, "ws://") && !strings.HasPrefix(route, "wss://") {
@@ -116,11 +137,11 @@ func resolveEndpointRequestURL(ep Endpoint) string {
 	var queryParts []string
 	for _, p := range ep.Params {
 		if strings.EqualFold(p.In, "query") && p.Name != "" {
-			val := p.Default
+			val := sanitizeHTTPSingleLine(p.Default)
 			if val == "" {
-				val = exampleValueForParam(p)
+				val = sanitizeHTTPSingleLine(exampleValueForParam(p))
 			}
-			queryParts = append(queryParts, url.QueryEscape(p.Name)+"="+url.QueryEscape(val))
+			queryParts = append(queryParts, url.QueryEscape(sanitizeHTTPSingleLine(p.Name))+"="+url.QueryEscape(val))
 		}
 	}
 	if len(queryParts) > 0 {
@@ -130,21 +151,21 @@ func resolveEndpointRequestURL(ep Endpoint) string {
 		}
 		target += sep + strings.Join(queryParts, "&")
 	}
-	return target
+	return sanitizeHTTPSingleLine(target)
 }
 
 func formatGRPCHTTPRequest(ep Endpoint) string {
-	host := strings.TrimSpace(ep.BaseURL)
+	host := sanitizeHTTPSingleLine(ep.BaseURL)
 	if host == "" {
 		host = "localhost:50051"
 	}
 	host = strings.TrimPrefix(strings.TrimPrefix(host, "http://"), "https://")
 	host = strings.TrimRight(host, "/")
-	route := strings.TrimPrefix(strings.TrimSpace(ep.Path), "/")
+	route := strings.TrimPrefix(sanitizeHTTPSingleLine(ep.Path), "/")
 	var b strings.Builder
-	b.WriteString("### gRPC " + ep.Path + "\n")
+	b.WriteString("### gRPC " + sanitizeHTTPSingleLine(ep.Path) + "\n")
 	if ep.File != "" {
-		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", ep.File, ep.Line+1, ep.Framework))
+		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", sanitizeHTTPSingleLine(ep.File), ep.Line+1, sanitizeHTTPSingleLine(ep.Framework)))
 	}
 	b.WriteString("GRPC " + host + "/" + route + "\n\n")
 	body := "{\n}"
@@ -160,7 +181,7 @@ func formatGRPCHTTPRequest(ep Endpoint) string {
 }
 
 func formatWebSocketHTTPRequest(ep Endpoint) string {
-	baseURL := strings.TrimRight(strings.TrimSpace(ep.BaseURL), "/")
+	baseURL := strings.TrimRight(sanitizeHTTPSingleLine(ep.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = "ws://localhost:8080"
 	} else if strings.HasPrefix(baseURL, "https://") {
@@ -168,7 +189,7 @@ func formatWebSocketHTTPRequest(ep Endpoint) string {
 	} else if strings.HasPrefix(baseURL, "http://") {
 		baseURL = "ws://" + strings.TrimPrefix(baseURL, "http://")
 	}
-	route := strings.TrimSpace(ep.Path)
+	route := sanitizeHTTPSingleLine(ep.Path)
 	if route == "" {
 		route = "/"
 	} else if !strings.HasPrefix(route, "/") && !strings.HasPrefix(route, "ws://") && !strings.HasPrefix(route, "wss://") {
@@ -181,28 +202,28 @@ func formatWebSocketHTTPRequest(ep Endpoint) string {
 	var b strings.Builder
 	b.WriteString("### WS " + route + "\n")
 	if ep.File != "" {
-		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", ep.File, ep.Line+1, ep.Framework))
+		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", sanitizeHTTPSingleLine(ep.File), ep.Line+1, sanitizeHTTPSingleLine(ep.Framework)))
 	}
 	b.WriteString("WEBSOCKET " + target + "\n")
 	b.WriteString("Content-Type: application/json\n\n{\n  \"message\": \"hello\"\n}\n")
 	return b.String()
 }
 
-func formatGraphQLHTTPRequest(ep Endpoint) string {
-	baseURL := strings.TrimRight(strings.TrimSpace(ep.BaseURL), "/")
+func buildGraphQLHTTPRequest(ep Endpoint) HTTPRequest {
+	baseURL := strings.TrimRight(sanitizeHTTPSingleLine(ep.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = "http://localhost:8080/graphql"
 	} else if !strings.HasSuffix(baseURL, "/graphql") && !strings.Contains(baseURL, "graphql") {
 		baseURL += "/graphql"
 	}
 	opKind := "query"
-	switch strings.ToUpper(ep.Method) {
+	switch strings.ToUpper(sanitizeHTTPSingleLine(ep.Method)) {
 	case "MUTATION":
 		opKind = "mutation"
 	case "SUBSCRIPTION":
 		opKind = "subscription"
 	}
-	fieldName := ep.Handler
+	fieldName := sanitizeHTTPSingleLine(ep.Handler)
 	if idx := strings.LastIndex(fieldName, "."); idx >= 0 {
 		fieldName = fieldName[idx+1:]
 	}
@@ -212,7 +233,7 @@ func formatGraphQLHTTPRequest(ep Endpoint) string {
 	var args []string
 	for _, p := range ep.Params {
 		if strings.EqualFold(p.In, "argument") && p.Name != "" {
-			args = append(args, fmt.Sprintf("%s: %s", p.Name, graphqlExampleLiteral(p.Type)))
+			args = append(args, fmt.Sprintf("%s: %s", sanitizeHTTPSingleLine(p.Name), graphqlExampleLiteral(p.Type)))
 		}
 	}
 	call := fieldName
@@ -221,19 +242,37 @@ func formatGraphQLHTTPRequest(ep Endpoint) string {
 	}
 	queryDoc := fmt.Sprintf("%s { %s }", opKind, call)
 	payload, _ := json.MarshalIndent(map[string]any{"query": queryDoc}, "", "  ")
-	var b strings.Builder
-	b.WriteString("### GraphQL " + ep.Handler + "\n")
-	if ep.File != "" {
-		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", ep.File, ep.Line+1, ep.Framework))
-	}
-	b.WriteString("POST " + baseURL + "\n")
-	b.WriteString("Content-Type: application/json\n")
+
+	headers := []HTTPHeader{{Name: "Content-Type", Value: "application/json"}}
 	for _, p := range ep.Params {
-		if strings.EqualFold(p.In, "header") && p.Name != "" {
-			b.WriteString(fmt.Sprintf("%s: %s\n", p.Name, p.Default))
+		if strings.EqualFold(p.In, "header") {
+			name := sanitizeHTTPHeaderName(p.Name)
+			if name == "" || strings.EqualFold(name, "Content-Type") {
+				continue
+			}
+			headers = append(headers, HTTPHeader{Name: name, Value: sanitizeHTTPSingleLine(p.Default)})
 		}
 	}
-	b.WriteString("\n" + string(payload) + "\n")
+	return HTTPRequest{
+		Method:  "POST",
+		URL:     baseURL,
+		Headers: headers,
+		Body:    string(payload),
+	}
+}
+
+func formatGraphQLHTTPRequest(ep Endpoint) string {
+	req := buildGraphQLHTTPRequest(ep)
+	var b strings.Builder
+	b.WriteString("### GraphQL " + sanitizeHTTPSingleLine(ep.Handler) + "\n")
+	if ep.File != "" {
+		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", sanitizeHTTPSingleLine(ep.File), ep.Line+1, sanitizeHTTPSingleLine(ep.Framework)))
+	}
+	b.WriteString(req.Method + " " + req.URL + "\n")
+	for _, h := range req.Headers {
+		b.WriteString(fmt.Sprintf("%s: %s\n", h.Name, h.Value))
+	}
+	b.WriteString("\n" + req.Body + "\n")
 	return b.String()
 }
 
@@ -291,37 +330,41 @@ func FormatEndpointExamples(ep Endpoint, lang string) string {
 }
 
 func endpointResolvedHTTPRequest(ep Endpoint) HTTPRequest {
-	method := strings.ToUpper(strings.TrimSpace(ep.Method))
+	if ep.Protocol == EndpointProtocolGraphQL {
+		return buildGraphQLHTTPRequest(ep)
+	}
+	method := strings.ToUpper(sanitizeHTTPSingleLine(ep.Method))
 	if method == "" || method == "ANY" {
 		method = "GET"
-	}
-	if ep.Protocol == EndpointProtocolGraphQL {
-		method = "POST"
 	}
 	req := HTTPRequest{
 		Method: method,
 		URL:    resolveEndpointRequestURL(ep),
 	}
 	accept := "application/json"
-	if len(ep.Produces) > 0 && ep.Produces[0] != "" {
-		accept = ep.Produces[0]
+	if len(ep.Produces) > 0 && sanitizeHTTPSingleLine(ep.Produces[0]) != "" {
+		accept = sanitizeHTTPSingleLine(ep.Produces[0])
 	}
 	req.Headers = append(req.Headers, HTTPHeader{Name: "Accept", Value: accept})
 	for _, p := range ep.Params {
-		if strings.EqualFold(p.In, "header") && p.Name != "" && !strings.EqualFold(p.Name, "Accept") {
-			val := p.Default
-			if val == "" {
-				val = exampleValueForParam(p)
+		if strings.EqualFold(p.In, "header") {
+			name := sanitizeHTTPHeaderName(p.Name)
+			if name == "" || strings.EqualFold(name, "Accept") {
+				continue
 			}
-			req.Headers = append(req.Headers, HTTPHeader{Name: p.Name, Value: val})
+			val := sanitizeHTTPSingleLine(p.Default)
+			if val == "" {
+				val = sanitizeHTTPSingleLine(exampleValueForParam(p))
+			}
+			req.Headers = append(req.Headers, HTTPHeader{Name: name, Value: val})
 		}
 	}
 	if method == "POST" || method == "PUT" || method == "PATCH" || ep.RequestBody != nil {
 		ct := "application/json"
-		if ep.RequestBody != nil && ep.RequestBody.ContentType != "" {
-			ct = ep.RequestBody.ContentType
-		} else if len(ep.Consumes) > 0 && ep.Consumes[0] != "" {
-			ct = ep.Consumes[0]
+		if ep.RequestBody != nil && sanitizeHTTPSingleLine(ep.RequestBody.ContentType) != "" {
+			ct = sanitizeHTTPSingleLine(ep.RequestBody.ContentType)
+		} else if len(ep.Consumes) > 0 && sanitizeHTTPSingleLine(ep.Consumes[0]) != "" {
+			ct = sanitizeHTTPSingleLine(ep.Consumes[0])
 		}
 		req.Headers = httpDefaultHeader(req.Headers, "Content-Type", ct)
 		if ep.RequestBody != nil && strings.TrimSpace(ep.RequestBody.SampleJSON) != "" {
@@ -352,7 +395,11 @@ func formatFetchExample(ep Endpoint) string {
 		b.WriteString("  },\n")
 	}
 	if req.Body != "" {
-		fmt.Fprintf(&b, "  body: JSON.stringify(%s),\n", req.Body)
+		if json.Valid([]byte(req.Body)) {
+			fmt.Fprintf(&b, "  body: JSON.stringify(%s),\n", req.Body)
+		} else {
+			fmt.Fprintf(&b, "  body: %q,\n", req.Body)
+		}
 	}
 	b.WriteString("});\nconst data = await response.json();\n")
 	return b.String()
@@ -393,13 +440,70 @@ func formatPythonExample(ep Endpoint) string {
 		b.WriteString("}\n")
 	}
 	if req.Body != "" {
-		fmt.Fprintf(&b, "payload = %s\n", req.Body)
-		fmt.Fprintf(&b, "response = requests.request(%q, url, headers=headers, json=payload)\n", req.Method)
+		var parsed any
+		dec := json.NewDecoder(strings.NewReader(req.Body))
+		dec.UseNumber()
+		if err := dec.Decode(&parsed); err == nil && json.Valid([]byte(req.Body)) {
+			fmt.Fprintf(&b, "payload = %s\n", formatPythonLiteral(parsed, 0))
+			fmt.Fprintf(&b, "response = requests.request(%q, url, headers=headers, json=payload)\n", req.Method)
+		} else {
+			fmt.Fprintf(&b, "data = %q\n", req.Body)
+			fmt.Fprintf(&b, "response = requests.request(%q, url, headers=headers, data=data)\n", req.Method)
+		}
 	} else {
 		fmt.Fprintf(&b, "response = requests.request(%q, url, headers=headers)\n", req.Method)
 	}
 	b.WriteString("print(response.status_code, response.text)\n")
 	return b.String()
+}
+
+func formatPythonLiteral(v any, indent int) string {
+	pad := strings.Repeat("    ", indent)
+	nextPad := strings.Repeat("    ", indent+1)
+	switch val := v.(type) {
+	case nil:
+		return "None"
+	case bool:
+		if val {
+			return "True"
+		}
+		return "False"
+	case json.Number:
+		return val.String()
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case string:
+		return strconv.Quote(val)
+	case []any:
+		if len(val) == 0 {
+			return "[]"
+		}
+		var b strings.Builder
+		b.WriteString("[\n")
+		for _, item := range val {
+			fmt.Fprintf(&b, "%s%s,\n", nextPad, formatPythonLiteral(item, indent+1))
+		}
+		fmt.Fprintf(&b, "%s]", pad)
+		return b.String()
+	case map[string]any:
+		if len(val) == 0 {
+			return "{}"
+		}
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var b strings.Builder
+		b.WriteString("{\n")
+		for _, k := range keys {
+			fmt.Fprintf(&b, "%s%q: %s,\n", nextPad, k, formatPythonLiteral(val[k], indent+1))
+		}
+		fmt.Fprintf(&b, "%s}", pad)
+		return b.String()
+	default:
+		return strconv.Quote(fmt.Sprint(val))
+	}
 }
 
 // --- OpenAPI 3.0.3 Spec Generation ---
@@ -425,6 +529,19 @@ type openAPIComponents struct {
 	Schemas map[string]any `yaml:"schemas,omitempty" json:"schemas,omitempty"`
 }
 
+// toOpenAPIPath converts framework-specific route parameter syntax (:id, <int:id>, {id:[0-9]+})
+// into OpenAPI 3.0.3 path template syntax ({id}).
+func toOpenAPIPath(route string) string {
+	norm := normalizeEndpointPath(route)
+	// Strip regex constraints inside {param:regex} -> {param}
+	norm = rePathBraceParam.ReplaceAllString(norm, "{$1}")
+	// Convert :param -> /{param}
+	norm = rePathColonParam.ReplaceAllString(norm, "/{$1}")
+	// Convert <type:param> or <param> -> {param}
+	norm = rePathAngleParam.ReplaceAllString(norm, "{$2}")
+	return normalizeEndpointPath(norm)
+}
+
 // GenerateEndpointOpenAPI renders a valid OpenAPI 3.0.3 YAML (default) or JSON
 // specification for a single endpoint.
 func GenerateEndpointOpenAPI(ep Endpoint, format string) string {
@@ -437,7 +554,7 @@ func GenerateEndpointOpenAPI(ep Endpoint, format string) string {
 
 // GenerateProjectOpenAPI aggregates HTTP/OpenAPI endpoints into a complete,
 // deterministically sorted OpenAPI 3.0.3 YAML (default) or JSON specification
-// with deduplicated components.schemas.
+// with deduplicated components.schemas and unique operationIds.
 func GenerateProjectOpenAPI(title string, endpoints []Endpoint, format string) string {
 	if strings.TrimSpace(title) == "" {
 		title = "Project API"
@@ -453,25 +570,48 @@ func GenerateProjectOpenAPI(title string, endpoints []Endpoint, format string) s
 
 	schemas := make(map[string]any)
 	seenServers := make(map[string]bool)
+	usedOperationIDs := make(map[string]bool)
 
+	// Sort deterministically, placing explicit HTTP methods ahead of ANY/"" so explicit GET always wins.
 	sorted := slices.Clone(endpoints)
 	slices.SortStableFunc(sorted, func(a, b Endpoint) int {
-		if c := cmp.Compare(a.Path, b.Path); c != 0 {
+		if c := cmp.Compare(toOpenAPIPath(a.Path), toOpenAPIPath(b.Path)); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.Method, b.Method)
+		aAny := isAnyHTTPMethod(a.Method)
+		bAny := isAnyHTTPMethod(b.Method)
+		if aAny != bAny {
+			if aAny {
+				return 1
+			}
+			return -1
+		}
+		if c := cmp.Compare(a.Method, b.Method); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.File, b.File); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Line, b.Line)
 	})
 
 	for _, ep := range sorted {
 		if ep.Protocol != "" && ep.Protocol != EndpointProtocolHTTP && ep.Protocol != EndpointProtocolOpenAPI {
 			continue
 		}
-		route := normalizeEndpointPath(ep.Path)
+		route := toOpenAPIPath(ep.Path)
 		methodKey := openAPIMethodKey(ep.Method)
 		if methodKey == "" {
 			continue
 		}
-		baseURL := strings.TrimRight(strings.TrimSpace(ep.BaseURL), "/")
+		// Never let an ANY fallback overwrite an existing explicit GET operation on the same path.
+		if isAnyHTTPMethod(ep.Method) && doc.Paths[route] != nil {
+			if _, exists := doc.Paths[route][methodKey]; exists {
+				continue
+			}
+		}
+
+		baseURL := strings.TrimRight(sanitizeHTTPSingleLine(ep.BaseURL), "/")
 		if baseURL == "" {
 			baseURL = "http://localhost:8080"
 		}
@@ -490,7 +630,7 @@ func GenerateProjectOpenAPI(title string, endpoints []Endpoint, format string) s
 			op["description"] = ep.Description
 		}
 		if ep.Handler != "" {
-			op["operationId"] = sanitizeOperationID(ep.Handler, methodKey, route)
+			op["operationId"] = allocateUniqueOperationID(sanitizeOperationID(ep.Handler, methodKey, route), usedOperationIDs)
 		}
 		if len(ep.Tags) > 0 {
 			op["tags"] = ep.Tags
@@ -502,10 +642,14 @@ func GenerateProjectOpenAPI(title string, endpoints []Endpoint, format string) s
 		}
 
 		var params []map[string]any
+		presentPathParams := make(map[string]bool)
 		for _, p := range ep.Params {
 			in := strings.ToLower(strings.TrimSpace(p.In))
 			if in != "path" && in != "query" && in != "header" && in != "cookie" {
 				continue
+			}
+			if in == "path" {
+				presentPathParams[p.Name] = true
 			}
 			pm := map[string]any{
 				"name":     p.Name,
@@ -517,6 +661,19 @@ func GenerateProjectOpenAPI(title string, endpoints []Endpoint, format string) s
 				pm["description"] = p.Description
 			}
 			params = append(params, pm)
+		}
+		// Ensure every {param} template in the OpenAPI path has a required path parameter definition.
+		for _, m := range rePathBraceParam.FindAllStringSubmatch(route, -1) {
+			pname := m[1]
+			if pname != "" && !presentPathParams[pname] {
+				presentPathParams[pname] = true
+				params = append(params, map[string]any{
+					"name":     pname,
+					"in":       "path",
+					"required": true,
+					"schema":   map[string]any{"type": "string"},
+				})
+			}
 		}
 		if len(params) > 0 {
 			op["parameters"] = params
@@ -600,6 +757,28 @@ func GenerateProjectOpenAPI(title string, endpoints []Endpoint, format string) s
 	}
 	_ = enc.Close()
 	return out.String()
+}
+
+func isAnyHTTPMethod(method string) bool {
+	m := strings.ToUpper(strings.TrimSpace(method))
+	return m == "" || m == "ANY"
+}
+
+func allocateUniqueOperationID(base string, used map[string]bool) string {
+	if base == "" {
+		base = "operation"
+	}
+	if !used[base] {
+		used[base] = true
+		return base
+	}
+	for n := 2; ; n++ {
+		candidate := fmt.Sprintf("%s_%d", base, n)
+		if !used[candidate] {
+			used[candidate] = true
+			return candidate
+		}
+	}
 }
 
 func openAPIMethodKey(method string) string {

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -67,12 +69,39 @@ func (f EndpointField) Equal(o EndpointField) bool {
 		slices.EqualFunc(f.Children, o.Children, EndpointField.Equal)
 }
 
+// Clone returns a deep copy of f including nested Children.
+func (f EndpointField) Clone() EndpointField {
+	cp := f
+	if len(f.Children) > 0 {
+		cp.Children = make([]EndpointField, len(f.Children))
+		for i, ch := range f.Children {
+			cp.Children[i] = ch.Clone()
+		}
+	}
+	return cp
+}
+
 // EndpointBody describes the request payload schema and synthesized sample JSON.
 type EndpointBody struct {
 	ContentType string
 	TypeName    string
 	Fields      []EndpointField
 	SampleJSON  string
+}
+
+// Clone returns a deep copy of b (or nil if b is nil).
+func (b *EndpointBody) Clone() *EndpointBody {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	if len(b.Fields) > 0 {
+		cp.Fields = make([]EndpointField, len(b.Fields))
+		for i, f := range b.Fields {
+			cp.Fields[i] = f.Clone()
+		}
+	}
+	return &cp
 }
 
 // Equal compares two optional EndpointBody values.
@@ -105,6 +134,18 @@ func (r EndpointResponse) Equal(o EndpointResponse) bool {
 		r.TypeName == o.TypeName &&
 		r.Description == o.Description &&
 		slices.EqualFunc(r.Fields, o.Fields, EndpointField.Equal)
+}
+
+// Clone returns a deep copy of r including nested Fields.
+func (r EndpointResponse) Clone() EndpointResponse {
+	cp := r
+	if len(r.Fields) > 0 {
+		cp.Fields = make([]EndpointField, len(r.Fields))
+		for i, f := range r.Fields {
+			cp.Fields[i] = f.Clone()
+		}
+	}
+	return cp
 }
 
 // Endpoint describes one API endpoint discovered in a project's source or specification files.
@@ -162,9 +203,28 @@ func (e Endpoint) Equal(o Endpoint) bool {
 		slices.EqualFunc(e.Responses, o.Responses, EndpointResponse.Equal)
 }
 
+// Clone returns a deep copy of e so callers and cross-file hydrators never mutate cached entries.
+func (e Endpoint) Clone() Endpoint {
+	cp := e
+	cp.Tags = slices.Clone(e.Tags)
+	cp.Consumes = slices.Clone(e.Consumes)
+	cp.Produces = slices.Clone(e.Produces)
+	cp.Params = slices.Clone(e.Params)
+	cp.RequestBody = e.RequestBody.Clone()
+	if len(e.Responses) > 0 {
+		cp.Responses = make([]EndpointResponse, len(e.Responses))
+		for i, r := range e.Responses {
+			cp.Responses[i] = r.Clone()
+		}
+	}
+	return cp
+}
+
 const (
-	endpointMaxFiles    = 4000
-	endpointMaxFileSize = 512 << 10
+	endpointMaxFiles       = 4000
+	endpointMaxFileSize    = 512 << 10
+	endpointMaxDirDepth    = 32
+	endpointMaxWalkEntries = 50000
 )
 
 var endpointSkipDirs = map[string]bool{
@@ -313,10 +373,11 @@ type cachedEndpointFile struct {
 }
 
 type pythonPendingExport struct {
-	ep          Endpoint
-	receiver    string
-	localPrefix string
-	rawPath     string
+	ep                Endpoint
+	receiver          string
+	localPrefix       string
+	rawPath           string
+	bodyTypeCandidate string
 }
 
 type jsPendingExport struct {
@@ -330,9 +391,12 @@ type jsPendingExport struct {
 // modification time, and overlay content hash so repeated scans on large projects
 // only re-parse changed files while remaining safe for concurrent access.
 type EndpointIndex struct {
-	mu       sync.Mutex
-	rootPath string
-	entries  map[string]cachedEndpointFile
+	mu               sync.Mutex
+	rootPath         string
+	entries          map[string]cachedEndpointFile
+	graphqlSig       uint64
+	graphqlReady     bool
+	graphqlEndpoints []Endpoint
 }
 
 // NewEndpointIndex creates an empty incremental endpoint index.
@@ -351,10 +415,17 @@ func (idx *EndpointIndex) Invalidate(paths ...string) {
 	defer idx.mu.Unlock()
 	if len(paths) == 0 {
 		clear(idx.entries)
+		idx.graphqlReady = false
+		idx.graphqlEndpoints = nil
 		return
 	}
 	for _, p := range paths {
-		delete(idx.entries, filepath.ToSlash(filepath.Clean(p)))
+		clean := filepath.ToSlash(filepath.Clean(p))
+		delete(idx.entries, clean)
+		if IsGraphQLFile(clean) || IsGraphQLConfig(clean) {
+			idx.graphqlReady = false
+			idx.graphqlEndpoints = nil
+		}
 	}
 }
 
@@ -362,6 +433,42 @@ func fnv64aString(s string) uint64 {
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(s))
 	return h.Sum64()
+}
+
+// readEndpointRootFile safely reads a regular, non-symlink file inside rootFS with a hard byte limit.
+func readEndpointRootFile(rootFS *os.Root, slashRel string, maxBytes int64) ([]byte, bool) {
+	if rootFS == nil || slashRel == "" {
+		return nil, false
+	}
+	nativeRel := filepath.FromSlash(filepath.Clean(slashRel))
+	if !filepath.IsLocal(nativeRel) {
+		return nil, false
+	}
+	info, err := rootFS.Lstat(nativeRel)
+	if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, false
+	}
+	f, err := rootFS.Open(nativeRel)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+func cloneEndpointSlice(in []Endpoint) []Endpoint {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Endpoint, len(in))
+	for i, ep := range in {
+		out[i] = ep.Clone()
+	}
+	return out
 }
 
 // DiscoverEndpoints scans project source and specification files (merging unsaved overlays)
@@ -378,6 +485,12 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 	if root == nil || root.Path == "" {
 		return nil, nil
 	}
+
+	rootFS, err := os.OpenRoot(root.Path)
+	if err != nil {
+		return nil, nil
+	}
+	defer rootFS.Close()
 
 	normalizedOverlays := make(map[string]string, len(overlays))
 	for k, v := range overlays {
@@ -397,8 +510,10 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 
 	var ignoreRules []gitignoreRule
 	if giText, ok := normalizedOverlays[".gitignore"]; ok {
-		ignoreRules = parseGitignore(giText)
-	} else if data, err := os.ReadFile(filepath.Join(root.Path, ".gitignore")); err == nil {
+		if len(giText) <= endpointMaxFileSize {
+			ignoreRules = parseGitignore(giText)
+		}
+	} else if data, ok := readEndpointRootFile(rootFS, ".gitignore", endpointMaxFileSize); ok {
 		ignoreRules = parseGitignore(string(data))
 	}
 
@@ -407,16 +522,20 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 	if idx.rootPath != root.Path {
 		idx.rootPath = root.Path
 		idx.entries = make(map[string]cachedEndpointFile)
+		idx.graphqlReady = false
+		idx.graphqlEndpoints = nil
 	}
-	prevCache := make(map[string]cachedEndpointFile, len(idx.entries))
-	for k, v := range idx.entries {
-		prevCache[k] = v
-	}
+	prevCache := maps.Clone(idx.entries)
+	prevGraphQLReady := idx.graphqlReady
+	prevGraphQLSig := idx.graphqlSig
+	prevGraphQLEndpoints := cloneEndpointSlice(idx.graphqlEndpoints)
 	idx.mu.Unlock()
 
 	nextCache := make(map[string]cachedEndpointFile, len(prevCache))
 	seen := make(map[string]bool)
 	scannedCount := 0
+	walkedEntries := 0
+	var graphqlSigParts []string
 
 	processFile := func(slashRel, ext, text string, size, modNano int64, hash uint64, isOverlay bool) {
 		f := endpointSourceFile{rel: slashRel, ext: ext, text: text}
@@ -439,6 +558,14 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 		if p == root.Path {
 			return nil
 		}
+		walkedEntries++
+		if walkedEntries > endpointMaxWalkEntries {
+			return fs.SkipAll
+		}
+		// Never follow symlinks (prevents workspace escape and directory cycles).
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
 		rel, err := filepath.Rel(root.Path, p)
 		if err != nil {
 			return nil
@@ -446,16 +573,25 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 		slashRel := filepath.ToSlash(rel)
 		name := d.Name()
 		if d.IsDir() {
-			if endpointSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
+			if strings.Count(slashRel, "/") >= endpointMaxDirDepth ||
+				endpointSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if scannedCount >= endpointMaxFiles {
-			return fs.SkipAll
-		}
 		if root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, false) {
 			return nil
+		}
+		// Track GraphQL files for incremental GraphQL bridge caching.
+		if IsGraphQLFile(name) || IsGraphQLConfig(name) {
+			if ov, ok := normalizedOverlays[slashRel]; ok {
+				graphqlSigParts = append(graphqlSigParts, fmt.Sprintf("ov:%s:%d:%x", slashRel, len(ov), fnv64aString(ov)))
+			} else if info, statErr := d.Info(); statErr == nil && info.Mode().IsRegular() {
+				graphqlSigParts = append(graphqlSigParts, fmt.Sprintf("fs:%s:%d:%d", slashRel, info.Size(), info.ModTime().UnixNano()))
+			}
+		}
+		if scannedCount >= endpointMaxFiles {
+			return fs.SkipAll
 		}
 		ext := strings.ToLower(filepath.Ext(name))
 		if !isEndpointSourceExt(ext) {
@@ -485,7 +621,7 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 		}
 
 		info, err := d.Info()
-		if err != nil || info.Size() > endpointMaxFileSize {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > endpointMaxFileSize {
 			return nil
 		}
 		modNano := info.ModTime().UnixNano()
@@ -493,11 +629,11 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 			nextCache[slashRel] = cached
 			return nil
 		}
-		data, err := os.ReadFile(p)
-		if err != nil {
+		data, ok := readEndpointRootFile(rootFS, slashRel, endpointMaxFileSize)
+		if !ok {
 			return nil
 		}
-		processFile(slashRel, ext, string(data), info.Size(), modNano, 0, false)
+		processFile(slashRel, ext, string(data), int64(len(data)), modNano, 0, false)
 		return nil
 	})
 	if walkErr != nil && ctx.Err() != nil {
@@ -506,6 +642,11 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 
 	// Include unsaved overlay files that may not exist on disk yet.
 	for slashRel, text := range normalizedOverlays {
+		if IsGraphQLFile(slashRel) || IsGraphQLConfig(slashRel) {
+			if !seen[slashRel] {
+				graphqlSigParts = append(graphqlSigParts, fmt.Sprintf("ov-new:%s:%d:%x", slashRel, len(text), fnv64aString(text)))
+			}
+		}
 		if seen[slashRel] || scannedCount >= endpointMaxFiles {
 			continue
 		}
@@ -535,10 +676,25 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 		return nil, err
 	}
 
-	// Commit updated cache (automatically evicting deleted files).
+	// Incremental GraphQL bridge: only re-run DiscoverGraphQL when GraphQL files or configs changed.
+	slices.Sort(graphqlSigParts)
+	graphqlSig := fnv64aString(strings.Join(graphqlSigParts, "\n"))
+	var gqlEndpoints []Endpoint
+	if len(graphqlSigParts) == 0 {
+		gqlEndpoints = nil
+	} else if prevGraphQLReady && prevGraphQLSig == graphqlSig {
+		gqlEndpoints = prevGraphQLEndpoints
+	} else {
+		gqlEndpoints = discoverGraphQLEndpoints(ctx, root, normalizedOverlays)
+	}
+
+	// Commit independent cloned maps/slices into idx so subsequent local reads never race with Invalidate().
 	idx.mu.Lock()
 	if idx.rootPath == root.Path {
-		idx.entries = nextCache
+		idx.entries = maps.Clone(nextCache)
+		idx.graphqlSig = graphqlSig
+		idx.graphqlReady = true
+		idx.graphqlEndpoints = cloneEndpointSlice(gqlEndpoints)
 	}
 	idx.mu.Unlock()
 
@@ -549,7 +705,7 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 	globalDTOs := make(map[string][]EndpointField)
 	modulePortHints := make(map[string]string)
 
-	modResolver := newEndpointModuleResolver(root.Path, normalizedOverlays)
+	modResolver := newEndpointModuleResolver(root.Path, rootFS, normalizedOverlays)
 
 	// Sort keys for deterministic cross-file merge.
 	keys := make([]string, 0, len(nextCache))
@@ -581,19 +737,29 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 	}
 
 	var result []Endpoint
-	// 1. Direct per-file endpoints + deferred Python/JS mount-resolved routes.
+	// 1. Direct per-file endpoints + deferred Python/JS mount-resolved routes (deep-cloned so cache is immutable).
 	for _, rel := range keys {
 		entry := nextCache[rel]
-		result = append(result, entry.endpoints...)
+		for _, cachedEp := range entry.endpoints {
+			result = append(result, cachedEp.Clone())
+		}
 		for _, pr := range entry.pyRoutes {
-			ep := pr.ep
+			ep := pr.ep.Clone()
 			prefix := joinEndpointPaths(pyMounts[pr.receiver], pr.localPrefix)
 			ep.Path = joinEndpointPaths(prefix, pr.rawPath)
 			ep.Params = mergeEndpointParams(extractPathParams(ep.Path), ep.Params)
+			if ep.RequestBody == nil && pr.bodyTypeCandidate != "" {
+				if _, ok := globalDTOs[pr.bodyTypeCandidate]; ok {
+					ep.RequestBody = &EndpointBody{
+						ContentType: "application/json",
+						TypeName:    pr.bodyTypeCandidate,
+					}
+				}
+			}
 			result = append(result, ep)
 		}
 		for _, jr := range entry.jsRoutes {
-			ep := jr.ep
+			ep := jr.ep.Clone()
 			ep.Path = joinEndpointPaths(jsMounts[jr.receiver], jr.localPrefix, jr.rawPath)
 			ep.Params = mergeEndpointParams(extractPathParams(ep.Path), ep.Params)
 			result = append(result, ep)
@@ -603,8 +769,10 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 	// 2. Spring cross-file class/interface inheritance resolution.
 	result = append(result, resolveSpringTypes(allSpringTypes)...)
 
-	// 3. GraphQL schema & config bridge (reuses Folder.DiscoverGraphQL).
-	result = append(result, discoverGraphQLEndpoints(ctx, root, normalizedOverlays)...)
+	// 3. Cached GraphQL schema & config bridge (deep-cloned).
+	for _, gEp := range gqlEndpoints {
+		result = append(result, gEp.Clone())
+	}
 
 	// 4. Hydrate DTOs, Module, Static BaseURL, default Protocol/Direction/SourceKind, deduplicate & sort.
 	dedup := make([]Endpoint, 0, len(result))
@@ -630,7 +798,7 @@ func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays m
 			ep.Params = extractPathParams(ep.Path)
 		}
 
-		// Hydrate DTO fields & sample JSON from workspace DTO registry.
+		// Hydrate DTO fields & sample JSON on the fresh deep-cloned endpoint (never mutates cache).
 		hydrateEndpointDTOs(&ep, globalDTOs)
 
 		// Assign Module & Static BaseURL.
@@ -687,8 +855,8 @@ func parseSingleEndpointFile(f endpointSourceFile) cachedEndpointFile {
 	case ".py":
 		out.dtos = extractDTOTypes(f)
 		out.pyMounts = extractPythonMountPrefixes(f.text)
-		out.pyRoutes = parsePythonEndpointFile(f, out.dtos)
-		out.endpoints = append(out.endpoints, discoverExtraPythonEndpoints(f, out.pyMounts, out.dtos)...)
+		out.pyRoutes = append(parsePythonEndpointFile(f, out.dtos), parseFastAPIWebSocketRoutes(f)...)
+		out.endpoints = append(out.endpoints, discoverExtraPythonEndpoints(f)...)
 		out.portHint = detectGoPortHint(f.text)
 	case ".php":
 		out.endpoints = append(out.endpoints, discoverPHPEndpoints([]endpointSourceFile{f})...)
@@ -767,15 +935,17 @@ type endpointModuleInfo struct {
 
 type endpointModuleResolver struct {
 	rootPath    string
+	rootFS      *os.Root
 	rootName    string
 	overlays    map[string]string
 	dirCache    map[string]endpointModuleInfo
 	baseURLMemo map[string]string
 }
 
-func newEndpointModuleResolver(rootPath string, overlays map[string]string) *endpointModuleResolver {
+func newEndpointModuleResolver(rootPath string, rootFS *os.Root, overlays map[string]string) *endpointModuleResolver {
 	return &endpointModuleResolver{
 		rootPath:    rootPath,
+		rootFS:      rootFS,
 		rootName:    filepath.Base(rootPath),
 		overlays:    overlays,
 		dirCache:    make(map[string]endpointModuleInfo),
@@ -788,15 +958,20 @@ var (
 	reGradleRootName = regexp.MustCompile(`rootProject\.name\s*=\s*["']([^"']+)["']`)
 	reGoModModule    = regexp.MustCompile(`(?m)^\s*module\s+(\S+)`)
 	rePyProjectName  = regexp.MustCompile(`(?m)^\s*name\s*=\s*["']([^"']+)["']`)
+	reJavaImplements = regexp.MustCompile(`\bimplements\s+([^;{]+)`)
+	reJavaExtends    = regexp.MustCompile(`\bextends\s+([^;{]+)`)
 )
 
 func (r *endpointModuleResolver) readProjectFile(rel string) (string, bool) {
 	rel = filepath.ToSlash(filepath.Clean(rel))
 	if text, ok := r.overlays[rel]; ok {
+		if len(text) > endpointMaxFileSize {
+			return "", false
+		}
 		return text, true
 	}
-	data, err := os.ReadFile(filepath.Join(r.rootPath, filepath.FromSlash(rel)))
-	if err != nil {
+	data, ok := readEndpointRootFile(r.rootFS, rel, endpointMaxFileSize)
+	if !ok {
 		return "", false
 	}
 	return string(data), true
@@ -956,16 +1131,6 @@ func (r *endpointModuleResolver) resolveBaseURL(modDir, framework, codePortHint 
 					ctxPath = "/" + ctxPath
 				}
 				resolved = fmt.Sprintf("http://localhost:%d%s", port, strings.TrimRight(ctxPath, "/"))
-			} else {
-				// Delegate to ResolveSpringBootService on the module root as a fallback check.
-				modAbs := r.rootPath
-				if modDir != "." && modDir != "" {
-					modAbs = filepath.Join(r.rootPath, filepath.FromSlash(modDir))
-				}
-				info := ResolveSpringBootService(modAbs, "", "", nil, nil, "", false)
-				if info.Port != 8080 || info.ContextPath != "" {
-					resolved = info.BaseURL
-				}
 			}
 			break
 		}
@@ -1193,8 +1358,7 @@ func parseSpringSuperTypes(clause string, isKotlin bool) []string {
 		}
 		return out
 	}
-	for _, kw := range []string{"implements", "extends"} {
-		re := regexp.MustCompile(`\b` + kw + `\s+([^;{]+)`)
+	for _, re := range []*regexp.Regexp{reJavaImplements, reJavaExtends} {
 		if m := re.FindStringSubmatch(clause); len(m) > 1 {
 			sub := m[1]
 			if other := strings.Index(sub, " implements "); other >= 0 {
@@ -1238,8 +1402,8 @@ func resolveSpringTypes(types []springTypeInfo) []Endpoint {
 			BaseURL:     baseURL,
 			Summary:     m.summary,
 			Description: m.description,
-			Consumes:    ann.consumes,
-			Produces:    ann.produces,
+			Consumes:    slices.Clone(ann.consumes),
+			Produces:    slices.Clone(ann.produces),
 			Params:      params,
 			RequestBody: body,
 			Responses:   responses,
@@ -1665,12 +1829,13 @@ func parsePythonEndpointFile(f endpointSourceFile, dtos map[string][]EndpointFie
 					if summary == "" {
 						summary = docSummary
 					}
-					params, reqBody := parsePythonHandlerParams(raw, extractPathParams(pr.path), dtos)
+					params, reqBody, bodyCandidate := parsePythonHandlerParams(raw, extractPathParams(pr.path), dtos)
 					for _, method := range pr.methods {
 						out = append(out, pythonPendingExport{
-							receiver:    pr.receiver,
-							localPrefix: localPrefixes[pr.receiver],
-							rawPath:     pr.path,
+							receiver:          pr.receiver,
+							localPrefix:       localPrefixes[pr.receiver],
+							rawPath:           pr.path,
+							bodyTypeCandidate: bodyCandidate,
 							ep: Endpoint{
 								Method:      method,
 								Path:        pr.path,

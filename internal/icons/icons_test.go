@@ -420,16 +420,17 @@ func TestEndpointsIdeaExpUIIconsDarkAndLight(t *testing.T) {
 	// and never flatten to monochrome currentColor.
 	colored := []struct {
 		name          Name
+		size          core.Points
 		lightMustHave []string
 		darkMustHave  []string
 	}{
-		{EndpointServer, []string{"#208A3C", "#E9F5E6", "#6C707E"}, []string{"#57965C", "#253627", "#CED0D6"}},
-		{EndpointClient, []string{"#3574F0", "#E7EFFD", "#6C707E"}, []string{"#548AF7", "#25324D", "#CED0D6"}},
-		{EndpointWebSocket, []string{"#834DF0", "#F5EDFF"}, []string{"#A571E6", "#372B47"}},
-		{EndpointGRPC, []string{"#0E8A8A", "#E6F7F7"}, []string{"#36A8A8", "#1E3A3A"}},
-		{EndpointOpenAPI, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
-		{GutterEndpoint, []string{"#3574F0", "#208A3C", "#E7EFFD"}, []string{"#548AF7", "#57965C", "#25324D"}},
-		{GutterEndpointClient, []string{"#3574F0", "#E7EFFD", "#6C707E"}, []string{"#548AF7", "#25324D", "#CED0D6"}},
+		{EndpointServer, 16, []string{"#208A3C", "#E9F5E6", "#6C707E"}, []string{"#57965C", "#253627", "#CED0D6"}},
+		{EndpointClient, 16, []string{"#3574F0", "#E7EFFD", "#6C707E"}, []string{"#548AF7", "#25324D", "#CED0D6"}},
+		{EndpointWebSocket, 16, []string{"#834DF0", "#F5EDFF"}, []string{"#A571E6", "#372B47"}},
+		{EndpointGRPC, 16, []string{"#0E8A8A", "#E6F7F7"}, []string{"#36A8A8", "#1E3A3A"}},
+		{EndpointOpenAPI, 16, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
+		{GutterEndpoint, 14, []string{"#3574F0", "#208A3C", "#E7EFFD"}, []string{"#548AF7", "#57965C", "#25324D"}},
+		{GutterEndpointClient, 14, []string{"#3574F0", "#E7EFFD", "#6C707E"}, []string{"#548AF7", "#25324D", "#CED0D6"}},
 	}
 	for _, tc := range colored {
 		lightRaw := svgSource(variant{tc.name, false, false})
@@ -438,12 +439,12 @@ func TestEndpointsIdeaExpUIIconsDarkAndLight(t *testing.T) {
 			t.Errorf("%s light and dark SVGs must be distinct theme-aware variants", tc.name)
 		}
 		for _, dark := range []bool{false, true} {
-			svg := tc.name.SVG(dark, 16)
+			svg := tc.name.SVG(dark, tc.size)
 			if svg == nil {
 				t.Fatalf("%s dark=%t parsed to nil", tc.name, dark)
 			}
-			if w, h := svg.Size(); w != 16 || h != 16 {
-				t.Errorf("%s dark=%t size = %v×%v, want 16×16", tc.name, dark, w, h)
+			if w, h := svg.Size(); w != tc.size || h != tc.size {
+				t.Errorf("%s dark=%t size = %v×%v, want %v×%v", tc.name, dark, w, h, tc.size, tc.size)
 			}
 			raw := lightRaw
 			tokens := tc.lightMustHave

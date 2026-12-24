@@ -233,3 +233,134 @@ type Mutation {
 		t.Errorf("missing graphql.config.yml endpoint: %+v", gqlCfg)
 	}
 }
+
+func TestOpenAPISchemaCyclesDAGBudgetAndAliasBomb(t *testing.T) {
+	root := t.TempDir()
+
+	// Indirect property-level $ref cycle (A -> B -> A), diamond DAG (L0..L10), and YAML alias bomb in example.
+	writeTestFile(t, root, "specs/openapi.yaml", `openapi: 3.0.3
+info:
+  title: Hardened Spec
+  version: 1.0.0
+paths:
+  /cycle:
+    post:
+      operationId: testCycle
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CycleA"
+            example:
+              a: &a ["x", "x", "x", "x"]
+              b: &b [*a, *a, *a, *a]
+              c: &c [*b, *b, *b, *b]
+      responses:
+        "200":
+          description: ok
+  /dag:
+    post:
+      operationId: testDAG
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/L0"
+      responses:
+        "200":
+          description: ok
+components:
+  schemas:
+    CycleA:
+      type: object
+      properties:
+        name:
+          type: string
+        b:
+          $ref: "#/components/schemas/CycleB"
+    CycleB:
+      type: object
+      properties:
+        code:
+          type: integer
+        a:
+          $ref: "#/components/schemas/CycleA"
+    L0:
+      type: object
+      properties:
+        left: { $ref: "#/components/schemas/L1" }
+        right: { $ref: "#/components/schemas/L1" }
+    L1:
+      type: object
+      properties:
+        left: { $ref: "#/components/schemas/L2" }
+        right: { $ref: "#/components/schemas/L2" }
+    L2:
+      type: object
+      properties:
+        left: { $ref: "#/components/schemas/L3" }
+        right: { $ref: "#/components/schemas/L3" }
+    L3:
+      type: object
+      properties:
+        left: { $ref: "#/components/schemas/L4" }
+        right: { $ref: "#/components/schemas/L4" }
+    L4:
+      type: object
+      properties:
+        left: { $ref: "#/components/schemas/L5" }
+        right: { $ref: "#/components/schemas/L5" }
+    L5:
+      type: object
+      properties:
+        left: { $ref: "#/components/schemas/L6" }
+        right: { $ref: "#/components/schemas/L6" }
+    L6:
+      type: object
+      properties:
+        leaf: { type: string }
+`)
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	endpoints, err := DiscoverEndpoints(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("DiscoverEndpoints: %v", err)
+	}
+	var cycleEp, dagEp *Endpoint
+	for i := range endpoints {
+		if endpoints[i].Path == "/cycle" {
+			cycleEp = &endpoints[i]
+		}
+		if endpoints[i].Path == "/dag" {
+			dagEp = &endpoints[i]
+		}
+	}
+	if cycleEp == nil || cycleEp.RequestBody == nil {
+		t.Fatalf("missing /cycle endpoint")
+	}
+	// Alias bomb example must be rejected, falling back cleanly to synthesized schema JSON.
+	if strings.Contains(cycleEp.RequestBody.SampleJSON, `"c"`) {
+		t.Fatalf("YAML alias bomb example should have been rejected, got:\n%s", cycleEp.RequestBody.SampleJSON)
+	}
+	if !strings.Contains(cycleEp.RequestBody.SampleJSON, `"name"`) {
+		t.Fatalf("expected synthesized schema JSON for CycleA, got:\n%s", cycleEp.RequestBody.SampleJSON)
+	}
+	if dagEp == nil || dagEp.RequestBody == nil {
+		t.Fatalf("missing /dag endpoint")
+	}
+	// Count total fields in DAG tree to verify node budget capped exponential blowup.
+	var countFields func([]EndpointField) int
+	countFields = func(fs []EndpointField) int {
+		n := len(fs)
+		for _, f := range fs {
+			n += countFields(f.Children)
+		}
+		return n
+	}
+	if total := countFields(dagEp.RequestBody.Fields); total > openAPIMaxSchemaNodes {
+		t.Fatalf("DAG schema expanded to %d fields, exceeding budget %d", total, openAPIMaxSchemaNodes)
+	}
+}
