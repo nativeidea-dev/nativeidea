@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // ErrDockerUnavailable indicates the Docker CLI is missing or the daemon is unreachable.
@@ -457,118 +459,257 @@ func DeployTomcatArtifact(cfg TomcatConfig, projectRoot string) (string, error) 
 
 // --- Spring Boot Service ---
 
-// SpringBootServiceInfo represents a Spring Boot application's resolved HTTP endpoint.
+const (
+	springConfigMaxBytes     = 512 << 10
+	springYAMLMaxDepth       = 32
+	springYAMLMaxNodes       = 4096
+	springYAMLMaxAliasExpand = 64
+)
+
+// SpringBootServiceInfo represents a Spring Boot application's resolved HTTP and Actuator metadata.
 type SpringBootServiceInfo struct {
-	ConfigID    string
-	Name        string
-	Host        string
-	Port        int
-	ContextPath string
-	BaseURL     string
-	Active      bool
+	ConfigID          string
+	Name              string
+	Host              string
+	Port              int
+	ContextPath       string
+	BaseURL           string
+	Active            bool
+	ManagementBaseURL string
+	ActuatorBasePath  string
+	ExposedEndpoints  []string
+	ActiveProfiles    []string
+	JVMPID            int
+	SpringVersion     string
+}
+
+// ResolveSpringBootServiceOptions configures multi-module and profile-aware Spring Boot resolution.
+type ResolveSpringBootServiceOptions struct {
+	ProjectRoot    string
+	ModuleDir      string
+	ConfigID       string
+	Name           string
+	Args           []string
+	Env            []string
+	ActiveProfiles []string
+	ConsoleOutput  string
+	Active         bool
 }
 
 var (
-	reSpringLogPort    = regexp.MustCompile(`(?i)(?:Tomcat|Netty|Jetty|Undertow)\s+started\s+on\s+port(?:\(s\))?\s+(\d+)(?:\s*\((https?)\))?(?:.*?context\s+path\s+['"]([^'"]*)['"])?`)
-	reSpringArgPort    = regexp.MustCompile(`--server\.port=(\d+)`)
-	reSpringArgContext = regexp.MustCompile(`--server\.servlet\.context-path=(\S+)`)
-	reSpringPropPort   = regexp.MustCompile(`(?m)^\s*server\.port\s*[:=]\s*(\d+)`)
-	reSpringPropCtx    = regexp.MustCompile(`(?m)^\s*server\.servlet\.context-path\s*[:=]\s*([^\s#]+)`)
-	reSpringYAMLPort   = regexp.MustCompile(`(?m)^\s+port\s*:\s*(\d+)`)
-	reSpringYAMLCtx    = regexp.MustCompile(`(?m)^\s+context-path\s*:\s*([^\s#]+)`)
+	reSpringLogPort       = regexp.MustCompile(`(?i)(?:Tomcat|Netty|Jetty|Undertow)\s+started\s+on\s+port(?:\(s\))?\s+(\d+)(?:\s*\((https?)\))?(?:.*?context\s+path\s+['"]([^'"]*)['"])?`)
+	reSpringLogExposing   = regexp.MustCompile(`(?i)Exposing\s+(\d+)\s+endpoint(?:\(s\)|s)?\s+beneath\s+base\s+path\s+['"]([^'"]*)['"]`)
+	reSpringLogProfiles   = regexp.MustCompile(`(?i)The\s+following\s+\d+\s+profiles?\s+(?:is|are)\s+active:\s*([^\r\n]+)`)
+	reSpringBannerVersion = regexp.MustCompile(`::\s*Spring\s+Boot\s*::\s*\(v?([0-9][0-9A-Za-z._-]+)\)`)
+	reSpringSafeProfile   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	// Kept for package-level callers such as endpoints.go.
+	reSpringPropPort = regexp.MustCompile(`(?m)^\s*server\.port\s*[:=]\s*(\d+)`)
+	reSpringPropCtx  = regexp.MustCompile(`(?m)^\s*server\.servlet\.context-path\s*[:=]\s*([^\s#]+)`)
+	reSpringYAMLPort = regexp.MustCompile(`(?m)^\s+port\s*:\s*(\d+)`)
+	reSpringYAMLCtx  = regexp.MustCompile(`(?m)^\s+context-path\s*:\s*([^\s#]+)`)
 )
 
-// ResolveSpringBootService resolves the HTTP scheme, host, port, and context path
+// ResolveSpringBootService resolves the HTTP scheme, host, port, context path, and Actuator metadata
 // for a Spring Boot application from live console logs, CLI args, env vars, and
 // application.properties / application.yml.
 func ResolveSpringBootService(projectRoot, configID, name string, args, env []string, consoleOutput string, active bool) SpringBootServiceInfo {
+	return ResolveSpringBootServiceWithOptions(ResolveSpringBootServiceOptions{
+		ProjectRoot:   projectRoot,
+		ConfigID:      configID,
+		Name:          name,
+		Args:          args,
+		Env:           env,
+		ConsoleOutput: consoleOutput,
+		Active:        active,
+	})
+}
+
+// ResolveSpringBootServiceWithOptions resolves Spring Boot HTTP and Actuator settings across
+// multi-module resource directories, active profile overlays, environment variables, CLI args, and live logs.
+func ResolveSpringBootServiceWithOptions(opts ResolveSpringBootServiceOptions) SpringBootServiceInfo {
 	info := SpringBootServiceInfo{
-		ConfigID: configID,
-		Name:     name,
-		Host:     "localhost",
-		Port:     8080,
-		Active:   active,
+		ConfigID:         opts.ConfigID,
+		Name:             opts.Name,
+		Host:             "localhost",
+		Port:             8080,
+		Active:           opts.Active,
+		ActuatorBasePath: "/actuator",
 	}
 	scheme := "http"
+	mgmtScheme := ""
+	mgmtPort := 0
+	mgmtBasePath := ""
+	hasExplicitMgmtPort := false
+	props := make(map[string]string)
 
-	// 1. Read application.properties / application.yml / application.yaml defaults.
-	if projectRoot != "" {
-		candidates := []string{
-			filepath.Join(projectRoot, "src", "main", "resources", "application.properties"),
-			filepath.Join(projectRoot, "src", "main", "resources", "application.yml"),
-			filepath.Join(projectRoot, "src", "main", "resources", "application.yaml"),
-			filepath.Join(projectRoot, "application.properties"),
-			filepath.Join(projectRoot, "application.yml"),
-		}
-		for _, p := range candidates {
-			data, err := os.ReadFile(p)
-			if err != nil {
-				continue
+	// 1. Read base application.{properties,yml,yaml} from module or root resources.
+	searchDirs := springResourceSearchDirs(opts.ProjectRoot, opts.ModuleDir)
+	var baseProfileDocs []springYAMLProfileDoc
+	for _, dir := range searchDirs {
+		if loaded, pDocs := loadSpringConfigInDir(opts.ProjectRoot, dir, ""); loaded != nil {
+			for k, v := range loaded {
+				props[k] = v
 			}
-			text := string(data)
-			if strings.HasSuffix(p, ".properties") {
-				if m := reSpringPropPort.FindStringSubmatch(text); len(m) > 1 {
-					if port, err := strconv.Atoi(m[1]); err == nil && port > 0 && port <= 65535 {
-						info.Port = port
-					}
-				}
-				if m := reSpringPropCtx.FindStringSubmatch(text); len(m) > 1 {
-					info.ContextPath = strings.Trim(m[1], `"'`)
-				}
-			} else {
-				if m := reSpringYAMLPort.FindStringSubmatch(text); len(m) > 1 {
-					if port, err := strconv.Atoi(m[1]); err == nil && port > 0 && port <= 65535 {
-						info.Port = port
-					}
-				}
-				if m := reSpringYAMLCtx.FindStringSubmatch(text); len(m) > 1 {
-					info.ContextPath = strings.Trim(m[1], `"'`)
-				}
-			}
+			baseProfileDocs = pDocs
 			break
 		}
 	}
 
-	// 2. Environment variables override config files.
-	for _, entry := range env {
+	// Determine active profiles from base file < env < opts.ActiveProfiles < CLI args < live log.
+	profiles := parseSpringProfileList(props["spring.profiles.active"])
+	for _, entry := range opts.Env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && strings.TrimSpace(k) == "SPRING_PROFILES_ACTIVE" {
+			if p := parseSpringProfileList(v); len(p) > 0 {
+				profiles = p
+			}
+		}
+	}
+	if len(opts.ActiveProfiles) > 0 {
+		var clean []string
+		for _, p := range opts.ActiveProfiles {
+			clean = append(clean, parseSpringProfileList(p)...)
+		}
+		if len(clean) > 0 {
+			profiles = clean
+		}
+	}
+	if argProps := parseSpringCLIArgProperties(opts.Args); argProps["spring.profiles.active"] != "" {
+		if p := parseSpringProfileList(argProps["spring.profiles.active"]); len(p) > 0 {
+			profiles = p
+		}
+	}
+	if logProfiles := parseSpringLogActiveProfiles(opts.ConsoleOutput); len(logProfiles) > 0 {
+		profiles = logProfiles
+	}
+	info.ActiveProfiles = profiles
+
+	// 2. Overlay profile-specific YAML documents and application-{profile}.* files.
+	if len(profiles) > 0 {
+		profileSet := make(map[string]bool, len(profiles))
+		for _, p := range profiles {
+			profileSet[p] = true
+		}
+		for _, doc := range baseProfileDocs {
+			if springDocMatchesProfiles(doc.profiles, profileSet) {
+				for k, v := range doc.props {
+					props[k] = v
+				}
+			}
+		}
+		for _, profile := range profiles {
+			if !reSpringSafeProfile.MatchString(profile) {
+				continue
+			}
+			for _, dir := range searchDirs {
+				if loaded, _ := loadSpringConfigInDir(opts.ProjectRoot, dir, profile); loaded != nil {
+					for k, v := range loaded {
+						props[k] = v
+					}
+					break
+				}
+			}
+		}
+	}
+
+	// 3. Environment variables override config files.
+	for _, entry := range opts.Env {
 		k, v, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
+		v = strings.TrimSpace(v)
 		switch strings.TrimSpace(k) {
 		case "SERVER_PORT":
-			if port, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && port > 0 && port <= 65535 {
-				info.Port = port
-			}
+			props["server.port"] = v
 		case "SERVER_SERVLET_CONTEXT_PATH":
-			info.ContextPath = strings.TrimSpace(v)
+			props["server.servlet.context-path"] = v
+		case "SERVER_SSL_ENABLED":
+			props["server.ssl.enabled"] = v
+		case "MANAGEMENT_SERVER_PORT":
+			props["management.server.port"] = v
+		case "MANAGEMENT_SERVER_BASE_PATH":
+			props["management.server.base-path"] = v
+		case "MANAGEMENT_ENDPOINTS_WEB_BASE_PATH":
+			props["management.endpoints.web.base-path"] = v
+		case "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE":
+			props["management.endpoints.web.exposure.include"] = v
 		}
 	}
 
-	// 3. CLI arguments override environment.
-	joinedArgs := strings.Join(args, " ")
-	if m := reSpringArgPort.FindStringSubmatch(joinedArgs); len(m) > 1 {
-		if port, err := strconv.Atoi(m[1]); err == nil && port > 0 && port <= 65535 {
-			info.Port = port
-		}
-	}
-	if m := reSpringArgContext.FindStringSubmatch(joinedArgs); len(m) > 1 {
-		info.ContextPath = strings.Trim(m[1], `"'`)
+	// 4. CLI arguments override environment variables.
+	for k, v := range parseSpringCLIArgProperties(opts.Args) {
+		props[k] = v
 	}
 
-	// 4. Live startup log output wins over all static sources.
-	if consoleOutput != "" {
-		matches := reSpringLogPort.FindAllStringSubmatch(consoleOutput, -1)
-		if len(matches) > 0 {
-			last := matches[len(matches)-1]
-			if port, err := strconv.Atoi(last[1]); err == nil && port > 0 && port <= 65535 {
+	// Apply accumulated static + env + CLI properties.
+	if p, ok := parseValidPort(props["server.port"]); ok {
+		info.Port = p
+	}
+	if ctxPath := strings.TrimSpace(props["server.servlet.context-path"]); ctxPath != "" {
+		info.ContextPath = ctxPath
+	}
+	if strings.EqualFold(strings.TrimSpace(props["server.ssl.enabled"]), "true") {
+		scheme = "https"
+	}
+	if p, ok := parseValidPort(props["management.server.port"]); ok {
+		mgmtPort = p
+		hasExplicitMgmtPort = true
+	}
+	if mp := strings.TrimSpace(props["management.server.base-path"]); mp != "" {
+		mgmtBasePath = mp
+	}
+	if abp, ok := props["management.endpoints.web.base-path"]; ok {
+		info.ActuatorBasePath = normalizeURLPath(abp)
+	}
+	if inc := strings.TrimSpace(props["management.endpoints.web.exposure.include"]); inc != "" {
+		info.ExposedEndpoints = parseSpringCommaList(inc)
+	}
+
+	// 5. Live startup log output wins over static sources.
+	if opts.ConsoleOutput != "" {
+		info.JVMPID = ExtractSpringBootPID(opts.ConsoleOutput)
+		if m := reSpringBannerVersion.FindStringSubmatch(opts.ConsoleOutput); len(m) > 1 {
+			info.SpringVersion = strings.TrimSpace(m[1])
+		}
+		expMatches := reSpringLogExposing.FindAllStringSubmatch(opts.ConsoleOutput, -1)
+		if len(expMatches) > 0 {
+			lastExp := expMatches[len(expMatches)-1]
+			info.ActuatorBasePath = normalizeURLPath(lastExp[2])
+		}
+		portMatches := reSpringLogPort.FindAllStringSubmatch(opts.ConsoleOutput, -1)
+		if len(portMatches) > 0 {
+			mainIdx := len(portMatches) - 1
+			if len(portMatches) >= 2 {
+				last := portMatches[len(portMatches)-1]
+				prev := portMatches[len(portMatches)-2]
+				lastPort, okLast := parseValidPort(last[1])
+				prevPort, okPrev := parseValidPort(prev[1])
+				if okLast && okPrev && lastPort != prevPort {
+					// When management.server.port is separate, Spring starts the management server
+					// on a distinct port (either matching configured mgmtPort or logged with empty context path alongside Exposing endpoints).
+					if (hasExplicitMgmtPort && lastPort == mgmtPort) ||
+						(len(expMatches) > 0 && last[3] == "") {
+						mgmtPort = lastPort
+						if last[2] != "" {
+							mgmtScheme = strings.ToLower(last[2])
+						}
+						if strings.Contains(strings.ToLower(last[0]), "context path") {
+							mgmtBasePath = last[3]
+						}
+						mainIdx = len(portMatches) - 2
+					}
+				}
+			}
+			chosen := portMatches[mainIdx]
+			if port, ok := parseValidPort(chosen[1]); ok {
 				info.Port = port
 			}
-			if last[2] != "" {
-				scheme = strings.ToLower(last[2])
+			if chosen[2] != "" {
+				scheme = strings.ToLower(chosen[2])
 			}
-			if last[3] != "" {
-				info.ContextPath = last[3]
+			if chosen[3] != "" {
+				info.ContextPath = chosen[3]
 			}
 		}
 	}
@@ -577,5 +718,340 @@ func ResolveSpringBootService(projectRoot, configID, name string, args, env []st
 		info.ContextPath = "/" + info.ContextPath
 	}
 	info.BaseURL = fmt.Sprintf("%s://%s:%d%s", scheme, info.Host, info.Port, strings.TrimRight(info.ContextPath, "/"))
+
+	if mgmtScheme == "" {
+		mgmtScheme = scheme
+	}
+	effectiveMgmtPort := info.Port
+	effectiveMgmtPath := info.ContextPath
+	if mgmtPort > 0 && mgmtPort != info.Port {
+		effectiveMgmtPort = mgmtPort
+		effectiveMgmtPath = mgmtBasePath
+	} else if mgmtBasePath != "" {
+		effectiveMgmtPath = mgmtBasePath
+	}
+	if effectiveMgmtPath != "" && !strings.HasPrefix(effectiveMgmtPath, "/") {
+		effectiveMgmtPath = "/" + effectiveMgmtPath
+	}
+	info.ManagementBaseURL = fmt.Sprintf("%s://%s:%d%s", mgmtScheme, info.Host, effectiveMgmtPort, strings.TrimRight(effectiveMgmtPath, "/"))
 	return info
+}
+
+func parseValidPort(raw string) (int, bool) {
+	p, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || p < 1 || p > 65535 {
+		return 0, false
+	}
+	return p, true
+}
+
+func normalizeURLPath(raw string) string {
+	s := strings.TrimSpace(strings.Trim(raw, `"'`))
+	if s == "" || s == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	return strings.TrimRight(s, "/")
+}
+
+func parseSpringCommaList(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		item := strings.TrimSpace(strings.Trim(strings.TrimSpace(part), `"'[]`))
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+func parseSpringProfileList(raw string) []string {
+	return parseSpringCommaList(raw)
+}
+
+func parseSpringLogActiveProfiles(output string) []string {
+	matches := reSpringLogProfiles.FindAllStringSubmatch(output, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	raw := strings.TrimSpace(matches[len(matches)-1][1])
+	// Trim trailing punctuation if any.
+	raw = strings.TrimRight(raw, ".")
+	return parseSpringCommaList(raw)
+}
+
+func parseSpringCLIArgProperties(args []string) map[string]string {
+	out := make(map[string]string)
+	for i := 0; i < len(args); i++ {
+		arg := strings.TrimSpace(args[i])
+		var kv string
+		switch {
+		case strings.HasPrefix(arg, "--"):
+			kv = strings.TrimPrefix(arg, "--")
+		case strings.HasPrefix(arg, "-D"):
+			kv = strings.TrimPrefix(arg, "-D")
+		default:
+			continue
+		}
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") && strings.HasPrefix(arg, "--") {
+				k = kv
+				v = args[i+1]
+				i++
+			} else {
+				continue
+			}
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func springResourceSearchDirs(projectRoot, moduleDir string) []string {
+	if strings.TrimSpace(projectRoot) == "" {
+		return nil
+	}
+	cleanRoot := filepath.Clean(projectRoot)
+	var dirs []string
+	addDir := func(d string) {
+		d = filepath.Clean(d)
+		for _, existing := range dirs {
+			if existing == d {
+				return
+			}
+		}
+		dirs = append(dirs, d)
+	}
+	mod := strings.TrimSpace(moduleDir)
+	if mod != "" && mod != "." {
+		candidate := mod
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(cleanRoot, filepath.FromSlash(mod))
+		}
+		candidate = filepath.Clean(candidate)
+		if isPathWithinRoot(cleanRoot, candidate) {
+			addDir(filepath.Join(candidate, "src", "main", "resources"))
+			addDir(candidate)
+		}
+	}
+	addDir(filepath.Join(cleanRoot, "src", "main", "resources"))
+	addDir(cleanRoot)
+	return dirs
+}
+
+func isPathWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func readBoundedSpringFile(projectRoot, path string) ([]byte, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || info.IsDir() {
+		return nil, false
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		if projectRoot == "" {
+			return nil, false
+		}
+		realRoot, err1 := filepath.EvalSymlinks(projectRoot)
+		realTarget, err2 := filepath.EvalSymlinks(path)
+		if err1 != nil || err2 != nil || !isPathWithinRoot(realRoot, realTarget) {
+			return nil, false
+		}
+		info, err = os.Stat(realTarget)
+		if err != nil || info.IsDir() {
+			return nil, false
+		}
+	}
+	if info.Size() > springConfigMaxBytes {
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, springConfigMaxBytes+1))
+	if err != nil || len(data) > springConfigMaxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+type springYAMLProfileDoc struct {
+	profiles []string
+	props    map[string]string
+}
+
+func springDocMatchesProfiles(docProfiles []string, active map[string]bool) bool {
+	for _, p := range docProfiles {
+		if active[p] {
+			return true
+		}
+	}
+	return false
+}
+
+func loadSpringConfigInDir(projectRoot, dir, profile string) (map[string]string, []springYAMLProfileDoc) {
+	baseName := "application"
+	if profile != "" {
+		baseName = "application-" + profile
+	}
+	for _, ext := range []string{".properties", ".yml", ".yaml"} {
+		path := filepath.Join(dir, baseName+ext)
+		data, ok := readBoundedSpringFile(projectRoot, path)
+		if !ok {
+			continue
+		}
+		if ext == ".properties" {
+			return parseSpringProperties(string(data)), nil
+		}
+		return parseSpringYAML(data)
+	}
+	return nil, nil
+}
+
+func parseSpringProperties(text string) map[string]string {
+	out := make(map[string]string)
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Buffer(make([]byte, 0, 16<<10), springConfigMaxBytes)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		sepIdx := strings.IndexAny(line, "=:")
+		if sepIdx <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(line[:sepIdx])
+		v := strings.TrimSpace(line[sepIdx+1:])
+		if hashIdx := strings.Index(v, " #"); hashIdx >= 0 {
+			v = strings.TrimSpace(v[:hashIdx])
+		}
+		v = strings.Trim(v, `"'`)
+		if k != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func parseSpringYAML(data []byte) (map[string]string, []springYAMLProfileDoc) {
+	base := make(map[string]string)
+	var profileDocs []springYAMLProfileDoc
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	visitedNodes := 0
+	aliasExpansions := 0
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			break
+		}
+		docProps := make(map[string]string)
+		seenAliases := make(map[*yaml.Node]bool)
+		flattenSpringYAMLNode(&doc, "", 0, docProps, &visitedNodes, &aliasExpansions, seenAliases)
+		if visitedNodes > springYAMLMaxNodes || aliasExpansions > springYAMLMaxAliasExpand {
+			break
+		}
+		onProfile := firstNonEmptyString(docProps["spring.config.activate.on-profile"], docProps["spring.profiles"])
+		if onProfile != "" {
+			profileDocs = append(profileDocs, springYAMLProfileDoc{
+				profiles: parseSpringProfileList(onProfile),
+				props:    docProps,
+			})
+		} else {
+			for k, v := range docProps {
+				base[k] = v
+			}
+		}
+	}
+	return base, profileDocs
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func flattenSpringYAMLNode(n *yaml.Node, prefix string, depth int, out map[string]string, visited, aliases *int, activeAliases map[*yaml.Node]bool) {
+	if n == nil || depth > springYAMLMaxDepth || *visited > springYAMLMaxNodes || *aliases > springYAMLMaxAliasExpand {
+		return
+	}
+	*visited++
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, ch := range n.Content {
+			flattenSpringYAMLNode(ch, prefix, depth+1, out, visited, aliases, activeAliases)
+		}
+	case yaml.AliasNode:
+		if n.Alias == nil || activeAliases[n.Alias] {
+			return
+		}
+		*aliases++
+		if *aliases > springYAMLMaxAliasExpand {
+			return
+		}
+		activeAliases[n.Alias] = true
+		flattenSpringYAMLNode(n.Alias, prefix, depth+1, out, visited, aliases, activeAliases)
+		delete(activeAliases, n.Alias)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			kNode := n.Content[i]
+			vNode := n.Content[i+1]
+			key := strings.TrimSpace(kNode.Value)
+			if key == "" {
+				continue
+			}
+			fullKey := key
+			if prefix != "" {
+				fullKey = prefix + "." + key
+			}
+			flattenSpringYAMLNode(vNode, fullKey, depth+1, out, visited, aliases, activeAliases)
+		}
+	case yaml.SequenceNode:
+		if prefix == "" {
+			return
+		}
+		var parts []string
+		for _, item := range n.Content {
+			if *visited > springYAMLMaxNodes {
+				return
+			}
+			*visited++
+			if item.Kind == yaml.ScalarNode {
+				if val := strings.TrimSpace(item.Value); val != "" {
+					parts = append(parts, val)
+				}
+			}
+		}
+		if len(parts) > 0 {
+			out[prefix] = strings.Join(parts, ",")
+		}
+	case yaml.ScalarNode:
+		if prefix != "" && n.Tag != "!!null" {
+			out[prefix] = strings.TrimSpace(n.Value)
+		}
+	}
 }
