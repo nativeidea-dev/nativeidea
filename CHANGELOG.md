@@ -5,6 +5,22 @@ All notable changes to NativeIDEA are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-24
+
+### Added / 新增
+
+- **Plugin Secrets, SSH Tunnels & Isolated Data/Cache Directories (`nativeidea.secrets.v1`, `nativeidea.ssh.v1`) / 插件密钥存储、SSH 隧道与隔离数据/缓存目录（`nativeidea.secrets.v1`、`nativeidea.ssh.v1`）**: Added off-engine `nativeidea.secrets.v1` wrapping the OS keychain with `plugin:<id>:` key isolation and `secrets` permission gating, `nativeidea.ssh.v1` providing local loopback SSH tunnels reusing IDE SSH configurations without exposing private keys (with quota limits, teardown on deactivation, and `ssh_tunnel` permission gating), and `0700` symlink-safe per-plugin `data_dir` and `cache_dir` provisioning ([Issue #64](https://github.com/nativeidea-dev/nativeidea/issues/64), [PR #66](https://github.com/nativeidea-dev/nativeidea/pull/66)).
+  新增离引擎 `nativeidea.secrets.v1`（按 `plugin:<id>:` 隔离封装系统钥匙串与 `secrets` 权限门控）、`nativeidea.ssh.v1`（复用 IDE SSH 配置实现零私钥暴露的本地回环隧道，支持配额控制、停用回收与 `ssh_tunnel` 权限门控），以及 `0700` 防软链插件 `data_dir` / `cache_dir` 预置（Issue #64、PR #66）。
+- **Rich Plugin UI, Virtualized DataTable, Interactive Tree & Custom Editor Tabs (`nativeidea.views.v1`) / 插件富 UI、虚拟化 DataTable、交互树与自定义 Editor Tab（`nativeidea.views.v1`）**: Implemented `nativeidea.views.v1` rich UI capabilities on `nativeidea-plugin-sdk` `v0.4.0`, including `LayoutMode: "fill"`, header toolbars, sanitized SVG icons, virtualized `base/datatable.DataTable` with in-place `updateDataTable`, upgraded interactive trees with context menu `MenuItemID` routing, rich layout and form widgets (`tabs`, `split`, `toolbar`, `input`, `select`, `checkbox`, `code`, `spinner`, `progress`), and handle-bound custom Editor Tabs ([Issue #64](https://github.com/nativeidea-dev/nativeidea/issues/64), [PR #65](https://github.com/nativeidea-dev/nativeidea/pull/65)).
+  基于 `nativeidea-plugin-sdk` `v0.4.0` 实现 `nativeidea.views.v1` 富 UI 能力，支持 `LayoutMode: "fill"`、Header Toolbar、清洗 SVG 图标、虚拟化 `base/datatable.DataTable` 与就地 `updateDataTable`、升级版交互树及右键 `MenuItemID`、`tabs`/`split`/`toolbar`/`input`/`select`/`checkbox`/`code`/`spinner`/`progress` 组件以及 Handle 绑定自定义 Editor Tab（Issue #64、PR #65）。
+- **Plugin Virtual Documents, Editor Top Bar, Action Args & Stateful UI Dialogs/Pickers (`nativeidea.editor.v1`, `nativeidea.actions.v1`, `nativeidea.ui.v1`) / 插件虚拟文档、编辑器顶栏、Action 参数与有状态 UI 弹窗/选择器（`nativeidea.editor.v1`、`nativeidea.actions.v1`、`nativeidea.ui.v1`）**: Added `nativeidea.editor.v1` virtual documents backed by `os.OpenRoot(data_dir)` isolation with `ReadOnly` protection and editor top toolbars, `Args` forwarding and `hasAction` queries in `nativeidea.actions.v1`, and multi-tab stateful modal dialogs (`KeepOpen`, `StatusBanner`, `updateModalDialog`, `closeModalDialog`) plus native file open/save pickers in `nativeidea.ui.v1` ([Issue #64](https://github.com/nativeidea-dev/nativeidea/issues/64), [PR #67](https://github.com/nativeidea-dev/nativeidea/pull/67)).
+  实现 `nativeidea.editor.v1` 虚拟文档（`os.OpenRoot(data_dir)` 隔离与 `ReadOnly` 保护）及编辑器顶栏、`nativeidea.actions.v1` 的 `Args`/`hasAction`，以及 `nativeidea.ui.v1` 多标签有状态弹窗（`KeepOpen`/`StatusBanner`/`updateModalDialog`/`closeModalDialog`）与原生文件/保存选择器（Issue #64、PR #67）。
+
+### Changed / 改进
+
+- **Plugin SDK Upgrade (`nativeidea-plugin-sdk` `v0.4.0`) / 升级插件 SDK（`nativeidea-plugin-sdk` `v0.4.0`）**: Upgraded `github.com/nativeidea-dev/nativeidea-plugin-sdk` from `v0.3.0` to `v0.4.0` to enable the v0.4.0 host capabilities across secrets, SSH tunnels, rich views, virtual documents, actions, and stateful UI dialogs ([Issue #64](https://github.com/nativeidea-dev/nativeidea/issues/64), [PR #66](https://github.com/nativeidea-dev/nativeidea/pull/66), [PR #65](https://github.com/nativeidea-dev/nativeidea/pull/65), [PR #67](https://github.com/nativeidea-dev/nativeidea/pull/67)).
+  将 `github.com/nativeidea-dev/nativeidea-plugin-sdk` 从 `v0.3.0` 升级至 `v0.4.0`，支撑密钥存储、SSH 隧道、富 UI 视图、虚拟文档、Action 参数与有状态弹窗等全套 v0.4.0 插件宿主能力（Issue #64、PR #66、PR #65、PR #67）。
+
 ## [0.1.3] - 2026-12-23
 
 ### Added / 新增
@@ -119,6 +135,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release of NativeIDEA, a native desktop IDE built with Go and NSGo, featuring an in-process Go backend, multi-platform release packaging (macOS, Windows, Linux), and NSGo native auto-updater support.
   NativeIDEA 首个公开版本发布：基于 Go 与 NSGo 构建的原生桌面 IDE，内置进程内 Go 后端，支持 macOS / Windows / Linux 多平台构建分发与 NSGo 原生自动更新。
 
+[0.1.4]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.0...v0.1.1
