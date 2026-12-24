@@ -270,6 +270,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 	}
 	w.plugins = ph
 	w.restartIDE = func() {
+		w.flushAllMainWindowBounds()
 		desktop.RequestRestart(w.cx)
 	}
 

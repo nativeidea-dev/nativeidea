@@ -25,7 +25,7 @@ func (w *workbench) openEditorWindow(tab *buffer) {
 		Title: title, Width: 1100, Height: 720, Constraints: core.WindowConstraints{MinWidth: 640, MinHeight: 360},
 	}, func(cx *core.Scope) core.Node {
 		cx.SetLocale(locale)
-		child = newWorkbench(cx)
+		child = newSecondaryWorkbench(cx)
 		child.auxiliaryEditor = true
 		child.joinWorkbenchWindows(w)
 		g := child.group.Get()

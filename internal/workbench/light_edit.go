@@ -47,7 +47,7 @@ func (w *workbench) lightEditWindow(open func(*workbench)) {
 	size := w.cx.Env().Window()
 	desktop.OpenWindow(w.windowOwner, desktop.WindowOptions{Title: locales.WelcomeLightEdit(w.cx), Width: size.Width, Height: size.Height},
 		func(cx *core.Scope) core.Node {
-			next := newWorkbench(cx)
+			next := newSecondaryWorkbench(cx)
 			next.joinWorkbenchWindows(w)
 			open(next)
 			return next.view()

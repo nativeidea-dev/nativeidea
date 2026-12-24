@@ -337,9 +337,14 @@ func (w *workbench) openWelcomeWindow() {
 		return
 	}
 	owner := w.windowOwner
-	desktop.OpenWindow(owner, desktop.WindowOptions{Title: "NativeIDEA", Width: 1120, Height: 760},
+	opts := mainWindowOptions(owner, "NativeIDEA")
+	// Open additional welcome windows centered rather than stacked directly on
+	// top of the main window, while preserving the user's preferred size.
+	opts.Frame = desktop.WindowFrame{}
+	opts.Maximized = false
+	desktop.OpenWindow(owner, opts,
 		func(cx *core.Scope) core.Node {
-			next := newWorkbench(cx)
+			next := newSecondaryWorkbench(cx)
 			next.windowOwner = owner
 			next.workbenches = w.workbenches
 			if w.workbenches != nil {
@@ -496,12 +501,13 @@ func (w *workbench) routeLaunchPayload(dirs []string, files []launchFileTarget, 
 }
 
 type desktopLaunchCoordinator struct {
-	app           *core.Scope
-	main          *core.Window
-	primary       *workbench
-	pendingOpen   []string
-	pendingLaunch [][]byte
-	openWindow    func(cx *core.Scope) core.Node
+	app               *core.Scope
+	main              *core.Window
+	primary           *workbench
+	pendingOpen       []string
+	pendingLaunch     [][]byte
+	restoreFullScreen bool
+	openWindow        func(cx *core.Scope) core.Node
 }
 
 func newDesktopLaunchCoordinator(app *core.Scope) *desktopLaunchCoordinator {
@@ -514,8 +520,23 @@ func newDesktopLaunchCoordinator(app *core.Scope) *desktopLaunchCoordinator {
 	return c
 }
 
+func (c *desktopLaunchCoordinator) applySavedWindowBounds() {
+	restored, ok := loadSavedMainWindowBounds(c.app)
+	if !ok {
+		return
+	}
+	applyMainWindowBoundsToRuntime(c.app, restored)
+	c.restoreFullScreen = restored.FullScreen
+}
+
+func (c *desktopLaunchCoordinator) takeRestoreFullScreen() bool {
+	restore := c.restoreFullScreen
+	c.restoreFullScreen = false
+	return restore
+}
+
 func (c *desktopLaunchCoordinator) startupView(cx *core.Scope) core.Node {
-	return startupViewWithLaunch(cx, c.app, c.takePendingOpen, c.takePendingLaunch, func(w *workbench) {
+	return startupViewWithLaunchOptions(cx, c.app, c.takePendingOpen, c.takePendingLaunch, c.takeRestoreFullScreen(), func(w *workbench) {
 		c.primary = w
 	})
 }
@@ -543,7 +564,14 @@ func (c *desktopLaunchCoordinator) activeWorkbench() *workbench {
 
 func (c *desktopLaunchCoordinator) ensureWindowOpen() {
 	if c.main != nil && c.main.Closed() {
-		c.main = desktop.OpenWindow(c.app, desktop.WindowOptions{Title: "NativeIDEA", Width: 1120, Height: 760}, c.startupView)
+		restored, ok := loadSavedMainWindowBounds(c.app)
+		if ok {
+			c.restoreFullScreen = restored.FullScreen
+		}
+		c.main = desktop.OpenWindow(c.app, mainWindowOptionsFrom(restored, ok, "NativeIDEA"), c.startupView)
+		if c.main != nil {
+			desktop.SetMainWindow(c.app, c.main)
+		}
 	}
 }
 

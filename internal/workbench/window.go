@@ -33,8 +33,15 @@ func startupViewWithOpenFiles(cx, owner *core.Scope, takePending func() []string
 }
 
 func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []string, takePendingLaunch func() [][]byte, onReady func(*workbench)) core.Node {
+	return startupViewWithLaunchOptions(cx, owner, takePendingOpen, takePendingLaunch, false, onReady)
+}
+
+func startupViewWithLaunchOptions(cx, owner *core.Scope, takePendingOpen func() []string, takePendingLaunch func() [][]byte, restoreFullScreen bool, onReady func(*workbench)) core.Node {
 	w := newWorkbench(cx)
 	w.windowOwner = owner
+	if restoreFullScreen {
+		w.beginFullScreenRestore()
+	}
 	ready := core.NewSignal(cx, false)
 	w.prepareToolCache(func() {
 		var pendingLaunch [][]byte
@@ -66,6 +73,7 @@ func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []strin
 	return core.Show{When: ready.Get, Then: func(*core.Scope) core.Node { return w.view() },
 		Else: func(cx *core.Scope) core.Node {
 			return core.View{Style: fill.Merge(center), StyleFunc: ui.Filled(role(cx, "surface")),
+				OnLayout: w.markWindowPresented,
 				Children: []core.Node{w.busySpinner(cx, 16, locales.For(cx).Loading)}}
 		}}
 }
@@ -75,6 +83,7 @@ func (w *workbench) view() core.Node {
 	w.installMenu()
 	hasProject := core.NewMemo(cx, func() bool { return w.project.Get() != nil })
 	return dragdrop.Area{Children: []core.Node{core.View{TestID: "workbench", Style: fill,
+		OnLayout:    w.markWindowPresented,
 		OnMouseDown: w.withMouseKeymap(nil), OnWheel: w.withWheelKeymap(cx, nil),
 		OnFocusIn: func() {
 			if w.settingsWindowOpen.GetUntracked() {
@@ -378,7 +387,7 @@ func (w *workbench) openProjectInWindow(path string, afterOpen func(*workbench, 
 	window := desktop.OpenWindow(w.windowOwner, desktop.WindowOptions{
 		Title: filepath.Base(path) + " — NativeIDEA", Key: path, Width: size.Width, Height: size.Height,
 	}, func(cx *core.Scope) core.Node {
-		next := newWorkbench(cx)
+		next := newSecondaryWorkbench(cx)
 		next.joinWorkbenchWindows(w)
 		if remote {
 			next.openRemoteProjectCache(path, metadataPath)
@@ -623,7 +632,7 @@ func Run() {
 		},
 	})
 	opts := []nsgo.Option{
-		nsgo.WindowSize(1120, 760),
+		nsgo.WindowSize(defaultMainWindowWidth, defaultMainWindowHeight),
 		nsgo.LaunchData(parseCLILaunchData),
 		nsgo.LaunchFiles(parseCLILaunchFiles),
 	}
@@ -634,6 +643,7 @@ func Run() {
 		app.OnMemoryPressure(func(core.MemoryPressure) { trimGlobalCaches() })
 		launch := newDesktopLaunchCoordinator(app)
 		launch.wire()
+		launch.applySavedWindowBounds()
 		nsgo.SetMainView(app, launch.openWindow)
 	}, opts...)
 }

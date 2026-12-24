@@ -367,6 +367,7 @@ func (w *workbench) saveAllEditorSessions(keepTabs bool) {
 }
 
 func (w *workbench) saveAllClosingEditorSessions() {
+	w.flushMainWindowBounds()
 	w.saveAllEditorSessions(!w.exitPreferences.Get().CloseTabs)
 }
 

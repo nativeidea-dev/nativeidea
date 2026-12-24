@@ -762,6 +762,7 @@ func (w *workbench) installStagedUpdate() {
 		activeMirror: cur.activeMirror,
 	})
 
+	w.flushAllMainWindowBounds()
 	go func() {
 		res, err := svc.Install(ctx, staged)
 		w.cx.Post(func() {
@@ -827,6 +828,7 @@ func (w *workbench) installNativeUpdate(cur updateState) {
 	if sess.nativeInstall != nil {
 		installFn = sess.nativeInstall
 	}
+	w.flushAllMainWindowBounds()
 	sess.restartingForUpdate = true
 	installFn(w.cx, func(err error) {
 		if w.cx.Disposed() || sess.opSeq != seq {

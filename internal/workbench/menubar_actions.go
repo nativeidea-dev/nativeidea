@@ -244,7 +244,7 @@ func (w *workbench) openNewWindow() {
 		Title: "NativeIDEA", Width: width, Height: height,
 	}, func(cx *core.Scope) core.Node {
 		cx.SetLocale(locale)
-		next := newWorkbench(cx)
+		next := newSecondaryWorkbench(cx)
 		next.windowOwner = owner
 		next.joinWorkbenchWindows(w)
 		return next.view()

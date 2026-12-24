@@ -217,16 +217,6 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				if bounds.Size.Width > 0 && bounds.Size.Height > 0 && bounds.Size != prevSize {
 					b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if state := b.initialView; state != nil && bounds.Size.Height > 0 && bounds.Size.Width > 0 {
-					b.initialView = nil
-					if len(state.Folds) != 0 {
-						b.ref.SetFolds(state.Folds)
-					}
-					if len(state.Selections) > 0 {
-						b.ref.SetSelections(state.Selections)
-					}
-					b.ref.SetScrollOffset(state.Scroll)
-				}
 			},
 			OnFoldChange: func([]baseeditor.FoldRange) {
 				b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })

@@ -469,6 +469,13 @@ type workbench struct {
 	pluginRegistryURL            *core.Persisted[string]
 	pluginDevMode                *core.Persisted[bool]
 	pluginPreferences            *core.Persisted[map[string]map[string]any]
+	secondaryWindow              bool
+	mainWindowBounds             *core.Persisted[savedWindowBounds]
+	pendingWindowBounds          *savedWindowBounds
+	stopWindowBoundsTimer        func() bool
+	windowPresented              *core.Signal[bool]
+	windowPresentedPosted        bool
+	restoreFullScreenPending     bool
 	restartIDE                   func()
 }
 
@@ -484,12 +491,21 @@ func resolvedAppVersion() string {
 }
 
 func newWorkbench(cx *core.Scope) *workbench {
+	return newWorkbenchWithOptions(cx, false)
+}
+
+func newSecondaryWorkbench(cx *core.Scope) *workbench {
+	return newWorkbenchWithOptions(cx, true)
+}
+
+func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 	axis := core.NewPersisted(cx, "markdownAxis", base.Horizontal, core.PersistOptions{}).Get()
 	fontSize := core.NewPersisted(cx, "interfaceFontSize", bodySize, core.PersistOptions{})
 	editorColorScheme := core.NewPersisted(cx, "editorColorScheme", followSystem, core.PersistOptions{})
 	w := &workbench{
 		cx:                         cx,
 		windowOwner:                cx,
+		secondaryWindow:            secondaryWindow,
 		appVersion:                 resolvedAppVersion(),
 		worktreeWindows:            make(map[string]*core.Window),
 		keymap:                     core.NewPersisted(cx, "keymap", map[string]string{}, core.PersistOptions{}),
@@ -727,6 +743,8 @@ func newWorkbench(cx *core.Scope) *workbench {
 		pluginRegistryURL:           core.NewPersisted(cx, "pluginRegistryURL", plugins.DefaultRegistryURL, core.PersistOptions{}),
 		pluginDevMode:               core.NewPersisted(cx, "pluginDevMode", false, core.PersistOptions{}),
 		pluginPreferences:           core.NewPersisted(cx, "pluginPreferences", map[string]map[string]any{}, core.PersistOptions{}),
+		mainWindowBounds:            core.NewPersisted(cx, mainWindowBoundsKey, savedWindowBounds{}, core.PersistOptions{}),
+		windowPresented:             core.NewSignal(cx, false),
 	}
 	first := w.newEditorGroup()
 	w.httpProxyRuntime = newHTTPProxyRuntime(cx, w.httpProxy)
@@ -790,6 +808,7 @@ func newWorkbench(cx *core.Scope) *workbench {
 	})
 	w.installWindowCloseHandlers()
 	cx.OnMemoryPressure(w.handleMemoryPressure)
+	w.watchMainWindowBounds()
 	w.watchEditorSession()
 	w.watchWindowActivation()
 	w.watchAutoSave()
