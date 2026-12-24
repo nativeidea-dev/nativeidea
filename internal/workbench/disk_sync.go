@@ -45,6 +45,7 @@ func (w *workbench) syncProject(tree *projectTree) {
 	tree.syncing = true
 	tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 	tree.todo.invalidate()
+	tree.endpoints.invalidate()
 	tree.refreshScopeContext()
 	for _, name := range tree.expanded.Get() {
 		tree.read(name)
