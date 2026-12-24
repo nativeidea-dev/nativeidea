@@ -164,7 +164,9 @@ func editorViewport(cx *core.Scope, scroll *core.Scroll, content *core.View, b *
 	gutter := core.NewSignal(cx, core.Points(0))
 	onLayout := scroll.OnLayout
 	scroll.OnLayout = func(bounds core.Bounds) {
-		onLayout(bounds)
+		if onLayout != nil {
+			onLayout(bounds)
+		}
 		if bounds.Size.Width <= 0 || bounds.Size.Height <= 0 {
 			return
 		}

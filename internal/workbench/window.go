@@ -73,6 +73,7 @@ func startupViewWithLaunchOptions(cx, owner *core.Scope, takePendingOpen func() 
 	return core.Show{When: ready.Get, Then: func(*core.Scope) core.Node { return w.view() },
 		Else: func(cx *core.Scope) core.Node {
 			return core.View{Style: fill.Merge(center), StyleFunc: ui.Filled(role(cx, "surface")),
+				OnLayout: w.markWindowPresented,
 				Children: []core.Node{w.busySpinner(cx, 16, locales.For(cx).Loading)}}
 		}}
 }
@@ -82,6 +83,7 @@ func (w *workbench) view() core.Node {
 	w.installMenu()
 	hasProject := core.NewMemo(cx, func() bool { return w.project.Get() != nil })
 	return dragdrop.Area{Children: []core.Node{core.View{TestID: "workbench", Style: fill,
+		OnLayout:    w.markWindowPresented,
 		OnMouseDown: w.withMouseKeymap(nil), OnWheel: w.withWheelKeymap(cx, nil),
 		OnFocusIn: func() {
 			if w.settingsWindowOpen.GetUntracked() {
@@ -385,7 +387,7 @@ func (w *workbench) openProjectInWindow(path string, afterOpen func(*workbench, 
 	window := desktop.OpenWindow(w.windowOwner, desktop.WindowOptions{
 		Title: filepath.Base(path) + " — NativeIDEA", Key: path, Width: size.Width, Height: size.Height,
 	}, func(cx *core.Scope) core.Node {
-		next := newWorkbench(cx)
+		next := newSecondaryWorkbench(cx)
 		next.joinWorkbenchWindows(w)
 		if remote {
 			next.openRemoteProjectCache(path, metadataPath)

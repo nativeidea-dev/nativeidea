@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/json"
 	"math"
 	"time"
 
@@ -15,6 +16,9 @@ const (
 	defaultMainWindowHeight core.Points = 760
 	minMainWindowWidth      core.Points = 480
 	minMainWindowHeight     core.Points = 320
+	maxMainWindowWidth      core.Points = 32768
+	maxMainWindowHeight     core.Points = 32768
+	maxMainWindowCoord      core.Points = 32768
 
 	windowBoundsSaveDebounce = 300 * time.Millisecond
 )
@@ -27,9 +31,18 @@ type savedWindowBounds struct {
 	FullScreen bool                `json:"fullScreen,omitempty"`
 }
 
+type persistedWindowBoundsEntry struct {
+	Version int             `json:"version"`
+	Value   json.RawMessage `json:"value"`
+}
+
 func isFinitePoints(v core.Points) bool {
 	f := float64(v)
 	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
+func isReasonableWindowCoord(v core.Points) bool {
+	return isFinitePoints(v) && v >= -maxMainWindowCoord && v <= maxMainWindowCoord
 }
 
 func defaultMainWindowFrame() desktop.WindowFrame {
@@ -44,10 +57,10 @@ func sanitizeWindowFrame(f desktop.WindowFrame) (desktop.WindowFrame, bool) {
 		return desktop.WindowFrame{}, false
 	}
 	out := desktop.WindowFrame{
-		Width:  max(f.Width, minMainWindowWidth),
-		Height: max(f.Height, minMainWindowHeight),
+		Width:  min(max(f.Width, minMainWindowWidth), maxMainWindowWidth),
+		Height: min(max(f.Height, minMainWindowHeight), maxMainWindowHeight),
 	}
-	if f.Move && isFinitePoints(f.X) && isFinitePoints(f.Y) {
+	if f.Move && isReasonableWindowCoord(f.X) && isReasonableWindowCoord(f.Y) {
 		out.X = f.X
 		out.Y = f.Y
 		out.Move = true
@@ -201,11 +214,33 @@ func mergeWindowBoundsSnapshot(prev savedWindowBounds, frame desktop.WindowFrame
 	}, true
 }
 
+// readStoredMainWindowBounds decodes mainWindowBounds directly from storage
+// without attaching a new reactive core.Persisted Memo to long-lived scopes
+// such as the desktop app root scope.
+func readStoredMainWindowBounds(cx *core.Scope) savedWindowBounds {
+	if cx == nil {
+		return savedWindowBounds{}
+	}
+	raw, ok := cx.Storage().GetItem(mainWindowBoundsKey)
+	if !ok || raw == "" {
+		return savedWindowBounds{}
+	}
+	var entry persistedWindowBoundsEntry
+	if err := json.Unmarshal([]byte(raw), &entry); err != nil || entry.Version != 0 || len(entry.Value) == 0 {
+		return savedWindowBounds{}
+	}
+	var saved savedWindowBounds
+	if err := json.Unmarshal(entry.Value, &saved); err != nil {
+		return savedWindowBounds{}
+	}
+	return saved
+}
+
 func loadSavedMainWindowBounds(cx *core.Scope) (savedWindowBounds, bool) {
 	if cx == nil {
 		return savedWindowBounds{}, false
 	}
-	stored := core.NewPersisted(cx, mainWindowBoundsKey, savedWindowBounds{}, core.PersistOptions{}).GetUntracked()
+	stored := readStoredMainWindowBounds(cx)
 	return resolveRestoredWindowBounds(stored, desktop.Monitors(cx))
 }
 
@@ -219,13 +254,13 @@ func applyMainWindowBoundsToRuntime(owner *core.Scope, bounds savedWindowBounds)
 	desktop.SetMainWindowMaximized(owner, bounds.Maximized && !bounds.FullScreen)
 }
 
-func mainWindowOptions(cx *core.Scope, title string) desktop.WindowOptions {
+func mainWindowOptionsFrom(restored savedWindowBounds, ok bool, title string) desktop.WindowOptions {
 	opts := desktop.WindowOptions{
 		Title:  title,
 		Width:  defaultMainWindowWidth,
 		Height: defaultMainWindowHeight,
 	}
-	if restored, ok := loadSavedMainWindowBounds(cx); ok {
+	if ok {
 		opts.Width = restored.Frame.Width
 		opts.Height = restored.Frame.Height
 		if restored.Frame.Move {
@@ -236,8 +271,13 @@ func mainWindowOptions(cx *core.Scope, title string) desktop.WindowOptions {
 	return opts
 }
 
+func mainWindowOptions(cx *core.Scope, title string) desktop.WindowOptions {
+	restored, ok := loadSavedMainWindowBounds(cx)
+	return mainWindowOptionsFrom(restored, ok, title)
+}
+
 func (w *workbench) ownsMainWindowBounds() bool {
-	if w == nil || w.disposed || w.auxiliaryEditor || w.cx == nil || !desktop.IsAvailable(w.cx) {
+	if w == nil || w.disposed || w.secondaryWindow || w.auxiliaryEditor || w.cx == nil || !desktop.IsAvailable(w.cx) {
 		return false
 	}
 	cur := w.cx.CurrentWindow()
@@ -263,6 +303,18 @@ func (w *workbench) stopPendingWindowBoundsSave() {
 		w.stopWindowBoundsTimer()
 		w.stopWindowBoundsTimer = nil
 	}
+}
+
+func (w *workbench) markWindowPresented(bounds core.Bounds) {
+	if w == nil || w.disposed || w.windowPresentedPosted || bounds.Size.Width <= 0 || bounds.Size.Height <= 0 {
+		return
+	}
+	w.windowPresentedPosted = true
+	w.cx.Post(func() {
+		if !w.disposed && w.windowPresented != nil {
+			w.windowPresented.Set(true)
+		}
+	})
 }
 
 func (w *workbench) watchMainWindowBounds() {
@@ -306,7 +358,7 @@ func (w *workbench) watchMainWindowBounds() {
 }
 
 func (w *workbench) beginFullScreenRestore() {
-	if w == nil || w.disposed || w.auxiliaryEditor {
+	if w == nil || w.disposed || w.secondaryWindow || w.auxiliaryEditor {
 		return
 	}
 	w.restoreFullScreenPending = true
@@ -332,6 +384,7 @@ func (w *workbench) restorePendingFullScreen(cx *core.Scope) {
 	cx.Cleanup(func() { stopFallback() })
 	cx.Effect(func() {
 		if !w.restoreFullScreenPending {
+			stopFallback()
 			return
 		}
 		if desktop.FullScreen(cx) {
@@ -339,7 +392,10 @@ func (w *workbench) restorePendingFullScreen(cx *core.Scope) {
 			stopFallback()
 			return
 		}
-		if requested || !desktop.CanFullScreen(cx) {
+		// Defer SetFullScreen until after the window's first layout batch has
+		// been presented (and posted to the next commit) so Windows captures a
+		// savedStyle that already includes WS_VISIBLE before entering full screen.
+		if requested || !w.windowPresented.Get() || !desktop.CanFullScreen(cx) {
 			return
 		}
 		requested = true
@@ -398,5 +454,4 @@ func (w *workbench) flushAllMainWindowBounds() {
 			return
 		}
 	}
-	w.flushMainWindowBounds()
 }

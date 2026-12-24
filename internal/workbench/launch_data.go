@@ -344,7 +344,7 @@ func (w *workbench) openWelcomeWindow() {
 	opts.Maximized = false
 	desktop.OpenWindow(owner, opts,
 		func(cx *core.Scope) core.Node {
-			next := newWorkbench(cx)
+			next := newSecondaryWorkbench(cx)
 			next.windowOwner = owner
 			next.workbenches = w.workbenches
 			if w.workbenches != nil {
@@ -564,10 +564,14 @@ func (c *desktopLaunchCoordinator) activeWorkbench() *workbench {
 
 func (c *desktopLaunchCoordinator) ensureWindowOpen() {
 	if c.main != nil && c.main.Closed() {
-		if restored, ok := loadSavedMainWindowBounds(c.app); ok {
+		restored, ok := loadSavedMainWindowBounds(c.app)
+		if ok {
 			c.restoreFullScreen = restored.FullScreen
 		}
-		c.main = desktop.OpenWindow(c.app, mainWindowOptions(c.app, "NativeIDEA"), c.startupView)
+		c.main = desktop.OpenWindow(c.app, mainWindowOptionsFrom(restored, ok, "NativeIDEA"), c.startupView)
+		if c.main != nil {
+			desktop.SetMainWindow(c.app, c.main)
+		}
 	}
 }
 

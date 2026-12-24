@@ -86,6 +86,25 @@ func TestClampWindowFrameToMonitors(t *testing.T) {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
 	})
+
+	t.Run("sanitize clamps oversized dimensions and rejects extreme coordinates without monitors", func(t *testing.T) {
+		got, ok := sanitizeWindowFrame(desktop.WindowFrame{
+			X: 100000, Y: -100000, Move: true, Width: 100000, Height: 90000,
+		})
+		if !ok {
+			t.Fatal("expected oversized finite frame to sanitize")
+		}
+		want := desktop.WindowFrame{Width: maxMainWindowWidth, Height: maxMainWindowHeight}
+		if got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		resolved, ok := resolveRestoredWindowBounds(savedWindowBounds{Frame: desktop.WindowFrame{
+			X: 100000, Y: 50, Move: true, Width: 50000, Height: 40000,
+		}}, nil)
+		if !ok || resolved.Frame != want {
+			t.Fatalf("resolved without monitors = %+v (ok=%v), want frame %+v", resolved, ok, want)
+		}
+	})
 }
 
 func TestMergeWindowBoundsSnapshotPreservesNormalFrame(t *testing.T) {
@@ -328,5 +347,264 @@ func TestMainWindowBoundsPersistRestoreAndPreRestartFlush(t *testing.T) {
 		return req.Action == nsgotest.WindowSetFullScreen && req.On
 	}) {
 		t.Fatalf("expected launch5 to request full-screen mode, got window requests %+v", app5.Window)
+	}
+}
+
+func TestMultiWindowMainClosedAndDockReopenBoundsOwnership(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses headless nsgotest.StartApp multi-window surface inspection")
+	}
+
+	monitor := core.DisplayInfo{
+		ID:           "main",
+		Main:         true,
+		Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1920, Height: 1080}},
+		VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 1920, Height: 1020}},
+	}
+	baseEnv := core.Environment{
+		OS:            core.OSMacOS,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
+		Displays:      []core.DisplayInfo{monitor},
+		DisplayID:     monitor.ID,
+	}
+
+	var (
+		launch   *desktopLaunchCoordinator
+		appScope *core.Scope
+	)
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		appScope = cx
+		launch = newDesktopLaunchCoordinator(cx)
+		launch.wire()
+		launch.applySavedWindowBounds()
+		cx.SetMainView(launch.openWindow)
+	}, nsgotest.Environment(baseEnv))
+	app.WaitUntil(uiWait, func() bool { return launch.activeWorkbench() != nil })
+
+	// Resize main window and flush its bounds.
+	mainFrame := desktop.WindowFrame{X: 140, Y: 80, Move: true, Width: 1500, Height: 900}
+	envMain := baseEnv
+	envMain.WindowFrame = mainFrame
+	app.SetEnvironment(envMain)
+	app.Settle()
+
+	var (
+		mainWB      *workbench
+		secondaryWB *workbench
+	)
+	app.Post(func() {
+		mainWB = launch.primary
+		mainWB.flushMainWindowBounds()
+		mainWB.openNewWindow()
+	})
+	app.Settle()
+
+	app.Post(func() {
+		for _, candidate := range mainWB.liveWorkbenches() {
+			if candidate != mainWB {
+				secondaryWB = candidate
+				break
+			}
+		}
+	})
+	app.Settle()
+	if secondaryWB == nil {
+		t.Fatal("expected secondary workbench window to open")
+	}
+
+	// Close the main window FIRST while the secondary window remains open.
+	app.Post(func() {
+		launch.main.Close()
+	})
+	app.Settle()
+
+	// Secondary window must NOT take over mainWindowBounds ownership even after
+	// the main window has closed, and resizing/flushing it must not overwrite storage.
+	var (
+		secOwnsAfterMainClose bool
+		storedAfterSecFlush   savedWindowBounds
+	)
+	envSecondary := baseEnv
+	envSecondary.WindowFrame = desktop.WindowFrame{X: 20, Y: 30, Move: true, Width: 700, Height: 500}
+	envSecondary.Maximized = true
+	app.SetEnvironment(envSecondary)
+	app.Settle()
+	app.Post(func() {
+		secOwnsAfterMainClose = secondaryWB.ownsMainWindowBounds()
+		secondaryWB.flushMainWindowBounds()
+		secondaryWB.flushAllMainWindowBounds()
+		secondaryWB.saveAllClosingEditorSessions()
+		storedAfterSecFlush = readStoredMainWindowBounds(appScope)
+	})
+	app.Settle()
+	if secOwnsAfterMainClose {
+		t.Fatal("secondary window must not own mainWindowBounds after main window closes")
+	}
+	if storedAfterSecFlush.Frame != mainFrame || storedAfterSecFlush.Maximized {
+		t.Fatalf("secondary window clobbered mainWindowBounds: got %+v, want frame %+v maximized=false",
+			storedAfterSecFlush, mainFrame)
+	}
+
+	// Simulate macOS Dock reopen (ensureWindowOpen): must reopen at mainFrame
+	// and register the new window as desktop.MainWindow(app).
+	openedBefore := len(app.Opened)
+	app.Post(func() {
+		launch.ensureWindowOpen()
+	})
+	app.Settle()
+	app.WaitUntil(uiWait, func() bool {
+		return launch.primary != nil && launch.primary != mainWB
+	})
+
+	if len(app.Opened) <= openedBefore {
+		t.Fatalf("expected ensureWindowOpen to open a new main window, opened=%d before=%d", len(app.Opened), openedBefore)
+	}
+	reopenedCfg := app.Opened[len(app.Opened)-1]
+	if reopenedCfg.Frame != mainFrame || reopenedCfg.Maximized {
+		t.Fatalf("reopened main window frame=%+v maximized=%v, want frame=%+v maximized=false",
+			reopenedCfg.Frame, reopenedCfg.Maximized, mainFrame)
+	}
+
+	var (
+		mainRegistered bool
+		reopenedOwns   bool
+		updatedStored  savedWindowBounds
+	)
+	reopenedFrame := desktop.WindowFrame{X: 180, Y: 90, Move: true, Width: 1560, Height: 940}
+	envReopened := baseEnv
+	envReopened.WindowFrame = reopenedFrame
+	app.SetEnvironment(envReopened)
+	app.Settle()
+	app.Post(func() {
+		mainRegistered = desktop.MainWindow(appScope) == launch.main && launch.main != nil && !launch.main.Closed()
+		reopenedOwns = launch.primary.ownsMainWindowBounds()
+		launch.primary.flushMainWindowBounds()
+		updatedStored = readStoredMainWindowBounds(appScope)
+	})
+	app.Settle()
+	if !mainRegistered {
+		t.Fatal("ensureWindowOpen did not register the new window via desktop.SetMainWindow")
+	}
+	if !reopenedOwns {
+		t.Fatal("reopened main window should own mainWindowBounds")
+	}
+	if updatedStored.Frame != reopenedFrame {
+		t.Fatalf("reopened main window failed to persist updated frame: got %+v, want %+v",
+			updatedStored.Frame, reopenedFrame)
+	}
+}
+
+func TestDeferredFullScreenRestoreAfterFirstFrameAndNoOverwrite(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("uses headless nsgotest engine commit inspection")
+	}
+
+	monitor := core.DisplayInfo{
+		ID:           "main",
+		Main:         true,
+		Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1920, Height: 1080}},
+		VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 1920, Height: 1020}},
+	}
+	normalFrame := desktop.WindowFrame{X: 130, Y: 75, Move: true, Width: 1480, Height: 910}
+	savedRaw := `{"version":0,"value":{"frame":{"X":130,"Y":75,"Move":true,"Width":1480,"Height":910},"fullScreen":true}}`
+	baseEnv := core.Environment{
+		OS:            core.OSWindows,
+		Idiom:         core.IdiomDesktop,
+		CanFullScreen: true,
+		WindowFrame:   normalFrame,
+		Displays:      []core.DisplayInfo{monitor},
+		DisplayID:     monitor.ID,
+	}
+
+	clock := core.NewManualClock(time.Unix(1_700_000_500, 0))
+	var (
+		wb              *workbench
+		requestedSyncFS bool
+	)
+	// Mount with workbench view delayed behind a gate so we can verify that
+	// SetFullScreen is NOT emitted before first layout/presentation, and IS
+	// emitted only after markWindowPresented posts to a subsequent commit.
+	var gate *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		gate = core.NewSignal(cx, false)
+		wb = newWorkbench(cx)
+		wb.beginFullScreenRestore()
+		// Must not have requested full screen synchronously before first layout.
+		requestedSyncFS = wb.windowPresented.GetUntracked()
+		return core.Show{
+			When: gate.Get,
+			Then: func(*core.Scope) core.Node { return wb.view() },
+			Else: func(*core.Scope) core.Node { return core.View{} },
+		}
+	}, nsgotest.Environment(baseEnv), nsgotest.Storage(map[string]string{mainWindowBoundsKey: savedRaw}), nsgotest.Clock(clock))
+
+	if requestedSyncFS {
+		t.Fatal("windowPresented should be false during initial mount")
+	}
+	if slices.ContainsFunc(app.Window, func(req nsgotest.WindowRequest) bool {
+		return req.Action == nsgotest.WindowSetFullScreen
+	}) {
+		t.Fatalf("SetFullScreen must not be called before first frame is presented, got %+v", app.Window)
+	}
+
+	// While restoreFullScreenPending is true before the platform enters full
+	// screen, transient normal frame events and debounce expiration must NOT
+	// clobber saved FullScreen=true or normalFrame.
+	transientEnv := baseEnv
+	transientEnv.WindowFrame = desktop.WindowFrame{X: 0, Y: 0, Move: true, Width: 1200, Height: 700}
+	app.SetEnvironment(transientEnv)
+	app.Advance(windowBoundsSaveDebounce + 100*time.Millisecond)
+	app.Settle()
+
+	var duringWait savedWindowBounds
+	app.Post(func() {
+		duringWait = readStoredMainWindowBounds(wb.cx)
+	})
+	app.Settle()
+	if !duringWait.FullScreen || duringWait.Frame != normalFrame {
+		t.Fatalf("saved bounds clobbered while waiting for full-screen restore: got %+v, want FullScreen=true frame=%+v",
+			duringWait, normalFrame)
+	}
+
+	// Now present the workbench view so OnLayout fires markWindowPresented ->
+	// cx.Post -> SetFullScreen(true) on a subsequent commit.
+	app.Post(func() { gate.Set(true) })
+	app.Settle()
+
+	if !slices.ContainsFunc(app.Window, func(req nsgotest.WindowRequest) bool {
+		return req.Action == nsgotest.WindowSetFullScreen && req.On
+	}) {
+		t.Fatalf("expected deferred SetFullScreen(true) after first frame presentation, got %+v", app.Window)
+	}
+
+	// Platform confirms FullScreen=true; guard clears, and later exiting full
+	// screen persists the new normal frame cleanly.
+	fsEnv := baseEnv
+	fsEnv.FullScreen = true
+	fsEnv.WindowFrame = desktop.WindowFrame{X: 0, Y: 0, Move: true, Width: 1920, Height: 1080}
+	app.SetEnvironment(fsEnv)
+	app.Settle()
+
+	var pendingAfterFS bool
+	app.Post(func() { pendingAfterFS = wb.restoreFullScreenPending })
+	app.Settle()
+	if pendingAfterFS {
+		t.Fatal("restoreFullScreenPending should clear once FullScreen becomes true")
+	}
+
+	exitedFrame := desktop.WindowFrame{X: 200, Y: 100, Move: true, Width: 1320, Height: 840}
+	exitEnv := baseEnv
+	exitEnv.FullScreen = false
+	exitEnv.WindowFrame = exitedFrame
+	app.SetEnvironment(exitEnv)
+	app.Advance(windowBoundsSaveDebounce + 50*time.Millisecond)
+	app.Settle()
+
+	var afterExit savedWindowBounds
+	app.Post(func() { afterExit = readStoredMainWindowBounds(wb.cx) })
+	app.Settle()
+	if afterExit.FullScreen || afterExit.Frame != exitedFrame {
+		t.Fatalf("after exiting full screen: got %+v, want FullScreen=false frame=%+v", afterExit, exitedFrame)
 	}
 }
