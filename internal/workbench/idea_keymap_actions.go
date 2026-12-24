@@ -11,6 +11,7 @@ var ideaKeymapActions = map[string]string{
 	"GotoClass":                           "navigate.gotoClass",
 	"GotoFile":                            "navigate.gotoFile",
 	"GotoSymbol":                          "navigate.gotoSymbol",
+	"GotoUrlAction":                       "navigate.urlMapping",
 	"GotoAction":                          "navigate.findAction",
 	"GotoLine":                            "navigate.gotoLine",
 	"SearchEverywhere":                    "navigate.searchEverywhere",

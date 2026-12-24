@@ -194,6 +194,7 @@ func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {
 		w.menuAction(tr, gotoClassID),
 		fileItem,
 		w.menuAction(tr, gotoSymbolID),
+		w.menuAction(tr, gotoURLMappingID),
 		lineItem,
 		{Separator: true},
 		w.menuAction(tr, navigateBackID),

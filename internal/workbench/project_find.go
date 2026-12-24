@@ -71,6 +71,7 @@ type findResults struct {
 	usageSelected    *core.Signal[string]
 	replacement      *projectReplacement
 	usages           *goUsageQuery
+	endpointUsages   *endpointUsageQuery
 }
 
 type usageExpansionState struct {
@@ -450,6 +451,10 @@ func (w *workbench) exportEditorFind() {
 func (w *workbench) watchFindDockTab(cx *core.Scope, tree *projectTree, r *findResults) {
 	if r.usages != nil {
 		w.watchGoUsages(cx, tree, r)
+		return
+	}
+	if r.endpointUsages != nil {
+		w.watchEndpointUsages(cx, tree, r)
 		return
 	}
 	query := r.query

@@ -491,6 +491,8 @@ func parseSlashQuery(query string) (seParsedSlash, bool) {
 			return seParsedSlash{switchTab: true, tab: actionsScope, rest: strings.TrimLeft(rest, " ")}, true
 		case "text", "t":
 			return seParsedSlash{switchTab: true, tab: textScope, rest: strings.TrimLeft(rest, " ")}, true
+		case "endpoints", "endpoint", "url", "e":
+			return seParsedSlash{switchTab: true, tab: endpointsScope, rest: strings.TrimLeft(rest, " ")}, true
 		default:
 			return seParsedSlash{prefix: strings.TrimSpace(body)}, true
 		}
@@ -505,6 +507,7 @@ func seSlashCommands(tr locales.Messages) []seSlashCommand {
 		{name: "/symbols", tab: symbolsScope, label: tr.SymbolsSearchScope()},
 		{name: "/actions", tab: actionsScope, label: tr.Actions()},
 		{name: "/text", tab: textScope, label: tr.TextSearchScope()},
+		{name: "/endpoints", tab: endpointsScope, label: tr.Endpoints()},
 	}
 }
 

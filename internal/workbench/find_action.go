@@ -16,6 +16,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -30,6 +31,7 @@ type actionSearch struct {
 	query            string
 	title            string
 	locations        []gols.Location
+	endpoints        map[string]workspace.Endpoint
 	toggleNonProject func()
 }
 
@@ -43,12 +45,13 @@ const (
 	classesScope
 	symbolsScope
 	textScope
+	endpointsScope
 	bookmarksScope
 	recentFilesScope
 	recentLocationsScope
 )
 
-var seTabOrder = []searchScope{allScope, classesScope, filesScope, symbolsScope, actionsScope, textScope}
+var seTabOrder = []searchScope{allScope, classesScope, filesScope, symbolsScope, actionsScope, textScope, endpointsScope}
 
 func navigationPickerTitle(tr locales.Messages, mode searchScope) string {
 	switch mode {
@@ -593,6 +596,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 	files := w.fileSearch(cx, search, query, includeNonProject, fileSet, fileTypeFilter)
 	symbols := w.goSymbolSearch(cx, search, query, includeNonProject, fileSet, symbolKindFilter)
 	text := w.everywhereTextSearch(cx, search, query, textCase, textWords, textRegex, textMask, includeNonProject, fileSet)
+	endpoints := w.endpointsSearch(cx, search, query)
 
 	type combinedResults struct {
 		items []base.CommandItem
@@ -656,9 +660,19 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 		case textScope:
 			return combinedResults{items: text.items.Get(), meta: text.meta.Get()}
 
+		case endpointsScope:
+			return combinedResults{items: endpoints.items.Get(), meta: endpoints.meta.Get()}
+
 		case allScope:
 			if parsed, isSlash := parseSlashQuery(q); isSlash {
-				items, meta := w.slashCommandResults(tr, parsed, hasProject, dark)
+				sItems, sMeta := w.slashCommandResults(tr, parsed, hasProject, dark)
+				var items []base.CommandItem
+				meta := make(map[string]seItemMeta, len(sItems)+8)
+				seen := make(map[string]bool, len(sItems)+8)
+				merge(&items, meta, sItems, sMeta, seen)
+				if hasProject {
+					merge(&items, meta, endpoints.items.Get(), endpoints.meta.Get(), seen)
+				}
 				return combinedResults{items: items, meta: meta}
 			}
 			var items []base.CommandItem
@@ -671,7 +685,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 				merge(&items, meta, aItems, aMeta, seen)
 				return combinedResults{items: items, meta: meta}
 			}
-			// Grouped section order: Classes -> Files -> Symbols -> Actions -> Settings -> Text
+			// Grouped section order: Classes -> Files -> Symbols -> Endpoints -> Actions -> Settings -> Text
 			symItems, symMeta := symbols.items.Get(), symbols.meta.Get()
 			var classItems, nonClassItems []base.CommandItem
 			for _, it := range symItems {
@@ -684,6 +698,9 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 			merge(&items, meta, classItems, symMeta, seen)
 			merge(&items, meta, files.items.Get(), files.meta.Get(), seen)
 			merge(&items, meta, nonClassItems, symMeta, seen)
+			if hasProject {
+				merge(&items, meta, endpoints.items.Get(), endpoints.meta.Get(), seen)
+			}
 			aItems, aMeta := w.actionResults(tr, q, includeDisabled.Get(), true)
 			merge(&items, meta, aItems, aMeta, seen)
 			sItems, sMeta := w.settingsSearchResults(tr, q, hasProject, 6, dark)
@@ -854,7 +871,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 
 	var scopes []core.Node
 	if search.project != nil && !fixed {
-		// Tab order: All, Classes, Files, Symbols, Actions, Text.
+		// Tab order: All, Classes, Files, Symbols, Actions, Text, Endpoints.
 		scopes = append(scopes,
 			scopeButton(allScope, tr.AllSearchScopes()),
 			scopeButton(classesScope, tr.ClassesSearchScope()),
@@ -862,6 +879,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 			scopeButton(symbolsScope, tr.SymbolsSearchScope()),
 			scopeButton(actionsScope, tr.Actions()),
 			scopeButton(textScope, tr.TextSearchScope()),
+			scopeButton(endpointsScope, tr.Endpoints()),
 		)
 	} else if !fixed {
 		scopes = append(scopes, scopeButton(actionsScope, tr.Actions()))
@@ -1108,6 +1126,8 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 			return tr.GoToSymbol()
 		case textScope:
 			return tr.TextToFind()
+		case endpointsScope:
+			return tr.EndpointsSearchPlaceholder()
 		case allScope:
 			return tr.SearchEverywhere()
 		default:
@@ -1399,8 +1419,35 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 
 			children := []core.Node{
 				core.View{Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}), Children: []core.Node{mark}},
-				labelNode,
 			}
+			if meta.endpointBadge != "" {
+				badgeText := meta.endpointBadge
+				badgeMethod := meta.endpointMethod
+				children = append(children, core.View{
+					Style: center.Merge(core.Style{
+						Padding:      core.Symmetric(1, 5),
+						MinWidth:     core.Pt(38),
+						CornerRadius: 3,
+						FlexShrink:   core.NoShrink,
+					}),
+					StyleFunc: func() core.Style {
+						_, bg := endpointMethodColors(cx.Dark(), badgeMethod)
+						return core.Style{Background: bg}
+					},
+					Children: []core.Node{
+						core.Text{
+							Content:  badgeText,
+							MaxLines: 1,
+							Style:    core.Style{FontSize: tinySize, FontWeight: ui.Semibold, FontFamily: codeFont},
+							StyleFunc: func() core.Style {
+								fg, _ := endpointMethodColors(cx.Dark(), badgeMethod)
+								return core.Style{Color: fg}
+							},
+						},
+					},
+				})
+			}
+			children = append(children, labelNode)
 
 			// Optional muted container beside symbol name.
 			if meta.container != "" {
@@ -1475,10 +1522,12 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 					return commandSearchStatus(tr, symbols, tr.NoMatchingSymbols())
 				case textScope:
 					return commandSearchStatus(tr, text, tr.NoTextMatches())
+				case endpointsScope:
+					return commandSearchStatus(tr, endpoints, tr.EndpointsEmpty())
 				case filesScope:
 					return commandSearchStatus(tr, files, tr.NoFilesFound())
 				case allScope:
-					if files.loading.Get() || symbols.loading.Get() || text.loading.Get() {
+					if files.loading.Get() || symbols.loading.Get() || text.loading.Get() || endpoints.loading.Get() {
 						return tr.Searching()
 					}
 					if !includeNonProject.Get() && search.project != nil {

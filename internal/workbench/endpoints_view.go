@@ -461,7 +461,7 @@ func (w *workbench) exportFullOpenAPI(tree *projectTree, format string, mode str
 					}
 					tree.endpoints.statusText.Set(tr.EndpointsSavedSpec(baseName))
 					if !isRemote && savedPath != "" {
-						if rel, err := filepath.Rel(rootPath, savedPath); err == nil && filepath.IsLocal(rel) {
+						if rel, err := filepath.Rel(rootPath, savedPath); err == nil && rel != "." && filepath.IsLocal(rel) {
 							tree.read(filepath.Dir(rel))
 							if w.project.Get() == tree {
 								w.openFile(rootFolder, rel, false)
@@ -775,7 +775,8 @@ func (w *workbench) endpointContextMenuItems(tr locales.Messages, tree *projectT
 		{Separator: true},
 		{Label: tr.EndpointsCopyURL(), Icon: icon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(fullURL) }},
 		{Label: tr.EndpointsCopyPath(), Icon: icon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(ep.Path) }},
-		{Label: tr.EndpointsCopyCurl(), Icon: icon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(workspace.FormatEndpointExamples(resolved, "curl")) }},
+		{Label: tr.EndpointsCopyCurl(), Icon: icon(icons.Copy), OnSelect: func() { w.copyEndpointAsCurl(tree, ep) }},
+		{Label: tr.EndpointsFindUsages(), Icon: icon(icons.ToolUsages), OnSelect: func() { w.findEndpointUsages(tree, ep) }},
 		{Label: tr.EndpointsOpenInBrowser(), Icon: icon(icons.ExternalLink), Disabled: !canBrowser, OnSelect: func() { w.openEndpointInBrowser(tree, ep) }},
 		{Separator: true},
 		{Label: tr.EndpointsShowOpenAPI(), Icon: icon(icons.EndpointOpenAPI), OnSelect: func() {
@@ -1144,7 +1145,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.module",
-						Label:       tr.EndpointsModuleFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsModuleFilter() },
 						Style:       core.Style{Width: core.Pt(104)},
 						Value:       state.moduleFilter.Get,
 						OnChange:    state.moduleFilter.Set,
@@ -1152,7 +1153,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.type",
-						Label:       tr.EndpointsTypeFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsTypeFilter() },
 						Style:       core.Style{Width: core.Pt(92)},
 						Value:       state.typeFilter.Get,
 						OnChange:    state.typeFilter.Set,
@@ -1160,7 +1161,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.framework",
-						Label:       tr.EndpointsFrameworkFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsFrameworkFilter() },
 						Style:       core.Style{Width: core.Pt(110)},
 						Value:       state.frameworkFilter.Get,
 						OnChange:    state.frameworkFilter.Set,
@@ -1168,7 +1169,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.method",
-						Label:       tr.EndpointsMethodFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsMethodFilter() },
 						Style:       core.Style{Width: core.Pt(86)},
 						Value:       state.methodFilter.Get,
 						OnChange:    state.methodFilter.Set,
@@ -1176,7 +1177,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 					},
 					ui.Select[string]{
 						TestID:      "endpoints.direction",
-						Label:       tr.EndpointsDirectionFilter(),
+						LabelFunc:   func() string { return locales.For(cx).EndpointsDirectionFilter() },
 						Style:       core.Style{Width: core.Pt(94)},
 						Value:       state.directionFilter.Get,
 						OnChange:    state.directionFilter.Set,

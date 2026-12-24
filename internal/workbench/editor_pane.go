@@ -330,6 +330,9 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			}
 		}
 		if isHTTPRequestFile(b.path.Get()) {
+			e.Completion = true
+			e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"/", " ", "}"})
+			e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.httpCompletion(b, request) }
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.goEditorDeclaration(b, request) }
 			e.Highlighter = func(string) baseeditor.Highlighter { return httpHighlighter{} }
 		} else {

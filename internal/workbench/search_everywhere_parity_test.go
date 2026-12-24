@@ -184,8 +184,8 @@ def helper_alpha():
 	app.Post(func() { w.runModifierAction("shift") })
 	app.WaitUntil(uiWait, func() bool { return !app.Find("id:find-action.includeNonProject").Props.Checked })
 
-	// 4. Tab / Shift+Tab cycles tab order: All -> Classes -> Files -> Symbols -> Actions -> Text -> All.
-	tabNames := []string{"All", "Classes", "Files", "Symbols", "Actions", "Text"}
+	// 4. Tab / Shift+Tab cycles tab order: All -> Classes -> Files -> Symbols -> Actions -> Text -> Endpoints -> All.
+	tabNames := []string{"All", "Classes", "Files", "Symbols", "Actions", "Text", "Endpoints"}
 	for i := 1; i < len(tabNames); i++ {
 		app.Key("Tab")
 		wantTab := "role:tab " + tabNames[i]
@@ -194,7 +194,7 @@ def helper_alpha():
 	app.Key("Tab")
 	app.WaitUntil(uiWait, func() bool { return app.Find("role:tab All").Props.Selected })
 	app.Key("shift+Tab")
-	app.WaitUntil(uiWait, func() bool { return app.Find("role:tab Text").Props.Selected })
+	app.WaitUntil(uiWait, func() bool { return app.Find("role:tab Endpoints").Props.Selected })
 	app.Key("Tab")
 	app.WaitUntil(uiWait, func() bool { return app.Find("role:tab All").Props.Selected })
 
