@@ -253,6 +253,10 @@ func (p *OpenVSXReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 			lastErr = fmt.Errorf("openvsx metadata for %s missing version or download URL", spec.ID)
 			continue
 		}
+		if _, urlErr := validateDownloadURL(dlURL); urlErr != nil {
+			lastErr = urlErr
+			continue
+		}
 		return ReleaseInfo{
 			Version: version,
 			Asset: &ReleaseAsset{
@@ -391,10 +395,12 @@ func (p *HashiCorpReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 	var payload struct {
 		Versions map[string]struct {
 			Version string `json:"version"`
+			Shasums string `json:"shasums"`
 			Builds  []struct {
-				OS   string `json:"os"`
-				Arch string `json:"arch"`
-				URL  string `json:"url"`
+				OS       string `json:"os"`
+				Arch     string `json:"arch"`
+				Filename string `json:"filename"`
+				URL      string `json:"url"`
 			} `json:"builds"`
 		} `json:"versions"`
 	}
@@ -434,22 +440,96 @@ func (p *HashiCorpReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 		if fallbackVer == "" {
 			fallbackVer = sanitizeInstalledVersion(v)
 		}
-		for _, b := range entry.Builds {
-			if strings.EqualFold(b.OS, goos) && strings.EqualFold(b.Arch, goarch) && strings.TrimSpace(b.URL) != "" {
-				ver := sanitizeInstalledVersion(v)
-				return ReleaseInfo{
-					Version: ver,
-					Asset: &ReleaseAsset{
-						Version:    ver,
-						URL:        strings.TrimSpace(b.URL),
-						Format:     ArchiveZip,
-						BinaryName: spec.BinaryName,
-					},
-				}, nil
+		selectedIdx := -1
+		winArmFallbackIdx := -1
+		for i, b := range entry.Builds {
+			if strings.TrimSpace(b.URL) == "" {
+				continue
+			}
+			if strings.EqualFold(b.OS, goos) && strings.EqualFold(b.Arch, goarch) {
+				selectedIdx = i
+				break
+			}
+			if goos == "windows" && goarch == "arm64" && winArmFallbackIdx < 0 &&
+				strings.EqualFold(b.OS, "windows") && strings.EqualFold(b.Arch, "amd64") {
+				winArmFallbackIdx = i
 			}
 		}
+		if selectedIdx < 0 {
+			selectedIdx = winArmFallbackIdx
+		}
+		if selectedIdx < 0 {
+			continue
+		}
+		b := entry.Builds[selectedIdx]
+		dlURL := strings.TrimSpace(b.URL)
+		if _, err := validateDownloadURL(dlURL); err != nil {
+			return ReleaseInfo{}, err
+		}
+		var expectedSHA string
+		if shasumsFile := strings.TrimSpace(entry.Shasums); shasumsFile != "" && !strings.ContainsAny(shasumsFile, "/\\\r\n") {
+			fname := strings.TrimSpace(b.Filename)
+			if fname == "" {
+				if parsed, err := url.Parse(dlURL); err == nil {
+					parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+					if len(parts) > 0 {
+						fname = parts[len(parts)-1]
+					}
+				}
+			}
+			if fname != "" {
+				sumsURL := fmt.Sprintf("%s/%s/%s/%s", base, url.PathEscape(product), url.PathEscape(v), url.PathEscape(shasumsFile))
+				sha, shaErr := p.fetchBuildSHA256(ctx, sumsURL, fname, spec.ID)
+				if shaErr != nil {
+					return ReleaseInfo{}, shaErr
+				}
+				expectedSHA = sha
+			}
+		}
+		ver := sanitizeInstalledVersion(v)
+		return ReleaseInfo{
+			Version: ver,
+			Asset: &ReleaseAsset{
+				Version:    ver,
+				URL:        dlURL,
+				SHA256:     expectedSHA,
+				Format:     ArchiveZip,
+				BinaryName: spec.BinaryName,
+			},
+		}, nil
 	}
 	return ReleaseInfo{Version: fallbackVer}, nil
+}
+
+func (p *HashiCorpReleaseProvider) fetchBuildSHA256(ctx context.Context, sumsURL, filename, toolID string) (string, error) {
+	headers := http.Header{"Accept": {"text/plain"}, "User-Agent": {"NativeIDEA"}}
+	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), sumsURL, headers)
+	if err != nil {
+		return "", fmt.Errorf("hashicorp checksum fetch for %s failed (%s%s): %w", toolID, sumsURL, proxyRouteLabel(p.ProxyRoute, ctx, sumsURL), err)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	status := resp.StatusCode
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return "", readErr
+	}
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("hashicorp checksum fetch for %s returned HTTP %d%s", toolID, status, proxyRouteLabel(p.ProxyRoute, ctx, sumsURL))
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		target := strings.TrimPrefix(fields[1], "*")
+		if target == filename {
+			if !isValidSHA256Hex(fields[0]) {
+				return "", fmt.Errorf("invalid sha256 checksum in %s for %s", sumsURL, filename)
+			}
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("checksum entry for %s not found in %s", filename, sumsURL)
 }
 
 // EclipseJDTLSProvider resolves official Eclipse JDT.LS tarballs from download.eclipse.org.
@@ -466,7 +546,10 @@ func (p *EclipseJDTLSProvider) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
-var eclipseJDTLSVersionRe = regexp.MustCompile(`\b(1\.\d+\.\d+)\b`)
+var (
+	eclipseJDTLSHrefVersionRe     = regexp.MustCompile(`href="(\d+\.\d+\.\d+)/?"`)
+	eclipseJDTLSFilenameVersionRe = regexp.MustCompile(`jdt-language-server-(\d+\.\d+\.\d+)\b`)
+)
 
 func (p *EclipseJDTLSProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
@@ -482,7 +565,7 @@ func (p *EclipseJDTLSProvider) LatestRelease(ctx context.Context, spec ToolSpec)
 		status := resp.StatusCode
 		_ = resp.Body.Close()
 		if readErr == nil && status >= 200 && status < 300 {
-			matches := eclipseJDTLSVersionRe.FindAllStringSubmatch(string(body), -1)
+			matches := eclipseJDTLSHrefVersionRe.FindAllStringSubmatch(string(body), -1)
 			seen := make(map[string]struct{}, len(matches))
 			versions := make([]string, 0, len(matches))
 			for _, m := range matches {
@@ -529,7 +612,7 @@ func (p *EclipseJDTLSProvider) resolveJDTLSFileFromLatestTxt(ctx context.Context
 	}
 	ver := fallbackVersion
 	if ver == "" {
-		if m := eclipseJDTLSVersionRe.FindStringSubmatch(filename); len(m) == 2 {
+		if m := eclipseJDTLSFilenameVersionRe.FindStringSubmatch(filename); len(m) == 2 {
 			ver = m[1]
 		}
 	}
@@ -638,13 +721,21 @@ func (p *ZigReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (
 		if err := json.Unmarshal(rawTarget, &target); err != nil || strings.TrimSpace(target.Tarball) == "" {
 			continue
 		}
+		tarballURL := strings.TrimSpace(target.Tarball)
+		if _, err := validateDownloadURL(tarballURL); err != nil {
+			return ReleaseInfo{}, err
+		}
+		shasum := strings.ToLower(strings.TrimSpace(target.Shasum))
+		if !isValidSHA256Hex(shasum) {
+			return ReleaseInfo{}, fmt.Errorf("%w: zig release %s for %s missing valid sha256 checksum", ErrChecksumMismatch, ver, targetKey)
+		}
 		cleanVer := sanitizeInstalledVersion(ver)
 		return ReleaseInfo{
 			Version: cleanVer,
 			Asset: &ReleaseAsset{
 				Version:    cleanVer,
-				URL:        strings.TrimSpace(target.Tarball),
-				SHA256:     strings.TrimSpace(target.Shasum),
+				URL:        tarballURL,
+				SHA256:     shasum,
 				BinaryName: spec.BinaryName,
 			},
 		}, nil

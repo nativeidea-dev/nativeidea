@@ -302,7 +302,6 @@ func BuiltinSpecs() []ToolSpec {
 			Name:        "rustfmt",
 			BinaryName:  "rustfmt",
 			Homepage:    "https://github.com/rust-lang/rustfmt",
-			GitHubRepo:  "rust-lang/rustfmt",
 			VersionArgs: []string{"--version"},
 		},
 
@@ -908,6 +907,7 @@ func BuiltinSpecs() []ToolSpec {
 			OpenVSXExtension: "vscjava/vscode-java-debug",
 			MavenCoordinate:  "com.microsoft.java:com.microsoft.java.debug.plugin",
 			JarEntryPattern:  "com.microsoft.java.debug.plugin",
+			OSGiBundle:       true,
 			VersionArgs:      []string{"--version"},
 		},
 		{

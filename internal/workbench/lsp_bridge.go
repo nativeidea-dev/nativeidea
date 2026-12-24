@@ -393,7 +393,15 @@ func (w *workbench) lspSessionCustomizationFor(tree *projectTree, spec lsp.Serve
 				"starThreshold":    javaFmt.ClassCountToUseImportOnDemand,
 			}
 		}
-		mergeInit(map[string]any{"settings": cfg})
+		initOpts := map[string]any{"settings": cfg}
+		if spec.ID == "jdtls" {
+			if javaDebugSpec, ok := toolchain.LookupSpec("java-debug"); ok {
+				if bundleJar, found := w.toolchainManager().ManagedBundleJAR(javaDebugSpec); found {
+					initOpts["bundles"] = []string{bundleJar}
+				}
+			}
+		}
+		mergeInit(initOpts)
 		out.Config = cfg
 
 	case "vtsls", "typescript-language-server":
@@ -409,11 +417,11 @@ func (w *workbench) lspSessionCustomizationFor(tree *projectTree, spec lsp.Serve
 			semicolons = "insert"
 		}
 		tsFormatSection := map[string]any{
-			"semicolons":                                   semicolons,
+			"semicolons": semicolons,
 			"insertSpaceAfterOpeningAndBeforeClosingNonemptyBraces": tsStyle.SpacesWithinBraces,
-			"insertSpaceBeforeFunctionParenthesis":         tsStyle.SpaceBeforeFunctionParen,
-			"insertSpaceAfterCommaDelimiter":               tsStyle.SpaceAfterComma,
-			"insertSpaceBeforeAndAfterBinaryOperators":     tsStyle.SpacesAroundOperators,
+			"insertSpaceBeforeFunctionParenthesis":                  tsStyle.SpaceBeforeFunctionParen,
+			"insertSpaceAfterCommaDelimiter":                        tsStyle.SpaceAfterComma,
+			"insertSpaceBeforeAndAfterBinaryOperators":              tsStyle.SpacesAroundOperators,
 		}
 		tsSection := map[string]any{
 			"preferences": map[string]any{
@@ -422,8 +430,8 @@ func (w *workbench) lspSessionCustomizationFor(tree *projectTree, spec lsp.Serve
 			},
 			"format": tsFormatSection,
 			"inlayHints": map[string]any{
-				"parameterNames": map[string]any{"enabled": boolToOnOff(tsPrefs.InlayHints, "literals", "none")},
-				"variableTypes":  map[string]any{"enabled": tsPrefs.InlayHints},
+				"parameterNames":          map[string]any{"enabled": boolToOnOff(tsPrefs.InlayHints, "literals", "none")},
+				"variableTypes":           map[string]any{"enabled": tsPrefs.InlayHints},
 				"functionLikeReturnTypes": map[string]any{"enabled": tsPrefs.InlayHints},
 			},
 		}

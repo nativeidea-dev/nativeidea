@@ -628,8 +628,8 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			if !w.lsToolsCache.finish(gen, nextSnap) {
 				return
 			}
-			w.cx.Post(func() {
-				if w.settings != d {
+			cx.Post(func() {
+				if cx.Disposed() || w.disposed || w.settings != d {
 					return
 				}
 				discoverySnap.Set(nextSnap)
@@ -1244,8 +1244,8 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				lastStage = p.Stage
 				lastPost = now
 				text := formatInstallProgress(displayName, p)
-				w.cx.Post(func() {
-					if w.disposed || w.settings != d || busyTool.GetUntracked() != toolID {
+				cx.Post(func() {
+					if cx.Disposed() || w.disposed || w.settings != d || busyTool.GetUntracked() != toolID {
 						return
 					}
 					statusIsErr.Set(false)
@@ -1255,7 +1255,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			state, err := mgr.InstallLatest(ctx, toolSpec, progressFn)
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
-				if w.disposed {
+				if w.cx.Disposed() || w.disposed {
 					return
 				}
 				if isDebugger {
@@ -1263,7 +1263,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				} else {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if w.settings != d {
+				if cx.Disposed() || w.settings != d {
 					return
 				}
 				busyTool.Set("")
@@ -1291,7 +1291,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			state, err := mgr.Rollback(toolSpec.ID)
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
-				if w.disposed {
+				if w.cx.Disposed() || w.disposed {
 					return
 				}
 				if isDebugger {
@@ -1299,7 +1299,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				} else {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if w.settings != d {
+				if cx.Disposed() || w.settings != d {
 					return
 				}
 				busyTool.Set("")
@@ -1327,7 +1327,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			err := mgr.Uninstall(toolSpec.ID)
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
-				if w.disposed {
+				if w.cx.Disposed() || w.disposed {
 					return
 				}
 				if isDebugger {
@@ -1335,7 +1335,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				} else {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if w.settings != d {
+				if cx.Disposed() || w.settings != d {
 					return
 				}
 				busyTool.Set("")
@@ -1407,12 +1407,12 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
-				if w.disposed {
+				if w.cx.Disposed() || w.disposed {
 					return
 				}
 				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
-				if w.settings != d {
+				if cx.Disposed() || w.settings != d {
 					return
 				}
 				checkingUpdates.Set(false)
@@ -1531,12 +1531,12 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
-				if w.disposed {
+				if w.cx.Disposed() || w.disposed {
 					return
 				}
 				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
-				if w.settings != d {
+				if cx.Disposed() || w.settings != d {
 					return
 				}
 				busyTool.Set("")
@@ -2009,8 +2009,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 									return nil
 								}
 								state := meta.res.ManagedState
+								canInstall := w.toolchainManager().CanInstall(toolSpec)
 								var primaryAction core.Node
-								if meta.hasUpdate {
+								if meta.hasUpdate && canInstall {
 									primaryAction = ui.Button{
 										TestID:   "settings.languageServers.update",
 										TextFunc: tr.SettingsLanguageServersUpdate,
@@ -2019,7 +2020,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										Busy:     isBusy,
 										OnPress:  func() { runInstallOrUpdateTool(toolID, dbgEntry.Name, toolSpec, true) },
 									}
-								} else if state.ActiveVersion == "" && !meta.res.Found {
+								} else if state.ActiveVersion == "" && !meta.res.Found && canInstall {
 									primaryAction = ui.Button{
 										TestID:   "settings.languageServers.install",
 										TextFunc: tr.SettingsLanguageServersInstall,
@@ -2112,7 +2113,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 								}
 								state := meta.res.ManagedState
 								var actionBtns []core.Node
-								if state.ActiveVersion == "" && meta.res.Found {
+								if state.ActiveVersion == "" && meta.res.Found && w.toolchainManager().CanInstall(toolSpec) {
 									actionBtns = append(actionBtns, ui.Button{
 										TestID:   "settings.languageServers.install",
 										TextFunc: tr.SettingsLanguageServersInstallIDECopy,

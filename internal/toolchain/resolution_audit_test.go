@@ -713,9 +713,16 @@ func TestJavaDebugInstallFromOpenVSXAndMavenFallback(t *testing.T) {
 	if !strings.Contains(string(launcherBytes), "com.microsoft.java.debug.plugin-0.53.2.jar") {
 		t.Fatalf("launcher does not reference extracted JAR: %q", string(launcherBytes))
 	}
+	if strings.Contains(string(launcherBytes), "java -jar") {
+		t.Fatalf("java-debug OSGi bundle shim must not invoke java -jar: %q", string(launcherBytes))
+	}
 	extractedJar := filepath.Join(appData, "tools", "java-debug", "0.60.1", "extension", "server", "com.microsoft.java.debug.plugin-0.53.2.jar")
 	if _, err := os.Stat(extractedJar); err != nil {
 		t.Fatalf("extracted plugin JAR missing: %v", err)
+	}
+	bundleJar, ok := mgr.ManagedBundleJAR(spec)
+	if !ok || bundleJar != extractedJar {
+		t.Fatalf("ManagedBundleJAR = (%q, %v), want (%q, true)", bundleJar, ok, extractedJar)
 	}
 
 	// 2. Fallback path: OpenVSX fails -> Maven Central JAR installs cleanly.
@@ -1305,7 +1312,7 @@ func TestManagedInstallSourceCoverageAndRejectionInvariants(t *testing.T) {
 	defaultMgr := NewManager(t.TempDir())
 	for _, nonInstallable := range []string{
 		"dart-language-server", "sourcekit-lsp", "metals", "ocamllsp", "nixd",
-		"languageserver-jl", "r-languageserver", "powershell-editor-services", "godot",
+		"languageserver-jl", "r-languageserver", "powershell-editor-services", "godot", "rustfmt",
 	} {
 		spec, ok := LookupSpec(nonInstallable)
 		if !ok {
@@ -1342,5 +1349,359 @@ func TestManagedInstallSourceCoverageAndRejectionInvariants(t *testing.T) {
 		if !hasConfiguredReleaseSource(spec) && spec.PackageInstall == nil {
 			t.Errorf("ToolSpec %q has neither a release source nor PackageInstall", id)
 		}
+	}
+}
+
+func TestLauncherCommandInjectionRejectionAndSafeQuoting(t *testing.T) {
+	dir := t.TempDir()
+	maliciousTargets := []string{
+		`extension/$(id).jar`,
+		`extension/foo"bar.jar`,
+		`extension/foo'bar.jar`,
+		"extension/`id`.jar",
+		`extension/%COMSPEC%.jar`,
+		`extension/a&calc.jar`,
+		`extension/a|sh.jar`,
+		`extension/a;id.jar`,
+		`extension/a>out.jar`,
+		`extension/a^b.jar`,
+		"extension/a\nb.jar",
+		"extension/a\rb.jar",
+		"extension/a\x00b.jar",
+		`../escape.jar`,
+	}
+	for _, goos := range []string{"darwin", "windows"} {
+		for _, bad := range maliciousTargets {
+			if _, err := writeManagedLauncherForOS(dir, "tool", "java", []string{"-jar"}, bad, goos); !errors.Is(err, ErrUnsafeArchiveEntry) {
+				t.Errorf("writeManagedLauncherForOS(%q, %s) err = %v, want ErrUnsafeArchiveEntry", bad, goos, err)
+			}
+			if _, err := writeGemLauncherForOS(dir, "rdbg", bad, goos); !errors.Is(err, ErrUnsafeArchiveEntry) {
+				t.Errorf("writeGemLauncherForOS(%q, %s) err = %v, want ErrUnsafeArchiveEntry", bad, goos, err)
+			}
+			if _, err := writeBundleShimForOS(dir, "java-debug-adapter", bad, goos); !errors.Is(err, ErrUnsafeArchiveEntry) {
+				t.Errorf("writeBundleShimForOS(%q, %s) err = %v, want ErrUnsafeArchiveEntry", bad, goos, err)
+			}
+		}
+	}
+
+	maliciousModules := []string{
+		"",
+		"debugpy;id",
+		"debugpy$(whoami)",
+		"debugpy&calc",
+		"%PATH%",
+		"-flag",
+		"a..b",
+		"mod name",
+	}
+	for _, goos := range []string{"darwin", "windows"} {
+		for _, badMod := range maliciousModules {
+			if _, err := writePythonModuleLauncherForOS(dir, filepath.Join(dir, "venv"), "debugpy", badMod, goos); !errors.Is(err, ErrUnsafeArchiveEntry) {
+				t.Errorf("writePythonModuleLauncherForOS(%q, %s) err = %v, want ErrUnsafeArchiveEntry", badMod, goos, err)
+			}
+		}
+	}
+
+	// Verify safe quoting for POSIX and DisableDelayedExpansion for Windows.
+	posixName, err := writeManagedLauncherForOS(dir, "groovy-language-server", "java", []string{"-jar"}, "extension/bin/groovy-language-server-all.jar", "darwin")
+	if err != nil {
+		t.Fatalf("posix launcher: %v", err)
+	}
+	posixBytes, _ := os.ReadFile(filepath.Join(dir, posixName))
+	if !strings.Contains(string(posixBytes), `exec java -jar "$DIR/"'extension/bin/groovy-language-server-all.jar' "$@"`) {
+		t.Fatalf("unexpected POSIX launcher script: %q", string(posixBytes))
+	}
+
+	winName, err := writeManagedLauncherForOS(dir, "groovy-language-server.exe", "java", []string{"-jar"}, "extension/bin/groovy-language-server-all.jar", "windows")
+	if err != nil {
+		t.Fatalf("windows launcher: %v", err)
+	}
+	winBytes, _ := os.ReadFile(filepath.Join(dir, winName))
+	if !strings.Contains(string(winBytes), "setlocal DisableDelayedExpansion\r\n") || !strings.Contains(string(winBytes), `java -jar "%~dp0extension\bin\groovy-language-server-all.jar" %*`) {
+		t.Fatalf("unexpected Windows launcher script: %q", string(winBytes))
+	}
+
+	winGem, err := writeGemLauncherForOS(dir, "rdbg.exe", "bin/rdbg.bat", "windows")
+	if err != nil {
+		t.Fatalf("windows gem launcher: %v", err)
+	}
+	winGemBytes, _ := os.ReadFile(filepath.Join(dir, winGem))
+	if !strings.Contains(string(winGemBytes), "setlocal DisableDelayedExpansion\r\n") {
+		t.Fatalf("Windows gem launcher missing DisableDelayedExpansion: %q", string(winGemBytes))
+	}
+
+	winPy, err := writePythonModuleLauncherForOS(dir, filepath.Join(dir, "venv"), "debugpy.exe", "debugpy", "windows")
+	if err != nil {
+		t.Fatalf("windows py launcher: %v", err)
+	}
+	winPyBytes, _ := os.ReadFile(filepath.Join(dir, filepath.FromSlash(winPy)))
+	if !strings.Contains(string(winPyBytes), "setlocal DisableDelayedExpansion\r\n") {
+		t.Fatalf("Windows python module launcher missing DisableDelayedExpansion: %q", string(winPyBytes))
+	}
+
+	// End-to-end Install must reject a VSIX carrying a shell-injection JAR entry name.
+	evilVSIX := makeZip(t, map[string][]byte{
+		"extension/server/com.microsoft.java.debug.plugin-$(id).jar": []byte("PK\x03\x04bad"),
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(evilVSIX)
+	}))
+	defer srv.Close()
+	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()))
+	spec, _ := LookupSpec("java-debug")
+	if _, err := mgr.Install(context.Background(), spec, ReleaseAsset{Version: "1.0.0", URL: srv.URL + "/bad.vsix"}, nil); !errors.Is(err, ErrUnsafeArchiveEntry) {
+		t.Fatalf("Install with shell-injection JAR entry err = %v, want ErrUnsafeArchiveEntry", err)
+	}
+}
+
+func TestWindowsLocateUnpackedCmdAndBatBinaries(t *testing.T) {
+	cases := []struct {
+		name       string
+		binaryName string
+		files      []string
+		wantRel    string
+	}{
+		{
+			name:       "npm vtsls.cmd",
+			binaryName: "vtsls.exe",
+			files:      []string{"node_modules/.bin/vtsls", "node_modules/.bin/vtsls.cmd"},
+			wantRel:    "node_modules/.bin/vtsls.cmd",
+		},
+		{
+			name:       "kotlin-language-server.bat",
+			binaryName: "kotlin-language-server.exe",
+			files:      []string{"server/bin/kotlin-language-server", "server/bin/kotlin-language-server.bat"},
+			wantRel:    "server/bin/kotlin-language-server.bat",
+		},
+		{
+			name:       "npm basedpyright-langserver.cmd",
+			binaryName: "basedpyright-langserver.exe",
+			files:      []string{"node_modules/.bin/basedpyright-langserver.cmd"},
+			wantRel:    "node_modules/.bin/basedpyright-langserver.cmd",
+		},
+		{
+			name:       "gem rdbg.bat",
+			binaryName: "rdbg.exe",
+			files:      []string{"bin/rdbg", "bin/rdbg.bat"},
+			wantRel:    "bin/rdbg.bat",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, f := range tc.files {
+				full := filepath.Join(root, filepath.FromSlash(f))
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte("stub"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := locateUnpackedBinaryForOS(root, tc.binaryName, nil, nil, "windows")
+			if err != nil {
+				t.Fatalf("locateUnpackedBinaryForOS(%q) failed: %v", tc.binaryName, err)
+			}
+			if got != tc.wantRel {
+				t.Fatalf("locateUnpackedBinaryForOS(%q) = %q, want %q", tc.binaryName, got, tc.wantRel)
+			}
+		})
+	}
+}
+
+func TestDownloadHTTPSRedirectDowngradeAndExpandedAssetsOrigins(t *testing.T) {
+	// 1. Non-loopback http:// must be rejected.
+	mgr := NewManager(t.TempDir())
+	spec, _ := LookupSpec("ruff")
+	if _, err := mgr.Install(context.Background(), spec, ReleaseAsset{
+		Version: "1.0.0",
+		URL:     "http://example.com/ruff.tar.gz",
+	}, nil); !errors.Is(err, ErrInvalidDownloadURL) {
+		t.Fatalf("non-loopback http Install err = %v, want ErrInvalidDownloadURL", err)
+	}
+
+	// 2. HTTPS -> HTTP downgrade redirect must be blocked even to loopback!
+	httpDest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "downgraded")
+	}))
+	defer httpDest.Close()
+
+	httpsSrc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpDest.URL+"/payload.bin", http.StatusFound)
+	}))
+	defer httpsSrc.Close()
+
+	mgrTLS := NewManager(t.TempDir(), WithHTTPClient(httpsSrc.Client()))
+	if _, err := mgrTLS.Install(context.Background(), spec, ReleaseAsset{
+		Version: "1.0.0",
+		URL:     httpsSrc.URL + "/ruff.bin",
+	}, nil); !errors.Is(err, ErrInvalidDownloadURL) {
+		t.Fatalf("https->http redirect downgrade err = %v, want ErrInvalidDownloadURL", err)
+	}
+
+	// 3. Cross-host HTTPS redirect strips Authorization header.
+	var receivedAuth string
+	destTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedAuth = r.Header.Get("Authorization")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer destTLS.Close()
+	srcTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destTLS.URL+"/target", http.StatusFound)
+	}))
+	defer srcTLS.Close()
+
+	tr := srcTLS.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	authClient := &http.Client{Transport: tr}
+	resp, err := doHTTPGetWithRetry(context.Background(), authClient, srcTLS.URL+"/start", http.Header{
+		"Authorization": {"Bearer super-secret-token"},
+	})
+	if err != nil {
+		t.Fatalf("cross-host https redirect failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if receivedAuth != "" {
+		t.Fatalf("cross-host redirect leaked Authorization header: %q", receivedAuth)
+	}
+
+	// 4. parseExpandedReleaseAssets rejects untrusted external HTTP/HTTPS and protocol-relative hrefs.
+	htmlSnippet := `
+		<a href="/org/repo/releases/download/v1.0.0/tool-darwin-arm64.tar.gz">rel</a>
+		<a href="https://github.com/org/repo/releases/download/v1.0.0/tool-linux-x64.tar.gz">gh</a>
+		<a href="https://objects.githubusercontent.com/org/repo/releases/download/v1.0.0/tool-win-x64.zip">ghcdn</a>
+		<a href="http://evil.example/org/repo/releases/download/v1.0.0/evil-http.tar.gz">evil-http</a>
+		<a href="https://evil.example/org/repo/releases/download/v1.0.0/evil-https.tar.gz">evil-https</a>
+		<a href="//evil.example/org/repo/releases/download/v1.0.0/evil-proto-rel.tar.gz">evil-proto</a>
+	`
+	parsed := parseExpandedReleaseAssets(htmlSnippet, "https://github.com")
+	if len(parsed) != 3 {
+		t.Fatalf("parseExpandedReleaseAssets returned %d assets, want 3: %+v", len(parsed), parsed)
+	}
+	for _, a := range parsed {
+		if strings.Contains(a.URL, "evil.example") {
+			t.Fatalf("parseExpandedReleaseAssets accepted untrusted external URL: %s", a.URL)
+		}
+	}
+}
+
+func TestLocateMatchingJarRejectsUnmatchedPattern(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gson-2.11.0.jar"), []byte("PK\x03\x04dep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := locateMatchingJar(dir, "com.microsoft.java.debug.plugin"); !errors.Is(err, ErrBinaryNotFound) {
+		t.Fatalf("locateMatchingJar with unmatched pattern err = %v, want ErrBinaryNotFound", err)
+	}
+	if got, err := locateMatchingJar(dir, ""); err != nil || got != "gson-2.11.0.jar" {
+		t.Fatalf("locateMatchingJar with empty pattern = (%q, %v), want gson-2.11.0.jar", got, err)
+	}
+}
+
+func TestRelocateVenvShebangsDirectAndSpaceSafeWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shebang relocation applies on Unix")
+	}
+	venv := t.TempDir()
+	binDir := filepath.Join(venv, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPrefix := "/tmp/Application Support/NativeIDEA/tools/basedpyright/.staging-123/unpacked/venv"
+	newPrefix := "/tmp/Application Support/NativeIDEA/tools/basedpyright/1.40.2/venv"
+
+	direct := filepath.Join(binDir, "direct-script")
+	wrapped := filepath.Join(binDir, "wrapped-script")
+	if err := os.WriteFile(direct, []byte("#!"+oldPrefix+"/bin/python\nprint('ok')\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrapped, []byte("#!/bin/sh\n'''exec' '"+oldPrefix+"/bin/python' \"$0\" \"$@\"\n' '''\nimport sys\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	relocateVenvShebangs(venv, oldPrefix, newPrefix)
+
+	gotDirect, _ := os.ReadFile(direct)
+	if !strings.HasPrefix(string(gotDirect), "#!"+newPrefix+"/bin/python\n") {
+		t.Fatalf("direct shebang not relocated: %q", string(gotDirect))
+	}
+	gotWrapped, _ := os.ReadFile(wrapped)
+	if !strings.Contains(string(gotWrapped), "'''exec' '"+newPrefix+"/bin/python'") {
+		t.Fatalf("space-safe wrapper shebang not relocated: %q", string(gotWrapped))
+	}
+}
+
+func TestAssetScoringBoundariesAndProviderValidation(t *testing.T) {
+	// 1. Version numbers containing 386 must NOT trigger 386 arch rejection.
+	if s := scorePlatformAssetForSpec("tool-1.386.0-linux-amd64.tar.gz", ToolSpec{}, "linux", "amd64"); s < 100 {
+		t.Fatalf("tool-1.386.0-linux-amd64.tar.gz should match linux/amd64, got score=%d", s)
+	}
+	if s := scorePlatformAssetForSpec("tool-1.0.0-linux-386.tar.gz", ToolSpec{}, "linux", "amd64"); s >= 0 {
+		t.Fatalf("tool-1.0.0-linux-386.tar.gz must be rejected on linux/amd64, got score=%d", s)
+	}
+
+	// 2. linux+alpine and linux+android combinations must be rejected on desktop linux.
+	for _, bad := range []string{
+		"tool-linux-alpine-x64.tar.gz",
+		"tool-linux-android-arm64.tar.gz",
+	} {
+		if s := scorePlatformAssetForSpec(bad, ToolSpec{}, "linux", "amd64"); s >= 0 {
+			t.Errorf("%q must be rejected on linux/amd64, got score=%d", bad, s)
+		}
+		if s := scorePlatformAssetForSpec(bad, ToolSpec{}, "linux", "arm64"); s >= 0 {
+			t.Errorf("%q must be rejected on linux/arm64, got score=%d", bad, s)
+		}
+	}
+
+	// 3. Eclipse JDT.LS supports 2.x milestone hrefs and ignores stray non-href numbers.
+	// 4. HashiCorp verifies SHA256SUMS and supports windows/arm64 -> windows/amd64 fallback.
+	// 5. Zig hard-rejects missing shasum.
+	tfZip := makeZip(t, map[string][]byte{platformBinaryName("terraform-ls"): []byte("tf")})
+	tfSHA := sha256Hex(tfZip)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/jdtls/milestones/":
+			_, _ = io.WriteString(w, `<!-- 9.9.9 not a link --><a href="1.64.0/">1.64.0</a><a href="2.1.0/">2.1.0</a>`)
+		case "/jdtls/milestones/2.1.0/latest.txt":
+			_, _ = io.WriteString(w, "jdt-language-server-2.1.0-202701010000.tar.gz\n")
+		case "/hc/terraform-ls/index.json":
+			_, _ = fmt.Fprintf(w, `{
+				"versions": {
+					"0.39.1": {
+						"version": "0.39.1",
+						"shasums": "terraform-ls_0.39.1_SHA256SUMS",
+						"builds": [
+							{"os":"windows","arch":"amd64","filename":"terraform-ls_0.39.1_windows_amd64.zip","url":"http://%s/files/tf.zip"}
+						]
+					}
+				}
+			}`, r.Host)
+		case "/hc/terraform-ls/0.39.1/terraform-ls_0.39.1_SHA256SUMS":
+			_, _ = fmt.Fprintf(w, "%s  terraform-ls_0.39.1_windows_amd64.zip\n", tfSHA)
+		case "/zig/index.json":
+			key := zigPlatformKey("darwin", "arm64")
+			_, _ = fmt.Fprintf(w, `{"0.17.1": {"%s": {"tarball":"http://%s/files/zig.tar.xz","shasum":""}}}`, key, r.Host)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	jdtSpec, _ := LookupSpec("jdtls")
+	ec := &EclipseJDTLSProvider{Client: srv.Client(), BaseURL: srv.URL + "/jdtls"}
+	if info, err := ec.LatestRelease(context.Background(), jdtSpec); err != nil || info.Version != "2.1.0" {
+		t.Fatalf("Eclipse 2.x milestone resolution = (%+v, %v), want 2.1.0", info, err)
+	}
+
+	tfSpec, _ := LookupSpec("terraform-ls")
+	hc := &HashiCorpReleaseProvider{Client: srv.Client(), BaseURL: srv.URL + "/hc", GOOS: "windows", GOARCH: "arm64"}
+	if info, err := hc.LatestRelease(context.Background(), tfSpec); err != nil || info.Asset == nil || info.Asset.SHA256 != tfSHA {
+		t.Fatalf("HashiCorp windows/arm64 fallback + SHA256SUMS = (%+v, %v), want sha=%s", info, err, tfSHA)
+	}
+
+	zigSpec, _ := LookupSpec("zig")
+	zp := &ZigReleaseProvider{Client: srv.Client(), BaseURL: srv.URL + "/zig", GOOS: "darwin", GOARCH: "arm64"}
+	if _, err := zp.LatestRelease(context.Background(), zigSpec); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("Zig empty shasum err = %v, want ErrChecksumMismatch", err)
 	}
 }

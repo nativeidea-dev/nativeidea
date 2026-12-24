@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 )
 
@@ -152,4 +155,55 @@ func TestLanguageServersHidesInstallForNonInstallableSDKTools(t *testing.T) {
 
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)
+}
+
+func TestJDTLSInitOptionsReceivesManagedJavaDebugOSGiBundle(t *testing.T) {
+	root := t.TempDir()
+	toolsRoot := t.TempDir()
+
+	var vsixBuf bytes.Buffer
+	zw := zip.NewWriter(&vsixBuf)
+	wJar, err := zw.Create("extension/server/com.microsoft.java.debug.plugin-0.53.2.jar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = wJar.Write([]byte("PK\x03\x04osgi-bundle"))
+	_ = zw.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(vsixBuf.Bytes())
+	}))
+	defer srv.Close()
+
+	mgr := toolchain.NewManager(toolsRoot, toolchain.WithHTTPClient(srv.Client()))
+	javaDebugSpec, ok := toolchain.LookupSpec("java-debug")
+	if !ok {
+		t.Fatal("java-debug spec missing")
+	}
+	if _, err := mgr.Install(context.Background(), javaDebugSpec, toolchain.ReleaseAsset{
+		Version: "0.60.1",
+		URL:     srv.URL + "/java-debug.vsix",
+		Format:  toolchain.ArchiveVSIX,
+	}, nil); err != nil {
+		t.Fatalf("install java-debug VSIX: %v", err)
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.toolchain = mgr
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 680))
+
+	custom := readOnUI(app, func() lspSessionCustomization {
+		return w.lspSessionCustomizationFor(w.project.Get(), lsp.ServerSpec{ID: "jdtls"})
+	})
+	bundles, ok := custom.InitOptions["bundles"].([]string)
+	if !ok || len(bundles) != 1 || !strings.HasSuffix(bundles[0], "com.microsoft.java.debug.plugin-0.53.2.jar") {
+		t.Fatalf("jdtls InitOptions[bundles] = %#v, want [com.microsoft.java.debug.plugin-0.53.2.jar]", custom.InitOptions["bundles"])
+	}
 }

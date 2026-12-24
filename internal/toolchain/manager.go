@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -127,8 +128,11 @@ func (m *Manager) StateVersion() uint64 {
 // NewManager creates a Manager storing managed tools under filepath.Join(appDataDir, "tools").
 func NewManager(appDataDir string, opts ...Option) *Manager {
 	m := &Manager{
-		toolsDir:      filepath.Join(appDataDir, "tools"),
-		httpClient:    &http.Client{Timeout: 5 * time.Minute},
+		toolsDir: filepath.Join(appDataDir, "tools"),
+		httpClient: &http.Client{
+			Timeout:       5 * time.Minute,
+			CheckRedirect: SafeRedirectPolicy,
+		},
 		now:           time.Now,
 		checkInterval: defaultUpdateCheckInterval,
 		lookPath:      exec.LookPath,
@@ -387,6 +391,34 @@ func isExecutableFile(path string) bool {
 	return info.Mode()&0o111 != 0
 }
 
+// ManagedBundleJAR locates the unpacked OSGi/plugin JAR (e.g. java-debug)
+// inside the active IDE-managed tool directory, if installed.
+func (m *Manager) ManagedBundleJAR(spec ToolSpec) (string, bool) {
+	if m == nil || spec.ID == "" {
+		return "", false
+	}
+	m.mu.Lock()
+	state, err := m.readStateLocked(spec.ID)
+	m.mu.Unlock()
+	if err != nil || state.ActiveVersion == "" {
+		return "", false
+	}
+	dir, err := m.ToolDir(spec.ID)
+	if err != nil {
+		return "", false
+	}
+	verDir := filepath.Join(dir, state.ActiveVersion)
+	relJar, err := locateMatchingJar(verDir, spec.JarEntryPattern)
+	if err != nil {
+		return "", false
+	}
+	full, err := safeJoin(verDir, relJar)
+	if err != nil {
+		return "", false
+	}
+	return full, true
+}
+
 // Install downloads, verifies SHA-256, unpacks to tools/<id>/<version>/, atomically
 // updates state.json (shifting ActiveVersion to PreviousVersion), and prunes older versions.
 // Any failure cleans up staging artifacts without touching ActiveVersion.
@@ -399,9 +431,9 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, asset.Version)
 	}
 	downloadURL := m.rewriteURL(asset.URL)
-	parsedURL, err := url.Parse(downloadURL)
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidDownloadURL, asset.URL)
+	parsedURL, err := validateDownloadURL(downloadURL)
+	if err != nil {
+		return ToolState{}, err
 	}
 	if err := os.MkdirAll(toolDir, 0o755); err != nil {
 		return ToolState{}, err
@@ -431,7 +463,7 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	report("downloading", 0, -1)
 	candidates := []string{downloadURL}
 	if canonical := strings.TrimSpace(asset.URL); canonical != "" && canonical != downloadURL {
-		if cu, err := url.Parse(canonical); err == nil && (cu.Scheme == "http" || cu.Scheme == "https") {
+		if _, err := validateDownloadURL(canonical); err == nil {
 			candidates = append(candidates, canonical)
 		}
 	}
@@ -543,9 +575,13 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	default:
 		destName := binaryName
 		if strings.HasSuffix(lowerAssetPath, ".jar") || strings.HasSuffix(lowerAssetPath, ".phar") {
-			if validateSegment(rawAssetBase) == nil {
-				destName = rawAssetBase
+			if err := validateSegment(rawAssetBase); err != nil {
+				return ToolState{}, fmt.Errorf("%w: %q", ErrUnsafeArchiveEntry, rawAssetBase)
 			}
+			if err := validateLauncherRelPath(rawAssetBase); err != nil {
+				return ToolState{}, err
+			}
+			destName = rawAssetBase
 		}
 		dest := filepath.Join(unpackDir, destName)
 		if err := os.Rename(archivePath, dest); err != nil {
@@ -1111,6 +1147,9 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 		if err != nil {
 			return "", err
 		}
+		if spec.OSGiBundle {
+			return writeBundleShim(unpackDir, binaryName, jarRel)
+		}
 		return writeManagedLauncher(unpackDir, binaryName, "java", []string{"-jar"}, jarRel)
 	}
 
@@ -1132,6 +1171,9 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 	// 5. Embedded JAR inside unpacked .vsix / archive (e.g., java-debug plugin JAR, groovy-language-server-all.jar).
 	if spec.JarEntryPattern != "" {
 		if jarRel, jarErr := locateMatchingJar(unpackDir, spec.JarEntryPattern); jarErr == nil {
+			if spec.OSGiBundle {
+				return writeBundleShim(unpackDir, binaryName, jarRel)
+			}
 			return writeManagedLauncher(unpackDir, binaryName, "java", []string{"-jar"}, jarRel)
 		}
 	}
@@ -1152,29 +1194,135 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 	return "", err
 }
 
+var pythonModuleNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+func validatePythonModuleName(moduleName string) error {
+	if moduleName == "" || !pythonModuleNameRe.MatchString(moduleName) ||
+		strings.HasPrefix(moduleName, "-") || strings.HasPrefix(moduleName, ".") ||
+		strings.Contains(moduleName, "..") {
+		return fmt.Errorf("%w: unsafe python module name %q", ErrUnsafeArchiveEntry, moduleName)
+	}
+	return nil
+}
+
+// validateLauncherRelPath ensures a relative path interpolated into a generated
+// POSIX sh or Windows cmd launcher contains no path traversal or shell/batch
+// metacharacters (\x00, \r, \n, ", ', `, $, %, !, &, |, ;, <, >, ^, (, ), etc.).
+func validateLauncherRelPath(rel string) error {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") {
+		return fmt.Errorf("%w: unsafe launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	if strings.ContainsAny(rel, "\x00\r\n\"'`$%!&|;<>^(){}[]*?~#") {
+		return fmt.Errorf("%w: unsafe metacharacter in launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(rel))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return fmt.Errorf("%w: unsafe relative launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	if len(cleaned) >= 2 && cleaned[1] == ':' {
+		return fmt.Errorf("%w: drive-prefixed launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	for _, r := range cleaned {
+		ok := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '-' || r == '/' || r == '+' || r == '@' || r == ' '
+		if !ok {
+			return fmt.Errorf("%w: disallowed character %q in launcher path %q", ErrUnsafeArchiveEntry, r, rel)
+		}
+	}
+	return nil
+}
+
+func validateLauncherToken(tok string) error {
+	if tok == "" || strings.ContainsAny(tok, " \t\x00\r\n\"'`$%!&|;<>^(){}[]*?~#\\") {
+		return fmt.Errorf("%w: unsafe launcher token %q", ErrUnsafeArchiveEntry, tok)
+	}
+	return nil
+}
+
+func posixSingleQuoteEscape(s string) string {
+	return strings.ReplaceAll(s, "'", "'\\''")
+}
+
 func writeManagedLauncher(unpackDir, binaryName, runtimeCmd string, runtimeArgs []string, targetRel string) (string, error) {
+	return writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd, runtimeArgs, targetRel, runtime.GOOS)
+}
+
+func writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd string, runtimeArgs []string, targetRel, goos string) (string, error) {
 	relSlash := filepath.ToSlash(filepath.Clean(targetRel))
-	if runtime.GOOS == "windows" {
-		stem := strings.TrimSuffix(binaryName, ".exe")
+	if err := validateLauncherRelPath(relSlash); err != nil {
+		return "", err
+	}
+	if err := validateLauncherToken(runtimeCmd); err != nil {
+		return "", err
+	}
+	for _, arg := range runtimeArgs {
+		if err := validateLauncherToken(arg); err != nil {
+			return "", err
+		}
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	var argsPart string
+	if len(runtimeArgs) > 0 {
+		argsPart = strings.Join(runtimeArgs, " ") + " "
+	}
+	if goos == "windows" {
 		launcherName := stem + ".cmd"
 		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
-		var argsPart string
-		if len(runtimeArgs) > 0 {
-			argsPart = strings.Join(runtimeArgs, " ") + " "
-		}
-		script := fmt.Sprintf("@echo off\r\n%s %s\"%%~dp0%s\" %%*\r\n", runtimeCmd, argsPart, winTarget)
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n%s %s\"%%~dp0%s\" %%*\r\n", runtimeCmd, argsPart, winTarget)
 		dest := filepath.Join(unpackDir, launcherName)
 		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
 			return "", err
 		}
 		return launcherName, nil
 	}
-	launcherName := strings.TrimSuffix(binaryName, ".exe")
-	var argsPart string
-	if len(runtimeArgs) > 0 {
-		argsPart = strings.Join(runtimeArgs, " ") + " "
+	launcherName := stem
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec %s %s\"$DIR/\"'%s' \"$@\"\n", runtimeCmd, argsPart, posixSingleQuoteEscape(relSlash))
+	dest := filepath.Join(unpackDir, launcherName)
+	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+		return "", err
 	}
-	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec %s %s\"$DIR/%s\" \"$@\"\n", runtimeCmd, argsPart, relSlash)
+	return launcherName, nil
+}
+
+// writeBundleShim writes a safe executable descriptor shim for OSGi bundle JARs
+// (such as com.microsoft.java.debug.plugin-*.jar) that have no Main-Class and
+// are loaded by JDT.LS via initializationOptions.bundles rather than `java -jar`.
+func writeBundleShim(unpackDir, binaryName, jarRel string) (string, error) {
+	return writeBundleShimForOS(unpackDir, binaryName, jarRel, runtime.GOOS)
+}
+
+func writeBundleShimForOS(unpackDir, binaryName, jarRel, goos string) (string, error) {
+	relSlash := filepath.ToSlash(filepath.Clean(jarRel))
+	if err := validateLauncherRelPath(relSlash); err != nil {
+		return "", err
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	if goos == "windows" {
+		launcherName := stem + ".cmd"
+		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\necho %%~dp0%s\r\n", winTarget)
+		dest := filepath.Join(unpackDir, launcherName)
+		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+			return "", err
+		}
+		return launcherName, nil
+	}
+	launcherName := stem
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nprintf '%%s\\n' \"$DIR/\"'%s'\n", posixSingleQuoteEscape(relSlash))
 	dest := filepath.Join(unpackDir, launcherName)
 	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
 		return "", err
@@ -1219,10 +1367,7 @@ func locateMatchingJar(root, pattern string) (string, error) {
 	if exact != "" {
 		return exact, nil
 	}
-	if fallback != "" && patLower == "" {
-		return fallback, nil
-	}
-	if fallback != "" {
+	if patLower == "" && fallback != "" {
 		return fallback, nil
 	}
 	return "", fmt.Errorf("%w: no matching .jar found (pattern %q)", ErrBinaryNotFound, pattern)
@@ -1284,13 +1429,16 @@ func locateUnpackedBinaryForOS(root, binaryName string, aliases, prefixes []stri
 			out = append(out, n)
 			if goos == "windows" {
 				lower := strings.ToLower(n)
-				if strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".exe") {
+				if strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") {
 					continue
 				}
-				base := strings.TrimSuffix(n, ".exe")
+				base := n
+				if strings.HasSuffix(lower, ".exe") {
+					base = n[:len(n)-4]
+				}
 				for _, ext := range []string{".exe", ".cmd", ".bat"} {
 					cand := base + ext
-					if cand != n {
+					if !strings.EqualFold(cand, n) {
 						out = append(out, cand)
 					}
 				}
@@ -1865,8 +2013,94 @@ func extractReleaseTagFromURL(rawURL string) string {
 	return strings.TrimSpace(tag)
 }
 
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func validateDownloadURL(rawURL string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed == nil || parsed.Host == "" {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidDownloadURL, rawURL)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "https":
+		return parsed, nil
+	case "http":
+		if isLoopbackHost(parsed.Hostname()) {
+			return parsed, nil
+		}
+		return nil, fmt.Errorf("%w: non-loopback http URL rejected (%q)", ErrInvalidDownloadURL, rawURL)
+	default:
+		return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidDownloadURL, parsed.Scheme)
+	}
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// SafeRedirectPolicy enforces HTTPS on non-loopback hosts, blocks HTTPS-to-HTTP
+// downgrades and unsupported schemes, and strips Authorization headers across hosts.
+func SafeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req == nil || req.URL == nil {
+		return ErrInvalidDownloadURL
+	}
+	if _, err := validateDownloadURL(req.URL.String()); err != nil {
+		return err
+	}
+	if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil {
+		prevScheme := strings.ToLower(via[len(via)-1].URL.Scheme)
+		nextScheme := strings.ToLower(req.URL.Scheme)
+		if prevScheme == "https" && nextScheme != "https" {
+			return fmt.Errorf("%w: refused https-to-%s redirect to %q", ErrInvalidDownloadURL, nextScheme, req.URL.String())
+		}
+		if via[0] != nil && via[0].URL != nil && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+	}
+	return nil
+}
+
+func isAllowedExpandedAssetURL(u, baseURL *url.URL) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	if _, err := validateDownloadURL(u.String()); err != nil {
+		return false
+	}
+	if baseURL != nil && strings.EqualFold(u.Scheme, baseURL.Scheme) && strings.EqualFold(u.Host, baseURL.Host) {
+		return true
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")
+}
+
 func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsset {
 	base := strings.TrimRight(strings.TrimSpace(webBase), "/")
+	baseURL, _ := url.Parse(base)
 	matches := githubExpandedAssetHrefRe.FindAllStringSubmatch(htmlBody, -1)
 	seen := make(map[string]struct{}, len(matches))
 	assets := make([]releaseCandidateAsset, 0, len(matches))
@@ -1875,21 +2109,24 @@ func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsse
 			continue
 		}
 		href := strings.TrimSpace(html.UnescapeString(m[1]))
-		if href == "" {
+		if href == "" || strings.HasPrefix(href, "//") {
 			continue
 		}
 		fullURL := href
 		if strings.HasPrefix(href, "/") {
+			if base == "" {
+				continue
+			}
 			fullURL = base + href
+		}
+		u, err := url.Parse(fullURL)
+		if err != nil || !isAllowedExpandedAssetURL(u, baseURL) {
+			continue
 		}
 		if _, dup := seen[fullURL]; dup {
 			continue
 		}
 		seen[fullURL] = struct{}{}
-		u, err := url.Parse(fullURL)
-		if err != nil {
-			continue
-		}
 		name := filepath.Base(u.Path)
 		if unescaped, err := url.PathUnescape(name); err == nil {
 			name = unescaped
@@ -1903,8 +2140,24 @@ func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsse
 }
 
 func doHTTPGetWithRetry(ctx context.Context, client *http.Client, targetURL string, headers http.Header) (*http.Response, error) {
+	if _, err := validateDownloadURL(targetURL); err != nil {
+		return nil, err
+	}
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{CheckRedirect: SafeRedirectPolicy}
+	} else {
+		copied := *client
+		origCheck := client.CheckRedirect
+		copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if err := SafeRedirectPolicy(req, via); err != nil {
+				return err
+			}
+			if origCheck != nil {
+				return origCheck(req, via)
+			}
+			return nil
+		}
+		client = &copied
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -2045,6 +2298,14 @@ func scorePlatformAssetForSpec(name string, spec ToolSpec, goos, goarch string) 
 		}
 	}
 
+	// Reject alpine and mobile Android archives explicitly (even when combined with "linux", e.g. linux-alpine / linux-android).
+	if strings.Contains(lower, "alpine") {
+		return -1
+	}
+	if goos != "android" && strings.Contains(lower, "android") {
+		return -1
+	}
+
 	osGroups := map[string][]string{
 		"darwin":  {"darwin", "apple", "macos", "osx", "-mac-", "_mac_", "-mac.", "_mac."},
 		"linux":   {"linux"},
@@ -2068,6 +2329,14 @@ func scorePlatformAssetForSpec(name string, spec ToolSpec, goos, goarch string) 
 	hasAny := func(tokens []string) bool {
 		for _, tok := range tokens {
 			if strings.Contains(lower, tok) {
+				return true
+			}
+		}
+		return false
+	}
+	hasArchGroup := func(group string) bool {
+		for _, tok := range archGroups[group] {
+			if matchesArchToken(lower, tok) {
 				return true
 			}
 		}
@@ -2103,26 +2372,18 @@ func scorePlatformAssetForSpec(name string, spec ToolSpec, goos, goarch string) 
 		return -1
 	}
 
-	matchesTargetArch := hasAny(archGroups[goarch])
+	matchesTargetArch := hasArchGroup(goarch)
 	if !matchesTargetArch && goarch != "arm64" && goarch != "amd64" {
-		matchesTargetArch = strings.Contains(lower, goarch)
+		matchesTargetArch = matchesArchToken(lower, goarch)
 	}
-	matchesAMD64 := hasAny(archGroups["amd64"])
+	matchesAMD64 := hasArchGroup("amd64")
 	matchesNonAMD64OtherArch := false
 	matchesOtherArch := false
-	for k, toks := range archGroups {
+	for k := range archGroups {
 		if k == goarch {
 			continue
 		}
-		matched := false
-		// Avoid false positive: "x86_64" / "x86-64" / "x86_32" contains "x86"
-		if k == "386" && (strings.Contains(lower, "x86_64") || strings.Contains(lower, "x86-64")) {
-			other386 := []string{"i686", "i386", "ia32", "386", "32bit", "x86_32", "mingw32"}
-			matched = hasAny(other386)
-		} else {
-			matched = hasAny(toks)
-		}
-		if matched {
+		if hasArchGroup(k) {
 			matchesOtherArch = true
 			if k != "amd64" {
 				matchesNonAMD64OtherArch = true
@@ -2203,6 +2464,53 @@ func scorePlatformAssetForSpec(name string, spec ToolSpec, goos, goarch string) 
 		score += 2
 	}
 	return score
+}
+
+func matchesArchToken(lower, tok string) bool {
+	if tok != "386" && tok != "x86" {
+		return strings.Contains(lower, tok)
+	}
+	isDelim := func(b byte) bool {
+		return b == '-' || b == '_' || b == '.'
+	}
+	for start := 0; start < len(lower); {
+		idx := strings.Index(lower[start:], tok)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(tok)
+		start = pos + 1
+
+		// Left boundary check: for numeric "386", require '-' or '_' (not '.' as in version 1.386.0).
+		if pos > 0 {
+			prev := lower[pos-1]
+			if tok == "386" {
+				if prev != '-' && prev != '_' {
+					continue
+				}
+			} else if !isDelim(prev) {
+				continue
+			}
+		}
+		// Right boundary check.
+		if end < len(lower) {
+			next := lower[end]
+			if !isDelim(next) {
+				continue
+			}
+			// Do not match "x86" inside "x86_64" or "x86-64".
+			if tok == "x86" && (strings.HasPrefix(lower[end:], "_64") || strings.HasPrefix(lower[end:], "-64")) {
+				continue
+			}
+			// For "386", avoid matching version segments like "-386.1" (dot followed by digit).
+			if tok == "386" && next == '.' && end+1 < len(lower) && lower[end+1] >= '0' && lower[end+1] <= '9' {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func hasTokenPrefix(name, prefix string) bool {

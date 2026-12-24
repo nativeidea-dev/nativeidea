@@ -89,6 +89,7 @@ type ToolSpec struct {
 	BinaryAliases      []string            `json:"binaryAliases,omitempty"`
 	BinaryPrefixes     []string            `json:"binaryPrefixes,omitempty"`
 	JarEntryPattern    string              `json:"jarEntryPattern,omitempty"`
+	OSGiBundle         bool                `json:"osgiBundle,omitempty"`
 	NodeEntryPoint     string              `json:"nodeEntryPoint,omitempty"`
 	PythonEntryPoint   string              `json:"pythonEntryPoint,omitempty"`
 	PackageInstall     *PackageInstallSpec `json:"packageInstall,omitempty"`

@@ -321,22 +321,38 @@ func (m *Manager) runCargoPackageInstall(ctx context.Context, cargoBin, pkg, git
 }
 
 func writePythonModuleLauncher(unpackDir, venvDir, binaryName, moduleName string) (string, error) {
-	if runtime.GOOS == "windows" {
-		stem := strings.TrimSuffix(binaryName, ".exe")
+	return writePythonModuleLauncherForOS(unpackDir, venvDir, binaryName, moduleName, runtime.GOOS)
+}
+
+func writePythonModuleLauncherForOS(unpackDir, venvDir, binaryName, moduleName, goos string) (string, error) {
+	if err := validatePythonModuleName(moduleName); err != nil {
+		return "", err
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	if goos == "windows" {
 		rel := filepath.ToSlash(filepath.Join("venv", "Scripts", stem+".cmd"))
 		dest := filepath.Join(unpackDir, filepath.FromSlash(rel))
-		script := fmt.Sprintf("@echo off\r\n\"%%~dp0python.exe\" -m %s %%*\r\n", moduleName)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return "", err
+		}
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%%~dp0python.exe\" -m %s %%*\r\n", moduleName)
 		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
 			return "", err
 		}
 		return rel, nil
 	}
-	rel := filepath.ToSlash(filepath.Join("venv", "bin", strings.TrimSuffix(binaryName, ".exe")))
+	rel := filepath.ToSlash(filepath.Join("venv", "bin", stem))
 	dest := filepath.Join(unpackDir, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return "", err
 	}
-	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$DIR/python\" -m %s \"$@\"\n", moduleName)
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$DIR/python\" -m '%s' \"$@\"\n", posixSingleQuoteEscape(moduleName))
 	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
 		return "", err
 	}
@@ -344,19 +360,32 @@ func writePythonModuleLauncher(unpackDir, venvDir, binaryName, moduleName string
 }
 
 func writeGemLauncher(unpackDir, binaryName, targetRel string) (string, error) {
+	return writeGemLauncherForOS(unpackDir, binaryName, targetRel, runtime.GOOS)
+}
+
+func writeGemLauncherForOS(unpackDir, binaryName, targetRel, goos string) (string, error) {
 	relSlash := filepath.ToSlash(filepath.Clean(targetRel))
-	if runtime.GOOS == "windows" {
-		stem := strings.TrimSuffix(binaryName, ".exe")
+	if err := validateLauncherRelPath(relSlash); err != nil {
+		return "", err
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	if goos == "windows" {
 		launcher := stem + ".cmd"
 		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
-		script := fmt.Sprintf("@echo off\r\nsetlocal\r\nset \"GEM_HOME=%%~dp0gems\"\r\nset \"GEM_PATH=%%~dp0gems\"\r\n\"%%~dp0%s\" %%*\r\n", winTarget)
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"GEM_HOME=%%~dp0gems\"\r\nset \"GEM_PATH=%%~dp0gems\"\r\n\"%%~dp0%s\" %%*\r\n", winTarget)
 		if err := os.WriteFile(filepath.Join(unpackDir, launcher), []byte(script), 0o755); err != nil {
 			return "", err
 		}
 		return launcher, nil
 	}
-	launcher := strings.TrimSuffix(binaryName, ".exe")
-	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexport GEM_HOME=\"$DIR/gems\"\nexport GEM_PATH=\"$DIR/gems\"\nexec \"$DIR/%s\" \"$@\"\n", relSlash)
+	launcher := stem
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexport GEM_HOME=\"$DIR/gems\"\nexport GEM_PATH=\"$DIR/gems\"\nexec \"$DIR/\"'%s' \"$@\"\n", posixSingleQuoteEscape(relSlash))
 	if err := os.WriteFile(filepath.Join(unpackDir, launcher), []byte(script), 0o755); err != nil {
 		return "", err
 	}
@@ -453,8 +482,12 @@ func relocateVenvShebangs(venvDir, oldPrefix, newPrefix string) {
 	if err != nil {
 		return
 	}
-	oldBytes := []byte("#!" + oldPrefix)
-	newBytes := []byte("#!" + newPrefix)
+	oldShebang := []byte("#!" + oldPrefix)
+	newShebang := []byte("#!" + newPrefix)
+	oldBytes := []byte(oldPrefix)
+	newBytes := []byte(newPrefix)
+	shHeaderLF := []byte("#!/bin/sh\n")
+	shHeaderCRLF := []byte("#!/bin/sh\r\n")
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -465,10 +498,26 @@ func relocateVenvShebangs(venvDir, oldPrefix, newPrefix string) {
 			continue
 		}
 		data, err := os.ReadFile(p)
-		if err != nil || !bytes.HasPrefix(data, oldBytes) {
+		if err != nil {
 			continue
 		}
-		updated := append(append([]byte(nil), newBytes...), data[len(oldBytes):]...)
-		_ = os.WriteFile(p, updated, info.Mode().Perm())
+		if bytes.HasPrefix(data, oldShebang) {
+			updated := append(append([]byte(nil), newShebang...), data[len(oldShebang):]...)
+			_ = os.WriteFile(p, updated, info.Mode().Perm())
+			continue
+		}
+		// Handle space-safe pip/uv wrapper scripts (e.g. macOS "Application Support"):
+		// #!/bin/sh
+		// '''exec' '/path/with spaces/venv/bin/python' "$0" "$@"
+		// ' '''
+		if bytes.HasPrefix(data, shHeaderLF) || bytes.HasPrefix(data, shHeaderCRLF) {
+			headerEnd := min(len(data), 512)
+			head := data[:headerEnd]
+			if bytes.Contains(head, []byte("exec")) && bytes.Contains(head, oldBytes) {
+				replacedHead := bytes.ReplaceAll(head, oldBytes, newBytes)
+				updated := append(replacedHead, data[headerEnd:]...)
+				_ = os.WriteFile(p, updated, info.Mode().Perm())
+			}
+		}
 	}
 }
