@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -61,7 +62,10 @@ type goDebugSession struct {
 	isJavaScript      bool
 	adapterID         string
 	ctx               context.Context
-	pid               atomic.Int64
+	cmdPID            atomic.Int64 // Controlled debuggee PID from DAP ProcessEvent ONLY; cleared on exit.
+	jvmPID            atomic.Int64 // Read-only JVM PID parsed from stdout banner (for jstack/jcmd ONLY; NEVER killed).
+	finished          atomic.Bool
+	gracefulExiting   atomic.Bool
 	managedInServices bool
 	client            *core.Signal[*godebug.Client]
 	verification      *core.Signal[godebug.BreakpointVerification]
@@ -84,10 +88,30 @@ type goDebugSession struct {
 }
 
 func (s *goDebugSession) processID() int {
-	if s == nil {
+	if s == nil || s.finished.Load() {
 		return 0
 	}
-	return int(s.pid.Load())
+	return int(s.cmdPID.Load())
+}
+
+func (s *goDebugSession) jvmProcessID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	if pid := int(s.jvmPID.Load()); pid > 0 {
+		return pid
+	}
+	return int(s.cmdPID.Load())
+}
+
+func (s *goDebugSession) markFinished() {
+	if s == nil {
+		return
+	}
+	s.finished.Store(true)
+	s.cmdPID.Store(0)
+	s.jvmPID.Store(0)
+	s.gracefulExiting.Store(false)
 }
 
 func (s *goDebugSession) stopOrForceKill() {
@@ -112,8 +136,11 @@ func (s *goDebugSession) stopOrForceKill() {
 	}
 }
 
-func (s *goDebugSession) gracefulExit(baseURL string) {
+func (s *goDebugSession) gracefulExit(ownerCtx context.Context, baseURL string, onNotice func(string)) {
 	if s == nil || !s.active.Get() {
+		return
+	}
+	if !s.gracefulExiting.CompareAndSwap(false, true) {
 		return
 	}
 	if s.stopping != nil {
@@ -121,14 +148,26 @@ func (s *goDebugSession) gracefulExit(baseURL string) {
 	}
 	if baseURL != "" && workspace.IsLoopbackURL(baseURL) {
 		cancel := s.cancel
+		parent := ownerCtx
+		if parent == nil {
+			parent = context.Background()
+		}
 		go func() {
-			err := workspace.RequestActuatorShutdown(context.Background(), baseURL)
-			if err != nil && cancel != nil {
-				cancel()
+			defer s.gracefulExiting.Store(false)
+			reqCtx, reqCancel := context.WithTimeout(parent, 2*time.Second)
+			defer reqCancel()
+			if err := workspace.RequestActuatorShutdown(reqCtx, baseURL); err != nil {
+				if onNotice != nil {
+					onNotice(fmt.Sprintf("Graceful shutdown fallback (%v); sending termination signal…\n", err))
+				}
+				if cancel != nil {
+					cancel()
+				}
 			}
 		}()
 		return
 	}
+	s.gracefulExiting.Store(false)
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -685,8 +724,12 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
-				if managedInServices && tree.services != nil {
-					tree.services.bumpRevision()
+				if tree.services != nil {
+					if config.TypeID == "spring-boot" {
+						tree.services.syncSpringBootActive(sessionID)
+					} else if managedInServices {
+						tree.services.bumpRevision()
+					}
 				}
 				w.handleDebugSessionTerminated(tree)
 			}
@@ -694,6 +737,7 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	}
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		root, err := filepath.EvalSymlinks(tree.root.Path)
 		if err != nil {
@@ -928,8 +972,8 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 				}
 				switch event := event.(type) {
 				case *dap.ProcessEvent:
-					if event.Body.SystemProcessId > 0 {
-						session.pid.Store(int64(event.Body.SystemProcessId))
+					if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+						session.cmdPID.Store(int64(event.Body.SystemProcessId))
 					}
 				case *dap.StoppedEvent:
 					restore, cancel := context.WithTimeout(ctx, 4*time.Second)

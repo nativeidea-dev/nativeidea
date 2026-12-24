@@ -150,8 +150,11 @@ type executionConsole struct {
 	outputFilter     func() []runOutput
 	outputFilterKey  func() string
 	onOutput         func(chunks []runOutput)
-	stepSourceLinkFn func(int)
-	sourceLinkCount  func() int
+}
+
+type consoleLinkNav struct {
+	step     func(int)
+	hasLinks func() bool
 }
 
 func newExecutionConsole(cx *core.Scope) executionConsole {
@@ -162,16 +165,6 @@ func newExecutionConsole(cx *core.Scope) executionConsole {
 		findOpen:        core.NewSignal(cx, false),
 		activeLinkIndex: core.NewSignal(cx, -1),
 	}
-}
-
-func (s *executionConsole) stepSourceLink(delta int) {
-	if s != nil && s.stepSourceLinkFn != nil {
-		s.stepSourceLinkFn(delta)
-	}
-}
-
-func (s *executionConsole) hasSourceLinks() bool {
-	return s != nil && s.sourceLinkCount != nil && s.sourceLinkCount() > 0
 }
 
 func (s *executionConsole) applyPreferences(preferences consolePreferences) {
@@ -793,6 +786,11 @@ func consoleListLayoutStyle(viewportWidth *core.Signal[core.Points], contentWidt
 }
 
 func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, label func() string, session *executionConsole, findField *core.Ref) core.Node {
+	node, _ := w.executionConsoleWithNav(cx, pane, outputID, label, session, findField)
+	return node
+}
+
+func (w *workbench) executionConsoleWithNav(cx *core.Scope, pane, outputID string, label func() string, session *executionConsole, findField *core.Ref) (core.Node, consoleLinkNav) {
 	findOpen := session.findOpen
 	tr := locales.For(cx)
 	query := core.NewSignal(cx, workspace.TextQuery{})
@@ -840,50 +838,52 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	rows := core.NewMemoFunc(cx, func() []consoleDisplayRow {
 		return consoleDisplayRows(lines.Get(), session.preferences.Get().FoldPatterns, expanded.Get())
 	}, nil)
-	session.sourceLinkCount = func() int { return len(linkLines.Get()) }
-	session.stepSourceLinkFn = func(delta int) {
-		targets := linkLines.GetUntracked()
-		if len(targets) == 0 {
-			activeLink.Set(-1)
-			return
-		}
-		idx := activeLink.GetUntracked()
-		if idx < 0 || idx >= len(targets) {
-			if delta < 0 {
-				idx = len(targets) - 1
+	nav := consoleLinkNav{
+		hasLinks: func() bool { return len(linkLines.Get()) > 0 },
+		step: func(delta int) {
+			targets := linkLines.GetUntracked()
+			if len(targets) == 0 {
+				activeLink.Set(-1)
+				return
+			}
+			idx := activeLink.GetUntracked()
+			if idx < 0 || idx >= len(targets) {
+				if delta < 0 {
+					idx = len(targets) - 1
+				} else {
+					idx = 0
+				}
 			} else {
-				idx = 0
+				idx = (idx + delta + len(targets)) % len(targets)
 			}
-		} else {
-			idx = (idx + delta + len(targets)) % len(targets)
-		}
-		activeLink.Set(idx)
-		lineIndex := targets[idx]
-		session.follow.Set(false)
-		currentRows := rows.GetUntracked()
-		rowIndex, foldStart, hidden := consoleVisibleRowForLine(currentRows, lineIndex)
-		if hidden {
-			expanded.Update(func(current map[int]bool) map[int]bool {
-				next := maps.Clone(current)
-				next[foldStart] = true
-				return next
-			})
-			cx.Post(func() {
-				if visible, _, _ := consoleVisibleRowForLine(rows.GetUntracked(), lineIndex); visible >= 0 {
-					scroll.ScrollToIndex(visible, false)
-				}
-			})
-		} else if rowIndex >= 0 {
-			scroll.ScrollToIndex(rowIndex, false)
-		}
-		if session.onSourceLink != nil {
-			currentLines := lines.GetUntracked()
-			if lineIndex >= 0 && lineIndex < len(currentLines) {
-				if link, ok := workspace.ParseConsoleSourceLink(currentLines[lineIndex].text); ok {
-					session.onSourceLink(link)
+			activeLink.Set(idx)
+			lineIndex := targets[idx]
+			session.follow.Set(false)
+			currentRows := rows.GetUntracked()
+			rowIndex, foldStart, hidden := consoleVisibleRowForLine(currentRows, lineIndex)
+			if hidden {
+				expanded.Update(func(current map[int]bool) map[int]bool {
+					next := maps.Clone(current)
+					next[foldStart] = true
+					return next
+				})
+				cx.Post(func() {
+					if visible, _, _ := consoleVisibleRowForLine(rows.GetUntracked(), lineIndex); visible >= 0 {
+						scroll.ScrollToIndex(visible, false)
+					}
+				})
+			} else if rowIndex >= 0 {
+				scroll.ScrollToIndex(rowIndex, false)
+			}
+			if session.onSourceLink != nil {
+				currentLines := lines.GetUntracked()
+				if lineIndex >= 0 && lineIndex < len(currentLines) {
+					if link, ok := workspace.ParseConsoleSourceLink(currentLines[lineIndex].text); ok {
+						session.onSourceLink(link)
+					}
 				}
 			}
-		}
+		},
 	}
 	contentWidth := core.NewMemo(cx, func() core.Points {
 		if session.softWrap.Get() {
@@ -1209,7 +1209,10 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 							w.showSettingsPage(consoleSettingsPage + "#" + pattern)
 						}},
 						desktop.MenuItem{Separator: true},
-						desktop.MenuItem{Label: tr.RunClearAll(), OnSelect: func() { session.output.Set(nil) }},
+						desktop.MenuItem{Label: tr.RunClearAll(), OnSelect: func() {
+							session.output.Set(nil)
+							activeLink.Set(-1)
+						}},
 					)
 					showPopupMenu(rowScope, menu, event.PagePosition, nil)
 				},
@@ -1251,7 +1254,7 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 				w.consoleVerticalScrollbar(cx, outputID+".vbar", scroll, hasHorizontalOverflow),
 			},
 		},
-	}}
+	}}, nav
 }
 
 func (w *workbench) consoleLineSpans(cx *core.Scope, line consoleOutputLine, matches []workspace.TextMatch, active int,
@@ -1451,11 +1454,11 @@ func (w *workbench) executionConsoleWithVerticalToolbar(cx *core.Scope, pane, ou
 			cx.Post(findField.Focus)
 		}
 	}
-	consoleNode := w.executionConsole(cx, pane, outputID, label, session, findField)
+	consoleNode, nav := w.executionConsoleWithNav(cx, pane, outputID, label, session, findField)
 
 	stackBtn := func(id string, tip func() string, icon glyph, delta int) base.Button {
-		btn := iconButton(cx, id, tip, icon, 22, func() { session.stepSourceLink(delta) })
-		btn.Disabled = func() bool { return !session.hasSourceLinks() }
+		btn := iconButton(cx, id, tip, icon, 22, func() { nav.step(delta) })
+		btn.Disabled = func() bool { return !nav.hasLinks() }
 		btn.StyleFunc = func() core.Style {
 			st := hoverStyle(cx)
 			if btn.Disabled() {

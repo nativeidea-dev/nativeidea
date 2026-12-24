@@ -512,36 +512,55 @@ func (w *workbench) captureDebugThreadDump(tree *projectTree, session *goDebugSe
 		return
 	}
 	ns := session.ensureNativeState(w.cx)
+	if tree.root == nil {
+		return
+	}
+	if err := tree.root.RequireTrust(); err != nil {
+		ns.threadDumpErr.Set(err.Error())
+		session.setDebugViewTab(w.cx, debugViewThreadDump)
+		return
+	}
+	if tree.tools == nil {
+		ns.threadDumpErr.Set(locales.For(w.cx).ServicesThreadDumpUnavailable())
+		session.setDebugViewTab(w.cx, debugViewThreadDump)
+		return
+	}
 	ns.threadDumpReq++
 	reqID := ns.threadDumpReq
 	ns.threadDumpBusy.Set(true)
 	ns.threadDumpErr.Set("")
 	session.setDebugViewTab(w.cx, debugViewThreadDump)
 
-	pid := session.processID()
-	jdkHome := ""
-	baseURL := ""
-	if tree.root != nil {
-		jdkHome = w.effectiveJavaHome(tree.root.Path)
-		if session.config.TypeID == "spring-boot" {
-			args, _ := parseRunArguments(session.config.ArgumentsText)
-			env, _ := parseRunEnvironment(session.config.GenericEnvironment)
-			info := workspace.ResolveSpringBootService(tree.root.Path, session.config.ID, session.config.Name, args, env, plainRunOutput(session.output.GetUntracked()), session.active.GetUntracked())
-			baseURL = info.BaseURL
-		}
-	}
+	pid := session.jvmProcessID()
+	rootPath := tree.root.Path
+	jdkHome := w.effectiveJavaHome(rootPath)
+	isSpring := session.config.TypeID == "spring-boot"
+	cfgID := session.config.ID
+	cfgName := session.config.Name
+	argsText := session.config.ArgumentsText
+	envText := session.config.GenericEnvironment
+	outputText := plainRunOutput(session.output.GetUntracked())
+	active := session.active.GetUntracked()
+
 	ctx := session.ctx
 	if ctx == nil {
-		ctx = tree.ctx
+		ctx = tree.tools
 	}
 	go func() {
+		baseURL := ""
+		if isSpring {
+			args, _ := parseRunArguments(argsText)
+			env, _ := parseRunEnvironment(envText)
+			info := workspace.ResolveSpringBootService(rootPath, cfgID, cfgName, args, env, outputText, active)
+			baseURL = info.BaseURL
+		}
 		dump, source, err := workspace.CaptureThreadDump(ctx, workspace.CaptureThreadDumpOptions{
 			PID:             pid,
 			JDKHome:         jdkHome,
 			ActuatorBaseURL: baseURL,
 		})
 		w.cx.Post(func() {
-			if w.project.Get() != tree || ns.threadDumpReq != reqID {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || ns.threadDumpReq != reqID {
 				return
 			}
 			ns.threadDumpBusy.Set(false)

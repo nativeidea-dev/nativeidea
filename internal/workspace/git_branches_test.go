@@ -11,7 +11,7 @@ import (
 
 func TestParseGitUpstreamTrack(t *testing.T) {
 	tests := []struct {
-		track          string
+		track         string
 		ahead, behind int
 	}{
 		{"", 0, 0},

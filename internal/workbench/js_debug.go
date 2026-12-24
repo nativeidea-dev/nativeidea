@@ -92,24 +92,28 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
 	console.onOutput = w.pluginRunOutputTap(config)
 
+	managedInServices := w.isManagedInServices(tree, config)
+	sessionID := firstNonEmpty(config.ID, config.Name)
 	session := &goDebugSession{
-		config:           config,
-		isJavaScript:     true,
-		ctx:              ctx,
-		executionConsole: console,
-		status:           core.NewSignal(cx, tr.ExecutionConnecting()),
-		active:           core.NewSignal(cx, true),
-		client:           core.NewSignal(cx, (*godebug.Client)(nil)),
-		stopped:          core.NewSignal(cx, (*goDebugStop)(nil)),
-		verification:     core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
-		lastStop:         core.NewSignal(cx, (*goDebugStop)(nil)),
-		vars:             core.NewSignalFunc(cx, []dap.Variable(nil), nil),
-		frame:            core.NewSignal(cx, 0),
-		consoleTab:       core.NewSignal(cx, false),
-		pinned:           core.NewSignal(cx, runPreferences.PinTabs),
-		missingDebugpy:   core.NewSignal(cx, ""),
-		cancel:           cancel,
-		done:             make(chan struct{}),
+		config:            config,
+		isJavaScript:      true,
+		ctx:               ctx,
+		executionConsole:  console,
+		managedInServices: managedInServices,
+		status:            core.NewSignal(cx, tr.ExecutionConnecting()),
+		active:            core.NewSignal(cx, true),
+		stopping:          core.NewSignal(cx, false),
+		client:            core.NewSignal(cx, (*godebug.Client)(nil)),
+		stopped:           core.NewSignal(cx, (*goDebugStop)(nil)),
+		verification:      core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
+		lastStop:          core.NewSignal(cx, (*goDebugStop)(nil)),
+		vars:              core.NewSignalFunc(cx, []dap.Variable(nil), nil),
+		frame:             core.NewSignal(cx, 0),
+		consoleTab:        core.NewSignal(cx, false),
+		pinned:            core.NewSignal(cx, runPreferences.PinTabs),
+		missingDebugpy:    core.NewSignal(cx, ""),
+		cancel:            cancel,
+		done:              make(chan struct{}),
 	}
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
@@ -125,11 +129,19 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 	cx.Batch(func() {
 		debug.tabs.Set(tabs)
 		debug.session.Set(session)
+		if managedInServices && tree.services != nil {
+			tree.services.attachDebugSession(session)
+			tree.services.selectNode(servicesRunNodeID(sessionID))
+		}
 	})
 	if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
-		tree.docks.show(debugPaneID)
-		if config.FocusToolWindow {
-			w.focusDockContent(tree, debugPaneID)
+		targetPane := debugPaneID
+		if managedInServices {
+			targetPane = servicesPaneID
+		}
+		tree.docks.show(targetPane)
+		if config.FocusToolWindow || managedInServices {
+			w.focusDockContent(tree, targetPane)
 		}
 	}
 
@@ -142,11 +154,15 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		cx.Post(func() {
 			if valid() {
 				session.active.Set(false)
+				session.stopping.Set(false)
 				session.client.Set(nil)
 				session.stopped.Set(nil)
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				if managedInServices && tree.services != nil {
+					tree.services.bumpRevision()
+				}
 				w.handleDebugSessionTerminated(tree)
 			}
 		})
@@ -154,6 +170,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		if err := tree.root.RequireTrust(); err != nil {
 			finish(tr.DebugFailed(err.Error()))
@@ -248,6 +265,10 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 						return
 					}
 					switch event := event.(type) {
+					case *dap.ProcessEvent:
+						if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+							session.cmdPID.Store(int64(event.Body.SystemProcessId))
+						}
 					case *dap.StoppedEvent:
 						restore, stopRestore := context.WithTimeout(ctx, 4*time.Second)
 						err := client.RestoreBreakpoints(restore)

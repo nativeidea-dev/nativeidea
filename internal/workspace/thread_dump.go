@@ -51,7 +51,8 @@ func ExtractSpringBootPID(output string) int {
 	return 0
 }
 
-// IsLoopbackURL reports whether raw is an http or https URL targeting the local loopback host.
+// IsLoopbackURL reports whether raw is a strict http or https URL targeting the local loopback host
+// without userinfo, opaque parts, query strings, fragments, or invalid ports.
 func IsLoopbackURL(raw string) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -64,12 +65,72 @@ func IsLoopbackURL(raw string) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
+	if u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if portStr := u.Port(); portStr != "" {
+		p, err := strconv.Atoi(portStr)
+		if err != nil || p < 1 || p > 65535 {
+			return false
+		}
+	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
 	if host == "localhost" {
 		return true
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// newLoopbackHTTPClient returns a hardened HTTP client that disables proxies,
+// blocks all HTTP redirects, and verifies every DNS-resolved IP is loopback before dialing.
+func newLoopbackHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout}
+	var tr *http.Transport
+	if base != nil {
+		if orig, ok := base.Transport.(*http.Transport); ok && orig != nil {
+			tr = orig.Clone()
+		}
+	}
+	if tr == nil {
+		tr = &http.Transport{}
+	}
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid loopback address %q: %w", addr, err)
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if !ip.IsLoopback() {
+				return nil, fmt.Errorf("refusing non-loopback address %s", ip.String())
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("loopback host %q resolved to no addresses", host)
+		}
+		for _, ip := range ips {
+			if !ip.IP.IsLoopback() {
+				return nil, fmt.Errorf("refusing non-loopback resolved IP %s for host %q", ip.IP.String(), host)
+			}
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // CaptureThreadDump collects a live thread dump off the UI thread via direct-argv jstack,
@@ -126,6 +187,10 @@ func CaptureThreadDump(ctx context.Context, opts CaptureThreadDumpOptions) (stri
 
 // RequestActuatorShutdown sends a loopback-only POST /actuator/shutdown request for graceful Spring Boot exit.
 func RequestActuatorShutdown(ctx context.Context, baseURL string) error {
+	return requestActuatorShutdownWithClient(ctx, baseURL, nil)
+}
+
+func requestActuatorShutdownWithClient(ctx context.Context, baseURL string, baseClient *http.Client) error {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if !IsLoopbackURL(base) {
 		return errors.New("actuator shutdown requires a loopback URL")
@@ -139,13 +204,16 @@ func RequestActuatorShutdown(ctx context.Context, baseURL string) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := newLoopbackHTTPClient(baseClient, 2*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("actuator shutdown redirect blocked (HTTP %d)", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("actuator shutdown returned HTTP %d", resp.StatusCode)
 	}
@@ -169,6 +237,8 @@ func resolveJDKBinary(override, jdkHome, name string) string {
 
 func runBoundedCommand(ctx context.Context, exe string, args []string, maxBytes int) (string, error) {
 	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.WaitDelay = 2 * time.Second
+	useProcessGroup(cmd)
 	var out threadDumpBuffer
 	out.max = maxBytes
 	cmd.Stdout = &out
@@ -240,10 +310,8 @@ type actuatorStackFrame struct {
 	NativeMethod bool   `json:"nativeMethod"`
 }
 
-func fetchActuatorThreadDump(ctx context.Context, client *http.Client, endpoint string, maxBytes int) (string, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
+func fetchActuatorThreadDump(ctx context.Context, baseClient *http.Client, endpoint string, maxBytes int) (string, error) {
+	client := newLoopbackHTTPClient(baseClient, 3*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
@@ -254,6 +322,9 @@ func fetchActuatorThreadDump(ctx context.Context, client *http.Client, endpoint 
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", fmt.Errorf("redirect blocked (HTTP %d)", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -42,11 +44,93 @@ func TestIsLoopbackURL(t *testing.T) {
 		"http://10.0.0.5:8080",
 		"ftp://localhost:21",
 		"file:///etc/passwd",
+		"http://user:pass@localhost:8080",
+		"http://localhost:8080?foo=bar",
+		"http://localhost:8080#frag",
+		"http://localhost:99999",
+		"http://localhost:0",
 	}
 	for _, u := range invalid {
 		if IsLoopbackURL(u) {
 			t.Errorf("IsLoopbackURL(%q) = true, want false", u)
 		}
+	}
+}
+
+func TestForceKillProcessRejectsUnsafePIDs(t *testing.T) {
+	unsafe := []int{-1, 0, 1, os.Getpid()}
+	for _, pid := range unsafe {
+		if err := ForceKillProcess(pid); err == nil {
+			t.Errorf("ForceKillProcess(%d) = nil, want refusal error", pid)
+		}
+	}
+}
+
+func TestCaptureThreadDumpBlocksRedirectAndProxy(t *testing.T) {
+	var redirectTargetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectTargetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"threads":[]}`))
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+"/actuator/threaddump", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	if _, _, err := CaptureThreadDump(context.Background(), CaptureThreadDumpOptions{
+		ActuatorBaseURL: redirectSrv.URL,
+		HTTPClient:      redirectSrv.Client(),
+	}); err == nil {
+		t.Fatal("CaptureThreadDump followed HTTP redirect, want error")
+	}
+	if err := RequestActuatorShutdown(context.Background(), redirectSrv.URL); err == nil {
+		t.Fatal("RequestActuatorShutdown followed HTTP redirect, want error")
+	}
+	if got := redirectTargetHits.Load(); got != 0 {
+		t.Fatalf("redirect target received %d hits, want 0", got)
+	}
+
+	// Verify HTTP_PROXY and caller-supplied client proxy are completely bypassed.
+	var proxyHits atomic.Int32
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxySrv.Close()
+
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"threads":[{"threadName":"main","threadId":1,"threadState":"RUNNABLE"}]}`))
+	}))
+	defer okSrv.Close()
+
+	proxyURL, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("http_proxy", proxySrv.URL)
+	proxiedClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		},
+	}
+
+	text, src, err := CaptureThreadDump(context.Background(), CaptureThreadDumpOptions{
+		ActuatorBaseURL: okSrv.URL,
+		HTTPClient:      proxiedClient,
+	})
+	if err != nil {
+		t.Fatalf("CaptureThreadDump with proxy env failed: %v", err)
+	}
+	if src != "actuator" || !strings.Contains(text, `"main" #1`) {
+		t.Fatalf("unexpected dump (%q): %q", src, text)
+	}
+	if got := proxyHits.Load(); got != 0 {
+		t.Fatalf("proxy received %d hits, want 0", got)
 	}
 }
 

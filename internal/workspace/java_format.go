@@ -275,7 +275,7 @@ func formatJavaImportBlock(normalImports, staticImports []string, opts JavaForma
 		if len(statics) > 0 {
 			sections = append(sections, strings.Join(statics, "\n"))
 		}
-	return strings.Join(sections, "\n\n") + "\n"
+		return strings.Join(sections, "\n\n") + "\n"
 	}
 }
 

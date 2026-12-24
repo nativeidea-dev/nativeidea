@@ -54,6 +54,10 @@ func normalizeServicesConfigTypes(types []string) []string {
 		if id == "" || slices.Contains(out, id) {
 			continue
 		}
+		opt, ok := runConfigTypeOption(id)
+		if !ok || opt.debugOnly {
+			continue
+		}
 		out = append(out, id)
 	}
 	return out
@@ -292,13 +296,66 @@ func (w *workbench) runSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		}},
 		core.Text{ContentFunc: tr.SettingsRunTerminationTimeoutHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 	}}
+	setServicesTypes := func(next []string) {
+		normalized := normalizeServicesConfigTypes(next)
+		d.run.Update(func(draft runSettingsDraft) runSettingsDraft {
+			if draft.ProjectScope {
+				cur := draft.preferences().ServicesConfigTypes
+				if slices.Equal(cur, normalized) {
+					return draft
+				}
+				overrides := maps.Clone(draft.Project)
+				if overrides == nil {
+					overrides = make(editorGeneralOverrides)
+				}
+				if slices.Equal(normalized, draft.Global.ServicesConfigTypes) {
+					delete(overrides, "ServicesConfigTypes")
+				} else {
+					raw, _ := json.Marshal(normalized)
+					overrides["ServicesConfigTypes"] = raw
+				}
+				draft.Project = overrides
+				return draft
+			}
+			draft.Global.ServicesConfigTypes = normalized
+			return draft
+		})
+	}
+	quickTypes := []string{"spring-boot", "docker-compose", "docker-image", "docker-dockerfile", "tomcat", "go", "node", "python"}
+	serviceTypeChecks := make([]core.Node, 0, len(quickTypes))
+	for _, tid := range quickTypes {
+		typeID := tid
+		label := func() string { return runConfigTypeLabel(tr, typeID) }
+		serviceTypeChecks = append(serviceTypeChecks, settingsCheckbox(cx, "settings.run.servicesType."+typeID, label, func() bool {
+			return slices.Contains(read().ServicesConfigTypes, typeID)
+		}, func(on bool) {
+			cur := slices.Clone(read().ServicesConfigTypes)
+			idx := slices.Index(cur, typeID)
+			if on && idx < 0 {
+				cur = append(cur, typeID)
+			} else if !on && idx >= 0 {
+				cur = slices.Delete(cur, idx, idx+1)
+			}
+			setServicesTypes(cur)
+		}))
+	}
+	servicesTypesSection := core.View{
+		TestID: "settings.run.servicesTypes",
+		Style:  core.Style{Gap: 6, Margin: core.Edges{Top: 6}},
+		Children: []core.Node{
+			settingsLabel(cx, tr.SettingsRunServicesTypes),
+			core.Text{ContentFunc: tr.SettingsRunServicesTypesHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.View{Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 10}), Children: serviceTypeChecks},
+		},
+	}
 	return settingsPageWithHeader(runSettingsPage,
 		settingsBreadcrumbWithActions(cx, scope, tr.SettingsBuildExecutionDeployment, tr.SettingsRunDebug),
 		check("confirmRerun", "ConfirmRerun", tr.SettingsRunConfirmRerun, func(p *runPreferences) *bool { return &p.ConfirmRerun }),
 		check("confirmTerminate", "ConfirmTerminate", tr.SettingsRunConfirmTerminate, func(p *runPreferences) *bool { return &p.ConfirmTerminate }),
 		check("showOnStart", "ShowOnStart", tr.SettingsRunShowOnStart, func(p *runPreferences) *bool { return &p.ShowOnStart }),
 		settingsCheckboxHint(cx, check("pinTabs", "PinTabs", tr.SettingsRunPinTabs, func(p *runPreferences) *bool { return &p.PinTabs }), tr.SettingsRunPinTabsHint),
-		timeout)
+		timeout,
+		servicesTypesSection)
 }
 
 func runSettingsSearchTerms(tr locales.Messages) []string {

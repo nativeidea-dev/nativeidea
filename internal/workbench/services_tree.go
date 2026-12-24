@@ -29,7 +29,16 @@ const (
 )
 
 func servicesGroupIDForType(typeID string) string {
-	return servicesGroupPrefix + typeID
+	switch typeID {
+	case "docker", "docker-compose", "docker-image", "docker-dockerfile":
+		return servicesGroupDocker
+	case "tomcat":
+		return servicesGroupTomcat
+	case "http":
+		return servicesGroupHTTP
+	default:
+		return servicesGroupPrefix + typeID
+	}
 }
 
 func servicesRunNodeID(configID string) string {
@@ -39,11 +48,10 @@ func servicesRunNodeID(configID string) string {
 type serviceTreeRow struct {
 	id         string
 	parentID   string
-	depth      int
 	isGroup    bool
-	groupType  string // e.g. "spring-boot", "docker", "tomcat", "http", or any run config typeID
+	groupType  string
 	label      string
-	secondary  string // e.g. ":8080", "1/2 running", "200"
+	secondary  string
 	icon       glyph
 	running    bool
 	debugging  bool
@@ -57,16 +65,26 @@ type serviceTreeRow struct {
 	runCount   int
 }
 
-func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages) []serviceTreeRow {
+type serviceTreeModel struct {
+	items        []base.TreeItem
+	byID         map[string]serviceTreeRow
+	allGroupIDs  []string
+	filterActive bool
+}
+
+func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages) serviceTreeModel {
+	model := serviceTreeModel{
+		byID: make(map[string]serviceTreeRow),
+	}
 	if tree == nil || tree.services == nil {
-		return nil
+		return model
 	}
 	svc := tree.services
 	svc.springRevision.Get()
 	groupByType := svc.groupByType.Get()
 	hideStopped := svc.hideStopped.Get()
 	query := strings.ToLower(strings.TrimSpace(svc.filterQuery.Get()))
-	expanded := svc.expandedNodes.Get()
+	model.filterActive = query != ""
 	managedTypes := w.servicesConfigTypes(tree)
 	allConfigs := w.runConfigs(tree).Items
 
@@ -74,17 +92,14 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 		if query == "" {
 			return true
 		}
-		hay := strings.ToLower(label + " " + secondary)
-		return strings.Contains(hay, query)
+		return strings.Contains(strings.ToLower(label+" "+secondary), query)
 	}
 
-	var rows []serviceTreeRow
-
-	addGroupAndChildren := func(groupID, groupType, groupLabel string, groupIcon glyph, children []serviceTreeRow) {
+	addGroup := func(groupID, groupType, groupLabel string, groupIcon glyph, children []serviceTreeRow) {
 		if !groupByType {
-			for i := range children {
-				children[i].depth = 0
-				rows = append(rows, children[i])
+			for _, ch := range children {
+				model.byID[ch.id] = ch
+				model.items = append(model.items, base.TreeItem{ID: ch.id, Label: ch.label})
 			}
 			return
 		}
@@ -105,9 +120,8 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				sec = strconv.Itoa(len(children))
 			}
 		}
-		rows = append(rows, serviceTreeRow{
+		groupRow := serviceTreeRow{
 			id:         groupID,
-			depth:      0,
 			isGroup:    true,
 			groupType:  groupType,
 			label:      groupLabel,
@@ -116,16 +130,23 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 			running:    runCount > 0,
 			totalCount: len(children),
 			runCount:   runCount,
-		})
-		if expanded[groupID] || query != "" {
-			for i := range children {
-				children[i].depth = 1
-				rows = append(rows, children[i])
-			}
 		}
+		model.byID[groupID] = groupRow
+		model.allGroupIDs = append(model.allGroupIDs, groupID)
+
+		childItems := make([]base.TreeItem, 0, len(children))
+		for _, ch := range children {
+			model.byID[ch.id] = ch
+			childItems = append(childItems, base.TreeItem{ID: ch.id, Label: ch.label})
+		}
+		model.items = append(model.items, base.TreeItem{
+			ID:       groupID,
+			Label:    groupLabel,
+			Children: childItems,
+		})
 	}
 
-	// 1. Spring Boot group (shown when enabled in ServicesConfigTypes or Spring Boot items exist).
+	// 1. Spring Boot group.
 	springItems := w.springBootServicesList(tree)
 	springManaged := slices.Contains(managedTypes, "spring-boot")
 	if springManaged || len(springItems) > 0 {
@@ -160,10 +181,10 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				baseURL:   sb.BaseURL,
 			})
 		}
-		addGroupAndChildren(servicesGroupSpring, "spring-boot", tr.ServicesSpringBoot(), icons.SpringBoot, children)
+		addGroup(servicesGroupSpring, "spring-boot", tr.ServicesSpringBoot(), icons.SpringBoot, children)
 	}
 
-	// 2. Other managed Run Configuration types (excluding built-in spring-boot/docker/tomcat).
+	// 2. Other managed Run Configuration types.
 	seenTypes := map[string]bool{
 		"spring-boot":       true,
 		"docker-compose":    true,
@@ -182,11 +203,8 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 			if runConfigEffectiveTypeID(cfg) != typeID {
 				continue
 			}
-			cfgID := cfg.ID
-			if cfgID == "" {
-				cfgID = cfg.Name
-			}
-			if seenCfg[cfgID] {
+			cfgID := firstNonEmpty(cfg.ID, cfg.Name)
+			if cfgID == "" || seenCfg[cfgID] {
 				continue
 			}
 			seenCfg[cfgID] = true
@@ -213,7 +231,6 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				configID:  cfgID,
 			})
 		}
-		// Include any ad-hoc active/recent sessions attached to Services for this type.
 		for _, id := range svc.attachedSessionIDsForType(typeID) {
 			if seenCfg[id] {
 				continue
@@ -249,8 +266,7 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				configID:  id,
 			})
 		}
-		groupLabel := runConfigTypeLabel(tr, typeID)
-		addGroupAndChildren(servicesGroupIDForType(typeID), typeID, groupLabel, runConfigTypeIcon(typeID), children)
+		addGroup(servicesGroupIDForType(typeID), typeID, runConfigTypeLabel(tr, typeID), runConfigTypeIcon(typeID), children)
 	}
 
 	// 3. Docker group.
@@ -283,7 +299,7 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				container: c.ID,
 			})
 		}
-		addGroupAndChildren(servicesGroupDocker, "docker", tr.ServicesDocker(), icons.Docker, children)
+		addGroup(servicesGroupDocker, "docker", tr.ServicesDocker(), icons.Docker, children)
 	}
 
 	// 4. Tomcat group.
@@ -316,7 +332,7 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				tomcatID:  tc.ID,
 			})
 		}
-		addGroupAndChildren(servicesGroupTomcat, "tomcat", tr.ServicesTomcat(), icons.Tomcat, children)
+		addGroup(servicesGroupTomcat, "tomcat", tr.ServicesTomcat(), icons.Tomcat, children)
 	}
 
 	// 5. HTTP Requests group.
@@ -347,10 +363,10 @@ func (w *workbench) buildServiceTreeRows(tree *projectTree, tr locales.Messages)
 				exchangeID: entry.ID,
 			})
 		}
-		addGroupAndChildren(servicesGroupHTTP, "http", tr.ServicesHTTPRequests(), icons.HTTPClient, children)
+		addGroup(servicesGroupHTTP, "http", tr.ServicesHTTPRequests(), icons.HTTPClient, children)
 	}
 
-	return rows
+	return model
 }
 
 func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Node {
@@ -358,18 +374,9 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 	svc := tree.services
 	filterRef := new(core.Ref)
 
-	treeRows := core.NewMemoFunc(cx, func() []serviceTreeRow {
-		return w.buildServiceTreeRows(tree, tr)
+	treeModel := core.NewMemoFunc(cx, func() serviceTreeModel {
+		return w.buildServiceTreeModel(tree, tr)
 	}, nil)
-
-	rowByID := func(id string) (serviceTreeRow, bool) {
-		for _, r := range treeRows.GetUntracked() {
-			if r.id == id {
-				return r, true
-			}
-		}
-		return serviceTreeRow{}, false
-	}
 
 	selectedConfigID := func() string {
 		sel := svc.selectedNode.Get()
@@ -466,16 +473,11 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 	})
 
 	expandAll := func() {
-		next := map[string]bool{}
-		for _, r := range treeRows.GetUntracked() {
-			if r.isGroup {
-				next[r.id] = true
-			}
-		}
-		svc.expandedNodes.Set(next)
+		m := treeModel.GetUntracked()
+		svc.expandedGroups.Set(slices.Clone(m.allGroupIDs))
 	}
 	collapseAll := func() {
-		svc.expandedNodes.Set(map[string]bool{})
+		svc.expandedGroups.Set(nil)
 	}
 
 	toolbar := core.View{
@@ -526,17 +528,6 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		},
 	}
 
-	toggleGroup := func(groupID string) {
-		svc.expandedNodes.Update(func(prev map[string]bool) map[string]bool {
-			next := make(map[string]bool, len(prev)+1)
-			for k, v := range prev {
-				next[k] = v
-			}
-			next[groupID] = !next[groupID]
-			return next
-		})
-	}
-
 	treeView := base.Tree{
 		TestID:        "services.tree",
 		Ref:           &svc.treeRef,
@@ -544,15 +535,19 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		Style:         fill,
 		EstimatedSize: w.metrics().row,
 		Items: func() []base.TreeItem {
-			rows := treeRows.Get()
-			items := make([]base.TreeItem, 0, len(rows))
-			for _, r := range rows {
-				items = append(items, base.TreeItem{
-					ID:    r.id,
-					Label: r.label,
-				})
+			return treeModel.Get().items
+		},
+		Expanded: func() []string {
+			m := treeModel.Get()
+			if m.filterActive {
+				return m.allGroupIDs
 			}
-			return items
+			return svc.expandedGroups.Get()
+		},
+		OnExpandedChange: func(ids []string) {
+			if strings.TrimSpace(svc.filterQuery.GetUntracked()) == "" {
+				svc.expandedGroups.Set(slices.Clone(ids))
+			}
 		},
 		Selected: func() *string {
 			if sel := svc.selectedNode.Get(); sel != "" {
@@ -561,8 +556,8 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			return nil
 		},
 		OnSelectedChange: func(id string) {
-			svc.selectNode(id)
-			if r, ok := rowByID(id); ok {
+			w.selectServiceNode(tree, id)
+			if r, ok := treeModel.GetUntracked().byID[id]; ok {
 				switch {
 				case id == servicesGroupDocker || strings.HasPrefix(id, servicesDockerPref):
 					if !svc.dockerLoaded {
@@ -593,68 +588,82 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 				Hover:        &core.Style{Background: p.SurfaceHover},
 			}
 		},
-		RenderItem: func(e base.TreeEntry) core.Node {
-			id := e.ID
-			lookup := func() (serviceTreeRow, bool) {
-				for _, r := range treeRows.Get() {
-					if r.id == id {
-						return r, true
-					}
+		// Recycled row built once per cell with purely reactive bindings (zero core.Dynamic inside Row).
+		Row: func(_ *core.Scope, info base.TreeRow) core.Node {
+			currentRow := func() (serviceTreeRow, bool) {
+				id := info.Entry().ID
+				if id == "" {
+					return serviceTreeRow{}, false
 				}
-				return serviceTreeRow{}, false
-			}
-			r, ok := rowByID(id)
-			if !ok {
-				return core.Text{Content: e.Label}
+				r, ok := treeModel.Get().byID[id]
+				return r, ok
 			}
 
-			padLeft := core.Points(4 + r.depth*14)
-			var leading core.Node
-			if r.isGroup {
-				gid := r.id
-				leading = base.Button{
-					TestID:  "services.tree.chevron." + r.groupType,
-					NoFocus: true,
-					Label:   r.label,
-					OnPress: func(core.PressEvent) { toggleGroup(gid) },
-					Style:   center.Merge(core.Style{Width: core.Pt(14), Height: core.Pt(14), FlexShrink: core.NoShrink}),
-					Children: []core.Node{
-						icons.ViewOf(func() glyph {
-							if svc.expandedNodes.Get()[gid] || strings.TrimSpace(svc.filterQuery.Get()) != "" {
-								return icons.ChevronDown
-							}
-							return icons.ChevronRight
-						}, 11, role(cx, "textMuted")),
-					},
-				}
-			} else {
-				leading = core.View{
-					Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, FlexShrink: core.NoShrink},
-					StyleFunc: func() core.Style {
-						cur, found := lookup()
-						if !found {
-							return core.Style{Background: role(cx, "textMuted")()}
+			disclosure := base.Button{
+				NoFocus:   true,
+				LabelFunc: func() string { return locales.ToggleFolder(cx) },
+				Expanded:  info.Expanded,
+				OnPress:   func(core.PressEvent) { info.Toggle() },
+				Style:     center.Merge(core.Style{Width: core.Pt(14), Height: core.Pt(14), FlexShrink: core.NoShrink}),
+				StyleFunc: func() core.Style {
+					cur, found := currentRow()
+					if !info.Entry().Folder && (!found || !cur.isGroup) {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{}
+				},
+				Children: []core.Node{
+					icons.ViewOf(func() glyph {
+						if info.Expanded() {
+							return icons.ChevronDown
 						}
-						switch {
-						case cur.failed:
-							return core.Style{Background: cx.Palette().Danger}
-						case cur.debugging:
-							return core.Style{Background: role(cx, "info")()}
-						case cur.running:
-							return core.Style{Background: role(cx, "success")()}
-						default:
-							return core.Style{Background: role(cx, "textMuted")(), Opacity: core.Alpha(0.45)}
-						}
-					},
-				}
+						return icons.ChevronRight
+					}, 11, role(cx, "textMuted")),
+				},
+			}
+
+			statusDot := core.View{
+				Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 4, FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					cur, found := currentRow()
+					if info.Entry().Folder || (found && cur.isGroup) {
+						return core.Style{Display: core.DisplayNone}
+					}
+					if !found {
+						return core.Style{Background: role(cx, "textMuted")(), Opacity: core.Alpha(0.45)}
+					}
+					switch {
+					case cur.failed:
+						return core.Style{Background: cx.Palette().Danger}
+					case cur.debugging:
+						return core.Style{Background: role(cx, "info")()}
+					case cur.running:
+						return core.Style{Background: role(cx, "success")()}
+					default:
+						return core.Style{Background: role(cx, "textMuted")(), Opacity: core.Alpha(0.45)}
+					}
+				},
 			}
 
 			return core.View{
-				TestID: "services.tree.row." + r.id,
-				Style:  row.Merge(fill).Merge(core.Style{Gap: 5, Padding: core.Edges{Left: padLeft, Right: 4}}),
+				TestIDFunc: func() string {
+					if id := info.Entry().ID; id != "" {
+						return "services.tree.row." + id
+					}
+					return ""
+				},
+				Style: row.Merge(fill).Merge(core.Style{Gap: 5}),
+				StyleFunc: func() core.Style {
+					depth := info.Entry().Depth
+					return core.Style{Padding: core.Edges{Left: core.Points(4 + depth*14), Right: 4}}
+				},
 				OnContextMenu: func(ev core.ContextMenuEvent) {
-					svc.selectNode(id)
-					cur, found := rowByID(id)
+					id := info.Entry().ID
+					if id == "" {
+						return
+					}
+					w.selectServiceNode(tree, id)
+					cur, found := treeModel.GetUntracked().byID[id]
 					if !found {
 						return
 					}
@@ -664,19 +673,25 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 					}
 				},
 				Children: []core.Node{
-					leading,
-					icons.View(r.icon, 14, nil),
+					disclosure,
+					statusDot,
+					icons.ViewOf(func() glyph {
+						if cur, found := currentRow(); found && cur.icon != "" {
+							return cur.icon
+						}
+						return icons.ToolServices
+					}, 14, nil),
 					core.Text{
 						ContentFunc: func() string {
-							if cur, found := lookup(); found {
+							if cur, found := currentRow(); found {
 								return cur.label
 							}
-							return e.Label
+							return info.Entry().Label
 						},
 						MaxLines: 1,
 						Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
 						StyleFunc: func() core.Style {
-							cur, found := lookup()
+							cur, found := currentRow()
 							st := w.textStyle(bodySize)
 							if found && cur.isGroup {
 								st.FontWeight = ui.Semibold
@@ -689,7 +704,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 					},
 					core.Text{
 						ContentFunc: func() string {
-							if cur, found := lookup(); found {
+							if cur, found := currentRow(); found {
 								return cur.secondary
 							}
 							return ""
@@ -829,9 +844,10 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 			dialog.Animation = core.ModalNone
 			dialog.OnCancel = dismiss
 
+			// Only subscribe to search.Get() at the scroll container level so toggling
+			// an individual checkbox updates its own reactive state without resetting scroll.
 			list := core.Dynamic(func(listScope *core.Scope) core.Node {
 				q := strings.ToLower(strings.TrimSpace(search.Get()))
-				enabled := w.servicesConfigTypes(tree)
 				var rows []core.Node
 				for _, opt := range options {
 					if opt.debugOnly {
@@ -841,15 +857,15 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 						continue
 					}
 					entry := opt
-					checked := slices.Contains(enabled, entry.id)
+					isChecked := func() bool { return slices.Contains(w.servicesConfigTypes(tree), entry.id) }
 					rows = append(rows, base.Checkbox{
 						TestID:  "services.add-type.option." + entry.id,
 						Label:   entry.label,
-						Checked: func() bool { return slices.Contains(w.servicesConfigTypes(tree), entry.id) },
+						Checked: isChecked,
 						OnChange: func(bool) {
 							added := w.toggleServicesConfigType(tree, entry.id)
 							if added {
-								svc.selectNode(servicesGroupIDForType(entry.id))
+								w.selectServiceNode(tree, servicesGroupIDForType(entry.id))
 							}
 						},
 						Style: row.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), Gap: 8, CornerRadius: 4}),
@@ -860,14 +876,13 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 							core.View{
 								Style: center.Merge(core.Style{Width: core.Pt(14), Height: core.Pt(14), CornerRadius: 3, BorderWidth: 1, FlexShrink: core.NoShrink}),
 								StyleFunc: func() core.Style {
-									isOn := slices.Contains(w.servicesConfigTypes(tree), entry.id)
-									if isOn {
+									if isChecked() {
 										return core.Style{Background: listScope.Palette().Accent, BorderColor: listScope.Palette().Accent}
 									}
 									return core.Style{BorderColor: role(listScope, "fieldBorder")()}
 								},
 								Children: []core.Node{
-									core.Show{When: func() bool { return slices.Contains(w.servicesConfigTypes(tree), entry.id) }, Then: func(cx *core.Scope) core.Node {
+									core.Show{When: isChecked, Then: func(cx *core.Scope) core.Node {
 										return icons.View(icons.Check, 11, func() core.Color { return cx.Palette().AccentText })
 									}},
 								},
@@ -875,12 +890,7 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 							icons.View(entry.icon, 14, nil),
 							core.Text{Content: entry.label, MaxLines: 1, Style: fill},
 							core.Text{
-								Content: func() string {
-									if checked {
-										return entry.id
-									}
-									return entry.id
-								}(),
+								Content:   entry.id,
 								Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
 								StyleFunc: ui.Colored(role(listScope, "textMuted")),
 							},
@@ -928,10 +938,7 @@ func (w *workbench) findRunConfigByID(tree *projectTree, id string) (goRunConfig
 		return goRunConfig{}, false
 	}
 	for _, cfg := range w.runConfigs(tree).Items {
-		cid := cfg.ID
-		if cid == "" {
-			cid = cfg.Name
-		}
+		cid := firstNonEmpty(cfg.ID, cfg.Name)
 		if cid == id {
 			return cfg, true
 		}
@@ -964,7 +971,9 @@ func (w *workbench) startAllServicesInGroup(tree *projectTree, groupType string)
 				continue
 			}
 		}
-		w.startExecution(tree, cfg)
+		launchCfg := cloneRunConfig(cfg)
+		launchCfg.keepDashboardSelection = true
+		w.startExecution(tree, launchCfg)
 	}
 }
 
@@ -993,13 +1002,27 @@ func (w *workbench) gracefulExitServiceConfig(tree *projectTree, configID, baseU
 	if tree == nil || tree.services == nil || configID == "" {
 		return
 	}
+	// Restricted Mode defense: never issue loopback HTTP shutdown when project is untrusted or tools context is absent.
+	actuatorURL := ""
+	if tree.root != nil && tree.root.RequireTrust() == nil && tree.tools != nil {
+		actuatorURL = baseURL
+	}
 	if rs := tree.services.runSession(configID); rs != nil && rs.active.Get() {
-		rs.gracefulExit(baseURL)
+		rs.gracefulExit(tree.tools, actuatorURL, func(msg string) {
+			w.cx.Post(func() {
+				if tree.ctx == nil || tree.ctx.Err() == nil {
+					rs.appendOutput([]runOutput{{stream: workspace.GoSystem, text: msg}})
+				}
+			})
+		})
 	}
 	if ds := tree.services.debugSession(configID); ds != nil && ds.active.Get() {
-		ds.gracefulExit(baseURL)
+		ds.gracefulExit(tree.tools, actuatorURL, func(msg string) {
+			w.cx.Post(func() {
+				if tree.ctx == nil || tree.ctx.Err() == nil {
+					ds.appendOutput([]runOutput{{stream: workspace.GoSystem, text: msg}})
+				}
+			})
+		})
 	}
 }
-
-// Keep workspace import used for SpringBootServiceInfo helpers if extended.
-var _ = workspace.IsLoopbackURL

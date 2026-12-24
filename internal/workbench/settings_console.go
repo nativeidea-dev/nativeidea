@@ -434,4 +434,14 @@ func (w *workbench) applyConsolePreferencesToSessions(root string, preferences c
 	for _, session := range tree.debug.tabs.Get() {
 		apply(&session.executionConsole)
 	}
+	if tree.services != nil {
+		for _, session := range tree.services.allRunSessions() {
+			apply(&session.executionConsole)
+		}
+		for _, dumps := range tree.services.threadDumps.GetUntracked() {
+			for _, dump := range dumps {
+				apply(&dump.console)
+			}
+		}
+	}
 }

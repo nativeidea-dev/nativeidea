@@ -12,11 +12,11 @@ import (
 
 // RailsRoute represents one parsed route declaration in config/routes.rb.
 type RailsRoute struct {
-	Verb     string // "GET", "POST", "PUT", "PATCH", "DELETE", "ROOT", "RESOURCES", "RESOURCE", "MATCH"
-	Path     string
-	Target   string // e.g. "users#index"
-	File     string
-	Line     int // 0-based line number
+	Verb   string // "GET", "POST", "PUT", "PATCH", "DELETE", "ROOT", "RESOURCES", "RESOURCE", "MATCH"
+	Path   string
+	Target string // e.g. "users#index"
+	File   string
+	Line   int // 0-based line number
 }
 
 // RailsAction represents an action method inside a Rails controller.

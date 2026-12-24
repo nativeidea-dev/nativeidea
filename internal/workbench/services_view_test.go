@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -241,4 +242,130 @@ func TestServicesSpringBootRoutingConsoleToolbarDashboardAndThreadDump(t *testin
 		remaining = strings.TrimSpace(plainRunOutput(ds.output.Get()))
 	})
 	app.WaitUntil(uiWait, func() bool { return remaining == "" })
+}
+
+func TestServicesPIDSeparationZeroRemountRestrictedModeAndConfigTypes(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8093\n")
+
+	// P1-2 & P1-4: Docker group mapping and unknown/debugOnly filtering.
+	for _, dt := range []string{"docker-compose", "docker-image", "docker-dockerfile"} {
+		if got := servicesGroupIDForType(dt); got != servicesGroupDocker {
+			t.Fatalf("servicesGroupIDForType(%q) = %q, want %q", dt, got, servicesGroupDocker)
+		}
+	}
+	filtered := normalizeServicesConfigTypes([]string{"spring-boot", "remote-jvm", "unknown-type", "go", "spring-boot"})
+	if !slices.Equal(filtered, []string{"spring-boot", "go"}) {
+		t.Fatalf("normalizeServicesConfigTypes filtered = %v, want [spring-boot go]", filtered)
+	}
+
+	var actuatorHits atomic.Int32
+	trapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actuatorHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer trapSrv.Close()
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	release := make(chan struct{})
+	cfg := goRunConfig{
+		ID:     "spring-boot:p0check",
+		Name:   "GuardApp",
+		TypeID: "spring-boot",
+	}
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.recordRunConfiguration(tree, cfg)
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			// Controlled cmdPID = 51111; banner prints child JVM PID = 62222.
+			emit(workspace.GoEvent{Action: "pid", PID: 51111, Stream: workspace.GoSystem})
+			emit(workspace.GoEvent{
+				Action: "output",
+				Stream: workspace.GoStdout,
+				Output: "Starting GuardApp using Java 21 with PID 62222\nTomcat started on port 8093 (http)\n",
+			})
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return nil, nil
+			}
+		}, nil)
+	})
+
+	app.WaitFor("id:services-console >> text:Tomcat started on port 8093", uiWait)
+
+	// P0-1: cmdPID must NOT be overwritten by stdout banner PID.
+	var cmdPID, jvmPID int
+	var revBefore uint64
+	app.Post(func() {
+		tree := w.project.Get()
+		rs := tree.services.runSession(cfg.ID)
+		cmdPID = rs.processID()
+		jvmPID = rs.jvmProcessID()
+		revBefore = tree.services.springRevision.Get()
+		// Open console find bar to verify ordinary log bursts do NOT remount the console.
+		rs.findOpen.Set(true)
+	})
+	app.WaitFor("id:services.find.bar", uiWait)
+	if cmdPID != 51111 || jvmPID != 62222 {
+		t.Fatalf("PID separation failed: cmdPID=%d jvmPID=%d, want 51111 and 62222", cmdPID, jvmPID)
+	}
+
+	// P0-3: High-frequency ordinary log chunks must NOT increment springRevision or remount find bar.
+	var revAfter uint64
+	app.Post(func() {
+		tree := w.project.Get()
+		for i := range 20 {
+			tree.services.recordSpringBootOutput(cfg.ID, "INFO handling request #"+string(rune('0'+i%10))+"\n", true)
+		}
+		revAfter = tree.services.springRevision.Get()
+	})
+	app.WaitFor("id:services.find.bar", uiWait)
+	if revAfter != revBefore {
+		t.Fatalf("ordinary log chunks bumped springRevision from %d to %d", revBefore, revAfter)
+	}
+
+	// P1-1: confirmRunRerun sees active Services session, and applyConsolePreferencesToSessions updates it.
+	var rerunDetected bool
+	var prefSoftWrap bool
+	app.Post(func() {
+		tree := w.project.Get()
+		prefs := defaultConsolePreferences()
+		prefs.SoftWrap = true
+		w.applyConsolePreferencesToSessions(tree.root.Path, prefs)
+		prefSoftWrap = tree.services.runSession(cfg.ID).softWrap.Get()
+		rerunDetected = w.confirmRunRerun(tree, cfg, true, func() {})
+		// Dismiss the confirmation dialog cleanly.
+		w.runRerunConfirmation.Set(nil)
+		w.openDialog.Set("")
+	})
+	app.WaitUntil(uiWait, func() bool { return rerunDetected && prefSoftWrap })
+
+	// P0-2: Restricted Mode blocks Thread Dump & Graceful Exit Actuator HTTP requests completely.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.root.SetRestricted(true)
+		w.captureServiceThreadDump(tree, cfg.ID, trapSrv.URL)
+		w.gracefulExitServiceConfig(tree, cfg.ID, trapSrv.URL)
+		tree.root.SetRestricted(false)
+	})
+	app.WaitFor("id:services.threaddump.error", uiWait)
+	if got := actuatorHits.Load(); got != 0 {
+		t.Fatalf("Restricted Mode allowed %d Actuator HTTP requests, want 0", got)
+	}
+
+	// P0-1: Exiting process clears both cmdPID and jvmPID immediately.
+	close(release)
+	var cleared bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			rs := w.project.Get().services.runSession(cfg.ID)
+			cleared = rs != nil && !rs.active.Get() && rs.processID() == 0 && rs.jvmProcessID() == 0
+		})
+		return cleared
+	})
 }

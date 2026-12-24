@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -11,6 +12,15 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
+
+func serviceFailedStatusText(tr locales.Messages, runSess *goExecution) string {
+	if runSess != nil {
+		if s := strings.TrimSpace(runSess.status.Get()); s != "" {
+			return s
+		}
+	}
+	return tr.ServicesInactive()
+}
 
 func (w *workbench) servicesGroupDashboard(cx *core.Scope, tree *projectTree, groupType string) core.Node {
 	svc := tree.services
@@ -60,7 +70,7 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 				TextFunc: tr.ServicesStartAll,
 				Variant:  ui.ButtonOutline,
 				Size:     ui.SizeSmall,
-				Disabled: func() bool { return len(items) == 0 },
+				Disabled: func() bool { return len(items) == 0 || running >= len(items) },
 				OnPress:  func() { w.startAllServicesInGroup(tree, "spring-boot") },
 			},
 			ui.Button{
@@ -107,7 +117,7 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 		switch {
 		case failed:
 			tone = "danger"
-			statusText = tr.ExecutionFailed("")
+			statusText = serviceFailedStatusText(tr, rs)
 		case debugging:
 			tone = "info"
 			statusText = tr.ServicesDebugMode()
@@ -119,7 +129,7 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 		nameBtn := base.Button{
 			TestID:  "services.spring.select." + sb.ConfigID,
 			Label:   sb.Name,
-			OnPress: func(core.PressEvent) { svc.selectNode(servicesRunNodeID(sb.ConfigID)) },
+			OnPress: func(core.PressEvent) { w.selectServiceNode(tree, servicesRunNodeID(sb.ConfigID)) },
 			Style:   row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 4), CornerRadius: 4}),
 			StyleFunc: func() core.Style {
 				return hoverStyle(cx)
@@ -138,8 +148,18 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 		if hasCfg {
 			actionBtns = append(actionBtns,
 				iconButton(cx, "services.spring.run."+sb.ConfigID, tr.Run, icons.Run, 22, func() { w.startExecution(tree, cfg) }),
-				iconButton(cx, "services.spring.debug."+sb.ConfigID, tr.Debug, icons.Debug, 22, func() { w.debugGoConfig(tree, cfg) }),
 			)
+			dbgBtn := iconButton(cx, "services.spring.debug."+sb.ConfigID, tr.Debug, icons.Debug, 22, func() { w.debugGoConfig(tree, cfg) })
+			canDebug := isDebuggableRunConfig(cfg)
+			dbgBtn.Disabled = func() bool { return !canDebug }
+			dbgBtn.StyleFunc = func() core.Style {
+				st := hoverStyle(cx)
+				if !canDebug {
+					st.Opacity = core.Alpha(.42)
+				}
+				return st
+			}
+			actionBtns = append(actionBtns, dbgBtn)
 		}
 		stopBtn := iconButton(cx, "services.spring.stop."+sb.ConfigID, tr.StopExecution, icons.Stop, 22, func() { w.stopServiceConfig(tree, sb.ConfigID) })
 		stopBtn.Disabled = func() bool { return !active }
@@ -219,6 +239,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 		cfgID     string
 		cfg       goRunConfig
 		hasCfg    bool
+		runSess   *goExecution
 		active    bool
 		debugging bool
 		failed    bool
@@ -240,6 +261,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 			cfgID:     cid,
 			cfg:       cfg,
 			hasCfg:    true,
+			runSess:   rs,
 			active:    (rs != nil && rs.active.Get()) || (ds != nil && ds.active.Get()),
 			debugging: ds != nil && ds.active.Get(),
 			failed:    rs != nil && rs.failed.Get(),
@@ -262,6 +284,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 			cfgID:     cid,
 			cfg:       cfg,
 			hasCfg:    cfg.Name != "",
+			runSess:   rs,
 			active:    (rs != nil && rs.active.Get()) || (ds != nil && ds.active.Get()),
 			debugging: ds != nil && ds.active.Get(),
 			failed:    rs != nil && rs.failed.Get(),
@@ -297,7 +320,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 				TextFunc: tr.ServicesStartAll,
 				Variant:  ui.ButtonOutline,
 				Size:     ui.SizeSmall,
-				Disabled: func() bool { return len(items) == 0 },
+				Disabled: func() bool { return len(items) == 0 || running >= len(items) },
 				OnPress:  func() { w.startAllServicesInGroup(tree, groupType) },
 			},
 			ui.Button{
@@ -336,7 +359,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 		switch {
 		case item.failed:
 			tone = "danger"
-			statusText = tr.ExecutionFailed("")
+			statusText = serviceFailedStatusText(tr, item.runSess)
 		case item.debugging:
 			tone = "info"
 			statusText = tr.ServicesDebugMode()
@@ -344,6 +367,35 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 			tone = "success"
 			statusText = tr.ExecutionRunning()
 		}
+		runBtn := iconButton(cx, "services.dashboard.run."+item.cfgID, tr.Run, icons.Run, 22, func() {
+			if item.hasCfg {
+				w.startExecution(tree, item.cfg)
+			}
+		})
+		runBtn.Disabled = func() bool { return !item.hasCfg }
+		runBtn.StyleFunc = func() core.Style {
+			st := hoverStyle(cx)
+			if !item.hasCfg {
+				st.Opacity = core.Alpha(.42)
+			}
+			return st
+		}
+
+		canDebug := item.hasCfg && isDebuggableRunConfig(item.cfg)
+		dbgBtn := iconButton(cx, "services.dashboard.debug."+item.cfgID, tr.Debug, icons.Debug, 22, func() {
+			if canDebug {
+				w.debugGoConfig(tree, item.cfg)
+			}
+		})
+		dbgBtn.Disabled = func() bool { return !canDebug }
+		dbgBtn.StyleFunc = func() core.Style {
+			st := hoverStyle(cx)
+			if !canDebug {
+				st.Opacity = core.Alpha(.42)
+			}
+			return st
+		}
+
 		stopBtn := iconButton(cx, "services.dashboard.stop."+item.cfgID, tr.StopExecution, icons.Stop, 22, func() { w.stopServiceConfig(tree, item.cfgID) })
 		stopBtn.Disabled = func() bool { return !item.active }
 		stopBtn.StyleFunc = func() core.Style {
@@ -362,7 +414,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 			Children: []core.Node{
 				base.Button{
 					Label:   firstNonEmpty(item.cfg.Name, item.cfgID),
-					OnPress: func(core.PressEvent) { svc.selectNode(servicesRunNodeID(item.cfgID)) },
+					OnPress: func(core.PressEvent) { w.selectServiceNode(tree, servicesRunNodeID(item.cfgID)) },
 					Style:   row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 4), CornerRadius: 4}),
 					StyleFunc: func() core.Style {
 						return hoverStyle(cx)
@@ -378,16 +430,8 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 				},
 				core.Text{Content: statusText, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, tone))},
 				core.View{Style: fill},
-				iconButton(cx, "services.dashboard.run."+item.cfgID, tr.Run, icons.Run, 22, func() {
-					if item.hasCfg {
-						w.startExecution(tree, item.cfg)
-					}
-				}),
-				iconButton(cx, "services.dashboard.debug."+item.cfgID, tr.Debug, icons.Debug, 22, func() {
-					if item.hasCfg && isDebuggableRunConfig(item.cfg) {
-						w.debugGoConfig(tree, item.cfg)
-					}
-				}),
+				runBtn,
+				dbgBtn,
 				stopBtn,
 			},
 		})

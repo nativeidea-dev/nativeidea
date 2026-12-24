@@ -507,8 +507,8 @@ func (p GoFormatProvider) ID() string {
 	}
 	return FormatProviderGofmt
 }
-func (p GoFormatProvider) Languages() []string          { return []string{"go"} }
-func (p GoFormatProvider) Backend() FormatBackendKind   { return FormatBackendInProcess }
+func (p GoFormatProvider) Languages() []string        { return []string{"go"} }
+func (p GoFormatProvider) Backend() FormatBackendKind { return FormatBackendInProcess }
 func (p GoFormatProvider) Supports(a FormatActionKind) bool {
 	return a == "" || a == FormatActionReformat
 }

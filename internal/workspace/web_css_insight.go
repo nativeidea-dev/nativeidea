@@ -29,13 +29,13 @@ func (c WebColorRGBA) HexString() string {
 
 // CSSCustomProperty describes a `--custom-prop: value;` declaration discovered across the project.
 type CSSCustomProperty struct {
-	Name       string
-	RawValue   string
-	Resolved   string
-	Color      WebColorRGBA
-	HasColor   bool
-	FilePath   string
-	Line       int
+	Name     string
+	RawValue string
+	Resolved string
+	Color    WebColorRGBA
+	HasColor bool
+	FilePath string
+	Line     int
 }
 
 // WebColorOccurrence identifies a color preview swatch in source code (CSS var(), Tailwind class, or styled-components literal).

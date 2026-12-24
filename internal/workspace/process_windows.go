@@ -3,7 +3,9 @@
 package workspace
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -94,11 +96,14 @@ func terminateWindowsProcessTree(proc *os.Process) error {
 }
 
 // ForceKillProcess immediately terminates the Windows process tree rooted at pid.
+// It refuses system or self PIDs and bounds taskkill with a timeout.
 func ForceKillProcess(pid int) error {
-	if pid <= 0 {
-		return os.ErrProcessDone
+	if pid <= 4 || pid == os.Getpid() {
+		return fmt.Errorf("refusing to force-kill unsafe pid %d", pid)
 	}
-	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kill := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
 	kill.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windowsCreateNoWindow}
 	if err := kill.Run(); err == nil {
 		return nil

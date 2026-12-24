@@ -683,10 +683,12 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
-				if config.TypeID == "spring-boot" && tree.services != nil {
-					tree.services.markSpringBootStopped(sessionID)
-				} else if managedInServices && tree.services != nil {
-					tree.services.bumpRevision()
+				if tree.services != nil {
+					if config.TypeID == "spring-boot" {
+						tree.services.syncSpringBootActive(sessionID)
+					} else if managedInServices {
+						tree.services.bumpRevision()
+					}
 				}
 				w.handleDebugSessionTerminated(tree)
 			}
@@ -695,6 +697,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		if err := tree.root.RequireTrust(); err != nil {
 			finish(tr.DebugFailed(err.Error()))
@@ -848,8 +851,10 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 				if config.TypeID == "spring-boot" && tree.services != nil {
 					var buf strings.Builder
 					for _, ch := range chunks {
-						if bannerPID := workspace.ExtractSpringBootPID(ch.text); bannerPID > 0 {
-							session.pid.Store(int64(bannerPID))
+						if !session.finished.Load() {
+							if bannerPID := workspace.ExtractSpringBootPID(ch.text); bannerPID > 0 {
+								session.jvmPID.Store(int64(bannerPID))
+							}
 						}
 						buf.WriteString(ch.text)
 					}
@@ -918,8 +923,8 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 				}
 				switch event := event.(type) {
 				case *dap.ProcessEvent:
-					if event.Body.SystemProcessId > 0 {
-						session.pid.Store(int64(event.Body.SystemProcessId))
+					if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+						session.cmdPID.Store(int64(event.Body.SystemProcessId))
 					}
 				case *dap.StoppedEvent:
 					restore, stopRestore := context.WithTimeout(ctx, 4*time.Second)
