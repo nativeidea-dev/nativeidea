@@ -5,6 +5,33 @@ All notable changes to NativeIDEA are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-24
+
+### Added / 新增
+
+- **Services Tool Window Overhaul / Services 工具窗口全面升级**: Upgraded the Services tool window with a unified two-pane service tree, tree toolbar, grouped Dashboard, vertical right-side console toolbar with stack-trace navigation, PID inspection, Thread Dump, and graceful shutdown, automatic Spring Boot routing, live Actuator tabs (`Beans`, `Health`, `Mappings`, `Environment`), a collapsible native Canvas performance monitor drawer, unified Docker/Compose, HTTP Requests, persistent Tomcat, and custom run configurations, and a complete set of ExpUI dark/light vector icons ([Issue #75](https://github.com/nativeidea-dev/nativeidea/issues/75), [PR #77](https://github.com/nativeidea-dev/nativeidea/pull/77), [PR #88](https://github.com/nativeidea-dev/nativeidea/pull/88), [PR #90](https://github.com/nativeidea-dev/nativeidea/pull/90)).
+  全面升级 Services 工具窗口，新增统一双栏服务树、树工具栏、分组 Dashboard、右侧垂直控制台工具条与堆栈跳转、PID/Thread Dump/优雅退出、Spring Boot 自动路由、实时 Actuator（`Beans`/`Health`/`Mappings`/`Environment`）4 页签、右侧可折叠原生 Canvas 性能监控抽屉、统一 Docker/Compose、HTTP Requests、持久化 Tomcat 与自定义运行配置，以及整套 ExpUI 深/浅色矢量图标（Issue #75、PR #77、PR #88、PR #90）。
+- **Endpoints Tool Window Overhaul / Endpoints 端点工具窗口全面升级**: Upgraded the Endpoints tool window with a multi-protocol discovery engine (`HTTP`, `WebSocket`, `GraphQL`, `gRPC`, `OpenAPI`), a complete set of 24 ExpUI dark/light icons, a resizable master-detail split layout with filterable grouped trees, four detail tabs (`Documentation`, embedded runnable `HTTP Client`, live `OpenAPI 3.0.3`, and multi-language code examples), editor gutter endpoint icon menus, a Search Everywhere Endpoints tab with Go to URL Mapping, Find Usages, and `.http` URL autocompletion ([Issue #80](https://github.com/nativeidea-dev/nativeidea/issues/80), [PR #84](https://github.com/nativeidea-dev/nativeidea/pull/84), [PR #87](https://github.com/nativeidea-dev/nativeidea/pull/87), [PR #89](https://github.com/nativeidea-dev/nativeidea/pull/89)).
+  全面升级 Endpoints 端点工具窗口，新增多协议（`HTTP`/`WebSocket`/`GraphQL`/`gRPC`/`OpenAPI`）发现引擎、全套 24 枚 ExpUI 深/浅色图标、主从可调分栏与筛选分组树、`Documentation`/内嵌可运行 `HTTP Client`/实时 `OpenAPI 3.0.3`/多语言代码示例 4 页签、编辑器 Gutter 端点图标菜单、Search Everywhere 端点标签与 Go to URL Mapping、Find Usages 以及 `.http` URL 自动补全（Issue #80、PR #84、PR #87、PR #89）。
+
+### Changed / 改进
+
+- **Multi-Project Tab Switching Performance / 多项目 Tab 切换性能优化**: Eliminated node reconstruction and UI hitching when switching between multi-project tabs, reducing UI switch latency from `104.82ms` to `1.39ms` (`75.4x` speedup) ([Issue #68](https://github.com/nativeidea-dev/nativeidea/issues/68), [PR #73](https://github.com/nativeidea-dev/nativeidea/pull/73)).
+  消除多项目 Tab 切换时的节点重建与卡顿，将 UI 切换耗时由 `104.82ms` 降至 `1.39ms`（`75.4×` 提速）（Issue #68、PR #73）。
+- **Update Project Dialog Layout & Localization Alignment / 更新项目（Update Project）弹窗布局与本地化对齐**: Aligned the Update Project dialog bottom button order, update-type header row, incoming commit count summary, and English/Simplified Chinese localization copy ([Issue #70](https://github.com/nativeidea-dev/nativeidea/issues/70), [PR #72](https://github.com/nativeidea-dev/nativeidea/pull/72)).
+  对齐更新项目（Update Project）弹窗底部按钮顺序、更新类型标题行、入站提交数摘要以及中英文本地化词条（Issue #70、PR #72）。
+- **README Screenshots & Measured Benchmarks / 更新 README 截图与实测性能基准**: Added Islands Dark/Light hero screenshots and `v0.1.4` measured performance benchmarks to the README documentation ([Issue #79](https://github.com/nativeidea-dev/nativeidea/issues/79), [PR #81](https://github.com/nativeidea-dev/nativeidea/pull/81)).
+  更新 README 的 Islands 深/浅色主视图截图与 `v0.1.4` 实测性能基准数据（Issue #79、PR #81）。
+
+### Fixed / 修复
+
+- **Main Window Bounds Persistence & Editor Scroll Restore Timing / 主窗口尺寸位置持久化与编辑器滚动恢复时序修复**: Persisted main window size, position, maximized, and fullscreen states across restarts and updates with multi-display bounds clamping and synchronous flushing before update restarts, and deferred editor session scroll restoration until after viewport layout to eliminate scroll jumps ([Issue #83](https://github.com/nativeidea-dev/nativeidea/issues/83), [Issue #82](https://github.com/nativeidea-dev/nativeidea/issues/82), [PR #85](https://github.com/nativeidea-dev/nativeidea/pull/85)).
+  实现主窗口尺寸、位置、最大化与全屏状态跨更新与重启持久化，支持多屏边界裁剪与更新重启前同步落盘，并修复编辑器会话恢复早于视口布局导致的跳滚时序问题（Issue #83 / Part of #82、PR #85）。
+- **Managed Language Server & Debugger Asset Resolution and Hardening / 全目录托管语言服务器与调试器资产解析修复与安全加固**: Fixed downloadable asset resolution across the managed catalog including `java-debug`, `jdtls`, and `groovy`, and hardened managed launch script escaping, Windows `.cmd`/`.bat` executable lookup, and non-loopback HTTPS redirect downgrade protection ([Issue #69](https://github.com/nativeidea-dev/nativeidea/issues/69), [PR #74](https://github.com/nativeidea-dev/nativeidea/pull/74)).
+  修复全目录托管语言服务器与调试器（含 `java-debug`、`jdtls`、`groovy` 等）下载安装资产解析问题，并加固托管启动脚本转义、Windows `.cmd`/`.bat` 定位与非回环 HTTPS 重定向防降级保护（Issue #69、PR #74）。
+- **Push Commits Net Diff Across Merge Commits & Dialog Layout / 推送提交（Push Commits）弹窗布局与 Merge Commit 净变更修复**: Computed accurate outgoing net changes across pull-merge commits using `<remoteTarget>..HEAD` and `--cc` combined diffs, cached non-merge single-commit file lists to eliminate file-tree spinner flashes on commit selection, and aligned the Push Commits dialog bottom button order, directory-grouped changed-files tree, and interactions ([Issue #76](https://github.com/nativeidea-dev/nativeidea/issues/76), [PR #78](https://github.com/nativeidea-dev/nativeidea/pull/78), [PR #91](https://github.com/nativeidea-dev/nativeidea/pull/91)).
+  基于 `<remoteTarget>..HEAD` 与 `--cc` 组合差异精准计算并展示跨 Merge Commit 的待推净变更，缓存非 Merge 单提交文件列表以消除切换提交时的文件树 Spinner 闪屏，同时对齐推送提交（Push Commits）弹窗底部按钮顺序、目录树分组与交互体验（Issue #76、PR #78、PR #91）。
+
 ## [0.1.4] - 2026-12-24
 
 ### Added / 新增
@@ -135,6 +162,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release of NativeIDEA, a native desktop IDE built with Go and NSGo, featuring an in-process Go backend, multi-platform release packaging (macOS, Windows, Linux), and NSGo native auto-updater support.
   NativeIDEA 首个公开版本发布：基于 Go 与 NSGo 构建的原生桌面 IDE，内置进程内 Go 后端，支持 macOS / Windows / Linux 多平台构建分发与 NSGo 原生自动更新。
 
+[0.1.5]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.1...v0.1.2
