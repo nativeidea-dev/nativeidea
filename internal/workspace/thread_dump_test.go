@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -131,6 +132,72 @@ func TestCaptureThreadDumpBlocksRedirectAndProxy(t *testing.T) {
 	}
 	if got := proxyHits.Load(); got != 0 {
 		t.Fatalf("proxy received %d hits, want 0", got)
+	}
+}
+
+func TestDialValidatedLoopbackFallbackAndRejection(t *testing.T) {
+	// Bind an IPv4-only loopback listener so ::1 fails and must fall back to 127.0.0.1.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen tcp4: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tried []string
+	dialer := &net.Dialer{}
+	conn, err := dialValidatedLoopback(context.Background(), "localhost", []net.IPAddr{
+		{IP: net.ParseIP("::1")},
+		{IP: net.ParseIP("127.0.0.1")},
+	}, "tcp", port, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		tried = append(tried, addr)
+		return dialer.DialContext(ctx, network, addr)
+	})
+	if err != nil {
+		t.Fatalf("dialValidatedLoopback(::1 -> 127.0.0.1) failed: %v (tried %v)", err, tried)
+	}
+	_ = conn.Close()
+	if len(tried) != 2 || !strings.HasPrefix(tried[0], "[::1]:") || !strings.HasPrefix(tried[1], "127.0.0.1:") {
+		t.Fatalf("expected fallback order [::1 -> 127.0.0.1], got %v", tried)
+	}
+
+	// Any non-loopback IP in the resolved set must be rejected before dialing anything.
+	dialCalled := false
+	if _, err := dialValidatedLoopback(context.Background(), "localhost", []net.IPAddr{
+		{IP: net.ParseIP("127.0.0.1")},
+		{IP: net.ParseIP("10.0.0.1")},
+	}, "tcp", port, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialCalled = true
+		return nil, nil
+	}); err == nil {
+		t.Fatal("expected mixed non-loopback IP list to be rejected")
+	}
+	if dialCalled {
+		t.Fatal("dialFn must not be called when any resolved IP is non-loopback")
+	}
+
+	// Cancelled context stops dialing immediately.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dialValidatedLoopback(cancelCtx, "localhost", []net.IPAddr{
+		{IP: net.ParseIP("127.0.0.1")},
+	}, "tcp", port, func(ctx context.Context, network, addr string) (net.Conn, error) {
+		t.Fatal("dialFn must not be called on cancelled context")
+		return nil, nil
+	}); err == nil {
+		t.Fatal("expected cancelled context error")
 	}
 }
 

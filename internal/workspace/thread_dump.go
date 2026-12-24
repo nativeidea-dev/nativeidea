@@ -114,15 +114,7 @@ func newLoopbackHTTPClient(base *http.Client, timeout time.Duration) *http.Clien
 		if err != nil {
 			return nil, err
 		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("loopback host %q resolved to no addresses", host)
-		}
-		for _, ip := range ips {
-			if !ip.IP.IsLoopback() {
-				return nil, fmt.Errorf("refusing non-loopback resolved IP %s for host %q", ip.IP.String(), host)
-			}
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		return dialValidatedLoopback(ctx, host, ips, network, port, dialer.DialContext)
 	}
 	return &http.Client{
 		Timeout:   timeout,
@@ -131,6 +123,30 @@ func newLoopbackHTTPClient(base *http.Client, timeout time.Duration) *http.Clien
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func dialValidatedLoopback(ctx context.Context, host string, ips []net.IPAddr, network, port string,
+	dialFn func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("loopback host %q resolved to no addresses", host)
+	}
+	for _, ip := range ips {
+		if !ip.IP.IsLoopback() {
+			return nil, fmt.Errorf("refusing non-loopback resolved IP %s for host %q", ip.IP.String(), host)
+		}
+	}
+	var lastErr error
+	for _, ip := range ips {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := dialFn(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 // CaptureThreadDump collects a live thread dump off the UI thread via direct-argv jstack,

@@ -1387,6 +1387,7 @@ func (w *workbench) executionButton(cx *core.Scope, tree *projectTree) core.Node
 			}
 		}
 		if tree.services != nil {
+			tree.services.sessionBindRevision.Get()
 			for _, session := range tree.services.allRunSessions() {
 				if session.active.Get() && sameRunConfig(session.config, sel) {
 					return session
