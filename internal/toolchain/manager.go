@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,11 +25,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ulikunitz/xz"
 )
 
 const (
 	defaultUpdateCheckInterval = 24 * time.Hour
+	maxDownloadBytes           = 1 << 30   // 1 GiB safety cap per downloaded artifact
 	maxArchiveFileBytes        = 512 << 20 // 512 MiB safety cap per file
+	maxArchiveTotalBytes       = 1 << 30   // 1 GiB safety cap per unpacked archive
+	maxArchiveEntries          = 50000
 )
 
 // Option configures a toolchain Manager.
@@ -122,8 +128,11 @@ func (m *Manager) StateVersion() uint64 {
 // NewManager creates a Manager storing managed tools under filepath.Join(appDataDir, "tools").
 func NewManager(appDataDir string, opts ...Option) *Manager {
 	m := &Manager{
-		toolsDir:      filepath.Join(appDataDir, "tools"),
-		httpClient:    &http.Client{Timeout: 5 * time.Minute},
+		toolsDir: filepath.Join(appDataDir, "tools"),
+		httpClient: &http.Client{
+			Timeout:       5 * time.Minute,
+			CheckRedirect: SafeRedirectPolicy,
+		},
 		now:           time.Now,
 		checkInterval: defaultUpdateCheckInterval,
 		lookPath:      exec.LookPath,
@@ -134,11 +143,7 @@ func NewManager(appDataDir string, opts ...Option) *Manager {
 		}
 	}
 	if m.provider == nil {
-		m.provider = &GitHubReleaseProvider{
-			Client:       m.httpClient,
-			MirrorPrefix: m.mirrorPrefix,
-			ProxyRoute:   m.proxyRouteFn,
-		}
+		m.provider = newDefaultReleaseProvider(m.httpClient, m.mirrorPrefix, m.proxyRouteFn)
 	}
 	return m
 }
@@ -386,6 +391,34 @@ func isExecutableFile(path string) bool {
 	return info.Mode()&0o111 != 0
 }
 
+// ManagedBundleJAR locates the unpacked OSGi/plugin JAR (e.g. java-debug)
+// inside the active IDE-managed tool directory, if installed.
+func (m *Manager) ManagedBundleJAR(spec ToolSpec) (string, bool) {
+	if m == nil || spec.ID == "" {
+		return "", false
+	}
+	m.mu.Lock()
+	state, err := m.readStateLocked(spec.ID)
+	m.mu.Unlock()
+	if err != nil || state.ActiveVersion == "" {
+		return "", false
+	}
+	dir, err := m.ToolDir(spec.ID)
+	if err != nil {
+		return "", false
+	}
+	verDir := filepath.Join(dir, state.ActiveVersion)
+	relJar, err := locateMatchingJar(verDir, spec.JarEntryPattern)
+	if err != nil {
+		return "", false
+	}
+	full, err := safeJoin(verDir, relJar)
+	if err != nil {
+		return "", false
+	}
+	return full, true
+}
+
 // Install downloads, verifies SHA-256, unpacks to tools/<id>/<version>/, atomically
 // updates state.json (shifting ActiveVersion to PreviousVersion), and prunes older versions.
 // Any failure cleans up staging artifacts without touching ActiveVersion.
@@ -398,9 +431,9 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, asset.Version)
 	}
 	downloadURL := m.rewriteURL(asset.URL)
-	parsedURL, err := url.Parse(downloadURL)
-	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidDownloadURL, asset.URL)
+	parsedURL, err := validateDownloadURL(downloadURL)
+	if err != nil {
+		return ToolState{}, err
 	}
 	if err := os.MkdirAll(toolDir, 0o755); err != nil {
 		return ToolState{}, err
@@ -430,7 +463,7 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	report("downloading", 0, -1)
 	candidates := []string{downloadURL}
 	if canonical := strings.TrimSpace(asset.URL); canonical != "" && canonical != downloadURL {
-		if cu, err := url.Parse(canonical); err == nil && (cu.Scheme == "http" || cu.Scheme == "https") {
+		if _, err := validateDownloadURL(canonical); err == nil {
 			candidates = append(candidates, canonical)
 		}
 	}
@@ -474,12 +507,16 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > maxDownloadBytes {
+				_ = outFile.Close()
+				return ToolState{}, fmt.Errorf("%w: %s exceeded %d bytes", ErrDownloadTooLarge, spec.ID, maxDownloadBytes)
+			}
 			if _, writeErr := outFile.Write(buf[:n]); writeErr != nil {
 				_ = outFile.Close()
 				return ToolState{}, writeErr
 			}
 			_, _ = hasher.Write(buf[:n])
-			downloaded += int64(n)
 			report("downloading", downloaded, resp.ContentLength)
 		}
 		if errors.Is(readErr, io.EOF) {
@@ -515,13 +552,19 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	}
 	binaryName = platformBinaryName(binaryName)
 	format := detectArchiveFormat(asset.Format, parsedURL.Path)
+	rawAssetBase := filepath.Base(parsedURL.Path)
+	lowerAssetPath := strings.ToLower(parsedURL.Path)
 	switch format {
-	case ArchiveZip:
+	case ArchiveZip, ArchiveVSIX:
 		if err := unpackZip(archivePath, unpackDir); err != nil {
 			return ToolState{}, err
 		}
 	case ArchiveTarGz:
 		if err := unpackTarGz(archivePath, unpackDir); err != nil {
+			return ToolState{}, err
+		}
+	case ArchiveTarXz:
+		if err := unpackTarXz(archivePath, unpackDir); err != nil {
 			return ToolState{}, err
 		}
 	case ArchiveGzip:
@@ -530,7 +573,17 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 			return ToolState{}, err
 		}
 	default:
-		dest := filepath.Join(unpackDir, binaryName)
+		destName := binaryName
+		if strings.HasSuffix(lowerAssetPath, ".jar") || strings.HasSuffix(lowerAssetPath, ".phar") {
+			if err := validateSegment(rawAssetBase); err != nil {
+				return ToolState{}, fmt.Errorf("%w: %q", ErrUnsafeArchiveEntry, rawAssetBase)
+			}
+			if err := validateLauncherRelPath(rawAssetBase); err != nil {
+				return ToolState{}, err
+			}
+			destName = rawAssetBase
+		}
+		dest := filepath.Join(unpackDir, destName)
 		if err := os.Rename(archivePath, dest); err != nil {
 			return ToolState{}, err
 		}
@@ -539,7 +592,7 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 		}
 	}
 
-	relBinary, err := locateUnpackedBinary(unpackDir, binaryName)
+	relBinary, err := resolveOrWrapUnpackedBinary(unpackDir, spec, binaryName, lowerAssetPath)
 	if err != nil {
 		return ToolState{}, err
 	}
@@ -602,11 +655,38 @@ func (m *Manager) activateUnpacked(toolDir, stagingDir, unpackDir, toolID, versi
 	return nextState, nil
 }
 
+func hasConfiguredReleaseSource(spec ToolSpec) bool {
+	return spec.EclipseJDTLS ||
+		spec.HashiCorpProduct != "" ||
+		spec.ZigDownloadIndex ||
+		spec.OpenVSXExtension != "" ||
+		spec.GitHubRepo != "" ||
+		spec.MavenCoordinate != ""
+}
+
+// CanInstall reports whether spec has a configured upstream release source
+// or isolated package-manager installer (or a custom test ReleaseProvider).
+func (m *Manager) CanInstall(spec ToolSpec) bool {
+	if m != nil && m.customProvider {
+		return true
+	}
+	return hasConfiguredReleaseSource(spec) || spec.PackageInstall != nil
+}
+
+// CanCheckUpdates reports whether spec has an upstream release source
+// capable of checking for newer versions.
+func (m *Manager) CanCheckUpdates(spec ToolSpec) bool {
+	if m != nil && m.customProvider {
+		return true
+	}
+	return hasConfiguredReleaseSource(spec)
+}
+
 // InstallLatest queries the configured ReleaseProvider and installs the latest release,
 // or uses an isolated package-manager install (with active proxy env vars) for tools
-// that do not publish standalone platform binaries on GitHub Releases.
+// that do not publish standalone platform binaries on upstream release feeds.
 func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
-	if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || spec.GitHubRepo == "") {
+	if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || !hasConfiguredReleaseSource(spec)) {
 		return m.installFromPackage(ctx, spec, progress)
 	}
 	if m.provider == nil {
@@ -620,6 +700,8 @@ func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress fun
 		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {
 			if state, pkgErr := m.installFromPackage(ctx, spec, progress); pkgErr == nil {
 				return state, nil
+			} else {
+				return ToolState{}, fmt.Errorf("%v (package fallback failed: %w)", err, pkgErr)
 			}
 		}
 		return ToolState{}, err
@@ -793,10 +875,14 @@ func detectArchiveFormat(explicit ArchiveFormat, urlPath string) ArchiveFormat {
 	}
 	lower := strings.ToLower(urlPath)
 	switch {
+	case strings.HasSuffix(lower, ".vsix"):
+		return ArchiveVSIX
 	case strings.HasSuffix(lower, ".zip"):
 		return ArchiveZip
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
 		return ArchiveTarGz
+	case strings.HasSuffix(lower, ".tar.xz"), strings.HasSuffix(lower, ".txz"):
+		return ArchiveTarXz
 	case strings.HasSuffix(lower, ".gz"):
 		return ArchiveGzip
 	default:
@@ -824,10 +910,14 @@ func unpackGzip(archivePath, destPath string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, io.LimitReader(gz, maxArchiveFileBytes))
+	written, copyErr := io.Copy(out, io.LimitReader(gz, maxArchiveFileBytes+1))
 	closeErr := out.Close()
 	if copyErr != nil {
 		return copyErr
+	}
+	if written > maxArchiveFileBytes {
+		_ = os.Remove(destPath)
+		return fmt.Errorf("%w: gzip payload exceeds %d bytes", ErrArchiveTooLarge, maxArchiveFileBytes)
 	}
 	return closeErr
 }
@@ -839,23 +929,39 @@ func unpackZip(archivePath, destDir string) error {
 	}
 	defer zr.Close()
 
+	if len(zr.File) > maxArchiveEntries {
+		return fmt.Errorf("%w: zip contains %d entries (limit %d)", ErrArchiveTooLarge, len(zr.File), maxArchiveEntries)
+	}
+
 	cleanDest := filepath.Clean(destDir)
+	root, err := os.OpenRoot(cleanDest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	var totalBytes int64
 	for _, f := range zr.File {
-		target, err := safeJoin(cleanDest, f.Name)
+		relPath, err := safeRelPath(cleanDest, f.Name)
 		if err != nil {
 			return err
 		}
 		if f.FileInfo().Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%w: symlink %s", ErrUnsafeArchiveEntry, f.Name)
 		}
+		if relPath == "." {
+			continue
+		}
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(relPath, 0o755); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+		if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+			if err := root.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
 		}
 		rc, err := f.Open()
 		if err != nil {
@@ -865,17 +971,23 @@ func unpackZip(archivePath, destDir string) error {
 		if mode == 0 {
 			mode = 0o644
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		out, err := root.OpenFile(relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, io.LimitReader(rc, maxArchiveFileBytes))
+		remaining := maxArchiveTotalBytes - totalBytes
+		limit := min(int64(maxArchiveFileBytes), remaining)
+		written, copyErr := io.Copy(out, io.LimitReader(rc, limit+1))
 		closeErr := out.Close()
 		_ = rc.Close()
 		if copyErr != nil {
 			return copyErr
 		}
+		if written > limit {
+			return fmt.Errorf("%w: %s exceeds archive safety cap", ErrArchiveTooLarge, f.Name)
+		}
+		totalBytes += written
 		if closeErr != nil {
 			return closeErr
 		}
@@ -896,8 +1008,35 @@ func unpackTarGz(archivePath, destDir string) error {
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	return unpackTarReader(tar.NewReader(gz), destDir)
+}
+
+func unpackTarXz(archivePath, destDir string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	xr, err := xz.NewReader(f)
+	if err != nil {
+		return err
+	}
+	return unpackTarReader(tar.NewReader(xr), destDir)
+}
+
+func unpackTarReader(tr *tar.Reader, destDir string) error {
 	cleanDest := filepath.Clean(destDir)
+	root, err := os.OpenRoot(cleanDest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	var (
+		entries    int
+		totalBytes int64
+	)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -906,32 +1045,50 @@ func unpackTarGz(archivePath, destDir string) error {
 		if err != nil {
 			return err
 		}
-		target, err := safeJoin(cleanDest, hdr.Name)
+		entries++
+		if entries > maxArchiveEntries {
+			return fmt.Errorf("%w: tar contains more than %d entries", ErrArchiveTooLarge, maxArchiveEntries)
+		}
+		relPath, err := safeRelPath(cleanDest, hdr.Name)
 		if err != nil {
 			return err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if relPath == "." {
+				continue
+			}
+			if err := root.MkdirAll(relPath, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+		case tar.TypeReg, tar.TypeRegA:
+			if relPath == "." {
+				continue
+			}
+			if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+				if err := root.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
 			}
 			mode := os.FileMode(hdr.Mode) & 0o777
 			if mode == 0 {
 				mode = 0o644
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			out, err := root.OpenFile(relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(out, io.LimitReader(tr, maxArchiveFileBytes))
+			remaining := maxArchiveTotalBytes - totalBytes
+			limit := min(int64(maxArchiveFileBytes), remaining)
+			written, copyErr := io.Copy(out, io.LimitReader(tr, limit+1))
 			closeErr := out.Close()
 			if copyErr != nil {
 				return copyErr
 			}
+			if written > limit {
+				return fmt.Errorf("%w: %s exceeds archive safety cap", ErrArchiveTooLarge, hdr.Name)
+			}
+			totalBytes += written
 			if closeErr != nil {
 				return closeErr
 			}
@@ -942,11 +1099,16 @@ func unpackTarGz(archivePath, destDir string) error {
 	return nil
 }
 
-func safeJoin(base, rel string) (string, error) {
+func safeRelPath(base, rel string) (string, error) {
 	if strings.ContainsRune(rel, '\x00') {
 		return "", ErrUnsafeArchiveEntry
 	}
-	cleaned := filepath.Clean(filepath.FromSlash(rel))
+	// Reject Windows-style drive prefixes or backslashes attempting traversal.
+	normalized := strings.ReplaceAll(rel, "\\", "/")
+	if strings.HasPrefix(normalized, "/") || (len(normalized) >= 2 && normalized[1] == ':') {
+		return "", fmt.Errorf("%w: %s", ErrUnsafeArchiveEntry, rel)
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(normalized))
 	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%w: %s", ErrUnsafeArchiveEntry, rel)
 	}
@@ -955,45 +1117,271 @@ func safeJoin(base, rel string) (string, error) {
 	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%w: %s", ErrUnsafeArchiveEntry, rel)
 	}
-	return target, nil
+	return relCheck, nil
 }
 
-func locateUnpackedBinary(root, binaryName string) (string, error) {
-	if binaryName == "" {
-		return "", ErrBinaryNotFound
+func safeJoin(base, rel string) (string, error) {
+	relCheck, err := safeRelPath(base, rel)
+	if err != nil {
+		return "", err
 	}
-	candidates := []string{binaryName}
-	if runtime.GOOS == "windows" {
-		base := strings.TrimSuffix(binaryName, ".exe")
-		if base != "" {
-			for _, ext := range []string{".exe", ".cmd", ".bat"} {
-				cand := base + ext
-				if cand != binaryName {
-					candidates = append(candidates, cand)
+	return filepath.Join(base, relCheck), nil
+}
+
+func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lowerAssetPath string) (string, error) {
+	// 1. Node.js entry point (e.g., js-debug dapDebugServer.js, php-debug phpDebug.js).
+	if spec.NodeEntryPoint != "" {
+		entryTarget, err := safeJoin(unpackDir, spec.NodeEntryPoint)
+		if err != nil {
+			return "", err
+		}
+		if info, statErr := os.Stat(entryTarget); statErr != nil || info.IsDir() {
+			return "", fmt.Errorf("%w: node entry point %s", ErrBinaryNotFound, spec.NodeEntryPoint)
+		}
+		return writeManagedLauncher(unpackDir, binaryName, "node", nil, spec.NodeEntryPoint)
+	}
+
+	// 2. Direct .jar download (Maven Central or GitHub JAR fallback).
+	if strings.HasSuffix(lowerAssetPath, ".jar") {
+		jarRel, err := locateMatchingJar(unpackDir, spec.JarEntryPattern)
+		if err != nil {
+			return "", err
+		}
+		if spec.OSGiBundle {
+			return writeBundleShim(unpackDir, binaryName, jarRel)
+		}
+		return writeManagedLauncher(unpackDir, binaryName, "java", []string{"-jar"}, jarRel)
+	}
+
+	// 3. PHP PHAR archive (phpactor, php-cs-fixer, pint).
+	if spec.AllowPhar && strings.HasSuffix(lowerAssetPath, ".phar") {
+		pharRel, err := locateMatchingExt(unpackDir, ".phar")
+		if err != nil {
+			return "", err
+		}
+		return writeManagedLauncher(unpackDir, binaryName, "php", nil, pharRel)
+	}
+
+	// 4. Native binary or alias / platform-prefixed executable inside archive.
+	relBinary, err := locateUnpackedBinaryForSpec(unpackDir, binaryName, spec.BinaryAliases, spec.BinaryPrefixes)
+	if err == nil {
+		return relBinary, nil
+	}
+
+	// 5. Embedded JAR inside unpacked .vsix / archive (e.g., java-debug plugin JAR, groovy-language-server-all.jar).
+	if spec.JarEntryPattern != "" {
+		if jarRel, jarErr := locateMatchingJar(unpackDir, spec.JarEntryPattern); jarErr == nil {
+			if spec.OSGiBundle {
+				return writeBundleShim(unpackDir, binaryName, jarRel)
+			}
+			return writeManagedLauncher(unpackDir, binaryName, "java", []string{"-jar"}, jarRel)
+		}
+	}
+
+	// 6. Python script entry point fallback (e.g., Eclipse JDT.LS bin/jdtls on Windows).
+	if spec.PythonEntryPoint != "" {
+		entryTarget, pyErr := safeJoin(unpackDir, spec.PythonEntryPoint)
+		if pyErr == nil {
+			if info, statErr := os.Stat(entryTarget); statErr == nil && !info.IsDir() {
+				pyCmd := "python3"
+				if runtime.GOOS == "windows" {
+					pyCmd = "python"
 				}
+				return writeManagedLauncher(unpackDir, binaryName, pyCmd, nil, spec.PythonEntryPoint)
 			}
 		}
 	}
-	matchesName := func(name string) bool {
-		for _, cand := range candidates {
-			if runtime.GOOS == "windows" {
-				if strings.EqualFold(name, cand) {
-					return true
-				}
-			} else if name == cand {
-				return true
-			}
-		}
-		return false
+	return "", err
+}
+
+var pythonModuleNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+func validatePythonModuleName(moduleName string) error {
+	if moduleName == "" || !pythonModuleNameRe.MatchString(moduleName) ||
+		strings.HasPrefix(moduleName, "-") || strings.HasPrefix(moduleName, ".") ||
+		strings.Contains(moduleName, "..") {
+		return fmt.Errorf("%w: unsafe python module name %q", ErrUnsafeArchiveEntry, moduleName)
 	}
+	return nil
+}
+
+// validateLauncherRelPath ensures a relative path interpolated into a generated
+// POSIX sh or Windows cmd launcher contains no path traversal or shell/batch
+// metacharacters (\x00, \r, \n, ", ', `, $, %, !, &, |, ;, <, >, ^, (, ), etc.).
+func validateLauncherRelPath(rel string) error {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") {
+		return fmt.Errorf("%w: unsafe launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	if strings.ContainsAny(rel, "\x00\r\n\"'`$%!&|;<>^(){}[]*?~#") {
+		return fmt.Errorf("%w: unsafe metacharacter in launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	cleaned := filepath.ToSlash(filepath.Clean(rel))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return fmt.Errorf("%w: unsafe relative launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	if len(cleaned) >= 2 && cleaned[1] == ':' {
+		return fmt.Errorf("%w: drive-prefixed launcher path %q", ErrUnsafeArchiveEntry, rel)
+	}
+	for _, r := range cleaned {
+		ok := (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '-' || r == '/' || r == '+' || r == '@' || r == ' '
+		if !ok {
+			return fmt.Errorf("%w: disallowed character %q in launcher path %q", ErrUnsafeArchiveEntry, r, rel)
+		}
+	}
+	return nil
+}
+
+func validateLauncherToken(tok string) error {
+	if tok == "" || strings.ContainsAny(tok, " \t\x00\r\n\"'`$%!&|;<>^(){}[]*?~#\\") {
+		return fmt.Errorf("%w: unsafe launcher token %q", ErrUnsafeArchiveEntry, tok)
+	}
+	return nil
+}
+
+func posixSingleQuoteEscape(s string) string {
+	return strings.ReplaceAll(s, "'", "'\\''")
+}
+
+func writeManagedLauncher(unpackDir, binaryName, runtimeCmd string, runtimeArgs []string, targetRel string) (string, error) {
+	return writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd, runtimeArgs, targetRel, runtime.GOOS)
+}
+
+func writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd string, runtimeArgs []string, targetRel, goos string) (string, error) {
+	relSlash := filepath.ToSlash(filepath.Clean(targetRel))
+	if err := validateLauncherRelPath(relSlash); err != nil {
+		return "", err
+	}
+	if err := validateLauncherToken(runtimeCmd); err != nil {
+		return "", err
+	}
+	for _, arg := range runtimeArgs {
+		if err := validateLauncherToken(arg); err != nil {
+			return "", err
+		}
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	var argsPart string
+	if len(runtimeArgs) > 0 {
+		argsPart = strings.Join(runtimeArgs, " ") + " "
+	}
+	if goos == "windows" {
+		launcherName := stem + ".cmd"
+		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n%s %s\"%%~dp0%s\" %%*\r\n", runtimeCmd, argsPart, winTarget)
+		dest := filepath.Join(unpackDir, launcherName)
+		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+			return "", err
+		}
+		return launcherName, nil
+	}
+	launcherName := stem
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec %s %s\"$DIR/\"'%s' \"$@\"\n", runtimeCmd, argsPart, posixSingleQuoteEscape(relSlash))
+	dest := filepath.Join(unpackDir, launcherName)
+	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+		return "", err
+	}
+	return launcherName, nil
+}
+
+// writeBundleShim writes a safe executable descriptor shim for OSGi bundle JARs
+// (such as com.microsoft.java.debug.plugin-*.jar) that have no Main-Class and
+// are loaded by JDT.LS via initializationOptions.bundles rather than `java -jar`.
+func writeBundleShim(unpackDir, binaryName, jarRel string) (string, error) {
+	return writeBundleShimForOS(unpackDir, binaryName, jarRel, runtime.GOOS)
+}
+
+func writeBundleShimForOS(unpackDir, binaryName, jarRel, goos string) (string, error) {
+	relSlash := filepath.ToSlash(filepath.Clean(jarRel))
+	if err := validateLauncherRelPath(relSlash); err != nil {
+		return "", err
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	if goos == "windows" {
+		launcherName := stem + ".cmd"
+		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\necho %%~dp0%s\r\n", winTarget)
+		dest := filepath.Join(unpackDir, launcherName)
+		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+			return "", err
+		}
+		return launcherName, nil
+	}
+	launcherName := stem
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nprintf '%%s\\n' \"$DIR/\"'%s'\n", posixSingleQuoteEscape(relSlash))
+	dest := filepath.Join(unpackDir, launcherName)
+	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+		return "", err
+	}
+	return launcherName, nil
+}
+
+func locateMatchingJar(root, pattern string) (string, error) {
+	patLower := strings.ToLower(strings.TrimSpace(pattern))
+	var (
+		exact    string
+		fallback string
+	)
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		lower := strings.ToLower(d.Name())
+		if !strings.HasSuffix(lower, ".jar") {
+			return nil
+		}
+		if strings.Contains(lower, "-sources.") || strings.Contains(lower, "-javadoc.") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if patLower != "" && strings.Contains(lower, patLower) {
+			exact = relSlash
+			return filepath.SkipAll
+		}
+		if fallback == "" {
+			fallback = relSlash
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if exact != "" {
+		return exact, nil
+	}
+	if patLower == "" && fallback != "" {
+		return fallback, nil
+	}
+	return "", fmt.Errorf("%w: no matching .jar found (pattern %q)", ErrBinaryNotFound, pattern)
+}
+
+func locateMatchingExt(root, ext string) (string, error) {
+	extLower := strings.ToLower(ext)
 	var found string
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() {
 			return walkErr
 		}
-		if matchesName(d.Name()) {
-			rel, err := filepath.Rel(root, path)
-			if err == nil {
+		if strings.HasSuffix(strings.ToLower(d.Name()), extLower) {
+			if rel, err := filepath.Rel(root, path); err == nil {
 				found = filepath.ToSlash(rel)
 				return filepath.SkipAll
 			}
@@ -1004,9 +1392,138 @@ func locateUnpackedBinary(root, binaryName string) (string, error) {
 		return "", err
 	}
 	if found == "" {
-		return "", fmt.Errorf("%w: %s", ErrBinaryNotFound, binaryName)
+		return "", fmt.Errorf("%w: no %s file found", ErrBinaryNotFound, ext)
 	}
 	return found, nil
+}
+
+func locateUnpackedBinary(root, binaryName string) (string, error) {
+	return locateUnpackedBinaryForSpec(root, binaryName, nil, nil)
+}
+
+func locateUnpackedBinaryForSpec(root, binaryName string, aliases, prefixes []string) (string, error) {
+	return locateUnpackedBinaryForOS(root, binaryName, aliases, prefixes, runtime.GOOS)
+}
+
+func locateUnpackedBinaryForOS(root, binaryName string, aliases, prefixes []string, goos string) (string, error) {
+	if binaryName == "" && len(aliases) == 0 && len(prefixes) == 0 {
+		return "", ErrBinaryNotFound
+	}
+	isWrongOSExt := func(name string) bool {
+		lower := strings.ToLower(name)
+		if goos == "windows" {
+			return strings.HasSuffix(lower, ".sh")
+		}
+		return strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") || strings.HasSuffix(lower, ".exe")
+	}
+	expand := func(names []string, filterWrongOS bool) []string {
+		var out []string
+		for _, n := range names {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			if filterWrongOS && isWrongOSExt(n) {
+				continue
+			}
+			out = append(out, n)
+			if goos == "windows" {
+				lower := strings.ToLower(n)
+				if strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") {
+					continue
+				}
+				base := n
+				if strings.HasSuffix(lower, ".exe") {
+					base = n[:len(n)-4]
+				}
+				for _, ext := range []string{".exe", ".cmd", ".bat"} {
+					cand := base + ext
+					if !strings.EqualFold(cand, n) {
+						out = append(out, cand)
+					}
+				}
+			}
+		}
+		return out
+	}
+	primaryCandidates := expand([]string{binaryName}, false)
+	aliasCandidates := expand(aliases, true)
+	matchRank := func(name string, list []string) int {
+		for idx, cand := range list {
+			if goos == "windows" {
+				if strings.EqualFold(name, cand) {
+					return idx
+				}
+			} else if name == cand {
+				return idx
+			}
+		}
+		return -1
+	}
+	matchesPrefix := func(name string) bool {
+		if isWrongOSExt(name) {
+			return false
+		}
+		lower := strings.ToLower(name)
+		// Never select metadata, checksum, or library files by prefix.
+		for _, skip := range []string{".sha256", ".sha512", ".txt", ".md", ".json", ".xml", ".dll", ".so", ".dylib", ".pdb"} {
+			if strings.HasSuffix(lower, skip) {
+				return false
+			}
+		}
+		for _, pfx := range prefixes {
+			pl := strings.ToLower(strings.TrimSpace(pfx))
+			if pl != "" && strings.HasPrefix(lower, pl) {
+				if len(lower) == len(pl) || lower[len(pl)] == '-' || lower[len(pl)] == '_' || lower[len(pl)] == '.' {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	var (
+		primaryFound string
+		aliasFound   string
+		aliasRank    = -1
+		prefixFound  string
+	)
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		name := d.Name()
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if matchRank(name, primaryCandidates) >= 0 {
+			primaryFound = relSlash
+			return filepath.SkipAll
+		}
+		if r := matchRank(name, aliasCandidates); r >= 0 && (aliasRank < 0 || r < aliasRank) {
+			aliasRank = r
+			aliasFound = relSlash
+		}
+		if prefixFound == "" && matchesPrefix(name) {
+			prefixFound = relSlash
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case primaryFound != "":
+		return primaryFound, nil
+	case aliasFound != "":
+		return aliasFound, nil
+	case prefixFound != "":
+		return prefixFound, nil
+	default:
+		return "", fmt.Errorf("%w: %s", ErrBinaryNotFound, binaryName)
+	}
 }
 
 // compareVersion compares dotted numeric/semver strings (e.g. "v0.9.10" vs "0.9.2").
@@ -1065,9 +1582,10 @@ func compareVersion(a, b string) int {
 }
 
 // GitHubReleaseProvider discovers latest releases from GitHub's releases API,
-// automatically falling back to GitHub web release redirects + expanded_assets
-// when api.github.com is rate-limited (common on shared proxy exit IPs) or
-// rejected by a mirror prefix.
+// automatically scanning recent releases when the latest release has no matching
+// binary asset or when a monorepo ReleaseTagPrefix is configured, and falling
+// back to GitHub web release redirects + expanded_assets when api.github.com is
+// rate-limited or rejected by a mirror prefix.
 type GitHubReleaseProvider struct {
 	Client       *http.Client
 	MirrorPrefix func() string
@@ -1075,11 +1593,35 @@ type GitHubReleaseProvider struct {
 	WebBaseURL   string // defaults to "https://github.com" when APIBaseURL is empty or api.github.com
 	AuthToken    func() string
 	ProxyRoute   func(ctx context.Context, rawURL string) string
+	GOOS         string // optional override for deterministic tests
+	GOARCH       string // optional override for deterministic tests
 }
 
 type releaseCandidateAsset struct {
 	Name string
 	URL  string
+}
+
+type githubReleasePayload struct {
+	TagName    string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+func (p *GitHubReleaseProvider) targetOSArch() (string, string) {
+	goos := runtime.GOOS
+	goarch := runtime.GOARCH
+	if p != nil && p.GOOS != "" {
+		goos = p.GOOS
+	}
+	if p != nil && p.GOARCH != "" {
+		goarch = p.GOARCH
+	}
+	return goos, goarch
 }
 
 func (p *GitHubReleaseProvider) httpClient() *http.Client {
@@ -1141,12 +1683,7 @@ func (p *GitHubReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec
 	return ReleaseInfo{}, apiErr
 }
 
-func (p *GitHubReleaseProvider) latestReleaseFromAPI(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
-	base := strings.TrimRight(strings.TrimSpace(p.APIBaseURL), "/")
-	if base == "" {
-		base = "https://api.github.com"
-	}
-	canonical := fmt.Sprintf("%s/repos/%s/releases/latest", base, spec.GitHubRepo)
+func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical, toolID string) ([]byte, int, error) {
 	candidates := []string{canonical}
 	if p.MirrorPrefix != nil {
 		if mirrored := ApplyGitHubMirror(canonical, p.MirrorPrefix()); mirrored != "" && mirrored != canonical {
@@ -1155,7 +1692,10 @@ func (p *GitHubReleaseProvider) latestReleaseFromAPI(ctx context.Context, spec T
 	}
 
 	tok := p.token()
-	var lastErr error
+	var (
+		lastErr    error
+		lastStatus int
+	)
 	for _, endpoint := range candidates {
 		headers := http.Header{
 			"Accept":     {"application/vnd.github+json"},
@@ -1168,53 +1708,150 @@ func (p *GitHubReleaseProvider) latestReleaseFromAPI(ctx context.Context, spec T
 		}
 		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
 		if err != nil {
-			lastErr = fmt.Errorf("github release check for %s failed (%s%s): %w", spec.ID, endpoint, p.proxyRouteSuffix(ctx, endpoint), err)
+			lastErr = fmt.Errorf("github release check for %s failed (%s%s): %w", toolID, endpoint, p.proxyRouteSuffix(ctx, endpoint), err)
 			if ctx.Err() != nil {
-				return ReleaseInfo{}, lastErr
+				return nil, 0, lastErr
 			}
 			continue
 		}
+		lastStatus = resp.StatusCode
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			rateLimited := resp.StatusCode == http.StatusTooManyRequests ||
 				(resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0")
 			_ = resp.Body.Close()
 			if rateLimited {
-				lastErr = fmt.Errorf("github release check for %s returned HTTP %d (API rate limit exceeded%s)", spec.ID, resp.StatusCode, p.proxyRouteSuffix(ctx, endpoint))
+				lastErr = fmt.Errorf("github release check for %s returned HTTP %d (API rate limit exceeded%s)", toolID, resp.StatusCode, p.proxyRouteSuffix(ctx, endpoint))
 			} else {
-				lastErr = fmt.Errorf("github release check for %s returned HTTP %d%s", spec.ID, resp.StatusCode, p.proxyRouteSuffix(ctx, endpoint))
+				lastErr = fmt.Errorf("github release check for %s returned HTTP %d%s", toolID, resp.StatusCode, p.proxyRouteSuffix(ctx, endpoint))
 			}
 			continue
 		}
-		var payload struct {
-			TagName string `json:"tag_name"`
-			Assets  []struct {
-				Name               string `json:"name"`
-				BrowserDownloadURL string `json:"browser_download_url"`
-			} `json:"assets"`
-		}
-		decodeErr := json.NewDecoder(resp.Body).Decode(&payload)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMetadataResponseBytes))
 		_ = resp.Body.Close()
-		if decodeErr != nil {
-			lastErr = fmt.Errorf("decode github release for %s: %w", spec.ID, decodeErr)
+		if readErr != nil {
+			lastErr = readErr
 			continue
 		}
-		tag := strings.TrimSpace(payload.TagName)
-		if tag == "" {
-			lastErr = fmt.Errorf("github release for %s returned empty tag", spec.ID)
-			continue
-		}
-		version := strings.TrimPrefix(tag, "v")
-		assets := make([]releaseCandidateAsset, 0, len(payload.Assets))
-		for _, a := range payload.Assets {
-			assets = append(assets, releaseCandidateAsset{Name: a.Name, URL: a.BrowserDownloadURL})
-		}
-		info := ReleaseInfo{
-			Version: version,
-			Asset:   selectBestPlatformAsset(assets, version, spec, runtime.GOOS, runtime.GOARCH),
-		}
-		return info, nil
+		return body, resp.StatusCode, nil
 	}
-	return ReleaseInfo{}, lastErr
+	return nil, lastStatus, lastErr
+}
+
+func (p *GitHubReleaseProvider) releaseInfoFromPayload(payload githubReleasePayload, spec ToolSpec) (ReleaseInfo, bool) {
+	tag := strings.TrimSpace(payload.TagName)
+	if tag == "" {
+		return ReleaseInfo{}, false
+	}
+	if spec.ReleaseTagPrefix != "" && !strings.HasPrefix(tag, spec.ReleaseTagPrefix) {
+		return ReleaseInfo{}, false
+	}
+	version := normalizeReleaseVersion(tag, spec.ReleaseTagPrefix)
+	assets := make([]releaseCandidateAsset, 0, len(payload.Assets))
+	for _, a := range payload.Assets {
+		assets = append(assets, releaseCandidateAsset{Name: a.Name, URL: a.BrowserDownloadURL})
+	}
+	goos, goarch := p.targetOSArch()
+	return ReleaseInfo{
+		Version: version,
+		Asset:   selectBestPlatformAsset(assets, version, spec, goos, goarch),
+	}, true
+}
+
+func normalizeReleaseVersion(tag, tagPrefix string) string {
+	v := strings.TrimSpace(tag)
+	if tagPrefix != "" && strings.HasPrefix(v, tagPrefix) {
+		v = strings.TrimPrefix(v, tagPrefix)
+	}
+	if idx := strings.LastIndex(v, "@"); idx >= 0 && idx < len(v)-1 {
+		v = v[idx+1:]
+	}
+	v = strings.TrimPrefix(v, "v")
+	if cleaned := sanitizeInstalledVersion(v); cleaned != "" {
+		return cleaned
+	}
+	return strings.TrimPrefix(strings.TrimSpace(tag), "v")
+}
+
+func (p *GitHubReleaseProvider) latestReleaseFromAPI(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
+	base := strings.TrimRight(strings.TrimSpace(p.APIBaseURL), "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+
+	var latestFallback ReleaseInfo
+	var latestErr error
+
+	// 1. Check /releases/latest when no tag prefix filter is required.
+	if spec.ReleaseTagPrefix == "" {
+		canonical := fmt.Sprintf("%s/repos/%s/releases/latest", base, spec.GitHubRepo)
+		body, status, err := p.githubAPIRequest(ctx, canonical, spec.ID)
+		if err == nil {
+			var payload githubReleasePayload
+			if decodeErr := json.Unmarshal(body, &payload); decodeErr == nil {
+				if info, ok := p.releaseInfoFromPayload(payload, spec); ok {
+					if info.Asset != nil {
+						return info, nil
+					}
+					latestFallback = info
+				}
+			} else {
+				latestErr = fmt.Errorf("decode github release for %s: %w", spec.ID, decodeErr)
+			}
+		} else {
+			latestErr = err
+			// If rate-limited or network error, let web fallback take over immediately
+			// rather than wasting another rate-limited API call.
+			if status == http.StatusTooManyRequests || status == http.StatusForbidden || status == 0 {
+				return ReleaseInfo{}, latestErr
+			}
+		}
+	}
+
+	// 2. Scan recent releases when ReleaseTagPrefix is set OR when /releases/latest
+	// returned 404 or had no matching downloadable asset for this platform.
+	listURL := fmt.Sprintf("%s/repos/%s/releases?per_page=30", base, spec.GitHubRepo)
+	body, _, listErr := p.githubAPIRequest(ctx, listURL, spec.ID)
+	if listErr == nil {
+		var releases []githubReleasePayload
+		if decodeErr := json.Unmarshal(body, &releases); decodeErr == nil {
+			var prereleaseMatch *ReleaseInfo
+			for _, rel := range releases {
+				if rel.Draft {
+					continue
+				}
+				info, ok := p.releaseInfoFromPayload(rel, spec)
+				if !ok {
+					continue
+				}
+				if latestFallback.Version == "" && !rel.Prerelease {
+					latestFallback = info
+				}
+				if info.Asset != nil {
+					if !rel.Prerelease {
+						return info, nil
+					}
+					if prereleaseMatch == nil {
+						cp := info
+						prereleaseMatch = &cp
+					}
+				}
+			}
+			if prereleaseMatch != nil {
+				return *prereleaseMatch, nil
+			}
+		}
+	}
+
+	if latestFallback.Version != "" {
+		return latestFallback, nil
+	}
+	if latestErr != nil {
+		return ReleaseInfo{}, latestErr
+	}
+	if listErr != nil {
+		return ReleaseInfo{}, listErr
+	}
+	return ReleaseInfo{}, fmt.Errorf("github releases for %s returned no matching release", spec.ID)
 }
 
 var (
@@ -1222,58 +1859,138 @@ var (
 	githubReleaseTagHrefRe    = regexp.MustCompile(`href="[^"]+/releases/tag/([^"/?#]+)"`)
 )
 
+func (p *GitHubReleaseProvider) fetchGitHubWebPage(ctx context.Context, canonical string, headers http.Header, maxBytes int64) ([]byte, string, int, error) {
+	candidates := []string{canonical}
+	if p.MirrorPrefix != nil {
+		if mirrored := ApplyGitHubMirror(canonical, p.MirrorPrefix()); mirrored != "" && mirrored != canonical {
+			candidates = []string{mirrored, canonical}
+		}
+	}
+	var lastErr error
+	for _, endpoint := range candidates {
+		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, "", 0, lastErr
+			}
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+		finalURL := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalURL = resp.Request.URL.String()
+		}
+		status := resp.StatusCode
+		_ = resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if status >= 200 && status < 400 {
+			return body, finalURL, status, nil
+		}
+		lastErr = fmt.Errorf("HTTP %d", status)
+	}
+	return nil, "", 0, lastErr
+}
+
 func (p *GitHubReleaseProvider) latestReleaseFromWeb(ctx context.Context, spec ToolSpec, webBase string) (ReleaseInfo, error) {
-	latestURL := fmt.Sprintf("%s/%s/releases/latest", webBase, spec.GitHubRepo)
 	headers := http.Header{
 		"Accept":     {"text/html,application/xhtml+xml"},
 		"User-Agent": {"NativeIDEA"},
 	}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), latestURL, headers)
-	if err != nil {
-		return ReleaseInfo{}, fmt.Errorf("web release check (%s%s): %w", latestURL, p.proxyRouteSuffix(ctx, latestURL), err)
-	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	finalURL := ""
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
-	}
-	status := resp.StatusCode
-	_ = resp.Body.Close()
-	if status < 200 || status >= 400 {
-		return ReleaseInfo{}, fmt.Errorf("web release check returned HTTP %d%s", status, p.proxyRouteSuffix(ctx, latestURL))
+	goos, goarch := p.targetOSArch()
+	resolveTag := func(tag string) (ReleaseInfo, error) {
+		expandedURL := fmt.Sprintf("%s/%s/releases/expanded_assets/%s", webBase, spec.GitHubRepo, url.PathEscape(tag))
+		expHTML, _, _, err := p.fetchGitHubWebPage(ctx, expandedURL, headers, 2*1024*1024)
+		if err != nil {
+			return ReleaseInfo{}, fmt.Errorf("expanded assets (%s%s): %w", expandedURL, p.proxyRouteSuffix(ctx, expandedURL), err)
+		}
+		assets := parseExpandedReleaseAssets(string(expHTML), webBase)
+		version := normalizeReleaseVersion(tag, spec.ReleaseTagPrefix)
+		return ReleaseInfo{
+			Version: version,
+			Asset:   selectBestPlatformAsset(assets, version, spec, goos, goarch),
+		}, nil
 	}
 
-	tag := extractReleaseTagFromURL(finalURL)
-	if tag == "" {
-		if m := githubReleaseTagHrefRe.FindSubmatch(bodyBytes); len(m) == 2 {
-			tag = html.UnescapeString(string(m[1]))
+	var fallback ReleaseInfo
+	tried := make(map[string]struct{}, 8)
+
+	// 1. Check /releases/latest redirect first when no tag prefix filter is required.
+	if spec.ReleaseTagPrefix == "" {
+		latestURL := fmt.Sprintf("%s/%s/releases/latest", webBase, spec.GitHubRepo)
+		if bodyBytes, finalURL, _, err := p.fetchGitHubWebPage(ctx, latestURL, headers, 512*1024); err == nil {
+			tag := extractReleaseTagFromURL(finalURL)
+			if tag == "" {
+				if m := githubReleaseTagHrefRe.FindSubmatch(bodyBytes); len(m) == 2 {
+					tag = html.UnescapeString(string(m[1]))
+				}
+			}
+			if tag != "" {
+				tried[tag] = struct{}{}
+				info, err := resolveTag(tag)
+				if err == nil {
+					if info.Asset != nil {
+						return info, nil
+					}
+					fallback = info
+				}
+			}
+		} else if ctx.Err() != nil {
+			return ReleaseInfo{}, fmt.Errorf("web release check (%s%s): %w", latestURL, p.proxyRouteSuffix(ctx, latestURL), err)
 		}
 	}
-	if tag == "" {
-		return ReleaseInfo{}, fmt.Errorf("could not determine latest release tag for %s", spec.GitHubRepo)
+
+	// 2. Scan recent tags from /releases when ReleaseTagPrefix is configured or /releases/latest lacked a matching asset.
+	releasesURL := fmt.Sprintf("%s/%s/releases", webBase, spec.GitHubRepo)
+	listHTML, _, _, listErr := p.fetchGitHubWebPage(ctx, releasesURL, headers, 1024*1024)
+	if listErr == nil {
+		matches := githubReleaseTagHrefRe.FindAllSubmatch(listHTML, -1)
+		checked := 0
+		for _, m := range matches {
+			if len(m) != 2 || checked >= 8 {
+				break
+			}
+			tag := strings.TrimSpace(html.UnescapeString(string(m[1])))
+			if unescaped, err := url.PathUnescape(tag); err == nil {
+				tag = strings.TrimSpace(unescaped)
+			}
+			if tag == "" {
+				continue
+			}
+			if _, dup := tried[tag]; dup {
+				continue
+			}
+			if spec.ReleaseTagPrefix != "" && !strings.HasPrefix(tag, spec.ReleaseTagPrefix) {
+				continue
+			}
+			tried[tag] = struct{}{}
+			checked++
+			info, err := resolveTag(tag)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ReleaseInfo{}, err
+				}
+				continue
+			}
+			if fallback.Version == "" {
+				fallback = info
+			}
+			if info.Asset != nil {
+				return info, nil
+			}
+		}
 	}
 
-	expandedURL := fmt.Sprintf("%s/%s/releases/expanded_assets/%s", webBase, spec.GitHubRepo, url.PathEscape(tag))
-	expResp, err := doHTTPGetWithRetry(ctx, p.httpClient(), expandedURL, headers)
-	if err != nil {
-		return ReleaseInfo{}, fmt.Errorf("expanded assets (%s%s): %w", expandedURL, p.proxyRouteSuffix(ctx, expandedURL), err)
+	if fallback.Version != "" {
+		return fallback, nil
 	}
-	expHTML, readErr := io.ReadAll(io.LimitReader(expResp.Body, 2*1024*1024))
-	expStatus := expResp.StatusCode
-	_ = expResp.Body.Close()
-	if readErr != nil {
-		return ReleaseInfo{}, readErr
+	if listErr != nil {
+		return ReleaseInfo{}, fmt.Errorf("web releases list (%s%s): %w", releasesURL, p.proxyRouteSuffix(ctx, releasesURL), listErr)
 	}
-	if expStatus < 200 || expStatus >= 300 {
-		return ReleaseInfo{}, fmt.Errorf("expanded assets returned HTTP %d%s", expStatus, p.proxyRouteSuffix(ctx, expandedURL))
-	}
-
-	assets := parseExpandedReleaseAssets(string(expHTML), webBase)
-	version := strings.TrimPrefix(strings.TrimSpace(tag), "v")
-	return ReleaseInfo{
-		Version: version,
-		Asset:   selectBestPlatformAsset(assets, version, spec, runtime.GOOS, runtime.GOARCH),
-	}, nil
+	return ReleaseInfo{}, fmt.Errorf("could not determine latest release tag for %s", spec.GitHubRepo)
 }
 
 func extractReleaseTagFromURL(rawURL string) string {
@@ -1296,8 +2013,94 @@ func extractReleaseTagFromURL(rawURL string) string {
 	return strings.TrimSpace(tag)
 }
 
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
+}
+
+func validateDownloadURL(rawURL string) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed == nil || parsed.Host == "" {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidDownloadURL, rawURL)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "https":
+		return parsed, nil
+	case "http":
+		if isLoopbackHost(parsed.Hostname()) {
+			return parsed, nil
+		}
+		return nil, fmt.Errorf("%w: non-loopback http URL rejected (%q)", ErrInvalidDownloadURL, rawURL)
+	default:
+		return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidDownloadURL, parsed.Scheme)
+	}
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// SafeRedirectPolicy enforces HTTPS on non-loopback hosts, blocks HTTPS-to-HTTP
+// downgrades and unsupported schemes, and strips Authorization headers across hosts.
+func SafeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req == nil || req.URL == nil {
+		return ErrInvalidDownloadURL
+	}
+	if _, err := validateDownloadURL(req.URL.String()); err != nil {
+		return err
+	}
+	if len(via) > 0 && via[len(via)-1] != nil && via[len(via)-1].URL != nil {
+		prevScheme := strings.ToLower(via[len(via)-1].URL.Scheme)
+		nextScheme := strings.ToLower(req.URL.Scheme)
+		if prevScheme == "https" && nextScheme != "https" {
+			return fmt.Errorf("%w: refused https-to-%s redirect to %q", ErrInvalidDownloadURL, nextScheme, req.URL.String())
+		}
+		if via[0] != nil && via[0].URL != nil && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+	}
+	return nil
+}
+
+func isAllowedExpandedAssetURL(u, baseURL *url.URL) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	if _, err := validateDownloadURL(u.String()); err != nil {
+		return false
+	}
+	if baseURL != nil && strings.EqualFold(u.Scheme, baseURL.Scheme) && strings.EqualFold(u.Host, baseURL.Host) {
+		return true
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")
+}
+
 func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsset {
 	base := strings.TrimRight(strings.TrimSpace(webBase), "/")
+	baseURL, _ := url.Parse(base)
 	matches := githubExpandedAssetHrefRe.FindAllStringSubmatch(htmlBody, -1)
 	seen := make(map[string]struct{}, len(matches))
 	assets := make([]releaseCandidateAsset, 0, len(matches))
@@ -1306,21 +2109,24 @@ func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsse
 			continue
 		}
 		href := strings.TrimSpace(html.UnescapeString(m[1]))
-		if href == "" {
+		if href == "" || strings.HasPrefix(href, "//") {
 			continue
 		}
 		fullURL := href
 		if strings.HasPrefix(href, "/") {
+			if base == "" {
+				continue
+			}
 			fullURL = base + href
+		}
+		u, err := url.Parse(fullURL)
+		if err != nil || !isAllowedExpandedAssetURL(u, baseURL) {
+			continue
 		}
 		if _, dup := seen[fullURL]; dup {
 			continue
 		}
 		seen[fullURL] = struct{}{}
-		u, err := url.Parse(fullURL)
-		if err != nil {
-			continue
-		}
 		name := filepath.Base(u.Path)
 		if unescaped, err := url.PathUnescape(name); err == nil {
 			name = unescaped
@@ -1334,8 +2140,24 @@ func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsse
 }
 
 func doHTTPGetWithRetry(ctx context.Context, client *http.Client, targetURL string, headers http.Header) (*http.Response, error) {
+	if _, err := validateDownloadURL(targetURL); err != nil {
+		return nil, err
+	}
 	if client == nil {
-		client = http.DefaultClient
+		client = &http.Client{CheckRedirect: SafeRedirectPolicy}
+	} else {
+		copied := *client
+		origCheck := client.CheckRedirect
+		copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if err := SafeRedirectPolicy(req, via); err != nil {
+				return err
+			}
+			if origCheck != nil {
+				return origCheck(req, via)
+			}
+			return nil
+		}
+		client = &copied
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -1377,9 +2199,11 @@ func selectBestPlatformAsset(assets []releaseCandidateAsset, version string, spe
 	bestScore := -1
 	var best releaseCandidateAsset
 	for _, a := range assets {
-		score := scorePlatformAsset(a.Name, goos, goarch)
+		score := scorePlatformAssetForSpec(a.Name, spec, goos, goarch)
 		if score > bestScore {
 			bestScore = score
+			best = a
+		} else if score >= 0 && score == bestScore && preferTiedAssetName(a.Name, best.Name) {
 			best = a
 		}
 	}
@@ -1393,42 +2217,114 @@ func selectBestPlatformAsset(assets []releaseCandidateAsset, version string, spe
 	}
 }
 
+func preferTiedAssetName(candidate, current string) bool {
+	if len(candidate) != len(current) {
+		// Prefer shorter names (e.g., tinymist-aarch64-... over tinymist-extra-aarch64-...)
+		return len(candidate) < len(current)
+	}
+	// Same length (e.g., erlang_ls-linux-27.tar.gz vs erlang_ls-linux-25.tar.gz): prefer higher version string.
+	return candidate > current
+}
+
 func scorePlatformAsset(name, goos, goarch string) int {
+	return scorePlatformAssetForSpec(name, ToolSpec{}, goos, goarch)
+}
+
+func scorePlatformAssetForSpec(name string, spec ToolSpec, goos, goarch string) int {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
 		return -1
 	}
+
 	for _, badSuffix := range []string{
-		".sha256", ".sha512", ".sha1", ".md5", ".sig", ".asc", ".pem", ".pub",
-		".json", ".txt", ".md", ".sbom", ".spdx", ".cdx",
-		".deb", ".rpm", ".apk", ".msi", ".dmg", ".pkg", ".vsix", ".whl",
-		".appimage", ".pdb", ".dsym", ".dwp", ".zst", ".tar.xz", ".txz", ".tar.bz2", ".7z",
-		".tar.zst", ".exe.zip.sha256",
+		".sha256", ".sha512", ".sha1", ".md5", ".sha256sum", ".sha512sum",
+		".sig", ".asc", ".minisig", ".idsig", ".pem", ".pub",
+		".json", ".jsonl", ".txt", ".md", ".sbom", ".spdx", ".cdx",
+		".deb", ".rpm", ".apk", ".aar", ".aab", ".msi", ".dmg", ".pkg", ".whl",
+		".appimage", ".pdb", ".dsym", ".dwp", ".zst", ".tar.zst", ".tar.bz2", ".tbz", ".7z",
+		".bsdiff", ".debug", ".ps1", ".sh", ".tpz", ".nupkg", ".exe.zip.sha256",
 	} {
 		if strings.HasSuffix(lower, badSuffix) {
 			return -1
 		}
 	}
-	if strings.Contains(lower, "source") || strings.Contains(lower, ".src.") || strings.Contains(lower, "debug-info") {
+
+	isVSIX := strings.HasSuffix(lower, ".vsix")
+	if isVSIX && !spec.AllowVSIX {
+		return -1
+	}
+	isPhar := strings.HasSuffix(lower, ".phar")
+	if isPhar && !spec.AllowPhar {
+		return -1
+	}
+	isJar := strings.HasSuffix(lower, ".jar")
+	if isJar {
+		if !spec.AllowJarFallback {
+			return -1
+		}
+		if strings.Contains(lower, "-javadoc.") || strings.Contains(lower, "-sources.") || strings.Contains(lower, "eclipse-plugin") {
+			return -1
+		}
+	}
+
+	for _, badSubstr := range []string{
+		"source", ".src.", "-src.", "_src.",
+		"debug-info", "debug-symbols", "debug_symbols",
+		"docs-tool", "-viewer-", "indexing_tools", "web_editor", "export_templates",
+		"doxygen", "man_pages", "test-suite", "bootstrap",
+		"figma-plugin", "completions", "omnisharp.http", "-mono_", "_mono_",
+		"wasm32", "wasip", "submodules",
+	} {
+		if strings.Contains(lower, badSubstr) {
+			return -1
+		}
+	}
+
+	// Enforce explicit AssetPrefix when configured on a monorepo/multi-tool release.
+	prefixBonus := 0
+	if pfx := strings.ToLower(strings.TrimSpace(spec.AssetPrefix)); pfx != "" {
+		if hasTokenPrefix(lower, pfx) {
+			prefixBonus = 30
+		} else {
+			return -1
+		}
+	} else {
+		for _, cand := range []string{spec.BinaryName, spec.ID} {
+			cl := strings.ToLower(strings.TrimSpace(cand))
+			if cl != "" && hasTokenPrefix(lower, cl) {
+				prefixBonus = 10
+				break
+			}
+		}
+	}
+
+	// Reject alpine and mobile Android archives explicitly (even when combined with "linux", e.g. linux-alpine / linux-android).
+	if strings.Contains(lower, "alpine") {
+		return -1
+	}
+	if goos != "android" && strings.Contains(lower, "android") {
 		return -1
 	}
 
 	osGroups := map[string][]string{
 		"darwin":  {"darwin", "apple", "macos", "osx", "-mac-", "_mac_", "-mac.", "_mac."},
 		"linux":   {"linux"},
-		"windows": {"windows", "win32", "win64", "pc-windows"},
+		"windows": {"windows", "win32", "win64", "pc-windows", "mingw64", "mingw32", "mingw", "-win-", "_win_", ".win-", ".win_"},
 		"freebsd": {"freebsd"},
 		"openbsd": {"openbsd"},
 		"netbsd":  {"netbsd"},
+		"android": {"android"},
+		"alpine":  {"alpine"},
 	}
 	archGroups := map[string][]string{
-		"arm64": {"arm64", "aarch64"},
-		"amd64": {"amd64", "x86_64", "x64"},
-		"386":   {"i686", "i386", "x86", "386"},
-		"arm":   {"armv7", "armv6", "armhf"},
+		"arm64": {"arm64", "aarch64", "aarch_64"},
+		"amd64": {"amd64", "x86_64", "x86-64", "x64", "64bit", "win64", "mingw64"},
+		"386":   {"i686", "i386", "ia32", "x86", "386", "32bit", "x86_32", "mingw32"},
+		"arm":   {"armv7", "armv6", "armhf", "arm32"},
 		"s390x": {"s390x"},
 		"ppc64": {"ppc64", "ppc64le"},
-		"riscv": {"riscv64"},
+		"riscv": {"riscv64", "riscv32"},
+		"loong": {"loongarch64"},
 	}
 	hasAny := func(tokens []string) bool {
 		for _, tok := range tokens {
@@ -1438,8 +2334,19 @@ func scorePlatformAsset(name, goos, goarch string) int {
 		}
 		return false
 	}
+	hasArchGroup := func(group string) bool {
+		for _, tok := range archGroups[group] {
+			if matchesArchToken(lower, tok) {
+				return true
+			}
+		}
+		return false
+	}
 
 	matchesTargetOS := hasAny(osGroups[goos])
+	if !matchesTargetOS && goos == "darwin" && (strings.HasSuffix(lower, "-mac") || strings.HasSuffix(lower, "_mac")) {
+		matchesTargetOS = true
+	}
 	if !matchesTargetOS && goos != "darwin" && goos != "linux" && goos != "windows" {
 		matchesTargetOS = strings.Contains(lower, goos)
 	}
@@ -1453,59 +2360,166 @@ func scorePlatformAsset(name, goos, goarch string) int {
 			break
 		}
 	}
+	// Bare Windows executables like marksman.exe have no OS keyword other than .exe.
+	if !matchesTargetOS && !matchesOtherOS && strings.HasSuffix(lower, ".exe") {
+		if goos == "windows" {
+			matchesTargetOS = true
+		} else {
+			matchesOtherOS = true
+		}
+	}
 	if matchesOtherOS && !matchesTargetOS {
 		return -1
 	}
 
-	matchesTargetArch := hasAny(archGroups[goarch])
+	matchesTargetArch := hasArchGroup(goarch)
 	if !matchesTargetArch && goarch != "arm64" && goarch != "amd64" {
-		matchesTargetArch = strings.Contains(lower, goarch)
+		matchesTargetArch = matchesArchToken(lower, goarch)
 	}
+	matchesAMD64 := hasArchGroup("amd64")
+	matchesNonAMD64OtherArch := false
 	matchesOtherArch := false
-	for k, toks := range archGroups {
+	for k := range archGroups {
 		if k == goarch {
 			continue
 		}
-		// Avoid false positive: "x86_64" contains "x86"
-		if k == "386" && (strings.Contains(lower, "x86_64") || strings.Contains(lower, "x86-64")) {
-			continue
-		}
-		if hasAny(toks) {
+		if hasArchGroup(k) {
 			matchesOtherArch = true
-			break
+			if k != "amd64" {
+				matchesNonAMD64OtherArch = true
+			}
 		}
 	}
-	if matchesOtherArch && !matchesTargetArch {
+	allowWinArm64X64Fallback := goos == "windows" && goarch == "arm64" && matchesTargetOS && matchesAMD64 && !matchesNonAMD64OtherArch
+	if matchesOtherArch && !matchesTargetArch && !allowWinArm64X64Fallback {
 		return -1
 	}
+
+	isArchive := strings.HasSuffix(lower, ".zip") ||
+		strings.HasSuffix(lower, ".tar.gz") ||
+		strings.HasSuffix(lower, ".tgz") ||
+		strings.HasSuffix(lower, ".tar.xz") ||
+		strings.HasSuffix(lower, ".txz") ||
+		isVSIX
 
 	score := 0
 	switch {
 	case matchesTargetOS && matchesTargetArch:
 		score = 100
 	case matchesTargetOS && !matchesOtherArch && (goos == "darwin" || strings.Contains(lower, "universal")):
-		// Universal macOS binaries/archives like marksman-macos or clangd-mac-19.1.2.zip.
+		// Universal macOS binaries/archives like marksman-macos or clangd-mac-23.1.0.zip.
 		score = 60
-	case !matchesTargetOS && !matchesOtherOS && !matchesTargetArch && !matchesOtherArch &&
-		(strings.HasSuffix(lower, ".zip") || strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz")):
-		// Platform-independent JVM/script archives like kotlin-language-server's server.zip or jdtls tarball.
+	case matchesTargetOS && !matchesOtherArch && goarch == "amd64":
+		// OS-tagged x86_64 archives without explicit arch suffix (clangd-linux-23.1.0.zip, sqls-linux, erlang_ls-linux, marksman.exe, lemminx-win32.zip).
+		score = 55
+	case matchesTargetOS && !matchesOtherArch && goos == "windows" && goarch == "arm64":
+		// Arch-less Windows binaries/archives (marksman.exe, lemminx-win32.zip, clangd-windows-*.zip, sqls-windows-*.zip) on Windows ARM64.
+		score = 45
+	case !matchesTargetOS && !matchesOtherOS && !matchesTargetArch && !matchesOtherArch && isPhar:
+		score = 25
+	case !matchesTargetOS && !matchesOtherOS && !matchesTargetArch && !matchesOtherArch && isArchive:
+		// Platform-independent JVM/script/VSIX archives like kotlin-language-server's server.zip, js-debug-dap.tar.gz, php-debug.vsix.
 		score = 20
+	case !matchesTargetOS && !matchesOtherOS && !matchesTargetArch && !matchesOtherArch && isJar:
+		score = 15
+		if pat := strings.ToLower(strings.TrimSpace(spec.JarEntryPattern)); pat != "" && strings.Contains(lower, pat) {
+			score += 8
+		} else if strings.Contains(lower, "all-deps") || strings.Contains(lower, "with-dependencies") || strings.Contains(lower, "standalone") || strings.Contains(lower, "uber") {
+			score += 5
+		}
+	case allowWinArm64X64Fallback:
+		// Windows 11 ARM64 runs x64 binaries natively via Prism when no ARM64 or platform-independent JVM artifact exists.
+		score = 12
 	default:
 		return -1
 	}
+
+	score += prefixBonus
 
 	switch {
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
 		score += 15
 	case strings.HasSuffix(lower, ".zip"):
 		score += 15
+	case strings.HasSuffix(lower, ".tar.xz"), strings.HasSuffix(lower, ".txz"):
+		score += 14
+	case isVSIX:
+		score += 13
 	case strings.HasSuffix(lower, ".gz"):
 		score += 12
 	default:
 		score += 10
 	}
-	if goos == "linux" && strings.Contains(lower, "gnu") {
+	if goos == "linux" {
+		if strings.Contains(lower, "gnu") {
+			score += 2
+		}
+		if strings.Contains(lower, "bionic") {
+			score -= 3
+		} else if strings.Contains(lower, "musl") {
+			score -= 1
+		}
+	}
+	if goos == "windows" && strings.Contains(lower, "msvc") {
 		score += 2
 	}
 	return score
+}
+
+func matchesArchToken(lower, tok string) bool {
+	if tok != "386" && tok != "x86" {
+		return strings.Contains(lower, tok)
+	}
+	isDelim := func(b byte) bool {
+		return b == '-' || b == '_' || b == '.'
+	}
+	for start := 0; start < len(lower); {
+		idx := strings.Index(lower[start:], tok)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(tok)
+		start = pos + 1
+
+		// Left boundary check: for numeric "386", require '-' or '_' (not '.' as in version 1.386.0).
+		if pos > 0 {
+			prev := lower[pos-1]
+			if tok == "386" {
+				if prev != '-' && prev != '_' {
+					continue
+				}
+			} else if !isDelim(prev) {
+				continue
+			}
+		}
+		// Right boundary check.
+		if end < len(lower) {
+			next := lower[end]
+			if !isDelim(next) {
+				continue
+			}
+			// Do not match "x86" inside "x86_64" or "x86-64".
+			if tok == "x86" && (strings.HasPrefix(lower[end:], "_64") || strings.HasPrefix(lower[end:], "-64")) {
+				continue
+			}
+			// For "386", avoid matching version segments like "-386.1" (dot followed by digit).
+			if tok == "386" && next == '.' && end+1 < len(lower) && lower[end+1] >= '0' && lower[end+1] <= '9' {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func hasTokenPrefix(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	if len(name) == len(prefix) {
+		return true
+	}
+	next := name[len(prefix)]
+	return next == '-' || next == '_' || next == '.'
 }
