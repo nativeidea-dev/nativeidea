@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -39,7 +40,109 @@ type DockerContainer struct {
 	ComposeService string `json:"-"`
 }
 
+const (
+	dockerCommandMaxOutputBytes = 4 << 20
+	dockerCommandWaitDelay      = 2 * time.Second
+)
+
+// UseProcessGroup configures cmd to run in its own process group so cancelling
+// its context terminates child processes cleanly across platforms.
+func UseProcessGroup(cmd *exec.Cmd) {
+	useProcessGroup(cmd)
+}
+
+type cappedOutputBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *cappedOutputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limit <= 0 {
+		return b.buf.Write(p)
+	}
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = b.buf.Write(p)
+		} else {
+			_, _ = b.buf.Write(p[:rem])
+			b.truncated = true
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *cappedOutputBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func (b *cappedOutputBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func configureDockerCmd(cmd *exec.Cmd) {
+	useProcessGroup(cmd)
+	cmd.WaitDelay = dockerCommandWaitDelay
+}
+
+func runDockerCapture(ctx context.Context, timeout time.Duration, dir, bin string, args []string) ([]byte, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	configureDockerCmd(cmd)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	stdout := &cappedOutputBuffer{limit: dockerCommandMaxOutputBytes}
+	stderr := &cappedOutputBuffer{limit: dockerCommandMaxOutputBytes}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.String(), err
+}
+
+func runDockerCombined(ctx context.Context, timeout time.Duration, dir, bin string, args []string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	configureDockerCmd(cmd)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out := &cappedOutputBuffer{limit: dockerCommandMaxOutputBytes}
+	cmd.Stdout, cmd.Stderr = out, out
+	err := cmd.Run()
+	return out.String(), err
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validateDockerIdentifier(value string) error {
+	if hasControlChar(value) {
+		return fmt.Errorf("invalid Docker identifier %q", value)
+	}
 	value = strings.TrimSpace(value)
 	if value == "" || strings.HasPrefix(value, "-") || strings.ContainsAny(value, " \t\r\n\x00;|&`$()") {
 		return fmt.Errorf("invalid Docker identifier %q", value)
@@ -47,13 +150,27 @@ func validateDockerIdentifier(value string) error {
 	return nil
 }
 
-func prependDockerContext(connection string, args []string) []string {
+func validateDockerContextName(connection string) (string, error) {
+	if hasControlChar(connection) {
+		return "", fmt.Errorf("invalid Docker context %q", connection)
+	}
 	connection = strings.TrimSpace(connection)
 	if connection == "" {
+		return "", nil
+	}
+	if err := validateDockerIdentifier(connection); err != nil {
+		return "", fmt.Errorf("invalid Docker context %q: %w", connection, err)
+	}
+	return connection, nil
+}
+
+func prependDockerContext(connection string, args []string) []string {
+	clean, err := validateDockerContextName(connection)
+	if err != nil || clean == "" {
 		return args
 	}
 	out := make([]string, 0, len(args)+2)
-	out = append(out, "--context", connection)
+	out = append(out, "--context", clean)
 	out = append(out, args...)
 	return out
 }
@@ -65,6 +182,9 @@ func DockerPSArgs(connection string) []string {
 
 // DockerActionArgs returns direct-argv arguments for start, stop, or restart on a container.
 func DockerActionArgs(connection, action, containerID string) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	switch action {
 	case "start", "stop", "restart":
 	default:
@@ -78,6 +198,9 @@ func DockerActionArgs(connection, action, containerID string) ([]string, error) 
 
 // DockerLogsArgs returns direct-argv arguments for streaming container logs.
 func DockerLogsArgs(connection, containerID string, tail int, follow bool) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	if err := validateDockerIdentifier(containerID); err != nil {
 		return nil, err
 	}
@@ -94,6 +217,12 @@ func DockerLogsArgs(connection, containerID string, tail int, follow bool) ([]st
 
 // DockerRunDetachedArgs builds direct-argv arguments for `docker run -d ...`.
 func DockerRunDetachedArgs(connection, image, name string, ports []string, extraArgs []string) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
+	if hasControlChar(image) {
+		return nil, errors.New("Docker image is invalid")
+	}
 	image = strings.TrimSpace(image)
 	if image == "" || strings.HasPrefix(image, "-") || strings.ContainsAny(image, "\r\n\x00") {
 		return nil, errors.New("Docker image is required")
@@ -122,16 +251,26 @@ func DockerRunDetachedArgs(connection, image, name string, ports []string, extra
 
 // DockerComposeUpDetachedArgs builds direct-argv arguments for `docker compose up -d`.
 func DockerComposeUpDetachedArgs(connection string, files []string, service string) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	args := []string{"compose"}
 	for _, f := range files {
+		if hasControlChar(f) {
+			return nil, fmt.Errorf("invalid compose file %q", f)
+		}
 		f = strings.TrimSpace(f)
 		if f == "" {
 			continue
 		}
-		if strings.ContainsAny(f, "\r\n\x00") {
+		if strings.HasPrefix(f, "-") || filepath.IsAbs(f) || strings.Contains(f, `\`) {
 			return nil, fmt.Errorf("invalid compose file %q", f)
 		}
-		args = append(args, "-f", f)
+		clean := filepath.Clean(f)
+		if !filepath.IsLocal(clean) || clean == "." || strings.HasPrefix(clean, "-") {
+			return nil, fmt.Errorf("compose file %q escapes project root", f)
+		}
+		args = append(args, "-f", clean)
 	}
 	args = append(args, "up", "-d")
 	if service = strings.TrimSpace(service); service != "" {
@@ -205,22 +344,18 @@ func classifyDockerError(err error, stderr string) error {
 
 // ListDockerContainers lists local containers via direct-argv `docker ps`.
 func ListDockerContainers(ctx context.Context, dockerBin, connection string) ([]DockerContainer, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	bin, err := resolveDockerBin(dockerBin)
 	if err != nil {
 		return nil, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	stdout, stderr, err := runDockerCapture(ctx, 10*time.Second, "", bin, DockerPSArgs(connection))
+	if err != nil {
+		return nil, classifyDockerError(err, stderr)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, DockerPSArgs(connection)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, classifyDockerError(err, stderr.String())
-	}
-	return ParseDockerPSJSONLines(stdout.Bytes())
+	return ParseDockerPSJSONLines(stdout)
 }
 
 // RunDockerContainerAction runs start, stop, or restart on a container.
@@ -233,17 +368,11 @@ func RunDockerContainerAction(ctx context.Context, dockerBin, connection, action
 	if err != nil {
 		return "", err
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := runDockerCombined(ctx, 30*time.Second, "", bin, args)
 	if err != nil {
-		return string(out), classifyDockerError(err, string(out))
+		return out, classifyDockerError(err, out)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out), nil
 }
 
 // RunDockerDetached starts a detached container via `docker run -d`.
@@ -256,17 +385,11 @@ func RunDockerDetached(ctx context.Context, dockerBin, connection, image, name s
 	if err != nil {
 		return "", err
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := runDockerCombined(ctx, 60*time.Second, "", bin, args)
 	if err != nil {
-		return string(out), classifyDockerError(err, string(out))
+		return out, classifyDockerError(err, out)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out), nil
 }
 
 // RunDockerComposeUpDetached runs `docker compose up -d` in dir.
@@ -279,20 +402,11 @@ func RunDockerComposeUpDetached(ctx context.Context, dockerBin, dir, connection 
 	if err != nil {
 		return "", err
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	out, err := cmd.CombinedOutput()
+	out, err := runDockerCombined(ctx, 120*time.Second, dir, bin, args)
 	if err != nil {
-		return string(out), classifyDockerError(err, string(out))
+		return out, classifyDockerError(err, out)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out), nil
 }
 
 // StreamDockerLogs streams stdout and stderr lines from `docker logs --follow`.
@@ -309,6 +423,7 @@ func StreamDockerLogs(ctx context.Context, dockerBin, connection, containerID st
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	configureDockerCmd(cmd)
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
 	cmd.Stderr = pw
@@ -428,6 +543,9 @@ func DockerNetworksArgs(connection string) []string {
 
 // DockerInspectArgs returns direct-argv arguments for inspecting a single container.
 func DockerInspectArgs(connection, containerID string) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	if err := validateDockerIdentifier(containerID); err != nil {
 		return nil, err
 	}
@@ -436,6 +554,9 @@ func DockerInspectArgs(connection, containerID string) ([]string, error) {
 
 // DockerStatsArgs returns direct-argv arguments for sampling one live stats point.
 func DockerStatsArgs(connection, containerID string) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	if err := validateDockerIdentifier(containerID); err != nil {
 		return nil, err
 	}
@@ -444,6 +565,9 @@ func DockerStatsArgs(connection, containerID string) ([]string, error) {
 
 // DockerContainersBatchActionArgs returns direct-argv arguments for batch start/stop/restart on containers.
 func DockerContainersBatchActionArgs(connection, action string, containerIDs []string) ([]string, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	switch action {
 	case "start", "stop", "restart":
 	default:
@@ -651,13 +775,17 @@ func dockerPortBindingURL(pb DockerPortBinding) string {
 	if !ok {
 		return ""
 	}
-	host := "localhost"
-	if ipRaw := strings.Trim(pb.HostIP, "[]"); ipRaw != "" && ipRaw != "0.0.0.0" && ipRaw != "::" {
-		safeHost, ok := safeLoopbackHost(ipRaw)
-		if !ok {
-			return ""
+	host := "127.0.0.1"
+	if ipRaw := strings.Trim(pb.HostIP, "[]"); ipRaw != "" {
+		if ip := net.ParseIP(ipRaw); ip != nil && ip.IsUnspecified() {
+			host = "127.0.0.1"
+		} else {
+			safeHost, ok := safeLoopbackHost(ipRaw)
+			if !ok {
+				return ""
+			}
+			host = safeHost
 		}
-		host = safeHost
 	}
 	scheme := "http"
 	if pb.ContainerPort == "443" || pb.ContainerPort == "8443" {
@@ -767,62 +895,50 @@ func parseDockerSizeMB(raw string) (float64, bool) {
 
 // ListDockerImages lists local Docker images via direct-argv `docker images`.
 func ListDockerImages(ctx context.Context, dockerBin, connection string) ([]DockerImage, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	bin, err := resolveDockerBin(dockerBin)
 	if err != nil {
 		return nil, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	stdout, stderr, err := runDockerCapture(ctx, 10*time.Second, "", bin, DockerImagesArgs(connection))
+	if err != nil {
+		return nil, classifyDockerError(err, stderr)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, DockerImagesArgs(connection)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, classifyDockerError(err, stderr.String())
-	}
-	return ParseDockerImagesJSONLines(stdout.Bytes())
+	return ParseDockerImagesJSONLines(stdout)
 }
 
 // ListDockerVolumes lists local Docker volumes via direct-argv `docker volume ls`.
 func ListDockerVolumes(ctx context.Context, dockerBin, connection string) ([]DockerVolume, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	bin, err := resolveDockerBin(dockerBin)
 	if err != nil {
 		return nil, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	stdout, stderr, err := runDockerCapture(ctx, 10*time.Second, "", bin, DockerVolumesArgs(connection))
+	if err != nil {
+		return nil, classifyDockerError(err, stderr)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, DockerVolumesArgs(connection)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, classifyDockerError(err, stderr.String())
-	}
-	return ParseDockerVolumesJSONLines(stdout.Bytes())
+	return ParseDockerVolumesJSONLines(stdout)
 }
 
 // ListDockerNetworks lists local Docker networks via direct-argv `docker network ls`.
 func ListDockerNetworks(ctx context.Context, dockerBin, connection string) ([]DockerNetwork, error) {
+	if _, err := validateDockerContextName(connection); err != nil {
+		return nil, err
+	}
 	bin, err := resolveDockerBin(dockerBin)
 	if err != nil {
 		return nil, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	stdout, stderr, err := runDockerCapture(ctx, 10*time.Second, "", bin, DockerNetworksArgs(connection))
+	if err != nil {
+		return nil, classifyDockerError(err, stderr)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, DockerNetworksArgs(connection)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, classifyDockerError(err, stderr.String())
-	}
-	return ParseDockerNetworksJSONLines(stdout.Bytes())
+	return ParseDockerNetworksJSONLines(stdout)
 }
 
 // InspectDockerContainer runs direct-argv `docker inspect <containerID>` and returns normalized details.
@@ -835,18 +951,11 @@ func InspectDockerContainer(ctx context.Context, dockerBin, connection, containe
 	if err != nil {
 		return DockerContainerInspect{}, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	stdout, stderr, err := runDockerCapture(ctx, 10*time.Second, "", bin, args)
+	if err != nil {
+		return DockerContainerInspect{}, classifyDockerError(err, stderr)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return DockerContainerInspect{}, classifyDockerError(err, stderr.String())
-	}
-	return ParseDockerInspectJSON(stdout.Bytes())
+	return ParseDockerInspectJSON(stdout)
 }
 
 // SampleDockerContainerStats runs direct-argv `docker stats --no-stream --format '{{json .}}' <containerID>`.
@@ -859,18 +968,11 @@ func SampleDockerContainerStats(ctx context.Context, dockerBin, connection, cont
 	if err != nil {
 		return DockerContainerStats{}, err
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	stdout, stderr, err := runDockerCapture(ctx, 2*time.Second, "", bin, args)
+	if err != nil {
+		return DockerContainerStats{}, classifyDockerError(err, stderr)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return DockerContainerStats{}, classifyDockerError(err, stderr.String())
-	}
-	return ParseDockerStatsJSON(stdout.Bytes())
+	return ParseDockerStatsJSON(stdout)
 }
 
 // RunDockerContainersBatchAction runs start, stop, or restart across multiple containers (e.g. a Compose stack).
@@ -883,17 +985,11 @@ func RunDockerContainersBatchAction(ctx context.Context, dockerBin, connection, 
 	if err != nil {
 		return "", err
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
-	out, err := cmd.CombinedOutput()
+	out, err := runDockerCombined(ctx, 45*time.Second, "", bin, args)
 	if err != nil {
-		return string(out), classifyDockerError(err, string(out))
+		return out, classifyDockerError(err, out)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out), nil
 }
 
 // --- Tomcat Service ---
@@ -982,6 +1078,44 @@ func BuildTomcatCommand(cfg TomcatConfig, action string) (string, []string, []st
 	return scriptPath, []string{action}, env, nil
 }
 
+var reTomcatContextSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func tomcatDeployTargetName(artifactPath, contextPath string) (string, error) {
+	if hasControlChar(contextPath) {
+		return "", fmt.Errorf("invalid Tomcat context path %q", contextPath)
+	}
+	rawCtx := strings.TrimSpace(contextPath)
+	var targetName string
+	if rawCtx != "" {
+		if strings.Contains(rawCtx, `\`) {
+			return "", fmt.Errorf("invalid Tomcat context path %q", contextPath)
+		}
+		if rawCtx == "/" {
+			targetName = "ROOT.war"
+		} else {
+			trimmed := strings.TrimPrefix(rawCtx, "/")
+			trimmed = strings.TrimSuffix(trimmed, "/")
+			if trimmed == "" {
+				return "", fmt.Errorf("invalid Tomcat context path %q", contextPath)
+			}
+			segs := strings.Split(trimmed, "/")
+			for _, seg := range segs {
+				if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, "-") || !reTomcatContextSegment.MatchString(seg) {
+					return "", fmt.Errorf("invalid Tomcat context path %q", contextPath)
+				}
+			}
+			targetName = strings.Join(segs, "#") + ".war"
+		}
+	} else {
+		targetName = filepath.Base(artifactPath)
+	}
+	if targetName == "" || targetName == "." || targetName == ".." ||
+		hasControlChar(targetName) || strings.ContainsAny(targetName, `/\`) || !filepath.IsLocal(targetName) {
+		return "", fmt.Errorf("invalid Tomcat deployment target %q", targetName)
+	}
+	return targetName, nil
+}
+
 // DeployTomcatArtifact copies the configured WAR artifact into CATALINA_HOME/webapps.
 func DeployTomcatArtifact(cfg TomcatConfig, projectRoot string) (string, error) {
 	artifact := strings.TrimSpace(cfg.ArtifactPath)
@@ -999,26 +1133,46 @@ func DeployTomcatArtifact(cfg TomcatConfig, projectRoot string) (string, error) 
 		return "", errors.New("Tomcat artifact path must be a WAR file")
 	}
 	home := strings.TrimSpace(cfg.CatalinaHome)
-	if home == "" {
+	if home == "" || hasControlChar(home) {
 		return "", errors.New("CATALINA_HOME is required")
+	}
+	targetName, err := tomcatDeployTargetName(artifact, cfg.ContextPath)
+	if err != nil {
+		return "", err
 	}
 	webapps := filepath.Join(home, "webapps")
 	if err := os.MkdirAll(webapps, 0o755); err != nil {
 		return "", err
 	}
-	targetName := filepath.Base(artifact)
-	if ctx := strings.Trim(strings.TrimSpace(cfg.ContextPath), "/"); ctx != "" {
-		targetName = ctx + ".war"
-	}
-	dest := filepath.Join(webapps, targetName)
-	data, err := os.ReadFile(artifact)
+	webappsRoot, err := os.OpenRoot(webapps)
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(dest, data, 0o644); err != nil {
+	defer func() { _ = webappsRoot.Close() }()
+	if st, err := webappsRoot.Lstat(targetName); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+			return "", fmt.Errorf("refusing to overwrite unsafe Tomcat deployment target %q", targetName)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	return dest, nil
+	src, err := os.Open(artifact)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := webappsRoot.OpenFile(targetName, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		return "", err
+	}
+	if err := dst.Close(); err != nil {
+		return "", err
+	}
+	return filepath.Join(webapps, targetName), nil
 }
 
 // --- Spring Boot Service ---

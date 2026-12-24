@@ -146,7 +146,7 @@ func (w *workbench) servicesHTTPExchangeDetailView(cx *core.Scope, tree *project
 		if ex != nil && (exchangeID == "" || ex.Entry.ID == exchangeID) {
 			return ex
 		}
-		return ex
+		return nil
 	}
 
 	rerunBtn := iconButton(cx, "services.http.rerun", tr.ServicesHTTPRerun, icons.Rerun, 24, func() {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -34,6 +35,7 @@ type tomcatRuntimeState struct {
 	running   *core.Signal[bool]
 	status    *core.Signal[string]
 	errText   *core.Signal[string]
+	runID     uint64
 	cancel    context.CancelFunc
 }
 
@@ -257,17 +259,20 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 		rt.errText.Set(err.Error())
 		return
 	}
+	if tree.tools == nil {
+		return
+	}
 
-	if redeploy && rt.cancel != nil {
+	if rt.cancel != nil && (redeploy || rt.running.GetUntracked()) {
 		rt.cancel()
 		rt.cancel = nil
 	}
+	rt.runID++
+	runID := rt.runID
 	ctx, cancel := context.WithCancel(tree.tools)
 	rt.cancel = cancel
-	svc.tomcatCancel = cancel
 	svc.tomcatError.Set("")
 	rt.errText.Set("")
-	svc.tomcatRunning.Set(true)
 	rt.running.Set(true)
 	rt.console.output.Set(nil)
 	if rt.console.activeLinkIndex != nil {
@@ -277,6 +282,7 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 	startingMsg := locales.For(w.cx).ServicesTomcatStarting(cfg.Name)
 	svc.tomcatStatus.Set(startingMsg)
 	rt.status.Set(startingMsg)
+	svc.bumpRevision()
 
 	rootPath := tree.root.Path
 	mvnPrefs := w.effectiveMavenExecutionSettings(rootPath)
@@ -287,7 +293,7 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 
 	appendLog := func(stream workspace.GoOutputStream, line string) {
 		w.cx.Post(func() {
-			if tree.ctx != nil && tree.ctx.Err() != nil {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || rt.runID != runID {
 				return
 			}
 			rt.console.appendOutput([]runOutput{{stream: stream, text: line + "\n"}})
@@ -297,18 +303,21 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 	go func() {
 		defer func() {
 			w.cx.Post(func() {
-				if tree.ctx == nil || tree.ctx.Err() == nil {
+				if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
 					rt.running.Set(false)
-					svc.tomcatRunning.Set(w.anyTomcatRunning(tree))
+					rt.cancel = nil
+					svc.bumpRevision()
 				}
 			})
 		}()
 
 		if exe, args, err := workspace.BuildTomcatBeforeLaunchCommand(cfg, rootPath); err != nil {
 			w.cx.Post(func() {
-				msg := w.reason(err)
-				svc.tomcatError.Set(msg)
-				rt.errText.Set(msg)
+				if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
+					msg := w.reason(err)
+					svc.tomcatError.Set(msg)
+					rt.errText.Set(msg)
+				}
 			})
 			return
 		} else if exe != "" {
@@ -327,6 +336,8 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 			default:
 				appendLog(workspace.GoSystem, "$ "+exe+" "+strings.Join(args, " "))
 				buildCmd := exec.CommandContext(ctx, exe, args...)
+				workspace.UseProcessGroup(buildCmd)
+				buildCmd.WaitDelay = 2 * time.Second
 				buildCmd.Dir = rootPath
 				buildCmd.Env = workspace.EnrichSubprocessEnv(os.Environ(), cfg.Env, workspace.SubprocessEnvOptions{PreferredJDKHome: jdkHome})
 				out, err := buildCmd.CombinedOutput()
@@ -337,9 +348,11 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 			}
 			if buildErr != nil {
 				w.cx.Post(func() {
-					msg := w.reason(buildErr)
-					svc.tomcatError.Set(msg)
-					rt.errText.Set(msg)
+					if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
+						msg := w.reason(buildErr)
+						svc.tomcatError.Set(msg)
+						rt.errText.Set(msg)
+					}
 				})
 				return
 			}
@@ -349,8 +362,10 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 			dest, depErr := workspace.DeployTomcatArtifact(cfg, rootPath)
 			if depErr != nil {
 				w.cx.Post(func() {
-					svc.tomcatError.Set(depErr.Error())
-					rt.errText.Set(depErr.Error())
+					if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
+						svc.tomcatError.Set(depErr.Error())
+						rt.errText.Set(depErr.Error())
+					}
 				})
 				return
 			}
@@ -360,13 +375,17 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 		exe, args, env, err := workspace.BuildTomcatCommand(cfg, "run")
 		if err != nil {
 			w.cx.Post(func() {
-				svc.tomcatError.Set(err.Error())
-				rt.errText.Set(err.Error())
+				if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
+					svc.tomcatError.Set(err.Error())
+					rt.errText.Set(err.Error())
+				}
 			})
 			return
 		}
 		appendLog(workspace.GoSystem, "$ "+exe+" "+strings.Join(args, " "))
 		cmd := exec.CommandContext(ctx, exe, args...)
+		workspace.UseProcessGroup(cmd)
+		cmd.WaitDelay = 2 * time.Second
 		cmd.Dir = rootPath
 		cmd.Env = workspace.EnrichSubprocessEnv(os.Environ(), env, workspace.SubprocessEnvOptions{PreferredJDKHome: jdkHome})
 		pr, pw := io.Pipe()
@@ -376,13 +395,15 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 			_ = pr.Close()
 			_ = pw.Close()
 			w.cx.Post(func() {
-				svc.tomcatError.Set(err.Error())
-				rt.errText.Set(err.Error())
+				if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
+					svc.tomcatError.Set(err.Error())
+					rt.errText.Set(err.Error())
+				}
 			})
 			return
 		}
 		w.cx.Post(func() {
-			if tree.ctx == nil || tree.ctx.Err() == nil {
+			if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
 				status := fmt.Sprintf("%s (:%d)", cfg.Name, cfg.Port)
 				svc.tomcatStatus.Set(status)
 				rt.status.Set(status)
@@ -399,25 +420,13 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 		}
 		_ = pr.Close()
 		w.cx.Post(func() {
-			if tree.ctx == nil || tree.ctx.Err() == nil {
+			if (tree.ctx == nil || tree.ctx.Err() == nil) && rt.runID == runID {
 				stopped := locales.For(w.cx).ExecutionStopped()
 				svc.tomcatStatus.Set(stopped)
 				rt.status.Set(stopped)
 			}
 		})
 	}()
-}
-
-func (w *workbench) anyTomcatRunning(tree *projectTree) bool {
-	if tree == nil || tree.services == nil {
-		return false
-	}
-	for _, rt := range tree.services.tomcatRuntimes {
-		if rt != nil && rt.running.GetUntracked() {
-			return true
-		}
-	}
-	return false
 }
 
 func (w *workbench) stopTomcatServer(tree *projectTree) {
@@ -428,6 +437,7 @@ func (w *workbench) stopTomcatServer(tree *projectTree) {
 	cfg, idx := w.selectedTomcatConfig(tree)
 	if idx >= 0 {
 		if rt := svc.tomcatRuntime(w.cx, cfg.ID); rt != nil {
+			rt.runID++
 			if rt.cancel != nil {
 				rt.cancel()
 				rt.cancel = nil
@@ -436,21 +446,27 @@ func (w *workbench) stopTomcatServer(tree *projectTree) {
 			rt.status.Set(locales.For(w.cx).ExecutionStopped())
 		}
 	}
-	if svc.tomcatCancel != nil {
-		svc.tomcatCancel()
-		svc.tomcatCancel = nil
-	}
-	if idx >= 0 && strings.TrimSpace(cfg.CatalinaHome) != "" && w.checkServiceTrust(tree, tree.trusted.GetUntracked()) == nil {
+	if idx >= 0 && strings.TrimSpace(cfg.CatalinaHome) != "" && tree.tools != nil && w.checkServiceTrust(tree, tree.trusted.GetUntracked()) == nil {
 		if exe, args, env, err := workspace.BuildTomcatCommand(cfg, "stop"); err == nil {
+			toolsCtx := tree.tools
 			go func() {
-				cmd := exec.Command(exe, args...)
+				stopCtx, cancel := context.WithTimeout(toolsCtx, 10*time.Second)
+				defer cancel()
+				cmd := exec.CommandContext(stopCtx, exe, args...)
+				workspace.UseProcessGroup(cmd)
+				cmd.WaitDelay = 2 * time.Second
 				cmd.Env = append(os.Environ(), env...)
 				_ = cmd.Run()
 			}()
 		}
 	}
-	svc.tomcatRunning.Set(w.anyTomcatRunning(tree))
 	svc.tomcatStatus.Set(locales.For(w.cx).ExecutionStopped())
+	svc.bumpRevision()
+}
+
+type tomcatViewBinding struct {
+	tomcatID string
+	tab      string
 }
 
 // tomcatServicesView renders the persistent Tomcat detail panel with Start / Debug / Stop /
@@ -464,10 +480,28 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 		return cfg
 	}
 
+	selectedTomcatID := core.NewMemo(cx, func() string {
+		if id := svc.tomcatSelected.Get(); id != "" {
+			return id
+		}
+		if cfgs := w.projectTomcatConfigs(tree); len(cfgs) > 0 {
+			return cfgs[0].ID
+		}
+		return "tomcat-default"
+	})
+
 	currentRuntime := func() *tomcatRuntimeState {
-		cfg := current()
-		return svc.tomcatRuntime(w.cx, cfg.ID)
+		return svc.tomcatRuntime(w.cx, selectedTomcatID.Get())
 	}
+
+	viewBinding := core.NewMemo(cx, func() tomcatViewBinding {
+		id := selectedTomcatID.Get()
+		rt := svc.tomcatRuntime(w.cx, id)
+		return tomcatViewBinding{
+			tomcatID: id,
+			tab:      rt.activeTab.Get(),
+		}
+	})
 
 	isRunning := func() bool {
 		return currentRuntime().running.Get()
@@ -495,6 +529,11 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 				Size:     ui.SizeSmall,
 				Disabled: isRunning,
 				OnPress: func() {
+					if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+						svc.tomcatError.Set(err.Error())
+						currentRuntime().errText.Set(err.Error())
+						return
+					}
 					tc := current()
 					if rc, ok := w.findRunConfigByID(tree, tc.ID); ok {
 						w.debugGoConfig(tree, rc)
@@ -522,11 +561,11 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 			},
 			iconButton(cx, "services.tomcat.edit-config", tr.ServicesEditConfiguration, icons.Edit, 24, func() {
 				tc := current()
-				if _, ok := w.findRunConfigByID(tree, tc.ID); !ok {
-					rc := runConfigFromTomcatConfig(tc, nil)
-					w.upsertProjectRunConfig(tree, rc)
+				if _, ok := w.findRunConfigByID(tree, tc.ID); ok {
+					w.showRunConfigFor(tc.ID, core.FocusedRef(w.cx))
+					return
 				}
-				w.showRunConfigFor(tc.ID, core.FocusedRef(w.cx))
+				w.showRunConfigWithDraft(runConfigFromTomcatConfig(tc, nil), core.FocusedRef(w.cx))
 			}),
 			ui.Button{
 				TestID:   "services.tomcat.add",
@@ -611,8 +650,9 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 	}
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
-		rt := currentRuntime()
-		switch rt.activeTab.Get() {
+		binding := viewBinding.Get()
+		rt := svc.tomcatRuntime(w.cx, binding.tomcatID)
+		switch binding.tab {
 		case tomcatDetailTabServer:
 			findField := new(core.Ref)
 			cx.Effect(func() {
@@ -668,6 +708,25 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 			}
 
 		default:
+			initialPort := core.Untracked(cx, func() int {
+				return current().Port
+			})
+			if initialPort <= 0 {
+				initialPort = 8080
+			}
+			portDraft := core.NewSignal(cx, strconv.Itoa(initialPort))
+			lastSyncedPort := initialPort
+			cx.Effect(func() {
+				cfgPort := current().Port
+				if cfgPort <= 0 {
+					cfgPort = 8080
+				}
+				if cfgPort != lastSyncedPort {
+					lastSyncedPort = cfgPort
+					portDraft.Set(strconv.Itoa(cfgPort))
+				}
+			})
+
 			return core.Scroll{
 				TestID: "services.tomcat.config.panel",
 				Style:  fill.Merge(core.Style{Padding: core.All(12)}),
@@ -680,8 +739,10 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 							}),
 							core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{
 								core.View{Style: core.Style{Width: core.Pt(110)}, Children: []core.Node{
-									fieldInput("services.tomcat.port", tr.ServicesTomcatPort, func() string { return strconv.Itoa(current().Port) }, func(v string) {
+									fieldInput("services.tomcat.port", tr.ServicesTomcatPort, portDraft.Get, func(v string) {
+										portDraft.Set(v)
 										if p, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && p > 0 && p <= 65535 {
+											lastSyncedPort = p
 											w.updateSelectedTomcat(tree, func(c *workspace.TomcatConfig) { c.Port = p })
 										}
 									}),

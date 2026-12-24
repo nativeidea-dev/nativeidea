@@ -661,7 +661,8 @@ func TestStripeUnifiedBadges(t *testing.T) {
 			{ID: "c1", State: "running"},
 			{ID: "c2", State: "exited"},
 		})
-		svc.tomcatRunning.Set(true)
+		svc.tomcatRuntime(w.cx, "tomcat-default").running.Set(true)
+		svc.bumpRevision()
 		svc.recordSpringBootOutput("spring-1", "Started", true)
 	})
 	app.WaitUntil(uiWait, func() bool {

@@ -476,7 +476,7 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				if !matchesFilter(name, img.ID+" "+img.Size) {
 					continue
 				}
-				id := servicesDockerImagePrefix + img.ID + ":" + img.Tag
+				id := servicesDockerImagePrefix + img.Repository + ":" + img.Tag + ":" + img.ID
 				model.byID[id] = serviceTreeRow{
 					id:        id,
 					parentID:  servicesDockerSectionImages,
@@ -664,7 +664,7 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				label:        entry.Label,
 				secondary:    entry.Time.Local().Format("15:04:05"),
 				icon:         icons.HTTP,
-				running:      httpRunning,
+				running:      false,
 				failed:       entry.Code == 0 || entry.Code >= 400,
 				exchangeID:   entry.ID,
 				httpCode:     entry.Code,
@@ -673,6 +673,12 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 			})
 		}
 		addGroup(servicesGroupHTTP, "http", tr.ServicesHTTPRequests(), icons.HTTP, children)
+		if httpRunning {
+			if grp, ok := model.byID[servicesGroupHTTP]; ok {
+				grp.running = true
+				model.byID[servicesGroupHTTP] = grp
+			}
+		}
 	}
 
 	return model
@@ -721,10 +727,19 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 	editBtn := iconButton(cx, "services.edit-config", tr.ServicesEditConfiguration, icons.Edit, 24, func() {
 		sel := svc.selectedNode.Get()
 		if tid, ok := strings.CutPrefix(sel, servicesTomcatPref); ok && tid != "" {
-			if _, found := w.findRunConfigByID(tree, tid); !found {
-				if tc, idx := w.selectedTomcatConfig(tree); idx >= 0 {
-					w.upsertProjectRunConfig(tree, runConfigFromTomcatConfig(tc, nil))
+			if _, found := w.findRunConfigByID(tree, tid); found {
+				w.showRunConfigFor(tid, core.FocusedRef(w.cx))
+				return
+			}
+			for _, tc := range w.projectTomcatConfigs(tree) {
+				if tc.ID == tid {
+					w.showRunConfigWithDraft(runConfigFromTomcatConfig(tc, nil), core.FocusedRef(w.cx))
+					return
 				}
+			}
+			if tc, idx := w.selectedTomcatConfig(tree); idx >= 0 {
+				w.showRunConfigWithDraft(runConfigFromTomcatConfig(tc, nil), core.FocusedRef(w.cx))
+				return
 			}
 			w.showRunConfigFor(tid, core.FocusedRef(w.cx))
 			return
@@ -878,21 +893,12 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			w.selectServiceNode(tree, id)
 			if r, ok := treeModel.GetUntracked().byID[id]; ok {
 				switch {
-				case id == servicesGroupDocker ||
-					strings.HasPrefix(id, servicesDockerPref) ||
-					strings.HasPrefix(id, servicesDockerSectionPrefix) ||
-					strings.HasPrefix(id, servicesDockerComposePrefix) ||
-					strings.HasPrefix(id, servicesDockerImagePrefix) ||
-					strings.HasPrefix(id, servicesDockerVolumePrefix) ||
-					strings.HasPrefix(id, servicesDockerNetworkPrefix):
-					if !svc.dockerLoaded {
+				case isDockerServiceNodeID(id):
+					if !svc.dockerLoaded && tree.trusted.GetUntracked() {
 						w.refreshDockerContainers(tree)
 					}
 					if r.container != "" {
 						svc.dockerSelected.Set(r.container)
-						if svc.dockerLogTarget.Get() != r.container {
-							w.startDockerLogsStream(tree, r.container)
-						}
 					}
 				case r.tomcatID != "":
 					svc.tomcatSelected.Set(r.tomcatID)
@@ -1218,17 +1224,28 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 			{Label: tr.ServicesStop(), Icon: menuIcon(icons.Stop), OnSelect: func() { w.performDockerContainerAction(tree, "stop", cid) }},
 			{Label: tr.ServicesRestart(), Icon: menuIcon(icons.Rerun), OnSelect: func() { w.performDockerContainerAction(tree, "restart", cid) }},
 			{Separator: true},
-			{Label: tr.ServicesStreamLogs(), Icon: menuIcon(icons.Refresh), OnSelect: func() { w.startDockerLogsStream(tree, cid) }},
+			{Label: tr.ServicesStreamLogs(), Icon: menuIcon(icons.Refresh), OnSelect: func() {
+				if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+					tree.services.dockerError.Set(err.Error())
+					return
+				}
+				tree.services.dockerSelected.Set(cid)
+				tree.services.dockerContainerState(w.cx, cid).activeTab.Set(dockerDetailTabLog)
+				w.selectServiceNode(tree, servicesDockerPref+cid)
+				tree.services.dockerLogRestart.Update(func(n uint64) uint64 { return n + 1 })
+			}},
 		}
 
 	case r.tomcatID != "":
 		tid := r.tomcatID
+		rt := tree.services.tomcatRuntime(w.cx, tid)
+		running := rt != nil && rt.running.Get()
 		return []desktop.MenuItem{
-			{Label: tr.ServicesStart(), Icon: menuIcon(icons.Run), Disabled: tree.services.tomcatRunning.Get(), OnSelect: func() {
+			{Label: tr.ServicesStart(), Icon: menuIcon(icons.Run), Disabled: running, OnSelect: func() {
 				tree.services.tomcatSelected.Set(tid)
 				w.startTomcatServer(tree, false)
 			}},
-			{Label: tr.ServicesStop(), Icon: menuIcon(icons.Stop), Disabled: !tree.services.tomcatRunning.Get(), OnSelect: func() {
+			{Label: tr.ServicesStop(), Icon: menuIcon(icons.Stop), Disabled: !running, OnSelect: func() {
 				tree.services.tomcatSelected.Set(tid)
 				w.stopTomcatServer(tree)
 			}},

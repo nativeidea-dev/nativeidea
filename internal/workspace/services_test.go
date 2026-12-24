@@ -201,6 +201,7 @@ func TestDockerImagesVolumesNetworksInspectMaskingAndStats(t *testing.T) {
 		"NetworkSettings": {
 			"Ports": {
 				"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18080"}],
+				"8081/tcp": [{"HostIp": "::", "HostPort": "18081"}],
 				"8443/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18443"}],
 				"9000/tcp": [{"HostIp": "10.20.30.40", "HostPort": "19000"}]
 			},
@@ -218,8 +219,11 @@ func TestDockerImagesVolumesNetworksInspectMaskingAndStats(t *testing.T) {
 	for _, pb := range insp.Ports {
 		portURLs[pb.ContainerPort] = pb.URL
 	}
-	if portURLs["8080"] != "http://localhost:18080" {
-		t.Fatalf("8080 URL = %q, want http://localhost:18080", portURLs["8080"])
+	if portURLs["8080"] != "http://127.0.0.1:18080" {
+		t.Fatalf("8080 URL = %q, want http://127.0.0.1:18080", portURLs["8080"])
+	}
+	if portURLs["8081"] != "http://127.0.0.1:18081" {
+		t.Fatalf("8081 URL = %q, want http://127.0.0.1:18081", portURLs["8081"])
 	}
 	if portURLs["8443"] != "https://127.0.0.1:18443" {
 		t.Fatalf("8443 URL = %q, want https://127.0.0.1:18443", portURLs["8443"])
@@ -274,5 +278,139 @@ func TestDockerImagesVolumesNetworksInspectMaskingAndStats(t *testing.T) {
 	}
 	if _, err := DockerContainersBatchActionArgs("", "stop", []string{"--bad"}); err == nil {
 		t.Fatal("flag-like container ID must be rejected")
+	}
+}
+
+func TestDeployTomcatArtifactValidationAndSymlinkRejection(t *testing.T) {
+	root := t.TempDir()
+	catalinaHome := filepath.Join(root, "tomcat")
+	webapps := filepath.Join(catalinaHome, "webapps")
+	if err := os.MkdirAll(webapps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	warPath := filepath.Join(root, "app.war")
+	warBody := []byte("PK-streamed-war-payload")
+	if err := os.WriteFile(warPath, warBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject traversal, backslashes, control chars, empty segments, and leading hyphens.
+	badContexts := []string{
+		"../evil",
+		"/../evil",
+		"/shop/../other",
+		"..",
+		"shop\\evil",
+		"/shop//v1",
+		"/-bad",
+		"/shop\x01",
+		"/shop\n",
+	}
+	for _, ctxPath := range badContexts {
+		_, err := DeployTomcatArtifact(TomcatConfig{
+			CatalinaHome: catalinaHome,
+			ArtifactPath: warPath,
+			ContextPath:  ctxPath,
+		}, root)
+		if err == nil {
+			t.Fatalf("expected DeployTomcatArtifact to reject context path %q", ctxPath)
+		}
+	}
+
+	// Valid single, nested, and root context paths succeed via streaming io.Copy.
+	for _, tc := range []struct {
+		ctxPath  string
+		wantBase string
+	}{
+		{ctxPath: "/shop", wantBase: "shop.war"},
+		{ctxPath: "/api/v1", wantBase: "api#v1.war"},
+		{ctxPath: "/", wantBase: "ROOT.war"},
+	} {
+		dest, err := DeployTomcatArtifact(TomcatConfig{
+			CatalinaHome: catalinaHome,
+			ArtifactPath: warPath,
+			ContextPath:  tc.ctxPath,
+		}, root)
+		if err != nil {
+			t.Fatalf("DeployTomcatArtifact(%q): %v", tc.ctxPath, err)
+		}
+		if filepath.Base(dest) != tc.wantBase {
+			t.Fatalf("DeployTomcatArtifact(%q) base = %q, want %q", tc.ctxPath, filepath.Base(dest), tc.wantBase)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || string(got) != string(warBody) {
+			t.Fatalf("deployed file mismatch: %q, %v", string(got), err)
+		}
+	}
+
+	// Symlink escape inside webapps must be refused without overwriting outside file.
+	if runtime.GOOS != "windows" {
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		if err := os.WriteFile(outside, []byte("keep-intact"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(webapps, "escape.war")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DeployTomcatArtifact(TomcatConfig{
+			CatalinaHome: catalinaHome,
+			ArtifactPath: warPath,
+			ContextPath:  "/escape",
+		}, root); err == nil {
+			t.Fatal("expected DeployTomcatArtifact to reject symlink target in webapps")
+		}
+		got, err := os.ReadFile(outside)
+		if err != nil || string(got) != "keep-intact" {
+			t.Fatalf("symlink target outside webapps was modified: %q, %v", string(got), err)
+		}
+	}
+}
+
+func TestDockerValidationAndOutputCap(t *testing.T) {
+	// Control characters and leading hyphens rejected in identifiers and connections.
+	for _, bad := range []string{"-flag", "--host=evil", "abc\x01def", "abc\x1b[31m", "abc\x7f", "a b"} {
+		if err := validateDockerIdentifier(bad); err == nil {
+			t.Fatalf("validateDockerIdentifier(%q) should fail", bad)
+		}
+		if args := DockerPSArgs(bad); slices.Contains(args, "--context") {
+			t.Fatalf("DockerPSArgs(%q) must not prepend invalid --context: %v", bad, args)
+		}
+		if _, err := DockerActionArgs(bad, "start", "c1"); err == nil {
+			t.Fatalf("DockerActionArgs(%q) should fail", bad)
+		}
+		if _, err := DockerInspectArgs(bad, "c1"); err == nil {
+			t.Fatalf("DockerInspectArgs(%q) should fail", bad)
+		}
+		if _, err := DockerStatsArgs(bad, "c1"); err == nil {
+			t.Fatalf("DockerStatsArgs(%q) should fail", bad)
+		}
+		if _, err := DockerLogsArgs(bad, "c1", 50, false); err == nil {
+			t.Fatalf("DockerLogsArgs(%q) should fail", bad)
+		}
+		if _, err := ListDockerContainers(context.Background(), "docker", bad); err == nil {
+			t.Fatalf("ListDockerContainers(%q) should fail", bad)
+		}
+	}
+
+	// Compose file validation rejects leading '-', traversal, absolute paths, and control chars.
+	for _, badFile := range []string{"-evil.yml", "../compose.yml", "/etc/compose.yml", "a\\b.yml", "compose\x01.yml"} {
+		if _, err := DockerComposeUpDetachedArgs("", []string{badFile}, ""); err == nil {
+			t.Fatalf("DockerComposeUpDetachedArgs(%q) should fail", badFile)
+		}
+	}
+	if args, err := DockerComposeUpDetachedArgs("remote-ctx", []string{"deploy/compose.yml"}, "web"); err != nil {
+		t.Fatalf("DockerComposeUpDetachedArgs valid failed: %v", err)
+	} else if !slices.Equal(args, []string{"--context", "remote-ctx", "compose", "-f", filepath.Clean("deploy/compose.yml"), "up", "-d", "web"}) {
+		t.Fatalf("unexpected compose args: %v", args)
+	}
+
+	// Capped output buffer bounds memory without failing writes.
+	capBuf := &cappedOutputBuffer{limit: 16}
+	n, err := capBuf.Write([]byte("0123456789abcdef-overflow"))
+	if err != nil || n != len("0123456789abcdef-overflow") {
+		t.Fatalf("cappedOutputBuffer.Write = (%d, %v)", n, err)
+	}
+	if !capBuf.truncated || capBuf.String() != "0123456789abcdef" {
+		t.Fatalf("cappedOutputBuffer = (%q, truncated=%v)", capBuf.String(), capBuf.truncated)
 	}
 }

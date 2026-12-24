@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,21 +84,35 @@ func (s *projectServices) dockerContainerState(cx *core.Scope, containerID strin
 	return st
 }
 
+func isDockerServiceNodeID(id string) bool {
+	return id == servicesGroupDocker ||
+		strings.HasPrefix(id, servicesDockerPref) ||
+		strings.HasPrefix(id, servicesDockerSectionPrefix) ||
+		strings.HasPrefix(id, servicesDockerComposePrefix) ||
+		strings.HasPrefix(id, servicesDockerImagePrefix) ||
+		strings.HasPrefix(id, servicesDockerVolumePrefix) ||
+		strings.HasPrefix(id, servicesDockerNetworkPrefix)
+}
+
 func (w *workbench) refreshDockerContainers(tree *projectTree) {
 	if tree == nil || tree.services == nil {
 		return
 	}
 	svc := tree.services
+	if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+		svc.dockerError.Set(err.Error())
+		return
+	}
+	ctx := tree.tools
+	if ctx == nil {
+		return
+	}
 	svc.dockerLoaded = true
 	svc.dockerReqID++
 	reqID := svc.dockerReqID
 	svc.dockerLoading.Set(true)
 	svc.dockerError.Set("")
 	bin := svc.dockerBin
-	ctx := tree.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	go func() {
 		var (
 			containers []workspace.DockerContainer
@@ -129,7 +142,7 @@ func (w *workbench) refreshDockerContainers(tree *projectTree) {
 		wg.Wait()
 
 		w.cx.Post(func() {
-			if (tree.ctx != nil && tree.ctx.Err() != nil) || svc.dockerReqID != reqID {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || ctx.Err() != nil || svc.dockerReqID != reqID {
 				return
 			}
 			svc.dockerLoading.Set(false)
@@ -157,9 +170,6 @@ func (w *workbench) refreshDockerContainers(tree *projectTree) {
 			if sel := svc.dockerSelected.Get(); sel == "" || !slices.ContainsFunc(containers, func(c workspace.DockerContainer) bool { return c.ID == sel }) {
 				if len(containers) > 0 {
 					svc.dockerSelected.Set(containers[0].ID)
-					if svc.dockerLogTarget.Get() != containers[0].ID {
-						w.startDockerLogsStream(tree, containers[0].ID)
-					}
 				} else {
 					svc.dockerSelected.Set("")
 				}
@@ -174,20 +184,24 @@ func (w *workbench) inspectDockerContainer(tree *projectTree, containerID string
 	}
 	svc := tree.services
 	st := svc.dockerContainerState(w.cx, containerID)
+	if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+		st.inspectErr.Set(err.Error())
+		return
+	}
+	ctx := tree.tools
+	if ctx == nil {
+		return
+	}
 	st.inspectLoaded = true
 	st.inspectReqID++
 	reqID := st.inspectReqID
 	st.inspectLoading.Set(true)
 	st.inspectErr.Set("")
 	bin := svc.dockerBin
-	ctx := tree.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	go func() {
 		info, err := workspace.InspectDockerContainer(ctx, bin, "", containerID)
 		w.cx.Post(func() {
-			if (tree.ctx != nil && tree.ctx.Err() != nil) || st.inspectReqID != reqID {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || ctx.Err() != nil || st.inspectReqID != reqID {
 				return
 			}
 			st.inspectLoading.Set(false)
@@ -262,11 +276,19 @@ func (w *workbench) performDockerBatchAction(tree *projectTree, action string, c
 	}()
 }
 
-func (w *workbench) startDockerLogsStream(tree *projectTree, containerID string) {
+func (w *workbench) startDockerLogsStream(tree *projectTree, containerID string) context.CancelFunc {
 	if tree == nil || tree.services == nil || containerID == "" {
-		return
+		return nil
 	}
 	svc := tree.services
+	if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+		svc.dockerError.Set(err.Error())
+		return nil
+	}
+	parent := tree.tools
+	if parent == nil {
+		return nil
+	}
 	if svc.dockerLogCancel != nil {
 		svc.dockerLogCancel()
 		svc.dockerLogCancel = nil
@@ -275,13 +297,6 @@ func (w *workbench) startDockerLogsStream(tree *projectTree, containerID string)
 	if st.logCancel != nil {
 		st.logCancel()
 		st.logCancel = nil
-	}
-	parent := tree.tools
-	if parent == nil {
-		parent = tree.ctx
-	}
-	if parent == nil {
-		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
 	svc.dockerLogCancel = cancel
@@ -295,18 +310,18 @@ func (w *workbench) startDockerLogsStream(tree *projectTree, containerID string)
 		svc.dockerLogConsole.output.Set(nil)
 	}
 	bin := svc.dockerBin
+	const (
+		dockerLogBatchMaxLines = 64
+		dockerLogBatchWindow   = 50 * time.Millisecond
+	)
+	linesCh := make(chan string, 256)
 	go func() {
+		defer close(linesCh)
 		err := workspace.StreamDockerLogs(ctx, bin, "", containerID, 200, func(line string) {
-			w.cx.Post(func() {
-				if (tree.ctx != nil && tree.ctx.Err() != nil) || ctx.Err() != nil {
-					return
-				}
-				chunk := []runOutput{{stream: workspace.GoStdout, text: line + "\n"}}
-				st.console.appendOutput(chunk)
-				if svc.dockerLogTarget.GetUntracked() == containerID && svc.dockerLogConsole.output != nil {
-					svc.dockerLogConsole.appendOutput(chunk)
-				}
-			})
+			select {
+			case linesCh <- line:
+			case <-ctx.Done():
+			}
 		})
 		if err != nil && ctx.Err() == nil {
 			w.cx.Post(func() {
@@ -316,6 +331,65 @@ func (w *workbench) startDockerLogsStream(tree *projectTree, containerID string)
 			})
 		}
 	}()
+	go func() {
+		batch := make([]runOutput, 0, dockerLogBatchMaxLines)
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		stopTimer := func() {
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer = nil
+				timerC = nil
+			}
+		}
+		defer stopTimer()
+		flush := func() {
+			if len(batch) == 0 {
+				return
+			}
+			chunk := batch
+			batch = make([]runOutput, 0, dockerLogBatchMaxLines)
+			w.cx.Post(func() {
+				if (tree.ctx != nil && tree.ctx.Err() != nil) || ctx.Err() != nil {
+					return
+				}
+				st.console.appendOutput(chunk)
+				if svc.dockerLogTarget.GetUntracked() == containerID && svc.dockerLogConsole.output != nil {
+					svc.dockerLogConsole.appendOutput(chunk)
+				}
+			})
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case line, ok := <-linesCh:
+				if !ok {
+					stopTimer()
+					flush()
+					return
+				}
+				batch = append(batch, runOutput{stream: workspace.GoStdout, text: line + "\n"})
+				if len(batch) >= dockerLogBatchMaxLines {
+					stopTimer()
+					flush()
+				} else if timer == nil {
+					timer = time.NewTimer(dockerLogBatchWindow)
+					timerC = timer.C
+				}
+			case <-timerC:
+				timer = nil
+				timerC = nil
+				flush()
+			}
+		}
+	}()
+	return cancel
 }
 
 func (w *workbench) runDockerDetachedOrCompose(tree *projectTree) {
@@ -352,11 +426,14 @@ func (w *workbench) runDockerDetachedOrCompose(tree *projectTree) {
 	}
 	go func() {
 		var composeFile string
-		for _, cand := range []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"} {
-			if _, err := os.Stat(filepath.Join(rootPath, cand)); err == nil {
-				composeFile = cand
-				break
+		if root, err := os.OpenRoot(rootPath); err == nil {
+			for _, cand := range []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"} {
+				if st, err := root.Lstat(cand); err == nil && st.Mode()&os.ModeSymlink == 0 && !st.IsDir() {
+					composeFile = cand
+					break
+				}
 			}
+			_ = root.Close()
 		}
 		if composeFile == "" {
 			w.cx.Post(func() {
@@ -385,11 +462,35 @@ func (w *workbench) runDockerDetachedOrCompose(tree *projectTree) {
 	}()
 }
 
+type dockerOverviewMode int
+
+const (
+	dockerOverviewEmpty dockerOverviewMode = iota
+	dockerOverviewUnavailable
+	dockerOverviewReady
+)
+
 // dockerServicesView renders the unified Docker overview (root / Containers section) with
 // detached run controls, container list, and a real executionConsole log viewer.
 func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.Node {
 	tr := locales.For(cx)
 	svc := tree.services
+
+	// Drive overview log streaming reactively and cancel immediately on hide/tab switch/background/untrust.
+	cx.Effect(func() {
+		_ = svc.dockerLogRestart.Get()
+		cid := svc.dockerSelected.Get()
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		lifecycleActive := cx.Env().Lifecycle() == core.LifecycleActive
+		trusted := tree.trusted.Get()
+		if cid == "" || !visible || !activeProject || !lifecycleActive || !trusted {
+			return
+		}
+		if cancel := w.startDockerLogsStream(tree, cid); cancel != nil {
+			cx.Cleanup(cancel)
+		}
+	})
 
 	selectedContainer := func() (workspace.DockerContainer, bool) {
 		id := svc.dockerSelected.Get()
@@ -400,6 +501,16 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 		}
 		return workspace.DockerContainer{}, false
 	}
+
+	overviewMode := core.NewMemo(cx, func() dockerOverviewMode {
+		if svc.dockerUnavailable.Get() {
+			return dockerOverviewUnavailable
+		}
+		if len(svc.dockerContainers.Get()) == 0 {
+			return dockerOverviewEmpty
+		}
+		return dockerOverviewReady
+	})
 
 	toolbar := core.View{
 		Role:  core.RoleToolbar,
@@ -482,7 +593,8 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 	}
 
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
-		if svc.dockerUnavailable.Get() {
+		switch overviewMode.Get() {
+		case dockerOverviewUnavailable:
 			return core.View{
 				TestID: "services.docker.unavailable",
 				Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
@@ -492,8 +604,7 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 					ui.Button{TestID: "services.docker.retry", TextFunc: tr.Refresh, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { w.refreshDockerContainers(tree) }},
 				},
 			}
-		}
-		if len(svc.dockerContainers.Get()) == 0 {
+		case dockerOverviewEmpty:
 			return core.View{
 				TestID: "services.docker.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
@@ -542,7 +653,6 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 							},
 							OnSelectedChange: func(id string) {
 								svc.dockerSelected.Set(id)
-								w.startDockerLogsStream(tree, id)
 							},
 							ItemStyleFunc: func() core.Style {
 								p := cx.Palette()
@@ -632,7 +742,12 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 											Disabled: func() bool { _, ok := selectedContainer(); return !ok },
 											OnPress: func() {
 												if c, ok := selectedContainer(); ok {
-													w.startDockerLogsStream(tree, c.ID)
+													if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+														svc.dockerError.Set(err.Error())
+														return
+													}
+													svc.dockerSelected.Set(c.ID)
+													svc.dockerLogRestart.Update(func(n uint64) uint64 { return n + 1 })
 												}
 											},
 										},
@@ -682,16 +797,31 @@ func (w *workbench) servicesDockerContainerView(cx *core.Scope, tree *projectTre
 		return false
 	}
 
-	// Ensure container inspect & log stream start lazily when visible.
+	// Reactive log streaming: ONLY runs when Log tab is active, Services dock is visible,
+	// this project tab is active, window is active, and project is trusted. Cancelled immediately on any change.
+	cx.Effect(func() {
+		_ = svc.dockerLogRestart.Get()
+		tab := st.activeTab.Get()
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		lifecycleActive := cx.Env().Lifecycle() == core.LifecycleActive
+		trusted := tree.trusted.Get()
+		if tab != dockerDetailTabLog || !visible || !activeProject || !lifecycleActive || !trusted {
+			return
+		}
+		if cancel := w.startDockerLogsStream(tree, containerID); cancel != nil {
+			cx.Cleanup(cancel)
+		}
+	})
+
+	// Ensure container inspect starts lazily when visible and trusted.
 	cx.Effect(func() {
 		visible := tree.docks.visible(servicesPaneID)
 		activeProject := w.project.Get() == tree
+		trusted := tree.trusted.Get()
 		tab := st.activeTab.Get()
-		if !visible || !activeProject {
+		if !visible || !activeProject || !trusted {
 			return
-		}
-		if tab == dockerDetailTabLog && svc.dockerLogTarget.GetUntracked() != containerID {
-			w.startDockerLogsStream(tree, containerID)
 		}
 		if (tab == dockerDetailTabProperties || tab == dockerDetailTabEnvironment || tab == dockerDetailTabPorts) && !st.inspectLoaded {
 			w.inspectDockerContainer(tree, containerID)
@@ -1366,6 +1496,8 @@ func (w *workbench) servicesDockerImagesView(cx *core.Scope, tree *projectTree) 
 					iconButton(cx, "services.docker.images.refresh", tr.Refresh, icons.Refresh, 24, func() { w.refreshDockerContainers(tree) }),
 				},
 			},
+			notice(cx, "services.docker.error", svc.dockerError),
+			w.actuatorTrustBar(cx, tree, tr, "services.docker.images.trust", nil),
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if svc.dockerUnavailable.Get() {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -1423,6 +1555,8 @@ func (w *workbench) servicesDockerVolumesView(cx *core.Scope, tree *projectTree)
 					iconButton(cx, "services.docker.volumes.refresh", tr.Refresh, icons.Refresh, 24, func() { w.refreshDockerContainers(tree) }),
 				},
 			},
+			notice(cx, "services.docker.error", svc.dockerError),
+			w.actuatorTrustBar(cx, tree, tr, "services.docker.volumes.trust", nil),
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if svc.dockerUnavailable.Get() {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
@@ -1475,6 +1609,8 @@ func (w *workbench) servicesDockerNetworksView(cx *core.Scope, tree *projectTree
 					iconButton(cx, "services.docker.networks.refresh", tr.Refresh, icons.Refresh, 24, func() { w.refreshDockerContainers(tree) }),
 				},
 			},
+			notice(cx, "services.docker.error", svc.dockerError),
+			w.actuatorTrustBar(cx, tree, tr, "services.docker.networks.trust", nil),
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if svc.dockerUnavailable.Get() {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{

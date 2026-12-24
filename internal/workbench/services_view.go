@@ -79,16 +79,15 @@ type projectServices struct {
 	dockerStatsPollInterval time.Duration // optional override for tests (default 1s)
 	dockerLoaded            bool
 	dockerReqID             uint64
+	dockerLogRestart        *core.Signal[uint64]
 	dockerLogCancel         context.CancelFunc
 	dockerListRef           base.TreeRef
 
 	// Tomcat state
 	tomcatConfigs  *core.Signal[[]workspace.TomcatConfig]
 	tomcatSelected *core.Signal[string]
-	tomcatRunning  *core.Signal[bool]
 	tomcatStatus   *core.Signal[string]
 	tomcatError    *core.Signal[string]
-	tomcatCancel   context.CancelFunc
 	tomcatRuntimes map[string]*tomcatRuntimeState
 
 	// Managed run/debug sessions and live Spring Boot tracking (protected by mu)
@@ -152,24 +151,26 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		dockerImageInput:      core.NewSignal(cx, ""),
 		dockerPortsInput:      core.NewSignal(cx, ""),
 		dockerLogConsole:      newExecutionConsole(cx),
+		dockerLogRestart:      core.NewSignal(cx, uint64(0)),
 		dockerContainerStates: make(map[string]*dockerContainerState),
 		tomcatConfigs:         core.NewSignalFunc(cx, []workspace.TomcatConfig{defaultTomcat}, nil),
 		tomcatSelected:        core.NewSignal(cx, defaultTomcat.ID),
-		tomcatRunning:         core.NewSignal(cx, false),
 		tomcatStatus:          core.NewSignal(cx, ""),
 		tomcatError:           core.NewSignal(cx, ""),
-		tomcatRuntimes:        make(map[string]*tomcatRuntimeState),
-		runSessions:           make(map[string]*goExecution),
-		debugSessions:         make(map[string]*goDebugSession),
-		lastLaunchMode:        make(map[string]string),
-		springLiveLogs:        make(map[string]string),
-		springActive:          make(map[string]bool),
-		springResolvedURL:     make(map[string]string),
-		springResolvedSig:     make(map[string]string),
-		springRevision:        core.NewSignal(cx, uint64(0)),
-		sessionBindRevision:   core.NewSignal(cx, uint64(0)),
-		actuatorStates:        make(map[string]*serviceActuatorState),
-		perfStates:            make(map[string]*servicePerformanceState),
+		tomcatRuntimes: map[string]*tomcatRuntimeState{
+			defaultTomcat.ID: newTomcatRuntimeState(cx),
+		},
+		runSessions:         make(map[string]*goExecution),
+		debugSessions:       make(map[string]*goDebugSession),
+		lastLaunchMode:      make(map[string]string),
+		springLiveLogs:      make(map[string]string),
+		springActive:        make(map[string]bool),
+		springResolvedURL:   make(map[string]string),
+		springResolvedSig:   make(map[string]string),
+		springRevision:      core.NewSignal(cx, uint64(0)),
+		sessionBindRevision: core.NewSignal(cx, uint64(0)),
+		actuatorStates:      make(map[string]*serviceActuatorState),
+		perfStates:          make(map[string]*servicePerformanceState),
 	}
 }
 
@@ -489,10 +490,12 @@ func (w *workbench) runningServicesCount(tree *projectTree) int {
 				total++
 			}
 		}
-		if svc.tomcatRunning.Get() {
-			total++
-		}
 		_ = svc.springRevision.Get()
+		for _, rt := range svc.tomcatRuntimes {
+			if rt != nil && rt.running.Get() {
+				total++
+			}
+		}
 		activeRunIDs := map[string]bool{}
 		svc.mu.Lock()
 		for id, active := range svc.springActive {
@@ -634,20 +637,18 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 	svc := tree.services
 
 	cx.Effect(func() {
-		if tree.docks.visible(servicesPaneID) {
-			if !svc.springMetaLoaded {
-				w.refreshSpringConfigMetadata(tree)
-			}
-			sel := svc.selectedNode.Get()
-			if (sel == servicesGroupDocker ||
-				strings.HasPrefix(sel, servicesDockerPref) ||
-				strings.HasPrefix(sel, servicesDockerSectionPrefix) ||
-				strings.HasPrefix(sel, servicesDockerComposePrefix) ||
-				strings.HasPrefix(sel, servicesDockerImagePrefix) ||
-				strings.HasPrefix(sel, servicesDockerVolumePrefix) ||
-				strings.HasPrefix(sel, servicesDockerNetworkPrefix)) && !svc.dockerLoaded {
-				w.refreshDockerContainers(tree)
-			}
+		visible := tree.docks.visible(servicesPaneID)
+		activeProject := w.project.Get() == tree
+		trusted := tree.trusted.Get()
+		if !visible || !activeProject {
+			return
+		}
+		if !svc.springMetaLoaded {
+			w.refreshSpringConfigMetadata(tree)
+		}
+		sel := svc.selectedNode.Get()
+		if trusted && !svc.dockerLoaded && isDockerServiceNodeID(sel) {
+			w.refreshDockerContainers(tree)
 		}
 	})
 

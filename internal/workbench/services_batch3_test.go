@@ -181,7 +181,7 @@ func TestServicesBatch3DockerComposeHierarchyTabsMaskingAndStatsLifecycle(t *tes
 
 	// Port Bindings tab
 	app.Press("id:services.docker.tab.ports")
-	app.WaitFor("id:services.docker.port.open.18080 >> text:http://localhost:18080", uiWait)
+	app.WaitFor("id:services.docker.port.open.18080 >> text:http://127.0.0.1:18080", uiWait)
 
 	// Stats tab: Canvas charts populate AND hiding dock / switching project / background / untrust stops polling cleanly.
 	app.Press("id:services.docker.tab.stats")
@@ -510,4 +510,284 @@ func TestServicesBatch3CustomRunConfigTypesAndPerformanceDrawer(t *testing.T) {
 	app.WaitUntil(uiWait, func() bool {
 		return len(w.project.Get().services.performanceState(w.cx, goCfg.ID).samples.Get()) > 0
 	})
+}
+
+func TestServicesBatch3RestrictedModeZeroDockerCLIAndLogStreamCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fake-docker fixture requires POSIX sh")
+	}
+	root := t.TempDir()
+	invokeLog := filepath.Join(t.TempDir(), "invocations.log")
+	tickFile := filepath.Join(t.TempDir(), "logs.ticks")
+	fakeDocker := filepath.Join(t.TempDir(), "fake-docker")
+	script := `#!/bin/sh
+echo "$*" >> "` + invokeLog + `"
+cmd="$1"
+shift
+case "$cmd" in
+  ps)
+    echo '{"ID":"c-stream","Names":"stream-api","Image":"shop/api:1.2","State":"running","Status":"Up 1m","Ports":"0.0.0.0:18080->8080/tcp"}'
+    ;;
+  images|volume|network)
+    ;;
+  logs)
+    echo "stream-log-ready"
+    i=0
+    while [ "$i" -lt 200 ]; do
+      echo "tick-$i" >> "` + tickFile + `"
+      echo "tick-$i"
+      sleep 0.1
+      i=$((i + 1))
+    done
+    ;;
+esac
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start in Restricted Mode (untrusted project).
+	var w *workbench
+	app := startWelcomeFixture(t, func(wb *workbench) { w = wb })
+	app.Post(func() {
+		w.openProject(root)
+	})
+	app.WaitFor("id:project-trust.dialog", uiWait)
+	app.Press("id:project-trust.preview")
+	app.WaitFor("id:project-trust.banner", uiWait)
+
+	// Opening Services, selecting Docker, clicking Refresh, inspecting, and attempting log stream
+	// must execute ZERO Docker CLI commands in Restricted Mode.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.dockerBin = fakeDocker
+		w.runAction(servicesToolID)
+	})
+	app.WaitFor("id:services-tool-window", uiWait)
+	app.Press("id:services.tree.row.group:docker")
+	app.WaitFor("id:services.docker.panel", uiWait)
+	app.WaitFor("id:services.docker.trust", uiWait)
+	app.Press("id:services.docker.refresh")
+	app.WaitFor("id:services.docker.error", uiWait)
+	app.Post(func() {
+		tree := w.project.Get()
+		w.inspectDockerContainer(tree, "c-stream")
+		w.startDockerLogsStream(tree, "c-stream")
+	})
+	app.Settle()
+	time.Sleep(150 * time.Millisecond)
+	if got := countLinesInFile(invokeLog); got != 0 {
+		raw, _ := os.ReadFile(invokeLog)
+		t.Fatalf("Restricted Mode executed Docker CLI %d times:\n%s", got, string(raw))
+	}
+
+	// Now trust the project through the real Trust flow: Docker loads and container Log tab streams logs reactively.
+	app.Press("id:project.trust")
+	app.WaitFor("id:project-trust.dialog", uiWait)
+	app.Press("id:project-trust.accept")
+	app.WaitForGone("id:project-trust.banner", uiWait)
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.expandGroup(servicesGroupDocker)
+		tree.services.expandGroup(servicesDockerSectionConts)
+	})
+	app.WaitFor("id:services.tree.row.docker:c-stream", uiWait)
+	app.Post(func() {
+		w.selectServiceNode(w.project.Get(), servicesDockerPref+"c-stream")
+	})
+	app.WaitFor("id:services.docker.container.panel", uiWait)
+	app.WaitFor("id:services.docker.logs >> text:stream-log-ready", uiWait)
+	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) >= 2 })
+
+	// 1. Hiding Services dock cancels docker logs --follow immediately.
+	app.Post(func() { w.hideDock(w.project.Get(), servicesPaneID) })
+	app.WaitUntil(uiWait, func() bool { return !w.project.Get().docks.visible(servicesPaneID) })
+	time.Sleep(200 * time.Millisecond)
+	afterHide := countLinesInFile(tickFile)
+	time.Sleep(350 * time.Millisecond)
+	if got := countLinesInFile(tickFile); got != afterHide {
+		t.Fatalf("docker logs --follow kept running while Services dock was hidden: before=%d after=%d", afterHide, got)
+	}
+
+	// 2. Re-showing dock resumes; switching project tab cancels docker logs --follow immediately.
+	app.Post(func() { w.project.Get().docks.show(servicesPaneID) })
+	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) > afterHide })
+	otherRoot := t.TempDir()
+	var origTab *projectTab
+	app.Post(func() {
+		if tabs := w.projectTabs.Get(); len(tabs) > 0 {
+			origTab = tabs[0]
+		}
+		trustProjectPath(t, w, otherRoot)
+		w.openProjectInTab(otherRoot)
+	})
+	app.WaitUntil(uiWait, func() bool { return len(w.projectTabs.Get()) >= 2 && origTab != nil && w.project.Get() != origTab.tree })
+	time.Sleep(200 * time.Millisecond)
+	afterSwitch := countLinesInFile(tickFile)
+	time.Sleep(350 * time.Millisecond)
+	if got := countLinesInFile(tickFile); got != afterSwitch {
+		t.Fatalf("docker logs --follow kept running while another project tab was active: before=%d after=%d", afterSwitch, got)
+	}
+
+	// 3. Restoring tab resumes; window inactive cancels docker logs --follow immediately.
+	app.Post(func() { w.switchProjectTab(origTab) })
+	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) > afterSwitch })
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleBackground
+	})
+	app.Settle()
+	time.Sleep(200 * time.Millisecond)
+	afterBG := countLinesInFile(tickFile)
+	time.Sleep(350 * time.Millisecond)
+	if got := countLinesInFile(tickFile); got != afterBG {
+		t.Fatalf("docker logs --follow kept running while window was inactive: before=%d after=%d", afterBG, got)
+	}
+	app.SetWindowEnvironment("", func(env *core.Environment) {
+		env.Lifecycle = core.LifecycleActive
+	})
+	app.WaitUntil(uiWait, func() bool { return countLinesInFile(tickFile) > afterBG })
+
+	// 4. Revoking trust cancels docker logs --follow immediately.
+	app.Post(func() {
+		tree := w.project.Get()
+		if tree.stopTools != nil {
+			tree.stopTools()
+		}
+		tree.root.SetRestricted(true)
+		tree.tools = nil
+		tree.trusted.Set(false)
+	})
+	app.WaitFor("id:project-trust.banner", uiWait)
+	time.Sleep(200 * time.Millisecond)
+	afterUntrust := countLinesInFile(tickFile)
+	time.Sleep(350 * time.Millisecond)
+	if got := countLinesInFile(tickFile); got != afterUntrust {
+		t.Fatalf("docker logs --follow kept running after trust revocation: before=%d after=%d", afterUntrust, got)
+	}
+}
+
+func TestServicesBatch3TomcatFocusPreservationConcurrentRedeployAndDraftCancel(t *testing.T) {
+	root := t.TempDir()
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	app.Post(func() { w.runAction(servicesToolID) })
+	app.WaitFor("id:services-tool-window", uiWait)
+	app.Press("id:services.tree.row.group:tomcat")
+	app.WaitFor("id:services.tomcat.panel", uiWait)
+
+	// 1. Opening Edit Configuration for an unsaved Tomcat entry and cancelling must NOT pollute run configurations.
+	app.Press("id:services.tomcat.edit-config")
+	app.WaitFor("id:run-config-dialog", uiWait)
+	app.Key("Escape")
+	app.WaitForGone("id:run-config-dialog", uiWait)
+	var savedTomcatsAfterCancel int
+	app.Post(func() {
+		for _, rc := range w.runConfigs(w.project.Get()).Items {
+			if runConfigEffectiveTypeID(rc) == "tomcat" {
+				savedTomcatsAfterCancel++
+			}
+		}
+	})
+	app.Settle()
+	if savedTomcatsAfterCancel != 0 {
+		t.Fatalf("cancelling Edit Configuration polluted run configurations with %d Tomcat entries", savedTomcatsAfterCancel)
+	}
+
+	// 2. Typing into CATALINA_HOME and Port preserves focus across keystrokes and allows clearing Port digits.
+	app.Type("id:services.tomcat.home", "/opt/tomcat10")
+	homeInput := app.Find("id:services.tomcat.home")
+	if !homeInput.Focused || homeInput.Text != "/opt/tomcat10" {
+		t.Fatalf("services.tomcat.home = (%q, focused=%v), want (/opt/tomcat10, true)", homeInput.Text, homeInput.Focused)
+	}
+
+	app.Press("id:services.tomcat.port")
+	for range 4 {
+		app.Key("backspace")
+	}
+	if got := app.Find("id:services.tomcat.port").Text; got != "" {
+		t.Fatalf("port draft did not allow clearing digits: got %q", got)
+	}
+	app.Type("id:services.tomcat.port", "9095")
+	portInput := app.Find("id:services.tomcat.port")
+	if !portInput.Focused || portInput.Text != "9095" {
+		t.Fatalf("port input = (%q, focused=%v), want (9095, true)", portInput.Text, portInput.Focused)
+	}
+	var savedPort int
+	app.Post(func() {
+		tc, _ := w.selectedTomcatConfig(w.project.Get())
+		savedPort = tc.Port
+	})
+	app.Settle()
+	if savedPort != 9095 {
+		t.Fatalf("persisted Tomcat port = %d, want 9095", savedPort)
+	}
+
+	// 3. Concurrent Redeploy must not let the previous instance's exit overwrite the fresh instance to Stopped.
+	if runtime.GOOS != "windows" {
+		fakeHome := t.TempDir()
+		binDir := filepath.Join(fakeHome, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runCountFile := filepath.Join(t.TempDir(), "tomcat-runs.log")
+		catalinaScript := filepath.Join(binDir, "catalina.sh")
+		body := `#!/bin/sh
+if [ "$1" = "stop" ]; then
+  exit 0
+fi
+echo "run" >> "` + runCountFile + `"
+echo "Catalina started instance $(wc -l < "` + runCountFile + `" | tr -d ' ')"
+exec sleep 30
+`
+		if err := os.WriteFile(catalinaScript, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var tomcatID string
+		app.Post(func() {
+			tree := w.project.Get()
+			w.updateSelectedTomcat(tree, func(c *workspace.TomcatConfig) {
+				c.CatalinaHome = fakeHome
+				c.BeforeLaunchTool = ""
+				c.BeforeLaunchGoals = ""
+			})
+			tc, _ := w.selectedTomcatConfig(tree)
+			tomcatID = tc.ID
+		})
+		app.Settle()
+
+		app.Press("id:services.tomcat.start")
+		app.WaitFor("id:services.tomcat.logs >> text:Catalina started instance 1", uiWait)
+
+		// Redeploy while instance 1 is running -> instance 2 starts and stays running even after instance 1 exits.
+		app.Press("id:services.tomcat.redeploy")
+		app.WaitFor("id:services.tomcat.logs >> text:Catalina started instance 2", uiWait)
+		time.Sleep(250 * time.Millisecond)
+		var stillRunning bool
+		app.Post(func() {
+			stillRunning = w.project.Get().services.tomcatRuntime(w.cx, tomcatID).running.GetUntracked()
+		})
+		app.Settle()
+		if !stillRunning {
+			t.Fatal("previous Tomcat instance exit overwrote freshly redeployed instance to Stopped")
+		}
+
+		// Cleanly stop Tomcat before testing Restricted Mode debug block.
+		app.Press("id:services.tomcat.stop")
+		app.WaitUntil(uiWait, func() bool {
+			return !w.project.Get().services.tomcatRuntime(w.cx, tomcatID).running.GetUntracked()
+		})
+	}
+
+	// 4. Restricted Mode blocks Tomcat Debug button.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.root.SetRestricted(true)
+		tree.tools = nil
+		tree.trusted.Set(false)
+	})
+	app.WaitFor("id:project-trust.banner", uiWait)
+	app.Press("id:services.tomcat.debug")
+	app.WaitFor("id:services.tomcat.error", uiWait)
 }
