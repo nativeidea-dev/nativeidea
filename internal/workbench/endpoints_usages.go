@@ -36,9 +36,11 @@ type endpointUsageQuery struct {
 }
 
 var (
-	httpRequestLineRE = regexp.MustCompile(`(?i)^\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)\s+(.*)$`)
-	httpHostPrefixRE  = regexp.MustCompile(`^(?:https?://[^/\s]*|\{\{[^}]+\}\})(.*)$`)
-	endpointQueryVerb = []string{"GET ", "POST ", "PUT ", "DELETE ", "PATCH ", "HEAD ", "OPTIONS ", "WS ", "RPC ", "QUERY ", "MUTATION "}
+	httpRequestLineRE  = regexp.MustCompile(`(?i)^\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)\s+(.*)$`)
+	httpSchemePrefixRE = regexp.MustCompile(`(?i)^https?://`)
+	httpHostPathRE     = regexp.MustCompile(`(?i)^https?://[^/\s]+(/.*)$`)
+	httpVarHostRE      = regexp.MustCompile(`^\{\{[^}]+\}\}(.*)$`)
+	endpointQueryVerb  = []string{"GET ", "POST ", "PUT ", "DELETE ", "PATCH ", "HEAD ", "OPTIONS ", "WS ", "RPC ", "QUERY ", "MUTATION "}
 )
 
 // --- 1. Endpoint Find Usages ---
@@ -229,13 +231,17 @@ func shouldSkipEndpointUsageDir(name string) bool {
 }
 
 func readBoundedRootFile(osRoot *os.Root, rel string) (string, bool) {
+	info, err := osRoot.Lstat(rel)
+	if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > endpointUsageMaxFileLen {
+		return "", false
+	}
 	f, err := osRoot.Open(rel)
 	if err != nil {
 		return "", false
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > endpointUsageMaxFileLen {
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || finfo.Size() > endpointUsageMaxFileLen || !os.SameFile(info, finfo) {
 		return "", false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, endpointUsageMaxFileLen+1))
@@ -246,6 +252,12 @@ func readBoundedRootFile(osRoot *os.Root, rel string) (string, bool) {
 }
 
 func searchEndpointUsages(ctx context.Context, root *workspace.Folder, overlays map[string]string, ep workspace.Endpoint) ([]workspace.TextHit, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if root == nil || root.Path == "" {
 		return nil, false, nil
 	}
@@ -262,8 +274,20 @@ func searchEndpointUsages(ctx context.Context, root *workspace.Folder, overlays 
 	checkPathBoundaries := ep.Protocol != workspace.EndpointProtocolGraphQL && ep.Protocol != workspace.EndpointProtocolGRPC
 	normOverlays := make(map[string]string, len(overlays))
 	for k, v := range overlays {
-		normOverlays[strings.TrimPrefix(filepath.ToSlash(filepath.Clean(k)), "./")] = v
+		rel := k
+		if filepath.IsAbs(k) {
+			if r, relErr := filepath.Rel(root.Path, k); relErr == nil && filepath.IsLocal(r) {
+				rel = r
+			} else {
+				continue
+			}
+		}
+		clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./")
+		if clean != "" && clean != "." && !strings.HasPrefix(clean, "../") {
+			normOverlays[clean] = v
+		}
 	}
+	gitignore := workspace.LoadGitignoreMatcher(osRoot, normOverlays)
 
 	var hits []workspace.TextHit
 	limited := false
@@ -272,6 +296,9 @@ func searchEndpointUsages(ctx context.Context, root *workspace.Folder, overlays 
 
 	scanText := func(rel, text string) {
 		if ctx.Err() != nil || limited || text == "" {
+			return
+		}
+		if len(text) > endpointUsageMaxFileLen || strings.IndexByte(text, 0) >= 0 {
 			return
 		}
 		locs := rx.FindAllStringIndex(text, -1)
@@ -332,9 +359,12 @@ func searchEndpointUsages(ctx context.Context, root *workspace.Folder, overlays 
 			return nil
 		}
 		if d.IsDir() {
-			if shouldSkipEndpointUsageDir(d.Name()) {
+			if shouldSkipEndpointUsageDir(d.Name()) || root.HiddenPath(rel) || gitignore.Match(rel, true) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if root.HiddenPath(rel) || gitignore.Match(rel, false) {
 			return nil
 		}
 		seenFiles[rel] = true
@@ -348,7 +378,10 @@ func searchEndpointUsages(ctx context.Context, root *workspace.Folder, overlays 
 		}
 		return nil
 	})
-	if walkErr != nil && walkErr != fs.SkipAll && ctx.Err() == nil {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if walkErr != nil && walkErr != fs.SkipAll {
 		return nil, false, walkErr
 	}
 
@@ -360,7 +393,13 @@ func searchEndpointUsages(ctx context.Context, root *workspace.Folder, overlays 
 		if seenFiles[rel] || !filepath.IsLocal(filepath.FromSlash(rel)) {
 			continue
 		}
+		if root.HiddenPath(rel) || gitignore.Match(rel, false) {
+			continue
+		}
 		scanText(rel, text)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
 
 	slices.SortStableFunc(hits, func(a, b workspace.TextHit) int {
@@ -404,9 +443,26 @@ func parseHTTPCompletionContext(text string, request editor.CompletionRequest) (
 
 	pathStartByte := urlStart
 	pathPrefix := urlPart
-	if hm := httpHostPrefixRE.FindStringSubmatchIndex(urlPart); hm != nil {
+	switch {
+	case httpSchemePrefixRE.MatchString(urlPart):
+		// Require a non-empty host AND a leading '/' for the path before completing.
+		hm := httpHostPathRE.FindStringSubmatchIndex(urlPart)
+		if hm == nil {
+			return httpURLCompletionCtx{}, false
+		}
 		pathStartByte = urlStart + hm[2]
 		pathPrefix = urlPart[hm[2]:]
+	case strings.HasPrefix(urlPart, "{{"):
+		vm := httpVarHostRE.FindStringSubmatchIndex(urlPart)
+		if vm == nil {
+			return httpURLCompletionCtx{}, false
+		}
+		pathStartByte = urlStart + vm[2]
+		pathPrefix = urlPart[vm[2]:]
+	}
+	// Do not replace when the caret is already inside query or fragment parts.
+	if strings.ContainsAny(pathPrefix, "?#") {
+		return httpURLCompletionCtx{}, false
 	}
 
 	startCol := workspace.UTF16Len(line[:pathStartByte])
@@ -480,21 +536,6 @@ func buildHTTPEndpointCompletionItems(endpoints []workspace.Endpoint, ctx httpUR
 	return items
 }
 
-func (w *workbench) httpEndpointCompletionItems(b *buffer, request editor.CompletionRequest) ([]editor.CompletionItem, bool) {
-	if b == nil || !isHTTPRequestFile(b.path.GetUntracked()) {
-		return nil, false
-	}
-	urlCtx, ok := parseHTTPCompletionContext(b.text, request)
-	if !ok {
-		return nil, false
-	}
-	tree := w.bufferProjectTree(b)
-	if tree == nil || tree.endpoints == nil {
-		return nil, true
-	}
-	return buildHTTPEndpointCompletionItems(tree.endpoints.items.GetUntracked(), urlCtx), true
-}
-
 func (w *workbench) httpCompletion(b *buffer, request editor.CompletionRequest) {
 	if w.active.Get() != b || b.composing.Get() || w.openDialog.Get() != "" {
 		return
@@ -514,48 +555,29 @@ func (w *workbench) httpCompletion(b *buffer, request editor.CompletionRequest) 
 		w.showCompletions(b, request, sequence, prefs, liveItems)
 		return
 	}
-	if tree.endpoints.loaded && !tree.endpoints.dirty {
-		items := append(buildHTTPEndpointCompletionItems(tree.endpoints.items.GetUntracked(), urlCtx), liveItems...)
+	ep := tree.endpoints
+	if ep.loaded && !ep.dirty && !ep.loading.GetUntracked() {
+		items := append(buildHTTPEndpointCompletionItems(ep.items.GetUntracked(), urlCtx), liveItems...)
 		w.showCompletions(b, request, sequence, prefs, items)
 		return
 	}
-	// Endpoints haven't been indexed yet: discover off-engine so .http completion works immediately.
+	// Reuse any in-flight single-flight discovery for the current refreshSeq,
+	// or start one off-engine discovery run so rapid trigger characters never fan out.
 	version := b.version.Get()
-	overlays := w.draftOverlaysFor(tree)
-	root := tree.root
-	idx := tree.endpoints.index
-	parentCtx := tree.ctx
-	if parentCtx == nil {
-		parentCtx = context.Background()
+	if ep.pendingCompletions == nil {
+		ep.pendingCompletions = make(map[*buffer]func([]workspace.Endpoint))
 	}
-	go func() {
-		var (
-			found []workspace.Endpoint
-			err   error
-		)
-		if idx != nil {
-			found, err = idx.Discover(parentCtx, root, overlays)
-		} else {
-			found, err = workspace.DiscoverEndpoints(parentCtx, root, overlays)
-		}
-		if err != nil || parentCtx.Err() != nil {
+	ep.pendingCompletions[b] = func(found []workspace.Endpoint) {
+		if w.disposed || w.active.Get() != b || b.version.Get() != version ||
+			b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != "" {
 			return
 		}
-		w.cx.Post(func() {
-			if parentCtx.Err() != nil {
-				return
-			}
-			tree.endpoints.loaded = true
-			tree.endpoints.dirty = false
-			tree.endpoints.items.Set(found)
-			if w.disposed || w.active.Get() != b || b.version.Get() != version ||
-				b.completionRequest != sequence || b.composing.Get() || w.openDialog.Get() != "" {
-				return
-			}
-			items := append(buildHTTPEndpointCompletionItems(found, urlCtx), liveItems...)
-			w.showCompletions(b, request, sequence, prefs, items)
-		})
-	}()
+		items := append(buildHTTPEndpointCompletionItems(found, urlCtx), liveItems...)
+		w.showCompletions(b, request, sequence, prefs, items)
+	}
+	if !ep.hasCurrentInFlight() {
+		w.refreshEndpoints(tree)
+	}
 }
 
 // --- 3. Search Everywhere Endpoints Provider ---
@@ -602,13 +624,9 @@ func matchEndpointForSearch(ep workspace.Endpoint, rawQuery string) (int, []int,
 	if score, ind, ok := seMatch(ep.Path, pathQuery); ok {
 		return score + 400, ind, true
 	}
-	// Substring fallback on path for queries like "/orders" or "api/pay".
-	if idx := strings.Index(strings.ToLower(ep.Path), strings.ToLower(pathQuery)); idx >= 0 {
-		ind := make([]int, 0, len(pathQuery))
-		for i := range len(pathQuery) {
-			ind = append(ind, idx+i)
-		}
-		return 320 - idx, ind, true
+	// Substring fallback on path for queries like "/orders" or "api/pay" using rune indices.
+	if runeIdx, ind, ok := endpointSubstringRuneIndices(ep.Path, pathQuery); ok {
+		return max(180, 320-runeIdx), ind, true
 	}
 	if ep.Handler != "" {
 		if score, _, ok := seMatch(ep.Handler, pathQuery); ok {
@@ -618,6 +636,31 @@ func matchEndpointForSearch(ep workspace.Endpoint, rawQuery string) (int, []int,
 	hay := strings.ToLower(ep.Framework + " " + ep.Module + " " + string(ep.Protocol) + " " + ep.Summary + " " + ep.File)
 	if strings.Contains(hay, strings.ToLower(pathQuery)) {
 		return 120, nil, true
+	}
+	return 0, nil, false
+}
+
+func endpointSubstringRuneIndices(target, query string) (int, []int, bool) {
+	tRunes := []rune(target)
+	qRunes := []rune(query)
+	if len(qRunes) == 0 || len(qRunes) > len(tRunes) {
+		return 0, nil, false
+	}
+	for i := 0; i <= len(tRunes)-len(qRunes); i++ {
+		matched := true
+		for j := range qRunes {
+			if unicode.ToLower(tRunes[i+j]) != unicode.ToLower(qRunes[j]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			ind := make([]int, len(qRunes))
+			for j := range qRunes {
+				ind[j] = i + j
+			}
+			return i, ind, true
+		}
 	}
 	return 0, nil, false
 }
@@ -637,7 +680,7 @@ func (w *workbench) endpointsSearch(cx *core.Scope, search *actionSearch, query 
 		if mode != endpointsScope && (mode != allScope || !looksLikeEndpointQuery(q)) {
 			return
 		}
-		if !tree.endpoints.loaded || tree.endpoints.dirty {
+		if (!tree.endpoints.loaded || tree.endpoints.dirty) && !tree.endpoints.hasCurrentInFlight() {
 			w.refreshEndpoints(tree)
 		}
 	})

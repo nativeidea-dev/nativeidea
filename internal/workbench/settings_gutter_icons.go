@@ -9,7 +9,7 @@ import (
 
 const gutterIconsSettingsPage = "editor.general.gutterIcons"
 
-type gutterIconGroup uint8
+type gutterIconGroup uint16
 
 const (
 	gutterRun gutterIconGroup = 1 << iota

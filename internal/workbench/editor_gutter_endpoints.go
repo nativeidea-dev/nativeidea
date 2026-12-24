@@ -37,20 +37,46 @@ func (w *workbench) watchEndpointGutterIcons(cx *core.Scope, b *buffer, readOnly
 		return func() []editorGutterIcon { return nil }
 	}
 	marks := core.NewSignalFunc(cx, []editorGutterIcon(nil), nil)
+	var (
+		lastTree  *projectTree
+		lastPath  string
+		stopTimer func() bool
+	)
 	cx.Effect(func() {
-		marks.Set(nil)
+		if stopTimer != nil {
+			stopTimer()
+			stopTimer = nil
+		}
 		tree, prefs := w.bufferProjectTree(b), w.gutterIconPreferences.Get()
 		path := b.path.Get()
-		if tree == nil || tree.endpoints == nil || !prefs.shows(gutterEndpoints) || !filepath.IsLocal(path) {
+		if tree == nil || tree.endpoints == nil || !prefs.shows(gutterEndpoints) || !filepath.IsLocal(path) || !endpointGutterSourceFile(path) {
+			lastTree = tree
+			lastPath = path
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
 			return
 		}
+		if tree != lastTree || path != lastPath {
+			lastTree = tree
+			lastPath = path
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
+		}
 		version := b.version.Get()
-		overlays := w.draftOverlaysFor(tree)
+		text := b.text
+		if len(text) > endpointUsageMaxFileLen {
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
+			return
+		}
 		ctx := cx.Context()
 		treeCtx := tree.ctx
 		root := tree.root
 		idx := tree.endpoints.index
-		cx.AfterFunc(150*time.Millisecond, func() {
+		stopTimer = cx.AfterFunc(150*time.Millisecond, func() {
 			go func() {
 				if ctx.Err() != nil || (treeCtx != nil && treeCtx.Err() != nil) {
 					return
@@ -66,9 +92,9 @@ func (w *workbench) watchEndpointGutterIcons(cx *core.Scope, b *buffer, readOnly
 					err   error
 				)
 				if idx != nil {
-					found, err = idx.Discover(runCtx, root, overlays)
+					found, err = idx.DiscoverForFile(runCtx, root, path, text)
 				} else {
-					found, err = workspace.DiscoverEndpoints(runCtx, root, overlays)
+					found, err = workspace.NewEndpointIndex().DiscoverForFile(runCtx, root, path, text)
 				}
 				if err != nil || runCtx.Err() != nil {
 					return
@@ -106,8 +132,9 @@ func (w *workbench) watchEndpointGutterIcons(cx *core.Scope, b *buffer, readOnly
 							},
 						})
 					}
-					marks.Set(buttons)
-					if len(buttons) > 0 {
+					prevLen := len(marks.GetUntracked())
+					if len(buttons) > 0 || prevLen > 0 {
+						marks.Set(buttons)
 						cx.Post(func() { b.viewChanged.Update(func(n uint64) uint64 { return n + 1 }) })
 					}
 				})
@@ -123,8 +150,7 @@ func (w *workbench) endpointGutterMenuItems(cx *core.Scope, tree *projectTree, e
 	icon := func(name icons.Name) desktop.MenuIcon { return desktop.MenuIcon{SVG: name.SVG(dark, 14)} }
 	resolved := w.resolveEndpointEffective(tree, ep)
 	fullURL := endpointResolvedURL(resolved)
-	canBrowser := (ep.Protocol == "" || ep.Protocol == workspace.EndpointProtocolHTTP || ep.Protocol == workspace.EndpointProtocolOpenAPI) &&
-		(ep.Method == "GET" || ep.Method == "HEAD" || ep.Method == "ANY" || ep.Method == "")
+	canBrowser := endpointCanOpenInBrowser(ep)
 
 	return []desktop.MenuItem{
 		{
@@ -146,6 +172,9 @@ func (w *workbench) endpointGutterMenuItems(cx *core.Scope, tree *projectTree, e
 			Label: tr.EndpointsCopyURL(),
 			Icon:  icon(icons.Copy),
 			OnSelect: func() {
+				if w.project.Get() != tree {
+					return
+				}
 				w.cx.SetClipboard(fullURL)
 			},
 		},
@@ -208,14 +237,14 @@ func (w *workbench) showEndpointInToolWindow(tree *projectTree, ep workspace.End
 		}
 	}
 	items := state.items.GetUntracked()
-	if !state.loaded || state.dirty || !slices.ContainsFunc(items, func(it workspace.Endpoint) bool { return it.ID() == id }) {
+	if (!state.loaded || state.dirty || !slices.ContainsFunc(items, func(it workspace.Endpoint) bool { return it.ID() == id })) && !state.hasCurrentInFlight() {
 		w.refreshEndpoints(tree)
 	}
 	w.focusDock(tree, endpointsPaneID, state.listRef.Focus)
 }
 
 func (w *workbench) copyEndpointAsCurl(tree *projectTree, ep workspace.Endpoint) {
-	if tree == nil || tree.root == nil {
+	if tree == nil || tree.root == nil || w.project.Get() != tree {
 		return
 	}
 	var setMsg func(string)

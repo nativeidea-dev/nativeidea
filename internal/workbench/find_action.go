@@ -1513,17 +1513,18 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 		},
 		Empty: core.View{Style: center.Merge(core.Style{Height: core.Pt(88), Gap: 6, Padding: core.Symmetric(0, 16)}), Children: []core.Node{
 			core.Text{TestID: "find-action.empty", ContentFunc: func() string {
+				mode := search.mode.Get()
+				if mode == endpointsScope {
+					return commandSearchStatus(tr, endpoints, tr.EndpointsEmpty())
+				}
 				if strings.TrimSpace(query.Get()) == "" {
 					return tr.TypeToSearch()
 				}
-				mode := search.mode.Get()
 				switch mode {
 				case classesScope, symbolsScope:
 					return commandSearchStatus(tr, symbols, tr.NoMatchingSymbols())
 				case textScope:
 					return commandSearchStatus(tr, text, tr.NoTextMatches())
-				case endpointsScope:
-					return commandSearchStatus(tr, endpoints, tr.EndpointsEmpty())
 				case filesScope:
 					return commandSearchStatus(tr, files, tr.NoFilesFound())
 				case allScope:
@@ -1547,8 +1548,8 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 			core.Show{When: func() bool {
 				mode := search.mode.Get()
 				return !fixed && search.project != nil && strings.TrimSpace(query.Get()) != "" &&
-					!includeNonProject.Get() && mode != actionsScope &&
-					!files.loading.Get() && !symbols.loading.Get() && !text.loading.Get()
+					!includeNonProject.Get() && mode != actionsScope && mode != endpointsScope &&
+					!files.loading.Get() && !symbols.loading.Get() && !text.loading.Get() && !endpoints.loading.Get()
 			}, Then: func(*core.Scope) core.Node {
 				return core.Text{Content: tr.SearchEverywherePressDoubleShiftHint(), MaxLines: 1, StyleFunc: func() core.Style {
 					return w.textStyle(labelSize).Merge(core.Style{Color: cx.Palette().Colors["faint"]})

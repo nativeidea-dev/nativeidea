@@ -139,7 +139,10 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 				Tooltip: core.Text{ContentFunc: func() string { return first().label }},
 				OnPress: func(event core.PressEvent) {
 					prefs := w.gutterIconPreferences.Get()
-					tree, path, version := w.project.Get(), b.path.Get(), b.version.Get()
+					tree, path, version := w.bufferProjectTree(b), b.path.Get(), b.version.Get()
+					if w.project.Get() != tree {
+						return
+					}
 					var active []editorGutterIcon
 					for _, mark := range value().marks {
 						if prefs.shows(mark.group) {
@@ -160,7 +163,8 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 							continue
 						}
 						items = append(items, desktop.MenuItem{Label: m.label, OnSelect: func() {
-							if w.project.Get() == tree && b.path.Get() == path && b.version.Get() == version &&
+							if w.bufferProjectTree(b) == tree && w.project.Get() == tree &&
+								b.path.Get() == path && b.version.Get() == version &&
 								b.group.active.Get() == b && w.gutterIconPreferences.Get().shows(m.group) {
 								m.run()
 							}
