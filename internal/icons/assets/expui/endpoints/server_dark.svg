@@ -1,0 +1,8 @@
+<!-- NativeIDEA ExpUI: Server endpoint (16x16 dark) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<circle cx="8" cy="8" r="5.5" fill="#253627" stroke="#57965C"/>
+<path d="M2.8 8H13.2" stroke="#57965C"/>
+<path d="M8 2.5C9.4 4 10.2 5.9 10.2 8C10.2 10.1 9.4 12 8 13.5C6.6 12 5.8 10.1 5.8 8C5.8 5.9 6.6 4 8 2.5Z" stroke="#57965C"/>
+<circle cx="12.5" cy="12.5" r="2.7" fill="#253627" stroke="#57965C"/>
+<path d="M11.4 11.4L13.5 13.5M13.5 11.6V13.5H11.6" stroke="#CED0D6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

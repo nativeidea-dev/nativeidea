@@ -64,7 +64,7 @@ var toolWindows = []toolWindow{
 	{remoteHostPaneID, remoteHostToolID, docking.RightTop, icons.Remote, true},
 	{coveragePaneID, coverageToolID, docking.RightTop, icons.ToolCoverage, true},
 	{hierarchyPaneID, hierarchyToolID, docking.RightTop, icons.ToolHierarchy, true},
-	{endpointsPaneID, endpointsToolID, docking.RightTop, icons.ExternalLink, false},
+	{endpointsPaneID, endpointsToolID, docking.RightTop, icons.ToolEndpoints, false},
 	{frameworksPaneID, frameworksToolID, docking.RightTop, icons.Layers, true},
 	{plotsPaneID, plotsToolID, docking.RightTop, icons.FileImage, true},
 	{documentationPaneID, documentationToolID, docking.RightBottom, icons.Info, true},

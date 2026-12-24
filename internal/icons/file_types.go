@@ -82,6 +82,7 @@ var namedFiles = fileIconTable([]fileIconGroup{
 	{"nativeidea/fileTypes/r", ".rprofile"},
 	{"nativeidea/fileTypes/lua", ".luacheckrc"},
 	{"expui/fileTypes/yaml", "citation.cff"},
+	{"expui/endpoints/openapi", "openapi.yaml openapi.yml openapi.json swagger.yaml swagger.yml swagger.json"},
 	{"expui/fileTypes/manifest", "manifest.mf"},
 	{"nativeidea/fileTypes/readme", "readme readme.txt"},
 	{"expui/fileTypes/text", "authors notice codeowners contributors changelog"},
@@ -191,6 +192,7 @@ var fileNamePatterns = []struct {
 }{
 	{regexp.MustCompile(`^(dockerfile|containerfile)[.-]`), "expui/fileTypes/docker"},
 	{regexp.MustCompile(`^.*compose.*\.ya?ml$`), "expui/fileTypes/docker"},
+	{regexp.MustCompile(`^(openapi|swagger)[.-].*\.(ya?ml|json)$`), "expui/endpoints/openapi"},
 	{regexp.MustCompile(`^\.env(\.|$)`), "nativeidea/fileTypes/dotenv"},
 	{regexp.MustCompile(`^(licen[cs]e|copying)(-[\w.-]+|\.(md|txt|rst))?$`), "nativeidea/fileTypes/license"},
 	{regexp.MustCompile(`^requirements([.-][\w.-]*)?\.(txt|in)$`), "expui/fileTypes/requirements"},

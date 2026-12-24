@@ -1,0 +1,7 @@
+<!-- NativeIDEA ExpUI: Group By (16x16 dark monochrome) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2" y="2" width="12" height="12" rx="2" stroke="#CED0D6"/>
+<path d="M4.5 5.5H11.5" stroke="#CED0D6" stroke-linecap="round"/>
+<path d="M6.5 8.5H11.5" stroke="#CED0D6" stroke-linecap="round"/>
+<path d="M6.5 11H10" stroke="#CED0D6" stroke-linecap="round"/>
+</svg>

@@ -387,3 +387,98 @@ func TestBreakpointMethodAndFieldIcons(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointsIdeaExpUIIconsDarkAndLight(t *testing.T) {
+	// 1. Monochrome ExpUI icons must preserve currentColor tinting and exact native dimensions.
+	for _, tc := range []struct {
+		name  Name
+		sizes []core.Points
+	}{
+		{ToolEndpoints, []core.Points{16, 20}},
+		{GroupBy, []core.Points{16}},
+		{EndpointDoc, []core.Points{16}},
+		{EndpointExamples, []core.Points{16}},
+	} {
+		for _, sz := range tc.sizes {
+			for _, dark := range []bool{false, true} {
+				svg := tc.name.SVG(dark, sz)
+				if svg == nil {
+					t.Fatalf("%s dark=%t size=%v resolved to nil", tc.name, dark, sz)
+				}
+				if w, h := svg.Size(); w != sz || h != sz {
+					t.Errorf("%s dark=%t size=%v native dimensions = %v×%v, want %v×%v", tc.name, dark, sz, w, h, sz, sz)
+				}
+				raw := svgSource(variant{tc.name, dark, sz >= 18})
+				if !bytes.Contains(raw, []byte("currentColor")) {
+					t.Errorf("%s dark=%t size=%v lost monochrome currentColor tinting", tc.name, dark, sz)
+				}
+			}
+		}
+	}
+
+	// 2. Colored ExpUI protocol, direction, and gutter icons must have distinct light & dark palettes
+	// and never flatten to monochrome currentColor.
+	colored := []struct {
+		name          Name
+		lightMustHave []string
+		darkMustHave  []string
+	}{
+		{EndpointServer, []string{"#208A3C", "#E9F5E6", "#6C707E"}, []string{"#57965C", "#253627", "#CED0D6"}},
+		{EndpointClient, []string{"#3574F0", "#E7EFFD", "#6C707E"}, []string{"#548AF7", "#25324D", "#CED0D6"}},
+		{EndpointWebSocket, []string{"#834DF0", "#F5EDFF"}, []string{"#A571E6", "#372B47"}},
+		{EndpointGRPC, []string{"#0E8A8A", "#E6F7F7"}, []string{"#36A8A8", "#1E3A3A"}},
+		{EndpointOpenAPI, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
+		{GutterEndpoint, []string{"#3574F0", "#208A3C", "#E7EFFD"}, []string{"#548AF7", "#57965C", "#25324D"}},
+		{GutterEndpointClient, []string{"#3574F0", "#E7EFFD", "#6C707E"}, []string{"#548AF7", "#25324D", "#CED0D6"}},
+	}
+	for _, tc := range colored {
+		lightRaw := svgSource(variant{tc.name, false, false})
+		darkRaw := svgSource(variant{tc.name, true, false})
+		if bytes.Equal(lightRaw, darkRaw) {
+			t.Errorf("%s light and dark SVGs must be distinct theme-aware variants", tc.name)
+		}
+		for _, dark := range []bool{false, true} {
+			svg := tc.name.SVG(dark, 16)
+			if svg == nil {
+				t.Fatalf("%s dark=%t parsed to nil", tc.name, dark)
+			}
+			if w, h := svg.Size(); w != 16 || h != 16 {
+				t.Errorf("%s dark=%t size = %v×%v, want 16×16", tc.name, dark, w, h)
+			}
+			raw := lightRaw
+			tokens := tc.lightMustHave
+			if dark {
+				raw = darkRaw
+				tokens = tc.darkMustHave
+			}
+			if bytes.Contains(raw, []byte("currentColor")) {
+				t.Errorf("%s dark=%t must not flatten to monochrome currentColor", tc.name, dark)
+			}
+			for _, tok := range tokens {
+				if !bytes.Contains(raw, []byte(tok)) {
+					t.Errorf("%s dark=%t missing expected ExpUI color %s", tc.name, dark, tok)
+				}
+			}
+		}
+	}
+
+	// 3. Reused ExpUI file type icons must parse cleanly.
+	for _, reused := range []Name{HTTPClient, GraphQLFile, ProtoFile} {
+		for _, dark := range []bool{false, true} {
+			if svg := reused.SVG(dark, 16); svg == nil {
+				t.Fatalf("reused icon %s dark=%t resolved to nil", reused, dark)
+			}
+		}
+	}
+
+	// 4. OpenAPI / Swagger file names resolve to EndpointOpenAPI.
+	for _, path := range []string{
+		"openapi.yaml", "openapi.yml", "openapi.json",
+		"swagger.yaml", "swagger.yml", "swagger.json",
+		"api/openapi-v3.yaml", "specs/swagger.v2.json",
+	} {
+		if got := File(path); got != EndpointOpenAPI {
+			t.Errorf("File(%q) = %q, want %q", path, got, EndpointOpenAPI)
+		}
+	}
+}

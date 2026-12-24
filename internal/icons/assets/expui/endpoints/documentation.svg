@@ -1,0 +1,7 @@
+<!-- NativeIDEA ExpUI: Endpoints Documentation tab (16x16 light monochrome) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2.5" y="2" width="11" height="12" rx="1.5" stroke="#6C707E"/>
+<path d="M5 5.5H11" stroke="#6C707E" stroke-linecap="round"/>
+<path d="M5 8H11" stroke="#6C707E" stroke-linecap="round"/>
+<path d="M5 10.5H8.5" stroke="#6C707E" stroke-linecap="round"/>
+</svg>

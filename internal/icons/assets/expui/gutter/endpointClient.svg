@@ -1,0 +1,8 @@
+<!-- NativeIDEA ExpUI: Client endpoint gutter icon (16x16 light) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<circle cx="7.5" cy="8.5" r="5" fill="#E7EFFD" stroke="#3574F0"/>
+<path d="M2.8 8.5H12.2" stroke="#3574F0"/>
+<path d="M7.5 3.5C8.8 4.9 9.5 6.6 9.5 8.5C9.5 10.4 8.8 12.1 7.5 13.5C6.2 12.1 5.5 10.4 5.5 8.5C5.5 6.6 6.2 4.9 7.5 3.5Z" stroke="#3574F0"/>
+<circle cx="12.5" cy="3.5" r="2.6" fill="#E7EFFD" stroke="#3574F0"/>
+<path d="M11.5 4.5L13.5 2.5M11.7 2.5H13.5V4.3" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

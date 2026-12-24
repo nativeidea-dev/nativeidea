@@ -3,72 +3,163 @@ package workspace
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-// Endpoint describes one HTTP route discovered in a project's source files.
+// EndpointProtocol identifies the transport or schema protocol of a discovered endpoint.
+type EndpointProtocol string
+
+const (
+	EndpointProtocolHTTP      EndpointProtocol = "HTTP"
+	EndpointProtocolWebSocket EndpointProtocol = "WebSocket"
+	EndpointProtocolGraphQL   EndpointProtocol = "GraphQL"
+	EndpointProtocolGRPC      EndpointProtocol = "gRPC"
+	EndpointProtocolOpenAPI   EndpointProtocol = "OpenAPI"
+)
+
+// EndpointDirection distinguishes incoming server handlers, outgoing client calls, and API spec definitions.
+type EndpointDirection string
+
+const (
+	EndpointDirectionServer EndpointDirection = "server"
+	EndpointDirectionClient EndpointDirection = "client"
+	EndpointDirectionSpec   EndpointDirection = "spec"
+)
+
+// EndpointParam describes a path, query, header, cookie, or GraphQL argument parameter.
+type EndpointParam struct {
+	Name        string
+	In          string // "path", "query", "header", "cookie", "argument"
+	Type        string
+	Required    bool
+	Default     string
+	Description string
+}
+
+// EndpointField describes one property inside a request/response DTO, struct, proto message, or OpenAPI schema.
+type EndpointField struct {
+	Name     string
+	Type     string
+	Required bool
+	Example  string
+	Children []EndpointField
+}
+
+// Equal compares two EndpointField trees.
+func (f EndpointField) Equal(o EndpointField) bool {
+	return f.Name == o.Name &&
+		f.Type == o.Type &&
+		f.Required == o.Required &&
+		f.Example == o.Example &&
+		slices.EqualFunc(f.Children, o.Children, EndpointField.Equal)
+}
+
+// EndpointBody describes the request payload schema and synthesized sample JSON.
+type EndpointBody struct {
+	ContentType string
+	TypeName    string
+	Fields      []EndpointField
+	SampleJSON  string
+}
+
+// Equal compares two optional EndpointBody values.
+func (b *EndpointBody) Equal(o *EndpointBody) bool {
+	if b == o {
+		return true
+	}
+	if b == nil || o == nil {
+		return false
+	}
+	return b.ContentType == o.ContentType &&
+		b.TypeName == o.TypeName &&
+		b.SampleJSON == o.SampleJSON &&
+		slices.EqualFunc(b.Fields, o.Fields, EndpointField.Equal)
+}
+
+// EndpointResponse describes a documented or inferred response status and schema.
+type EndpointResponse struct {
+	Status      string // "200", "201", "0 (OK)", etc.
+	ContentType string
+	TypeName    string
+	Description string
+	Fields      []EndpointField
+}
+
+// Equal compares two EndpointResponse values.
+func (r EndpointResponse) Equal(o EndpointResponse) bool {
+	return r.Status == o.Status &&
+		r.ContentType == o.ContentType &&
+		r.TypeName == o.TypeName &&
+		r.Description == o.Description &&
+		slices.EqualFunc(r.Fields, o.Fields, EndpointField.Equal)
+}
+
+// Endpoint describes one API endpoint discovered in a project's source or specification files.
 type Endpoint struct {
-	Method    string // GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS, ANY
-	Path      string // Full resolved path, e.g. /api/users/{id}
-	Framework string // Spring, Flask, FastAPI, Laravel, Symfony, Express, Fastify, Hono, Elysia, Go
-	Handler   string // Controller.method or handler function name
-	File      string // Project-relative slash path
-	Line      int    // Zero-based line number for editor navigation
-	Column    int    // Zero-based UTF-16 column
-	BaseURL   string // Optional inferred base URL (defaults to http://localhost:8080)
+	Method      string            // GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS, ANY, WS, RPC, QUERY, MUTATION, SUBSCRIPTION
+	Path        string            // Full resolved path, e.g. /api/users/{id}
+	Framework   string            // Spring, Spring WebFlux, Spring Client, JAX-RS, Flask, FastAPI, Django, Laravel, Symfony, Express, NestJS, Fastify, Hono, Elysia, Next.js, Go, Go (Gin), Go (Echo), Go (Fiber), Go (Chi), Go (Gorilla Mux), gRPC, GraphQL, OpenAPI, ...
+	Protocol    EndpointProtocol  // HTTP, WebSocket, GraphQL, gRPC, OpenAPI
+	Direction   EndpointDirection // server, client, spec
+	Module      string            // Nearest workspace module name
+	Handler     string            // Controller.method, handler function, or operationId
+	File        string            // Project-relative slash path
+	Line        int               // Zero-based line number for editor navigation
+	Column      int               // Zero-based UTF-16 column
+	BaseURL     string            // Optional inferred base URL (defaults to http://localhost:8080)
+	Summary     string            // Short one-line summary from doc comment or OpenAPI
+	Description string            // Full documentation comment / description
+	Tags        []string          // Grouping tags (e.g., OpenAPI tags, gRPC service, GraphQL root)
+	Consumes    []string          // Accepted request media types
+	Produces    []string          // Returned response media types
+	Params      []EndpointParam   // Path, query, header, cookie, or GraphQL argument parameters
+	RequestBody *EndpointBody     // Request body schema & synthesized JSON sample
+	Responses   []EndpointResponse
+	Deprecated  bool
+	SourceKind  string // "code", "openapi", "proto", "graphql"
 }
 
 // ID returns a stable unique identifier for UI lists and selection.
 func (e Endpoint) ID() string {
-	return fmt.Sprintf("%s|%s|%s|%d|%s", e.Method, e.Path, e.File, e.Line, e.Handler)
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%d|%s", e.Protocol, e.Direction, e.Method, e.Path, e.File, e.Line, e.Handler)
 }
 
-// FormatEndpointHTTPRequest builds a runnable .http request document for an endpoint.
-func FormatEndpointHTTPRequest(ep Endpoint) string {
-	method := strings.ToUpper(strings.TrimSpace(ep.Method))
-	if method == "" || method == "ANY" {
-		method = "GET"
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(ep.BaseURL), "/")
-	if baseURL == "" {
-		baseURL = "http://localhost:8080"
-	}
-	route := strings.TrimSpace(ep.Path)
-	if route == "" {
-		route = "/"
-	} else if !strings.HasPrefix(route, "/") && !strings.HasPrefix(route, "http://") && !strings.HasPrefix(route, "https://") {
-		route = "/" + route
-	}
-	target := baseURL + route
-	if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
-		target = route
-	}
-	var b strings.Builder
-	title := method + " " + route
-	if ep.Handler != "" {
-		title += " (" + ep.Handler + ")"
-	}
-	b.WriteString("### " + title + "\n")
-	if ep.File != "" {
-		b.WriteString(fmt.Sprintf("# Source: %s:%d [%s]\n", ep.File, ep.Line+1, ep.Framework))
-	}
-	b.WriteString(method + " " + target + "\n")
-	b.WriteString("Accept: application/json\n")
-	if method == "POST" || method == "PUT" || method == "PATCH" {
-		b.WriteString("Content-Type: application/json\n\n{\n}\n")
-	} else {
-		b.WriteString("\n")
-	}
-	return b.String()
+// Equal compares two Endpoint values deeply for reactive UI signals.
+func (e Endpoint) Equal(o Endpoint) bool {
+	return e.Method == o.Method &&
+		e.Path == o.Path &&
+		e.Framework == o.Framework &&
+		e.Protocol == o.Protocol &&
+		e.Direction == o.Direction &&
+		e.Module == o.Module &&
+		e.Handler == o.Handler &&
+		e.File == o.File &&
+		e.Line == o.Line &&
+		e.Column == o.Column &&
+		e.BaseURL == o.BaseURL &&
+		e.Summary == o.Summary &&
+		e.Description == o.Description &&
+		e.Deprecated == o.Deprecated &&
+		e.SourceKind == o.SourceKind &&
+		slices.Equal(e.Tags, o.Tags) &&
+		slices.Equal(e.Consumes, o.Consumes) &&
+		slices.Equal(e.Produces, o.Produces) &&
+		slices.Equal(e.Params, o.Params) &&
+		e.RequestBody.Equal(o.RequestBody) &&
+		slices.EqualFunc(e.Responses, o.Responses, EndpointResponse.Equal)
 }
 
 const (
@@ -77,27 +168,27 @@ const (
 )
 
 var endpointSkipDirs = map[string]bool{
-	".git":         true,
-	".hg":          true,
-	".svn":         true,
-	".idea":        true,
-	".vscode":      true,
-	"node_modules": true,
-	"vendor":       true,
-	"target":       true,
-	"build":        true,
-	"dist":         true,
-	"out":          true,
-	"bin":          true,
-	"obj":          true,
-	"__pycache__":  true,
-	".venv":        true,
-	"venv":         true,
-	".mypy_cache":  true,
+	".git":          true,
+	".hg":           true,
+	".svn":          true,
+	".idea":         true,
+	".vscode":       true,
+	"node_modules":  true,
+	"vendor":        true,
+	"target":        true,
+	"build":         true,
+	"dist":          true,
+	"out":           true,
+	"bin":           true,
+	"obj":           true,
+	"__pycache__":   true,
+	".venv":         true,
+	"venv":          true,
+	".mypy_cache":   true,
 	".pytest_cache": true,
-	".next":        true,
-	".nuxt":        true,
-	".gradle":      true,
+	".next":         true,
+	".nuxt":         true,
+	".gradle":       true,
 }
 
 type endpointSourceFile struct {
@@ -191,17 +282,96 @@ func matchGitignoreRule(r gitignoreRule, rel, base string) bool {
 
 func isEndpointSourceExt(ext string) bool {
 	switch ext {
-	case ".java", ".kt", ".py", ".php", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go":
+	case ".java", ".kt", ".py", ".php", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".go", ".proto", ".yaml", ".yml", ".json":
 		return true
 	default:
 		return false
 	}
 }
 
-// DiscoverEndpoints scans project source files (merging unsaved overlays) and
-// extracts HTTP endpoints across Spring/Java/Kotlin, Python (Flask/FastAPI),
-// PHP (Laravel/Symfony), JS/TS (Express/Fastify/Hono/Elysia), and Go.
+func isSpecOrConfigExt(ext string) bool {
+	return ext == ".yaml" || ext == ".yml" || ext == ".json"
+}
+
+// --- Incremental Endpoint Index ---
+
+type cachedEndpointFile struct {
+	size        int64
+	modTimeNano int64
+	hash        uint64
+	isOverlay   bool
+	ext         string
+
+	endpoints   []Endpoint
+	springTypes []springTypeInfo
+	pyRoutes    []pythonPendingExport
+	pyMounts    map[string]string
+	jsRoutes    []jsPendingExport
+	jsMounts    map[string]string
+	dtos        map[string][]EndpointField
+	portHint    string
+}
+
+type pythonPendingExport struct {
+	ep          Endpoint
+	receiver    string
+	localPrefix string
+	rawPath     string
+}
+
+type jsPendingExport struct {
+	ep          Endpoint
+	receiver    string
+	localPrefix string
+	rawPath     string
+}
+
+// EndpointIndex caches per-file endpoint analysis results keyed by file size,
+// modification time, and overlay content hash so repeated scans on large projects
+// only re-parse changed files while remaining safe for concurrent access.
+type EndpointIndex struct {
+	mu       sync.Mutex
+	rootPath string
+	entries  map[string]cachedEndpointFile
+}
+
+// NewEndpointIndex creates an empty incremental endpoint index.
+func NewEndpointIndex() *EndpointIndex {
+	return &EndpointIndex{
+		entries: make(map[string]cachedEndpointFile),
+	}
+}
+
+// Invalidate drops cached entries (all if paths is empty, or only the named relative paths).
+func (idx *EndpointIndex) Invalidate(paths ...string) {
+	if idx == nil {
+		return
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if len(paths) == 0 {
+		clear(idx.entries)
+		return
+	}
+	for _, p := range paths {
+		delete(idx.entries, filepath.ToSlash(filepath.Clean(p)))
+	}
+}
+
+func fnv64aString(s string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return h.Sum64()
+}
+
+// DiscoverEndpoints scans project source and specification files (merging unsaved overlays)
+// and extracts endpoints across HTTP/REST, WebSocket, GraphQL, gRPC, and OpenAPI/Swagger.
 func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]string) ([]Endpoint, error) {
+	return NewEndpointIndex().Discover(ctx, root, overlays)
+}
+
+// Discover performs incremental endpoint discovery against root using the index cache.
+func (idx *EndpointIndex) Discover(ctx context.Context, root *Folder, overlays map[string]string) ([]Endpoint, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -232,8 +402,32 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 		ignoreRules = parseGitignore(string(data))
 	}
 
-	var files []endpointSourceFile
+	// Snapshot existing cache for this root so filesystem I/O happens without holding idx.mu.
+	idx.mu.Lock()
+	if idx.rootPath != root.Path {
+		idx.rootPath = root.Path
+		idx.entries = make(map[string]cachedEndpointFile)
+	}
+	prevCache := make(map[string]cachedEndpointFile, len(idx.entries))
+	for k, v := range idx.entries {
+		prevCache[k] = v
+	}
+	idx.mu.Unlock()
+
+	nextCache := make(map[string]cachedEndpointFile, len(prevCache))
 	seen := make(map[string]bool)
+	scannedCount := 0
+
+	processFile := func(slashRel, ext, text string, size, modNano int64, hash uint64, isOverlay bool) {
+		f := endpointSourceFile{rel: slashRel, ext: ext, text: text}
+		entry := parseSingleEndpointFile(f)
+		entry.size = size
+		entry.modTimeNano = modNano
+		entry.hash = hash
+		entry.isOverlay = isOverlay
+		entry.ext = ext
+		nextCache[slashRel] = entry
+	}
 
 	walkErr := filepath.WalkDir(root.Path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -257,7 +451,7 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 			}
 			return nil
 		}
-		if len(files) >= endpointMaxFiles {
+		if scannedCount >= endpointMaxFiles {
 			return fs.SkipAll
 		}
 		if root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, false) {
@@ -270,20 +464,40 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 		if ext == ".go" && strings.HasSuffix(strings.ToLower(name), "_test.go") {
 			return nil
 		}
-		seen[slashRel] = true
-		if overlay, ok := normalizedOverlays[slashRel]; ok {
-			files = append(files, endpointSourceFile{rel: slashRel, ext: ext, text: overlay})
+		// Skip large/unrelated JSON/YAML lockfiles early.
+		if isSpecOrConfigExt(ext) && isIgnoredJSONYAMLName(strings.ToLower(name)) {
 			return nil
 		}
+		seen[slashRel] = true
+		scannedCount++
+
+		if overlay, ok := normalizedOverlays[slashRel]; ok {
+			if len(overlay) > endpointMaxFileSize {
+				return nil
+			}
+			h := fnv64aString(overlay)
+			if cached, hit := prevCache[slashRel]; hit && cached.isOverlay && cached.hash == h && cached.size == int64(len(overlay)) {
+				nextCache[slashRel] = cached
+				return nil
+			}
+			processFile(slashRel, ext, overlay, int64(len(overlay)), 0, h, true)
+			return nil
+		}
+
 		info, err := d.Info()
 		if err != nil || info.Size() > endpointMaxFileSize {
+			return nil
+		}
+		modNano := info.ModTime().UnixNano()
+		if cached, hit := prevCache[slashRel]; hit && !cached.isOverlay && cached.size == info.Size() && cached.modTimeNano == modNano {
+			nextCache[slashRel] = cached
 			return nil
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return nil
 		}
-		files = append(files, endpointSourceFile{rel: slashRel, ext: ext, text: string(data)})
+		processFile(slashRel, ext, string(data), info.Size(), modNano, 0, false)
 		return nil
 	})
 	if walkErr != nil && ctx.Err() != nil {
@@ -292,7 +506,10 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 
 	// Include unsaved overlay files that may not exist on disk yet.
 	for slashRel, text := range normalizedOverlays {
-		if seen[slashRel] || len(files) >= endpointMaxFiles {
+		if seen[slashRel] || scannedCount >= endpointMaxFiles {
+			continue
+		}
+		if len(text) > endpointMaxFileSize {
 			continue
 		}
 		ext := strings.ToLower(path.Ext(slashRel))
@@ -305,41 +522,91 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 		if root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, false) {
 			continue
 		}
-		files = append(files, endpointSourceFile{rel: slashRel, ext: ext, text: text})
+		scannedCount++
+		h := fnv64aString(text)
+		if cached, hit := prevCache[slashRel]; hit && cached.isOverlay && cached.hash == h && cached.size == int64(len(text)) {
+			nextCache[slashRel] = cached
+			continue
+		}
+		processFile(slashRel, ext, text, int64(len(text)), 0, h, true)
 	}
 
-	var javaKotlin []endpointSourceFile
-	var pythonFiles []endpointSourceFile
-	var phpFiles []endpointSourceFile
-	var jsFiles []endpointSourceFile
-	var goFiles []endpointSourceFile
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
-	for _, f := range files {
-		switch f.ext {
-		case ".java", ".kt":
-			javaKotlin = append(javaKotlin, f)
-		case ".py":
-			pythonFiles = append(pythonFiles, f)
-		case ".php":
-			phpFiles = append(phpFiles, f)
-		case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
-			jsFiles = append(jsFiles, f)
-		case ".go":
-			goFiles = append(goFiles, f)
+	// Commit updated cache (automatically evicting deleted files).
+	idx.mu.Lock()
+	if idx.rootPath == root.Path {
+		idx.entries = nextCache
+	}
+	idx.mu.Unlock()
+
+	// Cross-file aggregation: DTOs, Spring inheritance, Python/JS router mounts, port hints.
+	var allSpringTypes []springTypeInfo
+	pyMounts := make(map[string]string)
+	jsMounts := make(map[string]string)
+	globalDTOs := make(map[string][]EndpointField)
+	modulePortHints := make(map[string]string)
+
+	modResolver := newEndpointModuleResolver(root.Path, normalizedOverlays)
+
+	// Sort keys for deterministic cross-file merge.
+	keys := make([]string, 0, len(nextCache))
+	for k := range nextCache {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	for _, rel := range keys {
+		entry := nextCache[rel]
+		allSpringTypes = append(allSpringTypes, entry.springTypes...)
+		for k, v := range entry.pyMounts {
+			pyMounts[k] = v
+		}
+		for k, v := range entry.jsMounts {
+			jsMounts[k] = v
+		}
+		for k, v := range entry.dtos {
+			if _, exists := globalDTOs[k]; !exists {
+				globalDTOs[k] = v
+			}
+		}
+		if entry.portHint != "" {
+			_, modDir := modResolver.resolve(rel)
+			if modulePortHints[modDir] == "" {
+				modulePortHints[modDir] = entry.portHint
+			}
 		}
 	}
 
 	var result []Endpoint
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	// 1. Direct per-file endpoints + deferred Python/JS mount-resolved routes.
+	for _, rel := range keys {
+		entry := nextCache[rel]
+		result = append(result, entry.endpoints...)
+		for _, pr := range entry.pyRoutes {
+			ep := pr.ep
+			prefix := joinEndpointPaths(pyMounts[pr.receiver], pr.localPrefix)
+			ep.Path = joinEndpointPaths(prefix, pr.rawPath)
+			ep.Params = mergeEndpointParams(extractPathParams(ep.Path), ep.Params)
+			result = append(result, ep)
+		}
+		for _, jr := range entry.jsRoutes {
+			ep := jr.ep
+			ep.Path = joinEndpointPaths(jsMounts[jr.receiver], jr.localPrefix, jr.rawPath)
+			ep.Params = mergeEndpointParams(extractPathParams(ep.Path), ep.Params)
+			result = append(result, ep)
+		}
 	}
-	result = append(result, discoverSpringEndpoints(javaKotlin)...)
-	result = append(result, discoverPythonEndpoints(pythonFiles)...)
-	result = append(result, discoverPHPEndpoints(phpFiles)...)
-	result = append(result, discoverJSEndpoints(jsFiles)...)
-	result = append(result, discoverGoEndpoints(goFiles)...)
 
-	// Deduplicate and sort deterministically.
+	// 2. Spring cross-file class/interface inheritance resolution.
+	result = append(result, resolveSpringTypes(allSpringTypes)...)
+
+	// 3. GraphQL schema & config bridge (reuses Folder.DiscoverGraphQL).
+	result = append(result, discoverGraphQLEndpoints(ctx, root, normalizedOverlays)...)
+
+	// 4. Hydrate DTOs, Module, Static BaseURL, default Protocol/Direction/SourceKind, deduplicate & sort.
 	dedup := make([]Endpoint, 0, len(result))
 	seenID := make(map[string]bool, len(result))
 	for _, ep := range result {
@@ -347,7 +614,34 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 		if ep.Method == "" {
 			ep.Method = "ANY"
 		}
-		ep.Path = normalizeEndpointPath(ep.Path)
+		if ep.Protocol == "" {
+			ep.Protocol = EndpointProtocolHTTP
+		}
+		if ep.Direction == "" {
+			ep.Direction = EndpointDirectionServer
+		}
+		if ep.SourceKind == "" {
+			ep.SourceKind = "code"
+		}
+		if ep.Protocol != EndpointProtocolGraphQL {
+			ep.Path = normalizeEndpointPath(ep.Path)
+		}
+		if len(ep.Params) == 0 && ep.Protocol != EndpointProtocolGRPC && ep.Protocol != EndpointProtocolGraphQL {
+			ep.Params = extractPathParams(ep.Path)
+		}
+
+		// Hydrate DTO fields & sample JSON from workspace DTO registry.
+		hydrateEndpointDTOs(&ep, globalDTOs)
+
+		// Assign Module & Static BaseURL.
+		modName, modDir := modResolver.resolve(ep.File)
+		if ep.Module == "" {
+			ep.Module = modName
+		}
+		if ep.BaseURL == "" && ep.Direction == EndpointDirectionServer && (ep.Protocol == EndpointProtocolHTTP || ep.Protocol == EndpointProtocolWebSocket) {
+			ep.BaseURL = modResolver.resolveBaseURL(modDir, ep.Framework, modulePortHints[modDir])
+		}
+
 		id := ep.ID()
 		if seenID[id] {
 			continue
@@ -355,6 +649,7 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 		seenID[id] = true
 		dedup = append(dedup, ep)
 	}
+
 	slices.SortStableFunc(dedup, func(a, b Endpoint) int {
 		if c := cmp.Compare(a.Path, b.Path); c != 0 {
 			return c
@@ -368,6 +663,334 @@ func DiscoverEndpoints(ctx context.Context, root *Folder, overlays map[string]st
 		return cmp.Compare(a.Line, b.Line)
 	})
 	return dedup, nil
+}
+
+func isIgnoredJSONYAMLName(lowerBase string) bool {
+	switch lowerBase {
+	case "package.json", "package-lock.json", "tsconfig.json", "jsconfig.json",
+		"composer.json", "composer.lock", "pnpm-lock.yaml", "yarn.lock",
+		"http-client.env.json", "http-client.private.env.json":
+		return true
+	}
+	return false
+}
+
+func parseSingleEndpointFile(f endpointSourceFile) cachedEndpointFile {
+	var out cachedEndpointFile
+	switch f.ext {
+	case ".java", ".kt":
+		out.dtos = extractDTOTypes(f)
+		if strings.Contains(f.text, "Mapping") || strings.Contains(f.text, "interface ") || strings.Contains(f.text, "implements ") || strings.Contains(f.text, "extends ") || strings.Contains(f.text, ":") {
+			out.springTypes = parseSpringFile(f)
+		}
+		out.endpoints = append(out.endpoints, discoverExtraJVMEndpoints(f)...)
+	case ".py":
+		out.dtos = extractDTOTypes(f)
+		out.pyMounts = extractPythonMountPrefixes(f.text)
+		out.pyRoutes = parsePythonEndpointFile(f, out.dtos)
+		out.endpoints = append(out.endpoints, discoverExtraPythonEndpoints(f, out.pyMounts, out.dtos)...)
+		out.portHint = detectGoPortHint(f.text)
+	case ".php":
+		out.endpoints = append(out.endpoints, discoverPHPEndpoints([]endpointSourceFile{f})...)
+	case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts":
+		out.dtos = extractDTOTypes(f)
+		out.jsMounts = extractJSMountPrefixes(f.text)
+		out.jsRoutes, out.endpoints = parseJSEndpointFile(f)
+		out.endpoints = append(out.endpoints, discoverExtraJSEndpoints(f)...)
+		out.portHint = detectGoPortHint(f.text)
+	case ".go":
+		out.dtos = extractDTOTypes(f)
+		out.endpoints = append(out.endpoints, discoverGoEndpoints([]endpointSourceFile{f})...)
+		out.portHint = detectGoPortHint(f.text)
+	case ".proto":
+		eps, msgs := discoverGRPCEndpoints(f)
+		out.endpoints = eps
+		out.dtos = msgs
+	case ".yaml", ".yml", ".json":
+		out.endpoints = discoverOpenAPIEndpoints(f)
+	}
+	return out
+}
+
+func hydrateEndpointDTOs(ep *Endpoint, dtos map[string][]EndpointField) {
+	if len(dtos) == 0 {
+		return
+	}
+	if ep.RequestBody != nil && len(ep.RequestBody.Fields) == 0 && ep.RequestBody.TypeName != "" {
+		clean := sanitizeSchemaName(ep.RequestBody.TypeName)
+		if fields, ok := dtos[clean]; ok && len(fields) > 0 {
+			ep.RequestBody.Fields = expandNestedDTOFields(fields, dtos, map[string]bool{clean: true}, 0)
+			if ep.RequestBody.SampleJSON == "" {
+				ep.RequestBody.SampleJSON = synthesizeSampleJSON(ep.RequestBody.Fields, 0)
+			}
+		}
+	}
+	for i := range ep.Responses {
+		if len(ep.Responses[i].Fields) == 0 && ep.Responses[i].TypeName != "" {
+			clean := sanitizeSchemaName(ep.Responses[i].TypeName)
+			if fields, ok := dtos[clean]; ok && len(fields) > 0 {
+				ep.Responses[i].Fields = expandNestedDTOFields(fields, dtos, map[string]bool{clean: true}, 0)
+			}
+		}
+	}
+}
+
+func expandNestedDTOFields(fields []EndpointField, dtos map[string][]EndpointField, visited map[string]bool, depth int) []EndpointField {
+	if depth >= 4 || len(fields) == 0 {
+		return fields
+	}
+	out := make([]EndpointField, len(fields))
+	copy(out, fields)
+	for i := range out {
+		if len(out[i].Children) > 0 {
+			continue
+		}
+		clean := sanitizeSchemaName(out[i].Type)
+		if clean == "" || visited[clean] {
+			continue
+		}
+		if sub, ok := dtos[clean]; ok && len(sub) > 0 {
+			visited[clean] = true
+			out[i].Children = expandNestedDTOFields(sub, dtos, visited, depth+1)
+			delete(visited, clean)
+		}
+	}
+	return out
+}
+
+// --- Module Detection & Static BaseURL Resolution ---
+
+type endpointModuleInfo struct {
+	name string
+	dir  string // project-relative slash dir ("." for root)
+}
+
+type endpointModuleResolver struct {
+	rootPath    string
+	rootName    string
+	overlays    map[string]string
+	dirCache    map[string]endpointModuleInfo
+	baseURLMemo map[string]string
+}
+
+func newEndpointModuleResolver(rootPath string, overlays map[string]string) *endpointModuleResolver {
+	return &endpointModuleResolver{
+		rootPath:    rootPath,
+		rootName:    filepath.Base(rootPath),
+		overlays:    overlays,
+		dirCache:    make(map[string]endpointModuleInfo),
+		baseURLMemo: make(map[string]string),
+	}
+}
+
+var (
+	rePomArtifactID  = regexp.MustCompile(`<artifactId>\s*([^<\s]+)\s*</artifactId>`)
+	reGradleRootName = regexp.MustCompile(`rootProject\.name\s*=\s*["']([^"']+)["']`)
+	reGoModModule    = regexp.MustCompile(`(?m)^\s*module\s+(\S+)`)
+	rePyProjectName  = regexp.MustCompile(`(?m)^\s*name\s*=\s*["']([^"']+)["']`)
+)
+
+func (r *endpointModuleResolver) readProjectFile(rel string) (string, bool) {
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	if text, ok := r.overlays[rel]; ok {
+		return text, true
+	}
+	data, err := os.ReadFile(filepath.Join(r.rootPath, filepath.FromSlash(rel)))
+	if err != nil {
+		return "", false
+	}
+	return string(data), true
+}
+
+func (r *endpointModuleResolver) resolve(fileRel string) (moduleName, moduleDir string) {
+	dir := "."
+	if fileRel != "" {
+		dir = path.Dir(filepath.ToSlash(fileRel))
+		if dir == "" {
+			dir = "."
+		}
+	}
+	if cached, ok := r.dirCache[dir]; ok {
+		return cached.name, cached.dir
+	}
+
+	var visited []string
+	cur := dir
+	found := endpointModuleInfo{name: r.rootName, dir: "."}
+	for {
+		if cached, ok := r.dirCache[cur]; ok {
+			found = cached
+			break
+		}
+		visited = append(visited, cur)
+		if name, ok := r.detectManifestAt(cur); ok {
+			found = endpointModuleInfo{name: name, dir: cur}
+			break
+		}
+		if cur == "." || cur == "/" {
+			break
+		}
+		cur = path.Dir(cur)
+	}
+	for _, d := range visited {
+		r.dirCache[d] = found
+	}
+	return found.name, found.dir
+}
+
+func (r *endpointModuleResolver) detectManifestAt(dir string) (string, bool) {
+	join := func(name string) string {
+		if dir == "." {
+			return name
+		}
+		return dir + "/" + name
+	}
+	fallbackName := r.rootName
+	if dir != "." {
+		fallbackName = path.Base(dir)
+	}
+
+	if text, ok := r.readProjectFile(join("pom.xml")); ok {
+		// Skip <parent>'s artifactId when present.
+		trimmed := text
+		if endParent := strings.Index(trimmed, "</parent>"); endParent >= 0 {
+			trimmed = trimmed[endParent+len("</parent>"):]
+		}
+		if m := rePomArtifactID.FindStringSubmatch(trimmed); len(m) > 1 {
+			return m[1], true
+		}
+		return fallbackName, true
+	}
+	for _, gradle := range []string{"settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"} {
+		if text, ok := r.readProjectFile(join(gradle)); ok {
+			if m := reGradleRootName.FindStringSubmatch(text); len(m) > 1 {
+				return m[1], true
+			}
+			return fallbackName, true
+		}
+	}
+	if text, ok := r.readProjectFile(join("go.mod")); ok {
+		if m := reGoModModule.FindStringSubmatch(text); len(m) > 1 {
+			return path.Base(m[1]), true
+		}
+		return fallbackName, true
+	}
+	if text, ok := r.readProjectFile(join("package.json")); ok {
+		var pkg struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal([]byte(text), &pkg) == nil && strings.TrimSpace(pkg.Name) != "" {
+			return strings.TrimSpace(pkg.Name), true
+		}
+		return fallbackName, true
+	}
+	if text, ok := r.readProjectFile(join("pyproject.toml")); ok {
+		if m := rePyProjectName.FindStringSubmatch(text); len(m) > 1 {
+			return m[1], true
+		}
+		return fallbackName, true
+	}
+	if text, ok := r.readProjectFile(join("composer.json")); ok {
+		var comp struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal([]byte(text), &comp) == nil && strings.TrimSpace(comp.Name) != "" {
+			return strings.TrimSpace(comp.Name), true
+		}
+		return fallbackName, true
+	}
+	return "", false
+}
+
+func (r *endpointModuleResolver) resolveBaseURL(modDir, framework, codePortHint string) string {
+	cacheKey := modDir + "|" + framework + "|" + codePortHint
+	if cached, ok := r.baseURLMemo[cacheKey]; ok {
+		return cached
+	}
+	join := func(name string) string {
+		if modDir == "." || modDir == "" {
+			return name
+		}
+		return modDir + "/" + name
+	}
+
+	resolved := ""
+	// 1. Spring application.properties / application.yml / application.yaml (respecting overlays + module dir)
+	if strings.HasPrefix(framework, "Spring") {
+		candidates := []string{
+			join("src/main/resources/application.properties"),
+			join("src/main/resources/application.yml"),
+			join("src/main/resources/application.yaml"),
+			join("application.properties"),
+			join("application.yml"),
+			join("application.yaml"),
+		}
+		for _, c := range candidates {
+			text, ok := r.readProjectFile(c)
+			if !ok {
+				continue
+			}
+			port := 8080
+			ctxPath := ""
+			if strings.HasSuffix(c, ".properties") {
+				if m := reSpringPropPort.FindStringSubmatch(text); len(m) > 1 {
+					if p, err := strconv.Atoi(m[1]); err == nil && p > 0 && p <= 65535 {
+						port = p
+					}
+				}
+				if m := reSpringPropCtx.FindStringSubmatch(text); len(m) > 1 {
+					ctxPath = strings.Trim(m[1], `"'`)
+				}
+			} else {
+				if m := reSpringYAMLPort.FindStringSubmatch(text); len(m) > 1 {
+					if p, err := strconv.Atoi(m[1]); err == nil && p > 0 && p <= 65535 {
+						port = p
+					}
+				}
+				if m := reSpringYAMLCtx.FindStringSubmatch(text); len(m) > 1 {
+					ctxPath = strings.Trim(m[1], `"'`)
+				}
+			}
+			if port != 8080 || ctxPath != "" {
+				if ctxPath != "" && !strings.HasPrefix(ctxPath, "/") {
+					ctxPath = "/" + ctxPath
+				}
+				resolved = fmt.Sprintf("http://localhost:%d%s", port, strings.TrimRight(ctxPath, "/"))
+			} else {
+				// Delegate to ResolveSpringBootService on the module root as a fallback check.
+				modAbs := r.rootPath
+				if modDir != "." && modDir != "" {
+					modAbs = filepath.Join(r.rootPath, filepath.FromSlash(modDir))
+				}
+				info := ResolveSpringBootService(modAbs, "", "", nil, nil, "", false)
+				if info.Port != 8080 || info.ContextPath != "" {
+					resolved = info.BaseURL
+				}
+			}
+			break
+		}
+	}
+
+	// 2. .env PORT / SERVER_PORT in module dir
+	if resolved == "" {
+		if envText, ok := r.readProjectFile(join(".env")); ok {
+			if m := reEnvPortLine.FindStringSubmatch(envText); len(m) > 1 {
+				if p, err := strconv.Atoi(m[1]); err == nil && p > 0 && p <= 65535 {
+					resolved = fmt.Sprintf("http://localhost:%d", p)
+				}
+			}
+		}
+	}
+
+	// 3. Code port hint (ListenAndServe, app.listen, uvicorn port)
+	if resolved == "" && codePortHint != "" {
+		if p, err := strconv.Atoi(codePortHint); err == nil && p > 0 && p <= 65535 {
+			resolved = fmt.Sprintf("http://localhost:%d", p)
+		}
+	}
+
+	r.baseURLMemo[cacheKey] = resolved
+	return resolved
 }
 
 func joinEndpointPaths(parts ...string) string {
@@ -418,21 +1041,31 @@ var (
 )
 
 type springRouteAnnotation struct {
-	methods []string
-	paths   []string
-	line    int
+	methods  []string
+	paths    []string
+	consumes []string
+	produces []string
+	line     int
 }
 
 type springMethodInfo struct {
 	name        string
 	line        int
 	annotations []springRouteAnnotation
+	params      []EndpointParam
+	reqBody     *EndpointBody
+	returnType  string
+	summary     string
+	description string
+	deprecated  bool
 }
 
 type springTypeInfo struct {
 	file        string
 	name        string
 	isInterface bool
+	isFeign     bool
+	feignURL    string
 	line        int
 	prefixes    []string
 	implements  []string
@@ -464,7 +1097,14 @@ func parseSpringAnnotation(name, args string, line int) springRouteAnnotation {
 	if len(paths) == 0 {
 		paths = []string{""}
 	}
-	return springRouteAnnotation{methods: methods, paths: paths, line: line}
+	var consumes, produces []string
+	if cm := reSpringConsumes.FindStringSubmatch(args); len(cm) > 0 {
+		consumes = extractAllQuotedStrings(cm[0])
+	}
+	if pm := reSpringProduces.FindStringSubmatch(args); len(pm) > 0 {
+		produces = extractAllQuotedStrings(pm[0])
+	}
+	return springRouteAnnotation{methods: methods, paths: paths, consumes: consumes, produces: produces, line: line}
 }
 
 var (
@@ -569,21 +1209,43 @@ func parseSpringSuperTypes(clause string, isKotlin bool) []string {
 	return out
 }
 
-func discoverSpringEndpoints(files []endpointSourceFile) []Endpoint {
-	var types []springTypeInfo
-	byName := make(map[string]*springTypeInfo)
-
-	for _, f := range files {
-		if !strings.Contains(f.text, "Mapping") && !strings.Contains(f.text, "interface ") && !strings.Contains(f.text, "implements ") && !strings.Contains(f.text, "extends ") && !strings.Contains(f.text, ":") {
-			continue
-		}
-		parsed := parseSpringFile(f)
-		for i := range parsed {
-			types = append(types, parsed[i])
-		}
-	}
+func resolveSpringTypes(types []springTypeInfo) []Endpoint {
+	byName := make(map[string]*springTypeInfo, len(types))
 	for i := range types {
 		byName[types[i].name] = &types[i]
+	}
+
+	buildEndpoint := func(verb, fullPath, fw string, dir EndpointDirection, handler, file string, line int, baseURL string, m springMethodInfo, ann springRouteAnnotation) Endpoint {
+		params := mergeEndpointParams(extractPathParams(fullPath), m.params)
+		var responses []EndpointResponse
+		if m.returnType != "" {
+			responses = []EndpointResponse{{Status: "200", ContentType: "application/json", TypeName: m.returnType}}
+		}
+		var body *EndpointBody
+		if m.reqBody != nil {
+			cp := *m.reqBody
+			body = &cp
+		}
+		return Endpoint{
+			Method:      verb,
+			Path:        fullPath,
+			Framework:   fw,
+			Protocol:    EndpointProtocolHTTP,
+			Direction:   dir,
+			Handler:     handler,
+			File:        file,
+			Line:        line,
+			BaseURL:     baseURL,
+			Summary:     m.summary,
+			Description: m.description,
+			Consumes:    ann.consumes,
+			Produces:    ann.produces,
+			Params:      params,
+			RequestBody: body,
+			Responses:   responses,
+			Deprecated:  m.deprecated,
+			SourceKind:  "code",
+		}
 	}
 
 	implementedInterfaces := make(map[string]bool)
@@ -597,7 +1259,6 @@ func discoverSpringEndpoints(files []endpointSourceFile) []Endpoint {
 		if len(classPrefixes) == 0 {
 			classPrefixes = []string{""}
 		}
-		// Index methods declared on this class by name.
 		classMethods := make(map[string]springMethodInfo, len(t.methods))
 		for _, m := range t.methods {
 			classMethods[m.name] = m
@@ -608,15 +1269,9 @@ func discoverSpringEndpoints(files []endpointSourceFile) []Endpoint {
 			for _, ann := range m.annotations {
 				for _, prefix := range classPrefixes {
 					for _, mp := range ann.paths {
+						fullPath := joinEndpointPaths(prefix, mp)
 						for _, verb := range ann.methods {
-							endpoints = append(endpoints, Endpoint{
-								Method:    verb,
-								Path:      joinEndpointPaths(prefix, mp),
-								Framework: "Spring",
-								Handler:   t.name + "." + m.name,
-								File:      t.file,
-								Line:      m.line,
-							})
+							endpoints = append(endpoints, buildEndpoint(verb, fullPath, "Spring", EndpointDirectionServer, t.name+"."+m.name, t.file, m.line, "", m, ann))
 						}
 					}
 				}
@@ -648,13 +1303,23 @@ func discoverSpringEndpoints(files []endpointSourceFile) []Endpoint {
 						continue
 					}
 					implMethod, hasImpl := classMethods[pm.name]
-					// If the class overrides the method WITH its own mapping annotations, those already took precedence.
 					if hasImpl && len(implMethod.annotations) > 0 {
 						continue
 					}
 					targetFile, targetLine := t.file, t.line
+					metaMethod := pm
 					if hasImpl {
 						targetLine = implMethod.line
+						if len(implMethod.params) > 0 {
+							metaMethod.params = mergeEndpointParams(pm.params, implMethod.params)
+						}
+						if implMethod.reqBody != nil {
+							metaMethod.reqBody = implMethod.reqBody
+						}
+						if implMethod.summary != "" {
+							metaMethod.summary = implMethod.summary
+							metaMethod.description = implMethod.description
+						}
 					} else {
 						targetFile, targetLine = parent.file, pm.line
 					}
@@ -662,15 +1327,9 @@ func discoverSpringEndpoints(files []endpointSourceFile) []Endpoint {
 						for _, pp := range parentPrefixes {
 							for _, ann := range pm.annotations {
 								for _, mp := range ann.paths {
+									fullPath := joinEndpointPaths(cp, pp, mp)
 									for _, verb := range ann.methods {
-										endpoints = append(endpoints, Endpoint{
-											Method:    verb,
-											Path:      joinEndpointPaths(cp, pp, mp),
-											Framework: "Spring",
-											Handler:   t.name + "." + pm.name,
-											File:      targetFile,
-											Line:      targetLine,
-										})
+										endpoints = append(endpoints, buildEndpoint(verb, fullPath, "Spring", EndpointDirectionServer, t.name+"."+pm.name, targetFile, targetLine, "", metaMethod, ann))
 									}
 								}
 							}
@@ -692,19 +1351,19 @@ func discoverSpringEndpoints(files []endpointSourceFile) []Endpoint {
 		if len(prefixes) == 0 {
 			prefixes = []string{""}
 		}
+		fw := "Spring"
+		dir := EndpointDirectionServer
+		if t.isFeign {
+			fw = "Spring Client"
+			dir = EndpointDirectionClient
+		}
 		for _, m := range t.methods {
 			for _, ann := range m.annotations {
 				for _, prefix := range prefixes {
 					for _, mp := range ann.paths {
+						fullPath := joinEndpointPaths(prefix, mp)
 						for _, verb := range ann.methods {
-							endpoints = append(endpoints, Endpoint{
-								Method:    verb,
-								Path:      joinEndpointPaths(prefix, mp),
-								Framework: "Spring",
-								Handler:   t.name + "." + m.name,
-								File:      t.file,
-								Line:      m.line,
-							})
+							endpoints = append(endpoints, buildEndpoint(verb, fullPath, fw, dir, t.name+"."+m.name, t.file, m.line, t.feignURL, m, ann))
 						}
 					}
 				}
@@ -721,6 +1380,9 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 	var types []springTypeInfo
 	var current *springTypeInfo
 	var pending []springRouteAnnotation
+	pendingFeign := false
+	pendingFeignURL := ""
+	pendingDeprecated := false
 	braceDepth := 0
 	typeBraceDepth := 0
 
@@ -728,6 +1390,16 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
 			continue
+		}
+
+		if strings.Contains(trimmed, "@Deprecated") {
+			pendingDeprecated = true
+		}
+		if fm := reSpringFeignClient.FindStringSubmatch(trimmed); len(fm) > 1 {
+			pendingFeign = true
+			if um := reSpringFeignURL.FindStringSubmatch(fm[1]); len(um) > 1 {
+				pendingFeignURL = um[1]
+			}
 		}
 
 		// Collect mapping annotations on this line.
@@ -756,10 +1428,15 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 				file:        f.rel,
 				name:        name,
 				isInterface: kind == "interface",
+				isFeign:     pendingFeign,
+				feignURL:    pendingFeignURL,
 				line:        lineNum,
 				prefixes:    prefixes,
 				implements:  parseSpringSuperTypes(clause, isKotlin),
 			}
+			pendingFeign = false
+			pendingFeignURL = ""
+			pendingDeprecated = false
 			current = &t
 			typeBraceDepth = braceDepth + 1
 		} else if current != nil && braceDepth == typeBraceDepth {
@@ -770,7 +1447,6 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 					methodName = km[1]
 				}
 			} else {
-				// Strip leading annotations before checking method signature.
 				stripped := reSpringMapping.ReplaceAllString(trimmed, "")
 				stripped = strings.TrimSpace(stripped)
 				if !strings.HasPrefix(stripped, "@") && !strings.HasPrefix(stripped, "return ") && !strings.HasPrefix(stripped, "if ") && !strings.HasPrefix(stripped, "for ") && !strings.HasPrefix(stripped, "while ") && !strings.HasPrefix(stripped, "switch ") {
@@ -782,12 +1458,27 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 				}
 			}
 			if methodName != "" && methodName != current.name && !isControlKeyword(methodName) {
+				// Gather full signature across continuation lines until parameter parens balance (up to 16 lines).
+				sig := trimmed
+				for k := lineNum + 1; k < len(lines) && k <= lineNum+16 && !hasBalancedSignatureParens(sig); k++ {
+					sig += " " + strings.TrimSpace(lines[k])
+				}
+				params, reqBody := parseSpringMethodParamsAndBody(sig)
+				retType := parseSpringReturnType(sig, isKotlin)
+				summary, desc := extractLeadingDocComment(lines, lineNum)
 				current.methods = append(current.methods, springMethodInfo{
 					name:        methodName,
 					line:        lineNum,
 					annotations: pending,
+					params:      params,
+					reqBody:     reqBody,
+					returnType:  retType,
+					summary:     summary,
+					description: desc,
+					deprecated:  pendingDeprecated,
 				})
 				pending = nil
+				pendingDeprecated = false
 			}
 		}
 
@@ -796,6 +1487,7 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			types = append(types, *current)
 			current = nil
 			pending = nil
+			pendingDeprecated = false
 		}
 	}
 	if current != nil {
@@ -857,121 +1549,155 @@ var (
 	rePyDecorator     = regexp.MustCompile(`^\s*@([A-Za-z_][A-Za-z0-9_]*)\.(route|get|post|put|delete|patch|head|options)\s*\((.*)\)`)
 	rePyMethods       = regexp.MustCompile(`methods\s*=\s*[\[\(]([^\]\)]+)[\]\)]`)
 	rePyDef           = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	rePySummaryArg    = regexp.MustCompile(`summary\s*=\s*["']([^"']+)["']`)
+	rePyTagsArg       = regexp.MustCompile(`tags\s*=\s*\[([^\]]+)\]`)
 )
 
-func discoverPythonEndpoints(files []endpointSourceFile) []Endpoint {
-	// Pass 1: collect cross-file mount prefixes like app.include_router(users.router, prefix="/api/v1")
-	mountPrefixes := make(map[string]string)
-	for _, f := range files {
-		for _, m := range rePyIncludeRouter.FindAllStringSubmatch(f.text, -1) {
-			target := m[1]
-			prefix := m[2]
-			mountPrefixes[target] = prefix
-			if dot := strings.LastIndex(target, "."); dot >= 0 {
-				mountPrefixes[target[dot+1:]] = prefix
-			}
+func extractPythonMountPrefixes(text string) map[string]string {
+	var mounts map[string]string
+	for _, m := range rePyIncludeRouter.FindAllStringSubmatch(text, -1) {
+		if mounts == nil {
+			mounts = make(map[string]string)
+		}
+		target, prefix := m[1], m[2]
+		mounts[target] = prefix
+		if dot := strings.LastIndex(target, "."); dot >= 0 {
+			mounts[target[dot+1:]] = prefix
+		}
+	}
+	return mounts
+}
+
+func parsePythonEndpointFile(f endpointSourceFile, dtos map[string][]EndpointField) []pythonPendingExport {
+	hasFastAPI := strings.Contains(f.text, "fastapi") || strings.Contains(f.text, "FastAPI") || strings.Contains(f.text, "APIRouter")
+	hasFlask := strings.Contains(f.text, "flask") || strings.Contains(f.text, "Flask") || strings.Contains(f.text, "Blueprint")
+	if !hasFastAPI && !hasFlask && !strings.Contains(f.text, ".route(") {
+		return nil
+	}
+
+	localPrefixes := make(map[string]string)
+	routerFramework := make(map[string]string)
+	for _, m := range rePyRouterDecl.FindAllStringSubmatch(f.text, -1) {
+		varName, ctor, args := m[1], m[2], m[3]
+		if ctor == "APIRouter" {
+			routerFramework[varName] = "FastAPI"
+		} else {
+			routerFramework[varName] = "Flask"
+		}
+		if pm := rePyPrefixArg.FindStringSubmatch(args); len(pm) > 1 {
+			localPrefixes[varName] = pm[1]
 		}
 	}
 
-	var endpoints []Endpoint
-	for _, f := range files {
-		hasFastAPI := strings.Contains(f.text, "fastapi") || strings.Contains(f.text, "FastAPI") || strings.Contains(f.text, "APIRouter")
-		hasFlask := strings.Contains(f.text, "flask") || strings.Contains(f.text, "Flask") || strings.Contains(f.text, "Blueprint")
-		if !hasFastAPI && !hasFlask && !strings.Contains(f.text, ".route(") {
+	lines := strings.Split(f.text, "\n")
+	type pendingPyRoute struct {
+		receiver   string
+		framework  string
+		methods    []string
+		path       string
+		summary    string
+		tags       []string
+		deprecated bool
+		line       int
+	}
+	var pending []pendingPyRoute
+	var out []pythonPendingExport
+
+	for lineNum, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-
-		// Local router prefixes & kinds.
-		localPrefixes := make(map[string]string)
-		routerFramework := make(map[string]string)
-		for _, m := range rePyRouterDecl.FindAllStringSubmatch(f.text, -1) {
-			varName, ctor, args := m[1], m[2], m[3]
-			if ctor == "APIRouter" {
-				routerFramework[varName] = "FastAPI"
+		if dm := rePyDecorator.FindStringSubmatch(raw); len(dm) > 0 {
+			recv, verb, args := dm[1], strings.ToLower(dm[2]), dm[3]
+			routePath := extractFirstQuotedString(args)
+			if routePath == "" && !strings.Contains(args, `""`) && !strings.Contains(args, `''`) {
+				continue
+			}
+			var methods []string
+			if verb == "route" {
+				if mm := rePyMethods.FindStringSubmatch(args); len(mm) > 1 {
+					for _, s := range extractAllQuotedStrings(mm[1]) {
+						methods = append(methods, strings.ToUpper(s))
+					}
+				}
+				if len(methods) == 0 {
+					methods = []string{"GET"}
+				}
 			} else {
-				routerFramework[varName] = "Flask"
+				methods = []string{strings.ToUpper(verb)}
 			}
-			if pm := rePyPrefixArg.FindStringSubmatch(args); len(pm) > 1 {
-				localPrefixes[varName] = pm[1]
-			}
-		}
-
-		lines := strings.Split(f.text, "\n")
-		type pendingPyRoute struct {
-			receiver  string
-			framework string
-			methods   []string
-			path      string
-			line      int
-		}
-		var pending []pendingPyRoute
-
-		for lineNum, raw := range lines {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-				continue
-			}
-			if dm := rePyDecorator.FindStringSubmatch(raw); len(dm) > 0 {
-				recv, verb, args := dm[1], strings.ToLower(dm[2]), dm[3]
-				routePaths := extractFirstQuotedString(args)
-				if routePaths == "" && !strings.Contains(args, `""`) && !strings.Contains(args, `''`) {
-					continue
-				}
-				var methods []string
-				if verb == "route" {
-					if mm := rePyMethods.FindStringSubmatch(args); len(mm) > 1 {
-						for _, s := range extractAllQuotedStrings(mm[1]) {
-							methods = append(methods, strings.ToUpper(s))
-						}
-					}
-					if len(methods) == 0 {
-						methods = []string{"GET"}
-					}
+			fw := routerFramework[recv]
+			if fw == "" {
+				if hasFastAPI && (!hasFlask || verb != "route") {
+					fw = "FastAPI"
 				} else {
-					methods = []string{strings.ToUpper(verb)}
+					fw = "Flask"
 				}
-				fw := routerFramework[recv]
-				if fw == "" {
-					if hasFastAPI && (!hasFlask || verb != "route") {
-						fw = "FastAPI"
-					} else {
-						fw = "Flask"
-					}
-				}
-				pending = append(pending, pendingPyRoute{
-					receiver:  recv,
-					framework: fw,
-					methods:   methods,
-					path:      routePaths,
-					line:      lineNum,
-				})
-				continue
 			}
-			if len(pending) > 0 {
-				if defm := rePyDef.FindStringSubmatch(raw); len(defm) > 1 {
-					handler := defm[1]
-					for _, pr := range pending {
-						prefix := joinEndpointPaths(mountPrefixes[pr.receiver], localPrefixes[pr.receiver])
-						full := joinEndpointPaths(prefix, pr.path)
-						for _, method := range pr.methods {
-							endpoints = append(endpoints, Endpoint{
-								Method:    method,
-								Path:      full,
-								Framework: pr.framework,
-								Handler:   handler,
-								File:      f.rel,
-								Line:      lineNum,
-							})
-						}
+			summary := ""
+			if sm := rePySummaryArg.FindStringSubmatch(args); len(sm) > 1 {
+				summary = sm[1]
+			}
+			var tags []string
+			if tm := rePyTagsArg.FindStringSubmatch(args); len(tm) > 1 {
+				tags = extractAllQuotedStrings(tm[1])
+			}
+			deprecated := strings.Contains(args, "deprecated=True") || strings.Contains(args, "deprecated = True")
+			pending = append(pending, pendingPyRoute{
+				receiver:   recv,
+				framework:  fw,
+				methods:    methods,
+				path:       routePath,
+				summary:    summary,
+				tags:       tags,
+				deprecated: deprecated,
+				line:       lineNum,
+			})
+			continue
+		}
+		if len(pending) > 0 {
+			if defm := rePyDef.FindStringSubmatch(raw); len(defm) > 1 {
+				handler := defm[1]
+				docSummary, docDesc := extractPythonDocstring(lines, lineNum)
+				for _, pr := range pending {
+					summary := pr.summary
+					if summary == "" {
+						summary = docSummary
 					}
-					pending = nil
-				} else if !strings.HasPrefix(trimmed, "@") {
-					pending = nil
+					params, reqBody := parsePythonHandlerParams(raw, extractPathParams(pr.path), dtos)
+					for _, method := range pr.methods {
+						out = append(out, pythonPendingExport{
+							receiver:    pr.receiver,
+							localPrefix: localPrefixes[pr.receiver],
+							rawPath:     pr.path,
+							ep: Endpoint{
+								Method:      method,
+								Path:        pr.path,
+								Framework:   pr.framework,
+								Protocol:    EndpointProtocolHTTP,
+								Direction:   EndpointDirectionServer,
+								Handler:     handler,
+								File:        f.rel,
+								Line:        lineNum,
+								Summary:     summary,
+								Description: docDesc,
+								Tags:        pr.tags,
+								Params:      params,
+								RequestBody: reqBody,
+								Deprecated:  pr.deprecated,
+								SourceKind:  "code",
+							},
+						})
+					}
 				}
+				pending = nil
+			} else if !strings.HasPrefix(trimmed, "@") {
+				pending = nil
 			}
 		}
 	}
-	return endpoints
+	return out
 }
 
 func extractFirstQuotedString(s string) string {
@@ -1005,7 +1731,6 @@ func discoverPHPEndpoints(files []endpointSourceFile) []Endpoint {
 		}
 		lines := strings.Split(f.text, "\n")
 
-		// Laravel prefix stack tied to brace depth.
 		type prefixFrame struct {
 			prefix string
 			depth  int
@@ -1013,7 +1738,6 @@ func discoverPHPEndpoints(files []endpointSourceFile) []Endpoint {
 		var prefixStack []prefixFrame
 		braceDepth := 0
 
-		// Symfony class/method attribute tracking.
 		currentClass := ""
 		classPrefix := ""
 		var pendingSymfony []springRouteAnnotation
@@ -1024,7 +1748,6 @@ func discoverPHPEndpoints(files []endpointSourceFile) []Endpoint {
 				continue
 			}
 
-			// Laravel prefix detection.
 			if pm := reLaravelPrefix.FindStringSubmatch(trimmed); len(pm) > 0 {
 				pfx := pm[1]
 				if pfx == "" {
@@ -1043,18 +1766,24 @@ func discoverPHPEndpoints(files []endpointSourceFile) []Endpoint {
 				return joinEndpointPaths(parts...)
 			}
 
-			// Laravel Route::get/post/...
 			if lm := reLaravelRoute.FindStringSubmatch(trimmed); len(lm) > 0 {
 				verb := strings.ToUpper(lm[1])
 				routePath := joinEndpointPaths(currentLaravelPrefix(), lm[2])
 				handler := cleanPHPHandler(lm[3])
+				summary, desc := extractLeadingDocComment(lines, lineNum)
 				endpoints = append(endpoints, Endpoint{
-					Method:    verb,
-					Path:      routePath,
-					Framework: "Laravel",
-					Handler:   handler,
-					File:      f.rel,
-					Line:      lineNum,
+					Method:      verb,
+					Path:        routePath,
+					Framework:   "Laravel",
+					Protocol:    EndpointProtocolHTTP,
+					Direction:   EndpointDirectionServer,
+					Handler:     handler,
+					File:        f.rel,
+					Line:        lineNum,
+					Summary:     summary,
+					Description: desc,
+					Params:      extractPathParams(routePath),
+					SourceKind:  "code",
 				})
 			} else if mm := reLaravelMatch.FindStringSubmatch(trimmed); len(mm) > 0 {
 				methods := extractAllQuotedStrings(mm[1])
@@ -1062,17 +1791,22 @@ func discoverPHPEndpoints(files []endpointSourceFile) []Endpoint {
 				handler := cleanPHPHandler(mm[3])
 				for _, verb := range methods {
 					endpoints = append(endpoints, Endpoint{
-						Method:    strings.ToUpper(verb),
-						Path:      routePath,
-						Framework: "Laravel",
-						Handler:   handler,
-						File:      f.rel,
-						Line:      lineNum,
+						Method:     strings.ToUpper(verb),
+						Path:       routePath,
+						Framework:  "Laravel",
+						Protocol:   EndpointProtocolHTTP,
+						Direction:  EndpointDirectionServer,
+						Handler:    handler,
+						File:       f.rel,
+						Line:       lineNum,
+						Params:     extractPathParams(routePath),
+						SourceKind: "code",
 					})
 				}
+			} else if rm := reLaravelResource.FindStringSubmatch(trimmed); len(rm) > 3 {
+				endpoints = append(endpoints, expandLaravelResource(rm[1], rm[2], rm[3], currentLaravelPrefix(), f.rel, lineNum)...)
 			}
 
-			// Symfony #[Route(...)]
 			if sm := reSymfonyRoute.FindAllStringSubmatch(trimmed, -1); len(sm) > 0 {
 				for _, m := range sm {
 					args := m[1]
@@ -1107,16 +1841,23 @@ func discoverPHPEndpoints(files []endpointSourceFile) []Endpoint {
 				if currentClass != "" {
 					handler = currentClass + "::" + fnName
 				}
+				summary, desc := extractLeadingDocComment(lines, lineNum)
 				for _, ann := range pendingSymfony {
 					full := joinEndpointPaths(classPrefix, ann.paths[0])
 					for _, verb := range ann.methods {
 						endpoints = append(endpoints, Endpoint{
-							Method:    verb,
-							Path:      full,
-							Framework: "Symfony",
-							Handler:   handler,
-							File:      f.rel,
-							Line:      lineNum,
+							Method:      verb,
+							Path:        full,
+							Framework:   "Symfony",
+							Protocol:    EndpointProtocolHTTP,
+							Direction:   EndpointDirectionServer,
+							Handler:     handler,
+							File:        f.rel,
+							Line:        lineNum,
+							Summary:     summary,
+							Description: desc,
+							Params:      extractPathParams(full),
+							SourceKind:  "code",
 						})
 					}
 				}
@@ -1164,6 +1905,7 @@ var jsIgnoredReceivers = map[string]bool{
 	"urlsearchparams": true, "localstorage": true, "sessionstorage": true, "reflect": true,
 	"formdata": true, "cookies": true, "store": true, "config": true, "env": true,
 	"process": true, "document": true, "window": true, "object": true, "array": true,
+	"axios": true,
 }
 
 func detectJSFramework(text string) string {
@@ -1182,92 +1924,108 @@ func detectJSFramework(text string) string {
 	}
 }
 
-func discoverJSEndpoints(files []endpointSourceFile) []Endpoint {
-	// Pass 1: collect router prefixes mounted via app.use('/prefix', routerVar).
-	routerPrefixes := make(map[string]string)
-	for _, f := range files {
-		for _, m := range reJSUsePrefix.FindAllStringSubmatch(f.text, -1) {
-			routerPrefixes[m[2]] = m[1]
+func extractJSMountPrefixes(text string) map[string]string {
+	var mounts map[string]string
+	for _, m := range reJSUsePrefix.FindAllStringSubmatch(text, -1) {
+		if mounts == nil {
+			mounts = make(map[string]string)
 		}
+		mounts[m[2]] = m[1]
 	}
-
-	var endpoints []Endpoint
-	for _, f := range files {
-		fw := detectJSFramework(f.text)
-		if fw == "" {
-			continue
-		}
-		localPrefixes := make(map[string]string)
-		for _, m := range reJSHonoBase.FindAllStringSubmatch(f.text, -1) {
-			if m[2] != "" {
-				localPrefixes[m[1]] = m[2]
-			}
-		}
-		for _, m := range reJSElysiaBase.FindAllStringSubmatch(f.text, -1) {
-			localPrefixes[m[1]] = m[2]
-		}
-
-		lines := strings.Split(f.text, "\n")
-		for lineNum, raw := range lines {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
-				continue
-			}
-			for _, m := range reJSRouteCall.FindAllStringSubmatch(trimmed, -1) {
-				recv, verb, routePath, handler := m[1], strings.ToUpper(m[2]), m[3], m[4]
-				if jsIgnoredReceivers[strings.ToLower(recv)] {
-					continue
-				}
-				if !strings.HasPrefix(routePath, "/") && localPrefixes[recv] == "" && routerPrefixes[recv] == "" {
-					continue
-				}
-				if verb == "ALL" {
-					verb = "ANY"
-				}
-				full := joinEndpointPaths(routerPrefixes[recv], localPrefixes[recv], routePath)
-				if handler == "" || handler == "async" || handler == "function" {
-					handler = recv + "." + strings.ToLower(verb)
-				}
-				endpoints = append(endpoints, Endpoint{
-					Method:    verb,
-					Path:      full,
-					Framework: fw,
-					Handler:   handler,
-					File:      f.rel,
-					Line:      lineNum,
-				})
-			}
-
-			// Fastify .route({ method: 'GET', url: '/path', handler: ... })
-			if fw == "Fastify" {
-				if fm := reJSFastifyRoute.FindStringSubmatch(trimmed); len(fm) > 1 {
-					body := fm[1]
-					if um := reFastifyURL.FindStringSubmatch(body); len(um) > 1 {
-						verb := "GET"
-						if mm := reFastifyMethod.FindStringSubmatch(body); len(mm) > 1 {
-							verb = strings.ToUpper(mm[1])
-						}
-						handler := "route"
-						if hm := reFastifyHandler.FindStringSubmatch(body); len(hm) > 1 {
-							handler = hm[1]
-						}
-						endpoints = append(endpoints, Endpoint{
-							Method:    verb,
-							Path:      normalizeEndpointPath(um[1]),
-							Framework: "Fastify",
-							Handler:   handler,
-							File:      f.rel,
-							Line:      lineNum,
-						})
-					}
-				}
-			}
-		}
-	}
-	return endpoints
+	return mounts
 }
 
-// --- Go (net/http, gin, chi, echo) ---
+func parseJSEndpointFile(f endpointSourceFile) ([]jsPendingExport, []Endpoint) {
+	fw := detectJSFramework(f.text)
+	if fw == "" {
+		return nil, nil
+	}
+	localPrefixes := make(map[string]string)
+	for _, m := range reJSHonoBase.FindAllStringSubmatch(f.text, -1) {
+		if m[2] != "" {
+			localPrefixes[m[1]] = m[2]
+		}
+	}
+	for _, m := range reJSElysiaBase.FindAllStringSubmatch(f.text, -1) {
+		localPrefixes[m[1]] = m[2]
+	}
+
+	var deferred []jsPendingExport
+	var direct []Endpoint
+	lines := strings.Split(f.text, "\n")
+	for lineNum, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
+			continue
+		}
+		for _, m := range reJSRouteCall.FindAllStringSubmatch(trimmed, -1) {
+			recv, verb, routePath, handler := m[1], strings.ToUpper(m[2]), m[3], m[4]
+			if jsIgnoredReceivers[strings.ToLower(recv)] {
+				continue
+			}
+			if !strings.HasPrefix(routePath, "/") && localPrefixes[recv] == "" {
+				continue
+			}
+			if verb == "ALL" {
+				verb = "ANY"
+			}
+			if handler == "" || handler == "async" || handler == "function" {
+				handler = recv + "." + strings.ToLower(verb)
+			}
+			summary, desc := extractLeadingDocComment(lines, lineNum)
+			deferred = append(deferred, jsPendingExport{
+				receiver:    recv,
+				localPrefix: localPrefixes[recv],
+				rawPath:     routePath,
+				ep: Endpoint{
+					Method:      verb,
+					Path:        routePath,
+					Framework:   fw,
+					Protocol:    EndpointProtocolHTTP,
+					Direction:   EndpointDirectionServer,
+					Handler:     handler,
+					File:        f.rel,
+					Line:        lineNum,
+					Summary:     summary,
+					Description: desc,
+					SourceKind:  "code",
+				},
+			})
+		}
+
+		if fw == "Fastify" {
+			if fm := reJSFastifyRoute.FindStringSubmatch(trimmed); len(fm) > 1 {
+				body := fm[1]
+				if um := reFastifyURL.FindStringSubmatch(body); len(um) > 1 {
+					verb := "GET"
+					if mm := reFastifyMethod.FindStringSubmatch(body); len(mm) > 1 {
+						verb = strings.ToUpper(mm[1])
+					}
+					handler := "route"
+					if hm := reFastifyHandler.FindStringSubmatch(body); len(hm) > 1 {
+						handler = hm[1]
+					}
+					routePath := normalizeEndpointPath(um[1])
+					direct = append(direct, Endpoint{
+						Method:     verb,
+						Path:       routePath,
+						Framework:  "Fastify",
+						Protocol:   EndpointProtocolHTTP,
+						Direction:  EndpointDirectionServer,
+						Handler:    handler,
+						File:       f.rel,
+						Line:       lineNum,
+						Params:     extractPathParams(routePath),
+						SourceKind: "code",
+					})
+				}
+			}
+		}
+	}
+	return deferred, direct
+}
+
+// --- Go (net/http, gin, chi, echo, fiber, gorilla/mux, websocket) ---
 
 var (
 	reGoHTTPHandle  = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_.]*\.(HandleFunc|Handle)\s*\(\s*"([^"]+)"\s*,\s*([^,)]+)`)
@@ -1284,8 +2042,54 @@ func discoverGoEndpoints(files []endpointSourceFile) []Endpoint {
 		hasGin := strings.Contains(f.text, "github.com/gin-gonic/gin")
 		hasEcho := strings.Contains(f.text, "github.com/labstack/echo")
 		hasChi := strings.Contains(f.text, "github.com/go-chi/chi")
-		if !hasNetHTTP && !hasGin && !hasEcho && !hasChi {
+		hasFiber := strings.Contains(f.text, "github.com/gofiber/fiber")
+		hasGorillaMux := strings.Contains(f.text, "github.com/gorilla/mux")
+		hasWS := strings.Contains(f.text, "gorilla/websocket") || strings.Contains(f.text, "coder/websocket") || strings.Contains(f.text, "nhooyr.io/websocket")
+		if !hasNetHTTP && !hasGin && !hasEcho && !hasChi && !hasFiber && !hasGorillaMux {
 			continue
+		}
+
+		// Map handler function name -> detected request DTO type & WebSocket usage within this file.
+		handlerDTO := make(map[string]string)
+		wsHandlers := make(map[string]bool)
+		lines := strings.Split(f.text, "\n")
+		curFunc := ""
+		funcDepth := 0
+		scanDepth := 0
+		for _, raw := range lines {
+			t := strings.TrimSpace(raw)
+			if strings.HasPrefix(t, "func ") {
+				if open := strings.IndexByte(t, '('); open > 5 {
+					name := strings.TrimSpace(t[5:open])
+					if name == "" {
+						// method receiver `func (s *Srv) handleFoo(`
+						if closeRecv := strings.IndexByte(t, ')'); closeRecv > open {
+							rest := strings.TrimSpace(t[closeRecv+1:])
+							if nextOpen := strings.IndexByte(rest, '('); nextOpen > 0 {
+								name = strings.TrimSpace(rest[:nextOpen])
+							}
+						}
+					}
+					if name != "" {
+						curFunc = name
+						funcDepth = scanDepth + 1
+					}
+				}
+			}
+			if curFunc != "" {
+				if reGoWSUpgrade.MatchString(t) {
+					wsHandlers[curFunc] = true
+				}
+				if dm := reGoDecodeType.FindStringSubmatch(t); len(dm) > 2 && handlerDTO[curFunc] == "" {
+					if strings.Contains(f.text, "Decode(&"+dm[1]) || strings.Contains(f.text, "ShouldBindJSON(&"+dm[1]) || strings.Contains(f.text, "Bind(&"+dm[1]) || strings.Contains(f.text, "BodyParser(&"+dm[1]) {
+						handlerDTO[curFunc] = dm[2]
+					}
+				}
+			}
+			scanDepth += countBracesOutsideStrings(t)
+			if curFunc != "" && scanDepth < funcDepth {
+				curFunc = ""
+			}
 		}
 
 		groupPrefixes := make(map[string]string)
@@ -1296,7 +2100,6 @@ func discoverGoEndpoints(files []endpointSourceFile) []Endpoint {
 		var chiStack []chiFrame
 		braceDepth := 0
 
-		lines := strings.Split(f.text, "\n")
 		for lineNum, raw := range lines {
 			trimmed := strings.TrimSpace(raw)
 			if trimmed == "" || strings.HasPrefix(trimmed, "//") {
@@ -1306,6 +2109,9 @@ func discoverGoEndpoints(files []endpointSourceFile) []Endpoint {
 			if gm := reGoGroupAssign.FindStringSubmatch(trimmed); len(gm) > 0 {
 				varName, parent, pfx := gm[1], gm[2], gm[3]
 				groupPrefixes[varName] = joinEndpointPaths(groupPrefixes[parent], pfx)
+			}
+			if mm := reGoMuxPrefix.FindStringSubmatch(trimmed); len(mm) > 3 {
+				groupPrefixes[mm[1]] = joinEndpointPaths(groupPrefixes[mm[2]], mm[3])
 			}
 			if cm := reGoChiRoute.FindStringSubmatch(trimmed); len(cm) > 0 {
 				chiStack = append(chiStack, chiFrame{prefix: cm[2], depth: braceDepth + 1})
@@ -1319,7 +2125,61 @@ func discoverGoEndpoints(files []endpointSourceFile) []Endpoint {
 				return joinEndpointPaths(parts...)
 			}
 
-			if hm := reGoHTTPHandle.FindStringSubmatch(trimmed); len(hm) > 0 {
+			makeBody := func(handler string) *EndpointBody {
+				simple := handler
+				if dot := strings.LastIndexByte(simple, '.'); dot >= 0 {
+					simple = simple[dot+1:]
+				}
+				if dtoName := handlerDTO[simple]; dtoName != "" {
+					return &EndpointBody{ContentType: "application/json", TypeName: dtoName}
+				}
+				return nil
+			}
+			isWSHandler := func(handler string) bool {
+				if !hasWS {
+					return false
+				}
+				simple := handler
+				if dot := strings.LastIndexByte(simple, '.'); dot >= 0 {
+					simple = simple[dot+1:]
+				}
+				return wsHandlers[simple]
+			}
+
+			if hasGorillaMux && reGoMuxHandle.MatchString(trimmed) && !strings.HasPrefix(trimmed, "http.") {
+				if mm := reGoMuxHandle.FindStringSubmatch(trimmed); len(mm) > 3 {
+					recv, routePath, handler := mm[1], mm[2], cleanGoHandler(mm[3])
+					fullPath := joinEndpointPaths(groupPrefixes[recv], routePath)
+					verbs := extractAllQuotedStrings(mm[4])
+					if len(verbs) == 0 {
+						verbs = []string{"ANY"}
+					}
+					summary, desc := extractLeadingDocComment(lines, lineNum)
+					for _, v := range verbs {
+						proto := EndpointProtocolHTTP
+						verb := strings.ToUpper(v)
+						if isWSHandler(handler) {
+							proto = EndpointProtocolWebSocket
+							verb = "WS"
+						}
+						endpoints = append(endpoints, Endpoint{
+							Method:      verb,
+							Path:        fullPath,
+							Framework:   "Go (Gorilla Mux)",
+							Protocol:    proto,
+							Direction:   EndpointDirectionServer,
+							Handler:     handler,
+							File:        f.rel,
+							Line:        lineNum,
+							Summary:     summary,
+							Description: desc,
+							Params:      extractPathParams(fullPath),
+							RequestBody: makeBody(handler),
+							SourceKind:  "code",
+						})
+					}
+				}
+			} else if hm := reGoHTTPHandle.FindStringSubmatch(trimmed); len(hm) > 0 {
 				pattern := strings.TrimSpace(hm[2])
 				handler := cleanGoHandler(hm[3])
 				verb := "ANY"
@@ -1328,21 +2188,32 @@ func discoverGoEndpoints(files []endpointSourceFile) []Endpoint {
 					verb = vm[1]
 					routePath = strings.TrimSpace(vm[2])
 				}
+				proto := EndpointProtocolHTTP
+				if isWSHandler(handler) {
+					proto = EndpointProtocolWebSocket
+					verb = "WS"
+				}
+				normPath := normalizeEndpointPath(routePath)
+				summary, desc := extractLeadingDocComment(lines, lineNum)
 				endpoints = append(endpoints, Endpoint{
-					Method:    verb,
-					Path:      normalizeEndpointPath(routePath),
-					Framework: "Go",
-					Handler:   handler,
-					File:      f.rel,
-					Line:      lineNum,
+					Method:      verb,
+					Path:        normPath,
+					Framework:   "Go",
+					Protocol:    proto,
+					Direction:   EndpointDirectionServer,
+					Handler:     handler,
+					File:        f.rel,
+					Line:        lineNum,
+					Summary:     summary,
+					Description: desc,
+					Params:      extractPathParams(normPath),
+					RequestBody: makeBody(handler),
+					SourceKind:  "code",
 				})
-			} else if (hasGin || hasEcho || hasChi) && reGoFramework.MatchString(trimmed) {
+			} else if (hasGin || hasEcho || hasChi || hasFiber) && reGoFramework.MatchString(trimmed) {
 				if fm := reGoFramework.FindStringSubmatch(trimmed); len(fm) > 0 {
 					recv, rawVerb, routePath, handler := fm[1], fm[2], fm[3], cleanGoHandler(fm[4])
 					verb := strings.ToUpper(rawVerb)
-					if verb == "ANY" {
-						verb = "ANY"
-					}
 					prefix := groupPrefixes[recv]
 					if len(chiStack) > 0 {
 						prefix = joinEndpointPaths(prefix, chiPrefix())
@@ -1353,16 +2224,32 @@ func discoverGoEndpoints(files []endpointSourceFile) []Endpoint {
 						fw = "Go (Gin)"
 					case hasEcho:
 						fw = "Go (Echo)"
+					case hasFiber:
+						fw = "Go (Fiber)"
 					case hasChi:
 						fw = "Go (Chi)"
 					}
+					proto := EndpointProtocolHTTP
+					if isWSHandler(handler) {
+						proto = EndpointProtocolWebSocket
+						verb = "WS"
+					}
+					fullPath := joinEndpointPaths(prefix, routePath)
+					summary, desc := extractLeadingDocComment(lines, lineNum)
 					endpoints = append(endpoints, Endpoint{
-						Method:    verb,
-						Path:      joinEndpointPaths(prefix, routePath),
-						Framework: fw,
-						Handler:   handler,
-						File:      f.rel,
-						Line:      lineNum,
+						Method:      verb,
+						Path:        fullPath,
+						Framework:   fw,
+						Protocol:    proto,
+						Direction:   EndpointDirectionServer,
+						Handler:     handler,
+						File:        f.rel,
+						Line:        lineNum,
+						Summary:     summary,
+						Description: desc,
+						Params:      extractPathParams(fullPath),
+						RequestBody: makeBody(handler),
+						SourceKind:  "code",
 					})
 				}
 			}

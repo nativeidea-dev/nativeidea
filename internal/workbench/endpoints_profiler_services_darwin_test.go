@@ -62,7 +62,7 @@ public class PingController {
 	app.WaitFor(`id:endpoints.list >> text:"/native/ping"`, uiWait)
 	app.Press("id:endpoints.open-http")
 	app.WaitFor("id:http-toolbar", uiWait)
-	app.WaitFor(`id:document-editor >> text:"GET http://localhost:8080/native/ping"`, uiWait)
+	app.WaitFor(`id:document-editor >> text:"GET http://localhost:8095/native/ping"`, uiWait)
 
 	// Profiler tool window -> Hot Spots -> jump to source
 	app.Post(func() { w.openProfileSnapshot(w.project.Get(), "snap.cpuprofile") })
@@ -107,5 +107,7 @@ public class PingController {
 	app.WaitFor("id:remote-resources.status", uiWait)
 	app.Press("id:remote-resources.status")
 	app.WaitFor("id:remote-resources.popover", uiWait)
-	app.WaitUntil(uiWait, func() bool { return strings.Contains(app.Find("id:remote-resources.host").Text, "native-remote-box (linux)") })
+	app.WaitUntil(uiWait, func() bool {
+		return strings.Contains(app.Find("id:remote-resources.host").Text, "native-remote-box (linux)")
+	})
 }

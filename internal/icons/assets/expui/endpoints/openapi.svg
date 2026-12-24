@@ -1,0 +1,9 @@
+<!-- NativeIDEA ExpUI: OpenAPI / Swagger endpoint (16x16 light) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2" y="2" width="12" height="12" rx="2.5" fill="#E9F5E6" stroke="#208A3C"/>
+<path d="M6 4.8C5.1 4.8 4.8 5.2 4.8 6V6.8C4.8 7.5 4.4 8 3.8 8C4.4 8 4.8 8.5 4.8 9.2V10C4.8 10.8 5.1 11.2 6 11.2" stroke="#208A3C" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M10 4.8C10.9 4.8 11.2 5.2 11.2 6V6.8C11.2 7.5 11.6 8 12.2 8C11.6 8 11.2 8.5 11.2 9.2V10C11.2 10.8 10.9 11.2 10 11.2" stroke="#208A3C" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="6.6" cy="8" r="0.7" fill="#208A3C"/>
+<circle cx="8" cy="8" r="0.7" fill="#208A3C"/>
+<circle cx="9.4" cy="8" r="0.7" fill="#208A3C"/>
+</svg>
