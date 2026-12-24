@@ -1,6 +1,6 @@
 name: NativeIDEA
 id: local.nativeidea.workbench
-version: 0.1.4
+version: 0.1.5
 
 icon:
   png: assets/Icon.png
