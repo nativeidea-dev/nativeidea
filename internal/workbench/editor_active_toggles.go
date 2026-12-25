@@ -1,19 +1,17 @@
 package workbench
 
 import (
-	"github.com/nsgo-dev/nsgo/desktop"
-
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 const (
-	activeEditorWhitespacesID     = "editor.toggleWhitespaces"
-	activeEditorLineNumbersID     = "editor.toggleLineNumbers"
-	activeEditorGutterIconsID     = "editor.toggleGutterIcons"
-	activeEditorIndentGuidesID    = "editor.toggleIndentGuides"
-	activeEditorRainbowGuidesID   = "editor.toggleRainbowIndentGuides"
-	activeEditorStickyLanguageID  = "editor.disableStickyLinesForLanguage"
-	activeEditorCamelHumpsID      = "editor.toggleCamelHumps"
+	activeEditorWhitespacesID    = "editor.toggleWhitespaces"
+	activeEditorLineNumbersID    = "editor.toggleLineNumbers"
+	activeEditorGutterIconsID    = "editor.toggleGutterIcons"
+	activeEditorIndentGuidesID   = "editor.toggleIndentGuides"
+	activeEditorRainbowGuidesID  = "editor.toggleRainbowIndentGuides"
+	activeEditorStickyLanguageID = "editor.disableStickyLinesForLanguage"
+	activeEditorCamelHumpsID     = "editor.toggleCamelHumps"
 )
 
 // bufferViewOverrides stores per-editor view toggles (View › Active Editor)
@@ -184,7 +182,7 @@ func (w *workbench) activeEditorToggleActions(editorRequired func(locales.Messag
 		},
 		{
 			id: activeEditorCamelHumpsID, label: locales.Messages.ViewActiveEditorToggleCamelHumps,
-			menu: view,
+			menu:    view,
 			checked: func() bool { return w.smartKeysPreferences.Get().CamelHumps },
 			run: func() {
 				w.storeSetting(w.smartKeysPreferences.Update(func(p smartKeysPreferences) smartKeysPreferences {
@@ -194,18 +192,5 @@ func (w *workbench) activeEditorToggleActions(editorRequired func(locales.Messag
 				w.focusActiveEditor()
 			},
 		},
-	}
-}
-
-func (w *workbench) activeEditorMenu(tr locales.Messages) []desktop.MenuItem {
-	return []desktop.MenuItem{
-		w.menuAction(tr, activeEditorWhitespacesID),
-		w.menuAction(tr, activeEditorLineNumbersID),
-		w.menuAction(tr, activeEditorGutterIconsID),
-		w.menuAction(tr, activeEditorIndentGuidesID),
-		w.menuAction(tr, activeEditorRainbowGuidesID),
-		{Separator: true},
-		w.menuAction(tr, activeEditorStickyLanguageID),
-		w.menuAction(tr, activeEditorCamelHumpsID),
 	}
 }

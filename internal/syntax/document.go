@@ -31,7 +31,7 @@ func parse(ctx context.Context, language, source string) (*document, bool) {
 	data := []byte(source)
 	for attempt := 0; attempt < 2; attempt++ {
 		parser := gotreesitter.NewParser(lang)
-		parser.SetTimeoutMicros(200_000)
+		parser.SetTimeoutMicros(parseTimeoutMicros)
 		parser.SetMemoryBudgetBytes(64 << 20)
 		parser.SetCancellationFlag(&cancelled)
 		tree, err := parser.ParseStrict(data)

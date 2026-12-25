@@ -205,7 +205,7 @@ func (w *workbench) buildGoplsStatusRow(tree *projectTree, trusted bool, langTag
 		hasUpdate:  toolchain.HasUpdate(res.ManagedState),
 		missing:    missing,
 		disabled:   disabled,
-		canInstall: spec.ManagedInstallable || spec.ToolID != "",
+		canInstall: (spec.ManagedInstallable || spec.ToolID != "") && w.toolchainManager().CanInstall(w.toolSpecForLSP(spec)),
 		installing: installing,
 		isGopls:    true,
 		trusted:    trusted,
@@ -307,7 +307,7 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 					hasUpdate:  toolchain.HasUpdate(entry.Resolution.ManagedState),
 					missing:    entry.Missing,
 					disabled:   entry.Disabled,
-					canInstall: entry.Spec.ManagedInstallable || entry.Spec.ToolID != "",
+					canInstall: (entry.Spec.ManagedInstallable || entry.Spec.ToolID != "") && w.toolchainManager().CanInstall(w.toolSpecForLSP(entry.Spec)),
 					installing: installing,
 					trusted:    trusted,
 					reason:     entry.Reason,
@@ -356,7 +356,7 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 				hasUpdate:  toolchain.HasUpdate(res.ManagedState),
 				missing:    !res.Found,
 				disabled:   disabled,
-				canInstall: spec.ManagedInstallable || spec.ToolID != "",
+				canInstall: (spec.ManagedInstallable || spec.ToolID != "") && w.toolchainManager().CanInstall(w.toolSpecForLSP(spec)),
 				installing: installing,
 				trusted:    trusted,
 			})
@@ -473,6 +473,9 @@ func lspStatusKindLabel(tr locales.Messages, state lspStatusKind, installing boo
 func lspStatusChipIcon(snap lspStatusSnapshot) (icons.Name, bool) {
 	if snap.filePath != "" {
 		icon := icons.File(snap.filePath)
+		if icon == icons.Java {
+			return icons.JavaBrand, false
+		}
 		if icon != "" && icon != icons.FileText && icon != icons.Name("expui/fileTypes/unknown") {
 			return icon, false
 		}
@@ -483,7 +486,7 @@ func lspStatusChipIcon(snap lspStatusSnapshot) (icons.Name, bool) {
 	}
 	switch lang {
 	case "java":
-		return icons.Java, false
+		return icons.JavaBrand, false
 	case "go", "gotmpl":
 		return icons.Go, false
 	case "go.mod":

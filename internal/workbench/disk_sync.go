@@ -18,12 +18,33 @@ const (
 	syncOnFocusID    = "files.syncOnFocus"
 )
 
+// watchWindowActivation triggers syncProject only on real OS window
+// inactive->active transitions (when syncOnFocus is enabled). Reading
+// w.project untracked is an intentional trade-off: in-app project tab switches
+// keep the window active and must not invalidate EndpointIndex/Git/TODO/tree
+// caches on every switch. External disk changes made while away are picked up
+// on OS window reactivation, explicit Reload All from Disk, or the per-project
+// background watchers.
 func (w *workbench) watchWindowActivation() {
+	var initialized bool
+	var wasActive bool
 	w.cx.Effect(func() {
-		if w.cx.Env().Lifecycle() != core.LifecycleActive || !w.syncOnFocus.Get() {
+		active := w.cx.Env().Lifecycle() == core.LifecycleActive
+		sync := w.syncOnFocus.Get()
+		if !initialized {
+			initialized = true
+			wasActive = active
 			return
 		}
-		if tree := w.project.Get(); tree != nil {
+		prevActive := wasActive
+		wasActive = active
+		if !active || !sync || prevActive {
+			return
+		}
+		// Read the active project untracked so switching between already-open
+		// project tabs inside an active window never triggers a full-project
+		// disk/git/endpoints/TODO resync storm.
+		if tree := w.project.GetUntracked(); tree != nil {
 			w.cx.AfterFunc(200*time.Millisecond, func() { w.syncProject(tree) })
 		}
 	})
@@ -45,6 +66,7 @@ func (w *workbench) syncProject(tree *projectTree) {
 	tree.syncing = true
 	tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 	tree.todo.invalidate()
+	tree.endpoints.invalidate()
 	tree.refreshScopeContext()
 	for _, name := range tree.expanded.Get() {
 		tree.read(name)

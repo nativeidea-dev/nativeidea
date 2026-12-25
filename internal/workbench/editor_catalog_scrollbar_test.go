@@ -181,7 +181,7 @@ func TestCatalogGenContinuousThumbDragImmediateColorsInGitRepo(t *testing.T) {
 	avg, p50, p95, mx := summarizeDurations(samples)
 	t.Logf("GIT_REPO_CATALOG_AFTER steps=%d checkedColors=%d avg=%v p50=%v p95=%v max=%v",
 		len(samples), checkedColors, avg, p50, p95, mx)
-	if p95 > 40*time.Millisecond {
+	if !raceDetectorEnabled && p95 > 40*time.Millisecond {
 		t.Errorf("git-repo catalog_gen.go scroll p95 = %v, want <= 40ms", p95)
 	}
 }
@@ -213,7 +213,7 @@ func TestCatalogGenFastLexLatency(t *testing.T) {
 		t.Fatalf("expected >=150 syntax spans in 128 lines of catalog_gen.go, got %d", totalSpans)
 	}
 	t.Logf("FAST_GO_LEX index(3MB)=%v lex(128 lines, %d spans)=%v", dIdx, totalSpans, dLex)
-	if dLex > 5*time.Millisecond {
+	if !raceDetectorEnabled && dLex > 5*time.Millisecond {
 		t.Errorf("lexGoSyntaxFast(128 lines) took %v, want < 5ms", dLex)
 	}
 }

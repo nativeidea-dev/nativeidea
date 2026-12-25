@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"cmp"
 	"context"
 	"io/fs"
 	"os"
@@ -492,6 +491,8 @@ func parseSlashQuery(query string) (seParsedSlash, bool) {
 			return seParsedSlash{switchTab: true, tab: actionsScope, rest: strings.TrimLeft(rest, " ")}, true
 		case "text", "t":
 			return seParsedSlash{switchTab: true, tab: textScope, rest: strings.TrimLeft(rest, " ")}, true
+		case "endpoints", "endpoint", "url", "e":
+			return seParsedSlash{switchTab: true, tab: endpointsScope, rest: strings.TrimLeft(rest, " ")}, true
 		default:
 			return seParsedSlash{prefix: strings.TrimSpace(body)}, true
 		}
@@ -506,6 +507,7 @@ func seSlashCommands(tr locales.Messages) []seSlashCommand {
 		{name: "/symbols", tab: symbolsScope, label: tr.SymbolsSearchScope()},
 		{name: "/actions", tab: actionsScope, label: tr.Actions()},
 		{name: "/text", tab: textScope, label: tr.TextSearchScope()},
+		{name: "/endpoints", tab: endpointsScope, label: tr.Endpoints()},
 	}
 }
 
@@ -982,29 +984,4 @@ func seReadAbsFileForIndex(absPath string) (string, bool) {
 		return "", false
 	}
 	return string(raw), true
-}
-
-func seSortScored[T any](items []struct {
-	item  T
-	score int
-	name  string
-}) []T {
-	slices.SortStableFunc(items, func(a, b struct {
-		item  T
-		score int
-		name  string
-	}) int {
-		if a.score != b.score {
-			return cmp.Compare(b.score, a.score)
-		}
-		if len(a.name) != len(b.name) {
-			return cmp.Compare(len(a.name), len(b.name))
-		}
-		return strings.Compare(a.name, b.name)
-	})
-	out := make([]T, len(items))
-	for i, s := range items {
-		out[i] = s.item
-	}
-	return out
 }

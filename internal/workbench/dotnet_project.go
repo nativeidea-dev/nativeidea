@@ -60,7 +60,7 @@ func (w *workbench) watchDotnetProject(cx *core.Scope, tree *projectTree) {
 				return
 			}
 			cx.Post(func() {
-				if w.project.Get() != tree || discoverSeq != seq {
+				if tree.ctx.Err() != nil || discoverSeq != seq {
 					return
 				}
 				tree.dotnetModel.Set(model)

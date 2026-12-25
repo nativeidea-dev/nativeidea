@@ -147,7 +147,7 @@ func TestWorkbenchStructuralParityMainChromeStripesAndStatusBar(t *testing.T) {
 	// 2. Default tool window stripes:
 	//    Left top: Project, Commit; Left split: Structure; Left more: ...;
 	//    Left bottom: Terminal -> Problems -> Git (Git last!).
-	//    Right top: Notifications only (non-Maven/Gradle project).
+	//    Right top: Notifications -> Endpoints (non-Maven/Gradle project).
 	leftSeq := []string{
 		"id:project-stripe >> id:project.toggle",
 		"id:project-stripe >> id:commit.toggle",
@@ -165,8 +165,12 @@ func TestWorkbenchStructuralParityMainChromeStripesAndStatusBar(t *testing.T) {
 		}
 		prevY = b.Origin.Y
 	}
-	app.Find("id:right-tool-stripe >> id:notifications.toggle")
-	for _, hidden := range []string{"id:bookmarks.toggle", "id:find.toggle", "id:run.toggle", "id:debug.toggle", "id:build.toggle", "id:services.toggle", "id:endpoints.toggle", "id:todo.toggle"} {
+	notificationsBounds := app.Find("id:right-tool-stripe >> id:notifications.toggle").Bounds()
+	endpointsBounds := app.Find("id:right-tool-stripe >> id:endpoints.toggle").Bounds()
+	if endpointsBounds.Origin.Y <= notificationsBounds.Origin.Y {
+		t.Fatalf("right stripe Endpoints at Y=%.1f not below Notifications at Y=%.1f", endpointsBounds.Origin.Y, notificationsBounds.Origin.Y)
+	}
+	for _, hidden := range []string{"id:bookmarks.toggle", "id:find.toggle", "id:run.toggle", "id:debug.toggle", "id:build.toggle", "id:services.toggle", "id:todo.toggle"} {
 		if app.Exists(hidden) {
 			t.Fatalf("non-default onUse tool window %s should not be pinned to stripe by default", hidden)
 		}

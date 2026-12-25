@@ -1012,7 +1012,10 @@ func (w *workbench) prepareFormatSavePipeline(tree *projectTree, b *buffer, valu
 
 func (w *workbench) reformatActive() {
 	tab, tree := w.active.Get(), w.project.Get()
-	if tab == nil || tab.isReadOnly() || tree == nil || tree.tools == nil || !tree.trusted.Get() {
+	if tab == nil || tab.isReadOnly() {
+		return
+	}
+	if tab.virtualDoc == nil && (tree == nil || tree.tools == nil || !tree.trusted.Get()) {
 		return
 	}
 	if goFile(tab.path.Get()) && !w.hasPluginFormattingProviders(tab.fileType) {
@@ -1085,23 +1088,29 @@ func (w *workbench) runGoSourceAction(tree *projectTree, tab *buffer, kind strin
 }
 
 func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, action workspace.FormatActionKind, rng *workspace.FormatRange) {
-	if tab == nil || tab.isReadOnly() || tree == nil || tree.tools == nil || !tree.trusted.Get() {
+	if tab == nil || tab.isReadOnly() {
+		return
+	}
+	if tab.virtualDoc == nil && (tree == nil || tree.tools == nil || !tree.trusted.Get()) {
 		return
 	}
 	codeStyle := w.effectiveCodeStyle()
-	path := tab.path.Get()
-	if !codeStylePathAllowed(path, codeStyle.Formatter) {
+	path := bufferPluginPath(tab)
+	if tab.virtualDoc == nil && !codeStylePathAllowed(path, codeStyle.Formatter) {
 		return
 	}
 	if (action == workspace.FormatActionReformat || action == workspace.FormatActionRangeReformat) && formatterMarkersDisable(tab.text, codeStyle.Formatter) {
 		return
 	}
 	language := editorLanguage(tab.fileType)
-	if w.usesUnifiedLSP(tree, tab) {
+	if tree != nil && w.usesUnifiedLSP(tree, tab) {
 		plan := w.selectLSPForFile(tree, tab.fileType, path)
 		w.reconcileLSPSessions(tree, plan)
 	}
-	root := tree.root.Path
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
 	ruffPrefs := w.effectivePythonRuffPreferences(root)
 	blackPrefs := w.effectivePythonBlackPreferences(root)
 	opts := w.buildFormatOptions(tree, path, language, codeStyle, ruffPrefs, blackPrefs)
@@ -1111,16 +1120,26 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 	if action == workspace.FormatActionReformat || action == workspace.FormatActionRangeReformat {
 		pluginFormatters = w.matchingPluginFormattingProviders(tab.fileType)
 	}
-	plan := w.formatPlanForLanguage(tree, language, path, action, false)
+	var plan workspace.FormatPlan
+	if tree != nil && tree.tools != nil && tree.trusted.Get() {
+		plan = w.formatPlanForLanguage(tree, language, path, action, false)
+	}
 	if len(plan.Steps()) == 0 && len(pluginFormatters) == 0 {
 		return
 	}
 
 	text, version := tab.text, tab.version.Get()
 	rawLang := tab.fileType
-	uri := w.lspDocumentURI(tree, path)
-	snaps := w.lspSnapshotsForLanguage(tree, tab.fileType)
-	owner := tree.tools
+	uri := ""
+	var snaps []lspDocSnapshot
+	if tree != nil {
+		uri = w.lspDocumentURI(tree, path)
+		snaps = w.lspSnapshotsForLanguage(tree, tab.fileType)
+	}
+	owner := context.Background()
+	if tree != nil && tree.tools != nil {
+		owner = tree.tools
+	}
 	w.fileError.Set("")
 
 	stale := func() bool {

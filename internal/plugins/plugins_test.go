@@ -813,3 +813,42 @@ func TestBuiltinOfficialPublicKeyEncoding(t *testing.T) {
 		t.Fatalf("BuiltinOfficialPublicKey base64 = %q, want %q", got, wantBase64)
 	}
 }
+
+func TestParsePluginManifestToolWindowOnUse(t *testing.T) {
+	raw := []byte(`
+schema_version: 1
+id: acme.tools
+name: "Acme Tools"
+publisher: acme
+version: "1.0.0"
+contributes:
+  tool_windows:
+    - id: acme.tools.default
+      title: "Default"
+      slot: bottom_left
+    - id: acme.tools.pinned
+      title: "Pinned"
+      slot: bottom_left
+      on_use: false
+    - id: acme.tools.lazyRight
+      title: "Lazy Right"
+      slot: right_top
+      on_use: true
+`)
+	pm, err := ParsePluginManifest(raw)
+	if err != nil {
+		t.Fatalf("ParsePluginManifest: %v", err)
+	}
+	if len(pm.Contributes.ToolWindows) != 3 {
+		t.Fatalf("tool_windows len = %d, want 3", len(pm.Contributes.ToolWindows))
+	}
+	if pm.Contributes.ToolWindows[0].OnUse != nil {
+		t.Fatalf("default tool window OnUse = %v, want nil", *pm.Contributes.ToolWindows[0].OnUse)
+	}
+	if pm.Contributes.ToolWindows[1].OnUse == nil || *pm.Contributes.ToolWindows[1].OnUse {
+		t.Fatalf("pinned tool window OnUse = %v, want false", pm.Contributes.ToolWindows[1].OnUse)
+	}
+	if pm.Contributes.ToolWindows[2].OnUse == nil || !*pm.Contributes.ToolWindows[2].OnUse {
+		t.Fatalf("lazyRight tool window OnUse = %v, want true", pm.Contributes.ToolWindows[2].OnUse)
+	}
+}

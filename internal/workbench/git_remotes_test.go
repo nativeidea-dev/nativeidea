@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -183,7 +186,10 @@ func TestGitPushReviewedTarget(t *testing.T) {
 	app.Type("id:git-push.target", "candidate")
 	app.WaitFor("id:git-push.targets >> text:release/candidate", uiWait)
 	app.Press("id:git-push.targets >> text:release/candidate")
-	app.WaitFor("text:main → origin/release/candidate", uiWait)
+	app.WaitFor("text:Push Commits to origin/release/candidate", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitFor("text:Pushed to origin/release/candidate", uiWait)
 	if got := execGit(t, bare, "rev-parse", "refs/heads/release/candidate"); got != head {
@@ -210,7 +216,10 @@ func TestGitForcePushRejectsMovedRemote(t *testing.T) {
 	app.Clear("id:git-push.target")
 	app.Type("id:git-push.target", "release")
 	app.Press("id:git-push.targets >> text:release")
-	app.WaitFor("text:main → origin/release", uiWait)
+	app.WaitFor("text:Push Commits to origin/release", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.force") && !app.Find("id:git-push.force").Props.Disabled
+	})
 	app.Press("id:git-push.force")
 	writeSearchFixture(t, peer, "shared.txt", "new remote history\n")
 	execGit(t, peer, "commit", "-qam", "Peer advance")
@@ -237,10 +246,13 @@ func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
 	app.WaitFor("id:git.head", uiWait)
 	app.ChooseMenu("Git", "Push…")
 	app.WaitFor("id:git-push.commits >> text:Feature initial", uiWait)
-	app.WaitFor("id:git-remote-dialog >> text:No upstream configured", uiWait)
+	app.WaitFor("id:git-push.target-bar >> text:feature/sync has no upstream: it will be pushed as a new branch and tracked:", uiWait)
 	if !app.Find("id:git-push.upstream").Props.Checked {
 		t.Fatal("Set upstream should default to checked when branch has no upstream")
 	}
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitForGone("id:git-remote-dialog", uiWait)
 	app.WaitFor("id:notifications.balloon >> text:Pushed to origin/feature/sync", uiWait)
@@ -271,7 +283,10 @@ func TestGitRemoteSyncUpstreamAndRejectedPushRecovery(t *testing.T) {
 	}
 	app.ChooseMenu("Git", "Push…")
 	app.WaitFor("id:git-push.commits >> text:Local advance on feature", uiWait)
-	app.WaitFor("id:git-remote-dialog >> text:Tracks origin/feature/sync", uiWait)
+	app.WaitFor("id:git-remote-dialog >> text:Push Commits to origin/feature/sync", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	app.Press("id:git-push.run")
 	app.WaitFor("id:git-remote-dialog >> text:was rejected because the remote contains newer commits", uiWait)
 	app.WaitFor("id:git-push.rejection", uiWait)
@@ -469,5 +484,367 @@ func TestGitPullLocalChangesPreservationAndMultiRoot(t *testing.T) {
 	}
 	if got := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != rootHeadBefore {
 		t.Fatalf("root repository HEAD changed from %q to %q", rootHeadBefore, got)
+	}
+}
+
+func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
+	t.Run("english incoming count layout and button order", func(t *testing.T) {
+		root, peer, _ := remoteGitFixture(t)
+		writeSearchFixture(t, peer, "shared.txt", "remote commit 1\n")
+		execGit(t, peer, "commit", "-qam", "Remote commit 1")
+		writeSearchFixture(t, peer, "shared.txt", "remote commit 2\n")
+		execGit(t, peer, "commit", "-qam", "Remote commit 2")
+		execGit(t, peer, "push", "-q", "origin", "main")
+		execGit(t, root, "fetch", "-q", "origin")
+		headBefore := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD"))
+
+		app := startLocalProject(t, root)
+		app.Resize(1200, 760)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "Update Project…")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg+" >> text:Update main from origin/main (2 incoming)", uiWait)
+		app.WaitFor(dlg+" >> text:Update type:", uiWait)
+		app.WaitFor("id:git-update.merge >> text:Merge incoming changes into the current branch", uiWait)
+		app.WaitFor("id:git-update.merge >> text:git pull --no-rebase --ff", uiWait)
+		app.WaitFor("id:git-update.rebase >> text:Rebase the current branch on top of incoming changes", uiWait)
+		app.WaitFor("id:git-update.rebase >> text:git pull --rebase", uiWait)
+		app.WaitFor(dlg+" >> text:Uncommitted changes are stashed before the update and restored afterwards.", uiWait)
+		app.WaitFor("id:git-update.reset >> text:Reset to the Remote Branch", uiWait)
+		app.WaitFor("id:git-update.hide >> text:Don't show again", uiWait)
+		app.WaitFor("id:git-update.cancel >> text:Cancel", uiWait)
+		app.WaitFor("id:git-update.run >> text:OK", uiWait)
+
+		summaryView := app.Find("id:git-update.summary")
+		if summaryView.Text != "Update main from origin/main (2 incoming)" {
+			t.Fatalf("summary text = %q, want %q", summaryView.Text, "Update main from origin/main (2 incoming)")
+		}
+		if summaryView.TextStyle.Font.Family != codeFont {
+			t.Fatalf("summary Font.Family = %q, want %q", summaryView.TextStyle.Font.Family, codeFont)
+		}
+		if got := app.Find("id:git-update.type-label").Text; got != "Update type:" {
+			t.Fatalf("type-label text = %q, want %q", got, "Update type:")
+		}
+		if got := app.Find("id:git-update.hint").Text; got != "Uncommitted changes are stashed before the update and restored afterwards." {
+			t.Fatalf("hint text = %q", got)
+		}
+
+		dlgBox := app.Find(dlg).Bounds()
+		assertWithinBounds(t, "update dialog", dlgBox, core.Bounds{Size: core.Size{Width: 1200, Height: 760}})
+		sections := []string{"summary", "type-label", "merge", "rebase", "hint", "footer"}
+		boxes := []core.Bounds{
+			summaryView.Bounds(),
+			app.Find("id:git-update.type-label").Bounds(),
+			app.Find("id:git-update.merge").Bounds(),
+			app.Find("id:git-update.rebase").Bounds(),
+			app.Find("id:git-update.hint").Bounds(),
+			app.Find("id:git-update.footer").Bounds(),
+		}
+		for i, box := range boxes {
+			assertWithinBounds(t, "git-update."+sections[i], box, dlgBox)
+		}
+		assertVerticalOrder(t, sections, boxes)
+
+		cancelRect := app.Find("id:git-update.cancel").Bounds()
+		okRect := app.Find("id:git-update.run").Bounds()
+		if !(cancelRect.Origin.X < okRect.Origin.X) {
+			t.Fatalf("expected Cancel (%v) to be to the left of OK (%v)", cancelRect, okRect)
+		}
+		assertHorizontalOrder(t, []string{"cancel", "ok"}, []core.Bounds{cancelRect, okRect})
+		if diff := cancelRect.Origin.Y - okRect.Origin.Y; diff < -2 || diff > 2 {
+			t.Fatalf("expected Cancel (%v) and OK (%v) to share the same row", cancelRect, okRect)
+		}
+
+		app.Press("id:git-update.cancel")
+		app.WaitForGone(dlg, uiWait)
+		if got := strings.TrimSpace(execGit(t, root, "rev-parse", "HEAD")); got != headBefore {
+			t.Fatalf("Cancel mutated HEAD from %q to %q", headBefore, got)
+		}
+	})
+
+	t.Run("english hides incoming count when up to date", func(t *testing.T) {
+		root, _, _ := remoteGitFixture(t)
+		app := startLocalProject(t, root)
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "Update Project…")
+		app.WaitFor("id:git-remote-dialog >> text:Update main from origin/main", uiWait)
+		if got := app.Find("id:git-update.summary").Text; got != "Update main from origin/main" {
+			t.Fatalf("up-to-date summary = %q, want %q", got, "Update main from origin/main")
+		}
+		app.Press("id:git-update.cancel")
+		app.WaitForGone("id:git-remote-dialog", uiWait)
+	})
+
+	t.Run("zh-Hans copy incoming count and footer button order", func(t *testing.T) {
+		root, peer, _ := remoteGitFixture(t)
+		writeSearchFixture(t, peer, "shared.txt", "zh remote commit 1\n")
+		execGit(t, peer, "commit", "-qam", "Remote commit 1")
+		writeSearchFixture(t, peer, "shared.txt", "zh remote commit 2\n")
+		execGit(t, peer, "commit", "-qam", "Remote commit 2")
+		execGit(t, peer, "push", "-q", "origin", "main")
+		execGit(t, root, "fetch", "-q", "origin")
+
+		app := startLocalProjectWithWorkbench(t, root, func(w *workbench) {
+			w.cx.SetLocale("zh-Hans")
+		}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+		app.Resize(1200, 760)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "更新项目…")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg+" >> text:更新项目", uiWait)
+		app.WaitFor(dlg+" >> text:从 origin/main 更新 main（2 个传入提交）", uiWait)
+		app.WaitFor(dlg+" >> text:更新类型：", uiWait)
+		app.WaitFor("id:git-update.merge >> text:将传入的更改合并到当前分支", uiWait)
+		app.WaitFor("id:git-update.rebase >> text:将当前分支变基到传入的更改之上", uiWait)
+		app.WaitFor(dlg+" >> text:更新前会搁置未提交的更改，并在之后恢复。", uiWait)
+		app.WaitFor("id:git-update.reset >> text:重置为远程分支", uiWait)
+		app.WaitFor("id:git-update.hide >> text:不再显示", uiWait)
+		app.WaitFor("id:git-update.cancel >> text:取消", uiWait)
+		app.WaitFor("id:git-update.run >> text:确定", uiWait)
+
+		if got := app.Find("id:git-update.summary").Text; got != "从 origin/main 更新 main（2 个传入提交）" {
+			t.Fatalf("zh-Hans summary = %q", got)
+		}
+		if got := app.Find("id:git-update.type-label").Text; got != "更新类型：" {
+			t.Fatalf("zh-Hans type-label = %q", got)
+		}
+		if got := app.Find("id:git-update.hint").Text; got != "更新前会搁置未提交的更改，并在之后恢复。" {
+			t.Fatalf("zh-Hans hint = %q", got)
+		}
+
+		resetRect := app.Find("id:git-update.reset").Bounds()
+		hideRect := app.Find("id:git-update.hide").Bounds()
+		cancelRect := app.Find("id:git-update.cancel").Bounds()
+		okRect := app.Find("id:git-update.run").Bounds()
+		if !(cancelRect.Origin.X < okRect.Origin.X) {
+			t.Fatalf("zh-Hans: expected 取消 (%v) to be to the left of 确定 (%v)", cancelRect, okRect)
+		}
+		assertHorizontalOrder(t, []string{"reset", "hide", "cancel", "ok"}, []core.Bounds{resetRect, hideRect, cancelRect, okRect})
+
+		app.Press("id:git-update.cancel")
+		app.WaitForGone(dlg, uiWait)
+	})
+}
+
+func TestGitPushDialogMergeDiffTreeAndLayoutParity(t *testing.T) {
+	setupPullMergeRepo := func(t *testing.T) string {
+		t.Helper()
+		root, peer, _ := remoteGitFixture(t)
+		// Advance remote with 3 remote-only files.
+		writeSearchFixture(t, peer, "remote1.txt", "remote 1\n")
+		execGit(t, peer, "add", "remote1.txt")
+		execGit(t, peer, "commit", "-qm", "Remote commit 1")
+		writeSearchFixture(t, peer, "remote2.txt", "remote 2\n")
+		execGit(t, peer, "add", "remote2.txt")
+		execGit(t, peer, "commit", "-qm", "Remote commit 2")
+		writeSearchFixture(t, peer, "remote-dir/remote3.txt", "remote 3\n")
+		execGit(t, peer, "add", "remote-dir/remote3.txt")
+		execGit(t, peer, "commit", "-qm", "Remote commit 3")
+		execGit(t, peer, "push", "-q", "origin", "main")
+
+		// Local makes 1 commit touching 1 nested file, then pulls/merges origin/main (creating a 2-parent merge commit).
+		writeSearchFixture(t, root, "src/main/java/LocalOnly.java", "class LocalOnly {}\n")
+		execGit(t, root, "add", "src/main/java/LocalOnly.java")
+		execGit(t, root, "commit", "-qm", "Add LocalOnly class")
+		execGit(t, root, "fetch", "-q", "origin")
+		execGit(t, root, "merge", "--no-edit", "origin/main")
+		return root
+	}
+
+	t.Run("english pull merge shows only local file in compact directory tree and aligns footer", func(t *testing.T) {
+		root := setupPullMergeRepo(t)
+		app := startLocalProject(t, root)
+		app.Resize(1200, 760)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "Push…")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg, uiWait)
+		app.WaitFor("id:git-push.commits >> text:Add LocalOnly class", uiWait)
+		app.WaitFor("id:git-push.files >> text:LocalOnly.java", uiWait)
+
+		// (a) Default directory-grouped tree mode is active with compact folder collapsing and file count badge,
+		//     and displays ONLY the 1 local file (never the 3 remote-only files).
+		if !app.Find("id:git-push.group-dir").Props.Selected {
+			t.Fatal("expected Group by Directory toggle to be active by default")
+		}
+		app.WaitFor(`id:git-push.files >> text:"src/main/java"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"1 file"`, uiWait)
+		for _, remoteFile := range []string{"remote1.txt", "remote2.txt", "remote3.txt"} {
+			if app.Exists(`id:git-push.files >> text:"` + remoteFile + `"`) {
+				t.Fatalf("remote-only file %q leaked into Push dialog file tree", remoteFile)
+			}
+		}
+
+		// (b) Header shows 1 file and 2 commits, and default All Outgoing Commits mode hides commit details clutter.
+		app.WaitFor(`id:git-push.files-header >> text:"1 file (2 commits)"`, uiWait)
+		if got := app.Find("id:git-push.files-count").Text; got != "1 file (2 commits)" {
+			t.Fatalf("files header count = %q, want %q", got, "1 file (2 commits)")
+		}
+		if app.Exists("id:git-push.commit-details") {
+			t.Fatal("commit details card should not be shown in default All Outgoing Commits mode")
+		}
+
+		// Target branch input must NOT grab unsolicited initial focus on dialog open.
+		if app.Find("id:git-push.target").Focused {
+			t.Fatal("git-push.target should not be focused immediately on dialog open")
+		}
+
+		// Clicking the local file opens the net diff against origin/main.
+		app.Press(`id:git-push.files >> text:"LocalOnly.java"`)
+		app.WaitFor("id:git-push.diff-preview", uiWait)
+		app.WaitFor("id:git-push.diff-view >> text:class LocalOnly", uiWait)
+		app.Press("id:git-push.diff-close")
+		app.WaitForGone("id:git-push.diff-preview", uiWait)
+
+		// Selecting the clean merge commit shows 0 files (combined diff --cc) and commit details, never remote files.
+		app.Press("id:git-push.commits >> text:Merge remote-tracking branch")
+		app.WaitFor("id:git-push.commit-details", uiWait)
+		app.WaitFor(`id:git-push.files-header >> text:"0 files"`, uiWait)
+		for _, remoteFile := range []string{"remote1.txt", "remote2.txt", "remote3.txt"} {
+			if app.Exists(`id:git-push.files >> text:"` + remoteFile + `"`) {
+				t.Fatalf("remote-only file %q leaked when selecting clean merge commit", remoteFile)
+			}
+		}
+
+		// Clicking the selected merge commit again toggles back to All Outgoing Commits mode cleanly.
+		app.Press("id:git-push.commits >> text:Merge remote-tracking branch")
+		app.WaitForGone("id:git-push.commit-details", uiWait)
+		app.WaitFor(`id:git-push.files-header >> text:"1 file (2 commits)"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"LocalOnly.java"`, uiWait)
+
+		// (c) Footer button order: Cancel strictly to the left of primary Push button on the same row.
+		app.WaitUntil(uiWait, func() bool {
+			return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+		})
+		cancelRect := app.Find("id:git-push.cancel").Bounds()
+		pushRect := app.Find("id:git-push.run").Bounds()
+		if !(cancelRect.Origin.X < pushRect.Origin.X) {
+			t.Fatalf("expected Cancel (%v) to be strictly to the left of Push (%v)", cancelRect, pushRect)
+		}
+		assertHorizontalOrder(t, []string{"cancel", "push"}, []core.Bounds{cancelRect, pushRect})
+		if diff := cancelRect.Origin.Y - pushRect.Origin.Y; diff < -2 || diff > 2 {
+			t.Fatalf("expected Cancel (%v) and Push (%v) to share the same row", cancelRect, pushRect)
+		}
+		dlgBox := app.Find(dlg).Bounds()
+		assertWithinBounds(t, "push dialog", dlgBox, core.Bounds{Size: core.Size{Width: 1200, Height: 760}})
+		assertWithinBounds(t, "push footer", app.Find("id:git-push.footer").Bounds(), dlgBox)
+
+		app.Press("id:git-push.cancel")
+		app.WaitForGone(dlg, uiWait)
+	})
+
+	t.Run("zh-Hans copy header count and footer button order", func(t *testing.T) {
+		root := setupPullMergeRepo(t)
+		// Publish an unprotected tracking branch at origin/main so feature/push-parity has the same
+		// 2 outgoing commits (1 local + 1 pull-merge) and Force (with lease) is enabled.
+		execGit(t, root, "push", "-q", "origin", "origin/main:refs/heads/feature/push-parity")
+		execGit(t, root, "fetch", "-q", "origin")
+		execGit(t, root, "switch", "-qc", "feature/push-parity", "main")
+		execGit(t, root, "branch", "--set-upstream-to=origin/feature/push-parity", "feature/push-parity")
+
+		app := startLocalProjectWithWorkbench(t, root, func(w *workbench) {
+			w.cx.SetLocale("zh-Hans")
+		}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+		app.Resize(1200, 760)
+		app.Settle()
+		app.WaitFor("id:git.head", uiWait)
+
+		app.ChooseMenu("Git", "推送…")
+		const dlg = "id:git-remote-dialog"
+		app.WaitFor(dlg, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"LocalOnly.java"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"src/main/java"`, uiWait)
+		app.WaitFor(`id:git-push.files >> text:"1 个文件"`, uiWait)
+		app.WaitFor(`id:git-push.files-header >> text:"1 个文件 (共 2 个提交)"`, uiWait)
+		if got := app.Find("id:git-push.files-count").Text; got != "1 个文件 (共 2 个提交)" {
+			t.Fatalf("zh-Hans files header count = %q, want %q", got, "1 个文件 (共 2 个提交)")
+		}
+		for _, remoteFile := range []string{"remote1.txt", "remote2.txt", "remote3.txt"} {
+			if app.Exists(`id:git-push.files >> text:"` + remoteFile + `"`) {
+				t.Fatalf("zh-Hans: remote-only file %q leaked into Push dialog file tree", remoteFile)
+			}
+		}
+		app.WaitFor("id:git-push.cancel >> text:取消", uiWait)
+		app.WaitFor("id:git-push.run >> text:推送", uiWait)
+		app.WaitUntil(uiWait, func() bool {
+			return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+		})
+
+		if app.Find("id:git-push.force").Props.Disabled {
+			t.Fatal("Force (with lease) should be enabled on non-protected remote branch")
+		}
+		cancelRect := app.Find("id:git-push.cancel").Bounds()
+		pushRect := app.Find("id:git-push.run").Bounds()
+		if !(cancelRect.Origin.X < pushRect.Origin.X) {
+			t.Fatalf("zh-Hans: expected 取消 (%v) to be strictly to the left of 推送 (%v)", cancelRect, pushRect)
+		}
+		assertHorizontalOrder(t, []string{"cancel", "push"}, []core.Bounds{cancelRect, pushRect})
+
+		app.Press("id:git-push.cancel")
+		app.WaitForGone(dlg, uiWait)
+	})
+}
+
+func TestGitPushSingleCommitMatchesReview(t *testing.T) {
+	const (
+		remoteTip = "1111111111111111111111111111111111111111"
+		otherTip  = "2222222222222222222222222222222222222222"
+		commitTip = "3333333333333333333333333333333333333333"
+	)
+	baseReview := workspace.GitPushReview{
+		Source:    workspace.GitRef{Tip: commitTip},
+		RemoteTip: remoteTip,
+		Commits: []workspace.GitCommit{
+			{Hash: commitTip, Parents: []string{remoteTip}},
+		},
+	}
+
+	if !gitPushSingleCommitMatchesReview(&baseReview, commitTip) {
+		t.Fatal("expected single non-merge commit with parent == RemoteTip to match net review diff")
+	}
+
+	mergeReview := baseReview
+	mergeReview.Commits = []workspace.GitCommit{
+		{Hash: commitTip, Parents: []string{remoteTip, otherTip}},
+	}
+	if gitPushSingleCommitMatchesReview(&mergeReview, commitTip) {
+		t.Fatal("merge commit must not reuse net review diff instead of --cc combined diff")
+	}
+
+	multiReview := baseReview
+	multiReview.Commits = []workspace.GitCommit{
+		{Hash: commitTip, Parents: []string{otherTip}},
+		{Hash: otherTip, Parents: []string{remoteTip}},
+	}
+	if gitPushSingleCommitMatchesReview(&multiReview, commitTip) {
+		t.Fatal("multi-commit review must not reuse net review diff for a single selected commit")
+	}
+
+	divergedReview := baseReview
+	divergedReview.Commits = []workspace.GitCommit{
+		{Hash: commitTip, Parents: []string{otherTip}},
+	}
+	if gitPushSingleCommitMatchesReview(&divergedReview, commitTip) {
+		t.Fatal("diverged commit whose parent differs from RemoteTip must not reuse net review diff")
+	}
+
+	newBranchReview := baseReview
+	newBranchReview.RemoteTip = ""
+	if gitPushSingleCommitMatchesReview(&newBranchReview, commitTip) {
+		t.Fatal("brand-new remote branch without RemoteTip must not assume single commit matches net review diff")
+	}
+
+	if gitPushSingleCommitMatchesReview(&baseReview, "") {
+		t.Fatal("empty selected commit hash must not match")
+	}
+	if gitPushSingleCommitMatchesReview(nil, commitTip) {
+		t.Fatal("nil review must not match")
 	}
 }

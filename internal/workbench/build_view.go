@@ -20,24 +20,27 @@ type goBuildResult struct {
 	messages  []workspace.GoBuildMessage
 	elapsed   time.Duration
 	cancelled bool
+	failed    bool
+}
+
+func buildMessageErrorCount(messages []workspace.GoBuildMessage) int {
+	total := 0
+	for _, msg := range messages {
+		if msg.IsError() {
+			total++
+		}
+	}
+	return total
 }
 
 func projectHasGoBuild(tree *projectTree) bool {
 	if tree == nil {
 		return false
 	}
-	if tab := tree.w.active.Get(); tab != nil && goFile(tab.path.Get()) {
+	if tab := tree.activeTab(); tab != nil && goFile(tab.path.Get()) {
 		return true
 	}
-	tree.revision.Get()
-	if directory := tree.dirs["."]; directory != nil {
-		for _, entry := range directory.Entries {
-			if entry.Name() == "go.mod" || entry.Name() == "go.work" {
-				return true
-			}
-		}
-	}
-	return false
+	return tree.hasGoModOrWork()
 }
 
 func (w *workbench) defaultProjectBuildAction(tree *projectTree) string {
@@ -174,7 +177,9 @@ func (w *workbench) buildResults(cx *core.Scope, tree *projectTree, session *goE
 				}
 				group := &root.Children[index]
 				group.Children = append(group.Children, item)
-				r.counts[group.ID]++
+				if message.IsError() {
+					r.counts[group.ID]++
+				}
 			}
 		}
 		r.items = []base.TreeItem{root}
@@ -264,23 +269,38 @@ func (w *workbench) buildResultRow(cx *core.Scope, session *goExecution, entry b
 			icon, detail = ui.Spinner{Size: 14, LabelFunc: tr.BuildInProgress}, tr.ExecutionRunning()
 		} else {
 			elapsed = formatBuildDuration(result.elapsed)
+			errors := buildMessageErrorCount(result.messages)
 			switch {
 			case result.cancelled:
 				icon, detail = icons.View(icons.Warning, 14, nil), tr.ExecutionStopped()
-			case len(result.messages) != 0:
-				detail = buildErrorCount(tr, len(result.messages))
+			case errors != 0:
+				detail = buildErrorCount(tr, errors)
+			case result.failed:
+				detail = tr.ExecutionFailed("")
 			default:
 				icon, detail = icons.View(icons.Success, 14, nil), tr.BuildFinished()
 			}
 		}
 	} else if entry.Folder {
 		icon = w.fileIconView(cx, "", func() string { return msg.Path }, 16, nil)
-		style = core.Style{TextDecoration: core.TextDecorationUnderline, TextDecorationStyle: core.DecorationWavy, TextDecorationColor: role(cx, "danger")()}
-		dir := filepath.Dir(msg.Path)
-		detail = buildErrorCount(tr, count)
-		if dir != "." {
-			detail = filepath.ToSlash(dir) + "  " + detail
+		style = core.Style{
+			TextDecoration:          core.TextDecorationUnderline,
+			TextDecorationStyle:     core.DecorationWavy,
+			TextDecorationColor:     role(cx, "danger")(),
+			TextDecorationThickness: core.Pt(diagnosticWavyThickness),
+			TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),
 		}
+		dir := filepath.Dir(msg.Path)
+		if count > 0 {
+			detail = buildErrorCount(tr, count)
+			if dir != "." {
+				detail = filepath.ToSlash(dir) + "  " + detail
+			}
+		} else if dir != "." {
+			detail = filepath.ToSlash(dir)
+		}
+	} else if !msg.IsError() {
+		icon = icons.View(icons.Warning, 14, nil)
 	}
 	id := ""
 	if entry.Depth == 0 {
@@ -321,38 +341,128 @@ func buildLocation(msg workspace.GoBuildMessage, withPath bool) string {
 }
 
 func (w *workbench) buildMessageView(cx *core.Scope, msg workspace.GoBuildMessage, open func()) core.Node {
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	return core.Scroll{TestID: "build.detail", Style: fill, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Edges{Top: 4, Left: 12, Right: 12}, AlignItems: core.AlignStart,
-			FontFamily: codeFont, FontSize: bodySize, LineHeight: 20}, Children: []core.Node{
-			core.Show{When: func() bool { return msg.Path != "" }, Then: func(cx *core.Scope) core.Node {
-				location := buildLocation(msg, true)
-				return base.Button{TestID: "build.source", Role: core.RoleLink, Label: location,
-					OnPress: func(core.PressEvent) { open() }, StyleFunc: ui.Colored(role(cx, "link")),
-					Children: []core.Node{core.Text{Content: location}}}
-			}},
-			core.Text{Content: msg.Text, Selectable: core.SelectableOn, StyleFunc: ui.Colored(role(cx, "danger"))},
-		}},
+		core.View{
+			Style:     core.Style{Padding: core.Edges{Top: 4, Left: 12, Right: 12}, AlignItems: core.AlignStart},
+			StyleFunc: func() core.Style { return font.Get().textStyle() },
+			Children: []core.Node{
+				core.Show{When: func() bool { return msg.Path != "" }, Then: func(cx *core.Scope) core.Node {
+					location := buildLocation(msg, true)
+					return base.Button{TestID: "build.source", Role: core.RoleLink, Label: location,
+						OnPress: func(core.PressEvent) { open() }, StyleFunc: ui.Colored(role(cx, "link")),
+						Children: []core.Node{core.Text{Content: location, StyleFunc: func() core.Style { return font.Get().textStyle() }}}}
+				}},
+				core.Text{Content: msg.Text, Selectable: core.SelectableOn, StyleFunc: func() core.Style {
+					style := font.Get().textStyle()
+					style.Color = role(cx, "danger")()
+					return style
+				}},
+			},
+		},
 	}}
 }
 
 func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node {
+	tr := locales.For(cx)
 	scroll := new(core.Ref)
+	hscroll := new(core.Ref)
+	viewportWidth := core.NewSignal(cx, core.Points(0))
+	var hOffset core.Points
+	var scrollOffset core.Points
+	draggingScroll := false
+	pendingDragEndFollow := false
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine {
 		return consoleOutputLines(session.output.Get())
 	}, nil)
+	contentWidth := core.NewMemo(cx, func() core.Points {
+		if session.softWrap.Get() {
+			return 0
+		}
+		return consoleMaxContentWidth(cx, lines.Get(), nil, tr, font.Get())
+	})
+	hasHorizontalOverflow := func() bool {
+		return !session.softWrap.Get() && contentWidth.Get() > viewportWidth.Get()+1
+	}
 	cx.Effect(func() {
 		session.output.Get()
-		cx.Post(func() { scroll.ScrollToEnd(false) })
+		session.softWrap.Get()
+		font.Get()
+		if session.follow.Get() && !draggingScroll {
+			cx.Post(func() {
+				if !draggingScroll && session.follow.GetUntracked() {
+					scroll.ScrollToEnd(false)
+				}
+			})
+		}
 	})
-	return core.List{
-		TestID:        "build-output",
+	var hadOverflow bool
+	cx.Effect(func() {
+		softWrap := session.softWrap.Get()
+		cw := contentWidth.Get()
+		vw := viewportWidth.Get()
+		empty := len(lines.Get()) == 0
+		maxX := max(core.Points(0), cw-vw)
+		switch {
+		case softWrap || empty || !hasHorizontalOverflow():
+			needReset := hOffset != 0 || hadOverflow || softWrap
+			hOffset = 0
+			if needReset {
+				cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+			}
+		case hOffset > maxX:
+			hOffset = maxX
+			target := maxX
+			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
+		}
+		hadOverflow = !softWrap && !empty && hasHorizontalOverflow()
+	})
+	list := core.List{
+		TestID:        "build-output.list",
 		Ref:           scroll,
-		Style:         fill,
-		EstimatedSize: 20,
+		HideIndicator: true,
+		Style:         core.Style{Height: core.Pct(100), MinWidth: core.Pct(100), FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			return consoleListLayoutStyle(viewportWidth, contentWidth, session.softWrap.Get)
+		},
+		EstimatedSize: font.GetUntracked().RowHeight,
 		Count:         func() int { return len(lines.Get()) },
 		Key:           func(index int) any { return index },
+		OnScrollDragStart: func(core.ScrollEvent) {
+			draggingScroll = true
+			pendingDragEndFollow = false
+			session.follow.Set(false)
+		},
+		OnScrollDragEnd: func(event core.ScrollEvent) {
+			draggingScroll = false
+			if event.Stale {
+				pendingDragEndFollow = true
+				return
+			}
+			pendingDragEndFollow = false
+			scrollOffset = event.Offset.Y
+			session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+		},
+		OnScroll: func(event core.ScrollEvent) {
+			if event.Stale || (scrollOffset == event.Offset.Y && !pendingDragEndFollow) {
+				return
+			}
+			scrollOffset = event.Offset.Y
+			if !draggingScroll {
+				pendingDragEndFollow = false
+				session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+			}
+		},
 		Row: func(rowScope *core.Scope, info core.ListRow) core.Node {
 			return core.Text{
+				TestIDFunc: func() string {
+					n := info.Index()
+					if n <= 0 {
+						return "build-output.text"
+					}
+					return "build-output.text." + strconv.Itoa(n)
+				},
 				Selectable: core.SelectableOn,
 				SpansFunc: func() []core.Span {
 					current := lines.Get()
@@ -362,9 +472,47 @@ func (w *workbench) buildConsole(cx *core.Scope, session *goExecution) core.Node
 					}
 					return w.consoleLineSpans(cx, current[idx], nil, -1, session.preferences.Get().LogColors, nil)
 				},
-				Style: core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: 20, WhiteSpace: core.WhiteSpaceNoWrap,
-					Padding: core.Edges{Left: 12, Right: 12}},
+				Style: core.Style{Padding: core.Edges{Left: 12, Right: 12}},
+				StyleFunc: func() core.Style {
+					f := font.Get()
+					style := f.textStyle()
+					style.MinHeight = core.Pt(f.RowHeight)
+					if session.softWrap.Get() {
+						style.WhiteSpace = core.WhiteSpaceNormal
+						style.Width = core.Pct(100)
+						return style
+					}
+					style.WhiteSpace = core.WhiteSpaceNoWrap
+					style.FlexShrink = core.NoShrink
+					return style
+				},
 			}
+		},
+	}
+	return core.View{
+		TestID:    "build-output",
+		Role:      core.RoleRegion,
+		LabelFunc: tr.BuildMenu,
+		Style:     fill,
+		Children: []core.Node{
+			core.Scroll{
+				TestID:     "build-output.hscroll",
+				Ref:        hscroll,
+				Horizontal: true,
+				Style:      fill,
+				OnLayout: func(bounds core.Bounds) {
+					if bounds.Size.Width != viewportWidth.GetUntracked() {
+						viewportWidth.Set(bounds.Size.Width)
+					}
+				},
+				OnScroll: func(event core.ScrollEvent) {
+					if !event.Stale {
+						hOffset = event.Offset.X
+					}
+				},
+				Children: []core.Node{list},
+			},
+			w.consoleVerticalScrollbar(cx, "build-output.vbar", scroll, hasHorizontalOverflow),
 		},
 	}
 }

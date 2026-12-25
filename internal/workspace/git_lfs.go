@@ -229,25 +229,3 @@ func (f *Folder) GitLFSLocks(ctx context.Context) ([]GitLFSLockInfo, error) {
 	}
 	return ParseGitLFSLocksJSON(out)
 }
-
-// GitLFSLock locks or unlocks a path via `git lfs lock` / `git lfs unlock`.
-func (f *Folder) GitLFSSetLock(ctx context.Context, path string, lock bool) error {
-	if err := f.RequireTrust(); err != nil {
-		return err
-	}
-	if _, err := DetectGitLFSExecutable(); err != nil {
-		return err
-	}
-	if !validSubmodulePath(strings.TrimSpace(path)) {
-		return fs.ErrInvalid
-	}
-	if err := f.checkGitRoot(ctx); err != nil {
-		return err
-	}
-	verb := "unlock"
-	if lock {
-		verb = "lock"
-	}
-	_, err := f.git(ctx, "", "lfs", verb, "--", filepath.ToSlash(strings.TrimSpace(path)))
-	return err
-}

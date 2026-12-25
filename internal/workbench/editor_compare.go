@@ -486,17 +486,31 @@ func (w *workbench) showEditorComparisonMenu(cx *core.Scope, tab *buffer, at cor
 		{Separator: true},
 	}
 	items = append(items, w.comparisonMenuItems(cx, tab.path.Get(), true)...)
+	if bpItems := w.breakpointContextMenuItems(cx, tab, tab.caret.Get().Line); len(bpItems) > 0 {
+		items = append(items,
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{
+				Label: tr.DebugBreakpointsMenu(),
+				Icon:  desktop.MenuIcon{SVG: icons.ViewBreakpoints.SVG(cx.Dark(), 14)},
+				Items: bpItems,
+			},
+		)
+	}
 	if pythonFile(tab.path.Get()) || editorLanguage(tab.fileType) == "python" {
 		items = append(items,
 			desktop.MenuItem{Separator: true},
 			w.menuAction(tr, pythonConsoleExecID),
 		)
 	}
-	if w.canAnnotateBuffer(tab) {
+	if tree := w.project.Get(); tree != nil && w.gitAnyRepositoryRequired(tr) == "" {
+		hasSelection := strings.TrimSpace(comparisonSelection(tab)) != ""
 		items = append(items,
 			desktop.MenuItem{Separator: true},
-			desktop.MenuItem{Label: tr.AnnotateWithGitBlame(), Checkable: true, Checked: tab.annotations.Get(),
-				OnSelect: func() { w.toggleGitAnnotations(tab) }},
+			desktop.MenuItem{
+				Label: tr.Git(),
+				Icon:  desktop.MenuIcon{SVG: icons.Branch.SVG(cx.Dark(), 14)},
+				Items: w.gitContextMenuItems(cx, tree, tab.path.Get(), true, hasSelection),
+			},
 		)
 	}
 	showPopupMenu(cx, items, at, tab.ref.Focus)

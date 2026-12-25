@@ -3,7 +3,6 @@ package workbench
 import (
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -98,86 +97,6 @@ func hashComments(language string) bool {
 		return true
 	}
 	return false
-}
-
-func hasUnclosedBracket(before string, close byte) bool {
-	open := byte(0)
-	switch close {
-	case ')':
-		open = '('
-	case ']':
-		open = '['
-	case '}':
-		open = '{'
-	case '>':
-		open = '<'
-	default:
-		return false
-	}
-	return strings.Count(before, string(open)) > strings.Count(before, string(close))
-}
-
-func smartGenericStart(language, before string) bool {
-	if before == "" || strings.HasSuffix(before, " ") || strings.HasSuffix(before, "\t") {
-		return false
-	}
-	token := before[strings.LastIndexFunc(before, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
-	})+1:]
-	if token == "" {
-		return false
-	}
-	first, _ := utf8.DecodeRuneInString(token)
-	switch language {
-	case "java", "kotlin", "csharp", "typescript", "typescriptreact", "rust", "swift", "dart", "scala":
-		return unicode.IsUpper(first)
-	case "cpp", "objective-cpp":
-		return unicode.IsUpper(first) || strings.Contains(before, "std::"+token) || token == "template"
-	}
-	return false
-}
-
-func smartSemicolonTarget(language, text string, at int) (int, bool) {
-	switch language {
-	case "java", "javascript", "javascriptreact", "typescript", "typescriptreact", "c", "cpp",
-		"csharp", "objective-c", "objective-cpp", "php", "rust", "dart":
-	default:
-		return 0, false
-	}
-	line, end := smartLine(text, at)
-	tail := strings.TrimSpace(text[at:end])
-	if !strings.HasSuffix(tail, ")") || strings.Trim(tail, ") \t") != "" {
-		return 0, false
-	}
-	code, literal := smartCodePrefix(language, text[line:at])
-	if literal != 0 {
-		return 0, false
-	}
-	depth := strings.Count(tail, ")")
-	for i := len(code) - 1; i >= 0; i-- {
-		if code[i] == ')' {
-			depth++
-		} else if code[i] == '(' {
-			depth--
-			if depth == 0 {
-				head := strings.TrimSpace(code[:i])
-				words := strings.FieldsFunc(head, func(r rune) bool { return !unicode.IsLetter(r) && r != '_' })
-				if len(words) == 0 {
-					return 0, false
-				}
-				switch words[0] {
-				case "for", "while", "if", "else", "switch", "catch", "try", "function", "func", "fn":
-					return 0, false
-				}
-				next := strings.TrimLeft(text[end:], " \t\r\n")
-				if next != "" && strings.ContainsRune(".?:+-*/%=&|,", rune(next[0])) {
-					return 0, false
-				}
-				return at + strings.LastIndexByte(text[at:end], ')') + 1, true
-			}
-		}
-	}
-	return 0, false
 }
 
 func linkedTagLanguage(language string) bool {

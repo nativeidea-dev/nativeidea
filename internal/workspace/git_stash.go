@@ -7,12 +7,27 @@ import (
 	"io/fs"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var ErrGitStashChanged = errors.New("the selected stash changed")
 
 type GitStash struct {
 	Name, Hash, Message string
+	Branch, Summary     string
+	Date                time.Time
+}
+
+func parseGitStashMessage(message string) (branch, summary string) {
+	raw := strings.TrimSpace(message)
+	for _, prefix := range []string{"WIP on ", "On "} {
+		if rest, ok := strings.CutPrefix(raw, prefix); ok {
+			if b, s, found := strings.Cut(rest, ":"); found {
+				return strings.TrimSpace(b), strings.TrimSpace(s)
+			}
+		}
+	}
+	return "", raw
 }
 
 type GitUnstashConflictError struct {
@@ -67,16 +82,77 @@ func (f *Folder) GitStashes(ctx context.Context) ([]GitStash, error) {
 	if err := f.checkGitRoot(ctx); err != nil {
 		return nil, err
 	}
-	data, err := f.git(ctx, "", "stash", "list", "-z", "--format=%H%x00%gs")
+	data, err := f.git(ctx, "", "stash", "list", "-z", "--format=%H%x00%at%x00%gs")
 	if err != nil {
 		return nil, err
 	}
 	fields := strings.Split(data, "\x00")
 	var stashes []GitStash
-	for i := 0; i+2 < len(fields); i += 2 {
-		stashes = append(stashes, GitStash{Name: "stash@{" + strconv.Itoa(len(stashes)) + "}", Hash: fields[i], Message: fields[i+1]})
+	for i := 0; i+3 < len(fields); i += 3 {
+		unix, _ := strconv.ParseInt(fields[i+1], 10, 64)
+		var date time.Time
+		if unix > 0 {
+			date = time.Unix(unix, 0).UTC()
+		}
+		branch, summary := parseGitStashMessage(fields[i+2])
+		stashes = append(stashes, GitStash{
+			Name:    "stash@{" + strconv.Itoa(len(stashes)) + "}",
+			Hash:    fields[i],
+			Message: fields[i+2],
+			Branch:  branch,
+			Summary: summary,
+			Date:    date,
+		})
 	}
 	return stashes, nil
+}
+
+func (f *Folder) GitStashFiles(ctx context.Context, stash GitStash) ([]GitChange, error) {
+	if !fullGitHash(stash.Hash) {
+		return nil, fs.ErrInvalid
+	}
+	ctx = f.GitOperationContext(ctx)
+	if err := f.checkGitRoot(ctx); err != nil {
+		return nil, err
+	}
+	parentsRaw, err := f.git(ctx, "", "show", "--no-patch", "--format=%P", stash.Hash, "--")
+	if err != nil {
+		return nil, err
+	}
+	parents := strings.Fields(parentsRaw)
+	if len(parents) < 2 || !fullGitHash(parents[0]) {
+		return nil, ErrGitStashChanged
+	}
+	trackedRaw, err := f.git(ctx, "", "diff-tree", "-r", "--name-status", "-z", "--find-renames", parents[0], stash.Hash, "--")
+	if err != nil {
+		return nil, err
+	}
+	changes := parseGitNameStatus(trackedRaw)
+	if len(parents) >= 3 && fullGitHash(parents[2]) {
+		untrackedRaw, err := f.git(ctx, "", "ls-tree", "-r", "--name-only", "-z", parents[2])
+		if err != nil {
+			return nil, err
+		}
+		for p := range strings.SplitSeq(untrackedRaw, "\x00") {
+			if p != "" {
+				changes = append(changes, GitChange{Path: p, Index: '?', Worktree: '?'})
+			}
+		}
+	}
+	return changes, nil
+}
+
+func (f *Folder) GitClearStashes(ctx context.Context) error {
+	f.project.saves.Lock()
+	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
+	if err := f.checkGitRoot(ctx); err != nil {
+		return err
+	}
+	_, err := f.git(ctx, "", "stash", "clear")
+	return err
 }
 
 func (f *Folder) GitStashDiff(ctx context.Context, stash GitStash) (string, error) {
@@ -92,6 +168,9 @@ func (f *Folder) GitStashDiff(ctx context.Context, stash GitStash) (string, erro
 func (f *Folder) GitPushStash(ctx context.Context, message string, keepIndex, includeUntracked bool) error {
 	f.project.saves.Lock()
 	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
 	if err := f.checkGitRoot(ctx); err != nil {
 		return err
 	}
@@ -112,6 +191,9 @@ func (f *Folder) GitPushStash(ctx context.Context, message string, keepIndex, in
 func (f *Folder) GitUseStash(ctx context.Context, selected GitStash, action GitStashAction, restoreIndex bool, branch string) error {
 	f.project.saves.Lock()
 	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
 	stashes, err := f.GitStashes(ctx)
 	if err != nil {
 		return err

@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -55,41 +57,50 @@ type gitActiveOperation struct {
 }
 
 type projectGit struct {
-	roots           *core.Signal[[]workspace.GitRoot]
-	head            *core.Signal[*workspace.GitHead]
-	conflicts       *core.Signal[gitOperationState]
-	unmerged        *core.Signal[[]workspace.GitConflictFile]
-	status          *core.Signal[*workspace.GitStatus]
-	nestedStatus    *core.Signal[*workspace.GitStatus]
-	started, busy   *core.Signal[bool]
-	activeOp        *core.Signal[*gitActiveOperation]
-	refresh         *core.Signal[uint64]
-	selected        *core.Signal[trackedGitSelection]
-	selectedRow     *core.Persisted[string]
-	selectedRows    *core.Persisted[[]string]
-	errorMessage    *core.Signal[string]
-	changelists     *core.Persisted[workspace.GitChangelists]
-	commitIncludes  *core.Signal[map[string]bool]
-	commitDrafts    *core.Persisted[map[string]string]
-	preparedMessage *core.Signal[string]
-	includeChanges  func() bool
-	useStagingArea  func() bool
-	commitFilter       *core.Persisted[string]
-	commitFeedback     *core.Signal[*gitCommitFeedback]
-	commitChecking     *core.Signal[bool]
-	commitAmend        *core.Signal[bool]
-	commitAmendBefore  string
-	commitAmendMessage string
-	commitAmendSeq     uint64
-	commitAuthor       *core.Signal[string]
-	commitAuthorDate   *core.Signal[string]
-	commitRunHooks     *core.Signal[bool]
-	commitHistory      *core.Persisted[[]string]
-	commitRecentLog    *core.Signal[[]workspace.GitCommit]
-	commitDiffPreview  *core.Persisted[bool]
-	commitSignOff      *core.Signal[gitPreference[bool]]
-	commitSignCommit   *core.Signal[gitPreference[bool]]
-	savingCommit       bool
+	roots                       *core.Signal[[]workspace.GitRoot]
+	remotes                     *core.Signal[[]workspace.GitRemote]
+	subRemotes                  *core.Signal[[]workspace.GitRemote]
+	remotesLoaded               *core.Signal[bool]
+	subRemotesLoaded            *core.Signal[bool]
+	head                        *core.Signal[*workspace.GitHead]
+	conflicts                   *core.Signal[gitOperationState]
+	unmerged                    *core.Signal[[]workspace.GitConflictFile]
+	status                      *core.Signal[*workspace.GitStatus]
+	nestedStatus                *core.Signal[*workspace.GitStatus]
+	started, busy               *core.Signal[bool]
+	activeOp                    *core.Signal[*gitActiveOperation]
+	refresh                     *core.Signal[uint64]
+	selected                    *core.Signal[trackedGitSelection]
+	selectedRow                 *core.Persisted[string]
+	selectedRows                *core.Persisted[[]string]
+	errorMessage                *core.Signal[string]
+	changelists                 *core.Persisted[workspace.GitChangelists]
+	commitIncludes              *core.Signal[map[string]bool]
+	commitDrafts                *core.Persisted[map[string]string]
+	preparedMessage             *core.Signal[string]
+	includeChanges              func() bool
+	useStagingArea              func() bool
+	commitFilter                *core.Persisted[string]
+	commitFeedback              *core.Signal[*gitCommitFeedback]
+	commitChecking              *core.Signal[bool]
+	commitAmend                 *core.Signal[bool]
+	commitAmendBefore           string
+	commitAmendMessage          string
+	commitAmendBeforeAuthor     string
+	commitAmendBeforeAuthorDate string
+	commitAmendAuthor           string
+	commitAmendSeq              uint64
+	commitAuthor                *core.Signal[string]
+	commitAuthorDate            *core.Signal[string]
+	commitRunHooks              *core.Signal[bool]
+	commitTestConfig            *core.Persisted[string]
+	commitHistory               *core.Persisted[[]string]
+	commitHistoryTick           *core.Signal[uint64]
+	commitRecentLog             *core.Signal[[]workspace.GitCommit]
+	commitDiffPreview           *core.Persisted[bool]
+	commitSignOff               *core.Signal[gitPreference[bool]]
+	commitSignCommit            *core.Signal[gitPreference[bool]]
+	savingCommit                bool
 
 	messageRef        core.Ref
 	dialogMessageRef  core.Ref
@@ -106,19 +117,23 @@ type projectGit struct {
 	logBranch         *core.Signal[gitLogBranch]
 	logSelectFirst    *core.Signal[bool]
 	logTargetCommit   *core.Signal[string]
+	logOptions        *core.Persisted[gitLogViewOptions]
+	logBookmarks      *core.Persisted[[]string]
+	activeLog         *gitLogHandle
 	consoleRef        core.Ref
 	console           *core.Signal[[]workspace.GitCommandResult]
 	localChanges      *core.Persisted[gitLocalChangesOptions]
-	worktreesRef    base.TreeRef
-	pullRequestsRef core.Ref
-	pullRequests    *gitPRSession
-	issuesRef       core.Ref
-	issues          *gitIssuesSession
-	actionsRef      core.Ref
-	actions         *gitActionsSession
-	actionsOpened   *core.Signal[bool]
-	shelfRef        base.TreeRef
+	worktreesRef      base.TreeRef
+	pullRequestsRef   core.Ref
+	pullRequests      *gitPRSession
+	issuesRef         core.Ref
+	issues            *gitIssuesSession
+	actionsRef        core.Ref
+	actions           *gitActionsSession
+	actionsOpened     *core.Signal[bool]
+	shelfRef          base.TreeRef
 	stashRef          base.TreeRef
+	stashes           *core.Signal[[]workspace.GitStash]
 	shelves           *core.Signal[[]workspace.GitShelf]
 	shelfKey          *core.Signal[string]
 	shelfSaving       bool
@@ -126,25 +141,29 @@ type projectGit struct {
 
 func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool) *projectGit {
 	return &projectGit{
-		roots: core.NewSignalFunc(cx, []workspace.GitRoot(nil), slices.Equal),
+		roots:            core.NewSignalFunc(cx, []workspace.GitRoot(nil), slices.Equal),
+		remotes:          core.NewSignalFunc(cx, []workspace.GitRemote(nil), slices.Equal),
+		subRemotes:       core.NewSignalFunc(cx, []workspace.GitRemote(nil), slices.Equal),
+		remotesLoaded:    core.NewSignal(cx, false),
+		subRemotesLoaded: core.NewSignal(cx, false),
 		head: core.NewSignalFunc(cx, (*workspace.GitHead)(nil), func(a, b *workspace.GitHead) bool {
 			return a == b || a != nil && b != nil && *a == *b
 		}),
-		status: core.NewSignalFunc(cx, (*workspace.GitStatus)(nil), gitStatusEqual),
+		status:       core.NewSignalFunc(cx, (*workspace.GitStatus)(nil), gitStatusEqual),
 		nestedStatus: core.NewSignalFunc(cx, (*workspace.GitStatus)(nil), gitStatusEqual),
-		conflicts: core.NewSignal(cx, gitOperationState{}),
-		unmerged:  core.NewSignalFunc(cx, []workspace.GitConflictFile(nil), slices.Equal),
-		started:   core.NewSignal(cx, false), busy: core.NewSignal(cx, false),
+		conflicts:    core.NewSignal(cx, gitOperationState{}),
+		unmerged:     core.NewSignalFunc(cx, []workspace.GitConflictFile(nil), slices.Equal),
+		started:      core.NewSignal(cx, false), busy: core.NewSignal(cx, false),
 		activeOp: core.NewSignal(cx, (*gitActiveOperation)(nil)),
 		refresh:  core.NewSignal(cx, uint64(0)), selected: core.NewSignal(cx, trackedGitSelection{}),
-		selectedRow:     core.NewPersisted(cx, "gitSelectedRow:"+canonical, "", core.PersistOptions{}),
-		selectedRows:    core.NewPersisted(cx, "gitSelectedRows:"+canonical, []string(nil), core.PersistOptions{}),
-		errorMessage:    core.NewSignal(cx, ""),
-		changelists:     core.NewPersisted(cx, "gitChangelists:"+canonical, workspace.NewGitChangelists(), core.PersistOptions{}),
-		commitIncludes:  core.NewSignalFunc(cx, map[string]bool(nil), maps.Equal),
-		commitDrafts:    core.NewPersisted(cx, "gitCommitDrafts:"+canonical, map[string]string{}, core.PersistOptions{}),
-		preparedMessage: core.NewSignal(cx, ""),
-		includeChanges:  includeChanges,
+		selectedRow:       core.NewPersisted(cx, "gitSelectedRow:"+canonical, "", core.PersistOptions{}),
+		selectedRows:      core.NewPersisted(cx, "gitSelectedRows:"+canonical, []string(nil), core.PersistOptions{}),
+		errorMessage:      core.NewSignal(cx, ""),
+		changelists:       core.NewPersisted(cx, "gitChangelists:"+canonical, workspace.NewGitChangelists(), core.PersistOptions{}),
+		commitIncludes:    core.NewSignalFunc(cx, map[string]bool(nil), maps.Equal),
+		commitDrafts:      core.NewPersisted(cx, "gitCommitDrafts:"+canonical, map[string]string{}, core.PersistOptions{}),
+		preparedMessage:   core.NewSignal(cx, ""),
+		includeChanges:    includeChanges,
 		commitFilter:      core.NewPersisted(cx, "commitTodoFilter:"+canonical, "", core.PersistOptions{}),
 		commitFeedback:    core.NewSignal(cx, (*gitCommitFeedback)(nil)),
 		commitChecking:    core.NewSignal(cx, false),
@@ -152,7 +171,9 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		commitAuthor:      core.NewSignal(cx, ""),
 		commitAuthorDate:  core.NewSignal(cx, ""),
 		commitRunHooks:    core.NewSignal(cx, true),
+		commitTestConfig:  core.NewPersisted(cx, "commitTestConfig:"+canonical, "", core.PersistOptions{}),
 		commitHistory:     core.NewPersisted(cx, "gitCommitHistory:"+canonical, []string(nil), core.PersistOptions{}),
+		commitHistoryTick: core.NewSignal(cx, uint64(0)),
 		commitRecentLog:   core.NewSignalFunc(cx, []workspace.GitCommit(nil), nil),
 		commitDiffPreview: core.NewPersisted(cx, "gitCommitDiffPreview:"+canonical, false, core.PersistOptions{}),
 		commitSignOff:     core.NewSignal(cx, gitPreference[bool]{}),
@@ -160,16 +181,47 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		comparison:        core.NewSignal(cx, (*workspace.GitComparison)(nil)),
 
 		tab: core.NewSignal(cx, gitTab{kind: gitLogTab}), logTabs: core.NewSignalFunc(cx, []gitTab(nil), slices.Equal),
-		commitTab:      core.NewSignal(cx, gitChangesTab),
-		logQueries:     make(map[gitTab]string),
+		commitTab:       core.NewSignal(cx, gitChangesTab),
+		logQueries:      make(map[gitTab]string),
 		logBranch:       core.NewSignal(cx, gitLogBranch{ref: "HEAD", label: "HEAD"}),
 		logSelectFirst:  core.NewSignal(cx, false),
 		logTargetCommit: core.NewSignal(cx, ""),
-		console:        core.NewSignalFunc(cx, []workspace.GitCommandResult(nil), slices.Equal),
-		localChanges:   core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
-		actionsOpened:  core.NewSignal(cx, false),
-		shelves:        core.NewSignalFunc(cx, []workspace.GitShelf(nil), nil), shelfKey: core.NewSignal(cx, ""),
+		logOptions:      persistedGitLogViewOptions(cx, canonical),
+		logBookmarks:    core.NewPersisted(cx, "gitLogBookmarks:"+canonical, []string(nil), core.PersistOptions{}),
+		console:         core.NewSignalFunc(cx, []workspace.GitCommandResult(nil), slices.Equal),
+		localChanges:    core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
+		actionsOpened:   core.NewSignal(cx, false),
+		stashes:         core.NewSignalFunc(cx, []workspace.GitStash(nil), slices.Equal),
+		shelves:         core.NewSignalFunc(cx, []workspace.GitShelf(nil), gitShelvesEqual), shelfKey: core.NewSignal(cx, ""),
 	}
+}
+
+func persistedGitLogViewOptions(cx *core.Scope, canonical string) *core.Persisted[gitLogViewOptions] {
+	defaults := defaultGitLogViewOptions()
+	return core.NewPersisted(cx, "gitLogViewOptions:"+canonical, defaults, core.PersistOptions{
+		Version: 1,
+		Migrate: func(from int, data json.RawMessage) (json.RawMessage, error) {
+			opts := defaults
+			if err := json.Unmarshal(data, &opts); err != nil {
+				return nil, err
+			}
+			if from < 1 {
+				opts.HideColumnHeaders = true
+				opts.HideHash = true
+				opts.HighlightMergeCommits = true
+			}
+			return json.Marshal(opts)
+		},
+	})
+}
+
+func gitShelvesEqual(a, b []workspace.GitShelf) bool {
+	return slices.EqualFunc(a, b, func(x, y workspace.GitShelf) bool {
+		return x.ID == y.ID && x.Name == y.Name && x.Head == y.Head && x.Created.Equal(y.Created) &&
+			slices.EqualFunc(x.Files, y.Files, func(fx, fy workspace.GitShelfFile) bool {
+				return fx.Path == fy.Path && fx.Original == fy.Original && bytes.Equal(fx.Patch, fy.Patch)
+			})
+	})
 }
 
 func (w *workbench) gitActions(projectRequired func(locales.Messages) string) actionCatalog {
@@ -190,7 +242,7 @@ func (w *workbench) gitActions(projectRequired func(locales.Messages) string) ac
 			return ""
 		}
 	}
-	return actionCatalog{
+	return append(actionCatalog{
 		{id: gitToolID, label: locales.Messages.Git, menu: locales.Messages.ViewMenu, shortcut: gitKey, keyWhen: core.KeyAlways,
 			reason: projectRequired, run: w.toggleGit},
 		{id: commitToolID, label: locales.Messages.Commit, menu: locales.Messages.ViewMenu, shortcut: commitKey, keyWhen: core.KeyAlways,
@@ -237,7 +289,7 @@ func (w *workbench) gitActions(projectRequired func(locales.Messages) string) ac
 			keywords: []string{"git", "blame", "annotate", "revision"},
 			reason:   w.gitAnnotateUnavailable,
 			run:      func() { w.openGitAnnotateRevisionDialog(w.active.Get()) }},
-	}
+	}, w.gitGutterActions()...)
 }
 
 func gitStatusEqual(a, b *workspace.GitStatus) bool {
@@ -325,7 +377,11 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 	cx.Effect(func() {
 		revision := g.refresh.Get()
 		if !w.gitIntegrationEnabled() {
-			g.roots.Set(nil)
+			cx.Batch(func() {
+				g.roots.Set(nil)
+				g.subRemotes.Set(nil)
+				g.subRemotesLoaded.Set(false)
+			})
 			return
 		}
 		if g.busy.Get() {
@@ -338,6 +394,7 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 			roots, _ := tree.root.GitRoots(ctx)
 			var subConflicts *workspace.GitConflicts
 			var subRepo *workspace.Folder
+			var subRemotes []workspace.GitRemote
 			for _, root := range roots {
 				if root.Relative == "." {
 					continue
@@ -346,19 +403,25 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				if err != nil {
 					continue
 				}
-				state, err := sub.GitConflicts(ctx)
-				if err == nil && (state.InProgress() || len(state.Files) > 0 || len(state.Resolved) > 0) {
-					subConflicts = &state
-					subRepo = sub
-					break
+				if rs, err := sub.GitRemotes(ctx); err == nil && len(rs) > 0 {
+					subRemotes = append(subRemotes, rs...)
+				}
+				if subConflicts == nil {
+					state, err := sub.GitConflicts(ctx)
+					if err == nil && (state.InProgress() || len(state.Files) > 0 || len(state.Resolved) > 0) {
+						subConflicts = &state
+						subRepo = sub
+					}
 				}
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || g.refresh.Get() != revision || g.busy.Get() {
+				if ctx.Err() != nil || g.refresh.Get() != revision || g.busy.Get() {
 					return
 				}
 				cx.Batch(func() {
 					g.roots.Set(roots)
+					g.subRemotes.Set(subRemotes)
+					g.subRemotesLoaded.Set(true)
 					current := g.conflicts.Get()
 					if subConflicts != nil && !current.context.InProgress() && current.unresolved == 0 && current.resolved == 0 {
 						g.conflicts.Set(gitOperationState{repo: subRepo, context: subConflicts.GitConflictContext, unresolved: len(subConflicts.Files), resolved: len(subConflicts.Resolved)})
@@ -377,6 +440,8 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 		if !w.gitIntegrationEnabled() {
 			cx.Batch(func() {
 				g.head.Set(nil)
+				g.remotes.Set(nil)
+				g.remotesLoaded.Set(false)
 				g.status.Set(nil)
 				g.nestedStatus.Set(nil)
 				g.errorMessage.Set("")
@@ -394,9 +459,11 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 		ctx = tree.root.GitOperationContext(ctx)
 		go func() {
 			head, headErr := tree.root.GitHead(ctx)
+			var remotes []workspace.GitRemote
 			var conflicts workspace.GitConflicts
 			var conflictsErr error
 			if headErr == nil {
+				remotes, _ = tree.root.GitRemotes(ctx)
 				conflicts, conflictsErr = tree.root.GitConflicts(ctx)
 			}
 			var status workspace.GitStatus
@@ -409,14 +476,21 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree || g.refresh.Get() != revision || g.busy.Get() {
+				if ctx.Err() != nil || g.refresh.Get() != revision || g.busy.Get() {
 					return
 				}
 				cx.Batch(func() {
 					if headErr != nil {
 						g.head.Set(nil)
+						g.remotes.Set(nil)
+						g.remotesLoaded.Set(true)
 					} else {
 						g.head.Set(&head)
+						g.remotes.Set(remotes)
+						g.remotesLoaded.Set(true)
+						if g.errorMessage.Get() == locales.For(cx).NoGitRepository() {
+							g.errorMessage.Set("")
+						}
 					}
 					if headErr == nil || g.conflicts.Get().repo == nil || g.conflicts.Get().repo == tree.root {
 						g.conflicts.Set(gitOperationState{repo: tree.root, context: conflicts.GitConflictContext, unresolved: len(conflicts.Files), resolved: len(conflicts.Resolved)})

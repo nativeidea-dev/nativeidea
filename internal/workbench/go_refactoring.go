@@ -129,6 +129,14 @@ func (w *workbench) showGoRename() {
 func (w *workbench) refactorSources() map[string]refactorSource {
 	open := make(map[string]refactorSource)
 	for _, b := range w.allTabs() {
+		if b.virtualDoc != nil && !b.isReadOnly() {
+			src := refactorSource{tab: b, version: b.version.Get(), disk: b.disk, text: b.text}
+			open[b.virtualDoc.documentID] = src
+			if p := strings.TrimSpace(b.path.Get()); p != "" {
+				open[p] = src
+			}
+			continue
+		}
 		if b.disk != nil && b.disk.Kind == workspace.TextFile && !b.disk.ReadOnly {
 			open[b.path.Get()] = refactorSource{tab: b, version: b.version.Get(), disk: b.disk, text: b.text}
 		}
@@ -210,10 +218,11 @@ func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
 		r.message.Set(locales.ProjectRestricted(w.cx))
 		return
 	}
-	path := r.source.path.Get()
+	path := bufferPluginPath(r.source)
 	lang := r.source.fileType
 	original := w.refactorSources()
 	providers := w.matchingPluginRenameProviders(lang)
+	virtualSnap := w.plugins.snapshotVirtualDocKeys(true)
 	req := pluginapi.RenameProviderRequest{
 		Path:       path,
 		LanguageID: lang,
@@ -231,7 +240,7 @@ func (w *workbench) previewPluginFallbackRename(r *renameGo, newName string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 15*time.Second)
 		defer cancel()
-		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackground(ctx, w.cx, false, stale, tree.root.Path, providers, req)
+		replaceEdits, augmentEdits, hasReplace, err := invokePluginRenameProvidersBackgroundWithVirtual(ctx, w.cx, false, stale, tree.root.Path, virtualSnap, providers, req)
 		var fileEdits []workspace.FileEdits
 		if err == nil {
 			if hasReplace {
@@ -322,7 +331,26 @@ func (w *workbench) applyRefactor(tree *projectTree, plan *refactorPlan, remembe
 	}
 	w.confirming = true
 	changes := make([]workspace.DocumentChange, 0, len(plan.files))
+	type virtualDiskSave struct {
+		path string
+		disk *workspace.Document
+		text string
+	}
+	var virtualSaves []virtualDiskSave
 	for _, item := range plan.files {
+		if item.before.tab != nil && item.before.tab.virtualDoc != nil {
+			if item.before.disk != nil {
+				virtualSaves = append(virtualSaves, virtualDiskSave{
+					path: item.file.Path,
+					disk: item.before.disk,
+					text: item.after,
+				})
+			}
+			continue
+		}
+		if item.before.disk == nil {
+			continue
+		}
 		change := workspace.DocumentChange{Before: item.before.disk}
 		if item.before.tab == nil {
 			text := item.after
@@ -331,7 +359,22 @@ func (w *workbench) applyRefactor(tree *projectTree, plan *refactorPlan, remembe
 		changes = append(changes, change)
 	}
 	go func() {
-		disks, err := tree.root.ChangeDocuments(tree.ctx, changes)
+		var disks map[string]*workspace.Document
+		var err error
+		if len(changes) > 0 {
+			disks, err = tree.root.ChangeDocuments(tree.ctx, changes)
+		}
+		savedVirtualDisks := make(map[string]*workspace.Document, len(virtualSaves))
+		if err == nil {
+			for _, vs := range virtualSaves {
+				nextDisk, saveErr := vs.disk.Save(vs.text)
+				if saveErr != nil {
+					err = saveErr
+					break
+				}
+				savedVirtualDisks[vs.path] = nextDisk
+			}
+		}
 		w.cx.Post(func() {
 			if w.project.Get() != tree {
 				w.confirming = false
@@ -365,12 +408,20 @@ func (w *workbench) applyRefactor(tree *projectTree, plan *refactorPlan, remembe
 				name := item.file.Path
 				inverse := refactorFile{file: workspace.FileEdits{Path: name}, after: item.before.text}
 				if state := open[name]; state.tab != nil {
+					var edits []editor.Edit
 					if len(item.file.Edits) == 0 {
-						state.tab.ref.Edit([]editor.Edit{editorReplacement(state.text, item.after)})
+						edits = []editor.Edit{editorReplacement(state.text, item.after)}
 					} else {
-						state.tab.ref.Edit(workbenchTextEdits(item.file.Edits))
+						edits = workbenchTextEdits(item.file.Edits)
 					}
-					inverse.before = refactorSource{tab: state.tab, version: state.tab.version.Get(), disk: state.disk, text: item.after}
+					_ = w.applyBufferEdits(state.tab, edits)
+					nextDisk := state.disk
+					if saved, ok := savedVirtualDisks[name]; ok && saved != nil {
+						state.tab.disk = saved
+						state.tab.dirty.Set(state.tab.text != saved.Text)
+						nextDisk = saved
+					}
+					inverse.before = refactorSource{tab: state.tab, version: state.tab.version.Get(), disk: nextDisk, text: item.after}
 				} else {
 					inverse.before = refactorSource{disk: disks[name], text: item.after}
 				}

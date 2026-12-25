@@ -34,7 +34,7 @@ func (w *workbench) showGitSyncCommits(direction string) {
 	if tree == nil || tree.git.head.Get() == nil {
 		return
 	}
-	invoker, anchor := core.FocusedRef(w.cx), w.branchWidgetAnchor
+	invoker, anchor := core.FocusedRef(w.cx), tree.branchWidgetAnchor
 	if anchor != nil {
 		invoker = anchor
 	}
@@ -349,13 +349,13 @@ func (w *workbench) gitSyncCommitsView(cx *core.Scope) core.Node {
 											OnPress:      func(core.PressEvent) { openCommitInLog(commit) },
 											Children: []core.Node{
 												core.Text{Content: commit.Short, MaxLines: 1,
-													Style: core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
+													Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
 													StyleFunc: ui.Colored(role(cx, "subtle"))},
 												core.Text{Content: commit.Subject, MaxLines: 1,
-													Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
+													Style:     fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
 													StyleFunc: ui.Colored(role(cx, "strong"))},
 												core.Text{Content: commit.Author, MaxLines: 1,
-													Style: core.Style{MaxWidth: core.Pt(110), FlexShrink: core.NoShrink, FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+													Style:     core.Style{MaxWidth: core.Pt(110), FlexShrink: core.NoShrink, FontSize: labelSize, TextOverflow: core.EllipsizeTail},
 													StyleFunc: ui.Colored(role(cx, "textMuted"))},
 												core.Text{ContentFunc: func() string {
 													return w.datePreferences.Get().format(cx, commit.Date, cx.WallTime().Local())

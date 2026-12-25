@@ -62,17 +62,6 @@ func normalizeUpdatePreferences(p updatePreferences) updatePreferences {
 	return p
 }
 
-func updateSourceLabel(tr locales.Messages, source updateSource) string {
-	switch source {
-	case updateSourceGitHub:
-		return tr.SettingsUpdatesGitHub()
-	case updateSourceCNB:
-		return tr.SettingsUpdatesCNB()
-	default:
-		return tr.SettingsUpdatesAutomatic()
-	}
-}
-
 func (s updateSource) toBackend() updates.Source {
 	switch s {
 	case updateSourceGitHub:
@@ -773,6 +762,7 @@ func (w *workbench) installStagedUpdate() {
 		activeMirror: cur.activeMirror,
 	})
 
+	w.flushAllMainWindowBounds()
 	go func() {
 		res, err := svc.Install(ctx, staged)
 		w.cx.Post(func() {
@@ -838,6 +828,7 @@ func (w *workbench) installNativeUpdate(cur updateState) {
 	if sess.nativeInstall != nil {
 		installFn = sess.nativeInstall
 	}
+	w.flushAllMainWindowBounds()
 	sess.restartingForUpdate = true
 	installFn(w.cx, func(err error) {
 		if w.cx.Disposed() || sess.opSeq != seq {

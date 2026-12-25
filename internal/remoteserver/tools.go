@@ -174,15 +174,6 @@ func (t *managedTool) write(data []byte, closeInput bool) error {
 	return nil
 }
 
-func (t *managedTool) processError() error {
-	select {
-	case <-t.done:
-		return t.exitErr
-	default:
-		return nil
-	}
-}
-
 func (r *toolRegistry) get(id string) (*managedTool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -108,7 +108,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	w.watchEditorFind(cx, b)
 	w.watchEditorOutline(cx, b)
 	w.watchSpelling(cx, b)
-	if w.project.Get() != nil {
+	if w.project.GetUntracked() != nil {
 		w.watchHTTPBlocks(cx, b)
 	}
 	readOnly := b.isReadOnly()
@@ -135,12 +135,13 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	})
 	methodSeparators := w.editorMethodSeparators(cx, b)
 	return core.View{Style: fill, Children: []core.Node{
-		core.Show{When: func() bool { return w.project.Get() != nil && isHTTPRequestFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
-			return w.httpToolbar(cx, w.project.Get(), b)
+		core.Show{When: func() bool { return isHTTPRequestFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
+			return w.httpToolbar(cx, w.bufferProjectTree(b), b)
 		}},
-		core.Show{When: func() bool { return w.project.Get() != nil && workspace.IsGraphQLFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
-			return w.graphqlEditorToolbar(cx, w.project.Get(), b)
+		core.Show{When: func() bool { return workspace.IsGraphQLFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
+			return w.graphqlEditorToolbar(cx, w.bufferProjectTree(b), b)
 		}},
+		w.pluginEditorToolbars(cx, b),
 		core.Show{When: func() bool { return isJavaClassFile(b.path.Get()) }, Then: func(cx *core.Scope) core.Node {
 			tr := locales.For(cx)
 			return core.View{
@@ -202,7 +203,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				}
 			},
 			Diagnostics: func() []baseeditor.Diagnostic {
-				return slices.Concat(w.editorProblems(b), w.pluginProblems(b.path.Get()), w.graphqlDiagnostics(b), w.spellingDiagnostics(b), w.filteredInspections("merge-conflict-markers", conflicts.Get()))
+				return slices.Concat(w.editorProblems(b), w.pluginProblemsForBuffer(b), w.graphqlDiagnostics(b), w.spellingDiagnostics(b), w.filteredInspectionsFor(w.bufferProjectTree(b), "merge-conflict-markers", conflicts.Get()))
 			},
 			OnChange: func(text string) {
 				before := b.text
@@ -215,16 +216,6 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				b.editorFrame = bounds
 				if bounds.Size.Width > 0 && bounds.Size.Height > 0 && bounds.Size != prevSize {
 					b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })
-				}
-				if state := b.initialView; state != nil && bounds.Size.Height > 0 && bounds.Size.Width > 0 {
-					b.initialView = nil
-					if len(state.Folds) != 0 {
-						b.ref.SetFolds(state.Folds)
-					}
-					if len(state.Selections) > 0 {
-						b.ref.SetSelections(state.Selections)
-					}
-					b.ref.SetScrollOffset(state.Scroll)
 				}
 			},
 			OnFoldChange: func([]baseeditor.FoldRange) {
@@ -314,6 +305,10 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				e.Completion = true
 				e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"."})
 				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.goCompletion(b, request) }
+			} else if w.hasPluginCompletionProviders(b.fileType) {
+				e.Completion = true
+				e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, nil)
+				e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.liveTemplateCompletion(b, request) }
 			}
 		} else if w.usesUnifiedLSP(w.project.Get(), b) {
 			e.Completion = true
@@ -335,6 +330,9 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			}
 		}
 		if isHTTPRequestFile(b.path.Get()) {
+			e.Completion = true
+			e.CompletionTriggerCharacters = w.mergedCompletionTriggerChars(b.fileType, []string{"/", " ", "}"})
+			e.OnCompletionRequest = func(request baseeditor.CompletionRequest) { w.httpCompletion(b, request) }
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.goEditorDeclaration(b, request) }
 			e.Highlighter = func(string) baseeditor.Highlighter { return httpHighlighter{} }
 		} else {
@@ -346,7 +344,11 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			e.OnDefinitionRequest = func(request baseeditor.DefinitionRequest) { w.goEditorDeclaration(b, request) }
 		}
 		focused := b.editorFocus
-		cx.Cleanup(func() { focused.Set(false) })
+		b.editorMounted = true
+		cx.Cleanup(func() {
+			b.editorMounted = false
+			focused.Set(false)
+		})
 		e.OnFocus = func() {
 			focused.Set(true)
 			if b.markdown != nil {
@@ -360,6 +362,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		e.OnBlur = func() { focused.Set(false) }
 		w.bindEditorAppearance(cx, b, (*baseeditor.Editor)(&e))
 		w.watchEditorBoldWeight(cx, b, (*baseeditor.Editor)(&e))
+		w.bindEditorGitGutter(cx, b, (*baseeditor.Editor)(&e))
 		annotations := w.bindEditorGitAnnotations(cx, b, (*baseeditor.Editor)(&e))
 		var sharedBlame func() []workspace.GitBlameLine
 		if annotations != nil {
@@ -380,8 +383,10 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		if e.NoFolding || e.NoLineNumbers {
 			e.GutterDecorationsWidth = gutterIconWidth
 		}
+		ownerTree := w.projectTreeForBuffer(b)
 		e.Decorations = func() []baseeditor.Decoration {
 			decorations := editorDecorations()
+			decorations = append(decorations, w.editorGitGutterOverviewDecorations(cx, b)...)
 			decorations = append(decorations, w.pluginEditorHighlights(cx, b)...)
 			decorations = append(decorations, w.inspectionTypoDecorations(cx, b)...)
 			decorations = append(decorations, w.definitionLinkDecorations(cx, b)...)
@@ -391,7 +396,11 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			} else {
 				prefs.Hidden = true
 			}
-			goMarks := e.Language == "go" && !e.ReadOnly && w.project.Get() != nil && w.project.Get().trusted.Get() &&
+			tree := ownerTree
+			if tree == nil {
+				tree = w.project.Get()
+			}
+			goMarks := e.Language == "go" && !e.ReadOnly && tree != nil && tree.trusted.Get() &&
 				(prefs.shows(gutterRun) || prefs.shows(gutterInheritors) || prefs.shows(gutterSupers))
 			if goMarks || len(marks()) != 0 {
 				decorations = append(decorations, baseeditor.Decoration{Gutter: &baseeditor.GutterMark{}})
@@ -411,6 +420,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			view.Children = append(view.Children, w.goParameterInfo(cx, b))
 		}
 		view.Children = append(view.Children, w.editorIntentionBulb(cx, b))
+		view.Children = append(view.Children, w.editorGitGutterPopup(cx, b))
 		view.Children = append(view.Children, w.editorBuildReloadBar(cx, b))
 		view.Children = append(view.Children, w.pluginEditorPrompt(cx, b))
 		w.foldNewDocument(cx, b)
@@ -452,7 +462,8 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 					gutter.OnContextMenu = func(event core.ContextMenuEvent) { w.gutterSettingsMenu(cx, b, event) }
 					gutter.Children = append([]core.Node{gutterCaretRow(cx, b, e.LineHeight)}, gutter.Children...)
 					gutter.Children = append(gutter.Children, w.editorLineNumbers(cx, b, (*baseeditor.Editor)(&e), appearance, numberEdge),
-						w.editorGutterIconLayer(cx, b, e.LineHeight, numberEdge, marks), w.debugBreakpointLayer(cx, b, (*baseeditor.Editor)(&e), numberEdge))
+						w.editorGutterIconLayer(cx, b, e.LineHeight, numberEdge, marks), w.debugBreakpointLayer(cx, b, (*baseeditor.Editor)(&e), numberEdge),
+						w.editorGitGutterLayer(cx, b, e.LineHeight, gutterWidth))
 					content.Children[0] = gutter
 				}
 				decorateText := func(node core.Node) core.Node {
@@ -562,6 +573,18 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			Then: func(cx *core.Scope) core.Node {
 				w.bindSmartEditorKeys(cx, b, (*baseeditor.Editor)(&e))
 				w.bindActionKeys(cx, w.actions.byID(duplicateLineActionID))
+				cx.Effect(func() {
+					w.keymap.Get()
+					shiftK := "ctrl+shift+k"
+					if cx.Env().OS() == core.OSMacOS {
+						shiftK = "mod+shift+k"
+					}
+					if !w.hasMultiStrokePrefix(shiftK) {
+						cx.OnKeyWith(shiftK, core.KeyOptions{When: core.KeyAlways}, func() {
+							w.runEditorMappedShortcut(shiftK)
+						})
+					}
+				})
 				cx.OnKeyWith("shift+tab", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() {
 					if !w.liveTemplateTab(b, true) {
 						b.ref.Run(baseeditor.Outdent)
@@ -594,7 +617,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 						cx.Effect(func() { w.bindActionKeys(cx, a) })
 					}
 				}
-				for _, id := range []string{navigateBackID, navigateForwardID, findInFileID, replaceInFileID, findNextID, findPreviousID, lastDockID} {
+				for _, id := range []string{navigateBackID, navigateForwardID, findInFileID, replaceInFileID, findNextID, findPreviousID, lastDockID, gitNextChangeID, gitPrevChangeID} {
 					a := w.actions.byID(id)
 					cx.Effect(func() { w.bindActionKeys(cx, a) })
 				}
@@ -629,7 +652,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				if ptr.OID == "" {
 					return nil
 				}
-				return w.gitLFSPointerBanner(cx, w.project.Get(), "editor.git-lfs-banner", b.path.Get(), ptr)
+				return w.gitLFSPointerBanner(cx, w.bufferProjectTree(b), "editor.git-lfs-banner", b.path.Get(), ptr)
 			}),
 			wrapped,
 		}}
@@ -812,6 +835,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 		if b.input != nil {
 			return b.input.title(locales.For(cx))
 		}
+		if b.virtualDoc != nil {
+			if title := strings.TrimSpace(b.virtualDoc.title.Get()); title != "" {
+				return title
+			}
+		}
 		path := b.path.Get()
 		title := filepath.Base(path)
 		prefs := w.editorTabPreferences.Get()
@@ -821,7 +849,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 		return title
 	}
 	directory := core.NewMemo(cx, func() string {
-		if b.input != nil || w.editorTabPreferences.Get().HideDirectory {
+		if b.input != nil || b.virtualDoc != nil || w.editorTabPreferences.Get().HideDirectory {
 			return ""
 		}
 		return tabDirectory(b.group.tabs.Get(), b, b.path.Get())
@@ -925,7 +953,11 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 				}
 			}
 			if b.input == nil {
-				color := w.fileColor(cx, w.project.Get(), absoluteDocumentPath(w.project.Get(), b.path.Get()), false, true)
+				tree := w.projectTreeForBuffer(b)
+				if tree == nil {
+					tree = w.project.Get()
+				}
+				color := w.fileColor(cx, tree, absoluteDocumentPath(tree, b.path.Get()), false, true)
 				if color != core.Transparent {
 					if selected() {
 						background = color.Faded(.09).Over(background)
@@ -995,13 +1027,30 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 					if !wasDown || e.Keyboard {
 						w.activateTab(b, true)
 					}
-				}, Tooltip: core.Show{When: func() bool { return b.input != nil || !w.editorTabPreferences.Get().HideFullPath },
+				}, Tooltip: core.Show{When: func() bool {
+					return b.input != nil || b.virtualDoc != nil || !w.editorTabPreferences.Get().HideFullPath
+				},
 					Then: func(*core.Scope) core.Node {
 						return core.Text{ContentFunc: func() string {
 							if b.input != nil {
+								if b.input.tooltip != nil {
+									if tip := b.input.tooltip(); tip != "" {
+										return tip
+									}
+								}
 								return name()
 							}
-							return absoluteDocumentPath(w.project.Get(), b.path.Get())
+							if b.virtualDoc != nil {
+								if p := strings.TrimSpace(b.virtualDoc.persistPath); p != "" {
+									return p
+								}
+								return name()
+							}
+							tree := w.projectTreeForBuffer(b)
+							if tree == nil {
+								tree = w.project.Get()
+							}
+							return absoluteDocumentPath(tree, b.path.Get())
 						}}
 					}},
 				Style: row.Merge(core.Style{Gap: 6, Height: core.Pct(100), FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}),
@@ -1019,9 +1068,22 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 				Children: []core.Node{
 					core.Show{When: func() bool { return !w.editorTabPreferences.Get().HideIcon }, Then: func(cx *core.Scope) core.Node {
 						if b.input != nil {
+							if b.input.iconView != nil {
+								return b.input.iconView(cx)
+							}
 							return icons.View(b.input.icon, 14, role(cx, "textMuted"))
 						}
-						return w.fileIconView(cx, "document-tab-icon", b.path.Get, 14, role(cx, "textMuted"))
+						return w.fileIconView(cx, "document-tab-icon", func() string {
+							if p := b.path.Get(); p != "" {
+								return p
+							}
+							if b.virtualDoc != nil {
+								if t := strings.TrimSpace(b.virtualDoc.title.Get()); t != "" {
+									return t
+								}
+							}
+							return ""
+						}, 14, role(cx, "textMuted"))
 					}},
 					core.Show{When: func() bool { return directory.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 						return core.Text{TestID: "document-directory", ContentFunc: directory.Get, MaxLines: 1,
@@ -1030,7 +1092,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 							}}
 					}},
 					core.Text{TestID: "document-name", ContentFunc: func() string {
-						if b.dirty.Get() && w.editorTabPreferences.Get().MarkModified {
+						if b.isDirtyTab() && w.editorTabPreferences.Get().MarkModified {
 							return "*" + fileName()
 						}
 						return fileName()
@@ -1040,18 +1102,22 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 							s.FontStyle = core.FontStyleItalic
 						}
 						if b.input == nil {
-							if tree := w.project.Get(); tree != nil {
+							tree := w.projectTreeForBuffer(b)
+							if tree == nil {
+								tree = w.project.Get()
+							}
+							if tree != nil {
 								if tree.isFileDeprecated(b.path.Get()) {
 									s.TextDecoration = core.TextDecorationLineThrough
 								}
-								if color := gitStatusFileColor(tree.git.status.Get(), tree.root.Path, b.path.Get()); color != "" {
+								if color := gitStatusFileColor(tree.git.projectTreeStatus(), tree.root.Path, b.path.Get()); color != "" {
 									s.Color = role(cx, color)()
 								}
 							}
 						}
 						return s
 					}},
-					core.Show{When: b.dirty.Get, Then: func(cx *core.Scope) core.Node {
+					core.Show{When: b.isDirtyTab, Then: func(cx *core.Scope) core.Node {
 						return core.View{TestID: "document-dirty", LabelFunc: func() string { return locales.Unsaved(cx) }, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3}, StyleFunc: ui.Filled(role(cx, "textMuted"))}
 					}},
 				}},
@@ -1087,9 +1153,10 @@ func (w *workbench) conflictBanner(cx *core.Scope, tab *buffer) core.Node {
 }
 
 func (w *workbench) projectBreadcrumbs(cx *core.Scope, t *projectTree) core.Node {
+	activeBuf := w.activeBufferFor(cx, t)
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		parts := []string{filepath.Base(t.root.Path)}
-		b := w.active.Get()
+		b := activeBuf.Get()
 		if b != nil && b.disk != nil {
 			if p := b.path.Get(); filepath.IsAbs(p) {
 				if scratchFilePath(t.scratchDir, p) {
@@ -1174,6 +1241,10 @@ func statusBarButtonStyle(cx *core.Scope, barHeight core.Points) core.Style {
 }
 
 func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
+	var activeBuf *core.Memo[*buffer]
+	if t != nil {
+		activeBuf = w.activeBufferFor(cx, t)
+	}
 	return core.View{TestID: "status-bar", Style: row.Merge(core.Style{Gap: 10, Padding: core.Edges{Left: 12, Right: 10}, Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			s := w.textStyle(labelSize)
@@ -1189,9 +1260,15 @@ func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
 			core.Show{When: func() bool { return t != nil && w.chromePreferences.Get().Navigation == navigationInStatusBar },
 				Then: func(cx *core.Scope) core.Node { return w.projectBreadcrumbs(cx, t) },
 				Else: func(*core.Scope) core.Node { return core.View{Style: fill} }},
+			w.pluginInstallStatusBar(cx),
 			w.pluginStatusBarItems(cx),
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				b := w.active.Get()
+				var b *buffer
+				if activeBuf != nil {
+					b = activeBuf.Get()
+				} else {
+					b = w.active.Get()
+				}
 				if b == nil || (b.disk == nil && b.input != nil) {
 					if t == nil {
 						return nil

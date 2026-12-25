@@ -253,8 +253,10 @@ func (w *workbench) debugValueTree(cx *core.Scope, tree *projectTree, session *g
 	var treeRef base.TreeRef
 	children := core.NewSignalFunc(cx, map[string][]dap.Variable{}, nil)
 	type valueRow struct {
-		value dap.Variable
-		watch bool
+		value              dap.Variable
+		watch              bool
+		parentVariablesRef int
+		exprPath           string
 	}
 	type results struct {
 		items []base.TreeItem
@@ -264,14 +266,26 @@ func (w *workbench) debugValueTree(cx *core.Scope, tree *projectTree, session *g
 		loaded := children.Get()
 		sortValues := w.effectiveDebuggerDataViewPreferences(tree.root.Path).SortValues
 		r := &results{rows: make(map[string]valueRow)}
-		var node func(id string, value dap.Variable, watch bool) base.TreeItem
-		node = func(id string, value dap.Variable, watch bool) base.TreeItem {
-			r.rows[id] = valueRow{value: value, watch: watch}
+		var node func(id string, value dap.Variable, watch bool, parentRef int, parentExpr string) base.TreeItem
+		node = func(id string, value dap.Variable, watch bool, parentRef int, parentExpr string) base.TreeItem {
+			exprPath := strings.TrimSpace(value.EvaluateName)
+			if exprPath == "" {
+				if parentExpr != "" && value.Name != "" {
+					if strings.HasPrefix(value.Name, "[") {
+						exprPath = parentExpr + value.Name
+					} else {
+						exprPath = parentExpr + "." + value.Name
+					}
+				} else {
+					exprPath = value.Name
+				}
+			}
+			r.rows[id] = valueRow{value: value, watch: watch, parentVariablesRef: parentRef, exprPath: exprPath}
 			item := base.TreeItem{ID: id, Label: value.Name + " = " + value.Value}
 			if value.VariablesReference > 0 {
 				if values, ok := loaded[id]; ok {
 					for _, i := range debugVariableOrder(values, sortValues) {
-						item.Children = append(item.Children, node(id+"/"+strconv.Itoa(i), values[i], false))
+						item.Children = append(item.Children, node(id+"/"+strconv.Itoa(i), values[i], false, value.VariablesReference, exprPath))
 					}
 				} else {
 					item.Children = []base.TreeItem{{ID: id + "/loading", Label: tr.Loading(), Disabled: true}}
@@ -280,17 +294,17 @@ func (w *workbench) debugValueTree(cx *core.Scope, tree *projectTree, session *g
 			return item
 		}
 		if value := evaluation(); value != nil {
-			r.items = append(r.items, node("eval:"+value.Name, *value, false))
+			r.items = append(r.items, node("eval:"+value.Name, *value, false, 0, ""))
 		}
 		if watches != nil {
 			for _, value := range watches() {
-				r.items = append(r.items, node("watch:"+value.Name, value, true))
+				r.items = append(r.items, node("watch:"+value.Name, value, true, 0, ""))
 			}
 		}
 		if locals != nil {
 			values := locals()
 			for _, i := range debugVariableOrder(values, sortValues) {
-				r.items = append(r.items, node("value:"+strconv.Itoa(i), values[i], false))
+				r.items = append(r.items, node("value:"+strconv.Itoa(i), values[i], false, 0, ""))
 			}
 		}
 		return r
@@ -368,9 +382,30 @@ func (w *workbench) debugValueTree(cx *core.Scope, tree *projectTree, session *g
 					}
 					text = append(text, span)
 				}
-				return core.View{Style: row.Merge(core.Style{Height: core.Pct(100), Padding: core.Edges{Left: 6 + core.Points(entry.Depth)*14}, Gap: 4}),
+				return core.View{TestID: "debug.variable.row", Style: row.Merge(core.Style{Height: core.Pct(100), Padding: core.Edges{Left: 6 + core.Points(entry.Depth)*14}, Gap: 4}),
 					OnContextMenu: func(e core.ContextMenuEvent) {
 						items := []desktop.MenuItem{{Label: tr.EditorCopy(), Shortcut: "mod+c", OnSelect: func() { cx.SetClipboard(value.Value) }}}
+						watchExpr := strings.TrimSpace(rowValue.exprPath)
+						if watchExpr != "" {
+							items = append(items, desktop.MenuItem{Separator: true})
+							if existing, ok := w.fieldWatchpointByName(tree, watchExpr); ok && existing.Enabled {
+								items = append(items, desktop.MenuItem{
+									Label: tr.DebugRemoveFieldWatchpoint(),
+									Icon:  desktop.MenuIcon{SVG: icons.BreakpointField.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.removeFieldWatchpoint(tree, existing.ID)
+									},
+								})
+							} else {
+								items = append(items, desktop.MenuItem{
+									Label: tr.DebugWatchField(),
+									Icon:  desktop.MenuIcon{SVG: icons.BreakpointField.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.watchDebugVariableField(tree, session, watchExpr, value.Name, rowValue.parentVariablesRef)
+									},
+								})
+							}
+						}
 						if rowValue.watch {
 							items = append(items, desktop.MenuItem{Label: tr.DebugRemoveWatch(), OnSelect: func() {
 								all := slices.DeleteFunc(slices.Clone(w.debugWatches.Get()), func(name string) bool { return name == value.Name })
@@ -425,11 +460,21 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 		}
 		return tr.DebugEvalConsole()
 	}
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	input := core.Input{TestID: "debug.console.input", LabelFunc: tr.DebugConsoleInput, PlaceholderFunc: placeholder,
 		Value: command.Get, OnChange: command.Set, MaxLength: 4096, NoAutoCorrect: true,
 		Disabled: func() bool { return s.stopped.Get() == nil || s.frame.Get() == 0 },
-		Style:    fill.Merge(core.Style{Height: core.Pt(26), FontSize: bodySize}), StyleFunc: func() core.Style {
-			return core.Style{Color: role(cx, "text")(), PlaceholderColor: role(cx, "textMuted")()}
+		Style:    fill, StyleFunc: func() core.Style {
+			f := font.Get()
+			return core.Style{
+				Height:           core.Pt(max(core.Points(26), f.RowHeight+6)),
+				FontFamily:       f.Family,
+				FontSize:         f.Size,
+				FontWeight:       f.Weight,
+				FontFeatures:     f.Features,
+				Color:            role(cx, "text")(),
+				PlaceholderColor: role(cx, "textMuted")(),
+			}
 		}}
 	submit := func() {
 		text := strings.TrimSpace(command.Get())
@@ -446,9 +491,19 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 			s.appendOutput([]runOutput{chunk})
 		})
 	}
-	evaluate := core.View{Style: row.Merge(core.Style{Height: core.Pt(29), Gap: 6, Borders: core.Edges{Top: 1}}),
-		StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }, Children: []core.Node{
-			core.Text{Content: "›", StyleFunc: ui.Colored(role(cx, "textMuted"))},
+	evaluate := core.View{TestID: "debug.console.evaluate", Style: row.Merge(core.Style{Gap: 6, Borders: core.Edges{Top: 1}, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			f := font.Get()
+			return core.Style{
+				Height:      core.Pt(max(core.Points(29), f.RowHeight+9)),
+				BorderColor: role(cx, "line")(),
+			}
+		}, Children: []core.Node{
+			core.Text{TestID: "debug.console.prompt", Content: "›", StyleFunc: func() core.Style {
+				style := font.Get().textStyle()
+				style.Color = role(cx, "textMuted")()
+				return style
+			}},
 			debugExpressionField(cx, input, submit),
 		}}
 	s.onSourceLink = func(link workspace.PythonSourceLink) {
@@ -458,69 +513,7 @@ func (w *workbench) debugConsoleView(cx *core.Scope, tree *projectTree, s *goDeb
 		tools,
 		core.View{Style: fill, Children: []core.Node{
 			w.executionConsole(cx, debugPaneID, "debug-console", tr.DebugConsole, &s.executionConsole, findRef),
-			core.View{Style: core.Style{Padding: core.Symmetric(0, 12)}, Children: []core.Node{evaluate}},
+			core.View{Style: core.Style{Padding: core.Symmetric(0, 12), FlexShrink: core.NoShrink}, Children: []core.Node{evaluate}},
 		}},
 	}}
-}
-
-func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, close func()) core.Node {
-	tr := locales.For(cx)
-	dialog := centeredDialog(cx, 500)
-	dialog.TestID, dialog.LabelFunc, dialog.DefaultOpen = "debug.breakpoints-dialog", tr.DebugBreakpoints, true
-	dialog.Animation = core.ModalNone
-	dialog.OnCancel = close
-	items := func() []workspace.SourceLocation {
-		var all []workspace.SourceLocation
-		for path, lines := range w.breakpoints.Get()[tree.root.Path] {
-			for _, line := range lines {
-				all = append(all, workspace.SourceLocation{Path: path, Start: workspace.Position{Line: line}})
-			}
-		}
-		slices.SortFunc(all, func(a, b workspace.SourceLocation) int {
-			if byFile := strings.Compare(a.Path, b.Path); byFile != 0 {
-				return byFile
-			}
-			return a.Start.Line - b.Start.Line
-		})
-		return all
-	}
-	dialog.Children = []core.Node{
-		core.View{Style: core.Style{Gap: 10, Padding: core.All(12)}, Children: []core.Node{
-			centeredDialogTitle(cx, tr.DebugBreakpoints, close, nil),
-			core.Scroll{Style: core.Style{MaxHeight: core.Pt(320)}, Children: []core.Node{
-				core.Each(items, func(at workspace.SourceLocation) workspace.SourceLocation { return at },
-					func(cx *core.Scope, selected func() workspace.SourceLocation, _ func() int) core.Node {
-						at := selected()
-						label := at.Path + ":" + strconv.Itoa(at.Start.Line+1)
-						condInput := core.Input{
-							TestID:          "debug.breakpoint.condition",
-							LabelFunc:       tr.DebugBreakpointCondition,
-							PlaceholderFunc: tr.DebugBreakpointConditionPlaceholder,
-							NoAutoCorrect:   true,
-							Value:           func() string { return w.breakpointCondition(tree, at.Path, at.Start.Line) },
-							OnChange:        func(v string) { w.setBreakpointCondition(tree, at.Path, at.Start.Line, v) },
-							Style: core.Style{
-								Width: core.Pt(165), Height: core.Pt(24), Padding: core.Symmetric(0, 6),
-								CornerRadius: 4, BorderWidth: 1, FontFamily: codeFont, FontSize: labelSize,
-							},
-							StyleFunc: func() core.Style { return settingsFieldStyle(cx) },
-						}
-						return core.View{Style: row.Merge(core.Style{Gap: 5, Padding: core.Symmetric(2, 5)}), Children: []core.Node{
-							icons.View(icons.Breakpoint, 16, nil),
-							base.Button{Label: label, Style: row.Merge(fill), OnPress: func(core.PressEvent) { close(); w.openSourceLocation(tree, at) },
-								StyleFunc: func() core.Style { return hoverStyle(cx) }, Children: []core.Node{core.Text{Content: label, MaxLines: 1}}},
-							condInput,
-							iconButton(cx, "debug.breakpoint.remove", tr.DebugRemoveBreakpoint, icons.Minus, 24,
-								func() { w.toggleGoBreakpointAt(tree, at.Path, at.Start.Line) }),
-						}}
-					}),
-				core.Show{When: func() bool { return len(items()) == 0 }, Then: func(*core.Scope) core.Node {
-					return core.Text{ContentFunc: tr.DebugNoBreakpoints, StyleFunc: ui.Colored(role(cx, "textMuted"))}
-				}},
-			}},
-			core.View{Style: row.Merge(core.Style{JustifyContent: core.JustifyEnd}),
-				Children: []core.Node{recentRemovalButton(cx, "debug.breakpoints.close", tr.Close, close, true)}},
-		}},
-	}
-	return dialog
 }

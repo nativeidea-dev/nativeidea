@@ -89,7 +89,7 @@ func (w *workbench) watchEditorBlame(cx *core.Scope, tab *buffer) func() []works
 			lines.Set(nil)
 			return
 		}
-		tree, path, version := w.project.Get(), tab.path.Get(), tab.version.Get()
+		tree, path, version := w.bufferProjectTree(tab), tab.path.Get(), tab.version.Get()
 		if tree == nil || tab.disk == nil || tab.disk.Folder().Path != tree.root.Path {
 			cachedValid = false
 			lines.Set(nil)
@@ -113,7 +113,7 @@ func (w *workbench) watchEditorBlame(cx *core.Scope, tab *buffer) func() []works
 				defer cancel()
 				blame, err := tree.root.GitBlame(request, path)
 				cx.Post(func() {
-					if err == nil && ctx.Err() == nil && w.project.Get() == tree && tab.path.Get() == path && tab.version.Get() == version {
+					if err == nil && ctx.Err() == nil && tab.path.Get() == path && tab.version.Get() == version {
 						cachedKey = key
 						cachedValid = true
 						lines.Set(blame)

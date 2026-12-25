@@ -15,7 +15,7 @@ import (
 // tab closes. The other views send their edits to that same history.
 func (w *workbench) editorChanged(source *buffer, text string) {
 	doc := source.document
-	if doc.syncing || doc.text == text || doc.disk != nil && doc.disk.ReadOnly {
+	if doc.syncing || doc.text == text || source.isReadOnly() {
 		return
 	}
 	before := doc.text

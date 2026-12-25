@@ -26,6 +26,10 @@ const (
 	PluginManifestFileName    = "nativeidea-plugin.yaml"
 	NativeExtManifestFileName = "nativeext.yaml"
 	PluginManifestSchema      = 1
+
+	// Well-known runtime permission identifiers declared in nativeidea-plugin.yaml.
+	PermissionSecrets   = "secrets"
+	PermissionSSHTunnel = "ssh_tunnel"
 )
 
 var (
@@ -96,6 +100,7 @@ type ToolWindowContribution struct {
 	Title string `yaml:"title" json:"title"`
 	Slot  string `yaml:"slot,omitempty" json:"slot,omitempty"`
 	Icon  string `yaml:"icon,omitempty" json:"icon,omitempty"`
+	OnUse *bool  `yaml:"on_use,omitempty" json:"on_use,omitempty"`
 }
 
 type UIThemeContribution struct {
@@ -183,6 +188,16 @@ func (m *PluginManifest) Validate() error {
 	m.Icon = strings.TrimSpace(m.Icon)
 	if m.Icon != "" && !isSafeRelPath(m.Icon) {
 		return fmt.Errorf("%w: invalid icon path %q", ErrInvalidPluginManifest, m.Icon)
+	}
+	for i, perm := range m.Permissions {
+		if containsControlChar(perm) {
+			return fmt.Errorf("%w: invalid permission %q", ErrInvalidPluginManifest, perm)
+		}
+		trimmed := strings.TrimSpace(perm)
+		if trimmed == "" {
+			return fmt.Errorf("%w: invalid permission %q", ErrInvalidPluginManifest, perm)
+		}
+		m.Permissions[i] = trimmed
 	}
 	for _, ev := range m.ActivationEvents {
 		if !validActivationEvent(ev) {
@@ -302,6 +317,84 @@ func pathStrictlyWithinDir(baseDir, candidate string) bool {
 		return false
 	}
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// HasPermission reports whether m declares permission (trimmed, case-insensitive).
+func (m *PluginManifest) HasPermission(permission string) bool {
+	if m == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(permission))
+	if want == "" {
+		return false
+	}
+	for _, perm := range m.Permissions {
+		if strings.ToLower(strings.TrimSpace(perm)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizePluginDirID strictly validates pluginID for use as a single
+// host-provisioned directory segment under plugin-data/ and plugin-cache/.
+// It rejects empty IDs, whitespace, path separators, drive/colon characters,
+// parent-directory traversal (".."), leading/trailing dots or dashes, Windows
+// reserved device names (including dotted forms like "con.demo"), and control chars.
+func SanitizePluginDirID(pluginID string) (string, error) {
+	if pluginID == "" || strings.TrimSpace(pluginID) != pluginID {
+		return "", fmt.Errorf("%w: empty or whitespace-padded plugin id %q", ErrInvalidPluginManifest, pluginID)
+	}
+	if len(pluginID) > 128 {
+		return "", fmt.Errorf("%w: plugin id %q exceeds maximum length", ErrInvalidPluginManifest, pluginID)
+	}
+	if pluginID == "." || pluginID == ".." || strings.Contains(pluginID, "..") {
+		return "", fmt.Errorf("%w: unsafe plugin id %q", ErrInvalidPluginManifest, pluginID)
+	}
+	if strings.ContainsAny(pluginID, `/\:`+"\x00") {
+		return "", fmt.Errorf("%w: unsafe path characters in plugin id %q", ErrInvalidPluginManifest, pluginID)
+	}
+	first, last := pluginID[0], pluginID[len(pluginID)-1]
+	if first == '.' || first == '-' || last == '.' || last == '-' {
+		return "", fmt.Errorf("%w: invalid plugin id boundary characters in %q", ErrInvalidPluginManifest, pluginID)
+	}
+	for i := 0; i < len(pluginID); i++ {
+		c := pluginID[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '.' && c != '_' && c != '-' {
+			return "", fmt.Errorf("%w: invalid character in plugin id %q", ErrInvalidPluginManifest, pluginID)
+		}
+	}
+	seg := strings.ToLower(pluginID)
+	if isWindowsReservedDeviceName(seg) {
+		return "", fmt.Errorf("%w: reserved device name in plugin id %q", ErrInvalidPluginManifest, pluginID)
+	}
+	if filepath.Base(seg) != seg || seg == "." || seg == ".." {
+		return "", fmt.Errorf("%w: unsafe plugin id %q", ErrInvalidPluginManifest, pluginID)
+	}
+	return seg, nil
+}
+
+func isWindowsReservedDeviceName(lowerName string) bool {
+	stem, _, _ := strings.Cut(lowerName, ".")
+	switch stem {
+	case "con", "prn", "aux", "nul",
+		"com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+		"lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9":
+		return true
+	default:
+		return false
+	}
+}
+
+func containsControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // HasStartupActivation reports whether m explicitly declares onStartup.

@@ -961,3 +961,94 @@ func TestLanguageServerIconCoversCatalog(t *testing.T) {
 		t.Errorf("custom fallback icon = %q, want %q", got, icons.FileCode)
 	}
 }
+
+func TestLSPStatusChipUsesClassicJavaIconWithStatusDot(t *testing.T) {
+	// 1. Verify lspStatusChipIcon maps Java files, Java language IDs, and other-file Java LSPs
+	//    to the full-color classic Java icon (JavaBrand, mono=false), without altering other languages.
+	for _, tc := range []struct {
+		name     string
+		snap     lspStatusSnapshot
+		wantIcon icons.Name
+		wantMono bool
+	}{
+		{
+			name:     "java file path",
+			snap:     lspStatusSnapshot{filePath: "/workspace/src/Main.java", languageID: "java"},
+			wantIcon: icons.JavaBrand,
+			wantMono: false,
+		},
+		{
+			name:     "java language id without file path",
+			snap:     lspStatusSnapshot{languageID: "java"},
+			wantIcon: icons.JavaBrand,
+			wantMono: false,
+		},
+		{
+			name:     "text file with java server in other files",
+			snap:     lspStatusSnapshot{filePath: "/workspace/notes.txt", other: []lspStatusRow{{languages: []string{"java"}}}},
+			wantIcon: icons.JavaBrand,
+			wantMono: false,
+		},
+		{
+			name:     "python file keeps python icon",
+			snap:     lspStatusSnapshot{filePath: "/workspace/app.py", languageID: "python"},
+			wantIcon: icons.Python,
+			wantMono: false,
+		},
+		{
+			name:     "go file keeps go icon",
+			snap:     lspStatusSnapshot{filePath: "/workspace/main.go", languageID: "go"},
+			wantIcon: icons.Go,
+			wantMono: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotIcon, gotMono := lspStatusChipIcon(tc.snap)
+			if gotIcon != tc.wantIcon || gotMono != tc.wantMono {
+				t.Fatalf("lspStatusChipIcon() = (%q, %t), want (%q, %t)", gotIcon, gotMono, tc.wantIcon, tc.wantMono)
+			}
+		})
+	}
+
+	// 2. Verify live status bar renders editor-lsp.status with editor-lsp.icon and editor-lsp.dot intact.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "Main.java", "public class Main {\n    public static void main(String[] args) {}\n}\n")
+	mgr, _ := newTestToolchainFixture(t, nil)
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.toolchain = mgr
+		w.setProjectTrust(root, true, false)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1040, 720))
+
+	app.Post(func() {
+		w.setAppearance(islandsDark)
+		w.openProject(root)
+	})
+	app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
+	app.DoublePress("id:folder-entries >> text:Main.java")
+	app.WaitFor("id:editor-text >> text:public class Main", uiWait)
+	app.WaitFor("id:editor-lsp.status", uiWait)
+	app.WaitFor("id:editor-lsp.icon", uiWait)
+	app.WaitFor("id:editor-lsp.dot", uiWait)
+
+	dot := app.Find("id:editor-lsp.dot")
+	if dot.Bounds().Size.Width != 7 || dot.Bounds().Size.Height != 7 {
+		t.Fatalf("editor-lsp.dot size = %+v, want 7×7 status indicator", dot.Bounds().Size)
+	}
+	if dot.Style.Background == 0 {
+		t.Fatal("editor-lsp.dot missing status color background")
+	}
+	takeExecutionScreenshot(t, app, "lsp-status-java-dark")
+	app.Post(func() { w.setAppearance(islandsLight) })
+	app.WaitFor("id:editor-lsp.dot", uiWait)
+	takeExecutionScreenshot(t, app, "lsp-status-java-light")
+}

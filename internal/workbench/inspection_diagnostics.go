@@ -161,8 +161,12 @@ func inspectionRuleLevelForDiagnostic(overrides map[string]inspectionOverride, p
 }
 
 func (w *workbench) activeInspectionOverrides() map[string]inspectionOverride {
+	return w.inspectionOverridesFor(w.project.Get())
+}
+
+func (w *workbench) inspectionOverridesFor(tree *projectTree) map[string]inspectionOverride {
 	root := ""
-	if tree := w.project.Get(); tree != nil {
+	if tree != nil {
 		root = tree.root.Path
 	}
 	return inspectionActiveOverrides(w.inspectionSettingsForProject(root))
@@ -170,4 +174,8 @@ func (w *workbench) activeInspectionOverrides() map[string]inspectionOverride {
 
 func (w *workbench) filteredInspections(producer string, items []editor.Diagnostic) []editor.Diagnostic {
 	return applyInspectionProfile(w.activeInspectionOverrides(), producer, items)
+}
+
+func (w *workbench) filteredInspectionsFor(tree *projectTree, producer string, items []editor.Diagnostic) []editor.Diagnostic {
+	return applyInspectionProfile(w.inspectionOverridesFor(tree), producer, items)
 }

@@ -533,10 +533,14 @@ func TestCppKotlinSwiftSettingsPagesAndCMakeLink(t *testing.T) {
 	binDir := t.TempDir()
 	clangdBin := writeFakeToolScript(t, binDir, "clangd", `echo "clangd version 19.1.7"`)
 	clangFmtBin := writeFakeToolScript(t, binDir, "clang-format", `echo "clang-format version 19.1.7"`)
+	_ = writeFakeToolScript(t, binDir, "kotlinc", `echo "info: kotlinc-jvm 2.1.0"`)
 	ktLSPBin := writeFakeToolScript(t, binDir, "kotlin-language-server", `echo "kotlin-language-server 1.3.13"`)
 	ktfmtBin := writeFakeToolScript(t, binDir, "ktfmt", `echo "ktfmt 0.54"`)
 	skBin := writeFakeToolScript(t, binDir, "sourcekit-lsp", `echo "sourcekit-lsp 6.0.3"`)
 	swFmtBin := writeFakeToolScript(t, binDir, "swift-format", `echo "swift-format 6.0.3"`)
+	// Shadow any system JVM kotlinc (e.g. /usr/bin/kotlinc on Ubuntu runners)
+	// so Detect Toolchain does not exceed its 5s probe timeout on slow JVM startup.
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	var w *workbench
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

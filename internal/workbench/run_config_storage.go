@@ -70,7 +70,7 @@ func (w *workbench) loadSharedRunConfigs(cx *core.Scope, tree *projectTree) {
 	go func() {
 		state, shared := readSharedRunConfigs(tree.root)
 		cx.Post(func() {
-			if w.project.Get() != tree || tree.executions.shared.GetUntracked() != nil {
+			if tree.ctx.Err() != nil || tree.executions.shared.GetUntracked() != nil {
 				return
 			}
 			tree.executions.shared.Set(state)

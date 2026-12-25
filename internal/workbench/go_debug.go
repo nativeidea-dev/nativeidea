@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-dap"
@@ -49,31 +51,126 @@ type projectDebug struct {
 	tabs               *core.Signal[[]*goDebugSession]
 	muted              *core.Signal[bool]
 	breakpointRevision uint64
+	fieldWatchHints    map[string]fieldWatchHint
+	bpSyncStop         func() bool
+	bpSyncPending      bool
 }
 
 type goDebugSession struct {
 	executionConsole
-	config         goRunConfig
-	isJavaScript   bool
-	adapterID      string
-	ctx            context.Context
-	client         *core.Signal[*godebug.Client]
-	verification   *core.Signal[godebug.BreakpointVerification]
-	status         *core.Signal[string]
-	stopped        *core.Signal[*goDebugStop]
-	lastStop       *core.Signal[*goDebugStop]
-	vars           *core.Signal[[]dap.Variable]
-	frame          *core.Signal[int]
-	active         *core.Signal[bool]
-	consoleTab     *core.Signal[bool]
-	native         *nativeDebugViewState
-	pinned         *core.Signal[bool]
-	missingDebugpy *core.Signal[string]
-	missingAdapter *core.Signal[*dapclient.MissingAdapterError]
-	cancel         context.CancelFunc
-	done           chan struct{}
-	root           string
-	frameRequest   uint64
+	config            goRunConfig
+	isJavaScript      bool
+	adapterID         string
+	ctx               context.Context
+	cmdPID            atomic.Int64 // Controlled debuggee PID from DAP ProcessEvent ONLY; cleared on exit.
+	jvmPID            atomic.Int64 // Read-only JVM PID parsed from stdout banner (for jstack/jcmd ONLY; NEVER killed).
+	finished          atomic.Bool
+	gracefulExiting   atomic.Bool
+	managedInServices bool
+	client            *core.Signal[*godebug.Client]
+	verification      *core.Signal[godebug.BreakpointVerification]
+	status            *core.Signal[string]
+	stopped           *core.Signal[*goDebugStop]
+	lastStop          *core.Signal[*goDebugStop]
+	vars              *core.Signal[[]dap.Variable]
+	frame             *core.Signal[int]
+	active            *core.Signal[bool]
+	stopping          *core.Signal[bool]
+	consoleTab        *core.Signal[bool]
+	native            *nativeDebugViewState
+	pinned            *core.Signal[bool]
+	missingDebugpy    *core.Signal[string]
+	missingAdapter    *core.Signal[*dapclient.MissingAdapterError]
+	cancel            context.CancelFunc
+	done              chan struct{}
+	root              string
+	frameRequest      uint64
+}
+
+func (s *goDebugSession) processID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	return int(s.cmdPID.Load())
+}
+
+func (s *goDebugSession) jvmProcessID() int {
+	if s == nil || s.finished.Load() {
+		return 0
+	}
+	if pid := int(s.jvmPID.Load()); pid > 0 {
+		return pid
+	}
+	return int(s.cmdPID.Load())
+}
+
+func (s *goDebugSession) markFinished() {
+	if s == nil {
+		return
+	}
+	s.finished.Store(true)
+	s.cmdPID.Store(0)
+	s.jvmPID.Store(0)
+	s.gracefulExiting.Store(false)
+}
+
+func (s *goDebugSession) stopOrForceKill() {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if s.stopping != nil && s.stopping.Get() {
+		pid := s.processID()
+		if pid > 0 {
+			go func() { _ = workspace.ForceKillProcess(pid) }()
+		}
+		if s.cancel != nil {
+			s.cancel()
+		}
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
+
+func (s *goDebugSession) gracefulExit(ownerCtx context.Context, baseURL string, onNotice func(string)) {
+	if s == nil || !s.active.Get() {
+		return
+	}
+	if !s.gracefulExiting.CompareAndSwap(false, true) {
+		return
+	}
+	if s.stopping != nil {
+		s.stopping.Set(true)
+	}
+	if baseURL != "" && workspace.IsLoopbackURL(baseURL) {
+		cancel := s.cancel
+		parent := ownerCtx
+		if parent == nil {
+			parent = context.Background()
+		}
+		go func() {
+			defer s.gracefulExiting.Store(false)
+			reqCtx, reqCancel := context.WithTimeout(parent, 2*time.Second)
+			defer reqCancel()
+			if err := workspace.RequestActuatorShutdown(reqCtx, baseURL); err != nil {
+				if onNotice != nil {
+					onNotice(fmt.Sprintf("Graceful shutdown fallback (%v); sending termination signal…\n", err))
+				}
+				if cancel != nil {
+					cancel()
+				}
+			}
+		}()
+		return
+	}
+	s.gracefulExiting.Store(false)
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 type goDebugStop struct {
@@ -163,6 +260,8 @@ func (w *workbench) debugActions(projectRequired, editorRequired func(locales.Me
 				}
 				return ""
 			}, editorOnly: true, run: w.toggleGoBreakpoint},
+		{id: debugViewBreakpointsID, label: locales.Messages.DebugBreakpoints, menu: locales.Messages.RunMenu, shortcut: "mod+shift+f8", keyWhen: core.KeyAlways,
+			reason: projectRequired, run: func() { w.openBreakpointsDialog(nil) }},
 		step(debugContinueID, "f9", "continue", false, locales.Messages.Resume),
 		step(debugStepOverID, "f8", "next", false, locales.Messages.StepOver),
 		step(debugStepInID, "f7", "stepIn", false, locales.Messages.StepInto),
@@ -253,6 +352,7 @@ func (w *workbench) handleDebugSessionTerminated(tree *projectTree) {
 	if tree == nil {
 		return
 	}
+	w.clearFieldWatchHints(tree, nil)
 	if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).HideOnTermination {
 		return
 	}
@@ -278,6 +378,7 @@ func (w *workbench) toggleGoBreakpointAt(tree *projectTree, path string, line in
 	if i := slices.Index(lines, line); i >= 0 {
 		lines = slices.Delete(lines, i, i+1)
 		w.clearBreakpointCondition(tree, path, line)
+		w.clearLineBreakpointProps(tree, path, line)
 	} else {
 		if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).BreakpointsAnyFile && !w.isDebuggableFilePath(tree, path) {
 			tr := locales.For(w.cx)
@@ -305,10 +406,13 @@ func (w *workbench) breakpointCondition(tree *projectTree, path string, line int
 }
 
 func (w *workbench) setBreakpointCondition(tree *projectTree, path string, line int, condition string) {
+	w.storeBreakpointCondition(tree, path, line, condition, false)
+}
+
+func (w *workbench) storeBreakpointCondition(tree *projectTree, path string, line int, condition string, debounced bool) {
 	if tree == nil || !filepath.IsLocal(path) || line < 0 {
 		return
 	}
-	condition = strings.TrimSpace(condition)
 	all := maps.Clone(w.breakpointConditions.Get())
 	if all == nil {
 		all = make(map[string]map[string]string)
@@ -318,7 +422,7 @@ func (w *workbench) setBreakpointCondition(tree *projectTree, path string, line 
 		proj = make(map[string]string)
 	}
 	key := breakpointConditionKey(path, line)
-	if condition == "" {
+	if strings.TrimSpace(condition) == "" {
 		delete(proj, key)
 	} else {
 		proj[key] = condition
@@ -329,7 +433,11 @@ func (w *workbench) setBreakpointCondition(tree *projectTree, path string, line 
 		all[tree.root.Path] = proj
 	}
 	w.storeSetting(w.breakpointConditions.Set(all))
-	w.updateDebugBreakpoints(tree)
+	if debounced {
+		w.scheduleDebugBreakpointSync(tree)
+	} else {
+		w.updateDebugBreakpoints(tree)
+	}
 }
 
 func (w *workbench) clearBreakpointCondition(tree *projectTree, path string, line int) {
@@ -353,33 +461,52 @@ func (w *workbench) clearBreakpointCondition(tree *projectTree, path string, lin
 	w.storeSetting(w.breakpointConditions.Set(nextAll))
 }
 
-func debugBreakpointSnapshot(root string, revision uint64, files map[string][]int, conditions map[string]string) godebug.Breakpoints {
-	snapshot := godebug.Breakpoints{Revision: revision, Files: make(map[string][]int, len(files))}
-	for path, lines := range files {
-		if filepath.IsLocal(path) && len(lines) > 0 {
-			full := filepath.Join(root, path)
-			snapshot.Files[full] = lines
-			for _, line := range lines {
-				if cond := strings.TrimSpace(conditions[breakpointConditionKey(path, line)]); cond != "" {
-					if snapshot.Conditions == nil {
-						snapshot.Conditions = make(map[godebug.SourceLine]string)
-					}
-					snapshot.Conditions[godebug.SourceLine{Path: full, Line: line}] = cond
-				}
-			}
-		}
+const debugBreakpointSyncDebounce = 250 * time.Millisecond
+
+func (w *workbench) scheduleDebugBreakpointSync(tree *projectTree) {
+	if tree == nil || w.cx == nil {
+		return
 	}
-	return snapshot
+	if tree.debug.bpSyncStop != nil {
+		tree.debug.bpSyncStop()
+		tree.debug.bpSyncStop = nil
+	}
+	tree.debug.bpSyncPending = true
+	w.cx.Run(func() {
+		tree.debug.bpSyncStop = w.cx.AfterFunc(debugBreakpointSyncDebounce, func() {
+			tree.debug.bpSyncStop = nil
+			if !tree.debug.bpSyncPending {
+				return
+			}
+			tree.debug.bpSyncPending = false
+			if w.project.GetUntracked() == tree {
+				w.updateDebugBreakpoints(tree)
+			}
+		})
+	})
 }
 
-func (w *workbench) enabledDebugBreakpoints(tree *projectTree) (map[string][]int, map[string]string) {
-	if tree.debug.muted.Get() {
-		return nil, nil
+func (w *workbench) flushDebugBreakpointSync(tree *projectTree) {
+	if tree == nil || !tree.debug.bpSyncPending {
+		return
 	}
-	return w.breakpoints.Get()[tree.root.Path], w.breakpointConditions.Get()[tree.root.Path]
+	if tree.debug.bpSyncStop != nil {
+		tree.debug.bpSyncStop()
+		tree.debug.bpSyncStop = nil
+	}
+	tree.debug.bpSyncPending = false
+	w.updateDebugBreakpoints(tree)
 }
 
 func (w *workbench) updateDebugBreakpoints(tree *projectTree) {
+	if tree == nil {
+		return
+	}
+	if tree.debug.bpSyncStop != nil {
+		tree.debug.bpSyncStop()
+		tree.debug.bpSyncStop = nil
+	}
+	tree.debug.bpSyncPending = false
 	tree.debug.breakpointRevision++
 	for _, session := range tree.debug.tabs.Get() {
 		if client := session.client.Get(); client != nil && session.active.Get() {
@@ -389,8 +516,12 @@ func (w *workbench) updateDebugBreakpoints(tree *projectTree) {
 }
 
 func (w *workbench) syncDebugBreakpoints(tree *projectTree, session *goDebugSession, client *godebug.Client) {
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	snapshot := debugBreakpointSnapshot(session.root, tree.debug.breakpointRevision, files, conditions)
+	activeFrameID := 0
+	if session.stopped.GetUntracked() != nil {
+		activeFrameID = session.frame.GetUntracked()
+	}
+	draft := w.captureDebugBreakpoints(tree, session, activeFrameID)
+	snapshot := draft.snapshot(session.root)
 	go func() {
 		ctx, cancel := context.WithTimeout(session.ctx, 4*time.Second)
 		defer cancel()
@@ -429,7 +560,12 @@ func (w *workbench) debuggerDecorations(cx *core.Scope, b *buffer) []editor.Deco
 }
 
 func (w *workbench) debugFrameFor(b *buffer) (*goDebugSession, int, bool) {
-	if session := w.goDebugSession(); session != nil {
+	tree := w.bufferProjectTree(b)
+	var session *goDebugSession
+	if tree != nil {
+		session = tree.debug.session.Get()
+	}
+	if session != nil {
 		stop, selected := session.stopped.Get(), session.frame.Get()
 		if stop != nil && selected != 0 {
 			path := filepath.Join(session.root, b.path.Get())
@@ -524,9 +660,14 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	} else if isPythonConfig(config) {
 		status = tr.DebugStartingPython()
 	}
+	managedInServices := w.isManagedInServices(tree, config)
+	sessionID := config.ID
+	if sessionID == "" {
+		sessionID = config.Name
+	}
 	session := &goDebugSession{
-		config: config, ctx: ctx, executionConsole: console,
-		status: core.NewSignal(cx, status), active: core.NewSignal(cx, true),
+		config: config, ctx: ctx, executionConsole: console, managedInServices: managedInServices,
+		status: core.NewSignal(cx, status), active: core.NewSignal(cx, true), stopping: core.NewSignal(cx, false),
 		client: core.NewSignal(cx, (*godebug.Client)(nil)), stopped: core.NewSignal(cx, (*goDebugStop)(nil)),
 		verification: core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
 		lastStop:     core.NewSignal(cx, (*goDebugStop)(nil)),
@@ -549,15 +690,24 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	cx.Batch(func() {
 		debug.tabs.Set(tabs)
 		debug.session.Set(session)
+		if managedInServices && tree.services != nil {
+			tree.services.attachDebugSession(session)
+			tree.services.selectNode(servicesRunNodeID(sessionID))
+		}
 	})
 	if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
-		tree.docks.show(debugPaneID)
-		if config.FocusToolWindow {
-			w.focusDockContent(tree, debugPaneID)
+		targetPane := debugPaneID
+		if managedInServices {
+			targetPane = servicesPaneID
+		}
+		tree.docks.show(targetPane)
+		if config.FocusToolWindow || managedInServices {
+			w.focusDockContent(tree, targetPane)
 		}
 	}
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
+	breakpointRevision := bpDraft.revision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	var pyPlan pythonDebugPlan
 	if isPythonConfig(config) {
@@ -568,24 +718,33 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		cx.Post(func() {
 			if valid() {
 				session.active.Set(false)
+				session.stopping.Set(false)
 				session.client.Set(nil)
 				session.stopped.Set(nil)
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				if tree.services != nil {
+					if config.TypeID == "spring-boot" {
+						tree.services.syncSpringBootActive(sessionID)
+					} else if managedInServices {
+						tree.services.bumpRevision()
+					}
+				}
 				w.handleDebugSessionTerminated(tree)
 			}
 		})
 	}
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		root, err := filepath.EvalSymlinks(tree.root.Path)
 		if err != nil {
 			finish(tr.DebugFailed(err.Error()))
 			return
 		}
-		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+		breakpoints := bpDraft.snapshot(root)
 		var dir, binary string
 		var remoteTarget *workspace.RemoteDebugTarget
 		var remoteForward workspace.RemotePortForward
@@ -812,6 +971,10 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 					return
 				}
 				switch event := event.(type) {
+				case *dap.ProcessEvent:
+					if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+						session.cmdPID.Store(int64(event.Body.SystemProcessId))
+					}
 				case *dap.StoppedEvent:
 					restore, cancel := context.WithTimeout(ctx, 4*time.Second)
 					err := client.RestoreBreakpoints(restore)
@@ -905,9 +1068,13 @@ func (w *workbench) loadDebugThread(tree *projectTree, session *goDebugSession, 
 			session.stopped.Set(loaded)
 			session.lastStop.Set(loaded)
 			if len(frames) > 0 {
+				w.clearFieldWatchHints(tree, session)
 				session.frame.Set(frames[0].Id)
 				session.vars.Set(variables)
 				w.syncNativeDebugFrame(tree, session, frames[0])
+				if w.hasEnabledFieldWatchpoints(tree) && client.Capabilities().SupportsDataBreakpoints {
+					w.syncDebugBreakpoints(tree, session, client)
+				}
 				if tree.debug.session.Get() == session {
 					w.openDebuggerFrame(tree, session, frames[0], focus)
 				}
@@ -930,6 +1097,9 @@ func (w *workbench) selectDebugFrame(tree *projectTree, session *goDebugSession,
 	session.frame.Set(frame.Id)
 	session.vars.Set(nil)
 	w.syncNativeDebugFrame(tree, session, frame)
+	if w.hasEnabledFieldWatchpoints(tree) && client.Capabilities().SupportsDataBreakpoints {
+		w.syncDebugBreakpoints(tree, session, client)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(session.ctx, 5*time.Second)
 		defer cancel()
@@ -990,8 +1160,7 @@ func (w *workbench) goDebugAdvance(cmd godebug.Execution) {
 		return
 	}
 	cmd.Thread = paused.thread
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	snapshot := debugBreakpointSnapshot(session.root, tree.debug.breakpointRevision, files, conditions)
+	snapshot := w.captureDebugBreakpoints(tree, session, session.frame.GetUntracked()).snapshot(session.root)
 	variables := session.vars.Get()
 	session.frameRequest++
 	request := session.frameRequest

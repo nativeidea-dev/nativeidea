@@ -41,10 +41,6 @@ func (p *inlineCompletionPreferences) setLanguageEnabled(language string, on boo
 	p.DisabledLanguages = strings.Join(ids, " ")
 }
 
-func (p inlineCompletionPreferences) enabledFor(language string) bool {
-	return !p.Disabled && settingsLanguageSupported(language) && p.languageEnabled(language)
-}
-
 func inlineCompletionSettingsView(cx *core.Scope, draft *core.Signal[inlineCompletionPreferences]) core.Node {
 	tr := locales.For(cx)
 	const prefix = "settings.inlineCompletion"
@@ -79,6 +75,8 @@ func inlineCompletionSettingsView(cx *core.Scope, draft *core.Signal[inlineCompl
 		editorSettingsSection(cx, tr.SettingsInlayHintsLanguages, false,
 			settingsLanguageChecklist(cx, prefix+".language.", tr.SettingsInlineCompletionLanguages, disabled,
 				func(id string) bool { return draft.Get().languageEnabled(id) },
-				func(id string, on bool) { update(func(p *inlineCompletionPreferences) { p.setLanguageEnabled(id, on) }) })),
+				func(id string, on bool) {
+					update(func(p *inlineCompletionPreferences) { p.setLanguageEnabled(id, on) })
+				})),
 	)
 }

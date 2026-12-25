@@ -498,10 +498,11 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 	w.request++
 	req := w.request
 	version := tab.version.Get()
-	path := tab.path.Get()
+	path := bufferPluginPath(tab)
 	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
 	pluginProviders := w.matchingPluginDefinitionProviders(tab.fileType)
 	extRoots := tree.externalLibraryRoots()
+	virtualSnap := w.plugins.snapshotVirtualDocKeys(false)
 	pluginReq := pluginapi.DefinitionProviderRequest{
 		Path:       filepath.ToSlash(path),
 		LanguageID: tab.fileType,
@@ -511,7 +512,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 		Text:       tab.text,
 	}
 	stale := func() bool {
-		return w.disposed || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.path.Get() != path || w.openDialog.Get() != ""
+		return w.disposed || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || bufferPluginPath(tab) != path || w.openDialog.Get() != ""
 	}
 	w.fileError.Set("")
 	go func() {
@@ -520,7 +521,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 		var sources []workspace.SourceLocation
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			pluginLocs, _, _ := invokePluginDefinitionProviders(pCtx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
+			pluginLocs, _, _ := invokePluginDefinitionProvidersWithVirtual(pCtx, w.cx, false, stale, tree.root.Path, extRoots, virtualSnap, pluginProviders, pluginReq)
 			pCancel()
 			sources = mergeSourceLocations(sources, pluginLocs)
 		}
@@ -574,7 +575,7 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 		w.clearDefinitionLink(tab)
 		return
 	}
-	version, path := tab.version.Get(), tab.path.Get()
+	version, path := tab.version.Get(), bufferPluginPath(tab)
 	seq, cached, navigable, cachedRange := w.beginDefinitionHover(tab, version, word)
 	if cached {
 		if navigable {
@@ -586,6 +587,7 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 	}
 	navSnap := w.snapshotSymbolNavigation(tree, tab, location.Position)
 	extRoots := tree.externalLibraryRoots()
+	virtualSnap := w.plugins.snapshotVirtualDocKeys(false)
 	pluginReq := pluginapi.DefinitionProviderRequest{
 		Path:       filepath.ToSlash(path),
 		LanguageID: tab.fileType,
@@ -596,7 +598,7 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 		HoverOnly:  true,
 	}
 	stale := func() bool {
-		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get()
+		return w.disposed || w.project.Get() != tree || w.active.Get() != tab || bufferPluginPath(tab) != path || tab.version.Get() != version || w.openDialog.Get() != "" || tab.composing.Get()
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 5*time.Second)
@@ -604,7 +606,7 @@ func (w *workbench) fallbackEditorDeclaration(tab *buffer, location editor.Defin
 		found := false
 		linkRange := word
 		if len(pluginProviders) > 0 {
-			locs, srcRng, _ := invokePluginDefinitionProviders(ctx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
+			locs, srcRng, _ := invokePluginDefinitionProvidersWithVirtual(ctx, w.cx, false, stale, tree.root.Path, extRoots, virtualSnap, pluginProviders, pluginReq)
 			if len(locs) > 0 {
 				found = true
 				if srcRng != nil {
@@ -704,6 +706,17 @@ func (w *workbench) goLanguageError(tr locales.Messages, err error) string {
 
 func (w *workbench) openSourceLocation(tree *projectTree, at workspace.SourceLocation) {
 	position := editor.Position(at.Start)
+	if w.plugins != nil {
+		if vb := w.plugins.findVirtualBuffer(at.Path); vb != nil {
+			w.activateTab(vb, true)
+			w.cx.Post(func() {
+				if w.active.Get() == vb && w.openDialog.Get() == "" {
+					w.jumpTo(vb, position, false)
+				}
+			})
+			return
+		}
+	}
 	w.openEditor(tree.root, at.Path, editorOpening{position: &position, externalReadOnly: filepath.IsAbs(at.Path)})
 }
 

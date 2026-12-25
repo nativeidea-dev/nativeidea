@@ -66,7 +66,7 @@ func (w *workbench) gitShelfActions() actionCatalog {
 	return actionCatalog{
 		{id: gitShelveID, label: locales.Messages.GitShelve, menu: locales.Messages.Git,
 			reason: w.gitWriteReason, run: func() { w.openGitShelfDialog(w.project.Get(), gitShelveID, workspace.GitShelf{}, "") }},
-		{id: gitShelveSilentlyID, label: locales.Messages.GitShelveSilently, menu: locales.Messages.Git,
+		{id: gitShelveSilentlyID, label: locales.Messages.GitShelveSilently, menu: locales.Messages.Git, keyWhen: core.KeyAlways,
 			reason: w.gitWriteReason, run: func() { w.shelveGitChangesSilently(w.project.Get()) }},
 		{id: gitUnshelveID, label: locales.Messages.GitUnshelve, menu: locales.Messages.Git, reason: w.gitWriteReason, run: func() { unshelve(false) }},
 		{id: gitUnshelveSilentlyID, label: locales.Messages.GitUnshelveSilently, menu: locales.Messages.Git,
@@ -156,7 +156,7 @@ func (w *workbench) watchGitShelves(cx *core.Scope, tree *projectTree) {
 		go func() {
 			items, err := store.List()
 			cx.Post(func() {
-				if ctx.Err() != nil || tree != w.project.Get() {
+				if ctx.Err() != nil {
 					return
 				}
 				if err != nil {
@@ -248,8 +248,32 @@ func (w *workbench) gitShelfView(cx *core.Scope, tree *projectTree) core.Node {
 						selected.Set(info.ID)
 						shelf, path := g.selectedShelf()
 						origin := gitPatchOrigin{path: path, shelf: &shelf}
+						diffTitle := path
+						if diffTitle == "" {
+							diffTitle = shelf.Name
+						}
 						showPopupMenu(cx, []desktop.MenuItem{
 							{Label: tr.GitUnshelve(), Disabled: disabled(), OnSelect: func() { w.runAction(gitUnshelveID) }},
+							{Label: tr.GitUnshelveSilently(), Disabled: disabled(), OnSelect: func() { w.runAction(gitUnshelveSilentlyID) }},
+							{Label: tr.ShowGitDiff(), Disabled: shelf.ID == "", OnSelect: func() {
+								p := shelf.Patch(nil)
+								if path != "" {
+									p = shelf.Patch([]string{path})
+								}
+								w.openGitFileDiff(&gitFileDiff{
+									tree:        tree,
+									key:         "shelf\x00" + shelf.ID + "\x00" + path,
+									path:        diffTitle,
+									localPath:   path,
+									id:          "git-file-diff.patch",
+									beforeLabel: tr.GitShelf(),
+									afterLabel:  shelf.Name,
+									load:        func(context.Context) (string, error) { return p, nil },
+								})
+							}},
+							{Separator: true},
+							{Label: tr.GitShelfRename(), Disabled: disabled(), OnSelect: rename},
+							{Label: tr.GitShelfDelete(), Disabled: disabled(), OnSelect: deleteShelf},
 							{Separator: true},
 							{Label: tr.GitCreatePatch(), OnSelect: func() { w.openGitPatch(tree, origin) }},
 							{Label: tr.GitCopyPatch(), OnSelect: func() { w.copyGitPatch(tree, origin) }},
@@ -259,6 +283,7 @@ func (w *workbench) gitShelfView(cx *core.Scope, tree *projectTree) core.Node {
 			})
 		},
 	}
+	axis := core.NewMemo(cx, func() base.Axis { return w.gitStashDockAxis(tree) })
 	return core.View{Style: fill, TestID: "git-shelf", OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) }, Children: []core.Node{
 		core.View{Role: core.RoleToolbar, Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(2, 6)}), Children: []core.Node{
 			mergeButton(cx, "git-shelf.shelve", tr.GitShelve(), icons.Shelve, func() { w.runAction(gitShelveID) }, func() bool { return g.busy.Get() || !tree.trusted.Get() }),
@@ -270,16 +295,19 @@ func (w *workbench) gitShelfView(cx *core.Scope, tree *projectTree) core.Node {
 			}, disabled),
 			mergeButton(cx, "git-shelf.delete", tr.GitShelfDelete(), icons.Delete, deleteShelf, disabled),
 		}},
-		base.ResizablePanelGroup{Axis: base.Horizontal, HandleLabel: tr.GitShelfResize(), Style: fill, Panels: []base.ResizablePanel{
-			{Size: func() core.Points { return 240 }, MinSize: 90, Children: []core.Node{list}},
-			{MinSize: 120, Children: []core.Node{diff.View{TestID: "git-shelf.preview", StylesFunc: w.gitDiffStyles(cx), Patch: func() string {
-				entry, path := g.selectedShelf()
-				if path != "" {
-					return entry.Patch([]string{path})
-				}
-				return entry.Patch(nil)
-			}, Unified: true, Selectable: true, FontFamily: codeFont, Style: fill}}},
-		}},
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			return base.ResizablePanelGroup{Axis: axis.Get(), TestID: "git-shelf.split", HandleLabel: tr.GitShelfResize(),
+				HandleStyleFunc: ui.Filled(role(cx, "line")), Style: fill, Panels: []base.ResizablePanel{
+					{Size: func() core.Points { return 200 }, MinSize: 80, Children: []core.Node{list}},
+					{MinSize: 100, Children: []core.Node{diff.View{TestID: "git-shelf.preview", StylesFunc: w.gitDiffStyles(cx), Patch: func() string {
+						entry, path := g.selectedShelf()
+						if path != "" {
+							return entry.Patch([]string{path})
+						}
+						return entry.Patch(nil)
+					}, Unified: true, Selectable: true, SoftWrap: true, FontFamily: codeFont, Style: fill}}},
+				}}
+		}),
 	}}
 }
 

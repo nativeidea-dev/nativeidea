@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -131,6 +133,83 @@ func (w *workbench) stripeResizeHandle(cx *core.Scope, side docking.Side, live *
 	}
 }
 
+func (w *workbench) stripeHorizontalPadding() core.Points {
+	if w.compact.Get() {
+		return 4
+	}
+	return 5
+}
+
+func (w *workbench) stripeWindowVisible(tree *projectTree, window toolWindow) bool {
+	if !tree.toolWindowAvailable(window.id) {
+		return false
+	}
+	if window.id == commitPaneID && !w.nonModalCommit(tree) {
+		return false
+	}
+	if window.id == frameworksPaneID && !tree.dockHasContent(frameworksPaneID) {
+		return false
+	}
+	return true
+}
+
+func (w *workbench) stripeTooltip(cx *core.Scope, side docking.Side, testID string, label, shortcut func() string) base.Tooltip {
+	placement := core.PlaceRight
+	if side == docking.Right {
+		placement = core.PlaceLeft
+	}
+	return base.Tooltip{
+		Placement: placement,
+		Align:     core.AlignCenter,
+		Offset:    6,
+		PopupStyle: core.Style{
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Gap:          8,
+			Padding:      core.Symmetric(6, 10),
+			CornerRadius: 4,
+			BorderWidth:  1,
+		},
+		PopupStyleFunc: func() core.Style {
+			p := cx.Palette()
+			return core.Style{
+				Background:  p.Colors["popup"],
+				BorderColor: p.Colors["popupBorder"],
+				Color:       p.Colors["strong"],
+				Shadows:     balloonShadows(p),
+			}
+		},
+		Children: []core.Node{
+			core.View{
+				TestID: testID,
+				Style:  row.Merge(core.Style{Gap: 8}),
+				Children: []core.Node{
+					core.Text{
+						ContentFunc: label,
+						MaxLines:    1,
+						StyleFunc: func() core.Style {
+							return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "strong")()})
+						},
+					},
+					core.Show{
+						When: func() bool { return shortcut != nil && shortcut() != "" },
+						Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								TestID:      testID + ".shortcut",
+								ContentFunc: shortcut,
+								MaxLines:    1,
+								StyleFunc: func() core.Style {
+									return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "strong")().Faded(0.8)})
+								},
+							}
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func (w *workbench) toolStripe(cx *core.Scope, tree *projectTree, right bool) core.Node {
 	tr := locales.For(cx)
 	side := docking.Left
@@ -144,11 +223,29 @@ func (w *workbench) toolStripe(cx *core.Scope, tree *projectTree, right bool) co
 	refs := &d.stripes[side]
 	refs.buttons = make(map[string]*core.Ref)
 	live := core.NewSignal(cx, stripeSize{})
+	barHeight := core.NewSignal(cx, core.Points(0))
 	sizing := func() stripeSize {
 		if preview := live.Get(); preview.width != 0 {
 			return preview
 		}
 		return w.stripeSize(side)
+	}
+	collapsed := func() bool {
+		if !w.chromePreferences.Get().ToolWindowBars || w.focusedViewMode() {
+			return true
+		}
+		if d.stripeDrag.Get().id != "" || w.moreToolsRight.Get() == right {
+			return false
+		}
+		layout := d.layout.Get()
+		for _, slot := range []docking.Slot{primary, primary + 1, lower} {
+			for _, window := range d.windowsInSlot(layout, slot, true) {
+				if w.stripeWindowVisible(tree, window) {
+					return false
+				}
+			}
+		}
+		return true
 	}
 	focused := core.NewSignal(cx, false)
 	cx.Effect(func() {
@@ -159,98 +256,118 @@ func (w *workbench) toolStripe(cx *core.Scope, tree *projectTree, right bool) co
 		}
 	})
 	return core.View{Ref: &refs.bar, TestID: id, Role: core.RoleToolbar, Label: label,
+		Style:     core.Style{Overflow: core.Hidden},
+		OnLayout:  func(b core.Bounds) { barHeight.Set(b.Size.Height) },
 		OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) },
 		StyleFunc: func() core.Style {
 			if !w.chromePreferences.Get().ToolWindowBars || w.focusedViewMode() {
 				return core.Style{Display: core.DisplayNone}
 			}
 			m := w.metrics()
-			gap := m.header - m.stripe
-			top := gap / 2
-			if sizing().names {
-				top, gap = 0, 4
+			if collapsed() {
+				return core.Style{Width: core.Pt(m.gap)}
 			}
-			if d.stripeDrag.Get().id == "" && w.moreToolsRight.Get() != right {
-				layout := d.layout.Get()
-				visibleIn := func(slot docking.Slot) int {
-					count := 0
-					for _, window := range d.windowsInSlot(layout, slot, true) {
-						if tree.toolWindowAvailable(window.id) && (window.id != commitPaneID || w.nonModalCommit(tree)) && (window.id != frameworksPaneID || tree.dockHasContent(frameworksPaneID)) {
-							count++
-						}
-					}
-					return count
-				}
-				if visibleIn(primary)+visibleIn(primary+1)+visibleIn(lower) == 0 {
-					return core.Style{Width: core.Pt(m.gap)}
-				}
-			}
-			padding := core.Edges{Top: top, Left: 4, Right: m.gap, Bottom: 6}
-			if right {
-				padding.Left, padding.Right = m.gap, 4
-			}
-			return core.Style{Width: core.Pt(sizing().width + m.gap + 4), Padding: padding, Gap: gap}
+			hPad := w.stripeHorizontalPadding()
+			return core.Style{Width: core.Pt(sizing().width + 2*hPad)}
 		}, OnContextMenu: func(e core.ContextMenuEvent) {
 			showPopupMenu(cx, []desktop.MenuItem{w.menuAction(locales.For(cx), "appearance.toolNames")}, e.PagePosition, nil)
 		}, Children: []core.Node{
-			w.stripeGroup(tree, refs, primary, sizing),
-			core.Show{When: func() bool { return d.stripeDrag.Get().id != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.View{Ref: &refs.separator, Style: core.Style{Height: core.Pt(1), Width: core.Pt(16), AlignSelf: core.AlignCenter},
-					StyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Border} }}
+			core.Scroll{
+				TestID:        id + ".scroll",
+				HideIndicator: true,
+				Style:         fill,
+				StyleFunc: func() core.Style {
+					if collapsed() {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{}
+				},
+				Children: []core.Node{
+					core.View{
+						StyleFunc: func() core.Style {
+							m := w.metrics()
+							gap := m.header - m.stripe
+							top, bottom := core.Points(6), core.Points(5)
+							if w.compact.Get() {
+								top, bottom = 4, 4
+							}
+							if sizing().names {
+								top, gap = 0, 4
+							}
+							hPad := w.stripeHorizontalPadding()
+							s := core.Style{
+								Padding: core.Edges{Top: top, Left: hPad, Right: hPad, Bottom: bottom},
+								Gap:     gap,
+							}
+							if h := barHeight.Get(); h > 0 {
+								s.MinHeight = core.Pt(h)
+							}
+							return s
+						},
+						Children: []core.Node{
+							w.stripeGroup(tree, side, refs, primary, sizing),
+							core.Show{When: func() bool { return d.stripeDrag.Get().id != "" }, Then: func(cx *core.Scope) core.Node {
+								return core.View{Ref: &refs.separator, Style: core.Style{Height: core.Pt(1), Width: core.Pt(16), AlignSelf: core.AlignCenter, Margin: core.Symmetric(2, 0)},
+									StyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Border} }}
+							}},
+							w.stripeGroup(tree, side, refs, primary+1, sizing),
+							core.Show{When: func() bool { return w.moreToolsRight.Get() == right }, Then: func(cx *core.Scope) core.Node {
+								return w.moreToolWindows(cx, right, &refs.more, sizing)
+							}},
+							core.View{Ref: &refs.spacer, Style: fill},
+							w.stripeGroup(tree, side, refs, lower, sizing),
+						},
+					},
+				},
+			},
+			core.Show{When: func() bool { return !collapsed() }, Then: func(cx *core.Scope) core.Node {
+				return w.stripeResizeHandle(cx, side, live)
 			}},
-			w.stripeGroup(tree, refs, primary+1, sizing),
-			core.Show{When: func() bool { return w.moreToolsRight.Get() == right }, Then: func(cx *core.Scope) core.Node {
-				return w.moreToolWindows(cx, right, &refs.more, sizing)
-			}},
-			core.View{Ref: &refs.spacer, Style: fill},
-			w.stripeGroup(tree, refs, lower, sizing),
-			w.stripeResizeHandle(cx, side, live),
-			core.View{Style: core.Style{Position: core.Absolute, Height: core.Pt(2), ZIndex: 5, PointerEvents: core.PointerEventsNone},
+			core.View{TestID: id + ".drop-indicator", Style: core.Style{Position: core.Absolute, Left: core.Pt(6), Right: core.Pt(6), Height: core.Pt(2), CornerRadius: 1, ZIndex: 5, PointerEvents: core.PointerEventsNone},
 				StyleFunc: func() core.Style {
 					target := d.stripeDrag.Get()
 					if target.id == "" || target.slot != primary && target.slot != primary+1 && target.slot != lower {
 						return core.Style{Display: core.DisplayNone}
 					}
-					left := core.Points(4)
-					if right {
-						left = w.metrics().gap
-					}
-					return core.Style{Left: core.Pt(left), Top: core.Pt(target.marker), Width: core.Pt(sizing().width), Background: cx.Palette().Accent}
+					return core.Style{Top: core.Pt(target.marker), Background: cx.Palette().Accent}
 				}},
 		}}
 }
 
-func (w *workbench) stripeGroup(tree *projectTree, refs *stripeRefs, slot docking.Slot, sizing func() stripeSize) core.Node {
+func (w *workbench) stripeGroup(tree *projectTree, side docking.Side, refs *stripeRefs, slot docking.Slot, sizing func() stripeSize) core.Node {
 	return core.Each(func() []toolWindow {
 		windows := tree.docks.windowsInSlot(tree.docks.layout.Get(), slot, true)
 		return slices.DeleteFunc(windows, func(window toolWindow) bool {
-			if !tree.toolWindowAvailable(window.id) {
-				return true
-			}
-			if window.id == commitPaneID && !w.nonModalCommit(tree) {
-				return true
-			}
-			if window.id == frameworksPaneID && !tree.dockHasContent(frameworksPaneID) {
-				return true
-			}
-			return false
+			return !w.stripeWindowVisible(tree, window)
 		})
 	}, func(window toolWindow) string { return window.id }, func(cx *core.Scope, window func() toolWindow, _ func() int) core.Node {
+		win := window()
 		ref := new(core.Ref)
-		refs.buttons[window().id] = ref
-		return w.dockStripeButton(cx, tree, window(), ref, sizing)
+		refs.buttons[win.id] = ref
+		cx.Cleanup(func() {
+			if refs.buttons[win.id] == ref {
+				delete(refs.buttons, win.id)
+			}
+			if tree.docks.stripeDrag.GetUntracked().id == win.id {
+				tree.docks.stripeDrag.Set(stripeDrag{})
+			}
+		})
+		return w.dockStripeButton(cx, tree, side, win, ref, sizing)
 	})
 }
 
 func (w *workbench) moreToolWindows(cx *core.Scope, right bool, ref *core.Ref, sizing func() stripeSize) core.Node {
 	tr := locales.For(cx)
 	menu := newPopupMenu(cx)
+	side := docking.Left
 	placement := core.PlaceRight
 	if right {
+		side = docking.Right
 		placement = core.PlaceLeft
 	}
 	button := iconButton(cx, "toolwindow.more", tr.MoreToolWindows, icons.More, 30, nil)
 	button.Ref = ref
+	button.Tooltip = w.stripeTooltip(cx, side, "toolwindow.more.tooltip", tr.MoreToolWindows, nil)
 	button.Children = []core.Node{w.chromeIcon(icons.More)}
 	button.StyleFunc = func() core.Style {
 		m := w.metrics()
@@ -270,9 +387,16 @@ func (w *workbench) moreToolWindows(cx *core.Scope, right bool, ref *core.Ref, s
 	}, core.Overlay{Placement: placement, Align: core.AlignStart, Offset: 4, LabelFunc: tr.ToolWindows})}}
 }
 
-func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, window toolWindow, ref *core.Ref, sizing func() stripeSize) core.Node {
+func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, side docking.Side, window toolWindow, ref *core.Ref, sizing func() stripeSize) core.Node {
 	d, id := tree.docks, window.id
 	label := func() string { return w.actions.byID(window.action).label(locales.For(cx)) }
+	shortcut := func() string {
+		if key := w.primaryShortcut(w.actions.byID(window.action)); key != "" {
+			return cx.KeyLabel(key)
+		}
+		return ""
+	}
+	dropOver := core.NewSignal(cx, false)
 	button := iconButton(cx, id+".toggle", label, window.icon, 30, func() {
 		if d.visible(id) {
 			w.hideDock(tree, id)
@@ -281,32 +405,69 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, window t
 		}
 	})
 	button.Ref = ref
+	button.Style = center.Merge(core.Style{CornerRadius: 6})
 	button.Selected = func() bool { return d.visible(id) }
+	button.Tooltip = w.stripeTooltip(cx, side, id+".tooltip", label, shortcut)
 	button.StyleFunc = func() core.Style {
 		p, m := cx.Palette(), w.metrics()
 		s := w.stripeButtonStyle(cx)
 		size := sizing()
-		s.Width, s.Height = core.Pt(size.width), core.Pt(m.stripe)
+		s.Width = core.Pt(size.width)
 		if size.names {
-			s.Height, s.Gap = core.Pt(m.namedStripeHeight), 3
+			s.MinHeight = core.Pt(m.namedStripeHeight)
+			s.Padding = core.Symmetric(2, 2)
+			s.Gap = 3
+		} else {
+			s.Height = core.Pt(m.stripe)
 		}
-		if d.visible(id) {
-			s.Background = p.SurfacePressed
+		visible := d.visible(id)
+		focused := visible && w.pane.Get() == id
+		switch {
+		case dropOver.Get():
+			s.Background = p.Selection
 			s.Color = p.Colors["strong"]
-			s.Hover = &core.Style{Background: s.Background, Color: s.Color}
+			s.OutlineWidth = 2
+			s.OutlineOffset = -2
+			s.OutlineColor = p.Accent
+		case focused:
+			s.Background = p.Colors["toolbarSelected"]
+			s.Color = p.Colors["strong"]
+			s.Hover = &core.Style{Background: p.Colors["toolbarSelectedHover"], Color: p.Colors["strong"]}
+		case visible:
+			s.Background = p.SurfacePressed
+			s.Color = p.Text
+			s.Hover = &core.Style{Background: p.SurfacePressed, Color: p.Colors["strong"]}
 		}
 		return s
 	}
-	button.Children = []core.Node{w.chromeIcon(window.icon),
-		core.Show{When: func() bool { return sizing().names }, Then: func(*core.Scope) core.Node {
-			return core.Text{TestID: id + ".stripeName", ContentFunc: label, MaxLines: 1,
-				Style: core.Style{FontSize: tinySize, MaxWidth: core.Pct(100), TextAlign: core.TextAlignCenter},
-				StyleFunc: func() core.Style {
-					if d.visible(id) {
-						return core.Style{}
-					}
-					return core.Style{Color: cx.Palette().Colors["secondary"]}
-				}}
+	button.Children = []core.Node{w.dockStripeIcon(cx, window),
+		core.Show{When: func() bool { return sizing().names }, Then: func(cx *core.Scope) core.Node {
+			twoLines := core.NewMemo(cx, func() bool {
+				return sizing().width > 62 && len(strings.Fields(label())) > 1
+			})
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				maxLines := 1
+				if twoLines.Get() {
+					maxLines = 2
+				}
+				return core.Text{
+					TestID:      id + ".stripeName",
+					ContentFunc: label,
+					MaxLines:    maxLines,
+					Style: core.Style{
+						MaxWidth:     core.Pct(100),
+						TextAlign:    core.TextAlignCenter,
+						TextOverflow: core.EllipsizeTail,
+					},
+					StyleFunc: func() core.Style {
+						s := w.interfaceStyle(tinySize)
+						if !d.visible(id) {
+							s.Color = cx.Palette().Colors["secondary"]
+						}
+						return s
+					},
+				}
+			})
 		}}}
 	var count func() int
 	switch id {
@@ -332,12 +493,16 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, window t
 		count = w.problemErrorCount.Get
 	case buildPaneID:
 		count = func() int {
-			if session := tree.executions.build.Get(); session != nil {
-				if result := session.build.Get(); result != nil {
-					return len(result.messages)
-				}
+			session := tree.executions.build.Get()
+			if session == nil {
+				return 0
 			}
-			return 0
+			failed := session.failed != nil && session.failed.Get()
+			result := session.build.Get()
+			if result == nil || result.cancelled || (!failed && !result.failed) {
+				return 0
+			}
+			return buildMessageErrorCount(result.messages)
 		}
 	case runPaneID:
 		count = func() int {
@@ -359,29 +524,90 @@ func (w *workbench) dockStripeButton(cx *core.Scope, tree *projectTree, window t
 			}
 			return total
 		}
+	case notificationsPane:
+		count = func() int {
+			unread := 0
+			for _, item := range tree.notifications.items.Get() {
+				if item.unread && item.log {
+					unread++
+				}
+			}
+			return unread
+		}
+	case servicesPaneID:
+		count = func() int { return w.runningServicesCount(tree) }
+	case todoPaneID:
+		count = func() int { return w.projectTODOCount(tree) }
+	case comparePaneID:
+		count = func() int {
+			total := 0
+			for _, tab := range w.allTabs() {
+				if tab.input != nil && tab.input.icon == icons.Diff {
+					total++
+				}
+			}
+			return total
+		}
 	}
 	if count != nil {
-		button.Children[0] = w.toolStripeCountIcon(button.Children[0], id, count)
+		button.Children[0] = w.toolStripeCountIcon(cx, button.Children[0], id, count)
 	}
-	var node core.Node = button
-	if id == notificationsPane {
-		node = w.notificationBadge(cx, tree, button)
-	}
-	return core.View{PanActivation: core.PanActivation{ActiveOffsetX: 5, ActiveOffsetY: 5},
-		OnPan: func(event core.PanEvent) { w.dragToolWindow(tree, window, event) },
+	var altDown bool
+	wrapper := core.View{
+		PanActivation: core.PanActivation{ActiveOffsetX: 5, ActiveOffsetY: 5},
+		OnMouseDown:   func(e core.MouseButtonEvent) { altDown = e.Modifiers.Alt },
+		OnMouseUp:     func(core.MouseButtonEvent) { altDown = false },
+		OnPan: func(event core.PanEvent) {
+			w.dragToolWindow(tree, window, event, altDown)
+			if event.Phase == core.GestureEnded || event.Phase == core.GestureCancelled {
+				altDown = false
+			}
+		},
 		StyleFunc: func() core.Style {
 			if d.stripeDrag.Get().id == id {
-				return core.Style{Opacity: core.Alpha(0.6)}
+				return core.Style{Opacity: core.Alpha(0.4)}
 			}
 			return core.Style{}
 		},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			showPopupMenu(cx, w.stripeButtonMenu(tree, window, locales.For(cx)), e.PagePosition, nil)
-		}, Children: []core.Node{node}}
+		},
+		Children: []core.Node{button},
+	}
+	if id == terminalPaneID {
+		acceptsTerminalDrop := func(e core.ValueDropEvent) *terminalTab {
+			payload := w.editorTabDropPayload(e)
+			if payload == nil || payload.source != w || payload.tab == nil || payload.tab.input == nil {
+				return nil
+			}
+			return payload.tab.input.terminal
+		}
+		wrapper.Desktop = core.DesktopViewProps{
+			DropValueTypes:   []string{editorTabDragType},
+			DropValueActions: desktop.DragActionMove,
+			OnValueDragEnter: func(e core.ValueDropEvent) {
+				dropOver.Set(acceptsTerminalDrop(e) != nil)
+			},
+			OnValueDragMove: func(e core.ValueDropEvent) {
+				dropOver.Set(acceptsTerminalDrop(e) != nil)
+			},
+			OnValueDragLeave: func(core.ValueDropEvent) {
+				dropOver.Set(false)
+			},
+			OnValueDrop: func(e core.ValueDropEvent) {
+				dropOver.Set(false)
+				if tab := acceptsTerminalDrop(e); tab != nil {
+					w.moveTerminalToWindow(tree, tab)
+				}
+			},
+		}
+	}
+	return wrapper
 }
 
 func (w *workbench) stripeButtonStyle(cx *core.Scope) core.Style {
 	style := hoverStyle(cx)
+	style.Color = cx.Palette().Colors["textMuted"]
 	if w.compact.Get() {
 		style.CornerRadius = 4
 	}
@@ -416,19 +642,20 @@ func (w *workbench) moveDockMenu(tree *projectTree, window toolWindow, tr locale
 	move.Items = append(move.Items, desktop.MenuItem{Separator: true}, desktop.MenuItem{
 		Label: tr.RestoreDefaultToolLayout(), OnSelect: func() {
 			layout := d.layout.Get()
-			layout.Placements, layout.Orders, layout.Buttons, layout.ViewModes, layout.Maximized = nil, nil, nil, nil, ""
+			layout.Placements, layout.Orders, layout.Buttons, layout.ViewModes, layout.Maximized, layout.MaximizedWindows = nil, nil, nil, nil, "", nil
 			tree.applyDockLayout(layout)
 			w.focusActiveEditor()
 		}})
 	return move
 }
 
-func (w *workbench) toolStripeCountIcon(icon core.Node, id string, count func() int) core.Node {
+func (w *workbench) toolStripeCountIcon(cx *core.Scope, icon core.Node, id string, count func() int) core.Node {
+	value := core.NewMemo(cx, count)
 	return core.View{Children: []core.Node{icon, core.Show{
-		When: func() bool { return !w.chromePreferences.Get().HideToolWindowBadges && count() > 0 },
+		When: func() bool { return !w.chromePreferences.Get().HideToolWindowBadges && value.Get() > 0 },
 		Then: func(cx *core.Scope) core.Node {
 			return core.Text{TestID: id + ".stripe-count", ContentFunc: func() string {
-				n := count()
+				n := value.Get()
 				if n > 99 {
 					return "99+"
 				}

@@ -38,17 +38,6 @@ type gitAnnotateRevisionDialog struct {
 	invoker *core.Ref
 }
 
-func blameText(cx *core.Scope, en, zh string) string {
-	lang := cx.Env().Language()
-	if lang == "" {
-		lang = cx.Env().Locale()
-	}
-	if strings.HasPrefix(strings.ToLower(lang), "zh") {
-		return zh
-	}
-	return en
-}
-
 // formatAnnotationDate formats commit dates for the annotation gutter using
 // human-friendly "Today" / "Yesterday" labels for recent calendar days.
 func formatAnnotationDate(cx *core.Scope, date, now time.Time, prefs datePreferences) string {
@@ -78,6 +67,33 @@ func (w *workbench) openGitAnnotateRevisionDialog(tab *buffer) {
 	w.openDialog.Set(gitAnnotateRevisionDialogID)
 }
 
+func (w *workbench) openFileWithGitBlame(tree *projectTree, rootRel, repoRel, revision string) {
+	if tree == nil || repoRel == "" {
+		return
+	}
+	projectRel := repoRel
+	if rootRel != "" && rootRel != "." {
+		projectRel = filepath.ToSlash(filepath.Join(rootRel, repoRel))
+	}
+	w.openEditor(tree.root, filepath.FromSlash(projectRel), editorOpening{
+		inEditor: true,
+		onReady: func(tab *buffer) {
+			if tab == nil || !w.canAnnotateBuffer(tab) {
+				return
+			}
+			tab.annotations.Set(true)
+			tab.annotationPopup.Set(nil)
+			tab.annotationSelected.Set("")
+			if revision != "" {
+				tab.annotationHistory.Set([]gitAnnotationRevision{{commit: revision, path: repoRel}})
+			} else {
+				tab.annotationHistory.Set(nil)
+			}
+			tab.ref.Focus()
+		},
+	})
+}
+
 func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	return core.Show{When: func() bool { return w.openDialog.Get() == gitAnnotateRevisionDialogID }, Then: func(cx *core.Scope) core.Node {
@@ -85,9 +101,26 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 		if d == nil || d.tab == nil {
 			return nil
 		}
-		rev := core.NewSignal(cx, "HEAD~1")
-		closeDlg := func() { w.openDialog.Set("") }
+		tree := w.project.Get()
+		rev := core.NewSignal(cx, "")
+		commits := core.NewSignalFunc(cx, []workspace.GitCommit(nil), nil)
+		loading := core.NewSignal(cx, true)
+		resolving := core.NewSignal(cx, false)
+		loadErr := core.NewSignal(cx, "")
+		selectedHash := core.NewSignal(cx, "")
+		var resolveCancel context.CancelFunc
+		closeDlg := func() {
+			if resolveCancel != nil {
+				resolveCancel()
+				resolveCancel = nil
+			}
+			w.openDialog.Set("")
+		}
 		cx.Cleanup(func() {
+			if resolveCancel != nil {
+				resolveCancel()
+				resolveCancel = nil
+			}
 			if w.annotateRevisionDialog == d {
 				w.annotateRevisionDialog = nil
 			}
@@ -97,21 +130,241 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 				}
 			})
 		})
-		submit := func() {
-			target := strings.TrimSpace(rev.Get())
-			if target == "" {
-				return
+		rootRel, repoRel, hasGitRoot := "", "", false
+		if tree != nil {
+			rootRel, repoRel, hasGitRoot = resolveFileGitRoot(tree, d.tab.path.GetUntracked())
+			if hasGitRoot {
+				cx.Effect(func() {
+					ctx, cancel := context.WithCancel(cx.Context())
+					cx.Cleanup(cancel)
+					go func() {
+						reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+						defer reqCancel()
+						repo, err := tree.root.GitRootFolder(rootRel)
+						if err != nil {
+							cx.Post(func() {
+								if ctx.Err() == nil {
+									loading.Set(false)
+									loadErr.Set(w.gitError(err))
+								}
+							})
+							return
+						}
+						history, err := repo.GitLog(reqCtx, "", repoRel, "", 200)
+						cx.Post(func() {
+							if ctx.Err() != nil {
+								return
+							}
+							loading.Set(false)
+							if err != nil {
+								msg := err.Error()
+								if strings.Contains(msg, "bad revision 'HEAD'") || strings.Contains(msg, "does not have any commits yet") {
+									commits.Set(nil)
+									return
+								}
+								loadErr.Set(w.gitError(err))
+								return
+							}
+							commits.Set(history)
+							if len(history) > 0 && strings.TrimSpace(rev.GetUntracked()) == "" {
+								selectedHash.Set(history[0].Hash)
+							}
+						})
+					}()
+				})
+			} else {
+				loading.Set(false)
 			}
+		} else {
+			loading.Set(false)
+		}
+
+		filtered := core.NewMemoFunc(cx, func() []workspace.GitCommit {
+			all := commits.Get()
+			q := strings.ToLower(strings.TrimSpace(rev.Get()))
+			if q == "" {
+				return all
+			}
+			out := make([]workspace.GitCommit, 0, len(all))
+			for _, c := range all {
+				if strings.Contains(strings.ToLower(c.Hash), q) ||
+					strings.Contains(strings.ToLower(c.Short), q) ||
+					strings.Contains(strings.ToLower(c.Subject), q) ||
+					strings.Contains(strings.ToLower(c.Author), q) {
+					out = append(out, c)
+				}
+			}
+			return out
+		}, nil)
+
+		applyResolvedCommit := func(resolvedHash string) {
 			d.tab.annotations.Set(true)
 			d.tab.annotationPopup.Set(nil)
 			d.tab.annotationSelected.Set("")
 			d.tab.annotationHistory.Update(func(stack []gitAnnotationRevision) []gitAnnotationRevision {
-				return append(slices.Clone(stack), gitAnnotationRevision{commit: target})
+				return append(slices.Clone(stack), gitAnnotationRevision{commit: resolvedHash})
 			})
 			w.openDialog.Set("")
 			d.tab.ref.Focus()
 		}
-		dialog := centeredDialog(cx, 440)
+		applyRevision := func(target string) {
+			target = strings.TrimSpace(target)
+			if target == "" || resolving.GetUntracked() {
+				return
+			}
+			if tree == nil || !hasGitRoot {
+				loadErr.Set(tr.NoGitRepository())
+				return
+			}
+			loadErr.Set("")
+			if resolveCancel != nil {
+				resolveCancel()
+			}
+			ctx, cancel := context.WithCancel(cx.Context())
+			resolveCancel = cancel
+			resolving.Set(true)
+			go func() {
+				reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+				defer reqCancel()
+				repo, err := tree.root.GitRootFolder(rootRel)
+				if err == nil {
+					target, err = repo.GitResolveCommitRevision(reqCtx, target)
+				}
+				cx.Post(func() {
+					if ctx.Err() != nil || w.annotateRevisionDialog != d {
+						return
+					}
+					resolving.Set(false)
+					if err != nil {
+						loadErr.Set(tr.GitRevisionNotFound())
+						return
+					}
+					applyResolvedCommit(target)
+				})
+			}()
+		}
+		submit := func() {
+			target := strings.TrimSpace(rev.Get())
+			if target == "" {
+				target = strings.TrimSpace(selectedHash.Get())
+			}
+			applyRevision(target)
+		}
+
+		now := cx.WallTime().Local()
+		datePrefs := w.datePreferences.Get()
+		historyList := core.List{
+			TestID:        "git-annotate-revision.list",
+			EstimatedSize: 28,
+			Style:         core.Style{Height: core.Pt(240), MinHeight: core.Pt(120)},
+			Count:         func() int { return len(filtered.Get()) },
+			Key: func(i int) any {
+				items := filtered.Get()
+				if i < 0 || i >= len(items) {
+					return i
+				}
+				return items[i].Hash
+			},
+			Row: func(rowScope *core.Scope, listRow core.ListRow) core.Node {
+				itemAt := func() (workspace.GitCommit, bool) {
+					items := filtered.Get()
+					i := listRow.Index()
+					if i < 0 || i >= len(items) {
+						return workspace.GitCommit{}, false
+					}
+					return items[i], true
+				}
+				return core.View{
+					TestID:  "git-annotate-revision.row",
+					Role:    core.RoleOption,
+					NoFocus: true,
+					LabelFunc: func() string {
+						c, ok := itemAt()
+						if !ok {
+							return ""
+						}
+						return c.Short + " " + c.Subject
+					},
+					Selected: func() bool {
+						c, ok := itemAt()
+						return ok && selectedHash.Get() == c.Hash
+					},
+					Style: row.Merge(core.Style{
+						Gap:          8,
+						Height:       core.Pt(28),
+						Padding:      core.Symmetric(0, 8),
+						CornerRadius: 4,
+						Cursor:       core.CursorPointer,
+					}),
+					StyleFunc: func() core.Style {
+						p := rowScope.Palette()
+						c, ok := itemAt()
+						if ok && selectedHash.Get() == c.Hash {
+							return core.Style{Background: p.Selection, Color: p.Colors["strong"]}
+						}
+						return core.Style{Hover: &core.Style{Background: p.SurfaceHover}}
+					},
+					OnPress: func(event core.PressEvent) {
+						c, ok := itemAt()
+						if !ok {
+							return
+						}
+						selectedHash.Set(c.Hash)
+						rev.Set(c.Hash)
+						if event.Clicks >= 2 {
+							applyRevision(c.Hash)
+						}
+					},
+					Children: []core.Node{
+						core.Text{
+							ContentFunc: func() string {
+								if c, ok := itemAt(); ok {
+									return c.Short
+								}
+								return ""
+							},
+							MaxLines:  1,
+							Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Width: core.Pt(64), FlexShrink: core.NoShrink},
+							StyleFunc: ui.Colored(role(rowScope, "link")),
+						},
+						core.Text{
+							ContentFunc: func() string {
+								if c, ok := itemAt(); ok {
+									return c.Subject
+								}
+								return ""
+							},
+							MaxLines: 1,
+							Style:    core.Style{FontSize: bodySize, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+						},
+						core.Text{
+							ContentFunc: func() string {
+								if c, ok := itemAt(); ok {
+									return c.Author
+								}
+								return ""
+							},
+							MaxLines:  1,
+							Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(110), FlexShrink: core.NoShrink},
+							StyleFunc: ui.Colored(role(rowScope, "textMuted")),
+						},
+						core.Text{
+							ContentFunc: func() string {
+								if c, ok := itemAt(); ok && !c.Date.IsZero() {
+									return formatAnnotationDate(rowScope, c.Date, now, datePrefs)
+								}
+								return ""
+							},
+							MaxLines:  1,
+							Style:     core.Style{FontSize: labelSize, Width: core.Pt(78), TextAlign: core.TextAlignRight, FlexShrink: core.NoShrink},
+							StyleFunc: ui.Colored(role(rowScope, "textMuted")),
+						},
+					},
+				}
+			},
+		}
+
+		dialog := centeredDialog(cx, 620)
 		dialog.TestID = gitAnnotateRevisionDialogID
 		dialog.LabelFunc = tr.GitBlameAnnotateRevisionTitle
 		dialog.DefaultOpen = true
@@ -119,12 +372,62 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 		dialog.Children = []core.Node{
 			centeredDialogTitle(cx, tr.GitBlameAnnotateRevisionTitle, closeDlg, nil),
 			core.View{Style: core.Style{Padding: core.All(14), Gap: 8}, Children: []core.Node{
-				ui.Input{TestID: "git-annotate-revision.input", LabelFunc: tr.GitBlameAnnotateRevisionTitle,
-					PlaceholderFunc: tr.GitBlameAnnotateRevisionPlaceholder, Value: rev.Get, OnChange: rev.Set, NoAutoCorrect: true},
+				ui.Input{
+					TestID:          "git-annotate-revision.input",
+					LabelFunc:       tr.GitBlameAnnotateRevisionTitle,
+					PlaceholderFunc: tr.GitBlameAnnotateRevisionPlaceholder,
+					Value:           rev.Get,
+					OnChange: func(v string) {
+						rev.Set(v)
+						loadErr.Set("")
+						if strings.TrimSpace(v) != "" {
+							selectedHash.Set("")
+						}
+					},
+					OnSubmit:      func(string) { submit() },
+					NoAutoCorrect: true,
+				},
+				notice(cx, "git-annotate-revision.error", loadErr),
+				core.View{
+					Role:      core.RoleListbox,
+					LabelFunc: tr.GitBlameRevisionHistory,
+					Style:     core.Style{CornerRadius: 6, BorderWidth: 1, Overflow: core.Hidden},
+					StyleFunc: func() core.Style {
+						return core.Style{Background: role(cx, "surface")(), BorderColor: role(cx, "line")()}
+					},
+					Children: []core.Node{
+						core.Show{When: loading.Get, Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								ContentFunc: tr.Loading,
+								Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
+								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							}
+						}},
+						core.Show{When: func() bool { return !loading.Get() && len(filtered.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								TestID:      "git-annotate-revision.empty",
+								ContentFunc: tr.GitBlameNoRevisions,
+								Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
+								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							}
+						}},
+						core.Show{When: func() bool { return !loading.Get() && len(filtered.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
+							return historyList
+						}},
+					},
+				},
 				gitDialogButtons(
 					ui.Button{TestID: "git-annotate-revision.cancel", TextFunc: tr.Cancel, Variant: ui.ButtonOutline, OnPress: closeDlg},
-					ui.Button{TestID: "git-annotate-revision.submit", TextFunc: tr.AnnotateWithGitBlame, Variant: ui.ButtonPrimary,
-						Disabled: func() bool { return strings.TrimSpace(rev.Get()) == "" }, OnPress: submit},
+					ui.Button{
+						TestID:   "git-annotate-revision.submit",
+						TextFunc: tr.AnnotateWithGitBlame,
+						Variant:  ui.ButtonPrimary,
+						Busy:     resolving.Get,
+						Disabled: func() bool {
+							return resolving.Get() || (strings.TrimSpace(rev.Get()) == "" && strings.TrimSpace(selectedHash.Get()) == "")
+						},
+						OnPress: submit,
+					},
 				),
 			}},
 		}
@@ -379,7 +682,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 			state.Set(gitBlameSnapshot{})
 			return
 		}
-		tree, path, version := w.project.Get(), tab.path.Get(), tab.version.Get()
+		tree, path, version := w.bufferProjectTree(tab), tab.path.Get(), tab.version.Get()
 		if tree == nil || tab.disk == nil || tab.disk.Folder().Path != tree.root.Path {
 			cachedValid = false
 			state.Set(gitBlameSnapshot{})
@@ -432,7 +735,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 				repo, err := tree.root.GitRootFolder(rootRel)
 				if err != nil {
 					cx.Post(func() {
-						if ctx.Err() == nil && w.project.Get() == tree && tab.path.Get() == path && tab.version.Get() == version {
+						if ctx.Err() == nil && tab.path.Get() == path && tab.version.Get() == version {
 							cachedValid = false
 							state.Set(gitBlameSnapshot{rootRel: rootRel, repoRel: repoRel, rev: rev, err: w.gitError(err)})
 						}
@@ -455,7 +758,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 				}
 				blame, err := repo.GitBlameWithOptions(request, targetPath, opts)
 				cx.Post(func() {
-					if ctx.Err() != nil || w.project.Get() != tree || tab.path.Get() != path || tab.version.Get() != version {
+					if ctx.Err() != nil || tab.path.Get() != path || tab.version.Get() != version {
 						return
 					}
 					if err != nil {
@@ -715,13 +1018,6 @@ func formatAnnotationAuthorName(author string, mode gitAnnotationNameMode) strin
 	return chosen
 }
 
-func formatAnnotationAuthor(author string, shortNames bool) string {
-	if !shortNames {
-		return formatAnnotationAuthorName(author, gitAnnotationNameFullName)
-	}
-	return formatAnnotationAuthorName(author, gitAnnotationNameLastName)
-}
-
 func formatAnnotationCoordinate(line workspace.GitBlameLine) string {
 	if line.OriginalPath != "" && line.OriginalLine > 0 {
 		return line.OriginalPath + ":" + strconv.Itoa(line.OriginalLine)
@@ -894,10 +1190,12 @@ func (a *editorGitAnnotations) openLineDiff(tree *projectTree, rootRel string, c
 	}
 	change := workspace.GitChange{Path: path}
 	a.w.openGitFileDiff(&gitFileDiff{
-		tree: tree,
-		key:  "blame\x00" + rootRel + "\x00" + commit + "\x00" + path,
-		path: path,
-		id:   "git-file-diff.patch",
+		tree:     tree,
+		key:      "blame\x00" + rootRel + "\x00" + commit + "\x00" + path,
+		path:     path,
+		rootRel:  rootRel,
+		revision: commit,
+		id:       "git-file-diff.patch",
 		load: func(ctx context.Context) (string, error) {
 			repo, err := tree.root.GitRootFolder(rootRel)
 			if err != nil {
@@ -927,13 +1225,13 @@ func (a *editorGitAnnotations) contextMenuItems(cx *core.Scope, snap gitBlameSna
 			}},
 			desktop.MenuItem{Label: tr.GitCopyRevision(), OnSelect: func() { cx.SetClipboard(l.Commit) }},
 			desktop.MenuItem{Separator: true},
-			desktop.MenuItem{Label: blameText(cx, "Annotate at Revision…", "注解指定修订版…"),
+			desktop.MenuItem{Label: tr.GitBlameAnnotateRevision(),
 				OnSelect: func() { a.w.openGitAnnotateRevisionDialog(a.tab) }},
-			desktop.MenuItem{Label: blameText(cx, "Annotate Revision", "注解此修订版"),
+			desktop.MenuItem{Label: tr.GitBlameAnnotateThisRevision(),
 				OnSelect: func() { a.pushRevision(l.Commit, l.OriginalPath) }},
 			desktop.MenuItem{Label: tr.GitBlameAnnotatePrevious(), Disabled: l.PreviousCommit == "",
 				OnSelect: func() { a.pushPreviousRevision(l) }},
-			desktop.MenuItem{Label: blameText(cx, "Show Commit in Git Log", "在 Git 日志中显示提交"),
+			desktop.MenuItem{Label: tr.GitBlameShowCommitInLog(),
 				Disabled: tree == nil || snap.rootRel != ".",
 				OnSelect: func() { a.w.showGitCommitInLog(tree, l.Commit) }},
 			desktop.MenuItem{Label: tr.GitBlameInspectCommit(), OnSelect: func() {
@@ -964,28 +1262,28 @@ func (a *editorGitAnnotations) contextMenuItems(cx *core.Scope, snap gitBlameSna
 			OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.ShowAuthor = boolPtr(!o.showAuthor()) }) }},
 		{Label: tr.SvnRevision(), Checkable: true, Checked: showRevision, Disabled: showRevision && colCount == 1,
 			OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.ShowRevision = !o.ShowRevision }) }},
-		{Label: blameText(cx, "Colors", "颜色"), Items: []desktop.MenuItem{
+		{Label: tr.GitBlameColors(), Items: []desktop.MenuItem{
 			{Label: tr.SettingsVcsLogColAuthor(), Radio: true, Checked: opts.ColorMode == gitAnnotationColorAuthor,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.ColorMode = gitAnnotationColorAuthor }) }},
-			{Label: blameText(cx, "Order", "按提交顺序"), Radio: true, Checked: opts.ColorMode == gitAnnotationColorAge,
+			{Label: tr.GitBlameColorOrder(), Radio: true, Checked: opts.ColorMode == gitAnnotationColorAge,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.ColorMode = gitAnnotationColorAge }) }},
 			{Label: tr.HideToolWindowButton(), Radio: true, Checked: opts.ColorMode == gitAnnotationColorNone,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.ColorMode = gitAnnotationColorNone }) }},
 		}},
-		{Label: blameText(cx, "Names", "姓名格式"), Items: []desktop.MenuItem{
-			{Label: blameText(cx, "Initials", "首字母缩写"), Radio: true, Checked: opts.NameMode == gitAnnotationNameInitials,
+		{Label: tr.GitBlameNames(), Items: []desktop.MenuItem{
+			{Label: tr.GitBlameNameInitials(), Radio: true, Checked: opts.NameMode == gitAnnotationNameInitials,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.NameMode = gitAnnotationNameInitials }) }},
-			{Label: blameText(cx, "Last Name", "姓"), Radio: true, Checked: opts.NameMode == gitAnnotationNameLastName,
+			{Label: tr.GitBlameNameLastName(), Radio: true, Checked: opts.NameMode == gitAnnotationNameLastName,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.NameMode = gitAnnotationNameLastName }) }},
-			{Label: blameText(cx, "First Name", "名"), Radio: true, Checked: opts.NameMode == gitAnnotationNameFirstName,
+			{Label: tr.GitBlameNameFirstName(), Radio: true, Checked: opts.NameMode == gitAnnotationNameFirstName,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.NameMode = gitAnnotationNameFirstName }) }},
-			{Label: blameText(cx, "Full Name", "全名"), Radio: true, Checked: opts.NameMode == gitAnnotationNameFullName,
+			{Label: tr.GitBlameNameFullName(), Radio: true, Checked: opts.NameMode == gitAnnotationNameFullName,
 				OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.NameMode = gitAnnotationNameFullName }) }},
 		}},
 		{Separator: true},
-		{Label: blameText(cx, "Ignore Whitespaces", "忽略空白"), Checkable: true, Checked: opts.IgnoreWhitespace,
+		{Label: tr.GitBlameIgnoreWhitespaces(), Checkable: true, Checked: opts.IgnoreWhitespace,
 			OnSelect: func() { a.setOptions(func(o *gitAnnotationOptions) { o.IgnoreWhitespace = !o.IgnoreWhitespace }) }},
-		{Label: blameText(cx, "Detect Movements Within File", "检测文件内的行移动"), Checkable: true, Checked: opts.Movement != gitAnnotationMovementNone,
+		{Label: tr.GitBlameDetectMovementsWithinFile(), Checkable: true, Checked: opts.Movement != gitAnnotationMovementNone,
 			OnSelect: func() {
 				a.setOptions(func(o *gitAnnotationOptions) {
 					if o.Movement == gitAnnotationMovementNone {
@@ -995,7 +1293,7 @@ func (a *editorGitAnnotations) contextMenuItems(cx *core.Scope, snap gitBlameSna
 					}
 				})
 			}},
-		{Label: blameText(cx, "Detect Movements Across Files", "检测跨文件的行移动"), Checkable: true, Checked: opts.Movement == gitAnnotationMovementAcrossFiles,
+		{Label: tr.GitBlameDetectMovementsAcrossFiles(), Checkable: true, Checked: opts.Movement == gitAnnotationMovementAcrossFiles,
 			OnSelect: func() {
 				a.setOptions(func(o *gitAnnotationOptions) {
 					if o.Movement == gitAnnotationMovementAcrossFiles {
@@ -1469,9 +1767,9 @@ func (a *editorGitAnnotations) historyPopup(cx *core.Scope) core.Node {
 									display = filepath.ToSlash(ch.Original) + " → " + display
 								}
 								fileRows = append(fileRows, base.Button{
-									TestID: "editor-git-blame-popup.file",
-									Label:  display,
-									Style:  row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 6), CornerRadius: 4, Height: core.Pt(22)}),
+									TestID:    "editor-git-blame-popup.file",
+									Label:     display,
+									Style:     row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 6), CornerRadius: 4, Height: core.Pt(22)}),
 									StyleFunc: func() core.Style { return hoverStyle(cx) },
 									OnPress: func(core.PressEvent) {
 										closePopup()

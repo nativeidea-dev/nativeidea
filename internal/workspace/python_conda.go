@@ -396,28 +396,6 @@ func UninstallCondaPackage(ctx context.Context, condaExe, envPrefix, pkgName str
 	return execCombined(ctx, spec.Executable, spec.Args...)
 }
 
-// ListCondaPackages queries `conda list -p <envPrefix> --json` and returns sorted PythonPackage entries.
-func ListCondaPackages(ctx context.Context, condaExe, envPrefix string, trusted bool) ([]PythonPackage, error) {
-	if !trusted {
-		return nil, ErrRestricted
-	}
-	if strings.TrimSpace(condaExe) == "" {
-		condaExe = FindCondaExecutable("", nil, nil)
-	}
-	spec, err := BuildCondaListCommand(condaExe, envPrefix)
-	if err != nil {
-		return nil, err
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	out, err := execCombined(ctx, spec.Executable, spec.Args...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseCondaListJSON([]byte(out), envPrefix)
-}
-
 // ParseCondaListJSON parses JSON output from `conda list --json`.
 func ParseCondaListJSON(data []byte, envPrefix string) ([]PythonPackage, error) {
 	var raw []struct {

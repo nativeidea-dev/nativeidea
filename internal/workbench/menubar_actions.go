@@ -160,10 +160,14 @@ func (w *workbench) menuBarActions(fileRequired, editorRequired, editableRequire
 			}},
 		{id: toggleRenderedDocsID, label: locales.Messages.MenuRenderDocComments, menu: view,
 			checked: func() bool { return w.editorAppearancePreferences.Get().RenderDocComments },
-			run:     func() { updateEditorAppearance(func(p *editorAppearancePreferences) { p.RenderDocComments = !p.RenderDocComments }) }},
+			run: func() {
+				updateEditorAppearance(func(p *editorAppearancePreferences) { p.RenderDocComments = !p.RenderDocComments })
+			}},
 		{id: toggleWhitespacesActionID, label: locales.Messages.MenuShowWhitespaces, menu: view,
 			checked: func() bool { return w.editorAppearancePreferences.Get().Whitespaces },
-			run:     func() { updateEditorAppearance(func(p *editorAppearancePreferences) { p.Whitespaces = !p.Whitespaces }) }},
+			run: func() {
+				updateEditorAppearance(func(p *editorAppearancePreferences) { p.Whitespaces = !p.Whitespaces })
+			}},
 		{id: toggleLineNumbersActionID, label: locales.Messages.MenuShowLineNumbers, menu: view,
 			checked: func() bool { return !w.editorAppearancePreferences.Get().NoNumbers },
 			run:     func() { updateEditorAppearance(func(p *editorAppearancePreferences) { p.NoNumbers = !p.NoNumbers }) }},
@@ -202,16 +206,27 @@ func (w *workbench) menuBarActions(fileRequired, editorRequired, editableRequire
 }
 
 func (w *workbench) revealLogDirectory() {
-	dir := w.cx.DataDir()
+	dir := w.cx.LogsDir()
+	if dir == "" {
+		dir = w.cx.DataDir()
+	}
 	if dir == "" {
 		return
 	}
-	_ = os.MkdirAll(dir, 0o755)
-	w.cx.RevealFile(dir, func(err error) {
-		if err != nil {
-			w.folderError.Set(w.reason(err))
-		}
-	})
+	cx := w.cx
+	go func() {
+		_ = os.MkdirAll(dir, 0o755)
+		cx.Post(func() {
+			if cx.Disposed() || w.disposed {
+				return
+			}
+			cx.RevealFile(dir, func(err error) {
+				if err != nil {
+					w.folderError.Set(w.reason(err))
+				}
+			})
+		})
+	}()
 }
 
 func (w *workbench) openNewWindow() {
@@ -229,7 +244,7 @@ func (w *workbench) openNewWindow() {
 		Title: "NativeIDEA", Width: width, Height: height,
 	}, func(cx *core.Scope) core.Node {
 		cx.SetLocale(locale)
-		next := newWorkbench(cx)
+		next := newSecondaryWorkbench(cx)
 		next.windowOwner = owner
 		next.joinWorkbenchWindows(w)
 		return next.view()

@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"fmt"
-	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -327,9 +326,9 @@ func builtinDotnetJSONSchemas() []map[string]any {
 					"sdk": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"version":          map[string]any{"type": "string"},
-							"rollForward":      map[string]any{"type": "string", "enum": []string{"patch", "feature", "minor", "major", "latestPatch", "latestFeature", "latestMinor", "latestMajor", "disable"}},
-							"allowPrerelease":  map[string]any{"type": "boolean"},
+							"version":         map[string]any{"type": "string"},
+							"rollForward":     map[string]any{"type": "string", "enum": []string{"patch", "feature", "minor", "major", "latestPatch", "latestFeature", "latestMinor", "latestMajor", "disable"}},
+							"allowPrerelease": map[string]any{"type": "boolean"},
 						},
 					},
 					"msbuild-sdks": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
@@ -612,12 +611,4 @@ func (w *workbench) jsonSchemaMappingsSettingsView(cx *core.Scope, d *settingsDi
 	return settingsPageWithHeader("settings.jsonSchemas",
 		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsJSONSchemaMappings),
 		content)
-}
-
-func mergeJSONSchemaConfigMap(dst, src map[string]any) map[string]any {
-	if dst == nil {
-		dst = make(map[string]any, len(src))
-	}
-	maps.Copy(dst, src)
-	return dst
 }

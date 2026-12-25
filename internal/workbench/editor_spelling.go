@@ -33,7 +33,7 @@ func (w *workbench) watchSpelling(cx *core.Scope, b *buffer) {
 	var previousProject *projectTree
 	cx.Effect(func() {
 		version, path, text := b.version.Get(), b.path.Get(), b.text
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(b)
 		root := ""
 		if tree != nil {
 			root = tree.root.Path
@@ -41,7 +41,7 @@ func (w *workbench) watchSpelling(cx *core.Scope, b *buffer) {
 		w.spellingRevision.Get()
 		accepted := slices.Concat(w.spellingWords.Get(), w.spellingProjectWords.Get()[root])
 		paths := w.spellingPaths(root)
-		overrides := w.activeInspectionOverrides()
+		overrides := w.inspectionOverridesFor(tree)
 		sequence++
 		mine := sequence
 		if len(b.spelling.GetUntracked().typos) > 0 {
@@ -80,7 +80,7 @@ func (w *workbench) watchSpelling(cx *core.Scope, b *buffer) {
 					}
 				}
 				cx.Post(func() {
-					if err == nil && ctx.Err() == nil && mine == sequence && w.project.Get() == tree && b.version.Get() == version && b.path.Get() == path {
+					if err == nil && ctx.Err() == nil && mine == sequence && b.version.Get() == version && b.path.Get() == path {
 						b.spelling.Set(spellingReport{text: text, typos: typos, ranges: ranges})
 					}
 				})
@@ -126,7 +126,7 @@ func (w *workbench) spellingDiagnostics(b *buffer) []editor.Diagnostic {
 			Severity: editor.SeverityInfo, Source: "Spelling", Message: tr.SpellingTypo(typo.Word),
 		})
 	}
-	return w.filteredInspections("spelling", items)
+	return w.filteredInspectionsFor(w.bufferProjectTree(b), "spelling", items)
 }
 
 func (w *workbench) spellingAtCaret(b *buffer) (spelling.Typo, bool) {

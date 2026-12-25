@@ -41,6 +41,9 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 			return fs.ErrInvalid
 		}
 	}
+	if strings.ContainsAny(settings.ActiveProfiles, "\x00\r\n") {
+		return fs.ErrInvalid
+	}
 	for _, entry := range environment {
 		key, _, ok := strings.Cut(entry, "=")
 		if !ok || key == "" || strings.ContainsAny(entry, "\x00\r\n") {
@@ -51,6 +54,18 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 	workingDirectory, err := f.taskDirectory(directory)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(settings.RunnerJRE) == "" {
+		if _, explicitEnvJDK := LookupEnvSlice(environment, "JAVA_HOME"); !explicitEnvJDK {
+			if target := f.DetectProjectJavaTarget(settings.LocalRepository); target.TargetMajor > 0 {
+				if res, resErr := ResolveProjectJDKForTarget("", target.TargetMajor, target.PreferredJDKName, JavaSDKDiscoveryOptions{}); resErr == nil {
+					settings.RunnerJRE = res.SDK.Home
+					if res.Warning != "" && emit != nil {
+						emit(GoEvent{Action: "output", Stream: GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+					}
+				}
+			}
+		}
 	}
 	settings, err = f.resolveMavenSettings(settings)
 	if err != nil {
@@ -120,15 +135,6 @@ func (f *Folder) resolveMavenCommand(settings MavenExecutionSettings, configured
 			return filepath.Join(f.Path, filepath.FromSlash(wrapper)), nil
 		},
 	})
-}
-
-func (f *Folder) mavenCommand(settings MavenExecutionSettings, configured, projectDirectory, workingDirectory string,
-	environment []string) (string, error) {
-	resolved, err := f.resolveMavenCommand(settings, configured, projectDirectory, workingDirectory, environment)
-	if err != nil {
-		return "", err
-	}
-	return resolved.Executable, nil
 }
 
 func (f *Folder) findMavenWrapper(projectDirectory string) (string, error) {
@@ -240,9 +246,10 @@ func hasMavenOption(arguments []string, short, long string) bool {
 }
 
 func hasMavenProperty(arguments []string, name string) bool {
-	prefix := "-D" + name + "="
+	exact := "-D" + name
+	prefix := exact + "="
 	for _, argument := range arguments {
-		if strings.HasPrefix(argument, prefix) {
+		if argument == exact || strings.HasPrefix(argument, prefix) {
 			return true
 		}
 	}
@@ -275,10 +282,6 @@ func ValidMavenThreadCount(value string) bool {
 	}
 	count, err := strconv.ParseFloat(value, 64)
 	return err == nil && count > 0
-}
-
-func mavenEnvironment(base []string, settings MavenExecutionSettings, configured []string) []string {
-	return mavenEnvironmentWithResolved(base, settings, ResolvedMaven{}, configured)
 }
 
 func mavenEnvironmentWithResolved(base []string, settings MavenExecutionSettings, resolved ResolvedMaven, configured []string) []string {

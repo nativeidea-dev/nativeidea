@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -84,7 +85,7 @@ func newMavenToolState(cx *core.Scope) *mavenToolState {
 }
 
 func (w *workbench) reloadMavenProject(tree *projectTree) {
-	if tree == nil || tree.maven == nil {
+	if tree == nil || tree.root == nil || tree.maven == nil || w.cx.Disposed() || w.disposed {
 		return
 	}
 	state := tree.maven
@@ -94,12 +95,16 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 	state.reloadPending.Set(false)
 	state.errorText.Set("")
 	rootPath := tree.root.Path
+	trusted := tree.trusted != nil && tree.trusted.GetUntracked()
 	mavenSettings := w.effectiveMavenExecutionSettings(rootPath)
 	jdkHome := w.effectiveJavaJDKForRoot(rootPath, mavenSettings.RunnerJRE)
 	linkedPOMs := w.mavenLinkedPOMs(rootPath)
 	go func() {
-		jdkVersion := ""
-		if jdkHome != "" {
+		if tree.ctx.Err() != nil || w.cx.Disposed() {
+			return
+		}
+		jdkVersion := workspace.ReadJavaSDKVersionFromRelease(jdkHome)
+		if jdkVersion == "" && trusted && jdkHome != "" {
 			if sdk, err := workspace.ValidateJavaSDK(jdkHome); err == nil {
 				jdkVersion = sdk.Version
 			}
@@ -118,8 +123,11 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 				linked = append(linked, extModel)
 			}
 		}
+		if tree.ctx.Err() != nil || w.cx.Disposed() {
+			return
+		}
 		w.cx.Post(func() {
-			if w.project.Get() != tree || state.request != req {
+			if tree.ctx.Err() != nil || w.cx.Disposed() || w.disposed || w.project.Get() != tree || state.request != req {
 				return
 			}
 			state.loading.Set(false)
@@ -127,6 +135,7 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 				state.model.Set(nil)
 				state.linkedModels.Set(nil)
 				state.errorText.Set(w.reason(err))
+				tree.refreshJVMLayout()
 				return
 			}
 			state.model.Set(model)
@@ -673,6 +682,14 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 		state.expanded.Set(nil)
 	})
 
+	analyzeDepsBtn := iconButton(cx, "maven.analyzeDependencies", tr.AnalyzeDependencies, icons.BuildDependencies, 20, func() {
+		_, modPath := currentTarget()
+		w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+			buildSystem: workspace.DependencyBuildSystemMaven,
+			moduleID:    modPath,
+		})
+	})
+
 	settingsBtn := iconButton(cx, "maven.settings", tr.MavenToolSettings, icons.Settings, 20, func() {
 		w.showSettingsPage(mavenSettingsPage)
 	})
@@ -696,6 +713,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 			runGoalBtn,
 			executeGoalBtn,
 			downloadSourcesBtn,
+			analyzeDepsBtn,
 			offlineToggleBtn,
 			skipTestsToggleBtn,
 			toolbarDivider(),
@@ -788,12 +806,20 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 						if choice, hasChoice := choices[prof.ID]; hasChoice {
 							return choice
 						}
-						return prof.ActiveByDefault || prof.Active
+						return prof.Active
 					}
 					isDefault := func() bool {
-						choices := w.mavenProfileChoices(rootPath)
-						_, hasChoice := choices[prof.ID]
-						return !hasChoice && prof.ActiveByDefault
+						prefs := w.effectiveMavenPreferences(rootPath)
+						choices := parseMavenProfileChoices(prefs.ProfileChoices)
+						if _, hasChoice := choices[prof.ID]; hasChoice {
+							return false
+						}
+						if len(choices) == 0 && strings.TrimSpace(prefs.ActiveProfiles) == "" {
+							if _, inIdea := parseIdeaProfilesToChoices(w.cachedIdeaMavenActiveProfiles(rootPath))[prof.ID]; inIdea {
+								return false
+							}
+						}
+						return prof.Active && prof.ActiveByDefault
 					}
 					return core.View{
 						Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
@@ -881,10 +907,123 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 				}
 
 				return core.View{
-					Style:    row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
+					Style: row.Merge(core.Style{Gap: 5, Padding: core.Edges{Left: core.Points(entry.Depth) * 12, Right: 6}}),
+					OnContextMenu: func(event core.ContextMenuEvent) {
+						state.selected.Set(entry.ID)
+						var menuItems []desktop.MenuItem
+						pomRel := resolveMavenNodePOMPath(rootPath, meta.projectDir, meta.modulePath)
+						switch meta.kind {
+						case mavenNodeProject:
+							menuItems = []desktop.MenuItem{
+								{
+									Label: tr.AnalyzeDependencies(),
+									Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+											buildSystem: workspace.DependencyBuildSystemMaven,
+										})
+									},
+								},
+								{
+									Label:    tr.MavenToolReload(),
+									Icon:     desktop.MenuIcon{SVG: icons.Refresh.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.reloadMavenProject(tree) },
+								},
+								{
+									Label:    tr.DependencyAnalyzerGoToPOM(),
+									Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.jumpToDependencyBuildFile(tree, pomRel, 0) },
+								},
+							}
+						case mavenNodeModule, mavenNodeDependencies:
+							modID := meta.modulePath
+							menuItems = []desktop.MenuItem{
+								{
+									Label: tr.AnalyzeDependencies(),
+									Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+											buildSystem: workspace.DependencyBuildSystemMaven,
+											moduleID:    modID,
+										})
+									},
+								},
+								{
+									Label:    tr.DependencyAnalyzerGoToPOM(),
+									Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.jumpToDependencyBuildFile(tree, pomRel, 0) },
+								},
+							}
+						case mavenNodeDependency:
+							coord := meta.label
+							modID := meta.modulePath
+							menuItems = []desktop.MenuItem{
+								{
+									Label: tr.AnalyzeDependencies(),
+									Icon:  desktop.MenuIcon{SVG: icons.BuildDependencies.SVG(cx.Dark(), 14)},
+									OnSelect: func() {
+										w.openDependencyAnalyzer(tree, dependencyAnalyzerTarget{
+											buildSystem: workspace.DependencyBuildSystemMaven,
+											moduleID:    modID,
+											coordinate:  coord,
+										})
+									},
+								},
+								{
+									Label:    tr.DependencyAnalyzerCopyCoordinates(),
+									Icon:     desktop.MenuIcon{SVG: icons.Copy.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.copyDependencyCoordinate(tree, coord) },
+								},
+								{
+									Label:    tr.DependencyAnalyzerGoToPOM(),
+									Icon:     desktop.MenuIcon{SVG: icons.ExternalLink.SVG(cx.Dark(), 14)},
+									OnSelect: func() { w.jumpToDependencyBuildFile(tree, pomRel, 0) },
+								},
+							}
+						}
+						if len(menuItems) > 0 {
+							showPopupMenu(cx, menuItems, event.PagePosition, nil)
+						}
+					},
 					Children: children,
 				}
 			})
+		},
+	}
+
+	staleBanner := core.Show{
+		When: state.reloadPending.Get,
+		Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				TestID: "maven.staleBanner",
+				Style: row.Merge(core.Style{
+					Padding:    core.Symmetric(3, 10),
+					Gap:        6,
+					MinHeight:  core.Pt(28),
+					Borders:    core.Edges{Bottom: 1},
+					FlexShrink: core.NoShrink,
+				}),
+				StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+				Children: []core.Node{
+					icons.View(icons.MavenLoadChanges, 16, nil),
+					core.Text{
+						ContentFunc: tr.BuildFilesChangedSinceReload,
+						MaxLines:    1,
+						Style:       core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					},
+					ui.Button{
+						TestID:   "maven.staleBanner.reload",
+						TextFunc: tr.LoadMavenChanges,
+						Variant:  ui.ButtonGhost,
+						Size:     ui.SizeSmall,
+						Disabled: state.loading.Get,
+						OnPress: func() {
+							w.triggerFloatingBuildReload(tree, "maven")
+						},
+					},
+				},
+			}
 		},
 	}
 
@@ -895,7 +1034,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 		if state.model.Get() == nil && len(state.linkedModels.Get()) == 0 {
 			return executionEmpty(cx, "maven.empty", tr.MavenToolWindow, core.Text{ContentFunc: tr.MavenToolWindowNeedsProject})
 		}
-		return core.View{Style: fill, Children: []core.Node{toolbar, executeGoalBar, treeView}}
+		return core.View{Style: fill, Children: []core.Node{toolbar, staleBanner, executeGoalBar, treeView}}
 	})
 
 	return core.View{

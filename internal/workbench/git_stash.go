@@ -62,6 +62,32 @@ func (w *workbench) showGitStash(restore bool) {
 	w.openDialog.Set(gitStashID)
 }
 
+func (w *workbench) watchGitStashes(cx *core.Scope, tree *projectTree) {
+	g := tree.git
+	cx.Effect(func() {
+		g.refresh.Get()
+		if g.head.Get() == nil || g.busy.Get() {
+			if g.head.Get() == nil {
+				g.stashes.Set(nil)
+			}
+			return
+		}
+		ctx, cancel := context.WithCancel(cx.Context())
+		cx.Cleanup(cancel)
+		go func() {
+			list, err := tree.root.GitStashes(ctx)
+			cx.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				if err == nil {
+					g.stashes.Set(list)
+				}
+			})
+		}()
+	})
+}
+
 func (w *workbench) gitStashDialogView(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	dismiss := func() {

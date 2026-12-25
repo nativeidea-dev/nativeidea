@@ -9,14 +9,14 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/dlclark/regexp2/v2 v2.14.0
 	github.com/ebitengine/purego v0.11.3
-	github.com/firede/limu v0.5.1
+	github.com/firede/limu v0.5.2
 	github.com/go-delve/delve v1.27.2
 	github.com/go-text/typesetting v0.3.5
 	github.com/google/go-dap v0.12.0
 	github.com/kayrus/putty v1.0.5
-	github.com/nativeidea-dev/nativeidea-plugin-sdk v0.3.0
+	github.com/nativeidea-dev/nativeidea-plugin-sdk v0.4.0
 	github.com/nsgo-dev/nsgo v0.7.0
-	github.com/nsgo-dev/nsgo-diagram v0.0.0-20261203130021-0ab7cd224942
+	github.com/nsgo-dev/nsgo-rich v0.0.0-20261218093521-474a7c442d37
 	github.com/odvcencio/gotreesitter v0.59.0
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/pkg/sftp v1.13.13
@@ -25,6 +25,7 @@ require (
 	github.com/sourcegraph/jsonrpc2 v0.2.1
 	github.com/srwiley/oksvg v0.0.0-20261126071609-7c888656762b
 	github.com/srwiley/rasterx v0.0.0-20210519020934-456a8d69b780
+	github.com/ulikunitz/xz v0.5.15
 	github.com/vektah/gqlparser/v2 v2.5.64
 	github.com/yuin/goldmark v1.8.7
 	go.yaml.in/yaml/v3 v3.0.6
@@ -41,11 +42,13 @@ require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	github.com/agnivade/levenshtein v1.2.2 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
+	github.com/caelyreth/untie v0.5.1 // indirect
 	github.com/cilium/ebpf v0.22.0 // indirect
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/gdamore/encoding v1.0.1 // indirect
 	github.com/gdamore/tcell/v3 v3.6.0 // indirect
+	github.com/go-typeset/bidi v0.3.1 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
 	github.com/kr/fs v0.1.0 // indirect

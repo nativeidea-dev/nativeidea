@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-cross-build:
+    name: Lint, Vet & Cross-Build (Linux, Windows)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check gofmt
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            mapfile -t go_files < <(git diff --name-only --diff-filter=ACMRTUXB "origin/${BASE_REF}...HEAD" -- '*.go')
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "${BEFORE_SHA:-}" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            mapfile -t go_files < <(git diff --name-only --diff-filter=ACMRTUXB "${BEFORE_SHA}...HEAD" -- '*.go')
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            mapfile -t go_files < <(git diff --name-only --diff-filter=ACMRTUXB "HEAD~1...HEAD" -- '*.go')
+          else
+            go_files=()
+          fi
+          if [ "${#go_files[@]}" -eq 0 ]; then
+            echo "No modified Go files to check with gofmt."
+            exit 0
+          fi
+          unformatted=$(gofmt -l "${go_files[@]}")
+          if [ -n "$unformatted" ]; then
+            echo "::error::The following modified Go files are not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Run NSGo checks and license validation
+        run: |
+          set -euo pipefail
+          go tool nsgo check -jobs 1
+          go tool nsgo licenses -o /dev/null .
+      - name: Vet Linux and Windows targets
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+      - name: Cross-build Linux and Windows targets
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+      - name: Compile workbench test binaries (Windows and Linux)
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -c -o /dev/null ./internal/workbench
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o /dev/null ./internal/workbench
+
+  test-core:
+    name: Test Core Packages (-race)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run core package tests with race detector
+        run: |
+          set -euo pipefail
+          mapfile -t pkgs < <(go list ./... | grep -v '/internal/workbench$')
+          go test -race -count=1 -timeout 180s "${pkgs[@]}"
+
+  test-workbench:
+    name: Test Workbench (-race, shard ${{ matrix.shard }}/10)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run workbench tests with race detector (shard ${{ matrix.shard }}/10)
+        env:
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: 10
+        run: |
+          set -euo pipefail
+          tests=$(go test -race -list '^Test' ./internal/workbench \
+            | grep '^Test' \
+            | LC_ALL=C sort \
+            | awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '((NR - 1) % total) == idx')
+          count=$(printf '%s\n' "$tests" | sed '/^$/d' | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "No tests assigned to shard ${SHARD_INDEX}/${SHARD_TOTAL}."
+            exit 0
+          fi
+          pattern="^($(printf '%s\n' "$tests" | paste -sd '|' -))$"
+          echo "Running ${count} top-level tests in shard ${SHARD_INDEX}/${SHARD_TOTAL}"
+          go test -race -count=1 -timeout 25m -run "$pattern" ./internal/workbench
+
+  # NativeIDEA and NSGo are pure Go (CGO_ENABLED=0 via purego) with zero cgo in
+  # *_darwin*.go files, so cross-vetting and cross-compiling darwin/arm64 and
+  # darwin/amd64 on ubuntu-24.04 covers all macOS code & tests reliably without
+  # hitting hosted macOS arm64 runner capacity cancellations.
+  check-macos:
+    name: Vet & Compile Check (macOS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet macOS targets (arm64, amd64)
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go vet ./...
+      - name: Cross-build macOS packages and workbench test binaries
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go test -c -o /dev/null ./internal/workbench
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go test -c -o /dev/null ./internal/workbench

@@ -14,11 +14,6 @@ import (
 	"time"
 )
 
-func (f *Folder) runGoWithOutput(ctx context.Context, task GoTask, binary, dir string, tool GoToolConfig,
-	flags, targets []string, emit func(GoEvent)) error {
-	return f.runGoWithOutputAndTerminationTimeout(ctx, task, binary, dir, tool, flags, targets, 0, emit)
-}
-
 func (f *Folder) runGoWithOutputAndTerminationTimeout(ctx context.Context, task GoTask, binary, dir string, tool GoToolConfig,
 	flags, targets []string, grace time.Duration, emit func(GoEvent)) error {
 	outputDir := filepath.Clean(task.OutputDirectory)

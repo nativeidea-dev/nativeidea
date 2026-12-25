@@ -131,7 +131,10 @@ func TestSettingsGitRemotePolicies(t *testing.T) {
 	}
 	app.Clear("id:git-push.target")
 	app.Type("id:git-push.target", "release/v1")
-	app.WaitFor("text:main → origin/release/v1", uiWait)
+	app.WaitFor("text:Push Commits to origin/release/v1", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-push.run") && !app.Find("id:git-push.run").Props.Disabled
+	})
 	if !app.Find("id:git-push.force").Props.Disabled {
 		t.Fatal("Force Push was enabled on the protected release/v1 branch")
 	}
@@ -242,9 +245,21 @@ func TestSettingsGitCommitSignOff(t *testing.T) {
 	app.Press(option)
 	commit("Override sign-off", false)
 	prepare("next staged edit\n", "Sign off staged changes", true)
-	if !app.Find(option).Props.Checked {
-		t.Fatal("a per-commit override replaced the saved default")
+	if app.Find(option).Props.Checked {
+		t.Fatal("commit options did not preserve sign-off toggle across commits")
 	}
+	app.Press("id:commit.options")
+	app.WaitForGone(option, uiWait)
+	settings = openSettingsPage(t, app, "Git")
+	settings.Press("id:settings.git.project")
+	if !settings.Find("id:settings.git.signOff").Props.Checked {
+		t.Fatal("a commit options toggle replaced the saved project default")
+	}
+	settings.Press("id:settings.cancel")
+	waitSettingsWindowClosed(app)
+	app.Press("id:commit.options")
+	app.WaitFor(option, uiWait)
+	app.Press(option)
 	commit("Sign off staged changes", true)
 }
 

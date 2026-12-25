@@ -203,15 +203,54 @@ func (f *Folder) gitIndexSnapshot(ctx context.Context) (string, error) {
 	return f.git(ctx, "", "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv", "-z")
 }
 
+type GitDiffWhitespace uint8
+
+const (
+	GitDiffWhitespaceDefault GitDiffWhitespace = iota
+	GitDiffIgnoreAllSpace
+	GitDiffIgnoreSpaceChange
+	GitDiffIgnoreBlankLines
+)
+
+type GitDiffOptions struct {
+	Whitespace     GitDiffWhitespace
+	UnifiedContext int // <=0 defaults to 3
+}
+
+func (o GitDiffOptions) gitArgs() []string {
+	context := o.UnifiedContext
+	if context <= 0 {
+		context = 3
+	}
+	args := []string{"--unified=" + strconv.Itoa(context)}
+	switch o.Whitespace {
+	case GitDiffIgnoreAllSpace:
+		args = append(args, "--ignore-all-space")
+	case GitDiffIgnoreSpaceChange:
+		args = append(args, "--ignore-space-change")
+	case GitDiffIgnoreBlankLines:
+		args = append(args, "--ignore-blank-lines")
+	}
+	return args
+}
+
 func (f *Folder) GitDiff(ctx context.Context, change GitChange, staged bool) (string, error) {
-	return f.gitChangeDiff(ctx, change, staged, "")
+	return f.gitChangeDiff(ctx, change, staged, "", GitDiffOptions{})
+}
+
+func (f *Folder) GitDiffWithOptions(ctx context.Context, change GitChange, staged bool, opts GitDiffOptions) (string, error) {
+	return f.gitChangeDiff(ctx, change, staged, "", opts)
 }
 
 func (f *Folder) GitWorkingTreeDiff(ctx context.Context, change GitChange) (string, error) {
-	return f.gitChangeDiff(ctx, change, false, "HEAD")
+	return f.gitChangeDiff(ctx, change, false, "HEAD", GitDiffOptions{})
 }
 
-func (f *Folder) gitChangeDiff(ctx context.Context, change GitChange, staged bool, base string) (string, error) {
+func (f *Folder) GitWorkingTreeDiffWithOptions(ctx context.Context, change GitChange, opts GitDiffOptions) (string, error) {
+	return f.gitChangeDiff(ctx, change, false, "HEAD", opts)
+}
+
+func (f *Folder) gitChangeDiff(ctx context.Context, change GitChange, staged bool, base string, opts GitDiffOptions) (string, error) {
 	ctx = f.GitOperationContext(ctx)
 	if err := f.checkGitRoot(ctx); err != nil {
 		return "", err
@@ -223,8 +262,9 @@ func (f *Folder) gitChangeDiff(ctx context.Context, change GitChange, staged boo
 		}
 		return gitAddedFileDiff(change.Path, doc.Text), nil
 	}
-	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--full-index", "--unified=3",
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--full-index",
 		"--inter-hunk-context=0", "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= "}
+	args = append(args, opts.gitArgs()...)
 	if staged {
 		args = append(args, "--cached")
 	}
@@ -293,6 +333,134 @@ type gitCommitWriteOptions struct {
 	authorDate string
 }
 
+// ValidateGitAuthor reports whether an explicit --author value is free of
+// line breaks and NUL bytes.
+func ValidateGitAuthor(author string) bool {
+	return !strings.ContainsAny(author, "\r\n\x00")
+}
+
+// GitIndexSnapshotMatchesExcept reports whether two raw NUL-delimited cached
+// index snapshots (from gitIndexSnapshot) match on every path outside allowedPaths.
+func GitIndexSnapshotMatchesExcept(before, after string, allowedPaths map[string]bool) bool {
+	if before == after {
+		return true
+	}
+	bMap, bOK := parseGitIndexSnapshot(before)
+	aMap, aOK := parseGitIndexSnapshot(after)
+	if !bOK || !aOK {
+		return false
+	}
+	for p, header := range bMap {
+		if allowedPaths[p] {
+			continue
+		}
+		if aMap[p] != header {
+			return false
+		}
+	}
+	for p, header := range aMap {
+		if allowedPaths[p] {
+			continue
+		}
+		if bMap[p] != header {
+			return false
+		}
+	}
+	return true
+}
+
+func parseGitIndexSnapshot(raw string) (map[string]string, bool) {
+	entries := make(map[string]string)
+	for raw != "" {
+		header, rest, ok := strings.Cut(raw, "\x00")
+		if !ok || header == "" {
+			return nil, false
+		}
+		p, rest, ok := strings.Cut(rest, "\x00")
+		if !ok || p == "" {
+			return nil, false
+		}
+		entries[p] = header
+		raw = rest
+	}
+	return entries, true
+}
+
+// NormalizeGitAuthorDate validates and normalizes a user-entered commit author
+// date into an ISO-8601 timestamp with local timezone offset (YYYY-MM-DDTHH:MM:SS±HH:MM).
+// Empty input returns ("", true).
+func NormalizeGitAuthorDate(input string, loc *time.Location) (string, bool) {
+	trimmed := strings.TrimSpace(input)
+	if trimmed == "" {
+		return "", true
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	if strings.HasPrefix(trimmed, "@") {
+		secStr, tzStr, hasTZ := strings.Cut(trimmed[1:], " ")
+		secs, err := strconv.ParseInt(strings.TrimSpace(secStr), 10, 64)
+		if err != nil {
+			return "", false
+		}
+		t := time.Unix(secs, 0).In(loc)
+		if hasTZ {
+			tz := strings.TrimSpace(tzStr)
+			if tz == "" {
+				return "", false
+			}
+			switch {
+			case tz == "Z" || tz == "z":
+				t = t.In(time.UTC)
+			default:
+				parsedTZ, tzErr := time.Parse("-0700", tz)
+				if tzErr != nil {
+					parsedTZ, tzErr = time.Parse("-07:00", tz)
+				}
+				if tzErr != nil {
+					return "", false
+				}
+				t = t.In(parsedTZ.Location())
+			}
+		}
+		return t.Format("2006-01-02T15:04:05-07:00"), true
+	}
+	// Layouts with explicit timezone.
+	withTZ := []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04-07:00",
+		"2006-01-02T15:04-0700",
+		"2006-01-02 15:04:05 -0700",
+		"2006-01-02 15:04:05-07:00",
+		"2006-01-02 15:04:05 -07:00",
+		"2006-01-02 15:04:05Z07:00",
+		time.RFC1123Z,
+		time.RFC1123,
+		time.RFC822Z,
+	}
+	for _, layout := range withTZ {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.Format("2006-01-02T15:04:05-07:00"), true
+		}
+	}
+	// Local date/time layouts without explicit timezone.
+	localLayouts := []string{
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	}
+	for _, layout := range localLayouts {
+		if t, err := time.ParseInLocation(layout, trimmed, loc); err == nil {
+			return t.Format("2006-01-02T15:04:05-07:00"), true
+		}
+	}
+	return "", false
+}
+
 func (f *Folder) GitCommit(ctx context.Context, reviewed, message string) error {
 	_, err := f.gitCommitIndex(ctx, reviewed, message, gitCommitWriteOptions{}, nil, nil)
 	return err
@@ -350,6 +518,9 @@ func (f *Folder) writeGitCommit(ctx context.Context, message string, env []strin
 		args = append(args, "--no-verify")
 	}
 	if author := strings.TrimSpace(opts.author); author != "" {
+		if !ValidateGitAuthor(author) {
+			return fs.ErrInvalid
+		}
 		args = append(args, "--author="+author)
 	}
 	if date := strings.TrimSpace(opts.authorDate); date != "" {
@@ -497,6 +668,72 @@ func (f *Folder) GitStageHunk(ctx context.Context, change GitChange, staged bool
 	args := []string{"apply", "--cached", "--whitespace=nowarn"}
 	if staged {
 		args = append(args, "--reverse")
+	}
+	_, err = f.git(ctx, patch, append(args, "-")...)
+	return err
+}
+
+func (f *Folder) verifyNoSymlinkTraversal(rel string) error {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
+	if !validConflictPath(clean) {
+		return fs.ErrInvalid
+	}
+	root, err := f.project.open()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	parts := strings.Split(clean, "/")
+	for i := 1; i <= len(parts); i++ {
+		segment := strings.Join(parts[:i], "/")
+		info, err := root.Lstat(segment)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fs.ErrPermission
+		}
+		if i < len(parts) {
+			if !info.IsDir() {
+				return fs.ErrInvalid
+			}
+		} else if !info.Mode().IsRegular() {
+			return ErrRegular
+		}
+	}
+	return nil
+}
+
+// GitRevertHunk reverses a single reviewed hunk in the working tree (or index when staged).
+func (f *Folder) GitRevertHunk(ctx context.Context, change GitChange, staged bool, reviewed string, hunk int) error {
+	if !change.SupportsHunkStaging(staged) {
+		return fs.ErrInvalid
+	}
+	patch, err := gitHunkPatch(reviewed, hunk)
+	if err != nil {
+		return err
+	}
+	f.project.saves.Lock()
+	defer f.project.saves.Unlock()
+	if err := f.RequireTrust(); err != nil {
+		return err
+	}
+	if err := f.verifyNoSymlinkTraversal(change.Path); err != nil {
+		return err
+	}
+	current, err := f.GitDiff(ctx, change, staged)
+	if err != nil {
+		return err
+	}
+	if current != reviewed {
+		return ErrGitDiffChanged
+	}
+	args := []string{"apply", "--reverse", "--whitespace=nowarn"}
+	if staged {
+		args = append(args, "--cached")
 	}
 	_, err = f.git(ctx, patch, append(args, "-")...)
 	return err

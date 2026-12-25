@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -139,8 +140,9 @@ func (w *workbench) proxyHTTPClient(timeout time.Duration) *http.Client {
 // context cancellation while transport handshake/header timeouts guard stalls.
 func (w *workbench) proxyDownloadHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout:   0,
-		Transport: w.proxyHTTPTransport(),
+		Timeout:       0,
+		Transport:     w.proxyHTTPTransport(),
+		CheckRedirect: toolchain.SafeRedirectPolicy,
 	}
 }
 

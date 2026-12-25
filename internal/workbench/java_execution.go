@@ -2,9 +2,13 @@ package workbench
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -60,14 +64,14 @@ func javaProjectPresent(tree *projectTree) bool {
 	if mavenProjectPresent(tree) || gradleProjectPresent(tree) {
 		return true
 	}
-	if tab := tree.w.active.Get(); tab != nil && javaFile(tab.path.Get()) {
+	if tab := tree.activeTab(); tab != nil && javaFile(tab.path.Get()) {
 		return true
 	}
 	return false
 }
 
 func isJavaBuildTool(tool string) bool {
-	return tool == "javac" || tool == "gradle-build"
+	return tool == "javac" || tool == "gradle-build" || tool == "maven-build"
 }
 
 func isTestExecutionConfig(config goRunConfig) bool {
@@ -92,14 +96,59 @@ func (w *workbench) effectiveGradleExecutionSettings(root string) workspace.Grad
 	}
 }
 
-// defaultJavaRunConfigs discovers runnable Spring Boot and Java Application classes
-// across single-module and multi-module Maven/Gradle projects, followed by standard
-// Maven/Gradle lifecycle configurations.
+func (w *workbench) scheduleJavaRunTargetDiscovery(tree *projectTree, rev int) {
+	if tree == nil || tree.root == nil {
+		return
+	}
+	if tree.javaRunTargets == nil {
+		tree.javaRunTargets = core.NewSignalFunc(w.cx, []workspace.JavaRunTarget(nil), slices.Equal[[]workspace.JavaRunTarget])
+	}
+	if tree.javaRunTargetsStarted && tree.javaRunTargetsRev == rev {
+		return
+	}
+	if tree.javaRunTargetsCancel != nil {
+		tree.javaRunTargetsCancel()
+	}
+	parentCtx := tree.ctx
+	if parentCtx == nil {
+		parentCtx = w.workbenchContext()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	tree.javaRunTargetsCancel = cancel
+	tree.javaRunTargetsStarted = true
+	tree.javaRunTargetsRev = rev
+	tree.javaRunTargetsReq++
+	req := tree.javaRunTargetsReq
+	folder := tree.root
+	go func() {
+		defer cancel()
+		targets := folder.DiscoverJavaRunTargets(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		w.cx.Post(func() {
+			if w.cx.Disposed() || w.project.Get() != tree || tree.javaRunTargetsReq != req {
+				return
+			}
+			tree.defaultRunConfigsValid = false
+			tree.javaRunTargets.Set(targets)
+		})
+	}()
+}
+
+// defaultJavaRunConfigs builds runnable Spring Boot and Java Application configurations
+// from asynchronously discovered targets (never blocking the NSGo UI goroutine), followed
+// by standard Maven/Gradle lifecycle configurations.
 func (w *workbench) defaultJavaRunConfigs(tree *projectTree) []goRunConfig {
 	if tree == nil || tree.root == nil {
 		return nil
 	}
-	targets := tree.root.DiscoverJavaRunTargets()
+	rev := tree.revision.Get()
+	w.scheduleJavaRunTargetDiscovery(tree, rev)
+	var targets []workspace.JavaRunTarget
+	if tree.javaRunTargets != nil {
+		targets = tree.javaRunTargets.Get()
+	}
 	nameCount := make(map[string]int, len(targets))
 	for _, t := range targets {
 		nameCount[t.SimpleName]++
@@ -232,7 +281,28 @@ func (w *workbench) javaContextRunConfigForTab(tree *projectTree, tab *buffer) (
 	if tree == nil || tab == nil || tab.input != nil {
 		return goRunConfig{}, false
 	}
-	return w.javaRunConfigForFile(tree, tab.path.Get(), tab.text)
+	path := tab.path.Get()
+	if !javaFile(path) {
+		return goRunConfig{}, false
+	}
+	version := tab.version.Get()
+	treeRev := tree.revision.Get()
+	if tab.javaRunCfgValid &&
+		tab.javaRunCfgTree == tree &&
+		tab.javaRunCfgPath == path &&
+		tab.javaRunCfgVersion == version &&
+		tab.javaRunCfgTreeRev == treeRev {
+		return tab.javaRunCfgValue, tab.javaRunCfgOK
+	}
+	cfg, ok := w.javaRunConfigForFile(tree, path, tab.text)
+	tab.javaRunCfgValid = true
+	tab.javaRunCfgTree = tree
+	tab.javaRunCfgPath = path
+	tab.javaRunCfgVersion = version
+	tab.javaRunCfgTreeRev = treeRev
+	tab.javaRunCfgValue = cfg
+	tab.javaRunCfgOK = ok
+	return cfg, ok
 }
 
 func (w *workbench) toggleGradleRunUsing(root string) string {
@@ -275,6 +345,24 @@ func (w *workbench) startJavaBuild(tree *projectTree, includeTests bool) {
 	}
 	root := tree.root.Path
 	gradlePrefs := w.effectiveGradlePreferences(root)
+	mavenPrefsRaw := w.effectiveMavenPreferences(root)
+	mavenPrefs := w.effectiveMavenExecutionSettings(root)
+	if mavenProjectPresent(tree) && mavenPrefsRaw.DelegateBuild {
+		encoding := w.effectiveConsolePreferences(root).Encoding
+		goal := "compile"
+		if includeTests {
+			goal = "test-compile"
+		}
+		config := goRunConfig{
+			Name:             filepath.Base(root) + " — Maven " + goal,
+			BuildTool:        "maven-build",
+			WorkingDirectory: ".",
+		}
+		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			return nil, tree.root.RunMaven(ctx, mavenPrefs, "mvn", []string{goal}, ".", nil, encoding, emit)
+		})
+		return
+	}
 	if gradleProjectPresent(tree) && gradlePrefs.RunUsing == "gradle" {
 		settings := w.effectiveGradleExecutionSettings(root)
 		encoding := w.effectiveConsolePreferences(root).Encoding
@@ -294,7 +382,6 @@ func (w *workbench) startJavaBuild(tree *projectTree, includeTests bool) {
 	}
 
 	jdkHome := w.effectiveJavaJDKForRoot(root, gradlePrefs.JVM)
-	mavenPrefs := w.effectiveMavenExecutionSettings(root)
 	if jdkHome == "" {
 		jdkHome = mavenPrefs.RunnerJRE
 	}
@@ -316,10 +403,6 @@ func (w *workbench) startJavaBuild(tree *projectTree, includeTests bool) {
 		_, err := tree.root.RunJavaBuild(ctx, opts, emit)
 		return nil, err
 	})
-}
-
-func (w *workbench) startMavenGoal(tree *projectTree, goal string) {
-	w.startMavenGoalForModule(tree, "", "", goal)
 }
 
 func (w *workbench) startMavenGoalForModule(tree *projectTree, projectDir, modulePath, goal string) {
@@ -514,6 +597,8 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 	encoding := w.effectiveConsolePreferences(root).Encoding
 	gradlePrefs := w.effectiveGradlePreferences(root)
 	mavenPrefs := w.effectiveMavenExecutionSettings(root)
+	defaultJavaHome := w.effectiveJavaHome(root)
+	beforeSnap := w.snapshotBeforeLaunch(tree, config)
 
 	switch config.TypeID {
 	case "spring-boot":
@@ -521,9 +606,9 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 		isExplicitMavenGoal := execLower == "mvn" || execLower == "mvnw" || execLower == "./mvnw" || execLower == ".\\mvnw" ||
 			strings.Contains(config.ArgumentsText, "spring-boot:run")
 		if isExplicitMavenGoal {
-			if config.ModuleDir != "" && config.ModuleDir != "." && !strings.Contains(config.ArgumentsText, "-pl") {
+			if mod := strings.TrimSpace(config.ModuleDir); mod != "" && mod != "." {
 				w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-					if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+					if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 						return nil, err
 					}
 					arguments, err := parseRunArguments(config.ArgumentsText)
@@ -535,8 +620,15 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 						return nil, err
 					}
 					mvnPrefs := mavenPrefs
-					mvnPrefs.RunnerJRE = w.effectiveJavaJDKForRoot(root, mvnPrefs.RunnerJRE)
-					mvnArgs := append([]string{"-pl", config.ModuleDir, "-am"}, arguments...)
+					mvnPrefs.RunnerJRE = firstNonEmpty(mvnPrefs.RunnerJRE, defaultJavaHome)
+					mvnArgs := arguments
+					if !hasMavenProjectsArg(arguments) {
+						safeMod, modErr := sanitizeMavenModuleDir(mod)
+						if modErr != nil {
+							return nil, modErr
+						}
+						mvnArgs = append([]string{"-pl", safeMod, "-am"}, arguments...)
+					}
 					return nil, tree.root.RunMaven(ctx, mvnPrefs, config.Executable, mvnArgs, ".", environment, encoding, emit)
 				})
 				return true
@@ -546,7 +638,7 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 		if (config.BuildTool == "gradle-java" || (gradleProjectPresent(tree) && !mavenProjectPresent(tree))) && gradlePrefs.RunUsing == "gradle" {
 			settings := w.effectiveGradleExecutionSettings(root)
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-				if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 					return nil, err
 				}
 				launch, err := resolveJavaAppLaunch(config)
@@ -575,14 +667,14 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 		}
 		if config.BuildTool == "maven-java" || mavenProjectPresent(tree) {
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-				if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 					return nil, err
 				}
 				launch, err := resolveJavaAppLaunch(config)
 				if err != nil {
 					return nil, err
 				}
-				jdkHome := w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, mavenPrefs.RunnerJRE))
+				jdkHome := firstNonEmpty(launch.JDKHome, mavenPrefs.RunnerJRE, defaultJavaHome)
 				mvnPrefs := mavenPrefs
 				mvnPrefs.RunnerJRE = jdkHome
 				environment, err := resolveRunConfigEnv(root, config)
@@ -606,14 +698,14 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 			return true
 		}
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			launch, err := resolveJavaAppLaunch(config)
 			if err != nil {
 				return nil, err
 			}
-			jdkHome := w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, gradlePrefs.JVM, mavenPrefs.RunnerJRE))
+			jdkHome := firstNonEmpty(launch.JDKHome, gradlePrefs.JVM, mavenPrefs.RunnerJRE, defaultJavaHome)
 			environment, err := resolveRunConfigEnv(root, config)
 			if err != nil {
 				return nil, err
@@ -639,11 +731,11 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 
 	case "jar-application":
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			p := hydrateRunConfigParams(config)
-			jdkHome := w.effectiveJavaJDKForRoot(root, firstNonEmpty(p["jre"], gradlePrefs.JVM, mavenPrefs.RunnerJRE))
+			jdkHome := firstNonEmpty(p["jre"], gradlePrefs.JVM, mavenPrefs.RunnerJRE, defaultJavaHome)
 			exe := rcJreJava(jdkHome)
 			var args []string
 			if vm, err := parseRunArguments(p["vmOptions"]); err != nil {
@@ -689,10 +781,7 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 					return w.startJavaRunConfiguration(tree, converted)
 				}
 			}
-			jdkHome := w.effectiveJavaJDKForRoot(root, gradlePrefs.JVM)
-			if jdkHome == "" {
-				jdkHome = mavenPrefs.RunnerJRE
-			}
+			jdkHome := firstNonEmpty(gradlePrefs.JVM, mavenPrefs.RunnerJRE, defaultJavaHome)
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
 				arguments, err := parseRunArguments(config.ArgumentsText)
 				if err != nil {
@@ -720,14 +809,14 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 		}
 		if config.BuildTool == "maven-java" || (mavenProjectPresent(tree) && !gradleProjectPresent(tree)) {
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-				if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 					return nil, err
 				}
 				launch, err := resolveJavaAppLaunch(config)
 				if err != nil {
 					return nil, err
 				}
-				jdkHome := w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, mavenPrefs.RunnerJRE))
+				jdkHome := firstNonEmpty(launch.JDKHome, mavenPrefs.RunnerJRE, defaultJavaHome)
 				mvnPrefs := mavenPrefs
 				mvnPrefs.RunnerJRE = jdkHome
 				environment, err := resolveRunConfigEnv(root, config)
@@ -753,7 +842,7 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 		if gradleProjectPresent(tree) && gradlePrefs.RunUsing == "gradle" {
 			settings := w.effectiveGradleExecutionSettings(root)
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-				if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+				if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 					return nil, err
 				}
 				launch, err := resolveJavaAppLaunch(config)
@@ -781,14 +870,14 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 			return true
 		}
 		w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
-			if err := w.runBeforeLaunchTasks(ctx, tree, config, emit); err != nil {
+			if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
 				return nil, err
 			}
 			launch, err := resolveJavaAppLaunch(config)
 			if err != nil {
 				return nil, err
 			}
-			jdkHome := w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, gradlePrefs.JVM, mavenPrefs.RunnerJRE))
+			jdkHome := firstNonEmpty(launch.JDKHome, gradlePrefs.JVM, mavenPrefs.RunnerJRE, defaultJavaHome)
 			environment, err := resolveRunConfigEnv(root, config)
 			if err != nil {
 				return nil, err
@@ -837,7 +926,7 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 				})
 				return true
 			}
-			jdkHome := w.effectiveJavaJDKForRoot(root, gradlePrefs.JVM)
+			jdkHome := firstNonEmpty(gradlePrefs.JVM, defaultJavaHome)
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
 				arguments, err := parseRunArguments(config.ArgumentsText)
 				if err != nil {
@@ -862,10 +951,35 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 			})
 			return true
 		}
-		// Non-Gradle project: if Executable is "java" or empty, use IDE JUnit execution;
-		// if Executable is "mvn" / "mvnw", let Maven handler run it.
+		// Non-Gradle project: when Maven RunTestsUsing == "maven", delegate JUnit tests to Maven Surefire;
+		// otherwise if Executable is "java" or empty, use IDE JUnit execution.
+		mavenPrefsRaw := w.effectiveMavenPreferences(root)
+		if mavenProjectPresent(tree) && mavenPrefsRaw.RunTestsUsing == "maven" {
+			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+				if err := runBeforeLaunchTasks(ctx, tree.root, config, beforeSnap, emit); err != nil {
+					return nil, err
+				}
+				arguments, err := parseRunArguments(config.ArgumentsText)
+				if err != nil {
+					return nil, err
+				}
+				environment, err := resolveRunConfigEnv(root, config)
+				if err != nil {
+					return nil, err
+				}
+				testClass, extraArgs := splitJavaTestArgs(arguments)
+				mvnArgs, err := buildMavenJUnitArgs(config.ModuleDir, testClass, extraArgs)
+				if err != nil {
+					return nil, err
+				}
+				mvnPrefs := mavenPrefs
+				mvnPrefs.SkipTests = false
+				return nil, tree.root.RunMaven(ctx, mvnPrefs, "mvn", mvnArgs, ".", environment, encoding, emit)
+			})
+			return true
+		}
 		if config.Executable == "" || config.Executable == "java" || config.BuildTool == "java-test" {
-			jdkHome := w.effectiveJavaJDKForRoot(root, mavenPrefs.RunnerJRE)
+			jdkHome := firstNonEmpty(mavenPrefs.RunnerJRE, defaultJavaHome)
 			w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
 				arguments, err := parseRunArguments(config.ArgumentsText)
 				if err != nil {
@@ -895,6 +1009,69 @@ func (w *workbench) startJavaRunConfiguration(tree *projectTree, config goRunCon
 	return false
 }
 
+func sanitizeMavenModuleDir(moduleDir string) (string, error) {
+	mod := strings.TrimSpace(moduleDir)
+	if mod == "" || mod == "." {
+		return "", nil
+	}
+	if strings.ContainsRune(mod, 0) || strings.HasPrefix(mod, "-") {
+		return "", fs.ErrInvalid
+	}
+	clean := filepath.Clean(filepath.FromSlash(mod))
+	if clean == "." || !filepath.IsLocal(clean) {
+		return "", fs.ErrInvalid
+	}
+	return filepath.ToSlash(clean), nil
+}
+
+func hasMavenProjectsArg(args []string) bool {
+	for _, arg := range args {
+		if arg == "-pl" || arg == "--projects" ||
+			strings.HasPrefix(arg, "-pl=") || strings.HasPrefix(arg, "--projects=") {
+			return true
+		}
+		if strings.HasPrefix(arg, "-pl") && len(arg) > len("-pl") {
+			return true
+		}
+	}
+	return false
+}
+
+func buildMavenJUnitArgs(moduleDir, testClass string, extraArgs []string) ([]string, error) {
+	mvnArgs := []string{"test"}
+	if !hasMavenProjectsArg(extraArgs) {
+		safeMod, err := sanitizeMavenModuleDir(moduleDir)
+		if err != nil {
+			return nil, err
+		}
+		if safeMod != "" {
+			mvnArgs = append([]string{"-pl", safeMod, "-am"}, mvnArgs...)
+		}
+	}
+	if testClass != "" {
+		mvnArgs = append(mvnArgs, "-Dtest="+testClass)
+	}
+	mvnArgs = append(mvnArgs, extraArgs...)
+
+	hasAlsoMake := false
+	hasTestFilter := false
+	hasFailIfNoTests := false
+	for _, arg := range mvnArgs {
+		switch {
+		case arg == "-am" || arg == "--also-make":
+			hasAlsoMake = true
+		case strings.HasPrefix(arg, "-Dtest="):
+			hasTestFilter = true
+		case arg == "-DfailIfNoTests" || strings.HasPrefix(arg, "-DfailIfNoTests="):
+			hasFailIfNoTests = true
+		}
+	}
+	if hasAlsoMake && hasTestFilter && !hasFailIfNoTests {
+		mvnArgs = append(mvnArgs, "-DfailIfNoTests=false")
+	}
+	return mvnArgs, nil
+}
+
 func splitJavaLaunchArgs(args []string) (vmOpts []string, mainClass string, programArgs []string) {
 	i := 0
 	for i < len(args) && strings.HasPrefix(args[i], "-") {
@@ -906,11 +1083,6 @@ func splitJavaLaunchArgs(args []string) (vmOpts []string, mainClass string, prog
 		programArgs = args[i+1:]
 	}
 	return vmOpts, mainClass, programArgs
-}
-
-func splitJavaApplicationArgs(args []string) (mainClass string, programArgs []string) {
-	_, mainClass, programArgs = splitJavaLaunchArgs(args)
-	return mainClass, programArgs
 }
 
 func splitJavaTestArgs(args []string) (testClass string, extraArgs []string) {

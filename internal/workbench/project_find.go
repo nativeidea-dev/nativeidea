@@ -71,6 +71,7 @@ type findResults struct {
 	usageSelected    *core.Signal[string]
 	replacement      *projectReplacement
 	usages           *goUsageQuery
+	endpointUsages   *endpointUsageQuery
 }
 
 type usageExpansionState struct {
@@ -188,9 +189,17 @@ func (w *workbench) dismissProjectFind(onClose func()) {
 }
 
 func (w *workbench) draftOverlays() map[string]string {
+	return w.draftOverlaysFromBuffers(w.allTabs())
+}
+
+func (w *workbench) draftOverlaysFor(tree *projectTree) map[string]string {
+	return w.draftOverlaysFromBuffers(w.projectTreeBuffers(tree))
+}
+
+func (w *workbench) draftOverlaysFromBuffers(buffers []*buffer) map[string]string {
 	texts := make(map[string]string)
-	for _, b := range w.allTabs() {
-		if name := b.path.Get(); filepath.IsLocal(name) && b.disk.Kind == workspace.TextFile && !b.disk.ReadOnly {
+	for _, b := range buffers {
+		if name := b.path.Get(); filepath.IsLocal(name) && b.disk != nil && b.disk.Kind == workspace.TextFile && !b.disk.ReadOnly {
 			b.version.Get()
 			texts[name] = b.text
 		}
@@ -442,6 +451,10 @@ func (w *workbench) exportEditorFind() {
 func (w *workbench) watchFindDockTab(cx *core.Scope, tree *projectTree, r *findResults) {
 	if r.usages != nil {
 		w.watchGoUsages(cx, tree, r)
+		return
+	}
+	if r.endpointUsages != nil {
+		w.watchEndpointUsages(cx, tree, r)
 		return
 	}
 	query := r.query

@@ -55,50 +55,14 @@ const (
 	CapTypeHierarchy  Capability = "typeHierarchy"
 )
 
-// AllCapabilities lists every routed LSP capability in UI display order.
-var AllCapabilities = []Capability{
-	CapDiagnostics,
-	CapCompletion,
-	CapCodeAction,
-	CapHover,
-	CapInlayHints,
-	CapDocumentColor,
-	CapFormatting,
-	CapRangeFormatting,
-	CapRename,
-	CapPrepareRename,
-	CapDocumentSymbol,
-	CapSemanticTokens,
-	CapFoldingRange,
-	CapDefinition,
-	CapTypeDefinition,
-	CapImplementation,
-	CapReferences,
-	CapSignatureHelp,
-	CapCallHierarchy,
-	CapTypeHierarchy,
-}
-
 // RoutingMode describes how the multi-LSP router dispatches a capability.
 type RoutingMode string
 
 const (
-	RouteFanOutMerge      RoutingMode = "fan-out-merge"
-	RouteSingleWinner     RoutingMode = "single-winner"
-	RouteOrderedFallback  RoutingMode = "ordered-fallback"
+	RouteFanOutMerge     RoutingMode = "fan-out-merge"
+	RouteSingleWinner    RoutingMode = "single-winner"
+	RouteOrderedFallback RoutingMode = "ordered-fallback"
 )
-
-// RoutingModeFor returns the routing mode for a capability.
-func RoutingModeFor(cap Capability) RoutingMode {
-	switch cap {
-	case CapDiagnostics, CapCompletion, CapCodeAction, CapHover, CapInlayHints, CapDocumentColor:
-		return RouteFanOutMerge
-	case CapFormatting, CapRangeFormatting, CapRename, CapPrepareRename, CapDocumentSymbol, CapSemanticTokens, CapFoldingRange:
-		return RouteSingleWinner
-	default:
-		return RouteOrderedFallback
-	}
-}
 
 type Position struct {
 	Line      int `json:"line"`

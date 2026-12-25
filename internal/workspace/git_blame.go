@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // GitBlameLine describes one zero-based file line attributed by Git blame.
@@ -58,6 +59,33 @@ func validBlameRevision(rev string) bool {
 		return true
 	}
 	return false
+}
+
+// GitResolveCommitRevision safely validates a user-supplied Git revision
+// expression (branch, tag, short hash, or revspec such as HEAD~1) and resolves
+// it to a full commit hash using git rev-parse.
+func (f *Folder) GitResolveCommitRevision(ctx context.Context, ref string) (string, error) {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return "", fs.ErrInvalid
+	}
+	for _, r := range ref {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fs.ErrInvalid
+		}
+	}
+	if err := f.checkGitRoot(ctx); err != nil {
+		return "", err
+	}
+	out, err := f.gitWithEnvironment(ctx, "", []string{"LC_ALL=C"},
+		"rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	resolved := strings.TrimSpace(out)
+	if !fullGitHash(resolved) {
+		return "", fs.ErrInvalid
+	}
+	return resolved, nil
 }
 
 // GitBlame reads an immutable, rooted document snapshot. The supplied contents

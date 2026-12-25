@@ -51,7 +51,9 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 		version       string
 		installed     bool
 		isPythonVenv  bool
+		isGemHome     bool
 		stagingVenv   string
+		stagingGems   string
 		attemptErrors []string
 	)
 
@@ -92,6 +94,47 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 		}
 	}
 
+	if len(pkg.GemPackages) > 0 && !installed {
+		if gemBin, err := m.lookPath("gem"); err == nil && gemBin != "" {
+			stagingGems = filepath.Join(unpackDir, "gems")
+			if v, err := m.runGemPackageInstall(ctx, gemBin, pkg.GemPackages, unpackDir, stagingGems, env); err == nil {
+				version = v
+				installed = true
+				isGemHome = true
+			} else {
+				attemptErrors = append(attemptErrors, "gem install: "+err.Error())
+			}
+		} else {
+			attemptErrors = append(attemptErrors, "gem not found on PATH")
+		}
+	}
+
+	if pkg.DotnetTool != "" && !installed {
+		if dotnetBin, err := m.lookPath("dotnet"); err == nil && dotnetBin != "" {
+			if v, err := m.runDotnetToolInstall(ctx, dotnetBin, pkg.DotnetTool, unpackDir, env); err == nil {
+				version = v
+				installed = true
+			} else {
+				attemptErrors = append(attemptErrors, "dotnet tool install: "+err.Error())
+			}
+		} else {
+			attemptErrors = append(attemptErrors, "dotnet not found on PATH")
+		}
+	}
+
+	if (pkg.CargoPackage != "" || pkg.CargoGitURL != "") && !installed {
+		if cargoBin, err := m.lookPath("cargo"); err == nil && cargoBin != "" {
+			if v, err := m.runCargoPackageInstall(ctx, cargoBin, pkg.CargoPackage, pkg.CargoGitURL, unpackDir, env); err == nil {
+				version = v
+				installed = true
+			} else {
+				attemptErrors = append(attemptErrors, "cargo install: "+err.Error())
+			}
+		} else {
+			attemptErrors = append(attemptErrors, "cargo not found on PATH")
+		}
+	}
+
 	if !installed {
 		if len(attemptErrors) == 0 {
 			return ToolState{}, fmt.Errorf("%w: no supported package manager configured for %s", ErrNoReleaseProvider, spec.ID)
@@ -100,9 +143,19 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 	}
 
 	binaryName := platformBinaryName(spec.BinaryName)
-	relBinary, err := locateUnpackedBinary(unpackDir, binaryName)
+	relBinary, err := locateUnpackedBinaryForSpec(unpackDir, binaryName, spec.BinaryAliases, spec.BinaryPrefixes)
+	if err != nil && isPythonVenv && pkg.PythonModule != "" {
+		if wrapped, wrapErr := writePythonModuleLauncher(unpackDir, stagingVenv, binaryName, pkg.PythonModule); wrapErr == nil {
+			relBinary, err = wrapped, nil
+		}
+	}
 	if err != nil {
 		return ToolState{}, err
+	}
+	if isGemHome && stagingGems != "" {
+		if wrapped, wrapErr := writeGemLauncher(unpackDir, binaryName, relBinary); wrapErr == nil {
+			relBinary = wrapped
+		}
 	}
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(filepath.Join(unpackDir, filepath.FromSlash(relBinary)), 0o755)
@@ -218,6 +271,127 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 	return "", nil
 }
 
+func (m *Manager) runGemPackageInstall(ctx context.Context, gemBin string, packages []string, unpackDir, gemHome string, baseEnv []string) (string, error) {
+	binDir := filepath.Join(unpackDir, "bin")
+	if err := os.MkdirAll(gemHome, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return "", err
+	}
+	args := []string{"install", "--no-document", "--install-dir", gemHome, "--bindir", binDir}
+	args = append(args, packages...)
+	cmd := exec.CommandContext(ctx, gemBin, args...)
+	cmd.Dir = unpackDir
+	cmd.Env = withEnvOverride(withEnvOverride(baseEnv, "GEM_HOME", gemHome), "GEM_PATH", gemHome)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", formatSubprocessError(err, out)
+	}
+	return "", nil
+}
+
+func (m *Manager) runDotnetToolInstall(ctx context.Context, dotnetBin, pkg, unpackDir string, baseEnv []string) (string, error) {
+	cmd := exec.CommandContext(ctx, dotnetBin, "tool", "install", "--tool-path", unpackDir, pkg)
+	cmd.Dir = unpackDir
+	cmd.Env = baseEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", formatSubprocessError(err, out)
+	}
+	return "", nil
+}
+
+func (m *Manager) runCargoPackageInstall(ctx context.Context, cargoBin, pkg, gitURL, unpackDir string, baseEnv []string) (string, error) {
+	args := []string{"install", "--locked", "--root", unpackDir}
+	if gitURL != "" {
+		args = append(args, "--git", gitURL)
+	}
+	if pkg != "" {
+		args = append(args, pkg)
+	}
+	cmd := exec.CommandContext(ctx, cargoBin, args...)
+	cmd.Dir = unpackDir
+	cmd.Env = baseEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", formatSubprocessError(err, out)
+	}
+	return "", nil
+}
+
+func writePythonModuleLauncher(unpackDir, venvDir, binaryName, moduleName string) (string, error) {
+	return writePythonModuleLauncherForOS(unpackDir, venvDir, binaryName, moduleName, runtime.GOOS)
+}
+
+func writePythonModuleLauncherForOS(unpackDir, venvDir, binaryName, moduleName, goos string) (string, error) {
+	if err := validatePythonModuleName(moduleName); err != nil {
+		return "", err
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	if goos == "windows" {
+		rel := filepath.ToSlash(filepath.Join("venv", "Scripts", stem+".cmd"))
+		dest := filepath.Join(unpackDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return "", err
+		}
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%%~dp0python.exe\" -m %s %%*\r\n", moduleName)
+		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+			return "", err
+		}
+		return rel, nil
+	}
+	rel := filepath.ToSlash(filepath.Join("venv", "bin", stem))
+	dest := filepath.Join(unpackDir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return "", err
+	}
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$DIR/python\" -m '%s' \"$@\"\n", posixSingleQuoteEscape(moduleName))
+	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
+		return "", err
+	}
+	return rel, nil
+}
+
+func writeGemLauncher(unpackDir, binaryName, targetRel string) (string, error) {
+	return writeGemLauncherForOS(unpackDir, binaryName, targetRel, runtime.GOOS)
+}
+
+func writeGemLauncherForOS(unpackDir, binaryName, targetRel, goos string) (string, error) {
+	relSlash := filepath.ToSlash(filepath.Clean(targetRel))
+	if err := validateLauncherRelPath(relSlash); err != nil {
+		return "", err
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(binaryName, ".exe"), ".EXE")
+	if err := validateSegment(stem); err != nil {
+		return "", fmt.Errorf("%w: invalid launcher name %q", ErrUnsafeArchiveEntry, binaryName)
+	}
+	if err := validateLauncherRelPath(stem); err != nil {
+		return "", err
+	}
+	if goos == "windows" {
+		launcher := stem + ".cmd"
+		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"GEM_HOME=%%~dp0gems\"\r\nset \"GEM_PATH=%%~dp0gems\"\r\n\"%%~dp0%s\" %%*\r\n", winTarget)
+		if err := os.WriteFile(filepath.Join(unpackDir, launcher), []byte(script), 0o755); err != nil {
+			return "", err
+		}
+		return launcher, nil
+	}
+	launcher := stem
+	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexport GEM_HOME=\"$DIR/gems\"\nexport GEM_PATH=\"$DIR/gems\"\nexec \"$DIR/\"'%s' \"$@\"\n", posixSingleQuoteEscape(relSlash))
+	if err := os.WriteFile(filepath.Join(unpackDir, launcher), []byte(script), 0o755); err != nil {
+		return "", err
+	}
+	return launcher, nil
+}
+
 func (m *Manager) probeBinaryVersion(ctx context.Context, binPath string, args []string, env []string) string {
 	if binPath == "" || len(args) == 0 {
 		return ""
@@ -308,8 +482,12 @@ func relocateVenvShebangs(venvDir, oldPrefix, newPrefix string) {
 	if err != nil {
 		return
 	}
-	oldBytes := []byte("#!" + oldPrefix)
-	newBytes := []byte("#!" + newPrefix)
+	oldShebang := []byte("#!" + oldPrefix)
+	newShebang := []byte("#!" + newPrefix)
+	oldBytes := []byte(oldPrefix)
+	newBytes := []byte(newPrefix)
+	shHeaderLF := []byte("#!/bin/sh\n")
+	shHeaderCRLF := []byte("#!/bin/sh\r\n")
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -320,10 +498,26 @@ func relocateVenvShebangs(venvDir, oldPrefix, newPrefix string) {
 			continue
 		}
 		data, err := os.ReadFile(p)
-		if err != nil || !bytes.HasPrefix(data, oldBytes) {
+		if err != nil {
 			continue
 		}
-		updated := append(append([]byte(nil), newBytes...), data[len(oldBytes):]...)
-		_ = os.WriteFile(p, updated, info.Mode().Perm())
+		if bytes.HasPrefix(data, oldShebang) {
+			updated := append(append([]byte(nil), newShebang...), data[len(oldShebang):]...)
+			_ = os.WriteFile(p, updated, info.Mode().Perm())
+			continue
+		}
+		// Handle space-safe pip/uv wrapper scripts (e.g. macOS "Application Support"):
+		// #!/bin/sh
+		// '''exec' '/path/with spaces/venv/bin/python' "$0" "$@"
+		// ' '''
+		if bytes.HasPrefix(data, shHeaderLF) || bytes.HasPrefix(data, shHeaderCRLF) {
+			headerEnd := min(len(data), 512)
+			head := data[:headerEnd]
+			if bytes.Contains(head, []byte("exec")) && bytes.Contains(head, oldBytes) {
+				replacedHead := bytes.ReplaceAll(head, oldBytes, newBytes)
+				updated := append(replacedHead, data[headerEnd:]...)
+				_ = os.WriteFile(p, updated, info.Mode().Perm())
+			}
+		}
 	}
 }

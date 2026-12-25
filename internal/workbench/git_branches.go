@@ -27,8 +27,9 @@ const (
 )
 
 type gitBranchForm struct {
-	source workspace.GitRef
-	rename bool
+	source       workspace.GitRef
+	rename       bool
+	emptyInitial bool
 }
 
 type gitBranchPopupOptions struct {
@@ -175,7 +176,7 @@ func (w *workbench) gitBranchActions(projectRequired func(locales.Messages) stri
 	return actionCatalog{
 		{id: gitBranchesID, label: locales.Messages.GitBranches, menu: locales.Messages.Git, shortcut: branchesKey, reason: reason,
 			run: func() { w.showGitBranches(nil) }},
-		{id: gitNewBranchID, label: locales.Messages.NewGitBranch, menu: locales.Messages.Git, shortcut: "mod+alt+n", reason: reason,
+		{id: gitNewBranchID, label: locales.Messages.NewGitBranch, menu: locales.Messages.Git, shortcut: "mod+alt+n", keyWhen: core.KeyAlways, reason: reason,
 			run: func() { w.showGitBranches(&gitBranchForm{}) }},
 		{id: gitSyncCommitsID, label: locales.Messages.GitIncomingOutgoing, menu: locales.Messages.Git, reason: reason,
 			keywords: []string{"incoming", "outgoing", "ahead", "behind", "commits"},
@@ -188,12 +189,11 @@ func (w *workbench) gitBranchActions(projectRequired func(locales.Messages) stri
 
 func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 	return core.Show{When: func() bool { return tree.git.head.Get() != nil }, Then: func(cx *core.Scope) core.Node {
-		tr := locales.For(cx)
 		ref := new(core.Ref)
-		w.branchWidgetAnchor = ref
+		tree.branchWidgetAnchor = ref
 		cx.Cleanup(func() {
-			if w.branchWidgetAnchor == ref {
-				w.branchWidgetAnchor = nil
+			if tree.branchWidgetAnchor == ref {
+				tree.branchWidgetAnchor = nil
 			}
 		})
 		expanded := func() bool {
@@ -213,6 +213,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 			return status
 		}
 		tooltipText := func() string {
+			tr := locales.For(cx)
 			head := tree.git.head.Get()
 			if head == nil {
 				return tr.GitBranches()
@@ -238,7 +239,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 			return strings.Join(lines, "\n")
 		}
 		return core.View{Ref: ref, TestID: "git.branch", Role: core.RoleButton, LabelFunc: func() string { return locales.GitBranches(cx) },
-			Tooltip: core.Text{ContentFunc: tooltipText},
+			Tooltip:  core.Text{ContentFunc: tooltipText},
 			Expanded: expanded, ShowsExpanded: true,
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 			Style:   row.Merge(core.Style{Gap: 5, Height: core.Pt(30), Padding: core.Symmetric(0, 8), CornerRadius: 6}),
@@ -272,6 +273,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 					return ""
 				}, StyleFunc: func() core.Style { return w.textStyle(bodySize).Merge(core.Style{Color: role(cx, "strong")()}) }},
 				core.Dynamic(func(cx *core.Scope) core.Node {
+					tr := locales.For(cx)
 					status := currentStatus()
 					if status == nil || (status.Behind == 0 && status.Ahead == 0) {
 						return nil
@@ -281,7 +283,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 						label := tr.GitIncomingCommitCount(strconv.Itoa(status.Behind))
 						arrows = append(arrows, core.View{
 							TestID: "git.branch.incoming", Role: core.RoleImage, Label: label,
-							Style: center.Merge(core.Style{FlexShrink: core.NoShrink}),
+							Style:    center.Merge(core.Style{FlexShrink: core.NoShrink}),
 							Children: []core.Node{icons.View(icons.GitIncoming, 12, ui.Inherited)},
 						})
 					}
@@ -289,7 +291,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 						label := tr.GitOutgoingCommitCount(strconv.Itoa(status.Ahead))
 						arrows = append(arrows, core.View{
 							TestID: "git.branch.outgoing", Role: core.RoleImage, Label: label,
-							Style: center.Merge(core.Style{FlexShrink: core.NoShrink}),
+							Style:    center.Merge(core.Style{FlexShrink: core.NoShrink}),
 							Children: []core.Node{icons.View(icons.GitOutgoing, 12, ui.Inherited)},
 						})
 					}
@@ -310,7 +312,11 @@ func (w *workbench) showGitCheckoutRevision() {
 
 func (w *workbench) openGitBranchesDialog(form *gitBranchForm, revision bool) {
 	tree := w.project.Get()
-	invoker, anchor := core.FocusedRef(w.cx), w.branchWidgetAnchor
+	var anchor *core.Ref
+	if tree != nil {
+		anchor = tree.branchWidgetAnchor
+	}
+	invoker := core.FocusedRef(w.cx)
 	if form == nil && !revision && anchor != nil {
 		invoker = anchor
 	}
@@ -439,12 +445,16 @@ func (form *gitBranchForm) title(tr locales.Messages) string {
 func (w *workbench) gitBranchNameForm(cx *core.Scope, d *gitBranchDialog, form *gitBranchForm, refs func() []workspace.GitRef, loaded func() bool, dismiss func()) core.Node {
 	tr := locales.For(cx)
 	initial, label := form.source.Name, tr.CreateProject()
-	if form.source.Kind == workspace.GitRemoteBranch {
-		_, initial, _ = strings.Cut(initial, "/")
-	}
-	if initial == "" {
-		if head := d.tree.git.head.Get(); head != nil {
-			initial = head.Branch
+	if form.emptyInitial {
+		initial = ""
+	} else {
+		if form.source.Kind == workspace.GitRemoteBranch {
+			_, initial, _ = strings.Cut(initial, "/")
+		}
+		if initial == "" {
+			if head := d.tree.git.head.Get(); head != nil {
+				initial = head.Branch
+			}
 		}
 	}
 	if form.rename {
@@ -722,10 +732,10 @@ func (w *workbench) gitCheckoutRevisionView(cx *core.Scope, d *gitBranchDialog, 
 							Children: []core.Node{
 								icons.ViewOf(func() icons.Name { return item().icon }, 14, role(cx, "icon")),
 								core.Text{ContentFunc: func() string { return item().label }, MaxLines: 1,
-									Style: fill.Merge(core.Style{FontFamily: codeFont, TextOverflow: core.EllipsizeTail}),
+									Style:     fill.Merge(core.Style{FontFamily: codeFont, TextOverflow: core.EllipsizeTail}),
 									StyleFunc: ui.Colored(role(cx, "strong"))},
 								core.Text{ContentFunc: func() string { return item().detail }, MaxLines: 1,
-									Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize},
+									Style:     core.Style{FlexShrink: core.NoShrink, FontSize: labelSize},
 									StyleFunc: ui.Colored(role(cx, "textMuted"))},
 							},
 						}

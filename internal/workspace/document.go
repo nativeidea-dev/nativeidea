@@ -43,15 +43,14 @@ type Document struct {
 }
 
 func (d *Document) Folder() *Folder {
+	if d == nil || d.project == nil {
+		return nil
+	}
 	return &Folder{Path: d.project.path, Dir: ".", project: d.project}
 }
 
 func (d *Document) AbsolutePath() string {
 	return filepath.Join(d.project.path, d.Path)
-}
-
-func (d *Document) ReadCurrent() (*Document, error) {
-	return d.Folder().OpenDocument(d.Path)
 }
 
 // SameDiskVersion compares two readings of the same project-relative path.

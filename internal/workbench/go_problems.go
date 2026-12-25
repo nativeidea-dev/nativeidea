@@ -103,11 +103,11 @@ func (w *workbench) receiveGoDiagnostics(tree *projectTree, session *goSession, 
 }
 
 func (w *workbench) editorProblems(b *buffer) []editor.Diagnostic {
-	if tree := w.project.Get(); tree != nil {
+	if tree := w.bufferProjectTree(b); tree != nil {
 		b.version.Get()
 		var out []editor.Diagnostic
 		if report := tree.problems.reports.Get()[b.path.Get()]; report.text == b.text && len(report.items) > 0 {
-			out = append(out, w.filteredInspections("gopls", report.items)...)
+			out = append(out, w.filteredInspectionsFor(tree, "gopls", report.items)...)
 		}
 		if lspItems := w.lspEditorProblems(tree, b); len(lspItems) > 0 {
 			out = append(out, lspItems...)
@@ -121,7 +121,7 @@ func (w *workbench) fileProblems(b *buffer) []editor.Diagnostic {
 	b.version.Get()
 	return slices.Concat(
 		w.editorProblems(b),
-		w.pluginProblems(b.path.Get()),
+		w.pluginProblemsForBuffer(b),
 		w.graphqlDiagnostics(b),
 		w.styledCSSDiagnostics(b),
 		w.spellingDiagnostics(b),
@@ -137,8 +137,8 @@ func (w *workbench) collectFileProblems() map[string][]editor.Diagnostic {
 	}
 	openPaths := make(map[string]bool)
 	for _, tab := range w.allTabs() {
-		path := tab.path.Get()
-		if tab.disk == nil || openPaths[path] {
+		path := bufferPluginPath(tab)
+		if (tab.disk == nil && tab.virtualDoc == nil) || path == "" || openPaths[path] {
 			continue
 		}
 		openPaths[path] = true

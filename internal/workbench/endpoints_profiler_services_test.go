@@ -175,11 +175,14 @@ esac
 			tree.services.dockerBin = fakeDocker
 		}
 		w.runAction(servicesToolID)
+		tree.services.showGroup(servicesGroupDocker)
+		w.addTomcatConfigAndSelect(tree)
 	})
 	app.WaitFor("id:services-tool-window", uiWait)
 
-	// Docker tab
-	app.Press("id:services.tab.docker")
+	// Docker node in Services tree
+	app.WaitFor("id:services.tree", uiWait)
+	app.Press("id:services.tree.row.group:docker")
 	app.WaitFor("id:services.docker.panel", uiWait)
 	if fakeDocker != "" {
 		app.WaitFor("id:services.docker.list >> text:redis-cache", uiWait)
@@ -187,16 +190,16 @@ esac
 		app.WaitFor("id:services.docker.logs >> text:Ready to accept connections", uiWait)
 	}
 
-	// Tomcat tab
-	app.Press("id:services.tab.tomcat")
+	// Tomcat node in Services tree
+	app.Press("id:services.tree.row.group:tomcat")
 	app.WaitFor("id:services.tomcat.panel", uiWait)
 	app.Find("id:services.tomcat.home")
 	app.Find("id:services.tomcat.port")
 	app.Find("id:services.tomcat.start")
 	app.Find("id:services.tomcat.redeploy")
 
-	// Spring Boot tab
-	app.Press("id:services.tab.spring")
+	// Spring Boot group Dashboard in Services tree
+	app.Press("id:services.tree.row.group:spring-boot")
 	app.WaitFor("id:services.spring.panel", uiWait)
 	app.WaitFor("id:services.spring.panel >> text:http://localhost:8089/billing", uiWait)
 	app.Press("id:services.spring.open-http.spring-default")

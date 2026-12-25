@@ -1,8 +1,11 @@
 package workbench
 
 import (
+	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,9 +25,126 @@ import (
 )
 
 const (
-	plotsPaneID = "plots"
-	plotsToolID = "toolwindow.plots"
+	plotsPaneID               = "plots"
+	plotsToolID               = "toolwindow.plots"
+	maxAsyncDecodedImages     = 64
+	maxAsyncDecodedImageBytes = 64 << 20
 )
+
+type asyncDecodedImageEntry struct {
+	key      string
+	elem     *list.Element
+	ready    bool
+	img      *viewer.Image
+	err      error
+	bytes    int64
+	readySig *core.Signal[bool]
+}
+
+type asyncDecodedImageCache struct {
+	cx         *core.Scope
+	ctx        context.Context
+	entries    map[string]*asyncDecodedImageEntry
+	lru        *list.List
+	totalBytes int64
+	maxEntries int
+	maxBytes   int64
+}
+
+func newAsyncDecodedImageCache(cx *core.Scope) *asyncDecodedImageCache {
+	return &asyncDecodedImageCache{
+		cx:         cx,
+		ctx:        cx.Context(),
+		entries:    make(map[string]*asyncDecodedImageEntry),
+		lru:        list.New(),
+		maxEntries: maxAsyncDecodedImages,
+		maxBytes:   maxAsyncDecodedImageBytes,
+	}
+}
+
+func estimateDecodedImageBytes(img *viewer.Image) int64 {
+	const minEntryBytes = 4096
+	if img == nil {
+		return minEntryBytes
+	}
+	sz := img.Size()
+	est := int64(sz.Width) * int64(sz.Height) * 4
+	if est < minEntryBytes {
+		return minEntryBytes
+	}
+	return est
+}
+
+func hashDecodedImageKey(prefix string, data []byte) string {
+	sum := sha256.Sum256(data)
+	return prefix + ":" + hex.EncodeToString(sum[:16])
+}
+
+func (c *asyncDecodedImageCache) evictIfNeeded(keepKey string) {
+	for c.lru.Len() > c.maxEntries || (c.totalBytes > c.maxBytes && c.lru.Len() > 1) {
+		var victim *list.Element
+		for e := c.lru.Back(); e != nil; e = e.Prev() {
+			if e.Value.(*asyncDecodedImageEntry).key != keepKey {
+				victim = e
+				break
+			}
+		}
+		if victim == nil {
+			break
+		}
+		old := victim.Value.(*asyncDecodedImageEntry)
+		c.lru.Remove(victim)
+		delete(c.entries, old.key)
+		c.totalBytes -= old.bytes
+		if c.totalBytes < 0 {
+			c.totalBytes = 0
+		}
+	}
+}
+
+func (c *asyncDecodedImageCache) get(key string, decode func() (*viewer.Image, error)) (*viewer.Image, error, bool) {
+	if entry, ok := c.entries[key]; ok {
+		c.lru.MoveToFront(entry.elem)
+		entry.readySig.Get()
+		if entry.ready {
+			return entry.img, entry.err, true
+		}
+		return nil, nil, false
+	}
+	entry := &asyncDecodedImageEntry{
+		key:      key,
+		readySig: core.NewSignal(c.cx, false),
+	}
+	entry.elem = c.lru.PushFront(entry)
+	c.entries[key] = entry
+	c.evictIfNeeded(key)
+	entry.readySig.Get()
+	ctx := c.ctx
+	cx := c.cx
+	go func() {
+		img, err := decode()
+		if ctx.Err() != nil || cx.Disposed() {
+			return
+		}
+		cx.Post(func() {
+			if ctx.Err() != nil || cx.Disposed() {
+				return
+			}
+			if c.entries[key] != entry {
+				return
+			}
+			entry.img = img
+			entry.err = err
+			entry.bytes = estimateDecodedImageBytes(img)
+			c.totalBytes += entry.bytes
+			entry.ready = true
+			c.lru.MoveToFront(entry.elem)
+			c.evictIfNeeded(key)
+			entry.readySig.Set(true)
+		})
+	}()
+	return nil, nil, false
+}
 
 type projectPlots struct {
 	figures  *core.Signal[[]workspace.PlotFigure]
@@ -310,6 +430,8 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 		},
 	}
 
+	imageCache := newAsyncDecodedImageCache(cx)
+
 	canvas := core.View{
 		TestID: "plots.canvas",
 		Style:  fill.Merge(core.Style{Overflow: core.Hidden}),
@@ -331,53 +453,70 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 						},
 					}
 				}
-				decoded, err := viewer.DecodeImage(fig.Data, "figure"+fig.Extension())
-				if err != nil {
-					return core.View{
-						Style: fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
-						Children: []core.Node{
-							core.Text{Content: err.Error(), StyleFunc: ui.Colored(role(cx, "danger"))},
-						},
-					}
-				}
-				natural := decoded.Size()
-				if natural.Width <= 0 || natural.Height <= 0 {
-					natural = core.Size{Width: 320, Height: 240}
-				}
-				imgNode := decoded.View("plots.figure", fig.Title, func() core.Style {
-					vp := viewport.Get()
-					scale := plots.zoom.Get()
-					if plots.fitMode.Get() && vp.Width > 24 && vp.Height > 44 {
-						scale = min(float64(vp.Width-24)/float64(natural.Width), float64(vp.Height-44)/float64(natural.Height))
-						if scale > 1.5 {
-							scale = 1.5
-						}
-						if scale < 0.1 {
-							scale = 0.1
-						}
-					}
-					return core.Style{
-						Width:  core.Pt(natural.Width * core.Points(scale)),
-						Height: core.Pt(natural.Height * core.Points(scale)),
-					}
-				}, nil, nil)
-
 				meta := fig.Title
 				if fig.Source != "" {
 					meta += " · " + fig.Source
 				}
+				rawData := fig.Data
+				ext := fig.Extension()
+				cacheKey := hashDecodedImageKey("plot"+ext, rawData)
+				decoded, err, ready := imageCache.get(cacheKey, func() (*viewer.Image, error) {
+					return viewer.DecodeImage(rawData, "figure"+ext)
+				})
+				var bodyNode core.Node
+				switch {
+				case !ready:
+					bodyNode = core.View{
+						Style:    fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
+						Children: []core.Node{w.busySpinner(cx, 16, tr.Loading)},
+					}
+				case err != nil || decoded == nil:
+					msg := ""
+					if err != nil {
+						msg = err.Error()
+					}
+					bodyNode = core.View{
+						Style: fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
+						Children: []core.Node{
+							core.Text{Content: msg, StyleFunc: ui.Colored(role(cx, "danger"))},
+						},
+					}
+				default:
+					natural := decoded.Size()
+					if natural.Width <= 0 || natural.Height <= 0 {
+						natural = core.Size{Width: 320, Height: 240}
+					}
+					imgNode := decoded.View("plots.figure", fig.Title, func() core.Style {
+						vp := viewport.Get()
+						scale := plots.zoom.Get()
+						if plots.fitMode.Get() && vp.Width > 24 && vp.Height > 44 {
+							scale = min(float64(vp.Width-24)/float64(natural.Width), float64(vp.Height-44)/float64(natural.Height))
+							if scale > 1.5 {
+								scale = 1.5
+							}
+							if scale < 0.1 {
+								scale = 0.1
+							}
+						}
+						return core.Style{
+							Width:  core.Pt(natural.Width * core.Points(scale)),
+							Height: core.Pt(natural.Height * core.Points(scale)),
+						}
+					}, nil, nil)
+					bodyNode = core.Scroll{
+						Style: fill,
+						Children: []core.Node{
+							core.View{
+								Style:    center.Merge(core.Style{Padding: core.All(10), MinWidth: core.Pct(100)}),
+								Children: []core.Node{imgNode},
+							},
+						},
+					}
+				}
 				return core.View{
 					Style: fill,
 					Children: []core.Node{
-						core.Scroll{
-							Style: fill,
-							Children: []core.Node{
-								core.View{
-									Style:    center.Merge(core.Style{Padding: core.All(10), MinWidth: core.Pct(100)}),
-									Children: []core.Node{imgNode},
-								},
-							},
-						},
+						bodyNode,
 						core.Text{
 							TestID:    "plots.caption",
 							Content:   meta,
@@ -407,27 +546,36 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 						Children: []core.Node{
 							core.Dynamic(func(cx *core.Scope) core.Node {
 								figs := plots.figures.Get()
-								_, selIdx, _ := currentFigure()
 								items := make([]core.Node, 0, len(figs))
 								for i, f := range figs {
 									idx := i
 									fig := f
-									isSelected := idx == selIdx
-									var preview core.Node = icons.View(icons.FileImage, 20, role(cx, "textMuted"))
-									if im, err := viewer.DecodeImage(fig.Data, "thumb"+fig.Extension()); err == nil {
-										preview = im.View(fmt.Sprintf("plots.thumbImg.%d", idx), fig.Title, func() core.Style {
-											return core.Style{Width: core.Pt(64), Height: core.Pt(40)}
-										}, nil, nil)
-									}
+									rawData := fig.Data
+									ext := fig.Extension()
+									cacheKey := hashDecodedImageKey("plot"+ext, rawData)
+									preview := core.Dynamic(func(cx *core.Scope) core.Node {
+										if im, err, ready := imageCache.get(cacheKey, func() (*viewer.Image, error) {
+											return viewer.DecodeImage(rawData, "figure"+ext)
+										}); ready && err == nil && im != nil {
+											return im.View(fmt.Sprintf("plots.thumbImg.%d", idx), fig.Title, func() core.Style {
+												return core.Style{Width: core.Pt(64), Height: core.Pt(40)}
+											}, nil, nil)
+										}
+										return icons.View(icons.FileImage, 20, role(cx, "textMuted"))
+									})
 									items = append(items, base.Button{
-										TestID:   fmt.Sprintf("plots.thumb.%d", idx),
-										Label:    fmt.Sprintf("%d: %s", idx+1, fig.Title),
-										Selected: func() bool { return isSelected },
-										OnPress:  func(core.PressEvent) { plots.selected.Set(idx) },
-										Style:    core.Style{Width: core.Pt(78), Height: core.Pt(58), Padding: core.All(3), CornerRadius: 4, BorderWidth: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 2},
+										TestID: fmt.Sprintf("plots.thumb.%d", idx),
+										Label:  fmt.Sprintf("%d: %s", idx+1, fig.Title),
+										Selected: func() bool {
+											_, selIdx, _ := currentFigure()
+											return idx == selIdx
+										},
+										OnPress: func(core.PressEvent) { plots.selected.Set(idx) },
+										Style:   core.Style{Width: core.Pt(78), Height: core.Pt(58), Padding: core.All(3), CornerRadius: 4, BorderWidth: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 2},
 										StyleFunc: func() core.Style {
 											p := cx.Palette()
-											if isSelected {
+											_, selIdx, _ := currentFigure()
+											if idx == selIdx {
 												return core.Style{Background: p.Selection, BorderColor: p.Accent}
 											}
 											return core.Style{Background: p.Surface, BorderColor: role(cx, "fieldBorder")()}

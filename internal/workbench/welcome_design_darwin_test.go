@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
+	"github.com/nsgo-dev/nsgo/apple"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
@@ -58,7 +59,9 @@ func TestWelcomeAppearanceSnapshots(t *testing.T) {
 	app.Post(func() { w.setAppearance(islandsDark) })
 	capture("recent-dark")
 	app.Resize(440, 620)
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:welcome-content").Bounds().Size.Width == 440-welcomeRecentSidebarWidth(440) })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:welcome-content").Bounds().Size.Width == 440-welcomeRecentSidebarWidth(440)
+	})
 	capture("recent-narrow-dark")
 	app.Post(func() { w.setAppearance(islandsLight) })
 	capture("recent-narrow-light")
@@ -159,7 +162,9 @@ func TestWelcomeRemoveRecentSnapshots(t *testing.T) {
 	app.Press("id:recent.remove.cancel")
 	app.WaitForGone(dialog, uiWait)
 	app.Resize(1120, 760)
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:welcome-content").Bounds().Size.Width == 1120-welcomeRecentSidebarWidth(1120) })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:welcome-content").Bounds().Size.Width == 1120-welcomeRecentSidebarWidth(1120)
+	})
 	app.Press("label:" + strconv.Quote(missing))
 	app.WaitFor(dialog, uiWait)
 	capture("recent-missing-zh-dark")
@@ -321,7 +326,7 @@ func orderWelcomeCaptureWindow(t *testing.T, previous uintptr, title string) uin
 	t.Helper()
 	sel := objc.RegisterName
 	result := make(chan objc.ID, 1)
-	block := objc.NewBlock(func(objc.Block) {
+	apple.OnMain(func() {
 		if previous != 0 {
 			win := objc.ID(previous)
 			win.Send(sel("orderBack:"), objc.ID(0))
@@ -343,9 +348,7 @@ func orderWelcomeCaptureWindow(t *testing.T, previous uintptr, title string) uin
 		}
 		result <- 0
 	})
-	objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
 	window := <-result
-	block.Release()
 	if window == 0 {
 		t.Fatal("Welcome test window was unavailable")
 	}

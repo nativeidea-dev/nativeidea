@@ -99,16 +99,6 @@ func (w *workbench) editorMethodSeparators(cx *core.Scope, b *buffer) func() []e
 	}
 }
 
-func (w *workbench) methodSeparatorDecorations(cx *core.Scope, b *buffer) []editor.Decoration {
-	return w.methodSeparatorDecorationsInRange(cx, b, func() [2]int {
-		b.viewChanged.Get()
-		r := b.ref.VisibleRange()
-		pageStart := (r.Start.Line / syntaxViewportPageLines) * syntaxViewportPageLines
-		pageEnd := ((r.End.Line / syntaxViewportPageLines) + 1) * syntaxViewportPageLines
-		return [2]int{max(0, pageStart-syntaxViewportOverscan), pageEnd + syntaxViewportOverscan}
-	})
-}
-
 func (w *workbench) methodSeparatorDecorationsInRange(cx *core.Scope, b *buffer, window func() [2]int) []editor.Decoration {
 	if !w.editorAppearancePreferences.Get().MethodSeparators {
 		return nil

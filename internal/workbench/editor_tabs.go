@@ -92,8 +92,25 @@ func (w *workbench) newDocumentState(path, text, endings string) *document {
 
 func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) *buffer {
 	cx := w.cx
+	var ownerTree *projectTree
+	if doc != nil && doc.disk != nil {
+		folder := doc.disk.Folder()
+		if cur := w.project.GetUntracked(); cur != nil && cur.root == folder {
+			ownerTree = cur
+		} else {
+			for _, pt := range w.projectTabs.GetUntracked() {
+				if pt.tree != nil && pt.tree.root == folder {
+					ownerTree = pt.tree
+					break
+				}
+			}
+		}
+	}
+	if ownerTree == nil {
+		ownerTree = w.project.GetUntracked()
+	}
 	tab := &buffer{
-		owner: w, document: doc, group: g, scrollRef: core.NewSignal[*core.Ref](cx, nil),
+		owner: w, document: doc, group: g, project: ownerTree, scrollRef: core.NewSignal[*core.Ref](cx, nil),
 		caret: core.NewSignal(cx, editor.Position{}), composing: core.NewSignal(cx, false),
 		editorFocus: core.NewSignal(cx, false),
 		pinned:      core.NewSignal(cx, pinned), preview: core.NewSignal(cx, preview),
@@ -108,6 +125,8 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 		annotationHistory:  core.NewSignalFunc(cx, []gitAnnotationRevision(nil), slices.Equal),
 		annotationSelected: core.NewSignal(cx, ""),
 		annotationPopup:    core.NewSignal(cx, (*gitAnnotationPopupState)(nil)),
+		gitGutter:          core.NewSignalFunc(cx, editorGitGutterState{}, equalEditorGitGutterState),
+		gitGutterPopup:     core.NewSignal(cx, (*editorGitGutterPopupState)(nil)),
 		outline:            core.NewSignal(cx, (*fileOutline)(nil)),
 		completion:         core.NewSignal(cx, (*editorCompletion)(nil)),
 		completionListbox:  core.NewSignal[*core.Ref](cx, nil),
@@ -124,7 +143,9 @@ func (w *workbench) newTab(g *editorGroup, doc *document, preview, pinned bool) 
 	tab.content = core.NewHolder(cx, func(cx *core.Scope) core.Node {
 		return core.Dynamic(func(cx *core.Scope) core.Node {
 			doc.reload.Get()
-			return w.bufferEditor(cx, tab)
+			return core.Func(func(cx *core.Scope) core.Node {
+				return w.bufferEditor(cx, tab)
+			})
 		})
 	})
 	return tab
@@ -371,6 +392,11 @@ func (w *workbench) orderEditorTabs(tabs []*buffer) []*buffer {
 		if tab.input != nil {
 			return tab.input.title(tr)
 		}
+		if tab.virtualDoc != nil {
+			if title := strings.TrimSpace(tab.virtualDoc.title.Get()); title != "" {
+				return title
+			}
+		}
 		return filepath.Base(tab.path.Get())
 	}
 	sorted := slices.Clone(tabs)
@@ -482,9 +508,9 @@ func (w *workbench) setActiveTab(b *buffer) {
 		}
 		w.fileError.Set("")
 		if b != nil {
-			w.group.Set(b.group)
+			w.setActiveEditorGroup(b.group)
 			b.group.active.Set(b)
-			if tree := w.project.Get(); b.disk != nil && tree != nil {
+			if tree := w.project.Get(); b.disk != nil && b.virtualDoc == nil && tree != nil {
 				path := b.path.Get()
 				if filepath.IsLocal(path) || scratchFilePath(tree.scratchDir, path) {
 					tree.selected.Set(path)
@@ -560,6 +586,19 @@ func (w *workbench) configureViewerTab(b *buffer) {
 		}
 		b.markdown, b.svgPreview, b.image = nil, nil, nil
 	default:
+		if b.virtualDoc != nil {
+			if lang := strings.TrimSpace(b.virtualDoc.languageID); lang != "" {
+				b.fileType = lang
+			} else {
+				hint := b.path.Get()
+				if hint == "" {
+					hint = b.virtualDoc.title.Get()
+				}
+				b.fileType = w.detectFileType(hint, disk.Text)
+			}
+			b.image, b.hex, b.markdown, b.svgPreview = nil, nil, nil, nil
+			return
+		}
 		if isJavaClassFile(b.path.Get()) {
 			b.fileType = "java"
 		} else if _, entry, ok := splitJarEntryPath(b.path.Get()); ok && strings.EqualFold(filepath.Ext(entry), ".java") {
@@ -591,8 +630,8 @@ func (w *workbench) clearTabs() {
 		g.content.Dispose()
 	}
 	g := w.newEditorGroup()
-	w.group.Set(g)
-	w.editorLayout.Set(&editorLayout{group: g})
+	w.setActiveEditorGroup(g)
+	w.setActiveEditorLayout(&editorLayout{group: g})
 	w.reconcileClosedTabs(tabs)
 	w.fileError.Set("")
 	if w.openDialog.Get() == gotoLineID {
@@ -633,6 +672,10 @@ func (w *workbench) closeFile() {
 	w.runTabAction(closeTabID, w.active.Get())
 }
 
+func (b *buffer) isDirtyTab() bool {
+	return b != nil && (b.dirty.Get() || (b.input != nil && b.input.dirty != nil && b.input.dirty()))
+}
+
 func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
 	if tab == nil {
 		return nil
@@ -655,7 +698,7 @@ func (w *workbench) tabTargets(id string, tab *buffer) []*buffer {
 		}
 		if (id == closeOtherTabsID && b != tab) || id == closeUnpinnedID ||
 			(id == closeLeftID && i < at) || (id == closeRightID && i > at) ||
-			(id == closeUnmodifiedID && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput()) ||
+			(id == closeUnmodifiedID && !b.isDirtyTab() && !b.saving.Get() && !b.modifiedInput()) ||
 			(id == closeReadOnlyID && b.disk != nil && b.disk.ReadOnly) {
 			targets = append(targets, b)
 		}
@@ -694,7 +737,7 @@ func (w *workbench) removeTabs(targets []*buffer) {
 	var closed []closedTab
 	for _, g := range groups {
 		for i, b := range g.tabs.Get() {
-			if slices.Contains(targets, b) && (b.disk != nil || b.input != nil && b.input.draftModified == nil) {
+			if slices.Contains(targets, b) && b.virtualDoc == nil && (b.disk != nil || b.input != nil && b.input.draftModified == nil && !b.input.noReopen) {
 				closed = append(closed, closedTab{path: b.path.Get(), index: i, pinned: b.pinned.Get(), group: g, input: b.input})
 			}
 		}
@@ -763,15 +806,15 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 			groups := layout.groups()
 			i := slices.Index(groups, g)
 			if i > 0 {
-				w.group.Set(groups[i-1])
+				w.setActiveEditorGroup(groups[i-1])
 			} else {
-				w.group.Set(groups[1])
+				w.setActiveEditorGroup(groups[1])
 			}
 		}
 		layout = layout.replace(g, nil)
 		g.content.Dispose()
 	}
-	w.editorLayout.Set(layout)
+	w.setActiveEditorLayout(layout)
 	for _, b := range closed {
 		tabs := w.documentTabs(b.document)
 		if !slices.Contains(tabs, b) && b != b.undoOwner {
@@ -784,7 +827,11 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 				w.closeTerminal(tree, b.input.terminal)
 			}
 		}
+		if len(tabs) == 0 && b.input != nil && b.input.onClose != nil {
+			b.input.onClose()
+		}
 		if len(tabs) == 0 && w.plugins != nil {
+			w.plugins.notifyVirtualDocumentClosed(b)
 			w.plugins.notifyWorkspaceDocumentClosed(b)
 		}
 	}
@@ -827,20 +874,20 @@ func (w *workbench) enforceTabLimit(g *editorGroup) {
 	}
 	var candidates []*buffer
 	for _, b := range tabs {
-		if b != active && !b.pinned.Get() && !b.dirty.Get() && !b.saving.Get() && !b.modifiedInput() {
+		if b != active && !b.pinned.Get() && !b.isDirtyTab() && !b.saving.Get() && !b.modifiedInput() {
 			candidates = append(candidates, b)
 		}
 	}
 	changed := make(map[string]bool)
 	if tree := w.project.Get(); prefs.CloseUnmodified && tree != nil {
-		if status := tree.git.status.Get(); status != nil {
+		if status := tree.git.projectTreeStatus(); status != nil {
 			for _, change := range status.Changes {
-				changed[filepath.Clean(change.Path)] = true
+				changed[filepath.Clean(filepath.FromSlash(change.Path))] = true
 			}
 		}
 	}
 	slices.SortStableFunc(candidates, func(a, b *buffer) int {
-		left, right := changed[a.path.Get()], changed[b.path.Get()]
+		left, right := changed[filepath.Clean(a.path.Get())], changed[filepath.Clean(b.path.Get())]
 		if left != right {
 			if left {
 				return 1

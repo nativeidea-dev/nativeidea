@@ -9,7 +9,7 @@ import (
 
 const gutterIconsSettingsPage = "editor.general.gutterIcons"
 
-type gutterIconGroup uint8
+type gutterIconGroup uint16
 
 const (
 	gutterRun gutterIconGroup = 1 << iota
@@ -19,6 +19,7 @@ const (
 	gutterColors
 	gutterSpring
 	gutterPlugin
+	gutterEndpoints
 )
 
 type gutterIconPreferences struct {
@@ -57,6 +58,7 @@ func gutterIconsSettingsView(cx *core.Scope, draft *core.Signal[gutterIconPrefer
 		{"inheritors", gutterInheritors, tr.SettingsGutterInheritors, icons.GutterImplemented},
 		{"supers", gutterSupers, tr.SettingsGutterSupers, icons.GutterImplementing},
 		{"spring", gutterSpring, tr.SettingsGutterSpring, icons.SpringBean},
+		{"endpoints", gutterEndpoints, tr.SettingsGutterEndpoints, icons.GutterEndpoint},
 		{"plugins", gutterPlugin, tr.WelcomePlugins, icons.ToolServices},
 		{"colors", gutterColors, tr.SettingsGutterColorPreview, ""},
 	} {

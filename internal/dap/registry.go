@@ -72,20 +72,6 @@ func (r *Registry) ForLanguage(languageID string) (AdapterSpec, bool) {
 	return AdapterSpec{}, false
 }
 
-// AllForLanguage returns every registered AdapterSpec matching languageID.
-func (r *Registry) AllForLanguage(languageID string) []AdapterSpec {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	var out []AdapterSpec
-	for _, id := range r.order {
-		spec := r.byID[id]
-		if spec.MatchesLanguage(languageID) {
-			out = append(out, spec)
-		}
-	}
-	return out
-}
-
 // Specs returns all registered AdapterSpecs in registration order.
 func (r *Registry) Specs() []AdapterSpec {
 	r.mu.RLock()

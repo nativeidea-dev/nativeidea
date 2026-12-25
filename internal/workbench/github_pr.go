@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -179,11 +180,11 @@ func (s *gitPRSession) triggerRefresh() {
 	s.detailSeq.Update(func(n uint64) uint64 { return n + 1 })
 }
 
-func (w *workbench) loadGitHubPRToken(s *gitPRSession, host string) (string, error) {
-	token, found, err := w.cx.Secrets().Get(githubPRSecretAccount(host))
+func loadGitHubPRTokenFromSecrets(secrets core.Secrets, fallbackToken, host string) (string, error) {
+	token, found, err := secrets.Get(githubPRSecretAccount(host))
 	if errors.Is(err, core.ErrSecretsUnavailable) {
-		if s.fallbackToken != "" {
-			return s.fallbackToken, nil
+		if fallbackToken != "" {
+			return fallbackToken, nil
 		}
 		return "", nil
 	}
@@ -193,7 +194,7 @@ func (w *workbench) loadGitHubPRToken(s *gitPRSession, host string) (string, err
 	if found && strings.TrimSpace(token) != "" {
 		return strings.TrimSpace(token), nil
 	}
-	return s.fallbackToken, nil
+	return fallbackToken, nil
 }
 
 func (w *workbench) recordGitCredentialHost(host string) {
@@ -243,9 +244,44 @@ func (w *workbench) saveGitHubPRToken(s *gitPRSession, host, token string) error
 	return err
 }
 
-func (w *workbench) newGitHubPRClient(s *gitPRSession, prefs githubPRAccountPrefs) (*workspace.GitHubPRClient, bool, error) {
+func (w *workbench) saveGitHubPRTokenAsync(s *gitPRSession, host, token string, done func(error)) {
+	token = strings.TrimSpace(token)
+	normHost := normalizeGitHubHost(host)
+	account := githubPRSecretAccount(host)
+	secrets := w.cx.Secrets()
+	cx := w.cx
+	go func() {
+		var err error
+		if token == "" {
+			err = secrets.Delete(account)
+		} else {
+			err = secrets.Set(account, token)
+		}
+		cx.Post(func() {
+			if cx.Disposed() || w.disposed {
+				return
+			}
+			if errors.Is(err, core.ErrSecretsUnavailable) {
+				err = nil
+			}
+			if err == nil {
+				s.fallbackToken = token
+				if token == "" {
+					w.removeGitCredentialHost(normHost)
+				} else {
+					w.recordGitCredentialHost(normHost)
+				}
+			}
+			if done != nil {
+				done(err)
+			}
+		})
+	}()
+}
+
+func newGitHubPRClientWithSecrets(secrets core.Secrets, fallbackToken string, httpClient *http.Client, prefs githubPRAccountPrefs) (*workspace.GitHubPRClient, bool, error) {
 	host := normalizeGitHubHost(prefs.Host)
-	token, err := w.loadGitHubPRToken(s, host)
+	token, err := loadGitHubPRTokenFromSecrets(secrets, fallbackToken, host)
 	if err != nil {
 		return nil, false, err
 	}
@@ -257,7 +293,7 @@ func (w *workbench) newGitHubPRClient(s *gitPRSession, prefs githubPRAccountPref
 		APIBaseURL: prefs.APIBaseURL,
 		Token:      token,
 		ReadOnly:   prefs.ReadOnly,
-		HTTPClient: w.proxyHTTPClient(20 * time.Second),
+		HTTPClient: httpClient,
 	})
 	if err != nil {
 		return nil, false, err
@@ -286,6 +322,7 @@ func (w *workbench) githubPRErrorText(err error) string {
 func (w *workbench) watchGitPRTargets(cx *core.Scope, tree *projectTree, s *gitPRSession) {
 	cx.Effect(func() {
 		roots := gitEffectiveRoots(tree)
+		extraHosts := w.configuredGitHubHosts(tree)
 		tree.git.refresh.Get()
 		s.refreshSeq.Get()
 		ctx, cancel := context.WithCancel(cx.Context())
@@ -297,7 +334,7 @@ func (w *workbench) watchGitPRTargets(cx *core.Scope, tree *projectTree, s *gitP
 				if err != nil {
 					continue
 				}
-				remotes, err := folder.GitHubRemotes(ctx)
+				remotes, err := folder.GitHubRemotesWithHosts(ctx, extraHosts...)
 				if err != nil {
 					continue
 				}
@@ -337,26 +374,33 @@ func (w *workbench) watchGitPRList(cx *core.Scope, tree *projectTree, s *gitPRSe
 			s.selectedNumber.Set(0)
 			return
 		}
-		client, ok, err := w.newGitHubPRClient(s, prefs)
-		if err != nil {
-			s.signedIn.Set(false)
-			s.errorMessage.Set(w.githubPRErrorText(err))
-			return
-		}
-		if !ok {
-			s.signedIn.Set(false)
-			s.viewer.Set(workspace.GitHubViewer{})
-			s.pulls.Set(nil)
-			s.detail.Set(nil)
-			s.selectedNumber.Set(0)
-			return
-		}
-		s.signedIn.Set(true)
+		secrets := w.cx.Secrets()
+		fallback := s.fallbackToken
+		httpClient := w.proxyHTTPClient(20 * time.Second)
 		s.loadingList.Set(true)
 		s.errorMessage.Set("")
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		go func() {
+			client, ok, clientErr := newGitHubPRClientWithSecrets(secrets, fallback, httpClient, prefs)
+			if clientErr != nil || !ok {
+				cx.Post(func() {
+					if ctx.Err() != nil || w.project.Get() != tree {
+						return
+					}
+					s.loadingList.Set(false)
+					s.signedIn.Set(false)
+					if clientErr != nil {
+						s.errorMessage.Set(w.githubPRErrorText(clientErr))
+						return
+					}
+					s.viewer.Set(workspace.GitHubViewer{})
+					s.pulls.Set(nil)
+					s.detail.Set(nil)
+					s.selectedNumber.Set(0)
+				})
+				return
+			}
 			viewer, vErr := client.Viewer(ctx)
 			var pulls []workspace.GitHubPullRequestSummary
 			var readOnly bool
@@ -368,6 +412,7 @@ func (w *workbench) watchGitPRList(cx *core.Scope, tree *projectTree, s *gitPRSe
 				if ctx.Err() != nil || w.project.Get() != tree {
 					return
 				}
+				s.signedIn.Set(true)
 				s.loadingList.Set(false)
 				if vErr != nil {
 					s.errorMessage.Set(w.githubPRErrorText(vErr))
@@ -408,14 +453,23 @@ func (w *workbench) watchGitPRDetail(cx *core.Scope, tree *projectTree, s *gitPR
 			s.selectedFile.Set("")
 			return
 		}
-		client, ok, err := w.newGitHubPRClient(s, prefs)
-		if err != nil || !ok {
-			return
-		}
+		secrets := w.cx.Secrets()
+		fallback := s.fallbackToken
+		httpClient := w.proxyHTTPClient(20 * time.Second)
 		s.loadingDetail.Set(true)
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		go func() {
+			client, ok, clientErr := newGitHubPRClientWithSecrets(secrets, fallback, httpClient, prefs)
+			if clientErr != nil || !ok {
+				cx.Post(func() {
+					if ctx.Err() != nil || w.project.Get() != tree || s.selectedNumber.Get() != number {
+						return
+					}
+					s.loadingDetail.Set(false)
+				})
+				return
+			}
 			detail, dErr := client.GetPullRequest(ctx, target.Repo, number)
 			cx.Post(func() {
 				if ctx.Err() != nil || w.project.Get() != tree || s.selectedNumber.Get() != number {
@@ -706,20 +760,29 @@ func (w *workbench) runGitHubPRMutation(tree *projectTree, s *gitPRSession, fn f
 		return
 	}
 	prefs := w.githubPRAccount.Get()
-	client, ok, err := w.newGitHubPRClient(s, prefs)
-	if err != nil {
-		s.errorMessage.Set(w.githubPRErrorText(err))
-		return
-	}
-	if !ok {
-		s.errorMessage.Set(locales.GitPRNotSignedIn(w.cx))
-		return
-	}
+	secrets := w.cx.Secrets()
+	fallback := s.fallbackToken
+	httpClient := w.proxyHTTPClient(20 * time.Second)
 	s.errorMessage.Set("")
 	s.statusMessage.Set("")
 	s.mutating.Set(true)
 	ctx := tree.ctx
 	go func() {
+		client, ok, clientErr := newGitHubPRClientWithSecrets(secrets, fallback, httpClient, prefs)
+		if clientErr != nil || !ok {
+			w.cx.Post(func() {
+				if w.project.Get() != tree {
+					return
+				}
+				s.mutating.Set(false)
+				if clientErr != nil {
+					s.errorMessage.Set(w.githubPRErrorText(clientErr))
+					return
+				}
+				s.errorMessage.Set(locales.GitPRNotSignedIn(w.cx))
+			})
+			return
+		}
 		mutErr := fn(ctx, client)
 		w.cx.Post(func() {
 			if w.project.Get() != tree {

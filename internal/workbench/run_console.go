@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -67,6 +70,12 @@ func (b *consoleBatcher[T]) Add(item T) {
 	}
 	wait := b.interval - since
 	b.timer = time.AfterFunc(wait, func() {
+		b.mu.Lock()
+		stopped := b.stopped
+		b.mu.Unlock()
+		if stopped {
+			return
+		}
 		b.post(b.flushPosted)
 	})
 	b.mu.Unlock()
@@ -136,16 +145,25 @@ type executionConsole struct {
 	softWrapOverride *core.Signal[bool]
 	preferences      *core.Signal[consolePreferences]
 	findOpen         *core.Signal[bool]
+	activeLinkIndex  *core.Signal[int]
 	onSourceLink     func(workspace.PythonSourceLink)
 	outputFilter     func() []runOutput
+	outputFilterKey  func() string
 	onOutput         func(chunks []runOutput)
+}
+
+type consoleLinkNav struct {
+	step     func(int)
+	hasLinks func() bool
 }
 
 func newExecutionConsole(cx *core.Scope) executionConsole {
 	return executionConsole{
 		output: core.NewSignalFunc(cx, []runOutput(nil), nil),
 		follow: core.NewSignal(cx, true), softWrap: core.NewSignal(cx, false), softWrapOverride: core.NewSignal(cx, false),
-		preferences: core.NewSignalFunc(cx, defaultConsolePreferences(), consolePreferencesEqual), findOpen: core.NewSignal(cx, false),
+		preferences:     core.NewSignalFunc(cx, defaultConsolePreferences(), consolePreferencesEqual),
+		findOpen:        core.NewSignal(cx, false),
+		activeLinkIndex: core.NewSignal(cx, -1),
 	}
 }
 
@@ -500,7 +518,279 @@ func sameConsoleExpansion(a, b map[int]bool) bool {
 	return true
 }
 
+const (
+	consoleHorizontalPadding         core.Points = 24 // Left: 12 + Right: 12
+	consoleScrollbarClearance        core.Points = 16 // Keeps trailing text clear of the pinned vertical scrollbar
+	consoleHorizontalScrollbarHeight core.Points = 12 // Reserves space below the last row when horizontal scrolling is active
+	consoleFoldChevronWidth          core.Points = 18
+	consoleFoldButtonExtra           core.Points = 28
+	consoleWidthCandidates                       = 4
+)
+
+func consoleIsZeroWidthRune(r rune) bool {
+	if (r >= 0xFE00 && r <= 0xFE0F) || (r >= 0xE0100 && r <= 0xE01EF) || r == 0x200D {
+		return true
+	}
+	return unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r)
+}
+
+// consoleIsWideRune reports whether r is an East Asian Wide/Fullwidth rune or
+// standard pictographic Emoji that typically occupies ~2 monospace cells.
+// Box Drawing (U+2500..U+257F) and other 1-cell symbols return false.
+func consoleIsWideRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115F) ||
+		r == 0x2329 || r == 0x232A ||
+		(r >= 0x2E80 && r <= 0x303E) ||
+		(r >= 0x3040 && r <= 0xA4CF) ||
+		(r >= 0xA960 && r <= 0xA97C) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE19) ||
+		(r >= 0xFE30 && r <= 0xFE6B) ||
+		(r >= 0xFF01 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1B000 && r <= 0x1B122) ||
+		(r >= 0x1F200 && r <= 0x1F251) ||
+		(r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x20000 && r <= 0x3FFFD)
+}
+
+func consoleEstimatedVisualColsAndRunes(text string) (cols, runes int) {
+	for i := 0; i < len(text); {
+		b := text[i]
+		if b < 0x80 {
+			switch {
+			case b == '\t':
+				cols += 8 - cols%8
+				runes++
+			case b >= 0x20 && b != 0x7f:
+				cols++
+				runes++
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+		if consoleIsZeroWidthRune(r) {
+			continue
+		}
+		runes++
+		if consoleIsWideRune(r) {
+			cols += 2
+		} else {
+			cols++
+		}
+	}
+	return cols, runes
+}
+
+func consoleEstimatedVisualCols(text string) int {
+	cols, _ := consoleEstimatedVisualColsAndRunes(text)
+	return cols
+}
+
+func consoleFoldLabelText(tr locales.Messages, count int) string {
+	if count == 1 {
+		return tr.SettingsConsoleFoldedLine(fmt.Sprint(count))
+	}
+	return tr.SettingsConsoleFoldedLines(fmt.Sprint(count))
+}
+
+// consoleMaxContentWidth estimates the widest visible console row in O(rows)
+// without allocating and measures only the top distinct candidates plus the
+// longest raw-character fallback candidate with the platform text engine so
+// large logs stay fast while unified horizontal scrolling never clips the true
+// widest line.
+func consoleMaxContentWidth(cx *core.Scope, lines []consoleOutputLine, rows []consoleDisplayRow, tr locales.Messages, fontSpec consoleFontSpec) core.Points {
+	type widthCandidate struct {
+		score        int
+		text         string
+		stream       workspace.GoOutputStream
+		foldExpanded bool
+		foldLabel    string
+	}
+	sameCandidate := func(a, b widthCandidate) bool {
+		return a.text == b.text &&
+			a.foldLabel == b.foldLabel &&
+			a.foldExpanded == b.foldExpanded &&
+			(a.stream == workspace.GoSystem) == (b.stream == workspace.GoSystem)
+	}
+	var top [consoleWidthCandidates]widthCandidate
+	count := 0
+	minScore := 0
+	insert := func(cand widthCandidate) {
+		if count == consoleWidthCandidates && cand.score <= minScore {
+			return
+		}
+		for i := range count {
+			if sameCandidate(top[i], cand) {
+				return
+			}
+		}
+		pos := count
+		if pos == consoleWidthCandidates {
+			pos = consoleWidthCandidates - 1
+		} else {
+			count++
+		}
+		top[pos] = cand
+		for pos > 0 && top[pos].score > top[pos-1].score {
+			top[pos], top[pos-1] = top[pos-1], top[pos]
+			pos--
+		}
+		if count == consoleWidthCandidates {
+			minScore = top[consoleWidthCandidates-1].score
+		}
+	}
+
+	var longestFallback widthCandidate
+	longestFallbackLen := 0
+	considerRow := func(text string, stream workspace.GoOutputStream, foldExpanded bool, foldLabel string) {
+		extraCols := 0
+		if foldExpanded {
+			extraCols += 3
+		}
+		if foldLabel != "" {
+			extraCols += len(foldLabel) + 4
+		}
+		rawUpper := len(text) + len(foldLabel)
+		canBeatTop := count < consoleWidthCandidates || len(text)*8+extraCols > minScore
+		canBeatFallback := rawUpper > longestFallbackLen
+		if !canBeatTop && !canBeatFallback {
+			return
+		}
+		cols, runes := consoleEstimatedVisualColsAndRunes(text)
+		cand := widthCandidate{
+			score:        cols + extraCols,
+			text:         text,
+			stream:       stream,
+			foldExpanded: foldExpanded,
+			foldLabel:    foldLabel,
+		}
+		if runes+len(foldLabel) > longestFallbackLen {
+			longestFallbackLen = runes + len(foldLabel)
+			longestFallback = cand
+		}
+		if canBeatTop {
+			insert(cand)
+		}
+	}
+
+	if rows != nil {
+		for _, row := range rows {
+			if row.fold {
+				label := consoleFoldLabelText(tr, row.foldCount)
+				considerRow("", workspace.GoStdout, false, label)
+				continue
+			}
+			if row.line < 0 || row.line >= len(lines) {
+				continue
+			}
+			line := lines[row.line]
+			var foldLabel string
+			if !row.foldExpanded && row.foldCount > 0 {
+				foldLabel = consoleFoldLabelText(tr, row.foldCount)
+			}
+			considerRow(line.text, lineStream(line), row.foldExpanded, foldLabel)
+		}
+	} else {
+		for _, line := range lines {
+			considerRow(line.text, lineStream(line), false, "")
+		}
+	}
+
+	measureCandidate := func(cand widthCandidate) core.Points {
+		width := consoleHorizontalPadding + consoleScrollbarClearance
+		if cand.text != "" {
+			width += core.Points(cx.MeasureText(cand.text, fontSpec.measureFont(cand.stream == workspace.GoSystem)).Width)
+		}
+		if cand.foldExpanded {
+			width += consoleFoldChevronWidth
+		}
+		if cand.foldLabel != "" {
+			width += core.Points(cx.MeasureText(cand.foldLabel, core.Font{Size: labelSize}).Width) + consoleFoldButtonExtra
+		}
+		return width
+	}
+
+	var widest core.Points
+	fallbackIncluded := longestFallbackLen == 0
+	for i := range count {
+		if !fallbackIncluded && sameCandidate(top[i], longestFallback) {
+			fallbackIncluded = true
+		}
+		if width := measureCandidate(top[i]); width > widest {
+			widest = width
+		}
+	}
+	if !fallbackIncluded {
+		if width := measureCandidate(longestFallback); width > widest {
+			widest = width
+		}
+	}
+	if widest <= 0 {
+		return 0
+	}
+	return core.Points(math.Ceil(float64(widest)))
+}
+
+// consoleVerticalScrollbar mounts a vertical scrollbar pinned to the right edge
+// of the console viewport so it stays visible and interactive even while the
+// inner virtualized list is wider than the viewport and scrolled horizontally.
+func (w *workbench) consoleVerticalScrollbar(cx *core.Scope, testID string, scroll *core.Ref, hasHorizontalOverflow func() bool) core.Node {
+	look := ui.ScrollbarTheme(cx).Vertical
+	return base.Scrollbar{
+		TestID:     testID,
+		Scroll:     func() *core.Ref { return scroll },
+		Horizontal: false,
+		Mode:       func() base.ScrollbarMode { return base.ScrollbarHover },
+		Motion:     func() base.ScrollbarMotion { return base.ScrollbarMotion{Idle: 800, Enter: 120, Exit: 240} },
+		Style:      look.Style,
+		StyleFunc: func() core.Style {
+			if hasHorizontalOverflow != nil && hasHorizontalOverflow() {
+				return core.Style{Bottom: core.Pt(10)}
+			}
+			return core.Style{Bottom: core.Pt(0)}
+		},
+		ThumbStyle: look.ThumbStyle,
+		ThumbStyleFunc: func() core.Style {
+			if w.contrastScrollbars.Get() {
+				color := uint32(0)
+				if cx.Dark() {
+					color = 0xffffff
+				}
+				hover := &core.Style{Background: core.RGBA(color, .7)}
+				return core.Style{Background: core.RGBA(color, .5), Hover: hover, Active: hover}
+			}
+			return look.ThumbStyleFunc()
+		},
+	}
+}
+
+func consoleListLayoutStyle(viewportWidth *core.Signal[core.Points], contentWidth *core.Memo[core.Points], softWrap func() bool) core.Style {
+	vw := viewportWidth.Get()
+	if !softWrap() {
+		if cw := contentWidth.Get(); cw > vw && cw > 0 {
+			style := core.Style{Width: core.Pt(cw)}
+			if vw > 0 && cw > vw+1 {
+				style.Padding = core.Edges{Bottom: consoleHorizontalScrollbarHeight}
+			}
+			return style
+		}
+	}
+	if vw > 0 {
+		return core.Style{Width: core.Pt(vw)}
+	}
+	return core.Style{Width: core.Pct(100)}
+}
+
 func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, label func() string, session *executionConsole, findField *core.Ref) core.Node {
+	node, _ := w.executionConsoleWithNav(cx, pane, outputID, label, session, findField)
+	return node
+}
+
+func (w *workbench) executionConsoleWithNav(cx *core.Scope, pane, outputID string, label func() string, session *executionConsole, findField *core.Ref) (core.Node, consoleLinkNav) {
 	findOpen := session.findOpen
 	tr := locales.For(cx)
 	query := core.NewSignal(cx, workspace.TextQuery{})
@@ -510,6 +800,12 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	composing := core.NewSignal(cx, false)
 	focused := core.NewSignal(cx, false)
 	scroll := new(core.Ref)
+	hscroll := new(core.Ref)
+	viewportWidth := core.NewSignal(cx, core.Points(0))
+	var hOffset core.Points
+	var scrollOffset core.Points
+	draggingScroll := false
+	pendingDragEndFollow := false
 	currentOutput := func() []runOutput {
 		if session.outputFilter != nil {
 			if filtered := session.outputFilter(); filtered != nil {
@@ -520,16 +816,51 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	}
 	plain := core.NewMemo(cx, func() string { return plainRunOutput(currentOutput()) })
 	lines := core.NewMemoFunc(cx, func() []consoleOutputLine { return consoleOutputLines(currentOutput()) }, nil)
+	linkLines := core.NewMemoFunc(cx, func() []int {
+		cur := lines.Get()
+		var indices []int
+		for i, line := range cur {
+			if lineStream(line) == workspace.GoSystem {
+				continue
+			}
+			if len(workspace.ParseConsoleSourceLinks(line.text)) > 0 {
+				indices = append(indices, i)
+			}
+		}
+		return indices
+	}, slices.Equal)
+	activeLink := session.activeLinkIndex
+	if activeLink == nil {
+		activeLink = core.NewSignal(cx, -1)
+	}
 	expanded := core.NewSignalFunc(cx, map[int]bool{}, sameConsoleExpansion)
+	font := core.NewMemoFunc(cx, w.currentConsoleFont, consoleFontSpec.equal)
 	rows := core.NewMemoFunc(cx, func() []consoleDisplayRow {
 		return consoleDisplayRows(lines.Get(), session.preferences.Get().FoldPatterns, expanded.Get())
 	}, nil)
-	reveal := func() {
-		items, text := matches.Get(), plain.Get()
-		i := active.Get()
-		if i < len(items) && items[i].End <= len(text) {
-			lineIndex := consoleLineForOffset(lines.Get(), items[i].Start)
-			rowIndex, foldStart, hidden := consoleVisibleRowForLine(rows.Get(), lineIndex)
+	nav := consoleLinkNav{
+		hasLinks: func() bool { return len(linkLines.Get()) > 0 },
+		step: func(delta int) {
+			targets := linkLines.GetUntracked()
+			if len(targets) == 0 {
+				activeLink.Set(-1)
+				return
+			}
+			idx := activeLink.GetUntracked()
+			if idx < 0 || idx >= len(targets) {
+				if delta < 0 {
+					idx = len(targets) - 1
+				} else {
+					idx = 0
+				}
+			} else {
+				idx = (idx + delta + len(targets)) % len(targets)
+			}
+			activeLink.Set(idx)
+			lineIndex := targets[idx]
+			session.follow.Set(false)
+			currentRows := rows.GetUntracked()
+			rowIndex, foldStart, hidden := consoleVisibleRowForLine(currentRows, lineIndex)
 			if hidden {
 				expanded.Update(func(current map[int]bool) map[int]bool {
 					next := maps.Clone(current)
@@ -537,12 +868,83 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 					return next
 				})
 				cx.Post(func() {
-					if visible, _, _ := consoleVisibleRowForLine(rows.Get(), lineIndex); visible >= 0 {
+					if visible, _, _ := consoleVisibleRowForLine(rows.GetUntracked(), lineIndex); visible >= 0 {
 						scroll.ScrollToIndex(visible, false)
 					}
 				})
 			} else if rowIndex >= 0 {
 				scroll.ScrollToIndex(rowIndex, false)
+			}
+			if session.onSourceLink != nil {
+				currentLines := lines.GetUntracked()
+				if lineIndex >= 0 && lineIndex < len(currentLines) {
+					if link, ok := workspace.ParseConsoleSourceLink(currentLines[lineIndex].text); ok {
+						session.onSourceLink(link)
+					}
+				}
+			}
+		},
+	}
+	contentWidth := core.NewMemo(cx, func() core.Points {
+		if session.softWrap.Get() {
+			return 0
+		}
+		return consoleMaxContentWidth(cx, lines.Get(), rows.Get(), tr, font.Get())
+	})
+	hasHorizontalOverflow := func() bool {
+		return !session.softWrap.Get() && contentWidth.Get() > viewportWidth.Get()+1
+	}
+	revealHorizontal := func(line consoleOutputLine, row consoleDisplayRow, matchStart int) {
+		if session.softWrap.Get() {
+			return
+		}
+		vw := viewportWidth.GetUntracked()
+		if vw <= 0 {
+			return
+		}
+		localStart := min(max(matchStart-line.start, 0), len(line.text))
+		measureFont := font.GetUntracked().measureFont(lineStream(line) == workspace.GoSystem)
+		x := core.Points(cx.MeasureText(line.text[:localStart], measureFont).Width) + 12
+		if row.foldExpanded {
+			x += consoleFoldChevronWidth
+		}
+		maxX := max(core.Points(0), contentWidth.GetUntracked()-vw)
+		if x < hOffset || x > hOffset+vw-48 {
+			targetX := min(max(core.Points(0), x-vw/3), maxX)
+			hOffset = targetX
+			hscroll.ScrollTo(core.Point{X: targetX}, false)
+		}
+	}
+	reveal := func() {
+		items, text := matches.Get(), plain.Get()
+		i := active.Get()
+		if i < len(items) && items[i].End <= len(text) {
+			matchStart := items[i].Start
+			currentLines := lines.Get()
+			lineIndex := consoleLineForOffset(currentLines, matchStart)
+			currentRows := rows.Get()
+			rowIndex, foldStart, hidden := consoleVisibleRowForLine(currentRows, lineIndex)
+			if hidden {
+				expanded.Update(func(current map[int]bool) map[int]bool {
+					next := maps.Clone(current)
+					next[foldStart] = true
+					return next
+				})
+				cx.Post(func() {
+					freshRows := rows.Get()
+					freshLines := lines.Get()
+					if visible, _, _ := consoleVisibleRowForLine(freshRows, lineIndex); visible >= 0 {
+						scroll.ScrollToIndex(visible, false)
+						if visible < len(freshRows) && lineIndex >= 0 && lineIndex < len(freshLines) {
+							revealHorizontal(freshLines[lineIndex], freshRows[visible], matchStart)
+						}
+					}
+				})
+			} else if rowIndex >= 0 {
+				scroll.ScrollToIndex(rowIndex, false)
+				if rowIndex < len(currentRows) && lineIndex >= 0 && lineIndex < len(currentLines) {
+					revealHorizontal(currentLines[lineIndex], currentRows[rowIndex], matchStart)
+				}
 			}
 		}
 	}
@@ -578,9 +980,59 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 	cx.Effect(func() {
 		session.output.Get()
 		session.softWrap.Get()
-		if session.follow.Get() && !findOpen.Get() {
-			cx.Post(func() { scroll.ScrollToEnd(false) })
+		font.Get()
+		if session.follow.Get() && !findOpen.Get() && !draggingScroll {
+			cx.Post(func() {
+				if !draggingScroll && session.follow.GetUntracked() && !findOpen.GetUntracked() {
+					scroll.ScrollToEnd(false)
+				}
+			})
 		}
+	})
+	var prevFilterKey string
+	var hasPrevFilterKey bool
+	var prevFilterFirstLine string
+	var hasPrevFilterFirstLine bool
+	var hadOverflow bool
+	cx.Effect(func() {
+		filterChanged := false
+		if session.outputFilterKey != nil {
+			key := session.outputFilterKey()
+			if hasPrevFilterKey && key != prevFilterKey {
+				filterChanged = true
+			}
+			prevFilterKey, hasPrevFilterKey = key, true
+		} else if session.outputFilter != nil {
+			filtered := session.outputFilter()
+			firstLine := ""
+			if filtered != nil {
+				if fl := consoleOutputLines(filtered); len(fl) > 0 {
+					firstLine = fl[0].text
+				}
+			}
+			if hasPrevFilterFirstLine && firstLine != prevFilterFirstLine {
+				filterChanged = true
+			}
+			prevFilterFirstLine, hasPrevFilterFirstLine = firstLine, true
+		}
+		softWrap := session.softWrap.Get()
+		cw := contentWidth.Get()
+		vw := viewportWidth.Get()
+		empty := len(rows.Get()) == 0
+		maxX := max(core.Points(0), cw-vw)
+		switch {
+		case softWrap || empty || filterChanged || !hasHorizontalOverflow():
+			needReset := hOffset != 0 || hadOverflow || filterChanged || softWrap
+			hOffset = 0
+			if needReset {
+				cx.Post(func() { hscroll.ScrollTo(core.Point{X: 0}, false) })
+			}
+		case hOffset > maxX:
+			hOffset = maxX
+			target := maxX
+			cx.Post(func() { hscroll.ScrollTo(core.Point{X: target}, false) })
+		}
+		hadOverflow = !softWrap && !empty && hasHorizontalOverflow()
 	})
 	nextMatch := func(direction int) {
 		if n := len(matches.Get()); n > 0 && !composing.Get() {
@@ -594,7 +1046,179 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			cx.Post(tree.docks.contentRefs[pane].Focus)
 		}
 	}
-	var scrollOffset core.Points
+	list := core.List{
+		TestID:        outputID + ".list",
+		Ref:           scroll,
+		HideIndicator: true,
+		Style:         core.Style{Height: core.Pct(100), MinWidth: core.Pct(100), FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			return consoleListLayoutStyle(viewportWidth, contentWidth, session.softWrap.Get)
+		},
+		EstimatedSize: font.GetUntracked().RowHeight,
+		Count:         func() int { return len(rows.Get()) },
+		Key: func(index int) any {
+			current := rows.Get()
+			if index < 0 || index >= len(current) {
+				return index
+			}
+			return current[index].key
+		},
+		RowType: func(index int) any {
+			current := rows.Get()
+			if index < 0 || index >= len(current) {
+				return consoleRowPlain
+			}
+			return consoleRowKind(current[index])
+		},
+		OnScrollDragStart: func(core.ScrollEvent) {
+			draggingScroll = true
+			pendingDragEndFollow = false
+			if !findOpen.Get() {
+				session.follow.Set(false)
+			}
+		},
+		OnScrollDragEnd: func(event core.ScrollEvent) {
+			draggingScroll = false
+			if event.Stale {
+				pendingDragEndFollow = true
+				return
+			}
+			pendingDragEndFollow = false
+			scrollOffset = event.Offset.Y
+			if !findOpen.Get() {
+				session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+			}
+		},
+		OnScroll: func(event core.ScrollEvent) {
+			if event.Stale || (scrollOffset == event.Offset.Y && !pendingDragEndFollow) {
+				return
+			}
+			scrollOffset = event.Offset.Y
+			if !findOpen.Get() && !draggingScroll {
+				pendingDragEndFollow = false
+				session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
+			}
+		},
+		Row: func(rowScope *core.Scope, info core.ListRow) core.Node {
+			getRow := func() consoleDisplayRow {
+				currentRows := rows.Get()
+				index := info.Index()
+				if index < 0 || index >= len(currentRows) {
+					return consoleDisplayRow{line: -1}
+				}
+				return currentRows[index]
+			}
+			kind, _ := info.Type().(consoleListRowKind)
+			if kind == consoleRowFoldSummary {
+				return core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 12}},
+					StyleFunc: func() core.Style {
+						return core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
+					},
+					Children: []core.Node{
+						consoleFoldButtonOf(cx, getRow, true, tr, expanded),
+					},
+				}
+			}
+			getLine := func() (consoleOutputLine, bool) {
+				r := getRow()
+				currentLines := lines.Get()
+				if r.line < 0 || r.line >= len(currentLines) {
+					return consoleOutputLine{}, false
+				}
+				return currentLines[r.line], true
+			}
+			children := make([]core.Node, 0, 3)
+			if kind == consoleRowFoldExpanded {
+				children = append(children, core.View{Style: core.Style{Width: core.Pt(18), FlexShrink: core.NoShrink},
+					Children: []core.Node{consoleFoldButtonOf(cx, getRow, false, tr, expanded)}})
+			}
+			children = append(children, core.Text{
+				TestIDFunc: func() string {
+					n := getRow().line
+					if n <= 0 {
+						return outputID + ".text"
+					}
+					return outputID + ".text." + strconv.Itoa(n)
+				},
+				Selectable: core.SelectableOn,
+				SpansFunc: func() []core.Span {
+					line, ok := getLine()
+					if !ok {
+						return nil
+					}
+					return w.consoleLineSpans(cx, line, matches.Get(), active.Get(), session.preferences.Get().LogColors, session.onSourceLink)
+				},
+				Style: core.Style{Padding: core.Edges{Left: 12, Right: 12}},
+				StyleFunc: func() core.Style {
+					style := font.Get().textStyle()
+					style.Color = cx.Palette().Text
+					style.WhiteSpace = core.WhiteSpaceNoWrap
+					style.FlexShrink = core.NoShrink
+					if line, ok := getLine(); ok {
+						if lineStream(line) == workspace.GoStderr {
+							style.Color = cx.Palette().Danger
+						}
+						if color := consoleLineLevelColor(line.text, lineStream(line), session.preferences.Get().LogColors); color != "" {
+							style.Color = w.consoleANSIColor(cx, color)
+						}
+					}
+					if session.softWrap.Get() {
+						style.WhiteSpace = core.WhiteSpaceNormal
+						style.FlexShrink = core.Shrink(1)
+						style.MinWidth = core.Pt(0)
+					}
+					return style
+				},
+			})
+			if kind == consoleRowFoldCollapsed {
+				children = append(children, core.View{Style: core.Style{FlexShrink: core.NoShrink},
+					Children: []core.Node{consoleFoldButtonOf(cx, getRow, true, tr, expanded)}})
+			}
+			return core.View{
+				TestIDFunc: func() string { return outputID + ".row." + strconv.Itoa(getRow().line) },
+				Style:      core.Style{Direction: core.Row, AlignItems: core.AlignCenter},
+				StyleFunc: func() core.Style {
+					st := core.Style{MinHeight: core.Pt(font.Get().RowHeight)}
+					if idx := activeLink.Get(); idx >= 0 {
+						targets := linkLines.Get()
+						if idx < len(targets) && getRow().line == targets[idx] {
+							st.Background = cx.Palette().Selection
+						}
+					}
+					return st
+				},
+				Children: children,
+				OnContextMenu: func(event core.ContextMenuEvent) {
+					line, ok := getLine()
+					if !ok {
+						return
+					}
+					pattern := strings.TrimSpace(line.text)
+					var menu []desktop.MenuItem
+					if session.onSourceLink != nil {
+						if link, ok := workspace.ParseConsoleSourceLink(line.text); ok {
+							menu = append(menu,
+								desktop.MenuItem{Label: tr.RunJumpToSource(), OnSelect: func() { session.onSourceLink(link) }},
+								desktop.MenuItem{Separator: true},
+							)
+						}
+					}
+					menu = append(menu,
+						desktop.MenuItem{Label: tr.SettingsConsoleFoldLikeThis(), Disabled: pattern == "", OnSelect: func() {
+							w.showSettingsPage(consoleSettingsPage + "#" + pattern)
+						}},
+						desktop.MenuItem{Separator: true},
+						desktop.MenuItem{Label: tr.RunClearAll(), OnSelect: func() {
+							session.output.Set(nil)
+							activeLink.Set(-1)
+						}},
+					)
+					showPopupMenu(rowScope, menu, event.PagePosition, nil)
+				},
+			}
+		},
+	}
 	return core.View{Style: fill, Children: []core.Node{
 		core.Show{When: findOpen.Get, Then: func(cx *core.Scope) core.Node {
 			cx.Effect(func() {
@@ -609,130 +1233,28 @@ func (w *workbench) executionConsole(cx *core.Scope, pane, outputID string, labe
 			return w.runConsoleFind(cx, pane, findField, query, composing, focused, matches, active, resultError, nextMatch, hideFind)
 		}},
 		core.View{TestID: outputID, Role: core.RoleRegion, LabelFunc: label, Style: fill,
-			Children: []core.Node{core.List{TestID: outputID + ".list", Ref: scroll, Style: fill, EstimatedSize: 20,
-				Count: func() int { return len(rows.Get()) },
-				Key: func(index int) any {
-					current := rows.Get()
-					if index < 0 || index >= len(current) {
-						return index
-					}
-					return current[index].key
-				},
-				RowType: func(index int) any {
-					current := rows.Get()
-					if index < 0 || index >= len(current) {
-						return consoleRowPlain
-					}
-					return consoleRowKind(current[index])
-				},
-				OnScroll: func(event core.ScrollEvent) {
-					if event.Stale || scrollOffset == event.Offset.Y {
-						return
-					}
-					if !findOpen.Get() {
-						session.follow.Set(event.Offset.Y >= event.ContentSize.Height-event.Size.Height-2)
-					}
-					scrollOffset = event.Offset.Y
-				}, Row: func(rowScope *core.Scope, info core.ListRow) core.Node {
-					getRow := func() consoleDisplayRow {
-						currentRows := rows.Get()
-						index := info.Index()
-						if index < 0 || index >= len(currentRows) {
-							return consoleDisplayRow{line: -1}
+			Children: []core.Node{
+				core.Scroll{
+					TestID:     outputID + ".hscroll",
+					Ref:        hscroll,
+					Horizontal: true,
+					Style:      fill,
+					OnLayout: func(bounds core.Bounds) {
+						if bounds.Size.Width != viewportWidth.GetUntracked() {
+							viewportWidth.Set(bounds.Size.Width)
 						}
-						return currentRows[index]
-					}
-					kind, _ := info.Type().(consoleListRowKind)
-					if kind == consoleRowFoldSummary {
-						return core.View{Style: core.Style{Height: core.Pt(20), Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Edges{Left: 12}}, Children: []core.Node{
-							consoleFoldButtonOf(cx, getRow, true, tr, expanded),
-						}}
-					}
-					getLine := func() (consoleOutputLine, bool) {
-						r := getRow()
-						currentLines := lines.Get()
-						if r.line < 0 || r.line >= len(currentLines) {
-							return consoleOutputLine{}, false
+					},
+					OnScroll: func(event core.ScrollEvent) {
+						if !event.Stale {
+							hOffset = event.Offset.X
 						}
-						return currentLines[r.line], true
-					}
-					children := make([]core.Node, 0, 3)
-					if kind == consoleRowFoldExpanded {
-						children = append(children, core.View{Style: core.Style{Width: core.Pt(18), FlexShrink: core.NoShrink},
-							Children: []core.Node{consoleFoldButtonOf(cx, getRow, false, tr, expanded)}})
-					}
-					children = append(children, core.Scroll{Horizontal: true, HideIndicator: true, Style: fill,
-						Children: []core.Node{core.Text{
-							TestIDFunc: func() string {
-								n := getRow().line
-								if n <= 0 {
-									return outputID + ".text"
-								}
-								return outputID + ".text." + strconv.Itoa(n)
-							},
-							Selectable: core.SelectableOn,
-							SpansFunc: func() []core.Span {
-								line, ok := getLine()
-								if !ok {
-									return nil
-								}
-								return w.consoleLineSpans(cx, line, matches.Get(), active.Get(), session.preferences.Get().LogColors, session.onSourceLink)
-							},
-							Style: core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: 20,
-								Padding: core.Edges{Left: 12, Right: 12, Top: 4, Bottom: 4}},
-							StyleFunc: func() core.Style {
-								style := core.Style{Color: cx.Palette().Text, WhiteSpace: core.WhiteSpaceNoWrap}
-								if line, ok := getLine(); ok {
-									if lineStream(line) == workspace.GoStderr {
-										style.Color = cx.Palette().Danger
-									}
-									if color := consoleLineLevelColor(line.text, lineStream(line), session.preferences.Get().LogColors); color != "" {
-										style.Color = w.consoleANSIColor(cx, color)
-									}
-								}
-								if session.softWrap.Get() {
-									style.WhiteSpace = core.WhiteSpaceNormal
-									style.Width = core.Pct(100)
-								}
-								return style
-							},
-						}}})
-					if kind == consoleRowFoldCollapsed {
-						children = append(children, consoleFoldButtonOf(cx, getRow, true, tr, expanded))
-					}
-					return core.View{
-						TestIDFunc: func() string { return outputID + ".row." + strconv.Itoa(getRow().line) },
-						Style:      core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pct(100), MinHeight: core.Pt(20)},
-						Children:   children,
-						OnContextMenu: func(event core.ContextMenuEvent) {
-							line, ok := getLine()
-							if !ok {
-								return
-							}
-							pattern := strings.TrimSpace(line.text)
-							var menu []desktop.MenuItem
-							if session.onSourceLink != nil {
-								if link, ok := workspace.ParseConsoleSourceLink(line.text); ok {
-									menu = append(menu,
-										desktop.MenuItem{Label: tr.RunJumpToSource(), OnSelect: func() { session.onSourceLink(link) }},
-										desktop.MenuItem{Separator: true},
-									)
-								}
-							}
-							menu = append(menu,
-								desktop.MenuItem{Label: tr.SettingsConsoleFoldLikeThis(), Disabled: pattern == "", OnSelect: func() {
-									w.showSettingsPage(consoleSettingsPage + "#" + pattern)
-								}},
-								desktop.MenuItem{Separator: true},
-								desktop.MenuItem{Label: tr.RunClearAll(), OnSelect: func() { session.output.Set(nil) }},
-							)
-							showPopupMenu(rowScope, menu, event.PagePosition, nil)
-						},
-					}
+					},
+					Children: []core.Node{list},
 				},
-			}},
+				w.consoleVerticalScrollbar(cx, outputID+".vbar", scroll, hasHorizontalOverflow),
+			},
 		},
-	}}
+	}}, nav
 }
 
 func (w *workbench) consoleLineSpans(cx *core.Scope, line consoleOutputLine, matches []workspace.TextMatch, active int,
@@ -920,4 +1442,92 @@ func (w *workbench) runConsoleFind(cx *core.Scope, pane string, field *core.Ref,
 		core.View{Style: fill},
 		iconButton(cx, pane+".find.close", tr.Close, icons.Close, 22, close),
 	}}
+}
+
+func (w *workbench) executionConsoleWithVerticalToolbar(cx *core.Scope, pane, outputID string, label func() string,
+	session *executionConsole, findField *core.Ref, extraBottom ...core.Node) core.Node {
+	tr := locales.For(cx)
+	findOpen := session.findOpen
+	toggleFind := func() {
+		findOpen.Set(!findOpen.Get())
+		if findOpen.Get() && findField != nil {
+			cx.Post(findField.Focus)
+		}
+	}
+	consoleNode, nav := w.executionConsoleWithNav(cx, pane, outputID, label, session, findField)
+
+	stackBtn := func(id string, tip func() string, icon glyph, delta int) base.Button {
+		btn := iconButton(cx, id, tip, icon, 22, func() { nav.step(delta) })
+		btn.Disabled = func() bool { return !nav.hasLinks() }
+		btn.StyleFunc = func() core.Style {
+			st := hoverStyle(cx)
+			if btn.Disabled() {
+				st.Opacity = core.Alpha(.42)
+			}
+			return st
+		}
+		return btn
+	}
+
+	wrap := runToggle(cx, outputID+".wrap", tr.RunSoftWrap, icons.SoftWrap, session.softWrap.Get, func() {
+		session.softWrapOverride.Set(true)
+		session.softWrap.Set(!session.softWrap.Get())
+	})
+	follow := runToggle(cx, outputID+".follow", tr.RunScrollToEnd, icons.ScrollDown, session.follow.Get, func() {
+		session.follow.Set(!session.follow.Get())
+	})
+	find := runToggle(cx, outputID+".find", tr.RunFind, icons.Search, findOpen.Get, toggleFind)
+	clearBtn := iconButton(cx, outputID+".clear", tr.RunClearAll, icons.Delete, 22, func() {
+		session.output.Set(nil)
+		if session.activeLinkIndex != nil {
+			session.activeLinkIndex.Set(-1)
+		}
+	})
+	sep := core.View{
+		Style: core.Style{Width: core.Pt(16), Height: core.Pt(1), Margin: core.Symmetric(2, 0), FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: role(cx, "line")()}
+		},
+	}
+
+	vbarChildren := []core.Node{
+		stackBtn(outputID+".prev-stack", tr.ServicesPrevStackTrace, icons.Up, -1),
+		stackBtn(outputID+".next-stack", tr.ServicesNextStackTrace, icons.Down, 1),
+		sep,
+		wrap,
+		follow,
+		find,
+		clearBtn,
+	}
+	if len(extraBottom) > 0 {
+		vbarChildren = append(vbarChildren, core.View{Style: fill})
+		vbarChildren = append(vbarChildren, extraBottom...)
+	}
+
+	vbar := core.View{
+		TestID:    outputID + ".vtoolbar",
+		Role:      core.RoleToolbar,
+		LabelFunc: tr.RunActions,
+		Style: core.Style{
+			Direction:  core.Column,
+			AlignItems: core.AlignCenter,
+			Width:      core.Pt(28),
+			Gap:        2,
+			Padding:    core.Symmetric(4, 2),
+			Borders:    core.Edges{Left: 1},
+			FlexShrink: core.NoShrink,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{BorderColor: role(cx, "line")()}
+		},
+		Children: vbarChildren,
+	}
+
+	return core.View{
+		Style: core.Style{Direction: core.Row, FlexGrow: 1, MinHeight: core.Pt(0), MinWidth: core.Pt(0)},
+		Children: []core.Node{
+			core.View{Style: fill.Merge(core.Style{MinWidth: core.Pt(0)}), Children: []core.Node{consoleNode}},
+			vbar,
+		},
+	}
 }

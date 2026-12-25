@@ -126,15 +126,6 @@ func deploymentDraftFTPPasswords(draft deploymentSettingsDraft, projectRoot stri
 	return values
 }
 
-func deploymentFTPServerByID(settings workspace.DeploymentSettings, id string) (workspace.DeploymentServer, bool) {
-	for _, server := range settings.Servers {
-		if server.ID == id {
-			return server, true
-		}
-	}
-	return workspace.DeploymentServer{}, false
-}
-
 func persistDeploymentFTPPasswords(secrets core.Secrets, previous, next map[string]string) error {
 	for account, value := range next {
 		old, existed := previous[account]

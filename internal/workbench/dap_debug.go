@@ -78,13 +78,20 @@ func isDebuggableRunConfig(config goRunConfig) bool {
 // unifiedDAPPlan captures all UI/preference state on the NSGo engine goroutine
 // before starting any debug adapter process or I/O.
 type unifiedDAPPlan struct {
-	spec           dapclient.AdapterSpec
-	opts           dapclient.LaunchOptions
-	adapterBinary  string
-	adapterArgs    []string
-	adapterEnv     []string
-	missingAdapter *dapclient.MissingAdapterError
-	err            error
+	spec               dapclient.AdapterSpec
+	opts               dapclient.LaunchOptions
+	adapterBinary      string
+	adapterArgs        []string
+	adapterEnv         []string
+	missingAdapter     *dapclient.MissingAdapterError
+	javaBuildBeforeRun bool
+	javaIncludeTests   bool
+	javaModuleDir      string
+	javaMainClass      string
+	javaJDKHome        string
+	javaMavenSettings  workspace.MavenExecutionSettings
+	javaOutputEncoding string
+	err                error
 }
 
 func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
@@ -243,6 +250,16 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 		Extra:           make(map[string]any),
 	}
 
+	var (
+		javaBuildBeforeRun bool
+		javaIncludeTests   bool
+		javaModuleDir      string
+		javaMainClass      string
+		javaJDKHome        string
+		javaMavenSettings  workspace.MavenExecutionSettings
+		javaOutputEncoding string
+	)
+
 	switch spec.ID {
 	case "rust-codelldb":
 		rustPrefs := w.effectiveRustSettings(root)
@@ -324,11 +341,8 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 	case "java-debug":
 		javaPrefs := w.effectiveJavaPreferences(root)
 		gradlePrefs := w.effectiveGradlePreferences(root)
-		if javaPrefs.JDKHome != "" {
-			if javaBin := findBinaryInToolchainDir(javaPrefs.JDKHome, "java"); javaBin != "" {
-				opts.RuntimeExecutable = javaBin
-			}
-		}
+		javaMavenSettings = w.effectiveMavenExecutionSettings(root)
+		javaOutputEncoding = w.effectiveConsolePreferences(root).Encoding
 		if gradlePrefs.IsolatedProjects {
 			opts.Extra["gradleIsolatedProjects"] = true
 		}
@@ -345,27 +359,44 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 			}
 			opts.Port = port
 		} else {
-			vmOpts, mainClass, progArgs := splitJavaLaunchArgs(args)
-			if len(vmOpts) > 0 {
-				opts.Extra["vmArgs"] = strings.Join(vmOpts, " ")
+			launch, launchErr := resolveJavaAppLaunch(config)
+			if launchErr != nil {
+				return unifiedDAPPlan{spec: spec, err: launchErr}
 			}
-			if mainClass != "" {
-				opts.MainClass = mainClass
-				opts.Arguments = progArgs
+			if resolvedEnv, envErr := resolveRunConfigEnv(root, config); envErr == nil && len(resolvedEnv) > 0 {
+				env = resolvedEnv
+				opts.Environment = slices.Clone(resolvedEnv)
+			}
+			javaJDKHome = w.effectiveJavaJDKForRoot(root, firstNonEmpty(launch.JDKHome, javaPrefs.JDKHome, javaMavenSettings.RunnerJRE))
+			if javaJDKHome != "" {
+				if javaBin := findBinaryInToolchainDir(javaJDKHome, "java"); javaBin != "" {
+					opts.RuntimeExecutable = javaBin
+				}
+			}
+			javaModuleDir = firstNonEmpty(launch.ModuleDir, strings.TrimSpace(config.ModuleDir))
+			javaBuildBeforeRun = launch.BuildBeforeRun
+			javaIncludeTests = launch.IncludeTests
+
+			opts.VMArgs = formatJavaDAPVMArgs(workspace.JavaUTF8VMOptions(launch.VMOptions))
+			if launch.MainClass != "" {
+				opts.MainClass = launch.MainClass
+				opts.Arguments = launch.ProgramArgs
 			} else if strings.TrimSpace(config.Executable) != "" &&
 				config.Executable != "java" && config.Executable != "mvn" && config.Executable != "gradle" && config.Executable != "kotlinc" {
 				opts.MainClass = config.Executable
 			} else {
 				opts.MainClass = "Main"
 			}
+			javaMainClass = opts.MainClass
+
 			addCP := func(entry string) {
 				if entry != "" && !slices.Contains(opts.Classpath, entry) {
 					opts.Classpath = append(opts.Classpath, entry)
 				}
 			}
-			if config.ModuleDir != "" && config.ModuleDir != "." {
+			if javaModuleDir != "" && javaModuleDir != "." {
 				for _, cpDir := range []string{"target/classes", "build/classes/java/main", "build/classes/kotlin/main"} {
-					full := filepath.Join(root, filepath.FromSlash(config.ModuleDir), cpDir)
+					full := filepath.Join(root, filepath.FromSlash(javaModuleDir), cpDir)
 					if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
 						addCP(full)
 					}
@@ -375,11 +406,6 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 				full := filepath.Join(cwd, cpDir)
 				if info, statErr := os.Stat(full); statErr == nil && info.IsDir() {
 					addCP(full)
-				}
-			}
-			if tree.root.HasMavenProject() {
-				for _, entry := range tree.root.ReadCachedMavenClasspath(config.ModuleDir, false) {
-					addCP(entry)
 				}
 			}
 			if gradleModel, gErr := tree.root.InspectGradleProject(); gErr == nil {
@@ -517,13 +543,37 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 
 	binary, adapterArgs, missing := w.resolveDAPAdapterBinary(root, spec, config)
 	return unifiedDAPPlan{
-		spec:           spec,
-		opts:           opts,
-		adapterBinary:  binary,
-		adapterArgs:    adapterArgs,
-		adapterEnv:     env,
-		missingAdapter: missing,
+		spec:               spec,
+		opts:               opts,
+		adapterBinary:      binary,
+		adapterArgs:        adapterArgs,
+		adapterEnv:         env,
+		missingAdapter:     missing,
+		javaBuildBeforeRun: javaBuildBeforeRun,
+		javaIncludeTests:   javaIncludeTests,
+		javaModuleDir:      javaModuleDir,
+		javaMainClass:      javaMainClass,
+		javaJDKHome:        javaJDKHome,
+		javaMavenSettings:  javaMavenSettings,
+		javaOutputEncoding: javaOutputEncoding,
 	}
+}
+
+func formatJavaDAPVMArgs(args []string) string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "" {
+			continue
+		}
+		if !strings.ContainsAny(arg, " \t\r\n\"'") {
+			out = append(out, arg)
+			continue
+		}
+		escaped := strings.ReplaceAll(arg, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		out = append(out, `"`+escaped+`"`)
+	}
+	return strings.Join(out, " ")
 }
 
 func resolveProgramPath(cwd, prog string) string {
@@ -560,25 +610,32 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 	if plan.spec.Name != "" {
 		status = tr.DebugStartingAdapter(plan.spec.Name)
 	}
+	managedInServices := w.isManagedInServices(tree, config)
+	sessionID := config.ID
+	if sessionID == "" {
+		sessionID = config.Name
+	}
 	session := &goDebugSession{
-		config:           config,
-		adapterID:        plan.spec.ID,
-		ctx:              ctx,
-		executionConsole: console,
-		status:           core.NewSignal(cx, status),
-		active:           core.NewSignal(cx, true),
-		client:           core.NewSignal(cx, (*godebug.Client)(nil)),
-		stopped:          core.NewSignal(cx, (*goDebugStop)(nil)),
-		verification:     core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
-		lastStop:         core.NewSignal(cx, (*goDebugStop)(nil)),
-		vars:             core.NewSignalFunc(cx, []dap.Variable(nil), nil),
-		frame:            core.NewSignal(cx, 0),
-		consoleTab:       core.NewSignal(cx, false),
-		pinned:           core.NewSignal(cx, runPreferences.PinTabs),
-		missingDebugpy:   core.NewSignal(cx, ""),
-		missingAdapter:   core.NewSignal(cx, (*dapclient.MissingAdapterError)(nil)),
-		cancel:           cancel,
-		done:             make(chan struct{}),
+		config:            config,
+		adapterID:         plan.spec.ID,
+		ctx:               ctx,
+		executionConsole:  console,
+		managedInServices: managedInServices,
+		status:            core.NewSignal(cx, status),
+		active:            core.NewSignal(cx, true),
+		stopping:          core.NewSignal(cx, false),
+		client:            core.NewSignal(cx, (*godebug.Client)(nil)),
+		stopped:           core.NewSignal(cx, (*goDebugStop)(nil)),
+		verification:      core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
+		lastStop:          core.NewSignal(cx, (*goDebugStop)(nil)),
+		vars:              core.NewSignalFunc(cx, []dap.Variable(nil), nil),
+		frame:             core.NewSignal(cx, 0),
+		consoleTab:        core.NewSignal(cx, false),
+		pinned:            core.NewSignal(cx, runPreferences.PinTabs),
+		missingDebugpy:    core.NewSignal(cx, ""),
+		missingAdapter:    core.NewSignal(cx, (*dapclient.MissingAdapterError)(nil)),
+		cancel:            cancel,
+		done:              make(chan struct{}),
 	}
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
@@ -594,28 +651,45 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 	cx.Batch(func() {
 		debug.tabs.Set(tabs)
 		debug.session.Set(session)
+		if managedInServices && tree.services != nil {
+			tree.services.attachDebugSession(session)
+			tree.services.selectNode(servicesRunNodeID(sessionID))
+		}
 	})
 	if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
-		tree.docks.show(debugPaneID)
-		if config.FocusToolWindow {
-			w.focusDockContent(tree, debugPaneID)
+		targetPane := debugPaneID
+		if managedInServices {
+			targetPane = servicesPaneID
+		}
+		tree.docks.show(targetPane)
+		if config.FocusToolWindow || managedInServices {
+			w.focusDockContent(tree, targetPane)
 		}
 	}
 
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
+	breakpointRevision := bpDraft.revision
 	grace := time.Duration(runPreferences.TerminationTimeout) * time.Millisecond
 	factory := w.dapClientFactory
-	valid := func() bool { return w.debugSessionCurrent(tree, session) }
+	valid := func() bool { return !cx.Disposed() && w.debugSessionCurrent(tree, session) }
 	finish := func(message string) {
 		cx.Post(func() {
 			if valid() {
 				session.active.Set(false)
+				session.stopping.Set(false)
 				session.client.Set(nil)
 				session.stopped.Set(nil)
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				if tree.services != nil {
+					if config.TypeID == "spring-boot" {
+						tree.services.syncSpringBootActive(sessionID)
+					} else if managedInServices {
+						tree.services.bumpRevision()
+					}
+				}
 				w.handleDebugSessionTerminated(tree)
 			}
 		})
@@ -623,6 +697,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		if err := tree.root.RequireTrust(); err != nil {
 			finish(tr.DebugFailed(err.Error()))
@@ -651,11 +726,81 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			finish(tr.DebugFailed(err.Error()))
 			return
 		}
-		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+		breakpoints := bpDraft.snapshot(root)
+
+		if plan.spec.ID == "java-debug" && plan.opts.Mode != "attach" {
+			emitBuild := func(ev workspace.GoEvent) {
+				if ev.Output == "" {
+					return
+				}
+				cx.Post(func() {
+					if valid() {
+						session.appendOutput([]runOutput{{stream: ev.Stream, text: ev.Output}})
+					}
+				})
+			}
+			resolvedJDKHome := plan.javaJDKHome
+			if tree.root.HasMavenProject() {
+				cpEntries, jdkHome, prepErr := tree.root.PrepareMavenJavaClasspath(ctx, workspace.MavenJavaRunOptions{
+					MavenSettings:  plan.javaMavenSettings,
+					JDKHome:        resolvedJDKHome,
+					ModuleDir:      plan.javaModuleDir,
+					Directory:      config.WorkingDirectory,
+					MainClass:      plan.javaMainClass,
+					Environment:    plan.opts.Environment,
+					OutputEncoding: plan.javaOutputEncoding,
+					BuildBeforeRun: plan.javaBuildBeforeRun,
+					IncludeTests:   plan.javaIncludeTests,
+				}, emitBuild)
+				if prepErr != nil {
+					if ctx.Err() != nil {
+						finish(tr.ExecutionStopped())
+					} else {
+						finish(tr.DebugFailed(prepErr.Error()))
+					}
+					return
+				}
+				if jdkHome != "" {
+					resolvedJDKHome = jdkHome
+				}
+				if len(cpEntries) > 0 {
+					plan.opts.Classpath = cpEntries
+				}
+			} else if resolvedJDKHome == "" {
+				if res, resErr := tree.root.ResolveProjectJDKForTarget("", plan.javaMavenSettings.LocalRepository); resErr == nil {
+					resolvedJDKHome = res.SDK.Home
+					if res.Warning != "" {
+						emitBuild(workspace.GoEvent{Action: "output", Stream: workspace.GoStderr, Output: "[NativeIDEA] " + res.Warning + "\n"})
+					}
+				}
+			}
+			if resolvedJDKHome != "" {
+				if plan.opts.RuntimeExecutable == "" {
+					if javaBin, binErr := workspace.JavaToolExecutable(resolvedJDKHome, "java"); binErr == nil {
+						plan.opts.RuntimeExecutable = javaBin
+					}
+				}
+				// Pass target JDK only to the debuggee JVM via opts.Environment (respecting
+				// user-configured JAVA_HOME, case-insensitively on Windows), NOT plan.adapterEnv
+				// which runs the debug adapter itself (which often requires a newer JDK).
+				if _, hasJavaHome := workspace.LookupEnvSlice(plan.opts.Environment, "JAVA_HOME"); !hasJavaHome {
+					plan.opts.Environment = append(slices.Clone(plan.opts.Environment), "JAVA_HOME="+resolvedJDKHome)
+				}
+			}
+		}
+
+		if ctx.Err() != nil {
+			finish(tr.ExecutionStopped())
+			return
+		}
 
 		adapterID, requestType, launchArgs, err := plan.spec.BuildArgs(plan.opts)
 		if err != nil {
-			finish(tr.DebugFailed(err.Error()))
+			if ctx.Err() != nil {
+				finish(tr.ExecutionStopped())
+			} else {
+				finish(tr.DebugFailed(err.Error()))
+			}
 			return
 		}
 
@@ -671,7 +816,11 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			rawClient, err = dapclient.StartProcess(ctx, cmd, grace)
 		}
 		if err != nil {
-			finish(tr.DebugFailed(err.Error()))
+			if ctx.Err() != nil {
+				finish(tr.ExecutionStopped())
+			} else {
+				finish(tr.DebugFailed(err.Error()))
+			}
 			return
 		}
 		client := godebug.FromDAP(rawClient)
@@ -699,6 +848,20 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		outBatch := newConsoleBatcher(cx.Post, func(chunks []runOutput) {
 			if valid() {
 				session.appendOutput(chunks)
+				if config.TypeID == "spring-boot" && tree.services != nil {
+					var buf strings.Builder
+					for _, ch := range chunks {
+						if !session.finished.Load() {
+							if bannerPID := workspace.ExtractSpringBootPID(ch.text); bannerPID > 0 {
+								session.jvmPID.Store(int64(bannerPID))
+							}
+						}
+						buf.WriteString(ch.text)
+					}
+					if buf.Len() > 0 {
+						tree.services.recordSpringBootOutput(sessionID, buf.String(), true)
+					}
+				}
 			}
 		})
 		defer func() {
@@ -716,6 +879,10 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			case err := <-launched:
 				launchPending = false
 				if err != nil {
+					if ctx.Err() != nil {
+						finish(tr.ExecutionStopped())
+						return
+					}
 					if stderr := rawClient.Stderr(); stderr != "" {
 						cx.Post(func() {
 							if valid() {
@@ -755,6 +922,10 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 					return
 				}
 				switch event := event.(type) {
+				case *dap.ProcessEvent:
+					if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+						session.cmdPID.Store(int64(event.Body.SystemProcessId))
+					}
 				case *dap.StoppedEvent:
 					restore, stopRestore := context.WithTimeout(ctx, 4*time.Second)
 					err := client.RestoreBreakpoints(restore)
@@ -916,60 +1087,4 @@ func (w *workbench) dapMissingBanner(cx *core.Scope, tree *projectTree, session 
 			}
 		},
 	}
-}
-
-func (w *workbench) remoteAdapterRunConfigForm(
-	cx *core.Scope,
-	tree *projectTree,
-	idPrefix string,
-	hint func() string,
-	current func() goRunConfig,
-	change func(func(*goRunConfig)),
-) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(value string) { change(func(config *goRunConfig) { set(config, value) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				style := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				style.FontFamily = codeFont
-				return style
-			}}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	host := input(idPrefix+".host", tr.RunConfigRemoteHost, nil,
-		func(config goRunConfig) string { return config.RemoteHost }, func(config *goRunConfig, value string) { config.RemoteHost = value })
-	host.Invalid = func() bool { return strings.TrimSpace(current().RemoteHost) == "" }
-	port := input(idPrefix+".port", tr.RunConfigRemotePort, nil,
-		func(config goRunConfig) string { return config.RemotePort }, func(config *goRunConfig, value string) { config.RemotePort = value })
-	port.Invalid = func() bool { return !validDebugPort(current().RemotePort) }
-	localRoot := input(idPrefix+".localRoot", tr.RunConfigLocalRoot, tr.SettingsTerminalProjectRoot,
-		func(config goRunConfig) string { return config.LocalRoot }, func(config *goRunConfig, value string) { config.LocalRoot = value })
-	localRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().LocalRoot)
-		return value != "" && !filepath.IsLocal(value)
-	}
-	remoteRoot := input(idPrefix+".remoteRoot", tr.RunConfigRemoteRoot, nil,
-		func(config goRunConfig) string { return config.RemoteRoot }, func(config *goRunConfig, value string) { config.RemoteRoot = value })
-	remoteRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().RemoteRoot)
-		return value != "" && !filepath.IsAbs(value)
-	}
-	content := core.View{TestID: idPrefix + ".form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		core.Text{TestID: idPrefix + ".hint", ContentFunc: hint,
-			Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			field(tr.RunConfigRemoteHost, host), field(tr.RunConfigRemotePort, port),
-		}},
-		field(tr.RunConfigLocalRoot, localRoot),
-		field(tr.RunConfigRemoteRoot, remoteRoot),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
 }

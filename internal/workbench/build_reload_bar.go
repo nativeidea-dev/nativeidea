@@ -44,8 +44,20 @@ func (w *workbench) noteBuildFileChanged(tree *projectTree, path string) {
 	if isMavenBuildFile(path) && tree.maven != nil {
 		tree.maven.reloadPending.Set(true)
 	}
+	if isMavenBuildFile(path) && tree.depAnalyzer != nil && tree.depAnalyzer.maven != nil {
+		tree.depAnalyzer.maven.buildFileRev++
+		if tree.depAnalyzer.maven.result.GetUntracked() != nil {
+			tree.depAnalyzer.maven.stale.Set(true)
+		}
+	}
 	if isGradleBuildFile(path) && tree.gradle != nil {
 		tree.gradle.reloadPending.Set(true)
+	}
+	if isGradleBuildFile(path) && tree.depAnalyzer != nil && tree.depAnalyzer.gradle != nil {
+		tree.depAnalyzer.gradle.buildFileRev++
+		if tree.depAnalyzer.gradle.result.GetUntracked() != nil {
+			tree.depAnalyzer.gradle.stale.Set(true)
+		}
 	}
 }
 
@@ -89,12 +101,23 @@ func (w *workbench) editorBuildReloadBar(cx *core.Scope, b *buffer) core.Node {
 		}
 
 		label := tr.LoadMavenChanges
-		glyph := icons.Maven
+		glyph := buildReloadGlyph(buildSystem)
 		if buildSystem == "gradle" {
 			label = tr.LoadGradleChanges
-			glyph = icons.Gradle
 		}
 		trusted := tree.trusted.Get()
+
+		btnChildren := []core.Node{
+			icons.View(glyph, 16, role(cx, "icon")),
+		}
+		if buildSystem == "gradle" {
+			btnChildren = append(btnChildren, icons.View(icons.Refresh, 12, role(cx, "accent")))
+		}
+		btnChildren = append(btnChildren, core.Text{
+			ContentFunc: label,
+			Style:       core.Style{FontSize: labelSize, FontWeight: core.FontWeightMedium},
+			StyleFunc:   ui.Colored(role(cx, "strong")),
+		})
 
 		actionBtn := base.Button{
 			TestID:    "editor-build-reload-button",
@@ -126,15 +149,7 @@ func (w *workbench) editorBuildReloadBar(cx *core.Scope, b *buffer) core.Node {
 				}
 				return tr.BuildReloadPendingHint()
 			}},
-			Children: []core.Node{
-				icons.View(glyph, 14, role(cx, "icon")),
-				icons.View(icons.Refresh, 12, role(cx, "accent")),
-				core.Text{
-					ContentFunc: label,
-					Style:       core.Style{FontSize: labelSize, FontWeight: core.FontWeightMedium},
-					StyleFunc:   ui.Colored(role(cx, "strong")),
-				},
-			},
+			Children: btnChildren,
 		}
 
 		return core.View{
@@ -148,4 +163,11 @@ func (w *workbench) editorBuildReloadBar(cx *core.Scope, b *buffer) core.Node {
 			Children: []core.Node{actionBtn},
 		}
 	})
+}
+
+func buildReloadGlyph(buildSystem string) icons.Name {
+	if buildSystem == "gradle" {
+		return icons.GradleProject
+	}
+	return icons.MavenLoadChanges
 }

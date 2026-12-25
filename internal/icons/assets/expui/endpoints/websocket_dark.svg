@@ -1,0 +1,6 @@
+<!-- NativeIDEA ExpUI: WebSocket endpoint (16x16 dark) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2" y="2" width="12" height="12" rx="2.5" fill="#372B47" stroke="#A571E6"/>
+<path d="M4.5 6H11.5M9.5 4L11.5 6L9.5 8" stroke="#A571E6" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M11.5 10H4.5M6.5 8L4.5 10L6.5 12" stroke="#A571E6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

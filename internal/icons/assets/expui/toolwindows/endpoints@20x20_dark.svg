@@ -1,0 +1,8 @@
+<!-- NativeIDEA ExpUI: Endpoints tool window (20x20 dark monochrome) -->
+<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M17.25 10C17.25 6.00 14.00 2.75 10 2.75C6.00 2.75 2.75 6.00 2.75 10C2.75 14.00 6.00 17.25 10 17.25C10.85 17.25 11.67 17.10 12.43 16.83" stroke="#CED0D6" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M3 10H16.8" stroke="#CED0D6" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M10 2.75C12.05 4.75 13.2 7.25 13.2 10C13.2 11.1 13.02 12.16 12.69 13.15" stroke="#CED0D6" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M10 2.75C7.95 4.75 6.8 7.25 6.8 10C6.8 12.75 7.95 15.25 10 17.25" stroke="#CED0D6" stroke-width="1.5" stroke-linecap="round"/>
+<circle cx="15.5" cy="15.5" r="2.25" stroke="#CED0D6" stroke-width="1.5"/>
+</svg>

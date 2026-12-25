@@ -795,25 +795,3 @@ func (w *workbench) downloadDeploymentRemoteHostEntryTo(tree *projectTree, setti
 		}()
 	})
 }
-
-func (w *workbench) deleteDeploymentRemoteHostEntry(tree *projectTree, settings workspace.DeploymentSettings, serverID string, entry workspace.DeploymentRemoteEntry) {
-	credentials := w.deploymentCredentialSnapshot()
-	go func() {
-		settingsWithSecrets, secretErr := w.deploymentSettingsWithSecrets(w.cx.Secrets(), tree.ctx, settings, tree.root.Path, credentials)
-		err := secretErr
-		if err == nil {
-			err = tree.root.DeployRemoteDelete(tree.ctx, settingsWithSecrets, serverID, entry.Path, entry.IsDir, nil)
-		}
-		w.cx.Post(func() {
-			if w.project.Get() != tree {
-				return
-			}
-			if err != nil {
-				w.notifyGroup(tree, notificationSystem, icons.Error, locales.For(w.cx).DeploymentRemoteHostTitle(), w.reason(err))
-				return
-			}
-			w.notifyGroup(tree, notificationSystem, icons.Success, locales.For(w.cx).DeploymentRemoteHostTitle(), locales.For(w.cx).DeploymentRemoteHostDeleted(entry.Name))
-			w.deploymentRemoteHostRefresh(tree, settings, serverID)
-		})
-	}()
-}

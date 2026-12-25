@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -246,5 +247,95 @@ func routes(r chi.Router) {
 	})
 	if !strings.Contains(httpDoc, "POST http://localhost:8080/api/items") || !strings.Contains(httpDoc, "Content-Type: application/json") {
 		t.Fatalf("unexpected HTTP request snippet:\n%s", httpDoc)
+	}
+}
+
+func TestEndpointIndexDiscoverForFileFastPath(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "go.mod", "module demo\n\ngo 1.24\n")
+	writeTestFile(t, root, "other.go", `package main
+import "net/http"
+func other() {
+	http.HandleFunc("GET /other-only", handleOther)
+}
+`)
+	writeTestFile(t, root, "OrderApi.java", `import org.springframework.web.bind.annotation.*;
+@RequestMapping("/api/orders")
+public interface OrderApi {
+    @GetMapping("/{id}")
+    String getOrder(@PathVariable String id);
+}
+`)
+	writeTestFile(t, root, "OrderController.java", `import org.springframework.web.bind.annotation.*;
+@RestController
+public class OrderController implements OrderApi {
+    public String getOrder(String id) { return id; }
+}
+`)
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	idx := NewEndpointIndex()
+
+	// 1. Cold-cache single-file fast path parses unsaved Go buffer without returning unrelated files.
+	goBuf := `package main
+import "net/http"
+func main() {
+	http.HandleFunc("GET /health", handleHealth)
+}
+`
+	eps, err := idx.DiscoverForFile(context.Background(), folder, "server.go", goBuf)
+	if err != nil {
+		t.Fatalf("DiscoverForFile(server.go): %v", err)
+	}
+	if len(eps) != 1 || eps[0].Method != "GET" || eps[0].Path != "/health" || eps[0].File != "server.go" {
+		t.Fatalf("DiscoverForFile(server.go) = %+v, want single GET /health in server.go", eps)
+	}
+
+	// 2. After a full Discover warms cross-file cache, DiscoverForFile reuses Spring interface routes.
+	if _, err := idx.Discover(context.Background(), folder, nil); err != nil {
+		t.Fatalf("Discover warm cache: %v", err)
+	}
+	editedJava := `import org.springframework.web.bind.annotation.*;
+@RestController
+public class OrderController implements OrderApi {
+    public String getOrder(String id) { return id; }
+
+    @PostMapping("/api/orders/batch")
+    public String batch() { return "ok"; }
+}
+`
+	javaEps, err := idx.DiscoverForFile(context.Background(), folder, "OrderController.java", editedJava)
+	if err != nil {
+		t.Fatalf("DiscoverForFile(OrderController.java): %v", err)
+	}
+	var gotPaths []string
+	for _, ep := range javaEps {
+		if ep.File != "OrderController.java" {
+			t.Fatalf("DiscoverForFile returned foreign file endpoint: %+v", ep)
+		}
+		gotPaths = append(gotPaths, ep.Method+" "+ep.Path)
+	}
+	if !slices.Contains(gotPaths, "GET /api/orders/{id}") || !slices.Contains(gotPaths, "POST /api/orders/batch") {
+		t.Fatalf("DiscoverForFile did not reuse cached Spring interface prefix; got %v", gotPaths)
+	}
+
+	// 3. Oversized (> 512 KiB) text short-circuits and returns nil.
+	huge := goBuf + strings.Repeat("// pad\n", 90000)
+	if len(huge) <= endpointMaxFileSize {
+		t.Fatalf("test fixture not > 512 KiB: %d", len(huge))
+	}
+	hugeEps, err := idx.DiscoverForFile(context.Background(), folder, "server.go", huge)
+	if err != nil || len(hugeEps) != 0 {
+		t.Fatalf("DiscoverForFile(huge) = (%+v, %v), want empty nil", hugeEps, err)
+	}
+
+	// 4. Cancelled context returns ctx.Err().
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := idx.DiscoverForFile(canceledCtx, folder, "server.go", goBuf); err != context.Canceled {
+		t.Fatalf("DiscoverForFile(canceled) err = %v, want context.Canceled", err)
 	}
 }

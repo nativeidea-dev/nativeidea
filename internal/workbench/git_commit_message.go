@@ -60,16 +60,29 @@ func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core
 	seq := g.commitAmendSeq
 	if !enabled {
 		before, amended := g.commitAmendBefore, g.commitAmendMessage
+		beforeAuthor, beforeDate, amendedAuthor := g.commitAmendBeforeAuthor, g.commitAmendBeforeAuthorDate, g.commitAmendAuthor
 		g.commitAmendBefore, g.commitAmendMessage = "", ""
+		g.commitAmendBeforeAuthor, g.commitAmendBeforeAuthorDate, g.commitAmendAuthor = "", "", ""
 		g.commitAmend.Set(false)
 		if amended != "" && w.gitCommitMessage(g, listID) == amended {
 			w.setGitCommitMessage(g, listID, before)
+		}
+		if g.commitAuthor.Get() == amendedAuthor {
+			g.commitAuthor.Set(beforeAuthor)
+		}
+		if g.commitAuthorDate.Get() == "" {
+			g.commitAuthorDate.Set(beforeDate)
 		}
 		return
 	}
 	if !g.commitAmend.Get() {
 		g.commitAmendBefore = w.gitCommitMessage(g, listID)
 		g.commitAmendMessage = ""
+		g.commitAmendBeforeAuthor = g.commitAuthor.Get()
+		g.commitAmendBeforeAuthorDate = g.commitAuthorDate.Get()
+		g.commitAmendAuthor = ""
+		g.commitAuthor.Set("")
+		g.commitAuthorDate.Set("")
 	}
 	g.commitAmend.Set(true)
 	g.errorMessage.Set("")
@@ -79,25 +92,41 @@ func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core
 	}
 	go func() {
 		commits, err := tree.root.GitLog(ctx, "HEAD", "", "", 1)
-		var message string
+		var message, headAuthor string
 		if err == nil && len(commits) > 0 {
-			if details, derr := tree.root.GitCommitDetails(ctx, commits[0].Hash); derr == nil && strings.TrimSpace(details.Message) != "" {
-				message = strings.TrimSpace(details.Message)
+			if details, derr := tree.root.GitCommitDetails(ctx, commits[0].Hash); derr == nil {
+				if strings.TrimSpace(details.Message) != "" {
+					message = strings.TrimSpace(details.Message)
+				} else {
+					message = strings.TrimSpace(commits[0].Subject)
+				}
+				if details.AuthorName != "" && details.AuthorEmail != "" {
+					identity, idErr := tree.root.GitUserIdentity(ctx)
+					if idErr == nil && (details.AuthorName != identity.Name || details.AuthorEmail != identity.Email) {
+						headAuthor = details.AuthorName + " <" + details.AuthorEmail + ">"
+					}
+				}
 			} else {
 				message = strings.TrimSpace(commits[0].Subject)
 			}
 		}
 		w.cx.Post(func() {
-			if ctx.Err() != nil || w.project.Get() != tree || g.commitAmendSeq != seq || !g.commitAmend.Get() || message == "" {
+			if ctx.Err() != nil || w.project.Get() != tree || g.commitAmendSeq != seq || !g.commitAmend.Get() {
 				return
 			}
-			current := w.gitCommitMessage(g, listID)
-			if strings.TrimSpace(current) != message {
-				if strings.TrimSpace(current) != "" && g.commitAmendMessage == "" {
-					w.recordCommitMessageHistory(g, current)
+			if headAuthor != "" && g.commitAuthor.Get() == "" {
+				g.commitAmendAuthor = headAuthor
+				g.commitAuthor.Set(headAuthor)
+			}
+			if message != "" {
+				current := w.gitCommitMessage(g, listID)
+				if current == g.commitAmendBefore && strings.TrimSpace(current) != message {
+					if strings.TrimSpace(current) != "" && g.commitAmendMessage == "" {
+						w.recordCommitMessageHistory(g, current)
+					}
+					g.commitAmendMessage = message
+					w.setGitCommitMessage(g, listID, message)
 				}
-				g.commitAmendMessage = message
-				w.setGitCommitMessage(g, listID, message)
 			}
 			if ref != nil {
 				ref.Focus()
@@ -173,6 +202,16 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 
 	historyOpen := core.NewSignal(cx, false)
 	historyItems := core.NewMemoFunc(cx, func() []string { return w.commitMessageHistoryItems(g) }, slices.Equal)
+	lastHistoryTick := core.Untracked(cx, g.commitHistoryTick.Get)
+	cx.Effect(func() {
+		tick := g.commitHistoryTick.Get()
+		if tick != lastHistoryTick {
+			lastHistoryTick = tick
+			if !g.busy.Get() && len(core.Untracked(cx, historyItems.Get)) > 0 {
+				historyOpen.Set(true)
+			}
+		}
+	})
 	historyButton := base.Popover{
 		TestID:       "commit.message.history",
 		LabelFunc:    tr.GitCommitMessageHistory,
@@ -254,7 +293,7 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 		TestID: "commit.message.bar",
 		Role:   core.RoleToolbar,
 		Label:  tr.CommitMessage(),
-		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Edges{Top: 2, Right: 8, Bottom: 2, Left: 10}, Gap: 4, FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Edges{Top: 2, Right: 6, Bottom: 2, Left: 12}, Gap: 4, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			amendCheck,
 			amendDropdown,
@@ -265,7 +304,21 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 	}
 }
 
-func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool) core.Node {
+// commitMessageSelectionColor returns a high-contrast, non-opaque selection highlight
+// so NSGo's InputConfig.Highlight preserves its contrast instead of fading an opaque
+// dark theme color down to 30% alpha.
+func commitMessageSelectionColor(cx *core.Scope) core.Color {
+	c := role(cx, "editorSelection")()
+	if c == 0 {
+		c = cx.Palette().Selection
+	}
+	if c != 0 && c&0xff == 0xff {
+		return c.Faded(0.95)
+	}
+	return c
+}
+
+func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool, compact func() bool) core.Node {
 	tr, g := locales.For(cx), tree.git
 	path := tree.root.Path
 	state := func() commitPreferences { return w.commitPreferences.Get() }
@@ -332,7 +385,6 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 			Ref: ref, TestID: "commit.message", LabelFunc: tr.CommitMessage, PlaceholderFunc: tr.CommitMessage,
 			Multiline: true, Value: message,
 			Style: core.Style{
-				Height:            core.Pt(80),
 				MinHeight:         core.Pt(56),
 				Padding:           core.Symmetric(8, 10),
 				TextAlignVertical: core.TextAlignVerticalTop,
@@ -340,14 +392,19 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 			StyleFunc: func() core.Style {
 				current := font()
 				colors := ui.ColorsOf(cx)
+				height := core.Points(80)
+				if compact != nil && compact() {
+					height = 56
+				}
 				return core.Style{
+					Height:           core.Pt(height),
 					FontFamily:       current.Family,
 					FontSize:         current.Size,
 					FontWeight:       current.Weight,
-					Color:            colors.Text(),
+					Color:            role(cx, "strong")(),
 					Background:       w.toolWindowSurface(cx),
 					PlaceholderColor: colors.Faint(),
-					SelectionColor:   cx.Palette().Selection,
+					SelectionColor:   commitMessageSelectionColor(cx),
 					CaretColor:       colors.Accent(),
 				}
 			},
@@ -364,7 +421,12 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 			Multiline: true, Value: message, Style: core.Style{Height: core.Pt(75), CornerRadius: 4},
 			StyleFunc: func() core.Style {
 				current := font()
-				return core.Style{FontFamily: current.Family, FontSize: current.Size, FontWeight: current.Weight}
+				return core.Style{
+					FontFamily:     current.Family,
+					FontSize:       current.Size,
+					FontWeight:     current.Weight,
+					SelectionColor: commitMessageSelectionColor(cx),
+				}
 			},
 			OnSelectionChange: func(value core.TextRange) { selection = value },
 			OnFocus:           func() { focused.Set(true) },
@@ -439,19 +501,24 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 	})
 	wrapperStyle := core.Style{Overflow: core.Hidden, CornerRadius: 4}
 	var wrapperStyleFunc func() core.Style
+	containerStyle := core.Style{Gap: 4}
 	if frameless {
-		wrapperStyle = core.Style{Overflow: core.Hidden, Borders: core.Edges{Top: 1, Bottom: 1}}
+		containerStyle = core.Style{}
+		wrapperStyle = core.Style{Overflow: core.Hidden}
 		wrapperStyleFunc = func() core.Style {
-			border := role(cx, "line")()
 			if g.errorMessage.Get() == tr.EnterCommitMessage() {
-				border = role(cx, "danger")()
-			} else if focused.Get() {
-				border = role(cx, "accent")()
+				return core.Style{
+					BorderWidth: 1,
+					BorderColor: role(cx, "danger")(),
+				}
 			}
-			return core.Style{BorderColor: border}
+			return core.Style{
+				Borders:     core.Edges{Top: 1},
+				BorderColor: role(cx, "line")(),
+			}
 		}
 	}
-	return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
+	return core.View{Style: containerStyle, Children: []core.Node{
 		core.View{TestID: "commit.message.frame", Style: wrapperStyle, StyleFunc: wrapperStyleFunc, Children: []core.Node{
 			field,
 			core.Show{When: func() bool { return margin() != 0 }, Then: func(cx *core.Scope) core.Node {

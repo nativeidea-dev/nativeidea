@@ -31,8 +31,30 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 	d := tree.docks
 	tr := locales.For(cx)
 	cx.Effect(func() {
+		if w.openDialog.Get() != "" || w.focusedViewMode() || !w.chromePreferences.Get().ToolWindowBars || cx.Env().Lifecycle() != core.LifecycleActive {
+			if d.stripeDrag.GetUntracked().id != "" {
+				d.stripeDrag.Set(stripeDrag{})
+			}
+		}
+	})
+	cx.Effect(func() {
+		if !w.gitIntegrationEnabled() && d.visible(gitPaneID) {
+			w.hideDock(tree, gitPaneID)
+		}
+	})
+	cx.Effect(func() {
+		if w.project.Get() != tree {
+			return
+		}
+		if d.stripeDrag.Get().id != "" {
+			cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() {
+				d.stripeDrag.Set(stripeDrag{})
+			})
+			return
+		}
 		pane := w.pane.Get()
-		escapesToEditor := (pane != terminalPaneID && pane != pythonConsolePaneID) || w.terminalPreferences.Get().EscapeToEditor
+		escapesToEditor := (pane != terminalPaneID && pane != pythonConsolePaneID) ||
+			w.effectiveTerminalPreferences(projectRootPath(tree)).EscapeToEditor
 		if pane == runPaneID {
 			session := tree.executions.run.Get()
 			escapesToEditor = session == nil || !session.findOpen.Get()
@@ -138,12 +160,54 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 			return w.focusedViewMode() || layout.Maximized == "" || !sideShown(layout, docking.Bottom)
 		}, Children: []core.Node{sides(editor)}})
 	})
-	return core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
+	var frameRef core.Ref
+	return core.View{Ref: &frameRef, Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
 		w.toolStripe(cx, tree, false),
 		core.View{Style: fill, Children: []core.Node{
 			grid, w.undockedSide(cx, tree, docking.Left), w.undockedSide(cx, tree, docking.Right), w.undockedSide(cx, tree, docking.Bottom),
 		}},
 		w.toolStripe(cx, tree, true),
+		core.Show{When: func() bool { return d.stripeDrag.Get().id != "" }, Then: func(cx *core.Scope) core.Node {
+			return core.View{
+				TestID:    "stripe.drag.ghost",
+				LabelFunc: func() string { return d.stripeDrag.Get().label },
+				Style:     center.Merge(core.Style{Position: core.Absolute, ZIndex: 20, PointerEvents: core.PointerEventsNone, Opacity: core.Alpha(0.9), BorderWidth: 1}),
+				StyleFunc: func() core.Style {
+					drag := d.stripeDrag.Get()
+					m, p := w.metrics(), cx.Palette()
+					size := m.stripe
+					x, y := drag.point.X-size/2, drag.point.Y-size/2
+					if frame, ok := frameRef.Bounds(); ok {
+						x -= frame.Origin.X
+						y -= frame.Origin.Y
+					}
+					radius := core.Points(6)
+					if w.compact.Get() {
+						radius = 4
+					}
+					return core.Style{
+						Left:         core.Pt(x),
+						Top:          core.Pt(y),
+						Width:        core.Pt(size),
+						Height:       core.Pt(size),
+						CornerRadius: radius,
+						Background:   p.Colors["popup"],
+						BorderColor:  p.Colors["popupBorder"],
+						Color:        p.Colors["strong"],
+						Shadows:      balloonShadows(p),
+					}
+				},
+				Children: []core.Node{
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						drag := d.stripeDrag.Get()
+						if drag.icon == "" {
+							return nil
+						}
+						return w.chromeIcon(drag.icon)
+					}),
+				},
+			}
+		}},
 	}}
 }
 
@@ -326,6 +390,7 @@ func (w *workbench) islandSurfaceStyle(cx *core.Scope, background core.Color) co
 }
 
 func (w *workbench) editorIsland(cx *core.Scope, tree *projectTree) core.Node {
+	tabLayout := w.editorLayoutFor(cx, tree)
 	return core.View{TestID: "editor-island", Style: fill.Merge(core.Style{Overflow: core.Hidden}), StyleFunc: func() core.Style {
 		return w.islandSurfaceStyle(cx, cx.Palette().Surface)
 	},
@@ -335,7 +400,11 @@ func (w *workbench) editorIsland(cx *core.Scope, tree *projectTree) core.Node {
 			}
 		},
 		Children: []core.Node{notice(cx, "document-error", w.fileError), core.Dynamic(func(cx *core.Scope) core.Node {
-			return w.editorLayoutView(cx, w.editorLayout.Get())
+			layout := tabLayout.Get()
+			if layout == nil {
+				return nil
+			}
+			return w.editorLayoutView(cx, layout)
 		})}}
 }
 

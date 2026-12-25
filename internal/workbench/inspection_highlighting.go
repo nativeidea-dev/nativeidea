@@ -11,13 +11,19 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
+const (
+	diagnosticWavyThickness   core.Points = 0.75
+	diagnosticUnderlineOffset core.Points = 1.5
+)
+
 func (w *workbench) inspectionTextStyle(cx *core.Scope, role, language string) core.Style {
 	colors := cx.Palette().Colors
 	style := core.Style{
-		TextDecoration:      core.TextDecorationUnderline,
-		TextDecorationStyle: core.DecorationWavy,
-		TextDecorationColor: colors[role],
-		TextUnderlineOffset: core.Pt(3),
+		TextDecoration:          core.TextDecorationUnderline,
+		TextDecorationStyle:     core.DecorationWavy,
+		TextDecorationColor:     colors[role],
+		TextDecorationThickness: core.Pt(diagnosticWavyThickness),
+		TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),
 	}
 	if role == "diagnosticWarning" {
 		style.Background = colors["diagnosticWarningBackground"]
@@ -42,7 +48,8 @@ func (w *workbench) inspectionTextStyle(cx *core.Scope, role, language string) c
 }
 
 func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []editor.Decoration {
-	overrides := w.activeInspectionOverrides()
+	tree := w.bufferProjectTree(b)
+	overrides := w.inspectionOverridesFor(tree)
 	var typos []editor.Range
 	var diagnostics []editor.Diagnostic
 	addProducer := func(producer string, items []editor.Diagnostic) {
@@ -53,15 +60,15 @@ func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []edito
 			}
 		}
 	}
-	if tree := w.project.Get(); tree != nil {
+	if tree != nil {
 		if report := tree.problems.reports.Get()[b.path.Get()]; len(report.items) > 0 && report.text == b.text {
-			addProducer("gopls", w.filteredInspections("gopls", report.items))
+			addProducer("gopls", w.filteredInspectionsFor(tree, "gopls", report.items))
 		}
 		for _, g := range w.lspEditorProblemsGrouped(tree, b.path.Get()) {
 			addProducer(g.producer, g.items)
 		}
 	}
-	for _, g := range w.pluginDiagnosticsGrouped(b.path.Get()) {
+	for _, g := range w.pluginDiagnosticsGroupedFor(tree, b.path.Get()) {
 		addProducer(g.producer, g.items)
 	}
 	addProducer("syntax", w.graphqlDiagnostics(b))
@@ -71,7 +78,7 @@ func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []edito
 		return nil
 	}
 	b.version.Get()
-	conflicts := w.filteredInspections("merge-conflict-markers", gitMarkerDiagnostics(cx, b.text))
+	conflicts := w.filteredInspectionsFor(tree, "merge-conflict-markers", gitMarkerDiagnostics(cx, b.text))
 	diagnostics = append(diagnostics, conflicts...)
 	if mergeTypo {
 		for _, item := range conflicts {

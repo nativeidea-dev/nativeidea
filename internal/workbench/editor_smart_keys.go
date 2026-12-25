@@ -3,8 +3,6 @@ package workbench
 import (
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/nsgo-dev/nsgo/base/editor"
@@ -84,92 +82,6 @@ func smartLine(text string, offset int) (start, end int) {
 
 func leadingIndent(line string) string {
 	return line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-}
-
-func (w *workbench) smartTyping(b *buffer, inserted string) bool {
-	p := w.smartKeysPreferences.Get()
-	linkedTags := !p.SeparateTags && linkedTagLanguage(b.fileType)
-	symbol := len(inserted) == 1 && strings.Contains("()[]{}<>\"'\x60;", inserted)
-	if inserted == "" || !symbol && !linkedTags {
-		return false
-	}
-	index := workspace.IndexText(b.text)
-	selections := b.ref.Selections()
-	if len(selections) == 1 && linkedTags {
-		start, end := smartSelectionOffsets(index, selections[0])
-		if mirror, ok := linkedTagEdit(b.text, start, end, inserted); ok {
-			return b.applySmartKeyEdits(index, []smartKeyEdit{smartKeyReplacement(start, end, inserted), mirror})
-		}
-	}
-	if !symbol {
-		return false
-	}
-	var changes []smartKeyEdit
-	handled := false
-	for _, selection := range selections {
-		start, end := smartSelectionOffsets(index, selection)
-		change := smartKeyReplacement(start, end, inserted)
-		if inserted == ";" {
-			if p.KeepSemicolon || start != end {
-				return false
-			}
-			target, ok := smartSemicolonTarget(b.fileType, b.text, start)
-			if !ok {
-				return false
-			}
-			change = smartKeyReplacement(target, target, inserted)
-		} else {
-			change = b.smartPairEdit(p, change, index.Offset(workspace.Position(selection.Anchor)) == end, inserted[0])
-		}
-		handled = handled || change.start != start || change.text != inserted
-		changes = append(changes, change)
-	}
-	return handled && b.applySmartKeyEdits(index, changes)
-}
-
-func (b *buffer) smartPairEdit(p smartKeysPreferences, change smartKeyEdit, backwards bool, typed byte) smartKeyEdit {
-	start, end := change.start, change.end
-	close := smartClosingCharacter(b.fileType, typed)
-	quote := typed == '\'' || typed == '"' || typed == '\x60'
-	if (quote && p.NoQuotePairs) || (!quote && p.NoBracketPairs) {
-		return change
-	}
-	if start != end {
-		if close != 0 && typed != '<' && !p.ReplaceSelection {
-			inner := b.text[start:end]
-			change.text = string(typed) + inner + string(close)
-			change.anchor, change.head = 1, 1+len(inner)
-			if backwards {
-				change.anchor, change.head = change.head, change.anchor
-			}
-		}
-		return change
-	}
-	line, last := smartLine(b.text, start)
-	rest := b.text[start:last]
-	before := b.text[line:start]
-	code, literal := smartCodePrefix(b.fileType, before)
-	if len(rest) > 0 && rest[0] == typed &&
-		(slices.ContainsFunc(b.smartPairs, func(p smartPair) bool { return p.close == start }) ||
-			quote && literal == typed && !strings.HasSuffix(before, "\\") ||
-			!quote && literal == 0 && hasUnclosedBracket(code, typed)) {
-		change = smartKeyReplacement(start, start, "")
-		change.anchor, change.head = 1, 1
-		return change
-	}
-	if close == 0 || literal != 0 || typed == '<' && !smartGenericStart(b.fileType, code) ||
-		len(rest) != 0 && !strings.ContainsRune(" \t)]}>,;", rune(rest[0])) {
-		return change
-	}
-	if quote {
-		prev, _ := utf8.DecodeLastRuneInString(before)
-		if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' || prev == '\\' {
-			return change
-		}
-	}
-	change.text = string([]byte{typed, close})
-	change.anchor, change.head, change.pair = 1, 1, true
-	return change
 }
 
 func (w *workbench) bindSmartEditorKeys(cx *core.Scope, b *buffer, e *editor.Editor) {

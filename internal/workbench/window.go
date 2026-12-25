@@ -33,8 +33,15 @@ func startupViewWithOpenFiles(cx, owner *core.Scope, takePending func() []string
 }
 
 func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []string, takePendingLaunch func() [][]byte, onReady func(*workbench)) core.Node {
+	return startupViewWithLaunchOptions(cx, owner, takePendingOpen, takePendingLaunch, false, onReady)
+}
+
+func startupViewWithLaunchOptions(cx, owner *core.Scope, takePendingOpen func() []string, takePendingLaunch func() [][]byte, restoreFullScreen bool, onReady func(*workbench)) core.Node {
 	w := newWorkbench(cx)
 	w.windowOwner = owner
+	if restoreFullScreen {
+		w.beginFullScreenRestore()
+	}
 	ready := core.NewSignal(cx, false)
 	w.prepareToolCache(func() {
 		var pendingLaunch [][]byte
@@ -66,6 +73,7 @@ func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []strin
 	return core.Show{When: ready.Get, Then: func(*core.Scope) core.Node { return w.view() },
 		Else: func(cx *core.Scope) core.Node {
 			return core.View{Style: fill.Merge(center), StyleFunc: ui.Filled(role(cx, "surface")),
+				OnLayout: w.markWindowPresented,
 				Children: []core.Node{w.busySpinner(cx, 16, locales.For(cx).Loading)}}
 		}}
 }
@@ -73,7 +81,9 @@ func startupViewWithLaunch(cx, owner *core.Scope, takePendingOpen func() []strin
 func (w *workbench) view() core.Node {
 	cx := w.cx
 	w.installMenu()
+	hasProject := core.NewMemo(cx, func() bool { return w.project.Get() != nil })
 	return dragdrop.Area{Children: []core.Node{core.View{TestID: "workbench", Style: fill,
+		OnLayout:    w.markWindowPresented,
 		OnMouseDown: w.withMouseKeymap(nil), OnWheel: w.withWheelKeymap(cx, nil),
 		OnFocusIn: func() {
 			if w.settingsWindowOpen.GetUntracked() {
@@ -98,8 +108,8 @@ func (w *workbench) view() core.Node {
 			p := cx.Palette()
 			return w.interfaceStyle(bodySize).Merge(core.Style{Background: p.Background, Color: p.Text}).Merge(w.zoomStyle(cx))
 		}, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-			if project := w.project.Get(); project != nil {
-				return w.projectView(cx, project)
+			if hasProject.Get() {
+				return core.Func(w.projectShell)
 			}
 			if w.lightEdit.Get() {
 				if w.auxiliaryEditor {
@@ -112,10 +122,10 @@ func (w *workbench) view() core.Node {
 			}
 			return w.welcome(cx)
 		}), w.aboutDialog(cx), w.actionDialog(cx), w.goToLineDialog(cx), w.projectFindDialog(cx), w.replaceDialog(cx), w.fileStructureDialog(cx),
-			w.runConfigChooser(cx), w.runConfigDialog(cx), w.evaluateDebugDialog(cx), w.renameGoDialog(cx), w.tsRefactorDialog(cx), w.pythonChangeSignatureDialog(cx), w.pythonMoveSymbolDialog(cx), w.jupyterRemoteServerDialog(cx), w.projectEntryDialog(cx), w.projectWizardDialog(cx), w.cloneProjectDialog(cx), w.gitBranchesDialog(cx), w.gitSyncCommitsView(cx), w.gitTagView(cx), w.gitResetView(cx), w.gitIntegrationView(cx), w.gitMergeBlockersView(cx),
-			w.gitWorktreeDialogView(cx), w.gitStashDialogView(cx), w.gitCommitDialogView(cx), w.gitCommitIdentityDialogView(cx), w.gitConflictsView(cx), w.gitRemoteView(cx), w.runAnythingView(cx), w.graphqlEnvironmentView(cx),
+			w.runConfigChooser(cx), w.runConfigDialog(cx), w.evaluateDebugDialog(cx), w.breakpointsDialogView(cx), w.renameGoDialog(cx), w.tsRefactorDialog(cx), w.pythonChangeSignatureDialog(cx), w.pythonMoveSymbolDialog(cx), w.jupyterRemoteServerDialog(cx), w.projectEntryDialog(cx), w.projectWizardDialog(cx), w.cloneProjectDialog(cx), w.gitBranchesDialog(cx), w.gitSyncCommitsView(cx), w.gitTagView(cx), w.gitResetView(cx), w.gitIntegrationView(cx), w.gitMergeBlockersView(cx),
+			w.gitWorktreeDialogView(cx), w.gitStashDialogView(cx), w.gitCommitDialogView(cx), w.gitCommitIdentityDialogView(cx), w.gitConflictsView(cx), w.gitRemoteView(cx), w.gitOperationsPopupView(cx), w.gitRollbackDialogView(cx), w.runAnythingView(cx), w.graphqlEnvironmentView(cx),
 			core.Func(w.settingsView), w.scratchChooser(cx), w.dockLayoutDialog(cx), w.projectTrustDialog(cx), w.gitShelfDialogView(cx), w.gitPatchView(cx), w.gitChangelistView(cx),
-			w.gitEntryConfirmationView(cx), w.gitFileDiffDialog(cx), w.gitDropView(cx), w.gitInteractiveRebaseView(cx), w.gitHubShareDialogView(cx), w.gitHubGistDialogView(cx), w.gitAnnotateRevisionDialogView(cx), w.deploymentSyncDialogView(cx), w.deploymentRemoteHostPromptView(cx),
+			w.gitEntryConfirmationView(cx), w.gitFileDiffDialog(cx), w.gitDropView(cx), w.gitInteractiveRebaseView(cx), w.gitLogPromptView(cx), w.gitHubShareDialogView(cx), w.gitHubGistDialogView(cx), w.gitAnnotateRevisionDialogView(cx), w.deploymentSyncDialogView(cx), w.deploymentRemoteHostPromptView(cx),
 			w.recentGroupView(cx), w.recentRemovalView(cx), w.projectColorView(cx), w.exitConfirmationView(cx), w.projectOpenPromptView(cx),
 			w.presentationView(cx), w.projectStructureDialog(cx), w.runRerunConfirmationView(cx), w.externalToolPromptDialog(cx), w.contextMenu.view(), w.alertDialogView(cx),
 			core.Show{When: w.settingsWindowOpen.Get, Then: func(*core.Scope) core.Node {
@@ -149,7 +159,7 @@ func (w *workbench) titlebar(cx *core.Scope, children ...core.Node) core.Node {
 			if w.project.Get() != nil && w.chromePreferences.Get().ToolWindowBars && !w.focusedViewMode() {
 				stripeWidth = w.stripeSize(docking.Right).width
 			}
-			right := max(core.Points(0), core.Points(4)+(stripeWidth-btnSize)/2)
+			right := max(core.Points(0), w.stripeHorizontalPadding()+(stripeWidth-btnSize)/2)
 			return core.Style{Height: core.Pt(w.metrics().header), Gap: gap,
 				Padding: core.Edges{Left: max(left, edges.Left), Right: max(right, edges.Right)}}
 		}, Children: children}
@@ -180,31 +190,99 @@ func (w *workbench) documentWindowTitle(cx *core.Scope) string {
 	return title + " – " + name
 }
 
-func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
-	w.watchTrust(cx, tree)
-	w.watchGoDocuments(cx, tree)
-	w.watchGoSettings(cx, tree)
-	w.watchDotnetProject(cx, tree)
-	w.watchSwiftProject(cx, tree)
-	w.watchPythonSettings(cx, tree)
-	w.watchLSP(cx, tree)
-	w.loadSharedRunConfigs(cx, tree)
-	w.watchGitSettings(cx, tree)
-	w.watchGit(cx, tree)
-	w.watchGitShelves(cx, tree)
-	w.watchSVNSettings(cx, tree)
-	w.watchSVN(cx, tree)
-	w.watchTODOs(cx, tree)
-	w.watchGraphQL(cx, tree)
-	w.watchFrameworks(cx, tree)
-	name := filepath.Base(tree.root.Path)
+func (w *workbench) projectShell(cx *core.Scope) core.Node {
+	shellCX := cx
+	ensureTabContent := func(tab *projectTab) *core.Holder {
+		if tab == nil || tab.tree == nil {
+			return nil
+		}
+		if tab.content == nil {
+			tree := tab.tree
+			holder := core.NewHolder(shellCX, func(cx *core.Scope) core.Node {
+				return w.projectTabBody(cx, tree)
+			})
+			tab.content = holder
+			shellCX.Run(func() {
+				shellCX.Cleanup(func() {
+					if tab.content == holder {
+						tab.content = nil
+					}
+				})
+			})
+		}
+		return tab.content
+	}
+	ensureTabToolbarLeft := func(tab *projectTab) *core.Holder {
+		if tab == nil || tab.tree == nil {
+			return nil
+		}
+		if tab.toolbarLeft == nil {
+			tree := tab.tree
+			holder := core.NewHolder(shellCX, func(cx *core.Scope) core.Node {
+				return core.Group{
+					core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
+					core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
+					w.gitOperationWidget(cx, tree),
+				}
+			})
+			tab.toolbarLeft = holder
+			shellCX.Run(func() {
+				shellCX.Cleanup(func() {
+					if tab.toolbarLeft == holder {
+						tab.toolbarLeft = nil
+					}
+				})
+			})
+		}
+		return tab.toolbarLeft
+	}
+	ensureTabToolbarRight := func(tab *projectTab) *core.Holder {
+		if tab == nil || tab.tree == nil {
+			return nil
+		}
+		if tab.toolbarRight == nil {
+			tree := tab.tree
+			holder := core.NewHolder(shellCX, func(cx *core.Scope) core.Node {
+				return w.executionButton(cx, tree)
+			})
+			tab.toolbarRight = holder
+			shellCX.Run(func() {
+				shellCX.Cleanup(func() {
+					if tab.toolbarRight == holder {
+						tab.toolbarRight = nil
+					}
+				})
+			})
+		}
+		return tab.toolbarRight
+	}
+	activeTab := core.NewMemo(cx, func() *projectTab {
+		tree := w.project.Get()
+		if tree == nil {
+			return nil
+		}
+		for _, tab := range w.projectTabs.Get() {
+			if tab.tree == tree {
+				return tab
+			}
+		}
+		return nil
+	})
+	activeFallbackTree := core.NewMemo(cx, func() *projectTree {
+		if activeTab.Get() != nil {
+			return nil
+		}
+		return w.project.Get()
+	})
 	return core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{
 		core.View{TestID: "project-frame-tint", Style: core.Style{Position: core.Absolute, Left: core.Pt(-500), Top: core.Pt(0), Width: core.Pt(1200), Height: core.Pt(300), PointerEvents: core.PointerEventsNone},
 			StyleFunc: func() core.Style {
+				tree := w.project.Get()
 				prefs := w.chromePreferences.Get()
-				if !prefs.ProjectColors || !prefs.MainToolbar || w.focusedViewMode() {
+				if tree == nil || !prefs.ProjectColors || !prefs.MainToolbar || w.focusedViewMode() {
 					return core.Style{Display: core.DisplayNone}
 				}
+				name := filepath.Base(tree.root.Path)
 				color := core.RGB(w.projectColors(tree.root.Path, name)[0])
 				wash := core.RadialGradient(color.Faded(.22), color.Faded(0))
 				wash.Extent = core.ExtentFarthestSide
@@ -217,13 +295,46 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 				search.Children = []core.Node{w.toolbarIcon(icons.Search)}
 				search.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
 				return core.Group{
-					core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
-					core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
-					w.gitOperationWidget(cx, tree),
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						if tab := activeTab.Get(); tab != nil {
+							if holder := ensureTabToolbarLeft(tab); holder != nil {
+								return holder.Place()
+							}
+						}
+						tree := activeFallbackTree.Get()
+						if tree == nil {
+							return nil
+						}
+						return core.Func(func(cx *core.Scope) core.Node {
+							return core.Group{
+								core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
+								core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
+								w.gitOperationWidget(cx, tree),
+							}
+						})
+					}),
 					core.View{Style: fill},
-					core.Dynamic(func(cx *core.Scope) core.Node { return w.executionButton(cx, tree) }),
-					core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
-					core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
+					core.View{
+						Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+						Style:     row.Merge(core.Style{Gap: toolbarItemGap, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}),
+						StyleFunc: func() core.Style { return w.toolbarItemGapStyle(cx) },
+						Children: []core.Node{
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								if tab := activeTab.Get(); tab != nil {
+									if holder := ensureTabToolbarRight(tab); holder != nil {
+										return holder.Place()
+									}
+								}
+								tree := activeFallbackTree.Get()
+								if tree == nil {
+									return nil
+								}
+								return w.executionButton(cx, tree)
+							}),
+							core.Show{When: func() bool { return w.mainToolbarItems.Get().Search }, Then: func(cx *core.Scope) core.Node { return search }},
+							core.View{Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff}, Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{core.Dynamic(w.toolbarSettingsMenu)}},
+						},
+					},
 				}
 			}, Else: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "project-window-title", ContentFunc: func() string { return w.documentWindowTitle(cx) },
@@ -232,25 +343,60 @@ func (w *workbench) projectView(cx *core.Scope, tree *projectTree) core.Node {
 			}},
 		),
 		w.projectTabBar(cx),
+		notice(cx, "folder-error", w.folderError),
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			if tab := activeTab.Get(); tab != nil {
+				if holder := ensureTabContent(tab); holder != nil {
+					return holder.Place()
+				}
+			}
+			if tree := activeFallbackTree.Get(); tree != nil {
+				return core.Func(func(cx *core.Scope) core.Node {
+					return w.projectTabBody(cx, tree)
+				})
+			}
+			return nil
+		}),
+		w.projectBackground(cx),
+		w.pasteHistoryDialog(cx),
+		w.saveAsTemplateDialog(cx),
+		w.pluginModalDialogOverlay(cx),
+	}}
+}
+
+func (w *workbench) projectTabBody(cx *core.Scope, tree *projectTree) core.Node {
+	w.watchTrust(cx, tree)
+	w.watchGoDocuments(cx, tree)
+	w.watchGoSettings(cx, tree)
+	w.watchDotnetProject(cx, tree)
+	w.watchSwiftProject(cx, tree)
+	w.watchPythonSettings(cx, tree)
+	w.watchLSP(cx, tree)
+	w.loadSharedRunConfigs(cx, tree)
+	w.watchGitSettings(cx, tree)
+	w.watchGit(cx, tree)
+	w.watchGitShelves(cx, tree)
+	w.watchGitStashes(cx, tree)
+	w.watchSVNSettings(cx, tree)
+	w.watchSVN(cx, tree)
+	w.watchTODOs(cx, tree)
+	w.watchGraphQL(cx, tree)
+	w.watchFrameworks(cx, tree)
+	return core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{
 		core.Show{When: func() bool {
 			return w.chromePreferences.Get().Navigation == navigationAtTop && !w.focusedViewMode()
 		}, Then: func(cx *core.Scope) core.Node {
 			return core.View{Style: row.Merge(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 12)}),
 				StyleFunc: ui.Colored(role(cx, "textMuted")), Children: []core.Node{w.projectBreadcrumbs(cx, tree)}}
 		}},
-		notice(cx, "folder-error", w.folderError),
 		w.restrictedBanner(cx, tree),
 		w.dockFrame(cx, tree),
 		core.Show{When: func() bool { return w.chromePreferences.Get().StatusBar && !w.focusedViewMode() }, Then: func(cx *core.Scope) core.Node { return w.statusBar(cx, tree) }},
-		w.projectBackground(cx),
 		w.notificationBalloons(cx, tree),
 		w.quickDocumentationPopup(cx, tree),
 		w.remotePortsDialog(cx, tree),
 		w.duplicatesDialog(cx, tree),
 		w.lspLogDialogView(cx, tree),
-		w.pasteHistoryDialog(cx),
-		w.saveAsTemplateDialog(cx),
-		w.pluginModalDialogOverlay(cx),
 	}}
 }
 
@@ -295,7 +441,7 @@ func (w *workbench) openProjectInWindow(path string, afterOpen func(*workbench, 
 	window := desktop.OpenWindow(w.windowOwner, desktop.WindowOptions{
 		Title: filepath.Base(path) + " — NativeIDEA", Key: path, Width: size.Width, Height: size.Height,
 	}, func(cx *core.Scope) core.Node {
-		next := newWorkbench(cx)
+		next := newSecondaryWorkbench(cx)
 		next.joinWorkbenchWindows(w)
 		if remote {
 			next.openRemoteProjectCache(path, metadataPath)
@@ -540,7 +686,7 @@ func Run() {
 		},
 	})
 	opts := []nsgo.Option{
-		nsgo.WindowSize(1120, 760),
+		nsgo.WindowSize(defaultMainWindowWidth, defaultMainWindowHeight),
 		nsgo.LaunchData(parseCLILaunchData),
 		nsgo.LaunchFiles(parseCLILaunchFiles),
 	}
@@ -551,6 +697,7 @@ func Run() {
 		app.OnMemoryPressure(func(core.MemoryPressure) { trimGlobalCaches() })
 		launch := newDesktopLaunchCoordinator(app)
 		launch.wire()
+		launch.applySavedWindowBounds()
 		nsgo.SetMainView(app, launch.openWindow)
 	}, opts...)
 }

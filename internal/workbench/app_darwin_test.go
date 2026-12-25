@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
+	"github.com/nsgo-dev/nsgo/apple"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -16,7 +17,7 @@ func withFilePanel(t *testing.T, app *nsgotest.App, className string, action fun
 	sel := objc.RegisterName
 	app.WaitUntil(uiWait, func() bool {
 		found := make(chan bool, 1)
-		block := objc.NewBlock(func(objc.Block) {
+		apple.OnMain(func() {
 			nsApp := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
 			windows := nsApp.Send(sel("windows"))
 			for i := range objc.Send[uint](windows, sel("count")) {
@@ -29,10 +30,7 @@ func withFilePanel(t *testing.T, app *nsgotest.App, className string, action fun
 			}
 			found <- false
 		})
-		objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
-		ok := <-found
-		block.Release()
-		return ok
+		return <-found
 	})
 }
 

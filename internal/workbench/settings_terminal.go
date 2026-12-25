@@ -177,21 +177,7 @@ func (p *terminalPreferences) UnmarshalJSON(data []byte) error {
 }
 
 func (p terminalPreferences) font(editor editorFontPreferences) core.Font {
-	size, family := bodySize, codeFont
-	if p.UseEditorFont {
-		if fallback := strings.TrimSpace(p.FontFallback); fallback != "" {
-			editor.Fallback = fallback
-		}
-		return core.Font{Family: editor.fontFamily(), Size: core.Points(editor.Size), Weight: core.FontWeight(editor.MainWeight)}
-	}
-	size = min(72, max(6, p.FontSize))
-	if strings.TrimSpace(p.FontFamily) != "" {
-		family = strings.TrimSpace(p.FontFamily)
-	}
-	if fallback := strings.TrimSpace(p.FontFallback); fallback != "" {
-		family += ", " + fallback
-	}
-	return core.Font{Family: family, Size: core.Points(size)}
+	return resolveConsoleFont(p, editor).measureFont(false)
 }
 
 type terminalEnvRow struct {
@@ -589,12 +575,12 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 				Children: []core.Node{
 					core.Text{
 						Role: core.RoleColumnHeader, ContentFunc: tr.SettingsTerminalEnvName,
-						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
+						Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
 						StyleFunc: ui.Colored(role(cx, "textMuted")),
 					},
 					core.Text{
 						Role: core.RoleColumnHeader, ContentFunc: tr.SettingsTerminalEnvValue,
-						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
+						Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
 						StyleFunc: ui.Colored(role(cx, "textMuted")),
 					},
 				},

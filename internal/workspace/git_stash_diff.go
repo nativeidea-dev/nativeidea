@@ -13,6 +13,45 @@ import (
 // GitStashLocalDiff compares exactly the files changed by the stash with the
 // current checkout. The caller can supply unsaved editor text for those paths.
 func (f *Folder) GitStashLocalDiff(ctx context.Context, stash GitStash, drafts map[string]string) (string, error) {
+	return f.gitStashLocalDiffFor(ctx, stash, drafts, "", GitDiffOptions{})
+}
+
+// GitStashFileDiff returns the unified diff for a single file in a stash,
+// compared either against its parent commit (withParent=true) or against the
+// current working tree with optional unsaved drafts.
+func (f *Folder) GitStashFileDiff(ctx context.Context, stash GitStash, file GitChange, withParent bool, drafts map[string]string, opts GitDiffOptions) (string, error) {
+	if !fullGitHash(stash.Hash) || !validConflictPath(file.Path) || (file.Original != "" && !validConflictPath(file.Original)) {
+		return "", fs.ErrInvalid
+	}
+	ctx = f.GitOperationContext(ctx)
+	if err := f.checkGitRoot(ctx); err != nil {
+		return "", err
+	}
+	if !withParent {
+		return f.gitStashLocalDiffFor(ctx, stash, drafts, file.Path, opts)
+	}
+	parentsRaw, err := f.git(ctx, "", "show", "--no-patch", "--format=%P", stash.Hash, "--")
+	if err != nil {
+		return "", err
+	}
+	parents := strings.Fields(parentsRaw)
+	if len(parents) < 2 || !fullGitHash(parents[0]) {
+		return "", ErrGitStashChanged
+	}
+	if file.Untracked() && len(parents) >= 3 && fullGitHash(parents[2]) {
+		stored, err := f.gitStashStoredFile(ctx, parents[2], file.Path)
+		if err != nil {
+			return "", err
+		}
+		return gitAddedFileDiff(file.Path, stored.text), nil
+	}
+	args := []string{"diff", "--no-ext-diff", "--no-textconv", "--find-renames"}
+	args = append(args, opts.gitArgs()...)
+	args = append(args, parents[0], stash.Hash)
+	return f.git(ctx, "", append(args, gitPaths(file)...)...)
+}
+
+func (f *Folder) gitStashLocalDiffFor(ctx context.Context, stash GitStash, drafts map[string]string, onlyPath string, opts GitDiffOptions) (string, error) {
 	if !fullGitHash(stash.Hash) {
 		return "", fs.ErrInvalid
 	}
@@ -45,6 +84,9 @@ func (f *Folder) GitStashLocalDiff(ctx context.Context, stash GitStash, drafts m
 	}
 	var patch strings.Builder
 	add := func(change GitChange, saved string) error {
+		if onlyPath != "" && change.Path != onlyPath {
+			return nil
+		}
 		if !validConflictPath(change.Path) || change.Original != "" && !validConflictPath(change.Original) {
 			return fs.ErrInvalid
 		}
@@ -75,7 +117,10 @@ func (f *Folder) GitStashLocalDiff(ctx context.Context, stash GitStash, drafts m
 		if left == right {
 			return nil
 		}
-		raw, diffErr := f.git(ctx, "", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", left, right)
+		diffArgs := []string{"diff", "--no-index", "--no-ext-diff", "--no-textconv"}
+		diffArgs = append(diffArgs, opts.gitArgs()...)
+		diffArgs = append(diffArgs, "--", left, right)
+		raw, diffErr := f.git(ctx, "", diffArgs...)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

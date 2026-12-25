@@ -11,6 +11,7 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/apple"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -40,7 +41,7 @@ func inspectAppKitWindows(t *testing.T) (ordered []nativeWindowSnapshot, all []n
 		ordered, all []nativeWindowSnapshot
 	}
 	ch := make(chan result, 1)
-	block := objc.NewBlock(func(objc.Block) {
+	apple.OnMain(func() {
 		app := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
 		readList := func(arr objc.ID) []nativeWindowSnapshot {
 			n := objc.Send[uint](arr, sel("count"))
@@ -65,9 +66,7 @@ func inspectAppKitWindows(t *testing.T) (ordered []nativeWindowSnapshot, all []n
 			all:     readList(app.Send(sel("windows"))),
 		}
 	})
-	objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
 	res := <-ch
-	block.Release()
 	return res.ordered, res.all
 }
 
@@ -109,7 +108,7 @@ func captureWindowWithOverlaysPNG(t *testing.T, winTitle, outPath string) {
 		t.Fatal(err)
 	}
 	ch := make(chan bool, 1)
-	block := objc.NewBlock(func(objc.Block) {
+	apple.OnMain(func() {
 		app := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
 		all := app.Send(sel("windows"))
 		n := objc.Send[uint](all, sel("count"))
@@ -182,9 +181,7 @@ func captureWindowWithOverlaysPNG(t *testing.T, winTitle, outPath string) {
 		ok := objc.Send[bool](pngData, sel("writeToFile:atomically:"), nsPath, true)
 		ch <- ok
 	})
-	objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
 	ok := <-ch
-	block.Release()
 	if !ok {
 		t.Fatalf("failed to capture composite PNG for window %q", winTitle)
 	}

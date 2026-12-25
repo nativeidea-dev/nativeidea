@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nativeext"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
+	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -546,30 +547,39 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 		rawKeys = append(rawKeys, rawPath)
 	}
 	slices.Sort(rawKeys)
+	virtualSnap := ph.snapshotVirtualDocKeys(true)
 	for _, rawPath := range rawKeys {
 		rawList := edits[rawPath]
 		if len(rawList) == 0 {
 			continue
 		}
-		relSlash, err := normalizePluginProjectRelPath(tree.root.Path, rawPath)
-		if err != nil {
-			return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("invalid edit path %q: %w", rawPath, err)
-		}
-		if strings.EqualFold(strings.Split(relSlash, "/")[0], ".git") {
-			return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("refused to edit inside .git: %s", relSlash)
+		var targetKey string
+		if vdocID, isVirt := virtualSnap[strings.TrimSpace(rawPath)]; isVirt {
+			targetKey = vdocID
+		} else if vdocID, isVirt := virtualSnap[filepath.ToSlash(strings.TrimSpace(rawPath))]; isVirt {
+			targetKey = vdocID
+		} else {
+			relSlash, err := normalizePluginProjectRelPath(tree.root.Path, rawPath)
+			if err != nil {
+				return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("invalid edit path %q: %w", rawPath, err)
+			}
+			if strings.EqualFold(strings.Split(relSlash, "/")[0], ".git") {
+				return pluginapi.ApplyWorkspaceEditResponse{}, fmt.Errorf("refused to edit inside .git: %s", relSlash)
+			}
+			targetKey = relSlash
 		}
 		wsEdits := make([]workspace.TextEdit, 0, len(rawList))
 		for _, e := range rawList {
-			converted, err := validateLanguageTextEdit(relSlash, e)
+			converted, err := validateLanguageTextEdit(targetKey, e)
 			if err != nil {
 				return pluginapi.ApplyWorkspaceEditResponse{}, err
 			}
 			wsEdits = append(wsEdits, converted)
 		}
-		if _, exists := normalizedEdits[relSlash]; !exists {
-			editPaths = append(editPaths, relSlash)
+		if _, exists := normalizedEdits[targetKey]; !exists {
+			editPaths = append(editPaths, targetKey)
 		}
-		normalizedEdits[relSlash] = append(normalizedEdits[relSlash], wsEdits...)
+		normalizedEdits[targetKey] = append(normalizedEdits[targetKey], wsEdits...)
 	}
 	slices.Sort(editPaths)
 
@@ -588,8 +598,12 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 			creates[idx].text = updated
 			continue
 		}
+		targetPath := filepath.FromSlash(relSlash)
+		if isPluginVirtualDocumentID(relSlash) {
+			targetPath = relSlash
+		}
 		existingFileEdits = append(existingFileEdits, workspace.FileEdits{
-			Path:  filepath.FromSlash(relSlash),
+			Path:  targetPath,
 			Edits: normalizedEdits[relSlash],
 		})
 	}
@@ -624,6 +638,9 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 	var diskChanges []workspace.DocumentChange
 	if plan != nil {
 		for _, item := range plan.files {
+			if item.before.disk == nil || (item.before.tab != nil && item.before.tab.virtualDoc != nil) {
+				continue
+			}
 			change := workspace.DocumentChange{Before: item.before.disk}
 			if item.before.tab == nil {
 				text := item.after
@@ -695,15 +712,26 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 			modifiedPaths = append(modifiedPaths, filepath.ToSlash(name))
 			inverse := refactorFile{file: workspace.FileEdits{Path: name}, after: item.before.text}
 			if state := openNow[name]; state.tab != nil {
+				var edits []baseeditor.Edit
 				if len(item.file.Edits) == 0 {
-					state.tab.ref.Edit([]baseeditor.Edit{editorReplacement(state.text, item.after)})
+					edits = []baseeditor.Edit{editorReplacement(state.text, item.after)}
 				} else {
-					state.tab.ref.Edit(workbenchTextEdits(item.file.Edits))
+					edits = workbenchTextEdits(item.file.Edits)
 				}
-				if actual := state.tab.ref.Value(); actual != state.tab.text {
-					ph.w.editorChanged(state.tab, actual)
+				if err := ph.w.applyBufferEdits(state.tab, edits); err != nil {
+					return pluginapi.ApplyWorkspaceEditResponse{}, err
 				}
-				inverse.before = refactorSource{tab: state.tab, version: state.tab.version.GetUntracked(), disk: state.disk, text: item.after}
+				nextDisk := state.disk
+				if state.tab.virtualDoc != nil && state.tab.disk != nil {
+					saved, saveErr := state.tab.disk.Save(state.tab.text)
+					if saveErr != nil {
+						return pluginapi.ApplyWorkspaceEditResponse{}, saveErr
+					}
+					state.tab.disk = saved
+					state.tab.dirty.Set(state.tab.text != saved.Text)
+					nextDisk = saved
+				}
+				inverse.before = refactorSource{tab: state.tab, version: state.tab.version.GetUntracked(), disk: nextDisk, text: item.after}
 			} else {
 				inverse.before = refactorSource{disk: updatedDisks[name], text: item.after}
 			}
@@ -752,8 +780,57 @@ func (ph *pluginHost) applyPluginWorkspaceEdit(
 
 // --- Workspace Event Emitters & Activation Triggers ---
 
+func (ph *pluginHost) openProjectTrees() []*projectTree {
+	if ph == nil || ph.w == nil {
+		return nil
+	}
+	seenPaths := make(map[string]bool)
+	seenPtrs := make(map[*projectTree]bool)
+	var out []*projectTree
+	add := func(tree *projectTree) {
+		if tree == nil || tree.root == nil || seenPtrs[tree] {
+			return
+		}
+		if tree.root.Path != "" && seenPaths[tree.root.Path] {
+			return
+		}
+		seenPtrs[tree] = true
+		if tree.root.Path != "" {
+			seenPaths[tree.root.Path] = true
+		}
+		out = append(out, tree)
+	}
+	collectWB := func(wb *workbench) {
+		if wb == nil || wb.disposed {
+			return
+		}
+		add(wb.project.GetUntracked())
+		for _, pt := range wb.projectTabs.GetUntracked() {
+			if pt != nil {
+				add(pt.tree)
+			}
+		}
+	}
+	collectWB(ph.w)
+	for _, candidate := range ph.w.liveWorkbenches() {
+		collectWB(candidate)
+	}
+	return out
+}
+
+func (ph *pluginHost) triggerWorkspaceActivationForOpenProjects() {
+	ph.triggerWorkspaceActivationForTrees(ph.openProjectTrees())
+}
+
 func (ph *pluginHost) triggerWorkspaceActivation(tree *projectTree) {
-	if ph == nil || ph.workspace == nil || ph.manager == nil || tree == nil || tree.root == nil {
+	if tree == nil || tree.root == nil {
+		return
+	}
+	ph.triggerWorkspaceActivationForTrees([]*projectTree{tree})
+}
+
+func (ph *pluginHost) triggerWorkspaceActivationForTrees(trees []*projectTree) {
+	if ph == nil || ph.workspace == nil || ph.manager == nil || len(trees) == 0 {
 		return
 	}
 	// Skip scanning workspace files when no inactive enabled plugin declares
@@ -761,22 +838,78 @@ func (ph *pluginHost) triggerWorkspaceActivation(tree *projectTree) {
 	if !ph.manager.HasPendingWorkspaceTrigger() {
 		return
 	}
+	type scanTarget struct {
+		tree *projectTree
+		root *workspace.Folder
+		ctx  context.Context
+	}
+	targets := make([]scanTarget, 0, len(trees))
+	for _, tree := range trees {
+		if tree == nil || tree.root == nil {
+			continue
+		}
+		targets = append(targets, scanTarget{
+			tree: tree,
+			root: tree.root,
+			ctx:  tree.ctx,
+		})
+	}
+	if len(targets) == 0 {
+		return
+	}
 	ph.workspace.triggerGen++
 	gen := ph.workspace.triggerGen
-	root := tree.root
-	treeCtx := tree.ctx
+	type scannedTreeFiles struct {
+		tree  *projectTree
+		files []string
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(treeCtx, 8*time.Second)
-		defer cancel()
-		files, _, err := root.FindFiles(ctx, nil, nil, pluginWorkspaceTriggerScanMaxFiles)
-		if err != nil || len(files) == 0 || ctx.Err() != nil {
+		results := make([]scannedTreeFiles, 0, len(targets))
+		for _, target := range targets {
+			parentCtx := target.ctx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+			found, _, err := target.root.FindFiles(ctx, nil, nil, pluginWorkspaceTriggerScanMaxFiles)
+			cancel()
+			if err != nil || parentCtx.Err() != nil || len(found) == 0 {
+				continue
+			}
+			results = append(results, scannedTreeFiles{
+				tree:  target.tree,
+				files: found,
+			})
+		}
+		if len(results) == 0 {
 			return
 		}
 		ph.w.cx.Post(func() {
-			if ph.w.cx.Disposed() || ph.w.disposed || ph.workspace.triggerGen != gen || ph.w.project.Get() != tree || ph.manager == nil {
+			if ph.w.cx.Disposed() || ph.w.disposed || ph.workspace.triggerGen != gen || ph.manager == nil {
 				return
 			}
-			_ = ph.manager.TriggerWorkspace(context.Background(), files)
+			openNow := ph.openProjectTrees()
+			seen := make(map[string]struct{})
+			var files []string
+			for _, res := range results {
+				if !slices.Contains(openNow, res.tree) {
+					continue
+				}
+				for _, f := range res.files {
+					if _, ok := seen[f]; !ok {
+						seen[f] = struct{}{}
+						files = append(files, f)
+					}
+				}
+			}
+			if len(files) == 0 {
+				return
+			}
+			mgr := ph.manager
+			bgCtx := ph.iconCtx
+			go func() {
+				_ = mgr.TriggerWorkspace(plugins.WithOffEngine(bgCtx), files)
+			}()
 		})
 	}()
 }
@@ -804,7 +937,7 @@ func (ph *pluginHost) emitWorkspaceEvent(ev pluginapi.WorkspaceEvent) {
 				continue
 			}
 		}
-		_, _ = sub.cb.Invoke(data)
+		_, _ = sub.cb.InvokeOnce(data, pluginEventReplyLimit)
 	}
 }
 
@@ -964,7 +1097,7 @@ func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
 				Document:    workspaceEventDoc(b, true),
 			}
 			if data, err := json.Marshal(ev); err == nil {
-				_, _ = sub.cb.Invoke(data)
+				_, _ = sub.cb.InvokeOnce(data, pluginEventReplyLimit)
 			}
 			continue
 		}
@@ -1003,7 +1136,7 @@ func (ph *pluginHost) notifyWorkspaceDocumentChanged(b *buffer) {
 					Document:    workspaceEventDoc(capturedBuf, true),
 				}
 				if data, err := json.Marshal(ev); err == nil {
-					_, _ = capturedSub.cb.Invoke(data)
+					_, _ = capturedSub.cb.InvokeOnce(data, pluginEventReplyLimit)
 				}
 			})
 		})

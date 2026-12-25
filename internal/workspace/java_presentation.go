@@ -470,6 +470,8 @@ type JVMProjectLayout struct {
 	Roles map[string]FolderRole
 	// DetectedRoles stores auto-detected roles before manual user overrides.
 	DetectedRoles map[string]FolderRole
+	// MavenOutputDirs maps clean slash-separated module dir to its effective Maven output dir (e.g. "target" or "mod/custom-out").
+	MavenOutputDirs map[string]string
 	// SpringProject reports whether any Maven/Gradle module uses Spring / Spring Boot.
 	SpringProject bool
 }
@@ -478,9 +480,10 @@ type JVMProjectLayout struct {
 // Safe to run off the UI goroutine.
 func DetectJVMProjectLayout(root string, maven *MavenProjectModel, gradle *GradleProjectModel, structure ProjectStructureConfig) JVMProjectLayout {
 	layout := JVMProjectLayout{
-		Modules:       make(map[string]string),
-		Roles:         make(map[string]FolderRole),
-		DetectedRoles: make(map[string]FolderRole),
+		Modules:         make(map[string]string),
+		Roles:           make(map[string]FolderRole),
+		DetectedRoles:   make(map[string]FolderRole),
+		MavenOutputDirs: make(map[string]string),
 	}
 	if root == "" {
 		return layout
@@ -493,16 +496,35 @@ func DetectJVMProjectLayout(root string, maven *MavenProjectModel, gradle *Gradl
 		}
 	}
 
+	// If no pre-inspected Maven model was supplied but root/pom.xml exists, inspect it read-only
+	// so activeByDefault profiles and explicit <build><resources> are respected immediately.
+	if maven == nil && fileIsRegular(filepath.Join(root, "pom.xml")) {
+		if folder, err := OpenFolder(root); err == nil {
+			if inspected, err := folder.InspectMavenProject(); err == nil {
+				maven = inspected
+			}
+		}
+	}
+
+	mavenBuildDirs := make(map[string]MavenBuildDirectories)
+
 	// 1. Collect Maven modules from inspected model (recursively) and root pom.xml.
 	if maven != nil {
 		addModule("", "maven")
+		if maven.BuildDirs.resolved {
+			mavenBuildDirs[""] = maven.BuildDirs
+		}
 		if mavenHasSpring(maven.Dependencies, maven.Plugins) {
 			layout.SpringProject = true
 		}
 		var walkMod func(mods []MavenModule)
 		walkMod = func(mods []MavenModule) {
 			for _, m := range mods {
-				addModule(m.Path, "maven")
+				modRel := normalizeRelSlash(m.Path)
+				addModule(modRel, "maven")
+				if m.BuildDirs.resolved {
+					mavenBuildDirs[modRel] = m.BuildDirs
+				}
 				if mavenHasSpring(m.Dependencies, m.Plugins) {
 					layout.SpringProject = true
 				}
@@ -544,39 +566,107 @@ func DetectJVMProjectLayout(root string, maven *MavenProjectModel, gradle *Gradl
 		scanSubdirsForBuildFiles(root, "", 0, 2, addModule)
 	}
 
-	// 4. For every detected Maven/Gradle module, register standard JVM source/test/resource/excluded roots.
-	for modRel, tool := range layout.Modules {
-		modAbs := root
-		if modRel != "" {
-			modAbs = filepath.Join(root, filepath.FromSlash(modRel))
+	osRoot, openErr := os.OpenRoot(root)
+	if openErr == nil {
+		defer osRoot.Close()
+	}
+	relDirExists := func(rel string) bool {
+		rel = normalizeRelSlash(rel)
+		if rel == "" {
+			return false
 		}
+		if osRoot != nil {
+			return rootDirExists(osRoot, rel)
+		}
+		clean := filepath.Clean(filepath.FromSlash(rel))
+		if !filepath.IsLocal(clean) {
+			return false
+		}
+		return dirExists(filepath.Join(root, clean))
+	}
+
+	setDetectedRole := func(rel string, role FolderRole) {
+		rel = normalizeRelSlash(rel)
+		if rel == "" {
+			return
+		}
+		if existing, ok := layout.DetectedRoles[rel]; !ok || folderRolePriority(role) > folderRolePriority(existing) {
+			layout.DetectedRoles[rel] = role
+		}
+	}
+
+	// 4. For every detected Maven/Gradle module, register effective source/test/resource/excluded roots
+	// using deterministic role priority (Source > Test > Resources > TestResources > Excluded)
+	// so source/test roots are never downgraded across modules or when src/main/java is also in <resources>.
+	for modRel, tool := range layout.Modules {
 		joinRel := func(sub string) string {
 			if modRel == "" {
 				return sub
 			}
 			return modRel + "/" + sub
 		}
-		for _, sub := range []string{"src/main/java", "src/main/kotlin", "src/main/scala", "src/main/groovy"} {
-			if dirExists(filepath.Join(modAbs, filepath.FromSlash(sub))) {
-				layout.DetectedRoles[joinRel(sub)] = FolderRoleSource
+		if tool == "maven" {
+			if bd, ok := mavenBuildDirs[modRel]; ok && bd.resolved {
+				if bd.OutputDir != "" {
+					setDetectedRole(bd.OutputDir, FolderRoleExcluded)
+					layout.MavenOutputDirs[modRel] = bd.OutputDir
+				} else if bd.CustomOutputDir {
+					// Record explicit custom output dir even if not created yet so stale target/classes is not misclassified.
+					layout.MavenOutputDirs[modRel] = ""
+				}
+				for _, r := range bd.TestResourceDirs {
+					setDetectedRole(r, FolderRoleTestResources)
+				}
+				for _, r := range bd.ResourceDirs {
+					setDetectedRole(r, FolderRoleResources)
+				}
+				for _, r := range bd.TestSourceDirs {
+					setDetectedRole(r, FolderRoleTest)
+				}
+				for _, sub := range []string{"src/test/kotlin", "src/test/scala", "src/test/groovy"} {
+					if rel := joinRel(sub); relDirExists(rel) {
+						setDetectedRole(rel, FolderRoleTest)
+					}
+				}
+				for _, r := range bd.SourceDirs {
+					setDetectedRole(r, FolderRoleSource)
+				}
+				for _, sub := range []string{"src/main/kotlin", "src/main/scala", "src/main/groovy"} {
+					if rel := joinRel(sub); relDirExists(rel) {
+						setDetectedRole(rel, FolderRoleSource)
+					}
+				}
+				continue
 			}
+		}
+
+		// Standard defaults for Gradle modules and uninspected Maven submodules.
+		if tool == "maven" {
+			if rel := joinRel("target"); relDirExists(rel) {
+				setDetectedRole(rel, FolderRoleExcluded)
+				layout.MavenOutputDirs[modRel] = rel
+			}
+		}
+		if tool == "gradle" {
+			if rel := joinRel("build"); relDirExists(rel) {
+				setDetectedRole(rel, FolderRoleExcluded)
+			}
+		}
+		if rel := joinRel("src/test/resources"); relDirExists(rel) {
+			setDetectedRole(rel, FolderRoleTestResources)
+		}
+		if rel := joinRel("src/main/resources"); relDirExists(rel) {
+			setDetectedRole(rel, FolderRoleResources)
 		}
 		for _, sub := range []string{"src/test/java", "src/test/kotlin", "src/test/scala", "src/test/groovy"} {
-			if dirExists(filepath.Join(modAbs, filepath.FromSlash(sub))) {
-				layout.DetectedRoles[joinRel(sub)] = FolderRoleTest
+			if rel := joinRel(sub); relDirExists(rel) {
+				setDetectedRole(rel, FolderRoleTest)
 			}
 		}
-		if dirExists(filepath.Join(modAbs, "src", "main", "resources")) {
-			layout.DetectedRoles[joinRel("src/main/resources")] = FolderRoleResources
-		}
-		if dirExists(filepath.Join(modAbs, "src", "test", "resources")) {
-			layout.DetectedRoles[joinRel("src/test/resources")] = FolderRoleTestResources
-		}
-		if tool == "maven" && dirExists(filepath.Join(modAbs, "target")) {
-			layout.DetectedRoles[joinRel("target")] = FolderRoleExcluded
-		}
-		if tool == "gradle" && dirExists(filepath.Join(modAbs, "build")) {
-			layout.DetectedRoles[joinRel("build")] = FolderRoleExcluded
+		for _, sub := range []string{"src/main/java", "src/main/kotlin", "src/main/scala", "src/main/groovy"} {
+			if rel := joinRel(sub); relDirExists(rel) {
+				setDetectedRole(rel, FolderRoleSource)
+			}
 		}
 	}
 
@@ -663,6 +753,23 @@ func mavenHasSpring(deps []JavaDependency, plugins []MavenPlugin) bool {
 	return false
 }
 
+func folderRolePriority(role FolderRole) int {
+	switch role {
+	case FolderRoleExcluded:
+		return 1
+	case FolderRoleTestResources:
+		return 2
+	case FolderRoleResources:
+		return 3
+	case FolderRoleTest:
+		return 4
+	case FolderRoleSource:
+		return 5
+	default:
+		return 0
+	}
+}
+
 func normalizeRelSlash(rel string) string {
 	rel = strings.TrimSpace(filepath.ToSlash(rel))
 	rel = strings.TrimPrefix(rel, "./")
@@ -677,7 +784,9 @@ func normalizeRelSlash(rel string) string {
 func (l JVMProjectLayout) Equal(other JVMProjectLayout) bool {
 	if l.SpringProject != other.SpringProject ||
 		len(l.Modules) != len(other.Modules) ||
-		len(l.Roles) != len(other.Roles) {
+		len(l.Roles) != len(other.Roles) ||
+		len(l.DetectedRoles) != len(other.DetectedRoles) ||
+		len(l.MavenOutputDirs) != len(other.MavenOutputDirs) {
 		return false
 	}
 	for k, v := range l.Modules {
@@ -687,6 +796,16 @@ func (l JVMProjectLayout) Equal(other JVMProjectLayout) bool {
 	}
 	for k, v := range l.Roles {
 		if other.Roles[k] != v {
+			return false
+		}
+	}
+	for k, v := range l.DetectedRoles {
+		if other.DetectedRoles[k] != v {
+			return false
+		}
+	}
+	for k, v := range l.MavenOutputDirs {
+		if ov, ok := other.MavenOutputDirs[k]; !ok || ov != v {
 			return false
 		}
 	}
@@ -723,11 +842,43 @@ func (l JVMProjectLayout) ContainingRootRole(relPath string) (string, FolderRole
 	return bestRoot, bestRole
 }
 
-// OutputFolderKind classifies Maven/Gradle generated and compiled output folders under target/ or build/.
+func classifyOutputSubfolder(sub string) string {
+	switch {
+	case sub == "generated-test-sources" || strings.HasPrefix(sub, "generated-test-sources/"):
+		return "generatedTest"
+	case sub == "generated-sources" || strings.HasPrefix(sub, "generated-sources/") ||
+		sub == "generated" || strings.HasPrefix(sub, "generated/"):
+		return "generatedSource"
+	case sub == "classes" || strings.HasPrefix(sub, "classes/") ||
+		sub == "test-classes" || strings.HasPrefix(sub, "test-classes/"):
+		return "compiled"
+	case sub == "site/apidocs" || strings.HasPrefix(sub, "site/apidocs/") ||
+		sub == "apidocs" || strings.HasPrefix(sub, "apidocs/") ||
+		sub == "docs/javadoc" || strings.HasPrefix(sub, "docs/javadoc/") ||
+		sub == "javadoc" || strings.HasPrefix(sub, "javadoc/"):
+		return "javadoc"
+	default:
+		return ""
+	}
+}
+
+// OutputFolderKind classifies Maven/Gradle generated and compiled output folders under configured
+// Maven output directories (default target/) or Gradle build/.
 func (l JVMProjectLayout) OutputFolderKind(relPath string) string {
 	rel := normalizeRelSlash(relPath)
 	if rel == "" || len(l.Modules) == 0 {
 		return ""
+	}
+	for _, outDir := range l.MavenOutputDirs {
+		outDir = normalizeRelSlash(outDir)
+		if outDir == "" {
+			continue
+		}
+		if sub, ok := strings.CutPrefix(rel, outDir+"/"); ok {
+			if kind := classifyOutputSubfolder(sub); kind != "" {
+				return kind
+			}
+		}
 	}
 	parts := strings.Split(rel, "/")
 	for i := 0; i < len(parts)-1; i++ {
@@ -743,21 +894,13 @@ func (l JVMProjectLayout) OutputFolderKind(relPath string) string {
 		if (output == "target" && tool != "maven") || (output == "build" && tool != "gradle") {
 			continue
 		}
-		sub := strings.Join(parts[i+1:], "/")
-		switch {
-		case sub == "generated-test-sources" || strings.HasPrefix(sub, "generated-test-sources/"):
-			return "generatedTest"
-		case sub == "generated-sources" || strings.HasPrefix(sub, "generated-sources/") ||
-			sub == "generated" || strings.HasPrefix(sub, "generated/"):
-			return "generatedSource"
-		case sub == "classes" || strings.HasPrefix(sub, "classes/") ||
-			sub == "test-classes" || strings.HasPrefix(sub, "test-classes/"):
-			return "compiled"
-		case sub == "site/apidocs" || strings.HasPrefix(sub, "site/apidocs/") ||
-			sub == "apidocs" || strings.HasPrefix(sub, "apidocs/") ||
-			sub == "docs/javadoc" || strings.HasPrefix(sub, "docs/javadoc/") ||
-			sub == "javadoc" || strings.HasPrefix(sub, "javadoc/"):
-			return "javadoc"
+		if output == "target" {
+			if _, hasCfg := l.MavenOutputDirs[prefix]; hasCfg {
+				continue
+			}
+		}
+		if kind := classifyOutputSubfolder(strings.Join(parts[i+1:], "/")); kind != "" {
+			return kind
 		}
 	}
 	return ""

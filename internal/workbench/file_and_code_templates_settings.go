@@ -132,17 +132,6 @@ func (d *settingsDialog) saveFileAndCodeTemplate(template fileandcodetemplates.T
 	})
 }
 
-func (d *settingsDialog) replaceFileAndCodeTemplatesPreferences(preferences fileandcodetemplates.Preferences) {
-	d.fileAndCodeTemplates.Update(func(draft fileandcodetemplates.Draft) fileandcodetemplates.Draft {
-		if draft.Scheme == fileandcodetemplates.SchemeProject {
-			draft.Project = fileandcodetemplates.ClonePreferences(preferences)
-		} else {
-			draft.Default = fileandcodetemplates.ClonePreferences(preferences)
-		}
-		return draft
-	})
-}
-
 func (d *settingsDialog) removeFileAndCodeTemplate(id string) {
 	d.updateFileAndCodeTemplatesPreferences(func(preferences *fileandcodetemplates.Preferences) {
 		delete(preferences.Templates, id)

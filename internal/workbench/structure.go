@@ -293,8 +293,18 @@ func (w *workbench) structureContent(cx *core.Scope, tree *projectTree, popup *s
 		ref = new(base.TreeRef)
 		label, testID = tr.StructureSymbols(), "file-structure-tree"
 	}
+	var activeBuf *core.Memo[*buffer]
+	if popup == nil && tree != nil {
+		activeBuf = w.activeBufferFor(cx, tree)
+	}
+	currentBuf := func() *buffer {
+		if activeBuf != nil {
+			return activeBuf.Get()
+		}
+		return w.active.Get()
+	}
 	outline := core.NewMemo(cx, func() *fileOutline {
-		b := w.active.Get()
+		b := currentBuf()
 		if b == nil || popup != nil && b != popup.tab {
 			return nil
 		}
@@ -340,7 +350,11 @@ func (w *workbench) structureContent(cx *core.Scope, tree *projectTree, popup *s
 			if o == nil || !w.structurePreferences.Get().FromSource {
 				return
 			}
-			p := w.active.Get().caret.Get()
+			b := currentBuf()
+			if b == nil {
+				return
+			}
+			p := b.caret.Get()
 			v := view.Get()
 			current := ""
 			var choose func([]base.TreeItem)
@@ -445,23 +459,23 @@ func (w *workbench) structureContent(cx *core.Scope, tree *projectTree, popup *s
 		filter = core.View{Style: core.Style{Gap: 6, Padding: core.Symmetric(8, 10), Borders: core.Edges{Bottom: 1}},
 			StyleFunc: func() core.Style { return core.Style{BorderColor: cx.Palette().Colors["line"]} },
 			Children: []core.Node{
-			ui.Input{TestID: "file-structure.query", Label: tr.FilterSymbols(), Placeholder: tr.FilterSymbols(), AutoFocus: true, NoAutoCorrect: true,
-				Value: query.Get, OnChange: query.Set, OnFocus: func() { focused.Set(true) }, OnBlur: func() { focused.Set(false); composing.Set(false) },
-				OnCompositionChange: func(c core.Composition) { composing.Set(c.Composing) },
-				SubmitBehavior:      core.SubmitBehaviorSubmit, OnSubmit: func(string) {
-					if !composing.Get() {
-						jump(selected.Get(), true)
-					}
+				ui.Input{TestID: "file-structure.query", Label: tr.FilterSymbols(), Placeholder: tr.FilterSymbols(), AutoFocus: true, NoAutoCorrect: true,
+					Value: query.Get, OnChange: query.Set, OnFocus: func() { focused.Set(true) }, OnBlur: func() { focused.Set(false); composing.Set(false) },
+					OnCompositionChange: func(c core.Composition) { composing.Set(c.Composing) },
+					SubmitBehavior:      core.SubmitBehaviorSubmit, OnSubmit: func(string) {
+						if !composing.Get() {
+							jump(selected.Get(), true)
+						}
+					}},
+				core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
+					ui.Checkbox{Text: tr.ShowStructureFields(), Checked: func() bool { return pref.Get().ShowFields }, OnChange: func(on bool) {
+						w.storeSetting(pref.Update(func(o structureOptions) structureOptions { o.ShowFields = on; return o }))
+					}},
+					ui.Checkbox{Text: tr.ShowNonPublic(), Checked: func() bool { return pref.Get().ShowPrivate }, OnChange: func(on bool) {
+						w.storeSetting(pref.Update(func(o structureOptions) structureOptions { o.ShowPrivate = on; return o }))
+					}},
 				}},
-			core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
-				ui.Checkbox{Text: tr.ShowStructureFields(), Checked: func() bool { return pref.Get().ShowFields }, OnChange: func(on bool) {
-					w.storeSetting(pref.Update(func(o structureOptions) structureOptions { o.ShowFields = on; return o }))
-				}},
-				ui.Checkbox{Text: tr.ShowNonPublic(), Checked: func() bool { return pref.Get().ShowPrivate }, OnChange: func(on bool) {
-					w.storeSetting(pref.Update(func(o structureOptions) structureOptions { o.ShowPrivate = on; return o }))
-				}},
-			}},
-		}}
+			}}
 	} else {
 		menu := iconButton(cx, "structure.options", tr.StructureOptions, icons.Sliders, 24, nil)
 		header = append(header, popupButton(menu, func() []desktop.MenuItem {

@@ -61,10 +61,8 @@ type inspectionDraft struct {
 }
 
 const (
-	inspectionGroupGo           = "group:Go"
-	inspectionGroupProofreading = "group:Proofreading"
-	inspectionProfileDefault    = "default"
-	inspectionProfileProject    = "project"
+	inspectionProfileDefault = "default"
+	inspectionProfileProject = "project"
 )
 
 func defaultInspectionPreferences() inspectionPreferences {
@@ -695,8 +693,11 @@ func inspectionDiagnosticSeverity(original int, override inspectionSeverity) int
 
 func inspectionDiagnosticCode(code string) string {
 	code = strings.TrimSpace(code)
-	if code == "null" {
+	if code == "" || code == "null" {
 		return ""
+	}
+	if code[0] != '"' {
+		return code
 	}
 	var decoded string
 	if json.Unmarshal([]byte(code), &decoded) == nil {

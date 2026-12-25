@@ -332,14 +332,150 @@ func filterInstalledPlugins(all []plugins.PluginStatus, query string) []plugins.
 	return out
 }
 
+func pluginHasPendingRestart(ps plugins.PluginStatus) bool {
+	return ps.State.PendingAction != plugins.PendingNone
+}
+
+func pluginHasAvailableUpdate(ps plugins.PluginStatus, latestVer string, hasLatest bool) bool {
+	if !hasLatest || latestVer == "" || pluginHasPendingRestart(ps) {
+		return false
+	}
+	return plugins.CompareVersions(latestVer, ps.State.ActiveVersion) > 0
+}
+
 func countPluginUpdates(all []plugins.PluginStatus) int {
 	n := 0
 	for _, ps := range all {
-		if ps.UpdateVer != "" && ps.State.PendingAction != plugins.PendingRemove {
+		if ps.UpdateVer != "" && !pluginHasPendingRestart(ps) {
 			n++
 		}
 	}
 	return n
+}
+
+func (w *workbench) pluginInlineRowProgress(
+	cx *core.Scope,
+	tr locales.Messages,
+	pluginID, progressTestID, cancelTestID string,
+	marginTop core.Points,
+) core.Node {
+	sig := w.plugins.installJobSignal(pluginID)
+	labelFn := func() string {
+		snap := sig.Get()
+		if snap.isUpdate {
+			return tr.PluginUpdateProgressLabel(snap.pluginName)
+		}
+		return tr.PluginInstallProgressLabel(snap.pluginName)
+	}
+	stageFn := func() string {
+		return pluginInstallStageSummary(tr, sig.Get(), false)
+	}
+	return core.View{
+		TestID: progressTestID,
+		Role:   core.RoleStatus,
+		Style: row.Merge(core.Style{
+			Gap:        6,
+			AlignItems: core.AlignCenter,
+			Margin:     core.Edges{Top: marginTop},
+			FlexShrink: core.NoShrink,
+		}),
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Width: core.Pt(110), Gap: 4, FlexShrink: core.NoShrink},
+				Children: []core.Node{
+					core.Text{
+						TestID:      progressTestID + ".text",
+						ContentFunc: stageFn,
+						MaxLines:    1,
+						Style:       core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					},
+					ui.Progress{
+						TestID:    progressTestID + ".bar",
+						LabelFunc: labelFn,
+						Indeterminate: func() bool {
+							_, ind := pluginInstallProgressPercent(sig.Get())
+							return ind
+						},
+						Value: func() float32 {
+							pct, _ := pluginInstallProgressPercent(sig.Get())
+							return pct
+						},
+						Style: core.Style{Width: core.Pct(100), Height: core.Pt(4)},
+					},
+				},
+			},
+			ui.Button{
+				TestID:   cancelTestID,
+				TextFunc: tr.Cancel,
+				Variant:  ui.ButtonOutline,
+				Style:    core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4, FlexShrink: core.NoShrink},
+				OnPress: func() {
+					if w.plugins != nil {
+						w.plugins.cancelInstall(pluginID)
+					}
+				},
+			},
+		},
+	}
+}
+
+func (w *workbench) pluginDetailProgressPanel(
+	cx *core.Scope,
+	tr locales.Messages,
+	pluginID, testID string,
+) core.Node {
+	sig := w.plugins.installJobSignal(pluginID)
+	labelFn := func() string {
+		snap := sig.Get()
+		if snap.isUpdate {
+			return tr.PluginUpdateProgressLabel(snap.pluginName)
+		}
+		return tr.PluginInstallProgressLabel(snap.pluginName)
+	}
+	stageFn := func() string {
+		return pluginInstallStageSummary(tr, sig.Get(), true)
+	}
+	return core.View{
+		TestID: testID,
+		Role:   core.RoleStatus,
+		Style: core.Style{
+			Gap:          6,
+			Padding:      core.Symmetric(8, 10),
+			CornerRadius: 6,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: role(cx, "raised")()}
+		},
+		Children: []core.Node{
+			core.View{
+				Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignCenter}),
+				Children: []core.Node{
+					w.busySpinner(cx, 12, labelFn),
+					core.Text{
+						TestID:      testID + ".text",
+						ContentFunc: stageFn,
+						MaxLines:    1,
+						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
+						StyleFunc:   ui.Colored(role(cx, "secondary")),
+					},
+				},
+			},
+			ui.Progress{
+				TestID:    testID + ".bar",
+				LabelFunc: labelFn,
+				Indeterminate: func() bool {
+					_, ind := pluginInstallProgressPercent(sig.Get())
+					return ind
+				},
+				Value: func() float32 {
+					pct, _ := pluginInstallProgressPercent(sig.Get())
+					return pct
+				},
+				Style: core.Style{Width: core.Pct(100)},
+			},
+		},
+	}
 }
 
 func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
@@ -382,6 +518,19 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 	setStatus := func(msg string, isErr bool) {
 		statusIsError.Set(isErr)
 		statusNote.Set(msg)
+	}
+
+	var lastInstallNoticeSeq uint64
+	if w.plugins != nil && w.plugins.installNotice != nil {
+		lastInstallNoticeSeq = w.plugins.installNotice.GetUntracked().seq
+		cx.Effect(func() {
+			n := w.plugins.installNotice.Get()
+			if n.seq == 0 || n.seq == lastInstallNoticeSeq {
+				return
+			}
+			lastInstallNoticeSeq = n.seq
+			setStatus(n.message, n.isError)
+		})
 	}
 
 	toggleGroup := func(key string) {
@@ -454,14 +603,42 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				return
 			}
 			file := files[0]
+			mgr := w.plugins.manager
 			go func() {
 				data, readErr := readThemeFile(file, plugins.MaxPackageArchiveBytes)
+				if readErr != nil {
+					w.cx.Post(func() {
+						if !cx.Disposed() {
+							setStatus(tr.PluginActionFailed(w.reason(readErr)), true)
+						}
+					})
+					return
+				}
+				prep, prepErr := mgr.PreparePackageBytesWithProgress(context.Background(), data, plugins.SourceLocal, false, nil)
+				if prepErr != nil {
+					if prep != nil {
+						prep.Cleanup()
+					}
+					w.cx.Post(func() {
+						if !cx.Disposed() {
+							setStatus(tr.PluginActionFailed(prepErr.Error()), true)
+						}
+					})
+					return
+				}
+				if w.cx.Disposed() {
+					prep.Cleanup()
+					return
+				}
 				w.cx.Post(func() {
-					if readErr != nil {
-						setStatus(tr.PluginActionFailed(w.reason(readErr)), true)
+					if w.disposed || w.cx.Disposed() {
+						prep.Cleanup()
 						return
 					}
-					ps, instErr := w.plugins.manager.InstallPackageBytes(context.Background(), data, plugins.SourceLocal, false)
+					ps, instErr := mgr.CommitPreparedInstall(context.Background(), prep)
+					if cx.Disposed() {
+						return
+					}
 					if instErr != nil {
 						setStatus(tr.PluginActionFailed(instErr.Error()), true)
 						return
@@ -511,86 +688,18 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 		if w.plugins == nil || w.plugins.manager == nil {
 			return
 		}
-		mgr := w.plugins.manager
-		idx := mgr.Index()
-		if idx == nil {
-			setStatus(tr.PluginActionFailed(tr.PluginErrorIndexNotLoaded()), true)
-			return
-		}
-		var chosen *plugins.RegistryPlugin
-		for i := range idx.Plugins {
-			if idx.Plugins[i].ID == pluginID {
-				chosen = &idx.Plugins[i]
-				break
-			}
-		}
-		if chosen == nil {
-			setStatus(tr.PluginActionFailed(tr.PluginErrorNotFoundInMarketplace()), true)
-			return
-		}
-		var chosenVer plugins.RegistryPluginVersion
-		if version == "" {
-			var ok bool
-			chosenVer, ok = chosen.LatestVersion()
-			if !ok {
-				setStatus(tr.PluginActionFailed(tr.PluginErrorNoPublishedVersions()), true)
-				return
-			}
-		} else {
-			found := false
-			for _, v := range chosen.Versions {
-				if v.Version == version {
-					chosenVer = v
-					found = true
-					break
-				}
-			}
-			if !found {
-				setStatus(tr.PluginActionFailed(tr.PluginErrorVersionNotFound()), true)
-				return
-			}
-		}
-		_, art, err := chosenVer.SelectArtifact(plugins.CurrentTargetName())
-		if err != nil {
-			setStatus(tr.PluginActionFailed(err.Error()), true)
-			return
-		}
-		if !chosenVer.CompatibleWithIDE(w.appVersion) {
-			setStatus(tr.PluginActionFailed(tr.PluginIDEVersionIncompatible(chosenVer.MinIDEVersion, w.appVersion)), true)
-			return
-		}
-		if reason, revoked := idx.Revoked.IsRevoked(pluginID, art.SHA256); revoked {
-			setStatus(tr.PluginActionFailed(reason), true)
-			return
-		}
-		mirror := strings.TrimSpace(w.toolDownloads.Get().GitHubMirror)
-		w.plugins.marketplaceBusy.Set(true)
 		setStatus("", false)
-		client := mgr.Marketplace()
-		go func() {
-			data, _, dlErr := client.DownloadArtifact(context.Background(), art, mirror)
-			w.cx.Post(func() {
-				if w.plugins != nil {
-					w.plugins.marketplaceBusy.Set(false)
-				}
-				if dlErr != nil {
-					setStatus(tr.PluginActionFailed(dlErr.Error()), true)
-					return
-				}
-				ps, instErr := mgr.InstallPackageBytes(context.Background(), data, plugins.SourceMarketplace, false)
-				if instErr != nil {
-					setStatus(tr.PluginActionFailed(instErr.Error()), true)
-					return
-				}
-				name := ps.State.ID
-				if ps.Manifest != nil {
-					name = ps.Manifest.Name
-				}
-				setStatus(tr.PluginInstallSucceeded(name, ps.State.ActiveVersion), false)
-				installedSelected.Set(ps.State.ID)
+		w.plugins.startMarketplaceInstall(pluginID, version, func(ps plugins.PluginStatus, cancelled bool, err error) {
+			if cx.Disposed() || cancelled || err != nil || ps.State.ID == "" {
+				return
+			}
+			installedSelected.Set(ps.State.ID)
+			hasOtherActive := w.plugins != nil && len(w.plugins.installJobs) > 0
+			viewingTarget := activeTab.GetUntracked() == "marketplace" && marketSelected.GetUntracked() == ps.State.ID
+			if !hasOtherActive || viewingTarget {
 				activeTab.Set("installed")
-			})
-		}()
+			}
+		})
 	}
 
 	requestMarketInstall := func(idx *plugins.RegistryIndex, rp plugins.RegistryPlugin, latest plugins.RegistryPluginVersion) {
@@ -614,7 +723,7 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 			return
 		}
 		for _, ps := range w.plugins.manager.List() {
-			if ps.UpdateVer != "" && ps.State.PendingAction != plugins.PendingRemove {
+			if ps.UpdateVer != "" && !pluginHasPendingRestart(ps) && !w.plugins.isInstalling(ps.State.ID) {
 				installMarketplacePlugin(ps.State.ID, ps.UpdateVer)
 			}
 		}
@@ -1044,6 +1153,9 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 			tab := activeTab.Get()
 			if w.plugins != nil {
 				w.plugins.revision.Get()
+				if w.plugins.installListRev != nil {
+					w.plugins.installListRev.Get()
+				}
 			}
 			if tab == "installed" {
 				return w.pluginsInstalledDetailPane(cx, d, tr, installedQuery, installedSelected, detailTab, confirmUninstallID, setStatus, installMarketplacePlugin)
@@ -1195,6 +1307,9 @@ func (w *workbench) pluginsInstalledListPane(
 	listBody := core.Dynamic(func(cx *core.Scope) core.Node {
 		if w.plugins != nil {
 			w.plugins.revision.Get()
+			if w.plugins.installListRev != nil {
+				w.plugins.installListRev.Get()
+			}
 		}
 		var all []plugins.PluginStatus
 		if w.plugins != nil && w.plugins.manager != nil {
@@ -1395,7 +1510,25 @@ func (w *workbench) installedPluginRow(
 	}
 
 	var trailing []core.Node
-	if ps.UpdateVer != "" && ps.State.PendingAction != plugins.PendingRemove {
+	isInstalling := w.plugins != nil && w.plugins.isInstalling(ps.State.ID)
+	pendingRestart := pluginHasPendingRestart(ps)
+	switch {
+	case isInstalling:
+		trailing = append(trailing, w.pluginInlineRowProgress(
+			cx, tr, ps.State.ID,
+			"settings.plugins.installed.progress."+ps.State.ID,
+			"settings.plugins.installed.cancel."+ps.State.ID,
+			8,
+		))
+	case pendingRestart:
+		trailing = append(trailing, ui.Button{
+			TestID:   "settings.plugins.installed.restart." + ps.State.ID,
+			TextFunc: tr.PluginRestartIDE,
+			Variant:  ui.ButtonPrimary,
+			Style:    core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4, Margin: core.Edges{Top: 8}, FlexShrink: core.NoShrink},
+			OnPress:  w.requestPluginRestart,
+		})
+	case ps.UpdateVer != "":
 		updVer := ps.UpdateVer
 		trailing = append(trailing, ui.Button{
 			TestID:   "settings.plugins.installed.update." + ps.State.ID,
@@ -1405,32 +1538,34 @@ func (w *workbench) installedPluginRow(
 			OnPress:  func() { installMarketplacePlugin(ps.State.ID, updVer) },
 		})
 	}
-	check := welcomeCheckbox(
-		cx,
-		"settings.plugins.installed.toggle."+ps.State.ID,
-		func() string {
-			if ps.State.Enabled {
-				return tr.PluginDisable() + " " + name
-			}
-			return tr.PluginEnable() + " " + name
-		},
-		func() bool { return ps.State.Enabled },
-		func(enable bool) {
-			setStatus("", false)
-			var err error
-			if enable {
-				err = w.plugins.manager.Enable(context.Background(), ps.State.ID)
-			} else {
-				err = w.plugins.manager.Disable(ps.State.ID)
-			}
-			if err != nil {
-				setStatus(tr.PluginActionFailed(err.Error()), true)
-			}
-		},
-	)
-	check.Children = nil
-	check.Style = row.Merge(core.Style{CornerRadius: 4, Margin: core.Edges{Top: 14}, FlexShrink: core.NoShrink})
-	trailing = append(trailing, check)
+	if ps.State.PendingAction != plugins.PendingRemove {
+		check := welcomeCheckbox(
+			cx,
+			"settings.plugins.installed.toggle."+ps.State.ID,
+			func() string {
+				if ps.State.Enabled {
+					return tr.PluginDisable() + " " + name
+				}
+				return tr.PluginEnable() + " " + name
+			},
+			func() bool { return ps.State.Enabled },
+			func(enable bool) {
+				setStatus("", false)
+				var err error
+				if enable {
+					err = w.plugins.manager.Enable(context.Background(), ps.State.ID)
+				} else {
+					err = w.plugins.manager.Disable(ps.State.ID)
+				}
+				if err != nil {
+					setStatus(tr.PluginActionFailed(err.Error()), true)
+				}
+			},
+		)
+		check.Children = nil
+		check.Style = row.Merge(core.Style{CornerRadius: 4, Margin: core.Edges{Top: 14}, FlexShrink: core.NoShrink})
+		trailing = append(trailing, check)
+	}
 
 	rowContent := []core.Node{
 		base.Button{
@@ -1556,6 +1691,9 @@ func (w *workbench) pluginsMarketplaceListPane(
 		var errText string
 		if w.plugins != nil {
 			w.plugins.revision.Get()
+			if w.plugins.installListRev != nil {
+				w.plugins.installListRev.Get()
+			}
 			idx = w.plugins.marketplaceIndex.Get()
 			busy = w.plugins.marketplaceBusy.Get()
 			errText = w.plugins.marketplaceError.Get()
@@ -1749,15 +1887,23 @@ func (w *workbench) marketplacePluginRow(
 	itemTestID := "settings.plugins.marketplace.item." + rp.ID
 	actionTestID := "settings.plugins.marketplace.rowAction." + rp.ID
 	iconTestIDPrefix := "settings.plugins.marketplace.icon." + rp.ID
+	progressTestID := "settings.plugins.marketplace.progress." + rp.ID
+	cancelTestID := "settings.plugins.marketplace.cancel." + rp.ID
+	restartTestID := "settings.plugins.marketplace.restart." + rp.ID
 	if groupKey != "" && groupKey != "community" && groupKey != "examples" {
 		itemTestID = "settings.plugins.marketplace." + groupKey + ".item." + rp.ID
 		actionTestID = "settings.plugins.marketplace." + groupKey + ".rowAction." + rp.ID
 		iconTestIDPrefix = "settings.plugins.marketplace." + groupKey + ".icon." + rp.ID
+		progressTestID = "settings.plugins.marketplace." + groupKey + ".progress." + rp.ID
+		cancelTestID = "settings.plugins.marketplace." + groupKey + ".cancel." + rp.ID
+		restartTestID = "settings.plugins.marketplace." + groupKey + ".restart." + rp.ID
 	}
 	compat := evaluateMarketplaceCompatibility(rp, target, w.appVersion)
 	latest, hasLatest := compat.latest, compat.hasLatest
 	installedPS, isInstalled := installedMap[rp.ID]
-	hasUpdate := isInstalled && hasLatest && plugins.CompareVersions(latest.Version, installedPS.State.ActiveVersion) > 0
+	pendingRestart := isInstalled && pluginHasPendingRestart(installedPS)
+	hasUpdate := isInstalled && pluginHasAvailableUpdate(installedPS, latest.Version, hasLatest)
+	isInstalling := w.plugins != nil && w.plugins.isInstalling(rp.ID)
 
 	var titleChildren []core.Node
 	titleChildren = append(titleChildren, core.Text{
@@ -1791,6 +1937,16 @@ func (w *workbench) marketplacePluginRow(
 
 	var actionNode core.Node
 	switch {
+	case isInstalling:
+		actionNode = w.pluginInlineRowProgress(cx, tr, rp.ID, progressTestID, cancelTestID, 8)
+	case pendingRestart:
+		actionNode = ui.Button{
+			TestID:   restartTestID,
+			TextFunc: tr.PluginRestartIDE,
+			Variant:  ui.ButtonPrimary,
+			Style:    core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 10), CornerRadius: 4, Margin: core.Edges{Top: 10}, FlexShrink: core.NoShrink},
+			OnPress:  w.requestPluginRestart,
+		}
 	case compat.state == marketplaceCompatNoVersions:
 		actionNode = core.View{
 			TestID:   actionTestID,
@@ -1824,7 +1980,6 @@ func (w *workbench) marketplacePluginRow(
 			TestID:   actionTestID,
 			TextFunc: label,
 			Variant:  variant,
-			Disabled: func() bool { return w.plugins != nil && w.plugins.marketplaceBusy.Get() },
 			Style:    core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 10), CornerRadius: 4, Margin: core.Edges{Top: 10}, FlexShrink: core.NoShrink},
 			OnPress: func() {
 				if hasLatest {
@@ -1956,97 +2111,35 @@ func (w *workbench) pluginsInstalledDetailPane(
 		badges = append(badges, pluginBadgeChip(cx, "", tr.PluginProjectBadge(), "warning"))
 	}
 
-	// Action buttons (Uninstall… / confirm + Disable/Enable + Reload).
+	isInstalling := w.plugins != nil && w.plugins.isInstalling(ps.State.ID)
+	pendingRestart := pluginHasPendingRestart(*ps)
+
+	// Action buttons (Restart IDE / Cancel / Uninstall… / Disable/Enable / Reload).
+	var primaryActions []core.Node
 	var actionNodes []core.Node
-	if ps.State.Source != plugins.SourceProject && ps.State.PendingAction != plugins.PendingRemove {
-		if confirmUninstallID.Get() == ps.State.ID {
-			confirmLabel := tr.PluginUninstall
-			if ps.State.Source == plugins.SourceLinked {
-				confirmLabel = tr.PluginUnlink
-			}
-			actionNodes = append(actionNodes,
-				ui.Button{
-					TestID:   "settings.plugins.installed.removeConfirm." + ps.State.ID,
-					TextFunc: confirmLabel,
-					Variant:  ui.ButtonPrimary,
-					Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
-					OnPress: func() {
-						confirmUninstallID.Set("")
-						setStatus("", false)
-						if err := w.plugins.manager.Uninstall(ps.State.ID); err != nil {
-							setStatus(tr.PluginActionFailed(err.Error()), true)
-						}
-					},
-				},
-				ui.Button{
-					TestID:   "settings.plugins.installed.removeCancel." + ps.State.ID,
-					TextFunc: tr.Cancel,
-					Variant:  ui.ButtonOutline,
-					Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
-					OnPress:  func() { confirmUninstallID.Set("") },
-				},
-			)
-		} else {
-			removeBtnLabel := tr.PluginUninstallEllipsis
-			if ps.State.Source == plugins.SourceLinked {
-				removeBtnLabel = tr.PluginUnlink
-			}
-			actionNodes = append(actionNodes, ui.Button{
-				TestID:   "settings.plugins.installed.remove." + ps.State.ID,
-				TextFunc: removeBtnLabel,
-				Variant:  ui.ButtonOutline,
-				Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
-				OnPress: func() {
-					if ps.State.Source == plugins.SourceLinked {
-						setStatus("", false)
-						if err := w.plugins.manager.Uninstall(ps.State.ID); err != nil {
-							setStatus(tr.PluginActionFailed(err.Error()), true)
-						}
-						return
-					}
-					confirmUninstallID.Set(ps.State.ID)
-				},
-			})
-		}
-	}
-	toggleVariant := ui.ButtonOutline
-	toggleLabel := tr.PluginDisable
-	if !ps.State.Enabled {
-		toggleVariant = ui.ButtonPrimary
-		toggleLabel = tr.PluginEnable
-	}
-	actionNodes = append(actionNodes,
-		ui.Button{
-			TestID:   "settings.plugins.installed.toggleBtn." + ps.State.ID,
-			TextFunc: toggleLabel,
-			Variant:  toggleVariant,
+	if isInstalling {
+		primaryActions = append(primaryActions, ui.Button{
+			TestID:   "settings.plugins.installed.detailCancel." + ps.State.ID,
+			TextFunc: tr.Cancel,
+			Variant:  ui.ButtonOutline,
 			Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
 			OnPress: func() {
-				setStatus("", false)
-				var err error
-				if ps.State.Enabled {
-					err = w.plugins.manager.Disable(ps.State.ID)
-				} else {
-					err = w.plugins.manager.Enable(context.Background(), ps.State.ID)
-				}
-				if err != nil {
-					setStatus(tr.PluginActionFailed(err.Error()), true)
+				if w.plugins != nil {
+					w.plugins.cancelInstall(ps.State.ID)
 				}
 			},
-		},
-		iconButton(cx, "settings.plugins.installed.reload."+ps.State.ID, tr.PluginReloadFromDisk, icons.Refresh, 28, func() {
-			setStatus("", false)
-			if err := w.plugins.manager.ReloadPlugin(context.Background(), ps.State.ID); err != nil {
-				setStatus(tr.PluginActionFailed(err.Error()), true)
-			}
-		}),
-	)
-
-	// Optional secondary actions (Update to X / Roll Back to Y).
-	var secondaryActions []core.Node
-	if ps.UpdateVer != "" && ps.State.PendingAction != plugins.PendingRemove {
+		})
+	} else if pendingRestart {
+		primaryActions = append(primaryActions, ui.Button{
+			TestID:   "settings.plugins.installed.detailRestart." + ps.State.ID,
+			TextFunc: tr.PluginRestartIDE,
+			Variant:  ui.ButtonPrimary,
+			Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 12), CornerRadius: 4},
+			OnPress:  w.requestPluginRestart,
+		})
+	} else if ps.UpdateVer != "" {
 		updVer := ps.UpdateVer
-		secondaryActions = append(secondaryActions, ui.Button{
+		primaryActions = append(primaryActions, ui.Button{
 			TestID:  "settings.plugins.installed.detailUpdate." + ps.State.ID,
 			Text:    tr.PluginUpdateTo(updVer),
 			Variant: ui.ButtonPrimary,
@@ -2054,9 +2147,98 @@ func (w *workbench) pluginsInstalledDetailPane(
 			OnPress: func() { installMarketplacePlugin(ps.State.ID, updVer) },
 		})
 	}
-	if ps.State.PreviousVersion != "" && ps.State.Source != plugins.SourceLinked && ps.State.Source != plugins.SourceProject {
+
+	if ps.State.PendingAction != plugins.PendingRemove {
+		if ps.State.Source != plugins.SourceProject {
+			if confirmUninstallID.Get() == ps.State.ID {
+				confirmLabel := tr.PluginUninstall
+				if ps.State.Source == plugins.SourceLinked {
+					confirmLabel = tr.PluginUnlink
+				}
+				actionNodes = append(actionNodes,
+					ui.Button{
+						TestID:   "settings.plugins.installed.removeConfirm." + ps.State.ID,
+						TextFunc: confirmLabel,
+						Variant:  ui.ButtonPrimary,
+						Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
+						OnPress: func() {
+							confirmUninstallID.Set("")
+							setStatus("", false)
+							if err := w.plugins.manager.Uninstall(ps.State.ID); err != nil {
+								setStatus(tr.PluginActionFailed(err.Error()), true)
+							}
+						},
+					},
+					ui.Button{
+						TestID:   "settings.plugins.installed.removeCancel." + ps.State.ID,
+						TextFunc: tr.Cancel,
+						Variant:  ui.ButtonOutline,
+						Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
+						OnPress:  func() { confirmUninstallID.Set("") },
+					},
+				)
+			} else {
+				removeBtnLabel := tr.PluginUninstallEllipsis
+				if ps.State.Source == plugins.SourceLinked {
+					removeBtnLabel = tr.PluginUnlink
+				}
+				actionNodes = append(actionNodes, ui.Button{
+					TestID:   "settings.plugins.installed.remove." + ps.State.ID,
+					TextFunc: removeBtnLabel,
+					Variant:  ui.ButtonOutline,
+					Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
+					OnPress: func() {
+						if ps.State.Source == plugins.SourceLinked {
+							setStatus("", false)
+							if err := w.plugins.manager.Uninstall(ps.State.ID); err != nil {
+								setStatus(tr.PluginActionFailed(err.Error()), true)
+							}
+							return
+						}
+						confirmUninstallID.Set(ps.State.ID)
+					},
+				})
+			}
+		}
+		toggleVariant := ui.ButtonOutline
+		toggleLabel := tr.PluginDisable
+		if !ps.State.Enabled {
+			if !pendingRestart {
+				toggleVariant = ui.ButtonPrimary
+			}
+			toggleLabel = tr.PluginEnable
+		}
+		actionNodes = append(actionNodes,
+			ui.Button{
+				TestID:   "settings.plugins.installed.toggleBtn." + ps.State.ID,
+				TextFunc: toggleLabel,
+				Variant:  toggleVariant,
+				Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 4},
+				OnPress: func() {
+					setStatus("", false)
+					var err error
+					if ps.State.Enabled {
+						err = w.plugins.manager.Disable(ps.State.ID)
+					} else {
+						err = w.plugins.manager.Enable(context.Background(), ps.State.ID)
+					}
+					if err != nil {
+						setStatus(tr.PluginActionFailed(err.Error()), true)
+					}
+				},
+			},
+			iconButton(cx, "settings.plugins.installed.reload."+ps.State.ID, tr.PluginReloadFromDisk, icons.Refresh, 28, func() {
+				setStatus("", false)
+				if err := w.plugins.manager.ReloadPlugin(context.Background(), ps.State.ID); err != nil {
+					setStatus(tr.PluginActionFailed(err.Error()), true)
+				}
+			}),
+		)
+	}
+
+	if !pendingRestart && !isInstalling && ps.State.PreviousVersion != "" && ps.State.Source != plugins.SourceLinked && ps.State.Source != plugins.SourceProject {
 		prevVer := ps.State.PreviousVersion
-		secondaryActions = append(secondaryActions, ui.Button{
+		primaryActions = append(primaryActions, ui.Button{
 			TestID:  "settings.plugins.installed.rollback." + ps.State.ID,
 			Text:    tr.PluginRollBackTo(prevVer),
 			Variant: ui.ButtonOutline,
@@ -2088,7 +2270,7 @@ func (w *workbench) pluginsInstalledDetailPane(
 	}
 
 	var allActions []core.Node
-	allActions = append(allActions, secondaryActions...)
+	allActions = append(allActions, primaryActions...)
 	allActions = append(allActions, actionNodes...)
 
 	headerChildren := []core.Node{
@@ -2110,6 +2292,11 @@ func (w *workbench) pluginsInstalledDetailPane(
 			Style:    row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter, Margin: core.Edges{Top: 4}}),
 			Children: allActions,
 		},
+	}
+	if isInstalling {
+		headerChildren = append(headerChildren, w.pluginDetailProgressPanel(cx, tr, ps.State.ID, "settings.plugins.installed.detailProgress."+ps.State.ID))
+	} else if pendingRestart {
+		headerChildren = append(headerChildren, pluginDetailNotice(cx, tr.PluginPendingRestartNotice(), false))
 	}
 
 	// Overview tab content
@@ -2163,7 +2350,7 @@ func (w *workbench) pluginsInstalledDetailPane(
 	overviewNodes = append(overviewNodes, pluginFactsGrid(cx, facts))
 
 	// Permissions section
-	overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), perms, tr.PluginNoSpecialPermissions(), true))
+	overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), formatPluginPermissions(tr, perms), tr.PluginNoSpecialPermissions(), true))
 
 	// Contributions section
 	if len(contribItems) > 0 {
@@ -2275,10 +2462,12 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 	if w.plugins != nil && w.plugins.manager != nil {
 		installedPS, isInstalled = w.plugins.manager.Get(rp.ID)
 	}
-	hasUpdate := isInstalled && hasLatest && plugins.CompareVersions(latest.Version, installedPS.State.ActiveVersion) > 0
+	pendingRestart := isInstalled && pluginHasPendingRestart(installedPS)
+	hasUpdate := isInstalled && pluginHasAvailableUpdate(installedPS, latest.Version, hasLatest)
+	isInstalling := w.plugins != nil && w.plugins.isInstalling(rp.ID)
 
 	btnText := tr.PluginInstall()
-	btnDisabled := !compatible || (w.plugins != nil && w.plugins.marketplaceBusy.Get())
+	btnDisabled := !compatible
 	if isInstalled && hasLatest {
 		if hasUpdate {
 			btnText = tr.PluginUpdateTo(latest.Version)
@@ -2322,8 +2511,48 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 	if rp.Example {
 		badges = append(badges, pluginSmallTag(cx, tr.PluginExampleTag(), ""))
 	}
+	if pendingRestart {
+		badges = append(badges, pluginBadgeChip(cx, "", tr.PluginStatePendingRestart(), "warning"))
+	}
 
 	capturedRP := *rp
+	var headerAction core.Node
+	switch {
+	case isInstalling:
+		headerAction = ui.Button{
+			TestID:   "settings.plugins.marketplace.detailCancel." + capturedRP.ID,
+			TextFunc: tr.Cancel,
+			Variant:  ui.ButtonOutline,
+			Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 14), CornerRadius: 4, FlexShrink: core.NoShrink},
+			OnPress: func() {
+				if w.plugins != nil {
+					w.plugins.cancelInstall(capturedRP.ID)
+				}
+			},
+		}
+	case pendingRestart:
+		headerAction = ui.Button{
+			TestID:   "settings.plugins.marketplace.detailRestart." + capturedRP.ID,
+			TextFunc: tr.PluginRestartIDE,
+			Variant:  ui.ButtonPrimary,
+			Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 14), CornerRadius: 4, FlexShrink: core.NoShrink},
+			OnPress:  w.requestPluginRestart,
+		}
+	default:
+		headerAction = ui.Button{
+			TestID:   "settings.plugins.marketplace.install." + capturedRP.ID,
+			Text:     btnText,
+			Variant:  ui.ButtonPrimary,
+			Disabled: func() bool { return btnDisabled },
+			Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 14), CornerRadius: 4, FlexShrink: core.NoShrink},
+			OnPress: func() {
+				if hasLatest {
+					requestInstall(idx, capturedRP, latest)
+				}
+			},
+		}
+	}
+
 	header := core.View{
 		Style: row.Merge(core.Style{Gap: 12, AlignItems: core.AlignStart}),
 		Children: []core.Node{
@@ -2341,22 +2570,16 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 					},
 				},
 			},
-			ui.Button{
-				TestID:   "settings.plugins.marketplace.install." + capturedRP.ID,
-				Text:     btnText,
-				Variant:  ui.ButtonPrimary,
-				Disabled: func() bool { return btnDisabled },
-				Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 14), CornerRadius: 4, FlexShrink: core.NoShrink},
-				OnPress: func() {
-					if hasLatest {
-						requestInstall(idx, capturedRP, latest)
-					}
-				},
-			},
+			headerAction,
 		},
 	}
 
 	var notices []core.Node
+	if isInstalling {
+		notices = append(notices, w.pluginDetailProgressPanel(cx, tr, capturedRP.ID, "settings.plugins.marketplace.detailProgress."+capturedRP.ID))
+	} else if pendingRestart {
+		notices = append(notices, pluginDetailNotice(cx, tr.PluginPendingRestartNotice(), false))
+	}
 	switch compat.state {
 	case marketplaceCompatNoVersions:
 		notices = append(notices, pluginDetailNotice(cx, tr.PluginNoPublishedVersionsNotice(), false))
@@ -2397,7 +2620,7 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 	overviewNodes = append(overviewNodes, pluginFactsGrid(cx, facts))
 
 	if len(rp.Permissions) > 0 {
-		overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), rp.Permissions, "", true))
+		overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginPermissionsTitle(), formatPluginPermissions(tr, rp.Permissions), "", true))
 	}
 	if len(rp.Contributions) > 0 {
 		overviewNodes = append(overviewNodes, pluginDetailCardSection(cx, tr.PluginContributionsLabel(), rp.Contributions, "", false))
@@ -2867,7 +3090,7 @@ func (w *workbench) pluginInstallConfirmDialog(cx *core.Scope, tr locales.Messag
 			if c == nil {
 				return nil
 			}
-			perms := strings.Join(c.permissions, ", ")
+			perms := strings.Join(formatPluginPermissions(tr, c.permissions), ", ")
 			if perms == "" {
 				perms = "host_service"
 			}
@@ -2907,6 +3130,24 @@ func (w *workbench) pluginInstallConfirmDialog(cx *core.Scope, tr locales.Messag
 			}
 		})},
 	}
+}
+
+func formatPluginPermissions(tr locales.Messages, perms []string) []string {
+	if len(perms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(perms))
+	for _, perm := range perms {
+		switch strings.ToLower(strings.TrimSpace(perm)) {
+		case plugins.PermissionSecrets:
+			out = append(out, tr.PluginPermissionSecrets())
+		case plugins.PermissionSSHTunnel:
+			out = append(out, tr.PluginPermissionSSHTunnel())
+		default:
+			out = append(out, perm)
+		}
+	}
+	return out
 }
 
 func pluginDetailKV(cx *core.Scope, key, value string) core.Node {
@@ -2965,39 +3206,6 @@ func pluginTrustLabel(tr locales.Messages, tier plugins.TrustTier) string {
 	default:
 		return tr.PluginTrustUnverified()
 	}
-}
-
-func pluginSourceBadge(cx *core.Scope, tr locales.Messages, source plugins.PluginSource) core.Node {
-	return pluginBadgeChip(cx, "", pluginSourceLabel(tr, source), "")
-}
-
-func pluginSourceLabel(tr locales.Messages, source plugins.PluginSource) string {
-	switch source {
-	case plugins.SourceMarketplace:
-		return tr.PluginSourceMarketplace()
-	case plugins.SourceLinked:
-		return tr.PluginSourceLinked()
-	case plugins.SourceProject:
-		return tr.PluginSourceProject()
-	default:
-		return tr.PluginSourceLocal()
-	}
-}
-
-func pluginLifecycleLabel(tr locales.Messages, ps plugins.PluginStatus) string {
-	if ps.State.RevokedReason != "" {
-		return tr.PluginStateRevoked()
-	}
-	if ps.State.PendingAction != "" {
-		return tr.PluginStatePendingRestart()
-	}
-	if !ps.State.Enabled {
-		return tr.PluginStateDisabled()
-	}
-	if ps.Active {
-		return tr.PluginStateActive()
-	}
-	return tr.PluginStateLazy()
 }
 
 // appendPluginSettingsSections adds plugin-contributed settings pages under

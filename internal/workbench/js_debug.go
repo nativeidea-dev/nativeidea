@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/go-dap"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -93,24 +92,28 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 	console.applyPreferences(w.effectiveConsolePreferences(tree.root.Path))
 	console.onOutput = w.pluginRunOutputTap(config)
 
+	managedInServices := w.isManagedInServices(tree, config)
+	sessionID := firstNonEmpty(config.ID, config.Name)
 	session := &goDebugSession{
-		config:           config,
-		isJavaScript:     true,
-		ctx:              ctx,
-		executionConsole: console,
-		status:           core.NewSignal(cx, tr.ExecutionConnecting()),
-		active:           core.NewSignal(cx, true),
-		client:           core.NewSignal(cx, (*godebug.Client)(nil)),
-		stopped:          core.NewSignal(cx, (*goDebugStop)(nil)),
-		verification:     core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
-		lastStop:         core.NewSignal(cx, (*goDebugStop)(nil)),
-		vars:             core.NewSignalFunc(cx, []dap.Variable(nil), nil),
-		frame:            core.NewSignal(cx, 0),
-		consoleTab:       core.NewSignal(cx, false),
-		pinned:           core.NewSignal(cx, runPreferences.PinTabs),
-		missingDebugpy:   core.NewSignal(cx, ""),
-		cancel:           cancel,
-		done:             make(chan struct{}),
+		config:            config,
+		isJavaScript:      true,
+		ctx:               ctx,
+		executionConsole:  console,
+		managedInServices: managedInServices,
+		status:            core.NewSignal(cx, tr.ExecutionConnecting()),
+		active:            core.NewSignal(cx, true),
+		stopping:          core.NewSignal(cx, false),
+		client:            core.NewSignal(cx, (*godebug.Client)(nil)),
+		stopped:           core.NewSignal(cx, (*goDebugStop)(nil)),
+		verification:      core.NewSignalFunc(cx, godebug.BreakpointVerification{}, nil),
+		lastStop:          core.NewSignal(cx, (*goDebugStop)(nil)),
+		vars:              core.NewSignalFunc(cx, []dap.Variable(nil), nil),
+		frame:             core.NewSignal(cx, 0),
+		consoleTab:        core.NewSignal(cx, false),
+		pinned:            core.NewSignal(cx, runPreferences.PinTabs),
+		missingDebugpy:    core.NewSignal(cx, ""),
+		cancel:            cancel,
+		done:              make(chan struct{}),
 	}
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
@@ -126,27 +129,40 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 	cx.Batch(func() {
 		debug.tabs.Set(tabs)
 		debug.session.Set(session)
+		if managedInServices && tree.services != nil {
+			tree.services.attachDebugSession(session)
+			tree.services.selectNode(servicesRunNodeID(sessionID))
+		}
 	})
 	if !config.HideToolWindow && (config.FocusToolWindow || runPreferences.ShowOnStart) {
-		tree.docks.show(debugPaneID)
-		if config.FocusToolWindow {
-			w.focusDockContent(tree, debugPaneID)
+		targetPane := debugPaneID
+		if managedInServices {
+			targetPane = servicesPaneID
+		}
+		tree.docks.show(targetPane)
+		if config.FocusToolWindow || managedInServices {
+			w.focusDockContent(tree, targetPane)
 		}
 	}
 
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
+	breakpointRevision := bpDraft.revision
 	jsCfg := w.buildJSDebugLaunchConfig(tree, config)
 	valid := func() bool { return w.debugSessionCurrent(tree, session) }
 	finish := func(message string) {
 		cx.Post(func() {
 			if valid() {
 				session.active.Set(false)
+				session.stopping.Set(false)
 				session.client.Set(nil)
 				session.stopped.Set(nil)
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				if managedInServices && tree.services != nil {
+					tree.services.bumpRevision()
+				}
 				w.handleDebugSessionTerminated(tree)
 			}
 		})
@@ -154,6 +170,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		if err := tree.root.RequireTrust(); err != nil {
 			finish(tr.DebugFailed(err.Error()))
@@ -167,7 +184,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		autoReconnect := config.TypeID == "node-remote" && jsCfg.AutoReconnect
 		backoff := 500 * time.Millisecond
 		for {
-			breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+			breakpoints := bpDraft.snapshot(root)
 			client, err := tree.root.DialJSDebugAdapter(ctx, jsCfg.Host, jsCfg.Port)
 			if err != nil {
 				if autoReconnect && ctx.Err() == nil {
@@ -248,6 +265,10 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 						return
 					}
 					switch event := event.(type) {
+					case *dap.ProcessEvent:
+						if event.Body.SystemProcessId > 0 && !session.finished.Load() {
+							session.cmdPID.Store(int64(event.Body.SystemProcessId))
+						}
 					case *dap.StoppedEvent:
 						restore, stopRestore := context.WithTimeout(ctx, 4*time.Second)
 						err := client.RestoreBreakpoints(restore)
@@ -308,103 +329,4 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 			}
 		}
 	}()
-}
-
-func (w *workbench) nodeRemoteRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(value string) { change(func(config *goRunConfig) { set(config, value) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				style := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				style.FontFamily = codeFont
-				return style
-			}}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	host := input("run-config.node-remote.host", tr.RunConfigRemoteHost, nil,
-		func(config goRunConfig) string { return config.RemoteHost }, func(config *goRunConfig, value string) { config.RemoteHost = value })
-	host.Invalid = func() bool { return strings.TrimSpace(current().RemoteHost) == "" }
-	port := input("run-config.node-remote.port", tr.RunConfigRemotePort, nil,
-		func(config goRunConfig) string { return config.RemotePort }, func(config *goRunConfig, value string) { config.RemotePort = value })
-	port.Invalid = func() bool { return !validDebugPort(current().RemotePort) }
-	localRoot := input("run-config.node-remote.localRoot", tr.RunConfigLocalRoot, tr.SettingsTerminalProjectRoot,
-		func(config goRunConfig) string { return config.LocalRoot }, func(config *goRunConfig, value string) { config.LocalRoot = value })
-	localRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().LocalRoot)
-		return value != "" && !filepath.IsLocal(value)
-	}
-	remoteRoot := input("run-config.node-remote.remoteRoot", tr.RunConfigRemoteRoot, nil,
-		func(config goRunConfig) string { return config.RemoteRoot }, func(config *goRunConfig, value string) { config.RemoteRoot = value })
-	remoteRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().RemoteRoot)
-		return value != "" && !filepath.IsAbs(value)
-	}
-	autoReconnect := welcomeCheckbox(cx, "run-config.node-remote.autoReconnect", tr.RunConfigNodeAutoReconnect,
-		func() bool { return current().AutoReconnect },
-		func(v bool) { change(func(config *goRunConfig) { config.AutoReconnect = v }) })
-	content := core.View{TestID: "run-config.node-remote.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		core.Text{TestID: "run-config.node-remote.hint", ContentFunc: tr.RunConfigNodeRemoteHint,
-			Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			field(tr.RunConfigRemoteHost, host), field(tr.RunConfigRemotePort, port),
-		}},
-		autoReconnect,
-		field(tr.RunConfigLocalRoot, localRoot),
-		field(tr.RunConfigRemoteRoot, remoteRoot),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
-}
-
-func (w *workbench) jsBrowserRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
-	change func(func(*goRunConfig))) core.Node {
-	tr := locales.For(cx)
-	input := func(id string, label, placeholder func() string, value func(goRunConfig) string, set func(*goRunConfig, string)) core.Input {
-		return core.Input{TestID: id, LabelFunc: label, PlaceholderFunc: placeholder, NoAutoCorrect: true,
-			Value:    func() string { return value(current()) },
-			OnChange: func(value string) { change(func(config *goRunConfig) { set(config, value) }) },
-			Style:    fill.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 4, BorderWidth: 1}),
-			StyleFunc: func() core.Style {
-				style := w.textStyle(bodySize).Merge(settingsFieldStyle(cx))
-				style.FontFamily = codeFont
-				return style
-			}}
-	}
-	field := func(label func() string, control core.Node) core.Node {
-		return core.View{Style: core.Style{Gap: 5}, Children: []core.Node{
-			core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "secondary"))},
-			control,
-		}}
-	}
-	urlField := input("run-config.js-browser.url", tr.RunConfigJSBrowserURL, func() string { return "http://localhost:3000" },
-		func(config goRunConfig) string { return config.DebugURL }, func(config *goRunConfig, value string) { config.DebugURL = value })
-	host := input("run-config.js-browser.host", tr.RunConfigRemoteHost, nil,
-		func(config goRunConfig) string { return config.RemoteHost }, func(config *goRunConfig, value string) { config.RemoteHost = value })
-	port := input("run-config.js-browser.port", tr.RunConfigRemotePort, nil,
-		func(config goRunConfig) string { return config.RemotePort }, func(config *goRunConfig, value string) { config.RemotePort = value })
-	port.Invalid = func() bool { return !validDebugPort(current().RemotePort) }
-	localRoot := input("run-config.js-browser.localRoot", tr.RunConfigLocalRoot, tr.SettingsTerminalProjectRoot,
-		func(config goRunConfig) string { return config.LocalRoot }, func(config *goRunConfig, value string) { config.LocalRoot = value })
-	localRoot.Invalid = func() bool {
-		value := strings.TrimSpace(current().LocalRoot)
-		return value != "" && !filepath.IsLocal(value)
-	}
-	content := core.View{TestID: "run-config.js-browser.form", Style: core.Style{Gap: 10}, Children: []core.Node{
-		core.Text{TestID: "run-config.js-browser.hint", ContentFunc: tr.RunConfigJSBrowserHint,
-			Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-		field(tr.RunConfigJSBrowserURL, urlField),
-		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
-			field(tr.RunConfigRemoteHost, host), field(tr.RunConfigRemotePort, port),
-		}},
-		field(tr.RunConfigLocalRoot, localRoot),
-	}}
-	return w.specialRunConfigForm(cx, tree, current, change, core.Untracked(cx, current), content)
 }

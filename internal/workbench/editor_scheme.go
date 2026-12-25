@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
+
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -541,6 +542,8 @@ func (attribute editorSchemeAttribute) style() core.Style {
 		case 3:
 			style.TextDecoration = core.TextDecorationUnderline
 			style.TextDecorationStyle = core.DecorationWavy
+			style.TextDecorationThickness = core.Pt(diagnosticWavyThickness)
+			style.TextUnderlineOffset = core.Pt(diagnosticUnderlineOffset)
 		case 5:
 			style.TextDecoration = core.TextDecorationLineThrough
 			style.TextDecorationStyle = core.DecorationSolid
@@ -656,26 +659,6 @@ func editorSchemeTheme(id string, custom map[string]importedEditorScheme, fallba
 	}
 	theme, look := workbenchTheme(fallback, accent, redGreen)
 	return theme, look, true
-}
-
-func uniqueEditorSchemeName(name string, custom map[string]importedEditorScheme) string {
-	used := func(candidate string) bool {
-		for _, scheme := range custom {
-			if strings.EqualFold(scheme.Name, candidate) {
-				return true
-			}
-		}
-		return false
-	}
-	if !used(name) {
-		return name
-	}
-	for suffix := 2; ; suffix++ {
-		candidate := fmt.Sprintf("%s (%d)", name, suffix)
-		if !used(candidate) {
-			return candidate
-		}
-	}
 }
 
 func editorSchemeName(id string, custom map[string]importedEditorScheme, tr locales.Messages) string {

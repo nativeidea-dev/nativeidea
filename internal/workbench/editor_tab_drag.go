@@ -124,7 +124,7 @@ func (w *workbench) acceptCrossWindowEditorTab(payload *editorTabDragPayload, gr
 	if payload == nil || payload.path == "" {
 		return
 	}
-	w.group.Set(group)
+	w.setActiveEditorGroup(group)
 	if tree := w.project.Get(); tree != nil {
 		if rel, ok := projectRelativeFilePath(tree.root.Path, payload.path); ok {
 			payload.crossWindowAccepted = true

@@ -92,7 +92,7 @@ func normalizePythonRuffPreferences(p pythonRuffPreferences) pythonRuffPreferenc
 }
 
 type pythonRuffSettings struct {
-	Global   pythonRuffPreferences            `json:"global"`
+	Global   pythonRuffPreferences             `json:"global"`
 	Projects map[string]editorGeneralOverrides `json:"projects,omitempty"`
 }
 
@@ -228,7 +228,7 @@ func normalizePythonBlackPreferences(p pythonBlackPreferences) pythonBlackPrefer
 }
 
 type pythonBlackSettings struct {
-	Global   pythonBlackPreferences           `json:"global"`
+	Global   pythonBlackPreferences            `json:"global"`
 	Projects map[string]editorGeneralOverrides `json:"projects,omitempty"`
 }
 
@@ -355,7 +355,7 @@ func (p pythonDocstringsPreferences) options() workspace.PythonDocstringOptions 
 }
 
 type pythonDocstringsSettings struct {
-	Global   pythonDocstringsPreferences      `json:"global"`
+	Global   pythonDocstringsPreferences       `json:"global"`
 	Projects map[string]editorGeneralOverrides `json:"projects,omitempty"`
 }
 
@@ -486,7 +486,7 @@ func parseEnvLines(raw string) []string {
 }
 
 type pythonConsoleSettings struct {
-	Global   pythonConsolePreferences         `json:"global"`
+	Global   pythonConsolePreferences          `json:"global"`
 	Projects map[string]editorGeneralOverrides `json:"projects,omitempty"`
 }
 
@@ -621,19 +621,6 @@ func pythonSettingsInput(cx *core.Scope, id string, label, placeholder func() st
 		NoAutoCorrect:   true,
 		Style:           core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pct(100), Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},
 		StyleFunc:       func() core.Style { return settingsFieldStyle(cx) },
-	}
-}
-
-func pythonToolSourceValues() []string {
-	return []string{pythonToolSourceAuto, pythonToolSourceManaged, pythonToolSourceProjectEnv, pythonToolSourceCustom}
-}
-
-func pythonToolSourceLabels(tr locales.Messages) []func() string {
-	return []func() string{
-		tr.SettingsPythonToolSourceAuto,
-		tr.SettingsPythonToolSourceManaged,
-		tr.SettingsPythonToolSourceProjectEnv,
-		tr.SettingsPythonToolSourceCustom,
 	}
 }
 
@@ -775,12 +762,16 @@ func (w *workbench) pythonRuffSettingsView(cx *core.Scope, d *settingsDialog) co
 			settingsCheckboxHint(cx,
 				settingsCheckbox(cx, "settings.python.ruff.runOnSave", tr.SettingsFormatterFormatOnSave,
 					func() bool { return read().RunOnSave },
-					func(v bool) { setPythonRuffValue(d.pythonRuff, "runOnSave", func(p *pythonRuffPreferences) *bool { return &p.RunOnSave }, v) }),
+					func(v bool) {
+						setPythonRuffValue(d.pythonRuff, "runOnSave", func(p *pythonRuffPreferences) *bool { return &p.RunOnSave }, v)
+					}),
 				tr.SettingsFormatterRuffSaveHint),
 			settingsCheckboxHint(cx,
 				settingsCheckbox(cx, "settings.python.ruff.fixOnSave", tr.SettingsFormatterRuffFixOnSave,
 					func() bool { return read().FixOnSave },
-					func(v bool) { setPythonRuffValue(d.pythonRuff, "fixOnSave", func(p *pythonRuffPreferences) *bool { return &p.FixOnSave }, v) }),
+					func(v bool) {
+						setPythonRuffValue(d.pythonRuff, "fixOnSave", func(p *pythonRuffPreferences) *bool { return &p.FixOnSave }, v)
+					}),
 				tr.SettingsFormatterRuffFixOnSaveHint),
 			settingsSectionTitle(cx, tr.SettingsFormatterEnabledLanguages),
 			settingsCheckbox(cx, "settings.python.ruff.lang.python", tr.SettingsPython,
@@ -904,7 +895,9 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 			settingsCheckboxHint(cx,
 				settingsCheckbox(cx, "settings.python.black.useOnSave", tr.SettingsFormatterRunOnSave,
 					func() bool { return read().UseOnSave },
-					func(v bool) { setPythonBlackValue(d.pythonBlack, "useOnSave", func(p *pythonBlackPreferences) *bool { return &p.UseOnSave }, v) }),
+					func(v bool) {
+						setPythonBlackValue(d.pythonBlack, "useOnSave", func(p *pythonBlackPreferences) *bool { return &p.UseOnSave }, v)
+					}),
 				tr.SettingsFormatterBlackSaveHint),
 			settingsSectionTitle(cx, tr.SettingsFormatterEnabledLanguages),
 			settingsCheckbox(cx, "settings.python.black.lang.python", tr.SettingsPython,
@@ -1155,16 +1148,5 @@ func pythonDocstringsSearchTerms(tr, en locales.Messages) []string {
 		tr.SettingsPythonDocstringsInsertTypePlaceholders(), en.SettingsPythonDocstringsInsertTypePlaceholders(),
 		tr.SettingsPythonDocstringsAnalyze(), en.SettingsPythonDocstringsAnalyze(),
 		"python", "docstring", "docstrings", "restructuredtext", "google", "numpy", "epytext", "stub",
-	}
-}
-
-func pythonConsoleSearchTerms(tr, en locales.Messages) []string {
-	return []string{
-		tr.SettingsPythonConsole(), en.SettingsPythonConsole(),
-		tr.SettingsPythonConsoleWorkingDir(), en.SettingsPythonConsoleWorkingDir(),
-		tr.SettingsPythonConsoleEnvironment(), en.SettingsPythonConsoleEnvironment(),
-		tr.SettingsPythonConsoleStartingScript(), en.SettingsPythonConsoleStartingScript(),
-		tr.SettingsPythonConsoleInterpreter(), en.SettingsPythonConsoleInterpreter(),
-		"python", "console", "repl", "interactive", "starting script", "sys.version",
 	}
 }

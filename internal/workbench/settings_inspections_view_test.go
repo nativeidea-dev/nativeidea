@@ -237,14 +237,15 @@ func TestSettingsInspectionDiagnostics(t *testing.T) {
 			w.cx.Run(func() {
 				marks := w.inspectionTypoDecorations(w.cx, b)
 				if level.label == "Typo" {
-					if len(marks) != 1 || marks[0].Style.TextDecorationStyle != core.DecorationWavy || marks[0].Style.TextDecorationColor != core.RGB(0x3d9950) {
+					if len(marks) != 1 || marks[0].Style.TextDecorationStyle != core.DecorationWavy || marks[0].Style.TextDecorationColor != core.RGB(0x3d9950) ||
+						marks[0].Style.TextDecorationThickness != core.Pt(diagnosticWavyThickness) || marks[0].Style.TextUnderlineOffset != core.Pt(diagnosticUnderlineOffset) {
 						t.Error("Typo did not apply its green wavy effect")
 					}
 				} else if len(marks) != 0 {
 					t.Errorf("%s retained typo highlighting", level.label)
 				}
 				styles := w.documentEditorStyles(w.cx, b, 13, 20)
-				if styles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || styles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
+				if styles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || styles.DiagnosticInfo.TextUnderlineOffset != core.Pt(diagnosticUnderlineOffset) || styles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
 					t.Error("weak warning or no-highlighting style differs")
 				}
 			})
@@ -253,9 +254,11 @@ func TestSettingsInspectionDiagnostics(t *testing.T) {
 			style := app.SpanStyle("id:document-editor >> text:A fixture without")
 			switch level.label {
 			case "Weak Warning":
-				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationDotted && style.DecorationColor == core.RGB(0x6c707e).Faded(.8)
+				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationDotted && style.DecorationColor == core.RGB(0x6c707e).Faded(.8) &&
+					style.UnderlineOffset == core.Pt(diagnosticUnderlineOffset)
 			case "Typo":
-				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationWavy && style.DecorationColor == core.RGB(0x3d9950)
+				return style.Decoration == core.TextDecorationUnderline && style.DecorationStyle == core.DecorationWavy && style.DecorationColor == core.RGB(0x3d9950) &&
+					style.DecorationThickness == diagnosticWavyThickness && style.UnderlineOffset == core.Pt(diagnosticUnderlineOffset)
 			default:
 				return style.Decoration == 0
 			}

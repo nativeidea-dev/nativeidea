@@ -134,7 +134,7 @@ func (w *workbench) watchTODOs(cx *core.Scope, tree *projectTree) {
 		go func() {
 			files, limited, err := tree.root.ScanTODOs(ctx, workspace.NewTODOScanner(patterns), todoLimit)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil {
 					return
 				}
 				todo.scanning.Set(false)
@@ -146,7 +146,7 @@ func (w *workbench) watchTODOs(cx *core.Scope, tree *projectTree) {
 			})
 		}()
 	})
-	drafts := core.NewMemoFunc(cx, w.draftOverlays, maps.Equal)
+	drafts := core.NewMemoFunc(cx, func() map[string]string { return w.draftOverlaysFor(tree) }, maps.Equal)
 	cx.Effect(func() {
 		texts, patterns := drafts.Get(), settings.Get()
 		previous := todo.live.GetUntracked()
@@ -172,7 +172,7 @@ func (w *workbench) watchTODOs(cx *core.Scope, tree *projectTree) {
 					}
 				}
 				cx.Post(func() {
-					if ctx.Err() == nil && w.project.Get() == tree {
+					if ctx.Err() == nil {
 						todo.live.Set(todoLive{settings: patterns, files: result})
 					}
 				})
@@ -225,7 +225,7 @@ func todoPersistOptions() core.PersistOptions {
 }
 
 func (w *workbench) editorTODOs(cx *core.Scope, b *buffer) []editor.Decoration {
-	tree := w.project.Get()
+	tree := w.bufferProjectTree(b)
 	if tree == nil {
 		return nil
 	}
@@ -271,13 +271,43 @@ type todoResults struct {
 	order  []string
 }
 
+func (w *workbench) projectTODOCount(tree *projectTree) int {
+	if tree == nil || tree.todo == nil {
+		return 0
+	}
+	todo := tree.todo
+	disk := todo.disk.Get()
+	drafts := w.draftOverlays()
+	live := todo.live.Get()
+	liveCurrent := sameTODOScanSettings(live.settings, w.todoSettings.Get())
+	total := 0
+	for path, list := range disk {
+		if liveCurrent {
+			if text, ok := drafts[path]; ok {
+				if file, ok := live.files[path]; ok && file.text == text {
+					continue
+				}
+			}
+		}
+		total += len(list)
+	}
+	if liveCurrent {
+		for path, text := range drafts {
+			if file, ok := live.files[path]; ok && file.text == text {
+				total += len(file.items)
+			}
+		}
+	}
+	return total
+}
+
 func (w *workbench) todoResults(tree *projectTree) *todoResults {
 	todo := tree.todo
 	items := maps.Clone(todo.disk.Get())
 	if items == nil {
 		items = make(map[string][]workspace.TODOItem)
 	}
-	drafts := w.draftOverlays()
+	drafts := w.draftOverlaysFor(tree)
 	live := todo.live.Get()
 	liveCurrent := sameTODOScanSettings(live.settings, w.todoSettings.Get())
 	for path, text := range drafts {
@@ -286,8 +316,10 @@ func (w *workbench) todoResults(tree *projectTree) *todoResults {
 		}
 	}
 	var current string
-	if b := w.active.Get(); b != nil {
-		current = b.path.Get()
+	if w.project.Get() == tree {
+		if b := w.active.Get(); b != nil {
+			current = b.path.Get()
+		}
 	}
 	tab, scope := todo.tab.Get(), todo.scope.Get()
 	changed := make(map[string]bool)

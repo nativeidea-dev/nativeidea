@@ -23,17 +23,17 @@ const (
 )
 
 type projectPythonConsole struct {
-	terminal     *core.Signal[*terminal.Terminal]
-	starting     *core.Signal[bool]
-	running      *core.Signal[bool]
-	exited       *core.Signal[bool]
-	used         *core.Signal[bool]
-	message      *core.Signal[string]
-	interpreter  *core.Signal[string]
-	cancel       context.CancelFunc
-	ref          terminal.Ref
-	pendingSend  []string
-	generation   uint64
+	terminal    *core.Signal[*terminal.Terminal]
+	starting    *core.Signal[bool]
+	running     *core.Signal[bool]
+	exited      *core.Signal[bool]
+	used        *core.Signal[bool]
+	message     *core.Signal[string]
+	interpreter *core.Signal[string]
+	cancel      context.CancelFunc
+	ref         terminal.Ref
+	pendingSend []string
+	generation  uint64
 }
 
 func newProjectPythonConsole(cx *core.Scope) *projectPythonConsole {
@@ -104,7 +104,7 @@ func (w *workbench) preparePythonConsoleLaunch(tree *projectTree) (pythonConsole
 	if !tree.trusted.Get() || tree.tools == nil {
 		return pythonConsoleLaunchConfig{}, workspace.ErrRestricted
 	}
-	root := tree.root.Path
+	root := projectRootPath(tree)
 	prefs := w.effectivePythonConsolePreferences(root)
 
 	interp := tree.pythonSDK.Get()
@@ -296,7 +296,7 @@ func (w *workbench) startPythonConsole(tree *projectTree, initialSnippet string)
 
 	cx := w.cx
 	tr := locales.For(cx)
-	prefs := w.terminalPreferences.Get()
+	prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
 	go func() {
 		session, startErr := terminal.New(terminal.Options{
 			Command:     cfg.Args,
@@ -490,11 +490,11 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 	})
 
 	font := core.NewMemoFunc(cx, func() core.Font {
-		return w.terminalPreferences.Get().font(w.currentEditorFont.Get())
+		return w.effectiveTerminalPreferences(projectRootPath(tree)).font(w.currentEditorFont.Get())
 	}, core.Font.Equal)
 	theme := core.NewMemo(cx, func() terminal.Theme { return w.terminalTheme(cx) })
 	cursorBlink := core.NewMemo(cx, func() bool {
-		return w.terminalPreferences.Get().CursorBlink
+		return w.effectiveTerminalPreferences(projectRootPath(tree)).CursorBlink
 	})
 	var syncedSession *terminal.Terminal
 	var syncedBlink bool
@@ -581,6 +581,20 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 		},
 	}
 
+	type pythonConsoleViewConfig struct {
+		noLinkHighlight bool
+		optionAsMeta    bool
+		escapeToEditor  bool
+	}
+	consoleViewCfg := core.NewMemo(cx, func() pythonConsoleViewConfig {
+		p := w.effectiveTerminalPreferences(projectRootPath(tree))
+		return pythonConsoleViewConfig{
+			noLinkHighlight: p.NoLinkHighlight,
+			optionAsMeta:    p.OptionAsMeta,
+			escapeToEditor:  p.EscapeToEditor,
+		}
+	})
+
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if !tree.trusted.Get() {
 			return core.View{
@@ -614,7 +628,11 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 			}
 		}
 		palette := theme.Get()
-		prefs := w.terminalPreferences.Get()
+		cfg := consoleViewCfg.Get()
+		var passKeys []string
+		if cfg.escapeToEditor {
+			passKeys = []string{"escape"}
+		}
 		return core.View{
 			TestID: "pythonConsole.output",
 			Style:  fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
@@ -622,11 +640,12 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 				notice(cx, "pythonConsole.message", console.message),
 				terminal.View{
 					Terminal: session, Ref: &console.ref, Font: font.Get(),
-					Label: tr.PythonConsole(), TestID: "pythonConsole-session", Style: fill,
-					NoLinkHighlight: prefs.NoLinkHighlight, OptionAsMeta: prefs.OptionAsMeta,
-					Theme: &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
+					LabelFunc: tr.PythonConsole, TestID: "pythonConsole-session", Style: fill,
+					NoLinkHighlight: cfg.noLinkHighlight, OptionAsMeta: cfg.optionAsMeta,
+					PassKeys: passKeys,
+					Theme:    &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,
 					RightClickAction: terminal.RightClickIgnore,
-					MouseReporting:   func() bool { return w.terminalPreferences.Get().MouseReporting },
+					MouseReporting:   func() bool { return w.effectiveTerminalPreferences(projectRootPath(tree)).MouseReporting },
 					OnOpenLink:       func(link terminal.Link) bool { return w.openTerminalLink(tree, link) },
 					OnFocus:          func() { w.autoSaveOnSwitch() },
 				},
@@ -635,10 +654,10 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 	})
 
 	return core.View{
-		TestID: "python-console-tool-window",
-		Role:   core.RoleRegion,
+		TestID:    "python-console-tool-window",
+		Role:      core.RoleRegion,
 		LabelFunc: tr.PythonConsole,
-		Style:  fill.Merge(core.Style{Overflow: core.Hidden}),
+		Style:     fill.Merge(core.Style{Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			return core.Style{Background: w.toolWindowSurface(cx), CornerRadius: w.metrics().radius}
 		},

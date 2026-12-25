@@ -16,6 +16,7 @@ func cloneDockLayout(l docking.Layout) docking.Layout {
 	l.Buttons = maps.Clone(l.Buttons)
 	l.ViewModes = maps.Clone(l.ViewModes)
 	l.WindowSizes = maps.Clone(l.WindowSizes)
+	l.MaximizedWindows = maps.Clone(l.MaximizedWindows)
 	return l
 }
 
@@ -24,16 +25,6 @@ type zenModeSnapshot struct {
 	wasFullScreen      bool
 	chrome             chromePreferences
 	dockLayout         *docking.Layout
-}
-
-func (w *workbench) isZenOrDistractionFree() bool {
-	if w == nil {
-		return false
-	}
-	if w.zenMode != nil && w.zenMode.Get() {
-		return true
-	}
-	return w.distractionFree != nil && w.distractionFree.Get()
 }
 
 func (w *workbench) toggleZenMode() {

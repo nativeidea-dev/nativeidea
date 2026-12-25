@@ -69,9 +69,11 @@ func (w *workbench) toggleDockMaximize(tree *projectTree, id string) {
 	if slot := slices.Index(layout.Visible[:], id); slot >= 0 {
 		side := docking.Slot(slot).Side()
 		if layout.Maximized != "" && sideShown(layout, side) {
-			layout.Maximized = ""
+			prev := layout.Maximized
+			layout.SetMaximized(prev, false)
+			layout.SetMaximized(id, false)
 		} else {
-			layout.Maximized = id
+			layout.SetMaximized(id, true)
 		}
 		d.layout.Set(layout)
 		w.focusDock(tree, id, func() { d.contentRefs[id].Focus() })
@@ -156,7 +158,7 @@ func (w *workbench) dockControls(cx *core.Scope, tree *projectTree, pane, hideID
 func (w *workbench) dockOptionsButton(cx *core.Scope, tree *projectTree, pane string, size core.Points, onOpenChange func(bool)) core.Node {
 	tr := locales.For(cx)
 	more := icons.More
-	if pane == gitPaneID || pane == runPaneID || pane == commitPaneID {
+	if pane == gitPaneID || pane == runPaneID || pane == commitPaneID || pane == servicesPaneID {
 		more = icons.MoreVertical
 	}
 	options := iconButton(cx, pane+".window-options", tr.ToolWindowOptions, more, size, nil)

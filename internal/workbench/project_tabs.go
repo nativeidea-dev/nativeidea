@@ -1,11 +1,12 @@
 package workbench
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -25,10 +26,204 @@ type projectTab struct {
 	tree         *projectTree
 	editorLayout *editorLayout
 	group        *editorGroup
+	content      *core.Holder
+	toolbarLeft  *core.Holder
+	toolbarRight *core.Holder
 	closedTabs   []closedTab
 	pane         string
 	folderError  string
 	fileError    string
+}
+
+func (t *projectTab) disposeHolders() {
+	if t == nil {
+		return
+	}
+	if t.content != nil {
+		t.content.Dispose()
+		t.content = nil
+	}
+	if t.toolbarLeft != nil {
+		t.toolbarLeft.Dispose()
+		t.toolbarLeft = nil
+	}
+	if t.toolbarRight != nil {
+		t.toolbarRight.Dispose()
+		t.toolbarRight = nil
+	}
+}
+
+func (w *workbench) newProjectTab(tree *projectTree, layout *editorLayout, group *editorGroup) *projectTab {
+	if tree != nil {
+		if tree.editorLayout != nil {
+			tree.editorLayout.Set(layout)
+		}
+		if tree.activeGroup != nil {
+			tree.activeGroup.Set(group)
+		}
+	}
+	return &projectTab{
+		tree:         tree,
+		editorLayout: layout,
+		group:        group,
+	}
+}
+
+func (w *workbench) setActiveEditorLayout(layout *editorLayout) {
+	w.editorLayout.Set(layout)
+	if tree := w.project.GetUntracked(); tree != nil && tree.editorLayout != nil {
+		tree.editorLayout.Set(layout)
+	}
+}
+
+func (w *workbench) setActiveEditorGroup(group *editorGroup) {
+	w.group.Set(group)
+	if tree := w.project.GetUntracked(); tree != nil && tree.activeGroup != nil {
+		tree.activeGroup.Set(group)
+	}
+}
+
+func (w *workbench) activeBufferFor(cx *core.Scope, tree *projectTree) *core.Memo[*buffer] {
+	if tree != nil && tree.activeGroup != nil {
+		return core.NewMemo(cx, tree.activeTab)
+	}
+	var last *buffer
+	return core.NewMemo(cx, func() *buffer {
+		if w.project.Get() == tree {
+			last = w.active.Get()
+		}
+		return last
+	})
+}
+
+func (w *workbench) editorLayoutFor(cx *core.Scope, tree *projectTree) *core.Memo[*editorLayout] {
+	if tree != nil && tree.editorLayout != nil {
+		return core.NewMemo(cx, tree.editorLayout.Get)
+	}
+	var last *editorLayout
+	return core.NewMemo(cx, func() *editorLayout {
+		if w.project.Get() == tree {
+			last = w.editorLayout.Get()
+		}
+		return last
+	})
+}
+
+func (w *workbench) projectTreeForPath(root string) *projectTree {
+	if root == "" {
+		return nil
+	}
+	if cur := w.project.GetUntracked(); cur != nil && cur.root != nil && cur.root.Path == root {
+		return cur
+	}
+	for _, tab := range w.projectTabs.GetUntracked() {
+		if tab.tree != nil && tab.tree.root != nil && tab.tree.root.Path == root {
+			return tab.tree
+		}
+	}
+	return nil
+}
+
+func (w *workbench) projectTreeForBuffer(b *buffer) *projectTree {
+	if b == nil {
+		return nil
+	}
+	if b.project != nil {
+		return b.project
+	}
+	if b.disk != nil {
+		folder := b.disk.Folder()
+		if cur := w.project.GetUntracked(); cur != nil && cur.root == folder {
+			return cur
+		}
+		for _, tab := range w.projectTabs.GetUntracked() {
+			if tab.tree != nil && tab.tree.root == folder {
+				return tab.tree
+			}
+		}
+	}
+	if b.group != nil {
+		for _, tab := range w.projectTabs.GetUntracked() {
+			if tab.editorLayout != nil && slices.Contains(tab.editorLayout.groups(), b.group) {
+				return tab.tree
+			}
+		}
+	}
+	return w.project.GetUntracked()
+}
+
+func (w *workbench) bufferProjectTree(b *buffer) *projectTree {
+	if tree := w.projectTreeForBuffer(b); tree != nil {
+		return tree
+	}
+	return w.project.Get()
+}
+
+func (w *workbench) scheduleProjectTabPersist(prev *projectTab) {
+	if prev != nil {
+		if w.pendingSessionTabs == nil {
+			w.pendingSessionTabs = make(map[*projectTab]bool, 4)
+		}
+		w.pendingSessionTabs[prev] = true
+	}
+	w.pendingStartupProjectDirty = true
+	if w.pendingProjectPersistStop != nil {
+		w.pendingProjectPersistStop()
+		w.pendingProjectPersistStop = nil
+	}
+	w.cx.Run(func() {
+		w.pendingProjectPersistStop = w.cx.AfterFunc(400*time.Millisecond, w.flushPendingProjectTabPersist)
+	})
+}
+
+func (w *workbench) cancelPendingProjectTabPersist() {
+	if w.pendingProjectPersistStop != nil {
+		w.pendingProjectPersistStop()
+		w.pendingProjectPersistStop = nil
+	}
+	clear(w.pendingSessionTabs)
+	w.pendingStartupProjectDirty = false
+}
+
+func (w *workbench) flushPendingProjectTabPersist() {
+	if w.pendingProjectPersistStop != nil {
+		w.pendingProjectPersistStop()
+		w.pendingProjectPersistStop = nil
+	}
+	if w.disposed || w.cx.Disposed() {
+		clear(w.pendingSessionTabs)
+		w.pendingStartupProjectDirty = false
+		return
+	}
+	if len(w.pendingSessionTabs) > 0 {
+		openTabs := w.projectTabs.GetUntracked()
+		sessions := w.sessions.GetUntracked()
+		var next map[string]editorSession
+		for tab := range w.pendingSessionTabs {
+			if tab == nil || tab.tree == nil || !slices.Contains(openTabs, tab) {
+				continue
+			}
+			if next == nil {
+				next = make(map[string]editorSession, len(sessions)+len(w.pendingSessionTabs))
+				maps.Copy(next, sessions)
+			}
+			layout, focused := tab.editorLayout, tab.group
+			if tab.tree == w.project.GetUntracked() {
+				layout, focused = w.editorLayout.GetUntracked(), w.group.GetUntracked()
+			}
+			next[tab.tree.root.Path] = w.buildProjectSession(tab.tree, layout, focused, true)
+		}
+		clear(w.pendingSessionTabs)
+		if next != nil {
+			w.storeSetting(w.sessions.Set(next))
+		}
+	}
+	if w.pendingStartupProjectDirty {
+		w.pendingStartupProjectDirty = false
+		if active := w.project.GetUntracked(); active != nil && w.startupProject.GetUntracked() != active.root.Path {
+			w.storeSetting(w.startupProject.Set(active.root.Path))
+		}
+	}
 }
 
 func (w *workbench) projectTabActions() actionCatalog {
@@ -121,6 +316,17 @@ func (w *workbench) projectTreeBuffers(tree *projectTree) []*buffer {
 	if tree == nil {
 		return nil
 	}
+	if tree.editorLayout != nil {
+		layout := tree.editorLayout.Get()
+		if layout == nil {
+			return nil
+		}
+		var tabs []*buffer
+		for _, g := range layout.groups() {
+			tabs = append(tabs, g.tabs.Get()...)
+		}
+		return tabs
+	}
 	if tree == w.project.Get() {
 		return w.allTabs()
 	}
@@ -149,6 +355,9 @@ func (w *workbench) disposeProjectTree(tree *projectTree) {
 		return
 	}
 	w.stopTypeScriptWatch(tree)
+	if tree.depAnalyzer != nil {
+		tree.depAnalyzer.cancelAll()
+	}
 	tree.cancel()
 	if tree.remote != nil {
 		tree.remote.close()
@@ -161,6 +370,8 @@ func (w *workbench) disposeProjectTab(tab *projectTab) {
 	if tab == nil {
 		return
 	}
+	delete(w.pendingSessionTabs, tab)
+	tab.disposeHolders()
 	if tab.editorLayout != nil {
 		var buffers []*buffer
 		for _, g := range tab.editorLayout.groups() {
@@ -183,23 +394,41 @@ func (w *workbench) storeProjectTabSession(tab *projectTab, keepTabs bool) {
 	w.storeProjectSession(tab.tree, tab.editorLayout, tab.group, keepTabs)
 }
 
+func (w *workbench) flushPendingStartupProject() {
+	if !w.pendingStartupProjectDirty {
+		return
+	}
+	w.pendingStartupProjectDirty = false
+	if w.pendingProjectPersistStop != nil && len(w.pendingSessionTabs) == 0 {
+		w.pendingProjectPersistStop()
+		w.pendingProjectPersistStop = nil
+	}
+	if active := w.project.GetUntracked(); active != nil && w.startupProject.GetUntracked() != active.root.Path {
+		w.storeSetting(w.startupProject.Set(active.root.Path))
+	}
+}
+
 func (w *workbench) saveAllEditorSessions(keepTabs bool) {
 	tabs := w.projectTabs.Get()
 	if len(tabs) == 0 {
 		w.storeEditorSession(keepTabs)
+		w.flushPendingStartupProject()
 		return
 	}
 	w.syncActiveProjectTab()
 	for _, tab := range tabs {
 		w.storeProjectTabSession(tab, keepTabs)
 	}
+	w.flushPendingStartupProject()
 }
 
 func (w *workbench) saveAllClosingEditorSessions() {
+	w.flushMainWindowBounds()
 	w.saveAllEditorSessions(!w.exitPreferences.Get().CloseTabs)
 }
 
 func (w *workbench) disposeAllProjectTabs() {
+	w.cancelPendingProjectTabPersist()
 	tabs := w.projectTabs.GetUntracked()
 	if len(tabs) == 0 {
 		w.disposeProjectTree(w.project.GetUntracked())
@@ -207,6 +436,7 @@ func (w *workbench) disposeAllProjectTabs() {
 	}
 	active := w.project.GetUntracked()
 	for _, tab := range tabs {
+		tab.disposeHolders()
 		if tab.tree != active && tab.editorLayout != nil {
 			for _, g := range tab.editorLayout.groups() {
 				g.content.Dispose()
@@ -218,12 +448,14 @@ func (w *workbench) disposeAllProjectTabs() {
 
 func (w *workbench) leaveAllProjects() {
 	w.saveAllClosingEditorSessions()
+	w.cancelPendingProjectTabPersist()
 	tabs := slices.Clone(w.projectTabs.Get())
 	active := w.project.Get()
 	for _, tab := range tabs {
 		if tab.tree != active {
 			w.disposeProjectTab(tab)
 		} else {
+			tab.disposeHolders()
 			w.disposeProjectTree(tab.tree)
 		}
 		if tab.tree != nil && w.startupProject.Get() == tab.tree.root.Path {
@@ -263,13 +495,18 @@ func (w *workbench) switchProjectTab(target *projectTab) {
 	if !slices.Contains(w.projectTabs.Get(), target) {
 		return
 	}
-	w.saveEditorSession()
+	prev := w.activeProjectTab()
 	w.syncActiveProjectTab()
-	if w.openDialog.Get() != "" {
-		w.openDialog.Set("")
+	w.cx.Batch(func() {
+		if w.openDialog.Get() != "" {
+			w.openDialog.Set("")
+		}
+		w.applyProjectTab(target)
+	})
+	if target.pane == "editor" && target.group != nil && target.group.active.GetUntracked() != nil {
+		w.focusActiveEditor()
 	}
-	w.applyProjectTab(target)
-	w.storeSetting(w.startupProject.Set(target.tree.root.Path))
+	w.scheduleProjectTabPersist(prev)
 }
 
 func (w *workbench) applyProjectTab(target *projectTab) {
@@ -278,13 +515,23 @@ func (w *workbench) applyProjectTab(target *projectTab) {
 		target.group = first
 		target.editorLayout = &editorLayout{group: first}
 	}
-	w.group.Set(target.group)
-	w.editorLayout.Set(target.editorLayout)
-	w.closedTabs.Set(target.closedTabs)
-	w.pane.Set(target.pane)
-	w.folderError.Set(target.folderError)
-	w.fileError.Set(target.fileError)
-	w.project.Set(target.tree)
+	w.cx.Batch(func() {
+		if target.tree != nil {
+			if target.tree.editorLayout != nil {
+				target.tree.editorLayout.Set(target.editorLayout)
+			}
+			if target.tree.activeGroup != nil {
+				target.tree.activeGroup.Set(target.group)
+			}
+		}
+		w.group.Set(target.group)
+		w.editorLayout.Set(target.editorLayout)
+		w.closedTabs.Set(target.closedTabs)
+		w.pane.Set(target.pane)
+		w.folderError.Set(target.folderError)
+		w.fileError.Set(target.fileError)
+		w.project.Set(target.tree)
+	})
 }
 
 func (w *workbench) selectRelativeProjectTab(delta int) {
@@ -371,9 +618,12 @@ func (w *workbench) closeProjectTab(target *projectTab) {
 		if w.project.Get() == target.tree {
 			nextIdx := min(idx, len(remaining)-1)
 			nextTab := remaining[nextIdx]
-			w.applyProjectTab(nextTab)
-			w.projectTabs.Set(remaining)
+			w.cx.Batch(func() {
+				w.applyProjectTab(nextTab)
+				w.projectTabs.Set(remaining)
+			})
 			w.disposeProjectTab(target)
+			w.pendingStartupProjectDirty = false
 			w.storeSetting(w.startupProject.Set(nextTab.tree.root.Path))
 			return
 		}
@@ -406,14 +656,17 @@ func (w *workbench) closeOtherProjectTabs(keep *projectTab) {
 		if !slices.Contains(w.projectTabs.Get(), keep) {
 			return
 		}
-		if w.project.Get() != keep.tree {
-			w.applyProjectTab(keep)
-		}
-		w.projectTabs.Set([]*projectTab{keep})
+		w.cx.Batch(func() {
+			if w.project.Get() != keep.tree {
+				w.applyProjectTab(keep)
+			}
+			w.projectTabs.Set([]*projectTab{keep})
+		})
 		for _, tab := range others {
 			w.storeProjectTabSession(tab, !w.exitPreferences.Get().CloseTabs)
 			w.disposeProjectTab(tab)
 		}
+		w.pendingStartupProjectDirty = false
 		w.storeSetting(w.startupProject.Set(keep.tree.root.Path))
 	})
 }
@@ -446,9 +699,12 @@ func (w *workbench) detachProjectTab(target *projectTab) {
 		if w.project.Get() == target.tree {
 			nextIdx := min(idx, len(remaining)-1)
 			nextTab := remaining[nextIdx]
-			w.applyProjectTab(nextTab)
-			w.projectTabs.Set(remaining)
+			w.cx.Batch(func() {
+				w.applyProjectTab(nextTab)
+				w.projectTabs.Set(remaining)
+			})
 			w.disposeProjectTab(target)
+			w.pendingStartupProjectDirty = false
 			w.storeSetting(w.startupProject.Set(nextTab.tree.root.Path))
 		} else {
 			w.projectTabs.Set(remaining)
@@ -504,25 +760,6 @@ func (w *workbench) openMergedProjectTabs(paths []string) {
 	w.loadProjectWithMode(next, false, func(*workbench, *projectTree) {
 		w.openMergedProjectTabs(rest)
 	}, false, true)
-}
-
-func (w *workbench) openRecentMenuItems(tr locales.Messages) []desktop.MenuItem {
-	recent := w.recent.Get()
-	if len(recent) == 0 {
-		return nil
-	}
-	limit := min(len(recent), 15)
-	items := make([]desktop.MenuItem, 0, limit)
-	for _, path := range recent[:limit] {
-		p := path
-		items = append(items, desktop.MenuItem{
-			Label: filepath.Base(p),
-			OnSelect: func() {
-				w.openRecentProject(p, false)
-			},
-		})
-	}
-	return items
 }
 
 func (w *workbench) showProjectTabMenu(cx *core.Scope, tab *projectTab, at core.Point) {

@@ -76,6 +76,7 @@ func (w *workbench) settingsToolCacheFields(cx *core.Scope, d *settingsDialog) [
 			return
 		}
 		d.message.Set("")
+		w.flushAllMainWindowBounds()
 		desktop.RequestRestart(w.cx)
 	}
 	pathField := func(id string, label func() string, readonly bool, value func() string, change func(string)) core.Node {

@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -23,7 +21,7 @@ type jvmFileCacheEntry struct {
 }
 
 func (t *projectTree) refreshJVMLayout() {
-	if t == nil || t.root == nil {
+	if t == nil || t.root == nil || t.w == nil || t.w.cx.Disposed() || t.w.disposed {
 		return
 	}
 	t.jvmLayoutRequest++
@@ -34,17 +32,54 @@ func (t *projectTree) refreshJVMLayout() {
 	if t.maven != nil {
 		mavenModel = t.maven.model.GetUntracked()
 	}
+	var mavenSettings workspace.MavenExecutionSettings
+	var jdkHome string
+	var allowIdeaProfileFallback bool
+	needMavenInspect := mavenModel == nil
+	if needMavenInspect {
+		prefs := t.w.effectiveMavenPreferences(rootPath)
+		runnerJRE := prefs.RunnerJRE
+		if runnerJRE == "" {
+			runnerJRE = t.w.effectiveJavaHome(rootPath)
+		}
+		activeProfiles := mergeMavenActiveProfiles(prefs.ActiveProfiles, parseMavenProfileChoices(prefs.ProfileChoices))
+		allowIdeaProfileFallback = activeProfiles == "" && rootPath != "" &&
+			strings.TrimSpace(prefs.ActiveProfiles) == "" && strings.TrimSpace(prefs.ProfileChoices) == ""
+		mavenSettings = workspace.MavenExecutionSettings{
+			Home: prefs.Home, UserSettings: prefs.UserSettings, LocalRepository: prefs.LocalRepository,
+			Toolchains: prefs.Toolchains, RunnerJRE: runnerJRE, ActiveProfiles: activeProfiles,
+			Threads: prefs.Threads, DaemonHome: prefs.DaemonHome,
+			UpdateSnapshots: prefs.UpdateSnapshots, Daemon: prefs.Daemon,
+			Offline: prefs.Offline, SkipTests: prefs.SkipTests,
+		}
+		jdkHome = t.w.effectiveJavaJDKForRoot(rootPath, mavenSettings.RunnerJRE)
+	}
 	var gradleModel *workspace.GradleProjectModel
 	if t.gradle != nil {
 		gradleModel = t.gradle.model.GetUntracked()
 	}
 	go func() {
-		if t.ctx.Err() != nil {
+		if t.ctx.Err() != nil || t.w.cx.Disposed() {
 			return
 		}
+		if needMavenInspect && t.root.HasMavenProject() {
+			if allowIdeaProfileFallback {
+				mavenSettings.ActiveProfiles = workspace.ResolveIdeaMavenActiveProfiles(rootPath, workspace.ProjectPOMProfileIDs(rootPath))
+			}
+			// Read-only release file lookup only: never spawn `java -version` during layout refresh
+			// so project open and Restricted Mode never execute external binaries.
+			jdkVersion := workspace.ReadJavaSDKVersionFromRelease(jdkHome)
+			actCtx := workspace.DefaultMavenProfileActivationContext(rootPath, jdkVersion, mavenSettings.ActiveProfiles)
+			if inspected, err := t.root.InspectMavenProjectWithOptions(actCtx, mavenSettings); err == nil {
+				mavenModel = inspected
+			}
+		}
 		layout := workspace.DetectJVMProjectLayout(rootPath, mavenModel, gradleModel, structure)
+		if t.ctx.Err() != nil || t.w.cx.Disposed() {
+			return
+		}
 		t.w.cx.Post(func() {
-			if t.w.project.Get() != t || t.jvmLayoutRequest != req {
+			if t.ctx.Err() != nil || t.w.cx.Disposed() || t.w.disposed || t.w.project.Get() != t || t.jvmLayoutRequest != req {
 				return
 			}
 			t.jvmLayout.Set(layout)
@@ -370,6 +405,35 @@ func (t *projectTree) isJavaFileDeprecated(id string) bool {
 	return false
 }
 
+// isJavaFileRunnable reports whether the cached JVM classification marks a Project Tree
+// Java class file as runnable and eligible for the RunnableMark overlay (excluding
+// Spring Boot applications and JVM tests, which already carry dedicated icons).
+func (t *projectTree) isJavaFileRunnable(id string, layout workspace.JVMProjectLayout) bool {
+	if t == nil || strings.HasPrefix(id, "\x00") || filepath.IsAbs(id) {
+		return false
+	}
+	rel := cleanTreeRelPath(id)
+	if rel == "" {
+		return false
+	}
+	baseName := filepath.Base(rel)
+	if !strings.EqualFold(filepath.Ext(baseName), ".java") {
+		return false
+	}
+	srcRole, inSrc := layout.IsInJVMSourceOrTestRoot(rel)
+	if !inSrc || srcRole == workspace.FolderRoleTest || workspace.IsJVMTestFileName(baseName) {
+		return false
+	}
+	entry, ok := t.jvmFiles[rel]
+	if !ok || !entry.loaded || entry.pres.Kind == workspace.JavaKindNone {
+		return false
+	}
+	if entry.pres.SpringBoot {
+		return false
+	}
+	return entry.pres.Runnable
+}
+
 // semanticFileIcon resolves the cached semantic icon for a project file across
 // Editor Tabs, Breadcrumbs, Recent Files, Search Everywhere and other file lists.
 // It subscribes to jvmLayout and jvmRev so icons update reactively without any
@@ -423,13 +487,4 @@ func (t *projectTree) isExcludedFolderOrInside(id string, layout workspace.JVMPr
 	}
 	_, role := layout.ContainingRootRole(rel)
 	return role == workspace.FolderRoleExcluded
-}
-
-func (t *projectTree) ensureJVMSignals(cx *core.Scope) {
-	if t.jvmLayout == nil {
-		t.jvmLayout = core.NewSignalFunc(cx, workspace.JVMProjectLayout{}, workspace.JVMProjectLayout.Equal)
-	}
-	if t.jvmRev == nil {
-		t.jvmRev = core.NewSignal(cx, 0)
-	}
 }

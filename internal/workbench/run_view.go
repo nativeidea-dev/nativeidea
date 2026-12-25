@@ -329,6 +329,7 @@ func (w *workbench) runSessionView(cx *core.Scope, tree *projectTree, session *g
 		session.config.TypeID == "swift-test" ||
 		isTestRunConfig(session.config)
 	if showTestTree {
+		session.outputFilterKey = session.selectedTest.Get
 		session.outputFilter = func() []runOutput {
 			session.change.Get()
 			sel := session.selectedTest.Get()

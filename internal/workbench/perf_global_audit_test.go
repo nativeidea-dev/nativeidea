@@ -162,7 +162,7 @@ func TestPerfAuditEditorTypingAndDiffScroll(t *testing.T) {
 	sAvg, sP50, sP95, sMax := summarize(stepSamples)
 	t.Logf("PERF_TYPING_UI lines=~2800 chars=%d handler(avg=%v p50=%v p95=%v max=%v) step(avg=%v p50=%v p95=%v max=%v)",
 		chars, hAvg, hP50, hP95, hMax, sAvg, sP50, sP95, sMax)
-	if hP95 > 25*time.Millisecond {
+	if !raceDetectorEnabled && hP95 > 25*time.Millisecond {
 		t.Fatalf("UI-thread typing handler p95 = %v, want <= 25ms", hP95)
 	}
 
@@ -445,9 +445,15 @@ func TestPerfAuditLargeListsAndProjectTree(t *testing.T) {
 }
 
 func TestPerfAuditConsoleBurstCoalescing(t *testing.T) {
+	const total = 2000
 	var postCount atomic.Int64
 	var mu sync.Mutex
 	var delivered []int
+	allDelivered := make(chan struct{})
+	var allDeliveredOnce sync.Once
+
+	var postMu sync.Mutex
+	postClosed := false
 	postCh := make(chan func(), 64)
 	done := make(chan struct{})
 	go func() {
@@ -457,25 +463,43 @@ func TestPerfAuditConsoleBurstCoalescing(t *testing.T) {
 		}
 	}()
 	post := func(fn func()) {
+		postMu.Lock()
+		defer postMu.Unlock()
+		if postClosed {
+			return
+		}
 		postCount.Add(1)
 		postCh <- fn
 	}
 	batcher := newConsoleBatcher(post, func(items []int) {
 		mu.Lock()
 		delivered = append(delivered, items...)
+		complete := len(delivered) >= total
 		mu.Unlock()
+		if complete {
+			allDeliveredOnce.Do(func() { close(allDelivered) })
+		}
 	})
-	const total = 2000
 	for i := range total {
 		batcher.Add(i)
 	}
-	// Allow one 16ms frame window, then flush remaining items synchronously.
-	time.Sleep(25 * time.Millisecond)
+	select {
+	case <-allDelivered:
+	case <-time.After(2 * time.Second):
+	}
+	stopped := make(chan struct{})
+	postMu.Lock()
 	postCh <- func() {
 		batcher.Flush()
 		batcher.Stop()
+		close(stopped)
 	}
+	postMu.Unlock()
+	<-stopped
+	postMu.Lock()
+	postClosed = true
 	close(postCh)
+	postMu.Unlock()
 	<-done
 
 	posts := postCount.Load()

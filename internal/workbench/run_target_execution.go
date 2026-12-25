@@ -58,8 +58,10 @@ func (w *workbench) startGoTargetExecution(tree *projectTree, config goRunConfig
 	if config.Task.Kind == workspace.GoRun {
 		config.Task.OutputEncoding = w.effectiveConsolePreferences(tree.root.Path).Encoding
 	}
-	resolvedTarget, targetErr := w.runTargetWithSSHProfile(target)
+	configs := workspace.NormalizeSSHConfigurations(w.sshConfigurations.Get())
+	secrets := w.cx.Secrets()
 	w.startExecutionTask(tree, config, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+		resolvedTarget, targetErr := resolveRunTargetWithSSHProfile(target, configs, secrets)
 		if targetErr != nil {
 			return nil, targetErr
 		}
@@ -68,16 +70,20 @@ func (w *workbench) startGoTargetExecution(tree *projectTree, config goRunConfig
 }
 
 func (w *workbench) runTargetWithSSHProfile(target workspace.RunTarget) (workspace.RunTarget, error) {
+	return resolveRunTargetWithSSHProfile(target, workspace.NormalizeSSHConfigurations(w.sshConfigurations.Get()), w.cx.Secrets())
+}
+
+func resolveRunTargetWithSSHProfile(target workspace.RunTarget, configs []workspace.SSHConfiguration, secrets core.Secrets) (workspace.RunTarget, error) {
 	if target.SSHProfileID == "" {
 		return target, nil
 	}
-	for _, configuration := range workspace.NormalizeSSHConfigurations(w.sshConfigurations.Get()) {
+	for _, configuration := range configs {
 		if configuration.ID != target.SSHProfileID {
 			continue
 		}
 		secret := ""
 		if configuration.Auth != workspace.SSHAuthenticationOpenSSH {
-			stored, found, err := w.cx.Secrets().Get(sshSecretAccount(configuration.ID, configuration.Auth))
+			stored, found, err := secrets.Get(sshSecretAccount(configuration.ID, configuration.Auth))
 			if err != nil {
 				return target, err
 			}
@@ -254,8 +260,9 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 	}
 
 	plan, planErr := w.prepareRemoteTargetDebugPlan(tree, config, target)
-	files, conditions := w.enabledDebugBreakpoints(tree)
-	breakpointRevision := debug.breakpointRevision
+	w.clearFieldWatchHints(tree, nil)
+	bpDraft := w.captureDebugBreakpoints(tree, session, 0)
+	breakpointRevision := bpDraft.revision
 	stepping := w.effectiveDebuggerSteppingPreferences(tree.root.Path)
 	pyDebug := w.effectivePythonDebuggerPreferences(tree.root.Path)
 	valid := func() bool { return w.debugSessionCurrent(tree, session) }
@@ -268,6 +275,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 				session.vars.Set(nil)
 				session.frame.Set(0)
 				session.status.Set(message)
+				w.clearFieldWatchHints(tree, session)
 			}
 		})
 	}
@@ -336,7 +344,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 		if root == "" {
 			root = plan.LocalRoot
 		}
-		breakpoints := debugBreakpointSnapshot(root, breakpointRevision, files, conditions)
+		breakpoints := bpDraft.snapshot(root)
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(plan.LocalPort))
 
 		if plan.Language == "node" {

@@ -212,17 +212,24 @@ func TestDefaultCatalogCompetingPrimaryAndAuxiliarySelection(t *testing.T) {
 			wantID:    "solargraph",
 		},
 		{
-			name:      "nixd beats nil",
+			name:      "nil beats nixd",
 			lang:      "nix",
 			file:      "flake.nix",
 			installed: []string{"nixd", "nil"},
+			wantID:    "nil",
+		},
+		{
+			name:      "nixd fallback when nil missing",
+			lang:      "nix",
+			file:      "flake.nix",
+			installed: []string{"nixd"},
 			wantID:    "nixd",
 		},
 		{
-			name:      "nil fallback when nixd missing",
+			name:      "nil is top uninstalled default over nixd",
 			lang:      "nix",
 			file:      "flake.nix",
-			installed: []string{"nil"},
+			installed: nil,
 			wantID:    "nil",
 		},
 		{
@@ -288,5 +295,69 @@ func TestDefaultCatalogCompetingPrimaryAndAuxiliarySelection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDefaultCatalogManagedInstallInvariants(t *testing.T) {
+	catalog := DefaultCatalog()
+	mgr := toolchain.NewManager(t.TempDir())
+
+	type primaryCandidate struct {
+		spec       ServerSpec
+		canInstall bool
+	}
+	byLang := make(map[string][]primaryCandidate)
+
+	for _, raw := range catalog {
+		spec := raw.Normalize()
+		toolSpec, ok := toolchain.LookupSpec(spec.ToolID)
+		if !ok {
+			t.Fatalf("spec %q references missing ToolID %q", spec.ID, spec.ToolID)
+		}
+		canInstall := mgr.CanInstall(toolSpec)
+		if spec.ManagedInstallable && !canInstall {
+			t.Errorf("spec %q declares ManagedInstallable=true but toolchain.Manager.CanInstall(%q) is false", spec.ID, spec.ToolID)
+		}
+		if spec.Role == RolePrimary {
+			for _, lang := range spec.Languages {
+				byLang[lang] = append(byLang[lang], primaryCandidate{spec: spec, canInstall: canInstall})
+			}
+		}
+	}
+
+	// For every language with at least one installable primary server, the
+	// default primary chosen when nothing is installed MUST be installable.
+	for lang, candidates := range byLang {
+		hasInstallable := false
+		for _, c := range candidates {
+			if c.canInstall {
+				hasInstallable = true
+				break
+			}
+		}
+		if !hasInstallable {
+			continue
+		}
+		plan := SelectServers(SelectionRequest{
+			LanguageID: lang,
+			Catalog:    catalog,
+			Resolver:   func(ServerSpec, toolchain.ResolveOptions) toolchain.Resolution { return toolchain.Resolution{} },
+		})
+		if plan.Primary == nil {
+			t.Errorf("language %q has installable primaries but SelectServers returned nil Primary", lang)
+			continue
+		}
+		toolSpec, _ := toolchain.LookupSpec(plan.Primary.Spec.ToolID)
+		if !mgr.CanInstall(toolSpec) {
+			t.Errorf("language %q default primary %q has CanInstall=false even though an installable primary exists", lang, plan.Primary.Spec.ID)
+		}
+	}
+
+	// Specifically verify Java's primary (java-analyzer) and fallback (jdtls) are both installable.
+	for _, id := range []string{"java-analyzer", "jdtls"} {
+		toolSpec, ok := toolchain.LookupSpec(id)
+		if !ok || !mgr.CanInstall(toolSpec) {
+			t.Errorf("Java language server %q must exist and report CanInstall=true", id)
+		}
 	}
 }

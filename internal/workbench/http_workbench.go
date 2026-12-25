@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -114,12 +114,18 @@ func (w *workbench) httpActions(projectRequired, editorRequired func(locales.Mes
 
 func (w *workbench) toggleHTTPClient() {
 	tree := w.project.Get()
-	if w.hideFocusedDock(tree, servicesPaneID) {
+	if tree == nil {
+		return
+	}
+	if tree.services != nil && tree.docks.visible(servicesPaneID) && w.pane.Get() == servicesPaneID &&
+		(tree.services.selectedNode.Get() == servicesGroupHTTP || strings.HasPrefix(tree.services.selectedNode.Get(), servicesHTTPPrefix)) {
+		w.hideDock(tree, servicesPaneID)
 		return
 	}
 	tree.http.used.Set(true)
 	if tree.services != nil {
-		tree.services.section.Set(servicesTabHTTP)
+		tree.services.showGroup(servicesGroupHTTP)
+		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
 	w.refreshHTTPHistory(tree)
@@ -130,7 +136,7 @@ func (w *workbench) createHTTPRequestFile(tree *projectTree, work func() (string
 	go func() {
 		path, err := work()
 		w.cx.Post(func() {
-			if w.project.Get() != tree {
+			if tree.ctx != nil && tree.ctx.Err() != nil {
 				return
 			}
 			if err != nil {
@@ -209,7 +215,8 @@ func (w *workbench) runHTTPRequests(b *buffer, all bool, line int) {
 	run := &requestRun{cancel: done}
 	tree.http.used.Set(true)
 	if tree.services != nil {
-		tree.services.section.Set(servicesTabHTTP)
+		tree.services.showGroup(servicesGroupHTTP)
+		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
 	history.message.Set(locales.HttpSending(w.cx))
@@ -312,7 +319,7 @@ func (w *workbench) refreshHTTPHistory(tree *projectTree) {
 	go func() {
 		entries, err := h.store.List()
 		w.cx.Post(func() {
-			if w.project.Get() != tree || revision != h.listRevision {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || revision != h.listRevision {
 				return
 			}
 			if err != nil {
@@ -324,8 +331,13 @@ func (w *workbench) refreshHTTPHistory(tree *projectTree) {
 			if len(entries) == 0 {
 				h.selected.Set("")
 				h.active.Set(nil)
-			} else if !slices.ContainsFunc(entries, func(entry workspace.HTTPHistoryEntry) bool { return entry.ID == h.selected.Get() }) {
-				w.selectHTTPExchange(tree, entries[0].ID)
+			} else {
+				if !slices.ContainsFunc(entries, func(entry workspace.HTTPHistoryEntry) bool { return entry.ID == h.selected.Get() }) {
+					w.selectHTTPExchange(tree, entries[0].ID)
+				}
+				if tree.services != nil {
+					w.selectDefaultServiceIfEmpty(tree)
+				}
 			}
 		})
 	}()
@@ -345,7 +357,7 @@ func (w *workbench) selectHTTPExchange(tree *projectTree, id string) {
 			entry = &httpExchange{HTTPExchange: exchange, formatted: exchange.Response.FormattedBody()}
 		}
 		w.cx.Post(func() {
-			if w.project.Get() != tree || h.selected.Get() != id {
+			if (tree.ctx != nil && tree.ctx.Err() != nil) || h.selected.Get() != id {
 				return
 			}
 			if err != nil {
@@ -366,7 +378,7 @@ func (w *workbench) clearHTTPHistory(tree *projectTree) {
 	go func() {
 		err := h.store.Clear()
 		w.cx.Post(func() {
-			if w.project.Get() != tree {
+			if tree.ctx != nil && tree.ctx.Err() != nil {
 				return
 			}
 			h.clearing.Set(false)
@@ -445,13 +457,13 @@ func (w *workbench) httpToolbar(cx *core.Scope, tree *projectTree, tab *buffer) 
 		if filepath.IsAbs(path) {
 			path = filepath.Base(path)
 		}
-		overlays := core.Untracked(cx, w.draftOverlays)
+		overlays := core.Untracked(cx, func() map[string]string { return w.draftOverlaysFor(tree) })
 		ctx := cx.Context()
 		go func() {
 			data, err := tree.root.ReadHTTPEnvironments(path, overlays)
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
-					if err != nil {
+				if ctx.Err() == nil {
+					if err != nil && w.project.GetUntracked() == tree {
 						w.fileError.Set(tr.HttpFailed(w.reason(err)))
 					}
 					options.Set(data.Names())
@@ -502,23 +514,6 @@ func absoluteDocumentPath(tree *projectTree, path string) string {
 		return path
 	}
 	return filepath.Join(tree.root.Path, path)
-}
-
-func (w *workbench) httpResponseView(cx *core.Scope, tree *projectTree) core.Node {
-	tr, h := locales.For(cx), tree.http
-	return core.View{TestID: "services-tool-window", Role: core.RoleRegion, Label: tr.Services(),
-		Style: fill.Merge(core.Style{Overflow: core.Hidden}), StyleFunc: func() core.Style {
-			return core.Style{Background: w.toolWindowSurface(cx), CornerRadius: w.metrics().radius}
-		}, Children: []core.Node{
-			core.View{Style: row.Merge(core.Style{Gap: 5, Padding: core.Symmetric(2, 8)}), StyleFunc: func() core.Style {
-				return core.Style{Height: core.Pt(w.metrics().header)}
-			}, Children: []core.Node{
-				core.Text{Content: tr.Services(), Style: core.Style{FontWeight: ui.Semibold}},
-				w.findTab(cx, tr.HttpClient(), func() bool { return true }, h.ref.Focus), core.View{Style: fill},
-				w.dockControls(cx, tree, servicesPaneID, "services.hide", tr.HideToolWindow),
-			}},
-			w.httpHistoryView(cx, tree),
-		}}
 }
 
 func (w *workbench) httpHistoryView(cx *core.Scope, tree *projectTree) core.Node {

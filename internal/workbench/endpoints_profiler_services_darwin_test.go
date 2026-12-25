@@ -62,7 +62,7 @@ public class PingController {
 	app.WaitFor(`id:endpoints.list >> text:"/native/ping"`, uiWait)
 	app.Press("id:endpoints.open-http")
 	app.WaitFor("id:http-toolbar", uiWait)
-	app.WaitFor(`id:document-editor >> text:"GET http://localhost:8080/native/ping"`, uiWait)
+	app.WaitFor(`id:document-editor >> text:"GET http://localhost:8095/native/ping"`, uiWait)
 
 	// Profiler tool window -> Hot Spots -> jump to source
 	app.Post(func() { w.openProfileSnapshot(w.project.Get(), "snap.cpuprofile") })
@@ -73,12 +73,19 @@ public class PingController {
 	app.WaitFor("id:document-editor >> text:function compute", uiWait)
 	app.WaitUntil(uiWait, func() bool { return strings.HasPrefix(app.Find("id:caret-position").Text, "4:") })
 
-	// Services tool window -> Tomcat & Spring Boot tabs
+	// Services tool window -> clean Spring Boot tree by default, then add Tomcat and verify both panels
 	app.Post(func() { w.runAction(servicesToolID) })
 	app.WaitFor("id:services-tool-window", uiWait)
-	app.Press("id:services.tab.tomcat")
+	app.WaitFor("id:services.tree", uiWait)
+	app.WaitFor("id:services.tree.row.group:spring-boot", uiWait)
+	if app.Exists("id:services.tree.row.group:tomcat") || app.Exists("id:services.tree.row.group:docker") {
+		t.Fatal("clean Spring Boot project must not show empty Tomcat or Docker placeholder groups")
+	}
+	app.Post(func() { w.addTomcatConfigAndSelect(w.project.Get()) })
+	app.WaitFor("id:services.tree.row.group:tomcat", uiWait)
+	app.Press("id:services.tree.row.group:tomcat")
 	app.WaitFor("id:services.tomcat.panel", uiWait)
-	app.Press("id:services.tab.spring")
+	app.Press("id:services.tree.row.group:spring-boot")
 	app.WaitFor("id:services.spring.panel >> text:http://localhost:8095", uiWait)
 
 	// Remote Host Resource Indicator & Popover
@@ -107,5 +114,7 @@ public class PingController {
 	app.WaitFor("id:remote-resources.status", uiWait)
 	app.Press("id:remote-resources.status")
 	app.WaitFor("id:remote-resources.popover", uiWait)
-	app.WaitUntil(uiWait, func() bool { return strings.Contains(app.Find("id:remote-resources.host").Text, "native-remote-box (linux)") })
+	app.WaitUntil(uiWait, func() bool {
+		return strings.Contains(app.Find("id:remote-resources.host").Text, "native-remote-box (linux)")
+	})
 }

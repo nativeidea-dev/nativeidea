@@ -160,7 +160,8 @@ func TestMavenSettingsAutoDetectionDirectBinaryAndLocalizedNotFound(t *testing.T
 	writeSearchFixture(t, root, "pom.xml", "<project/>\n")
 
 	// Simulate stripped macOS GUI launch environment while providing a login-shell Maven install.
-	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	// Use an empty temp dir for PATH so Ubuntu runners' pre-installed /usr/bin/mvn does not intercept auto-detection.
+	t.Setenv("PATH", t.TempDir())
 	t.Setenv("MAVEN_HOME", "")
 	t.Setenv("M2_HOME", "")
 	t.Setenv("JAVA_HOME", "")

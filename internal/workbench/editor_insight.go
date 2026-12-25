@@ -250,7 +250,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		}
 		diags := diagnosticsAtHover(event, e.Diagnostics)
 		hasPluginHover := w.hasPluginHoverProviders(tab.fileType)
-		wantDoc := !prefs().HideHover && tree != nil && ((event.Range.Start != event.Range.End && (isGo || isUnifiedLSP || w.hoverDocProvider != nil)) || hasPluginHover)
+		wantDoc := !prefs().HideHover && ((tree != nil && event.Range.Start != event.Range.End && (isGo || isUnifiedLSP || w.hoverDocProvider != nil)) || hasPluginHover)
 		if len(diags) == 0 && !wantDoc {
 			return
 		}
@@ -310,7 +310,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 				}
 				return
 			}
-			path := tab.path.Get()
+			path := bufferPluginPath(tab)
 			lang := tab.fileType
 			text := tab.text
 			pluginHovers := w.matchingPluginHoverProviders(lang)
@@ -339,7 +339,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 				documentation.Set(newDocumentationHistory().push(entry))
 			}
 
-			if isUnifiedLSP && tree.trusted.Get() && tree.tools != nil && w.active.Get() == tab && w.openDialog.Get() == "" {
+			if isUnifiedLSP && tree != nil && tree.trusted.Get() && tree.tools != nil && w.active.Get() == tab && w.openDialog.Get() == "" {
 				uri := w.lspDocumentURI(tree, path)
 				snaps := w.lspSnapshotsForLanguage(tree, lang)
 				go func() {
@@ -376,7 +376,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 				})
 				return
 			}
-			if isGo && len(pluginHovers) > 0 && tree.trusted.Get() && tree.tools != nil {
+			if isGo && len(pluginHovers) > 0 && tree != nil && tree.trusted.Get() && tree.tools != nil {
 				session, snapshot := w.startGoSession(tree), w.goDocuments(tree)
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
@@ -621,7 +621,7 @@ func (w *workbench) hoverDiagnosticsSection(
 					},
 				}
 			},
-			OnPress: func(core.PressEvent) { onPress() },
+			OnPress:  func(core.PressEvent) { onPress() },
 			Children: children,
 		}
 	}
@@ -659,9 +659,9 @@ func (w *workbench) hoverDiagnosticsSection(
 			if showSource {
 				if src := formatDiagnosticSource(d); src != "" {
 					bodyChildren = append(bodyChildren, core.Text{
-						TestID:  "editor.hover.diagnostic.source",
-						Content: src,
-						Style:   core.Style{FontFamily: uiFont, FontSize: labelSize, LineHeight: labelSize * 1.35},
+						TestID:    "editor.hover.diagnostic.source",
+						Content:   src,
+						Style:     core.Style{FontFamily: uiFont, FontSize: labelSize, LineHeight: labelSize * 1.35},
 						StyleFunc: func() core.Style { return core.Style{Color: role(cx, "textMuted")()} },
 					})
 				}
