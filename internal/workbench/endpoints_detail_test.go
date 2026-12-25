@@ -525,7 +525,19 @@ paths:
 		t.Fatal("background refresh clobbered manual OpenAPI group collapse")
 	}
 
-	// Filtering temporarily expands matching groups; clearing filter restores the collapsed OpenAPI group.
+	// Filtering temporarily expands matching groups; Collapse All while filtering must NOT pollute
+	// collapsedByUser, so clearing the filter restores pre-filter expanded Spring and collapsed OpenAPI.
+	app.Type("id:endpoints.query", "orders")
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitem "Collapse All"`, uiWait)
+	app.Press(`role:menuitem "Collapse All"`)
+	app.WaitForGone(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.Clear("id:endpoints.query")
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.WaitForGone(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+
+	// Filtering for catalog temporarily expands OpenAPI; clearing restores OpenAPI collapsed.
 	app.Type("id:endpoints.query", "catalog")
 	app.WaitFor(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
 	app.Clear("id:endpoints.query")

@@ -384,8 +384,8 @@ func TestDiscoverOpenAPILineAndUTF16ColumnAccuracy(t *testing.T) {
 	}, "\n") + "\n"
 	writeTestFile(t, root, "specs/api.yaml", yamlSpec)
 
-	// Minified single-line JSON with CJK characters before the second operation to verify UTF-16 column conversion.
-	compactJSON := `{"openapi":"3.0.3","info":{"title":"Compact","version":"1.0"},"paths":{"/first":{"post":{"summary":"新增数据"}},"/second":{"get":{"summary":"查询详情"}}}}`
+	// Minified single-line JSON with CJK + supplementary emoji (2 UTF-16 units) before subsequent operations.
+	compactJSON := `{"openapi":"3.0.3","info":{"title":"Compact","version":"1.0"},"paths":{"/first":{"post":{"summary":"新增数据🚀"}},"/second":{"get":{"summary":"查询详情"}},"/third":{"delete":{"summary":"删除"}}}}`
 	writeTestFile(t, root, "specs/compact.json", compactJSON)
 
 	folder, err := OpenFolder(root)
@@ -418,15 +418,20 @@ func TestDiscoverOpenAPILineAndUTF16ColumnAccuracy(t *testing.T) {
 
 	firstJSON := find("specs/compact.json", "POST", "/first")
 	secondJSON := find("specs/compact.json", "GET", "/second")
-	if firstJSON == nil || secondJSON == nil {
+	thirdJSON := find("specs/compact.json", "DELETE", "/third")
+	if firstJSON == nil || secondJSON == nil || thirdJSON == nil {
 		t.Fatalf("missing minified OpenAPI JSON endpoints: %+v", endpoints)
 	}
 	wantFirstCol := UTF16Len(compactJSON[:strings.Index(compactJSON, `"post"`)])
 	wantSecondCol := UTF16Len(compactJSON[:strings.Index(compactJSON, `"get"`)])
+	wantThirdCol := UTF16Len(compactJSON[:strings.Index(compactJSON, `"delete"`)])
 	if firstJSON.Line != 0 || firstJSON.Column != wantFirstCol {
 		t.Fatalf("POST /first = line %d col %d, want line 0 col %d", firstJSON.Line, firstJSON.Column, wantFirstCol)
 	}
 	if secondJSON.Line != 0 || secondJSON.Column != wantSecondCol {
 		t.Fatalf("GET /second = line %d col %d, want line 0 col %d", secondJSON.Line, secondJSON.Column, wantSecondCol)
+	}
+	if thirdJSON.Line != 0 || thirdJSON.Column != wantThirdCol {
+		t.Fatalf("DELETE /third = line %d col %d, want line 0 col %d", thirdJSON.Line, thirdJSON.Column, wantThirdCol)
 	}
 }

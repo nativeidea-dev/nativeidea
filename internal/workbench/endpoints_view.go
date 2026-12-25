@@ -180,7 +180,9 @@ func (ep *projectEndpoints) expandAll(snap endpointsTreeSnapshot) {
 	if ep == nil {
 		return
 	}
-	clear(ep.collapsedByUser)
+	if !ep.filterExpanded {
+		clear(ep.collapsedByUser)
+	}
 	ep.expanded.Set(slices.Clone(snap.groupIDs))
 }
 
@@ -188,11 +190,13 @@ func (ep *projectEndpoints) collapseAll(snap endpointsTreeSnapshot) {
 	if ep == nil {
 		return
 	}
-	if ep.collapsedByUser == nil {
-		ep.collapsedByUser = make(map[string]bool)
-	}
-	for _, gid := range snap.groupIDs {
-		ep.collapsedByUser[gid] = true
+	if !ep.filterExpanded {
+		if ep.collapsedByUser == nil {
+			ep.collapsedByUser = make(map[string]bool)
+		}
+		for _, gid := range snap.groupIDs {
+			ep.collapsedByUser[gid] = true
+		}
 	}
 	ep.expanded.Set(nil)
 }

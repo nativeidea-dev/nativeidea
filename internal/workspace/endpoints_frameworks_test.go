@@ -622,3 +622,99 @@ func TestDiscoverSpringMultilineAnnotationsAndFeignPath(t *testing.T) {
 		t.Fatalf("unexpected multiline controller endpoint: %+v", ctrlEp)
 	}
 }
+
+func TestDiscoverSpringAnnotationCommentsUnclosedParensCRLFAndNestedParens(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Trailing comments with apostrophes and parens, URL with https://, CRLF line endings,
+	//    and an unclosed @GetMapping( (live edit) followed immediately by valid endpoints.
+	javaCRLF := strings.Join([]string{
+		"import org.springframework.web.bind.annotation.*;",
+		"@RestController",
+		`@RequestMapping("/api")`,
+		"public class CommentAndLiveEditController {",
+		"    @RequestMapping(",
+		`        value = "/apostrophe", // don't change path`,
+		"        method = RequestMethod.POST",
+		"    )",
+		"    public String withApostropheComment() { return \"ok\"; }",
+		"",
+		"    @RequestMapping(",
+		`        value = "/legacy-path", // legacy (v1)`,
+		"        method = RequestMethod.PUT",
+		"    )",
+		"    public String withParenComment() { return \"ok\"; }",
+		"",
+		"    @GetMapping(",
+		`    @PostMapping("/still-valid")`,
+		"    public String stillValid() { return \"ok\"; }",
+		"",
+		`    @GetMapping(value = "/items/(v1)")`,
+		"    public String withParenInLiteral() { return \"ok\"; }",
+		"}",
+	}, "\r\n") + "\r\n"
+	writeTestFile(t, root, "src/main/java/CommentAndLiveEditController.java", javaCRLF)
+
+	// 2. @FeignClient with https:// URL + trailing comment + paren inside URL string.
+	feignCRLF := strings.Join([]string{
+		"import org.springframework.cloud.openfeign.FeignClient;",
+		"import org.springframework.web.bind.annotation.*;",
+		"@FeignClient(",
+		`    name = "remote-svc",`,
+		`    url = "https://remote.example/(v1)", // keep https:// intact`,
+		`    path = "/remote"`,
+		")",
+		"public interface RemoteClient {",
+		`    @GetMapping("/ping")`,
+		"    String ping();",
+		"}",
+	}, "\r\n") + "\r\n"
+	writeTestFile(t, root, "src/main/java/RemoteClient.java", feignCRLF)
+
+	// 3. Kotlin nested arrayOf(...) inside @GetMapping.
+	writeTestFile(t, root, "src/main/kotlin/KotlinRoutes.kt", strings.Join([]string{
+		"import org.springframework.web.bind.annotation.*",
+		"@RestController",
+		"class KotlinRoutes {",
+		`    @GetMapping(value = arrayOf("/k1", "/k2"))`,
+		`    fun multi(): String = "ok"`,
+		"}",
+	}, "\n")+"\n")
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	endpoints, err := DiscoverEndpoints(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("DiscoverEndpoints: %v", err)
+	}
+
+	find := func(method, route string) *Endpoint {
+		for i := range endpoints {
+			if endpoints[i].Method == method && endpoints[i].Path == route {
+				return &endpoints[i]
+			}
+		}
+		return nil
+	}
+
+	if ep := find("POST", "/api/apostrophe"); ep == nil || ep.Handler != "CommentAndLiveEditController.withApostropheComment" {
+		t.Fatalf("missing POST /api/apostrophe (apostrophe in comment): got %+v", endpoints)
+	}
+	if ep := find("PUT", "/api/legacy-path"); ep == nil || ep.Handler != "CommentAndLiveEditController.withParenComment" {
+		t.Fatalf("missing PUT /api/legacy-path (parens in comment): got %+v", endpoints)
+	}
+	if ep := find("POST", "/api/still-valid"); ep == nil || ep.Handler != "CommentAndLiveEditController.stillValid" {
+		t.Fatalf("unclosed @GetMapping( swallowed valid endpoint POST /api/still-valid: got %+v", endpoints)
+	}
+	if ep := find("GET", "/api/items/(v1)"); ep == nil || ep.Handler != "CommentAndLiveEditController.withParenInLiteral" {
+		t.Fatalf("missing GET /api/items/(v1) (paren in string literal): got %+v", endpoints)
+	}
+	if ep := find("GET", "/remote/ping"); ep == nil || ep.Framework != "Spring Client" || ep.BaseURL != "https://remote.example/(v1)" {
+		t.Fatalf("unexpected RemoteClient endpoint: got %+v", ep)
+	}
+	if find("GET", "/k1") == nil || find("GET", "/k2") == nil {
+		t.Fatalf("missing Kotlin arrayOf routes /k1 and /k2: got %+v", endpoints)
+	}
+}
