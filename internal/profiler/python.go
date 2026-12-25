@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // ParsePythonTextStats parses Python cProfile text output, memray summary tables,
@@ -30,7 +32,8 @@ func ParsePythonTextStats(title, text string) (*Profile, error) {
 }
 
 // Example cProfile row:
-//   100/50    0.012    0.000    0.045    0.001 /app/service.py:42(process_order)
+//
+//	100/50    0.012    0.000    0.045    0.001 /app/service.py:42(process_order)
 var reCProfileRow = regexp.MustCompile(`^\s*(\d+)(?:/\d+)?\s+([0-9.]+)\s+[0-9.]+\s+([0-9.]+)\s+[0-9.]+\s+(.+?):(\d+)\((.+)\)\s*$`)
 
 func parseCProfileText(title, text string) (*Profile, error) {
@@ -92,9 +95,12 @@ func parseCProfileText(title, text string) (*Profile, error) {
 }
 
 // Memray summary row example:
-//   │ process_data at app/worker.py:88 │ 12.4 MB │ 4.2 MB │ 120 │
+//
+//	│ process_data at app/worker.py:88 │ 12.4 MB │ 4.2 MB │ 120 │
+//
 // or space-separated:
-//   process_data at app/worker.py:88   12.4 MB   4.2 MB   120
+//
+//	process_data at app/worker.py:88   12.4 MB   4.2 MB   120
 var reMemrayRow = regexp.MustCompile(`(?i)([A-Za-z0-9_<>.]+)\s+at\s+([^:\s│|]+):(\d+)\s*[│|]?\s*([0-9.]+)\s*(B|KB|KiB|MB|MiB|GB|GiB)\s*[│|]?\s*([0-9.]+)\s*(B|KB|KiB|MB|MiB|GB|GiB)`)
 
 func parseMemrayText(title, text string) (*Profile, error) {
@@ -164,7 +170,8 @@ func parseByteSize(numStr, unit string) int64 {
 }
 
 // Yappi stats row example:
-//   app/views.py:25 handle_request   42   0.015000   0.045000   0.001071
+//
+//	app/views.py:25 handle_request   42   0.015000   0.045000   0.001071
 var reYappiRow = regexp.MustCompile(`^\s*([^:\s]+):(\d+)\s+([A-Za-z0-9_<>.]+)\s+(\d+)(?:/\d+)?\s+([0-9.]+)\s+([0-9.]+)`)
 
 func parseYappiText(title, text string) (*Profile, error) {
@@ -269,7 +276,7 @@ func ReadPythonPStats(ctx context.Context, pythonBin, path string) (*Profile, er
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, pythonBin, "-c", pstatsMarshalReaderScript, path)
+	cmd := procutil.CommandContext(runCtx, pythonBin, "-c", pstatsMarshalReaderScript, path)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("read binary pstats via python: %w", err)

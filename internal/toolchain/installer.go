@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
@@ -183,7 +184,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 
 func (m *Manager) runGoPackageInstall(ctx context.Context, goBin, goPkg, unpackDir string, baseEnv []string) (string, error) {
 	cmdEnv := withEnvOverride(baseEnv, "GOBIN", unpackDir)
-	cmd := exec.CommandContext(ctx, goBin, "install", goPkg)
+	cmd := procutil.CommandContext(ctx, goBin, "install", goPkg)
 	cmd.Dir = unpackDir
 	cmd.Env = cmdEnv
 	out, err := cmd.CombinedOutput()
@@ -199,7 +200,7 @@ func (m *Manager) runGoPackageInstall(ctx context.Context, goBin, goPkg, unpackD
 func (m *Manager) runNPMPackageInstall(ctx context.Context, npmBin string, packages []string, unpackDir string, baseEnv []string) (string, error) {
 	args := []string{"install", "--prefix", unpackDir, "--no-audit", "--no-fund"}
 	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, npmBin, args...)
+	cmd := procutil.CommandContext(ctx, npmBin, args...)
 	cmd.Dir = unpackDir
 	cmd.Env = baseEnv
 	out, err := cmd.CombinedOutput()
@@ -227,12 +228,12 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 		venvPython = filepath.Join(venvDir, "Scripts", "python.exe")
 	}
 	if uvBin, err := m.lookPathFiltered("uv"); err == nil && uvBin != "" {
-		venvCmd := exec.CommandContext(ctx, uvBin, "venv", venvDir)
+		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir)
 		venvCmd.Dir = unpackDir
 		venvCmd.Env = baseEnv
 		if out, err := venvCmd.CombinedOutput(); err == nil {
 			args := append([]string{"pip", "install", "--python", venvPython}, packages...)
-			pipCmd := exec.CommandContext(ctx, uvBin, args...)
+			pipCmd := procutil.CommandContext(ctx, uvBin, args...)
 			pipCmd.Dir = unpackDir
 			pipCmd.Env = baseEnv
 			if out, err := pipCmd.CombinedOutput(); err == nil {
@@ -255,14 +256,14 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 	if pyBin == "" {
 		return "", errors.New("python3/uv not found on PATH")
 	}
-	venvCmd := exec.CommandContext(ctx, pyBin, "-m", "venv", venvDir)
+	venvCmd := procutil.CommandContext(ctx, pyBin, "-m", "venv", venvDir)
 	venvCmd.Dir = unpackDir
 	venvCmd.Env = baseEnv
 	if out, err := venvCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("python -m venv: %w", formatSubprocessError(err, out))
 	}
 	args := append([]string{"-m", "pip", "install", "--disable-pip-version-check"}, packages...)
-	pipCmd := exec.CommandContext(ctx, venvPython, args...)
+	pipCmd := procutil.CommandContext(ctx, venvPython, args...)
 	pipCmd.Dir = unpackDir
 	pipCmd.Env = baseEnv
 	if out, err := pipCmd.CombinedOutput(); err != nil {
@@ -281,7 +282,7 @@ func (m *Manager) runGemPackageInstall(ctx context.Context, gemBin string, packa
 	}
 	args := []string{"install", "--no-document", "--install-dir", gemHome, "--bindir", binDir}
 	args = append(args, packages...)
-	cmd := exec.CommandContext(ctx, gemBin, args...)
+	cmd := procutil.CommandContext(ctx, gemBin, args...)
 	cmd.Dir = unpackDir
 	cmd.Env = withEnvOverride(withEnvOverride(baseEnv, "GEM_HOME", gemHome), "GEM_PATH", gemHome)
 	out, err := cmd.CombinedOutput()
@@ -292,7 +293,7 @@ func (m *Manager) runGemPackageInstall(ctx context.Context, gemBin string, packa
 }
 
 func (m *Manager) runDotnetToolInstall(ctx context.Context, dotnetBin, pkg, unpackDir string, baseEnv []string) (string, error) {
-	cmd := exec.CommandContext(ctx, dotnetBin, "tool", "install", "--tool-path", unpackDir, pkg)
+	cmd := procutil.CommandContext(ctx, dotnetBin, "tool", "install", "--tool-path", unpackDir, pkg)
 	cmd.Dir = unpackDir
 	cmd.Env = baseEnv
 	out, err := cmd.CombinedOutput()
@@ -310,7 +311,7 @@ func (m *Manager) runCargoPackageInstall(ctx context.Context, cargoBin, pkg, git
 	if pkg != "" {
 		args = append(args, pkg)
 	}
-	cmd := exec.CommandContext(ctx, cargoBin, args...)
+	cmd := procutil.CommandContext(ctx, cargoBin, args...)
 	cmd.Dir = unpackDir
 	cmd.Env = baseEnv
 	out, err := cmd.CombinedOutput()
@@ -396,7 +397,7 @@ func (m *Manager) probeBinaryVersion(ctx context.Context, binPath string, args [
 	if binPath == "" || len(args) == 0 {
 		return ""
 	}
-	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd := procutil.CommandContext(ctx, binPath, args...)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {

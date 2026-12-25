@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // TypeScriptDiagnostic represents a single compiler diagnostic parsed from `tsc`.
@@ -357,7 +359,7 @@ func (f *Folder) StartTypeScriptWatch(ctx context.Context, settings TypeScriptSe
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, tscBin, args...)
+	cmd := procutil.CommandContext(ctx, tscBin, args...)
 	cmd.Dir = f.Path
 	cmd.WaitDelay = 500 * time.Millisecond
 	useProcessGroup(cmd)

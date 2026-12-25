@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +20,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -299,7 +299,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 		})
 
 		// Start remote target process with loopback forwarding.
-		cmd := exec.CommandContext(ctx, plan.Command, plan.Args...)
+		cmd := procutil.CommandContext(ctx, plan.Command, plan.Args...)
 		cmd.Dir = plan.LocalRoot
 		if len(plan.Env) > 0 {
 			cmd.Env = append(os.Environ(), plan.Env...)

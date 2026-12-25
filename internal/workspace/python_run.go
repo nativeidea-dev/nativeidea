@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -391,7 +393,7 @@ func (f *Folder) RunPython(ctx context.Context, task PythonRunTask, emit func(Go
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, spec.Executable, spec.Args...)
+	cmd := procutil.CommandContext(ctx, spec.Executable, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, task.OutputEncoding, ProcessTerminationTimeout(ctx), emit)
@@ -407,7 +409,7 @@ func (f *Folder) RunPythonTests(ctx context.Context, task PythonTestTask, emit f
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, spec.Executable, spec.Args...)
+	cmd := procutil.CommandContext(ctx, spec.Executable, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
 
@@ -1023,7 +1025,7 @@ func PythonModuleExists(ctx context.Context, pythonPath, moduleName string, trus
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, pythonPath, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", moduleName)
+	cmd := procutil.CommandContext(probeCtx, pythonPath, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", moduleName)
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
 	if err == nil {

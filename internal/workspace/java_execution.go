@@ -5,12 +5,13 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // JavaBuildOptions configures an IDE-delegated javac compilation.
@@ -166,7 +167,7 @@ func (f *Folder) RunJavaBuild(ctx context.Context, opts JavaBuildOptions, emit f
 				args = append(args, "-cp", cp)
 			}
 			args = append(args, toCompile...)
-			cmd := exec.CommandContext(ctx, javacBin, args...)
+			cmd := procutil.CommandContext(ctx, javacBin, args...)
 			cmd.Dir = workingDirectory
 			cmd.Env = env
 			if err := runTaskCommandWithTerminationTimeout(ctx, cmd, false, opts.OutputEncoding, grace, emit); err != nil {
@@ -200,7 +201,7 @@ func (f *Folder) RunJavaBuild(ctx context.Context, opts JavaBuildOptions, emit f
 				args = append(args, "-cp", cp)
 			}
 			args = append(args, toCompile...)
-			cmd := exec.CommandContext(ctx, javacBin, args...)
+			cmd := procutil.CommandContext(ctx, javacBin, args...)
 			cmd.Dir = workingDirectory
 			cmd.Env = env
 			if err := runTaskCommandWithTerminationTimeout(ctx, cmd, false, opts.OutputEncoding, grace, emit); err != nil {
@@ -297,7 +298,7 @@ func (f *Folder) RunJavaApplication(ctx context.Context, opts JavaRunOptions, em
 	args = append(args, mainClass)
 	args = append(args, opts.ProgramArgs...)
 
-	cmd := exec.CommandContext(ctx, javaBin, args...)
+	cmd := procutil.CommandContext(ctx, javaBin, args...)
 	cmd.Dir = workingDirectory
 	cmd.Env = javaProcessEnvironment(os.Environ(), opts.JDKHome, opts.Environment)
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, opts.OutputEncoding, ProcessTerminationTimeout(ctx), emit)
@@ -358,7 +359,7 @@ func (f *Folder) RunSingleJavaFile(ctx context.Context, opts SingleJavaFileRunOp
 	args = append(args, resolvedFile)
 	args = append(args, opts.ProgramArgs...)
 
-	cmd := exec.CommandContext(ctx, javaBin, args...)
+	cmd := procutil.CommandContext(ctx, javaBin, args...)
 	cmd.Dir = workingDirectory
 	cmd.Env = javaProcessEnvironment(os.Environ(), opts.JDKHome, opts.Environment)
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, opts.OutputEncoding, ProcessTerminationTimeout(ctx), emit)
@@ -486,7 +487,7 @@ func (f *Folder) RunJavaTests(ctx context.Context, opts JavaTestOptions, emit fu
 	}
 	args = append(args, runnerArgs...)
 
-	cmd := exec.CommandContext(ctx, javaBin, args...)
+	cmd := procutil.CommandContext(ctx, javaBin, args...)
 	cmd.Dir = workingDirectory
 	cmd.Env = javaProcessEnvironment(os.Environ(), opts.JDKHome, opts.Environment)
 

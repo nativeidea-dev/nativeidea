@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // ErrDockerUnavailable indicates the Docker CLI is missing or the daemon is unreachable.
@@ -101,7 +103,7 @@ func runDockerCapture(ctx context.Context, timeout time.Duration, dir, bin strin
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
+	cmd := procutil.CommandContext(runCtx, bin, args...)
 	configureDockerCmd(cmd)
 	if dir != "" {
 		cmd.Dir = dir
@@ -119,7 +121,7 @@ func runDockerCombined(ctx context.Context, timeout time.Duration, dir, bin stri
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, args...)
+	cmd := procutil.CommandContext(runCtx, bin, args...)
 	configureDockerCmd(cmd)
 	if dir != "" {
 		cmd.Dir = dir
@@ -422,7 +424,7 @@ func StreamDockerLogs(ctx context.Context, dockerBin, connection, containerID st
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := procutil.CommandContext(ctx, bin, args...)
 	configureDockerCmd(cmd)
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw

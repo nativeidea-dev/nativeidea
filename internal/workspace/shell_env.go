@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -150,7 +151,7 @@ func loginShellPrintCommand(shellName string) string {
 func runLoginShellProbe(shell string, args []string) map[string]string {
 	ctx, cancel := context.WithTimeout(context.Background(), shellEnvTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, args...)
+	cmd := procutil.CommandContext(ctx, shell, args...)
 	cmd.Stdin = nil
 	if home, err := os.UserHomeDir(); err == nil && dirExists(home) {
 		cmd.Dir = home

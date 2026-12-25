@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 var (
@@ -125,7 +127,7 @@ func SVNVersion(ctx context.Context, path, directory string) (version, executabl
 	if err != nil {
 		return "", "", err
 	}
-	cmd := exec.CommandContext(ctx, executable, "--version", "--quiet")
+	cmd := procutil.CommandContext(ctx, executable, "--version", "--quiet")
 	if directory != "" {
 		cmd.Dir = directory
 	}
@@ -217,7 +219,7 @@ func (f *Folder) svn(ctx context.Context, writeOp bool, args ...string) (string,
 	}
 	finalArgs = append(finalArgs, args[1:]...)
 
-	cmd := exec.CommandContext(ctx, executable, finalArgs...)
+	cmd := procutil.CommandContext(ctx, executable, finalArgs...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = time.Second

@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 var (
@@ -19,15 +21,14 @@ var (
 	procGenerateConsoleCtrlEvent = kernel32DLL.NewProc("GenerateConsoleCtrlEvent")
 )
 
-const (
-	windowsCreateNoWindow = 0x08000000
-	windowsCtrlBreakEvent = 1
-)
+const windowsCtrlBreakEvent = 1
 
 func useProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | windowsCreateNoWindow,
+	if cmd == nil {
+		return
 	}
+	procutil.HideWindow(cmd)
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return os.ErrProcessDone
@@ -37,9 +38,11 @@ func useProcessGroup(cmd *exec.Cmd) {
 }
 
 func useProcessGroupWithGrace(cmd *exec.Cmd, grace time.Duration) func() {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
+	if cmd == nil {
+		return func() {}
 	}
+	procutil.HideWindow(cmd)
+	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 	var mu sync.Mutex
 	finished := false
 	var forceTimer *time.Timer
@@ -48,11 +51,15 @@ func useProcessGroupWithGrace(cmd *exec.Cmd, grace time.Duration) func() {
 			return os.ErrProcessDone
 		}
 		pid := cmd.Process.Pid
+		if pid <= 0 {
+			return os.ErrProcessDone
+		}
 		if grace <= 0 {
 			return terminateWindowsProcessTree(cmd.Process)
 		}
-		// Try sending CTRL_BREAK_EVENT to the child's process group first; if
-		// there is no shared console, fall back immediately to killing the tree.
+		// Try sending CTRL_BREAK_EVENT to the child's process group first; with
+		// CREATE_NO_WINDOW there is no shared console so this returns 0 and we
+		// fall back immediately to killing the process tree without a popup.
 		if r, _, _ := procGenerateConsoleCtrlEvent.Call(windowsCtrlBreakEvent, uintptr(uint32(pid))); r == 0 {
 			return terminateWindowsProcessTree(cmd.Process)
 		}
@@ -84,8 +91,9 @@ func terminateWindowsProcessTree(proc *os.Process) error {
 	if proc == nil {
 		return os.ErrProcessDone
 	}
-	kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.Pid))
-	kill.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windowsCreateNoWindow}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kill := procutil.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.Pid))
 	if err := kill.Run(); err == nil {
 		return nil
 	}
@@ -103,8 +111,7 @@ func ForceKillProcess(pid int) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	kill := exec.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
-	kill.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windowsCreateNoWindow}
+	kill := procutil.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
 	if err := kill.Run(); err == nil {
 		return nil
 	}

@@ -8,20 +8,21 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
-	DefaultBranch   = "main"
-	settingsFile    = "settings.json"
-	pluginsFile     = "plugins.json"
-	metaFile        = "sync-meta.json"
-	schemaVersion   = 1
+	DefaultBranch = "main"
+	settingsFile  = "settings.json"
+	pluginsFile   = "plugins.json"
+	metaFile      = "sync-meta.json"
+	schemaVersion = 1
 )
 
 // Config holds user Settings Sync preferences.
@@ -293,7 +294,7 @@ func (e *Engine) git(ctx context.Context, dir string, args ...string) (string, e
 	if bin == "" {
 		bin = "git"
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := procutil.CommandContext(ctx, bin, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

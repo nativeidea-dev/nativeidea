@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -521,7 +523,7 @@ func (f *Folder) RunJSTests(ctx context.Context, task JSTestTask, emit func(GoEv
 		return err
 	}
 
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := procutil.CommandContext(ctx, exe, args...)
 	cmd.Dir = dir
 	cmd.WaitDelay = 2 * time.Second
 	if len(task.Environment) > 0 {

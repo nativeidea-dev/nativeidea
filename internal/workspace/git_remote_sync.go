@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // GitProgress reports incremental stage and percentage progress from a Git operation.
@@ -204,7 +206,7 @@ func (f *Folder) gitStreamProgress(ctx context.Context, operation string, enviro
 	if restricted {
 		env = append(env, "GIT_NO_LAZY_FETCH=1")
 	}
-	cmd := exec.CommandContext(ctx, executable, append(flags, args...)...)
+	cmd := procutil.CommandContext(ctx, executable, append(flags, args...)...)
 	cmd.Env = gitEnvironmentWithOverrides(env)
 	cmd.Dir = dir
 	cmd.WaitDelay = time.Second

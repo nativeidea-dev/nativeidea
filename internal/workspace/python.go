@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // PythonInterpreterKind classifies how a local Python interpreter was installed or created.
@@ -339,7 +341,7 @@ print(json.dumps({
     "sitePackages": sp,
 }))`
 
-	cmd := exec.CommandContext(probeCtx, clean, "-I", "-c", script)
+	cmd := procutil.CommandContext(probeCtx, clean, "-I", "-c", script)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -439,7 +441,7 @@ func CheckOutdatedPythonPackages(ctx context.Context, pythonPath string, trusted
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, pythonPath, "-m", "pip", "list", "--outdated", "--format=json")
+	cmd := procutil.CommandContext(ctx, pythonPath, "-m", "pip", "list", "--outdated", "--format=json")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -478,7 +480,7 @@ func CreatePythonVenv(ctx context.Context, basePython, targetDir string, trusted
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, basePython, "-m", "venv", targetDir)
+	cmd := procutil.CommandContext(ctx, basePython, "-m", "venv", targetDir)
 	cmd.WaitDelay = time.Second
 	var combined bytes.Buffer
 	cmd.Stdout = &combined
@@ -575,7 +577,7 @@ func runPythonPackageOp(ctx context.Context, pythonPath, op, pkg string) (string
 }
 
 func execCombined(ctx context.Context, bin string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := procutil.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = time.Second
 	var buf bytes.Buffer
 	cmd.Stdout = &buf

@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const rustToolchainFileMaxBytes = 64 << 10
@@ -546,7 +548,7 @@ func isExecutableFile(path string) bool {
 }
 
 func runProbeCommand(ctx context.Context, dir, binary string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := procutil.CommandContext(ctx, binary, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

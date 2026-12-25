@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // ErrMavenNotFound is returned when no usable Maven (or Maven Daemon) executable can be located.
@@ -435,7 +436,7 @@ func probeMavenVersion(ctx context.Context, resolved ResolvedMaven, opts MavenRe
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, resolved.Executable, "-version")
+	cmd := procutil.CommandContext(probeCtx, resolved.Executable, "-version")
 	baseEnv := opts.BaseEnv
 	if baseEnv == nil {
 		baseEnv = os.Environ()

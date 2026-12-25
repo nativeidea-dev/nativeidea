@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -584,7 +586,7 @@ func runFormatterCommand(ctx context.Context, dir, binary string, args []string,
 			return "", fs.ErrInvalid
 		}
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := procutil.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(content)
 	var stdout, stderr limitedBuffer

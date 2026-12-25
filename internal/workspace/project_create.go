@@ -8,10 +8,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type ProjectTemplate string
@@ -208,7 +209,7 @@ func CreateProject(ctx context.Context, request ProjectCreation, step func(Proje
 }
 
 func projectCreateCommand(ctx context.Context, dir, bin string, args, env []string, output func(string)) error {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := procutil.CommandContext(ctx, bin, args...)
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
 	useProcessGroup(cmd)
 	log, err := cmd.CombinedOutput()
@@ -234,7 +235,7 @@ func CloneProject(ctx context.Context, parent, name, remote, executable string, 
 		if recursive {
 			args = append(args, "--recurse-submodules")
 		}
-		cmd := exec.CommandContext(ctx, bin, append(args, "--", remote, dir)...)
+		cmd := procutil.CommandContext(ctx, bin, append(args, "--", remote, dir)...)
 		cmd.Dir = filepath.Dir(dir)
 		cmd.Env = append(gitEnvironment(), "GIT_TERMINAL_PROMPT=0")
 		cmd.WaitDelay = time.Second

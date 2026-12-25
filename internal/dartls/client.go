@@ -18,6 +18,7 @@ import (
 
 	"github.com/sourcegraph/jsonrpc2"
 
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 )
 
@@ -106,7 +107,7 @@ func StartWithExecutable(owner context.Context, root, executable string, publish
 		return nil, err
 	}
 	process, kill := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(process, binary, "language-server", "--protocol=lsp")
+	cmd := procutil.CommandContext(process, binary, "language-server", "--protocol=lsp")
 	cmd.Dir = realRoot
 	cmd.WaitDelay = time.Second
 	in, err := cmd.StdinPipe()

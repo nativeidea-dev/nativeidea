@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 var (
@@ -83,7 +85,7 @@ func (f *Folder) gitWithConfig(ctx context.Context, input string, environment, c
 	if restricted {
 		environment = append(environment, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1")
 	}
-	cmd := exec.CommandContext(ctx, executable, append(flags, args...)...)
+	cmd := procutil.CommandContext(ctx, executable, append(flags, args...)...)
 	cmd.Env = gitEnvironmentWithOverrides(environment)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(input)

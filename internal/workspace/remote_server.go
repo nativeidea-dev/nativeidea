@@ -22,6 +22,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver"
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver/bundle"
 )
@@ -191,7 +192,7 @@ func StartRemoteGoServerProcess(ctx context.Context, command string, args []stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := procutil.CommandContext(ctx, command, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open remote service stdin: %w", err)

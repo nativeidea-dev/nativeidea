@@ -9,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // DeploymentType identifies the filesystem used by a deployment server.
@@ -1785,7 +1786,7 @@ func runSFTPBatchOutput(ctx context.Context, server DeploymentServer, lines []st
 	if emit != nil {
 		emit(GoEvent{Action: "command", Output: renderTaskCommand(append([]string{"sftp"}, args...))})
 	}
-	command := exec.CommandContext(ctx, "sftp", args...)
+	command := procutil.CommandContext(ctx, "sftp", args...)
 	command.Dir = "."
 	command.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
 	var output bytes.Buffer

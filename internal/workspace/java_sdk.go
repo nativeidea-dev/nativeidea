@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type cachedJavaMajorEntry struct {
@@ -596,7 +598,7 @@ var javaVersionQuotePattern = regexp.MustCompile(`version\s+"([^"]+)"`)
 func probeJavaVersion(javaBin string) (version, vendor string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, javaBin, "-version")
+	cmd := procutil.CommandContext(ctx, javaBin, "-version")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

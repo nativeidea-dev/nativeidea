@@ -7,12 +7,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // FormatActionKind identifies a code formatting or source cleanup operation.
@@ -533,7 +534,7 @@ func runFormatProviderCommand(ctx context.Context, exePath string, args []string
 		ctx, cancel = context.WithTimeout(ctx, defaultFormatCLITimeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, exePath, args...)
+	cmd := procutil.CommandContext(ctx, exePath, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

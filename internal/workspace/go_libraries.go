@@ -3,9 +3,10 @@ package workspace
 import (
 	"context"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // GoSDKVersion reports the version selected by this project's Go settings.
@@ -23,7 +24,7 @@ func (f *Folder) GoSDKVersion(ctx context.Context) (string, error) {
 	}
 	tool.Env["GOPROXY"] = "off"
 	tool.Env["GOTOOLCHAIN"] = "local"
-	command := exec.CommandContext(ctx, binary, "env", "GOVERSION")
+	command := procutil.CommandContext(ctx, binary, "env", "GOVERSION")
 	command.Dir = f.Path
 	command.Env = tool.CommandEnvironment(os.Environ(), "")
 	output, err := command.Output()
