@@ -496,10 +496,13 @@ func TestServicesIdeaExpUIIconsDarkAndLight(t *testing.T) {
 		darkMustHave  []string
 	}{
 		{SpringBean, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
-		{ServiceHealth, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
-		{ServiceMappings, []string{"#3574F0", "#EDF3FF"}, []string{"#548AF7", "#25324D"}},
-		{ServiceEnvironment, []string{"#3574F0", "#6C707E", "#EDF3FF"}, []string{"#548AF7", "#CED0D6", "#25324D"}},
+		{ServiceHealth, []string{"#C76B30"}, []string{"#E0864F"}},
+		{ServiceMappings, []string{"#208A3C", "#E9F5E6"}, []string{"#57965C", "#253627"}},
+		{ServiceEnvironment, []string{"#C76B30"}, []string{"#E0864F"}},
 		{ServicePerformance, []string{"#3574F0", "#208A3C", "#6C707E"}, []string{"#548AF7", "#57965C", "#CED0D6"}},
+		{ServiceRerun, []string{"#208A3C", "#F2FCF3"}, []string{"#57965C", "#253627"}},
+		{RerunDebug, []string{"#208A3C", "#F2FCF3"}, []string{"#57965C", "#253627"}},
+		{GracefulExit, []string{"#DB3B4B"}, []string{"#DB5C5C"}},
 	}
 	for _, tc := range colored {
 		lightRaw := svgSource(variant{tc.name, false, false})
@@ -532,18 +535,20 @@ func TestServicesIdeaExpUIIconsDarkAndLight(t *testing.T) {
 		}
 	}
 
-	// Monochrome ServiceDashboard must auto-adapt via currentColor and parse at 16x16.
-	for _, dark := range []bool{false, true} {
-		raw := svgSource(variant{ServiceDashboard, dark, false})
-		if !bytes.Contains(raw, []byte("currentColor")) {
-			t.Errorf("ServiceDashboard dark=%t should resolve to monochrome currentColor", dark)
-		}
-		svg := ServiceDashboard.SVG(dark, 16)
-		if svg == nil {
-			t.Fatalf("ServiceDashboard dark=%t parsed to nil", dark)
-		}
-		if w, h := svg.Size(); w != 16 || h != 16 {
-			t.Errorf("ServiceDashboard dark=%t size = %v×%v, want 16×16", dark, w, h)
+	// Monochrome ServiceDashboard, ServiceNewTab, ServiceProfiler, Print, and ChevronLeft must auto-adapt via currentColor and parse at 16x16.
+	for _, mono := range []Name{ServiceDashboard, ServiceNewTab, ServiceProfiler, Print, ChevronLeft} {
+		for _, dark := range []bool{false, true} {
+			raw := svgSource(variant{mono, dark, false})
+			if !bytes.Contains(raw, []byte("currentColor")) {
+				t.Errorf("%s dark=%t should resolve to monochrome currentColor", mono, dark)
+			}
+			svg := mono.SVG(dark, 16)
+			if svg == nil {
+				t.Fatalf("%s dark=%t parsed to nil", mono, dark)
+			}
+			if w, h := svg.Size(); w != 16 || h != 16 {
+				t.Errorf("%s dark=%t size = %v×%v, want 16×16", mono, dark, w, h)
+			}
 		}
 	}
 

@@ -54,6 +54,8 @@ type projectServices struct {
 	threadDumps       *core.Signal[map[string][]*serviceThreadDump]
 	threadDumpCounter uint64
 	treeRef           base.TreeRef
+	treeFocused       *core.Signal[bool]
+	spinnerPhase      *core.Signal[int]
 
 	// Cached static Spring Boot application.* and Docker Compose metadata (loaded off engine goroutine)
 	springMetaLoaded    bool
@@ -132,6 +134,8 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		addTypeDialogOpen:     core.NewSignal(cx, false),
 		activeSubTabs:         core.NewSignalFunc(cx, map[string]string{}, nil),
 		threadDumps:           core.NewSignalFunc(cx, map[string][]*serviceThreadDump{}, nil),
+		treeFocused:           core.NewSignal(cx, false),
+		spinnerPhase:          core.NewSignal(cx, 0),
 		springHasDefaultCfg:   core.NewSignal(cx, false),
 		springDefaultInfo:     core.NewSignalFunc(cx, workspace.SpringBootServiceInfo{}, nil),
 		hasComposeFile:        core.NewSignal(cx, false),
@@ -307,6 +311,7 @@ func (s *projectServices) attachRunSession(session *goExecution) {
 	if typeID := runConfigEffectiveTypeID(session.config); typeID != "" {
 		s.expandGroup(servicesGroupIDForType(typeID))
 	}
+	s.treeFocused.Set(false)
 	s.setSubTabFor(id, servicesDetailTabConsole)
 	if st := s.actuatorStates[id]; st != nil {
 		st.reset()
@@ -336,6 +341,7 @@ func (s *projectServices) attachDebugSession(session *goDebugSession) {
 	if typeID := runConfigEffectiveTypeID(session.config); typeID != "" {
 		s.expandGroup(servicesGroupIDForType(typeID))
 	}
+	s.treeFocused.Set(false)
 	s.setSubTabFor(id, servicesDetailTabConsole)
 	if st := s.actuatorStates[id]; st != nil {
 		st.reset()
@@ -463,9 +469,12 @@ func (s *projectServices) recordSpringBootOutput(configID, chunk string, active 
 	prevActive := s.springActive[configID]
 	s.springActive[configID] = active
 	resolved := workspace.ResolveSpringBootService("", configID, "", nil, nil, combined, active)
+	lowerCombined := strings.ToLower(combined)
+	ready := strings.Contains(lowerCombined, "started on port") ||
+		(strings.Contains(combined, "Started ") && strings.Contains(lowerCombined, " in ") && strings.Contains(lowerCombined, " seconds"))
 	prevURL := s.springResolvedURL[configID]
 	s.springResolvedURL[configID] = resolved.BaseURL
-	nextSig := fmt.Sprintf("%s|%s|%s|%d", resolved.BaseURL, resolved.ManagementBaseURL, resolved.ActuatorBasePath, resolved.JVMPID)
+	nextSig := fmt.Sprintf("%s|%s|%s|%d|%t", resolved.BaseURL, resolved.ManagementBaseURL, resolved.ActuatorBasePath, resolved.JVMPID, ready)
 	prevSig := s.springResolvedSig[configID]
 	s.springResolvedSig[configID] = nextSig
 	changed := prevActive != active || prevURL != resolved.BaseURL || prevSig != nextSig
@@ -861,6 +870,7 @@ func (w *workbench) toggleServices() {
 	}
 	w.selectDefaultServiceIfEmpty(tree)
 	w.refreshSpringConfigMetadata(tree)
+	tree.services.treeFocused.Set(true)
 	tree.docks.show(servicesPaneID)
 	w.focusDock(tree, servicesPaneID, tree.services.treeRef.Focus)
 }
@@ -1003,23 +1013,12 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 	)
 
 	header := core.View{
-		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 8), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 10), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
 		StyleFunc: func() core.Style {
 			return core.Style{Height: core.Pt(w.metrics().header), BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
 			core.Text{ContentFunc: tr.Services, Style: core.Style{FontWeight: ui.Semibold}},
-			core.Text{
-				TestID: "services.header.count",
-				ContentFunc: func() string {
-					if n := w.runningServicesCount(tree); n > 0 {
-						return fmt.Sprintf("(%d)", n)
-					}
-					return ""
-				},
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
-			},
 			core.View{Style: fill},
 			core.View{
 				Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}),
@@ -1094,7 +1093,7 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		Style:       fill,
 		HandleLabel: tr.ServicesResizeSplit(),
 		Panels: []base.ResizablePanel{
-			{Size: func() core.Points { return 230 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree)}},
+			{Size: func() core.Points { return 240 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree)}},
 			{MinSize: 240, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{detailPane}},
 		},
 	}
@@ -1250,23 +1249,37 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		},
 		Children: []core.Node{icons.ViewOf(func() glyph {
 			if isActive() {
-				return icons.Rerun
+				return icons.ServiceRerun
 			}
 			return icons.Run
 		}, 16, nil)},
 	}
 
-	debugBtn := iconButton(cx, "services.detail.debug", tr.Debug, icons.Debug, 24, debugAction)
-	debugBtn.Disabled = func() bool {
+	debugDisabled := func() bool {
 		cfg, hasCfg := currentConfig()
 		return !hasCfg || !isDebuggableRunConfig(cfg)
 	}
-	debugBtn.StyleFunc = func() core.Style {
-		st := hoverStyle(cx)
-		if debugBtn.Disabled() {
-			st.Opacity = core.Alpha(.42)
-		}
-		return st
+	debugBtn := base.Button{
+		TestID: "services.detail.debug",
+		LabelFunc: func() string {
+			return tr.Debug()
+		},
+		Disabled: debugDisabled,
+		OnPress:  func(core.PressEvent) { debugAction() },
+		Style:    center.Merge(core.Style{Width: core.Pt(24), Height: core.Pt(24), CornerRadius: 4, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			st := hoverStyle(cx)
+			if debugDisabled() {
+				st.Opacity = core.Alpha(.42)
+			}
+			return st
+		},
+		Children: []core.Node{icons.ViewOf(func() glyph {
+			if isActive() {
+				return icons.RerunDebug
+			}
+			return icons.Debug
+		}, 16, nil)},
 	}
 
 	stopBtn := iconButton(cx, "services.detail.stop", func() string {
@@ -1330,6 +1343,18 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		st := hoverStyle(cx)
 		if !isActive() {
 			st.Opacity = core.Alpha(.42)
+		}
+		return st
+	}
+
+	perfState := svc.performanceState(w.cx, configID)
+	profilerBtn := iconButton(cx, "services.detail.profiler", tr.ServicesPerformance, icons.ServiceProfiler, 24, func() {
+		perfState.open.Set(!perfState.open.Get())
+	})
+	profilerBtn.StyleFunc = func() core.Style {
+		st := hoverStyle(cx)
+		if perfState.open.Get() {
+			st.Background = role(cx, "editorInlayBackground")()
 		}
 		return st
 	}
@@ -1402,14 +1427,14 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 
 	sep := core.View{
 		Style:     core.Style{Width: core.Pt(1), Height: core.Pt(16), Margin: core.Symmetric(0, 4), FlexShrink: core.NoShrink},
-		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
+		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "border")().Faded(0.75)} },
 	}
 
 	subTabPill := func(tabID, testID string, label func() string, icon glyph, closable bool, onClose func()) core.Node {
 		selected := func() bool { return svc.subTabFor(configID) == tabID }
 		children := []core.Node{}
 		if icon != "" {
-			children = append(children, icons.View(icon, 13, nil))
+			children = append(children, icons.View(icon, 14, nil))
 		}
 		children = append(children,
 			core.Text{ContentFunc: label, MaxLines: 1, Style: core.Style{FontSize: labelSize}},
@@ -1425,13 +1450,19 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			LabelFunc: label,
 			Selected:  selected,
 			OnPress:   func(core.PressEvent) { svc.setSubTabFor(configID, tabID) },
-			Style:     row.Merge(core.Style{Height: core.Pt(22), Gap: 4, Padding: core.Symmetric(0, 8), CornerRadius: 4}),
+			Style:     row.Merge(core.Style{Height: core.Pt(24), Gap: 5, Padding: core.Symmetric(0, 9), CornerRadius: 6, BorderWidth: 1}),
 			StyleFunc: func() core.Style {
 				st := hoverStyle(cx)
+				st.BorderColor = core.Transparent
 				st.Color = role(cx, "text")()
 				if selected() {
-					st.Background = role(cx, "toolbarSelected")()
-					st.Hover = &core.Style{Background: st.Background}
+					// IntelliJ IDEA subtle neutral elevated pill (NEVER bright saturated blue).
+					bg := role(cx, "editorInlayBackground")()
+					border := role(cx, "border")().Faded(0.65)
+					st.Background = bg
+					st.BorderColor = border
+					st.Color = role(cx, "strong")()
+					st.Hover = &core.Style{Background: bg, BorderColor: border}
 				}
 				return st
 			},
@@ -1467,7 +1498,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		return base.Tabs{
 			TestID:   "services.detail.tabs",
 			Label:    tr.Services(),
-			Style:    row.Merge(core.Style{Height: core.Pt(24), Gap: 2, FlexShrink: core.NoShrink}),
+			Style:    row.Merge(core.Style{Height: core.Pt(24), Gap: 4, FlexShrink: core.NoShrink}),
 			Children: tabNodes,
 		}
 	})
@@ -1499,57 +1530,20 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		},
 	}
 
-	baseURLPill := core.Show{
-		When: func() bool {
-			_, u := currentServiceMeta()
-			return u != ""
-		},
-		Then: func(cx *core.Scope) core.Node {
-			return base.Button{
-				TestID: "services.detail.baseurl",
-				LabelFunc: func() string {
-					_, u := currentServiceMeta()
-					return u
-				},
-				OnPress: func(core.PressEvent) {
-					if _, u := currentServiceMeta(); u != "" {
-						w.cx.OpenURL(u, nil)
-					}
-				},
-				Style: row.Merge(core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 4, FlexShrink: core.NoShrink}),
-				StyleFunc: func() core.Style {
-					st := hoverStyle(cx)
-					st.Color = role(cx, "link")()
-					return st
-				},
-				Children: []core.Node{
-					core.Text{
-						ContentFunc: func() string {
-							_, u := currentServiceMeta()
-							return u
-						},
-						MaxLines: 1,
-						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize},
-					},
-				},
-			}
-		},
-	}
-
 	middleScroll := core.Scroll{
 		Horizontal:    true,
 		HideIndicator: true,
 		Style:         core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Height: core.Pt(24)},
 		Children: []core.Node{
 			core.View{
-				Style: row.Merge(core.Style{MinWidth: core.Pct(100), Height: core.Pt(24), Gap: 2}),
+				Style: row.Merge(core.Style{MinWidth: core.Pct(100), Height: core.Pt(24), Gap: 3}),
 				Children: []core.Node{
-					dumpBtn, exitBtn, moreBtn,
 					sep,
+					dumpBtn, exitBtn, profilerBtn, moreBtn,
+					core.View{Style: core.Style{Width: core.Pt(4), FlexShrink: core.NoShrink}},
 					subTabs,
 					core.View{Style: fill},
 					jumpDebugBtn,
-					baseURLPill,
 				},
 			},
 		},
@@ -1558,7 +1552,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 	header := core.View{
 		TestID: "services.detail.header",
 		Role:   core.RoleToolbar,
-		Style:  row.Merge(core.Style{Height: core.Pt(30), Gap: 2, Padding: core.Symmetric(0, 6), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink, Overflow: core.Hidden}),
+		Style:  row.Merge(core.Style{Height: core.Pt(32), Gap: 3, Padding: core.Symmetric(0, 8), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink, Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			return core.Style{BorderColor: role(cx, "line")()}
 		},
@@ -1568,11 +1562,8 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 				When: hasSession,
 				Then: func(cx *core.Scope) core.Node {
 					return core.View{
-						Style: row.Merge(fill).Merge(core.Style{Gap: 2, Overflow: core.Hidden}),
-						Children: []core.Node{
-							middleScroll,
-							w.servicesPerformanceToggleButton(cx, tree, configID),
-						},
+						Style:    row.Merge(fill).Merge(core.Style{Gap: 2, Overflow: core.Hidden}),
+						Children: []core.Node{middleScroll},
 					}
 				},
 			},
@@ -1626,26 +1617,33 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		return u
 	}
 
+	navBox := &consoleNavBox{}
+
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		bind := bindingMemo.Get()
 		switch bind.tabID {
 		case servicesDetailTabBeans:
+			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorBeansView(cx, tree, configID, isActive, runAction, hasCfg)
 		case servicesDetailTabHealth:
+			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorHealthView(cx, tree, configID, isActive, runAction, hasCfg)
 		case servicesDetailTabMappings:
+			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorMappingsView(cx, tree, configID, isActive, baseURLOnly, runAction, hasCfg)
 		case servicesDetailTabEnv:
+			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorEnvView(cx, tree, configID, isActive, runAction, hasCfg)
 		}
 		if bind.dump != nil {
-			return w.serviceThreadDumpView(cx, tree, bind.workDir, bind.dump)
+			return w.serviceThreadDumpView(cx, tree, bind.workDir, bind.dump, navBox)
 		}
 		if bind.console == nil {
+			navBox.set(consoleLinkNav{})
 			return core.View{
 				TestID: "services.detail.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
@@ -1672,7 +1670,21 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 				})
 			}
 		})
-		return w.executionConsoleWithVerticalToolbar(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
+		consoleNode, nav := w.executionConsoleWithNav(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
+		navBox.set(nav)
+		return consoleNode
+	})
+
+	// Far-right vertical console toolbar sits to the RIGHT of the vertical "< 性能" strip, matching IntelliJ IDEA 1:1.
+	consoleVToolbar := core.Dynamic(func(cx *core.Scope) core.Node {
+		bind := bindingMemo.Get()
+		if bind.dump != nil {
+			return w.servicesConsoleVerticalToolbar(cx, "services-threaddump-"+bind.dump.id, &bind.dump.console, navBox)
+		}
+		if bind.tabID == servicesDetailTabConsole && bind.console != nil {
+			return w.servicesConsoleVerticalToolbar(cx, "services-console", bind.console, navBox)
+		}
+		return nil
 	})
 
 	contentRow := core.View{
@@ -1685,20 +1697,31 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			Overflow:   core.Hidden,
 		},
 		Children: []core.Node{
-			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden}, Children: []core.Node{body}},
+			core.View{
+				Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden},
+				Children: []core.Node{body},
+			},
 			core.Show{
 				When: hasSession,
 				Then: func(cx *core.Scope) core.Node {
 					return w.servicesPerformancePanel(cx, tree, configID, isActive, baseURLOnly)
 				},
 			},
+			core.Show{
+				When: hasSession,
+				Then: func(cx *core.Scope) core.Node {
+					return w.servicesPerformanceVerticalStrip(cx, tree, configID)
+				},
+			},
+			consoleVToolbar,
 		},
 	}
 
 	return core.View{
-		TestID:   "services.detail.panel",
-		Style:    fill.Merge(core.Style{Overflow: core.Hidden}),
-		Children: []core.Node{header, contentRow},
+		TestID:    "services.detail.panel",
+		Style:     fill.Merge(core.Style{Overflow: core.Hidden}),
+		OnFocusIn: func() { svc.treeFocused.Set(false) },
+		Children:  []core.Node{header, contentRow},
 	}
 }
 
@@ -1813,7 +1836,7 @@ func (w *workbench) closeServiceThreadDumpTab(tree *projectTree, configID, dumpI
 	}
 }
 
-func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, workDir string, dump *serviceThreadDump) core.Node {
+func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, workDir string, dump *serviceThreadDump, navBox *consoleNavBox) core.Node {
 	tr := locales.For(cx)
 	dump.console.onSourceLink = func(link workspace.PythonSourceLink) {
 		w.openPythonSourceLink(tree, workDir, link)
@@ -1848,13 +1871,15 @@ func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, wor
 			},
 		},
 	}
+	consoleNode, nav := w.executionConsoleWithNav(cx, servicesPaneID, "services-threaddump-"+dump.id, tr.ServicesThreadDump, &dump.console, findField)
+	navBox.set(nav)
 	return core.View{
 		TestID: "services.threaddump.view." + dump.id,
 		Style:  fill,
 		Children: []core.Node{
 			statusBar,
 			notice(cx, "services.threaddump.error", dump.errText),
-			w.executionConsoleWithVerticalToolbar(cx, servicesPaneID, "services-threaddump-"+dump.id, tr.ServicesThreadDump, &dump.console, findField),
+			consoleNode,
 		},
 	}
 }

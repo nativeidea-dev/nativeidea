@@ -1,11 +1,14 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -55,6 +58,7 @@ type serviceTreeRow struct {
 	secondary      string
 	icon           glyph
 	running        bool
+	starting       bool
 	debugging      bool
 	failed         bool
 	configID       string
@@ -75,6 +79,7 @@ type serviceTreeModel struct {
 	byID         map[string]serviceTreeRow
 	allGroupIDs  []string
 	filterActive bool
+	hasStarting  bool
 }
 
 func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages) serviceTreeModel {
@@ -159,11 +164,24 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				if hideStopped && !active {
 					continue
 				}
-				portLabel := ""
-				if active && sb.Port > 0 {
-					portLabel = fmt.Sprintf(":%d", sb.Port)
+				starting := false
+				if active {
+					svc.mu.Lock()
+					logs := svc.springLiveLogs[sb.ConfigID]
+					svc.mu.Unlock()
+					lowerLogs := strings.ToLower(logs)
+					ready := strings.Contains(lowerLogs, "started on port") ||
+						(strings.Contains(logs, "Started ") && strings.Contains(lowerLogs, " in ") && strings.Contains(lowerLogs, " seconds"))
+					starting = !ready
 				}
-				if !matchesFilter(sb.Name, portLabel+" "+sb.BaseURL) {
+				if starting {
+					model.hasStarting = true
+				}
+				filterHint := sb.BaseURL
+				if sb.Port > 0 {
+					filterHint = fmt.Sprintf(":%d %s", sb.Port, sb.BaseURL)
+				}
+				if !matchesFilter(sb.Name, filterHint) {
 					continue
 				}
 				children = append(children, serviceTreeRow{
@@ -171,9 +189,9 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 					parentID:  servicesGroupSpring,
 					groupType: "spring-boot",
 					label:     sb.Name,
-					secondary: portLabel,
 					icon:      icons.SpringBoot,
 					running:   active,
+					starting:  starting,
 					debugging: debugging,
 					failed:    failed,
 					configID:  sb.ConfigID,
@@ -657,6 +675,34 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		return w.buildServiceTreeModel(tree, tr)
 	}, nil)
 
+	// Drive the 8-spoke starting spinner only while Services is visible, active, and at least one row is starting.
+	cx.Effect(func() {
+		if !tree.docks.visible(servicesPaneID) || w.project.Get() != tree || cx.Env().Lifecycle() != core.LifecycleActive {
+			return
+		}
+		if !treeModel.Get().hasStarting || ui.ReduceMotion(cx) {
+			return
+		}
+		spinCtx, cancel := context.WithCancel(cx.Context())
+		cx.Cleanup(cancel)
+		go func() {
+			ticker := time.NewTicker(90 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-spinCtx.Done():
+					return
+				case <-ticker.C:
+					w.cx.Post(func() {
+						if spinCtx.Err() == nil {
+							svc.spinnerPhase.Update(func(p int) int { return (p + 1) % 8 })
+						}
+					})
+				}
+			}
+		}()
+	})
+
 	// Reconcile stale selection whenever groups/configs are removed (e.g. removing a config type or deleting the last Tomcat).
 	cx.Effect(func() {
 		if !tree.docks.visible(servicesPaneID) || w.project.Get() != tree {
@@ -755,6 +801,28 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		}
 	})
 
+	newTabBtn := popupButton(iconButton(cx, "services.new-tab", tr.ServicesNewTab, icons.ServiceNewTab, 24, nil), func() []desktop.MenuItem {
+		menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
+		return []desktop.MenuItem{
+			{Label: tr.ServicesDashboard(), Icon: menuIcon(icons.ServiceDashboard), OnSelect: func() {
+				svc.showDashboard.Set(true)
+				sel := svc.selectedNode.GetUntracked()
+				if cur, ok := treeModel.GetUntracked().byID[sel]; ok && cur.parentID != "" {
+					w.selectServiceNode(tree, cur.parentID)
+					return
+				}
+				w.selectServiceNode(tree, servicesGroupSpring)
+			}},
+			{Separator: true},
+			{Label: tr.ServicesAddRunConfig(), Icon: menuIcon(icons.Settings), OnSelect: func() {
+				w.showRunConfig()
+			}},
+			{Label: tr.ServicesAddRunConfigType(), Icon: menuIcon(icons.Run), OnSelect: func() {
+				svc.addTypeDialogOpen.Set(true)
+			}},
+		}
+	})
+
 	expandAll := func() {
 		m := treeModel.GetUntracked()
 		svc.expandedGroups.Set(slices.Clone(m.allGroupIDs))
@@ -765,20 +833,21 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 
 	treeToolbarSep := core.View{
 		Style:     core.Style{Width: core.Pt(1), Height: core.Pt(14), Margin: core.Symmetric(0, 4), FlexShrink: core.NoShrink},
-		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
+		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "border")().Faded(0.75)} },
 	}
 
 	toolbar := core.View{
 		TestID: "services.tree.toolbar",
 		Role:   core.RoleToolbar,
 		Label:  tr.Services(),
-		Style:  row.Merge(core.Style{Height: core.Pt(30), Gap: 2, Padding: core.Symmetric(0, 6), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{Height: core.Pt(32), Gap: 2, Padding: core.Symmetric(0, 6), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
 		StyleFunc: func() core.Style {
 			return core.Style{BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
 			addBtn,
 			viewOptsBtn,
+			newTabBtn,
 			treeToolbarSep,
 			iconButton(cx, "services.expand-all", tr.ServicesExpandAll, icons.ExpandAll, 24, expandAll),
 			iconButton(cx, "services.collapse-all", tr.ServicesCollapseAll, icons.CollapseAll, 24, collapseAll),
@@ -844,6 +913,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			return nil
 		},
 		OnSelectedChange: func(id string) {
+			svc.treeFocused.Set(true)
 			w.selectServiceNode(tree, id)
 			if r, ok := treeModel.GetUntracked().byID[id]; ok {
 				switch {
@@ -877,11 +947,15 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		ListStyle: core.Style{Padding: core.Symmetric(4, 6)},
 		ItemStyleFunc: func() core.Style {
 			p := cx.Palette()
+			selBg := role(cx, "editorInlayBackground")()
+			if svc.treeFocused.Get() && w.pane.Get() == servicesPaneID {
+				selBg = p.Selection
+			}
 			return core.Style{
 				Height:       core.Pt(max(w.metrics().row, 26)),
 				Padding:      core.Symmetric(0, 6),
 				CornerRadius: 6,
-				AriaSelected: &core.Style{Background: p.Selection},
+				AriaSelected: &core.Style{Background: selBg},
 				Hover:        &core.Style{Background: p.Colors["treeHover"]},
 			}
 		},
@@ -919,16 +993,56 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 				},
 			}
 
-			// Composite service icon with status badge overlay (running green dot, debugging bug/info badge, failed red dot).
-			iconWithBadge := core.View{
+			// Composite service icon with starting spinner or status badge overlay (zero core.Dynamic inside Row).
+			startingSpinner := core.Canvas{
+				Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), FlexShrink: core.NoShrink},
+				StyleFunc: func() core.Style {
+					cur, found := currentRow()
+					if !found || cur.isGroup || !cur.starting {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{}
+				},
+				Draw: func(d *core.Drawing, sz core.Size) {
+					phase := svc.spinnerPhase.Get()
+					dia := float32(min(sz.Width, sz.Height))
+					if dia <= 0 {
+						return
+					}
+					cxPt, cyPt := float32(sz.Width)/2, float32(sz.Height)/2
+					r0, r1 := dia*0.23, dia*0.45
+					baseColor := role(cx, "textMuted")()
+					d.SetLineWidth(max(float32(1.4), dia*0.12)).SetLineCap(core.CapRound)
+					for i := range 8 {
+						age := (8 + phase - i) % 8
+						angle := float64(i) * (math.Pi / 4)
+						sin, cos := float32(math.Sin(angle)), float32(math.Cos(angle))
+						opacity := 0.22 + 0.78*float32(8-age)/8
+						d.BeginPath().
+							MoveTo(cxPt+r0*sin, cyPt-r0*cos).
+							LineTo(cxPt+r1*sin, cyPt-r1*cos).
+							SetStrokeColor(ui.Alpha(baseColor, opacity)).
+							Stroke()
+					}
+				},
+			}
+
+			staticIconGroup := core.View{
 				Style: core.Style{Position: core.Relative, Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+				StyleFunc: func() core.Style {
+					cur, found := currentRow()
+					if found && !cur.isGroup && cur.starting {
+						return core.Style{Display: core.DisplayNone}
+					}
+					return core.Style{}
+				},
 				Children: []core.Node{
 					icons.ViewOf(func() glyph {
 						if cur, found := currentRow(); found && cur.icon != "" {
 							return cur.icon
 						}
 						return icons.ToolServices
-					}, 14, nil),
+					}, 15, nil),
 					core.View{
 						Style: core.Style{
 							Position:     core.Absolute,
@@ -974,6 +1088,11 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 						},
 					},
 				},
+			}
+
+			iconWithBadge := core.View{
+				Style:    core.Style{Position: core.Relative, Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+				Children: []core.Node{startingSpinner, staticIconGroup},
 			}
 
 			httpBadge := core.View{
@@ -1066,6 +1185,10 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 						StyleFunc: func() core.Style {
 							cur, found := currentRow()
 							st := w.textStyle(bodySize)
+							if found && !cur.isGroup && cur.running && cur.exchangeID == "" {
+								st.FontWeight = ui.Bold
+								st.Color = role(cx, "strong")()
+							}
 							if found && cur.failed && cur.exchangeID == "" {
 								st.Color = cx.Palette().Danger
 							}
@@ -1082,6 +1205,10 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 						MaxLines: 1,
 						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
 						StyleFunc: func() core.Style {
+							cur, found := currentRow()
+							if !found || cur.secondary == "" {
+								return core.Style{Display: core.DisplayNone}
+							}
 							return core.Style{Color: role(cx, "textMuted")()}
 						},
 					},
@@ -1090,13 +1217,20 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		},
 	}
 
+	treeHost := core.View{
+		Style:      fill,
+		OnFocusIn:  func() { svc.treeFocused.Set(true) },
+		OnFocusOut: func() { svc.treeFocused.Set(false) },
+		Children:   []core.Node{treeView},
+	}
+
 	return core.View{
 		TestID: "services.tree.pane",
 		Style:  fill.Merge(core.Style{Borders: core.Edges{Right: 1}}),
 		StyleFunc: func() core.Style {
 			return core.Style{BorderColor: role(cx, "line")()}
 		},
-		Children: []core.Node{toolbar, filterBar, treeView},
+		Children: []core.Node{toolbar, filterBar, treeHost},
 	}
 }
 

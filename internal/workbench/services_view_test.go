@@ -421,9 +421,10 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 		t.Fatal("stopped service row must not display port suffix")
 	}
 
-	// Left tree toolbar: compact left-aligned (+, View Options, divider, Expand All, Collapse All), no edit icon.
+	// Left tree toolbar: compact left-aligned (+, View Options, New Tab, divider, Expand All, Collapse All), no edit icon.
 	app.WaitFor("id:services.add", uiWait)
 	app.WaitFor("id:services.view-options", uiWait)
+	app.WaitFor("id:services.new-tab", uiWait)
 	app.WaitFor("id:services.expand-all", uiWait)
 	app.WaitFor("id:services.collapse-all", uiWait)
 	if app.Exists("id:services.edit-config") {
@@ -431,7 +432,7 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 	}
 	treePaneBounds := app.Find("id:services.tree.pane").Bounds()
 	expandBounds := app.Find("id:services.expand-all").Bounds()
-	if expandBounds.Origin.X > treePaneBounds.Origin.X+110 {
+	if expandBounds.Origin.X > treePaneBounds.Origin.X+120 {
 		t.Fatalf("Expand All should be compactly grouped on left of tree toolbar, got x=%v (pane x=%v, w=%v)",
 			expandBounds.Origin.X, treePaneBounds.Origin.X, treePaneBounds.Size.Width)
 	}
@@ -477,7 +478,8 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 	app.Post(func() { w.cx.SetLocale("en") })
 	app.WaitFor(`id:services.detail.empty >> text:"Start/stop selected configuration"`, uiWait)
 
-	// (c) Running Spring Boot service: shows live port in tree, Console/Actuator tabs, live URL, Thread Dump/Exit, and unclipped Performance toggle.
+	// (c) Running Spring Boot service: clean tree row (no :8091 suffix), Console/Actuator tabs, Thread Dump/Exit/Profiler,
+	// no top-toolbar URL clutter, vertical "< Perf" strip positioned to the left of the far-right vertical Console toolbar.
 	release := make(chan struct{})
 	var closeReleaseOnce sync.Once
 	stopRelease := func() { closeReleaseOnce.Do(func() { close(release) }) }
@@ -500,7 +502,10 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 		}, nil)
 	})
 
-	app.WaitFor("id:services.tree.row.run:spring-boot:orders >> text::8091", uiWait)
+	app.WaitFor("id:services-console >> text:Tomcat started on port 8091", uiWait)
+	if app.Exists("id:services.tree.row.run:spring-boot:orders >> text::8091") {
+		t.Fatal("running Spring Boot tree row must not display trailing :8091 port suffix")
+	}
 	app.WaitFor("id:services.detail.tab.console", uiWait)
 	app.WaitFor("id:services.detail.tab.beans", uiWait)
 	app.WaitFor("id:services.detail.tab.health", uiWait)
@@ -508,30 +513,41 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 	app.WaitFor("id:services.detail.tab.env", uiWait)
 	app.WaitFor("id:services.detail.thread-dump", uiWait)
 	app.WaitFor("id:services.detail.exit", uiWait)
-	app.WaitFor("id:services.detail.baseurl >> text:http://localhost:8091", uiWait)
+	app.WaitFor("id:services.detail.profiler", uiWait)
+	app.WaitFor("id:services-console.export", uiWait)
+	if app.Exists("id:services.detail.baseurl") {
+		t.Fatal("running top detail toolbar must not display baseurl pill")
+	}
 
-	// Verify Performance toggle button sits cleanly inside services-tool-window without clipping.
+	// Verify vertical Performance strip sits cleanly between Console and far-right Console toolbar without clipping.
 	perfToggle := app.WaitFor("id:services.perf.toggle", uiWait)
+	vtoolbar := app.WaitFor("id:services-console.vtoolbar", uiWait)
 	winBounds := app.Find("id:services-tool-window").Bounds()
 	toggleBounds := perfToggle.Bounds()
-	if toggleBounds.Size.Width < 50 {
-		t.Fatalf("Performance toggle width = %v, expected unclipped icon+label button (>=50)", toggleBounds.Size.Width)
+	vbarBounds := vtoolbar.Bounds()
+	if toggleBounds.Size.Width < 22 || toggleBounds.Size.Height < 100 {
+		t.Fatalf("vertical Performance strip bounds = %+v, expected full-height vertical strip (>=22x100)", toggleBounds)
 	}
-	if toggleBounds.Origin.X+toggleBounds.Size.Width > winBounds.Origin.X+winBounds.Size.Width+0.5 {
-		t.Fatalf("Performance toggle clips past right edge: toggle=%+v window=%+v", toggleBounds, winBounds)
+	if toggleBounds.Origin.X+toggleBounds.Size.Width > vbarBounds.Origin.X+0.5 {
+		t.Fatalf("vertical Performance strip should sit to the left of console vertical toolbar: toggle=%+v vbar=%+v", toggleBounds, vbarBounds)
+	}
+	if vbarBounds.Origin.X+vbarBounds.Size.Width > winBounds.Origin.X+winBounds.Size.Width+0.5 {
+		t.Fatalf("far-right vertical console toolbar clips past right edge: vbar=%+v window=%+v", vbarBounds, winBounds)
 	}
 	app.Press("id:services.perf.toggle")
 	drawer := app.WaitFor("id:services.perf.drawer", uiWait)
 	drawerBounds := drawer.Bounds()
+	if drawerBounds.Origin.X+drawerBounds.Size.Width > toggleBounds.Origin.X+0.5 {
+		t.Fatalf("Performance drawer should sit to the left of vertical Performance strip: drawer=%+v toggle=%+v", drawerBounds, toggleBounds)
+	}
 	if drawerBounds.Origin.X+drawerBounds.Size.Width > winBounds.Origin.X+winBounds.Size.Width+0.5 {
 		t.Fatalf("Performance drawer clips past right edge: drawer=%+v window=%+v", drawerBounds, winBounds)
 	}
 	app.Press("id:services.perf.close")
 	app.WaitForGone("id:services.perf.drawer", uiWait)
 
-	// (d) Running -> Stopped transition: retains console output, removes live :8091 port suffix from tree row, and disables Stop again.
+	// (d) Running -> Stopped transition: retains console output and disables Stop again.
 	stopRelease()
-	app.WaitForGone("id:services.tree.row.run:spring-boot:orders >> text::8091", uiWait)
 	app.WaitUntil(uiWait, func() bool {
 		return app.Find("id:services.detail.stop").Props.Disabled
 	})
@@ -712,16 +728,21 @@ func TestServicesNarrowWindowPerformanceToggleAndDrawerNoClip(t *testing.T) {
 	app.WaitFor("id:services.detail.jump-debug", uiWait)
 	app.WaitFor("id:services.detail.tab.threaddump.1", uiWait)
 	perfToggle := app.WaitFor("id:services.perf.toggle", uiWait)
+	vbar := app.WaitFor("id:services-console.vtoolbar", uiWait)
 	winBounds := app.Find("id:services-tool-window").Bounds()
 	toggleBounds := perfToggle.Bounds()
-	if toggleBounds.Size.Width < 50 {
-		t.Fatalf("narrow window Performance toggle width = %v, want >= 50", toggleBounds.Size.Width)
+	vbarBounds := vbar.Bounds()
+	if toggleBounds.Size.Width < 22 || toggleBounds.Size.Height < 100 {
+		t.Fatalf("narrow window vertical Performance strip bounds = %+v, want >= 22x100", toggleBounds)
 	}
-	if toggleBounds.Origin.X+toggleBounds.Size.Width > winBounds.Origin.X+winBounds.Size.Width+0.5 {
-		t.Fatalf("narrow window Performance toggle clipped right edge: toggle=%+v window=%+v", toggleBounds, winBounds)
+	if toggleBounds.Origin.X+toggleBounds.Size.Width > vbarBounds.Origin.X+0.5 {
+		t.Fatalf("narrow window vertical Performance strip overlapped console toolbar: toggle=%+v vbar=%+v", toggleBounds, vbarBounds)
+	}
+	if vbarBounds.Origin.X+vbarBounds.Size.Width > winBounds.Origin.X+winBounds.Size.Width+0.5 {
+		t.Fatalf("narrow window console vertical toolbar clipped right edge: vbar=%+v window=%+v", vbarBounds, winBounds)
 	}
 
-	// Resize even narrower so detail pane sits in the 240-279pt range and expand Performance drawer.
+	// Resize even narrower so detail pane sits in the 240-269pt range and expand Performance drawer.
 	app.Resize(520, 560)
 	app.Settle()
 	app.Press("id:services.perf.toggle")
@@ -729,17 +750,22 @@ func TestServicesNarrowWindowPerformanceToggleAndDrawerNoClip(t *testing.T) {
 	narrowWinBounds := app.Find("id:services-tool-window").Bounds()
 	detailBounds := app.Find("id:services.detail.panel").Bounds()
 	drawerBounds := drawer.Bounds()
+	narrowToggleBounds := app.Find("id:services.perf.toggle").Bounds()
+	narrowVBarBounds := app.Find("id:services-console.vtoolbar").Bounds()
 	if detailBounds.Size.Width >= perfDrawerWidth {
 		t.Fatalf("expected narrow detail pane width < %dpt to verify shrink behavior, got %v", perfDrawerWidth, detailBounds.Size.Width)
 	}
 	if drawerBounds.Size.Width < 150 {
 		t.Fatalf("narrow Performance drawer width = %v, want >= 150", drawerBounds.Size.Width)
 	}
-	if drawerBounds.Origin.X+drawerBounds.Size.Width > detailBounds.Origin.X+detailBounds.Size.Width+0.5 {
-		t.Fatalf("narrow Performance drawer overflowed detail pane right edge: drawer=%+v detail=%+v", drawerBounds, detailBounds)
+	if drawerBounds.Origin.X+drawerBounds.Size.Width > narrowToggleBounds.Origin.X+0.5 {
+		t.Fatalf("narrow Performance drawer overlapped vertical Performance strip: drawer=%+v toggle=%+v", drawerBounds, narrowToggleBounds)
 	}
-	if drawerBounds.Origin.X+drawerBounds.Size.Width > narrowWinBounds.Origin.X+narrowWinBounds.Size.Width+0.5 {
-		t.Fatalf("narrow Performance drawer overflowed right edge: drawer=%+v window=%+v", drawerBounds, narrowWinBounds)
+	if narrowVBarBounds.Origin.X+narrowVBarBounds.Size.Width > detailBounds.Origin.X+detailBounds.Size.Width+0.5 {
+		t.Fatalf("narrow console vertical toolbar overflowed detail pane right edge: vbar=%+v detail=%+v", narrowVBarBounds, detailBounds)
+	}
+	if narrowVBarBounds.Origin.X+narrowVBarBounds.Size.Width > narrowWinBounds.Origin.X+narrowWinBounds.Size.Width+0.5 {
+		t.Fatalf("narrow console vertical toolbar overflowed right edge: vbar=%+v window=%+v", narrowVBarBounds, narrowWinBounds)
 	}
 }
 

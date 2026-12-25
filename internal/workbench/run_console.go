@@ -1531,3 +1531,119 @@ func (w *workbench) executionConsoleWithVerticalToolbar(cx *core.Scope, pane, ou
 		},
 	}
 }
+
+type consoleNavBox struct {
+	nav consoleLinkNav
+}
+
+func (b *consoleNavBox) set(nav consoleLinkNav) {
+	if b != nil {
+		b.nav = nav
+	}
+}
+
+func (b *consoleNavBox) hasLinks() bool {
+	if b == nil || b.nav.hasLinks == nil {
+		return false
+	}
+	return b.nav.hasLinks()
+}
+
+func (b *consoleNavBox) step(delta int) {
+	if b != nil && b.nav.step != nil {
+		b.nav.step(delta)
+	}
+}
+
+func (w *workbench) servicesConsoleVerticalToolbar(cx *core.Scope, outputID string, session *executionConsole, navBox *consoleNavBox) core.Node {
+	tr := locales.For(cx)
+
+	stackBtn := func(id string, tip func() string, icon glyph, delta int) base.Button {
+		btn := iconButton(cx, id, tip, icon, 22, func() { navBox.step(delta) })
+		btn.Disabled = func() bool { return !navBox.hasLinks() }
+		btn.StyleFunc = func() core.Style {
+			st := hoverStyle(cx)
+			if btn.Disabled() {
+				st.Opacity = core.Alpha(.42)
+			}
+			return st
+		}
+		return btn
+	}
+
+	wrap := runToggle(cx, outputID+".wrap", tr.RunSoftWrap, icons.SoftWrap, session.softWrap.Get, func() {
+		session.softWrapOverride.Set(true)
+		session.softWrap.Set(!session.softWrap.Get())
+	})
+	wrap.Style = center.Merge(core.Style{Width: core.Pt(22), Height: core.Pt(22), CornerRadius: 4})
+	wrap.StyleFunc = func() core.Style {
+		st := hoverStyle(cx)
+		if session.softWrap.Get() {
+			st.Background = role(cx, "editorInlayBackground")()
+			st.Color = role(cx, "strong")()
+		}
+		return st
+	}
+
+	follow := runToggle(cx, outputID+".follow", tr.RunScrollToEnd, icons.ScrollDown, session.follow.Get, func() {
+		session.follow.Set(!session.follow.Get())
+	})
+	follow.Style = center.Merge(core.Style{Width: core.Pt(22), Height: core.Pt(22), CornerRadius: 4})
+	follow.StyleFunc = func() core.Style {
+		st := hoverStyle(cx)
+		if session.follow.Get() {
+			st.Background = role(cx, "editorInlayBackground")()
+			st.Color = role(cx, "strong")()
+		}
+		return st
+	}
+
+	exportBtn := iconButton(cx, outputID+".export", tr.ServicesExportConsole, icons.Print, 22, func() {
+		text := plainRunOutput(session.output.GetUntracked())
+		if text == "" {
+			return
+		}
+		w.cx.SaveFile(core.SaveOptions{Name: "console.log", MIME: "text/plain", Data: []byte(text)}, nil)
+	})
+	exportBtn.Disabled = func() bool { return len(session.output.Get()) == 0 }
+	exportBtn.StyleFunc = func() core.Style {
+		st := hoverStyle(cx)
+		if exportBtn.Disabled() {
+			st.Opacity = core.Alpha(.42)
+		}
+		return st
+	}
+
+	clearBtn := iconButton(cx, outputID+".clear", tr.RunClearAll, icons.Delete, 22, func() {
+		session.output.Set(nil)
+		if session.activeLinkIndex != nil {
+			session.activeLinkIndex.Set(-1)
+		}
+	})
+
+	return core.View{
+		TestID:    outputID + ".vtoolbar",
+		Role:      core.RoleToolbar,
+		LabelFunc: tr.RunActions,
+		Style: core.Style{
+			Direction:  core.Column,
+			AlignItems: core.AlignCenter,
+			Width:      core.Pt(28),
+			Gap:        4,
+			Padding:    core.Edges{Top: 6, Bottom: 6, Left: 2, Right: 2},
+			Borders:    core.Edges{Left: 1},
+			FlexShrink: core.NoShrink,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{BorderColor: role(cx, "line")()}
+		},
+		Children: []core.Node{
+			stackBtn(outputID+".prev-stack", tr.ServicesPrevStackTrace, icons.Up, -1),
+			stackBtn(outputID+".next-stack", tr.ServicesNextStackTrace, icons.Down, 1),
+			wrap,
+			follow,
+			exportBtn,
+			clearBtn,
+		},
+	}
+}
