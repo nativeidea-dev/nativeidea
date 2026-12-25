@@ -629,6 +629,14 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 	version := tab.version.Get()
 	path := tab.path.Get()
 	lang := tab.fileType
+	tabText := tab.text
+	wordRange := symbolRangeAt(tabText, workspace.Position(position))
+	symbolName := symbolAt(tabText, workspace.Position(position))
+	var outline *fileOutline
+	if tab.outline != nil {
+		outline = tab.outline.GetUntracked()
+	}
+	signature, container := usagesPopupHeaderInfo(tabText, path, outline, version, position, symbolName)
 	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
 	pluginProviders := w.matchingPluginDefinitionProviders(lang)
 	extRoots := tree.externalLibraryRoots()
@@ -638,10 +646,10 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 		Version:    version,
 		Line:       position.Line,
 		Column:     position.Column,
-		Text:       tab.text,
+		Text:       tabText,
 	}
 	stale := func() bool {
-		return w.disposed || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != ""
+		return w.disposed || tree.ctx.Err() != nil || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != ""
 	}
 	trusted := tree.tools != nil && tree.trusted.Get()
 	var (
@@ -679,40 +687,106 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 				locs, serverID, err = tree.lsp.router.Definition(ctx, uri, lang, version, lsp.Position{Line: position.Line, Character: position.Column})
 			}
 		}
-		var sources []workspace.SourceLocation
+		var lspDefSources []workspace.SourceLocation
 		for _, loc := range locs {
 			if targetPath, ok := w.lspURIToPath(tree, loc.URI); ok {
-				sources = append(sources, workspace.SourceLocation{
+				lspDefSources = append(lspDefSources, workspace.SourceLocation{
 					Path:  targetPath,
 					Start: workspace.Position{Line: loc.Range.Start.Line, Column: loc.Range.Start.Character},
 					End:   workspace.Position{Line: loc.Range.End.Line, Column: loc.Range.End.Character},
 				})
 			}
 		}
-		if len(pluginLocs) > 0 {
-			// If LSP only pointed back at the symbol under the cursor (e.g. a Mapper method
-			// declaration), prioritize the plugin's cross-file target directly.
-			if len(sources) == 1 && sources[0].Path == path &&
-				comparePosition(editor.Position(sources[0].Start), position) <= 0 &&
-				comparePosition(position, editor.Position(sources[0].End)) < 0 {
-				sources = pluginLocs
+
+		// Detect whether the cursor sits on the symbol's own declaration:
+		// 1. LSP definition returned a location matching the cursor/symbol under cursor, OR
+		// 2. LSP definition returned empty while an active LSP is running and the cursor is on a declaration site.
+		atDeclaration := false
+		for _, src := range lspDefSources {
+			if locationMatchesCursor(src, path, position, wordRange) {
+				atDeclaration = true
+				break
+			}
+		}
+		if !atDeclaration && len(lspDefSources) == 0 && err == nil && trusted && serversKey != "" &&
+			isDeclarationSite(tabText, lang, outline, version, path, position, wordRange) {
+			atDeclaration = true
+		}
+
+		var (
+			sources     []workspace.SourceLocation
+			pluginCount int
+			usageQuery  *goUsageQuery
+			extraUsages []workspace.SourceLocation
+		)
+
+		if atDeclaration {
+			pluginNonSelf := filterOutSelfLocations(pluginLocs, path, position, wordRange)
+			lspDefNonSelf := filterOutSelfLocations(lspDefSources, path, position, wordRange)
+			var refSources []workspace.SourceLocation
+			if trusted && serversKey != "" && ctx.Err() == nil {
+				refLocs, refServerID, refErr := tree.lsp.router.References(ctx, uri, lang, version, lsp.Position{Line: position.Line, Character: position.Column}, false)
+				if refErr == nil {
+					for _, loc := range refLocs {
+						if targetPath, ok := w.lspURIToPath(tree, loc.URI); ok {
+							refSources = append(refSources, workspace.SourceLocation{
+								Path:  targetPath,
+								Start: workspace.Position{Line: loc.Range.Start.Line, Column: loc.Range.Start.Character},
+								End:   workspace.Position{Line: loc.Range.End.Line, Column: loc.Range.End.Character},
+							})
+						}
+					}
+					refSources = filterOutSelfLocations(refSources, path, position, wordRange)
+					sortNavigationLocations(refSources)
+				} else if len(pluginNonSelf) == 0 && len(lspDefNonSelf) == 0 &&
+					!errors.Is(refErr, lsp.ErrUnsupported) && !errors.Is(refErr, lsp.ErrServerStopped) && !errors.Is(refErr, lsp.ErrUntrustedProject) {
+					err = refErr
+					if refServerID != "" {
+						serverID = refServerID
+					}
+				}
+			}
+			// Merge plugin targets (e.g. Mapper XML) first, then any non-self definitions and LSP call sites.
+			extra := make([]workspace.SourceLocation, 0, len(lspDefNonSelf)+len(refSources))
+			extra = append(extra, lspDefNonSelf...)
+			extra = append(extra, refSources...)
+			sources = dedupeNavigationLocations(pluginNonSelf, extra)
+			pluginCount = len(dedupeNavigationLocations(pluginNonSelf, nil))
+			if len(sources) > 0 {
+				err = nil
+			}
+			if symbolName != "" {
+				q := goUsageQuery{path: path, languageID: lang, position: workspace.Position(position), symbol: symbolName}
+				usageQuery = &q
+			}
+			extraUsages = pluginNonSelf
+		} else {
+			if len(pluginLocs) > 0 {
+				sources = dedupeNavigationLocations(pluginLocs, lspDefSources)
+				pluginCount = len(dedupeNavigationLocations(pluginLocs, nil))
+				err = nil
 			} else {
-				sources = mergeSourceLocations(pluginLocs, sources)
+				sources = dedupeNavigationLocations(lspDefSources, nil)
 			}
-			err = nil
-		}
-		// Fall back to local/workspace/external-library symbol resolution when no LSP is active
-		// or the LSP returned empty / unsupported.
-		if len(sources) == 0 && ctx.Err() == nil {
-			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
-				sources = fallback
-				err = nil
-			} else if errors.Is(err, lsp.ErrUnsupported) || errors.Is(err, lsp.ErrServerStopped) || errors.Is(err, lsp.ErrUntrustedProject) {
-				err = nil
+			// Fall back to local/workspace/external-library symbol resolution when no LSP is active
+			// or the LSP returned empty / unsupported.
+			if len(sources) == 0 && ctx.Err() == nil {
+				if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+					sources = dedupeNavigationLocations(fallback, nil)
+					err = nil
+				} else if errors.Is(err, lsp.ErrUnsupported) || errors.Is(err, lsp.ErrServerStopped) || errors.Is(err, lsp.ErrUntrustedProject) {
+					err = nil
+				}
 			}
 		}
+
+		var popupItems []usagesPopupItem
+		if len(sources) >= 2 && ctx.Err() == nil {
+			popupItems = buildUsagesPopupItems(ctx, tree.root, navSnap.openTexts, extRoots, sources, pluginCount, symbolName)
+		}
+
 		w.cx.Post(func() {
-			if w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != "" {
+			if stale() {
 				return
 			}
 			if !fromPress && tab.caret.Get() != position {
@@ -725,16 +799,19 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 			}
 			switch len(sources) {
 			case 0:
-				w.fileError.Set(tr.NoGoDeclaration())
-			case 1:
-				at := sources[0]
-				if at.Path == path && comparePosition(editor.Position(at.Start), position) <= 0 && comparePosition(position, editor.Position(at.End)) < 0 {
-					w.findGoUsages()
+				if atDeclaration && symbolName != "" {
+					w.fileError.Set(tr.NoUsages(symbolName))
 				} else {
-					w.openSourceLocation(tree, at)
+					w.fileError.Set(tr.NoGoDeclaration())
 				}
+			case 1:
+				w.openSourceLocation(tree, sources[0])
 			default:
-				w.showSourceLocations(tree, sources)
+				if len(popupItems) >= 2 {
+					w.showUsagesChooserPopup(tree, tab, version, wordRange, atDeclaration, symbolName, signature, container, usageQuery, extraUsages, popupItems, len(sources))
+				} else {
+					w.showSourceLocations(tree, sources)
+				}
 			}
 		})
 	}()
@@ -901,6 +978,7 @@ func (w *workbench) watchLSPUsages(cx *core.Scope, tree *projectTree, r *findRes
 		w.reconcileLSPSessions(tree, plan)
 		uri := w.lspDocumentURI(tree, query.path)
 		snaps := w.lspSnapshotsForLanguage(tree, lang)
+		extRoots := tree.externalLibraryRoots()
 		openText := make(map[string]string, len(snaps))
 		var docRev uint64
 		for _, s := range snaps {
@@ -954,6 +1032,12 @@ func (w *workbench) watchLSPUsages(cx *core.Scope, tree *projectTree, r *findRes
 					}
 				}
 			}
+			if len(r.extraUsages) > 0 {
+				mapped = dedupeNavigationLocations(r.extraUsages, mapped)
+				if len(mapped) > 0 {
+					err = nil
+				}
+			}
 			slices.SortStableFunc(mapped, func(a, b workspace.SourceLocation) int {
 				if a.Path != b.Path {
 					return strings.Compare(a.Path, b.Path)
@@ -962,19 +1046,28 @@ func (w *workbench) watchLSPUsages(cx *core.Scope, tree *projectTree, r *findRes
 			})
 			var hits []workspace.TextHit
 			cache := make(map[string]workspace.TextIndex)
+			normOpenText := normalizeOpenTextsMap(openText)
 			for _, at := range mapped {
 				if ctx.Err() != nil {
 					break
 				}
 				idx, ok := cache[at.Path]
 				if !ok {
-					text, open := openText[at.Path]
+					text, open := normOpenText[normalizeNavigationPath(at.Path)]
 					if !open {
-						doc, openErr := tree.root.OpenDocument(at.Path)
-						if openErr != nil {
-							continue
+						if filepath.IsAbs(at.Path) || isWindowsDrivePath(at.Path) {
+							extText, extOK := readSafeExternalLibraryFile(ctx, extRoots, at.Path, usagesPopupMaxPreviewBytes)
+							if !extOK {
+								continue
+							}
+							text = extText
+						} else {
+							doc, openErr := tree.root.OpenDocument(at.Path)
+							if openErr != nil {
+								continue
+							}
+							text = doc.Text
 						}
-						text = doc.Text
 					}
 					idx = workspace.IndexText(text)
 					cache[at.Path] = idx

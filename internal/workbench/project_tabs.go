@@ -358,6 +358,9 @@ func (w *workbench) disposeProjectTree(tree *projectTree) {
 	if tree.depAnalyzer != nil {
 		tree.depAnalyzer.cancelAll()
 	}
+	if tree.usagesPopup != nil {
+		tree.usagesPopup.Set(nil)
+	}
 	tree.cancel()
 	if tree.remote != nil {
 		tree.remote.close()

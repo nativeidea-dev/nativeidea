@@ -50,6 +50,7 @@ type projectTree struct {
 	usages             *findDock
 	documentation      *core.Signal[documentationHistory]
 	docPopup           *core.Signal[*documentationPopup]
+	usagesPopup        *core.Signal[*usagesPopup]
 	hierarchy          *goHierarchies
 	duplicates         *projectDuplicates
 	docRequest         uint64
@@ -325,6 +326,7 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		navigation: core.NewSignalFunc(w.cx, navigationHistory{}, nil), find: newFindDock(w.cx), usages: newFindDock(w.cx),
 		documentation: core.NewSignalFunc(w.cx, newDocumentationHistory(), documentationHistoryEqual),
 		docPopup:      core.NewSignal(w.cx, (*documentationPopup)(nil)),
+		usagesPopup:   core.NewSignal(w.cx, (*usagesPopup)(nil)),
 		hierarchy:     newGoHierarchies(w.cx),
 		duplicates:    newProjectDuplicates(w.cx),
 		structure:     &structureState{}, writing: make(map[string]chan struct{}), goService: core.NewSignal(w.cx, (*goSession)(nil)),

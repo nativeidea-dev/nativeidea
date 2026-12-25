@@ -71,6 +71,7 @@ type findResults struct {
 	usageSelected    *core.Signal[string]
 	replacement      *projectReplacement
 	usages           *goUsageQuery
+	extraUsages      []workspace.SourceLocation
 	endpointUsages   *endpointUsageQuery
 }
 

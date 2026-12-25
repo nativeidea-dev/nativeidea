@@ -413,38 +413,156 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 	}
 	w.request++
 	request := w.request
+	version := tab.version.Get()
+	tabText := tab.text
+	wordRange := symbolRangeAt(tabText, workspace.Position(position))
+	symbolName := symbolAt(tabText, workspace.Position(position))
+	var outline *fileOutline
+	if tab.outline != nil {
+		outline = tab.outline.GetUntracked()
+	}
+	signature, container := usagesPopupHeaderInfo(tabText, path, outline, version, position, symbolName)
 	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
-	withGoDocument(w, tab, func(client *gols.Client, ctx context.Context, path string) ([]gols.Location, error) {
-		locs, err := client.Definition(ctx, path, workspace.Position(position))
-		if (err != nil || len(locs) == 0) && ctx.Err() == nil {
-			if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
-				return fallback, nil
+	pluginProviders := w.matchingPluginDefinitionProviders(tab.fileType)
+	extRoots := tree.externalLibraryRoots()
+	pluginReq := pluginapi.DefinitionProviderRequest{
+		Path:       filepath.ToSlash(path),
+		LanguageID: tab.fileType,
+		Version:    version,
+		Line:       position.Line,
+		Column:     position.Column,
+		Text:       tabText,
+	}
+	stale := func() bool {
+		return w.disposed || tree.ctx.Err() != nil || w.request != request || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != ""
+	}
+	session := w.startGoSession(tree)
+	snapshot := w.goDocuments(tree)
+	toolsCtx := tree.tools
+	w.fileError.Set("")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
+		defer cancel()
+
+		// Query plugin definition providers independently of gopls so plugin targets
+		// are preserved even if gopls is missing, fails to start, or times out.
+		var pluginLocs []workspace.SourceLocation
+		if len(pluginProviders) > 0 {
+			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+			pluginLocs, _, _ = invokePluginDefinitionProviders(pCtx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
+			pCancel()
+		}
+
+		var (
+			client *gols.Client
+			locs   []gols.Location
+			err    error
+		)
+		if session != nil {
+			client, err = session.wait(ctx)
+			if err == nil {
+				err = snapshot.sync(ctx, client)
+			}
+			if err == nil {
+				locs, err = client.Definition(ctx, path, workspace.Position(position))
 			}
 		}
-		return locs, err
-	}, func(locations []gols.Location, err error) {
-		if w.request != request || (!fromPress && tab.caret.Get() != position) || w.openDialog.Get() != "" {
-			return
+
+		atDeclaration := false
+		if err == nil {
+			for _, src := range locs {
+				if locationMatchesCursor(src, path, position, wordRange) {
+					atDeclaration = true
+					break
+				}
+			}
+			if !atDeclaration && len(locs) == 0 && client != nil && isDeclarationSite(tabText, tab.fileType, outline, version, path, position, wordRange) {
+				atDeclaration = true
+			}
 		}
-		tr := locales.For(w.cx)
-		if err != nil {
-			w.fileError.Set(w.goLanguageError(tr, err))
-			return
-		}
-		switch len(locations) {
-		case 0:
-			w.fileError.Set(tr.NoGoDeclaration())
-		case 1:
-			at := locations[0]
-			if at.Path == tab.path.Get() && comparePosition(editor.Position(at.Start), position) <= 0 && comparePosition(position, editor.Position(at.End)) < 0 {
-				w.findGoUsages()
+
+		var (
+			merged      []workspace.SourceLocation
+			pluginCount int
+			usageQuery  *goUsageQuery
+			extraUsages []workspace.SourceLocation
+		)
+		if atDeclaration {
+			pluginNonSelf := filterOutSelfLocations(pluginLocs, path, position, wordRange)
+			defNonSelf := filterOutSelfLocations(locs, path, position, wordRange)
+			var refLocs []gols.Location
+			if client != nil && ctx.Err() == nil {
+				var refErr error
+				refLocs, refErr = client.References(ctx, path, workspace.Position(position))
+				if refErr == nil {
+					refLocs = filterOutSelfLocations(refLocs, path, position, wordRange)
+					sortNavigationLocations(refLocs)
+				} else if len(pluginNonSelf) == 0 && len(defNonSelf) == 0 {
+					err = refErr
+				}
+			}
+			extra := make([]workspace.SourceLocation, 0, len(defNonSelf)+len(refLocs))
+			extra = append(extra, defNonSelf...)
+			extra = append(extra, refLocs...)
+			merged = dedupeNavigationLocations(pluginNonSelf, extra)
+			pluginCount = len(dedupeNavigationLocations(pluginNonSelf, nil))
+			if len(merged) > 0 {
+				err = nil
+			}
+			if symbolName != "" {
+				q := goUsageQuery{path: path, languageID: tab.fileType, position: workspace.Position(position), symbol: symbolName}
+				usageQuery = &q
+			}
+			extraUsages = pluginNonSelf
+		} else {
+			if (err != nil || len(locs) == 0) && ctx.Err() == nil {
+				if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
+					locs = fallback
+					err = nil
+				}
+			}
+			if len(pluginLocs) > 0 {
+				merged = dedupeNavigationLocations(pluginLocs, locs)
+				pluginCount = len(dedupeNavigationLocations(pluginLocs, nil))
+				err = nil
 			} else {
-				w.openSourceLocation(tree, at)
+				merged = dedupeNavigationLocations(locs, nil)
 			}
-		default:
-			w.showSourceLocations(tree, locations)
 		}
-	})
+
+		var popupItems []usagesPopupItem
+		if len(merged) >= 2 && ctx.Err() == nil {
+			popupItems = buildUsagesPopupItems(ctx, tree.root, navSnap.openTexts, extRoots, merged, pluginCount, symbolName)
+		}
+
+		w.cx.Post(func() {
+			if stale() || (!fromPress && tab.caret.Get() != position) {
+				return
+			}
+			tr := locales.For(w.cx)
+			if err != nil {
+				w.fileError.Set(w.goLanguageError(tr, err))
+				return
+			}
+			switch len(merged) {
+			case 0:
+				if atDeclaration && symbolName != "" {
+					w.fileError.Set(tr.NoUsages(symbolName))
+				} else {
+					w.fileError.Set(tr.NoGoDeclaration())
+				}
+			case 1:
+				w.openSourceLocation(tree, merged[0])
+			default:
+				if len(popupItems) >= 2 {
+					w.showUsagesChooserPopup(tree, tab, version, wordRange, atDeclaration, symbolName, signature, container, usageQuery, extraUsages, popupItems, len(merged))
+				} else {
+					w.showSourceLocations(tree, merged)
+				}
+			}
+		})
+	}()
 }
 
 func (w *workbench) goCodeDeclaration(tab *buffer, location editor.DefinitionRequest) {
@@ -542,6 +660,14 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 	req := w.request
 	version := tab.version.Get()
 	path := bufferPluginPath(tab)
+	tabText := tab.text
+	wordRange := symbolRangeAt(tabText, workspace.Position(position))
+	symbolName := symbolAt(tabText, workspace.Position(position))
+	var outline *fileOutline
+	if tab.outline != nil {
+		outline = tab.outline.GetUntracked()
+	}
+	signature, container := usagesPopupHeaderInfo(tabText, path, outline, version, position, symbolName)
 	navSnap := w.snapshotSymbolNavigation(tree, tab, position)
 	pluginProviders := w.matchingPluginDefinitionProviders(tab.fileType)
 	extRoots := tree.externalLibraryRoots()
@@ -552,24 +678,32 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 		Version:    version,
 		Line:       position.Line,
 		Column:     position.Column,
-		Text:       tab.text,
+		Text:       tabText,
 	}
 	stale := func() bool {
-		return w.disposed || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || bufferPluginPath(tab) != path || w.openDialog.Get() != ""
+		return w.disposed || tree.ctx.Err() != nil || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || bufferPluginPath(tab) != path || w.openDialog.Get() != ""
 	}
 	w.fileError.Set("")
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 10*time.Second)
 		defer cancel()
-		var sources []workspace.SourceLocation
+		var (
+			pluginLocs []workspace.SourceLocation
+			localLocs  []workspace.SourceLocation
+		)
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
-			pluginLocs, _, _ := invokePluginDefinitionProvidersWithVirtual(pCtx, w.cx, false, stale, tree.root.Path, extRoots, virtualSnap, pluginProviders, pluginReq)
+			pluginLocs, _, _ = invokePluginDefinitionProvidersWithVirtual(pCtx, w.cx, false, stale, tree.root.Path, extRoots, virtualSnap, pluginProviders, pluginReq)
 			pCancel()
-			sources = mergeSourceLocations(sources, pluginLocs)
 		}
 		if ctx.Err() == nil {
-			sources = mergeSourceLocations(sources, resolveLocalSymbolDefinitions(ctx, navSnap))
+			localLocs = resolveLocalSymbolDefinitions(ctx, navSnap)
+		}
+		sources := dedupeNavigationLocations(pluginLocs, localLocs)
+		pluginCount := len(dedupeNavigationLocations(pluginLocs, nil))
+		var popupItems []usagesPopupItem
+		if len(sources) >= 2 && ctx.Err() == nil {
+			popupItems = buildUsagesPopupItems(ctx, tree.root, navSnap.openTexts, extRoots, sources, pluginCount, symbolName)
 		}
 		w.cx.Post(func() {
 			if stale() {
@@ -584,7 +718,11 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 			case 1:
 				w.openSourceLocation(tree, sources[0])
 			default:
-				w.showSourceLocations(tree, sources)
+				if len(popupItems) >= 2 {
+					w.showUsagesChooserPopup(tree, tab, version, wordRange, false, symbolName, signature, container, nil, nil, popupItems, len(sources))
+				} else {
+					w.showSourceLocations(tree, sources)
+				}
 			}
 		})
 	}()

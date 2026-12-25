@@ -394,6 +394,7 @@ func (w *workbench) projectTabBody(cx *core.Scope, tree *projectTree) core.Node 
 		core.Show{When: func() bool { return w.chromePreferences.Get().StatusBar && !w.focusedViewMode() }, Then: func(cx *core.Scope) core.Node { return w.statusBar(cx, tree) }},
 		w.notificationBalloons(cx, tree),
 		w.quickDocumentationPopup(cx, tree),
+		w.inlineUsagesPopup(cx, tree),
 		w.remotePortsDialog(cx, tree),
 		w.duplicatesDialog(cx, tree),
 		w.lspLogDialogView(cx, tree),
