@@ -385,6 +385,25 @@ func (ph *pluginHost) parsePluginIconSVGPair(lightRaw, darkRaw string) (*core.SV
 	return lightSVG, darkSVG, nil
 }
 
+func (ph *pluginHost) parsePluginMonochromeIconSVGPair(lightRaw, darkRaw string) (*core.SVG, *core.SVG, error) {
+	var lightSVG, darkSVG *core.SVG
+	if strings.TrimSpace(lightRaw) != "" {
+		svg, err := ph.editor.cachedMonochromeSanitizedSVG(lightRaw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("icon_svg: %w", err)
+		}
+		lightSVG = svg
+	}
+	if strings.TrimSpace(darkRaw) != "" {
+		svg, err := ph.editor.cachedMonochromeSanitizedSVG(darkRaw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("icon_svg_dark: %w", err)
+		}
+		darkSVG = svg
+	}
+	return lightSVG, darkSVG, nil
+}
+
 func (ph *pluginHost) trySanitizedSVG(raw string) *core.SVG {
 	if ph == nil || ph.editor == nil || strings.TrimSpace(raw) == "" {
 		return nil
@@ -531,11 +550,21 @@ func (w *workbench) dockStripeIcon(cx *core.Scope, window toolWindow) core.Node 
 		if tw == nil || tw.surface == nil || tw.surface.closed {
 			return w.chromeIcon(window.icon)
 		}
+		if useBuiltinMonochromeStripeIcon(tw) {
+			return w.chromeIcon(tw.iconSig.Get())
+		}
 		size := core.Points(20)
 		if w.compact.Get() {
 			size = 16
 		}
-		return w.pluginResolvedIconNode(cx, size, tw.lightSVG.Get, tw.darkSVG.Get, tw.iconSig.Get, ui.Inherited)
+		var stripeLight, stripeDark func() *core.SVG
+		if tw.stripeLightSVG != nil {
+			stripeLight = tw.stripeLightSVG.Get
+		}
+		if tw.stripeDarkSVG != nil {
+			stripeDark = tw.stripeDarkSVG.Get
+		}
+		return w.pluginResolvedIconNode(cx, size, stripeLight, stripeDark, tw.iconSig.Get, ui.Inherited)
 	})
 }
 
@@ -625,7 +654,12 @@ func (w *workbench) pluginToolWindowView(cx *core.Scope, tree *projectTree, pane
 				}
 			},
 			Children: []core.Node{
-				w.pluginResolvedIconNode(cx, 15, tw.lightSVG.Get, tw.darkSVG.Get, tw.iconSig.Get, role(cx, "icon")),
+				func() core.Node {
+					if useBuiltinMonochromeStripeIcon(tw) {
+						return w.pluginResolvedIconNode(cx, 15, nil, nil, tw.iconSig.Get, role(cx, "icon"))
+					}
+					return w.pluginResolvedIconNode(cx, 15, tw.lightSVG.Get, tw.darkSVG.Get, tw.iconSig.Get, role(cx, "icon"))
+				}(),
 				core.Text{
 					TestID:      "plugin-tool-window.title." + tw.id,
 					ContentFunc: tw.titleSig.Get,

@@ -100,6 +100,7 @@ type ToolWindowContribution struct {
 	Title string `yaml:"title" json:"title"`
 	Slot  string `yaml:"slot,omitempty" json:"slot,omitempty"`
 	Icon  string `yaml:"icon,omitempty" json:"icon,omitempty"`
+	OnUse *bool  `yaml:"on_use,omitempty" json:"on_use,omitempty"`
 }
 
 type UIThemeContribution struct {

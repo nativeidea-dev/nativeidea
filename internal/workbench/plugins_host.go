@@ -66,20 +66,24 @@ type pluginViewSurface struct {
 }
 
 type pluginToolWindow struct {
-	pluginID string
-	id       string
-	paneID   string
-	actionID string
-	title    string
-	titleSig *core.Signal[string]
-	slot     docking.Slot
-	icon     icons.Name
-	iconSig  *core.Signal[icons.Name]
-	lightSVG *core.Signal[*core.SVG]
-	darkSVG  *core.Signal[*core.SVG]
-	surface  *pluginViewSurface
-	live     bool
-	gen      uint64
+	pluginID       string
+	id             string
+	paneID         string
+	actionID       string
+	title          string
+	titleSig       *core.Signal[string]
+	slot           docking.Slot
+	onUse          bool
+	onUsePinned    bool
+	icon           icons.Name
+	iconSig        *core.Signal[icons.Name]
+	lightSVG       *core.Signal[*core.SVG]
+	darkSVG        *core.Signal[*core.SVG]
+	stripeLightSVG *core.Signal[*core.SVG]
+	stripeDarkSVG  *core.Signal[*core.SVG]
+	surface        *pluginViewSurface
+	live           bool
+	gen            uint64
 }
 
 type pluginEditorTabKey struct {
@@ -1362,6 +1366,10 @@ func (ph *pluginHost) registerServices() {
 			if err != nil {
 				return nil, fmt.Errorf("tool window %q icon svg rejected: %w", payload.ID, err)
 			}
+			stripeLightSVG, stripeDarkSVG, err := ph.parsePluginMonochromeIconSVGPair(payload.IconSVG, payload.IconSVGDark)
+			if err != nil {
+				return nil, fmt.Errorf("tool window %q stripe icon svg rejected: %w", payload.ID, err)
+			}
 			twID := payload.ID
 			paneID := pluginPanePrefix + twID
 			ph.viewsGen++
@@ -1384,36 +1392,45 @@ func (ph *pluginHost) registerServices() {
 			}
 			layoutMode := normalizePluginLayoutMode(payload.LayoutMode)
 			toolbar := slices.Clone(payload.Toolbar)
-			iconName := parsePluginIcon(payload.Icon)
+			slot := parsePluginDockSlot(payload.Slot)
+			iconName := resolvePluginToolWindowIcon(req.ExtensionID, twID, payload.Icon)
 			tw, exists := ph.toolWindows[twID]
 			if !exists {
 				surface := newPluginViewSurface(ph.w.cx, pluginapi.SurfaceKindToolWindow, twID, req.ExtensionID, layoutMode, toolbar, payload.Root, cb)
 				tw = &pluginToolWindow{
-					pluginID: req.ExtensionID,
-					id:       twID,
-					paneID:   paneID,
-					actionID: pluginActionPrefix + twID,
-					title:    payload.Title,
-					titleSig: core.NewSignal(surface.scope, payload.Title),
-					slot:     parsePluginDockSlot(payload.Slot),
-					icon:     iconName,
-					iconSig:  core.NewSignal(surface.scope, iconName),
-					lightSVG: core.NewSignal(surface.scope, lightSVG),
-					darkSVG:  core.NewSignal(surface.scope, darkSVG),
-					surface:  surface,
-					live:     true,
-					gen:      gen,
+					pluginID:       req.ExtensionID,
+					id:             twID,
+					paneID:         paneID,
+					actionID:       pluginActionPrefix + twID,
+					title:          payload.Title,
+					titleSig:       core.NewSignal(surface.scope, payload.Title),
+					slot:           slot,
+					onUse:          defaultPluginToolWindowOnUse(slot),
+					icon:           iconName,
+					iconSig:        core.NewSignal(surface.scope, iconName),
+					lightSVG:       core.NewSignal(surface.scope, lightSVG),
+					darkSVG:        core.NewSignal(surface.scope, darkSVG),
+					stripeLightSVG: core.NewSignal(surface.scope, stripeLightSVG),
+					stripeDarkSVG:  core.NewSignal(surface.scope, stripeDarkSVG),
+					surface:        surface,
+					live:           true,
+					gen:            gen,
 				}
 				ph.toolWindows[twID] = tw
 			} else {
 				tw.pluginID = req.ExtensionID
 				tw.title = payload.Title
 				tw.titleSig.Set(payload.Title)
-				tw.slot = parsePluginDockSlot(payload.Slot)
+				tw.slot = slot
+				if !tw.onUsePinned {
+					tw.onUse = defaultPluginToolWindowOnUse(slot)
+				}
 				tw.icon = iconName
 				tw.iconSig.Set(iconName)
 				tw.lightSVG.Set(lightSVG)
 				tw.darkSVG.Set(darkSVG)
+				tw.stripeLightSVG.Set(stripeLightSVG)
+				tw.stripeDarkSVG.Set(stripeDarkSVG)
 				tw.surface.pluginID = req.ExtensionID
 				tw.surface.cb = cb
 				tw.surface.layoutMode.Set(layoutMode)
@@ -1442,7 +1459,7 @@ func (ph *pluginHost) registerServices() {
 			if err := validatePluginViewTree(payload.Root); err != nil {
 				return nil, fmt.Errorf("tool window %q view rejected: %w", tw.id, err)
 			}
-			var lightSVG, darkSVG *core.SVG
+			var lightSVG, darkSVG, stripeLightSVG, stripeDarkSVG *core.SVG
 			hasLight := strings.TrimSpace(payload.IconSVG) != ""
 			hasDark := strings.TrimSpace(payload.IconSVGDark) != ""
 			if hasLight || hasDark {
@@ -1450,6 +1467,10 @@ func (ph *pluginHost) registerServices() {
 				lightSVG, darkSVG, err = ph.parsePluginIconSVGPair(payload.IconSVG, payload.IconSVGDark)
 				if err != nil {
 					return nil, fmt.Errorf("tool window %q icon svg rejected: %w", tw.id, err)
+				}
+				stripeLightSVG, stripeDarkSVG, err = ph.parsePluginMonochromeIconSVGPair(payload.IconSVG, payload.IconSVGDark)
+				if err != nil {
+					return nil, fmt.Errorf("tool window %q stripe icon svg rejected: %w", tw.id, err)
 				}
 			}
 			titleChanged := false
@@ -1460,9 +1481,11 @@ func (ph *pluginHost) registerServices() {
 			}
 			if hasLight {
 				tw.lightSVG.Set(lightSVG)
+				tw.stripeLightSVG.Set(stripeLightSVG)
 			}
 			if hasDark {
 				tw.darkSVG.Set(darkSVG)
+				tw.stripeDarkSVG.Set(stripeDarkSVG)
 			}
 			if strings.TrimSpace(payload.LayoutMode) != "" {
 				tw.surface.layoutMode.Set(normalizePluginLayoutMode(payload.LayoutMode))
@@ -1972,22 +1995,33 @@ func (ph *pluginHost) syncStaticContributions() {
 		}
 		for _, twc := range ps.Manifest.Contributes.ToolWindows {
 			if _, exists := ph.toolWindows[twc.ID]; !exists {
-				iconName := parsePluginIcon(twc.Icon)
+				slot := parsePluginDockSlot(twc.Slot)
+				onUse := defaultPluginToolWindowOnUse(slot)
+				onUsePinned := false
+				if twc.OnUse != nil {
+					onUse = *twc.OnUse
+					onUsePinned = true
+				}
+				iconName := resolvePluginToolWindowIcon(id, twc.ID, twc.Icon)
 				surface := newPluginViewSurface(ph.w.cx, pluginapi.SurfaceKindToolWindow, twc.ID, id, pluginapi.LayoutModeScroll, nil, pluginapi.ViewNode{Type: pluginapi.NodeColumn}, nil)
 				ph.toolWindows[twc.ID] = &pluginToolWindow{
-					pluginID: id,
-					id:       twc.ID,
-					paneID:   pluginPanePrefix + twc.ID,
-					actionID: pluginActionPrefix + twc.ID,
-					title:    twc.Title,
-					titleSig: core.NewSignal(surface.scope, twc.Title),
-					slot:     parsePluginDockSlot(twc.Slot),
-					icon:     iconName,
-					iconSig:  core.NewSignal(surface.scope, iconName),
-					lightSVG: core.NewSignal[*core.SVG](surface.scope, nil),
-					darkSVG:  core.NewSignal[*core.SVG](surface.scope, nil),
-					surface:  surface,
-					live:     false,
+					pluginID:       id,
+					id:             twc.ID,
+					paneID:         pluginPanePrefix + twc.ID,
+					actionID:       pluginActionPrefix + twc.ID,
+					title:          twc.Title,
+					titleSig:       core.NewSignal(surface.scope, twc.Title),
+					slot:           slot,
+					onUse:          onUse,
+					onUsePinned:    onUsePinned,
+					icon:           iconName,
+					iconSig:        core.NewSignal(surface.scope, iconName),
+					lightSVG:       core.NewSignal[*core.SVG](surface.scope, nil),
+					darkSVG:        core.NewSignal[*core.SVG](surface.scope, nil),
+					stripeLightSVG: core.NewSignal[*core.SVG](surface.scope, nil),
+					stripeDarkSVG:  core.NewSignal[*core.SVG](surface.scope, nil),
+					surface:        surface,
+					live:           false,
 				}
 			}
 		}
@@ -2390,7 +2424,7 @@ func (ph *pluginHost) dockToolWindows() []toolWindow {
 			action: tw.actionID,
 			slot:   tw.slot,
 			icon:   tw.icon,
-			onUse:  false,
+			onUse:  tw.onUse,
 		})
 	}
 	return out
@@ -2636,6 +2670,30 @@ func parsePluginDockSlot(slot string) docking.Slot {
 	default:
 		return docking.RightTop
 	}
+}
+
+func defaultPluginToolWindowOnUse(slot docking.Slot) bool {
+	// Bottom-docked plugin tool windows (output/log/results docks) appear on the
+	// lower left/right stripe only when opened or explicitly pinned, matching
+	// built-in auxiliary bottom docks such as Run, Build, Services, and Find.
+	return slot.Side() == docking.Bottom
+}
+
+func resolvePluginToolWindowIcon(pluginID, twID, iconName string) icons.Name {
+	if resolved := parsePluginIconOptional(iconName); resolved != "" {
+		return resolved
+	}
+	if pluginID == "nativeidea.database" || strings.HasPrefix(twID, "nativeidea.database.") {
+		return icons.ToolDatabase
+	}
+	return icons.ToolServices
+}
+
+func useBuiltinMonochromeStripeIcon(tw *pluginToolWindow) bool {
+	if tw == nil {
+		return false
+	}
+	return tw.pluginID == "nativeidea.database" || strings.HasPrefix(tw.id, "nativeidea.database.")
 }
 
 func parsePluginIcon(name string) icons.Name {

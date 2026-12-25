@@ -560,3 +560,136 @@ func TestServicesIdeaExpUIIconsDarkAndLight(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDatabaseMonochromeExpUIIconDarkAndLight(t *testing.T) {
+	if ToolDatabase != "expui/toolwindows/database" {
+		t.Fatalf("ToolDatabase = %q, want expui/toolwindows/database", ToolDatabase)
+	}
+	if keys := overrideNames[ToolDatabase]; len(keys) != 1 || keys[0] != "toolwindow-database" {
+		t.Fatalf("overrideNames[ToolDatabase] = %v, want [toolwindow-database]", keys)
+	}
+
+	for _, sz := range []core.Points{16, 20} {
+		for _, dark := range []bool{false, true} {
+			raw := svgSource(variant{ToolDatabase, dark, sz >= 18})
+			if !bytes.Contains(raw, []byte("currentColor")) {
+				t.Fatalf("ToolDatabase dark=%t size=%v lost monochrome currentColor tinting", dark, sz)
+			}
+			if colorPattern.Match(raw) {
+				t.Fatalf("ToolDatabase dark=%t size=%v retained hardcoded hex color in resolved SVG: %s", dark, sz, string(raw))
+			}
+			svg := ToolDatabase.SVG(dark, sz)
+			if svg == nil {
+				t.Fatalf("ToolDatabase dark=%t size=%v resolved to nil", dark, sz)
+			}
+			if w, h := svg.Size(); w != sz || h != sz {
+				t.Errorf("ToolDatabase dark=%t size=%v native dimensions = %v×%v, want %v×%v", dark, sz, w, h, sz, sz)
+			}
+
+			tint := core.RGB(0x6C707E)
+			if dark {
+				tint = core.RGB(0xCED0D6)
+			}
+			img, err := core.RasterizeSVG(svg, int(sz)*2, int(sz)*2, tint)
+			if err != nil {
+				t.Fatalf("RasterizeSVG ToolDatabase dark=%t size=%v: %v", dark, sz, err)
+			}
+			b := img.Bounds()
+			for _, pt := range [][2]int{{0, 0}, {b.Max.X - 1, 0}, {0, b.Max.Y - 1}, {b.Max.X - 1, b.Max.Y - 1}} {
+				if _, _, _, a := img.At(pt[0], pt[1]).RGBA(); a != 0 {
+					t.Errorf("ToolDatabase dark=%t size=%v corner (%d,%d) alpha=%d, want 0", dark, sz, pt[0], pt[1], a>>8)
+				}
+			}
+			drawn := 0
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					r, g, bl, a := img.At(x, y).RGBA()
+					if a>>8 < 64 {
+						continue
+					}
+					drawn++
+					// Unpremultiply to check that rendered stroke stays neutral gray (not blue/colored).
+					r8, g8, b8 := int(r*255/a), int(g*255/a), int(bl*255/a)
+					spread := max(r8, max(g8, b8)) - min(r8, min(g8, b8))
+					if spread > 24 {
+						t.Fatalf("ToolDatabase dark=%t size=%v pixel (%d,%d) rgb=(%d,%d,%d) is colored (spread=%d)", dark, sz, x, y, r8, g8, b8, spread)
+					}
+				}
+			}
+			if drawn == 0 {
+				t.Fatalf("ToolDatabase dark=%t size=%v rasterized with zero visible pixels", dark, sz)
+			}
+		}
+	}
+}
+
+func TestSanitizeMonochromeSVG(t *testing.T) {
+	colored := `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">` +
+		`<defs><linearGradient id="g"><stop offset="0" stop-color="#2563EB"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>` +
+		`<ellipse cx="8" cy="3.5" rx="5.5" ry="2" fill="#3B82F6"/>` +
+		`<path d="M2.5 3.5 L2.5 12.5 C2.5 13.6 5 14.5 8 14.5 C11 14.5 13.5 13.6 13.5 12.5 L13.5 3.5" fill="none" stroke="#3B82F6" stroke-width="1.4"/>` +
+		`<rect x="6" y="7" width="4" height="3" fill="url(#g)" stroke="transparent"/>` +
+		`</svg>`
+
+	out, err := SanitizeMonochromeSVG([]byte(colored))
+	if err != nil {
+		t.Fatalf("SanitizeMonochromeSVG failed: %v", err)
+	}
+	if colorPattern.MatchString(out) {
+		t.Fatalf("SanitizeMonochromeSVG left hex color in output: %s", out)
+	}
+	if strings.Contains(out, "url(#g)") {
+		t.Fatalf("SanitizeMonochromeSVG left gradient fill reference in output: %s", out)
+	}
+	if !strings.Contains(out, `fill="none"`) {
+		t.Fatalf("SanitizeMonochromeSVG dropped fill=\"none\": %s", out)
+	}
+	if !strings.Contains(out, `stroke="transparent"`) {
+		t.Fatalf("SanitizeMonochromeSVG dropped stroke=\"transparent\": %s", out)
+	}
+	if !strings.Contains(out, `stroke="currentColor"`) || !strings.Contains(out, `fill="currentColor"`) {
+		t.Fatalf("SanitizeMonochromeSVG missing currentColor paints: %s", out)
+	}
+
+	svg, err := ParseMonochromeSanitizedSVG([]byte(colored))
+	if err != nil {
+		t.Fatalf("ParseMonochromeSanitizedSVG failed: %v", err)
+	}
+	img, err := core.RasterizeSVG(svg, 32, 32, core.RGB(0xB0B0B0))
+	if err != nil {
+		t.Fatalf("RasterizeSVG monochrome parsed SVG: %v", err)
+	}
+	b := img.Bounds()
+	drawn := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a>>8 < 64 {
+				continue
+			}
+			drawn++
+			r8, g8, b8 := int(r*255/a), int(g*255/a), int(bl*255/a)
+			if max(r8, max(g8, b8))-min(r8, min(g8, b8)) > 4 {
+				t.Fatalf("monochrome SVG pixel (%d,%d) retained color rgb=(%d,%d,%d)", x, y, r8, g8, b8)
+			}
+		}
+	}
+	if drawn == 0 {
+		t.Fatal("ParseMonochromeSanitizedSVG rasterized zero pixels")
+	}
+
+	// Implicit fill on root <svg> without fill attr gets fill="currentColor".
+	implicitFill := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12"/></svg>`
+	outImplicit, err := SanitizeMonochromeSVG([]byte(implicitFill))
+	if err != nil {
+		t.Fatalf("SanitizeMonochromeSVG implicit fill: %v", err)
+	}
+	if !strings.Contains(outImplicit, `fill="currentColor"`) {
+		t.Fatalf("expected root fill=\"currentColor\" for implicit fill SVG, got %s", outImplicit)
+	}
+
+	// Security rules still apply.
+	if _, err := ParseMonochromeSanitizedSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`)); err == nil {
+		t.Fatal("expected malicious SVG to be rejected by ParseMonochromeSanitizedSVG")
+	}
+}

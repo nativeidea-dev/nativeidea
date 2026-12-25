@@ -167,7 +167,7 @@ func (t FileIconTheme) Resolve(ctx context.Context, paletteAccent, customAccent 
 		data := source
 		if strings.Contains(source, "data-themed=") || customAccent != "" && strings.Contains(source, "data-tint=") {
 			var err error
-			data, err = sanitizeThemeSVG([]byte(source), themeColor, customAccent)
+			data, err = sanitizeThemeSVG([]byte(source), themeColor, customAccent, false)
 			if err != nil {
 				return nil
 			}

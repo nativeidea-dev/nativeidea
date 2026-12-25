@@ -312,7 +312,7 @@ func readAndSanitizeThemeIcon(entries map[string]*zip.File, root, document, asse
 	if err != nil {
 		return "", err
 	}
-	sanitized, err := sanitizeThemeSVG(data, "", "")
+	sanitized, err := sanitizeThemeSVG(data, "", "", false)
 	if err != nil {
 		return "", err
 	}
@@ -483,7 +483,21 @@ func SanitizeSVG(source []byte) (string, error) {
 	if len(source) > maxFileIconThemeSVGBytes {
 		return "", fmt.Errorf("SVG exceeds %d KiB", maxFileIconThemeSVGBytes>>10)
 	}
-	return sanitizeThemeSVG(source, "", "")
+	return sanitizeThemeSVG(source, "", "", false)
+}
+
+// SanitizeMonochromeSVG validates and sanitizes an untrusted inline SVG payload
+// and normalizes all visible fill, stroke, and gradient stop-color paints to
+// currentColor so tool-window stripe icons remain strictly monochrome across
+// light and dark themes.
+func SanitizeMonochromeSVG(source []byte) (string, error) {
+	if len(source) == 0 {
+		return "", errors.New("SVG payload is empty")
+	}
+	if len(source) > maxFileIconThemeSVGBytes {
+		return "", fmt.Errorf("SVG exceeds %d KiB", maxFileIconThemeSVGBytes>>10)
+	}
+	return sanitizeThemeSVG(source, "", "", true)
 }
 
 // ParseSanitizedSVG sanitizes an untrusted inline SVG payload and parses it
@@ -500,7 +514,30 @@ func ParseSanitizedSVG(source []byte) (*core.SVG, error) {
 	return svg, nil
 }
 
-func sanitizeThemeSVG(source []byte, themeColor, tint string) (string, error) {
+// ParseMonochromeSanitizedSVG sanitizes an untrusted inline SVG payload,
+// normalizes visible paints to currentColor, and parses it into a *core.SVG.
+func ParseMonochromeSanitizedSVG(source []byte) (*core.SVG, error) {
+	sanitized, err := SanitizeMonochromeSVG(source)
+	if err != nil {
+		return nil, err
+	}
+	svg, err := core.ParseSVG([]byte(sanitized))
+	if err != nil {
+		return nil, fmt.Errorf("parse SVG: %w", err)
+	}
+	return svg, nil
+}
+
+func isTransparentSVGPaint(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "none", "transparent":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeThemeSVG(source []byte, themeColor, tint string, monochrome bool) (string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
 	var output bytes.Buffer
 	encoder := xml.NewEncoder(&output)
@@ -577,9 +614,15 @@ func sanitizeThemeSVG(source []byte, themeColor, tint string) (string, error) {
 				if paint != "" && (name == "fill" || name == "stroke") {
 					attr.Value = paint
 				}
+				if monochrome && (name == "fill" || name == "stroke" || name == "stop-color") && !isTransparentSVGPaint(attr.Value) {
+					attr.Value = "currentColor"
+				}
 				start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: name}, Value: attr.Value})
 			}
 			if depth == 0 {
+				if monochrome && !seenAttrs["fill"] {
+					start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "fill"}, Value: "currentColor"})
+				}
 				start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: svgNamespace})
 			}
 			if err := encoder.EncodeToken(start); err != nil {

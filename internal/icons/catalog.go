@@ -233,7 +233,7 @@ const (
 	ToolBuild                Name = "expui/toolwindows/build"
 	ToolCommit               Name = "expui/toolwindows/commit"
 	ToolCoverage             Name = "expui/toolwindows/coverage"
-	ToolDatabase             Name = "@database"
+	ToolDatabase             Name = "expui/toolwindows/database"
 	ToolDebug                Name = "expui/toolwindows/debug"
 	ToolEndpoints            Name = "expui/toolwindows/endpoints"
 	ToolFind                 Name = "expui/toolwindows/find"
