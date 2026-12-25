@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -77,7 +78,11 @@ func ParseGitHubRemote(remoteURL string) (GitHubRepoRef, bool) {
 		if scheme != "https" && scheme != "http" && scheme != "ssh" && scheme != "git" {
 			return GitHubRepoRef{}, false
 		}
-		host = strings.ToLower(parsed.Hostname())
+		normHost, ok := normalizeGitHubHost(parsed.Hostname())
+		if !ok {
+			return GitHubRepoRef{}, false
+		}
+		host = normHost
 		pathPart = parsed.Path
 	} else if at := strings.IndexByte(raw, '@'); at >= 0 {
 		rest := raw[at+1:]
@@ -85,12 +90,21 @@ func ParseGitHubRemote(remoteURL string) (GitHubRepoRef, bool) {
 		if colon <= 0 {
 			return GitHubRepoRef{}, false
 		}
-		host = strings.ToLower(strings.TrimSpace(rest[:colon]))
+		scpHost := rest[:colon]
+		if strings.ContainsAny(scpHost, "@:/\\") ||
+			strings.ContainsFunc(scpHost, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+			return GitHubRepoRef{}, false
+		}
+		normHost, ok := normalizeGitHubHost(scpHost)
+		if !ok {
+			return GitHubRepoRef{}, false
+		}
+		host = normHost
 		pathPart = rest[colon+1:]
 	} else {
 		return GitHubRepoRef{}, false
 	}
-	if host == "" || strings.ContainsAny(host, " \t/") {
+	if host == "" {
 		return GitHubRepoRef{}, false
 	}
 	pathPart = strings.Trim(strings.TrimSpace(pathPart), "/")
@@ -118,28 +132,54 @@ func validGitHubSlug(s string) bool {
 	return true
 }
 
-// IsGitHubHost reports whether host is github.com or a standard GitHub
-// Enterprise domain (github.*, *.github.*, ghe.*). Generic non-GitHub hosts
-// such as GitLab, Bitbucket, or raw IP addresses return false unless matched
-// explicitly against configured enterprise account hosts.
+func normalizeGitHubHost(raw string) (string, bool) {
+	h := strings.TrimSpace(raw)
+	if h == "" || strings.ContainsAny(h, "@/\\") ||
+		strings.ContainsFunc(h, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return "", false
+	}
+	if strings.ContainsRune(h, ':') {
+		hostPart, portPart, err := net.SplitHostPort(h)
+		if err != nil || hostPart == "" || portPart == "" {
+			return "", false
+		}
+		port, err := strconv.Atoi(portPart)
+		if err != nil || port <= 0 || port > 65535 {
+			return "", false
+		}
+		h = hostPart
+	}
+	if strings.ContainsRune(h, ':') || strings.ContainsAny(h, "@/\\") ||
+		strings.ContainsFunc(h, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return "", false
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || strings.HasPrefix(h, ".") || strings.HasSuffix(h, ".") || strings.Contains(h, "..") {
+		return "", false
+	}
+	return strings.ToLower(h), true
+}
+
+// IsGitHubHost reports whether host is an official GitHub domain
+// (github.com, *.github.com, ghe.com, or *.ghe.com). Non-official enterprise
+// hosts must be matched explicitly via HasGitHubRemote's extraHosts.
 func IsGitHubHost(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
+	h, ok := normalizeGitHubHost(host)
+	if !ok {
 		return false
 	}
 	return h == "github.com" ||
 		strings.HasSuffix(h, ".github.com") ||
-		strings.HasPrefix(h, "github.") ||
-		strings.Contains(h, ".github.") ||
-		strings.HasPrefix(h, "ghe.")
+		h == "ghe.com" ||
+		strings.HasSuffix(h, ".ghe.com")
 }
 
-// HasGitHubRemote reports whether any remote in remotes points to GitHub.com,
-// a standard GitHub Enterprise host, or one of the explicitly configured hosts.
+// HasGitHubRemote reports whether any remote in remotes points to an official
+// GitHub host or one of the explicitly configured enterprise hosts.
 func HasGitHubRemote(remotes []GitRemote, extraHosts []string) bool {
 	configured := make(map[string]bool, len(extraHosts))
 	for _, h := range extraHosts {
-		if norm := strings.ToLower(strings.TrimSpace(h)); norm != "" {
+		if norm, ok := normalizeGitHubHost(h); ok {
 			configured[norm] = true
 		}
 	}
@@ -155,8 +195,8 @@ func HasGitHubRemote(remotes []GitRemote, extraHosts []string) bool {
 	return false
 }
 
-// GitHubRemotes discovers remotes on the repository that parse as owner/repo
-// GitHub-compatible hosts, ordered with origin and upstream first.
+// GitHubRemotes discovers remotes on the repository that point to official
+// GitHub hosts, ordered with origin and upstream first.
 func (f *Folder) GitHubRemotes(ctx context.Context) ([]GitHubRepoRef, error) {
 	remotes, err := f.GitRemotes(ctx)
 	if err != nil {
@@ -165,7 +205,7 @@ func (f *Folder) GitHubRemotes(ctx context.Context) ([]GitHubRepoRef, error) {
 	var refs []GitHubRepoRef
 	for _, remote := range remotes {
 		ref, ok := ParseGitHubRemote(remote.URL)
-		if !ok {
+		if !ok || !IsGitHubHost(ref.Host) {
 			continue
 		}
 		ref.RemoteName = remote.Name

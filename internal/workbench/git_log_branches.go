@@ -35,6 +35,7 @@ type gitLogFilterState struct {
 	authors       *core.Signal[[]string]
 	selfName      *core.Signal[string]
 	limit         *core.Signal[int]
+	resetLimit    func()
 	branchVisible *core.Signal[bool]
 	searchFocused *core.Signal[bool]
 	clear         func()
@@ -344,7 +345,7 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 			rows, err := tree.root.GitRefs(ctx)
 			subs, _ := tree.root.GitSubmodules(ctx)
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
+				if ctx.Err() == nil && projectTreeAlive(tree) {
 					if err == nil {
 						refs.Set(rows)
 					}
@@ -710,12 +711,20 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		go func() {
 			list, err := tree.root.GitRefs(ctx)
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree && err == nil {
+				if ctx.Err() == nil && projectTreeAlive(tree) && err == nil {
 					refs.Set(list)
 				}
 			})
 		}()
 	})
+
+	resetPageLimit := func() {
+		if st.resetLimit != nil {
+			st.resetLimit()
+			return
+		}
+		st.limit.Set(gitLogPage)
+	}
 
 	inlineToggleBtn := func(testID string, label func() string, icon icons.Name, active func() bool, toggle func()) core.Node {
 		b := iconButton(cx, testID, label, icon, 18, toggle)
@@ -735,8 +744,8 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		TestID: "git-log.search-box",
 		Style: row.Merge(core.Style{
 			Gap: 1, Height: core.Pt(24), Padding: core.Edges{Left: 4, Right: 2},
-			CornerRadius: 4, BorderWidth: 1, FlexGrow: 1, FlexShrink: core.Shrink(1),
-			MinWidth: core.Pt(68), MaxWidth: core.Pt(190),
+			CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink,
+			Width: core.Pt(148),
 		}),
 		StyleFunc: func() core.Style {
 			border := colors.FieldBorder()
@@ -764,14 +773,14 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 				OnBlur:  func() { st.searchFocused.Set(false) },
 				OnChange: func(value string) {
 					g.logQueries[st.tab] = value
-					cx.Batch(func() { st.query.Set(value); st.limit.Set(gitLogPage) })
+					cx.Batch(func() { st.query.Set(value); resetPageLimit() })
 				},
 			},
 			inlineToggleBtn("git-log.regex", tr.GitLogRegex, icons.Regex, st.regex.Get, func() {
-				cx.Batch(func() { st.regex.Set(!st.regex.Get()); st.limit.Set(gitLogPage) })
+				cx.Batch(func() { st.regex.Set(!st.regex.Get()); resetPageLimit() })
 			}),
 			inlineToggleBtn("git-log.match-case", tr.GitLogMatchCase, icons.MatchCase, st.matchCase.Get, func() {
-				cx.Batch(func() { st.matchCase.Set(!st.matchCase.Get()); st.limit.Set(gitLogPage) })
+				cx.Batch(func() { st.matchCase.Set(!st.matchCase.Get()); resetPageLimit() })
 			}),
 		},
 	}
@@ -1029,20 +1038,27 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		}))
 	}
 
+	updateGraphOpt := func(fn func(*gitLogViewOptions)) {
+		cx.Batch(func() {
+			updateOpt(fn)
+			resetPageLimit()
+		})
+	}
+
 	graphOptionsBtn := popupButton(iconButton(cx, "git-log.graph-options", tr.GitLogGraphOptions, icons.Sliders, 18, nil), func() []desktop.MenuItem {
 		opts := g.logOptions.Get()
 		return []desktop.MenuItem{
 			{Label: tr.GitLogSortByCommitDate(), Checkable: true, Checked: opts.SortOrder == workspace.GitLogSortDate,
-				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.SortOrder = workspace.GitLogSortDate }) }},
+				OnSelect: func() { updateGraphOpt(func(p *gitLogViewOptions) { p.SortOrder = workspace.GitLogSortDate }) }},
 			{Label: tr.GitLogSortTopologically(), Checkable: true, Checked: opts.SortOrder == workspace.GitLogSortTopo,
-				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.SortOrder = workspace.GitLogSortTopo }) }},
+				OnSelect: func() { updateGraphOpt(func(p *gitLogViewOptions) { p.SortOrder = workspace.GitLogSortTopo }) }},
 			{Label: tr.GitLogSortByAuthorDate(), Checkable: true, Checked: opts.SortOrder == workspace.GitLogSortAuthorDate,
-				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.SortOrder = workspace.GitLogSortAuthorDate }) }},
+				OnSelect: func() { updateGraphOpt(func(p *gitLogViewOptions) { p.SortOrder = workspace.GitLogSortAuthorDate }) }},
 			{Separator: true},
 			{Label: tr.GitLogFirstParent(), Checkable: true, Checked: opts.FirstParent,
-				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.FirstParent = !p.FirstParent }) }},
+				OnSelect: func() { updateGraphOpt(func(p *gitLogViewOptions) { p.FirstParent = !p.FirstParent }) }},
 			{Label: tr.GitLogNoMerges(), Checkable: true, Checked: opts.NoMerges,
-				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.NoMerges = !p.NoMerges }) }},
+				OnSelect: func() { updateGraphOpt(func(p *gitLogViewOptions) { p.NoMerges = !p.NoMerges }) }},
 			{Separator: true},
 			{Label: tr.GitLogCompactRefs(), Checkable: true, Checked: opts.CompactRefs,
 				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.CompactRefs = !p.CompactRefs }) }},
@@ -1106,31 +1122,42 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 	})
 	cherryPickBtn.Disabled = func() bool { return !w.canApplyGitLogCommits(tree, st.selected()) }
 
-	controls := []core.Node{
-		core.Show{When: func() bool { return st.tab.kind == gitLogTab && !st.branchVisible.Get() }, Then: func(cx *core.Scope) core.Node {
-			return iconButton(cx, "git-log.show-branches", tr.GitLogBranches, icons.Branch, 18, func() { st.branchVisible.Set(true) })
-		}},
-		searchBox,
-		branchFilter,
-		userFilterBtn,
-		dateFilterBtn,
-		pathsFilterBtn,
-		core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
-		core.View{
-			Style: row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
-			Children: []core.Node{
-				bookmarksBtn,
-				cherryPickBtn,
-				iconButton(cx, "git-log.refresh", tr.RefreshGit, icons.Refresh, 18, func() { w.refreshGit(tree) }),
-				graphOptionsBtn,
-				viewOptionsBtn,
-				iconButton(cx, "git-log.go-to-ref", tr.GitLogGoToRef, icons.Search, 18, st.goToRef),
+	leftFilters := core.Scroll{
+		TestID:        "git-log.filter-scroll",
+		Horizontal:    true,
+		HideIndicator: true,
+		Style:         fill.Merge(core.Style{Height: core.Pt(28), MinWidth: core.Pt(0)}),
+		Children: []core.Node{
+			core.View{
+				Style: row.Merge(core.Style{Gap: 3, Height: core.Pt(28), AlignItems: core.AlignCenter}),
+				Children: []core.Node{
+					core.Show{When: func() bool { return st.tab.kind == gitLogTab && !st.branchVisible.Get() }, Then: func(cx *core.Scope) core.Node {
+						return iconButton(cx, "git-log.show-branches", tr.GitLogBranches, icons.Branch, 18, func() { st.branchVisible.Set(true) })
+					}},
+					searchBox,
+					branchFilter,
+					userFilterBtn,
+					dateFilterBtn,
+					pathsFilterBtn,
+				},
 			},
+		},
+	}
+	rightActions := core.View{
+		TestID: "git-log.toolbar-actions",
+		Style:  row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
+		Children: []core.Node{
+			bookmarksBtn,
+			cherryPickBtn,
+			iconButton(cx, "git-log.refresh", tr.RefreshGit, icons.Refresh, 18, func() { w.refreshGit(tree) }),
+			graphOptionsBtn,
+			viewOptionsBtn,
+			iconButton(cx, "git-log.go-to-ref", tr.GitLogGoToRef, icons.Search, 18, st.goToRef),
 		},
 	}
 	return core.View{
 		TestID:   "git-log.filter-bar",
-		Style:    row.Merge(core.Style{Gap: 2, Height: core.Pt(28), Padding: core.Symmetric(0, 4), FlexShrink: core.NoShrink, Overflow: core.Hidden}),
-		Children: controls,
+		Style:    row.Merge(core.Style{Gap: 4, Height: core.Pt(28), Padding: core.Symmetric(0, 4), FlexShrink: core.NoShrink}),
+		Children: []core.Node{leftFilters, rightActions},
 	}
 }

@@ -28,6 +28,17 @@ func gitLogGraphColor(cx *core.Scope, line int) core.Color {
 	return role(cx, roles[max(line, 0)%len(roles)])()
 }
 
+func gitLogMergeButtonStyle(col int, rtl bool) core.Style {
+	offset := gitLogGraphInset + core.Points(col)*gitLogLaneWidth - gitLogRowHeight/2
+	s := core.Style{Top: core.Pt(0)}
+	if rtl {
+		s.Right = core.Pt(offset)
+	} else {
+		s.Left = core.Pt(offset)
+	}
+	return s
+}
+
 // gitLogCommitGraph draws IntelliJ-style solid filled circular commit nodes
 // with crisp multi-color branch/merge curves at compact 22px row density.
 // Uses no core.Dynamic so ui.List cell recycling stays intact while scrolling.
@@ -68,14 +79,13 @@ func gitLogCommitGraph(
 						history.Toggle(it.Hash)
 					}
 				},
-				Style: core.Style{Position: core.Absolute, Width: core.Pt(14), Height: core.Pt(14), CornerRadius: 7},
+				Style: core.Style{Position: core.Absolute, Width: core.Pt(gitLogRowHeight), Height: core.Pt(gitLogRowHeight), CornerRadius: gitLogRowHeight / 2},
 				StyleFunc: func() core.Style {
 					it := item()
 					if !it.Merge || it.Row.Column < 0 {
 						return core.Style{Display: core.DisplayNone}
 					}
-					x := gitLogGraphInset + core.Points(it.Row.Column)*gitLogLaneWidth - 7
-					return core.Style{Top: core.Pt((gitLogRowHeight - 14) / 2), Left: core.Pt(x)}
+					return gitLogMergeButtonStyle(it.Row.Column, env.RTL())
 				},
 			},
 		},

@@ -1,11 +1,15 @@
 package workbench
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/commitgraph"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
@@ -258,6 +262,21 @@ func TestGitLogMergeStylingCompactDetailsAndCompactMiddlePackages(t *testing.T) 
 		t.Fatal("single-child directory chain should be compacted into one node by default")
 	}
 
+	// P2-3: Collapsing a directory in Changed Files is preserved across unrelated View Option toggles
+	app.Press("id:git-log-files.collapse")
+	app.WaitForGone(`id:git-log-files >> text:"OrderService.java"`, uiWait)
+	app.Press("id:git-log.view-options")
+	chooseWorkbenchMenu(app, "Show Hash Column")
+	app.WaitFor(regularRow+" >> id:git-log.hash", uiWait)
+	if app.Exists(`id:git-log-files >> text:"OrderService.java"`) {
+		t.Fatal("toggling unrelated View Option reset user-collapsed Changed Files directory state")
+	}
+	app.Press("id:git-log.view-options")
+	chooseWorkbenchMenu(app, "Show Hash Column")
+	app.WaitForGone(regularRow+" >> id:git-log.hash", uiWait)
+	app.Press("id:git-log-files.expand")
+	app.WaitFor(`id:git-log-files >> text:"OrderService.java"`, uiWait)
+
 	// Toggling Compact Middle Packages off expands individual folders
 	app.Press("id:git-log.view-options")
 	chooseWorkbenchMenu(app, "Compact Middle Packages")
@@ -267,10 +286,14 @@ func TestGitLogMergeStylingCompactDetailsAndCompactMiddlePackages(t *testing.T) 
 	chooseWorkbenchMenu(app, "Compact Middle Packages")
 	app.WaitFor(`id:git-log-files >> role:treeitem "src/main/java/com/acme/service"`, uiWait)
 
-	// 3. Clean merge commit shows 0 files under default combined diff (--cc)
+	// 3. Clean merge commit shows 0 files under default combined diff (--cc) and localized empty hint (P2-2)
 	app.Press(cleanMergeRow)
 	app.WaitUntil(uiWait, func() bool {
 		return app.Exists("id:git-log-files.summary") && app.Find("id:git-log-files.summary").Text == "0 files"
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:git-log-files.empty") &&
+			strings.Contains(app.Find("id:git-log-files.empty").Text, "Show Changes from First Parent")
 	})
 	if app.Exists(`id:git-log-files >> text:"guide.md"`) {
 		t.Fatal("clean merge commit should not list merged-branch files under combined diff")
@@ -349,5 +372,335 @@ func TestCompactGitChangeFoldersAndRemoteTreeGrouping(t *testing.T) {
 	originChildren := remoteTree.Children[0].Children
 	if len(originChildren) != 3 || originChildren[0].Label != "main" || originChildren[1].Label != "alpha" || originChildren[2].Label != "zeta" {
 		t.Fatalf("origin children = %+v, want [main, alpha, zeta] (favorite first, then alpha)", originChildren)
+	}
+}
+
+func TestGitLogSubmoduleGitHubRemoteAndRemovalFallback(t *testing.T) {
+	// 1. Submodule/nested Git root with a GitHub remote shows GitHub tabs even when root repo has none
+	parentRoot := t.TempDir()
+	initGitFixture(t, parentRoot)
+	writeSearchFixture(t, parentRoot, "root.txt", "root\n")
+	execGit(t, parentRoot, "add", ".")
+	execGit(t, parentRoot, "commit", "-qm", "Root initial")
+	execGit(t, parentRoot, "remote", "add", "origin", "http://192.168.50.10/team/parent.git")
+
+	subDir := filepath.Join(parentRoot, "deps", "lib")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initGitFixture(t, subDir)
+	writeSearchFixture(t, subDir, "lib.go", "package lib\n")
+	execGit(t, subDir, "add", ".")
+	execGit(t, subDir, "commit", "-qm", "Lib initial")
+	execGit(t, subDir, "remote", "add", "origin", "https://github.com/acme/lib.git")
+
+	subApp := startLocalProject(t, parentRoot)
+	subApp.WaitFor("id:git.head", uiWait)
+	subApp.Press("id:git.toggle")
+	subApp.WaitFor("id:git-pr.tab", uiWait)
+	subApp.WaitFor("id:git-issues.tab", uiWait)
+	subApp.WaitFor("id:git-actions.tab", uiWait)
+
+	// 2. Removing the GitHub remote while Pull Requests tab is active falls back cleanly to Git Log
+	ghRoot := t.TempDir()
+	initGitFixture(t, ghRoot)
+	writeSearchFixture(t, ghRoot, "app.txt", "app\n")
+	execGit(t, ghRoot, "add", ".")
+	execGit(t, ghRoot, "commit", "-qm", "App initial")
+	execGit(t, ghRoot, "remote", "add", "origin", "https://github.com/acme/app.git")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, ghRoot)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 720))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.Press("id:git.toggle")
+	app.WaitFor("id:git-pr.tab", uiWait)
+	app.Press("id:git-pr.tab")
+	app.WaitForGone("id:git-log-commits", uiWait)
+	if !app.Find("id:git-pr.tab").Props.Selected {
+		t.Fatal("Pull Requests tab did not become selected")
+	}
+
+	// Remove the GitHub remote and refresh Git
+	execGit(t, ghRoot, "remote", "remove", "origin")
+	app.Post(func() { w.refreshGit(w.project.Get()) })
+	app.WaitForGone("id:git-pr.tab", uiWait)
+	app.WaitForGone("id:git-issues.tab", uiWait)
+	app.WaitForGone("id:git-actions.tab", uiWait)
+	app.WaitFor(`id:git-log-commits >> role:option "App initial"`, uiWait)
+}
+
+func TestGitLogMultiProjectTabKeepAliveLoadsWhileBackgrounded(t *testing.T) {
+	rootA := t.TempDir()
+	initGitFixture(t, rootA)
+	writeSearchFixture(t, rootA, "a.txt", "a\n")
+	execGit(t, rootA, "add", ".")
+	execGit(t, rootA, "commit", "-qm", "Project A commit")
+
+	rootB := t.TempDir()
+	initGitFixture(t, rootB)
+	writeSearchFixture(t, rootB, "b.txt", "b\n")
+	execGit(t, rootB, "add", ".")
+	execGit(t, rootB, "commit", "-qm", "Project B commit")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, rootA)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 720))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Show Git Log")
+	app.WaitFor(`id:git-log-commits >> role:option "Project A commit"`, uiWait)
+
+	var treeA *projectTree
+	app.Post(func() { treeA = w.project.Get() })
+	app.Settle()
+
+	// Open Project B as a second project tab while keeping Project A alive
+	canonicalB, err := filepath.EvalSymlinks(rootB)
+	if err != nil {
+		canonicalB = rootB
+	}
+	app.Post(func() {
+		w.setProjectTrust(canonicalB, true, false)
+		w.openProjectInTab(rootB)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		cur := w.project.Get()
+		return len(w.projectTabs.Get()) == 2 && cur != nil && cur != treeA
+	})
+	app.WaitFor("id:git.head", uiWait)
+
+	// Add a new commit and untracked file in Project A, trigger refresh on Project A while keeping Project B active
+	writeSearchFixture(t, rootA, "a.txt", "a2\n")
+	execGit(t, rootA, "commit", "-qam", "Project A background commit")
+	writeSearchFixture(t, rootA, "dirty.txt", "pending\n")
+	var tabA *projectTab
+	app.Post(func() {
+		for _, pt := range w.projectTabs.Get() {
+			if pt.tree == treeA {
+				tabA = pt
+				w.refreshGit(pt.tree)
+				break
+			}
+		}
+	})
+	app.Settle()
+	if tabA == nil {
+		t.Fatal("missing Project A tab")
+	}
+	// Let Project A's async refresh complete while Project B is still the foreground project tab
+	app.WaitUntil(uiWait, func() bool {
+		st := tabA.tree.git.status.Get()
+		if st == nil {
+			return false
+		}
+		for _, ch := range st.Changes {
+			if ch.Path == "dirty.txt" {
+				return true
+			}
+		}
+		return false
+	})
+	app.Settle()
+
+	// Switch back to Project A and confirm background async callbacks populated commits & details without sticking on Loading
+	app.Post(func() { w.switchProjectTab(tabA) })
+	app.WaitFor(`id:git-log-commits >> role:option "Project A background commit"`, uiWait)
+	app.Press(`id:git-log-commits >> role:option "Project A background commit"`)
+	app.WaitFor(`id:git-log-files >> text:"a.txt"`, uiWait)
+}
+
+func TestGitLogNarrowViewportToolbarRightActionsReachable(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "file.txt", "v1\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "First commit")
+	writeSearchFixture(t, root, "file.txt", "v2\n")
+	execGit(t, root, "commit", "-qam", "Second commit")
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(960, 640))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.Press("id:git.toggle")
+	// Select a commit so all 4 columns (Branches, Commits, Details, Diff Preview) are visible at 960x640,
+	// while the default "Branch: HEAD" pill is active!
+	app.WaitFor(`id:git-log-commits >> role:option "Second commit"`, uiWait)
+	app.Press(`id:git-log-commits >> role:option "Second commit"`)
+	app.WaitFor("id:git-log.diff-column", uiWait)
+
+	bar := app.Find("id:git-log.filter-bar").Bounds()
+	actions := app.Find("id:git-log.toolbar-actions").Bounds()
+	if actions.Origin.X+actions.Size.Width > bar.Origin.X+bar.Size.Width+1 {
+		t.Fatalf("right toolbar actions (%v) clipped outside filter bar (%v)", actions, bar)
+	}
+	for _, id := range []string{
+		"id:git-log.bookmarks",
+		"id:git-log.refresh",
+		"id:git-log.graph-options",
+		"id:git-log.view-options",
+		"id:git-log.go-to-ref",
+	} {
+		b := app.Find(id).Bounds()
+		if dy := b.Origin.Y - bar.Origin.Y; dy < -2 || dy > 10 {
+			t.Fatalf("action %s wrapped vertically: y=%.1f barY=%.1f", id, b.Origin.Y, bar.Origin.Y)
+		}
+		if b.Origin.X+b.Size.Width > bar.Origin.X+bar.Size.Width+1 {
+			t.Fatalf("action %s (%v) clipped past filter bar right edge (%v)", id, b, bar)
+		}
+	}
+	// Verify rightmost buttons are actually pressable at 960x640
+	app.Press("id:git-log.view-options")
+	app.WaitFor("id:"+popupMenuID, uiWait)
+	app.Key("Escape")
+	app.WaitForGone("id:"+popupMenuID, uiWait)
+	app.Press("id:git-log.go-to-ref")
+	app.WaitFor("id:git-log-prompt-dialog", uiWait)
+	app.Key("Escape")
+	app.WaitForGone("id:git-log-prompt-dialog", uiWait)
+}
+
+func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
+	// Generate 115 commits quickly via git fast-import so we cross gitLogPage (100)
+	root := t.TempDir()
+	initGitFixture(t, root)
+	var importBuf strings.Builder
+	const total = 115
+	for i := 1; i <= total; i++ {
+		msg := fmt.Sprintf("Bulk commit %03d", i)
+		fmt.Fprintf(&importBuf, "commit refs/heads/main\nmark :%d\nauthor Dev <dev@example.com> %d +0000\ncommitter Dev <dev@example.com> %d +0000\ndata %d\n%s\n",
+			i, 1700000000+i*60, 1700000000+i*60, len(msg), msg)
+		if i > 1 {
+			fmt.Fprintf(&importBuf, "from :%d\n", i-1)
+		}
+		content := fmt.Sprintf("v%d\n", i)
+		fmt.Fprintf(&importBuf, "M 100644 inline counter.txt\ndata %d\n%s\n", len(content), content)
+	}
+	cmd := exec.Command("git", "fast-import", "--quiet")
+	cmd.Dir = root
+	cmd.Stdin = strings.NewReader(importBuf.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import failed: %v\n%s", err, string(out))
+	}
+	execGit(t, root, "reset", "--hard", "-q", "HEAD")
+	execGit(t, root, "branch", "side-branch", "HEAD~114")
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 720))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Show Git Log")
+	app.WaitFor(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
+	if app.Exists(`id:git-log-commits >> role:option "Bulk commit 001"`) {
+		t.Fatal("initial page should not load past gitLogPage (100)")
+	}
+
+	scrollToBottomAndFind := func(target string) {
+		t.Helper()
+		app.WaitUntil(uiWait, func() bool {
+			if app.Exists(target) {
+				return true
+			}
+			app.Scroll("id:git-log-commits", 5000)
+			return app.Exists(target)
+		})
+	}
+
+	// Scroll to bottom to trigger ui.List.OnLoadMore and fetch page 2
+	scrollToBottomAndFind(`id:git-log-commits >> role:option "Bulk commit 001"`)
+
+	// Switching branch via left branch tree resets limit back to gitLogPage
+	app.WaitFor(`id:git-log.branches >> role:treeitem "side-branch"`, uiWait)
+	app.Press(`id:git-log.branches >> role:treeitem "side-branch"`)
+	app.WaitForGone(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
+	app.Press(`id:git-log.branches >> role:treeitem "main"`)
+	app.WaitFor(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
+	if app.Exists(`id:git-log-commits >> role:option "Bulk commit 001"`) {
+		t.Fatal("branch switch did not reset pagination limit to gitLogPage")
+	}
+
+	// Paginate again, then toggle Graph Option (Sort Topologically) and verify limit resets
+	scrollToBottomAndFind(`id:git-log-commits >> role:option "Bulk commit 001"`)
+	app.Press("id:git-log.graph-options")
+	chooseWorkbenchMenu(app, "Sort Topologically")
+	app.WaitForGone(`id:git-log-commits >> role:option "Bulk commit 001"`, uiWait)
+	app.Scroll("id:git-log-commits", -5000)
+	app.WaitFor(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
+
+	// P2-4: Verify 22px merge collapse button hit area and RTL Left/Right mirroring
+	gApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		commitsSig := core.NewSignalFunc(cx, []commitgraph.Commit{
+			{Hash: "m1", Parents: []string{"p1", "p2"}},
+			{Hash: "p1"},
+			{Hash: "p2"},
+		}, nil)
+		history := commitgraph.NewHistory(cx, commitsSig.Get, nil)
+		return gitLogCommitGraph(cx, history, func() commitgraph.Item { return history.At(0) }, func() bool { return false })
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(200, 40))
+	hitBtn := gApp.WaitFor("role:button", uiWait).Bounds()
+	if hitBtn.Size.Width != gitLogRowHeight || hitBtn.Size.Height != gitLogRowHeight {
+		t.Fatalf("merge hit button size = %v, want %vx%v", hitBtn.Size, gitLogRowHeight, gitLogRowHeight)
+	}
+	ltrStyle := gitLogMergeButtonStyle(2, false)
+	rtlStyle := gitLogMergeButtonStyle(2, true)
+	wantOffset := core.Pt(gitLogGraphInset + 2*gitLogLaneWidth - gitLogRowHeight/2)
+	if ltrStyle.Left != wantOffset || ltrStyle.Right != (core.Length{}) {
+		t.Fatalf("LTR merge button style = %+v, want Left=%v Right=zero", ltrStyle, wantOffset)
+	}
+	if rtlStyle.Right != wantOffset || rtlStyle.Left != (core.Length{}) {
+		t.Fatalf("RTL merge button style = %+v, want Right=%v Left=zero", rtlStyle, wantOffset)
+	}
+
+	// P1-3: Verify pendingLoadMore gate when OnLoadMore fires while loading is in flight
+	var gate gitLogLoadMoreGate
+	if gate.request(true, true) {
+		t.Fatal("request while loading should defer rather than fire immediately")
+	}
+	if !gate.finish(true) {
+		t.Fatal("finish with more=true should consume pending load-more request")
+	}
+	if gate.finish(true) {
+		t.Fatal("pending load-more should be consumed only once")
+	}
+	_ = gate.request(true, true)
+	if gate.finish(false) {
+		t.Fatal("finish with more=false should clear pending without loading")
+	}
+	_ = gate.request(true, true)
+	gate.reset()
+	if gate.finish(true) {
+		t.Fatal("reset should clear pending load-more before finish")
+	}
+	if !gate.request(false, true) {
+		t.Fatal("idle request with more=true should load immediately")
+	}
+	if gate.request(false, false) {
+		t.Fatal("idle request with more=false should not load")
 	}
 }

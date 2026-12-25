@@ -59,6 +59,9 @@ type gitActiveOperation struct {
 type projectGit struct {
 	roots                       *core.Signal[[]workspace.GitRoot]
 	remotes                     *core.Signal[[]workspace.GitRemote]
+	subRemotes                  *core.Signal[[]workspace.GitRemote]
+	remotesLoaded               *core.Signal[bool]
+	subRemotesLoaded            *core.Signal[bool]
 	head                        *core.Signal[*workspace.GitHead]
 	conflicts                   *core.Signal[gitOperationState]
 	unmerged                    *core.Signal[[]workspace.GitConflictFile]
@@ -138,8 +141,11 @@ type projectGit struct {
 
 func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool) *projectGit {
 	return &projectGit{
-		roots:   core.NewSignalFunc(cx, []workspace.GitRoot(nil), slices.Equal),
-		remotes: core.NewSignalFunc(cx, []workspace.GitRemote(nil), slices.Equal),
+		roots:            core.NewSignalFunc(cx, []workspace.GitRoot(nil), slices.Equal),
+		remotes:          core.NewSignalFunc(cx, []workspace.GitRemote(nil), slices.Equal),
+		subRemotes:       core.NewSignalFunc(cx, []workspace.GitRemote(nil), slices.Equal),
+		remotesLoaded:    core.NewSignal(cx, false),
+		subRemotesLoaded: core.NewSignal(cx, false),
 		head: core.NewSignalFunc(cx, (*workspace.GitHead)(nil), func(a, b *workspace.GitHead) bool {
 			return a == b || a != nil && b != nil && *a == *b
 		}),
@@ -371,7 +377,11 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 	cx.Effect(func() {
 		revision := g.refresh.Get()
 		if !w.gitIntegrationEnabled() {
-			g.roots.Set(nil)
+			cx.Batch(func() {
+				g.roots.Set(nil)
+				g.subRemotes.Set(nil)
+				g.subRemotesLoaded.Set(false)
+			})
 			return
 		}
 		if g.busy.Get() {
@@ -384,6 +394,7 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 			roots, _ := tree.root.GitRoots(ctx)
 			var subConflicts *workspace.GitConflicts
 			var subRepo *workspace.Folder
+			var subRemotes []workspace.GitRemote
 			for _, root := range roots {
 				if root.Relative == "." {
 					continue
@@ -392,11 +403,15 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				if err != nil {
 					continue
 				}
-				state, err := sub.GitConflicts(ctx)
-				if err == nil && (state.InProgress() || len(state.Files) > 0 || len(state.Resolved) > 0) {
-					subConflicts = &state
-					subRepo = sub
-					break
+				if rs, err := sub.GitRemotes(ctx); err == nil && len(rs) > 0 {
+					subRemotes = append(subRemotes, rs...)
+				}
+				if subConflicts == nil {
+					state, err := sub.GitConflicts(ctx)
+					if err == nil && (state.InProgress() || len(state.Files) > 0 || len(state.Resolved) > 0) {
+						subConflicts = &state
+						subRepo = sub
+					}
 				}
 			}
 			cx.Post(func() {
@@ -405,6 +420,8 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				}
 				cx.Batch(func() {
 					g.roots.Set(roots)
+					g.subRemotes.Set(subRemotes)
+					g.subRemotesLoaded.Set(true)
 					current := g.conflicts.Get()
 					if subConflicts != nil && !current.context.InProgress() && current.unresolved == 0 && current.resolved == 0 {
 						g.conflicts.Set(gitOperationState{repo: subRepo, context: subConflicts.GitConflictContext, unresolved: len(subConflicts.Files), resolved: len(subConflicts.Resolved)})
@@ -424,6 +441,7 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 			cx.Batch(func() {
 				g.head.Set(nil)
 				g.remotes.Set(nil)
+				g.remotesLoaded.Set(false)
 				g.status.Set(nil)
 				g.nestedStatus.Set(nil)
 				g.errorMessage.Set("")
@@ -465,9 +483,11 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 					if headErr != nil {
 						g.head.Set(nil)
 						g.remotes.Set(nil)
+						g.remotesLoaded.Set(true)
 					} else {
 						g.head.Set(&head)
 						g.remotes.Set(remotes)
+						g.remotesLoaded.Set(true)
 						if g.errorMessage.Get() == locales.For(cx).NoGitRepository() {
 							g.errorMessage.Set("")
 						}
