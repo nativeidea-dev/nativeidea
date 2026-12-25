@@ -36,6 +36,144 @@ type hoverDiagnosticItem struct {
 	quickFix   *hoverQuickFix
 }
 
+const editorHoverLeaveGraceDelay = 180 * time.Millisecond
+
+type editorHoverTarget struct {
+	valid       bool
+	version     uint64
+	scroll      core.Point
+	rng         editor.Range
+	pluginRange *editor.Range
+	position    editor.Position
+	diags       []editor.Diagnostic
+	wantDoc     bool
+}
+
+func hoverDiagnosticsEqual(a, b []editor.Diagnostic) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Range != b[i].Range ||
+			a[i].Severity != b[i].Severity ||
+			a[i].Message != b[i].Message ||
+			a[i].Source != b[i].Source ||
+			a[i].Code != b[i].Code {
+			return false
+		}
+	}
+	return true
+}
+
+func effectiveHoverRange(event editor.HoverEvent, diags []editor.Diagnostic) editor.Range {
+	if event.Range.Start != event.Range.End {
+		return event.Range
+	}
+	if len(diags) > 0 {
+		rng := diags[0].Range
+		for _, d := range diags[1:] {
+			if comparePosition(d.Range.Start, rng.Start) < 0 {
+				rng.Start = d.Range.Start
+			}
+			if comparePosition(d.Range.End, rng.End) > 0 {
+				rng.End = d.Range.End
+			}
+		}
+		return rng
+	}
+	return editor.Range{Start: event.Position, End: event.Position}
+}
+
+func (t editorHoverTarget) sameSymbol(other editorHoverTarget, pos editor.Position) bool {
+	if !t.valid || !other.valid {
+		return false
+	}
+	if t.version != other.version || t.scroll != other.scroll || t.wantDoc != other.wantDoc {
+		return false
+	}
+	if t.rng == other.rng {
+		if t.rng.Start != t.rng.End {
+			return true
+		}
+		if t.position == other.position {
+			return true
+		}
+	}
+	if t.pluginRange != nil && t.pluginRange.Start != t.pluginRange.End && positionInDiagnosticRange(pos, *t.pluginRange) {
+		return true
+	}
+	return false
+}
+
+func boxMatchingPageY(boxes []editor.Bounds, pageY core.Points) (core.Bounds, bool) {
+	if len(boxes) == 0 {
+		return core.Bounds{}, false
+	}
+	if pageY > 0 {
+		for _, b := range boxes {
+			if b.Page.Size.Height > 0 && pageY >= b.Page.Origin.Y && pageY <= b.Page.Origin.Y+b.Page.Size.Height {
+				return b.Page, true
+			}
+		}
+	}
+	for _, b := range boxes {
+		if b.Page.Size.Width > 0 || b.Page.Size.Height > 0 {
+			return b.Page, true
+		}
+	}
+	return core.Bounds{}, false
+}
+
+func resolveHoverAnchor(tab *buffer, lineHeight core.Points, event editor.HoverEvent, diags []editor.Diagnostic, pluginRange *editor.Range) core.Bounds {
+	anchor := event.PageBounds
+	if anchor.Size.Width == 0 && anchor.Size.Height == 0 && len(diags) > 0 {
+		if b, ok := boxMatchingPageY(tab.ref.RangeBounds(diags[0].Range), event.PagePosition.Y); ok {
+			anchor = b
+		}
+	}
+	if anchor.Size.Width == 0 && anchor.Size.Height == 0 && pluginRange != nil && pluginRange.Start != pluginRange.End {
+		if b, ok := boxMatchingPageY(tab.ref.RangeBounds(*pluginRange), event.PagePosition.Y); ok {
+			anchor = b
+		}
+	}
+	if anchor.Size.Width == 0 && anchor.Size.Height == 0 {
+		lineCount := strings.Count(tab.text, "\n") + 1
+		if event.Position.Line >= 0 && event.Position.Line < lineCount {
+			if b, ok := boxMatchingPageY(editorSingleLineBoxes(&tab.ref, tab.text, lineCount, event.Position.Line), event.PagePosition.Y); ok {
+				anchor = b
+				if event.PagePosition.X > 0 {
+					anchor.Origin.X = event.PagePosition.X
+					anchor.Size.Width = 1
+				}
+			}
+		}
+	}
+	if anchor.Size.Width == 0 && anchor.Size.Height == 0 && (event.PagePosition.X > 0 || event.PagePosition.Y > 0) {
+		lh := max(lineHeight, core.Points(16))
+		anchor = core.Bounds{
+			Origin: core.Point{X: event.PagePosition.X, Y: max(0, event.PagePosition.Y-lh/2)},
+			Size:   core.Size{Width: 1, Height: lh},
+		}
+	}
+	return anchor
+}
+
+func pointInHoverBounds(pt core.Point, b core.Bounds) bool {
+	return b.Size.Width > 0 && b.Size.Height > 0 && pointInBounds(pt, b)
+}
+
+func pointInEditorRange(tab *buffer, rng editor.Range, pt core.Point) bool {
+	if tab == nil || rng.Start == rng.End {
+		return false
+	}
+	for _, box := range tab.ref.RangeBounds(rng) {
+		if pointInHoverBounds(pt, box.Page) {
+			return true
+		}
+	}
+	return false
+}
+
 func hoverDiagnosticItemsEqual(a, b []hoverDiagnosticItem) bool {
 	if len(a) != len(b) {
 		return false
@@ -134,7 +272,7 @@ func (b *buffer) textIndex() workspace.TextIndex {
 	return b.cachedIndex
 }
 
-func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor) core.Node {
+func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor) (core.Node, func(*core.View)) {
 	prefs := w.codeEditingPreferences.Get
 	usages := core.NewSignalFunc(cx, []gols.Range(nil), slices.Equal)
 	visibleLines := core.NewMemo(cx, func() [2]int {
@@ -191,24 +329,74 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 	hoverDiags := core.NewSignalFunc(cx, []hoverDiagnosticItem(nil), hoverDiagnosticItemsEqual)
 	documentation := core.NewSignalFunc(cx, newDocumentationHistory(), documentationHistoryEqual)
 	overlayHovered := core.NewSignal(cx, false)
+	editorCtx := cx.Context()
 	var hoverEndRequest uint64
+	var hoverRequest uint64
 	var cancel context.CancelFunc
-	clear := func() {
+	var stopDelay func() bool
+	var stopClose func() bool
+	var activeTarget editorHoverTarget
+	var activeAnchor core.Bounds
+	var pendingHover bool
+
+	hasDoc := func() bool {
+		_, ok := documentation.Get().current()
+		return ok
+	}
+	isOpen := func() bool {
+		if len(hoverDiags.GetUntracked()) > 0 {
+			return true
+		}
+		_, ok := documentation.GetUntracked().current()
+		return ok
+	}
+	cancelClose := func() {
 		hoverEndRequest++
+		if stopClose != nil {
+			stopClose()
+			stopClose = nil
+		}
+	}
+	cancelPending := func() {
+		hoverRequest++
+		pendingHover = false
+		if stopDelay != nil {
+			stopDelay()
+			stopDelay = nil
+		}
 		if cancel != nil {
 			cancel()
 			cancel = nil
 		}
-		hoverDiags.Set(nil)
-		documentation.Set(newDocumentationHistory())
+	}
+	clear := func() {
+		cancelClose()
+		cancelPending()
+		activeTarget = editorHoverTarget{}
+		activeAnchor = core.Bounds{}
+		overlayHovered.Set(false)
+		cx.Batch(func() {
+			hoverDiags.Set(nil)
+			documentation.Set(newDocumentationHistory())
+		})
 	}
 	scheduleClose := func() {
-		hoverEndRequest++
+		if overlayHovered.GetUntracked() {
+			return
+		}
+		if !isOpen() {
+			clear()
+			return
+		}
+		cancelClose()
 		request := hoverEndRequest
-		cx.AfterFunc(150*time.Millisecond, func() {
-			if request == hoverEndRequest && !overlayHovered.Get() {
-				clear()
-			}
+		cx.Run(func() {
+			stopClose = cx.AfterFunc(editorHoverLeaveGraceDelay, func() {
+				stopClose = nil
+				if request == hoverEndRequest && !overlayHovered.GetUntracked() {
+					clear()
+				}
+			})
 		})
 	}
 	cx.Effect(func() {
@@ -225,6 +413,12 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		}
 		clear()
 	})
+	cx.Effect(func() {
+		tab.viewChanged.Get()
+		if (isOpen() || pendingHover) && activeTarget.valid && tab.ref.ScrollOffset() != activeTarget.scroll {
+			clear()
+		}
+	})
 	// Close editor hover when Cmd/Ctrl navigation modifier is pressed unless pointer is inside the hover card.
 	modHeld := core.NewMemo(cx, func() bool { return core.KeyHeld(cx, "mod") })
 	cx.Effect(func() {
@@ -235,209 +429,322 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 	cx.Cleanup(clear)
 	e.OnHoverEnd = scheduleClose
 	e.OnHover = func(event editor.HoverEvent) {
-		clear()
-		overlayHovered.Set(false)
+		if overlayHovered.GetUntracked() && isOpen() {
+			return
+		}
 		if isDefinitionHoverModifier(cx.Env().OS(), event.Modifiers) || core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) {
+			clear()
 			return
 		}
 		if session := w.goDebugSession(); session != nil && session.stopped.Get() != nil &&
 			w.currentDebuggerDataViewPreferences().ValueTooltip && !event.Modifiers.Control && !event.Modifiers.Platform {
+			clear()
 			return
 		}
 		tree := w.project.Get()
 		if w.active.Get() != tab || w.openDialog.Get() != "" || (tree != nil && tree.docPopup.Get() != nil) {
+			clear()
 			return
 		}
 		diags := diagnosticsAtHover(event, e.Diagnostics)
 		hasPluginHover := w.hasPluginHoverProviders(tab.fileType)
 		wantDoc := !prefs().HideHover && ((tree != nil && event.Range.Start != event.Range.End && (isGo || isUnifiedLSP || w.hoverDocProvider != nil)) || hasPluginHover)
 		if len(diags) == 0 && !wantDoc {
+			if !overlayHovered.GetUntracked() {
+				clear()
+			}
 			return
 		}
-		anchor := event.PageBounds
-		if anchor.Size.Width == 0 && anchor.Size.Height == 0 && len(diags) > 0 {
-			if boxes := tab.ref.RangeBounds(diags[0].Range); len(boxes) > 0 {
-				anchor = boxes[0].Page
+		version := tab.version.Get()
+		scroll := tab.ref.ScrollOffset()
+		nextTarget := editorHoverTarget{
+			valid:    true,
+			version:  version,
+			scroll:   scroll,
+			rng:      effectiveHoverRange(event, diags),
+			position: event.Position,
+			diags:    diags,
+			wantDoc:  wantDoc,
+		}
+		// Keep an already open or pending hover for the same symbol/range
+		// rock-solid across minor mouse jitter and platform synthetic mouse
+		// moves (e.g. Win32 WM_MOUSEMOVE after popup window creation/show).
+		if (isOpen() || pendingHover) && activeTarget.sameSymbol(nextTarget, event.Position) {
+			cancelClose()
+			if !hoverDiagnosticsEqual(activeTarget.diags, diags) {
+				activeTarget.diags = diags
+				if len(diags) == 0 {
+					hoverDiags.Set(nil)
+					if !isOpen() && !pendingHover {
+						clear()
+					}
+				} else {
+					items := make([]hoverDiagnosticItem, len(diags))
+					for i, d := range diags {
+						items[i] = hoverDiagnosticItem{diagnostic: d}
+					}
+					hoverDiags.Set(items)
+				}
+			}
+			return
+		}
+		clear()
+		activeTarget = nextTarget
+		pendingHover = true
+		anchor := resolveHoverAnchor(tab, e.LineHeight, event, diags, nil)
+		activeAnchor = anchor
+		reqID := hoverRequest
+		ctx, stop := context.WithCancel(editorCtx)
+		cancel = stop
+		finishPending := func() {
+			if reqID == hoverRequest {
+				pendingHover = false
+				if !isOpen() {
+					activeTarget = editorHoverTarget{}
+					activeAnchor = core.Bounds{}
+				}
 			}
 		}
-		ctx, stop := context.WithCancel(cx.Context())
-		cancel = stop
 		// NSGo reports hover after the pointer has rested for 150 ms.
 		delay := time.Duration(max(0, prefs().hoverDelay()-150)) * time.Millisecond
-		cx.AfterFunc(delay, func() {
-			if ctx.Err() != nil || w.active.Get() != tab || w.openDialog.Get() != "" {
-				return
-			}
-			if core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) {
-				return
-			}
-			version := tab.version.Get()
-			if len(diags) > 0 {
-				items := make([]hoverDiagnosticItem, len(diags))
-				for i, d := range diags {
-					items[i] = hoverDiagnosticItem{diagnostic: d}
-				}
-				placement.Set(anchor)
-				hoverDiags.Set(items)
-				if !e.ReadOnly {
-					for i, d := range diags {
-						if d.Severity == editor.SeverityHint {
-							continue
-						}
-						w.lookupHoverQuickFix(cx, ctx, tree, tab, isGo, isUnifiedLSP, version, d, func(fix *hoverQuickFix) {
-							if ctx.Err() != nil || fix == nil {
-								return
-							}
-							hoverDiags.Update(func(cur []hoverDiagnosticItem) []hoverDiagnosticItem {
-								if i >= len(cur) || cur[i].diagnostic.Range != d.Range || cur[i].diagnostic.Message != d.Message {
-									return cur
-								}
-								next := slices.Clone(cur)
-								next[i].quickFix = fix
-								return next
-							})
-						})
-					}
-				}
-			}
-			if !wantDoc {
-				return
-			}
-			if w.hoverDocProvider != nil {
-				if entry, ok := w.hoverDocProvider(tab.path.Get(), tab.fileType, event.Position); ok && entry.content != "" {
-					placement.Set(anchor)
-					documentation.Set(newDocumentationHistory().push(entry))
-				}
-				return
-			}
-			path := bufferPluginPath(tab)
-			lang := tab.fileType
-			text := tab.text
-			pluginHovers := w.matchingPluginHoverProviders(lang)
-			hoverReq := pluginapi.HoverProviderRequest{
-				Path:       filepath.ToSlash(path),
-				LanguageID: lang,
-				Version:    version,
-				Line:       event.Position.Line,
-				Column:     event.Position.Column,
-				Text:       text,
-			}
-			staleHover := func() bool {
-				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != ""
-			}
-			applyHoverEntry := func(entry documentationEntry, pluginRange *editor.Range) {
-				if staleHover() || entry.content == "" {
+		cx.Run(func() {
+			stopDelay = cx.AfterFunc(delay, func() {
+				stopDelay = nil
+				if ctx.Err() != nil || reqID != hoverRequest || w.active.Get() != tab || w.openDialog.Get() != "" {
+					finishPending()
 					return
 				}
-				box := anchor
-				if box.Size.Width == 0 && box.Size.Height == 0 && pluginRange != nil {
-					if boxes := tab.ref.RangeBounds(*pluginRange); len(boxes) > 0 {
-						box = boxes[0].Page
+				if tab.version.Get() != version || tab.ref.ScrollOffset() != scroll {
+					finishPending()
+					return
+				}
+				if core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) {
+					finishPending()
+					return
+				}
+				if len(diags) > 0 {
+					items := make([]hoverDiagnosticItem, len(diags))
+					for i, d := range diags {
+						items[i] = hoverDiagnosticItem{diagnostic: d}
+					}
+					cx.Batch(func() {
+						placement.Set(anchor)
+						hoverDiags.Set(items)
+					})
+					if !e.ReadOnly {
+						for i, d := range diags {
+							if d.Severity == editor.SeverityHint {
+								continue
+							}
+							w.lookupHoverQuickFix(cx, ctx, tree, tab, isGo, isUnifiedLSP, version, d, func(fix *hoverQuickFix) {
+								if ctx.Err() != nil || reqID != hoverRequest || fix == nil {
+									return
+								}
+								hoverDiags.Update(func(cur []hoverDiagnosticItem) []hoverDiagnosticItem {
+									if i >= len(cur) || cur[i].diagnostic.Range != d.Range || cur[i].diagnostic.Message != d.Message {
+										return cur
+									}
+									next := slices.Clone(cur)
+									next[i].quickFix = fix
+									return next
+								})
+							})
+						}
 					}
 				}
-				placement.Set(box)
-				documentation.Set(newDocumentationHistory().push(entry))
-			}
-
-			if isUnifiedLSP && tree != nil && tree.trusted.Get() && tree.tools != nil && w.active.Get() == tab && w.openDialog.Get() == "" {
-				uri := w.lspDocumentURI(tree, path)
-				snaps := w.lspSnapshotsForLanguage(tree, lang)
-				go func() {
-					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
-					defer reqCancel()
-					entry, _ := w.lookupLSPDocumentation(reqCtx, tree, snaps, uri, path, lang, version, event.Position)
-					pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
-					if pluginHandled {
-						entry.content = mergeHoverMarkdown(entry.content, pluginMD)
-						if entry.path == "" {
-							entry.path = path
-						}
-						if entry.language == "" {
-							entry.language = editorLanguage(lang)
-						}
+				if !wantDoc {
+					finishPending()
+					return
+				}
+				if w.hoverDocProvider != nil {
+					if entry, ok := w.hoverDocProvider(tab.path.Get(), tab.fileType, event.Position); ok && entry.content != "" {
+						cx.Batch(func() {
+							placement.Set(anchor)
+							documentation.Set(newDocumentationHistory().push(entry))
+						})
 					}
-					if entry.content == "" || ctx.Err() != nil {
+					finishPending()
+					return
+				}
+				path := bufferPluginPath(tab)
+				lang := tab.fileType
+				text := tab.text
+				pluginHovers := w.matchingPluginHoverProviders(lang)
+				hoverReq := pluginapi.HoverProviderRequest{
+					Path:       filepath.ToSlash(path),
+					LanguageID: lang,
+					Version:    version,
+					Line:       event.Position.Line,
+					Column:     event.Position.Column,
+					Text:       text,
+				}
+				staleHover := func() bool {
+					return ctx.Err() != nil || reqID != hoverRequest || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.ref.ScrollOffset() != scroll || w.openDialog.Get() != ""
+				}
+				applyHoverEntry := func(entry documentationEntry, pluginRange *editor.Range) {
+					defer finishPending()
+					if staleHover() || entry.content == "" {
 						return
 					}
-					cx.Post(func() {
-						applyHoverEntry(entry, pluginRange)
-					})
-				}()
-				return
-			}
-			if isGo && len(pluginHovers) == 0 {
-				editorGoLookup(cx, w, tab, ctx, func(client *gols.Client, ctx context.Context, path string) (documentationEntry, error) {
-					return lookupDocumentation(client, ctx, path, workspace.Position(event.Position))
-				}, func(entry documentationEntry) {
-					if entry.content != "" {
-						placement.Set(anchor)
+					if pluginRange != nil && pluginRange.Start != pluginRange.End {
+						r := *pluginRange
+						activeTarget.pluginRange = &r
+					}
+					box := anchor
+					if box.Size.Width == 0 && box.Size.Height == 0 {
+						box = resolveHoverAnchor(tab, e.LineHeight, event, diags, pluginRange)
+					}
+					if cur := placement.GetUntracked(); cur.Size.Width > 0 && cur.Size.Height > 0 && isOpen() {
+						box = cur
+					}
+					activeAnchor = box
+					cx.Batch(func() {
+						placement.Set(box)
 						documentation.Set(newDocumentationHistory().push(entry))
-					}
-				})
-				return
-			}
-			if isGo && len(pluginHovers) > 0 && tree != nil && tree.trusted.Get() && tree.tools != nil {
-				session, snapshot := w.startGoSession(tree), w.goDocuments(tree)
-				go func() {
-					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
-					defer reqCancel()
-					var entry documentationEntry
-					if client, err := session.wait(reqCtx); err == nil && snapshot.sync(reqCtx, client) == nil {
-						if goEntry, goErr := lookupDocumentation(client, reqCtx, path, workspace.Position(event.Position)); goErr == nil {
-							entry = goEntry
+					})
+				}
+
+				if isUnifiedLSP && tree != nil && tree.trusted.Get() && tree.tools != nil && w.active.Get() == tab && w.openDialog.Get() == "" {
+					uri := w.lspDocumentURI(tree, path)
+					snaps := w.lspSnapshotsForLanguage(tree, lang)
+					go func() {
+						reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+						defer reqCancel()
+						entry, _ := w.lookupLSPDocumentation(reqCtx, tree, snaps, uri, path, lang, version, event.Position)
+						pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
+						if pluginHandled {
+							entry.content = mergeHoverMarkdown(entry.content, pluginMD)
+							if entry.path == "" {
+								entry.path = path
+							}
+							if entry.language == "" {
+								entry.language = editorLanguage(lang)
+							}
 						}
-					}
-					pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
-					if pluginHandled {
-						entry.content = mergeHoverMarkdown(entry.content, pluginMD)
-						if entry.path == "" {
-							entry.path = path
+						if ctx.Err() != nil {
+							return
 						}
-						if entry.language == "" {
-							entry.language = editorLanguage(lang)
-						}
-					}
-					if entry.content == "" || ctx.Err() != nil {
+						cx.Post(func() {
+							applyHoverEntry(entry, pluginRange)
+						})
+					}()
+					return
+				}
+				if isGo && len(pluginHovers) == 0 {
+					if tree == nil || tree.tools == nil {
+						finishPending()
 						return
 					}
-					cx.Post(func() {
-						applyHoverEntry(entry, pluginRange)
-					})
-				}()
-				return
-			}
-			// Fallback hover path: display plugin hover cards even when no LSP/gopls is active.
-			if len(pluginHovers) > 0 {
-				go func() {
-					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
-					defer reqCancel()
-					pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
-					if !pluginHandled || pluginMD == "" || ctx.Err() != nil {
-						return
-					}
-					entry := documentationEntry{
-						content:  pluginMD,
-						path:     path,
-						language: editorLanguage(lang),
-					}
-					cx.Post(func() {
-						applyHoverEntry(entry, pluginRange)
-					})
-				}()
-			}
+					session, snapshot := w.startGoSession(tree), w.goDocuments(tree)
+					go func() {
+						reqCtx, reqCancel := context.WithTimeout(ctx, 15*time.Second)
+						defer reqCancel()
+						var entry documentationEntry
+						if client, err := session.wait(reqCtx); err == nil && snapshot.sync(reqCtx, client) == nil {
+							if goEntry, goErr := lookupDocumentation(client, reqCtx, path, workspace.Position(event.Position)); goErr == nil {
+								entry = goEntry
+							}
+						}
+						if ctx.Err() != nil {
+							return
+						}
+						cx.Post(func() {
+							applyHoverEntry(entry, nil)
+						})
+					}()
+					return
+				}
+				if isGo && len(pluginHovers) > 0 && tree != nil && tree.trusted.Get() && tree.tools != nil {
+					session, snapshot := w.startGoSession(tree), w.goDocuments(tree)
+					go func() {
+						reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+						defer reqCancel()
+						var entry documentationEntry
+						if client, err := session.wait(reqCtx); err == nil && snapshot.sync(reqCtx, client) == nil {
+							if goEntry, goErr := lookupDocumentation(client, reqCtx, path, workspace.Position(event.Position)); goErr == nil {
+								entry = goEntry
+							}
+						}
+						pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
+						if pluginHandled {
+							entry.content = mergeHoverMarkdown(entry.content, pluginMD)
+							if entry.path == "" {
+								entry.path = path
+							}
+							if entry.language == "" {
+								entry.language = editorLanguage(lang)
+							}
+						}
+						if ctx.Err() != nil {
+							return
+						}
+						cx.Post(func() {
+							applyHoverEntry(entry, pluginRange)
+						})
+					}()
+					return
+				}
+				// Fallback hover path: display plugin hover cards even when no LSP/gopls is active.
+				if len(pluginHovers) > 0 {
+					go func() {
+						reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+						defer reqCancel()
+						pluginMD, pluginRange, pluginHandled := invokePluginHoverProviders(reqCtx, cx, false, staleHover, pluginHovers, hoverReq)
+						if ctx.Err() != nil {
+							return
+						}
+						var entry documentationEntry
+						if pluginHandled && pluginMD != "" {
+							entry = documentationEntry{
+								content:  pluginMD,
+								path:     path,
+								language: editorLanguage(lang),
+							}
+						}
+						cx.Post(func() {
+							applyHoverEntry(entry, pluginRange)
+						})
+					}()
+					return
+				}
+				finishPending()
+			})
 		})
 	}
-	hasDoc := func() bool {
-		_, ok := documentation.Get().current()
-		return ok
+	bindPointer := func(text *core.View) {
+		if text == nil {
+			return
+		}
+		move, pressDown := text.OnMouseMove, text.OnPressDown
+		text.OnMouseMove = func(event core.MouseEvent) {
+			if move != nil {
+				move(event)
+			}
+			if event.PressedButton != core.MouseButtonNone || !activeTarget.valid {
+				return
+			}
+			if stopClose != nil && (pointInHoverBounds(event.PagePosition, activeAnchor) ||
+				pointInEditorRange(tab, activeTarget.rng, event.PagePosition) ||
+				(activeTarget.pluginRange != nil && pointInEditorRange(tab, *activeTarget.pluginRange, event.PagePosition))) {
+				cancelClose()
+			}
+		}
+		text.OnPressDown = func(event core.PressEvent) {
+			if isOpen() || pendingHover {
+				clear()
+			}
+			if pressDown != nil {
+				pressDown(event)
+			}
+		}
 	}
-	return core.Show{When: func() bool { return len(hoverDiags.Get()) > 0 || hasDoc() }, Then: func(cx *core.Scope) core.Node {
+	overlay := core.Show{When: func() bool { return len(hoverDiags.Get()) > 0 || hasDoc() }, Then: func(cx *core.Scope) core.Node {
 		tr := locales.For(cx)
 		return core.Overlay{TestID: "editor.quickDocumentation", Role: core.RoleRegion, LabelFunc: tr.SettingsQuickDocumentation,
 			AnchorBounds: placement.Get, Placement: core.PlaceTop, Align: core.AlignStart,
-			Offset: 8, Margin: 8, PointerEvents: core.PointerEventsAuto, OnCancel: clear,
+			Offset: 8, Margin: 8, HoldToRoom: true, PointerEvents: core.PointerEventsAuto, OnCancel: clear,
 			OnMouseEnter: func(core.MouseEvent) {
-				hoverEndRequest++
+				cancelClose()
 				overlayHovered.Set(true)
 			},
 			OnMouseLeave: func(core.MouseEvent) {
@@ -454,7 +761,12 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			},
 			Children: []core.Node{
 				core.Show{When: func() bool { return len(hoverDiags.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
-					return w.hoverDiagnosticsSection(cx, tab, e.ReadOnly, hoverDiags.Get, hasDoc, clear)
+					return core.Scroll{
+						Style: core.Style{FlexShrink: core.Shrink(1), MaxHeight: core.Pt(180)},
+						Children: []core.Node{
+							w.hoverDiagnosticsSection(cx, tab, e.ReadOnly, hoverDiags.Get, hasDoc, clear),
+						},
+					}
 				}},
 				core.Show{When: hasDoc, Then: func(cx *core.Scope) core.Node {
 					return w.documentationContent(cx, w.project.Get(), documentation, clear, false)
@@ -462,6 +774,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			},
 		}
 	}}
+	return overlay, bindPointer
 }
 
 func (w *workbench) lookupHoverQuickFix(

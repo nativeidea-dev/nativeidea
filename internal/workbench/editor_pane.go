@@ -372,7 +372,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		w.bindGoInlayHints(cx, b, (*baseeditor.Editor)(&e))
 		w.bindLSPInlayHints(cx, b, (*baseeditor.Editor)(&e))
 		w.bindDartClosingLabels(cx, b, (*baseeditor.Editor)(&e))
-		insight := w.editorInsight(cx, b, (*baseeditor.Editor)(&e))
+		insight, bindInsightPointer := w.editorInsight(cx, b, (*baseeditor.Editor)(&e))
 		debugHints, bindDebugPointer := w.debugValueTooltips(cx, b, (*baseeditor.Editor)(&e))
 		imports, markPaste := w.watchGoAutoImports(cx, b)
 		marks := w.editorGutterIcons(cx, b, e.ReadOnly)
@@ -479,6 +479,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 						return style().Merge(core.Style{MinHeight: core.Pt(viewport.Get().Height)})
 					}
 					text.OnLayout = func(core.Bounds) { appearance.ready() }
+					bindInsightPointer(&text)
 					bindDebugPointer(&text)
 					w.bindEditorDefinitionHover(cx, b, &text)
 					text.Children = append(text.Children, w.editorTextAppearance(cx, b, (*baseeditor.Editor)(&e), appearance, text.Ref),
