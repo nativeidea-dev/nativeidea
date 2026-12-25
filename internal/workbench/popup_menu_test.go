@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"fmt"
 	"strconv"
 	"testing"
 
@@ -47,6 +48,50 @@ func TestPopupMenuPrimaryActionAndSubmenu(t *testing.T) {
 	app.Key("Escape")
 	app.WaitForGone("id:workbench-menu.submenu", uiWait)
 	app.WaitFor("id:workbench-menu", uiWait)
+	app.Key("Escape")
+	app.WaitForGone("id:workbench-menu", uiWait)
+}
+
+func TestContextMenuSubmenuDismissesOnScroll(t *testing.T) {
+	var w *workbench
+	app := startWelcomeFixture(t, func(value *workbench) { w = value })
+	items := make([]desktop.MenuItem, 0, 32)
+	for i := 1; i <= 32; i++ {
+		label := fmt.Sprintf("Entry %02d", i)
+		item := desktop.MenuItem{Label: label}
+		if i == 2 || i == 28 {
+			item.Items = []desktop.MenuItem{{Label: fmt.Sprintf("Sub %02d", i)}}
+		}
+		items = append(items, item)
+	}
+	app.Post(func() {
+		w.cx.Run(func() { showPopupMenu(w.cx, items, core.Point{X: 120, Y: 40}, nil) })
+	})
+	const (
+		scroll  = "id:workbench-menu.items"
+		submenu = "id:workbench-menu.submenu"
+	)
+	app.WaitFor("id:workbench-menu >> role:menuitem \"Entry 02\"", uiWait)
+	app.Hover("id:workbench-menu >> role:menuitem \"Entry 02\"")
+	app.WaitFor(submenu+" >> role:menuitem \"Sub 02\"", uiWait)
+
+	// Scrolling the menu list must immediately dismiss the open nested submenu.
+	app.Scroll(scroll, 260)
+	app.WaitForGone(submenu, uiWait)
+
+	// Scrolling to a lower parent item and hovering opens its submenu cleanly beside the visible row.
+	bottomItem := "id:workbench-menu >> role:menuitem \"Entry 28\""
+	app.ScrollIntoView(bottomItem)
+	app.Hover(bottomItem)
+	subBounds := app.WaitFor(submenu+" >> role:menuitem \"Sub 28\"", uiWait).Bounds()
+	scrollBounds := app.Find(scroll).Bounds()
+	if subBounds.Origin.Y > scrollBounds.Origin.Y+scrollBounds.Size.Height {
+		t.Fatalf("nested submenu detached below menu viewport: sub=%+v scroll=%+v", subBounds, scrollBounds)
+	}
+
+	// Scrolling back to top dismisses the bottom item's submenu immediately.
+	app.ScrollTo(scroll, core.Point{Y: 0})
+	app.WaitForGone(submenu, uiWait)
 	app.Key("Escape")
 	app.WaitForGone("id:workbench-menu", uiWait)
 }

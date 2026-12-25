@@ -178,7 +178,22 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 		cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways}, func() { activate(active.Get(), false) })
 		cx.OnKeyWith("shift+enter", core.KeyOptions{When: core.KeyAlways}, func() { activate(active.Get(), true) })
 	})
-	changeQuery := func(text string) { query.Set(text); active.Set(0) }
+	changeQuery := func(text string) {
+		contextMenu.Set(nil)
+		query.Set(text)
+		active.Set(0)
+	}
+	var lastScrollOffset core.Point
+	dismissContextMenu := func() {
+		if contextMenu.GetUntracked() != nil {
+			contextMenu.Set(nil)
+		}
+	}
+	cx.Effect(func() {
+		_ = cx.Env().Window()
+		_ = rows.Get()
+		dismissContextMenu()
+	})
 	searchVisible := func() bool { return query.Get() != "" || composing.Get() }
 	return core.Overlay{TestID: "project-picker", Role: core.RoleDialog, LabelFunc: tr.ToolbarProjects,
 		Anchor: anchor, Placement: core.PlaceBottom, Align: core.AlignStart, Offset: 4, Margin: 6, HoldToRoom: true,
@@ -220,7 +235,16 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 						Children: []core.Node{icons.View(icons.Search, 14, role(cx, "textMuted"))}}
 				}},
 			}},
-			core.Scroll{Role: core.RoleListbox, LabelFunc: tr.ToolbarProjects, Style: core.Style{MinHeight: core.Pt(0), FlexShrink: core.Shrink(1)},
+			core.Scroll{
+				Role: core.RoleListbox, LabelFunc: tr.ToolbarProjects, Style: core.Style{MinHeight: core.Pt(0), FlexShrink: core.Shrink(1)},
+				OnScrollDragStart: func(core.ScrollEvent) { dismissContextMenu() },
+				OnMomentumStart:   func(core.ScrollEvent) { dismissContextMenu() },
+				OnScroll: func(e core.ScrollEvent) {
+					if e.Offset != lastScrollOffset {
+						lastScrollOffset = e.Offset
+						dismissContextMenu()
+					}
+				},
 				Children: []core.Node{
 					core.Each(rows.Get, projectPickerRow.key, func(cx *core.Scope, item func() projectPickerRow, index func() int) core.Node {
 						ref := new(core.Ref)

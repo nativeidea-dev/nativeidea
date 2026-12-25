@@ -256,6 +256,7 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 	field := core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter, MinWidth: core.Pt(65)}), Children: []core.Node{
 		core.Input{Ref: search, TestID: "recent.search", Role: core.RoleSearchField, LabelFunc: tr.SearchProjects, PlaceholderFunc: tr.SearchProjects,
 			Value: query.Get, OnChange: func(text string) {
+				actionMenu.Set(nil)
 				query.Set(text)
 				active.Set(0)
 				navigated.Set(strings.TrimSpace(text) != "")
@@ -282,6 +283,12 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 		core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(6), PointerEvents: core.PointerEventsNone},
 			Children: []core.Node{icons.View(icons.Search, 14, role(cx, "textMuted"))}},
 	}}
+	var lastScrollOffset core.Point
+	dismissActionMenu := func() {
+		if actionMenu.GetUntracked() != nil {
+			actionMenu.Set(nil)
+		}
+	}
 	return core.View{Style: fill, Children: []core.Node{
 		core.View{TestID: "recent.header", Style: row.Merge(core.Style{
 			Padding: core.Edges{Top: 6, Right: 10, Bottom: 6, Left: 10},
@@ -289,7 +296,16 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 		}), StyleFunc: func() core.Style {
 			return core.Style{BorderColor: role(cx, "line")()}
 		}, Children: []core.Node{field}},
-		core.Scroll{TestID: "recent.list", Role: core.RoleListbox, LabelFunc: tr.RecentProjects, Style: fill,
+		core.Scroll{
+			TestID: "recent.list", Role: core.RoleListbox, LabelFunc: tr.RecentProjects, Style: fill,
+			OnScrollDragStart: func(core.ScrollEvent) { dismissActionMenu() },
+			OnMomentumStart:   func(core.ScrollEvent) { dismissActionMenu() },
+			OnScroll: func(e core.ScrollEvent) {
+				if e.Offset != lastScrollOffset {
+					lastScrollOffset = e.Offset
+					dismissActionMenu()
+				}
+			},
 			Children: []core.Node{core.View{Style: core.Style{Padding: core.Edges{Top: 8, Left: 8, Right: 8, Bottom: 12}, Gap: 2}, Children: []core.Node{
 				core.Each(rows.Get, recentProjectRow.key, func(cx *core.Scope, item func() recentProjectRow, i func() int) core.Node {
 					ref := new(core.Ref)

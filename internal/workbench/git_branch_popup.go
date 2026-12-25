@@ -91,8 +91,10 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 	tr := locales.For(cx)
 	query := core.NewSignal(cx, "")
 	field := new(core.Ref)
+	scrollRef := new(core.Ref)
 	searchFocused := core.NewSignal(cx, false)
 	activeID := core.NewSignal(cx, "")
+	navigated := core.NewSignal(cx, false)
 	hoveredRowID := core.NewSignal(cx, "")
 	rowRefs := make(map[string]*core.Ref)
 	type branchMenuTarget struct {
@@ -100,6 +102,25 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 		ref workspace.GitRef
 	}
 	menuTarget := core.NewSignal(cx, branchMenuTarget{})
+	var lastScrollOffset core.Point
+	var dismissGen uint64
+	cx.Cleanup(func() { dismissGen++ })
+	dismissMenu := func(restoreFocus bool) {
+		dismissGen++
+		if menuTarget.GetUntracked().ref.FullName == "" {
+			return
+		}
+		menuTarget.Set(branchMenuTarget{})
+		if restoreFocus {
+			gen := dismissGen
+			cx.Post(func() {
+				if dismissGen == gen && w.branchDialog == d && w.openDialog.GetUntracked() == gitBranchesID &&
+					!optionsOpen.GetUntracked() && menuTarget.GetUntracked().ref.FullName == "" {
+					field.Focus()
+				}
+			})
+		}
+	}
 	busy := d.tree.git.busy.Get
 	root := d.tree.root.Path
 	needle := func() string { return strings.ToLower(strings.TrimSpace(query.Get())) }
@@ -159,6 +180,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 		if needle() != "" {
 			return
 		}
+		dismissMenu(false)
 		currentRows := treeRows.Get()
 		w.storeSetting(w.branchExpansion.Update(func(previous map[string][]string) map[string][]string {
 			next := maps.Clone(previous)
@@ -199,11 +221,31 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 		}
 	}
 
-	showMenu := func(id string, ref workspace.GitRef) {
-		if ref.FullName != "" && !d.composing.Get() && !busy() {
-			menuTarget.Set(branchMenuTarget{id: id, ref: ref})
+	resolveRowAnchor := func(id string, ref workspace.GitRef) *core.Ref {
+		if anchor := rowRefs[id]; anchor != nil {
+			return anchor
 		}
+		return rowRefs[ref.FullName]
 	}
+
+	showMenu := func(id string, ref workspace.GitRef) {
+		dismissGen++
+		if ref.FullName == "" || d.composing.Get() || busy() {
+			return
+		}
+		anchor := resolveRowAnchor(id, ref)
+		if !refVisibleInScroll(anchor, scrollRef) {
+			return
+		}
+		menuTarget.Set(branchMenuTarget{id: id, ref: ref})
+	}
+
+	cx.Effect(func() {
+		_ = cx.Env().Window()
+		_ = w.branchPopupOptions.Get()
+		_ = treeRows.Get()
+		dismissMenu(false)
+	})
 
 	selectableIDs := core.NewMemoFunc(cx, func() []string {
 		acts := visibleActions.Get()
@@ -280,6 +322,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 			idx = 0
 		}
 		next := (idx + delta + len(ids)) % len(ids)
+		navigated.Set(true)
 		activeID.Set(ids[next])
 	}
 
@@ -292,11 +335,13 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 		cx.OnKeyWith("up", bindings, func() { moveActive(-1) })
 		cx.OnKeyWith("home", bindings, func() {
 			if ids := selectableIDs.Get(); len(ids) > 0 {
+				navigated.Set(true)
 				activeID.Set(ids[0])
 			}
 		})
 		cx.OnKeyWith("end", bindings, func() {
 			if ids := selectableIDs.Get(); len(ids) > 0 {
+				navigated.Set(true)
 				activeID.Set(ids[len(ids)-1])
 			}
 		})
@@ -350,366 +395,408 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 	options := w.gitBranchOptions(cx, refs)
 	options.Open = optionsOpen.Get
 	options.OnOpenChange = func(open bool, _ base.Reason) {
+		if open {
+			dismissMenu(false)
+		}
 		optionsOpen.Set(open)
 		if !open {
 			cx.Post(func() { field.Focus() })
 		}
 	}
 
-	return core.View{Style: core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0), Padding: core.Edges{Bottom: 5}}, Children: []core.Node{
-		core.View{Style: row.Merge(core.Style{Gap: 2, Padding: core.Edges{Top: 6, Left: 12, Right: 5, Bottom: 6},
-			Borders: core.Edges{Bottom: 1}}), StyleFunc: func() core.Style {
-			return core.Style{BorderColor: role(cx, "popupBorder")()}
-		}, Children: []core.Node{
-			icons.View(icons.Search, 14, role(cx, "textMuted")),
-			core.Input{Ref: field, TestID: "git-branches.search", Role: core.RoleSearchField, LabelFunc: tr.GitBranchesSearch, PlaceholderFunc: tr.GitBranchesSearch,
-				Value: query.Get, OnChange: func(value string) {
-					menuTarget.Set(branchMenuTarget{})
-					query.Set(value)
-					activeID.Set("")
-				},
-				AutoFocus: true, NoAutoCorrect: true, SubmitBehavior: core.SubmitBehaviorSubmit,
-				OnFocus: func() { searchFocused.Set(true) }, OnBlur: func() { searchFocused.Set(false) },
-				Style: fill.Merge(core.Style{Height: core.Pt(26), Padding: core.Edges{Left: 6}}),
+	return core.View{
+		Style:   core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0), Padding: core.Edges{Bottom: 5}},
+		OnWheel: func(core.WheelEvent) { dismissMenu(true) },
+		Children: []core.Node{
+			core.View{Style: row.Merge(core.Style{Gap: 2, Padding: core.Edges{Top: 6, Left: 12, Right: 5, Bottom: 6},
+				Borders: core.Edges{Bottom: 1}}), StyleFunc: func() core.Style {
+				return core.Style{BorderColor: role(cx, "popupBorder")()}
+			}, Children: []core.Node{
+				icons.View(icons.Search, 14, role(cx, "textMuted")),
+				core.Input{Ref: field, TestID: "git-branches.search", Role: core.RoleSearchField, LabelFunc: tr.GitBranchesSearch, PlaceholderFunc: tr.GitBranchesSearch,
+					Value: query.Get, OnChange: func(value string) {
+						dismissMenu(false)
+						navigated.Set(false)
+						query.Set(value)
+						activeID.Set("")
+					},
+					AutoFocus: true, NoAutoCorrect: true, SubmitBehavior: core.SubmitBehaviorSubmit,
+					OnFocus: func() { searchFocused.Set(true) }, OnBlur: func() { searchFocused.Set(false) },
+					Style: fill.Merge(core.Style{Height: core.Pt(26), Padding: core.Edges{Left: 6}}),
+					StyleFunc: func() core.Style {
+						return w.interfaceStyle(bodySize).Merge(core.Style{Color: cx.Palette().Text, PlaceholderColor: role(cx, "faint")(),
+							CaretColor: cx.Palette().Accent, SelectionColor: cx.Palette().Selection})
+					},
+					OnCompositionChange: func(e core.Composition) { d.composing.Set(e.Composing) },
+					OnSubmit: func(string) {
+						if menuTarget.Get().ref.FullName == "" {
+							activateID(effectiveActiveID())
+						}
+					}},
+				fetch, options,
+			}},
+			core.Scroll{
+				Ref:    scrollRef,
+				TestID: "git-branches.scroll",
+				Style:  core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)},
 				StyleFunc: func() core.Style {
-					return w.interfaceStyle(bodySize).Merge(core.Style{Color: cx.Palette().Text, PlaceholderColor: role(cx, "faint")(),
-						CaretColor: cx.Palette().Accent, SelectionColor: cx.Palette().Selection})
+					maxH := min(core.Points(440), max(core.Points(160), cx.Env().Window().Height-w.metrics().header-64))
+					return core.Style{MaxHeight: core.Pt(maxH)}
 				},
-				OnCompositionChange: func(e core.Composition) { d.composing.Set(e.Composing) },
-				OnSubmit: func(string) {
-					if menuTarget.Get().ref.FullName == "" {
-						activateID(effectiveActiveID())
+				OnScrollDragStart: func(core.ScrollEvent) { dismissMenu(true) },
+				OnMomentumStart:   func(core.ScrollEvent) { dismissMenu(true) },
+				OnScroll: func(e core.ScrollEvent) {
+					if e.Offset != lastScrollOffset {
+						lastScrollOffset = e.Offset
+						dismissMenu(true)
 					}
-				}},
-			fetch, options,
-		}},
-		core.Scroll{
-			TestID: "git-branches.scroll",
-			Style:  core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)},
-			StyleFunc: func() core.Style {
-				maxH := min(core.Points(440), max(core.Points(160), cx.Env().Window().Height-w.metrics().header-64))
-				return core.Style{MaxHeight: core.Pt(maxH)}
-			},
-			Children: []core.Node{
-				core.Show{When: hasActions, Then: func(cx *core.Scope) core.Node {
-					nodes := make([]core.Node, 0, len(allActions)+2)
-					prevGroup := ""
-					for _, act := range allActions {
-						if prevGroup != "" && act.group != prevGroup {
-							nodes = append(nodes, core.Show{
-								When: func() bool { return needle() == "" },
-								Then: gitBranchPopupSeparator,
-							})
-						}
-						prevGroup = act.group
-						act := act
-						itemKey := "action:" + act.testID
-						matchesAction := func() bool {
-							text := needle()
-							return text == "" || strings.Contains(strings.ToLower(act.label()), text)
-						}
-						nodes = append(nodes, core.Show{When: matchesAction, Then: func(cx *core.Scope) core.Node {
-							ref := new(core.Ref)
-							isActive := func() bool { return effectiveActiveID() == itemKey }
-							isDisabled := func() bool { return act.disabled != nil && act.disabled() }
-							cx.Effect(func() {
-								if isActive() {
-									cx.Post(func() { ref.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest}) })
-								}
-							})
-							textTint := func() core.Color {
-								if isDisabled() {
-									return role(cx, "faint")()
-								}
-								return role(cx, "strong")()
-							}
-							iconTint := func() core.Color {
-								if isDisabled() {
-									return role(cx, "faint")()
-								}
-								return role(cx, "icon")()
-							}
-							rowChildren := []core.Node{
-								core.View{Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}),
-									Children: []core.Node{icons.View(act.icon, 14, iconTint)}},
-								core.Text{ContentFunc: act.label, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
-									StyleFunc: ui.Colored(textTint), MaxLines: 1},
-							}
-							if act.shortcut != "" {
-								rowChildren = append(rowChildren, core.Text{
-									Content: cx.KeyLabel(act.shortcut), MaxLines: 1,
-									Style:     core.Style{FontFamily: "system-ui", FontSize: labelSize, Margin: core.Edges{Left: 12}, FlexShrink: core.NoShrink},
-									StyleFunc: ui.Colored(role(cx, "subtle")),
+				},
+				Children: []core.Node{
+					core.Show{When: hasActions, Then: func(cx *core.Scope) core.Node {
+						nodes := make([]core.Node, 0, len(allActions)+2)
+						prevGroup := ""
+						for _, act := range allActions {
+							if prevGroup != "" && act.group != prevGroup {
+								nodes = append(nodes, core.Show{
+									When: func() bool { return needle() == "" },
+									Then: gitBranchPopupSeparator,
 								})
 							}
-							return core.View{
-								Ref: ref, TestID: act.testID, Role: core.RoleMenuItem, LabelFunc: act.label,
-								NoFocus: true, Disabled: isDisabled, Selected: isActive,
-								Style: row.Merge(core.Style{
-									Height: core.Pt(w.metrics().row), Padding: core.Edges{Left: 6, Right: 8},
-									Margin: core.Symmetric(0, 6), Gap: 6, CornerRadius: 5,
-								}),
-								StyleFunc: func() core.Style {
-									p := cx.Palette()
-									style := core.Style{Color: p.Colors["strong"], Disabled: &core.Style{Color: p.Colors["faint"]}}
-									if isActive() {
-										style.Background = p.Selection
-									}
-									return style
-								},
-								OnMouseEnter: func(core.MouseEvent) { activeID.Set(itemKey) },
-								OnPress: func(core.PressEvent) {
-									if !isDisabled() {
-										act.run()
-									}
-								},
-								Children: rowChildren,
+							prevGroup = act.group
+							act := act
+							itemKey := "action:" + act.testID
+							matchesAction := func() bool {
+								text := needle()
+								return text == "" || strings.Contains(strings.ToLower(act.label()), text)
 							}
-						}})
-					}
-					nodes = append(nodes, core.Show{
-						When: func() bool { return hasActions() && hasEntries() },
-						Then: gitBranchPopupSeparator,
-					})
-					return core.View{Style: core.Style{Padding: core.Edges{Top: 5}}, Children: nodes}
-				}},
-				core.Show{When: hasEntries, Then: func(cx *core.Scope) core.Node {
-					return core.View{
-						TestID: "git-branches.tree", Role: core.RoleTree, Label: tr.Branches(),
-						Style: core.Style{Padding: core.Symmetric(2, 0)},
-						Children: []core.Node{
-							core.Each(treeRows.Get, func(r gitBranchTreeRow) string { return r.id }, func(cx *core.Scope, item func() gitBranchTreeRow, _ func() int) core.Node {
-								return core.Dynamic(func(cx *core.Scope) core.Node {
-									r := item()
-									itemKey := "tree:" + r.id
-									rowRef := new(core.Ref)
-									isActive := func() bool { return effectiveActiveID() == itemKey }
-									cx.Effect(func() {
-										if isActive() {
-											cx.Post(func() { rowRef.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest}) })
-										}
+							nodes = append(nodes, core.Show{When: matchesAction, Then: func(cx *core.Scope) core.Node {
+								ref := new(core.Ref)
+								isActive := func() bool { return effectiveActiveID() == itemKey }
+								isDisabled := func() bool { return act.disabled != nil && act.disabled() }
+								cx.Effect(func() {
+									if isActive() && navigated.Get() {
+										cx.Post(func() { ref.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest}) })
+									}
+								})
+								textTint := func() core.Color {
+									if isDisabled() {
+										return role(cx, "faint")()
+									}
+									return role(cx, "strong")()
+								}
+								iconTint := func() core.Color {
+									if isDisabled() {
+										return role(cx, "faint")()
+									}
+									return role(cx, "icon")()
+								}
+								rowChildren := []core.Node{
+									core.View{Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}),
+										Children: []core.Node{icons.View(act.icon, 14, iconTint)}},
+									core.Text{ContentFunc: act.label, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
+										StyleFunc: ui.Colored(textTint), MaxLines: 1},
+								}
+								if act.shortcut != "" {
+									rowChildren = append(rowChildren, core.Text{
+										Content: cx.KeyLabel(act.shortcut), MaxLines: 1,
+										Style:     core.Style{FontFamily: "system-ui", FontSize: labelSize, Margin: core.Edges{Left: 12}, FlexShrink: core.NoShrink},
+										StyleFunc: ui.Colored(role(cx, "subtle")),
 									})
-									indent := 6 + 16*core.Points(r.depth)
-									rowBaseStyle := row.Merge(core.Style{
-										Height: core.Pt(w.metrics().row), Margin: core.Symmetric(0, 6),
-										Padding: core.Edges{Left: indent, Right: 6}, Gap: 6, CornerRadius: 4,
-									})
-									bgStyle := func() core.Style {
-										style := core.Style{}
+								}
+								return core.View{
+									Ref: ref, TestID: act.testID, Role: core.RoleMenuItem, LabelFunc: act.label,
+									NoFocus: true, Disabled: isDisabled, Selected: isActive,
+									Style: row.Merge(core.Style{
+										Height: core.Pt(w.metrics().row), Padding: core.Edges{Left: 6, Right: 8},
+										Margin: core.Symmetric(0, 6), Gap: 6, CornerRadius: 5,
+									}),
+									StyleFunc: func() core.Style {
+										p := cx.Palette()
+										style := core.Style{Color: p.Colors["strong"], Disabled: &core.Style{Color: p.Colors["faint"]}}
 										if isActive() {
-											style.Background = cx.Palette().Selection
+											style.Background = p.Selection
 										}
 										return style
-									}
-
-									if r.kind == gitBranchRowGroup || r.kind == gitBranchRowFolder {
-										arrow := icons.ChevronRight
-										if r.expanded {
-											arrow = icons.ChevronDown
+									},
+									OnMouseEnter: func(core.MouseEvent) {
+										navigated.Set(false)
+										activeID.Set(itemKey)
+									},
+									OnPress: func(core.PressEvent) {
+										if !isDisabled() {
+											act.run()
 										}
-										labelRole := "strong"
-										if r.kind == gitBranchRowGroup {
-											labelRole = "secondary"
-										}
-										children := []core.Node{icons.View(arrow, 12, role(cx, "icon"))}
-										if r.kind == gitBranchRowFolder {
-											children = append(children, icons.View(icons.Folder, 14, role(cx, "icon")))
-										}
-										children = append(children, core.Text{
-											Content: r.label, MaxLines: 1,
-											Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-											StyleFunc: ui.Colored(role(cx, labelRole)),
+									},
+									Children: rowChildren,
+								}
+							}})
+						}
+						nodes = append(nodes, core.Show{
+							When: func() bool { return hasActions() && hasEntries() },
+							Then: gitBranchPopupSeparator,
+						})
+						return core.View{Style: core.Style{Padding: core.Edges{Top: 5}}, Children: nodes}
+					}},
+					core.Show{When: hasEntries, Then: func(cx *core.Scope) core.Node {
+						return core.View{
+							TestID: "git-branches.tree", Role: core.RoleTree, Label: tr.Branches(),
+							Style: core.Style{Padding: core.Symmetric(2, 0)},
+							Children: []core.Node{
+								core.Each(treeRows.Get, func(r gitBranchTreeRow) string { return r.id }, func(cx *core.Scope, item func() gitBranchTreeRow, _ func() int) core.Node {
+									return core.Dynamic(func(cx *core.Scope) core.Node {
+										r := item()
+										itemKey := "tree:" + r.id
+										rowRef := new(core.Ref)
+										isActive := func() bool { return effectiveActiveID() == itemKey }
+										cx.Effect(func() {
+											if isActive() && navigated.Get() {
+												cx.Post(func() { rowRef.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest}) })
+											}
 										})
-										return core.View{
-											Ref: rowRef, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
-											Selected: isActive, Expanded: func() bool { return r.expanded },
-											Disabled: busy, Style: rowBaseStyle, StyleFunc: bgStyle,
-											OnMouseEnter: func(core.MouseEvent) { activeID.Set(itemKey) },
-											OnPress:      func(core.PressEvent) { toggleExpanded(r.id) },
-											Children:     children,
+										indent := 6 + 16*core.Points(r.depth)
+										rowBaseStyle := row.Merge(core.Style{
+											Height: core.Pt(w.metrics().row), Margin: core.Symmetric(0, 6),
+											Padding: core.Edges{Left: indent, Right: 6}, Gap: 6, CornerRadius: 4,
+										})
+										bgStyle := func() core.Style {
+											style := core.Style{}
+											if isActive() {
+												style.Background = cx.Palette().Selection
+											}
+											return style
 										}
-									}
 
-									ref := r.ref
-									anchor := rowRef
-									if r.kind != gitBranchRowTag && !ref.Current {
-										anchor = new(core.Ref)
-									}
-									rowRefs[r.id] = anchor
-									cx.Cleanup(func() {
-										if rowRefs[r.id] == anchor {
-											delete(rowRefs, r.id)
-										}
-									})
-
-									buildBranchTail := func() []core.Node {
-										tail := []core.Node{
-											core.Text{
+										if r.kind == gitBranchRowGroup || r.kind == gitBranchRowFolder {
+											arrow := icons.ChevronRight
+											if r.expanded {
+												arrow = icons.ChevronDown
+											}
+											labelRole := "strong"
+											if r.kind == gitBranchRowGroup {
+												labelRole = "secondary"
+											}
+											children := []core.Node{icons.View(arrow, 12, role(cx, "icon"))}
+											if r.kind == gitBranchRowFolder {
+												children = append(children, icons.View(icons.Folder, 14, role(cx, "icon")))
+											}
+											children = append(children, core.Text{
 												Content: r.label, MaxLines: 1,
 												Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-												StyleFunc: ui.Colored(role(cx, "strong")),
-											},
-										}
-										if ref.Current {
-											tail = append(tail, core.Text{
-												ContentFunc: tr.GitBranchesCurrent,
-												Style:       core.Style{FontSize: tinySize, CornerRadius: 4, Padding: core.Symmetric(1, 5), FlexShrink: core.NoShrink},
-												StyleFunc: func() core.Style {
-													return core.Style{Color: cx.Palette().Accent, Background: cx.Palette().Accent.Faded(.16)}
+												StyleFunc: ui.Colored(role(cx, labelRole)),
+											})
+											return core.View{
+												Ref: rowRef, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
+												Selected: isActive, Expanded: func() bool { return r.expanded },
+												Disabled: busy, Style: rowBaseStyle, StyleFunc: bgStyle,
+												OnMouseEnter: func(core.MouseEvent) {
+													navigated.Set(false)
+													activeID.Set(itemKey)
 												},
-											})
-										}
-										if ref.Kind == workspace.GitLocalBranch && (ref.Behind > 0 || ref.Ahead > 0) {
-											var counts []core.Node
-											if ref.Behind > 0 {
-												label := tr.GitIncomingCommitCount(strconv.Itoa(ref.Behind))
-												counts = append(counts, core.View{
-													TestID: "git-branches.incoming." + r.id, Role: core.RoleImage, Label: label,
-													Tooltip: core.Text{Content: label},
-													Style:   row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
-													Children: []core.Node{
-														icons.View(icons.GitIncoming, 12, ui.Inherited),
-														core.Text{Content: formatGitCommitCount(ref.Behind),
-															Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-															StyleFunc: ui.Colored(role(cx, "accent"))},
-													},
-												})
+												OnPress:  func(core.PressEvent) { toggleExpanded(r.id) },
+												Children: children,
 											}
-											if ref.Ahead > 0 {
-												label := tr.GitOutgoingCommitCount(strconv.Itoa(ref.Ahead))
-												counts = append(counts, core.View{
-													TestID: "git-branches.outgoing." + r.id, Role: core.RoleImage, Label: label,
-													Tooltip: core.Text{Content: label},
-													Style:   row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
-													Children: []core.Node{
-														icons.View(icons.GitOutgoing, 12, ui.Inherited),
-														core.Text{Content: formatGitCommitCount(ref.Ahead),
-															Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-															StyleFunc: ui.Colored(role(cx, "success"))},
-													},
-												})
-											}
-											tail = append(tail, core.View{Style: row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink}), Children: counts})
 										}
-										tail = append(tail, core.View{Style: fill})
-										if ref.Kind == workspace.GitLocalBranch && ref.Upstream != "" {
-											tail = append(tail, core.View{
-												TestID: "git-branches.upstream." + r.id, Tooltip: core.Text{Content: ref.Upstream},
-												Style: core.Style{MaxWidth: core.Pct(35), FlexShrink: core.Shrink(4), MinWidth: core.Pt(0)},
-												Children: []core.Node{core.Text{
-													Content: ref.Upstream, MaxLines: 1,
-													Style:     core.Style{TextOverflow: core.EllipsizeTail},
-													StyleFunc: ui.Colored(role(cx, "textMuted")),
-												}},
-											})
-										}
-										tail = append(tail, icons.View(icons.ChevronRight, 10, role(cx, "faint")))
-										return tail
-									}
 
-									if r.kind == gitBranchRowTag || ref.Current {
-										leadIcon := icons.CurrentBranch
-										var leadTint func() core.Color
-										if r.kind == gitBranchRowTag {
-											leadIcon = icons.Tag
-											leadTint = role(cx, "icon")
+										ref := r.ref
+										anchor := rowRef
+										if r.kind != gitBranchRowTag && !ref.Current {
+											anchor = new(core.Ref)
 										}
-										children := append([]core.Node{
-											core.View{Style: center.Merge(core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink}),
-												Children: []core.Node{icons.View(leadIcon, 14, leadTint)}},
-										}, buildBranchTail()...)
+										rowRefs[r.id] = anchor
+										cx.Cleanup(func() {
+											if rowRefs[r.id] == anchor {
+												delete(rowRefs, r.id)
+											}
+										})
+
+										buildBranchTail := func() []core.Node {
+											tail := []core.Node{
+												core.Text{
+													Content: r.label, MaxLines: 1,
+													Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
+													StyleFunc: ui.Colored(role(cx, "strong")),
+												},
+											}
+											if ref.Current {
+												tail = append(tail, core.Text{
+													ContentFunc: tr.GitBranchesCurrent,
+													Style:       core.Style{FontSize: tinySize, CornerRadius: 4, Padding: core.Symmetric(1, 5), FlexShrink: core.NoShrink},
+													StyleFunc: func() core.Style {
+														return core.Style{Color: cx.Palette().Accent, Background: cx.Palette().Accent.Faded(.16)}
+													},
+												})
+											}
+											if ref.Kind == workspace.GitLocalBranch && (ref.Behind > 0 || ref.Ahead > 0) {
+												var counts []core.Node
+												if ref.Behind > 0 {
+													label := tr.GitIncomingCommitCount(strconv.Itoa(ref.Behind))
+													counts = append(counts, core.View{
+														TestID: "git-branches.incoming." + r.id, Role: core.RoleImage, Label: label,
+														Tooltip: core.Text{Content: label},
+														Style:   row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
+														Children: []core.Node{
+															icons.View(icons.GitIncoming, 12, ui.Inherited),
+															core.Text{Content: formatGitCommitCount(ref.Behind),
+																Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
+																StyleFunc: ui.Colored(role(cx, "accent"))},
+														},
+													})
+												}
+												if ref.Ahead > 0 {
+													label := tr.GitOutgoingCommitCount(strconv.Itoa(ref.Ahead))
+													counts = append(counts, core.View{
+														TestID: "git-branches.outgoing." + r.id, Role: core.RoleImage, Label: label,
+														Tooltip: core.Text{Content: label},
+														Style:   row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
+														Children: []core.Node{
+															icons.View(icons.GitOutgoing, 12, ui.Inherited),
+															core.Text{Content: formatGitCommitCount(ref.Ahead),
+																Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
+																StyleFunc: ui.Colored(role(cx, "success"))},
+														},
+													})
+												}
+												tail = append(tail, core.View{Style: row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink}), Children: counts})
+											}
+											tail = append(tail, core.View{Style: fill})
+											if ref.Kind == workspace.GitLocalBranch && ref.Upstream != "" {
+												tail = append(tail, core.View{
+													TestID: "git-branches.upstream." + r.id, Tooltip: core.Text{Content: ref.Upstream},
+													Style: core.Style{MaxWidth: core.Pct(35), FlexShrink: core.Shrink(4), MinWidth: core.Pt(0)},
+													Children: []core.Node{core.Text{
+														Content: ref.Upstream, MaxLines: 1,
+														Style:     core.Style{TextOverflow: core.EllipsizeTail},
+														StyleFunc: ui.Colored(role(cx, "textMuted")),
+													}},
+												})
+											}
+											tail = append(tail, icons.View(icons.ChevronRight, 10, role(cx, "faint")))
+											return tail
+										}
+
+										if r.kind == gitBranchRowTag || ref.Current {
+											leadIcon := icons.CurrentBranch
+											var leadTint func() core.Color
+											if r.kind == gitBranchRowTag {
+												leadIcon = icons.Tag
+												leadTint = role(cx, "icon")
+											}
+											children := append([]core.Node{
+												core.View{Style: center.Merge(core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink}),
+													Children: []core.Node{icons.View(leadIcon, 14, leadTint)}},
+											}, buildBranchTail()...)
+											return core.View{
+												Ref: anchor, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
+												Selected: isActive, Disabled: busy, Style: rowBaseStyle, StyleFunc: bgStyle,
+												OnMouseEnter: func(core.MouseEvent) {
+													navigated.Set(false)
+													activeID.Set(itemKey)
+												},
+												OnPress: func(core.PressEvent) {
+													navigated.Set(false)
+													activeID.Set(itemKey)
+													showMenu(r.id, ref)
+												},
+												Children: children,
+											}
+										}
+
+										starLabel := tr.GitAddToFavorites
+										if r.favorite {
+											starLabel = tr.GitRemoveFromFavorites
+										}
+										starButton := core.View{
+											TestID: "git-branches.star." + r.id, Role: core.RoleButton, LabelFunc: starLabel,
+											Tooltip: core.Text{ContentFunc: starLabel}, NoFocus: true, Disabled: busy,
+											Style: center.Merge(core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink}),
+											OnPress: func(core.PressEvent) {
+												w.toggleFavoriteGitRef(root, ref, refs())
+											},
+											Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+												if r.favorite {
+													return icons.View(icons.Favorite, 14, nil)
+												}
+												if hoveredRowID.Get() == r.id {
+													return icons.View(icons.NotFavorite, 14, role(cx, "subtle"))
+												}
+												return icons.View(icons.Branch, 14, role(cx, "icon"))
+											})},
+										}
+										rowMain := core.View{
+											Ref: rowRef, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
+											Selected: isActive, Disabled: busy,
+											Style: row.Merge(fill).Merge(core.Style{Gap: 6, Height: core.Pct(100)}),
+											OnPress: func(core.PressEvent) {
+												navigated.Set(false)
+												activeID.Set(itemKey)
+												showMenu(r.id, ref)
+											},
+											Children: buildBranchTail(),
+										}
 										return core.View{
-											Ref: anchor, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
-											Selected: isActive, Disabled: busy, Style: rowBaseStyle, StyleFunc: bgStyle,
-											OnMouseEnter: func(core.MouseEvent) { activeID.Set(itemKey) },
-											OnPress:      func(core.PressEvent) { showMenu(r.id, ref) },
-											Children:     children,
+											Ref: anchor, Style: rowBaseStyle, StyleFunc: bgStyle,
+											OnMouseEnter: func(core.MouseEvent) {
+												navigated.Set(false)
+												activeID.Set(itemKey)
+												hoveredRowID.Set(r.id)
+											},
+											OnMouseLeave: func(core.MouseEvent) {
+												if hoveredRowID.Get() == r.id {
+													hoveredRowID.Set("")
+												}
+											},
+											Children: []core.Node{starButton, rowMain},
 										}
-									}
-
-									starLabel := tr.GitAddToFavorites
-									if r.favorite {
-										starLabel = tr.GitRemoveFromFavorites
-									}
-									starButton := core.View{
-										TestID: "git-branches.star." + r.id, Role: core.RoleButton, LabelFunc: starLabel,
-										Tooltip: core.Text{ContentFunc: starLabel}, NoFocus: true, Disabled: busy,
-										Style: center.Merge(core.Style{Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink}),
-										OnPress: func(core.PressEvent) {
-											w.toggleFavoriteGitRef(root, ref, refs())
-										},
-										Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-											if r.favorite {
-												return icons.View(icons.Favorite, 14, nil)
-											}
-											if hoveredRowID.Get() == r.id {
-												return icons.View(icons.NotFavorite, 14, role(cx, "subtle"))
-											}
-											return icons.View(icons.Branch, 14, role(cx, "icon"))
-										})},
-									}
-									rowMain := core.View{
-										Ref: rowRef, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
-										Selected: isActive, Disabled: busy,
-										Style:    row.Merge(fill).Merge(core.Style{Gap: 6, Height: core.Pct(100)}),
-										OnPress:  func(core.PressEvent) { showMenu(r.id, ref) },
-										Children: buildBranchTail(),
-									}
-									return core.View{
-										Ref: anchor, Style: rowBaseStyle, StyleFunc: bgStyle,
-										OnMouseEnter: func(core.MouseEvent) {
-											activeID.Set(itemKey)
-											hoveredRowID.Set(r.id)
-										},
-										OnMouseLeave: func(core.MouseEvent) {
-											if hoveredRowID.Get() == r.id {
-												hoveredRowID.Set("")
-											}
-										},
-										Children: []core.Node{starButton, rowMain},
-									}
-								})
-							}),
-						},
-					}
-				}},
-				core.Show{When: func() bool { return !hasEntries() && !hasActions() }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "git-branches.empty", ContentFunc: func() string {
-						if !loaded() {
-							return tr.Loading()
+									})
+								}),
+							},
 						}
-						return tr.NoGitBranchesMatch()
-					}, Style: core.Style{Padding: core.Symmetric(6, 12)}, StyleFunc: ui.Colored(role(cx, "faint"))}
-				}},
+					}},
+					core.Show{When: func() bool { return !hasEntries() && !hasActions() }, Then: func(cx *core.Scope) core.Node {
+						return core.Text{TestID: "git-branches.empty", ContentFunc: func() string {
+							if !loaded() {
+								return tr.Loading()
+							}
+							return tr.NoGitBranchesMatch()
+						}, Style: core.Style{Padding: core.Symmetric(6, 12)}, StyleFunc: ui.Colored(role(cx, "faint"))}
+					}},
+				},
 			},
-		},
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			target := menuTarget.Get()
-			ref := target.ref
-			if ref.FullName == "" {
-				return nil
-			}
-			dismiss := func(run func()) {
-				menuTarget.Set(branchMenuTarget{})
-				if run != nil {
-					run()
-				} else {
-					field.Focus()
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				target := menuTarget.Get()
+				ref := target.ref
+				if ref.FullName == "" {
+					return nil
 				}
-			}
-			anchor, placement := rowRefs[target.id], core.PlaceRight
-			if anchor == nil {
-				anchor = rowRefs[ref.FullName]
-			}
-			if anchor == nil {
-				anchor, placement = field, core.PlaceBottom
-			}
-			return contextMenuPopup(cx, core.Overlay{TestID: "git-branches.actions", Label: ref.Name,
-				Anchor: anchor, Placement: placement, Align: core.AlignStart, Offset: 2,
-				OnCancel: func() { dismiss(nil) }, OnPressOutside: func(core.Point) { dismiss(nil) },
-			}, w.gitBranchMenuItems(cx, d, ref, refs), dismiss, nil)
-		}),
-	}}
+				dismiss := func(run func()) {
+					dismissGen++
+					menuTarget.Set(branchMenuTarget{})
+					if run != nil {
+						run()
+					} else {
+						field.Focus()
+					}
+				}
+				anchor := resolveRowAnchor(target.id, ref)
+				if !refVisibleInScroll(anchor, scrollRef) {
+					cx.Post(func() {
+						if menuTarget.GetUntracked() == target {
+							dismissMenu(false)
+						}
+					})
+					return nil
+				}
+				return contextMenuPopup(cx, core.Overlay{TestID: "git-branches.actions", Label: ref.Name,
+					Anchor: anchor, Placement: core.PlaceRight, Align: core.AlignStart, Offset: 2,
+					OnCancel: func() { dismiss(nil) }, OnPressOutside: func(core.Point) { dismiss(nil) },
+					OnPosition: func(pos core.OverlayPosition) {
+						if pos.AnchorHidden || !refVisibleInScroll(anchor, scrollRef) {
+							dismissMenu(true)
+						}
+					},
+				}, w.gitBranchMenuItems(cx, d, ref, refs), dismiss, nil)
+			}),
+		}}
 }
 
 func formatGitCommitCount(n int) string {

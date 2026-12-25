@@ -25,6 +25,21 @@ type contextMenuItem struct {
 	children         []contextMenuItem
 }
 
+func refVisibleInScroll(anchor, scroll *core.Ref) bool {
+	if anchor == nil || scroll == nil {
+		return false
+	}
+	ab, okA := anchor.Bounds()
+	sb, okS := scroll.Bounds()
+	if !okA || !okS || ab.Size.Width <= 0 || ab.Size.Height <= 0 || sb.Size.Width <= 0 || sb.Size.Height <= 0 {
+		return false
+	}
+	return ab.Origin.X < sb.Origin.X+sb.Size.Width &&
+		ab.Origin.X+ab.Size.Width > sb.Origin.X &&
+		ab.Origin.Y < sb.Origin.Y+sb.Size.Height &&
+		ab.Origin.Y+ab.Size.Height > sb.Origin.Y
+}
+
 func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem, dismiss func(func()), back func()) core.Node {
 	var enabled []int
 	var hasIcons, hasSubmenus bool
@@ -40,8 +55,20 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 	}
 	refs := make([]core.Ref, len(items))
 	panelRef := new(core.Ref)
+	scrollRef := new(core.Ref)
+	var lastScrollOffset core.Point
 	active := core.NewSignal(cx, -1)
 	submenu := core.NewSignal(cx, -1)
+	openSubmenu := func(index int) {
+		if index >= 0 && index < len(refs) && refVisibleInScroll(&refs[index], scrollRef) {
+			submenu.Set(index)
+		}
+	}
+	dismissSubmenu := func() {
+		if submenu.GetUntracked() != -1 {
+			submenu.Set(-1)
+		}
+	}
 	focus := func(index int) {
 		active.Set(index)
 		refs[index].Focus()
@@ -50,7 +77,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 	activate := func(index int) {
 		item := items[index]
 		if len(item.children) != 0 && item.run == nil {
-			submenu.Set(index)
+			openSubmenu(index)
 		} else {
 			dismiss(item.run)
 		}
@@ -82,7 +109,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 			focus(enabled[next])
 		case "right":
 			if len(items[index].children) != 0 {
-				submenu.Set(index)
+				openSubmenu(index)
 			}
 		case "left":
 			if back != nil {
@@ -170,7 +197,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 					arrowTint = iconTint
 				}
 				arrow.Children = []core.Node{icons.View(icons.ChevronRight, 14, role(cx, arrowTint))}
-				arrow.OnPress = func(core.PressEvent) { submenu.Set(index) }
+				arrow.OnPress = func(core.PressEvent) { openSubmenu(index) }
 			}
 			children = append(children, arrow)
 		}
@@ -202,7 +229,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 				}
 				active.Set(index)
 				if hasChildren {
-					submenu.Set(index)
+					openSubmenu(index)
 				} else if submenu.Get() != -1 {
 					submenu.Set(-1)
 					focus(index)
@@ -216,7 +243,21 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 	menu.Role = core.RoleMenu
 	menu.HoldToRoom = true
 	menu.Margin = 6
-	menu.OnPosition = func(core.OverlayPosition) {
+	prevOnPosition := menu.OnPosition
+	menu.OnPosition = func(pos core.OverlayPosition) {
+		if prevOnPosition != nil {
+			prevOnPosition(pos)
+		}
+		if pos.AnchorHidden {
+			if back != nil {
+				back()
+			} else if menu.OnCancel != nil {
+				menu.OnCancel()
+			} else {
+				dismiss(nil)
+			}
+			return
+		}
 		if !placed {
 			placed = true
 			cx.Post(func() {
@@ -252,24 +293,40 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 		return style
 	}
 	menu.Children = []core.Node{
-		core.Scroll{TestID: menu.TestID + ".items", Style: core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)}, Children: []core.Node{
-			core.View{
-				Ref:       panelRef,
-				Focusable: func() bool { return len(enabled) == 0 },
-				OnKeyDown: func(e core.KeyEvent) bool {
-					if e.Key == "escape" {
-						menu.OnCancel()
-						return true
-					}
-					return false
-				},
-				Style:    core.Style{Padding: core.Symmetric(6, 0)},
-				Children: nodes,
+		core.Scroll{
+			Ref: scrollRef, TestID: menu.TestID + ".items",
+			Style:             core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)},
+			OnScrollDragStart: func(core.ScrollEvent) { dismissSubmenu() },
+			OnMomentumStart:   func(core.ScrollEvent) { dismissSubmenu() },
+			OnScroll: func(e core.ScrollEvent) {
+				if e.Offset != lastScrollOffset {
+					lastScrollOffset = e.Offset
+					dismissSubmenu()
+				}
 			},
-		}},
+			Children: []core.Node{
+				core.View{
+					Ref:       panelRef,
+					Focusable: func() bool { return len(enabled) == 0 },
+					OnKeyDown: func(e core.KeyEvent) bool {
+						if e.Key == "escape" {
+							menu.OnCancel()
+							return true
+						}
+						return false
+					},
+					Style:    core.Style{Padding: core.Symmetric(6, 0)},
+					Children: nodes,
+				},
+			},
+		},
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			index := submenu.Get()
 			if index < 0 {
+				return nil
+			}
+			if index >= len(refs) || !refVisibleInScroll(&refs[index], scrollRef) {
+				cx.Post(dismissSubmenu)
 				return nil
 			}
 			closeSubmenu := func() {
@@ -278,6 +335,11 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 			}
 			return contextMenuPopup(cx, core.Overlay{TestID: menu.TestID + ".submenu", Label: items[index].label,
 				Anchor: &refs[index], Placement: core.PlaceRight, Align: core.AlignStart, Offset: 4, OnCancel: closeSubmenu,
+				OnPosition: func(pos core.OverlayPosition) {
+					if pos.AnchorHidden || !refVisibleInScroll(&refs[index], scrollRef) {
+						dismissSubmenu()
+					}
+				},
 			}, items[index].children, dismiss, closeSubmenu)
 		}),
 	}
