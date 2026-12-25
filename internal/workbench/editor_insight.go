@@ -435,6 +435,9 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		isActive.Get()
 		if tree := w.project.Get(); tree != nil {
 			tree.docPopup.Get()
+			if tree.usagesPopup != nil {
+				tree.usagesPopup.Get()
+			}
 		}
 		prefs()
 		if session := w.goDebugSession(); session != nil {
@@ -481,7 +484,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			return
 		}
 		tree := w.project.Get()
-		if w.active.Get() != tab || w.openDialog.Get() != "" || (tree != nil && tree.docPopup.Get() != nil) {
+		if w.active.Get() != tab || w.openDialog.Get() != "" || (tree != nil && (tree.docPopup.Get() != nil || (tree.usagesPopup != nil && tree.usagesPopup.Get() != nil))) {
 			clear()
 			return
 		}

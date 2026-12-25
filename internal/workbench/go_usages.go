@@ -64,9 +64,14 @@ func (w *workbench) findGoUsages() {
 }
 
 func (w *workbench) showGoUsages(tree *projectTree, query goUsageQuery) {
+	w.showGoUsagesWithExtras(tree, query, nil)
+}
+
+func (w *workbench) showGoUsagesWithExtras(tree *projectTree, query goUsageQuery, extras []workspace.SourceLocation) {
 	r := newFindResults(w.cx)
 	r.dockTitle = locales.UsagesOf(w.cx, query.symbol)
 	r.usages = &query
+	r.extraUsages = slices.Clone(extras)
 	r.usageExpanded = core.NewSignalFunc(w.cx, usageExpansionState{}, func(a, b usageExpansionState) bool {
 		return a.initialized == b.initialized && slices.Equal(a.ids, b.ids)
 	})
@@ -105,6 +110,12 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 			var locations []gols.Location
 			if err == nil {
 				locations, err = client.References(ctx, query.path, query.position)
+			}
+			if len(r.extraUsages) > 0 {
+				locations = dedupeNavigationLocations(r.extraUsages, locations)
+				if len(locations) > 0 {
+					err = nil
+				}
 			}
 			var hits []workspace.TextHit
 			cache := make(map[string]workspace.TextIndex)

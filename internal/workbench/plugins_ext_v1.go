@@ -76,11 +76,12 @@ type pluginCompletionResolver struct {
 }
 
 type pluginDefinitionProvider struct {
-	pluginID  string
-	id        string
-	languages []string
-	priority  int
-	cb        *nativeext.Callback
+	pluginID   string
+	id         string
+	languages  []string
+	priority   int
+	cb         *nativeext.Callback
+	testInvoke func([]byte) ([]byte, error)
 }
 
 type pluginCompletionProvider struct {
@@ -1757,7 +1758,7 @@ func (w *workbench) matchingPluginDefinitionProviders(languageID string) []plugi
 	}
 	var out []pluginDefinitionProvider
 	for _, prov := range w.plugins.ext.definitionProviders {
-		if prov.cb != nil && pluginLanguageMatches(prov.languages, languageID) {
+		if (prov.cb != nil || prov.testInvoke != nil) && pluginLanguageMatches(prov.languages, languageID) {
 			out = append(out, prov)
 		}
 	}
@@ -1817,7 +1818,41 @@ func invokePluginDefinitionProvidersWithVirtual(
 		if ctx.Err() != nil {
 			break
 		}
-		out, callErr := invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		var (
+			out     []byte
+			callErr error
+		)
+		if prov.cb != nil {
+			out, callErr = invokeCallbackWithContext(ctx, cx, onEngine, stale, prov.cb, payload)
+		} else if prov.testInvoke != nil {
+			if onEngine || cx == nil {
+				if stale != nil && stale() {
+					continue
+				}
+				out, callErr = prov.testInvoke(payload)
+			} else {
+				type invokeRes struct {
+					out []byte
+					err error
+				}
+				done := make(chan invokeRes, 1)
+				fn := prov.testInvoke
+				cx.Post(func() {
+					if ctx.Err() != nil || (stale != nil && stale()) {
+						done <- invokeRes{err: context.Canceled}
+						return
+					}
+					b, e := fn(payload)
+					done <- invokeRes{out: b, err: e}
+				})
+				select {
+				case <-ctx.Done():
+					callErr = ctx.Err()
+				case res := <-done:
+					out, callErr = res.out, res.err
+				}
+			}
+		}
 		if callErr != nil || len(out) == 0 {
 			continue
 		}
