@@ -157,6 +157,18 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 			w.openRecentProject(item.path, newWindow)
 		}
 	}
+	navigated := core.NewSignal(cx, false)
+	scrollRef := new(core.Ref)
+	contentRef := new(core.Ref)
+	var lastScrollOffset core.Point
+	var openedScrollPos core.Point
+	var hasOpenedScrollPos bool
+	dismissContextMenu := func() {
+		hasOpenedScrollPos = false
+		if contextMenu.GetUntracked() != nil {
+			contextMenu.Set(nil)
+		}
+	}
 	cx.Effect(func() {
 		if composing.Get() || contextMenu.Get() != nil {
 			return
@@ -169,16 +181,33 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 		for key, delta := range map[string]int{"up": -1, "down": 1} {
 			cx.OnKeyWith(key, bindings, func() {
 				if n := len(rows.Get()); n != 0 {
+					navigated.Set(true)
 					active.Set((min(active.Get(), n-1) + delta + n) % n)
 				}
 			})
 		}
-		cx.OnKeyWith("home", bindings, func() { active.Set(0) })
-		cx.OnKeyWith("end", bindings, func() { active.Set(max(0, len(rows.Get())-1)) })
+		cx.OnKeyWith("home", bindings, func() {
+			navigated.Set(true)
+			active.Set(0)
+		})
+		cx.OnKeyWith("end", bindings, func() {
+			navigated.Set(true)
+			active.Set(max(0, len(rows.Get())-1))
+		})
 		cx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways}, func() { activate(active.Get(), false) })
 		cx.OnKeyWith("shift+enter", core.KeyOptions{When: core.KeyAlways}, func() { activate(active.Get(), true) })
 	})
-	changeQuery := func(text string) { query.Set(text); active.Set(0) }
+	changeQuery := func(text string) {
+		dismissContextMenu()
+		navigated.Set(false)
+		query.Set(text)
+		active.Set(0)
+	}
+	cx.Effect(func() {
+		_ = cx.Env().Window()
+		_ = rows.Get()
+		dismissContextMenu()
+	})
 	searchVisible := func() bool { return query.Get() != "" || composing.Get() }
 	return core.Overlay{TestID: "project-picker", Role: core.RoleDialog, LabelFunc: tr.ToolbarProjects,
 		Anchor: anchor, Placement: core.PlaceBottom, Align: core.AlignStart, Offset: 4, Margin: 6, HoldToRoom: true,
@@ -220,13 +249,21 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 						Children: []core.Node{icons.View(icons.Search, 14, role(cx, "textMuted"))}}
 				}},
 			}},
-			core.Scroll{Role: core.RoleListbox, LabelFunc: tr.ToolbarProjects, Style: core.Style{MinHeight: core.Pt(0), FlexShrink: core.Shrink(1)},
-				Children: []core.Node{
+			core.Scroll{
+				Ref: scrollRef, Role: core.RoleListbox, LabelFunc: tr.ToolbarProjects, Style: core.Style{MinHeight: core.Pt(0), FlexShrink: core.Shrink(1)},
+				OnScrollDragStart: func(core.ScrollEvent) { dismissContextMenu() },
+				OnMomentumStart:   func(core.ScrollEvent) { dismissContextMenu() },
+				OnScroll: func(e core.ScrollEvent) {
+					if shouldDismissOnScroll(e, &lastScrollOffset, contextMenu.GetUntracked() != nil, contentRef, scrollRef, openedScrollPos, hasOpenedScrollPos) {
+						dismissContextMenu()
+					}
+				},
+				Children: []core.Node{core.View{Ref: contentRef, Children: []core.Node{
 					core.Each(rows.Get, projectPickerRow.key, func(cx *core.Scope, item func() projectPickerRow, index func() int) core.Node {
 						ref := new(core.Ref)
 						selected := func() bool { return active.Get() == index() }
 						cx.Effect(func() {
-							if selected() {
+							if selected() && navigated.Get() {
 								cx.Post(func() { ref.Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest}) })
 							}
 						})
@@ -243,7 +280,10 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 								}
 								return style
 							},
-							OnMouseEnter: func(core.MouseEvent) { active.Set(index()) },
+							OnMouseEnter: func(core.MouseEvent) {
+								navigated.Set(false)
+								active.Set(index())
+							},
 							OnPress: func(e core.PressEvent) {
 								activate(index(), e.Modifiers.Shift || e.Modifiers.Control || e.Modifiers.Platform)
 							},
@@ -260,6 +300,7 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 						rowView.Style = rowView.Style.Merge(core.Style{Padding: core.Symmetric(6, 8), AlignItems: core.AlignStart})
 						info := func() workspace.RecentProjectDetails { return details.Get()[item().path] }
 						rowView.OnContextMenu = func(event core.ContextMenuEvent) {
+							navigated.Set(false)
 							active.Set(index())
 							project := item()
 							var entries []contextMenuItem
@@ -270,6 +311,7 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 									entries = append(entries, contextMenuItem{label: action.Label, run: action.OnSelect})
 								}
 							}
+							openedScrollPos, hasOpenedScrollPos = refRelativeOrigin(contentRef, scrollRef)
 							contextMenu.Set(&recentMenuRequest{at: event.PagePosition, label: tr.WelcomeProjectActions(), items: entries})
 						}
 						rowView.Children = w.projectPickerProject(cx, item, info)
@@ -281,7 +323,7 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 						return core.Text{ContentFunc: tr.NoMatchingProjects, Style: core.Style{Padding: core.Symmetric(6, 16)},
 							StyleFunc: ui.Colored(role(cx, "faint"))}
 					}},
-				}},
+				}}}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				request := contextMenu.Get()
 				if request == nil {
