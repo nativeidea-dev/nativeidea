@@ -223,11 +223,18 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		w.stopTypeScriptWatch(tree)
 		tree.problems.tsWatch.diagnostics.Set(map[string][]editor.Diagnostic{})
 		tree.problems.tsWatch.errorCount.Set(0)
+		// Synchronously mark project untrusted in liveToolPolicy and cancel in-flight
+		// auto-sync BEFORE stopping running tools so exiting debug/LSP sessions cannot
+		// promote a pending version during trust revocation.
+		w.updateLiveToolPolicy(tree, false)
+		if tree.toolSync != nil {
+			tree.toolSync.stop()
+		}
+		tree.lsp.revokeTrust()
 		tree.stopTools()
 		tree.tools, tree.stopTools = nil, nil
 		tree.trusted.Set(false)
 		tree.goService.Set(nil)
-		tree.lsp.revokeTrust()
 		tree.problems.reports.Set(map[string]goProblemFile{})
 		tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 		for _, tab := range tree.terminals.tabs.GetUntracked() {

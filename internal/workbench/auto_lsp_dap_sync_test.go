@@ -314,26 +314,27 @@ func TestAutoSyncMultiLanguageProjectAndManifestChangeDebounce(t *testing.T) {
 	})
 
 	// Required tools for Go + Python MUST be installed.
-	for _, want := range []string{"gopls", "dlv", "basedpyright", "debugpy"} {
+	// P1-4: Go local debugging uses built-in in-process Delve, so external `dlv` MUST NOT be auto-downloaded.
+	for _, want := range []string{"gopls", "basedpyright", "debugpy"} {
 		st, err := mgr.State(want)
 		if err != nil || st.ActiveVersion != "1.0.0" {
 			t.Fatalf("expected required tool %q to be installed at 1.0.0, got state=%+v err=%v", want, st, err)
 		}
 	}
-	// Unrelated languages MUST NOT be installed or downloaded!
+	// Unrelated languages AND redundant external dlv MUST NOT be installed or downloaded!
 	for _, unwanted := range []string{
+		"dlv",
 		"rust-analyzer", "codelldb", "vtsls", "js-debug", "java-analyzer", "java-debug",
 		"clangd", "zls", "roslyn", "netcoredbg", "php-debug", "rdbg", "ruff", "taplo", "marksman",
 	} {
 		if provider.downloads(unwanted) != 0 {
-			t.Fatalf("unrelated tool %q was unexpectedly downloaded (%d times)", unwanted, provider.downloads(unwanted))
+			t.Fatalf("unrelated/redundant tool %q was unexpectedly downloaded (%d times)", unwanted, provider.downloads(unwanted))
 		}
 	}
 
 	// Now dynamically add Cargo.toml + package.json + tsconfig.json + [tool.ruff] into pyproject.toml!
 	sinceAdd := reports.count()
 	goDownloadsBefore := provider.downloads("gopls")
-	dlvDownloadsBefore := provider.downloads("dlv")
 	writeSearchFixture(t, root, "Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n")
 	writeSearchFixture(t, root, "src/main.rs", "fn main() {}\n")
 	writeSearchFixture(t, root, "package.json", "{\"name\":\"demo\"}\n")
@@ -351,8 +352,8 @@ func TestAutoSyncMultiLanguageProjectAndManifestChangeDebounce(t *testing.T) {
 		}
 	}
 	// Previously installed tools MUST NOT be re-downloaded!
-	if provider.downloads("gopls") != goDownloadsBefore || provider.downloads("dlv") != dlvDownloadsBefore {
-		t.Fatalf("already-installed Go tools were re-downloaded: gopls=%d dlv=%d",
+	if provider.downloads("gopls") != goDownloadsBefore || provider.downloads("dlv") != 0 {
+		t.Fatalf("already-installed Go tools were re-downloaded or redundant dlv downloaded: gopls=%d dlv=%d",
 			provider.downloads("gopls"), provider.downloads("dlv"))
 	}
 }
@@ -362,8 +363,8 @@ func TestAutoSyncPartiallyMissingUpToDateAndRepeatedProjectOpens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSearchFixture(t, root, "go.mod", "module example.com/partial\n\ngo 1.24\n")
-	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+	writeSearchFixture(t, root, "Cargo.toml", "[package]\nname = \"partial\"\nversion = \"0.1.0\"\n")
+	writeSearchFixture(t, root, "src/main.rs", "fn main() {}\n")
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	var nowMu sync.Mutex
@@ -375,34 +376,34 @@ func TestAutoSyncPartiallyMissingUpToDateAndRepeatedProjectOpens(t *testing.T) {
 
 	mgr, provider, _ := newAutoSyncFixture(t, nil, clock, 24*time.Hour)
 
-	// Pre-install gopls (1.0.0) while dlv is missing.
-	goplsSpec, _ := toolchain.LookupSpec("gopls")
-	if _, err := mgr.InstallLatest(context.Background(), goplsSpec, nil); err != nil {
-		t.Fatalf("pre-install gopls: %v", err)
+	// Pre-install rust-analyzer (1.0.0) while codelldb is missing.
+	raSpec, _ := toolchain.LookupSpec("rust-analyzer")
+	if _, err := mgr.InstallLatest(context.Background(), raSpec, nil); err != nil {
+		t.Fatalf("pre-install rust-analyzer: %v", err)
 	}
-	goplsDownloadsBefore := provider.downloads("gopls")
+	raDownloadsBefore := provider.downloads("rust-analyzer")
 
 	app, w, reports := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
 		w.setProjectTrust(root, true, false)
 	})
 	app.Post(func() { w.openProject(root) })
-	app.WaitFor("id:folder-entries >> text:go.mod", uiWait)
+	app.WaitFor("id:folder-entries >> text:Cargo.toml", uiWait)
 
 	waitSyncReportSince(t, app, reports, 0, func(rep projectToolSyncReport) bool {
-		return slices.Contains(rep.Languages, "go")
+		return slices.Contains(rep.Languages, "rust")
 	})
 
-	// Only missing dlv should have been downloaded; already-latest gopls must have 0 extra downloads.
-	if provider.downloads("dlv") != 1 {
-		t.Fatalf("dlv downloads = %d, want 1", provider.downloads("dlv"))
+	// Only missing codelldb should have been downloaded; already-latest rust-analyzer must have 0 extra downloads.
+	if provider.downloads("codelldb") != 1 {
+		t.Fatalf("codelldb downloads = %d, want 1", provider.downloads("codelldb"))
 	}
-	if provider.downloads("gopls") != goplsDownloadsBefore {
-		t.Fatalf("already-latest gopls was re-downloaded: %d -> %d", goplsDownloadsBefore, provider.downloads("gopls"))
+	if provider.downloads("rust-analyzer") != raDownloadsBefore {
+		t.Fatalf("already-latest rust-analyzer was re-downloaded: %d -> %d", raDownloadsBefore, provider.downloads("rust-analyzer"))
 	}
 
 	// Reopen project & burst-trigger resyncs -> cooldown + dedup means ZERO duplicate downloads or checks!
-	goplsChecksBefore := provider.checks("gopls")
-	dlvChecksBefore := provider.checks("dlv")
+	raChecksBefore := provider.checks("rust-analyzer")
+	lldbChecksBefore := provider.checks("codelldb")
 	sinceBurst := reports.count()
 	app.Post(func() {
 		tree := w.project.Get()
@@ -411,7 +412,7 @@ func TestAutoSyncPartiallyMissingUpToDateAndRepeatedProjectOpens(t *testing.T) {
 		w.triggerProjectToolSyncNow(tree, false)
 	})
 	waitSyncReportSince(t, app, reports, sinceBurst, func(rep projectToolSyncReport) bool {
-		return slices.Contains(rep.Languages, "go")
+		return slices.Contains(rep.Languages, "rust")
 	})
 
 	// Also reopen project fresh.
@@ -420,16 +421,16 @@ func TestAutoSyncPartiallyMissingUpToDateAndRepeatedProjectOpens(t *testing.T) {
 	app.Settle()
 	app.Post(func() { w.triggerProjectToolSyncNow(w.project.Get(), false) })
 	waitSyncReportSince(t, app, reports, sinceReopen, func(rep projectToolSyncReport) bool {
-		return slices.Contains(rep.Languages, "go")
+		return slices.Contains(rep.Languages, "rust")
 	})
 
-	if provider.downloads("gopls") != goplsDownloadsBefore || provider.downloads("dlv") != 1 {
-		t.Fatalf("repeated opens/triggers caused duplicate downloads: gopls=%d dlv=%d",
-			provider.downloads("gopls"), provider.downloads("dlv"))
+	if provider.downloads("rust-analyzer") != raDownloadsBefore || provider.downloads("codelldb") != 1 {
+		t.Fatalf("repeated opens/triggers caused duplicate downloads: ra=%d codelldb=%d",
+			provider.downloads("rust-analyzer"), provider.downloads("codelldb"))
 	}
-	if provider.checks("gopls") != goplsChecksBefore || provider.checks("dlv") != dlvChecksBefore {
-		t.Fatalf("cooldown did not prevent redundant update checks on reopen: gopls=%d->%d dlv=%d->%d",
-			goplsChecksBefore, provider.checks("gopls"), dlvChecksBefore, provider.checks("dlv"))
+	if provider.checks("rust-analyzer") != raChecksBefore || provider.checks("codelldb") != lldbChecksBefore {
+		t.Fatalf("cooldown did not prevent redundant update checks on reopen: ra=%d->%d codelldb=%d->%d",
+			raChecksBefore, provider.checks("rust-analyzer"), lldbChecksBefore, provider.checks("codelldb"))
 	}
 }
 
@@ -889,7 +890,7 @@ func TestAutoSyncStrictPathIsolationAndProjectInjectionRejection(t *testing.T) {
 
 	// 2. Third-party IDE fake binaries MUST NOT be reused; all installed binaries MUST live strictly inside NativeIDEA's managed dir.
 	managedRoot := filepath.Join(appDataDir, "tools")
-	for _, toolID := range []string{"gopls", "dlv", "vtsls", "js-debug"} {
+	for _, toolID := range []string{"gopls", "vtsls", "js-debug"} {
 		spec, _ := toolchain.LookupSpec(toolID)
 		res := mgr.Resolve(spec, toolchain.ResolveOptions{ProjectRoot: root})
 		if !res.Found || res.Source != toolchain.SourceIDEManaged {
@@ -900,6 +901,12 @@ func TestAutoSyncStrictPathIsolationAndProjectInjectionRejection(t *testing.T) {
 		}
 		if res.Path == fakeGopls || res.Path == fakeDlv {
 			t.Fatalf("tool %q reused third-party IDE binary %q", toolID, res.Path)
+		}
+	}
+	// External third-party dlv must not be reused either (and dlv is not redundantly auto-downloaded for Go).
+	if dlvSpec, ok := toolchain.LookupSpec("dlv"); ok {
+		if res := mgr.Resolve(dlvSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Path == fakeDlv {
+			t.Fatalf("dlv reused third-party IDE binary %q", fakeDlv)
 		}
 	}
 }

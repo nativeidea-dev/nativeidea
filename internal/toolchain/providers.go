@@ -24,9 +24,13 @@ const (
 )
 
 // CompositeReleaseProvider routes each ToolSpec to the authoritative upstream
-// release provider(s) configured for that tool (Eclipse JDT.LS, HashiCorp,
-// Zig official index, OpenVSX, GitHub Releases, and Maven Central).
+// release provider(s) configured for that tool (package registries when
+// PreferPackage is enabled, Eclipse JDT.LS, HashiCorp, Zig official index,
+// OpenVSX, GitHub Releases, and Maven Central).
 type CompositeReleaseProvider struct {
+	NPM       *NPMRegistryProvider
+	PyPI      *PyPIReleaseProvider
+	GoProxy   *GoProxyReleaseProvider
 	GitHub    *GitHubReleaseProvider
 	OpenVSX   *OpenVSXReleaseProvider
 	Maven     *MavenCentralProvider
@@ -37,6 +41,18 @@ type CompositeReleaseProvider struct {
 
 func newDefaultReleaseProvider(client *http.Client, mirrorPrefix func() string, proxyRoute func(ctx context.Context, rawURL string) string) ReleaseProvider {
 	return &CompositeReleaseProvider{
+		NPM: &NPMRegistryProvider{
+			Client:     client,
+			ProxyRoute: proxyRoute,
+		},
+		PyPI: &PyPIReleaseProvider{
+			Client:     client,
+			ProxyRoute: proxyRoute,
+		},
+		GoProxy: &GoProxyReleaseProvider{
+			Client:     client,
+			ProxyRoute: proxyRoute,
+		},
 		GitHub: &GitHubReleaseProvider{
 			Client:       client,
 			MirrorPrefix: mirrorPrefix,
@@ -72,6 +88,20 @@ func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 		return ReleaseInfo{}, ErrNoReleaseProvider
 	}
 	var providers []ReleaseProvider
+	// When a tool prefers a package manager channel (npm / PyPI / Go proxy),
+	// query that channel's authoritative registry first so version checks match
+	// what the package installer actually installs.
+	if spec.PackageInstall != nil && spec.PackageInstall.PreferPackage {
+		if len(spec.PackageInstall.NPMPackages) > 0 && c.NPM != nil {
+			providers = append(providers, c.NPM)
+		}
+		if len(spec.PackageInstall.PipPackages) > 0 && c.PyPI != nil {
+			providers = append(providers, c.PyPI)
+		}
+		if spec.PackageInstall.GoPackage != "" && c.GoProxy != nil {
+			providers = append(providers, c.GoProxy)
+		}
+	}
 	if spec.EclipseJDTLS && c.Eclipse != nil {
 		providers = append(providers, c.Eclipse)
 	}
@@ -89,6 +119,17 @@ func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 	}
 	if spec.MavenCoordinate != "" && c.Maven != nil {
 		providers = append(providers, c.Maven)
+	}
+	if spec.PackageInstall != nil && !spec.PackageInstall.PreferPackage {
+		if len(spec.PackageInstall.NPMPackages) > 0 && c.NPM != nil {
+			providers = append(providers, c.NPM)
+		}
+		if len(spec.PackageInstall.PipPackages) > 0 && c.PyPI != nil {
+			providers = append(providers, c.PyPI)
+		}
+		if spec.PackageInstall.GoPackage != "" && c.GoProxy != nil {
+			providers = append(providers, c.GoProxy)
+		}
 	}
 	if len(providers) == 0 {
 		return ReleaseInfo{}, fmt.Errorf("%w: %s has no configured release source", ErrNoReleaseProvider, spec.ID)

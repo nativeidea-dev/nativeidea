@@ -525,3 +525,42 @@ func isExecutableFile(path string) bool {
 	}
 	return info.Mode()&0o111 != 0
 }
+
+// CleanPathEnv returns a sanitized PATH value with empty entries, relative
+// entries (such as "."), and third-party IDE managed tool/extension directories
+// removed while preserving managedToolsDir and legitimate system/runtime paths.
+func CleanPathEnv(pathEnv, managedToolsDir string) string {
+	if strings.TrimSpace(pathEnv) == "" {
+		return ""
+	}
+	entries := filepath.SplitList(pathEnv)
+	cleaned := make([]string, 0, len(entries))
+	for _, dir := range entries {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		cleanDir := filepath.Clean(dir)
+		if IsThirdPartyIDEToolPath(cleanDir, managedToolsDir) {
+			continue
+		}
+		cleaned = append(cleaned, cleanDir)
+	}
+	return strings.Join(cleaned, string(os.PathListSeparator))
+}
+
+// CleanEnvSlice returns a copy of env with its PATH entry sanitized via
+// CleanPathEnv so spawned runtimes, package managers, and wrapper scripts
+// never execute binaries from third-party IDE or legacy brand directories.
+func CleanEnvSlice(env []string, managedToolsDir string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(k, "PATH") {
+			out = append(out, k+"="+CleanPathEnv(v, managedToolsDir))
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}

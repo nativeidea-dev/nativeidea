@@ -13,27 +13,35 @@ import (
 	"strings"
 )
 
-func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOnly bool, progress func(InstallProgress)) (ToolState, error) {
+func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
 	if spec.PackageInstall == nil {
 		return ToolState{}, fmt.Errorf("%w: %s has no package installer configured", ErrNoReleaseProvider, spec.ID)
 	}
-	toolDir, err := m.ToolDir(spec.ID)
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, spec.ID, true)
 	if err != nil {
 		return ToolState{}, err
 	}
-	if err := os.MkdirAll(toolDir, 0o755); err != nil {
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+
+	stagingName := ".staging-" + randomHexToken(8)
+	if err := toolRoot.Mkdir(stagingName, 0o700); err != nil {
 		return ToolState{}, err
 	}
-	stagingDir, err := os.MkdirTemp(toolDir, ".staging-*")
-	if err != nil {
-		return ToolState{}, err
-	}
-	defer func() { _ = os.RemoveAll(stagingDir) }()
+	stagingDir := filepath.Join(canonToolDir, stagingName)
+	defer func() { _ = toolRoot.RemoveAll(stagingName) }()
 
 	unpackDir := filepath.Join(stagingDir, "unpacked")
 	if err := os.MkdirAll(unpackDir, 0o755); err != nil {
 		return ToolState{}, err
 	}
+	cacheDir := filepath.Join(stagingDir, "cache")
+	_ = os.MkdirAll(cacheDir, 0o700)
 
 	report := func(stage string) {
 		if progress != nil {
@@ -47,6 +55,11 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOn
 
 	pkg := spec.PackageInstall
 	env := m.commandEnv(ctx)
+	env = withEnvOverride(env, "npm_config_cache", filepath.Join(cacheDir, "npm"))
+	env = withEnvOverride(env, "PIP_CACHE_DIR", filepath.Join(cacheDir, "pip"))
+	env = withEnvOverride(env, "UV_CACHE_DIR", filepath.Join(cacheDir, "uv"))
+	targetVersion = sanitizeInstalledVersion(targetVersion)
+
 	var (
 		version       string
 		installed     bool
@@ -59,7 +72,8 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOn
 
 	if pkg.GoPackage != "" && !installed {
 		if goBin, err := m.lookPathFiltered("go"); err == nil && goBin != "" {
-			if v, err := m.runGoPackageInstall(ctx, goBin, pkg.GoPackage, unpackDir, env); err == nil {
+			goSpec := pinGoPackageVersion(pkg.GoPackage, targetVersion)
+			if v, err := m.runGoPackageInstall(ctx, goBin, goSpec, unpackDir, env); err == nil {
 				version = v
 				installed = true
 			} else {
@@ -72,7 +86,8 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOn
 
 	if len(pkg.PipPackages) > 0 && !installed {
 		stagingVenv = filepath.Join(unpackDir, "venv")
-		if v, err := m.runPythonPackageInstall(ctx, pkg.PipPackages, unpackDir, stagingVenv, env); err == nil {
+		pipSpecs := pinPipPackagesVersion(pkg.PipPackages, targetVersion)
+		if v, err := m.runPythonPackageInstall(ctx, pipSpecs, unpackDir, stagingVenv, env); err == nil {
 			version = v
 			installed = true
 			isPythonVenv = true
@@ -83,7 +98,8 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOn
 
 	if len(pkg.NPMPackages) > 0 && !installed {
 		if npmBin, err := m.lookPathFiltered("npm"); err == nil && npmBin != "" {
-			if v, err := m.runNPMPackageInstall(ctx, npmBin, pkg.NPMPackages, unpackDir, env); err == nil {
+			npmSpecs := pinNPMPackagesVersion(pkg.NPMPackages, targetVersion)
+			if v, err := m.runNPMPackageInstall(ctx, npmBin, npmSpecs, unpackDir, env); err == nil {
 				version = v
 				installed = true
 			} else {
@@ -157,34 +173,98 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOn
 			relBinary = wrapped
 		}
 	}
+	unpackedBin := filepath.Join(unpackDir, filepath.FromSlash(relBinary))
 	if runtime.GOOS != "windows" {
-		_ = os.Chmod(filepath.Join(unpackDir, filepath.FromSlash(relBinary)), 0o755)
+		_ = os.Chmod(unpackedBin, 0o755)
+	}
+	if err := validateManagedExecutableForHost(unpackedBin); err != nil {
+		return ToolState{}, err
 	}
 
-	version = sanitizeInstalledVersion(version)
-	if version == "" {
-		version = m.probeBinaryVersion(ctx, filepath.Join(unpackDir, filepath.FromSlash(relBinary)), spec.VersionArgs, env)
+	// Probe the actual installed binary version first so anti-downgrade checks
+	// verify what actually landed on disk rather than trusting metadata blindly.
+	probed := sanitizeInstalledVersion(m.probeBinaryVersion(ctx, unpackedBin, spec.VersionArgs, env))
+	if probed != "" {
+		version = probed
+	} else {
+		version = sanitizeInstalledVersion(version)
 	}
 	if version == "" {
 		version = "managed-" + m.now().UTC().Format("20060102150405")
 	}
+	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
+	}
+	if ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	binSHA, err := computeFileSHA256(unpackedBin)
+	if err != nil {
+		return ToolState{}, err
+	}
 
 	var state ToolState
-	if stageOnly {
+	if opts.stageOnly {
 		report("staging")
-		state, err = m.stageUnpacked(toolDir, stagingDir, unpackDir, spec.ID, version, relBinary, "")
+		state, err = m.stageUnpacked(toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, opts.requireNewerThan)
 	} else {
 		report("activating")
-		state, err = m.activateUnpacked(toolDir, stagingDir, unpackDir, spec.ID, version, relBinary, "")
+		state, err = m.activateUnpacked(toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, opts.requireNewerThan, opts.markPendingVer)
 	}
 	if err != nil {
 		return ToolState{}, err
 	}
 	if isPythonVenv && stagingVenv != "" {
-		finalVenv := filepath.Join(toolDir, version, "venv")
+		finalVenv := filepath.Join(canonToolDir, version, "venv")
 		relocateVenvShebangs(finalVenv, stagingVenv, finalVenv)
 	}
 	return state, nil
+}
+
+func pinGoPackageVersion(goPkg, targetVersion string) string {
+	if targetVersion == "" {
+		return goPkg
+	}
+	mod, _, _ := strings.Cut(strings.TrimSpace(goPkg), "@")
+	if mod == "" {
+		return goPkg
+	}
+	if strings.HasPrefix(targetVersion, "v") {
+		return mod + "@" + targetVersion
+	}
+	return mod + "@v" + targetVersion
+}
+
+func pinNPMPackagesVersion(packages []string, targetVersion string) []string {
+	if targetVersion == "" || len(packages) == 0 {
+		return packages
+	}
+	out := make([]string, len(packages))
+	copy(out, packages)
+	name := stripNPMPackageVersion(out[0])
+	if name != "" {
+		out[0] = name + "@" + targetVersion
+	}
+	return out
+}
+
+func pinPipPackagesVersion(packages []string, targetVersion string) []string {
+	if targetVersion == "" || len(packages) == 0 {
+		return packages
+	}
+	out := make([]string, len(packages))
+	copy(out, packages)
+	name := stripPipPackageSpec(out[0])
+	if name != "" {
+		out[0] = name + "==" + targetVersion
+	}
+	return out
 }
 
 func (m *Manager) runGoPackageInstall(ctx context.Context, goBin, goPkg, unpackDir string, baseEnv []string) (string, error) {

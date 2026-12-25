@@ -104,7 +104,6 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 			explicitPath = ""
 		}
 		if toolSpec, ok := toolchain.LookupSpec(toolID); ok {
-			w.tryActivatePendingTool(toolID)
 			globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
 			if explicitPath != "" {
 				projectCustom = explicitPath
@@ -223,7 +222,6 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 		if !ok {
 			continue
 		}
-		w.tryActivatePendingTool(toolID)
 		checked = append(checked, toolSpec.BinaryName)
 		globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
 		res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
@@ -691,7 +689,6 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		cancel:            cancel,
 		done:              make(chan struct{}),
 	}
-	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		session.pinned.Set(replace.pinned.Get())
@@ -859,18 +856,42 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			return
 		}
 
+		mgr := w.toolchainManager()
+		activeToolID := plan.spec.ToolID
+		var activeManagedVer string
+		var releaseTool = func() {}
+		if factory == nil && activeToolID != "" {
+			if toolSpec, ok := toolchain.LookupSpec(activeToolID); ok {
+				if toolSpec.OSGiBundle {
+					finish(tr.DebugFailed(plan.spec.Name + " is an OSGi bundle loaded by Eclipse JDT.LS and cannot be launched directly as a stdio DAP adapter"))
+					return
+				}
+				w.tryActivatePendingToolInBackground(activeToolID)
+				if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Found && res.Source == toolchain.SourceIDEManaged && res.Path == plan.adapterBinary {
+					activeManagedVer = res.Version
+					releaseTool = w.acquireActiveLocalTool(activeToolID, res.Version)
+				}
+			}
+		}
+		defer releaseTool()
+
 		var rawClient *dapclient.Client
 		if factory != nil {
 			rawClient, err = factory(ctx, plan.spec, plan.adapterBinary, plan.opts)
 		} else {
 			cmd := exec.CommandContext(ctx, plan.adapterBinary, plan.adapterArgs...)
 			cmd.Dir = plan.opts.Directory
+			baseEnv := os.Environ()
 			if len(plan.adapterEnv) > 0 {
-				cmd.Env = append(os.Environ(), plan.adapterEnv...)
+				baseEnv = append(baseEnv, plan.adapterEnv...)
 			}
+			cmd.Env = toolchain.CleanEnvSlice(baseEnv, mgr.ToolsDir())
 			rawClient, err = dapclient.StartProcess(ctx, cmd, grace)
 		}
 		if err != nil {
+			if activeManagedVer != "" {
+				w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+			}
 			if ctx.Err() != nil {
 				finish(tr.ExecutionStopped())
 			} else {
@@ -934,6 +955,9 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			case err := <-launched:
 				launchPending = false
 				if err != nil {
+					if activeManagedVer != "" {
+						w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+					}
 					if ctx.Err() != nil {
 						finish(tr.ExecutionStopped())
 						return
@@ -947,6 +971,9 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 					}
 					finish(tr.DebugFailed(err.Error()))
 					return
+				}
+				if activeManagedVer != "" {
+					mgr.ConfirmVersionHealthy(activeToolID, activeManagedVer)
 				}
 				verification := client.BreakpointVerification()
 				cx.Post(func() {

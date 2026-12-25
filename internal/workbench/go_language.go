@@ -98,19 +98,28 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &goSession{ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
 	settings := tree.root.GoSettings()
-	if w.tryActivatePendingTool("gopls") {
-		w.lspResolveCache = nil
-	}
 	goplsExecutable := w.resolveGoplsExecutable(tree)
-	tracker := w.ensureActiveToolTracker()
-	tracker.acquire("gopls")
+	mgr := w.toolchainManager()
 	tree.goService.Set(s)
 	go func() {
-		defer func() {
-			if becameIdle := tracker.release("gopls"); len(becameIdle) > 0 {
-				w.tryActivatePendingToolsAsync(becameIdle...)
+		var managedVer string
+		var releaseTool = func() {}
+		if tree.remote == nil {
+			if w.tryActivatePendingToolInBackground("gopls") {
+				if spec, ok := toolchain.LookupSpec("gopls"); ok {
+					if res := mgr.Resolve(spec, toolchain.ResolveOptions{ProjectRoot: tree.root.Path}); res.Found && res.Source == toolchain.SourceIDEManaged {
+						goplsExecutable = res.Path
+						managedVer = res.Version
+					}
+				}
+			} else if spec, ok := toolchain.LookupSpec("gopls"); ok {
+				if res := mgr.Resolve(spec, toolchain.ResolveOptions{ProjectRoot: tree.root.Path}); res.Found && res.Source == toolchain.SourceIDEManaged && res.Path == goplsExecutable {
+					managedVer = res.Version
+				}
 			}
-		}()
+			releaseTool = w.acquireActiveLocalTool("gopls", managedVer)
+		}
+		defer releaseTool()
 		defer cancel()
 		diagnostics := func(d gols.Diagnostics) {
 			w.receiveGoDiagnostics(tree, s, d)
@@ -127,6 +136,9 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 		}
 		close(s.ready)
 		if s.err == nil {
+			if managedVer != "" {
+				mgr.ConfirmVersionHealthy("gopls", managedVer)
+			}
 			w.cx.Post(func() {
 				if tree.ctx.Err() == nil && tree.goService.Get() == s {
 					s.running.Set(true)
@@ -134,6 +146,9 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 			})
 			readGoSettings(sessionCtx, s)
 		} else if sessionCtx.Err() == nil {
+			if managedVer != "" {
+				w.handleManagedToolStartFailure("gopls", managedVer, false)
+			}
 			errMsg := s.err.Error()
 			w.cx.Post(func() {
 				if tree.ctx.Err() == nil && tree.goLastErr != nil {

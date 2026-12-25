@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -145,6 +146,7 @@ type workbench struct {
 	lightEdit                    *core.Signal[bool]
 	auxiliaryEditor              bool
 	disposed                     bool
+	disposedAtomic               atomic.Bool
 	active                       *core.Memo[*buffer]
 	tabs                         *core.Memo[[]*buffer]
 	group                        *core.Signal[*editorGroup]
@@ -236,11 +238,13 @@ type workbench struct {
 	toolchain                    *toolchain.Manager
 	lsToolsCache                 *languageToolsDiscoveryCache
 	activeToolSessions           *activeToolSessionTracker
+	liveToolPolicy               *liveToolPolicyState
 	activeRoutersMu              sync.RWMutex
 	activeRouters                map[*lsp.Router]struct{}
 	autoToolSyncForTest          bool
 	autoToolSyncDebounce         time.Duration
 	autoToolSyncWatchInterval    time.Duration
+	autoToolSyncRecheckInterval  time.Duration
 	autoToolSyncOnDone           func(projectToolSyncReport)
 	pythonPreferences            *core.Persisted[pythonGlobalPreferences]
 	pythonProjectPreferences     *core.Persisted[map[string]pythonProjectPreferences]

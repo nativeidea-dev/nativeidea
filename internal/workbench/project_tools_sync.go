@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
+	"net/url"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,6 +30,7 @@ import (
 const (
 	defaultAutoToolSyncDebounce      = 350 * time.Millisecond
 	defaultAutoToolSyncWatchInterval = 2 * time.Second
+	defaultAutoToolSyncRecheck       = 1 * time.Hour
 	autoToolSyncMaxScanDepth         = 4
 	autoToolSyncMaxScanEntries       = 2048
 	autoToolSyncMaxConcurrency       = 3
@@ -95,11 +100,210 @@ func (t *activeToolSessionTracker) isActive(toolID string) bool {
 	return t.counts[strings.TrimSpace(toolID)] > 0
 }
 
+// liveToolPolicyState holds a thread-safe snapshot of current project trust,
+// active project root, and per-tool disable/pin/custom overrides updated on
+// the UI goroutine so background workers and pending-activation paths can
+// re-verify policy at every boundary without touching NSGo signals off-thread.
+type liveToolPolicyState struct {
+	mu                sync.RWMutex
+	activeProjectRoot string
+	trustedRoots      map[string]bool
+	disabledTools     map[string]bool
+	pinnedTools       map[string]string
+	customTools       map[string]bool
+	policyGen         uint64
+}
+
+func (w *workbench) ensureLiveToolPolicy() *liveToolPolicyState {
+	if w.liveToolPolicy == nil {
+		w.liveToolPolicy = &liveToolPolicyState{
+			trustedRoots:  make(map[string]bool),
+			disabledTools: make(map[string]bool),
+			pinnedTools:   make(map[string]string),
+			customTools:   make(map[string]bool),
+		}
+	}
+	return w.liveToolPolicy
+}
+
+func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64 {
+	lp := w.ensureLiveToolPolicy()
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	toolsDir := w.toolchainManager().ToolsDir()
+	globalLSP := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
+	projLSP := normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir)
+	dbgSettings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
+
+	disabled := make(map[string]bool)
+	pinned := make(map[string]string)
+	custom := make(map[string]bool)
+
+	applyLSPMap := func(m map[string]lsp.ServerConfig) {
+		for id, cfg := range m {
+			toolID := id
+			for _, s := range defaultLSPCatalog {
+				if s.ID == id && s.ToolID != "" {
+					toolID = s.ToolID
+					break
+				}
+			}
+			if cfg.Disabled != nil {
+				if *cfg.Disabled {
+					disabled[toolID] = true
+				} else {
+					delete(disabled, toolID)
+				}
+			}
+			if v := strings.TrimSpace(cfg.PinnedVersion); v != "" {
+				pinned[toolID] = v
+			}
+			if cfg.Mode == toolchain.ModeCustom || strings.TrimSpace(cfg.CustomPath) != "" {
+				custom[toolID] = true
+			}
+		}
+	}
+	applyLSPMap(globalLSP.Overrides)
+	applyLSPMap(projLSP.Overrides)
+
+	applyDbgPrefs := func(p debuggerGeneralPreferences) {
+		for id, isDis := range p.Disabled {
+			if isDis {
+				disabled[id] = true
+			}
+		}
+		for id, ver := range p.PinnedVersions {
+			if v := strings.TrimSpace(ver); v != "" {
+				pinned[id] = v
+			}
+		}
+		for id, path := range p.CustomPaths {
+			if strings.TrimSpace(path) != "" {
+				custom[id] = true
+			}
+		}
+		if strings.TrimSpace(p.GDBExecutable) != "" {
+			custom["gdb"] = true
+		}
+		if strings.TrimSpace(p.LLDBDAPExecutable) != "" {
+			custom["lldb-dap"] = true
+		}
+	}
+	applyDbgPrefs(dbgSettings.Global)
+	if root != "" {
+		if projDbg, ok := dbgSettings.Projects[root]; ok {
+			applyDbgPrefs(projDbg)
+		}
+	}
+
+	lp.mu.Lock()
+	if root != "" {
+		lp.trustedRoots[root] = trusted
+	}
+	if active := w.project.GetUntracked(); active != nil && active.root != nil {
+		lp.activeProjectRoot = active.root.Path
+	} else {
+		lp.activeProjectRoot = root
+	}
+	lp.disabledTools = disabled
+	lp.pinnedTools = pinned
+	lp.customTools = custom
+	lp.policyGen++
+	gen := lp.policyGen
+	lp.mu.Unlock()
+	return gen
+}
+
+func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, expectedPin string, expectedGen uint64) error {
+	lp := w.liveToolPolicy
+	if lp == nil {
+		return nil
+	}
+	lp.mu.RLock()
+	defer lp.mu.RUnlock()
+	if projectRoot != "" {
+		if !lp.trustedRoots[projectRoot] {
+			return lsp.ErrUntrustedProject
+		}
+		if lp.activeProjectRoot != "" && lp.activeProjectRoot != projectRoot {
+			return toolchain.ErrPolicyCanceled
+		}
+	}
+	if lp.disabledTools[toolID] {
+		return toolchain.ErrPolicyCanceled
+	}
+	if lp.customTools[toolID] {
+		return toolchain.ErrPolicyCanceled
+	}
+	livePin := lp.pinnedTools[toolID]
+	if livePin != "" && livePin != expectedPin {
+		return toolchain.ErrVersionPinned
+	}
+	if expectedGen != 0 && lp.policyGen != expectedGen && (lp.disabledTools[toolID] || lp.customTools[toolID] || livePin != expectedPin) {
+		return toolchain.ErrPolicyCanceled
+	}
+	return nil
+}
+
+func (w *workbench) canPromotePendingTool(toolID, pendingVersion string) bool {
+	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
+		return false
+	}
+	if w.isToolActive(toolID) {
+		return false
+	}
+	if lp := w.liveToolPolicy; lp != nil {
+		lp.mu.RLock()
+		activeRoot := lp.activeProjectRoot
+		trusted := activeRoot != "" && lp.trustedRoots[activeRoot]
+		disabled := lp.disabledTools[toolID]
+		custom := lp.customTools[toolID]
+		pin := lp.pinnedTools[toolID]
+		lp.mu.RUnlock()
+		if !trusted || disabled || custom {
+			return false
+		}
+		if pin != "" && pendingVersion != "" && pin != pendingVersion {
+			return false
+		}
+	}
+	return true
+}
+
 func (w *workbench) ensureActiveToolTracker() *activeToolSessionTracker {
 	if w.activeToolSessions == nil {
 		w.activeToolSessions = newActiveToolSessionTracker()
 	}
 	return w.activeToolSessions
+}
+
+// acquireActiveLocalTool acquires thread-safe active occupancy for a local
+// managed tool (and cross-Manager version refcount when managedVersion != "")
+// and returns an idempotent release function safe to call from any exit path.
+func (w *workbench) acquireActiveLocalTool(toolID, managedVersion string) func() {
+	toolID = strings.TrimSpace(toolID)
+	if w == nil || toolID == "" {
+		return func() {}
+	}
+	tracker := w.ensureActiveToolTracker()
+	tracker.acquire(toolID)
+	var releaseVer func()
+	if managedVersion != "" && w.toolchain != nil {
+		releaseVer = w.toolchain.AcquireVersion(toolID, managedVersion)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if releaseVer != nil {
+				releaseVer()
+			}
+			if becameIdle := tracker.release(toolID); len(becameIdle) > 0 {
+				w.tryActivatePendingToolsAsync(becameIdle...)
+			}
+		})
+	}
 }
 
 func (w *workbench) isToolActive(toolID string) bool {
@@ -184,8 +388,6 @@ func (w *workbench) debugSessionToolIDs(session *goDebugSession) []string {
 		add("js-debug")
 	} else if isPythonConfig(session.config) {
 		add("debugpy")
-	} else if len(ids) == 0 {
-		add("dlv")
 	}
 	return ids
 }
@@ -200,27 +402,34 @@ func (w *workbench) trackActiveDebugSession(session *goDebugSession) {
 	}
 	tracker := w.ensureActiveToolTracker()
 	tracker.acquire(toolIDs...)
+	var once sync.Once
 	prev := session.onFinished
 	session.onFinished = func() {
-		if prev != nil {
-			prev()
-		}
-		becameIdle := tracker.release(toolIDs...)
-		if len(becameIdle) > 0 {
-			w.tryActivatePendingToolsAsync(becameIdle...)
-		}
+		once.Do(func() {
+			if prev != nil {
+				prev()
+			}
+			becameIdle := tracker.release(toolIDs...)
+			if len(becameIdle) > 0 {
+				w.tryActivatePendingToolsAsync(becameIdle...)
+			}
+		})
 	}
 }
 
-func (w *workbench) tryActivatePendingTool(toolID string) bool {
-	if w == nil || strings.TrimSpace(toolID) == "" {
-		return false
-	}
-	if w.isToolActive(toolID) {
+// tryActivatePendingToolInBackground safely promotes a staged PendingVersion
+// OFF the NSGo engine goroutine, strictly re-checking project trust, active
+// sessions, disable/custom overrides, and version pins before promoting.
+func (w *workbench) tryActivatePendingToolInBackground(toolID string) bool {
+	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
 		return false
 	}
 	mgr := w.toolchainManager()
-	if !mgr.HasPendingActivation(toolID) {
+	state, err := mgr.State(toolID)
+	if err != nil || state.PendingVersion == "" || state.PendingVersion == state.ActiveVersion {
+		return false
+	}
+	if !w.canPromotePendingTool(toolID, state.PendingVersion) {
 		return false
 	}
 	if _, err := mgr.ActivatePending(toolID); err != nil {
@@ -230,7 +439,7 @@ func (w *workbench) tryActivatePendingTool(toolID string) bool {
 }
 
 func (w *workbench) tryActivatePendingToolsAsync(toolIDs ...string) {
-	if w == nil || w.disposed {
+	if w == nil || w.disposedAtomic.Load() {
 		return
 	}
 	ids := slices.Clone(toolIDs)
@@ -244,13 +453,7 @@ func (w *workbench) tryActivatePendingToolsAsync(toolIDs ...string) {
 		}
 		var activatedLSP, activatedDAP bool
 		for _, id := range ids {
-			if w.isToolActive(id) {
-				continue
-			}
-			if !mgr.HasPendingActivation(id) {
-				continue
-			}
-			if _, err := mgr.ActivatePending(id); err == nil {
+			if w.tryActivatePendingToolInBackground(id) {
 				if isManagedDebuggerID(id) {
 					activatedDAP = true
 				} else {
@@ -277,6 +480,57 @@ func (w *workbench) tryActivatePendingToolsAsync(toolIDs ...string) {
 			})
 		}
 	}()
+}
+
+// handleManagedToolStartFailure automatically rolls back a newly promoted
+// version to PreviousVersion and suppresses the broken version if first-start
+// or protocol initialization fails.
+func (w *workbench) handleManagedToolStartFailure(toolID, version string, isDebugger bool) {
+	if w == nil || w.disposedAtomic.Load() || toolID == "" || version == "" {
+		return
+	}
+	mgr := w.toolchainManager()
+	_, rolled, err := mgr.ReportVersionStartFailure(toolID, version)
+	if err != nil || !rolled {
+		return
+	}
+	if w.cx != nil {
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() {
+				return
+			}
+			w.invalidateLanguageToolsCache()
+			w.lspResolveCache = nil
+			if isDebugger {
+				if w.debuggerRevision != nil {
+					w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			} else if w.lspRevision != nil {
+				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
+	}
+}
+
+func waitForLocalLoopbackPort(ctx context.Context, host string, port int, timeout time.Duration) bool {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return false
+		}
+		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+	return false
 }
 
 // projectToolSyncReport summarizes a completed background sync pass for a project.
@@ -311,11 +565,25 @@ func (s *projectToolSync) stop() {
 	s.mu.Unlock()
 }
 
+func (s *projectToolSync) cancelInFlight() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.cancelRun != nil {
+		s.cancelRun()
+		s.cancelRun = nil
+	}
+	s.runSeq++
+	s.mu.Unlock()
+}
+
 // projectToolSyncSnapshot is an immutable UI-thread snapshot of all preferences
 // and settings needed to plan and execute background LSP + DAP synchronization
 // without touching reactive signals off the NSGo engine goroutine.
 type projectToolSyncSnapshot struct {
 	projectRoot      string
+	policyGen        uint64
 	openFiles        []string
 	openLanguages    []string
 	fileTypes        filetypes.Settings
@@ -355,7 +623,14 @@ func (w *workbench) autoToolSyncWatchIntervalDuration() time.Duration {
 	return defaultAutoToolSyncWatchInterval
 }
 
-func (w *workbench) captureProjectToolSyncSnapshot(tree *projectTree) projectToolSyncSnapshot {
+func (w *workbench) autoToolSyncRecheckIntervalDuration() time.Duration {
+	if w != nil && w.autoToolSyncRecheckInterval > 0 {
+		return w.autoToolSyncRecheckInterval
+	}
+	return defaultAutoToolSyncRecheck
+}
+
+func (w *workbench) captureProjectToolSyncSnapshot(tree *projectTree, policyGen uint64) projectToolSyncSnapshot {
 	root := tree.root.Path
 	mgr := w.toolchainManager()
 	toolsDir := mgr.ToolsDir()
@@ -378,6 +653,7 @@ func (w *workbench) captureProjectToolSyncSnapshot(tree *projectTree) projectToo
 
 	return projectToolSyncSnapshot{
 		projectRoot:      root,
+		policyGen:        policyGen,
 		openFiles:        openFiles,
 		openLanguages:    openLangs,
 		fileTypes:        w.fileTypes.Get()[root],
@@ -397,7 +673,8 @@ func (w *workbench) captureProjectToolSyncSnapshot(tree *projectTree) projectToo
 // watchProjectToolsSync attaches background LSP & DAP auto-provisioning and
 // upgrade watchers for tree. It triggers asynchronously on project open,
 // project trust grant, tree/manifest revisions, open tab changes, preference
-// updates, and external manifest/source file changes on disk without ever
+// updates, external manifest/source file changes on disk, and periodic
+// cooldown-respecting re-checks for long-lived idle projects without ever
 // blocking project opening or UI rendering.
 func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	if tree == nil || tree.root == nil || tree.remote != nil {
@@ -416,12 +693,10 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		tree.toolSync.stop()
 	})
 
-	// Reactive trigger: project open, trust change, project tree revision,
+	// Reactive trigger: project switch, trust change, project tree revision,
 	// open tabs, and LSP/debugger preferences.
 	cx.Effect(func() {
-		if w.project.Get() != tree {
-			return
-		}
+		activeTree := w.project.Get()
 		trusted := tree.trusted.Get()
 		_ = tree.revision.Get()
 		_ = w.lspPreferences.Get()
@@ -431,59 +706,85 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			_ = tab.path.Get()
 		}
 
-		if !trusted || tree.tools == nil {
+		policyGen := w.updateLiveToolPolicy(tree, trusted)
+
+		if activeTree != tree || !trusted || tree.tools == nil {
+			// Immediately cancel in-flight sync work when switching projects or revoking trust.
 			tree.toolSync.stop()
 			return
 		}
 		if !w.autoToolSyncAllowed() {
 			return
 		}
-		snap := w.captureProjectToolSyncSnapshot(tree)
+		// Immediately cancel superseded in-flight downloads when preferences/policy change.
+		tree.toolSync.cancelInFlight()
+		snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
 		w.scheduleProjectToolSync(tree, snap, false)
 	})
 
 	// Lightweight background watcher for external manifest/source file additions
-	// or edits on disk (e.g. Cargo.toml, pyproject.toml, go.mod, pom.xml).
+	// or edits on disk (including nested manifests) AND periodic re-check timer
+	// for long-lived idle open projects.
 	watchCtx, cancelWatch := context.WithCancel(cx.Context())
 	cx.Cleanup(cancelWatch)
 	interval := w.autoToolSyncWatchIntervalDuration()
+	recheckInterval := w.autoToolSyncRecheckIntervalDuration()
+	managedToolsDir := w.toolchainManager().ToolsDir()
 
 	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		watchTicker := time.NewTicker(interval)
+		defer watchTicker.Stop()
+		recheckTicker := time.NewTicker(recheckInterval)
+		defer recheckTicker.Stop()
 
 		var lastFP string
 		for {
 			select {
 			case <-watchCtx.Done():
 				return
-			case <-ticker.C:
-			}
-			if !w.autoToolSyncAllowed() {
-				continue
-			}
-			// Only scan while project is trusted (tree.lsp.trusted is atomic).
-			if tree.lsp == nil || !tree.lsp.trusted.Load() {
-				lastFP = ""
-				continue
-			}
-			_, fp := detectProjectLanguagesAndFingerprint(watchCtx, tree.root.Path, nil, nil, filetypes.Settings{})
-			if fp == "" {
-				continue
-			}
-			if lastFP == "" {
-				lastFP = fp
-				continue
-			}
-			if fp != lastFP {
-				lastFP = fp
+			case <-recheckTicker.C:
+				if !w.autoToolSyncAllowed() {
+					continue
+				}
+				if tree.lsp == nil || !tree.lsp.trusted.Load() {
+					continue
+				}
 				cx.Post(func() {
 					if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil {
 						return
 					}
-					snap := w.captureProjectToolSyncSnapshot(tree)
+					policyGen := w.updateLiveToolPolicy(tree, true)
+					snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
 					w.scheduleProjectToolSync(tree, snap, false)
 				})
+			case <-watchTicker.C:
+				if !w.autoToolSyncAllowed() {
+					continue
+				}
+				// Only scan while project is trusted (tree.lsp.trusted is atomic).
+				if tree.lsp == nil || !tree.lsp.trusted.Load() {
+					lastFP = ""
+					continue
+				}
+				_, fp := detectProjectLanguagesAndFingerprint(watchCtx, tree.root.Path, nil, nil, filetypes.Settings{}, managedToolsDir)
+				if fp == "" {
+					continue
+				}
+				if lastFP == "" {
+					lastFP = fp
+					continue
+				}
+				if fp != lastFP {
+					lastFP = fp
+					cx.Post(func() {
+						if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil {
+							return
+						}
+						policyGen := w.updateLiveToolPolicy(tree, true)
+						snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
+						w.scheduleProjectToolSync(tree, snap, false)
+					})
+				}
 			}
 		}
 	}()
@@ -501,7 +802,8 @@ func (w *workbench) triggerProjectToolSyncNow(tree *projectTree, force bool) {
 	if tree.toolSync == nil {
 		tree.toolSync = &projectToolSync{}
 	}
-	snap := w.captureProjectToolSyncSnapshot(tree)
+	policyGen := w.updateLiveToolPolicy(tree, true)
+	snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
 	w.scheduleProjectToolSync(tree, snap, force)
 }
 
@@ -552,7 +854,7 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		return
 	}
 
-	languages, fp := detectProjectLanguagesAndFingerprint(ctx, snap.projectRoot, snap.openFiles, snap.openLanguages, snap.fileTypes)
+	languages, fp := detectProjectLanguagesAndFingerprint(ctx, snap.projectRoot, snap.openFiles, snap.openLanguages, snap.fileTypes, snap.managedToolsDir)
 	if ctx.Err() != nil {
 		return
 	}
@@ -563,8 +865,6 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		return
 	}
 
-	// Build a combined fingerprint including detected languages, marker metadata,
-	// and planned tool IDs + policy settings so unchanged rescans avoid noise.
 	fullFP := fp + "|" + plan.policyFingerprint
 	ts := tree.toolSync
 	ts.mu.Lock()
@@ -591,6 +891,17 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		}
 		req := planned.req
 		req.IsActive = w.isToolActive
+		toolID := req.ToolID
+		expectedPin := req.PinnedVersion
+		req.PolicyCheck = func() error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if tree.lsp != nil && !tree.lsp.trusted.Load() {
+				return lsp.ErrUntrustedProject
+			}
+			return w.checkLiveSyncPolicy(snap.projectRoot, toolID, expectedPin, snap.policyGen)
+		}
 		wg.Add(1)
 		go func(idx int, r toolchain.SyncToolRequest) {
 			defer wg.Done()
@@ -601,8 +912,8 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 				results[idx] = toolchain.SyncToolResult{ToolID: r.ToolID, Action: toolchain.SyncFailed, Err: ctx.Err()}
 				return
 			}
-			if tree.lsp != nil && !tree.lsp.trusted.Load() {
-				results[idx] = toolchain.SyncToolResult{ToolID: r.ToolID, Action: toolchain.SyncFailed, Err: lsp.ErrUntrustedProject}
+			if err := r.PolicyCheck(); err != nil {
+				results[idx] = toolchain.SyncToolResult{ToolID: r.ToolID, Action: toolchain.SyncFailed, Err: err}
 				return
 			}
 			results[idx] = mgr.SyncTool(ctx, r)
@@ -635,7 +946,7 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 			}
 		case toolchain.SyncFailed:
 			if kind == toolKindLSP && tree.lsp != nil && plan.requests[i].serverID != "" && res.Err != nil {
-				tree.lsp.appendLog(plan.requests[i].serverID, "auto-sync deferred: "+res.Err.Error())
+				tree.lsp.appendLog(plan.requests[i].serverID, "auto-sync deferred: "+sanitizeSyncLogMessage(res.Err.Error(), snap.managedToolsDir))
 			}
 		}
 	}
@@ -670,6 +981,43 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 	}
 }
 
+var (
+	logURLPattern    = regexp.MustCompile(`https?://[^\s)"'<>]+`)
+	logBearerPattern = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token)|bearer|token\s*[:=])\s*([A-Za-z0-9._~+/=-]+)`)
+)
+
+// sanitizeSyncLogMessage removes URL query parameters, embedded URL credentials,
+// bearer/auth tokens, and sensitive local path prefixes from background sync logs.
+func sanitizeSyncLogMessage(msg, managedToolsDir string) string {
+	if msg == "" {
+		return ""
+	}
+	cleaned := logURLPattern.ReplaceAllStringFunc(msg, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil || u == nil {
+			return raw
+		}
+		if u.User != nil {
+			u.User = url.User("redacted")
+		}
+		if u.RawQuery != "" {
+			u.RawQuery = ""
+		}
+		u.Fragment = ""
+		return u.String()
+	})
+	cleaned = logBearerPattern.ReplaceAllString(cleaned, "$1 [redacted]")
+	if managedToolsDir != "" {
+		cleaned = strings.ReplaceAll(cleaned, filepath.Clean(managedToolsDir), "<managed-tools>")
+		cleaned = strings.ReplaceAll(cleaned, filepath.ToSlash(filepath.Clean(managedToolsDir)), "<managed-tools>")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cleaned = strings.ReplaceAll(cleaned, filepath.Clean(home), "~")
+		cleaned = strings.ReplaceAll(cleaned, filepath.ToSlash(filepath.Clean(home)), "~")
+	}
+	return cleaned
+}
+
 type plannedToolSync struct {
 	kind     languageToolKind
 	serverID string
@@ -686,9 +1034,10 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 		return projectToolSyncPlan{}
 	}
 	var (
-		out      []plannedToolSync
-		seenTool = make(map[string]bool)
-		fpParts  []string
+		out         []plannedToolSync
+		seenTool    = make(map[string]bool)
+		selectedLSP = make(map[string]bool)
+		fpParts     []string
 	)
 
 	// Build LSP catalog with built-ins + user custom servers so if a user has
@@ -787,9 +1136,6 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 			Resolver:         resolveForLSP,
 		})
 
-		// If the user explicitly disabled the top built-in primary (e.g. gopls or
-		// basedpyright) and no other primary was explicitly chosen by the user,
-		// do not silently fall back to installing a secondary server.
 		if selPlan.Primary != nil && selPlan.Primary.Spec.Custom {
 			fpParts = append(fpParts, "lsp-custom:"+selPlan.Primary.Spec.ID)
 		}
@@ -817,11 +1163,16 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 			if _, trusted := toolchain.LookupSpec(spec.ToolID); !trusted {
 				continue
 			}
+			disabled, resolveOpts := effectiveLSPOpts(spec.ID, projOverrides)
+			if disabled {
+				// Filter disabled BEFORE deduplicating shared tools.
+				continue
+			}
+			selectedLSP[spec.ID] = true
 			if seenTool[spec.ToolID] {
 				continue
 			}
 			seenTool[spec.ToolID] = true
-			disabled, resolveOpts := effectiveLSPOpts(spec.ID, projOverrides)
 			pin := effectiveLSPPin(spec.ID)
 			fpParts = append(fpParts, fmt.Sprintf("lsp:%s:%t:%s:%s:%s", spec.ToolID, disabled, pin, resolveOpts.Mode, resolveOpts.ProjectCustomPath+resolveOpts.GlobalCustomPath))
 			out = append(out, plannedToolSync{
@@ -838,12 +1189,32 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 		}
 	}
 
-	// 2. Plan DAP debuggers for every detected language.
+	// 2. Plan DAP debuggers for every detected language (aligned with real debug launch paths).
 	for _, lang := range languages {
 		adapter, ok := findDAPAdapterForLanguage(snap.dapSpecs, lang)
 		if !ok {
 			continue
 		}
+		// Unified debug launch alignment (P1-4):
+		// - Go local debugging uses built-in in-process Delve (internal/godebug);
+		//   never auto-download a redundant external `dlv` binary.
+		if adapter.ID == "dlv" {
+			if spec, ok := toolchain.LookupSpec("dlv"); ok {
+				// Only check updates if user already has an IDE-managed dlv installed.
+				if res := mgr.Resolve(spec, toolchain.ResolveOptions{ProjectRoot: snap.projectRoot}); !res.Found || res.Source != toolchain.SourceIDEManaged {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		// - Java `java-debug` is an OSGi bundle consumed by Eclipse JDT.LS via
+		//   initializationOptions.bundles, not a standalone stdio DAP binary.
+		//   Only auto-provision it when jdtls is selected for this project.
+		if adapter.ID == "java-debug" && !selectedLSP["jdtls"] {
+			continue
+		}
+
 		toolID, customPath := selectDAPToolForSync(mgr, snap, adapter)
 		if toolID == "" {
 			continue
@@ -851,11 +1222,17 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 		if _, trusted := toolchain.LookupSpec(toolID); !trusted {
 			continue
 		}
+		// P2: Filter disabled adapters BEFORE deduplicating shared tools (e.g.
+		// disabling cpp-codelldb must NOT block rust-codelldb from installing codelldb).
+		disabled, pin, globalCustom, projectCustom := debuggerAdapterPolicyFromSettings(snap.debuggerSettings, snap.projectRoot, adapter.ID, toolID)
+		if disabled {
+			fpParts = append(fpParts, fmt.Sprintf("dap-disabled:%s:%s", adapter.ID, toolID))
+			continue
+		}
 		if seenTool[toolID] {
 			continue
 		}
 		seenTool[toolID] = true
-		disabled, pin, globalCustom, projectCustom := debuggerAdapterPolicyFromSettings(snap.debuggerSettings, snap.projectRoot, adapter.ID, toolID)
 		if customPath != "" && projectCustom == "" {
 			projectCustom = customPath
 		}
@@ -897,14 +1274,21 @@ func findDAPAdapterForLanguage(specs []dapclient.AdapterSpec, lang string) (dapc
 // respecting language-specific custom debugger paths and fallback tools so we
 // never overwrite a user's custom debugger or install a redundant fallback.
 func selectDAPToolForSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, adapter dapclient.AdapterSpec) (toolID string, customPath string) {
-	// Respect language-specific explicit debugger settings.
 	switch adapter.ID {
 	case "cpp-codelldb":
 		switch snap.cppPrefs.PreferredDebugger {
+		case "disabled":
+			return "", ""
 		case "gdb":
-			return "gdb", snap.cppPrefs.GDBPath
+			if snap.cppPrefs.GDBPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.cppPrefs.GDBPath, snap.managedToolsDir) {
+				return "gdb", snap.cppPrefs.GDBPath
+			}
+			return "gdb", ""
 		case "lldb-dap":
-			return "lldb-dap", snap.cppPrefs.LLDBDAPPath
+			if snap.cppPrefs.LLDBDAPPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.cppPrefs.LLDBDAPPath, snap.managedToolsDir) {
+				return "lldb-dap", snap.cppPrefs.LLDBDAPPath
+			}
+			return "lldb-dap", ""
 		}
 		if snap.cppPrefs.LLDBDAPPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.cppPrefs.LLDBDAPPath, snap.managedToolsDir) {
 			return "lldb-dap", snap.cppPrefs.LLDBDAPPath
@@ -913,13 +1297,13 @@ func selectDAPToolForSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, 
 			return "gdb", snap.cppPrefs.GDBPath
 		}
 	case "swift-lldb":
-		if snap.swiftPrefs.ToolchainPath != "" {
+		if snap.swiftPrefs.ToolchainPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.swiftPrefs.ToolchainPath, snap.managedToolsDir) {
 			if cand := findBinaryInToolchainDir(snap.swiftPrefs.ToolchainPath, "lldb-dap"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, snap.managedToolsDir) {
 				return "lldb-dap", cand
 			}
 		}
 	case "rdbg":
-		if snap.rubyPrefs.InterpreterPath != "" {
+		if snap.rubyPrefs.InterpreterPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.rubyPrefs.InterpreterPath, snap.managedToolsDir) {
 			if cand := findBinaryInToolchainDir(filepath.Dir(snap.rubyPrefs.InterpreterPath), "rdbg"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, snap.managedToolsDir) {
 				return "rdbg", cand
 			}
@@ -929,8 +1313,6 @@ func selectDAPToolForSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, 
 		return "", ""
 	}
 
-	// Check if the primary or any fallback tool is already satisfied by a custom
-	// path, project environment, or isolated system PATH.
 	allToolIDs := adapter.AllToolIDs()
 	for _, candidateID := range allToolIDs {
 		spec, ok := toolchain.LookupSpec(candidateID)
@@ -954,37 +1336,50 @@ func selectDAPToolForSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, 
 }
 
 var skipScanDirs = map[string]bool{
-	".git":          true,
-	".hg":           true,
-	".svn":          true,
-	".idea":         true,
-	".vscode":       true,
-	".nativeidea":   true,
-	".gradle":       true,
-	".mvn":          true,
-	".venv":         true,
-	"venv":          true,
-	"__pycache__":   true,
-	".mypy_cache":   true,
-	".ruff_cache":   true,
-	".pytest_cache": true,
-	"node_modules":  true,
-	"vendor":        true,
-	"target":        true,
-	"build":         true,
-	"dist":          true,
-	"out":           true,
-	".next":         true,
-	".nuxt":         true,
-	".dart_tool":    true,
-	"pods":          true,
-	"bin":           true,
-	"obj":           true,
+	".git":                true,
+	".hg":                 true,
+	".svn":                true,
+	".idea":               true,
+	".vscode":             true,
+	".vscode-insiders":    true,
+	".vscode-oss":         true,
+	".vscode-server":      true,
+	".cursor":             true,
+	".cursor-server":      true,
+	".windsurf":           true,
+	".zed":                true,
+	".jetbrains":          true,
+	".antigravity":        true,
+	".antigravity-server": true,
+	".kiro":               true,
+	".trae":               true,
+	".nativeidea":         true,
+	".gradle":             true,
+	".mvn":                true,
+	".venv":               true,
+	"venv":                true,
+	"__pycache__":         true,
+	".mypy_cache":         true,
+	".ruff_cache":         true,
+	".pytest_cache":       true,
+	"node_modules":        true,
+	"vendor":              true,
+	"target":              true,
+	"build":               true,
+	"dist":                true,
+	"out":                 true,
+	".next":               true,
+	".nuxt":               true,
+	".dart_tool":          true,
+	"pods":                true,
+	"bin":                 true,
+	"obj":                 true,
 }
 
 // nonAutoScanLanguages are generic data/documentation formats that commonly
 // appear in every repository (README.md, CI YAML, lock/config JSON/TOML/XML)
-// and should not trigger automatic LSP downloads unless explicitly opened.
+// and should not trigger automatic LSP downloads during passive directory scans.
+// Explicitly opened editor tabs (such as HTML/CSS) are still recognized.
 var nonAutoScanLanguages = map[string]bool{
 	"plaintext":        true,
 	"ignore":           true,
@@ -1011,9 +1406,25 @@ var nonAutoScanLanguages = map[string]bool{
 	"restructuredtext": true,
 }
 
-// manifestLanguages maps well-known project manifest filenames to the
-// programming language ecosystem(s) they declare. Project manifest files are
-// NEVER executed and NEVER parsed for download URLs or install commands.
+// openTabAutoSyncLanguages lists non-code markup/style/config languages that
+// ARE recognized when the user explicitly opens a file of that type in an editor tab.
+var openTabAutoSyncLanguages = map[string]bool{
+	"html":     true,
+	"css":      true,
+	"scss":     true,
+	"less":     true,
+	"sass":     true,
+	"json":     true,
+	"jsonc":    true,
+	"yaml":     true,
+	"toml":     true,
+	"xml":      true,
+	"markdown": true,
+}
+
+// manifestLanguagesForFilename maps well-known project manifest filenames to
+// the programming language ecosystem(s) they declare. Project manifest files
+// are NEVER executed and NEVER parsed for download URLs or install commands.
 func manifestLanguagesForFilename(name string) (langs []string, isManifest bool) {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
@@ -1094,16 +1505,18 @@ func isMarkerContentWatchedFile(lowerName string) bool {
 	}
 }
 
-// detectProjectLanguagesAndFingerprint scans projectRoot with strict depth and
-// entry caps to determine all languages present via project manifests, source
-// files, and open editor tabs, returning sorted language IDs and a stable
-// change-detection fingerprint.
+// detectProjectLanguagesAndFingerprint scans projectRoot with strict depth,
+// entry, and third-party IDE isolation bounds to determine all languages
+// present via project manifests (including nested manifests), source files,
+// and explicitly opened editor tabs (including HTML/CSS), returning sorted
+// language IDs and a stable change-detection fingerprint.
 func detectProjectLanguagesAndFingerprint(
 	ctx context.Context,
 	projectRoot string,
 	openFiles []string,
 	openLanguages []string,
 	ftSettings filetypes.Settings,
+	managedToolsDir string,
 ) ([]string, string) {
 	langSet := make(map[string]struct{})
 	var markerTokens []string
@@ -1121,12 +1534,24 @@ func detectProjectLanguagesAndFingerprint(
 		langSet[lang] = struct{}{}
 	}
 
+	// Explicitly opened tabs recognize both code languages and web/config languages (HTML/CSS/etc.).
 	for _, lang := range openLanguages {
-		if lang = strings.ToLower(strings.TrimSpace(lang)); lang != "" && !nonAutoScanLanguages[lang] {
+		lang = strings.ToLower(strings.TrimSpace(lang))
+		if lang == "" {
+			continue
+		}
+		if !nonAutoScanLanguages[lang] || openTabAutoSyncLanguages[lang] {
 			addLang(lang)
 		}
 	}
 	for _, p := range openFiles {
+		fullOpen := p
+		if projectRoot != "" && !filepath.IsAbs(p) {
+			fullOpen = filepath.Join(projectRoot, p)
+		}
+		if toolchain.IsThirdPartyIDEToolPath(fullOpen, managedToolsDir) {
+			continue
+		}
 		base := filepath.Base(p)
 		if mLangs, isManifest := manifestLanguagesForFilename(base); isManifest {
 			for _, ml := range mLangs {
@@ -1134,8 +1559,11 @@ func detectProjectLanguagesAndFingerprint(
 			}
 			continue
 		}
-		if detected := ftSettings.Detect(base, ""); detected != "" && !nonAutoScanLanguages[strings.ToLower(detected)] {
-			addLang(detected)
+		if detected := ftSettings.Detect(base, ""); detected != "" {
+			ld := strings.ToLower(detected)
+			if !nonAutoScanLanguages[ld] || openTabAutoSyncLanguages[ld] {
+				addLang(ld)
+			}
 		}
 	}
 
@@ -1152,11 +1580,20 @@ func detectProjectLanguagesAndFingerprint(
 			if path == cleanRoot {
 				return nil
 			}
+			// P1-1(b): Never traverse or detect languages from third-party IDE
+			// or legacy brand directories inside or mounted beneath a project.
+			if toolchain.IsThirdPartyIDEToolPath(path, managedToolsDir) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			rel, err := filepath.Rel(cleanRoot, path)
 			if err != nil {
 				return nil
 			}
-			depth := strings.Count(filepath.ToSlash(rel), "/") + 1
+			relSlash := filepath.ToSlash(rel)
+			depth := strings.Count(relSlash, "/") + 1
 			name := d.Name()
 			lower := strings.ToLower(name)
 			if d.IsDir() {
@@ -1174,12 +1611,14 @@ func detectProjectLanguagesAndFingerprint(
 				for _, ml := range mLangs {
 					addLang(ml)
 				}
-				if depth == 1 && isMarkerContentWatchedFile(lower) {
+				// P2: Watch content changes (size + mtime) for manifest/marker files at
+				// ANY scanned depth (root AND nested subproject directories).
+				if isMarkerContentWatchedFile(lower) {
 					if info, statErr := d.Info(); statErr == nil {
-						markerTokens = append(markerTokens, lower+":"+strconv.FormatInt(info.Size(), 10)+":"+strconv.FormatInt(info.ModTime().UnixNano(), 10))
+						markerTokens = append(markerTokens, relSlash+":"+strconv.FormatInt(info.Size(), 10)+":"+strconv.FormatInt(info.ModTime().UnixNano(), 10))
 					}
 				} else {
-					markerTokens = append(markerTokens, "m:"+filepath.ToSlash(rel))
+					markerTokens = append(markerTokens, "m:"+relSlash)
 				}
 				return nil
 			}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -217,25 +218,19 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 		if toolID == "" {
 			toolID = spec.ID
 		}
-		if w.tryActivatePendingTool(toolID) {
-			w.lspResolveCache = nil
-			if refreshed := w.selectLSPForFile(tree, plan.LanguageID, ""); refreshed.Primary != nil && refreshed.Primary.Spec.ID == spec.ID && refreshed.Primary.Resolution.Path != "" {
-				exePath = refreshed.Primary.Resolution.Path
-			} else {
-				for _, aux := range refreshed.Auxiliaries {
-					if aux.Spec.ID == spec.ID && aux.Resolution.Path != "" {
-						exePath = aux.Resolution.Path
-						break
-					}
-				}
-			}
+		managedVer := ""
+		if entry.Resolution.Source == toolchain.SourceIDEManaged {
+			managedVer = entry.Resolution.Version
 		}
+		mgr := w.toolchainManager()
+		cleanEnv := toolchain.CleanEnvSlice(d.custom.Env, mgr.ToolsDir())
+		var releaseVersion func()
 		session := lsp.NewSession(lsp.SessionOptions{
 			Root:       tree.root.Path,
 			Spec:       spec,
 			Executable: exePath,
 			Args:       d.custom.Args,
-			Env:        d.custom.Env,
+			Env:        cleanEnv,
 			Trusted:    func() bool { return tree.lsp.trusted.Load() },
 			Hooks: lsp.ClientHooks{
 				CallerEncoding: lsp.EncodingUTF16,
@@ -253,11 +248,36 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			OnStateChange: func(id string, state lsp.SessionState, err error) {
 				tree.lsp.mu.Lock()
 				tree.lsp.statusByServer[id] = state
-				tree.lsp.mu.Unlock()
-				if err != nil {
-					tree.lsp.appendLog(id, "state="+string(state)+" err="+err.Error())
+				if state == lsp.StateStarting && releaseVersion == nil && managedVer != "" {
+					releaseVersion = mgr.AcquireVersion(toolID, managedVer)
 				}
+				var toRelease func()
 				if state == lsp.StateStopped || state == lsp.StateIdle || state == lsp.StateFailed {
+					toRelease = releaseVersion
+					releaseVersion = nil
+				}
+				tree.lsp.mu.Unlock()
+				if toRelease != nil {
+					toRelease()
+				}
+				if err != nil {
+					tree.lsp.appendLog(id, "state="+string(state)+" err="+sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir()))
+				}
+				switch state {
+				case lsp.StateRunning:
+					if managedVer != "" {
+						go mgr.ConfirmVersionHealthy(toolID, managedVer)
+					}
+				case lsp.StateFailed:
+					if managedVer != "" {
+						go w.handleManagedToolStartFailure(toolID, managedVer, false)
+					}
+					if id == "jdtls" {
+						w.tryActivatePendingToolsAsync(toolID, "java-debug")
+					} else {
+						w.tryActivatePendingToolsAsync(toolID)
+					}
+				case lsp.StateStopped, lsp.StateIdle:
 					if id == "jdtls" {
 						w.tryActivatePendingToolsAsync(toolID, "java-debug")
 					} else {

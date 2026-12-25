@@ -1,0 +1,227 @@
+package toolchain
+
+import (
+	"bytes"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// hasTrustedIntegrity reports whether asset carries a valid SHA-256 hex digest
+// or Subresource Integrity (SRI) digest (e.g. sha512-... / sha256-...).
+func hasTrustedIntegrity(asset ReleaseAsset) bool {
+	if isValidSHA256Hex(strings.TrimSpace(asset.SHA256)) {
+		return true
+	}
+	return isValidSRIDigest(strings.TrimSpace(asset.Integrity))
+}
+
+func isValidSRIDigest(s string) bool {
+	alg, b64, ok := strings.Cut(strings.TrimSpace(s), "-")
+	if !ok || b64 == "" {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(alg) {
+	case "sha512":
+		return len(raw) == sha512.Size
+	case "sha256":
+		return len(raw) == sha256.Size
+	case "sha384":
+		return len(raw) == sha512.Size384
+	case "sha1":
+		return len(raw) == sha1.Size
+	default:
+		return false
+	}
+}
+
+// verifyArchiveIntegrity verifies a downloaded file against expected SHA-256
+// and/or SRI integrity strings. When requireIntegrity is true, at least one
+// valid expected digest MUST be provided (fail-closed).
+func verifyArchiveIntegrity(archivePath, actualSHA256, expectedSHA256, expectedIntegrity string, requireIntegrity bool) error {
+	expSHA := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	expSRI := strings.TrimSpace(expectedIntegrity)
+	if expSHA == "" && expSRI == "" {
+		if requireIntegrity {
+			return fmt.Errorf("%w: no trusted sha256 or integrity digest supplied", ErrMissingChecksum)
+		}
+		return nil
+	}
+	if expSHA != "" {
+		if !isValidSHA256Hex(expSHA) {
+			return fmt.Errorf("%w: malformed sha256 %q", ErrChecksumMismatch, expectedSHA256)
+		}
+		if strings.ToLower(actualSHA256) != expSHA {
+			return fmt.Errorf("%w: got %s, want %s", ErrChecksumMismatch, actualSHA256, expSHA)
+		}
+	}
+	if expSRI != "" {
+		alg, b64, ok := strings.Cut(expSRI, "-")
+		if !ok || b64 == "" {
+			return fmt.Errorf("%w: malformed integrity %q", ErrChecksumMismatch, expSRI)
+		}
+		wantBytes, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return fmt.Errorf("%w: invalid base64 in integrity %q", ErrChecksumMismatch, expSRI)
+		}
+		var h hash.Hash
+		switch strings.ToLower(alg) {
+		case "sha512":
+			h = sha512.New()
+		case "sha384":
+			h = sha512.New384()
+		case "sha256":
+			h = sha256.New()
+		case "sha1":
+			h = sha1.New()
+		default:
+			return fmt.Errorf("%w: unsupported integrity algorithm %q", ErrChecksumMismatch, alg)
+		}
+		f, err := os.Open(archivePath)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(h, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		gotBytes := h.Sum(nil)
+		if !bytes.Equal(gotBytes, wantBytes) {
+			return fmt.Errorf("%w: %s integrity mismatch", ErrChecksumMismatch, alg)
+		}
+	}
+	return nil
+}
+
+func computeFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// validateManagedExecutable verifies that candidate is a non-empty regular file
+// matching an executable format valid for goos (native ELF/Mach-O/PE binary,
+// script/batch launcher, or JAR/ZIP archive). Rejects 0-byte empty files,
+// symlinks, and corrupt/wrong-platform binaries.
+func validateManagedExecutable(path, goos string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidExecutable, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: %q is a symlink", ErrUnsafeToolBoundary, path)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %q is not a regular file", ErrInvalidExecutable, path)
+	}
+	if info.Size() == 0 {
+		return fmt.Errorf("%w: %q is empty (0 bytes)", ErrInvalidExecutable, path)
+	}
+	if goos != "windows" && info.Mode()&0o111 == 0 {
+		return fmt.Errorf("%w: %q lacks execute permission", ErrInvalidExecutable, path)
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidExecutable, err)
+	}
+	var hdr [16]byte
+	n, readErr := io.ReadFull(f, hdr[:])
+	_ = f.Close()
+	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+		return fmt.Errorf("%w: read header: %v", ErrInvalidExecutable, readErr)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: %q is empty", ErrInvalidExecutable, path)
+	}
+	head := hdr[:n]
+	lowerExt := strings.ToLower(filepath.Ext(path))
+
+	// Accept script/batch/node/python/jar/phar launchers.
+	if n >= 2 && head[0] == '#' && head[1] == '!' {
+		return nil
+	}
+	if goos == "windows" && (lowerExt == ".cmd" || lowerExt == ".bat" || lowerExt == ".ps1") {
+		return nil
+	}
+	if n >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 0x03 && head[3] == 0x04 {
+		return nil // ZIP/JAR/PHAR
+	}
+
+	// Native binary headers per OS.
+	switch goos {
+	case "windows":
+		if n >= 2 && head[0] == 'M' && head[1] == 'Z' {
+			return nil
+		}
+		// Allow plain batch/script content in Windows tests/launchers with @echo / rem / #!/bin/sh.
+		trimmed := strings.ToLower(strings.TrimSpace(string(head)))
+		if strings.HasPrefix(trimmed, "@echo") || strings.HasPrefix(trimmed, "rem ") || strings.HasPrefix(trimmed, "setlocal") {
+			return nil
+		}
+		return fmt.Errorf("%w: %q is not a valid Windows executable or launcher", ErrInvalidExecutable, filepath.Base(path))
+	case "linux":
+		if n >= 4 && head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F' {
+			return nil
+		}
+		return fmt.Errorf("%w: %q is not a valid Linux ELF binary or script", ErrInvalidExecutable, filepath.Base(path))
+	case "darwin":
+		if n >= 4 {
+			// Mach-O 32/64 little/big-endian & Universal fat binary magic numbers.
+			if bytes.Equal(head[:4], []byte{0xcf, 0xfa, 0xed, 0xfe}) ||
+				bytes.Equal(head[:4], []byte{0xfe, 0xed, 0xfa, 0xcf}) ||
+				bytes.Equal(head[:4], []byte{0xce, 0xfa, 0xed, 0xfe}) ||
+				bytes.Equal(head[:4], []byte{0xfe, 0xed, 0xfa, 0xce}) ||
+				bytes.Equal(head[:4], []byte{0xca, 0xfe, 0xba, 0xbe}) ||
+				bytes.Equal(head[:4], []byte{0xbe, 0xba, 0xfe, 0xca}) ||
+				bytes.Equal(head[:4], []byte{0xca, 0xfe, 0xba, 0xbf}) ||
+				bytes.Equal(head[:4], []byte{0xbf, 0xba, 0xfe, 0xca}) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: %q is not a valid macOS Mach-O binary or script", ErrInvalidExecutable, filepath.Base(path))
+	default:
+		return nil
+	}
+}
+
+func validateManagedExecutableForHost(path string) error {
+	return validateManagedExecutable(path, runtime.GOOS)
+}
+
+// parseGitHubDigest extracts a lowercase 64-char SHA-256 hex digest from a
+// GitHub Release asset digest field (e.g. "sha256:abcdef...").
+func parseGitHubDigest(digest string) string {
+	d := strings.TrimSpace(digest)
+	if d == "" {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(strings.ToLower(d), "sha256:"); ok {
+		rest = strings.TrimSpace(rest)
+		if isValidSHA256Hex(rest) {
+			return rest
+		}
+	}
+	return ""
+}

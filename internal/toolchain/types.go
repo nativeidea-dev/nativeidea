@@ -51,11 +51,17 @@ var (
 	ErrNoPendingVersion    = errors.New("no pending staged version available for activation")
 	ErrNoReleaseProvider   = errors.New("no release provider configured for tool")
 	ErrUnsafeArchiveEntry  = errors.New("unsafe path in archive")
+	ErrUnsafeToolBoundary  = errors.New("managed tool path escapes NativeIDEA tools root via symlink or junction")
 	ErrInvalidDownloadURL  = errors.New("invalid download URL")
 	ErrDownloadTooLarge    = errors.New("downloaded artifact exceeds safety limit")
 	ErrArchiveTooLarge     = errors.New("unpacked archive exceeds safety limit")
 	ErrIncompatibleVersion = errors.New("release version is not compatible for automatic upgrade")
 	ErrUntrustedToolSpec   = errors.New("tool specification is not in NativeIDEA built-in trusted catalog")
+	ErrMissingChecksum     = errors.New("release asset is missing required integrity checksum or digest")
+	ErrInvalidExecutable   = errors.New("unpacked tool binary is empty or not a valid executable")
+	ErrDowngradeRejected   = errors.New("actual installed version is not newer than active version")
+	ErrVersionPinned       = errors.New("tool version is pinned and cannot be promoted to another version")
+	ErrPolicyCanceled      = errors.New("sync canceled due to changed project trust or tool policy")
 )
 
 // PackageInstallSpec describes how to install a tool into NativeIDEA's
@@ -109,14 +115,16 @@ type ReleaseAsset struct {
 	Version    string        `json:"version"`
 	URL        string        `json:"url"`
 	SHA256     string        `json:"sha256,omitempty"`
+	Integrity  string        `json:"integrity,omitempty"` // SRI digest e.g. "sha512-..." or "sha256-..."
 	Format     ArchiveFormat `json:"format,omitempty"`
 	BinaryName string        `json:"binaryName,omitempty"`
 }
 
 // ReleaseInfo summarizes the latest available release discovered by a provider.
 type ReleaseInfo struct {
-	Version string        `json:"version"`
-	Asset   *ReleaseAsset `json:"asset,omitempty"`
+	Version    string        `json:"version"`
+	Prerelease bool          `json:"prerelease,omitempty"`
+	Asset      *ReleaseAsset `json:"asset,omitempty"`
 }
 
 // ReleaseProvider resolves the latest release metadata for a tool.
@@ -126,21 +134,27 @@ type ReleaseProvider interface {
 
 // ToolState is persisted at tools/<tool-id>/state.json.
 type ToolState struct {
-	ToolID                  string        `json:"toolId"`
-	ActiveVersion           string        `json:"activeVersion,omitempty"`
-	PreviousVersion         string        `json:"previousVersion,omitempty"`
-	ActiveBinary            string        `json:"activeBinary,omitempty"`
-	PreviousBinary          string        `json:"previousBinary,omitempty"`
-	SHA256                  string        `json:"sha256,omitempty"`
-	PreviousSHA256          string        `json:"previousSha256,omitempty"`
-	PendingVersion          string        `json:"pendingVersion,omitempty"`
-	PendingBinary           string        `json:"pendingBinary,omitempty"`
-	PendingSHA256           string        `json:"pendingSha256,omitempty"`
-	PinnedVersion           string        `json:"pinnedVersion,omitempty"`
-	InstalledAt             time.Time     `json:"installedAt,omitempty"`
-	LastCheckedAt           time.Time     `json:"lastCheckedAt,omitempty"`
-	LatestAvailableVersion  string        `json:"latestAvailableVersion,omitempty"`
-	LatestAvailableDownload *ReleaseAsset `json:"latestAvailableDownload,omitempty"`
+	ToolID                     string        `json:"toolId"`
+	ActiveVersion              string        `json:"activeVersion,omitempty"`
+	PreviousVersion            string        `json:"previousVersion,omitempty"`
+	ActiveBinary               string        `json:"activeBinary,omitempty"`
+	PreviousBinary             string        `json:"previousBinary,omitempty"`
+	SHA256                     string        `json:"sha256,omitempty"`
+	PreviousSHA256             string        `json:"previousSha256,omitempty"`
+	ActiveBinarySHA256         string        `json:"activeBinarySha256,omitempty"`
+	PreviousBinarySHA256       string        `json:"previousBinarySha256,omitempty"`
+	PendingVersion             string        `json:"pendingVersion,omitempty"`
+	PendingBinary              string        `json:"pendingBinary,omitempty"`
+	PendingSHA256              string        `json:"pendingSha256,omitempty"`
+	PendingBinarySHA256        string        `json:"pendingBinarySha256,omitempty"`
+	PendingVerificationVersion string        `json:"pendingVerificationVersion,omitempty"`
+	PinnedVersion              string        `json:"pinnedVersion,omitempty"`
+	RejectedVersions           []string      `json:"rejectedVersions,omitempty"`
+	InstalledAt                time.Time     `json:"installedAt,omitempty"`
+	LastCheckedAt              time.Time     `json:"lastCheckedAt,omitempty"`
+	LatestAvailableVersion     string        `json:"latestAvailableVersion,omitempty"`
+	LatestAvailablePrerelease  bool          `json:"latestAvailablePrerelease,omitempty"`
+	LatestAvailableDownload    *ReleaseAsset `json:"latestAvailableDownload,omitempty"`
 }
 
 // ResolveOptions configures executable resolution for a tool in a workspace context.
@@ -190,6 +204,7 @@ const (
 	SyncSkippedUnsupported  SyncAction = "skipped-unsupported"
 	SyncSkippedCooldown     SyncAction = "skipped-cooldown"
 	SyncSkippedIncompatible SyncAction = "skipped-incompatible"
+	SyncSkippedRejected     SyncAction = "skipped-rejected"
 	SyncFailed              SyncAction = "failed"
 )
 
@@ -200,9 +215,11 @@ type SyncToolRequest struct {
 	Disabled              bool
 	PinnedVersion         string
 	IsActive              func(toolID string) bool
+	PolicyCheck           func() error
 	ForceCheck            bool
 	Progress              func(InstallProgress)
 	RequireTrustedBuiltin *bool // defaults to true when nil
+	RequireIntegrity      *bool // defaults to true when nil (fail-closed)
 }
 
 // SyncToolResult summarizes the outcome of a single SyncTool call.

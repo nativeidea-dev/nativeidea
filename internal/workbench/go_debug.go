@@ -670,11 +670,6 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	if sessionID == "" {
 		sessionID = config.Name
 	}
-	if isPythonConfig(config) {
-		w.tryActivatePendingTool("debugpy")
-	} else {
-		w.tryActivatePendingTool("dlv")
-	}
 	session := &goDebugSession{
 		config: config, ctx: ctx, executionConsole: console, managedInServices: managedInServices,
 		status: core.NewSignal(cx, status), active: core.NewSignal(cx, true), stopping: core.NewSignal(cx, false),
@@ -686,7 +681,6 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		missingDebugpy: core.NewSignal(cx, ""), cancel: cancel,
 		done: make(chan struct{}),
 	}
-	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		session.pinned.Set(replace.pinned.Get())
@@ -763,14 +757,39 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		var pythonLaunchFn func(context.Context) error
 		var pythonBanner string
 		if isPythonConfig(config) {
+			var releaseDebugpy = func() {}
+			var managedDebugpyVer string
+			if !isPythonRemoteConfig(config) {
+				w.tryActivatePendingToolInBackground("debugpy")
+				if _, _, ver, isManaged := resolveManagedDebugpyAdapter(pyPlan); isManaged {
+					managedDebugpyVer = ver
+					releaseDebugpy = w.acquireActiveLocalTool("debugpy", ver)
+				}
+			}
+			defer releaseDebugpy()
 			client, pythonLaunchFn, pythonBanner, err = startPythonDebugClientFromPlan(ctx, pyPlan, root, breakpoints, grace)
 			if err != nil {
+				if managedDebugpyVer != "" {
+					w.handleManagedToolStartFailure("debugpy", managedDebugpyVer, true)
+				}
 				if ctx.Err() != nil {
 					finish(tr.ExecutionStopped())
 				} else {
 					finish(tr.DebugFailed(err.Error()))
 				}
 				return
+			}
+			if managedDebugpyVer != "" {
+				origLaunch := pythonLaunchFn
+				pythonLaunchFn = func(setupCtx context.Context) error {
+					launchErr := origLaunch(setupCtx)
+					if launchErr != nil {
+						w.handleManagedToolStartFailure("debugpy", managedDebugpyVer, true)
+					} else if pyPlan.mgr != nil {
+						pyPlan.mgr.ConfirmVersionHealthy("debugpy", managedDebugpyVer)
+					}
+					return launchErr
+				}
 			}
 			defer client.Close()
 		} else if tree.remote != nil && config.TypeID != "go-remote" {

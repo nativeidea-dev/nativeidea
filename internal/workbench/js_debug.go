@@ -2,6 +2,9 @@ package workbench
 
 import (
 	"context"
+	"net"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -12,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -94,7 +98,8 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 
 	managedInServices := w.isManagedInServices(tree, config)
 	sessionID := firstNonEmpty(config.ID, config.Name)
-	w.tryActivatePendingTool("js-debug")
+	mgr := w.toolchainManager()
+	jsGlobalCustom, jsProjCustom := w.debuggerAdapterCustomPaths(tree.root.Path, "js-debug")
 	session := &goDebugSession{
 		config:            config,
 		isJavaScript:      true,
@@ -116,7 +121,6 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		cancel:            cancel,
 		done:              make(chan struct{}),
 	}
-	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		session.pinned.Set(replace.pinned.Get())
@@ -183,6 +187,51 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 			finish(tr.DebugFailed(err.Error()))
 			return
 		}
+		var (
+			adapterCmd     *exec.Cmd
+			managedVersion string
+			releaseTool    = func() {}
+		)
+		defer func() {
+			if adapterCmd != nil && adapterCmd.Process != nil {
+				_ = adapterCmd.Process.Kill()
+				_ = adapterCmd.Wait()
+			}
+			releaseTool()
+		}()
+		// For local JS/TS debug launches without an explicit TCP adapter port,
+		// start NativeIDEA's managed js-debug adapter on an ephemeral loopback port.
+		if jsCfg.Mode != workspace.JSDebugModeAttach && jsCfg.Port <= 0 {
+			w.tryActivatePendingToolInBackground("js-debug")
+			if jsSpec, ok := toolchain.LookupSpec("js-debug"); ok {
+				res := mgr.Resolve(jsSpec, toolchain.ResolveOptions{
+					ProjectRoot:       root,
+					GlobalCustomPath:  jsGlobalCustom,
+					ProjectCustomPath: jsProjCustom,
+				})
+				if res.Found && res.Path != "" && !toolchain.IsThirdPartyIDEToolPath(res.Path, mgr.ToolsDir()) {
+					if res.Source == toolchain.SourceIDEManaged {
+						managedVersion = res.Version
+						releaseTool = w.acquireActiveLocalTool("js-debug", res.Version)
+					}
+					if ln, listenErr := net.Listen("tcp", "127.0.0.1:0"); listenErr == nil {
+						port := ln.Addr().(*net.TCPAddr).Port
+						_ = ln.Close()
+						cmd := exec.CommandContext(ctx, res.Path, strconv.Itoa(port), "127.0.0.1")
+						cmd.Dir = root
+						cmd.Env = toolchain.CleanEnvSlice(os.Environ(), mgr.ToolsDir())
+						if startErr := cmd.Start(); startErr == nil {
+							adapterCmd = cmd
+							jsCfg.Host = "127.0.0.1"
+							jsCfg.Port = port
+							waitForLocalLoopbackPort(ctx, "127.0.0.1", port, 5*time.Second)
+						} else if managedVersion != "" {
+							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
+						}
+					}
+				}
+			}
+		}
 		autoReconnect := config.TypeID == "node-remote" && jsCfg.AutoReconnect
 		backoff := 500 * time.Millisecond
 		for {
@@ -236,12 +285,18 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 				case err := <-launched:
 					if err != nil {
 						client.Close()
+						if managedVersion != "" {
+							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
+						}
 						if autoReconnect && ctx.Err() == nil {
 							shouldReconnect = true
 							break
 						}
 						finish(tr.DebugFailed(err.Error()))
 						return
+					}
+					if managedVersion != "" {
+						mgr.ConfirmVersionHealthy("js-debug", managedVersion)
 					}
 					verification := client.BreakpointVerification()
 					cx.Post(func() {

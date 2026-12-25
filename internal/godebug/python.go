@@ -32,8 +32,15 @@ type PythonLaunch struct {
 	Arguments   []string
 	Directory   string
 	Environment []string
-	Python      string
-	JustMyCode  bool
+	// AdapterPython optionally specifies an isolated Python interpreter (such as
+	// NativeIDEA's managed debugpy venv) used to run `debugpy.adapter`, while
+	// Python remains the target debuggee interpreter passed to DAP launch args.
+	AdapterPython string
+	// AdapterCommand optionally specifies an executable launcher for debugpy
+	// when a managed wrapper binary is used instead of `<python> -m debugpy.adapter`.
+	AdapterCommand string
+	Python         string
+	JustMyCode     bool
 	SubProcess  bool
 	Gevent      bool
 	Django      bool
@@ -46,9 +53,11 @@ type PythonLaunch struct {
 type PythonAttach struct {
 	Host        string
 	Port        int
-	Listen      bool // true for Python Debug Server (listen for debugpy.connect)
-	Python      string
-	Directory   string
+	Listen         bool // true for Python Debug Server (listen for debugpy.connect)
+	AdapterPython  string
+	AdapterCommand string
+	Python         string
+	Directory      string
 	Environment []string
 	LocalRoot   string
 	RemoteRoot  string
@@ -114,6 +123,20 @@ func StartDebugpyAdapter(owner context.Context, pythonPath, dir string, env []st
 		return nil, errors.New("python interpreter path is required")
 	}
 	cmd := exec.CommandContext(owner, pythonPath, "-m", "debugpy.adapter")
+	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = env
+	}
+	return StartProcess(owner, cmd, grace)
+}
+
+// StartDebugpyAdapterCommand starts a standalone managed debugpy adapter launcher
+// speaking DAP over stdio (passing adapterArgs if provided).
+func StartDebugpyAdapterCommand(owner context.Context, adapterBin string, adapterArgs []string, dir string, env []string, grace time.Duration) (*Client, error) {
+	if strings.TrimSpace(adapterBin) == "" {
+		return nil, errors.New("debugpy adapter executable path is required")
+	}
+	cmd := exec.CommandContext(owner, adapterBin, adapterArgs...)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = env

@@ -3,19 +3,12 @@ package toolchain
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 )
-
-type inflightSync struct {
-	mu      sync.Mutex
-	waiters int
-	cancel  context.CancelFunc
-	done    chan struct{}
-	result  SyncToolResult
-}
 
 var isoDateVersionRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
@@ -50,7 +43,8 @@ func (m *Manager) IsCompatibleUpgrade(spec ToolSpec, activeVersion string, info 
 	if activeVersion != "" && compareVersion(candidate, activeVersion) <= 0 {
 		return fmt.Errorf("%w: candidate %q is not newer than %q", ErrIncompatibleVersion, candidate, activeVersion)
 	}
-	if activeVersion != "" && !isPrereleaseVersion(activeVersion) && isPrereleaseVersion(candidate) {
+	candidatePrerelease := info.Prerelease || isPrereleaseVersion(candidate)
+	if activeVersion != "" && !isPrereleaseVersion(activeVersion) && candidatePrerelease {
 		return fmt.Errorf("%w: refusing automatic prerelease upgrade from %q to %q", ErrIncompatibleVersion, activeVersion, candidate)
 	}
 	if info.Asset != nil {
@@ -108,19 +102,39 @@ func (m *Manager) ClearFailureCooldown(toolID string) {
 }
 
 // SyncTool performs single-flight deduplicated provisioning or background update
-// synchronization for a single built-in tool:
-//   - Respects disabled tools, pinned versions, and custom/external configurations.
-//   - Installs missing tools strictly into NativeIDEA's managed directory.
+// synchronization for a single built-in tool across all Manager instances
+// sharing the same canonical managed directory:
+//   - Validates strict os.Root directory boundaries (rejects symlinks/junctions).
+//   - Respects disabled tools, pinned versions, custom/external paths, and live PolicyCheck.
+//   - Installs missing tools strictly into NativeIDEA's managed directory with fail-closed integrity.
 //   - Checks already-managed tools within the check cooldown and upgrades to
-//     compatible newer versions.
+//     compatible newer non-rejected versions without downgrading.
 //   - Never disrupts running sessions: upgrades are staged into a versioned
-//     directory and only activated when IsActive(toolID) reports false.
+//     directory and only activated when IsActive(toolID) reports false and PolicyCheck passes.
 //   - Preserves existing working versions intact on offline/network/checksum/unpack
 //     failures and applies a failure cooldown to prevent retry loops.
 func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolResult {
 	toolID := strings.TrimSpace(req.ToolID)
 	if toolID == "" || validateSegment(toolID) != nil {
 		return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: fmt.Errorf("%w: %q", ErrInvalidToolID, req.ToolID)}
+	}
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: ErrInvalidToolsDir}
+	}
+
+	// Validate managed directory boundary BEFORE any reads, writes, or network calls.
+	if err := validateManagedRootAncestors(m.toolsDir); err != nil {
+		return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: err}
+	}
+	if toolsRoot, _, openErr := openManagedToolsRoot(m.toolsDir, false); openErr == nil {
+		sym, _, lstatErr := isRootEntrySymlinkOrJunction(toolsRoot, toolID)
+		_ = toolsRoot.Close()
+		if lstatErr != nil {
+			return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: lstatErr}
+		}
+		if sym {
+			return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: fmt.Errorf("%w: tool directory %q is a symlink or junction", ErrUnsafeToolBoundary, toolID)}
+		}
 	}
 
 	// Enforce trusted built-in catalog lookup so project content can never inject
@@ -144,70 +158,142 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 		res := m.Resolve(spec, req.ResolveOpts)
 		return SyncToolResult{ToolID: toolID, Action: SyncSkippedCustom, State: res.ManagedState, Resolution: res}
 	}
+	if req.PolicyCheck != nil {
+		if err := req.PolicyCheck(); err != nil {
+			return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: err}
+		}
+	}
+
+	// Fast-path non-managed external resolution before joining cross-Manager
+	// single-flight so a project with its own .venv/node_modules binary does not
+	// interfere with another project needing a managed install.
+	if preRes := m.Resolve(spec, req.ResolveOpts); preRes.Found && preRes.Source != SourceIDEManaged {
+		action := SyncSkippedExternal
+		if preRes.Source == SourceCustom {
+			action = SyncSkippedCustom
+		}
+		return SyncToolResult{ToolID: toolID, Action: action, State: preRes.ManagedState, Resolution: preRes}
+	}
 
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	// Single-flight deduplication per toolID with reference-counted cancellation.
-	m.inflightMu.Lock()
-	if m.inflight == nil {
-		m.inflight = make(map[string]*inflightSync)
+	requireIntegrity := req.RequireIntegrity == nil || *req.RequireIntegrity
+	flightKey := syncFlightKey{
+		toolID:           toolID,
+		mode:             req.ResolveOpts.Mode,
+		pinnedVersion:    strings.TrimSpace(req.PinnedVersion),
+		requireIntegrity: requireIntegrity,
+		forceCheck:       req.ForceCheck,
 	}
-	call, joining := m.inflight[toolID]
+
+	// Cross-Manager single-flight deduplication keyed by (canonical toolsDir, policy-compatible key).
+	// Canceling flights are atomically evicted from coord.flights so new callers never join a dying context.
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.flightMu.Lock()
+	call, joining := coord.flights[flightKey]
+	var waiterID uint64
+	if joining {
+		call.mu.Lock()
+		if call.canceled {
+			call.mu.Unlock()
+			joining = false
+		} else {
+			call.waiters++
+			if call.policies == nil {
+				call.policies = make(map[uint64]func() error)
+			}
+			call.nextWaiterID++
+			waiterID = call.nextWaiterID
+			call.policies[waiterID] = req.PolicyCheck
+			call.mu.Unlock()
+		}
+	}
 	if !joining {
 		opCtx, cancel := context.WithCancel(context.Background())
 		call = &inflightSync{
-			waiters: 1,
-			cancel:  cancel,
-			done:    make(chan struct{}),
+			waiters:      1,
+			nextWaiterID: 1,
+			policies:     map[uint64]func() error{1: req.PolicyCheck},
+			cancel:       cancel,
+			done:         make(chan struct{}),
 		}
-		m.inflight[toolID] = call
-		m.inflightMu.Unlock()
+		waiterID = 1
+		coord.flights[flightKey] = call
+		coord.flightMu.Unlock()
 
 		go func() {
 			defer func() {
 				cancel()
-				m.inflightMu.Lock()
-				if m.inflight[toolID] == call {
-					delete(m.inflight, toolID)
+				coord.flightMu.Lock()
+				if coord.flights[flightKey] == call {
+					delete(coord.flights, flightKey)
 				}
-				m.inflightMu.Unlock()
+				coord.flightMu.Unlock()
 				close(call.done)
 			}()
-			call.result = m.syncToolOnce(opCtx, spec, req)
+			flightReq := req
+			flightReq.PolicyCheck = call.anyPolicyAllowed
+			call.result = m.syncToolOnce(opCtx, spec, flightReq, requireIntegrity)
 		}()
 	} else {
-		call.mu.Lock()
-		call.waiters++
-		call.mu.Unlock()
-		m.inflightMu.Unlock()
+		coord.flightMu.Unlock()
 	}
 
 	select {
 	case <-call.done:
+		call.removeWaiterPolicy(waiterID)
 		res := call.result
 		if joining {
 			res.Deduplicated = true
 		}
 		return res
 	case <-ctx.Done():
+		coord.flightMu.Lock()
 		call.mu.Lock()
+		delete(call.policies, waiterID)
 		call.waiters--
-		if call.waiters <= 0 {
-			call.cancel()
+		shouldCancel := call.waiters <= 0
+		if shouldCancel {
+			call.canceled = true
+			if coord.flights[flightKey] == call {
+				delete(coord.flights, flightKey)
+			}
 		}
 		call.mu.Unlock()
+		coord.flightMu.Unlock()
+		if shouldCancel {
+			call.cancel()
+		}
 		return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: ctx.Err()}
 	}
 }
 
-func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolRequest) SyncToolResult {
+func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolRequest, requireIntegrity bool) SyncToolResult {
+	checkPolicy := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if req.PolicyCheck != nil {
+			return req.PolicyCheck()
+		}
+		return nil
+	}
 	isActive := func() bool {
 		if req.IsActive == nil {
 			return false
 		}
 		return req.IsActive(spec.ID)
+	}
+
+	if err := checkPolicy(); err != nil {
+		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, Err: err}
+	}
+
+	// Verify state can be read safely without boundary violations.
+	if _, stateErr := m.State(spec.ID); stateErr != nil {
+		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, Err: stateErr}
 	}
 
 	res := m.Resolve(spec, req.ResolveOpts)
@@ -216,9 +302,14 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		pin = strings.TrimSpace(res.ManagedState.PinnedVersion)
 	}
 
-	// If a previously staged version is waiting and no session is active right now,
-	// promote it safely before deciding whether further work is needed.
-	if res.Source == SourceIDEManaged && res.ManagedState.PendingVersion != "" && pin == "" && !isActive() {
+	// If a previously staged version is waiting, policy still allows it, it is
+	// not pinned/rejected, and no session is active right now, promote safely.
+	if res.Source == SourceIDEManaged && res.ManagedState.PendingVersion != "" &&
+		pin == "" && !slices.Contains(res.ManagedState.RejectedVersions, res.ManagedState.PendingVersion) &&
+		!isActive() {
+		if err := checkPolicy(); err != nil {
+			return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
+		}
 		if activated, err := m.ActivatePending(spec.ID); err == nil {
 			res = m.Resolve(spec, req.ResolveOpts)
 			res.ManagedState = activated
@@ -244,9 +335,20 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		if !req.ForceCheck && m.inFailureCooldown(spec.ID) {
 			return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedCooldown, State: res.ManagedState, Resolution: res}
 		}
-		state, err := m.InstallLatest(ctx, spec, req.Progress)
+		if err := checkPolicy(); err != nil {
+			return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
+		}
+
+		installOpts := installOptions{
+			stageOnly:        false,
+			requireIntegrity: requireIntegrity,
+			policyCheck:      checkPolicy,
+		}
+		state, err := m.installOrStageLatest(ctx, spec, installOpts, "", req.Progress)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && req.PolicyCheck == nil {
+				m.recordFailure(spec.ID)
+			} else if ctx.Err() == nil && (req.PolicyCheck == nil || req.PolicyCheck() == nil) {
 				m.recordFailure(spec.ID)
 			}
 			return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
@@ -254,16 +356,20 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		m.clearFailure(spec.ID)
 		// Stamp LastCheckedAt on fresh install so immediately reopening the project
 		// does not re-query the release provider during the check cooldown window.
+		coord := getToolCoord(m.toolsDir, spec.ID)
+		coord.ioMu.Lock()
 		m.mu.Lock()
 		if fresh, readErr := m.readStateLocked(spec.ID); readErr == nil && fresh.ActiveVersion == state.ActiveVersion {
 			fresh.LastCheckedAt = m.now().UTC()
 			fresh.LatestAvailableVersion = fresh.ActiveVersion
+			fresh.LatestAvailablePrerelease = false
 			fresh.LatestAvailableDownload = nil
 			if writeErr := m.writeStateLocked(fresh); writeErr == nil {
 				state = fresh
 			}
 		}
 		m.mu.Unlock()
+		coord.ioMu.Unlock()
 		after := m.Resolve(spec, req.ResolveOpts)
 		return SyncToolResult{ToolID: spec.ID, Action: SyncInstalled, State: state, Resolution: after}
 	}
@@ -287,10 +393,13 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 	if !req.ForceCheck && m.inFailureCooldown(spec.ID) {
 		return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedCooldown, State: res.ManagedState, Resolution: res}
 	}
+	if err := checkPolicy(); err != nil {
+		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
+	}
 
 	state, _, err := m.CheckForUpdates(ctx, spec, CheckOptions{Force: req.ForceCheck})
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && (req.PolicyCheck == nil || req.PolicyCheck() == nil) {
 			m.recordFailure(spec.ID)
 		}
 		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
@@ -301,9 +410,20 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		return SyncToolResult{ToolID: spec.ID, Action: SyncUpToDate, State: state, Resolution: res}
 	}
 
+	// Suppress previously rolled-back or broken versions until a newer version arrives.
+	if slices.Contains(state.RejectedVersions, state.LatestAvailableVersion) {
+		return SyncToolResult{
+			ToolID:     spec.ID,
+			Action:     SyncSkippedRejected,
+			State:      state,
+			Resolution: res,
+		}
+	}
+
 	info := ReleaseInfo{
-		Version: state.LatestAvailableVersion,
-		Asset:   state.LatestAvailableDownload,
+		Version:    state.LatestAvailableVersion,
+		Prerelease: state.LatestAvailablePrerelease,
+		Asset:      state.LatestAvailableDownload,
 	}
 	if compatErr := m.IsCompatibleUpgrade(spec, state.ActiveVersion, info); compatErr != nil {
 		return SyncToolResult{
@@ -314,22 +434,47 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 			Err:        compatErr,
 		}
 	}
+	if err := checkPolicy(); err != nil {
+		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: state, Resolution: res, Err: err}
+	}
+
+	stageOpts := installOptions{
+		stageOnly:        true,
+		requireIntegrity: requireIntegrity,
+		requireNewerThan: state.ActiveVersion,
+		markPendingVer:   true,
+		policyCheck:      checkPolicy,
+	}
 
 	// Stage the new version into tools/<id>/<newVersion>/ without touching the active version.
-	var staged ToolState
+	canReusePending := false
 	if state.PendingVersion == state.LatestAvailableVersion && m.pendingBinaryPath(spec, state) != "" {
+		canReusePending = true
+		if state.LatestAvailableDownload != nil {
+			if requireIntegrity && !hasTrustedIntegrity(*state.LatestAvailableDownload) {
+				canReusePending = false
+			}
+			if expSHA := strings.ToLower(strings.TrimSpace(state.LatestAvailableDownload.SHA256)); expSHA != "" && !strings.EqualFold(state.PendingSHA256, expSHA) {
+				canReusePending = false
+			}
+		}
+	}
+	var staged ToolState
+	if canReusePending {
 		staged = state
+	} else if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || !hasConfiguredReleaseSource(spec)) {
+		staged, err = m.installFromPackage(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress)
 	} else if state.LatestAvailableDownload != nil {
 		asset := *state.LatestAvailableDownload
 		if asset.Version == "" {
 			asset.Version = state.LatestAvailableVersion
 		}
-		staged, err = m.Stage(ctx, spec, asset, req.Progress)
+		staged, err = m.installOrStage(ctx, spec, asset, stageOpts, req.Progress)
 	} else {
-		staged, err = m.StageLatest(ctx, spec, req.Progress)
+		staged, err = m.installOrStageLatest(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress)
 	}
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && (req.PolicyCheck == nil || req.PolicyCheck() == nil) {
 			m.recordFailure(spec.ID)
 		}
 		// Existing ActiveVersion remains completely intact.
@@ -337,6 +482,12 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: after.ManagedState, Resolution: after, Err: err}
 	}
 	m.clearFailure(spec.ID)
+
+	// Re-check policy & cancellation RIGHT BEFORE activation!
+	if err := checkPolicy(); err != nil {
+		after := m.Resolve(spec, req.ResolveOpts)
+		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: after.ManagedState, Resolution: after, Err: err}
+	}
 
 	// Re-check active sessions right before activation (session-safe upgrade).
 	if isActive() {
@@ -351,7 +502,7 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 
 	activated, err := m.ActivatePending(spec.ID)
 	if err != nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && (req.PolicyCheck == nil || req.PolicyCheck() == nil) {
 			m.recordFailure(spec.ID)
 		}
 		after := m.Resolve(spec, req.ResolveOpts)

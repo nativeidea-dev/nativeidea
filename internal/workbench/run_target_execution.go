@@ -245,7 +245,6 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 	if session.isJavaScript {
 		session.adapterID = "js-debug"
 	}
-	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		tabs[i] = session
@@ -283,6 +282,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		if planErr != nil {
 			finish(tr.DebugFailed(planErr.Error()))
