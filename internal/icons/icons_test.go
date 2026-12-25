@@ -48,6 +48,18 @@ func TestReleaseIconAssets(t *testing.T) {
 	if data := svgSource(variant{ToolProject, true, true}); !bytes.Contains(data, []byte("currentColor")) {
 		t.Fatal("monochrome stripe icon lost its inherited tint")
 	}
+	for _, dark := range []bool{false, true} {
+		svg := CherryPick.SVG(dark, 16)
+		if svg == nil {
+			t.Fatalf("CherryPick dark=%t resolved to nil", dark)
+		}
+		if w, h := svg.Size(); w != 16 || h != 16 {
+			t.Fatalf("CherryPick dark=%t dimensions = %v × %v, want 16 × 16", dark, w, h)
+		}
+		if data := svgSource(variant{CherryPick, dark, false}); !bytes.Contains(data, []byte("currentColor")) {
+			t.Fatalf("CherryPick dark=%t should resolve to monochrome currentColor", dark)
+		}
+	}
 	for _, name := range []Name{Folder, Library, SourceRoot} {
 		for _, dark := range []bool{false, true} {
 			suffix := ""

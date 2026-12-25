@@ -28,6 +28,7 @@ const (
 	BuildProject             Name = "expui/build/build"
 	Changelist               Name = "expui/vcs/changelist"
 	Check                    Name = "expui/actions/checked"
+	CherryPick               Name = "nativeidea/vcs/cherryPick"
 	Chessboard               Name = "nativeidea/general/chessboard"
 	ChevronDown              Name = "expui/general/chevronDown"
 	ChevronLeft              Name = "nativeidea/general/chevronLeft"

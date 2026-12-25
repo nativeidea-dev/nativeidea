@@ -2,11 +2,13 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/commitgraph"
@@ -194,9 +196,9 @@ func TestGitLogRemoteBranchGroupingSingleRowToolbarAndNonOverlappingColumns(t *t
 	if app.Exists(`id:git-log.branches >> role:treeitem "origin/feature-alpha"`) {
 		t.Fatal("remote branch should be grouped under origin folder without flat origin/ prefix")
 	}
-	// Active local branch displays subtle Current tag and behind branch shows ↓1
+	// Active local branch displays subtle Current tag and behind branch shows incoming count icon + 1
 	app.WaitFor(`id:git-log.branches >> text:"Current"`, uiWait)
-	app.WaitFor(`id:git-log.branches >> text:"↓1"`, uiWait)
+	app.WaitFor(`id:git-log.branches >> id:git-log.branch-behind >> text:"1"`, uiWait)
 
 	// Collapse/expand branch tree hides and restores remote child under origin
 	app.Press("id:git-log.collapse-branches")
@@ -361,17 +363,16 @@ func TestGitLogMergeStylingCompactDetailsAndCompactMiddlePackages(t *testing.T) 
 	chooseWorkbenchMenu(app, "Compact Middle Packages")
 	app.WaitFor(`id:git-log-files >> role:treeitem "src/main/java/com/acme/service"`, uiWait)
 
-	// 3. Clean merge commit shows 0 files under default combined diff (--cc) and localized empty hint (P2-2)
+	// 3. Clean merge commit shows 0 files under default combined diff (--cc) with calm uncluttered empty space
 	app.Press(cleanMergeRow)
 	app.WaitUntil(uiWait, func() bool {
 		return app.Exists("id:git-log-files.summary") && app.Find("id:git-log-files.summary").Text == "0 files"
 	})
-	app.WaitUntil(uiWait, func() bool {
-		return app.Exists("id:git-log-files.empty") &&
-			strings.Contains(app.Find("id:git-log-files.empty").Text, "Show Changes from First Parent")
-	})
 	if app.Exists(`id:git-log-files >> text:"guide.md"`) {
 		t.Fatal("clean merge commit should not list merged-branch files under combined diff")
+	}
+	if app.Exists(`id:git-log-files.empty >> text:"Show Changes from First Parent"`) {
+		t.Fatal("clean merge empty state should stay uncluttered without verbose instructional paragraph")
 	}
 
 	// Toggling Show Changes from First Parent reveals the merged branch's file
@@ -398,9 +399,11 @@ func TestGitLogMergeStylingCompactDetailsAndCompactMiddlePackages(t *testing.T) 
 	}
 	app.WaitFor("id:git-log.parent."+conflictParents[0][:7], uiWait)
 	app.WaitFor("id:git-log.parent."+conflictParents[1][:7], uiWait)
-	// Compact inline ref pills show HEAD and main
+	// Compact inline ref pills show HEAD and main, and containing branches section shows main
 	app.WaitFor(`id:git-log.meta-refs >> text:"HEAD"`, uiWait)
 	app.WaitFor(`id:git-log.meta-refs >> text:"main"`, uiWait)
+	app.WaitFor(`id:git-log.meta-branches >> text:"Branches containing this commit:"`, uiWait)
+	app.WaitFor(`id:git-log.meta-branch.main`, uiWait)
 
 	// Also verify clicking parent link jumps cleanly
 	app.Press(cleanMergeRow)
@@ -618,10 +621,11 @@ func TestGitLogNarrowViewportToolbarRightActionsReachable(t *testing.T) {
 
 	app.WaitFor("id:git.head", uiWait)
 	app.Press("id:git.toggle")
-	// Select a commit so all 4 columns (Branches, Commits, Details, Diff Preview) are visible at 960x640,
-	// while the default "Branch: HEAD" pill is active!
+	// Select a commit and enable Diff Preview so all 4 columns (Branches, Commits, Details, Diff Preview)
+	// are visible at 960x640 while the default "Branch: HEAD" pill is active!
 	app.WaitFor(`id:git-log-commits >> role:option "Second commit"`, uiWait)
 	app.Press(`id:git-log-commits >> role:option "Second commit"`)
+	app.Press("id:git-log-files.toggle-preview")
 	app.WaitFor("id:git-log.diff-column", uiWait)
 
 	bar := app.Find("id:git-log.filter-bar").Bounds()
@@ -653,6 +657,29 @@ func TestGitLogNarrowViewportToolbarRightActionsReachable(t *testing.T) {
 	app.WaitFor("id:git-log-prompt-dialog", uiWait)
 	app.Key("Escape")
 	app.WaitForGone("id:git-log-prompt-dialog", uiWait)
+
+	// P2-1: Activating a long paths filter keeps active pill inside scrollable leftFilters so rightActions never clip at 960x640
+	app.Press("id:git-log.filter-paths")
+	chooseWorkbenchMenu(app, "Select…")
+	app.WaitFor("id:git-log-prompt-dialog", uiWait)
+	app.Type("id:git-log-prompt.input", "src/very/long/nested/path/file.txt")
+	app.Press("id:git-log-prompt.apply")
+	app.WaitForGone("id:git-log-prompt-dialog", uiWait)
+	app.WaitFor("id:git-log.clear-paths", uiWait)
+
+	barAfter := app.Find("id:git-log.filter-bar").Bounds()
+	for _, id := range []string{"id:git-log.view-options", "id:git-log.go-to-ref"} {
+		b := app.Find(id).Bounds()
+		if b.Origin.X+b.Size.Width > barAfter.Origin.X+barAfter.Size.Width+1 {
+			t.Fatalf("with active paths filter at 960x640, action %s (%v) clipped past filter bar (%v)", id, b, barAfter)
+		}
+	}
+	app.Press("id:git-log.view-options")
+	app.WaitFor("id:"+popupMenuID, uiWait)
+	app.Key("Escape")
+	app.WaitForGone("id:"+popupMenuID, uiWait)
+	app.Press("id:git-log.clear-paths")
+	app.WaitForGone("id:git-log.clear-paths", uiWait)
 }
 
 func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
@@ -736,7 +763,7 @@ func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
 			{Hash: "p2"},
 		}, nil)
 		history := commitgraph.NewHistory(cx, commitsSig.Get, nil)
-		return gitLogCommitGraph(cx, history, func() commitgraph.Item { return history.At(0) }, func() bool { return false })
+		return gitLogCommitGraph(cx, history, func() commitgraph.Item { return history.At(0) }, func() bool { return false }, func() core.Color { return cx.Palette().Surface })
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(200, 40))
 	hitBtn := gApp.WaitFor("role:button", uiWait).Bounds()
 	if hitBtn.Size.Width != gitLogRowHeight || hitBtn.Size.Height != gitLogRowHeight {
@@ -783,5 +810,269 @@ func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
 	}
 	if gate.request(false, false) {
 		t.Fatal("idle request with more=false should not load")
+	}
+}
+
+func TestGitLogPixelParityLayoutToolbarsAndContainingBranches(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "src/app/service.go", "package app\n\nfunc Run() {}\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial service implementation")
+	execGit(t, root, "branch", "release-2.0")
+
+	writeSearchFixture(t, root, "src/app/service.go", "package app\n\nfunc Run() { println(\"v2\") }\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Update service runner")
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1400, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Show Git Log")
+
+	const commits = "id:git-log-commits"
+	app.WaitFor(commits+` >> role:option "Update service runner"`, uiWait)
+	app.Press(commits + ` >> role:option "Update service runner"`)
+	app.WaitFor("id:git-log-files.toolbar", uiWait)
+	app.WaitFor("id:git-log.meta-branches", uiWait)
+
+	// 1. Default 3-column layout: Diff Preview is hidden by default, opens when toggled
+	if app.Exists("id:git-log-diff") {
+		t.Fatal("Diff Preview column should be hidden by default for 3-column Git Log layout")
+	}
+
+	// 2. Flush 3-column toolbar alignment across Branch Search Bar, Center Filter Bar, and Right Files Toolbar
+	branchBar := app.Find("id:git-log.branch-search-bar").Bounds()
+	filterBar := app.Find("id:git-log.filter-bar").Bounds()
+	filesBar := app.Find("id:git-log-files.toolbar").Bounds()
+	if math.Abs(float64(branchBar.Origin.Y-filterBar.Origin.Y)) > 1.0 || math.Abs(float64(filesBar.Origin.Y-filterBar.Origin.Y)) > 1.0 {
+		t.Fatalf("3-column toolbars not Y-aligned: branch=%.1f filter=%.1f files=%.1f", branchBar.Origin.Y, filterBar.Origin.Y, filesBar.Origin.Y)
+	}
+	if math.Abs(float64(branchBar.Size.Height-filterBar.Size.Height)) > 1.0 || math.Abs(float64(filesBar.Size.Height-filterBar.Size.Height)) > 1.0 {
+		t.Fatalf("3-column toolbars heights differ: branch=%.1f filter=%.1f files=%.1f", branchBar.Size.Height, filterBar.Size.Height, filesBar.Size.Height)
+	}
+
+	// 3. All left mini-toolbar, center action toolbar, and right files toolbar controls exist
+	for _, id := range []string{
+		"id:git-log.hide-branches",
+		"id:git-log.new-branch",
+		"id:git-log.fetch-branches",
+		"id:git-log.delete-branch",
+		"id:git-log.locate-branch",
+		"id:git-log.favorite-branch",
+		"id:git-log.refresh-branches",
+		"id:git-log.expand-branches",
+		"id:git-log.collapse-branches",
+		"id:git-log.new-tab",
+		"id:git-log.sort-order",
+		"id:git-log.cherry-pick",
+		"id:git-log-files.jump-source",
+		"id:git-log-files.diff",
+		"id:git-log-files.group-dir",
+		"id:git-log-files.revert",
+		"id:git-log-files.view-options",
+		"id:git-log-files.toggle-preview",
+	} {
+		app.WaitFor(id, uiWait)
+	}
+
+	// 4. Locate button filters to current branch; clicking containing branch link filters by that branch
+	app.Press("id:git-log.locate-branch")
+	app.WaitFor(`id:git-log.filter-branch >> text:"Branch: main"`, uiWait)
+
+	app.Press(commits + ` >> role:option "Initial service implementation"`)
+	app.WaitFor("id:git-log.meta-branch.release-2.0", uiWait)
+	app.Press("id:git-log.meta-branch.release-2.0")
+	app.WaitFor(`id:git-log.filter-branch >> text:"Branch: release-2.0"`, uiWait)
+	app.WaitForGone(commits+` >> role:option "Update service runner"`, uiWait)
+
+	// 5. Toggle Diff Preview ON reveals inline diff for selected changed file
+	app.Press(commits + ` >> role:option "Initial service implementation"`)
+	app.WaitFor(`id:git-log-files >> text:"service.go"`, uiWait)
+	app.Press(`id:git-log-files >> text:"service.go"`)
+	app.Press("id:git-log-files.toggle-preview")
+	app.WaitFor(`id:git-log-diff >> text:"func Run() {}"`, uiWait)
+	app.Press("id:git-log-files.toggle-preview")
+	app.WaitForGone("id:git-log-diff", uiWait)
+
+	// 6. Slash-named local branch + remote branch classification, sorting, clicking, and secondary-tab navigation (P1-1, P1-2)
+	bare := t.TempDir()
+	execGit(t, bare, "init", "--bare", "-b", "main")
+	slashRoot := t.TempDir()
+	initGitFixture(t, slashRoot)
+	writeSearchFixture(t, slashRoot, "base.txt", "base\n")
+	execGit(t, slashRoot, "add", ".")
+	execGit(t, slashRoot, "commit", "-qm", "Shared base commit")
+	execGit(t, slashRoot, "remote", "add", "origin", bare)
+	execGit(t, slashRoot, "push", "-q", "origin", "main")
+
+	execGit(t, slashRoot, "switch", "-qc", "fix/alpha")
+	writeSearchFixture(t, slashRoot, "fix.txt", "fix\n")
+	execGit(t, slashRoot, "add", ".")
+	execGit(t, slashRoot, "commit", "-qm", "Slash local branch commit")
+
+	execGit(t, slashRoot, "switch", "-q", "main")
+	writeSearchFixture(t, slashRoot, "main.txt", "main\n")
+	execGit(t, slashRoot, "add", ".")
+	execGit(t, slashRoot, "commit", "-qm", "Main only commit")
+
+	var slashWB *workbench
+	slashApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name()+"-slash", 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		slashWB = newWorkbench(cx)
+		openTrustedFixture(t, slashWB, slashRoot)
+		return slashWB.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1400, 760))
+
+	slashApp.WaitFor("id:git.head", uiWait)
+	slashApp.ChooseMenu("Git", "Show Git Log")
+	slashApp.WaitFor(commits+` >> role:option "Shared base commit"`, uiWait)
+	slashApp.Press(commits + ` >> role:option "Shared base commit"`)
+	slashApp.WaitFor("id:git-log.meta-branch.fix/alpha", uiWait)
+	slashApp.WaitFor("id:git-log.meta-branch.origin/main", uiWait)
+
+	// Local slash branch sorts before remote origin/main
+	localSlashBounds := slashApp.Find("id:git-log.meta-branch.fix/alpha").Bounds()
+	remoteMainBounds := slashApp.Find("id:git-log.meta-branch.origin/main").Bounds()
+	if localSlashBounds.Origin.Y > remoteMainBounds.Origin.Y ||
+		(localSlashBounds.Origin.Y == remoteMainBounds.Origin.Y && localSlashBounds.Origin.X >= remoteMainBounds.Origin.X) {
+		t.Fatalf("local slash branch (%v) should sort before remote origin/main (%v)", localSlashBounds, remoteMainBounds)
+	}
+
+	readLogBranchRef := func() string {
+		ch := make(chan string, 1)
+		slashApp.Post(func() { ch <- slashWB.project.Get().git.logBranch.Get().ref })
+		var got string
+		slashApp.WaitUntil(uiWait, func() bool {
+			select {
+			case got = <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+		return got
+	}
+	readGitTabKind := func() gitTabKind {
+		ch := make(chan gitTabKind, 1)
+		slashApp.Post(func() { ch <- slashWB.project.Get().git.tab.Get().kind })
+		var got gitTabKind
+		slashApp.WaitUntil(uiWait, func() bool {
+			select {
+			case got = <-ch:
+				return true
+			default:
+				return false
+			}
+		})
+		return got
+	}
+
+	// Clicking slash-named local branch filters by refs/heads/fix/alpha (NOT refs/remotes/...)
+	slashApp.Press("id:git-log.meta-branch.fix/alpha")
+	slashApp.WaitFor(`id:git-log.filter-branch >> text:"Branch: fix/alpha"`, uiWait)
+	slashApp.WaitFor(commits+` >> role:option "Slash local branch commit"`, uiWait)
+	slashApp.WaitForGone(commits+` >> role:option "Main only commit"`, uiWait)
+	if gotRef := readLogBranchRef(); gotRef != "refs/heads/fix/alpha" {
+		t.Fatalf("logBranch.ref after clicking slash local branch = %q, want refs/heads/fix/alpha", gotRef)
+	}
+
+	// Clicking remote containing branch filters by refs/remotes/origin/main
+	slashApp.Press(commits + ` >> role:option "Shared base commit"`)
+	slashApp.WaitFor("id:git-log.meta-branch.origin/main", uiWait)
+	slashApp.Press("id:git-log.meta-branch.origin/main")
+	slashApp.WaitFor(`id:git-log.filter-branch >> text:"Branch: origin/main"`, uiWait)
+	slashApp.WaitForGone(commits+` >> role:option "Slash local branch commit"`, uiWait)
+	if gotRef := readLogBranchRef(); gotRef != "refs/remotes/origin/main" {
+		t.Fatalf("logBranch.ref after clicking remote branch = %q, want refs/remotes/origin/main", gotRef)
+	}
+
+	// P1-2: Clicking a containing branch from a secondary gitBranchHistoryTab switches to main gitLogTab and applies filter
+	slashApp.Press("id:git-log.new-tab")
+	slashApp.WaitFor(`role:tab "Log: origin/main"`, uiWait)
+	slashApp.WaitFor(commits+` >> role:option "Shared base commit"`, uiWait)
+	slashApp.Press(commits + ` >> role:option "Shared base commit"`)
+	slashApp.WaitFor("id:git-log.meta-branch.fix/alpha", uiWait)
+	slashApp.Press("id:git-log.meta-branch.fix/alpha")
+	slashApp.WaitFor(`id:git-log.filter-branch >> text:"Branch: fix/alpha"`, uiWait)
+	slashApp.WaitFor(commits+` >> role:option "Slash local branch commit"`, uiWait)
+	if gotKind := readGitTabKind(); gotKind != gitLogTab {
+		t.Fatalf("clicking containing branch from secondary tab stayed on tab kind %v, want gitLogTab", gotKind)
+	}
+
+	// 7. gitLogFormatDate: zh-Hans 24h zero-padding, midnight, en 12h safety, zero time, future date, and 12h override
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	morning := time.Date(2026, 12, 24, 9, 5, 0, 0, time.UTC)
+	midnight := time.Date(2026, 12, 20, 0, 5, 0, 0, time.UTC)
+	future := time.Date(2027, 1, 15, 8, 7, 0, 0, time.UTC)
+
+	var zhMorning, zhMidnight, zhFuture, zhZero, enMorning, override12h string
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetLocale("zh-Hans")
+		zhMorning = gitLogFormatDate(cx, defaultDatePreferences, morning, now)
+		zhMidnight = gitLogFormatDate(cx, defaultDatePreferences, midnight, now)
+		zhFuture = gitLogFormatDate(cx, defaultDatePreferences, future, now)
+		zhZero = gitLogFormatDate(cx, defaultDatePreferences, time.Time{}, now)
+		override12h = gitLogFormatDate(cx, datePreferences{Pattern: "dd.MM.yyyy", Override: true, Use24Hour: false, Pretty: false}, morning, now)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetLocale("en")
+		enMorning = gitLogFormatDate(cx, defaultDatePreferences, morning, now)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}))
+
+	if !strings.HasSuffix(zhMorning, "09:05") {
+		t.Fatalf("zh morning gitLogFormatDate() = %q, want 09:05 suffix", zhMorning)
+	}
+	if !strings.HasSuffix(zhMidnight, "00:05") {
+		t.Fatalf("zh midnight gitLogFormatDate() = %q, want 00:05 suffix", zhMidnight)
+	}
+	if !strings.HasSuffix(zhFuture, "08:07") {
+		t.Fatalf("zh future gitLogFormatDate() = %q, want 08:07 suffix", zhFuture)
+	}
+	if zhZero != "" {
+		t.Fatalf("zero time gitLogFormatDate() = %q, want empty string", zhZero)
+	}
+	if strings.Contains(enMorning, "09:05\u202fAM") || strings.Contains(enMorning, "09:05 AM") {
+		t.Fatalf("en 12-hour date was wrongly zero-padded: %q", enMorning)
+	}
+	if strings.Contains(override12h, "09:05 AM") {
+		t.Fatalf("12-hour override date was wrongly zero-padded: %q", override12h)
+	}
+
+	// 8. persistedGitLogViewOptions v1 -> v2 migration sets HideDiffPreview=true while preserving other options
+	const migrateKey = "/synthetic/migration-repo"
+	var migrated gitLogViewOptions
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name()+"-migrate", 0)
+		cx.Storage().Clear()
+		v1 := core.NewPersisted(cx, "gitLogViewOptions:"+migrateKey, gitLogViewOptions{}, core.PersistOptions{Version: 1})
+		if err := v1.Set(gitLogViewOptions{
+			HideColumnHeaders:     true,
+			HideHash:              true,
+			HideDiffPreview:       false,
+			FirstParent:           true,
+			HighlightMergeCommits: true,
+		}); err != nil {
+			t.Fatalf("seed v1 gitLogViewOptions: %v", err)
+		}
+		migrated = persistedGitLogViewOptions(cx, migrateKey).Get()
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}))
+	if !migrated.HideDiffPreview {
+		t.Fatalf("v1 -> v2 migration did not set HideDiffPreview=true: %+v", migrated)
+	}
+	if !migrated.FirstParent {
+		t.Fatalf("v1 -> v2 migration lost preserved FirstParent option: %+v", migrated)
 	}
 }

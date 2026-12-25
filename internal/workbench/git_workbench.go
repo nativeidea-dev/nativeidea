@@ -113,6 +113,7 @@ type projectGit struct {
 	logTabs           *core.Signal[[]gitTab]
 	logQueries        map[gitTab]string
 	logRef            core.Ref
+	logListRef        core.Ref
 	branchSearchRef   core.Ref
 	logBranch         *core.Signal[gitLogBranch]
 	logSelectFirst    *core.Signal[bool]
@@ -199,7 +200,7 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 func persistedGitLogViewOptions(cx *core.Scope, canonical string) *core.Persisted[gitLogViewOptions] {
 	defaults := defaultGitLogViewOptions()
 	return core.NewPersisted(cx, "gitLogViewOptions:"+canonical, defaults, core.PersistOptions{
-		Version: 1,
+		Version: 2,
 		Migrate: func(from int, data json.RawMessage) (json.RawMessage, error) {
 			opts := defaults
 			if err := json.Unmarshal(data, &opts); err != nil {
@@ -209,6 +210,9 @@ func persistedGitLogViewOptions(cx *core.Scope, canonical string) *core.Persiste
 				opts.HideColumnHeaders = true
 				opts.HideHash = true
 				opts.HighlightMergeCommits = true
+			}
+			if from < 2 {
+				opts.HideDiffPreview = true
 			}
 			return json.Marshal(opts)
 		},

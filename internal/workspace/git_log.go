@@ -264,6 +264,12 @@ type GitDiffStat struct {
 	Binary  bool
 }
 
+type GitContainingRef struct {
+	FullName  string
+	ShortName string
+	IsRemote  bool
+}
+
 type GitCommitDetails struct {
 	Hash           string
 	Short          string
@@ -275,6 +281,7 @@ type GitCommitDetails struct {
 	CommitterEmail string
 	CommitterDate  time.Time
 	Branches       []string
+	ContainingRefs []GitContainingRef
 	Refs           []GitRef
 	Head           bool
 	Message        string
@@ -361,16 +368,53 @@ func (f *Folder) GitCommitDetailsWithOptions(ctx context.Context, hash string, o
 			details.Stats = parseGitNumstat(numstat)
 		}
 	}
-	if branchRaw, brErr := f.git(ctx, "", "for-each-ref", "--contains", hash,
-		"--format=%(refname:short)", "refs/heads", "refs/remotes"); brErr == nil {
-		for line := range strings.SplitSeq(branchRaw, "\n") {
-			name := strings.TrimSpace(line)
-			if name != "" && !strings.HasSuffix(name, "/HEAD") {
-				details.Branches = append(details.Branches, name)
-			}
-		}
+	brCtx, brCancel := context.WithTimeout(ctx, gitContainingRefsTimeout)
+	branchRaw, brErr := f.git(brCtx, "", "for-each-ref", "--contains", hash,
+		"--count="+strconv.Itoa(gitContainingRefsLimit),
+		"--format=%(refname)%09%(refname:short)", "refs/heads", "refs/remotes")
+	brCancel()
+	if brErr == nil {
+		details.ContainingRefs, details.Branches = parseGitContainingRefs(branchRaw)
 	}
 	return details, nil
+}
+
+const (
+	gitContainingRefsLimit   = 100
+	gitContainingRefsTimeout = 1500 * time.Millisecond
+)
+
+func parseGitContainingRefs(raw string) ([]GitContainingRef, []string) {
+	var refs []GitContainingRef
+	var names []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		full, short, _ := strings.Cut(line, "\t")
+		full = strings.TrimSpace(full)
+		short = strings.TrimSpace(short)
+		if full == "" || strings.HasSuffix(full, "/HEAD") || strings.HasSuffix(short, "/HEAD") {
+			continue
+		}
+		isRemote := strings.HasPrefix(full, "refs/remotes/")
+		switch {
+		case strings.HasPrefix(full, "refs/heads/"):
+			short = strings.TrimPrefix(full, "refs/heads/")
+		case isRemote:
+			short = strings.TrimPrefix(full, "refs/remotes/")
+		case short == "":
+			short = full
+		}
+		refs = append(refs, GitContainingRef{
+			FullName:  full,
+			ShortName: short,
+			IsRemote:  isRemote,
+		})
+		names = append(names, short)
+	}
+	return refs, names
 }
 
 func parseGitNumstat(output string) map[string]GitDiffStat {

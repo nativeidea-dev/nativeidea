@@ -37,6 +37,9 @@ func TestGitLogHistoryAndDiff(t *testing.T) {
 		return app.Exists("id:git-log-message") && strings.Contains(app.Find("id:git-log-message").Text, "Document the reconciliation.")
 	})
 	app.Press(files + " >> role:treeitem notes.txt")
+	if !app.Exists("id:git-log-diff") {
+		app.Press("id:git-log-files.toggle-preview")
+	}
 	app.WaitFor("id:git-log-diff >> text:revised", uiWait)
 	app.Type(query, "reconciliation")
 	app.WaitForGone(commits+" >> role:option Release notes", uiWait)
