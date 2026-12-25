@@ -29,6 +29,7 @@ func TestParseGitHubRemote(t *testing.T) {
 		{"git@ghe.internal:core/nativeidea", true, "ghe.internal", "core", "nativeidea"},
 		{"git@acme.ghe.com:team/app.git", true, "acme.ghe.com", "team", "app"},
 		{"git@github.com@evil.com:org/repo.git", false, "", "", ""},
+		{"http://user@github.com@untrusted.example/org/repo", false, "", "", ""},
 		{"git@github.com :org/repo.git", false, "", "", ""},
 		{"git@github.com/evil:org/repo.git", false, "", "", ""},
 		{"git@github.com\\evil:org/repo.git", false, "", "", ""},
@@ -67,6 +68,8 @@ func TestIsGitHubHostAndHasGitHubRemote(t *testing.T) {
 		{"github.com.evil.com", false},
 		{"foo.github.com.evil.com", false},
 		{"github.evil.com", false},
+		{"notgithub.com", false},
+		{"mygithub.com", false},
 		{"ghe.evil.com", false},
 		{"github.corp.example", false},
 		{"git.github.internal", false},
@@ -101,8 +104,12 @@ func TestIsGitHubHostAndHasGitHubRemote(t *testing.T) {
 	nonGitHub := []GitRemote{
 		{Name: "origin", URL: "http://192.168.10.20/team/app.git"},
 		{Name: "mirror", URL: "https://gitlab.com/team/app.git"},
+		{Name: "path-spoof", URL: "https://gitlab.com/github.com/repo"},
 		{Name: "spoof1", URL: "https://github.com.evil.com/team/app.git"},
 		{Name: "spoof2", URL: "git@github.com@evil.com:team/app.git"},
+		{Name: "spoof3", URL: "http://user@github.com@untrusted.example/org/repo"},
+		{Name: "spoof4", URL: "https://notgithub.com/org/repo.git"},
+		{Name: "spoof5", URL: "https://mygithub.com/org/repo.git"},
 	}
 	if HasGitHubRemote(nonGitHub, nil) {
 		t.Fatal("non-GitHub / spoofed remotes reported GitHub remote")
@@ -123,11 +130,12 @@ func TestIsGitHubHostAndHasGitHubRemote(t *testing.T) {
 		t.Fatal("configured custom enterprise host (normalized port/dot/case) should be recognized as GitHub")
 	}
 
-	// Folder.GitHubRemotes filters by IsGitHubHost (excludes GitLab/internal/spoofed remotes)
+	// Folder.GitHubRemotes filters by IsGitHubHost; Folder.GitHubRemotesWithHosts includes configured enterprise hosts
 	dir := t.TempDir()
 	initGitTestRepo(t, dir)
-	runGitFixtureCmd(t, dir, "remote", "add", "gitlab", "https://gitlab.com/team/app.git")
+	runGitFixtureCmd(t, dir, "remote", "add", "gitlab", "https://gitlab.com/github.com/repo.git")
 	runGitFixtureCmd(t, dir, "remote", "add", "spoof", "https://github.com.evil.com/team/app.git")
+	runGitFixtureCmd(t, dir, "remote", "add", "corp", "https://git.corp.example/team/app.git")
 	runGitFixtureCmd(t, dir, "remote", "add", "origin", "https://acme.ghe.com/team/app.git")
 	folder, err := OpenFolder(dir)
 	if err != nil {
@@ -139,6 +147,13 @@ func TestIsGitHubHostAndHasGitHubRemote(t *testing.T) {
 	}
 	if len(ghRemotes) != 1 || ghRemotes[0].Host != "acme.ghe.com" || ghRemotes[0].RemoteName != "origin" {
 		t.Fatalf("Folder.GitHubRemotes() = %+v, want only origin (acme.ghe.com)", ghRemotes)
+	}
+	withCustom, err := folder.GitHubRemotesWithHosts(context.Background(), "Git.Corp.Example.:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withCustom) != 2 || withCustom[0].RemoteName != "origin" || withCustom[1].RemoteName != "corp" || withCustom[1].Host != "git.corp.example" {
+		t.Fatalf("Folder.GitHubRemotesWithHosts() = %+v, want [origin, corp]", withCustom)
 	}
 }
 

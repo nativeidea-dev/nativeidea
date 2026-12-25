@@ -69,7 +69,15 @@ func ParseGitHubRemote(remoteURL string) (GitHubRepoRef, bool) {
 		return GitHubRepoRef{}, false
 	}
 	var host, pathPart string
-	if strings.Contains(raw, "://") {
+	if schemeIdx := strings.Index(raw, "://"); schemeIdx >= 0 {
+		afterScheme := raw[schemeIdx+3:]
+		authority := afterScheme
+		if end := strings.IndexAny(afterScheme, "/?#"); end >= 0 {
+			authority = afterScheme[:end]
+		}
+		if strings.Count(authority, "@") > 1 {
+			return GitHubRepoRef{}, false
+		}
 		parsed, err := url.Parse(raw)
 		if err != nil {
 			return GitHubRepoRef{}, false
@@ -177,12 +185,7 @@ func IsGitHubHost(host string) bool {
 // HasGitHubRemote reports whether any remote in remotes points to an official
 // GitHub host or one of the explicitly configured enterprise hosts.
 func HasGitHubRemote(remotes []GitRemote, extraHosts []string) bool {
-	configured := make(map[string]bool, len(extraHosts))
-	for _, h := range extraHosts {
-		if norm, ok := normalizeGitHubHost(h); ok {
-			configured[norm] = true
-		}
-	}
+	configured := normalizedGitHubHostSet(extraHosts)
 	for _, remote := range remotes {
 		ref, ok := ParseGitHubRemote(remote.URL)
 		if !ok {
@@ -195,17 +198,38 @@ func HasGitHubRemote(remotes []GitRemote, extraHosts []string) bool {
 	return false
 }
 
+func normalizedGitHubHostSet(extraHosts []string) map[string]bool {
+	if len(extraHosts) == 0 {
+		return nil
+	}
+	configured := make(map[string]bool, len(extraHosts))
+	for _, h := range extraHosts {
+		if norm, ok := normalizeGitHubHost(h); ok {
+			configured[norm] = true
+		}
+	}
+	return configured
+}
+
 // GitHubRemotes discovers remotes on the repository that point to official
 // GitHub hosts, ordered with origin and upstream first.
 func (f *Folder) GitHubRemotes(ctx context.Context) ([]GitHubRepoRef, error) {
+	return f.GitHubRemotesWithHosts(ctx)
+}
+
+// GitHubRemotesWithHosts discovers remotes on the repository that point to
+// official GitHub hosts or any explicitly configured enterprise host in
+// extraHosts, ordered with origin and upstream first.
+func (f *Folder) GitHubRemotesWithHosts(ctx context.Context, extraHosts ...string) ([]GitHubRepoRef, error) {
 	remotes, err := f.GitRemotes(ctx)
 	if err != nil {
 		return nil, err
 	}
+	configured := normalizedGitHubHostSet(extraHosts)
 	var refs []GitHubRepoRef
 	for _, remote := range remotes {
 		ref, ok := ParseGitHubRemote(remote.URL)
-		if !ok || !IsGitHubHost(ref.Host) {
+		if !ok || (!IsGitHubHost(ref.Host) && !configured[ref.Host]) {
 			continue
 		}
 		ref.RemoteName = remote.Name

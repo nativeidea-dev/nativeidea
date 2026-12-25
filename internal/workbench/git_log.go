@@ -497,6 +497,25 @@ func (w *workbench) gitTabCountBadge(cx *core.Scope, tree *projectTree, kind git
 	}
 }
 
+func (w *workbench) configuredGitHubHosts(tree *projectTree) []string {
+	reviewPrefs := w.githubReviewPreferences.Get()
+	extraHosts := make([]string, 0, len(reviewPrefs.Accounts)+2)
+	for _, acc := range reviewPrefs.Accounts {
+		if h := strings.TrimSpace(acc.Host); h != "" {
+			extraHosts = append(extraHosts, h)
+		}
+	}
+	if tree != nil && tree.root != nil {
+		if h := reviewPrefs.projectAccountHost(tree.root.Path); h != "" {
+			extraHosts = append(extraHosts, h)
+		}
+	}
+	if h := strings.TrimSpace(w.githubPRAccount.Get().Host); h != "" {
+		extraHosts = append(extraHosts, h)
+	}
+	return extraHosts
+}
+
 func (w *workbench) hasGitHubRemote(tree *projectTree) bool {
 	if tree == nil {
 		return false
@@ -506,16 +525,7 @@ func (w *workbench) hasGitHubRemote(tree *projectTree) bool {
 	if len(remotes) == 0 && len(subRemotes) == 0 {
 		return false
 	}
-	reviewPrefs := w.githubReviewPreferences.Get()
-	extraHosts := make([]string, 0, len(reviewPrefs.Accounts)+1)
-	for _, acc := range reviewPrefs.Accounts {
-		if h := strings.TrimSpace(acc.Host); h != "" {
-			extraHosts = append(extraHosts, h)
-		}
-	}
-	if h := strings.TrimSpace(w.githubPRAccount.Get().Host); h != "" {
-		extraHosts = append(extraHosts, h)
-	}
+	extraHosts := w.configuredGitHubHosts(tree)
 	return workspace.HasGitHubRemote(remotes, extraHosts) || workspace.HasGitHubRemote(subRemotes, extraHosts)
 }
 
@@ -659,11 +669,14 @@ type gitLogLoadMoreGate struct {
 }
 
 func (g *gitLogLoadMoreGate) request(loading, hasMore bool) bool {
+	if !hasMore {
+		return false
+	}
 	if loading {
 		g.pending = true
 		return false
 	}
-	return hasMore
+	return true
 }
 
 func (g *gitLogLoadMoreGate) finish(hasMore bool) bool {
@@ -934,6 +947,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		}
 		// Commit not currently in loaded/filtered commits: clear filters and target it.
 		cx.Batch(func() {
+			loadMoreGate.reset()
 			query.Set("")
 			userFilter.Set("")
 			dateFilter.Set(gitLogDateFilter{})

@@ -893,13 +893,13 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 			cur := strings.TrimSpace(st.user.Get())
 			items := []desktop.MenuItem{
 				{Label: tr.GitLogFilterAll(), Checkable: true, Checked: cur == "", OnSelect: func() {
-					cx.Batch(func() { st.user.Set(""); st.limit.Set(gitLogPage) })
+					cx.Batch(func() { st.user.Set(""); resetPageLimit() })
 				}},
 			}
 			if me := strings.TrimSpace(st.selfName.Get()); me != "" {
 				items = append(items, desktop.MenuItem{
 					Label: tr.GitLogFilterMe(me), Checkable: true, Checked: cur == me,
-					OnSelect: func() { cx.Batch(func() { st.user.Set(me); st.limit.Set(gitLogPage) }) },
+					OnSelect: func() { cx.Batch(func() { st.user.Set(me); resetPageLimit() }) },
 				})
 			}
 			if list := st.authors.Get(); len(list) > 0 {
@@ -908,7 +908,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 					author := a
 					items = append(items, desktop.MenuItem{
 						Label: author, Checkable: true, Checked: cur == author,
-						OnSelect: func() { cx.Batch(func() { st.user.Set(author); st.limit.Set(gitLogPage) }) },
+						OnSelect: func() { cx.Batch(func() { st.user.Set(author); resetPageLimit() }) },
 					})
 				}
 			}
@@ -920,14 +920,14 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 						kind:    gitLogPromptFilterUser,
 						initial: st.user.Get(),
 						onText: func(v string) {
-							cx.Batch(func() { st.user.Set(v); st.limit.Set(gitLogPage) })
+							cx.Batch(func() { st.user.Set(v); resetPageLimit() })
 						},
 					})
 				}},
 			)
 			return items
 		},
-		func() { cx.Batch(func() { st.user.Set(""); st.limit.Set(gitLogPage) }) },
+		func() { cx.Batch(func() { st.user.Set(""); resetPageLimit() }) },
 	)
 
 	dateFilterBtn := filterPill(
@@ -942,7 +942,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		func() []desktop.MenuItem {
 			cur := st.date.Get()
 			setPreset := func(preset string) {
-				cx.Batch(func() { st.date.Set(gitLogDateFilter{preset: preset}); st.limit.Set(gitLogPage) })
+				cx.Batch(func() { st.date.Set(gitLogDateFilter{preset: preset}); resetPageLimit() })
 			}
 			return []desktop.MenuItem{
 				{Label: tr.GitLogFilterAll(), Checkable: true, Checked: !cur.active(), OnSelect: func() { setPreset("") }},
@@ -965,14 +965,14 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 							}
 							cx.Batch(func() {
 								st.date.Set(gitLogDateFilter{preset: preset, after: after, before: before})
-								st.limit.Set(gitLogPage)
+								resetPageLimit()
 							})
 						},
 					})
 				}},
 			}
 		},
-		func() { cx.Batch(func() { st.date.Set(gitLogDateFilter{}); st.limit.Set(gitLogPage) }) },
+		func() { cx.Batch(func() { st.date.Set(gitLogDateFilter{}); resetPageLimit() }) },
 	)
 
 	pathsFilterBtn := core.Show{
@@ -995,7 +995,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 					ps := st.paths.Get()
 					items := []desktop.MenuItem{
 						{Label: tr.GitLogFilterAll(), Checkable: true, Checked: len(ps) == 0, OnSelect: func() {
-							cx.Batch(func() { st.paths.Set(nil); st.limit.Set(gitLogPage) })
+							cx.Batch(func() { st.paths.Set(nil); resetPageLimit() })
 						}},
 						{Separator: true},
 						{Label: tr.GitLogFilterSelect(), OnSelect: func() {
@@ -1010,7 +1010,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 											parsed = append(parsed, p)
 										}
 									}
-									cx.Batch(func() { st.paths.Set(parsed); st.limit.Set(gitLogPage) })
+									cx.Batch(func() { st.paths.Set(parsed); resetPageLimit() })
 								},
 							})
 						}},
@@ -1020,13 +1020,13 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 						items = append(items, desktop.MenuItem{
 							Label: activePath, Checkable: true, Checked: slices.Equal(ps, []string{activePath}),
 							OnSelect: func() {
-								cx.Batch(func() { st.paths.Set([]string{activePath}); st.limit.Set(gitLogPage) })
+								cx.Batch(func() { st.paths.Set([]string{activePath}); resetPageLimit() })
 							},
 						})
 					}
 					return items
 				},
-				func() { cx.Batch(func() { st.paths.Set(nil); st.limit.Set(gitLogPage) }) },
+				func() { cx.Batch(func() { st.paths.Set(nil); resetPageLimit() }) },
 			)
 		},
 	}

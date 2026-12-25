@@ -56,6 +56,81 @@ func TestGitLogContextualGitHubTabs(t *testing.T) {
 	ghApp.WaitFor("id:git-pr.tab", uiWait)
 	ghApp.WaitFor("id:git-issues.tab", uiWait)
 	ghApp.WaitFor("id:git-actions.tab", uiWait)
+
+	// 3. Self-hosted GitHub Enterprise remote reactively enables tabs and populates PR, Issues, and Actions targets
+	gheRoot := t.TempDir()
+	initGitFixture(t, gheRoot)
+	writeSearchFixture(t, gheRoot, "readme.txt", "enterprise\n")
+	execGit(t, gheRoot, "add", ".")
+	execGit(t, gheRoot, "commit", "-qm", "Initial GHE commit")
+	execGit(t, gheRoot, "remote", "add", "origin", "https://git.corp.example/acme/enterprise.git")
+
+	var gheWB *workbench
+	gheApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name()+"-ghe", 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		gheWB = newWorkbench(cx)
+		openTrustedFixture(t, gheWB, gheRoot)
+		return gheWB.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1200, 720))
+
+	gheApp.WaitFor("id:git.head", uiWait)
+	gheApp.Press("id:git.toggle")
+	gheApp.WaitFor("id:git-log.tab", uiWait)
+	if gheApp.Exists("id:git-pr.tab") {
+		t.Fatal("Pull Requests tab should be hidden before enterprise host is configured")
+	}
+	gheApp.Post(func() {
+		_ = gheWB.githubReviewPreferences.Set(githubReviewPreferences{
+			Accounts: []githubEnterpriseAccount{{Host: "git.corp.example", Login: "corpuser"}},
+		})
+	})
+	gheApp.WaitFor("id:git-pr.tab", uiWait)
+	gheApp.WaitFor("id:git-issues.tab", uiWait)
+	gheApp.WaitFor("id:git-actions.tab", uiWait)
+
+	gheApp.Press("id:git-pr.tab")
+	gheApp.WaitUntil(uiWait, func() bool {
+		tree := gheWB.project.Get()
+		if tree == nil || tree.git.pullRequests == nil {
+			return false
+		}
+		for _, target := range tree.git.pullRequests.targets.Get() {
+			if target.Repo.Host == "git.corp.example" && target.Repo.FullName() == "acme/enterprise" {
+				return true
+			}
+		}
+		return false
+	})
+
+	gheApp.Press("id:git-issues.tab")
+	gheApp.WaitUntil(uiWait, func() bool {
+		tree := gheWB.project.Get()
+		if tree == nil || tree.git.issues == nil {
+			return false
+		}
+		for _, target := range tree.git.issues.targets.Get() {
+			if target.Repo.Host == "git.corp.example" && target.Repo.FullName() == "acme/enterprise" {
+				return true
+			}
+		}
+		return false
+	})
+
+	gheApp.Press("id:git-actions.tab")
+	gheApp.WaitUntil(uiWait, func() bool {
+		tree := gheWB.project.Get()
+		if tree == nil || tree.git.actions == nil {
+			return false
+		}
+		for _, target := range tree.git.actions.targets.Get() {
+			if target.Repo.Host == "git.corp.example" && target.Repo.FullName() == "acme/enterprise" {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func TestGitLogRemoteBranchGroupingSingleRowToolbarAndNonOverlappingColumns(t *testing.T) {
@@ -677,10 +752,16 @@ func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
 		t.Fatalf("RTL merge button style = %+v, want Right=%v Left=zero", rtlStyle, wantOffset)
 	}
 
-	// P1-3: Verify pendingLoadMore gate when OnLoadMore fires while loading is in flight
+	// P1-3 / R2 P1-2: Verify pendingLoadMore gate when OnLoadMore fires during initial empty load or in-flight pagination
 	var gate gitLogLoadMoreGate
+	if gate.request(true, false) {
+		t.Fatal("initial empty-list request while loading with hasMore=false should return false")
+	}
+	if gate.finish(true) {
+		t.Fatal("initial empty-list request with hasMore=false must not arm pending load-more")
+	}
 	if gate.request(true, true) {
-		t.Fatal("request while loading should defer rather than fire immediately")
+		t.Fatal("request while loading with hasMore=true should defer rather than fire immediately")
 	}
 	if !gate.finish(true) {
 		t.Fatal("finish with more=true should consume pending load-more request")
