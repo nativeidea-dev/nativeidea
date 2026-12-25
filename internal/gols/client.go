@@ -20,6 +20,7 @@ import (
 
 	"github.com/sourcegraph/jsonrpc2"
 
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -272,7 +273,7 @@ func newClient(process context.Context, root string, settings workspace.GoSettin
 func (c *Client) markDone() { c.doneOnce.Do(func() { close(c.done) }) }
 
 func findExecutable() (string, error) {
-	if path, err := exec.LookPath("gopls"); err == nil {
+	if path, err := toolchain.LookPathIsolated("gopls", ""); err == nil {
 		return path, nil
 	}
 	name := "gopls"
@@ -285,7 +286,7 @@ func findExecutable() (string, error) {
 	}
 	for _, bin := range locations {
 		if bin != "" {
-			if path, err := exec.LookPath(filepath.Join(bin, name)); err == nil {
+			if path, err := exec.LookPath(filepath.Join(bin, name)); err == nil && !toolchain.IsThirdPartyIDEToolPath(path, "") {
 				return path, nil
 			}
 		}

@@ -90,10 +90,19 @@ func normalizeLSPGlobalPreferences(p languageServersGlobalPreferences) languageS
 	out := cloneLSPGlobalPreferences(p)
 	for i := range out.CustomServers {
 		out.CustomServers[i] = out.CustomServers[i].Normalize()
+		if toolchain.IsThirdPartyIDEToolPath(out.CustomServers[i].Command, "") {
+			out.CustomServers[i].Command = ""
+		}
 		out.CustomServers[i].Custom = true
 	}
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, "") {
+			cfg.CustomPath = ""
+			if cfg.Mode == toolchain.ModeCustom {
+				cfg.Mode = ""
+			}
+		}
 		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
 			delete(out.Overrides, id)
 		} else {
@@ -126,6 +135,12 @@ func normalizeLSPProjectPreferences(p languageServersProjectPreferences) languag
 	out := cloneLSPProjectPreferences(p)
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, "") {
+			cfg.CustomPath = ""
+			if cfg.Mode == toolchain.ModeCustom {
+				cfg.Mode = ""
+			}
+		}
 		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
 			delete(out.Overrides, id)
 		} else {
@@ -421,6 +436,16 @@ func (w *workbench) workbenchContext() context.Context {
 	return ctx
 }
 
+func defaultManagedAppDataDir() string {
+	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, "NativeIDEA")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".nativeidea")
+	}
+	return ""
+}
+
 func (w *workbench) toolchainManager() *toolchain.Manager {
 	if w.toolchain != nil {
 		return w.toolchain
@@ -430,9 +455,7 @@ func (w *workbench) toolchainManager() *toolchain.Manager {
 		dataDir = strings.TrimSpace(w.cx.DataDir())
 	}
 	if dataDir == "" {
-		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-			dataDir = filepath.Join(cfgDir, "NativeIDEA")
-		}
+		dataDir = defaultManagedAppDataDir()
 	}
 	var (
 		mirrorMu sync.RWMutex

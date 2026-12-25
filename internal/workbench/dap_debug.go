@@ -119,6 +119,7 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 	case "cpp-codelldb":
 		cppPrefs := w.effectiveCppSettings(root)
 		dbgPrefs := w.effectiveDebuggerGeneralPreferences(root)
+		toolsDir := w.toolchainManager().ToolsDir()
 		if dbgPrefs.GDBExecutable != "" {
 			cppPrefs.GDBPath = dbgPrefs.GDBExecutable
 		}
@@ -127,21 +128,21 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 		}
 		switch cppPrefs.PreferredDebugger {
 		case "gdb":
-			if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" {
+			if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
 				return p, []string{"--interpreter=dap"}, nil
 			}
 		case "lldb-dap":
-			if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" {
+			if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
 				return p, nil, nil
 			}
 		default:
 			if cppPrefs.LLDBDAPPath != "" {
-				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" {
+				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
 					return p, nil, nil
 				}
 			}
 			if cppPrefs.GDBPath != "" {
-				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" {
+				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
 					return p, []string{"--interpreter=dap"}, nil
 				}
 			}

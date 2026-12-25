@@ -95,12 +95,18 @@ func normalizeDebuggerGeneralPreferences(p debuggerGeneralPreferences) debuggerG
 	p.HotSwapAfterCompile = normalizeDebuggerHotSwap(p.HotSwapAfterCompile)
 	p.BuiltInServerPort = normalizeDebuggerBuiltInServerPort(p.BuiltInServerPort)
 	p.GDBExecutable = strings.TrimSpace(p.GDBExecutable)
+	if toolchain.IsThirdPartyIDEToolPath(p.GDBExecutable, "") {
+		p.GDBExecutable = ""
+	}
 	p.LLDBDAPExecutable = strings.TrimSpace(p.LLDBDAPExecutable)
+	if toolchain.IsThirdPartyIDEToolPath(p.LLDBDAPExecutable, "") {
+		p.LLDBDAPExecutable = ""
+	}
 	cleaned := make(map[string]string, len(p.CustomPaths))
 	for k, v := range p.CustomPaths {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if k != "" && v != "" {
+		if k != "" && v != "" && !toolchain.IsThirdPartyIDEToolPath(v, "") {
 			cleaned[k] = v
 		}
 	}
@@ -455,8 +461,10 @@ func (w *workbench) debuggerSettingsView(cx *core.Scope, d *settingsDialog) core
 				Style: row.Merge(core.Style{Gap: 12, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch}),
 				Children: []core.Node{
 					core.Text{
-						SpansFunc: func() []core.Span { return settingsMatchSpans(cx, locales.SettingsFieldLabel(cx, tr.SettingsDebuggerHotSwapAfterCompile())) },
-						Style:     core.Style{Width: core.Pt(196), FlexShrink: core.NoShrink},
+						SpansFunc: func() []core.Span {
+							return settingsMatchSpans(cx, locales.SettingsFieldLabel(cx, tr.SettingsDebuggerHotSwapAfterCompile()))
+						},
+						Style: core.Style{Width: core.Pt(196), FlexShrink: core.NoShrink},
 					},
 					core.View{Style: core.Style{Width: core.Pt(160), FlexShrink: core.NoShrink}, Children: []core.Node{hotSwapSelect}},
 				},
@@ -499,8 +507,10 @@ func (w *workbench) debuggerSettingsView(cx *core.Scope, d *settingsDialog) core
 				Style: row.Merge(core.Style{Gap: 12, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch}),
 				Children: []core.Node{
 					core.Text{
-						SpansFunc: func() []core.Span { return settingsMatchSpans(cx, locales.SettingsFieldLabel(cx, tr.SettingsDebuggerBuiltInServerPort())) },
-						Style:     core.Style{Width: core.Pt(196), FlexShrink: core.NoShrink},
+						SpansFunc: func() []core.Span {
+							return settingsMatchSpans(cx, locales.SettingsFieldLabel(cx, tr.SettingsDebuggerBuiltInServerPort()))
+						},
+						Style: core.Style{Width: core.Pt(196), FlexShrink: core.NoShrink},
 					},
 					portInput,
 				},

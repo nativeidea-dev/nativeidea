@@ -1987,6 +1987,22 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 								},
 							}
 						}
+						managedDirHintNode := func(toolsDir string) core.Node {
+							text := tr.SettingsDebuggerManagedDirHint(toolsDir)
+							return core.View{
+								Tooltip: core.Text{Content: text},
+								Style:   core.Style{MinWidth: core.Pt(0), MaxWidth: core.Pct(100), Margin: core.Edges{Left: 106}},
+								Children: []core.Node{
+									core.Text{
+										TestID:    "settings.languageServers.managedDir",
+										Content:   text,
+										MaxLines:  1,
+										Style:     core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail},
+										StyleFunc: ui.Colored(role(cx, "textMuted")),
+									},
+								},
+							}
+						}
 
 						currentMeta := func() (languageServerRowMeta, bool) {
 							for _, m := range allMetaMemo.Get() {
@@ -2261,13 +2277,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										Style:       core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}},
 										StyleFunc:   ui.Colored(role(cx, "textMuted")),
 									},
-									core.Text{
-										TestID:    "settings.languageServers.managedDir",
-										Content:   tr.SettingsDebuggerManagedDirHint(w.toolchainManager().ToolsDir()),
-										MaxLines:  1,
-										Style:     core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}, TextOverflow: core.EllipsizeTail},
-										StyleFunc: ui.Colored(role(cx, "textMuted")),
-									},
+									managedDirHintNode(w.toolchainManager().ToolsDir()),
 									divider(),
 									cardSectionTitle(tr.SettingsLanguageServersSectionActions),
 									actions,
@@ -2525,6 +2535,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 								Style:       core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}},
 								StyleFunc:   ui.Colored(role(cx, "textMuted")),
 							},
+							managedDirHintNode(w.toolchainManager().ToolsDir()),
 						}
 
 						// Runtime & Maintenance actions
