@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
@@ -22,6 +24,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/livetemplates"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/macros"
 	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/postfix"
@@ -232,6 +235,13 @@ type workbench struct {
 	lspRevision                  *core.Signal[uint64]
 	toolchain                    *toolchain.Manager
 	lsToolsCache                 *languageToolsDiscoveryCache
+	activeToolSessions           *activeToolSessionTracker
+	activeRoutersMu              sync.RWMutex
+	activeRouters                map[*lsp.Router]struct{}
+	autoToolSyncForTest          bool
+	autoToolSyncDebounce         time.Duration
+	autoToolSyncWatchInterval    time.Duration
+	autoToolSyncOnDone           func(projectToolSyncReport)
 	pythonPreferences            *core.Persisted[pythonGlobalPreferences]
 	pythonProjectPreferences     *core.Persisted[map[string]pythonProjectPreferences]
 	pythonRuff                   *core.Persisted[pythonRuffSettings]

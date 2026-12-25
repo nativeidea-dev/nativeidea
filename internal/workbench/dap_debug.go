@@ -104,6 +104,7 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 			explicitPath = ""
 		}
 		if toolSpec, ok := toolchain.LookupSpec(toolID); ok {
+			w.tryActivatePendingTool(toolID)
 			globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
 			if explicitPath != "" {
 				projectCustom = explicitPath
@@ -222,6 +223,7 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 		if !ok {
 			continue
 		}
+		w.tryActivatePendingTool(toolID)
 		checked = append(checked, toolSpec.BinaryName)
 		globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
 		res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
@@ -689,6 +691,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		cancel:            cancel,
 		done:              make(chan struct{}),
 	}
+	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		session.pinned.Set(replace.pinned.Get())

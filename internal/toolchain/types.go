@@ -42,17 +42,20 @@ const (
 )
 
 var (
-	ErrInvalidToolID      = errors.New("invalid tool identifier")
-	ErrInvalidToolsDir    = errors.New("managed tools directory must be an absolute path")
-	ErrInvalidVersion     = errors.New("invalid tool version")
-	ErrChecksumMismatch   = errors.New("downloaded asset SHA-256 checksum mismatch")
-	ErrBinaryNotFound     = errors.New("tool binary not found in unpacked archive")
-	ErrNoPreviousVersion  = errors.New("no previous managed version available for rollback")
-	ErrNoReleaseProvider  = errors.New("no release provider configured for tool")
-	ErrUnsafeArchiveEntry = errors.New("unsafe path in archive")
-	ErrInvalidDownloadURL = errors.New("invalid download URL")
-	ErrDownloadTooLarge   = errors.New("downloaded artifact exceeds safety limit")
-	ErrArchiveTooLarge    = errors.New("unpacked archive exceeds safety limit")
+	ErrInvalidToolID       = errors.New("invalid tool identifier")
+	ErrInvalidToolsDir     = errors.New("managed tools directory must be an absolute path")
+	ErrInvalidVersion      = errors.New("invalid tool version")
+	ErrChecksumMismatch    = errors.New("downloaded asset SHA-256 checksum mismatch")
+	ErrBinaryNotFound      = errors.New("tool binary not found in unpacked archive")
+	ErrNoPreviousVersion   = errors.New("no previous managed version available for rollback")
+	ErrNoPendingVersion    = errors.New("no pending staged version available for activation")
+	ErrNoReleaseProvider   = errors.New("no release provider configured for tool")
+	ErrUnsafeArchiveEntry  = errors.New("unsafe path in archive")
+	ErrInvalidDownloadURL  = errors.New("invalid download URL")
+	ErrDownloadTooLarge    = errors.New("downloaded artifact exceeds safety limit")
+	ErrArchiveTooLarge     = errors.New("unpacked archive exceeds safety limit")
+	ErrIncompatibleVersion = errors.New("release version is not compatible for automatic upgrade")
+	ErrUntrustedToolSpec   = errors.New("tool specification is not in NativeIDEA built-in trusted catalog")
 )
 
 // PackageInstallSpec describes how to install a tool into NativeIDEA's
@@ -130,6 +133,10 @@ type ToolState struct {
 	PreviousBinary          string        `json:"previousBinary,omitempty"`
 	SHA256                  string        `json:"sha256,omitempty"`
 	PreviousSHA256          string        `json:"previousSha256,omitempty"`
+	PendingVersion          string        `json:"pendingVersion,omitempty"`
+	PendingBinary           string        `json:"pendingBinary,omitempty"`
+	PendingSHA256           string        `json:"pendingSha256,omitempty"`
+	PinnedVersion           string        `json:"pinnedVersion,omitempty"`
 	InstalledAt             time.Time     `json:"installedAt,omitempty"`
 	LastCheckedAt           time.Time     `json:"lastCheckedAt,omitempty"`
 	LatestAvailableVersion  string        `json:"latestAvailableVersion,omitempty"`
@@ -166,4 +173,44 @@ type InstallProgress struct {
 // CheckOptions controls update check behavior.
 type CheckOptions struct {
 	Force bool
+}
+
+// SyncAction describes the outcome of synchronizing a single project-required tool.
+type SyncAction string
+
+const (
+	SyncInstalled           SyncAction = "installed"
+	SyncUpgraded            SyncAction = "upgraded"
+	SyncStaged              SyncAction = "staged"
+	SyncUpToDate            SyncAction = "up-to-date"
+	SyncSkippedDisabled     SyncAction = "skipped-disabled"
+	SyncSkippedPinned       SyncAction = "skipped-pinned"
+	SyncSkippedCustom       SyncAction = "skipped-custom"
+	SyncSkippedExternal     SyncAction = "skipped-external"
+	SyncSkippedUnsupported  SyncAction = "skipped-unsupported"
+	SyncSkippedCooldown     SyncAction = "skipped-cooldown"
+	SyncSkippedIncompatible SyncAction = "skipped-incompatible"
+	SyncFailed              SyncAction = "failed"
+)
+
+// SyncToolRequest configures background provisioning or upgrade for one tool.
+type SyncToolRequest struct {
+	ToolID                string
+	ResolveOpts           ResolveOptions
+	Disabled              bool
+	PinnedVersion         string
+	IsActive              func(toolID string) bool
+	ForceCheck            bool
+	Progress              func(InstallProgress)
+	RequireTrustedBuiltin *bool // defaults to true when nil
+}
+
+// SyncToolResult summarizes the outcome of a single SyncTool call.
+type SyncToolResult struct {
+	ToolID       string
+	Action       SyncAction
+	State        ToolState
+	Resolution   Resolution
+	Deduplicated bool
+	Err          error
 }

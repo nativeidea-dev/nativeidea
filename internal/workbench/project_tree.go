@@ -66,6 +66,7 @@ type projectTree struct {
 	dotnetAutoRestored bool
 	swiftModel         *core.Signal[workspace.SwiftWorkspaceModel]
 	lsp                *projectLSP
+	toolSync           *projectToolSync
 	goRevision         uint64
 	problems           *goProblems
 	terminals          *projectTerminal

@@ -245,6 +245,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 	if session.isJavaScript {
 		session.adapterID = "js-debug"
 	}
+	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		tabs[i] = session

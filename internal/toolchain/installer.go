@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
+func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, stageOnly bool, progress func(InstallProgress)) (ToolState, error) {
 	if spec.PackageInstall == nil {
 		return ToolState{}, fmt.Errorf("%w: %s has no package installer configured", ErrNoReleaseProvider, spec.ID)
 	}
@@ -169,8 +169,14 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 		version = "managed-" + m.now().UTC().Format("20060102150405")
 	}
 
-	report("activating")
-	state, err := m.activateUnpacked(toolDir, stagingDir, unpackDir, spec.ID, version, relBinary, "")
+	var state ToolState
+	if stageOnly {
+		report("staging")
+		state, err = m.stageUnpacked(toolDir, stagingDir, unpackDir, spec.ID, version, relBinary, "")
+	} else {
+		report("activating")
+		state, err = m.activateUnpacked(toolDir, stagingDir, unpackDir, spec.ID, version, relBinary, "")
+	}
 	if err != nil {
 		return ToolState{}, err
 	}

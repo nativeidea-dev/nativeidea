@@ -94,6 +94,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 
 	managedInServices := w.isManagedInServices(tree, config)
 	sessionID := firstNonEmpty(config.ID, config.Name)
+	w.tryActivatePendingTool("js-debug")
 	session := &goDebugSession{
 		config:            config,
 		isJavaScript:      true,
@@ -115,6 +116,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		cancel:            cancel,
 		done:              make(chan struct{}),
 	}
+	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		session.pinned.Set(replace.pinned.Get())

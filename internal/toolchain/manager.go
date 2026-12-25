@@ -31,6 +31,7 @@ import (
 
 const (
 	defaultUpdateCheckInterval = 24 * time.Hour
+	defaultFailureCooldown     = 15 * time.Minute
 	maxDownloadBytes           = 1 << 30   // 1 GiB safety cap per downloaded artifact
 	maxArchiveFileBytes        = 512 << 20 // 512 MiB safety cap per file
 	maxArchiveTotalBytes       = 1 << 30   // 1 GiB safety cap per unpacked archive
@@ -90,6 +91,33 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithCheckInterval overrides the update check cooldown interval (default 24h).
+func WithCheckInterval(interval time.Duration) Option {
+	return func(m *Manager) {
+		if interval >= 0 {
+			m.checkInterval = interval
+		}
+	}
+}
+
+// WithFailureCooldown overrides the cooldown applied after a failed automatic
+// check or download so offline/broken states do not enter retry loops.
+func WithFailureCooldown(cooldown time.Duration) Option {
+	return func(m *Manager) {
+		if cooldown >= 0 {
+			m.failureCooldown = cooldown
+		}
+	}
+}
+
+// WithCompatibilityCheck configures an optional compatibility validator invoked
+// before automatically upgrading a managed tool to a newly discovered release.
+func WithCompatibilityCheck(fn func(spec ToolSpec, activeVersion string, info ReleaseInfo) error) Option {
+	return func(m *Manager) {
+		m.compatCheck = fn
+	}
+}
+
 // WithLookPath overrides system PATH lookup (useful for deterministic tests).
 func WithLookPath(fn func(string) (string, error)) Option {
 	return func(m *Manager) {
@@ -102,20 +130,28 @@ func WithLookPath(fn func(string) (string, error)) Option {
 
 // Manager coordinates discovery and versioned managed installs under <appDataDir>/tools.
 type Manager struct {
-	toolsDir       string
-	httpClient     *http.Client
-	mirrorPrefix   func() string
-	provider       ReleaseProvider
-	customProvider bool
-	now            func() time.Time
-	checkInterval  time.Duration
-	lookPath       func(string) (string, error)
-	customLookPath bool
-	commandEnvFn   func(ctx context.Context) []string
-	proxyRouteFn   func(ctx context.Context, rawURL string) string
+	toolsDir        string
+	httpClient      *http.Client
+	mirrorPrefix    func() string
+	provider        ReleaseProvider
+	customProvider  bool
+	now             func() time.Time
+	checkInterval   time.Duration
+	failureCooldown time.Duration
+	compatCheck     func(spec ToolSpec, activeVersion string, info ReleaseInfo) error
+	lookPath        func(string) (string, error)
+	customLookPath  bool
+	commandEnvFn    func(ctx context.Context) []string
+	proxyRouteFn    func(ctx context.Context, rawURL string) string
 
 	mu           sync.Mutex
 	stateVersion atomic.Uint64
+
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightSync
+
+	cooldownMu  sync.Mutex
+	lastFailure map[string]time.Time
 }
 
 // StateVersion returns a monotonic counter incremented whenever managed tool
@@ -141,9 +177,12 @@ func NewManager(appDataDir string, opts ...Option) *Manager {
 			Timeout:       5 * time.Minute,
 			CheckRedirect: SafeRedirectPolicy,
 		},
-		now:           time.Now,
-		checkInterval: defaultUpdateCheckInterval,
-		lookPath:      exec.LookPath,
+		now:             time.Now,
+		checkInterval:   defaultUpdateCheckInterval,
+		failureCooldown: defaultFailureCooldown,
+		lookPath:        exec.LookPath,
+		inflight:        make(map[string]*inflightSync),
+		lastFailure:     make(map[string]time.Time),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -469,12 +508,35 @@ func (m *Manager) ManagedBundleJAR(spec ToolSpec) (string, bool) {
 // updates state.json (shifting ActiveVersion to PreviousVersion), and prunes older versions.
 // Any failure cleans up staging artifacts without touching ActiveVersion.
 func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset, progress func(InstallProgress)) (ToolState, error) {
+	return m.installOrStage(ctx, spec, asset, false, progress)
+}
+
+// Stage downloads, verifies SHA-256, and unpacks asset into tools/<id>/<version>/,
+// recording PendingVersion in state.json WITHOUT modifying ActiveVersion or
+// touching the currently running version directory. Call ActivatePending once
+// active sessions for this tool have finished.
+func (m *Manager) Stage(ctx context.Context, spec ToolSpec, asset ReleaseAsset, progress func(InstallProgress)) (ToolState, error) {
+	return m.installOrStage(ctx, spec, asset, true, progress)
+}
+
+func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset ReleaseAsset, stageOnly bool, progress func(InstallProgress)) (ToolState, error) {
 	toolDir, err := m.ToolDir(spec.ID)
 	if err != nil {
 		return ToolState{}, err
 	}
 	if err := validateSegment(asset.Version); err != nil {
 		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, asset.Version)
+	}
+	if stageOnly {
+		m.mu.Lock()
+		existing, readErr := m.readStateLocked(spec.ID)
+		m.mu.Unlock()
+		if readErr == nil && existing.PendingVersion == asset.Version && m.pendingBinaryPath(spec, existing) != "" {
+			expectedSHA := strings.ToLower(strings.TrimSpace(asset.SHA256))
+			if expectedSHA == "" || strings.EqualFold(existing.PendingSHA256, expectedSHA) {
+				return existing, nil
+			}
+		}
 	}
 	downloadURL := m.rewriteURL(asset.URL)
 	parsedURL, err := validateDownloadURL(downloadURL)
@@ -647,8 +709,85 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	}
 
 	// 4. Atomically place version directory and update state.json.
+	if stageOnly {
+		report("staging", downloaded, downloaded)
+		return m.stageUnpacked(toolDir, stagingDir, unpackDir, spec.ID, asset.Version, relBinary, actualSHA)
+	}
 	report("activating", downloaded, downloaded)
 	return m.activateUnpacked(toolDir, stagingDir, unpackDir, spec.ID, asset.Version, relBinary, actualSHA)
+}
+
+func (m *Manager) pendingBinaryPath(spec ToolSpec, state ToolState) string {
+	if state.PendingVersion == "" || validateSegment(state.PendingVersion) != nil {
+		return ""
+	}
+	dir, err := m.ToolDir(spec.ID)
+	if err != nil {
+		return ""
+	}
+	rel := state.PendingBinary
+	if rel == "" {
+		rel = platformBinaryName(spec.BinaryName)
+	}
+	if rel == "" {
+		return ""
+	}
+	verDir := filepath.Join(dir, state.PendingVersion)
+	if !isPathWithinDir(m.toolsDir, verDir) {
+		return ""
+	}
+	candidate, err := safeJoin(verDir, rel)
+	if err != nil {
+		return ""
+	}
+	if isExecutableFile(candidate) && isPathWithinDir(verDir, candidate) {
+		return candidate
+	}
+	return ""
+}
+
+func (m *Manager) stageUnpacked(toolDir, stagingDir, unpackDir, toolID, version, relBinary, actualSHA string) (ToolState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	prevState, err := m.readStateLocked(toolID)
+	if err != nil {
+		prevState = ToolState{ToolID: toolID}
+	}
+	if prevState.ActiveVersion == version {
+		// Already active at this exact version; nothing to stage.
+		return prevState, nil
+	}
+
+	versionDir := filepath.Join(toolDir, version)
+	if prevState.PendingVersion == version {
+		backupDir := filepath.Join(stagingDir, "pending-backup")
+		if _, statErr := os.Stat(versionDir); statErr == nil {
+			if err := os.Rename(versionDir, backupDir); err != nil {
+				return ToolState{}, err
+			}
+		}
+		if err := os.Rename(unpackDir, versionDir); err != nil {
+			_ = os.Rename(backupDir, versionDir)
+			return ToolState{}, err
+		}
+	} else {
+		_ = os.RemoveAll(versionDir)
+		if err := os.Rename(unpackDir, versionDir); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	nextState := prevState
+	nextState.ToolID = toolID
+	nextState.PendingVersion = version
+	nextState.PendingBinary = relBinary
+	nextState.PendingSHA256 = actualSHA
+	if err := m.writeStateLocked(nextState); err != nil {
+		return ToolState{}, err
+	}
+	m.pruneOldVersionsLocked(toolDir, nextState)
+	return nextState, nil
 }
 
 func (m *Manager) activateUnpacked(toolDir, stagingDir, unpackDir, toolID, version, relBinary, actualSHA string) (ToolState, error) {
@@ -690,6 +829,9 @@ func (m *Manager) activateUnpacked(toolDir, stagingDir, unpackDir, toolID, versi
 	nextState.ActiveVersion = version
 	nextState.ActiveBinary = relBinary
 	nextState.SHA256 = actualSHA
+	nextState.PendingVersion = ""
+	nextState.PendingBinary = ""
+	nextState.PendingSHA256 = ""
 	nextState.InstalledAt = m.now().UTC()
 	if nextState.LatestAvailableVersion == version {
 		nextState.LatestAvailableDownload = nil
@@ -699,6 +841,121 @@ func (m *Manager) activateUnpacked(toolDir, stagingDir, unpackDir, toolID, versi
 	}
 	m.pruneOldVersionsLocked(toolDir, nextState)
 	return nextState, nil
+}
+
+// ActivatePending atomically promotes a staged PendingVersion into ActiveVersion
+// (shifting ActiveVersion to PreviousVersion for rollback) without rewriting
+// version directories on disk, making activation safe across all platforms
+// including Windows.
+func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state, err := m.readStateLocked(toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
+	if state.PendingVersion == "" || validateSegment(state.PendingVersion) != nil {
+		return ToolState{}, ErrNoPendingVersion
+	}
+	toolDir, err := m.ToolDir(toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
+	pendingDir := filepath.Join(toolDir, state.PendingVersion)
+	if !isPathWithinDir(m.toolsDir, pendingDir) {
+		return ToolState{}, fmt.Errorf("%w: pending version directory %s outside managed tools root", ErrNoPendingVersion, state.PendingVersion)
+	}
+	if info, err := os.Stat(pendingDir); err != nil || !info.IsDir() {
+		return ToolState{}, fmt.Errorf("%w: pending version directory %s missing", ErrNoPendingVersion, state.PendingVersion)
+	}
+	if state.PendingBinary != "" {
+		pendingBin, joinErr := safeJoin(pendingDir, state.PendingBinary)
+		if joinErr != nil || !isExecutableFile(pendingBin) || !isPathWithinDir(pendingDir, pendingBin) {
+			return ToolState{}, fmt.Errorf("%w: pending executable %s missing", ErrNoPendingVersion, state.PendingBinary)
+		}
+	}
+
+	next := state
+	if state.ActiveVersion != "" && state.ActiveVersion != state.PendingVersion {
+		next.PreviousVersion = state.ActiveVersion
+		next.PreviousBinary = state.ActiveBinary
+		next.PreviousSHA256 = state.SHA256
+	}
+	next.ActiveVersion = state.PendingVersion
+	next.ActiveBinary = state.PendingBinary
+	next.SHA256 = state.PendingSHA256
+	next.PendingVersion = ""
+	next.PendingBinary = ""
+	next.PendingSHA256 = ""
+	next.InstalledAt = m.now().UTC()
+	if next.LatestAvailableVersion == next.ActiveVersion {
+		next.LatestAvailableDownload = nil
+	}
+	if err := m.writeStateLocked(next); err != nil {
+		return ToolState{}, err
+	}
+	m.pruneOldVersionsLocked(toolDir, next)
+	return next, nil
+}
+
+// HasPendingActivation reports whether toolID currently has a staged version
+// waiting for safe activation.
+func (m *Manager) HasPendingActivation(toolID string) bool {
+	if m == nil || strings.TrimSpace(toolID) == "" {
+		return false
+	}
+	m.mu.Lock()
+	state, err := m.readStateLocked(toolID)
+	m.mu.Unlock()
+	return err == nil && state.PendingVersion != "" && state.PendingVersion != state.ActiveVersion
+}
+
+// PendingToolIDs returns all managed tool IDs that currently have a staged
+// PendingVersion waiting to be activated.
+func (m *Manager) PendingToolIDs() []string {
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return nil
+	}
+	entries, err := os.ReadDir(m.toolsDir)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		state, err := m.readStateLocked(entry.Name())
+		if err == nil && state.PendingVersion != "" && state.PendingVersion != state.ActiveVersion {
+			ids = append(ids, entry.Name())
+		}
+	}
+	return ids
+}
+
+// SetPinnedVersion records or clears a version pin in state.json for toolID.
+func (m *Manager) SetPinnedVersion(toolID, version string) (ToolState, error) {
+	version = strings.TrimSpace(version)
+	if version != "" {
+		if err := validateSegment(version); err != nil {
+			return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, version)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.readStateLocked(toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
+	state.ToolID = toolID
+	state.PinnedVersion = version
+	if err := m.writeStateLocked(state); err != nil {
+		return ToolState{}, err
+	}
+	return state, nil
 }
 
 func hasConfiguredReleaseSource(spec ToolSpec) bool {
@@ -732,19 +989,30 @@ func (m *Manager) CanCheckUpdates(spec ToolSpec) bool {
 // or uses an isolated package-manager install (with active proxy env vars) for tools
 // that do not publish standalone platform binaries on upstream release feeds.
 func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
+	return m.installOrStageLatest(ctx, spec, false, progress)
+}
+
+// StageLatest queries the configured ReleaseProvider (or isolated package-manager
+// installer) and stages the latest release as PendingVersion without disrupting
+// the currently active version.
+func (m *Manager) StageLatest(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
+	return m.installOrStageLatest(ctx, spec, true, progress)
+}
+
+func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, stageOnly bool, progress func(InstallProgress)) (ToolState, error) {
 	if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || !hasConfiguredReleaseSource(spec)) {
-		return m.installFromPackage(ctx, spec, progress)
+		return m.installFromPackage(ctx, spec, stageOnly, progress)
 	}
 	if m.provider == nil {
 		if spec.PackageInstall != nil {
-			return m.installFromPackage(ctx, spec, progress)
+			return m.installFromPackage(ctx, spec, stageOnly, progress)
 		}
 		return ToolState{}, ErrNoReleaseProvider
 	}
 	info, err := m.provider.LatestRelease(ctx, spec)
 	if err != nil {
 		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {
-			if state, pkgErr := m.installFromPackage(ctx, spec, progress); pkgErr == nil {
+			if state, pkgErr := m.installFromPackage(ctx, spec, stageOnly, progress); pkgErr == nil {
 				return state, nil
 			} else {
 				return ToolState{}, fmt.Errorf("%v (package fallback failed: %w)", err, pkgErr)
@@ -754,7 +1022,7 @@ func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress fun
 	}
 	if info.Asset == nil {
 		if !m.customProvider && spec.PackageInstall != nil {
-			return m.installFromPackage(ctx, spec, progress)
+			return m.installFromPackage(ctx, spec, stageOnly, progress)
 		}
 		return ToolState{}, fmt.Errorf("release %s for %s has no downloadable asset", info.Version, spec.ID)
 	}
@@ -762,7 +1030,7 @@ func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress fun
 	if asset.Version == "" {
 		asset.Version = info.Version
 	}
-	return m.Install(ctx, spec, asset, progress)
+	return m.installOrStage(ctx, spec, asset, stageOnly, progress)
 }
 
 // Rollback switches ActiveVersion back to PreviousVersion (1-click rollback)
@@ -799,6 +1067,9 @@ func (m *Manager) Rollback(toolID string) (ToolState, error) {
 	state.ActiveVersion, state.PreviousVersion = state.PreviousVersion, state.ActiveVersion
 	state.ActiveBinary, state.PreviousBinary = state.PreviousBinary, state.ActiveBinary
 	state.SHA256, state.PreviousSHA256 = state.PreviousSHA256, state.SHA256
+	state.PendingVersion = ""
+	state.PendingBinary = ""
+	state.PendingSHA256 = ""
 	if err := m.writeStateLocked(state); err != nil {
 		return ToolState{}, err
 	}
@@ -902,7 +1173,7 @@ func (m *Manager) pruneOldVersionsLocked(toolDir string, state ToolState) {
 		if !entry.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-		if name == state.ActiveVersion || name == state.PreviousVersion {
+		if name == state.ActiveVersion || name == state.PreviousVersion || name == state.PendingVersion {
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(toolDir, name))

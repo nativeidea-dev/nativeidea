@@ -83,6 +83,7 @@ type goDebugSession struct {
 	missingAdapter    *core.Signal[*dapclient.MissingAdapterError]
 	cancel            context.CancelFunc
 	done              chan struct{}
+	onFinished        func()
 	root              string
 	frameRequest      uint64
 }
@@ -108,10 +109,13 @@ func (s *goDebugSession) markFinished() {
 	if s == nil {
 		return
 	}
-	s.finished.Store(true)
+	wasFinished := s.finished.Swap(true)
 	s.cmdPID.Store(0)
 	s.jvmPID.Store(0)
 	s.gracefulExiting.Store(false)
+	if !wasFinished && s.onFinished != nil {
+		s.onFinished()
+	}
 }
 
 func (s *goDebugSession) stopOrForceKill() {
@@ -353,6 +357,7 @@ func (w *workbench) handleDebugSessionTerminated(tree *projectTree) {
 		return
 	}
 	w.clearFieldWatchHints(tree, nil)
+	w.tryActivatePendingToolsAsync()
 	if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).HideOnTermination {
 		return
 	}
@@ -665,6 +670,11 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 	if sessionID == "" {
 		sessionID = config.Name
 	}
+	if isPythonConfig(config) {
+		w.tryActivatePendingTool("debugpy")
+	} else {
+		w.tryActivatePendingTool("dlv")
+	}
 	session := &goDebugSession{
 		config: config, ctx: ctx, executionConsole: console, managedInServices: managedInServices,
 		status: core.NewSignal(cx, status), active: core.NewSignal(cx, true), stopping: core.NewSignal(cx, false),
@@ -676,6 +686,7 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		missingDebugpy: core.NewSignal(cx, ""), cancel: cancel,
 		done: make(chan struct{}),
 	}
+	w.trackActiveDebugSession(session)
 	if i := slices.Index(tabs, replace); i >= 0 {
 		replace.cancel()
 		session.pinned.Set(replace.pinned.Get())

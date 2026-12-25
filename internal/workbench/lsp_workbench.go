@@ -126,13 +126,14 @@ func normalizeLSPGlobalPreferencesForToolsDir(p languageServersGlobalPreferences
 	}
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		cfg.PinnedVersion = strings.TrimSpace(cfg.PinnedVersion)
 		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, managedToolsDir) {
 			cfg.CustomPath = ""
 			if cfg.Mode == toolchain.ModeCustom {
 				cfg.Mode = ""
 			}
 		}
-		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
+		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" && cfg.PinnedVersion == "" {
 			delete(out.Overrides, id)
 		} else {
 			out.Overrides[id] = cfg
@@ -168,13 +169,14 @@ func normalizeLSPProjectPreferencesForToolsDir(p languageServersProjectPreferenc
 	out := cloneLSPProjectPreferences(p)
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		cfg.PinnedVersion = strings.TrimSpace(cfg.PinnedVersion)
 		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, managedToolsDir) {
 			cfg.CustomPath = ""
 			if cfg.Mode == toolchain.ModeCustom {
 				cfg.Mode = ""
 			}
 		}
-		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
+		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" && cfg.PinnedVersion == "" {
 			delete(out.Overrides, id)
 		} else {
 			out.Overrides[id] = cfg

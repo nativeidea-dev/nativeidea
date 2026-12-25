@@ -98,9 +98,19 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &goSession{ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
 	settings := tree.root.GoSettings()
+	if w.tryActivatePendingTool("gopls") {
+		w.lspResolveCache = nil
+	}
 	goplsExecutable := w.resolveGoplsExecutable(tree)
+	tracker := w.ensureActiveToolTracker()
+	tracker.acquire("gopls")
 	tree.goService.Set(s)
 	go func() {
+		defer func() {
+			if becameIdle := tracker.release("gopls"); len(becameIdle) > 0 {
+				w.tryActivatePendingToolsAsync(becameIdle...)
+			}
+		}()
 		defer cancel()
 		diagnostics := func(d gols.Diagnostics) {
 			w.receiveGoDiagnostics(tree, s, d)

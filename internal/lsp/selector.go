@@ -12,9 +12,10 @@ import (
 
 // ServerConfig holds user/project configuration for an individual server ID.
 type ServerConfig struct {
-	Disabled   *bool                    `json:"disabled,omitempty"`
-	Mode       toolchain.ResolutionMode `json:"mode,omitempty"`
-	CustomPath string                   `json:"customPath,omitempty"`
+	Disabled      *bool                    `json:"disabled,omitempty"`
+	Mode          toolchain.ResolutionMode `json:"mode,omitempty"`
+	CustomPath    string                   `json:"customPath,omitempty"`
+	PinnedVersion string                   `json:"pinnedVersion,omitempty"`
 }
 
 // SelectionRequest supplies all inputs needed for deterministic multi-LSP selection.

@@ -213,6 +213,23 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			continue
 		}
 		exePath := entry.Resolution.Path
+		toolID := spec.ToolID
+		if toolID == "" {
+			toolID = spec.ID
+		}
+		if w.tryActivatePendingTool(toolID) {
+			w.lspResolveCache = nil
+			if refreshed := w.selectLSPForFile(tree, plan.LanguageID, ""); refreshed.Primary != nil && refreshed.Primary.Spec.ID == spec.ID && refreshed.Primary.Resolution.Path != "" {
+				exePath = refreshed.Primary.Resolution.Path
+			} else {
+				for _, aux := range refreshed.Auxiliaries {
+					if aux.Spec.ID == spec.ID && aux.Resolution.Path != "" {
+						exePath = aux.Resolution.Path
+						break
+					}
+				}
+			}
+		}
 		session := lsp.NewSession(lsp.SessionOptions{
 			Root:       tree.root.Path,
 			Spec:       spec,
@@ -239,6 +256,13 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 				tree.lsp.mu.Unlock()
 				if err != nil {
 					tree.lsp.appendLog(id, "state="+string(state)+" err="+err.Error())
+				}
+				if state == lsp.StateStopped || state == lsp.StateIdle || state == lsp.StateFailed {
+					if id == "jdtls" {
+						w.tryActivatePendingToolsAsync(toolID, "java-debug")
+					} else {
+						w.tryActivatePendingToolsAsync(toolID)
+					}
 				}
 				w.cx.Post(func() {
 					if w.project.Get() == tree {
