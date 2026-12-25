@@ -52,10 +52,18 @@ func gitLogFormatDate(cx *core.Scope, prefs datePreferences, date, now time.Time
 		return ""
 	}
 	formatted := prefs.format(cx, date, now)
-	// Ensure 2-digit hour padding (e.g. "09:46" instead of "9:46") for crisp vertical column alignment.
+	// Only zero-pad pure 24-hour H:MM tokens (e.g. "9:46" -> "09:46", "0:05" -> "00:05")
+	// so 12-hour ICU strings such as "9:05\u202fAM" or "9:05 AM" are never malformed.
+	if prefs.Override && !prefs.Use24Hour {
+		return formatted
+	}
 	if space := strings.LastIndexByte(formatted, ' '); space >= 0 {
 		clock := formatted[space+1:]
-		if colon := strings.IndexByte(clock, ':'); colon == 1 && clock[0] >= '0' && clock[0] <= '9' {
+		if len(clock) == 4 &&
+			clock[0] >= '0' && clock[0] <= '9' &&
+			clock[1] == ':' &&
+			clock[2] >= '0' && clock[2] <= '9' &&
+			clock[3] >= '0' && clock[3] <= '9' {
 			formatted = formatted[:space+1] + "0" + clock
 		}
 	}

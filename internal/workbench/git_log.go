@@ -1296,7 +1296,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 						},
 						Children: []core.Node{core.Show{When: func() bool { return len(selection.Keys()) > 0 },
 							Then: func(cx *core.Scope) core.Node {
-								return w.gitLogDetailsColumn(cx, tree, resolveLogTargetRoot, projectPathForLogFile, primaryHash, details, detailsErr, selectedChange, openCommitFileDiff, selectCommitHash, resetPage)
+								return w.gitLogDetailsColumn(cx, tree, tab, resolveLogTargetRoot, projectPathForLogFile, primaryHash, details, detailsErr, selectedChange, openCommitFileDiff, selectCommitHash, resetPage)
 							},
 							Else: func(cx *core.Scope) core.Node { return gitPanelEmpty(cx, tr.GitSelectDetailsCommit) },
 						}}},
@@ -1399,6 +1399,7 @@ func collectTreeFolderIDs(items []base.TreeItem) []string {
 func (w *workbench) gitLogDetailsColumn(
 	cx *core.Scope,
 	tree *projectTree,
+	tab gitTab,
 	targetRoot func() string,
 	projectPathForFile func(string) string,
 	hash func() string,
@@ -1986,31 +1987,41 @@ func (w *workbench) gitLogDetailsColumn(
 								Children: refNodes,
 							})
 						}
-						if len(d.Branches) > 0 {
-							sortedBranches := slices.Clone(d.Branches)
-							headBranch := ""
-							if h := g.head.Get(); h != nil {
-								headBranch = h.Branch
+						containingRefs := d.ContainingRefs
+						if len(containingRefs) == 0 && len(d.Branches) > 0 {
+							containingRefs = make([]workspace.GitContainingRef, 0, len(d.Branches))
+							for _, bName := range d.Branches {
+								containingRefs = append(containingRefs, workspace.GitContainingRef{
+									FullName:  "refs/heads/" + bName,
+									ShortName: bName,
+								})
 							}
-							slices.SortFunc(sortedBranches, func(a, b string) int {
-								aRemote := strings.Contains(a, "/")
-								bRemote := strings.Contains(b, "/")
-								if a == headBranch && b != headBranch {
+						}
+						if len(containingRefs) > 0 {
+							sortedRefs := slices.Clone(containingRefs)
+							headFull := ""
+							if h := g.head.Get(); h != nil && h.Branch != "" {
+								headFull = "refs/heads/" + h.Branch
+							}
+							slices.SortFunc(sortedRefs, func(a, b workspace.GitContainingRef) int {
+								if a.FullName == headFull && b.FullName != headFull {
 									return -1
 								}
-								if b == headBranch && a != headBranch {
+								if b.FullName == headFull && a.FullName != headFull {
 									return 1
 								}
+								aRemote := a.IsRemote || strings.HasPrefix(a.FullName, "refs/remotes/")
+								bRemote := b.IsRemote || strings.HasPrefix(b.FullName, "refs/remotes/")
 								if aRemote != bRemote {
 									if !aRemote {
 										return -1
 									}
 									return 1
 								}
-								return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+								return strings.Compare(strings.ToLower(a.ShortName), strings.ToLower(b.ShortName))
 							})
 							const maxShownBranches = 12
-							shown := sortedBranches
+							shown := sortedRefs
 							extraCount := 0
 							if len(shown) > maxShownBranches {
 								extraCount = len(shown) - maxShownBranches
@@ -2024,15 +2035,11 @@ func (w *workbench) gitLogDetailsColumn(
 									StyleFunc: ui.Colored(role(cx, "textMuted")),
 								},
 							}
-							for i, bName := range shown {
-								branch := bName
-								fullRef := "refs/heads/" + branch
-								if strings.Contains(branch, "/") {
-									fullRef = "refs/remotes/" + branch
-								}
+							for i, item := range shown {
+								ref := item
 								btn := base.Button{
-									TestID: "git-log.meta-branch." + branch,
-									Label:  branch,
+									TestID: "git-log.meta-branch." + ref.ShortName,
+									Label:  ref.ShortName,
 									Style:  core.Style{Padding: core.Symmetric(0, 1), CornerRadius: 3},
 									StyleFunc: func() core.Style {
 										s := hoverStyle(cx)
@@ -2040,10 +2047,19 @@ func (w *workbench) gitLogDetailsColumn(
 										return s
 									},
 									OnPress: func(core.PressEvent) {
-										w.selectGitLogBranch(tree, gitLogBranch{ref: fullRef, label: branch}, resetPage)
+										target := gitLogBranch{ref: ref.FullName, label: ref.ShortName}
+										if tab.kind != gitLogTab {
+											w.cx.Batch(func() {
+												tree.git.logSelectFirst.Set(true)
+												tree.git.logBranch.Set(target)
+											})
+											w.showGitTab(tree, gitTab{kind: gitLogTab})
+											return
+										}
+										w.selectGitLogBranch(tree, target, resetPage)
 									},
 									Children: []core.Node{
-										core.Text{Content: branch, Style: core.Style{FontSize: bodySize}},
+										core.Text{Content: ref.ShortName, Style: core.Style{FontSize: bodySize}},
 									},
 								}
 								if i < len(shown)-1 {

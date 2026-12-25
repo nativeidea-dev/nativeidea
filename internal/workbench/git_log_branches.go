@@ -1071,58 +1071,76 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		func() { cx.Batch(func() { st.date.Set(gitLogDateFilter{}); resetPageLimit() }) },
 	)
 
-	pathsFilterBtn := core.Show{
-		When: func() bool { return st.tab.kind != gitFileHistoryTab && st.tab.kind != gitSelectionHistoryTab },
+	pathsMenuItems := func() []desktop.MenuItem {
+		ps := st.paths.Get()
+		items := []desktop.MenuItem{
+			{Label: tr.GitLogFilterAll(), Checkable: true, Checked: len(ps) == 0, OnSelect: func() {
+				cx.Batch(func() { st.paths.Set(nil); resetPageLimit() })
+			}},
+			{Separator: true},
+			{Label: tr.GitLogFilterSelect(), OnSelect: func() {
+				w.openGitLogPrompt(&gitLogPromptState{
+					tree:    tree,
+					kind:    gitLogPromptFilterPaths,
+					initial: strings.Join(ps, "\n"),
+					onText: func(raw string) {
+						var parsed []string
+						for line := range strings.SplitSeq(raw, "\n") {
+							if p := strings.TrimSpace(line); p != "" {
+								parsed = append(parsed, p)
+							}
+						}
+						cx.Batch(func() { st.paths.Set(parsed); resetPageLimit() })
+					},
+				})
+			}},
+		}
+		if b := w.active.Get(); b != nil && b.disk != nil {
+			activePath := b.path.Get()
+			items = append(items, desktop.MenuItem{
+				Label: activePath, Checkable: true, Checked: slices.Equal(ps, []string{activePath}),
+				OnSelect: func() {
+					cx.Batch(func() { st.paths.Set([]string{activePath}); resetPageLimit() })
+				},
+			})
+		}
+		return items
+	}
+
+	pathsLabel := func() string {
+		ps := st.paths.Get()
+		if len(ps) == 1 {
+			return tr.GitLogFilterPathsValue(ps[0])
+		}
+		if len(ps) > 1 {
+			return tr.GitLogFilterPathsValue(ps[0] + " (+" + strconv.Itoa(len(ps)-1) + ")")
+		}
+		return tr.GitLogFilterPaths()
+	}
+
+	pathsSupported := st.tab.kind != gitFileHistoryTab && st.tab.kind != gitSelectionHistoryTab
+	pathsActivePill := core.Show{
+		When: func() bool { return pathsSupported && len(st.paths.Get()) > 0 },
 		Then: func(cx *core.Scope) core.Node {
 			return filterPill(
 				"git-log.filter-paths", "git-log.clear-paths",
 				func() bool { return len(st.paths.Get()) > 0 },
-				func() string {
-					ps := st.paths.Get()
-					if len(ps) == 1 {
-						return tr.GitLogFilterPathsValue(ps[0])
-					}
-					if len(ps) > 1 {
-						return tr.GitLogFilterPathsValue(ps[0] + " (+" + strconv.Itoa(len(ps)-1) + ")")
-					}
-					return tr.GitLogFilterPaths()
-				},
+				pathsLabel,
+				120, false,
+				pathsMenuItems,
+				func() { cx.Batch(func() { st.paths.Set(nil); resetPageLimit() }) },
+			)
+		},
+	}
+	pathsOverflowBtn := core.Show{
+		When: func() bool { return pathsSupported && len(st.paths.Get()) == 0 },
+		Then: func(cx *core.Scope) core.Node {
+			return filterPill(
+				"git-log.filter-paths", "git-log.clear-paths",
+				func() bool { return false },
+				pathsLabel,
 				120, true,
-				func() []desktop.MenuItem {
-					ps := st.paths.Get()
-					items := []desktop.MenuItem{
-						{Label: tr.GitLogFilterAll(), Checkable: true, Checked: len(ps) == 0, OnSelect: func() {
-							cx.Batch(func() { st.paths.Set(nil); resetPageLimit() })
-						}},
-						{Separator: true},
-						{Label: tr.GitLogFilterSelect(), OnSelect: func() {
-							w.openGitLogPrompt(&gitLogPromptState{
-								tree:    tree,
-								kind:    gitLogPromptFilterPaths,
-								initial: strings.Join(ps, "\n"),
-								onText: func(raw string) {
-									var parsed []string
-									for line := range strings.SplitSeq(raw, "\n") {
-										if p := strings.TrimSpace(line); p != "" {
-											parsed = append(parsed, p)
-										}
-									}
-									cx.Batch(func() { st.paths.Set(parsed); resetPageLimit() })
-								},
-							})
-						}},
-					}
-					if b := w.active.Get(); b != nil && b.disk != nil {
-						activePath := b.path.Get()
-						items = append(items, desktop.MenuItem{
-							Label: activePath, Checkable: true, Checked: slices.Equal(ps, []string{activePath}),
-							OnSelect: func() {
-								cx.Batch(func() { st.paths.Set([]string{activePath}); resetPageLimit() })
-							},
-						})
-					}
-					return items
-				},
+				pathsMenuItems,
 				func() { cx.Batch(func() { st.paths.Set(nil); resetPageLimit() }) },
 			)
 		},
@@ -1260,6 +1278,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 					branchFilter,
 					userFilterBtn,
 					dateFilterBtn,
+					pathsActivePill,
 				},
 			},
 		},
@@ -1268,7 +1287,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		TestID: "git-log.toolbar-actions",
 		Style:  row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink, AlignItems: core.AlignCenter}),
 		Children: []core.Node{
-			pathsFilterBtn,
+			pathsOverflowBtn,
 			bookmarksBtn,
 			newLogTabBtn,
 			sortOrderBtn,
