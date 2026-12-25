@@ -25,7 +25,7 @@ func (w *workbench) graphqlConfigEndpoints(b *buffer) []workspace.GraphQLEndpoin
 	if !workspace.IsGraphQLConfig(path) {
 		return nil
 	}
-	if tree := w.project.Get(); tree != nil {
+	if tree := w.bufferProjectTree(b); tree != nil {
 		if schema := tree.graphql.schema(path); schema != nil && schema.Config == path {
 			return schema.Endpoints
 		}

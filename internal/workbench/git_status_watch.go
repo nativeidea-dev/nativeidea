@@ -184,11 +184,12 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 		defer ticker.Stop()
 
 		var (
-			haveBaseline bool
-			lastMetaHash uint64
-			lastExpanded []string
-			lastDirMtime map[string]int64
-			bgTicks      int
+			haveBaseline    bool
+			lastMetaHash    uint64
+			lastExpanded    []string
+			lastDirMtime    map[string]int64
+			lastFingerprint time.Time
+			bgTicks         int
 		)
 		for {
 			woke := false
@@ -201,6 +202,9 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 			case <-ticker.C:
 			}
 			if !enabled.Load() || !active.Load() {
+				continue
+			}
+			if woke && haveBaseline && time.Since(lastFingerprint) < gitStatusWatchInterval {
 				continue
 			}
 			if !woke && !foreground.Load() {
@@ -220,6 +224,7 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 				continue
 			}
 			metaHash, dirMtime := computeGitWatchFingerprint(tree.root.Path, roots, expanded)
+			lastFingerprint = time.Now()
 			if !haveBaseline || !slices.Equal(expanded, lastExpanded) {
 				haveBaseline = true
 				lastMetaHash = metaHash

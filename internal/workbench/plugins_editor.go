@@ -1148,7 +1148,7 @@ func (w *workbench) watchPluginGutterIcons(cx *core.Scope, b *buffer) func() []e
 			if path == "" {
 				return nil
 			}
-			tree := w.project.Get()
+			tree := w.bufferProjectTree(b)
 			projectRoot := ""
 			var extRoots []string
 			if tree != nil && tree.root != nil {
@@ -1275,6 +1275,13 @@ func (w *workbench) pluginDiagnosticsGrouped(path string) []struct {
 	producer string
 	items    []baseeditor.Diagnostic
 } {
+	return w.pluginDiagnosticsGroupedFor(w.project.Get(), path)
+}
+
+func (w *workbench) pluginDiagnosticsGroupedFor(tree *projectTree, path string) []struct {
+	producer string
+	items    []baseeditor.Diagnostic
+} {
 	if w == nil || w.plugins == nil || w.plugins.editor == nil || path == "" {
 		return nil
 	}
@@ -1286,7 +1293,7 @@ func (w *workbench) pluginDiagnosticsGrouped(path string) []struct {
 	if !isPluginVirtualDocumentID(path) {
 		clean = filepath.Clean(path)
 	}
-	overrides := w.activeInspectionOverrides()
+	overrides := w.inspectionOverridesFor(tree)
 	var keys []string
 	for k, set := range w.plugins.editor.diagnostics {
 		if set.path == clean {
@@ -1316,7 +1323,11 @@ func (w *workbench) pluginDiagnosticsGrouped(path string) []struct {
 }
 
 func (w *workbench) pluginProblems(path string) []baseeditor.Diagnostic {
-	grouped := w.pluginDiagnosticsGrouped(path)
+	return w.pluginProblemsForTree(w.project.Get(), path)
+}
+
+func (w *workbench) pluginProblemsForTree(tree *projectTree, path string) []baseeditor.Diagnostic {
+	grouped := w.pluginDiagnosticsGroupedFor(tree, path)
 	if len(grouped) == 0 {
 		return nil
 	}
@@ -1331,15 +1342,16 @@ func (w *workbench) pluginProblemsForBuffer(b *buffer) []baseeditor.Diagnostic {
 	if w == nil || b == nil {
 		return nil
 	}
+	tree := w.bufferProjectTree(b)
 	if b.virtualDoc != nil {
 		var out []baseeditor.Diagnostic
-		out = append(out, w.pluginProblems(b.virtualDoc.documentID)...)
+		out = append(out, w.pluginProblemsForTree(tree, b.virtualDoc.documentID)...)
 		if p := strings.TrimSpace(b.path.Get()); p != "" && p != b.virtualDoc.documentID {
-			out = append(out, w.pluginProblems(p)...)
+			out = append(out, w.pluginProblemsForTree(tree, p)...)
 		}
 		return out
 	}
-	return w.pluginProblems(b.path.Get())
+	return w.pluginProblemsForTree(tree, b.path.Get())
 }
 
 func (w *workbench) allPluginDiagnosticPaths() []string {

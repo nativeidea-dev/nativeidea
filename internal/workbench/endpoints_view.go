@@ -957,7 +957,12 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	})
 
-	moduleOptions := func() []ui.Option[string] {
+	sameSelectOptions := func(a, b []ui.Option[string]) bool {
+		return slices.EqualFunc(a, b, func(x, y ui.Option[string]) bool {
+			return x.Value == y.Value && x.Label == y.Label
+		})
+	}
+	moduleOptionsMemo := core.NewMemoFunc(cx, func() []ui.Option[string] {
 		t := locales.For(cx)
 		opts := []ui.Option[string]{{Value: "ALL", Label: t.EndpointsAllModules()}}
 		seen := make(map[string]bool)
@@ -973,7 +978,8 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			opts = append(opts, ui.Option[string]{Value: m, Label: m})
 		}
 		return opts
-	}
+	}, sameSelectOptions)
+	moduleOptions := moduleOptionsMemo.Get
 
 	typeOptions := func() []ui.Option[string] {
 		t := locales.For(cx)
@@ -987,7 +993,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	}
 
-	frameworkOptions := func() []ui.Option[string] {
+	frameworkOptionsMemo := core.NewMemoFunc(cx, func() []ui.Option[string] {
 		t := locales.For(cx)
 		opts := []ui.Option[string]{{Value: "ALL", Label: t.EndpointsAllFrameworks()}}
 		seen := make(map[string]bool)
@@ -1003,7 +1009,8 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			opts = append(opts, ui.Option[string]{Value: fw, Label: fw})
 		}
 		return opts
-	}
+	}, sameSelectOptions)
+	frameworkOptions := frameworkOptionsMemo.Get
 
 	methodOptions := func() []ui.Option[string] {
 		t := locales.For(cx)

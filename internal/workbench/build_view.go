@@ -37,18 +37,10 @@ func projectHasGoBuild(tree *projectTree) bool {
 	if tree == nil {
 		return false
 	}
-	if tab := tree.w.active.Get(); tab != nil && goFile(tab.path.Get()) {
+	if tab := tree.activeTab(); tab != nil && goFile(tab.path.Get()) {
 		return true
 	}
-	tree.revision.Get()
-	if directory := tree.dirs["."]; directory != nil {
-		for _, entry := range directory.Entries {
-			if entry.Name() == "go.mod" || entry.Name() == "go.work" {
-				return true
-			}
-		}
-	}
-	return false
+	return tree.hasGoModOrWork()
 }
 
 func (w *workbench) defaultProjectBuildAction(tree *projectTree) string {

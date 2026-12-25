@@ -57,6 +57,13 @@ type document struct {
 	syncing               bool
 	refreshAfterSave      bool
 	sharedWindow          bool
+	javaRunCfgValid       bool
+	javaRunCfgTree        *projectTree
+	javaRunCfgPath        string
+	javaRunCfgVersion     uint64
+	javaRunCfgTreeRev     int
+	javaRunCfgValue       goRunConfig
+	javaRunCfgOK          bool
 }
 
 type spellingReport struct {
@@ -162,6 +169,7 @@ type workbench struct {
 	editorGeneralPreferences     *core.Persisted[editorGeneralPreferences]
 	editorGeneralProjects        *core.Persisted[map[string]editorGeneralOverrides]
 	currentEditorGeneral         *core.Memo[editorGeneralPreferences]
+	customKeymapProfiles         *core.Memo[map[string]keymapCustomProfile]
 	codeStylePreferences         *core.Persisted[codeStylePreferences]
 	codeStyleProjects            *core.Persisted[map[string]codeStylePreferences]
 	inspectionPreferences        *core.Persisted[inspectionPreferences]
@@ -317,7 +325,6 @@ type workbench struct {
 	externalDiff                 *core.Persisted[externalDiffPreferences]
 	externalToolPrompt           *externalToolPrompt
 	runChooser                   *core.Signal[runChooserMode]
-	runChooserAnchor             *core.Ref
 	runConfigTarget              string
 	runConfigDraftSeed           *goRunConfig
 	runConfigInvoker             *core.Ref
@@ -362,7 +369,6 @@ type workbench struct {
 	newProject                   *projectWizard
 	clonePreferences             *core.Persisted[clonePreferences]
 	branchDialog                 *gitBranchDialog
-	branchWidgetAnchor           *core.Ref
 	tagDialog                    *gitTagDialog
 	resetDialog                  *gitResetDialog
 	integrationDialog            *gitIntegrationDialog
@@ -561,7 +567,6 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 		externalDiff:               core.NewPersisted(cx, "externalDiff", defaultExternalDiffPreferences, core.PersistOptions{}),
 		gitAnnotationPrefs:         core.NewPersisted(cx, "gitAnnotationOptions", defaultGitAnnotationOptions(), core.PersistOptions{}),
 		runChooser:                 core.NewSignal(cx, runChooserClosed),
-		runChooserAnchor:           new(core.Ref),
 		commandHistory:             core.NewPersisted(cx, "runAnythingHistory", map[string][]string{}, core.PersistOptions{}),
 		httpEnvironments:           core.NewPersisted(cx, "httpEnvironments", map[string]string{}, core.PersistOptions{}),
 		httpProxy:                  core.NewPersisted(cx, "httpProxy", workspace.HTTPProxySettings{}, core.PersistOptions{}),
@@ -751,6 +756,9 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 	w.httpProxyRuntime = newHTTPProxyRuntime(cx, w.httpProxy)
 	w.currentEditorGeneral = core.NewMemo(cx, w.effectiveEditorGeneral)
 	w.currentEditorFont = core.NewMemo(cx, w.effectiveEditorFont)
+	w.customKeymapProfiles = core.NewMemoFunc(cx, func() map[string]keymapCustomProfile {
+		return keymapCustomProfiles(w.keymap.Get())
+	}, nil)
 	w.group = core.NewSignal(cx, first)
 	w.editorLayout = core.NewSignal(cx, &editorLayout{group: first})
 	w.active = core.NewMemo(cx, func() *buffer { return w.group.Get().active.Get() })
@@ -1026,9 +1034,8 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 					break
 				}
 			}
-			if previousTab != nil && previousTab.content != nil {
-				previousTab.content.Dispose()
-				previousTab.content = nil
+			if previousTab != nil {
+				previousTab.disposeHolders()
 			}
 			if previous != nil {
 				w.disposeProjectTree(previous)
@@ -1160,10 +1167,7 @@ func (w *workbench) leaveProject() {
 	w.saveClosingEditorSession()
 	w.cancelPendingProjectTabPersist()
 	for _, tab := range w.projectTabs.GetUntracked() {
-		if tab.content != nil {
-			tab.content.Dispose()
-			tab.content = nil
-		}
+		tab.disposeHolders()
 	}
 	if tree := w.project.Get(); tree != nil {
 		w.disposeProjectTree(tree)

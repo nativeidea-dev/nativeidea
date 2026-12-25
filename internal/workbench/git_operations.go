@@ -84,10 +84,10 @@ func (w *workbench) gitOperationActions() actionCatalog {
 }
 
 func (w *workbench) gitOperationWidget(cx *core.Scope, tree *projectTree) core.Node {
-	tr := locales.For(cx)
 	state := tree.git.conflicts
 	active := tree.git.activeOp
 	return core.Dynamic(func(cx *core.Scope) core.Node {
+		tr := locales.For(cx)
 		status := state.Get()
 		op := active.Get()
 		var buttons []core.Node

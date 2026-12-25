@@ -266,10 +266,11 @@ func (w *workbench) restoreEditorSession(tree *projectTree, session editorSessio
 		return
 	}
 	w.group.Get().content.Dispose()
-	w.editorLayout.Set(layout)
+	w.setActiveEditorLayout(layout)
 	if focused == nil {
 		focused = layout.groups()[0]
 	}
+	w.setActiveEditorGroup(focused)
 	w.setActiveTab(focused.active.Get())
 	w.recordNavigation(w.active.Get(), false)
 	w.focusActiveEditor()

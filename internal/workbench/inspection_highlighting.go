@@ -68,7 +68,7 @@ func (w *workbench) inspectionTypoDecorations(cx *core.Scope, b *buffer) []edito
 			addProducer(g.producer, g.items)
 		}
 	}
-	for _, g := range w.pluginDiagnosticsGrouped(b.path.Get()) {
+	for _, g := range w.pluginDiagnosticsGroupedFor(tree, b.path.Get()) {
 		addProducer(g.producer, g.items)
 	}
 	addProducer("syntax", w.graphqlDiagnostics(b))

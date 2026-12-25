@@ -450,7 +450,7 @@ func (w *workbench) openEditorInSplit(root *workspace.Folder, path string, open 
 		return
 	}
 	if opposite := w.oppositeGroup(from); opposite != nil {
-		w.group.Set(opposite)
+		w.setActiveEditorGroup(opposite)
 		w.openEditor(root, path, open)
 		return
 	}
@@ -461,8 +461,8 @@ func (w *workbench) openEditorInSplit(root *workspace.Folder, path string, open 
 		first:  &editorLayout{group: from},
 		second: &editorLayout{group: to},
 	})
-	w.editorLayout.Set(next)
-	w.group.Set(to)
+	w.setActiveEditorLayout(next)
+	w.setActiveEditorGroup(to)
 	w.openEditor(root, path, open)
 }
 

@@ -212,6 +212,50 @@ func (w *workbench) projectShell(cx *core.Scope) core.Node {
 		}
 		return tab.content
 	}
+	ensureTabToolbarLeft := func(tab *projectTab) *core.Holder {
+		if tab == nil || tab.tree == nil {
+			return nil
+		}
+		if tab.toolbarLeft == nil {
+			tree := tab.tree
+			holder := core.NewHolder(shellCX, func(cx *core.Scope) core.Node {
+				return core.Group{
+					core.Show{When: func() bool { return w.mainToolbarItems.Get().Project }, Then: func(cx *core.Scope) core.Node { return w.projectWidget(cx, tree) }},
+					core.Show{When: func() bool { return w.mainToolbarItems.Get().Branch }, Then: func(cx *core.Scope) core.Node { return w.branchWidget(cx, tree) }},
+					w.gitOperationWidget(cx, tree),
+				}
+			})
+			tab.toolbarLeft = holder
+			shellCX.Run(func() {
+				shellCX.Cleanup(func() {
+					if tab.toolbarLeft == holder {
+						tab.toolbarLeft = nil
+					}
+				})
+			})
+		}
+		return tab.toolbarLeft
+	}
+	ensureTabToolbarRight := func(tab *projectTab) *core.Holder {
+		if tab == nil || tab.tree == nil {
+			return nil
+		}
+		if tab.toolbarRight == nil {
+			tree := tab.tree
+			holder := core.NewHolder(shellCX, func(cx *core.Scope) core.Node {
+				return w.executionButton(cx, tree)
+			})
+			tab.toolbarRight = holder
+			shellCX.Run(func() {
+				shellCX.Cleanup(func() {
+					if tab.toolbarRight == holder {
+						tab.toolbarRight = nil
+					}
+				})
+			})
+		}
+		return tab.toolbarRight
+	}
 	activeTab := core.NewMemo(cx, func() *projectTab {
 		tree := w.project.Get()
 		if tree == nil {
@@ -252,7 +296,12 @@ func (w *workbench) projectShell(cx *core.Scope) core.Node {
 				search.StyleFunc = func() core.Style { return w.toolbarIconStyle(cx) }
 				return core.Group{
 					core.Dynamic(func(cx *core.Scope) core.Node {
-						tree := w.project.Get()
+						if tab := activeTab.Get(); tab != nil {
+							if holder := ensureTabToolbarLeft(tab); holder != nil {
+								return holder.Place()
+							}
+						}
+						tree := activeFallbackTree.Get()
 						if tree == nil {
 							return nil
 						}
@@ -271,7 +320,12 @@ func (w *workbench) projectShell(cx *core.Scope) core.Node {
 						StyleFunc: func() core.Style { return w.toolbarItemGapStyle(cx) },
 						Children: []core.Node{
 							core.Dynamic(func(cx *core.Scope) core.Node {
-								tree := w.project.Get()
+								if tab := activeTab.Get(); tab != nil {
+									if holder := ensureTabToolbarRight(tab); holder != nil {
+										return holder.Place()
+									}
+								}
+								tree := activeFallbackTree.Get()
 								if tree == nil {
 									return nil
 								}

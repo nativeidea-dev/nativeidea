@@ -337,7 +337,7 @@ func (w *workbench) lspEditorProblemsGrouped(tree *projectTree, path string) []p
 	if len(raw) == 0 {
 		return nil
 	}
-	overrides := w.activeInspectionOverrides()
+	overrides := w.inspectionOverridesFor(tree)
 	var serverOrder []string
 	grouped := make(map[string][]editor.Diagnostic)
 	for _, item := range raw {
@@ -1359,7 +1359,7 @@ func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Edi
 		prefs := normalizeInlayHintPreferences(w.inlayHintPreferences.Get())
 		requestID++
 		id := requestID
-		tree := w.project.Get()
+		tree := w.bufferProjectTree(tab)
 		if tree == nil || !enabled() {
 			if len(hints.GetUntracked()) > 0 {
 				hints.Set(nil)
@@ -1380,6 +1380,11 @@ func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Edi
 			hints.Set(nil)
 		}
 		plan := w.selectLSPForFile(tree, current.languageID, current.path)
+		if len(plan.ActiveServers()) == 0 {
+			cachedReq = current
+			cachedPrefs = prefsKey
+			return
+		}
 		w.reconcileLSPSessions(tree, plan)
 		uri := w.lspDocumentURI(tree, current.path)
 		snaps := w.lspSnapshotsForLanguage(tree, current.languageID)

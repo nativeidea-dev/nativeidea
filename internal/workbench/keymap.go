@@ -48,8 +48,17 @@ func (a workbenchAction) defaultShortcuts(profile string) []string {
 	return append([]string{a.shortcut}, a.otherKeys...)
 }
 
+func (w *workbench) customKeymapProfilesFor(settings map[string]string) map[string]keymapCustomProfile {
+	if w.customKeymapProfiles != nil {
+		return w.customKeymapProfiles.Get()
+	}
+	return keymapCustomProfiles(settings)
+}
+
 func (w *workbench) primaryShortcut(a workbenchAction) string {
-	for _, key := range a.shortcuts(w.keymap.Get(), w.cx.Env().OS() == core.OSMacOS) {
+	overrides := w.keymap.Get()
+	custom := w.customKeymapProfilesFor(overrides)
+	for _, key := range a.shortcutsWithProfiles(overrides, custom, w.cx.Env().OS() == core.OSMacOS) {
 		if !isMouseKeymapBinding(key) {
 			return key
 		}
@@ -98,7 +107,7 @@ func isTerminalShellControlShortcut(binding string, macOS bool) bool {
 func (w *workbench) bindWorkbenchActionKeys(cx *core.Scope) {
 	macOS := cx.Env().OS() == core.OSMacOS
 	settings := w.keymap.Get()
-	customProfiles := keymapCustomProfiles(settings)
+	customProfiles := w.customKeymapProfilesFor(settings)
 
 	type boundGroup struct {
 		key        string
@@ -214,7 +223,7 @@ func (w *workbench) hasMultiStrokePrefix(binding string) bool {
 		return false
 	}
 	settings := w.keymap.Get()
-	customProfiles := keymapCustomProfiles(settings)
+	customProfiles := w.customKeymapProfilesFor(settings)
 	for _, a := range w.actions {
 		if a.mouseSelection {
 			continue
@@ -247,7 +256,7 @@ func (w *workbench) runEditorMappedShortcut(binding string) {
 		return
 	}
 	settings := w.keymap.Get()
-	customProfiles := keymapCustomProfiles(settings)
+	customProfiles := w.customKeymapProfilesFor(settings)
 	var editorIDs, generalIDs []string
 	for _, a := range w.actions {
 		if a.mouseSelection {

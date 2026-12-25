@@ -189,12 +189,11 @@ func (w *workbench) gitBranchActions(projectRequired func(locales.Messages) stri
 
 func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 	return core.Show{When: func() bool { return tree.git.head.Get() != nil }, Then: func(cx *core.Scope) core.Node {
-		tr := locales.For(cx)
 		ref := new(core.Ref)
-		w.branchWidgetAnchor = ref
+		tree.branchWidgetAnchor = ref
 		cx.Cleanup(func() {
-			if w.branchWidgetAnchor == ref {
-				w.branchWidgetAnchor = nil
+			if tree.branchWidgetAnchor == ref {
+				tree.branchWidgetAnchor = nil
 			}
 		})
 		expanded := func() bool {
@@ -214,6 +213,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 			return status
 		}
 		tooltipText := func() string {
+			tr := locales.For(cx)
 			head := tree.git.head.Get()
 			if head == nil {
 				return tr.GitBranches()
@@ -273,6 +273,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 					return ""
 				}, StyleFunc: func() core.Style { return w.textStyle(bodySize).Merge(core.Style{Color: role(cx, "strong")()}) }},
 				core.Dynamic(func(cx *core.Scope) core.Node {
+					tr := locales.For(cx)
 					status := currentStatus()
 					if status == nil || (status.Behind == 0 && status.Ahead == 0) {
 						return nil
@@ -311,7 +312,11 @@ func (w *workbench) showGitCheckoutRevision() {
 
 func (w *workbench) openGitBranchesDialog(form *gitBranchForm, revision bool) {
 	tree := w.project.Get()
-	invoker, anchor := core.FocusedRef(w.cx), w.branchWidgetAnchor
+	var anchor *core.Ref
+	if tree != nil {
+		anchor = tree.branchWidgetAnchor
+	}
+	invoker := core.FocusedRef(w.cx)
 	if form == nil && !revision && anchor != nil {
 		invoker = anchor
 	}

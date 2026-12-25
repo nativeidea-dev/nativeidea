@@ -508,7 +508,7 @@ func (w *workbench) setActiveTab(b *buffer) {
 		}
 		w.fileError.Set("")
 		if b != nil {
-			w.group.Set(b.group)
+			w.setActiveEditorGroup(b.group)
 			b.group.active.Set(b)
 			if tree := w.project.Get(); b.disk != nil && b.virtualDoc == nil && tree != nil {
 				path := b.path.Get()
@@ -630,8 +630,8 @@ func (w *workbench) clearTabs() {
 		g.content.Dispose()
 	}
 	g := w.newEditorGroup()
-	w.group.Set(g)
-	w.editorLayout.Set(&editorLayout{group: g})
+	w.setActiveEditorGroup(g)
+	w.setActiveEditorLayout(&editorLayout{group: g})
 	w.reconcileClosedTabs(tabs)
 	w.fileError.Set("")
 	if w.openDialog.Get() == gotoLineID {
@@ -806,15 +806,15 @@ func (w *workbench) reconcileClosedTabs(closed []*buffer) {
 			groups := layout.groups()
 			i := slices.Index(groups, g)
 			if i > 0 {
-				w.group.Set(groups[i-1])
+				w.setActiveEditorGroup(groups[i-1])
 			} else {
-				w.group.Set(groups[1])
+				w.setActiveEditorGroup(groups[1])
 			}
 		}
 		layout = layout.replace(g, nil)
 		g.content.Dispose()
 	}
-	w.editorLayout.Set(layout)
+	w.setActiveEditorLayout(layout)
 	for _, b := range closed {
 		tabs := w.documentTabs(b.document)
 		if !slices.Contains(tabs, b) && b != b.undoOwner {
