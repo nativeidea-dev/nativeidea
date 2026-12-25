@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/sourcegraph/jsonrpc2"
+
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 )
 
 var (
@@ -174,17 +176,17 @@ func StartWithExecutable(owner context.Context, root, executable string, publish
 
 func findExecutable() (string, error) {
 	if sdk := os.Getenv("DART_SDK"); sdk != "" {
-		if path, err := exec.LookPath(filepath.Join(sdk, "bin", dartExecutableName())); err == nil {
+		if path, err := exec.LookPath(filepath.Join(sdk, "bin", dartExecutableName())); err == nil && filepath.IsAbs(path) && !toolchain.IsThirdPartyIDEToolPath(path, "") {
 			return path, nil
 		}
 	}
 	if flutter := os.Getenv("FLUTTER_ROOT"); flutter != "" {
 		path := filepath.Join(flutter, "bin", "cache", "dart-sdk", "bin", dartExecutableName())
-		if resolved, err := exec.LookPath(path); err == nil {
+		if resolved, err := exec.LookPath(path); err == nil && filepath.IsAbs(resolved) && !toolchain.IsThirdPartyIDEToolPath(resolved, "") {
 			return resolved, nil
 		}
 	}
-	if path, err := exec.LookPath("dart"); err == nil {
+	if path, err := toolchain.LookPathIsolated("dart", ""); err == nil {
 		return path, nil
 	}
 	return "", ErrUnavailable

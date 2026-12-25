@@ -92,21 +92,25 @@ func normalizeDebuggerBuiltInServerPort(port int) int {
 }
 
 func normalizeDebuggerGeneralPreferences(p debuggerGeneralPreferences) debuggerGeneralPreferences {
+	return normalizeDebuggerGeneralPreferencesForToolsDir(p, "")
+}
+
+func normalizeDebuggerGeneralPreferencesForToolsDir(p debuggerGeneralPreferences, managedToolsDir string) debuggerGeneralPreferences {
 	p.HotSwapAfterCompile = normalizeDebuggerHotSwap(p.HotSwapAfterCompile)
 	p.BuiltInServerPort = normalizeDebuggerBuiltInServerPort(p.BuiltInServerPort)
 	p.GDBExecutable = strings.TrimSpace(p.GDBExecutable)
-	if toolchain.IsThirdPartyIDEToolPath(p.GDBExecutable, "") {
+	if toolchain.IsThirdPartyIDEToolPath(p.GDBExecutable, managedToolsDir) {
 		p.GDBExecutable = ""
 	}
 	p.LLDBDAPExecutable = strings.TrimSpace(p.LLDBDAPExecutable)
-	if toolchain.IsThirdPartyIDEToolPath(p.LLDBDAPExecutable, "") {
+	if toolchain.IsThirdPartyIDEToolPath(p.LLDBDAPExecutable, managedToolsDir) {
 		p.LLDBDAPExecutable = ""
 	}
 	cleaned := make(map[string]string, len(p.CustomPaths))
 	for k, v := range p.CustomPaths {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if k != "" && v != "" && !toolchain.IsThirdPartyIDEToolPath(v, "") {
+		if k != "" && v != "" && !toolchain.IsThirdPartyIDEToolPath(v, managedToolsDir) {
 			cleaned[k] = v
 		}
 	}
@@ -179,11 +183,22 @@ func debuggerGeneralSettingsDraftEqual(a, b debuggerGeneralSettingsDraft) bool {
 	return a.ProjectScope == b.ProjectScope && !a.dirty(b)
 }
 
+func cloneDebuggerGeneralSettingsForToolsDir(settings debuggerGeneralSettings, managedToolsDir string) debuggerGeneralSettings {
+	settings.Global = normalizeDebuggerGeneralPreferencesForToolsDir(settings.Global, managedToolsDir)
+	nextProjects := make(map[string]debuggerGeneralPreferences, len(settings.Projects))
+	for root, prefs := range settings.Projects {
+		nextProjects[root] = normalizeDebuggerGeneralPreferencesForToolsDir(prefs, managedToolsDir)
+	}
+	settings.Projects = nextProjects
+	return settings
+}
+
 func (w *workbench) debuggerGeneralSettingsDraft(root string) debuggerGeneralSettingsDraft {
-	settings := cloneDebuggerGeneralSettings(w.debuggerGeneral.Get())
+	toolsDir := w.toolchainManager().ToolsDir()
+	settings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
 	project, overridden := settings.Projects[root]
 	if !overridden {
-		project = cloneDebuggerGeneralPreferences(settings.Global)
+		project = normalizeDebuggerGeneralPreferencesForToolsDir(settings.Global, toolsDir)
 	}
 	return debuggerGeneralSettingsDraft{
 		Global:          settings.Global,
@@ -194,7 +209,8 @@ func (w *workbench) debuggerGeneralSettingsDraft(root string) debuggerGeneralSet
 }
 
 func (w *workbench) effectiveDebuggerGeneralPreferences(root string) debuggerGeneralPreferences {
-	settings := cloneDebuggerGeneralSettings(w.debuggerGeneral.Get())
+	toolsDir := w.toolchainManager().ToolsDir()
+	settings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
 	if root != "" {
 		if project, ok := settings.Projects[root]; ok {
 			return project
@@ -226,7 +242,8 @@ func debuggerPrefCustomPath(p debuggerGeneralPreferences, toolID string) string 
 }
 
 func (w *workbench) debuggerAdapterCustomPaths(root, toolID string) (globalPath, projectPath string) {
-	settings := w.debuggerGeneral.Get()
+	toolsDir := w.toolchainManager().ToolsDir()
+	settings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
 	globalPath = debuggerPrefCustomPath(settings.Global, toolID)
 	if root != "" {
 		if proj, ok := settings.Projects[root]; ok {
@@ -237,11 +254,15 @@ func (w *workbench) debuggerAdapterCustomPaths(root, toolID string) (globalPath,
 }
 
 func (w *workbench) applyDebuggerGeneralSettings(d *settingsDialog) error {
-	next, saved := cloneDebuggerGeneralSettingsDraft(d.debuggerGeneral.Get()), d.savedDebuggerGeneral
+	toolsDir := w.toolchainManager().ToolsDir()
+	next := d.debuggerGeneral.Get()
+	next.Global = normalizeDebuggerGeneralPreferencesForToolsDir(next.Global, toolsDir)
+	next.Project = normalizeDebuggerGeneralPreferencesForToolsDir(next.Project, toolsDir)
+	saved := d.savedDebuggerGeneral
 	if !next.dirty(saved) {
 		return nil
 	}
-	settings := cloneDebuggerGeneralSettings(w.debuggerGeneral.Get())
+	settings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
 	if !equalDebuggerGeneralPreferences(next.Global, saved.Global) {
 		settings.Global = next.Global
 	}

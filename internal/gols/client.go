@@ -128,9 +128,20 @@ type Diagnostics struct {
 }
 
 func Start(owner context.Context, root, buildCache string, settings workspace.GoSettings, diagnostics func(Diagnostics)) (*Client, error) {
-	binary, err := findExecutable()
-	if err != nil {
-		return nil, err
+	return StartWithExecutable(owner, root, buildCache, "", settings, diagnostics)
+}
+
+// StartWithExecutable launches gopls using executable when provided (for example
+// a NativeIDEA managed installation or user-configured custom path), falling back
+// to isolated PATH, $GOBIN, and ~/go/bin discovery when executable is empty.
+func StartWithExecutable(owner context.Context, root, buildCache, executable string, settings workspace.GoSettings, diagnostics func(Diagnostics)) (*Client, error) {
+	binary := strings.TrimSpace(executable)
+	if binary == "" {
+		var err error
+		binary, err = findExecutable()
+		if err != nil {
+			return nil, err
+		}
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {

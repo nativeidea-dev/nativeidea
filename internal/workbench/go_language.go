@@ -13,6 +13,8 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/gols"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -39,6 +41,46 @@ func goFile(path string) bool {
 	return filepath.IsLocal(path) && strings.EqualFold(filepath.Ext(path), ".go")
 }
 
+// resolveGoplsExecutable resolves gopls via NativeIDEA's managed toolchainManager
+// (respecting project/global custom paths and IDE-managed installs before isolated
+// PATH fallback). Must be called on the NSGo engine goroutine.
+func (w *workbench) resolveGoplsExecutable(tree *projectTree) string {
+	toolsDir := w.toolchainManager().ToolsDir()
+	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
+	root := ""
+	var project languageServersProjectPreferences
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+		project = normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir)
+	}
+	opts := toolchain.ResolveOptions{ProjectRoot: root}
+	if g, ok := global.Overrides["gopls"]; ok {
+		if g.Mode != "" {
+			opts.Mode = g.Mode
+		}
+		opts.GlobalCustomPath = g.CustomPath
+	}
+	if p, ok := project.Overrides["gopls"]; ok {
+		if p.Mode != "" {
+			opts.Mode = p.Mode
+		}
+		if p.CustomPath != "" {
+			opts.ProjectCustomPath = p.CustomPath
+		}
+	}
+	spec := lsp.ServerSpec{ID: "gopls", Name: "gopls", ToolID: "gopls", Command: "gopls"}
+	for _, cand := range w.lspCatalog(global.CustomServers) {
+		if cand.ID == "gopls" {
+			spec = cand
+			break
+		}
+	}
+	if res := w.resolveLSPServer(spec, opts); res.Found {
+		return res.Path
+	}
+	return ""
+}
+
 func (w *workbench) startGoSession(tree *projectTree) *goSession {
 	ctx := tree.tools
 	if ctx == nil {
@@ -56,6 +98,7 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &goSession{ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
 	settings := tree.root.GoSettings()
+	goplsExecutable := w.resolveGoplsExecutable(tree)
 	tree.goService.Set(s)
 	go func() {
 		defer cancel()
@@ -70,7 +113,7 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 				s.err = err
 			}
 		} else {
-			s.client, s.err = gols.Start(sessionCtx, tree.root.Path, tree.goCache, settings, diagnostics)
+			s.client, s.err = gols.StartWithExecutable(sessionCtx, tree.root.Path, tree.goCache, goplsExecutable, settings, diagnostics)
 		}
 		close(s.ready)
 		if s.err == nil {

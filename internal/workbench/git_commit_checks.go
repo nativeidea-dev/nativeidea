@@ -493,7 +493,7 @@ func (w *workbench) snapshotCommitModificationPlans(tree *projectTree, attempt g
 	return plans
 }
 
-func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTree, plans []commitFileModPlan, attempt gitCommitAttempt) ([]string, error) {
+func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTree, plans []commitFileModPlan, attempt gitCommitAttempt, goplsExecutable string) ([]string, error) {
 	if len(plans) == 0 || tree == nil || tree.root == nil {
 		return nil, nil
 	}
@@ -509,7 +509,7 @@ func (w *workbench) runCommitModifications(ctx context.Context, tree *projectTre
 	getGoClient := func(files map[string]string) *gols.Client {
 		if !goClientTried {
 			goClientTried = true
-			if c, err := gols.Start(goCtx, tree.root.Path, tree.goCache, tree.root.GoSettings(), nil); err == nil {
+			if c, err := gols.StartWithExecutable(goCtx, tree.root.Path, tree.goCache, goplsExecutable, tree.root.GoSettings(), nil); err == nil {
 				goClient = c
 			}
 		}
@@ -809,9 +809,10 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 		settings := workspace.NormalizeTODOSettings(attempt.todo)
 		options.GitCommitTODORules = workspace.GitCommitTODORules{Scanner: workspace.NewTODOScanner(settings), Keywords: todoFilterKeywords(settings, attempt.filter)}
 	}
+	goplsExecutable := w.resolveGoplsExecutable(tree)
 	if attempt.analyze {
 		options.AnalyzeCode = func(ctx context.Context, files map[string]string) ([]workspace.GitCommitCodeIssue, error) {
-			return analyzeCommitGo(ctx, tree, files)
+			return analyzeCommitGo(ctx, tree, goplsExecutable, files)
 		}
 	}
 	options.AfterCommit = operation == gitCommitLocal && attempt.after && (previous == nil || previous.after)
@@ -845,7 +846,7 @@ func (w *workbench) executeGitCommit(tree *projectTree, attempt gitCommitAttempt
 		commitFiles := slices.Clone(attempt.files)
 		if len(modPlans) > 0 {
 			var modErr error
-			modifiedPaths, modErr = w.runCommitModifications(ctx, tree, modPlans, attempt)
+			modifiedPaths, modErr = w.runCommitModifications(ctx, tree, modPlans, attempt, goplsExecutable)
 			if modErr != nil {
 				return modErr
 			}
@@ -1067,10 +1068,10 @@ func commitTODOMessage(tr locales.Messages, review *workspace.GitCommitReview) s
 	return strings.Join(messages, ". ")
 }
 
-func analyzeCommitGo(owner context.Context, tree *projectTree, files map[string]string) ([]workspace.GitCommitCodeIssue, error) {
+func analyzeCommitGo(owner context.Context, tree *projectTree, goplsExecutable string, files map[string]string) ([]workspace.GitCommitCodeIssue, error) {
 	ctx, cancel := context.WithTimeout(owner, 12*time.Second)
 	defer cancel()
-	client, err := gols.Start(ctx, tree.root.Path, tree.goCache, tree.root.GoSettings(), nil)
+	client, err := gols.StartWithExecutable(ctx, tree.root.Path, tree.goCache, goplsExecutable, tree.root.GoSettings(), nil)
 	if errors.Is(err, gols.ErrUnavailable) {
 		return nil, nil
 	}

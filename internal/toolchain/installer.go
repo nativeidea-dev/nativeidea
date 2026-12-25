@@ -58,7 +58,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 	)
 
 	if pkg.GoPackage != "" && !installed {
-		if goBin, err := m.lookPath("go"); err == nil && goBin != "" {
+		if goBin, err := m.lookPathFiltered("go"); err == nil && goBin != "" {
 			if v, err := m.runGoPackageInstall(ctx, goBin, pkg.GoPackage, unpackDir, env); err == nil {
 				version = v
 				installed = true
@@ -82,7 +82,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 	}
 
 	if len(pkg.NPMPackages) > 0 && !installed {
-		if npmBin, err := m.lookPath("npm"); err == nil && npmBin != "" {
+		if npmBin, err := m.lookPathFiltered("npm"); err == nil && npmBin != "" {
 			if v, err := m.runNPMPackageInstall(ctx, npmBin, pkg.NPMPackages, unpackDir, env); err == nil {
 				version = v
 				installed = true
@@ -95,7 +95,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 	}
 
 	if len(pkg.GemPackages) > 0 && !installed {
-		if gemBin, err := m.lookPath("gem"); err == nil && gemBin != "" {
+		if gemBin, err := m.lookPathFiltered("gem"); err == nil && gemBin != "" {
 			stagingGems = filepath.Join(unpackDir, "gems")
 			if v, err := m.runGemPackageInstall(ctx, gemBin, pkg.GemPackages, unpackDir, stagingGems, env); err == nil {
 				version = v
@@ -110,7 +110,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 	}
 
 	if pkg.DotnetTool != "" && !installed {
-		if dotnetBin, err := m.lookPath("dotnet"); err == nil && dotnetBin != "" {
+		if dotnetBin, err := m.lookPathFiltered("dotnet"); err == nil && dotnetBin != "" {
 			if v, err := m.runDotnetToolInstall(ctx, dotnetBin, pkg.DotnetTool, unpackDir, env); err == nil {
 				version = v
 				installed = true
@@ -123,7 +123,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, progres
 	}
 
 	if (pkg.CargoPackage != "" || pkg.CargoGitURL != "") && !installed {
-		if cargoBin, err := m.lookPath("cargo"); err == nil && cargoBin != "" {
+		if cargoBin, err := m.lookPathFiltered("cargo"); err == nil && cargoBin != "" {
 			if v, err := m.runCargoPackageInstall(ctx, cargoBin, pkg.CargoPackage, pkg.CargoGitURL, unpackDir, env); err == nil {
 				version = v
 				installed = true
@@ -226,7 +226,7 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 	if runtime.GOOS == "windows" {
 		venvPython = filepath.Join(venvDir, "Scripts", "python.exe")
 	}
-	if uvBin, err := m.lookPath("uv"); err == nil && uvBin != "" {
+	if uvBin, err := m.lookPathFiltered("uv"); err == nil && uvBin != "" {
 		venvCmd := exec.CommandContext(ctx, uvBin, "venv", venvDir)
 		venvCmd.Dir = unpackDir
 		venvCmd.Env = baseEnv
@@ -247,7 +247,7 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 
 	var pyBin string
 	for _, cand := range []string{"python3", "python"} {
-		if p, err := m.lookPath(cand); err == nil && p != "" {
+		if p, err := m.lookPathFiltered(cand); err == nil && p != "" {
 			pyBin = p
 			break
 		}

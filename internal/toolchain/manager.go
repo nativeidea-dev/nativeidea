@@ -128,9 +128,15 @@ func (m *Manager) StateVersion() uint64 {
 }
 
 // NewManager creates a Manager storing managed tools under filepath.Join(appDataDir, "tools").
+// If appDataDir is empty or relative, the manager enters a non-writable state
+// (ToolsDir() == "") and never silently writes to relative "./tools".
 func NewManager(appDataDir string, opts ...Option) *Manager {
+	toolsDir := ""
+	if trimmed := strings.TrimSpace(appDataDir); trimmed != "" && filepath.IsAbs(trimmed) {
+		toolsDir = filepath.Join(filepath.Clean(trimmed), "tools")
+	}
 	m := &Manager{
-		toolsDir: filepath.Join(appDataDir, "tools"),
+		toolsDir: toolsDir,
 		httpClient: &http.Client{
 			Timeout:       5 * time.Minute,
 			CheckRedirect: SafeRedirectPolicy,
@@ -174,6 +180,9 @@ func (m *Manager) ToolsDir() string {
 
 // ToolDir returns the managed directory for a specific tool ID.
 func (m *Manager) ToolDir(toolID string) (string, error) {
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return "", ErrInvalidToolsDir
+	}
 	if err := validateSegment(toolID); err != nil {
 		return "", fmt.Errorf("%w: %q", ErrInvalidToolID, toolID)
 	}
@@ -317,7 +326,7 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 	}
 	// 3. Project environment discovery (e.g. .venv/bin, node_modules/.bin)
 	if !spec.PreferManaged && opts.ProjectRoot != "" {
-		if path, rel := findInProjectEnv(opts.ProjectRoot, spec); path != "" {
+		if path, rel := m.findInProjectEnv(opts.ProjectRoot, spec); path != "" {
 			return Resolution{
 				Found: true, Path: path, Source: SourceProjectEnv,
 				ManagedState: state, Reason: "Detected in " + rel,
@@ -400,14 +409,14 @@ func resolveExplicitPath(raw string) string {
 	return ""
 }
 
-func findInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
+func (m *Manager) findInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
 	if projectRoot == "" || spec.BinaryName == "" {
 		return "", ""
 	}
 	bin := platformBinaryName(spec.BinaryName)
 	for _, relDir := range spec.ProjectEnvRelPaths {
 		candidate := filepath.Join(projectRoot, filepath.FromSlash(relDir), bin)
-		if isExecutableFile(candidate) {
+		if isExecutableFile(candidate) && !IsThirdPartyIDEToolPath(candidate, m.toolsDir) {
 			return candidate, relDir
 		}
 	}

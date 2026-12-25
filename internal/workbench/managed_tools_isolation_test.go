@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 type staticMultiToolReleaseProvider struct {
@@ -86,6 +88,286 @@ func TestPreferencesSanitizeStaleThirdPartyIDEPaths(t *testing.T) {
 	}
 	if got := normDbg.CustomPaths["dlv"]; got != "/opt/custom/bin/dlv" {
 		t.Fatalf("legitimate dlv custom path = %q, want /opt/custom/bin/dlv", got)
+	}
+
+	// Non-packaged go-run mode ("default" app data dir): passing actual managedToolsDir preserves its own tools.
+	defaultToolsDir := filepath.Join(t.TempDir(), "Library", "Application Support", "default", "tools")
+	ownTool := filepath.Join(defaultToolsDir, "gopls", "0.18.0", "gopls")
+	normOwn := normalizeLSPGlobalPreferencesForToolsDir(languageServersGlobalPreferences{
+		Overrides: map[string]lsp.ServerConfig{
+			"gopls": {Mode: toolchain.ModeCustom, CustomPath: ownTool},
+		},
+	}, defaultToolsDir)
+	if got := normOwn.Overrides["gopls"].CustomPath; got != ownTool {
+		t.Fatalf("own managed tool under default tools dir was unexpectedly stripped: got %q, want %q", got, ownTool)
+	}
+}
+
+func TestPersistedLSPAndDebuggerPreferencesUnmarshalScrubsThirdPartyPaths(t *testing.T) {
+	staleLSP := "/home/dev/Library/Application Support/com.example.siblingide/tools/java-analyzer/java-analyzer"
+	staleDbg := "/home/dev/Library/Application Support/com.example.siblingide/tools/java-debug/java-debug-adapter"
+	legitCustom := "/opt/custom/bin/jdtls"
+
+	var globalLSP languageServersGlobalPreferences
+	rawGlobal, err := json.Marshal(map[string]any{
+		"overrides": map[string]any{
+			"java-analyzer": map[string]any{"mode": "custom", "customPath": staleLSP},
+			"jdtls":         map[string]any{"mode": "custom", "customPath": legitCustom},
+		},
+		"customServers": []map[string]any{
+			{"id": "custom-stale", "name": "Stale", "command": staleLSP, "languages": []string{"java"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawGlobal, &globalLSP); err != nil {
+		t.Fatalf("unmarshal global LSP prefs: %v", err)
+	}
+	if cfg, exists := globalLSP.Overrides["java-analyzer"]; exists {
+		t.Fatalf("unmarshal retained stale java-analyzer ModeCustom override: %+v", cfg)
+	}
+	if got := globalLSP.Overrides["jdtls"].CustomPath; got != legitCustom {
+		t.Fatalf("unmarshal dropped legitimate custom path: got %q, want %q", got, legitCustom)
+	}
+	if len(globalLSP.CustomServers) != 1 || globalLSP.CustomServers[0].Command != "" {
+		t.Fatalf("unmarshal retained stale custom server command: %+v", globalLSP.CustomServers)
+	}
+
+	var projLSP languageServersProjectPreferences
+	rawProj, err := json.Marshal(map[string]any{
+		"overrides": map[string]any{
+			"java-analyzer": map[string]any{"mode": "custom", "customPath": staleLSP, "disabled": false},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawProj, &projLSP); err != nil {
+		t.Fatalf("unmarshal project LSP prefs: %v", err)
+	}
+	if cfg := projLSP.Overrides["java-analyzer"]; cfg.CustomPath != "" || cfg.Mode == toolchain.ModeCustom {
+		t.Fatalf("project unmarshal retained stale ModeCustom/CustomPath: %+v", cfg)
+	}
+
+	var dbgPrefs debuggerGeneralPreferences
+	rawDbg, err := json.Marshal(map[string]any{
+		"gdbExecutable":     staleDbg,
+		"lldbDapExecutable": "/home/dev/.vscode/extensions/llvm.lldb/bin/lldb-dap",
+		"customPaths":       map[string]string{"java-debug": staleDbg, "dlv": "/opt/custom/bin/dlv"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawDbg, &dbgPrefs); err != nil {
+		t.Fatalf("unmarshal debugger prefs: %v", err)
+	}
+	if dbgPrefs.GDBExecutable != "" || dbgPrefs.LLDBDAPExecutable != "" || dbgPrefs.CustomPaths["java-debug"] != "" {
+		t.Fatalf("debugger unmarshal retained stale third-party paths: %+v", dbgPrefs)
+	}
+	if dbgPrefs.CustomPaths["dlv"] != "/opt/custom/bin/dlv" {
+		t.Fatalf("debugger unmarshal dropped legitimate custom path: %+v", dbgPrefs.CustomPaths)
+	}
+
+	// Bridged language settings must also ignore third-party IDE paths without setting ModeCustom.
+	_, bridged := resolveBridgedLSPSelection(t.TempDir(), "", lspBridgeInputs{
+		cppPrefs: workspace.CppSettings{ClangdPath: staleLSP},
+		ktPrefs:  workspace.KotlinSettings{LanguageServerPath: staleLSP},
+		ruffPrefs: pythonRuffPreferences{
+			Enabled:        true,
+			Source:         pythonToolSourceCustom,
+			ExecutablePath: staleLSP,
+		},
+	}, nil, nil)
+	for _, id := range []string{"clangd", "kotlin-language-server", "ruff"} {
+		if cfg, ok := bridged[id]; ok && (cfg.CustomPath != "" || cfg.Mode == toolchain.ModeCustom) {
+			t.Fatalf("resolveBridgedLSPSelection leaked third-party path for %s: %+v", id, cfg)
+		}
+	}
+}
+
+func TestResolveGoplsExecutablePrefersNativeIDEAManagedOverSystemPATH(t *testing.T) {
+	baseRoot := t.TempDir()
+	nativeDataDir := filepath.Join(baseRoot, "Library", "Application Support", "local.nativeidea.workbench")
+	projectRoot := t.TempDir()
+
+	binExt := ""
+	if runtime.GOOS == "windows" {
+		binExt = ".exe"
+	}
+	systemDir := filepath.Join(baseRoot, "usr-local-bin")
+	systemGopls := filepath.Join(systemDir, "gopls"+binExt)
+	if err := os.MkdirAll(systemDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(systemGopls, []byte("#!/bin/sh\necho system-gopls\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", systemDir)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#!/bin/sh\necho managed-gopls 0.18.0\n"))
+	}))
+	defer srv.Close()
+
+	mgr := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()))
+	goplsSpec, ok := toolchain.LookupSpec("gopls")
+	if !ok {
+		t.Fatal("gopls spec missing")
+	}
+	if _, err := mgr.Install(context.Background(), goplsSpec, toolchain.ReleaseAsset{
+		Version: "0.18.0",
+		URL:     srv.URL + "/gopls",
+		Format:  toolchain.ArchiveRaw,
+	}, nil); err != nil {
+		t.Fatalf("install managed gopls: %v", err)
+	}
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.toolchain = mgr
+		openTrustedFixture(t, w, projectRoot)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(800, 600))
+
+	resolved := readOnUI(app, func() string {
+		return w.resolveGoplsExecutable(w.project.Get())
+	})
+	wantPrefix := filepath.Join(nativeDataDir, "tools", "gopls") + string(os.PathSeparator)
+	if !strings.HasPrefix(resolved, wantPrefix) {
+		t.Fatalf("resolveGoplsExecutable = %q, want managed gopls under %q (over system PATH %q)", resolved, wantPrefix, systemGopls)
+	}
+}
+
+func TestResolveDAPAdapterBinaryRespectsPreferredDebuggerAndIsolation(t *testing.T) {
+	baseRoot := t.TempDir()
+	appSupport := filepath.Join(baseRoot, "Library", "Application Support")
+	nativeDataDir := filepath.Join(appSupport, "local.nativeidea.workbench")
+	siblingTools := filepath.Join(appSupport, "com.example.siblingide", "tools")
+	legitBinDir := filepath.Join(baseRoot, "usr-local-bin")
+	projectRoot := t.TempDir()
+
+	binExt := ""
+	if runtime.GOOS == "windows" {
+		binExt = ".exe"
+	}
+	writeExe := func(p string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	siblingGDB := filepath.Join(siblingTools, "gdb", "gdb"+binExt)
+	siblingLLDB := filepath.Join(siblingTools, "swift", "bin", "lldb-dap"+binExt)
+	siblingRdbg := filepath.Join(siblingTools, "ruby", "rdbg"+binExt)
+	siblingFlutter := filepath.Join(siblingTools, "flutter", "bin", "flutter"+binExt)
+	legitGDB := filepath.Join(legitBinDir, "gdb"+binExt)
+	legitCodeLLDB := filepath.Join(legitBinDir, "codelldb"+binExt)
+	writeExe(siblingGDB)
+	writeExe(siblingLLDB)
+	writeExe(siblingRdbg)
+	writeExe(siblingFlutter)
+	writeExe(legitGDB)
+	writeExe(legitCodeLLDB)
+
+	// Pollute PATH: sibling gdb FIRST, then legit bin dir (containing both gdb and codelldb).
+	t.Setenv("PATH", strings.Join([]string{
+		filepath.Dir(siblingGDB),
+		filepath.Dir(siblingLLDB),
+		filepath.Dir(siblingRdbg),
+		filepath.Dir(siblingFlutter),
+		legitBinDir,
+	}, string(os.PathListSeparator)))
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("#!/bin/sh\necho managed-lldb-dap\n"))
+	}))
+	defer srv.Close()
+
+	mgr := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()))
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.toolchain = mgr
+		openTrustedFixture(t, w, projectRoot)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(800, 600))
+
+	// 1. PreferredDebugger == "gdb": must skip sibling IDE gdb and resolve legit GDB,
+	//    NOT prematurely fall over to codelldb.
+	cppSpec, _ := w.debugAdapterRegistry().ByID("cpp-codelldb")
+	gotGDB := readOnUI(app, func() string {
+		_ = w.cppPreferences.Set(cppSettingsState{
+			Global: workspace.CppSettings{PreferredDebugger: "gdb"},
+		})
+		bin, _, _ := w.resolveDAPAdapterBinary(projectRoot, cppSpec, goRunConfig{TypeID: "cmake-app"})
+		return bin
+	})
+	if gotGDB != legitGDB {
+		t.Fatalf("PreferredDebugger=gdb resolved %q, want legit GDB %q", gotGDB, legitGDB)
+	}
+
+	// 2. PreferredDebugger == "lldb-dap": must prefer NativeIDEA managed lldb-dap.
+	lldbSpec, _ := toolchain.LookupSpec("lldb-dap")
+	if _, err := mgr.Install(context.Background(), lldbSpec, toolchain.ReleaseAsset{
+		Version: "19.1.0",
+		URL:     srv.URL + "/lldb-dap",
+		Format:  toolchain.ArchiveRaw,
+	}, nil); err != nil {
+		t.Fatalf("install managed lldb-dap: %v", err)
+	}
+	gotLLDB := readOnUI(app, func() string {
+		_ = w.cppPreferences.Set(cppSettingsState{
+			Global: workspace.CppSettings{PreferredDebugger: "lldb-dap"},
+		})
+		bin, _, _ := w.resolveDAPAdapterBinary(projectRoot, cppSpec, goRunConfig{TypeID: "cmake-app"})
+		return bin
+	})
+	wantLLDBPrefix := filepath.Join(nativeDataDir, "tools", "lldb-dap") + string(os.PathSeparator)
+	if !strings.HasPrefix(gotLLDB, wantLLDBPrefix) {
+		t.Fatalf("PreferredDebugger=lldb-dap resolved %q, want managed binary under %q", gotLLDB, wantLLDBPrefix)
+	}
+
+	// 3. swift-lldb, rdbg, and dart-debug must reject third-party IDE SDK/toolchain paths.
+	swiftSpec, _ := w.debugAdapterRegistry().ByID("swift-lldb")
+	rdbgSpec, _ := w.debugAdapterRegistry().ByID("rdbg")
+	dartSpec, _ := w.debugAdapterRegistry().ByID("dart-debug")
+	gotThree := readOnUI(app, func() [3]string {
+		_ = w.swiftPreferences.Set(swiftSettingsState{
+			Global: workspace.SwiftSettings{ToolchainPath: filepath.Dir(filepath.Dir(siblingLLDB))},
+		})
+		_ = w.rubySettings.Set(rubySettingsStore{
+			Global: workspace.RubySettings{InterpreterPath: filepath.Join(filepath.Dir(siblingRdbg), "ruby")},
+		})
+		_ = w.flutterDartSettings.Set(flutterDartSettingsStore{
+			Global: workspace.FlutterDartSettings{FlutterSDKPath: filepath.Dir(filepath.Dir(siblingFlutter))},
+		})
+		sw, _, _ := w.resolveDAPAdapterBinary(projectRoot, swiftSpec, goRunConfig{TypeID: "swift-run"})
+		rb, _, _ := w.resolveDAPAdapterBinary(projectRoot, rdbgSpec, goRunConfig{TypeID: "ruby-script"})
+		fl, _, _ := w.resolveDAPAdapterBinary(projectRoot, dartSpec, goRunConfig{TypeID: "flutter"})
+		return [3]string{sw, rb, fl}
+	})
+	gotSwift, gotRdbg, gotFlutter := gotThree[0], gotThree[1], gotThree[2]
+	if strings.Contains(gotSwift, "com.example.siblingide") {
+		t.Fatalf("swift-lldb leaked sibling IDE binary: %q", gotSwift)
+	}
+	if gotRdbg != "" {
+		t.Fatalf("rdbg leaked sibling IDE binary: %q", gotRdbg)
+	}
+	if gotFlutter != "" {
+		t.Fatalf("dart-debug(flutter) leaked sibling IDE binary: %q", gotFlutter)
 	}
 }
 
@@ -208,7 +490,7 @@ func TestLanguageServersAndDebuggersStrictlyUseNativeIDEAManagedDir(t *testing.T
 	}
 
 	// 2. Open Settings > Language Servers and verify java-analyzer shows Not Installed
-	//    and displays NativeIDEA's own managed directory path.
+	//    and displays NativeIDEA's own managed directory path (and updates reactively on locale switch).
 	app.Post(func() { w.showSettingsPage(languageServersSettingsPage) })
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.languageServers", uiWait)
@@ -224,6 +506,18 @@ func TestLanguageServersAndDebuggersStrictlyUseNativeIDEAManagedDir(t *testing.T
 	if got := settings.Find("id:settings.languageServers.sourceValue").Text; got != "Not installed" {
 		t.Fatalf("java-analyzer initial source = %q, want Not installed", got)
 	}
+
+	// Verify live locale reactivity on managedDirHintNode.
+	app.Post(func() { w.cx.SetLocale("zh-Hans") })
+	settings.WaitUntil(uiWait, func() bool {
+		return settings.Exists("id:settings.languageServers.managedDir") &&
+			strings.HasPrefix(settings.Find("id:settings.languageServers.managedDir").Text, "托管安装目录：")
+	})
+	app.Post(func() { w.cx.SetLocale("en") })
+	settings.WaitUntil(uiWait, func() bool {
+		return settings.Exists("id:settings.languageServers.managedDir") &&
+			strings.HasPrefix(settings.Find("id:settings.languageServers.managedDir").Text, "Managed directory:")
+	})
 
 	// Install java-analyzer via UI and verify it installs strictly inside NativeIDEA's managed directory.
 	settings.Press("id:settings.languageServers.install")

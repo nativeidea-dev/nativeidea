@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -39,7 +41,7 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 			path: `C:\DevHome\AppData\Roaming\NativeIDEA\tools\dlv\1.24.0\dlv.exe`,
 			want: false,
 		},
-		// Legitimate system / runtime-manager paths are allowed.
+		// Legitimate system, project, CI, and runtime-manager paths are allowed (no false positives).
 		{
 			name: "standard unix bin",
 			path: "/usr/local/bin/gopls",
@@ -70,6 +72,36 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 			path: "/opt/custom-tools/jdtls/bin/jdtls",
 			want: false,
 		},
+		{
+			name: "workspace nested dot config tools dir",
+			path: "/home/dev/workspace/.config/my-project/tools/gopls",
+			want: false,
+		},
+		{
+			name: "ci nested dot cache tools dir",
+			path: "/ci/.cache/build/tools/gopls",
+			want: false,
+		},
+		{
+			name: "windows appdata local programs python tools",
+			path: `C:\DevHome\AppData\Local\Programs\Python\Python312\Tools\scripts\pylsp.exe`,
+			want: false,
+		},
+		{
+			name: "windows appdata local android sdk tools",
+			path: `C:\DevHome\AppData\Local\Android\Sdk\tools\bin\sdkmanager.bat`,
+			want: false,
+		},
+		{
+			name: "macos xcode toolchain sourcekit-lsp",
+			path: "/opt/apps/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/sourcekit-lsp",
+			want: false,
+		},
+		{
+			name: "windows program files llvm clangd",
+			path: `C:\Program Files\LLVM\bin\clangd.exe`,
+			want: false,
+		},
 		// Sibling third-party IDE directories across macOS, Linux, and Windows MUST be rejected.
 		{
 			name: "macos sibling ide tools dir",
@@ -82,8 +114,28 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "macos sibling ide dap dir",
+			path: "/home/dev/Library/Application Support/com.example.siblingide/dap/java-debug/adapter",
+			want: true,
+		},
+		{
 			name: "macos sibling ide runtime dir",
 			path: "/home/dev/Library/Application Support/com.example.siblingide/language-server-runtimes/jdk/bin/java",
+			want: true,
+		},
+		{
+			name: "macos vscode app resources extensions",
+			path: "/opt/apps/Visual Studio Code.app/Contents/Resources/app/extensions/ms-python.python/bin/pylsp",
+			want: true,
+		},
+		{
+			name: "macos cursor app resources extensions",
+			path: "/opt/apps/Cursor.app/Contents/Resources/app/extensions/rust-analyzer/bin/rust-analyzer",
+			want: true,
+		},
+		{
+			name: "macos jetbrains app plugins",
+			path: "/opt/apps/IntelliJ IDEA.app/Contents/plugins/java/lib/debugger.jar",
 			want: true,
 		},
 		{
@@ -97,6 +149,21 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "linux nvim mason bin",
+			path: "/home/dev/.local/share/nvim/mason/bin/gopls",
+			want: true,
+		},
+		{
+			name: "linux opt ide plugins",
+			path: "/opt/other-ide/plugins/java-debug/java-debug-adapter",
+			want: true,
+		},
+		{
+			name: "linux usr share code resources extensions",
+			path: "/usr/share/code/resources/app/extensions/node-debug/out/dapDebugServer.js",
+			want: true,
+		},
+		{
 			name: "windows appdata roaming sibling ide tools",
 			path: `C:\DevHome\AppData\Roaming\OtherIDE\tools\java-debug\java-debug-adapter.cmd`,
 			want: true,
@@ -104,6 +171,21 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 		{
 			name: "windows appdata local sibling ide debuggers",
 			path: `C:\DevHome\AppData\Local\OtherIDE\debuggers\codelldb\codelldb.exe`,
+			want: true,
+		},
+		{
+			name: "windows appdata local programs vscode extensions",
+			path: `C:\DevHome\AppData\Local\Programs\Microsoft VS Code\resources\app\extensions\ms-vscode.js-debug\src\dapDebugServer.js`,
+			want: true,
+		},
+		{
+			name: "windows program files vendor ide plugins",
+			path: `C:\Program Files\JetBrains\IntelliJ IDEA 2025.1\plugins\java\bin\java-debug.exe`,
+			want: true,
+		},
+		{
+			name: "windows program files vscode resources extensions",
+			path: `C:\Program Files\Microsoft VS Code\resources\app\extensions\typescript-language-features\bin\tsserver`,
 			want: true,
 		},
 		{
@@ -126,6 +208,16 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 			path: "/home/dev/.zed/languages/jdtls/bin/jdtls",
 			want: true,
 		},
+		{
+			name: "jetbrains dot dir",
+			path: "/home/dev/.jetbrains/plugins/java-debug/adapter",
+			want: true,
+		},
+		{
+			name: "antigravity server extensions dir",
+			path: "/home/dev/.antigravity-server/extensions/go-tools/gopls",
+			want: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -134,6 +226,171 @@ func TestIsThirdPartyIDEToolPathCrossPlatformLayouts(t *testing.T) {
 				t.Fatalf("IsThirdPartyIDEToolPath(%q) = %v, want %v", tc.path, got, tc.want)
 			}
 		})
+	}
+
+	// Non-packaged go-run mode may store NativeIDEA's own tools under a "default" app dir;
+	// passing that managedToolsDir must whitelist its own tools.
+	defaultAppTools := filepath.Join(t.TempDir(), "Library", "Application Support", "default", "tools")
+	ownTool := filepath.Join(defaultAppTools, "gopls", "0.18.0", "gopls")
+	if IsThirdPartyIDEToolPath(ownTool, defaultAppTools) {
+		t.Fatalf("expected own managed tool %q under %q to be allowed", ownTool, defaultAppTools)
+	}
+}
+
+func TestLookPathIsolatedRejectsDotAndRelativePATH(t *testing.T) {
+	cwd := t.TempDir()
+	binName := platformBinaryName("gopls")
+	cwdBin := filepath.Join(cwd, binName)
+	writeExecutable(t, cwdBin, "#!/bin/sh\necho cwd-gopls\n")
+
+	relSubBin := filepath.Join(cwd, "relbin", binName)
+	writeExecutable(t, relSubBin, "#!/bin/sh\necho rel-gopls\n")
+
+	t.Chdir(cwd)
+
+	// 1. PATH="." or relative entries must NEVER return ./gopls or <cwd>/gopls.
+	t.Setenv("PATH", "."+string(os.PathListSeparator)+"./relbin"+string(os.PathListSeparator)+"relbin")
+	if got, err := LookPathIsolated("gopls", ""); err == nil || got != "" {
+		t.Fatalf("LookPathIsolated with relative PATH = (%q, %v), want error", got, err)
+	}
+
+	// 2. PATH=".:<legitDir>" must skip "." and resolve the absolute legitimate binary.
+	legitDir := t.TempDir()
+	legitBin := filepath.Join(legitDir, binName)
+	writeExecutable(t, legitBin, "#!/bin/sh\necho legit-gopls\n")
+	t.Setenv("PATH", "."+string(os.PathListSeparator)+legitDir)
+
+	got, err := LookPathIsolated("gopls", "")
+	if err != nil {
+		t.Fatalf("LookPathIsolated with .:legitDir failed: %v", err)
+	}
+	if !filepath.IsAbs(got) || got != legitBin {
+		t.Fatalf("LookPathIsolated = %q, want absolute %q", got, legitBin)
+	}
+}
+
+func TestIsPathWithinDirSymlinkAncestorAndCaseFolding(t *testing.T) {
+	baseRoot := t.TempDir()
+	managedTools := filepath.Join(baseRoot, "Library", "Application Support", "local.nativeidea.workbench", "tools")
+	externalRoot := filepath.Join(baseRoot, "Library", "Application Support", "com.example.siblingide", "tools")
+	if err := os.MkdirAll(filepath.Join(managedTools, "java-debug"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(externalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// (a) Symlink inside managedToolsDir pointing to external dir with non-existent child path (1.0/bin/tool) -> rejected!
+	if runtime.GOOS != "windows" {
+		escapeLink := filepath.Join(managedTools, "java-debug", "escape")
+		if err := os.Symlink(externalRoot, escapeLink); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		escapedNonExistent := filepath.Join(escapeLink, "1.0", "bin", "tool")
+		if isPathWithinDir(managedTools, escapedNonExistent) {
+			t.Fatalf("isPathWithinDir accepted symlink escape with non-existent child %q", escapedNonExistent)
+		}
+		if !IsThirdPartyIDEToolPath(escapedNonExistent, managedTools) {
+			t.Fatalf("IsThirdPartyIDEToolPath failed to reject symlink escape with non-existent child %q", escapedNonExistent)
+		}
+
+		// Broken symlink inside managedToolsDir must fail closed.
+		brokenLink := filepath.Join(managedTools, "java-debug", "broken")
+		if err := os.Symlink(filepath.Join(baseRoot, "does-not-exist"), brokenLink); err != nil {
+			t.Fatalf("broken symlink: %v", err)
+		}
+		if isPathWithinDir(managedTools, filepath.Join(brokenLink, "1.0", "bin", "tool")) {
+			t.Fatal("isPathWithinDir must fail closed on broken symlink ancestor")
+		}
+	}
+
+	// (b) macOS /var vs /private/var alias within own managed dir -> accepted!
+	if runtime.GOOS == "darwin" {
+		realManaged, err := filepath.EvalSymlinks(managedTools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(realManaged, "/private/var/") {
+			varAlias := strings.TrimPrefix(realManaged, "/private")
+			targetUnderAlias := filepath.Join(varAlias, "java-debug", "1.0", "bin", "tool")
+			if !isPathWithinDir(realManaged, targetUnderAlias) {
+				t.Fatalf("expected /var alias %q to be contained in %q", targetUnderAlias, realManaged)
+			}
+			if IsThirdPartyIDEToolPath(targetUnderAlias, realManaged) {
+				t.Fatalf("expected /var alias %q inside own managed dir to be allowed", targetUnderAlias)
+			}
+		}
+	}
+
+	// (c) Case differences on darwin/windows -> accepted; linux remains case-sensitive.
+	if !isSubpathForOS("/Opt/NativeIDEA/Tools", "/opt/nativeidea/tools/dlv/1.0/dlv", "darwin") {
+		t.Fatal("darwin subpath comparison should fold case")
+	}
+	if !isSubpathForOS("/Opt/NativeIDEA/Tools", "/opt/nativeidea/tools/dlv/1.0/dlv", "windows") {
+		t.Fatal("windows subpath comparison should fold case")
+	}
+	if isSubpathForOS("/Opt/NativeIDEA/Tools", "/opt/nativeidea/tools/dlv/1.0/dlv", "linux") {
+		t.Fatal("linux subpath comparison must remain case-sensitive")
+	}
+}
+
+func TestNewManagerRejectsEmptyOrRelativeAppDataDir(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	for _, badDir := range []string{"", "   ", ".", "relative/appdata"} {
+		mgr := NewManager(badDir)
+		if mgr.ToolsDir() != "" {
+			t.Fatalf("NewManager(%q).ToolsDir() = %q, want empty", badDir, mgr.ToolsDir())
+		}
+		if _, err := mgr.ToolDir("gopls"); !errors.Is(err, ErrInvalidToolsDir) {
+			t.Fatalf("NewManager(%q).ToolDir(gopls) err = %v, want ErrInvalidToolsDir", badDir, err)
+		}
+		if _, err := mgr.Install(context.Background(), ToolSpec{ID: "gopls", BinaryName: "gopls"}, ReleaseAsset{
+			Version: "0.18.0",
+			URL:     "http://127.0.0.1:1/gopls",
+		}, nil); !errors.Is(err, ErrInvalidToolsDir) {
+			t.Fatalf("NewManager(%q).Install err = %v, want ErrInvalidToolsDir", badDir, err)
+		}
+		if err := mgr.Uninstall("gopls"); !errors.Is(err, ErrInvalidToolsDir) {
+			t.Fatalf("NewManager(%q).Uninstall err = %v, want ErrInvalidToolsDir", badDir, err)
+		}
+		if _, err := mgr.Rollback("gopls"); !errors.Is(err, ErrInvalidToolsDir) {
+			t.Fatalf("NewManager(%q).Rollback err = %v, want ErrInvalidToolsDir", badDir, err)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(cwd, "tools")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("relative ./tools directory was unexpectedly created in cwd: err=%v", err)
+	}
+}
+
+func TestFindInProjectEnvFiltersThirdPartySymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires unix permissions")
+	}
+	baseRoot := t.TempDir()
+	appSupport := filepath.Join(baseRoot, "Library", "Application Support")
+	nativeDataDir := filepath.Join(appSupport, "local.nativeidea.workbench")
+	siblingBin := filepath.Join(appSupport, "com.example.siblingide", "tools", "ruff", "ruff")
+	writeExecutable(t, siblingBin, "#!/bin/sh\necho sibling-ruff\n")
+
+	projectRoot := t.TempDir()
+	venvBinDir := filepath.Join(projectRoot, ".venv", "bin")
+	if err := os.MkdirAll(venvBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(siblingBin, filepath.Join(venvBinDir, "ruff")); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(nativeDataDir, WithLookPath(func(string) (string, error) { return "", exec.ErrNotFound }))
+	ruffSpec, ok := LookupSpec("ruff")
+	if !ok {
+		t.Fatal("ruff spec missing")
+	}
+	if res := mgr.Resolve(ruffSpec, ResolveOptions{ProjectRoot: projectRoot}); res.Found {
+		t.Fatalf("Resolve accepted project-env symlink pointing into sibling IDE dir: %+v", res)
 	}
 }
 

@@ -36,36 +36,38 @@ type lspSessionCustomization struct {
 // goroutine so filesystem path resolution for bridged LSP overrides can run safely
 // in a background goroutine without touching reactive signals off-thread.
 type lspBridgeInputs struct {
-	ruffPrefs  pythonRuffPreferences
-	tsPrefs    workspace.TypeScriptSettings
-	jsRuntime  workspace.JSRuntimeSettings
-	jsFmt      workspace.JSFormattersSettings
-	rustPrefs  workspace.RustSettings
-	zigPrefs   workspace.ZigSettings
-	rubyPrefs  workspace.RubySettings
-	dartPrefs  workspace.FlutterDartSettings
-	cppPrefs   workspace.CppSettings
-	javaPrefs  javaSDKPreferences
-	ktPrefs    workspace.KotlinSettings
-	swiftPrefs workspace.SwiftSettings
-	phpPrefs   workspace.PHPSettings
+	managedToolsDir string
+	ruffPrefs       pythonRuffPreferences
+	tsPrefs         workspace.TypeScriptSettings
+	jsRuntime       workspace.JSRuntimeSettings
+	jsFmt           workspace.JSFormattersSettings
+	rustPrefs       workspace.RustSettings
+	zigPrefs        workspace.ZigSettings
+	rubyPrefs       workspace.RubySettings
+	dartPrefs       workspace.FlutterDartSettings
+	cppPrefs        workspace.CppSettings
+	javaPrefs       javaSDKPreferences
+	ktPrefs         workspace.KotlinSettings
+	swiftPrefs      workspace.SwiftSettings
+	phpPrefs        workspace.PHPSettings
 }
 
 func (w *workbench) snapshotLSPBridgeInputs(root string) lspBridgeInputs {
 	return lspBridgeInputs{
-		ruffPrefs:  w.effectivePythonRuffPreferences(root),
-		tsPrefs:    w.effectiveTypeScriptPreferences(root),
-		jsRuntime:  w.effectiveJSRuntimePreferences(root),
-		jsFmt:      w.effectiveJSFormattersPreferences(root),
-		rustPrefs:  w.effectiveRustSettings(root),
-		zigPrefs:   w.effectiveZigSettings(root),
-		rubyPrefs:  w.effectiveRubyPreferences(root),
-		dartPrefs:  w.effectiveFlutterDartPreferences(root),
-		cppPrefs:   w.effectiveCppSettings(root),
-		javaPrefs:  w.effectiveJavaPreferences(root),
-		ktPrefs:    w.effectiveKotlinSettings(root),
-		swiftPrefs: w.effectiveSwiftSettings(root),
-		phpPrefs:   w.effectivePHPPreferences(root),
+		managedToolsDir: w.toolchainManager().ToolsDir(),
+		ruffPrefs:       w.effectivePythonRuffPreferences(root),
+		tsPrefs:         w.effectiveTypeScriptPreferences(root),
+		jsRuntime:       w.effectiveJSRuntimePreferences(root),
+		jsFmt:           w.effectiveJSFormattersPreferences(root),
+		rustPrefs:       w.effectiveRustSettings(root),
+		zigPrefs:        w.effectiveZigSettings(root),
+		rubyPrefs:       w.effectiveRubyPreferences(root),
+		dartPrefs:       w.effectiveFlutterDartPreferences(root),
+		cppPrefs:        w.effectiveCppSettings(root),
+		javaPrefs:       w.effectiveJavaPreferences(root),
+		ktPrefs:         w.effectiveKotlinSettings(root),
+		swiftPrefs:      w.effectiveSwiftSettings(root),
+		phpPrefs:        w.effectivePHPPreferences(root),
 	}
 }
 
@@ -77,7 +79,7 @@ func resolveBridgedLSPSelection(
 ) (map[string]string, map[string]lsp.ServerConfig) {
 	setCustomPath := func(serverID, path string) {
 		path = cleanOptionalPath(path)
-		if path == "" {
+		if path == "" || toolchain.IsThirdPartyIDEToolPath(path, in.managedToolsDir) {
 			return
 		}
 		if existing, ok := projectOverrides[serverID]; ok && existing.CustomPath != "" {

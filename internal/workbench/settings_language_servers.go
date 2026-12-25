@@ -47,9 +47,10 @@ func (d languageServersDraft) dirty(saved languageServersDraft) bool {
 }
 
 func (w *workbench) languageServersSettingsDraft(root string) languageServersDraft {
+	toolsDir := w.toolchainManager().ToolsDir()
 	return languageServersDraft{
-		Global:       cloneLSPGlobalPreferences(w.lspPreferences.Get()),
-		Project:      cloneLSPProjectPreferences(w.lspProjectPreferences.Get()[root]),
+		Global:       normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir),
+		Project:      normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir),
 		ProjectScope: root != "",
 	}
 }
@@ -59,13 +60,14 @@ func (w *workbench) applyLanguageServersSettings(d *settingsDialog) error {
 	if !next.dirty(saved) {
 		return nil
 	}
-	normGlobal := normalizeLSPGlobalPreferences(next.Global)
+	toolsDir := w.toolchainManager().ToolsDir()
+	normGlobal := normalizeLSPGlobalPreferencesForToolsDir(next.Global, toolsDir)
 	if !equalLSPGlobalPreferences(normGlobal, saved.Global) {
 		if err := w.lspPreferences.Set(normGlobal); err != nil {
 			return err
 		}
 	}
-	normProject := normalizeLSPProjectPreferences(next.Project)
+	normProject := normalizeLSPProjectPreferencesForToolsDir(next.Project, toolsDir)
 	if d.projectRoot != "" && !equalLSPProjectPreferences(normProject, saved.Project) {
 		if err := w.lspProjectPreferences.Update(func(old map[string]languageServersProjectPreferences) map[string]languageServersProjectPreferences {
 			projects := make(map[string]languageServersProjectPreferences, len(old)+1)
@@ -545,13 +547,18 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		}
 
 		// Snapshot all pure-memory inputs on the UI goroutine before launching the worker.
-		allSpecs := w.lspCatalog(dr.Global.CustomServers)
-		globalOverrides := cloneLSPServerConfigMap(dr.Global.Overrides)
-		projectOverrides := cloneLSPServerConfigMap(dr.Project.Overrides)
+		mgr := w.toolchainManager()
+		toolsDir := mgr.ToolsDir()
+		normGlobal := normalizeLSPGlobalPreferencesForToolsDir(dr.Global, toolsDir)
+		normProject := normalizeLSPProjectPreferencesForToolsDir(dr.Project, toolsDir)
+		allSpecs := w.lspCatalog(normGlobal.CustomServers)
+		globalOverrides := cloneLSPServerConfigMap(normGlobal.Overrides)
+		projectOverrides := cloneLSPServerConfigMap(normProject.Overrides)
 		projectScope := dr.ProjectScope
 		bridgeInputs := w.snapshotLSPBridgeInputs(d.projectRoot)
 		dbgSnap := cloneDebuggerGeneralSettingsDraft(dbgDr)
-		mgr := w.toolchainManager()
+		dbgSnap.Global = normalizeDebuggerGeneralPreferencesForToolsDir(dbgSnap.Global, toolsDir)
+		dbgSnap.Project = normalizeDebuggerGeneralPreferencesForToolsDir(dbgSnap.Project, toolsDir)
 		root := d.projectRoot
 		pathsCopy := slices.Clone(openPaths)
 		typesCopy := maps.Clone(openTypes)
@@ -1988,17 +1995,17 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							}
 						}
 						managedDirHintNode := func(toolsDir string) core.Node {
-							text := tr.SettingsDebuggerManagedDirHint(toolsDir)
+							textFunc := func() string { return tr.SettingsDebuggerManagedDirHint(toolsDir) }
 							return core.View{
-								Tooltip: core.Text{Content: text},
-								Style:   core.Style{MinWidth: core.Pt(0), MaxWidth: core.Pct(100), Margin: core.Edges{Left: 106}},
+								Tooltip: core.Text{ContentFunc: textFunc},
+								Style:   core.Style{MinWidth: core.Pt(0), AlignSelf: core.AlignStretch, Margin: core.Edges{Left: 106}},
 								Children: []core.Node{
 									core.Text{
-										TestID:    "settings.languageServers.managedDir",
-										Content:   text,
-										MaxLines:  1,
-										Style:     core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail},
-										StyleFunc: ui.Colored(role(cx, "textMuted")),
+										TestID:      "settings.languageServers.managedDir",
+										ContentFunc: textFunc,
+										MaxLines:    1,
+										Style:       core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail},
+										StyleFunc:   ui.Colored(role(cx, "textMuted")),
 									},
 								},
 							}

@@ -43,6 +43,7 @@ const (
 
 var (
 	ErrInvalidToolID      = errors.New("invalid tool identifier")
+	ErrInvalidToolsDir    = errors.New("managed tools directory must be an absolute path")
 	ErrInvalidVersion     = errors.New("invalid tool version")
 	ErrChecksumMismatch   = errors.New("downloaded asset SHA-256 checksum mismatch")
 	ErrBinaryNotFound     = errors.New("tool binary not found in unpacked archive")
