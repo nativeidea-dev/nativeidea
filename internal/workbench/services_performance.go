@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -18,7 +20,8 @@ import (
 
 const (
 	defaultMetricsPollInterval = 1 * time.Second
-	perfDrawerWidth            = 280
+	perfDrawerWidth            = 270
+	perfStripWidth             = 26
 )
 
 type servicePerformanceState struct {
@@ -81,10 +84,80 @@ func (w *workbench) serviceLivePID(tree *projectTree, configID string) int {
 	return 0
 }
 
-func (w *workbench) servicesPerformanceToggleButton(cx *core.Scope, tree *projectTree, configID string) core.Node {
+func isCJKLabel(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return true
+		}
+	}
+	return false
+}
+
+func stackCJKLabel(s string) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= 1 {
+		return s
+	}
+	var b strings.Builder
+	for i, r := range runes {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func (w *workbench) servicesPerformanceVerticalStrip(cx *core.Scope, tree *projectTree, configID string) core.Node {
 	tr := locales.For(cx)
 	perf := tree.services.performanceState(w.cx, configID)
 	open := perf.open.Get
+
+	measureLabelWidth := func(lbl string) core.Points {
+		sz := cx.MeasureText(lbl, core.Font{Size: labelSize - 1})
+		return core.Points(math.Ceil(float64(sz.Width))) + 8
+	}
+
+	labelNode := core.View{
+		Style: center.Merge(core.Style{Width: core.Pt(perfStripWidth - 2), Overflow: core.Visible}),
+		StyleFunc: func() core.Style {
+			lbl := tr.ServicesPerformance()
+			if isCJKLabel(lbl) {
+				return core.Style{}
+			}
+			return core.Style{Height: core.Pt(measureLabelWidth(lbl) + 4)}
+		},
+		Children: []core.Node{
+			core.Text{
+				TestID: "services.perf.toggle.label",
+				ContentFunc: func() string {
+					lbl := tr.ServicesPerformance()
+					if isCJKLabel(lbl) {
+						return stackCJKLabel(lbl)
+					}
+					return lbl
+				},
+				StyleFunc: func() core.Style {
+					lbl := tr.ServicesPerformance()
+					st := core.Style{
+						Color:     role(cx, "text")(),
+						TextAlign: core.TextAlignCenter,
+					}
+					if isCJKLabel(lbl) {
+						st.FontSize = labelSize
+						st.LineHeight = 15
+						return st
+					}
+					st.FontSize = labelSize - 1
+					st.Width = core.Pt(measureLabelWidth(lbl))
+					st.WhiteSpace = core.WhiteSpaceNoWrap
+					st.Transform = core.Transform{Rotate: 90}
+					return st
+				},
+			},
+		},
+	}
+
 	return base.Button{
 		TestID:   "services.perf.toggle",
 		Selected: open,
@@ -95,23 +168,35 @@ func (w *workbench) servicesPerformanceToggleButton(cx *core.Scope, tree *projec
 			return tr.ServicesPerformanceExpand()
 		},
 		OnPress: func(core.PressEvent) { perf.open.Set(!perf.open.Get()) },
-		Style:   row.Merge(core.Style{Height: core.Pt(22), Gap: 4, Padding: core.Symmetric(0, 8), CornerRadius: 4, FlexShrink: core.NoShrink}),
+		Style: core.Style{
+			Direction:      core.Column,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyStart,
+			Width:          core.Pt(perfStripWidth),
+			Height:         core.Pct(100),
+			Padding:        core.Edges{Top: 8, Bottom: 8},
+			Gap:            6,
+			Borders:        core.Edges{Left: 1},
+			FlexShrink:     core.NoShrink,
+			Overflow:       core.Hidden,
+		},
 		StyleFunc: func() core.Style {
 			st := hoverStyle(cx)
+			st.BorderColor = role(cx, "line")()
 			st.Color = role(cx, "text")()
 			if open() {
-				st.Background = role(cx, "toolbarSelected")()
-				st.Hover = &core.Style{Background: st.Background}
+				st.Background = role(cx, "raised")()
 			}
 			return st
 		},
 		Children: []core.Node{
-			icons.View(icons.ServicePerformance, 14, nil),
-			core.Text{
-				ContentFunc: tr.ServicesPerformance,
-				MaxLines:    1,
-				Style:       core.Style{FontSize: labelSize},
-			},
+			icons.ViewOf(func() glyph {
+				if open() {
+					return icons.ChevronRight
+				}
+				return icons.ChevronLeft
+			}, 12, role(cx, "secondary")),
+			labelNode,
 		},
 	}
 }
@@ -280,7 +365,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			},
 		}
 
-		closeBtn := iconButton(cx, "services.perf.close", tr.ServicesPerformanceCollapse, icons.Right, 22, func() {
+		closeBtn := iconButton(cx, "services.perf.close", tr.ServicesPerformanceCollapse, icons.ChevronRight, 22, func() {
 			perf.open.Set(false)
 		})
 
