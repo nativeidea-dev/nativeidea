@@ -268,7 +268,7 @@ func (w *workbench) createPytestTestForActive() {
 
 	stub, err := workspace.GeneratePytestStub(tree.root.Path, path, tab.text, caretLine, "", "")
 	if err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(tr.PythonCreateTest(), err.Error())
 		return
 	}
 	absTarget := filepath.Join(tree.root.Path, filepath.FromSlash(stub.TestRelPath))
@@ -277,16 +277,16 @@ func (w *workbench) createPytestTestForActive() {
 		existing = string(data)
 		stub, err = workspace.GeneratePytestStub(tree.root.Path, path, tab.text, caretLine, "", existing)
 		if err != nil {
-			w.fileError.Set(err.Error())
+			w.showWorkbenchError(tr.PythonCreateTest(), err.Error())
 			return
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(absTarget), 0o755); err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(tr.PythonCreateTest(), err.Error())
 		return
 	}
 	if err := os.WriteFile(absTarget, []byte(stub.StubCode), 0o644); err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(tr.PythonCreateTest(), err.Error())
 		return
 	}
 	tree.revision.Update(func(n int) int { return n + 1 })
@@ -390,7 +390,7 @@ func (w *workbench) showPythonChangeSignature() {
 	}
 	sig, ok := workspace.ParsePythonFunctionSignatureAt(tab.text, tab.caret.Get().Line)
 	if !ok {
-		w.fileError.Set(locales.NoMatchingSymbols(w.cx))
+		w.showStatusMessage(locales.NoMatchingSymbols(w.cx))
 		return
 	}
 	cx := w.cx

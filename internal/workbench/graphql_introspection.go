@@ -67,7 +67,7 @@ func (w *workbench) openGraphQLIntrospectionSchema() {
 	tree := w.project.Get()
 	target, err := tree.graphql.schema(w.active.Get().path.Get()).IntrospectionTarget()
 	if err != nil {
-		w.fileError.Set(locales.GraphQLFailed(w.cx, w.reason(err)))
+		w.showWorkbenchError("", locales.GraphQLFailed(w.cx, w.reason(err)))
 		return
 	}
 	w.openFile(tree.root, target, false)
@@ -110,7 +110,7 @@ func (w *workbench) introspectGraphQL(source *buffer, name string) {
 	}
 	target, err := schema.IntrospectionTarget()
 	if err != nil {
-		w.fileError.Set(locales.GraphQLFailed(w.cx, w.reason(err)))
+		w.showWorkbenchError("", locales.GraphQLFailed(w.cx, w.reason(err)))
 		return
 	}
 	var draft *document

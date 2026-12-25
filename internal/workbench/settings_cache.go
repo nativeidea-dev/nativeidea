@@ -30,7 +30,7 @@ func (w *workbench) prepareToolCache(ready func()) {
 		directory, err := workspace.PrepareToolCache(prefs.Root, prefs.Previous, prefs.Move)
 		cx.Post(func() {
 			if err != nil {
-				w.folderError.Set(locales.SettingsCacheError(cx, w.reason(err)))
+				w.reportFolderError(locales.SettingsCacheError(cx, w.reason(err)))
 				if prefs.Previous != "" && prefs.Previous != prefs.Root {
 					w.goCache = workspace.ToolCachePath(prefs.Previous)
 					w.goCacheRoot = prefs.Previous

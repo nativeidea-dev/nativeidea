@@ -1140,7 +1140,7 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 	if tree != nil && tree.tools != nil {
 		owner = tree.tools
 	}
-	w.fileError.Set("")
+	tab.message.Set("")
 
 	stale := func() bool {
 		return owner.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab ||
@@ -1172,11 +1172,11 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 						return
 					}
 					if pluginErr != nil {
-						w.fileError.Set(pluginErr.Error())
+						tab.message.Set(pluginErr.Error())
 						return
 					}
 					if _, applyErr := w.applyPluginFormattingEdits(tree, tab, version, text, pluginRawEdits); applyErr != nil && !errors.Is(applyErr, workspace.ErrChanged) {
-						w.fileError.Set(applyErr.Error())
+						tab.message.Set(applyErr.Error())
 					}
 				})
 				return
@@ -1201,7 +1201,7 @@ func (w *workbench) runFormatProviderAction(tree *projectTree, tab *buffer, acti
 				return
 			}
 			if err != nil {
-				w.fileError.Set(w.lspLanguageError(locales.For(w.cx), plan.Primary.ProviderID, err))
+				tab.message.Set(w.lspLanguageError(locales.For(w.cx), plan.Primary.ProviderID, err))
 				return
 			}
 			if res.Changed && res.Text != text {

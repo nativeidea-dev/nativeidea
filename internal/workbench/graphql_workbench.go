@@ -236,7 +236,7 @@ func (w *workbench) openGraphQLConfig(create bool) {
 				return
 			}
 			if err != nil {
-				w.fileError.Set(locales.GraphQLFailed(w.cx, w.reason(err)))
+				w.showWorkbenchError("", locales.GraphQLFailed(w.cx, w.reason(err)))
 			} else if config != "" {
 				if created {
 					tree.read(".")
@@ -244,7 +244,7 @@ func (w *workbench) openGraphQLConfig(create bool) {
 				}
 				w.openFile(tree.root, config, false)
 			} else {
-				w.fileError.Set(locales.GraphQLNoConfiguration(w.cx))
+				w.showStatusMessage(locales.GraphQLNoConfiguration(w.cx))
 			}
 		})
 	}()

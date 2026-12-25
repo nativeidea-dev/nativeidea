@@ -133,7 +133,7 @@ func (w *workbench) showGoDocumentation() {
 			return w.disposed || tree.docRequest != request || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
 		}
 		parentCtx := tree.tools
-		w.fileError.Set("")
+		w.clearStatusMessage()
 		go func() {
 			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 			defer cancel()
@@ -144,7 +144,7 @@ func (w *workbench) showGoDocumentation() {
 				}
 				tr := locales.For(w.cx)
 				if !pluginHandled || pluginMD == "" {
-					w.fileError.Set(tr.DocumentationAtCaretMissing())
+					w.showStatusMessage(tr.DocumentationAtCaretMissing())
 					return
 				}
 				entry := documentationEntry{content: pluginMD, path: path, language: editorLanguage(lang)}
@@ -178,7 +178,7 @@ func (w *workbench) showGoDocumentation() {
 			return w.disposed || tree.docRequest != request || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
 		}
 		session, snapshot, toolsCtx := w.startGoSession(tree), w.goDocuments(tree), tree.tools
-		w.fileError.Set("")
+		w.clearStatusMessage()
 		go func() {
 			ctx, cancel := context.WithTimeout(toolsCtx, 25*time.Second)
 			defer cancel()
@@ -210,11 +210,11 @@ func (w *workbench) showGoDocumentation() {
 				}
 				tr := locales.For(w.cx)
 				if goErr != nil {
-					w.fileError.Set(w.goLanguageError(tr, goErr))
+					w.showWorkbenchError("", w.goLanguageError(tr, goErr))
 					return
 				}
 				if entry.content == "" {
-					w.fileError.Set(tr.DocumentationAtCaretMissing())
+					w.showStatusMessage(tr.DocumentationAtCaretMissing())
 					return
 				}
 				if tree.docks.visible(documentationPaneID) {
@@ -237,11 +237,11 @@ func (w *workbench) showGoDocumentation() {
 		}
 		tr := locales.For(w.cx)
 		if err != nil {
-			w.fileError.Set(w.goLanguageError(tr, err))
+			w.showWorkbenchError("", w.goLanguageError(tr, err))
 			return
 		}
 		if entry.content == "" {
-			w.fileError.Set(tr.DocumentationAtCaretMissing())
+			w.showStatusMessage(tr.DocumentationAtCaretMissing())
 			return
 		}
 		if tree.docks.visible(documentationPaneID) {

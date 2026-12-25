@@ -93,7 +93,7 @@ func (w *workbench) convertActiveNotebookToPy() {
 	}
 	nb, err := workspace.ParseJupyterNotebook([]byte(tab.text))
 	if err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(locales.For(w.cx).JupyterConvertToPy(), err.Error())
 		return
 	}
 	script := workspace.NotebookToPythonScript(nb)
@@ -101,7 +101,7 @@ func (w *workbench) convertActiveNotebookToPy() {
 	dstRel := strings.TrimSuffix(srcRel, filepath.Ext(srcRel)) + ".py"
 	absDst := filepath.Join(tree.root.Path, filepath.FromSlash(dstRel))
 	if err := os.WriteFile(absDst, []byte(script), 0o644); err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(locales.For(w.cx).JupyterConvertToPy(), err.Error())
 		return
 	}
 	tree.revision.Update(func(n int) int { return n + 1 })
@@ -118,14 +118,14 @@ func (w *workbench) convertActivePyToNotebook() {
 	nb := workspace.PythonScriptToNotebook(tab.text)
 	data, err := workspace.FormatJupyterNotebook(nb)
 	if err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(locales.For(w.cx).JupyterConvertToIpynb(), err.Error())
 		return
 	}
 	srcRel := filepath.ToSlash(tab.path.Get())
 	dstRel := strings.TrimSuffix(srcRel, filepath.Ext(srcRel)) + ".ipynb"
 	absDst := filepath.Join(tree.root.Path, filepath.FromSlash(dstRel))
 	if err := os.WriteFile(absDst, data, 0o644); err != nil {
-		w.fileError.Set(err.Error())
+		w.showWorkbenchError(locales.For(w.cx).JupyterConvertToIpynb(), err.Error())
 		return
 	}
 	tree.revision.Update(func(n int) int { return n + 1 })

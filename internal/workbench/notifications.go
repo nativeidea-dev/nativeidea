@@ -569,8 +569,7 @@ func (w *workbench) notificationCard(
 	return view
 }
 
-func (w *workbench) notificationBalloonItem(cx *core.Scope, tree *projectTree, item notification) core.Node {
-	n := tree.notifications
+func (w *workbench) notificationBalloonItem(cx *core.Scope, tree *projectTree, n *projectNotifications, item notification) core.Node {
 	hovered := core.NewSignal(cx, false)
 	remaining := item.timeout
 	cx.Effect(func() {
@@ -579,7 +578,7 @@ func (w *workbench) notificationBalloonItem(cx *core.Scope, tree *projectTree, i
 		}
 		started := cx.WallTime()
 		stop := cx.AfterFunc(remaining, func() {
-			if w.project.Get() == tree {
+			if tree == nil || w.project.Get() == tree {
 				n.dismiss(item.id, false)
 			}
 		})
@@ -603,12 +602,26 @@ func (w *workbench) notificationBalloonItem(cx *core.Scope, tree *projectTree, i
 }
 
 func (w *workbench) notificationBalloons(cx *core.Scope, tree *projectTree) core.Node {
-	n := tree.notifications
+	return w.notificationBalloonsFor(cx, tree, tree.notifications)
+}
+
+func (w *workbench) windowNotificationBalloons(cx *core.Scope) core.Node {
+	return w.notificationBalloonsFor(cx, nil, w.windowNotifications)
+}
+
+func (w *workbench) notificationBalloonsFor(cx *core.Scope, tree *projectTree, n *projectNotifications) core.Node {
+	if n == nil {
+		return nil
+	}
+	rightOffset := core.Pt(50)
+	if tree == nil {
+		rightOffset = core.Pt(16)
+	}
 	return core.View{
 		TestID: "notifications.balloons",
 		Style: core.Style{
 			Position:      core.Absolute,
-			Right:         core.Pt(50),
+			Right:         rightOffset,
 			Bottom:        core.Pt(46),
 			Width:         core.Pt(360),
 			MaxWidth:      core.Pct(70),
@@ -618,7 +631,7 @@ func (w *workbench) notificationBalloons(cx *core.Scope, tree *projectTree) core
 		},
 		StyleFunc: func() core.Style {
 			bottom := w.metrics().status + 16
-			if !w.chromePreferences.Get().StatusBar || w.focusedViewMode() {
+			if tree != nil && (!w.chromePreferences.Get().StatusBar || w.focusedViewMode()) {
 				bottom = 16
 			}
 			return core.Style{Bottom: core.Pt(bottom)}
@@ -628,7 +641,7 @@ func (w *workbench) notificationBalloons(cx *core.Scope, tree *projectTree) core
 				if w.notificationPreferences.Get().HideBalloons {
 					return nil
 				}
-				panelOpen := tree.docks.visible(notificationsPane)
+				panelOpen := tree != nil && tree.docks.visible(notificationsPane)
 				balloons := make([]notification, 0, 3)
 				for _, item := range n.items.Get() {
 					if item.balloon && (!panelOpen || !item.log) {
@@ -642,7 +655,7 @@ func (w *workbench) notificationBalloons(cx *core.Scope, tree *projectTree) core
 				return balloons
 			}, func(note notification) uint64 { return note.id }, func(cx *core.Scope, note func() notification, _ func() int) core.Node {
 				item := note()
-				return w.notificationBalloonItem(cx, tree, item)
+				return w.notificationBalloonItem(cx, tree, n, item)
 			}),
 		},
 	}

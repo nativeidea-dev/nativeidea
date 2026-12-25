@@ -208,6 +208,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 			OnChange: func(text string) {
 				before := b.text
 				b.graphqlSent.Set(nil)
+				w.clearStatusMessage()
 				w.editorChanged(b, text)
 				w.liveTemplateDocumentChanged(b, before, text)
 			},
@@ -1258,9 +1259,27 @@ func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
 				return t != nil && (t.remote != nil || (t.remoteResources != nil && t.remoteResources.snapshot.Get() != nil))
 			},
 				Then: func(cx *core.Scope) core.Node { return w.remoteResourceStatusIndicator(cx, t) }},
-			core.Show{When: func() bool { return t != nil && w.chromePreferences.Get().Navigation == navigationInStatusBar },
-				Then: func(cx *core.Scope) core.Node { return w.projectBreadcrumbs(cx, t) },
-				Else: func(*core.Scope) core.Node { return core.View{Style: fill} }},
+			core.Show{When: func() bool {
+				return w.statusMessage.Get() != "" && (t == nil || w.project.Get() == t)
+			},
+				Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      "status-bar.message",
+						Role:        core.RoleStatus,
+						LiveRegion:  core.LiveRegionPolite,
+						ContentFunc: w.statusMessage.Get,
+						MaxLines:    1,
+						Style:       core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
+						StyleFunc: func() core.Style {
+							return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "secondary")()})
+						},
+					}
+				},
+				Else: func(cx *core.Scope) core.Node {
+					return core.Show{When: func() bool { return t != nil && w.chromePreferences.Get().Navigation == navigationInStatusBar },
+						Then: func(cx *core.Scope) core.Node { return w.projectBreadcrumbs(cx, t) },
+						Else: func(*core.Scope) core.Node { return core.View{Style: fill} }}
+				}},
 			w.pluginInstallStatusBar(cx),
 			w.pluginStatusBarItems(cx),
 			core.Dynamic(func(cx *core.Scope) core.Node {

@@ -81,7 +81,7 @@ func (w *workbench) goEditorDeclaration(tab *buffer, location editor.DefinitionR
 			}
 			switch len(matches) {
 			case 0:
-				w.fileError.Set(locales.NoGoDeclaration(w.cx))
+				w.showStatusMessage(locales.NoGoDeclaration(w.cx))
 			case 1:
 				w.openSourceLocation(tree, matches[0])
 			default:

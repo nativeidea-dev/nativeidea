@@ -31,8 +31,6 @@ type projectTab struct {
 	toolbarRight *core.Holder
 	closedTabs   []closedTab
 	pane         string
-	folderError  string
-	fileError    string
 }
 
 func (t *projectTab) disposeHolders() {
@@ -291,8 +289,6 @@ func (w *workbench) syncActiveProjectTab() {
 	tab.group = w.group.Get()
 	tab.closedTabs = w.closedTabs.Get()
 	tab.pane = w.pane.Get()
-	tab.folderError = w.folderError.Get()
-	tab.fileError = w.fileError.Get()
 }
 
 func (w *workbench) projectTabBuffers(tab *projectTab) []*buffer {
@@ -475,7 +471,8 @@ func (w *workbench) leaveAllProjects() {
 	w.clearTabs()
 	w.lightEdit.Set(false)
 	w.project.Set(nil)
-	w.folderError.Set("")
+	w.clearStatusMessage()
+	w.clearFolderError()
 }
 
 func (w *workbench) openProjectInTab(path string) {
@@ -531,8 +528,8 @@ func (w *workbench) applyProjectTab(target *projectTab) {
 		w.editorLayout.Set(target.editorLayout)
 		w.closedTabs.Set(target.closedTabs)
 		w.pane.Set(target.pane)
-		w.folderError.Set(target.folderError)
-		w.fileError.Set(target.fileError)
+		w.clearStatusMessage()
+		w.clearFolderError()
 		w.project.Set(target.tree)
 	})
 }

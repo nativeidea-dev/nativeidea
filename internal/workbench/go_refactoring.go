@@ -104,7 +104,7 @@ func (w *workbench) refactoringActions(reason func(locales.Messages) string) act
 				tree := w.project.Get()
 				w.applyRefactor(tree, tree.refactorUndo.Get(), false, func(err error) {
 					if err != nil {
-						w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+						w.showWorkbenchError("", w.goLanguageError(locales.For(w.cx), err))
 					}
 				})
 			}},
@@ -116,7 +116,7 @@ func (w *workbench) showGoRename() {
 	pos := workspace.Position(source.caret.Get())
 	old := symbolAt(source.text, pos)
 	if old == "" {
-		w.fileError.Set(locales.NoMatchingSymbols(w.cx))
+		w.showStatusMessage(locales.NoMatchingSymbols(w.cx))
 		return
 	}
 	cx := w.cx

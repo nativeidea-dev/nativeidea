@@ -562,7 +562,7 @@ func (w *workbench) trashProjectEntry() {
 							return
 						}
 						if err != nil {
-							w.folderError.Set(locales.ProjectEntryFailed(w.cx, w.reason(err)))
+							w.reportFolderError(locales.ProjectEntryFailed(w.cx, w.reason(err)))
 							return
 						}
 						w.removeTabs(tabs)
@@ -698,7 +698,7 @@ func (w *workbench) projectEntryMenu(tr locales.Messages, tree *projectTree, pat
 			{Label: revealInFileManagerLabel(w.cx), OnSelect: func() {
 				w.cx.RevealFile(absPath, func(err error) {
 					if err != nil && w.project.Get() == tree {
-						w.fileError.Set(w.reason(err))
+						w.showWorkbenchError("", w.reason(err))
 					}
 				})
 			}},

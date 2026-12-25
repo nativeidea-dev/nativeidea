@@ -230,7 +230,7 @@ func (w *workbench) correctSpelling(b *buffer, typo spelling.Typo, replacement s
 	}, func(plan *refactorPlan, err error) {
 		done := func(err error) {
 			if err != nil {
-				w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+				w.showWorkbenchError("", w.goLanguageError(locales.For(w.cx), err))
 			}
 		}
 		if err != nil {

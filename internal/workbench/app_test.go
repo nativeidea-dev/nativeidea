@@ -73,7 +73,10 @@ func TestOpenFolder(t *testing.T) {
 	}
 	app.Press("id:project.menu")
 	app.Press("id:project-picker.project.openFolder")
-	app.WaitFor("id:folder-error", 5*time.Second)
+	app.WaitFor("id:notifications.balloon", 5*time.Second)
+	if app.Exists("id:folder-error") {
+		t.Fatalf("unexpected top folder-error banner in open project: %q", app.Find("id:folder-error").Text)
+	}
 	app.Find(entry)
 }
 

@@ -116,7 +116,7 @@ func (w *workbench) goProblemsView(cx *core.Scope, tree *projectTree) core.Node 
 		w.focusDock(tree, problemsPaneID, pane.ref.Focus)
 		open(selected(), false, func(*buffer) {
 			if w.project.Get() == tree && selection.Get() == id {
-				w.fileError.Set(tr.ProblemsOccurrence(strconv.Itoa(i+1), strconv.Itoa(len(result.order))))
+				w.showStatusMessage(tr.ProblemsOccurrence(strconv.Itoa(i+1), strconv.Itoa(len(result.order))))
 			}
 		})
 	}
@@ -126,7 +126,7 @@ func (w *workbench) goProblemsView(cx *core.Scope, tree *projectTree) core.Node 
 			if _, spelling := w.spellingAtCaret(b); spelling || goFile(b.path.Get()) && tree.trusted.Get() {
 				w.goIntentions()
 			} else {
-				w.fileError.Set(tr.NoContextActions())
+				w.showStatusMessage(tr.NoContextActions())
 			}
 		})
 	}

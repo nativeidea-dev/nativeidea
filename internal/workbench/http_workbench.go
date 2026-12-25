@@ -140,7 +140,7 @@ func (w *workbench) createHTTPRequestFile(tree *projectTree, work func() (string
 				return
 			}
 			if err != nil {
-				w.fileError.Set(locales.HttpFailed(w.cx, w.reason(err)))
+				w.showWorkbenchError("", locales.HttpFailed(w.cx, w.reason(err)))
 				return
 			}
 			tree.read(filepath.Dir(path))
@@ -418,9 +418,9 @@ func (w *workbench) copyHTTPRequest() {
 			tr := locales.For(w.cx)
 			switch {
 			case err != nil:
-				w.fileError.Set(tr.HttpFailed(w.reason(err)))
+				w.showWorkbenchError("", tr.HttpFailed(w.reason(err)))
 			case !found:
-				w.fileError.Set(tr.NoHTTPRequestAtCaret())
+				w.showStatusMessage(tr.NoHTTPRequestAtCaret())
 			default:
 				w.cx.SetClipboard(req.Curl())
 			}
@@ -464,7 +464,7 @@ func (w *workbench) httpToolbar(cx *core.Scope, tree *projectTree, tab *buffer) 
 			cx.Post(func() {
 				if ctx.Err() == nil {
 					if err != nil && w.project.GetUntracked() == tree {
-						w.fileError.Set(tr.HttpFailed(w.reason(err)))
+						w.showWorkbenchError("", tr.HttpFailed(w.reason(err)))
 					}
 					options.Set(data.Names())
 				}

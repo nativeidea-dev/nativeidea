@@ -191,7 +191,7 @@ func (w *workbench) stepProblem(backward bool) {
 	tab := w.active.Get()
 	items := w.fileProblems(tab)
 	if len(items) == 0 {
-		w.fileError.Set(locales.SettingsNoFileProblems(w.cx))
+		w.showStatusMessage(locales.SettingsNoFileProblems(w.cx))
 		return
 	}
 	if !w.codeEditingPreferences.Get().IncludeAllProblems {
@@ -212,7 +212,7 @@ func (w *workbench) stepProblem(backward bool) {
 		}
 	}
 	w.jumpTo(tab, target.Range.Start, true)
-	w.fileError.Set(target.Message)
+	w.showStatusMessage(target.Message)
 }
 
 func (w *workbench) toggleGoProblems() {
