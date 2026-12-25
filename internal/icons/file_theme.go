@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -312,7 +314,7 @@ func readAndSanitizeThemeIcon(entries map[string]*zip.File, root, document, asse
 	if err != nil {
 		return "", err
 	}
-	sanitized, err := sanitizeThemeSVG(data, "", "")
+	sanitized, err := sanitizeThemeSVG(data, "", "", false)
 	if err != nil {
 		return "", err
 	}
@@ -483,7 +485,21 @@ func SanitizeSVG(source []byte) (string, error) {
 	if len(source) > maxFileIconThemeSVGBytes {
 		return "", fmt.Errorf("SVG exceeds %d KiB", maxFileIconThemeSVGBytes>>10)
 	}
-	return sanitizeThemeSVG(source, "", "")
+	return sanitizeThemeSVG(source, "", "", false)
+}
+
+// SanitizeMonochromeSVG validates and sanitizes an untrusted inline SVG payload
+// and normalizes all visible fill, stroke, and gradient stop-color paints to
+// currentColor so tool-window stripe icons remain strictly monochrome across
+// light and dark themes.
+func SanitizeMonochromeSVG(source []byte) (string, error) {
+	if len(source) == 0 {
+		return "", errors.New("SVG payload is empty")
+	}
+	if len(source) > maxFileIconThemeSVGBytes {
+		return "", fmt.Errorf("SVG exceeds %d KiB", maxFileIconThemeSVGBytes>>10)
+	}
+	return sanitizeThemeSVG(source, "", "", true)
 }
 
 // ParseSanitizedSVG sanitizes an untrusted inline SVG payload and parses it
@@ -500,7 +516,326 @@ func ParseSanitizedSVG(source []byte) (*core.SVG, error) {
 	return svg, nil
 }
 
-func sanitizeThemeSVG(source []byte, themeColor, tint string) (string, error) {
+// ParseMonochromeSanitizedSVG sanitizes an untrusted inline SVG payload,
+// normalizes visible paints to currentColor, and parses it into a *core.SVG.
+// When the SVG is valid but flattening it to monochrome would collapse into an
+// illegible solid block (for example, a solid full-canvas backdrop card or
+// overlapping opaque fills of distinct colors), it returns (nil, false, nil)
+// so callers can fall back to a named ExpUI monochrome icon.
+func ParseMonochromeSanitizedSVG(source []byte) (*core.SVG, bool, error) {
+	origSanitized, err := SanitizeSVG(source)
+	if err != nil {
+		return nil, false, err
+	}
+	monoSanitized, err := SanitizeMonochromeSVG(source)
+	if err != nil {
+		return nil, false, err
+	}
+	monoSVG, err := core.ParseSVG([]byte(monoSanitized))
+	if err != nil {
+		return nil, false, fmt.Errorf("parse SVG: %w", err)
+	}
+	if monochromeSVGProducesBlob([]byte(origSanitized), monoSVG) {
+		return nil, false, nil
+	}
+	return monoSVG, true, nil
+}
+
+func isHexDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isZeroAlphaSVGPaint(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "none", "transparent":
+		return true
+	}
+	if len(v) == 5 && v[0] == '#' && isHexDigits(v[1:]) && v[4] == '0' {
+		return true
+	}
+	if len(v) == 9 && v[0] == '#' && isHexDigits(v[1:]) && v[7] == '0' && v[8] == '0' {
+		return true
+	}
+	if strings.HasSuffix(v, ")") {
+		open := strings.IndexByte(v, '(')
+		if open > 0 {
+			fn := strings.TrimSpace(v[:open])
+			inner := strings.TrimSpace(v[open+1 : len(v)-1])
+			var alphaPart string
+			if slash := strings.LastIndexByte(inner, '/'); slash >= 0 {
+				if fn == "rgb" || fn == "rgba" || fn == "hsl" || fn == "hsla" {
+					alphaPart = strings.TrimSpace(inner[slash+1:])
+				}
+			} else if fn == "rgba" || fn == "hsla" {
+				parts := strings.Split(inner, ",")
+				if len(parts) == 4 {
+					alphaPart = strings.TrimSpace(parts[3])
+				}
+			}
+			if alphaPart != "" {
+				alphaPart = strings.TrimSuffix(alphaPart, "%")
+				if alpha, err := strconv.ParseFloat(strings.TrimSpace(alphaPart), 64); err == nil && alpha <= 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func normalizeMonochromeSVGPaint(attrName, raw string, isRoot bool) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if isZeroAlphaSVGPaint(v) {
+		return "none"
+	}
+	if v == "" {
+		if isRoot && attrName == "fill" {
+			return "currentColor"
+		}
+		return "none"
+	}
+	if v == "inherit" {
+		if isRoot && attrName == "fill" {
+			return "currentColor"
+		}
+		return "inherit"
+	}
+	return "currentColor"
+}
+
+type monochromeSVGStats struct {
+	drawableCount       int
+	opaqueFilledShapes  int
+	distinctOpaqueFills map[string]struct{}
+	maxBackdropRatio    float64
+}
+
+func parseSVGLength(raw string, basis float64) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasSuffix(s, "%") {
+		v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(s, "%")), 64)
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		return basis * (v / 100.0), true
+	}
+	s = strings.TrimSuffix(s, "px")
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func parseSVGOpacity(raw string) float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 1
+	}
+	if strings.HasSuffix(s, "%") {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(s, "%")), 64); err == nil {
+			return max(0, min(1, v/100.0))
+		}
+		return 1
+	}
+	if v, err := strconv.ParseFloat(s, 64); err == nil {
+		return max(0, min(1, v))
+	}
+	return 1
+}
+
+func analyzeMonochromeSVGRisk(sanitized []byte) monochromeSVGStats {
+	stats := monochromeSVGStats{
+		distinctOpaqueFills: make(map[string]struct{}),
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(sanitized))
+	type elemState struct {
+		fill    string
+		opacity float64
+		inDefs  bool
+	}
+	var stack []elemState
+	vw, vh := 16.0, 16.0
+	for {
+		tok, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		switch el := tok.(type) {
+		case xml.StartElement:
+			attrs := make(map[string]string, len(el.Attr))
+			for _, a := range el.Attr {
+				attrs[a.Name.Local] = a.Value
+			}
+			parent := elemState{fill: "#000000", opacity: 1}
+			if len(stack) > 0 {
+				parent = stack[len(stack)-1]
+			}
+			cur := elemState{
+				fill:    parent.fill,
+				opacity: parent.opacity * parseSVGOpacity(attrs["opacity"]),
+				inDefs:  parent.inDefs || el.Name.Local == "defs" || el.Name.Local == "clipPath" || el.Name.Local == "symbol",
+			}
+			if len(stack) == 0 && el.Name.Local == "svg" {
+				hasViewBox := false
+				if vb := strings.Fields(strings.ReplaceAll(attrs["viewBox"], ",", " ")); len(vb) == 4 {
+					w, errW := strconv.ParseFloat(vb[2], 64)
+					h, errH := strconv.ParseFloat(vb[3], 64)
+					if errW == nil && errH == nil && w > 0 && h > 0 {
+						vw, vh = w, h
+						hasViewBox = true
+					}
+				}
+				if !hasViewBox {
+					if w, ok := parseSVGLength(attrs["width"], vw); ok && w > 0 {
+						vw = w
+					}
+					if h, ok := parseSVGLength(attrs["height"], vh); ok && h > 0 {
+						vh = h
+					}
+				}
+			}
+			if rawFill, ok := attrs["fill"]; ok {
+				trimmed := strings.ToLower(strings.TrimSpace(rawFill))
+				if trimmed != "" && trimmed != "inherit" {
+					cur.fill = trimmed
+				}
+			}
+			stack = append(stack, cur)
+			if cur.inDefs {
+				continue
+			}
+			switch el.Name.Local {
+			case "rect", "circle", "ellipse", "path", "polygon", "polyline", "line":
+				stats.drawableCount++
+				effOpacity := cur.opacity * parseSVGOpacity(attrs["fill-opacity"])
+				if el.Name.Local != "line" && el.Name.Local != "polyline" && !isZeroAlphaSVGPaint(cur.fill) && effOpacity >= 0.5 {
+					stats.opaqueFilledShapes++
+					stats.distinctOpaqueFills[cur.fill] = struct{}{}
+					canvasArea := vw * vh
+					if canvasArea > 0 {
+						var ratio float64
+						switch el.Name.Local {
+						case "rect":
+							w, okW := parseSVGLength(attrs["width"], vw)
+							h, okH := parseSVGLength(attrs["height"], vh)
+							if okW && okH {
+								ratio = (w * h) / canvasArea
+							}
+						case "circle":
+							if r, ok := parseSVGLength(attrs["r"], min(vw, vh)); ok {
+								ratio = (math.Pi * r * r) / canvasArea
+							}
+						case "ellipse":
+							rx, okX := parseSVGLength(attrs["rx"], vw)
+							ry, okY := parseSVGLength(attrs["ry"], vh)
+							if okX && okY {
+								ratio = (math.Pi * rx * ry) / canvasArea
+							}
+						}
+						if ratio > stats.maxBackdropRatio {
+							stats.maxBackdropRatio = ratio
+						}
+					}
+				}
+			}
+		case xml.EndElement:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	return stats
+}
+
+func monochromeSVGProducesBlob(origSanitized []byte, monoSVG *core.SVG) bool {
+	stats := analyzeMonochromeSVGRisk(origSanitized)
+	if stats.maxBackdropRatio >= 0.65 || (stats.maxBackdropRatio >= 0.58 && stats.drawableCount > 1) {
+		return true
+	}
+	const sampleSize = 32
+	monoImg, err := core.RasterizeSVG(monoSVG, sampleSize, sampleSize, core.RGB(0x808080))
+	if err == nil {
+		b := monoImg.Bounds()
+		opaque := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				if _, _, _, a := monoImg.At(x, y).RGBA(); a>>8 >= 200 {
+					opaque++
+				}
+			}
+		}
+		if float64(opaque)/float64(sampleSize*sampleSize) >= 0.72 {
+			return true
+		}
+	}
+	if stats.opaqueFilledShapes >= 2 && len(stats.distinctOpaqueFills) >= 2 {
+		origSVG, err := core.ParseSVG(origSanitized)
+		if err != nil {
+			return false
+		}
+		origImg, err := core.RasterizeSVG(origSVG, sampleSize, sampleSize, core.RGB(0x808080))
+		if err != nil {
+			return false
+		}
+		b := origImg.Bounds()
+		rgbAt := func(x, y int) (int, int, int, bool) {
+			r, g, bl, a := origImg.At(x, y).RGBA()
+			if a>>8 < 220 {
+				return 0, 0, 0, false
+			}
+			return int(r * 255 / a), int(g * 255 / a), int(bl * 255 / a), true
+		}
+		absDiff := func(u, v int) int {
+			if u > v {
+				return u - v
+			}
+			return v - u
+		}
+		collidingEdges := 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				r1, g1, b1, ok1 := rgbAt(x, y)
+				if !ok1 {
+					continue
+				}
+				for _, delta := range [][2]int{{1, 0}, {0, 1}} {
+					nx, ny := x+delta[0], y+delta[1]
+					if nx >= b.Max.X || ny >= b.Max.Y {
+						continue
+					}
+					r2, g2, b2, ok2 := rgbAt(nx, ny)
+					if !ok2 {
+						continue
+					}
+					diff := max(absDiff(r1, r2), max(absDiff(g1, g2), absDiff(b1, b2)))
+					if diff >= 48 {
+						collidingEdges++
+						if collidingEdges >= 4 {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeThemeSVG(source []byte, themeColor, tint string, monochrome bool) (string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
 	var output bytes.Buffer
 	encoder := xml.NewEncoder(&output)
@@ -577,9 +912,15 @@ func sanitizeThemeSVG(source []byte, themeColor, tint string) (string, error) {
 				if paint != "" && (name == "fill" || name == "stroke") {
 					attr.Value = paint
 				}
+				if monochrome && (name == "fill" || name == "stroke" || name == "stop-color") {
+					attr.Value = normalizeMonochromeSVGPaint(name, attr.Value, depth == 0)
+				}
 				start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: name}, Value: attr.Value})
 			}
 			if depth == 0 {
+				if monochrome && !seenAttrs["fill"] {
+					start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "fill"}, Value: "currentColor"})
+				}
 				start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: svgNamespace})
 			}
 			if err := encoder.EncodeToken(start); err != nil {

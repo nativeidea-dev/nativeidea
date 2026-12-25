@@ -560,3 +560,225 @@ func TestServicesIdeaExpUIIconsDarkAndLight(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDatabaseMonochromeExpUIIconDarkAndLight(t *testing.T) {
+	if ToolDatabase != "expui/toolwindows/database" {
+		t.Fatalf("ToolDatabase = %q, want expui/toolwindows/database", ToolDatabase)
+	}
+	if keys := overrideNames[ToolDatabase]; len(keys) != 1 || keys[0] != "toolwindow-database" {
+		t.Fatalf("overrideNames[ToolDatabase] = %v, want [toolwindow-database]", keys)
+	}
+
+	for _, sz := range []core.Points{16, 20} {
+		for _, dark := range []bool{false, true} {
+			raw := svgSource(variant{ToolDatabase, dark, sz >= 18})
+			if !bytes.Contains(raw, []byte("currentColor")) {
+				t.Fatalf("ToolDatabase dark=%t size=%v lost monochrome currentColor tinting", dark, sz)
+			}
+			if sz >= 18 && !bytes.Contains(raw, []byte(`stroke-width="1.5"`)) {
+				t.Fatalf("ToolDatabase dark=%t size=%v expected stroke-width=\"1.5\" matching adjacent ExpUI 20x20 icons, got: %s", dark, sz, string(raw))
+			}
+			if colorPattern.Match(raw) {
+				t.Fatalf("ToolDatabase dark=%t size=%v retained hardcoded hex color in resolved SVG: %s", dark, sz, string(raw))
+			}
+			svg := ToolDatabase.SVG(dark, sz)
+			if svg == nil {
+				t.Fatalf("ToolDatabase dark=%t size=%v resolved to nil", dark, sz)
+			}
+			if w, h := svg.Size(); w != sz || h != sz {
+				t.Errorf("ToolDatabase dark=%t size=%v native dimensions = %v×%v, want %v×%v", dark, sz, w, h, sz, sz)
+			}
+
+			tint := core.RGB(0x6C707E)
+			if dark {
+				tint = core.RGB(0xCED0D6)
+			}
+			img, err := core.RasterizeSVG(svg, int(sz)*2, int(sz)*2, tint)
+			if err != nil {
+				t.Fatalf("RasterizeSVG ToolDatabase dark=%t size=%v: %v", dark, sz, err)
+			}
+			b := img.Bounds()
+			for _, pt := range [][2]int{{0, 0}, {b.Max.X - 1, 0}, {0, b.Max.Y - 1}, {b.Max.X - 1, b.Max.Y - 1}} {
+				if _, _, _, a := img.At(pt[0], pt[1]).RGBA(); a != 0 {
+					t.Errorf("ToolDatabase dark=%t size=%v corner (%d,%d) alpha=%d, want 0", dark, sz, pt[0], pt[1], a>>8)
+				}
+			}
+			drawn := 0
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					r, g, bl, a := img.At(x, y).RGBA()
+					if a>>8 < 64 {
+						continue
+					}
+					drawn++
+					// Unpremultiply to check that rendered stroke stays neutral gray (not blue/colored).
+					r8, g8, b8 := int(r*255/a), int(g*255/a), int(bl*255/a)
+					spread := max(r8, max(g8, b8)) - min(r8, min(g8, b8))
+					if spread > 24 {
+						t.Fatalf("ToolDatabase dark=%t size=%v pixel (%d,%d) rgb=(%d,%d,%d) is colored (spread=%d)", dark, sz, x, y, r8, g8, b8, spread)
+					}
+				}
+			}
+			if drawn == 0 {
+				t.Fatalf("ToolDatabase dark=%t size=%v rasterized with zero visible pixels", dark, sz)
+			}
+		}
+	}
+}
+
+func TestSanitizeMonochromeSVG(t *testing.T) {
+	colored := `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">` +
+		`<defs><linearGradient id="g"><stop offset="0" stop-color="#2563EB"/><stop offset="1" stop-color="#1D4ED8"/></linearGradient></defs>` +
+		`<ellipse cx="8" cy="3.5" rx="5.5" ry="2" fill="#3B82F6"/>` +
+		`<path d="M2.5 3.5 L2.5 12.5 C2.5 13.6 5 14.5 8 14.5 C11 14.5 13.5 13.6 13.5 12.5 L13.5 3.5" fill="none" stroke="#3B82F6" stroke-width="1.4"/>` +
+		`<rect x="6" y="7" width="4" height="3" fill="url(#g)" stroke="transparent"/>` +
+		`</svg>`
+
+	out, err := SanitizeMonochromeSVG([]byte(colored))
+	if err != nil {
+		t.Fatalf("SanitizeMonochromeSVG failed: %v", err)
+	}
+	if colorPattern.MatchString(out) {
+		t.Fatalf("SanitizeMonochromeSVG left hex color in output: %s", out)
+	}
+	if strings.Contains(out, "url(#g)") {
+		t.Fatalf("SanitizeMonochromeSVG left gradient fill reference in output: %s", out)
+	}
+	if !strings.Contains(out, `fill="none"`) {
+		t.Fatalf("SanitizeMonochromeSVG dropped fill=\"none\": %s", out)
+	}
+	if strings.Contains(out, `stroke="transparent"`) || !strings.Contains(out, `stroke="none"`) {
+		t.Fatalf("SanitizeMonochromeSVG expected transparent stroke normalized to lowercase none: %s", out)
+	}
+	if !strings.Contains(out, `stroke="currentColor"`) || !strings.Contains(out, `fill="currentColor"`) {
+		t.Fatalf("SanitizeMonochromeSVG missing currentColor paints: %s", out)
+	}
+
+	svg, ok, err := ParseMonochromeSanitizedSVG([]byte(colored))
+	if err != nil {
+		t.Fatalf("ParseMonochromeSanitizedSVG failed: %v", err)
+	}
+	if !ok || svg == nil {
+		t.Fatalf("ParseMonochromeSanitizedSVG unexpectedly skipped valid non-blob icon (ok=%v, svg=%v)", ok, svg)
+	}
+	img, err := core.RasterizeSVG(svg, 32, 32, core.RGB(0xB0B0B0))
+	if err != nil {
+		t.Fatalf("RasterizeSVG monochrome parsed SVG: %v", err)
+	}
+	b := img.Bounds()
+	drawn := 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a>>8 < 64 {
+				continue
+			}
+			drawn++
+			r8, g8, b8 := int(r*255/a), int(g*255/a), int(bl*255/a)
+			if max(r8, max(g8, b8))-min(r8, min(g8, b8)) > 4 {
+				t.Fatalf("monochrome SVG pixel (%d,%d) retained color rgb=(%d,%d,%d)", x, y, r8, g8, b8)
+			}
+		}
+	}
+	if drawn == 0 {
+		t.Fatal("ParseMonochromeSanitizedSVG rasterized zero pixels")
+	}
+
+	// Implicit fill, empty root fill, and root fill="inherit" all resolve to fill="currentColor".
+	for _, tc := range []struct {
+		name string
+		src  string
+	}{
+		{"missingRootFill", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12"/></svg>`},
+		{"emptyRootFill", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill=""><rect x="2" y="2" width="12" height="12"/></svg>`},
+		{"inheritRootFill", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="INHERIT"><rect x="2" y="2" width="12" height="12"/></svg>`},
+	} {
+		normalized, err := SanitizeMonochromeSVG([]byte(tc.src))
+		if err != nil {
+			t.Fatalf("SanitizeMonochromeSVG %s: %v", tc.name, err)
+		}
+		if !strings.Contains(normalized, `<svg viewBox="0 0 16 16" fill="currentColor"`) {
+			t.Fatalf("%s: expected root fill=\"currentColor\", got %s", tc.name, normalized)
+		}
+	}
+
+	// Child fill="inherit"/stroke="INHERIT" pass through as lowercase "inherit",
+	// while case-insensitive NONE, transparent, and zero-alpha paints normalize to "none".
+	transparentAndInherit := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="NONE">` +
+		`<g fill="#3B82F6" stroke="#2563EB">` +
+		`<path d="M2 2H14" fill="inherit" stroke="INHERIT"/>` +
+		`<path d="M2 4H14" fill="NONE" stroke="Transparent"/>` +
+		`<path d="M2 6H14" fill="#0000" stroke="#00000000"/>` +
+		`<path d="M2 8H14" fill="rgba(255, 0, 0, 0)" stroke="hsla(210, 100%, 50%, 0.0)"/>` +
+		`<path d="M2 10H14" fill="rgb(10 20 30 / 0%)" stroke="hsl(120 50% 50% / 0)"/>` +
+		`</g></svg>`
+	normTI, err := SanitizeMonochromeSVG([]byte(transparentAndInherit))
+	if err != nil {
+		t.Fatalf("SanitizeMonochromeSVG transparentAndInherit: %v", err)
+	}
+	if !strings.Contains(normTI, `fill="inherit" stroke="inherit"`) {
+		t.Fatalf("expected child fill/stroke inherit passthrough, got %s", normTI)
+	}
+	for _, forbidden := range []string{"NONE", "Transparent", "transparent", "#0000", "rgba(", "hsla(", "rgb(", "hsl("} {
+		if strings.Contains(normTI, forbidden) {
+			t.Fatalf("expected %q to normalize to lowercase none, got %s", forbidden, normTI)
+		}
+	}
+	if strings.Count(normTI, `fill="none"`) < 5 || strings.Count(normTI, `stroke="none"`) < 4 {
+		t.Fatalf("expected all zero-alpha/none/transparent paints normalized to lowercase none, got %s", normTI)
+	}
+
+	// Solid-backdrop cards and overlapping multi-layer opaque colliding-color SVGs
+	// must be skipped (ok=false, err=nil) so callers fall back to named ExpUI icons
+	// rather than rendering a solid monochrome block.
+	blobCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "solidRoundedBackdropAppLogo",
+			src: `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">` +
+				`<rect x="20" y="20" width="216" height="216" rx="44" fill="#0F172A"/>` +
+				`<path d="M56 80 L56 176 C56 196 88 210 128 210 C168 210 200 196 200 176 L200 80 Z" fill="#2563EB"/>` +
+				`<ellipse cx="128" cy="80" rx="72" ry="26" fill="#60A5FA"/>` +
+				`<polygon points="166,172 184,182 166,192" fill="#FFFFFF"/>` +
+				`</svg>`,
+		},
+		{
+			name: "fullCanvasSolidRect",
+			src: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">` +
+				`<rect x="1" y="1" width="14" height="14" rx="3" fill="#1E293B"/>` +
+				`</svg>`,
+		},
+		{
+			name: "collidingOpaqueColorLayers",
+			src: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">` +
+				`<circle cx="8" cy="8" r="6" fill="#2563EB"/>` +
+				`<polygon points="6,5 12,8 6,11" fill="#FFFFFF"/>` +
+				`</svg>`,
+		},
+	}
+	for _, tc := range blobCases {
+		gotSVG, gotOK, gotErr := ParseMonochromeSanitizedSVG([]byte(tc.src))
+		if gotErr != nil {
+			t.Fatalf("%s: unexpected error %v", tc.name, gotErr)
+		}
+		if gotOK || gotSVG != nil {
+			t.Fatalf("%s: expected (nil, false, nil) fallback for blob-prone SVG, got (%v, %v, nil)", tc.name, gotSVG, gotOK)
+		}
+	}
+
+	// Non-overlapping distinct colored shapes stay legible in monochrome and succeed.
+	separateBars := `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">` +
+		`<rect x="2" y="3" width="4" height="10" fill="#3B82F6"/>` +
+		`<rect x="10" y="5" width="4" height="8" fill="#10B981"/>` +
+		`</svg>`
+	if barsSVG, barsOK, barsErr := ParseMonochromeSanitizedSVG([]byte(separateBars)); barsErr != nil || !barsOK || barsSVG == nil {
+		t.Fatalf("separateBars expected (svg, true, nil), got (%v, %v, %v)", barsSVG, barsOK, barsErr)
+	}
+
+	// Security rules still apply.
+	if _, _, err := ParseMonochromeSanitizedSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`)); err == nil {
+		t.Fatal("expected malicious SVG to be rejected by ParseMonochromeSanitizedSVG")
+	}
+}

@@ -178,6 +178,14 @@ func (s *pluginEditorState) reset() {
 }
 
 func (s *pluginEditorState) cachedSanitizedSVG(raw string) (*core.SVG, error) {
+	return s.cachedSanitizedSVGWithMode(raw, false)
+}
+
+func (s *pluginEditorState) cachedMonochromeSanitizedSVG(raw string) (*core.SVG, error) {
+	return s.cachedSanitizedSVGWithMode(raw, true)
+}
+
+func (s *pluginEditorState) cachedSanitizedSVGWithMode(raw string, monochrome bool) (*core.SVG, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil, nil
@@ -190,13 +198,31 @@ func (s *pluginEditorState) cachedSanitizedSVG(raw string) (*core.SVG, error) {
 	}
 	sum := sha256.Sum256([]byte(trimmed))
 	key := hex.EncodeToString(sum[:])
+	if monochrome {
+		key = "mono:" + key
+	}
 	if elem, ok := s.gutterSVGCache[key]; ok {
 		s.gutterSVGLRU.MoveToFront(elem)
 		return elem.Value.(*pluginGutterSVGCacheEntry).svg, nil
 	}
-	parsed, err := icons.ParseSanitizedSVG([]byte(trimmed))
-	if err != nil {
-		return nil, err
+	var (
+		parsed *core.SVG
+		err    error
+	)
+	if monochrome {
+		var ok bool
+		parsed, ok, err = icons.ParseMonochromeSanitizedSVG([]byte(trimmed))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			parsed = nil
+		}
+	} else {
+		parsed, err = icons.ParseSanitizedSVG([]byte(trimmed))
+		if err != nil {
+			return nil, err
+		}
 	}
 	elem := s.gutterSVGLRU.PushFront(&pluginGutterSVGCacheEntry{key: key, svg: parsed})
 	s.gutterSVGCache[key] = elem

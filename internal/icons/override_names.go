@@ -251,6 +251,7 @@ var overrideNames = map[Name][]string{
 	"expui/toolwindows/build":                    {"toolwindow-build"},
 	"expui/toolwindows/commit":                   {"toolwindow-commit"},
 	"expui/toolwindows/coverage":                 {"toolwindow-coverage"},
+	"expui/toolwindows/database":                 {"toolwindow-database"},
 	"expui/toolwindows/debug":                    {"toolwindow-debug"},
 	"expui/toolwindows/endpoints":                {"toolwindow-endpoints"},
 	"expui/toolwindows/find":                     {"toolwindow-find"},
