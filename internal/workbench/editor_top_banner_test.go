@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
@@ -168,6 +170,18 @@ func TestEditorTopBannerLightEditRuntimeErrorUsesBalloonWithoutLayoutShift(t *te
 
 	tabBarBefore := app.Find("id:tab-bar").Bounds()
 	groupBefore := app.Find("id:editor-group").Bounds()
+	openProjectBefore := app.Find("id:" + lightProjectID).Bounds()
+
+	// Long status message in LightEdit must not squash fixed left status bar controls.
+	app.Post(func() {
+		w.showStatusMessage("A very long transient status bar message that should ellipsize cleanly without squashing LightEdit controls")
+	})
+	app.WaitFor("id:status-bar.message", uiWait)
+	if got := app.Find("id:" + lightProjectID).Bounds().Size.Width; got != openProjectBefore.Size.Width {
+		t.Fatalf("LightEdit Open Project button width squashed from %.1f to %.1f", openProjectBefore.Size.Width, got)
+	}
+	app.Post(func() { w.clearStatusMessage() })
+	app.WaitForGone("id:status-bar.message", uiWait)
 
 	app.Post(func() {
 		w.reportFolderError("Failed to open missing.txt: not found")
@@ -185,6 +199,74 @@ func TestEditorTopBannerLightEditRuntimeErrorUsesBalloonWithoutLayoutShift(t *te
 	if got := app.Find("id:editor-group").Bounds(); got != groupBefore {
 		t.Fatalf("LightEdit editor-group bounds shifted from %+v to %+v", groupBefore, got)
 	}
+
+	// Entering and exiting a project must clear sticky LightEdit windowNotifications so they do not reappear.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "main.go", "package main\n")
+	app.Post(func() {
+		canonical, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			t.Errorf("eval symlinks: %v", err)
+			return
+		}
+		if err := w.projectTrust.Update(func(d workspace.TrustDecisions) workspace.TrustDecisions {
+			d.SetProject(canonical, true)
+			return d
+		}); err != nil {
+			t.Errorf("trust project: %v", err)
+			return
+		}
+		w.loadProject(root, false, nil, false)
+	})
+	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
+	app.ChooseMenu("File", "Close Project")
+	app.WaitFor("id:welcome", uiWait)
+	app.Press("id:file.newUntitled")
+	app.WaitFor("id:light-edit", uiWait)
+	app.Settle()
+	if app.Exists("id:notifications.balloon") {
+		t.Fatal("stale LightEdit notification balloon reappeared after entering and exiting a project")
+	}
+}
+
+func TestEditorTopBannerStatusMessageAutoClearsAfterClosingDialogScope(t *testing.T) {
+	root := t.TempDir()
+	writeSearchFixture(t, root, "hello.go", "package main\n")
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Locale: "en", Idiom: core.IdiomDesktop}))
+
+	app.WaitFor("id:folder-entries >> text:hello.go", uiWait)
+	app.DoublePress("id:folder-entries >> text:hello.go")
+	app.WaitFor("id:tab-bar >> role:tab hello.go", uiWait)
+
+	// 1. Trigger showStatusMessage inside a real closing dialog (Save as Template) whose scope disposes on close.
+	app.Post(func() { w.runAction(fileSaveAsTemplateID) })
+	app.WaitFor("id:save-as-template-dialog", uiWait)
+	app.Press("id:save-as-template.save")
+	app.WaitForGone("id:save-as-template-dialog", uiWait)
+	app.WaitFor("id:status-bar.message", uiWait)
+
+	app.Advance(statusMessageTimeout + 100*time.Millisecond)
+	app.WaitForGone("id:status-bar.message", uiWait)
+
+	// 2. Also verify a disposed transient child scope never cancels the root-owned status message timer.
+	app.Post(func() {
+		child := w.cx.Child()
+		child.Run(func() {
+			w.showStatusMessage("transient child scope message")
+		})
+		child.Dispose()
+	})
+	app.WaitFor("id:status-bar.message", uiWait)
+	app.Advance(statusMessageTimeout + 100*time.Millisecond)
+	app.WaitForGone("id:status-bar.message", uiWait)
 }
 
 func TestEditorTopBannerPerEditorBannersRemainBelowTabBar(t *testing.T) {

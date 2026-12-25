@@ -25,12 +25,14 @@ func (w *workbench) showStatusMessage(message string) {
 	if message == "" || w.disposed {
 		return
 	}
-	w.statusMessageTimer = w.cx.AfterFunc(statusMessageTimeout, func() {
-		if w.disposed || w.statusMessageSeq != seq {
-			return
-		}
-		w.statusMessageTimer = nil
-		w.statusMessage.Set("")
+	w.cx.Run(func() {
+		w.statusMessageTimer = w.cx.AfterFunc(statusMessageTimeout, func() {
+			if w.disposed || w.statusMessageSeq != seq {
+				return
+			}
+			w.statusMessageTimer = nil
+			w.statusMessage.Set("")
+		})
 	})
 }
 
@@ -132,5 +134,11 @@ func (w *workbench) reportFolderError(body string) {
 func (w *workbench) clearFolderError() {
 	if w.folderError.GetUntracked() != "" {
 		w.folderError.Set("")
+	}
+}
+
+func (w *workbench) clearWindowNotifications() {
+	if w.windowNotifications != nil && len(w.windowNotifications.items.GetUntracked()) > 0 {
+		w.windowNotifications.items.Set(nil)
 	}
 }

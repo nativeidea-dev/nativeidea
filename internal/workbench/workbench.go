@@ -1007,6 +1007,7 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 			w.closedTabs.Set(nil)
 			w.clearStatusMessage()
 			w.clearFolderError()
+			w.clearWindowNotifications()
 			w.pane.Set("")
 			w.lightEdit.Set(false)
 			w.projectTabs.Set(append(slices.Clone(w.projectTabs.Get()), tab))
@@ -1188,6 +1189,7 @@ func (w *workbench) leaveProject() {
 	w.project.Set(nil)
 	w.clearStatusMessage()
 	w.clearFolderError()
+	w.clearWindowNotifications()
 }
 
 func (w *workbench) activateProject() {

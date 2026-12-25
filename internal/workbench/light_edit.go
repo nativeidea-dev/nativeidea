@@ -293,9 +293,9 @@ func (w *workbench) lightEditView(cx *core.Scope) core.Node {
 			iconButton(cx, lightOpenFileID, tr.WelcomeOpenFile, icons.FileText, 28, func() { w.runAction(lightOpenFileID) })),
 		core.Dynamic(func(cx *core.Scope) core.Node { return w.editorLayoutView(cx, w.editorLayout.Get()) }),
 		core.View{TestID: "status-bar", Style: row.Merge(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12), Gap: 12, Overflow: core.Hidden}), StyleFunc: ui.Filled(role(cx, "raised")),
-			Children: []core.Node{core.Text{ContentFunc: tr.WelcomeLightEdit, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			Children: []core.Node{core.Text{ContentFunc: tr.WelcomeLightEdit, Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				base.Button{TestID: lightProjectID, LabelFunc: tr.WelcomeOpenProject, OnPress: func(core.PressEvent) { w.runAction(lightProjectID) },
-					StyleFunc: ui.Colored(role(cx, "link")), Children: []core.Node{core.Text{ContentFunc: tr.WelcomeOpenProject}}},
+					Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "link")), Children: []core.Node{core.Text{ContentFunc: tr.WelcomeOpenProject}}},
 				core.Show{When: func() bool { return w.statusMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						TestID:      "status-bar.message",

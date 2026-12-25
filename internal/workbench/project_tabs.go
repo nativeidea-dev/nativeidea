@@ -473,6 +473,7 @@ func (w *workbench) leaveAllProjects() {
 	w.project.Set(nil)
 	w.clearStatusMessage()
 	w.clearFolderError()
+	w.clearWindowNotifications()
 }
 
 func (w *workbench) openProjectInTab(path string) {
