@@ -73,10 +73,16 @@ public class PingController {
 	app.WaitFor("id:document-editor >> text:function compute", uiWait)
 	app.WaitUntil(uiWait, func() bool { return strings.HasPrefix(app.Find("id:caret-position").Text, "4:") })
 
-	// Services tool window -> Tomcat & Spring Boot groups in unified tree
+	// Services tool window -> clean Spring Boot tree by default, then add Tomcat and verify both panels
 	app.Post(func() { w.runAction(servicesToolID) })
 	app.WaitFor("id:services-tool-window", uiWait)
 	app.WaitFor("id:services.tree", uiWait)
+	app.WaitFor("id:services.tree.row.group:spring-boot", uiWait)
+	if app.Exists("id:services.tree.row.group:tomcat") || app.Exists("id:services.tree.row.group:docker") {
+		t.Fatal("clean Spring Boot project must not show empty Tomcat or Docker placeholder groups")
+	}
+	app.Post(func() { w.addTomcatConfigAndSelect(w.project.Get()) })
+	app.WaitFor("id:services.tree.row.group:tomcat", uiWait)
 	app.Press("id:services.tree.row.group:tomcat")
 	app.WaitFor("id:services.tomcat.panel", uiWait)
 	app.Press("id:services.tree.row.group:spring-boot")

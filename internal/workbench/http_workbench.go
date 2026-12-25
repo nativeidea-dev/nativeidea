@@ -124,6 +124,7 @@ func (w *workbench) toggleHTTPClient() {
 	}
 	tree.http.used.Set(true)
 	if tree.services != nil {
+		tree.services.showGroup(servicesGroupHTTP)
 		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
@@ -214,6 +215,7 @@ func (w *workbench) runHTTPRequests(b *buffer, all bool, line int) {
 	run := &requestRun{cancel: done}
 	tree.http.used.Set(true)
 	if tree.services != nil {
+		tree.services.showGroup(servicesGroupHTTP)
 		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
@@ -329,8 +331,13 @@ func (w *workbench) refreshHTTPHistory(tree *projectTree) {
 			if len(entries) == 0 {
 				h.selected.Set("")
 				h.active.Set(nil)
-			} else if !slices.ContainsFunc(entries, func(entry workspace.HTTPHistoryEntry) bool { return entry.ID == h.selected.Get() }) {
-				w.selectHTTPExchange(tree, entries[0].ID)
+			} else {
+				if !slices.ContainsFunc(entries, func(entry workspace.HTTPHistoryEntry) bool { return entry.ID == h.selected.Get() }) {
+					w.selectHTTPExchange(tree, entries[0].ID)
+				}
+				if tree.services != nil {
+					w.selectDefaultServiceIfEmpty(tree)
+				}
 			}
 		})
 	}()

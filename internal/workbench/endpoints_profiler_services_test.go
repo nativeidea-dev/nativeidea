@@ -175,6 +175,8 @@ esac
 			tree.services.dockerBin = fakeDocker
 		}
 		w.runAction(servicesToolID)
+		tree.services.showGroup(servicesGroupDocker)
+		w.addTomcatConfigAndSelect(tree)
 	})
 	app.WaitFor("id:services-tool-window", uiWait)
 

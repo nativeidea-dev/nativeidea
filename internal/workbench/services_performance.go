@@ -19,7 +19,6 @@ import (
 const (
 	defaultMetricsPollInterval = 1 * time.Second
 	perfDrawerWidth            = 280
-	perfCollapsedStripWidth    = 26
 )
 
 type servicePerformanceState struct {
@@ -80,6 +79,41 @@ func (w *workbench) serviceLivePID(tree *projectTree, configID string) int {
 		}
 	}
 	return 0
+}
+
+func (w *workbench) servicesPerformanceToggleButton(cx *core.Scope, tree *projectTree, configID string) core.Node {
+	tr := locales.For(cx)
+	perf := tree.services.performanceState(w.cx, configID)
+	open := perf.open.Get
+	return base.Button{
+		TestID:   "services.perf.toggle",
+		Selected: open,
+		LabelFunc: func() string {
+			if open() {
+				return tr.ServicesPerformanceCollapse()
+			}
+			return tr.ServicesPerformanceExpand()
+		},
+		OnPress: func(core.PressEvent) { perf.open.Set(!perf.open.Get()) },
+		Style:   row.Merge(core.Style{Height: core.Pt(22), Gap: 4, Padding: core.Symmetric(0, 8), CornerRadius: 4, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			st := hoverStyle(cx)
+			st.Color = role(cx, "text")()
+			if open() {
+				st.Background = role(cx, "toolbarSelected")()
+				st.Hover = &core.Style{Background: st.Background}
+			}
+			return st
+		},
+		Children: []core.Node{
+			icons.View(icons.ServicePerformance, 14, nil),
+			core.Text{
+				ContentFunc: tr.ServicesPerformance,
+				MaxLines:    1,
+				Style:       core.Style{FontSize: labelSize},
+			},
+		},
+	}
 }
 
 func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, configID string,
@@ -207,36 +241,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		if !perf.open.Get() {
-			return base.Button{
-				TestID:    "services.perf.toggle",
-				LabelFunc: tr.ServicesPerformanceExpand,
-				OnPress:   func(core.PressEvent) { perf.open.Set(true) },
-				Style: core.Style{
-					Direction:      core.Column,
-					AlignItems:     core.AlignCenter,
-					JustifyContent: core.JustifyStart,
-					Width:          core.Pt(perfCollapsedStripWidth),
-					Padding:        core.Symmetric(8, 2),
-					Gap:            6,
-					Borders:        core.Edges{Left: 1},
-					FlexShrink:     core.NoShrink,
-				},
-				StyleFunc: func() core.Style {
-					return hoverStyle(cx).Merge(core.Style{
-						Background:  role(cx, "raised")(),
-						BorderColor: role(cx, "line")(),
-					})
-				},
-				Children: []core.Node{
-					icons.View(icons.ServicePerformance, 14, nil),
-					icons.View(icons.Left, 12, role(cx, "secondary")),
-					core.Text{
-						ContentFunc: tr.ServicesPerformance,
-						Style:       core.Style{FontSize: labelSize - 1, FontWeight: ui.Semibold},
-						StyleFunc:   ui.Colored(role(cx, "secondary")),
-					},
-				},
-			}
+			return nil
 		}
 
 		pidBadge := core.Text{
@@ -407,9 +412,12 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			Role:      core.RoleRegion,
 			LabelFunc: tr.ServicesPerformance,
 			Style: core.Style{
-				Width:      core.Pt(perfDrawerWidth),
+				FlexBasis:  core.Pt(perfDrawerWidth),
+				MaxWidth:   core.Pt(perfDrawerWidth),
+				MinWidth:   core.Pt(160),
+				FlexShrink: core.Shrink(1),
 				Borders:    core.Edges{Left: 1},
-				FlexShrink: core.NoShrink,
+				Overflow:   core.Hidden,
 			},
 			StyleFunc: func() core.Style {
 				return core.Style{Background: w.toolWindowSurface(cx), BorderColor: role(cx, "line")()}
