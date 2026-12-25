@@ -19,9 +19,15 @@ import (
 var (
 	kernel32DLL                  = syscall.NewLazyDLL("kernel32.dll")
 	procGenerateConsoleCtrlEvent = kernel32DLL.NewProc("GenerateConsoleCtrlEvent")
+	isWindowsProcessExited       = windowsProcessExited
 )
 
-const windowsCtrlBreakEvent = 1
+const (
+	windowsCtrlBreakEvent                 = 1
+	windowsProcessQueryLimitedInformation = 0x1000
+	windowsStillActive                    = 259
+	windowsErrorInvalidParameter          = syscall.Errno(87)
+)
 
 func useProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {
@@ -91,16 +97,16 @@ func terminateWindowsProcessTree(proc *os.Process) error {
 	if proc == nil {
 		return os.ErrProcessDone
 	}
+	if proc.Pid <= 4 || proc.Pid == os.Getpid() {
+		return fmt.Errorf("refusing to terminate unsafe pid %d", proc.Pid)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	kill := procutil.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(proc.Pid))
 	if err := kill.Run(); err == nil {
 		return nil
 	}
-	if err := proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return err
-	}
-	return nil
+	return normalizeWindowsKillError(proc.Pid, proc.Kill())
 }
 
 // ForceKillProcess immediately terminates the Windows process tree rooted at pid.
@@ -117,10 +123,44 @@ func ForceKillProcess(pid int) error {
 	}
 	proc, err := os.FindProcess(pid)
 	if err != nil {
+		if isWindowsProcessExited(pid) {
+			return os.ErrProcessDone
+		}
 		return err
 	}
-	if err := proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return err
+	defer proc.Release()
+	return normalizeWindowsKillError(pid, proc.Kill())
+}
+
+func normalizeWindowsKillError(pid int, err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	if errors.Is(err, os.ErrProcessDone) {
+		return os.ErrProcessDone
+	}
+	if errors.Is(err, syscall.ERROR_ACCESS_DENIED) || errors.Is(err, syscall.EINVAL) {
+		if isWindowsProcessExited(pid) {
+			return os.ErrProcessDone
+		}
+	}
+	return err
+}
+
+func windowsProcessExited(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	h, err := syscall.OpenProcess(windowsProcessQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		// OpenProcess returns ERROR_INVALID_PARAMETER when pid does not exist.
+		// Do not treat ERROR_ACCESS_DENIED as exited (the PID may be a live protected process).
+		return errors.Is(err, windowsErrorInvalidParameter)
+	}
+	defer syscall.CloseHandle(h)
+	var exitCode uint32
+	if err := syscall.GetExitCodeProcess(h, &exitCode); err != nil {
+		return false
+	}
+	return exitCode != windowsStillActive
 }

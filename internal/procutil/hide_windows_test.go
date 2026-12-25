@@ -11,22 +11,24 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
-func TestCommandSetsHideWindowAndCreateNoWindow(t *testing.T) {
+func TestCommandSetsCreateNoWindowWithoutSWHide(t *testing.T) {
 	t.Parallel()
 
 	cmd := procutil.Command("cmd.exe", "/c", "echo", "ok")
 	if cmd.SysProcAttr == nil {
 		t.Fatal("expected non-nil SysProcAttr")
 	}
-	if !cmd.SysProcAttr.HideWindow {
-		t.Fatal("expected SysProcAttr.HideWindow == true")
-	}
 	if cmd.SysProcAttr.CreationFlags&procutil.CreateNoWindow == 0 {
 		t.Fatalf("expected CREATE_NO_WINDOW (0x%x) in CreationFlags, got 0x%x", procutil.CreateNoWindow, cmd.SysProcAttr.CreationFlags)
 	}
+	// SysProcAttr.HideWindow sets STARTF_USESHOWWINDOW + SW_HIDE, which hides
+	// the main window of user-launched GUI applications on their first ShowWindow call.
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("expected SysProcAttr.HideWindow == false so GUI child apps remain visible")
+	}
 }
 
-func TestCommandContextSetsHideWindowAndCreateNoWindow(t *testing.T) {
+func TestCommandContextSetsCreateNoWindowWithoutSWHide(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -36,11 +38,11 @@ func TestCommandContextSetsHideWindowAndCreateNoWindow(t *testing.T) {
 	if cmd.SysProcAttr == nil {
 		t.Fatal("expected non-nil SysProcAttr")
 	}
-	if !cmd.SysProcAttr.HideWindow {
-		t.Fatal("expected SysProcAttr.HideWindow == true")
-	}
 	if cmd.SysProcAttr.CreationFlags&procutil.CreateNoWindow == 0 {
 		t.Fatalf("expected CREATE_NO_WINDOW (0x%x) in CreationFlags, got 0x%x", procutil.CreateNoWindow, cmd.SysProcAttr.CreationFlags)
+	}
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("expected SysProcAttr.HideWindow == false so GUI child apps remain visible")
 	}
 }
 
@@ -56,8 +58,8 @@ func TestHideWindowPreservesExistingSysProcAttrAndCreationFlags(t *testing.T) {
 	procutil.HideWindow(cmd)
 	procutil.HideWindow(cmd) // idempotent
 
-	if !cmd.SysProcAttr.HideWindow {
-		t.Fatal("expected HideWindow == true")
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("expected HideWindow == false so GUI child apps remain visible")
 	}
 	if !cmd.SysProcAttr.NoInheritHandles {
 		t.Fatal("expected existing NoInheritHandles == true to be preserved")

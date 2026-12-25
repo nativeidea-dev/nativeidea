@@ -3,6 +3,8 @@
 package dap
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -10,7 +12,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
-func TestConfigureAdapterProcessGroupHidesWindowAndPreservesFlags(t *testing.T) {
+func TestConfigureAdapterProcessGroupSetsCreateNoWindowWithoutSWHide(t *testing.T) {
 	t.Parallel()
 
 	configureAdapterProcessGroup(nil)
@@ -27,8 +29,9 @@ func TestConfigureAdapterProcessGroupHidesWindowAndPreservesFlags(t *testing.T) 
 	if cmd.SysProcAttr == nil {
 		t.Fatal("expected non-nil SysProcAttr")
 	}
-	if !cmd.SysProcAttr.HideWindow {
-		t.Fatal("expected HideWindow == true")
+	// HideWindow must remain false (no STARTF_USESHOWWINDOW/SW_HIDE) so GUI debuggees stay visible.
+	if cmd.SysProcAttr.HideWindow {
+		t.Fatal("expected HideWindow == false so GUI child apps remain visible")
 	}
 	if !cmd.SysProcAttr.NoInheritHandles {
 		t.Fatal("expected existing NoInheritHandles to be preserved")
@@ -39,5 +42,44 @@ func TestConfigureAdapterProcessGroupHidesWindowAndPreservesFlags(t *testing.T) 
 	}
 	if cmd.Cancel == nil {
 		t.Fatal("expected non-nil cmd.Cancel")
+	}
+}
+
+func TestTerminateWindowsAdapterTreeRejectsUnsafePIDs(t *testing.T) {
+	t.Parallel()
+
+	if err := terminateWindowsAdapterTree(nil); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("terminateWindowsAdapterTree(nil) = %v, want os.ErrProcessDone", err)
+	}
+	for _, pid := range []int{0, 1, 4, os.Getpid()} {
+		if err := terminateWindowsAdapterTree(&os.Process{Pid: pid}); err == nil {
+			t.Fatalf("terminateWindowsAdapterTree(pid=%d) succeeded, want error", pid)
+		}
+	}
+}
+
+func TestNormalizeWindowsAdapterKillError(t *testing.T) {
+	orig := isWindowsAdapterExited
+	t.Cleanup(func() { isWindowsAdapterExited = orig })
+
+	if err := normalizeWindowsAdapterKillError(1234, nil); err != nil {
+		t.Fatalf("nil error normalized to %v", err)
+	}
+	if err := normalizeWindowsAdapterKillError(1234, os.ErrProcessDone); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("ErrProcessDone normalized to %v", err)
+	}
+
+	isWindowsAdapterExited = func(int) bool { return true }
+	for _, rawErr := range []error{syscall.ERROR_ACCESS_DENIED, syscall.EINVAL} {
+		if err := normalizeWindowsAdapterKillError(1234, rawErr); !errors.Is(err, os.ErrProcessDone) {
+			t.Fatalf("exited pid with %v normalized to %v, want os.ErrProcessDone", rawErr, err)
+		}
+	}
+
+	isWindowsAdapterExited = func(int) bool { return false }
+	for _, rawErr := range []error{syscall.ERROR_ACCESS_DENIED, syscall.EINVAL} {
+		if err := normalizeWindowsAdapterKillError(1234, rawErr); !errors.Is(err, rawErr) {
+			t.Fatalf("live pid with %v normalized to %v, want %v", rawErr, err, rawErr)
+		}
 	}
 }
