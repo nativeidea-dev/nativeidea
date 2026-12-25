@@ -103,6 +103,7 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 	var stopLeaveTimer func() bool
 	var pendingExpr debugExpression
 	var hasPendingExpr bool
+	var activeScroll core.Point
 	var textRef *core.Ref
 	popupHovered := false
 	cancelLeave := func() {
@@ -117,6 +118,7 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 		cancelLeave()
 		hasPendingExpr = false
 		pendingExpr = debugExpression{}
+		activeScroll = core.Point{}
 		if stopTimer != nil {
 			stopTimer()
 			stopTimer = nil
@@ -158,6 +160,8 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 	requestValue := func(session *goDebugSession, expr debugExpression, selection bool, delay time.Duration) {
 		clear()
 		request := revision
+		scroll := b.ref.ScrollOffset()
+		activeScroll = scroll
 		if !selection {
 			pendingExpr = expr
 			hasPendingExpr = true
@@ -166,8 +170,8 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 		prefs := w.currentDebuggerDataViewPreferences()
 		valid := func() bool {
 			return request == revision && currentSession() == session && b.version.Get() == version &&
-				b.path.Get() == path && selectionRevision.Get() == selected && w.currentDebuggerDataViewPreferences() == prefs &&
-				(selection || !navigationModifier.Get())
+				b.path.Get() == path && b.ref.ScrollOffset() == scroll && selectionRevision.Get() == selected &&
+				w.currentDebuggerDataViewPreferences() == prefs && (selection || !navigationModifier.Get())
 		}
 		ctx, stop := context.WithCancel(editorCtx)
 		cancel = stop
@@ -213,10 +217,10 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 		lastSelection = next
 		b.version.Get()
 		b.path.Get()
-		b.viewChanged.Get()
 		// Read every invalidating input even when the editor is covered by Settings.
 		w.active.Get()
 		w.openDialog.Get()
+		lifecycle := cx.Env().Lifecycle()
 		session := w.goDebugSession()
 		var prefs debuggerDataViewPreferences
 		if session != nil {
@@ -226,20 +230,39 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 			prefs = w.currentDebuggerDataViewPreferences()
 		}
 		clear()
+		if lifecycle != core.LifecycleActive {
+			return
+		}
 		if changed && prefs.ValueTooltipOnSelection && b.editorFocus.GetUntracked() && currentSession() != nil {
 			if expr, ok := debugSelectionExpression(b.text, b.ref.Selections()); ok {
 				requestValue(session, expr, true, 400*time.Millisecond)
 			}
 		}
 	})
+	cx.Effect(func() {
+		b.viewChanged.Get()
+		if (hint.GetUntracked() != nil || hasPendingExpr) && b.ref.ScrollOffset() != activeScroll {
+			clear()
+		}
+	})
 	hover, hoverEnd := e.OnHover, e.OnHoverEnd
 	e.OnHover = func(event editor.HoverEvent) {
+		if cx.Env().Lifecycle() != core.LifecycleActive {
+			clear()
+			if hover != nil {
+				hover(event)
+			}
+			return
+		}
 		session := currentSession()
 		if session == nil || !w.currentDebuggerDataViewPreferences().ValueTooltip || event.Modifiers.Control || event.Modifiers.Platform {
 			clear()
 			if hover != nil {
 				hover(event)
 			}
+			return
+		}
+		if popupHovered && hint.GetUntracked() != nil {
 			return
 		}
 		if value := hint.GetUntracked(); value != nil && (value.expanded || value.selection) {

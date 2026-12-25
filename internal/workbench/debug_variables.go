@@ -27,8 +27,25 @@ func (s *goDebugSession) evaluate(cx *core.Scope, expression, mode string, recei
 }
 
 func (s *goDebugSession) evaluateContext(cx *core.Scope, parent context.Context, expression, mode string, receive func(dap.Variable, error)) {
-	client, stop, frame := s.client.Get(), s.stopped.Get(), s.frame.Get()
-	if client == nil || stop == nil || frame == 0 {
+	stop, frame := s.stopped.Get(), s.frame.Get()
+	if stop == nil || frame == 0 {
+		return
+	}
+	if s.evaluateOverride != nil {
+		revision := s.frameRequest
+		fn := s.evaluateOverride
+		go func() {
+			value, err := fn(expression, mode)
+			cx.Post(func() {
+				if parent.Err() == nil && s.active.Get() && s.stopped.Get() == stop && s.frameRequest == revision {
+					receive(value, err)
+				}
+			})
+		}()
+		return
+	}
+	client := s.client.Get()
+	if client == nil {
 		return
 	}
 	revision := s.frameRequest

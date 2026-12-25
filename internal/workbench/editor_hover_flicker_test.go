@@ -8,35 +8,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-dap"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func hoverPointForRange(t *testing.T, app *nsgotest.App, w *workbench, rng editor.Range) (local core.Point, linePage core.Bounds) {
 	t.Helper()
+	type rangeBox struct {
+		bounds core.Bounds
+		ok     bool
+	}
 	app.WaitUntil(uiWait, func() bool {
-		return readOnUI(app, func() bool {
+		res := readOnUI(app, func() rangeBox {
 			tab := w.active.Get()
 			if tab == nil {
-				return false
+				return rangeBox{}
 			}
 			boxes := tab.ref.RangeBounds(rng)
 			if len(boxes) == 0 || boxes[0].Page.Size.Width <= 0 || boxes[0].Page.Size.Height <= 0 {
-				return false
+				return rangeBox{}
 			}
-			edBounds := app.Find("id:editor-text").Bounds()
-			b := boxes[0].Page
-			linePage = b
-			local = core.Point{
-				X: b.Origin.X - edBounds.Origin.X + b.Size.Width/2,
-				Y: b.Origin.Y - edBounds.Origin.Y + b.Size.Height/2,
-			}
-			return true
+			return rangeBox{bounds: boxes[0].Page, ok: true}
 		})
+		if !res.ok {
+			return false
+		}
+		edBounds := app.Find("id:editor-text").Bounds()
+		linePage = res.bounds
+		local = core.Point{
+			X: res.bounds.Origin.X - edBounds.Origin.X + res.bounds.Size.Width/2,
+			Y: res.bounds.Origin.Y - edBounds.Origin.Y + res.bounds.Size.Height/2,
+		}
+		return true
 	})
 	return local, linePage
 }
@@ -411,11 +420,23 @@ func TestEditorHoverJitterWhilePendingAndConcurrentDiagnosticUpdates(t *testing.
 		}
 		w.hoverQuickFixProvider = func(path, lang string, d editor.Diagnostic) (*hoverQuickFix, bool) {
 			fixCalls.Add(1)
+			if strings.Contains(d.Message, "Updated") {
+				return &hoverQuickFix{title: "Fix type mismatch", apply: func() {}}, true
+			}
 			return &hoverQuickFix{title: "Suppress unused warning", apply: func() {}}, true
 		}
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1100, 620))
+
+	// Configure a 900ms hover delay (750ms after base/editor's 150ms timer) so we
+	// can deterministically exercise diagnostic updates while pendingHover is active.
+	app.Post(func() {
+		p := w.codeEditingPreferences.Get()
+		p.HoverDelay = 900
+		_ = w.codeEditingPreferences.Set(p)
+	})
+	app.Settle()
 
 	app.Post(func() {
 		tree := w.project.Get()
@@ -423,48 +444,64 @@ func TestEditorHoverJitterWhilePendingAndConcurrentDiagnosticUpdates(t *testing.
 	})
 	app.WaitFor(`role:tab "OrderRepository.java"`, uiWait)
 
-	// Publish initial diagnostic on target symbol.
-	app.Post(func() {
-		tree := w.project.Get()
-		raw := lsp.Diagnostic{
-			Range: lsp.Range{
-				Start: lsp.Position{Line: targetLine, Character: targetCol},
-				End:   lsp.Position{Line: targetLine, Character: targetCol + len("findBottomOrders")},
-			},
-			Severity: 2,
-			Source:   "Java",
-			Code:     json.RawMessage(`"UnusedDeclaration"`),
-			Message:  "Initial diagnostic warning",
-			ServerID: "jdtls",
-		}
-		edDiag := editor.Diagnostic{
-			Range:    diagRange,
-			Severity: editor.SeverityWarning,
-			Source:   "Java",
-			Code:     "UnusedDeclaration",
-			Message:  "Initial diagnostic warning",
-		}
-		tree.lsp.diagnostics.Set(map[string][]lspDiagnosticItem{
-			fileRel: {{serverID: "jdtls", raw: raw, diag: edDiag}},
+	setDiag := func(sev int, edSev editor.Severity, code, msg string) {
+		app.Post(func() {
+			tree := w.project.Get()
+			raw := lsp.Diagnostic{
+				Range: lsp.Range{
+					Start: lsp.Position{Line: targetLine, Character: targetCol},
+					End:   lsp.Position{Line: targetLine, Character: targetCol + len("findBottomOrders")},
+				},
+				Severity: sev,
+				Source:   "Java",
+				Code:     json.RawMessage(`"` + code + `"`),
+				Message:  msg,
+				ServerID: "jdtls",
+			}
+			edDiag := editor.Diagnostic{
+				Range:    diagRange,
+				Severity: edSev,
+				Source:   "Java",
+				Code:     code,
+				Message:  msg,
+			}
+			tree.lsp.diagnostics.Set(map[string][]lspDiagnosticItem{
+				fileRel: {{serverID: "jdtls", raw: raw, diag: edDiag}},
+			})
 		})
-	})
-	app.Settle()
+		app.Settle()
+	}
+
+	// Publish initial diagnostic on target symbol.
+	setDiag(2, editor.SeverityWarning, "UnusedDeclaration", "Initial diagnostic warning")
 
 	hoverPt, lineBox := hoverPointForRange(t, app, w, diagRange)
 
+	const hoverOverlay = "id:editor.quickDocumentation"
+
 	// Hover, let base/editor's 150ms timer fire so editorInsight enters its
-	// 350ms pending delay, then jitter inside the same token before delay completes.
+	// 750ms pending delay, then mutate diagnostics AND jitter inside the same
+	// token while pendingHover is still waiting.
 	app.HoverAt("id:editor-text", hoverPt)
 	app.Advance(200 * time.Millisecond)
+
+	// Diagnostic updates while pendingHover is waiting: must NOT open early
+	// before the hover delay finishes (nor mount at 0,0)!
+	setDiag(2, editor.SeverityWarning, "UnusedDeclaration", "Pending updated warning")
 	app.HoverAt("id:editor-text", core.Point{X: hoverPt.X + 4, Y: hoverPt.Y})
 	app.Advance(200 * time.Millisecond)
-	app.HoverAt("id:editor-text", core.Point{X: hoverPt.X - 3, Y: hoverPt.Y})
-	app.Advance(300 * time.Millisecond)
+	if app.Exists(hoverOverlay) {
+		t.Fatal("hover popup opened prematurely during pendingHover diagnostic update")
+	}
 
-	const hoverOverlay = "id:editor.quickDocumentation"
+	// Additional jitter while still pending, then let the original delay finish.
+	app.HoverAt("id:editor-text", core.Point{X: hoverPt.X - 3, Y: hoverPt.Y})
+	app.Advance(700 * time.Millisecond)
+
 	app.WaitFor(hoverOverlay+" >> id:editor.hover.diagnostics", uiWait)
-	app.WaitFor(hoverOverlay+" >> text:Initial diagnostic warning", uiWait)
+	app.WaitFor(hoverOverlay+" >> text:Pending updated warning", uiWait)
 	app.WaitFor(hoverOverlay+" >> id:editor.hover.diagnostic.quickfix", uiWait)
+	app.WaitFor(hoverOverlay+" >> text:Suppress unused warning", uiWait)
 	app.WaitFor(hoverOverlay+" >> id:documentation.content", uiWait)
 
 	if got := docCalls.Load(); got != 1 {
@@ -476,41 +513,261 @@ func TestEditorHoverJitterWhilePendingAndConcurrentDiagnosticUpdates(t *testing.
 	assertBoundsDoNotOverlapY(t, app.Find(hoverOverlay).Bounds(), lineBox, 4, true)
 
 	// Concurrent diagnostic update on the same hovered symbol updates diagnostics
-	// in place without clearing documentation or re-querying hover docs.
-	app.Post(func() {
-		tree := w.project.Get()
-		raw := lsp.Diagnostic{
-			Range: lsp.Range{
-				Start: lsp.Position{Line: targetLine, Character: targetCol},
-				End:   lsp.Position{Line: targetLine, Character: targetCol + len("findBottomOrders")},
-			},
-			Severity: 1,
-			Source:   "Java",
-			Code:     json.RawMessage(`"TypeMismatch"`),
-			Message:  "Updated diagnostic error",
-			ServerID: "jdtls",
-		}
-		edDiag := editor.Diagnostic{
-			Range:    diagRange,
-			Severity: editor.SeverityError,
-			Source:   "Java",
-			Code:     "TypeMismatch",
-			Message:  "Updated diagnostic error",
-		}
-		tree.lsp.diagnostics.Set(map[string][]lspDiagnosticItem{
-			fileRel: {{serverID: "jdtls", raw: raw, diag: edDiag}},
-		})
-	})
-	app.Settle()
+	// in place, re-queries quickFix so Quick Fix link stays available, and does
+	// NOT clear documentation or re-query hover docs.
+	setDiag(1, editor.SeverityError, "TypeMismatch", "Updated diagnostic error")
 
 	// Next same-symbol hover move refreshes the diagnostic in place without
 	// closing the overlay or re-invoking hoverDocProvider.
 	app.HoverAt("id:editor-text", core.Point{X: hoverPt.X + 1, Y: hoverPt.Y})
 	app.Advance(200 * time.Millisecond)
 	app.WaitFor(hoverOverlay+" >> text:Updated diagnostic error", uiWait)
+	app.WaitFor(hoverOverlay+" >> text:Fix type mismatch", uiWait)
 	app.WaitFor(hoverOverlay+" >> id:documentation.content", uiWait)
 	if got := docCalls.Load(); got != 1 {
 		t.Fatalf("hoverDocProvider re-invoked on in-place diagnostic update: got %d, want 1", got)
 	}
 	assertBoundsDoNotOverlapY(t, app.Find(hoverOverlay).Bounds(), lineBox, 4, true)
+}
+
+func TestEditorHoverSameSymbolMultiTokenPluginRange(t *testing.T) {
+	multiToken := editor.Range{
+		Start: editor.Position{Line: 5, Column: 4},
+		End:   editor.Position{Line: 5, Column: 30},
+	}
+	tokA := editorHoverTarget{
+		valid:       true,
+		version:     1,
+		rng:         editor.Range{Start: editor.Position{Line: 5, Column: 4}, End: editor.Position{Line: 5, Column: 12}},
+		pluginRange: &multiToken,
+		position:    editor.Position{Line: 5, Column: 6},
+		wantDoc:     true,
+	}
+	tokB := editorHoverTarget{
+		valid:    true,
+		version:  1,
+		rng:      editor.Range{Start: editor.Position{Line: 5, Column: 15}, End: editor.Position{Line: 5, Column: 25}},
+		position: editor.Position{Line: 5, Column: 18},
+		wantDoc:  true,
+	}
+	if tokA.sameSymbol(tokB, tokB.position) {
+		t.Fatal("sameSymbol returned true across two distinct non-empty token ranges inside a multi-token pluginRange")
+	}
+	nonWordInsidePlugin := editorHoverTarget{
+		valid:    true,
+		version:  1,
+		rng:      editor.Range{Start: editor.Position{Line: 5, Column: 13}, End: editor.Position{Line: 5, Column: 13}},
+		position: editor.Position{Line: 5, Column: 13},
+		wantDoc:  true,
+	}
+	if !tokA.sameSymbol(nonWordInsidePlugin, nonWordInsidePlugin.position) {
+		t.Fatal("sameSymbol returned false for non-word position inside pluginRange")
+	}
+}
+
+func TestEditorHoverDismissesOnLifecycleInactiveOutsidePressAndRightClick(t *testing.T) {
+	root := t.TempDir()
+	const fileRel = "src/com/example/orders/OrderRepository.java"
+	source := buildHoverRegressionFixture()
+	writeSearchFixture(t, root, fileRel, source)
+
+	lines := strings.Split(source, "\n")
+	targetLine := -1
+	for i, l := range lines {
+		if strings.Contains(l, "findBottomOrders") {
+			targetLine = i
+			break
+		}
+	}
+	targetCol := strings.Index(lines[targetLine], "findBottomOrders")
+
+	baseEnv := core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en", Lifecycle: core.LifecycleActive}
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.setAppearance(islandsDark)
+		w.hoverDocProvider = func(path, lang string, pos editor.Position) (documentationEntry, bool) {
+			if pos.Line == targetLine {
+				return documentationEntry{
+					path:     path,
+					language: "java",
+					content:  "```java\nList<String> findBottomOrders(String customerKey)\n```",
+				}, true
+			}
+			return documentationEntry{}, false
+		}
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(baseEnv), nsgotest.Size(1100, 620))
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.openFile(tree.root, fileRel, false)
+	})
+	app.WaitFor(`role:tab "OrderRepository.java"`, uiWait)
+
+	targetRange := editor.Range{
+		Start: editor.Position{Line: targetLine, Column: targetCol},
+		End:   editor.Position{Line: targetLine, Column: targetCol + len("findBottomOrders")},
+	}
+	hoverPt, _ := hoverPointForRange(t, app, w, targetRange)
+	const hoverOverlay = "id:editor.quickDocumentation"
+
+	openHover := func() {
+		t.Helper()
+		app.HoverOut()
+		app.Advance(220 * time.Millisecond)
+		app.HoverAt("id:editor-text", hoverPt)
+		app.Advance(700 * time.Millisecond)
+		app.WaitFor(hoverOverlay+" >> id:documentation.content", uiWait)
+	}
+
+	// 1. Window becoming LifecycleInactive dismisses the hover popup cleanly.
+	openHover()
+	inactiveEnv := baseEnv
+	inactiveEnv.Lifecycle = core.LifecycleInactive
+	app.SetEnvironment(inactiveEnv)
+	app.WaitForGone(hoverOverlay, uiWait)
+	app.SetEnvironment(baseEnv)
+
+	// 2. Right-clicking inside editor text dismisses the hover popup cleanly.
+	openHover()
+	app.MouseDownAt("id:editor-text", hoverPt, core.MouseButtonRight)
+	app.WaitForGone(hoverOverlay, uiWait)
+	app.MouseUpAt("id:editor-text", hoverPt, core.MouseButtonRight)
+
+	// 3. Pressing outside the hover popup dismisses it via OnPressOutside.
+	openHover()
+	app.Press("id:goto-line.status")
+	app.WaitForGone(hoverOverlay, uiWait)
+}
+
+func TestDebugValueTooltipJitterGracePopupHoveredAndLifecycleInactive(t *testing.T) {
+	root := t.TempDir()
+	const fileRel = "main.go"
+	const source = "package main\n\nfunc main() {\n\talpha := 10\n\tbeta := 20\n\ttotal := alpha + beta\n\tprintln(total)\n}\n"
+	writeSearchFixture(t, root, fileRel, source)
+
+	var evalCalls atomic.Int32
+	baseEnv := core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "en", Lifecycle: core.LifecycleActive}
+	var w *workbench
+	var session *goDebugSession
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.setAppearance(islandsDark)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(baseEnv), nsgotest.Size(1100, 620))
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.openFile(tree.root, fileRel, false)
+		session = &goDebugSession{
+			config:           goRunConfig{ID: "debug:hover", Name: "Debug main", WorkingDirectory: root},
+			ctx:              tree.ctx,
+			executionConsole: newExecutionConsole(w.cx),
+			status:           core.NewSignal(w.cx, "Paused"),
+			client:           core.NewSignal[*godebug.Client](w.cx, nil),
+			evaluateOverride: func(expression, mode string) (dap.Variable, error) {
+				evalCalls.Add(1)
+				return dap.Variable{Name: expression, Value: "30", Type: "int"}, nil
+			},
+			verification: core.NewSignalFunc(w.cx, godebug.BreakpointVerification{}, nil),
+			stopped: core.NewSignal[*goDebugStop](w.cx, &goDebugStop{
+				thread: 1,
+				frames: []dap.StackFrame{{Id: 1, Name: "main.main", Line: 7}},
+			}),
+			lastStop:   core.NewSignal[*goDebugStop](w.cx, nil),
+			vars:       core.NewSignalFunc(w.cx, []dap.Variable(nil), nil),
+			frame:      core.NewSignal(w.cx, 1),
+			active:     core.NewSignal(w.cx, true),
+			stopping:   core.NewSignal(w.cx, false),
+			consoleTab: core.NewSignal(w.cx, true),
+			pinned:     core.NewSignal(w.cx, false),
+			done:       make(chan struct{}),
+		}
+		tree.debug.tabs.Set([]*goDebugSession{session})
+		tree.debug.session.Set(session)
+		dv := cloneDebuggerDataViewSettings(w.debuggerDataViews.Get())
+		dv.Global.ValueTooltip = true
+		dv.Global.ValueTooltipDelay = 150
+		_ = w.debuggerDataViews.Set(dv)
+		ce := w.codeEditingPreferences.Get()
+		ce.HideCodeVision = true
+		_ = w.codeEditingPreferences.Set(ce)
+		ih := w.inlayHintPreferences.Get()
+		ih.Enabled = false
+		_ = w.inlayHintPreferences.Set(ih)
+	})
+	app.WaitFor(`role:tab "main.go"`, uiWait)
+
+	lines := strings.Split(source, "\n")
+	totalLine := 6
+	totalCol := strings.Index(lines[totalLine], "total")
+	totalRange := editor.Range{
+		Start: editor.Position{Line: totalLine, Column: totalCol},
+		End:   editor.Position{Line: totalLine, Column: totalCol + len("total")},
+	}
+	hoverPt, lineBox := hoverPointForRange(t, app, w, totalRange)
+
+	const debugPopup = "id:debug.value.popup"
+	app.HoverAt("id:editor-text", hoverPt)
+	app.Advance(250 * time.Millisecond)
+	app.WaitFor(debugPopup+" >> id:debug.value.summary", uiWait)
+	if got := evalCalls.Load(); got != 1 {
+		t.Fatalf("initial debug value evalCalls = %d, want 1", got)
+	}
+	assertBoundsDoNotOverlapY(t, app.Find(debugPopup).Bounds(), lineBox, 2, true)
+
+	// Repeated jitter / synthetic moves inside the same variable must keep the
+	// debug tooltip open without flicker or duplicate DAP evaluations.
+	for i, dx := range []core.Points{0, 2, -2, 1, 0} {
+		app.HoverAt("id:editor-text", core.Point{X: hoverPt.X + dx, Y: hoverPt.Y})
+		app.Advance(200 * time.Millisecond)
+		if !app.Exists(debugPopup) {
+			t.Fatalf("step %d: debug.value.popup flickered closed during same-expression jitter", i)
+		}
+	}
+	if got := evalCalls.Load(); got != 1 {
+		t.Fatalf("evalCalls after same-expression jitter = %d, want 1", got)
+	}
+
+	// Moving pointer into debug.value.popup keeps it open (popupHovered = true).
+	app.Hover(debugPopup)
+	app.Advance(300 * time.Millisecond)
+	if !app.Exists(debugPopup) {
+		t.Fatal("debug.value.popup dismissed while pointer hovered inside popup")
+	}
+
+	// Returning pointer from debug.value.popup to the hovered expression within
+	// the leave grace window keeps it open with zero flicker and zero re-eval.
+	app.HoverAt("id:editor-text", hoverPt)
+	app.Advance(250 * time.Millisecond)
+	if !app.Exists(debugPopup) {
+		t.Fatal("debug.value.popup flickered closed when returning pointer from popup to expression")
+	}
+	if got := evalCalls.Load(); got != 1 {
+		t.Fatalf("evalCalls after popup->expression roundtrip = %d, want 1", got)
+	}
+
+	// Moving away from both expression and popup dismisses after grace period.
+	app.HoverOut()
+	app.Advance(220 * time.Millisecond)
+	app.WaitForGone(debugPopup, uiWait)
+
+	// Re-open tooltip, then mark window LifecycleInactive: must dismiss cleanly.
+	app.HoverAt("id:editor-text", hoverPt)
+	app.Advance(250 * time.Millisecond)
+	app.WaitFor(debugPopup, uiWait)
+	inactiveEnv := baseEnv
+	inactiveEnv.Lifecycle = core.LifecycleInactive
+	app.SetEnvironment(inactiveEnv)
+	app.WaitForGone(debugPopup, uiWait)
+	app.SetEnvironment(baseEnv)
 }

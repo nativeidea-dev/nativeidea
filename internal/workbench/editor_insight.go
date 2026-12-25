@@ -99,6 +99,9 @@ func (t editorHoverTarget) sameSymbol(other editorHoverTarget, pos editor.Positi
 			return true
 		}
 	}
+	if t.rng.Start != t.rng.End && other.rng.Start != other.rng.End {
+		return false
+	}
 	if t.pluginRange != nil && t.pluginRange.Start != t.pluginRange.End && positionInDiagnosticRange(pos, *t.pluginRange) {
 		return true
 	}
@@ -333,6 +336,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 	var hoverEndRequest uint64
 	var hoverRequest uint64
 	var cancel context.CancelFunc
+	var activeCtx context.Context
 	var stopDelay func() bool
 	var stopClose func() bool
 	var activeTarget editorHoverTarget
@@ -368,6 +372,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			cancel()
 			cancel = nil
 		}
+		activeCtx = nil
 	}
 	clear := func() {
 		cancelClose()
@@ -376,6 +381,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		activeAnchor = core.Bounds{}
 		overlayHovered.Set(false)
 		cx.Batch(func() {
+			placement.Set(core.Bounds{})
 			hoverDiags.Set(nil)
 			documentation.Set(newDocumentationHistory())
 		})
@@ -399,6 +405,30 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			})
 		})
 	}
+	lookupQuickFixesForDiags := func(ctx context.Context, reqID uint64, tree *projectTree, version uint64, items []hoverDiagnosticItem) {
+		if e.ReadOnly || ctx == nil {
+			return
+		}
+		for i, item := range items {
+			if item.quickFix != nil || item.diagnostic.Severity == editor.SeverityHint {
+				continue
+			}
+			d := item.diagnostic
+			w.lookupHoverQuickFix(cx, ctx, tree, tab, isGo, isUnifiedLSP, version, d, func(fix *hoverQuickFix) {
+				if ctx.Err() != nil || reqID != hoverRequest || fix == nil {
+					return
+				}
+				hoverDiags.Update(func(cur []hoverDiagnosticItem) []hoverDiagnosticItem {
+					if i >= len(cur) || cur[i].diagnostic.Range != d.Range || cur[i].diagnostic.Message != d.Message {
+						return cur
+					}
+					next := slices.Clone(cur)
+					next[i].quickFix = fix
+					return next
+				})
+			})
+		}
+	}
 	cx.Effect(func() {
 		tab.version.Get()
 		w.openDialog.Get()
@@ -412,6 +442,11 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			w.currentDebuggerDataViewPreferences()
 		}
 		clear()
+	})
+	cx.Effect(func() {
+		if cx.Env().Lifecycle() != core.LifecycleActive {
+			clear()
+		}
 	})
 	cx.Effect(func() {
 		tab.viewChanged.Get()
@@ -429,6 +464,10 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 	cx.Cleanup(clear)
 	e.OnHoverEnd = scheduleClose
 	e.OnHover = func(event editor.HoverEvent) {
+		if cx.Env().Lifecycle() != core.LifecycleActive {
+			clear()
+			return
+		}
 		if overlayHovered.GetUntracked() && isOpen() {
 			return
 		}
@@ -473,17 +512,32 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 			cancelClose()
 			if !hoverDiagnosticsEqual(activeTarget.diags, diags) {
 				activeTarget.diags = diags
-				if len(diags) == 0 {
-					hoverDiags.Set(nil)
-					if !isOpen() && !pendingHover {
-						clear()
+				if isOpen() {
+					if len(diags) == 0 {
+						hoverDiags.Set(nil)
+						if !isOpen() && !pendingHover {
+							clear()
+						}
+					} else {
+						prevItems := hoverDiags.GetUntracked()
+						items := make([]hoverDiagnosticItem, len(diags))
+						for i, d := range diags {
+							items[i] = hoverDiagnosticItem{diagnostic: d}
+							for _, prev := range prevItems {
+								if prev.quickFix != nil &&
+									prev.diagnostic.Range == d.Range &&
+									prev.diagnostic.Severity == d.Severity &&
+									prev.diagnostic.Message == d.Message &&
+									prev.diagnostic.Source == d.Source &&
+									prev.diagnostic.Code == d.Code {
+									items[i].quickFix = prev.quickFix
+									break
+								}
+							}
+						}
+						hoverDiags.Set(items)
+						lookupQuickFixesForDiags(activeCtx, hoverRequest, tree, version, items)
 					}
-				} else {
-					items := make([]hoverDiagnosticItem, len(diags))
-					for i, d := range diags {
-						items[i] = hoverDiagnosticItem{diagnostic: d}
-					}
-					hoverDiags.Set(items)
 				}
 			}
 			return
@@ -496,6 +550,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		reqID := hoverRequest
 		ctx, stop := context.WithCancel(editorCtx)
 		cancel = stop
+		activeCtx = ctx
 		finishPending := func() {
 			if reqID == hoverRequest {
 				pendingHover = false
@@ -510,7 +565,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		cx.Run(func() {
 			stopDelay = cx.AfterFunc(delay, func() {
 				stopDelay = nil
-				if ctx.Err() != nil || reqID != hoverRequest || w.active.Get() != tab || w.openDialog.Get() != "" {
+				if ctx.Err() != nil || reqID != hoverRequest || w.active.Get() != tab || w.openDialog.Get() != "" || cx.Env().Lifecycle() != core.LifecycleActive {
 					finishPending()
 					return
 				}
@@ -522,35 +577,21 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 					finishPending()
 					return
 				}
-				if len(diags) > 0 {
-					items := make([]hoverDiagnosticItem, len(diags))
-					for i, d := range diags {
+				currentDiags := activeTarget.diags
+				if anchor.Size.Width == 0 && anchor.Size.Height == 0 && len(currentDiags) > 0 {
+					anchor = resolveHoverAnchor(tab, e.LineHeight, event, currentDiags, nil)
+					activeAnchor = anchor
+				}
+				if len(currentDiags) > 0 {
+					items := make([]hoverDiagnosticItem, len(currentDiags))
+					for i, d := range currentDiags {
 						items[i] = hoverDiagnosticItem{diagnostic: d}
 					}
 					cx.Batch(func() {
 						placement.Set(anchor)
 						hoverDiags.Set(items)
 					})
-					if !e.ReadOnly {
-						for i, d := range diags {
-							if d.Severity == editor.SeverityHint {
-								continue
-							}
-							w.lookupHoverQuickFix(cx, ctx, tree, tab, isGo, isUnifiedLSP, version, d, func(fix *hoverQuickFix) {
-								if ctx.Err() != nil || reqID != hoverRequest || fix == nil {
-									return
-								}
-								hoverDiags.Update(func(cur []hoverDiagnosticItem) []hoverDiagnosticItem {
-									if i >= len(cur) || cur[i].diagnostic.Range != d.Range || cur[i].diagnostic.Message != d.Message {
-										return cur
-									}
-									next := slices.Clone(cur)
-									next[i].quickFix = fix
-									return next
-								})
-							})
-						}
-					}
+					lookupQuickFixesForDiags(ctx, reqID, tree, version, items)
 				}
 				if !wantDoc {
 					finishPending()
@@ -579,7 +620,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 					Text:       text,
 				}
 				staleHover := func() bool {
-					return ctx.Err() != nil || reqID != hoverRequest || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.ref.ScrollOffset() != scroll || w.openDialog.Get() != ""
+					return ctx.Err() != nil || reqID != hoverRequest || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.ref.ScrollOffset() != scroll || w.openDialog.Get() != "" || cx.Env().Lifecycle() != core.LifecycleActive
 				}
 				applyHoverEntry := func(entry documentationEntry, pluginRange *editor.Range) {
 					defer finishPending()
@@ -592,7 +633,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 					}
 					box := anchor
 					if box.Size.Width == 0 && box.Size.Height == 0 {
-						box = resolveHoverAnchor(tab, e.LineHeight, event, diags, pluginRange)
+						box = resolveHoverAnchor(tab, e.LineHeight, event, activeTarget.diags, pluginRange)
 					}
 					if cur := placement.GetUntracked(); cur.Size.Width > 0 && cur.Size.Height > 0 && isOpen() {
 						box = cur
@@ -715,7 +756,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		if text == nil {
 			return
 		}
-		move, pressDown := text.OnMouseMove, text.OnPressDown
+		move, pressDown, mouseDown := text.OnMouseMove, text.OnPressDown, text.OnMouseDown
 		text.OnMouseMove = func(event core.MouseEvent) {
 			if move != nil {
 				move(event)
@@ -737,12 +778,21 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 				pressDown(event)
 			}
 		}
+		text.OnMouseDown = func(event core.MouseButtonEvent) {
+			if isOpen() || pendingHover {
+				clear()
+			}
+			if mouseDown != nil {
+				mouseDown(event)
+			}
+		}
 	}
 	overlay := core.Show{When: func() bool { return len(hoverDiags.Get()) > 0 || hasDoc() }, Then: func(cx *core.Scope) core.Node {
 		tr := locales.For(cx)
 		return core.Overlay{TestID: "editor.quickDocumentation", Role: core.RoleRegion, LabelFunc: tr.SettingsQuickDocumentation,
 			AnchorBounds: placement.Get, Placement: core.PlaceTop, Align: core.AlignStart,
-			Offset: 8, Margin: 8, HoldToRoom: true, PointerEvents: core.PointerEventsAuto, OnCancel: clear,
+			Offset: 8, Margin: 8, HoldToRoom: true, PointerEvents: core.PointerEventsAuto,
+			OnCancel: clear, OnPressOutside: func(core.Point) { clear() },
 			OnMouseEnter: func(core.MouseEvent) {
 				cancelClose()
 				overlayHovered.Set(true)
