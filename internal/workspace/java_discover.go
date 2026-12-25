@@ -44,6 +44,9 @@ var (
 
 // IsSpringBootSource reports whether a Java/Kotlin source file declares a Spring Boot entry point.
 func IsSpringBootSource(text string) bool {
+	if !strings.Contains(text, "SpringBootApplication") && !strings.Contains(text, "SpringApplication") {
+		return false
+	}
 	return reSpringBootAppAnno.MatchString(text) || reSpringAppRunCall.MatchString(text)
 }
 

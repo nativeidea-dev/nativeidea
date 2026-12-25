@@ -117,8 +117,12 @@ func switchKeymapProfile(settings map[string]string, profile string, actions act
 }
 
 func keymapCustomProfiles(settings map[string]string) map[string]keymapCustomProfile {
+	raw := settings[keymapCustomProfilesSetting]
+	if raw == "" {
+		return map[string]keymapCustomProfile{}
+	}
 	var profiles map[string]keymapCustomProfile
-	if json.Unmarshal([]byte(settings[keymapCustomProfilesSetting]), &profiles) != nil || profiles == nil {
+	if json.Unmarshal([]byte(raw), &profiles) != nil || profiles == nil {
 		return map[string]keymapCustomProfile{}
 	}
 	for id, profile := range profiles {

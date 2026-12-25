@@ -27,13 +27,41 @@ type projectTab struct {
 	editorLayout *editorLayout
 	group        *editorGroup
 	content      *core.Holder
+	toolbarLeft  *core.Holder
+	toolbarRight *core.Holder
 	closedTabs   []closedTab
 	pane         string
 	folderError  string
 	fileError    string
 }
 
+func (t *projectTab) disposeHolders() {
+	if t == nil {
+		return
+	}
+	if t.content != nil {
+		t.content.Dispose()
+		t.content = nil
+	}
+	if t.toolbarLeft != nil {
+		t.toolbarLeft.Dispose()
+		t.toolbarLeft = nil
+	}
+	if t.toolbarRight != nil {
+		t.toolbarRight.Dispose()
+		t.toolbarRight = nil
+	}
+}
+
 func (w *workbench) newProjectTab(tree *projectTree, layout *editorLayout, group *editorGroup) *projectTab {
+	if tree != nil {
+		if tree.editorLayout != nil {
+			tree.editorLayout.Set(layout)
+		}
+		if tree.activeGroup != nil {
+			tree.activeGroup.Set(group)
+		}
+	}
 	return &projectTab{
 		tree:         tree,
 		editorLayout: layout,
@@ -41,7 +69,24 @@ func (w *workbench) newProjectTab(tree *projectTree, layout *editorLayout, group
 	}
 }
 
+func (w *workbench) setActiveEditorLayout(layout *editorLayout) {
+	w.editorLayout.Set(layout)
+	if tree := w.project.GetUntracked(); tree != nil && tree.editorLayout != nil {
+		tree.editorLayout.Set(layout)
+	}
+}
+
+func (w *workbench) setActiveEditorGroup(group *editorGroup) {
+	w.group.Set(group)
+	if tree := w.project.GetUntracked(); tree != nil && tree.activeGroup != nil {
+		tree.activeGroup.Set(group)
+	}
+}
+
 func (w *workbench) activeBufferFor(cx *core.Scope, tree *projectTree) *core.Memo[*buffer] {
+	if tree != nil && tree.activeGroup != nil {
+		return core.NewMemo(cx, tree.activeTab)
+	}
 	var last *buffer
 	return core.NewMemo(cx, func() *buffer {
 		if w.project.Get() == tree {
@@ -52,6 +97,9 @@ func (w *workbench) activeBufferFor(cx *core.Scope, tree *projectTree) *core.Mem
 }
 
 func (w *workbench) editorLayoutFor(cx *core.Scope, tree *projectTree) *core.Memo[*editorLayout] {
+	if tree != nil && tree.editorLayout != nil {
+		return core.NewMemo(cx, tree.editorLayout.Get)
+	}
 	var last *editorLayout
 	return core.NewMemo(cx, func() *editorLayout {
 		if w.project.Get() == tree {
@@ -268,6 +316,17 @@ func (w *workbench) projectTreeBuffers(tree *projectTree) []*buffer {
 	if tree == nil {
 		return nil
 	}
+	if tree.editorLayout != nil {
+		layout := tree.editorLayout.Get()
+		if layout == nil {
+			return nil
+		}
+		var tabs []*buffer
+		for _, g := range layout.groups() {
+			tabs = append(tabs, g.tabs.Get()...)
+		}
+		return tabs
+	}
 	if tree == w.project.Get() {
 		return w.allTabs()
 	}
@@ -312,10 +371,7 @@ func (w *workbench) disposeProjectTab(tab *projectTab) {
 		return
 	}
 	delete(w.pendingSessionTabs, tab)
-	if tab.content != nil {
-		tab.content.Dispose()
-		tab.content = nil
-	}
+	tab.disposeHolders()
 	if tab.editorLayout != nil {
 		var buffers []*buffer
 		for _, g := range tab.editorLayout.groups() {
@@ -380,10 +436,7 @@ func (w *workbench) disposeAllProjectTabs() {
 	}
 	active := w.project.GetUntracked()
 	for _, tab := range tabs {
-		if tab.content != nil {
-			tab.content.Dispose()
-			tab.content = nil
-		}
+		tab.disposeHolders()
 		if tab.tree != active && tab.editorLayout != nil {
 			for _, g := range tab.editorLayout.groups() {
 				g.content.Dispose()
@@ -402,10 +455,7 @@ func (w *workbench) leaveAllProjects() {
 		if tab.tree != active {
 			w.disposeProjectTab(tab)
 		} else {
-			if tab.content != nil {
-				tab.content.Dispose()
-				tab.content = nil
-			}
+			tab.disposeHolders()
 			w.disposeProjectTree(tab.tree)
 		}
 		if tab.tree != nil && w.startupProject.Get() == tab.tree.root.Path {
@@ -466,6 +516,14 @@ func (w *workbench) applyProjectTab(target *projectTab) {
 		target.editorLayout = &editorLayout{group: first}
 	}
 	w.cx.Batch(func() {
+		if target.tree != nil {
+			if target.tree.editorLayout != nil {
+				target.tree.editorLayout.Set(target.editorLayout)
+			}
+			if target.tree.activeGroup != nil {
+				target.tree.activeGroup.Set(target.group)
+			}
+		}
 		w.group.Set(target.group)
 		w.editorLayout.Set(target.editorLayout)
 		w.closedTabs.Set(target.closedTabs)

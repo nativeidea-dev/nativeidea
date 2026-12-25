@@ -57,6 +57,13 @@ type document struct {
 	syncing               bool
 	refreshAfterSave      bool
 	sharedWindow          bool
+	javaRunCfgValid       bool
+	javaRunCfgTree        *projectTree
+	javaRunCfgPath        string
+	javaRunCfgVersion     uint64
+	javaRunCfgTreeRev     int
+	javaRunCfgValue       goRunConfig
+	javaRunCfgOK          bool
 }
 
 type spellingReport struct {
@@ -162,6 +169,7 @@ type workbench struct {
 	editorGeneralPreferences     *core.Persisted[editorGeneralPreferences]
 	editorGeneralProjects        *core.Persisted[map[string]editorGeneralOverrides]
 	currentEditorGeneral         *core.Memo[editorGeneralPreferences]
+	customKeymapProfiles         *core.Memo[map[string]keymapCustomProfile]
 	codeStylePreferences         *core.Persisted[codeStylePreferences]
 	codeStyleProjects            *core.Persisted[map[string]codeStylePreferences]
 	inspectionPreferences        *core.Persisted[inspectionPreferences]
@@ -751,6 +759,9 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 	w.httpProxyRuntime = newHTTPProxyRuntime(cx, w.httpProxy)
 	w.currentEditorGeneral = core.NewMemo(cx, w.effectiveEditorGeneral)
 	w.currentEditorFont = core.NewMemo(cx, w.effectiveEditorFont)
+	w.customKeymapProfiles = core.NewMemoFunc(cx, func() map[string]keymapCustomProfile {
+		return keymapCustomProfiles(w.keymap.Get())
+	}, nil)
 	w.group = core.NewSignal(cx, first)
 	w.editorLayout = core.NewSignal(cx, &editorLayout{group: first})
 	w.active = core.NewMemo(cx, func() *buffer { return w.group.Get().active.Get() })
@@ -1026,9 +1037,8 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 					break
 				}
 			}
-			if previousTab != nil && previousTab.content != nil {
-				previousTab.content.Dispose()
-				previousTab.content = nil
+			if previousTab != nil {
+				previousTab.disposeHolders()
 			}
 			if previous != nil {
 				w.disposeProjectTree(previous)

@@ -128,6 +128,13 @@ type projectTree struct {
 	pythonProjectCachedVal bool
 	pythonProjectCached    bool
 
+	goFilesCachedRev int
+	goFilesCachedVal bool
+	goFilesCached    bool
+
+	editorLayout *core.Signal[*editorLayout]
+	activeGroup  *core.Signal[*editorGroup]
+
 	lspMarkerCacheRev int
 	lspMarkerCache    map[lsp.MarkerRule]lspMarkerCacheEntry
 
@@ -157,6 +164,65 @@ func (t *projectTree) isPythonProject() bool {
 	t.pythonProjectCached = true
 	t.pythonProjectCachedRev = rev
 	t.pythonProjectCachedVal = val
+	return val
+}
+
+func (t *projectTree) activeTab() *buffer {
+	if t == nil {
+		return nil
+	}
+	if t.activeGroup != nil {
+		if g := t.activeGroup.Get(); g != nil {
+			return g.active.Get()
+		}
+		return nil
+	}
+	if t.w != nil && t.w.project.GetUntracked() == t {
+		return t.w.active.Get()
+	}
+	return nil
+}
+
+func (t *projectTree) hasGoModOrWork() bool {
+	if t == nil || t.root == nil {
+		return false
+	}
+	t.revision.Get()
+	if directory := t.dirs["."]; directory != nil {
+		for _, entry := range directory.Entries {
+			name := entry.Name()
+			if name == "go.mod" || name == "go.work" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t *projectTree) hasGoFiles() bool {
+	if t == nil || t.root == nil {
+		return false
+	}
+	rev := t.revision.Get()
+	if t.goFilesCached && t.goFilesCachedRev == rev {
+		return t.goFilesCachedVal
+	}
+	val := false
+	if directory := t.dirs["."]; directory != nil {
+		for _, entry := range directory.Entries {
+			name := entry.Name()
+			if name == "go.mod" || name == "go.work" ||
+				(!entry.IsDir() && strings.HasSuffix(strings.ToLower(name), ".go")) {
+				val = true
+				break
+			}
+		}
+	} else {
+		val = projectHasGoFiles(t.root.Path)
+	}
+	t.goFilesCached = true
+	t.goFilesCachedRev = rev
+	t.goFilesCachedVal = val
 	return val
 }
 
@@ -234,6 +300,8 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 	root.SetGoSettings(w.goProjectSettings(root.Path))
 	root.SetGitSettings(w.gitProjectSettings(root.Path).toolSettings())
 	tree := &projectTree{w: w, root: root, canonical: canonical, trusted: core.NewSignal(w.cx, trusted), scratchDir: w.scratchDirectory(),
+		editorLayout: core.NewSignal(w.cx, (*editorLayout)(nil)),
+		activeGroup:  core.NewSignal(w.cx, (*editorGroup)(nil)),
 		scopeContext: core.NewSignalFunc(w.cx, workspace.ScopeContext{ProjectRoot: root.Path, Modules: []workspace.ScopeModule{{Name: filepath.Base(root.Path)}}, OwnFolders: []string{w.scratchDirectory()}}, nil),
 		scopeView:    newProjectScopeView(w.cx),
 		scratchFiles: core.NewSignalFunc(w.cx, []base.TreeItem(nil), nil),

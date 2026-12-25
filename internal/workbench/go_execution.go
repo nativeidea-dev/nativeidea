@@ -487,7 +487,7 @@ func projectHasGoProject(tree *projectTree) bool {
 	if tree == nil || tree.root == nil {
 		return false
 	}
-	return projectHasGoBuild(tree) || projectHasGoFiles(tree.root.Path)
+	return projectHasGoBuild(tree) || tree.hasGoFiles()
 }
 
 func isStaleDefaultGoRunConfig(c goRunConfig) bool {

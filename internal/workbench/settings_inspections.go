@@ -693,8 +693,11 @@ func inspectionDiagnosticSeverity(original int, override inspectionSeverity) int
 
 func inspectionDiagnosticCode(code string) string {
 	code = strings.TrimSpace(code)
-	if code == "null" {
+	if code == "" || code == "null" {
 		return ""
+	}
+	if code[0] != '"' {
+		return code
 	}
 	var decoded string
 	if json.Unmarshal([]byte(code), &decoded) == nil {

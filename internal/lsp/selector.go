@@ -52,10 +52,10 @@ type SelectionEntry struct {
 
 // SelectionPlan is the deterministic result of evaluating multi-LSP rules for a language/file.
 type SelectionPlan struct {
-	LanguageID string           `json:"languageId"`
-	Primary    *SelectionEntry  `json:"primary,omitempty"`
+	LanguageID  string           `json:"languageId"`
+	Primary     *SelectionEntry  `json:"primary,omitempty"`
 	Auxiliaries []SelectionEntry `json:"auxiliaries,omitempty"`
-	Candidates []SelectionEntry `json:"candidates,omitempty"`
+	Candidates  []SelectionEntry `json:"candidates,omitempty"`
 }
 
 // ActiveServers returns the active Primary (first, if any and found) followed by active Auxiliaries.
@@ -80,10 +80,10 @@ func SelectServers(req SelectionRequest) SelectionPlan {
 	var auxiliaries []SelectionEntry
 
 	for _, raw := range req.Catalog {
-		spec := raw.Normalize()
-		if !spec.MatchesLanguage(req.LanguageID, req.FilePath) {
+		if !raw.MatchesLanguage(req.LanguageID, req.FilePath) {
 			continue
 		}
+		spec := raw.Normalize()
 		disabled, resolveOpts := effectiveServerConfig(spec.ID, req)
 		var res toolchain.Resolution
 		if req.Resolver != nil {

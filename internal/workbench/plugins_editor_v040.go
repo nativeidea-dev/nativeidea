@@ -817,8 +817,8 @@ func (ph *pluginHost) registerEditorV040Services(opts nativeext.ServiceOptions) 
 			g := ph.w.group.Get()
 			if g == nil {
 				g = ph.w.newEditorGroup()
-				ph.w.group.Set(g)
-				ph.w.editorLayout.Set(&editorLayout{group: g})
+				ph.w.setActiveEditorGroup(g)
+				ph.w.setActiveEditorLayout(&editorLayout{group: g})
 			}
 			tab := ph.w.insertTab(g, doc, editorOpening{background: !payload.Focus, keepFocus: !payload.Focus})
 			if langID != "" {

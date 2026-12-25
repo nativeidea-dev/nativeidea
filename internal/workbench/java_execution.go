@@ -64,7 +64,7 @@ func javaProjectPresent(tree *projectTree) bool {
 	if mavenProjectPresent(tree) || gradleProjectPresent(tree) {
 		return true
 	}
-	if tab := tree.w.active.Get(); tab != nil && javaFile(tab.path.Get()) {
+	if tab := tree.activeTab(); tab != nil && javaFile(tab.path.Get()) {
 		return true
 	}
 	return false
@@ -281,7 +281,28 @@ func (w *workbench) javaContextRunConfigForTab(tree *projectTree, tab *buffer) (
 	if tree == nil || tab == nil || tab.input != nil {
 		return goRunConfig{}, false
 	}
-	return w.javaRunConfigForFile(tree, tab.path.Get(), tab.text)
+	path := tab.path.Get()
+	if !javaFile(path) {
+		return goRunConfig{}, false
+	}
+	version := tab.version.Get()
+	treeRev := tree.revision.Get()
+	if tab.javaRunCfgValid &&
+		tab.javaRunCfgTree == tree &&
+		tab.javaRunCfgPath == path &&
+		tab.javaRunCfgVersion == version &&
+		tab.javaRunCfgTreeRev == treeRev {
+		return tab.javaRunCfgValue, tab.javaRunCfgOK
+	}
+	cfg, ok := w.javaRunConfigForFile(tree, path, tab.text)
+	tab.javaRunCfgValid = true
+	tab.javaRunCfgTree = tree
+	tab.javaRunCfgPath = path
+	tab.javaRunCfgVersion = version
+	tab.javaRunCfgTreeRev = treeRev
+	tab.javaRunCfgValue = cfg
+	tab.javaRunCfgOK = ok
+	return cfg, ok
 }
 
 func (w *workbench) toggleGradleRunUsing(root string) string {

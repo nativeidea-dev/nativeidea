@@ -19,11 +19,25 @@ const (
 )
 
 func (w *workbench) watchWindowActivation() {
+	var initialized bool
+	var wasActive bool
 	w.cx.Effect(func() {
-		if w.cx.Env().Lifecycle() != core.LifecycleActive || !w.syncOnFocus.Get() {
+		active := w.cx.Env().Lifecycle() == core.LifecycleActive
+		sync := w.syncOnFocus.Get()
+		if !initialized {
+			initialized = true
+			wasActive = active
 			return
 		}
-		if tree := w.project.Get(); tree != nil {
+		prevActive := wasActive
+		wasActive = active
+		if !active || !sync || prevActive {
+			return
+		}
+		// Read the active project untracked so switching between already-open
+		// project tabs inside an active window never triggers a full-project
+		// disk/git/endpoints/TODO resync storm.
+		if tree := w.project.GetUntracked(); tree != nil {
 			w.cx.AfterFunc(200*time.Millisecond, func() { w.syncProject(tree) })
 		}
 	})

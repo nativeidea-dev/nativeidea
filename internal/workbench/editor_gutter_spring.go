@@ -24,21 +24,47 @@ func (w *workbench) watchSpringGutterIcons(cx *core.Scope, b *buffer, readOnly b
 	}
 	marks := core.NewSignalFunc(cx, []editorGutterIcon(nil), nil)
 	tr := locales.For(cx)
+	var (
+		lastTree  *projectTree
+		lastPath  string
+		stopTimer func() bool
+	)
 	cx.Effect(func() {
-		marks.Set(nil)
+		if stopTimer != nil {
+			stopTimer()
+			stopTimer = nil
+		}
 		tree, prefs := w.bufferProjectTree(b), w.gutterIconPreferences.Get()
-		if tree == nil || prefs.Hidden || !filepath.IsLocal(b.path.Get()) {
+		path := b.path.Get()
+		if tree == nil || prefs.Hidden || !filepath.IsLocal(path) {
+			lastTree = tree
+			lastPath = path
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
 			return
 		}
 		showSpring := prefs.shows(gutterSpring)
-		showRun := prefs.shows(gutterRun) && tree.trusted.Get() && tree.tools != nil && javaFile(b.path.Get())
+		showRun := prefs.shows(gutterRun) && tree.trusted.Get() && tree.tools != nil && javaFile(path)
 		if !showSpring && !showRun {
+			lastTree = tree
+			lastPath = path
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
 			return
 		}
-		path, text, version := b.path.Get(), b.text, b.version.Get()
-		overlays := w.draftOverlaysFor(tree)
+		if tree != lastTree || path != lastPath {
+			lastTree = tree
+			lastPath = path
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
+		}
+		text, version := b.text, b.version.Get()
 		ctx := cx.Context()
-		cx.AfterFunc(120*time.Millisecond, func() {
+		stopTimer = cx.AfterFunc(120*time.Millisecond, func() {
+			overlays := core.Untracked(cx, func() map[string]string { return w.draftOverlaysFor(tree) })
 			go func() {
 				var springMarkers []workspace.SpringGutterMarker
 				if showSpring {
@@ -99,8 +125,9 @@ func (w *workbench) watchSpringGutterIcons(cx *core.Scope, b *buffer, readOnly b
 							}
 						}
 					}
-					marks.Set(buttons)
-					if len(buttons) > 0 {
+					prevLen := len(marks.GetUntracked())
+					if len(buttons) > 0 || prevLen > 0 {
+						marks.Set(buttons)
 						cx.Post(func() { b.viewChanged.Update(func(n uint64) uint64 { return n + 1 }) })
 					}
 				})

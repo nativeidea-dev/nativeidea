@@ -117,7 +117,7 @@ func (w *workbench) splitTab(tab *buffer, axis base.Axis, move bool) {
 		tab = w.copyTab(to, tab)
 	}
 	to.tabs.Set([]*buffer{tab})
-	w.editorLayout.Set(next)
+	w.setActiveEditorLayout(next)
 	w.activateTab(tab, true)
 }
 

@@ -49,7 +49,14 @@ func (a workbenchAction) defaultShortcuts(profile string) []string {
 }
 
 func (w *workbench) primaryShortcut(a workbenchAction) string {
-	for _, key := range a.shortcuts(w.keymap.Get(), w.cx.Env().OS() == core.OSMacOS) {
+	overrides := w.keymap.Get()
+	var custom map[string]keymapCustomProfile
+	if w.customKeymapProfiles != nil {
+		custom = w.customKeymapProfiles.Get()
+	} else {
+		custom = keymapCustomProfiles(overrides)
+	}
+	for _, key := range a.shortcutsWithProfiles(overrides, custom, w.cx.Env().OS() == core.OSMacOS) {
 		if !isMouseKeymapBinding(key) {
 			return key
 		}
