@@ -322,6 +322,7 @@ func (w *workbench) githubPRErrorText(err error) string {
 func (w *workbench) watchGitPRTargets(cx *core.Scope, tree *projectTree, s *gitPRSession) {
 	cx.Effect(func() {
 		roots := gitEffectiveRoots(tree)
+		extraHosts := w.configuredGitHubHosts(tree)
 		tree.git.refresh.Get()
 		s.refreshSeq.Get()
 		ctx, cancel := context.WithCancel(cx.Context())
@@ -333,7 +334,7 @@ func (w *workbench) watchGitPRTargets(cx *core.Scope, tree *projectTree, s *gitP
 				if err != nil {
 					continue
 				}
-				remotes, err := folder.GitHubRemotes(ctx)
+				remotes, err := folder.GitHubRemotesWithHosts(ctx, extraHosts...)
 				if err != nil {
 					continue
 				}

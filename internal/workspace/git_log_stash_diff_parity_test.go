@@ -213,6 +213,100 @@ func TestGitCommitDetailsMetadataAndStats(t *testing.T) {
 	if stat.Added != 2 || stat.Deleted != 0 || stat.Binary {
 		t.Fatalf("stats[doc.txt] = %+v, want +2/-0", stat)
 	}
+	if !details.Head || !slices.ContainsFunc(details.Refs, func(r GitRef) bool { return r.Name == "main" && r.Kind == GitLocalBranch }) {
+		t.Fatalf("decorations = head:%v refs:%+v, want HEAD -> main", details.Head, details.Refs)
+	}
+}
+
+func TestGitCommitDetailsMergeCombinedDiffAndDecorations(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile("shared.txt", "base\n")
+	runGitCmd(t, root, "add", ".")
+	runGitCmd(t, root, "commit", "-qm", "Base commit")
+
+	// Clean merge branch (touches a disjoint file)
+	runGitCmd(t, root, "switch", "-qc", "clean-side")
+	writeFile("side-only.txt", "from side\n")
+	runGitCmd(t, root, "add", ".")
+	runGitCmd(t, root, "commit", "-qm", "Side file")
+
+	runGitCmd(t, root, "switch", "-q", "main")
+	writeFile("main-only.txt", "from main\n")
+	runGitCmd(t, root, "add", ".")
+	runGitCmd(t, root, "commit", "-qm", "Main file")
+	runGitCmd(t, root, "merge", "--no-ff", "-m", "Clean merge side into main", "clean-side")
+	cleanMergeHash := strings.TrimSpace(runGitCmd(t, root, "rev-parse", "HEAD"))
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default combined diff (--cc) on a clean merge shows 0 files
+	cleanDetails, err := folder.GitCommitDetails(ctx, cleanMergeHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleanDetails.Parents) != 2 {
+		t.Fatalf("clean merge parents = %v, want 2", cleanDetails.Parents)
+	}
+	if len(cleanDetails.Changes) != 0 {
+		t.Fatalf("clean merge combined diff changes = %+v, want 0 files", cleanDetails.Changes)
+	}
+	if !cleanDetails.Head || !slices.ContainsFunc(cleanDetails.Refs, func(r GitRef) bool { return r.Name == "main" && r.Current }) {
+		t.Fatalf("clean merge decorations = head:%v refs:%+v", cleanDetails.Head, cleanDetails.Refs)
+	}
+
+	// Explicit first-parent diff option shows the merged branch's file
+	firstParentDetails, err := folder.GitCommitDetailsWithOptions(ctx, cleanMergeHash, GitCommitDetailsOptions{MergeFirstParent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstParentDetails.Changes) != 1 || firstParentDetails.Changes[0].Path != "side-only.txt" {
+		t.Fatalf("clean merge first-parent changes = %+v, want [side-only.txt]", firstParentDetails.Changes)
+	}
+
+	// Conflict-resolution merge commit shows ONLY the conflict-resolved file under --cc
+	runGitCmd(t, root, "switch", "-qc", "conflict-side")
+	writeFile("shared.txt", "side version\n")
+	writeFile("conflict-side-extra.txt", "extra\n")
+	runGitCmd(t, root, "add", ".")
+	runGitCmd(t, root, "commit", "-qm", "Conflict side change")
+
+	runGitCmd(t, root, "switch", "-q", "main")
+	writeFile("shared.txt", "main version\n")
+	runGitCmd(t, root, "add", ".")
+	runGitCmd(t, root, "commit", "-qm", "Conflict main change")
+
+	mergeCmd := exec.Command("git", "merge", "--no-ff", "conflict-side")
+	mergeCmd.Dir = root
+	_ = mergeCmd.Run() // expected conflict exit
+	writeFile("shared.txt", "resolved both\n")
+	runGitCmd(t, root, "add", "shared.txt")
+	runGitCmd(t, root, "commit", "-qm", "Merge conflict-side with resolution")
+	conflictMergeHash := strings.TrimSpace(runGitCmd(t, root, "rev-parse", "HEAD"))
+
+	conflictDetails, err := folder.GitCommitDetails(ctx, conflictMergeHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conflictDetails.Changes) != 1 || conflictDetails.Changes[0].Path != "shared.txt" {
+		t.Fatalf("conflict merge combined diff changes = %+v, want only [shared.txt]", conflictDetails.Changes)
+	}
 }
 
 func TestGitLogCommitOperationsEditUndoFixupSquashAndRestore(t *testing.T) {

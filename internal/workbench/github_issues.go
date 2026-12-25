@@ -205,6 +205,7 @@ func (r githubClientRequest) build(ctx context.Context) (*workspace.GitHubPRClie
 func (w *workbench) watchGitHubTargets(cx *core.Scope, tree *projectTree, targets *core.Signal[[]gitPRTarget], selected *core.Signal[string], refreshSeq *core.Signal[uint64]) {
 	cx.Effect(func() {
 		roots := gitEffectiveRoots(tree)
+		extraHosts := w.configuredGitHubHosts(tree)
 		tree.git.refresh.Get()
 		refreshSeq.Get()
 		ctx, cancel := context.WithCancel(cx.Context())
@@ -216,7 +217,7 @@ func (w *workbench) watchGitHubTargets(cx *core.Scope, tree *projectTree, target
 				if err != nil {
 					continue
 				}
-				remotes, err := folder.GitHubRemotes(ctx)
+				remotes, err := folder.GitHubRemotesWithHosts(ctx, extraHosts...)
 				if err != nil {
 					continue
 				}

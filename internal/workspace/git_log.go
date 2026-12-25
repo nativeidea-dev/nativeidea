@@ -209,6 +209,30 @@ func parseGitLogOutputFilteredByAuthor(output, author string, limit int) []GitCo
 	return parseGitLogOutputStride(output, 8, strings.ToLower(author), limit)
 }
 
+func parseGitDecorations(raw string) (head bool, refs []GitRef) {
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	for label := range strings.SplitSeq(raw, ", ") {
+		if label == "HEAD" {
+			head = true
+			continue
+		}
+		current := strings.HasPrefix(label, "HEAD -> ")
+		head = head || current
+		label = strings.TrimPrefix(strings.TrimPrefix(label, "HEAD -> "), "tag: ")
+		switch {
+		case strings.HasPrefix(label, "refs/heads/"):
+			refs = append(refs, GitRef{Name: strings.TrimPrefix(label, "refs/heads/"), Kind: GitLocalBranch, Current: current})
+		case strings.HasPrefix(label, "refs/remotes/") && !strings.HasSuffix(label, "/HEAD"):
+			refs = append(refs, GitRef{Name: strings.TrimPrefix(label, "refs/remotes/"), Kind: GitRemoteBranch})
+		case strings.HasPrefix(label, "refs/tags/"):
+			refs = append(refs, GitRef{Name: strings.TrimPrefix(label, "refs/tags/"), Kind: GitTag})
+		}
+	}
+	return head, refs
+}
+
 func parseGitLogOutputStride(output string, stride int, authorNeedle string, limit int) []GitCommit {
 	fields := strings.Split(output, "\x00")
 	commits := make([]GitCommit, 0, len(fields)/stride)
@@ -225,23 +249,7 @@ func parseGitLogOutputStride(output string, stride int, authorNeedle string, lim
 			Hash: fields[i], Short: fields[i+1], Parents: strings.Fields(fields[i+2]),
 			Author: fields[i+3], Date: time.Unix(unix, 0), Subject: fields[i+5],
 		}
-		for label := range strings.SplitSeq(fields[i+6], ", ") {
-			if label == "HEAD" {
-				commit.Head = true
-				continue
-			}
-			current := strings.HasPrefix(label, "HEAD -> ")
-			commit.Head = commit.Head || current
-			label = strings.TrimPrefix(strings.TrimPrefix(label, "HEAD -> "), "tag: ")
-			switch {
-			case strings.HasPrefix(label, "refs/heads/"):
-				commit.Refs = append(commit.Refs, GitRef{Name: strings.TrimPrefix(label, "refs/heads/"), Kind: GitLocalBranch, Current: current})
-			case strings.HasPrefix(label, "refs/remotes/") && !strings.HasSuffix(label, "/HEAD"):
-				commit.Refs = append(commit.Refs, GitRef{Name: strings.TrimPrefix(label, "refs/remotes/"), Kind: GitRemoteBranch})
-			case strings.HasPrefix(label, "refs/tags/"):
-				commit.Refs = append(commit.Refs, GitRef{Name: strings.TrimPrefix(label, "refs/tags/"), Kind: GitTag})
-			}
-		}
+		commit.Head, commit.Refs = parseGitDecorations(fields[i+6])
 		commits = append(commits, commit)
 		if limit > 0 && len(commits) >= limit {
 			break
@@ -267,9 +275,18 @@ type GitCommitDetails struct {
 	CommitterEmail string
 	CommitterDate  time.Time
 	Branches       []string
+	Refs           []GitRef
+	Head           bool
 	Message        string
 	Changes        []GitChange
 	Stats          map[string]GitDiffStat
+}
+
+// GitCommitDetailsOptions configures how commit changed files are computed.
+type GitCommitDetailsOptions struct {
+	// MergeFirstParent diffs merge commits against their first parent instead
+	// of using combined diff (--cc).
+	MergeFirstParent bool
 }
 
 func fullGitHash(hash string) bool {
@@ -277,20 +294,24 @@ func fullGitHash(hash string) bool {
 }
 
 func (f *Folder) GitCommitDetails(ctx context.Context, hash string) (GitCommitDetails, error) {
+	return f.GitCommitDetailsWithOptions(ctx, hash, GitCommitDetailsOptions{})
+}
+
+func (f *Folder) GitCommitDetailsWithOptions(ctx context.Context, hash string, opts GitCommitDetailsOptions) (GitCommitDetails, error) {
 	if !fullGitHash(hash) {
 		return GitCommitDetails{}, fs.ErrInvalid
 	}
 	if err := f.checkGitRoot(ctx); err != nil {
 		return GitCommitDetails{}, err
 	}
-	raw, err := f.git(ctx, "", "show", "--no-patch", "--encoding=UTF-8",
-		"--format=%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%B", hash, "--")
+	raw, err := f.git(ctx, "", "show", "--no-patch", "--decorate=full", "--encoding=UTF-8",
+		"--format=%H%x00%h%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%D%x00%B", hash, "--")
 	if err != nil {
 		return GitCommitDetails{}, err
 	}
-	parts := strings.SplitN(raw, "\x00", 10)
+	parts := strings.SplitN(raw, "\x00", 11)
 	details := GitCommitDetails{Hash: hash}
-	if len(parts) == 10 {
+	if len(parts) == 11 {
 		details.Hash = strings.TrimSpace(parts[0])
 		details.Short = strings.TrimSpace(parts[1])
 		details.Parents = strings.Fields(parts[2])
@@ -304,19 +325,41 @@ func (f *Folder) GitCommitDetails(ctx context.Context, hash string) (GitCommitDe
 		if unix, err := strconv.ParseInt(strings.TrimSpace(parts[8]), 10, 64); err == nil && unix > 0 {
 			details.CommitterDate = time.Unix(unix, 0).UTC()
 		}
-		details.Message = strings.TrimRight(parts[9], "\n")
+		details.Head, details.Refs = parseGitDecorations(parts[9])
+		details.Message = strings.TrimRight(parts[10], "\n")
 	} else {
 		details.Message = strings.TrimRight(raw, "\n")
 	}
-	output, err := f.git(ctx, "", "diff-tree", "--root", "--first-parent", "-m", "--no-commit-id",
-		"-r", "--name-status", "-z", "--find-renames", hash, "--")
-	if err != nil {
-		return GitCommitDetails{}, err
-	}
-	details.Changes = parseGitNameStatus(output)
-	if numstat, statErr := f.git(ctx, "", "diff-tree", "--root", "--first-parent", "-m", "--no-commit-id",
-		"-r", "--numstat", "-z", "--find-renames", hash, "--"); statErr == nil {
-		details.Stats = parseGitNumstat(numstat)
+	if len(details.Parents) > 1 && !opts.MergeFirstParent {
+		output, err := f.git(ctx, "", "diff-tree", "--cc", "--no-commit-id", "--name-status", "-r", "-z", hash, "--")
+		if err != nil {
+			return GitCommitDetails{}, err
+		}
+		details.Changes = parseGitCombinedNameStatus(output)
+		if len(details.Changes) > 0 {
+			if numstat, statErr := f.git(ctx, "", "diff-tree", "--root", "--diff-merges=first-parent", "--no-commit-id",
+				"-r", "--numstat", "-z", "--find-renames", hash, "--"); statErr == nil {
+				allStats := parseGitNumstat(numstat)
+				filtered := make(map[string]GitDiffStat, len(details.Changes))
+				for _, ch := range details.Changes {
+					if st, ok := allStats[ch.Path]; ok {
+						filtered[ch.Path] = st
+					}
+				}
+				details.Stats = filtered
+			}
+		}
+	} else {
+		output, err := f.git(ctx, "", "diff-tree", "--root", "--diff-merges=first-parent", "--no-commit-id",
+			"-r", "--name-status", "-z", "--find-renames", hash, "--")
+		if err != nil {
+			return GitCommitDetails{}, err
+		}
+		details.Changes = parseGitNameStatus(output)
+		if numstat, statErr := f.git(ctx, "", "diff-tree", "--root", "--diff-merges=first-parent", "--no-commit-id",
+			"-r", "--numstat", "-z", "--find-renames", hash, "--"); statErr == nil {
+			details.Stats = parseGitNumstat(numstat)
+		}
 	}
 	if branchRaw, brErr := f.git(ctx, "", "for-each-ref", "--contains", hash,
 		"--format=%(refname:short)", "refs/heads", "refs/remotes"); brErr == nil {

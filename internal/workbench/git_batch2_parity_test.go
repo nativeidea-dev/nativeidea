@@ -43,10 +43,14 @@ func TestGitLogFiltersToolbarAndShortcuts(t *testing.T) {
 	app.ChooseMenu("Git", "Show Git Log")
 
 	const commits = "id:git-log-commits"
-	app.WaitFor("id:git-log.headers", uiWait)
 	app.WaitFor(commits+" >> role:option \"BETA feature 202\"", uiWait)
 	app.WaitFor(commits+" >> role:option \"Alpha commit 101\"", uiWait)
-	app.WaitFor(commits+" >> role:option \"BETA feature 202\" >> id:git-log.hash", uiWait)
+	if app.Exists("id:git-log.headers") {
+		t.Fatal("column headers should be hidden by default")
+	}
+	if app.Exists(commits + " >> role:option \"BETA feature 202\" >> id:git-log.hash") {
+		t.Fatal("hash column should be hidden by default")
+	}
 
 	// Regex + Match Case search toggles
 	app.Press("id:git-log.match-case")
@@ -87,23 +91,32 @@ func TestGitLogFiltersToolbarAndShortcuts(t *testing.T) {
 	app.Press("id:git-log.clear-date")
 	app.WaitFor(commits+" >> role:option \"Alpha commit 101\"", uiWait)
 
-	// View Options toggles Hash column & Diff Preview column
+	// View Options toggles Column Headers and Hash column ON then back OFF
 	app.Press("id:git-log.view-options")
-	chooseWorkbenchMenu(app, "Show Hash Column")
-	app.WaitForGone(commits+" >> role:option \"BETA feature 202\" >> id:git-log.hash", uiWait)
+	chooseWorkbenchMenu(app, "Show Column Headers")
+	app.WaitFor("id:git-log.headers", uiWait)
+	app.Press("id:git-log.view-options")
+	chooseWorkbenchMenu(app, "Show Column Headers")
+	app.WaitForGone("id:git-log.headers", uiWait)
+
 	app.Press("id:git-log.view-options")
 	chooseWorkbenchMenu(app, "Show Hash Column")
 	app.WaitFor(commits+" >> role:option \"BETA feature 202\" >> id:git-log.hash", uiWait)
+	app.Press("id:git-log.view-options")
+	chooseWorkbenchMenu(app, "Show Hash Column")
+	app.WaitForGone(commits+" >> role:option \"BETA feature 202\" >> id:git-log.hash", uiWait)
 
-	// Go to Ref / Hash jumps to first commit by short hash
+	// Go to Ref / Hash jumps to first commit by short hash; compact details shows clickable short hash
 	app.Press("id:git-log.go-to-ref")
 	app.WaitFor("id:git-log-prompt-dialog", uiWait)
 	app.Type("id:git-log-prompt.input", firstShort)
 	app.Press("id:git-log-prompt.apply")
 	app.WaitForGone("id:git-log-prompt-dialog", uiWait)
-	app.WaitUntil(uiWait, func() bool {
-		return app.Exists("id:git-log.meta-hash") && strings.Contains(app.Find("id:git-log.meta-hash").Text, firstHash)
-	})
+	app.WaitFor("id:git-log.meta-hash >> text:"+firstShort, uiWait)
+	app.Press("id:git-log.meta-hash")
+	if got := app.Clipboard; got != firstHash {
+		t.Fatalf("clicking compact short hash copied %q, want %q", got, firstHash)
+	}
 
 	// Log shortcuts: Focus commits, F3 toggles bookmark, Left goes to child, Right goes to parent, Ctrl+L focuses filter
 	app.Press(commits + " >> role:option \"Alpha commit 101\"")

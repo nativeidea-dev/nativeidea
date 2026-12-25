@@ -52,12 +52,18 @@ type gitLogViewOptions struct {
 	HideDetails           bool
 	HideDiffPreview       bool
 	FlatFiles             bool
+	DisableCompactFolders bool
+	MergeFirstParentDiff  bool
 	HighlightMyCommits    bool
 	HighlightMergeCommits bool
 }
 
 func defaultGitLogViewOptions() gitLogViewOptions {
-	return gitLogViewOptions{}
+	return gitLogViewOptions{
+		HideColumnHeaders:     true,
+		HideHash:              true,
+		HighlightMergeCommits: true,
+	}
 }
 
 type gitLogDateFilter struct {
@@ -408,8 +414,20 @@ func (w *workbench) showGitTab(tree *projectTree, tab gitTab) {
 	}
 }
 
+func projectTreeAlive(tree *projectTree) bool {
+	return tree != nil && (tree.ctx == nil || tree.ctx.Err() == nil)
+}
+
+func (w *workbench) gitRemotesReady(tree *projectTree) bool {
+	return tree != nil && tree.git.remotesLoaded.Get() && tree.git.subRemotesLoaded.Get()
+}
+
 func (w *workbench) visibleGitTab(tree *projectTree, tab gitTab) gitTab {
 	if w.nonModalCommit(tree) && (tab.kind == gitChangesTab || tab.kind.isStash()) {
+		return gitTab{kind: gitLogTab}
+	}
+	if w.gitRemotesReady(tree) && !w.hasGitHubRemote(tree) &&
+		(tab.kind == gitPullRequestsTab || tab.kind == gitIssuesTab || tab.kind == gitActionsTab) {
 		return gitTab{kind: gitLogTab}
 	}
 	tab.kind = w.visibleStashTab(tree, tab.kind)
@@ -479,25 +497,67 @@ func (w *workbench) gitTabCountBadge(cx *core.Scope, tree *projectTree, kind git
 	}
 }
 
+func (w *workbench) configuredGitHubHosts(tree *projectTree) []string {
+	reviewPrefs := w.githubReviewPreferences.Get()
+	extraHosts := make([]string, 0, len(reviewPrefs.Accounts)+2)
+	for _, acc := range reviewPrefs.Accounts {
+		if h := strings.TrimSpace(acc.Host); h != "" {
+			extraHosts = append(extraHosts, h)
+		}
+	}
+	if tree != nil && tree.root != nil {
+		if h := reviewPrefs.projectAccountHost(tree.root.Path); h != "" {
+			extraHosts = append(extraHosts, h)
+		}
+	}
+	if h := strings.TrimSpace(w.githubPRAccount.Get().Host); h != "" {
+		extraHosts = append(extraHosts, h)
+	}
+	return extraHosts
+}
+
+func (w *workbench) hasGitHubRemote(tree *projectTree) bool {
+	if tree == nil {
+		return false
+	}
+	remotes := tree.git.remotes.Get()
+	subRemotes := tree.git.subRemotes.Get()
+	if len(remotes) == 0 && len(subRemotes) == 0 {
+		return false
+	}
+	extraHosts := w.configuredGitHubHosts(tree)
+	return workspace.HasGitHubRemote(remotes, extraHosts) || workspace.HasGitHubRemote(subRemotes, extraHosts)
+}
+
 func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 	tr, g := locales.For(cx), tree.git
 	hasHead := core.NewMemo(cx, func() bool { return g.head.Get() != nil })
+	hasGitHub := core.NewMemo(cx, func() bool { return w.hasGitHubRemote(tree) })
 	gitEnabled := core.NewMemo(cx, w.gitIntegrationEnabled)
 	nonModal := core.NewMemo(cx, func() bool { return w.nonModalCommit(tree) })
 	showShelfTab := core.NewMemo(cx, func() bool {
 		return len(g.shelves.Get()) > 0 || g.tab.Get().kind == gitShelfTab
 	})
 	activeTab := core.NewMemo(cx, func() gitTab { return w.visibleGitTab(tree, g.tab.Get()) })
+	cx.Effect(func() {
+		if !w.gitRemotesReady(tree) || hasGitHub.Get() {
+			return
+		}
+		cur := g.tab.Get()
+		if cur.kind == gitPullRequestsTab || cur.kind == gitIssuesTab || cur.kind == gitActionsTab {
+			g.tab.Set(gitTab{kind: gitLogTab})
+		}
+	})
 	return core.View{TestID: "git-tool-window", Role: core.RoleRegion, Label: tr.Git(), Style: fill.Merge(core.Style{Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			return core.Style{Background: w.toolWindowSurface(cx), CornerRadius: w.metrics().radius}
 		},
 		Children: []core.Node{
-			core.View{Style: row.Merge(core.Style{Gap: 12, Padding: core.Edges{Left: 12, Right: 6}, FlexShrink: core.NoShrink}),
+			core.View{Style: row.Merge(core.Style{Gap: 10, Padding: core.Edges{Left: 12, Right: 6}, FlexShrink: core.NoShrink}),
 				StyleFunc: func() core.Style { return core.Style{Height: core.Pt(w.metrics().header)} },
 				Children: []core.Node{
 					core.Text{Content: tr.Git(), Style: core.Style{FontWeight: ui.Semibold}},
-					core.Scroll{Horizontal: true, HideIndicator: true, Style: fill.Merge(core.Style{Height: core.Pt(28)}),
+					core.Scroll{Horizontal: true, HideIndicator: true, Style: fill.Merge(core.Style{Height: core.Pt(26)}),
 						Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 							var tabs []gitTab
 							if hasHead.Get() {
@@ -513,7 +573,11 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 							}
 							tabs = append(tabs, g.logTabs.Get()...)
 							if hasHead.Get() {
-								tabs = append(tabs, gitTab{kind: gitConsoleTab}, gitTab{kind: gitWorktreesTab}, gitTab{kind: gitPullRequestsTab}, gitTab{kind: gitIssuesTab}, gitTab{kind: gitActionsTab})
+								tabs = append(tabs, gitTab{kind: gitConsoleTab}, gitTab{kind: gitWorktreesTab})
+								curKind := activeTab.Get().kind
+								if hasGitHub.Get() || (!w.gitRemotesReady(tree) && (curKind == gitPullRequestsTab || curKind == gitIssuesTab || curKind == gitActionsTab)) {
+									tabs = append(tabs, gitTab{kind: gitPullRequestsTab}, gitTab{kind: gitIssuesTab}, gitTab{kind: gitActionsTab})
+								}
 							}
 							nodes := make([]core.Node, 0, len(tabs))
 							for _, tab := range tabs {
@@ -526,7 +590,7 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 									tabChildren = append(tabChildren, badge)
 								}
 								button := base.Button{Role: core.RoleTab, Label: title, Selected: selected,
-									Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 9), Height: core.Pt(22), CornerRadius: 6, BorderWidth: 1}),
+									Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 8), Height: core.Pt(22), CornerRadius: 5, BorderWidth: 1}),
 									StyleFunc: func() core.Style {
 										style := hoverStyle(cx)
 										style.BorderColor = core.Transparent
@@ -600,6 +664,33 @@ func (w *workbench) gitView(cx *core.Scope, tree *projectTree) core.Node {
 		}}
 }
 
+type gitLogLoadMoreGate struct {
+	pending bool
+}
+
+func (g *gitLogLoadMoreGate) request(loading, hasMore bool) bool {
+	if !hasMore {
+		return false
+	}
+	if loading {
+		g.pending = true
+		return false
+	}
+	return true
+}
+
+func (g *gitLogLoadMoreGate) finish(hasMore bool) bool {
+	if !g.pending {
+		return false
+	}
+	g.pending = false
+	return hasMore
+}
+
+func (g *gitLogLoadMoreGate) reset() {
+	g.pending = false
+}
+
 func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, searchRef *core.Ref) core.Node {
 	tr, g := locales.For(cx), tree.git
 	query := core.NewSignal(cx, g.logQueries[tab])
@@ -613,6 +704,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	limit := core.NewSignal(cx, gitLogPage)
 	more := core.NewSignal(cx, false)
 	loading := core.NewSignal(cx, true)
+	var loadMoreGate gitLogLoadMoreGate
 	commits := core.NewSignalFunc(cx, []workspace.GitCommit(nil), func(a, b []workspace.GitCommit) bool {
 		return slices.EqualFunc(a, b, func(a, b workspace.GitCommit) bool {
 			return a.Hash == b.Hash && a.Short == b.Short && a.Head == b.Head && a.Subject == b.Subject &&
@@ -687,12 +779,25 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 			list, _ := repo.GitLogAuthors(ctx, 250)
 			ident, _ := repo.GitUserIdentity(ctx)
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
+				if ctx.Err() == nil && projectTreeAlive(tree) {
 					authors.Set(list)
 					selfName.Set(strings.TrimSpace(ident.Name))
 				}
 			})
 		}()
+	})
+
+	type gitLogQueryOpts struct {
+		sortOrder   workspace.GitLogSortOrder
+		firstParent bool
+		noMerges    bool
+	}
+	logQueryOpts := core.NewMemo(cx, func() gitLogQueryOpts {
+		o := g.logOptions.Get()
+		return gitLogQueryOpts{sortOrder: o.SortOrder, firstParent: o.FirstParent, noMerges: o.NoMerges}
+	})
+	mergeFirstParentOpt := core.NewMemo(cx, func() bool {
+		return g.logOptions.Get().MergeFirstParentDiff
 	})
 
 	cx.Effect(func() {
@@ -702,7 +807,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		df := dateFilter.Get()
 		afterStr, beforeStr := df.bounds(cx.WallTime())
 		filterPaths := pathsFilter.Get()
-		opts := g.logOptions.Get()
+		qOpts := logQueryOpts.Get()
 		revision, selectFirst := ref, true
 		if tab.kind == gitLogTab {
 			revision, selectFirst = g.logBranch.Get().ref, g.logSelectFirst.Get()
@@ -757,26 +862,28 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 						Author:      authorVal,
 						After:       afterStr,
 						Before:      beforeStr,
-						SortOrder:   opts.SortOrder,
-						FirstParent: opts.FirstParent,
-						NoMerges:    opts.NoMerges,
+						SortOrder:   qOpts.sortOrder,
+						FirstParent: qOpts.firstParent,
+						NoMerges:    qOpts.noMerges,
 						Limit:       maxCount + 1,
 					})
 				}
 			}
 			cx.Post(func() {
-				if w.project.Get() != tree || ctx.Err() != nil {
+				if ctx.Err() != nil || !projectTreeAlive(tree) {
 					return
 				}
 				loading.Set(false)
 				if err != nil {
+					loadMoreGate.reset()
 					errText.Set(w.gitError(err))
 					more.Set(false)
 					commits.Set(nil)
 					selection.Clear()
 					return
 				}
-				more.Set(len(history) > maxCount && (historyCap == 0 || maxCount < historyCap))
+				hasMore := len(history) > maxCount && (historyCap == 0 || maxCount < historyCap)
+				more.Set(hasMore)
 				history = history[:min(maxCount, len(history))]
 				commits.Set(history)
 				visible := make(map[string]bool, len(history))
@@ -791,24 +898,27 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 					selection.Set(targetCommit)
 					selection.SetCursor(targetCommit)
 					g.logTargetCommit.Set("")
-					return
-				}
-				keys := selection.Keys()
-				kept := slices.DeleteFunc(keys, func(key any) bool {
-					hash, _ := key.(string)
-					return !visible[hash]
-				})
-				refreshSelection := len(keys) != len(kept)
-				if selectFirst && len(kept) == 0 && len(history) > 0 {
-					kept = []any{history[0].Hash}
-					refreshSelection = true
-				}
-				if refreshSelection {
-					cursor := selection.Cursor()
-					selection.Set(kept...)
-					if slices.Contains(kept, cursor) {
-						selection.SetCursor(cursor)
+				} else {
+					keys := selection.Keys()
+					kept := slices.DeleteFunc(keys, func(key any) bool {
+						hash, _ := key.(string)
+						return !visible[hash]
+					})
+					refreshSelection := len(keys) != len(kept)
+					if selectFirst && len(kept) == 0 && len(history) > 0 {
+						kept = []any{history[0].Hash}
+						refreshSelection = true
 					}
+					if refreshSelection {
+						cursor := selection.Cursor()
+						selection.Set(kept...)
+						if slices.Contains(kept, cursor) {
+							selection.SetCursor(cursor)
+						}
+					}
+				}
+				if loadMoreGate.finish(hasMore) {
+					limit.Update(func(n int) int { return n + gitLogPage })
 				}
 			})
 		}()
@@ -837,6 +947,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		}
 		// Commit not currently in loaded/filtered commits: clear filters and target it.
 		cx.Batch(func() {
+			loadMoreGate.reset()
 			query.Set("")
 			userFilter.Set("")
 			dateFilter.Set(gitLogDateFilter{})
@@ -914,6 +1025,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	cx.Effect(func() {
 		commit := primaryHash()
 		targetRoot := resolveLogTargetRoot()
+		mergeFirstParent := mergeFirstParentOpt.Get()
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
 		cx.Batch(func() {
@@ -928,10 +1040,12 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 			repo, err := openLogRepo(targetRoot)
 			var result workspace.GitCommitDetails
 			if err == nil {
-				result, err = repo.GitCommitDetails(ctx, commit)
+				result, err = repo.GitCommitDetailsWithOptions(ctx, commit, workspace.GitCommitDetailsOptions{
+					MergeFirstParent: mergeFirstParent,
+				})
 			}
 			cx.Post(func() {
-				if w.project.Get() != tree || ctx.Err() != nil {
+				if ctx.Err() != nil || !projectTreeAlive(tree) {
 					return
 				}
 				if err != nil {
@@ -959,7 +1073,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 				text, err = repo.GitCommitPatch(ctx, commit, file)
 			}
 			cx.Post(func() {
-				if w.project.Get() != tree || ctx.Err() != nil {
+				if ctx.Err() != nil || !projectTreeAlive(tree) {
 					return
 				}
 				if err != nil {
@@ -1105,6 +1219,14 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		return tr.NoGitCommits()
 	}, Style: core.Style{Padding: core.All(6)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
 
+	resetLimit := func() {
+		loadMoreGate.reset()
+		limit.Set(gitLogPage)
+	}
+	resetPage := func() {
+		selection.Clear()
+		resetLimit()
+	}
 	filterState := &gitLogFilterState{
 		tab:           tab,
 		searchRef:     searchRef,
@@ -1117,9 +1239,10 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 		authors:       authors,
 		selfName:      selfName,
 		limit:         limit,
+		resetLimit:    resetLimit,
 		branchVisible: branchVisible,
 		searchFocused: searchFocused,
-		clear:         selection.Clear,
+		clear:         resetPage,
 		selected:      selectedCommits,
 		selectCommit:  selectCommitHash,
 		goToRef:       openGoToRef,
@@ -1140,16 +1263,17 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 				Panels: []base.ResizablePanel{
 					{TestID: "git-log.branch-column", MinSize: 110,
 						Size:    func() core.Points { return panelWidth.Get() * .14 },
-						Visible: branchVisible.Get, Children: []core.Node{w.gitLogBranches(cx, tree, branchVisible, selection.Clear)}},
+						Visible: branchVisible.Get, Children: []core.Node{w.gitLogBranches(cx, tree, branchVisible, resetPage)}},
 					{MinSize: 240, Children: []core.Node{
-						core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(2, 6), Gap: 4}), Children: []core.Node{
+						core.View{Style: fill, Children: []core.Node{
 							logFilterBar,
+							core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink}, StyleFunc: ui.Filled(role(cx, "line"))},
 							notice(cx, "git-log-error", errText),
-							w.gitLogCommitList(cx, tree, commits.Get, selection, listRef, commitsFocused, empty, selfName.Get, selectCommitHash, toggleBookmark),
-							core.Show{When: more.Get, Then: func(cx *core.Scope) core.Node {
-								return ui.Button{TestID: "git-log.load-more", Text: tr.LoadMoreGitCommits(), Variant: ui.ButtonGhost, Disabled: loading.Get,
-									OnPress: func() { limit.Update(func(n int) int { return n + gitLogPage }) }}
-							}},
+							w.gitLogCommitList(cx, tree, commits.Get, selection, listRef, commitsFocused, empty, selfName.Get, selectCommitHash, toggleBookmark, loading.Get, func() {
+								if loadMoreGate.request(loading.Get(), more.Get()) {
+									limit.Update(func(n int) int { return n + gitLogPage })
+								}
+							}),
 						}},
 					}},
 					{TestID: "git-log.details-column", MinSize: 150, Visible: detailsVisible,
@@ -1227,6 +1351,40 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	}
 }
 
+func compactGitChangeFolders(items []base.TreeItem) []base.TreeItem {
+	result := make([]base.TreeItem, len(items))
+	for i, item := range items {
+		if len(item.Children) == 0 {
+			result[i] = item
+			continue
+		}
+		item.Children = compactGitChangeFolders(item.Children)
+		for len(item.Children) == 1 && len(item.Children[0].Children) > 0 {
+			child := item.Children[0]
+			item.ID = child.ID
+			item.Label = item.Label + "/" + child.Label
+			item.Children = child.Children
+		}
+		result[i] = item
+	}
+	return result
+}
+
+func collectTreeFolderIDs(items []base.TreeItem) []string {
+	var ids []string
+	var walk func([]base.TreeItem)
+	walk = func(nodes []base.TreeItem) {
+		for _, n := range nodes {
+			if len(n.Children) > 0 {
+				ids = append(ids, n.ID)
+				walk(n.Children)
+			}
+		}
+	}
+	walk(items)
+	return ids
+}
+
 func (w *workbench) gitLogDetailsColumn(
 	cx *core.Scope,
 	tree *projectTree,
@@ -1248,29 +1406,37 @@ func (w *workbench) gitLogDetailsColumn(
 	}
 	expanded := core.NewSignalFunc(cx, []string(nil), slices.Equal)
 
-	// Auto-expand directory tree folders when commit details load.
-	cx.Effect(func() {
+	fileTreeItems := core.NewMemoFunc(cx, func() []base.TreeItem {
 		d := details.Get()
+		rows := make([]base.TreeItem, 0, len(d.Changes))
+		for _, file := range d.Changes {
+			rows = append(rows, base.TreeItem{ID: file.Path, Label: filepath.ToSlash(file.Path)})
+		}
+		opts := g.logOptions.Get()
+		if opts.FlatFiles {
+			return rows
+		}
+		grouped := organizeGitChangeFolders("logfiles", rows)
+		if !opts.DisableCompactFolders {
+			grouped = compactGitChangeFolders(grouped)
+		}
+		return grouped
+	}, nil)
+
+	folderIDs := core.NewMemoFunc(cx, func() []string {
 		if g.logOptions.Get().FlatFiles {
+			return nil
+		}
+		return collectTreeFolderIDs(fileTreeItems.Get())
+	}, slices.Equal)
+
+	// Auto-expand directory tree folders only when the directory ID set actually changes.
+	cx.Effect(func() {
+		ids := folderIDs.Get()
+		if len(ids) == 0 && g.logOptions.GetUntracked().FlatFiles {
 			return
 		}
-		var folders []string
-		seen := make(map[string]bool)
-		for _, f := range d.Changes {
-			dir := filepath.Dir(filepath.ToSlash(f.Path))
-			if dir == "." || dir == "" {
-				continue
-			}
-			id := "logfiles\x00"
-			for part := range strings.SplitSeq(dir, "/") {
-				id += "/" + part
-				if !seen[id] {
-					seen[id] = true
-					folders = append(folders, id)
-				}
-			}
-		}
-		expanded.Set(folders)
+		expanded.Set(ids)
 	})
 
 	fileMap := core.NewMemoFunc(cx, func() map[string]workspace.GitChange {
@@ -1283,24 +1449,7 @@ func (w *workbench) gitLogDetailsColumn(
 	}, nil)
 
 	collectFolders := func() []string {
-		d := details.Get()
-		var folders []string
-		seen := make(map[string]bool)
-		for _, f := range d.Changes {
-			dir := filepath.Dir(filepath.ToSlash(f.Path))
-			if dir == "." || dir == "" {
-				continue
-			}
-			id := "logfiles\x00"
-			for part := range strings.SplitSeq(dir, "/") {
-				id += "/" + part
-				if !seen[id] {
-					seen[id] = true
-					folders = append(folders, id)
-				}
-			}
-		}
-		return folders
+		return collectTreeFolderIDs(fileTreeItems.Get())
 	}
 
 	restoreFile := func(file workspace.GitChange, revert bool) {
@@ -1375,20 +1524,19 @@ func (w *workbench) gitLogDetailsColumn(
 	filesToolbar := core.View{
 		TestID: "git-log-files.toolbar",
 		Role:   core.RoleToolbar,
-		Style:  row.Merge(core.Style{Gap: 2, Padding: core.Symmetric(2, 4), Height: core.Pt(26), FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{Gap: 2, Padding: core.Symmetric(0, 6), Height: core.Pt(28), FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			showDiffBtn,
-			togglePreviewBtn,
 			groupDirBtn,
-			iconButton(cx, "git-log-files.expand", tr.StructureExpandAll, icons.ExpandAll, 20, func() { expanded.Set(collectFolders()) }),
-			iconButton(cx, "git-log-files.collapse", tr.StructureCollapseAll, icons.CollapseAll, 20, func() { expanded.Set(nil) }),
-			core.View{Style: fill},
 			core.Text{
 				TestID: "git-log-files.summary",
 				ContentFunc: func() string {
 					d := details.Get()
-					if len(d.Changes) == 0 {
+					if d.Hash == "" {
 						return ""
+					}
+					if len(d.Changes) == 0 {
+						return tr.GitLocalFileCount("0")
 					}
 					var added, deleted int
 					for _, st := range d.Stats {
@@ -1405,32 +1553,43 @@ func (w *workbench) gitLogDetailsColumn(
 					return count
 				},
 				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize, FontFamily: codeFont, FlexShrink: core.NoShrink},
+				Style:     core.Style{FontSize: labelSize, Padding: core.Edges{Left: 4}, FlexShrink: core.NoShrink},
 				StyleFunc: ui.Colored(role(cx, "textMuted")),
 			},
+			core.View{Style: fill},
+			togglePreviewBtn,
+			iconButton(cx, "git-log-files.expand", tr.StructureExpandAll, icons.ExpandAll, 20, func() { expanded.Set(collectFolders()) }),
+			iconButton(cx, "git-log-files.collapse", tr.StructureCollapseAll, icons.CollapseAll, 20, func() { expanded.Set(nil) }),
 		},
 	}
 
 	filesTree := base.Tree{
-		TestID: "git-log-files", Label: tr.GitCommitFiles(), Style: fill, EstimatedSize: w.metrics().row,
+		TestID: "git-log-files", Label: tr.GitCommitFiles(), Style: fill, EstimatedSize: gitLogRowHeight,
 		Expanded: expanded.Get, OnExpandedChange: expanded.Set,
+		Empty: core.View{
+			Style: center.Merge(core.Style{Width: core.Pct(100), Padding: core.All(12)}),
+			Children: []core.Node{
+				core.Text{
+					TestID: "git-log-files.empty",
+					ContentFunc: func() string {
+						d := details.Get()
+						if d.Hash != "" && len(d.Parents) > 1 && !g.logOptions.Get().MergeFirstParentDiff {
+							return tr.GitLogCleanMergeEmptyHint()
+						}
+						return ""
+					},
+					Style:     core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter},
+					StyleFunc: ui.Colored(role(cx, "textMuted")),
+				},
+			},
+		},
 		Selected: func() *string {
 			if path := selectedChange.Get().Path; path != "" {
 				return &path
 			}
 			return nil
 		},
-		Items: func() []base.TreeItem {
-			d := details.Get()
-			rows := make([]base.TreeItem, 0, len(d.Changes))
-			for _, file := range d.Changes {
-				rows = append(rows, base.TreeItem{ID: file.Path, Label: filepath.ToSlash(file.Path)})
-			}
-			if !g.logOptions.Get().FlatFiles {
-				return organizeGitChangeFolders("logfiles", rows)
-			}
-			return rows
-		},
+		Items: fileTreeItems.Get,
 		OnSelectedChange: func(id string) {
 			if file, ok := fileMap.Get()[id]; ok {
 				selectedChange.Set(file)
@@ -1443,7 +1602,7 @@ func (w *workbench) gitLogDetailsColumn(
 		},
 		ItemStyleFunc: func() core.Style {
 			p := cx.Palette()
-			return core.Style{Padding: core.Symmetric(0, 4), Height: core.Pt(w.metrics().row), CornerRadius: 4,
+			return core.Style{Padding: core.Symmetric(0, 4), Height: core.Pt(gitLogRowHeight), CornerRadius: 4,
 				Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Selection}}
 		},
 		Row: func(cx *core.Scope, rowInfo base.TreeRow) core.Node {
@@ -1539,9 +1698,9 @@ func (w *workbench) gitLogDetailsColumn(
 								if err == nil {
 									p, err = repo.GitCommitPatch(ctx, commitHash, file)
 								}
-								cx.Post(func() {
-									if err == nil && p != "" {
-										cx.SetClipboard(p)
+								w.cx.Post(func() {
+									if (ctx == nil || ctx.Err() == nil) && err == nil && p != "" {
+										w.cx.SetClipboard(p)
 										w.notify(tree, icons.Info, tr.GitPatchCopied(), "")
 									}
 								})
@@ -1617,24 +1776,9 @@ func (w *workbench) gitLogDetailsColumn(
 		},
 	}
 
-	metaRow := func(label func() string, content core.Node) core.Node {
-		return core.View{
-			Style: row.Merge(core.Style{Gap: 6, AlignItems: core.AlignStart}),
-			Children: []core.Node{
-				core.Text{
-					ContentFunc: label,
-					MaxLines:    1,
-					Style:       core.Style{Width: core.Pt(68), FlexShrink: core.NoShrink, FontSize: labelSize},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
-				},
-				content,
-			},
-		}
-	}
-
 	metadataPanel := core.Scroll{
 		TestID: "git-log.metadata",
-		Style:  fill.Merge(core.Style{Padding: core.All(6)}),
+		Style:  fill.Merge(core.Style{Padding: core.Symmetric(8, 10)}),
 		Children: []core.Node{
 			core.View{
 				Style: core.Style{Gap: 6},
@@ -1646,78 +1790,109 @@ func (w *workbench) gitLogDetailsColumn(
 							return core.Text{
 								TestID:    "git-log-message",
 								SpansFunc: w.gitIssueSpans(cx, tree, func() string { return details.Get().Message }),
-								Style:     core.Style{Padding: core.Symmetric(2, 0)},
+								Style:     core.Style{FontWeight: ui.Semibold, Padding: core.Edges{Bottom: 2}},
 							}
 						},
 					},
-					core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						d := details.Get()
 						if d.Hash == "" {
 							return nil
 						}
+						shortHash := d.Short
+						if len(d.Hash) >= 8 {
+							shortHash = d.Hash[:8]
+						} else if shortHash == "" {
+							shortHash = d.Hash
+						}
 						author := d.AuthorName
 						if d.AuthorEmail != "" {
 							author += " <" + d.AuthorEmail + ">"
 						}
-						rows := []core.Node{
-							metaRow(tr.GitLogMetaCommit, core.View{
-								Style: row.Merge(fill).Merge(core.Style{Gap: 4}),
-								Children: []core.Node{
-									core.Text{
-										TestID:   "git-log.meta-hash",
-										Content:  d.Hash,
-										MaxLines: 1,
-										Style:    fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-									},
-									iconButton(cx, "git-log.copy-hash", tr.GitCopyRevision, icons.Copy, 18, func() {
-										cx.SetClipboard(d.Hash)
-									}),
+						summaryItems := []core.Node{
+							base.Button{
+								TestID:  "git-log.meta-hash",
+								Label:   shortHash,
+								Tooltip: core.Text{Content: tr.GitCopyRevision() + " (" + d.Hash + ")"},
+								Style:   core.Style{Padding: core.Symmetric(0, 2), CornerRadius: 3},
+								StyleFunc: func() core.Style {
+									s := hoverStyle(cx)
+									s.Color = role(cx, "link")()
+									return s
 								},
-							}),
-							metaRow(tr.GitLogMetaAuthor, core.Text{
-								TestID:   "git-log.meta-author",
-								Content:  author,
-								MaxLines: 1,
-								Style:    fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-							}),
+								OnPress: func(core.PressEvent) { cx.SetClipboard(d.Hash) },
+								Children: []core.Node{
+									core.Text{Content: shortHash, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
+								},
+							},
+							core.Text{
+								TestID:    "git-log.meta-author",
+								Content:   author,
+								Style:     core.Style{FontSize: labelSize},
+								StyleFunc: ui.Colored(role(cx, "textMuted")),
+							},
 						}
 						if !d.AuthorDate.IsZero() {
-							authorDate := d.AuthorDate
-							rows = append(rows, metaRow(tr.GitLogMetaDate, core.Text{
-								TestID:      "git-log.meta-date",
-								ContentFunc: func() string { return w.datePreferences.Get().format(cx, authorDate, cx.WallTime().Local()) },
-								MaxLines:    1,
-								Style:       fill.Merge(core.Style{FontSize: labelSize}),
-							}))
+							formatted := d.AuthorDate.Local().Format("2006/01/02 15:04:05")
+							summaryItems = append(summaryItems, core.Text{
+								TestID:    "git-log.meta-date",
+								Content:   tr.GitLogMetaOnDate(formatted),
+								Style:     core.Style{FontSize: labelSize},
+								StyleFunc: ui.Colored(role(cx, "textMuted")),
+							})
 						}
-						if d.CommitterName != "" && (d.CommitterName != d.AuthorName || d.CommitterEmail != d.AuthorEmail || !d.CommitterDate.Equal(d.AuthorDate)) {
+						rows := []core.Node{
+							core.View{
+								Style:    row.Merge(core.Style{Gap: 4, Wrap: core.Wrap, AlignItems: core.AlignCenter}),
+								Children: summaryItems,
+							},
+						}
+						if d.CommitterName != "" && (d.CommitterName != d.AuthorName || d.CommitterEmail != d.AuthorEmail) {
 							committerBase := d.CommitterName
 							if d.CommitterEmail != "" {
 								committerBase += " <" + d.CommitterEmail + ">"
 							}
-							committerDate := d.CommitterDate
-							rows = append(rows, metaRow(tr.GitLogMetaCommitter, core.Text{
-								TestID: "git-log.meta-committer",
-								ContentFunc: func() string {
-									if !committerDate.IsZero() {
-										return committerBase + " · " + w.datePreferences.Get().format(cx, committerDate, cx.WallTime().Local())
-									}
-									return committerBase
-								},
-								MaxLines: 1,
-								Style:    fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-							}))
+							line := tr.GitLogMetaCommittedBy(committerBase)
+							if !d.CommitterDate.IsZero() {
+								line += " " + tr.GitLogMetaOnDate(d.CommitterDate.Local().Format("2006/01/02 15:04:05"))
+							}
+							rows = append(rows, core.Text{
+								TestID:    "git-log.meta-committer",
+								Content:   line,
+								MaxLines:  1,
+								Style:     core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+								StyleFunc: ui.Colored(role(cx, "textMuted")),
+							})
 						}
 						if len(d.Parents) > 0 {
-							parentLinks := make([]core.Node, 0, len(d.Parents))
-							for _, pHash := range d.Parents {
+							parentLabel := tr.GitLogMetaParent()
+							if len(d.Parents) > 1 {
+								parentLabel = tr.GitLogMetaMergedFrom()
+							}
+							parentItems := []core.Node{
+								core.Text{
+									TestID:    "git-log.meta-parents-label",
+									Content:   parentLabel,
+									MaxLines:  1,
+									Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
+									StyleFunc: ui.Colored(role(cx, "textMuted")),
+								},
+							}
+							for i, pHash := range d.Parents {
 								pFull := pHash
-								pShort := pFull[:min(7, len(pFull))]
-								parentLinks = append(parentLinks, base.Button{
-									TestID: "git-log.parent." + pShort,
-									Label:  pShort,
-									Style:  core.Style{Padding: core.Symmetric(1, 4), CornerRadius: 3},
+								pID := pFull[:min(7, len(pFull))]
+								pDisplay := pFull[:min(8, len(pFull))]
+								if i > 0 {
+									parentItems = append(parentItems, core.Text{
+										Content:   ",",
+										Style:     core.Style{FontSize: labelSize, Margin: core.Edges{Left: -3, Right: 2}},
+										StyleFunc: ui.Colored(role(cx, "textMuted")),
+									})
+								}
+								parentItems = append(parentItems, base.Button{
+									TestID: "git-log.parent." + pID,
+									Label:  pDisplay,
+									Style:  core.Style{Padding: core.Symmetric(0, 2), CornerRadius: 3},
 									StyleFunc: func() core.Style {
 										s := hoverStyle(cx)
 										s.Color = role(cx, "link")()
@@ -1725,26 +1900,56 @@ func (w *workbench) gitLogDetailsColumn(
 									},
 									OnPress: func(core.PressEvent) { selectCommit(pFull) },
 									Children: []core.Node{
-										core.Text{Content: pShort, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
+										core.Text{Content: pDisplay, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
 									},
 								})
 							}
-							rows = append(rows, metaRow(tr.GitLogMetaParents, core.View{
-								Style:    row.Merge(fill).Merge(core.Style{Gap: 4, Wrap: core.Wrap}),
-								Children: parentLinks,
-							}))
+							rows = append(rows, core.View{
+								TestID:   "git-log.meta-parents",
+								Style:    row.Merge(core.Style{Gap: 4, Wrap: core.Wrap, AlignItems: core.AlignCenter}),
+								Children: parentItems,
+							})
 						}
-						if len(d.Branches) > 0 {
-							limitBranches := d.Branches
-							if len(limitBranches) > 6 {
-								limitBranches = limitBranches[:6]
+						if d.Head || len(d.Refs) > 0 {
+							refNodes := make([]core.Node, 0, len(d.Refs)+1)
+							if d.Head {
+								refNodes = append(refNodes, core.View{
+									Style: row.Merge(core.Style{Gap: 3, FlexShrink: core.NoShrink}),
+									Children: []core.Node{
+										icons.View(icons.CurrentBranch, 12, nil),
+										core.Text{
+											Content:   "HEAD",
+											MaxLines:  1,
+											Style:     core.Style{FontSize: labelSize},
+											StyleFunc: ui.Colored(role(cx, "textMuted")),
+										},
+									},
+								})
 							}
-							rows = append(rows, metaRow(tr.GitLogMetaBranches, core.Text{
-								Content:   strings.Join(limitBranches, ", "),
-								MaxLines:  2,
-								Style:     fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-								StyleFunc: ui.Colored(role(cx, "textMuted")),
-							}))
+							for _, ref := range d.Refs {
+								icon, colorRole, _ := gitLogRefVisual(ref)
+								var tint func() core.Color
+								if !ref.Current {
+									tint = role(cx, colorRole)
+								}
+								refNodes = append(refNodes, core.View{
+									Style: row.Merge(core.Style{Gap: 3, FlexShrink: core.NoShrink}),
+									Children: []core.Node{
+										icons.View(icon, 12, tint),
+										core.Text{
+											Content:   ref.Name,
+											MaxLines:  1,
+											Style:     core.Style{FontSize: labelSize},
+											StyleFunc: ui.Colored(role(cx, "textMuted")),
+										},
+									},
+								})
+							}
+							rows = append(rows, core.View{
+								TestID:   "git-log.meta-refs",
+								Style:    row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, AlignItems: core.AlignCenter, Padding: core.Edges{Top: 2}}),
+								Children: refNodes,
+							})
 						}
 						return core.View{Style: core.Style{Gap: 4}, Children: rows}
 					}),
