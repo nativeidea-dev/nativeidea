@@ -519,7 +519,6 @@ var (
 	reSpringParamDefault = regexp.MustCompile(`defaultValue\s*=\s*"([^"]*)"`)
 	reSpringParamReq     = regexp.MustCompile(`required\s*=\s*(true|false)`)
 	reWebFluxRoute       = regexp.MustCompile(`\b(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s*\(\s*"([^"]+)"\s*(?:,\s*([A-Za-z0-9_.:]+))?`)
-	reSpringFeignClient  = regexp.MustCompile(`@FeignClient\s*\(([^)]*)\)`)
 	reSpringFeignURL     = regexp.MustCompile(`url\s*=\s*"([^"]+)"`)
 	reSpringHttpExchange = regexp.MustCompile(`@(HttpExchange|GetExchange|PostExchange|PutExchange|DeleteExchange|PatchExchange)\s*(?:\(([^)]*)\))?`)
 	reSpringClientCall   = regexp.MustCompile(`\b(?:webClient|restClient)\s*\.\s*(get|post|put|delete|patch|head|options)\s*\(\s*\)\s*\.\s*uri\s*\(\s*"([^"]+)"`)
@@ -685,8 +684,8 @@ func discoverExtraJVMEndpoints(f endpointSourceFile) []Endpoint {
 	if strings.Contains(f.text, "Exchange") {
 		classPrefix := ""
 		baseURL := ""
-		if fm := reSpringFeignClient.FindStringSubmatch(f.text); len(fm) > 1 {
-			if um := reSpringFeignURL.FindStringSubmatch(fm[1]); len(um) > 1 {
+		if args, ok := extractFirstFeignClientArgs(f.text); ok {
+			if um := reSpringFeignURL.FindStringSubmatch(args); len(um) > 1 {
 				baseURL = um[1]
 			}
 		}

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/vektah/gqlparser/v2/ast"
 	"go.yaml.in/yaml/v3"
@@ -83,9 +84,12 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 		return nil
 	}
 
+	lines := strings.Split(f.text, "\n")
+	cursor := newUTF16LineCursor(lines)
 	var endpoints []Endpoint
 	for i := 0; i+1 < len(pathsNode.Content); i += 2 {
-		routeKey := pathsNode.Content[i].Value
+		routeKeyNode := pathsNode.Content[i]
+		routeKey := routeKeyNode.Value
 		pathItem := resolveYAMLRef(root, pathsNode.Content[i+1], map[string]bool{}, 0)
 		if pathItem == nil || pathItem.Kind != yaml.MappingNode {
 			continue
@@ -148,6 +152,7 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 			if handler == "" && summary != "" {
 				handler = summary
 			}
+			line, col := cursor.position(methodNode, routeKeyNode)
 
 			endpoints = append(endpoints, Endpoint{
 				Method:      methodName,
@@ -157,7 +162,8 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 				Direction:   EndpointDirectionSpec,
 				Handler:     handler,
 				File:        f.rel,
-				Line:        max(0, methodNode.Line-1),
+				Line:        line,
+				Column:      col,
 				BaseURL:     baseURL,
 				Summary:     summary,
 				Description: desc,
@@ -173,6 +179,51 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 		}
 	}
 	return endpoints
+}
+
+type utf16LineCursor struct {
+	lines    []string
+	line     int
+	byteOff  int
+	runeIdx  int
+	utf16Col int
+}
+
+func newUTF16LineCursor(lines []string) *utf16LineCursor {
+	return &utf16LineCursor{lines: lines, line: -1}
+}
+
+func (c *utf16LineCursor) position(primary, fallback *yaml.Node) (int, int) {
+	node := primary
+	if node == nil || node.Line <= 0 {
+		node = fallback
+	}
+	if node == nil || node.Line <= 0 {
+		return 0, 0
+	}
+	line := node.Line - 1
+	if node.Column <= 1 || line >= len(c.lines) {
+		return line, 0
+	}
+	targetRunes := node.Column - 1
+	if c.line != line || targetRunes < c.runeIdx {
+		c.line = line
+		c.byteOff = 0
+		c.runeIdx = 0
+		c.utf16Col = 0
+	}
+	s := c.lines[line]
+	for c.runeIdx < targetRunes && c.byteOff < len(s) {
+		r, size := utf8.DecodeRuneInString(s[c.byteOff:])
+		c.byteOff += size
+		c.runeIdx++
+		if r > 0xFFFF {
+			c.utf16Col += 2
+		} else {
+			c.utf16Col++
+		}
+	}
+	return line, c.utf16Col
 }
 
 func resolveOpenAPIServerURL(root *yaml.Node, isSwagger2 bool) string {

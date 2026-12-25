@@ -56,6 +56,48 @@ func (a endpointSelection) equal(b endpointSelection) bool {
 	return a.ok == b.ok && (!a.ok || a.ep.Equal(b.ep))
 }
 
+type endpointsViewOptions struct {
+	GroupByModule      bool `json:"groupByModule"`
+	GroupByFramework   bool `json:"groupByFramework"`
+	GroupByType        bool `json:"groupByType"`
+	GroupByFile        bool `json:"groupByFile"`
+	GroupByPrefix      bool `json:"groupByPrefix"`
+	AutoscrollToSource bool `json:"autoscrollToSource"`
+}
+
+func defaultEndpointsViewOptions() endpointsViewOptions {
+	return endpointsViewOptions{
+		GroupByModule:      true,
+		GroupByFramework:   true,
+		GroupByFile:        true,
+		AutoscrollToSource: true,
+	}
+}
+
+func (o endpointsViewOptions) groupDimensions() []string {
+	var dims []string
+	if o.GroupByModule {
+		dims = append(dims, endpointsGroupModule)
+	}
+	if o.GroupByFramework {
+		dims = append(dims, endpointsGroupFramework)
+	}
+	if o.GroupByType {
+		dims = append(dims, endpointsGroupType)
+	}
+	if o.GroupByFile {
+		dims = append(dims, endpointsGroupFile)
+	}
+	if o.GroupByPrefix {
+		dims = append(dims, endpointsGroupPrefix)
+	}
+	return dims
+}
+
+func (o endpointsViewOptions) isGrouped() bool {
+	return o.GroupByModule || o.GroupByFramework || o.GroupByType || o.GroupByFile || o.GroupByPrefix
+}
+
 type projectEndpoints struct {
 	items              *core.Signal[[]workspace.Endpoint]
 	loading            *core.Signal[bool]
@@ -67,8 +109,10 @@ type projectEndpoints struct {
 	frameworkFilter    *core.Signal[string]
 	methodFilter       *core.Signal[string]
 	directionFilter    *core.Signal[string]
-	groupBy            *core.Signal[string]
 	expanded           *core.Signal[[]string]
+	collapsedByUser    map[string]bool
+	lastDimsKey        string
+	filterExpanded     bool
 	selected           *core.Signal[string]
 	lastEndpointID     *core.Signal[string]
 	detailTab          *core.Signal[int]
@@ -76,7 +120,6 @@ type projectEndpoints struct {
 	splitMode          *core.Signal[string]
 	splitRatio         *core.Signal[float32]
 	httpSplitRatio     *core.Signal[float32]
-	autoscrollToSource *core.Signal[bool]
 	openAPIFormat      *core.Signal[string]
 	exampleLang        *core.Signal[string]
 	httpDrafts         *core.Signal[map[string]string]
@@ -100,37 +143,86 @@ type projectEndpoints struct {
 
 func newProjectEndpoints(cx *core.Scope) *projectEndpoints {
 	return &projectEndpoints{
-		items:              core.NewSignalFunc(cx, []workspace.Endpoint(nil), func(a, b []workspace.Endpoint) bool { return slices.EqualFunc(a, b, workspace.Endpoint.Equal) }),
-		loading:            core.NewSignal(cx, false),
-		errorText:          core.NewSignal(cx, ""),
-		statusText:         core.NewSignal(cx, ""),
-		query:              core.NewSignal(cx, ""),
-		moduleFilter:       core.NewSignal(cx, "ALL"),
-		typeFilter:         core.NewSignal(cx, "ALL"),
-		frameworkFilter:    core.NewSignal(cx, "ALL"),
-		methodFilter:       core.NewSignal(cx, "ALL"),
-		directionFilter:    core.NewSignal(cx, "ALL"),
-		groupBy:            core.NewSignal(cx, endpointsGroupNone),
-		expanded:           core.NewSignalFunc(cx, []string(nil), slices.Equal),
-		selected:           core.NewSignal(cx, ""),
-		lastEndpointID:     core.NewSignal(cx, ""),
-		detailTab:          core.NewSignal(cx, endpointsTabDoc),
-		showDetail:         core.NewSignal(cx, true),
-		splitMode:          core.NewSignal(cx, endpointsSplitAuto),
-		splitRatio:         core.NewSignal[float32](cx, 0.44),
-		httpSplitRatio:     core.NewSignal[float32](cx, 0.48),
-		autoscrollToSource: core.NewSignal(cx, true),
-		openAPIFormat:      core.NewSignal(cx, "yaml"),
-		exampleLang:        core.NewSignal(cx, "curl"),
-		httpDrafts:         core.NewSignalFunc(cx, map[string]string{}, maps.Equal),
-		httpEnv:            core.NewSignal(cx, ""),
-		httpEnvOptions:     core.NewSignalFunc(cx, []string(nil), slices.Equal),
-		httpEnvReload:      core.NewSignal(cx, uint64(0)),
-		httpRunning:        core.NewSignal(cx, (*requestRun)(nil)),
-		httpMessages:       core.NewSignalFunc(cx, map[string]string{}, maps.Equal),
-		httpExchanges:      core.NewSignalFunc(cx, map[string]*httpExchange{}, maps.Equal),
-		refreshSeq:         core.NewSignal(cx, uint64(0)),
-		index:              workspace.NewEndpointIndex(),
+		items:           core.NewSignalFunc(cx, []workspace.Endpoint(nil), func(a, b []workspace.Endpoint) bool { return slices.EqualFunc(a, b, workspace.Endpoint.Equal) }),
+		loading:         core.NewSignal(cx, false),
+		errorText:       core.NewSignal(cx, ""),
+		statusText:      core.NewSignal(cx, ""),
+		query:           core.NewSignal(cx, ""),
+		moduleFilter:    core.NewSignal(cx, "ALL"),
+		typeFilter:      core.NewSignal(cx, "ALL"),
+		frameworkFilter: core.NewSignal(cx, "ALL"),
+		methodFilter:    core.NewSignal(cx, "ALL"),
+		directionFilter: core.NewSignal(cx, "ALL"),
+		expanded:        core.NewSignalFunc(cx, []string(nil), slices.Equal),
+		collapsedByUser: make(map[string]bool),
+		selected:        core.NewSignal(cx, ""),
+		lastEndpointID:  core.NewSignal(cx, ""),
+		detailTab:       core.NewSignal(cx, endpointsTabDoc),
+		showDetail:      core.NewSignal(cx, true),
+		splitMode:       core.NewSignal(cx, endpointsSplitAuto),
+		splitRatio:      core.NewSignal[float32](cx, 0.44),
+		httpSplitRatio:  core.NewSignal[float32](cx, 0.48),
+		openAPIFormat:   core.NewSignal(cx, "yaml"),
+		exampleLang:     core.NewSignal(cx, "curl"),
+		httpDrafts:      core.NewSignalFunc(cx, map[string]string{}, maps.Equal),
+		httpEnv:         core.NewSignal(cx, ""),
+		httpEnvOptions:  core.NewSignalFunc(cx, []string(nil), slices.Equal),
+		httpEnvReload:   core.NewSignal(cx, uint64(0)),
+		httpRunning:     core.NewSignal(cx, (*requestRun)(nil)),
+		httpMessages:    core.NewSignalFunc(cx, map[string]string{}, maps.Equal),
+		httpExchanges:   core.NewSignalFunc(cx, map[string]*httpExchange{}, maps.Equal),
+		refreshSeq:      core.NewSignal(cx, uint64(0)),
+		index:           workspace.NewEndpointIndex(),
+	}
+}
+
+func (ep *projectEndpoints) expandAll(snap endpointsTreeSnapshot) {
+	if ep == nil {
+		return
+	}
+	if !ep.filterExpanded {
+		clear(ep.collapsedByUser)
+	}
+	ep.expanded.Set(slices.Clone(snap.groupIDs))
+}
+
+func (ep *projectEndpoints) collapseAll(snap endpointsTreeSnapshot) {
+	if ep == nil {
+		return
+	}
+	if !ep.filterExpanded {
+		if ep.collapsedByUser == nil {
+			ep.collapsedByUser = make(map[string]bool)
+		}
+		for _, gid := range snap.groupIDs {
+			ep.collapsedByUser[gid] = true
+		}
+	}
+	ep.expanded.Set(nil)
+}
+
+func (ep *projectEndpoints) expandAncestorsFor(snap endpointsTreeSnapshot, itemID string) {
+	if ep == nil || itemID == "" {
+		return
+	}
+	var ancestors []string
+	for cur := snap.parentByID[itemID]; cur != ""; cur = snap.parentByID[cur] {
+		ancestors = append(ancestors, cur)
+	}
+	if len(ancestors) == 0 {
+		return
+	}
+	next := slices.Clone(ep.expanded.GetUntracked())
+	changed := false
+	for _, gid := range ancestors {
+		delete(ep.collapsedByUser, gid)
+		if !slices.Contains(next, gid) {
+			next = append(next, gid)
+			changed = true
+		}
+	}
+	if changed {
+		ep.expanded.Set(next)
 	}
 }
 
@@ -378,12 +470,31 @@ func endpointResolvedURL(ep workspace.Endpoint) string {
 	return baseURL + route
 }
 
-func (w *workbench) jumpToEndpointSource(tree *projectTree, ep workspace.Endpoint) {
-	if tree == nil || tree.root == nil || ep.File == "" {
+func (w *workbench) updateEndpointsOptions(fn func(*endpointsViewOptions)) {
+	w.storeSetting(w.endpointsOptions.Update(func(next endpointsViewOptions) endpointsViewOptions {
+		fn(&next)
+		return next
+	}))
+}
+
+func (w *workbench) navigateToEndpointSource(tree *projectTree, ep workspace.Endpoint, focus bool) {
+	if tree == nil || tree.root == nil || ep.File == "" || w.project.Get() != tree {
 		return
 	}
-	pos := editor.Position{Line: ep.Line, Column: ep.Column}
-	w.openEditor(tree.root, ep.File, editorOpening{position: &pos})
+	pos := editor.Position{Line: max(0, ep.Line), Column: max(0, ep.Column)}
+	w.openEditor(tree.root, filepath.FromSlash(ep.File), editorOpening{
+		position:  &pos,
+		preview:   !focus,
+		keepFocus: !focus,
+	})
+}
+
+func (w *workbench) revealEndpointSource(tree *projectTree, ep workspace.Endpoint) {
+	w.navigateToEndpointSource(tree, ep, false)
+}
+
+func (w *workbench) jumpToEndpointSource(tree *projectTree, ep workspace.Endpoint) {
+	w.navigateToEndpointSource(tree, ep, true)
 }
 
 func (w *workbench) endpointRequestContent(tree *projectTree, ep workspace.Endpoint) string {
@@ -621,6 +732,8 @@ func endpointGroupIcon(groupBy, key string) icons.Name {
 	case endpointsGroupFramework:
 		lower := strings.ToLower(key)
 		switch {
+		case strings.Contains(lower, "websocket"):
+			return icons.EndpointWebSocket
 		case strings.Contains(lower, "spring"):
 			return icons.SpringBoot
 		case strings.Contains(lower, "go"):
@@ -631,6 +744,8 @@ func endpointGroupIcon(groupBy, key string) icons.Name {
 			return icons.EndpointGRPC
 		case strings.Contains(lower, "openapi") || strings.Contains(lower, "swagger"):
 			return icons.EndpointOpenAPI
+		case strings.Contains(lower, "http client"):
+			return icons.EndpointClient
 		case strings.Contains(lower, "fastapi") || strings.Contains(lower, "flask") || strings.Contains(lower, "django"):
 			return icons.Python
 		case strings.Contains(lower, "jax-rs") || strings.Contains(lower, "quarkus") || strings.Contains(lower, "micronaut"):
@@ -716,26 +831,57 @@ func filterEndpoints(all []workspace.Endpoint, module, protoType, framework, met
 	return out
 }
 
-type endpointsTreeSnapshot struct {
-	items       []base.TreeItem
-	byID        map[string]workspace.Endpoint
-	groupCounts map[string]int
-	groupKeys   map[string]string
-	groupFirst  map[string]workspace.Endpoint
-	groupIDs    []string
+type endpointGroupMeta struct {
+	dim       string
+	key       string
+	label     string
+	secondary string
+	count     int
 }
 
-func buildEndpointsTree(filtered []workspace.Endpoint, groupBy string) endpointsTreeSnapshot {
+type endpointsTreeSnapshot struct {
+	items      []base.TreeItem
+	byID       map[string]workspace.Endpoint
+	groups     map[string]endpointGroupMeta
+	groupFirst map[string]workspace.Endpoint
+	parentByID map[string]string
+	groupIDs   []string
+	dimsKey    string
+}
+
+func endpointGroupBucketKey(dim string, ep workspace.Endpoint) string {
+	var key string
+	switch dim {
+	case endpointsGroupModule:
+		key = ep.Module
+	case endpointsGroupFramework:
+		key = ep.Framework
+	case endpointsGroupType:
+		key = string(ep.Protocol)
+	case endpointsGroupFile:
+		key = ep.File
+	case endpointsGroupPrefix:
+		key = endpointPathPrefix(ep.Path)
+	}
+	if strings.TrimSpace(key) == "" {
+		return "Other"
+	}
+	return key
+}
+
+func buildEndpointsTree(filtered []workspace.Endpoint, opts endpointsViewOptions) endpointsTreeSnapshot {
+	dims := opts.groupDimensions()
 	snap := endpointsTreeSnapshot{
-		byID:        make(map[string]workspace.Endpoint, len(filtered)),
-		groupCounts: make(map[string]int),
-		groupKeys:   make(map[string]string),
-		groupFirst:  make(map[string]workspace.Endpoint),
+		byID:       make(map[string]workspace.Endpoint, len(filtered)),
+		groups:     make(map[string]endpointGroupMeta),
+		groupFirst: make(map[string]workspace.Endpoint),
+		parentByID: make(map[string]string, len(filtered)),
+		dimsKey:    strings.Join(dims, ","),
 	}
 	for _, ep := range filtered {
 		snap.byID[ep.ID()] = ep
 	}
-	if groupBy == "" || groupBy == endpointsGroupNone {
+	if len(dims) == 0 {
 		snap.items = make([]base.TreeItem, 0, len(filtered))
 		for _, ep := range filtered {
 			snap.items = append(snap.items, base.TreeItem{
@@ -746,56 +892,89 @@ func buildEndpointsTree(filtered []workspace.Endpoint, groupBy string) endpoints
 		return snap
 	}
 
-	buckets := make(map[string][]workspace.Endpoint)
-	for _, ep := range filtered {
-		var key string
-		switch groupBy {
-		case endpointsGroupModule:
-			key = ep.Module
-		case endpointsGroupFramework:
-			key = ep.Framework
-		case endpointsGroupType:
-			key = string(ep.Protocol)
-		case endpointsGroupFile:
-			key = ep.File
-		case endpointsGroupPrefix:
-			key = endpointPathPrefix(ep.Path)
+	var buildLevel func(eps []workspace.Endpoint, depth int, parentID string) []base.TreeItem
+	buildLevel = func(eps []workspace.Endpoint, depth int, parentID string) []base.TreeItem {
+		dim := dims[depth]
+		buckets := make(map[string][]workspace.Endpoint)
+		for _, ep := range eps {
+			key := endpointGroupBucketKey(dim, ep)
+			buckets[key] = append(buckets[key], ep)
 		}
-		if strings.TrimSpace(key) == "" {
-			key = "Other"
+		keys := make([]string, 0, len(buckets))
+		for k := range buckets {
+			keys = append(keys, k)
 		}
-		buckets[key] = append(buckets[key], ep)
-	}
+		if dim == endpointsGroupFile {
+			slices.SortStableFunc(keys, func(a, b string) int {
+				if c := cmp.Compare(strings.ToLower(path.Base(a)), strings.ToLower(path.Base(b))); c != 0 {
+					return c
+				}
+				return cmp.Compare(a, b)
+			})
+		} else {
+			slices.SortStableFunc(keys, cmp.Compare)
+		}
 
-	keys := make([]string, 0, len(buckets))
-	for k := range buckets {
-		keys = append(keys, k)
-	}
-	slices.SortStableFunc(keys, cmp.Compare)
+		items := make([]base.TreeItem, 0, len(keys))
+		for _, key := range keys {
+			bucket := buckets[key]
+			gid := "group:" + dim + ":" + key
+			if parentID != "" {
+				gid = parentID + "\x1f" + dim + ":" + key
+				snap.parentByID[gid] = parentID
+			}
+			label := key
+			secondary := ""
+			if dim == endpointsGroupFile && key != "Other" {
+				label = path.Base(key)
+				if dir := path.Dir(key); dir != "." && dir != "/" {
+					if opts.GroupByModule && len(bucket) > 0 && bucket[0].Module != "" {
+						mod := bucket[0].Module
+						if dir == mod {
+							dir = ""
+						} else if strings.HasPrefix(dir, mod+"/") {
+							dir = strings.TrimPrefix(dir, mod+"/")
+						}
+					}
+					secondary = dir
+				}
+			}
+			snap.groups[gid] = endpointGroupMeta{
+				dim:       dim,
+				key:       key,
+				label:     label,
+				secondary: secondary,
+				count:     len(bucket),
+			}
+			if len(bucket) > 0 {
+				snap.groupFirst[gid] = bucket[0]
+			}
+			snap.groupIDs = append(snap.groupIDs, gid)
 
-	snap.items = make([]base.TreeItem, 0, len(keys))
-	snap.groupIDs = make([]string, 0, len(keys))
-	for _, key := range keys {
-		gid := "group:" + groupBy + ":" + key
-		children := make([]base.TreeItem, 0, len(buckets[key]))
-		for _, ep := range buckets[key] {
-			children = append(children, base.TreeItem{
-				ID:    ep.ID(),
-				Label: ep.Method + " " + ep.Path + " " + ep.Handler,
+			var children []base.TreeItem
+			if depth+1 < len(dims) {
+				children = buildLevel(bucket, depth+1, gid)
+			} else {
+				children = make([]base.TreeItem, 0, len(bucket))
+				for _, ep := range bucket {
+					epID := ep.ID()
+					snap.parentByID[epID] = gid
+					children = append(children, base.TreeItem{
+						ID:    epID,
+						Label: ep.Method + " " + ep.Path + " " + ep.Handler,
+					})
+				}
+			}
+			items = append(items, base.TreeItem{
+				ID:       gid,
+				Label:    label,
+				Children: children,
 			})
 		}
-		snap.groupCounts[gid] = len(children)
-		snap.groupKeys[gid] = key
-		if len(buckets[key]) > 0 {
-			snap.groupFirst[gid] = buckets[key][0]
-		}
-		snap.groupIDs = append(snap.groupIDs, gid)
-		snap.items = append(snap.items, base.TreeItem{
-			ID:       gid,
-			Label:    key,
-			Children: children,
-		})
+		return items
 	}
+
+	snap.items = buildLevel(filtered, 0, "")
 	return snap
 }
 
@@ -902,26 +1081,47 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	}, func(a, b []workspace.Endpoint) bool { return slices.EqualFunc(a, b, workspace.Endpoint.Equal) })
 
 	treeSnap := core.NewMemoFunc(cx, func() endpointsTreeSnapshot {
-		return buildEndpointsTree(filtered.Get(), state.groupBy.Get())
+		return buildEndpointsTree(filtered.Get(), w.endpointsOptions.Get())
 	}, nil)
 
-	// Only auto-expand groups when groupBy changes or a non-empty search query changes,
-	// so manual user group collapses are never clobbered by background refreshes.
-	prevGroupBy := state.groupBy.GetUntracked()
-	prevQuery := state.query.GetUntracked()
+	// Reconcile group expansion when endpoints load, filters change, or grouping dimensions change:
+	// newly discovered groups auto-expand, active filters temporarily expand matching groups,
+	// and manual user collapses are preserved across refreshes and filter-then-clear cycles.
 	cx.Effect(func() {
-		gb := state.groupBy.Get()
-		q := strings.TrimSpace(state.query.Get())
-		groupChanged := gb != prevGroupBy
-		queryActivated := q != "" && q != prevQuery
-		prevGroupBy = gb
-		prevQuery = q
-		if gb != endpointsGroupNone && (groupChanged || queryActivated) {
-			snap := treeSnap.GetUntracked()
-			if len(snap.groupIDs) > 0 {
-				state.expanded.Set(slices.Clone(snap.groupIDs))
+		snap := treeSnap.Get()
+		filterActive := strings.TrimSpace(state.query.Get()) != "" ||
+			state.moduleFilter.Get() != "ALL" ||
+			state.typeFilter.Get() != "ALL" ||
+			state.frameworkFilter.Get() != "ALL" ||
+			state.methodFilter.Get() != "ALL" ||
+			state.directionFilter.Get() != "ALL"
+
+		cx.Untrack(func() {
+			if snap.dimsKey != state.lastDimsKey {
+				state.lastDimsKey = snap.dimsKey
+				clear(state.collapsedByUser)
 			}
-		}
+			if len(snap.groupIDs) == 0 {
+				state.filterExpanded = filterActive
+				if len(state.expanded.GetUntracked()) > 0 {
+					state.expanded.Set(nil)
+				}
+				return
+			}
+			if filterActive {
+				state.filterExpanded = true
+				state.expanded.Set(slices.Clone(snap.groupIDs))
+				return
+			}
+			state.filterExpanded = false
+			next := make([]string, 0, len(snap.groupIDs))
+			for _, gid := range snap.groupIDs {
+				if !state.collapsedByUser[gid] {
+					next = append(next, gid)
+				}
+			}
+			state.expanded.Set(next)
+		})
 	})
 
 	// Stable memoized selection using Endpoint.Equal so background refreshes/re-groupings
@@ -950,6 +1150,16 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	cx.Effect(func() {
 		if w.project.Get() == tree && w.pane.Get() == endpointsPaneID && w.openDialog.Get() == "" {
 			cx.OnKeyWith("f4", core.KeyOptions{When: core.KeyNotEditing}, func() {
+				snap := treeSnap.GetUntracked()
+				if selID := state.selected.GetUntracked(); selID != "" {
+					if ep, ok := snap.byID[selID]; ok {
+						w.jumpToEndpointSource(tree, ep)
+						return
+					}
+					if strings.HasPrefix(selID, "group:") {
+						return
+					}
+				}
 				if sel := activeSelection.GetUntracked(); sel.ok {
 					w.jumpToEndpointSource(tree, sel.ep)
 				}
@@ -1045,23 +1255,47 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 		iconButton(cx, "endpoints.group-by", tr.EndpointsGroupBy, icons.GroupBy, 24, nil),
 		func() []desktop.MenuItem {
 			t := locales.For(cx)
-			cur := state.groupBy.Get()
-			opt := func(val, label string) desktop.MenuItem {
+			opts := w.endpointsOptions.Get()
+			toggle := func(label string, checked bool, apply func(*endpointsViewOptions)) desktop.MenuItem {
 				return desktop.MenuItem{
 					Label:     label,
 					Checkable: true,
-					Checked:   cur == val,
-					OnSelect:  func() { state.groupBy.Set(val) },
+					Checked:   checked,
+					OnSelect:  func() { w.updateEndpointsOptions(apply) },
 				}
 			}
 			return []desktop.MenuItem{
-				opt(endpointsGroupNone, t.EndpointsGroupNone()),
+				{
+					Label:     t.EndpointsGroupNone(),
+					Checkable: true,
+					Checked:   !opts.isGrouped(),
+					OnSelect: func() {
+						w.updateEndpointsOptions(func(o *endpointsViewOptions) {
+							o.GroupByModule = false
+							o.GroupByFramework = false
+							o.GroupByType = false
+							o.GroupByFile = false
+							o.GroupByPrefix = false
+						})
+					},
+				},
 				{Separator: true},
-				opt(endpointsGroupModule, t.EndpointsGroupModule()),
-				opt(endpointsGroupFramework, t.EndpointsGroupFramework()),
-				opt(endpointsGroupType, t.EndpointsGroupType()),
-				opt(endpointsGroupFile, t.EndpointsGroupFile()),
-				opt(endpointsGroupPrefix, t.EndpointsGroupPrefix()),
+				toggle(t.EndpointsGroupModule(), opts.GroupByModule, func(o *endpointsViewOptions) { o.GroupByModule = !o.GroupByModule }),
+				toggle(t.EndpointsGroupFramework(), opts.GroupByFramework, func(o *endpointsViewOptions) { o.GroupByFramework = !o.GroupByFramework }),
+				toggle(t.EndpointsGroupType(), opts.GroupByType, func(o *endpointsViewOptions) { o.GroupByType = !o.GroupByType }),
+				toggle(t.EndpointsGroupFile(), opts.GroupByFile, func(o *endpointsViewOptions) { o.GroupByFile = !o.GroupByFile }),
+				toggle(t.EndpointsGroupPrefix(), opts.GroupByPrefix, func(o *endpointsViewOptions) { o.GroupByPrefix = !o.GroupByPrefix }),
+				{Separator: true},
+				{
+					Label:    t.EndpointsExpandAll(),
+					Disabled: !opts.isGrouped(),
+					OnSelect: func() { state.expandAll(treeSnap.GetUntracked()) },
+				},
+				{
+					Label:    t.EndpointsCollapseAll(),
+					Disabled: !opts.isGrouped(),
+					OnSelect: func() { state.collapseAll(treeSnap.GetUntracked()) },
+				},
 			}
 		},
 		core.AlignEnd,
@@ -1116,8 +1350,12 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 				{
 					Label:     t.EndpointsAutoscrollToSource(),
 					Checkable: true,
-					Checked:   state.autoscrollToSource.Get(),
-					OnSelect:  func() { state.autoscrollToSource.Set(!state.autoscrollToSource.Get()) },
+					Checked:   w.endpointsOptions.Get().AutoscrollToSource,
+					OnSelect: func() {
+						w.updateEndpointsOptions(func(o *endpointsViewOptions) {
+							o.AutoscrollToSource = !o.AutoscrollToSource
+						})
+					},
 				},
 			}
 		},
@@ -1243,15 +1481,35 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 	// Virtualized master tree using base.Tree.Row and Empty (ZERO core.Dynamic in rows!).
 	// Allows selecting group: nodes so Up/Down arrow navigation flows smoothly through grouped trees.
 	list := base.Tree{
-		TestID:           "endpoints.list",
-		Ref:              &state.listRef,
-		Label:            tr.Endpoints(),
-		Style:            fill,
-		EstimatedSize:    w.metrics().row,
-		ListStyle:        core.Style{Padding: core.Symmetric(2, 4)},
-		Items:            func() []base.TreeItem { return treeSnap.Get().items },
-		Expanded:         state.expanded.Get,
-		OnExpandedChange: state.expanded.Set,
+		TestID:        "endpoints.list",
+		Ref:           &state.listRef,
+		Label:         tr.Endpoints(),
+		Style:         fill,
+		EstimatedSize: w.metrics().row,
+		ListStyle:     core.Style{Padding: core.Symmetric(2, 4)},
+		Items:         func() []base.TreeItem { return treeSnap.Get().items },
+		Expanded:      state.expanded.Get,
+		OnExpandedChange: func(ids []string) {
+			state.expanded.Set(ids)
+			if state.filterExpanded {
+				return
+			}
+			snap := treeSnap.GetUntracked()
+			if state.collapsedByUser == nil {
+				state.collapsedByUser = make(map[string]bool)
+			}
+			openSet := make(map[string]bool, len(ids))
+			for _, id := range ids {
+				openSet[id] = true
+			}
+			for _, gid := range snap.groupIDs {
+				if openSet[gid] {
+					delete(state.collapsedByUser, gid)
+				} else {
+					state.collapsedByUser[gid] = true
+				}
+			}
+		},
 		Selected: func() *string {
 			if id := state.selected.Get(); id != "" {
 				return &id
@@ -1263,8 +1521,8 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			snap := treeSnap.GetUntracked()
 			if ep, ok := snap.byID[id]; ok {
 				state.lastEndpointID.Set(id)
-				if state.autoscrollToSource.Get() {
-					w.jumpToEndpointSource(tree, ep)
+				if w.endpointsOptions.GetUntracked().AutoscrollToSource {
+					w.revealEndpointSource(tree, ep)
 				}
 			}
 		},
@@ -1454,7 +1712,10 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 	nodeIcon := icons.ViewOf(func() icons.Name {
 		e, snap, ep, ok := lookup()
 		if e.Folder {
-			return endpointGroupIcon(state.groupBy.Get(), snap.groupKeys[e.ID])
+			if g, exists := snap.groups[e.ID]; exists {
+				return endpointGroupIcon(g.dim, g.key)
+			}
+			return icons.Folder
 		}
 		if ok {
 			return endpointNodeIcon(ep)
@@ -1530,8 +1791,10 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 			}
 			state.lastEndpointID.Set(e.ID)
 			if ep, ok := treeSnap.GetUntracked().byID[e.ID]; ok {
-				if event.Clicks >= 2 || state.autoscrollToSource.Get() {
+				if event.Clicks >= 2 {
 					w.jumpToEndpointSource(tree, ep)
+				} else if w.endpointsOptions.GetUntracked().AutoscrollToSource {
+					w.revealEndpointSource(tree, ep)
 				}
 			}
 		},
@@ -1555,8 +1818,8 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 				ContentFunc: func() string {
 					e, snap, ep, ok := lookup()
 					if e.Folder {
-						if k := snap.groupKeys[e.ID]; k != "" {
-							return k
+						if g, exists := snap.groups[e.ID]; exists && g.label != "" {
+							return g.label
 						}
 						return e.Label
 					}
@@ -1584,7 +1847,7 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 				ContentFunc: func() string {
 					e, snap, ep, ok := lookup()
 					if e.Folder {
-						return fmt.Sprintf("(%d)", snap.groupCounts[e.ID])
+						return fmt.Sprintf("(%d)", snap.groups[e.ID].count)
 					}
 					if !ok {
 						return ""
@@ -1597,18 +1860,33 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 					}
 					return ""
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MaxWidth: core.Pt(180), TextOverflow: core.EllipsizeTail},
-				StyleFunc: ui.Colored(role(cx, "secondary")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, MaxWidth: core.Pt(180), TextOverflow: core.EllipsizeTail},
+				StyleFunc: func() core.Style {
+					e := info.Entry()
+					s := core.Style{Color: role(cx, "secondary")(), FlexShrink: core.Shrink(1)}
+					if e.Folder {
+						s.Color = role(cx, "textMuted")()
+						s.FlexShrink = core.NoShrink
+					}
+					return s
+				},
 			},
 			core.Text{
 				ContentFunc: func() string {
-					e, _, ep, ok := lookup()
-					if e.Folder || !ok {
+					e, snap, ep, ok := lookup()
+					if e.Folder {
+						return snap.groups[e.ID].secondary
+					}
+					if !ok {
 						return ""
 					}
-					meta := ep.Framework
-					if ep.Module != "" && ep.Module != meta {
+					opts := w.endpointsOptions.Get()
+					var meta string
+					if !opts.GroupByFramework {
+						meta = ep.Framework
+					}
+					if !opts.GroupByModule && ep.Module != "" && ep.Module != meta {
 						if meta != "" {
 							meta += " · " + ep.Module
 						} else {

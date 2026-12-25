@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -118,11 +119,12 @@ paths:
 	app.Press(`role:option "All modules"`)
 	app.WaitFor(`id:endpoints.list >> text:"/gateway/ping"`, uiWait)
 
-	// 5. Group By Module renders group rows, supports selecting group headers for arrow navigation,
-	// and resolves the group's first endpoint into the Detail Pane.
-	app.Post(func() { w.project.Get().endpoints.groupBy.Set(endpointsGroupModule) })
+	// 5. Default IDEA-style grouping (Module -> Framework -> File) renders nested group rows out of the box,
+	// supports selecting group headers for arrow navigation, resolves the group's first endpoint into the Detail Pane,
+	// and supports switching to flat (None) mode.
 	app.WaitFor(`id:endpoints.list >> text:"billing-service"`, uiWait)
 	app.WaitFor(`id:endpoints.list >> text:"go-gateway"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"PaymentController.java"`, uiWait)
 	app.WaitFor(`id:endpoints.list >> text:"/payments/{tenant}"`, uiWait)
 	app.Post(func() {
 		w.project.Get().endpoints.selected.Set("group:module:billing-service")
@@ -131,7 +133,17 @@ paths:
 		return w.project.Get().endpoints.selected.Get() == "group:module:billing-service" &&
 			app.Find("id:endpoints.doc.path").Text == "/payments/{tenant}"
 	})
-	app.Post(func() { w.project.Get().endpoints.groupBy.Set(endpointsGroupNone) })
+	app.Post(func() {
+		w.updateEndpointsOptions(func(o *endpointsViewOptions) {
+			o.GroupByModule = false
+			o.GroupByFramework = false
+			o.GroupByType = false
+			o.GroupByFile = false
+			o.GroupByPrefix = false
+		})
+	})
+	app.WaitForGone(`id:endpoints.list >> text:"billing-service"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/payments/{tenant}"`, uiWait)
 
 	// 6. Documentation detail tab shows Base URL, summary, params, DTO sample JSON, and clickable source link
 	app.Press(`id:endpoints.list >> text:"/payments/{tenant}"`)
@@ -405,4 +417,403 @@ func main() {
 `)
 	app.Post(func() { w.project.Get().endpoints.invalidate("main.go") })
 	app.WaitFor(`id:endpoints.list >> text:"/added-live"`, uiWait)
+}
+
+func TestEndpointsDefaultGroupingSingleAndMultiModuleWithPersistence(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless Endpoints grouping & persistence test")
+	}
+
+	// Unit verify buildEndpointsTree hierarchy for single-module (Spring + Spring Client + OpenAPI)
+	// and multi-module layouts under default IDEA-style options.
+	defaults := defaultEndpointsViewOptions()
+	if !defaults.GroupByModule || !defaults.GroupByFramework || !defaults.GroupByFile || !defaults.AutoscrollToSource {
+		t.Fatalf("unexpected defaultEndpointsViewOptions: %+v", defaults)
+	}
+	singleModuleEps := []workspace.Endpoint{
+		{Method: "GET", Path: "/api/orders", Framework: "Spring", Protocol: workspace.EndpointProtocolHTTP, Module: "shop-app", File: "src/main/java/OrderController.java", Line: 5},
+		{Method: "POST", Path: "/api/orders", Framework: "Spring", Protocol: workspace.EndpointProtocolHTTP, Module: "shop-app", File: "src/main/java/OrderController.java", Line: 10},
+		{Method: "POST", Path: "/rpc/stock", Framework: "Spring Client", Protocol: workspace.EndpointProtocolHTTP, Direction: workspace.EndpointDirectionClient, Module: "shop-app", File: "src/main/java/StockClient.java", Line: 8},
+		{Method: "GET", Path: "/v1/catalog", Framework: "OpenAPI", Protocol: workspace.EndpointProtocolOpenAPI, Direction: workspace.EndpointDirectionSpec, Module: "shop-app", File: "specs/catalog.yaml", Line: 6},
+	}
+	singleSnap := buildEndpointsTree(singleModuleEps, defaults)
+	if len(singleSnap.items) != 1 || singleSnap.items[0].Label != "shop-app" || len(singleSnap.items[0].Children) != 3 {
+		t.Fatalf("expected 1 module with 3 framework groups (OpenAPI, Spring, Spring Client), got %+v", singleSnap.items)
+	}
+	if singleSnap.groups[singleSnap.items[0].ID].count != 4 {
+		t.Fatalf("expected module count=4, got %+v", singleSnap.groups[singleSnap.items[0].ID])
+	}
+	// Verify File level exists under Spring so controllers are grouped by file rather than flat.
+	var foundOrderFile bool
+	for _, fwNode := range singleSnap.items[0].Children {
+		if fwNode.Label == "Spring" && len(fwNode.Children) == 1 && fwNode.Children[0].Label == "OrderController.java" && len(fwNode.Children[0].Children) == 2 {
+			foundOrderFile = true
+		}
+	}
+	if !foundOrderFile {
+		t.Fatalf("expected Spring -> OrderController.java (2 endpoints), got %+v", singleSnap.items[0].Children)
+	}
+
+	// Headless UI test: single-module Spring + Spring Client + OpenAPI project with Group By menu,
+	// manual collapse preservation across refresh & filter-clear, and persistence across restart.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", `<project><artifactId>shop-app</artifactId></project>`)
+	writeSearchFixture(t, root, "src/main/java/OrderController.java", `import org.springframework.web.bind.annotation.*;
+@RestController
+@RequestMapping("/api/orders")
+public class OrderController {
+    @GetMapping("/list")
+    public String listOrders() { return "ok"; }
+}
+`)
+	writeSearchFixture(t, root, "src/main/java/StockClient.java", `import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.web.bind.annotation.*;
+@FeignClient(name = "stock-svc", path = "/stock")
+public interface StockClient {
+    @GetMapping("/ping")
+    String ping();
+}
+`)
+	writeSearchFixture(t, root, "specs/catalog.yaml", `openapi: 3.0.3
+info:
+  title: Catalog
+  version: 1.0.0
+paths:
+  /v1/catalog:
+    get:
+      operationId: listCatalog
+      summary: List catalog
+`)
+
+	storageName := t.Name()
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(storageName, 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1240, 780))
+
+	app.WaitFor("id:folder-entries", uiWait)
+	app.Post(func() { w.runAction(endpointsToolID) })
+	app.WaitFor("id:endpoints-tool-window", uiWait)
+
+	// Default grouping renders Module -> Framework -> File hierarchy with endpoints auto-expanded.
+	app.WaitFor(`id:endpoints.list >> text:"shop-app"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"Spring"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"Spring Client"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"OpenAPI"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"OrderController.java"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"catalog.yaml"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/stock/ping"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+
+	// Clicking a group header ("OpenAPI") collapses its subtree without opening any editor tab.
+	app.Press(`id:endpoints.list >> text:"OpenAPI"`)
+	app.WaitForGone(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+	if tab := w.active.Get(); tab != nil {
+		t.Fatalf("clicking OpenAPI group header unexpectedly opened editor tab %q", tab.path.Get())
+	}
+
+	// Background refresh must preserve the manual collapse of OpenAPI.
+	app.Post(func() { w.refreshEndpoints(w.project.Get()) })
+	app.WaitUntil(uiWait, func() bool { return !w.project.Get().endpoints.loading.Get() })
+	if app.Exists(`id:endpoints.list >> text:"/v1/catalog"`) {
+		t.Fatal("background refresh clobbered manual OpenAPI group collapse")
+	}
+
+	// Filtering temporarily expands matching groups; Collapse All while filtering must NOT pollute
+	// collapsedByUser, so clearing the filter restores pre-filter expanded Spring and collapsed OpenAPI.
+	app.Type("id:endpoints.query", "orders")
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitem "Collapse All"`, uiWait)
+	app.Press(`role:menuitem "Collapse All"`)
+	app.WaitForGone(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.Clear("id:endpoints.query")
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.WaitForGone(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+
+	// Filtering for catalog temporarily expands OpenAPI; clearing restores OpenAPI collapsed.
+	app.Type("id:endpoints.query", "catalog")
+	app.WaitFor(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+	app.Clear("id:endpoints.query")
+	app.WaitForGone(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+
+	// Group By menu: Expand All restores OpenAPI; Collapse All hides all leaves; None renders flat;
+	// toggling Module off persists across restart.
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitem "Expand All"`, uiWait)
+	app.Press(`role:menuitem "Expand All"`)
+	app.WaitFor(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitem "Collapse All"`, uiWait)
+	app.Press(`role:menuitem "Collapse All"`)
+	app.WaitForGone(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitemcheckbox "None"`, uiWait)
+	app.Press(`role:menuitemcheckbox "None"`)
+	app.WaitForGone(`id:endpoints.list >> text:"shop-app"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/list"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/v1/catalog"`, uiWait)
+
+	// Enable Framework + Path Prefix via toolbar Group By menu and verify persistence on reload.
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitemcheckbox "Framework"`, uiWait)
+	app.Press(`role:menuitemcheckbox "Framework"`)
+	app.WaitFor(`id:endpoints.list >> text:"Spring"`, uiWait)
+
+	app.Press("id:endpoints.group-by")
+	app.WaitFor(`role:menuitemcheckbox "Path Prefix"`, uiWait)
+	app.Press(`role:menuitemcheckbox "Path Prefix"`)
+	app.WaitFor(`id:endpoints.list >> text:"/api"`, uiWait)
+
+	// Verify persisted payload in storage and reload workbench seeding that stored payload.
+	var savedOpts string
+	var hasSavedOpts bool
+	app.Post(func() {
+		savedOpts, hasSavedOpts = w.cx.Storage().GetItem("endpointsViewOptions")
+	})
+	app.Settle()
+	if !hasSavedOpts || savedOpts == "" {
+		t.Fatalf("expected endpointsViewOptions to be persisted in storage")
+	}
+
+	var w2 *workbench
+	app2 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(storageName, 0)
+		cx.Storage().Clear()
+		_ = cx.Storage().SetItem("endpointsViewOptions", savedOpts)
+		cx.SetLocale("en")
+		w2 = newWorkbench(cx)
+		openTrustedFixture(t, w2, root)
+		return w2.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1240, 780))
+	app2.WaitFor("id:folder-entries", uiWait)
+	gotOpts := w2.endpointsOptions.GetUntracked()
+	if gotOpts.GroupByModule || !gotOpts.GroupByFramework || gotOpts.GroupByFile || !gotOpts.GroupByPrefix {
+		t.Fatalf("persisted endpointsOptions after reload = %+v, want Framework=true Prefix=true only", gotOpts)
+	}
+}
+
+func TestEndpointsClickNavigateAutoscrollToggleAndKeyboardFlow(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless Endpoints click-to-navigate test")
+	}
+	root := t.TempDir()
+	writeSearchFixture(t, root, "pom.xml", `<project><artifactId>nav-demo</artifactId></project>`)
+	writeSearchFixture(t, root, "src/main/java/OrderController.java", strings.Join([]string{
+		"import org.springframework.web.bind.annotation.*;",
+		"@RestController",
+		`@RequestMapping("/api/orders")`,
+		"public class OrderController {",
+		`    @GetMapping("/list")`,
+		"    public String listOrders() {",
+		`        return "list";`,
+		"    }",
+		`    @PostMapping("/create")`,
+		"    public String createOrder() {",
+		`        return "created";`,
+		"    }",
+		"}",
+	}, "\n")+"\n")
+	writeSearchFixture(t, root, "src/main/java/InventoryClient.java", strings.Join([]string{
+		"import org.springframework.cloud.openfeign.FeignClient;",
+		"import org.springframework.web.bind.annotation.*;",
+		"@FeignClient(",
+		`    name = "inventory",`,
+		`    path = "/inv"`,
+		")",
+		"public interface InventoryClient {",
+		"    @RequestMapping(",
+		`        value = "/check",`,
+		"        method = RequestMethod.POST",
+		"    )",
+		"    String checkStock();",
+		"}",
+	}, "\n")+"\n")
+	writeSearchFixture(t, root, "specs/api.yaml", strings.Join([]string{
+		"openapi: 3.0.3",
+		"info:",
+		"  title: Nav API",
+		"  version: 1.0.0",
+		"paths:",
+		"  /spec/first:",
+		"    get:",
+		"      operationId: getFirst",
+		"      summary: First spec endpoint",
+		"  /spec/second:",
+		"    post:",
+		"      operationId: postSecond",
+		"      summary: Second spec endpoint",
+	}, "\n")+"\n")
+
+	storageName := t.Name()
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(storageName, 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1280, 820))
+
+	app.WaitFor("id:folder-entries", uiWait)
+	app.Post(func() { w.runAction(endpointsToolID) })
+	app.WaitFor("id:endpoints-tool-window", uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/create"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/inv/check"`, uiWait)
+	app.WaitFor(`id:endpoints.list >> text:"/spec/second"`, uiWait)
+
+	// 1. Single-click Spring Controller endpoint -> opens OrderController.java at exact line 9 AND updates detail pane.
+	app.Press(`id:endpoints.list >> text:"/api/orders/create"`)
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "OrderController.java") &&
+			tab.caret.Get().Line == 9 &&
+			app.Find("id:endpoints.doc.path").Text == "/api/orders/create"
+	})
+
+	// 2. Single-click Spring Feign Client endpoint -> opens InventoryClient.java at exact method line 11.
+	app.Press(`id:endpoints.list >> text:"/inv/check"`)
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "InventoryClient.java") &&
+			tab.caret.Get().Line == 11 &&
+			app.Find("id:endpoints.doc.path").Text == "/inv/check"
+	})
+
+	// 3. Single-click OpenAPI YAML endpoints -> opens specs/api.yaml at line 6, then moves to line 10 on second click.
+	app.Press(`id:endpoints.list >> text:"/spec/first"`)
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "specs/api.yaml") &&
+			tab.caret.Get().Line == 6 &&
+			app.Find("id:endpoints.doc.path").Text == "/spec/first"
+	})
+	app.Press(`id:endpoints.list >> text:"/spec/second"`)
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "specs/api.yaml") &&
+			tab.caret.Get().Line == 10 &&
+			app.Find("id:endpoints.doc.path").Text == "/spec/second"
+	})
+
+	// 4. Clicking a group header row ("Spring") toggles/selects it and does NOT change the open editor file or line.
+	app.Press(`id:endpoints.list >> text:"Spring"`)
+	app.WaitForGone(`id:endpoints.list >> text:"/api/orders/create"`, uiWait)
+	if tab := w.active.Get(); tab == nil || !strings.HasSuffix(tab.path.Get(), "specs/api.yaml") || tab.caret.Get().Line != 10 {
+		t.Fatalf("clicking group header changed editor: tab=%v", tab)
+	}
+	// Re-expand Spring group.
+	app.Press(`id:endpoints.list >> text:"Spring"`)
+	app.WaitFor(`id:endpoints.list >> text:"/api/orders/create"`, uiWait)
+
+	// 5. Smooth keyboard Up/Down navigation in tree: pressing Up from /spec/second moves to /spec/first
+	// and updates editor WITHOUT losing tree focus so pressing Up again moves to api.yaml group header!
+	app.Press(`id:endpoints.list >> text:"/spec/second"`)
+	app.WaitUntil(uiWait, func() bool {
+		return strings.Contains(w.project.Get().endpoints.selected.Get(), "/spec/second")
+	})
+	app.Key("Up")
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return strings.Contains(w.project.Get().endpoints.selected.Get(), "/spec/first") &&
+			tab != nil && strings.HasSuffix(tab.path.Get(), "specs/api.yaml") && tab.caret.Get().Line == 6
+	})
+	app.Key("Up")
+	app.WaitUntil(uiWait, func() bool {
+		return strings.HasPrefix(w.project.Get().endpoints.selected.Get(), "group:")
+	})
+
+	// 6. Toggle "Navigate with Single Click" OFF via options (...) menu:
+	// single-click updates detail pane WITHOUT changing the editor; double-click and Enter still navigate!
+	app.Press("id:endpoints.view-options")
+	app.WaitFor(`role:menuitemcheckbox "Navigate with Single Click"`, uiWait)
+	app.Press(`role:menuitemcheckbox "Navigate with Single Click"`)
+	app.WaitUntil(uiWait, func() bool { return !w.endpointsOptions.Get().AutoscrollToSource })
+
+	app.Press(`id:endpoints.list >> text:"/api/orders/list"`)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:endpoints.doc.path").Text == "/api/orders/list"
+	})
+	// Editor must still be on specs/api.yaml!
+	if tab := w.active.Get(); tab == nil || !strings.HasSuffix(tab.path.Get(), "specs/api.yaml") {
+		t.Fatalf("single click navigated editor while Navigate with Single Click was OFF: tab=%v", tab)
+	}
+
+	// Double-click still jumps to OrderController.java line 5 and focuses editor.
+	app.DoublePress(`id:endpoints.list >> text:"/api/orders/list"`)
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "OrderController.java") &&
+			tab.caret.Get().Line == 5
+	})
+
+	// Enter key on a selected endpoint still jumps to InventoryClient.java line 11.
+	app.Press(`id:endpoints.list >> text:"/inv/check"`)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:endpoints.doc.path").Text == "/inv/check"
+	})
+	if tab := w.active.Get(); tab == nil || !strings.HasSuffix(tab.path.Get(), "OrderController.java") {
+		t.Fatalf("single click navigated editor while Autoscroll OFF")
+	}
+	app.Key("Enter")
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "InventoryClient.java") &&
+			tab.caret.Get().Line == 11
+	})
+
+	// F4 key on a selected endpoint still jumps to specs/api.yaml line 10.
+	app.Press(`id:endpoints.list >> text:"/spec/second"`)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:endpoints.doc.path").Text == "/spec/second"
+	})
+	app.Key("f4")
+	app.WaitUntil(uiWait, func() bool {
+		tab := w.active.Get()
+		return tab != nil &&
+			strings.HasSuffix(tab.path.Get(), "specs/api.yaml") &&
+			tab.caret.Get().Line == 10
+	})
+
+	// Verify AutoscrollToSource=false persisted to storage and survives reload.
+	var savedOpts string
+	var hasSavedOpts bool
+	app.Post(func() {
+		savedOpts, hasSavedOpts = w.cx.Storage().GetItem("endpointsViewOptions")
+	})
+	app.Settle()
+	if !hasSavedOpts || savedOpts == "" {
+		t.Fatalf("expected endpointsViewOptions to be persisted in storage")
+	}
+
+	var w2 *workbench
+	app2 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(storageName, 0)
+		cx.Storage().Clear()
+		_ = cx.Storage().SetItem("endpointsViewOptions", savedOpts)
+		cx.SetLocale("en")
+		w2 = newWorkbench(cx)
+		openTrustedFixture(t, w2, root)
+		return w2.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1240, 780))
+	app2.WaitFor("id:folder-entries", uiWait)
+	if w2.endpointsOptions.GetUntracked().AutoscrollToSource {
+		t.Fatal("expected AutoscrollToSource=false to persist across reload")
+	}
 }

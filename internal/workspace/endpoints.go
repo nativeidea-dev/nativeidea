@@ -1471,7 +1471,6 @@ func normalizeEndpointPath(p string) string {
 // --- Spring (Java & Kotlin) ---
 
 var (
-	reSpringMapping = regexp.MustCompile(`@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping)\s*(?:\(([^)]*)\))?`)
 	reSpringMethod  = regexp.MustCompile(`RequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)`)
 	reQuotedString  = regexp.MustCompile(`"([^"]*)"|'([^']*)'`)
 	reJavaTypeDecl  = regexp.MustCompile(`(?:^|\s)(?:public\s+|protected\s+|private\s+|abstract\s+|final\s+|sealed\s+|open\s+|internal\s+|data\s+)*(class|interface)\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?\s*([^{;]*)`)
@@ -1561,6 +1560,19 @@ func extractSpringPaths(args string) []string {
 	}
 	// If named parameters are present, prefer value= or path=.
 	if strings.Contains(args, "=") {
+		if loc := reSpringNamedPathKey.FindStringIndex(args); loc != nil {
+			rhs := strings.TrimSpace(args[loc[1]:])
+			switch {
+			case strings.HasPrefix(rhs, "arrayOf("):
+				if inner := extractBalancedParensContent(rhs); inner != "" {
+					return extractAllQuotedStrings(inner)
+				}
+			case strings.HasPrefix(rhs, "{"):
+				if end := findMatchingBraceOutsideStrings(rhs); end > 0 {
+					return extractAllQuotedStrings(rhs[1:end])
+				}
+			}
+		}
 		if m := reSpringNamedPath.FindStringSubmatch(args); len(m) > 1 {
 			return extractAllQuotedStrings(m[1])
 		}
@@ -1813,6 +1825,219 @@ func resolveSpringTypes(types []springTypeInfo) []Endpoint {
 	return endpoints
 }
 
+var (
+	reSpringNamedPathKey   = regexp.MustCompile(`\b(?:value|path)\s*=\s*`)
+	reSpringFeignPath      = regexp.MustCompile(`\bpath\s*=\s*"([^"]+)"`)
+	reSpringAnnotationOpen = regexp.MustCompile(`@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|FeignClient)\s*\(`)
+	reSpringAnnotationName = regexp.MustCompile(`@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|FeignClient)\b`)
+)
+
+type springAnnotationMatch struct {
+	name     string
+	args     string
+	hasParen bool
+	start    int
+	end      int
+}
+
+func stripLineCommentOutsideStrings(line string) string {
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && (inSingle || inDouble) {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && c == '/' && i+1 < len(line) && line[i+1] == '/' {
+			return strings.TrimSpace(line[:i])
+		}
+	}
+	return strings.TrimSpace(line)
+}
+
+func findBalancedParenEnd(s string, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(s) || s[openIdx] != '(' {
+		return -1
+	}
+	depth := 0
+	inSingle, inDouble, escaped := false, false, false
+	for i := openIdx; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && (inSingle || inDouble) {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		if c == '(' {
+			depth++
+		} else if c == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func findMatchingBraceOutsideStrings(s string) int {
+	if len(s) == 0 || s[0] != '{' {
+		return -1
+	}
+	depth := 0
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && (inSingle || inDouble) {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		if c == '{' {
+			depth++
+		} else if c == '}' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func extractSpringAnnotationMatches(s string) []springAnnotationMatch {
+	var out []springAnnotationMatch
+	pos := 0
+	for pos < len(s) {
+		loc := reSpringAnnotationName.FindStringSubmatchIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		start := pos + loc[0]
+		nameEnd := pos + loc[1]
+		name := s[pos+loc[2] : pos+loc[3]]
+		j := nameEnd
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j < len(s) && s[j] == '(' {
+			closeIdx := findBalancedParenEnd(s, j)
+			if closeIdx < 0 {
+				pos = j + 1
+				continue
+			}
+			out = append(out, springAnnotationMatch{
+				name:     name,
+				args:     s[j+1 : closeIdx],
+				hasParen: true,
+				start:    start,
+				end:      closeIdx + 1,
+			})
+			pos = closeIdx + 1
+			continue
+		}
+		out = append(out, springAnnotationMatch{
+			name:  name,
+			start: start,
+			end:   nameEnd,
+		})
+		pos = nameEnd
+	}
+	return out
+}
+
+func stripSpringMappingAnnotations(s string) string {
+	matches := extractSpringAnnotationMatches(s)
+	if len(matches) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range matches {
+		if m.name == "FeignClient" {
+			continue
+		}
+		b.WriteString(s[last:m.start])
+		last = m.end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func extractFirstFeignClientArgs(text string) (string, bool) {
+	for _, m := range extractSpringAnnotationMatches(text) {
+		if m.name == "FeignClient" && m.hasParen {
+			return m.args, true
+		}
+	}
+	return "", false
+}
+
+func collectSpringAnnotationLines(lines []string, lineNum int, trimmed string) (joined string, endLine int, endRemainder string) {
+	base := stripLineCommentOutsideStrings(trimmed)
+	loc := reSpringAnnotationOpen.FindStringIndex(base)
+	if loc == nil {
+		return base, lineNum, ""
+	}
+	if hasBalancedSignatureParens(base[loc[0]:]) {
+		return base, lineNum, ""
+	}
+	acc := base
+	for k := lineNum + 1; k < len(lines) && k <= lineNum+16; k++ {
+		next := stripLineCommentOutsideStrings(lines[k])
+		if next == "" || strings.HasPrefix(next, "*") || strings.HasPrefix(next, "/*") {
+			continue
+		}
+		acc += " " + next
+		openIdx := loc[0] + strings.IndexByte(acc[loc[0]:], '(')
+		if closeIdx := findBalancedParenEnd(acc, openIdx); closeIdx >= 0 {
+			return acc[:closeIdx+1], k, strings.TrimSpace(acc[closeIdx+1:])
+		}
+	}
+	// Never advance past lineNum when parentheses remain unbalanced (e.g. live edit in progress).
+	return base, lineNum, ""
+}
+
 func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 	isKotlin := f.ext == ".kt"
 	lines := strings.Split(f.text, "\n")
@@ -1821,35 +2046,82 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 	var pending []springRouteAnnotation
 	pendingFeign := false
 	pendingFeignURL := ""
+	pendingFeignPath := ""
 	pendingDeprecated := false
 	braceDepth := 0
 	typeBraceDepth := 0
+	annEndLine := -1
+	annEndRemainder := ""
 
 	for lineNum, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
 			continue
 		}
+		origTrimmed := trimmed
+		if lineNum < annEndLine {
+			braceDepth += countBracesOutsideStrings(origTrimmed)
+			if current != nil && braceDepth < typeBraceDepth {
+				types = append(types, *current)
+				current = nil
+				pending = nil
+				pendingDeprecated = false
+			}
+			continue
+		}
+		if lineNum == annEndLine {
+			annEndLine = -1
+			trimmed = annEndRemainder
+			annEndRemainder = ""
+			if trimmed == "" {
+				braceDepth += countBracesOutsideStrings(origTrimmed)
+				if current != nil && braceDepth < typeBraceDepth {
+					types = append(types, *current)
+					current = nil
+					pending = nil
+					pendingDeprecated = false
+				}
+				continue
+			}
+		}
 
-		if strings.Contains(trimmed, "@Deprecated") {
+		codeLine := stripLineCommentOutsideStrings(trimmed)
+		if codeLine == "" {
+			continue
+		}
+		if strings.Contains(codeLine, "@Deprecated") {
 			pendingDeprecated = true
 		}
-		if fm := reSpringFeignClient.FindStringSubmatch(trimmed); len(fm) > 1 {
-			pendingFeign = true
-			if um := reSpringFeignURL.FindStringSubmatch(fm[1]); len(um) > 1 {
-				pendingFeignURL = um[1]
-			}
-		}
 
-		// Collect mapping annotations on this line.
-		if matches := reSpringMapping.FindAllStringSubmatch(trimmed, -1); len(matches) > 0 {
-			for _, m := range matches {
-				pending = append(pending, parseSpringAnnotation(m[1], m[2], lineNum))
+		annText, endLine, endRem := collectSpringAnnotationLines(lines, lineNum, codeLine)
+		for _, m := range extractSpringAnnotationMatches(annText) {
+			if m.name == "FeignClient" {
+				pendingFeign = true
+				if um := reSpringFeignURL.FindStringSubmatch(m.args); len(um) > 1 {
+					pendingFeignURL = um[1]
+				}
+				if pm := reSpringFeignPath.FindStringSubmatch(m.args); len(pm) > 1 {
+					pendingFeignPath = pm[1]
+				}
+				continue
 			}
+			pending = append(pending, parseSpringAnnotation(m.name, m.args, lineNum))
+		}
+		if endLine > lineNum {
+			annEndLine = endLine
+			annEndRemainder = endRem
+			braceDepth += countBracesOutsideStrings(origTrimmed)
+			if current != nil && braceDepth < typeBraceDepth {
+				types = append(types, *current)
+				current = nil
+				pending = nil
+				pendingDeprecated = false
+			}
+			continue
 		}
 
 		// Check class / interface declaration.
-		if m := reJavaTypeDecl.FindStringSubmatch(trimmed); len(m) > 0 && !strings.HasPrefix(trimmed, "import ") && !strings.HasPrefix(trimmed, "package ") {
+		if m := reJavaTypeDecl.FindStringSubmatch(codeLine); len(m) > 0 && !strings.HasPrefix(codeLine, "import ") && !strings.HasPrefix(codeLine, "package ") {
 			kind, name, clause := m[1], m[2], m[3]
 			if current != nil {
 				types = append(types, *current)
@@ -1859,6 +2131,15 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 				for _, p := range ann.paths {
 					if p != "" {
 						prefixes = append(prefixes, p)
+					}
+				}
+			}
+			if pendingFeignPath != "" {
+				if len(prefixes) == 0 {
+					prefixes = []string{pendingFeignPath}
+				} else {
+					for i, p := range prefixes {
+						prefixes[i] = joinEndpointPaths(pendingFeignPath, p)
 					}
 				}
 			}
@@ -1875,6 +2156,7 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			}
 			pendingFeign = false
 			pendingFeignURL = ""
+			pendingFeignPath = ""
 			pendingDeprecated = false
 			current = &t
 			typeBraceDepth = braceDepth + 1
@@ -1882,11 +2164,11 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			// Detect method declaration at type member level.
 			methodName := ""
 			if isKotlin {
-				if km := reKotlinFun.FindStringSubmatch(trimmed); len(km) > 1 {
+				if km := reKotlinFun.FindStringSubmatch(codeLine); len(km) > 1 {
 					methodName = km[1]
 				}
 			} else {
-				stripped := reSpringMapping.ReplaceAllString(trimmed, "")
+				stripped := stripSpringMappingAnnotations(codeLine)
 				stripped = strings.TrimSpace(stripped)
 				if !strings.HasPrefix(stripped, "@") && !strings.HasPrefix(stripped, "return ") && !strings.HasPrefix(stripped, "if ") && !strings.HasPrefix(stripped, "for ") && !strings.HasPrefix(stripped, "while ") && !strings.HasPrefix(stripped, "switch ") {
 					if mm := reJavaMethod.FindStringSubmatch(stripped); len(mm) > 1 {
@@ -1898,9 +2180,9 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			}
 			if methodName != "" && methodName != current.name && !isControlKeyword(methodName) {
 				// Gather full signature across continuation lines until parameter parens balance (up to 16 lines).
-				sig := trimmed
+				sig := codeLine
 				for k := lineNum + 1; k < len(lines) && k <= lineNum+16 && !hasBalancedSignatureParens(sig); k++ {
-					sig += " " + strings.TrimSpace(lines[k])
+					sig += " " + stripLineCommentOutsideStrings(lines[k])
 				}
 				params, reqBody := parseSpringMethodParamsAndBody(sig)
 				retType := parseSpringReturnType(sig, isKotlin)
@@ -1921,7 +2203,7 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			}
 		}
 
-		braceDepth += countBracesOutsideStrings(trimmed)
+		braceDepth += countBracesOutsideStrings(origTrimmed)
 		if current != nil && braceDepth < typeBraceDepth {
 			types = append(types, *current)
 			current = nil
