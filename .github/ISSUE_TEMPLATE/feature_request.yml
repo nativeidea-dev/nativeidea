@@ -1,0 +1,59 @@
+name: Feature Request / 功能建议
+description: Suggest a new feature, workflow, or improvement for NativeIDEA / 为 NativeIDEA 提出新功能、工作流或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping shape NativeIDEA! You are welcome to write in **English** or **Simplified Chinese (简体中文)**.
+        Before submitting, please search existing issues and check `PRODUCT.md` / `ROADMAP.md` to see if your idea is already tracked.
+
+        感谢为 NativeIDEA 提出建议！您可以使用 **中文** 或 **English** 填写以下表单。提交前建议先搜索已有 Issue，并查看 `PRODUCT.md` 与 `ROADMAP.md` 确认是否已有相关规划。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area / 涉及模块
+      description: Choose the functional area most closely related to this suggestion. / 请选择与该建议最相关的功能模块。
+      options:
+        - Editor (编辑器)
+        - Language Servers / LSP (语言服务器)
+        - Debugger / DAP (调试器)
+        - Git / VCS (版本控制)
+        - Services (服务)
+        - Endpoints (端点)
+        - Plugins / Marketplace (插件 / 插件市场)
+        - UI / Layout / Theme (界面 / 布局 / 主题)
+        - Performance / Memory (性能 / 内存)
+        - Build / Run / Test (构建 / 运行 / 测试)
+        - Other (其他)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case / 问题背景与使用场景
+      description: What problem are you trying to solve, or what workflow is currently missing or inconvenient? / 您希望解决什么问题？当前工作流缺少哪些能力或存在哪些不便？
+      placeholder: "Describe the real-world scenario and why it matters to your workflow. / 请描述实际开发场景及该需求的重要性。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: Describe the behavior, UI interaction, shortcut, or configuration you would like to see. / 请描述期望的功能行为、界面交互、快捷键或配置方式。
+      placeholder: "Outline how you expect the feature to work. / 请说明您期望该功能如何交互与工作。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Reference / Alternatives / 参考案例与替代方案
+      description: Share references (e.g., IntelliJ IDEA or other IDE workflows, screenshots, docs) or any workarounds you currently use. / 可附上参考实现（如 IntelliJ IDEA 或其他 IDE 的交互、截图、文档链接）或您当前使用的替代方案。
+      placeholder: "Optional links, screenshots, or current workarounds. / 可选：参考链接、截图或当前临时替代方案。"
+    validations:
+      required: false

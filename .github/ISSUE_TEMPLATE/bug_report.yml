@@ -1,0 +1,92 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug, crash, or unexpected behavior in NativeIDEA / 反馈 NativeIDEA 的缺陷、崩溃或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in NativeIDEA! You are welcome to write in **English** or **Simplified Chinese (简体中文)**.
+        Before submitting, please search existing issues to avoid duplicates, and redact credentials, private source code, or personal local paths from logs and screenshots.
+
+        感谢反馈 NativeIDEA 的问题！您可以使用 **中文** 或 **English** 填写以下表单。提交前请先搜索已有 Issue 避免重复，并对日志与截图中的凭据、私有源码或个人本地路径进行脱敏处理。
+
+  - type: dropdown
+    id: os_arch
+    attributes:
+      label: OS & Architecture / 操作系统与架构
+      description: Select the desktop target where this issue occurs. / 请选择出现问题的桌面平台与架构。
+      options:
+        - macOS arm64 (Apple Silicon)
+        - macOS x64 (Intel)
+        - Windows x64
+        - Windows arm64
+        - Linux x64
+        - Linux arm64
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: NativeIDEA Version / NativeIDEA 版本
+      description: Release version (e.g. v0.1.5) or commit SHA, plus installation method (Homebrew, DMG, Setup, AppImage, .deb, archive, or source build). / 发行版本号（如 v0.1.5）或提交 SHA，以及安装方式（Homebrew、DMG、安装包、AppImage、.deb、压缩包或源码构建）。
+      placeholder: "e.g. v0.1.5 (Homebrew) / 例如 v0.1.5（DMG 安装包）"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area / 涉及模块
+      description: Choose the functional area most closely related to this bug. / 请选择与该问题最相关的功能模块。
+      options:
+        - Editor (编辑器)
+        - Language Servers / LSP (语言服务器)
+        - Debugger / DAP (调试器)
+        - Git / VCS (版本控制)
+        - Services (服务)
+        - Endpoints (端点)
+        - Plugins / Marketplace (插件 / 插件市场)
+        - UI / Layout / Theme (界面 / 布局 / 主题)
+        - Performance / Memory (性能 / 内存)
+        - Build / Run / Test (构建 / 运行 / 测试)
+        - Other (其他)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & Steps to Reproduce / 问题描述与复现步骤
+      description: Clearly describe the issue and the exact steps required to reproduce it. / 请清晰描述遇到的问题以及可复现的具体步骤。
+      placeholder: |
+        1. Open project / file ...（打开项目或文件……）
+        2. Trigger action / shortcut ...（执行操作或快捷键……）
+        3. Observe ...（观察到的现象……）
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Behavior / 预期行为与实际行为
+      description: Describe what you expected to happen and what actually happened. / 请分别说明预期结果与实际发生的行为。
+      placeholder: |
+        **Expected / 预期：**
+
+        **Actual / 实际：**
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment_logs
+    attributes:
+      label: Screenshots, Logs & Environment Details / 截图、日志与环境信息
+      description: Attach screenshots or recordings, relevant logs, OS version, language toolchain / LSP / DAP versions, and any related settings. Remember to redact sensitive information. / 请附上截图或录屏、相关日志、系统版本、语言工具链（如 Go / JDK / Node / LSP / DAP）版本及相关配置，并注意脱敏。
+      placeholder: |
+        - OS version / 系统版本：
+        - Toolchain / LSP / DAP versions / 工具链版本：
+        - Logs or screenshots / 日志或截图：
+    validations:
+      required: false
