@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -29,10 +30,34 @@ type languageServersGlobalPreferences struct {
 	IgnoredMissing map[string]bool             `json:"ignoredMissing,omitempty"`
 }
 
+// UnmarshalJSON normalizes persisted LSP global preferences so stale
+// third-party IDE custom paths are scrubbed and reset off ModeCustom on load.
+func (p *languageServersGlobalPreferences) UnmarshalJSON(data []byte) error {
+	type alias languageServersGlobalPreferences
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*p = normalizeLSPGlobalPreferences(languageServersGlobalPreferences(decoded))
+	return nil
+}
+
 type languageServersProjectPreferences struct {
 	Overrides      map[string]lsp.ServerConfig `json:"overrides,omitempty"`
 	PrimaryByLang  map[string]string           `json:"primaryByLang,omitempty"`
 	IgnoredMissing map[string]bool             `json:"ignoredMissing,omitempty"`
+}
+
+// UnmarshalJSON normalizes persisted project LSP preferences so stale
+// third-party IDE custom paths are scrubbed and reset off ModeCustom on load.
+func (p *languageServersProjectPreferences) UnmarshalJSON(data []byte) error {
+	type alias languageServersProjectPreferences
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*p = normalizeLSPProjectPreferences(languageServersProjectPreferences(decoded))
+	return nil
 }
 
 func cloneLSPGlobalPreferences(p languageServersGlobalPreferences) languageServersGlobalPreferences {
@@ -87,13 +112,26 @@ func cloneLSPServerConfigMap(in map[string]lsp.ServerConfig) map[string]lsp.Serv
 }
 
 func normalizeLSPGlobalPreferences(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+	return normalizeLSPGlobalPreferencesForToolsDir(p, "")
+}
+
+func normalizeLSPGlobalPreferencesForToolsDir(p languageServersGlobalPreferences, managedToolsDir string) languageServersGlobalPreferences {
 	out := cloneLSPGlobalPreferences(p)
 	for i := range out.CustomServers {
 		out.CustomServers[i] = out.CustomServers[i].Normalize()
+		if toolchain.IsThirdPartyIDEToolPath(out.CustomServers[i].Command, managedToolsDir) {
+			out.CustomServers[i].Command = ""
+		}
 		out.CustomServers[i].Custom = true
 	}
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, managedToolsDir) {
+			cfg.CustomPath = ""
+			if cfg.Mode == toolchain.ModeCustom {
+				cfg.Mode = ""
+			}
+		}
 		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
 			delete(out.Overrides, id)
 		} else {
@@ -123,9 +161,19 @@ func normalizeLSPGlobalPreferences(p languageServersGlobalPreferences) languageS
 }
 
 func normalizeLSPProjectPreferences(p languageServersProjectPreferences) languageServersProjectPreferences {
+	return normalizeLSPProjectPreferencesForToolsDir(p, "")
+}
+
+func normalizeLSPProjectPreferencesForToolsDir(p languageServersProjectPreferences, managedToolsDir string) languageServersProjectPreferences {
 	out := cloneLSPProjectPreferences(p)
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, managedToolsDir) {
+			cfg.CustomPath = ""
+			if cfg.Mode == toolchain.ModeCustom {
+				cfg.Mode = ""
+			}
+		}
 		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
 			delete(out.Overrides, id)
 		} else {
@@ -421,18 +469,32 @@ func (w *workbench) workbenchContext() context.Context {
 	return ctx
 }
 
+func defaultManagedAppDataDir() string {
+	if cfgDir, err := os.UserConfigDir(); err == nil {
+		if clean := strings.TrimSpace(cfgDir); clean != "" && filepath.IsAbs(clean) {
+			return filepath.Join(clean, "NativeIDEA")
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if clean := strings.TrimSpace(home); clean != "" && filepath.IsAbs(clean) {
+			return filepath.Join(clean, ".nativeidea")
+		}
+	}
+	return ""
+}
+
 func (w *workbench) toolchainManager() *toolchain.Manager {
 	if w.toolchain != nil {
 		return w.toolchain
 	}
 	dataDir := ""
 	if w.cx != nil {
-		dataDir = strings.TrimSpace(w.cx.DataDir())
+		if candidate := strings.TrimSpace(w.cx.DataDir()); candidate != "" && filepath.IsAbs(candidate) {
+			dataDir = candidate
+		}
 	}
 	if dataDir == "" {
-		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-			dataDir = filepath.Join(cfgDir, "NativeIDEA")
-		}
+		dataDir = defaultManagedAppDataDir()
 	}
 	var (
 		mirrorMu sync.RWMutex
@@ -556,12 +618,13 @@ func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.Resolve
 }
 
 func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath string) lsp.SelectionPlan {
-	global := w.lspPreferences.Get()
+	toolsDir := w.toolchainManager().ToolsDir()
+	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
 	var project languageServersProjectPreferences
 	root := ""
 	if tree != nil {
 		root = tree.root.Path
-		project = w.lspProjectPreferences.Get()[root]
+		project = normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir)
 	}
 	projectPrimary := maps.Clone(project.PrimaryByLang)
 	projectOverrides := cloneLSPServerConfigMap(project.Overrides)

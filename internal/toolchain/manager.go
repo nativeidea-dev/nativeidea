@@ -95,6 +95,7 @@ func WithLookPath(fn func(string) (string, error)) Option {
 	return func(m *Manager) {
 		if fn != nil {
 			m.lookPath = fn
+			m.customLookPath = true
 		}
 	}
 }
@@ -109,6 +110,7 @@ type Manager struct {
 	now            func() time.Time
 	checkInterval  time.Duration
 	lookPath       func(string) (string, error)
+	customLookPath bool
 	commandEnvFn   func(ctx context.Context) []string
 	proxyRouteFn   func(ctx context.Context, rawURL string) string
 
@@ -126,9 +128,15 @@ func (m *Manager) StateVersion() uint64 {
 }
 
 // NewManager creates a Manager storing managed tools under filepath.Join(appDataDir, "tools").
+// If appDataDir is empty or relative, the manager enters a non-writable state
+// (ToolsDir() == "") and never silently writes to relative "./tools".
 func NewManager(appDataDir string, opts ...Option) *Manager {
+	toolsDir := ""
+	if trimmed := strings.TrimSpace(appDataDir); trimmed != "" && filepath.IsAbs(trimmed) {
+		toolsDir = filepath.Join(filepath.Clean(trimmed), "tools")
+	}
 	m := &Manager{
-		toolsDir: filepath.Join(appDataDir, "tools"),
+		toolsDir: toolsDir,
 		httpClient: &http.Client{
 			Timeout:       5 * time.Minute,
 			CheckRedirect: SafeRedirectPolicy,
@@ -172,6 +180,9 @@ func (m *Manager) ToolsDir() string {
 
 // ToolDir returns the managed directory for a specific tool ID.
 func (m *Manager) ToolDir(toolID string) (string, error) {
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return "", ErrInvalidToolsDir
+	}
 	if err := validateSegment(toolID); err != nil {
 		return "", fmt.Errorf("%w: %q", ErrInvalidToolID, toolID)
 	}
@@ -262,15 +273,23 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 		mode = ModeAuto
 	}
 
+	resolveCustom := func(raw string) string {
+		path := resolveExplicitPath(raw)
+		if path == "" || IsThirdPartyIDEToolPath(path, m.toolsDir) {
+			return ""
+		}
+		return path
+	}
+
 	// Custom mode only resolves an explicit custom path.
 	if mode == ModeCustom {
-		if path := resolveExplicitPath(opts.ProjectCustomPath); path != "" {
+		if path := resolveCustom(opts.ProjectCustomPath); path != "" {
 			return Resolution{
 				Found: true, Path: path, Source: SourceCustom,
 				ManagedState: state, Reason: "Project custom path",
 			}
 		}
-		if path := resolveExplicitPath(opts.GlobalCustomPath); path != "" {
+		if path := resolveCustom(opts.GlobalCustomPath); path != "" {
 			return Resolution{
 				Found: true, Path: path, Source: SourceCustom,
 				ManagedState: state, Reason: "Custom path",
@@ -292,14 +311,14 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 
 	// ModeAuto precedence:
 	// 1. Explicit project custom path
-	if path := resolveExplicitPath(opts.ProjectCustomPath); path != "" {
+	if path := resolveCustom(opts.ProjectCustomPath); path != "" {
 		return Resolution{
 			Found: true, Path: path, Source: SourceCustom,
 			ManagedState: state, Reason: "Project custom path",
 		}
 	}
 	// 2. Explicit global custom path
-	if path := resolveExplicitPath(opts.GlobalCustomPath); path != "" {
+	if path := resolveCustom(opts.GlobalCustomPath); path != "" {
 		return Resolution{
 			Found: true, Path: path, Source: SourceCustom,
 			ManagedState: state, Reason: "Custom path",
@@ -307,7 +326,7 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 	}
 	// 3. Project environment discovery (e.g. .venv/bin, node_modules/.bin)
 	if !spec.PreferManaged && opts.ProjectRoot != "" {
-		if path, rel := findInProjectEnv(opts.ProjectRoot, spec); path != "" {
+		if path, rel := m.findInProjectEnv(opts.ProjectRoot, spec); path != "" {
 			return Resolution{
 				Found: true, Path: path, Source: SourceProjectEnv,
 				ManagedState: state, Reason: "Detected in " + rel,
@@ -321,9 +340,9 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 			Version: state.ActiveVersion, ManagedState: state, Reason: "IDE-managed",
 		}
 	}
-	// 5. System PATH fallback
+	// 5. System PATH fallback (strictly excluding third-party IDE managed directories)
 	if spec.BinaryName != "" {
-		if path, err := m.lookPath(spec.BinaryName); err == nil && path != "" {
+		if path, err := m.lookPathFiltered(spec.BinaryName); err == nil && path != "" {
 			return Resolution{
 				Found: true, Path: path, Source: SourceSystemPATH,
 				ManagedState: state, Reason: "Found on PATH",
@@ -333,8 +352,25 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 	return Resolution{Found: false, ManagedState: state, Reason: "Not installed"}
 }
 
+func (m *Manager) lookPathFiltered(binaryName string) (string, error) {
+	if strings.TrimSpace(binaryName) == "" {
+		return "", exec.ErrNotFound
+	}
+	if m.customLookPath {
+		path, err := m.lookPath(binaryName)
+		if err != nil || path == "" {
+			return "", err
+		}
+		if IsThirdPartyIDEToolPath(path, m.toolsDir) {
+			return "", exec.ErrNotFound
+		}
+		return path, nil
+	}
+	return LookPathIsolated(binaryName, m.toolsDir)
+}
+
 func (m *Manager) managedBinaryPath(spec ToolSpec, state ToolState) string {
-	if state.ActiveVersion == "" {
+	if state.ActiveVersion == "" || validateSegment(state.ActiveVersion) != nil {
 		return ""
 	}
 	dir, err := m.ToolDir(spec.ID)
@@ -348,8 +384,15 @@ func (m *Manager) managedBinaryPath(spec ToolSpec, state ToolState) string {
 	if rel == "" {
 		return ""
 	}
-	candidate := filepath.Join(dir, state.ActiveVersion, filepath.FromSlash(rel))
-	if isExecutableFile(candidate) {
+	verDir := filepath.Join(dir, state.ActiveVersion)
+	if !isPathWithinDir(m.toolsDir, verDir) {
+		return ""
+	}
+	candidate, err := safeJoin(verDir, rel)
+	if err != nil {
+		return ""
+	}
+	if isExecutableFile(candidate) && isPathWithinDir(verDir, candidate) {
 		return candidate
 	}
 	return ""
@@ -366,14 +409,14 @@ func resolveExplicitPath(raw string) string {
 	return ""
 }
 
-func findInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
+func (m *Manager) findInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
 	if projectRoot == "" || spec.BinaryName == "" {
 		return "", ""
 	}
 	bin := platformBinaryName(spec.BinaryName)
 	for _, relDir := range spec.ProjectEnvRelPaths {
 		candidate := filepath.Join(projectRoot, filepath.FromSlash(relDir), bin)
-		if isExecutableFile(candidate) {
+		if isExecutableFile(candidate) && !IsThirdPartyIDEToolPath(candidate, m.toolsDir) {
 			return candidate, relDir
 		}
 	}
@@ -400,7 +443,7 @@ func (m *Manager) ManagedBundleJAR(spec ToolSpec) (string, bool) {
 	m.mu.Lock()
 	state, err := m.readStateLocked(spec.ID)
 	m.mu.Unlock()
-	if err != nil || state.ActiveVersion == "" {
+	if err != nil || state.ActiveVersion == "" || validateSegment(state.ActiveVersion) != nil {
 		return "", false
 	}
 	dir, err := m.ToolDir(spec.ID)
@@ -408,12 +451,15 @@ func (m *Manager) ManagedBundleJAR(spec ToolSpec) (string, bool) {
 		return "", false
 	}
 	verDir := filepath.Join(dir, state.ActiveVersion)
+	if !isPathWithinDir(m.toolsDir, verDir) {
+		return "", false
+	}
 	relJar, err := locateMatchingJar(verDir, spec.JarEntryPattern)
 	if err != nil {
 		return "", false
 	}
 	full, err := safeJoin(verDir, relJar)
-	if err != nil {
+	if err != nil || !isPathWithinDir(verDir, full) {
 		return "", false
 	}
 	return full, true
@@ -729,7 +775,7 @@ func (m *Manager) Rollback(toolID string) (ToolState, error) {
 	if err != nil {
 		return ToolState{}, err
 	}
-	if state.PreviousVersion == "" {
+	if state.PreviousVersion == "" || validateSegment(state.PreviousVersion) != nil {
 		return ToolState{}, ErrNoPreviousVersion
 	}
 	toolDir, err := m.ToolDir(toolID)
@@ -737,11 +783,15 @@ func (m *Manager) Rollback(toolID string) (ToolState, error) {
 		return ToolState{}, err
 	}
 	prevDir := filepath.Join(toolDir, state.PreviousVersion)
+	if !isPathWithinDir(m.toolsDir, prevDir) {
+		return ToolState{}, fmt.Errorf("%w: version directory %s outside managed tools root", ErrNoPreviousVersion, state.PreviousVersion)
+	}
 	if info, err := os.Stat(prevDir); err != nil || !info.IsDir() {
 		return ToolState{}, fmt.Errorf("%w: version directory %s missing", ErrNoPreviousVersion, state.PreviousVersion)
 	}
 	if state.PreviousBinary != "" {
-		if !isExecutableFile(filepath.Join(prevDir, filepath.FromSlash(state.PreviousBinary))) {
+		prevBin, joinErr := safeJoin(prevDir, state.PreviousBinary)
+		if joinErr != nil || !isExecutableFile(prevBin) || !isPathWithinDir(prevDir, prevBin) {
 			return ToolState{}, fmt.Errorf("%w: executable %s missing", ErrNoPreviousVersion, state.PreviousBinary)
 		}
 	}

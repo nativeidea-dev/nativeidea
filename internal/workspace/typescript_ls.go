@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // TypeScriptSettings stores TypeScript language-server and compiler preferences.
@@ -130,6 +131,9 @@ func DiscoverTypeScriptInstallations(projectRoot, customPackagePath, customServe
 		if path == "" {
 			return
 		}
+		if toolpath.IsThirdPartyIDEToolPath(path, "") {
+			return
+		}
 		if kind == "package" {
 			if !isTypeScriptPackageDir(path) {
 				return
@@ -174,7 +178,7 @@ func DiscoverTypeScriptInstallations(projectRoot, customPackagePath, customServe
 		{"tsserver", "tsserver"},
 		{"tsc", "tsc"},
 	} {
-		if path, err := exec.LookPath(item.name); err == nil {
+		if path, err := toolpath.LookPathIsolated(item.name, ""); err == nil {
 			add(path, item.kind, "global")
 		}
 	}

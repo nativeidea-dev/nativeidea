@@ -20,6 +20,7 @@ import (
 
 	"github.com/sourcegraph/jsonrpc2"
 
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
@@ -127,9 +128,20 @@ type Diagnostics struct {
 }
 
 func Start(owner context.Context, root, buildCache string, settings workspace.GoSettings, diagnostics func(Diagnostics)) (*Client, error) {
-	binary, err := findExecutable()
-	if err != nil {
-		return nil, err
+	return StartWithExecutable(owner, root, buildCache, "", settings, diagnostics)
+}
+
+// StartWithExecutable launches gopls using executable when provided (for example
+// a NativeIDEA managed installation or user-configured custom path), falling back
+// to isolated PATH, $GOBIN, and ~/go/bin discovery when executable is empty.
+func StartWithExecutable(owner context.Context, root, buildCache, executable string, settings workspace.GoSettings, diagnostics func(Diagnostics)) (*Client, error) {
+	binary := strings.TrimSpace(executable)
+	if binary == "" {
+		var err error
+		binary, err = findExecutable()
+		if err != nil {
+			return nil, err
+		}
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -272,7 +284,7 @@ func newClient(process context.Context, root string, settings workspace.GoSettin
 func (c *Client) markDone() { c.doneOnce.Do(func() { close(c.done) }) }
 
 func findExecutable() (string, error) {
-	if path, err := exec.LookPath("gopls"); err == nil {
+	if path, err := toolchain.LookPathIsolated("gopls", ""); err == nil {
 		return path, nil
 	}
 	name := "gopls"
@@ -285,7 +297,7 @@ func findExecutable() (string, error) {
 	}
 	for _, bin := range locations {
 		if bin != "" {
-			if path, err := exec.LookPath(filepath.Join(bin, name)); err == nil {
+			if path, err := exec.LookPath(filepath.Join(bin, name)); err == nil && !toolchain.IsThirdPartyIDEToolPath(path, "") {
 				return path, nil
 			}
 		}

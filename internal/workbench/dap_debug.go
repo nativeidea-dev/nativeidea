@@ -95,24 +95,47 @@ type unifiedDAPPlan struct {
 }
 
 func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
+	mgr := w.toolchainManager()
+	toolsDir := mgr.ToolsDir()
+
+	resolveManagedOrIsolatedTool := func(toolID, explicitPath string) (string, bool) {
+		explicitPath = strings.TrimSpace(explicitPath)
+		if explicitPath != "" && toolchain.IsThirdPartyIDEToolPath(explicitPath, toolsDir) {
+			explicitPath = ""
+		}
+		if toolSpec, ok := toolchain.LookupSpec(toolID); ok {
+			globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
+			if explicitPath != "" {
+				projectCustom = explicitPath
+			}
+			if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
+				GlobalCustomPath:  globalCustom,
+				ProjectCustomPath: projectCustom,
+				ProjectRoot:       root,
+			}); res.Found {
+				return res.Path, true
+			}
+		}
+		return "", false
+	}
+
 	// 1. Check language-specific SDK/toolchain settings before falling back to toolchain.Manager.
 	switch spec.ID {
 	case "dart-debug":
 		dartPrefs := w.effectiveFlutterDartPreferences(root)
 		if config.TypeID == "flutter" {
 			if dartPrefs.FlutterSDKPath != "" {
-				if cand := findBinaryInToolchainDir(dartPrefs.FlutterSDKPath, "flutter"); cand != "" {
+				if cand := findBinaryInToolchainDir(dartPrefs.FlutterSDKPath, "flutter"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
 					return cand, []string{"debug_adapter"}, nil
 				}
 			}
-			mgr := w.toolchainManager()
 			if toolSpec, ok := toolchain.LookupSpec("flutter-debug"); ok {
 				if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Found {
 					return res.Path, []string{"debug_adapter"}, nil
 				}
 			}
 		} else if dartPrefs.FlutterSDKPath != "" || dartPrefs.DartSDKPath != "" {
-			if dartBin := workspace.ResolveDartExecutable(root, dartPrefs.FlutterSDKPath, dartPrefs.DartSDKPath); dartBin != "" {
+			if dartBin := workspace.ResolveDartExecutable(root, dartPrefs.FlutterSDKPath, dartPrefs.DartSDKPath); dartBin != "" && !toolchain.IsThirdPartyIDEToolPath(dartBin, toolsDir) {
 				return dartBin, []string{"debug_adapter"}, nil
 			}
 		}
@@ -125,23 +148,53 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 		if dbgPrefs.LLDBDAPExecutable != "" {
 			cppPrefs.LLDBDAPPath = dbgPrefs.LLDBDAPExecutable
 		}
+		resolveGDB := func() (string, bool) {
+			if cppPrefs.GDBPath != "" {
+				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
+					return p, true
+				}
+			}
+			if p, ok := resolveManagedOrIsolatedTool("gdb", ""); ok {
+				return p, true
+			}
+			if p := workspace.ResolveGDBExecutable(workspace.CppSettings{}); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
+				return p, true
+			}
+			return "", false
+		}
+		resolveLLDBDAP := func() (string, bool) {
+			if cppPrefs.LLDBDAPPath != "" {
+				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
+					return p, true
+				}
+			}
+			if p, ok := resolveManagedOrIsolatedTool("lldb-dap", ""); ok {
+				return p, true
+			}
+			if p := workspace.ResolveLLDBDAPExecutable(workspace.CppSettings{}); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
+				return p, true
+			}
+			return "", false
+		}
 		switch cppPrefs.PreferredDebugger {
+		case "codelldb":
+			// Let step 2 resolve codelldb first via toolchain.Manager.
 		case "gdb":
-			if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" {
+			if p, ok := resolveGDB(); ok {
 				return p, []string{"--interpreter=dap"}, nil
 			}
 		case "lldb-dap":
-			if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" {
+			if p, ok := resolveLLDBDAP(); ok {
 				return p, nil, nil
 			}
 		default:
 			if cppPrefs.LLDBDAPPath != "" {
-				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" {
+				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
 					return p, nil, nil
 				}
 			}
 			if cppPrefs.GDBPath != "" {
-				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" {
+				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
 					return p, []string{"--interpreter=dap"}, nil
 				}
 			}
@@ -149,21 +202,20 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 	case "swift-lldb":
 		swiftPrefs := w.effectiveSwiftSettings(root)
 		if swiftPrefs.ToolchainPath != "" {
-			if cand := findBinaryInToolchainDir(swiftPrefs.ToolchainPath, "lldb-dap"); cand != "" {
+			if cand := findBinaryInToolchainDir(swiftPrefs.ToolchainPath, "lldb-dap"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
 				return cand, slices.Clone(spec.Args), nil
 			}
 		}
 	case "rdbg":
 		rubyPrefs := w.effectiveRubyPreferences(root)
 		if rubyPrefs.InterpreterPath != "" {
-			if cand := findBinaryInToolchainDir(filepath.Dir(rubyPrefs.InterpreterPath), "rdbg"); cand != "" {
+			if cand := findBinaryInToolchainDir(filepath.Dir(rubyPrefs.InterpreterPath), "rdbg"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
 				return cand, slices.Clone(spec.Args), nil
 			}
 		}
 	}
 
 	// 2. Resolve primary + fallback ToolIDs via internal/toolchain.Manager.
-	mgr := w.toolchainManager()
 	var checked []string
 	for _, toolID := range spec.AllToolIDs() {
 		toolSpec, ok := toolchain.LookupSpec(toolID)

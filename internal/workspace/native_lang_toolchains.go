@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // --- C / C++ Settings & Toolchain Discovery ---
@@ -81,51 +83,51 @@ type CppToolchainInfo struct {
 	LLDBDAPVersion     string
 }
 
-// ResolveGDBExecutable returns the configured or PATH-discovered gdb executable.
+// ResolveGDBExecutable returns the configured or isolated PATH-discovered gdb executable.
 func ResolveGDBExecutable(settings CppSettings) string {
 	settings = NormalizeCppSettings(settings)
 	if settings.GDBPath != "" {
 		return resolveSingleExecutable(settings.GDBPath, "gdb")
 	}
-	if p, err := exec.LookPath("gdb"); err == nil {
+	if p, err := toolpath.LookPathIsolated("gdb", ""); err == nil {
 		return p
 	}
 	return ""
 }
 
-// ResolveLLDBDAPExecutable returns the configured or PATH-discovered lldb-dap executable.
+// ResolveLLDBDAPExecutable returns the configured or isolated PATH-discovered lldb-dap executable.
 func ResolveLLDBDAPExecutable(settings CppSettings) string {
 	settings = NormalizeCppSettings(settings)
 	if settings.LLDBDAPPath != "" {
 		return resolveSingleExecutable(settings.LLDBDAPPath, "lldb-dap")
 	}
 	for _, name := range []string{"lldb-dap", "lldb-vscode"} {
-		if p, err := exec.LookPath(name); err == nil {
+		if p, err := toolpath.LookPathIsolated(name, ""); err == nil {
 			return p
 		}
 	}
 	return ""
 }
 
-// ResolveClangdExecutable returns the configured or PATH-discovered clangd executable.
+// ResolveClangdExecutable returns the configured or isolated PATH-discovered clangd executable.
 func ResolveClangdExecutable(settings CppSettings) string {
 	settings = NormalizeCppSettings(settings)
 	if settings.ClangdPath != "" {
 		return resolveSingleExecutable(settings.ClangdPath, "clangd")
 	}
-	if p, err := exec.LookPath("clangd"); err == nil {
+	if p, err := toolpath.LookPathIsolated("clangd", ""); err == nil {
 		return p
 	}
 	return ""
 }
 
-// ResolveClangFormatExecutable returns the configured or PATH-discovered clang-format executable.
+// ResolveClangFormatExecutable returns the configured or isolated PATH-discovered clang-format executable.
 func ResolveClangFormatExecutable(settings CppSettings) string {
 	settings = NormalizeCppSettings(settings)
 	if settings.ClangFormatPath != "" {
 		return resolveSingleExecutable(settings.ClangFormatPath, "clang-format")
 	}
-	if p, err := exec.LookPath("clang-format"); err == nil {
+	if p, err := toolpath.LookPathIsolated("clang-format", ""); err == nil {
 		return p
 	}
 	return ""
@@ -230,13 +232,13 @@ type KotlinToolchainInfo struct {
 	FormatterVersion string
 }
 
-// ResolveKotlinLSPExecutable returns the configured or PATH-discovered kotlin-language-server.
+// ResolveKotlinLSPExecutable returns the configured or isolated PATH-discovered kotlin-language-server.
 func ResolveKotlinLSPExecutable(settings KotlinSettings) string {
 	settings = NormalizeKotlinSettings(settings)
 	if settings.LanguageServerPath != "" {
 		return resolveSingleExecutable(settings.LanguageServerPath, "kotlin-language-server")
 	}
-	if p, err := exec.LookPath("kotlin-language-server"); err == nil {
+	if p, err := toolpath.LookPathIsolated("kotlin-language-server", ""); err == nil {
 		return p
 	}
 	return ""
@@ -365,7 +367,7 @@ type SwiftToolchainInfo struct {
 	SwiftFormatVersion string
 }
 
-// ResolveSourceKitLSPExecutable returns the configured, toolchain-derived, or PATH sourcekit-lsp binary.
+// ResolveSourceKitLSPExecutable returns the configured, toolchain-derived, or isolated PATH sourcekit-lsp binary.
 func ResolveSourceKitLSPExecutable(settings SwiftSettings) string {
 	settings = NormalizeSwiftSettings(settings)
 	if settings.SourceKitLSPPath != "" {
@@ -376,7 +378,7 @@ func ResolveSourceKitLSPExecutable(settings SwiftSettings) string {
 			return p
 		}
 	}
-	if p, err := exec.LookPath("sourcekit-lsp"); err == nil {
+	if p, err := toolpath.LookPathIsolated("sourcekit-lsp", ""); err == nil {
 		return p
 	}
 	return ""
@@ -452,7 +454,7 @@ func resolveSingleExecutable(configured, binaryName string) string {
 	}
 	if info, err := os.Stat(configured); err == nil {
 		if !info.IsDir() {
-			if isRegularExecutable(configured) {
+			if isRegularExecutable(configured) && !toolpath.IsThirdPartyIDEToolPath(configured, "") {
 				return configured
 			}
 			return ""
@@ -460,7 +462,7 @@ func resolveSingleExecutable(configured, binaryName string) string {
 		for _, sub := range []string{"", "bin", filepath.Join("usr", "bin")} {
 			for _, name := range names {
 				cand := filepath.Join(configured, sub, name)
-				if isRegularExecutable(cand) {
+				if isRegularExecutable(cand) && !toolpath.IsThirdPartyIDEToolPath(cand, "") {
 					return cand
 				}
 			}
@@ -468,7 +470,7 @@ func resolveSingleExecutable(configured, binaryName string) string {
 		return ""
 	}
 	if !strings.ContainsAny(configured, `/\`) {
-		if p, err := exec.LookPath(configured); err == nil && isRegularExecutable(p) {
+		if p, err := toolpath.LookPathIsolated(configured, ""); err == nil && isRegularExecutable(p) {
 			return p
 		}
 	}
