@@ -1532,35 +1532,19 @@ func (w *workbench) executionConsoleWithVerticalToolbar(cx *core.Scope, pane, ou
 	}
 }
 
-type consoleNavBox struct {
-	nav consoleLinkNav
-}
-
-func (b *consoleNavBox) set(nav consoleLinkNav) {
-	if b != nil {
-		b.nav = nav
-	}
-}
-
-func (b *consoleNavBox) hasLinks() bool {
-	if b == nil || b.nav.hasLinks == nil {
-		return false
-	}
-	return b.nav.hasLinks()
-}
-
-func (b *consoleNavBox) step(delta int) {
-	if b != nil && b.nav.step != nil {
-		b.nav.step(delta)
-	}
-}
-
-func (w *workbench) servicesConsoleVerticalToolbar(cx *core.Scope, outputID string, session *executionConsole, navBox *consoleNavBox) core.Node {
+func (w *workbench) servicesConsoleVerticalToolbar(cx *core.Scope, outputID string, session *executionConsole, navSig *core.Signal[consoleLinkNav]) core.Node {
 	tr := locales.For(cx)
 
 	stackBtn := func(id string, tip func() string, icon glyph, delta int) base.Button {
-		btn := iconButton(cx, id, tip, icon, 22, func() { navBox.step(delta) })
-		btn.Disabled = func() bool { return !navBox.hasLinks() }
+		btn := iconButton(cx, id, tip, icon, 22, func() {
+			if nav := navSig.GetUntracked(); nav.step != nil {
+				nav.step(delta)
+			}
+		})
+		btn.Disabled = func() bool {
+			nav := navSig.Get()
+			return nav.hasLinks == nil || !nav.hasLinks()
+		}
 		btn.StyleFunc = func() core.Style {
 			st := hoverStyle(cx)
 			if btn.Disabled() {

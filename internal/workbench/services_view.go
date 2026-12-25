@@ -101,6 +101,7 @@ type projectServices struct {
 	lastLaunchMode      map[string]string // "run" or "debug"
 	springLiveLogs      map[string]string
 	springActive        map[string]bool
+	springReady         map[string]bool
 	springResolvedURL   map[string]string
 	springResolvedSig   map[string]string
 	springRevision      *core.Signal[uint64]
@@ -163,6 +164,7 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		lastLaunchMode:        make(map[string]string),
 		springLiveLogs:        make(map[string]string),
 		springActive:          make(map[string]bool),
+		springReady:           make(map[string]bool),
 		springResolvedURL:     make(map[string]string),
 		springResolvedSig:     make(map[string]string),
 		springRevision:        core.NewSignal(cx, uint64(0)),
@@ -301,8 +303,12 @@ func (s *projectServices) attachRunSession(session *goExecution) {
 	prev := s.runSessions[id]
 	s.runSessions[id] = session
 	s.lastLaunchMode[id] = "run"
-	if session.config.TypeID == "spring-boot" {
+	if runConfigEffectiveTypeID(session.config) == "spring-boot" {
 		s.springActive[id] = true
+		delete(s.springLiveLogs, id)
+		delete(s.springReady, id)
+		delete(s.springResolvedURL, id)
+		delete(s.springResolvedSig, id)
 	}
 	s.mu.Unlock()
 	if prev != nil && prev != session && prev.cancel != nil {
@@ -334,8 +340,12 @@ func (s *projectServices) attachDebugSession(session *goDebugSession) {
 	s.mu.Lock()
 	s.debugSessions[id] = session
 	s.lastLaunchMode[id] = "debug"
-	if session.config.TypeID == "spring-boot" {
+	if runConfigEffectiveTypeID(session.config) == "spring-boot" {
 		s.springActive[id] = true
+		delete(s.springLiveLogs, id)
+		delete(s.springReady, id)
+		delete(s.springResolvedURL, id)
+		delete(s.springResolvedSig, id)
 	}
 	s.mu.Unlock()
 	if typeID := runConfigEffectiveTypeID(session.config); typeID != "" {
@@ -453,8 +463,17 @@ func (s *projectServices) setSubTabFor(configID, tabID string) {
 	})
 }
 
+func springBootLogIndicatesReady(logs string) bool {
+	if logs == "" {
+		return false
+	}
+	lowerLogs := strings.ToLower(logs)
+	return strings.Contains(lowerLogs, "started on port") ||
+		(strings.Contains(logs, "Started ") && strings.Contains(lowerLogs, " in ") && strings.Contains(lowerLogs, " seconds"))
+}
+
 // recordSpringBootOutput appends live log text into a rolling 64 KiB buffer and ONLY
-// increments springRevision when active state or resolved HTTP/Management/Actuator/PID
+// increments springRevision when active state, latched ready state, or resolved HTTP/Management/Actuator/PID
 // metadata actually changes. Ordinary log chunks never trigger Services tree/header/console invalidations.
 func (s *projectServices) recordSpringBootOutput(configID, chunk string, active bool) {
 	if s == nil || configID == "" {
@@ -468,16 +487,25 @@ func (s *projectServices) recordSpringBootOutput(configID, chunk string, active 
 	s.springLiveLogs[configID] = combined
 	prevActive := s.springActive[configID]
 	s.springActive[configID] = active
+	prevReady := s.springReady[configID]
+	if active {
+		if !prevReady && (springBootLogIndicatesReady(chunk) || springBootLogIndicatesReady(combined)) {
+			s.springReady[configID] = true
+		}
+	} else {
+		delete(s.springReady, configID)
+	}
+	ready := s.springReady[configID]
 	resolved := workspace.ResolveSpringBootService("", configID, "", nil, nil, combined, active)
-	lowerCombined := strings.ToLower(combined)
-	ready := strings.Contains(lowerCombined, "started on port") ||
-		(strings.Contains(combined, "Started ") && strings.Contains(lowerCombined, " in ") && strings.Contains(lowerCombined, " seconds"))
 	prevURL := s.springResolvedURL[configID]
-	s.springResolvedURL[configID] = resolved.BaseURL
-	nextSig := fmt.Sprintf("%s|%s|%s|%d|%t", resolved.BaseURL, resolved.ManagementBaseURL, resolved.ActuatorBasePath, resolved.JVMPID, ready)
+	if !prevReady || strings.Contains(strings.ToLower(combined), "started on port") || prevURL == "" {
+		s.springResolvedURL[configID] = resolved.BaseURL
+	}
+	effectiveURL := s.springResolvedURL[configID]
+	nextSig := fmt.Sprintf("%s|%s|%s|%d|%t", effectiveURL, resolved.ManagementBaseURL, resolved.ActuatorBasePath, resolved.JVMPID, ready)
 	prevSig := s.springResolvedSig[configID]
 	s.springResolvedSig[configID] = nextSig
-	changed := prevActive != active || prevURL != resolved.BaseURL || prevSig != nextSig
+	changed := prevActive != active || prevReady != ready || prevURL != effectiveURL || prevSig != nextSig
 	s.mu.Unlock()
 	if changed {
 		s.springRevision.Update(func(n uint64) uint64 { return n + 1 })
@@ -490,9 +518,11 @@ func (s *projectServices) markSpringBootStopped(configID string) {
 	}
 	s.mu.Lock()
 	prev := s.springActive[configID]
+	prevReady := s.springReady[configID]
 	s.springActive[configID] = false
+	delete(s.springReady, configID)
 	s.mu.Unlock()
-	if prev {
+	if prev || prevReady {
 		s.springRevision.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
@@ -507,9 +537,13 @@ func (s *projectServices) syncSpringBootActive(configID string) {
 	stillActive := (rs != nil && rs.active.Get()) || (ds != nil && ds.active.Get())
 	s.mu.Lock()
 	prev := s.springActive[configID]
+	prevReady := s.springReady[configID]
 	s.springActive[configID] = stillActive
+	if !stillActive {
+		delete(s.springReady, configID)
+	}
 	s.mu.Unlock()
-	if prev != stillActive {
+	if prev != stillActive || (!stillActive && prevReady) {
 		s.springRevision.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
@@ -1617,33 +1651,28 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		return u
 	}
 
-	navBox := &consoleNavBox{}
+	consoleNav := core.NewSignalFunc(cx, consoleLinkNav{}, nil)
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		bind := bindingMemo.Get()
 		switch bind.tabID {
 		case servicesDetailTabBeans:
-			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorBeansView(cx, tree, configID, isActive, runAction, hasCfg)
 		case servicesDetailTabHealth:
-			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorHealthView(cx, tree, configID, isActive, runAction, hasCfg)
 		case servicesDetailTabMappings:
-			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorMappingsView(cx, tree, configID, isActive, baseURLOnly, runAction, hasCfg)
 		case servicesDetailTabEnv:
-			navBox.set(consoleLinkNav{})
 			_, hasCfg := currentConfig()
 			return w.servicesActuatorEnvView(cx, tree, configID, isActive, runAction, hasCfg)
 		}
 		if bind.dump != nil {
-			return w.serviceThreadDumpView(cx, tree, bind.workDir, bind.dump, navBox)
+			return w.serviceThreadDumpView(cx, tree, bind.workDir, bind.dump, consoleNav)
 		}
 		if bind.console == nil {
-			navBox.set(consoleLinkNav{})
 			return core.View{
 				TestID: "services.detail.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
@@ -1671,7 +1700,10 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			}
 		})
 		consoleNode, nav := w.executionConsoleWithNav(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
-		navBox.set(nav)
+		cx.Effect(func() {
+			consoleNav.Set(nav)
+			cx.Cleanup(func() { consoleNav.Set(consoleLinkNav{}) })
+		})
 		return consoleNode
 	})
 
@@ -1679,10 +1711,10 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 	consoleVToolbar := core.Dynamic(func(cx *core.Scope) core.Node {
 		bind := bindingMemo.Get()
 		if bind.dump != nil {
-			return w.servicesConsoleVerticalToolbar(cx, "services-threaddump-"+bind.dump.id, &bind.dump.console, navBox)
+			return w.servicesConsoleVerticalToolbar(cx, "services-threaddump-"+bind.dump.id, &bind.dump.console, consoleNav)
 		}
 		if bind.tabID == servicesDetailTabConsole && bind.console != nil {
-			return w.servicesConsoleVerticalToolbar(cx, "services-console", bind.console, navBox)
+			return w.servicesConsoleVerticalToolbar(cx, "services-console", bind.console, consoleNav)
 		}
 		return nil
 	})
@@ -1836,7 +1868,7 @@ func (w *workbench) closeServiceThreadDumpTab(tree *projectTree, configID, dumpI
 	}
 }
 
-func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, workDir string, dump *serviceThreadDump, navBox *consoleNavBox) core.Node {
+func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, workDir string, dump *serviceThreadDump, consoleNav *core.Signal[consoleLinkNav]) core.Node {
 	tr := locales.For(cx)
 	dump.console.onSourceLink = func(link workspace.PythonSourceLink) {
 		w.openPythonSourceLink(tree, workDir, link)
@@ -1872,7 +1904,10 @@ func (w *workbench) serviceThreadDumpView(cx *core.Scope, tree *projectTree, wor
 		},
 	}
 	consoleNode, nav := w.executionConsoleWithNav(cx, servicesPaneID, "services-threaddump-"+dump.id, tr.ServicesThreadDump, &dump.console, findField)
-	navBox.set(nav)
+	cx.Effect(func() {
+		consoleNav.Set(nav)
+		cx.Cleanup(func() { consoleNav.Set(consoleLinkNav{}) })
+	})
 	return core.View{
 		TestID: "services.threaddump.view." + dump.id,
 		Style:  fill,

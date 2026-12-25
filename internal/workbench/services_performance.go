@@ -113,13 +113,19 @@ func (w *workbench) servicesPerformanceVerticalStrip(cx *core.Scope, tree *proje
 	perf := tree.services.performanceState(w.cx, configID)
 	open := perf.open.Get
 
+	measureLabelWidth := func(lbl string) core.Points {
+		sz := cx.MeasureText(lbl, core.Font{Size: labelSize - 1})
+		return core.Points(math.Ceil(float64(sz.Width))) + 8
+	}
+
 	labelNode := core.View{
 		Style: center.Merge(core.Style{Width: core.Pt(perfStripWidth - 2), Overflow: core.Visible}),
 		StyleFunc: func() core.Style {
-			if isCJKLabel(tr.ServicesPerformance()) {
+			lbl := tr.ServicesPerformance()
+			if isCJKLabel(lbl) {
 				return core.Style{}
 			}
-			return core.Style{Height: core.Pt(82)}
+			return core.Style{Height: core.Pt(measureLabelWidth(lbl) + 4)}
 		},
 		Children: []core.Node{
 			core.Text{
@@ -143,7 +149,7 @@ func (w *workbench) servicesPerformanceVerticalStrip(cx *core.Scope, tree *proje
 						return st
 					}
 					st.FontSize = labelSize - 1
-					st.Width = core.Pt(78)
+					st.Width = core.Pt(measureLabelWidth(lbl))
 					st.WhiteSpace = core.WhiteSpaceNoWrap
 					st.Transform = core.Transform{Rotate: 90}
 					return st

@@ -13,11 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 func TestServicesTogglePreservesActiveSelection(t *testing.T) {
@@ -891,5 +893,343 @@ func TestServicesLocateNonSpringAndGroupRemovalSelectionCleanup(t *testing.T) {
 	app.Settle()
 	if finalSel != "" {
 		t.Fatalf("stale selectedNode after deleting last Tomcat = %q, want empty", finalSel)
+	}
+}
+
+func TestServicesSpringBootReadyLatchSurvivesLogRollover(t *testing.T) {
+	// P1-1: Once Spring Boot logs startup readiness, pushing >64 KiB of subsequent log output
+	// must NOT revert ready back to false or restart the 90ms starting spinner ticker.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8097\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	cfg := goRunConfig{ID: "spring-boot:rollover", Name: "RolloverApp", TypeID: "spring-boot"}
+	emitCh := make(chan string, 16)
+	release := make(chan struct{})
+	var closeOnce sync.Once
+	stop := func() { closeOnce.Do(func() { close(release) }) }
+	defer stop()
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.upsertProjectRunConfig(tree, cfg)
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: "Starting RolloverApp...\n"})
+			for {
+				select {
+				case chunk := <-emitCh:
+					emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: chunk})
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-release:
+					return nil, nil
+				}
+			}
+		}, nil)
+	})
+
+	app.WaitFor("id:services.tree.row.run:spring-boot:rollover", uiWait)
+
+	// Before startup ready line: starting == true, springReady == false.
+	var hasStartingBefore atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			tree := w.project.Get()
+			m := w.buildServiceTreeModel(tree, locales.For(w.cx))
+			hasStartingBefore.Store(m.hasStarting)
+		})
+		return hasStartingBefore.Load()
+	})
+
+	// Emit startup ready line -> latches springReady and stops starting spinner.
+	emitCh <- "Tomcat started on port 8097 (http) with context path ''\n"
+	var latchedReady atomic.Bool
+	var hasStartingAfterReady atomic.Bool
+	hasStartingAfterReady.Store(true)
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			tree := w.project.Get()
+			svc := tree.services
+			svc.mu.Lock()
+			latchedReady.Store(svc.springReady[cfg.ID])
+			svc.mu.Unlock()
+			m := w.buildServiceTreeModel(tree, locales.For(w.cx))
+			hasStartingAfterReady.Store(m.hasStarting)
+		})
+		return latchedReady.Load() && !hasStartingAfterReady.Load()
+	})
+
+	// Push >80 KiB of ordinary log output to completely roll over the 64 KiB springLiveLogs buffer.
+	bigLine := strings.Repeat("INFO processing request payload ", 256) + "\n"
+	for range 12 {
+		emitCh <- bigLine
+	}
+	app.WaitFor("id:services-console >> text:INFO processing request payload >> nth=0", uiWait)
+
+	// Confirm the startup line actually rolled out of springLiveLogs while springReady stays latched true.
+	var checkMu sync.Mutex
+	var logsEvicted, stillReady, stillStarting bool
+	var resolvedURL string
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			tree := w.project.Get()
+			svc := tree.services
+			svc.mu.Lock()
+			ev := len(svc.springLiveLogs[cfg.ID]) >= springLiveLogMaxBytes &&
+				!strings.Contains(svc.springLiveLogs[cfg.ID], "started on port 8097")
+			rd := svc.springReady[cfg.ID]
+			u := svc.springResolvedURL[cfg.ID]
+			svc.mu.Unlock()
+			m := w.buildServiceTreeModel(tree, locales.For(w.cx))
+			checkMu.Lock()
+			logsEvicted = ev
+			stillReady = rd
+			stillStarting = m.hasStarting
+			resolvedURL = u
+			checkMu.Unlock()
+		})
+		checkMu.Lock()
+		done := logsEvicted
+		checkMu.Unlock()
+		return done
+	})
+	checkMu.Lock()
+	gotReady, gotStarting, gotURL := stillReady, stillStarting, resolvedURL
+	checkMu.Unlock()
+	if !gotReady {
+		t.Fatal("springReady reverted to false after >64 KiB log rollover")
+	}
+	if gotStarting {
+		t.Fatal("hasStarting reverted to true after >64 KiB log rollover")
+	}
+	if gotURL != "http://localhost:8097" {
+		t.Fatalf("resolvedURL after rollover = %q, want http://localhost:8097", gotURL)
+	}
+
+	// Verify spinner ticker stays stopped (spinnerPhase does not advance).
+	var phase1, phase2 atomic.Int64
+	app.Post(func() { phase1.Store(int64(w.project.Get().services.spinnerPhase.GetUntracked())) })
+	app.Settle()
+	time.Sleep(240 * time.Millisecond)
+	app.Post(func() { phase2.Store(int64(w.project.Get().services.spinnerPhase.GetUntracked())) })
+	app.Settle()
+	if phase2.Load() != phase1.Load() {
+		t.Fatalf("spinnerPhase advanced from %d to %d after ready latch", phase1.Load(), phase2.Load())
+	}
+
+	// Stopping the session clears springReady.
+	stop()
+	var clearedOnStop atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			svc := w.project.Get().services
+			svc.mu.Lock()
+			clearedOnStop.Store(!svc.springActive[cfg.ID] && !svc.springReady[cfg.ID])
+			svc.mu.Unlock()
+		})
+		return clearedOnStop.Load()
+	})
+}
+
+func TestServicesSpringBootRerunAndDebugClearStaleMetadata(t *testing.T) {
+	// P1-2: Rerunning or debugging a Spring Boot service clears stale live logs, ready latch,
+	// resolved URL, and resolved signature so the new session starts cleanly with the spinner.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8080\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	cfg := goRunConfig{ID: "spring-boot:rerun-clean", Name: "RerunCleanApp", TypeID: "spring-boot"}
+
+	rel1 := make(chan struct{})
+	defer close(rel1)
+	app.Post(func() {
+		tree := w.project.Get()
+		w.upsertProjectRunConfig(tree, cfg)
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{
+				Action: "output",
+				Stream: workspace.GoStdout,
+				Output: "Starting RerunCleanApp with PID 12345\nTomcat started on port 8098 (http)\n",
+			})
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-rel1:
+				return nil, nil
+			}
+		}, nil)
+	})
+
+	var firstReady atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			svc := w.project.Get().services
+			svc.mu.Lock()
+			firstReady.Store(svc.springReady[cfg.ID] && svc.springResolvedURL[cfg.ID] == "http://localhost:8098")
+			svc.mu.Unlock()
+		})
+		return firstReady.Load()
+	})
+
+	// Rerun same Spring Boot config without emitting ready yet.
+	emit2 := make(chan string, 4)
+	rel2 := make(chan struct{})
+	defer close(rel2)
+	app.Post(func() {
+		tree := w.project.Get()
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: "Booting fresh rerun...\n"})
+			for {
+				select {
+				case chunk := <-emit2:
+					emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: chunk})
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-rel2:
+					return nil, nil
+				}
+			}
+		}, nil)
+	})
+
+	app.WaitFor("id:services-console >> text:Booting fresh rerun...", uiWait)
+	var rerunStateOK atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			tree := w.project.Get()
+			svc := tree.services
+			svc.mu.Lock()
+			logs := svc.springLiveLogs[cfg.ID]
+			ready := svc.springReady[cfg.ID]
+			u := svc.springResolvedURL[cfg.ID]
+			svc.mu.Unlock()
+			m := w.buildServiceTreeModel(tree, locales.For(w.cx))
+			rerunStateOK.Store(!ready && m.hasStarting && !strings.Contains(logs, "8098") && !strings.Contains(logs, "12345") && u != "http://localhost:8098")
+		})
+		return rerunStateOK.Load()
+	})
+
+	// Emit ready on port 8099, then attach a Debug session and verify stale metadata clears again.
+	emit2 <- "Tomcat started on port 8099 (http)\n"
+	var secondReady atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			svc := w.project.Get().services
+			svc.mu.Lock()
+			secondReady.Store(svc.springReady[cfg.ID] && svc.springResolvedURL[cfg.ID] == "http://localhost:8099")
+			svc.mu.Unlock()
+		})
+		return secondReady.Load()
+	})
+
+	var debugCleared atomic.Bool
+	app.Post(func() {
+		tree := w.project.Get()
+		dbgSess := &goDebugSession{
+			config:            cfg,
+			executionConsole:  newExecutionConsole(w.cx),
+			managedInServices: true,
+			active:            core.NewSignal(w.cx, true),
+			stopping:          core.NewSignal(w.cx, false),
+			status:            core.NewSignal(w.cx, "Debugging"),
+			consoleTab:        core.NewSignal(w.cx, true),
+			pinned:            core.NewSignal(w.cx, false),
+		}
+		tree.services.attachDebugSession(dbgSess)
+		svc := tree.services
+		svc.mu.Lock()
+		debugCleared.Store(!svc.springReady[cfg.ID] && svc.springLiveLogs[cfg.ID] == "" && svc.springResolvedURL[cfg.ID] == "" && svc.springResolvedSig[cfg.ID] == "")
+		svc.mu.Unlock()
+	})
+	app.WaitUntil(uiWait, debugCleared.Load)
+}
+
+func TestServicesNewTabDashboardFallbackNonSpringProject(t *testing.T) {
+	// P1-3: Clicking New Tab -> Dashboard in a non-Spring project must stay on the active group
+	// or resolve its parent/first available group, never hardcoding group:spring-boot.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	goCfg := goRunConfig{
+		ID:     "go-worker-dash",
+		Name:   "WorkerService",
+		TypeID: "go",
+		Task:   workspace.GoTask{Kind: workspace.GoRun},
+	}
+
+	app.Post(func() {
+		tree := w.project.Get()
+		w.toggleServicesConfigType(tree, "go")
+		w.upsertProjectRunConfig(tree, goCfg)
+		tree.services.expandGroup("group:go")
+		tree.services.showGroup(servicesGroupHTTP)
+		w.runAction(servicesToolID)
+	})
+	app.WaitFor("id:services.tree.row.group:go", uiWait)
+	app.WaitFor("id:services.tree.row.run:go-worker-dash", uiWait)
+	app.WaitFor("id:services.tree.row.group:http", uiWait)
+
+	// (a) Selecting a child row -> New Tab -> Dashboard navigates to its parent group:go.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.showDashboard.Set(false)
+		w.selectServiceNode(tree, servicesRunNodeID(goCfg.ID))
+	})
+	app.Press("id:services.new-tab")
+	app.WaitFor("id:workbench-menu >> text:Dashboard", uiWait)
+	app.Press("id:workbench-menu >> text:Dashboard")
+	var dashA atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			svc := w.project.Get().services
+			dashA.Store(svc.showDashboard.GetUntracked() && svc.selectedNode.GetUntracked() == "group:go")
+		})
+		return dashA.Load()
+	})
+
+	// (b) Already on non-first group (group:http) with showDashboard=false -> New Tab -> Dashboard keeps group:http selected.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.showDashboard.Set(false)
+		w.selectServiceNode(tree, servicesGroupHTTP)
+	})
+	app.Press("id:services.new-tab")
+	app.WaitFor("id:workbench-menu >> text:Dashboard", uiWait)
+	app.Press("id:workbench-menu >> text:Dashboard")
+	var dashB atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			svc := w.project.Get().services
+			dashB.Store(svc.showDashboard.GetUntracked() && svc.selectedNode.GetUntracked() == servicesGroupHTTP)
+		})
+		return dashB.Load()
+	})
+
+	// (c) Empty selection -> New Tab -> Dashboard selects allGroupIDs[0] (group:go), never group:spring-boot.
+	app.Post(func() {
+		svc := w.project.Get().services
+		svc.showDashboard.Set(false)
+		svc.selectedNode.Set("")
+	})
+	app.Press("id:services.new-tab")
+	app.WaitFor("id:workbench-menu >> text:Dashboard", uiWait)
+	app.Press("id:workbench-menu >> text:Dashboard")
+	var dashC atomic.Bool
+	app.WaitUntil(uiWait, func() bool {
+		app.Post(func() {
+			svc := w.project.Get().services
+			dashC.Store(svc.showDashboard.GetUntracked() && svc.selectedNode.GetUntracked() == "group:go")
+		})
+		return dashC.Load()
+	})
+	if app.Exists("id:services.tree.row.group:spring-boot") {
+		t.Fatal("non-Spring project must not create or select group:spring-boot")
 	}
 }

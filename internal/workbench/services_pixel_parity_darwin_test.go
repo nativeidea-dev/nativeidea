@@ -53,12 +53,8 @@ public class DemoApplication {
 		cx.SetLocale("zh-Hans")
 		w = newWorkbench(cx)
 		w.storeSetting(w.appearance.Set(islandsDark))
-		if isRealProject {
-			// Strictly read-only: open project in preview/trusted memory storage without writing any project files.
-			openTrustedFixture(t, w, root)
-		} else {
-			openTrustedFixture(t, w, root)
-		}
+		// Strictly read-only: open project using in-memory test storage without writing any project files.
+		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Size(1280, 760))
 

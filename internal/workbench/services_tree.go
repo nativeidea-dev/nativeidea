@@ -167,11 +167,11 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				starting := false
 				if active {
 					svc.mu.Lock()
-					logs := svc.springLiveLogs[sb.ConfigID]
+					ready := svc.springReady[sb.ConfigID]
+					if !ready {
+						ready = springBootLogIndicatesReady(svc.springLiveLogs[sb.ConfigID])
+					}
 					svc.mu.Unlock()
-					lowerLogs := strings.ToLower(logs)
-					ready := strings.Contains(lowerLogs, "started on port") ||
-						(strings.Contains(logs, "Started ") && strings.Contains(lowerLogs, " in ") && strings.Contains(lowerLogs, " seconds"))
 					starting = !ready
 				}
 				if starting {
@@ -675,12 +675,16 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		return w.buildServiceTreeModel(tree, tr)
 	}, nil)
 
+	hasStartingMemo := core.NewMemo(cx, func() bool {
+		return treeModel.Get().hasStarting
+	})
+
 	// Drive the 8-spoke starting spinner only while Services is visible, active, and at least one row is starting.
 	cx.Effect(func() {
 		if !tree.docks.visible(servicesPaneID) || w.project.Get() != tree || cx.Env().Lifecycle() != core.LifecycleActive {
 			return
 		}
-		if !treeModel.Get().hasStarting || ui.ReduceMotion(cx) {
+		if !hasStartingMemo.Get() || ui.ReduceMotion(cx) {
 			return
 		}
 		spinCtx, cancel := context.WithCancel(cx.Context())
@@ -806,12 +810,20 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		return []desktop.MenuItem{
 			{Label: tr.ServicesDashboard(), Icon: menuIcon(icons.ServiceDashboard), OnSelect: func() {
 				svc.showDashboard.Set(true)
+				m := treeModel.GetUntracked()
 				sel := svc.selectedNode.GetUntracked()
-				if cur, ok := treeModel.GetUntracked().byID[sel]; ok && cur.parentID != "" {
-					w.selectServiceNode(tree, cur.parentID)
-					return
+				if cur, ok := m.byID[sel]; ok {
+					if cur.isGroup {
+						return
+					}
+					if cur.parentID != "" {
+						w.selectServiceNode(tree, cur.parentID)
+						return
+					}
 				}
-				w.selectServiceNode(tree, servicesGroupSpring)
+				if len(m.allGroupIDs) > 0 {
+					w.selectServiceNode(tree, m.allGroupIDs[0])
+				}
 			}},
 			{Separator: true},
 			{Label: tr.ServicesAddRunConfig(), Icon: menuIcon(icons.Settings), OnSelect: func() {
