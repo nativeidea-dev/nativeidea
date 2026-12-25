@@ -7,11 +7,12 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 func (f *Folder) runGoWithOutputAndTerminationTimeout(ctx context.Context, task GoTask, binary, dir string, tool GoToolConfig,
@@ -62,7 +63,7 @@ func (f *Folder) runGoWithOutputAndTerminationTimeout(ctx context.Context, task 
 	args = append(args, flags...)
 	args = append(args, "-o", artifact)
 	args = append(args, targets...)
-	build := exec.CommandContext(ctx, binary, args...)
+	build := procutil.CommandContext(ctx, binary, args...)
 	build.Dir = dir
 	build.Env = append(tool.CommandEnvironment(build.Environ(), f.project.goCache), task.Environment...)
 	if err := runTaskCommandWithTerminationTimeout(ctx, build, false, "", grace, emit); err != nil {
@@ -74,7 +75,7 @@ func (f *Folder) runGoWithOutputAndTerminationTimeout(ctx context.Context, task 
 	if task.Kind == GoBuild {
 		return nil
 	}
-	run := exec.CommandContext(ctx, filepath.Join(f.Path, outputDir, name), task.Arguments...)
+	run := procutil.CommandContext(ctx, filepath.Join(f.Path, outputDir, name), task.Arguments...)
 	run.Dir, run.Env = dir, build.Env
 	return runTaskCommandWithTerminationTimeout(ctx, run, false, task.OutputEncoding, grace, emit)
 }

@@ -4,13 +4,14 @@ import (
 	"context"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // MavenExecutionSettings configures the Maven CLI for a project run.
@@ -76,7 +77,7 @@ func (f *Folder) RunMavenWithTerminationTimeout(ctx context.Context, settings Ma
 		return err
 	}
 	arguments = mavenArguments(settings, arguments)
-	cmd := exec.CommandContext(ctx, resolved.Executable, arguments...)
+	cmd := procutil.CommandContext(ctx, resolved.Executable, arguments...)
 	cmd.Dir = workingDirectory
 	cmd.Env = mavenEnvironmentWithResolved(cmd.Environ(), settings, resolved, environment)
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, encodingName, grace, emit)

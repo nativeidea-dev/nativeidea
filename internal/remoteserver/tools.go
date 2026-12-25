@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type toolOutput struct {
@@ -54,7 +56,7 @@ func (r *toolRegistry) start(command *exec.Cmd, stream bool, tempDir string) (st
 	id := hex.EncodeToString(identifier[:])
 	path, args, directory, environment := command.Path, command.Args[1:], command.Dir, command.Env
 	owner, cancel := context.WithCancel(context.Background())
-	command = exec.CommandContext(owner, path, args...)
+	command = procutil.CommandContext(owner, path, args...)
 	command.Dir = directory
 	command.Env = environment
 	command.WaitDelay = time.Second

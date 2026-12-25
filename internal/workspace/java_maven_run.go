@@ -7,13 +7,14 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -794,7 +795,7 @@ func (f *Folder) PrepareMavenJavaClasspath(ctx context.Context, opts MavenJavaRu
 		if cmdErr != nil {
 			return nil, "", cmdErr
 		}
-		mvnCmd := exec.CommandContext(ctx, resolvedMaven.Executable, mvnArgs...)
+		mvnCmd := procutil.CommandContext(ctx, resolvedMaven.Executable, mvnArgs...)
 		mvnCmd.Dir = mvnWorkDir
 		mvnCmd.Env = mavenEnvironmentWithResolved(mvnCmd.Environ(), mvnSettings, resolvedMaven, opts.Environment)
 		if runErr := runTaskCommandWithTerminationTimeout(ctx, mvnCmd, false, opts.OutputEncoding, grace, emit); runErr != nil {
@@ -898,7 +899,7 @@ func (f *Folder) RunMavenJavaApplication(ctx context.Context, opts MavenJavaRunO
 
 	grace := ProcessTerminationTimeout(ctx)
 	javaArgs := BuildMavenJavaLaunchArgsWithCP(cpArgs, cleanVMOpts, mainClass, opts.ProgramArgs)
-	cmd := exec.CommandContext(ctx, javaBin, javaArgs...)
+	cmd := procutil.CommandContext(ctx, javaBin, javaArgs...)
 	cmd.Dir = workingDirectory
 	cmd.Env = javaProcessEnvironment(os.Environ(), resolvedJDKHome, opts.Environment)
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, opts.OutputEncoding, grace, emit)

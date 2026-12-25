@@ -20,6 +20,7 @@ import (
 
 	"github.com/sourcegraph/jsonrpc2"
 
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -151,7 +152,7 @@ func StartWithExecutable(owner context.Context, root, buildCache, executable str
 		return nil, err
 	}
 	process, kill := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(process, binary, "serve")
+	cmd := procutil.CommandContext(process, binary, "serve")
 	cmd.Dir = realRoot
 	if buildCache != "" {
 		cmd.Env = append(cmd.Environ(), "GOCACHE="+buildCache)

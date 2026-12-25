@@ -13,7 +13,13 @@ import (
 )
 
 func useProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
@@ -24,7 +30,13 @@ func useProcessGroup(cmd *exec.Cmd) {
 }
 
 func useProcessGroupWithGrace(cmd *exec.Cmd, grace time.Duration) func() {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd == nil {
+		return func() {}
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
 	var mu sync.Mutex
 	finished := false
 	var forceTimer *time.Timer

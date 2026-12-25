@@ -1108,7 +1108,7 @@ gitLogBranches: 分支
 gitLogHideBranches: 隐藏分支
 gitLogLocal: 本地
 gitLogRemote: 远程
-gitLogCurrentHead: HEAD（当前分支）
+gitLogCurrentHead: HEAD (当前分支)
 gitLogBranchFilter: "分支：{branch}"
 gitOutgoingCommitCount: "{count} 项传出提交"
 gitIncomingCommitCount: "{count} 项传入提交"
@@ -3040,6 +3040,12 @@ noSearchResults: "没有匹配的结果"
 goDeclaration: "声明或用法"
 goFindUsages: 查找用法
 usagesOf: "{symbol} 的用法"
+declarationsOf: "{symbol} 的声明"
+declarationOneCount: "1 个声明"
+declarationCount: "{count} 个声明"
+usagesPopupTruncatedCount: "显示 {total} 个用法中的前 {shown} 个"
+declarationsPopupTruncatedCount: "显示 {total} 个声明中的前 {shown} 个"
+usagesPopupTruncatedHint: "在查找工具窗口中打开以查看全部 {total} 条结果"
 codeVision: Code Vision
 codeVisionNoUsages: 无用法
 codeVisionOneUsage: 1 个用法
@@ -6077,7 +6083,7 @@ gitHubNoRemoteURL: "此仓库未找到 GitHub 远程地址"
 gitUpdatedRepositories: "已更新 {count} 个仓库"
 gitUpdatedRepositoriesPartial: "已更新 {updated}/{total} 个仓库；{repo} 更新失败"
 gitLogFilterBranch: "分支"
-gitLogFilterBranchValue: "分支：{value}"
+gitLogFilterBranchValue: "分支: {value}"
 gitLogFilterUser: "用户"
 gitLogFilterUserValue: "用户：{value}"
 gitLogFilterDate: "日期"
@@ -6450,6 +6456,11 @@ gitLogMetaOnDate: "于 {date}"
 gitLogMetaMergedFrom: "合并自"
 gitLogMetaParent: "父提交"
 gitLogMetaCommittedBy: "提交者：{committer}"
+gitLogMetaContainingBranches: "包含此提交的分支:"
+gitLogLocateBranch: "定位当前分支"
+gitLogToggleFavoriteBranch: "切换收藏"
+gitLogNewTab: "打开新的日志标签页"
+gitLogSortOrderMenu: "提交排序方式"
 gitLogCompactMiddlePackages: "压缩中间目录"
 gitLogMergeFirstParentDiff: "显示相对于第一父提交的更改"
 gitLogLoadingMore: "正在加载更多提交…"

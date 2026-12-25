@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -259,7 +261,7 @@ func resolveJDKBinary(override, jdkHome, name string) string {
 }
 
 func runBoundedCommand(ctx context.Context, exe string, args []string, maxBytes int) (string, error) {
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := procutil.CommandContext(ctx, exe, args...)
 	cmd.WaitDelay = 2 * time.Second
 	useProcessGroup(cmd)
 	var out threadDumpBuffer

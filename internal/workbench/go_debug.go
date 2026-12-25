@@ -68,6 +68,7 @@ type goDebugSession struct {
 	gracefulExiting   atomic.Bool
 	managedInServices bool
 	client            *core.Signal[*godebug.Client]
+	evaluateOverride  func(expression, mode string) (dap.Variable, error)
 	verification      *core.Signal[godebug.BreakpointVerification]
 	status            *core.Signal[string]
 	stopped           *core.Signal[*goDebugStop]

@@ -676,3 +676,75 @@ func TestGitReviewPushCommitUpToHere(t *testing.T) {
 		t.Fatalf("GitReviewPushCommit(non-ancestor) err = %v, want ErrInvalid", err)
 	}
 }
+
+func TestGitCommitDetailsContainingRefsSlashBranchesAndRemote(t *testing.T) {
+	ctx := context.Background()
+	bare := t.TempDir()
+	runGitCmd(t, bare, "init", "--bare", "-b", "main")
+
+	root := t.TempDir()
+	initTestGitRepo(t, root)
+	if err := os.WriteFile(filepath.Join(root, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, root, "add", "app.txt")
+	runGitCmd(t, root, "commit", "-qm", "Base commit")
+	baseHash := strings.TrimSpace(runGitCmd(t, root, "rev-parse", "HEAD"))
+
+	runGitCmd(t, root, "branch", "fix/slash-branch")
+	runGitCmd(t, root, "remote", "add", "origin", bare)
+	runGitCmd(t, root, "push", "-q", "origin", "main")
+	runGitCmd(t, root, "remote", "set-head", "origin", "main")
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := folder.GitCommitDetails(ctx, baseHash)
+	if err != nil {
+		t.Fatalf("GitCommitDetails() error = %v", err)
+	}
+	var gotLocalSlash, gotRemoteMain bool
+	for _, ref := range details.ContainingRefs {
+		if strings.HasSuffix(ref.FullName, "/HEAD") {
+			t.Fatalf("ContainingRefs unexpectedly included symbolic HEAD: %+v", ref)
+		}
+		if ref.FullName == "refs/heads/fix/slash-branch" {
+			gotLocalSlash = true
+			if ref.ShortName != "fix/slash-branch" || ref.IsRemote {
+				t.Fatalf("slash-named local branch misclassified: %+v", ref)
+			}
+		}
+		if ref.FullName == "refs/remotes/origin/main" {
+			gotRemoteMain = true
+			if ref.ShortName != "origin/main" || !ref.IsRemote {
+				t.Fatalf("remote branch misclassified: %+v", ref)
+			}
+		}
+	}
+	if !gotLocalSlash || !gotRemoteMain {
+		t.Fatalf("ContainingRefs = %+v, want both refs/heads/fix/slash-branch and refs/remotes/origin/main", details.ContainingRefs)
+	}
+	if !slices.Contains(details.Branches, "fix/slash-branch") || !slices.Contains(details.Branches, "origin/main") {
+		t.Fatalf("Branches = %+v, want backward-compatible short names", details.Branches)
+	}
+
+	// Verify parseGitContainingRefs strips disambiguated heads/ and remotes/ prefixes cleanly
+	parsed, names := parseGitContainingRefs(
+		"refs/heads/feat/v1\theads/feat/v1\n" +
+			"refs/remotes/origin/HEAD\torigin/HEAD\n" +
+			"refs/remotes/origin/feat/v1\tremotes/origin/feat/v1\n",
+	)
+	if len(parsed) != 2 {
+		t.Fatalf("parseGitContainingRefs len = %d, want 2: %+v", len(parsed), parsed)
+	}
+	if parsed[0] != (GitContainingRef{FullName: "refs/heads/feat/v1", ShortName: "feat/v1", IsRemote: false}) {
+		t.Fatalf("parsed[0] = %+v", parsed[0])
+	}
+	if parsed[1] != (GitContainingRef{FullName: "refs/remotes/origin/feat/v1", ShortName: "origin/feat/v1", IsRemote: true}) {
+		t.Fatalf("parsed[1] = %+v", parsed[1])
+	}
+	if !slices.Equal(names, []string{"feat/v1", "origin/feat/v1"}) {
+		t.Fatalf("names = %+v", names)
+	}
+}

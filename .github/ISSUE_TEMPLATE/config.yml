@@ -1,0 +1,14 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Official Documentation / 官方文档
+    url: https://nativeidea-dev.github.io/
+    about: Browse NativeIDEA guides, downloads, and release notes. / 查看 NativeIDEA 官方文档、全平台下载与发行说明。
+  - name: Plugin Marketplace / 插件市场
+    url: https://nativeidea-dev.github.io/plugins/
+    about: Discover official and community native plugins for NativeIDEA. / 浏览 NativeIDEA 官方与社区原生插件。
+  - name: Official Plugins Repository / 官方插件仓库
+    url: https://github.com/nativeidea-dev/nativeidea-official-plugins/issues
+    about: Report issues or request improvements for official first-party plugins (e.g. NativeVim, MybatisX). / 反馈官方第一方插件（如 NativeVim、MybatisX）的问题或改进建议。
+  - name: Security Policy / 安全策略
+    url: https://github.com/nativeidea-dev/nativeidea/blob/main/SECURITY.md
+    about: Read how to privately report security vulnerabilities and review NativeIDEA's trust boundary. / 查看安全漏洞私密报告流程与 NativeIDEA 信任边界说明。

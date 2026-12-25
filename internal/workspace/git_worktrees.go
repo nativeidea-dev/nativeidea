@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 var ErrGitWorktreeChanged = errors.New("the selected worktree is no longer available for this operation")
@@ -219,7 +221,7 @@ func (f *Folder) runWorktreeSetupScript(ctx context.Context, worktreeDir string,
 	if err != nil {
 		return result, &GitWorktreeSetupError{Result: result, Cause: err}
 	}
-	cmd := exec.CommandContext(ctx, resolved, script.Arguments...)
+	cmd := procutil.CommandContext(ctx, resolved, script.Arguments...)
 	cmd.Dir = worktreeDir
 	cmd.Env = gitEnvironment()
 	cmd.WaitDelay = time.Second

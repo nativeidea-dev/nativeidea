@@ -64,9 +64,14 @@ func (w *workbench) findGoUsages() {
 }
 
 func (w *workbench) showGoUsages(tree *projectTree, query goUsageQuery) {
+	w.showGoUsagesWithExtras(tree, query, nil)
+}
+
+func (w *workbench) showGoUsagesWithExtras(tree *projectTree, query goUsageQuery, extras []workspace.SourceLocation) {
 	r := newFindResults(w.cx)
 	r.dockTitle = locales.UsagesOf(w.cx, query.symbol)
 	r.usages = &query
+	r.extraUsages = slices.Clone(extras)
 	r.usageExpanded = core.NewSignalFunc(w.cx, usageExpansionState{}, func(a, b usageExpansionState) bool {
 		return a.initialized == b.initialized && slices.Equal(a.ids, b.ids)
 	})
@@ -90,6 +95,7 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 	cx.Effect(func() {
 		r.reload.Get()
 		parent, snapshot := cx.Context(), w.goDocuments(tree)
+		extRoots := tree.externalLibraryRoots()
 		r.rows.Set(nil)
 		r.message.Set("")
 		r.running.Set(true)
@@ -106,8 +112,15 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 			if err == nil {
 				locations, err = client.References(ctx, query.path, query.position)
 			}
+			if len(r.extraUsages) > 0 {
+				locations = dedupeNavigationLocations(r.extraUsages, locations)
+				if len(locations) > 0 {
+					err = nil
+				}
+			}
 			var hits []workspace.TextHit
 			cache := make(map[string]workspace.TextIndex)
+			normOpen := normalizeOpenTextsMap(snapshot.files)
 			slices.SortStableFunc(locations, func(a, b gols.Location) int {
 				if a.Path != b.Path {
 					return strings.Compare(a.Path, b.Path)
@@ -120,13 +133,21 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 				}
 				index, ok := cache[at.Path]
 				if !ok {
-					text, open := snapshot.files[at.Path]
+					text, open := normOpen[normalizeNavigationPath(at.Path)]
 					if !open {
-						doc, err := tree.root.OpenDocument(at.Path)
-						if err != nil {
-							continue
+						if filepath.IsAbs(at.Path) || isWindowsDrivePath(at.Path) {
+							extText, extOK := readSafeExternalLibraryFile(ctx, extRoots, at.Path, usagesPopupMaxPreviewBytes)
+							if !extOK {
+								continue
+							}
+							text = extText
+						} else {
+							doc, err := tree.root.OpenDocument(at.Path)
+							if err != nil {
+								continue
+							}
+							text = doc.Text
 						}
-						text = doc.Text
 					}
 					index = workspace.IndexText(text)
 					cache[at.Path] = index

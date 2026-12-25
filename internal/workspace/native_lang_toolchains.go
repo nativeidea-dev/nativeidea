@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
@@ -486,7 +487,7 @@ func probeFirstLine(ctx context.Context, dir, exe string, args ...string) (strin
 		ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := procutil.CommandContext(ctx, exe, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

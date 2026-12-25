@@ -10,6 +10,7 @@ import (
 	"time"
 
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // DebugpyNotInstalledError reports that the selected Python interpreter does not have debugpy installed.
@@ -122,7 +123,7 @@ func StartDebugpyAdapter(owner context.Context, pythonPath, dir string, env []st
 	if strings.TrimSpace(pythonPath) == "" {
 		return nil, errors.New("python interpreter path is required")
 	}
-	cmd := exec.CommandContext(owner, pythonPath, "-m", "debugpy.adapter")
+	cmd := procutil.CommandContext(owner, pythonPath, "-m", "debugpy.adapter")
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = env

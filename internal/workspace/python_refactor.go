@@ -7,13 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // PythonParamSpec represents one parameter in a Python function signature.
@@ -452,7 +453,7 @@ func tryRopeChangeSignature(ctx context.Context, root, pythonPath, filePath stri
 	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// Check quickly whether rope is importable; if not, return false immediately.
-	checkCmd := exec.CommandContext(runCtx, pythonPath, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('rope') else 1)")
+	checkCmd := procutil.CommandContext(runCtx, pythonPath, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('rope') else 1)")
 	checkCmd.Dir = root
 	if err := checkCmd.Run(); err != nil {
 		return nil, false
@@ -481,7 +482,7 @@ try:
 finally:
     proj.close()
 `
-	cmd := exec.CommandContext(runCtx, pythonPath, "-c", script, string(payload))
+	cmd := procutil.CommandContext(runCtx, pythonPath, "-c", script, string(payload))
 	cmd.Dir = root
 	var buf bytes.Buffer
 	cmd.Stdout = &buf

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/profiler"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -371,7 +371,7 @@ func (w *workbench) runSelectedWithProfiler() {
 		ctx = tree.ctx
 	}
 	go func() {
-		cmd := exec.CommandContext(ctx, spec.executable, spec.args...)
+		cmd := procutil.CommandContext(ctx, spec.executable, spec.args...)
 		cmd.Dir = spec.dir
 		if len(spec.env) > 0 {
 			cmd.Env = append(os.Environ(), spec.env...)

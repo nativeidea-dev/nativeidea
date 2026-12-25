@@ -181,12 +181,14 @@ func TestGitLogBranchCommitMenusAndRightPanel(t *testing.T) {
 	app.WaitFor("id:git-log.meta-date", uiWait)
 	app.WaitFor("id:git-log.parent."+baseHash[:7], uiWait)
 
-	// Toggle Diff Preview column off and back on via files toolbar
+	// Toggle Diff Preview column on and back off via files toolbar (hidden by default)
+	if app.Exists("id:git-log.diff-column") {
+		t.Fatal("Diff Preview column should be hidden by default")
+	}
+	app.Press("id:git-log-files.toggle-preview")
 	app.WaitFor("id:git-log.diff-column", uiWait)
 	app.Press("id:git-log-files.toggle-preview")
 	app.WaitForGone("id:git-log.diff-column", uiWait)
-	app.Press("id:git-log-files.toggle-preview")
-	app.WaitFor("id:git-log.diff-column", uiWait)
 
 	// Clicking parent hash link in metadata jumps to parent commit
 	app.Press("id:git-log.parent." + baseHash[:7])
@@ -524,5 +526,8 @@ func TestGitLogShortcutIsolationNewBranchEmptyAndMultiRootHistory(t *testing.T) 
 	app.Press(commits + ` >> role:option "Subrepo second"`)
 	app.WaitFor(`id:git-log-files >> text:"app.go"`, uiWait)
 	app.Press(`id:git-log-files >> text:"app.go"`)
+	if !app.Exists("id:git-log-diff") {
+		app.Press("id:git-log-files.toggle-preview")
+	}
 	app.WaitFor(`id:git-log-diff >> text:"// v2"`, uiWait)
 }

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // ProcessStat captures one remote process resource sample.
@@ -306,34 +308,34 @@ func CollectHostResources(ctx context.Context, projectPath string) HostResourceS
 				snap.LoadAverage = strings.Join(fields[:3], " ")
 			}
 		}
-		if dfOut, err := exec.CommandContext(pollCtx, "df", "-kP", targetPath).Output(); err == nil {
+		if dfOut, err := procutil.CommandContext(pollCtx, "df", "-kP", targetPath).Output(); err == nil {
 			if used, total, mount, ok := ParseDFOutput(string(dfOut)); ok {
 				snap.DiskUsedBytes, snap.DiskTotalBytes, snap.DiskMount = used, total, mount
 			}
 		}
-		if psOut, err := exec.CommandContext(pollCtx, "ps", "-eo", "pid=,pcpu=,rss=,comm=", "--sort=-pcpu").Output(); err == nil {
+		if psOut, err := procutil.CommandContext(pollCtx, "ps", "-eo", "pid=,pcpu=,rss=,comm=", "--sort=-pcpu").Output(); err == nil {
 			snap.Processes = ParseProcessStats(string(psOut), 5)
 		}
 
 	case "darwin":
 		var memSize uint64
-		if out, err := exec.CommandContext(pollCtx, "sysctl", "-n", "hw.memsize").Output(); err == nil {
+		if out, err := procutil.CommandContext(pollCtx, "sysctl", "-n", "hw.memsize").Output(); err == nil {
 			memSize, _ = strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
 		}
-		if vmOut, err := exec.CommandContext(pollCtx, "vm_stat").Output(); err == nil {
+		if vmOut, err := procutil.CommandContext(pollCtx, "vm_stat").Output(); err == nil {
 			if used, total, ok := ParseMacOSVMStat(string(vmOut), memSize); ok {
 				snap.MemoryUsedBytes, snap.MemoryTotalBytes = used, total
 			}
 		}
-		if loadOut, err := exec.CommandContext(pollCtx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
+		if loadOut, err := procutil.CommandContext(pollCtx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
 			snap.LoadAverage = strings.Trim(strings.TrimSpace(string(loadOut)), "{} ")
 		}
-		if dfOut, err := exec.CommandContext(pollCtx, "df", "-kP", targetPath).Output(); err == nil {
+		if dfOut, err := procutil.CommandContext(pollCtx, "df", "-kP", targetPath).Output(); err == nil {
 			if used, total, mount, ok := ParseDFOutput(string(dfOut)); ok {
 				snap.DiskUsedBytes, snap.DiskTotalBytes, snap.DiskMount = used, total, mount
 			}
 		}
-		if psOut, err := exec.CommandContext(pollCtx, "ps", "-Arco", "pid=,pcpu=,rss=,comm=").Output(); err == nil {
+		if psOut, err := procutil.CommandContext(pollCtx, "ps", "-Arco", "pid=,pcpu=,rss=,comm=").Output(); err == nil {
 			snap.Processes = ParseProcessStats(string(psOut), 5)
 			var sumCPU float64
 			for _, p := range snap.Processes {
@@ -345,7 +347,7 @@ func CollectHostResources(ctx context.Context, projectPath string) HostResourceS
 	}
 
 	if dockerBin, err := exec.LookPath("docker"); err == nil {
-		if stOut, err := exec.CommandContext(pollCtx, dockerBin, "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}").Output(); err == nil {
+		if stOut, err := procutil.CommandContext(pollCtx, dockerBin, "stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}").Output(); err == nil {
 			snap.Containers = ParseDockerStatsOutput(string(stOut), 5)
 		}
 	}

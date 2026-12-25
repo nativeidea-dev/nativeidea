@@ -6,10 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // SessionState describes the lifecycle state of a managed LSP Session.
@@ -540,7 +541,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		args = s.opts.Spec.Args
 	}
 	procCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(procCtx, exe, args...)
+	cmd := procutil.CommandContext(procCtx, exe, args...)
 	cmd.Dir = s.opts.Root
 	cmd.WaitDelay = time.Second
 	if len(s.opts.Env) > 0 {

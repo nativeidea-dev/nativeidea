@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type GoTaskKind uint8
@@ -161,7 +163,7 @@ func (f *Folder) runGo(ctx context.Context, task GoTask, flags []string, grace t
 		}
 		args = append(args, task.Arguments...)
 	}
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := procutil.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(tool.CommandEnvironment(cmd.Environ(), f.project.goCache), task.Environment...)
 	if task.Kind == GoBuild {
@@ -291,7 +293,7 @@ func (f *Folder) RunCommandLineWithTerminationTimeout(ctx context.Context, line 
 	if runtime.GOOS == "windows" {
 		shell, args = "cmd.exe", []string{"/d", "/s", "/c", line}
 	}
-	cmd := exec.CommandContext(ctx, shell, args...)
+	cmd := procutil.CommandContext(ctx, shell, args...)
 	cmd.Dir = dir
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, "", grace, emit)
 }
@@ -326,7 +328,7 @@ func (f *Folder) RunExecutableWithTerminationTimeout(ctx context.Context, execut
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, executable, arguments...)
+	cmd := procutil.CommandContext(ctx, executable, arguments...)
 	cmd.Dir = dir
 	if len(environment) != 0 {
 		cmd.Env = append(cmd.Environ(), environment...)
@@ -550,7 +552,7 @@ func (f *Folder) BuildDebugTargetWithTerminationTimeout(ctx context.Context, tas
 	args = append(args, task.buildFlags(tool)...)
 	args = append(args, "-gcflags=all=-N -l", "-o", targetFile)
 	args = append(args, targets...)
-	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd := procutil.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
 	cmd.Env = append(tool.CommandEnvironment(cmd.Environ(), f.project.goCache), task.Environment...)
 	cmd.WaitDelay = 2*time.Second + grace

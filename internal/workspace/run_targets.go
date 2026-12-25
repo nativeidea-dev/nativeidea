@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // RunTargetKind identifies the host that receives a run configuration.
@@ -533,7 +535,7 @@ func (f *Folder) composeConfig(ctx context.Context, connection string, files []s
 	emit(GoEvent{Action: "command", Output: renderTaskCommand(append([]string{dockerExecutable()}, command...))})
 	commandContext, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(commandContext, dockerExecutable(), command...)
+	cmd := procutil.CommandContext(commandContext, dockerExecutable(), command...)
 	cmd.Dir = f.Path
 	output, err := cmd.Output()
 	if err != nil {
@@ -661,7 +663,7 @@ func validateDockerConnection(ctx context.Context, connection string) error {
 		if contextName != "" {
 			args = append(args, contextName)
 		}
-		command := exec.CommandContext(ctx, dockerExecutable(), args...)
+		command := procutil.CommandContext(ctx, dockerExecutable(), args...)
 		output, err := command.Output()
 		if err != nil {
 			if contextName == "" {
@@ -728,7 +730,7 @@ func runExternalTask(ctx context.Context, directory, executable string, args, en
 	if strings.ContainsRune(executable, 0) {
 		return errors.New("invalid executable")
 	}
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := procutil.CommandContext(ctx, executable, args...)
 	cmd.Dir = directory
 	if len(environment) > 0 {
 		cmd.Env = append(cmd.Environ(), environment...)

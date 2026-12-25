@@ -283,7 +283,7 @@ func (w *workbench) quickDocumentationPopup(cx *core.Scope, tree *projectTree) c
 		tr := locales.For(cx)
 		return core.Overlay{TestID: "documentation.popup", Role: core.RoleRegion, LabelFunc: tr.SettingsQuickDocumentation,
 			AnchorBounds: func() core.Bounds { return popup.anchor }, Placement: core.PlaceBottom,
-			Align: core.AlignStart, Offset: 4, Margin: 8, PointerEvents: core.PointerEventsAuto,
+			Align: core.AlignStart, Offset: 4, Margin: 8, HoldToRoom: true, PointerEvents: core.PointerEventsAuto,
 			OnPressOutside: func(core.Point) { close() },
 			OnCancel: func() {
 				close()

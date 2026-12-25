@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // CreatePythonVenvOptions configures virtualenv creation.
@@ -39,7 +41,7 @@ func CreatePythonVenvWithOptions(ctx context.Context, opts CreatePythonVenvOptio
 		ctx = context.Background()
 	}
 	args := BuildPythonVenvArgs(opts)
-	cmd := exec.CommandContext(ctx, basePython, args...)
+	cmd := procutil.CommandContext(ctx, basePython, args...)
 	cmd.WaitDelay = time.Second
 	var combined bytes.Buffer
 	cmd.Stdout = &combined

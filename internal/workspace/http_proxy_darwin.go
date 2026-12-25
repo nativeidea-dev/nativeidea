@@ -4,9 +4,10 @@ package workspace
 
 import (
 	"context"
-	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 var macProxyCache struct {
@@ -20,7 +21,7 @@ var readMacScutilOutput = runMacScutilProxy
 func runMacScutilProxy(ctx context.Context) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	data, err := exec.CommandContext(cmdCtx, "/usr/sbin/scutil", "--proxy").Output()
+	data, err := procutil.CommandContext(cmdCtx, "/usr/sbin/scutil", "--proxy").Output()
 	if err != nil {
 		return "", err
 	}
