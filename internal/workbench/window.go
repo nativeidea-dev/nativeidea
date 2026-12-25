@@ -343,7 +343,6 @@ func (w *workbench) projectShell(cx *core.Scope) core.Node {
 			}},
 		),
 		w.projectTabBar(cx),
-		notice(cx, "folder-error", w.folderError),
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			if tab := activeTab.Get(); tab != nil {
 				if holder := ensureTabContent(tab); holder != nil {

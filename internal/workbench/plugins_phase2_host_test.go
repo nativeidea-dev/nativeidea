@@ -656,12 +656,12 @@ targets:
 	}
 
 	type p2Stats struct {
-		StdoutEvents     int    `json:"stdout_events"`
-		StderrEvents     int    `json:"stderr_events"`
-		MaxChunkBytes    int    `json:"max_chunk_bytes"`
-		TotalStdoutBytes int    `json:"total_stdout_bytes"`
-		HoverCalls       int    `json:"hover_calls"`
-		FormatCalls      int    `json:"format_calls"`
+		StdoutEvents     int `json:"stdout_events"`
+		StderrEvents     int `json:"stderr_events"`
+		MaxChunkBytes    int `json:"max_chunk_bytes"`
+		TotalStdoutBytes int `json:"total_stdout_bytes"`
+		HoverCalls       int `json:"hover_calls"`
+		FormatCalls      int `json:"format_calls"`
 	}
 	readStats := func() p2Stats {
 		raw, err := invokeExt("p2.stats", nil)
@@ -873,7 +873,11 @@ targets:
 		w.reformatActive()
 	})
 	app.WaitUntil(uiWait, func() bool {
-		return strings.Contains(w.fileError.Get(), "conflict") || strings.Contains(w.fileError.Get(), "overlap")
+		if !app.Exists("id:document-operation-error") {
+			return false
+		}
+		text := app.Find("id:document-operation-error").Text
+		return strings.Contains(text, "conflict") || strings.Contains(text, "overlap")
 	})
 	var afterOverlapText string
 	app.Post(func() { afterOverlapText = w.active.Get().text })

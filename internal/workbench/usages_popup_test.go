@@ -936,17 +936,29 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 		app.WaitForGone("id:usages.popup", uiWait)
 
 		// (f) LSP references error preserves plugin XML target cleanly without error!
+		var notesBefore int
+		app.Post(func() { notesBefore = len(w.project.Get().notifications.items.Get()) })
+		app.Settle()
 		refErrPt := editorPointForSubstring(t, app, w, "refErrorMethod")
 		app.PressAtWith("id:editor-text", refErrPt, clickMods)
 		waitPostCondition(t, app, 5*time.Second, "LSP references error still jumps to plugin XML target", func() bool {
 			tab := w.active.Get()
 			return tab != nil && sameNavigationPath(tab.path.Get(), xmlRel) && tab.caret.Get().Line == 24
 		})
-		var errMsg string
-		app.Post(func() { errMsg = w.fileError.Get() })
+		var (
+			statusMsg  string
+			notesAfter int
+		)
+		app.Post(func() {
+			statusMsg = w.statusMessage.Get()
+			notesAfter = len(w.project.Get().notifications.items.Get())
+		})
 		app.Settle()
-		if errMsg != "" {
-			t.Fatalf("expected no error message when plugin target succeeded, got %q", errMsg)
+		if statusMsg != "" {
+			t.Fatalf("expected no status message when plugin target succeeded, got %q", statusMsg)
+		}
+		if notesAfter != notesBefore {
+			t.Fatalf("expected no error notification when plugin target succeeded: before=%d after=%d", notesBefore, notesAfter)
 		}
 
 		// (g) Stale request drop on tab switch: slow LSP reply must NOT open popup over switched tab!

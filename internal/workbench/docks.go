@@ -399,7 +399,7 @@ func (w *workbench) editorIsland(cx *core.Scope, tree *projectTree) core.Node {
 				w.pane.Set("")
 			}
 		},
-		Children: []core.Node{notice(cx, "document-error", w.fileError), core.Dynamic(func(cx *core.Scope) core.Node {
+		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 			layout := tabLayout.Get()
 			if layout == nil {
 				return nil

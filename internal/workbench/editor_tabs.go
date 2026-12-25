@@ -198,7 +198,7 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 	if open.closed != nil && slices.Contains(w.editorLayout.Get().groups(), open.closed.group) {
 		g = open.closed.group
 	}
-	w.fileError.Set("")
+	w.clearStatusMessage()
 	for _, b := range g.tabs.Get() {
 		if sameEditorPath(b.path.Get(), path) {
 			if !open.preview {
@@ -263,7 +263,7 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 					return
 				}
 				if readErr != nil {
-					w.fileError.Set(locales.OpenFileFailed(w.cx, path, w.reason(readErr)))
+					w.showWorkbenchError("", locales.OpenFileFailed(w.cx, path, w.reason(readErr)))
 					return
 				}
 				w.insertTab(g, w.newDocument(doc, path), open)
@@ -321,7 +321,7 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 				return
 			}
 			if err != nil {
-				w.fileError.Set(locales.OpenFileFailed(w.cx, path, w.reason(err)))
+				w.showWorkbenchError("", locales.OpenFileFailed(w.cx, path, w.reason(err)))
 				return
 			}
 			if externalPath != "" {
@@ -506,7 +506,7 @@ func (w *workbench) setActiveTab(b *buffer) {
 		if w.active.Get() != b && w.openDialog.Get() == gotoLineID {
 			w.openDialog.Set("")
 		}
-		w.fileError.Set("")
+		w.clearStatusMessage()
 		if b != nil {
 			w.setActiveEditorGroup(b.group)
 			b.group.active.Set(b)
@@ -633,7 +633,7 @@ func (w *workbench) clearTabs() {
 	w.setActiveEditorGroup(g)
 	w.setActiveEditorLayout(&editorLayout{group: g})
 	w.reconcileClosedTabs(tabs)
-	w.fileError.Set("")
+	w.clearStatusMessage()
 	if w.openDialog.Get() == gotoLineID {
 		w.openDialog.Set("")
 	}

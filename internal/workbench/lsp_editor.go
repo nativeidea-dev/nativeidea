@@ -620,7 +620,7 @@ func (w *workbench) lspCompletion(b *buffer, request editor.CompletionRequest) {
 			}
 			if err != nil {
 				if request.Trigger == editor.CompletionInvoked && len(pluginItems) == 0 && len(pythonExtra) == 0 && len(liveTemplates) == 0 && len(postfixTemplates) == 0 && len(javaVarNames) == 0 && !errors.Is(err, lsp.ErrStaleResult) {
-					w.fileError.Set(w.lspLanguageError(locales.For(w.cx), "", err))
+					w.showWorkbenchError("", w.lspLanguageError(locales.For(w.cx), "", err))
 				}
 				items = nil
 			}
@@ -709,7 +709,7 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 		snaps = w.lspSnapshotsForLanguage(tree, lang)
 		toolsCtx = tree.tools
 	}
-	w.fileError.Set("")
+	w.clearStatusMessage()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
@@ -838,15 +838,15 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 			}
 			tr := locales.For(w.cx)
 			if err != nil {
-				w.fileError.Set(w.lspLanguageError(tr, serverID, err))
+				w.showWorkbenchError("", w.lspLanguageError(tr, serverID, err))
 				return
 			}
 			switch len(sources) {
 			case 0:
 				if atDeclaration && symbolName != "" {
-					w.fileError.Set(tr.NoUsages(symbolName))
+					w.showStatusMessage(tr.NoUsages(symbolName))
 				} else {
-					w.fileError.Set(tr.NoGoDeclaration())
+					w.showStatusMessage(tr.NoGoDeclaration())
 				}
 			case 1:
 				w.openSourceLocation(tree, sources[0])
@@ -1194,7 +1194,7 @@ func (w *workbench) showLSPDocumentation(tree *projectTree, tab *buffer) {
 		return w.disposed || tree.docRequest != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || tab.caret.Get() != position || w.openDialog.Get() != ""
 	}
 	toolsCtx := tree.tools
-	w.fileError.Set("")
+	w.clearStatusMessage()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
@@ -1217,11 +1217,11 @@ func (w *workbench) showLSPDocumentation(tree *projectTree, tab *buffer) {
 			}
 			tr := locales.For(w.cx)
 			if err != nil {
-				w.fileError.Set(w.lspLanguageError(tr, "", err))
+				w.showWorkbenchError("", w.lspLanguageError(tr, "", err))
 				return
 			}
 			if entry.content == "" {
-				w.fileError.Set(tr.DocumentationAtCaretMissing())
+				w.showStatusMessage(tr.DocumentationAtCaretMissing())
 				return
 			}
 			if tree.docks.visible(documentationPaneID) {
@@ -1737,7 +1737,7 @@ func (w *workbench) lspCodeActionsForKinds(tree *projectTree, tab *buffer, only 
 						return
 					}
 				}
-				w.fileError.Set(w.lspLanguageError(tr, "", err))
+				w.showWorkbenchError("", w.lspLanguageError(tr, "", err))
 				return
 			}
 			w.showLSPIntentionMenu(tree, tab, actions, pluginActions)
@@ -1780,7 +1780,7 @@ func (w *workbench) showLSPIntentionMenu(tree *projectTree, tab *buffer, actions
 		})
 	}
 	if len(menu) == 0 {
-		w.fileError.Set(tr.NoContextActions())
+		w.showStatusMessage(tr.NoContextActions())
 		return
 	}
 	at := core.Point{X: 220, Y: 100}
@@ -1818,13 +1818,13 @@ func (w *workbench) applyLSPCodeAction(tree *projectTree, tab *buffer, action ls
 				return
 			}
 			if err != nil {
-				w.fileError.Set(w.lspLanguageError(locales.For(w.cx), action.ServerID, err))
+				w.showWorkbenchError("", w.lspLanguageError(locales.For(w.cx), action.ServerID, err))
 				return
 			}
 			if plan != nil && len(plan.files) > 0 {
 				w.applyRefactor(tree, plan, true, func(applyErr error) {
 					if applyErr != nil {
-						w.fileError.Set(w.lspLanguageError(locales.For(w.cx), action.ServerID, applyErr))
+						w.showWorkbenchError("", w.lspLanguageError(locales.For(w.cx), action.ServerID, applyErr))
 					}
 				})
 			}

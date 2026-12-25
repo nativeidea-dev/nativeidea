@@ -470,7 +470,11 @@ type workbench struct {
 	wslRequest                   uint64
 	recentActions                *core.Persisted[[]string]
 	sessions                     *core.Persisted[map[string]editorSession]
-	folderError, fileError       *core.Signal[string]
+	folderError                  *core.Signal[string]
+	statusMessage                *core.Signal[string]
+	statusMessageSeq             uint64
+	statusMessageTimer           func() bool
+	windowNotifications          *projectNotifications
 	projectRequest, request      uint64
 	confirming                   bool
 	closing                      *core.Signal[bool]
@@ -760,7 +764,8 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 		notificationPreferences:     core.NewPersisted(cx, "notificationPreferences", notificationPreferences{}, core.PersistOptions{}),
 		language:                    core.NewPersisted(cx, "language", "", core.PersistOptions{}),
 		folderError:                 core.NewSignal(cx, ""),
-		fileError:                   core.NewSignal(cx, ""),
+		statusMessage:               core.NewSignal(cx, ""),
+		windowNotifications:         newProjectNotifications(cx),
 		closing:                     core.NewSignal(cx, false),
 		pluginRegistryURL:           core.NewPersisted(cx, "pluginRegistryURL", plugins.DefaultRegistryURL, core.PersistOptions{}),
 		pluginDevMode:               core.NewPersisted(cx, "pluginDevMode", false, core.PersistOptions{}),
@@ -851,7 +856,7 @@ func (w *workbench) pickProject() {
 	}
 	w.cx.PickDirectories(core.PickDirectoriesOptions{Title: locales.OpenFolder(w.cx), Start: w.defaultProjectDirectory.Get()}, func(dirs []core.Directory, err error) {
 		if err != nil {
-			w.folderError.Set(locales.OpenFailed(w.cx, w.reason(err)))
+			w.reportFolderError(locales.OpenFailed(w.cx, w.reason(err)))
 		} else if len(dirs) != 0 {
 			w.openProject(dirs[0].Path)
 		}
@@ -881,7 +886,7 @@ func (w *workbench) loadProjectWithMode(path string, recent bool, afterOpen func
 	w.cancelRemoteProjectConnect()
 	w.projectRequest++
 	id := w.projectRequest
-	w.folderError.Set("")
+	w.clearFolderError()
 	if recent {
 		w.openingRecentProject.Set(path)
 	} else {
@@ -918,7 +923,7 @@ func (w *workbench) loadProjectWithMode(path string, recent bool, afterOpen func
 				if missing {
 					w.confirmRemoveRecent(path, true, core.FocusedRef(w.cx))
 				} else {
-					w.folderError.Set(locales.OpenFailed(w.cx, w.reason(err)))
+					w.reportFolderError(locales.OpenFailed(w.cx, w.reason(err)))
 				}
 				return
 			}
@@ -1014,8 +1019,9 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 			w.group.Set(first)
 			w.editorLayout.Set(tab.editorLayout)
 			w.closedTabs.Set(nil)
-			w.fileError.Set("")
-			w.folderError.Set("")
+			w.clearStatusMessage()
+			w.clearFolderError()
+			w.clearWindowNotifications()
 			w.pane.Set("")
 			w.lightEdit.Set(false)
 			w.projectTabs.Set(append(slices.Clone(w.projectTabs.Get()), tab))
@@ -1093,7 +1099,7 @@ func (w *workbench) finishOpenProject(id uint64, root *workspace.Folder, canonic
 
 func (w *workbench) storeSetting(err error) {
 	if err != nil {
-		w.folderError.Set(err.Error())
+		w.reportFolderError(err.Error())
 	}
 }
 
@@ -1195,7 +1201,9 @@ func (w *workbench) leaveProject() {
 	w.clearTabs()
 	w.lightEdit.Set(false)
 	w.project.Set(nil)
-	w.folderError.Set("")
+	w.clearStatusMessage()
+	w.clearFolderError()
+	w.clearWindowNotifications()
 }
 
 func (w *workbench) activateProject() {

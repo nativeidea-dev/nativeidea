@@ -517,9 +517,12 @@ func TestReopenInContainerActionUsesTheTrustedProject(t *testing.T) {
 			t.Error("Reopen in Container action was not available for the trusted local project")
 		}
 	})
-	app.WaitUntil(uiWait, func() bool { return w.folderError.Get() != "" })
-	if got := w.folderError.Get(); !strings.Contains(got, "Dev Containers CLI") {
+	app.WaitFor("id:notifications.balloon >> id:notifications.body", uiWait)
+	if got := app.Find("id:notifications.balloon >> id:notifications.body").Text; !strings.Contains(got, "Dev Containers CLI") {
 		t.Fatalf("container action preflight error = %q", got)
+	}
+	if app.Exists("id:folder-error") {
+		t.Fatalf("unexpected top folder-error banner: %q", app.Find("id:folder-error").Text)
 	}
 }
 

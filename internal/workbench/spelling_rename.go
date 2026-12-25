@@ -123,7 +123,7 @@ func (w *workbench) correctSpellingNameLocally(b *buffer, typo spelling.Typo, na
 				return
 			}
 			if len(plan.edits) == 0 {
-				w.fileError.Set(locales.SpellingRenameUnavailable(w.cx, typo.Word))
+				w.showStatusMessage(locales.SpellingRenameUnavailable(w.cx, typo.Word))
 				return
 			}
 			apply := func() {

@@ -18,22 +18,22 @@ import (
 )
 
 const (
-	selectLineAtCaretID        = "editor.selectLineAtCaret"
-	swapSelectionBoundariesID  = "editor.swapSelectionBoundaries"
-	moveForwardParagraphID     = "editor.moveCaretForwardParagraph"
-	moveBackwardParagraphID    = "editor.moveCaretBackwardParagraph"
-	moveUpAndScrollID          = "editor.moveUpAndScroll"
-	moveDownAndScrollID        = "editor.moveDownAndScroll"
-	scrollUpAndMoveID          = "editor.scrollUpAndMove"
-	scrollDownAndMoveID        = "editor.scrollDownAndMove"
-	scrollToTopID              = "editor.scrollToTop"
-	scrollToBottomID           = "editor.scrollToBottom"
-	cutLineBackwardID          = "code.cutLineBackward"
-	pasteFromHistoryID         = "code.pasteFromHistory"
-	fileSaveAsID               = "file.saveAs"
-	fileSaveAsTemplateID       = "file.saveAsTemplate"
-	newScratchFromSelectionID  = "file.newScratchFromSelection"
-	rearrangeCodeID            = "code.rearrange"
+	selectLineAtCaretID       = "editor.selectLineAtCaret"
+	swapSelectionBoundariesID = "editor.swapSelectionBoundaries"
+	moveForwardParagraphID    = "editor.moveCaretForwardParagraph"
+	moveBackwardParagraphID   = "editor.moveCaretBackwardParagraph"
+	moveUpAndScrollID         = "editor.moveUpAndScroll"
+	moveDownAndScrollID       = "editor.moveDownAndScroll"
+	scrollUpAndMoveID         = "editor.scrollUpAndMove"
+	scrollDownAndMoveID       = "editor.scrollDownAndMove"
+	scrollToTopID             = "editor.scrollToTop"
+	scrollToBottomID          = "editor.scrollToBottom"
+	cutLineBackwardID         = "code.cutLineBackward"
+	pasteFromHistoryID        = "code.pasteFromHistory"
+	fileSaveAsID              = "file.saveAs"
+	fileSaveAsTemplateID      = "file.saveAsTemplate"
+	newScratchFromSelectionID = "file.newScratchFromSelection"
+	rearrangeCodeID           = "code.rearrange"
 )
 
 const clipboardHistoryLimit = 20
@@ -396,7 +396,7 @@ func (w *workbench) saveActiveAs(b *buffer) {
 		Data:  data,
 	}, func(saved bool, chosen string, err error) {
 		if err != nil {
-			w.fileError.Set(locales.FileSaveAsFailed(w.cx, chosen, w.reason(err)))
+			w.showWorkbenchError("", locales.FileSaveAsFailed(w.cx, chosen, w.reason(err)))
 			return
 		}
 		if !saved || strings.TrimSpace(chosen) == "" {
@@ -409,7 +409,7 @@ func (w *workbench) saveActiveAs(b *buffer) {
 				return
 			}
 		}
-		w.fileError.Set("")
+		w.clearStatusMessage()
 	})
 }
 
@@ -492,9 +492,12 @@ func (w *workbench) pasteHistoryDialog(cx *core.Scope) core.Node {
 				selectedIdx.Set(0)
 			}
 		},
-		OnClose:        func() { w.focusActiveEditor() },
-		PopupStyle:     core.Style{Width: core.Pt(560), MaxWidth: core.Pct(92), Height: core.Pt(420), MaxHeight: core.Pct(80), CornerRadius: 10, BorderWidth: 1, Padding: core.All(14), Gap: 10},
-		PopupStyleFunc: func() core.Style { p := cx.Palette(); return core.Style{Background: p.Colors["dialog"], BorderColor: p.Colors["popupBorder"], Shadows: dialogShadows(p)} },
+		OnClose:    func() { w.focusActiveEditor() },
+		PopupStyle: core.Style{Width: core.Pt(560), MaxWidth: core.Pct(92), Height: core.Pt(420), MaxHeight: core.Pct(80), CornerRadius: 10, BorderWidth: 1, Padding: core.All(14), Gap: 10},
+		PopupStyleFunc: func() core.Style {
+			p := cx.Palette()
+			return core.Style{Background: p.Colors["dialog"], BorderColor: p.Colors["popupBorder"], Shadows: dialogShadows(p)}
+		},
 		Children: []core.Node{
 			core.Text{ContentFunc: tr.PasteHistoryTitle, Style: core.Style{FontSize: bodySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))},
 			core.Show{
@@ -507,7 +510,9 @@ func (w *workbench) pasteHistoryDialog(cx *core.Scope) core.Node {
 				Else: func(cx *core.Scope) core.Node {
 					return core.View{Style: fill.Merge(core.Style{Gap: 8}), Children: []core.Node{
 						core.Scroll{Style: core.Style{Height: core.Pt(180), BorderWidth: 1, CornerRadius: 4},
-							StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "fieldBorder")(), Background: role(cx, "field")()} },
+							StyleFunc: func() core.Style {
+								return core.Style{BorderColor: role(cx, "fieldBorder")(), Background: role(cx, "field")()}
+							},
 							Children: []core.Node{
 								core.Each(func() []int {
 									n := len(w.clipboardHistory.Get())
@@ -553,7 +558,9 @@ func (w *workbench) pasteHistoryDialog(cx *core.Scope) core.Node {
 							},
 						},
 						core.Scroll{Style: fill.Merge(core.Style{BorderWidth: 1, CornerRadius: 4, Padding: core.All(8)}),
-							StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")(), Background: cx.Palette().Surface} },
+							StyleFunc: func() core.Style {
+								return core.Style{BorderColor: role(cx, "line")(), Background: cx.Palette().Surface}
+							},
 							Children: []core.Node{
 								core.Text{TestID: "paste-history.preview", ContentFunc: func() string {
 									items := w.clipboardHistory.Get()
@@ -636,7 +643,7 @@ func (w *workbench) saveAsTemplateDialog(cx *core.Scope) core.Node {
 			next.Default.Templates[id] = tpl
 			return next
 		}))
-		w.fileError.Set(tr.SaveAsTemplateSaved(tplName))
+		w.showStatusMessage(tr.SaveAsTemplateSaved(tplName))
 		close()
 	}
 	return base.Dialog{
@@ -647,9 +654,12 @@ func (w *workbench) saveAsTemplateDialog(cx *core.Scope) core.Node {
 				w.openDialog.Set("")
 			}
 		},
-		OnClose:        func() { w.focusActiveEditor() },
-		PopupStyle:     core.Style{Width: core.Pt(420), MaxWidth: core.Pct(92), CornerRadius: 10, BorderWidth: 1, Padding: core.All(16), Gap: 12},
-		PopupStyleFunc: func() core.Style { p := cx.Palette(); return core.Style{Background: p.Colors["dialog"], BorderColor: p.Colors["popupBorder"], Shadows: dialogShadows(p)} },
+		OnClose:    func() { w.focusActiveEditor() },
+		PopupStyle: core.Style{Width: core.Pt(420), MaxWidth: core.Pct(92), CornerRadius: 10, BorderWidth: 1, Padding: core.All(16), Gap: 12},
+		PopupStyleFunc: func() core.Style {
+			p := cx.Palette()
+			return core.Style{Background: p.Colors["dialog"], BorderColor: p.Colors["popupBorder"], Shadows: dialogShadows(p)}
+		},
 		Children: []core.Node{
 			core.Text{ContentFunc: tr.SaveAsTemplateTitle, Style: core.Style{FontSize: bodySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))},
 			labeledField(110, tr.SaveAsTemplateName, core.Input{

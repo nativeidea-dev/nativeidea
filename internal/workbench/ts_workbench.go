@@ -248,15 +248,15 @@ const (
 )
 
 type tsRefactorDialogState struct {
-	tree      *projectTree
-	source    *buffer
-	kind      tsRefactorKind
-	symbol    string
-	startOff  int
-	endOff    int
-	input     *core.Signal[string]
-	message   *core.Signal[string]
-	pending   *core.Signal[bool]
+	tree     *projectTree
+	source   *buffer
+	kind     tsRefactorKind
+	symbol   string
+	startOff int
+	endOff   int
+	input    *core.Signal[string]
+	message  *core.Signal[string]
+	pending  *core.Signal[bool]
 }
 
 const tsRefactorDialogID = "refactor.tsDialog"
@@ -528,7 +528,7 @@ func (w *workbench) tsRefactorDialog(cx *core.Scope) core.Node {
 	}
 	return base.Dialog{
 		Animation: core.ModalNone, TestID: "ts-refactor-dialog", Label: tr.RefactorMenu(),
-		Open: func() bool { return w.openDialog.Get() == tsRefactorDialogID },
+		Open:            func() bool { return w.openDialog.Get() == tsRefactorDialogID },
 		NoCloseOnEscape: true, NoCloseOnBackdropPress: true, OnCancel: close,
 		BackdropStyle: core.Style{Background: core.Transparent},
 		PopupStyle:    core.Style{Padding: core.All(14), Gap: 8, BorderWidth: 1, CornerRadius: 10},
@@ -616,7 +616,7 @@ func (w *workbench) goToTSSourceDefinition() {
 				w.lspGoToDeclaration(tree, tab)
 				return
 			}
-			w.fileError.Set(locales.NoMatchingSymbols(w.cx))
+			w.showStatusMessage(locales.NoMatchingSymbols(w.cx))
 		})
 	}()
 }

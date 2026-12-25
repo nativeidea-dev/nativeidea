@@ -137,7 +137,7 @@ func (w *workbench) convertEditorEncoding(b *buffer, encodingName string) {
 	} else {
 		next, err := b.disk.WithEncoding(encodingName)
 		if err != nil {
-			w.fileError.Set(w.reason(err))
+			b.message.Set(w.reason(err))
 			return
 		}
 		b.disk = next

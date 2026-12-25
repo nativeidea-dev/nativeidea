@@ -349,16 +349,22 @@ func TestJavaEditorPolishCompletionColorsDecompiledClassAndSingleFileRun(t *test
 		t.Fatal("expected decompiled .class buffer to be read-only with fileType=java")
 	}
 
-	// External Libraries virtual-node guard: clicking virtual Java JDK / Libraries / JAR nodes must not set fileError!
+	// External Libraries virtual-node guard: clicking virtual Java JDK / Libraries / JAR nodes must not produce errors!
+	var notesBefore, notesAfter int
 	app.Post(func() {
-		w.fileError.Set("")
+		w.clearStatusMessage()
+		notesBefore = len(w.project.Get().notifications.items.Get())
 		w.openFile(w.project.Get().root, externalJavaJDKID, false)
 		w.openFile(w.project.Get().root, externalJavaDepsID, false)
 		w.openFile(w.project.Get().root, externalJarPrefix+libJar, false)
 	})
 	app.Settle()
-	if errMsg := readOnUI(app, func() string { return w.fileError.Get() }); errMsg != "" {
-		t.Fatalf("virtual External Library node click set fileError: %q", errMsg)
+	if errMsg := readOnUI(app, func() string { return w.statusMessage.Get() }); errMsg != "" {
+		t.Fatalf("virtual External Library node click set statusMessage: %q", errMsg)
+	}
+	notesAfter = readOnUI(app, func() int { return len(w.project.Get().notifications.items.Get()) })
+	if notesAfter != notesBefore {
+		t.Fatalf("virtual External Library node click raised unexpected notification(s): before=%d after=%d", notesBefore, notesAfter)
 	}
 
 	// Opening an entry inside a dependency JAR opens read-only in the editor cleanly!

@@ -129,7 +129,7 @@ func (w *workbench) importCoverage() {
 			return
 		}
 		if err != nil {
-			w.fileError.Set(tr.CoverageFailed(w.reason(err)))
+			w.showWorkbenchError("", tr.CoverageFailed(w.reason(err)))
 			return
 		}
 		if len(files) > 0 {
@@ -149,9 +149,9 @@ func (w *workbench) loadCoverage(tree *projectTree, filename string) {
 				return
 			}
 			if err != nil {
-				w.fileError.Set(locales.CoverageFailed(w.cx, w.reason(err)))
+				w.showWorkbenchError("", locales.CoverageFailed(w.cx, w.reason(err)))
 			} else {
-				w.fileError.Set("")
+				w.clearStatusMessage()
 				w.addCoverageSuite(tree, filepath.Base(filename), report)
 			}
 		})

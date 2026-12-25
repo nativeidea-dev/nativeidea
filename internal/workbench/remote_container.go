@@ -31,7 +31,7 @@ func (w *workbench) openDevContainerFromWelcome() {
 
 func (w *workbench) openDevContainerFolder(dir string) {
 	if _, err := workspace.FindDevContainerConfig(dir); err != nil {
-		w.folderError.Set(err.Error())
+		w.reportFolderError(err.Error())
 		return
 	}
 	preferences := w.remoteDevelopment.Get()

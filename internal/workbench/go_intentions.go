@@ -131,7 +131,7 @@ func (w *workbench) goIntentions() {
 				w.showGoIntentionMenu(tree, tab, selection, nil, nil)
 				return
 			}
-			w.fileError.Set(w.goLanguageError(tr, err))
+			w.showWorkbenchError("", w.goLanguageError(tr, err))
 			return
 		}
 		w.showGoIntentionMenu(tree, tab, selection, res.goActions, res.pluginActions)
@@ -185,7 +185,7 @@ func (w *workbench) showGoIntentionMenu(tree *projectTree, tab *buffer, selectio
 		}})
 	}
 	if len(menu) == 0 {
-		w.fileError.Set(tr.NoContextActions())
+		w.showStatusMessage(tr.NoContextActions())
 		return
 	}
 	at := core.Point{X: 220, Y: 100}
@@ -465,7 +465,7 @@ func (w *workbench) applyGoIntention(tree *projectTree, tab *buffer, action gols
 	}, func(plan *refactorPlan, err error) {
 		done := func(err error) {
 			if err != nil {
-				w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+				w.showWorkbenchError("", w.goLanguageError(locales.For(w.cx), err))
 			}
 		}
 		if err != nil {

@@ -171,7 +171,7 @@ func (t *projectTree) readScratches() {
 				return
 			}
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.w.folderError.Set(locales.ProjectEntryFailed(t.w.cx, t.w.reason(err)))
+				t.w.reportFolderError(locales.ProjectEntryFailed(t.w.cx, t.w.reason(err)))
 			}
 			t.scratchFiles.Set(items)
 		})
@@ -545,7 +545,7 @@ func (w *workbench) createScratch(prefix, extension, text string, caret *editor.
 				return
 			}
 			if err != nil {
-				w.fileError.Set(locales.ProjectEntryFailed(w.cx, w.reason(err)))
+				w.showWorkbenchError("", locales.ProjectEntryFailed(w.cx, w.reason(err)))
 				return
 			}
 			if !slices.Contains(tree.expanded.Get(), scratchRootID) {

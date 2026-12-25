@@ -154,7 +154,10 @@ func TestNonGoSpellingRenameRefusal(t *testing.T) {
 	app.Press("id:workbench-menu >> role:menuitem \"Typo: Rename to…\"")
 	app.WaitFor("id:workbench-menu >> role:menuitem message", uiWait)
 	app.Press("id:workbench-menu >> role:menuitem message")
-	app.WaitUntil(uiWait, func() bool { return w.fileError.Get() != "" })
+	app.WaitFor("id:status-bar.message", uiWait)
+	if app.Exists("id:document-error") {
+		t.Fatalf("unexpected top document-error banner: %q", app.Find("id:document-error").Text)
+	}
 	app.Post(func() {
 		if w.active.Get().text != source {
 			t.Error("uncertain rename changed the buffer")

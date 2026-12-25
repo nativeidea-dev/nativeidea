@@ -146,7 +146,7 @@ func (s *remoteProjectSession) watchDrafts(tree *projectTree) {
 					if err := writeRemoteDraftSnapshot(s.cacheRoot, draft.snapshot); err != nil {
 						tree.w.cx.Post(func() {
 							if ownerContext.Err() == nil && tree.w.project.Get() == tree && tree.remote == s {
-								tree.w.folderError.Set(err.Error())
+								tree.w.reportFolderError(err.Error())
 							}
 						})
 						return

@@ -464,7 +464,7 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 	session := w.startGoSession(tree)
 	snapshot := w.goDocuments(tree)
 	toolsCtx := tree.tools
-	w.fileError.Set("")
+	w.clearStatusMessage()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
@@ -506,7 +506,6 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 				atDeclaration = true
 			}
 		}
-
 		var (
 			merged      []workspace.SourceLocation
 			pluginCount int
@@ -567,15 +566,15 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 			}
 			tr := locales.For(w.cx)
 			if err != nil {
-				w.fileError.Set(w.goLanguageError(tr, err))
+				w.showWorkbenchError("", w.goLanguageError(tr, err))
 				return
 			}
 			switch len(merged) {
 			case 0:
 				if atDeclaration && symbolName != "" {
-					w.fileError.Set(tr.NoUsages(symbolName))
+					w.showStatusMessage(tr.NoUsages(symbolName))
 				} else {
-					w.fileError.Set(tr.NoGoDeclaration())
+					w.showStatusMessage(tr.NoGoDeclaration())
 				}
 			case 1:
 				w.openSourceLocation(tree, merged[0])
@@ -708,7 +707,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 	stale := func() bool {
 		return w.disposed || tree.ctx.Err() != nil || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || bufferPluginPath(tab) != path || w.openDialog.Get() != ""
 	}
-	w.fileError.Set("")
+	w.clearStatusMessage()
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.ctx, 10*time.Second)
 		defer cancel()
@@ -739,7 +738,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 			}
 			switch len(sources) {
 			case 0:
-				w.fileError.Set(locales.NoGoDeclaration(w.cx))
+				w.showStatusMessage(locales.NoGoDeclaration(w.cx))
 			case 1:
 				w.openSourceLocation(tree, sources[0])
 			default:
@@ -855,7 +854,7 @@ func (w *workbench) reformatGo() {
 					return
 				}
 				if err != nil {
-					w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+					w.showWorkbenchError("", w.goLanguageError(locales.For(w.cx), err))
 				} else if formatted != text {
 					tab.ref.Edit([]editor.Edit{editorReplacement(text, formatted)})
 				}
@@ -865,7 +864,7 @@ func (w *workbench) reformatGo() {
 	}
 	withGoDocument(w, tab, (*gols.Client).Format, func(edits []workspace.TextEdit, err error) {
 		if err != nil {
-			w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+			w.showWorkbenchError("", w.goLanguageError(locales.For(w.cx), err))
 		} else if !tab.composing.Get() && !w.closing.Get() && !w.confirming {
 			tab.ref.Edit(workbenchTextEdits(edits))
 		}
@@ -882,7 +881,7 @@ func withGoDocument[T any](w *workbench, tab *buffer, query func(*gols.Client, c
 	version, path := tab.version.Get(), tab.path.Get()
 	session := w.startGoSession(tree)
 	snapshot := w.goDocuments(tree)
-	w.fileError.Set("")
+	w.clearStatusMessage()
 	go func() {
 		ctx, cancel := context.WithTimeout(tools, 25*time.Second)
 		defer cancel()

@@ -115,7 +115,7 @@ func (w *workbench) startFileComparison(path string) (*projectTree, func() bool)
 	}
 	w.comparisonRequest++
 	request := w.comparisonRequest
-	w.fileError.Set("")
+	w.clearStatusMessage()
 	return tree, func() bool {
 		return w.comparisonRequest == request && tree == w.project.Get() && !w.closing.Get() &&
 			!w.confirming && w.openDialog.Get() == ""
@@ -134,7 +134,7 @@ func (w *workbench) compareWithFile(path string) {
 				return
 			}
 			if err != nil {
-				w.fileError.Set(tr.FileComparisonFailed(w.reason(err)))
+				w.showWorkbenchError("", tr.FileComparisonFailed(w.reason(err)))
 				return
 			}
 			if len(files) == 0 || files[0].Path == "" {
@@ -162,7 +162,7 @@ func (w *workbench) compareWithFile(path string) {
 						return
 					}
 					if err != nil {
-						w.fileError.Set(tr.FileComparisonFailed(w.reason(err)))
+						w.showWorkbenchError("", tr.FileComparisonFailed(w.reason(err)))
 						return
 					}
 					if left.disk.AbsolutePath() == right.disk.AbsolutePath() {
@@ -213,7 +213,7 @@ func (w *workbench) compareFileWithActiveEditor(path string) {
 				return
 			}
 			if err != nil {
-				w.fileError.Set(tr.FileComparisonFailed(w.reason(err)))
+				w.showWorkbenchError("", tr.FileComparisonFailed(w.reason(err)))
 				return
 			}
 			for _, side := range []*comparisonSide{&left, &right} {
@@ -272,7 +272,7 @@ func (w *workbench) compareWithClipboard(path string) {
 					return
 				}
 				if err != nil {
-					w.fileError.Set(tr.FileComparisonFailed(w.reason(err)))
+					w.showWorkbenchError("", tr.FileComparisonFailed(w.reason(err)))
 					return
 				}
 				filename := filepath.Base(path)

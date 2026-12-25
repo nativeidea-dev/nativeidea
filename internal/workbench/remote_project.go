@@ -147,12 +147,12 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 		var err error
 		localFolder, containerFolder, containerCanonical, err = resolveDevContainerProjectFolder(preferences.ProjectPath)
 		if err != nil {
-			w.folderError.Set(err.Error())
+			w.reportFolderError(err.Error())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
 			return
 		}
 		if err := w.projectTrust.Err(); err != nil {
-			w.folderError.Set(err.Error())
+			w.reportFolderError(err.Error())
 			return
 		}
 		trusted, _ := w.projectTrust.Get().Decision(containerCanonical)
@@ -164,14 +164,14 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 		}
 		devRes := w.toolchainManager().Resolve(toolchain.DevContainerSpec(), toolchain.ResolveOptions{ProjectRoot: containerCanonical})
 		if !devRes.Found {
-			w.folderError.Set(locales.For(w.cx).RemoteDevContainerCLIUnavailable())
+			w.reportFolderError(locales.For(w.cx).RemoteDevContainerCLIUnavailable())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
 			return
 		}
 		cliPath = devRes.Path
 		dockerPath, err = exec.LookPath("docker")
 		if err != nil {
-			w.folderError.Set(locales.For(w.cx).RemoteDevContainerDockerUnavailable())
+			w.reportFolderError(locales.For(w.cx).RemoteDevContainerDockerUnavailable())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
 			return
 		}
@@ -179,13 +179,13 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 	} else if preferences.HostKind == remoteDevelopmentWSL {
 		var err error
 		if err := workspace.ValidateWSLDistroName(preferences.WSLDistro); err != nil {
-			w.folderError.Set(err.Error())
+			w.reportFolderError(err.Error())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
 			return
 		}
 		wslLauncher, err = exec.LookPath("wsl.exe")
 		if err != nil {
-			w.folderError.Set(locales.For(w.cx).SettingsRemoteWSLUnavailable())
+			w.reportFolderError(locales.For(w.cx).SettingsRemoteWSLUnavailable())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
 			return
 		}
@@ -193,7 +193,7 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 		var err error
 		sshConfig, err = w.remoteDevelopmentSSHConfig(preferences)
 		if err != nil {
-			w.folderError.Set(err.Error())
+			w.reportFolderError(err.Error())
 			w.showSettingsPage(remoteDevelopmentSettingsPage)
 			return
 		}
@@ -235,7 +235,7 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 	ctx, cancel := context.WithCancel(w.cx.Context())
 	w.remoteConnectCancel = cancel
 	w.openingRecentProject.Set("remote:" + preferences.ProjectPath)
-	w.folderError.Set("")
+	w.clearFolderError()
 	secrets := w.cx.Secrets()
 	go func() {
 		var profile workspace.SSHProfileCredential
@@ -412,7 +412,7 @@ func (w *workbench) connectRemoteProjectWithPreferencesAttempt(preferences remot
 			}
 			if w.projectTrust.Err() != nil {
 				session.close()
-				w.folderError.Set(w.projectTrust.Err().Error())
+				w.reportFolderError(w.projectTrust.Err().Error())
 				return
 			}
 			canonical := trustPath
@@ -524,7 +524,7 @@ func (w *workbench) finishRemoteProjectConnect(request uint64, err error, prefer
 		w.remoteConnectCancel = nil
 		w.clearProjectOpening()
 		if err != nil {
-			w.folderError.Set(locales.OpenFailed(w.cx, w.reason(err)))
+			w.reportFolderError(locales.OpenFailed(w.cx, w.reason(err)))
 			if reconnect && preferences.ReconnectOnDisconnect {
 				w.cx.AfterFunc(5*time.Second, func() {
 					if !w.closing.Get() && w.remoteConnectCancel == nil {
@@ -938,7 +938,7 @@ func (s *remoteProjectSession) reportWatchError(tree *projectTree, err error) {
 		if tree.w.project.Get() != tree || tree.ctx.Err() != nil || tree.remote != s {
 			return
 		}
-		tree.w.folderError.Set(locales.OpenFailed(tree.w.cx, tree.w.reason(err)))
+		tree.w.reportFolderError(locales.OpenFailed(tree.w.cx, tree.w.reason(err)))
 		if s.preferences.ReconnectOnDisconnect {
 			tree.w.cx.AfterFunc(5*time.Second, func() {
 				if tree.w.project.Get() == tree && tree.remote == s && tree.ctx.Err() == nil && tree.w.remoteConnectCancel == nil {

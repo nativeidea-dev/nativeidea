@@ -490,7 +490,7 @@ func (w *workbench) openResolvedGitDiffFor(tree *projectTree, repo *workspace.Fo
 				return
 			}
 			if err != nil {
-				w.fileError.Set(w.gitError(err))
+				w.showWorkbenchError("", w.gitError(err))
 				return
 			}
 			w.openWorktreePatchFor(tree, repo, comparison, workspace.GitChange{Path: path}, false)

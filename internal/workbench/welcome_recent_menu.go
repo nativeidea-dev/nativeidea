@@ -57,7 +57,7 @@ func (w *workbench) recentRowMenu(tr locales.Messages, item recentProjectRow, de
 		contextMenuItem{label: reveal, icon: icons.ExternalLink, disabled: details.Missing, run: func() {
 			w.cx.RevealFile(path, func(err error) {
 				if err != nil {
-					w.folderError.Set(tr.OpenFailed(w.reason(err)))
+					w.reportFolderError(tr.OpenFailed(w.reason(err)))
 				}
 			})
 		}},

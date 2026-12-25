@@ -74,7 +74,7 @@ func (w *workbench) pickLightFiles() {
 			return
 		}
 		if err != nil {
-			w.folderError.Set(locales.OpenFailed(w.cx, w.reason(err)))
+			w.reportFolderError(locales.OpenFailed(w.cx, w.reason(err)))
 			return
 		}
 		var paths []string
@@ -108,7 +108,7 @@ func (w *workbench) openLightFiles(paths []string, open editorOpening) {
 	w.request++
 	request, revision := w.request, w.projectRequest
 	encodingOptions := w.fileEncodingOptions("", "")
-	w.folderError.Set("")
+	w.clearFolderError()
 	type loaded struct {
 		path string
 		doc  *workspace.Document
@@ -145,7 +145,7 @@ func (w *workbench) openLightFiles(paths []string, open editorOpening) {
 				}
 			})
 			if failure != "" {
-				w.folderError.Set(failure)
+				w.reportFolderError(failure)
 			}
 		})
 	}()
@@ -291,12 +291,25 @@ func (w *workbench) lightEditView(cx *core.Scope) core.Node {
 		w.titlebar(cx, core.Text{ContentFunc: tr.WelcomeLightEdit}, core.View{Style: fill},
 			iconButton(cx, lightNewFileID, tr.WelcomeNewFile, icons.NewFile, 28, func() { w.runAction(lightNewFileID) }),
 			iconButton(cx, lightOpenFileID, tr.WelcomeOpenFile, icons.FileText, 28, func() { w.runAction(lightOpenFileID) })),
-		notice(cx, "folder-error", w.folderError),
 		core.Dynamic(func(cx *core.Scope) core.Node { return w.editorLayoutView(cx, w.editorLayout.Get()) }),
-		core.View{Style: row.Merge(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12), Gap: 12}), StyleFunc: ui.Filled(role(cx, "raised")),
-			Children: []core.Node{core.Text{ContentFunc: tr.WelcomeLightEdit, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.View{TestID: "status-bar", Style: row.Merge(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12), Gap: 12, Overflow: core.Hidden}), StyleFunc: ui.Filled(role(cx, "raised")),
+			Children: []core.Node{core.Text{ContentFunc: tr.WelcomeLightEdit, Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
 				base.Button{TestID: lightProjectID, LabelFunc: tr.WelcomeOpenProject, OnPress: func(core.PressEvent) { w.runAction(lightProjectID) },
-					StyleFunc: ui.Colored(role(cx, "link")), Children: []core.Node{core.Text{ContentFunc: tr.WelcomeOpenProject}}},
+					Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "link")), Children: []core.Node{core.Text{ContentFunc: tr.WelcomeOpenProject}}},
+				core.Show{When: func() bool { return w.statusMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+					return core.Text{
+						TestID:      "status-bar.message",
+						Role:        core.RoleStatus,
+						LiveRegion:  core.LiveRegionPolite,
+						ContentFunc: w.statusMessage.Get,
+						MaxLines:    1,
+						Style:       core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
+						StyleFunc: func() core.Style {
+							return w.textStyle(labelSize).Merge(core.Style{Color: role(cx, "secondary")()})
+						},
+					}
+				}, Else: func(*core.Scope) core.Node { return core.View{Style: fill} }},
 			}},
+		w.windowNotificationBalloons(cx),
 	}}
 }
