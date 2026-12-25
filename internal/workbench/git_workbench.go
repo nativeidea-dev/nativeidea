@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
@@ -57,6 +58,7 @@ type gitActiveOperation struct {
 
 type projectGit struct {
 	roots                       *core.Signal[[]workspace.GitRoot]
+	remotes                     *core.Signal[[]workspace.GitRemote]
 	head                        *core.Signal[*workspace.GitHead]
 	conflicts                   *core.Signal[gitOperationState]
 	unmerged                    *core.Signal[[]workspace.GitConflictFile]
@@ -136,7 +138,8 @@ type projectGit struct {
 
 func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool) *projectGit {
 	return &projectGit{
-		roots: core.NewSignalFunc(cx, []workspace.GitRoot(nil), slices.Equal),
+		roots:   core.NewSignalFunc(cx, []workspace.GitRoot(nil), slices.Equal),
+		remotes: core.NewSignalFunc(cx, []workspace.GitRemote(nil), slices.Equal),
 		head: core.NewSignalFunc(cx, (*workspace.GitHead)(nil), func(a, b *workspace.GitHead) bool {
 			return a == b || a != nil && b != nil && *a == *b
 		}),
@@ -177,7 +180,7 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		logBranch:       core.NewSignal(cx, gitLogBranch{ref: "HEAD", label: "HEAD"}),
 		logSelectFirst:  core.NewSignal(cx, false),
 		logTargetCommit: core.NewSignal(cx, ""),
-		logOptions:      core.NewPersisted(cx, "gitLogViewOptions:"+canonical, defaultGitLogViewOptions(), core.PersistOptions{}),
+		logOptions:      persistedGitLogViewOptions(cx, canonical),
 		logBookmarks:    core.NewPersisted(cx, "gitLogBookmarks:"+canonical, []string(nil), core.PersistOptions{}),
 		console:         core.NewSignalFunc(cx, []workspace.GitCommandResult(nil), slices.Equal),
 		localChanges:    core.NewPersisted(cx, "gitLocalChanges:"+canonical, gitLocalChangesOptions{}, core.PersistOptions{}),
@@ -185,6 +188,25 @@ func newProjectGit(cx *core.Scope, canonical string, includeChanges func() bool)
 		stashes:         core.NewSignalFunc(cx, []workspace.GitStash(nil), slices.Equal),
 		shelves:         core.NewSignalFunc(cx, []workspace.GitShelf(nil), gitShelvesEqual), shelfKey: core.NewSignal(cx, ""),
 	}
+}
+
+func persistedGitLogViewOptions(cx *core.Scope, canonical string) *core.Persisted[gitLogViewOptions] {
+	defaults := defaultGitLogViewOptions()
+	return core.NewPersisted(cx, "gitLogViewOptions:"+canonical, defaults, core.PersistOptions{
+		Version: 1,
+		Migrate: func(from int, data json.RawMessage) (json.RawMessage, error) {
+			opts := defaults
+			if err := json.Unmarshal(data, &opts); err != nil {
+				return nil, err
+			}
+			if from < 1 {
+				opts.HideColumnHeaders = true
+				opts.HideHash = true
+				opts.HighlightMergeCommits = true
+			}
+			return json.Marshal(opts)
+		},
+	})
 }
 
 func gitShelvesEqual(a, b []workspace.GitShelf) bool {
@@ -401,6 +423,7 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 		if !w.gitIntegrationEnabled() {
 			cx.Batch(func() {
 				g.head.Set(nil)
+				g.remotes.Set(nil)
 				g.status.Set(nil)
 				g.nestedStatus.Set(nil)
 				g.errorMessage.Set("")
@@ -418,9 +441,11 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 		ctx = tree.root.GitOperationContext(ctx)
 		go func() {
 			head, headErr := tree.root.GitHead(ctx)
+			var remotes []workspace.GitRemote
 			var conflicts workspace.GitConflicts
 			var conflictsErr error
 			if headErr == nil {
+				remotes, _ = tree.root.GitRemotes(ctx)
 				conflicts, conflictsErr = tree.root.GitConflicts(ctx)
 			}
 			var status workspace.GitStatus
@@ -439,8 +464,10 @@ func (w *workbench) watchGit(cx *core.Scope, tree *projectTree) {
 				cx.Batch(func() {
 					if headErr != nil {
 						g.head.Set(nil)
+						g.remotes.Set(nil)
 					} else {
 						g.head.Set(&head)
+						g.remotes.Set(remotes)
 						if g.errorMessage.Get() == locales.For(cx).NoGitRepository() {
 							g.errorMessage.Set("")
 						}

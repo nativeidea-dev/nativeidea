@@ -1,10 +1,12 @@
 package workbench
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/commitgraph"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -14,6 +16,132 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
+
+const (
+	gitLogRowHeight  core.Points = 22
+	gitLogLaneWidth  core.Points = 11
+	gitLogGraphInset core.Points = 9
+)
+
+func gitLogGraphColor(cx *core.Scope, line int) core.Color {
+	roles := [...]string{"link", "vcsAdded", "warning", "info", "danger", "accent"}
+	return role(cx, roles[max(line, 0)%len(roles)])()
+}
+
+// gitLogCommitGraph draws IntelliJ-style solid filled circular commit nodes
+// with crisp multi-color branch/merge curves at compact 22px row density.
+// Uses no core.Dynamic so ui.List cell recycling stays intact while scrolling.
+func gitLogCommitGraph(
+	cx *core.Scope,
+	history *commitgraph.History,
+	item func() commitgraph.Item,
+	isHead func() bool,
+) core.Node {
+	env := cx.Env()
+	return core.View{
+		Style: core.Style{Height: core.Pt(gitLogRowHeight), FlexShrink: core.NoShrink, Overflow: core.Hidden},
+		StyleFunc: func() core.Style {
+			cols := max(item().Row.Columns-1, 0)
+			return core.Style{Width: core.Pt(core.Points(cols)*gitLogLaneWidth + 2*gitLogGraphInset)}
+		},
+		Children: []core.Node{
+			core.Canvas{
+				Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)},
+				Draw: func(d *core.Drawing, size core.Size) {
+					it := item()
+					collapsed := it.Merge && history.Collapsed(it.Hash)
+					drawGitLogGraphRow(d, size, it.Row, isHead(), collapsed, env.RTL(), func(line int) core.Color {
+						return gitLogGraphColor(cx, line)
+					})
+				},
+			},
+			base.Button{
+				NoFocus: true,
+				LabelFunc: func() string {
+					if history.Collapsed(item().Hash) {
+						return locales.For(cx).GitLogExpandBranches()
+					}
+					return locales.For(cx).GitLogCollapseBranches()
+				},
+				OnPress: func(core.PressEvent) {
+					if it := core.Untracked(cx, item); it.Merge && it.Hash != "" {
+						history.Toggle(it.Hash)
+					}
+				},
+				Style: core.Style{Position: core.Absolute, Width: core.Pt(14), Height: core.Pt(14), CornerRadius: 7},
+				StyleFunc: func() core.Style {
+					it := item()
+					if !it.Merge || it.Row.Column < 0 {
+						return core.Style{Display: core.DisplayNone}
+					}
+					x := gitLogGraphInset + core.Points(it.Row.Column)*gitLogLaneWidth - 7
+					return core.Style{Top: core.Pt((gitLogRowHeight - 14) / 2), Left: core.Pt(x)}
+				},
+			},
+		},
+	}
+}
+
+func drawGitLogGraphRow(d *core.Drawing, size core.Size, row commitgraph.Row, head, collapsed, rtl bool, color func(int) core.Color) {
+	height := float32(size.Height)
+	top, mid, bottom := float32(0), height/2, height
+	lane := float32(gitLogLaneWidth)
+	inset := float32(gitLogGraphInset)
+	xAt := func(col int) float32 {
+		x := inset + float32(col)*lane
+		if rtl {
+			return float32(size.Width) - x
+		}
+		return x
+	}
+	join := func(fromX, fromY, toX, toY float32) {
+		d.MoveTo(fromX, fromY)
+		if fromX == toX {
+			d.LineTo(toX, toY)
+			return
+		}
+		d.CubicTo(fromX, toY-4.5, toX, fromY+4.5, toX, toY)
+	}
+	bend := func(fromX, fromY, toX, toY, cornerX, cornerY float32) {
+		if fromX == toX {
+			join(fromX, fromY, toX, toY)
+			return
+		}
+		d.MoveTo(fromX, fromY).QuadTo(cornerX, cornerY, toX, toY)
+	}
+
+	d.SetLineWidth(1.5)
+	for _, l := range row.Lines {
+		c := color(l.ID)
+		d.SetStrokeColor(c).SetFillColor(c)
+		d.BeginPath()
+		switch {
+		case l.Top < 0:
+			bend(xAt(l.Column), mid, xAt(l.Bottom), bottom, xAt(l.Bottom), mid)
+		case l.Bottom < 0:
+			bend(xAt(l.Top), top, xAt(l.Column), mid, xAt(l.Top), mid)
+		default:
+			join(xAt(l.Top), top, xAt(l.Bottom), bottom)
+		}
+		d.Stroke()
+	}
+	if row.Column < 0 {
+		return
+	}
+	cx := xAt(row.Column)
+	c := color(row.Line)
+	d.SetFillColor(c).SetStrokeColor(c)
+	switch {
+	case collapsed:
+		d.SetLineWidth(1.25).BeginPath().Arc(cx, mid, 5.5, 0, 2*math.Pi, false).Stroke()
+		d.BeginPath().Arc(cx, mid, 3.0, 0, 2*math.Pi, false).Fill()
+	case head:
+		d.SetLineWidth(1.2).BeginPath().Arc(cx, mid, 5.2, 0, 2*math.Pi, false).Stroke()
+		d.BeginPath().Arc(cx, mid, 2.8, 0, 2*math.Pi, false).Fill()
+	default:
+		d.BeginPath().Arc(cx, mid, 3.3, 0, 2*math.Pi, false).Fill()
+	}
+}
 
 func (w *workbench) gitLogCommitList(
 	cx *core.Scope,
@@ -26,6 +154,8 @@ func (w *workbench) gitLogCommitList(
 	selfName func() string,
 	selectCommit func(string),
 	toggleBookmark func(),
+	loading func() bool,
+	onLoadMore func(),
 ) core.Node {
 	tr, g := locales.For(cx), tree.git
 	history := commitgraph.NewHistory(cx, func() []commitgraph.Commit {
@@ -46,24 +176,24 @@ func (w *workbench) gitLogCommitList(
 	listWidth := core.NewSignal[core.Points](cx, 0)
 	colAuthorW := func() core.Points {
 		if w := listWidth.Get(); w > 0 && w < 520 {
-			return 76
+			return 74
 		}
-		return 104
+		return 96
 	}
 	colDateW := func() core.Points {
 		if w := listWidth.Get(); w > 0 && w < 520 {
-			return 92
+			return 90
 		}
-		return 118
+		return 112
 	}
 	const colHashW core.Points = 58
 	showAuthor := func() bool {
 		lw := listWidth.Get()
-		return !g.logOptions.Get().HideAuthor && (lw == 0 || lw >= 460)
+		return !g.logOptions.Get().HideAuthor && (lw == 0 || lw >= 420)
 	}
 	showDate := func() bool {
 		lw := listWidth.Get()
-		return !g.logOptions.Get().HideDate && (lw == 0 || lw >= 430)
+		return !g.logOptions.Get().HideDate && (lw == 0 || lw >= 380)
 	}
 	showHash := func() bool {
 		lw := listWidth.Get()
@@ -105,7 +235,7 @@ func (w *workbench) gitLogCommitList(
 				Style:  core.Style{FlexShrink: core.NoShrink},
 				Children: []core.Node{
 					core.View{
-						Style: row.Merge(core.Style{Gap: 5, Height: core.Pt(22), Padding: core.Symmetric(0, 8)}),
+						Style: row.Merge(core.Style{Gap: 6, Height: core.Pt(20), Padding: core.Symmetric(0, 6)}),
 						Children: []core.Node{
 							headerCell(tr.GitLogColumnSubject, nil, true),
 							core.Show{When: showAuthor, Then: func(*core.Scope) core.Node { return headerCell(tr.GitLogColumnAuthor, colAuthorW, false) }},
@@ -118,6 +248,25 @@ func (w *workbench) gitLogCommitList(
 					core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
 				},
 			}
+		},
+	}
+
+	loadingFooter := core.View{
+		TestID: "git-log.loading-more",
+		Style:  center.Merge(core.Style{Height: core.Pt(20), Padding: core.Symmetric(0, 6)}),
+		StyleFunc: func() core.Style {
+			if loading == nil || !loading() || len(commits()) == 0 {
+				return core.Style{Display: core.DisplayNone}
+			}
+			return core.Style{}
+		},
+		Children: []core.Node{
+			core.Text{
+				ContentFunc: tr.GitLogLoadingMore,
+				MaxLines:    1,
+				Style:       core.Style{FontSize: tinySize},
+				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			},
 		},
 	}
 
@@ -140,9 +289,11 @@ func (w *workbench) gitLogCommitList(
 						listRef.Focus()
 					}
 				},
-				Count: history.Len, Empty: empty, EstimatedSize: commitgraph.RowHeight,
+				OnLoadMore: onLoadMore,
+				Footer:     loadingFooter,
+				Count:      history.Len, Empty: empty, EstimatedSize: gitLogRowHeight,
 				Key: func(i int) any { return history.At(i).Hash }, RowLabel: func(i int) string { return at(i).Subject },
-				RowStyle: core.Style{Height: core.Pt(commitgraph.RowHeight), MinHeight: core.Pt(commitgraph.RowHeight), Padding: core.Symmetric(0, 4), Gap: 0},
+				RowStyle: core.Style{Height: core.Pt(gitLogRowHeight), MinHeight: core.Pt(gitLogRowHeight), Padding: core.Symmetric(0, 6), Gap: 0},
 				Row: func(cx *core.Scope, cell core.ListRow) core.Node {
 					item := func() commitgraph.Item { return history.At(cell.Index()) }
 					commit := func() workspace.GitCommit { return at(cell.Index()) }
@@ -235,8 +386,9 @@ func (w *workbench) gitLogCommitList(
 					subjectStyle := func() core.Style {
 						c := commit()
 						opts := g.logOptions.Get()
+						isMerge := len(c.Parents) > 1
 						var s core.Style
-						if c.Head {
+						if c.Head && !isMerge {
 							s.FontWeight = ui.Semibold
 						}
 						if opts.HighlightMyCommits {
@@ -245,7 +397,7 @@ func (w *workbench) gitLogCommitList(
 								s.Color = role(cx, "accent")()
 							}
 						}
-						if opts.HighlightMergeCommits && len(c.Parents) > 1 {
+						if opts.HighlightMergeCommits && isMerge {
 							s.Color = role(cx, "textMuted")()
 						}
 						return s
@@ -264,21 +416,18 @@ func (w *workbench) gitLogCommitList(
 						}, func() bool {
 							return !g.logOptions.Get().HideTagNames
 						}, func() core.Points {
-							if lw := listWidth.Get(); lw > 0 && lw < 460 {
-								return 110
+							if lw := listWidth.Get(); lw > 0 && lw < 480 {
+								return 96
 							}
-							return 210
+							return 160
 						})
 					}
 
 					return core.View{
-						Style:         fill.Merge(row).Merge(core.Style{Gap: 5, Overflow: core.Hidden}),
+						Style:         fill.Merge(row).Merge(core.Style{Gap: 6, Overflow: core.Hidden}),
 						OnContextMenu: ctxMenu,
 						Children: []core.Node{
-							commitgraph.Graph{History: history, Item: item, Color: func(line int) core.Color {
-								roles := [...]string{"link", "vcsAdded", "warning", "info", "danger"}
-								return role(cx, roles[max(line, 0)%len(roles)])()
-							}},
+							gitLogCommitGraph(cx, history, item, func() bool { return commit().Head }),
 							core.View{
 								Style: core.Style{FlexShrink: core.NoShrink},
 								StyleFunc: func() core.Style {
@@ -289,16 +438,24 @@ func (w *workbench) gitLogCommitList(
 								},
 								Children: []core.Node{icons.View(icons.Bookmark, 12, role(cx, "warning"))},
 							},
-							refBadges(true),
-							core.Text{
-								SpansFunc: w.gitIssueSpans(cx, tree, func() string { return commit().Subject }),
-								MaxLines:  1,
-								Style:     fill.Merge(core.Style{MinWidth: core.Pt(96), TextOverflow: core.EllipsizeTail}),
-								StyleFunc: subjectStyle,
+							core.View{
+								TestID: "git-log.subject-cell",
+								Style:  fill.Merge(row).Merge(core.Style{Gap: 5, MinWidth: core.Pt(0), Overflow: core.Hidden}),
+								Children: []core.Node{
+									refBadges(true),
+									core.Text{
+										TestID:    "git-log.subject",
+										SpansFunc: w.gitIssueSpans(cx, tree, func() string { return commit().Subject }),
+										MaxLines:  1,
+										Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(36), TextOverflow: core.EllipsizeTail},
+										StyleFunc: subjectStyle,
+									},
+									refBadges(false),
+								},
 							},
-							refBadges(false),
 							core.Show{When: showAuthor, Then: func(cx *core.Scope) core.Node {
 								return core.Text{
+									TestID:      "git-log.author",
 									ContentFunc: func() string { return commit().Author }, MaxLines: 1,
 									Style: core.Style{FlexShrink: core.NoShrink, TextOverflow: core.EllipsizeTail, FontSize: labelSize},
 									StyleFunc: func() core.Style {
@@ -404,7 +561,7 @@ func gitLogRefPills(
 		s := slot
 		children = append(children, core.View{
 			Style: row.Merge(core.Style{
-				Gap: 3, Padding: core.Symmetric(1, 5), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink,
+				Gap: 3, Padding: core.Symmetric(0, 4), Height: core.Pt(16), CornerRadius: 3, BorderWidth: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Overflow: core.Hidden,
 			}),
 			StyleFunc: func() core.Style {
 				ref, ok := slotRef(s)
@@ -415,7 +572,7 @@ func gitLogRefPills(
 				c := role(cx, colorRole)()
 				return core.Style{
 					Background:  c.Faded(.14),
-					BorderColor: c.Faded(.38),
+					BorderColor: c.Faded(.32),
 				}
 			},
 			Children: []core.Node{
@@ -426,7 +583,7 @@ func gitLogRefPills(
 					}
 					icon, _, _ := gitLogRefVisual(ref)
 					return icon
-				}, 11, func() core.Color {
+				}, 10, func() core.Color {
 					ref, ok := slotRef(s)
 					if !ok || ref.Current {
 						var none core.Color
@@ -443,7 +600,7 @@ func gitLogRefPills(
 						return ""
 					},
 					MaxLines: 1,
-					Style:    core.Style{FontSize: tinySize, MaxWidth: core.Pt(92), TextOverflow: core.EllipsizeTail},
+					Style:    core.Style{FontSize: tinySize, MaxWidth: core.Pt(88), TextOverflow: core.EllipsizeTail},
 					StyleFunc: func() core.Style {
 						ref, ok := slotRef(s)
 						if !ok {
@@ -465,7 +622,7 @@ func gitLogRefPills(
 			return "+" + strconv.Itoa(overflow)
 		},
 		MaxLines: 1,
-		Style:    core.Style{FontSize: tinySize, FontFamily: codeFont, Padding: core.Symmetric(1, 4), CornerRadius: 4, FlexShrink: core.NoShrink},
+		Style:    core.Style{FontSize: tinySize, FontFamily: codeFont, Padding: core.Symmetric(0, 4), CornerRadius: 3, FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style {
 			_, overflow := resolve()
 			if overflow <= 0 {
@@ -475,7 +632,8 @@ func gitLogRefPills(
 		},
 	})
 	return core.View{
-		Style: row.Merge(core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 3, Overflow: core.Hidden}),
+		TestID: "git-log.refs",
+		Style:  row.Merge(core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 3, Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			vis, _ := resolve()
 			if len(vis) == 0 {

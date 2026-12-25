@@ -60,7 +60,8 @@ func TestGitToolWindowLayoutAndPreview(t *testing.T) {
 	app := startLocalProject(t, root)
 	app.WaitFor("id:git.head", uiWait)
 	app.Press("id:git.toggle")
-	app.WaitFor("id:git-log.branches >> role:treeitem \"main\"", uiWait)
+	app.WaitFor("id:git-log.branches >> role:treeitem \"origin\"", uiWait)
+	app.WaitFor("id:git-log.branches >> role:treeitem \"main\" >> nth=0", uiWait)
 	app.WaitFor("id:git-log.details-column >> text:Select a commit to view changes", uiWait)
 	if app.Exists("id:git-tool-window >> role:tab Local Changes") {
 		t.Fatal("the Git tool window shows Local Changes with non-modal commits")

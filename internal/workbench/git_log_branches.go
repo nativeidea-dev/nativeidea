@@ -220,6 +220,16 @@ func (w *workbench) gitLogBranchContextMenu(cx *core.Scope, tree *projectTree, r
 			OnSelect: func() { w.selectGitLogBranch(tree, gitLogBranch{ref: ref.FullName, label: ref.Name}, clear) },
 		},
 	)
+	if ref.Kind == workspace.GitLocalBranch || ref.Kind == workspace.GitRemoteBranch {
+		favLabel := tr.GitAddToFavorites()
+		if w.isFavoriteGitRef(tree.root.Path, ref) {
+			favLabel = tr.GitRemoveFromFavorites()
+		}
+		items = append(items, desktop.MenuItem{
+			Label:    favLabel,
+			OnSelect: func() { w.toggleFavoriteGitRef(tree.root.Path, ref, nil) },
+		})
+	}
 	if (ref.Kind == workspace.GitLocalBranch && !ref.Current) || ref.Kind == workspace.GitTag {
 		label := tr.DeleteGitBranch()
 		if ref.Kind == workspace.GitTag {
@@ -237,9 +247,90 @@ func (w *workbench) gitLogBranchContextMenu(cx *core.Scope, tree *projectTree, r
 	return items
 }
 
+const gitLogRemoteFolderPrefix = "remote:"
+
+func sortGitLogBranches(list []workspace.GitRef, isFav func(workspace.GitRef) bool) {
+	slices.SortFunc(list, func(a, b workspace.GitRef) int {
+		ra, rb := gitBranchRank(a, isFav(a)), gitBranchRank(b, isFav(b))
+		if ra != rb {
+			return ra - rb
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+}
+
+func buildGitLogRemoteTreeItems(refs []workspace.GitRef, filter string, isFav func(workspace.GitRef) bool) base.TreeItem {
+	type remoteGroup struct {
+		name string
+		refs []workspace.GitRef
+	}
+	byRemote := make(map[string]*remoteGroup)
+	var remoteOrder []string
+	var ungrouped []workspace.GitRef
+	for _, ref := range refs {
+		if ref.Kind != workspace.GitRemoteBranch {
+			continue
+		}
+		remoteName, branchName, hasSlash := strings.Cut(ref.Name, "/")
+		if filter != "" {
+			if !strings.Contains(strings.ToLower(ref.Name), filter) &&
+				(!hasSlash || !strings.Contains(strings.ToLower(branchName), filter)) {
+				continue
+			}
+		}
+		if hasSlash && remoteName != "" && branchName != "" {
+			g, ok := byRemote[remoteName]
+			if !ok {
+				g = &remoteGroup{name: remoteName}
+				byRemote[remoteName] = g
+				remoteOrder = append(remoteOrder, remoteName)
+			}
+			g.refs = append(g.refs, ref)
+		} else {
+			ungrouped = append(ungrouped, ref)
+		}
+	}
+	slices.SortFunc(remoteOrder, func(a, b string) int {
+		if a == "origin" && b != "origin" {
+			return -1
+		}
+		if b == "origin" && a != "origin" {
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a), strings.ToLower(b))
+	})
+	root := base.TreeItem{ID: "remote"}
+	for _, remoteName := range remoteOrder {
+		g := byRemote[remoteName]
+		sortGitLogBranches(g.refs, isFav)
+		folder := base.TreeItem{
+			ID:       gitLogRemoteFolderPrefix + remoteName,
+			Label:    remoteName,
+			Children: make([]base.TreeItem, 0, len(g.refs)),
+		}
+		for _, ref := range g.refs {
+			_, branchName, _ := strings.Cut(ref.Name, "/")
+			folder.Children = append(folder.Children, base.TreeItem{
+				ID:    ref.FullName,
+				Label: branchName,
+			})
+		}
+		root.Children = append(root.Children, folder)
+	}
+	sortGitLogBranches(ungrouped, isFav)
+	for _, ref := range ungrouped {
+		root.Children = append(root.Children, base.TreeItem{
+			ID:    ref.FullName,
+			Label: ref.Name,
+		})
+	}
+	return root
+}
+
 func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *core.Signal[bool], clear func()) core.Node {
 	tr := locales.For(cx)
 	query := core.NewSignal(cx, "")
+	searchFocused := core.NewSignal(cx, false)
 	refs := core.NewSignalFunc(cx, []workspace.GitRef(nil), slices.Equal)
 	submodules := core.NewSignalFunc(cx, []workspace.GitSubmodule(nil), slices.Equal)
 	cx.Effect(func() {
@@ -269,13 +360,44 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 		}
 		return m
 	}, nil)
-	group := func(id string, label func() string, kind workspace.GitRefKind) base.TreeItem {
-		item := base.TreeItem{ID: id, Label: label()}
+	isFav := func(ref workspace.GitRef) bool {
+		return w.isFavoriteGitRef(tree.root.Path, ref)
+	}
+	localGroup := func() base.TreeItem {
+		item := base.TreeItem{ID: "local", Label: tr.GitLogLocal()}
 		filter := strings.ToLower(strings.TrimSpace(query.Get()))
+		var matched []workspace.GitRef
 		for _, ref := range refs.Get() {
-			if ref.Kind == kind && strings.Contains(strings.ToLower(ref.Name), filter) {
-				item.Children = append(item.Children, base.TreeItem{ID: ref.FullName, Label: ref.Name})
+			if ref.Kind == workspace.GitLocalBranch && strings.Contains(strings.ToLower(ref.Name), filter) {
+				matched = append(matched, ref)
 			}
+		}
+		sortGitLogBranches(matched, isFav)
+		for _, ref := range matched {
+			item.Children = append(item.Children, base.TreeItem{ID: ref.FullName, Label: ref.Name})
+		}
+		return item
+	}
+	remoteGroup := func() base.TreeItem {
+		filter := strings.ToLower(strings.TrimSpace(query.Get()))
+		item := buildGitLogRemoteTreeItems(refs.Get(), filter, isFav)
+		item.Label = tr.GitLogRemote()
+		return item
+	}
+	tagsGroup := func() base.TreeItem {
+		item := base.TreeItem{ID: "tags", Label: tr.GitTags()}
+		filter := strings.ToLower(strings.TrimSpace(query.Get()))
+		var matched []workspace.GitRef
+		for _, ref := range refs.Get() {
+			if ref.Kind == workspace.GitTag && strings.Contains(strings.ToLower(ref.Name), filter) {
+				matched = append(matched, ref)
+			}
+		}
+		slices.SortFunc(matched, func(a, b workspace.GitRef) int {
+			return compareNaturalDesc(a.Name, b.Name)
+		})
+		for _, ref := range matched {
+			item.Children = append(item.Children, base.TreeItem{ID: ref.FullName, Label: ref.Name})
 		}
 		return item
 	}
@@ -296,66 +418,129 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 		}
 		return item
 	}
+	treeItems := core.NewMemoFunc(cx, func() []base.TreeItem {
+		var items []base.TreeItem
+		if strings.Contains(strings.ToLower(tr.GitLogCurrentHead()), strings.ToLower(query.Get())) {
+			items = append(items, base.TreeItem{ID: "HEAD", Label: tr.GitLogCurrentHead()})
+		}
+		for _, item := range []base.TreeItem{
+			localGroup(),
+			remoteGroup(),
+			tagsGroup(),
+			submodulesGroup(),
+		} {
+			if len(item.Children) > 0 {
+				items = append(items, item)
+			}
+		}
+		return items
+	}, nil)
 	expanded := core.NewSignalFunc(cx, []string{"local", "remote", "tags", "submodules"}, slices.Equal)
+	seenRemotes := make(map[string]bool)
+	cx.Effect(func() {
+		var newlyDiscovered []string
+		for _, ref := range refs.Get() {
+			if ref.Kind != workspace.GitRemoteBranch {
+				continue
+			}
+			if remoteName, _, ok := strings.Cut(ref.Name, "/"); ok && remoteName != "" {
+				folderID := gitLogRemoteFolderPrefix + remoteName
+				if !seenRemotes[folderID] {
+					seenRemotes[folderID] = true
+					newlyDiscovered = append(newlyDiscovered, folderID)
+				}
+			}
+		}
+		if len(newlyDiscovered) > 0 {
+			expanded.Update(func(cur []string) []string {
+				next := slices.Clone(cur)
+				for _, id := range newlyDiscovered {
+					if !slices.Contains(next, id) {
+						next = append(next, id)
+					}
+				}
+				return next
+			})
+		}
+	})
 	pick := func(id string) {
 		if id == "HEAD" {
 			w.selectGitLogBranch(tree, gitLogBranch{ref: id, label: id}, clear)
 			return
 		}
-		if strings.HasPrefix(id, gitSubmoduleRowPrefix) {
+		if strings.HasPrefix(id, gitSubmoduleRowPrefix) || strings.HasPrefix(id, gitLogRemoteFolderPrefix) {
 			return
 		}
 		if ref, ok := refByID.Get()[id]; ok {
 			w.selectGitLogBranch(tree, gitLogBranch{ref: id, label: ref.Name}, clear)
 		}
 	}
-	add := iconButton(cx, "git-log.new-branch", tr.NewGitBranch, icons.Plus, 22, func() { w.runAction(gitNewBranchID) })
+	add := iconButton(cx, "git-log.new-branch", tr.NewGitBranch, icons.Plus, 20, func() { w.runAction(gitNewBranchID) })
 	add.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
-	expandAll := iconButton(cx, "git-log.expand-branches", tr.GitLogExpandBranches, icons.ExpandAll, 22, func() {
-		expanded.Set([]string{"local", "remote", "tags", "submodules"})
+	fetchBtn := iconButton(cx, "git-log.fetch-branches", tr.GitFetch, icons.GitFetch, 20, func() { w.runAction(gitFetchID) })
+	fetchBtn.Disabled = func() bool { return w.gitWriteReason(tr) != "" }
+	expandAll := iconButton(cx, "git-log.expand-branches", tr.GitLogExpandBranches, icons.ExpandAll, 20, func() {
+		expanded.Set(collectTreeFolderIDs(treeItems.Get()))
 	})
-	collapseAll := iconButton(cx, "git-log.collapse-branches", tr.GitLogCollapseBranches, icons.CollapseAll, 22, func() {
+	collapseAll := iconButton(cx, "git-log.collapse-branches", tr.GitLogCollapseBranches, icons.CollapseAll, 20, func() {
 		expanded.Set(nil)
 	})
+	colors := ui.ColorsOf(cx)
+	branchSearchBox := core.View{
+		Style: row.Merge(core.Style{
+			Gap: 4, Height: core.Pt(24), Padding: core.Symmetric(0, 6), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink,
+		}),
+		StyleFunc: func() core.Style {
+			border := colors.FieldBorder()
+			if searchFocused.Get() {
+				border = colors.Accent()
+			}
+			return core.Style{Background: colors.Field(), BorderColor: border}
+		},
+		Children: []core.Node{
+			icons.View(icons.Search, 12, role(cx, "textMuted")),
+			base.Input{
+				Ref: &tree.git.branchSearchRef, TestID: "git-log.branch-search",
+				LabelFunc: tr.GitLogBranchSearch, PlaceholderFunc: tr.GitLogBranchSearch,
+				Value: query.Get, OnChange: query.Set, NoAutoCorrect: true,
+				OnFocus: func() { searchFocused.Set(true) },
+				OnBlur:  func() { searchFocused.Set(false) },
+				Style: fill.Merge(core.Style{
+					Height: core.Pt(22), MinWidth: core.Pt(40), Padding: core.Edges{},
+					FontSize: labelSize, BorderWidth: 0, Background: core.Transparent,
+				}),
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Color: colors.Text(), PlaceholderColor: colors.Faint(),
+						SelectionColor: cx.Palette().Selection, CaretColor: colors.Accent(),
+					}
+				},
+			},
+		},
+	}
 	return core.View{Style: row.Merge(fill), Children: []core.Node{
-		core.View{Style: core.Style{Width: core.Pt(24), Padding: core.Edges{Top: 3}, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch},
+		core.View{Style: core.Style{Width: core.Pt(24), Gap: 2, Padding: core.Edges{Top: 4}, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch},
 			Children: []core.Node{
-				iconButton(cx, "git-log.hide-branches", tr.GitLogHideBranches, icons.Left, 22, func() {
+				iconButton(cx, "git-log.hide-branches", tr.GitLogHideBranches, icons.Left, 20, func() {
 					visible.Set(false)
 					cx.Post(tree.git.logRef.Focus)
 				}),
 				add,
+				fetchBtn,
+				iconButton(cx, "git-log.refresh-branches", tr.RefreshGit, icons.Refresh, 20, func() { w.refreshGit(tree) }),
 				expandAll,
 				collapseAll,
-				iconButton(cx, "git-log.refresh-branches", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
 			}},
 		core.View{Style: core.Style{Width: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
-		core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(2, 6), Gap: 2, AlignSelf: core.AlignStretch}), Children: []core.Node{
-			ui.Input{Ref: &tree.git.branchSearchRef, TestID: "git-log.branch-search", LabelFunc: tr.GitLogBranchSearch, PlaceholderFunc: tr.GitLogBranchSearch,
-				Value: query.Get, OnChange: query.Set, NoAutoCorrect: true, Style: core.Style{Height: core.Pt(28)}},
-			base.Tree{TestID: "git-log.branches", Label: tr.GitLogBranches(), Style: fill, EstimatedSize: w.metrics().row,
+		core.View{Style: fill.Merge(core.Style{Padding: core.Symmetric(4, 6), Gap: 4, AlignSelf: core.AlignStretch}), Children: []core.Node{
+			branchSearchBox,
+			base.Tree{TestID: "git-log.branches", Label: tr.GitLogBranches(), Style: fill, EstimatedSize: gitLogRowHeight,
 				Expanded: expanded.Get, OnExpandedChange: expanded.Set,
 				Selected: func() *string { ref := tree.git.logBranch.Get().ref; return &ref }, OnSelectedChange: pick, OnAction: pick,
-				Items: func() []base.TreeItem {
-					var items []base.TreeItem
-					if strings.Contains(strings.ToLower(tr.GitLogCurrentHead()), strings.ToLower(query.Get())) {
-						items = append(items, base.TreeItem{ID: "HEAD", Label: tr.GitLogCurrentHead()})
-					}
-					for _, item := range []base.TreeItem{
-						group("local", tr.GitLogLocal, workspace.GitLocalBranch),
-						group("remote", tr.GitLogRemote, workspace.GitRemoteBranch),
-						group("tags", tr.GitTags, workspace.GitTag),
-						submodulesGroup(),
-					} {
-						if len(item.Children) > 0 {
-							items = append(items, item)
-						}
-					}
-					return items
-				},
+				Items: treeItems.Get,
 				ItemStyleFunc: func() core.Style {
 					p := cx.Palette()
-					return core.Style{Height: core.Pt(w.metrics().row), CornerRadius: 4,
+					return core.Style{Height: core.Pt(gitLogRowHeight), CornerRadius: 4,
 						Hover: &core.Style{Background: p.SurfaceHover}, AriaSelected: &core.Style{Background: p.Colors["inactiveRow"]}}
 				},
 				Row: func(cx *core.Scope, rowInfo base.TreeRow) core.Node {
@@ -366,7 +551,7 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 					}
 					disclosure := base.Button{
 						LabelFunc: tr.ToggleFolder,
-						Style:     core.Style{Width: core.Pt(16), Height: core.Pt(16), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 3, FlexShrink: core.NoShrink},
+						Style:     core.Style{Width: core.Pt(14), Height: core.Pt(14), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 3, FlexShrink: core.NoShrink},
 						StyleFunc: func() core.Style {
 							entry := rowInfo.Entry()
 							if entry.ID == "HEAD" || strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) || !entry.Folder {
@@ -381,13 +566,13 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 									return icons.ChevronDown
 								}
 								return icons.ChevronRight
-							}, 12, role(cx, "textMuted")),
+							}, 11, role(cx, "textMuted")),
 						},
 					}
 					return core.View{
 						Style: row.Merge(core.Style{Gap: 5}),
 						StyleFunc: func() core.Style {
-							return core.Style{Padding: core.Edges{Left: 4 + 16*core.Points(rowInfo.Entry().Depth), Right: 4}}
+							return core.Style{Padding: core.Edges{Left: 4 + 14*core.Points(rowInfo.Entry().Depth), Right: 4}}
 						},
 						OnContextMenu: func(event core.ContextMenuEvent) {
 							entry := rowInfo.Entry()
@@ -426,23 +611,23 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 										return icons.CurrentBranch
 									case ref.Kind == workspace.GitTag:
 										return icons.Tag
+									case isFav(ref):
+										return icons.Favorite
 									}
 								}
 								return icons.Branch
-							}, 14, func() core.Color {
+							}, 13, func() core.Color {
 								entry := rowInfo.Entry()
 								if entry.ID != "HEAD" && !strings.HasPrefix(entry.ID, gitSubmoduleRowPrefix) && !entry.Folder {
 									if ref, isRef := lookupRef(); isRef {
 										switch {
-										case ref.Current:
+										case ref.Current, isFav(ref):
 											var none core.Color
 											return none
 										case ref.Kind == workspace.GitTag:
 											return role(cx, "warning")()
-										case ref.Kind == workspace.GitRemoteBranch:
-											return role(cx, "info")()
 										default:
-											return role(cx, "vcsAdded")()
+											return role(cx, "textMuted")()
 										}
 									}
 								}
@@ -451,12 +636,28 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 							core.Text{
 								ContentFunc: func() string { return rowInfo.Entry().Label },
 								MaxLines:    1,
-								Style:       fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
+								Style:       core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail},
 								StyleFunc: func() core.Style {
-									if ref, isRef := lookupRef(); isRef && ref.Current {
+									if ref, isRef := lookupRef(); isRef && (ref.Current || isFav(ref)) {
 										return core.Style{FontWeight: ui.Semibold}
 									}
 									return core.Style{}
+								},
+							},
+							core.Text{
+								ContentFunc: func() string {
+									if ref, isRef := lookupRef(); isRef && ref.Current {
+										return tr.GitLogCurrentBranchTag()
+									}
+									return ""
+								},
+								MaxLines: 1,
+								Style:    core.Style{FontSize: tinySize, FlexShrink: core.NoShrink},
+								StyleFunc: func() core.Style {
+									if ref, isRef := lookupRef(); isRef && ref.Current {
+										return core.Style{Color: role(cx, "textMuted")()}
+									}
+									return core.Style{Display: core.DisplayNone}
 								},
 							},
 							core.Text{
@@ -500,6 +701,7 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 
 func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLogFilterState) core.Node {
 	tr, g := locales.For(cx), tree.git
+	colors := ui.ColorsOf(cx)
 	refs := core.NewSignalFunc(cx, []workspace.GitRef(nil), slices.Equal)
 	cx.Effect(func() {
 		g.refresh.Get()
@@ -515,20 +717,10 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		}()
 	})
 
-	search := ui.Input{
-		Ref: st.searchRef, TestID: "git-log.search", LabelFunc: tr.SearchGitLog, PlaceholderFunc: tr.SearchGitLog,
-		NoAutoCorrect: true, Value: st.query.Get, Style: core.Style{Height: core.Pt(26), FlexGrow: 1, MinWidth: core.Pt(110), MaxWidth: core.Pt(190)},
-		OnFocus: func() { st.searchFocused.Set(true) },
-		OnBlur:  func() { st.searchFocused.Set(false) },
-		OnChange: func(value string) {
-			g.logQueries[st.tab] = value
-			cx.Batch(func() { st.query.Set(value); st.limit.Set(gitLogPage) })
-		},
-	}
-
-	toggleBtn := func(testID string, label func() string, icon icons.Name, active func() bool, toggle func()) core.Node {
-		b := iconButton(cx, testID, label, icon, 22, toggle)
+	inlineToggleBtn := func(testID string, label func() string, icon icons.Name, active func() bool, toggle func()) core.Node {
+		b := iconButton(cx, testID, label, icon, 18, toggle)
 		b.Selected = active
+		b.Style = b.Style.Merge(core.Style{CornerRadius: 3, FlexShrink: core.NoShrink})
 		b.StyleFunc = func() core.Style {
 			s := hoverStyle(cx)
 			if active() {
@@ -539,36 +731,96 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		return b
 	}
 
+	searchBox := core.View{
+		TestID: "git-log.search-box",
+		Style: row.Merge(core.Style{
+			Gap: 1, Height: core.Pt(24), Padding: core.Edges{Left: 4, Right: 2},
+			CornerRadius: 4, BorderWidth: 1, FlexGrow: 1, FlexShrink: core.Shrink(1),
+			MinWidth: core.Pt(68), MaxWidth: core.Pt(190),
+		}),
+		StyleFunc: func() core.Style {
+			border := colors.FieldBorder()
+			if st.searchFocused.Get() {
+				border = colors.Accent()
+			}
+			return core.Style{Background: colors.Field(), BorderColor: border}
+		},
+		Children: []core.Node{
+			icons.View(icons.Search, 11, role(cx, "textMuted")),
+			base.Input{
+				Ref: st.searchRef, TestID: "git-log.search", LabelFunc: tr.SearchGitLog, PlaceholderFunc: tr.SearchGitLog,
+				NoAutoCorrect: true, Value: st.query.Get,
+				Style: fill.Merge(core.Style{
+					Height: core.Pt(22), MinWidth: core.Pt(20), Padding: core.Edges{},
+					FontSize: labelSize, BorderWidth: 0, Background: core.Transparent,
+				}),
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Color: colors.Text(), PlaceholderColor: colors.Faint(),
+						SelectionColor: cx.Palette().Selection, CaretColor: colors.Accent(),
+					}
+				},
+				OnFocus: func() { st.searchFocused.Set(true) },
+				OnBlur:  func() { st.searchFocused.Set(false) },
+				OnChange: func(value string) {
+					g.logQueries[st.tab] = value
+					cx.Batch(func() { st.query.Set(value); st.limit.Set(gitLogPage) })
+				},
+			},
+			inlineToggleBtn("git-log.regex", tr.GitLogRegex, icons.Regex, st.regex.Get, func() {
+				cx.Batch(func() { st.regex.Set(!st.regex.Get()); st.limit.Set(gitLogPage) })
+			}),
+			inlineToggleBtn("git-log.match-case", tr.GitLogMatchCase, icons.MatchCase, st.matchCase.Get, func() {
+				cx.Batch(func() { st.matchCase.Set(!st.matchCase.Get()); st.limit.Set(gitLogPage) })
+			}),
+		},
+	}
+
 	filterPill := func(testID, clearID string, active func() bool, label func() string, items func() []desktop.MenuItem, onClear func()) core.Node {
 		btn := base.Button{
 			TestID:    testID,
 			LabelFunc: label,
 			Style: row.Merge(core.Style{
-				Gap: 3, Height: core.Pt(24), Padding: core.Symmetric(0, 7), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink,
+				Gap: 1, Height: core.Pt(22), Padding: core.Symmetric(0, 3), CornerRadius: 4, FlexShrink: core.NoShrink,
 			}),
 			StyleFunc: func() core.Style {
-				p := cx.Palette()
 				s := hoverStyle(cx)
-				s.BorderColor = p.Colors["line"]
 				s.Color = role(cx, "strong")()
 				if active() {
-					s.Background = p.Selection
-					s.BorderColor = p.Accent.Faded(.45)
+					s.Background = core.Transparent
+					s.Padding = core.Edges{Left: 4, Right: 1}
 				}
 				return s
 			},
 			Children: []core.Node{
-				core.Text{ContentFunc: label, MaxLines: 1, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(130), TextOverflow: core.EllipsizeTail}},
-				icons.View(icons.ChevronDown, 10, role(cx, "textMuted")),
+				core.Text{ContentFunc: label, MaxLines: 1, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(92), TextOverflow: core.EllipsizeTail}},
+				core.View{
+					Style: core.Style{FlexShrink: core.NoShrink},
+					StyleFunc: func() core.Style {
+						if active() {
+							return core.Style{Display: core.DisplayNone}
+						}
+						return core.Style{}
+					},
+					Children: []core.Node{icons.View(icons.ChevronDown, 10, role(cx, "textMuted"))},
+				},
 			},
 		}
 		pill := popupButton(btn, items)
 		return core.View{
-			Style: row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
+			Style: row.Merge(core.Style{Gap: 0, Height: core.Pt(22), CornerRadius: 4, FlexShrink: core.NoShrink}),
+			StyleFunc: func() core.Style {
+				if active() {
+					return core.Style{Background: cx.Palette().Selection, Padding: core.Edges{Right: 2}}
+				}
+				return core.Style{}
+			},
 			Children: []core.Node{
 				pill,
 				core.Show{When: active, Then: func(cx *core.Scope) core.Node {
-					return iconButton(cx, clearID, tr.GitLogFilterClear, icons.Close, 18, onClear)
+					clearBtn := iconButton(cx, clearID, tr.GitLogFilterClear, icons.Close, 16, onClear)
+					clearBtn.Style = clearBtn.Style.Merge(core.Style{CornerRadius: 3})
+					return clearBtn
 				}},
 			},
 		}
@@ -777,7 +1029,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		}))
 	}
 
-	graphOptionsBtn := popupButton(iconButton(cx, "git-log.graph-options", tr.GitLogGraphOptions, icons.Sliders, 22, nil), func() []desktop.MenuItem {
+	graphOptionsBtn := popupButton(iconButton(cx, "git-log.graph-options", tr.GitLogGraphOptions, icons.Sliders, 18, nil), func() []desktop.MenuItem {
 		opts := g.logOptions.Get()
 		return []desktop.MenuItem{
 			{Label: tr.GitLogSortByCommitDate(), Checkable: true, Checked: opts.SortOrder == workspace.GitLogSortDate,
@@ -797,7 +1049,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		}
 	})
 
-	viewOptionsBtn := popupButton(iconButton(cx, "git-log.view-options", tr.GitLogViewOptions, icons.Eye, 22, nil), func() []desktop.MenuItem {
+	viewOptionsBtn := popupButton(iconButton(cx, "git-log.view-options", tr.GitLogViewOptions, icons.Eye, 18, nil), func() []desktop.MenuItem {
 		opts := g.logOptions.Get()
 		return []desktop.MenuItem{
 			{Label: tr.GitLogShowColumnHeaders(), Checkable: true, Checked: !opts.HideColumnHeaders,
@@ -820,6 +1072,10 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.HideDetails = !p.HideDetails }) }},
 			{Label: tr.GitLogShowDiffPreview(), Checkable: true, Checked: !opts.HideDiffPreview,
 				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.HideDiffPreview = !p.HideDiffPreview }) }},
+			{Label: tr.GitLogCompactMiddlePackages(), Checkable: true, Checked: !opts.DisableCompactFolders,
+				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.DisableCompactFolders = !p.DisableCompactFolders }) }},
+			{Label: tr.GitLogMergeFirstParentDiff(), Checkable: true, Checked: opts.MergeFirstParentDiff,
+				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.MergeFirstParentDiff = !p.MergeFirstParentDiff }) }},
 			{Separator: true},
 			{Label: tr.GitLogHighlightMyCommits(), Checkable: true, Checked: opts.HighlightMyCommits,
 				OnSelect: func() { updateOpt(func(p *gitLogViewOptions) { p.HighlightMyCommits = !p.HighlightMyCommits }) }},
@@ -828,7 +1084,7 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		}
 	})
 
-	bookmarksBtn := popupButton(iconButton(cx, "git-log.bookmarks", tr.GitLogBookmarkedCommits, icons.Bookmark, 22, nil), func() []desktop.MenuItem {
+	bookmarksBtn := popupButton(iconButton(cx, "git-log.bookmarks", tr.GitLogBookmarkedCommits, icons.Bookmark, 18, nil), func() []desktop.MenuItem {
 		marks := g.logBookmarks.Get()
 		if len(marks) == 0 {
 			return []desktop.MenuItem{{Label: tr.NoGitCommits(), Disabled: true}}
@@ -845,36 +1101,36 @@ func (w *workbench) gitLogFilterBar(cx *core.Scope, tree *projectTree, st *gitLo
 		return items
 	})
 
-	cherryPickBtn := iconButton(cx, "git-log.cherry-pick", tr.GitCherryPickCommit, icons.GitResolve, 22, func() {
+	cherryPickBtn := iconButton(cx, "git-log.cherry-pick", tr.GitCherryPickCommit, icons.GitResolve, 18, func() {
 		w.applyGitLogCommits(tree, st.selected(), workspace.GitCherryPick)
 	})
 	cherryPickBtn.Disabled = func() bool { return !w.canApplyGitLogCommits(tree, st.selected()) }
 
 	controls := []core.Node{
-		search,
-		toggleBtn("git-log.match-case", tr.GitLogMatchCase, icons.MatchCase, st.matchCase.Get, func() {
-			cx.Batch(func() { st.matchCase.Set(!st.matchCase.Get()); st.limit.Set(gitLogPage) })
-		}),
-		toggleBtn("git-log.regex", tr.GitLogRegex, icons.Regex, st.regex.Get, func() {
-			cx.Batch(func() { st.regex.Set(!st.regex.Get()); st.limit.Set(gitLogPage) })
-		}),
+		core.Show{When: func() bool { return st.tab.kind == gitLogTab && !st.branchVisible.Get() }, Then: func(cx *core.Scope) core.Node {
+			return iconButton(cx, "git-log.show-branches", tr.GitLogBranches, icons.Branch, 18, func() { st.branchVisible.Set(true) })
+		}},
+		searchBox,
 		branchFilter,
 		userFilterBtn,
 		dateFilterBtn,
 		pathsFilterBtn,
-		core.Show{When: func() bool { return st.tab.kind == gitLogTab && !st.branchVisible.Get() }, Then: func(cx *core.Scope) core.Node {
-			return iconButton(cx, "git-log.show-branches", tr.GitLogBranches, icons.Branch, 22, func() { st.branchVisible.Set(true) })
-		}},
-		iconButton(cx, "git-log.go-to-ref", tr.GitLogGoToRef, icons.Search, 22, st.goToRef),
-		bookmarksBtn,
-		cherryPickBtn,
-		graphOptionsBtn,
-		viewOptionsBtn,
-		iconButton(cx, "git-log.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
+		core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
+		core.View{
+			Style: row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
+			Children: []core.Node{
+				bookmarksBtn,
+				cherryPickBtn,
+				iconButton(cx, "git-log.refresh", tr.RefreshGit, icons.Refresh, 18, func() { w.refreshGit(tree) }),
+				graphOptionsBtn,
+				viewOptionsBtn,
+				iconButton(cx, "git-log.go-to-ref", tr.GitLogGoToRef, icons.Search, 18, st.goToRef),
+			},
+		},
 	}
 	return core.View{
 		TestID:   "git-log.filter-bar",
-		Style:    row.Merge(core.Style{Gap: 4, MinHeight: core.Pt(30), Wrap: core.Wrap, AlignContent: core.AlignCenter, FlexShrink: core.NoShrink}),
+		Style:    row.Merge(core.Style{Gap: 2, Height: core.Pt(28), Padding: core.Symmetric(0, 4), FlexShrink: core.NoShrink, Overflow: core.Hidden}),
 		Children: controls,
 	}
 }

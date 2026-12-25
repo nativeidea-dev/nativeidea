@@ -118,6 +118,43 @@ func validGitHubSlug(s string) bool {
 	return true
 }
 
+// IsGitHubHost reports whether host is github.com or a standard GitHub
+// Enterprise domain (github.*, *.github.*, ghe.*). Generic non-GitHub hosts
+// such as GitLab, Bitbucket, or raw IP addresses return false unless matched
+// explicitly against configured enterprise account hosts.
+func IsGitHubHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	return h == "github.com" ||
+		strings.HasSuffix(h, ".github.com") ||
+		strings.HasPrefix(h, "github.") ||
+		strings.Contains(h, ".github.") ||
+		strings.HasPrefix(h, "ghe.")
+}
+
+// HasGitHubRemote reports whether any remote in remotes points to GitHub.com,
+// a standard GitHub Enterprise host, or one of the explicitly configured hosts.
+func HasGitHubRemote(remotes []GitRemote, extraHosts []string) bool {
+	configured := make(map[string]bool, len(extraHosts))
+	for _, h := range extraHosts {
+		if norm := strings.ToLower(strings.TrimSpace(h)); norm != "" {
+			configured[norm] = true
+		}
+	}
+	for _, remote := range remotes {
+		ref, ok := ParseGitHubRemote(remote.URL)
+		if !ok {
+			continue
+		}
+		if IsGitHubHost(ref.Host) || configured[ref.Host] {
+			return true
+		}
+	}
+	return false
+}
+
 // GitHubRemotes discovers remotes on the repository that parse as owner/repo
 // GitHub-compatible hosts, ordered with origin and upstream first.
 func (f *Folder) GitHubRemotes(ctx context.Context) ([]GitHubRepoRef, error) {

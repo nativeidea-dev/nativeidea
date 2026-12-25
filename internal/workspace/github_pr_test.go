@@ -44,6 +44,55 @@ func TestParseGitHubRemote(t *testing.T) {
 	}
 }
 
+func TestIsGitHubHostAndHasGitHubRemote(t *testing.T) {
+	hostCases := []struct {
+		host string
+		want bool
+	}{
+		{"github.com", true},
+		{"sub.github.com", true},
+		{"github.corp.example", true},
+		{"git.github.internal", true},
+		{"ghe.internal", true},
+		{"gitlab.com", false},
+		{"bitbucket.org", false},
+		{"192.168.10.20", false},
+		{"git.corp.example", false},
+		{"", false},
+	}
+	for _, tc := range hostCases {
+		if got := IsGitHubHost(tc.host); got != tc.want {
+			t.Errorf("IsGitHubHost(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+
+	if HasGitHubRemote(nil, nil) {
+		t.Fatal("empty remotes reported GitHub remote")
+	}
+	localOnly := []GitRemote{{Name: "origin", URL: "/tmp/local/bare.git"}}
+	if HasGitHubRemote(localOnly, nil) {
+		t.Fatal("local path remote reported GitHub remote")
+	}
+	nonGitHub := []GitRemote{
+		{Name: "origin", URL: "http://192.168.10.20/team/app.git"},
+		{Name: "mirror", URL: "https://gitlab.com/team/app.git"},
+	}
+	if HasGitHubRemote(nonGitHub, nil) {
+		t.Fatal("non-GitHub remotes reported GitHub remote")
+	}
+	githubRemote := []GitRemote{{Name: "origin", URL: "https://github.com/acme/demo.git"}}
+	if !HasGitHubRemote(githubRemote, nil) {
+		t.Fatal("github.com remote was not recognized")
+	}
+	customGHE := []GitRemote{{Name: "origin", URL: "https://git.corp.example/acme/demo.git"}}
+	if HasGitHubRemote(customGHE, nil) {
+		t.Fatal("unconfigured custom host should not be recognized as GitHub")
+	}
+	if !HasGitHubRemote(customGHE, []string{"git.corp.example"}) {
+		t.Fatal("configured custom enterprise host should be recognized as GitHub")
+	}
+}
+
 type mockGitHubPRServer struct {
 	mu            sync.Mutex
 	token         string
