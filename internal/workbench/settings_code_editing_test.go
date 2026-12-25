@@ -80,12 +80,20 @@ func TestSettingsCodeEditing(t *testing.T) {
 	app.Focus("label:Code editor")
 	app.Key("f2")
 	app.WaitUntil(uiWait, func() bool {
-		return app.Exists("id:document-error") && app.Find("id:document-error").Text == "fixture warning"
+		return app.Find("id:caret-position").Text == "2:14" &&
+			app.Exists("id:status-bar.message") && app.Find("id:status-bar.message").Text == "fixture warning"
 	})
+	if app.Exists("id:document-error") {
+		t.Fatalf("unexpected top document-error banner: %q", app.Find("id:document-error").Text)
+	}
 	app.ChooseMenu("Navigate", "Next Highlighted Error")
 	app.WaitUntil(uiWait, func() bool {
-		return app.Exists("id:document-error") && app.Find("id:document-error").Text == "fixture error"
+		return app.Find("id:caret-position").Text == "3:15" &&
+			app.Exists("id:status-bar.message") && app.Find("id:status-bar.message").Text == "fixture error"
 	})
+	if app.Exists("id:document-error") {
+		t.Fatalf("unexpected top document-error banner: %q", app.Find("id:document-error").Text)
+	}
 	settings = openSettingsPage(t, app, "Code Editing")
 	if settings.Find(page+".hoverDelay >> role:spinbutton").Text != "850" || settings.Find(page+".priority").Props.Checked ||
 		settings.Find(page+".braces").Props.Checked {

@@ -136,7 +136,7 @@ func (w *workbench) chooseProjectIcon(path string) {
 	tr := locales.For(w.cx)
 	w.cx.PickFiles(core.PickFilesOptions{Title: tr.ChangeProjectIcon(), Types: []string{".svg", ".png"}}, func(files []core.File, err error) {
 		if err != nil {
-			w.folderError.Set(tr.ChangeProjectIconFailed(w.reason(err)))
+			w.reportFolderError(tr.ChangeProjectIconFailed(w.reason(err)))
 		}
 		if err != nil || len(files) == 0 {
 			return
@@ -144,7 +144,7 @@ func (w *workbench) chooseProjectIcon(path string) {
 		source := files[0].Path
 		extension := strings.ToLower(filepath.Ext(source))
 		if extension != ".svg" && extension != ".png" {
-			w.folderError.Set(tr.ProjectIconFormats())
+			w.reportFolderError(tr.ProjectIconFormats())
 			return
 		}
 		w.projectIconRequest++
@@ -163,7 +163,7 @@ func (w *workbench) chooseProjectIcon(path string) {
 					return
 				}
 				if err != nil {
-					w.folderError.Set(tr.ChangeProjectIconFailed(w.reason(err)))
+					w.reportFolderError(tr.ChangeProjectIconFailed(w.reason(err)))
 					return
 				}
 				w.updateProjectAppearance(path, func(p *projectAppearance) { p.Icon = icon })

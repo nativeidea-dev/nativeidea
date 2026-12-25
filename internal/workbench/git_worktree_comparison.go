@@ -26,10 +26,10 @@ func (w *workbench) compareGitWorkingTree(tree *projectTree, ref workspace.GitRe
 				return
 			}
 			if err != nil {
-				w.fileError.Set(w.gitError(err))
+				w.showWorkbenchError("", w.gitError(err))
 				return
 			}
-			w.fileError.Set("")
+			w.clearStatusMessage()
 			tree.git.comparison.Set(&comparison)
 			tree.docks.show(comparePaneID)
 			w.focusDock(tree, comparePaneID, tree.docks.contentRefs[comparePaneID].Focus)

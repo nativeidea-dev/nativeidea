@@ -936,17 +936,20 @@ func TestPythonDualLSPSemanticWorkflowEndToEnd(t *testing.T) {
 		return strings.Contains(w.active.Get().text, "welcome_user")
 	})
 
-	// 12. Verify External Libraries: virtual < Python 3.12.4 > node is safe (no fileError/flicker),
+	// 12. Verify External Libraries: virtual < Python 3.12.4 > node is safe (no status/error/flicker),
 	// and real site-packages/demo_pkg/util.py opens read-only cleanly!
 	app.DoublePress("id:folder-entries >> text:External Libraries")
 	app.WaitFor("id:folder-entries >> text:< Python 3.12.4 >", uiWait)
 	var errBefore string
 	app.Press("id:folder-entries >> text:< Python 3.12.4 >")
 	app.Settle()
-	app.Post(func() { errBefore = w.fileError.Get() })
+	app.Post(func() { errBefore = w.statusMessage.Get() })
 	app.Settle()
 	if errBefore != "" {
-		t.Fatalf("clicking < Python 3.12.4 > virtual node caused fileError: %q", errBefore)
+		t.Fatalf("clicking < Python 3.12.4 > virtual node caused statusMessage: %q", errBefore)
+	}
+	if app.Exists("id:notifications.balloon") {
+		t.Fatal("clicking < Python 3.12.4 > virtual node caused an error notification balloon")
 	}
 	// Open sampleLibFile through openFile (simulating double-click on expanded real file node).
 	app.Post(func() { w.openFile(w.project.Get().root, sampleLibFile, false) })

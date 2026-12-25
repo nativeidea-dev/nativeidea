@@ -245,7 +245,7 @@ func (w *workbench) fileColorMenu(tr locales.Messages, tree *projectTree, path s
 			return s
 		})
 		if err != nil {
-			w.folderError.Set(tr.SettingsSaveFailed(w.reason(err)))
+			w.reportFolderError(tr.SettingsSaveFailed(w.reason(err)))
 		}
 	}
 	items := make([]desktop.MenuItem, 0, 10)

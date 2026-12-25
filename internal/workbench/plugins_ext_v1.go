@@ -2243,7 +2243,7 @@ func (w *workbench) applyPluginCodeAction(tree *projectTree, tab *buffer, item r
 	}
 	if item.action.Edit != nil && strings.TrimSpace(item.action.CommandPayload) == "" {
 		if _, err := w.plugins.applyPluginWorkspaceEdit(tree, item.action.Title, item.action.Edit.CreateFiles, item.action.Edit.Edits, false); err != nil {
-			w.fileError.Set(err.Error())
+			w.showWorkbenchError("", err.Error())
 		}
 		return
 	}
@@ -2288,12 +2288,12 @@ func (w *workbench) applyPluginCodeAction(tree *projectTree, tab *buffer, item r
 				return
 			}
 			if callErr != nil {
-				w.fileError.Set(callErr.Error())
+				w.showWorkbenchError("", callErr.Error())
 				return
 			}
 			if resp.ExecuteEdit != nil {
 				if _, applyErr := w.plugins.applyPluginWorkspaceEdit(tree, item.action.Title, resp.ExecuteEdit.CreateFiles, resp.ExecuteEdit.Edits, false); applyErr != nil {
-					w.fileError.Set(applyErr.Error())
+					w.showWorkbenchError("", applyErr.Error())
 					return
 				}
 			}

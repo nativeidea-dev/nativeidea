@@ -30,6 +30,7 @@ func (w *workbench) installWindowCloseHandlers() {
 	w.workbenches = &[]*workbench{w}
 	cx.Cleanup(func() {
 		w.disposed = true
+		w.clearStatusMessage()
 		w.disposeAllProjectTabs()
 		*w.workbenches = slices.DeleteFunc(*w.workbenches, func(other *workbench) bool { return other == w })
 	})

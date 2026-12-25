@@ -23,7 +23,7 @@ func (w *workbench) pruneLocalHistory(tree *projectTree, limit workspace.LocalHi
 		if err := history.Prune(limit); err != nil {
 			w.cx.Post(func() {
 				if w.project.Get() == tree {
-					w.fileError.Set(locales.LocalHistoryUnavailable(w.cx, w.reason(err)))
+					w.showWorkbenchError("", locales.LocalHistoryUnavailable(w.cx, w.reason(err)))
 				}
 			})
 		}

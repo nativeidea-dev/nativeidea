@@ -30,10 +30,10 @@ func (w *workbench) compareGitBranches(tree *projectTree, ref workspace.GitRef) 
 				return
 			}
 			if err != nil {
-				w.fileError.Set(w.gitError(err))
+				w.showWorkbenchError("", w.gitError(err))
 				return
 			}
-			w.fileError.Set("")
+			w.clearStatusMessage()
 			w.openInput(&editorInput{
 				key:   comparison.Branch + "\x00" + comparison.Current + "\x00" + comparison.Range(true),
 				title: func(tr locales.Messages) string { return tr.GitBranchComparison(comparison.Current, comparison.Branch) },

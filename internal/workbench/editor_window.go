@@ -40,7 +40,7 @@ func (w *workbench) openEditorWindow(tab *buffer) {
 		return child.view()
 	})
 	if win == nil || child == nil {
-		w.fileError.Set(locales.OpenEditorWindowFailed(w.cx, title))
+		w.showWorkbenchError("", locales.OpenEditorWindowFailed(w.cx, title))
 		return
 	}
 	tab.document.sharedWindow = true
@@ -55,7 +55,6 @@ func (w *workbench) editorWindowView(cx *core.Scope) core.Node {
 	}, Children: []core.Node{
 		w.titlebar(cx, core.Text{ContentFunc: func() string { return w.documentWindowTitle(cx) },
 			MaxLines: 1, Style: core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}}),
-		notice(cx, "document-error", w.fileError),
 		core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden, Margin: core.Edges{Left: 6, Right: 6}}),
 			StyleFunc: func() core.Style {
 				return core.Style{Background: cx.Palette().Surface, CornerRadius: w.metrics().radius}
@@ -64,6 +63,7 @@ func (w *workbench) editorWindowView(cx *core.Scope) core.Node {
 				return w.editorLayoutView(cx, w.editorLayout.Get())
 			})}},
 		w.statusBar(cx, nil),
+		w.windowNotificationBalloons(cx),
 	}}
 }
 

@@ -57,7 +57,7 @@ func (w *workbench) findGoUsages() {
 	path, position := tab.path.Get(), workspace.Position(tab.caret.Get())
 	name := symbolAt(tab.text, position)
 	if name == "" {
-		w.fileError.Set(locales.NoMatchingSymbols(w.cx))
+		w.showStatusMessage(locales.NoMatchingSymbols(w.cx))
 		return
 	}
 	w.showGoUsages(tree, goUsageQuery{path: path, languageID: tab.fileType, position: position, symbol: name})

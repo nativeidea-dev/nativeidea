@@ -222,7 +222,7 @@ func (w *workbench) revealLogDirectory() {
 			}
 			cx.RevealFile(dir, func(err error) {
 				if err != nil {
-					w.folderError.Set(w.reason(err))
+					w.reportFolderError(w.reason(err))
 				}
 			})
 		})

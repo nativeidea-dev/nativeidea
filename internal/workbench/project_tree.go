@@ -428,7 +428,7 @@ func (t *projectTree) read(path string) {
 				return
 			}
 			if err != nil {
-				t.w.folderError.Set(locales.OpenFailed(t.w.cx, t.w.reason(err)))
+				t.w.reportFolderError(locales.OpenFailed(t.w.cx, t.w.reason(err)))
 				t.expanded.Update(func(open []string) []string {
 					return slices.DeleteFunc(slices.Clone(open), func(id string) bool { return filepath.Clean(id) == path })
 				})

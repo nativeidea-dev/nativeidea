@@ -266,7 +266,7 @@ func (w *workbench) projectFileTabItems(cx *core.Scope, tree *projectTree, b *bu
 		{Label: revealInFileManagerLabel(cx), OnSelect: current(func() {
 			cx.RevealFile(absoluteDocumentPath(tree, path), func(err error) {
 				if err != nil && w.project.Get() == tree {
-					w.fileError.Set(w.reason(err))
+					w.showWorkbenchError("", w.reason(err))
 				}
 			})
 		})},

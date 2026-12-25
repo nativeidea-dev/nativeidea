@@ -58,7 +58,7 @@ func (w *workbench) goCompletion(b *buffer, request editor.CompletionRequest) {
 		}
 		if err != nil {
 			if request.Trigger == editor.CompletionInvoked && len(liveTemplates) == 0 && len(postfixTemplates) == 0 {
-				w.fileError.Set(w.goLanguageError(locales.For(w.cx), err))
+				w.showWorkbenchError("", w.goLanguageError(locales.For(w.cx), err))
 			}
 			items = nil
 		}

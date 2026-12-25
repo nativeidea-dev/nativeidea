@@ -169,14 +169,14 @@ func TestProjectTreeExternalLibrariesVirtualNodesDoNotOpenOrFlicker(t *testing.T
 		})
 		app.Settle()
 		var (
-			errText       string
-			requestNow    uint64
-			activeNow     *buffer
-			reloadNow     uint64
-			boundsNow     core.Bounds
+			errText    string
+			requestNow uint64
+			activeNow  *buffer
+			reloadNow  uint64
+			boundsNow  core.Bounds
 		)
 		app.Post(func() {
-			errText = w.fileError.Get()
+			errText = w.statusMessage.Get()
 			requestNow = w.request
 			activeNow = w.active.Get()
 			reloadNow = activeBefore.document.reload.Get()
@@ -184,10 +184,13 @@ func TestProjectTreeExternalLibrariesVirtualNodesDoNotOpenOrFlicker(t *testing.T
 		})
 		app.Settle()
 		if errText != "" {
-			t.Fatalf("%s: unexpected fileError %q", step, errText)
+			t.Fatalf("%s: unexpected statusMessage %q", step, errText)
 		}
 		if app.Exists("id:document-error") {
 			t.Fatalf("%s: unexpected document-error banner %q", step, app.Find("id:document-error").Text)
+		}
+		if app.Exists("id:notifications.balloon") {
+			t.Fatalf("%s: unexpected error notification balloon", step)
 		}
 		if requestNow != requestBefore {
 			t.Fatalf("%s: open request count changed from %d to %d", step, requestBefore, requestNow)
@@ -240,21 +243,21 @@ func TestProjectTreeExternalLibrariesVirtualNodesDoNotOpenOrFlicker(t *testing.T
 		t.Fatalf("deployment targets after modifier click on Go SDK = %v, want empty", targets)
 	}
 
-	// Direct openEditor guard for virtual IDs must not clear an existing notice or issue a read.
+	// Direct openEditor guard for virtual IDs must not clear an existing status message or issue a read.
 	var (
-		preservedError string
-		requestAfter   uint64
+		preservedStatus string
+		requestAfter    uint64
 	)
 	app.Post(func() {
-		w.fileError.Set("keep-existing-error")
+		w.showStatusMessage("keep-existing-status")
 		w.openEditor(w.project.Get().root, externalGoSDKID, editorOpening{preview: true})
-		preservedError = w.fileError.Get()
+		preservedStatus = w.statusMessage.Get()
 		requestAfter = w.request
-		w.fileError.Set("")
+		w.clearStatusMessage()
 	})
 	app.Settle()
-	if preservedError != "keep-existing-error" {
-		t.Fatalf("openEditor on virtual ID mutated fileError to %q, want preserved", preservedError)
+	if preservedStatus != "keep-existing-status" {
+		t.Fatalf("openEditor on virtual ID mutated statusMessage to %q, want preserved", preservedStatus)
 	}
 	if requestAfter != requestBefore {
 		t.Fatalf("openEditor on virtual ID incremented request count from %d to %d", requestBefore, requestAfter)
@@ -298,7 +301,7 @@ func TestProjectTreeExternalLibrariesVirtualNodesDoNotOpenOrFlicker(t *testing.T
 		tab := w.active.Get()
 		return tab != nil && tab.path.Get() == filepath.Join("docs", "notes.md") && !tab.preview.Get()
 	})
-	if errText := w.fileError.Get(); errText != "" {
-		t.Fatalf("unexpected fileError after opening real file: %q", errText)
+	if errText := w.statusMessage.Get(); errText != "" {
+		t.Fatalf("unexpected statusMessage after opening real file: %q", errText)
 	}
 }
