@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -165,7 +167,7 @@ func jsProbeBinaryVersion(ctx context.Context, path, kind string) (string, error
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, path, "--version")
+	cmd := procutil.CommandContext(probeCtx, path, "--version")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

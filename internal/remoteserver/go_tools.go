@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type remoteDebugParams struct {
@@ -56,7 +58,7 @@ func (s *serviceState) startGoLanguageService(ctx context.Context) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("gopls is unavailable on the remote host: %w", err)
 	}
-	command := exec.Command(executable, "serve")
+	command := procutil.Command(executable, "serve")
 	command.Dir = s.projectPath
 	command.Env = os.Environ()
 	id, _, err := s.toolRegistry().start(command, true, "")
@@ -119,7 +121,7 @@ func (s *serviceState) startGoDebug(ctx context.Context, params remoteDebugParam
 	}
 	buildArgs = append(buildArgs, params.ToolArguments...)
 	buildArgs = append(buildArgs, "-gcflags=all=-N -l", "-o", program, packagePath)
-	build := exec.CommandContext(ctx, goExecutable, buildArgs...)
+	build := procutil.CommandContext(ctx, goExecutable, buildArgs...)
 	build.Dir = filepath.Join(s.projectPath, filepath.FromSlash(directory))
 	build.Env = append(os.Environ(), params.Environment...)
 	var stdout, stderr boundedRemoteOutput
@@ -146,7 +148,7 @@ func (s *serviceState) startGoDebug(ctx context.Context, params remoteDebugParam
 		_ = os.RemoveAll(tempDir)
 		return remoteDebugResult{}, fmt.Errorf("resolve remote NativeIDEA service executable: %w", err)
 	}
-	debugger := exec.Command(serverExecutable, "--dap", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	debugger := procutil.Command(serverExecutable, "--dap", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	debugger.Dir = filepath.Join(s.projectPath, filepath.FromSlash(directory))
 	debugger.Env = append(os.Environ(), params.Environment...)
 	id, tool, err := s.toolRegistry().start(debugger, true, tempDir)

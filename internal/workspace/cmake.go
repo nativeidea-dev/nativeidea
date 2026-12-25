@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // CMakeProfile configures a CMake source tree and its native build tool.
@@ -81,7 +82,7 @@ func (f *Folder) RunCMake(ctx context.Context, profile CMakeProfile, build bool,
 }
 
 func runCMakeCommand(ctx context.Context, directory string, environment, arguments []string, emit func(GoEvent)) error {
-	command := exec.CommandContext(ctx, "cmake", arguments...)
+	command := procutil.CommandContext(ctx, "cmake", arguments...)
 	command.Dir = directory
 	command.Env = append(command.Environ(), environment...)
 	return runTaskCommand(ctx, command, false, "", emit)

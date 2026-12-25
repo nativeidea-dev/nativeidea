@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -543,7 +545,7 @@ func (s *serviceState) runGo(ctx context.Context, params struct {
 		args = append(args, "-args")
 	}
 	args = append(args, params.Arguments...)
-	command := exec.CommandContext(ctx, "go", args...)
+	command := procutil.CommandContext(ctx, "go", args...)
 	command.Dir = filepath.Join(s.projectPath, filepath.FromSlash(directory))
 	command.Env = append(os.Environ(), params.Environment...)
 	var stdout, stderr boundedRemoteOutput

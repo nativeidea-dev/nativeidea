@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // JavaFormatOptions holds Java code style and formatter settings.
@@ -275,7 +276,7 @@ func formatJavaImportBlock(normalImports, staticImports []string, opts JavaForma
 		if len(statics) > 0 {
 			sections = append(sections, strings.Join(statics, "\n"))
 		}
-	return strings.Join(sections, "\n\n") + "\n"
+		return strings.Join(sections, "\n\n") + "\n"
 	}
 }
 
@@ -348,7 +349,7 @@ func (f *Folder) FormatJavaExternal(ctx context.Context, opts JavaFormatOptions,
 		args = append(args, "--aosp")
 	}
 	args = append(args, "-")
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := procutil.CommandContext(ctx, executable, args...)
 	cmd.Dir = f.Path
 	cmd.Stdin = strings.NewReader(source)
 	var stdout, stderr bytes.Buffer

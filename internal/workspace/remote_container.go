@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver"
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver/bundle"
 )
@@ -216,7 +216,7 @@ func remoteDevContainerConfig(folder, config string) (string, error) {
 func requireLocalDockerDaemon(ctx context.Context, dockerPath string) error {
 	endpoint := os.Getenv("DOCKER_HOST")
 	if endpoint == "" {
-		output, err := exec.CommandContext(ctx, dockerPath, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+		output, err := procutil.CommandContext(ctx, dockerPath, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
 		if err != nil {
 			return fmt.Errorf("inspect Docker context: %w", err)
 		}
@@ -246,7 +246,7 @@ func startDevContainer(ctx context.Context, cliPath, dockerPath, folder, configP
 		args = append(args, "--config", configPath)
 	}
 	args = append(args, "--docker-path", dockerPath)
-	cmd := exec.CommandContext(ctx, cliPath, args...)
+	cmd := procutil.CommandContext(ctx, cliPath, args...)
 	var stdout, stderr boundedTail
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -291,7 +291,7 @@ func (b *boundedTail) Write(data []byte) (int, error) {
 
 func probeDevContainer(ctx context.Context, dockerPath string, container RemoteDevContainer) (string, remoteGoPlatform, error) {
 	const script = "printf '%s\\n' \"$HOME\"; uname -sm"
-	cmd := exec.CommandContext(ctx, dockerPath, "exec", "-u", container.User, container.ContainerID, "sh", "-c", script)
+	cmd := procutil.CommandContext(ctx, dockerPath, "exec", "-u", container.User, container.ContainerID, "sh", "-c", script)
 	output, err := cmd.Output()
 	if err != nil {
 		return "", remoteGoPlatform{}, fmt.Errorf("inspect dev container: %w", err)
@@ -308,11 +308,11 @@ func probeDevContainer(ctx context.Context, dockerPath string, container RemoteD
 }
 
 func ensureDevContainerServer(ctx context.Context, dockerPath string, container RemoteDevContainer, buildDir, serverPath string, binary []byte) error {
-	if output, err := exec.CommandContext(ctx, dockerPath, "exec", "-u", container.User, container.ContainerID, serverPath, "--version").Output(); err == nil && strings.TrimSpace(string(output)) == fmt.Sprintf("nativeidea-server %s (protocol %d)", remoteserver.Version, remoteserver.ProtocolVersion) {
+	if output, err := procutil.CommandContext(ctx, dockerPath, "exec", "-u", container.User, container.ContainerID, serverPath, "--version").Output(); err == nil && strings.TrimSpace(string(output)) == fmt.Sprintf("nativeidea-server %s (protocol %d)", remoteserver.Version, remoteserver.ProtocolVersion) {
 		return nil
 	}
 	const script = "set -eu; mkdir -p \"$1\"; part=\"$1/nativeidea-server.part.$$\"; trap 'rm -f \"$part\"' EXIT; cat > \"$part\"; chmod 700 \"$part\"; mv -f \"$part\" \"$1/nativeidea-server\""
-	cmd := exec.CommandContext(ctx, dockerPath, "exec", "-i", "-u", container.User, container.ContainerID, "sh", "-c", script, "sh", buildDir)
+	cmd := procutil.CommandContext(ctx, dockerPath, "exec", "-i", "-u", container.User, container.ContainerID, "sh", "-c", script, "sh", buildDir)
 	cmd.Stdin = bytes.NewReader(binary)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -431,7 +431,7 @@ func (f *devContainerPortForward) accept(ctx context.Context, dockerPath string,
 func forwardDevContainerConnection(ctx context.Context, dockerPath string, container RemoteDevContainer, serverPath string, remotePort int, local net.Conn) {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(commandCtx, dockerPath, "exec", "-i", "-u", container.User, container.ContainerID,
+	cmd := procutil.CommandContext(commandCtx, dockerPath, "exec", "-i", "-u", container.User, container.ContainerID,
 		serverPath, "--connect", "127.0.0.1", strconv.Itoa(remotePort))
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

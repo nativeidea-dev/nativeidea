@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -860,7 +860,7 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		if factory != nil {
 			rawClient, err = factory(ctx, plan.spec, plan.adapterBinary, plan.opts)
 		} else {
-			cmd := exec.CommandContext(ctx, plan.adapterBinary, plan.adapterArgs...)
+			cmd := procutil.CommandContext(ctx, plan.adapterBinary, plan.adapterArgs...)
 			cmd.Dir = plan.opts.Directory
 			if len(plan.adapterEnv) > 0 {
 				cmd.Env = append(os.Environ(), plan.adapterEnv...)

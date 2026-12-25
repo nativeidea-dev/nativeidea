@@ -9,11 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -36,7 +37,7 @@ func DecompileJavaClass(ctx context.Context, jdkHome, classPath string, trusted 
 		if javapBin, err := JavaToolExecutable(jdkHome, "javap"); err == nil {
 			runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(runCtx, javapBin, "-c", "-p", classPath)
+			cmd := procutil.CommandContext(runCtx, javapBin, "-c", "-p", classPath)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout = &decompileLimitedBuffer{buf: &stdout, limit: maxDecompileOutputBytes}
 			cmd.Stderr = &decompileLimitedBuffer{buf: &stderr, limit: 64 << 10}

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 var linuxProxyCache struct {
@@ -45,7 +47,7 @@ func readGNOMEProxySettings(ctx context.Context) AutoProxyConfig {
 	get := func(schema, key string) string {
 		cmdCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 		defer cancel()
-		out, err := exec.CommandContext(cmdCtx, gsettingsPath, "get", schema, key).Output()
+		out, err := procutil.CommandContext(cmdCtx, gsettingsPath, "get", schema, key).Output()
 		if err != nil {
 			return ""
 		}

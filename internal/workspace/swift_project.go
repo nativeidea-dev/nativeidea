@@ -9,13 +9,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // --- SwiftPM Package.swift Discovery ---
@@ -402,7 +403,7 @@ func (f *Folder) ResolveSwiftBinPath(ctx context.Context, swiftPath string) (str
 	if bin == "" {
 		bin = "swift"
 	}
-	cmd := exec.CommandContext(ctx, bin, "build", "--show-bin-path")
+	cmd := procutil.CommandContext(ctx, bin, "build", "--show-bin-path")
 	cmd.Dir = f.Path
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout

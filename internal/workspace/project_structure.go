@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // FolderRole classifies a project directory in Project Structure › Modules › Sources.
@@ -1523,7 +1525,7 @@ func detectSDKClasspaths(kind, home string) []string {
 }
 
 func runShortCmd(ctx context.Context, bin string, args ...string) string {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := procutil.CommandContext(ctx, bin, args...)
 	cmd.Env = EnrichSubprocessEnv(os.Environ(), nil, SubprocessEnvOptions{})
 	var buf bytes.Buffer
 	cmd.Stdout = &buf

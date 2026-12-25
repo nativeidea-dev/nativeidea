@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const (
@@ -561,7 +563,7 @@ func runToolCommand(ctx context.Context, dir, executable string, args ...string)
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := procutil.CommandContext(ctx, executable, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}

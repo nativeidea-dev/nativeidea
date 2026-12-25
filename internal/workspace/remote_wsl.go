@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver"
 	"github.com/nativeidea-dev/nativeidea/internal/remoteserver/bundle"
 )
@@ -89,7 +90,7 @@ func ListWSLDistros(ctx context.Context, launcher string) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, launcher, "--list", "--quiet").Output()
+	output, err := procutil.CommandContext(ctx, launcher, "--list", "--quiet").Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -157,7 +158,7 @@ func runWSL(ctx context.Context, launcher, distro string, args ...string) ([]byt
 	if err := ValidateWSLDistroName(distro); err != nil {
 		return nil, err
 	}
-	command := exec.CommandContext(ctx, launcher, append([]string{"-d", distro, "--exec"}, args...)...)
+	command := procutil.CommandContext(ctx, launcher, append([]string{"-d", distro, "--exec"}, args...)...)
 	output, err := command.Output()
 	if err == nil {
 		return output, nil
@@ -181,7 +182,7 @@ func ensureWSLServer(ctx context.Context, launcher, distro, buildDir, serverPath
 		return nil
 	}
 	const installScript = "set -eu; mkdir -p \"$1\"; part=\"$1/nativeidea-server.part.$$\"; trap 'rm -f \"$part\"' EXIT; cat > \"$part\"; chmod 700 \"$part\"; mv -f \"$part\" \"$1/nativeidea-server\""
-	command := exec.CommandContext(ctx, launcher, "-d", distro, "--exec", "sh", "-c", installScript, "sh", buildDir)
+	command := procutil.CommandContext(ctx, launcher, "-d", distro, "--exec", "sh", "-c", installScript, "sh", buildDir)
 	command.Stdin = bytes.NewReader(binary)
 	output, err := command.CombinedOutput()
 	if err != nil {
@@ -284,7 +285,7 @@ func (f *wslPortForward) accept(ctx context.Context, launcher, distro, serverPat
 func forwardWSLConnection(ctx context.Context, launcher, distro, serverPath string, remotePort int, local net.Conn) {
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	command := exec.CommandContext(commandCtx, launcher, "-d", distro, "--exec", serverPath, "--connect", "127.0.0.1", strconv.Itoa(remotePort))
+	command := procutil.CommandContext(commandCtx, launcher, "-d", distro, "--exec", serverPath, "--connect", "127.0.0.1", strconv.Itoa(remotePort))
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return

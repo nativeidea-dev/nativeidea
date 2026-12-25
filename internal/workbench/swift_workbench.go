@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -254,7 +254,7 @@ func (w *workbench) runSwiftLintAction() {
 	go func() {
 		ctx, cancel := context.WithTimeout(tree.tools, 20*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "swiftlint", "lint", "--reporter", "json")
+		cmd := procutil.CommandContext(ctx, "swiftlint", "lint", "--reporter", "json")
 		cmd.Dir = root.Path
 		out, _ := cmd.CombinedOutput()
 		findings := workspace.ParseSwiftLintOutput(string(out))

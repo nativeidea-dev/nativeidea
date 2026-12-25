@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -321,7 +321,7 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 				buildErr = tree.root.RunGradle(ctx, gradleSettings, exe, args, ".", cfg.Env, encoding, emitLog)
 			default:
 				appendLog(workspace.GoSystem, "$ "+exe+" "+strings.Join(args, " "))
-				buildCmd := exec.CommandContext(ctx, exe, args...)
+				buildCmd := procutil.CommandContext(ctx, exe, args...)
 				workspace.UseProcessGroup(buildCmd)
 				buildCmd.WaitDelay = 2 * time.Second
 				buildCmd.Dir = rootPath
@@ -369,7 +369,7 @@ func (w *workbench) startTomcatServer(tree *projectTree, redeploy bool) {
 			return
 		}
 		appendLog(workspace.GoSystem, "$ "+exe+" "+strings.Join(args, " "))
-		cmd := exec.CommandContext(ctx, exe, args...)
+		cmd := procutil.CommandContext(ctx, exe, args...)
 		workspace.UseProcessGroup(cmd)
 		cmd.WaitDelay = 2 * time.Second
 		cmd.Dir = rootPath
@@ -438,7 +438,7 @@ func (w *workbench) stopTomcatServer(tree *projectTree) {
 			go func() {
 				stopCtx, cancel := context.WithTimeout(toolsCtx, 10*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(stopCtx, exe, args...)
+				cmd := procutil.CommandContext(stopCtx, exe, args...)
 				workspace.UseProcessGroup(cmd)
 				cmd.WaitDelay = 2 * time.Second
 				cmd.Env = append(os.Environ(), env...)

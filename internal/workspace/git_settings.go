@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 const DefaultProtectedGitBranches = "master; main"
@@ -143,7 +145,7 @@ func GitVersion(ctx context.Context, path, directory string) (version, executabl
 	if err != nil {
 		return "", "", err
 	}
-	cmd := exec.CommandContext(ctx, executable, "--version")
+	cmd := procutil.CommandContext(ctx, executable, "--version")
 	cmd.Dir = directory
 	cmd.Env = append(gitEnvironment(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
 	cmd.WaitDelay = time.Second

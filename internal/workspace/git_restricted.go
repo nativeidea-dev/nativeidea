@@ -3,10 +3,11 @@ package workspace
 import (
 	"context"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 func restrictedGitArgs(ctx context.Context, executable, dir string, args []string) ([]string, error) {
@@ -33,7 +34,7 @@ func restrictedGitArgs(ctx context.Context, executable, dir string, args []strin
 		return nil, ErrRestricted
 	}
 	// Reading worktree changes can invoke clean filters even with textconv off.
-	config := exec.CommandContext(ctx, executable, "config", "--null", "--list")
+	config := procutil.CommandContext(ctx, executable, "config", "--null", "--list")
 	useProcessGroup(config)
 	config.Dir = dir
 	config.Env = gitEnvironment()

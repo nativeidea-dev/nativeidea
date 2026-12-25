@@ -5,11 +5,12 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // GradleExecutionSettings selects the Gradle distribution, JVM, and Isolated Projects mode for a project run.
@@ -74,7 +75,7 @@ func (f *Folder) RunGradleWithTerminationTimeout(ctx context.Context, settings G
 		return err
 	}
 	arguments = GradleArguments(settings, workingDirectory, arguments)
-	cmd := exec.CommandContext(ctx, commandPath, arguments...)
+	cmd := procutil.CommandContext(ctx, commandPath, arguments...)
 	cmd.Dir = workingDirectory
 	cmd.Env = gradleEnvironment(cmd.Environ(), settings, environment)
 	return runTaskCommandWithTerminationTimeout(ctx, cmd, false, encodingName, grace, emit)

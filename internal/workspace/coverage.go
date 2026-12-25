@@ -9,13 +9,14 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type CoverageFile struct {
@@ -120,7 +121,7 @@ func (f *Folder) RunPythonCoverage(ctx context.Context, task PythonTestTask, emi
 	jsonFile := filepath.Join(dir, "coverage.json")
 
 	covArgs := append([]string{"-m", "coverage", "run", "--data-file=" + dataFile}, spec.Args...)
-	cmd := exec.CommandContext(ctx, spec.Executable, covArgs...)
+	cmd := procutil.CommandContext(ctx, spec.Executable, covArgs...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
 	runErr := runTaskCommandWithTerminationTimeout(ctx, cmd, false, task.OutputEncoding, ProcessTerminationTimeout(ctx), emit)
@@ -128,7 +129,7 @@ func (f *Folder) RunPythonCoverage(ctx context.Context, task PythonTestTask, emi
 		return nil, ctx.Err()
 	}
 
-	exportCmd := exec.CommandContext(ctx, spec.Executable, "-m", "coverage", "json", "--data-file="+dataFile, "-o", jsonFile)
+	exportCmd := procutil.CommandContext(ctx, spec.Executable, "-m", "coverage", "json", "--data-file="+dataFile, "-o", jsonFile)
 	exportCmd.Dir = spec.Dir
 	exportCmd.Env = spec.Env
 	if exportErr := exportCmd.Run(); exportErr != nil {

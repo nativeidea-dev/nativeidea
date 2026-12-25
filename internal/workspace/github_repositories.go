@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 type GitHubRepository struct {
@@ -77,7 +79,7 @@ func GitHubAccountRepositories(ctx context.Context) GitHubRepositories {
 }
 
 func runGitHubCLI(ctx context.Context, executable string, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, executable, args...)
+	command := procutil.CommandContext(ctx, executable, args...)
 	command.Dir = os.TempDir()
 	command.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0")
 	command.WaitDelay = time.Second

@@ -3,11 +3,12 @@ package workspace
 import (
 	"context"
 	"io/fs"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
 // DotnetTaskKind selects the dotnet CLI subcommand.
@@ -179,7 +180,7 @@ func (f *Folder) RunDotnet(ctx context.Context, settings DotnetSettings, task Do
 		args = append(args, task.Arguments...)
 	}
 
-	cmd := exec.CommandContext(ctx, cli, args...)
+	cmd := procutil.CommandContext(ctx, cli, args...)
 	cmd.Dir = dir
 	env := cmd.Environ()
 	if root := inferDotnetRoot(cli); root != "" {
