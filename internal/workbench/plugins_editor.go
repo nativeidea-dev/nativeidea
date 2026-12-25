@@ -210,12 +210,19 @@ func (s *pluginEditorState) cachedSanitizedSVGWithMode(raw string, monochrome bo
 		err    error
 	)
 	if monochrome {
-		parsed, err = icons.ParseMonochromeSanitizedSVG([]byte(trimmed))
+		var ok bool
+		parsed, ok, err = icons.ParseMonochromeSanitizedSVG([]byte(trimmed))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			parsed = nil
+		}
 	} else {
 		parsed, err = icons.ParseSanitizedSVG([]byte(trimmed))
-	}
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
 	elem := s.gutterSVGLRU.PushFront(&pluginGutterSVGCacheEntry{key: key, svg: parsed})
 	s.gutterSVGCache[key] = elem

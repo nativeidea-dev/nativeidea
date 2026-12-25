@@ -521,7 +521,9 @@ func TestLivePluginStripeExclusionAndMonochromeIcons(t *testing.T) {
 		assertRasterizedSVGMonochrome(t, customStripeSVG, tc.tint, "custom-stripe-"+tc.name)
 	}
 
-	// Verify programmatic showToolWindow still opens a bottom onUse plugin tool window cleanly.
+	// Verify programmatic showToolWindow opens a bottom onUse plugin tool window,
+	// hideDock collapses the panel while keeping the button, and removeDockButton
+	// removes it from the left stripe and restores it to More Tool Windows.
 	showRes := callHost("nativeidea.database", pluginapi.ServiceViews, pluginapi.MethodViewShowToolWindow, false, pluginapi.ShowToolWindowRequest{
 		ID:    "nativeidea.database.output",
 		Focus: false,
@@ -530,6 +532,72 @@ func TestLivePluginStripeExclusionAndMonochromeIcons(t *testing.T) {
 		t.Fatalf("showToolWindow(nativeidea.database.output) failed: status=%d", showRes.Status)
 	}
 	app.WaitFor("id:plugin-tool-window.nativeidea.database.output", uiWait)
+	app.WaitFor("id:project-stripe >> id:"+pluginPanePrefix+"nativeidea.database.output.toggle", uiWait)
+
+	// Collapse panel: panel closes while stripe button stays pinned until explicitly removed.
+	app.Post(func() {
+		w.hideDock(w.project.Get(), pluginPanePrefix+"nativeidea.database.output")
+	})
+	app.WaitForGone("id:plugin-tool-window.nativeidea.database.output", uiWait)
+	app.WaitFor("id:project-stripe >> id:"+pluginPanePrefix+"nativeidea.database.output.toggle", uiWait)
+
+	// Remove from stripe: button vanishes from left stripe and reappears in More Tool Windows.
+	app.Post(func() {
+		w.removeDockButton(w.project.Get(), pluginPanePrefix+"nativeidea.database.output")
+	})
+	app.WaitForGone("id:project-stripe >> id:"+pluginPanePrefix+"nativeidea.database.output.toggle", uiWait)
+
+	var (
+		overflowChecked bool
+		inOverflow      bool
+	)
+	app.Post(func() {
+		defer func() { overflowChecked = true }()
+		for _, item := range w.toolWindowMenu(locales.For(w.cx), true) {
+			if item.Label == "Database Output" {
+				inOverflow = true
+				break
+			}
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return overflowChecked })
+	if !inOverflow {
+		t.Fatal("expected Database Output to return to More Tool Windows after removeDockButton")
+	}
+
+	// Solid-backdrop custom SVG must fall back to the named ExpUI monochrome icon
+	// (stripeLightSVG == nil) instead of flattening into a solid square block.
+	solidRes := callHost("acme.colored", pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, pluginapi.RegisterToolWindowRequest{
+		ID:      "acme.colored.solidcard",
+		Title:   "Solid Card",
+		Slot:    pluginapi.SlotRightTop,
+		Icon:    "code",
+		IconSVG: coloredLogoSVG,
+		Root:    pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "Solid"},
+	})
+	if solidRes.Status != 0 {
+		t.Fatalf("registerToolWindow(acme.colored.solidcard) failed: status=%d", solidRes.Status)
+	}
+	app.WaitFor("id:right-tool-stripe >> id:"+pluginPanePrefix+"acme.colored.solidcard.toggle", uiWait)
+	var (
+		solidChecked   bool
+		solidStripeSVG *core.SVG
+		solidFallback  icons.Name
+	)
+	app.Post(func() {
+		defer func() { solidChecked = true }()
+		if tw := w.plugins.toolWindows["acme.colored.solidcard"]; tw != nil {
+			solidStripeSVG = tw.stripeLightSVG.GetUntracked()
+			solidFallback = tw.iconSig.GetUntracked()
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return solidChecked })
+	if solidStripeSVG != nil {
+		t.Fatal("expected solid-backdrop SVG to be skipped for monochrome stripe rendering (stripeLightSVG == nil)")
+	}
+	if solidFallback != icons.FileCode {
+		t.Fatalf("solidcard fallback icon = %q, want %q", solidFallback, icons.FileCode)
+	}
 
 	// Verify defaultPluginToolWindowOnUse across all docking slots.
 	for _, slot := range []docking.Slot{docking.LeftTop, docking.LeftBottom, docking.RightTop, docking.RightBottom} {
@@ -541,5 +609,378 @@ func TestLivePluginStripeExclusionAndMonochromeIcons(t *testing.T) {
 		if !defaultPluginToolWindowOnUse(slot) {
 			t.Errorf("defaultPluginToolWindowOnUse(%v) = false, want true", slot)
 		}
+	}
+}
+
+func startBridgeHostWithCustomManifest(t *testing.T, id, pluginYAML string) (*nsgotest.App, *workbench, string, []byte, func(service, method string, useCB bool, payload any) bridgeCallResult) {
+	t.Helper()
+	if !nativeext.Supported {
+		t.Skip("desktop target required")
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher, _, _ := strings.Cut(id, ".")
+	libPath, target, format, libSHA := compileViewsV040BridgePlugin(t, id, "Manifest Override Bridge", "1.0.0")
+	stageDir := t.TempDir()
+	libName := filepath.Base(libPath)
+	if err := os.MkdirAll(filepath.Join(stageDir, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	libBytes, err := os.ReadFile(libPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "lib", libName), libBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extYAML := fmt.Sprintf(`schema_version: 1
+id: %s
+name: "Manifest Override Bridge"
+version: "1.0.0"
+abi:
+  major: 1
+  minor: 0
+unload_policy: resident
+capabilities:
+  required:
+    - host_service
+targets:
+  %s:
+    path: lib/%s
+    format: %s
+    sha256: %q
+`, id, target, libName, format, libSHA)
+	if err := os.WriteFile(filepath.Join(stageDir, "nativeidea-plugin.yaml"), []byte(pluginYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "nativeext.yaml"), []byte(extYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pluginapi.SignDirectory(stageDir, id, "1.0.0", target, publisher+"-k1", priv, true); err != nil {
+		t.Fatal(err)
+	}
+	pkgBytes, err := pluginapi.BuildPackageZIP(stageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rootA, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootA, "main.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pluginRoot := filepath.Join(t.TempDir(), "plugins")
+	t.Cleanup(func() { _ = plugins.RemoveReadOnlyTree(pluginRoot) })
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		w.setAppearance(islandsDark)
+		w.setProjectTrust(rootA, true, false)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1280, 820))
+
+	policy := plugins.TrustPolicy{
+		AllowUnverified: true,
+		PublisherKeys:   map[string][]ed25519.PublicKey{publisher: {pub}},
+	}
+	app.Post(func() {
+		w.plugins.resetRoot(pluginRoot, policy)
+		if _, err := w.plugins.manager.InstallPackageBytes(context.Background(), pkgBytes, plugins.SourceLocal, false); err != nil {
+			t.Errorf("InstallPackageBytes failed: %v", err)
+			return
+		}
+		w.openProject(rootA)
+	})
+	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return w.project.Get() != nil && w.project.Get().trusted.Get() && findLoadedExtension(w.plugins.host, id) != nil
+	})
+
+	callHost := func(service, method string, useCB bool, payload any) bridgeCallResult {
+		t.Helper()
+		rawJSON, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal %s.%s: %v", service, method, err)
+		}
+		cbFlag := 0
+		if useCB {
+			cbFlag = 1
+		}
+		reqStr := fmt.Sprintf("%s\n%s\n%d\n%s", service, method, cbFlag, string(rawJSON))
+		var (
+			res     bridgeCallResult
+			callErr error
+			done    bool
+		)
+		app.Post(func() {
+			defer func() { done = true }()
+			ext := findLoadedExtension(w.plugins.host, id)
+			if ext == nil {
+				callErr = fmt.Errorf("extension %s not loaded", id)
+				return
+			}
+			out, err := ext.Invoke("call", []byte(reqStr))
+			if err != nil {
+				callErr = err
+				return
+			}
+			callErr = json.Unmarshal(out, &res)
+		})
+		app.WaitUntil(uiWait, func() bool { return done })
+		if callErr != nil {
+			t.Fatalf("bridge call %s.%s failed: %v", service, method, callErr)
+		}
+		return res
+	}
+	return app, w, rootA, pkgBytes, callHost
+}
+
+// TestPluginToolWindowOnUsePreservedAcrossDisableReenableAndBackgroundTabCleanup
+// verifies:
+//  1. Explicit manifest on_use: false / on_use: true overrides survive live
+//     registration on !exists (including after disable -> re-enable).
+//  2. Disabling a plugin hides its tool window and clears contentRefs across
+//     inactive background projectTabs (not just the active project).
+//  3. Uninstalling a plugin also purges layout.Buttons[paneID] across all open
+//     project tabs so reinstalling does not leave an onUse bottom icon pinned.
+func TestPluginToolWindowOnUsePreservedAcrossDisableReenableAndBackgroundTabCleanup(t *testing.T) {
+	const pluginID = "acme.lifecycle"
+	manifestYAML := `schema_version: 1
+id: acme.lifecycle
+name: "Lifecycle"
+publisher: acme
+version: "1.0.0"
+min_ide_version: "0.1.0"
+permissions:
+  - host_service
+activation_events:
+  - onStartup
+contributes:
+  tool_windows:
+    - id: acme.lifecycle.pinnedBottom
+      title: "Pinned Bottom"
+      slot: bottom_left
+      on_use: false
+    - id: acme.lifecycle.lazyBottom
+      title: "Lazy Bottom"
+      slot: bottom_left
+    - id: acme.lifecycle.lazyRight
+      title: "Lazy Right"
+      slot: right_top
+      on_use: true
+`
+	app, w, rootA, _, callHost := startBridgeHostWithCustomManifest(t, pluginID, manifestYAML)
+
+	registerAll := func() {
+		t.Helper()
+		for _, tw := range []pluginapi.RegisterToolWindowRequest{
+			{
+				ID:    "acme.lifecycle.pinnedBottom",
+				Title: "Pinned Bottom",
+				Slot:  pluginapi.SlotBottomLeft,
+				Root:  pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "Pinned"},
+			},
+			{
+				ID:    "acme.lifecycle.lazyBottom",
+				Title: "Lazy Bottom",
+				Slot:  pluginapi.SlotBottomLeft,
+				Root:  pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "Lazy Bottom"},
+			},
+			{
+				ID:    "acme.lifecycle.lazyRight",
+				Title: "Lazy Right",
+				Slot:  pluginapi.SlotRightTop,
+				Root:  pluginapi.ViewNode{Type: pluginapi.NodeText, Text: "Lazy Right"},
+			},
+		} {
+			if res := callHost(pluginapi.ServiceViews, pluginapi.MethodViewRegisterToolWindow, true, tw); res.Status != 0 {
+				t.Fatalf("registerToolWindow(%s) failed: status=%d", tw.ID, res.Status)
+			}
+		}
+	}
+
+	// 1. Register live tool windows and verify manifest on_use overrides apply.
+	registerAll()
+	app.WaitFor("id:project-stripe >> id:"+pluginPanePrefix+"acme.lifecycle.pinnedBottom.toggle", uiWait)
+	if app.Exists("id:project-stripe >> id:" + pluginPanePrefix + "acme.lifecycle.lazyBottom.toggle") {
+		t.Fatal("lazyBottom should not appear on left stripe while idle")
+	}
+	if app.Exists("id:right-tool-stripe >> id:" + pluginPanePrefix + "acme.lifecycle.lazyRight.toggle") {
+		t.Fatal("lazyRight (on_use: true) should not appear on right stripe while idle")
+	}
+
+	// 2. Disable plugin (deletes live toolWindow entries) then re-enable & re-register
+	//    hitting the !exists branch of MethodViewRegisterToolWindow — manifest on_use
+	//    overrides must still be preserved!
+	var disableErr error
+	var disableDone bool
+	app.Post(func() {
+		defer func() { disableDone = true }()
+		disableErr = w.plugins.manager.Disable(pluginID)
+	})
+	app.WaitUntil(uiWait, func() bool { return disableDone })
+	if disableErr != nil {
+		t.Fatalf("Disable failed: %v", disableErr)
+	}
+	app.WaitForGone("id:project-stripe >> id:"+pluginPanePrefix+"acme.lifecycle.pinnedBottom.toggle", uiWait)
+
+	var enableErr error
+	var enableDone bool
+	app.Post(func() {
+		defer func() { enableDone = true }()
+		enableErr = w.plugins.manager.Enable(context.Background(), pluginID)
+	})
+	app.WaitUntil(uiWait, func() bool { return enableDone })
+	if enableErr != nil {
+		t.Fatalf("Enable failed: %v", enableErr)
+	}
+	// Clear static entry before live registerToolWindow to explicitly exercise !exists!
+	var cleared bool
+	app.Post(func() {
+		defer func() { cleared = true }()
+		for _, id := range []string{"acme.lifecycle.pinnedBottom", "acme.lifecycle.lazyRight"} {
+			if tw := w.plugins.toolWindows[id]; tw != nil && !tw.live {
+				if tw.surface != nil {
+					tw.surface.dispose()
+				}
+				delete(w.plugins.toolWindows, id)
+			}
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return cleared })
+
+	registerAll()
+	app.WaitFor("id:project-stripe >> id:"+pluginPanePrefix+"acme.lifecycle.pinnedBottom.toggle", uiWait)
+	if app.Exists("id:right-tool-stripe >> id:" + pluginPanePrefix + "acme.lifecycle.lazyRight.toggle") {
+		t.Fatal("lazyRight (on_use: true) lost manifest override after disable/re-enable")
+	}
+
+	// 3. Open lazyBottom in Project A so Visible[BottomLeft] == lazyPane and Buttons[lazyPane] == true,
+	//    then switch to Project B in a second tab so Project A sits in background w.projectTabs.
+	const lazyPane = pluginPanePrefix + "acme.lifecycle.lazyBottom"
+	if res := callHost(pluginapi.ServiceViews, pluginapi.MethodViewShowToolWindow, false, pluginapi.ShowToolWindowRequest{
+		ID:    "acme.lifecycle.lazyBottom",
+		Focus: false,
+	}); res.Status != 0 {
+		t.Fatalf("showToolWindow(lazyBottom) in Project A failed: %d", res.Status)
+	}
+	app.WaitFor("id:plugin-tool-window.acme.lifecycle.lazyBottom", uiWait)
+
+	rootB, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootB, "b.go"), []byte("package b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app.Post(func() {
+		w.setProjectTrust(rootB, true, false)
+		w.openProjectInTab(rootB)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return len(w.projectTabs.Get()) >= 2 && w.project.Get() != nil && w.project.Get().root.Path == rootB
+	})
+
+	// Also open lazyBottom in Project B so both tabs have Visible and Buttons populated.
+	if res := callHost(pluginapi.ServiceViews, pluginapi.MethodViewShowToolWindow, false, pluginapi.ShowToolWindowRequest{
+		ID:    "acme.lifecycle.lazyBottom",
+		Focus: false,
+	}); res.Status != 0 {
+		t.Fatalf("showToolWindow(lazyBottom) in Project B failed: %d", res.Status)
+	}
+	app.WaitFor("id:plugin-tool-window.acme.lifecycle.lazyBottom", uiWait)
+
+	// Disable while Project B is active -> BOTH Project A (background) and Project B
+	// must have Visible cleared and contentRefs purged (no blank panel on background tab).
+	disableDone, disableErr = false, nil
+	app.Post(func() {
+		defer func() { disableDone = true }()
+		disableErr = w.plugins.manager.Disable(pluginID)
+	})
+	app.WaitUntil(uiWait, func() bool { return disableDone })
+	if disableErr != nil {
+		t.Fatalf("Disable while Project B active failed: %v", disableErr)
+	}
+
+	var (
+		bgCheckDone    bool
+		bgVisibleLeft  string
+		bgHasRef       bool
+		actVisibleLeft string
+		actHasRef      bool
+	)
+	app.Post(func() {
+		defer func() { bgCheckDone = true }()
+		for _, pt := range w.projectTabs.GetUntracked() {
+			if pt == nil || pt.tree == nil {
+				continue
+			}
+			layout := pt.tree.docks.layout.GetUntracked()
+			_, hasRef := pt.tree.docks.contentRefs[lazyPane]
+			if pt.tree.root.Path == rootA {
+				bgVisibleLeft = layout.Visible[docking.BottomLeft]
+				bgHasRef = hasRef
+			} else if pt.tree.root.Path == rootB {
+				actVisibleLeft = layout.Visible[docking.BottomLeft]
+				actHasRef = hasRef
+			}
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return bgCheckDone })
+	if bgVisibleLeft != "" || bgHasRef {
+		t.Fatalf("background Project A leaked dock after Disable: visible=%q hasRef=%v", bgVisibleLeft, bgHasRef)
+	}
+	if actVisibleLeft != "" || actHasRef {
+		t.Fatalf("active Project B leaked dock after Disable: visible=%q hasRef=%v", actVisibleLeft, actHasRef)
+	}
+
+	// Uninstall while Project B is active -> layout.Buttons[lazyPane] must be purged on
+	// BOTH Project A (background) and Project B (active) so a future reinstall does not
+	// pin the bottom onUse icon on the left stripe.
+	var uninstallErr error
+	var uninstallDone bool
+	app.Post(func() {
+		defer func() { uninstallDone = true }()
+		uninstallErr = w.plugins.manager.Uninstall(pluginID)
+	})
+	app.WaitUntil(uiWait, func() bool { return uninstallDone })
+	if uninstallErr != nil {
+		t.Fatalf("Uninstall failed: %v", uninstallErr)
+	}
+
+	var (
+		btnCheckDone bool
+		bgHasBtn     bool
+		actHasBtn    bool
+	)
+	app.Post(func() {
+		defer func() { btnCheckDone = true }()
+		for _, pt := range w.projectTabs.GetUntracked() {
+			if pt == nil || pt.tree == nil {
+				continue
+			}
+			layout := pt.tree.docks.layout.GetUntracked()
+			_, hasBtn := layout.Buttons[lazyPane]
+			if pt.tree.root.Path == rootA {
+				bgHasBtn = hasBtn
+			} else if pt.tree.root.Path == rootB {
+				actHasBtn = hasBtn
+			}
+		}
+	})
+	app.WaitUntil(uiWait, func() bool { return btnCheckDone })
+	if bgHasBtn {
+		t.Fatal("background Project A retained layout.Buttons entry after plugin Uninstall")
+	}
+	if actHasBtn {
+		t.Fatal("active Project B retained layout.Buttons entry after plugin Uninstall")
 	}
 }

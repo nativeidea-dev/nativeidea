@@ -188,6 +188,7 @@ type pluginHost struct {
 
 	liveActions         map[string]pluginLiveAction
 	toolWindows         map[string]*pluginToolWindow
+	pluginPaneOwner     map[string]string
 	editorTabs          map[pluginEditorTabKey]*pluginEditorTab
 	statusItems         map[string]pluginStatusItem
 	uiThemes            map[string]pluginUIThemeEntry
@@ -247,6 +248,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		restartRequired:     core.NewSignal(cx, false),
 		liveActions:         make(map[string]pluginLiveAction),
 		toolWindows:         make(map[string]*pluginToolWindow),
+		pluginPaneOwner:     make(map[string]string),
 		editorTabs:          make(map[pluginEditorTabKey]*pluginEditorTab),
 		statusItems:         make(map[string]pluginStatusItem),
 		uiThemes:            make(map[string]pluginUIThemeEntry),
@@ -495,12 +497,19 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	}
 	ph.closeAllPluginEditorTabs()
 	for _, tw := range ph.toolWindows {
-		if tw != nil && tw.surface != nil {
-			tw.surface.dispose()
+		if tw != nil {
+			ph.cleanupPluginToolWindowDocks(tw.paneID, true)
+			if tw.surface != nil {
+				tw.surface.dispose()
+			}
 		}
+	}
+	for paneID := range ph.pluginPaneOwner {
+		ph.cleanupPluginToolWindowDocks(paneID, true)
 	}
 	ph.liveActions = make(map[string]pluginLiveAction)
 	ph.toolWindows = make(map[string]*pluginToolWindow)
+	ph.pluginPaneOwner = make(map[string]string)
 	ph.editorTabs = make(map[pluginEditorTabKey]*pluginEditorTab)
 	ph.statusItems = make(map[string]pluginStatusItem)
 	ph.uiThemes = make(map[string]pluginUIThemeEntry)
@@ -1376,9 +1385,10 @@ func (ph *pluginHost) registerServices() {
 			gen := ph.viewsGen
 			_, cb, err := sctx.BindHandle(func() {
 				if cur, ok := ph.toolWindows[twID]; ok && cur.pluginID == req.ExtensionID && cur.gen == gen {
-					if tree := ph.w.project.Get(); tree != nil {
-						ph.w.hideDock(tree, cur.paneID)
-						delete(tree.docks.contentRefs, cur.paneID)
+					clearButton := ph.isPluginRemoved(cur.pluginID)
+					ph.cleanupPluginToolWindowDocks(cur.paneID, clearButton)
+					if clearButton {
+						delete(ph.pluginPaneOwner, cur.paneID)
 					}
 					if cur.surface != nil {
 						cur.surface.dispose()
@@ -1394,6 +1404,16 @@ func (ph *pluginHost) registerServices() {
 			toolbar := slices.Clone(payload.Toolbar)
 			slot := parsePluginDockSlot(payload.Slot)
 			iconName := resolvePluginToolWindowIcon(req.ExtensionID, twID, payload.Icon)
+			onUse := defaultPluginToolWindowOnUse(slot)
+			onUsePinned := false
+			if mOnUse, mPinned := ph.manifestToolWindowOnUse(req.ExtensionID, twID); mPinned {
+				onUse = mOnUse
+				onUsePinned = true
+			}
+			if ph.pluginPaneOwner == nil {
+				ph.pluginPaneOwner = make(map[string]string)
+			}
+			ph.pluginPaneOwner[paneID] = req.ExtensionID
 			tw, exists := ph.toolWindows[twID]
 			if !exists {
 				surface := newPluginViewSurface(ph.w.cx, pluginapi.SurfaceKindToolWindow, twID, req.ExtensionID, layoutMode, toolbar, payload.Root, cb)
@@ -1405,7 +1425,8 @@ func (ph *pluginHost) registerServices() {
 					title:          payload.Title,
 					titleSig:       core.NewSignal(surface.scope, payload.Title),
 					slot:           slot,
-					onUse:          defaultPluginToolWindowOnUse(slot),
+					onUse:          onUse,
+					onUsePinned:    onUsePinned,
 					icon:           iconName,
 					iconSig:        core.NewSignal(surface.scope, iconName),
 					lightSVG:       core.NewSignal(surface.scope, lightSVG),
@@ -1423,7 +1444,8 @@ func (ph *pluginHost) registerServices() {
 				tw.titleSig.Set(payload.Title)
 				tw.slot = slot
 				if !tw.onUsePinned {
-					tw.onUse = defaultPluginToolWindowOnUse(slot)
+					tw.onUse = onUse
+					tw.onUsePinned = onUsePinned
 				}
 				tw.icon = iconName
 				tw.iconSig.Set(iconName)
@@ -1926,15 +1948,24 @@ func (ph *pluginHost) syncStaticContributions() {
 	for id, tw := range ph.toolWindows {
 		if !tw.live {
 			if _, ok := enabledSet[tw.pluginID]; !ok {
-				if tree := ph.w.project.Get(); tree != nil {
-					ph.w.hideDock(tree, tw.paneID)
-					delete(tree.docks.contentRefs, tw.paneID)
+				clearButton := ph.isPluginRemoved(tw.pluginID)
+				ph.cleanupPluginToolWindowDocks(tw.paneID, clearButton)
+				if clearButton {
+					delete(ph.pluginPaneOwner, tw.paneID)
 				}
 				if tw.surface != nil {
 					tw.surface.dispose()
 				}
 				delete(ph.toolWindows, id)
 			}
+		}
+	}
+	// Also purge persisted dock button overrides for any plugin that was
+	// uninstalled/removed after its live tool window handle already closed.
+	for paneID, ownerID := range ph.pluginPaneOwner {
+		if ph.isPluginRemoved(ownerID) {
+			ph.cleanupPluginToolWindowDocks(paneID, true)
+			delete(ph.pluginPaneOwner, paneID)
 		}
 	}
 
@@ -1994,12 +2025,17 @@ func (ph *pluginHost) syncStaticContributions() {
 			continue
 		}
 		for _, twc := range ps.Manifest.Contributes.ToolWindows {
-			if _, exists := ph.toolWindows[twc.ID]; !exists {
+			paneID := pluginPanePrefix + twc.ID
+			if ph.pluginPaneOwner == nil {
+				ph.pluginPaneOwner = make(map[string]string)
+			}
+			ph.pluginPaneOwner[paneID] = id
+			if existing, exists := ph.toolWindows[twc.ID]; !exists {
 				slot := parsePluginDockSlot(twc.Slot)
 				onUse := defaultPluginToolWindowOnUse(slot)
 				onUsePinned := false
-				if twc.OnUse != nil {
-					onUse = *twc.OnUse
+				if mOnUse, mPinned := ph.manifestToolWindowOnUse(id, twc.ID); mPinned {
+					onUse = mOnUse
 					onUsePinned = true
 				}
 				iconName := resolvePluginToolWindowIcon(id, twc.ID, twc.Icon)
@@ -2007,7 +2043,7 @@ func (ph *pluginHost) syncStaticContributions() {
 				ph.toolWindows[twc.ID] = &pluginToolWindow{
 					pluginID:       id,
 					id:             twc.ID,
-					paneID:         pluginPanePrefix + twc.ID,
+					paneID:         paneID,
 					actionID:       pluginActionPrefix + twc.ID,
 					title:          twc.Title,
 					titleSig:       core.NewSignal(surface.scope, twc.Title),
@@ -2022,6 +2058,11 @@ func (ph *pluginHost) syncStaticContributions() {
 					stripeDarkSVG:  core.NewSignal[*core.SVG](surface.scope, nil),
 					surface:        surface,
 					live:           false,
+				}
+			} else if existing.pluginID == id && !existing.onUsePinned {
+				if mOnUse, mPinned := ph.manifestToolWindowOnUse(id, twc.ID); mPinned {
+					existing.onUse = mOnUse
+					existing.onUsePinned = true
 				}
 			}
 		}
@@ -2677,6 +2718,67 @@ func defaultPluginToolWindowOnUse(slot docking.Slot) bool {
 	// lower left/right stripe only when opened or explicitly pinned, matching
 	// built-in auxiliary bottom docks such as Run, Build, Services, and Find.
 	return slot.Side() == docking.Bottom
+}
+
+func (ph *pluginHost) manifestToolWindowOnUse(pluginID, twID string) (bool, bool) {
+	if ph == nil || ph.manager == nil {
+		return false, false
+	}
+	ps, ok := ph.manager.Get(pluginID)
+	if !ok || ps.Manifest == nil {
+		return false, false
+	}
+	for _, twc := range ps.Manifest.Contributes.ToolWindows {
+		if twc.ID == twID && twc.OnUse != nil {
+			return *twc.OnUse, true
+		}
+	}
+	return false, false
+}
+
+func (ph *pluginHost) isPluginRemoved(pluginID string) bool {
+	if ph == nil || ph.manager == nil {
+		return false
+	}
+	ps, ok := ph.manager.Get(pluginID)
+	if !ok {
+		return true
+	}
+	return ps.State.PendingAction == plugins.PendingRemove || ps.State.RevokedReason != ""
+}
+
+func (ph *pluginHost) cleanupPluginToolWindowDocks(paneID string, clearButton bool) {
+	if ph == nil || ph.w == nil || paneID == "" {
+		return
+	}
+	seen := make(map[*projectTree]struct{})
+	cleanTree := func(tree *projectTree) {
+		if tree == nil || tree.docks == nil {
+			return
+		}
+		if _, ok := seen[tree]; ok {
+			return
+		}
+		seen[tree] = struct{}{}
+		ph.w.hideDock(tree, paneID)
+		delete(tree.docks.contentRefs, paneID)
+		if clearButton {
+			layout := tree.docks.layout.GetUntracked()
+			if _, hasBtn := layout.Buttons[paneID]; hasBtn {
+				layout.Buttons = maps.Clone(layout.Buttons)
+				delete(layout.Buttons, paneID)
+				tree.docks.layout.Set(layout)
+			}
+		}
+	}
+	if active := ph.w.project.GetUntracked(); active != nil {
+		cleanTree(active)
+	}
+	for _, pt := range ph.w.projectTabs.GetUntracked() {
+		if pt != nil && pt.tree != nil {
+			cleanTree(pt.tree)
+		}
+	}
 }
 
 func resolvePluginToolWindowIcon(pluginID, twID, iconName string) icons.Name {
