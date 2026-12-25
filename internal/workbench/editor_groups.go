@@ -226,7 +226,7 @@ func (l *editorLayout) rotate(g *editorGroup) *editorLayout {
 }
 
 func (w *workbench) changeSplitterOrientation(g *editorGroup) {
-	w.editorLayout.Update(func(l *editorLayout) *editorLayout { return l.rotate(g) })
+	w.setActiveEditorLayout(w.editorLayout.Get().rotate(g))
 	w.focusActiveEditor()
 }
 

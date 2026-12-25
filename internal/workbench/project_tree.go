@@ -132,8 +132,10 @@ type projectTree struct {
 	goFilesCachedVal bool
 	goFilesCached    bool
 
-	editorLayout *core.Signal[*editorLayout]
-	activeGroup  *core.Signal[*editorGroup]
+	editorLayout       *core.Signal[*editorLayout]
+	activeGroup        *core.Signal[*editorGroup]
+	branchWidgetAnchor *core.Ref
+	runChooserAnchor   *core.Ref
 
 	lspMarkerCacheRev int
 	lspMarkerCache    map[lsp.MarkerRule]lspMarkerCacheEntry
@@ -165,6 +167,16 @@ func (t *projectTree) isPythonProject() bool {
 	t.pythonProjectCachedRev = rev
 	t.pythonProjectCachedVal = val
 	return val
+}
+
+func (t *projectTree) ensureRunChooserAnchor() *core.Ref {
+	if t == nil {
+		return nil
+	}
+	if t.runChooserAnchor == nil {
+		t.runChooserAnchor = new(core.Ref)
+	}
+	return t.runChooserAnchor
 }
 
 func (t *projectTree) activeTab() *buffer {
@@ -300,12 +312,13 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 	root.SetGoSettings(w.goProjectSettings(root.Path))
 	root.SetGitSettings(w.gitProjectSettings(root.Path).toolSettings())
 	tree := &projectTree{w: w, root: root, canonical: canonical, trusted: core.NewSignal(w.cx, trusted), scratchDir: w.scratchDirectory(),
-		editorLayout: core.NewSignal(w.cx, (*editorLayout)(nil)),
-		activeGroup:  core.NewSignal(w.cx, (*editorGroup)(nil)),
-		scopeContext: core.NewSignalFunc(w.cx, workspace.ScopeContext{ProjectRoot: root.Path, Modules: []workspace.ScopeModule{{Name: filepath.Base(root.Path)}}, OwnFolders: []string{w.scratchDirectory()}}, nil),
-		scopeView:    newProjectScopeView(w.cx),
-		scratchFiles: core.NewSignalFunc(w.cx, []base.TreeItem(nil), nil),
-		dirs:         map[string]*workspace.Folder{".": root}, reads: make(map[string]uint64),
+		editorLayout:     core.NewSignal(w.cx, (*editorLayout)(nil)),
+		activeGroup:      core.NewSignal(w.cx, (*editorGroup)(nil)),
+		runChooserAnchor: new(core.Ref),
+		scopeContext:     core.NewSignalFunc(w.cx, workspace.ScopeContext{ProjectRoot: root.Path, Modules: []workspace.ScopeModule{{Name: filepath.Base(root.Path)}}, OwnFolders: []string{w.scratchDirectory()}}, nil),
+		scopeView:        newProjectScopeView(w.cx),
+		scratchFiles:     core.NewSignalFunc(w.cx, []base.TreeItem(nil), nil),
+		dirs:             map[string]*workspace.Folder{".": root}, reads: make(map[string]uint64),
 		revision: core.NewSignal(w.cx, 0), selected: core.NewSignal(w.cx, ""),
 		deploymentTargets: core.NewSignalFunc(w.cx, []string(nil), deploymentTargetSelectionEqual),
 		expanded:          core.NewSignalFunc(w.cx, []string{"."}, slices.Equal[[]string]), ctx: ctx, cancel: cancel,

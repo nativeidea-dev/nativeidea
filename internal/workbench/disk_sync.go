@@ -18,6 +18,13 @@ const (
 	syncOnFocusID    = "files.syncOnFocus"
 )
 
+// watchWindowActivation triggers syncProject only on real OS window
+// inactive->active transitions (when syncOnFocus is enabled). Reading
+// w.project untracked is an intentional trade-off: in-app project tab switches
+// keep the window active and must not invalidate EndpointIndex/Git/TODO/tree
+// caches on every switch. External disk changes made while away are picked up
+// on OS window reactivation, explicit Reload All from Disk, or the per-project
+// background watchers.
 func (w *workbench) watchWindowActivation() {
 	var initialized bool
 	var wasActive bool

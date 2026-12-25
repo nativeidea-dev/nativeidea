@@ -123,9 +123,9 @@ func (w *workbench) toolbarMenuAction(cx *core.Scope, id string, label func() st
 }
 
 func (w *workbench) toolbarMenuActionHint(cx *core.Scope, id string, label func() string, icon glyph, fallbackHint string) core.Node {
-	tr, action := locales.For(cx), w.actions.byID(id)
+	action := w.actions.byID(id)
 	if label == nil {
-		label = func() string { return action.label(tr) }
+		label = func() string { return action.label(locales.For(cx)) }
 	}
 	shortcut := w.primaryShortcut(action)
 	hint := ""
@@ -134,7 +134,7 @@ func (w *workbench) toolbarMenuActionHint(cx *core.Scope, id string, label func(
 	}
 	item := toolbarMenuItemHint(cx, "toolbar."+id, label, icon, shortcut, hint, func() { w.runAction(id) },
 		func() bool {
-			return w.openDialog.Get() != "" || w.closing.Get() || action.unavailable(tr, w.pane.Get()) != ""
+			return w.openDialog.Get() != "" || w.closing.Get() || action.unavailable(locales.For(cx), w.pane.Get()) != ""
 		}, action.checked)
 	if action.radio {
 		item.Role = core.RoleMenuItemRadio

@@ -325,7 +325,6 @@ type workbench struct {
 	externalDiff                 *core.Persisted[externalDiffPreferences]
 	externalToolPrompt           *externalToolPrompt
 	runChooser                   *core.Signal[runChooserMode]
-	runChooserAnchor             *core.Ref
 	runConfigTarget              string
 	runConfigDraftSeed           *goRunConfig
 	runConfigInvoker             *core.Ref
@@ -370,7 +369,6 @@ type workbench struct {
 	newProject                   *projectWizard
 	clonePreferences             *core.Persisted[clonePreferences]
 	branchDialog                 *gitBranchDialog
-	branchWidgetAnchor           *core.Ref
 	tagDialog                    *gitTagDialog
 	resetDialog                  *gitResetDialog
 	integrationDialog            *gitIntegrationDialog
@@ -569,7 +567,6 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 		externalDiff:               core.NewPersisted(cx, "externalDiff", defaultExternalDiffPreferences, core.PersistOptions{}),
 		gitAnnotationPrefs:         core.NewPersisted(cx, "gitAnnotationOptions", defaultGitAnnotationOptions(), core.PersistOptions{}),
 		runChooser:                 core.NewSignal(cx, runChooserClosed),
-		runChooserAnchor:           new(core.Ref),
 		commandHistory:             core.NewPersisted(cx, "runAnythingHistory", map[string][]string{}, core.PersistOptions{}),
 		httpEnvironments:           core.NewPersisted(cx, "httpEnvironments", map[string]string{}, core.PersistOptions{}),
 		httpProxy:                  core.NewPersisted(cx, "httpProxy", workspace.HTTPProxySettings{}, core.PersistOptions{}),
@@ -1170,10 +1167,7 @@ func (w *workbench) leaveProject() {
 	w.saveClosingEditorSession()
 	w.cancelPendingProjectTabPersist()
 	for _, tab := range w.projectTabs.GetUntracked() {
-		if tab.content != nil {
-			tab.content.Dispose()
-			tab.content = nil
-		}
+		tab.disposeHolders()
 	}
 	if tree := w.project.Get(); tree != nil {
 		w.disposeProjectTree(tree)

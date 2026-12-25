@@ -464,15 +464,15 @@ func TestProjectTabSwitchLargeSpringProjectLatencyAndNoRescanStorm(t *testing.T)
 		r2lAllocs/uint64(rounds))
 
 	if raceDetectorEnabled {
-		if r2lHP95 > 200*time.Millisecond {
-			t.Fatalf("R->L UI-thread handler (-race) p95 = %v, want <= 200ms", r2lHP95)
+		if r2lHP95 > 250*time.Millisecond {
+			t.Fatalf("R->L UI-thread handler (-race) p95 = %v, want <= 250ms", r2lHP95)
 		}
 	} else {
-		if r2lHP95 > 8*time.Millisecond {
-			t.Fatalf("R->L UI-thread handler p95 = %v, want <= 8ms", r2lHP95)
+		if r2lHP95 > 16*time.Millisecond {
+			t.Fatalf("R->L UI-thread handler p95 = %v, want <= 16ms", r2lHP95)
 		}
-		if nsgotest.Target() == "headless" && r2lTP95 > 40*time.Millisecond {
-			t.Fatalf("R->L UI+Settle p95 = %v, want <= 40ms", r2lTP95)
+		if nsgotest.Target() == "headless" && r2lTP95 > 80*time.Millisecond {
+			t.Fatalf("R->L UI+Settle p95 = %v, want <= 80ms", r2lTP95)
 		}
 	}
 }

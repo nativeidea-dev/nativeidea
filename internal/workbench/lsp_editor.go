@@ -1380,7 +1380,7 @@ func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Edi
 			hints.Set(nil)
 		}
 		plan := w.selectLSPForFile(tree, current.languageID, current.path)
-		if plan.Primary == nil || plan.Primary.Missing || plan.Primary.Disabled {
+		if len(plan.ActiveServers()) == 0 {
 			cachedReq = current
 			cachedPrefs = prefsKey
 			return

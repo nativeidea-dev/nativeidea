@@ -178,9 +178,10 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 		}
 		return runChooserRow{}
 	}
+	anchor := tree.ensureRunChooserAnchor()
 	focus := func() {
-		if mode == runChooserSelect {
-			w.runChooserAnchor.Focus()
+		if mode == runChooserSelect && anchor != nil {
+			anchor.Focus()
 		} else if invoker != nil {
 			invoker.Focus()
 		}
@@ -193,7 +194,7 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 	}
 	edit := func(id string) {
 		closePicker(false)
-		w.showRunConfigFor(id, w.runChooserAnchor)
+		w.showRunConfigFor(id, anchor)
 	}
 	activate := func(item runChooserRow, executor runChooserMode) {
 		if item.id == editRunConfigsRow {
@@ -262,7 +263,7 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 	cx.Post(input.Focus)
 
 	overlay := core.Overlay{TestID: "run-chooser", Role: core.RoleDialog, LabelFunc: tr.RunDebugConfigurations,
-		Anchor: w.runChooserAnchor, Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 3, Margin: 8, HoldToRoom: true,
+		Anchor: anchor, Placement: core.PlaceBottom, Align: core.AlignEnd, Offset: 3, Margin: 8, HoldToRoom: true,
 		OnCancel: func() {
 			if !composing.Get() {
 				closePicker(true)
@@ -279,7 +280,11 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 			width = min(width, 500, max(0, cx.Env().Window().Width-16))
 			return welcomeMenuSurface(cx).Merge(font).Merge(core.Style{Width: core.Pt(width), CornerRadius: 8})
 		}}
-	if _, ok := w.runChooserAnchor.Bounds(); !ok {
+	hasAnchorBounds := false
+	if anchor != nil {
+		_, hasAnchorBounds = anchor.Bounds()
+	}
+	if !hasAnchorBounds {
 		overlay.Anchor = nil
 		overlay.Align = core.AlignStart
 		overlay.AnchorBounds = func() core.Bounds {
@@ -304,7 +309,7 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 				core.Input{TestID: "run-chooser.search", Ref: input, Role: core.RoleSearchField, LabelFunc: tr.SearchRunConfigurations,
 					Controls:             []*core.Ref{listboxRef},
 					ActiveDescendantFunc: func() *core.Ref { return optionRefs.ref(activeRow().id) },
-					PlaceholderFunc: tr.SearchRunConfigurations, Value: query.Get, AutoFocus: true,
+					PlaceholderFunc:      tr.SearchRunConfigurations, Value: query.Get, AutoFocus: true,
 					OnChange:            func(value string) { query.Set(value); active.Set("") },
 					OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
 					NoAutoCorrect:       true, SubmitBehavior: core.SubmitBehaviorSubmit, OnSubmit: func(string) { activate(activeRow(), mode) },
