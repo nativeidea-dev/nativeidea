@@ -397,9 +397,9 @@ func TestAutoSyncP1_3aIdleOpenProjectPeriodicRecheck(t *testing.T) {
 }
 
 // TestAutoSyncP1_4UnifiedDebugPlanAndManagedDebugpyDAPHandshake verifies:
-// - Managed debugpy venv adapter is used when project Python lacks debugpy,
-//   completing a real DAP `initialize` handshake end-to-end!
-// - Java OSGi bundle `java-debug` is only planned when `jdtls` is selected.
+//   - Managed debugpy venv adapter is used when project Python lacks debugpy,
+//     completing a real DAP `initialize` handshake end-to-end!
+//   - Java OSGi bundle `java-debug` is only planned when `jdtls` is selected.
 func TestAutoSyncP1_4UnifiedDebugPlanAndManagedDebugpyDAPHandshake(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX mock Python/DAP stdio adapter test")

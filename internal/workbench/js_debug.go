@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
+	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -217,7 +218,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 					if ln, listenErr := net.Listen("tcp", "127.0.0.1:0"); listenErr == nil {
 						port := ln.Addr().(*net.TCPAddr).Port
 						_ = ln.Close()
-						cmd := exec.CommandContext(ctx, res.Path, strconv.Itoa(port), "127.0.0.1")
+						cmd := procutil.CommandContext(ctx, res.Path, strconv.Itoa(port), "127.0.0.1")
 						cmd.Dir = root
 						cmd.Env = toolchain.CleanEnvSlice(os.Environ(), mgr.ToolsDir())
 						if startErr := cmd.Start(); startErr == nil {

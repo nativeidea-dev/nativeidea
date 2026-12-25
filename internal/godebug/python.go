@@ -42,32 +42,32 @@ type PythonLaunch struct {
 	AdapterCommand string
 	Python         string
 	JustMyCode     bool
-	SubProcess  bool
-	Gevent      bool
-	Django      bool
-	Jinja       bool
-	StopOnEntry bool
-	Breakpoints Breakpoints
+	SubProcess     bool
+	Gevent         bool
+	Django         bool
+	Jinja          bool
+	StopOnEntry    bool
+	Breakpoints    Breakpoints
 }
 
 // PythonAttach configures a remote debugpy DAP attach or listen (Python Debug Server) request.
 type PythonAttach struct {
-	Host        string
-	Port        int
+	Host           string
+	Port           int
 	Listen         bool // true for Python Debug Server (listen for debugpy.connect)
 	AdapterPython  string
 	AdapterCommand string
 	Python         string
 	Directory      string
-	Environment []string
-	LocalRoot   string
-	RemoteRoot  string
-	JustMyCode  bool
-	SubProcess  bool
-	Gevent      bool
-	Django      bool
-	Jinja       bool
-	Breakpoints Breakpoints
+	Environment    []string
+	LocalRoot      string
+	RemoteRoot     string
+	JustMyCode     bool
+	SubProcess     bool
+	Gevent         bool
+	Django         bool
+	Jinja          bool
+	Breakpoints    Breakpoints
 }
 
 // PythonLaunchArguments returns the JSON-serializable debugpy launch arguments map.
@@ -137,7 +137,7 @@ func StartDebugpyAdapterCommand(owner context.Context, adapterBin string, adapte
 	if strings.TrimSpace(adapterBin) == "" {
 		return nil, errors.New("debugpy adapter executable path is required")
 	}
-	cmd := exec.CommandContext(owner, adapterBin, adapterArgs...)
+	cmd := procutil.CommandContext(owner, adapterBin, adapterArgs...)
 	cmd.Dir = dir
 	if len(env) > 0 {
 		cmd.Env = env

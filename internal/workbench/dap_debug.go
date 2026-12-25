@@ -862,12 +862,12 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		var releaseTool = func() {}
 		if factory == nil && activeToolID != "" {
 			if toolSpec, ok := toolchain.LookupSpec(activeToolID); ok {
-				if toolSpec.OSGiBundle {
-					finish(tr.DebugFailed(plan.spec.Name + " is an OSGi bundle loaded by Eclipse JDT.LS and cannot be launched directly as a stdio DAP adapter"))
-					return
-				}
 				w.tryActivatePendingToolInBackground(activeToolID)
 				if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Found && res.Source == toolchain.SourceIDEManaged && res.Path == plan.adapterBinary {
+					if toolSpec.OSGiBundle {
+						finish(tr.DebugFailed(plan.spec.Name + " is an OSGi bundle loaded by Eclipse JDT.LS and cannot be launched directly as a stdio DAP adapter"))
+						return
+					}
 					activeManagedVer = res.Version
 					releaseTool = w.acquireActiveLocalTool(activeToolID, res.Version)
 				}
