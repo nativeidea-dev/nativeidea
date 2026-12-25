@@ -290,6 +290,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 	}
 
 	placed := false
+	anchorWasShown := false
 	menu.Role = core.RoleMenu
 	menu.HoldToRoom = true
 	menu.Margin = 6
@@ -301,12 +302,16 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 				return
 			}
 		} else if pos.AnchorHidden {
-			if menu.OnCancel != nil {
-				menu.OnCancel()
-			} else {
-				dismiss(nil)
+			if anchorWasShown {
+				if menu.OnCancel != nil {
+					menu.OnCancel()
+				} else {
+					dismiss(nil)
+				}
+				return
 			}
-			return
+		} else {
+			anchorWasShown = true
 		}
 		if !placed {
 			placed = true

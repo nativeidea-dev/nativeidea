@@ -202,6 +202,63 @@ func TestContextMenuAnchorHiddenDismissesSilentlyWithoutReveal(t *testing.T) {
 	}
 	app2.Key("Escape")
 	app2.WaitForGone("id:workbench-menu", uiWait)
+
+	// 3. Default contextMenuPopup (OnPosition == nil): an anchor already clipped on frame 1
+	// (such as a narrow horizontal toolbar popupButton) stays open, while a visible anchor
+	// that later scrolls out of view cancels cleanly.
+	app3 := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		openTarget := core.NewSignal(cx, "")
+		visibleRef, clippedRef := new(core.Ref), new(core.Ref)
+		return core.View{Style: fill, Children: []core.Node{
+			core.Scroll{
+				TestID:     "toolbar-scroll",
+				Horizontal: true,
+				Style:      core.Style{Width: core.Pt(100), Height: core.Pt(32)},
+				Children: []core.Node{
+					core.View{Style: row.Merge(core.Style{Width: core.Pt(320), Height: core.Pt(32)}), Children: []core.Node{
+						core.View{Ref: visibleRef, TestID: "btn-visible", Role: core.RoleButton, Label: "Visible",
+							Style:   core.Style{Width: core.Pt(80), Height: core.Pt(24)},
+							OnPress: func(core.PressEvent) { openTarget.Set("visible") }},
+						core.View{Style: core.Style{Width: core.Pt(140), Height: core.Pt(24)}},
+						core.View{Ref: clippedRef, TestID: "btn-clipped", Role: core.RoleButton, Label: "Clipped",
+							Style:   core.Style{Width: core.Pt(80), Height: core.Pt(24)},
+							OnPress: func(core.PressEvent) { openTarget.Set("clipped") }},
+					}},
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				target := openTarget.Get()
+				if target == "" {
+					return nil
+				}
+				anchor := visibleRef
+				if target == "clipped" {
+					anchor = clippedRef
+				}
+				dismiss := func(run func()) {
+					openTarget.Set("")
+					if run != nil {
+						run()
+					}
+				}
+				return contextMenuPopup(cx, core.Overlay{
+					TestID: "toolbar-popup", Label: "Toolbar",
+					Anchor: anchor, Placement: core.PlaceBottom, Align: core.AlignStart,
+					OnCancel: func() { dismiss(nil) },
+				}, []contextMenuItem{{label: "Choice"}}, dismiss, nil)
+			}),
+		}}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(640, 480))
+
+	app3.Press("id:btn-clipped")
+	app3.WaitFor("id:toolbar-popup >> role:menuitem Choice", uiWait)
+	app3.Key("Escape")
+	app3.WaitForGone("id:toolbar-popup", uiWait)
+
+	app3.Press("id:btn-visible")
+	app3.WaitFor("id:toolbar-popup >> role:menuitem Choice", uiWait)
+	app3.ScrollTo("id:toolbar-scroll", core.Point{X: 200})
+	app3.WaitForGone("id:toolbar-popup", uiWait)
 }
 
 func chooseWorkbenchMenu(app *nsgotest.App, path ...string) {
