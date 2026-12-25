@@ -55,11 +55,13 @@ type projectServices struct {
 	threadDumpCounter uint64
 	treeRef           base.TreeRef
 
-	// Cached static Spring Boot application.* metadata (loaded off engine goroutine)
+	// Cached static Spring Boot application.* and Docker Compose metadata (loaded off engine goroutine)
 	springMetaLoaded    bool
+	httpHistoryLoaded   bool
 	springMetaReqID     uint64
 	springHasDefaultCfg *core.Signal[bool]
 	springDefaultInfo   *core.Signal[workspace.SpringBootServiceInfo]
+	hasComposeFile      *core.Signal[bool]
 
 	// Docker & Compose state
 	dockerBin               string // optional override for tests
@@ -85,7 +87,6 @@ type projectServices struct {
 	dockerListRef           base.TreeRef
 
 	// Tomcat state
-	tomcatConfigs  *core.Signal[[]workspace.TomcatConfig]
 	tomcatSelected *core.Signal[string]
 	tomcatStatus   *core.Signal[string]
 	tomcatError    *core.Signal[string]
@@ -133,6 +134,7 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		threadDumps:           core.NewSignalFunc(cx, map[string][]*serviceThreadDump{}, nil),
 		springHasDefaultCfg:   core.NewSignal(cx, false),
 		springDefaultInfo:     core.NewSignalFunc(cx, workspace.SpringBootServiceInfo{}, nil),
+		hasComposeFile:        core.NewSignal(cx, false),
 		dockerContainers:      core.NewSignalFunc(cx, []workspace.DockerContainer(nil), slices.Equal),
 		dockerImages:          core.NewSignalFunc(cx, []workspace.DockerImage(nil), slices.Equal),
 		dockerVolumes:         core.NewSignalFunc(cx, []workspace.DockerVolume(nil), slices.Equal),
@@ -148,7 +150,6 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		dockerLogConsole:      newExecutionConsole(cx),
 		dockerLogRestart:      core.NewSignal(cx, uint64(0)),
 		dockerContainerStates: make(map[string]*dockerContainerState),
-		tomcatConfigs:         core.NewSignalFunc(cx, []workspace.TomcatConfig(nil), nil),
 		tomcatSelected:        core.NewSignal(cx, ""),
 		tomcatStatus:          core.NewSignal(cx, ""),
 		tomcatError:           core.NewSignal(cx, ""),
@@ -603,13 +604,77 @@ func (s *projectServices) activeSpringBootBaseURLForModule(module, rootName stri
 	return fallback
 }
 
+func (w *workbench) hasAnyManagedDockerType(tree *projectTree) bool {
+	types := w.servicesConfigTypes(tree)
+	return slices.Contains(types, "docker-compose") ||
+		slices.Contains(types, "docker-image") ||
+		slices.Contains(types, "docker-dockerfile")
+}
+
+func (w *workbench) hideGroupIfUnmanaged(tree *projectTree, groupID string) {
+	if tree == nil || tree.services == nil || groupID == "" {
+		return
+	}
+	if groupID == servicesGroupDocker && w.hasAnyManagedDockerType(tree) {
+		return
+	}
+	tree.services.hideExplicitGroup(groupID)
+	sel := tree.services.selectedNode.GetUntracked()
+	if sel == "" {
+		return
+	}
+	clearSel := sel == groupID
+	if !clearSel && groupID == servicesGroupDocker && isDockerServiceNodeID(sel) {
+		clearSel = true
+	}
+	if !clearSel && groupID == servicesGroupTomcat && strings.HasPrefix(sel, servicesTomcatPref) {
+		clearSel = true
+	}
+	if !clearSel && groupID == servicesGroupHTTP && strings.HasPrefix(sel, servicesHTTPPrefix) {
+		clearSel = true
+	}
+	if !clearSel && strings.HasPrefix(sel, servicesRunPrefix) {
+		cfgID := strings.TrimPrefix(sel, servicesRunPrefix)
+		if cfg, ok := w.findRunConfigByID(tree, cfgID); ok {
+			if servicesGroupIDForType(runConfigEffectiveTypeID(cfg)) == groupID {
+				clearSel = true
+			}
+		} else if rs := tree.services.runSession(cfgID); rs != nil && servicesGroupIDForType(runConfigEffectiveTypeID(rs.config)) == groupID {
+			clearSel = true
+		} else if ds := tree.services.debugSession(cfgID); ds != nil && servicesGroupIDForType(runConfigEffectiveTypeID(ds.config)) == groupID {
+			clearSel = true
+		} else if cfgID == "spring-default" && groupID == servicesGroupSpring {
+			clearSel = true
+		}
+	}
+	if clearSel {
+		tree.services.selectedNode.Set("")
+		w.selectDefaultServiceIfEmpty(tree)
+	}
+}
+
+func (w *workbench) removeServiceConfigType(tree *projectTree, typeID string) {
+	if tree == nil || tree.services == nil || typeID == "" {
+		return
+	}
+	w.toggleServicesConfigType(tree, typeID)
+	w.hideGroupIfUnmanaged(tree, servicesGroupIDForType(typeID))
+}
+
 func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 	if tree == nil || tree.services == nil {
 		return
 	}
 	svc := tree.services
 	sel := svc.selectedNode.GetUntracked()
-	springItems := w.springBootServicesList(tree)
+	managedTypes := w.servicesConfigTypes(tree)
+	explicit := svc.explicitGroups.GetUntracked()
+	groupByType := svc.groupByType.GetUntracked()
+	springManaged := slices.Contains(managedTypes, "spring-boot")
+	var springItems []workspace.SpringBootServiceInfo
+	if springManaged || explicit[servicesGroupSpring] {
+		springItems = w.springBootServicesList(tree)
+	}
 	if sel == servicesRunNodeID("spring-default") && len(springItems) > 0 && springItems[0].ConfigID != "spring-default" {
 		svc.selectNode(servicesRunNodeID(springItems[0].ConfigID))
 		return
@@ -621,18 +686,62 @@ func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 		svc.selectNode(servicesRunNodeID(springItems[0].ConfigID))
 		return
 	}
-	if tomcats := w.projectTomcatConfigs(tree); len(tomcats) > 0 {
-		svc.tomcatSelected.Set(tomcats[0].ID)
-		svc.selectNode(servicesTomcatPref + tomcats[0].ID)
-		return
+	// Fall back to other managed run configurations / attached sessions (e.g. Go, Node, Python).
+	for _, typeID := range managedTypes {
+		switch typeID {
+		case "spring-boot", "docker-compose", "docker-image", "docker-dockerfile", "tomcat":
+			continue
+		}
+		for _, cfg := range w.runConfigs(tree).Items {
+			if runConfigEffectiveTypeID(cfg) == typeID {
+				if cid := firstNonEmpty(cfg.ID, cfg.Name); cid != "" {
+					svc.selectNode(servicesRunNodeID(cid))
+					return
+				}
+			}
+		}
+		if ids := svc.attachedSessionIDsForType(typeID); len(ids) > 0 {
+			svc.selectNode(servicesRunNodeID(ids[0]))
+			return
+		}
 	}
-	if containers := svc.dockerContainers.GetUntracked(); len(containers) > 0 {
-		svc.dockerSelected.Set(containers[0].ID)
-		svc.selectNode(servicesDockerPref + containers[0].ID)
-		return
+	if slices.Contains(managedTypes, "tomcat") || explicit[servicesGroupTomcat] {
+		if tomcats := w.projectTomcatConfigs(tree); len(tomcats) > 0 {
+			svc.tomcatSelected.Set(tomcats[0].ID)
+			svc.selectNode(servicesTomcatPref + tomcats[0].ID)
+			return
+		}
 	}
-	if tree.http != nil && len(tree.http.entries.GetUntracked()) > 0 {
-		svc.selectNode(servicesGroupHTTP)
+	if w.hasAnyManagedDockerType(tree) || explicit[servicesGroupDocker] {
+		if containers := svc.dockerContainers.GetUntracked(); len(containers) > 0 {
+			svc.dockerSelected.Set(containers[0].ID)
+			svc.selectNode(servicesDockerPref + containers[0].ID)
+			return
+		}
+		for _, cfg := range w.runConfigs(tree).Items {
+			t := runConfigEffectiveTypeID(cfg)
+			if t == "docker-compose" || t == "docker-image" || t == "docker-dockerfile" {
+				if cid := firstNonEmpty(cfg.ID, cfg.Name); cid != "" {
+					svc.selectNode(servicesRunNodeID(cid))
+					return
+				}
+			}
+		}
+		if groupByType && svc.hasComposeFile.GetUntracked() {
+			svc.selectNode(servicesGroupDocker)
+			return
+		}
+	}
+	if tree.http != nil {
+		entries := tree.http.entries.GetUntracked()
+		httpRunning := tree.http.running.GetUntracked() != nil
+		if len(entries) > 0 || httpRunning || explicit[servicesGroupHTTP] {
+			if groupByType {
+				svc.selectNode(servicesGroupHTTP)
+			} else if len(entries) > 0 {
+				svc.selectNode(servicesHTTPPrefix + entries[0].ID)
+			}
+		}
 	}
 }
 
@@ -641,31 +750,98 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 		return
 	}
 	svc := tree.services
-	// Prefer a currently running managed service, then fall back to keeping/expanding current selection.
-	for _, sb := range w.springBootServicesList(tree) {
-		rs := svc.runSession(sb.ConfigID)
-		ds := svc.debugSession(sb.ConfigID)
-		if sb.Active || (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked()) {
-			w.selectServiceNode(tree, servicesRunNodeID(sb.ConfigID))
+	managedTypes := w.servicesConfigTypes(tree)
+	explicit := svc.explicitGroups.GetUntracked()
+	// 1. Prefer a currently running Spring Boot service.
+	if slices.Contains(managedTypes, "spring-boot") || explicit[servicesGroupSpring] {
+		for _, sb := range w.springBootServicesList(tree) {
+			rs := svc.runSession(sb.ConfigID)
+			ds := svc.debugSession(sb.ConfigID)
+			if sb.Active || (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked()) {
+				w.selectServiceNode(tree, servicesRunNodeID(sb.ConfigID))
+				svc.treeRef.Focus()
+				return
+			}
+		}
+	}
+	// 2. Check all other active managed run/debug sessions (e.g. Go, Node, Python, Docker configs).
+	svc.mu.Lock()
+	sessionIDs := make([]string, 0, len(svc.runSessions)+len(svc.debugSessions))
+	seen := make(map[string]bool, len(svc.runSessions)+len(svc.debugSessions))
+	for id := range svc.runSessions {
+		if !seen[id] {
+			seen[id] = true
+			sessionIDs = append(sessionIDs, id)
+		}
+	}
+	for id := range svc.debugSessions {
+		if !seen[id] {
+			seen[id] = true
+			sessionIDs = append(sessionIDs, id)
+		}
+	}
+	svc.mu.Unlock()
+	slices.Sort(sessionIDs)
+	for _, id := range sessionIDs {
+		rs := svc.runSession(id)
+		ds := svc.debugSession(id)
+		if (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked()) {
+			var typeID string
+			if rs != nil {
+				typeID = runConfigEffectiveTypeID(rs.config)
+			} else if ds != nil {
+				typeID = runConfigEffectiveTypeID(ds.config)
+			}
+			if typeID == "" {
+				if cfg, ok := w.findRunConfigByID(tree, id); ok {
+					typeID = runConfigEffectiveTypeID(cfg)
+				}
+			}
+			if typeID != "" {
+				gid := servicesGroupIDForType(typeID)
+				visible := explicit[gid]
+				if gid == servicesGroupDocker {
+					visible = visible || w.hasAnyManagedDockerType(tree)
+				} else {
+					visible = visible || slices.Contains(managedTypes, typeID)
+				}
+				if !visible {
+					continue
+				}
+			}
+			w.selectServiceNode(tree, servicesRunNodeID(id))
 			svc.treeRef.Focus()
 			return
 		}
 	}
-	for _, tc := range w.projectTomcatConfigs(tree) {
-		if rt := svc.tomcatRuntime(w.cx, tc.ID); rt != nil && rt.running.GetUntracked() {
-			svc.tomcatSelected.Set(tc.ID)
-			w.selectServiceNode(tree, servicesTomcatPref+tc.ID)
-			svc.treeRef.Focus()
-			return
+	// 3. Running Tomcat servers.
+	if slices.Contains(managedTypes, "tomcat") || explicit[servicesGroupTomcat] {
+		for _, tc := range w.projectTomcatConfigs(tree) {
+			if rt := svc.tomcatRuntime(w.cx, tc.ID); rt != nil && rt.running.GetUntracked() {
+				svc.tomcatSelected.Set(tc.ID)
+				w.selectServiceNode(tree, servicesTomcatPref+tc.ID)
+				svc.treeRef.Focus()
+				return
+			}
 		}
 	}
-	for _, c := range svc.dockerContainers.GetUntracked() {
-		if strings.EqualFold(c.State, "running") {
-			svc.dockerSelected.Set(c.ID)
-			w.selectServiceNode(tree, servicesDockerPref+c.ID)
-			svc.treeRef.Focus()
-			return
+	// 4. Running Docker containers.
+	if w.hasAnyManagedDockerType(tree) || explicit[servicesGroupDocker] {
+		for _, c := range svc.dockerContainers.GetUntracked() {
+			if strings.EqualFold(c.State, "running") {
+				svc.dockerSelected.Set(c.ID)
+				w.selectServiceNode(tree, servicesDockerPref+c.ID)
+				svc.treeRef.Focus()
+				return
+			}
 		}
+	}
+	// 5. Active HTTP request.
+	if tree.http != nil && tree.http.running.GetUntracked() != nil {
+		svc.showGroup(servicesGroupHTTP)
+		w.selectServiceNode(tree, servicesGroupHTTP)
+		svc.treeRef.Focus()
+		return
 	}
 	if sel := svc.selectedNode.GetUntracked(); sel != "" {
 		w.selectServiceNode(tree, sel)
@@ -716,12 +892,23 @@ func (w *workbench) refreshSpringConfigMetadata(tree *projectTree) {
 		if found {
 			info = workspace.ResolveSpringBootService(rootPath, "spring-default", filepath.Base(rootPath), nil, nil, "", false)
 		}
+		hasCompose := false
+		if root, err := os.OpenRoot(rootPath); err == nil {
+			for _, cand := range []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"} {
+				if st, err := root.Lstat(cand); err == nil && st.Mode()&os.ModeSymlink == 0 && !st.IsDir() {
+					hasCompose = true
+					break
+				}
+			}
+			_ = root.Close()
+		}
 		w.cx.Post(func() {
 			if (tree.ctx != nil && tree.ctx.Err() != nil) || svc.springMetaReqID != reqID {
 				return
 			}
 			svc.springHasDefaultCfg.Set(found)
 			svc.springDefaultInfo.Set(info)
+			svc.hasComposeFile.Set(hasCompose)
 			svc.bumpRevision()
 			w.selectDefaultServiceIfEmpty(tree)
 		})
@@ -742,6 +929,10 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 		if !svc.springMetaLoaded {
 			w.refreshSpringConfigMetadata(tree)
+		}
+		if !svc.httpHistoryLoaded && tree.http != nil {
+			svc.httpHistoryLoaded = true
+			w.refreshHTTPHistory(tree)
 		}
 		w.selectDefaultServiceIfEmpty(tree)
 		sel := svc.selectedNode.Get()
@@ -1276,7 +1467,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		return base.Tabs{
 			TestID:   "services.detail.tabs",
 			Label:    tr.Services(),
-			Style:    row.Merge(core.Style{Gap: 2}),
+			Style:    row.Merge(core.Style{Height: core.Pt(24), Gap: 2, FlexShrink: core.NoShrink}),
 			Children: tabNodes,
 		}
 	})
@@ -1287,17 +1478,22 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			return dbgSess != nil && dbgSess.active.Get()
 		},
 		Then: func(cx *core.Scope) core.Node {
-			return ui.Button{
-				TestID:   "services.detail.jump-debug",
-				TextFunc: tr.Debug,
-				Variant:  ui.ButtonOutline,
-				Size:     ui.SizeSmall,
-				OnPress: func() {
-					if ds := svc.debugSession(configID); ds != nil {
-						tree.debug.session.Set(ds)
-						tree.docks.show(debugPaneID)
-						w.focusDockContent(tree, debugPaneID)
-					}
+			return core.View{
+				Style: core.Style{FlexShrink: core.NoShrink},
+				Children: []core.Node{
+					ui.Button{
+						TestID:   "services.detail.jump-debug",
+						TextFunc: tr.Debug,
+						Variant:  ui.ButtonOutline,
+						Size:     ui.SizeSmall,
+						OnPress: func() {
+							if ds := svc.debugSession(configID); ds != nil {
+								tree.debug.session.Set(ds)
+								tree.docks.show(debugPaneID)
+								w.focusDockContent(tree, debugPaneID)
+							}
+						},
+					},
 				},
 			}
 		},
@@ -1320,7 +1516,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 						w.cx.OpenURL(u, nil)
 					}
 				},
-				Style: row.Merge(core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Overflow: core.Hidden}),
+				Style: row.Merge(core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 4, FlexShrink: core.NoShrink}),
 				StyleFunc: func() core.Style {
 					st := hoverStyle(cx)
 					st.Color = role(cx, "link")()
@@ -1333,10 +1529,29 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 							return u
 						},
 						MaxLines: 1,
-						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize, TextOverflow: core.EllipsizeTail},
+						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize},
 					},
 				},
 			}
+		},
+	}
+
+	middleScroll := core.Scroll{
+		Horizontal:    true,
+		HideIndicator: true,
+		Style:         core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Height: core.Pt(24)},
+		Children: []core.Node{
+			core.View{
+				Style: row.Merge(core.Style{MinWidth: core.Pct(100), Height: core.Pt(24), Gap: 2}),
+				Children: []core.Node{
+					dumpBtn, exitBtn, moreBtn,
+					sep,
+					subTabs,
+					core.View{Style: fill},
+					jumpDebugBtn,
+					baseURLPill,
+				},
+			},
 		},
 	}
 
@@ -1355,12 +1570,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 					return core.View{
 						Style: row.Merge(fill).Merge(core.Style{Gap: 2, Overflow: core.Hidden}),
 						Children: []core.Node{
-							dumpBtn, exitBtn, moreBtn,
-							sep,
-							subTabs,
-							core.View{Style: fill},
-							jumpDebugBtn,
-							baseURLPill,
+							middleScroll,
 							w.servicesPerformanceToggleButton(cx, tree, configID),
 						},
 					}
@@ -1475,7 +1685,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			Overflow:   core.Hidden,
 		},
 		Children: []core.Node{
-			core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{body}},
+			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0), MinHeight: core.Pt(0), Overflow: core.Hidden}, Children: []core.Node{body}},
 			core.Show{
 				When: hasSession,
 				Then: func(cx *core.Scope) core.Node {

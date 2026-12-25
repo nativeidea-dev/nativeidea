@@ -412,9 +412,11 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			Role:      core.RoleRegion,
 			LabelFunc: tr.ServicesPerformance,
 			Style: core.Style{
-				Width:      core.Pt(perfDrawerWidth),
+				FlexBasis:  core.Pt(perfDrawerWidth),
+				MaxWidth:   core.Pt(perfDrawerWidth),
+				MinWidth:   core.Pt(160),
+				FlexShrink: core.Shrink(1),
 				Borders:    core.Edges{Left: 1},
-				FlexShrink: core.NoShrink,
 				Overflow:   core.Hidden,
 			},
 			StyleFunc: func() core.Style {

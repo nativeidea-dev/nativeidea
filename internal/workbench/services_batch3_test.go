@@ -437,7 +437,22 @@ func TestServicesBatch3PersistentTomcatAndExecutionConsole(t *testing.T) {
 	app.WaitFor("id:services.tomcat.logs.vtoolbar", uiWait)
 	app.Post(func() {
 		rt := w.project.Get().services.tomcatRuntime(w.cx, persistedID)
+		rt.running.Set(true)
 		rt.console.appendOutput([]runOutput{{stream: workspace.GoStdout, text: "Server startup in [412] milliseconds\n"}})
+		w.project.Get().services.bumpRevision()
+	})
+	app.WaitFor("id:services.tree.row.tomcat:"+persistedID+" >> text::8099", uiWait)
+	app.WaitFor("id:services.tomcat.logs >> text:Server startup in [412] milliseconds", uiWait)
+
+	// Running -> Stopped transition retains executionConsole logs while clearing :8099 and disabling Stop.
+	app.Post(func() {
+		rt := w.project.Get().services.tomcatRuntime(w.cx, persistedID)
+		rt.running.Set(false)
+		w.project.Get().services.bumpRevision()
+	})
+	app.WaitForGone("id:services.tree.row.tomcat:"+persistedID+" >> text::8099", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:services.tomcat.stop").Props.Disabled
 	})
 	app.WaitFor("id:services.tomcat.logs >> text:Server startup in [412] milliseconds", uiWait)
 

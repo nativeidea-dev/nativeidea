@@ -5,12 +5,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
@@ -474,7 +479,9 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 
 	// (c) Running Spring Boot service: shows live port in tree, Console/Actuator tabs, live URL, Thread Dump/Exit, and unclipped Performance toggle.
 	release := make(chan struct{})
-	defer close(release)
+	var closeReleaseOnce sync.Once
+	stopRelease := func() { closeReleaseOnce.Do(func() { close(release) }) }
+	defer stopRelease()
 	app.Post(func() {
 		tree := w.project.Get()
 		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
@@ -522,6 +529,15 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 	app.Press("id:services.perf.close")
 	app.WaitForGone("id:services.perf.drawer", uiWait)
 
+	// (d) Running -> Stopped transition: retains console output, removes live :8091 port suffix from tree row, and disables Stop again.
+	stopRelease()
+	app.WaitForGone("id:services.tree.row.run:spring-boot:orders >> text::8091", uiWait)
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:services.detail.stop").Props.Disabled
+	})
+	app.WaitFor("id:services-console >> text:Tomcat started on port 8091", uiWait)
+	app.WaitFor("id:services.detail.tab.console", uiWait)
+
 	// Add Service (+) can explicitly add Docker, Tomcat, HTTP Requests, and custom run config types.
 	app.Post(func() {
 		tree := w.project.Get()
@@ -532,4 +548,322 @@ func TestServicesIdeaVisualParityCleanTreeToolbarAndEmptyState(t *testing.T) {
 	app.WaitFor("id:services.tree.row.group:docker", uiWait)
 	app.WaitFor("id:services.tree.row.group:tomcat", uiWait)
 	app.WaitFor("id:services.tree.row.group:http", uiWait)
+}
+
+func TestServicesPersistedHTTPHistoryAndComposeAutoDiscovery(t *testing.T) {
+	// P1-1 & P1-3: Persisted HTTP history and existing compose.yaml are discovered read-only on first open,
+	// even in Restricted Mode, with zero external docker CLI executions.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "compose.yaml", "services:\n  api:\n    image: alpine:latest\n")
+
+	invokeLog := filepath.Join(t.TempDir(), "docker-invocations.log")
+	var fakeDocker string
+	if runtime.GOOS != "windows" {
+		fakeDocker = filepath.Join(t.TempDir(), "fake-docker")
+		script := "#!/bin/sh\necho \"$*\" >> \"" + invokeLog + "\"\n"
+		if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var w *workbench
+	app := startWelcomeFixture(t, func(wb *workbench) { w = wb })
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:project-trust.dialog", uiWait)
+	app.Press("id:project-trust.preview")
+	app.WaitFor("id:project-trust.banner", uiWait)
+
+	var persistedID string
+	app.Post(func() {
+		tree := w.project.Get()
+		if fakeDocker != "" {
+			tree.services.dockerBin = fakeDocker
+		}
+		// Persist an HTTP exchange directly to disk while keeping in-memory tree.http.entries empty,
+		// simulating reopening a project that already has saved HTTP history.
+		ex := workspace.NewHTTPExchange(
+			"requests.http",
+			"Saved Health Check",
+			1,
+			workspace.HTTPRequest{Method: "GET", URL: "http://localhost:8080/health"},
+			workspace.HTTPResponse{StatusCode: 200, Status: "200 OK", Protocol: "HTTP/1.1", Body: `{"status":"UP"}`, Size: 15},
+			nil,
+		)
+		persistedID = ex.Entry.ID
+		if err := tree.http.store.Append(ex); err != nil {
+			t.Errorf("append persisted HTTP history: %v", err)
+		}
+		w.runAction(servicesToolID)
+	})
+
+	// Both Docker (via compose.yaml) and HTTP Requests (via persisted history) appear automatically.
+	app.WaitFor("id:services-tool-window", uiWait)
+	app.WaitFor("id:services.tree.row.group:docker", uiWait)
+	app.WaitFor("id:services.tree.row.group:http", uiWait)
+	app.WaitFor("id:services.tree.row.http:"+persistedID+" >> text:Saved Health Check", uiWait)
+
+	// Restricted Mode must NOT have executed docker ps automatically.
+	if fakeDocker != "" {
+		if got := countLinesInFile(invokeLog); got != 0 {
+			t.Fatalf("Restricted Mode executed Docker CLI %d times during compose.yaml discovery, want 0", got)
+		}
+	}
+
+	// P1-1: Add Service (+) > HTTP Request refreshes persisted HTTP history on disk as well.
+	var secondID string
+	app.Post(func() {
+		tree := w.project.Get()
+		ex2 := workspace.NewHTTPExchange(
+			"requests.http",
+			"Added On Disk Check",
+			2,
+			workspace.HTTPRequest{Method: "POST", URL: "http://localhost:8080/ping"},
+			workspace.HTTPResponse{StatusCode: 201, Status: "201 Created", Protocol: "HTTP/1.1", Body: `{"ok":true}`, Size: 11},
+			nil,
+		)
+		secondID = ex2.Entry.ID
+		if err := tree.http.store.Append(ex2); err != nil {
+			t.Errorf("append second persisted HTTP history: %v", err)
+		}
+	})
+	app.Press("id:services.add")
+	app.WaitFor("id:workbench-menu >> text:HTTP Request", uiWait)
+	app.Press("id:workbench-menu >> text:HTTP Request")
+	app.WaitFor("id:services.tree.row.http:"+secondID+" >> text:Added On Disk Check", uiWait)
+
+	// P2-1: Unchecking all Docker types on a project with compose.yaml hides Docker and does not re-select group:docker.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.selectNode(servicesGroupDocker)
+		w.removeServiceConfigType(tree, "docker-compose")
+		w.removeServiceConfigType(tree, "docker-image")
+		w.removeServiceConfigType(tree, "docker-dockerfile")
+	})
+	app.WaitForGone("id:services.tree.row.group:docker", uiWait)
+	var selAfterDockerRemoved string
+	app.Post(func() { selAfterDockerRemoved = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if selAfterDockerRemoved == servicesGroupDocker {
+		t.Fatalf("unchecking all Docker types with compose.yaml left stale selection %q", selAfterDockerRemoved)
+	}
+}
+
+func TestServicesNarrowWindowPerformanceToggleAndDrawerNoClip(t *testing.T) {
+	// P1-2: Narrow window with Debug jump button, Thread Dump tab, and 5 Spring Boot tabs keeps
+	// services.perf.toggle anchored cleanly inside the window and shrinks services.perf.drawer without overflow.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8094\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(680, 560))
+	app.WaitFor("id:project-pane", uiWait)
+
+	release := make(chan struct{})
+	defer close(release)
+
+	cfg := goRunConfig{ID: "spring-boot:narrow", Name: "NarrowBootApp", TypeID: "spring-boot"}
+	app.Post(func() {
+		tree := w.project.Get()
+		w.upsertProjectRunConfig(tree, cfg)
+		w.launchExecutionNow(tree, cfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "pid", PID: 55222, Stream: workspace.GoSystem})
+			emit(workspace.GoEvent{
+				Action: "output",
+				Stream: workspace.GoStdout,
+				Output: "Tomcat started on port 8094 (http) with context path '/very/long/context/path'\n",
+			})
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return nil, nil
+			}
+		}, nil)
+		// Also attach an active Debug session and a Thread Dump tab to maximize right-toolbar density.
+		dbgSess := &goDebugSession{
+			config:            cfg,
+			executionConsole:  newExecutionConsole(w.cx),
+			managedInServices: true,
+			active:            core.NewSignal(w.cx, true),
+			stopping:          core.NewSignal(w.cx, false),
+			status:            core.NewSignal(w.cx, "Debugging"),
+			consoleTab:        core.NewSignal(w.cx, true),
+			pinned:            core.NewSignal(w.cx, false),
+		}
+		tree.services.attachDebugSession(dbgSess)
+		dump := &serviceThreadDump{
+			id:      "1",
+			index:   1,
+			console: newExecutionConsole(w.cx),
+			busy:    core.NewSignal(w.cx, false),
+			source:  core.NewSignal(w.cx, "actuator"),
+			errText: core.NewSignal(w.cx, ""),
+		}
+		tree.services.threadDumps.Set(map[string][]*serviceThreadDump{cfg.ID: {dump}})
+	})
+
+	app.WaitFor("id:services.detail.jump-debug", uiWait)
+	app.WaitFor("id:services.detail.tab.threaddump.1", uiWait)
+	perfToggle := app.WaitFor("id:services.perf.toggle", uiWait)
+	winBounds := app.Find("id:services-tool-window").Bounds()
+	toggleBounds := perfToggle.Bounds()
+	if toggleBounds.Size.Width < 50 {
+		t.Fatalf("narrow window Performance toggle width = %v, want >= 50", toggleBounds.Size.Width)
+	}
+	if toggleBounds.Origin.X+toggleBounds.Size.Width > winBounds.Origin.X+winBounds.Size.Width+0.5 {
+		t.Fatalf("narrow window Performance toggle clipped right edge: toggle=%+v window=%+v", toggleBounds, winBounds)
+	}
+
+	// Resize even narrower so detail pane sits in the 240-279pt range and expand Performance drawer.
+	app.Resize(520, 560)
+	app.Settle()
+	app.Press("id:services.perf.toggle")
+	drawer := app.WaitFor("id:services.perf.drawer", uiWait)
+	narrowWinBounds := app.Find("id:services-tool-window").Bounds()
+	detailBounds := app.Find("id:services.detail.panel").Bounds()
+	drawerBounds := drawer.Bounds()
+	if detailBounds.Size.Width >= perfDrawerWidth {
+		t.Fatalf("expected narrow detail pane width < %dpt to verify shrink behavior, got %v", perfDrawerWidth, detailBounds.Size.Width)
+	}
+	if drawerBounds.Size.Width < 150 {
+		t.Fatalf("narrow Performance drawer width = %v, want >= 150", drawerBounds.Size.Width)
+	}
+	if drawerBounds.Origin.X+drawerBounds.Size.Width > detailBounds.Origin.X+detailBounds.Size.Width+0.5 {
+		t.Fatalf("narrow Performance drawer overflowed detail pane right edge: drawer=%+v detail=%+v", drawerBounds, detailBounds)
+	}
+	if drawerBounds.Origin.X+drawerBounds.Size.Width > narrowWinBounds.Origin.X+narrowWinBounds.Size.Width+0.5 {
+		t.Fatalf("narrow Performance drawer overflowed right edge: drawer=%+v window=%+v", drawerBounds, narrowWinBounds)
+	}
+}
+
+func TestServicesLocateNonSpringAndGroupRemovalSelectionCleanup(t *testing.T) {
+	// P1-3 & P2-1: locateActiveService/selectDefaultServiceIfEmpty handle non-Spring sessions & active HTTP,
+	// removing Spring Boot or Docker types respects managedTypes/all-Docker-types, and deleting the last Tomcat clears stale selection.
+	root := t.TempDir()
+	writeSearchFixture(t, root, "src/main/resources/application.properties", "server.port=8096\n")
+	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+
+	var w *workbench
+	app := startWorkbenchProjectWithHandle(t, root, func(wb *workbench) { w = wb })
+
+	goRelease := make(chan struct{})
+	var closeGoOnce sync.Once
+	stopGo := func() { closeGoOnce.Do(func() { close(goRelease) }) }
+	defer stopGo()
+
+	goCfg := goRunConfig{
+		ID:     "go-worker",
+		Name:   "WorkerService",
+		TypeID: "go",
+		Task:   workspace.GoTask{Kind: workspace.GoRun},
+	}
+
+	// 1. Add Go config type, launch Go service, switch selection away, then press Locate -> returns to active Go service.
+	app.Post(func() {
+		tree := w.project.Get()
+		w.toggleServicesConfigType(tree, "go")
+		w.upsertProjectRunConfig(tree, goCfg)
+		w.launchExecutionNow(tree, goCfg, func(ctx context.Context, emit func(workspace.GoEvent)) (func(), error) {
+			emit(workspace.GoEvent{Action: "output", Stream: workspace.GoStdout, Output: "worker active\n"})
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-goRelease:
+				return nil, nil
+			}
+		}, nil)
+	})
+	app.WaitFor("id:services.tree.row.run:go-worker", uiWait)
+	app.Press("id:services.tree.row.group:spring-boot")
+	app.WaitFor("id:services.spring.panel", uiWait)
+	app.Press("id:services.locate")
+	app.WaitFor("id:services.detail.panel", uiWait)
+	var located string
+	app.Post(func() { located = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if located != servicesRunNodeID(goCfg.ID) {
+		t.Fatalf("Locate selected %q, want %q", located, servicesRunNodeID(goCfg.ID))
+	}
+
+	// 2. Stop Go service and simulate active HTTP request -> Locate selects HTTP Requests group.
+	stopGo()
+	app.WaitUntil(uiWait, func() bool {
+		var stopped bool
+		app.Post(func() {
+			rs := w.project.Get().services.runSession(goCfg.ID)
+			stopped = rs != nil && !rs.active.GetUntracked()
+		})
+		app.Settle()
+		return stopped
+	})
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.http.running.Set(&requestRun{cancel: func() {}})
+	})
+	app.Press("id:services.locate")
+	app.WaitFor("id:services.tree.row.group:http", uiWait)
+	app.Post(func() {
+		tree := w.project.Get()
+		located = tree.services.selectedNode.GetUntracked()
+		tree.http.running.Set(nil)
+		tree.services.hideExplicitGroup(servicesGroupHTTP)
+	})
+	app.Settle()
+	if located != servicesGroupHTTP {
+		t.Fatalf("Locate with active HTTP selected %q, want %q", located, servicesGroupHTTP)
+	}
+
+	// 3. P2-1: Unchecking only one Docker type (docker-compose) while docker-image/docker-dockerfile stay managed keeps Docker group;
+	// unchecking ALL Docker types hides Docker group and clears stale selection.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.showGroup(servicesGroupDocker)
+		tree.services.selectNode(servicesGroupDocker)
+		w.removeServiceConfigType(tree, "docker-compose")
+	})
+	app.WaitFor("id:services.tree.row.group:docker", uiWait)
+	app.Post(func() {
+		tree := w.project.Get()
+		w.removeServiceConfigType(tree, "docker-image")
+		w.removeServiceConfigType(tree, "docker-dockerfile")
+	})
+	app.WaitForGone("id:services.tree.row.group:docker", uiWait)
+
+	// 4. P2-1: Removing spring-boot & go hides both groups, and deleting the last Tomcat clears stale selectedNode -> services.empty.
+	app.Post(func() {
+		tree := w.project.Get()
+		w.removeServiceConfigType(tree, "spring-boot")
+		w.removeServiceConfigType(tree, "go")
+	})
+	app.WaitForGone("id:services.tree.row.group:spring-boot", uiWait)
+	app.WaitForGone("id:services.tree.row.group:go", uiWait)
+
+	app.Post(func() { w.addTomcatConfigAndSelect(w.project.Get()) })
+	app.WaitFor("id:services.tree.row.group:tomcat", uiWait)
+	app.WaitFor("id:services.tomcat.panel", uiWait)
+	// Delete the last Tomcat run configuration.
+	app.Post(func() {
+		tree := w.project.Get()
+		cfgs := w.runConfigs(tree)
+		cfgs.Items = slices.DeleteFunc(slices.Clone(cfgs.Items), func(c goRunConfig) bool {
+			return runConfigEffectiveTypeID(c) == "tomcat"
+		})
+		w.storeRunConfigs(tree, cfgs)
+		tree.services.bumpRevision()
+	})
+	app.WaitForGone("id:services.tree.row.group:tomcat", uiWait)
+	app.WaitFor("id:services.empty", uiWait)
+	var finalSel string
+	app.Post(func() { finalSel = w.project.Get().services.selectedNode.GetUntracked() })
+	app.Settle()
+	if finalSel != "" {
+		t.Fatalf("stale selectedNode after deleting last Tomcat = %q, want empty", finalSel)
+	}
 }

@@ -143,42 +143,46 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		})
 	}
 
-	// 1. Spring Boot group (only when discovered/configured/running or explicitly added).
-	springItems := w.springBootServicesList(tree)
-	if len(springItems) > 0 || explicit[servicesGroupSpring] {
-		var children []serviceTreeRow
-		for _, sb := range springItems {
-			runSess := svc.runSession(sb.ConfigID)
-			dbgSess := svc.debugSession(sb.ConfigID)
-			active := sb.Active || (runSess != nil && runSess.active.Get()) || (dbgSess != nil && dbgSess.active.Get())
-			debugging := dbgSess != nil && dbgSess.active.Get()
-			failed := runSess != nil && runSess.failed.Get()
-			if hideStopped && !active {
-				continue
+	// 1. Spring Boot group (only when Spring Boot is managed in Services or explicitly shown,
+	// and real discovered/configured/running services exist or group was explicitly added).
+	springManaged := slices.Contains(managedTypes, "spring-boot")
+	if springManaged || explicit[servicesGroupSpring] {
+		springItems := w.springBootServicesList(tree)
+		if len(springItems) > 0 || explicit[servicesGroupSpring] {
+			var children []serviceTreeRow
+			for _, sb := range springItems {
+				runSess := svc.runSession(sb.ConfigID)
+				dbgSess := svc.debugSession(sb.ConfigID)
+				active := sb.Active || (runSess != nil && runSess.active.Get()) || (dbgSess != nil && dbgSess.active.Get())
+				debugging := dbgSess != nil && dbgSess.active.Get()
+				failed := runSess != nil && runSess.failed.Get()
+				if hideStopped && !active {
+					continue
+				}
+				portLabel := ""
+				if active && sb.Port > 0 {
+					portLabel = fmt.Sprintf(":%d", sb.Port)
+				}
+				if !matchesFilter(sb.Name, portLabel+" "+sb.BaseURL) {
+					continue
+				}
+				children = append(children, serviceTreeRow{
+					id:        servicesRunNodeID(sb.ConfigID),
+					parentID:  servicesGroupSpring,
+					groupType: "spring-boot",
+					label:     sb.Name,
+					secondary: portLabel,
+					icon:      icons.SpringBoot,
+					running:   active,
+					debugging: debugging,
+					failed:    failed,
+					configID:  sb.ConfigID,
+					baseURL:   sb.BaseURL,
+				})
 			}
-			portLabel := ""
-			if active && sb.Port > 0 {
-				portLabel = fmt.Sprintf(":%d", sb.Port)
+			if len(children) > 0 || explicit[servicesGroupSpring] {
+				addGroup(servicesGroupSpring, "spring-boot", tr.ServicesSpringBoot(), icons.SpringBoot, children)
 			}
-			if !matchesFilter(sb.Name, portLabel+" "+sb.BaseURL) {
-				continue
-			}
-			children = append(children, serviceTreeRow{
-				id:        servicesRunNodeID(sb.ConfigID),
-				parentID:  servicesGroupSpring,
-				groupType: "spring-boot",
-				label:     sb.Name,
-				secondary: portLabel,
-				icon:      icons.SpringBoot,
-				running:   active,
-				debugging: debugging,
-				failed:    failed,
-				configID:  sb.ConfigID,
-				baseURL:   sb.BaseURL,
-			})
-		}
-		if len(children) > 0 || explicit[servicesGroupSpring] {
-			addGroup(servicesGroupSpring, "spring-boot", tr.ServicesSpringBoot(), icons.SpringBoot, children)
 		}
 	}
 
@@ -268,7 +272,8 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 	}
 
 	// 3. Docker group: Docker Run Configs + Containers (grouped by Compose project when present), Images, Volumes, Networks.
-	// Only shown when Docker configs/resources exist or the user explicitly added Docker via Add Service (+).
+	// Only shown when Docker is managed and configs/resources/compose files exist, or explicitly added via Add Service (+).
+	dockerManaged := w.hasAnyManagedDockerType(tree)
 	containers := svc.dockerContainers.Get()
 	images := svc.dockerImages.Get()
 	volumes := svc.dockerVolumes.Get()
@@ -280,7 +285,7 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 			dockerRunCfgs = append(dockerRunCfgs, cfg)
 		}
 	}
-	if len(containers) > 0 || len(images) > 0 || len(volumes) > 0 || len(networks) > 0 || len(dockerRunCfgs) > 0 || explicit[servicesGroupDocker] {
+	if (dockerManaged && (len(containers) > 0 || len(images) > 0 || len(volumes) > 0 || len(networks) > 0 || len(dockerRunCfgs) > 0 || svc.hasComposeFile.Get())) || explicit[servicesGroupDocker] {
 		var dockerChildrenItems []base.TreeItem
 		totalDockerRunning := 0
 		totalDockerItems := 0
@@ -562,9 +567,10 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		}
 	}
 
-	// 4. Tomcat group (only when persisted TypeID=="tomcat" configs exist or explicitly added).
+	// 4. Tomcat group (only when Tomcat is managed and persisted TypeID=="tomcat" configs exist, or explicitly added).
+	tomcatManaged := slices.Contains(managedTypes, "tomcat")
 	tomcats := w.projectTomcatConfigs(tree)
-	if len(tomcats) > 0 || explicit[servicesGroupTomcat] {
+	if (tomcatManaged && len(tomcats) > 0) || explicit[servicesGroupTomcat] {
 		var children []serviceTreeRow
 		for _, tc := range tomcats {
 			rt := svc.tomcatRuntime(w.cx, tc.ID)
@@ -651,6 +657,33 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		return w.buildServiceTreeModel(tree, tr)
 	}, nil)
 
+	// Reconcile stale selection whenever groups/configs are removed (e.g. removing a config type or deleting the last Tomcat).
+	cx.Effect(func() {
+		if !tree.docks.visible(servicesPaneID) || w.project.Get() != tree {
+			return
+		}
+		m := treeModel.Get()
+		if m.filterActive || svc.hideStopped.Get() {
+			return
+		}
+		sel := svc.selectedNode.GetUntracked()
+		if sel == "" {
+			return
+		}
+		if _, exists := m.byID[sel]; exists {
+			return
+		}
+		if strings.HasPrefix(sel, servicesTomcatPref) {
+			if tomcats := w.projectTomcatConfigs(tree); len(tomcats) > 0 {
+				svc.tomcatSelected.Set(tomcats[0].ID)
+			} else {
+				svc.tomcatSelected.Set("")
+			}
+		}
+		svc.selectedNode.Set("")
+		w.selectDefaultServiceIfEmpty(tree)
+	})
+
 	addBtn := popupButton(iconButton(cx, "services.add", tr.ServicesAddService, icons.Plus, 24, nil), func() []desktop.MenuItem {
 		menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
 		return []desktop.MenuItem{
@@ -667,12 +700,12 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 				w.refreshDockerContainers(tree)
 			}},
 			{Label: tr.ServicesAddTomcatServer(), Icon: menuIcon(icons.Tomcat), OnSelect: func() {
-				svc.showGroup(servicesGroupTomcat)
 				w.addTomcatConfigAndSelect(tree)
 			}},
 			{Label: tr.ServicesAddHTTPRequest(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
 				svc.showGroup(servicesGroupHTTP)
 				svc.selectNode(servicesGroupHTTP)
+				w.refreshHTTPHistory(tree)
 				w.runAction(httpNewID)
 			}},
 		}
@@ -1103,8 +1136,7 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 				desktop.MenuItem{Label: tr.ServicesStopAll(), Icon: menuIcon(icons.Stop), OnSelect: func() { w.stopAllServicesInGroup(tree, groupType) }},
 				desktop.MenuItem{Separator: true},
 				desktop.MenuItem{Label: tr.ServicesRemoveFromServices(), Icon: menuIcon(icons.Delete), OnSelect: func() {
-					w.toggleServicesConfigType(tree, groupType)
-					tree.services.hideExplicitGroup(servicesGroupIDForType(groupType))
+					w.removeServiceConfigType(tree, groupType)
 				}},
 			)
 		}
@@ -1156,8 +1188,7 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 			items = append(items,
 				desktop.MenuItem{Separator: true},
 				desktop.MenuItem{Label: tr.ServicesRemoveFromServices(), Icon: menuIcon(icons.Delete), OnSelect: func() {
-					w.toggleServicesConfigType(tree, gt)
-					tree.services.hideExplicitGroup(servicesGroupIDForType(gt))
+					w.removeServiceConfigType(tree, gt)
 				}},
 			)
 		}
@@ -1246,7 +1277,7 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 								svc.showGroup(gid)
 								w.selectServiceNode(tree, gid)
 							} else {
-								svc.hideExplicitGroup(gid)
+								w.hideGroupIfUnmanaged(tree, gid)
 							}
 						},
 						Style: row.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), Gap: 8, CornerRadius: 4}),

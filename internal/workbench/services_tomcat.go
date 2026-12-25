@@ -183,8 +183,11 @@ func (w *workbench) addTomcatConfigAndSelect(tree *projectTree) {
 		BeforeLaunchGoals: "package",
 	}
 	rc := runConfigFromTomcatConfig(tc, nil)
+	if !slices.Contains(w.servicesConfigTypes(tree), "tomcat") {
+		w.toggleServicesConfigType(tree, "tomcat")
+	}
 	w.upsertProjectRunConfig(tree, rc)
-	svc.showGroup(servicesGroupTomcat)
+	svc.expandGroup(servicesGroupTomcat)
 	svc.tomcatSelected.Set(id)
 	svc.selectNode(servicesTomcatPref + id)
 	svc.bumpRevision()
@@ -223,17 +226,6 @@ func (w *workbench) updateSelectedTomcat(tree *projectTree, mutate func(*workspa
 	}
 	rc := runConfigFromTomcatConfig(tc, existing)
 	w.upsertProjectRunConfig(tree, rc)
-	// Also keep fallback signal synced when updating the default entry.
-	tree.services.tomcatConfigs.Update(func(prev []workspace.TomcatConfig) []workspace.TomcatConfig {
-		next := slices.Clone(prev)
-		for i := range next {
-			if next[i].ID == tc.ID {
-				next[i] = tc
-				return next
-			}
-		}
-		return append(next, tc)
-	})
 	tree.services.tomcatSelected.Set(tc.ID)
 	tree.services.bumpRevision()
 }
