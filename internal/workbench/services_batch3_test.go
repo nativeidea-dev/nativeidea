@@ -364,6 +364,14 @@ func TestServicesBatch3PersistentTomcatAndExecutionConsole(t *testing.T) {
 		w.runAction(servicesToolID)
 	})
 	app.WaitFor("id:services-tool-window", uiWait)
+	// Clean project must NOT pre-populate a fake Tomcat Local or empty Tomcat group.
+	if app.Exists("id:services.tree.row.group:tomcat") || app.Exists("id:services.tree >> text:Tomcat Local") {
+		t.Fatal("clean project must not show fake Tomcat Local or empty Tomcat group")
+	}
+	app.Post(func() {
+		w.addTomcatConfigAndSelect(w.project.Get())
+	})
+	app.WaitFor("id:services.tree.row.group:tomcat", uiWait)
 	app.Press("id:services.tree.row.group:tomcat")
 	app.WaitFor("id:services.tomcat.panel", uiWait)
 
@@ -383,7 +391,23 @@ func TestServicesBatch3PersistentTomcatAndExecutionConsole(t *testing.T) {
 		tree.services.expandedGroups.Set([]string{servicesGroupSpring, servicesGroupTomcat})
 	})
 	app.Settle()
+	app.WaitFor("id:services.tree.row.tomcat:"+persistedID+" >> text:Shop Tomcat", uiWait)
+	// Stopped Tomcat row must NOT display stopped-state ":8099" port suffix; port appears once running.
+	if app.Exists("id:services.tree.row.tomcat:" + persistedID + " >> text::8099") {
+		t.Fatal("stopped Tomcat row must not display port suffix :8099")
+	}
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.tomcatRuntime(w.cx, persistedID).running.Set(true)
+		tree.services.bumpRevision()
+	})
 	app.WaitFor("id:services.tree.row.tomcat:"+persistedID+" >> text::8099", uiWait)
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.tomcatRuntime(w.cx, persistedID).running.Set(false)
+		tree.services.bumpRevision()
+	})
+	app.WaitForGone("id:services.tree.row.tomcat:"+persistedID+" >> text::8099", uiWait)
 
 	// Verify TypeID == "tomcat" config is persisted in project Run Configurations.
 	var foundPersisted bool
@@ -578,11 +602,12 @@ esac
 	app.Press("id:project-trust.preview")
 	app.WaitFor("id:project-trust.banner", uiWait)
 
-	// Opening Services, selecting Docker, clicking Refresh, inspecting, and attempting log stream
+	// Opening Services, explicitly adding Docker, clicking Refresh, inspecting, and attempting log stream
 	// must execute ZERO Docker CLI commands in Restricted Mode.
 	app.Post(func() {
 		tree := w.project.Get()
 		tree.services.dockerBin = fakeDocker
+		tree.services.showGroup(servicesGroupDocker)
 		w.runAction(servicesToolID)
 	})
 	app.WaitFor("id:services-tool-window", uiWait)
@@ -697,11 +722,12 @@ func TestServicesBatch3TomcatFocusPreservationConcurrentRedeployAndDraftCancel(t
 
 	app.Post(func() { w.runAction(servicesToolID) })
 	app.WaitFor("id:services-tool-window", uiWait)
-	app.Press("id:services.tree.row.group:tomcat")
-	app.WaitFor("id:services.tomcat.panel", uiWait)
 
-	// 1. Opening Edit Configuration for an unsaved Tomcat entry and cancelling must NOT pollute run configurations.
-	app.Press("id:services.tomcat.edit-config")
+	// 1. Opening Edit Configuration for a draft Tomcat entry and cancelling must NOT pollute run configurations.
+	app.Post(func() {
+		draft := runConfigFromTomcatConfig(workspace.TomcatConfig{ID: "tomcat-draft", Name: "Draft Tomcat", Port: 8080}, nil)
+		w.showRunConfigWithDraft(draft, core.FocusedRef(w.cx))
+	})
 	app.WaitFor("id:run-config-dialog", uiWait)
 	app.Key("Escape")
 	app.WaitForGone("id:run-config-dialog", uiWait)
@@ -717,6 +743,10 @@ func TestServicesBatch3TomcatFocusPreservationConcurrentRedeployAndDraftCancel(t
 	if savedTomcatsAfterCancel != 0 {
 		t.Fatalf("cancelling Edit Configuration polluted run configurations with %d Tomcat entries", savedTomcatsAfterCancel)
 	}
+
+	// Explicitly add a Tomcat server to exercise configuration editing and redeploy.
+	app.Post(func() { w.addTomcatConfigAndSelect(w.project.Get()) })
+	app.WaitFor("id:services.tomcat.panel", uiWait)
 
 	// 2. Typing into CATALINA_HOME and Port preserves focus across keystrokes and allows clearing Port digits.
 	app.Type("id:services.tomcat.home", "/opt/tomcat10")

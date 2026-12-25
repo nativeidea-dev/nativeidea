@@ -43,6 +43,7 @@ type projectServices struct {
 	// Unified tree & layout state
 	selectedNode      *core.Signal[string]
 	expandedGroups    *core.Signal[[]string]
+	explicitGroups    *core.Signal[map[string]bool]
 	groupByType       *core.Signal[bool]
 	showDashboard     *core.Signal[bool]
 	hideStopped       *core.Signal[bool]
@@ -111,13 +112,6 @@ type projectServices struct {
 }
 
 func newProjectServices(cx *core.Scope) *projectServices {
-	defaultTomcat := workspace.TomcatConfig{
-		ID:                "tomcat-default",
-		Name:              "Tomcat Local",
-		Port:              8080,
-		BeforeLaunchTool:  "maven",
-		BeforeLaunchGoals: "package",
-	}
 	defaultExpanded := []string{
 		servicesGroupSpring,
 		servicesGroupDocker,
@@ -126,8 +120,9 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		servicesGroupHTTP,
 	}
 	return &projectServices{
-		selectedNode:          core.NewSignal(cx, servicesGroupSpring),
+		selectedNode:          core.NewSignal(cx, ""),
 		expandedGroups:        core.NewSignalFunc(cx, defaultExpanded, slices.Equal[[]string]),
+		explicitGroups:        core.NewSignalFunc(cx, map[string]bool{}, nil),
 		groupByType:           core.NewSignal(cx, true),
 		showDashboard:         core.NewSignal(cx, true),
 		hideStopped:           core.NewSignal(cx, false),
@@ -153,25 +148,55 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		dockerLogConsole:      newExecutionConsole(cx),
 		dockerLogRestart:      core.NewSignal(cx, uint64(0)),
 		dockerContainerStates: make(map[string]*dockerContainerState),
-		tomcatConfigs:         core.NewSignalFunc(cx, []workspace.TomcatConfig{defaultTomcat}, nil),
-		tomcatSelected:        core.NewSignal(cx, defaultTomcat.ID),
+		tomcatConfigs:         core.NewSignalFunc(cx, []workspace.TomcatConfig(nil), nil),
+		tomcatSelected:        core.NewSignal(cx, ""),
 		tomcatStatus:          core.NewSignal(cx, ""),
 		tomcatError:           core.NewSignal(cx, ""),
-		tomcatRuntimes: map[string]*tomcatRuntimeState{
-			defaultTomcat.ID: newTomcatRuntimeState(cx),
-		},
-		runSessions:         make(map[string]*goExecution),
-		debugSessions:       make(map[string]*goDebugSession),
-		lastLaunchMode:      make(map[string]string),
-		springLiveLogs:      make(map[string]string),
-		springActive:        make(map[string]bool),
-		springResolvedURL:   make(map[string]string),
-		springResolvedSig:   make(map[string]string),
-		springRevision:      core.NewSignal(cx, uint64(0)),
-		sessionBindRevision: core.NewSignal(cx, uint64(0)),
-		actuatorStates:      make(map[string]*serviceActuatorState),
-		perfStates:          make(map[string]*servicePerformanceState),
+		tomcatRuntimes:        make(map[string]*tomcatRuntimeState),
+		runSessions:           make(map[string]*goExecution),
+		debugSessions:         make(map[string]*goDebugSession),
+		lastLaunchMode:        make(map[string]string),
+		springLiveLogs:        make(map[string]string),
+		springActive:          make(map[string]bool),
+		springResolvedURL:     make(map[string]string),
+		springResolvedSig:     make(map[string]string),
+		springRevision:        core.NewSignal(cx, uint64(0)),
+		sessionBindRevision:   core.NewSignal(cx, uint64(0)),
+		actuatorStates:        make(map[string]*serviceActuatorState),
+		perfStates:            make(map[string]*servicePerformanceState),
 	}
+}
+
+func (s *projectServices) showGroup(groupID string) {
+	if s == nil || groupID == "" {
+		return
+	}
+	s.explicitGroups.Update(func(prev map[string]bool) map[string]bool {
+		if prev[groupID] {
+			return prev
+		}
+		next := maps.Clone(prev)
+		if next == nil {
+			next = map[string]bool{}
+		}
+		next[groupID] = true
+		return next
+	})
+	s.expandGroup(groupID)
+}
+
+func (s *projectServices) hideExplicitGroup(groupID string) {
+	if s == nil || groupID == "" {
+		return
+	}
+	s.explicitGroups.Update(func(prev map[string]bool) map[string]bool {
+		if !prev[groupID] {
+			return prev
+		}
+		next := maps.Clone(prev)
+		delete(next, groupID)
+		return next
+	})
 }
 
 func (s *projectServices) bumpRevision() {
@@ -578,6 +603,78 @@ func (s *projectServices) activeSpringBootBaseURLForModule(module, rootName stri
 	return fallback
 }
 
+func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
+	if tree == nil || tree.services == nil {
+		return
+	}
+	svc := tree.services
+	sel := svc.selectedNode.GetUntracked()
+	springItems := w.springBootServicesList(tree)
+	if sel == servicesRunNodeID("spring-default") && len(springItems) > 0 && springItems[0].ConfigID != "spring-default" {
+		svc.selectNode(servicesRunNodeID(springItems[0].ConfigID))
+		return
+	}
+	if sel != "" {
+		return
+	}
+	if len(springItems) > 0 {
+		svc.selectNode(servicesRunNodeID(springItems[0].ConfigID))
+		return
+	}
+	if tomcats := w.projectTomcatConfigs(tree); len(tomcats) > 0 {
+		svc.tomcatSelected.Set(tomcats[0].ID)
+		svc.selectNode(servicesTomcatPref + tomcats[0].ID)
+		return
+	}
+	if containers := svc.dockerContainers.GetUntracked(); len(containers) > 0 {
+		svc.dockerSelected.Set(containers[0].ID)
+		svc.selectNode(servicesDockerPref + containers[0].ID)
+		return
+	}
+	if tree.http != nil && len(tree.http.entries.GetUntracked()) > 0 {
+		svc.selectNode(servicesGroupHTTP)
+	}
+}
+
+func (w *workbench) locateActiveService(tree *projectTree) {
+	if tree == nil || tree.services == nil {
+		return
+	}
+	svc := tree.services
+	// Prefer a currently running managed service, then fall back to keeping/expanding current selection.
+	for _, sb := range w.springBootServicesList(tree) {
+		rs := svc.runSession(sb.ConfigID)
+		ds := svc.debugSession(sb.ConfigID)
+		if sb.Active || (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked()) {
+			w.selectServiceNode(tree, servicesRunNodeID(sb.ConfigID))
+			svc.treeRef.Focus()
+			return
+		}
+	}
+	for _, tc := range w.projectTomcatConfigs(tree) {
+		if rt := svc.tomcatRuntime(w.cx, tc.ID); rt != nil && rt.running.GetUntracked() {
+			svc.tomcatSelected.Set(tc.ID)
+			w.selectServiceNode(tree, servicesTomcatPref+tc.ID)
+			svc.treeRef.Focus()
+			return
+		}
+	}
+	for _, c := range svc.dockerContainers.GetUntracked() {
+		if strings.EqualFold(c.State, "running") {
+			svc.dockerSelected.Set(c.ID)
+			w.selectServiceNode(tree, servicesDockerPref+c.ID)
+			svc.treeRef.Focus()
+			return
+		}
+	}
+	if sel := svc.selectedNode.GetUntracked(); sel != "" {
+		w.selectServiceNode(tree, sel)
+	} else {
+		w.selectDefaultServiceIfEmpty(tree)
+	}
+	svc.treeRef.Focus()
+}
+
 func (w *workbench) toggleServices() {
 	tree := w.project.Get()
 	if tree == nil || tree.services == nil {
@@ -586,9 +683,7 @@ func (w *workbench) toggleServices() {
 	if w.hideFocusedDock(tree, servicesPaneID) {
 		return
 	}
-	if tree.services.selectedNode.Get() == "" {
-		tree.services.selectNode(servicesGroupSpring)
-	}
+	w.selectDefaultServiceIfEmpty(tree)
 	w.refreshSpringConfigMetadata(tree)
 	tree.docks.show(servicesPaneID)
 	w.focusDock(tree, servicesPaneID, tree.services.treeRef.Focus)
@@ -628,6 +723,7 @@ func (w *workbench) refreshSpringConfigMetadata(tree *projectTree) {
 			svc.springHasDefaultCfg.Set(found)
 			svc.springDefaultInfo.Set(info)
 			svc.bumpRevision()
+			w.selectDefaultServiceIfEmpty(tree)
 		})
 	}()
 }
@@ -640,17 +736,80 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		visible := tree.docks.visible(servicesPaneID)
 		activeProject := w.project.Get() == tree
 		trusted := tree.trusted.Get()
+		_ = svc.springRevision.Get()
 		if !visible || !activeProject {
 			return
 		}
 		if !svc.springMetaLoaded {
 			w.refreshSpringConfigMetadata(tree)
 		}
+		w.selectDefaultServiceIfEmpty(tree)
 		sel := svc.selectedNode.Get()
 		if trusted && !svc.dockerLoaded && isDockerServiceNodeID(sel) {
 			w.refreshDockerContainers(tree)
 		}
 	})
+
+	locateBtn := iconButton(cx, "services.locate", tr.ServicesLocateActive, icons.Locate, 24, func() {
+		w.locateActiveService(tree)
+	})
+	servicesOptionsBtn := menuButton(
+		iconButton(cx, servicesPaneID+".window-options", tr.ToolWindowOptions, icons.MoreVertical, 24, nil),
+		func() []desktop.MenuItem {
+			menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
+			var items []desktop.MenuItem
+			sel := svc.selectedNode.GetUntracked()
+			if cfgID, ok := strings.CutPrefix(sel, servicesRunPrefix); ok && cfgID != "" {
+				cfg, hasCfg := w.findRunConfigByID(tree, cfgID)
+				serviceName := cfg.Name
+				var baseURL string
+				if (hasCfg && cfg.TypeID == "spring-boot") || cfgID == "spring-default" {
+					for _, sb := range w.springBootServicesList(tree) {
+						if sb.ConfigID == cfgID {
+							baseURL = sb.BaseURL
+							if sb.Name != "" {
+								serviceName = sb.Name
+							}
+							break
+						}
+					}
+				}
+				if hasCfg {
+					items = append(items, desktop.MenuItem{
+						Label: tr.ServicesEditConfiguration(),
+						Icon:  menuIcon(icons.Edit),
+						OnSelect: func() {
+							w.showRunConfigFor(cfgID, core.FocusedRef(w.cx))
+						},
+					})
+				}
+				if baseURL != "" {
+					urlCopy := baseURL
+					nameCopy := firstNonEmpty(serviceName, cfgID)
+					items = append(items,
+						desktop.MenuItem{Label: tr.ServicesOpenInBrowser(), Icon: menuIcon(icons.ExternalLink), OnSelect: func() { w.cx.OpenURL(urlCopy, nil) }},
+						desktop.MenuItem{Label: tr.EndpointsOpenInHTTPClient(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
+							w.openEndpointInHTTPClient(tree, workspace.Endpoint{
+								Method:    "GET",
+								Path:      "/",
+								BaseURL:   urlCopy,
+								Framework: "Spring",
+								Handler:   nameCopy,
+							})
+						}},
+						desktop.MenuItem{Label: tr.ServicesCopyBaseURL(), Icon: menuIcon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(urlCopy) }},
+					)
+				}
+				if len(items) > 0 {
+					items = append(items, desktop.MenuItem{Separator: true})
+				}
+			}
+			items = append(items, w.dockWindowMenuItems(tree, servicesPaneID, tr)...)
+			return items
+		},
+		core.AlignEnd,
+		nil,
+	)
 
 	header := core.View{
 		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 8), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
@@ -671,7 +830,14 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 				StyleFunc: ui.Colored(role(cx, "textMuted")),
 			},
 			core.View{Style: fill},
-			w.dockControls(cx, tree, servicesPaneID, "services.hide", tr.HideToolWindow),
+			core.View{
+				Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}),
+				Children: []core.Node{
+					locateBtn,
+					servicesOptionsBtn,
+					w.dockHideButton(cx, tree, servicesPaneID, "services.hide", tr.HideToolWindow),
+				},
+			},
 		},
 	}
 
@@ -718,7 +884,17 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			}
 			return w.servicesGroupDashboard(cx, tree, groupType)
 		default:
-			return w.servicesGroupDashboard(cx, tree, "spring-boot")
+			return core.View{
+				TestID: "services.empty",
+				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
+				Children: []core.Node{
+					core.Text{
+						ContentFunc: tr.ServicesNoServices,
+						Style:       core.Style{FontSize: bodySize},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					},
+				},
+			}
 		}
 	})
 
@@ -727,8 +903,8 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		Style:       fill,
 		HandleLabel: tr.ServicesResizeSplit(),
 		Panels: []base.ResizablePanel{
-			{Size: func() core.Points { return 230 }, MinSize: 160, Children: []core.Node{w.servicesTreePane(cx, tree)}},
-			{MinSize: 240, Children: []core.Node{detailPane}},
+			{Size: func() core.Points { return 230 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree)}},
+			{MinSize: 240, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{detailPane}},
 		},
 	}
 
@@ -789,6 +965,18 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			return true
 		}
 		return false
+	}
+
+	hasSession := func() bool {
+		runSess, dbgSess, _ := sessions()
+		if runSess != nil || dbgSess != nil || len(svc.threadDumps.Get()[configID]) > 0 {
+			return true
+		}
+		svc.springRevision.Get()
+		svc.mu.Lock()
+		active := svc.springActive[configID]
+		svc.mu.Unlock()
+		return active
 	}
 
 	isStopping := func() bool {
@@ -1132,7 +1320,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 						w.cx.OpenURL(u, nil)
 					}
 				},
-				Style: row.Merge(core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 4}),
+				Style: row.Merge(core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Overflow: core.Hidden}),
 				StyleFunc: func() core.Style {
 					st := hoverStyle(cx)
 					st.Color = role(cx, "link")()
@@ -1145,7 +1333,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 							return u
 						},
 						MaxLines: 1,
-						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize},
+						Style:    core.Style{FontFamily: codeFont, FontSize: labelSize, TextOverflow: core.EllipsizeTail},
 					},
 				},
 			}
@@ -1155,17 +1343,29 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 	header := core.View{
 		TestID: "services.detail.header",
 		Role:   core.RoleToolbar,
-		Style:  row.Merge(core.Style{Height: core.Pt(30), Gap: 2, Padding: core.Symmetric(0, 6), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{Height: core.Pt(30), Gap: 2, Padding: core.Symmetric(0, 6), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink, Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {
 			return core.Style{BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-			runBtn, debugBtn, stopBtn, dumpBtn, exitBtn, moreBtn,
-			sep,
-			subTabs,
-			core.View{Style: fill},
-			jumpDebugBtn,
-			baseURLPill,
+			runBtn, debugBtn, stopBtn,
+			core.Show{
+				When: hasSession,
+				Then: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: row.Merge(fill).Merge(core.Style{Gap: 2, Overflow: core.Hidden}),
+						Children: []core.Node{
+							dumpBtn, exitBtn, moreBtn,
+							sep,
+							subTabs,
+							core.View{Style: fill},
+							jumpDebugBtn,
+							baseURLPill,
+							w.servicesPerformanceToggleButton(cx, tree, configID),
+						},
+					}
+				},
+			},
 		},
 	}
 
@@ -1236,47 +1436,16 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 			return w.serviceThreadDumpView(cx, tree, bind.workDir, bind.dump)
 		}
 		if bind.console == nil {
-			cfg, hasCfg := currentConfig()
-			serviceName, baseURL := currentServiceMeta()
-			var emptyBtns []core.Node
-			if hasCfg {
-				emptyBtns = append(emptyBtns,
-					ui.Button{TestID: "services.detail.empty.run", TextFunc: tr.Run, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, OnPress: runAction},
-				)
-				if isDebuggableRunConfig(cfg) {
-					emptyBtns = append(emptyBtns,
-						ui.Button{TestID: "services.detail.empty.debug", TextFunc: tr.Debug, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: debugAction},
-					)
-				}
-				emptyBtns = append(emptyBtns,
-					ui.Button{TestID: "services.detail.empty.edit", TextFunc: tr.ServicesEditConfiguration, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() {
-						w.showRunConfigFor(configID, core.FocusedRef(w.cx))
-					}},
-				)
-			}
-			if baseURL != "" {
-				urlCopy := baseURL
-				emptyBtns = append(emptyBtns,
-					ui.Button{TestID: "services.spring.open-browser." + configID, TextFunc: tr.ServicesOpenInBrowser, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { w.cx.OpenURL(urlCopy, nil) }},
-					ui.Button{TestID: "services.spring.open-http." + configID, TextFunc: tr.EndpointsOpenInHTTPClient, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() {
-						w.openEndpointInHTTPClient(tree, workspace.Endpoint{Method: "GET", Path: "/", BaseURL: urlCopy, Framework: "Spring", Handler: serviceName})
-					}},
-				)
-			}
-			emptyView := core.View{
-				TestID: "services.detail.empty",
-				Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
-				Children: []core.Node{
-					core.Text{Content: serviceName, Style: core.Style{FontWeight: ui.Semibold}},
-					core.Text{ContentFunc: tr.ServicesRunHint, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-					core.View{Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap}), Children: emptyBtns},
-				},
-			}
 			return core.View{
-				Style: core.Style{Direction: core.Row, FlexGrow: 1, MinHeight: core.Pt(0), MinWidth: core.Pt(0)},
+				TestID: "services.detail.empty",
+				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
 				Children: []core.Node{
-					emptyView,
-					w.servicesPerformancePanel(cx, tree, configID, isActive, baseURLOnly),
+					core.Text{
+						TestID:      "services.detail.empty.hint",
+						ContentFunc: tr.ServicesRunHint,
+						Style:       core.Style{FontSize: bodySize},
+						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					},
 				},
 			}
 		}
@@ -1293,20 +1462,33 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 				})
 			}
 		})
-		consoleWithToolbar := w.executionConsoleWithVerticalToolbar(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
-		return core.View{
-			Style: core.Style{Direction: core.Row, FlexGrow: 1, MinHeight: core.Pt(0), MinWidth: core.Pt(0)},
-			Children: []core.Node{
-				consoleWithToolbar,
-				w.servicesPerformancePanel(cx, tree, configID, isActive, baseURLOnly),
-			},
-		}
+		return w.executionConsoleWithVerticalToolbar(cx, servicesPaneID, "services-console", tr.ServicesConsole, bind.console, findField)
 	})
+
+	contentRow := core.View{
+		Style: core.Style{
+			Direction:  core.Row,
+			FlexGrow:   1,
+			FlexShrink: core.Shrink(1),
+			MinHeight:  core.Pt(0),
+			MinWidth:   core.Pt(0),
+			Overflow:   core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{Style: fill.Merge(core.Style{Overflow: core.Hidden}), Children: []core.Node{body}},
+			core.Show{
+				When: hasSession,
+				Then: func(cx *core.Scope) core.Node {
+					return w.servicesPerformancePanel(cx, tree, configID, isActive, baseURLOnly)
+				},
+			},
+		},
+	}
 
 	return core.View{
 		TestID:   "services.detail.panel",
-		Style:    fill,
-		Children: []core.Node{header, body},
+		Style:    fill.Merge(core.Style{Overflow: core.Hidden}),
+		Children: []core.Node{header, contentRow},
 	}
 }
 

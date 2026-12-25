@@ -158,7 +158,7 @@ func (w *workbench) dockControls(cx *core.Scope, tree *projectTree, pane, hideID
 func (w *workbench) dockOptionsButton(cx *core.Scope, tree *projectTree, pane string, size core.Points, onOpenChange func(bool)) core.Node {
 	tr := locales.For(cx)
 	more := icons.More
-	if pane == gitPaneID || pane == runPaneID || pane == commitPaneID {
+	if pane == gitPaneID || pane == runPaneID || pane == commitPaneID || pane == servicesPaneID {
 		more = icons.MoreVertical
 	}
 	options := iconButton(cx, pane+".window-options", tr.ToolWindowOptions, more, size, nil)

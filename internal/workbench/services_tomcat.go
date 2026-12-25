@@ -122,8 +122,7 @@ func runConfigFromTomcatConfig(tc workspace.TomcatConfig, existing *goRunConfig)
 	return rc
 }
 
-// projectTomcatConfigs returns persisted TypeID=="tomcat" run configurations from the project,
-// falling back to the editable default Tomcat entry when none have been saved yet.
+// projectTomcatConfigs returns persisted TypeID=="tomcat" run configurations from the project.
 func (w *workbench) projectTomcatConfigs(tree *projectTree) []workspace.TomcatConfig {
 	if tree == nil {
 		return nil
@@ -141,13 +140,7 @@ func (w *workbench) projectTomcatConfigs(tree *projectTree) []workspace.TomcatCo
 		seen[tc.ID] = true
 		out = append(out, tc)
 	}
-	if len(out) > 0 {
-		return out
-	}
-	if tree.services != nil {
-		return tree.services.tomcatConfigs.Get()
-	}
-	return nil
+	return out
 }
 
 func (w *workbench) upsertProjectRunConfig(tree *projectTree, cfg goRunConfig) {
@@ -191,6 +184,7 @@ func (w *workbench) addTomcatConfigAndSelect(tree *projectTree) {
 	}
 	rc := runConfigFromTomcatConfig(tc, nil)
 	w.upsertProjectRunConfig(tree, rc)
+	svc.showGroup(servicesGroupTomcat)
 	svc.tomcatSelected.Set(id)
 	svc.selectNode(servicesTomcatPref + id)
 	svc.bumpRevision()
@@ -474,6 +468,34 @@ type tomcatViewBinding struct {
 func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.Node {
 	tr := locales.For(cx)
 	svc := tree.services
+
+	hasTomcats := core.NewMemo(cx, func() bool {
+		return len(w.projectTomcatConfigs(tree)) > 0
+	})
+
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		if !hasTomcats.Get() {
+			return core.View{
+				TestID: "services.tomcat.panel",
+				Style:  fill.Merge(center).Merge(core.Style{Gap: 10, Padding: core.All(16)}),
+				Children: []core.Node{
+					icons.View(icons.Tomcat, 24, nil),
+					core.Text{ContentFunc: tr.ServicesTomcatEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					ui.Button{
+						TestID:   "services.tomcat.add",
+						TextFunc: tr.ServicesAddTomcatServer,
+						Variant:  ui.ButtonOutline,
+						Size:     ui.SizeSmall,
+						OnPress:  func() { w.addTomcatConfigAndSelect(tree) },
+					},
+				},
+			}
+		}
+		return w.tomcatConfiguredServicesView(cx, tree, svc, tr)
+	})
+}
+
+func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTree, svc *projectServices, tr locales.Messages) core.Node {
 
 	current := func() workspace.TomcatConfig {
 		cfg, _ := w.selectedTomcatConfig(tree)

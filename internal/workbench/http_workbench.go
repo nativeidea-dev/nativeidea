@@ -124,6 +124,7 @@ func (w *workbench) toggleHTTPClient() {
 	}
 	tree.http.used.Set(true)
 	if tree.services != nil {
+		tree.services.showGroup(servicesGroupHTTP)
 		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
@@ -214,6 +215,7 @@ func (w *workbench) runHTTPRequests(b *buffer, all bool, line int) {
 	run := &requestRun{cancel: done}
 	tree.http.used.Set(true)
 	if tree.services != nil {
+		tree.services.showGroup(servicesGroupHTTP)
 		tree.services.selectNode(servicesGroupHTTP)
 	}
 	tree.docks.show(servicesPaneID)
