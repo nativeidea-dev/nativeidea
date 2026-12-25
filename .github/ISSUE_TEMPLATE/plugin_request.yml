@@ -1,0 +1,50 @@
+name: Plugin Request / 插件需求
+description: Request a new official or ecosystem plugin for NativeIDEA / 提出新的 NativeIDEA 官方插件或生态插件需求
+title: "[Plugin]: "
+labels: ["plugin"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to request a new plugin or ecosystem integration for NativeIDEA. You are welcome to write in **English** or **Simplified Chinese (简体中文)**.
+        You can browse existing plugins on the [Plugin Marketplace](https://nativeidea-dev.github.io/plugins/). For bugs or improvements in an already-published official plugin (such as NativeVim or MybatisX), please open an issue in [nativeidea-official-plugins](https://github.com/nativeidea-dev/nativeidea-official-plugins/issues).
+
+        请使用此表单提出新的插件或生态集成需求，支持 **中文** 或 **English**。提交前可先在 [插件市场](https://nativeidea-dev.github.io/plugins/) 查看现有插件；如需反馈已发布官方插件（如 NativeVim、MybatisX）的问题或改进，请前往 [官方插件仓库](https://github.com/nativeidea-dev/nativeidea-official-plugins/issues)。
+
+  - type: input
+    id: plugin_name
+    attributes:
+      label: Plugin / Ecosystem Name / 插件或生态名称
+      description: Name of the plugin, framework, language ecosystem, or tool integration you are requesting. / 请填写希望支持的插件、框架、语言生态或工具集成名称。
+      placeholder: "e.g. Spring Boot Tools, Kubernetes, Protobuf / 例如 Spring Boot Tools、Kubernetes、Protobuf"
+    validations:
+      required: true
+
+  - type: input
+    id: upstream_url
+    attributes:
+      label: Upstream Project URL / 上游项目链接
+      description: Link to the upstream project, specification, language server, or reference plugin (if applicable). / 相关上游项目、规范、语言服务器或参考插件的链接（如有）。
+      placeholder: "https://github.com/owner/repo"
+    validations:
+      required: false
+
+  - type: textarea
+    id: capabilities
+    attributes:
+      label: Desired Workflows & Capabilities / 期望的工作流与核心能力
+      description: List the key workflows, tool windows, actions, inspections, or editor integrations that matter most to you. / 请列出您最关心的核心工作流、工具窗口、快捷操作、代码检查或编辑器集成能力。
+      placeholder: |
+        - Navigation / completion / inspections...（导航、补全、代码检查……）
+        - Tool window / run & debug actions...（工具窗口、运行或调试动作……）
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / 补充说明
+      description: Share target project types, team usage frequency, screenshots, or anything else that helps prioritize and design this plugin. / 可补充目标项目类型、使用频率、参考截图或其他有助于评估优先级与设计的背景信息。
+      placeholder: "Optional background details, sample repositories, or references. / 可选：背景信息、示例仓库或参考资料。"
+    validations:
+      required: false
