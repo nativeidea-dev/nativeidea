@@ -96,14 +96,29 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 	navigationModifier := core.NewMemo(cx, func() bool {
 		return core.KeyHeld(cx, "ctrl") || core.KeyHeld(cx, "meta")
 	})
+	editorCtx := cx.Context()
 	var revision, leaveRevision, lastSelection uint64
 	var cancel context.CancelFunc
 	var stopTimer func() bool
+	var stopLeaveTimer func() bool
+	var pendingExpr debugExpression
+	var hasPendingExpr bool
+	var activeScroll core.Point
 	var textRef *core.Ref
 	popupHovered := false
+	cancelLeave := func() {
+		leaveRevision++
+		if stopLeaveTimer != nil {
+			stopLeaveTimer()
+			stopLeaveTimer = nil
+		}
+	}
 	clear := func() {
 		revision++
-		leaveRevision++
+		cancelLeave()
+		hasPendingExpr = false
+		pendingExpr = debugExpression{}
+		activeScroll = core.Point{}
 		if stopTimer != nil {
 			stopTimer()
 			stopTimer = nil
@@ -112,7 +127,24 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 			cancel()
 			cancel = nil
 		}
+		popupHovered = false
 		hint.Set(nil)
+	}
+	scheduleLeave := func() {
+		if popupHovered {
+			return
+		}
+		cancelLeave()
+		leave := leaveRevision
+		cx.Run(func() {
+			stopLeaveTimer = cx.AfterFunc(editorHoverLeaveGraceDelay, func() {
+				stopLeaveTimer = nil
+				value := hint.GetUntracked()
+				if leave == leaveRevision && !popupHovered && (value == nil || !value.expanded && !value.selection) {
+					clear()
+				}
+			})
+		})
 	}
 	cx.Cleanup(clear)
 	currentSession := func() *goDebugSession {
@@ -128,26 +160,40 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 	requestValue := func(session *goDebugSession, expr debugExpression, selection bool, delay time.Duration) {
 		clear()
 		request := revision
+		scroll := b.ref.ScrollOffset()
+		activeScroll = scroll
+		if !selection {
+			pendingExpr = expr
+			hasPendingExpr = true
+		}
 		version, path, selected := b.version.Get(), b.path.Get(), selectionRevision.Get()
 		prefs := w.currentDebuggerDataViewPreferences()
 		valid := func() bool {
 			return request == revision && currentSession() == session && b.version.Get() == version &&
-				b.path.Get() == path && selectionRevision.Get() == selected && w.currentDebuggerDataViewPreferences() == prefs &&
-				(selection || !navigationModifier.Get())
+				b.path.Get() == path && b.ref.ScrollOffset() == scroll && selectionRevision.Get() == selected &&
+				w.currentDebuggerDataViewPreferences() == prefs && (selection || !navigationModifier.Get())
 		}
-		ctx, stop := context.WithCancel(cx.Context())
+		ctx, stop := context.WithCancel(editorCtx)
 		cancel = stop
-		stopTimer = cx.AfterFunc(delay, func() {
-			if !valid() {
-				return
-			}
-			session.evaluateContext(cx, ctx, expr.text, "hover", func(value dap.Variable, err error) {
-				if err == nil && valid() {
-					hint.Set(&debugValueHint{expression: expr, value: value, selection: selection})
-					if selection {
-						stopTimer = cx.AfterFunc(60*time.Second, clear)
-					}
+		cx.Run(func() {
+			stopTimer = cx.AfterFunc(delay, func() {
+				stopTimer = nil
+				if !valid() {
+					return
 				}
+				session.evaluateContext(cx, ctx, expr.text, "hover", func(value dap.Variable, err error) {
+					if request == revision {
+						hasPendingExpr = false
+					}
+					if err == nil && valid() {
+						hint.Set(&debugValueHint{expression: expr, value: value, selection: selection})
+						if selection {
+							cx.Run(func() {
+								stopTimer = cx.AfterFunc(60*time.Second, clear)
+							})
+						}
+					}
+				})
 			})
 		})
 	}
@@ -171,10 +217,10 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 		lastSelection = next
 		b.version.Get()
 		b.path.Get()
-		b.viewChanged.Get()
 		// Read every invalidating input even when the editor is covered by Settings.
 		w.active.Get()
 		w.openDialog.Get()
+		lifecycle := cx.Env().Lifecycle()
 		session := w.goDebugSession()
 		var prefs debuggerDataViewPreferences
 		if session != nil {
@@ -184,14 +230,30 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 			prefs = w.currentDebuggerDataViewPreferences()
 		}
 		clear()
+		if lifecycle != core.LifecycleActive {
+			return
+		}
 		if changed && prefs.ValueTooltipOnSelection && b.editorFocus.GetUntracked() && currentSession() != nil {
 			if expr, ok := debugSelectionExpression(b.text, b.ref.Selections()); ok {
 				requestValue(session, expr, true, 400*time.Millisecond)
 			}
 		}
 	})
+	cx.Effect(func() {
+		b.viewChanged.Get()
+		if (hint.GetUntracked() != nil || hasPendingExpr) && b.ref.ScrollOffset() != activeScroll {
+			clear()
+		}
+	})
 	hover, hoverEnd := e.OnHover, e.OnHoverEnd
 	e.OnHover = func(event editor.HoverEvent) {
+		if cx.Env().Lifecycle() != core.LifecycleActive {
+			clear()
+			if hover != nil {
+				hover(event)
+			}
+			return
+		}
 		session := currentSession()
 		if session == nil || !w.currentDebuggerDataViewPreferences().ValueTooltip || event.Modifiers.Control || event.Modifiers.Platform {
 			clear()
@@ -200,10 +262,21 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 			}
 			return
 		}
-		if value := hint.Get(); value != nil && (value.expanded || value.selection) {
+		if popupHovered && hint.GetUntracked() != nil {
+			return
+		}
+		if value := hint.GetUntracked(); value != nil && (value.expanded || value.selection) {
 			return
 		}
 		if expr, ok := debugExpressionAt(b.text, event.Position, b.ref.Selections()); ok {
+			if value := hint.GetUntracked(); value != nil && value.expression == expr {
+				cancelLeave()
+				return
+			}
+			if hasPendingExpr && pendingExpr == expr {
+				cancelLeave()
+				return
+			}
 			delay := w.currentDebuggerDataViewPreferences().ValueTooltipDelay
 			requestValue(session, expr, false, time.Duration(max(0, delay-150))*time.Millisecond)
 		}
@@ -212,14 +285,13 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 		if hoverEnd != nil {
 			hoverEnd()
 		}
-		leaveRevision++
-		leave := leaveRevision
-		cx.AfterFunc(150*time.Millisecond, func() {
-			value := hint.Get()
-			if leave == leaveRevision && !popupHovered && (value == nil || !value.expanded && !value.selection) {
+		if hint.GetUntracked() == nil {
+			if hasPendingExpr {
 				clear()
 			}
-		})
+			return
+		}
+		scheduleLeave()
 	}
 	bindPointer := func(text *core.View) {
 		textRef = text.Ref
@@ -228,15 +300,28 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 			if move != nil {
 				move(event)
 			}
+			mod := event.Modifiers.Control || event.Modifiers.Platform
 			value := hint.GetUntracked()
 			if value == nil {
 				if stopTimer != nil || cancel != nil {
-					clear()
+					if mod || !hasPendingExpr || !pointInEditorRange(b, pendingExpr.span, event.PagePosition) {
+						clear()
+					}
 				}
 				return
 			}
-			if !value.expanded && !value.selection || event.Modifiers.Control || event.Modifiers.Platform {
+			if mod {
 				clear()
+				return
+			}
+			if !value.expanded && !value.selection {
+				if pointInEditorRange(b, value.expression.span, event.PagePosition) {
+					cancelLeave()
+					return
+				}
+				if stopLeaveTimer == nil {
+					scheduleLeave()
+				}
 			}
 		}
 		text.OnMouseDown = func(event core.MouseButtonEvent) {
@@ -293,13 +378,13 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 					return boxes[0].Page
 				}
 				return core.Bounds{}
-			}, Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 8,
+			}, Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 8, HoldToRoom: true, PointerEvents: core.PointerEventsAuto,
 			OnCancel: clear, OnPressOutside: func(core.Point) { clear() },
-			OnMouseEnter: func(core.MouseEvent) { popupHovered = true; leaveRevision++ },
+			OnMouseEnter: func(core.MouseEvent) { popupHovered = true; cancelLeave() },
 			OnMouseLeave: func(core.MouseEvent) {
 				popupHovered = false
 				if !value.expanded && !value.selection {
-					clear()
+					scheduleLeave()
 				}
 			}, Style: style, StyleFunc: func() core.Style { return documentationSurface(cx) }, Children: children}
 	})
