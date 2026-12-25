@@ -113,6 +113,31 @@ func TestCatalogAssetMatchingAcrossAllDesktopTargets(t *testing.T) {
 		targets []target
 	}{
 		{
+			toolID: "java-analyzer",
+			assets: []string{
+				"java-analyzer-linux-aarch64.gz",
+				"java-analyzer-linux-aarch64.gz.sha256",
+				"java-analyzer-linux-x86_64.gz",
+				"java-analyzer-linux-x86_64.gz.sha256",
+				"java-analyzer-macos-aarch64.gz",
+				"java-analyzer-macos-aarch64.gz.sha256",
+				"java-analyzer-macos-x86_64.gz",
+				"java-analyzer-macos-x86_64.gz.sha256",
+				"java-analyzer-windows-aarch64.zip",
+				"java-analyzer-windows-aarch64.zip.sha256",
+				"java-analyzer-windows-x86_64.zip",
+				"java-analyzer-windows-x86_64.zip.sha256",
+			},
+			targets: []target{
+				{"darwin", "arm64", "java-analyzer-macos-aarch64.gz"},
+				{"darwin", "amd64", "java-analyzer-macos-x86_64.gz"},
+				{"linux", "amd64", "java-analyzer-linux-x86_64.gz"},
+				{"linux", "arm64", "java-analyzer-linux-aarch64.gz"},
+				{"windows", "amd64", "java-analyzer-windows-x86_64.zip"},
+				{"windows", "arm64", "java-analyzer-windows-aarch64.zip"},
+			},
+		},
+		{
 			toolID: "deno",
 			assets: []string{
 				"deno-aarch64-apple-darwin.from-2.9.9.bsdiff",
@@ -1326,7 +1351,7 @@ func TestManagedInstallSourceCoverageAndRejectionInvariants(t *testing.T) {
 
 	// Every standalone managed debugger and key language server must have an explicit install source.
 	mustHaveSource := []string{
-		"java-debug", "jdtls", "groovy-language-server", "terraform-ls", "zig", "zls",
+		"java-analyzer", "java-debug", "jdtls", "groovy-language-server", "terraform-ls", "zig", "zls",
 		"roslyn", "omnisharp", "fsautocomplete", "csharpier", "lemminx",
 		"codelldb", "lldb-dap", "js-debug", "php-debug", "netcoredbg", "dlv", "debugpy", "rdbg",
 		"phpactor", "php-cs-fixer", "pint", "ruby-lsp", "solargraph", "rubocop",
@@ -1703,5 +1728,103 @@ func TestAssetScoringBoundariesAndProviderValidation(t *testing.T) {
 	zp := &ZigReleaseProvider{Client: srv.Client(), BaseURL: srv.URL + "/zig", GOOS: "darwin", GOARCH: "arm64"}
 	if _, err := zp.LatestRelease(context.Background(), zigSpec); !errors.Is(err, ErrChecksumMismatch) {
 		t.Fatalf("Zig empty shasum err = %v, want ErrChecksumMismatch", err)
+	}
+}
+
+func TestJavaAnalyzerManagedInstallGzipAndZip(t *testing.T) {
+	spec, ok := LookupSpec("java-analyzer")
+	if !ok {
+		t.Fatal("java-analyzer ToolSpec missing")
+	}
+	defaultMgr := NewManager(t.TempDir())
+	if !defaultMgr.CanInstall(spec) {
+		t.Fatal("java-analyzer must report CanInstall=true")
+	}
+	if !defaultMgr.CanCheckUpdates(spec) {
+		t.Fatal("java-analyzer must report CanCheckUpdates=true")
+	}
+	if spec.GitHubRepo != "l0ng-ai/java-analyzer" {
+		t.Fatalf("java-analyzer GitHubRepo = %q, want l0ng-ai/java-analyzer", spec.GitHubRepo)
+	}
+
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write([]byte("#!/bin/sh\necho java-analyzer 0.3.36\n"))
+	_ = gw.Close()
+	gzBytes := gzBuf.Bytes()
+
+	zipBytes := makeZip(t, map[string][]byte{
+		"java-analyzer.exe": []byte("MZ-java-analyzer"),
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/repos/l0ng-ai/java-analyzer/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{
+				"tag_name": "v0.3.36",
+				"assets": [
+					{"name":"java-analyzer-linux-aarch64.gz","browser_download_url":"http://%s/dl/java-analyzer-linux-aarch64.gz"},
+					{"name":"java-analyzer-linux-aarch64.gz.sha256","browser_download_url":"http://%s/dl/java-analyzer-linux-aarch64.gz.sha256"},
+					{"name":"java-analyzer-linux-x86_64.gz","browser_download_url":"http://%s/dl/java-analyzer-linux-x86_64.gz"},
+					{"name":"java-analyzer-macos-aarch64.gz","browser_download_url":"http://%s/dl/java-analyzer-macos-aarch64.gz"},
+					{"name":"java-analyzer-macos-x86_64.gz","browser_download_url":"http://%s/dl/java-analyzer-macos-x86_64.gz"},
+					{"name":"java-analyzer-windows-aarch64.zip","browser_download_url":"http://%s/dl/java-analyzer-windows-aarch64.zip"},
+					{"name":"java-analyzer-windows-x86_64.zip","browser_download_url":"http://%s/dl/java-analyzer-windows-x86_64.zip"}
+				]
+			}`, r.Host, r.Host, r.Host, r.Host, r.Host, r.Host, r.Host)
+		case "/dl/java-analyzer-macos-aarch64.gz", "/dl/java-analyzer-macos-x86_64.gz",
+			"/dl/java-analyzer-linux-aarch64.gz", "/dl/java-analyzer-linux-x86_64.gz":
+			_, _ = w.Write(gzBytes)
+		case "/dl/java-analyzer-windows-aarch64.zip", "/dl/java-analyzer-windows-x86_64.zip":
+			_, _ = w.Write(zipBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Verify GitHubReleaseProvider resolves the right asset across all 6 targets.
+	for _, target := range []struct {
+		goos, goarch, wantSuffix string
+	}{
+		{"darwin", "arm64", "java-analyzer-macos-aarch64.gz"},
+		{"darwin", "amd64", "java-analyzer-macos-x86_64.gz"},
+		{"linux", "arm64", "java-analyzer-linux-aarch64.gz"},
+		{"linux", "amd64", "java-analyzer-linux-x86_64.gz"},
+		{"windows", "arm64", "java-analyzer-windows-aarch64.zip"},
+		{"windows", "amd64", "java-analyzer-windows-x86_64.zip"},
+	} {
+		provider := &GitHubReleaseProvider{
+			Client:     srv.Client(),
+			APIBaseURL: srv.URL + "/api",
+			GOOS:       target.goos,
+			GOARCH:     target.goarch,
+		}
+		info, err := provider.LatestRelease(context.Background(), spec)
+		if err != nil {
+			t.Fatalf("LatestRelease(%s/%s): %v", target.goos, target.goarch, err)
+		}
+		if info.Version != "0.3.36" || info.Asset == nil || !strings.HasSuffix(info.Asset.URL, target.wantSuffix) {
+			t.Fatalf("LatestRelease(%s/%s) = (%+v), want version 0.3.36 ending in %s", target.goos, target.goarch, info, target.wantSuffix)
+		}
+	}
+
+	// 2. End-to-end InstallLatest on the host OS/arch unpacks and resolves cleanly.
+	hostProvider := &GitHubReleaseProvider{
+		Client:     srv.Client(),
+		APIBaseURL: srv.URL + "/api",
+	}
+	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()), WithReleaseProvider(hostProvider))
+	state, err := mgr.InstallLatest(context.Background(), spec, nil)
+	if err != nil {
+		t.Fatalf("InstallLatest(java-analyzer): %v", err)
+	}
+	if state.ActiveVersion != "0.3.36" {
+		t.Fatalf("ActiveVersion = %q, want 0.3.36", state.ActiveVersion)
+	}
+	res := mgr.Resolve(spec, ResolveOptions{Mode: ModeManagedOnly})
+	if !res.Found || res.Source != SourceIDEManaged || res.Version != "0.3.36" {
+		t.Fatalf("Resolve(ModeManagedOnly) = %+v, want Found=true IDE-managed 0.3.36", res)
 	}
 }

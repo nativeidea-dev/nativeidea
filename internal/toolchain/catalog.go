@@ -240,6 +240,9 @@ func BuiltinSpecs() []ToolSpec {
 			ID:          "java-analyzer",
 			Name:        "java-analyzer",
 			BinaryName:  "java-analyzer",
+			Homepage:    "https://github.com/l0ng-ai/java-analyzer",
+			GitHubRepo:  "l0ng-ai/java-analyzer",
+			AssetPrefix: "java-analyzer",
 			VersionArgs: []string{"--version"},
 		},
 		{
