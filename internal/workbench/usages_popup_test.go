@@ -204,7 +204,10 @@ func TestMockJavaNavigationLSPHelperProcess(t *testing.T) {
 				case "emptyDefMethod":
 					// Simulate an LSP returning empty when definition is queried on a declaration.
 					result = nil
-				case "insertOrder", "archiveOrder", "dupTarget", "dupOnlyOne":
+				case "slowMethod":
+					time.Sleep(180 * time.Millisecond)
+					result = []map[string]any{makeLoc(mapperRel, p.Position.Line, startCol, endCol)}
+				case "insertOrder", "archiveOrder", "dupTarget", "dupOnlyOne", "refErrorMethod":
 					result = []map[string]any{makeLoc(mapperRel, p.Position.Line, startCol, endCol)}
 				}
 			} else if strings.HasSuffix(p.TextDocument.URI, serviceRel) {
@@ -225,22 +228,27 @@ func TestMockJavaNavigationLSPHelperProcess(t *testing.T) {
 			_ = json.Unmarshal(msg.Params, &p)
 			text := readFileText(p.TextDocument.URI)
 			word, startCol, endCol := wordAtPos(text, p.Position)
+			if word == "refErrorMethod" {
+				writeMsg(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      msg.ID,
+					"error":   map[string]any{"code": -32603, "message": "references index unavailable"},
+				})
+				continue
+			}
 			var result []map[string]any
 			switch word {
-			case "insertOrder":
-				// Intentionally include self as well to verify self-declaration filtering!
+			case "insertOrder", "slowMethod":
 				svcLine, svcCol := findInFile(serviceRel, "insertOrder")
 				result = []map[string]any{
 					makeLoc(mapperRel, p.Position.Line, startCol, endCol),
 					makeLoc(serviceRel, svcLine, svcCol, svcCol+len("insertOrder")),
 				}
 			case "archiveOrder":
-				// 0 callers (only self, which must be filtered out).
 				result = []map[string]any{
 					makeLoc(mapperRel, p.Position.Line, startCol, endCol),
 				}
 			case "dupTarget":
-				// Returns BOTH the same XML location as the plugin AND a Java caller.
 				xmlLine, xmlCol := findInFile(xmlRel, `id="dupTarget"`)
 				svcLine, svcCol := findInFile(serviceRel, "dupTarget")
 				result = []map[string]any{
@@ -248,7 +256,6 @@ func TestMockJavaNavigationLSPHelperProcess(t *testing.T) {
 					makeLoc(serviceRel, svcLine, svcCol, svcCol+len("dupTarget")),
 				}
 			case "dupOnlyOne":
-				// Returns ONLY the exact same XML target as the plugin (0 Java callers).
 				xmlLine, xmlCol := findInFile(xmlRel, `id="dupOnlyOne"`)
 				result = []map[string]any{
 					makeLoc(xmlRel, xmlLine, xmlCol+4, xmlCol+4+len("dupOnlyOne")),
@@ -293,12 +300,12 @@ func TestUsagesPopupNavigationHelpers(t *testing.T) {
 		t.Fatal("expected inclusive end column to match cursor")
 	}
 	zeroWidthSelf := workspace.SourceLocation{
-		Path:  "src/main/java/OrderMapper.java",
+		Path:  `src\main\java\OrderMapper.java`,
 		Start: workspace.Position{Line: 5, Column: 9},
 		End:   workspace.Position{Line: 5, Column: 9},
 	}
 	if !locationMatchesCursor(zeroWidthSelf, "src/main/java/OrderMapper.java", editor.Position{Line: 5, Column: 14}, wordRng) {
-		t.Fatal("expected zero-width start inside wordRange to match cursor")
+		t.Fatal("expected zero-width start with Windows backslash separators to match cursor")
 	}
 	otherFile := workspace.SourceLocation{
 		Path:  "src/main/resources/mapper/OrderMapper.xml",
@@ -309,14 +316,22 @@ func TestUsagesPopupNavigationHelpers(t *testing.T) {
 		t.Fatal("different file must never match cursor")
 	}
 
-	// 2. dedupeNavigationLocations: merges plugin zero-width + LSP full range, preserves primary order.
+	// 2. Cross-platform normalizeNavigationPath (Windows drive letters, backslashes, POSIX realpath).
+	if !sameNavigationPath(`c:\repo\src\OrderMapper.java`, `C:/repo/src/sub/../OrderMapper.java`) {
+		t.Fatal("expected Windows drive letter and slash normalization to match")
+	}
+	if !sameNavigationPath(`src\main\resources\OrderMapper.xml`, `./src/main/resources/OrderMapper.xml`) {
+		t.Fatal("expected relative backslash and ./ paths to match")
+	}
+
+	// 3. dedupeNavigationLocations: bucketed O(N), merges plugin zero-width + LSP full range, preserves primary order.
 	pluginXML := workspace.SourceLocation{
 		Path:  "src/main/resources/mapper/OrderMapper.xml",
 		Start: workspace.Position{Line: 4, Column: 16},
 		End:   workspace.Position{Line: 4, Column: 16},
 	}
 	lspXML := workspace.SourceLocation{
-		Path:  "./src/main/resources/mapper/OrderMapper.xml",
+		Path:  `.\src\main\resources\mapper\OrderMapper.xml`,
 		Start: workspace.Position{Line: 4, Column: 16},
 		End:   workspace.Position{Line: 4, Column: 27},
 	}
@@ -336,7 +351,7 @@ func TestUsagesPopupNavigationHelpers(t *testing.T) {
 		t.Fatalf("expected caller second, got %+v", merged[1])
 	}
 
-	// 3. isDeclarationSite: true for method declarations, false for member calls and XML.
+	// 4. isDeclarationSite: true for method declarations, false for member calls and XML.
 	javaMapper := "package com.example.shop.dao;\n\npublic interface OrderMapper {\n    void insertOrder(OrderRecord order);\n}\n"
 	declPos := editor.Position{Line: 3, Column: 12}
 	declRng := symbolRangeAt(javaMapper, workspace.Position(declPos))
@@ -358,7 +373,7 @@ func TestUsagesPopupNavigationHelpers(t *testing.T) {
 		t.Fatal("expected XML statement id NOT to be detected as code declaration site")
 	}
 
-	// 4. inferHighlightSpan + usagesPopupHeaderInfo.
+	// 5. inferHighlightSpan + usagesPopupHeaderInfo.
 	s, e := inferHighlightSpan(`<insert id="insertOrder" parameterType="OrderRecord">`, 12, "insertOrder")
 	if got := `<insert id="insertOrder" parameterType="OrderRecord">`[s:e]; got != "insertOrder" {
 		t.Fatalf("inferHighlightSpan = %q, want insertOrder", got)
@@ -370,6 +385,212 @@ func TestUsagesPopupNavigationHelpers(t *testing.T) {
 	if container != "com.example.shop.dao.OrderMapper" {
 		t.Fatalf("header container = %q, want com.example.shop.dao.OrderMapper", container)
 	}
+}
+
+func TestUsagesPopupSecurityAndFileReadLimits(t *testing.T) {
+	wsDir := t.TempDir()
+	extDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	writeSearchFixture(t, wsDir, "src/App.java", "class App {\n    void ok() {}\n}\n")
+	writeSearchFixture(t, extDir, "pkg/Lib.java", "class Lib {\n    void extCall() {}\n}\n")
+	secretFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("TOP_SECRET_CONTENT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create binary and oversized files in workspace.
+	binFile := filepath.Join(wsDir, "src", "binary.dat")
+	if err := os.WriteFile(binFile, []byte("abc\x00def"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hugeFile := filepath.Join(wsDir, "src", "huge.java")
+	if err := os.WriteFile(hugeFile, []byte(strings.Repeat("a", usagesPopupMaxPreviewBytes+64)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	folder, err := workspace.OpenFolder(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extRoots := []string{extDir}
+
+	// 1. Valid workspace file and valid external library file succeed.
+	if text, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, "src/App.java"); !ok || !strings.Contains(text, "void ok()") {
+		t.Fatalf("expected valid workspace file read, got ok=%v text=%q", ok, text)
+	}
+	if text, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, filepath.Join(extDir, "pkg", "Lib.java")); !ok || !strings.Contains(text, "extCall") {
+		t.Fatalf("expected valid external library file read, got ok=%v text=%q", ok, text)
+	}
+
+	// 2. Normalized openTexts matches Windows `\` key when queried with `/` path.
+	normOpen := normalizeOpenTextsMap(map[string]string{`src\Unsaved.java`: "class Unsaved {}\n"})
+	if text, ok := readNavigationFileText(context.Background(), folder, normOpen, extRoots, "src/Unsaved.java"); !ok || !strings.Contains(text, "Unsaved") {
+		t.Fatalf("expected normalized openTexts lookup to succeed, got ok=%v text=%q", ok, text)
+	}
+
+	// 3. Binary file, oversized file, outside path, and canceled context are rejected.
+	if _, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, "src/binary.dat"); ok {
+		t.Fatal("expected binary workspace file to be rejected")
+	}
+	if _, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, "src/huge.java"); ok {
+		t.Fatal("expected oversized workspace file to be rejected")
+	}
+	if _, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, secretFile); ok {
+		t.Fatal("expected file outside external roots to be rejected")
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok := readNavigationFileText(canceledCtx, folder, nil, extRoots, "src/App.java"); ok {
+		t.Fatal("expected canceled context to skip disk read")
+	}
+
+	// 4. Symlink escape inside external root (both leaf symlink and intermediate dir symlink) MUST be rejected!
+	if runtime.GOOS != "windows" {
+		leafLink := filepath.Join(extDir, "escape_leaf.java")
+		if err := os.Symlink(secretFile, leafLink); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, leafLink); ok {
+			t.Fatal("expected leaf symlink escape inside external root to be rejected")
+		}
+		dirLink := filepath.Join(extDir, "escape_dir")
+		if err := os.Symlink(outsideDir, dirLink); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, filepath.Join(dirLink, "secret.txt")); ok {
+			t.Fatal("expected directory symlink escape inside external root to be rejected")
+		}
+		wsLink := filepath.Join(wsDir, "src", "ws_escape.java")
+		if err := os.Symlink(secretFile, wsLink); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readNavigationFileText(context.Background(), folder, nil, extRoots, "src/ws_escape.java"); ok {
+			t.Fatal("expected workspace symlink escape to be rejected")
+		}
+	}
+}
+
+func TestUsagesPopupLargeReferenceCapAndDeclarationsHeader(t *testing.T) {
+	root := t.TempDir()
+	var sb strings.Builder
+	sb.WriteString("class Caller {\n")
+	const totalRefs = 250
+	locs := make([]workspace.SourceLocation, 0, totalRefs)
+	for i := 0; i < totalRefs; i++ {
+		sb.WriteString(fmt.Sprintf("    void call%d() { orderMapper.insertOrder(o); }\n", i))
+		locs = append(locs, workspace.SourceLocation{
+			Path:  "Caller.java",
+			Start: workspace.Position{Line: i + 1, Column: 32},
+			End:   workspace.Position{Line: i + 1, Column: 43},
+		})
+	}
+	sb.WriteString("}\n")
+	writeSearchFixture(t, root, "Caller.java", sb.String())
+
+	// Also test O(N) dedupe with duplicated locations.
+	deduped := dedupeNavigationLocations(locs, locs)
+	if len(deduped) != totalRefs {
+		t.Fatalf("dedupeNavigationLocations len = %d, want %d", len(deduped), totalRefs)
+	}
+
+	folder, err := workspace.OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := buildUsagesPopupItems(context.Background(), folder, nil, nil, deduped, 0, "insertOrder")
+	if len(items) != usagesPopupMaxItems {
+		t.Fatalf("buildUsagesPopupItems capped len = %d, want %d", len(items), usagesPopupMaxItems)
+	}
+
+	var w *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(wb *workbench) { w = wb })
+	app.Post(func() {
+		w.openEditor(w.project.Get().root, "Caller.java", editorOpening{})
+	})
+	app.WaitFor("id:editor-text >> text:class Caller", uiWait)
+
+	// 1. Truncated Usages popup shows "200 of 250 usages" and truncated hint.
+	app.Post(func() {
+		tree := w.project.Get()
+		tab := w.active.Get()
+		q := goUsageQuery{path: "Caller.java", languageID: "java", symbol: "insertOrder"}
+		w.showUsagesChooserPopup(tree, tab, tab.version.Get(), editor.Range{}, true, "insertOrder", "insertOrder(Order)", "OrderMapper", &q, nil, items, totalRefs)
+	})
+	app.WaitFor("id:usages.popup", uiWait)
+	if got := app.Find("id:usages.popup.count").Text; got != "200 of 250 usages" {
+		t.Fatalf("truncated usages count = %q, want %q", got, "200 of 250 usages")
+	}
+	if got := app.Find("id:usages.popup.truncated-hint").Text; got != "Open in Find Tool Window to view all 250 results" {
+		t.Fatalf("truncated hint = %q", got)
+	}
+
+	// 2. Window LifecycleInactive dismisses the popup cleanly.
+	app.SetWindowEnvironment("", func(env *core.Environment) { env.Lifecycle = core.LifecycleInactive })
+	app.WaitForGone("id:usages.popup", uiWait)
+	app.SetWindowEnvironment("", func(env *core.Environment) { env.Lifecycle = core.LifecycleActive })
+
+	// 3. Non-declaration multi-definition chooser uses "Declarations" wording instead of "Usages".
+	app.Post(func() {
+		tree := w.project.Get()
+		tab := w.active.Get()
+		w.showUsagesChooserPopup(tree, tab, tab.version.Get(), editor.Range{}, false, "insertOrder", "insertOrder", "OrderMapper", nil, nil, items[:2], 2)
+	})
+	app.WaitFor("id:usages.popup", uiWait)
+	if got := app.Find("id:usages.popup.count").Text; got != "2 declarations" {
+		t.Fatalf("non-declaration count = %q, want %q", got, "2 declarations")
+	}
+	if got := app.Find("id:usages.popup").Props.Label; got != "Declarations of insertOrder" {
+		t.Fatalf("non-declaration label = %q, want %q", got, "Declarations of insertOrder")
+	}
+	app.Key("Escape")
+	app.WaitForGone("id:usages.popup", uiWait)
+}
+
+func TestGoToDeclarationUnavailableGoplsPreservesPluginTargets(t *testing.T) {
+	// Point PATH to an empty dir so gopls is unavailable.
+	t.Setenv("PATH", t.TempDir())
+	root := t.TempDir()
+	writeSearchFixture(t, root, "go.mod", "module example.org/demo\n\ngo 1.22\n")
+	writeSearchFixture(t, root, "main.go", "package main\n\nfunc runQuery() {}\n")
+	writeSearchFixture(t, root, "queries.sql", "-- target query\nSELECT 1;\n")
+
+	var w *workbench
+	app := startLocalProjectWithWorkbench(t, root, func(wb *workbench) { w = wb })
+	app.Post(func() {
+		w.plugins.ext.definitionProviders["mock.goplugin:def"] = pluginDefinitionProvider{
+			pluginID:  "mock.goplugin",
+			id:        "def",
+			languages: []string{"go"},
+			priority:  10,
+			testInvoke: func(raw []byte) ([]byte, error) {
+				var req pluginapi.DefinitionProviderRequest
+				if err := json.Unmarshal(raw, &req); err != nil {
+					return nil, err
+				}
+				if strings.HasSuffix(req.Path, "main.go") {
+					return json.Marshal(pluginapi.DefinitionProviderResponse{
+						Handled: true,
+						Locations: []pluginapi.EditorLocation{{
+							Path:   "queries.sql",
+							Line:   1,
+							Column: 0,
+						}},
+					})
+				}
+				return json.Marshal(pluginapi.DefinitionProviderResponse{Handled: false})
+			},
+		}
+		w.openEditor(w.project.Get().root, "main.go", editorOpening{})
+	})
+	app.WaitFor("id:editor-text >> text:runQuery", uiWait)
+
+	pt := editorPointForSubstring(t, app, w, "runQuery")
+	app.PressAtWith("id:editor-text", pt, primaryJumpModifier())
+	waitPostCondition(t, app, 5*time.Second, "Go navigation preserves plugin target when gopls is unavailable", func() bool {
+		tab := w.active.Get()
+		return tab != nil && sameNavigationPath(tab.path.Get(), "queries.sql") && tab.caret.Get().Line == 1
+	})
 }
 
 func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
@@ -400,6 +621,8 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 			"    void dupTarget(Long id);",
 			"    void dupOnlyOne(Long id);",
 			"    void emptyDefMethod(Long id);",
+			"    void refErrorMethod(Long id);",
+			"    void slowMethod(Long id);",
 			"}",
 		}, "\n") + "\n"
 
@@ -450,6 +673,14 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 			`    <select id="emptyDefMethod" resultType="int">`,
 			`        SELECT 1 FROM orders WHERE id = #{id}`,
 			`    </select>`,
+			``,
+			`    <select id="refErrorMethod" resultType="int">`,
+			`        SELECT 2 FROM orders WHERE id = #{id}`,
+			`    </select>`,
+			``,
+			`    <select id="slowMethod" resultType="int">`,
+			`        SELECT 3 FROM orders WHERE id = #{id}`,
+			`    </select>`,
 			`</mapper>`,
 		}, "\n") + "\n"
 
@@ -477,8 +708,6 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 		app.Press("id:project-trust.accept")
 		app.WaitForGone("id:project-trust.dialog", uiWait)
 
-		// Register an in-process plugin definition provider mirroring MybatisX's
-		// RegisterDefinitionProvider(languages: ["java", "kotlin", "xml"]).
 		xmlLineFor := func(id string) (int, int) {
 			line, col := findSubstringUTF16(xmlSrc, fmt.Sprintf(`id="%s"`, id))
 			return line, col + 4
@@ -499,7 +728,7 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 					}
 					sym := symbolAt(req.Text, workspace.Position{Line: req.Line, Column: req.Column})
 					switch sym {
-					case "insertOrder", "archiveOrder", "dupTarget", "dupOnlyOne", "emptyDefMethod":
+					case "insertOrder", "archiveOrder", "dupTarget", "dupOnlyOne", "emptyDefMethod", "refErrorMethod", "slowMethod":
 						line, col := xmlLineFor(sym)
 						return json.Marshal(pluginapi.DefinitionProviderResponse{
 							Handled: true,
@@ -551,14 +780,12 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 		app.Post(func() {
 			p := w.project.Get().usagesPopup.Get()
 			if p != nil && len(p.items) == 2 {
-				s0 := usagesPopupLineSpans(w.cx, p.items[0])
-				for _, sp := range s0 {
+				for _, sp := range usagesPopupLineSpans(w.cx, p.items[0]) {
 					if sp.Content == "insertOrder" && sp.Style.FontWeight == ui.Bold {
 						hasBoldXML = true
 					}
 				}
-				s1 := usagesPopupLineSpans(w.cx, p.items[1])
-				for _, sp := range s1 {
+				for _, sp := range usagesPopupLineSpans(w.cx, p.items[1]) {
 					if sp.Content == "insertOrder" && sp.Style.FontWeight == ui.Bold {
 						hasBoldJava = true
 					}
@@ -633,10 +860,11 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 			t.Fatal("Escape dismissal must keep active tab on OrderMapper.java")
 		}
 
-		// Verify "Open in Find Tool Window" button exports BOTH XML + Java caller to Find Usages dock.
+		// Verify Enter when focused on "Open in Find Tool Window" button activates the button instead of jumping to row 0!
 		app.PressAtWith("id:editor-text", pt, clickMods)
 		app.WaitFor("id:usages.popup", 6*time.Second)
-		app.Press("id:usages.popup.open-tool-window")
+		app.Focus("id:usages.popup.open-tool-window")
+		app.Key("Enter")
 		app.WaitForGone("id:usages.popup", uiWait)
 		app.WaitFor("id:usages-tool-window", uiWait)
 		waitPostCondition(t, app, 5*time.Second, "Find Usages dock contains both XML and Java caller", func() bool {
@@ -706,6 +934,41 @@ func TestCtrlClickMergedPluginAndLSPUsagesPopup(t *testing.T) {
 		app.WaitFor("id:usages.popup.item.1 >> text:OrderServiceImpl.java", uiWait)
 		app.Key("Escape")
 		app.WaitForGone("id:usages.popup", uiWait)
+
+		// (f) LSP references error preserves plugin XML target cleanly without error!
+		refErrPt := editorPointForSubstring(t, app, w, "refErrorMethod")
+		app.PressAtWith("id:editor-text", refErrPt, clickMods)
+		waitPostCondition(t, app, 5*time.Second, "LSP references error still jumps to plugin XML target", func() bool {
+			tab := w.active.Get()
+			return tab != nil && sameNavigationPath(tab.path.Get(), xmlRel) && tab.caret.Get().Line == 24
+		})
+		var errMsg string
+		app.Post(func() { errMsg = w.fileError.Get() })
+		app.Settle()
+		if errMsg != "" {
+			t.Fatalf("expected no error message when plugin target succeeded, got %q", errMsg)
+		}
+
+		// (g) Stale request drop on tab switch: slow LSP reply must NOT open popup over switched tab!
+		openRelFile(mapperRel, "slowMethod")
+		slowPt := editorPointForSubstring(t, app, w, "slowMethod")
+		app.PressAtWith("id:editor-text", slowPt, clickMods)
+		// Immediately switch active tab before the 180ms mock LSP response returns.
+		openRelFile(serviceRel, "createOrder")
+		time.Sleep(320 * time.Millisecond)
+		app.Settle()
+		if app.Exists("id:usages.popup") {
+			t.Fatal("stale async navigation reply must not open usages popup over switched tab")
+		}
+		var stillOnService bool
+		app.Post(func() {
+			tab := w.active.Get()
+			stillOnService = tab != nil && sameNavigationPath(tab.path.Get(), serviceRel)
+		})
+		app.Settle()
+		if !stillOnService {
+			t.Fatal("stale async navigation reply unexpectedly changed active tab")
+		}
 	}
 
 	t.Run("macOS_CmdClick_FullFlow", func(t *testing.T) {

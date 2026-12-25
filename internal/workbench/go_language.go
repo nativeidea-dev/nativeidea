@@ -434,32 +434,52 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 		Text:       tabText,
 	}
 	stale := func() bool {
-		return w.disposed || tree.ctx.Err() != nil || w.request != request || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != ""
+		return w.disposed || tree.ctx.Err() != nil || w.request != request || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != ""
 	}
-	type goDeclarationResult struct {
-		locations     []gols.Location
-		popupItems    []usagesPopupItem
-		atDeclaration bool
-		usageQuery    *goUsageQuery
-		extraUsages   []workspace.SourceLocation
-	}
-	withGoDocument(w, tab, func(client *gols.Client, ctx context.Context, path string) (goDeclarationResult, error) {
+	session := w.startGoSession(tree)
+	snapshot := w.goDocuments(tree)
+	toolsCtx := tree.tools
+	w.fileError.Set("")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(toolsCtx, 20*time.Second)
+		defer cancel()
+
+		// Query plugin definition providers independently of gopls so plugin targets
+		// are preserved even if gopls is missing, fails to start, or times out.
 		var pluginLocs []workspace.SourceLocation
 		if len(pluginProviders) > 0 {
 			pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
 			pluginLocs, _, _ = invokePluginDefinitionProviders(pCtx, w.cx, false, stale, tree.root.Path, extRoots, pluginProviders, pluginReq)
 			pCancel()
 		}
-		locs, err := client.Definition(ctx, path, workspace.Position(position))
-		atDeclaration := false
-		for _, src := range locs {
-			if locationMatchesCursor(src, path, position, wordRange) {
-				atDeclaration = true
-				break
+
+		var (
+			client *gols.Client
+			locs   []gols.Location
+			err    error
+		)
+		if session != nil {
+			client, err = session.wait(ctx)
+			if err == nil {
+				err = snapshot.sync(ctx, client)
+			}
+			if err == nil {
+				locs, err = client.Definition(ctx, path, workspace.Position(position))
 			}
 		}
-		if !atDeclaration && len(locs) == 0 && err == nil && isDeclarationSite(tabText, tab.fileType, outline, version, path, position, wordRange) {
-			atDeclaration = true
+
+		atDeclaration := false
+		if err == nil {
+			for _, src := range locs {
+				if locationMatchesCursor(src, path, position, wordRange) {
+					atDeclaration = true
+					break
+				}
+			}
+			if !atDeclaration && len(locs) == 0 && client != nil && isDeclarationSite(tabText, tab.fileType, outline, version, path, position, wordRange) {
+				atDeclaration = true
+			}
 		}
 
 		var (
@@ -471,12 +491,16 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 		if atDeclaration {
 			pluginNonSelf := filterOutSelfLocations(pluginLocs, path, position, wordRange)
 			defNonSelf := filterOutSelfLocations(locs, path, position, wordRange)
-			refLocs, refErr := client.References(ctx, path, workspace.Position(position))
-			if refErr == nil {
-				refLocs = filterOutSelfLocations(refLocs, path, position, wordRange)
-				sortNavigationLocations(refLocs)
-			} else if len(pluginNonSelf) == 0 && len(defNonSelf) == 0 {
-				err = refErr
+			var refLocs []gols.Location
+			if client != nil && ctx.Err() == nil {
+				var refErr error
+				refLocs, refErr = client.References(ctx, path, workspace.Position(position))
+				if refErr == nil {
+					refLocs = filterOutSelfLocations(refLocs, path, position, wordRange)
+					sortNavigationLocations(refLocs)
+				} else if len(pluginNonSelf) == 0 && len(defNonSelf) == 0 {
+					err = refErr
+				}
 			}
 			extra := make([]workspace.SourceLocation, 0, len(defNonSelf)+len(refLocs))
 			extra = append(extra, defNonSelf...)
@@ -492,7 +516,7 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 			}
 			extraUsages = pluginNonSelf
 		} else {
-			if (err != nil || len(locs) == 0) && len(pluginLocs) == 0 && ctx.Err() == nil {
+			if (err != nil || len(locs) == 0) && ctx.Err() == nil {
 				if fallback := resolveLocalSymbolDefinitions(ctx, navSnap); len(fallback) > 0 {
 					locs = fallback
 					err = nil
@@ -511,39 +535,34 @@ func (w *workbench) goToDeclarationAt(tree *projectTree, tab *buffer, position e
 		if len(merged) >= 2 && ctx.Err() == nil {
 			popupItems = buildUsagesPopupItems(ctx, tree.root, navSnap.openTexts, extRoots, merged, pluginCount, symbolName)
 		}
-		return goDeclarationResult{
-			locations:     merged,
-			popupItems:    popupItems,
-			atDeclaration: atDeclaration,
-			usageQuery:    usageQuery,
-			extraUsages:   extraUsages,
-		}, err
-	}, func(res goDeclarationResult, err error) {
-		if stale() || (!fromPress && tab.caret.Get() != position) {
-			return
-		}
-		tr := locales.For(w.cx)
-		if err != nil {
-			w.fileError.Set(w.goLanguageError(tr, err))
-			return
-		}
-		switch len(res.locations) {
-		case 0:
-			if res.atDeclaration && symbolName != "" {
-				w.fileError.Set(tr.NoUsages(symbolName))
-			} else {
-				w.fileError.Set(tr.NoGoDeclaration())
+
+		w.cx.Post(func() {
+			if stale() || (!fromPress && tab.caret.Get() != position) {
+				return
 			}
-		case 1:
-			w.openSourceLocation(tree, res.locations[0])
-		default:
-			if len(res.popupItems) >= 2 {
-				w.showUsagesChooserPopup(tree, tab, version, wordRange, symbolName, signature, container, res.usageQuery, res.extraUsages, res.popupItems)
-			} else {
-				w.showSourceLocations(tree, res.locations)
+			tr := locales.For(w.cx)
+			if err != nil {
+				w.fileError.Set(w.goLanguageError(tr, err))
+				return
 			}
-		}
-	})
+			switch len(merged) {
+			case 0:
+				if atDeclaration && symbolName != "" {
+					w.fileError.Set(tr.NoUsages(symbolName))
+				} else {
+					w.fileError.Set(tr.NoGoDeclaration())
+				}
+			case 1:
+				w.openSourceLocation(tree, merged[0])
+			default:
+				if len(popupItems) >= 2 {
+					w.showUsagesChooserPopup(tree, tab, version, wordRange, atDeclaration, symbolName, signature, container, usageQuery, extraUsages, popupItems, len(merged))
+				} else {
+					w.showSourceLocations(tree, merged)
+				}
+			}
+		})
+	}()
 }
 
 func (w *workbench) goCodeDeclaration(tab *buffer, location editor.DefinitionRequest) {
@@ -700,7 +719,7 @@ func (w *workbench) fallbackGoToDeclarationAt(tree *projectTree, tab *buffer, po
 				w.openSourceLocation(tree, sources[0])
 			default:
 				if len(popupItems) >= 2 {
-					w.showUsagesChooserPopup(tree, tab, version, wordRange, symbolName, signature, container, nil, nil, popupItems)
+					w.showUsagesChooserPopup(tree, tab, version, wordRange, false, symbolName, signature, container, nil, nil, popupItems, len(sources))
 				} else {
 					w.showSourceLocations(tree, sources)
 				}

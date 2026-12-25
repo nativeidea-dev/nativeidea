@@ -3040,6 +3040,12 @@ noSearchResults: "No matching results"
 goDeclaration: "Declaration or Usages"
 goFindUsages: Find Usages
 usagesOf: "Usages of {symbol}"
+declarationsOf: "Declarations of {symbol}"
+declarationOneCount: "1 declaration"
+declarationCount: "{count} declarations"
+usagesPopupTruncatedCount: "{shown} of {total} usages"
+declarationsPopupTruncatedCount: "{shown} of {total} declarations"
+usagesPopupTruncatedHint: "Open in Find Tool Window to view all {total} results"
 codeVision: Code Vision
 codeVisionNoUsages: no usages
 codeVisionOneUsage: 1 usage

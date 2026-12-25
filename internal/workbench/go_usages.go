@@ -95,6 +95,7 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 	cx.Effect(func() {
 		r.reload.Get()
 		parent, snapshot := cx.Context(), w.goDocuments(tree)
+		extRoots := tree.externalLibraryRoots()
 		r.rows.Set(nil)
 		r.message.Set("")
 		r.running.Set(true)
@@ -119,6 +120,7 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 			}
 			var hits []workspace.TextHit
 			cache := make(map[string]workspace.TextIndex)
+			normOpen := normalizeOpenTextsMap(snapshot.files)
 			slices.SortStableFunc(locations, func(a, b gols.Location) int {
 				if a.Path != b.Path {
 					return strings.Compare(a.Path, b.Path)
@@ -131,13 +133,21 @@ func (w *workbench) watchGoUsages(cx *core.Scope, tree *projectTree, r *findResu
 				}
 				index, ok := cache[at.Path]
 				if !ok {
-					text, open := snapshot.files[at.Path]
+					text, open := normOpen[normalizeNavigationPath(at.Path)]
 					if !open {
-						doc, err := tree.root.OpenDocument(at.Path)
-						if err != nil {
-							continue
+						if filepath.IsAbs(at.Path) || isWindowsDrivePath(at.Path) {
+							extText, extOK := readSafeExternalLibraryFile(ctx, extRoots, at.Path, usagesPopupMaxPreviewBytes)
+							if !extOK {
+								continue
+							}
+							text = extText
+						} else {
+							doc, err := tree.root.OpenDocument(at.Path)
+							if err != nil {
+								continue
+							}
+							text = doc.Text
 						}
-						text = doc.Text
 					}
 					index = workspace.IndexText(text)
 					cache[at.Path] = index

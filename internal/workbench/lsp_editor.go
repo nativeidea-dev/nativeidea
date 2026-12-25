@@ -649,7 +649,7 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 		Text:       tabText,
 	}
 	stale := func() bool {
-		return w.disposed || tree.ctx.Err() != nil || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || w.openDialog.Get() != ""
+		return w.disposed || tree.ctx.Err() != nil || w.request != req || w.project.Get() != tree || w.active.Get() != tab || tab.path.Get() != path || tab.version.Get() != version || w.openDialog.Get() != ""
 	}
 	trusted := tree.tools != nil && tree.trusted.Get()
 	var (
@@ -808,7 +808,7 @@ func (w *workbench) lspGoToDeclarationAt(tree *projectTree, tab *buffer, positio
 				w.openSourceLocation(tree, sources[0])
 			default:
 				if len(popupItems) >= 2 {
-					w.showUsagesChooserPopup(tree, tab, version, wordRange, symbolName, signature, container, usageQuery, extraUsages, popupItems)
+					w.showUsagesChooserPopup(tree, tab, version, wordRange, atDeclaration, symbolName, signature, container, usageQuery, extraUsages, popupItems, len(sources))
 				} else {
 					w.showSourceLocations(tree, sources)
 				}
@@ -978,6 +978,7 @@ func (w *workbench) watchLSPUsages(cx *core.Scope, tree *projectTree, r *findRes
 		w.reconcileLSPSessions(tree, plan)
 		uri := w.lspDocumentURI(tree, query.path)
 		snaps := w.lspSnapshotsForLanguage(tree, lang)
+		extRoots := tree.externalLibraryRoots()
 		openText := make(map[string]string, len(snaps))
 		var docRev uint64
 		for _, s := range snaps {
@@ -1045,19 +1046,28 @@ func (w *workbench) watchLSPUsages(cx *core.Scope, tree *projectTree, r *findRes
 			})
 			var hits []workspace.TextHit
 			cache := make(map[string]workspace.TextIndex)
+			normOpenText := normalizeOpenTextsMap(openText)
 			for _, at := range mapped {
 				if ctx.Err() != nil {
 					break
 				}
 				idx, ok := cache[at.Path]
 				if !ok {
-					text, open := openText[at.Path]
+					text, open := normOpenText[normalizeNavigationPath(at.Path)]
 					if !open {
-						doc, openErr := tree.root.OpenDocument(at.Path)
-						if openErr != nil {
-							continue
+						if filepath.IsAbs(at.Path) || isWindowsDrivePath(at.Path) {
+							extText, extOK := readSafeExternalLibraryFile(ctx, extRoots, at.Path, usagesPopupMaxPreviewBytes)
+							if !extOK {
+								continue
+							}
+							text = extText
+						} else {
+							doc, openErr := tree.root.OpenDocument(at.Path)
+							if openErr != nil {
+								continue
+							}
+							text = doc.Text
 						}
-						text = doc.Text
 					}
 					idx = workspace.IndexText(text)
 					cache[at.Path] = idx

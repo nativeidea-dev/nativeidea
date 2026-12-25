@@ -3040,6 +3040,12 @@ noSearchResults: "没有匹配的结果"
 goDeclaration: "声明或用法"
 goFindUsages: 查找用法
 usagesOf: "{symbol} 的用法"
+declarationsOf: "{symbol} 的声明"
+declarationOneCount: "1 个声明"
+declarationCount: "{count} 个声明"
+usagesPopupTruncatedCount: "显示 {total} 个用法中的前 {shown} 个"
+declarationsPopupTruncatedCount: "显示 {total} 个声明中的前 {shown} 个"
+usagesPopupTruncatedHint: "在查找工具窗口中打开以查看全部 {total} 条结果"
 codeVision: Code Vision
 codeVisionNoUsages: 无用法
 codeVisionOneUsage: 1 个用法
