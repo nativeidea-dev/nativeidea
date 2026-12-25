@@ -2,11 +2,13 @@ package workbench
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/commitgraph"
@@ -194,9 +196,9 @@ func TestGitLogRemoteBranchGroupingSingleRowToolbarAndNonOverlappingColumns(t *t
 	if app.Exists(`id:git-log.branches >> role:treeitem "origin/feature-alpha"`) {
 		t.Fatal("remote branch should be grouped under origin folder without flat origin/ prefix")
 	}
-	// Active local branch displays subtle Current tag and behind branch shows ↓1
+	// Active local branch displays subtle Current tag and behind branch shows incoming count icon + 1
 	app.WaitFor(`id:git-log.branches >> text:"Current"`, uiWait)
-	app.WaitFor(`id:git-log.branches >> text:"↓1"`, uiWait)
+	app.WaitFor(`id:git-log.branches >> id:git-log.branch-behind >> text:"1"`, uiWait)
 
 	// Collapse/expand branch tree hides and restores remote child under origin
 	app.Press("id:git-log.collapse-branches")
@@ -361,17 +363,16 @@ func TestGitLogMergeStylingCompactDetailsAndCompactMiddlePackages(t *testing.T) 
 	chooseWorkbenchMenu(app, "Compact Middle Packages")
 	app.WaitFor(`id:git-log-files >> role:treeitem "src/main/java/com/acme/service"`, uiWait)
 
-	// 3. Clean merge commit shows 0 files under default combined diff (--cc) and localized empty hint (P2-2)
+	// 3. Clean merge commit shows 0 files under default combined diff (--cc) with calm uncluttered empty space
 	app.Press(cleanMergeRow)
 	app.WaitUntil(uiWait, func() bool {
 		return app.Exists("id:git-log-files.summary") && app.Find("id:git-log-files.summary").Text == "0 files"
 	})
-	app.WaitUntil(uiWait, func() bool {
-		return app.Exists("id:git-log-files.empty") &&
-			strings.Contains(app.Find("id:git-log-files.empty").Text, "Show Changes from First Parent")
-	})
 	if app.Exists(`id:git-log-files >> text:"guide.md"`) {
 		t.Fatal("clean merge commit should not list merged-branch files under combined diff")
+	}
+	if app.Exists(`id:git-log-files.empty >> text:"Show Changes from First Parent"`) {
+		t.Fatal("clean merge empty state should stay uncluttered without verbose instructional paragraph")
 	}
 
 	// Toggling Show Changes from First Parent reveals the merged branch's file
@@ -398,9 +399,11 @@ func TestGitLogMergeStylingCompactDetailsAndCompactMiddlePackages(t *testing.T) 
 	}
 	app.WaitFor("id:git-log.parent."+conflictParents[0][:7], uiWait)
 	app.WaitFor("id:git-log.parent."+conflictParents[1][:7], uiWait)
-	// Compact inline ref pills show HEAD and main
+	// Compact inline ref pills show HEAD and main, and containing branches section shows main
 	app.WaitFor(`id:git-log.meta-refs >> text:"HEAD"`, uiWait)
 	app.WaitFor(`id:git-log.meta-refs >> text:"main"`, uiWait)
+	app.WaitFor(`id:git-log.meta-branches >> text:"Branches containing this commit:"`, uiWait)
+	app.WaitFor(`id:git-log.meta-branch.main`, uiWait)
 
 	// Also verify clicking parent link jumps cleanly
 	app.Press(cleanMergeRow)
@@ -618,10 +621,11 @@ func TestGitLogNarrowViewportToolbarRightActionsReachable(t *testing.T) {
 
 	app.WaitFor("id:git.head", uiWait)
 	app.Press("id:git.toggle")
-	// Select a commit so all 4 columns (Branches, Commits, Details, Diff Preview) are visible at 960x640,
-	// while the default "Branch: HEAD" pill is active!
+	// Select a commit and enable Diff Preview so all 4 columns (Branches, Commits, Details, Diff Preview)
+	// are visible at 960x640 while the default "Branch: HEAD" pill is active!
 	app.WaitFor(`id:git-log-commits >> role:option "Second commit"`, uiWait)
 	app.Press(`id:git-log-commits >> role:option "Second commit"`)
+	app.Press("id:git-log-files.toggle-preview")
 	app.WaitFor("id:git-log.diff-column", uiWait)
 
 	bar := app.Find("id:git-log.filter-bar").Bounds()
@@ -736,7 +740,7 @@ func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
 			{Hash: "p2"},
 		}, nil)
 		history := commitgraph.NewHistory(cx, commitsSig.Get, nil)
-		return gitLogCommitGraph(cx, history, func() commitgraph.Item { return history.At(0) }, func() bool { return false })
+		return gitLogCommitGraph(cx, history, func() commitgraph.Item { return history.At(0) }, func() bool { return false }, func() core.Color { return cx.Palette().Surface })
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(200, 40))
 	hitBtn := gApp.WaitFor("role:button", uiWait).Bounds()
 	if hitBtn.Size.Width != gitLogRowHeight || hitBtn.Size.Height != gitLogRowHeight {
@@ -783,5 +787,108 @@ func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
 	}
 	if gate.request(false, false) {
 		t.Fatal("idle request with more=false should not load")
+	}
+}
+
+func TestGitLogPixelParityLayoutToolbarsAndContainingBranches(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "src/app/service.go", "package app\n\nfunc Run() {}\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Initial service implementation")
+	execGit(t, root, "branch", "release-2.0")
+
+	writeSearchFixture(t, root, "src/app/service.go", "package app\n\nfunc Run() { println(\"v2\") }\n")
+	execGit(t, root, "add", ".")
+	execGit(t, root, "commit", "-qm", "Update service runner")
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w := newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1400, 760))
+
+	app.WaitFor("id:git.head", uiWait)
+	app.ChooseMenu("Git", "Show Git Log")
+
+	const commits = "id:git-log-commits"
+	app.WaitFor(commits+` >> role:option "Update service runner"`, uiWait)
+	app.Press(commits + ` >> role:option "Update service runner"`)
+	app.WaitFor("id:git-log-files.toolbar", uiWait)
+	app.WaitFor("id:git-log.meta-branches", uiWait)
+
+	// 1. Default 3-column layout: Diff Preview is hidden by default, opens when toggled
+	if app.Exists("id:git-log-diff") {
+		t.Fatal("Diff Preview column should be hidden by default for 3-column Git Log layout")
+	}
+
+	// 2. Flush 3-column toolbar alignment across Branch Search Bar, Center Filter Bar, and Right Files Toolbar
+	branchBar := app.Find("id:git-log.branch-search-bar").Bounds()
+	filterBar := app.Find("id:git-log.filter-bar").Bounds()
+	filesBar := app.Find("id:git-log-files.toolbar").Bounds()
+	if math.Abs(float64(branchBar.Origin.Y-filterBar.Origin.Y)) > 1.0 || math.Abs(float64(filesBar.Origin.Y-filterBar.Origin.Y)) > 1.0 {
+		t.Fatalf("3-column toolbars not Y-aligned: branch=%.1f filter=%.1f files=%.1f", branchBar.Origin.Y, filterBar.Origin.Y, filesBar.Origin.Y)
+	}
+	if math.Abs(float64(branchBar.Size.Height-filterBar.Size.Height)) > 1.0 || math.Abs(float64(filesBar.Size.Height-filterBar.Size.Height)) > 1.0 {
+		t.Fatalf("3-column toolbars heights differ: branch=%.1f filter=%.1f files=%.1f", branchBar.Size.Height, filterBar.Size.Height, filesBar.Size.Height)
+	}
+
+	// 3. All left mini-toolbar, center action toolbar, and right files toolbar controls exist
+	for _, id := range []string{
+		"id:git-log.hide-branches",
+		"id:git-log.new-branch",
+		"id:git-log.fetch-branches",
+		"id:git-log.delete-branch",
+		"id:git-log.locate-branch",
+		"id:git-log.favorite-branch",
+		"id:git-log.refresh-branches",
+		"id:git-log.expand-branches",
+		"id:git-log.collapse-branches",
+		"id:git-log.new-tab",
+		"id:git-log.sort-order",
+		"id:git-log.cherry-pick",
+		"id:git-log-files.jump-source",
+		"id:git-log-files.diff",
+		"id:git-log-files.group-dir",
+		"id:git-log-files.revert",
+		"id:git-log-files.view-options",
+		"id:git-log-files.toggle-preview",
+	} {
+		app.WaitFor(id, uiWait)
+	}
+
+	// 4. Locate button filters to current branch; clicking containing branch link filters by that branch
+	app.Press("id:git-log.locate-branch")
+	app.WaitFor(`id:git-log.filter-branch >> text:"Branch: main"`, uiWait)
+
+	app.Press(commits + ` >> role:option "Initial service implementation"`)
+	app.WaitFor("id:git-log.meta-branch.release-2.0", uiWait)
+	app.Press("id:git-log.meta-branch.release-2.0")
+	app.WaitFor(`id:git-log.filter-branch >> text:"Branch: release-2.0"`, uiWait)
+	app.WaitForGone(commits+` >> role:option "Update service runner"`, uiWait)
+
+	// 5. Toggle Diff Preview ON reveals inline diff for selected changed file
+	app.Press(commits + ` >> role:option "Initial service implementation"`)
+	app.WaitFor(`id:git-log-files >> text:"service.go"`, uiWait)
+	app.Press(`id:git-log-files >> text:"service.go"`)
+	app.Press("id:git-log-files.toggle-preview")
+	app.WaitFor(`id:git-log-diff >> text:"func Run() {}"`, uiWait)
+	app.Press("id:git-log-files.toggle-preview")
+	app.WaitForGone("id:git-log-diff", uiWait)
+
+	// 6. gitLogFormatDate zero-pads single-digit hours cleanly
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	sample := time.Date(2026, 12, 24, 9, 5, 0, 0, time.UTC)
+	var formatted string
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.SetLocale("zh-Hans")
+		formatted = gitLogFormatDate(cx, defaultDatePreferences, sample, now)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "zh-Hans"}))
+	if !strings.HasSuffix(formatted, "09:05") {
+		t.Fatalf("gitLogFormatDate() = %q, want zero-padded 09:05 suffix", formatted)
 	}
 }
