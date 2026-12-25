@@ -694,3 +694,105 @@ func TestGitBranchSubmenuDismissesOnScrollAndGuardsOffViewportAnchor(t *testing.
 	app.Key("Escape")
 	app.WaitForGone(popup, uiWait)
 }
+
+func TestGitBranchSubmenuKeyboardRevealEchoAndSubmenuWheel(t *testing.T) {
+	// Stale scroll events must never dismiss a freshly opened submenu or overwrite lastOffset.
+	last := core.Point{Y: 20}
+	if shouldDismissOnScroll(core.ScrollEvent{Offset: core.Point{Y: 180}, Stale: true}, &last, true, nil, nil, core.Point{}, false) {
+		t.Fatal("stale ScrollEvent must be skipped without dismissing")
+	}
+	if last != (core.Point{Y: 20}) {
+		t.Fatalf("stale ScrollEvent mutated lastOffset to %+v, want {0 20}", last)
+	}
+
+	root := t.TempDir()
+	initGitFixture(t, root)
+	writeSearchFixture(t, root, "main.go", "package main\n")
+	execGit(t, root, "add", "main.go")
+	execGit(t, root, "commit", "-qm", "Initial")
+	execGit(t, root, "remote", "add", "origin", t.TempDir())
+	for i := 1; i <= 18; i++ {
+		execGit(t, root, "branch", fmt.Sprintf("local-%02d", i))
+	}
+	for i := 1; i <= 18; i++ {
+		execGit(t, root, "update-ref", fmt.Sprintf("refs/remotes/origin/remote-%02d", i), "HEAD")
+	}
+
+	app := startLocalProject(t, root)
+	const (
+		chip    = "id:git.branch"
+		popup   = "id:git-branches"
+		scroll  = "id:git-branches.scroll"
+		actions = "id:git-branches.actions"
+		items   = "id:git-branches.actions.items"
+	)
+
+	app.WaitFor(chip, uiWait)
+	app.Press(chip)
+	lastRow := "id:git-branches.row.refs/remotes/origin/remote-18"
+	app.WaitFor(lastRow, uiWait)
+
+	// Verify the last remote branch starts off-screen below the scroll viewport.
+	scrollBounds := app.Find(scroll).Bounds()
+	if rb := app.Find(lastRow).Bounds(); rb.Origin.Y < scrollBounds.Origin.Y+scrollBounds.Size.Height {
+		t.Fatalf("expected last row below viewport initially, row=%+v scroll=%+v", rb, scrollBounds)
+	}
+
+	// 1. Keyboard End reveals the off-screen row and immediately opening with Right survives
+	// a matching ItemScrollTo EventScroll echo and out-of-order scroll reports.
+	app.Key("End")
+	app.WaitUntil(uiWait, func() bool {
+		rb := app.Find(lastRow).Bounds()
+		sb := app.Find(scroll).Bounds()
+		return app.Find(lastRow).Props.Selected && rb.Origin.Y >= sb.Origin.Y && rb.Origin.Y+rb.Size.Height <= sb.Origin.Y+sb.Size.Height
+	})
+	app.Key("Right")
+	app.WaitFor(actions, uiWait)
+
+	sv := app.Find(scroll)
+	if sv.Offset.Y <= 0 {
+		t.Fatalf("expected End reveal to scroll viewport, offset=%+v", sv.Offset)
+	}
+	app.Report(nsgotest.Event{Kind: nsgotest.EventScroll, ID: sv.ID, Point: sv.Offset, Count: sv.Applied})
+	if !app.Exists(actions) {
+		t.Fatal("matching ItemScrollTo EventScroll echo dismissed freshly opened submenu")
+	}
+	if sv.Applied > 0 {
+		app.Report(nsgotest.Event{Kind: nsgotest.EventScroll, ID: sv.ID, Point: core.Point{Y: 0}, Count: sv.Applied - 1})
+		if !app.Exists(actions) {
+			t.Fatal("stale/out-of-order EventScroll dismissed freshly opened submenu")
+		}
+	}
+
+	// 2. Wheel scrolling inside the submenu itself must NOT dismiss the submenu.
+	app.Wheel(actions, core.Point{Y: -120}, core.Modifiers{})
+	app.Wheel(items, core.Point{Y: -120}, core.Modifiers{})
+	if !app.Exists(actions) {
+		t.Fatal("wheel event inside submenu unexpectedly dismissed the submenu")
+	}
+
+	// 3. A real scroll of the branch list away from the opened baseline dismisses immediately.
+	app.ScrollTo(scroll, core.Point{Y: 0})
+	app.WaitForGone(actions, uiWait)
+
+	// 4. Keyboard Down from the top also reveals and opens cleanly via Enter, surviving its echo.
+	app.Key("Home")
+	for range 20 {
+		app.Key("Down")
+	}
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find(scroll).Offset.Y > 0
+	})
+	app.Key("Enter")
+	app.WaitFor(actions, uiWait)
+	sv = app.Find(scroll)
+	app.Report(nsgotest.Event{Kind: nsgotest.EventScroll, ID: sv.ID, Point: sv.Offset, Count: sv.Applied})
+	if !app.Exists(actions) {
+		t.Fatal("matching EventScroll echo dismissed submenu opened via Down + Enter")
+	}
+
+	app.Key("Escape")
+	app.WaitForGone(actions, uiWait)
+	app.Key("Escape")
+	app.WaitForGone(popup, uiWait)
+}

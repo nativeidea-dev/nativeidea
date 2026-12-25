@@ -176,12 +176,28 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 	selection := core.NewSignal(cx, core.TextRange{})
 	var composing bool
 	search := new(core.Ref)
+	scrollRef := new(core.Ref)
+	contentRef := new(core.Ref)
 	refs := make(map[string]*core.Ref)
 	details := w.recentDetails(cx)
 	actionMenu := core.NewSignal[*recentMenuRequest](cx, nil)
+	var lastScrollOffset core.Point
+	var openedScrollPos core.Point
+	var hasOpenedScrollPos bool
+	dismissActionMenu := func() {
+		hasOpenedScrollPos = false
+		if actionMenu.GetUntracked() != nil {
+			actionMenu.Set(nil)
+		}
+	}
 	rows := core.NewMemoFunc(cx, func() []recentProjectRow {
 		return recentProjectRows(w.recent.Get(), w.recentGroups.Get(), details.Get(), query.Get())
 	}, nil)
+	cx.Effect(func() {
+		_ = cx.Env().Window()
+		_ = rows.Get()
+		dismissActionMenu()
+	})
 	index := func() int { return max(0, min(active.Get(), len(rows.Get())-1)) }
 	current := func() recentProjectRow {
 		if items := rows.Get(); len(items) > 0 {
@@ -195,6 +211,7 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 			label = tr.WelcomeGroupActions()
 		}
 		invoker := core.FocusedRef(cx)
+		openedScrollPos, hasOpenedScrollPos = refRelativeOrigin(contentRef, scrollRef)
 		actionMenu.Set(&recentMenuRequest{
 			at: at, label: label, invoker: invoker, items: w.recentRowMenu(tr, item, details.Get()[item.path], invoker),
 		})
@@ -256,7 +273,7 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 	field := core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter, MinWidth: core.Pt(65)}), Children: []core.Node{
 		core.Input{Ref: search, TestID: "recent.search", Role: core.RoleSearchField, LabelFunc: tr.SearchProjects, PlaceholderFunc: tr.SearchProjects,
 			Value: query.Get, OnChange: func(text string) {
-				actionMenu.Set(nil)
+				dismissActionMenu()
 				query.Set(text)
 				active.Set(0)
 				navigated.Set(strings.TrimSpace(text) != "")
@@ -283,12 +300,6 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 		core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(6), PointerEvents: core.PointerEventsNone},
 			Children: []core.Node{icons.View(icons.Search, 14, role(cx, "textMuted"))}},
 	}}
-	var lastScrollOffset core.Point
-	dismissActionMenu := func() {
-		if actionMenu.GetUntracked() != nil {
-			actionMenu.Set(nil)
-		}
-	}
 	return core.View{Style: fill, Children: []core.Node{
 		core.View{TestID: "recent.header", Style: row.Merge(core.Style{
 			Padding: core.Edges{Top: 6, Right: 10, Bottom: 6, Left: 10},
@@ -297,16 +308,15 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 			return core.Style{BorderColor: role(cx, "line")()}
 		}, Children: []core.Node{field}},
 		core.Scroll{
-			TestID: "recent.list", Role: core.RoleListbox, LabelFunc: tr.RecentProjects, Style: fill,
+			Ref: scrollRef, TestID: "recent.list", Role: core.RoleListbox, LabelFunc: tr.RecentProjects, Style: fill,
 			OnScrollDragStart: func(core.ScrollEvent) { dismissActionMenu() },
 			OnMomentumStart:   func(core.ScrollEvent) { dismissActionMenu() },
 			OnScroll: func(e core.ScrollEvent) {
-				if e.Offset != lastScrollOffset {
-					lastScrollOffset = e.Offset
+				if shouldDismissOnScroll(e, &lastScrollOffset, actionMenu.GetUntracked() != nil, contentRef, scrollRef, openedScrollPos, hasOpenedScrollPos) {
 					dismissActionMenu()
 				}
 			},
-			Children: []core.Node{core.View{Style: core.Style{Padding: core.Edges{Top: 8, Left: 8, Right: 8, Bottom: 12}, Gap: 2}, Children: []core.Node{
+			Children: []core.Node{core.View{Ref: contentRef, Style: core.Style{Padding: core.Edges{Top: 8, Left: 8, Right: 8, Bottom: 12}, Gap: 2}, Children: []core.Node{
 				core.Each(rows.Get, recentProjectRow.key, func(cx *core.Scope, item func() recentProjectRow, i func() int) core.Node {
 					ref := new(core.Ref)
 					key := item().key()

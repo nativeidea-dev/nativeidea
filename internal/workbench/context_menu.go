@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -40,6 +41,48 @@ func refVisibleInScroll(anchor, scroll *core.Ref) bool {
 		ab.Origin.Y+ab.Size.Height > sb.Origin.Y
 }
 
+func refRelativeOrigin(target, container *core.Ref) (core.Point, bool) {
+	if target == nil || container == nil {
+		return core.Point{}, false
+	}
+	tb, okT := target.Bounds()
+	cb, okC := container.Bounds()
+	if !okT || !okC {
+		return core.Point{}, false
+	}
+	return core.Point{X: tb.Origin.X - cb.Origin.X, Y: tb.Origin.Y - cb.Origin.Y}, true
+}
+
+func pointMoved(a, b core.Point) bool {
+	const eps = 0.25
+	return math.Abs(float64(a.X-b.X)) > eps || math.Abs(float64(a.Y-b.Y)) > eps
+}
+
+func shouldDismissOnScroll(
+	e core.ScrollEvent,
+	lastOffset *core.Point,
+	menuOpen bool,
+	target, scroll *core.Ref,
+	openedPos core.Point,
+	hasOpenedPos bool,
+) bool {
+	if e.Stale {
+		return false
+	}
+	changed := pointMoved(e.Offset, *lastOffset)
+	*lastOffset = e.Offset
+	if !menuOpen {
+		return false
+	}
+	if hasOpenedPos && target != nil {
+		if curPos, ok := refRelativeOrigin(target, scroll); ok && !pointMoved(curPos, openedPos) {
+			return false
+		}
+		return true
+	}
+	return changed
+}
+
 func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem, dismiss func(func()), back func()) core.Node {
 	var enabled []int
 	var hasIcons, hasSubmenus bool
@@ -57,14 +100,21 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 	panelRef := new(core.Ref)
 	scrollRef := new(core.Ref)
 	var lastScrollOffset core.Point
+	var openedSubmenuAnchor *core.Ref
+	var openedSubmenuPos core.Point
+	var hasOpenedSubmenuPos bool
 	active := core.NewSignal(cx, -1)
 	submenu := core.NewSignal(cx, -1)
 	openSubmenu := func(index int) {
 		if index >= 0 && index < len(refs) && refVisibleInScroll(&refs[index], scrollRef) {
+			openedSubmenuAnchor = &refs[index]
+			openedSubmenuPos, hasOpenedSubmenuPos = refRelativeOrigin(openedSubmenuAnchor, scrollRef)
 			submenu.Set(index)
 		}
 	}
 	dismissSubmenu := func() {
+		openedSubmenuAnchor = nil
+		hasOpenedSubmenuPos = false
 		if submenu.GetUntracked() != -1 {
 			submenu.Set(-1)
 		}
@@ -247,11 +297,11 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 	menu.OnPosition = func(pos core.OverlayPosition) {
 		if prevOnPosition != nil {
 			prevOnPosition(pos)
-		}
-		if pos.AnchorHidden {
-			if back != nil {
-				back()
-			} else if menu.OnCancel != nil {
+			if pos.AnchorHidden {
+				return
+			}
+		} else if pos.AnchorHidden {
+			if menu.OnCancel != nil {
 				menu.OnCancel()
 			} else {
 				dismiss(nil)
@@ -299,8 +349,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 			OnScrollDragStart: func(core.ScrollEvent) { dismissSubmenu() },
 			OnMomentumStart:   func(core.ScrollEvent) { dismissSubmenu() },
 			OnScroll: func(e core.ScrollEvent) {
-				if e.Offset != lastScrollOffset {
-					lastScrollOffset = e.Offset
+				if shouldDismissOnScroll(e, &lastScrollOffset, submenu.GetUntracked() != -1, openedSubmenuAnchor, scrollRef, openedSubmenuPos, hasOpenedSubmenuPos) {
 					dismissSubmenu()
 				}
 			},
@@ -330,7 +379,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 				return nil
 			}
 			closeSubmenu := func() {
-				submenu.Set(-1)
+				dismissSubmenu()
 				focus(index)
 			}
 			return contextMenuPopup(cx, core.Overlay{TestID: menu.TestID + ".submenu", Label: items[index].label,

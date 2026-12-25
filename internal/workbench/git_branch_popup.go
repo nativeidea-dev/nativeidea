@@ -103,10 +103,15 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 	}
 	menuTarget := core.NewSignal(cx, branchMenuTarget{})
 	var lastScrollOffset core.Point
+	var openedMenuAnchor *core.Ref
+	var openedMenuAnchorPos core.Point
+	var hasOpenedMenuAnchorPos bool
 	var dismissGen uint64
 	cx.Cleanup(func() { dismissGen++ })
 	dismissMenu := func(restoreFocus bool) {
 		dismissGen++
+		openedMenuAnchor = nil
+		hasOpenedMenuAnchorPos = false
 		if menuTarget.GetUntracked().ref.FullName == "" {
 			return
 		}
@@ -237,6 +242,8 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 		if !refVisibleInScroll(anchor, scrollRef) {
 			return
 		}
+		openedMenuAnchor = anchor
+		openedMenuAnchorPos, hasOpenedMenuAnchorPos = refRelativeOrigin(anchor, scrollRef)
 		menuTarget.Set(branchMenuTarget{id: id, ref: ref})
 	}
 
@@ -244,7 +251,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 		_ = cx.Env().Window()
 		_ = w.branchPopupOptions.Get()
 		_ = treeRows.Get()
-		dismissMenu(false)
+		dismissMenu(true)
 	})
 
 	selectableIDs := core.NewMemoFunc(cx, func() []string {
@@ -446,8 +453,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 				OnScrollDragStart: func(core.ScrollEvent) { dismissMenu(true) },
 				OnMomentumStart:   func(core.ScrollEvent) { dismissMenu(true) },
 				OnScroll: func(e core.ScrollEvent) {
-					if e.Offset != lastScrollOffset {
-						lastScrollOffset = e.Offset
+					if shouldDismissOnScroll(e, &lastScrollOffset, menuTarget.GetUntracked().ref.FullName != "", openedMenuAnchor, scrollRef, openedMenuAnchorPos, hasOpenedMenuAnchorPos) {
 						dismissMenu(true)
 					}
 				},
@@ -770,6 +776,8 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 				}
 				dismiss := func(run func()) {
 					dismissGen++
+					openedMenuAnchor = nil
+					hasOpenedMenuAnchorPos = false
 					menuTarget.Set(branchMenuTarget{})
 					if run != nil {
 						run()
