@@ -137,7 +137,8 @@ func TestLanguageServersHidesInstallForNonInstallableSDKTools(t *testing.T) {
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.languageServers", uiWait)
 
-	// 1. SDK-bundled Dart Language Server must NOT render a broken Install button.
+	// 1. SDK-bundled Dart Language Server must NOT render a broken Install button,
+	// and MUST display an explanation that managed installation is unavailable.
 	settings.Type("id:settings.languageServers.filter", "dart-language-server")
 	settings.WaitFor("id:settings.languageServers.row.dart-language-server", uiWait)
 	settings.Press("id:settings.languageServers.row.dart-language-server")
@@ -145,13 +146,37 @@ func TestLanguageServersHidesInstallForNonInstallableSDKTools(t *testing.T) {
 	if settings.Exists("id:settings.languageServers.install") {
 		t.Fatal("SDK-bundled dart-language-server should not show managed Install button")
 	}
+	settings.WaitFor("id:settings.languageServers.externalOnlyHint", uiWait)
 
-	// 2. Managed Eclipse JDT.LS MUST render Install button.
+	// 2. Primary Java language server (java-analyzer) MUST render Install button
+	// and MUST NOT show the external-only hint.
+	settings.Clear("id:settings.languageServers.filter")
+	settings.Type("id:settings.languageServers.filter", "java-analyzer")
+	settings.WaitFor("id:settings.languageServers.row.java-analyzer", uiWait)
+	settings.Press("id:settings.languageServers.row.java-analyzer")
+	settings.WaitFor("id:settings.languageServers.install", uiWait)
+	if settings.Exists("id:settings.languageServers.externalOnlyHint") {
+		t.Fatal("installable java-analyzer should not show external-only hint")
+	}
+
+	// 3. Managed Eclipse JDT.LS MUST render Install button and MUST NOT show external-only hint.
 	settings.Clear("id:settings.languageServers.filter")
 	settings.Type("id:settings.languageServers.filter", "jdtls")
 	settings.WaitFor("id:settings.languageServers.row.jdtls", uiWait)
 	settings.Press("id:settings.languageServers.row.jdtls")
 	settings.WaitFor("id:settings.languageServers.install", uiWait)
+	if settings.Exists("id:settings.languageServers.externalOnlyHint") {
+		t.Fatal("installable jdtls should not show external-only hint")
+	}
+
+	// 4. Every managed debugger entry must report CanInstall=true.
+	mgr := w.toolchainManager()
+	for _, entry := range managedDebuggerEntries() {
+		spec := debuggerToolSpec(entry.ToolID)
+		if !mgr.CanInstall(spec) {
+			t.Errorf("managed debugger %q must report CanInstall=true", entry.ToolID)
+		}
+	}
 
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)

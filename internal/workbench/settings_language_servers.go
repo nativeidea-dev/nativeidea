@@ -1996,6 +1996,36 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							}
 							return languageServerRowMeta{}, false
 						}
+						externalOnlyNotice := func(when func() bool) core.Node {
+							return core.Show{
+								When: when,
+								Then: func(cx *core.Scope) core.Node {
+									return core.View{
+										Style: row.Merge(core.Style{
+											Gap:          6,
+											Padding:      core.Symmetric(6, 10),
+											CornerRadius: 6,
+											BorderWidth:  1,
+											AlignItems:   core.AlignCenter,
+											AlignSelf:    core.AlignStretch,
+										}),
+										StyleFunc: func() core.Style {
+											p := cx.Palette()
+											return core.Style{Background: p.Colors["raised"], BorderColor: p.Colors["line"]}
+										},
+										Children: []core.Node{
+											icons.View(icons.Info, 14, role(cx, "textMuted")),
+											core.Text{
+												TestID:      "settings.languageServers.externalOnlyHint",
+												ContentFunc: tr.SettingsLanguageServersExternalOnlyHint,
+												Style:       core.Style{FontSize: labelSize, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+												StyleFunc:   ui.Colored(role(cx, "textMuted")),
+											},
+										},
+									}
+								},
+							}
+						}
 
 						// --- Debugger Detail View ---
 						if dbgEntry, isDbg := debuggerByID[curID]; isDbg {
@@ -2176,6 +2206,10 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 								Style: core.Style{Padding: core.All(12), Gap: 7, AlignSelf: core.AlignStretch, AlignItems: core.AlignStart},
 								Children: []core.Node{
 									header,
+									externalOnlyNotice(func() bool {
+										meta, ok := currentMeta()
+										return ok && !meta.res.Found && !w.toolchainManager().CanInstall(toolSpec)
+									}),
 									divider(),
 									kvRow(tr.SettingsLanguageServersLanguages, core.Text{
 										Content: dbgEntry.Languages,
@@ -2410,6 +2444,16 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 						summaryRows := []core.Node{
 							header,
 							enableCard,
+							externalOnlyNotice(func() bool {
+								if isCustom {
+									return false
+								}
+								meta, ok := currentMeta()
+								if !ok || meta.res.Found {
+									return false
+								}
+								return !w.toolchainManager().CanInstall(w.toolSpecForLSP(meta.spec))
+							}),
 							divider(),
 							kvRow(tr.SettingsLanguageServersLanguages, core.Text{
 								ContentFunc: func() string {
