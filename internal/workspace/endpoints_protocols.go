@@ -83,9 +83,11 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 		return nil
 	}
 
+	lines := strings.Split(f.text, "\n")
 	var endpoints []Endpoint
 	for i := 0; i+1 < len(pathsNode.Content); i += 2 {
-		routeKey := pathsNode.Content[i].Value
+		routeKeyNode := pathsNode.Content[i]
+		routeKey := routeKeyNode.Value
 		pathItem := resolveYAMLRef(root, pathsNode.Content[i+1], map[string]bool{}, 0)
 		if pathItem == nil || pathItem.Kind != yaml.MappingNode {
 			continue
@@ -148,6 +150,7 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 			if handler == "" && summary != "" {
 				handler = summary
 			}
+			line, col := yamlNodePositionUTF16(lines, methodNode, routeKeyNode)
 
 			endpoints = append(endpoints, Endpoint{
 				Method:      methodName,
@@ -157,7 +160,8 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 				Direction:   EndpointDirectionSpec,
 				Handler:     handler,
 				File:        f.rel,
-				Line:        max(0, methodNode.Line-1),
+				Line:        line,
+				Column:      col,
 				BaseURL:     baseURL,
 				Summary:     summary,
 				Description: desc,
@@ -173,6 +177,34 @@ func discoverOpenAPIEndpoints(f endpointSourceFile) []Endpoint {
 		}
 	}
 	return endpoints
+}
+
+func yamlNodePositionUTF16(lines []string, primary, fallback *yaml.Node) (int, int) {
+	node := primary
+	if node == nil || node.Line <= 0 {
+		node = fallback
+	}
+	if node == nil || node.Line <= 0 {
+		return 0, 0
+	}
+	line := node.Line - 1
+	col := 0
+	if node.Column > 1 && line < len(lines) {
+		targetRunes := node.Column - 1
+		runeIdx := 0
+		for _, r := range lines[line] {
+			if runeIdx >= targetRunes {
+				break
+			}
+			if r > 0xFFFF {
+				col += 2
+			} else {
+				col++
+			}
+			runeIdx++
+		}
+	}
+	return line, col
 }
 
 func resolveOpenAPIServerURL(root *yaml.Node, isSwagger2 bool) string {

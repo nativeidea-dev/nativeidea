@@ -230,15 +230,16 @@ func (w *workbench) showEndpointInToolWindow(tree *projectTree, ep workspace.End
 	state.selected.Set(id)
 	state.lastEndpointID.Set(id)
 	state.showDetail.Set(true)
-	if state.groupBy.GetUntracked() != endpointsGroupNone {
-		snap := buildEndpointsTree(state.items.GetUntracked(), state.groupBy.GetUntracked())
-		if len(snap.groupIDs) > 0 {
-			state.expanded.Set(snap.groupIDs)
-		}
+	opts := w.endpointsOptions.GetUntracked()
+	if opts.isGrouped() {
+		snap := buildEndpointsTree(state.items.GetUntracked(), opts)
+		state.expandAncestorsFor(snap, id)
 	}
 	items := state.items.GetUntracked()
 	if (!state.loaded || state.dirty || !slices.ContainsFunc(items, func(it workspace.Endpoint) bool { return it.ID() == id })) && !state.hasCurrentInFlight() {
 		w.refreshEndpoints(tree)
+	} else {
+		state.listRef.RevealItem(id)
 	}
 	w.focusDock(tree, endpointsPaneID, state.listRef.Focus)
 }

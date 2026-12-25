@@ -1813,6 +1813,35 @@ func resolveSpringTypes(types []springTypeInfo) []Endpoint {
 	return endpoints
 }
 
+var (
+	reSpringFeignPath      = regexp.MustCompile(`\bpath\s*=\s*"([^"]+)"`)
+	reSpringAnnotationOpen = regexp.MustCompile(`@(RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|FeignClient)\s*\(`)
+)
+
+func collectSpringAnnotationLines(lines []string, lineNum int, trimmed string) (string, int) {
+	loc := reSpringAnnotationOpen.FindStringIndex(trimmed)
+	if loc == nil {
+		return trimmed, lineNum
+	}
+	if hasBalancedSignatureParens(trimmed[loc[0]:]) {
+		return trimmed, lineNum
+	}
+	joined := trimmed
+	endLine := lineNum
+	for k := lineNum + 1; k < len(lines) && k <= lineNum+16; k++ {
+		next := strings.TrimSpace(lines[k])
+		if next == "" || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "*") || strings.HasPrefix(next, "/*") {
+			continue
+		}
+		joined += " " + next
+		endLine = k
+		if hasBalancedSignatureParens(joined[loc[0]:]) {
+			break
+		}
+	}
+	return joined, endLine
+}
+
 func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 	isKotlin := f.ext == ".kt"
 	lines := strings.Split(f.text, "\n")
@@ -1821,31 +1850,78 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 	var pending []springRouteAnnotation
 	pendingFeign := false
 	pendingFeignURL := ""
+	pendingFeignPath := ""
 	pendingDeprecated := false
 	braceDepth := 0
 	typeBraceDepth := 0
+	annEndLine := -1
 
 	for lineNum, raw := range lines {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
 			continue
 		}
+		origTrimmed := trimmed
+		if lineNum < annEndLine {
+			braceDepth += countBracesOutsideStrings(origTrimmed)
+			if current != nil && braceDepth < typeBraceDepth {
+				types = append(types, *current)
+				current = nil
+				pending = nil
+				pendingDeprecated = false
+			}
+			continue
+		}
+		if lineNum == annEndLine {
+			annEndLine = -1
+			if closeIdx := strings.IndexByte(trimmed, ')'); closeIdx >= 0 {
+				trimmed = strings.TrimSpace(trimmed[closeIdx+1:])
+			} else {
+				trimmed = ""
+			}
+			if trimmed == "" {
+				braceDepth += countBracesOutsideStrings(origTrimmed)
+				if current != nil && braceDepth < typeBraceDepth {
+					types = append(types, *current)
+					current = nil
+					pending = nil
+					pendingDeprecated = false
+				}
+				continue
+			}
+		}
 
 		if strings.Contains(trimmed, "@Deprecated") {
 			pendingDeprecated = true
 		}
-		if fm := reSpringFeignClient.FindStringSubmatch(trimmed); len(fm) > 1 {
+
+		annText, endLine := collectSpringAnnotationLines(lines, lineNum, trimmed)
+		if fm := reSpringFeignClient.FindStringSubmatch(annText); len(fm) > 1 {
 			pendingFeign = true
 			if um := reSpringFeignURL.FindStringSubmatch(fm[1]); len(um) > 1 {
 				pendingFeignURL = um[1]
 			}
+			if pm := reSpringFeignPath.FindStringSubmatch(fm[1]); len(pm) > 1 {
+				pendingFeignPath = pm[1]
+			}
 		}
 
-		// Collect mapping annotations on this line.
-		if matches := reSpringMapping.FindAllStringSubmatch(trimmed, -1); len(matches) > 0 {
+		// Collect mapping annotations on this line (or across multi-line annotation parens).
+		if matches := reSpringMapping.FindAllStringSubmatch(annText, -1); len(matches) > 0 {
 			for _, m := range matches {
 				pending = append(pending, parseSpringAnnotation(m[1], m[2], lineNum))
 			}
+		}
+		if endLine > lineNum {
+			annEndLine = endLine
+			braceDepth += countBracesOutsideStrings(origTrimmed)
+			if current != nil && braceDepth < typeBraceDepth {
+				types = append(types, *current)
+				current = nil
+				pending = nil
+				pendingDeprecated = false
+			}
+			continue
 		}
 
 		// Check class / interface declaration.
@@ -1862,6 +1938,15 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 					}
 				}
 			}
+			if pendingFeignPath != "" {
+				if len(prefixes) == 0 {
+					prefixes = []string{pendingFeignPath}
+				} else {
+					for i, p := range prefixes {
+						prefixes[i] = joinEndpointPaths(pendingFeignPath, p)
+					}
+				}
+			}
 			pending = nil
 			t := springTypeInfo{
 				file:        f.rel,
@@ -1875,6 +1960,7 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			}
 			pendingFeign = false
 			pendingFeignURL = ""
+			pendingFeignPath = ""
 			pendingDeprecated = false
 			current = &t
 			typeBraceDepth = braceDepth + 1
@@ -1921,7 +2007,7 @@ func parseSpringFile(f endpointSourceFile) []springTypeInfo {
 			}
 		}
 
-		braceDepth += countBracesOutsideStrings(trimmed)
+		braceDepth += countBracesOutsideStrings(origTrimmed)
 		if current != nil && braceDepth < typeBraceDepth {
 			types = append(types, *current)
 			current = nil

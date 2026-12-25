@@ -157,6 +157,7 @@ type workbench struct {
 	hoverQuickFixProvider        func(path, lang string, d baseeditor.Diagnostic) (*hoverQuickFix, bool)
 	inlayHintPreferences         *core.Persisted[inlayHintPreferences]
 	problemsOptions              *core.Persisted[problemsOptions]
+	endpointsOptions             *core.Persisted[endpointsViewOptions]
 	problemFiles                 *core.Memo[map[string][]baseeditor.Diagnostic]
 	problemErrorCount            *core.Memo[int]
 	editorGeneralPreferences     *core.Persisted[editorGeneralPreferences]
@@ -643,6 +644,7 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 		codeEditingPreferences:      core.NewPersisted(cx, "codeEditingPreferences", codeEditingPreferences{}, core.PersistOptions{}),
 		inlayHintPreferences:        core.NewPersisted(cx, "editor.inlayHints.v1", defaultInlayHintPreferences, core.PersistOptions{}),
 		problemsOptions:             core.NewPersisted(cx, "problemsOptions", problemsOptions{BySeverity: true}, core.PersistOptions{}),
+		endpointsOptions:            core.NewPersisted(cx, "endpointsViewOptions", defaultEndpointsViewOptions(), core.PersistOptions{}),
 		editorGeneralPreferences:    core.NewPersisted(cx, "editorGeneralPreferences", defaultEditorGeneralPreferences, core.PersistOptions{}),
 		editorGeneralProjects:       core.NewPersisted(cx, "editorGeneralProjects", map[string]editorGeneralOverrides{}, core.PersistOptions{}),
 		codeStylePreferences:        core.NewPersisted(cx, "editorCodeStyle", defaultCodeStylePreferences(), core.PersistOptions{}),

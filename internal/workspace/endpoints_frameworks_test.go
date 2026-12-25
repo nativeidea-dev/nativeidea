@@ -550,3 +550,75 @@ app.include_router(ws_router, prefix="/api/v2")
 		}
 	}
 }
+
+func TestDiscoverSpringMultilineAnnotationsAndFeignPath(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "src/main/java/CatalogClient.java", strings.Join([]string{
+		"import org.springframework.cloud.openfeign.FeignClient;",
+		"import org.springframework.web.bind.annotation.*;",
+		"@FeignClient(",
+		`    name = "catalog-service",`,
+		`    url = "https://catalog.internal",`,
+		`    path = "/v2/catalog"`,
+		")",
+		"public interface CatalogClient {",
+		"    @RequestMapping(",
+		`        value = "/items/search",`,
+		"        method = RequestMethod.POST",
+		"    )",
+		"    String searchItems(@RequestBody String req);",
+		"}",
+	}, "\n")+"\n")
+
+	writeTestFile(t, root, "src/main/java/CatalogController.java", strings.Join([]string{
+		"import org.springframework.web.bind.annotation.*;",
+		"@RestController",
+		"@RequestMapping(",
+		`    path = "/api/v2"`,
+		")",
+		"public class CatalogController {",
+		"    @PostMapping(",
+		`        value = "/products",`,
+		`        consumes = "application/json"`,
+		"    )",
+		"    public String createProduct() {",
+		`        return "ok";`,
+		"    }",
+		"}",
+	}, "\n")+"\n")
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	endpoints, err := DiscoverEndpoints(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("DiscoverEndpoints: %v", err)
+	}
+
+	var clientEp, ctrlEp *Endpoint
+	for i := range endpoints {
+		ep := &endpoints[i]
+		if ep.Handler == "CatalogClient.searchItems" {
+			clientEp = ep
+		}
+		if ep.Handler == "CatalogController.createProduct" {
+			ctrlEp = ep
+		}
+	}
+	if clientEp == nil {
+		t.Fatalf("missing CatalogClient.searchItems in %+v", endpoints)
+	}
+	if clientEp.Method != "POST" || clientEp.Path != "/v2/catalog/items/search" ||
+		clientEp.Framework != "Spring Client" || clientEp.Direction != EndpointDirectionClient ||
+		clientEp.BaseURL != "https://catalog.internal" || clientEp.Line != 12 {
+		t.Fatalf("unexpected multiline Feign endpoint: %+v", clientEp)
+	}
+	if ctrlEp == nil {
+		t.Fatalf("missing CatalogController.createProduct in %+v", endpoints)
+	}
+	if ctrlEp.Method != "POST" || ctrlEp.Path != "/api/v2/products" ||
+		ctrlEp.Framework != "Spring" || ctrlEp.Line != 10 {
+		t.Fatalf("unexpected multiline controller endpoint: %+v", ctrlEp)
+	}
+}

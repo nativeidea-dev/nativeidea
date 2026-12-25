@@ -364,3 +364,69 @@ components:
 		t.Fatalf("DAG schema expanded to %d fields, exceeding budget %d", total, openAPIMaxSchemaNodes)
 	}
 }
+
+func TestDiscoverOpenAPILineAndUTF16ColumnAccuracy(t *testing.T) {
+	root := t.TempDir()
+
+	yamlSpec := strings.Join([]string{
+		"openapi: 3.0.3",
+		"info:",
+		"  title: Location API",
+		"  version: 1.0.0",
+		"paths:",
+		"  /alpha:",
+		"    get:",
+		"      operationId: getAlpha",
+		"      summary: Fetch alpha",
+		"    post:",
+		"      operationId: createAlpha",
+		"      summary: Create alpha",
+	}, "\n") + "\n"
+	writeTestFile(t, root, "specs/api.yaml", yamlSpec)
+
+	// Minified single-line JSON with CJK characters before the second operation to verify UTF-16 column conversion.
+	compactJSON := `{"openapi":"3.0.3","info":{"title":"Compact","version":"1.0"},"paths":{"/first":{"post":{"summary":"新增数据"}},"/second":{"get":{"summary":"查询详情"}}}}`
+	writeTestFile(t, root, "specs/compact.json", compactJSON)
+
+	folder, err := OpenFolder(root)
+	if err != nil {
+		t.Fatalf("OpenFolder: %v", err)
+	}
+	endpoints, err := DiscoverEndpoints(context.Background(), folder, nil)
+	if err != nil {
+		t.Fatalf("DiscoverEndpoints: %v", err)
+	}
+
+	find := func(file, method, route string) *Endpoint {
+		for i := range endpoints {
+			ep := &endpoints[i]
+			if ep.File == file && ep.Method == method && ep.Path == route {
+				return ep
+			}
+		}
+		return nil
+	}
+
+	getAlpha := find("specs/api.yaml", "GET", "/alpha")
+	if getAlpha == nil || getAlpha.Line != 6 || getAlpha.Column != 4 {
+		t.Fatalf("GET /alpha = %+v, want Line=6 Column=4", getAlpha)
+	}
+	postAlpha := find("specs/api.yaml", "POST", "/alpha")
+	if postAlpha == nil || postAlpha.Line != 9 || postAlpha.Column != 4 {
+		t.Fatalf("POST /alpha = %+v, want Line=9 Column=4", postAlpha)
+	}
+
+	firstJSON := find("specs/compact.json", "POST", "/first")
+	secondJSON := find("specs/compact.json", "GET", "/second")
+	if firstJSON == nil || secondJSON == nil {
+		t.Fatalf("missing minified OpenAPI JSON endpoints: %+v", endpoints)
+	}
+	wantFirstCol := UTF16Len(compactJSON[:strings.Index(compactJSON, `"post"`)])
+	wantSecondCol := UTF16Len(compactJSON[:strings.Index(compactJSON, `"get"`)])
+	if firstJSON.Line != 0 || firstJSON.Column != wantFirstCol {
+		t.Fatalf("POST /first = line %d col %d, want line 0 col %d", firstJSON.Line, firstJSON.Column, wantFirstCol)
+	}
+	if secondJSON.Line != 0 || secondJSON.Column != wantSecondCol {
+		t.Fatalf("GET /second = line %d col %d, want line 0 col %d", secondJSON.Line, secondJSON.Column, wantSecondCol)
+	}
+}
