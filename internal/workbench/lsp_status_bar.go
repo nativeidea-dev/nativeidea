@@ -149,7 +149,7 @@ func (w *workbench) resolveLSPServerForProject(tree *projectTree, spec lsp.Serve
 			opts.ProjectCustomPath = p.CustomPath
 		}
 	}
-	return w.resolveLSPServer(spec, opts), disabled
+	return w.resolveLSPServerNonBlocking(spec, opts), disabled
 }
 
 func (w *workbench) buildGoplsStatusRow(tree *projectTree, trusted bool, langTag string) lspStatusRow {
@@ -267,7 +267,7 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 			snap.current = append(snap.current, row)
 			seen["gopls"] = true
 		} else {
-			plan := w.selectLSPForFile(tree, b.fileType, snap.filePath)
+			plan := w.selectLSPForFileWithResolver(tree, b.fileType, snap.filePath, w.resolveLSPServerNonBlocking)
 			selected := plan.ActiveServers()
 			if len(selected) == 0 && plan.Primary != nil {
 				selected = append(selected, *plan.Primary)

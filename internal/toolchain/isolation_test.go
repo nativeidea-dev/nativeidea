@@ -587,6 +587,7 @@ func TestInstallWritesStrictlyInsideNativeIDEAManagedRootConcurrent(t *testing.T
 
 	mgr := NewManager(nativeDataDir,
 		WithHTTPClient(srv.Client()),
+		WithAllowedDownloadHosts(srv.URL),
 		WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 	)
 

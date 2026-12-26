@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ import (
 
 const (
 	defaultUpdateCheckInterval = 24 * time.Hour
+	defaultFailureCooldown     = 15 * time.Minute
 	maxDownloadBytes           = 1 << 30   // 1 GiB safety cap per downloaded artifact
 	maxArchiveFileBytes        = 512 << 20 // 512 MiB safety cap per file
 	maxArchiveTotalBytes       = 1 << 30   // 1 GiB safety cap per unpacked archive
@@ -54,6 +56,34 @@ func WithMirrorPrefix(fn func() string) Option {
 	return func(m *Manager) {
 		m.mirrorPrefix = fn
 	}
+}
+
+// WithAllowedDownloadHosts registers explicit trusted download hosts or base
+// URLs (e.g. corporate mirrors or local httptest servers in unit tests) in
+// addition to the active channel provider's built-in host allowlist (P1-G).
+func WithAllowedDownloadHosts(hostsOrURLs ...string) Option {
+	return func(m *Manager) {
+		for _, entry := range hostsOrURLs {
+			trimmed := strings.TrimSpace(entry)
+			if trimmed == "" {
+				continue
+			}
+			if strings.Contains(trimmed, "://") {
+				if h := allowedHostFromBaseURL(trimmed); h != "" {
+					m.allowedDownloadHosts = appendAllowedHost(m.allowedDownloadHosts, h)
+				}
+				continue
+			}
+			m.allowedDownloadHosts = appendAllowedHost(m.allowedDownloadHosts, strings.ToLower(trimmed))
+		}
+	}
+}
+
+// AllowedDownloadHostsProvider may be implemented by custom ReleaseProviders
+// (such as test fixture providers) to explicitly declare their trusted artifact
+// download hosts rather than relying on implicit loopback trust.
+type AllowedDownloadHostsProvider interface {
+	AllowedDownloadHosts() []string
 }
 
 // WithReleaseProvider sets the release provider used for update checks and latest installs.
@@ -90,6 +120,33 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithCheckInterval overrides the update check cooldown interval (default 24h).
+func WithCheckInterval(interval time.Duration) Option {
+	return func(m *Manager) {
+		if interval >= 0 {
+			m.checkInterval = interval
+		}
+	}
+}
+
+// WithFailureCooldown overrides the cooldown applied after a failed automatic
+// check or download so offline/broken states do not enter retry loops.
+func WithFailureCooldown(cooldown time.Duration) Option {
+	return func(m *Manager) {
+		if cooldown >= 0 {
+			m.failureCooldown = cooldown
+		}
+	}
+}
+
+// WithCompatibilityCheck configures an optional compatibility validator invoked
+// before automatically upgrading a managed tool to a newly discovered release.
+func WithCompatibilityCheck(fn func(spec ToolSpec, activeVersion string, info ReleaseInfo) error) Option {
+	return func(m *Manager) {
+		m.compatCheck = fn
+	}
+}
+
 // WithLookPath overrides system PATH lookup (useful for deterministic tests).
 func WithLookPath(fn func(string) (string, error)) Option {
 	return func(m *Manager) {
@@ -102,20 +159,27 @@ func WithLookPath(fn func(string) (string, error)) Option {
 
 // Manager coordinates discovery and versioned managed installs under <appDataDir>/tools.
 type Manager struct {
-	toolsDir       string
-	httpClient     *http.Client
-	mirrorPrefix   func() string
-	provider       ReleaseProvider
-	customProvider bool
-	now            func() time.Time
-	checkInterval  time.Duration
-	lookPath       func(string) (string, error)
-	customLookPath bool
-	commandEnvFn   func(ctx context.Context) []string
-	proxyRouteFn   func(ctx context.Context, rawURL string) string
+	toolsDir             string
+	httpClient           *http.Client
+	mirrorPrefix         func() string
+	provider             ReleaseProvider
+	customProvider       bool
+	now                  func() time.Time
+	checkInterval        time.Duration
+	failureCooldown      time.Duration
+	compatCheck          func(spec ToolSpec, activeVersion string, info ReleaseInfo) error
+	lookPath             func(string) (string, error)
+	customLookPath       bool
+	commandEnvFn         func(ctx context.Context) []string
+	proxyRouteFn         func(ctx context.Context, rawURL string) string
+	allowedDownloadHosts []string
+	writeStateHook       func(toolRoot *os.Root, state ToolState) error
 
 	mu           sync.Mutex
 	stateVersion atomic.Uint64
+
+	cooldownMu  sync.Mutex
+	lastFailure map[string]time.Time
 }
 
 // StateVersion returns a monotonic counter incremented whenever managed tool
@@ -141,9 +205,11 @@ func NewManager(appDataDir string, opts ...Option) *Manager {
 			Timeout:       5 * time.Minute,
 			CheckRedirect: SafeRedirectPolicy,
 		},
-		now:           time.Now,
-		checkInterval: defaultUpdateCheckInterval,
-		lookPath:      exec.LookPath,
+		now:             time.Now,
+		checkInterval:   defaultUpdateCheckInterval,
+		failureCooldown: defaultFailureCooldown,
+		lookPath:        exec.LookPath,
+		lastFailure:     make(map[string]time.Time),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -157,10 +223,13 @@ func NewManager(appDataDir string, opts ...Option) *Manager {
 }
 
 func (m *Manager) commandEnv(ctx context.Context) []string {
+	var env []string
 	if m != nil && m.commandEnvFn != nil {
-		return m.commandEnvFn(ctx)
+		env = m.commandEnvFn(ctx)
+	} else {
+		env = os.Environ()
 	}
-	return os.Environ()
+	return CleanEnvSlice(env, m.toolsDir)
 }
 
 func (m *Manager) proxyRouteSuffix(ctx context.Context, rawURL string) string {
@@ -191,72 +260,46 @@ func (m *Manager) ToolDir(toolID string) (string, error) {
 
 // State reads tools/<tool-id>/state.json. If no state file exists, an empty ToolState is returned.
 func (m *Manager) State(toolID string) (ToolState, error) {
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.readStateLocked(toolID)
 }
 
 func (m *Manager) readStateLocked(toolID string) (ToolState, error) {
-	dir, err := m.ToolDir(toolID)
-	if err != nil {
-		return ToolState{}, err
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return ToolState{}, ErrInvalidToolsDir
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err := validateSegment(toolID); err != nil {
+		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidToolID, toolID)
+	}
+	toolsRoot, toolRoot, _, _, err := openManagedToolDir(m.toolsDir, toolID, false)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ToolState{ToolID: toolID}, nil
 		}
 		return ToolState{}, err
 	}
-	var state ToolState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return ToolState{}, fmt.Errorf("decode toolchain state for %s: %w", toolID, err)
-	}
-	if state.ToolID == "" {
-		state.ToolID = toolID
-	}
-	return state, nil
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+	return readStateFromToolRoot(toolRoot, toolID)
 }
 
 func (m *Manager) writeStateLocked(state ToolState) error {
-	dir, err := m.ToolDir(state.ToolID)
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return ErrInvalidToolsDir
+	}
+	toolsRoot, toolRoot, _, _, err := openManagedToolDir(m.toolsDir, state.ToolID, true)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+	if err := writeStateToToolRoot(toolRoot, state); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, "state.json")); err != nil {
-		return err
-	}
-	ok = true
 	m.stateVersion.Add(1)
 	return nil
 }
@@ -352,6 +395,12 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 	return Resolution{Found: false, ManagedState: state, Reason: "Not installed"}
 }
 
+// LookPathFiltered locates binaryName on isolated PATH (or the configured test
+// lookPath override), strictly rejecting third-party IDE directories.
+func (m *Manager) LookPathFiltered(binaryName string) (string, error) {
+	return m.lookPathFiltered(binaryName)
+}
+
 func (m *Manager) lookPathFiltered(binaryName string) (string, error) {
 	if strings.TrimSpace(binaryName) == "" {
 		return "", exec.ErrNotFound
@@ -409,15 +458,35 @@ func resolveExplicitPath(raw string) string {
 	return ""
 }
 
+// FindInProjectEnv locates spec's binary inside projectRoot's configured
+// ProjectEnvRelPaths directories, filtering third-party IDE directories before
+// probing any executable path.
+func (m *Manager) FindInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
+	if m == nil {
+		return "", ""
+	}
+	return m.findInProjectEnv(projectRoot, spec)
+}
+
 func (m *Manager) findInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
 	if projectRoot == "" || spec.BinaryName == "" {
 		return "", ""
 	}
 	bin := platformBinaryName(spec.BinaryName)
+	candidates := []string{bin}
+	if runtime.GOOS == "windows" && filepath.Ext(spec.BinaryName) == "" {
+		candidates = append(candidates, spec.BinaryName+".cmd", spec.BinaryName+".bat")
+	}
 	for _, relDir := range spec.ProjectEnvRelPaths {
-		candidate := filepath.Join(projectRoot, filepath.FromSlash(relDir), bin)
-		if isExecutableFile(candidate) && !IsThirdPartyIDEToolPath(candidate, m.toolsDir) {
-			return candidate, relDir
+		dir := filepath.Join(projectRoot, filepath.FromSlash(relDir))
+		if IsThirdPartyIDEToolPath(dir, m.toolsDir) {
+			continue
+		}
+		for _, name := range candidates {
+			candidate := filepath.Join(dir, name)
+			if isExecutableFile(candidate) && !IsThirdPartyIDEToolPath(candidate, m.toolsDir) {
+				return candidate, relDir
+			}
 		}
 	}
 	return "", ""
@@ -469,27 +538,115 @@ func (m *Manager) ManagedBundleJAR(spec ToolSpec) (string, bool) {
 // updates state.json (shifting ActiveVersion to PreviousVersion), and prunes older versions.
 // Any failure cleans up staging artifacts without touching ActiveVersion.
 func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset, progress func(InstallProgress)) (ToolState, error) {
-	toolDir, err := m.ToolDir(spec.ID)
+	return m.installOrStage(ctx, spec, asset, installOptions{stageOnly: false, requireIntegrity: false}, progress)
+}
+
+// Stage downloads, verifies SHA-256, and unpacks asset into tools/<id>/<version>/,
+// recording PendingVersion in state.json WITHOUT modifying ActiveVersion or
+// touching the currently running version directory. Call ActivatePending once
+// active sessions for this tool have finished.
+func (m *Manager) Stage(ctx context.Context, spec ToolSpec, asset ReleaseAsset, progress func(InstallProgress)) (ToolState, error) {
+	return m.installOrStage(ctx, spec, asset, installOptions{stageOnly: true, requireIntegrity: false}, progress)
+}
+
+type installOptions struct {
+	stageOnly        bool
+	requireIntegrity bool
+	requireNewerThan string
+	pinnedVersion    string
+	rejectedVersions []string
+	enforceRejected  bool
+	blockPrerelease  bool
+	markPendingVer   bool
+	policyCheck      func() error
+	candidate        *ReleaseInfo
+}
+
+// validateCandidateForOptions enforces version validity, pin, RejectedVersions,
+// anti-downgrade, and prerelease compatibility on every candidate BEFORE any
+// download or activation across both primary and fallback channels.
+func validateCandidateForOptions(spec ToolSpec, version string, prerelease bool, opts installOptions) error {
+	ver := strings.TrimSpace(version)
+	if ver == "" || validateSegment(ver) != nil {
+		return fmt.Errorf("%w: %q", ErrInvalidVersion, version)
+	}
+	if pin := strings.TrimSpace(opts.pinnedVersion); pin != "" && ver != pin {
+		return fmt.Errorf("%w: tool %s is pinned to %s (refusing %s)", ErrVersionPinned, spec.ID, pin, ver)
+	}
+	if (opts.enforceRejected || len(opts.rejectedVersions) > 0) && slices.Contains(opts.rejectedVersions, ver) {
+		return fmt.Errorf("%w: %s %s is in RejectedVersions", ErrVersionRejected, spec.ID, ver)
+	}
+	if opts.requireNewerThan != "" && compareVersion(ver, opts.requireNewerThan) <= 0 {
+		return fmt.Errorf("%w: candidate %q is not newer than %q", ErrDowngradeRejected, ver, opts.requireNewerThan)
+	}
+	if opts.blockPrerelease && (prerelease || isPrereleaseVersion(ver)) {
+		return fmt.Errorf("%w: refusing automatic prerelease upgrade to %q for %s", ErrIncompatibleVersion, ver, spec.ID)
+	}
+	return nil
+}
+
+func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset ReleaseAsset, opts installOptions, progress func(InstallProgress)) (ToolState, error) {
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+	candPre := isPrereleaseVersion(asset.Version)
+	if opts.candidate != nil {
+		candPre = opts.candidate.Prerelease || candPre
+	}
+	if err := validateCandidateForOptions(spec, asset.Version, candPre, opts); err != nil {
+		return ToolState{}, err
+	}
+	if opts.requireIntegrity && !hasTrustedIntegrity(asset) {
+		return ToolState{}, fmt.Errorf("%w: %s %s has no trusted checksum or integrity digest", ErrMissingChecksum, spec.ID, asset.Version)
+	}
+
+	// Strictly enforce managed directory boundary (reject symlinks/junctions) before
+	// creating any staging dir or touching disk.
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, spec.ID, true)
 	if err != nil {
 		return ToolState{}, err
 	}
-	if err := validateSegment(asset.Version); err != nil {
-		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, asset.Version)
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+
+	if opts.stageOnly {
+		coord := getToolCoord(m.toolsDir, spec.ID)
+		coord.ioMu.Lock()
+		m.mu.Lock()
+		existing, readErr := readStateFromToolRoot(toolRoot, spec.ID)
+		m.mu.Unlock()
+		coord.ioMu.Unlock()
+		if readErr == nil && existing.PendingVersion == asset.Version {
+			if m.verifyPendingBinaryLocked(toolRoot, canonToolDir, spec, existing) == nil {
+				expectedSHA := strings.ToLower(strings.TrimSpace(asset.SHA256))
+				if expectedSHA == "" || strings.EqualFold(existing.PendingSHA256, expectedSHA) {
+					return existing, nil
+				}
+			} else {
+				// Existing staged directory is corrupt or tampered; remove safely within toolRoot.
+				coord.ioMu.Lock()
+				if exists, subErr := verifyToolSubdirSafe(toolRoot, canonToolDir, existing.PendingVersion); subErr == nil && exists {
+					_ = toolRoot.RemoveAll(existing.PendingVersion)
+				}
+				coord.ioMu.Unlock()
+			}
+		}
 	}
+
 	downloadURL := m.rewriteURL(asset.URL)
 	parsedURL, err := validateDownloadURL(downloadURL)
 	if err != nil {
 		return ToolState{}, err
 	}
-	if err := os.MkdirAll(toolDir, 0o755); err != nil {
-		return ToolState{}, err
-	}
 
-	stagingDir, err := os.MkdirTemp(toolDir, ".staging-*")
-	if err != nil {
+	stagingName := ".staging-" + randomHexToken(8)
+	if err := toolRoot.Mkdir(stagingName, 0o700); err != nil {
 		return ToolState{}, err
 	}
-	defer func() { _ = os.RemoveAll(stagingDir) }()
+	stagingDir := filepath.Join(canonToolDir, stagingName)
+	defer func() { _ = toolRoot.RemoveAll(stagingName) }()
 
 	report := func(stage string, downloaded, total int64) {
 		if progress != nil {
@@ -500,6 +657,12 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 				Downloaded: downloaded,
 				Total:      total,
 			})
+		}
+	}
+
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
 		}
 	}
 
@@ -518,7 +681,8 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 	var usedURL string
 	for _, candidateURL := range candidates {
 		usedURL = candidateURL
-		resp, lastErr = doHTTPGetWithRetry(ctx, m.httpClient, candidateURL, nil)
+		allowedHosts := m.allowedHostsForSpecDownload(spec, candidateURL)
+		resp, lastErr = doHTTPGetWithAllowedHosts(ctx, m.httpClient, candidateURL, nil, allowedHosts)
 		if lastErr != nil {
 			if ctx.Err() != nil {
 				return ToolState{}, fmt.Errorf("download %s (%s%s): %w", spec.ID, candidateURL, m.proxyRouteSuffix(ctx, candidateURL), lastErr)
@@ -577,13 +741,11 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 		return ToolState{}, err
 	}
 
-	// 2. Verify SHA-256 checksum.
+	// 2. Verify SHA-256 / SRI integrity (fail-closed when opts.requireIntegrity is set).
 	report("verifying", downloaded, downloaded)
 	actualSHA := hex.EncodeToString(hasher.Sum(nil))
-	if expected := strings.ToLower(strings.TrimSpace(asset.SHA256)); expected != "" {
-		if actualSHA != expected {
-			return ToolState{}, fmt.Errorf("%w: got %s, want %s", ErrChecksumMismatch, actualSHA, expected)
-		}
+	if err := verifyArchiveIntegrity(archivePath, actualSHA, asset.SHA256, asset.Integrity, opts.requireIntegrity); err != nil {
+		return ToolState{}, err
 	}
 
 	// 3. Unpack into staging unpack directory.
@@ -633,49 +795,362 @@ func (m *Manager) Install(ctx context.Context, spec ToolSpec, asset ReleaseAsset
 		if err := os.Rename(archivePath, dest); err != nil {
 			return ToolState{}, err
 		}
-		if err := os.Chmod(dest, 0o755); err != nil {
+		if _, err := chmodConfinedExecutable(unpackDir, dest); err != nil {
 			return ToolState{}, err
 		}
 	}
 
-	relBinary, err := resolveOrWrapUnpackedBinary(unpackDir, spec, binaryName, lowerAssetPath)
+	relBinary, err := m.resolveOrWrapUnpackedBinary(unpackDir, spec, binaryName, lowerAssetPath)
 	if err != nil {
 		return ToolState{}, err
 	}
-	if err := os.Chmod(filepath.Join(unpackDir, filepath.FromSlash(relBinary)), 0o755); err != nil {
+	unpackedBinPath := filepath.Join(unpackDir, filepath.FromSlash(relBinary))
+	resolvedBinPath, err := chmodConfinedExecutable(unpackDir, unpackedBinPath)
+	if err != nil {
+		return ToolState{}, err
+	}
+	if err := validateManagedExecutableWithinDir(unpackDir, unpackedBinPath, runtime.GOOS); err != nil {
+		return ToolState{}, err
+	}
+	binSHA, err := computeFileSHA256(resolvedBinPath)
+	if err != nil {
+		return ToolState{}, err
+	}
+	payloadManifest, err := computePayloadManifest(unpackDir, relBinary)
+	if err != nil {
 		return ToolState{}, err
 	}
 
-	// 4. Atomically place version directory and update state.json.
+	// Re-check policy right before committing to disk.
+	if ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	// 4. Atomically place version directory and update state.json via confined toolRoot.
+	if opts.stageOnly {
+		report("staging", downloaded, downloaded)
+		return m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts)
+	}
 	report("activating", downloaded, downloaded)
-	return m.activateUnpacked(toolDir, stagingDir, unpackDir, spec.ID, asset.Version, relBinary, actualSHA)
+	return m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts)
 }
 
-func (m *Manager) activateUnpacked(toolDir, stagingDir, unpackDir, toolID, version, relBinary, actualSHA string) (ToolState, error) {
+func (m *Manager) verifyPendingBinaryLocked(toolRoot *os.Root, canonToolDir string, spec ToolSpec, state ToolState) error {
+	if state.PendingVersion == "" || validateSegment(state.PendingVersion) != nil {
+		return ErrNoPendingVersion
+	}
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, state.PendingVersion)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("%w: pending version directory %s missing", ErrNoPendingVersion, state.PendingVersion)
+	}
+	rel := state.PendingBinary
+	if rel == "" {
+		rel = platformBinaryName(spec.BinaryName)
+	}
+	if rel == "" {
+		return fmt.Errorf("%w: pending binary unspecified", ErrNoPendingVersion)
+	}
+	verDir := filepath.Join(canonToolDir, state.PendingVersion)
+	candidate, err := safeJoin(verDir, rel)
+	if err != nil {
+		return err
+	}
+	resolved, _, err := resolveConfinedTarget(verDir, candidate)
+	if err != nil {
+		return err
+	}
+	if err := validateManagedExecutableWithinDir(verDir, candidate, runtime.GOOS); err != nil {
+		return err
+	}
+	if expBinSHA := strings.ToLower(strings.TrimSpace(state.PendingBinarySHA256)); expBinSHA != "" {
+		gotBinSHA, hashErr := computeFileSHA256(resolved)
+		if hashErr != nil {
+			return hashErr
+		}
+		if gotBinSHA != expBinSHA {
+			return fmt.Errorf("%w: staged binary %s tampered (got %s, want %s)", ErrChecksumMismatch, rel, gotBinSHA, expBinSHA)
+		}
+	} else {
+		// Reject legacy or incomplete pending records that lack recorded integrity digests.
+		return fmt.Errorf("%w: staged version %s missing PendingBinarySHA256 integrity record", ErrMissingChecksum, state.PendingVersion)
+	}
+	manifest := state.PendingPayloadManifest
+	if len(manifest) == 0 && state.OwnedVersions != nil {
+		manifest = state.OwnedVersions[state.PendingVersion].PayloadManifest
+	}
+	if len(manifest) == 0 {
+		return fmt.Errorf("%w: staged version %s missing payload manifest integrity record", ErrMissingChecksum, state.PendingVersion)
+	}
+	if err := verifyPayloadManifest(verDir, manifest); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) writeStateViaRoot(toolRoot *os.Root, state ToolState) error {
+	if m != nil && m.writeStateHook != nil {
+		return m.writeStateHook(toolRoot, state)
+	}
+	return writeStateToToolRoot(toolRoot, state)
+}
+
+// verifyRecoveryCandidateLocked checks that ver inside canonToolDir is not
+// rejected, exists safely inside toolRoot, passes executable validation, and
+// passes payload manifest verification whenever an owned manifest is recorded.
+func verifyRecoveryCandidateLocked(toolRoot *os.Root, canonToolDir string, state ToolState, ver, binRel string) bool {
+	if ver == "" || validateSegment(ver) != nil {
+		return false
+	}
+	if slices.Contains(state.RejectedVersions, ver) {
+		return false
+	}
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, ver)
+	if err != nil || !exists {
+		return false
+	}
+	verDir := filepath.Join(canonToolDir, ver)
+	if binRel != "" {
+		binPath, joinErr := safeJoin(verDir, binRel)
+		if joinErr != nil || validateManagedExecutableWithinDir(verDir, binPath, runtime.GOOS) != nil {
+			return false
+		}
+	}
+	if meta, ok := state.OwnedVersions[ver]; ok && len(meta.PayloadManifest) > 0 {
+		if verifyPayloadManifest(verDir, meta.PayloadManifest) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// preserveVerifiedBaseline ensures that a prior/legacy ActiveVersion (with no
+// PendingVerificationVersion and no recorded LastKnownGoodVersion) is promoted
+// into LastKnownGoodVersion before an upgrade overwrites ActiveVersion, provided
+// it is not rejected and still passes executable + payload verification on disk.
+func preserveVerifiedBaseline(toolRoot *os.Root, canonToolDir string, prev ToolState, next *ToolState) {
+	if prev.ActiveVersion == "" || prev.PendingVerificationVersion != "" {
+		return
+	}
+	// Never keep a previously rejected version as LastKnownGoodVersion.
+	if next.LastKnownGoodVersion != "" && !slices.Contains(prev.RejectedVersions, next.LastKnownGoodVersion) && !slices.Contains(next.RejectedVersions, next.LastKnownGoodVersion) {
+		return
+	}
+	if slices.Contains(prev.RejectedVersions, prev.ActiveVersion) || slices.Contains(next.RejectedVersions, prev.ActiveVersion) {
+		next.LastKnownGoodVersion = ""
+		next.LastKnownGoodBinary = ""
+		next.LastKnownGoodSHA256 = ""
+		next.LastKnownGoodBinarySHA256 = ""
+		return
+	}
+	if !verifyRecoveryCandidateLocked(toolRoot, canonToolDir, prev, prev.ActiveVersion, prev.ActiveBinary) {
+		return
+	}
+	next.LastKnownGoodVersion = prev.ActiveVersion
+	next.LastKnownGoodBinary = prev.ActiveBinary
+	next.LastKnownGoodSHA256 = prev.SHA256
+	next.LastKnownGoodBinarySHA256 = prev.ActiveBinarySHA256
+}
+
+func (m *Manager) pendingBinaryPath(spec ToolSpec, state ToolState) string {
+	if state.PendingVersion == "" || validateSegment(state.PendingVersion) != nil {
+		return ""
+	}
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, spec.ID, false)
+	if err != nil {
+		return ""
+	}
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+	if err := m.verifyPendingBinaryLocked(toolRoot, canonToolDir, spec, state); err != nil {
+		return ""
+	}
+	rel := state.PendingBinary
+	if rel == "" {
+		rel = platformBinaryName(spec.BinaryName)
+	}
+	candidate, err := safeJoin(filepath.Join(canonToolDir, state.PendingVersion), rel)
+	if err != nil {
+		return ""
+	}
+	return candidate
+}
+
+func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, opts installOptions) (ToolState, error) {
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	prevState, err := m.readStateLocked(toolID)
-	if err != nil {
-		prevState = ToolState{ToolID: toolID}
+	// Final lock-internal cancellation & policy check BEFORE modifying disk or state.json!
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
 	}
 
-	versionDir := filepath.Join(toolDir, version)
+	prevState, err := readStateFromToolRoot(toolRoot, toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
 	if prevState.ActiveVersion == version {
-		// Reinstalling same version: swap via backup dir so we never lose a working binary.
-		backupDir := filepath.Join(stagingDir, "prev-backup")
-		if _, statErr := os.Stat(versionDir); statErr == nil {
-			if err := os.Rename(versionDir, backupDir); err != nil {
-				return ToolState{}, err
-			}
+		// Already active at this exact version; nothing to stage.
+		return prevState, nil
+	}
+	if pin := strings.TrimSpace(prevState.PinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing stage %s)", ErrVersionPinned, toolID, pin, version)
+	}
+	if pin := strings.TrimSpace(opts.pinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing stage %s)", ErrVersionPinned, toolID, pin, version)
+	}
+	if opts.enforceRejected && slices.Contains(prevState.RejectedVersions, version) {
+		return ToolState{}, fmt.Errorf("%w: tool %s version %s is rejected", ErrVersionRejected, toolID, version)
+	}
+	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, opts.requireNewerThan)
+	}
+	if prevState.ActiveVersion != "" && opts.requireNewerThan != "" && compareVersion(version, prevState.ActiveVersion) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than active %q", ErrDowngradeRejected, version, prevState.ActiveVersion)
+	}
+
+	canonToolsDir := filepath.Dir(canonToolDir)
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, version)
+	if err != nil {
+		return ToolState{}, err
+	}
+	unpackRel := filepath.Join(stagingName, "unpacked")
+	if err := writeOwnedDirMarker(filepath.Join(canonToolDir, unpackRel), canonToolsDir, toolID, version); err != nil {
+		return ToolState{}, err
+	}
+	backupRel := filepath.Join(stagingName, "pending-backup")
+	if exists {
+		if !isVersionOwned(toolRoot, canonToolDir, canonToolsDir, prevState, toolID, version) {
+			return ToolState{}, fmt.Errorf("%w: %s/%s", ErrUnownedVersionDirConflict, toolID, version)
 		}
-		if err := os.Rename(unpackDir, versionDir); err != nil {
-			_ = os.Rename(backupDir, versionDir)
+		if coord.isVersionInUse(version) {
+			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrToolInUse, version)
+		}
+		if err := toolRoot.Rename(version, backupRel); err != nil {
+			return ToolState{}, err
+		}
+		if err := toolRoot.Rename(unpackRel, version); err != nil {
+			_ = toolRoot.Rename(backupRel, version)
 			return ToolState{}, err
 		}
 	} else {
-		_ = os.RemoveAll(versionDir)
-		if err := os.Rename(unpackDir, versionDir); err != nil {
+		if err := toolRoot.Rename(unpackRel, version); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	nextState := prevState
+	nextState.ToolID = toolID
+	nextState.PendingVersion = version
+	nextState.PendingBinary = relBinary
+	nextState.PendingSHA256 = actualSHA
+	nextState.PendingBinarySHA256 = binSHA
+	nextState.PendingPayloadManifest = payloadManifest
+	if nextState.OwnedVersions == nil {
+		nextState.OwnedVersions = make(map[string]OwnedVersionMeta)
+	}
+	nextState.OwnedVersions[version] = OwnedVersionMeta{
+		InstalledAt:     m.now().UTC(),
+		Binary:          relBinary,
+		BinarySHA256:    binSHA,
+		PayloadManifest: payloadManifest,
+	}
+	if err := m.writeStateViaRoot(toolRoot, nextState); err != nil {
+		// Roll back directory placement on state.json write failure so retry succeeds cleanly.
+		_ = toolRoot.RemoveAll(version)
+		if exists {
+			_ = toolRoot.Rename(backupRel, version)
+		}
+		return ToolState{}, err
+	}
+	m.stateVersion.Add(1)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse); len(pruned) > 0 {
+		for _, p := range pruned {
+			delete(nextState.OwnedVersions, p)
+		}
+		_ = m.writeStateViaRoot(toolRoot, nextState)
+	}
+	return nextState, nil
+}
+
+func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, opts installOptions) (ToolState, error) {
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// Final lock-internal cancellation & policy check BEFORE modifying disk or state.json!
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	prevState, err := readStateFromToolRoot(toolRoot, toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
+	if pin := strings.TrimSpace(prevState.PinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing activate %s)", ErrVersionPinned, toolID, pin, version)
+	}
+	if pin := strings.TrimSpace(opts.pinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing activate %s)", ErrVersionPinned, toolID, pin, version)
+	}
+	if opts.enforceRejected && slices.Contains(prevState.RejectedVersions, version) {
+		return ToolState{}, fmt.Errorf("%w: tool %s version %s is rejected", ErrVersionRejected, toolID, version)
+	}
+	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, opts.requireNewerThan)
+	}
+	if prevState.ActiveVersion != "" && opts.requireNewerThan != "" && compareVersion(version, prevState.ActiveVersion) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than active %q", ErrDowngradeRejected, version, prevState.ActiveVersion)
+	}
+
+	canonToolsDir := filepath.Dir(canonToolDir)
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, version)
+	if err != nil {
+		return ToolState{}, err
+	}
+	unpackRel := filepath.Join(stagingName, "unpacked")
+	if err := writeOwnedDirMarker(filepath.Join(canonToolDir, unpackRel), canonToolsDir, toolID, version); err != nil {
+		return ToolState{}, err
+	}
+	backupRel := filepath.Join(stagingName, "prev-backup")
+	if exists {
+		if !isVersionOwned(toolRoot, canonToolDir, canonToolsDir, prevState, toolID, version) {
+			return ToolState{}, fmt.Errorf("%w: %s/%s", ErrUnownedVersionDirConflict, toolID, version)
+		}
+		if coord.isVersionInUse(version) && prevState.ActiveVersion != version {
+			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrToolInUse, version)
+		}
+		if err := toolRoot.Rename(version, backupRel); err != nil {
+			return ToolState{}, err
+		}
+		if err := toolRoot.Rename(unpackRel, version); err != nil {
+			_ = toolRoot.Rename(backupRel, version)
+			return ToolState{}, err
+		}
+	} else {
+		if err := toolRoot.Rename(unpackRel, version); err != nil {
 			return ToolState{}, err
 		}
 	}
@@ -683,22 +1158,428 @@ func (m *Manager) activateUnpacked(toolDir, stagingDir, unpackDir, toolID, versi
 	nextState := prevState
 	nextState.ToolID = toolID
 	if prevState.ActiveVersion != "" && prevState.ActiveVersion != version {
+		if opts.markPendingVer {
+			preserveVerifiedBaseline(toolRoot, canonToolDir, prevState, &nextState)
+			nextState.PendingVerificationVersion = version
+		}
 		nextState.PreviousVersion = prevState.ActiveVersion
 		nextState.PreviousBinary = prevState.ActiveBinary
 		nextState.PreviousSHA256 = prevState.SHA256
+		nextState.PreviousBinarySHA256 = prevState.ActiveBinarySHA256
+	} else if opts.markPendingVer || (prevState.ActiveVersion == "" && len(prevState.RejectedVersions) > 0) {
+		// P2-6: Fresh install after prior quarantine (or explicit markPendingVer)
+		// must also track PendingVerificationVersion so a failing first launch of
+		// the newly installed version is quarantined properly.
+		nextState.PendingVerificationVersion = version
 	}
 	nextState.ActiveVersion = version
 	nextState.ActiveBinary = relBinary
 	nextState.SHA256 = actualSHA
+	nextState.ActiveBinarySHA256 = binSHA
+	nextState.PendingVersion = ""
+	nextState.PendingBinary = ""
+	nextState.PendingSHA256 = ""
+	nextState.PendingBinarySHA256 = ""
+	nextState.PendingPayloadManifest = nil
 	nextState.InstalledAt = m.now().UTC()
+	if nextState.OwnedVersions == nil {
+		nextState.OwnedVersions = make(map[string]OwnedVersionMeta)
+	}
+	nextState.OwnedVersions[version] = OwnedVersionMeta{
+		InstalledAt:     nextState.InstalledAt,
+		Binary:          relBinary,
+		BinarySHA256:    binSHA,
+		PayloadManifest: payloadManifest,
+	}
 	if nextState.LatestAvailableVersion == version {
 		nextState.LatestAvailableDownload = nil
 	}
-	if err := m.writeStateLocked(nextState); err != nil {
+	if err := m.writeStateViaRoot(toolRoot, nextState); err != nil {
+		// Roll back directory placement on state.json write failure so retry succeeds cleanly.
+		_ = toolRoot.RemoveAll(version)
+		if exists {
+			_ = toolRoot.Rename(backupRel, version)
+		}
 		return ToolState{}, err
 	}
-	m.pruneOldVersionsLocked(toolDir, nextState)
+	m.stateVersion.Add(1)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse); len(pruned) > 0 {
+		for _, p := range pruned {
+			delete(nextState.OwnedVersions, p)
+		}
+		_ = m.writeStateViaRoot(toolRoot, nextState)
+	}
 	return nextState, nil
+}
+
+// ActivatePending atomically promotes a staged PendingVersion into ActiveVersion
+// (shifting ActiveVersion to PreviousVersion for rollback) without rewriting
+// version directories on disk, making activation safe across all platforms
+// including Windows.
+func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
+	return m.ActivatePendingWithPolicy(toolID, nil)
+}
+
+// ActivatePendingWithPolicy atomically promotes a staged PendingVersion into
+// ActiveVersion while re-verifying inside the shared coord.ioMu lock that:
+//   - No Manager sharing this managed directory currently holds an active version ref;
+//   - policyCheck (if provided) still authorizes promotion;
+//   - Tool is not pinned to a different version and is not downgrading;
+//   - Staged binary and full runtime payload manifest pass integrity checks.
+func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() error) (ToolState, error) {
+	if policyCheck == nil {
+		return m.ActivatePendingWithVersionPolicy(toolID, nil)
+	}
+	return m.ActivatePendingWithVersionPolicy(toolID, func(string) error {
+		return policyCheck()
+	})
+}
+
+// ActivatePendingWithVersionPolicy atomically promotes a staged PendingVersion
+// into ActiveVersion, verifying policyCheck against the exact candidate
+// PendingVersion read under coord.ioMu both before integrity verification and
+// once more immediately before committing the updated state file.
+func (m *Manager) ActivatePendingWithVersionPolicy(toolID string, policyCheck func(pendingVersion string) error) (ToolState, error) {
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if coord.hasAnyInUse() {
+		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+	}
+
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, toolID, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ToolState{}, ErrNoPendingVersion
+		}
+		return ToolState{}, err
+	}
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+
+	state, err := readStateFromToolRoot(toolRoot, toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
+	if state.PendingVersion == "" || validateSegment(state.PendingVersion) != nil {
+		return ToolState{}, ErrNoPendingVersion
+	}
+	if slices.Contains(state.RejectedVersions, state.PendingVersion) {
+		return ToolState{}, fmt.Errorf("%w: pending version %s of %s was previously rejected", ErrVersionRejected, state.PendingVersion, toolID)
+	}
+	if pin := strings.TrimSpace(state.PinnedVersion); pin != "" && state.PendingVersion != pin {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing pending %s)", ErrVersionPinned, toolID, pin, state.PendingVersion)
+	}
+	if state.ActiveVersion != "" && compareVersion(state.PendingVersion, state.ActiveVersion) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: pending %s is not newer than active %s", ErrDowngradeRejected, state.PendingVersion, state.ActiveVersion)
+	}
+	if policyCheck != nil {
+		if err := policyCheck(state.PendingVersion); err != nil {
+			return ToolState{}, err
+		}
+	}
+	spec, _ := LookupSpec(toolID)
+	if err := m.verifyPendingBinaryLocked(toolRoot, canonToolDir, spec, state); err != nil {
+		// Clean up damaged staged dir ONLY if explicitly owned by NativeIDEA and not in use,
+		// while preserving ActiveVersion and unowned directories intact.
+		if isVersionOwnedByState(state, state.PendingVersion) && !coord.isVersionInUse(state.PendingVersion) {
+			if exists, subErr := verifyToolSubdirSafe(toolRoot, canonToolDir, state.PendingVersion); subErr == nil && exists {
+				_ = toolRoot.RemoveAll(state.PendingVersion)
+			}
+			delete(state.OwnedVersions, state.PendingVersion)
+		}
+		cleaned := state
+		cleaned.PendingVersion = ""
+		cleaned.PendingBinary = ""
+		cleaned.PendingSHA256 = ""
+		cleaned.PendingBinarySHA256 = ""
+		cleaned.PendingPayloadManifest = nil
+		_ = writeStateToToolRoot(toolRoot, cleaned)
+		return ToolState{}, err
+	}
+
+	// Final commit policy and occupancy re-check against the exact candidate
+	// version before mutating state.json on disk.
+	if coord.hasAnyInUse() {
+		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+	}
+	if policyCheck != nil {
+		if err := policyCheck(state.PendingVersion); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	next := state
+	if state.ActiveVersion != "" && state.ActiveVersion != state.PendingVersion {
+		preserveVerifiedBaseline(toolRoot, canonToolDir, state, &next)
+		next.PreviousVersion = state.ActiveVersion
+		next.PreviousBinary = state.ActiveBinary
+		next.PreviousSHA256 = state.SHA256
+		next.PreviousBinarySHA256 = state.ActiveBinarySHA256
+		next.PendingVerificationVersion = state.PendingVersion
+	}
+	next.ActiveVersion = state.PendingVersion
+	next.ActiveBinary = state.PendingBinary
+	next.SHA256 = state.PendingSHA256
+	next.ActiveBinarySHA256 = state.PendingBinarySHA256
+	next.PendingVersion = ""
+	next.PendingBinary = ""
+	next.PendingSHA256 = ""
+	next.PendingBinarySHA256 = ""
+	next.PendingPayloadManifest = nil
+	next.InstalledAt = m.now().UTC()
+	if next.LatestAvailableVersion == next.ActiveVersion {
+		next.LatestAvailableDownload = nil
+	}
+	if err := writeStateToToolRoot(toolRoot, next); err != nil {
+		return ToolState{}, err
+	}
+	m.stateVersion.Add(1)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, next, coord.isVersionInUse); len(pruned) > 0 {
+		for _, p := range pruned {
+			delete(next.OwnedVersions, p)
+		}
+		_ = writeStateToToolRoot(toolRoot, next)
+	}
+	return next, nil
+}
+
+// HasPendingActivation reports whether toolID currently has a staged version
+// waiting for safe activation.
+func (m *Manager) HasPendingActivation(toolID string) bool {
+	if m == nil || strings.TrimSpace(toolID) == "" {
+		return false
+	}
+	state, err := m.State(toolID)
+	return err == nil && state.PendingVersion != "" && state.PendingVersion != state.ActiveVersion
+}
+
+// PendingToolIDs returns all managed tool IDs that currently have a staged
+// PendingVersion waiting to be activated.
+func (m *Manager) PendingToolIDs() []string {
+	if m == nil || m.toolsDir == "" || !filepath.IsAbs(m.toolsDir) {
+		return nil
+	}
+	toolsRoot, _, err := openManagedToolsRoot(m.toolsDir, false)
+	if err != nil {
+		return nil
+	}
+	defer toolsRoot.Close()
+	dirFile, err := toolsRoot.Open(".")
+	if err != nil {
+		return nil
+	}
+	entries, err := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		state, err := m.State(entry.Name())
+		if err == nil && state.PendingVersion != "" && state.PendingVersion != state.ActiveVersion {
+			ids = append(ids, entry.Name())
+		}
+	}
+	return ids
+}
+
+// SetPinnedVersion records or clears a version pin in state.json for toolID.
+func (m *Manager) SetPinnedVersion(toolID, version string) (ToolState, error) {
+	version = strings.TrimSpace(version)
+	if version != "" {
+		if err := validateSegment(version); err != nil {
+			return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, version)
+		}
+	}
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.readStateLocked(toolID)
+	if err != nil {
+		return ToolState{}, err
+	}
+	state.ToolID = toolID
+	state.PinnedVersion = version
+	if err := m.writeStateLocked(state); err != nil {
+		return ToolState{}, err
+	}
+	return state, nil
+}
+
+// ConfirmVersionHealthy clears PendingVerificationVersion and persists
+// LastKnownGoodVersion once version has successfully started and completed
+// protocol initialization, ensuring pruning never removes the last healthy
+// version across consecutive upgrades or Manager restarts.
+func (m *Manager) ConfirmVersionHealthy(toolID, version string) {
+	if m == nil || strings.TrimSpace(toolID) == "" || strings.TrimSpace(version) == "" {
+		return
+	}
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state, err := m.readStateLocked(toolID)
+	if err != nil || state.ActiveVersion == "" || state.ActiveVersion != version {
+		return
+	}
+	changed := false
+	if state.PendingVerificationVersion == version {
+		state.PendingVerificationVersion = ""
+		changed = true
+	}
+	if state.LastKnownGoodVersion != version || state.LastKnownGoodBinary != state.ActiveBinary {
+		state.LastKnownGoodVersion = state.ActiveVersion
+		state.LastKnownGoodBinary = state.ActiveBinary
+		state.LastKnownGoodSHA256 = state.SHA256
+		state.LastKnownGoodBinarySHA256 = state.ActiveBinarySHA256
+		changed = true
+	}
+	if changed {
+		_ = m.writeStateLocked(state)
+	}
+}
+
+// ReportVersionStartFailure automatically rolls back an unverified newly
+// promoted version to LastKnownGoodVersion (falling back to PreviousVersion
+// when no LastKnownGoodVersion was recorded) and suppresses the broken version
+// in RejectedVersions.
+func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, bool, error) {
+	if m == nil || strings.TrimSpace(toolID) == "" {
+		return ToolState{}, false, nil
+	}
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, toolID, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ToolState{}, false, nil
+		}
+		return ToolState{}, false, err
+	}
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+
+	state, err := readStateFromToolRoot(toolRoot, toolID)
+	if err != nil {
+		return ToolState{}, false, err
+	}
+	if state.ActiveVersion == "" || state.PendingVerificationVersion == "" {
+		return state, false, nil
+	}
+	if version != "" && state.ActiveVersion != version {
+		return state, false, nil
+	}
+	if state.ActiveVersion != state.PendingVerificationVersion {
+		return state, false, nil
+	}
+
+	failedVer := state.ActiveVersion
+	// Mark failedVer rejected before selecting a recovery candidate so neither
+	// failedVer nor any previously rejected version can ever be revived.
+	rejected := appendRejectedVersion(state.RejectedVersions, failedVer)
+	checkState := state
+	checkState.RejectedVersions = rejected
+
+	// Prefer non-rejected verified LastKnownGoodVersion over PreviousVersion.
+	type rollbackCand struct {
+		ver    string
+		bin    string
+		sha    string
+		binSHA string
+	}
+	var candidates []rollbackCand
+	if state.LastKnownGoodVersion != "" && state.LastKnownGoodVersion != failedVer {
+		candidates = append(candidates, rollbackCand{
+			ver:    state.LastKnownGoodVersion,
+			bin:    state.LastKnownGoodBinary,
+			sha:    state.LastKnownGoodSHA256,
+			binSHA: state.LastKnownGoodBinarySHA256,
+		})
+	}
+	if state.PreviousVersion != "" && state.PreviousVersion != failedVer && state.PreviousVersion != state.LastKnownGoodVersion {
+		candidates = append(candidates, rollbackCand{
+			ver:    state.PreviousVersion,
+			bin:    state.PreviousBinary,
+			sha:    state.PreviousSHA256,
+			binSHA: state.PreviousBinarySHA256,
+		})
+	}
+
+	var chosen *rollbackCand
+	for i := range candidates {
+		c := &candidates[i]
+		if !verifyRecoveryCandidateLocked(toolRoot, canonToolDir, checkState, c.ver, c.bin) {
+			continue
+		}
+		chosen = c
+		break
+	}
+	if chosen == nil {
+		// P1-08 & P2-6: When no non-rejected healthy rollback candidate exists,
+		// quarantine/deactivate the broken version instead of leaving
+		// ActiveVersion == PendingVerificationVersion == Rejected, propagating
+		// any state persistence error so memory and disk never diverge.
+		prevStateSnapshot := state
+		state.ActiveVersion = ""
+		state.ActiveBinary = ""
+		state.SHA256 = ""
+		state.ActiveBinarySHA256 = ""
+		state.PendingVerificationVersion = ""
+		state.RejectedVersions = rejected
+		if slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
+			state.LastKnownGoodVersion = ""
+			state.LastKnownGoodBinary = ""
+			state.LastKnownGoodSHA256 = ""
+			state.LastKnownGoodBinarySHA256 = ""
+		}
+		if writeErr := writeStateToToolRoot(toolRoot, state); writeErr != nil {
+			return prevStateSnapshot, false, fmt.Errorf("persist quarantined state for %s: %w", toolID, writeErr)
+		}
+		m.stateVersion.Add(1)
+		return state, false, fmt.Errorf("%w: no non-rejected healthy rollback candidate for %s", ErrNoPreviousVersion, toolID)
+	}
+
+	state.PreviousVersion = failedVer
+	state.PreviousBinary = state.ActiveBinary
+	state.PreviousSHA256 = state.SHA256
+	state.PreviousBinarySHA256 = state.ActiveBinarySHA256
+	state.ActiveVersion = chosen.ver
+	state.ActiveBinary = chosen.bin
+	state.SHA256 = chosen.sha
+	state.ActiveBinarySHA256 = chosen.binSHA
+	state.PendingVersion = ""
+	state.PendingBinary = ""
+	state.PendingSHA256 = ""
+	state.PendingBinarySHA256 = ""
+	state.PendingPayloadManifest = nil
+	state.PendingVerificationVersion = ""
+	state.RejectedVersions = rejected
+	if slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
+		state.LastKnownGoodVersion = chosen.ver
+		state.LastKnownGoodBinary = chosen.bin
+		state.LastKnownGoodSHA256 = chosen.sha
+		state.LastKnownGoodBinarySHA256 = chosen.binSHA
+	}
+
+	if err := writeStateToToolRoot(toolRoot, state); err != nil {
+		return state, false, err
+	}
+	m.stateVersion.Add(1)
+	return state, true, nil
 }
 
 func hasConfiguredReleaseSource(spec ToolSpec) bool {
@@ -710,6 +1591,15 @@ func hasConfiguredReleaseSource(spec ToolSpec) bool {
 		spec.MavenCoordinate != ""
 }
 
+func hasConfiguredPackageCheckChannel(spec ToolSpec) bool {
+	if spec.PackageInstall == nil {
+		return false
+	}
+	return len(spec.PackageInstall.NPMPackages) > 0 ||
+		len(spec.PackageInstall.PipPackages) > 0 ||
+		strings.TrimSpace(spec.PackageInstall.GoPackage) != ""
+}
+
 // CanInstall reports whether spec has a configured upstream release source
 // or isolated package-manager installer (or a custom test ReleaseProvider).
 func (m *Manager) CanInstall(spec ToolSpec) bool {
@@ -719,32 +1609,155 @@ func (m *Manager) CanInstall(spec ToolSpec) bool {
 	return hasConfiguredReleaseSource(spec) || spec.PackageInstall != nil
 }
 
-// CanCheckUpdates reports whether spec has an upstream release source
-// capable of checking for newer versions.
+// CanCheckUpdates reports whether spec has an upstream release source or
+// package registry channel capable of checking for newer versions.
 func (m *Manager) CanCheckUpdates(spec ToolSpec) bool {
 	if m != nil && m.customProvider {
 		return true
 	}
-	return hasConfiguredReleaseSource(spec)
+	return hasConfiguredReleaseSource(spec) || hasConfiguredPackageCheckChannel(spec)
 }
 
 // InstallLatest queries the configured ReleaseProvider and installs the latest release,
 // or uses an isolated package-manager install (with active proxy env vars) for tools
 // that do not publish standalone platform binaries on upstream release feeds.
 func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
-	if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || !hasConfiguredReleaseSource(spec)) {
-		return m.installFromPackage(ctx, spec, progress)
+	return m.installOrStageLatest(ctx, spec, installOptions{stageOnly: false}, "", progress)
+}
+
+// StageLatest queries the configured ReleaseProvider (or isolated package-manager
+// installer) and stages the latest release as PendingVersion without disrupting
+// the currently active version.
+func (m *Manager) StageLatest(ctx context.Context, spec ToolSpec, progress func(InstallProgress)) (ToolState, error) {
+	return m.installOrStageLatest(ctx, spec, installOptions{stageOnly: true}, "", progress)
+}
+
+// shouldUsePackageInstaller reports whether spec should install via
+// installFromPackage (with verified npm/PyPI/Go integrity) instead of direct
+// binary archive extraction. Standard registry providers (NPMRegistryProvider,
+// PyPIReleaseProvider, GoProxyReleaseProvider, CompositeReleaseProvider) route
+// package-preferred tools through installFromPackage even when injected via
+// WithReleaseProvider.
+func (m *Manager) shouldUsePackageInstaller(spec ToolSpec) bool {
+	if spec.PackageInstall == nil {
+		return false
+	}
+	if !spec.PackageInstall.PreferPackage && hasConfiguredReleaseSource(spec) {
+		return false
+	}
+	if !m.customProvider {
+		return true
+	}
+	switch m.provider.(type) {
+	case *NPMRegistryProvider, *PyPIReleaseProvider, *GoProxyReleaseProvider, *CompositeReleaseProvider:
+		return true
+	default:
+		return false
+	}
+}
+
+// installCandidate dispatches a single resolved ReleaseInfo strictly to the
+// installer matching info.Source (NPM -> npm installer, PyPI -> Python/uv/pip
+// installer, GoProxy -> go install, Archive -> direct archive/file installer).
+func (m *Manager) installCandidate(ctx context.Context, spec ToolSpec, info ReleaseInfo, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
+	candVer := sanitizeInstalledVersion(info.Version)
+	if candVer == "" && info.Asset != nil {
+		candVer = sanitizeInstalledVersion(info.Asset.Version)
+	}
+	if candVer != "" {
+		if err := validateCandidateForOptions(spec, candVer, info.Prerelease, opts); err != nil {
+			return ToolState{}, err
+		}
+	}
+
+	candCopy := info
+	candOpts := opts
+	candOpts.candidate = &candCopy
+	tv := candVer
+	if tv == "" {
+		tv = targetVersion
+	}
+
+	switch info.Source {
+	case ReleaseSourceNPM, ReleaseSourcePyPI, ReleaseSourceGoProxy:
+		if spec.PackageInstall == nil {
+			return ToolState{}, fmt.Errorf("%w: %s has no package installer for source %s", ErrNoReleaseProvider, spec.ID, info.Source)
+		}
+		return m.installFromPackage(ctx, spec, candOpts, tv, progress)
+	default:
+		if info.Asset == nil {
+			if !m.customProvider && spec.PackageInstall != nil {
+				return m.installFromPackage(ctx, spec, opts, tv, progress)
+			}
+			return ToolState{}, fmt.Errorf("release %s for %s has no downloadable asset", info.Version, spec.ID)
+		}
+		asset := *info.Asset
+		if asset.Version == "" {
+			asset.Version = info.Version
+		}
+		return m.installOrStage(ctx, spec, asset, candOpts, progress)
+	}
+}
+
+func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
+	// Hermetic CLI-stub tests (mocked LookPath, no custom provider, non-integrity
+	// manual InstallLatest) invoke the mocked package manager directly without
+	// querying live internet registries.
+	if !opts.requireIntegrity && !m.customProvider && m.customLookPath && m.shouldUsePackageInstaller(spec) {
+		return m.installFromPackage(ctx, spec, opts, targetVersion, progress)
 	}
 	if m.provider == nil {
 		if spec.PackageInstall != nil {
-			return m.installFromPackage(ctx, spec, progress)
+			return m.installFromPackage(ctx, spec, opts, targetVersion, progress)
 		}
 		return ToolState{}, ErrNoReleaseProvider
 	}
+
+	// When provider supports ordered multi-source candidates (e.g. OpenVSX -> Maven,
+	// or NPM -> PyPI -> GitHub for pyright/basedpyright), try each candidate in
+	// canonical order, enforcing RejectedVersions/pin/anti-downgrade AND routing
+	// strictly by candidate.Source (never sending an npm candidate to uv/pip!).
+	if cp, ok := m.provider.(CandidateReleaseProvider); ok {
+		candidates, err := cp.CandidateReleases(ctx, spec)
+		if err != nil {
+			if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil && !opts.requireIntegrity {
+				if state, pkgErr := m.installFromPackage(ctx, spec, opts, targetVersion, progress); pkgErr == nil {
+					return state, nil
+				} else {
+					return ToolState{}, fmt.Errorf("%v (package fallback failed: %w)", err, pkgErr)
+				}
+			}
+			return ToolState{}, err
+		}
+		var candErrs []error
+		for _, info := range candidates {
+			if ctx.Err() != nil {
+				return ToolState{}, ctx.Err()
+			}
+			state, instErr := m.installCandidate(ctx, spec, info, opts, targetVersion, progress)
+			if instErr == nil {
+				return state, nil
+			}
+			// Non-recoverable policy/boundary/cancel errors stop immediately.
+			if ctx.Err() != nil ||
+				errors.Is(instErr, ErrPolicyCanceled) ||
+				errors.Is(instErr, ErrUnsafeToolBoundary) ||
+				errors.Is(instErr, ErrUnownedVersionDirConflict) {
+				return ToolState{}, instErr
+			}
+			candErrs = append(candErrs, instErr)
+		}
+		if len(candErrs) > 0 {
+			return ToolState{}, errors.Join(candErrs...)
+		}
+		return ToolState{}, fmt.Errorf("release for %s has no downloadable asset", spec.ID)
+	}
+
+	// Single-source provider: query once and dispatch strictly by its ReleaseSource.
 	info, err := m.provider.LatestRelease(ctx, spec)
 	if err != nil {
-		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {
-			if state, pkgErr := m.installFromPackage(ctx, spec, progress); pkgErr == nil {
+		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil && !opts.requireIntegrity {
+			if state, pkgErr := m.installFromPackage(ctx, spec, opts, targetVersion, progress); pkgErr == nil {
 				return state, nil
 			} else {
 				return ToolState{}, fmt.Errorf("%v (package fallback failed: %w)", err, pkgErr)
@@ -752,76 +1765,146 @@ func (m *Manager) InstallLatest(ctx context.Context, spec ToolSpec, progress fun
 		}
 		return ToolState{}, err
 	}
-	if info.Asset == nil {
-		if !m.customProvider && spec.PackageInstall != nil {
-			return m.installFromPackage(ctx, spec, progress)
-		}
-		return ToolState{}, fmt.Errorf("release %s for %s has no downloadable asset", info.Version, spec.ID)
+	if info.Source == ReleaseSourceUnknown {
+		info.Source = releaseSourceForProvider(m.provider)
 	}
-	asset := *info.Asset
-	if asset.Version == "" {
-		asset.Version = info.Version
-	}
-	return m.Install(ctx, spec, asset, progress)
+	return m.installCandidate(ctx, spec, info, opts, targetVersion, progress)
 }
 
-// Rollback switches ActiveVersion back to PreviousVersion (1-click rollback)
-// and atomically updates state.json.
+func appendRejectedVersion(existing []string, version string) []string {
+	version = strings.TrimSpace(version)
+	if version == "" {
+		return existing
+	}
+	if slices.Contains(existing, version) {
+		return existing
+	}
+	out := append(slices.Clone(existing), version)
+	if len(out) > 20 {
+		out = out[len(out)-20:]
+	}
+	return out
+}
+
+// Rollback switches ActiveVersion back to PreviousVersion (1-click rollback),
+// records the rolled-back version in RejectedVersions so automatic sync will
+// not immediately re-upgrade to it, and atomically updates state.json.
 func (m *Manager) Rollback(toolID string) (ToolState, error) {
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	state, err := m.readStateLocked(toolID)
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, toolID, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ToolState{}, ErrNoPreviousVersion
+		}
+		return ToolState{}, err
+	}
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+
+	state, err := readStateFromToolRoot(toolRoot, toolID)
 	if err != nil {
 		return ToolState{}, err
 	}
 	if state.PreviousVersion == "" || validateSegment(state.PreviousVersion) != nil {
 		return ToolState{}, ErrNoPreviousVersion
 	}
-	toolDir, err := m.ToolDir(toolID)
+	if slices.Contains(state.RejectedVersions, state.PreviousVersion) {
+		return ToolState{}, fmt.Errorf("%w: rollback target %s of %s was previously rejected", ErrVersionRejected, state.PreviousVersion, toolID)
+	}
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, state.PreviousVersion)
 	if err != nil {
 		return ToolState{}, err
 	}
-	prevDir := filepath.Join(toolDir, state.PreviousVersion)
-	if !isPathWithinDir(m.toolsDir, prevDir) {
-		return ToolState{}, fmt.Errorf("%w: version directory %s outside managed tools root", ErrNoPreviousVersion, state.PreviousVersion)
-	}
-	if info, err := os.Stat(prevDir); err != nil || !info.IsDir() {
+	if !exists {
 		return ToolState{}, fmt.Errorf("%w: version directory %s missing", ErrNoPreviousVersion, state.PreviousVersion)
 	}
+	prevDir := filepath.Join(canonToolDir, state.PreviousVersion)
 	if state.PreviousBinary != "" {
 		prevBin, joinErr := safeJoin(prevDir, state.PreviousBinary)
-		if joinErr != nil || !isExecutableFile(prevBin) || !isPathWithinDir(prevDir, prevBin) {
-			return ToolState{}, fmt.Errorf("%w: executable %s missing", ErrNoPreviousVersion, state.PreviousBinary)
+		if joinErr != nil || validateManagedExecutableWithinDir(prevDir, prevBin, runtime.GOOS) != nil {
+			return ToolState{}, fmt.Errorf("%w: executable %s missing or invalid", ErrNoPreviousVersion, state.PreviousBinary)
+		}
+	}
+	if meta, ok := state.OwnedVersions[state.PreviousVersion]; ok && len(meta.PayloadManifest) > 0 {
+		if err := verifyPayloadManifest(prevDir, meta.PayloadManifest); err != nil {
+			return ToolState{}, fmt.Errorf("%w: rollback target %s failed integrity verification: %v", ErrNoPreviousVersion, state.PreviousVersion, err)
 		}
 	}
 
+	rejectedVer := state.ActiveVersion
 	state.ActiveVersion, state.PreviousVersion = state.PreviousVersion, state.ActiveVersion
 	state.ActiveBinary, state.PreviousBinary = state.PreviousBinary, state.ActiveBinary
 	state.SHA256, state.PreviousSHA256 = state.PreviousSHA256, state.SHA256
-	if err := m.writeStateLocked(state); err != nil {
+	state.ActiveBinarySHA256, state.PreviousBinarySHA256 = state.PreviousBinarySHA256, state.ActiveBinarySHA256
+	state.PendingVersion = ""
+	state.PendingBinary = ""
+	state.PendingSHA256 = ""
+	state.PendingBinarySHA256 = ""
+	state.PendingPayloadManifest = nil
+	state.PendingVerificationVersion = ""
+	if rejectedVer != "" && rejectedVer != state.ActiveVersion {
+		state.RejectedVersions = appendRejectedVersion(state.RejectedVersions, rejectedVer)
+	}
+	// P1-G: Never leave LastKnownGoodVersion pointing to a rejected/rolled-back
+	// version. Replace it with the verified rollback target if valid, or clear it.
+	if state.LastKnownGoodVersion == "" || state.LastKnownGoodVersion == rejectedVer || slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
+		if verifyRecoveryCandidateLocked(toolRoot, canonToolDir, state, state.ActiveVersion, state.ActiveBinary) {
+			state.LastKnownGoodVersion = state.ActiveVersion
+			state.LastKnownGoodBinary = state.ActiveBinary
+			state.LastKnownGoodSHA256 = state.SHA256
+			state.LastKnownGoodBinarySHA256 = state.ActiveBinarySHA256
+		} else {
+			state.LastKnownGoodVersion = ""
+			state.LastKnownGoodBinary = ""
+			state.LastKnownGoodSHA256 = ""
+			state.LastKnownGoodBinarySHA256 = ""
+		}
+	}
+	if err := writeStateToToolRoot(toolRoot, state); err != nil {
 		return ToolState{}, err
 	}
+	m.stateVersion.Add(1)
 	return state, nil
 }
 
-// Uninstall removes ONLY the IDE-managed directory tools/<tool-id>/.
-// It never touches user PATH or project-env binaries.
+// Uninstall removes ONLY the IDE-managed directory tools/<tool-id>/ via a
+// confined os.Root handle, strictly refusing symlinks/junctions and never
+// touching user PATH, project-env, or external directories.
 func (m *Manager) Uninstall(toolID string) error {
+	if err := validateSegment(toolID); err != nil {
+		return fmt.Errorf("%w: %q", ErrInvalidToolID, toolID)
+	}
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	toolDir, err := m.ToolDir(toolID)
+	toolsRoot, _, err := openManagedToolsRoot(m.toolsDir, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer toolsRoot.Close()
+
+	sym, info, err := isRootEntrySymlinkOrJunction(toolsRoot, toolID)
 	if err != nil {
 		return err
 	}
-	// Safety invariant: ensure toolDir is strictly a direct child of m.toolsDir.
-	cleanBase := filepath.Clean(m.toolsDir)
-	cleanTarget := filepath.Clean(toolDir)
-	if filepath.Dir(cleanTarget) != cleanBase {
-		return ErrInvalidToolID
+	if sym {
+		return fmt.Errorf("%w: refusing to uninstall symlinked tool dir %q", ErrUnsafeToolBoundary, toolID)
 	}
-	if err := os.RemoveAll(cleanTarget); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if info == nil {
+		return nil
+	}
+	if err := toolsRoot.RemoveAll(toolID); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	m.stateVersion.Add(1)
@@ -832,9 +1915,7 @@ func (m *Manager) Uninstall(toolID string) error {
 // Respects the configured quiet throttle (default 24h) unless opts.Force is true.
 // Returns (state, performedNetworkCheck, error). Never installs or overwrites binaries.
 func (m *Manager) CheckForUpdates(ctx context.Context, spec ToolSpec, opts CheckOptions) (ToolState, bool, error) {
-	m.mu.Lock()
-	state, err := m.readStateLocked(spec.ID)
-	m.mu.Unlock()
+	state, err := m.State(spec.ID)
 	if err != nil {
 		return ToolState{}, false, err
 	}
@@ -850,16 +1931,21 @@ func (m *Manager) CheckForUpdates(ctx context.Context, spec ToolSpec, opts Check
 		return state, true, err
 	}
 
+	coord := getToolCoord(m.toolsDir, spec.ID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	fresh, err := m.readStateLocked(spec.ID)
 	if err != nil {
-		fresh = state
+		return state, true, err
 	}
 	fresh.ToolID = spec.ID
 	fresh.LastCheckedAt = m.now().UTC()
 	if info.Version != "" {
 		fresh.LatestAvailableVersion = info.Version
+		fresh.LatestAvailablePrerelease = info.Prerelease
+		fresh.LatestAvailableSource = info.Source
 	}
 	if info.Asset != nil {
 		copied := *info.Asset
@@ -867,6 +1953,8 @@ func (m *Manager) CheckForUpdates(ctx context.Context, spec ToolSpec, opts Check
 			copied.Version = info.Version
 		}
 		fresh.LatestAvailableDownload = &copied
+	} else {
+		fresh.LatestAvailableDownload = nil
 	}
 	if err := m.writeStateLocked(fresh); err != nil {
 		return fresh, true, err
@@ -890,23 +1978,6 @@ func (m *Manager) rewriteURL(rawURL string) string {
 		return rawURL
 	}
 	return ApplyGitHubMirror(rawURL, m.mirrorPrefix())
-}
-
-func (m *Manager) pruneOldVersionsLocked(toolDir string, state ToolState) {
-	entries, err := os.ReadDir(toolDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || strings.HasPrefix(name, ".") {
-			continue
-		}
-		if name == state.ActiveVersion || name == state.PreviousVersion {
-			continue
-		}
-		_ = os.RemoveAll(filepath.Join(toolDir, name))
-	}
 }
 
 func validateSegment(s string) error {
@@ -997,7 +2068,29 @@ func unpackZip(archivePath, destDir string) error {
 			return err
 		}
 		if f.FileInfo().Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink %s", ErrUnsafeArchiveEntry, f.Name)
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			targetBytes, readErr := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if readErr != nil {
+				return readErr
+			}
+			linkTarget := strings.TrimSpace(string(targetBytes))
+			safeTarget, err := validateSafeArchiveSymlink(cleanDest, relPath, linkTarget)
+			if err != nil {
+				return fmt.Errorf("%w: symlink %s -> %s", ErrUnsafeArchiveEntry, f.Name, linkTarget)
+			}
+			if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+				if err := root.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			if err := root.Symlink(safeTarget, relPath); err != nil {
+				return err
+			}
+			continue
 		}
 		if relPath == "." {
 			continue
@@ -1142,11 +2235,66 @@ func unpackTarReader(tr *tar.Reader, destDir string) error {
 			if closeErr != nil {
 				return closeErr
 			}
-		case tar.TypeSymlink, tar.TypeLink:
+		case tar.TypeSymlink:
+			safeTarget, linkErr := validateSafeArchiveSymlink(cleanDest, relPath, hdr.Linkname)
+			if linkErr != nil {
+				return fmt.Errorf("%w: symlink %s -> %s", ErrUnsafeArchiveEntry, hdr.Name, hdr.Linkname)
+			}
+			if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+				if err := root.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			if err := root.Symlink(safeTarget, relPath); err != nil {
+				return err
+			}
+		case tar.TypeLink:
 			return fmt.Errorf("%w: link %s", ErrUnsafeArchiveEntry, hdr.Name)
 		}
 	}
 	return nil
+}
+
+// validateSafeArchiveSymlink permits ONLY relative symlinks whose every
+// intermediate resolution step stays strictly inside cleanDest (e.g.
+// node_modules/.bin/cli -> ../pkg/bin/cli.js), rejecting absolute paths,
+// drive prefixes, and any parent traversal escaping the package staging root.
+func validateSafeArchiveSymlink(cleanDest, relPath, linkTarget string) (string, error) {
+	if linkTarget == "" || strings.ContainsRune(linkTarget, '\x00') {
+		return "", ErrUnsafeArchiveEntry
+	}
+	norm := strings.ReplaceAll(linkTarget, "\\", "/")
+	if strings.HasPrefix(norm, "/") || (len(norm) >= 2 && norm[1] == ':') {
+		return "", ErrUnsafeArchiveEntry
+	}
+	// Walk every segment of norm from filepath.Dir(relPath) to make sure we
+	// never dip outside cleanDest even transiently (e.g. ../../outside/../dest).
+	curParts := []string{}
+	baseDir := filepath.ToSlash(filepath.Dir(relPath))
+	if baseDir != "." && baseDir != "" {
+		curParts = strings.Split(baseDir, "/")
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(curParts) == 0 {
+				return "", ErrUnsafeArchiveEntry
+			}
+			curParts = curParts[:len(curParts)-1]
+		default:
+			curParts = append(curParts, seg)
+		}
+	}
+	if len(curParts) == 0 {
+		return "", ErrUnsafeArchiveEntry
+	}
+	joined := filepath.Clean(filepath.Join(cleanDest, filepath.FromSlash(strings.Join(curParts, "/"))))
+	if !isSubpathForOS(cleanDest, joined, runtime.GOOS) {
+		return "", ErrUnsafeArchiveEntry
+	}
+	return filepath.FromSlash(norm), nil
 }
 
 func safeRelPath(base, rel string) (string, error) {
@@ -1178,7 +2326,21 @@ func safeJoin(base, rel string) (string, error) {
 	return filepath.Join(base, relCheck), nil
 }
 
+func (m *Manager) resolveIsolatedRuntimeCommand(runtimeCmd string) string {
+	if m == nil {
+		return runtimeCmd
+	}
+	if resolved, err := m.lookPathFiltered(runtimeCmd); err == nil && resolved != "" && filepath.IsAbs(resolved) && !IsThirdPartyIDEToolPath(resolved, m.toolsDir) {
+		return resolved
+	}
+	return runtimeCmd
+}
+
 func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lowerAssetPath string) (string, error) {
+	return (*Manager)(nil).resolveOrWrapUnpackedBinary(unpackDir, spec, binaryName, lowerAssetPath)
+}
+
+func (m *Manager) resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lowerAssetPath string) (string, error) {
 	// 1. Node.js entry point (e.g., js-debug dapDebugServer.js, php-debug phpDebug.js).
 	if spec.NodeEntryPoint != "" {
 		entryTarget, err := safeJoin(unpackDir, spec.NodeEntryPoint)
@@ -1188,7 +2350,7 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 		if info, statErr := os.Stat(entryTarget); statErr != nil || info.IsDir() {
 			return "", fmt.Errorf("%w: node entry point %s", ErrBinaryNotFound, spec.NodeEntryPoint)
 		}
-		return writeManagedLauncher(unpackDir, binaryName, "node", nil, spec.NodeEntryPoint)
+		return writeManagedLauncher(unpackDir, binaryName, m.resolveIsolatedRuntimeCommand("node"), nil, spec.NodeEntryPoint)
 	}
 
 	// 2. Direct .jar download (Maven Central or GitHub JAR fallback).
@@ -1200,7 +2362,7 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 		if spec.OSGiBundle {
 			return writeBundleShim(unpackDir, binaryName, jarRel)
 		}
-		return writeManagedLauncher(unpackDir, binaryName, "java", []string{"-jar"}, jarRel)
+		return writeManagedLauncher(unpackDir, binaryName, m.resolveIsolatedRuntimeCommand("java"), []string{"-jar"}, jarRel)
 	}
 
 	// 3. PHP PHAR archive (phpactor, php-cs-fixer, pint).
@@ -1209,7 +2371,7 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 		if err != nil {
 			return "", err
 		}
-		return writeManagedLauncher(unpackDir, binaryName, "php", nil, pharRel)
+		return writeManagedLauncher(unpackDir, binaryName, m.resolveIsolatedRuntimeCommand("php"), nil, pharRel)
 	}
 
 	// 4. Native binary or alias / platform-prefixed executable inside archive.
@@ -1224,7 +2386,7 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 			if spec.OSGiBundle {
 				return writeBundleShim(unpackDir, binaryName, jarRel)
 			}
-			return writeManagedLauncher(unpackDir, binaryName, "java", []string{"-jar"}, jarRel)
+			return writeManagedLauncher(unpackDir, binaryName, m.resolveIsolatedRuntimeCommand("java"), []string{"-jar"}, jarRel)
 		}
 	}
 
@@ -1237,7 +2399,7 @@ func resolveOrWrapUnpackedBinary(unpackDir string, spec ToolSpec, binaryName, lo
 				if runtime.GOOS == "windows" {
 					pyCmd = "python"
 				}
-				return writeManagedLauncher(unpackDir, binaryName, pyCmd, nil, spec.PythonEntryPoint)
+				return writeManagedLauncher(unpackDir, binaryName, m.resolveIsolatedRuntimeCommand(pyCmd), nil, spec.PythonEntryPoint)
 			}
 		}
 	}
@@ -1295,6 +2457,19 @@ func posixSingleQuoteEscape(s string) string {
 	return strings.ReplaceAll(s, "'", "'\\''")
 }
 
+func validateLauncherRuntimeCmd(cmd string) error {
+	if cmd == "" {
+		return fmt.Errorf("%w: empty launcher runtime command", ErrUnsafeArchiveEntry)
+	}
+	if strings.ContainsAny(cmd, "\x00\r\n\"'`$%!&|;<>^(){}[]*?~#") {
+		return fmt.Errorf("%w: unsafe launcher runtime command %q", ErrUnsafeArchiveEntry, cmd)
+	}
+	if !filepath.IsAbs(cmd) {
+		return validateLauncherToken(cmd)
+	}
+	return nil
+}
+
 func writeManagedLauncher(unpackDir, binaryName, runtimeCmd string, runtimeArgs []string, targetRel string) (string, error) {
 	return writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd, runtimeArgs, targetRel, runtime.GOOS)
 }
@@ -1304,7 +2479,7 @@ func writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd string, runtime
 	if err := validateLauncherRelPath(relSlash); err != nil {
 		return "", err
 	}
-	if err := validateLauncherToken(runtimeCmd); err != nil {
+	if err := validateLauncherRuntimeCmd(runtimeCmd); err != nil {
 		return "", err
 	}
 	for _, arg := range runtimeArgs {
@@ -1326,7 +2501,11 @@ func writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd string, runtime
 	if goos == "windows" {
 		launcherName := stem + ".cmd"
 		winTarget := strings.ReplaceAll(relSlash, "/", "\\")
-		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n%s %s\"%%~dp0%s\" %%*\r\n", runtimeCmd, argsPart, winTarget)
+		cmdExpr := runtimeCmd
+		if filepath.IsAbs(runtimeCmd) {
+			cmdExpr = `"` + runtimeCmd + `"`
+		}
+		script := fmt.Sprintf("@echo off\r\nsetlocal DisableDelayedExpansion\r\n%s %s\"%%~dp0%s\" %%*\r\n", cmdExpr, argsPart, winTarget)
 		dest := filepath.Join(unpackDir, launcherName)
 		if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
 			return "", err
@@ -1334,7 +2513,31 @@ func writeManagedLauncherForOS(unpackDir, binaryName, runtimeCmd string, runtime
 		return launcherName, nil
 	}
 	launcherName := stem
-	script := fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec %s %s\"$DIR/\"'%s' \"$@\"\n", runtimeCmd, argsPart, posixSingleQuoteEscape(relSlash))
+	cleanPathBlock := `CLEAN_PATH=""
+OLD_IFS=$IFS
+IFS=:
+for d in $PATH; do
+  case "$d" in
+    /*) ;;
+    *) continue ;;
+  esac
+  case "$d" in
+    */local.nativeidea.workbench/*|*/nativeidea/*) ;;
+    */.vscode/*|*/.vscode-insiders/*|*/.vscode-oss/*|*/.vscode-server/*|*/.cursor/*|*/.cursor-server/*|*/.windsurf/*|*/.zed/*|*/.jetbrains/*|*/.antigravity/*|*/.antigravity-server/*|*/.kiro/*|*/.trae/*|*/extensions/*|*/Library/Application\ Support/*/tools*|*/Library/Application\ Support/*/extensions*|*/.local/share/*/tools*|*/.local/share/*/extensions*)
+      continue ;;
+  esac
+  CLEAN_PATH="${CLEAN_PATH:+$CLEAN_PATH:}$d"
+done
+IFS=$OLD_IFS
+PATH="$CLEAN_PATH"
+export PATH
+`
+	var script string
+	if filepath.IsAbs(runtimeCmd) {
+		script = fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n%sexec '%s' %s\"$DIR/\"'%s' \"$@\"\n", cleanPathBlock, posixSingleQuoteEscape(runtimeCmd), argsPart, posixSingleQuoteEscape(relSlash))
+	} else {
+		script = fmt.Sprintf("#!/bin/sh\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n%sexec %s %s\"$DIR/\"'%s' \"$@\"\n", cleanPathBlock, runtimeCmd, argsPart, posixSingleQuoteEscape(relSlash))
+	}
 	dest := filepath.Join(unpackDir, launcherName)
 	if err := os.WriteFile(dest, []byte(script), 0o755); err != nil {
 		return "", err
@@ -1637,19 +2840,21 @@ func compareVersion(a, b string) int {
 // back to GitHub web release redirects + expanded_assets when api.github.com is
 // rate-limited or rejected by a mirror prefix.
 type GitHubReleaseProvider struct {
-	Client       *http.Client
-	MirrorPrefix func() string
-	APIBaseURL   string // defaults to "https://api.github.com"
-	WebBaseURL   string // defaults to "https://github.com" when APIBaseURL is empty or api.github.com
-	AuthToken    func() string
-	ProxyRoute   func(ctx context.Context, rawURL string) string
-	GOOS         string // optional override for deterministic tests
-	GOARCH       string // optional override for deterministic tests
+	Client               *http.Client
+	MirrorPrefix         func() string
+	APIBaseURL           string // defaults to "https://api.github.com"
+	WebBaseURL           string // defaults to "https://github.com" when APIBaseURL is empty or api.github.com
+	AuthToken            func() string
+	ProxyRoute           func(ctx context.Context, rawURL string) string
+	GOOS                 string   // optional override for deterministic tests
+	GOARCH               string   // optional override for deterministic tests
+	ArtifactAllowedHosts []string // optional extra trusted CDN hosts (e.g. custom enterprise/test blob host)
 }
 
 type releaseCandidateAsset struct {
-	Name string
-	URL  string
+	Name   string
+	URL    string
+	SHA256 string
 }
 
 type githubReleasePayload struct {
@@ -1659,6 +2864,7 @@ type githubReleasePayload struct {
 	Assets     []struct {
 		Name               string `json:"name"`
 		BrowserDownloadURL string `json:"browser_download_url"`
+		Digest             string `json:"digest"`
 	} `json:"assets"`
 }
 
@@ -1733,6 +2939,54 @@ func (p *GitHubReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec
 	return ReleaseInfo{}, apiErr
 }
 
+func (p *GitHubReleaseProvider) apiAllowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.APIBaseURL), "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	allowed := appendAllowedHost(nil, allowedHostFromBaseURL(base))
+	if p.MirrorPrefix != nil {
+		allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(p.MirrorPrefix()))
+	}
+	allowed = appendAllowedHosts(allowed, p.ArtifactAllowedHosts)
+	return allowed
+}
+
+func (p *GitHubReleaseProvider) webAllowedHosts(webBase string) []string {
+	base := strings.TrimRight(strings.TrimSpace(webBase), "/")
+	if base == "" {
+		base = "https://github.com"
+	}
+	allowed := appendAllowedHost(nil, allowedHostFromBaseURL(base))
+	if p.MirrorPrefix != nil {
+		allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(p.MirrorPrefix()))
+	}
+	allowed = appendAllowedHosts(allowed, p.ArtifactAllowedHosts)
+	return allowed
+}
+
+func (p *GitHubReleaseProvider) artifactAllowedHosts() []string {
+	allowed := []string{
+		"github.com",
+		"api.github.com",
+		"objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"codeload.github.com",
+		"github-releases.githubusercontent.com",
+	}
+	if h := allowedHostFromBaseURL(p.APIBaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	if h := allowedHostFromBaseURL(p.WebBaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	if p.MirrorPrefix != nil {
+		allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(p.MirrorPrefix()))
+	}
+	allowed = appendAllowedHosts(allowed, p.ArtifactAllowedHosts)
+	return allowed
+}
+
 func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical, toolID string) ([]byte, int, error) {
 	candidates := []string{canonical}
 	if p.MirrorPrefix != nil {
@@ -1742,6 +2996,7 @@ func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical,
 	}
 
 	tok := p.token()
+	allowed := p.apiAllowedHosts()
 	var (
 		lastErr    error
 		lastStatus int
@@ -1756,7 +3011,7 @@ func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical,
 				headers.Set("Authorization", "Bearer "+tok)
 			}
 		}
-		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, allowed)
 		if err != nil {
 			lastErr = fmt.Errorf("github release check for %s failed (%s%s): %w", toolID, endpoint, p.proxyRouteSuffix(ctx, endpoint), err)
 			if ctx.Err() != nil {
@@ -1787,7 +3042,7 @@ func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical,
 	return nil, lastStatus, lastErr
 }
 
-func (p *GitHubReleaseProvider) releaseInfoFromPayload(payload githubReleasePayload, spec ToolSpec) (ReleaseInfo, bool) {
+func (p *GitHubReleaseProvider) releaseInfoFromPayload(ctx context.Context, payload githubReleasePayload, spec ToolSpec) (ReleaseInfo, bool) {
 	tag := strings.TrimSpace(payload.TagName)
 	if tag == "" {
 		return ReleaseInfo{}, false
@@ -1798,13 +3053,94 @@ func (p *GitHubReleaseProvider) releaseInfoFromPayload(payload githubReleasePayl
 	version := normalizeReleaseVersion(tag, spec.ReleaseTagPrefix)
 	assets := make([]releaseCandidateAsset, 0, len(payload.Assets))
 	for _, a := range payload.Assets {
-		assets = append(assets, releaseCandidateAsset{Name: a.Name, URL: a.BrowserDownloadURL})
+		assets = append(assets, releaseCandidateAsset{
+			Name:   a.Name,
+			URL:    a.BrowserDownloadURL,
+			SHA256: parseGitHubDigest(a.Digest),
+		})
 	}
 	goos, goarch := p.targetOSArch()
+	selected := selectBestPlatformAsset(assets, version, spec, goos, goarch)
+	if selected != nil && selected.SHA256 == "" && ctx != nil {
+		// Look for a companion checksum asset in the same release (e.g., <asset>.sha256 or SHA256SUMS).
+		if sha := p.resolveCompanionSHA256(ctx, assets, selected); sha != "" {
+			selected.SHA256 = sha
+		}
+	}
 	return ReleaseInfo{
-		Version: version,
-		Asset:   selectBestPlatformAsset(assets, version, spec, goos, goarch),
+		Version:    version,
+		Prerelease: payload.Prerelease || isPrereleaseVersion(version),
+		Asset:      selected,
 	}, true
+}
+
+func (p *GitHubReleaseProvider) resolveCompanionSHA256(ctx context.Context, assets []releaseCandidateAsset, selected *ReleaseAsset) string {
+	if selected == nil || selected.URL == "" {
+		return ""
+	}
+	selectedName := ""
+	for _, a := range assets {
+		if a.URL == selected.URL {
+			selectedName = a.Name
+			break
+		}
+	}
+	if selectedName == "" {
+		return ""
+	}
+	lowerSelected := strings.ToLower(selectedName)
+	var sumURLs []string
+	for _, a := range assets {
+		ln := strings.ToLower(strings.TrimSpace(a.Name))
+		if a.URL == "" {
+			continue
+		}
+		if ln == lowerSelected+".sha256" || ln == lowerSelected+".sha256sum" {
+			sumURLs = append([]string{a.URL}, sumURLs...)
+		} else if ln == "sha256sums" || ln == "sha256sums.txt" || ln == "checksums.txt" || ln == "checksums.sha256" {
+			sumURLs = append(sumURLs, a.URL)
+		}
+	}
+	headers := http.Header{"Accept": {"text/plain"}, "User-Agent": {"NativeIDEA"}}
+	allowed := p.artifactAllowedHosts()
+	for _, u := range sumURLs {
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), u, headers, allowed)
+		if err != nil {
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		status := resp.StatusCode
+		_ = resp.Body.Close()
+		if readErr != nil || status < 200 || status >= 300 {
+			continue
+		}
+		if sha := parseChecksumFileForAsset(string(body), selectedName); sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+func parseChecksumFileForAsset(body, assetName string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) == 1 {
+		fields := strings.Fields(strings.TrimSpace(lines[0]))
+		if len(fields) == 1 && isValidSHA256Hex(fields[0]) {
+			return strings.ToLower(fields[0])
+		}
+	}
+	for _, line := range lines {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 || !isValidSHA256Hex(fields[0]) {
+			continue
+		}
+		target := strings.TrimPrefix(fields[1], "*")
+		target = filepath.Base(strings.ReplaceAll(target, "\\", "/"))
+		if target == assetName {
+			return strings.ToLower(fields[0])
+		}
+	}
+	return ""
 }
 
 func normalizeReleaseVersion(tag, tagPrefix string) string {
@@ -1838,7 +3174,7 @@ func (p *GitHubReleaseProvider) latestReleaseFromAPI(ctx context.Context, spec T
 		if err == nil {
 			var payload githubReleasePayload
 			if decodeErr := json.Unmarshal(body, &payload); decodeErr == nil {
-				if info, ok := p.releaseInfoFromPayload(payload, spec); ok {
+				if info, ok := p.releaseInfoFromPayload(ctx, payload, spec); ok {
 					if info.Asset != nil {
 						return info, nil
 					}
@@ -1869,7 +3205,7 @@ func (p *GitHubReleaseProvider) latestReleaseFromAPI(ctx context.Context, spec T
 				if rel.Draft {
 					continue
 				}
-				info, ok := p.releaseInfoFromPayload(rel, spec)
+				info, ok := p.releaseInfoFromPayload(ctx, rel, spec)
 				if !ok {
 					continue
 				}
@@ -1916,9 +3252,14 @@ func (p *GitHubReleaseProvider) fetchGitHubWebPage(ctx context.Context, canonica
 			candidates = []string{mirrored, canonical}
 		}
 	}
+	webBase := p.WebBaseURL
+	if webBase == "" {
+		webBase = canonical
+	}
+	allowed := p.webAllowedHosts(webBase)
 	var lastErr error
 	for _, endpoint := range candidates {
-		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, allowed)
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -1959,9 +3300,16 @@ func (p *GitHubReleaseProvider) latestReleaseFromWeb(ctx context.Context, spec T
 		}
 		assets := parseExpandedReleaseAssets(string(expHTML), webBase)
 		version := normalizeReleaseVersion(tag, spec.ReleaseTagPrefix)
+		selected := selectBestPlatformAsset(assets, version, spec, goos, goarch)
+		if selected != nil && selected.SHA256 == "" && ctx != nil {
+			if sha := p.resolveCompanionSHA256(ctx, assets, selected); sha != "" {
+				selected.SHA256 = sha
+			}
+		}
 		return ReleaseInfo{
-			Version: version,
-			Asset:   selectBestPlatformAsset(assets, version, spec, goos, goarch),
+			Version:    version,
+			Prerelease: isPrereleaseVersion(version),
+			Asset:      selected,
 		}, nil
 	}
 
@@ -2126,9 +3474,173 @@ func SafeRedirectPolicy(req *http.Request, via []*http.Request) error {
 		}
 		if via[0] != nil && via[0].URL != nil && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+			req.Header.Del("Proxy-Authorization")
 		}
 	}
 	return nil
+}
+
+func appendAllowedHost(allowed []string, host string) []string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return allowed
+	}
+	for _, existing := range allowed {
+		if strings.EqualFold(existing, h) {
+			return allowed
+		}
+	}
+	return append(allowed, h)
+}
+
+func appendAllowedHosts(allowed []string, more []string) []string {
+	for _, h := range more {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	return allowed
+}
+
+// allowedHostsForSpecDownload computes the strict per-channel artifact host
+// allowlist for downloading spec (including explicitly configured mirrors,
+// provider hosts, and Manager allowedDownloadHosts). It NEVER auto-trusts
+// unconfigured loopback or arbitrary hosts from incoming release metadata (P1-G).
+func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, _ string) []string {
+	var allowed []string
+
+	var collectProvider func(p ReleaseProvider)
+	collectProvider = func(p ReleaseProvider) {
+		if p == nil {
+			return
+		}
+		if hp, ok := p.(AllowedDownloadHostsProvider); ok {
+			for _, h := range hp.AllowedDownloadHosts() {
+				if strings.Contains(h, "://") {
+					allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(h))
+				} else {
+					allowed = appendAllowedHost(allowed, strings.ToLower(strings.TrimSpace(h)))
+				}
+			}
+		}
+		switch v := p.(type) {
+		case *CompositeReleaseProvider:
+			collectProvider(v.GitHub)
+			collectProvider(v.OpenVSX)
+			collectProvider(v.Maven)
+			collectProvider(v.HashiCorp)
+			collectProvider(v.Eclipse)
+			collectProvider(v.Zig)
+			collectProvider(v.NPM)
+			collectProvider(v.PyPI)
+			collectProvider(v.GoProxy)
+		case *GitHubReleaseProvider:
+			if spec.GitHubRepo != "" {
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		case *OpenVSXReleaseProvider:
+			if spec.OpenVSXExtension != "" {
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		case *MavenCentralProvider:
+			if spec.MavenCoordinate != "" {
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *HashiCorpReleaseProvider:
+			if spec.HashiCorpProduct != "" {
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *EclipseJDTLSProvider:
+			if spec.EclipseJDTLS {
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *ZigReleaseProvider:
+			if spec.ZigDownloadIndex {
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *NPMRegistryProvider:
+			if spec.PackageInstall != nil && len(spec.PackageInstall.NPMPackages) > 0 {
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		case *PyPIReleaseProvider:
+			if spec.PackageInstall != nil && len(spec.PackageInstall.PipPackages) > 0 {
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		}
+	}
+	if m != nil {
+		collectProvider(m.provider)
+		if m.mirrorPrefix != nil {
+			allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(m.mirrorPrefix()))
+		}
+		allowed = appendAllowedHosts(allowed, m.allowedDownloadHosts)
+	}
+
+	// Derive channel defaults from ToolSpec when no built-in provider matched.
+	if len(allowed) == 0 {
+		if spec.GitHubRepo != "" {
+			allowed = appendAllowedHosts(allowed, []string{
+				"github.com", "api.github.com", "objects.githubusercontent.com",
+				"release-assets.githubusercontent.com", "codeload.github.com",
+				"github-releases.githubusercontent.com",
+			})
+		}
+		if spec.OpenVSXExtension != "" {
+			allowed = appendAllowedHosts(allowed, []string{"open-vsx.org", "cdn.open-vsx.org", "storage.googleapis.com"})
+		}
+		if spec.MavenCoordinate != "" {
+			allowed = appendAllowedHosts(allowed, []string{"repo1.maven.org", "repo.maven.apache.org"})
+		}
+		if spec.HashiCorpProduct != "" {
+			allowed = appendAllowedHost(allowed, "releases.hashicorp.com")
+		}
+		if spec.EclipseJDTLS {
+			allowed = appendAllowedHosts(allowed, []string{"download.eclipse.org", "www.eclipse.org", "archive.eclipse.org"})
+		}
+		if spec.ZigDownloadIndex {
+			allowed = appendAllowedHost(allowed, "ziglang.org")
+		}
+	}
+	return allowed
+}
+
+func allowedHostFromBaseURL(rawBase string) string {
+	u, err := url.Parse(strings.TrimSpace(rawBase))
+	if err != nil || u == nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Host))
+}
+
+func hostMatchesAllowlist(u *url.URL, allowed []string) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	hostPort := strings.ToLower(strings.TrimSpace(u.Host))
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	for _, entry := range allowed {
+		e := strings.ToLower(strings.TrimSpace(entry))
+		if e == "" {
+			continue
+		}
+		if strings.HasPrefix(e, ".") {
+			if strings.HasSuffix(hostname, e) {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(e, ":") {
+			if hostPort == e {
+				return true
+			}
+			continue
+		}
+		// Entries without an explicit port match exact hostname (never matching
+		// a different loopback port if an explicit loopback host:port was configured).
+		if hostname == e {
+			return true
+		}
+	}
+	return false
 }
 
 func isAllowedExpandedAssetURL(u, baseURL *url.URL) bool {
@@ -2190,16 +3702,37 @@ func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsse
 }
 
 func doHTTPGetWithRetry(ctx context.Context, client *http.Client, targetURL string, headers http.Header) (*http.Response, error) {
-	if _, err := validateDownloadURL(targetURL); err != nil {
+	return doHTTPGetWithAllowedHosts(ctx, client, targetURL, headers, nil)
+}
+
+// doHTTPGetWithAllowedHosts performs a GET request with SafeRedirectPolicy and,
+// when allowedHosts is non-empty, strictly enforces that BOTH the initial URL
+// and EVERY HTTP redirect hop stay within allowedHosts while stripping
+// sensitive headers across hosts.
+func doHTTPGetWithAllowedHosts(ctx context.Context, client *http.Client, targetURL string, headers http.Header, allowedHosts []string) (*http.Response, error) {
+	parsed, err := validateDownloadURL(targetURL)
+	if err != nil {
 		return nil, err
 	}
+	if len(allowedHosts) > 0 && !hostMatchesAllowlist(parsed, allowedHosts) {
+		return nil, fmt.Errorf("%w: host %q is not in channel allowlist", ErrInvalidDownloadURL, parsed.Host)
+	}
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
+		if err := SafeRedirectPolicy(req, via); err != nil {
+			return err
+		}
+		if len(allowedHosts) > 0 && !hostMatchesAllowlist(req.URL, allowedHosts) {
+			return fmt.Errorf("%w: refused redirect to disallowed host %q", ErrInvalidDownloadURL, req.URL.Host)
+		}
+		return nil
+	}
 	if client == nil {
-		client = &http.Client{CheckRedirect: SafeRedirectPolicy}
+		client = &http.Client{CheckRedirect: checkRedirect}
 	} else {
 		copied := *client
 		origCheck := client.CheckRedirect
 		copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if err := SafeRedirectPolicy(req, via); err != nil {
+			if err := checkRedirect(req, via); err != nil {
 				return err
 			}
 			if origCheck != nil {
@@ -2263,6 +3796,7 @@ func selectBestPlatformAsset(assets []releaseCandidateAsset, version string, spe
 	return &ReleaseAsset{
 		Version:    version,
 		URL:        best.URL,
+		SHA256:     best.SHA256,
 		BinaryName: spec.BinaryName,
 	}
 }

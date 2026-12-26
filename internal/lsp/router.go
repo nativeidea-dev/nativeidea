@@ -12,16 +12,32 @@ import (
 // workspace root, providing 3-mode capability-based routing and non-clobbering
 // per-server diagnostics merging.
 type Router struct {
-	mu            sync.RWMutex
-	sessions      []*Session
-	diagnostics   map[string]map[string][]Diagnostic // uri -> serverID -> diagnostics
-	onDiagnostics func(uri string, merged []Diagnostic)
-	stopped       bool
+	mu              sync.RWMutex
+	sessions        []*Session
+	docServers      map[string]map[string]struct{}     // uri -> allowed serverID set (nil/absent means unrestricted unless strictAuxiliary blocks auxiliary)
+	docServerGen    map[string]uint64                  // uri -> monotonic generation incremented on every SetDocumentServers*
+	diagnostics     map[string]map[string][]Diagnostic // uri -> serverID -> diagnostics
+	onDiagnostics   func(uri string, merged []Diagnostic)
+	strictAuxiliary bool
+	stopped         bool
+}
+
+// SetStrictAuxiliaryRouting configures whether auxiliary servers (e.g. Ruff,
+// Biome) require an explicit per-document entry in docServers before routing
+// document requests/events or accepting diagnostics for a URI. Enabling this
+// eliminates any async window where an unregistered open document URI could
+// leak to an auxiliary server.
+func (r *Router) SetStrictAuxiliaryRouting(strict bool) {
+	r.mu.Lock()
+	r.strictAuxiliary = strict
+	r.mu.Unlock()
 }
 
 // NewRouter creates a multi-LSP Router with an optional merged-diagnostics callback.
 func NewRouter(onDiagnostics func(uri string, merged []Diagnostic)) *Router {
 	return &Router{
+		docServers:    make(map[string]map[string]struct{}),
+		docServerGen:  make(map[string]uint64),
 		diagnostics:   make(map[string]map[string][]Diagnostic),
 		onDiagnostics: onDiagnostics,
 	}
@@ -31,10 +47,13 @@ func NewRouter(onDiagnostics func(uri string, merged []Diagnostic)) *Router {
 // Enforces at most one primary session per language when specs overlap; adding a
 // second primary replaces the previous primary session for the same server ID.
 func (r *Router) AddSession(session *Session) {
+	id := session.Spec().ID
+	session.SetDocumentFilter(func(uri string) bool {
+		return r.IsServerAllowedForDocument(uri, id)
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = false
-	id := session.Spec().ID
 	for i, existing := range r.sessions {
 		if existing.Spec().ID == id {
 			r.sessions[i] = session
@@ -44,9 +63,10 @@ func (r *Router) AddSession(session *Session) {
 	r.sessions = append(r.sessions, session)
 }
 
-// RemoveSession stops and removes a session by server ID, clearing only that
-// server's diagnostics without touching other servers' diagnostics.
-func (r *Router) RemoveSession(ctx context.Context, serverID string) {
+// DetachSession removes a session from the router by server ID without calling
+// Stop, clears that server's diagnostics, and returns the detached session so
+// callers can stop its process asynchronously off the UI thread.
+func (r *Router) DetachSession(serverID string) *Session {
 	r.mu.Lock()
 	var removed *Session
 	for i, s := range r.sessions {
@@ -57,7 +77,14 @@ func (r *Router) RemoveSession(ctx context.Context, serverID string) {
 		}
 	}
 	r.mu.Unlock()
+	r.ClearServerDiagnostics(serverID)
+	return removed
+}
 
+// RemoveSession stops and removes a session by server ID, clearing only that
+// server's diagnostics without touching other servers' diagnostics.
+func (r *Router) RemoveSession(ctx context.Context, serverID string) {
+	removed := r.DetachSession(serverID)
 	if removed != nil {
 		removed.Stop(ctx)
 	}
@@ -104,6 +131,7 @@ func (r *Router) StopAll(ctx context.Context) {
 	r.mu.Lock()
 	r.stopped = true
 	sessions := slices.Clone(r.sessions)
+	r.docServers = make(map[string]map[string]struct{})
 	r.diagnostics = make(map[string]map[string][]Diagnostic)
 	r.mu.Unlock()
 	for _, s := range sessions {
@@ -111,25 +139,148 @@ func (r *Router) StopAll(ctx context.Context) {
 	}
 }
 
-// RevokeTrust immediately stops all sessions when project trust is revoked.
-func (r *Router) RevokeTrust() {
-	sessions := r.Sessions()
-	for _, s := range sessions {
-		s.RevokeTrust()
-	}
+// RevokeTrustAsync immediately marks all sessions stopped/revoked and clears
+// diagnostics with ZERO blocking on the caller's thread (e.g. NSGo UI engine
+// thread), returning a channel that closes ONLY after every session's process
+// tree and detached descendants have actually exited and released shared refs (P1-B).
+func (r *Router) RevokeTrustAsync() <-chan struct{} {
 	r.mu.Lock()
+	r.stopped = true
+	sessions := slices.Clone(r.sessions)
 	uris := make([]string, 0, len(r.diagnostics))
 	for uri := range r.diagnostics {
 		uris = append(uris, uri)
 	}
+	r.docServers = make(map[string]map[string]struct{})
 	r.diagnostics = make(map[string]map[string][]Diagnostic)
 	cb := r.onDiagnostics
 	r.mu.Unlock()
+
+	dones := make([]<-chan struct{}, 0, len(sessions))
+	for _, s := range sessions {
+		dones = append(dones, s.RevokeTrustAsync())
+	}
 	if cb != nil {
 		for _, uri := range uris {
 			cb(uri, nil)
 		}
 	}
+	allDone := make(chan struct{})
+	go func() {
+		defer close(allDone)
+		for _, ch := range dones {
+			if ch != nil {
+				<-ch
+			}
+		}
+	}()
+	return allDone
+}
+
+// RevokeTrust immediately stops all sessions when project trust is revoked and
+// waits until all session processes have exited.
+func (r *Router) RevokeTrust() {
+	<-r.RevokeTrustAsync()
+}
+
+func stringSetEqual(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// SetDocumentServers restricts routing (didOpen/didChange/didSave/didClose,
+// requests, and diagnostics) for uri to the exact serverIDs selected for that
+// document's subproject root, pruning any diagnostics from deselected servers.
+func (r *Router) SetDocumentServers(uri string, serverIDs []string) {
+	_ = r.SetDocumentServersVersioned(uri, serverIDs)
+}
+
+// SetDocumentServersVersioned atomically updates uri's allowed server set,
+// increments uri's monotonic generation counter ONLY when the allowed server
+// set actually changes (P1-A), synchronously untracks uri from any disallowed
+// sessions so in-flight EnsureStarted never replays invalidated trackedDocs
+// (P2-D), and prunes diagnostics from deselected servers.
+func (r *Router) SetDocumentServersVersioned(uri string, serverIDs []string) uint64 {
+	allowed := make(map[string]struct{}, len(serverIDs))
+	for _, id := range serverIDs {
+		if id != "" {
+			allowed[id] = struct{}{}
+		}
+	}
+	r.mu.Lock()
+	if r.docServers == nil {
+		r.docServers = make(map[string]map[string]struct{})
+	}
+	if r.docServerGen == nil {
+		r.docServerGen = make(map[string]uint64)
+	}
+	prevAllowed, hadPrev := r.docServers[uri]
+	r.docServers[uri] = allowed
+	if !hadPrev || !stringSetEqual(prevAllowed, allowed) {
+		r.docServerGen[uri]++
+	}
+	gen := r.docServerGen[uri]
+	sessions := slices.Clone(r.sessions)
+	var (
+		changed bool
+		merged  []Diagnostic
+	)
+	if byServer, ok := r.diagnostics[uri]; ok {
+		for sid := range byServer {
+			if _, keep := allowed[sid]; !keep {
+				delete(byServer, sid)
+				changed = true
+			}
+		}
+		if changed {
+			if len(byServer) == 0 {
+				delete(r.diagnostics, uri)
+			} else {
+				merged = r.mergedDiagnosticsLocked(uri)
+			}
+		}
+	}
+	cb := r.onDiagnostics
+	r.mu.Unlock()
+
+	// P2-D: Immediately withdraw uri from trackedDocs on every disallowed session
+	// so an in-flight EnsureStarted can NEVER replay didOpen for a deselected doc!
+	for _, s := range sessions {
+		if _, keep := allowed[s.Spec().ID]; !keep {
+			s.UntrackDocument(uri)
+		}
+	}
+	if changed && cb != nil {
+		cb(uri, merged)
+	}
+	return gen
+}
+
+// DocumentServerGen returns the current monotonic allowed-server generation for uri.
+func (r *Router) DocumentServerGen(uri string) uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.docServerGen[uri]
+}
+
+// IsServerAllowedForDocument reports whether serverID is currently in uri's
+// allowed server set.
+func (r *Router) IsServerAllowedForDocument(uri, serverID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	allowed, restricted := r.docServers[uri]
+	if !restricted {
+		return !r.strictAuxiliary
+	}
+	_, ok := allowed[serverID]
+	return ok
 }
 
 // PublishDiagnostics updates diagnostics for (uri, serverID) without overwriting
@@ -139,6 +290,19 @@ func (r *Router) PublishDiagnostics(serverID string, params PublishDiagnosticsPa
 	if r.stopped {
 		r.mu.Unlock()
 		return
+	}
+	if allowed, restricted := r.docServers[params.URI]; restricted {
+		if _, ok := allowed[serverID]; !ok {
+			r.mu.Unlock()
+			return
+		}
+	} else if r.strictAuxiliary {
+		for _, s := range r.sessions {
+			if s.Spec().ID == serverID && s.Spec().Role == RoleAuxiliary {
+				r.mu.Unlock()
+				return
+			}
+		}
 	}
 	byServer, ok := r.diagnostics[params.URI]
 	if !ok {
@@ -223,12 +387,21 @@ func (r *Router) DidOpen(ctx context.Context, uri, languageID string, revision u
 	sessions := r.matchingSessions(languageID, uri)
 	var firstErr error
 	for _, s := range sessions {
+		sid := s.Spec().ID
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
+			continue
+		}
 		s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
 		client, err := s.EnsureStarted(ctx)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
 			continue
 		}
 		if err := client.DidOpen(ctx, uri, languageID, revision, text); err != nil && firstErr == nil {
@@ -243,12 +416,21 @@ func (r *Router) DidChange(ctx context.Context, uri, languageID string, revision
 	sessions := r.matchingSessions(languageID, uri)
 	var firstErr error
 	for _, s := range sessions {
+		sid := s.Spec().ID
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
+			continue
+		}
 		s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
 		client, err := s.EnsureStarted(ctx)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
 			continue
 		}
 		if err := client.DidChange(ctx, uri, languageID, revision, text); err != nil && firstErr == nil {
@@ -275,6 +457,84 @@ func (r *Router) DidSave(ctx context.Context, uri, languageID, text string) erro
 	return firstErr
 }
 
+// DidOpenServer sends textDocument/didOpen to a single serverID session.
+func (r *Router) DidOpenServer(ctx context.Context, uri, languageID string, revision uint64, text, serverID string) error {
+	s := r.Session(serverID)
+	if s == nil {
+		return nil
+	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
+	}
+	s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
+	client, err := s.EnsureStarted(ctx)
+	if err != nil {
+		return err
+	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
+	}
+	return client.DidOpen(ctx, uri, languageID, revision, text)
+}
+
+// DidChangeServer sends textDocument/didChange to a single serverID session.
+func (r *Router) DidChangeServer(ctx context.Context, uri, languageID string, revision uint64, text, serverID string) error {
+	s := r.Session(serverID)
+	if s == nil {
+		return nil
+	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
+	}
+	s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
+	client, err := s.EnsureStarted(ctx)
+	if err != nil {
+		return err
+	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
+	}
+	return client.DidChange(ctx, uri, languageID, revision, text)
+}
+
+// DidCloseServer sends textDocument/didClose to a single serverID session and
+// clears that server's diagnostics for uri.
+func (r *Router) DidCloseServer(ctx context.Context, uri, serverID string) error {
+	var firstErr error
+	if s := r.Session(serverID); s != nil {
+		s.UntrackDocument(uri)
+		if client := s.Client(); client != nil {
+			firstErr = client.DidClose(ctx, uri)
+		}
+	}
+	r.mu.Lock()
+	var (
+		changed bool
+		merged  []Diagnostic
+	)
+	if byServer, ok := r.diagnostics[uri]; ok {
+		if _, exists := byServer[serverID]; exists {
+			delete(byServer, serverID)
+			changed = true
+			if len(byServer) == 0 {
+				delete(r.diagnostics, uri)
+			} else {
+				merged = r.mergedDiagnosticsLocked(uri)
+			}
+		}
+	}
+	cb := r.onDiagnostics
+	r.mu.Unlock()
+	if changed && cb != nil {
+		cb(uri, merged)
+	}
+	return firstErr
+}
+
 // DidClose broadcasts document close to all matching active sessions.
 func (r *Router) DidClose(ctx context.Context, uri, languageID string) error {
 	sessions := r.matchingSessions(languageID, uri)
@@ -290,6 +550,7 @@ func (r *Router) DidClose(ctx context.Context, uri, languageID string) error {
 		}
 	}
 	r.mu.Lock()
+	delete(r.docServers, uri)
 	_, hadDiags := r.diagnostics[uri]
 	if hadDiags {
 		delete(r.diagnostics, uri)
@@ -838,8 +1099,16 @@ func (r *Router) TypeHierarchySubtypes(ctx context.Context, languageID string, i
 func (r *Router) matchingSessions(languageID, uri string) []*Session {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	allowed, restricted := r.docServers[uri]
 	var out []*Session
 	for _, s := range r.sessions {
+		if restricted {
+			if _, ok := allowed[s.Spec().ID]; !ok {
+				continue
+			}
+		} else if r.strictAuxiliary && s.Spec().Role == RoleAuxiliary {
+			continue
+		}
 		if languageID == "" || s.Spec().MatchesLanguage(languageID, uri) {
 			out = append(out, s)
 		}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -156,26 +159,253 @@ func (w *workbench) buildPythonDebugAttach(tree *projectTree, config goRunConfig
 // pythonDebugPlan captures all UI/preference state on the NSGo engine goroutine
 // before spawning any background process or network I/O.
 type pythonDebugPlan struct {
-	remote     bool
-	launch     godebug.PythonLaunch
-	attach     godebug.PythonAttach
-	factory    func(context.Context, godebug.PythonLaunch) (*godebug.Client, error)
-	err        error
+	remote           bool
+	launch           godebug.PythonLaunch
+	attach           godebug.PythonAttach
+	factory          func(context.Context, godebug.PythonLaunch) (*godebug.Client, error)
+	mgr              *toolchain.Manager
+	managedToolsDir  string
+	globalCustomPath string
+	projCustomPath   string
+	projectRoot      string
+	err              error
 }
 
 func (w *workbench) preparePythonDebugPlan(tree *projectTree, config goRunConfig) pythonDebugPlan {
+	mgr := w.toolchainManager()
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	globalCustom, projCustom := w.debuggerAdapterCustomPaths(root, "debugpy")
 	if isPythonRemoteConfig(config) {
-		attachCfg, err := w.buildPythonDebugAttach(tree, config, tree.root.Path, godebug.Breakpoints{})
-		return pythonDebugPlan{remote: true, attach: attachCfg, err: err}
+		attachCfg, err := w.buildPythonDebugAttach(tree, config, root, godebug.Breakpoints{})
+		return pythonDebugPlan{
+			remote:           true,
+			attach:           attachCfg,
+			mgr:              mgr,
+			managedToolsDir:  mgr.ToolsDir(),
+			globalCustomPath: globalCustom,
+			projCustomPath:   projCustom,
+			projectRoot:      root,
+			err:              err,
+		}
 	}
 	launchCfg, err := w.buildPythonDebugLaunch(tree, config, godebug.Breakpoints{})
-	return pythonDebugPlan{launch: launchCfg, factory: w.pythonDebugClientFactory, err: err}
+	return pythonDebugPlan{
+		launch:           launchCfg,
+		factory:          w.pythonDebugClientFactory,
+		mgr:              mgr,
+		managedToolsDir:  mgr.ToolsDir(),
+		globalCustomPath: globalCustom,
+		projCustomPath:   projCustom,
+		projectRoot:      root,
+		err:              err,
+	}
+}
+
+// resolveDebugpyAdapter resolves a debugpy adapter off the UI goroutine while
+// preserving strict provenance and priority order:
+//  1. SourceCustom (project/global explicit custom path)
+//  2. SourceProjectEnv (e.g. .venv/bin/debugpy or .venv/bin/python with debugpy)
+//  3. SourceSystemPATH (isolated PATH excluding third-party IDE directories)
+//  4. SourceIDEManaged (NativeIDEA managed debugpy venv/launcher fallback)
+//
+// Note: resolveAndAcquireDebugpyLauncher checks targetPython for debugpy right
+// after SourceCustom (priority #2 overall) before falling back to #3/#4/#5.
+func resolveDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterCmd, version string, source toolchain.Source, found bool) {
+	adapterPy, adapterCmd, version, source, release, found := resolveAndAcquireDebugpyAdapter(plan)
+	if release != nil {
+		release()
+	}
+	return adapterPy, adapterCmd, version, source, found
+}
+
+// resolveAndAcquireDebugpyAdapter atomically resolves debugpy following strict
+// priority order (Custom -> ProjectEnv -> isolated SystemPATH -> IDE-managed)
+// and holds a shared-directory version reference whenever SourceIDEManaged is
+// selected.
+func resolveAndAcquireDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterCmd, version string, source toolchain.Source, release func(), found bool) {
+	return resolveAndAcquireDebugpyLauncher(context.Background(), plan, "")
+}
+
+// resolveAndAcquireDebugpyLauncher atomically resolves the debugpy launcher
+// following strict priority order:
+//  1. Explicit custom config path (SourceCustom)
+//  2. Target Python interpreter when it already has the debugpy module installed
+//  3. Project virtualenv (ProjectEnvRelPaths binary via Manager.FindInProjectEnv
+//     or venv python with debugpy module installed)
+//  4. Isolated System PATH (LookPathFiltered)
+//  5. NativeIDEA IDE-managed tool fallback (atomically acquired inside coord.ioMu)
+func resolveAndAcquireDebugpyLauncher(ctx context.Context, plan pythonDebugPlan, targetPython string) (adapterPython, adapterCmd, version string, source toolchain.Source, release func(), found bool) {
+	noop := func() {}
+	if plan.mgr == nil {
+		return "", "", "", toolchain.SourceNone, noop, false
+	}
+	spec, ok := toolchain.LookupSpec("debugpy")
+	if !ok {
+		return "", "", "", toolchain.SourceNone, noop, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	isExecFile := func(p string) bool {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			return false
+		}
+		if runtime.GOOS == "windows" {
+			return true
+		}
+		return info.Mode()&0o111 != 0
+	}
+
+	pythonNames := []string{"python", "python3"}
+	if runtime.GOOS == "windows" {
+		pythonNames = []string{"python.exe", "python"}
+	}
+
+	launcherFromPath := func(exePath, ver string, src toolchain.Source, rel func()) (string, string, string, toolchain.Source, func(), bool) {
+		if exePath == "" || toolchain.IsThirdPartyIDEToolPath(exePath, plan.managedToolsDir) {
+			if rel != nil {
+				rel()
+			}
+			return "", "", "", toolchain.SourceNone, noop, false
+		}
+		dir := filepath.Dir(exePath)
+		if src == toolchain.SourceIDEManaged || src == toolchain.SourceProjectEnv {
+			if !toolchain.IsThirdPartyIDEToolPath(dir, plan.managedToolsDir) {
+				for _, name := range pythonNames {
+					cand := filepath.Join(dir, name)
+					if !isExecFile(cand) || toolchain.IsThirdPartyIDEToolPath(cand, plan.managedToolsDir) {
+						continue
+					}
+					// P2-a: Verify the sibling python interpreter actually runs and
+					// imports debugpy before preferring it over .venv/bin/debugpy.
+					if hasMod, _ := workspace.PythonModuleExists(ctx, cand, "debugpy", true); hasMod {
+						return cand, "", ver, src, rel, true
+					}
+				}
+			}
+		}
+		return "", exePath, ver, src, rel, true
+	}
+
+	// 1. Explicit custom path (project or global).
+	if strings.TrimSpace(plan.projCustomPath) != "" || strings.TrimSpace(plan.globalCustomPath) != "" {
+		res := plan.mgr.Resolve(spec, toolchain.ResolveOptions{
+			Mode:              toolchain.ModeCustom,
+			ProjectRoot:       plan.projectRoot,
+			GlobalCustomPath:  plan.globalCustomPath,
+			ProjectCustomPath: plan.projCustomPath,
+		})
+		if res.Found && res.Path != "" {
+			ver, rel := plan.mgr.AcquireForPath("debugpy", res.Path)
+			return launcherFromPath(res.Path, ver, toolchain.SourceCustom, rel)
+		}
+	}
+
+	// 2. Target Python interpreter if it already has the debugpy module.
+	targetPython = strings.TrimSpace(targetPython)
+	if targetPython != "" && !toolchain.IsThirdPartyIDEToolPath(targetPython, plan.managedToolsDir) {
+		if hasMod, _ := workspace.PythonModuleExists(ctx, targetPython, "debugpy", true); hasMod {
+			return targetPython, "", "", toolchain.SourceNone, noop, true
+		}
+	}
+
+	// 3. Project environment (.venv/bin/debugpy, .venv/Scripts/debugpy.exe, or
+	//    a project virtualenv Python with debugpy module installed).
+	if plan.projectRoot != "" {
+		if cand, _ := plan.mgr.FindInProjectEnv(plan.projectRoot, spec); cand != "" {
+			return launcherFromPath(cand, "", toolchain.SourceProjectEnv, noop)
+		}
+		cleanTarget := ""
+		if targetPython != "" {
+			cleanTarget = filepath.Clean(targetPython)
+		}
+		for _, relDir := range spec.ProjectEnvRelPaths {
+			dir := filepath.Join(plan.projectRoot, filepath.FromSlash(relDir))
+			if toolchain.IsThirdPartyIDEToolPath(dir, plan.managedToolsDir) {
+				continue
+			}
+			for _, name := range pythonNames {
+				pyCand := filepath.Join(dir, name)
+				if cleanTarget != "" && filepath.Clean(pyCand) == cleanTarget {
+					continue
+				}
+				if !isExecFile(pyCand) || toolchain.IsThirdPartyIDEToolPath(pyCand, plan.managedToolsDir) {
+					continue
+				}
+				if hasMod, _ := workspace.PythonModuleExists(ctx, pyCand, "debugpy", true); hasMod {
+					return pyCand, "", "", toolchain.SourceProjectEnv, noop, true
+				}
+			}
+		}
+	}
+
+	// 4. Isolated System PATH (takes priority over IDE-managed fallback!).
+	if pathBin, err := plan.mgr.LookPathFiltered(spec.BinaryName); err == nil && pathBin != "" {
+		return launcherFromPath(pathBin, "", toolchain.SourceSystemPATH, noop)
+	}
+
+	// 5. NativeIDEA IDE-managed fallback (atomically acquired inside coord.ioMu).
+	res, rel := plan.mgr.ResolveAndAcquire(spec, toolchain.ResolveOptions{
+		Mode:        toolchain.ModeManagedOnly,
+		ProjectRoot: plan.projectRoot,
+	})
+	if res.Found && res.Path != "" {
+		return launcherFromPath(res.Path, res.Version, toolchain.SourceIDEManaged, rel)
+	}
+	rel()
+	return "", "", "", toolchain.SourceNone, noop, false
+}
+
+// resolveManagedDebugpyAdapter resolves NativeIDEA's managed debugpy adapter.
+func resolveManagedDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterCmd, version string, isManaged bool) {
+	py, cmd, ver, src, ok := resolveDebugpyAdapter(plan)
+	if !ok || src != toolchain.SourceIDEManaged {
+		return "", "", "", false
+	}
+	return py, cmd, ver, true
+}
+
+type preResolvedDebugpy struct {
+	set        bool
+	adapterPy  string
+	adapterCmd string
 }
 
 func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
 	root string, breakpoints godebug.Breakpoints, grace time.Duration) (*godebug.Client, func(context.Context) error, string, error) {
+	return startPythonDebugClientFromPlanWithAdapter(ctx, plan, root, breakpoints, grace, preResolvedDebugpy{})
+}
+
+func startPythonDebugClientFromPlanWithAdapter(ctx context.Context, plan pythonDebugPlan,
+	root string, breakpoints godebug.Breakpoints, grace time.Duration, pre preResolvedDebugpy) (*godebug.Client, func(context.Context) error, string, error) {
 	if plan.err != nil {
 		return nil, nil, "", plan.err
+	}
+	adapterEnv := func(base []string) []string {
+		return toolchain.MergeAndCleanEnv(os.Environ(), base, plan.managedToolsDir)
+	}
+	// selectDebugpyLauncher respects strict priority:
+	//  1. Explicit user custom path (SourceCustom)
+	//  2. Project target Python if it already has debugpy installed
+	//  3. Project-env / isolated System PATH debugpy (SourceProjectEnv / SourceSystemPATH)
+	//  4. NativeIDEA managed debugpy venv/launcher fallback (SourceIDEManaged)
+	selectDebugpyLauncher := func(targetPython string) (adapterPy, adapterCmd string) {
+		if pre.set {
+			return pre.adapterPy, pre.adapterCmd
+		}
+		resPy, resCmd, _, _, rel, found := resolveAndAcquireDebugpyLauncher(ctx, plan, targetPython)
+		if rel != nil {
+			rel()
+		}
+		if found {
+			return resPy, resCmd
+		}
+		return targetPython, ""
 	}
 	if plan.remote {
 		attachCfg := plan.attach
@@ -185,7 +415,18 @@ func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
 		}
 		address := net.JoinHostPort(attachCfg.Host, strconv.Itoa(attachCfg.Port))
 		if attachCfg.Listen {
-			client, err := godebug.StartDebugpyAdapter(ctx, attachCfg.Python, attachCfg.Directory, attachCfg.Environment, grace)
+			adapterPy, adapterCmd := selectDebugpyLauncher(attachCfg.Python)
+			var (
+				client *godebug.Client
+				err    error
+			)
+			if adapterCmd != "" {
+				attachCfg.AdapterCommand = adapterCmd
+				client, err = godebug.StartDebugpyAdapterCommand(ctx, adapterCmd, nil, attachCfg.Directory, adapterEnv(attachCfg.Environment), grace)
+			} else {
+				attachCfg.AdapterPython = adapterPy
+				client, err = godebug.StartDebugpyAdapter(ctx, adapterPy, attachCfg.Directory, adapterEnv(attachCfg.Environment), grace)
+			}
 			if err != nil {
 				return nil, nil, "", err
 			}
@@ -211,7 +452,16 @@ func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
 	if plan.factory != nil {
 		client, err = plan.factory(ctx, launchCfg)
 	} else {
-		client, err = godebug.StartDebugpyAdapter(ctx, launchCfg.Python, launchCfg.Directory, launchCfg.Environment, grace)
+		adapterPy, adapterCmd := selectDebugpyLauncher(launchCfg.Python)
+		if adapterCmd != "" {
+			launchCfg.AdapterCommand = adapterCmd
+			client, err = godebug.StartDebugpyAdapterCommand(ctx, adapterCmd, nil, launchCfg.Directory, adapterEnv(launchCfg.Environment), grace)
+		} else {
+			if adapterPy != launchCfg.Python {
+				launchCfg.AdapterPython = adapterPy
+			}
+			client, err = godebug.StartDebugpyAdapter(ctx, adapterPy, launchCfg.Directory, adapterEnv(launchCfg.Environment), grace)
+		}
 	}
 	if err != nil {
 		return nil, nil, "", err

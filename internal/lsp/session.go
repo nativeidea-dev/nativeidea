@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // SessionState describes the lifecycle state of a managed LSP Session.
@@ -30,14 +33,15 @@ type StreamOpener func(ctx context.Context) (io.ReadWriteCloser, func(), error)
 
 // SessionOptions configures trust gating, restart backoff, and idle unload.
 type SessionOptions struct {
-	Root         string
-	Spec         ServerSpec
-	Executable   string
-	Args         []string
-	Env          []string
-	Trusted      func() bool
-	StreamOpener StreamOpener // Optional custom opener (used for remote streams & tests)
-	Hooks        ClientHooks
+	Root            string
+	Spec            ServerSpec
+	Executable      string
+	Args            []string
+	Env             []string
+	ManagedToolsDir string
+	Trusted         func() bool
+	StreamOpener    StreamOpener // Optional custom opener (used for remote streams & tests)
+	Hooks           ClientHooks
 	// InitialConfiguration, when non-nil, returns workspace/didChangeConfiguration settings
 	// pushed immediately after initialize/initialized (e.g. Python interpreter config).
 	InitialConfiguration func() any
@@ -47,6 +51,16 @@ type SessionOptions struct {
 	MaxRestarts    int
 	BackoffWindow  time.Duration
 	IdleTimeout    time.Duration
+
+	// AcquireResources, when non-nil, is called right before spawning a child
+	// process for a session generation and returns an idempotent release function
+	// invoked ONLY after that exact generation's child process has exited.
+	AcquireResources func() func()
+
+	// BeforeStart, when non-nil, runs at the beginning of startGeneration before
+	// spawning the child process (e.g. awaiting project-level teardown of a
+	// previous JDT.LS instance so two instances never overlap).
+	BeforeStart func(ctx context.Context) error
 
 	OnStateChange func(serverID string, state SessionState, err error)
 }
@@ -66,26 +80,33 @@ func (s stdioStream) Close() error {
 	return errors.Join(err1, err2)
 }
 
+var sessionInstanceSeq atomic.Uint64
+
 // Session manages the full lifecycle of a single language server: trust gating,
 // crash restart with bounded backoff, configurable idle unload, document
 // re-synchronization after restart, and bounded log history.
 type Session struct {
-	opts SessionOptions
+	opts       SessionOptions
+	instanceID uint64
 
-	mu           sync.Mutex
-	state        SessionState
-	startingCh   chan struct{}
-	stopCh       chan struct{}
-	client       *Client
-	stopProc     func()
-	intentional  bool
-	restarts     []time.Time
-	lastActivity time.Time
-	idleTimer    *time.Timer
-	trackedDocs  map[string]OpenDocument
-	logs         []string
-	lastErr      error
-	generation   uint64
+	mu             sync.Mutex
+	state          SessionState
+	startingCh     chan struct{}
+	startingCancel context.CancelFunc
+	procExitDone   chan struct{}
+	activeCleanups map[chan struct{}]struct{}
+	stopCh         chan struct{}
+	client         *Client
+	stopProc       func()
+	docFilter      func(uri string) bool
+	intentional    bool
+	restarts       []time.Time
+	lastActivity   time.Time
+	idleTimer      *time.Timer
+	trackedDocs    map[string]OpenDocument
+	logs           []string
+	lastErr        error
+	generation     uint64
 }
 
 const maxLogEntries = 200
@@ -107,9 +128,18 @@ func NewSession(opts SessionOptions) *Session {
 	}
 	return &Session{
 		opts:        opts,
+		instanceID:  sessionInstanceSeq.Add(1),
 		state:       StateStopped,
 		trackedDocs: make(map[string]OpenDocument),
 	}
+}
+
+// InstanceID returns the unique monotonic identifier of this Session instance.
+func (s *Session) InstanceID() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.instanceID
 }
 
 // Spec returns the session's ServerSpec.
@@ -123,6 +153,24 @@ func (s *Session) Args() []string { return slices.Clone(s.opts.Args) }
 
 // Env returns a copy of the extra environment variables configured for this session.
 func (s *Session) Env() []string { return slices.Clone(s.opts.Env) }
+
+// SetDocumentFilter installs a dynamic per-URI routing check consulted before
+// replaying trackedDocs after EnsureStarted finishes (P2-D).
+func (s *Session) SetDocumentFilter(fn func(uri string) bool) {
+	s.mu.Lock()
+	s.docFilter = fn
+	s.mu.Unlock()
+}
+
+func (s *Session) isDocumentAllowed(uri string) bool {
+	s.mu.Lock()
+	fn := s.docFilter
+	s.mu.Unlock()
+	if fn == nil {
+		return true
+	}
+	return fn(uri)
+}
 
 // NotifyConfiguration sends workspace/didChangeConfiguration to the running client, if any.
 func (s *Session) NotifyConfiguration(ctx context.Context, settings any) error {
@@ -229,16 +277,97 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		return nil, ErrUntrustedProject
 	}
 
+	if s.opts.BeforeStart != nil {
+		if err := s.opts.BeforeStart(ctx); err != nil {
+			s.mu.Lock()
+			superseded := s.generation != gen || s.intentional
+			if !superseded {
+				s.state = StateStopped
+				s.lastErr = err
+			}
+			s.mu.Unlock()
+			if superseded {
+				return nil, ErrServerStopped
+			}
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	if s.generation != gen || s.intentional || !s.isTrusted() {
+		s.mu.Unlock()
+		return nil, ErrServerStopped
+	}
+	s.mu.Unlock()
+
+	var releaseGen func()
+	if s.opts.AcquireResources != nil {
+		releaseGen = s.opts.AcquireResources()
+	}
+
+	initCtx, initCancel := context.WithCancel(ctx)
 	opener := s.opts.StreamOpener
 	if opener == nil {
 		opener = s.openStdioProcess
 	}
-	stream, cleanup, err := opener(ctx)
+	stream, rawCleanup, err := opener(initCtx)
 	if err != nil {
+		initCancel()
+		if releaseGen != nil {
+			releaseGen()
+		}
+		// P2-07: Check generation under lock before emitting StateFailed so a
+		// late-failing old opener can NEVER overwrite a newer healthy generation.
+		s.mu.Lock()
+		superseded := s.generation != gen || s.intentional
+		if !superseded {
+			s.state = StateFailed
+			s.lastErr = err
+		}
+		s.mu.Unlock()
+		if superseded {
+			return nil, ErrServerStopped
+		}
 		s.appendLog("start failed: " + err.Error())
-		s.setState(StateFailed, err)
+		s.notifyState(StateFailed, err)
 		return nil, err
 	}
+
+	procExitDone := make(chan struct{})
+	var releaseOnce sync.Once
+	cleanupAndRelease := func() {
+		releaseOnce.Do(func() {
+			if rawCleanup != nil {
+				rawCleanup()
+			}
+			if releaseGen != nil {
+				releaseGen()
+			}
+			s.mu.Lock()
+			delete(s.activeCleanups, procExitDone)
+			s.mu.Unlock()
+			close(procExitDone)
+		})
+	}
+
+	// Register process cancel/cleanup handles BEFORE awaiting initialize so Stop
+	// or RevokeTrust mid-initialize always tears down the spawned process and
+	// waits for cmd.Wait() before releasing this generation's shared refs.
+	s.mu.Lock()
+	if s.generation != gen || s.intentional || !s.isTrusted() {
+		s.mu.Unlock()
+		initCancel()
+		_ = stream.Close()
+		cleanupAndRelease()
+		return nil, ErrServerStopped
+	}
+	if s.activeCleanups == nil {
+		s.activeCleanups = make(map[chan struct{}]struct{})
+	}
+	s.activeCleanups[procExitDone] = struct{}{}
+	s.startingCancel = initCancel
+	s.stopProc = cleanupAndRelease
+	s.procExitDone = procExitDone
+	s.mu.Unlock()
 
 	hooks := s.opts.Hooks
 	origLog := hooks.OnLogMessage
@@ -249,18 +378,44 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		}
 	}
 
-	client, err := StartClient(ctx, s.opts.Root, s.opts.Spec, stream, hooks)
+	client, err := StartClient(initCtx, s.opts.Root, s.opts.Spec, stream, hooks)
+	initCancel()
 	if err != nil {
-		if cleanup != nil {
-			cleanup()
+		s.mu.Lock()
+		wasStopped := s.generation != gen || s.intentional
+		if s.generation == gen {
+			s.startingCancel = nil
+			s.stopProc = nil
+			s.procExitDone = nil
+		}
+		s.mu.Unlock()
+
+		cleanupAndRelease()
+
+		// P2-4: Re-check generation under lock AFTER slow cleanup so a late-failing
+		// old generation can NEVER overwrite a newer running generation's state!
+		s.mu.Lock()
+		superseded := wasStopped || s.generation != gen || s.intentional
+		if !superseded {
+			if ctx.Err() != nil {
+				s.state = StateStopped
+				s.lastErr = nil
+			} else {
+				s.state = StateFailed
+				s.lastErr = err
+			}
+		}
+		s.mu.Unlock()
+		if superseded {
+			return nil, ErrServerStopped
 		}
 		if ctx.Err() != nil {
 			s.appendLog("initialize canceled: " + err.Error())
-			s.setState(StateStopped, nil)
+			s.notifyState(StateStopped, nil)
 			return nil, err
 		}
 		s.appendLog("initialize failed: " + err.Error())
-		s.setState(StateFailed, err)
+		s.notifyState(StateFailed, err)
 		return nil, err
 	}
 
@@ -268,13 +423,13 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	if s.generation != gen || s.intentional || !s.isTrusted() {
 		s.mu.Unlock()
 		_ = client.Close()
-		if cleanup != nil {
-			cleanup()
-		}
+		cleanupAndRelease()
 		return nil, ErrServerStopped
 	}
 	s.client = client
-	s.stopProc = cleanup
+	s.stopProc = cleanupAndRelease
+	s.startingCancel = nil
+	s.procExitDone = procExitDone
 	s.state = StateRunning
 	s.lastErr = nil
 	if s.stopCh == nil {
@@ -298,12 +453,30 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		}
 	}
 
-	// Re-sync any previously open documents onto the fresh server.
+	// Re-sync any previously open documents onto the fresh server, re-checking
+	// BOTH live trackedDocs membership AND current router document routing right
+	// before each DidOpen so documents invalidated while EnsureStarted was in
+	// flight are NEVER sent to deselected servers (P2-D).
 	for _, doc := range docs {
-		_ = client.DidOpen(ctx, doc.URI, doc.LanguageID, doc.Revision, doc.Text)
+		if !s.isDocumentAllowed(doc.URI) {
+			s.UntrackDocument(doc.URI)
+			continue
+		}
+		s.mu.Lock()
+		latest, stillTracked := s.trackedDocs[doc.URI]
+		stillCurrent := s.generation == gen && s.client == client
+		s.mu.Unlock()
+		if !stillTracked || !stillCurrent {
+			continue
+		}
+		if !s.isDocumentAllowed(latest.URI) {
+			s.UntrackDocument(latest.URI)
+			continue
+		}
+		_ = client.DidOpen(ctx, latest.URI, latest.LanguageID, latest.Revision, latest.Text)
 	}
 
-	go s.watchDisconnect(client, cleanup, gen, stopCh)
+	go s.watchDisconnect(client, cleanupAndRelease, gen, stopCh)
 	return client, nil
 }
 
@@ -472,25 +645,59 @@ func (s *Session) Restart(ctx context.Context) (*Client, error) {
 	return s.EnsureStarted(ctx)
 }
 
-// RevokeTrust immediately stops the server session when Project Trust is revoked.
-func (s *Session) RevokeTrust() {
+// RevokeTrustAsync immediately marks the session stopped/unusable with ZERO
+// blocking on the caller's thread (e.g. NSGo UI engine thread) and runs
+// process-tree teardown asynchronously, returning a channel that closes ONLY
+// after the process tree and any detached descendants have actually exited and
+// released their generation-bound shared refs (P1-B, P2-C).
+func (s *Session) RevokeTrustAsync() <-chan struct{} {
 	s.appendLog("stopping server: project trust revoked")
-	s.Stop(context.Background())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	done := s.StopAsync(shutdownCtx)
+	go func() {
+		<-done
+		cancel()
+	}()
+	return done
 }
 
-// Stop gracefully stops the running server without triggering crash restart.
-func (s *Session) Stop(ctx context.Context) {
+// RevokeTrust immediately stops the server session when Project Trust is
+// revoked and waits until the child process tree has exited.
+func (s *Session) RevokeTrust() {
+	<-s.RevokeTrustAsync()
+}
+
+// StopAsync immediately marks the session stopped (blocking no new callers and
+// preventing any new RPCs on the old client) with ZERO blocking on the caller's
+// thread, runs graceful shutdown bounded by shutdownCtx, kills the process
+// tree, and returns a channel that closes ONLY after the real process tree has
+// exited and generation-bound shared resources have been released (P1-B, P2-C).
+func (s *Session) StopAsync(shutdownCtx context.Context) <-chan struct{} {
 	s.mu.Lock()
 	s.intentional = true
 	s.generation++
+	stopGen := s.generation
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
 	}
+	initCancel := s.startingCancel
 	client := s.client
 	cleanup := s.stopProc
+	exitDone := s.procExitDone
+	pendingExits := make([]chan struct{}, 0, len(s.activeCleanups)+1)
+	if exitDone != nil {
+		pendingExits = append(pendingExits, exitDone)
+	}
+	for ch := range s.activeCleanups {
+		if ch != exitDone {
+			pendingExits = append(pendingExits, ch)
+		}
+	}
+	s.startingCancel = nil
 	s.client = nil
 	s.stopProc = nil
+	s.procExitDone = nil
 	if s.stopCh != nil {
 		close(s.stopCh)
 		s.stopCh = nil
@@ -498,13 +705,69 @@ func (s *Session) Stop(ctx context.Context) {
 	s.state = StateStopped
 	s.mu.Unlock()
 
-	if client != nil {
-		_ = client.Shutdown(ctx)
+	if initCancel != nil {
+		initCancel()
 	}
-	if cleanup != nil {
-		cleanup()
+
+	notifyIfStillStopped := func() {
+		s.mu.Lock()
+		stillSame := s.generation == stopGen && s.state == StateStopped
+		s.mu.Unlock()
+		if stillSame {
+			s.notifyState(StateStopped, nil)
+		}
 	}
-	s.notifyState(StateStopped, nil)
+
+	realDone := make(chan struct{})
+	if client == nil && cleanup == nil && len(pendingExits) == 0 {
+		notifyIfStillStopped()
+		close(realDone)
+		return realDone
+	}
+
+	if shutdownCtx == nil {
+		shutdownCtx = context.Background()
+	}
+	go func() {
+		defer close(realDone)
+		if client != nil {
+			_ = client.Shutdown(shutdownCtx)
+		}
+		if cleanup != nil {
+			cleanup()
+		}
+		for _, ch := range pendingExits {
+			if ch != nil {
+				<-ch
+			}
+		}
+		notifyIfStillStopped()
+	}()
+	return realDone
+}
+
+// Stop gracefully stops the running (or initializing) server without
+// triggering crash restart, waiting until the child process has exited (or ctx
+// expires, while keeping background reaping alive until real exit).
+func (s *Session) Stop(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	beforeGen := s.generation
+	s.mu.Unlock()
+	realDone := s.StopAsync(ctx)
+	stopGen := beforeGen + 1
+	select {
+	case <-realDone:
+	case <-ctx.Done():
+		s.mu.Lock()
+		stillSame := s.generation == stopGen && s.state == StateStopped
+		s.mu.Unlock()
+		if stillSame {
+			s.notifyState(StateStopped, nil)
+		}
+	}
 }
 
 // Client returns the currently active Client if running, or nil.
@@ -542,19 +805,23 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	}
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := procutil.CommandContext(procCtx, exe, args...)
+	procutil.ConfigureProcessGroup(cmd)
+	sentinel := procutil.PrepareSentinel(cmd)
 	cmd.Dir = s.opts.Root
 	cmd.WaitDelay = time.Second
-	if len(s.opts.Env) > 0 {
-		cmd.Env = append(cmd.Environ(), s.opts.Env...)
-	}
+	// P1-4: Merge os.Environ() with s.opts.Env and uniformly sanitize PATH so
+	// LSP child processes never inherit third-party IDE/legacy PATH entries.
+	cmd.Env = toolpath.MergeAndCleanEnv(os.Environ(), s.opts.Env, s.opts.ManagedToolsDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
@@ -562,6 +829,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
@@ -569,9 +837,48 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
+	tree := procutil.AttachProcessTreeWithSentinel(cmd, sentinel)
+
+	// P1-D: Capture any detached setsid/setpgid descendants spawned right after
+	// launch while the launcher is still alive (before potential reparenting to PID 1).
+	snapStop := make(chan struct{})
+	if tree != nil {
+		go func() {
+			for _, d := range []time.Duration{40 * time.Millisecond, 150 * time.Millisecond} {
+				select {
+				case <-snapStop:
+					return
+				case <-time.After(d):
+					tree.SnapshotDescendants()
+				}
+			}
+		}()
+	}
+
+	// P1-6: Pump real OS stdout through an io.Pipe so Conn.Close() can unblock
+	// readLoop immediately via pipeR.Close() while our pump continues waiting for
+	// true OS stdout EOF from EVERY descendant (including detached setsid/setpgid
+	// children that inherited protocol stdout/stderr pipes!).
+	pipeR, pipeW := io.Pipe()
+	stdoutEOF := make(chan struct{})
+	go func() {
+		defer close(stdoutEOF)
+		defer pipeW.Close()
+		buf := make([]byte, 32*1024)
+		for {
+			n, rErr := stdout.Read(buf)
+			if n > 0 {
+				_, _ = pipeW.Write(buf[:n])
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
 
 	stderrDone := make(chan struct{})
 	go func() {
@@ -586,6 +893,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	go func() {
 		defer close(waitDone)
 		<-stderrDone
+		<-stdoutEOF
 		_ = cmd.Wait()
 		cancel()
 	}()
@@ -593,26 +901,46 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	var stopOnce sync.Once
 	cleanup := func() {
 		stopOnce.Do(func() {
-			cancel()
-			_ = stdin.Close()
-			_ = stdout.Close()
-			t1 := time.NewTimer(3 * time.Second)
-			select {
-			case <-waitDone:
-				t1.Stop()
-			case <-t1.C:
-				if cmd.Process != nil {
-					_ = cmd.Process.Kill()
+			close(snapStop)
+			defer func() {
+				_ = stdout.Close()
+				if tree != nil {
+					_ = tree.Close()
 				}
-				t2 := time.NewTimer(time.Second)
+			}()
+			// P1-02 & P1-6: Close stdin + consumer pipeR, terminate the entire
+			// process group/Job Object, and NEVER return until cmd.Wait(),
+			// stderrDone, true OS stdoutEOF (covering detached setsid children
+			// holding protocol streams!), AND !tree.Alive() all confirm exit.
+			_ = stdin.Close()
+			_ = pipeR.Close()
+			if tree != nil {
+				_ = tree.Kill()
+			}
+			cancel()
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+		waitLoop:
+			for {
 				select {
 				case <-waitDone:
-					t2.Stop()
-				case <-t2.C:
+					break waitLoop
+				case <-ticker.C:
+					if tree != nil {
+						_ = tree.Kill()
+					}
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
 				}
+			}
+			<-stdoutEOF
+			for tree != nil && tree.Alive() {
+				_ = tree.Kill()
+				time.Sleep(25 * time.Millisecond)
 			}
 		})
 	}
 
-	return stdioStream{Reader: stdout, WriteCloser: stdin, closeExtra: stdout.Close}, cleanup, nil
+	return stdioStream{Reader: pipeR, WriteCloser: stdin, closeExtra: pipeR.Close}, cleanup, nil
 }

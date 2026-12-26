@@ -224,8 +224,15 @@ func TestJDTLSInitOptionsReceivesManagedJavaDebugOSGiBundle(t *testing.T) {
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 680))
 
-	custom := readOnUI(app, func() lspSessionCustomization {
-		return w.lspSessionCustomizationFor(w.project.Get(), lsp.ServerSpec{ID: "jdtls"})
+	// cachedJavaDebugBundleJAR is non-blocking on cold cache; wait cleanly for
+	// the background refresh to populate jdtls InitOptions["bundles"].
+	var custom lspSessionCustomization
+	app.WaitUntil(uiWait, func() bool {
+		custom = readOnUI(app, func() lspSessionCustomization {
+			return w.lspSessionCustomizationFor(w.project.Get(), lsp.ServerSpec{ID: "jdtls"})
+		})
+		bundles, ok := custom.InitOptions["bundles"].([]string)
+		return ok && len(bundles) == 1 && strings.HasSuffix(bundles[0], "com.microsoft.java.debug.plugin-0.53.2.jar")
 	})
 	bundles, ok := custom.InitOptions["bundles"].([]string)
 	if !ok || len(bundles) != 1 || !strings.HasSuffix(bundles[0], "com.microsoft.java.debug.plugin-0.53.2.jar") {

@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
@@ -22,6 +25,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/livetemplates"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/macros"
 	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/postfix"
@@ -142,6 +146,7 @@ type workbench struct {
 	lightEdit                    *core.Signal[bool]
 	auxiliaryEditor              bool
 	disposed                     bool
+	disposedAtomic               atomic.Bool
 	active                       *core.Memo[*buffer]
 	tabs                         *core.Memo[[]*buffer]
 	group                        *core.Signal[*editorGroup]
@@ -232,6 +237,16 @@ type workbench struct {
 	lspRevision                  *core.Signal[uint64]
 	toolchain                    *toolchain.Manager
 	lsToolsCache                 *languageToolsDiscoveryCache
+	activeToolSessions           *activeToolSessionTracker
+	liveToolPolicy               *liveToolPolicyState
+	activeRoutersMu              sync.RWMutex
+	activeRouters                map[*lsp.Router]struct{}
+	autoToolSyncForTest          bool
+	onJDTLSResolveForTest        func()
+	autoToolSyncDebounce         time.Duration
+	autoToolSyncWatchInterval    time.Duration
+	autoToolSyncRecheckInterval  time.Duration
+	autoToolSyncOnDone           func(projectToolSyncReport)
 	pythonPreferences            *core.Persisted[pythonGlobalPreferences]
 	pythonProjectPreferences     *core.Persisted[map[string]pythonProjectPreferences]
 	pythonRuff                   *core.Persisted[pythonRuffSettings]
@@ -430,6 +445,13 @@ type workbench struct {
 	recentFilesDirty             bool
 	recentFilesStop              func() bool
 	lspResolveCache              map[lspResolveCacheKey]lspResolveCacheEntry
+	lspResolvePending            map[lspResolveCacheKey]bool
+	javaDebugBundleCacheMu       sync.RWMutex
+	javaDebugBundleCacheMgr      *toolchain.Manager
+	javaDebugBundleCacheVer      uint64
+	javaDebugBundleCachePath     string
+	javaDebugBundleCacheLoaded   bool
+	javaDebugBundleCachePending  bool
 	lineJump                     *lineJump
 	actions                      actionCatalog
 	pendingActionArgs            json.RawMessage

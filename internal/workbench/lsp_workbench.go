@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -126,13 +127,14 @@ func normalizeLSPGlobalPreferencesForToolsDir(p languageServersGlobalPreferences
 	}
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		cfg.PinnedVersion = strings.TrimSpace(cfg.PinnedVersion)
 		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, managedToolsDir) {
 			cfg.CustomPath = ""
 			if cfg.Mode == toolchain.ModeCustom {
 				cfg.Mode = ""
 			}
 		}
-		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
+		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" && cfg.PinnedVersion == "" {
 			delete(out.Overrides, id)
 		} else {
 			out.Overrides[id] = cfg
@@ -168,13 +170,14 @@ func normalizeLSPProjectPreferencesForToolsDir(p languageServersProjectPreferenc
 	out := cloneLSPProjectPreferences(p)
 	for id, cfg := range out.Overrides {
 		cfg.CustomPath = strings.TrimSpace(cfg.CustomPath)
+		cfg.PinnedVersion = strings.TrimSpace(cfg.PinnedVersion)
 		if toolchain.IsThirdPartyIDEToolPath(cfg.CustomPath, managedToolsDir) {
 			cfg.CustomPath = ""
 			if cfg.Mode == toolchain.ModeCustom {
 				cfg.Mode = ""
 			}
 		}
-		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" {
+		if cfg.Disabled == nil && cfg.Mode == "" && cfg.CustomPath == "" && cfg.PinnedVersion == "" {
 			delete(out.Overrides, id)
 		} else {
 			out.Overrides[id] = cfg
@@ -216,6 +219,12 @@ type lspLogDialogState struct {
 	lines      []string
 }
 
+type lspDeliveredDoc struct {
+	serverKeyByID  map[string]string
+	serverRevByID  map[string]uint64
+	serverTextByID map[string]string
+}
+
 type projectLSP struct {
 	router          *lsp.Router
 	revision        *core.Signal[uint64]
@@ -224,6 +233,8 @@ type projectLSP struct {
 	promptedMissing map[string]bool
 	installing      map[string]bool
 	openedDocs      map[string]lspSyncedDoc
+	desiredDocs     map[string]lspSyncedDoc
+	deliveredDocs   map[string]*lspDeliveredDoc
 
 	ctx       context.Context
 	opsMu     sync.Mutex
@@ -231,24 +242,33 @@ type projectLSP struct {
 	opsNotify chan struct{}
 	opsClosed bool
 
-	mu              sync.Mutex
-	trusted         atomic.Bool
-	pythonConfig    map[string]any
-	serverConfigs   map[string]map[string]any
-	statusByServer  map[string]lsp.SessionState
-	manuallyStopped map[string]bool
-	logsByServer    map[string][]string
+	mu                  sync.Mutex
+	trusted             atomic.Bool
+	jdtlsReloadGen      atomic.Uint64
+	jdtlsReloadMu       sync.Mutex
+	jdtlsReloadInflight *jdtlsReloadFlight
+	jdtlsTeardownDone   chan struct{}
+	jdtlsLastConfigFP   string
+	pythonConfig        map[string]any
+	serverConfigs       map[string]map[string]any
+	statusByServer      map[string]lsp.SessionState
+	manuallyStopped     map[string]bool
+	logsByServer        map[string][]string
 }
 
 func newProjectLSP(cx *core.Scope, ctx context.Context, onDiagnostics func(uri string, merged []lsp.Diagnostic)) *projectLSP {
+	router := lsp.NewRouter(onDiagnostics)
+	router.SetStrictAuxiliaryRouting(true)
 	p := &projectLSP{
-		router:          lsp.NewRouter(onDiagnostics),
+		router:          router,
 		revision:        core.NewSignal[uint64](cx, 0),
 		diagnostics:     core.NewSignalFunc(cx, map[string][]lspDiagnosticItem{}, nil),
 		logDialog:       core.NewSignal[*lspLogDialogState](cx, nil),
 		promptedMissing: make(map[string]bool),
 		installing:      make(map[string]bool),
 		openedDocs:      make(map[string]lspSyncedDoc),
+		desiredDocs:     make(map[string]lspSyncedDoc),
+		deliveredDocs:   make(map[string]*lspDeliveredDoc),
 		ctx:             ctx,
 		opsNotify:       make(chan struct{}, 1),
 		serverConfigs:   make(map[string]map[string]any),
@@ -420,16 +440,179 @@ func (p *projectLSP) revokeTrust() {
 		return
 	}
 	p.trusted.Store(false)
-	p.router.RevokeTrust()
+	// P1-B: Never block the NSGo UI engine thread waiting for LSP/JDT.LS
+	// shutdown or stdout EOF! Immediately mark all sessions revoked/stopped
+	// synchronously and register the real-exit channel on the project teardown
+	// barrier while background teardown preserves shared refs until real exit.
+	teardownDone := p.router.RevokeTrustAsync()
+	p.registerJDTLSTeardown(func() {
+		<-teardownDone
+	})
 	p.openedDocs = make(map[string]lspSyncedDoc)
 	p.diagnostics.Set(map[string][]lspDiagnosticItem{})
 	p.mu.Lock()
+	clear(p.desiredDocs)
+	clear(p.deliveredDocs)
 	for id := range p.statusByServer {
 		p.statusByServer[id] = lsp.StateStopped
 	}
 	clear(p.manuallyStopped)
 	p.mu.Unlock()
 	p.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (p *projectLSP) setDesiredDocument(uri string, doc lspSyncedDoc) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	copied := lspSyncedDoc{
+		languageID:    doc.languageID,
+		revision:      doc.revision,
+		text:          doc.text,
+		serversKey:    doc.serversKey,
+		serverKeyByID: maps.Clone(doc.serverKeyByID),
+	}
+	p.desiredDocs[uri] = copied
+	deliv := p.deliveredDocs[uri]
+	if deliv == nil {
+		return len(copied.serverKeyByID) > 0
+	}
+	if len(deliv.serverKeyByID) != len(copied.serverKeyByID) {
+		return true
+	}
+	for sid, key := range copied.serverKeyByID {
+		if deliv.serverKeyByID[sid] != key ||
+			deliv.serverRevByID[sid] != copied.revision ||
+			deliv.serverTextByID[sid] != copied.text {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *projectLSP) clearDesiredDocument(uri string) {
+	p.mu.Lock()
+	delete(p.desiredDocs, uri)
+	p.mu.Unlock()
+}
+
+// syncDocumentOnWorker reconciles deliveredDocs[uri] toward the latest
+// desiredDocs[uri] on the async worker goroutine (P1-A & P2-3). Separating
+// desired state from actually delivered state guarantees consecutive tab opens
+// and config refreshes NEVER drop didOpen/didChange, while deselected servers
+// (e.g. removed Ruff markers) NEVER receive stale didOpen/didChange.
+func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
+	if p == nil || !p.trusted.Load() {
+		return
+	}
+	p.mu.Lock()
+	desired, wantOpen := p.desiredDocs[uri]
+	if wantOpen {
+		desired.serverKeyByID = maps.Clone(desired.serverKeyByID)
+	}
+	deliv := p.deliveredDocs[uri]
+	var prevKeys map[string]string
+	var prevRevs map[string]uint64
+	var prevTexts map[string]string
+	if deliv != nil {
+		prevKeys = maps.Clone(deliv.serverKeyByID)
+		prevRevs = maps.Clone(deliv.serverRevByID)
+		prevTexts = maps.Clone(deliv.serverTextByID)
+	}
+	p.mu.Unlock()
+
+	if !wantOpen {
+		if len(prevKeys) == 0 {
+			return
+		}
+		removed := make([]string, 0, len(prevKeys))
+		for sid := range prevKeys {
+			removed = append(removed, sid)
+		}
+		slices.Sort(removed)
+		for _, sid := range removed {
+			_ = p.router.DidCloseServer(ctx, uri, sid)
+		}
+		p.mu.Lock()
+		if _, stillOpen := p.desiredDocs[uri]; !stillOpen {
+			delete(p.deliveredDocs, uri)
+		}
+		p.mu.Unlock()
+		return
+	}
+
+	// 1. Close on any server that was previously delivered to but is no longer desired/allowed.
+	var removed []string
+	for sid := range prevKeys {
+		if _, keep := desired.serverKeyByID[sid]; !keep || !p.router.IsServerAllowedForDocument(uri, sid) {
+			removed = append(removed, sid)
+		}
+	}
+	slices.Sort(removed)
+	for _, sid := range removed {
+		if !p.router.IsServerAllowedForDocument(uri, sid) {
+			_ = p.router.DidCloseServer(ctx, uri, sid)
+		} else {
+			continue
+		}
+		p.mu.Lock()
+		if d := p.deliveredDocs[uri]; d != nil {
+			delete(d.serverKeyByID, sid)
+			delete(d.serverRevByID, sid)
+			delete(d.serverTextByID, sid)
+		}
+		p.mu.Unlock()
+	}
+
+	// 2. Deliver didOpen or didChange for every still-desired & still-allowed server.
+	wantIDs := make([]string, 0, len(desired.serverKeyByID))
+	for sid := range desired.serverKeyByID {
+		wantIDs = append(wantIDs, sid)
+	}
+	slices.Sort(wantIDs)
+	for _, sid := range wantIDs {
+		if ctx.Err() != nil || !p.trusted.Load() {
+			return
+		}
+		if !p.router.IsServerAllowedForDocument(uri, sid) {
+			continue
+		}
+		p.mu.Lock()
+		curDesired, stillOpen := p.desiredDocs[uri]
+		curDesiredKey := ""
+		if stillOpen {
+			curDesiredKey = curDesired.serverKeyByID[sid]
+		}
+		p.mu.Unlock()
+		if !stillOpen || curDesiredKey == "" || !p.router.IsServerAllowedForDocument(uri, sid) {
+			continue
+		}
+
+		prevKey, wasDelivered := prevKeys[sid]
+		var sendErr error
+		if !wasDelivered || prevKey != curDesiredKey {
+			sendErr = p.router.DidOpenServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
+		} else if prevRevs[sid] != curDesired.revision || prevTexts[sid] != curDesired.text {
+			sendErr = p.router.DidChangeServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
+		} else {
+			continue
+		}
+		if sendErr == nil && p.router.IsServerAllowedForDocument(uri, sid) {
+			p.mu.Lock()
+			d := p.deliveredDocs[uri]
+			if d == nil {
+				d = &lspDeliveredDoc{
+					serverKeyByID:  make(map[string]string),
+					serverRevByID:  make(map[string]uint64),
+					serverTextByID: make(map[string]string),
+				}
+				p.deliveredDocs[uri] = d
+			}
+			d.serverKeyByID[sid] = curDesiredKey
+			d.serverRevByID[sid] = curDesired.revision
+			d.serverTextByID[sid] = curDesired.text
+			p.mu.Unlock()
+		}
+	}
 }
 
 func (p *projectLSP) appendLog(serverID, line string) {
@@ -565,8 +748,6 @@ func (w *workbench) toolSpecForLSP(spec lsp.ServerSpec) toolchain.ToolSpec {
 
 type lspResolveCacheKey struct {
 	mgr           *toolchain.Manager
-	mgrVersion    uint64
-	lspRevision   uint64
 	toolID        string
 	binaryName    string
 	preferManaged bool
@@ -575,13 +756,14 @@ type lspResolveCacheKey struct {
 }
 
 type lspResolveCacheEntry struct {
-	res     toolchain.Resolution
-	expires time.Time
+	res        toolchain.Resolution
+	mgrVersion uint64
+	expires    time.Time
 }
 
 const lspResolveCacheTTL = 5 * time.Second
 
-func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+func (w *workbench) lspResolveCacheKeyFor(spec lsp.ServerSpec, opts toolchain.ResolveOptions) (*toolchain.Manager, toolchain.ToolSpec, toolchain.ResolveOptions, lspResolveCacheKey) {
 	toolSpec := w.toolSpecForLSP(spec)
 	if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
 		if filepath.IsAbs(spec.Command) {
@@ -589,35 +771,383 @@ func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.Resolve
 		}
 	}
 	mgr := w.toolchainManager()
-	var lspRev uint64
-	if w.lspRevision != nil {
-		lspRev = w.lspRevision.GetUntracked()
-	}
 	key := lspResolveCacheKey{
 		mgr:           mgr,
-		mgrVersion:    mgr.StateVersion(),
-		lspRevision:   lspRev,
 		toolID:        toolSpec.ID,
 		binaryName:    toolSpec.BinaryName,
 		preferManaged: toolSpec.PreferManaged,
 		opts:          opts,
 		pathEnv:       os.Getenv("PATH"),
 	}
+	return mgr, toolSpec, opts, key
+}
+
+// scheduleAsyncLSPResolve refreshes key off the NSGo engine goroutine and posts
+// the refreshed resolution back via w.cx.Post so cache misses/expirations never
+// block UI rendering on disk I/O or toolchain locks.
+func (w *workbench) scheduleAsyncLSPResolve(mgr *toolchain.Manager, toolSpec toolchain.ToolSpec, opts toolchain.ResolveOptions, key lspResolveCacheKey, targetVer uint64) {
+	if w == nil || w.disposed || w.cx == nil {
+		return
+	}
+	if w.lspResolvePending == nil {
+		w.lspResolvePending = make(map[lspResolveCacheKey]bool, 16)
+	}
+	if w.lspResolvePending[key] {
+		return
+	}
+	w.lspResolvePending[key] = true
+	go func() {
+		if w.disposedAtomic.Load() {
+			return
+		}
+		res := mgr.Resolve(toolSpec, opts)
+		ver := mgr.StateVersion()
+		if ver < targetVer {
+			ver = targetVer
+		}
+		if w.cx == nil {
+			return
+		}
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() {
+				return
+			}
+			delete(w.lspResolvePending, key)
+			if w.lspResolveCache == nil || len(w.lspResolveCache) > 256 {
+				w.lspResolveCache = make(map[lspResolveCacheKey]lspResolveCacheEntry, 32)
+			}
+			prev, hadPrev := w.lspResolveCache[key]
+			w.lspResolveCache[key] = lspResolveCacheEntry{
+				res:        res,
+				mgrVersion: ver,
+				expires:    time.Now().Add(lspResolveCacheTTL),
+			}
+			if !hadPrev || prev.res.Found != res.Found || prev.res.Path != res.Path || prev.res.Version != res.Version || prev.res.Source != res.Source {
+				if w.lspRevision != nil {
+					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			}
+		})
+	}()
+}
+
+// resolveLSPServerNonBlocking never performs synchronous disk I/O on the NSGo
+// engine goroutine: on cache hit it returns the cached resolution, and on miss
+// or stale entry it returns the last known value (or empty) while refreshing
+// asynchronously in the background.
+func (w *workbench) resolveLSPServerNonBlocking(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+	mgr, toolSpec, opts, key := w.lspResolveCacheKeyFor(spec, opts)
+	curVer := mgr.StateVersion()
 	now := time.Now()
 	if w.lspResolveCache != nil {
-		if entry, ok := w.lspResolveCache[key]; ok && now.Before(entry.expires) {
+		if entry, ok := w.lspResolveCache[key]; ok {
+			if entry.mgrVersion != curVer || !now.Before(entry.expires) {
+				w.scheduleAsyncLSPResolve(mgr, toolSpec, opts, key, curVer)
+			}
 			return entry.res
+		}
+	}
+	w.scheduleAsyncLSPResolve(mgr, toolSpec, opts, key, curVer)
+	return toolchain.Resolution{Found: false, Reason: "Checking..."}
+}
+
+func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+	mgr, toolSpec, opts, key := w.lspResolveCacheKeyFor(spec, opts)
+	curVer := mgr.StateVersion()
+	now := time.Now()
+	if w.lspResolveCache != nil {
+		if entry, ok := w.lspResolveCache[key]; ok {
+			if entry.mgrVersion == curVer && now.Before(entry.expires) {
+				return entry.res
+			}
+			// Stale-while-revalidate when manager state version unchanged (TTL expiry)
+			// so UI renders never block on disk I/O; when manager state version
+			// explicitly advanced (install/activate/rollback), refresh immediately.
+			if entry.mgrVersion == curVer {
+				w.scheduleAsyncLSPResolve(mgr, toolSpec, opts, key, curVer)
+				return entry.res
+			}
 		}
 	}
 	res := mgr.Resolve(toolSpec, opts)
 	if w.lspResolveCache == nil || len(w.lspResolveCache) > 256 {
 		w.lspResolveCache = make(map[lspResolveCacheKey]lspResolveCacheEntry, 32)
 	}
-	w.lspResolveCache[key] = lspResolveCacheEntry{res: res, expires: now.Add(lspResolveCacheTTL)}
+	w.lspResolveCache[key] = lspResolveCacheEntry{
+		res:        res,
+		mgrVersion: curVer,
+		expires:    now.Add(lspResolveCacheTTL),
+	}
 	return res
 }
 
+// ancestorDirsWithinRoot walks upward from the directory containing filePath up
+// to (and excluding) projectRoot, returning nested subproject directories from
+// nearest to farthest so marker-gated auxiliary servers (such as Ruff in a
+// nested monorepo submodule sub-a/ruff.toml) activate for files under sub-a/
+// without leaking to sibling directories like sub-b/.
+func ancestorDirsWithinRoot(projectRoot, filePath string) []string {
+	projectRoot = strings.TrimSpace(projectRoot)
+	filePath = strings.TrimSpace(filePath)
+	if projectRoot == "" || filePath == "" {
+		return nil
+	}
+	cleanRoot := filepath.Clean(projectRoot)
+	absFile := filePath
+	if !filepath.IsAbs(absFile) {
+		absFile = filepath.Join(cleanRoot, absFile)
+	}
+	absFile = filepath.Clean(absFile)
+	rel, err := filepath.Rel(cleanRoot, absFile)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	var dirs []string
+	cur := filepath.Dir(absFile)
+	for cur != "" && cur != cleanRoot {
+		relDir, rErr := filepath.Rel(cleanRoot, cur)
+		if rErr != nil || relDir == "." || strings.HasPrefix(relDir, "..") {
+			break
+		}
+		dirs = append(dirs, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return dirs
+}
+
+type jdtlsReloadFlight struct {
+	bundleJar string
+	done      chan struct{}
+	sess      *lsp.Session
+	err       error
+}
+
+// registerJDTLSTeardown chains a new old-JDT.LS teardown channel onto p so ALL
+// JDT.LS start paths (dap_debug.go, lsp_workbench.go, lsp_editor.go via
+// SessionOptions.BeforeStart) wait for teardown completion before spawning a
+// replacement JDT.LS process (P2-2).
+func (p *projectLSP) registerJDTLSTeardown(stopFn func()) chan struct{} {
+	stopDone := make(chan struct{})
+	p.jdtlsReloadMu.Lock()
+	prev := p.jdtlsTeardownDone
+	p.jdtlsTeardownDone = stopDone
+	p.jdtlsReloadMu.Unlock()
+	go func() {
+		defer close(stopDone)
+		if prev != nil {
+			<-prev
+		}
+		if stopFn != nil {
+			stopFn()
+		}
+	}()
+	return stopDone
+}
+
+func (p *projectLSP) setJDTLSLastFingerprint(fp string) {
+	p.jdtlsReloadMu.Lock()
+	p.jdtlsLastConfigFP = fp
+	p.jdtlsReloadMu.Unlock()
+}
+
+func (p *projectLSP) getJDTLSLastFingerprint() string {
+	p.jdtlsReloadMu.Lock()
+	defer p.jdtlsReloadMu.Unlock()
+	return p.jdtlsLastConfigFP
+}
+
+// waitJDTLSTeardown waits for any persisted project-level old JDT.LS teardown
+// to complete (independent of whether the earlier caller's ctx was canceled).
+func (p *projectLSP) waitJDTLSTeardown(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	for {
+		p.jdtlsReloadMu.Lock()
+		ch := p.jdtlsTeardownDone
+		p.jdtlsReloadMu.Unlock()
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+			// Loop to ensure no chained teardown was registered concurrently.
+			p.jdtlsReloadMu.Lock()
+			same := p.jdtlsTeardownDone == ch
+			if same {
+				p.jdtlsTeardownDone = nil
+			}
+			p.jdtlsReloadMu.Unlock()
+			if same {
+				return nil
+			}
+		}
+	}
+}
+
+func (p *projectLSP) hasPendingJDTLSTeardown() bool {
+	if p == nil {
+		return false
+	}
+	p.jdtlsReloadMu.Lock()
+	ch := p.jdtlsTeardownDone
+	p.jdtlsReloadMu.Unlock()
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return false
+	default:
+		return true
+	}
+}
+
+type lspSelectionSnapshot struct {
+	languageID       string
+	filePath         string
+	projectRoot      string
+	markerRoots      []string
+	catalog          []lsp.ServerSpec
+	projectPrimary   map[string]string
+	globalPrimary    map[string]string
+	projectOverrides map[string]lsp.ServerConfig
+	globalOverrides  map[string]lsp.ServerConfig
+	mgrStateVersion  uint64
+}
+
+func (s lspSelectionSnapshot) isServerDisabled(serverID string) bool {
+	if po, ok := s.projectOverrides[serverID]; ok && po.Disabled != nil {
+		return *po.Disabled
+	}
+	if goCfg, ok := s.globalOverrides[serverID]; ok && goCfg.Disabled != nil {
+		return *goCfg.Disabled
+	}
+	return false
+}
+
+func formatServerCfgFingerprint(cfg lsp.ServerConfig, ok bool) string {
+	if !ok {
+		return "-"
+	}
+	dis := "nil"
+	if cfg.Disabled != nil {
+		if *cfg.Disabled {
+			dis = "true"
+		} else {
+			dis = "false"
+		}
+	}
+	return dis + "|" + string(cfg.Mode) + "|" + cfg.CustomPath + "|" + cfg.PinnedVersion
+}
+
+func (s lspSelectionSnapshot) explicitCustomPath(serverID string) string {
+	if po, ok := s.projectOverrides[serverID]; ok && strings.TrimSpace(po.CustomPath) != "" {
+		return strings.TrimSpace(po.CustomPath)
+	}
+	if goCfg, ok := s.globalOverrides[serverID]; ok && strings.TrimSpace(goCfg.CustomPath) != "" {
+		return strings.TrimSpace(goCfg.CustomPath)
+	}
+	return ""
+}
+
+func (s lspSelectionSnapshot) jdtlsFingerprint() string {
+	po, pok := s.projectOverrides["jdtls"]
+	goCfg, gok := s.globalOverrides["jdtls"]
+	return fmt.Sprintf("%s|%s|%s|%s|%s",
+		s.projectRoot,
+		s.projectPrimary["java"],
+		s.globalPrimary["java"],
+		formatServerCfgFingerprint(po, pok),
+		formatServerCfgFingerprint(goCfg, gok),
+	)
+}
+
+func (w *workbench) captureLSPSelectionSnapshot(tree *projectTree, languageID, relPath string) lspSelectionSnapshot {
+	mgr := w.toolchainManager()
+	toolsDir := mgr.ToolsDir()
+	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
+	var project languageServersProjectPreferences
+	root := ""
+	if tree != nil {
+		root = tree.root.Path
+		project = normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir)
+	}
+	projectPrimary := maps.Clone(project.PrimaryByLang)
+	projectOverrides := cloneLSPServerConfigMap(project.Overrides)
+	projectPrimary, projectOverrides = w.applyLanguageSettingsToLSPSelection(root, languageID, projectPrimary, projectOverrides)
+	return lspSelectionSnapshot{
+		languageID:       languageID,
+		filePath:         relPath,
+		projectRoot:      root,
+		markerRoots:      ancestorDirsWithinRoot(root, relPath),
+		catalog:          w.lspCatalog(global.CustomServers),
+		projectPrimary:   projectPrimary,
+		globalPrimary:    maps.Clone(global.PrimaryByLang),
+		projectOverrides: projectOverrides,
+		globalOverrides:  cloneLSPServerConfigMap(global.Overrides),
+		mgrStateVersion:  mgr.StateVersion(),
+	}
+}
+
+// resolveLSPSelectionSnapshot evaluates lsp.SelectServers off the NSGo engine
+// goroutine using mgr.Resolve directly so cold lookups never block the UI thread.
+func resolveLSPSelectionSnapshot(mgr *toolchain.Manager, snap lspSelectionSnapshot) lsp.SelectionPlan {
+	resolver := func(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+		if mgr == nil {
+			return toolchain.Resolution{}
+		}
+		toolSpec, ok := toolchain.LookupSpec(spec.ToolID)
+		if !ok {
+			id := spec.ToolID
+			if id == "" {
+				id = spec.ID
+			}
+			bin := spec.Command
+			if bin != "" {
+				bin = filepath.Base(bin)
+			}
+			toolSpec = toolchain.ToolSpec{ID: id, Name: spec.Name, BinaryName: bin}
+		}
+		if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
+			if filepath.IsAbs(spec.Command) {
+				opts.GlobalCustomPath = spec.Command
+			}
+		}
+		return mgr.Resolve(toolSpec, opts)
+	}
+	return lsp.SelectServers(lsp.SelectionRequest{
+		LanguageID:       snap.languageID,
+		FilePath:         snap.filePath,
+		ProjectRoot:      snap.projectRoot,
+		MarkerRoots:      snap.markerRoots,
+		Catalog:          snap.catalog,
+		ProjectPrimary:   snap.projectPrimary,
+		GlobalPrimary:    snap.globalPrimary,
+		ProjectOverrides: snap.projectOverrides,
+		GlobalOverrides:  snap.globalOverrides,
+		Resolver:         resolver,
+	})
+}
+
 func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath string) lsp.SelectionPlan {
+	return w.selectLSPForFileWithResolver(tree, languageID, relPath, w.resolveLSPServer)
+}
+
+func (w *workbench) selectLSPForFileWithResolver(
+	tree *projectTree,
+	languageID, relPath string,
+	resolver func(lsp.ServerSpec, toolchain.ResolveOptions) toolchain.Resolution,
+) lsp.SelectionPlan {
+	if resolver == nil {
+		resolver = w.resolveLSPServer
+	}
 	toolsDir := w.toolchainManager().ToolsDir()
 	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
 	var project languageServersProjectPreferences
@@ -637,12 +1167,13 @@ func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath stri
 		LanguageID:       languageID,
 		FilePath:         relPath,
 		ProjectRoot:      root,
+		MarkerRoots:      ancestorDirsWithinRoot(root, relPath),
 		Catalog:          w.lspCatalog(global.CustomServers),
 		ProjectPrimary:   projectPrimary,
 		GlobalPrimary:    global.PrimaryByLang,
 		ProjectOverrides: projectOverrides,
 		GlobalOverrides:  global.Overrides,
-		Resolver:         w.resolveLSPServer,
+		Resolver:         resolver,
 		MatchMarkers:     matchMarkers,
 	})
 }
@@ -687,6 +1218,7 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		w.lspProjectPreferences.Get()
 		w.pythonRevision.Get()
 		tree.pythonSDK.Get()
+		tree.revision.Get()
 		trusted := tree.trusted.Get()
 		tree.lsp.setTrusted(trusted)
 		tree.lsp.setPythonConfig(w.pythonLSPConfig(tree))
@@ -700,8 +1232,25 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		}
 
 		// Sync open LSP-backed documents (open/change/close) and reconcile active sessions.
+		// Cache selection per (subprojectRoot, languageID) so nested submodule
+		// markers (e.g. sub-a/ruff.toml) activate Ruff for sub-a/app.py without
+		// leaking didOpen/didChange/diagnostics to sibling sub-b/other.py.
+		type subrootLangKey struct {
+			dir  string
+			lang string
+		}
 		openURIs := make(map[string]bool)
-		reconciledLangs := make(map[string]string)
+		plansByDirLang := make(map[subrootLangKey]lsp.SelectionPlan)
+		mergedByLang := make(map[string]*lsp.SelectionPlan)
+		type pendingDoc struct {
+			tab     *buffer
+			relPath string
+			uri     string
+			version uint64
+			lang    string
+			plan    lsp.SelectionPlan
+		}
+		var docs []pendingDoc
 		for _, tab := range allTabs {
 			if tab.disk == nil || tab.disk.Kind != workspace.TextFile || tab.disk.LargeText() || tab.fileType == "" || isDedicatedLSPFileType(tab.fileType) {
 				continue
@@ -709,45 +1258,58 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 			relPath := tab.path.Get()
 			version := tab.version.Get()
 			lang := tab.fileType
-			serversKey, seenLang := reconciledLangs[lang]
-			if !seenLang {
-				plan := w.selectLSPForFile(tree, lang, relPath)
-				if len(plan.Candidates) == 0 {
-					reconciledLangs[lang] = ""
-					continue
-				}
-				serversKey = w.reconcileLSPSessions(tree, plan)
-				reconciledLangs[lang] = serversKey
+			dirKey := filepath.Dir(filepath.Clean(relPath))
+			key := subrootLangKey{dir: dirKey, lang: lang}
+			plan, cached := plansByDirLang[key]
+			if !cached {
+				plan = w.selectLSPForFile(tree, lang, relPath)
+				plansByDirLang[key] = plan
 			}
-			if serversKey == "" {
+			if len(plan.Candidates) == 0 {
 				continue
+			}
+			if existing, ok := mergedByLang[lang]; !ok {
+				cp := plan
+				cp.Auxiliaries = slices.Clone(plan.Auxiliaries)
+				cp.Candidates = slices.Clone(plan.Candidates)
+				mergedByLang[lang] = &cp
+			} else {
+				// Merge active auxiliary servers from any open submodule tab of this language
+				// so the shared language router keeps those server sessions alive while
+				// per-document server sets below ensure only matching documents route to them.
+				for _, aux := range plan.Auxiliaries {
+					if !aux.Active {
+						continue
+					}
+					found := false
+					for i := range existing.Auxiliaries {
+						if existing.Auxiliaries[i].Spec.ID == aux.Spec.ID {
+							existing.Auxiliaries[i] = aux
+							found = true
+							break
+						}
+					}
+					if !found {
+						existing.Auxiliaries = append(existing.Auxiliaries, aux)
+					}
+				}
 			}
 			uri := w.lspDocumentURI(tree, relPath)
 			openURIs[uri] = true
-			text := tab.text
-			prev, alreadyOpen := tree.lsp.openedDocs[uri]
-			if !alreadyOpen || prev.serversKey != serversKey {
-				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: lang, revision: version, text: text, serversKey: serversKey}
-				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = tree.lsp.router.DidOpen(ctx, uri, lang, version, text)
-				})
-			} else if prev.revision != version || prev.text != text {
-				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: lang, revision: version, text: text, serversKey: serversKey}
-				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = tree.lsp.router.DidChange(ctx, uri, lang, version, text)
-				})
-			}
+			docs = append(docs, pendingDoc{tab: tab, relPath: relPath, uri: uri, version: version, lang: lang, plan: plan})
 		}
 
-		// Close documents that are no longer open in any tab.
-		for uri, doc := range tree.lsp.openedDocs {
+		// Close documents that are no longer open in any tab BEFORE removing
+		// sessions that are no longer needed by any open document.
+		for uri := range tree.lsp.openedDocs {
 			if openURIs[uri] {
 				continue
 			}
 			delete(tree.lsp.openedDocs, uri)
-			closedURI, closedLang := uri, doc.languageID
+			tree.lsp.clearDesiredDocument(uri)
+			closedURI := uri
 			tree.lsp.enqueue(func(ctx context.Context) {
-				_ = tree.lsp.router.DidClose(ctx, closedURI, closedLang)
+				tree.lsp.syncDocumentOnWorker(ctx, closedURI)
 			})
 			if p, ok := w.lspURIToPath(tree, closedURI); ok {
 				cur := tree.lsp.diagnostics.GetUntracked()
@@ -756,6 +1318,82 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 					delete(next, p)
 					tree.lsp.diagnostics.Set(next)
 				}
+			}
+		}
+
+		// P2-f: Reconcile active sessions across ALL open languages FIRST without
+		// per-language pruning, aggregating the union of required server IDs across
+		// ALL open documents so shared multi-language auxiliaries (e.g. Biome across
+		// TS and JS) are NEVER pruned while another language's open tab needs them.
+		reconciledByLang := make(map[string]map[string]string, len(mergedByLang))
+		keepAcrossAllLangs := make(map[string]bool)
+		for lang, plan := range mergedByLang {
+			_, keyByID, _ := w.reconcileLSPSessionsWithKeys(tree, *plan, false)
+			reconciledByLang[lang] = keyByID
+			for sid := range keyByID {
+				keepAcrossAllLangs[sid] = true
+			}
+		}
+		for _, sess := range tree.lsp.router.Sessions() {
+			spec := sess.Spec()
+			if keepAcrossAllLangs[spec.ID] {
+				continue
+			}
+			matchedOpenLang := false
+			for lang := range mergedByLang {
+				if spec.MatchesLanguage(lang, "") {
+					matchedOpenLang = true
+					break
+				}
+			}
+			if !matchedOpenLang {
+				continue
+			}
+			id := spec.ID
+			tree.lsp.enqueue(func(ctx context.Context) {
+				tree.lsp.router.RemoveSession(ctx, id)
+			})
+			tree.lsp.mu.Lock()
+			delete(tree.lsp.statusByServer, id)
+			tree.lsp.mu.Unlock()
+		}
+
+		for _, d := range docs {
+			langKeys := reconciledByLang[d.lang]
+			docServerIDs := make([]string, 0, len(d.plan.ActiveServers()))
+			docKeyByID := make(map[string]string, len(d.plan.ActiveServers()))
+			for _, entry := range d.plan.ActiveServers() {
+				if sk, ok := langKeys[entry.Spec.ID]; ok && sk != "" {
+					docServerIDs = append(docServerIDs, entry.Spec.ID)
+					docKeyByID[entry.Spec.ID] = sk
+				}
+			}
+			slices.Sort(docServerIDs)
+			// P1-A, P2-e, P2-02, P2-3 & P2-D: Commit the explicit allowed server set
+			// (including an explicit empty set []string{}) SYNCHRONOUSLY on the
+			// router (only bumping generation when the set actually changes, and
+			// immediately untracking disallowed sessions), then update desiredDocs
+			// and enqueue desired-vs-delivered reconciliation so consecutive tab
+			// opens and config refreshes NEVER drop didOpen/didChange!
+			_ = tree.lsp.router.SetDocumentServersVersioned(d.uri, docServerIDs)
+			docKeyParts := make([]string, 0, len(docServerIDs))
+			for _, sid := range docServerIDs {
+				docKeyParts = append(docKeyParts, docKeyByID[sid])
+			}
+			serversKey := strings.Join(docKeyParts, ";")
+			desiredDoc := lspSyncedDoc{
+				languageID:    d.lang,
+				revision:      d.version,
+				text:          d.tab.text,
+				serversKey:    serversKey,
+				serverKeyByID: docKeyByID,
+			}
+			tree.lsp.openedDocs[d.uri] = desiredDoc
+			if tree.lsp.setDesiredDocument(d.uri, desiredDoc) {
+				docURI := d.uri
+				tree.lsp.enqueue(func(ctx context.Context) {
+					tree.lsp.syncDocumentOnWorker(ctx, docURI)
+				})
 			}
 		}
 	})

@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +22,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -30,10 +34,11 @@ type lspDiagnosticItem struct {
 }
 
 type lspSyncedDoc struct {
-	languageID string
-	revision   uint64
-	text       string
-	serversKey string
+	languageID    string
+	revision      uint64
+	text          string
+	serversKey    string
+	serverKeyByID map[string]string
 }
 
 type lspDocSnapshot struct {
@@ -134,26 +139,51 @@ func (w *workbench) lspInitialConfiguration(tree *projectTree, serverID string) 
 	return nil
 }
 
-// reconcileLSPSessions aligns tree.lsp.router with the active servers in plan.
-// Returns the stable serversKey describing active running/configured server IDs+executables.
+// reconcileLSPSessions aligns tree.lsp.router with the active servers in a
+// single-file or targeted plan without pruning auxiliary sessions still needed
+// by other open tabs (watchLSP owns full-project pruning via pruneRemoved=true).
+// P2-01: Centrally schedules a w.lspRevision bump (via cx.Post so reactive
+// effects calling reconcileLSPSessions never trigger an in-flush cycle)
+// whenever a session instance is added or replaced on the router so open
+// documents (including unsaved buffer text) are re-synced via didOpen.
 func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPlan) string {
+	joined, _, changed := w.reconcileLSPSessionsWithKeys(tree, plan, false)
+	if changed && w != nil && w.cx != nil && w.lspRevision != nil && !w.disposed && !w.cx.Disposed() {
+		w.cx.Post(func() {
+			if !w.disposed && !w.cx.Disposed() && w.project.Get() == tree {
+				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
+	}
+	return joined
+}
+
+func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.SelectionPlan, pruneRemoved bool) (string, map[string]string, bool) {
 	if tree == nil || tree.lsp == nil || !tree.trusted.Get() {
-		return ""
+		return "", nil, false
 	}
 	active := plan.ActiveServers()
 	type desiredSession struct {
 		entry  lsp.SelectionEntry
 		custom lspSessionCustomization
 	}
+	mgr := w.toolchainManager()
+	toolsDir := mgr.ToolsDir()
 	desired := make(map[string]desiredSession, len(active))
+	keyByID := make(map[string]string, len(active))
 	var activeKeys []string
 	for _, entry := range active {
 		if entry.Missing || entry.Disabled || entry.Resolution.Path == "" || tree.lsp.isManuallyStopped(entry.Spec.ID) {
 			continue
 		}
 		custom := w.lspSessionCustomizationFor(tree, entry.Spec)
+		// P1-4: Sanitize custom.Env ONCE so desired comparison, existing.Env(),
+		// and lsp.SessionOptions.Env use the exact same cleaned environment.
+		custom.Env = toolchain.CleanEnvSlice(custom.Env, toolsDir)
 		desired[entry.Spec.ID] = desiredSession{entry: entry, custom: custom}
-		activeKeys = append(activeKeys, entry.Spec.ID+"="+entry.Resolution.Path+"("+strings.Join(custom.Args, " ")+")")
+		sk := entry.Spec.ID + "=" + entry.Resolution.Path + "(" + strings.Join(custom.Args, " ") + ")"
+		keyByID[entry.Spec.ID] = sk
+		activeKeys = append(activeKeys, sk)
 	}
 
 	// Remove sessions for this language that are no longer desired or changed executable/args/env.
@@ -163,7 +193,17 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			continue
 		}
 		want, keep := desired[spec.ID]
-		if !keep || sess.Executable() != want.entry.Resolution.Path ||
+		if !keep && !pruneRemoved {
+			continue
+		}
+		bundlesChanged := false
+		if keep && spec.ID == "jdtls" {
+			st, _ := sess.State()
+			if st != lsp.StateRunning && st != lsp.StateStarting {
+				bundlesChanged = !slices.Equal(jdtlsBundlePaths(spec.InitOptions), jdtlsBundlePaths(want.custom.InitOptions))
+			}
+		}
+		if !keep || bundlesChanged || sess.Executable() != want.entry.Resolution.Path ||
 			!slices.Equal(sess.Args(), want.custom.Args) ||
 			!slices.Equal(sess.Env(), want.custom.Env) {
 			id := spec.ID
@@ -176,10 +216,23 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 				// A replacement session will immediately take this server ID in
 				// router.AddSession below; stop only the superseded instance so
 				// the queued shutdown cannot remove the newly added session.
-				tree.lsp.enqueue(func(ctx context.Context) {
-					oldSess.Stop(ctx)
-					tree.lsp.router.ClearServerDiagnostics(id)
-				})
+				if id == "jdtls" {
+					// P2-2 & P2-C: Bind project-level JDT.LS teardown barrier
+					// strictly to the REAL process-exit channel from StopAsync
+					// (NOT the 5s JSON-RPC shutdown ctx timeout!) so a slow >5s
+					// JDT.LS shutdown NEVER overlaps with a replacement process.
+					tree.lsp.registerJDTLSTeardown(func() {
+						stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer stopCancel()
+						<-oldSess.StopAsync(stopCtx)
+						tree.lsp.router.ClearServerDiagnostics(id)
+					})
+				} else {
+					tree.lsp.enqueue(func(ctx context.Context) {
+						oldSess.Stop(ctx)
+						tree.lsp.router.ClearServerDiagnostics(id)
+					})
+				}
 			}
 			tree.lsp.mu.Lock()
 			delete(tree.lsp.statusByServer, id)
@@ -188,6 +241,7 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 	}
 
 	// Add newly active sessions or push updated configuration to unchanged sessions.
+	sessionChanged := false
 	for _, entry := range active {
 		if entry.Missing || entry.Disabled || entry.Resolution.Path == "" || tree.lsp.isManuallyStopped(entry.Spec.ID) {
 			continue
@@ -203,23 +257,84 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			existing.Executable() == entry.Resolution.Path &&
 			slices.Equal(existing.Args(), d.custom.Args) &&
 			slices.Equal(existing.Env(), d.custom.Env) {
-			if len(d.custom.Config) > 0 {
-				cfg := d.custom.Config
-				sess := existing
-				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = sess.NotifyConfiguration(ctx, cfg)
-				})
+			existingBundlesMatch := true
+			if serverID == "jdtls" {
+				st, _ := existing.State()
+				if st != lsp.StateRunning && st != lsp.StateStarting {
+					existingBundlesMatch = slices.Equal(jdtlsBundlePaths(existing.Spec().InitOptions), jdtlsBundlePaths(d.custom.InitOptions))
+				}
 			}
-			continue
+			if existingBundlesMatch {
+				if len(d.custom.Config) > 0 {
+					cfg := d.custom.Config
+					sess := existing
+					tree.lsp.enqueue(func(ctx context.Context) {
+						_ = sess.NotifyConfiguration(ctx, cfg)
+					})
+				}
+				continue
+			}
 		}
 		exePath := entry.Resolution.Path
+		toolID := spec.ToolID
+		if toolID == "" {
+			toolID = spec.ID
+		}
+		initialManagedVer := ""
+		if entry.Resolution.Source == toolchain.SourceIDEManaged {
+			initialManagedVer = entry.Resolution.Version
+		}
+		var bundlePaths []string
+		var beforeStart func(context.Context) error
+		if serverID == "jdtls" {
+			bundlePaths = jdtlsBundlePaths(spec.InitOptions)
+			// P2-2: Share project-level old-JDT.LS teardown wait across ALL
+			// start paths (watchLSP, lsp_editor, dap_debug) so editing Main.java
+			// during a slow shutdown can NEVER overlap a second JDT.LS process.
+			beforeStart = func(ctx context.Context) error {
+				return tree.lsp.waitJDTLSTeardown(ctx)
+			}
+		}
+		var launchedVerAtomic atomic.Value
 		session := lsp.NewSession(lsp.SessionOptions{
-			Root:       tree.root.Path,
-			Spec:       spec,
-			Executable: exePath,
-			Args:       d.custom.Args,
-			Env:        d.custom.Env,
-			Trusted:    func() bool { return tree.lsp.trusted.Load() },
+			Root:            tree.root.Path,
+			Spec:            spec,
+			Executable:      exePath,
+			Args:            d.custom.Args,
+			Env:             d.custom.Env,
+			ManagedToolsDir: toolsDir,
+			Trusted:         func() bool { return tree.lsp.trusted.Load() },
+			BeforeStart:     beforeStart,
+			// P1-F: Bind both the LSP server's own version ref and every managed
+			// java-debug bundle JAR ref to this exact session generation so each
+			// ref is released ONLY after that generation's child process exits.
+			AcquireResources: func() func() {
+				var releases []func()
+				var ver string
+				if v, rel := mgr.AcquireForPath(toolID, exePath); v != "" {
+					ver = v
+					releases = append(releases, rel)
+				} else if initialManagedVer != "" {
+					ver = initialManagedVer
+					releases = append(releases, mgr.AcquireVersion(toolID, initialManagedVer))
+				}
+				if ver != "" {
+					launchedVerAtomic.Store(ver)
+				}
+				for _, bp := range bundlePaths {
+					if bv, rel := mgr.AcquireForPath("java-debug", bp); bv != "" {
+						releases = append(releases, rel)
+					}
+				}
+				var once sync.Once
+				return func() {
+					once.Do(func() {
+						for _, rel := range releases {
+							rel()
+						}
+					})
+				}
+			},
 			Hooks: lsp.ClientHooks{
 				CallerEncoding: lsp.EncodingUTF16,
 				OnDiagnostics:  tree.lsp.router.PublishDiagnostics,
@@ -227,7 +342,7 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 					return w.lspConfigurationSection(tree, id, section)
 				},
 				OnLogMessage: func(id, msg string) {
-					tree.lsp.appendLog(id, msg)
+					tree.lsp.appendLog(id, sanitizeSyncLogMessage(msg, toolsDir))
 				},
 			},
 			InitialConfiguration: func() any {
@@ -237,8 +352,30 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 				tree.lsp.mu.Lock()
 				tree.lsp.statusByServer[id] = state
 				tree.lsp.mu.Unlock()
+				activeVer, _ := launchedVerAtomic.Load().(string)
 				if err != nil {
-					tree.lsp.appendLog(id, "state="+string(state)+" err="+err.Error())
+					tree.lsp.appendLog(id, "state="+string(state)+" err="+sanitizeSyncLogMessage(err.Error(), toolsDir))
+				}
+				switch state {
+				case lsp.StateRunning:
+					if activeVer != "" {
+						go mgr.ConfirmVersionHealthy(toolID, activeVer)
+					}
+				case lsp.StateFailed:
+					if activeVer != "" && !errors.Is(err, context.Canceled) && tree.lsp.trusted.Load() && !w.disposedAtomic.Load() {
+						go w.handleManagedToolStartFailure(toolID, activeVer, false)
+					}
+					if id == "jdtls" {
+						w.tryActivatePendingToolsAsync(toolID, "java-debug")
+					} else {
+						w.tryActivatePendingToolsAsync(toolID)
+					}
+				case lsp.StateStopped, lsp.StateIdle:
+					if id == "jdtls" {
+						w.tryActivatePendingToolsAsync(toolID, "java-debug")
+					} else {
+						w.tryActivatePendingToolsAsync(toolID)
+					}
 				}
 				w.cx.Post(func() {
 					if w.project.Get() == tree {
@@ -248,10 +385,47 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			},
 		})
 		tree.lsp.router.AddSession(session)
-		tree.lsp.appendLog(serverID, "configured session executable="+exePath)
+		sessionChanged = true
+		tree.lsp.appendLog(serverID, "configured session executable="+sanitizeSyncLogMessage(exePath, toolsDir))
 	}
 
-	return strings.Join(activeKeys, ";")
+	// P2-d: Include each registered Session's unique InstanceID in keyByID so
+	// replacing a session instance (e.g. JDT.LS reloaded with late java-debug)
+	// reliably triggers didOpen with live unsaved buffer text for open tabs.
+	for sid, sk := range keyByID {
+		if sess := tree.lsp.router.Session(sid); sess != nil {
+			keyByID[sid] = fmt.Sprintf("%s#%d", sk, sess.InstanceID())
+		}
+	}
+
+	return strings.Join(activeKeys, ";"), keyByID, sessionChanged
+}
+
+func jdtlsBundlePaths(initOptions any) []string {
+	opts, ok := initOptions.(map[string]any)
+	if !ok || opts == nil {
+		return nil
+	}
+	raw, ok := opts["bundles"]
+	if !ok {
+		return nil
+	}
+	var out []string
+	switch list := raw.(type) {
+	case []string:
+		for _, item := range list {
+			if s := strings.TrimSpace(item); s != "" {
+				out = append(out, filepath.Clean(s))
+			}
+		}
+	case []any:
+		for _, item := range list {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, filepath.Clean(s))
+			}
+		}
+	}
+	return out
 }
 
 func (w *workbench) handleLSPMergedDiagnostics(tree *projectTree, uri string, merged []lsp.Diagnostic) {

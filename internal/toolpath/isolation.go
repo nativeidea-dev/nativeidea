@@ -448,18 +448,26 @@ func IsSubpathForOS(base, target, goos string) bool {
 }
 
 // LookPathIsolated resolves binaryName on the OS PATH while strictly rejecting
-// relative PATH entries (enforcing Go's exec.ErrDot protection) and ignoring any
-// executable located inside a third-party IDE's managed tool, LSP, debugger, or
-// extension directory.
+// relative PATH entries (enforcing Go's exec.ErrDot protection) and filtering
+// third-party IDE managed tool, LSP, debugger, or extension directories BEFORE
+// probing any executable inside them.
 func LookPathIsolated(binaryName, managedToolsDir string) (string, error) {
-	if strings.TrimSpace(binaryName) == "" {
+	binaryName = strings.TrimSpace(binaryName)
+	if binaryName == "" {
 		return "", exec.ErrNotFound
 	}
-	if path, err := exec.LookPath(binaryName); err == nil && path != "" && filepath.IsAbs(path) {
-		clean := filepath.Clean(path)
-		if !IsThirdPartyIDEToolPath(clean, managedToolsDir) {
+	if strings.ContainsAny(binaryName, `/\`) {
+		if !filepath.IsAbs(binaryName) {
+			return "", exec.ErrNotFound
+		}
+		clean := filepath.Clean(binaryName)
+		if IsThirdPartyIDEToolPath(filepath.Dir(clean), managedToolsDir) || IsThirdPartyIDEToolPath(clean, managedToolsDir) {
+			return "", exec.ErrNotFound
+		}
+		if isExecutableFile(clean) {
 			return clean, nil
 		}
+		return "", exec.ErrNotFound
 	}
 	return lookPathExcludingThirdParty(binaryName, os.Getenv("PATH"), managedToolsDir)
 }
@@ -524,4 +532,78 @@ func isExecutableFile(path string) bool {
 		return true
 	}
 	return info.Mode()&0o111 != 0
+}
+
+// CleanPathEnv returns a sanitized PATH value with empty entries, relative
+// entries (such as "."), and third-party IDE managed tool/extension directories
+// removed while preserving managedToolsDir and legitimate system/runtime paths.
+func CleanPathEnv(pathEnv, managedToolsDir string) string {
+	if strings.TrimSpace(pathEnv) == "" {
+		return ""
+	}
+	entries := filepath.SplitList(pathEnv)
+	cleaned := make([]string, 0, len(entries))
+	for _, dir := range entries {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		cleanDir := filepath.Clean(dir)
+		if IsThirdPartyIDEToolPath(cleanDir, managedToolsDir) {
+			continue
+		}
+		cleaned = append(cleaned, cleanDir)
+	}
+	return strings.Join(cleaned, string(os.PathListSeparator))
+}
+
+// CleanEnvSlice returns a copy of env with its PATH entry sanitized via
+// CleanPathEnv so spawned runtimes, package managers, and wrapper scripts
+// never execute binaries from third-party IDE or legacy brand directories.
+func CleanEnvSlice(env []string, managedToolsDir string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(k, "PATH") {
+			out = append(out, k+"="+CleanPathEnv(v, managedToolsDir))
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// MergeAndCleanEnv merges baseEnv (e.g. os.Environ()) with overrides (later
+// entries override earlier entries for matching keys, case-insensitively for
+// PATH and on Windows) and sanitizes the resulting PATH via CleanPathEnv.
+func MergeAndCleanEnv(baseEnv, overrides []string, managedToolsDir string) []string {
+	merged := make([]string, 0, len(baseEnv)+len(overrides))
+	keyIdx := make(map[string]int, len(baseEnv)+len(overrides))
+	normKey := func(k string) string {
+		if runtime.GOOS == "windows" || strings.EqualFold(k, "PATH") {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	add := func(entries []string) {
+		for _, entry := range entries {
+			k, v, ok := strings.Cut(entry, "=")
+			if !ok || k == "" {
+				continue
+			}
+			nk := normKey(k)
+			if strings.EqualFold(k, "PATH") {
+				entry = k + "=" + CleanPathEnv(v, managedToolsDir)
+			}
+			if idx, exists := keyIdx[nk]; exists {
+				merged[idx] = entry
+			} else {
+				keyIdx[nk] = len(merged)
+				merged = append(merged, entry)
+			}
+		}
+	}
+	add(baseEnv)
+	add(overrides)
+	return merged
 }

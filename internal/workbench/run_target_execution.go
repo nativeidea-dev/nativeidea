@@ -282,6 +282,7 @@ func (w *workbench) launchRemoteTargetDebugNow(tree *projectTree, config goRunCo
 
 	go func() {
 		defer close(session.done)
+		defer session.markFinished()
 		defer cancel()
 		if planErr != nil {
 			finish(tr.DebugFailed(planErr.Error()))
