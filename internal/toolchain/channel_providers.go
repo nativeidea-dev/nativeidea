@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -47,10 +49,11 @@ func (p *NPMRegistryProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	if base == "" {
 		base = defaultNPMRegistryURL
 	}
+	allowed := []string{allowedHostFromBaseURL(base)}
 	// Scoped npm packages like @vtsls/language-server use /@vtsls/language-server/latest.
 	endpoint := fmt.Sprintf("%s/%s/latest", base, pkgName)
 	headers := http.Header{"Accept": {"application/json"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, allowed)
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("npm registry check for %s failed (%s%s): %w", spec.ID, endpoint, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
 	}
@@ -118,6 +121,39 @@ func (p *PyPIReleaseProvider) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
+func (p *PyPIReleaseProvider) metadataAllowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		base = defaultPyPIBaseURL
+	}
+	if h := allowedHostFromBaseURL(base); h != "" {
+		return []string{h}
+	}
+	return []string{"pypi.org"}
+}
+
+func (p *PyPIReleaseProvider) artifactAllowedHosts() []string {
+	allowed := []string{"files.pythonhosted.org", "pypi.org"}
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base != "" {
+		if h := allowedHostFromBaseURL(base); h != "" && h != "pypi.org" && h != "files.pythonhosted.org" {
+			allowed = append(allowed, h)
+		}
+	}
+	return allowed
+}
+
+type pypiFileEntry struct {
+	Filename       string `json:"filename"`
+	PackageType    string `json:"packagetype"`
+	URL            string `json:"url"`
+	Yanked         bool   `json:"yanked"`
+	RequiresPython string `json:"requires_python"`
+	Digests        struct {
+		SHA256 string `json:"sha256"`
+	} `json:"digests"`
+}
+
 func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	if spec.PackageInstall == nil || len(spec.PackageInstall.PipPackages) == 0 {
 		return ReleaseInfo{}, fmt.Errorf("%w: %s has no pip package configured", ErrNoReleaseProvider, spec.ID)
@@ -132,7 +168,7 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	}
 	endpoint := fmt.Sprintf("%s/pypi/%s/json", base, url.PathEscape(pkgName))
 	headers := http.Header{"Accept": {"application/json"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, p.metadataAllowedHosts())
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("pypi check for %s failed (%s%s): %w", spec.ID, endpoint, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
 	}
@@ -149,14 +185,7 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 		Info struct {
 			Version string `json:"version"`
 		} `json:"info"`
-		URLs []struct {
-			Filename    string `json:"filename"`
-			PackageType string `json:"packagetype"`
-			URL         string `json:"url"`
-			Digests     struct {
-				SHA256 string `json:"sha256"`
-			} `json:"digests"`
-		} `json:"urls"`
+		URLs []pypiFileEntry `json:"urls"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return ReleaseInfo{}, fmt.Errorf("decode pypi metadata for %s: %w", spec.ID, err)
@@ -165,34 +194,33 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	if ver == "" {
 		return ReleaseInfo{}, fmt.Errorf("pypi metadata for %s missing version", spec.ID)
 	}
-	// Prefer a pure-Python universal wheel (py3-none-any / py2.py3-none-any),
-	// then any wheel, then sdist — always requiring a valid SHA-256 digest.
+	env := currentPEP508Env("")
+	// Strictly prefer compatible wheels over sdist, skip yanked files and
+	// incompatible requires_python / platform / ABI / Python tags, always
+	// requiring a valid SHA-256 digest and allowed artifact host.
+	allowedArtifactHosts := p.artifactAllowedHosts()
 	var (
 		bestScore = -1
 		asset     *ReleaseAsset
 	)
 	for _, u := range payload.URLs {
+		if u.Yanked {
+			continue
+		}
+		if strings.TrimSpace(u.RequiresPython) != "" && !matchesPEP440Specifier(env.PythonFullVersion, u.RequiresPython) {
+			continue
+		}
 		rawURL := strings.TrimSpace(u.URL)
 		if rawURL == "" || !isValidSHA256Hex(u.Digests.SHA256) {
 			continue
 		}
-		if _, urlErr := validateDownloadURL(rawURL); urlErr != nil {
+		parsedURL, urlErr := validateDownloadURL(rawURL)
+		if urlErr != nil || !hostMatchesAllowlist(parsedURL, allowedArtifactHosts) {
 			continue
 		}
-		lowerName := strings.ToLower(strings.TrimSpace(u.Filename))
-		if lowerName == "" {
-			lowerName = strings.ToLower(rawURL)
-		}
-		score := 1
-		switch {
-		case u.PackageType == "bdist_wheel" && strings.Contains(lowerName, "-none-any.whl"):
-			score = 4
-		case strings.HasSuffix(lowerName, "-none-any.whl"):
-			score = 4
-		case u.PackageType == "bdist_wheel" || strings.HasSuffix(lowerName, ".whl"):
-			score = 2
-		case u.PackageType == "sdist" || strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".zip"):
-			score = 3
+		score := scorePyPIFileForEnv(u, env, true)
+		if score <= 0 {
+			continue
 		}
 		if score > bestScore {
 			bestScore = score
@@ -206,42 +234,36 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	}
 	return ReleaseInfo{
 		Version:    ver,
-		Prerelease: isPrereleaseVersion(ver),
+		Prerelease: isPEP440Prerelease(ver) || isPrereleaseVersion(ver),
 		Source:     ReleaseSourcePyPI,
 		Asset:      asset,
 	}, nil
 }
 
-type pypiFileEntry struct {
-	Filename    string `json:"filename"`
-	PackageType string `json:"packagetype"`
-	URL         string `json:"url"`
-	Yanked      bool   `json:"yanked"`
-	Digests     struct {
-		SHA256 string `json:"sha256"`
-	} `json:"digests"`
+// ResolvePackageWheel queries this trusted PyPI JSON API endpoint for pkgName
+// using the host's default PEP 508 environment.
+func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, versionSpec string) (ReleaseInfo, error) {
+	return p.ResolvePackageWheelWithEnv(ctx, pkgName, versionSpec, currentPEP508Env(""))
 }
 
-// ResolvePackageWheel queries this trusted PyPI JSON API endpoint for pkgName,
-// selects the highest non-yanked compatible wheel satisfying versionSpec (if
-// non-empty) with a valid SHA-256 digest, and returns its ReleaseInfo.
-func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, versionSpec string) (ReleaseInfo, error) {
+// ResolvePackageWheelWithEnv queries this trusted PyPI JSON API endpoint for
+// pkgName, selects the highest non-yanked compatible wheel matching env
+// (requires_python + Python/ABI/platform PEP 425 tags) and versionSpec with a
+// valid SHA-256 digest and allowed artifact host, and returns its ReleaseInfo.
+func (p *PyPIReleaseProvider) ResolvePackageWheelWithEnv(ctx context.Context, pkgName, versionSpec string, env pep508Env) (ReleaseInfo, error) {
 	pkgName = strings.TrimSpace(pkgName)
 	if pkgName == "" {
 		return ReleaseInfo{}, fmt.Errorf("%w: empty PyPI package name", ErrNoReleaseProvider)
 	}
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
-		base = "https://pypi.org"
+		base = defaultPyPIBaseURL
 	}
 	endpoint := base + "/pypi/" + url.PathEscape(pkgName) + "/json"
-	if _, err := validateDownloadURL(endpoint); err != nil {
-		return ReleaseInfo{}, err
-	}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, http.Header{
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, http.Header{
 		"Accept":     {"application/json"},
 		"User-Agent": {"NativeIDEA"},
-	})
+	}, p.metadataAllowedHosts())
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("pypi dep lookup for %s%s: %w", pkgName, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
 	}
@@ -265,6 +287,7 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 		return ReleaseInfo{}, fmt.Errorf("decode pypi dep metadata for %s: %w", pkgName, err)
 	}
 
+	allowedArtifactHosts := p.artifactAllowedHosts()
 	pickWheel := func(ver string, files []pypiFileEntry) *ReleaseAsset {
 		var (
 			bestScore = -1
@@ -274,21 +297,18 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 			if u.Yanked {
 				continue
 			}
+			if strings.TrimSpace(u.RequiresPython) != "" && !matchesPEP440Specifier(env.PythonFullVersion, u.RequiresPython) {
+				continue
+			}
 			rawURL := strings.TrimSpace(u.URL)
 			if rawURL == "" || !isValidSHA256Hex(u.Digests.SHA256) {
 				continue
 			}
-			if _, urlErr := validateDownloadURL(rawURL); urlErr != nil {
+			parsedURL, urlErr := validateDownloadURL(rawURL)
+			if urlErr != nil || !hostMatchesAllowlist(parsedURL, allowedArtifactHosts) {
 				continue
 			}
-			lowerName := strings.ToLower(strings.TrimSpace(u.Filename))
-			if lowerName == "" {
-				lowerName = strings.ToLower(rawURL)
-			}
-			if !strings.HasSuffix(lowerName, ".whl") {
-				continue
-			}
-			score := wheelPlatformCompatibilityScore(lowerName)
+			score := scorePyPIFileForEnv(u, env, false)
 			if score <= 0 {
 				continue
 			}
@@ -304,7 +324,6 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 		return best
 	}
 
-	// Build candidate versions from releases (if present) plus info.version.
 	type verCand struct {
 		ver   string
 		files []pypiFileEntry
@@ -313,7 +332,7 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 	seenVer := make(map[string]bool)
 	for rawVer, files := range payload.Releases {
 		v := sanitizeInstalledVersion(rawVer)
-		if v == "" || len(files) == 0 {
+		if v == "" || len(files) == 0 || !isValidPEP440Version(v) {
 			continue
 		}
 		if !matchesPEP440Specifier(v, versionSpec) {
@@ -322,7 +341,7 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 		seenVer[v] = true
 		cands = append(cands, verCand{ver: v, files: files})
 	}
-	if infoVer := sanitizeInstalledVersion(payload.Info.Version); infoVer != "" && len(payload.URLs) > 0 && !seenVer[infoVer] {
+	if infoVer := sanitizeInstalledVersion(payload.Info.Version); infoVer != "" && len(payload.URLs) > 0 && !seenVer[infoVer] && isValidPEP440Version(infoVer) {
 		if matchesPEP440Specifier(infoVer, versionSpec) {
 			cands = append(cands, verCand{ver: infoVer, files: payload.URLs})
 		}
@@ -330,19 +349,23 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 	if len(cands) == 0 {
 		return ReleaseInfo{}, fmt.Errorf("no compatible PyPI release for %s%s", pkgName, versionSpec)
 	}
-	// Prefer highest non-prerelease version; fall back to prerelease only if none match.
+
+	// Prefer highest non-prerelease version by strict PEP 440 ordering; only
+	// consider prereleases when no stable release matches or the specifier
+	// explicitly mentions a prerelease.
 	bestIdx := -1
 	var bestAsset *ReleaseAsset
 	for _, allowPre := range []bool{false, true} {
 		for i := range cands {
-			if !allowPre && isPrereleaseVersion(cands[i].ver) {
+			isPre := isPEP440Prerelease(cands[i].ver)
+			if !allowPre && isPre {
 				continue
 			}
 			asset := pickWheel(cands[i].ver, cands[i].files)
 			if asset == nil {
 				continue
 			}
-			if bestIdx < 0 || compareVersion(cands[i].ver, cands[bestIdx].ver) > 0 {
+			if bestIdx < 0 || comparePEP440Version(cands[i].ver, cands[bestIdx].ver) > 0 {
 				bestIdx = i
 				bestAsset = asset
 			}
@@ -356,55 +379,400 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 	}
 	return ReleaseInfo{
 		Version:    cands[bestIdx].ver,
-		Prerelease: isPrereleaseVersion(cands[bestIdx].ver),
+		Prerelease: isPEP440Prerelease(cands[bestIdx].ver),
 		Source:     ReleaseSourcePyPI,
 		Asset:      bestAsset,
 	}, nil
 }
 
-func wheelPlatformCompatibilityScore(lowerName string) int {
-	if strings.HasSuffix(lowerName, "-none-any.whl") {
-		return 100
+// scorePyPIFileForEnv scores a PyPI distribution file for target env, strictly
+// preferring compatible wheels over sdist and rejecting incompatible PEP 425
+// Python, ABI, and platform tags.
+func scorePyPIFileForEnv(u pypiFileEntry, env pep508Env, allowSdistFallback bool) int {
+	lowerName := strings.ToLower(strings.TrimSpace(u.Filename))
+	if lowerName == "" {
+		lowerName = strings.ToLower(strings.TrimSpace(u.URL))
 	}
-	// Platform-specific wheels: require OS + arch match.
-	switch runtime.GOOS {
-	case "darwin":
-		if !strings.Contains(lowerName, "macosx") {
-			return 0
+	isWheel := u.PackageType == "bdist_wheel" || strings.HasSuffix(lowerName, ".whl")
+	if !isWheel {
+		if allowSdistFallback && (u.PackageType == "sdist" || strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".zip")) {
+			return 10
 		}
-		if runtime.GOARCH == "arm64" && (strings.Contains(lowerName, "arm64") || strings.Contains(lowerName, "universal2")) {
-			return 50
-		}
-		if runtime.GOARCH == "amd64" && (strings.Contains(lowerName, "x86_64") || strings.Contains(lowerName, "universal2")) {
-			return 50
-		}
-		return 0
-	case "linux":
-		if !strings.Contains(lowerName, "manylinux") && !strings.Contains(lowerName, "linux_") {
-			return 0
-		}
-		if runtime.GOARCH == "amd64" && strings.Contains(lowerName, "x86_64") {
-			return 50
-		}
-		if runtime.GOARCH == "arm64" && strings.Contains(lowerName, "aarch64") {
-			return 50
-		}
-		return 0
-	case "windows":
-		if runtime.GOARCH == "amd64" && strings.Contains(lowerName, "win_amd64") {
-			return 50
-		}
-		if runtime.GOARCH == "arm64" && strings.Contains(lowerName, "win_arm64") {
-			return 50
-		}
-		return 0
-	default:
 		return 0
 	}
+	if !strings.HasSuffix(lowerName, ".whl") {
+		return 0
+	}
+	return wheelPEP425Score(lowerName, env)
+}
+
+// wheelPEP425Score parses <dist>-<ver>[-<build>]-<pytag>-<abitag>-<plattag>.whl
+// and scores compatibility against env (0 = incompatible).
+func wheelPEP425Score(lowerName string, env pep508Env) int {
+	stem := strings.TrimSuffix(lowerName, ".whl")
+	if idx := strings.LastIndex(stem, "/"); idx >= 0 {
+		stem = stem[idx+1:]
+	}
+	parts := strings.Split(stem, "-")
+	if len(parts) < 5 {
+		return 0
+	}
+	pyTag := parts[len(parts)-3]
+	abiTag := parts[len(parts)-2]
+	platTag := parts[len(parts)-1]
+
+	targetMajor, targetMinor := parsePyMajorMinor(env.PythonVersion)
+	if targetMajor == 0 {
+		targetMajor, targetMinor = 3, 12
+	}
+	cpTag := fmt.Sprintf("cp%d%d", targetMajor, targetMinor)
+	pyExact := fmt.Sprintf("py%d%d", targetMajor, targetMinor)
+	pyMajor := fmt.Sprintf("py%d", targetMajor)
+
+	pyOK := false
+	pyExactMatch := false
+	for _, tok := range strings.Split(pyTag, ".") {
+		switch {
+		case tok == cpTag || tok == pyExact:
+			pyOK = true
+			pyExactMatch = true
+		case tok == pyMajor:
+			pyOK = true
+		case strings.HasPrefix(tok, "cp") && abiTag == "abi3":
+			// abi3 wheel compiled for cp3X works on Python 3.Y where Y >= X.
+			if maj, min, ok := parseCompactPyTag(tok[2:]); ok && maj == targetMajor && min <= targetMinor {
+				pyOK = true
+			}
+		case strings.HasPrefix(tok, "py") && len(tok) > 2 && abiTag == "none":
+			if maj, min, ok := parseCompactPyTag(tok[2:]); ok && maj == targetMajor && min <= targetMinor {
+				pyOK = true
+			}
+		}
+	}
+	if !pyOK {
+		return 0
+	}
+
+	abiOK := false
+	abiScore := 0
+	for _, tok := range strings.Split(abiTag, ".") {
+		switch {
+		case tok == "none":
+			abiOK = true
+			abiScore = max(abiScore, 20)
+		case tok == cpTag || tok == cpTag+"t":
+			abiOK = true
+			abiScore = max(abiScore, 30)
+		case tok == "abi3":
+			abiOK = true
+			abiScore = max(abiScore, 25)
+		}
+	}
+	if !abiOK {
+		return 0
+	}
+
+	if platTag == "any" {
+		if abiTag == "none" {
+			return 100
+		}
+		return 0
+	}
+	if !wheelPlatformTagMatches(platTag, env) {
+		return 0
+	}
+	score := 50 + abiScore
+	if pyExactMatch {
+		score += 10
+	}
+	return score
+}
+
+func parsePyMajorMinor(ver string) (int, int) {
+	parts := strings.Split(strings.TrimSpace(ver), ".")
+	if len(parts) < 2 {
+		return 0, 0
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return 0, 0
+	}
+	return maj, min
+}
+
+func parseCompactPyTag(digits string) (int, int, bool) {
+	if len(digits) < 2 {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(digits[:1])
+	min, err2 := strconv.Atoi(digits[1:])
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return maj, min, true
+}
+
+func wheelPlatformTagMatches(platTag string, env pep508Env) bool {
+	sysPlat := strings.ToLower(env.SysPlatform)
+	if sysPlat == "" {
+		sysPlat = runtime.GOOS
+	}
+	machine := strings.ToLower(env.PlatformMachine)
+	if machine == "" {
+		machine = runtime.GOARCH
+	}
+	for _, tok := range strings.Split(platTag, ".") {
+		switch {
+		case strings.HasPrefix(sysPlat, "darwin"):
+			if !strings.Contains(tok, "macosx") {
+				continue
+			}
+			if (machine == "arm64" || machine == "aarch64") && (strings.Contains(tok, "arm64") || strings.Contains(tok, "universal2")) {
+				return true
+			}
+			if (machine == "x86_64" || machine == "amd64") && (strings.Contains(tok, "x86_64") || strings.Contains(tok, "universal2")) {
+				return true
+			}
+		case strings.HasPrefix(sysPlat, "linux"):
+			if !strings.Contains(tok, "manylinux") && !strings.Contains(tok, "linux_") {
+				continue
+			}
+			if (machine == "x86_64" || machine == "amd64") && strings.Contains(tok, "x86_64") {
+				return true
+			}
+			if (machine == "aarch64" || machine == "arm64") && strings.Contains(tok, "aarch64") {
+				return true
+			}
+		case sysPlat == "win32" || sysPlat == "windows":
+			if (machine == "amd64" || machine == "x86_64") && strings.Contains(tok, "win_amd64") {
+				return true
+			}
+			if (machine == "arm64" || machine == "aarch64") && strings.Contains(tok, "win_arm64") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// --- Strict PEP 440 version parser & comparator ---
+
+var rePEP440Version = regexp.MustCompile(
+	`(?i)^v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)(?:[-._]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-._]?(?P<pre_n>\d+)?)?(?:(?:-(?P<post_n1>\d+))|(?:[-._]?(?P<post_l>post|rev|r)[-._]?(?P<post_n2>\d+)?))?(?:[-._]?dev[-._]?(?P<dev_n>\d+)?)?(?:\+(?P<local>[a-z0-9]+(?:[-._][a-z0-9]+)*))?$`,
+)
+
+type pep440Version struct {
+	epoch   int
+	release []int
+	hasPre  bool
+	preKind int // 0=a, 1=b, 2=rc
+	preNum  int
+	hasPost bool
+	postNum int
+	hasDev  bool
+	devNum  int
+	local   string
+}
+
+func isValidPEP440Version(v string) bool {
+	_, ok := parsePEP440Version(v)
+	return ok
+}
+
+func isPEP440Prerelease(v string) bool {
+	pv, ok := parsePEP440Version(v)
+	if !ok {
+		return isPrereleaseVersion(v)
+	}
+	return pv.hasPre || pv.hasDev
+}
+
+func parsePEP440Version(raw string) (pep440Version, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return pep440Version{}, false
+	}
+	m := rePEP440Version.FindStringSubmatch(s)
+	if m == nil {
+		return pep440Version{}, false
+	}
+	var pv pep440Version
+	if m[1] != "" {
+		ep, err := strconv.Atoi(m[1])
+		if err != nil {
+			return pep440Version{}, false
+		}
+		pv.epoch = ep
+	}
+	for _, seg := range strings.Split(m[2], ".") {
+		n, err := strconv.Atoi(seg)
+		if err != nil {
+			return pep440Version{}, false
+		}
+		pv.release = append(pv.release, n)
+	}
+	if m[3] != "" {
+		pv.hasPre = true
+		switch strings.ToLower(m[3]) {
+		case "a", "alpha":
+			pv.preKind = 0
+		case "b", "beta":
+			pv.preKind = 1
+		case "c", "rc", "pre", "preview":
+			pv.preKind = 2
+		}
+		if m[4] != "" {
+			pv.preNum, _ = strconv.Atoi(m[4])
+		}
+	}
+	if m[5] != "" {
+		pv.hasPost = true
+		pv.postNum, _ = strconv.Atoi(m[5])
+	} else if m[6] != "" {
+		pv.hasPost = true
+		if m[7] != "" {
+			pv.postNum, _ = strconv.Atoi(m[7])
+		}
+	}
+	// Check dev group (group 8 is dev_n, match substring for "dev").
+	lowerS := strings.ToLower(s)
+	noLocal, _, _ := strings.Cut(lowerS, "+")
+	if strings.Contains(noLocal, "dev") {
+		pv.hasDev = true
+		if m[8] != "" {
+			pv.devNum, _ = strconv.Atoi(m[8])
+		}
+	}
+	pv.local = strings.ToLower(m[9])
+	return pv, true
+}
+
+func comparePEP440Version(a, b string) int {
+	pa, oka := parsePEP440Version(a)
+	pb, okb := parsePEP440Version(b)
+	if !oka || !okb {
+		return compareVersion(a, b)
+	}
+	if pa.epoch != pb.epoch {
+		if pa.epoch < pb.epoch {
+			return -1
+		}
+		return 1
+	}
+	// Trailing-zero equivalence: 1.0 == 1.0.0 per PEP 440.
+	maxLen := max(len(pa.release), len(pb.release))
+	for i := 0; i < maxLen; i++ {
+		va, vb := 0, 0
+		if i < len(pa.release) {
+			va = pa.release[i]
+		}
+		if i < len(pb.release) {
+			vb = pb.release[i]
+		}
+		if va != vb {
+			if va < vb {
+				return -1
+			}
+			return 1
+		}
+	}
+	// Phase ordering per PEP 440:
+	// 0: release.devN (hasDev && !hasPre && !hasPost)
+	// 1: pre-release (hasPre)
+	// 2: final release (!hasPre && !hasPost && !hasDev)
+	// 3: post-release (hasPost && !hasPre)
+	phase := func(p pep440Version) int {
+		switch {
+		case !p.hasPre && !p.hasPost && p.hasDev:
+			return 0
+		case p.hasPre:
+			return 1
+		case !p.hasPost:
+			return 2
+		default:
+			return 3
+		}
+	}
+	pha, phb := phase(pa), phase(pb)
+	if pha != phb {
+		if pha < phb {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasPre && pb.hasPre {
+		if pa.preKind != pb.preKind {
+			if pa.preKind < pb.preKind {
+				return -1
+			}
+			return 1
+		}
+		if pa.preNum != pb.preNum {
+			if pa.preNum < pb.preNum {
+				return -1
+			}
+			return 1
+		}
+	}
+	if pa.hasPost != pb.hasPost {
+		if !pa.hasPost {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasPost && pb.hasPost && pa.postNum != pb.postNum {
+		if pa.postNum < pb.postNum {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasDev != pb.hasDev {
+		// dev sorts BEFORE non-dev within same pre/post/final phase.
+		if pa.hasDev {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasDev && pb.hasDev && pa.devNum != pb.devNum {
+		if pa.devNum < pb.devNum {
+			return -1
+		}
+		return 1
+	}
+	if pa.local != pb.local {
+		if pa.local < pb.local {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func matchesPEP440Wildcard(version, targetWithStar string) bool {
+	prefix := strings.TrimSuffix(targetWithStar, ".*")
+	pv, okv := parsePEP440Version(version)
+	pp, okp := parsePEP440Version(prefix)
+	if !okv || !okp {
+		return version == prefix || strings.HasPrefix(version, prefix+".")
+	}
+	if pv.epoch != pp.epoch {
+		return false
+	}
+	for i := 0; i < len(pp.release); i++ {
+		vSeg := 0
+		if i < len(pv.release) {
+			vSeg = pv.release[i]
+		}
+		if vSeg != pp.release[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // matchesPEP440Specifier checks whether version satisfies a comma-separated
-// PEP 440 specifier list (e.g. ">=1.1.2,<2.0", "==1.0.*", "~=1.2").
+// PEP 440 specifier list (e.g. ">=1.1.2,<2.0", "==1.0", "==3.*", "~=1.2").
 func matchesPEP440Specifier(version, spec string) bool {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -427,17 +795,22 @@ func matchesPEP440Specifier(version, spec string) bool {
 			return false
 		}
 		if strings.HasSuffix(target, ".*") {
-			prefix := strings.TrimSuffix(target, ".*")
-			matched := version == prefix || strings.HasPrefix(version, prefix+".")
-			if op == "==" && !matched {
-				return false
-			}
-			if op == "!=" && matched {
+			matched := matchesPEP440Wildcard(version, target)
+			switch op {
+			case "==":
+				if !matched {
+					return false
+				}
+			case "!=":
+				if matched {
+					return false
+				}
+			default:
 				return false
 			}
 			continue
 		}
-		cmp := compareVersion(version, target)
+		cmp := comparePEP440Version(version, target)
 		switch op {
 		case "===":
 			if version != target {
@@ -471,13 +844,17 @@ func matchesPEP440Specifier(version, spec string) bool {
 			if cmp < 0 {
 				return false
 			}
-			// Compatible release ~=X.Y.Z means >=X.Y.Z, ==X.Y.*
-			parts := strings.Split(target, ".")
-			if len(parts) >= 2 {
-				prefix := strings.Join(parts[:len(parts)-1], ".")
-				if version != prefix && !strings.HasPrefix(version, prefix+".") {
-					return false
-				}
+			pt, ok := parsePEP440Version(target)
+			if !ok || len(pt.release) < 2 {
+				return false
+			}
+			prefixParts := make([]string, len(pt.release)-1)
+			for i := 0; i < len(pt.release)-1; i++ {
+				prefixParts[i] = strconv.Itoa(pt.release[i])
+			}
+			prefixStr := strings.Join(prefixParts, ".") + ".*"
+			if !matchesPEP440Wildcard(version, prefixStr) {
+				return false
 			}
 		}
 	}
@@ -514,7 +891,6 @@ func escapeGoModulePath(mod string) string {
 
 func goModulePathFromInstallPkg(goPkg string) string {
 	pkg, _, _ := strings.Cut(strings.TrimSpace(goPkg), "@")
-	// Known sub-package layouts where the Go module root differs from the cmd path.
 	if idx := strings.Index(pkg, "/cmd/"); idx > 0 {
 		return pkg[:idx]
 	}
@@ -533,9 +909,10 @@ func (p *GoProxyReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 	if base == "" {
 		base = defaultGoProxyURL
 	}
+	allowed := []string{allowedHostFromBaseURL(base), "storage.googleapis.com"}
 	endpoint := fmt.Sprintf("%s/%s/@latest", base, escapeGoModulePath(modPath))
 	headers := http.Header{"Accept": {"application/json"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, allowed)
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("go proxy check for %s failed (%s%s): %w", spec.ID, endpoint, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
 	}

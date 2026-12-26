@@ -89,13 +89,14 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	}
 
 	var (
-		version       string
-		installed     bool
-		isPythonVenv  bool
-		isGemHome     bool
-		stagingVenv   string
-		stagingGems   string
-		attemptErrors []error
+		version        string
+		installed      bool
+		isPythonVenv   bool
+		isGemHome      bool
+		stagingVenv    string
+		stagingGems    string
+		pythonProbeEnv []string
+		attemptErrors  []error
 	)
 
 	// When a winning candidate ReleaseInfo is supplied by a provider (e.g.
@@ -141,6 +142,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 			version = v
 			installed = true
 			isPythonVenv = true
+			pythonProbeEnv = pyEnv
 		} else {
 			attemptErrors = append(attemptErrors, err)
 		}
@@ -231,13 +233,23 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		return ToolState{}, err
 	}
 
+	// P1-07: Use the SAME scrubbed isolated Python environment (stripping
+	// PYTHONPATH / PYTHONHOME / PYTHONUSERBASE / PYTHONSTARTUP / UV_* / PIP_*
+	// and setting PYTHONNOUSERSITE=1, PYTHONSAFEPATH=1) for --version discovery
+	// AND runtime health verification so outer PYTHONPATH can never mask a
+	// broken missing-dependency package!
+	probeEnv := env
+	if isPythonVenv && len(pythonProbeEnv) > 0 {
+		probeEnv = pythonProbeEnv
+	}
+
 	// Separate optional version discovery from strict runtime health verification:
 	// 1. Discover reported version via VersionArgs (rejecting clear runtime crashes).
 	// 2. Enforce anti-downgrade & metadata consistency.
-	// 3. Strictly verify runtime health (framed LSP/DAP initialize using catalog
-	//    LaunchArgs, or CLI exit-0) — never accepting --help or broken frames.
+	// 3. Relocate Python venv shebangs to their final version path and run strict
+	//    runtime health verification under the scrubbed isolated environment.
 	metaVer := sanitizeInstalledVersion(version)
-	probedRaw, versionExitOK, probeErr := m.discoverBinaryVersion(ctx, resolvedBin, stagingVenv, spec, env)
+	probedRaw, versionExitOK, probeErr := m.discoverBinaryVersion(ctx, resolvedBin, stagingVenv, spec, probeEnv)
 	if probeErr != nil {
 		return ToolState{}, probeErr
 	}
@@ -269,8 +281,19 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
 	}
-	if healthErr := m.verifyBinaryRuntimeHealth(ctx, resolvedBin, stagingVenv, spec, env, versionExitOK); healthErr != nil {
+
+	// Verify runtime health under the scrubbed isolated environment BEFORE and
+	// AFTER venv shebang relocation (pre-relocation exercises the live venv path
+	// directly; post-relocation verifies the rewritten shebangs resolve cleanly).
+	if healthErr := m.verifyBinaryRuntimeHealth(ctx, resolvedBin, stagingVenv, spec, probeEnv, versionExitOK); healthErr != nil {
 		return ToolState{}, healthErr
+	}
+	if isPythonVenv && stagingVenv != "" {
+		finalVenv := filepath.Join(canonToolDir, version, "venv")
+		relocateVenvShebangs(stagingVenv, stagingVenv, finalVenv)
+		if relocErr := verifyRelocatedVenvEntrypoint(resolvedBin, stagingVenv, finalVenv); relocErr != nil {
+			return ToolState{}, fmt.Errorf("%w: %s relocated venv entrypoint verification failed: %w", ErrInvalidExecutable, spec.ID, relocErr)
+		}
 	}
 	if ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
@@ -279,14 +302,6 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		if err := opts.policyCheck(); err != nil {
 			return ToolState{}, err
 		}
-	}
-
-	// P1-1(4): Relocate Python venv shebangs to their FINAL version path BEFORE
-	// hashing the binary and full runtime payload manifest so staged reuse and
-	// activation verification see the exact relocated runtime files on disk.
-	if isPythonVenv && stagingVenv != "" {
-		finalVenv := filepath.Join(canonToolDir, version, "venv")
-		relocateVenvShebangs(stagingVenv, stagingVenv, finalVenv)
 	}
 
 	binSHA, err := computeFileSHA256(resolvedBin)
@@ -669,62 +684,72 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 		return "", fmt.Errorf("PyPI artifact %q for %s is not a verifiable wheel (.whl)", filepath.Base(artifactPath), spec.ID)
 	}
 
-	// Resolve and SHA-256-verify ALL required transitive dependencies from
-	// NativeIDEA's trusted PyPI source into the controlled local wheelDir, then
-	// install strictly offline (--no-config --no-index --no-deps) so process env
-	// vars (UV_FIND_LINKS / PIP_FIND_LINKS / UV_INDEX_URL) and user config files
-	// can NEVER inject unverified packages.
-	pyEnv := currentPEP508Env(m.detectTargetPythonVersion(ctx, baseEnv))
-	verifiedWheels, err := m.resolveAndDownloadPyPIWheelhouse(ctx, spec, opts, artifactPath, primaryPkgName, wheelDir, pyEnv)
+	// P1-05: Create the target staging venv FIRST and probe the ACTUAL venv
+	// Python interpreter's version/platform markers (under scrubbed baseEnv)
+	// BEFORE running the PyPI transitive dependency solver so offline uv/venv
+	// Python versions (e.g. 3.9.6 when PATH has no python) resolve accurate
+	// python_version markers and PEP 425 wheel tags.
+	venvPython, useUV, uvBin, err := m.createPythonStagingVenv(ctx, unpackDir, venvDir, baseEnv)
 	if err != nil {
 		return "", err
 	}
-	if _, err := m.runPythonLocalArtifactInstall(ctx, verifiedWheels, wheelDir, unpackDir, venvDir, baseEnv); err != nil {
+	pyEnv := m.probePythonVenvEnv(ctx, venvPython, baseEnv)
+	verifiedWheels, err := m.resolveAndDownloadPyPIWheelhouse(ctx, spec, opts, artifactPath, primaryPkgName, ver, wheelDir, pyEnv)
+	if err != nil {
+		return "", err
+	}
+	if err := m.installWheelsIntoStagingVenv(ctx, useUV, uvBin, venvPython, verifiedWheels, wheelDir, unpackDir, baseEnv); err != nil {
 		return "", err
 	}
 	return ver, nil
 }
 
-func (m *Manager) runPythonLocalArtifactInstall(ctx context.Context, wheelPaths []string, wheelDir, unpackDir, venvDir string, baseEnv []string) (string, error) {
-	venvPython := filepath.Join(venvDir, "bin", "python")
+func (m *Manager) createPythonStagingVenv(ctx context.Context, unpackDir, venvDir string, baseEnv []string) (venvPython string, useUV bool, uvBin string, err error) {
+	venvPython = filepath.Join(venvDir, "bin", "python")
 	if runtime.GOOS == "windows" {
 		venvPython = filepath.Join(venvDir, "Scripts", "python.exe")
 	}
 	_ = os.RemoveAll(venvDir)
-	if uvBin, err := m.lookPathFiltered("uv"); err == nil && uvBin != "" {
-		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir, "--no-config")
+	if foundUV, lookErr := m.lookPathFiltered("uv"); lookErr == nil && foundUV != "" {
+		venvCmd := procutil.CommandContext(ctx, foundUV, "venv", venvDir, "--no-config")
 		venvCmd.Dir = unpackDir
 		venvCmd.Env = baseEnv
-		if out, err := venvCmd.CombinedOutput(); err == nil {
-			args := []string{"pip", "install", "--no-config", "--python", venvPython, "--no-index", "--find-links", wheelDir, "--no-deps"}
-			args = append(args, wheelPaths...)
-			pipCmd := procutil.CommandContext(ctx, uvBin, args...)
-			pipCmd.Dir = unpackDir
-			pipCmd.Env = baseEnv
-			if out, err := pipCmd.CombinedOutput(); err == nil {
-				return "", nil
-			} else {
-				return "", fmt.Errorf("uv pip install verified wheelhouse: %w", formatSubprocessError(err, out))
-			}
+		if out, runErr := venvCmd.CombinedOutput(); runErr == nil {
+			return venvPython, true, foundUV, nil
 		} else if ctx.Err() != nil {
-			return "", formatSubprocessError(err, out)
+			return "", false, "", formatSubprocessError(runErr, out)
 		}
 	}
 	var pyBin string
 	for _, cand := range []string{"python3", "python"} {
-		if p, err := m.lookPathFiltered(cand); err == nil && p != "" {
+		if p, lookErr := m.lookPathFiltered(cand); lookErr == nil && p != "" {
 			pyBin = p
 			break
 		}
 	}
 	if pyBin == "" {
-		return "", errors.New("python3/uv not found on PATH")
+		return "", false, "", errors.New("python3/uv not found on PATH")
 	}
 	venvCmd := procutil.CommandContext(ctx, pyBin, "-m", "venv", venvDir)
 	venvCmd.Dir = unpackDir
 	venvCmd.Env = baseEnv
-	if out, err := venvCmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("python -m venv: %w", formatSubprocessError(err, out))
+	if out, runErr := venvCmd.CombinedOutput(); runErr != nil {
+		return "", false, "", fmt.Errorf("python -m venv: %w", formatSubprocessError(runErr, out))
+	}
+	return venvPython, false, "", nil
+}
+
+func (m *Manager) installWheelsIntoStagingVenv(ctx context.Context, useUV bool, uvBin, venvPython string, wheelPaths []string, wheelDir, unpackDir string, baseEnv []string) error {
+	if useUV && uvBin != "" {
+		args := []string{"pip", "install", "--no-config", "--python", venvPython, "--no-index", "--find-links", wheelDir, "--no-deps"}
+		args = append(args, wheelPaths...)
+		pipCmd := procutil.CommandContext(ctx, uvBin, args...)
+		pipCmd.Dir = unpackDir
+		pipCmd.Env = baseEnv
+		if out, err := pipCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("uv pip install verified wheelhouse: %w", formatSubprocessError(err, out))
+		}
+		return nil
 	}
 	args := []string{"-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-index", "--find-links", wheelDir, "--no-deps"}
 	args = append(args, wheelPaths...)
@@ -732,9 +757,27 @@ func (m *Manager) runPythonLocalArtifactInstall(ctx context.Context, wheelPaths 
 	pipCmd.Dir = unpackDir
 	pipCmd.Env = baseEnv
 	if out, err := pipCmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("pip install verified wheelhouse: %w", formatSubprocessError(err, out))
+		return fmt.Errorf("pip install verified wheelhouse: %w", formatSubprocessError(err, out))
 	}
-	return "", nil
+	return nil
+}
+
+func verifyRelocatedVenvEntrypoint(binPath, stagingVenv, finalVenv string) error {
+	if runtime.GOOS == "windows" || binPath == "" || stagingVenv == "" || finalVenv == "" {
+		return nil
+	}
+	data, err := os.ReadFile(binPath)
+	if err != nil {
+		return err
+	}
+	head := data
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	if bytes.Contains(head, []byte(stagingVenv)) {
+		return fmt.Errorf("relocated entrypoint still references staging venv path")
+	}
+	return nil
 }
 
 func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string, unpackDir, venvDir string, baseEnv []string) (string, error) {

@@ -181,11 +181,13 @@ exit 1
 		if res.Action != SyncFailed {
 			t.Fatalf("expected SyncFailed when Requires-Dist deps unavailable, got %+v", res)
 		}
-		// With verified wheelhouse resolution, uv is NEVER invoked at all when
-		// the trusted PyPI dependency lookup fails (404/unavailable).
-		if _, statErr := os.Stat(uvArgsLog); statErr == nil {
-			argsBytes, _ := os.ReadFile(uvArgsLog)
-			t.Fatalf("uv should not have been invoked when trusted PyPI dependency lookup failed; args=%q", string(argsBytes))
+		// With venv-first probing (P1-05), uv venv may run to inspect the target
+		// venv Python version, but `uv pip install` MUST NEVER be invoked when
+		// trusted PyPI dependency lookup fails (404/unavailable).
+		if argsBytes, readErr := os.ReadFile(uvArgsLog); readErr == nil {
+			if strings.Contains(string(argsBytes), "pip install") {
+				t.Fatalf("uv pip install should not have been invoked when trusted PyPI dependency lookup failed; args=%q", string(argsBytes))
+			}
 		}
 		st, err := mgr.State("pylsp")
 		if err != nil || st.ActiveVersion != "1.0.0" || st.PendingVersion != "" {

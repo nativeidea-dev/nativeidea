@@ -242,6 +242,7 @@ type workbench struct {
 	activeRoutersMu              sync.RWMutex
 	activeRouters                map[*lsp.Router]struct{}
 	autoToolSyncForTest          bool
+	onJDTLSResolveForTest        func()
 	autoToolSyncDebounce         time.Duration
 	autoToolSyncWatchInterval    time.Duration
 	autoToolSyncRecheckInterval  time.Duration

@@ -142,14 +142,25 @@ func (w *workbench) lspInitialConfiguration(tree *projectTree, serverID string) 
 // reconcileLSPSessions aligns tree.lsp.router with the active servers in a
 // single-file or targeted plan without pruning auxiliary sessions still needed
 // by other open tabs (watchLSP owns full-project pruning via pruneRemoved=true).
+// P2-01: Centrally schedules a w.lspRevision bump (via cx.Post so reactive
+// effects calling reconcileLSPSessions never trigger an in-flush cycle)
+// whenever a session instance is added or replaced on the router so open
+// documents (including unsaved buffer text) are re-synced via didOpen.
 func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPlan) string {
-	joined, _ := w.reconcileLSPSessionsWithKeys(tree, plan, false)
+	joined, _, changed := w.reconcileLSPSessionsWithKeys(tree, plan, false)
+	if changed && w != nil && w.cx != nil && w.lspRevision != nil && !w.disposed && !w.cx.Disposed() {
+		w.cx.Post(func() {
+			if !w.disposed && !w.cx.Disposed() && w.project.Get() == tree {
+				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
+	}
 	return joined
 }
 
-func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.SelectionPlan, pruneRemoved bool) (string, map[string]string) {
+func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.SelectionPlan, pruneRemoved bool) (string, map[string]string, bool) {
 	if tree == nil || tree.lsp == nil || !tree.trusted.Get() {
-		return "", nil
+		return "", nil, false
 	}
 	active := plan.ActiveServers()
 	type desiredSession struct {
@@ -217,6 +228,7 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 	}
 
 	// Add newly active sessions or push updated configuration to unchanged sessions.
+	sessionChanged := false
 	for _, entry := range active {
 		if entry.Missing || entry.Disabled || entry.Resolution.Path == "" || tree.lsp.isManuallyStopped(entry.Spec.ID) {
 			continue
@@ -352,6 +364,7 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 			},
 		})
 		tree.lsp.router.AddSession(session)
+		sessionChanged = true
 		tree.lsp.appendLog(serverID, "configured session executable="+sanitizeSyncLogMessage(exePath, toolsDir))
 	}
 
@@ -364,7 +377,7 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 		}
 	}
 
-	return strings.Join(activeKeys, ";"), keyByID
+	return strings.Join(activeKeys, ";"), keyByID, sessionChanged
 }
 
 func jdtlsBundlePaths(initOptions any) []string {

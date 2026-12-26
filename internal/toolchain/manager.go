@@ -1494,6 +1494,16 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 		break
 	}
 	if chosen == nil {
+		// P1-08: When no non-rejected healthy rollback candidate exists,
+		// quarantine/deactivate the broken version instead of leaving
+		// ActiveVersion == PendingVerificationVersion == Rejected, so Resolve
+		// stops returning the broken binary and auto-sync immediately upgrades
+		// to a newer non-rejected release.
+		state.ActiveVersion = ""
+		state.ActiveBinary = ""
+		state.SHA256 = ""
+		state.ActiveBinarySHA256 = ""
+		state.PendingVerificationVersion = ""
 		state.RejectedVersions = rejected
 		if slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
 			state.LastKnownGoodVersion = ""
@@ -3371,9 +3381,51 @@ func SafeRedirectPolicy(req *http.Request, via []*http.Request) error {
 		}
 		if via[0] != nil && via[0].URL != nil && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
 			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
+			req.Header.Del("Proxy-Authorization")
 		}
 	}
 	return nil
+}
+
+func allowedHostFromBaseURL(rawBase string) string {
+	u, err := url.Parse(strings.TrimSpace(rawBase))
+	if err != nil || u == nil || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(u.Host))
+}
+
+func hostMatchesAllowlist(u *url.URL, allowed []string) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	hostPort := strings.ToLower(strings.TrimSpace(u.Host))
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	for _, entry := range allowed {
+		e := strings.ToLower(strings.TrimSpace(entry))
+		if e == "" {
+			continue
+		}
+		if strings.HasPrefix(e, ".") {
+			if strings.HasSuffix(hostname, e) {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(e, ":") {
+			if hostPort == e {
+				return true
+			}
+			continue
+		}
+		// Entries without an explicit port match exact hostname (never matching
+		// a different loopback port if an explicit loopback host:port was configured).
+		if hostname == e {
+			return true
+		}
+	}
+	return false
 }
 
 func isAllowedExpandedAssetURL(u, baseURL *url.URL) bool {
@@ -3435,16 +3487,37 @@ func parseExpandedReleaseAssets(htmlBody, webBase string) []releaseCandidateAsse
 }
 
 func doHTTPGetWithRetry(ctx context.Context, client *http.Client, targetURL string, headers http.Header) (*http.Response, error) {
-	if _, err := validateDownloadURL(targetURL); err != nil {
+	return doHTTPGetWithAllowedHosts(ctx, client, targetURL, headers, nil)
+}
+
+// doHTTPGetWithAllowedHosts performs a GET request with SafeRedirectPolicy and,
+// when allowedHosts is non-empty, strictly enforces that BOTH the initial URL
+// and EVERY HTTP redirect hop stay within allowedHosts while stripping
+// sensitive headers across hosts.
+func doHTTPGetWithAllowedHosts(ctx context.Context, client *http.Client, targetURL string, headers http.Header, allowedHosts []string) (*http.Response, error) {
+	parsed, err := validateDownloadURL(targetURL)
+	if err != nil {
 		return nil, err
 	}
+	if len(allowedHosts) > 0 && !hostMatchesAllowlist(parsed, allowedHosts) {
+		return nil, fmt.Errorf("%w: host %q is not in channel allowlist", ErrInvalidDownloadURL, parsed.Host)
+	}
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
+		if err := SafeRedirectPolicy(req, via); err != nil {
+			return err
+		}
+		if len(allowedHosts) > 0 && !hostMatchesAllowlist(req.URL, allowedHosts) {
+			return fmt.Errorf("%w: refused redirect to disallowed host %q", ErrInvalidDownloadURL, req.URL.Host)
+		}
+		return nil
+	}
 	if client == nil {
-		client = &http.Client{CheckRedirect: SafeRedirectPolicy}
+		client = &http.Client{CheckRedirect: checkRedirect}
 	} else {
 		copied := *client
 		origCheck := client.CheckRedirect
 		copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			if err := SafeRedirectPolicy(req, via); err != nil {
+			if err := checkRedirect(req, via); err != nil {
 				return err
 			}
 			if origCheck != nil {

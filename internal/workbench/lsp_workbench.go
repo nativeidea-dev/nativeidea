@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -238,6 +239,7 @@ type projectLSP struct {
 	jdtlsReloadGen      atomic.Uint64
 	jdtlsReloadMu       sync.Mutex
 	jdtlsReloadInflight *jdtlsReloadFlight
+	jdtlsTeardownDone   chan struct{}
 	pythonConfig        map[string]any
 	serverConfigs       map[string]map[string]any
 	statusByServer      map[string]lsp.SessionState
@@ -246,8 +248,10 @@ type projectLSP struct {
 }
 
 func newProjectLSP(cx *core.Scope, ctx context.Context, onDiagnostics func(uri string, merged []lsp.Diagnostic)) *projectLSP {
+	router := lsp.NewRouter(onDiagnostics)
+	router.SetStrictAuxiliaryRouting(true)
 	p := &projectLSP{
-		router:          lsp.NewRouter(onDiagnostics),
+		router:          router,
 		revision:        core.NewSignal[uint64](cx, 0),
 		diagnostics:     core.NewSignalFunc(cx, map[string][]lspDiagnosticItem{}, nil),
 		logDialog:       core.NewSignal[*lspLogDialogState](cx, nil),
@@ -748,6 +752,55 @@ type jdtlsReloadFlight struct {
 	err       error
 }
 
+// waitJDTLSTeardown waits for any persisted project-level old JDT.LS teardown
+// to complete (independent of whether the earlier caller's ctx was canceled).
+func (p *projectLSP) waitJDTLSTeardown(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	for {
+		p.jdtlsReloadMu.Lock()
+		ch := p.jdtlsTeardownDone
+		p.jdtlsReloadMu.Unlock()
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+			// Loop to ensure no chained teardown was registered concurrently.
+			p.jdtlsReloadMu.Lock()
+			same := p.jdtlsTeardownDone == ch
+			if same {
+				p.jdtlsTeardownDone = nil
+			}
+			p.jdtlsReloadMu.Unlock()
+			if same {
+				return nil
+			}
+		}
+	}
+}
+
+func (p *projectLSP) hasPendingJDTLSTeardown() bool {
+	if p == nil {
+		return false
+	}
+	p.jdtlsReloadMu.Lock()
+	ch := p.jdtlsTeardownDone
+	p.jdtlsReloadMu.Unlock()
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return false
+	default:
+		return true
+	}
+}
+
 type lspSelectionSnapshot struct {
 	languageID       string
 	filePath         string
@@ -758,10 +811,50 @@ type lspSelectionSnapshot struct {
 	globalPrimary    map[string]string
 	projectOverrides map[string]lsp.ServerConfig
 	globalOverrides  map[string]lsp.ServerConfig
+	mgrStateVersion  uint64
+}
+
+func (s lspSelectionSnapshot) isServerDisabled(serverID string) bool {
+	if po, ok := s.projectOverrides[serverID]; ok && po.Disabled != nil {
+		return *po.Disabled
+	}
+	if goCfg, ok := s.globalOverrides[serverID]; ok && goCfg.Disabled != nil {
+		return *goCfg.Disabled
+	}
+	return false
+}
+
+func formatServerCfgFingerprint(cfg lsp.ServerConfig, ok bool) string {
+	if !ok {
+		return "-"
+	}
+	dis := "nil"
+	if cfg.Disabled != nil {
+		if *cfg.Disabled {
+			dis = "true"
+		} else {
+			dis = "false"
+		}
+	}
+	return dis + "|" + string(cfg.Mode) + "|" + cfg.CustomPath + "|" + cfg.PinnedVersion
+}
+
+func (s lspSelectionSnapshot) jdtlsFingerprint() string {
+	po, pok := s.projectOverrides["jdtls"]
+	goCfg, gok := s.globalOverrides["jdtls"]
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%d",
+		s.projectRoot,
+		s.projectPrimary["java"],
+		s.globalPrimary["java"],
+		formatServerCfgFingerprint(po, pok),
+		formatServerCfgFingerprint(goCfg, gok),
+		s.mgrStateVersion,
+	)
 }
 
 func (w *workbench) captureLSPSelectionSnapshot(tree *projectTree, languageID, relPath string) lspSelectionSnapshot {
-	toolsDir := w.toolchainManager().ToolsDir()
+	mgr := w.toolchainManager()
+	toolsDir := mgr.ToolsDir()
 	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
 	var project languageServersProjectPreferences
 	root := ""
@@ -782,6 +875,7 @@ func (w *workbench) captureLSPSelectionSnapshot(tree *projectTree, languageID, r
 		globalPrimary:    maps.Clone(global.PrimaryByLang),
 		projectOverrides: projectOverrides,
 		globalOverrides:  cloneLSPServerConfigMap(global.Overrides),
+		mgrStateVersion:  mgr.StateVersion(),
 	}
 }
 
@@ -1016,7 +1110,7 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		reconciledByLang := make(map[string]map[string]string, len(mergedByLang))
 		keepAcrossAllLangs := make(map[string]bool)
 		for lang, plan := range mergedByLang {
-			_, keyByID := w.reconcileLSPSessionsWithKeys(tree, *plan, false)
+			_, keyByID, _ := w.reconcileLSPSessionsWithKeys(tree, *plan, false)
 			reconciledByLang[lang] = keyByID
 			for sid := range keyByID {
 				keepAcrossAllLangs[sid] = true
@@ -1057,10 +1151,11 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			slices.Sort(docServerIDs)
-			// P2-e: ALWAYS register the explicit allowed server set (including an
-			// explicit empty set []string{}) for EVERY open document so an unmarked
-			// sibling file in a Ruff-only / auxiliary-only project NEVER falls back
-			// to unrestricted routing in Router.matchingSessions or PublishDiagnostics.
+			// P2-e & P2-02: Commit the explicit allowed server set (including an
+			// explicit empty set []string{}) SYNCHRONOUSLY on the router BEFORE
+			// enqueuing any async document RPC so a busy ops queue can NEVER
+			// leave an unmarked open document URI unrestricted for Ruff/Biome.
+			tree.lsp.router.SetDocumentServers(d.uri, docServerIDs)
 			if len(docServerIDs) == 0 {
 				prev, alreadyOpen := tree.lsp.openedDocs[d.uri]
 				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
@@ -1081,11 +1176,6 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 						for _, sid := range removedIDs {
 							_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
 						}
-						tree.lsp.router.SetDocumentServers(docURI, []string{})
-					})
-				} else if !alreadyOpen {
-					tree.lsp.enqueue(func(ctx context.Context) {
-						tree.lsp.router.SetDocumentServers(docURI, []string{})
 					})
 				}
 				continue

@@ -538,14 +538,14 @@ exit 0
 	})
 
 	t.Run("dap-initialize-handshake-passes-with-catalog-args", func(t *testing.T) {
-		dlvSpec, ok := LookupSpec("dlv")
+		ncSpec, ok := LookupSpec("netcoredbg")
 		if !ok {
-			t.Fatal("dlv spec missing")
+			t.Fatal("netcoredbg spec missing")
 		}
-		bin := filepath.Join(t.TempDir(), "dlv")
+		bin := filepath.Join(t.TempDir(), "netcoredbg")
 		script := `#!/bin/sh
-if [ "$1" != "dap" ]; then
-  echo "expected dap subcommand" >&2
+if [ "$1" != "--interpreter=vscode" ]; then
+  echo "expected --interpreter=vscode arg" >&2
   exit 1
 fi
 BODY='{"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}}'
@@ -556,8 +556,8 @@ exit 0
 			t.Fatal(err)
 		}
 		mgr := NewManager(t.TempDir())
-		if err := mgr.verifyBinaryRuntimeHealth(context.Background(), bin, "", dlvSpec, os.Environ(), true); err != nil {
-			t.Fatalf("dlv dap health probe failed: %v", err)
+		if err := mgr.verifyBinaryRuntimeHealth(context.Background(), bin, "", ncSpec, os.Environ(), true); err != nil {
+			t.Fatalf("netcoredbg stdio dap health probe failed: %v", err)
 		}
 	})
 }

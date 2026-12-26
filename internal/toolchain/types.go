@@ -41,6 +41,15 @@ const (
 	HealthProbeDAP HealthProbeKind = "dap"
 )
 
+// HealthProbeTransport specifies the wire transport used by runtime health probes.
+type HealthProbeTransport string
+
+const (
+	ProbeTransportCLI    HealthProbeTransport = "cli"
+	ProbeTransportStdio  HealthProbeTransport = "stdio"
+	ProbeTransportTCPDAP HealthProbeTransport = "tcp-dap"
+)
+
 const (
 	ArchiveAuto  ArchiveFormat = ""
 	ArchiveRaw   ArchiveFormat = "raw"
@@ -129,7 +138,10 @@ type ToolSpec struct {
 	// HealthProbe specifies how runtime health is verified during installation
 	// ("lsp", "dap", or "cli"). Empty defaults to "cli".
 	HealthProbe HealthProbeKind `json:"healthProbe,omitempty"`
-	// LaunchArgs are the catalog stdio launch arguments (e.g. ["--stdio"] for
+	// ProbeTransport declares the wire transport for runtime health probing
+	// ("stdio", "tcp-dap", or "cli"). Empty defaults from HealthProbe.
+	ProbeTransport HealthProbeTransport `json:"probeTransport,omitempty"`
+	// LaunchArgs are the catalog launch arguments (e.g. ["--stdio"] for
 	// basedpyright/pyright/vtsls, ["dap"] for dlv) reused during runtime health
 	// verification.
 	LaunchArgs []string `json:"launchArgs,omitempty"`

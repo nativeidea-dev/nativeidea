@@ -524,19 +524,10 @@ func TestJavaDebugColdSelectOffUIThreadAndCoalesceReloads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var lookPathCalls atomic.Int32
-	var measureActive atomic.Bool
+	var jdtlsResolveCalls atomic.Int32
 	lookupEntered := make(chan struct{}, 4)
 	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithLookPath(func(name string) (string, error) {
 		if name == "jdtls" {
-			if measureActive.Load() {
-				lookPathCalls.Add(1)
-				select {
-				case lookupEntered <- struct{}{}:
-				default:
-				}
-				time.Sleep(600 * time.Millisecond)
-			}
 			return jdtlsBin, nil
 		}
 		return "", os.ErrNotExist
@@ -545,6 +536,14 @@ func TestJavaDebugColdSelectOffUIThreadAndCoalesceReloads(t *testing.T) {
 	app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
 		w.autoToolSyncForTest = false
 		w.setProjectTrust(root, true, false)
+		w.onJDTLSResolveForTest = func() {
+			jdtlsResolveCalls.Add(1)
+			select {
+			case lookupEntered <- struct{}{}:
+			default:
+			}
+			time.Sleep(600 * time.Millisecond)
+		}
 	})
 	app.Post(func() { w.openProject(root) })
 	app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
@@ -552,20 +551,6 @@ func TestJavaDebugColdSelectOffUIThreadAndCoalesceReloads(t *testing.T) {
 	var tree *projectTree
 	app.Post(func() { tree = w.project.Get() })
 	app.Settle()
-
-	// Wait for openProject's background recomputeActiveProjectDemandsAsync to
-	// complete before arming the cold-lookup measurement window.
-	app.WaitUntil(5*time.Second, func() bool {
-		lp := w.ensureLiveToolPolicy()
-		lp.mu.RLock()
-		_, ready := lp.demandsByProject[root]
-		lp.mu.RUnlock()
-		return ready
-	})
-
-	// Enable cold 600ms lookup measurement AFTER openProject + background demand sync settle.
-	lookPathCalls.Store(0)
-	measureActive.Store(true)
 
 	// Launch two concurrent reloads for the same bundle JAR -> must coalesce!
 	var wg sync.WaitGroup
@@ -628,7 +613,7 @@ func TestJavaDebugColdSelectOffUIThreadAndCoalesceReloads(t *testing.T) {
 	if sessions[0] != sessions[1] {
 		t.Fatal("concurrent JDT.LS reloads did not coalesce onto the same session instance")
 	}
-	if calls := lookPathCalls.Load(); calls != 1 {
+	if calls := jdtlsResolveCalls.Load(); calls != 1 {
 		t.Fatalf("expected 1 coalesced cold jdtls lookup, got %d", calls)
 	}
 }
@@ -1001,4 +986,790 @@ while True:
 			t.Fatalf("Biome wrongly received didOpen for unmarked sub-b/other.js! log=%s", string(data))
 		}
 	})
+}
+
+// TestAutoSyncRound6P1_01DisableJDTLSDuringColdLookupAndShutdown verifies P1-01:
+// Disabling JDT.LS (a) during cold background lookup OR (b) during the 800ms
+// shutdown of the old JDT.LS session MUST abort the reload cleanly so NO new
+// JDT.LS session starts and NO DAP connection occurs.
+func TestAutoSyncRound6P1_01DisableJDTLSDuringColdLookupAndShutdown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock JDT.LS")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required for mock JDT.LS")
+	}
+
+	t.Run("disable-during-cold-background-lookup", func(t *testing.T) {
+		root, _ := filepath.EvalSymlinks(t.TempDir())
+		writeSearchFixture(t, root, "pom.xml", "<project></project>\n")
+		writeSearchFixture(t, root, "Main.java", "class Main {}\n")
+
+		startedFlag := filepath.Join(root, "jdtls-started.flag")
+		jdtlsBin := filepath.Join(t.TempDir(), "jdtls")
+		if err := os.WriteFile(jdtlsBin, []byte(fmt.Sprintf("#!/bin/sh\necho started > %q\nsleep 30\n", startedFlag)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		lookupEntered := make(chan struct{}, 1)
+		releaseLookup := make(chan struct{})
+		mgr := toolchain.NewManager(t.TempDir(), toolchain.WithLookPath(func(name string) (string, error) {
+			if name == "jdtls" {
+				return jdtlsBin, nil
+			}
+			return "", os.ErrNotExist
+		}))
+
+		app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+			w.autoToolSyncForTest = false
+			w.setProjectTrust(root, true, false)
+			w.onJDTLSResolveForTest = func() {
+				select {
+				case lookupEntered <- struct{}{}:
+				default:
+				}
+				<-releaseLookup
+			}
+		})
+		app.Post(func() { w.openProject(root) })
+		app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
+
+		var tree *projectTree
+		app.Post(func() { tree = w.project.Get() })
+		app.Settle()
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := w.startJavaDebugViaJDTLS(context.Background(), tree, "")
+			errCh <- err
+		}()
+
+		app.WaitUntil(5*time.Second, func() bool {
+			select {
+			case <-lookupEntered:
+				return true
+			default:
+				return false
+			}
+		})
+
+		// Disable JDT.LS while cold background lookup is in progress!
+		app.Post(func() {
+			_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+				next := cloneLSPGlobalPreferences(p)
+				if next.Overrides == nil {
+					next.Overrides = make(map[string]lsp.ServerConfig)
+				}
+				dis := true
+				next.Overrides["jdtls"] = lsp.ServerConfig{Disabled: &dis}
+				return next
+			})
+		})
+		app.Settle()
+		close(releaseLookup)
+
+		var launchErr error
+		app.WaitUntil(5*time.Second, func() bool {
+			select {
+			case launchErr = <-errCh:
+				return true
+			default:
+				return false
+			}
+		})
+		if launchErr == nil || !strings.Contains(strings.ToLower(launchErr.Error()), "disabled") {
+			t.Fatalf("expected disabled error when JDT.LS disabled during cold lookup, got %v", launchErr)
+		}
+		if readOnUI(app, func() bool { return w.project.Get().lsp.router.Session("jdtls") != nil }) {
+			t.Fatal("disabled JDT.LS should NOT be attached to router")
+		}
+		if _, err := os.Stat(startedFlag); err == nil {
+			t.Fatal("disabled JDT.LS binary should NOT have been started")
+		}
+	})
+
+	t.Run("disable-during-800ms-old-session-shutdown", func(t *testing.T) {
+		root, _ := filepath.EvalSymlinks(t.TempDir())
+		writeSearchFixture(t, root, "pom.xml", "<project></project>\n")
+		writeSearchFixture(t, root, "Main.java", "class Main {}\n")
+
+		shutdownEntered := filepath.Join(root, "shutdown-entered.flag")
+		startCountFile := filepath.Join(root, "start-count.log")
+		pyScript := filepath.Join(root, "mock_jdtls_slow_shutdown.py")
+		code := fmt.Sprintf(`import json, sys, time
+with open(%q, "a") as f: f.write("start\n")
+def read_lsp():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b'\r\n', b'\n'): break
+        k, _, v = line.decode().partition(':')
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get('content-length', '0'))
+    return json.loads(sys.stdin.buffer.read(n).decode()) if n > 0 else None
+def send_lsp(o):
+    b = json.dumps(o).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_lsp()
+    if not m: break
+    method = m.get('method')
+    if method == 'initialize':
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': {'capabilities': {}}})
+    elif method == 'shutdown':
+        open(%q, "w").write("entered")
+        time.sleep(0.8)
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+    elif method == 'exit':
+        break
+    elif 'id' in m:
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+`, startCountFile, shutdownEntered)
+		if err := os.WriteFile(pyScript, []byte(code), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := toolchain.NewManager(t.TempDir(), toolchain.WithLookPath(func(string) (string, error) {
+			return "", os.ErrNotExist
+		}))
+		jdtlsDir := filepath.Join(mgr.ToolsDir(), "jdtls", "1.40.0")
+		if err := os.MkdirAll(jdtlsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		jdtlsBin := filepath.Join(jdtlsDir, "jdtls")
+		if err := os.WriteFile(jdtlsBin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s' \"$@\"\n", pyBin, pyScript)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mgr.ToolsDir(), "jdtls", "state.json"), []byte(`{"toolId":"jdtls","activeVersion":"1.40.0","activeBinary":"jdtls"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+			w.autoToolSyncForTest = false
+			w.setProjectTrust(root, true, false)
+		})
+		app.Post(func() { w.openProject(root) })
+		app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
+
+		var tree *projectTree
+		var oldSess *lsp.Session
+		app.Post(func() {
+			tree = w.project.Get()
+			oldSess = lsp.NewSession(lsp.SessionOptions{
+				Root:       root,
+				Spec:       lsp.ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}, ToolID: "jdtls"},
+				Executable: jdtlsBin,
+				Trusted:    func() bool { return true },
+			})
+			tree.lsp.router.AddSession(oldSess)
+			go func() { _, _ = oldSess.EnsureStarted(context.Background()) }()
+		})
+		app.WaitUntil(5*time.Second, func() bool {
+			st, _ := oldSess.State()
+			return st == lsp.StateRunning
+		})
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := w.startJavaDebugViaJDTLS(context.Background(), tree, filepath.Join(root, "fake-java-debug-0.53.0.jar"))
+			errCh <- err
+		}()
+
+		// Wait until old JDT.LS enters its 800ms shutdown, then disable JDT.LS!
+		app.WaitUntil(5*time.Second, func() bool {
+			_, err := os.Stat(shutdownEntered)
+			return err == nil
+		})
+		app.Post(func() {
+			_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+				next := cloneLSPGlobalPreferences(p)
+				if next.Overrides == nil {
+					next.Overrides = make(map[string]lsp.ServerConfig)
+				}
+				dis := true
+				next.Overrides["jdtls"] = lsp.ServerConfig{Disabled: &dis}
+				return next
+			})
+		})
+		app.Settle()
+
+		var launchErr error
+		app.WaitUntil(5*time.Second, func() bool {
+			select {
+			case launchErr = <-errCh:
+				return true
+			default:
+				return false
+			}
+		})
+		if launchErr == nil || !strings.Contains(strings.ToLower(launchErr.Error()), "disabled") {
+			t.Fatalf("expected disabled error when JDT.LS disabled during shutdown, got %v", launchErr)
+		}
+		if readOnUI(app, func() bool { return w.project.Get().lsp.router.Session("jdtls") != nil }) {
+			t.Fatal("disabled JDT.LS should NOT have been re-attached after old-session shutdown")
+		}
+		data, _ := os.ReadFile(startCountFile)
+		if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 1 {
+			t.Fatalf("expected ONLY 1 JDT.LS start (old session, no replacement started), got %d (%q)", len(lines), string(data))
+		}
+	})
+}
+
+// TestAutoSyncRound6P1_02GrandchildProcessTreeAndSharedRefProtection verifies P1-02:
+// Dual-manager test where a JDT.LS launcher script spawns a grandchild that
+// inherits stderr and blocks in initialize: revoking trust MUST kill the
+// grandchild PID AND never release java-debug v1 ref while the child is alive,
+// letting Manager B activate v2 only after the process tree actually exits.
+func TestAutoSyncRound6P1_02GrandchildProcessTreeAndSharedRefProtection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX launcher grandchild script")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+
+	makeVSIX := func(ver string) ([]byte, string) {
+		jar := makeRound5Zip(t, map[string][]byte{"META-INF/MANIFEST.MF": []byte("Manifest-Version: 1.0\nBundle-Version: " + ver + "\n")})
+		vsix := makeRound5Zip(t, map[string][]byte{"extension/server/com.microsoft.java.debug.plugin-" + ver + ".jar": jar})
+		sum := sha256.Sum256(vsix)
+		return vsix, hex.EncodeToString(sum[:])
+	}
+	vsixV1, shaV1 := makeVSIX("0.52.0")
+	vsixV2, shaV2 := makeVSIX("0.53.0")
+
+	var mu sync.Mutex
+	servedVer, servedVSIX, servedSHA := "0.52.0", vsixV1, shaV1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		b := servedVSIX
+		mu.Unlock()
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+
+	prov := round5FuncProvider(func(_ context.Context, spec toolchain.ToolSpec) (toolchain.ReleaseInfo, error) {
+		if spec.ID != "java-debug" {
+			return toolchain.ReleaseInfo{}, toolchain.ErrNoReleaseProvider
+		}
+		mu.Lock()
+		v, s := servedVer, servedSHA
+		mu.Unlock()
+		return toolchain.ReleaseInfo{
+			Version: v,
+			Asset:   &toolchain.ReleaseAsset{Version: v, URL: srv.URL + "/java-debug-" + v + ".vsix", Format: toolchain.ArchiveVSIX, SHA256: s},
+		}, nil
+	})
+
+	sharedAppData := t.TempDir()
+	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+
+	if r := mgrA.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug"}); r.Action != toolchain.SyncInstalled {
+		t.Fatalf("install java-debug v1 = %+v", r)
+	}
+	javaDebugSpec, _ := toolchain.LookupSpec("java-debug")
+	bundleV1, ok := mgrA.ManagedBundleJAR(javaDebugSpec)
+	if !ok || bundleV1 == "" {
+		t.Fatal("missing managed java-debug v1 bundle")
+	}
+
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	grandchildPIDFile := filepath.Join(root, "grandchild.pid")
+	launcher := filepath.Join(root, "jdtls-launcher.sh")
+	script := fmt.Sprintf("#!/bin/sh\n'%s' -c 'import os, time; open(%q, \"w\").write(str(os.getpid())); time.sleep(30)' &\nwait\n", pyBin, grandchildPIDFile)
+	if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sess := lsp.NewSession(lsp.SessionOptions{
+		Root:       root,
+		Spec:       lsp.ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}, ToolID: "jdtls", InitOptions: map[string]any{"bundles": []string{bundleV1}}},
+		Executable: launcher,
+		Trusted:    func() bool { return true },
+		AcquireResources: func() func() {
+			_, rel := mgrA.AcquireForPath("java-debug", bundleV1)
+			return rel
+		},
+	})
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := sess.EnsureStarted(context.Background())
+		startDone <- err
+	}()
+
+	var grandchildPID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(grandchildPIDFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			grandchildPID = strings.TrimSpace(string(b))
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if grandchildPID == "" {
+		t.Fatal("grandchild never started")
+	}
+
+	// While grandchild is alive, Manager B can ONLY stage v2.
+	mu.Lock()
+	servedVer, servedVSIX, servedSHA = "0.53.0", vsixV2, shaV2
+	mu.Unlock()
+	if r := mgrB.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug", ForceCheck: true}); r.Action != toolchain.SyncStaged {
+		t.Fatalf("Manager B SyncTool while grandchild alive = %+v, want SyncStaged", r)
+	}
+
+	// Revoke trust -> kills entire process group (including grandchild!), then releases v1 ref!
+	sess.RevokeTrust()
+	<-startDone
+
+	if err := exec.Command("kill", "-0", grandchildPID).Run(); err == nil {
+		t.Fatalf("grandchild pid=%s still alive after RevokeTrust!", grandchildPID)
+	}
+	if mgrB.IsVersionInUse("java-debug", "0.52.0") {
+		t.Fatal("java-debug v1 ref still held after process tree exited")
+	}
+	if st, err := mgrB.ActivatePending("java-debug"); err != nil || st.ActiveVersion != "0.53.0" {
+		t.Fatalf("Manager B failed to activate v2 after process tree exited: (%+v, %v)", st, err)
+	}
+}
+
+// TestAutoSyncRound6P2_01RealLaunchUnifiedDAPNowReplaysJavaDidOpen verifies P2-01:
+// Running the real `launchUnifiedDAPNow` path when `java-debug` installs late
+// and reloads JDT.LS MUST replay `textDocument/didOpen` with live unsaved
+// in-memory buffer text for open `Main.java`!
+func TestAutoSyncRound6P2_01RealLaunchUnifiedDAPNowReplaysJavaDidOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock JDT.LS/DAP")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	writeSearchFixture(t, root, "pom.xml", "<project></project>\n")
+	writeSearchFixture(t, root, "Main.java", "class Main { int v = 1; }\n")
+	openLog := filepath.Join(root, "real-dap-didopen.jsonl")
+
+	// Mock JDT.LS that ALSO implements vscode.java.startDebugSession -> loopback DAP server!
+	pyScript := filepath.Join(root, "mock_jdtls_full_dap.py")
+	code := fmt.Sprintf(`import json, socket, sys, threading
+log_path = %q
+bundles_seen = []
+def read_framed(stream):
+    h = {}
+    while True:
+        line = stream.readline()
+        if not line: return None
+        if line in (b'\r\n', b'\n'): break
+        k, _, v = line.decode().partition(':')
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get('content-length', '0'))
+    return json.loads(stream.read(n).decode()) if n > 0 else None
+def send_framed(stream, o):
+    b = json.dumps(o).encode()
+    stream.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
+    stream.flush()
+def serve_dap():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    def loop():
+        conn, _ = srv.accept()
+        r = conn.makefile('rb')
+        w = conn.makefile('wb')
+        while True:
+            m = read_framed(r)
+            if not m: break
+            cmd = m.get('command')
+            send_framed(w, {'seq': 1, 'type': 'response', 'request_seq': m['seq'], 'command': cmd, 'success': True, 'body': {}})
+            if cmd == 'initialize':
+                send_framed(w, {'seq': 2, 'type': 'event', 'event': 'initialized'})
+            elif cmd == 'disconnect':
+                break
+        conn.close()
+        srv.close()
+    threading.Thread(target=loop, daemon=True).start()
+    return port
+while True:
+    m = read_framed(sys.stdin.buffer)
+    if not m: break
+    method = m.get('method')
+    if method == 'initialize':
+        init_opts = (m.get('params') or {}).get('initializationOptions') or {}
+        bundles_seen = init_opts.get('bundles') or []
+        send_framed(sys.stdout.buffer, {'jsonrpc': '2.0', 'id': m['id'], 'result': {'capabilities': {'textDocumentSync': 1}}})
+    elif method == 'textDocument/didOpen':
+        td = (m.get('params') or {}).get('textDocument') or {}
+        with open(log_path, "a") as f:
+            f.write(json.dumps({'bundles': bundles_seen, 'uri': td.get('uri', ''), 'text': td.get('text', '')}) + "\n")
+    elif method == 'workspace/executeCommand':
+        port = serve_dap()
+        send_framed(sys.stdout.buffer, {'jsonrpc': '2.0', 'id': m['id'], 'result': port})
+    elif method == 'shutdown':
+        send_framed(sys.stdout.buffer, {'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+    elif method == 'exit':
+        break
+    elif 'id' in m:
+        send_framed(sys.stdout.buffer, {'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+`, openLog)
+	if err := os.WriteFile(pyScript, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	jar := makeRound5Zip(t, map[string][]byte{"META-INF/MANIFEST.MF": []byte("Manifest-Version: 1.0\n")})
+	vsix := makeRound5Zip(t, map[string][]byte{"extension/server/com.microsoft.java.debug.plugin-0.53.0.jar": jar})
+	sum := sha256.Sum256(vsix)
+	hexSum := hex.EncodeToString(sum[:])
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(vsix) }))
+	defer srv.Close()
+	prov := round5FuncProvider(func(_ context.Context, spec toolchain.ToolSpec) (toolchain.ReleaseInfo, error) {
+		if spec.ID != "java-debug" {
+			return toolchain.ReleaseInfo{}, toolchain.ErrNoReleaseProvider
+		}
+		return toolchain.ReleaseInfo{
+			Version: "0.53.0",
+			Asset:   &toolchain.ReleaseAsset{Version: "0.53.0", URL: srv.URL + "/java-debug.vsix", Format: toolchain.ArchiveVSIX, SHA256: hexSum},
+		}, nil
+	})
+
+	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	jdtlsDir := filepath.Join(mgr.ToolsDir(), "jdtls", "1.40.0")
+	if err := os.MkdirAll(jdtlsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jdtlsDir, "jdtls"), []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s' \"$@\"\n", pyBin, pyScript)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.ToolsDir(), "jdtls", "state.json"), []byte(`{"toolId":"jdtls","activeVersion":"1.40.0","activeBinary":"jdtls"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+		w.autoToolSyncForTest = false
+		w.setProjectTrust(root, true, false)
+	})
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
+
+	// Open Main.java BEFORE java-debug is installed so JDT.LS #1 starts without bundle!
+	app.Post(func() { w.openFile(w.project.Get().root, "Main.java", false) })
+	app.WaitUntil(5*time.Second, func() bool {
+		data, _ := os.ReadFile(openLog)
+		return strings.Contains(string(data), "Main.java")
+	})
+
+	// Make unsaved in-memory edit to Main.java!
+	app.Post(func() {
+		b := w.active.Get()
+		b.text = "class Main { int v = 999; // REAL_LAUNCH_UNSAVED }\n"
+		b.version.Update(func(v uint64) uint64 { return v + 1 })
+	})
+	app.Settle()
+
+	// Late-install java-debug 0.53.0 AFTER JDT.LS #1 is already running without it!
+	if r := mgr.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug"}); r.Action != toolchain.SyncInstalled {
+		t.Fatalf("install java-debug = %+v", r)
+	}
+
+	// Now launch real `launchUnifiedDAPNow` (which reloads JDT.LS with java-debug)!
+	app.Post(func() {
+		w.launchUnifiedDAPNow(w.project.Get(), goRunConfig{
+			ID:         "real-java-attach",
+			Name:       "Java Attach",
+			TypeID:     "remote-jvm",
+			RemoteHost: "127.0.0.1",
+			RemotePort: "5005",
+		}, nil)
+	})
+
+	// New JDT.LS instance (with java-debug bundle) MUST receive didOpen with unsaved buffer text!
+	app.WaitUntil(10*time.Second, func() bool {
+		data, err := os.ReadFile(openLog)
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			var ev struct {
+				Bundles []string `json:"bundles"`
+				URI     string   `json:"uri"`
+				Text    string   `json:"text"`
+			}
+			if json.Unmarshal([]byte(line), &ev) == nil && len(ev.Bundles) > 0 && strings.Contains(ev.Text, "REAL_LAUNCH_UNSAVED") {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// TestAutoSyncRound6P2_02BusyQueueNeverLeaksUnmarkedFileToRuff verifies P2-02:
+// Even while tree.lsp's async ops queue is blocked/busy, opening an unmarked
+// sub-b/other.py in a Ruff-only project NEVER allows concurrent DidChange or
+// PublishDiagnostics from Ruff to leak into sub-b/other.py.
+func TestAutoSyncRound6P2_02BusyQueueNeverLeaksUnmarkedFileToRuff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock LSP")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	writeSearchFixture(t, root, "sub-a/ruff.toml", "line-length = 100\n")
+	writeSearchFixture(t, root, "sub-a/app.py", "x = 1\n")
+	writeSearchFixture(t, root, "sub-b/other.py", "y = 2\n")
+
+	ruffLog := filepath.Join(t.TempDir(), "ruff-busy.jsonl")
+	pyScript := filepath.Join(t.TempDir(), "ruff_rec.py")
+	code := fmt.Sprintf(`import json, sys
+log_path = %q
+def read_lsp():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b'\r\n', b'\n'): break
+        k, _, v = line.decode().partition(':')
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get('content-length', '0'))
+    return json.loads(sys.stdin.buffer.read(n).decode()) if n > 0 else None
+def send_lsp(o):
+    b = json.dumps(o).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_lsp()
+    if not m: break
+    method = m.get('method')
+    if method == 'initialize':
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': {'capabilities': {'textDocumentSync': 1}}})
+    elif method in ('textDocument/didOpen', 'textDocument/didChange'):
+        td = (m.get('params') or {}).get('textDocument') or {}
+        with open(log_path, "a") as f:
+            f.write(json.dumps({'method': method, 'uri': td.get('uri', '')}) + "\n")
+    elif method == 'shutdown':
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+    elif method == 'exit':
+        break
+    elif 'id' in m:
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+`, ruffLog)
+	if err := os.WriteFile(pyScript, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	ruffDir := filepath.Join(mgr.ToolsDir(), "ruff", "0.9.0")
+	if err := os.MkdirAll(ruffDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ruffDir, "ruff"), []byte(fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'ruff 0.9.0'; exit 0; fi\nexec '%s' '%s' \"$@\"\n", pyBin, pyScript)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.ToolsDir(), "ruff", "state.json"), []byte(`{"toolId":"ruff","activeVersion":"0.9.0","activeBinary":"ruff"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+		w.autoToolSyncForTest = false
+		w.setProjectTrust(root, true, false)
+	})
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:folder-entries >> text:sub-a", uiWait)
+
+	app.Post(func() { w.openFile(w.project.Get().root, "sub-a/app.py", false) })
+	app.WaitUntil(5*time.Second, func() bool {
+		b, _ := os.ReadFile(ruffLog)
+		return strings.Contains(string(b), "/sub-a/app.py")
+	})
+
+	// Block tree.lsp's async ops queue BEFORE opening unmarked sub-b/other.py!
+	queueBlocked := make(chan struct{})
+	releaseQueue := make(chan struct{})
+	var router *lsp.Router
+	var uriB string
+	app.Post(func() {
+		tree := w.project.Get()
+		router = tree.lsp.router
+		uriB = w.lspDocumentURI(tree, "sub-b/other.py")
+		tree.lsp.enqueue(func(context.Context) {
+			close(queueBlocked)
+			<-releaseQueue
+		})
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case <-queueBlocked:
+			return true
+		default:
+			return false
+		}
+	})
+
+	// Even BEFORE opening sub-b/other.py (unregistered URI) AND right as it opens
+	// while the async queue is blocked, Ruff MUST NOT receive DidChange or publish diagnostics!
+	app.Post(func() { w.openFile(w.project.Get().root, "sub-b/other.py", false) })
+	app.Settle()
+
+	_ = router.DidChange(context.Background(), uriB, "python", 2, "y = 42\n")
+	router.PublishDiagnostics("ruff", lsp.PublishDiagnosticsParams{
+		URI:         uriB,
+		Diagnostics: []lsp.Diagnostic{{Message: "must-never-leak-during-busy-queue"}},
+	})
+	close(releaseQueue)
+	time.Sleep(150 * time.Millisecond)
+
+	if diags := router.DiagnosticsForURI(uriB); len(diags) != 0 {
+		t.Fatalf("Ruff diagnostics leaked to unmarked sub-b/other.py during busy queue: %+v", diags)
+	}
+	if b, _ := os.ReadFile(ruffLog); strings.Contains(string(b), "/sub-b/other.py") {
+		t.Fatalf("Ruff received event for unmarked sub-b/other.py during busy queue: %s", string(b))
+	}
+}
+
+// TestAutoSyncRound6P2_03CancelAndRapidRetryWaitsForOldJDTLSTeardown verifies P2-03:
+// When request #1 detaches a slow-shutting-down old JDT.LS (500ms) and cancels
+// ctx1 early, a rapid retry request #2 MUST wait for the persisted project-level
+// old-JDT.LS teardown to finish BEFORE attaching the replacement session!
+func TestAutoSyncRound6P2_03CancelAndRapidRetryWaitsForOldJDTLSTeardown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock JDT.LS")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	writeSearchFixture(t, root, "pom.xml", "<project></project>\n")
+	writeSearchFixture(t, root, "Main.java", "class Main {}\n")
+	shutdownStarted := filepath.Join(root, "p203-shutdown-started.flag")
+	shutdownFinished := filepath.Join(root, "p203-shutdown-finished.flag")
+
+	pyScript := filepath.Join(root, "mock_jdtls_p203.py")
+	code := fmt.Sprintf(`import json, sys, time
+def read_lsp():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b'\r\n', b'\n'): break
+        k, _, v = line.decode().partition(':')
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get('content-length', '0'))
+    return json.loads(sys.stdin.buffer.read(n).decode()) if n > 0 else None
+def send_lsp(o):
+    b = json.dumps(o).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_lsp()
+    if not m: break
+    method = m.get('method')
+    if method == 'initialize':
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': {'capabilities': {}}})
+    elif method == 'shutdown':
+        open(%q, "w").write("started")
+        time.sleep(0.5)
+        open(%q, "w").write("finished")
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+    elif method == 'exit':
+        break
+    elif 'id' in m:
+        send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
+`, shutdownStarted, shutdownFinished)
+	if err := os.WriteFile(pyScript, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	jdtlsDir := filepath.Join(mgr.ToolsDir(), "jdtls", "1.40.0")
+	if err := os.MkdirAll(jdtlsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jdtlsBin := filepath.Join(jdtlsDir, "jdtls")
+	if err := os.WriteFile(jdtlsBin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s' \"$@\"\n", pyBin, pyScript)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.ToolsDir(), "jdtls", "state.json"), []byte(`{"toolId":"jdtls","activeVersion":"1.40.0","activeBinary":"jdtls"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+		w.autoToolSyncForTest = false
+		w.setProjectTrust(root, true, false)
+	})
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
+
+	var tree *projectTree
+	var oldSess *lsp.Session
+	app.Post(func() {
+		tree = w.project.Get()
+		oldSess = lsp.NewSession(lsp.SessionOptions{
+			Root:       root,
+			Spec:       lsp.ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}, ToolID: "jdtls"},
+			Executable: jdtlsBin,
+			Trusted:    func() bool { return true },
+		})
+		tree.lsp.router.AddSession(oldSess)
+		go func() { _, _ = oldSess.EnsureStarted(context.Background()) }()
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		st, _ := oldSess.State()
+		return st == lsp.StateRunning
+	})
+
+	// Request #1 starts reload, detaches old JDT.LS, then cancels ctx1 early!
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	req1Done := make(chan error, 1)
+	go func() {
+		_, err := w.ensureOrReloadJDTLSSession(ctx1, tree, filepath.Join(root, "fake-java-debug-0.53.0.jar"))
+		req1Done <- err
+	}()
+	app.WaitUntil(5*time.Second, func() bool {
+		_, err := os.Stat(shutdownStarted)
+		return err == nil
+	})
+	cancel1()
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case <-req1Done:
+			return true
+		default:
+			return false
+		}
+	})
+
+	// Rapid retry request #2 starts immediately while old JDT.LS is STILL shutting down!
+	var req2FinishedBeforeOldStopped atomic.Bool
+	req2Done := make(chan error, 1)
+	go func() {
+		_, err := w.ensureOrReloadJDTLSSession(context.Background(), tree, filepath.Join(root, "fake-java-debug-0.53.0.jar"))
+		if _, statErr := os.Stat(shutdownFinished); statErr != nil {
+			req2FinishedBeforeOldStopped.Store(true)
+		}
+		req2Done <- err
+	}()
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case err := <-req2Done:
+			if err != nil {
+				t.Errorf("rapid retry request #2 failed: %v", err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	if req2FinishedBeforeOldStopped.Load() {
+		t.Fatal("rapid retry request #2 attached/returned BEFORE persisted old JDT.LS teardown completed!")
+	}
 }

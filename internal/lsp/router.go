@@ -12,12 +12,24 @@ import (
 // workspace root, providing 3-mode capability-based routing and non-clobbering
 // per-server diagnostics merging.
 type Router struct {
-	mu            sync.RWMutex
-	sessions      []*Session
-	docServers    map[string]map[string]struct{}     // uri -> allowed serverID set (nil/absent means unrestricted)
-	diagnostics   map[string]map[string][]Diagnostic // uri -> serverID -> diagnostics
-	onDiagnostics func(uri string, merged []Diagnostic)
-	stopped       bool
+	mu              sync.RWMutex
+	sessions        []*Session
+	docServers      map[string]map[string]struct{}     // uri -> allowed serverID set (nil/absent means unrestricted unless strictAuxiliary blocks auxiliary)
+	diagnostics     map[string]map[string][]Diagnostic // uri -> serverID -> diagnostics
+	onDiagnostics   func(uri string, merged []Diagnostic)
+	strictAuxiliary bool
+	stopped         bool
+}
+
+// SetStrictAuxiliaryRouting configures whether auxiliary servers (e.g. Ruff,
+// Biome) require an explicit per-document entry in docServers before routing
+// document requests/events or accepting diagnostics for a URI. Enabling this
+// eliminates any async window where an unregistered open document URI could
+// leak to an auxiliary server.
+func (r *Router) SetStrictAuxiliaryRouting(strict bool) {
+	r.mu.Lock()
+	r.strictAuxiliary = strict
+	r.mu.Unlock()
 }
 
 // NewRouter creates a multi-LSP Router with an optional merged-diagnostics callback.
@@ -197,6 +209,13 @@ func (r *Router) PublishDiagnostics(serverID string, params PublishDiagnosticsPa
 		if _, ok := allowed[serverID]; !ok {
 			r.mu.Unlock()
 			return
+		}
+	} else if r.strictAuxiliary {
+		for _, s := range r.sessions {
+			if s.Spec().ID == serverID && s.Spec().Role == RoleAuxiliary {
+				r.mu.Unlock()
+				return
+			}
 		}
 	}
 	byServer, ok := r.diagnostics[params.URI]
@@ -967,6 +986,8 @@ func (r *Router) matchingSessions(languageID, uri string) []*Session {
 			if _, ok := allowed[s.Spec().ID]; !ok {
 				continue
 			}
+		} else if r.strictAuxiliary && s.Spec().Role == RoleAuxiliary {
+			continue
 		}
 		if languageID == "" || s.Spec().MatchesLanguage(languageID, uri) {
 			out = append(out, s)

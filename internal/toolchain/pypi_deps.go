@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,22 +23,27 @@ import (
 )
 
 const (
-	maxWheelMetadataBytes      = 4 << 20
-	maxTransitivePyPIPackages  = 128
-	defaultTargetPythonVersion = "3.12"
+	maxWheelMetadataBytes       = 4 << 20
+	maxMetadataHeaderValueBytes = 64 << 10
+	maxPEP508MarkerBytes        = 4096
+	maxPEP508MarkerTokens       = 256
+	maxPEP508MarkerDepth        = 64
+	maxTransitivePyPIPackages   = 128
+	maxTransitivePyPIResolvStep = 256
+	defaultTargetPythonVersion  = "3.12"
 )
 
 // pep508Env holds the target Python environment markers used to evaluate
-// PEP 508 Requires-Dist environment markers fail-closed.
+// PEP 508 Requires-Dist environment markers and PEP 425 wheel tags fail-closed.
 type pep508Env struct {
-	OSName                       string
-	SysPlatform                  string
-	PlatformSystem               string
-	PlatformMachine              string
-	PlatformPythonImplementation string
-	ImplementationName           string
-	PythonVersion                string
-	PythonFullVersion            string
+	OSName                       string `json:"os_name"`
+	SysPlatform                  string `json:"sys_platform"`
+	PlatformSystem               string `json:"platform_system"`
+	PlatformMachine              string `json:"platform_machine"`
+	PlatformPythonImplementation string `json:"platform_python_implementation"`
+	ImplementationName           string `json:"implementation_name"`
+	PythonVersion                string `json:"python_version"`
+	PythonFullVersion            string `json:"python_full_version"`
 }
 
 func currentPEP508Env(pythonFullVersion string) pep508Env {
@@ -95,6 +101,70 @@ func currentPEP508Env(pythonFullVersion string) pep508Env {
 	return e
 }
 
+// probePythonVenvEnv inspects the ACTUAL staging venv Python interpreter using
+// the scrubbed environment so the PyPI dependency solver uses the venv's exact
+// Python version and platform markers even when PATH has no python binary.
+func (m *Manager) probePythonVenvEnv(ctx context.Context, venvPython string, env []string) pep508Env {
+	if venvPython != "" && isExecutableFile(venvPython) {
+		const pySnippet = `import json, os, platform, sys
+print(json.dumps({
+  "os_name": os.name,
+  "sys_platform": sys.platform,
+  "platform_system": platform.system(),
+  "platform_machine": platform.machine(),
+  "platform_python_implementation": platform.python_implementation(),
+  "implementation_name": sys.implementation.name,
+  "python_version": "%d.%d" % sys.version_info[:2],
+  "python_full_version": "%d.%d.%d" % sys.version_info[:3],
+}))`
+		cmd := procutil.CommandContext(ctx, venvPython, "-I", "-c", pySnippet)
+		cmd.Env = env
+		out, err := cmd.Output()
+		if err != nil {
+			// Fallback without -I for older/mock python wrappers.
+			cmd2 := procutil.CommandContext(ctx, venvPython, "-c", pySnippet)
+			cmd2.Env = env
+			out, err = cmd2.Output()
+		}
+		if err == nil {
+			trimmed := strings.TrimSpace(string(out))
+			if idx := strings.LastIndex(trimmed, "{"); idx >= 0 {
+				var probed pep508Env
+				if json.Unmarshal([]byte(trimmed[idx:]), &probed) == nil && probed.PythonFullVersion != "" {
+					base := currentPEP508Env(probed.PythonFullVersion)
+					if probed.OSName != "" {
+						base.OSName = probed.OSName
+					}
+					if probed.SysPlatform != "" {
+						base.SysPlatform = probed.SysPlatform
+					}
+					if probed.PlatformSystem != "" {
+						base.PlatformSystem = probed.PlatformSystem
+					}
+					if probed.PlatformMachine != "" {
+						base.PlatformMachine = probed.PlatformMachine
+					}
+					if probed.PlatformPythonImplementation != "" {
+						base.PlatformPythonImplementation = probed.PlatformPythonImplementation
+					}
+					if probed.ImplementationName != "" {
+						base.ImplementationName = probed.ImplementationName
+					}
+					if probed.PythonVersion != "" {
+						base.PythonVersion = probed.PythonVersion
+					}
+					return base
+				}
+			}
+			// Also support simple mock python printing just "3.9.6".
+			if v := sanitizeInstalledVersion(trimmed); v != "" && isValidPEP440Version(v) {
+				return currentPEP508Env(v)
+			}
+		}
+	}
+	return currentPEP508Env(m.detectTargetPythonVersion(ctx, env))
+}
+
 func (m *Manager) detectTargetPythonVersion(ctx context.Context, env []string) string {
 	for _, cand := range []string{"python3", "python"} {
 		pyBin, err := m.lookPathFiltered(cand)
@@ -115,9 +185,10 @@ func (m *Manager) detectTargetPythonVersion(ctx context.Context, env []string) s
 }
 
 // scrubPythonInstallerEnv strips all process env variables that can redirect
-// uv/pip package resolution, disable TLS verification, or inject user config
-// files, while preserving NativeIDEA's explicit proxy vars, sanitized PATH,
-// and standard OS runtime variables.
+// uv/pip package resolution, disable TLS verification, inject user config
+// files, or leak outer PYTHONPATH/site-packages into version/health probes,
+// while preserving NativeIDEA's explicit proxy vars, sanitized PATH, and
+// standard OS runtime variables.
 func scrubPythonInstallerEnv(baseEnv []string, cacheDir string) []string {
 	xdgConfigDir := filepath.Join(cacheDir, "xdg-config")
 	_ = os.MkdirAll(xdgConfigDir, 0o700)
@@ -127,16 +198,16 @@ func scrubPythonInstallerEnv(baseEnv []string, cacheDir string) []string {
 		"UV_",
 	}
 	blockedExact := map[string]bool{
-		"PYTHONPATH":         true,
-		"PYTHONUSERBASE":     true,
-		"PYTHONSTARTUP":      true,
-		"PYTHONHOME":         true,
-		"PYTHONNOUSERSITE":   true,
-		"VIRTUAL_ENV":        true,
-		"REQUESTS_CA_BUNDLE": false, // leave explicit CA bundles intact if set
+		"PYTHONPATH":       true,
+		"PYTHONUSERBASE":   true,
+		"PYTHONSTARTUP":    true,
+		"PYTHONHOME":       true,
+		"PYTHONNOUSERSITE": true,
+		"PYTHONSAFEPATH":   true,
+		"VIRTUAL_ENV":      true,
 	}
 
-	out := make([]string, 0, len(baseEnv)+12)
+	out := make([]string, 0, len(baseEnv)+14)
 	for _, entry := range baseEnv {
 		k, _, ok := strings.Cut(entry, "=")
 		if !ok {
@@ -167,6 +238,7 @@ func scrubPythonInstallerEnv(baseEnv []string, cacheDir string) []string {
 	out = withEnvOverride(out, "PIP_NO_USER", "1")
 	out = withEnvOverride(out, "PIP_DISABLE_PIP_VERSION_CHECK", "1")
 	out = withEnvOverride(out, "PYTHONNOUSERSITE", "1")
+	out = withEnvOverride(out, "PYTHONSAFEPATH", "1")
 	out = withEnvOverride(out, "XDG_CACHE_HOME", filepath.Join(cacheDir, "xdg"))
 	out = withEnvOverride(out, "XDG_CONFIG_HOME", xdgConfigDir)
 	return out
@@ -178,7 +250,10 @@ func normalizePEP503Name(name string) string {
 	return strings.ToLower(rePEP503Runs.ReplaceAllString(strings.TrimSpace(name), "-"))
 }
 
-var reRFC822HeaderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+var (
+	reRFC822HeaderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+	reMetadataVersion  = regexp.MustCompile(`^\d+\.\d+$`)
+)
 
 // parsedPEP508Req represents a parsed PEP 508 requirement header value.
 type parsedPEP508Req struct {
@@ -224,7 +299,6 @@ func parsePEP508Requirement(raw string) (parsedPEP508Req, error) {
 		}
 	}
 	verSpec := strings.TrimSpace(m[3])
-	// Strip optional PEP 508 parentheses around version specifier list: pkg (>=1.0,<2.0)
 	if strings.HasPrefix(verSpec, "(") && strings.HasSuffix(verSpec, ")") {
 		verSpec = strings.TrimSpace(verSpec[1 : len(verSpec)-1])
 	}
@@ -238,10 +312,25 @@ func parsePEP508Requirement(raw string) (parsedPEP508Req, error) {
 	}, nil
 }
 
+func splitDistInfoDirName(distPrefix string) (string, string, bool) {
+	idx := strings.LastIndex(distPrefix, "-")
+	if idx <= 0 || idx >= len(distPrefix)-1 {
+		return "", "", false
+	}
+	// Handle PEP 440 dash-post-release versions such as "demo-1.0.0-1".
+	if prevIdx := strings.LastIndex(distPrefix[:idx], "-"); prevIdx > 0 {
+		candVer := distPrefix[prevIdx+1:]
+		if isValidPEP440Version(candVer) {
+			return distPrefix[:prevIdx], candVer, true
+		}
+	}
+	return distPrefix[:idx], distPrefix[idx+1:], true
+}
+
 // wheelRequiresExternalDeps strictly validates a Python wheel's .dist-info/METADATA
-// (requiring a single valid METADATA file matching expectedDistName if provided,
-// non-empty RFC 822 headers with Name and Version, and fail-closed PEP 508 marker
-// evaluation) and returns whether external dependencies are required.
+// (single matching METADATA file, valid single-value Metadata-Version / Name /
+// PEP 440 Version matching the .dist-info directory version, linear O(N) RFC 822
+// header folding, and fail-closed PEP 508 marker evaluation).
 func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env, extras map[string]bool) (bool, []parsedPEP508Req, error) {
 	zr, err := zip.OpenReader(wheelPath)
 	if err != nil {
@@ -271,9 +360,12 @@ func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env
 	}
 
 	distPrefix := strings.TrimSuffix(metaDirName, ".dist-info")
-	dirDistName, _, hasDash := strings.Cut(distPrefix, "-")
-	if !hasDash || strings.TrimSpace(dirDistName) == "" {
+	dirDistName, dirVersion, hasDash := splitDistInfoDirName(distPrefix)
+	if !hasDash || strings.TrimSpace(dirDistName) == "" || strings.TrimSpace(dirVersion) == "" {
 		return true, nil, fmt.Errorf("malformed .dist-info directory name %q", metaDirName)
+	}
+	if !isValidPEP440Version(dirVersion) {
+		return true, nil, fmt.Errorf("malformed version %q in .dist-info directory %q", dirVersion, metaDirName)
 	}
 	normExpected := normalizePEP503Name(expectedDistName)
 	if normExpected != "" && normalizePEP503Name(dirDistName) != normExpected {
@@ -297,26 +389,54 @@ func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env
 	}
 
 	var (
-		metaName    string
-		metaVersion string
-		required    []parsedPEP508Req
-		curKey      string
-		curVal      string
-		hasCur      bool
-		headerErr   error
+		metaSpecVer      string
+		metaSpecVerCount int
+		metaName         string
+		metaNameCount    int
+		metaVersion      string
+		metaVersionCount int
+		required         []parsedPEP508Req
+		curKey           string
+		curVal           strings.Builder
+		hasCur           bool
+		headerErr        error
 	)
 	flushHeader := func() {
 		if !hasCur || headerErr != nil {
-			curKey, curVal, hasCur = "", "", false
+			curKey = ""
+			curVal.Reset()
+			hasCur = false
 			return
 		}
+		val := strings.TrimSpace(curVal.String())
 		switch {
+		case strings.EqualFold(curKey, "Metadata-Version"):
+			metaSpecVerCount++
+			if metaSpecVerCount > 1 {
+				headerErr = errors.New("wheel METADATA contains duplicate Metadata-Version header")
+				break
+			}
+			if !reMetadataVersion.MatchString(val) {
+				headerErr = fmt.Errorf("wheel METADATA has invalid Metadata-Version %q", val)
+				break
+			}
+			metaSpecVer = val
 		case strings.EqualFold(curKey, "Name"):
-			metaName = strings.TrimSpace(curVal)
+			metaNameCount++
+			if metaNameCount > 1 {
+				headerErr = errors.New("wheel METADATA contains duplicate Name header")
+				break
+			}
+			metaName = val
 		case strings.EqualFold(curKey, "Version"):
-			metaVersion = strings.TrimSpace(curVal)
+			metaVersionCount++
+			if metaVersionCount > 1 {
+				headerErr = errors.New("wheel METADATA contains duplicate Version header")
+				break
+			}
+			metaVersion = val
 		case strings.EqualFold(curKey, "Requires-Dist"):
-			req, parseErr := parsePEP508Requirement(curVal)
+			req, parseErr := parsePEP508Requirement(val)
 			if parseErr != nil {
 				headerErr = parseErr
 				break
@@ -334,7 +454,9 @@ func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env
 				required = append(required, req)
 			}
 		}
-		curKey, curVal, hasCur = "", "", false
+		curKey = ""
+		curVal.Reset()
+		hasCur = false
 	}
 
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
@@ -349,7 +471,14 @@ func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env
 			if !hasCur {
 				return true, nil, fmt.Errorf("malformed wheel METADATA: unexpected continuation line %q", line)
 			}
-			curVal += " " + strings.TrimSpace(line)
+			cont := strings.TrimSpace(line)
+			if curVal.Len()+1+len(cont) > maxMetadataHeaderValueBytes {
+				return true, nil, fmt.Errorf("wheel METADATA header %q exceeds %d bytes", curKey, maxMetadataHeaderValueBytes)
+			}
+			if curVal.Len() > 0 && cont != "" {
+				curVal.WriteByte(' ')
+			}
+			curVal.WriteString(cont)
 			continue
 		}
 		flushHeader()
@@ -364,8 +493,13 @@ func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env
 		if !reRFC822HeaderName.MatchString(k) {
 			return true, nil, fmt.Errorf("malformed wheel METADATA header name %q", k)
 		}
+		v = strings.TrimSpace(v)
+		if len(v) > maxMetadataHeaderValueBytes {
+			return true, nil, fmt.Errorf("wheel METADATA header %q exceeds %d bytes", k, maxMetadataHeaderValueBytes)
+		}
 		curKey = k
-		curVal = strings.TrimSpace(v)
+		curVal.Reset()
+		curVal.WriteString(v)
 		hasCur = true
 	}
 	flushHeader()
@@ -375,8 +509,17 @@ func wheelRequiresExternalDeps(wheelPath, expectedDistName string, env pep508Env
 	if scanErr := scanner.Err(); scanErr != nil {
 		return true, nil, scanErr
 	}
+	if metaSpecVer == "" {
+		return true, nil, errors.New("wheel METADATA missing required Metadata-Version header")
+	}
 	if metaName == "" || metaVersion == "" {
 		return true, nil, errors.New("wheel METADATA missing required Name or Version header")
+	}
+	if !isValidPEP440Version(metaVersion) {
+		return true, nil, fmt.Errorf("wheel METADATA Version %q is not a valid PEP 440 version", metaVersion)
+	}
+	if comparePEP440Version(metaVersion, dirVersion) != 0 {
+		return true, nil, fmt.Errorf("wheel METADATA Version %q does not match .dist-info directory version %q", metaVersion, dirVersion)
 	}
 	if normExpected != "" && normalizePEP503Name(metaName) != normExpected {
 		return true, nil, fmt.Errorf("wheel METADATA Name %q does not match expected distribution %q", metaName, expectedDistName)
@@ -405,10 +548,16 @@ type markerToken struct {
 }
 
 func lexPEP508Marker(input string) ([]markerToken, error) {
+	if len(input) > maxPEP508MarkerBytes {
+		return nil, fmt.Errorf("PEP 508 marker exceeds %d bytes", maxPEP508MarkerBytes)
+	}
 	var tokens []markerToken
 	i := 0
 	n := len(input)
 	for i < n {
+		if len(tokens) >= maxPEP508MarkerTokens {
+			return nil, fmt.Errorf("PEP 508 marker exceeds %d tokens", maxPEP508MarkerTokens)
+		}
 		c := input[i]
 		if unicode.IsSpace(rune(c)) {
 			i++
@@ -438,7 +587,6 @@ func lexPEP508Marker(input string) ([]markerToken, error) {
 			i++
 			continue
 		}
-		// Multi-char operators: ===, ==, !=, <=, >=, ~=, <, >
 		if strings.HasPrefix(input[i:], "===") {
 			tokens = append(tokens, markerToken{kind: tokOp, val: "==="})
 			i += 3
@@ -471,7 +619,6 @@ func lexPEP508Marker(input string) ([]markerToken, error) {
 			case "in":
 				tokens = append(tokens, markerToken{kind: tokOp, val: "in"})
 			case "not":
-				// Must be followed by "in" in PEP 508.
 				j := i
 				for j < n && unicode.IsSpace(rune(input[j])) {
 					j++
@@ -500,6 +647,7 @@ func isIdentChar(b byte) bool {
 type pep508Parser struct {
 	tokens []markerToken
 	pos    int
+	depth  int
 	env    pep508Env
 	extras map[string]bool
 }
@@ -569,8 +717,13 @@ func (p *pep508Parser) parseAnd() (bool, error) {
 
 func (p *pep508Parser) parseAtom() (bool, error) {
 	if p.peek().kind == tokLParen {
+		p.depth++
+		if p.depth > maxPEP508MarkerDepth {
+			return true, fmt.Errorf("PEP 508 marker nesting depth exceeds %d", maxPEP508MarkerDepth)
+		}
 		p.next()
 		val, err := p.parseOr()
+		p.depth--
 		if err != nil {
 			return true, err
 		}
@@ -620,27 +773,74 @@ func (p *pep508Parser) resolveVar(name string) (string, bool, error) {
 	}
 }
 
+func extraMatchesInContainer(activeExtras map[string]bool, container string) bool {
+	if len(activeExtras) == 0 {
+		return false
+	}
+	// Check both PEP 508 substring containment and comma/whitespace-delimited
+	// normalized extra tokens (e.g. `extra in 'test,docs'`).
+	for active := range activeExtras {
+		if active == "" {
+			continue
+		}
+		for _, tok := range strings.FieldsFunc(container, func(r rune) bool {
+			return r == ',' || unicode.IsSpace(r)
+		}) {
+			if normalizePEP503Name(tok) == active {
+				return true
+			}
+		}
+		if strings.Contains(strings.ToLower(container), active) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *pep508Parser) evalComparison(lhs markerToken, op string, rhs markerToken) (bool, error) {
 	// Special handling for `extra` marker variable (PEP 508 / PEP 685).
 	if (lhs.kind == tokIdent && lhs.val == "extra") || (rhs.kind == tokIdent && rhs.val == "extra") {
+		extraOnLeft := lhs.kind == tokIdent && lhs.val == "extra"
 		var lit string
-		if lhs.kind == tokIdent && lhs.val == "extra" {
+		if extraOnLeft {
 			if rhs.kind != tokString {
 				return true, errors.New("extra marker must be compared against a string literal")
 			}
-			lit = normalizePEP503Name(rhs.val)
+			lit = rhs.val
 		} else {
 			if lhs.kind != tokString {
 				return true, errors.New("extra marker must be compared against a string literal")
 			}
-			lit = normalizePEP503Name(lhs.val)
+			lit = lhs.val
 		}
-		hasExtra := p.extras != nil && p.extras[lit]
+		normLit := normalizePEP503Name(lit)
 		switch op {
-		case "==", "===", "in":
-			return hasExtra, nil
-		case "!=", "not in":
-			return !hasExtra, nil
+		case "==", "===":
+			return p.extras != nil && p.extras[normLit], nil
+		case "!=":
+			return p.extras == nil || !p.extras[normLit], nil
+		case "in":
+			if extraOnLeft {
+				// `extra in 'test,docs'`
+				return extraMatchesInContainer(p.extras, lit), nil
+			}
+			// `'test' in extra`
+			for active := range p.extras {
+				if strings.Contains(active, normLit) {
+					return true, nil
+				}
+			}
+			return false, nil
+		case "not in":
+			if extraOnLeft {
+				return !extraMatchesInContainer(p.extras, lit), nil
+			}
+			for active := range p.extras {
+				if strings.Contains(active, normLit) {
+					return false, nil
+				}
+			}
+			return true, nil
 		default:
 			return true, fmt.Errorf("unsupported operator %q with extra marker", op)
 		}
@@ -681,32 +881,44 @@ func (p *pep508Parser) evalComparison(lhs markerToken, op string, rhs markerToke
 		return lVal == rVal, nil
 	case "==":
 		if isVer {
-			return compareVersion(lVal, rVal) == 0, nil
+			if strings.HasSuffix(rVal, ".*") {
+				return matchesPEP440Wildcard(lVal, rVal), nil
+			}
+			if strings.HasSuffix(lVal, ".*") {
+				return matchesPEP440Wildcard(rVal, lVal), nil
+			}
+			return comparePEP440Version(lVal, rVal) == 0, nil
 		}
 		return lVal == rVal, nil
 	case "!=":
 		if isVer {
-			return compareVersion(lVal, rVal) != 0, nil
+			if strings.HasSuffix(rVal, ".*") {
+				return !matchesPEP440Wildcard(lVal, rVal), nil
+			}
+			if strings.HasSuffix(lVal, ".*") {
+				return !matchesPEP440Wildcard(rVal, lVal), nil
+			}
+			return comparePEP440Version(lVal, rVal) != 0, nil
 		}
 		return lVal != rVal, nil
 	case "<":
 		if isVer {
-			return compareVersion(lVal, rVal) < 0, nil
+			return comparePEP440Version(lVal, rVal) < 0, nil
 		}
 		return lVal < rVal, nil
 	case "<=":
 		if isVer {
-			return compareVersion(lVal, rVal) <= 0, nil
+			return comparePEP440Version(lVal, rVal) <= 0, nil
 		}
 		return lVal <= rVal, nil
 	case ">":
 		if isVer {
-			return compareVersion(lVal, rVal) > 0, nil
+			return comparePEP440Version(lVal, rVal) > 0, nil
 		}
 		return lVal > rVal, nil
 	case ">=":
 		if isVer {
-			return compareVersion(lVal, rVal) >= 0, nil
+			return comparePEP440Version(lVal, rVal) >= 0, nil
 		}
 		return lVal >= rVal, nil
 	case "~=":
@@ -722,22 +934,22 @@ func (p *pep508Parser) evalComparison(lhs markerToken, op string, rhs markerToke
 // pypiReleaseProvider returns the trusted PyPIReleaseProvider configured on m
 // (extracting it from CompositeReleaseProvider when present, or creating one
 // backed by m.httpClient targeting official pypi.org).
-func (m *Manager) pypiReleaseProvider() *PyPIReleaseProvider {
+func (m *Manager) pypiReleaseProvider() (*PyPIReleaseProvider, bool) {
 	if m != nil && m.provider != nil {
 		switch p := m.provider.(type) {
 		case *PyPIReleaseProvider:
-			return p
+			return p, true
 		case *CompositeReleaseProvider:
 			if p.PyPI != nil {
-				return p.PyPI
+				return p.PyPI, true
 			}
 		}
 	}
 	return &PyPIReleaseProvider{
 		Client:     m.httpClient,
-		BaseURL:    "https://pypi.org",
+		BaseURL:    defaultPyPIBaseURL,
 		ProxyRoute: m.proxyRouteFn,
-	}
+	}, false
 }
 
 func (m *Manager) downloadAndVerifyPyPIWheel(ctx context.Context, asset ReleaseAsset, wheelDir, fallbackPkgName string, requireIntegrity bool) (string, error) {
@@ -748,12 +960,20 @@ func (m *Manager) downloadAndVerifyPyPIWheel(ctx context.Context, asset ReleaseA
 	if err != nil {
 		return "", err
 	}
+	pypiProv, hasConfiguredPyPI := m.pypiReleaseProvider()
+	allowedHosts := pypiProv.artifactAllowedHosts()
+	// When a custom non-PyPI ReleaseProvider (e.g. a unit-test mock provider)
+	// supplies a loopback asset URL, allow that exact loopback host:port (still
+	// rejecting redirects to any OTHER host/port!).
+	if !hasConfiguredPyPI && isLoopbackHost(parsedURL.Hostname()) {
+		allowedHosts = append(allowedHosts, strings.ToLower(parsedURL.Host))
+	}
 	artifactName := filepath.Base(parsedURL.Path)
 	if artifactName == "" || artifactName == "." || artifactName == "/" || validateSegment(artifactName) != nil {
 		artifactName = stripPipPackageSpec(fallbackPkgName) + "-" + sanitizeInstalledVersion(asset.Version) + "-py3-none-any.whl"
 	}
 	artifactPath := filepath.Join(wheelDir, artifactName)
-	resp, err := doHTTPGetWithRetry(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}})
+	resp, err := doHTTPGetWithAllowedHosts(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}}, allowedHosts)
 	if err != nil {
 		return "", err
 	}
@@ -790,41 +1010,117 @@ func (m *Manager) downloadAndVerifyPyPIWheel(ctx context.Context, asset ReleaseA
 // resolveAndDownloadPyPIWheelhouse resolves every required transitive
 // Requires-Dist dependency of primaryWheelPath (plus any additional packages
 // configured on spec.PackageInstall.PipPackages) through NativeIDEA's trusted
-// PyPI JSON API, verifies SHA-256 of EVERY downloaded wheel, and returns the
-// complete list of verified local wheel paths inside wheelDir for offline
-// `--no-config --no-index --no-deps` installation.
+// PyPI JSON API with iterative constraint & extras merging, verifies SHA-256 of
+// EVERY downloaded wheel, and returns the exact consistent list of verified
+// local wheel paths inside wheelDir for offline `--no-config --no-index --no-deps`
+// installation.
 func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 	ctx context.Context,
 	spec ToolSpec,
 	opts installOptions,
-	primaryWheelPath, primaryPkgName, wheelDir string,
+	primaryWheelPath, primaryPkgName, primaryVer, wheelDir string,
 	env pep508Env,
 ) ([]string, error) {
-	verified := []string{primaryWheelPath}
-	visited := map[string]bool{
-		normalizePEP503Name(primaryPkgName): true,
+	type depNode struct {
+		name            string
+		normName        string
+		specs           []string
+		extras          map[string]bool
+		evaluatedExtras map[string]bool
+		metaEvaluated   bool
+		selectedVer     string
+		wheelPath       string
+		isPrimary       bool
 	}
 
-	type queueItem struct {
-		req    parsedPEP508Req
-		extras map[string]bool
+	primaryNorm := normalizePEP503Name(primaryPkgName)
+	nodes := map[string]*depNode{
+		primaryNorm: {
+			name:        primaryPkgName,
+			normName:    primaryNorm,
+			extras:      make(map[string]bool),
+			selectedVer: primaryVer,
+			wheelPath:   primaryWheelPath,
+			isPrimary:   true,
+		},
 	}
-	var queue []queueItem
+	order := []string{primaryNorm}
+	var queue []string
+	inQueue := make(map[string]bool)
+
+	enqueue := func(norm string) {
+		if !inQueue[norm] {
+			inQueue[norm] = true
+			queue = append(queue, norm)
+		}
+	}
+
+	addSpec := func(node *depNode, verSpec string) bool {
+		verSpec = strings.TrimSpace(verSpec)
+		if verSpec == "" {
+			return false
+		}
+		for _, existing := range node.specs {
+			if existing == verSpec {
+				return false
+			}
+		}
+		node.specs = append(node.specs, verSpec)
+		return true
+	}
+
+	addExtras := func(node *depNode, extras []string) bool {
+		changed := false
+		if node.extras == nil {
+			node.extras = make(map[string]bool)
+		}
+		for _, ex := range extras {
+			ex = normalizePEP503Name(ex)
+			if ex != "" && !node.extras[ex] {
+				node.extras[ex] = true
+				changed = true
+			}
+		}
+		return changed
+	}
+
+	mergeEdge := func(req parsedPEP508Req) error {
+		node, exists := nodes[req.NormName]
+		if !exists {
+			if len(nodes) >= maxTransitivePyPIPackages {
+				return fmt.Errorf("PyPI transitive dependency limit (%d) exceeded for %s", maxTransitivePyPIPackages, spec.ID)
+			}
+			node = &depNode{
+				name:     req.Name,
+				normName: req.NormName,
+				extras:   make(map[string]bool),
+			}
+			nodes[req.NormName] = node
+			order = append(order, req.NormName)
+		}
+		specAdded := addSpec(node, req.VersionSpec)
+		extraAdded := addExtras(node, req.Extras)
+		if !exists || extraAdded || (specAdded && node.selectedVer != "" && !matchesPEP440Specifier(node.selectedVer, strings.Join(node.specs, ","))) {
+			enqueue(req.NormName)
+		}
+		return nil
+	}
 
 	if !spec.PackageInstall.SelfContained {
 		needsDeps, deps, metaErr := wheelRequiresExternalDeps(primaryWheelPath, primaryPkgName, env, nil)
 		if metaErr != nil {
 			return nil, fmt.Errorf("validate primary wheel METADATA for %s: %w", spec.ID, metaErr)
 		}
+		nodes[primaryNorm].metaEvaluated = true
 		if needsDeps {
 			for _, dep := range deps {
-				ex := make(map[string]bool, len(dep.Extras))
-				for _, e := range dep.Extras {
-					ex[e] = true
+				if err := mergeEdge(dep); err != nil {
+					return nil, err
 				}
-				queue = append(queue, queueItem{req: dep, extras: ex})
 			}
 		}
+	} else {
+		nodes[primaryNorm].metaEvaluated = true
 	}
 
 	for _, extraPkg := range spec.PackageInstall.PipPackages[1:] {
@@ -832,59 +1128,101 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 		if err != nil {
 			return nil, fmt.Errorf("parse extra pip package %q for %s: %w", extraPkg, spec.ID, err)
 		}
-		ex := make(map[string]bool, len(req.Extras))
-		for _, e := range req.Extras {
-			ex[e] = true
+		if err := mergeEdge(req); err != nil {
+			return nil, err
 		}
-		queue = append(queue, queueItem{req: req, extras: ex})
 	}
 
 	if len(queue) == 0 {
-		return verified, nil
+		return []string{primaryWheelPath}, nil
 	}
 
-	pypiProv := m.pypiReleaseProvider()
+	pypiProv, _ := m.pypiReleaseProvider()
+	steps := 0
 	for len(queue) > 0 {
-		item := queue[0]
+		steps++
+		if steps > maxTransitivePyPIResolvStep {
+			return nil, fmt.Errorf("PyPI dependency resolution exceeded %d iterations for %s", maxTransitivePyPIResolvStep, spec.ID)
+		}
+		norm := queue[0]
 		queue = queue[1:]
+		delete(inQueue, norm)
 
-		if visited[item.req.NormName] {
-			continue
-		}
-		if len(visited) >= maxTransitivePyPIPackages {
-			return nil, fmt.Errorf("PyPI transitive dependency limit (%d) exceeded for %s", maxTransitivePyPIPackages, spec.ID)
-		}
-		visited[item.req.NormName] = true
+		node := nodes[norm]
+		combinedSpec := strings.Join(node.specs, ",")
 
-		depInfo, err := pypiProv.ResolvePackageWheel(ctx, item.req.Name, item.req.VersionSpec)
-		if err != nil {
-			return nil, fmt.Errorf("resolve trusted PyPI dependency %s for %s: %w", item.req.Raw, spec.ID, err)
-		}
-		if depInfo.Asset == nil {
-			return nil, fmt.Errorf("%w: trusted PyPI dependency %s has no verifiable wheel", ErrMissingChecksum, item.req.Raw)
-		}
-		depWheelPath, err := m.downloadAndVerifyPyPIWheel(ctx, *depInfo.Asset, wheelDir, item.req.Name, true)
-		if err != nil {
-			return nil, fmt.Errorf("download/verify PyPI dependency %s for %s: %w", item.req.Raw, spec.ID, err)
-		}
-		verified = append(verified, depWheelPath)
-
-		needsSub, subDeps, metaErr := wheelRequiresExternalDeps(depWheelPath, item.req.Name, env, item.extras)
-		if metaErr != nil {
-			return nil, fmt.Errorf("validate wheel METADATA for dependency %s: %w", item.req.Name, metaErr)
-		}
-		if needsSub {
-			for _, sub := range subDeps {
-				if visited[sub.NormName] {
-					continue
+		if node.isPrimary {
+			if combinedSpec != "" && node.selectedVer != "" && !matchesPEP440Specifier(node.selectedVer, combinedSpec) {
+				return nil, fmt.Errorf("PyPI dependency conflict: primary %s==%s does not satisfy %q", node.name, node.selectedVer, combinedSpec)
+			}
+		} else {
+			needDownload := node.wheelPath == "" || node.selectedVer == "" || (combinedSpec != "" && !matchesPEP440Specifier(node.selectedVer, combinedSpec))
+			if needDownload {
+				depInfo, err := pypiProv.ResolvePackageWheelWithEnv(ctx, node.name, combinedSpec, env)
+				if err != nil {
+					return nil, fmt.Errorf("resolve trusted PyPI dependency %s%s for %s: %w", node.name, combinedSpec, spec.ID, err)
 				}
-				subEx := make(map[string]bool, len(sub.Extras))
-				for _, e := range sub.Extras {
-					subEx[e] = true
+				if depInfo.Asset == nil {
+					return nil, fmt.Errorf("%w: trusted PyPI dependency %s%s has no verifiable wheel", ErrMissingChecksum, node.name, combinedSpec)
 				}
-				queue = append(queue, queueItem{req: sub, extras: subEx})
+				oldPath := node.wheelPath
+				newPath, err := m.downloadAndVerifyPyPIWheel(ctx, *depInfo.Asset, wheelDir, node.name, true)
+				if err != nil {
+					return nil, fmt.Errorf("download/verify PyPI dependency %s==%s for %s: %w", node.name, depInfo.Version, spec.ID, err)
+				}
+				if oldPath != "" && oldPath != newPath {
+					_ = os.Remove(oldPath)
+				}
+				node.selectedVer = depInfo.Version
+				node.wheelPath = newPath
+				node.metaEvaluated = false
+				node.evaluatedExtras = nil
 			}
 		}
+
+		// Re-evaluate wheel METADATA whenever the wheel is newly selected OR
+		// new extras were merged into node.extras!
+		hasUnevaluatedExtra := false
+		for ex := range node.extras {
+			if node.evaluatedExtras == nil || !node.evaluatedExtras[ex] {
+				hasUnevaluatedExtra = true
+				break
+			}
+		}
+		if !node.metaEvaluated || hasUnevaluatedExtra {
+			needsSub, subDeps, metaErr := wheelRequiresExternalDeps(node.wheelPath, node.name, env, node.extras)
+			if metaErr != nil {
+				return nil, fmt.Errorf("validate wheel METADATA for dependency %s: %w", node.name, metaErr)
+			}
+			node.metaEvaluated = true
+			if node.evaluatedExtras == nil {
+				node.evaluatedExtras = make(map[string]bool, len(node.extras))
+			}
+			for ex := range node.extras {
+				node.evaluatedExtras[ex] = true
+			}
+			if needsSub {
+				for _, sub := range subDeps {
+					if err := mergeEdge(sub); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+
+	// Final consistency check across all resolved nodes before returning.
+	verified := make([]string, 0, len(order))
+	for _, norm := range order {
+		node := nodes[norm]
+		if node.wheelPath == "" {
+			continue
+		}
+		combinedSpec := strings.Join(node.specs, ",")
+		if combinedSpec != "" && node.selectedVer != "" && !matchesPEP440Specifier(node.selectedVer, combinedSpec) {
+			return nil, fmt.Errorf("PyPI dependency conflict: %s==%s does not satisfy %q", node.name, node.selectedVer, combinedSpec)
+		}
+		verified = append(verified, node.wheelPath)
 	}
 	return verified, nil
 }

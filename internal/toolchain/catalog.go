@@ -965,65 +965,69 @@ func BuiltinSpecs() []ToolSpec {
 
 func applyBuiltinHealthProbeDefaults(specs []ToolSpec) {
 	type probeCfg struct {
-		kind HealthProbeKind
-		args []string
+		kind      HealthProbeKind
+		transport HealthProbeTransport
+		args      []string
 	}
 	cfgByID := map[string]probeCfg{
 		// LSP servers (reuse exact catalog stdio launch args).
-		"basedpyright":                {HealthProbeLSP, []string{"--stdio"}},
-		"pyright":                     {HealthProbeLSP, []string{"--stdio"}},
-		"pylsp":                       {HealthProbeLSP, nil},
-		"ruff":                        {HealthProbeLSP, []string{"server"}},
-		"vtsls":                       {HealthProbeLSP, []string{"--stdio"}},
-		"typescript-language-server":  {HealthProbeLSP, []string{"--stdio"}},
-		"tailwindcss-language-server": {HealthProbeLSP, []string{"--stdio"}},
-		"vue-language-server":         {HealthProbeLSP, []string{"--stdio"}},
-		"svelteserver":                {HealthProbeLSP, []string{"--stdio"}},
-		"astro-ls":                    {HealthProbeLSP, []string{"--stdio"}},
-		"vscode-html-language-server": {HealthProbeLSP, []string{"--stdio"}},
-		"vscode-css-language-server":  {HealthProbeLSP, []string{"--stdio"}},
-		"vscode-json-language-server": {HealthProbeLSP, []string{"--stdio"}},
-		"gopls":                       {HealthProbeLSP, nil},
-		"fsautocomplete":              {HealthProbeLSP, nil},
-		"intelephense":                {HealthProbeLSP, []string{"--stdio"}},
-		"ruby-lsp":                    {HealthProbeLSP, nil},
-		"solargraph":                  {HealthProbeLSP, []string{"stdio"}},
-		"bash-language-server":        {HealthProbeLSP, []string{"start"}},
-		"yaml-language-server":        {HealthProbeLSP, []string{"--stdio"}},
-		"sqls":                        {HealthProbeLSP, nil},
-		"docker-langserver":           {HealthProbeLSP, []string{"--stdio"}},
-		"protols":                     {HealthProbeLSP, nil},
-		"nil":                         {HealthProbeLSP, nil},
-		"perlnavigator":               {HealthProbeLSP, []string{"--stdio"}},
-		"graphql-lsp":                 {HealthProbeLSP, []string{"server", "-m", "stream"}},
-		"prisma-language-server":      {HealthProbeLSP, []string{"--stdio"}},
-		"arduino-language-server":     {HealthProbeLSP, nil},
-		"helm-ls":                     {HealthProbeLSP, []string{"serve"}},
-		"cucumber-language-server":    {HealthProbeLSP, []string{"--stdio"}},
-		"esbonio":                     {HealthProbeLSP, nil},
-		"autotools-language-server":   {HealthProbeLSP, nil},
-		"dotenv-language-server":      {HealthProbeLSP, []string{"--stdio"}},
-		// DAP adapters.
-		"dlv":        {HealthProbeDAP, []string{"dap"}},
-		"debugpy":    {HealthProbeDAP, nil},
-		"codelldb":   {HealthProbeDAP, nil},
-		"lldb-dap":   {HealthProbeDAP, nil},
-		"netcoredbg": {HealthProbeDAP, []string{"--interpreter=vscode"}},
-		"gdb":        {HealthProbeDAP, []string{"--interpreter=dap"}},
+		"basedpyright":                {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"pyright":                     {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"pylsp":                       {HealthProbeLSP, ProbeTransportStdio, nil},
+		"ruff":                        {HealthProbeLSP, ProbeTransportStdio, []string{"server"}},
+		"vtsls":                       {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"typescript-language-server":  {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"tailwindcss-language-server": {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"vue-language-server":         {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"svelteserver":                {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"astro-ls":                    {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"vscode-html-language-server": {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"vscode-css-language-server":  {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"vscode-json-language-server": {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"gopls":                       {HealthProbeLSP, ProbeTransportStdio, nil},
+		"fsautocomplete":              {HealthProbeLSP, ProbeTransportStdio, nil},
+		"intelephense":                {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"ruby-lsp":                    {HealthProbeLSP, ProbeTransportStdio, nil},
+		"solargraph":                  {HealthProbeLSP, ProbeTransportStdio, []string{"stdio"}},
+		"bash-language-server":        {HealthProbeLSP, ProbeTransportStdio, []string{"start"}},
+		"yaml-language-server":        {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"sqls":                        {HealthProbeLSP, ProbeTransportStdio, nil},
+		"docker-langserver":           {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"protols":                     {HealthProbeLSP, ProbeTransportStdio, nil},
+		"nil":                         {HealthProbeLSP, ProbeTransportStdio, nil},
+		"perlnavigator":               {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"graphql-lsp":                 {HealthProbeLSP, ProbeTransportStdio, []string{"server", "-m", "stream"}},
+		"prisma-language-server":      {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"arduino-language-server":     {HealthProbeLSP, ProbeTransportStdio, nil},
+		"helm-ls":                     {HealthProbeLSP, ProbeTransportStdio, []string{"serve"}},
+		"cucumber-language-server":    {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		"esbonio":                     {HealthProbeLSP, ProbeTransportStdio, nil},
+		"autotools-language-server":   {HealthProbeLSP, ProbeTransportStdio, nil},
+		"dotenv-language-server":      {HealthProbeLSP, ProbeTransportStdio, []string{"--stdio"}},
+		// DAP adapters (Delve uses loopback TCP DAP transport; others use stdio).
+		"dlv":        {HealthProbeDAP, ProbeTransportTCPDAP, []string{"dap"}},
+		"debugpy":    {HealthProbeDAP, ProbeTransportStdio, nil},
+		"codelldb":   {HealthProbeDAP, ProbeTransportStdio, nil},
+		"lldb-dap":   {HealthProbeDAP, ProbeTransportStdio, nil},
+		"netcoredbg": {HealthProbeDAP, ProbeTransportStdio, []string{"--interpreter=vscode"}},
+		"gdb":        {HealthProbeDAP, ProbeTransportStdio, []string{"--interpreter=dap"}},
 		// Non-server CLI tools.
-		"black":        {HealthProbeCLI, nil},
-		"eslint":       {HealthProbeCLI, nil},
-		"prettier":     {HealthProbeCLI, nil},
-		"clang-format": {HealthProbeCLI, nil},
-		"rubocop":      {HealthProbeCLI, nil},
-		"csharpier":    {HealthProbeCLI, nil},
-		"rdbg":         {HealthProbeCLI, nil},
-		"devcontainer": {HealthProbeCLI, nil},
+		"black":        {HealthProbeCLI, ProbeTransportCLI, nil},
+		"eslint":       {HealthProbeCLI, ProbeTransportCLI, nil},
+		"prettier":     {HealthProbeCLI, ProbeTransportCLI, nil},
+		"clang-format": {HealthProbeCLI, ProbeTransportCLI, nil},
+		"rubocop":      {HealthProbeCLI, ProbeTransportCLI, nil},
+		"csharpier":    {HealthProbeCLI, ProbeTransportCLI, nil},
+		"rdbg":         {HealthProbeCLI, ProbeTransportCLI, nil},
+		"devcontainer": {HealthProbeCLI, ProbeTransportCLI, nil},
 	}
 	for i := range specs {
 		if cfg, ok := cfgByID[specs[i].ID]; ok {
 			if specs[i].HealthProbe == "" {
 				specs[i].HealthProbe = cfg.kind
+			}
+			if specs[i].ProbeTransport == "" {
+				specs[i].ProbeTransport = cfg.transport
 			}
 			if len(specs[i].LaunchArgs) == 0 && len(cfg.args) > 0 {
 				specs[i].LaunchArgs = slices.Clone(cfg.args)

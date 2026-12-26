@@ -268,8 +268,20 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		if releaseGen != nil {
 			releaseGen()
 		}
+		// P2-07: Check generation under lock before emitting StateFailed so a
+		// late-failing old opener can NEVER overwrite a newer healthy generation.
+		s.mu.Lock()
+		superseded := s.generation != gen || s.intentional
+		if !superseded {
+			s.state = StateFailed
+			s.lastErr = err
+		}
+		s.mu.Unlock()
+		if superseded {
+			return nil, ErrServerStopped
+		}
 		s.appendLog("start failed: " + err.Error())
-		s.setState(StateFailed, err)
+		s.notifyState(StateFailed, err)
 		return nil, err
 	}
 
@@ -585,11 +597,24 @@ func (s *Session) Stop(ctx context.Context) {
 	if client != nil {
 		_ = client.Shutdown(ctx)
 	}
+	// P1-02: Run teardown/reaping on a background reaper goroutine so that even
+	// if caller's ctx times out, generation-bound shared refs (e.g. java-debug)
+	// are NEVER released on timeout — ONLY after the process tree actually exits.
 	if cleanup != nil {
-		cleanup()
+		go cleanup()
 	}
 	if exitDone != nil {
-		<-exitDone
+		select {
+		case <-exitDone:
+			s.notifyState(StateStopped, nil)
+		case <-ctx.Done():
+			s.notifyState(StateStopped, nil)
+			go func() {
+				<-exitDone
+				s.notifyState(StateStopped, nil)
+			}()
+		}
+		return
 	}
 	s.notifyState(StateStopped, nil)
 }
@@ -629,6 +654,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	}
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := procutil.CommandContext(procCtx, exe, args...)
+	procutil.ConfigureProcessGroup(cmd)
 	cmd.Dir = s.opts.Root
 	cmd.WaitDelay = time.Second
 	// P1-4: Merge os.Environ() with s.opts.Env and uniformly sanitize PATH so
@@ -659,6 +685,10 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		cancel()
 		return nil, nil, err
 	}
+	pgid := 0
+	if cmd.Process != nil {
+		pgid = cmd.Process.Pid
+	}
 
 	stderrDone := make(chan struct{})
 	go func() {
@@ -680,23 +710,35 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	var stopOnce sync.Once
 	cleanup := func() {
 		stopOnce.Do(func() {
+			// P1-02: Terminate the entire process group (including grandchildren
+			// inheriting stderr) and NEVER return early on a timeout while the
+			// process tree is still alive.
+			if pgid > 0 {
+				procutil.KillProcessGroup(pgid)
+			}
 			cancel()
 			_ = stdin.Close()
 			_ = stdout.Close()
-			t1 := time.NewTimer(3 * time.Second)
-			select {
-			case <-waitDone:
-				t1.Stop()
-			case <-t1.C:
-				if cmd.Process != nil {
-					_ = cmd.Process.Kill()
-				}
-				t2 := time.NewTimer(time.Second)
+			ticker := time.NewTicker(100 * time.Millisecond)
+			defer ticker.Stop()
+		waitLoop:
+			for {
 				select {
 				case <-waitDone:
-					t2.Stop()
-				case <-t2.C:
+					break waitLoop
+				case <-ticker.C:
+					if pgid > 0 {
+						procutil.KillProcessGroup(pgid)
+					}
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
 				}
+			}
+			// Re-verify no surviving descendants remain in the Unix process group.
+			for pgid > 0 && procutil.ProcessGroupAlive(pgid) {
+				procutil.KillProcessGroup(pgid)
+				time.Sleep(25 * time.Millisecond)
 			}
 		})
 	}
