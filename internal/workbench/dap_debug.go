@@ -1387,11 +1387,82 @@ func startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree) (*dapclient.
 	return (*workbench)(nil).startJavaDebugViaJDTLS(ctx, tree, "")
 }
 
+// validateJDTLSOnUI performs a unified UI-thread check of project trust,
+// live JDT.LS enabled state, selection config fingerprint, active router
+// session identity, executable path, and java-debug bundle version (P1-5).
+func (w *workbench) validateJDTLSOnUI(
+	ctx context.Context,
+	tree *projectTree,
+	expectedSess *lsp.Session,
+	expectedBundleJar string,
+	expectedFingerprint string,
+	expectedExe string,
+) (snap lspSelectionSnapshot, curSess *lsp.Session, err error) {
+	if w == nil || w.cx == nil {
+		return lspSelectionSnapshot{}, tree.lsp.router.Session("jdtls"), nil
+	}
+	type checkRes struct {
+		snap lspSelectionSnapshot
+		sess *lsp.Session
+		err  error
+	}
+	ch := make(chan checkRes, 1)
+	w.cx.Post(func() {
+		if ctx.Err() != nil {
+			ch <- checkRes{err: ctx.Err()}
+			return
+		}
+		if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS cannot be used for an untrusted or closed project")}
+			return
+		}
+		s := w.captureLSPSelectionSnapshot(tree, "java", "")
+		if s.isServerDisabled("jdtls") {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS is disabled; enable Eclipse JDT.LS to use java-debug")}
+			return
+		}
+		if expectedFingerprint != "" && s.jdtlsFingerprint() != expectedFingerprint {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS selection configuration changed during launch")}
+			return
+		}
+		cur := tree.lsp.router.Session("jdtls")
+		if expectedSess != nil && cur != expectedSess {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS session was replaced or removed during launch")}
+			return
+		}
+		if expectedExe != "" && cur != nil && filepath.Clean(cur.Executable()) != filepath.Clean(expectedExe) {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS executable path changed during launch")}
+			return
+		}
+		if expectedBundleJar != "" {
+			if cached := w.cachedJavaDebugBundleJAR(); cached != "" && filepath.Clean(cached) != filepath.Clean(expectedBundleJar) {
+				ch <- checkRes{err: errors.New("java-debug plugin version changed during launch")}
+				return
+			}
+			if cur != nil && !jdtlsSessionHasBundle(cur, expectedBundleJar) {
+				ch <- checkRes{err: errors.New("Eclipse JDT.LS session lacks required java-debug bundle")}
+				return
+			}
+		}
+		if cur != nil {
+			w.ensureJavaDocsSyncedToJDTLSSession(tree, cur)
+		}
+		ch <- checkRes{snap: s, sess: cur}
+	})
+	select {
+	case <-ctx.Done():
+		return lspSelectionSnapshot{}, nil, ctx.Err()
+	case r := <-ch:
+		return r.snap, r.sess, r.err
+	}
+}
+
 // startJavaDebugViaJDTLS ensures an Eclipse JDT.LS session loaded with the
 // verified java-debug OSGi bundle JAR is active (starting JDT.LS on-demand when
 // no .java file was opened yet, or reloading JDT.LS if java-debug was installed
-// after JDT.LS started), calls `vscode.java.startDebugSession`, and connects a
-// TCP DAP client to the returned loopback port.
+// or JDT.LS executable/config changed), calls `vscode.java.startDebugSession`,
+// and connects a TCP DAP client to the returned loopback port, re-validating
+// live JDT.LS enabled/config/trust state at every async wait boundary (P1-5).
 func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree, bundleJar string) (*dapclient.Client, error) {
 	if tree == nil || tree.lsp == nil || tree.lsp.router == nil {
 		return nil, errors.New("Eclipse JDT.LS is not active; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
@@ -1399,53 +1470,52 @@ func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTre
 	if bundleJar == "" {
 		bundleJar = w.refreshJavaDebugBundleCacheInBackground()
 	} else {
-		// Ensure cached bundle JAR reflects the exact acquired bundle before reconciling JDT.LS.
 		w.refreshJavaDebugBundleCacheInBackground()
 	}
 
-	jdtlsSess := tree.lsp.router.Session("jdtls")
-	needsSetup := jdtlsSess == nil ||
-		(bundleJar != "" && !jdtlsSessionHasBundle(jdtlsSess, bundleJar)) ||
-		tree.lsp.hasPendingJDTLSTeardown()
-	if !needsSetup && w != nil && w.cx != nil {
-		// P1-01: Re-verify JDT.LS is still enabled on the UI thread even when a
-		// session already exists on the router.
-		enabledCh := make(chan error, 1)
-		w.cx.Post(func() {
-			if ctx.Err() != nil {
-				enabledCh <- ctx.Err()
-				return
-			}
-			if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
-				enabledCh <- errors.New("Eclipse JDT.LS cannot be used for an untrusted or closed project")
-				return
-			}
-			if w.captureLSPSelectionSnapshot(tree, "java", "").isServerDisabled("jdtls") {
-				enabledCh <- errors.New("Eclipse JDT.LS is disabled; enable Eclipse JDT.LS to use java-debug")
-				return
-			}
-			w.ensureJavaDocsSyncedToJDTLSSession(tree, jdtlsSess)
-			enabledCh <- nil
-		})
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case err := <-enabledCh:
-			if err != nil {
-				return nil, err
-			}
+	var (
+		jdtlsSess *lsp.Session
+		activeFP  string
+		activeExe string
+	)
+
+	if w != nil && w.cx != nil {
+		// P1-5: Unified check on fast-reuse path (catches disabled JDT.LS,
+		// explicit custom executable path changes, and selection fingerprint changes!).
+		snap, curSess, valErr := w.validateJDTLSOnUI(ctx, tree, nil, "", "", "")
+		if valErr != nil {
+			return nil, valErr
 		}
+		curFP := snap.jdtlsFingerprint()
+		customExe := snap.explicitCustomPath("jdtls")
+		exeMatches := curSess != nil && (customExe == "" || filepath.Clean(curSess.Executable()) == filepath.Clean(customExe))
+		fpMatches := curSess != nil && tree.lsp.getJDTLSLastFingerprint() == curFP
+		needsSetup := curSess == nil ||
+			(bundleJar != "" && !jdtlsSessionHasBundle(curSess, bundleJar)) ||
+			tree.lsp.hasPendingJDTLSTeardown() ||
+			!exeMatches ||
+			!fpMatches
+		if needsSetup {
+			var reloadErr error
+			jdtlsSess, reloadErr = w.ensureOrReloadJDTLSSession(ctx, tree, bundleJar)
+			if reloadErr != nil {
+				return nil, reloadErr
+			}
+			postSnap, _, postErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, "", "")
+			if postErr != nil {
+				return nil, postErr
+			}
+			activeFP = postSnap.jdtlsFingerprint()
+			activeExe = jdtlsSess.Executable()
+		} else {
+			jdtlsSess = curSess
+			activeFP = curFP
+			activeExe = curSess.Executable()
+		}
+	} else {
+		jdtlsSess = tree.lsp.router.Session("jdtls")
 	}
-	if needsSetup {
-		if w == nil || w.cx == nil {
-			return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
-		}
-		var reloadErr error
-		jdtlsSess, reloadErr = w.ensureOrReloadJDTLSSession(ctx, tree, bundleJar)
-		if reloadErr != nil {
-			return nil, reloadErr
-		}
-	}
+
 	if jdtlsSess == nil {
 		return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
 	}
@@ -1453,15 +1523,34 @@ func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTre
 	if err != nil {
 		return nil, fmt.Errorf("start Eclipse JDT.LS for java-debug: %w", err)
 	}
+	// P1-5: Re-validate right after EnsureStarted (catches disable/config change during initialize!).
+	if _, _, valErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, activeFP, activeExe); valErr != nil {
+		return nil, valErr
+	}
+
 	var rawResult json.RawMessage
 	if err := client.ExecuteCommand(ctx, "vscode.java.startDebugSession", nil, &rawResult); err != nil {
 		return nil, fmt.Errorf("jdtls vscode.java.startDebugSession failed: %w", err)
 	}
+	// P1-5: Re-validate right after ExecuteCommand (catches disable/config change during startDebugSession!).
+	if _, _, valErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, activeFP, activeExe); valErr != nil {
+		return nil, valErr
+	}
+
 	port, err := parseJDTLSDebugSessionPort(rawResult)
 	if err != nil {
 		return nil, err
 	}
-	return dapclient.ConnectTCP(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	dapClient, err := dapclient.ConnectTCP(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	// Final guard after TCP dial so no live DAP client ever leaks after disable/revoke!
+	if _, _, valErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, activeFP, activeExe); valErr != nil {
+		dapClient.Close()
+		return nil, valErr
+	}
+	return dapClient, nil
 }
 
 // ensureJavaDocsSyncedToJDTLSSession must be called on the UI thread; it bumps
@@ -1609,7 +1698,11 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 				snapDone <- snapResult{err: errors.New("Eclipse JDT.LS is disabled; enable Eclipse JDT.LS to use java-debug")}
 				return
 			}
-			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil && (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) && !tree.lsp.hasPendingJDTLSTeardown() {
+			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil &&
+				(bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+				!tree.lsp.hasPendingJDTLSTeardown() &&
+				tree.lsp.getJDTLSLastFingerprint() == snap.jdtlsFingerprint() &&
+				(snap.explicitCustomPath("jdtls") == "" || filepath.Clean(curSess.Executable()) == filepath.Clean(snap.explicitCustomPath("jdtls"))) {
 				w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
 				snapDone <- snapResult{readySess: curSess}
 				return
@@ -1689,33 +1782,31 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 			}
 
 			curSess := tree.lsp.router.Session("jdtls")
-			if curSess != nil && (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) && !tree.lsp.hasPendingJDTLSTeardown() {
+			curMatches := curSess != nil &&
+				(bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+				filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) &&
+				!tree.lsp.hasPendingJDTLSTeardown()
+			if curMatches {
+				tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
 				w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
 				detachDone <- detachResult{newSess: curSess}
 				return
 			}
-			if curSess != nil && bundleJar != "" && !jdtlsSessionHasBundle(curSess, bundleJar) {
+			if curSess != nil {
 				gen := tree.lsp.jdtlsReloadGen.Add(1)
 				detached := tree.lsp.router.DetachSession("jdtls")
-				stopDone := make(chan struct{})
+				var stopDone chan struct{}
 				if detached != nil {
-					// P1-B & P2-03: Unconditionally schedule background Stop at the exact
-					// detach site AND persist stopDone on tree.lsp independent of ctx so
-					// rapid retries after cancel always wait for old JDT.LS shutdown.
-					tree.lsp.jdtlsReloadMu.Lock()
-					prevTeardown := tree.lsp.jdtlsTeardownDone
-					tree.lsp.jdtlsTeardownDone = stopDone
-					tree.lsp.jdtlsReloadMu.Unlock()
-					go func(s *lsp.Session, prev chan struct{}) {
-						defer close(stopDone)
-						if prev != nil {
-							<-prev
-						}
+					// P1-B, P2-03 & P2-2: Unconditionally schedule background Stop at the
+					// exact detach site AND register teardown on tree.lsp so ALL start
+					// paths (dap_debug, lsp_workbench, lsp_editor) wait for shutdown.
+					stopDone = tree.lsp.registerJDTLSTeardown(func() {
 						stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer stopCancel()
-						s.Stop(stopCtx)
-					}(detached, prevTeardown)
+						detached.Stop(stopCtx)
+					})
 				} else {
+					stopDone = make(chan struct{})
 					close(stopDone)
 				}
 				detachDone <- detachResult{stopDone: stopDone, reloadGen: gen}
@@ -1728,6 +1819,7 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 			}
 			w.reconcileLSPSessions(tree, reconcilePlan)
 			newSess := tree.lsp.router.Session("jdtls")
+			tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
 			w.ensureJavaDocsSyncedToJDTLSSession(tree, newSess)
 			detachDone <- detachResult{newSess: newSess}
 		})
@@ -1805,12 +1897,13 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 				}
 			}
 			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil {
-				if bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar) {
+				if (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) && filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) {
+					tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
 					w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
 					attachDone <- attachResult{newSess: curSess}
 					return
 				}
-				attachDone <- attachResult{err: errors.New("Eclipse JDT.LS session replaced concurrently without required java-debug bundle")}
+				attachDone <- attachResult{err: errors.New("Eclipse JDT.LS session replaced concurrently without required config/bundle")}
 				return
 			}
 			reconcilePlan := lsp.SelectionPlan{
@@ -1820,6 +1913,7 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 			}
 			w.reconcileLSPSessions(tree, reconcilePlan)
 			newSess := tree.lsp.router.Session("jdtls")
+			tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
 			w.ensureJavaDocsSyncedToJDTLSSession(tree, newSess)
 			attachDone <- attachResult{newSess: newSess}
 		})

@@ -312,6 +312,22 @@ func openVSXTargetPlatform(goos, goarch string) string {
 	return "universal"
 }
 
+func (p *OpenVSXReleaseProvider) metadataAllowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		base = defaultOpenVSXBaseURL
+	}
+	return appendAllowedHost(nil, allowedHostFromBaseURL(base))
+}
+
+func (p *OpenVSXReleaseProvider) artifactAllowedHosts() []string {
+	allowed := []string{"open-vsx.org", "cdn.open-vsx.org", "storage.googleapis.com"}
+	if h := allowedHostFromBaseURL(p.BaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	return allowed
+}
+
 func (p *OpenVSXReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	ext := strings.Trim(strings.TrimSpace(spec.OpenVSXExtension), "/")
 	ns, name, ok := strings.Cut(ext, "/")
@@ -336,9 +352,11 @@ func (p *OpenVSXReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 	}
 
 	var lastErr error
+	metaAllowed := p.metadataAllowedHosts()
+	artAllowed := p.artifactAllowedHosts()
 	for _, endpoint := range endpoints {
 		headers := http.Header{"Accept": {"application/json"}, "User-Agent": {"NativeIDEA"}}
-		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, metaAllowed)
 		if err != nil {
 			lastErr = fmt.Errorf("openvsx check for %s failed (%s%s): %w", spec.ID, endpoint, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
 			if ctx.Err() != nil {
@@ -392,11 +410,16 @@ func (p *OpenVSXReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 			lastErr = fmt.Errorf("openvsx metadata for %s missing version or download URL", spec.ID)
 			continue
 		}
-		if _, urlErr := validateDownloadURL(dlURL); urlErr != nil {
+		parsedDL, urlErr := validateDownloadURL(dlURL)
+		if urlErr != nil {
 			lastErr = urlErr
 			continue
 		}
-		expectedSHA := resolveOpenVSXSHA256(ctx, p.httpClient(), payload.SHA256, payload.Files.SHA256, dlURL)
+		if !hostMatchesAllowlist(parsedDL, artAllowed) {
+			lastErr = fmt.Errorf("%w: openvsx download host %q is not in allowlist", ErrInvalidDownloadURL, parsedDL.Host)
+			continue
+		}
+		expectedSHA := resolveOpenVSXSHA256(ctx, p.httpClient(), payload.SHA256, payload.Files.SHA256, dlURL, artAllowed)
 		return ReleaseInfo{
 			Version: version,
 			Asset: &ReleaseAsset{
@@ -425,6 +448,14 @@ func (p *MavenCentralProvider) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
+func (p *MavenCentralProvider) allowedHosts() []string {
+	allowed := []string{"repo1.maven.org", "repo.maven.apache.org"}
+	if h := allowedHostFromBaseURL(p.BaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	return allowed
+}
+
 func (p *MavenCentralProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	coord := strings.TrimSpace(spec.MavenCoordinate)
 	parts := strings.Split(coord, ":")
@@ -443,7 +474,8 @@ func (p *MavenCentralProvider) LatestRelease(ctx context.Context, spec ToolSpec)
 	groupPath := strings.ReplaceAll(groupID, ".", "/")
 	metaURL := fmt.Sprintf("%s/%s/%s/maven-metadata.xml", base, groupPath, artifactID)
 	headers := http.Header{"Accept": {"application/xml,text/xml"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), metaURL, headers)
+	allowed := p.allowedHosts()
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), metaURL, headers, allowed)
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("maven metadata check for %s failed (%s%s): %w", spec.ID, metaURL, proxyRouteLabel(p.ProxyRoute, ctx, metaURL), err)
 	}
@@ -486,7 +518,7 @@ func (p *MavenCentralProvider) LatestRelease(ctx context.Context, spec ToolSpec)
 		jarURL + ".sha256",
 		jarURL + ".sha512",
 		jarURL + ".sha1",
-	})
+	}, allowed)
 	return ReleaseInfo{
 		Version: cleanVersion,
 		Asset: &ReleaseAsset{
@@ -516,6 +548,14 @@ func (p *HashiCorpReleaseProvider) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
+func (p *HashiCorpReleaseProvider) allowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		base = defaultHashiCorpBaseURL
+	}
+	return appendAllowedHost(nil, allowedHostFromBaseURL(base))
+}
+
 func (p *HashiCorpReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	product := strings.TrimSpace(spec.HashiCorpProduct)
 	if product == "" {
@@ -527,7 +567,8 @@ func (p *HashiCorpReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 	}
 	indexURL := fmt.Sprintf("%s/%s/index.json", base, url.PathEscape(product))
 	headers := http.Header{"Accept": {"application/json"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), indexURL, headers)
+	allowed := p.allowedHosts()
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), indexURL, headers, allowed)
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("hashicorp release check for %s failed (%s%s): %w", spec.ID, indexURL, proxyRouteLabel(p.ProxyRoute, ctx, indexURL), err)
 	}
@@ -611,8 +652,12 @@ func (p *HashiCorpReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 		}
 		b := entry.Builds[selectedIdx]
 		dlURL := strings.TrimSpace(b.URL)
-		if _, err := validateDownloadURL(dlURL); err != nil {
+		parsedDL, err := validateDownloadURL(dlURL)
+		if err != nil {
 			return ReleaseInfo{}, err
+		}
+		if !hostMatchesAllowlist(parsedDL, allowed) {
+			return ReleaseInfo{}, fmt.Errorf("%w: hashicorp build host %q is not in allowlist", ErrInvalidDownloadURL, parsedDL.Host)
 		}
 		var expectedSHA string
 		if shasumsFile := strings.TrimSpace(entry.Shasums); shasumsFile != "" && !strings.ContainsAny(shasumsFile, "/\\\r\n") {
@@ -651,7 +696,7 @@ func (p *HashiCorpReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 
 func (p *HashiCorpReleaseProvider) fetchBuildSHA256(ctx context.Context, sumsURL, filename, toolID string) (string, error) {
 	headers := http.Header{"Accept": {"text/plain"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), sumsURL, headers)
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), sumsURL, headers, p.allowedHosts())
 	if err != nil {
 		return "", fmt.Errorf("hashicorp checksum fetch for %s failed (%s%s): %w", toolID, sumsURL, proxyRouteLabel(p.ProxyRoute, ctx, sumsURL), err)
 	}
@@ -699,16 +744,25 @@ var (
 	eclipseJDTLSFilenameVersionRe = regexp.MustCompile(`jdt-language-server-(\d+\.\d+\.\d+)\b`)
 )
 
+func (p *EclipseJDTLSProvider) allowedHosts() []string {
+	allowed := []string{"download.eclipse.org", "www.eclipse.org", "archive.eclipse.org"}
+	if h := allowedHostFromBaseURL(p.BaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	return allowed
+}
+
 func (p *EclipseJDTLSProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
 		base = defaultEclipseJDTLSBase
 	}
 	headers := http.Header{"Accept": {"text/html,text/plain"}, "User-Agent": {"NativeIDEA"}}
+	allowed := p.allowedHosts()
 
 	// 1. Try latest milestone release first.
 	milestonesURL := base + "/milestones/"
-	if resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), milestonesURL, headers); err == nil {
+	if resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), milestonesURL, headers, allowed); err == nil {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMetadataResponseBytes))
 		status := resp.StatusCode
 		_ = resp.Body.Close()
@@ -744,7 +798,8 @@ func (p *EclipseJDTLSProvider) LatestRelease(ctx context.Context, spec ToolSpec)
 
 func (p *EclipseJDTLSProvider) resolveJDTLSFileFromLatestTxt(ctx context.Context, latestTxtURL, dirPrefix, fallbackVersion string, spec ToolSpec) (ReleaseInfo, bool) {
 	headers := http.Header{"Accept": {"text/plain"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), latestTxtURL, headers)
+	allowed := p.allowedHosts()
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), latestTxtURL, headers, allowed)
 	if err != nil {
 		return ReleaseInfo{}, false
 	}
@@ -774,7 +829,7 @@ func (p *EclipseJDTLSProvider) resolveJDTLSFileFromLatestTxt(ctx context.Context
 		tarballURL + ".sha512",
 		dirPrefix + "SHA256SUMS",
 		dirPrefix + "checksums.sha256",
-	})
+	}, allowed)
 	return ReleaseInfo{
 		Version: ver,
 		Asset: &ReleaseAsset{
@@ -788,7 +843,7 @@ func (p *EclipseJDTLSProvider) resolveJDTLSFileFromLatestTxt(ctx context.Context
 	}, true
 }
 
-func resolveOpenVSXSHA256(ctx context.Context, client *http.Client, inlineSHA, filesSHA, dlURL string) string {
+func resolveOpenVSXSHA256(ctx context.Context, client *http.Client, inlineSHA, filesSHA, dlURL string, allowedHosts []string) string {
 	for _, raw := range []string{inlineSHA, filesSHA} {
 		s := strings.TrimSpace(raw)
 		if s == "" {
@@ -802,14 +857,14 @@ func resolveOpenVSXSHA256(ctx context.Context, client *http.Client, inlineSHA, f
 		}
 		if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
 			if _, err := validateDownloadURL(s); err == nil {
-				if hex256, _ := fetchCompanionDigest(ctx, client, dlURL, filepath.Base(dlURL), []string{s}); hex256 != "" {
+				if hex256, _ := fetchCompanionDigest(ctx, client, dlURL, filepath.Base(dlURL), []string{s}, allowedHosts); hex256 != "" {
 					return hex256
 				}
 			}
 		}
 	}
 	if dlURL != "" {
-		if hex256, _ := fetchCompanionDigest(ctx, client, dlURL, filepath.Base(dlURL), []string{dlURL + ".sha256"}); hex256 != "" {
+		if hex256, _ := fetchCompanionDigest(ctx, client, dlURL, filepath.Base(dlURL), []string{dlURL + ".sha256"}, allowedHosts); hex256 != "" {
 			return hex256
 		}
 	}
@@ -817,9 +872,10 @@ func resolveOpenVSXSHA256(ctx context.Context, client *http.Client, inlineSHA, f
 }
 
 // fetchCompanionDigest fetches trusted companion checksum files (.sha256,
-// .sha512, .sha1, or SHA256SUMS manifests) and returns either a 64-char SHA-256
-// hex string or an SRI integrity string ("sha512-..." / "sha1-...").
-func fetchCompanionDigest(ctx context.Context, client *http.Client, assetURL, assetName string, candidateURLs []string) (sha256Hex string, sri string) {
+// .sha512, .sha1, or SHA256SUMS manifests) enforcing allowedHosts on initial URL
+// and every redirect hop, returning either a 64-char SHA-256 hex string or an
+// SRI integrity string ("sha512-..." / "sha1-...").
+func fetchCompanionDigest(ctx context.Context, client *http.Client, assetURL, assetName string, candidateURLs, allowedHosts []string) (sha256Hex string, sri string) {
 	if ctx == nil {
 		return "", ""
 	}
@@ -836,7 +892,7 @@ func fetchCompanionDigest(ctx context.Context, client *http.Client, assetURL, as
 		if _, err := validateDownloadURL(u); err != nil {
 			continue
 		}
-		resp, err := doHTTPGetWithRetry(ctx, client, u, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, client, u, headers, allowedHosts)
 		if err != nil {
 			continue
 		}
@@ -906,6 +962,14 @@ func zigPlatformKey(goos, goarch string) string {
 	return archPart + "-" + osPart
 }
 
+func (p *ZigReleaseProvider) allowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		base = defaultZigDownloadBaseURL
+	}
+	return appendAllowedHost(nil, allowedHostFromBaseURL(base))
+}
+
 func (p *ZigReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
@@ -913,7 +977,8 @@ func (p *ZigReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (
 	}
 	indexURL := base + "/index.json"
 	headers := http.Header{"Accept": {"application/json"}, "User-Agent": {"NativeIDEA"}}
-	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), indexURL, headers)
+	allowed := p.allowedHosts()
+	resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), indexURL, headers, allowed)
 	if err != nil {
 		return ReleaseInfo{}, fmt.Errorf("zig release check failed (%s%s): %w", indexURL, proxyRouteLabel(p.ProxyRoute, ctx, indexURL), err)
 	}
@@ -964,8 +1029,12 @@ func (p *ZigReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (
 			continue
 		}
 		tarballURL := strings.TrimSpace(target.Tarball)
-		if _, err := validateDownloadURL(tarballURL); err != nil {
+		parsedTar, err := validateDownloadURL(tarballURL)
+		if err != nil {
 			return ReleaseInfo{}, err
+		}
+		if !hostMatchesAllowlist(parsedTar, allowed) {
+			return ReleaseInfo{}, fmt.Errorf("%w: zig tarball host %q is not in allowlist", ErrInvalidDownloadURL, parsedTar.Host)
 		}
 		shasum := strings.ToLower(strings.TrimSpace(target.Shasum))
 		if !isValidSHA256Hex(shasum) {

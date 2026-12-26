@@ -27,7 +27,8 @@ const (
 	maxHealthProbeMessageBytes    = 1 << 20  // 1 MiB safety bound per protocol frame body
 	maxHealthProbeOutputBytes     = 64 << 10 // 64 KiB cap for stderr / version probe output
 	maxHealthProbeFrames          = 32
-	healthProbePostFrameWindow    = 200 * time.Millisecond
+	healthProbeShutdownWindow     = 600 * time.Millisecond
+	healthProbeExitGraceWindow    = 300 * time.Millisecond
 )
 
 // discoverBinaryVersion performs optional best-effort version discovery via
@@ -80,7 +81,6 @@ func (m *Manager) verifyBinaryRuntimeHealth(ctx context.Context, binPath, stagin
 		}
 		return probeDAPInitializeHealth(ctx, binPath, stagingVenv, spec, env)
 	default:
-		// Non-server CLI tools MUST exit 0 on VersionArgs (or explicit LaunchArgs).
 		if versionExitOK {
 			return nil
 		}
@@ -97,14 +97,78 @@ func (m *Manager) verifyBinaryRuntimeHealth(ctx context.Context, binPath, stagin
 	}
 }
 
+// runBoundedCommand executes a short-lived probe command in its own process
+// group/job with bounded stdout/stderr capture and immediate pipe+tree cleanup
+// on context cancellation (P2-5), so a 200ms timeout returns promptly even if a
+// grandchild inherits stdout/stderr, and unconditionally cleans up the process
+// group on every exit path.
 func runBoundedCommand(ctx context.Context, name string, args []string, env []string) ([]byte, error) {
-	cmd := procutil.CommandContext(ctx, name, args...)
+	cmd := procutil.Command(name, args...)
+	procutil.ConfigureProcessGroup(cmd)
 	cmd.Env = env
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdoutPipe.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		return nil, err
+	}
+	tree := procutil.AttachProcessTree(cmd)
+	defer func() {
+		if tree != nil {
+			_ = tree.Kill()
+			_ = tree.Close()
+		}
+	}()
+
 	out := newBoundedLockedBuffer(maxHealthProbeOutputBytes)
-	cmd.Stdout = out
-	cmd.Stderr = out
-	err := cmd.Run()
-	return out.Bytes(), err
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(2)
+	go func() {
+		defer pipeWG.Done()
+		_, _ = io.Copy(out, stdoutPipe)
+	}()
+	go func() {
+		defer pipeWG.Done()
+		_, _ = io.Copy(out, stderrPipe)
+	}()
+
+	waitCh := make(chan error, 1)
+	go func() {
+		pipeWG.Wait()
+		waitCh <- cmd.Wait()
+	}()
+
+	select {
+	case runErr := <-waitCh:
+		// Unconditionally kill any lingering grandchild in the process group.
+		if tree != nil {
+			_ = tree.Kill()
+		}
+		return out.Bytes(), runErr
+	case <-ctx.Done():
+		if tree != nil {
+			_ = tree.Kill()
+		}
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		select {
+		case <-waitCh:
+		case <-time.After(150 * time.Millisecond):
+		}
+		return out.Bytes(), ctx.Err()
+	}
 }
 
 func runBinaryProbeCommand(ctx context.Context, binPath, stagingVenv string, env []string, args ...string) ([]byte, error) {
@@ -186,10 +250,7 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			_ = stdout.Close()
 			return nil, err
 		}
-		pgid := 0
-		if c.Process != nil {
-			pgid = c.Process.Pid
-		}
+		tree := procutil.AttachProcessTree(c)
 		waitCh := make(chan error, 1)
 		go func() {
 			waitCh <- c.Wait()
@@ -199,12 +260,17 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			stdout: stdout,
 			stderr: stderr,
 			waitCh: waitCh,
-			kill: func() {
-				if pgid > 0 {
-					procutil.KillProcessGroup(pgid)
+			killGroup: func() {
+				if tree != nil {
+					_ = tree.Kill()
 				}
 				if c.Process != nil {
 					_ = c.Process.Kill()
+				}
+			},
+			closeTree: func() {
+				if tree != nil {
+					_ = tree.Close()
 				}
 			},
 		}, nil
@@ -224,7 +290,8 @@ type execCmdHandle struct {
 	stdout    io.ReadCloser
 	stderr    *lockedBuffer
 	waitCh    chan error
-	kill      func()
+	killGroup func()
+	closeTree func()
 	closeOnce sync.Once
 	exited    atomic.Bool
 	exitErr   error
@@ -240,6 +307,17 @@ func (h *execCmdHandle) recordExit(err error) {
 
 func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 	h.closeOnce.Do(func() {
+		defer func() {
+			// P2-5: Unconditionally kill the probe's process group on EVERY exit
+			// path (even after natural exit of the direct process) so no probe
+			// grandchild can ever survive!
+			if h.killGroup != nil {
+				h.killGroup()
+			}
+			if h.closeTree != nil {
+				h.closeTree()
+			}
+		}()
 		_ = h.stdin.Close()
 		_ = h.stdout.Close()
 		if h.exited.Load() {
@@ -251,7 +329,9 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 		case err := <-h.waitCh:
 			h.recordExit(err)
 		case <-t.C:
-			h.kill()
+			if h.killGroup != nil {
+				h.killGroup()
+			}
 			select {
 			case err := <-h.waitCh:
 				h.recordExit(err)
@@ -336,6 +416,15 @@ func readFramedProtocolMessage(r *bufio.Reader) ([]byte, error) {
 	return body, nil
 }
 
+func isJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(trimmed, &obj) == nil && obj != nil
+}
+
 func validateStrictLSPInitializeResponse(body []byte) (isInitResp bool, err error) {
 	var msg struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -347,19 +436,16 @@ func validateStrictLSPInitializeResponse(body []byte) (isInitResp bool, err erro
 	if err := json.Unmarshal(body, &msg); err != nil {
 		return false, fmt.Errorf("invalid JSON-RPC response: %w", err)
 	}
-	// Ignore server-initiated notifications (no id, non-empty method) while awaiting id=1.
 	trimmedID := bytes.TrimSpace(msg.ID)
 	if len(trimmedID) == 0 && msg.Method != "" {
 		return false, nil
 	}
-	// Ignore server-initiated requests (non-empty method with another id).
 	if msg.Method != "" && !bytes.Equal(trimmedID, []byte("1")) {
 		return false, nil
 	}
 	if msg.JSONRPC != "2.0" {
 		return false, fmt.Errorf("LSP response must declare jsonrpc 2.0, got %q", msg.JSONRPC)
 	}
-	// Exact numeric JSON ID 1 (reject string "1" or other IDs).
 	if !bytes.Equal(trimmedID, []byte("1")) {
 		return false, fmt.Errorf("unexpected JSON-RPC response id %s (expected numeric 1)", string(trimmedID))
 	}
@@ -368,12 +454,19 @@ func validateStrictLSPInitializeResponse(body []byte) (isInitResp bool, err erro
 		return false, fmt.Errorf("LSP initialize returned error: %s", string(trimmedErr))
 	}
 	resTrim := bytes.TrimSpace(msg.Result)
-	if len(resTrim) < 2 || resTrim[0] != '{' || resTrim[len(resTrim)-1] != '}' {
+	if !isJSONObject(resTrim) {
 		return false, fmt.Errorf("LSP initialize result must be a JSON object, got %s", string(resTrim))
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(resTrim, &obj); err != nil || obj == nil {
+	// P1-4: Validate typed capabilities field matching internal/lsp/client.go:
+	// if `capabilities` is present, it MUST be a JSON object (reject false/array/etc.).
+	var resMap map[string]json.RawMessage
+	if err := json.Unmarshal(resTrim, &resMap); err != nil || resMap == nil {
 		return false, fmt.Errorf("LSP initialize result is not a valid JSON object: %s", string(resTrim))
+	}
+	if capRaw, hasCap := resMap["capabilities"]; hasCap {
+		if !isJSONObject(capRaw) {
+			return false, fmt.Errorf("LSP initialize result.capabilities must be a JSON object, got %s", string(bytes.TrimSpace(capRaw)))
+		}
 	}
 	return true, nil
 }
@@ -385,6 +478,7 @@ func validateStrictDAPInitializeResponse(body []byte) (isInitResp bool, err erro
 		Command    string          `json:"command"`
 		Success    bool            `json:"success"`
 		Message    string          `json:"message"`
+		Body       json.RawMessage `json:"body"`
 	}
 	if err := json.Unmarshal(body, &msg); err != nil {
 		return false, fmt.Errorf("invalid DAP response: %w", err)
@@ -401,6 +495,11 @@ func validateStrictDAPInitializeResponse(body []byte) (isInitResp bool, err erro
 	}
 	if !msg.Success {
 		return false, fmt.Errorf("DAP initialize failed: %s", msg.Message)
+	}
+	// P1-4: If DAP response includes `body` (non-null), it MUST be a JSON object.
+	bodyTrim := bytes.TrimSpace(msg.Body)
+	if len(bodyTrim) > 0 && !bytes.Equal(bodyTrim, []byte("null")) && !isJSONObject(bodyTrim) {
+		return false, fmt.Errorf("DAP initialize body must be a JSON object, got %s", string(bodyTrim))
 	}
 	return true, nil
 }
@@ -460,28 +559,40 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		}
 	}
 
-	// Send graceful LSP shutdown BEFORE probe-initiated kill and observe a short
-	// post-initialize window so a broken server that emits a frame then crashes
-	// abnormally (e.g. exit 1 after 40ms) is reliably caught and rejected!
+	// P1-4: Follow the standard LSP lifecycle (`initialize` -> `initialized` ->
+	// `shutdown` -> `exit`) and treat ANY spontaneous non-zero exit occurring
+	// before probe-initiated kill (including delayed post-frame crashes ~300ms
+	// after initialize) as probe failure!
+	_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"initialized","params":{}}`))
 	_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}`))
-	shutdownAck := make(chan struct{}, 1)
+
+	type shutdownRes struct {
+		err error
+	}
+	shutdownAck := make(chan shutdownRes, 1)
 	go func() {
-		for range 8 {
+		for range 16 {
 			body, rErr := readFramedProtocolMessage(br)
 			if rErr != nil {
 				return
 			}
 			var resp struct {
-				ID json.RawMessage `json:"id"`
+				ID    json.RawMessage `json:"id"`
+				Error json.RawMessage `json:"error"`
 			}
 			if json.Unmarshal(body, &resp) == nil && bytes.Equal(bytes.TrimSpace(resp.ID), []byte("2")) {
-				shutdownAck <- struct{}{}
+				trimErr := bytes.TrimSpace(resp.Error)
+				if len(trimErr) > 0 && !bytes.Equal(trimErr, []byte("null")) {
+					shutdownAck <- shutdownRes{err: fmt.Errorf("LSP shutdown returned error: %s", string(trimErr))}
+					return
+				}
+				shutdownAck <- shutdownRes{err: nil}
 				return
 			}
 		}
 	}()
 
-	postTimer := time.NewTimer(healthProbePostFrameWindow)
+	postTimer := time.NewTimer(healthProbeShutdownWindow)
 	defer postTimer.Stop()
 	select {
 	case exitErr := <-h.waitCh:
@@ -490,9 +601,12 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 			return fmt.Errorf("%w: %s LSP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
 		}
 		return nil
-	case <-shutdownAck:
+	case sr := <-shutdownAck:
+		if sr.err != nil {
+			return fmt.Errorf("%w: %s %v", ErrInvalidExecutable, spec.ID, sr.err)
+		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
-		grace := time.NewTimer(150 * time.Millisecond)
+		grace := time.NewTimer(healthProbeExitGraceWindow)
 		defer grace.Stop()
 		select {
 		case exitErr := <-h.waitCh:
@@ -504,9 +618,17 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		}
 		return nil
 	case <-postTimer.C:
-		// Server remained alive across the post-initialize liveness window
-		// without crashing; initiate graceful exit and teardown.
+		// Server stayed alive across the full shutdown liveness window without
+		// crashing; send exit and check once more before probe-initiated kill.
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
+		select {
+		case exitErr := <-h.waitCh:
+			h.recordExit(exitErr)
+			if exitErr != nil {
+				return fmt.Errorf("%w: %s LSP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
+			}
+		default:
+		}
 		return nil
 	}
 }
@@ -555,9 +677,8 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 	}
 
-	// Send disconnect and observe a brief post-frame window before probe-initiated
-	// kill so a broken adapter that crashes with non-zero exit right after printing
-	// a frame is caught and rejected.
+	// Send disconnect and observe the full shutdown liveness window before
+	// probe-initiated kill so any spontaneous non-zero crash after initialize is caught.
 	_ = writeFramedProtocolMessage(rw, []byte(`{"seq":2,"type":"request","command":"disconnect","arguments":{"restart":false}}`))
 	disconnectAck := make(chan struct{}, 1)
 	go func() {
@@ -577,7 +698,7 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 	}()
 
-	postTimer := time.NewTimer(healthProbePostFrameWindow)
+	postTimer := time.NewTimer(healthProbeShutdownWindow)
 	defer postTimer.Stop()
 	select {
 	case exitErr := <-h.waitCh:
@@ -587,7 +708,7 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 		return nil
 	case <-disconnectAck:
-		grace := time.NewTimer(150 * time.Millisecond)
+		grace := time.NewTimer(healthProbeExitGraceWindow)
 		defer grace.Stop()
 		select {
 		case exitErr := <-h.waitCh:
@@ -599,6 +720,14 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 		return nil
 	case <-postTimer.C:
+		select {
+		case exitErr := <-h.waitCh:
+			h.recordExit(exitErr)
+			if exitErr != nil {
+				return fmt.Errorf("%w: %s DAP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
+			}
+		default:
+		}
 		return nil
 	}
 }

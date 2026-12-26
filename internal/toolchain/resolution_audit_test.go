@@ -1178,9 +1178,7 @@ if [ "$1" = "--version" ]; then
   echo "0.88.3"
   exit 0
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
-exit 0
+`+posixLSPHandshakeSnippet+`
 EOF
 chmod +x "$TOOLPATH/fsautocomplete"
 `)
@@ -1197,9 +1195,7 @@ if [ "$1" = "--version" ]; then
   echo "nil 0.1.0"
   exit 0
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
-exit 0
+`+posixLSPHandshakeSnippet+`
 EOF
 chmod +x "$ROOT/bin/nil"
 `)
@@ -1215,9 +1211,7 @@ if [ "$1" = "-m" ] && [ "$2" = "debugpy" ]; then
   exit 0
 fi
 if [ "$1" = "-m" ] && [ "$2" = "debugpy.adapter" ]; then
-  BODY='{"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}}'
-  printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
-  exit 0
+`+posixDAPHandshakeSnippet+`
 fi
 exit 0
 PY

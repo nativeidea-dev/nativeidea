@@ -652,7 +652,8 @@ func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset Relea
 	var usedURL string
 	for _, candidateURL := range candidates {
 		usedURL = candidateURL
-		resp, lastErr = doHTTPGetWithRetry(ctx, m.httpClient, candidateURL, nil)
+		allowedHosts := m.allowedHostsForSpecDownload(spec, candidateURL)
+		resp, lastErr = doHTTPGetWithAllowedHosts(ctx, m.httpClient, candidateURL, nil, allowedHosts)
 		if lastErr != nil {
 			if ctx.Err() != nil {
 				return ToolState{}, fmt.Errorf("download %s (%s%s): %w", spec.ID, candidateURL, m.proxyRouteSuffix(ctx, candidateURL), lastErr)
@@ -1136,6 +1137,11 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		nextState.PreviousBinary = prevState.ActiveBinary
 		nextState.PreviousSHA256 = prevState.SHA256
 		nextState.PreviousBinarySHA256 = prevState.ActiveBinarySHA256
+	} else if opts.markPendingVer || (prevState.ActiveVersion == "" && len(prevState.RejectedVersions) > 0) {
+		// P2-6: Fresh install after prior quarantine (or explicit markPendingVer)
+		// must also track PendingVerificationVersion so a failing first launch of
+		// the newly installed version is quarantined properly.
+		nextState.PendingVerificationVersion = version
 	}
 	nextState.ActiveVersion = version
 	nextState.ActiveBinary = relBinary
@@ -1494,11 +1500,11 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 		break
 	}
 	if chosen == nil {
-		// P1-08: When no non-rejected healthy rollback candidate exists,
+		// P1-08 & P2-6: When no non-rejected healthy rollback candidate exists,
 		// quarantine/deactivate the broken version instead of leaving
-		// ActiveVersion == PendingVerificationVersion == Rejected, so Resolve
-		// stops returning the broken binary and auto-sync immediately upgrades
-		// to a newer non-rejected release.
+		// ActiveVersion == PendingVerificationVersion == Rejected, propagating
+		// any state persistence error so memory and disk never diverge.
+		prevStateSnapshot := state
 		state.ActiveVersion = ""
 		state.ActiveBinary = ""
 		state.SHA256 = ""
@@ -1511,7 +1517,9 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 			state.LastKnownGoodSHA256 = ""
 			state.LastKnownGoodBinarySHA256 = ""
 		}
-		_ = writeStateToToolRoot(toolRoot, state)
+		if writeErr := writeStateToToolRoot(toolRoot, state); writeErr != nil {
+			return prevStateSnapshot, false, fmt.Errorf("persist quarantined state for %s: %w", toolID, writeErr)
+		}
 		m.stateVersion.Add(1)
 		return state, false, fmt.Errorf("%w: no non-rejected healthy rollback candidate for %s", ErrNoPreviousVersion, toolID)
 	}
@@ -2803,14 +2811,15 @@ func compareVersion(a, b string) int {
 // back to GitHub web release redirects + expanded_assets when api.github.com is
 // rate-limited or rejected by a mirror prefix.
 type GitHubReleaseProvider struct {
-	Client       *http.Client
-	MirrorPrefix func() string
-	APIBaseURL   string // defaults to "https://api.github.com"
-	WebBaseURL   string // defaults to "https://github.com" when APIBaseURL is empty or api.github.com
-	AuthToken    func() string
-	ProxyRoute   func(ctx context.Context, rawURL string) string
-	GOOS         string // optional override for deterministic tests
-	GOARCH       string // optional override for deterministic tests
+	Client               *http.Client
+	MirrorPrefix         func() string
+	APIBaseURL           string // defaults to "https://api.github.com"
+	WebBaseURL           string // defaults to "https://github.com" when APIBaseURL is empty or api.github.com
+	AuthToken            func() string
+	ProxyRoute           func(ctx context.Context, rawURL string) string
+	GOOS                 string   // optional override for deterministic tests
+	GOARCH               string   // optional override for deterministic tests
+	ArtifactAllowedHosts []string // optional extra trusted CDN hosts (e.g. custom enterprise/test blob host)
 }
 
 type releaseCandidateAsset struct {
@@ -2901,6 +2910,54 @@ func (p *GitHubReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec
 	return ReleaseInfo{}, apiErr
 }
 
+func (p *GitHubReleaseProvider) apiAllowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.APIBaseURL), "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	allowed := appendAllowedHost(nil, allowedHostFromBaseURL(base))
+	if p.MirrorPrefix != nil {
+		allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(p.MirrorPrefix()))
+	}
+	allowed = appendAllowedHosts(allowed, p.ArtifactAllowedHosts)
+	return allowed
+}
+
+func (p *GitHubReleaseProvider) webAllowedHosts(webBase string) []string {
+	base := strings.TrimRight(strings.TrimSpace(webBase), "/")
+	if base == "" {
+		base = "https://github.com"
+	}
+	allowed := appendAllowedHost(nil, allowedHostFromBaseURL(base))
+	if p.MirrorPrefix != nil {
+		allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(p.MirrorPrefix()))
+	}
+	allowed = appendAllowedHosts(allowed, p.ArtifactAllowedHosts)
+	return allowed
+}
+
+func (p *GitHubReleaseProvider) artifactAllowedHosts() []string {
+	allowed := []string{
+		"github.com",
+		"api.github.com",
+		"objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"codeload.github.com",
+		"github-releases.githubusercontent.com",
+	}
+	if h := allowedHostFromBaseURL(p.APIBaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	if h := allowedHostFromBaseURL(p.WebBaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	if p.MirrorPrefix != nil {
+		allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(p.MirrorPrefix()))
+	}
+	allowed = appendAllowedHosts(allowed, p.ArtifactAllowedHosts)
+	return allowed
+}
+
 func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical, toolID string) ([]byte, int, error) {
 	candidates := []string{canonical}
 	if p.MirrorPrefix != nil {
@@ -2910,6 +2967,7 @@ func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical,
 	}
 
 	tok := p.token()
+	allowed := p.apiAllowedHosts()
 	var (
 		lastErr    error
 		lastStatus int
@@ -2924,7 +2982,7 @@ func (p *GitHubReleaseProvider) githubAPIRequest(ctx context.Context, canonical,
 				headers.Set("Authorization", "Bearer "+tok)
 			}
 		}
-		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, allowed)
 		if err != nil {
 			lastErr = fmt.Errorf("github release check for %s failed (%s%s): %w", toolID, endpoint, p.proxyRouteSuffix(ctx, endpoint), err)
 			if ctx.Err() != nil {
@@ -3015,8 +3073,9 @@ func (p *GitHubReleaseProvider) resolveCompanionSHA256(ctx context.Context, asse
 		}
 	}
 	headers := http.Header{"Accept": {"text/plain"}, "User-Agent": {"NativeIDEA"}}
+	allowed := p.artifactAllowedHosts()
 	for _, u := range sumURLs {
-		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), u, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), u, headers, allowed)
 		if err != nil {
 			continue
 		}
@@ -3164,9 +3223,14 @@ func (p *GitHubReleaseProvider) fetchGitHubWebPage(ctx context.Context, canonica
 			candidates = []string{mirrored, canonical}
 		}
 	}
+	webBase := p.WebBaseURL
+	if webBase == "" {
+		webBase = canonical
+	}
+	allowed := p.webAllowedHosts(webBase)
 	var lastErr error
 	for _, endpoint := range candidates {
-		resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, headers)
+		resp, err := doHTTPGetWithAllowedHosts(ctx, p.httpClient(), endpoint, headers, allowed)
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -3386,6 +3450,167 @@ func SafeRedirectPolicy(req *http.Request, via []*http.Request) error {
 		}
 	}
 	return nil
+}
+
+func appendAllowedHost(allowed []string, host string) []string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return allowed
+	}
+	for _, existing := range allowed {
+		if strings.EqualFold(existing, h) {
+			return allowed
+		}
+	}
+	return append(allowed, h)
+}
+
+func appendAllowedHosts(allowed []string, more []string) []string {
+	for _, h := range more {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	return allowed
+}
+
+// allowedHostsForSpecDownload computes the strict per-channel artifact host
+// allowlist for downloading spec from initialURL (including configured mirrors
+// and provider test hosts) so generic archive downloads NEVER pass an empty
+// allowlist on production HTTPS URLs.
+func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, initialURL string) []string {
+	var allowed []string
+	var hasKnownProvider bool
+	var providerHasCustomBase bool
+
+	var collectProvider func(p ReleaseProvider)
+	collectProvider = func(p ReleaseProvider) {
+		if p == nil {
+			return
+		}
+		switch v := p.(type) {
+		case *CompositeReleaseProvider:
+			collectProvider(v.GitHub)
+			collectProvider(v.OpenVSX)
+			collectProvider(v.Maven)
+			collectProvider(v.HashiCorp)
+			collectProvider(v.Eclipse)
+			collectProvider(v.Zig)
+			collectProvider(v.NPM)
+			collectProvider(v.PyPI)
+			collectProvider(v.GoProxy)
+		case *GitHubReleaseProvider:
+			hasKnownProvider = true
+			if spec.GitHubRepo != "" {
+				if strings.TrimSpace(v.APIBaseURL) != "" || strings.TrimSpace(v.WebBaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		case *OpenVSXReleaseProvider:
+			hasKnownProvider = true
+			if spec.OpenVSXExtension != "" {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		case *MavenCentralProvider:
+			hasKnownProvider = true
+			if spec.MavenCoordinate != "" {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *HashiCorpReleaseProvider:
+			hasKnownProvider = true
+			if spec.HashiCorpProduct != "" {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *EclipseJDTLSProvider:
+			hasKnownProvider = true
+			if spec.EclipseJDTLS {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *ZigReleaseProvider:
+			hasKnownProvider = true
+			if spec.ZigDownloadIndex {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.allowedHosts())
+			}
+		case *NPMRegistryProvider:
+			hasKnownProvider = true
+			if spec.PackageInstall != nil && len(spec.PackageInstall.NPMPackages) > 0 {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		case *PyPIReleaseProvider:
+			hasKnownProvider = true
+			if spec.PackageInstall != nil && len(spec.PackageInstall.PipPackages) > 0 {
+				if strings.TrimSpace(v.BaseURL) != "" {
+					providerHasCustomBase = true
+				}
+				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
+			}
+		}
+	}
+	if m != nil {
+		collectProvider(m.provider)
+		if m.mirrorPrefix != nil {
+			allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(m.mirrorPrefix()))
+		}
+	}
+
+	// Derive channel defaults from ToolSpec when no built-in provider matched.
+	if len(allowed) == 0 {
+		if spec.GitHubRepo != "" {
+			allowed = appendAllowedHosts(allowed, []string{
+				"github.com", "api.github.com", "objects.githubusercontent.com",
+				"release-assets.githubusercontent.com", "codeload.github.com",
+				"github-releases.githubusercontent.com",
+			})
+		}
+		if spec.OpenVSXExtension != "" {
+			allowed = appendAllowedHosts(allowed, []string{"open-vsx.org", "cdn.open-vsx.org", "storage.googleapis.com"})
+		}
+		if spec.MavenCoordinate != "" {
+			allowed = appendAllowedHosts(allowed, []string{"repo1.maven.org", "repo.maven.apache.org"})
+		}
+		if spec.HashiCorpProduct != "" {
+			allowed = appendAllowedHost(allowed, "releases.hashicorp.com")
+		}
+		if spec.EclipseJDTLS {
+			allowed = appendAllowedHosts(allowed, []string{"download.eclipse.org", "www.eclipse.org", "archive.eclipse.org"})
+		}
+		if spec.ZigDownloadIndex {
+			allowed = appendAllowedHost(allowed, "ziglang.org")
+		}
+	}
+
+	if parsed, err := url.Parse(strings.TrimSpace(initialURL)); err == nil && parsed != nil && parsed.Host != "" {
+		// Allow an explicit loopback test server ONLY when either:
+		//   (a) backed by a custom non-builtin test ReleaseProvider, OR
+		//   (b) a direct http:// loopback URL passed to Manager.Install while using
+		//       default production providers (no custom provider base configured).
+		// Production https:// URLs and redirects to any other host/port remain blocked.
+		if isLoopbackHost(parsed.Hostname()) && (!hasKnownProvider || (strings.EqualFold(parsed.Scheme, "http") && !providerHasCustomBase)) {
+			allowed = appendAllowedHost(allowed, strings.ToLower(parsed.Host))
+		}
+		// Never fall back to an empty allowlist on production URLs.
+		if len(allowed) == 0 {
+			allowed = appendAllowedHost(allowed, strings.ToLower(parsed.Host))
+		}
+	}
+	return allowed
 }
 
 func allowedHostFromBaseURL(rawBase string) string {

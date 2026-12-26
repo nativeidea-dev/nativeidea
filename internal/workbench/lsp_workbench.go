@@ -240,6 +240,7 @@ type projectLSP struct {
 	jdtlsReloadMu       sync.Mutex
 	jdtlsReloadInflight *jdtlsReloadFlight
 	jdtlsTeardownDone   chan struct{}
+	jdtlsLastConfigFP   string
 	pythonConfig        map[string]any
 	serverConfigs       map[string]map[string]any
 	statusByServer      map[string]lsp.SessionState
@@ -752,6 +753,40 @@ type jdtlsReloadFlight struct {
 	err       error
 }
 
+// registerJDTLSTeardown chains a new old-JDT.LS teardown channel onto p so ALL
+// JDT.LS start paths (dap_debug.go, lsp_workbench.go, lsp_editor.go via
+// SessionOptions.BeforeStart) wait for teardown completion before spawning a
+// replacement JDT.LS process (P2-2).
+func (p *projectLSP) registerJDTLSTeardown(stopFn func()) chan struct{} {
+	stopDone := make(chan struct{})
+	p.jdtlsReloadMu.Lock()
+	prev := p.jdtlsTeardownDone
+	p.jdtlsTeardownDone = stopDone
+	p.jdtlsReloadMu.Unlock()
+	go func() {
+		defer close(stopDone)
+		if prev != nil {
+			<-prev
+		}
+		if stopFn != nil {
+			stopFn()
+		}
+	}()
+	return stopDone
+}
+
+func (p *projectLSP) setJDTLSLastFingerprint(fp string) {
+	p.jdtlsReloadMu.Lock()
+	p.jdtlsLastConfigFP = fp
+	p.jdtlsReloadMu.Unlock()
+}
+
+func (p *projectLSP) getJDTLSLastFingerprint() string {
+	p.jdtlsReloadMu.Lock()
+	defer p.jdtlsReloadMu.Unlock()
+	return p.jdtlsLastConfigFP
+}
+
 // waitJDTLSTeardown waits for any persisted project-level old JDT.LS teardown
 // to complete (independent of whether the earlier caller's ctx was canceled).
 func (p *projectLSP) waitJDTLSTeardown(ctx context.Context) error {
@@ -839,16 +874,25 @@ func formatServerCfgFingerprint(cfg lsp.ServerConfig, ok bool) string {
 	return dis + "|" + string(cfg.Mode) + "|" + cfg.CustomPath + "|" + cfg.PinnedVersion
 }
 
+func (s lspSelectionSnapshot) explicitCustomPath(serverID string) string {
+	if po, ok := s.projectOverrides[serverID]; ok && strings.TrimSpace(po.CustomPath) != "" {
+		return strings.TrimSpace(po.CustomPath)
+	}
+	if goCfg, ok := s.globalOverrides[serverID]; ok && strings.TrimSpace(goCfg.CustomPath) != "" {
+		return strings.TrimSpace(goCfg.CustomPath)
+	}
+	return ""
+}
+
 func (s lspSelectionSnapshot) jdtlsFingerprint() string {
 	po, pok := s.projectOverrides["jdtls"]
 	goCfg, gok := s.globalOverrides["jdtls"]
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%d",
+	return fmt.Sprintf("%s|%s|%s|%s|%s",
 		s.projectRoot,
 		s.projectPrimary["java"],
 		s.globalPrimary["java"],
 		formatServerCfgFingerprint(po, pok),
 		formatServerCfgFingerprint(goCfg, gok),
-		s.mgrStateVersion,
 	)
 }
 
@@ -1151,11 +1195,12 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			slices.Sort(docServerIDs)
-			// P2-e & P2-02: Commit the explicit allowed server set (including an
-			// explicit empty set []string{}) SYNCHRONOUSLY on the router BEFORE
-			// enqueuing any async document RPC so a busy ops queue can NEVER
-			// leave an unmarked open document URI unrestricted for Ruff/Biome.
-			tree.lsp.router.SetDocumentServers(d.uri, docServerIDs)
+			// P2-e, P2-02 & P2-3: Commit the explicit allowed server set (including
+			// an explicit empty set []string{}) SYNCHRONOUSLY as the single source
+			// of truth with a monotonic per-URI generation BEFORE enqueuing any
+			// async document RPC, so older queued tasks NEVER overwrite a newer
+			// server set or re-didOpen a deselected server like Ruff.
+			docGen := tree.lsp.router.SetDocumentServersVersioned(d.uri, docServerIDs)
 			if len(docServerIDs) == 0 {
 				prev, alreadyOpen := tree.lsp.openedDocs[d.uri]
 				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
@@ -1174,7 +1219,9 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 					slices.Sort(removedIDs)
 					tree.lsp.enqueue(func(ctx context.Context) {
 						for _, sid := range removedIDs {
-							_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
+							if !tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
+								_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
+							}
 						}
 					})
 				}
@@ -1196,9 +1243,10 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 					serverKeyByID: docKeyByID,
 				}
 				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
-				allowedIDs := slices.Clone(docServerIDs)
 				tree.lsp.enqueue(func(ctx context.Context) {
-					tree.lsp.router.SetDocumentServers(docURI, allowedIDs)
+					if tree.lsp.router.DocumentServerGen(docURI) != docGen {
+						return
+					}
 					_ = tree.lsp.router.DidOpen(ctx, docURI, docLang, docVer, docText)
 				})
 			} else if prev.serversKey != serversKey {
@@ -1225,18 +1273,25 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 					serverKeyByID: docKeyByID,
 				}
 				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
-				allowedIDs := slices.Clone(docServerIDs)
 				tree.lsp.enqueue(func(ctx context.Context) {
 					for _, sid := range removedIDs {
-						_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
+						if !tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
+							_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
+						}
 					}
-					tree.lsp.router.SetDocumentServers(docURI, allowedIDs)
+					if tree.lsp.router.DocumentServerGen(docURI) != docGen {
+						return
+					}
 					for _, sid := range addedOrChangedIDs {
-						_ = tree.lsp.router.DidOpenServer(ctx, docURI, docLang, docVer, docText, sid)
+						if tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
+							_ = tree.lsp.router.DidOpenServer(ctx, docURI, docLang, docVer, docText, sid)
+						}
 					}
 					if contentChanged {
 						for _, sid := range unchangedIDs {
-							_ = tree.lsp.router.DidChangeServer(ctx, docURI, docLang, docVer, docText, sid)
+							if tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
+								_ = tree.lsp.router.DidChangeServer(ctx, docURI, docLang, docVer, docText, sid)
+							}
 						}
 					}
 				})
@@ -1250,6 +1305,9 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				}
 				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
 				tree.lsp.enqueue(func(ctx context.Context) {
+					if tree.lsp.router.DocumentServerGen(docURI) != docGen {
+						return
+					}
 					_ = tree.lsp.router.DidChange(ctx, docURI, docLang, docVer, docText)
 				})
 			}

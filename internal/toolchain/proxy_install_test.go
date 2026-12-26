@@ -268,9 +268,10 @@ func TestInstallLatestViaHTTPConnectAndSOCKS5WithAPIRateLimitFallback(t *testing
 	client := &http.Client{Transport: tr}
 
 	provider := &GitHubReleaseProvider{
-		Client:     client,
-		APIBaseURL: "https://api.nativeidea.test",
-		WebBaseURL: "https://github.nativeidea.test",
+		Client:               client,
+		APIBaseURL:           "https://api.nativeidea.test",
+		WebBaseURL:           "https://github.nativeidea.test",
+		ArtifactAllowedHosts: []string{"objects.nativeidea.test"},
 		ProxyRoute: func(ctx context.Context, rawURL string) string {
 			return activeProxy.ProxyRouteLabel(ctx, rawURL)
 		},
@@ -435,9 +436,7 @@ if [ "$1" = "version" ]; then
   echo "golang.org/x/tools/gopls v0.18.1"
   exit 0
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
-exit 0
+`+fmtEscapedSnippet(posixLSPHandshakeSnippet)+`
 BIN
 chmod +x "$GOBIN/gopls"
 `, envLogPath))
@@ -470,9 +469,7 @@ if [ "$1" = "--version" ]; then
   echo "0.2.9"
   exit 0
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
-exit 0
+`+fmtEscapedSnippet(posixLSPHandshakeSnippet)+`
 BIN
 chmod +x "$PREFIX/node_modules/.bin/vtsls"
 `, envLogPath))
@@ -488,9 +485,7 @@ if [ "$2" = "--version" ]; then
   echo "basedpyright 1.40.2"
   exit 0
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
-exit 0
+`+fmtEscapedSnippet(posixLSPHandshakeSnippet)+`
 PY
   chmod +x "$VENV/bin/python"
   exit 0

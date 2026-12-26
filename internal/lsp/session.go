@@ -57,6 +57,11 @@ type SessionOptions struct {
 	// invoked ONLY after that exact generation's child process has exited.
 	AcquireResources func() func()
 
+	// BeforeStart, when non-nil, runs at the beginning of startGeneration before
+	// spawning the child process (e.g. awaiting project-level teardown of a
+	// previous JDT.LS instance so two instances never overlap).
+	BeforeStart func(ctx context.Context) error
+
 	OnStateChange func(serverID string, state SessionState, err error)
 }
 
@@ -252,6 +257,28 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		return nil, ErrUntrustedProject
 	}
 
+	if s.opts.BeforeStart != nil {
+		if err := s.opts.BeforeStart(ctx); err != nil {
+			s.mu.Lock()
+			superseded := s.generation != gen || s.intentional
+			if !superseded {
+				s.state = StateStopped
+				s.lastErr = err
+			}
+			s.mu.Unlock()
+			if superseded {
+				return nil, ErrServerStopped
+			}
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	if s.generation != gen || s.intentional || !s.isTrusted() {
+		s.mu.Unlock()
+		return nil, ErrServerStopped
+	}
+	s.mu.Unlock()
+
 	var releaseGen func()
 	if s.opts.AcquireResources != nil {
 		releaseGen = s.opts.AcquireResources()
@@ -338,16 +365,30 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 
 		cleanupAndRelease()
 
-		if wasStopped {
+		// P2-4: Re-check generation under lock AFTER slow cleanup so a late-failing
+		// old generation can NEVER overwrite a newer running generation's state!
+		s.mu.Lock()
+		superseded := wasStopped || s.generation != gen || s.intentional
+		if !superseded {
+			if ctx.Err() != nil {
+				s.state = StateStopped
+				s.lastErr = nil
+			} else {
+				s.state = StateFailed
+				s.lastErr = err
+			}
+		}
+		s.mu.Unlock()
+		if superseded {
 			return nil, ErrServerStopped
 		}
 		if ctx.Err() != nil {
 			s.appendLog("initialize canceled: " + err.Error())
-			s.setState(StateStopped, nil)
+			s.notifyState(StateStopped, nil)
 			return nil, err
 		}
 		s.appendLog("initialize failed: " + err.Error())
-		s.setState(StateFailed, err)
+		s.notifyState(StateFailed, err)
 		return nil, err
 	}
 
@@ -572,6 +613,7 @@ func (s *Session) Stop(ctx context.Context) {
 	s.mu.Lock()
 	s.intentional = true
 	s.generation++
+	stopGen := s.generation
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
@@ -597,26 +639,36 @@ func (s *Session) Stop(ctx context.Context) {
 	if client != nil {
 		_ = client.Shutdown(ctx)
 	}
-	// P1-02: Run teardown/reaping on a background reaper goroutine so that even
-	// if caller's ctx times out, generation-bound shared refs (e.g. java-debug)
-	// are NEVER released on timeout — ONLY after the process tree actually exits.
+	// P1-02 & P2-4: Run teardown/reaping on a background reaper goroutine so that
+	// even if caller's ctx times out, generation-bound shared refs (e.g. java-debug)
+	// are NEVER released on timeout — ONLY after the process tree AND protocol
+	// streams actually exit/close! Re-check stopGen under lock before emitting
+	// delayed StateStopped so an older stop can never clobber a newer generation.
+	notifyIfStillStopped := func() {
+		s.mu.Lock()
+		stillSame := s.generation == stopGen && s.state == StateStopped
+		s.mu.Unlock()
+		if stillSame {
+			s.notifyState(StateStopped, nil)
+		}
+	}
 	if cleanup != nil {
 		go cleanup()
 	}
 	if exitDone != nil {
 		select {
 		case <-exitDone:
-			s.notifyState(StateStopped, nil)
+			notifyIfStillStopped()
 		case <-ctx.Done():
-			s.notifyState(StateStopped, nil)
+			notifyIfStillStopped()
 			go func() {
 				<-exitDone
-				s.notifyState(StateStopped, nil)
+				notifyIfStillStopped()
 			}()
 		}
 		return
 	}
-	s.notifyState(StateStopped, nil)
+	notifyIfStillStopped()
 }
 
 // Client returns the currently active Client if running, or nil.
@@ -685,10 +737,28 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		cancel()
 		return nil, nil, err
 	}
-	pgid := 0
-	if cmd.Process != nil {
-		pgid = cmd.Process.Pid
-	}
+	tree := procutil.AttachProcessTree(cmd)
+
+	// P1-6: Pump real OS stdout through an io.Pipe so Conn.Close() can unblock
+	// readLoop immediately via pipeR.Close() while our pump continues waiting for
+	// true OS stdout EOF from EVERY descendant (including detached setsid/setpgid
+	// children that inherited protocol stdout/stderr pipes!).
+	pipeR, pipeW := io.Pipe()
+	stdoutEOF := make(chan struct{})
+	go func() {
+		defer close(stdoutEOF)
+		defer pipeW.Close()
+		buf := make([]byte, 32*1024)
+		for {
+			n, rErr := stdout.Read(buf)
+			if n > 0 {
+				_, _ = pipeW.Write(buf[:n])
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
 
 	stderrDone := make(chan struct{})
 	go func() {
@@ -703,6 +773,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	go func() {
 		defer close(waitDone)
 		<-stderrDone
+		<-stdoutEOF
 		_ = cmd.Wait()
 		cancel()
 	}()
@@ -710,15 +781,22 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	var stopOnce sync.Once
 	cleanup := func() {
 		stopOnce.Do(func() {
-			// P1-02: Terminate the entire process group (including grandchildren
-			// inheriting stderr) and NEVER return early on a timeout while the
-			// process tree is still alive.
-			if pgid > 0 {
-				procutil.KillProcessGroup(pgid)
+			defer func() {
+				_ = stdout.Close()
+				if tree != nil {
+					_ = tree.Close()
+				}
+			}()
+			// P1-02 & P1-6: Close stdin + consumer pipeR, terminate the entire
+			// process group/Job Object, and NEVER return until cmd.Wait(),
+			// stderrDone, true OS stdoutEOF (covering detached setsid children
+			// holding protocol streams!), AND !tree.Alive() all confirm exit.
+			_ = stdin.Close()
+			_ = pipeR.Close()
+			if tree != nil {
+				_ = tree.Kill()
 			}
 			cancel()
-			_ = stdin.Close()
-			_ = stdout.Close()
 			ticker := time.NewTicker(100 * time.Millisecond)
 			defer ticker.Stop()
 		waitLoop:
@@ -727,21 +805,21 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 				case <-waitDone:
 					break waitLoop
 				case <-ticker.C:
-					if pgid > 0 {
-						procutil.KillProcessGroup(pgid)
+					if tree != nil {
+						_ = tree.Kill()
 					}
 					if cmd.Process != nil {
 						_ = cmd.Process.Kill()
 					}
 				}
 			}
-			// Re-verify no surviving descendants remain in the Unix process group.
-			for pgid > 0 && procutil.ProcessGroupAlive(pgid) {
-				procutil.KillProcessGroup(pgid)
+			<-stdoutEOF
+			for tree != nil && tree.Alive() {
+				_ = tree.Kill()
 				time.Sleep(25 * time.Millisecond)
 			}
 		})
 	}
 
-	return stdioStream{Reader: stdout, WriteCloser: stdin, closeExtra: stdout.Close}, cleanup, nil
+	return stdioStream{Reader: pipeR, WriteCloser: stdin, closeExtra: pipeR.Close}, cleanup, nil
 }

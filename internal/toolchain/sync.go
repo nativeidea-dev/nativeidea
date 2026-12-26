@@ -350,6 +350,7 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 			pinnedVersion:    pin,
 			rejectedVersions: res.ManagedState.RejectedVersions,
 			enforceRejected:  true,
+			markPendingVer:   len(res.ManagedState.RejectedVersions) > 0,
 			policyCheck:      checkPolicy,
 		}
 		state, err := m.installOrStageLatest(ctx, spec, installOpts, "", req.Progress)

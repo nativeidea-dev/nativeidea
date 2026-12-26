@@ -15,6 +15,7 @@ type Router struct {
 	mu              sync.RWMutex
 	sessions        []*Session
 	docServers      map[string]map[string]struct{}     // uri -> allowed serverID set (nil/absent means unrestricted unless strictAuxiliary blocks auxiliary)
+	docServerGen    map[string]uint64                  // uri -> monotonic generation incremented on every SetDocumentServers*
 	diagnostics     map[string]map[string][]Diagnostic // uri -> serverID -> diagnostics
 	onDiagnostics   func(uri string, merged []Diagnostic)
 	strictAuxiliary bool
@@ -36,6 +37,7 @@ func (r *Router) SetStrictAuxiliaryRouting(strict bool) {
 func NewRouter(onDiagnostics func(uri string, merged []Diagnostic)) *Router {
 	return &Router{
 		docServers:    make(map[string]map[string]struct{}),
+		docServerGen:  make(map[string]uint64),
 		diagnostics:   make(map[string]map[string][]Diagnostic),
 		onDiagnostics: onDiagnostics,
 	}
@@ -160,6 +162,13 @@ func (r *Router) RevokeTrust() {
 // requests, and diagnostics) for uri to the exact serverIDs selected for that
 // document's subproject root, pruning any diagnostics from deselected servers.
 func (r *Router) SetDocumentServers(uri string, serverIDs []string) {
+	_ = r.SetDocumentServersVersioned(uri, serverIDs)
+}
+
+// SetDocumentServersVersioned atomically updates uri's allowed server set and
+// increments uri's monotonic generation counter (P2-3), returning the new
+// generation so async queued tasks can discard superseded operations cleanly.
+func (r *Router) SetDocumentServersVersioned(uri string, serverIDs []string) uint64 {
 	allowed := make(map[string]struct{}, len(serverIDs))
 	for _, id := range serverIDs {
 		if id != "" {
@@ -170,7 +179,12 @@ func (r *Router) SetDocumentServers(uri string, serverIDs []string) {
 	if r.docServers == nil {
 		r.docServers = make(map[string]map[string]struct{})
 	}
+	if r.docServerGen == nil {
+		r.docServerGen = make(map[string]uint64)
+	}
 	r.docServers[uri] = allowed
+	r.docServerGen[uri]++
+	gen := r.docServerGen[uri]
 	var (
 		changed bool
 		merged  []Diagnostic
@@ -195,6 +209,27 @@ func (r *Router) SetDocumentServers(uri string, serverIDs []string) {
 	if changed && cb != nil {
 		cb(uri, merged)
 	}
+	return gen
+}
+
+// DocumentServerGen returns the current monotonic allowed-server generation for uri.
+func (r *Router) DocumentServerGen(uri string) uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.docServerGen[uri]
+}
+
+// IsServerAllowedForDocument reports whether serverID is currently in uri's
+// allowed server set.
+func (r *Router) IsServerAllowedForDocument(uri, serverID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	allowed, restricted := r.docServers[uri]
+	if !restricted {
+		return !r.strictAuxiliary
+	}
+	_, ok := allowed[serverID]
+	return ok
 }
 
 // PublishDiagnostics updates diagnostics for (uri, serverID) without overwriting

@@ -131,8 +131,7 @@ VENV_BIN=$(dirname "$VENV_PY")
 cat <<'LSP' > "$VENV_BIN/pylsp"
 #!/bin/sh
 if [ "$1" = "--version" ]; then echo "pylsp 2.0.0"; exit 0; fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
+`+fmtEscapedSnippet(posixLSPHandshakeSnippet)+`
 LSP
 chmod +x "$VENV_BIN/pylsp"
 exit 0
@@ -524,10 +523,7 @@ if [ "$1" != "--stdio" ]; then
   echo "Connection input stream is not set. Use --stdio" >&2
   exit 1
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
-exit 0
-`
+` + posixLSPHandshakeSnippet + "\n"
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -548,10 +544,7 @@ if [ "$1" != "--interpreter=vscode" ]; then
   echo "expected --interpreter=vscode arg" >&2
   exit 1
 fi
-BODY='{"seq":1,"type":"response","request_seq":1,"command":"initialize","success":true,"body":{}}'
-printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
-exit 0
-`
+` + posixDAPHandshakeSnippet + "\n"
 		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}

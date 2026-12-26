@@ -392,11 +392,13 @@ func (m *Manager) installNPMFromVerifiedTarball(
 	if opts.requireIntegrity && !hasTrustedIntegrity(asset) {
 		return "", "", fmt.Errorf("%w: npm package %s %s missing dist.integrity or dist.shasum", ErrMissingChecksum, spec.ID, npmInfo.Version)
 	}
-	if _, err := validateDownloadURL(asset.URL); err != nil {
+	parsedURL, err := validateDownloadURL(asset.URL)
+	if err != nil {
 		return "", "", err
 	}
+	npmAllowed := m.allowedHostsForNPMDownload(parsedURL)
 	tarballPath := filepath.Join(stagingDir, "npm-package.tgz")
-	resp, err := doHTTPGetWithRetry(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}})
+	resp, err := doHTTPGetWithAllowedHosts(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}}, npmAllowed)
 	if err != nil {
 		return "", "", err
 	}
@@ -664,36 +666,60 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 	targetVersion, stagingDir, unpackDir, venvDir string,
 	baseEnv []string,
 ) (string, error) {
-	asset := *pypiInfo.Asset
 	wheelDir := filepath.Join(stagingDir, "pypi-verified")
 	if err := os.MkdirAll(wheelDir, 0o700); err != nil {
 		return "", err
 	}
 	primaryPkgName := stripPipPackageSpec(spec.PackageInstall.PipPackages[0])
-	artifactPath, err := m.downloadAndVerifyPyPIWheel(ctx, asset, wheelDir, primaryPkgName, opts.requireIntegrity)
-	if err != nil {
-		return "", err
-	}
 
 	ver := sanitizeInstalledVersion(pypiInfo.Version)
-	if targetVersion != "" && ver != "" && ver != targetVersion && compareVersion(ver, targetVersion) != 0 {
+	if targetVersion != "" && ver != "" && ver != targetVersion && comparePEP440Version(ver, targetVersion) != 0 {
 		return "", fmt.Errorf("%w: PyPI artifact version %q does not match queried version %q", ErrVersionMismatch, ver, targetVersion)
 	}
 
-	if !strings.HasSuffix(strings.ToLower(artifactPath), ".whl") {
-		return "", fmt.Errorf("PyPI artifact %q for %s is not a verifiable wheel (.whl)", filepath.Base(artifactPath), spec.ID)
+	// Verify the initial wheel's SHA-256 BEFORE invoking uv/pip so a tampered
+	// wheel fails closed with ErrChecksumMismatch before any package tool runs.
+	initialAsset := *pypiInfo.Asset
+	var preVerifiedPath string
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(initialAsset.URL)), ".whl") {
+		p, dlErr := m.downloadAndVerifyPyPIWheel(ctx, initialAsset, wheelDir, primaryPkgName, opts.requireIntegrity)
+		if dlErr != nil {
+			return "", dlErr
+		}
+		preVerifiedPath = p
 	}
 
-	// P1-05: Create the target staging venv FIRST and probe the ACTUAL venv
-	// Python interpreter's version/platform markers (under scrubbed baseEnv)
-	// BEFORE running the PyPI transitive dependency solver so offline uv/venv
-	// Python versions (e.g. 3.9.6 when PATH has no python) resolve accurate
-	// python_version markers and PEP 425 wheel tags.
+	// P1-05 & P2-1: Create the target staging venv and probe the ACTUAL venv
+	// Python interpreter's version, ABI, and PEP 425 tags BEFORE selecting the
+	// final primary wheel and running the dependency solver so e.g. a Python
+	// 3.9.6 venv selects cp39/<3.10 wheels rather than host 3.12 or sdist!
 	venvPython, useUV, uvBin, err := m.createPythonStagingVenv(ctx, unpackDir, venvDir, baseEnv)
 	if err != nil {
 		return "", err
 	}
 	pyEnv := m.probePythonVenvEnv(ctx, venvPython, baseEnv)
+
+	asset := initialAsset
+	if pypiProv, hasConfiguredPyPI := m.pypiReleaseProvider(); hasConfiguredPyPI && ver != "" {
+		if refined, refErr := pypiProv.ResolvePackageWheelWithEnv(ctx, primaryPkgName, "=="+ver, pyEnv); refErr == nil && refined.Asset != nil {
+			asset = *refined.Asset
+		}
+	}
+
+	artifactPath := preVerifiedPath
+	if artifactPath == "" || asset.URL != initialAsset.URL || asset.SHA256 != initialAsset.SHA256 {
+		if preVerifiedPath != "" {
+			_ = os.Remove(preVerifiedPath)
+		}
+		artifactPath, err = m.downloadAndVerifyPyPIWheel(ctx, asset, wheelDir, primaryPkgName, opts.requireIntegrity)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !strings.HasSuffix(strings.ToLower(artifactPath), ".whl") {
+		return "", fmt.Errorf("PyPI artifact %q for %s is not a verifiable wheel (.whl)", filepath.Base(artifactPath), spec.ID)
+	}
+
 	verifiedWheels, err := m.resolveAndDownloadPyPIWheelhouse(ctx, spec, opts, artifactPath, primaryPkgName, ver, wheelDir, pyEnv)
 	if err != nil {
 		return "", err

@@ -330,9 +330,7 @@ if [ "$1" = "pip" ] && [ "$2" = "install" ]; then
   cat > "$VENV/bin/pylsp" << 'BINEOF'
 #!/bin/sh
 if [ "$1" = "--version" ]; then echo 'pylsp 2.0.0'; exit 0; fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
-exit 0
+`+fmtEscapedSnippet(posixLSPHandshakeSnippet)+`
 BINEOF
   chmod +x "$VENV/bin/pylsp"
   exit 0

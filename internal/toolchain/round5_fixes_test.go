@@ -221,9 +221,7 @@ if [ "$1" = "--version" ]; then
   echo "pylsp 2.1.0"
   exit 0
 fi
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
-exit 0
+`+fmtEscapedSnippet(posixLSPHandshakeSnippet)+`
 LSP
 chmod +x "$VENV_BIN/pylsp"
 exit 0
@@ -382,11 +380,7 @@ if [ "$1" = "--version" ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
   echo "unknown option $1" >&2
   exit 2
 fi
-# Complete framed JSON-RPC initialize response with matching id=1 and non-null result
-BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
-printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
-exit 0
-`,
+` + posixLSPHandshakeSnippet + "\n",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

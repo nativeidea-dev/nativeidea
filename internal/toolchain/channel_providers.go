@@ -37,6 +37,46 @@ func (p *NPMRegistryProvider) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
+func (p *NPMRegistryProvider) metadataAllowedHosts() []string {
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		base = defaultNPMRegistryURL
+	}
+	return appendAllowedHost(nil, allowedHostFromBaseURL(base))
+}
+
+func (p *NPMRegistryProvider) artifactAllowedHosts() []string {
+	allowed := []string{"registry.npmjs.org"}
+	if h := allowedHostFromBaseURL(p.BaseURL); h != "" {
+		allowed = appendAllowedHost(allowed, h)
+	}
+	return allowed
+}
+
+func (m *Manager) allowedHostsForNPMDownload(parsedURL *url.URL) []string {
+	var allowed []string
+	var hasConfiguredNPM bool
+	if m != nil && m.provider != nil {
+		switch p := m.provider.(type) {
+		case *NPMRegistryProvider:
+			hasConfiguredNPM = true
+			allowed = appendAllowedHosts(allowed, p.artifactAllowedHosts())
+		case *CompositeReleaseProvider:
+			if p.NPM != nil {
+				hasConfiguredNPM = true
+				allowed = appendAllowedHosts(allowed, p.NPM.artifactAllowedHosts())
+			}
+		}
+	}
+	if len(allowed) == 0 {
+		allowed = []string{"registry.npmjs.org"}
+	}
+	if parsedURL != nil && !hasConfiguredNPM && isLoopbackHost(parsedURL.Hostname()) {
+		allowed = appendAllowedHost(allowed, strings.ToLower(parsedURL.Host))
+	}
+	return allowed
+}
+
 func (p *NPMRegistryProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
 	if spec.PackageInstall == nil || len(spec.PackageInstall.NPMPackages) == 0 {
 		return ReleaseInfo{}, fmt.Errorf("%w: %s has no npm package configured", ErrNoReleaseProvider, spec.ID)
@@ -82,8 +122,9 @@ func (p *NPMRegistryProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 		return ReleaseInfo{}, fmt.Errorf("npm metadata for %s missing version", spec.ID)
 	}
 	var asset *ReleaseAsset
+	artAllowed := p.artifactAllowedHosts()
 	if tarball := strings.TrimSpace(payload.Dist.Tarball); tarball != "" {
-		if _, urlErr := validateDownloadURL(tarball); urlErr == nil {
+		if parsedTar, urlErr := validateDownloadURL(tarball); urlErr == nil && hostMatchesAllowlist(parsedTar, artAllowed) {
 			integrity := strings.TrimSpace(payload.Dist.Integrity)
 			if integrity == "" {
 				if raw, decErr := hex.DecodeString(strings.TrimSpace(payload.Dist.Shasum)); decErr == nil && len(raw) == 20 {
@@ -453,6 +494,10 @@ func wheelPEP425Score(lowerName string, env pep508Env) int {
 		return 0
 	}
 
+	wantABI := cpTag
+	if env.FreeThreaded {
+		wantABI = cpTag + "t"
+	}
 	abiOK := false
 	abiScore := 0
 	for _, tok := range strings.Split(abiTag, ".") {
@@ -460,10 +505,10 @@ func wheelPEP425Score(lowerName string, env pep508Env) int {
 		case tok == "none":
 			abiOK = true
 			abiScore = max(abiScore, 20)
-		case tok == cpTag || tok == cpTag+"t":
+		case tok == wantABI:
 			abiOK = true
 			abiScore = max(abiScore, 30)
-		case tok == "abi3":
+		case tok == "abi3" && !env.FreeThreaded:
 			abiOK = true
 			abiScore = max(abiScore, 25)
 		}
@@ -513,6 +558,8 @@ func parseCompactPyTag(digits string) (int, int, bool) {
 	return maj, min, true
 }
 
+var reMacOSXPlatTag = regexp.MustCompile(`^macosx_(\d+)_(\d+)_`)
+
 func wheelPlatformTagMatches(platTag string, env pep508Env) bool {
 	sysPlat := strings.ToLower(env.SysPlatform)
 	if sysPlat == "" {
@@ -527,6 +574,21 @@ func wheelPlatformTagMatches(platTag string, env pep508Env) bool {
 		case strings.HasPrefix(sysPlat, "darwin"):
 			if !strings.Contains(tok, "macosx") {
 				continue
+			}
+			// P2-1: Enforce macOS SDK major/minor compatibility (reject e.g. macosx_99_0).
+			if m := reMacOSXPlatTag.FindStringSubmatch(tok); len(m) == 3 {
+				tagMaj, err1 := strconv.Atoi(m[1])
+				tagMin, err2 := strconv.Atoi(m[2])
+				if err1 != nil || err2 != nil {
+					continue
+				}
+				hostMaj, hostMin := env.MacOSMajor, env.MacOSMinor
+				if hostMaj <= 0 {
+					hostMaj, hostMin = 26, 99
+				}
+				if tagMaj > hostMaj || (tagMaj == hostMaj && tagMin > hostMin) {
+					continue
+				}
 			}
 			if (machine == "arm64" || machine == "aarch64") && (strings.Contains(tok, "arm64") || strings.Contains(tok, "universal2")) {
 				return true
@@ -562,17 +624,24 @@ var rePEP440Version = regexp.MustCompile(
 	`(?i)^v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)(?:[-._]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-._]?(?P<pre_n>\d+)?)?(?:(?:-(?P<post_n1>\d+))|(?:[-._]?(?P<post_l>post|rev|r)[-._]?(?P<post_n2>\d+)?))?(?:[-._]?dev[-._]?(?P<dev_n>\d+)?)?(?:\+(?P<local>[a-z0-9]+(?:[-._][a-z0-9]+)*))?$`,
 )
 
+type pep440LocalSeg struct {
+	isNum bool
+	num   int
+	str   string
+}
+
 type pep440Version struct {
-	epoch   int
-	release []int
-	hasPre  bool
-	preKind int // 0=a, 1=b, 2=rc
-	preNum  int
-	hasPost bool
-	postNum int
-	hasDev  bool
-	devNum  int
-	local   string
+	epoch     int
+	release   []int
+	hasPre    bool
+	preKind   int // 0=a, 1=b, 2=rc
+	preNum    int
+	hasPost   bool
+	postNum   int
+	hasDev    bool
+	devNum    int
+	local     string
+	localSegs []pep440LocalSeg
 }
 
 func isValidPEP440Version(v string) bool {
@@ -645,6 +714,17 @@ func parsePEP440Version(raw string) (pep440Version, bool) {
 		}
 	}
 	pv.local = strings.ToLower(m[9])
+	if pv.local != "" {
+		for _, part := range strings.FieldsFunc(pv.local, func(r rune) bool {
+			return r == '.' || r == '-' || r == '_'
+		}) {
+			if n, err := strconv.Atoi(part); err == nil {
+				pv.localSegs = append(pv.localSegs, pep440LocalSeg{isNum: true, num: n})
+			} else {
+				pv.localSegs = append(pv.localSegs, pep440LocalSeg{str: part})
+			}
+		}
+	}
 	return pv, true
 }
 
@@ -740,11 +820,47 @@ func comparePEP440Version(a, b string) int {
 		}
 		return 1
 	}
-	if pa.local != pb.local {
-		if pa.local < pb.local {
+	if len(pa.localSegs) != 0 || len(pb.localSegs) != 0 {
+		// Per PEP 440: absence of local version sorts BEFORE any local version
+		// (so 1.0+1 > 1.0 and 1.0+1 != 1.0); numeric segments compare numerically
+		// (1.0+10 > 1.0+2) and sort AFTER string segments.
+		if len(pa.localSegs) == 0 {
 			return -1
 		}
-		return 1
+		if len(pb.localSegs) == 0 {
+			return 1
+		}
+		minLen := min(len(pa.localSegs), len(pb.localSegs))
+		for i := 0; i < minLen; i++ {
+			sa, sb := pa.localSegs[i], pb.localSegs[i]
+			if sa.isNum && sb.isNum {
+				if sa.num != sb.num {
+					if sa.num < sb.num {
+						return -1
+					}
+					return 1
+				}
+				continue
+			}
+			if sa.isNum != sb.isNum {
+				if sa.isNum {
+					return 1
+				}
+				return -1
+			}
+			if sa.str != sb.str {
+				if sa.str < sb.str {
+					return -1
+				}
+				return 1
+			}
+		}
+		if len(pa.localSegs) != len(pb.localSegs) {
+			if len(pa.localSegs) < len(pb.localSegs) {
+				return -1
+			}
+			return 1
+		}
 	}
 	return 0
 }
@@ -853,6 +969,9 @@ func matchesPEP440Specifier(version, spec string) bool {
 				prefixParts[i] = strconv.Itoa(pt.release[i])
 			}
 			prefixStr := strings.Join(prefixParts, ".") + ".*"
+			if pt.epoch > 0 {
+				prefixStr = strconv.Itoa(pt.epoch) + "!" + prefixStr
+			}
 			if !matchesPEP440Wildcard(version, prefixStr) {
 				return false
 			}

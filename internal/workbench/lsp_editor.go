@@ -216,10 +216,22 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 				// A replacement session will immediately take this server ID in
 				// router.AddSession below; stop only the superseded instance so
 				// the queued shutdown cannot remove the newly added session.
-				tree.lsp.enqueue(func(ctx context.Context) {
-					oldSess.Stop(ctx)
-					tree.lsp.router.ClearServerDiagnostics(id)
-				})
+				if id == "jdtls" {
+					// P2-2: Register old JDT.LS teardown on the project tree so
+					// the replacement session's BeforeStart waits until old JDT.LS
+					// finishes shutting down (zero overlap!).
+					tree.lsp.registerJDTLSTeardown(func() {
+						stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer stopCancel()
+						oldSess.Stop(stopCtx)
+						tree.lsp.router.ClearServerDiagnostics(id)
+					})
+				} else {
+					tree.lsp.enqueue(func(ctx context.Context) {
+						oldSess.Stop(ctx)
+						tree.lsp.router.ClearServerDiagnostics(id)
+					})
+				}
 			}
 			tree.lsp.mu.Lock()
 			delete(tree.lsp.statusByServer, id)
@@ -272,8 +284,15 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 			initialManagedVer = entry.Resolution.Version
 		}
 		var bundlePaths []string
+		var beforeStart func(context.Context) error
 		if serverID == "jdtls" {
 			bundlePaths = jdtlsBundlePaths(spec.InitOptions)
+			// P2-2: Share project-level old-JDT.LS teardown wait across ALL
+			// start paths (watchLSP, lsp_editor, dap_debug) so editing Main.java
+			// during a slow shutdown can NEVER overlap a second JDT.LS process.
+			beforeStart = func(ctx context.Context) error {
+				return tree.lsp.waitJDTLSTeardown(ctx)
+			}
 		}
 		var launchedVerAtomic atomic.Value
 		session := lsp.NewSession(lsp.SessionOptions{
@@ -284,6 +303,7 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 			Env:             d.custom.Env,
 			ManagedToolsDir: toolsDir,
 			Trusted:         func() bool { return tree.lsp.trusted.Load() },
+			BeforeStart:     beforeStart,
 			// P1-F: Bind both the LSP server's own version ref and every managed
 			// java-debug bundle JAR ref to this exact session generation so each
 			// ref is released ONLY after that generation's child process exits.
