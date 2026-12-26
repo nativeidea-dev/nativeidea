@@ -653,7 +653,9 @@ func TestP1_2bDualManagerSharedRootDedupRefcountAndFlightIsolation(t *testing.T)
 		t.Fatalf("dual Manager results = r1:%+v r2:%+v, want both installed with one deduplicated", r1, r2)
 	}
 
-	// 2. Manager 1 holds v1.0.0 in use -> Manager 2 upgrades 1.0.0 -> 2.0.0 -> 3.0.0 MUST NOT delete v1.0.0!
+	// 2. Manager 1 holds v1.0.0 in use -> Manager 2's SyncTool MUST stage 2.0.0
+	// without activating (shared-directory-level busy guard), and even direct
+	// installs 2.0.0 -> 3.0.0 MUST NOT delete held v1.0.0!
 	releaseV1 := mgr1.AcquireVersion("ruff", "1.0.0")
 	v1Dir := filepath.Join(mgr1.ToolsDir(), "ruff", "1.0.0")
 
@@ -661,18 +663,21 @@ func TestP1_2bDualManagerSharedRootDedupRefcountAndFlightIsolation(t *testing.T)
 	nowMu.Lock()
 	now = now.Add(2 * time.Hour)
 	nowMu.Unlock()
-	if res := mgr2.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); res.Action != SyncUpgraded {
-		t.Fatalf("mgr2 upgrade to 2.0.0 = %+v", res)
+	if res := mgr2.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); res.Action != SyncStaged || res.State.ActiveVersion != "1.0.0" || res.State.PendingVersion != "2.0.0" {
+		t.Fatalf("mgr2 SyncTool while mgr1 holds 1.0.0 = %+v, want SyncStaged with active=1.0.0 pending=2.0.0", res)
 	}
-
+	if _, err := mgr2.ActivatePending("ruff"); !errors.Is(err, ErrToolInUse) {
+		t.Fatalf("mgr2 ActivatePending while mgr1 holds 1.0.0 = %v, want ErrToolInUse", err)
+	}
+	// Even direct Install of 2.0.0 and 3.0.0 on mgr2 must NEVER prune held 1.0.0!
+	ruffSpec, _ := LookupSpec("ruff")
+	if _, err := mgr2.InstallLatest(context.Background(), ruffSpec, nil); err != nil {
+		t.Fatalf("mgr2 direct install 2.0.0: %v", err)
+	}
 	provider.setRelease("ruff", "3.0.0", makeValidTestExecutablePayload("3.0.0"))
-	nowMu.Lock()
-	now = now.Add(2 * time.Hour)
-	nowMu.Unlock()
-	if res := mgr2.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); res.Action != SyncUpgraded {
-		t.Fatalf("mgr2 upgrade to 3.0.0 = %+v", res)
+	if _, err := mgr2.InstallLatest(context.Background(), ruffSpec, nil); err != nil {
+		t.Fatalf("mgr2 direct install 3.0.0: %v", err)
 	}
-
 	if _, err := os.Stat(v1Dir); err != nil {
 		t.Fatalf("v1.0.0 directory was deleted while Manager 1 still held AcquireVersion: %v", err)
 	}

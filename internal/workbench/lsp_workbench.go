@@ -567,8 +567,6 @@ func (w *workbench) toolSpecForLSP(spec lsp.ServerSpec) toolchain.ToolSpec {
 
 type lspResolveCacheKey struct {
 	mgr           *toolchain.Manager
-	mgrVersion    uint64
-	lspRevision   uint64
 	toolID        string
 	binaryName    string
 	preferManaged bool
@@ -577,13 +575,14 @@ type lspResolveCacheKey struct {
 }
 
 type lspResolveCacheEntry struct {
-	res     toolchain.Resolution
-	expires time.Time
+	res        toolchain.Resolution
+	mgrVersion uint64
+	expires    time.Time
 }
 
 const lspResolveCacheTTL = 5 * time.Second
 
-func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+func (w *workbench) lspResolveCacheKeyFor(spec lsp.ServerSpec, opts toolchain.ResolveOptions) (*toolchain.Manager, toolchain.ToolSpec, toolchain.ResolveOptions, lspResolveCacheKey) {
 	toolSpec := w.toolSpecForLSP(spec)
 	if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
 		if filepath.IsAbs(spec.Command) {
@@ -591,31 +590,113 @@ func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.Resolve
 		}
 	}
 	mgr := w.toolchainManager()
-	var lspRev uint64
-	if w.lspRevision != nil {
-		lspRev = w.lspRevision.GetUntracked()
-	}
 	key := lspResolveCacheKey{
 		mgr:           mgr,
-		mgrVersion:    mgr.StateVersion(),
-		lspRevision:   lspRev,
 		toolID:        toolSpec.ID,
 		binaryName:    toolSpec.BinaryName,
 		preferManaged: toolSpec.PreferManaged,
 		opts:          opts,
 		pathEnv:       os.Getenv("PATH"),
 	}
+	return mgr, toolSpec, opts, key
+}
+
+// scheduleAsyncLSPResolve refreshes key off the NSGo engine goroutine and posts
+// the refreshed resolution back via w.cx.Post so cache misses/expirations never
+// block UI rendering on disk I/O or toolchain locks.
+func (w *workbench) scheduleAsyncLSPResolve(mgr *toolchain.Manager, toolSpec toolchain.ToolSpec, opts toolchain.ResolveOptions, key lspResolveCacheKey, targetVer uint64) {
+	if w == nil || w.disposed || w.cx == nil {
+		return
+	}
+	if w.lspResolvePending == nil {
+		w.lspResolvePending = make(map[lspResolveCacheKey]bool, 16)
+	}
+	if w.lspResolvePending[key] {
+		return
+	}
+	w.lspResolvePending[key] = true
+	go func() {
+		if w.disposedAtomic.Load() {
+			return
+		}
+		res := mgr.Resolve(toolSpec, opts)
+		ver := mgr.StateVersion()
+		if ver < targetVer {
+			ver = targetVer
+		}
+		if w.cx == nil {
+			return
+		}
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() {
+				return
+			}
+			delete(w.lspResolvePending, key)
+			if w.lspResolveCache == nil || len(w.lspResolveCache) > 256 {
+				w.lspResolveCache = make(map[lspResolveCacheKey]lspResolveCacheEntry, 32)
+			}
+			prev, hadPrev := w.lspResolveCache[key]
+			w.lspResolveCache[key] = lspResolveCacheEntry{
+				res:        res,
+				mgrVersion: ver,
+				expires:    time.Now().Add(lspResolveCacheTTL),
+			}
+			if !hadPrev || prev.res.Found != res.Found || prev.res.Path != res.Path || prev.res.Version != res.Version || prev.res.Source != res.Source {
+				if w.lspRevision != nil {
+					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			}
+		})
+	}()
+}
+
+// resolveLSPServerNonBlocking never performs synchronous disk I/O on the NSGo
+// engine goroutine: on cache hit it returns the cached resolution, and on miss
+// or stale entry it returns the last known value (or empty) while refreshing
+// asynchronously in the background.
+func (w *workbench) resolveLSPServerNonBlocking(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+	mgr, toolSpec, opts, key := w.lspResolveCacheKeyFor(spec, opts)
+	curVer := mgr.StateVersion()
 	now := time.Now()
 	if w.lspResolveCache != nil {
-		if entry, ok := w.lspResolveCache[key]; ok && now.Before(entry.expires) {
+		if entry, ok := w.lspResolveCache[key]; ok {
+			if entry.mgrVersion != curVer || !now.Before(entry.expires) {
+				w.scheduleAsyncLSPResolve(mgr, toolSpec, opts, key, curVer)
+			}
 			return entry.res
+		}
+	}
+	w.scheduleAsyncLSPResolve(mgr, toolSpec, opts, key, curVer)
+	return toolchain.Resolution{Found: false, Reason: "Checking..."}
+}
+
+func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+	mgr, toolSpec, opts, key := w.lspResolveCacheKeyFor(spec, opts)
+	curVer := mgr.StateVersion()
+	now := time.Now()
+	if w.lspResolveCache != nil {
+		if entry, ok := w.lspResolveCache[key]; ok {
+			if entry.mgrVersion == curVer && now.Before(entry.expires) {
+				return entry.res
+			}
+			// Stale-while-revalidate when manager state version unchanged (TTL expiry)
+			// so UI renders never block on disk I/O; when manager state version
+			// explicitly advanced (install/activate/rollback), refresh immediately.
+			if entry.mgrVersion == curVer {
+				w.scheduleAsyncLSPResolve(mgr, toolSpec, opts, key, curVer)
+				return entry.res
+			}
 		}
 	}
 	res := mgr.Resolve(toolSpec, opts)
 	if w.lspResolveCache == nil || len(w.lspResolveCache) > 256 {
 		w.lspResolveCache = make(map[lspResolveCacheKey]lspResolveCacheEntry, 32)
 	}
-	w.lspResolveCache[key] = lspResolveCacheEntry{res: res, expires: now.Add(lspResolveCacheTTL)}
+	w.lspResolveCache[key] = lspResolveCacheEntry{
+		res:        res,
+		mgrVersion: curVer,
+		expires:    now.Add(lspResolveCacheTTL),
+	}
 	return res
 }
 

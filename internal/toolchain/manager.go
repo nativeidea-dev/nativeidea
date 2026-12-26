@@ -709,7 +709,7 @@ func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset Relea
 		if err := os.Rename(archivePath, dest); err != nil {
 			return ToolState{}, err
 		}
-		if err := os.Chmod(dest, 0o755); err != nil {
+		if _, err := chmodConfinedExecutable(unpackDir, dest); err != nil {
 			return ToolState{}, err
 		}
 	}
@@ -719,13 +719,18 @@ func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset Relea
 		return ToolState{}, err
 	}
 	unpackedBinPath := filepath.Join(unpackDir, filepath.FromSlash(relBinary))
-	if err := os.Chmod(unpackedBinPath, 0o755); err != nil {
+	resolvedBinPath, err := chmodConfinedExecutable(unpackDir, unpackedBinPath)
+	if err != nil {
 		return ToolState{}, err
 	}
-	if err := validateManagedExecutableForHost(unpackedBinPath); err != nil {
+	if err := validateManagedExecutableWithinDir(unpackDir, unpackedBinPath, runtime.GOOS); err != nil {
 		return ToolState{}, err
 	}
-	binSHA, err := computeFileSHA256(unpackedBinPath)
+	binSHA, err := computeFileSHA256(resolvedBinPath)
+	if err != nil {
+		return ToolState{}, err
+	}
+	payloadManifest, err := computePayloadManifest(unpackDir, relBinary)
 	if err != nil {
 		return ToolState{}, err
 	}
@@ -743,10 +748,10 @@ func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset Relea
 	// 4. Atomically place version directory and update state.json via confined toolRoot.
 	if opts.stageOnly {
 		report("staging", downloaded, downloaded)
-		return m.stageUnpacked(toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, opts.requireNewerThan)
+		return m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts.requireNewerThan, opts.policyCheck)
 	}
 	report("activating", downloaded, downloaded)
-	return m.activateUnpacked(toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, opts.requireNewerThan, opts.markPendingVer)
+	return m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts.requireNewerThan, opts.markPendingVer, opts.policyCheck)
 }
 
 func (m *Manager) verifyPendingBinaryLocked(toolRoot *os.Root, canonToolDir string, spec ToolSpec, state ToolState) error {
@@ -772,19 +777,29 @@ func (m *Manager) verifyPendingBinaryLocked(toolRoot *os.Root, canonToolDir stri
 	if err != nil {
 		return err
 	}
-	if !isPathWithinDir(verDir, candidate) {
-		return fmt.Errorf("%w: pending binary %s outside version dir", ErrUnsafeToolBoundary, rel)
+	resolved, _, err := resolveConfinedTarget(verDir, candidate)
+	if err != nil {
+		return err
 	}
-	if err := validateManagedExecutableForHost(candidate); err != nil {
+	if err := validateManagedExecutableWithinDir(verDir, candidate, runtime.GOOS); err != nil {
 		return err
 	}
 	if expBinSHA := strings.ToLower(strings.TrimSpace(state.PendingBinarySHA256)); expBinSHA != "" {
-		gotBinSHA, hashErr := computeFileSHA256(candidate)
+		gotBinSHA, hashErr := computeFileSHA256(resolved)
 		if hashErr != nil {
 			return hashErr
 		}
 		if gotBinSHA != expBinSHA {
 			return fmt.Errorf("%w: staged binary %s tampered (got %s, want %s)", ErrChecksumMismatch, rel, gotBinSHA, expBinSHA)
+		}
+	}
+	manifest := state.PendingPayloadManifest
+	if len(manifest) == 0 && state.OwnedVersions != nil {
+		manifest = state.OwnedVersions[state.PendingVersion].PayloadManifest
+	}
+	if len(manifest) > 0 {
+		if err := verifyPayloadManifest(verDir, manifest); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -814,12 +829,22 @@ func (m *Manager) pendingBinaryPath(spec ToolSpec, state ToolState) string {
 	return candidate
 }
 
-func (m *Manager) stageUnpacked(toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA, requireNewerThan string) (ToolState, error) {
+func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, requireNewerThan string, policyCheck func() error) (ToolState, error) {
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// Final lock-internal cancellation & policy check BEFORE modifying disk or state.json!
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if policyCheck != nil {
+		if err := policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
 
 	prevState, err := readStateFromToolRoot(toolRoot, toolID)
 	if err != nil {
@@ -828,6 +853,9 @@ func (m *Manager) stageUnpacked(toolRoot *os.Root, canonToolDir, stagingName, to
 	if prevState.ActiveVersion == version {
 		// Already active at this exact version; nothing to stage.
 		return prevState, nil
+	}
+	if pin := strings.TrimSpace(prevState.PinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing stage %s)", ErrVersionPinned, toolID, pin, version)
 	}
 	if requireNewerThan != "" && compareVersion(version, requireNewerThan) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, requireNewerThan)
@@ -842,8 +870,11 @@ func (m *Manager) stageUnpacked(toolRoot *os.Root, canonToolDir, stagingName, to
 	}
 	unpackRel := filepath.Join(stagingName, "unpacked")
 	if exists {
+		if !isVersionOwnedByState(prevState, version) {
+			return ToolState{}, fmt.Errorf("%w: %s/%s", ErrUnownedVersionDirConflict, toolID, version)
+		}
 		if coord.isVersionInUse(version) {
-			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrUnsafeToolBoundary, version)
+			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrToolInUse, version)
 		}
 		backupRel := filepath.Join(stagingName, "pending-backup")
 		if err := toolRoot.Rename(version, backupRel); err != nil {
@@ -865,24 +896,52 @@ func (m *Manager) stageUnpacked(toolRoot *os.Root, canonToolDir, stagingName, to
 	nextState.PendingBinary = relBinary
 	nextState.PendingSHA256 = actualSHA
 	nextState.PendingBinarySHA256 = binSHA
+	nextState.PendingPayloadManifest = payloadManifest
+	if nextState.OwnedVersions == nil {
+		nextState.OwnedVersions = make(map[string]OwnedVersionMeta)
+	}
+	nextState.OwnedVersions[version] = OwnedVersionMeta{
+		InstalledAt:     m.now().UTC(),
+		Binary:          relBinary,
+		BinarySHA256:    binSHA,
+		PayloadManifest: payloadManifest,
+	}
 	if err := writeStateToToolRoot(toolRoot, nextState); err != nil {
 		return ToolState{}, err
 	}
 	m.stateVersion.Add(1)
-	safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse); len(pruned) > 0 {
+		for _, p := range pruned {
+			delete(nextState.OwnedVersions, p)
+		}
+		_ = writeStateToToolRoot(toolRoot, nextState)
+	}
 	return nextState, nil
 }
 
-func (m *Manager) activateUnpacked(toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA, requireNewerThan string, markPendingVer bool) (ToolState, error) {
+func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, requireNewerThan string, markPendingVer bool, policyCheck func() error) (ToolState, error) {
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Final lock-internal cancellation & policy check BEFORE modifying disk or state.json!
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if policyCheck != nil {
+		if err := policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+
 	prevState, err := readStateFromToolRoot(toolRoot, toolID)
 	if err != nil {
 		return ToolState{}, err
+	}
+	if pin := strings.TrimSpace(prevState.PinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing activate %s)", ErrVersionPinned, toolID, pin, version)
 	}
 	if requireNewerThan != "" && compareVersion(version, requireNewerThan) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, requireNewerThan)
@@ -897,8 +956,11 @@ func (m *Manager) activateUnpacked(toolRoot *os.Root, canonToolDir, stagingName,
 	}
 	unpackRel := filepath.Join(stagingName, "unpacked")
 	if exists {
+		if !isVersionOwnedByState(prevState, version) {
+			return ToolState{}, fmt.Errorf("%w: %s/%s", ErrUnownedVersionDirConflict, toolID, version)
+		}
 		if coord.isVersionInUse(version) && prevState.ActiveVersion != version {
-			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrUnsafeToolBoundary, version)
+			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrToolInUse, version)
 		}
 		backupRel := filepath.Join(stagingName, "prev-backup")
 		if err := toolRoot.Rename(version, backupRel); err != nil {
@@ -933,7 +995,17 @@ func (m *Manager) activateUnpacked(toolRoot *os.Root, canonToolDir, stagingName,
 	nextState.PendingBinary = ""
 	nextState.PendingSHA256 = ""
 	nextState.PendingBinarySHA256 = ""
+	nextState.PendingPayloadManifest = nil
 	nextState.InstalledAt = m.now().UTC()
+	if nextState.OwnedVersions == nil {
+		nextState.OwnedVersions = make(map[string]OwnedVersionMeta)
+	}
+	nextState.OwnedVersions[version] = OwnedVersionMeta{
+		InstalledAt:     nextState.InstalledAt,
+		Binary:          relBinary,
+		BinarySHA256:    binSHA,
+		PayloadManifest: payloadManifest,
+	}
 	if nextState.LatestAvailableVersion == version {
 		nextState.LatestAvailableDownload = nil
 	}
@@ -941,7 +1013,12 @@ func (m *Manager) activateUnpacked(toolRoot *os.Root, canonToolDir, stagingName,
 		return ToolState{}, err
 	}
 	m.stateVersion.Add(1)
-	safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse); len(pruned) > 0 {
+		for _, p := range pruned {
+			delete(nextState.OwnedVersions, p)
+		}
+		_ = writeStateToToolRoot(toolRoot, nextState)
+	}
 	return nextState, nil
 }
 
@@ -950,11 +1027,30 @@ func (m *Manager) activateUnpacked(toolRoot *os.Root, canonToolDir, stagingName,
 // version directories on disk, making activation safe across all platforms
 // including Windows.
 func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
+	return m.ActivatePendingWithPolicy(toolID, nil)
+}
+
+// ActivatePendingWithPolicy atomically promotes a staged PendingVersion into
+// ActiveVersion while re-verifying inside the shared coord.ioMu lock that:
+//   - No Manager sharing this managed directory currently holds an active version ref;
+//   - policyCheck (if provided) still authorizes promotion;
+//   - Tool is not pinned to a different version and is not downgrading;
+//   - Staged binary and full runtime payload manifest pass integrity checks.
+func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() error) (ToolState, error) {
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if coord.hasAnyInUse() {
+		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+	}
+	if policyCheck != nil {
+		if err := policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
 
 	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, toolID, false)
 	if err != nil {
@@ -981,16 +1077,20 @@ func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
 	}
 	spec, _ := LookupSpec(toolID)
 	if err := m.verifyPendingBinaryLocked(toolRoot, canonToolDir, spec, state); err != nil {
-		// Clean up damaged staged dir safely inside toolRoot and clear Pending*
-		// while preserving ActiveVersion intact.
-		if exists, subErr := verifyToolSubdirSafe(toolRoot, canonToolDir, state.PendingVersion); subErr == nil && exists && !coord.isVersionInUse(state.PendingVersion) {
-			_ = toolRoot.RemoveAll(state.PendingVersion)
+		// Clean up damaged staged dir ONLY if explicitly owned by NativeIDEA and not in use,
+		// while preserving ActiveVersion and unowned directories intact.
+		if isVersionOwnedByState(state, state.PendingVersion) && !coord.isVersionInUse(state.PendingVersion) {
+			if exists, subErr := verifyToolSubdirSafe(toolRoot, canonToolDir, state.PendingVersion); subErr == nil && exists {
+				_ = toolRoot.RemoveAll(state.PendingVersion)
+			}
+			delete(state.OwnedVersions, state.PendingVersion)
 		}
 		cleaned := state
 		cleaned.PendingVersion = ""
 		cleaned.PendingBinary = ""
 		cleaned.PendingSHA256 = ""
 		cleaned.PendingBinarySHA256 = ""
+		cleaned.PendingPayloadManifest = nil
 		_ = writeStateToToolRoot(toolRoot, cleaned)
 		return ToolState{}, err
 	}
@@ -1011,6 +1111,7 @@ func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
 	next.PendingBinary = ""
 	next.PendingSHA256 = ""
 	next.PendingBinarySHA256 = ""
+	next.PendingPayloadManifest = nil
 	next.InstalledAt = m.now().UTC()
 	if next.LatestAvailableVersion == next.ActiveVersion {
 		next.LatestAvailableDownload = nil
@@ -1019,7 +1120,12 @@ func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
 		return ToolState{}, err
 	}
 	m.stateVersion.Add(1)
-	safePruneOldVersions(toolRoot, canonToolDir, next, coord.isVersionInUse)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, next, coord.isVersionInUse); len(pruned) > 0 {
+		for _, p := range pruned {
+			delete(next.OwnedVersions, p)
+		}
+		_ = writeStateToToolRoot(toolRoot, next)
+	}
 	return next, nil
 }
 
@@ -1091,8 +1197,10 @@ func (m *Manager) SetPinnedVersion(toolID, version string) (ToolState, error) {
 	return state, nil
 }
 
-// ConfirmVersionHealthy clears PendingVerificationVersion once a newly promoted
-// version has successfully started and completed protocol initialization.
+// ConfirmVersionHealthy clears PendingVerificationVersion and persists
+// LastKnownGoodVersion once version has successfully started and completed
+// protocol initialization, ensuring pruning never removes the last healthy
+// version across consecutive upgrades or Manager restarts.
 func (m *Manager) ConfirmVersionHealthy(toolID, version string) {
 	if m == nil || strings.TrimSpace(toolID) == "" || strings.TrimSpace(version) == "" {
 		return
@@ -1103,21 +1211,51 @@ func (m *Manager) ConfirmVersionHealthy(toolID, version string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	state, err := m.readStateLocked(toolID)
-	if err != nil || state.PendingVerificationVersion == "" || state.PendingVerificationVersion != version {
+	if err != nil || state.ActiveVersion == "" || state.ActiveVersion != version {
 		return
 	}
-	state.PendingVerificationVersion = ""
-	_ = m.writeStateLocked(state)
+	changed := false
+	if state.PendingVerificationVersion == version {
+		state.PendingVerificationVersion = ""
+		changed = true
+	}
+	if state.LastKnownGoodVersion != version || state.LastKnownGoodBinary != state.ActiveBinary {
+		state.LastKnownGoodVersion = state.ActiveVersion
+		state.LastKnownGoodBinary = state.ActiveBinary
+		state.LastKnownGoodSHA256 = state.SHA256
+		state.LastKnownGoodBinarySHA256 = state.ActiveBinarySHA256
+		changed = true
+	}
+	if changed {
+		_ = m.writeStateLocked(state)
+	}
 }
 
-// ReportVersionStartFailure automatically rolls back a newly promoted version
-// to PreviousVersion and suppresses the broken version if first-start or
-// protocol initialization fails before ConfirmVersionHealthy is called.
+// ReportVersionStartFailure automatically rolls back an unverified newly
+// promoted version to LastKnownGoodVersion (falling back to PreviousVersion
+// when no LastKnownGoodVersion was recorded) and suppresses the broken version
+// in RejectedVersions.
 func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, bool, error) {
 	if m == nil || strings.TrimSpace(toolID) == "" {
 		return ToolState{}, false, nil
 	}
-	state, err := m.State(toolID)
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.ioMu.Lock()
+	defer coord.ioMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, toolID, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ToolState{}, false, nil
+		}
+		return ToolState{}, false, err
+	}
+	defer toolsRoot.Close()
+	defer toolRoot.Close()
+
+	state, err := readStateFromToolRoot(toolRoot, toolID)
 	if err != nil {
 		return ToolState{}, false, err
 	}
@@ -1127,14 +1265,81 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 	if version != "" && state.ActiveVersion != version {
 		return state, false, nil
 	}
-	if state.ActiveVersion != state.PendingVerificationVersion || state.PreviousVersion == "" {
+	if state.ActiveVersion != state.PendingVerificationVersion {
 		return state, false, nil
 	}
-	rolled, rbErr := m.Rollback(toolID)
-	if rbErr != nil {
-		return state, false, rbErr
+
+	// Prefer LastKnownGoodVersion over an unverified PreviousVersion.
+	type rollbackCand struct {
+		ver    string
+		bin    string
+		sha    string
+		binSHA string
 	}
-	return rolled, true, nil
+	var candidates []rollbackCand
+	if state.LastKnownGoodVersion != "" && state.LastKnownGoodVersion != state.ActiveVersion {
+		candidates = append(candidates, rollbackCand{
+			ver:    state.LastKnownGoodVersion,
+			bin:    state.LastKnownGoodBinary,
+			sha:    state.LastKnownGoodSHA256,
+			binSHA: state.LastKnownGoodBinarySHA256,
+		})
+	}
+	if state.PreviousVersion != "" && state.PreviousVersion != state.ActiveVersion && state.PreviousVersion != state.LastKnownGoodVersion {
+		candidates = append(candidates, rollbackCand{
+			ver:    state.PreviousVersion,
+			bin:    state.PreviousBinary,
+			sha:    state.PreviousSHA256,
+			binSHA: state.PreviousBinarySHA256,
+		})
+	}
+
+	var chosen *rollbackCand
+	for i := range candidates {
+		c := &candidates[i]
+		if validateSegment(c.ver) != nil {
+			continue
+		}
+		exists, subErr := verifyToolSubdirSafe(toolRoot, canonToolDir, c.ver)
+		if subErr != nil || !exists {
+			continue
+		}
+		verDir := filepath.Join(canonToolDir, c.ver)
+		if c.bin != "" {
+			prevBin, joinErr := safeJoin(verDir, c.bin)
+			if joinErr != nil || validateManagedExecutableWithinDir(verDir, prevBin, runtime.GOOS) != nil {
+				continue
+			}
+		}
+		chosen = c
+		break
+	}
+	if chosen == nil {
+		return state, false, nil
+	}
+
+	failedVer := state.ActiveVersion
+	state.PreviousVersion = state.ActiveVersion
+	state.PreviousBinary = state.ActiveBinary
+	state.PreviousSHA256 = state.SHA256
+	state.PreviousBinarySHA256 = state.ActiveBinarySHA256
+	state.ActiveVersion = chosen.ver
+	state.ActiveBinary = chosen.bin
+	state.SHA256 = chosen.sha
+	state.ActiveBinarySHA256 = chosen.binSHA
+	state.PendingVersion = ""
+	state.PendingBinary = ""
+	state.PendingSHA256 = ""
+	state.PendingBinarySHA256 = ""
+	state.PendingPayloadManifest = nil
+	state.PendingVerificationVersion = ""
+	state.RejectedVersions = appendRejectedVersion(state.RejectedVersions, failedVer)
+
+	if err := writeStateToToolRoot(toolRoot, state); err != nil {
+		return state, false, err
+	}
+	m.stateVersion.Add(1)
+	return state, true, nil
 }
 
 func hasConfiguredReleaseSource(spec ToolSpec) bool {
@@ -1502,7 +1707,29 @@ func unpackZip(archivePath, destDir string) error {
 			return err
 		}
 		if f.FileInfo().Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink %s", ErrUnsafeArchiveEntry, f.Name)
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			targetBytes, readErr := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if readErr != nil {
+				return readErr
+			}
+			linkTarget := strings.TrimSpace(string(targetBytes))
+			safeTarget, err := validateSafeArchiveSymlink(cleanDest, relPath, linkTarget)
+			if err != nil {
+				return fmt.Errorf("%w: symlink %s -> %s", ErrUnsafeArchiveEntry, f.Name, linkTarget)
+			}
+			if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+				if err := root.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			if err := root.Symlink(safeTarget, relPath); err != nil {
+				return err
+			}
+			continue
 		}
 		if relPath == "." {
 			continue
@@ -1647,11 +1874,66 @@ func unpackTarReader(tr *tar.Reader, destDir string) error {
 			if closeErr != nil {
 				return closeErr
 			}
-		case tar.TypeSymlink, tar.TypeLink:
+		case tar.TypeSymlink:
+			safeTarget, linkErr := validateSafeArchiveSymlink(cleanDest, relPath, hdr.Linkname)
+			if linkErr != nil {
+				return fmt.Errorf("%w: symlink %s -> %s", ErrUnsafeArchiveEntry, hdr.Name, hdr.Linkname)
+			}
+			if dir := filepath.Dir(relPath); dir != "." && dir != "" {
+				if err := root.MkdirAll(dir, 0o755); err != nil {
+					return err
+				}
+			}
+			if err := root.Symlink(safeTarget, relPath); err != nil {
+				return err
+			}
+		case tar.TypeLink:
 			return fmt.Errorf("%w: link %s", ErrUnsafeArchiveEntry, hdr.Name)
 		}
 	}
 	return nil
+}
+
+// validateSafeArchiveSymlink permits ONLY relative symlinks whose every
+// intermediate resolution step stays strictly inside cleanDest (e.g.
+// node_modules/.bin/cli -> ../pkg/bin/cli.js), rejecting absolute paths,
+// drive prefixes, and any parent traversal escaping the package staging root.
+func validateSafeArchiveSymlink(cleanDest, relPath, linkTarget string) (string, error) {
+	if linkTarget == "" || strings.ContainsRune(linkTarget, '\x00') {
+		return "", ErrUnsafeArchiveEntry
+	}
+	norm := strings.ReplaceAll(linkTarget, "\\", "/")
+	if strings.HasPrefix(norm, "/") || (len(norm) >= 2 && norm[1] == ':') {
+		return "", ErrUnsafeArchiveEntry
+	}
+	// Walk every segment of norm from filepath.Dir(relPath) to make sure we
+	// never dip outside cleanDest even transiently (e.g. ../../outside/../dest).
+	curParts := []string{}
+	baseDir := filepath.ToSlash(filepath.Dir(relPath))
+	if baseDir != "." && baseDir != "" {
+		curParts = strings.Split(baseDir, "/")
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(curParts) == 0 {
+				return "", ErrUnsafeArchiveEntry
+			}
+			curParts = curParts[:len(curParts)-1]
+		default:
+			curParts = append(curParts, seg)
+		}
+	}
+	if len(curParts) == 0 {
+		return "", ErrUnsafeArchiveEntry
+	}
+	joined := filepath.Clean(filepath.Join(cleanDest, filepath.FromSlash(strings.Join(curParts, "/"))))
+	if !isSubpathForOS(cleanDest, joined, runtime.GOOS) {
+		return "", ErrUnsafeArchiveEntry
+	}
+	return filepath.FromSlash(norm), nil
 }
 
 func safeRelPath(base, rel string) (string, error) {

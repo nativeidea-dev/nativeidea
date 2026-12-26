@@ -484,6 +484,18 @@ func (c *Client) DidChangeConfiguration(ctx context.Context, settings any) error
 	})
 }
 
+// ExecuteCommand invokes LSP workspace/executeCommand (for example,
+// Eclipse JDT.LS's `vscode.java.startDebugSession` provided by java-debug).
+func (c *Client) ExecuteCommand(ctx context.Context, command string, arguments []any, out any) error {
+	params := map[string]any{
+		"command": command,
+	}
+	if len(arguments) > 0 {
+		params["arguments"] = arguments
+	}
+	return c.conn.Call(ctx, "workspace/executeCommand", params, out)
+}
+
 func (c *Client) lookupDocLocked(uri string) (string, openDoc, bool) {
 	if doc, ok := c.docs[uri]; ok {
 		return uri, doc, true

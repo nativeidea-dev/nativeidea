@@ -564,3 +564,38 @@ func CleanEnvSlice(env []string, managedToolsDir string) []string {
 	}
 	return out
 }
+
+// MergeAndCleanEnv merges baseEnv (e.g. os.Environ()) with overrides (later
+// entries override earlier entries for matching keys, case-insensitively for
+// PATH and on Windows) and sanitizes the resulting PATH via CleanPathEnv.
+func MergeAndCleanEnv(baseEnv, overrides []string, managedToolsDir string) []string {
+	merged := make([]string, 0, len(baseEnv)+len(overrides))
+	keyIdx := make(map[string]int, len(baseEnv)+len(overrides))
+	normKey := func(k string) string {
+		if runtime.GOOS == "windows" || strings.EqualFold(k, "PATH") {
+			return strings.ToUpper(k)
+		}
+		return k
+	}
+	add := func(entries []string) {
+		for _, entry := range entries {
+			k, v, ok := strings.Cut(entry, "=")
+			if !ok || k == "" {
+				continue
+			}
+			nk := normKey(k)
+			if strings.EqualFold(k, "PATH") {
+				entry = k + "=" + CleanPathEnv(v, managedToolsDir)
+			}
+			if idx, exists := keyIdx[nk]; exists {
+				merged[idx] = entry
+			} else {
+				keyIdx[nk] = len(merged)
+				merged = append(merged, entry)
+			}
+		}
+	}
+	add(baseEnv)
+	add(overrides)
+	return merged
+}

@@ -146,6 +146,8 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 		entry  lsp.SelectionEntry
 		custom lspSessionCustomization
 	}
+	mgr := w.toolchainManager()
+	toolsDir := mgr.ToolsDir()
 	desired := make(map[string]desiredSession, len(active))
 	var activeKeys []string
 	for _, entry := range active {
@@ -153,6 +155,9 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			continue
 		}
 		custom := w.lspSessionCustomizationFor(tree, entry.Spec)
+		// P1-4: Sanitize custom.Env ONCE so desired comparison, existing.Env(),
+		// and lsp.SessionOptions.Env use the exact same cleaned environment.
+		custom.Env = toolchain.CleanEnvSlice(custom.Env, toolsDir)
 		desired[entry.Spec.ID] = desiredSession{entry: entry, custom: custom}
 		activeKeys = append(activeKeys, entry.Spec.ID+"="+entry.Resolution.Path+"("+strings.Join(custom.Args, " ")+")")
 	}
@@ -222,16 +227,26 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 		if entry.Resolution.Source == toolchain.SourceIDEManaged {
 			managedVer = entry.Resolution.Version
 		}
-		mgr := w.toolchainManager()
-		cleanEnv := toolchain.CleanEnvSlice(d.custom.Env, mgr.ToolsDir())
 		var releaseVersion func()
+		acquireManagedRef := func() {
+			if releaseVersion != nil {
+				return
+			}
+			if ver, rel := mgr.AcquireForPath(toolID, exePath); ver != "" {
+				managedVer = ver
+				releaseVersion = rel
+			} else if managedVer != "" {
+				releaseVersion = mgr.AcquireVersion(toolID, managedVer)
+			}
+		}
 		session := lsp.NewSession(lsp.SessionOptions{
-			Root:       tree.root.Path,
-			Spec:       spec,
-			Executable: exePath,
-			Args:       d.custom.Args,
-			Env:        cleanEnv,
-			Trusted:    func() bool { return tree.lsp.trusted.Load() },
+			Root:            tree.root.Path,
+			Spec:            spec,
+			Executable:      exePath,
+			Args:            d.custom.Args,
+			Env:             d.custom.Env,
+			ManagedToolsDir: toolsDir,
+			Trusted:         func() bool { return tree.lsp.trusted.Load() },
 			Hooks: lsp.ClientHooks{
 				CallerEncoding: lsp.EncodingUTF16,
 				OnDiagnostics:  tree.lsp.router.PublishDiagnostics,
@@ -248,8 +263,8 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			OnStateChange: func(id string, state lsp.SessionState, err error) {
 				tree.lsp.mu.Lock()
 				tree.lsp.statusByServer[id] = state
-				if state == lsp.StateStarting && releaseVersion == nil && managedVer != "" {
-					releaseVersion = mgr.AcquireVersion(toolID, managedVer)
+				if state == lsp.StateStarting || state == lsp.StateRunning {
+					acquireManagedRef()
 				}
 				var toRelease func()
 				if state == lsp.StateStopped || state == lsp.StateIdle || state == lsp.StateFailed {
@@ -261,7 +276,7 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 					toRelease()
 				}
 				if err != nil {
-					tree.lsp.appendLog(id, "state="+string(state)+" err="+sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir()))
+					tree.lsp.appendLog(id, "state="+string(state)+" err="+sanitizeSyncLogMessage(err.Error(), toolsDir))
 				}
 				switch state {
 				case lsp.StateRunning:

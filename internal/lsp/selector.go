@@ -23,6 +23,9 @@ type SelectionRequest struct {
 	LanguageID  string
 	FilePath    string
 	ProjectRoot string
+	// MarkerRoots lists optional additional subproject/submodule directories
+	// (discovered during workspace scan) to evaluate ActivationMarkers against.
+	MarkerRoots []string
 	Catalog     []ServerSpec
 
 	// Explicit Primary overrides keyed by languageID -> serverID.
@@ -207,8 +210,21 @@ func SelectServers(req SelectionRequest) SelectionPlan {
 		}
 		explicitlyEnabled := isExplicitlyEnabled(aux.Spec.ID, req)
 		markerReason, markerMatched := "", false
-		if req.ProjectRoot != "" && len(aux.Spec.ActivationMarkers) > 0 {
-			markerReason, markerMatched = matchMarkers(req.ProjectRoot, aux.Spec.ActivationMarkers)
+		if len(aux.Spec.ActivationMarkers) > 0 {
+			if req.ProjectRoot != "" {
+				markerReason, markerMatched = matchMarkers(req.ProjectRoot, aux.Spec.ActivationMarkers)
+			}
+			if !markerMatched {
+				for _, subRoot := range req.MarkerRoots {
+					if subRoot == "" || subRoot == req.ProjectRoot {
+						continue
+					}
+					if r, ok := matchMarkers(subRoot, aux.Spec.ActivationMarkers); ok {
+						markerReason, markerMatched = r, true
+						break
+					}
+				}
+			}
 		}
 		switch {
 		case explicitlyEnabled:

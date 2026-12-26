@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -50,18 +51,19 @@ func isRootEntrySymlinkOrJunction(root *os.Root, name string) (bool, os.FileInfo
 	return false, info, nil
 }
 
-func isRootLevelPath(p string) bool {
-	clean := filepath.Clean(p)
-	parent := filepath.Dir(clean)
-	if parent == clean {
-		return true
+func isAllowedOSSystemRootSymlink(p string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
 	}
-	return filepath.Dir(parent) == parent
+	clean := filepath.Clean(p)
+	return clean == "/var" || clean == "/tmp" || clean == "/etc"
 }
 
-// validateManagedRootAncestors ensures neither toolsDir, its app-data parent,
-// nor the nearest existing ancestor of a not-yet-created app-data parent is a
-// symlink or Windows junction redirecting managed storage elsewhere.
+// validateManagedRootAncestors walks every existing ancestor component from
+// toolsDir all the way up to the filesystem root, rejecting any symlink or
+// Windows junction (other than standard macOS root aliases /var, /tmp, /etc)
+// so no upper ancestor redirect can send managed state or files outside the
+// intended directory tree.
 func validateManagedRootAncestors(toolsDir string) error {
 	cleanTools := filepath.Clean(toolsDir)
 	if cleanTools == "" || !filepath.IsAbs(cleanTools) {
@@ -69,25 +71,25 @@ func validateManagedRootAncestors(toolsDir string) error {
 	}
 	appDataDir := filepath.Dir(cleanTools)
 
-	// Walk up from appDataDir until we hit the first existing directory and
-	// verify that directory is not a symlink/junction (e.g. a symlinked parent
-	// directory pointing outside). Stop at filesystem root.
-	probe := appDataDir
+	// Walk every ancestor component up to the filesystem root and reject any
+	// existing symlink/junction (excluding macOS /var, /tmp, /etc OS aliases).
+	probe := cleanTools
 	for {
 		info, err := os.Lstat(probe)
 		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("%w: managed tools parent %q is a symbolic link", ErrUnsafeToolBoundary, probe)
+			isSym := info.Mode()&os.ModeSymlink != 0
+			if !isSym {
+				if _, linkErr := os.Readlink(probe); linkErr == nil {
+					isSym = true
+				}
 			}
-			if _, linkErr := os.Readlink(probe); linkErr == nil {
-				return fmt.Errorf("%w: managed tools parent %q is a link or junction", ErrUnsafeToolBoundary, probe)
+			if isSym && !isAllowedOSSystemRootSymlink(probe) {
+				return fmt.Errorf("%w: managed tools path ancestor %q is a symbolic link or junction", ErrUnsafeToolBoundary, probe)
 			}
-			if !info.IsDir() {
-				return fmt.Errorf("%w: managed tools parent %q is not a directory", ErrUnsafeToolBoundary, probe)
+			if !isSym && !info.IsDir() {
+				return fmt.Errorf("%w: managed tools path ancestor %q is not a directory", ErrUnsafeToolBoundary, probe)
 			}
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		parent := filepath.Dir(probe)
@@ -95,28 +97,6 @@ func validateManagedRootAncestors(toolsDir string) error {
 			break
 		}
 		probe = parent
-	}
-
-	// Also check immediate grandparent of toolsDir (parent of appDataDir) if it
-	// is not a root-level OS alias (e.g. /var or /tmp on macOS), so a symlinked
-	// parent directory containing a pre-existing appDataDir subdir is rejected.
-	grandParent := filepath.Dir(appDataDir)
-	if grandParent != appDataDir && !isRootLevelPath(grandParent) {
-		if sym, err := isSymlinkOrJunction(grandParent); err != nil {
-			return err
-		} else if sym {
-			return fmt.Errorf("%w: managed tools ancestor %q is a symbolic link or junction", ErrUnsafeToolBoundary, grandParent)
-		}
-	}
-
-	// If toolsDir itself already exists, it MUST be a real directory (not a symlink/junction).
-	if sym, err := isSymlinkOrJunction(cleanTools); err != nil {
-		return err
-	} else if sym {
-		return fmt.Errorf("%w: managed tools root %q is a symbolic link or junction", ErrUnsafeToolBoundary, cleanTools)
-	}
-	if info, err := os.Lstat(cleanTools); err == nil && !info.IsDir() {
-		return fmt.Errorf("%w: managed tools root %q is not a directory", ErrUnsafeToolBoundary, cleanTools)
 	}
 
 	// Also verify canonical resolution of toolsDir (when existing) remains inside
@@ -333,57 +313,72 @@ func writeStateToToolRoot(toolRoot *os.Root, state ToolState) error {
 	return nil
 }
 
-// isOwnedVersionDirName reports whether a child directory inside tools/<id>/
-// looks like a NativeIDEA-managed version directory rather than an unrelated
-// or unknown external folder.
-func isOwnedVersionDirName(name string) bool {
+// isVersionOwnedByState reports whether version directory name has an explicit
+// NativeIDEA managed ownership record in state. Directories that merely look
+// like version numbers (e.g. "1.2.3") without an ownership record return false.
+func isVersionOwnedByState(state ToolState, name string) bool {
 	if validateSegment(name) != nil {
 		return false
 	}
-	if strings.HasPrefix(name, "managed-") {
-		return true
+	if state.OwnedVersions != nil {
+		if _, ok := state.OwnedVersions[name]; ok {
+			return true
+		}
 	}
-	// Version directories start with a digit (semver / date-ver) or 'v'+digit.
-	if name[0] >= '0' && name[0] <= '9' {
-		return true
-	}
-	if len(name) >= 2 && (name[0] == 'v' || name[0] == 'V') && name[1] >= '0' && name[1] <= '9' {
-		return true
-	}
-	return false
+	// Preserve backward compatibility with pre-existing state.json records
+	// created before OwnedVersions existed: only the exact versions explicitly
+	// recorded in state.json are considered owned.
+	return name == state.ActiveVersion ||
+		name == state.PreviousVersion ||
+		name == state.PendingVersion ||
+		name == state.LastKnownGoodVersion
 }
 
-// safePruneOldVersions removes only obsolete NativeIDEA-owned version
-// directories strictly inside toolRoot, never following symlinks/junctions,
-// never touching ActiveVersion/PreviousVersion/PendingVersion, and never
-// removing versions currently in use by any Manager sharing this directory.
-func safePruneOldVersions(toolRoot *os.Root, canonToolDir string, state ToolState, isInUse func(version string) bool) {
+// safePruneOldVersions removes ONLY obsolete version directories strictly inside
+// toolRoot that have an explicit NativeIDEA ownership record in state.OwnedVersions,
+// never following symlinks/junctions, never touching unowned/unknown directories
+// (even if their name looks like a version), never touching ActiveVersion,
+// PreviousVersion, PendingVersion, or LastKnownGoodVersion, and never removing
+// versions currently in use by any Manager sharing this directory.
+// Returns the list of pruned version names so callers can drop them from OwnedVersions.
+func safePruneOldVersions(toolRoot *os.Root, canonToolDir string, state ToolState, isInUse func(version string) bool) []string {
+	if len(state.OwnedVersions) == 0 {
+		return nil
+	}
 	dirFile, err := toolRoot.Open(".")
 	if err != nil {
-		return
+		return nil
 	}
 	entries, err := dirFile.ReadDir(-1)
 	_ = dirFile.Close()
 	if err != nil {
-		return
+		return nil
 	}
+	var pruned []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.IsDir() || strings.HasPrefix(name, ".") {
 			continue
 		}
-		if name == state.ActiveVersion || name == state.PreviousVersion || name == state.PendingVersion {
+		if name == state.ActiveVersion ||
+			name == state.PreviousVersion ||
+			name == state.PendingVersion ||
+			name == state.LastKnownGoodVersion {
+			continue
+		}
+		if _, owned := state.OwnedVersions[name]; !owned {
+			// Strictly preserve any directory not explicitly registered as owned!
 			continue
 		}
 		if isInUse != nil && isInUse(name) {
 			continue
 		}
-		if !isOwnedVersionDirName(name) {
-			continue
-		}
 		if exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, name); err != nil || !exists {
 			continue
 		}
-		_ = toolRoot.RemoveAll(name)
+		if err := toolRoot.RemoveAll(name); err == nil {
+			pruned = append(pruned, name)
+		}
 	}
+	return pruned
 }

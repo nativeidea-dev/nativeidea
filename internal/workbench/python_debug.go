@@ -204,17 +204,18 @@ func (w *workbench) preparePythonDebugPlan(tree *projectTree, config goRunConfig
 	}
 }
 
-// resolveManagedDebugpyAdapter resolves NativeIDEA's managed (or user-custom)
-// debugpy adapter off the UI goroutine. If the managed install uses a Python
-// venv, returns (venvPython, "", version, isManaged); if it is a standalone
-// executable launcher, returns ("", launcherPath, version, isManaged).
-func resolveManagedDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterCmd, version string, isManaged bool) {
+// resolveDebugpyAdapter resolves a debugpy adapter off the UI goroutine while
+// preserving strict provenance (SourceCustom, SourceProjectEnv, SourceSystemPATH,
+// SourceIDEManaged). If the adapter lives inside a Python venv, returns
+// (venvPython, "", version, source, true); if it is a standalone executable
+// launcher, returns ("", launcherPath, version, source, true).
+func resolveDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterCmd, version string, source toolchain.Source, found bool) {
 	if plan.mgr == nil {
-		return "", "", "", false
+		return "", "", "", toolchain.SourceNone, false
 	}
 	spec, ok := toolchain.LookupSpec("debugpy")
 	if !ok {
-		return "", "", "", false
+		return "", "", "", toolchain.SourceNone, false
 	}
 	res := plan.mgr.Resolve(spec, toolchain.ResolveOptions{
 		ProjectRoot:       plan.projectRoot,
@@ -222,25 +223,36 @@ func resolveManagedDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterC
 		ProjectCustomPath: plan.projCustomPath,
 	})
 	if !res.Found || res.Path == "" || toolchain.IsThirdPartyIDEToolPath(res.Path, plan.managedToolsDir) {
-		return "", "", "", false
+		return "", "", "", toolchain.SourceNone, false
 	}
-	isManaged = res.Source == toolchain.SourceIDEManaged
+	source = res.Source
 	version = res.Version
 
-	// Managed pip installs place the launcher inside <ver>/venv/bin/debugpy (or Scripts/debugpy.cmd)
-	// alongside <ver>/venv/bin/python (or Scripts/python.exe) which can execute `-m debugpy.adapter`.
+	// If this is a custom/PATH standalone executable that isn't inside a venv with
+	// a sibling python (or if it's a venv launcher with a sibling python), detect cleanly.
 	dir := filepath.Dir(res.Path)
-	pyNames := []string{"python", "python3"}
-	if runtime.GOOS == "windows" {
-		pyNames = []string{"python.exe", "python"}
-	}
-	for _, name := range pyNames {
-		cand := filepath.Join(dir, name)
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-			return cand, "", version, isManaged
+	if source == toolchain.SourceIDEManaged || source == toolchain.SourceProjectEnv {
+		pyNames := []string{"python", "python3"}
+		if runtime.GOOS == "windows" {
+			pyNames = []string{"python.exe", "python"}
+		}
+		for _, name := range pyNames {
+			cand := filepath.Join(dir, name)
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return cand, "", version, source, true
+			}
 		}
 	}
-	return "", res.Path, version, isManaged
+	return "", res.Path, version, source, true
+}
+
+// resolveManagedDebugpyAdapter resolves NativeIDEA's managed debugpy adapter.
+func resolveManagedDebugpyAdapter(plan pythonDebugPlan) (adapterPython, adapterCmd, version string, isManaged bool) {
+	py, cmd, ver, src, ok := resolveDebugpyAdapter(plan)
+	if !ok || src != toolchain.SourceIDEManaged {
+		return "", "", "", false
+	}
+	return py, cmd, ver, true
 }
 
 func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
@@ -249,10 +261,25 @@ func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
 		return nil, nil, "", plan.err
 	}
 	adapterEnv := func(base []string) []string {
-		if len(base) == 0 {
-			base = os.Environ()
+		return toolchain.MergeAndCleanEnv(os.Environ(), base, plan.managedToolsDir)
+	}
+	// selectDebugpyLauncher respects priority:
+	//  1. Explicit user custom path (SourceCustom)
+	//  2. Project target Python if it already has debugpy installed
+	//  3. Project-env / PATH debugpy adapter (SourceProjectEnv / SourceSystemPATH)
+	//  4. NativeIDEA managed debugpy venv/launcher fallback (SourceIDEManaged)
+	selectDebugpyLauncher := func(targetPython string) (adapterPy, adapterCmd string) {
+		resPy, resCmd, _, src, found := resolveDebugpyAdapter(plan)
+		if found && src == toolchain.SourceCustom {
+			return resPy, resCmd
 		}
-		return toolchain.CleanEnvSlice(base, plan.managedToolsDir)
+		if hasMod, _ := workspace.PythonModuleExists(ctx, targetPython, "debugpy", true); hasMod {
+			return targetPython, ""
+		}
+		if found && (src == toolchain.SourceProjectEnv || src == toolchain.SourceSystemPATH || src == toolchain.SourceIDEManaged) {
+			return resPy, resCmd
+		}
+		return targetPython, ""
 	}
 	if plan.remote {
 		attachCfg := plan.attach
@@ -262,24 +289,18 @@ func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
 		}
 		address := net.JoinHostPort(attachCfg.Host, strconv.Itoa(attachCfg.Port))
 		if attachCfg.Listen {
-			adapterPy := attachCfg.Python
-			if managedPy, managedCmd, _, ok := resolveManagedDebugpyAdapter(plan); ok {
-				if hasMod, _ := workspace.PythonModuleExists(ctx, attachCfg.Python, "debugpy", true); !hasMod {
-					if managedPy != "" {
-						adapterPy = managedPy
-					} else if managedCmd != "" {
-						client, err := godebug.StartDebugpyAdapterCommand(ctx, managedCmd, nil, attachCfg.Directory, adapterEnv(attachCfg.Environment), grace)
-						if err != nil {
-							return nil, nil, "", err
-						}
-						banner := "Python Debug Server listening on " + address + " (waiting for debugpy.connect)\n"
-						return client, func(setupCtx context.Context) error {
-							return client.AttachPython(setupCtx, attachCfg)
-						}, banner, nil
-					}
-				}
+			adapterPy, adapterCmd := selectDebugpyLauncher(attachCfg.Python)
+			var (
+				client *godebug.Client
+				err    error
+			)
+			if adapterCmd != "" {
+				attachCfg.AdapterCommand = adapterCmd
+				client, err = godebug.StartDebugpyAdapterCommand(ctx, adapterCmd, nil, attachCfg.Directory, adapterEnv(attachCfg.Environment), grace)
+			} else {
+				attachCfg.AdapterPython = adapterPy
+				client, err = godebug.StartDebugpyAdapter(ctx, adapterPy, attachCfg.Directory, adapterEnv(attachCfg.Environment), grace)
 			}
-			client, err := godebug.StartDebugpyAdapter(ctx, adapterPy, attachCfg.Directory, adapterEnv(attachCfg.Environment), grace)
 			if err != nil {
 				return nil, nil, "", err
 			}
@@ -305,25 +326,14 @@ func startPythonDebugClientFromPlan(ctx context.Context, plan pythonDebugPlan,
 	if plan.factory != nil {
 		client, err = plan.factory(ctx, launchCfg)
 	} else {
-		adapterPy := launchCfg.Python
-		adapterCmd := ""
-		// Prefer project interpreter if it already has debugpy; otherwise use
-		// NativeIDEA's managed debugpy adapter while targeting launchCfg.Python.
-		if managedPy, managedCmd, _, ok := resolveManagedDebugpyAdapter(plan); ok {
-			hasMod, _ := workspace.PythonModuleExists(ctx, launchCfg.Python, "debugpy", true)
-			if !hasMod {
-				if managedPy != "" {
-					adapterPy = managedPy
-					launchCfg.AdapterPython = managedPy
-				} else if managedCmd != "" {
-					adapterCmd = managedCmd
-					launchCfg.AdapterCommand = managedCmd
-				}
-			}
-		}
+		adapterPy, adapterCmd := selectDebugpyLauncher(launchCfg.Python)
 		if adapterCmd != "" {
+			launchCfg.AdapterCommand = adapterCmd
 			client, err = godebug.StartDebugpyAdapterCommand(ctx, adapterCmd, nil, launchCfg.Directory, adapterEnv(launchCfg.Environment), grace)
 		} else {
+			if adapterPy != launchCfg.Python {
+				launchCfg.AdapterPython = adapterPy
+			}
 			client, err = godebug.StartDebugpyAdapter(ctx, adapterPy, launchCfg.Directory, adapterEnv(launchCfg.Environment), grace)
 		}
 	}

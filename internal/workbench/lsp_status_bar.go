@@ -149,7 +149,7 @@ func (w *workbench) resolveLSPServerForProject(tree *projectTree, spec lsp.Serve
 			opts.ProjectCustomPath = p.CustomPath
 		}
 	}
-	return w.resolveLSPServer(spec, opts), disabled
+	return w.resolveLSPServerNonBlocking(spec, opts), disabled
 }
 
 func (w *workbench) buildGoplsStatusRow(tree *projectTree, trusted bool, langTag string) lspStatusRow {

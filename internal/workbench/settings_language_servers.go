@@ -1260,6 +1260,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				})
 			}
 			state, err := mgr.InstallLatest(ctx, toolSpec, progressFn)
+			if toolSpec.ID == "java-debug" {
+				w.refreshJavaDebugBundleCacheInBackground()
+			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
@@ -1296,6 +1299,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		mgr := w.toolchainManager()
 		go func() {
 			state, err := mgr.Rollback(toolSpec.ID)
+			if toolSpec.ID == "java-debug" {
+				w.refreshJavaDebugBundleCacheInBackground()
+			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
@@ -1332,6 +1338,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		mgr := w.toolchainManager()
 		go func() {
 			err := mgr.Uninstall(toolSpec.ID)
+			if toolSpec.ID == "java-debug" {
+				w.refreshJavaDebugBundleCacheInBackground()
+			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
@@ -1534,6 +1543,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 					failedReasons = append(failedReasons, t.name+": "+err.Error())
 				} else {
 					installed++
+					if t.spec.ID == "java-debug" {
+						w.refreshJavaDebugBundleCacheInBackground()
+					}
 				}
 			}
 			w.invalidateLanguageToolsCache()

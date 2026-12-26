@@ -190,22 +190,31 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 		}
 		var (
 			adapterCmd     *exec.Cmd
+			adapterExited  chan error
+			adapterDone    chan struct{}
 			managedVersion string
 			releaseTool    = func() {}
 		)
 		defer func() {
 			if adapterCmd != nil && adapterCmd.Process != nil {
 				_ = adapterCmd.Process.Kill()
-				_ = adapterCmd.Wait()
+				if adapterDone != nil {
+					<-adapterDone
+				} else {
+					_ = adapterCmd.Wait()
+				}
 			}
 			releaseTool()
 		}()
-		// For local JS/TS debug launches without an explicit TCP adapter port,
-		// start NativeIDEA's managed js-debug adapter on an ephemeral loopback port.
-		if jsCfg.Mode != workspace.JSDebugModeAttach && jsCfg.Port <= 0 {
+
+		// P1-6: Separate DAP adapter transport endpoint (adapterHost:adapterPort)
+		// strictly from target/browser debuggee endpoint (jsCfg.Host:jsCfg.Port).
+		adapterHost := strings.TrimSpace(jsCfg.AdapterHost)
+		adapterPort := jsCfg.AdapterPort
+		if adapterPort <= 0 {
 			w.tryActivatePendingToolInBackground("js-debug")
 			if jsSpec, ok := toolchain.LookupSpec("js-debug"); ok {
-				res := mgr.Resolve(jsSpec, toolchain.ResolveOptions{
+				res, releaseVer := mgr.ResolveAndAcquire(jsSpec, toolchain.ResolveOptions{
 					ProjectRoot:       root,
 					GlobalCustomPath:  jsGlobalCustom,
 					ProjectCustomPath: jsProjCustom,
@@ -213,32 +222,81 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 				if res.Found && res.Path != "" && !toolchain.IsThirdPartyIDEToolPath(res.Path, mgr.ToolsDir()) {
 					if res.Source == toolchain.SourceIDEManaged {
 						managedVersion = res.Version
-						releaseTool = w.acquireActiveLocalTool("js-debug", res.Version)
+						localRel := w.acquireActiveLocalTool("js-debug", "")
+						releaseTool = func() {
+							releaseVer()
+							localRel()
+						}
+					} else {
+						releaseVer()
 					}
-					if ln, listenErr := net.Listen("tcp", "127.0.0.1:0"); listenErr == nil {
-						port := ln.Addr().(*net.TCPAddr).Port
-						_ = ln.Close()
-						cmd := procutil.CommandContext(ctx, res.Path, strconv.Itoa(port), "127.0.0.1")
-						cmd.Dir = root
-						cmd.Env = toolchain.CleanEnvSlice(os.Environ(), mgr.ToolsDir())
-						if startErr := cmd.Start(); startErr == nil {
-							adapterCmd = cmd
-							jsCfg.Host = "127.0.0.1"
-							jsCfg.Port = port
-							waitForLocalLoopbackPort(ctx, "127.0.0.1", port, 5*time.Second)
-						} else if managedVersion != "" {
+					ln, listenErr := net.Listen("tcp", "127.0.0.1:0")
+					if listenErr != nil {
+						if managedVersion != "" {
 							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
 						}
+						finish(tr.DebugFailed(listenErr.Error()))
+						return
 					}
+					port := ln.Addr().(*net.TCPAddr).Port
+					_ = ln.Close()
+					cmd := procutil.CommandContext(ctx, res.Path, strconv.Itoa(port), "127.0.0.1")
+					cmd.Dir = root
+					cmd.Env = toolchain.MergeAndCleanEnv(os.Environ(), nil, mgr.ToolsDir())
+					if startErr := cmd.Start(); startErr != nil {
+						if managedVersion != "" {
+							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
+						}
+						finish(tr.DebugFailed(startErr.Error()))
+						return
+					}
+					adapterCmd = cmd
+					adapterExited = make(chan error, 1)
+					adapterDone = make(chan struct{})
+					go func() {
+						adapterExited <- cmd.Wait()
+						close(adapterDone)
+					}()
+					adapterHost = "127.0.0.1"
+					adapterPort = port
+					ready, exitErr := waitForLocalLoopbackPortOrExit(ctx, "127.0.0.1", port, 5*time.Second, adapterExited)
+					if !ready {
+						if managedVersion != "" {
+							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
+						}
+						if ctx.Err() != nil {
+							finish(tr.ExecutionStopped())
+						} else if exitErr != nil {
+							finish(tr.DebugFailed("js-debug adapter exited before listening: " + exitErr.Error()))
+						} else {
+							finish(tr.DebugFailed("js-debug adapter failed to listen on 127.0.0.1:" + strconv.Itoa(port)))
+						}
+						return
+					}
+				} else {
+					releaseVer()
 				}
 			}
 		}
+		if adapterPort <= 0 {
+			// Fallback when no managed/custom js-debug binary is installed and caller
+			// supplied a direct TCP DAP endpoint via jsCfg.Host:jsCfg.Port.
+			adapterHost = jsCfg.Host
+			adapterPort = jsCfg.Port
+		}
+		if adapterHost == "" {
+			adapterHost = "127.0.0.1"
+		}
+
 		autoReconnect := config.TypeID == "node-remote" && jsCfg.AutoReconnect
 		backoff := 500 * time.Millisecond
 		for {
 			breakpoints := bpDraft.snapshot(root)
-			client, err := tree.root.DialJSDebugAdapter(ctx, jsCfg.Host, jsCfg.Port)
+			client, err := tree.root.DialJSDebugAdapter(ctx, adapterHost, adapterPort)
 			if err != nil {
+				if managedVersion != "" {
+					w.handleManagedToolStartFailure("js-debug", managedVersion, true)
+				}
 				if autoReconnect && ctx.Err() == nil {
 					cx.Post(func() {
 						if valid() {
@@ -264,7 +322,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 			cx.Post(func() {
 				if valid() {
 					session.root = root
-					msg := "Connecting to JavaScript debugger at " + jsCfg.Host + ":" + strconv.Itoa(jsCfg.Port) + "\n"
+					msg := "Connecting to JavaScript debugger at " + adapterHost + ":" + strconv.Itoa(adapterPort) + "\n"
 					session.appendOutput([]runOutput{{stream: workspace.GoSystem, text: msg}})
 				}
 			})

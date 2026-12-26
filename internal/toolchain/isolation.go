@@ -29,6 +29,11 @@ func CleanEnvSlice(env []string, managedToolsDir string) []string {
 	return toolpath.CleanEnvSlice(env, managedToolsDir)
 }
 
+// MergeAndCleanEnv merges baseEnv and overrides and sanitizes PATH via CleanPathEnv.
+func MergeAndCleanEnv(baseEnv, overrides []string, managedToolsDir string) []string {
+	return toolpath.MergeAndCleanEnv(baseEnv, overrides, managedToolsDir)
+}
+
 func isPathWithinDir(baseDir, target string) bool {
 	return toolpath.IsPathWithinDir(baseDir, target)
 }

@@ -2,12 +2,17 @@ package toolchain
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha512"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -264,8 +269,10 @@ func (p *OpenVSXReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 		var payload struct {
 			Error   string `json:"error"`
 			Version string `json:"version"`
+			SHA256  string `json:"sha256"`
 			Files   struct {
 				Download string `json:"download"`
+				SHA256   string `json:"sha256"`
 			} `json:"files"`
 			Downloads map[string]string `json:"downloads"`
 		}
@@ -298,11 +305,13 @@ func (p *OpenVSXReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 			lastErr = urlErr
 			continue
 		}
+		expectedSHA := resolveOpenVSXSHA256(ctx, p.httpClient(), payload.SHA256, payload.Files.SHA256, dlURL)
 		return ReleaseInfo{
 			Version: version,
 			Asset: &ReleaseAsset{
 				Version:    version,
 				URL:        dlURL,
+				SHA256:     expectedSHA,
 				Format:     ArchiveVSIX,
 				BinaryName: spec.BinaryName,
 			},
@@ -382,11 +391,18 @@ func (p *MavenCentralProvider) LatestRelease(ctx context.Context, spec ToolSpec)
 		jarName = fmt.Sprintf("%s-%s-%s.jar", artifactID, version, classifier)
 	}
 	jarURL := fmt.Sprintf("%s/%s/%s/%s/%s", base, groupPath, artifactID, version, jarName)
+	sha256Hex, sri := fetchCompanionDigest(ctx, p.httpClient(), jarURL, jarName, []string{
+		jarURL + ".sha256",
+		jarURL + ".sha512",
+		jarURL + ".sha1",
+	})
 	return ReleaseInfo{
 		Version: cleanVersion,
 		Asset: &ReleaseAsset{
 			Version:    cleanVersion,
 			URL:        jarURL,
+			SHA256:     sha256Hex,
+			Integrity:  sri,
 			Format:     ArchiveRaw,
 			BinaryName: spec.BinaryName,
 		},
@@ -661,15 +677,109 @@ func (p *EclipseJDTLSProvider) resolveJDTLSFileFromLatestTxt(ctx context.Context
 	if ver == "" {
 		ver = "latest"
 	}
+	tarballURL := dirPrefix + filename
+	sha256Hex, sri := fetchCompanionDigest(ctx, p.httpClient(), tarballURL, filename, []string{
+		tarballURL + ".sha256",
+		tarballURL + ".sha512",
+		dirPrefix + "SHA256SUMS",
+		dirPrefix + "checksums.sha256",
+	})
 	return ReleaseInfo{
 		Version: ver,
 		Asset: &ReleaseAsset{
 			Version:    ver,
-			URL:        dirPrefix + filename,
+			URL:        tarballURL,
+			SHA256:     sha256Hex,
+			Integrity:  sri,
 			Format:     ArchiveTarGz,
 			BinaryName: spec.BinaryName,
 		},
 	}, true
+}
+
+func resolveOpenVSXSHA256(ctx context.Context, client *http.Client, inlineSHA, filesSHA, dlURL string) string {
+	for _, raw := range []string{inlineSHA, filesSHA} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if isValidSHA256Hex(s) {
+			return strings.ToLower(s)
+		}
+		if parsed := parseGitHubDigest(s); parsed != "" {
+			return parsed
+		}
+		if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+			if _, err := validateDownloadURL(s); err == nil {
+				if hex256, _ := fetchCompanionDigest(ctx, client, dlURL, filepath.Base(dlURL), []string{s}); hex256 != "" {
+					return hex256
+				}
+			}
+		}
+	}
+	if dlURL != "" {
+		if hex256, _ := fetchCompanionDigest(ctx, client, dlURL, filepath.Base(dlURL), []string{dlURL + ".sha256"}); hex256 != "" {
+			return hex256
+		}
+	}
+	return ""
+}
+
+// fetchCompanionDigest fetches trusted companion checksum files (.sha256,
+// .sha512, .sha1, or SHA256SUMS manifests) and returns either a 64-char SHA-256
+// hex string or an SRI integrity string ("sha512-..." / "sha1-...").
+func fetchCompanionDigest(ctx context.Context, client *http.Client, assetURL, assetName string, candidateURLs []string) (sha256Hex string, sri string) {
+	if ctx == nil {
+		return "", ""
+	}
+	headers := http.Header{"Accept": {"text/plain"}, "User-Agent": {"NativeIDEA"}}
+	if assetName == "" && assetURL != "" {
+		if u, err := url.Parse(assetURL); err == nil {
+			assetName = filepath.Base(u.Path)
+		}
+	}
+	for _, u := range candidateURLs {
+		if u == "" {
+			continue
+		}
+		if _, err := validateDownloadURL(u); err != nil {
+			continue
+		}
+		resp, err := doHTTPGetWithRetry(ctx, client, u, headers)
+		if err != nil {
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		status := resp.StatusCode
+		_ = resp.Body.Close()
+		if readErr != nil || status < 200 || status >= 300 {
+			continue
+		}
+		text := strings.TrimSpace(string(body))
+		if text == "" {
+			continue
+		}
+		if sha := parseChecksumFileForAsset(text, assetName); sha != "" {
+			return sha, ""
+		}
+		// Single-token hex digest (.sha256 / .sha512 / .sha1) as served by Maven Central / Eclipse / OpenVSX.
+		tok := strings.Fields(text)[0]
+		tok = strings.TrimSpace(tok)
+		if isValidSHA256Hex(tok) {
+			return strings.ToLower(tok), ""
+		}
+		if len(tok) == sha512.Size*2 {
+			if raw, decErr := hex.DecodeString(tok); decErr == nil && len(raw) == sha512.Size {
+				return "", "sha512-" + base64.StdEncoding.EncodeToString(raw)
+			}
+		}
+		if len(tok) == sha1.Size*2 {
+			if raw, decErr := hex.DecodeString(tok); decErr == nil && len(raw) == sha1.Size {
+				return "", "sha1-" + base64.StdEncoding.EncodeToString(raw)
+			}
+		}
+	}
+	return "", ""
 }
 
 // ZigReleaseProvider resolves official Zig toolchains from ziglang.org/download/index.json.

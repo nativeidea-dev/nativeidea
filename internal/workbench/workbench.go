@@ -444,6 +444,11 @@ type workbench struct {
 	recentFilesDirty             bool
 	recentFilesStop              func() bool
 	lspResolveCache              map[lspResolveCacheKey]lspResolveCacheEntry
+	lspResolvePending            map[lspResolveCacheKey]bool
+	javaDebugBundleCacheMu       sync.RWMutex
+	javaDebugBundleCacheVer      uint64
+	javaDebugBundleCachePath     string
+	javaDebugBundleCacheLoaded   bool
 	lineJump                     *lineJump
 	actions                      actionCatalog
 	pendingActionArgs            json.RawMessage

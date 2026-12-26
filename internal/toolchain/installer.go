@@ -3,11 +3,17 @@ package toolchain
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -68,7 +74,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		isGemHome     bool
 		stagingVenv   string
 		stagingGems   string
-		attemptErrors []string
+		attemptErrors []error
 	)
 
 	if pkg.GoPackage != "" && !installed {
@@ -78,10 +84,10 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 				version = v
 				installed = true
 			} else {
-				attemptErrors = append(attemptErrors, "go install: "+err.Error())
+				attemptErrors = append(attemptErrors, fmt.Errorf("go install: %w", err))
 			}
 		} else {
-			attemptErrors = append(attemptErrors, "go not found on PATH")
+			attemptErrors = append(attemptErrors, errors.New("go not found on PATH"))
 		}
 	}
 
@@ -93,21 +99,20 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 			installed = true
 			isPythonVenv = true
 		} else {
-			attemptErrors = append(attemptErrors, err.Error())
+			attemptErrors = append(attemptErrors, err)
 		}
 	}
 
 	if len(pkg.NPMPackages) > 0 && !installed {
-		if npmBin, err := m.lookPathFiltered("npm"); err == nil && npmBin != "" {
-			npmSpecs := pinNPMPackagesVersion(pkg.NPMPackages, targetVersion)
-			if v, err := m.runNPMPackageInstall(ctx, npmBin, npmSpecs, unpackDir, env); err == nil {
-				version = v
-				installed = true
-			} else {
-				attemptErrors = append(attemptErrors, "npm install: "+err.Error())
+		if v, npmBinRel, err := m.installNPMWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, env); err == nil {
+			version = v
+			installed = true
+			if npmBinRel != "" {
+				// Already located/wrapped directly from verified tarball.
+				_ = npmBinRel
 			}
 		} else {
-			attemptErrors = append(attemptErrors, "npm not found on PATH")
+			attemptErrors = append(attemptErrors, fmt.Errorf("npm install: %w", err))
 		}
 	}
 
@@ -119,10 +124,10 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 				installed = true
 				isGemHome = true
 			} else {
-				attemptErrors = append(attemptErrors, "gem install: "+err.Error())
+				attemptErrors = append(attemptErrors, fmt.Errorf("gem install: %w", err))
 			}
 		} else {
-			attemptErrors = append(attemptErrors, "gem not found on PATH")
+			attemptErrors = append(attemptErrors, errors.New("gem not found on PATH"))
 		}
 	}
 
@@ -132,10 +137,10 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 				version = v
 				installed = true
 			} else {
-				attemptErrors = append(attemptErrors, "dotnet tool install: "+err.Error())
+				attemptErrors = append(attemptErrors, fmt.Errorf("dotnet tool install: %w", err))
 			}
 		} else {
-			attemptErrors = append(attemptErrors, "dotnet not found on PATH")
+			attemptErrors = append(attemptErrors, errors.New("dotnet not found on PATH"))
 		}
 	}
 
@@ -145,10 +150,10 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 				version = v
 				installed = true
 			} else {
-				attemptErrors = append(attemptErrors, "cargo install: "+err.Error())
+				attemptErrors = append(attemptErrors, fmt.Errorf("cargo install: %w", err))
 			}
 		} else {
-			attemptErrors = append(attemptErrors, "cargo not found on PATH")
+			attemptErrors = append(attemptErrors, errors.New("cargo not found on PATH"))
 		}
 	}
 
@@ -156,7 +161,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		if len(attemptErrors) == 0 {
 			return ToolState{}, fmt.Errorf("%w: no supported package manager configured for %s", ErrNoReleaseProvider, spec.ID)
 		}
-		return ToolState{}, fmt.Errorf("install %s failed: %s", spec.ID, strings.Join(attemptErrors, "; "))
+		return ToolState{}, fmt.Errorf("install %s failed: %w", spec.ID, errors.Join(attemptErrors...))
 	}
 
 	binaryName := platformBinaryName(spec.BinaryName)
@@ -175,16 +180,17 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 	unpackedBin := filepath.Join(unpackDir, filepath.FromSlash(relBinary))
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(unpackedBin, 0o755)
+	resolvedBin, err := chmodConfinedExecutable(unpackDir, unpackedBin)
+	if err != nil {
+		return ToolState{}, err
 	}
-	if err := validateManagedExecutableForHost(unpackedBin); err != nil {
+	if err := validateManagedExecutableWithinDir(unpackDir, unpackedBin, runtime.GOOS); err != nil {
 		return ToolState{}, err
 	}
 
 	// Probe the actual installed binary version first so anti-downgrade checks
 	// verify what actually landed on disk rather than trusting metadata blindly.
-	probed := sanitizeInstalledVersion(m.probeBinaryVersion(ctx, unpackedBin, spec.VersionArgs, env))
+	probed := sanitizeInstalledVersion(m.probeBinaryVersion(ctx, resolvedBin, spec.VersionArgs, env))
 	if probed != "" {
 		version = probed
 	} else {
@@ -192,6 +198,13 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	}
 	if version == "" {
 		version = "managed-" + m.now().UTC().Format("20060102150405")
+	}
+	if targetVersion != "" && version != "" && sanitizeInstalledVersion(version) != targetVersion && compareVersion(version, targetVersion) != 0 {
+		// If we pinned an exact queried version and probing returned a different
+		// version (e.g. downgrade or mismatched package), reject when not newer/matching.
+		if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
+			return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
+		}
 	}
 	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
@@ -205,7 +218,19 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 
-	binSHA, err := computeFileSHA256(unpackedBin)
+	// P1-1(4): Relocate Python venv shebangs to their FINAL version path BEFORE
+	// hashing the binary and full runtime payload manifest so staged reuse and
+	// activation verification see the exact relocated runtime files on disk.
+	if isPythonVenv && stagingVenv != "" {
+		finalVenv := filepath.Join(canonToolDir, version, "venv")
+		relocateVenvShebangs(stagingVenv, stagingVenv, finalVenv)
+	}
+
+	binSHA, err := computeFileSHA256(resolvedBin)
+	if err != nil {
+		return ToolState{}, err
+	}
+	payloadManifest, err := computePayloadManifest(unpackDir, relBinary)
 	if err != nil {
 		return ToolState{}, err
 	}
@@ -213,19 +238,203 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	var state ToolState
 	if opts.stageOnly {
 		report("staging")
-		state, err = m.stageUnpacked(toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, opts.requireNewerThan)
+		state, err = m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, payloadManifest, opts.requireNewerThan, opts.policyCheck)
 	} else {
 		report("activating")
-		state, err = m.activateUnpacked(toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, opts.requireNewerThan, opts.markPendingVer)
+		state, err = m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, payloadManifest, opts.requireNewerThan, opts.markPendingVer, opts.policyCheck)
 	}
 	if err != nil {
 		return ToolState{}, err
 	}
-	if isPythonVenv && stagingVenv != "" {
-		finalVenv := filepath.Join(canonToolDir, version, "venv")
-		relocateVenvShebangs(finalVenv, stagingVenv, finalVenv)
-	}
 	return state, nil
+}
+
+// installNPMWithIntegrity resolves npm registry metadata (version + dist.tarball
+// + dist.integrity / dist.shasum), downloads & cryptographically verifies the
+// exact tarball, validates package.json version == queried version, and unpacks
+// or installs from the verified local tarball.
+func (m *Manager) installNPMWithIntegrity(
+	ctx context.Context,
+	spec ToolSpec,
+	opts installOptions,
+	targetVersion, stagingDir, unpackDir string,
+	env []string,
+) (string, string, error) {
+	var npmInfo ReleaseInfo
+	if m.provider != nil {
+		if info, err := m.provider.LatestRelease(ctx, spec); err == nil {
+			npmInfo = info
+		}
+	}
+
+	// If registry returned a downloadable tarball asset, verify its digest & version directly!
+	// When opts.requireIntegrity is false (explicit manual InstallLatest without
+	// integrity enforcement, e.g. offline proxy tests with mock npm), only use
+	// direct tarball download if the tarball succeeds or fallback to npm CLI.
+	if npmInfo.Asset != nil && strings.TrimSpace(npmInfo.Asset.URL) != "" {
+		ver, binRel, err := m.installNPMFromVerifiedTarball(ctx, spec, opts, npmInfo, targetVersion, stagingDir, unpackDir, env)
+		if err == nil {
+			return ver, binRel, nil
+		}
+		if opts.requireIntegrity {
+			return "", "", err
+		}
+	}
+
+	if opts.requireIntegrity {
+		return "", "", fmt.Errorf("%w: npm registry metadata for %s did not supply a verifiable tarball and integrity digest", ErrMissingChecksum, spec.ID)
+	}
+	npmBin, err := m.lookPathFiltered("npm")
+	if err != nil || npmBin == "" {
+		return "", "", errors.New("npm not found on PATH")
+	}
+	npmSpecs := pinNPMPackagesVersion(spec.PackageInstall.NPMPackages, targetVersion)
+	v, err := m.runNPMPackageInstall(ctx, npmBin, npmSpecs, unpackDir, env)
+	return v, "", err
+}
+
+func (m *Manager) installNPMFromVerifiedTarball(
+	ctx context.Context,
+	spec ToolSpec,
+	opts installOptions,
+	npmInfo ReleaseInfo,
+	targetVersion, stagingDir, unpackDir string,
+	env []string,
+) (string, string, error) {
+	asset := *npmInfo.Asset
+	if opts.requireIntegrity && !hasTrustedIntegrity(asset) {
+		return "", "", fmt.Errorf("%w: npm package %s %s missing dist.integrity or dist.shasum", ErrMissingChecksum, spec.ID, npmInfo.Version)
+	}
+	if _, err := validateDownloadURL(asset.URL); err != nil {
+		return "", "", err
+	}
+	tarballPath := filepath.Join(stagingDir, "npm-package.tgz")
+	resp, err := doHTTPGetWithRetry(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}})
+	if err != nil {
+		return "", "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return "", "", fmt.Errorf("npm tarball download for %s returned HTTP %d", spec.ID, resp.StatusCode)
+	}
+	f, err := os.OpenFile(tarballPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = resp.Body.Close()
+		return "", "", err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
+	closeErr := f.Close()
+	_ = resp.Body.Close()
+	if copyErr != nil {
+		return "", "", copyErr
+	}
+	if closeErr != nil {
+		return "", "", closeErr
+	}
+	if n > maxDownloadBytes {
+		return "", "", ErrDownloadTooLarge
+	}
+	actualSHA := hex.EncodeToString(h.Sum(nil))
+	if err := verifyArchiveIntegrity(tarballPath, actualSHA, asset.SHA256, asset.Integrity, opts.requireIntegrity); err != nil {
+		return "", "", err
+	}
+
+	// Inspect tarball package.json in an isolated subdir to bind queried version == unpacked package.json version!
+	pkgInspectDir := filepath.Join(stagingDir, "npm-inspect")
+	if err := os.MkdirAll(pkgInspectDir, 0o755); err != nil {
+		return "", "", err
+	}
+	if err := unpackTarGz(tarballPath, pkgInspectDir); err != nil {
+		return "", "", err
+	}
+	pkgJSONPath := filepath.Join(pkgInspectDir, "package", "package.json")
+	pkgData, readErr := os.ReadFile(pkgJSONPath)
+	if readErr != nil {
+		return "", "", fmt.Errorf("npm tarball for %s missing package/package.json: %w", spec.ID, readErr)
+	}
+	var meta struct {
+		Name         string            `json:"name"`
+		Version      string            `json:"version"`
+		Bin          json.RawMessage   `json:"bin"`
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(pkgData, &meta); err != nil {
+		return "", "", fmt.Errorf("decode npm tarball package.json for %s: %w", spec.ID, err)
+	}
+	unpackedVer := sanitizeInstalledVersion(meta.Version)
+	expectedVer := sanitizeInstalledVersion(npmInfo.Version)
+	if targetVersion != "" {
+		expectedVer = sanitizeInstalledVersion(targetVersion)
+	}
+	if unpackedVer == "" || (expectedVer != "" && unpackedVer != expectedVer) {
+		return "", "", fmt.Errorf("%w: npm tarball package.json version %q does not match queried version %q", ErrChecksumMismatch, meta.Version, expectedVer)
+	}
+
+	// If the package has no external dependencies, wire directly from the verified unpacked tarball!
+	pkgName := stripNPMPackageVersion(spec.PackageInstall.NPMPackages[0])
+	if len(meta.Dependencies) == 0 && len(spec.PackageInstall.NPMPackages) == 1 {
+		destPkgDir := filepath.Join(unpackDir, "node_modules", filepath.FromSlash(pkgName))
+		if err := os.MkdirAll(filepath.Dir(destPkgDir), 0o755); err != nil {
+			return "", "", err
+		}
+		if err := os.Rename(filepath.Join(pkgInspectDir, "package"), destPkgDir); err != nil {
+			return "", "", err
+		}
+		if binRel := extractNPMBinRelPath(meta.Bin, spec.BinaryName); binRel != "" {
+			targetRel := filepath.ToSlash(filepath.Join("node_modules", filepath.FromSlash(pkgName), filepath.FromSlash(binRel)))
+			if targetAbs, joinErr := safeJoin(unpackDir, targetRel); joinErr == nil {
+				if info, stErr := os.Stat(targetAbs); stErr == nil && !info.IsDir() {
+					wrapped, wErr := writeManagedLauncher(unpackDir, platformBinaryName(spec.BinaryName), m.resolveIsolatedRuntimeCommand("node"), nil, targetRel)
+					if wErr == nil {
+						return unpackedVer, wrapped, nil
+					}
+				}
+			}
+		}
+		return unpackedVer, "", nil
+	}
+
+	// Otherwise install via npm using the verified local tarball (and verify final package.json version).
+	npmBin, lookErr := m.lookPathFiltered("npm")
+	if lookErr != nil || npmBin == "" {
+		return "", "", errors.New("npm not found on PATH")
+	}
+	installSpecs := []string{tarballPath}
+	if len(spec.PackageInstall.NPMPackages) > 1 {
+		installSpecs = append(installSpecs, spec.PackageInstall.NPMPackages[1:]...)
+	}
+	v, err := m.runNPMPackageInstallForName(ctx, npmBin, pkgName, installSpecs, unpackDir, env)
+	if err != nil {
+		return "", "", err
+	}
+	if installedVer := sanitizeInstalledVersion(v); installedVer != "" && expectedVer != "" && installedVer != expectedVer {
+		return "", "", fmt.Errorf("%w: installed npm version %q != queried %q", ErrChecksumMismatch, installedVer, expectedVer)
+	}
+	return unpackedVer, "", nil
+}
+
+func extractNPMBinRelPath(raw json.RawMessage, binaryName string) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var single string
+	if json.Unmarshal(trimmed, &single) == nil && single != "" {
+		return strings.TrimPrefix(filepath.ToSlash(filepath.Clean(single)), "./")
+	}
+	var multi map[string]string
+	if json.Unmarshal(trimmed, &multi) == nil {
+		if p := strings.TrimSpace(multi[binaryName]); p != "" {
+			return strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "./")
+		}
+		for _, p := range multi {
+			if strings.TrimSpace(p) != "" {
+				return strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "./")
+			}
+		}
+	}
+	return ""
 }
 
 func pinGoPackageVersion(goPkg, targetVersion string) string {
@@ -284,6 +493,14 @@ func (m *Manager) runGoPackageInstall(ctx context.Context, goBin, goPkg, unpackD
 }
 
 func (m *Manager) runNPMPackageInstall(ctx context.Context, npmBin string, packages []string, unpackDir string, baseEnv []string) (string, error) {
+	pkgName := ""
+	if len(packages) > 0 {
+		pkgName = stripNPMPackageVersion(packages[0])
+	}
+	return m.runNPMPackageInstallForName(ctx, npmBin, pkgName, packages, unpackDir, baseEnv)
+}
+
+func (m *Manager) runNPMPackageInstallForName(ctx context.Context, npmBin, pkgName string, packages []string, unpackDir string, baseEnv []string) (string, error) {
 	args := []string{"install", "--prefix", unpackDir, "--no-audit", "--no-fund"}
 	args = append(args, packages...)
 	cmd := procutil.CommandContext(ctx, npmBin, args...)
@@ -293,8 +510,7 @@ func (m *Manager) runNPMPackageInstall(ctx context.Context, npmBin string, packa
 	if err != nil {
 		return "", formatSubprocessError(err, out)
 	}
-	if len(packages) > 0 {
-		pkgName := stripNPMPackageVersion(packages[0])
+	if pkgName != "" {
 		pkgJSON := filepath.Join(unpackDir, "node_modules", filepath.FromSlash(pkgName), "package.json")
 		if data, readErr := os.ReadFile(pkgJSON); readErr == nil {
 			var meta struct {
@@ -544,8 +760,34 @@ func withEnvOverride(baseEnv []string, key, value string) []string {
 	return append(out, key+"="+value)
 }
 
+var (
+	subprocURLRe    = regexp.MustCompile(`https?://[^\s)"'<>]+`)
+	subprocSecretRe = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token)|bearer|token\s*[:=]|password\s*[:=]|secret\s*[:=]|api[_-]?key\s*[:=])\s*([A-Za-z0-9._~+/=-]+)`)
+)
+
+func sanitizeSubprocessOutput(raw string) string {
+	cleaned := subprocURLRe.ReplaceAllStringFunc(raw, func(uStr string) string {
+		u, err := url.Parse(uStr)
+		if err != nil || u == nil {
+			return uStr
+		}
+		if u.User != nil {
+			u.User = url.User("redacted")
+		}
+		u.RawQuery = ""
+		u.Fragment = ""
+		return u.String()
+	})
+	cleaned = subprocSecretRe.ReplaceAllString(cleaned, "$1 [redacted]")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cleaned = strings.ReplaceAll(cleaned, filepath.Clean(home), "~")
+		cleaned = strings.ReplaceAll(cleaned, filepath.ToSlash(filepath.Clean(home)), "~")
+	}
+	return cleaned
+}
+
 func formatSubprocessError(err error, output []byte) error {
-	trimmed := strings.TrimSpace(string(output))
+	trimmed := strings.TrimSpace(sanitizeSubprocessOutput(string(output)))
 	if trimmed == "" {
 		return err
 	}

@@ -23,6 +23,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -760,11 +761,30 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		if isPythonConfig(config) {
 			var releaseDebugpy = func() {}
 			var managedDebugpyVer string
-			if !isPythonRemoteConfig(config) {
+			if !isPythonRemoteConfig(config) && pyPlan.mgr != nil {
 				w.tryActivatePendingToolInBackground("debugpy")
-				if _, _, ver, isManaged := resolveManagedDebugpyAdapter(pyPlan); isManaged {
-					managedDebugpyVer = ver
-					releaseDebugpy = w.acquireActiveLocalTool("debugpy", ver)
+				if spec, ok := toolchain.LookupSpec("debugpy"); ok {
+					res, releaseVer := pyPlan.mgr.ResolveAndAcquire(spec, toolchain.ResolveOptions{
+						ProjectRoot:       pyPlan.projectRoot,
+						GlobalCustomPath:  pyPlan.globalCustomPath,
+						ProjectCustomPath: pyPlan.projCustomPath,
+					})
+					if res.Found && res.Source == toolchain.SourceIDEManaged {
+						// Only hold local occupancy when managed debugpy will actually be used
+						// (i.e. project interpreter does not already provide debugpy).
+						if hasMod, _ := workspace.PythonModuleExists(ctx, pyPlan.launch.Python, "debugpy", true); !hasMod {
+							managedDebugpyVer = res.Version
+							localRelease := w.acquireActiveLocalTool("debugpy", "")
+							releaseDebugpy = func() {
+								releaseVer()
+								localRelease()
+							}
+						} else {
+							releaseVer()
+						}
+					} else {
+						releaseVer()
+					}
 				}
 			}
 			defer releaseDebugpy()

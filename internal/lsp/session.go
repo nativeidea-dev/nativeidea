@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // SessionState describes the lifecycle state of a managed LSP Session.
@@ -30,14 +32,15 @@ type StreamOpener func(ctx context.Context) (io.ReadWriteCloser, func(), error)
 
 // SessionOptions configures trust gating, restart backoff, and idle unload.
 type SessionOptions struct {
-	Root         string
-	Spec         ServerSpec
-	Executable   string
-	Args         []string
-	Env          []string
-	Trusted      func() bool
-	StreamOpener StreamOpener // Optional custom opener (used for remote streams & tests)
-	Hooks        ClientHooks
+	Root            string
+	Spec            ServerSpec
+	Executable      string
+	Args            []string
+	Env             []string
+	ManagedToolsDir string
+	Trusted         func() bool
+	StreamOpener    StreamOpener // Optional custom opener (used for remote streams & tests)
+	Hooks           ClientHooks
 	// InitialConfiguration, when non-nil, returns workspace/didChangeConfiguration settings
 	// pushed immediately after initialize/initialized (e.g. Python interpreter config).
 	InitialConfiguration func() any
@@ -544,9 +547,9 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	cmd := procutil.CommandContext(procCtx, exe, args...)
 	cmd.Dir = s.opts.Root
 	cmd.WaitDelay = time.Second
-	if len(s.opts.Env) > 0 {
-		cmd.Env = append(cmd.Environ(), s.opts.Env...)
-	}
+	// P1-4: Merge os.Environ() with s.opts.Env and uniformly sanitize PATH so
+	// LSP child processes never inherit third-party IDE/legacy PATH entries.
+	cmd.Env = toolpath.MergeAndCleanEnv(os.Environ(), s.opts.Env, s.opts.ManagedToolsDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()

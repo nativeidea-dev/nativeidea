@@ -42,26 +42,28 @@ const (
 )
 
 var (
-	ErrInvalidToolID       = errors.New("invalid tool identifier")
-	ErrInvalidToolsDir     = errors.New("managed tools directory must be an absolute path")
-	ErrInvalidVersion      = errors.New("invalid tool version")
-	ErrChecksumMismatch    = errors.New("downloaded asset SHA-256 checksum mismatch")
-	ErrBinaryNotFound      = errors.New("tool binary not found in unpacked archive")
-	ErrNoPreviousVersion   = errors.New("no previous managed version available for rollback")
-	ErrNoPendingVersion    = errors.New("no pending staged version available for activation")
-	ErrNoReleaseProvider   = errors.New("no release provider configured for tool")
-	ErrUnsafeArchiveEntry  = errors.New("unsafe path in archive")
-	ErrUnsafeToolBoundary  = errors.New("managed tool path escapes NativeIDEA tools root via symlink or junction")
-	ErrInvalidDownloadURL  = errors.New("invalid download URL")
-	ErrDownloadTooLarge    = errors.New("downloaded artifact exceeds safety limit")
-	ErrArchiveTooLarge     = errors.New("unpacked archive exceeds safety limit")
-	ErrIncompatibleVersion = errors.New("release version is not compatible for automatic upgrade")
-	ErrUntrustedToolSpec   = errors.New("tool specification is not in NativeIDEA built-in trusted catalog")
-	ErrMissingChecksum     = errors.New("release asset is missing required integrity checksum or digest")
-	ErrInvalidExecutable   = errors.New("unpacked tool binary is empty or not a valid executable")
-	ErrDowngradeRejected   = errors.New("actual installed version is not newer than active version")
-	ErrVersionPinned       = errors.New("tool version is pinned and cannot be promoted to another version")
-	ErrPolicyCanceled      = errors.New("sync canceled due to changed project trust or tool policy")
+	ErrInvalidToolID             = errors.New("invalid tool identifier")
+	ErrInvalidToolsDir           = errors.New("managed tools directory must be an absolute path")
+	ErrInvalidVersion            = errors.New("invalid tool version")
+	ErrChecksumMismatch          = errors.New("downloaded asset SHA-256 checksum mismatch")
+	ErrBinaryNotFound            = errors.New("tool binary not found in unpacked archive")
+	ErrNoPreviousVersion         = errors.New("no previous managed version available for rollback")
+	ErrNoPendingVersion          = errors.New("no pending staged version available for activation")
+	ErrNoReleaseProvider         = errors.New("no release provider configured for tool")
+	ErrUnsafeArchiveEntry        = errors.New("unsafe path in archive")
+	ErrUnsafeToolBoundary        = errors.New("managed tool path escapes NativeIDEA tools root via symlink or junction")
+	ErrInvalidDownloadURL        = errors.New("invalid download URL")
+	ErrDownloadTooLarge          = errors.New("downloaded artifact exceeds safety limit")
+	ErrArchiveTooLarge           = errors.New("unpacked archive exceeds safety limit")
+	ErrIncompatibleVersion       = errors.New("release version is not compatible for automatic upgrade")
+	ErrUntrustedToolSpec         = errors.New("tool specification is not in NativeIDEA built-in trusted catalog")
+	ErrMissingChecksum           = errors.New("release asset is missing required integrity checksum or digest")
+	ErrInvalidExecutable         = errors.New("unpacked tool binary is empty or not a valid executable")
+	ErrDowngradeRejected         = errors.New("actual installed version is not newer than active version")
+	ErrVersionPinned             = errors.New("tool version is pinned and cannot be promoted to another version")
+	ErrPolicyCanceled            = errors.New("sync canceled due to changed project trust or tool policy")
+	ErrUnownedVersionDirConflict = errors.New("version directory already exists without NativeIDEA managed ownership record")
+	ErrToolInUse                 = errors.New("tool currently has active sessions and cannot switch versions")
 )
 
 // PackageInstallSpec describes how to install a tool into NativeIDEA's
@@ -132,29 +134,44 @@ type ReleaseProvider interface {
 	LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error)
 }
 
+// OwnedVersionMeta records explicit NativeIDEA ownership and verified runtime
+// content digests for a managed version directory under tools/<tool-id>/<ver>/.
+type OwnedVersionMeta struct {
+	InstalledAt     time.Time         `json:"installedAt,omitempty"`
+	Binary          string            `json:"binary,omitempty"`
+	BinarySHA256    string            `json:"binarySha256,omitempty"`
+	PayloadManifest map[string]string `json:"payloadManifest,omitempty"`
+}
+
 // ToolState is persisted at tools/<tool-id>/state.json.
 type ToolState struct {
-	ToolID                     string        `json:"toolId"`
-	ActiveVersion              string        `json:"activeVersion,omitempty"`
-	PreviousVersion            string        `json:"previousVersion,omitempty"`
-	ActiveBinary               string        `json:"activeBinary,omitempty"`
-	PreviousBinary             string        `json:"previousBinary,omitempty"`
-	SHA256                     string        `json:"sha256,omitempty"`
-	PreviousSHA256             string        `json:"previousSha256,omitempty"`
-	ActiveBinarySHA256         string        `json:"activeBinarySha256,omitempty"`
-	PreviousBinarySHA256       string        `json:"previousBinarySha256,omitempty"`
-	PendingVersion             string        `json:"pendingVersion,omitempty"`
-	PendingBinary              string        `json:"pendingBinary,omitempty"`
-	PendingSHA256              string        `json:"pendingSha256,omitempty"`
-	PendingBinarySHA256        string        `json:"pendingBinarySha256,omitempty"`
-	PendingVerificationVersion string        `json:"pendingVerificationVersion,omitempty"`
-	PinnedVersion              string        `json:"pinnedVersion,omitempty"`
-	RejectedVersions           []string      `json:"rejectedVersions,omitempty"`
-	InstalledAt                time.Time     `json:"installedAt,omitempty"`
-	LastCheckedAt              time.Time     `json:"lastCheckedAt,omitempty"`
-	LatestAvailableVersion     string        `json:"latestAvailableVersion,omitempty"`
-	LatestAvailablePrerelease  bool          `json:"latestAvailablePrerelease,omitempty"`
-	LatestAvailableDownload    *ReleaseAsset `json:"latestAvailableDownload,omitempty"`
+	ToolID                     string                      `json:"toolId"`
+	ActiveVersion              string                      `json:"activeVersion,omitempty"`
+	PreviousVersion            string                      `json:"previousVersion,omitempty"`
+	LastKnownGoodVersion       string                      `json:"lastKnownGoodVersion,omitempty"`
+	ActiveBinary               string                      `json:"activeBinary,omitempty"`
+	PreviousBinary             string                      `json:"previousBinary,omitempty"`
+	LastKnownGoodBinary        string                      `json:"lastKnownGoodBinary,omitempty"`
+	SHA256                     string                      `json:"sha256,omitempty"`
+	PreviousSHA256             string                      `json:"previousSha256,omitempty"`
+	LastKnownGoodSHA256        string                      `json:"lastKnownGoodSha256,omitempty"`
+	ActiveBinarySHA256         string                      `json:"activeBinarySha256,omitempty"`
+	PreviousBinarySHA256       string                      `json:"previousBinarySha256,omitempty"`
+	LastKnownGoodBinarySHA256  string                      `json:"lastKnownGoodBinarySha256,omitempty"`
+	PendingVersion             string                      `json:"pendingVersion,omitempty"`
+	PendingBinary              string                      `json:"pendingBinary,omitempty"`
+	PendingSHA256              string                      `json:"pendingSha256,omitempty"`
+	PendingBinarySHA256        string                      `json:"pendingBinarySha256,omitempty"`
+	PendingPayloadManifest     map[string]string           `json:"pendingPayloadManifest,omitempty"`
+	PendingVerificationVersion string                      `json:"pendingVerificationVersion,omitempty"`
+	PinnedVersion              string                      `json:"pinnedVersion,omitempty"`
+	RejectedVersions           []string                    `json:"rejectedVersions,omitempty"`
+	OwnedVersions              map[string]OwnedVersionMeta `json:"ownedVersions,omitempty"`
+	InstalledAt                time.Time                   `json:"installedAt,omitempty"`
+	LastCheckedAt              time.Time                   `json:"lastCheckedAt,omitempty"`
+	LatestAvailableVersion     string                      `json:"latestAvailableVersion,omitempty"`
+	LatestAvailablePrerelease  bool                        `json:"latestAvailablePrerelease,omitempty"`
+	LatestAvailableDownload    *ReleaseAsset               `json:"latestAvailableDownload,omitempty"`
 }
 
 // ResolveOptions configures executable resolution for a tool in a workspace context.
@@ -202,6 +219,7 @@ const (
 	SyncSkippedCustom       SyncAction = "skipped-custom"
 	SyncSkippedExternal     SyncAction = "skipped-external"
 	SyncSkippedUnsupported  SyncAction = "skipped-unsupported"
+	SyncSkippedUnknown      SyncAction = "skipped-unknown"
 	SyncSkippedCooldown     SyncAction = "skipped-cooldown"
 	SyncSkippedIncompatible SyncAction = "skipped-incompatible"
 	SyncSkippedRejected     SyncAction = "skipped-rejected"

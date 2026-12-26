@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -281,6 +282,9 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		return nil
 	}
 	isActive := func() bool {
+		if m.IsAnyVersionInUse(spec.ID) {
+			return true
+		}
 		if req.IsActive == nil {
 			return false
 		}
@@ -303,14 +307,15 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 	}
 
 	// If a previously staged version is waiting, policy still allows it, it is
-	// not pinned/rejected, and no session is active right now, promote safely.
+	// not pinned/rejected, and no session is active right now across ANY Manager,
+	// promote safely (re-verifying policy & active refs atomically inside ioMu).
 	if res.Source == SourceIDEManaged && res.ManagedState.PendingVersion != "" &&
 		pin == "" && !slices.Contains(res.ManagedState.RejectedVersions, res.ManagedState.PendingVersion) &&
 		!isActive() {
 		if err := checkPolicy(); err != nil {
 			return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
 		}
-		if activated, err := m.ActivatePending(spec.ID); err == nil {
+		if activated, err := m.ActivatePendingWithPolicy(spec.ID, checkPolicy); err == nil {
 			res = m.Resolve(spec, req.ResolveOpts)
 			res.ManagedState = activated
 			if !HasUpdate(activated) && !req.ForceCheck {
@@ -388,7 +393,7 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedPinned, State: res.ManagedState, Resolution: res}
 	}
 	if !m.CanCheckUpdates(spec) {
-		return SyncToolResult{ToolID: spec.ID, Action: SyncUpToDate, State: res.ManagedState, Resolution: res}
+		return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedUnknown, State: res.ManagedState, Resolution: res}
 	}
 	if !req.ForceCheck && m.inFailureCooldown(spec.ID) {
 		return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedCooldown, State: res.ManagedState, Resolution: res}
@@ -500,8 +505,17 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		}
 	}
 
-	activated, err := m.ActivatePending(spec.ID)
+	activated, err := m.ActivatePendingWithPolicy(spec.ID, checkPolicy)
 	if err != nil {
+		if errors.Is(err, ErrToolInUse) {
+			after := m.Resolve(spec, req.ResolveOpts)
+			return SyncToolResult{
+				ToolID:     spec.ID,
+				Action:     SyncStaged,
+				State:      staged,
+				Resolution: after,
+			}
+		}
 		if ctx.Err() == nil && (req.PolicyCheck == nil || req.PolicyCheck() == nil) {
 			m.recordFailure(spec.ID)
 		}

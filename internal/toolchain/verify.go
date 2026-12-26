@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -118,6 +119,201 @@ func computeFileSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// resolveConfinedTarget resolves candidate inside rootDir, allowing ONLY safe
+// relative symlinks whose final resolved target remains strictly inside rootDir.
+// Rejects absolute symlinks, escaping symlinks, and non-regular files BEFORE any
+// chmod or read is performed.
+func resolveConfinedTarget(rootDir, candidate string) (string, os.FileInfo, error) {
+	canonRoot, err := filepath.EvalSymlinks(filepath.Clean(rootDir))
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %v", ErrUnsafeToolBoundary, err)
+	}
+	canonRoot = filepath.Clean(canonRoot)
+
+	cur := filepath.Clean(candidate)
+	const maxHops = 16
+	for hop := 0; hop < maxHops; hop++ {
+		if !isPathWithinDir(canonRoot, cur) {
+			return "", nil, fmt.Errorf("%w: %q escapes %q", ErrUnsafeToolBoundary, candidate, rootDir)
+		}
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: %v", ErrInvalidExecutable, err)
+		}
+		isSym := info.Mode()&os.ModeSymlink != 0
+		if !isSym {
+			if _, linkErr := os.Readlink(cur); linkErr == nil {
+				isSym = true
+			}
+		}
+		if !isSym {
+			canonTarget, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return "", nil, fmt.Errorf("%w: %v", ErrUnsafeToolBoundary, evalErr)
+			}
+			if !isSubpathForOS(canonRoot, filepath.Clean(canonTarget), runtime.GOOS) {
+				return "", nil, fmt.Errorf("%w: %q resolves outside %q", ErrUnsafeToolBoundary, candidate, rootDir)
+			}
+			return filepath.Clean(canonTarget), info, nil
+		}
+		linkTarget, err := os.Readlink(cur)
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: readlink %q: %v", ErrUnsafeToolBoundary, cur, err)
+		}
+		if filepath.IsAbs(linkTarget) || strings.HasPrefix(linkTarget, "/") || strings.HasPrefix(linkTarget, "\\") || (len(linkTarget) >= 2 && linkTarget[1] == ':') {
+			return "", nil, fmt.Errorf("%w: absolute symlink %q -> %q", ErrUnsafeToolBoundary, cur, linkTarget)
+		}
+		next := filepath.Clean(filepath.Join(filepath.Dir(cur), linkTarget))
+		if !isSubpathForOS(canonRoot, next, runtime.GOOS) {
+			return "", nil, fmt.Errorf("%w: symlink %q escapes %q", ErrUnsafeToolBoundary, cur, rootDir)
+		}
+		cur = next
+	}
+	return "", nil, fmt.Errorf("%w: too many symlink hops for %q", ErrUnsafeToolBoundary, candidate)
+}
+
+// chmodConfinedExecutable safely ensures candidate (which may be a regular file
+// or a safe in-package relative symlink strictly inside rootDir) has execute
+// permissions on Unix ONLY AFTER verifying the resolved target is a regular
+// file strictly inside rootDir. Never calls Chmod on external paths or symlinks.
+func chmodConfinedExecutable(rootDir, candidate string) (string, error) {
+	resolved, info, err := resolveConfinedTarget(rootDir, candidate)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: %q is not a regular file", ErrInvalidExecutable, candidate)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(resolved, 0o755); err != nil {
+			return "", err
+		}
+	}
+	return resolved, nil
+}
+
+// validateManagedExecutableWithinDir verifies candidate inside rootDir,
+// permitting safe in-package relative symlinks (e.g. node_modules/.bin/*)
+// while strictly rejecting symlinks escaping rootDir, 0-byte files, and
+// invalid/wrong-platform executables.
+func validateManagedExecutableWithinDir(rootDir, path, goos string) error {
+	resolved, _, err := resolveConfinedTarget(rootDir, path)
+	if err != nil {
+		return err
+	}
+	return validateManagedExecutable(resolved, goos)
+}
+
+const (
+	maxPayloadManifestFiles = 512
+	maxPayloadManifestBytes = 64 << 20 // 64 MiB cap across hashed payload files
+)
+
+// computePayloadManifest hashes relBinary and all regular runtime payload files
+// inside versionDir (up to safety limits) so tampered underlying scripts, JARs,
+// JS bundles, or venv runtime files are caught before staging reuse or activation.
+func computePayloadManifest(versionDir, relBinary string) (map[string]string, error) {
+	canonDir, err := filepath.EvalSymlinks(filepath.Clean(versionDir))
+	if err != nil {
+		return nil, err
+	}
+	canonDir = filepath.Clean(canonDir)
+	manifest := make(map[string]string)
+
+	// Always hash the resolved entrypoint binary/script first.
+	if relBinary != "" {
+		cand := filepath.Join(canonDir, filepath.FromSlash(relBinary))
+		if resolved, info, rErr := resolveConfinedTarget(canonDir, cand); rErr == nil && info.Mode().IsRegular() {
+			if rel, relErr := filepath.Rel(canonDir, resolved); relErr == nil {
+				if sum, hErr := computeFileSHA256(resolved); hErr == nil {
+					manifest[filepath.ToSlash(rel)] = sum
+				}
+			}
+		}
+	}
+
+	var (
+		fileCount  int
+		totalBytes int64
+	)
+	_ = filepath.WalkDir(canonDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == canonDir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			lower := strings.ToLower(d.Name())
+			if lower == "__pycache__" || lower == ".git" || lower == "doc" || lower == "docs" || lower == "man" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(canonDir, path)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if _, already := manifest[relSlash]; already {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if fileCount >= maxPayloadManifestFiles || totalBytes+info.Size() > maxPayloadManifestBytes {
+			return nil
+		}
+		sum, err := computeFileSHA256(path)
+		if err != nil {
+			return err
+		}
+		manifest[relSlash] = sum
+		fileCount++
+		totalBytes += info.Size()
+		return nil
+	})
+	return manifest, nil
+}
+
+// verifyPayloadManifest confirms that every file recorded in manifest still
+// exists as a regular file strictly inside versionDir with matching SHA-256.
+func verifyPayloadManifest(versionDir string, manifest map[string]string) error {
+	if len(manifest) == 0 {
+		return nil
+	}
+	canonDir, err := filepath.EvalSymlinks(filepath.Clean(versionDir))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsafeToolBoundary, err)
+	}
+	canonDir = filepath.Clean(canonDir)
+	for rel, wantSHA := range manifest {
+		full, joinErr := safeJoin(canonDir, rel)
+		if joinErr != nil {
+			return joinErr
+		}
+		resolved, info, rErr := resolveConfinedTarget(canonDir, full)
+		if rErr != nil {
+			return rErr
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: payload %s is not a regular file", ErrChecksumMismatch, rel)
+		}
+		gotSHA, hErr := computeFileSHA256(resolved)
+		if hErr != nil {
+			return hErr
+		}
+		if !strings.EqualFold(gotSHA, strings.TrimSpace(wantSHA)) {
+			return fmt.Errorf("%w: runtime payload %s tampered (got %s, want %s)", ErrChecksumMismatch, rel, gotSHA, wantSHA)
+		}
+	}
+	return nil
 }
 
 // validateManagedExecutable verifies that candidate is a non-empty regular file

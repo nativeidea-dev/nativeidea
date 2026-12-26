@@ -2,7 +2,10 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -859,17 +862,23 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		mgr := w.toolchainManager()
 		activeToolID := plan.spec.ToolID
 		var activeManagedVer string
+		var useJDTLSBundle bool
 		var releaseTool = func() {}
 		if factory == nil && activeToolID != "" {
 			if toolSpec, ok := toolchain.LookupSpec(activeToolID); ok {
 				w.tryActivatePendingToolInBackground(activeToolID)
-				if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Found && res.Source == toolchain.SourceIDEManaged && res.Path == plan.adapterBinary {
-					if toolSpec.OSGiBundle {
-						finish(tr.DebugFailed(plan.spec.Name + " is an OSGi bundle loaded by Eclipse JDT.LS and cannot be launched directly as a stdio DAP adapter"))
-						return
+				// P1-3: Acquire shared-directory version reference atomically inside
+				// coord.ioMu for the exact binary path being launched.
+				if ver, relVer := mgr.AcquireForPath(activeToolID, plan.adapterBinary); ver != "" {
+					activeManagedVer = ver
+					localRel := w.acquireActiveLocalTool(activeToolID, "")
+					releaseTool = func() {
+						relVer()
+						localRel()
 					}
-					activeManagedVer = res.Version
-					releaseTool = w.acquireActiveLocalTool(activeToolID, res.Version)
+					if toolSpec.OSGiBundle {
+						useJDTLSBundle = true
+					}
 				}
 			}
 		}
@@ -878,14 +887,15 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		var rawClient *dapclient.Client
 		if factory != nil {
 			rawClient, err = factory(ctx, plan.spec, plan.adapterBinary, plan.opts)
+		} else if useJDTLSBundle {
+			// P1-6: Java OSGi bundle (`java-debug`) runs inside Eclipse JDT.LS.
+			// Request a TCP debug session port via `vscode.java.startDebugSession`
+			// and connect over TCP DAP to complete the real `initialize` handshake.
+			rawClient, err = startJavaDebugViaJDTLS(ctx, tree)
 		} else {
 			cmd := procutil.CommandContext(ctx, plan.adapterBinary, plan.adapterArgs...)
 			cmd.Dir = plan.opts.Directory
-			baseEnv := os.Environ()
-			if len(plan.adapterEnv) > 0 {
-				baseEnv = append(baseEnv, plan.adapterEnv...)
-			}
-			cmd.Env = toolchain.CleanEnvSlice(baseEnv, mgr.ToolsDir())
+			cmd.Env = toolchain.MergeAndCleanEnv(os.Environ(), plan.adapterEnv, mgr.ToolsDir())
 			rawClient, err = dapclient.StartProcess(ctx, cmd, grace)
 		}
 		if err != nil {
@@ -1169,4 +1179,52 @@ func (w *workbench) dapMissingBanner(cx *core.Scope, tree *projectTree, session 
 			}
 		},
 	}
+}
+
+// startJavaDebugViaJDTLS asks the active Eclipse JDT.LS session to open a
+// java-debug TCP DAP server via `workspace/executeCommand`
+// (`vscode.java.startDebugSession`) and connects a DAP client to that port.
+func startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree) (*dapclient.Client, error) {
+	if tree == nil || tree.lsp == nil || tree.lsp.router == nil {
+		return nil, errors.New("Eclipse JDT.LS is not active; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
+	}
+	jdtlsSess := tree.lsp.router.Session("jdtls")
+	if jdtlsSess == nil {
+		return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
+	}
+	client, err := jdtlsSess.EnsureStarted(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("start Eclipse JDT.LS for java-debug: %w", err)
+	}
+	var rawResult json.RawMessage
+	if err := client.ExecuteCommand(ctx, "vscode.java.startDebugSession", nil, &rawResult); err != nil {
+		return nil, fmt.Errorf("jdtls vscode.java.startDebugSession failed: %w", err)
+	}
+	port, err := parseJDTLSDebugSessionPort(rawResult)
+	if err != nil {
+		return nil, err
+	}
+	return dapclient.ConnectTCP(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+}
+
+func parseJDTLSDebugSessionPort(raw json.RawMessage) (int, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, errors.New("jdtls vscode.java.startDebugSession returned empty port")
+	}
+	var portInt int
+	if err := json.Unmarshal(raw, &portInt); err == nil && portInt > 0 && portInt <= 65535 {
+		return portInt, nil
+	}
+	var portFloat float64
+	if err := json.Unmarshal(raw, &portFloat); err == nil && portFloat >= 1 && portFloat <= 65535 {
+		return int(portFloat), nil
+	}
+	var portStr string
+	if err := json.Unmarshal(raw, &portStr); err == nil {
+		if n, convErr := strconv.Atoi(strings.TrimSpace(portStr)); convErr == nil && n > 0 && n <= 65535 {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("jdtls vscode.java.startDebugSession returned invalid port %q", trimmed)
 }

@@ -101,9 +101,10 @@ func (t *activeToolSessionTracker) isActive(toolID string) bool {
 }
 
 // liveToolPolicyState holds a thread-safe snapshot of current project trust,
-// active project root, and per-tool disable/pin/custom overrides updated on
-// the UI goroutine so background workers and pending-activation paths can
-// re-verify policy at every boundary without touching NSGo signals off-thread.
+// active project root, and per-tool AND per-adapter/server disable/pin/custom
+// overrides updated on the UI goroutine so background workers and pending
+// activation paths can re-verify policy at every boundary without touching NSGo
+// signals off-thread.
 type liveToolPolicyState struct {
 	mu                sync.RWMutex
 	activeProjectRoot string
@@ -111,16 +112,24 @@ type liveToolPolicyState struct {
 	disabledTools     map[string]bool
 	pinnedTools       map[string]string
 	customTools       map[string]bool
+	disabledByKey     map[string]bool
+	pinnedByKey       map[string]string
+	customByKey       map[string]bool
+	toolAdapterKeys   map[string][]string
 	policyGen         uint64
 }
 
 func (w *workbench) ensureLiveToolPolicy() *liveToolPolicyState {
 	if w.liveToolPolicy == nil {
 		w.liveToolPolicy = &liveToolPolicyState{
-			trustedRoots:  make(map[string]bool),
-			disabledTools: make(map[string]bool),
-			pinnedTools:   make(map[string]string),
-			customTools:   make(map[string]bool),
+			trustedRoots:    make(map[string]bool),
+			disabledTools:   make(map[string]bool),
+			pinnedTools:     make(map[string]string),
+			customTools:     make(map[string]bool),
+			disabledByKey:   make(map[string]bool),
+			pinnedByKey:     make(map[string]string),
+			customByKey:     make(map[string]bool),
+			toolAdapterKeys: make(map[string][]string),
 		}
 	}
 	return w.liveToolPolicy
@@ -140,6 +149,33 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	disabled := make(map[string]bool)
 	pinned := make(map[string]string)
 	custom := make(map[string]bool)
+	disabledByKey := make(map[string]bool)
+	pinnedByKey := make(map[string]string)
+	customByKey := make(map[string]bool)
+
+	// Map each toolID to all server/adapter keys referencing it so pending
+	// promotions check both toolID and adapter/server key policies.
+	toolAdapterKeys := make(map[string][]string)
+	addToolKey := func(toolID, key string) {
+		if toolID == "" || key == "" {
+			return
+		}
+		if !slices.Contains(toolAdapterKeys[toolID], key) {
+			toolAdapterKeys[toolID] = append(toolAdapterKeys[toolID], key)
+		}
+	}
+	for _, s := range defaultLSPCatalog {
+		tid := s.ToolID
+		if tid == "" {
+			tid = s.ID
+		}
+		addToolKey(tid, s.ID)
+	}
+	for _, spec := range w.debugAdapterRegistry().Specs() {
+		for _, tid := range spec.AllToolIDs() {
+			addToolKey(tid, spec.ID)
+		}
+	}
 
 	applyLSPMap := func(m map[string]lsp.ServerConfig) {
 		for id, cfg := range m {
@@ -152,15 +188,19 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 			}
 			if cfg.Disabled != nil {
 				if *cfg.Disabled {
+					disabledByKey[id] = true
 					disabled[toolID] = true
 				} else {
+					delete(disabledByKey, id)
 					delete(disabled, toolID)
 				}
 			}
 			if v := strings.TrimSpace(cfg.PinnedVersion); v != "" {
+				pinnedByKey[id] = v
 				pinned[toolID] = v
 			}
 			if cfg.Mode == toolchain.ModeCustom || strings.TrimSpace(cfg.CustomPath) != "" {
+				customByKey[id] = true
 				custom[toolID] = true
 			}
 		}
@@ -171,24 +211,38 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	applyDbgPrefs := func(p debuggerGeneralPreferences) {
 		for id, isDis := range p.Disabled {
 			if isDis {
-				disabled[id] = true
+				disabledByKey[id] = true
+				if _, isBuiltinTool := toolchain.LookupSpec(id); isBuiltinTool {
+					disabled[id] = true
+				}
+			} else {
+				delete(disabledByKey, id)
+				delete(disabled, id)
 			}
 		}
 		for id, ver := range p.PinnedVersions {
 			if v := strings.TrimSpace(ver); v != "" {
-				pinned[id] = v
+				pinnedByKey[id] = v
+				if _, isBuiltinTool := toolchain.LookupSpec(id); isBuiltinTool {
+					pinned[id] = v
+				}
 			}
 		}
 		for id, path := range p.CustomPaths {
 			if strings.TrimSpace(path) != "" {
-				custom[id] = true
+				customByKey[id] = true
+				if _, isBuiltinTool := toolchain.LookupSpec(id); isBuiltinTool {
+					custom[id] = true
+				}
 			}
 		}
 		if strings.TrimSpace(p.GDBExecutable) != "" {
 			custom["gdb"] = true
+			customByKey["gdb"] = true
 		}
 		if strings.TrimSpace(p.LLDBDAPExecutable) != "" {
 			custom["lldb-dap"] = true
+			customByKey["lldb-dap"] = true
 		}
 	}
 	applyDbgPrefs(dbgSettings.Global)
@@ -210,13 +264,17 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	lp.disabledTools = disabled
 	lp.pinnedTools = pinned
 	lp.customTools = custom
+	lp.disabledByKey = disabledByKey
+	lp.pinnedByKey = pinnedByKey
+	lp.customByKey = customByKey
+	lp.toolAdapterKeys = toolAdapterKeys
 	lp.policyGen++
 	gen := lp.policyGen
 	lp.mu.Unlock()
 	return gen
 }
 
-func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, expectedPin string, expectedGen uint64) error {
+func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expectedPin string, expectedGen uint64) error {
 	lp := w.liveToolPolicy
 	if lp == nil {
 		return nil
@@ -231,28 +289,39 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, expectedPin string,
 			return toolchain.ErrPolicyCanceled
 		}
 	}
-	if lp.disabledTools[toolID] {
+	if lp.disabledTools[toolID] || (adapterKey != "" && lp.disabledByKey[adapterKey]) {
 		return toolchain.ErrPolicyCanceled
 	}
-	if lp.customTools[toolID] {
+	if lp.customTools[toolID] || (adapterKey != "" && lp.customByKey[adapterKey]) {
 		return toolchain.ErrPolicyCanceled
 	}
-	livePin := lp.pinnedTools[toolID]
+	livePin := ""
+	if adapterKey != "" {
+		livePin = lp.pinnedByKey[adapterKey]
+	}
+	if livePin == "" {
+		livePin = lp.pinnedTools[toolID]
+	}
 	if livePin != "" && livePin != expectedPin {
 		return toolchain.ErrVersionPinned
 	}
-	if expectedGen != 0 && lp.policyGen != expectedGen && (lp.disabledTools[toolID] || lp.customTools[toolID] || livePin != expectedPin) {
+	if expectedGen != 0 && lp.policyGen != expectedGen && (lp.disabledTools[toolID] || lp.customTools[toolID] ||
+		(adapterKey != "" && (lp.disabledByKey[adapterKey] || lp.customByKey[adapterKey])) ||
+		livePin != expectedPin) {
 		return toolchain.ErrPolicyCanceled
 	}
 	return nil
 }
 
-func (w *workbench) canPromotePendingTool(toolID, pendingVersion string) bool {
+// checkPendingPromotionPolicy returns nil only when pendingVersion of toolID is
+// authorized for promotion under current trust, disable, custom, and pin policies
+// across BOTH toolID and its mapped server/adapter keys.
+func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) error {
 	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
-		return false
+		return toolchain.ErrPolicyCanceled
 	}
 	if w.isToolActive(toolID) {
-		return false
+		return toolchain.ErrToolInUse
 	}
 	if lp := w.liveToolPolicy; lp != nil {
 		lp.mu.RLock()
@@ -261,15 +330,37 @@ func (w *workbench) canPromotePendingTool(toolID, pendingVersion string) bool {
 		disabled := lp.disabledTools[toolID]
 		custom := lp.customTools[toolID]
 		pin := lp.pinnedTools[toolID]
+		keys := slices.Clone(lp.toolAdapterKeys[toolID])
+		anyKeyDisabled := false
+		allKeysBlocked := len(keys) > 0
+		for _, k := range keys {
+			if kp := lp.pinnedByKey[k]; kp != "" && pendingVersion != "" && kp != pendingVersion {
+				lp.mu.RUnlock()
+				return toolchain.ErrVersionPinned
+			}
+			kBlocked := lp.disabledByKey[k] || lp.customByKey[k]
+			if kBlocked {
+				anyKeyDisabled = true
+			} else {
+				allKeysBlocked = false
+			}
+		}
 		lp.mu.RUnlock()
-		if !trusted || disabled || custom {
-			return false
+		if !trusted {
+			return lsp.ErrUntrustedProject
+		}
+		if disabled || custom || (len(keys) == 1 && anyKeyDisabled) || allKeysBlocked {
+			return toolchain.ErrPolicyCanceled
 		}
 		if pin != "" && pendingVersion != "" && pin != pendingVersion {
-			return false
+			return toolchain.ErrVersionPinned
 		}
 	}
-	return true
+	return nil
+}
+
+func (w *workbench) canPromotePendingTool(toolID, pendingVersion string) bool {
+	return w.checkPendingPromotionPolicy(toolID, pendingVersion) == nil
 }
 
 func (w *workbench) ensureActiveToolTracker() *activeToolSessionTracker {
@@ -310,6 +401,11 @@ func (w *workbench) isToolActive(toolID string) bool {
 	toolID = strings.TrimSpace(toolID)
 	if toolID == "" {
 		return false
+	}
+	// P1-3: Check shared-directory-level version references across ALL Managers
+	// / windows first so window B never promotes while window A is using toolID.
+	if w.toolchain != nil && w.toolchain.IsAnyVersionInUse(toolID) {
+		return true
 	}
 	if w.activeToolSessions != nil && w.activeToolSessions.isActive(toolID) {
 		return true
@@ -418,8 +514,9 @@ func (w *workbench) trackActiveDebugSession(session *goDebugSession) {
 }
 
 // tryActivatePendingToolInBackground safely promotes a staged PendingVersion
-// OFF the NSGo engine goroutine, strictly re-checking project trust, active
-// sessions, disable/custom overrides, and version pins before promoting.
+// OFF the NSGo engine goroutine through the single unified policy gate,
+// re-checking trust, active cross-Manager sessions, disable/custom overrides,
+// and version pins atomically inside coord.ioMu before promoting.
 func (w *workbench) tryActivatePendingToolInBackground(toolID string) bool {
 	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
 		return false
@@ -429,13 +526,59 @@ func (w *workbench) tryActivatePendingToolInBackground(toolID string) bool {
 	if err != nil || state.PendingVersion == "" || state.PendingVersion == state.ActiveVersion {
 		return false
 	}
-	if !w.canPromotePendingTool(toolID, state.PendingVersion) {
+	pendingVer := state.PendingVersion
+	if _, err := mgr.ActivatePendingWithPolicy(toolID, func() error {
+		return w.checkPendingPromotionPolicy(toolID, pendingVer)
+	}); err != nil {
 		return false
 	}
-	if _, err := mgr.ActivatePending(toolID); err != nil {
-		return false
+	if toolID == "java-debug" {
+		w.refreshJavaDebugBundleCacheInBackground()
 	}
 	return true
+}
+
+func (w *workbench) cachedJavaDebugBundleJAR() string {
+	if w == nil {
+		return ""
+	}
+	mgr := w.toolchainManager()
+	curVer := mgr.StateVersion()
+	w.javaDebugBundleCacheMu.RLock()
+	loaded := w.javaDebugBundleCacheLoaded
+	cachedVer := w.javaDebugBundleCacheVer
+	cachedPath := w.javaDebugBundleCachePath
+	w.javaDebugBundleCacheMu.RUnlock()
+	if loaded && cachedVer == curVer {
+		return cachedPath
+	}
+	if loaded {
+		// Stale-while-revalidate off engine thread.
+		go w.refreshJavaDebugBundleCacheInBackground()
+		return cachedPath
+	}
+	// First load: compute once and cache.
+	return w.refreshJavaDebugBundleCacheInBackground()
+}
+
+func (w *workbench) refreshJavaDebugBundleCacheInBackground() string {
+	if w == nil || w.disposedAtomic.Load() {
+		return ""
+	}
+	mgr := w.toolchainManager()
+	var jarPath string
+	if spec, ok := toolchain.LookupSpec("java-debug"); ok {
+		if p, found := mgr.ManagedBundleJAR(spec); found {
+			jarPath = p
+		}
+	}
+	ver := mgr.StateVersion()
+	w.javaDebugBundleCacheMu.Lock()
+	w.javaDebugBundleCachePath = jarPath
+	w.javaDebugBundleCacheVer = ver
+	w.javaDebugBundleCacheLoaded = true
+	w.javaDebugBundleCacheMu.Unlock()
+	return jarPath
 }
 
 func (w *workbench) tryActivatePendingToolsAsync(toolIDs ...string) {
@@ -470,7 +613,6 @@ func (w *workbench) tryActivatePendingToolsAsync(toolIDs ...string) {
 					return
 				}
 				w.invalidateLanguageToolsCache()
-				w.lspResolveCache = nil
 				if activatedLSP && w.lspRevision != nil {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
@@ -483,8 +625,8 @@ func (w *workbench) tryActivatePendingToolsAsync(toolIDs ...string) {
 }
 
 // handleManagedToolStartFailure automatically rolls back a newly promoted
-// version to PreviousVersion and suppresses the broken version if first-start
-// or protocol initialization fails.
+// version to LastKnownGoodVersion (or PreviousVersion) and suppresses the
+// broken version if first-start or protocol initialization fails.
 func (w *workbench) handleManagedToolStartFailure(toolID, version string, isDebugger bool) {
 	if w == nil || w.disposedAtomic.Load() || toolID == "" || version == "" {
 		return
@@ -494,13 +636,15 @@ func (w *workbench) handleManagedToolStartFailure(toolID, version string, isDebu
 	if err != nil || !rolled {
 		return
 	}
+	if toolID == "java-debug" {
+		w.refreshJavaDebugBundleCacheInBackground()
+	}
 	if w.cx != nil {
 		w.cx.Post(func() {
 			if w.disposed || w.cx.Disposed() {
 				return
 			}
 			w.invalidateLanguageToolsCache()
-			w.lspResolveCache = nil
 			if isDebugger {
 				if w.debuggerRevision != nil {
 					w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
@@ -513,24 +657,47 @@ func (w *workbench) handleManagedToolStartFailure(toolID, version string, isDebu
 }
 
 func waitForLocalLoopbackPort(ctx context.Context, host string, port int, timeout time.Duration) bool {
+	ok, _ := waitForLocalLoopbackPortOrExit(ctx, host, port, timeout, nil)
+	return ok
+}
+
+// waitForLocalLoopbackPortOrExit waits until host:port accepts TCP connections,
+// returning immediately with (false, exitErr) if procExited fires early (e.g.
+// broken js-debug binary crashing before listening).
+func waitForLocalLoopbackPortOrExit(ctx context.Context, host string, port int, timeout time.Duration, procExited <-chan error) (bool, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
-			return false
+			return false, ctx.Err()
+		}
+		if procExited != nil {
+			select {
+			case err := <-procExited:
+				if err == nil {
+					err = fmt.Errorf("process exited with status 0 before listening on %s", addr)
+				}
+				return false, err
+			default:
+			}
 		}
 		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return true
+			return true, nil
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return false, ctx.Err()
+		case err := <-procExited:
+			if err == nil {
+				err = fmt.Errorf("process exited with status 0 before listening on %s", addr)
+			}
+			return false, err
 		case <-time.After(40 * time.Millisecond):
 		}
 	}
-	return false
+	return false, nil
 }
 
 // projectToolSyncReport summarizes a completed background sync pass for a project.
@@ -630,6 +797,33 @@ func (w *workbench) autoToolSyncRecheckIntervalDuration() time.Duration {
 	return defaultAutoToolSyncRecheck
 }
 
+// isExcludedAutoSyncPath reports whether rawPath resides inside a third-party
+// IDE directory or an excluded build/dependency/hidden directory (skipScanDirs)
+// so opening tabs inside excluded folders never triggers language detection.
+func isExcludedAutoSyncPath(projectRoot, rawPath, managedToolsDir string) bool {
+	if strings.TrimSpace(rawPath) == "" {
+		return false
+	}
+	full := rawPath
+	if projectRoot != "" && !filepath.IsAbs(rawPath) {
+		full = filepath.Join(projectRoot, rawPath)
+	}
+	if toolchain.IsThirdPartyIDEToolPath(full, managedToolsDir) {
+		return true
+	}
+	if projectRoot != "" {
+		if rel, err := filepath.Rel(filepath.Clean(projectRoot), filepath.Clean(full)); err == nil && !strings.HasPrefix(rel, "..") {
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			for _, seg := range parts[:max(0, len(parts)-1)] {
+				if skipScanDirs[strings.ToLower(seg)] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (w *workbench) captureProjectToolSyncSnapshot(tree *projectTree, policyGen uint64) projectToolSyncSnapshot {
 	root := tree.root.Path
 	mgr := w.toolchainManager()
@@ -638,7 +832,12 @@ func (w *workbench) captureProjectToolSyncSnapshot(tree *projectTree, policyGen 
 	var openFiles []string
 	openLangSet := make(map[string]struct{})
 	for _, tab := range w.projectTreeBuffers(tree) {
-		if p := tab.path.GetUntracked(); p != "" {
+		p := tab.path.GetUntracked()
+		// P1-4: Filter excluded/third-party tabs BEFORE collecting openFiles or tab.fileType!
+		if p != "" && isExcludedAutoSyncPath(root, p, toolsDir) {
+			continue
+		}
+		if p != "" {
 			openFiles = append(openFiles, p)
 		}
 		if ft := strings.TrimSpace(tab.fileType); ft != "" {
@@ -854,13 +1053,13 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		return
 	}
 
-	languages, fp := detectProjectLanguagesAndFingerprint(ctx, snap.projectRoot, snap.openFiles, snap.openLanguages, snap.fileTypes, snap.managedToolsDir)
+	languages, markerDirs, fp := detectProjectLanguagesMarkersAndFingerprint(ctx, snap.projectRoot, snap.openFiles, snap.openLanguages, snap.fileTypes, snap.managedToolsDir)
 	if ctx.Err() != nil {
 		return
 	}
 
 	mgr := w.toolchainManager()
-	plan := planProjectToolSync(mgr, snap, languages, force)
+	plan := planProjectToolSyncWithMarkers(mgr, snap, languages, markerDirs, force)
 	if ctx.Err() != nil {
 		return
 	}
@@ -892,6 +1091,10 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		req := planned.req
 		req.IsActive = w.isToolActive
 		toolID := req.ToolID
+		adapterKey := planned.adapterKey
+		if adapterKey == "" {
+			adapterKey = planned.serverID
+		}
 		expectedPin := req.PinnedVersion
 		req.PolicyCheck = func() error {
 			if ctx.Err() != nil {
@@ -900,7 +1103,7 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 			if tree.lsp != nil && !tree.lsp.trusted.Load() {
 				return lsp.ErrUntrustedProject
 			}
-			return w.checkLiveSyncPolicy(snap.projectRoot, toolID, expectedPin, snap.policyGen)
+			return w.checkLiveSyncPolicy(snap.projectRoot, toolID, adapterKey, expectedPin, snap.policyGen)
 		}
 		wg.Add(1)
 		go func(idx int, r toolchain.SyncToolRequest) {
@@ -925,7 +1128,7 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		return
 	}
 
-	var changedLSP, changedDAP bool
+	var changedLSP, changedDAP, changedJavaDebug bool
 	var installedLSPIDs []string
 	for i, res := range results {
 		kind := plan.requests[i].kind
@@ -933,6 +1136,9 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		case toolchain.SyncInstalled, toolchain.SyncUpgraded:
 			if kind == toolKindDebugger {
 				changedDAP = true
+				if res.ToolID == "java-debug" {
+					changedJavaDebug = true
+				}
 			} else {
 				changedLSP = true
 				installedLSPIDs = append(installedLSPIDs, plan.requests[i].serverID)
@@ -950,6 +1156,9 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 			}
 		}
 	}
+	if changedJavaDebug {
+		w.refreshJavaDebugBundleCacheInBackground()
+	}
 
 	if (changedLSP || changedDAP) && w.cx != nil {
 		w.cx.Post(func() {
@@ -957,7 +1166,6 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 				return
 			}
 			w.invalidateLanguageToolsCache()
-			w.lspResolveCache = nil
 			if changedLSP && w.lspRevision != nil {
 				for _, sid := range installedLSPIDs {
 					if tree.lsp != nil && sid != "" {
@@ -983,11 +1191,12 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 
 var (
 	logURLPattern    = regexp.MustCompile(`https?://[^\s)"'<>]+`)
-	logBearerPattern = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token)|bearer|token\s*[:=])\s*([A-Za-z0-9._~+/=-]+)`)
+	logBearerPattern = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token)|bearer|token\s*[:=]|password\s*[:=]|secret\s*[:=]|api[_-]?key\s*[:=])\s*([A-Za-z0-9._~+/=-]+)`)
 )
 
 // sanitizeSyncLogMessage removes URL query parameters, embedded URL credentials,
-// bearer/auth tokens, and sensitive local path prefixes from background sync logs.
+// bearer/auth tokens, and sensitive local path prefixes from background sync logs
+// and bounds message length so raw subprocess stdout/stderr never leaks secrets.
 func sanitizeSyncLogMessage(msg, managedToolsDir string) string {
 	if msg == "" {
 		return ""
@@ -1015,13 +1224,19 @@ func sanitizeSyncLogMessage(msg, managedToolsDir string) string {
 		cleaned = strings.ReplaceAll(cleaned, filepath.Clean(home), "~")
 		cleaned = strings.ReplaceAll(cleaned, filepath.ToSlash(filepath.Clean(home)), "~")
 	}
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	if len(cleaned) > 400 {
+		cleaned = cleaned[:400] + "..."
+	}
 	return cleaned
 }
 
 type plannedToolSync struct {
-	kind     languageToolKind
-	serverID string
-	req      toolchain.SyncToolRequest
+	kind       languageToolKind
+	serverID   string
+	adapterKey string
+	req        toolchain.SyncToolRequest
 }
 
 type projectToolSyncPlan struct {
@@ -1030,6 +1245,10 @@ type projectToolSyncPlan struct {
 }
 
 func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, languages []string, force bool) projectToolSyncPlan {
+	return planProjectToolSyncWithMarkers(mgr, snap, languages, nil, force)
+}
+
+func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSyncSnapshot, languages, markerDirs []string, force bool) projectToolSyncPlan {
 	if len(languages) == 0 {
 		return projectToolSyncPlan{}
 	}
@@ -1128,6 +1347,7 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 		selPlan := lsp.SelectServers(lsp.SelectionRequest{
 			LanguageID:       lang,
 			ProjectRoot:      snap.projectRoot,
+			MarkerRoots:      markerDirs,
 			Catalog:          catalog,
 			ProjectPrimary:   projPrimary,
 			GlobalPrimary:    snap.lspGlobal.PrimaryByLang,
@@ -1243,7 +1463,8 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 		}
 		fpParts = append(fpParts, fmt.Sprintf("dap:%s:%t:%s:%s", toolID, disabled, pin, projectCustom+globalCustom))
 		out = append(out, plannedToolSync{
-			kind: toolKindDebugger,
+			kind:       toolKindDebugger,
+			adapterKey: adapter.ID,
 			req: toolchain.SyncToolRequest{
 				ToolID:        toolID,
 				ResolveOpts:   resolveOpts,
@@ -1279,6 +1500,8 @@ func selectDAPToolForSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, 
 		switch snap.cppPrefs.PreferredDebugger {
 		case "disabled":
 			return "", ""
+		case "codelldb":
+			return "codelldb", ""
 		case "gdb":
 			if snap.cppPrefs.GDBPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.cppPrefs.GDBPath, snap.managedToolsDir) {
 				return "gdb", snap.cppPrefs.GDBPath
@@ -1518,7 +1741,23 @@ func detectProjectLanguagesAndFingerprint(
 	ftSettings filetypes.Settings,
 	managedToolsDir string,
 ) ([]string, string) {
+	langs, _, fp := detectProjectLanguagesMarkersAndFingerprint(ctx, projectRoot, openFiles, openLanguages, ftSettings, managedToolsDir)
+	return langs, fp
+}
+
+// detectProjectLanguagesMarkersAndFingerprint additionally returns the sorted
+// list of subproject directories containing manifest/marker files (SubmoduleMarkers)
+// so auxiliary LSP servers (such as Ruff) activate for nested submodules too.
+func detectProjectLanguagesMarkersAndFingerprint(
+	ctx context.Context,
+	projectRoot string,
+	openFiles []string,
+	openLanguages []string,
+	ftSettings filetypes.Settings,
+	managedToolsDir string,
+) ([]string, []string, string) {
 	langSet := make(map[string]struct{})
+	markerDirSet := make(map[string]struct{})
 	var markerTokens []string
 
 	addLang := func(lang string) {
@@ -1545,11 +1784,7 @@ func detectProjectLanguagesAndFingerprint(
 		}
 	}
 	for _, p := range openFiles {
-		fullOpen := p
-		if projectRoot != "" && !filepath.IsAbs(p) {
-			fullOpen = filepath.Join(projectRoot, p)
-		}
-		if toolchain.IsThirdPartyIDEToolPath(fullOpen, managedToolsDir) {
+		if isExcludedAutoSyncPath(projectRoot, p, managedToolsDir) {
 			continue
 		}
 		base := filepath.Base(p)
@@ -1611,6 +1846,9 @@ func detectProjectLanguagesAndFingerprint(
 				for _, ml := range mLangs {
 					addLang(ml)
 				}
+				if dir := filepath.Dir(path); dir != "" && dir != cleanRoot {
+					markerDirSet[dir] = struct{}{}
+				}
 				// P2: Watch content changes (size + mtime) for manifest/marker files at
 				// ANY scanned depth (root AND nested subproject directories).
 				if isMarkerContentWatchedFile(lower) {
@@ -1638,7 +1876,12 @@ func detectProjectLanguagesAndFingerprint(
 		languages = append(languages, lang)
 	}
 	sort.Strings(languages)
+	markerDirs := make([]string, 0, len(markerDirSet))
+	for dir := range markerDirSet {
+		markerDirs = append(markerDirs, dir)
+	}
+	sort.Strings(markerDirs)
 	sort.Strings(markerTokens)
 	fp := strings.Join(languages, ",") + "#" + strings.Join(markerTokens, ",")
-	return languages, fp
+	return languages, markerDirs, fp
 }

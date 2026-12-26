@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 const (
@@ -194,7 +194,7 @@ func ValidateJSRuntimePath(ctx context.Context, path string) (JSDetectedRuntime,
 	}
 	resolved := path
 	if !filepath.IsAbs(resolved) {
-		looked, err := exec.LookPath(resolved)
+		looked, err := toolpath.LookPathIsolated(resolved, "")
 		if err != nil {
 			return JSDetectedRuntime{}, fmt.Errorf("runtime executable not found: %w", err)
 		}
