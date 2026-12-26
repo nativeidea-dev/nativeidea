@@ -446,6 +446,7 @@ type workbench struct {
 	lspResolveCache              map[lspResolveCacheKey]lspResolveCacheEntry
 	lspResolvePending            map[lspResolveCacheKey]bool
 	javaDebugBundleCacheMu       sync.RWMutex
+	javaDebugBundleCacheMgr      *toolchain.Manager
 	javaDebugBundleCacheVer      uint64
 	javaDebugBundleCachePath     string
 	javaDebugBundleCacheLoaded   bool

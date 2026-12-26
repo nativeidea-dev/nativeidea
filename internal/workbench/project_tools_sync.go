@@ -616,11 +616,12 @@ func (w *workbench) cachedJavaDebugBundleJAR() string {
 	curVer := mgr.StateVersion()
 	w.javaDebugBundleCacheMu.RLock()
 	loaded := w.javaDebugBundleCacheLoaded
+	cachedMgr := w.javaDebugBundleCacheMgr
 	cachedVer := w.javaDebugBundleCacheVer
 	cachedPath := w.javaDebugBundleCachePath
 	pending := w.javaDebugBundleCachePending
 	w.javaDebugBundleCacheMu.RUnlock()
-	if loaded && cachedVer == curVer {
+	if loaded && cachedMgr == mgr && cachedVer == curVer {
 		return cachedPath
 	}
 	if !pending {
@@ -630,6 +631,9 @@ func (w *workbench) cachedJavaDebugBundleJAR() string {
 			go w.refreshJavaDebugBundleCacheAndNotify()
 		}
 		w.javaDebugBundleCacheMu.Unlock()
+	}
+	if cachedMgr != mgr {
+		return ""
 	}
 	return cachedPath
 }
@@ -673,6 +677,7 @@ func (w *workbench) refreshJavaDebugBundleCacheInBackground() string {
 	}
 	ver := mgr.StateVersion()
 	w.javaDebugBundleCacheMu.Lock()
+	w.javaDebugBundleCacheMgr = mgr
 	w.javaDebugBundleCachePath = jarPath
 	w.javaDebugBundleCacheVer = ver
 	w.javaDebugBundleCacheLoaded = true
