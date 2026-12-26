@@ -313,6 +313,62 @@ func writeStateToToolRoot(toolRoot *os.Root, state ToolState) error {
 	return nil
 }
 
+const ownedMarkerFilename = ".nativeidea-owned.json"
+
+type ownedDirMarker struct {
+	ToolID      string `json:"toolId"`
+	Version     string `json:"version"`
+	ManagedRoot string `json:"managedRoot"`
+}
+
+func writeOwnedDirMarker(dir, canonToolsDir, toolID, version string) error {
+	marker := ownedDirMarker{
+		ToolID:      toolID,
+		Version:     version,
+		ManagedRoot: filepath.Clean(canonToolsDir),
+	}
+	data, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(filepath.Join(dir, ownedMarkerFilename), data, 0o600)
+}
+
+// hasValidOwnedDirMarker checks whether toolRoot/<version>/.nativeidea-owned.json
+// is a regular file (never a symlink) whose contents match (toolID, version, canonToolsDir).
+// This enables safe recovery when a previous install renamed the staging directory
+// into place and failed or crashed before state.json was persisted, while still
+// refusing to touch unowned user/external directories that happen to look like versions.
+func hasValidOwnedDirMarker(toolRoot *os.Root, canonToolDir, canonToolsDir, toolID, version string) bool {
+	if toolRoot == nil || validateSegment(version) != nil {
+		return false
+	}
+	markerRel := filepath.Join(version, ownedMarkerFilename)
+	sym, info, err := isRootEntrySymlinkOrJunction(toolRoot, markerRel)
+	if err != nil || sym || info == nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := toolRoot.ReadFile(markerRel)
+	if err != nil {
+		return false
+	}
+	var marker ownedDirMarker
+	if err := json.Unmarshal(data, &marker); err != nil {
+		return false
+	}
+	return marker.ToolID == toolID &&
+		marker.Version == version &&
+		filepath.Clean(marker.ManagedRoot) == filepath.Clean(canonToolsDir)
+}
+
+// isVersionOwned reports whether version directory name is owned by NativeIDEA,
+// either via an explicit state.json record or via a valid internal ownership
+// marker written before rename (for crash/write-failure recovery).
+func isVersionOwned(toolRoot *os.Root, canonToolDir, canonToolsDir string, state ToolState, toolID, name string) bool {
+	return isVersionOwnedByState(state, name) || hasValidOwnedDirMarker(toolRoot, canonToolDir, canonToolsDir, toolID, name)
+}
+
 // isVersionOwnedByState reports whether version directory name has an explicit
 // NativeIDEA managed ownership record in state. Directories that merely look
 // like version numbers (e.g. "1.2.3") without an ownership record return false.

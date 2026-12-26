@@ -60,6 +60,7 @@ var (
 	ErrMissingChecksum           = errors.New("release asset is missing required integrity checksum or digest")
 	ErrInvalidExecutable         = errors.New("unpacked tool binary is empty or not a valid executable")
 	ErrDowngradeRejected         = errors.New("actual installed version is not newer than active version")
+	ErrVersionMismatch           = errors.New("installed binary version does not match package metadata")
 	ErrVersionPinned             = errors.New("tool version is pinned and cannot be promoted to another version")
 	ErrPolicyCanceled            = errors.New("sync canceled due to changed project trust or tool policy")
 	ErrUnownedVersionDirConflict = errors.New("version directory already exists without NativeIDEA managed ownership record")

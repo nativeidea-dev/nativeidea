@@ -208,12 +208,31 @@ func validateManagedExecutableWithinDir(rootDir, path, goos string) error {
 
 const (
 	maxPayloadManifestFiles = 512
-	maxPayloadManifestBytes = 64 << 20 // 64 MiB cap across hashed payload files
+	maxPayloadManifestBytes = 64 << 20 // 64 MiB cap across non-critical auxiliary files
+	maxCriticalPayloadBytes = 256 << 20
 )
 
-// computePayloadManifest hashes relBinary and all regular runtime payload files
-// inside versionDir (up to safety limits) so tampered underlying scripts, JARs,
-// JS bundles, or venv runtime files are caught before staging reuse or activation.
+func isCriticalPayloadFile(relSlash string, info fs.FileInfo) bool {
+	base := strings.ToLower(filepath.Base(relSlash))
+	if base == "package.json" || base == "metadata" || base == "record" || base == "entry_points.txt" || base == "manifest.mf" {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	switch ext {
+	case ".exe", ".dll", ".so", ".dylib", ".jar", ".phar", ".js", ".mjs", ".cjs", ".py", ".sh", ".cmd", ".bat", ".ps1", ".rb":
+		return true
+	}
+	if info != nil && info.Mode()&0o111 != 0 {
+		return true
+	}
+	return false
+}
+
+// computePayloadManifest hashes relBinary, ALL critical executable/script/JAR/manifest
+// payload files inside versionDir (never silently skipping critical runtime payloads),
+// and remaining regular payload files up to safety limits so tampered underlying
+// scripts, JARs, JS bundles, or venv runtime files are caught before staging reuse
+// or activation.
 func computePayloadManifest(versionDir, relBinary string) (map[string]string, error) {
 	canonDir, err := filepath.EvalSymlinks(filepath.Clean(versionDir))
 	if err != nil {
@@ -225,21 +244,37 @@ func computePayloadManifest(versionDir, relBinary string) (map[string]string, er
 	// Always hash the resolved entrypoint binary/script first.
 	if relBinary != "" {
 		cand := filepath.Join(canonDir, filepath.FromSlash(relBinary))
-		if resolved, info, rErr := resolveConfinedTarget(canonDir, cand); rErr == nil && info.Mode().IsRegular() {
-			if rel, relErr := filepath.Rel(canonDir, resolved); relErr == nil {
-				if sum, hErr := computeFileSHA256(resolved); hErr == nil {
-					manifest[filepath.ToSlash(rel)] = sum
-				}
-			}
+		resolved, info, rErr := resolveConfinedTarget(canonDir, cand)
+		if rErr != nil {
+			return nil, rErr
 		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: entrypoint %s is not a regular file", ErrInvalidExecutable, relBinary)
+		}
+		rel, relErr := filepath.Rel(canonDir, resolved)
+		if relErr != nil {
+			return nil, relErr
+		}
+		sum, hErr := computeFileSHA256(resolved)
+		if hErr != nil {
+			return nil, hErr
+		}
+		manifest[filepath.ToSlash(rel)] = sum
 	}
 
-	var (
-		fileCount  int
-		totalBytes int64
-	)
-	_ = filepath.WalkDir(canonDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || path == canonDir {
+	type walkEntry struct {
+		path     string
+		relSlash string
+		size     int64
+		critical bool
+	}
+	var criticalFiles, extraFiles []walkEntry
+
+	walkErr := filepath.WalkDir(canonDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == canonDir {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
@@ -257,28 +292,65 @@ func computePayloadManifest(versionDir, relBinary string) (map[string]string, er
 		}
 		rel, err := filepath.Rel(canonDir, path)
 		if err != nil {
-			return nil
+			return err
 		}
 		relSlash := filepath.ToSlash(rel)
+		if relSlash == ownedMarkerFilename {
+			return nil
+		}
 		if _, already := manifest[relSlash]; already {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
-			return nil
-		}
-		if fileCount >= maxPayloadManifestFiles || totalBytes+info.Size() > maxPayloadManifestBytes {
-			return nil
-		}
-		sum, err := computeFileSHA256(path)
-		if err != nil {
 			return err
 		}
-		manifest[relSlash] = sum
-		fileCount++
-		totalBytes += info.Size()
+		entry := walkEntry{
+			path:     path,
+			relSlash: relSlash,
+			size:     info.Size(),
+			critical: isCriticalPayloadFile(relSlash, info),
+		}
+		if entry.critical {
+			criticalFiles = append(criticalFiles, entry)
+		} else {
+			extraFiles = append(extraFiles, entry)
+		}
 		return nil
 	})
+	if walkErr != nil {
+		return nil, walkErr
+	}
+
+	var criticalBytes int64
+	for _, entry := range criticalFiles {
+		criticalBytes += entry.size
+		if criticalBytes > maxCriticalPayloadBytes {
+			return nil, fmt.Errorf("%w: critical runtime payload exceeds %d bytes", ErrArchiveTooLarge, maxCriticalPayloadBytes)
+		}
+		sum, err := computeFileSHA256(entry.path)
+		if err != nil {
+			return nil, err
+		}
+		manifest[entry.relSlash] = sum
+	}
+
+	var (
+		extraCount int
+		extraBytes int64
+	)
+	for _, entry := range extraFiles {
+		if extraCount >= maxPayloadManifestFiles || extraBytes+entry.size > maxPayloadManifestBytes {
+			break
+		}
+		sum, err := computeFileSHA256(entry.path)
+		if err != nil {
+			return nil, err
+		}
+		manifest[entry.relSlash] = sum
+		extraCount++
+		extraBytes += entry.size
+	}
 	return manifest, nil
 }
 

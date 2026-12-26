@@ -148,8 +148,10 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 			Version string `json:"version"`
 		} `json:"info"`
 		URLs []struct {
-			URL     string `json:"url"`
-			Digests struct {
+			Filename    string `json:"filename"`
+			PackageType string `json:"packagetype"`
+			URL         string `json:"url"`
+			Digests     struct {
 				SHA256 string `json:"sha256"`
 			} `json:"digests"`
 		} `json:"urls"`
@@ -161,17 +163,42 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	if ver == "" {
 		return ReleaseInfo{}, fmt.Errorf("pypi metadata for %s missing version", spec.ID)
 	}
-	var asset *ReleaseAsset
+	// Prefer a pure-Python universal wheel (py3-none-any / py2.py3-none-any),
+	// then any wheel, then sdist — always requiring a valid SHA-256 digest.
+	var (
+		bestScore = -1
+		asset     *ReleaseAsset
+	)
 	for _, u := range payload.URLs {
-		if strings.TrimSpace(u.URL) != "" && isValidSHA256Hex(u.Digests.SHA256) {
-			if _, urlErr := validateDownloadURL(u.URL); urlErr == nil {
-				asset = &ReleaseAsset{
-					Version:    ver,
-					URL:        strings.TrimSpace(u.URL),
-					SHA256:     strings.ToLower(strings.TrimSpace(u.Digests.SHA256)),
-					BinaryName: spec.BinaryName,
-				}
-				break
+		rawURL := strings.TrimSpace(u.URL)
+		if rawURL == "" || !isValidSHA256Hex(u.Digests.SHA256) {
+			continue
+		}
+		if _, urlErr := validateDownloadURL(rawURL); urlErr != nil {
+			continue
+		}
+		lowerName := strings.ToLower(strings.TrimSpace(u.Filename))
+		if lowerName == "" {
+			lowerName = strings.ToLower(rawURL)
+		}
+		score := 1
+		switch {
+		case u.PackageType == "bdist_wheel" && strings.Contains(lowerName, "-none-any.whl"):
+			score = 4
+		case strings.HasSuffix(lowerName, "-none-any.whl"):
+			score = 4
+		case u.PackageType == "bdist_wheel" || strings.HasSuffix(lowerName, ".whl"):
+			score = 2
+		case u.PackageType == "sdist" || strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".zip"):
+			score = 3
+		}
+		if score > bestScore {
+			bestScore = score
+			asset = &ReleaseAsset{
+				Version:    ver,
+				URL:        rawURL,
+				SHA256:     strings.ToLower(strings.TrimSpace(u.Digests.SHA256)),
+				BinaryName: spec.BinaryName,
 			}
 		}
 	}

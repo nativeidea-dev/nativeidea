@@ -65,6 +65,14 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	env = withEnvOverride(env, "npm_config_cache", filepath.Join(cacheDir, "npm"))
 	env = withEnvOverride(env, "PIP_CACHE_DIR", filepath.Join(cacheDir, "pip"))
 	env = withEnvOverride(env, "UV_CACHE_DIR", filepath.Join(cacheDir, "uv"))
+	env = withEnvOverride(env, "XDG_CACHE_HOME", filepath.Join(cacheDir, "xdg"))
+	env = withEnvOverride(env, "GOPATH", filepath.Join(cacheDir, "gopath"))
+	env = withEnvOverride(env, "GOMODCACHE", filepath.Join(cacheDir, "gomodcache"))
+	env = withEnvOverride(env, "GOCACHE", filepath.Join(cacheDir, "gocache"))
+	env = withEnvOverride(env, "CARGO_HOME", filepath.Join(cacheDir, "cargo"))
+	env = withEnvOverride(env, "GEM_SPEC_CACHE", filepath.Join(cacheDir, "gemspec"))
+	env = withEnvOverride(env, "DOTNET_CLI_HOME", filepath.Join(cacheDir, "dotnet"))
+	env = withEnvOverride(env, "NUGET_PACKAGES", filepath.Join(cacheDir, "nuget"))
 	targetVersion = sanitizeInstalledVersion(targetVersion)
 
 	var (
@@ -81,7 +89,9 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		if goBin, err := m.lookPathFiltered("go"); err == nil && goBin != "" {
 			goSpec := pinGoPackageVersion(pkg.GoPackage, targetVersion)
 			if v, err := m.runGoPackageInstall(ctx, goBin, goSpec, unpackDir, env); err == nil {
-				version = v
+				if opts.requireIntegrity {
+					version = v
+				}
 				installed = true
 			} else {
 				attemptErrors = append(attemptErrors, fmt.Errorf("go install: %w", err))
@@ -93,8 +103,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 
 	if len(pkg.PipPackages) > 0 && !installed {
 		stagingVenv = filepath.Join(unpackDir, "venv")
-		pipSpecs := pinPipPackagesVersion(pkg.PipPackages, targetVersion)
-		if v, err := m.runPythonPackageInstall(ctx, pipSpecs, unpackDir, stagingVenv, env); err == nil {
+		if v, err := m.installPythonWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, stagingVenv, env); err == nil {
 			version = v
 			installed = true
 			isPythonVenv = true
@@ -188,23 +197,37 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		return ToolState{}, err
 	}
 
-	// Probe the actual installed binary version first so anti-downgrade checks
-	// verify what actually landed on disk rather than trusting metadata blindly.
+	// Probe the actual installed binary version and verify strict consistency:
+	// 1. Anti-downgrade check first (ErrDowngradeRejected) so downgrades always
+	//    report ErrDowngradeRejected.
+	// 2. Metadata / queried version consistency (ErrVersionMismatch) so a binary
+	//    reporting e.g. 1.5.0 inside a 2.0.0 package is rejected on both fresh
+	//    installs and upgrades.
+	metaVer := sanitizeInstalledVersion(version)
 	probed := sanitizeInstalledVersion(m.probeBinaryVersion(ctx, resolvedBin, spec.VersionArgs, env))
+	effectiveCheckVer := probed
+	if effectiveCheckVer == "" {
+		effectiveCheckVer = metaVer
+	}
+	if opts.requireNewerThan != "" && effectiveCheckVer != "" && compareVersion(effectiveCheckVer, opts.requireNewerThan) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, effectiveCheckVer, opts.requireNewerThan)
+	}
+	if metaVer != "" && targetVersion != "" && opts.requireIntegrity && metaVer != targetVersion && compareVersion(metaVer, targetVersion) != 0 {
+		return ToolState{}, fmt.Errorf("%w: %s package metadata version %q conflicts with queried version %q", ErrVersionMismatch, spec.ID, metaVer, targetVersion)
+	}
 	if probed != "" {
+		if metaVer != "" && probed != metaVer && compareVersion(probed, metaVer) != 0 {
+			return ToolState{}, fmt.Errorf("%w: %s entrypoint reported %q, expected metadata version %q", ErrVersionMismatch, spec.ID, probed, metaVer)
+		}
+		if opts.requireIntegrity && targetVersion != "" && probed != targetVersion && compareVersion(probed, targetVersion) != 0 {
+			return ToolState{}, fmt.Errorf("%w: %s entrypoint reported %q, expected queried version %q", ErrVersionMismatch, spec.ID, probed, targetVersion)
+		}
 		version = probed
 	} else {
-		version = sanitizeInstalledVersion(version)
+		version = metaVer
 	}
 	if version == "" {
 		version = "managed-" + m.now().UTC().Format("20060102150405")
-	}
-	if targetVersion != "" && version != "" && sanitizeInstalledVersion(version) != targetVersion && compareVersion(version, targetVersion) != 0 {
-		// If we pinned an exact queried version and probing returned a different
-		// version (e.g. downgrade or mismatched package), reject when not newer/matching.
-		if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
-			return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
-		}
 	}
 	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
@@ -261,7 +284,7 @@ func (m *Manager) installNPMWithIntegrity(
 	env []string,
 ) (string, string, error) {
 	var npmInfo ReleaseInfo
-	if m.provider != nil {
+	if m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
 		if info, err := m.provider.LatestRelease(ctx, spec); err == nil {
 			npmInfo = info
 		}
@@ -520,6 +543,187 @@ func (m *Manager) runNPMPackageInstallForName(ctx context.Context, npmBin, pkgNa
 				return meta.Version, nil
 			}
 		}
+	}
+	return "", nil
+}
+
+// installPythonWithIntegrity downloads and SHA-256 verifies the PyPI wheel/sdist
+// artifact when PyPI metadata supplies one (or when opts.requireIntegrity is true),
+// installing directly from the cryptographically verified local artifact into the
+// isolated venv so forged/tampered PyPI wheels are rejected before pip runs.
+func (m *Manager) installPythonWithIntegrity(
+	ctx context.Context,
+	spec ToolSpec,
+	opts installOptions,
+	targetVersion, stagingDir, unpackDir, venvDir string,
+	baseEnv []string,
+) (string, error) {
+	var pypiInfo ReleaseInfo
+	if m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
+		if info, err := m.provider.LatestRelease(ctx, spec); err == nil {
+			pypiInfo = info
+		}
+	}
+	if pypiInfo.Asset != nil && strings.TrimSpace(pypiInfo.Asset.URL) != "" {
+		ver, err := m.installPythonFromVerifiedArtifact(ctx, spec, opts, pypiInfo, targetVersion, stagingDir, unpackDir, venvDir, baseEnv)
+		if err == nil {
+			return ver, nil
+		}
+		if opts.requireIntegrity || errors.Is(err, ErrChecksumMismatch) || errors.Is(err, ErrMissingChecksum) {
+			return "", err
+		}
+	}
+	if opts.requireIntegrity {
+		return "", fmt.Errorf("%w: PyPI metadata for %s did not supply a verifiable wheel/sdist SHA-256 digest", ErrMissingChecksum, spec.ID)
+	}
+	pipSpecs := pinPipPackagesVersion(spec.PackageInstall.PipPackages, targetVersion)
+	v, err := m.runPythonPackageInstall(ctx, pipSpecs, unpackDir, venvDir, baseEnv)
+	if err != nil {
+		return "", err
+	}
+	if v == "" && targetVersion != "" {
+		v = targetVersion
+	}
+	return v, nil
+}
+
+func (m *Manager) installPythonFromVerifiedArtifact(
+	ctx context.Context,
+	spec ToolSpec,
+	opts installOptions,
+	pypiInfo ReleaseInfo,
+	targetVersion, stagingDir, unpackDir, venvDir string,
+	baseEnv []string,
+) (string, error) {
+	asset := *pypiInfo.Asset
+	if opts.requireIntegrity && !hasTrustedIntegrity(asset) {
+		return "", fmt.Errorf("%w: PyPI package %s %s missing SHA-256 digest", ErrMissingChecksum, spec.ID, pypiInfo.Version)
+	}
+	parsedURL, err := validateDownloadURL(asset.URL)
+	if err != nil {
+		return "", err
+	}
+	artifactName := filepath.Base(parsedURL.Path)
+	if artifactName == "" || artifactName == "." || artifactName == "/" || validateSegment(artifactName) != nil {
+		artifactName = stripPipPackageSpec(spec.PackageInstall.PipPackages[0]) + "-" + sanitizeInstalledVersion(pypiInfo.Version) + "-py3-none-any.whl"
+	}
+	wheelDir := filepath.Join(stagingDir, "pypi-verified")
+	if err := os.MkdirAll(wheelDir, 0o700); err != nil {
+		return "", err
+	}
+	artifactPath := filepath.Join(wheelDir, artifactName)
+	resp, err := doHTTPGetWithRetry(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}})
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_ = resp.Body.Close()
+		return "", fmt.Errorf("PyPI artifact download for %s returned HTTP %d", spec.ID, resp.StatusCode)
+	}
+	f, err := os.OpenFile(artifactPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = resp.Body.Close()
+		return "", err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
+	closeErr := f.Close()
+	_ = resp.Body.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if n > maxDownloadBytes {
+		return "", ErrDownloadTooLarge
+	}
+	actualSHA := hex.EncodeToString(h.Sum(nil))
+	if err := verifyArchiveIntegrity(artifactPath, actualSHA, asset.SHA256, asset.Integrity, opts.requireIntegrity); err != nil {
+		return "", err
+	}
+
+	ver := sanitizeInstalledVersion(pypiInfo.Version)
+	if targetVersion != "" && ver != "" && ver != targetVersion && compareVersion(ver, targetVersion) != 0 {
+		return "", fmt.Errorf("%w: PyPI artifact version %q does not match queried version %q", ErrVersionMismatch, ver, targetVersion)
+	}
+
+	// Prefer offline installation from the verified wheel first (works for
+	// self-contained wheels like debugpy and offline hermetic installs).
+	if len(spec.PackageInstall.PipPackages) == 1 {
+		if _, err := m.runPythonLocalArtifactInstall(ctx, artifactPath, wheelDir, unpackDir, venvDir, baseEnv, true); err == nil {
+			return ver, nil
+		} else if opts.requireIntegrity && strings.HasSuffix(strings.ToLower(artifactName), ".whl") {
+			// If offline install failed only because of missing transitive deps,
+			// fall back to online deps only when not strictly offline; surface error otherwise.
+			if _, depErr := m.runPythonLocalArtifactInstall(ctx, artifactPath, wheelDir, unpackDir, venvDir, baseEnv, false); depErr == nil {
+				return ver, nil
+			}
+			return "", err
+		}
+	}
+	installTargets := []string{artifactPath}
+	if len(spec.PackageInstall.PipPackages) > 1 {
+		installTargets = append(installTargets, spec.PackageInstall.PipPackages[1:]...)
+	}
+	if _, err := m.runPythonPackageInstall(ctx, installTargets, unpackDir, venvDir, baseEnv); err != nil {
+		return "", err
+	}
+	return ver, nil
+}
+
+func (m *Manager) runPythonLocalArtifactInstall(ctx context.Context, artifactPath, wheelDir, unpackDir, venvDir string, baseEnv []string, offlineNoDeps bool) (string, error) {
+	venvPython := filepath.Join(venvDir, "bin", "python")
+	if runtime.GOOS == "windows" {
+		venvPython = filepath.Join(venvDir, "Scripts", "python.exe")
+	}
+	_ = os.RemoveAll(venvDir)
+	extraFlags := []string{"--no-index", "--find-links", wheelDir}
+	if offlineNoDeps {
+		extraFlags = append(extraFlags, "--no-deps")
+	}
+	if uvBin, err := m.lookPathFiltered("uv"); err == nil && uvBin != "" {
+		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir)
+		venvCmd.Dir = unpackDir
+		venvCmd.Env = baseEnv
+		if out, err := venvCmd.CombinedOutput(); err == nil {
+			args := append([]string{"pip", "install", "--python", venvPython}, extraFlags...)
+			args = append(args, artifactPath)
+			pipCmd := procutil.CommandContext(ctx, uvBin, args...)
+			pipCmd.Dir = unpackDir
+			pipCmd.Env = baseEnv
+			if out, err := pipCmd.CombinedOutput(); err == nil {
+				return "", nil
+			} else {
+				return "", fmt.Errorf("uv pip install verified wheel: %w", formatSubprocessError(err, out))
+			}
+		} else if ctx.Err() != nil {
+			return "", formatSubprocessError(err, out)
+		}
+	}
+	var pyBin string
+	for _, cand := range []string{"python3", "python"} {
+		if p, err := m.lookPathFiltered(cand); err == nil && p != "" {
+			pyBin = p
+			break
+		}
+	}
+	if pyBin == "" {
+		return "", errors.New("python3/uv not found on PATH")
+	}
+	venvCmd := procutil.CommandContext(ctx, pyBin, "-m", "venv", venvDir)
+	venvCmd.Dir = unpackDir
+	venvCmd.Env = baseEnv
+	if out, err := venvCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("python -m venv: %w", formatSubprocessError(err, out))
+	}
+	args := append([]string{"-m", "pip", "install", "--disable-pip-version-check"}, extraFlags...)
+	args = append(args, artifactPath)
+	pipCmd := procutil.CommandContext(ctx, venvPython, args...)
+	pipCmd.Dir = unpackDir
+	pipCmd.Env = baseEnv
+	if out, err := pipCmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("pip install verified wheel: %w", formatSubprocessError(err, out))
 	}
 	return "", nil
 }

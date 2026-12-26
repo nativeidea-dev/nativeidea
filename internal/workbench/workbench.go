@@ -449,6 +449,7 @@ type workbench struct {
 	javaDebugBundleCacheVer      uint64
 	javaDebugBundleCachePath     string
 	javaDebugBundleCacheLoaded   bool
+	javaDebugBundleCachePending  bool
 	lineJump                     *lineJump
 	actions                      actionCatalog
 	pendingActionArgs            json.RawMessage

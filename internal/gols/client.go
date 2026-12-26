@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
@@ -154,9 +153,11 @@ func StartWithExecutable(owner context.Context, root, buildCache, executable str
 	process, kill := context.WithCancel(context.Background())
 	cmd := procutil.CommandContext(process, binary, "serve")
 	cmd.Dir = realRoot
+	var extraEnv []string
 	if buildCache != "" {
-		cmd.Env = append(cmd.Environ(), "GOCACHE="+buildCache)
+		extraEnv = []string{"GOCACHE=" + buildCache}
 	}
+	cmd.Env = toolchain.MergeAndCleanEnv(os.Environ(), extraEnv, "")
 	cmd.WaitDelay = time.Second
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -297,9 +298,14 @@ func findExecutable() (string, error) {
 		locations = append(locations, filepath.Join(home, "go", "bin"))
 	}
 	for _, bin := range locations {
-		if bin != "" {
-			if path, err := exec.LookPath(filepath.Join(bin, name)); err == nil && !toolchain.IsThirdPartyIDEToolPath(path, "") {
-				return path, nil
+		bin = strings.TrimSpace(bin)
+		if bin == "" || !filepath.IsAbs(bin) || toolchain.IsThirdPartyIDEToolPath(bin, "") {
+			continue
+		}
+		cand := filepath.Join(bin, name)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && !toolchain.IsThirdPartyIDEToolPath(cand, "") {
+			if runtime.GOOS == "windows" || info.Mode()&0o111 != 0 {
+				return cand, nil
 			}
 		}
 	}

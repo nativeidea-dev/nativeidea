@@ -20,6 +20,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -78,6 +79,20 @@ func isDebuggableRunConfig(config goRunConfig) bool {
 	return false
 }
 
+// dapAdapterResolutionSnapshot captures UI/preference inputs needed to
+// atomically resolve and acquire the exact DAP adapter off the UI goroutine
+// right before process launch (preventing TOCTOU version drift).
+type dapAdapterResolutionSnapshot struct {
+	root        string
+	runTypeID   string
+	dartPrefs   workspace.FlutterDartSettings
+	cppPrefs    workspace.CppSettings
+	dbgPrefs    debuggerGeneralPreferences
+	swiftPrefs  workspace.SwiftSettings
+	rubyPrefs   workspace.RubySettings
+	customPaths map[string][2]string // toolID -> {globalCustom, projectCustom}
+}
+
 // unifiedDAPPlan captures all UI/preference state on the NSGo engine goroutine
 // before starting any debug adapter process or I/O.
 type unifiedDAPPlan struct {
@@ -86,6 +101,7 @@ type unifiedDAPPlan struct {
 	adapterBinary      string
 	adapterArgs        []string
 	adapterEnv         []string
+	resolveSnap        dapAdapterResolutionSnapshot
 	missingAdapter     *dapclient.MissingAdapterError
 	javaBuildBeforeRun bool
 	javaIncludeTests   bool
@@ -97,128 +113,200 @@ type unifiedDAPPlan struct {
 	err                error
 }
 
-func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
-	mgr := w.toolchainManager()
-	toolsDir := mgr.ToolsDir()
+type acquiredDAPAdapter struct {
+	binary         string
+	extraArgs      []string
+	toolID         string
+	managedVersion string
+	isOSGiBundle   bool
+	bundleJarPath  string
+	release        func()
+	missing        *dapclient.MissingAdapterError
+}
 
-	resolveManagedOrIsolatedTool := func(toolID, explicitPath string) (string, bool) {
+func (w *workbench) captureDAPAdapterResolutionSnapshot(root string, spec dapclient.AdapterSpec, config goRunConfig) dapAdapterResolutionSnapshot {
+	snap := dapAdapterResolutionSnapshot{
+		root:        root,
+		runTypeID:   config.TypeID,
+		customPaths: make(map[string][2]string),
+	}
+	captureTool := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := snap.customPaths[id]; ok {
+			return
+		}
+		g, p := w.debuggerAdapterCustomPaths(root, id)
+		snap.customPaths[id] = [2]string{g, p}
+	}
+	for _, tid := range spec.AllToolIDs() {
+		captureTool(tid)
+	}
+	switch spec.ID {
+	case "dart-debug":
+		snap.dartPrefs = w.effectiveFlutterDartPreferences(root)
+		captureTool("flutter-debug")
+	case "cpp-codelldb":
+		snap.cppPrefs = w.effectiveCppSettings(root)
+		snap.dbgPrefs = w.effectiveDebuggerGeneralPreferences(root)
+		captureTool("gdb")
+		captureTool("lldb-dap")
+	case "swift-lldb":
+		snap.swiftPrefs = w.effectiveSwiftSettings(root)
+		captureTool("lldb-dap")
+	case "rdbg":
+		snap.rubyPrefs = w.effectiveRubyPreferences(root)
+	}
+	return snap
+}
+
+func resolveAndAcquireDAPAdapter(mgr *toolchain.Manager, spec dapclient.AdapterSpec, snap dapAdapterResolutionSnapshot) acquiredDAPAdapter {
+	toolsDir := mgr.ToolsDir()
+	root := snap.root
+
+	resolveManagedOrIsolatedTool := func(toolID, explicitPath string) (string, string, func(), bool) {
 		explicitPath = strings.TrimSpace(explicitPath)
 		if explicitPath != "" && toolchain.IsThirdPartyIDEToolPath(explicitPath, toolsDir) {
 			explicitPath = ""
 		}
 		if toolSpec, ok := toolchain.LookupSpec(toolID); ok {
-			globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
+			cp := snap.customPaths[toolID]
+			globalCustom, projectCustom := cp[0], cp[1]
 			if explicitPath != "" {
 				projectCustom = explicitPath
 			}
-			if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
+			res, rel := mgr.ResolveAndAcquire(toolSpec, toolchain.ResolveOptions{
 				GlobalCustomPath:  globalCustom,
 				ProjectCustomPath: projectCustom,
 				ProjectRoot:       root,
-			}); res.Found {
-				return res.Path, true
+			})
+			if res.Found {
+				ver := ""
+				if res.Source == toolchain.SourceIDEManaged {
+					ver = res.Version
+				} else if v, r2 := mgr.AcquireForPath(toolID, res.Path); v != "" {
+					rel()
+					ver = v
+					rel = r2
+				}
+				return res.Path, ver, rel, true
 			}
+			rel()
 		}
-		return "", false
+		return "", "", func() {}, false
+	}
+
+	acquireExplicit := func(toolID, p string) (string, func()) {
+		if toolID == "" || p == "" {
+			return "", func() {}
+		}
+		return mgr.AcquireForPath(toolID, p)
 	}
 
 	// 1. Check language-specific SDK/toolchain settings before falling back to toolchain.Manager.
 	switch spec.ID {
 	case "dart-debug":
-		dartPrefs := w.effectiveFlutterDartPreferences(root)
-		if config.TypeID == "flutter" {
+		dartPrefs := snap.dartPrefs
+		if snap.runTypeID == "flutter" {
 			if dartPrefs.FlutterSDKPath != "" {
 				if cand := findBinaryInToolchainDir(dartPrefs.FlutterSDKPath, "flutter"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
-					return cand, []string{"debug_adapter"}, nil
+					return acquiredDAPAdapter{binary: cand, extraArgs: []string{"debug_adapter"}, release: func() {}}
 				}
 			}
-			if toolSpec, ok := toolchain.LookupSpec("flutter-debug"); ok {
-				if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Found {
-					return res.Path, []string{"debug_adapter"}, nil
-				}
+			if p, ver, rel, ok := resolveManagedOrIsolatedTool("flutter-debug", ""); ok {
+				return acquiredDAPAdapter{binary: p, extraArgs: []string{"debug_adapter"}, toolID: "flutter-debug", managedVersion: ver, release: rel}
 			}
 		} else if dartPrefs.FlutterSDKPath != "" || dartPrefs.DartSDKPath != "" {
 			if dartBin := workspace.ResolveDartExecutable(root, dartPrefs.FlutterSDKPath, dartPrefs.DartSDKPath); dartBin != "" && !toolchain.IsThirdPartyIDEToolPath(dartBin, toolsDir) {
-				return dartBin, []string{"debug_adapter"}, nil
+				return acquiredDAPAdapter{binary: dartBin, extraArgs: []string{"debug_adapter"}, release: func() {}}
 			}
 		}
 	case "cpp-codelldb":
-		cppPrefs := w.effectiveCppSettings(root)
-		dbgPrefs := w.effectiveDebuggerGeneralPreferences(root)
+		cppPrefs := snap.cppPrefs
+		dbgPrefs := snap.dbgPrefs
 		if dbgPrefs.GDBExecutable != "" {
 			cppPrefs.GDBPath = dbgPrefs.GDBExecutable
 		}
 		if dbgPrefs.LLDBDAPExecutable != "" {
 			cppPrefs.LLDBDAPPath = dbgPrefs.LLDBDAPExecutable
 		}
-		resolveGDB := func() (string, bool) {
+		resolveGDB := func() (acquiredDAPAdapter, bool) {
 			if cppPrefs.GDBPath != "" {
 				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, true
+					ver, rel := acquireExplicit("gdb", p)
+					return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}, true
 				}
 			}
-			if p, ok := resolveManagedOrIsolatedTool("gdb", ""); ok {
-				return p, true
+			if p, ver, rel, ok := resolveManagedOrIsolatedTool("gdb", ""); ok {
+				return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}, true
 			}
 			if p := workspace.ResolveGDBExecutable(workspace.CppSettings{}); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-				return p, true
+				ver, rel := acquireExplicit("gdb", p)
+				return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}, true
 			}
-			return "", false
+			return acquiredDAPAdapter{}, false
 		}
-		resolveLLDBDAP := func() (string, bool) {
+		resolveLLDBDAP := func() (acquiredDAPAdapter, bool) {
 			if cppPrefs.LLDBDAPPath != "" {
 				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, true
+					ver, rel := acquireExplicit("lldb-dap", p)
+					return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}, true
 				}
 			}
-			if p, ok := resolveManagedOrIsolatedTool("lldb-dap", ""); ok {
-				return p, true
+			if p, ver, rel, ok := resolveManagedOrIsolatedTool("lldb-dap", ""); ok {
+				return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}, true
 			}
 			if p := workspace.ResolveLLDBDAPExecutable(workspace.CppSettings{}); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-				return p, true
+				ver, rel := acquireExplicit("lldb-dap", p)
+				return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}, true
 			}
-			return "", false
+			return acquiredDAPAdapter{}, false
 		}
 		switch cppPrefs.PreferredDebugger {
 		case "codelldb":
 			// Let step 2 resolve codelldb first via toolchain.Manager.
 		case "gdb":
-			if p, ok := resolveGDB(); ok {
-				return p, []string{"--interpreter=dap"}, nil
+			if a, ok := resolveGDB(); ok {
+				return a
 			}
 		case "lldb-dap":
-			if p, ok := resolveLLDBDAP(); ok {
-				return p, nil, nil
+			if a, ok := resolveLLDBDAP(); ok {
+				return a
 			}
 		default:
 			if cppPrefs.LLDBDAPPath != "" {
 				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, nil, nil
+					ver, rel := acquireExplicit("lldb-dap", p)
+					return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}
 				}
 			}
 			if cppPrefs.GDBPath != "" {
 				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, []string{"--interpreter=dap"}, nil
+					ver, rel := acquireExplicit("gdb", p)
+					return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}
 				}
 			}
 		}
 	case "swift-lldb":
-		swiftPrefs := w.effectiveSwiftSettings(root)
+		swiftPrefs := snap.swiftPrefs
 		if swiftPrefs.ToolchainPath != "" {
 			if cand := findBinaryInToolchainDir(swiftPrefs.ToolchainPath, "lldb-dap"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
-				return cand, slices.Clone(spec.Args), nil
+				ver, rel := acquireExplicit("lldb-dap", cand)
+				return acquiredDAPAdapter{binary: cand, extraArgs: slices.Clone(spec.Args), toolID: "lldb-dap", managedVersion: ver, release: rel}
 			}
 		}
 	case "rdbg":
-		rubyPrefs := w.effectiveRubyPreferences(root)
+		rubyPrefs := snap.rubyPrefs
 		if rubyPrefs.InterpreterPath != "" {
 			if cand := findBinaryInToolchainDir(filepath.Dir(rubyPrefs.InterpreterPath), "rdbg"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
-				return cand, slices.Clone(spec.Args), nil
+				ver, rel := acquireExplicit("rdbg", cand)
+				return acquiredDAPAdapter{binary: cand, extraArgs: slices.Clone(spec.Args), toolID: "rdbg", managedVersion: ver, release: rel}
 			}
 		}
 	}
 
-	// 2. Resolve primary + fallback ToolIDs via internal/toolchain.Manager.
+	// 2. Resolve primary + fallback ToolIDs atomically via internal/toolchain.Manager.
 	var checked []string
 	for _, toolID := range spec.AllToolIDs() {
 		toolSpec, ok := toolchain.LookupSpec(toolID)
@@ -226,10 +314,10 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 			continue
 		}
 		checked = append(checked, toolSpec.BinaryName)
-		globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
-		res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
-			GlobalCustomPath:  globalCustom,
-			ProjectCustomPath: projectCustom,
+		cp := snap.customPaths[toolID]
+		res, rel := mgr.ResolveAndAcquire(toolSpec, toolchain.ResolveOptions{
+			GlobalCustomPath:  cp[0],
+			ProjectCustomPath: cp[1],
 			ProjectRoot:       root,
 		})
 		if res.Found {
@@ -240,16 +328,51 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 			if toolID == "gdb" && len(args) == 0 {
 				args = []string{"--interpreter=dap"}
 			}
-			return res.Path, args, nil
+			ver := ""
+			if res.Source == toolchain.SourceIDEManaged {
+				ver = res.Version
+			} else if v, r2 := mgr.AcquireForPath(toolID, res.Path); v != "" {
+				rel()
+				ver = v
+				rel = r2
+			}
+			var bundleJar string
+			if toolSpec.OSGiBundle && ver != "" {
+				if jar, okJar := mgr.ManagedBundleJAR(toolSpec); okJar {
+					bundleJar = jar
+				}
+			}
+			return acquiredDAPAdapter{
+				binary:         res.Path,
+				extraArgs:      args,
+				toolID:         toolID,
+				managedVersion: ver,
+				isOSGiBundle:   toolSpec.OSGiBundle && ver != "",
+				bundleJarPath:  bundleJar,
+				release:        rel,
+			}
 		}
+		rel()
 	}
 	if len(checked) == 0 && spec.Command != "" {
 		checked = []string{spec.Command}
 	}
-	return "", nil, &dapclient.MissingAdapterError{
-		Spec:        spec,
-		BinaryNames: checked,
+	return acquiredDAPAdapter{
+		release: func() {},
+		missing: &dapclient.MissingAdapterError{
+			Spec:        spec,
+			BinaryNames: checked,
+		},
 	}
+}
+
+func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
+	snap := w.captureDAPAdapterResolutionSnapshot(root, spec, config)
+	acq := resolveAndAcquireDAPAdapter(w.toolchainManager(), spec, snap)
+	if acq.release != nil {
+		acq.release()
+	}
+	return acq.binary, acq.extraArgs, acq.missing
 }
 
 func resolveConfigWorkingDir(root, workingDir string) string {
@@ -596,6 +719,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 		}
 	}
 
+	resolveSnap := w.captureDAPAdapterResolutionSnapshot(root, spec, config)
 	binary, adapterArgs, missing := w.resolveDAPAdapterBinary(root, spec, config)
 	return unifiedDAPPlan{
 		spec:               spec,
@@ -603,6 +727,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 		adapterBinary:      binary,
 		adapterArgs:        adapterArgs,
 		adapterEnv:         env,
+		resolveSnap:        resolveSnap,
 		missingAdapter:     missing,
 		javaBuildBeforeRun: javaBuildBeforeRun,
 		javaIncludeTests:   javaIncludeTests,
@@ -863,58 +988,94 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 		activeToolID := plan.spec.ToolID
 		var activeManagedVer string
 		var useJDTLSBundle bool
+		var bundleJarPath string
+		adapterBinary := plan.adapterBinary
+		adapterArgs := plan.adapterArgs
 		var releaseTool = func() {}
-		if factory == nil && activeToolID != "" {
-			if toolSpec, ok := toolchain.LookupSpec(activeToolID); ok {
-				w.tryActivatePendingToolInBackground(activeToolID)
-				// P1-3: Acquire shared-directory version reference atomically inside
-				// coord.ioMu for the exact binary path being launched.
-				if ver, relVer := mgr.AcquireForPath(activeToolID, plan.adapterBinary); ver != "" {
-					activeManagedVer = ver
-					localRel := w.acquireActiveLocalTool(activeToolID, "")
-					releaseTool = func() {
-						relVer()
-						localRel()
-					}
-					if toolSpec.OSGiBundle {
-						useJDTLSBundle = true
-					}
+		if factory == nil {
+			// P1-7: Promote any pending versions FIRST, then resolve and atomically
+			// acquire the exact binary + version inside coord.ioMu so the launched
+			// process never runs a stale pre-promotion path and fallback adapters
+			// (lldb-dap, gdb, java-debug) always hold a shared directory reference.
+			for _, tid := range plan.spec.AllToolIDs() {
+				w.tryActivatePendingToolInBackground(tid)
+			}
+			if plan.spec.ID == "cpp-codelldb" {
+				w.tryActivatePendingToolInBackground("lldb-dap")
+				w.tryActivatePendingToolInBackground("gdb")
+			}
+			acq := resolveAndAcquireDAPAdapter(mgr, plan.spec, plan.resolveSnap)
+			if acq.missing != nil {
+				if acq.release != nil {
+					acq.release()
 				}
+				missing := acq.missing
+				binaries := strings.Join(missing.BinaryNames, " / ")
+				cx.Post(func() {
+					if valid() {
+						session.missingAdapter.Set(missing)
+						session.appendOutput([]runOutput{{stream: workspace.GoStderr, text: tr.DapMissingBody(binaries) + "\n"}})
+						w.notifyMissingDebugAdapter(tree, missing)
+					}
+				})
+				finish(tr.DapMissingTitle(missing.Spec.Name))
+				return
+			}
+			adapterBinary = acq.binary
+			adapterArgs = acq.extraArgs
+			if acq.toolID != "" {
+				activeToolID = acq.toolID
+			}
+			activeManagedVer = acq.managedVersion
+			useJDTLSBundle = acq.isOSGiBundle
+			bundleJarPath = acq.bundleJarPath
+			if activeManagedVer != "" && activeToolID != "" {
+				localRel := w.acquireActiveLocalTool(activeToolID, "")
+				relVer := acq.release
+				releaseTool = func() {
+					if relVer != nil {
+						relVer()
+					}
+					localRel()
+				}
+			} else if acq.release != nil {
+				releaseTool = acq.release
 			}
 		}
 		defer releaseTool()
 
 		var rawClient *dapclient.Client
 		if factory != nil {
-			rawClient, err = factory(ctx, plan.spec, plan.adapterBinary, plan.opts)
+			rawClient, err = factory(ctx, plan.spec, adapterBinary, plan.opts)
 		} else if useJDTLSBundle {
-			// P1-6: Java OSGi bundle (`java-debug`) runs inside Eclipse JDT.LS.
-			// Request a TCP debug session port via `vscode.java.startDebugSession`
-			// and connect over TCP DAP to complete the real `initialize` handshake.
-			rawClient, err = startJavaDebugViaJDTLS(ctx, tree)
+			// P1-4 / P1-6: Java OSGi bundle (`java-debug`) runs inside Eclipse JDT.LS.
+			// Ensure a JDT.LS session with the verified bundle JAR is started on-demand
+			// (even when no .java file was opened yet, or after late java-debug install),
+			// call `vscode.java.startDebugSession`, and connect via TCP DAP.
+			rawClient, err = w.startJavaDebugViaJDTLS(ctx, tree, bundleJarPath)
 		} else {
-			cmd := procutil.CommandContext(ctx, plan.adapterBinary, plan.adapterArgs...)
+			cmd := procutil.CommandContext(ctx, adapterBinary, adapterArgs...)
 			cmd.Dir = plan.opts.Directory
 			cmd.Env = toolchain.MergeAndCleanEnv(os.Environ(), plan.adapterEnv, mgr.ToolsDir())
 			rawClient, err = dapclient.StartProcess(ctx, cmd, grace)
 		}
 		if err != nil {
-			if activeManagedVer != "" {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				finish(tr.ExecutionStopped())
+				return
+			}
+			if activeManagedVer != "" && activeToolID != "" {
 				w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
 			}
-			if ctx.Err() != nil {
-				finish(tr.ExecutionStopped())
-			} else {
-				finish(tr.DebugFailed(err.Error()))
-			}
+			finish(tr.DebugFailed(sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir())))
 			return
 		}
 		client := godebug.FromDAP(rawClient)
 		defer client.Close()
 
 		banner := plan.spec.Name
-		if plan.adapterBinary != "" {
-			banner += " (" + plan.adapterBinary + ")"
+		if adapterBinary != "" {
+			banner += " (" + adapterBinary + ")"
 		}
 		banner += "\n"
 		cx.Post(func() {
@@ -965,24 +1126,25 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			case err := <-launched:
 				launchPending = false
 				if err != nil {
-					if activeManagedVer != "" {
-						w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
-					}
-					if ctx.Err() != nil {
+					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 						finish(tr.ExecutionStopped())
 						return
 					}
+					if activeManagedVer != "" && activeToolID != "" {
+						w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+					}
 					if stderr := rawClient.Stderr(); stderr != "" {
+						cleanedErr := sanitizeSyncLogMessage(stderr, mgr.ToolsDir())
 						cx.Post(func() {
 							if valid() {
-								session.appendOutput([]runOutput{{stream: workspace.GoStderr, text: stderr + "\n"}})
+								session.appendOutput([]runOutput{{stream: workspace.GoStderr, text: cleanedErr + "\n"}})
 							}
 						})
 					}
-					finish(tr.DebugFailed(err.Error()))
+					finish(tr.DebugFailed(sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir())))
 					return
 				}
-				if activeManagedVer != "" {
+				if activeManagedVer != "" && activeToolID != "" {
 					mgr.ConfirmVersionHealthy(activeToolID, activeManagedVer)
 				}
 				verification := client.BreakpointVerification()
@@ -1004,10 +1166,20 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 						select {
 						case err := <-launched:
 							if err != nil {
-								finish(tr.DebugFailed(err.Error()))
+								if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+									finish(tr.ExecutionStopped())
+									return
+								}
+								if activeManagedVer != "" && activeToolID != "" {
+									w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+								}
+								finish(tr.DebugFailed(sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir())))
 								return
 							}
 						case <-time.After(500 * time.Millisecond):
+							if ctx.Err() == nil && activeManagedVer != "" && activeToolID != "" {
+								w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+							}
 						}
 					}
 					finish(tr.ExecutionStopped())
@@ -1181,14 +1353,124 @@ func (w *workbench) dapMissingBanner(cx *core.Scope, tree *projectTree, session 
 	}
 }
 
-// startJavaDebugViaJDTLS asks the active Eclipse JDT.LS session to open a
-// java-debug TCP DAP server via `workspace/executeCommand`
-// (`vscode.java.startDebugSession`) and connects a DAP client to that port.
+func jdtlsSessionHasBundle(sess *lsp.Session, bundleJar string) bool {
+	if sess == nil || bundleJar == "" {
+		return sess != nil
+	}
+	initOpts := sess.Spec().InitOptions
+	if initOpts == nil {
+		return false
+	}
+	raw, ok := initOpts["bundles"]
+	if !ok {
+		return false
+	}
+	want := filepath.Clean(bundleJar)
+	switch list := raw.(type) {
+	case []string:
+		for _, item := range list {
+			if filepath.Clean(item) == want {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range list {
+			if s, ok := item.(string); ok && filepath.Clean(s) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree) (*dapclient.Client, error) {
+	return (*workbench)(nil).startJavaDebugViaJDTLS(ctx, tree, "")
+}
+
+// startJavaDebugViaJDTLS ensures an Eclipse JDT.LS session loaded with the
+// verified java-debug OSGi bundle JAR is active (starting JDT.LS on-demand when
+// no .java file was opened yet, or reloading JDT.LS if java-debug was installed
+// after JDT.LS started), calls `vscode.java.startDebugSession`, and connects a
+// TCP DAP client to the returned loopback port.
+func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree, bundleJar string) (*dapclient.Client, error) {
 	if tree == nil || tree.lsp == nil || tree.lsp.router == nil {
 		return nil, errors.New("Eclipse JDT.LS is not active; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
 	}
+	if bundleJar == "" {
+		bundleJar = w.refreshJavaDebugBundleCacheInBackground()
+	} else {
+		// Ensure cached bundle JAR reflects the exact acquired bundle before reconciling JDT.LS.
+		w.refreshJavaDebugBundleCacheInBackground()
+	}
+
 	jdtlsSess := tree.lsp.router.Session("jdtls")
+	needsSetup := jdtlsSess == nil || (bundleJar != "" && !jdtlsSessionHasBundle(jdtlsSess, bundleJar))
+	if needsSetup {
+		if w == nil || w.cx == nil {
+			return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
+		}
+		type setupResult struct {
+			oldSess *lsp.Session
+			newSess *lsp.Session
+			err     error
+		}
+		done := make(chan setupResult, 1)
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() || tree.lsp == nil || !tree.trusted.Get() {
+				done <- setupResult{err: errors.New("Eclipse JDT.LS cannot be started for an untrusted or closed project")}
+				return
+			}
+			oldSess := tree.lsp.router.Session("jdtls")
+			plan := w.selectLSPForFile(tree, "java", "")
+			// Ensure jdtls is active in the plan if installed and not disabled
+			// (even if no .java editor tab was opened yet).
+			var jdtlsEntry *lsp.SelectionEntry
+			for i := range plan.Candidates {
+				if plan.Candidates[i].Spec.ID == "jdtls" {
+					e := plan.Candidates[i]
+					if !e.Disabled && !e.Missing && e.Resolution.Path != "" {
+						e.Active = true
+						jdtlsEntry = &e
+					}
+					break
+				}
+			}
+			if jdtlsEntry == nil {
+				done <- setupResult{err: errors.New("Eclipse JDT.LS is not installed or is disabled; install or enable jdtls to use java-debug")}
+				return
+			}
+			if oldSess != nil && bundleJar != "" && !jdtlsSessionHasBundle(oldSess, bundleJar) {
+				// Remove stale jdtls session that started without the java-debug bundle
+				// so reconcileLSPSessions builds a fresh session with InitOptions["bundles"].
+				tree.lsp.router.RemoveSession(context.Background(), "jdtls")
+			}
+			reconcilePlan := lsp.SelectionPlan{
+				LanguageID: "java",
+				Primary:    jdtlsEntry,
+				Candidates: []lsp.SelectionEntry{*jdtlsEntry},
+			}
+			w.reconcileLSPSessions(tree, reconcilePlan)
+			done <- setupResult{
+				oldSess: oldSess,
+				newSess: tree.lsp.router.Session("jdtls"),
+			}
+		})
+		var res setupResult
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case res = <-done:
+		}
+		if res.err != nil {
+			return nil, res.err
+		}
+		if res.oldSess != nil && res.oldSess != res.newSess {
+			stopCtx, stopCancel := context.WithTimeout(ctx, 5*time.Second)
+			res.oldSess.Stop(stopCtx)
+			stopCancel()
+		}
+		jdtlsSess = res.newSess
+	}
 	if jdtlsSess == nil {
 		return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
 	}

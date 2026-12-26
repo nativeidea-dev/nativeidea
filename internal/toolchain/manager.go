@@ -144,6 +144,7 @@ type Manager struct {
 	customLookPath  bool
 	commandEnvFn    func(ctx context.Context) []string
 	proxyRouteFn    func(ctx context.Context, rawURL string) string
+	writeStateHook  func(toolRoot *os.Root, state ToolState) error
 
 	mu           sync.Mutex
 	stateVersion atomic.Uint64
@@ -363,6 +364,12 @@ func (m *Manager) Resolve(spec ToolSpec, opts ResolveOptions) Resolution {
 		}
 	}
 	return Resolution{Found: false, ManagedState: state, Reason: "Not installed"}
+}
+
+// LookPathFiltered locates binaryName on isolated PATH (or the configured test
+// lookPath override), strictly rejecting third-party IDE directories.
+func (m *Manager) LookPathFiltered(binaryName string) (string, error) {
+	return m.lookPathFiltered(binaryName)
 }
 
 func (m *Manager) lookPathFiltered(binaryName string) (string, error) {
@@ -792,17 +799,56 @@ func (m *Manager) verifyPendingBinaryLocked(toolRoot *os.Root, canonToolDir stri
 		if gotBinSHA != expBinSHA {
 			return fmt.Errorf("%w: staged binary %s tampered (got %s, want %s)", ErrChecksumMismatch, rel, gotBinSHA, expBinSHA)
 		}
+	} else {
+		// Reject legacy or incomplete pending records that lack recorded integrity digests.
+		return fmt.Errorf("%w: staged version %s missing PendingBinarySHA256 integrity record", ErrMissingChecksum, state.PendingVersion)
 	}
 	manifest := state.PendingPayloadManifest
 	if len(manifest) == 0 && state.OwnedVersions != nil {
 		manifest = state.OwnedVersions[state.PendingVersion].PayloadManifest
 	}
-	if len(manifest) > 0 {
-		if err := verifyPayloadManifest(verDir, manifest); err != nil {
-			return err
-		}
+	if len(manifest) == 0 {
+		return fmt.Errorf("%w: staged version %s missing payload manifest integrity record", ErrMissingChecksum, state.PendingVersion)
+	}
+	if err := verifyPayloadManifest(verDir, manifest); err != nil {
+		return err
 	}
 	return nil
+}
+
+func (m *Manager) writeStateViaRoot(toolRoot *os.Root, state ToolState) error {
+	if m != nil && m.writeStateHook != nil {
+		return m.writeStateHook(toolRoot, state)
+	}
+	return writeStateToToolRoot(toolRoot, state)
+}
+
+// preserveVerifiedBaseline ensures that a prior/legacy ActiveVersion (with no
+// PendingVerificationVersion and no recorded LastKnownGoodVersion) is promoted
+// into LastKnownGoodVersion before an upgrade overwrites ActiveVersion, provided
+// its directory and binary still pass integrity/executability validation on disk.
+func preserveVerifiedBaseline(toolRoot *os.Root, canonToolDir string, prev ToolState, next *ToolState) {
+	if prev.ActiveVersion == "" || prev.PendingVerificationVersion != "" || next.LastKnownGoodVersion != "" {
+		return
+	}
+	if validateSegment(prev.ActiveVersion) != nil {
+		return
+	}
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, prev.ActiveVersion)
+	if err != nil || !exists {
+		return
+	}
+	verDir := filepath.Join(canonToolDir, prev.ActiveVersion)
+	if prev.ActiveBinary != "" {
+		binPath, joinErr := safeJoin(verDir, prev.ActiveBinary)
+		if joinErr != nil || validateManagedExecutableWithinDir(verDir, binPath, runtime.GOOS) != nil {
+			return
+		}
+	}
+	next.LastKnownGoodVersion = prev.ActiveVersion
+	next.LastKnownGoodBinary = prev.ActiveBinary
+	next.LastKnownGoodSHA256 = prev.SHA256
+	next.LastKnownGoodBinarySHA256 = prev.ActiveBinarySHA256
 }
 
 func (m *Manager) pendingBinaryPath(spec ToolSpec, state ToolState) string {
@@ -864,19 +910,23 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than active %q", ErrDowngradeRejected, version, prevState.ActiveVersion)
 	}
 
+	canonToolsDir := filepath.Dir(canonToolDir)
 	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, version)
 	if err != nil {
 		return ToolState{}, err
 	}
 	unpackRel := filepath.Join(stagingName, "unpacked")
+	if err := writeOwnedDirMarker(filepath.Join(canonToolDir, unpackRel), canonToolsDir, toolID, version); err != nil {
+		return ToolState{}, err
+	}
+	backupRel := filepath.Join(stagingName, "pending-backup")
 	if exists {
-		if !isVersionOwnedByState(prevState, version) {
+		if !isVersionOwned(toolRoot, canonToolDir, canonToolsDir, prevState, toolID, version) {
 			return ToolState{}, fmt.Errorf("%w: %s/%s", ErrUnownedVersionDirConflict, toolID, version)
 		}
 		if coord.isVersionInUse(version) {
 			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrToolInUse, version)
 		}
-		backupRel := filepath.Join(stagingName, "pending-backup")
 		if err := toolRoot.Rename(version, backupRel); err != nil {
 			return ToolState{}, err
 		}
@@ -906,7 +956,12 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 		BinarySHA256:    binSHA,
 		PayloadManifest: payloadManifest,
 	}
-	if err := writeStateToToolRoot(toolRoot, nextState); err != nil {
+	if err := m.writeStateViaRoot(toolRoot, nextState); err != nil {
+		// Roll back directory placement on state.json write failure so retry succeeds cleanly.
+		_ = toolRoot.RemoveAll(version)
+		if exists {
+			_ = toolRoot.Rename(backupRel, version)
+		}
 		return ToolState{}, err
 	}
 	m.stateVersion.Add(1)
@@ -914,7 +969,7 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 		for _, p := range pruned {
 			delete(nextState.OwnedVersions, p)
 		}
-		_ = writeStateToToolRoot(toolRoot, nextState)
+		_ = m.writeStateViaRoot(toolRoot, nextState)
 	}
 	return nextState, nil
 }
@@ -950,19 +1005,23 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than active %q", ErrDowngradeRejected, version, prevState.ActiveVersion)
 	}
 
+	canonToolsDir := filepath.Dir(canonToolDir)
 	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, version)
 	if err != nil {
 		return ToolState{}, err
 	}
 	unpackRel := filepath.Join(stagingName, "unpacked")
+	if err := writeOwnedDirMarker(filepath.Join(canonToolDir, unpackRel), canonToolsDir, toolID, version); err != nil {
+		return ToolState{}, err
+	}
+	backupRel := filepath.Join(stagingName, "prev-backup")
 	if exists {
-		if !isVersionOwnedByState(prevState, version) {
+		if !isVersionOwned(toolRoot, canonToolDir, canonToolsDir, prevState, toolID, version) {
 			return ToolState{}, fmt.Errorf("%w: %s/%s", ErrUnownedVersionDirConflict, toolID, version)
 		}
 		if coord.isVersionInUse(version) && prevState.ActiveVersion != version {
 			return ToolState{}, fmt.Errorf("%w: version %s is currently in use", ErrToolInUse, version)
 		}
-		backupRel := filepath.Join(stagingName, "prev-backup")
 		if err := toolRoot.Rename(version, backupRel); err != nil {
 			return ToolState{}, err
 		}
@@ -979,13 +1038,14 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	nextState := prevState
 	nextState.ToolID = toolID
 	if prevState.ActiveVersion != "" && prevState.ActiveVersion != version {
+		if markPendingVer {
+			preserveVerifiedBaseline(toolRoot, canonToolDir, prevState, &nextState)
+			nextState.PendingVerificationVersion = version
+		}
 		nextState.PreviousVersion = prevState.ActiveVersion
 		nextState.PreviousBinary = prevState.ActiveBinary
 		nextState.PreviousSHA256 = prevState.SHA256
 		nextState.PreviousBinarySHA256 = prevState.ActiveBinarySHA256
-		if markPendingVer {
-			nextState.PendingVerificationVersion = version
-		}
 	}
 	nextState.ActiveVersion = version
 	nextState.ActiveBinary = relBinary
@@ -1009,7 +1069,12 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	if nextState.LatestAvailableVersion == version {
 		nextState.LatestAvailableDownload = nil
 	}
-	if err := writeStateToToolRoot(toolRoot, nextState); err != nil {
+	if err := m.writeStateViaRoot(toolRoot, nextState); err != nil {
+		// Roll back directory placement on state.json write failure so retry succeeds cleanly.
+		_ = toolRoot.RemoveAll(version)
+		if exists {
+			_ = toolRoot.Rename(backupRel, version)
+		}
 		return ToolState{}, err
 	}
 	m.stateVersion.Add(1)
@@ -1017,7 +1082,7 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		for _, p := range pruned {
 			delete(nextState.OwnedVersions, p)
 		}
-		_ = writeStateToToolRoot(toolRoot, nextState)
+		_ = m.writeStateViaRoot(toolRoot, nextState)
 	}
 	return nextState, nil
 }
@@ -1097,6 +1162,7 @@ func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() er
 
 	next := state
 	if state.ActiveVersion != "" && state.ActiveVersion != state.PendingVersion {
+		preserveVerifiedBaseline(toolRoot, canonToolDir, state, &next)
 		next.PreviousVersion = state.ActiveVersion
 		next.PreviousBinary = state.ActiveBinary
 		next.PreviousSHA256 = state.SHA256
@@ -1392,9 +1458,33 @@ func (m *Manager) StageLatest(ctx context.Context, spec ToolSpec, progress func(
 	return m.installOrStageLatest(ctx, spec, installOptions{stageOnly: true}, "", progress)
 }
 
+// shouldUsePackageInstaller reports whether spec should install via
+// installFromPackage (with verified npm/PyPI/Go integrity) instead of direct
+// binary archive extraction. Standard registry providers (NPMRegistryProvider,
+// PyPIReleaseProvider, GoProxyReleaseProvider, CompositeReleaseProvider) route
+// package-preferred tools through installFromPackage even when injected via
+// WithReleaseProvider.
+func (m *Manager) shouldUsePackageInstaller(spec ToolSpec) bool {
+	if spec.PackageInstall == nil {
+		return false
+	}
+	if !spec.PackageInstall.PreferPackage && hasConfiguredReleaseSource(spec) {
+		return false
+	}
+	if !m.customProvider {
+		return true
+	}
+	switch m.provider.(type) {
+	case *NPMRegistryProvider, *PyPIReleaseProvider, *GoProxyReleaseProvider, *CompositeReleaseProvider:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
-	if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || !hasConfiguredReleaseSource(spec)) {
-		if targetVersion == "" && m.provider != nil {
+	if m.shouldUsePackageInstaller(spec) {
+		if targetVersion == "" && m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
 			if info, err := m.provider.LatestRelease(ctx, spec); err == nil && info.Version != "" {
 				targetVersion = info.Version
 			}
@@ -1407,6 +1497,67 @@ func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts 
 		}
 		return ToolState{}, ErrNoReleaseProvider
 	}
+
+	// When provider supports ordered multi-source candidates (e.g. OpenVSX -> Maven),
+	// try each candidate in canonical order so missing digests or transient failures
+	// on the primary source automatically fall back to the next trusted source.
+	if cp, ok := m.provider.(CandidateReleaseProvider); ok {
+		candidates, err := cp.CandidateReleases(ctx, spec)
+		if err != nil {
+			if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {
+				if state, pkgErr := m.installFromPackage(ctx, spec, opts, targetVersion, progress); pkgErr == nil {
+					return state, nil
+				} else {
+					return ToolState{}, fmt.Errorf("%v (package fallback failed: %w)", err, pkgErr)
+				}
+			}
+			return ToolState{}, err
+		}
+		var (
+			candErrs   []error
+			verOnlyVer string
+		)
+		for _, info := range candidates {
+			if ctx.Err() != nil {
+				return ToolState{}, ctx.Err()
+			}
+			if info.Asset == nil {
+				if verOnlyVer == "" && info.Version != "" {
+					verOnlyVer = info.Version
+				}
+				continue
+			}
+			asset := *info.Asset
+			if asset.Version == "" {
+				asset.Version = info.Version
+			}
+			state, instErr := m.installOrStage(ctx, spec, asset, opts, progress)
+			if instErr == nil {
+				return state, nil
+			}
+			// Non-recoverable policy/boundary/cancel errors stop immediately.
+			if ctx.Err() != nil ||
+				errors.Is(instErr, ErrPolicyCanceled) ||
+				errors.Is(instErr, ErrUnsafeToolBoundary) ||
+				errors.Is(instErr, ErrUnownedVersionDirConflict) ||
+				errors.Is(instErr, ErrVersionPinned) {
+				return ToolState{}, instErr
+			}
+			candErrs = append(candErrs, instErr)
+		}
+		if !m.customProvider && spec.PackageInstall != nil && len(candErrs) == 0 {
+			tv := targetVersion
+			if tv == "" {
+				tv = verOnlyVer
+			}
+			return m.installFromPackage(ctx, spec, opts, tv, progress)
+		}
+		if len(candErrs) > 0 {
+			return ToolState{}, errors.Join(candErrs...)
+		}
+		return ToolState{}, fmt.Errorf("release for %s has no downloadable asset", spec.ID)
+	}
+
 	info, err := m.provider.LatestRelease(ctx, spec)
 	if err != nil {
 		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {

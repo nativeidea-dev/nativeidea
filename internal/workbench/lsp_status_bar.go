@@ -267,7 +267,7 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 			snap.current = append(snap.current, row)
 			seen["gopls"] = true
 		} else {
-			plan := w.selectLSPForFile(tree, b.fileType, snap.filePath)
+			plan := w.selectLSPForFileWithResolver(tree, b.fileType, snap.filePath, w.resolveLSPServerNonBlocking)
 			selected := plan.ActiveServers()
 			if len(selected) == 0 && plan.Primary != nil {
 				selected = append(selected, *plan.Primary)

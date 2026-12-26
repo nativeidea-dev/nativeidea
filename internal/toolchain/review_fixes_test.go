@@ -247,6 +247,7 @@ func TestP0BoundarySymlinkToolDirParentDirAndJunction(t *testing.T) {
 		if r := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); r.Action != SyncUpgraded {
 			t.Fatalf("upgrade v2 = %+v", r)
 		}
+		mgr.ConfirmVersionHealthy("ruff", "2.0.0")
 		provider.setRelease("ruff", "3.0.0", makeValidTestExecutablePayload("3.0.0"))
 		now = now.Add(2 * time.Hour)
 		if r := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); r.Action != SyncUpgraded {
@@ -694,6 +695,7 @@ func TestP1_2bDualManagerSharedRootDedupRefcountAndFlightIsolation(t *testing.T)
 	if _, err := os.Stat(v1Dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected released v1.0.0 to be pruned on next upgrade, stat err=%v", err)
 	}
+	mgr2.ConfirmVersionHealthy("ruff", "4.0.0")
 
 	// 3. Policy-incompatible requests (pinned vs unpinned) MUST NOT share a flight!
 	provider.setRelease("ruff", "5.0.0", makeValidTestExecutablePayload("5.0.0"))
@@ -728,6 +730,7 @@ func TestP1_2bDualManagerSharedRootDedupRefcountAndFlightIsolation(t *testing.T)
 	if unpinnedRes.Action != SyncUpgraded || unpinnedRes.State.ActiveVersion != "5.0.0" {
 		t.Fatalf("unpinned upgrade = %+v, want 5.0.0", unpinnedRes)
 	}
+	mgr1.ConfirmVersionHealthy("ruff", "5.0.0")
 
 	// 4. Canceling flight is evicted so an immediately following caller does NOT inherit cancellation.
 	provider.setRelease("ruff", "6.0.0", makeValidTestExecutablePayload("6.0.0"))

@@ -761,53 +761,76 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		if isPythonConfig(config) {
 			var releaseDebugpy = func() {}
 			var managedDebugpyVer string
-			if !isPythonRemoteConfig(config) && pyPlan.mgr != nil {
+			var pre preResolvedDebugpy
+			needsLocalAdapter := !pyPlan.remote || pyPlan.attach.Listen
+			if needsLocalAdapter && pyPlan.mgr != nil && pyPlan.err == nil && pyPlan.factory == nil {
 				w.tryActivatePendingToolInBackground("debugpy")
-				if spec, ok := toolchain.LookupSpec("debugpy"); ok {
-					res, releaseVer := pyPlan.mgr.ResolveAndAcquire(spec, toolchain.ResolveOptions{
-						ProjectRoot:       pyPlan.projectRoot,
-						GlobalCustomPath:  pyPlan.globalCustomPath,
-						ProjectCustomPath: pyPlan.projCustomPath,
-					})
-					if res.Found && res.Source == toolchain.SourceIDEManaged {
-						// Only hold local occupancy when managed debugpy will actually be used
-						// (i.e. project interpreter does not already provide debugpy).
-						if hasMod, _ := workspace.PythonModuleExists(ctx, pyPlan.launch.Python, "debugpy", true); !hasMod {
-							managedDebugpyVer = res.Version
+				targetPy := pyPlan.launch.Python
+				if pyPlan.remote {
+					targetPy = pyPlan.attach.Python
+				}
+				// Atomically resolve + acquire following strict priority:
+				// Custom -> project Python with debugpy -> ProjectEnv -> SystemPATH -> IDE-managed.
+				resPy, resCmd, ver, src, relVer, found := resolveAndAcquireDebugpyAdapter(pyPlan)
+				switch {
+				case found && src == toolchain.SourceCustom:
+					pre = preResolvedDebugpy{set: true, adapterPy: resPy, adapterCmd: resCmd}
+					if ver != "" {
+						managedDebugpyVer = ver
+						localRelease := w.acquireActiveLocalTool("debugpy", "")
+						releaseDebugpy = func() {
+							relVer()
+							localRelease()
+						}
+					} else {
+						releaseDebugpy = relVer
+					}
+				default:
+					if hasMod, _ := workspace.PythonModuleExists(ctx, targetPy, "debugpy", true); hasMod {
+						relVer()
+						pre = preResolvedDebugpy{set: true, adapterPy: targetPy}
+					} else if found {
+						pre = preResolvedDebugpy{set: true, adapterPy: resPy, adapterCmd: resCmd}
+						if src == toolchain.SourceIDEManaged && ver != "" {
+							managedDebugpyVer = ver
 							localRelease := w.acquireActiveLocalTool("debugpy", "")
 							releaseDebugpy = func() {
-								releaseVer()
+								relVer()
 								localRelease()
 							}
 						} else {
-							releaseVer()
+							releaseDebugpy = relVer
 						}
 					} else {
-						releaseVer()
+						relVer()
+						pre = preResolvedDebugpy{set: true, adapterPy: targetPy}
 					}
 				}
 			}
 			defer releaseDebugpy()
-			client, pythonLaunchFn, pythonBanner, err = startPythonDebugClientFromPlan(ctx, pyPlan, root, breakpoints, grace)
+			client, pythonLaunchFn, pythonBanner, err = startPythonDebugClientFromPlanWithAdapter(ctx, pyPlan, root, breakpoints, grace, pre)
 			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					finish(tr.ExecutionStopped())
+					return
+				}
 				if managedDebugpyVer != "" {
 					w.handleManagedToolStartFailure("debugpy", managedDebugpyVer, true)
 				}
-				if ctx.Err() != nil {
-					finish(tr.ExecutionStopped())
-				} else {
-					finish(tr.DebugFailed(err.Error()))
-				}
+				finish(tr.DebugFailed(err.Error()))
 				return
 			}
 			if managedDebugpyVer != "" {
+				launchedVer := managedDebugpyVer
 				origLaunch := pythonLaunchFn
 				pythonLaunchFn = func(setupCtx context.Context) error {
 					launchErr := origLaunch(setupCtx)
 					if launchErr != nil {
-						w.handleManagedToolStartFailure("debugpy", managedDebugpyVer, true)
+						if ctx.Err() == nil && !errors.Is(launchErr, context.Canceled) {
+							w.handleManagedToolStartFailure("debugpy", launchedVer, true)
+						}
 					} else if pyPlan.mgr != nil {
-						pyPlan.mgr.ConfirmVersionHealthy("debugpy", managedDebugpyVer)
+						pyPlan.mgr.ConfirmVersionHealthy("debugpy", launchedVer)
 					}
 					return launchErr
 				}

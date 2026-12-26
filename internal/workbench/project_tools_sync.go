@@ -116,20 +116,23 @@ type liveToolPolicyState struct {
 	pinnedByKey       map[string]string
 	customByKey       map[string]bool
 	toolAdapterKeys   map[string][]string
+	demandsByProject  map[string]map[string][]string
+	activeDemandSnap  *projectToolSyncSnapshot
 	policyGen         uint64
 }
 
 func (w *workbench) ensureLiveToolPolicy() *liveToolPolicyState {
 	if w.liveToolPolicy == nil {
 		w.liveToolPolicy = &liveToolPolicyState{
-			trustedRoots:    make(map[string]bool),
-			disabledTools:   make(map[string]bool),
-			pinnedTools:     make(map[string]string),
-			customTools:     make(map[string]bool),
-			disabledByKey:   make(map[string]bool),
-			pinnedByKey:     make(map[string]string),
-			customByKey:     make(map[string]bool),
-			toolAdapterKeys: make(map[string][]string),
+			trustedRoots:     make(map[string]bool),
+			disabledTools:    make(map[string]bool),
+			pinnedTools:      make(map[string]string),
+			customTools:      make(map[string]bool),
+			disabledByKey:    make(map[string]bool),
+			pinnedByKey:      make(map[string]string),
+			customByKey:      make(map[string]bool),
+			toolAdapterKeys:  make(map[string][]string),
+			demandsByProject: make(map[string]map[string][]string),
 		}
 	}
 	return w.liveToolPolicy
@@ -252,14 +255,26 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 		}
 	}
 
+	activeTree := w.project.GetUntracked()
+	var activeSnap *projectToolSyncSnapshot
+	if activeTree != nil && activeTree.root != nil {
+		s := w.captureProjectToolSyncSnapshot(activeTree, 0)
+		activeSnap = &s
+	}
+
 	lp.mu.Lock()
 	if root != "" {
 		lp.trustedRoots[root] = trusted
 	}
-	if active := w.project.GetUntracked(); active != nil && active.root != nil {
-		lp.activeProjectRoot = active.root.Path
+	if activeTree != nil && activeTree.root != nil {
+		lp.activeProjectRoot = activeTree.root.Path
+		lp.activeDemandSnap = activeSnap
+		// Drop cached demands for active project whenever preferences/project switch
+		// occurs so checkPendingPromotionPolicy recomputes fresh demands on-demand.
+		delete(lp.demandsByProject, activeTree.root.Path)
 	} else {
 		lp.activeProjectRoot = root
+		lp.activeDemandSnap = nil
 	}
 	lp.disabledTools = disabled
 	lp.pinnedTools = pinned
@@ -313,9 +328,16 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 	return nil
 }
 
-// checkPendingPromotionPolicy returns nil only when pendingVersion of toolID is
-// authorized for promotion under current trust, disable, custom, and pin policies
-// across BOTH toolID and its mapped server/adapter keys.
+// checkPendingPromotionPolicy returns nil ONLY when pendingVersion of toolID is
+// authorized for promotion under the CURRENTLY ACTIVE AND TRUSTED project's
+// actual tool demand set:
+//   - Active project exists and is trusted;
+//   - Active project actually demands toolID (unrelated projects cannot promote
+//     tools demanded only by another/untrusted project);
+//   - At least one adapter/server key ACTUALLY demanded by the active project
+//     for toolID is not disabled, not custom-overridden, and satisfies pin
+//     constraints (e.g. disabling rust-codelldb in a Rust-only project blocks
+//     codelldb promotion even though cpp-codelldb is enabled by default).
 func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) error {
 	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
 		return toolchain.ErrPolicyCanceled
@@ -323,38 +345,82 @@ func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) e
 	if w.isToolActive(toolID) {
 		return toolchain.ErrToolInUse
 	}
-	if lp := w.liveToolPolicy; lp != nil {
-		lp.mu.RLock()
-		activeRoot := lp.activeProjectRoot
-		trusted := activeRoot != "" && lp.trustedRoots[activeRoot]
-		disabled := lp.disabledTools[toolID]
-		custom := lp.customTools[toolID]
-		pin := lp.pinnedTools[toolID]
-		keys := slices.Clone(lp.toolAdapterKeys[toolID])
-		anyKeyDisabled := false
-		allKeysBlocked := len(keys) > 0
-		for _, k := range keys {
-			if kp := lp.pinnedByKey[k]; kp != "" && pendingVersion != "" && kp != pendingVersion {
-				lp.mu.RUnlock()
-				return toolchain.ErrVersionPinned
+	lp := w.liveToolPolicy
+	if lp == nil {
+		return toolchain.ErrPolicyCanceled
+	}
+	lp.mu.RLock()
+	activeRoot := lp.activeProjectRoot
+	trusted := activeRoot != "" && lp.trustedRoots[activeRoot]
+	demands, hasDemands := lp.demandsByProject[activeRoot]
+	var snapCopy *projectToolSyncSnapshot
+	if !hasDemands && lp.activeDemandSnap != nil && lp.activeDemandSnap.projectRoot == activeRoot {
+		cp := *lp.activeDemandSnap
+		snapCopy = &cp
+	}
+	lp.mu.RUnlock()
+
+	if !trusted {
+		return lsp.ErrUntrustedProject
+	}
+	if !hasDemands && snapCopy != nil {
+		langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
+			context.Background(),
+			snapCopy.projectRoot,
+			snapCopy.openFiles,
+			snapCopy.openLanguages,
+			snapCopy.fileTypes,
+			snapCopy.managedToolsDir,
+		)
+		computed := computeProjectToolDemands(*snapCopy, langs, markerDirs)
+		lp.mu.Lock()
+		if lp.activeProjectRoot == activeRoot {
+			if lp.demandsByProject == nil {
+				lp.demandsByProject = make(map[string]map[string][]string)
 			}
-			kBlocked := lp.disabledByKey[k] || lp.customByKey[k]
-			if kBlocked {
-				anyKeyDisabled = true
-			} else {
-				allKeysBlocked = false
-			}
+			lp.demandsByProject[activeRoot] = computed
 		}
-		lp.mu.RUnlock()
-		if !trusted {
-			return lsp.ErrUntrustedProject
+		lp.mu.Unlock()
+		demands = computed
+	}
+
+	lp.mu.RLock()
+	defer lp.mu.RUnlock()
+	if lp.activeProjectRoot != activeRoot || !lp.trustedRoots[activeRoot] {
+		return lsp.ErrUntrustedProject
+	}
+	if lp.disabledTools[toolID] || lp.customTools[toolID] {
+		return toolchain.ErrPolicyCanceled
+	}
+	if pin := lp.pinnedTools[toolID]; pin != "" && pendingVersion != "" && pin != pendingVersion {
+		return toolchain.ErrVersionPinned
+	}
+
+	demandedKeys := demands[toolID]
+	if len(demandedKeys) == 0 {
+		// Current active trusted project does not demand this tool at all.
+		return toolchain.ErrPolicyCanceled
+	}
+	var (
+		hasEligibleKey bool
+		blockedByPin   bool
+	)
+	for _, k := range demandedKeys {
+		if lp.disabledByKey[k] || lp.customByKey[k] {
+			continue
 		}
-		if disabled || custom || (len(keys) == 1 && anyKeyDisabled) || allKeysBlocked {
-			return toolchain.ErrPolicyCanceled
+		if kp := lp.pinnedByKey[k]; kp != "" && pendingVersion != "" && kp != pendingVersion {
+			blockedByPin = true
+			continue
 		}
-		if pin != "" && pendingVersion != "" && pin != pendingVersion {
+		hasEligibleKey = true
+		break
+	}
+	if !hasEligibleKey {
+		if blockedByPin {
 			return toolchain.ErrVersionPinned
 		}
+		return toolchain.ErrPolicyCanceled
 	}
 	return nil
 }
@@ -538,6 +604,10 @@ func (w *workbench) tryActivatePendingToolInBackground(toolID string) bool {
 	return true
 }
 
+// cachedJavaDebugBundleJAR never performs synchronous disk I/O on the NSGo
+// engine goroutine: on first call or stale stateVersion, it schedules a
+// background refresh (which bumps lspRevision if a bundle is found) and returns
+// the last known cached path immediately.
 func (w *workbench) cachedJavaDebugBundleJAR() string {
 	if w == nil {
 		return ""
@@ -548,17 +618,46 @@ func (w *workbench) cachedJavaDebugBundleJAR() string {
 	loaded := w.javaDebugBundleCacheLoaded
 	cachedVer := w.javaDebugBundleCacheVer
 	cachedPath := w.javaDebugBundleCachePath
+	pending := w.javaDebugBundleCachePending
 	w.javaDebugBundleCacheMu.RUnlock()
 	if loaded && cachedVer == curVer {
 		return cachedPath
 	}
-	if loaded {
-		// Stale-while-revalidate off engine thread.
-		go w.refreshJavaDebugBundleCacheInBackground()
-		return cachedPath
+	if !pending {
+		w.javaDebugBundleCacheMu.Lock()
+		if !w.javaDebugBundleCachePending {
+			w.javaDebugBundleCachePending = true
+			go w.refreshJavaDebugBundleCacheAndNotify()
+		}
+		w.javaDebugBundleCacheMu.Unlock()
 	}
-	// First load: compute once and cache.
-	return w.refreshJavaDebugBundleCacheInBackground()
+	return cachedPath
+}
+
+func (w *workbench) refreshJavaDebugBundleCacheAndNotify() {
+	if w == nil || w.disposedAtomic.Load() {
+		return
+	}
+	w.javaDebugBundleCacheMu.RLock()
+	prev := w.javaDebugBundleCachePath
+	w.javaDebugBundleCacheMu.RUnlock()
+
+	jarPath := w.refreshJavaDebugBundleCacheInBackground()
+
+	w.javaDebugBundleCacheMu.Lock()
+	w.javaDebugBundleCachePending = false
+	w.javaDebugBundleCacheMu.Unlock()
+
+	if jarPath != prev && w.cx != nil {
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() {
+				return
+			}
+			if w.lspRevision != nil {
+				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
+	}
 }
 
 func (w *workbench) refreshJavaDebugBundleCacheInBackground() string {
@@ -1063,6 +1162,15 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 	if ctx.Err() != nil {
 		return
 	}
+	if lp := w.liveToolPolicy; lp != nil && snap.projectRoot != "" {
+		demands := computeProjectToolDemands(snap, languages, markerDirs)
+		lp.mu.Lock()
+		if lp.demandsByProject == nil {
+			lp.demandsByProject = make(map[string]map[string][]string)
+		}
+		lp.demandsByProject[snap.projectRoot] = demands
+		lp.mu.Unlock()
+	}
 
 	fullFP := fp + "|" + plan.policyFingerprint
 	ts := tree.toolSync
@@ -1480,6 +1588,122 @@ func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSync
 		requests:          out,
 		policyFingerprint: strings.Join(fpParts, ";"),
 	}
+}
+
+// computeProjectToolDemands returns the exact map of toolID -> demanded
+// server/adapter keys for a project's detected languages WITHOUT touching
+// toolchain.Manager locks (so it is safe to call from policyCheck callbacks
+// inside ActivatePendingWithPolicy).
+func computeProjectToolDemands(snap projectToolSyncSnapshot, languages, markerDirs []string) map[string][]string {
+	demands := make(map[string][]string)
+	if len(languages) == 0 {
+		return demands
+	}
+	addDemand := func(toolID, key string) {
+		if toolID == "" || key == "" {
+			return
+		}
+		if !slices.Contains(demands[toolID], key) {
+			demands[toolID] = append(demands[toolID], key)
+		}
+	}
+
+	catalog := make([]lsp.ServerSpec, len(defaultLSPCatalog), len(defaultLSPCatalog)+len(snap.lspGlobal.CustomServers))
+	copy(catalog, defaultLSPCatalog)
+	for _, cs := range snap.lspGlobal.CustomServers {
+		norm := cs.Normalize()
+		norm.Custom = true
+		catalog = append(catalog, norm)
+	}
+	// Pure non-locking resolver: demand determination depends on project
+	// languages, markers, and overrides — never on toolchain.Manager.mu.
+	noopResolve := func(_ lsp.ServerSpec, _ toolchain.ResolveOptions) toolchain.Resolution {
+		return toolchain.Resolution{}
+	}
+
+	selectedLSP := make(map[string]bool)
+	for _, lang := range languages {
+		projPrimary := maps.Clone(snap.lspProject.PrimaryByLang)
+		projOverrides := cloneLSPServerConfigMap(snap.lspProject.Overrides)
+		projPrimary, projOverrides = resolveBridgedLSPSelection(snap.projectRoot, lang, snap.bridgeInputs, projPrimary, projOverrides)
+
+		selPlan := lsp.SelectServers(lsp.SelectionRequest{
+			LanguageID:       lang,
+			ProjectRoot:      snap.projectRoot,
+			MarkerRoots:      markerDirs,
+			Catalog:          catalog,
+			ProjectPrimary:   projPrimary,
+			GlobalPrimary:    snap.lspGlobal.PrimaryByLang,
+			ProjectOverrides: projOverrides,
+			GlobalOverrides:  snap.lspGlobal.Overrides,
+			Resolver:         noopResolve,
+		})
+		for _, entry := range selPlan.Candidates {
+			spec := entry.Spec
+			if spec.Custom || spec.ToolID == "" {
+				continue
+			}
+			if _, trusted := toolchain.LookupSpec(spec.ToolID); !trusted {
+				continue
+			}
+			if entry.Active {
+				selectedLSP[spec.ID] = true
+				addDemand(spec.ToolID, spec.ID)
+			} else if entry.Disabled && entry.Spec.Role == lsp.RolePrimary {
+				addDemand(spec.ToolID, spec.ID)
+			}
+		}
+	}
+
+	for _, lang := range languages {
+		adapter, ok := findDAPAdapterForLanguage(snap.dapSpecs, lang)
+		if !ok {
+			continue
+		}
+		if adapter.ID == "java-debug" && !selectedLSP["jdtls"] {
+			continue
+		}
+		toolID := selectDAPToolIDForDemand(snap, adapter)
+		if toolID == "" {
+			continue
+		}
+		if _, trusted := toolchain.LookupSpec(toolID); !trusted {
+			continue
+		}
+		addDemand(toolID, adapter.ID)
+	}
+	return demands
+}
+
+func selectDAPToolIDForDemand(snap projectToolSyncSnapshot, adapter dapclient.AdapterSpec) string {
+	switch adapter.ID {
+	case "cpp-codelldb":
+		switch snap.cppPrefs.PreferredDebugger {
+		case "disabled":
+			return ""
+		case "codelldb":
+			return "codelldb"
+		case "gdb":
+			return "gdb"
+		case "lldb-dap":
+			return "lldb-dap"
+		}
+		if snap.cppPrefs.LLDBDAPPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.cppPrefs.LLDBDAPPath, snap.managedToolsDir) {
+			return "lldb-dap"
+		}
+		if snap.cppPrefs.GDBPath != "" && !toolchain.IsThirdPartyIDEToolPath(snap.cppPrefs.GDBPath, snap.managedToolsDir) {
+			return "gdb"
+		}
+	case "dart-debug":
+		return ""
+	}
+	if adapter.ToolID != "" {
+		return adapter.ToolID
+	}
+	if all := adapter.AllToolIDs(); len(all) > 0 {
+		return all[0]
+	}
+	return ""
 }
 
 func findDAPAdapterForLanguage(specs []dapclient.AdapterSpec, lang string) (dapclient.AdapterSpec, bool) {

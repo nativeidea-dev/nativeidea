@@ -700,7 +700,56 @@ func (w *workbench) resolveLSPServer(spec lsp.ServerSpec, opts toolchain.Resolve
 	return res
 }
 
+// ancestorDirsWithinRoot walks upward from the directory containing filePath up
+// to (and excluding) projectRoot, returning nested subproject directories from
+// nearest to farthest so marker-gated auxiliary servers (such as Ruff in a
+// nested monorepo submodule sub-a/ruff.toml) activate for files under sub-a/
+// without leaking to sibling directories like sub-b/.
+func ancestorDirsWithinRoot(projectRoot, filePath string) []string {
+	projectRoot = strings.TrimSpace(projectRoot)
+	filePath = strings.TrimSpace(filePath)
+	if projectRoot == "" || filePath == "" {
+		return nil
+	}
+	cleanRoot := filepath.Clean(projectRoot)
+	absFile := filePath
+	if !filepath.IsAbs(absFile) {
+		absFile = filepath.Join(cleanRoot, absFile)
+	}
+	absFile = filepath.Clean(absFile)
+	rel, err := filepath.Rel(cleanRoot, absFile)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil
+	}
+	var dirs []string
+	cur := filepath.Dir(absFile)
+	for cur != "" && cur != cleanRoot {
+		relDir, rErr := filepath.Rel(cleanRoot, cur)
+		if rErr != nil || relDir == "." || strings.HasPrefix(relDir, "..") {
+			break
+		}
+		dirs = append(dirs, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return dirs
+}
+
 func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath string) lsp.SelectionPlan {
+	return w.selectLSPForFileWithResolver(tree, languageID, relPath, w.resolveLSPServer)
+}
+
+func (w *workbench) selectLSPForFileWithResolver(
+	tree *projectTree,
+	languageID, relPath string,
+	resolver func(lsp.ServerSpec, toolchain.ResolveOptions) toolchain.Resolution,
+) lsp.SelectionPlan {
+	if resolver == nil {
+		resolver = w.resolveLSPServer
+	}
 	toolsDir := w.toolchainManager().ToolsDir()
 	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
 	var project languageServersProjectPreferences
@@ -720,12 +769,13 @@ func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath stri
 		LanguageID:       languageID,
 		FilePath:         relPath,
 		ProjectRoot:      root,
+		MarkerRoots:      ancestorDirsWithinRoot(root, relPath),
 		Catalog:          w.lspCatalog(global.CustomServers),
 		ProjectPrimary:   projectPrimary,
 		GlobalPrimary:    global.PrimaryByLang,
 		ProjectOverrides: projectOverrides,
 		GlobalOverrides:  global.Overrides,
-		Resolver:         w.resolveLSPServer,
+		Resolver:         resolver,
 		MatchMarkers:     matchMarkers,
 	})
 }
@@ -783,8 +833,23 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		}
 
 		// Sync open LSP-backed documents (open/change/close) and reconcile active sessions.
+		// Cache selection per (subprojectRoot, languageID) so nested submodule
+		// markers (e.g. sub-a/ruff.toml) activate Ruff for sub-a/app.py without
+		// falsely enabling it when only sub-b/other.py is open.
+		type subrootLangKey struct {
+			dir  string
+			lang string
+		}
 		openURIs := make(map[string]bool)
-		reconciledLangs := make(map[string]string)
+		plansByDirLang := make(map[subrootLangKey]lsp.SelectionPlan)
+		mergedByLang := make(map[string]*lsp.SelectionPlan)
+		type pendingDoc struct {
+			tab     *buffer
+			relPath string
+			version uint64
+			lang    string
+		}
+		var docs []pendingDoc
 		for _, tab := range allTabs {
 			if tab.disk == nil || tab.disk.Kind != workspace.TextFile || tab.disk.LargeText() || tab.fileType == "" || isDedicatedLSPFileType(tab.fileType) {
 				continue
@@ -792,32 +857,65 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 			relPath := tab.path.Get()
 			version := tab.version.Get()
 			lang := tab.fileType
-			serversKey, seenLang := reconciledLangs[lang]
-			if !seenLang {
-				plan := w.selectLSPForFile(tree, lang, relPath)
-				if len(plan.Candidates) == 0 {
-					reconciledLangs[lang] = ""
-					continue
-				}
-				serversKey = w.reconcileLSPSessions(tree, plan)
-				reconciledLangs[lang] = serversKey
+			dirKey := filepath.Dir(filepath.Clean(relPath))
+			key := subrootLangKey{dir: dirKey, lang: lang}
+			plan, cached := plansByDirLang[key]
+			if !cached {
+				plan = w.selectLSPForFile(tree, lang, relPath)
+				plansByDirLang[key] = plan
 			}
+			if len(plan.Candidates) == 0 {
+				continue
+			}
+			if existing, ok := mergedByLang[lang]; !ok {
+				cp := plan
+				cp.Auxiliaries = slices.Clone(plan.Auxiliaries)
+				cp.Candidates = slices.Clone(plan.Candidates)
+				mergedByLang[lang] = &cp
+			} else {
+				// Merge active auxiliary servers from any open submodule tab of this language.
+				for _, aux := range plan.Auxiliaries {
+					if !aux.Active {
+						continue
+					}
+					found := false
+					for i := range existing.Auxiliaries {
+						if existing.Auxiliaries[i].Spec.ID == aux.Spec.ID {
+							existing.Auxiliaries[i] = aux
+							found = true
+							break
+						}
+					}
+					if !found {
+						existing.Auxiliaries = append(existing.Auxiliaries, aux)
+					}
+				}
+			}
+			docs = append(docs, pendingDoc{tab: tab, relPath: relPath, version: version, lang: lang})
+		}
+
+		reconciledLangs := make(map[string]string, len(mergedByLang))
+		for lang, plan := range mergedByLang {
+			reconciledLangs[lang] = w.reconcileLSPSessions(tree, *plan)
+		}
+		for _, d := range docs {
+			serversKey := reconciledLangs[d.lang]
 			if serversKey == "" {
 				continue
 			}
-			uri := w.lspDocumentURI(tree, relPath)
+			uri := w.lspDocumentURI(tree, d.relPath)
 			openURIs[uri] = true
-			text := tab.text
+			text := d.tab.text
 			prev, alreadyOpen := tree.lsp.openedDocs[uri]
 			if !alreadyOpen || prev.serversKey != serversKey {
-				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: lang, revision: version, text: text, serversKey: serversKey}
+				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: d.lang, revision: d.version, text: text, serversKey: serversKey}
 				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = tree.lsp.router.DidOpen(ctx, uri, lang, version, text)
+					_ = tree.lsp.router.DidOpen(ctx, uri, d.lang, d.version, text)
 				})
-			} else if prev.revision != version || prev.text != text {
-				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: lang, revision: version, text: text, serversKey: serversKey}
+			} else if prev.revision != d.version || prev.text != text {
+				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: d.lang, revision: d.version, text: text, serversKey: serversKey}
 				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = tree.lsp.router.DidChange(ctx, uri, lang, version, text)
+					_ = tree.lsp.router.DidChange(ctx, uri, d.lang, d.version, text)
 				})
 			}
 		}

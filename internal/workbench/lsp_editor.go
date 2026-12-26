@@ -223,21 +223,26 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 		if toolID == "" {
 			toolID = spec.ID
 		}
-		managedVer := ""
+		initialManagedVer := ""
 		if entry.Resolution.Source == toolchain.SourceIDEManaged {
-			managedVer = entry.Resolution.Version
+			initialManagedVer = entry.Resolution.Version
 		}
-		var releaseVersion func()
-		acquireManagedRef := func() {
+		var (
+			releaseVersion func()
+			launchedVer    string
+		)
+		acquireManagedRef := func() string {
 			if releaseVersion != nil {
-				return
+				return launchedVer
 			}
 			if ver, rel := mgr.AcquireForPath(toolID, exePath); ver != "" {
-				managedVer = ver
+				launchedVer = ver
 				releaseVersion = rel
-			} else if managedVer != "" {
-				releaseVersion = mgr.AcquireVersion(toolID, managedVer)
+			} else if initialManagedVer != "" {
+				launchedVer = initialManagedVer
+				releaseVersion = mgr.AcquireVersion(toolID, initialManagedVer)
 			}
+			return launchedVer
 		}
 		session := lsp.NewSession(lsp.SessionOptions{
 			Root:            tree.root.Path,
@@ -254,7 +259,7 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 					return w.lspConfigurationSection(tree, id, section)
 				},
 				OnLogMessage: func(id, msg string) {
-					tree.lsp.appendLog(id, msg)
+					tree.lsp.appendLog(id, sanitizeSyncLogMessage(msg, toolsDir))
 				},
 			},
 			InitialConfiguration: func() any {
@@ -266,6 +271,7 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 				if state == lsp.StateStarting || state == lsp.StateRunning {
 					acquireManagedRef()
 				}
+				activeVer := launchedVer
 				var toRelease func()
 				if state == lsp.StateStopped || state == lsp.StateIdle || state == lsp.StateFailed {
 					toRelease = releaseVersion
@@ -280,12 +286,12 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 				}
 				switch state {
 				case lsp.StateRunning:
-					if managedVer != "" {
-						go mgr.ConfirmVersionHealthy(toolID, managedVer)
+					if activeVer != "" {
+						go mgr.ConfirmVersionHealthy(toolID, activeVer)
 					}
 				case lsp.StateFailed:
-					if managedVer != "" {
-						go w.handleManagedToolStartFailure(toolID, managedVer, false)
+					if activeVer != "" && !errors.Is(err, context.Canceled) && tree.lsp.trusted.Load() && !w.disposedAtomic.Load() {
+						go w.handleManagedToolStartFailure(toolID, activeVer, false)
 					}
 					if id == "jdtls" {
 						w.tryActivatePendingToolsAsync(toolID, "java-debug")
@@ -307,7 +313,7 @@ func (w *workbench) reconcileLSPSessions(tree *projectTree, plan lsp.SelectionPl
 			},
 		})
 		tree.lsp.router.AddSession(session)
-		tree.lsp.appendLog(serverID, "configured session executable="+exePath)
+		tree.lsp.appendLog(serverID, "configured session executable="+sanitizeSyncLogMessage(exePath, toolsDir))
 	}
 
 	return strings.Join(activeKeys, ";")

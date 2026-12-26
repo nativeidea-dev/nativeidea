@@ -112,6 +112,7 @@ func TestRound3P0UnownedVersionishAncestorRedirectAndNoExternalChmod(t *testing.
 		if r := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); r.Action != SyncUpgraded {
 			t.Fatalf("upgrade v2 = %+v", r)
 		}
+		mgr.ConfirmVersionHealthy("ruff", "2.0.0")
 		provider.setRelease("ruff", "3.0.0", makeValidTestExecutablePayload("3.0.0"))
 		now = now.Add(2 * time.Hour)
 		if r := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); r.Action != SyncUpgraded {
@@ -130,6 +131,7 @@ func TestRound3P0UnownedVersionishAncestorRedirectAndNoExternalChmod(t *testing.
 		}
 
 		// Now plant an unowned directory matching the NEXT candidate version 4.0.0!
+		mgr.ConfirmVersionHealthy("ruff", "3.0.0")
 		unownedV4 := filepath.Join(mgr.ToolsDir(), "ruff", "4.0.0")
 		if err := os.MkdirAll(unownedV4, 0o755); err != nil {
 			t.Fatal(err)
@@ -666,11 +668,22 @@ func TestRound3P1_5LastKnownGoodVersionAcrossRebuildAndConsecutiveUpgrades(t *te
 		t.Fatalf("upgrade v2 = %+v", r)
 	}
 
-	// Upgrade to v3.0.0 WITHOUT confirming v2 healthy -> pruning MUST preserve v1.0.0 (LastKnownGoodVersion)!
+	// While v2.0.0 is still PendingVerificationVersion (unconfirmed), automatic
+	// SyncTool MUST defer consecutive upgrades to v3.0.0!
 	provider.setRelease("ruff", "3.0.0", makeValidTestExecutablePayload("3.0.0"))
 	now = now.Add(2 * time.Hour)
-	if r := mgr1.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); r.Action != SyncUpgraded {
-		t.Fatalf("upgrade v3 = %+v", r)
+	if r := mgr1.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff"}); r.Action != SyncUpToDate || r.State.ActiveVersion != "2.0.0" {
+		t.Fatalf("expected SyncTool to defer consecutive upgrade while v2 unverified, got %+v", r)
+	}
+
+	// Even when v3.0.0 is explicitly staged and activated without confirming v2,
+	// pruning MUST preserve v1.0.0 (LastKnownGoodVersion)!
+	spec, _ := LookupSpec("ruff")
+	if _, err := mgr1.StageLatest(context.Background(), spec, nil); err != nil {
+		t.Fatalf("StageLatest v3: %v", err)
+	}
+	if _, err := mgr1.ActivatePending("ruff"); err != nil {
+		t.Fatalf("ActivatePending v3: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(mgr1.ToolsDir(), "ruff", "1.0.0")); err != nil {
 		t.Fatalf("LastKnownGoodVersion 1.0.0 was pruned during consecutive upgrades: %v", err)

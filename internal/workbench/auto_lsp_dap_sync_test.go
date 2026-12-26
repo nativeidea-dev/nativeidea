@@ -607,6 +607,10 @@ func TestAutoSyncUpgradeSuccessAndSessionSafeStagingForLSPAndDAP(t *testing.T) {
 			lldbDownloadsBefore, provider.downloads("codelldb"))
 	}
 
+	// Confirm promoted v2.0.0 healthy before testing the next idle auto-upgrade.
+	mgr.ConfirmVersionHealthy("rust-analyzer", "2.0.0")
+	mgr.ConfirmVersionHealthy("codelldb", "2.0.0")
+
 	// 5. Idle upgrade (v2.0.0 -> v3.0.0 with NO active sessions) upgrades immediately.
 	provider.setVersion("rust-analyzer", "3.0.0")
 	provider.setVersion("codelldb", "3.0.0")

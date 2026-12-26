@@ -392,6 +392,13 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 	if pin != "" {
 		return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedPinned, State: res.ManagedState, Resolution: res}
 	}
+	// P1-6: While the currently active version is still awaiting first-start
+	// health verification, defer automatic consecutive upgrades so the rollback
+	// baseline is never overwritten by chained unverified upgrades.
+	if res.ManagedState.PendingVerificationVersion != "" &&
+		res.ManagedState.PendingVerificationVersion == res.ManagedState.ActiveVersion {
+		return SyncToolResult{ToolID: spec.ID, Action: SyncUpToDate, State: res.ManagedState, Resolution: res}
+	}
 	if !m.CanCheckUpdates(spec) {
 		return SyncToolResult{ToolID: spec.ID, Action: SyncSkippedUnknown, State: res.ManagedState, Resolution: res}
 	}
@@ -467,14 +474,21 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 	var staged ToolState
 	if canReusePending {
 		staged = state
-	} else if !m.customProvider && spec.PackageInstall != nil && (spec.PackageInstall.PreferPackage || !hasConfiguredReleaseSource(spec)) {
+	} else if m.shouldUsePackageInstaller(spec) {
 		staged, err = m.installFromPackage(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress)
-	} else if state.LatestAvailableDownload != nil {
+	} else if state.LatestAvailableDownload != nil && (!requireIntegrity || hasTrustedIntegrity(*state.LatestAvailableDownload)) {
 		asset := *state.LatestAvailableDownload
 		if asset.Version == "" {
 			asset.Version = state.LatestAvailableVersion
 		}
 		staged, err = m.installOrStage(ctx, spec, asset, stageOpts, req.Progress)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, ErrPolicyCanceled) && !errors.Is(err, ErrUnsafeToolBoundary) {
+			if _, isMulti := m.provider.(CandidateReleaseProvider); isMulti {
+				if fbStaged, fbErr := m.installOrStageLatest(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress); fbErr == nil {
+					staged, err = fbStaged, nil
+				}
+			}
+		}
 	} else {
 		staged, err = m.installOrStageLatest(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress)
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -86,11 +87,19 @@ func newDefaultReleaseProvider(client *http.Client, mirrorPrefix func() string, 
 	}
 }
 
-// LatestRelease resolves the latest downloadable release for spec by consulting
-// each applicable upstream provider in priority order.
-func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
+// CandidateReleaseProvider is optionally implemented by composite release
+// providers that can return all candidate releases in priority order so
+// integrity-enforced installs can fall back across trusted sources (e.g.
+// OpenVSX -> Maven Central) when the primary source lacks a trusted digest.
+type CandidateReleaseProvider interface {
+	CandidateReleases(ctx context.Context, spec ToolSpec) ([]ReleaseInfo, error)
+}
+
+// orderedProviders returns all applicable release providers for spec in a
+// single canonical priority order shared by query and installation.
+func (c *CompositeReleaseProvider) orderedProviders(spec ToolSpec) []ReleaseProvider {
 	if c == nil {
-		return ReleaseInfo{}, ErrNoReleaseProvider
+		return nil
 	}
 	var providers []ReleaseProvider
 	// When a tool prefers a package manager channel (npm / PyPI / Go proxy),
@@ -136,13 +145,62 @@ func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 			providers = append(providers, c.GoProxy)
 		}
 	}
+	return providers
+}
+
+// CandidateReleases queries all applicable providers for spec in canonical
+// priority order and returns every resolved candidate release.
+func (c *CompositeReleaseProvider) CandidateReleases(ctx context.Context, spec ToolSpec) ([]ReleaseInfo, error) {
+	if c == nil {
+		return nil, ErrNoReleaseProvider
+	}
+	providers := c.orderedProviders(spec)
+	if len(providers) == 0 {
+		return nil, fmt.Errorf("%w: %s has no configured release source", ErrNoReleaseProvider, spec.ID)
+	}
+	var (
+		candidates []ReleaseInfo
+		errs       []error
+	)
+	for _, p := range providers {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		info, err := p.LatestRelease(ctx, spec)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if info.Asset != nil || info.Version != "" {
+			candidates = append(candidates, info)
+		}
+	}
+	if len(candidates) > 0 {
+		return candidates, nil
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("release resolution failed for %s: %w", spec.ID, errors.Join(errs...))
+	}
+	return nil, fmt.Errorf("release resolution failed for %s: no release candidates", spec.ID)
+}
+
+// LatestRelease resolves the latest downloadable release for spec by consulting
+// each applicable upstream provider in priority order, preferring the first
+// candidate with a trusted integrity digest before falling back to digest-less
+// or version-only metadata.
+func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) (ReleaseInfo, error) {
+	if c == nil {
+		return ReleaseInfo{}, ErrNoReleaseProvider
+	}
+	providers := c.orderedProviders(spec)
 	if len(providers) == 0 {
 		return ReleaseInfo{}, fmt.Errorf("%w: %s has no configured release source", ErrNoReleaseProvider, spec.ID)
 	}
 
 	var (
-		lastInfo ReleaseInfo
-		errs     []string
+		firstAsset   *ReleaseInfo
+		firstVerOnly ReleaseInfo
+		errs         []error
 	)
 	for _, p := range providers {
 		if ctx.Err() != nil {
@@ -150,20 +208,33 @@ func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 		}
 		info, err := p.LatestRelease(ctx, spec)
 		if err != nil {
-			errs = append(errs, err.Error())
+			errs = append(errs, err)
 			continue
 		}
 		if info.Asset != nil {
-			return info, nil
+			if hasTrustedIntegrity(*info.Asset) {
+				return info, nil
+			}
+			if firstAsset == nil {
+				cp := info
+				firstAsset = &cp
+			}
+			continue
 		}
-		if lastInfo.Version == "" && info.Version != "" {
-			lastInfo = info
+		if firstVerOnly.Version == "" && info.Version != "" {
+			firstVerOnly = info
 		}
 	}
-	if lastInfo.Version != "" {
-		return lastInfo, nil
+	if firstAsset != nil {
+		return *firstAsset, nil
 	}
-	return ReleaseInfo{}, fmt.Errorf("release resolution failed for %s: %s", spec.ID, strings.Join(errs, "; "))
+	if firstVerOnly.Version != "" {
+		return firstVerOnly, nil
+	}
+	if len(errs) > 0 {
+		return ReleaseInfo{}, fmt.Errorf("release resolution failed for %s: %w", spec.ID, errors.Join(errs...))
+	}
+	return ReleaseInfo{}, fmt.Errorf("release resolution failed for %s", spec.ID)
 }
 
 // OpenVSXReleaseProvider resolves downloadable .vsix packages from OpenVSX.

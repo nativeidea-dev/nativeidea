@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -244,6 +245,10 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 					cmd.Dir = root
 					cmd.Env = toolchain.MergeAndCleanEnv(os.Environ(), nil, mgr.ToolsDir())
 					if startErr := cmd.Start(); startErr != nil {
+						if ctx.Err() != nil || errors.Is(startErr, context.Canceled) {
+							finish(tr.ExecutionStopped())
+							return
+						}
 						if managedVersion != "" {
 							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
 						}
@@ -261,12 +266,14 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 					adapterPort = port
 					ready, exitErr := waitForLocalLoopbackPortOrExit(ctx, "127.0.0.1", port, 5*time.Second, adapterExited)
 					if !ready {
+						if ctx.Err() != nil || errors.Is(exitErr, context.Canceled) {
+							finish(tr.ExecutionStopped())
+							return
+						}
 						if managedVersion != "" {
 							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
 						}
-						if ctx.Err() != nil {
-							finish(tr.ExecutionStopped())
-						} else if exitErr != nil {
+						if exitErr != nil {
 							finish(tr.DebugFailed("js-debug adapter exited before listening: " + exitErr.Error()))
 						} else {
 							finish(tr.DebugFailed("js-debug adapter failed to listen on 127.0.0.1:" + strconv.Itoa(port)))
@@ -294,6 +301,10 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 			breakpoints := bpDraft.snapshot(root)
 			client, err := tree.root.DialJSDebugAdapter(ctx, adapterHost, adapterPort)
 			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					finish(tr.ExecutionStopped())
+					return
+				}
 				if managedVersion != "" {
 					w.handleManagedToolStartFailure("js-debug", managedVersion, true)
 				}
@@ -335,6 +346,7 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 			}()
 
 			shouldReconnect := false
+			launchPending := true
 			for !shouldReconnect {
 				select {
 				case <-ctx.Done():
@@ -342,8 +354,13 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 					finish(tr.ExecutionStopped())
 					return
 				case err := <-launched:
+					launchPending = false
 					if err != nil {
 						client.Close()
+						if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+							finish(tr.ExecutionStopped())
+							return
+						}
 						if managedVersion != "" {
 							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
 						}
@@ -373,6 +390,9 @@ func (w *workbench) launchJSDebugNow(tree *projectTree, config goRunConfig, repl
 				case event, ok := <-client.Events():
 					if !ok {
 						client.Close()
+						if launchPending && ctx.Err() == nil && managedVersion != "" {
+							w.handleManagedToolStartFailure("js-debug", managedVersion, true)
+						}
 						if autoReconnect && ctx.Err() == nil {
 							shouldReconnect = true
 							break
