@@ -235,6 +235,7 @@ type projectLSP struct {
 
 	mu              sync.Mutex
 	trusted         atomic.Bool
+	jdtlsReloadGen  atomic.Uint64
 	pythonConfig    map[string]any
 	serverConfigs   map[string]map[string]any
 	statusByServer  map[string]lsp.SessionState
@@ -820,6 +821,7 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		w.lspProjectPreferences.Get()
 		w.pythonRevision.Get()
 		tree.pythonSDK.Get()
+		tree.revision.Get()
 		trusted := tree.trusted.Get()
 		tree.lsp.setTrusted(trusted)
 		tree.lsp.setPythonConfig(w.pythonLSPConfig(tree))
@@ -835,7 +837,7 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		// Sync open LSP-backed documents (open/change/close) and reconcile active sessions.
 		// Cache selection per (subprojectRoot, languageID) so nested submodule
 		// markers (e.g. sub-a/ruff.toml) activate Ruff for sub-a/app.py without
-		// falsely enabling it when only sub-b/other.py is open.
+		// leaking didOpen/didChange/diagnostics to sibling sub-b/other.py.
 		type subrootLangKey struct {
 			dir  string
 			lang string
@@ -846,8 +848,10 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		type pendingDoc struct {
 			tab     *buffer
 			relPath string
+			uri     string
 			version uint64
 			lang    string
+			plan    lsp.SelectionPlan
 		}
 		var docs []pendingDoc
 		for _, tab := range allTabs {
@@ -873,7 +877,9 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				cp.Candidates = slices.Clone(plan.Candidates)
 				mergedByLang[lang] = &cp
 			} else {
-				// Merge active auxiliary servers from any open submodule tab of this language.
+				// Merge active auxiliary servers from any open submodule tab of this language
+				// so the shared language router keeps those server sessions alive while
+				// per-document server sets below ensure only matching documents route to them.
 				for _, aux := range plan.Auxiliaries {
 					if !aux.Active {
 						continue
@@ -891,36 +897,13 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 					}
 				}
 			}
-			docs = append(docs, pendingDoc{tab: tab, relPath: relPath, version: version, lang: lang})
-		}
-
-		reconciledLangs := make(map[string]string, len(mergedByLang))
-		for lang, plan := range mergedByLang {
-			reconciledLangs[lang] = w.reconcileLSPSessions(tree, *plan)
-		}
-		for _, d := range docs {
-			serversKey := reconciledLangs[d.lang]
-			if serversKey == "" {
-				continue
-			}
-			uri := w.lspDocumentURI(tree, d.relPath)
+			uri := w.lspDocumentURI(tree, relPath)
 			openURIs[uri] = true
-			text := d.tab.text
-			prev, alreadyOpen := tree.lsp.openedDocs[uri]
-			if !alreadyOpen || prev.serversKey != serversKey {
-				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: d.lang, revision: d.version, text: text, serversKey: serversKey}
-				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = tree.lsp.router.DidOpen(ctx, uri, d.lang, d.version, text)
-				})
-			} else if prev.revision != d.version || prev.text != text {
-				tree.lsp.openedDocs[uri] = lspSyncedDoc{languageID: d.lang, revision: d.version, text: text, serversKey: serversKey}
-				tree.lsp.enqueue(func(ctx context.Context) {
-					_ = tree.lsp.router.DidChange(ctx, uri, d.lang, d.version, text)
-				})
-			}
+			docs = append(docs, pendingDoc{tab: tab, relPath: relPath, uri: uri, version: version, lang: lang, plan: plan})
 		}
 
-		// Close documents that are no longer open in any tab.
+		// Close documents that are no longer open in any tab BEFORE removing
+		// sessions that are no longer needed by any open document.
 		for uri, doc := range tree.lsp.openedDocs {
 			if openURIs[uri] {
 				continue
@@ -937,6 +920,107 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 					delete(next, p)
 					tree.lsp.diagnostics.Set(next)
 				}
+			}
+		}
+
+		reconciledByLang := make(map[string]map[string]string, len(mergedByLang))
+		for lang, plan := range mergedByLang {
+			_, keyByID := w.reconcileLSPSessionsWithKeys(tree, *plan, true)
+			reconciledByLang[lang] = keyByID
+		}
+		for _, d := range docs {
+			langKeys := reconciledByLang[d.lang]
+			docServerIDs := make([]string, 0, len(d.plan.ActiveServers()))
+			docKeyByID := make(map[string]string, len(d.plan.ActiveServers()))
+			for _, entry := range d.plan.ActiveServers() {
+				if sk, ok := langKeys[entry.Spec.ID]; ok && sk != "" {
+					docServerIDs = append(docServerIDs, entry.Spec.ID)
+					docKeyByID[entry.Spec.ID] = sk
+				}
+			}
+			slices.Sort(docServerIDs)
+			if len(docServerIDs) == 0 {
+				if prev, alreadyOpen := tree.lsp.openedDocs[d.uri]; alreadyOpen {
+					delete(tree.lsp.openedDocs, d.uri)
+					closedURI, closedLang := d.uri, prev.languageID
+					tree.lsp.enqueue(func(ctx context.Context) {
+						_ = tree.lsp.router.DidClose(ctx, closedURI, closedLang)
+					})
+				}
+				continue
+			}
+			docKeyParts := make([]string, 0, len(docServerIDs))
+			for _, sid := range docServerIDs {
+				docKeyParts = append(docKeyParts, docKeyByID[sid])
+			}
+			serversKey := strings.Join(docKeyParts, ";")
+			text := d.tab.text
+			prev, alreadyOpen := tree.lsp.openedDocs[d.uri]
+			if !alreadyOpen {
+				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
+					languageID:    d.lang,
+					revision:      d.version,
+					text:          text,
+					serversKey:    serversKey,
+					serverKeyByID: docKeyByID,
+				}
+				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
+				allowedIDs := slices.Clone(docServerIDs)
+				tree.lsp.enqueue(func(ctx context.Context) {
+					tree.lsp.router.SetDocumentServers(docURI, allowedIDs)
+					_ = tree.lsp.router.DidOpen(ctx, docURI, docLang, docVer, docText)
+				})
+			} else if prev.serversKey != serversKey {
+				var removedIDs, addedOrChangedIDs, unchangedIDs []string
+				for sid := range prev.serverKeyByID {
+					if _, keep := docKeyByID[sid]; !keep {
+						removedIDs = append(removedIDs, sid)
+					}
+				}
+				for _, sid := range docServerIDs {
+					if prevKey, existed := prev.serverKeyByID[sid]; !existed || prevKey != docKeyByID[sid] {
+						addedOrChangedIDs = append(addedOrChangedIDs, sid)
+					} else {
+						unchangedIDs = append(unchangedIDs, sid)
+					}
+				}
+				slices.Sort(removedIDs)
+				contentChanged := prev.revision != d.version || prev.text != text
+				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
+					languageID:    d.lang,
+					revision:      d.version,
+					text:          text,
+					serversKey:    serversKey,
+					serverKeyByID: docKeyByID,
+				}
+				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
+				allowedIDs := slices.Clone(docServerIDs)
+				tree.lsp.enqueue(func(ctx context.Context) {
+					for _, sid := range removedIDs {
+						_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
+					}
+					tree.lsp.router.SetDocumentServers(docURI, allowedIDs)
+					for _, sid := range addedOrChangedIDs {
+						_ = tree.lsp.router.DidOpenServer(ctx, docURI, docLang, docVer, docText, sid)
+					}
+					if contentChanged {
+						for _, sid := range unchangedIDs {
+							_ = tree.lsp.router.DidChangeServer(ctx, docURI, docLang, docVer, docText, sid)
+						}
+					}
+				})
+			} else if prev.revision != d.version || prev.text != text {
+				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
+					languageID:    d.lang,
+					revision:      d.version,
+					text:          text,
+					serversKey:    serversKey,
+					serverKeyByID: docKeyByID,
+				}
+				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
+				tree.lsp.enqueue(func(ctx context.Context) {
+					_ = tree.lsp.router.DidChange(ctx, docURI, docLang, docVer, docText)
+				})
 			}
 		}
 	})

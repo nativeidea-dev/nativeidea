@@ -770,12 +770,11 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 					targetPy = pyPlan.attach.Python
 				}
 				// Atomically resolve + acquire following strict priority:
-				// Custom -> project Python with debugpy -> ProjectEnv -> SystemPATH -> IDE-managed.
-				resPy, resCmd, ver, src, relVer, found := resolveAndAcquireDebugpyAdapter(pyPlan)
-				switch {
-				case found && src == toolchain.SourceCustom:
+				// Custom -> target Python with debugpy -> ProjectEnv -> SystemPATH -> IDE-managed.
+				resPy, resCmd, ver, src, relVer, found := resolveAndAcquireDebugpyLauncher(ctx, pyPlan, targetPy)
+				if found {
 					pre = preResolvedDebugpy{set: true, adapterPy: resPy, adapterCmd: resCmd}
-					if ver != "" {
+					if ver != "" && (src == toolchain.SourceIDEManaged || src == toolchain.SourceCustom) {
 						managedDebugpyVer = ver
 						localRelease := w.acquireActiveLocalTool("debugpy", "")
 						releaseDebugpy = func() {
@@ -785,26 +784,9 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 					} else {
 						releaseDebugpy = relVer
 					}
-				default:
-					if hasMod, _ := workspace.PythonModuleExists(ctx, targetPy, "debugpy", true); hasMod {
-						relVer()
-						pre = preResolvedDebugpy{set: true, adapterPy: targetPy}
-					} else if found {
-						pre = preResolvedDebugpy{set: true, adapterPy: resPy, adapterCmd: resCmd}
-						if src == toolchain.SourceIDEManaged && ver != "" {
-							managedDebugpyVer = ver
-							localRelease := w.acquireActiveLocalTool("debugpy", "")
-							releaseDebugpy = func() {
-								relVer()
-								localRelease()
-							}
-						} else {
-							releaseDebugpy = relVer
-						}
-					} else {
-						relVer()
-						pre = preResolvedDebugpy{set: true, adapterPy: targetPy}
-					}
+				} else {
+					relVer()
+					pre = preResolvedDebugpy{set: true, adapterPy: targetPy}
 				}
 			}
 			defer releaseDebugpy()

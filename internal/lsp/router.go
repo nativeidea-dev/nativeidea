@@ -14,6 +14,7 @@ import (
 type Router struct {
 	mu            sync.RWMutex
 	sessions      []*Session
+	docServers    map[string]map[string]struct{}     // uri -> allowed serverID set (nil/absent means unrestricted)
 	diagnostics   map[string]map[string][]Diagnostic // uri -> serverID -> diagnostics
 	onDiagnostics func(uri string, merged []Diagnostic)
 	stopped       bool
@@ -22,6 +23,7 @@ type Router struct {
 // NewRouter creates a multi-LSP Router with an optional merged-diagnostics callback.
 func NewRouter(onDiagnostics func(uri string, merged []Diagnostic)) *Router {
 	return &Router{
+		docServers:    make(map[string]map[string]struct{}),
 		diagnostics:   make(map[string]map[string][]Diagnostic),
 		onDiagnostics: onDiagnostics,
 	}
@@ -44,9 +46,10 @@ func (r *Router) AddSession(session *Session) {
 	r.sessions = append(r.sessions, session)
 }
 
-// RemoveSession stops and removes a session by server ID, clearing only that
-// server's diagnostics without touching other servers' diagnostics.
-func (r *Router) RemoveSession(ctx context.Context, serverID string) {
+// DetachSession removes a session from the router by server ID without calling
+// Stop, clears that server's diagnostics, and returns the detached session so
+// callers can stop its process asynchronously off the UI thread.
+func (r *Router) DetachSession(serverID string) *Session {
 	r.mu.Lock()
 	var removed *Session
 	for i, s := range r.sessions {
@@ -57,7 +60,14 @@ func (r *Router) RemoveSession(ctx context.Context, serverID string) {
 		}
 	}
 	r.mu.Unlock()
+	r.ClearServerDiagnostics(serverID)
+	return removed
+}
 
+// RemoveSession stops and removes a session by server ID, clearing only that
+// server's diagnostics without touching other servers' diagnostics.
+func (r *Router) RemoveSession(ctx context.Context, serverID string) {
+	removed := r.DetachSession(serverID)
 	if removed != nil {
 		removed.Stop(ctx)
 	}
@@ -104,6 +114,7 @@ func (r *Router) StopAll(ctx context.Context) {
 	r.mu.Lock()
 	r.stopped = true
 	sessions := slices.Clone(r.sessions)
+	r.docServers = make(map[string]map[string]struct{})
 	r.diagnostics = make(map[string]map[string][]Diagnostic)
 	r.mu.Unlock()
 	for _, s := range sessions {
@@ -122,6 +133,7 @@ func (r *Router) RevokeTrust() {
 	for uri := range r.diagnostics {
 		uris = append(uris, uri)
 	}
+	r.docServers = make(map[string]map[string]struct{})
 	r.diagnostics = make(map[string]map[string][]Diagnostic)
 	cb := r.onDiagnostics
 	r.mu.Unlock()
@@ -132,6 +144,47 @@ func (r *Router) RevokeTrust() {
 	}
 }
 
+// SetDocumentServers restricts routing (didOpen/didChange/didSave/didClose,
+// requests, and diagnostics) for uri to the exact serverIDs selected for that
+// document's subproject root, pruning any diagnostics from deselected servers.
+func (r *Router) SetDocumentServers(uri string, serverIDs []string) {
+	allowed := make(map[string]struct{}, len(serverIDs))
+	for _, id := range serverIDs {
+		if id != "" {
+			allowed[id] = struct{}{}
+		}
+	}
+	r.mu.Lock()
+	if r.docServers == nil {
+		r.docServers = make(map[string]map[string]struct{})
+	}
+	r.docServers[uri] = allowed
+	var (
+		changed bool
+		merged  []Diagnostic
+	)
+	if byServer, ok := r.diagnostics[uri]; ok {
+		for sid := range byServer {
+			if _, keep := allowed[sid]; !keep {
+				delete(byServer, sid)
+				changed = true
+			}
+		}
+		if changed {
+			if len(byServer) == 0 {
+				delete(r.diagnostics, uri)
+			} else {
+				merged = r.mergedDiagnosticsLocked(uri)
+			}
+		}
+	}
+	cb := r.onDiagnostics
+	r.mu.Unlock()
+	if changed && cb != nil {
+		cb(uri, merged)
+	}
+}
+
 // PublishDiagnostics updates diagnostics for (uri, serverID) without overwriting
 // diagnostics published by other servers for the same URI, then emits the merged set.
 func (r *Router) PublishDiagnostics(serverID string, params PublishDiagnosticsParams) {
@@ -139,6 +192,12 @@ func (r *Router) PublishDiagnostics(serverID string, params PublishDiagnosticsPa
 	if r.stopped {
 		r.mu.Unlock()
 		return
+	}
+	if allowed, restricted := r.docServers[params.URI]; restricted {
+		if _, ok := allowed[serverID]; !ok {
+			r.mu.Unlock()
+			return
+		}
 	}
 	byServer, ok := r.diagnostics[params.URI]
 	if !ok {
@@ -275,6 +334,68 @@ func (r *Router) DidSave(ctx context.Context, uri, languageID, text string) erro
 	return firstErr
 }
 
+// DidOpenServer sends textDocument/didOpen to a single serverID session.
+func (r *Router) DidOpenServer(ctx context.Context, uri, languageID string, revision uint64, text, serverID string) error {
+	s := r.Session(serverID)
+	if s == nil {
+		return nil
+	}
+	s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
+	client, err := s.EnsureStarted(ctx)
+	if err != nil {
+		return err
+	}
+	return client.DidOpen(ctx, uri, languageID, revision, text)
+}
+
+// DidChangeServer sends textDocument/didChange to a single serverID session.
+func (r *Router) DidChangeServer(ctx context.Context, uri, languageID string, revision uint64, text, serverID string) error {
+	s := r.Session(serverID)
+	if s == nil {
+		return nil
+	}
+	s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
+	client, err := s.EnsureStarted(ctx)
+	if err != nil {
+		return err
+	}
+	return client.DidChange(ctx, uri, languageID, revision, text)
+}
+
+// DidCloseServer sends textDocument/didClose to a single serverID session and
+// clears that server's diagnostics for uri.
+func (r *Router) DidCloseServer(ctx context.Context, uri, serverID string) error {
+	var firstErr error
+	if s := r.Session(serverID); s != nil {
+		s.UntrackDocument(uri)
+		if client := s.Client(); client != nil {
+			firstErr = client.DidClose(ctx, uri)
+		}
+	}
+	r.mu.Lock()
+	var (
+		changed bool
+		merged  []Diagnostic
+	)
+	if byServer, ok := r.diagnostics[uri]; ok {
+		if _, exists := byServer[serverID]; exists {
+			delete(byServer, serverID)
+			changed = true
+			if len(byServer) == 0 {
+				delete(r.diagnostics, uri)
+			} else {
+				merged = r.mergedDiagnosticsLocked(uri)
+			}
+		}
+	}
+	cb := r.onDiagnostics
+	r.mu.Unlock()
+	if changed && cb != nil {
+		cb(uri, merged)
+	}
+	return firstErr
+}
+
 // DidClose broadcasts document close to all matching active sessions.
 func (r *Router) DidClose(ctx context.Context, uri, languageID string) error {
 	sessions := r.matchingSessions(languageID, uri)
@@ -290,6 +411,7 @@ func (r *Router) DidClose(ctx context.Context, uri, languageID string) error {
 		}
 	}
 	r.mu.Lock()
+	delete(r.docServers, uri)
 	_, hadDiags := r.diagnostics[uri]
 	if hadDiags {
 		delete(r.diagnostics, uri)
@@ -838,8 +960,14 @@ func (r *Router) TypeHierarchySubtypes(ctx context.Context, languageID string, i
 func (r *Router) matchingSessions(languageID, uri string) []*Session {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	allowed, restricted := r.docServers[uri]
 	var out []*Session
 	for _, s := range r.sessions {
+		if restricted {
+			if _, ok := allowed[s.Spec().ID]; !ok {
+				continue
+			}
+		}
 		if languageID == "" || s.Spec().MatchesLanguage(languageID, uri) {
 			out = append(out, s)
 		}

@@ -266,12 +266,19 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	if root != "" {
 		lp.trustedRoots[root] = trusted
 	}
+	var asyncRoot string
+	var asyncSnap *projectToolSyncSnapshot
 	if activeTree != nil && activeTree.root != nil {
 		lp.activeProjectRoot = activeTree.root.Path
 		lp.activeDemandSnap = activeSnap
 		// Drop cached demands for active project whenever preferences/project switch
-		// occurs so checkPendingPromotionPolicy recomputes fresh demands on-demand.
+		// occurs and recompute asynchronously from the actual sync plan.
 		delete(lp.demandsByProject, activeTree.root.Path)
+		if activeSnap != nil && lp.trustedRoots[activeTree.root.Path] {
+			cp := *activeSnap
+			asyncRoot = activeTree.root.Path
+			asyncSnap = &cp
+		}
 	} else {
 		lp.activeProjectRoot = root
 		lp.activeDemandSnap = nil
@@ -286,7 +293,93 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	lp.policyGen++
 	gen := lp.policyGen
 	lp.mu.Unlock()
+	if asyncSnap != nil && !w.disposedAtomic.Load() {
+		go w.recomputeActiveProjectDemandsAsync(asyncRoot, gen, *asyncSnap)
+	}
 	return gen
+}
+
+func (w *workbench) recomputeActiveProjectDemandsAsync(activeRoot string, policyGen uint64, snap projectToolSyncSnapshot) {
+	if w == nil || w.disposedAtomic.Load() || activeRoot == "" {
+		return
+	}
+	mgr := w.toolchainManager()
+	if mgr == nil {
+		return
+	}
+	langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
+		context.Background(),
+		snap.projectRoot,
+		snap.openFiles,
+		snap.openLanguages,
+		snap.fileTypes,
+		snap.managedToolsDir,
+	)
+	plan := planProjectToolSyncWithMarkers(mgr, snap, langs, markerDirs, false)
+	lp := w.liveToolPolicy
+	if lp == nil {
+		return
+	}
+	lp.mu.Lock()
+	if lp.activeProjectRoot == activeRoot && lp.policyGen == policyGen {
+		if lp.demandsByProject == nil {
+			lp.demandsByProject = make(map[string]map[string][]string)
+		}
+		lp.demandsByProject[activeRoot] = plan.demands
+	}
+	lp.mu.Unlock()
+}
+
+// ensureProjectToolDemandsReady ensures lp.demandsByProject[activeRoot] is
+// populated from the actual sync plan (including fallback adapters such as
+// lldb-dap for Rust) BEFORE entering Manager.ActivatePendingWithVersionPolicy,
+// avoiding any lock ordering conflict with Manager.mu.
+func (w *workbench) ensureProjectToolDemandsReady(mgr *toolchain.Manager) (activeRoot string, policyGen uint64, ok bool) {
+	if w == nil || w.disposedAtomic.Load() || mgr == nil {
+		return "", 0, false
+	}
+	lp := w.liveToolPolicy
+	if lp == nil {
+		return "", 0, false
+	}
+	lp.mu.RLock()
+	activeRoot = lp.activeProjectRoot
+	policyGen = lp.policyGen
+	trusted := activeRoot != "" && lp.trustedRoots[activeRoot]
+	_, hasDemands := lp.demandsByProject[activeRoot]
+	var snapCopy *projectToolSyncSnapshot
+	if !hasDemands && lp.activeDemandSnap != nil && lp.activeDemandSnap.projectRoot == activeRoot {
+		cp := *lp.activeDemandSnap
+		snapCopy = &cp
+	}
+	lp.mu.RUnlock()
+
+	if !trusted || activeRoot == "" {
+		return "", 0, false
+	}
+	if !hasDemands && snapCopy != nil {
+		langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
+			context.Background(),
+			snapCopy.projectRoot,
+			snapCopy.openFiles,
+			snapCopy.openLanguages,
+			snapCopy.fileTypes,
+			snapCopy.managedToolsDir,
+		)
+		plan := planProjectToolSyncWithMarkers(mgr, *snapCopy, langs, markerDirs, false)
+		lp.mu.Lock()
+		if lp.activeProjectRoot == activeRoot && lp.policyGen == policyGen {
+			if lp.demandsByProject == nil {
+				lp.demandsByProject = make(map[string]map[string][]string)
+			}
+			lp.demandsByProject[activeRoot] = plan.demands
+		} else {
+			lp.mu.Unlock()
+			return "", 0, false
+		}
+		lp.mu.Unlock()
+	}
+	return activeRoot, policyGen, true
 }
 
 func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expectedPin string, expectedGen uint64) error {
@@ -339,6 +432,10 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 //     constraints (e.g. disabling rust-codelldb in a Rust-only project blocks
 //     codelldb promotion even though cpp-codelldb is enabled by default).
 func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) error {
+	return w.checkPendingPromotionPolicyForGen(toolID, pendingVersion, "", 0)
+}
+
+func (w *workbench) checkPendingPromotionPolicyForGen(toolID, pendingVersion, expectedRoot string, expectedGen uint64) error {
 	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
 		return toolchain.ErrPolicyCanceled
 	}
@@ -351,6 +448,7 @@ func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) e
 	}
 	lp.mu.RLock()
 	activeRoot := lp.activeProjectRoot
+	curGen := lp.policyGen
 	trusted := activeRoot != "" && lp.trustedRoots[activeRoot]
 	demands, hasDemands := lp.demandsByProject[activeRoot]
 	var snapCopy *projectToolSyncSnapshot
@@ -360,6 +458,12 @@ func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) e
 	}
 	lp.mu.RUnlock()
 
+	if expectedRoot != "" && activeRoot != expectedRoot {
+		return toolchain.ErrPolicyCanceled
+	}
+	if expectedGen != 0 && curGen != expectedGen {
+		return toolchain.ErrPolicyCanceled
+	}
 	if !trusted {
 		return lsp.ErrUntrustedProject
 	}
@@ -374,20 +478,28 @@ func (w *workbench) checkPendingPromotionPolicy(toolID, pendingVersion string) e
 		)
 		computed := computeProjectToolDemands(*snapCopy, langs, markerDirs)
 		lp.mu.Lock()
-		if lp.activeProjectRoot == activeRoot {
+		if lp.activeProjectRoot == activeRoot && (expectedGen == 0 || lp.policyGen == expectedGen) {
 			if lp.demandsByProject == nil {
 				lp.demandsByProject = make(map[string]map[string][]string)
 			}
-			lp.demandsByProject[activeRoot] = computed
+			if _, exists := lp.demandsByProject[activeRoot]; !exists {
+				lp.demandsByProject[activeRoot] = computed
+			}
+			demands = lp.demandsByProject[activeRoot]
 		}
 		lp.mu.Unlock()
-		demands = computed
 	}
 
 	lp.mu.RLock()
 	defer lp.mu.RUnlock()
 	if lp.activeProjectRoot != activeRoot || !lp.trustedRoots[activeRoot] {
 		return lsp.ErrUntrustedProject
+	}
+	if expectedRoot != "" && lp.activeProjectRoot != expectedRoot {
+		return toolchain.ErrPolicyCanceled
+	}
+	if expectedGen != 0 && lp.policyGen != expectedGen {
+		return toolchain.ErrPolicyCanceled
 	}
 	if lp.disabledTools[toolID] || lp.customTools[toolID] {
 		return toolchain.ErrPolicyCanceled
@@ -592,9 +704,12 @@ func (w *workbench) tryActivatePendingToolInBackground(toolID string) bool {
 	if err != nil || state.PendingVersion == "" || state.PendingVersion == state.ActiveVersion {
 		return false
 	}
-	pendingVer := state.PendingVersion
-	if _, err := mgr.ActivatePendingWithPolicy(toolID, func() error {
-		return w.checkPendingPromotionPolicy(toolID, pendingVer)
+	activeRoot, policyGen, ok := w.ensureProjectToolDemandsReady(mgr)
+	if !ok {
+		return false
+	}
+	if _, err := mgr.ActivatePendingWithVersionPolicy(toolID, func(candidateVersion string) error {
+		return w.checkPendingPromotionPolicyForGen(toolID, candidateVersion, activeRoot, policyGen)
 	}); err != nil {
 		return false
 	}
@@ -1168,12 +1283,13 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		return
 	}
 	if lp := w.liveToolPolicy; lp != nil && snap.projectRoot != "" {
-		demands := computeProjectToolDemands(snap, languages, markerDirs)
 		lp.mu.Lock()
-		if lp.demandsByProject == nil {
-			lp.demandsByProject = make(map[string]map[string][]string)
+		if lp.activeProjectRoot == snap.projectRoot && (snap.policyGen == 0 || lp.policyGen == snap.policyGen) {
+			if lp.demandsByProject == nil {
+				lp.demandsByProject = make(map[string]map[string][]string)
+			}
+			lp.demandsByProject[snap.projectRoot] = plan.demands
 		}
-		lp.demandsByProject[snap.projectRoot] = demands
 		lp.mu.Unlock()
 	}
 
@@ -1355,6 +1471,7 @@ type plannedToolSync struct {
 type projectToolSyncPlan struct {
 	requests          []plannedToolSync
 	policyFingerprint string
+	demands           map[string][]string
 }
 
 func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, languages []string, force bool) projectToolSyncPlan {
@@ -1363,14 +1480,23 @@ func planProjectToolSync(mgr *toolchain.Manager, snap projectToolSyncSnapshot, l
 
 func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSyncSnapshot, languages, markerDirs []string, force bool) projectToolSyncPlan {
 	if len(languages) == 0 {
-		return projectToolSyncPlan{}
+		return projectToolSyncPlan{demands: make(map[string][]string)}
 	}
 	var (
 		out         []plannedToolSync
 		seenTool    = make(map[string]bool)
 		selectedLSP = make(map[string]bool)
+		demands     = make(map[string][]string)
 		fpParts     []string
 	)
+	addDemand := func(toolID, key string) {
+		if toolID == "" || key == "" {
+			return
+		}
+		if !slices.Contains(demands[toolID], key) {
+			demands[toolID] = append(demands[toolID], key)
+		}
+	}
 
 	// Build LSP catalog with built-ins + user custom servers so if a user has
 	// configured a custom primary server for a language, SelectServers selects
@@ -1485,6 +1611,14 @@ func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSync
 			return false
 		}
 
+		for _, cand := range selPlan.Candidates {
+			if cand.Disabled && cand.Spec.Role == lsp.RolePrimary && !cand.Spec.Custom && cand.Spec.ToolID != "" {
+				if _, trusted := toolchain.LookupSpec(cand.Spec.ToolID); trusted {
+					addDemand(cand.Spec.ToolID, cand.Spec.ID)
+				}
+			}
+		}
+
 		for _, entry := range selPlan.ActiveServers() {
 			if hasDisabledHigherPrimary(entry) {
 				continue
@@ -1496,6 +1630,7 @@ func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSync
 			if _, trusted := toolchain.LookupSpec(spec.ToolID); !trusted {
 				continue
 			}
+			addDemand(spec.ToolID, spec.ID)
 			disabled, resolveOpts := effectiveLSPOpts(spec.ID, projOverrides)
 			if disabled {
 				// Filter disabled BEFORE deduplicating shared tools.
@@ -1555,6 +1690,7 @@ func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSync
 		if _, trusted := toolchain.LookupSpec(toolID); !trusted {
 			continue
 		}
+		addDemand(toolID, adapter.ID)
 		// P2: Filter disabled adapters BEFORE deduplicating shared tools (e.g.
 		// disabling cpp-codelldb must NOT block rust-codelldb from installing codelldb).
 		disabled, pin, globalCustom, projectCustom := debuggerAdapterPolicyFromSettings(snap.debuggerSettings, snap.projectRoot, adapter.ID, toolID)
@@ -1592,6 +1728,7 @@ func planProjectToolSyncWithMarkers(mgr *toolchain.Manager, snap projectToolSync
 	return projectToolSyncPlan{
 		requests:          out,
 		policyFingerprint: strings.Join(fpParts, ";"),
+		demands:           demands,
 	}
 }
 

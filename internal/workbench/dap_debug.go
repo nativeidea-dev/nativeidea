@@ -1409,40 +1409,58 @@ func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTre
 		if w == nil || w.cx == nil {
 			return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
 		}
-		type setupResult struct {
-			oldSess *lsp.Session
-			newSess *lsp.Session
-			err     error
-		}
-		done := make(chan setupResult, 1)
-		w.cx.Post(func() {
-			if w.disposed || w.cx.Disposed() || tree.lsp == nil || !tree.trusted.Get() {
-				done <- setupResult{err: errors.New("Eclipse JDT.LS cannot be started for an untrusted or closed project")}
-				return
-			}
-			oldSess := tree.lsp.router.Session("jdtls")
+		selectJDTLS := func() (*lsp.SelectionEntry, error) {
 			plan := w.selectLSPForFile(tree, "java", "")
 			// Ensure jdtls is active in the plan if installed and not disabled
 			// (even if no .java editor tab was opened yet).
-			var jdtlsEntry *lsp.SelectionEntry
 			for i := range plan.Candidates {
 				if plan.Candidates[i].Spec.ID == "jdtls" {
 					e := plan.Candidates[i]
 					if !e.Disabled && !e.Missing && e.Resolution.Path != "" {
 						e.Active = true
-						jdtlsEntry = &e
+						return &e, nil
 					}
 					break
 				}
 			}
-			if jdtlsEntry == nil {
-				done <- setupResult{err: errors.New("Eclipse JDT.LS is not installed or is disabled; install or enable jdtls to use java-debug")}
+			return nil, errors.New("Eclipse JDT.LS is not installed or is disabled; install or enable jdtls to use java-debug")
+		}
+
+		// Phase 1 (UI thread, strictly non-blocking): either reuse an already-ready
+		// session, create a fresh session if none exists, or DetachSession without
+		// calling Stop so the NSGo engine thread NEVER blocks on shutdown RPCs.
+		type detachResult struct {
+			detached  *lsp.Session
+			reloadGen uint64
+			newSess   *lsp.Session
+			err       error
+		}
+		detachDone := make(chan detachResult, 1)
+		w.cx.Post(func() {
+			if ctx.Err() != nil {
+				detachDone <- detachResult{err: ctx.Err()}
 				return
 			}
-			if oldSess != nil && bundleJar != "" && !jdtlsSessionHasBundle(oldSess, bundleJar) {
-				// Remove stale jdtls session that started without the java-debug bundle
-				// so reconcileLSPSessions builds a fresh session with InitOptions["bundles"].
-				tree.lsp.router.RemoveSession(context.Background(), "jdtls")
+			if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+				detachDone <- detachResult{err: errors.New("Eclipse JDT.LS cannot be started for an untrusted or closed project")}
+				return
+			}
+			curSess := tree.lsp.router.Session("jdtls")
+			if curSess != nil && (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) {
+				detachDone <- detachResult{newSess: curSess}
+				return
+			}
+			jdtlsEntry, selErr := selectJDTLS()
+			if selErr != nil {
+				detachDone <- detachResult{err: selErr}
+				return
+			}
+			if curSess != nil && bundleJar != "" && !jdtlsSessionHasBundle(curSess, bundleJar) {
+				// Detach stale jdtls session WITHOUT stopping it on the engine thread.
+				gen := tree.lsp.jdtlsReloadGen.Add(1)
+				detached := tree.lsp.router.DetachSession("jdtls")
+				detachDone <- detachResult{detached: detached, reloadGen: gen}
+				return
 			}
 			reconcilePlan := lsp.SelectionPlan{
 				LanguageID: "java",
@@ -1450,26 +1468,102 @@ func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTre
 				Candidates: []lsp.SelectionEntry{*jdtlsEntry},
 			}
 			w.reconcileLSPSessions(tree, reconcilePlan)
-			done <- setupResult{
-				oldSess: oldSess,
-				newSess: tree.lsp.router.Session("jdtls"),
-			}
+			detachDone <- detachResult{newSess: tree.lsp.router.Session("jdtls")}
 		})
-		var res setupResult
+		var dRes detachResult
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case res = <-done:
+		case dRes = <-detachDone:
 		}
-		if res.err != nil {
-			return nil, res.err
+		if dRes.err != nil {
+			return nil, dRes.err
 		}
-		if res.oldSess != nil && res.oldSess != res.newSess {
-			stopCtx, stopCancel := context.WithTimeout(ctx, 5*time.Second)
-			res.oldSess.Stop(stopCtx)
-			stopCancel()
+		if dRes.detached != nil {
+			// Phase 2 (background goroutine): stop the detached old JDT.LS instance
+			// asynchronously off the NSGo engine thread.
+			stopDone := make(chan struct{})
+			detached := dRes.detached
+			go func() {
+				defer close(stopDone)
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer stopCancel()
+				detached.Stop(stopCtx)
+			}()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-stopDone:
+			}
+
+			// Re-verify java-debug bundle cache off the UI thread before attaching replacement.
+			if bundleJar != "" {
+				if latest := w.refreshJavaDebugBundleCacheInBackground(); latest != "" && filepath.Clean(latest) != filepath.Clean(bundleJar) {
+					return nil, errors.New("java-debug plugin version changed during JDT.LS reload")
+				}
+			}
+
+			// Phase 3 (UI thread): re-verify project, trust, context, session
+			// generation, and java-debug plugin version before attaching replacement.
+			type attachResult struct {
+				newSess *lsp.Session
+				err     error
+			}
+			attachDone := make(chan attachResult, 1)
+			reloadGen := dRes.reloadGen
+			w.cx.Post(func() {
+				if ctx.Err() != nil {
+					attachDone <- attachResult{err: ctx.Err()}
+					return
+				}
+				if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+					attachDone <- attachResult{err: errors.New("Eclipse JDT.LS reload aborted: project closed or untrusted")}
+					return
+				}
+				if tree.lsp.jdtlsReloadGen.Load() != reloadGen {
+					attachDone <- attachResult{err: errors.New("Eclipse JDT.LS reload superseded by a newer reload")}
+					return
+				}
+				if bundleJar != "" {
+					if cached := w.cachedJavaDebugBundleJAR(); cached != "" && filepath.Clean(cached) != filepath.Clean(bundleJar) {
+						attachDone <- attachResult{err: errors.New("Eclipse JDT.LS reload aborted: java-debug bundle version changed")}
+						return
+					}
+				}
+				if curSess := tree.lsp.router.Session("jdtls"); curSess != nil {
+					if bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar) {
+						attachDone <- attachResult{newSess: curSess}
+						return
+					}
+					attachDone <- attachResult{err: errors.New("Eclipse JDT.LS session replaced concurrently without required java-debug bundle")}
+					return
+				}
+				jdtlsEntry, selErr := selectJDTLS()
+				if selErr != nil {
+					attachDone <- attachResult{err: selErr}
+					return
+				}
+				reconcilePlan := lsp.SelectionPlan{
+					LanguageID: "java",
+					Primary:    jdtlsEntry,
+					Candidates: []lsp.SelectionEntry{*jdtlsEntry},
+				}
+				w.reconcileLSPSessions(tree, reconcilePlan)
+				attachDone <- attachResult{newSess: tree.lsp.router.Session("jdtls")}
+			})
+			var aRes attachResult
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case aRes = <-attachDone:
+			}
+			if aRes.err != nil {
+				return nil, aRes.err
+			}
+			jdtlsSess = aRes.newSess
+		} else {
+			jdtlsSess = dRes.newSess
 		}
-		jdtlsSess = res.newSess
 	}
 	if jdtlsSess == nil {
 		return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")

@@ -448,18 +448,26 @@ func IsSubpathForOS(base, target, goos string) bool {
 }
 
 // LookPathIsolated resolves binaryName on the OS PATH while strictly rejecting
-// relative PATH entries (enforcing Go's exec.ErrDot protection) and ignoring any
-// executable located inside a third-party IDE's managed tool, LSP, debugger, or
-// extension directory.
+// relative PATH entries (enforcing Go's exec.ErrDot protection) and filtering
+// third-party IDE managed tool, LSP, debugger, or extension directories BEFORE
+// probing any executable inside them.
 func LookPathIsolated(binaryName, managedToolsDir string) (string, error) {
-	if strings.TrimSpace(binaryName) == "" {
+	binaryName = strings.TrimSpace(binaryName)
+	if binaryName == "" {
 		return "", exec.ErrNotFound
 	}
-	if path, err := exec.LookPath(binaryName); err == nil && path != "" && filepath.IsAbs(path) {
-		clean := filepath.Clean(path)
-		if !IsThirdPartyIDEToolPath(clean, managedToolsDir) {
+	if strings.ContainsAny(binaryName, `/\`) {
+		if !filepath.IsAbs(binaryName) {
+			return "", exec.ErrNotFound
+		}
+		clean := filepath.Clean(binaryName)
+		if IsThirdPartyIDEToolPath(filepath.Dir(clean), managedToolsDir) || IsThirdPartyIDEToolPath(clean, managedToolsDir) {
+			return "", exec.ErrNotFound
+		}
+		if isExecutableFile(clean) {
 			return clean, nil
 		}
+		return "", exec.ErrNotFound
 	}
 	return lookPathExcludingThirdParty(binaryName, os.Getenv("PATH"), managedToolsDir)
 }

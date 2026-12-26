@@ -81,6 +81,7 @@ type PackageInstallSpec struct {
 	CargoGitURL   string   `json:"cargoGitUrl,omitempty"`
 	PythonModule  string   `json:"pythonModule,omitempty"`
 	PreferPackage bool     `json:"preferPackage,omitempty"`
+	SelfContained bool     `json:"selfContained,omitempty"`
 }
 
 // ToolSpec declaratively describes a discoverable and optionally IDE-managed tool.
@@ -112,6 +113,9 @@ type ToolSpec struct {
 	PreferManaged bool `json:"preferManaged,omitempty"`
 	// VersionArgs are passed to the binary to query its installed version when not managed.
 	VersionArgs []string `json:"versionArgs,omitempty"`
+	// NoVersionFlag marks tools whose executable genuinely does not accept VersionArgs
+	// and should be validated via a minimal startup/health probe instead.
+	NoVersionFlag bool `json:"noVersionFlag,omitempty"`
 }
 
 // ReleaseAsset describes a concrete downloadable artifact for a tool version.

@@ -397,8 +397,11 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 	}
 	// P1-6: While the currently active version is still awaiting first-start
 	// health verification, defer automatic consecutive upgrades so the rollback
-	// baseline is never overwritten by chained unverified upgrades.
-	if res.ManagedState.PendingVerificationVersion != "" &&
+	// baseline is never overwritten by chained unverified upgrades. An explicit
+	// ForceCheck still queries and upgrades to a newer release while preserving
+	// LastKnownGoodVersion for rollback.
+	if !req.ForceCheck &&
+		res.ManagedState.PendingVerificationVersion != "" &&
 		res.ManagedState.PendingVerificationVersion == res.ManagedState.ActiveVersion {
 		return SyncToolResult{ToolID: spec.ID, Action: SyncUpToDate, State: res.ManagedState, Resolution: res}
 	}

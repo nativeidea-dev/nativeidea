@@ -429,15 +429,35 @@ func resolveExplicitPath(raw string) string {
 	return ""
 }
 
+// FindInProjectEnv locates spec's binary inside projectRoot's configured
+// ProjectEnvRelPaths directories, filtering third-party IDE directories before
+// probing any executable path.
+func (m *Manager) FindInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
+	if m == nil {
+		return "", ""
+	}
+	return m.findInProjectEnv(projectRoot, spec)
+}
+
 func (m *Manager) findInProjectEnv(projectRoot string, spec ToolSpec) (string, string) {
 	if projectRoot == "" || spec.BinaryName == "" {
 		return "", ""
 	}
 	bin := platformBinaryName(spec.BinaryName)
+	candidates := []string{bin}
+	if runtime.GOOS == "windows" && filepath.Ext(spec.BinaryName) == "" {
+		candidates = append(candidates, spec.BinaryName+".cmd", spec.BinaryName+".bat")
+	}
 	for _, relDir := range spec.ProjectEnvRelPaths {
-		candidate := filepath.Join(projectRoot, filepath.FromSlash(relDir), bin)
-		if isExecutableFile(candidate) && !IsThirdPartyIDEToolPath(candidate, m.toolsDir) {
-			return candidate, relDir
+		dir := filepath.Join(projectRoot, filepath.FromSlash(relDir))
+		if IsThirdPartyIDEToolPath(dir, m.toolsDir) {
+			continue
+		}
+		for _, name := range candidates {
+			candidate := filepath.Join(dir, name)
+			if isExecutableFile(candidate) && !IsThirdPartyIDEToolPath(candidate, m.toolsDir) {
+				return candidate, relDir
+			}
 		}
 	}
 	return "", ""
@@ -1143,6 +1163,19 @@ func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
 //   - Tool is not pinned to a different version and is not downgrading;
 //   - Staged binary and full runtime payload manifest pass integrity checks.
 func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() error) (ToolState, error) {
+	if policyCheck == nil {
+		return m.ActivatePendingWithVersionPolicy(toolID, nil)
+	}
+	return m.ActivatePendingWithVersionPolicy(toolID, func(string) error {
+		return policyCheck()
+	})
+}
+
+// ActivatePendingWithVersionPolicy atomically promotes a staged PendingVersion
+// into ActiveVersion, verifying policyCheck against the exact candidate
+// PendingVersion read under coord.ioMu both before integrity verification and
+// once more immediately before committing the updated state file.
+func (m *Manager) ActivatePendingWithVersionPolicy(toolID string, policyCheck func(pendingVersion string) error) (ToolState, error) {
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
@@ -1151,11 +1184,6 @@ func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() er
 
 	if coord.hasAnyInUse() {
 		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
-	}
-	if policyCheck != nil {
-		if err := policyCheck(); err != nil {
-			return ToolState{}, err
-		}
 	}
 
 	toolsRoot, toolRoot, _, canonToolDir, err := openManagedToolDir(m.toolsDir, toolID, false)
@@ -1181,6 +1209,11 @@ func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() er
 	if state.ActiveVersion != "" && compareVersion(state.PendingVersion, state.ActiveVersion) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: pending %s is not newer than active %s", ErrDowngradeRejected, state.PendingVersion, state.ActiveVersion)
 	}
+	if policyCheck != nil {
+		if err := policyCheck(state.PendingVersion); err != nil {
+			return ToolState{}, err
+		}
+	}
 	spec, _ := LookupSpec(toolID)
 	if err := m.verifyPendingBinaryLocked(toolRoot, canonToolDir, spec, state); err != nil {
 		// Clean up damaged staged dir ONLY if explicitly owned by NativeIDEA and not in use,
@@ -1199,6 +1232,17 @@ func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() er
 		cleaned.PendingPayloadManifest = nil
 		_ = writeStateToToolRoot(toolRoot, cleaned)
 		return ToolState{}, err
+	}
+
+	// Final commit policy and occupancy re-check against the exact candidate
+	// version before mutating state.json on disk.
+	if coord.hasAnyInUse() {
+		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+	}
+	if policyCheck != nil {
+		if err := policyCheck(state.PendingVersion); err != nil {
+			return ToolState{}, err
+		}
 	}
 
 	next := state
