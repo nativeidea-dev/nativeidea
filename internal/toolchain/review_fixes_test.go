@@ -480,7 +480,7 @@ func TestP1_1bManagedWrapperUsesIsolatedAbsoluteRuntimeAndCleansPath(t *testing.
 	defer srv.Close()
 
 	appDir := t.TempDir()
-	mgr := NewManager(appDir, WithHTTPClient(srv.Client()))
+	mgr := NewManager(appDir, WithHTTPClient(srv.Client()), WithAllowedDownloadHosts(srv.URL))
 	spec, _ := LookupSpec("js-debug")
 	st, err := mgr.Install(context.Background(), spec, ReleaseAsset{
 		Version: "1.0.0",

@@ -1797,13 +1797,14 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 				detached := tree.lsp.router.DetachSession("jdtls")
 				var stopDone chan struct{}
 				if detached != nil {
-					// P1-B, P2-03 & P2-2: Unconditionally schedule background Stop at the
-					// exact detach site AND register teardown on tree.lsp so ALL start
-					// paths (dap_debug, lsp_workbench, lsp_editor) wait for shutdown.
+					// P1-B, P2-03, P2-2 & P2-C: Unconditionally schedule background
+					// Stop at the exact detach site AND bind the project-level
+					// teardown barrier strictly to the REAL process-exit channel
+					// from StopAsync (NOT the 5s JSON-RPC shutdown ctx timeout!).
 					stopDone = tree.lsp.registerJDTLSTeardown(func() {
 						stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer stopCancel()
-						detached.Stop(stopCtx)
+						<-detached.StopAsync(stopCtx)
 					})
 				} else {
 					stopDone = make(chan struct{})

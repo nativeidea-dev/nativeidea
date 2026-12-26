@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	godap "github.com/google/go-dap"
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
 
@@ -27,8 +29,8 @@ const (
 	maxHealthProbeMessageBytes    = 1 << 20  // 1 MiB safety bound per protocol frame body
 	maxHealthProbeOutputBytes     = 64 << 10 // 64 KiB cap for stderr / version probe output
 	maxHealthProbeFrames          = 32
-	healthProbeShutdownWindow     = 600 * time.Millisecond
-	healthProbeExitGraceWindow    = 300 * time.Millisecond
+	healthProbeShutdownWindow     = 1200 * time.Millisecond
+	healthProbeExitGraceWindow    = 1000 * time.Millisecond
 )
 
 // discoverBinaryVersion performs optional best-effort version discovery via
@@ -238,28 +240,49 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 		if err != nil {
 			return nil, err
 		}
-		stdout, err := c.StdoutPipe()
+		// P1-F: Use explicit os.Pipe pairs for stdout and stderr so c.Wait()
+		// tracks ONLY the main process exit (NEVER blocked waiting for stderr
+		// EOF from an orphan helper child that inherited stderr!).
+		outR, outW, err := os.Pipe()
 		if err != nil {
 			_ = stdin.Close()
 			return nil, err
 		}
-		stderr := newBoundedLockedBuffer(maxHealthProbeOutputBytes)
-		c.Stderr = stderr
-		if err := c.Start(); err != nil {
+		errR, errW, err := os.Pipe()
+		if err != nil {
 			_ = stdin.Close()
-			_ = stdout.Close()
+			_ = outR.Close()
+			_ = outW.Close()
 			return nil, err
 		}
+		c.Stdout = outW
+		c.Stderr = errW
+		stderr := newBoundedLockedBuffer(maxHealthProbeOutputBytes)
+		if err := c.Start(); err != nil {
+			_ = stdin.Close()
+			_ = outR.Close()
+			_ = outW.Close()
+			_ = errR.Close()
+			_ = errW.Close()
+			return nil, err
+		}
+		_ = outW.Close()
+		_ = errW.Close()
+		go func() {
+			_, _ = io.Copy(stderr, errR)
+			_ = errR.Close()
+		}()
 		tree := procutil.AttachProcessTree(c)
 		waitCh := make(chan error, 1)
 		go func() {
 			waitCh <- c.Wait()
 		}()
 		return &execCmdHandle{
-			stdin:  stdin,
-			stdout: stdout,
-			stderr: stderr,
-			waitCh: waitCh,
+			stdin:   stdin,
+			stdout:  outR,
+			stderrR: errR,
+			stderr:  stderr,
+			waitCh:  waitCh,
 			killGroup: func() {
 				if tree != nil {
 					_ = tree.Kill()
@@ -286,16 +309,18 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 }
 
 type execCmdHandle struct {
-	stdin     io.WriteCloser
-	stdout    io.ReadCloser
-	stderr    *lockedBuffer
-	waitCh    chan error
-	killGroup func()
-	closeTree func()
-	closeOnce sync.Once
-	exited    atomic.Bool
-	exitErr   error
-	exitMu    sync.Mutex
+	stdin            io.WriteCloser
+	stdout           io.ReadCloser
+	stderrR          io.Closer
+	stderr           *lockedBuffer
+	waitCh           chan error
+	killGroup        func()
+	closeTree        func()
+	closeOnce        sync.Once
+	exited           atomic.Bool
+	probeForceKilled atomic.Bool
+	exitErr          error
+	exitMu           sync.Mutex
 }
 
 func (h *execCmdHandle) recordExit(err error) {
@@ -317,6 +342,9 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 			if h.closeTree != nil {
 				h.closeTree()
 			}
+			if h.stderrR != nil {
+				_ = h.stderrR.Close()
+			}
 		}()
 		_ = h.stdin.Close()
 		_ = h.stdout.Close()
@@ -329,6 +357,7 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 		case err := <-h.waitCh:
 			h.recordExit(err)
 		case <-t.C:
+			h.probeForceKilled.Store(true)
 			if h.killGroup != nil {
 				h.killGroup()
 			}
@@ -501,6 +530,17 @@ func validateStrictDAPInitializeResponse(body []byte) (isInitResp bool, err erro
 	if len(bodyTrim) > 0 && !bytes.Equal(bodyTrim, []byte("null")) && !isJSONObject(bodyTrim) {
 		return false, fmt.Errorf("DAP initialize body must be a JSON object, got %s", string(bodyTrim))
 	}
+	// P1-E: Reuse the exact runtime `github.com/google/go-dap` decoder used by
+	// internal/dap/client.go so schema mismatches (e.g. non-boolean capability
+	// fields like supportsConfigurationDoneRequest: "yes") are caught at install!
+	decoded, decErr := godap.DecodeProtocolMessage(body)
+	if decErr != nil {
+		return false, fmt.Errorf("DAP initialize failed runtime go-dap decode: %w", decErr)
+	}
+	initResp, ok := decoded.(*godap.InitializeResponse)
+	if !ok || !initResp.Success {
+		return false, fmt.Errorf("DAP initialize did not decode as successful InitializeResponse")
+	}
 	return true, nil
 }
 
@@ -616,21 +656,15 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 			}
 		case <-grace.C:
 		}
-		return nil
 	case <-postTimer.C:
 		// Server stayed alive across the full shutdown liveness window without
-		// crashing; send exit and check once more before probe-initiated kill.
+		// crashing; send exit and observe graceful teardown before force-kill.
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
-		select {
-		case exitErr := <-h.waitCh:
-			h.recordExit(exitErr)
-			if exitErr != nil {
-				return fmt.Errorf("%w: %s LSP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
-			}
-		default:
-		}
-		return nil
 	}
+	if closeErr := h.closeAndWait(300 * time.Millisecond); closeErr != nil && !h.probeForceKilled.Load() {
+		return fmt.Errorf("%w: %s LSP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
+	}
+	return nil
 }
 
 func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.ReadWriter, h *execCmdHandle) error {
@@ -718,18 +752,12 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 			}
 		case <-grace.C:
 		}
-		return nil
 	case <-postTimer.C:
-		select {
-		case exitErr := <-h.waitCh:
-			h.recordExit(exitErr)
-			if exitErr != nil {
-				return fmt.Errorf("%w: %s DAP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
-			}
-		default:
-		}
-		return nil
 	}
+	if closeErr := h.closeAndWait(300 * time.Millisecond); closeErr != nil && !h.probeForceKilled.Load() {
+		return fmt.Errorf("%w: %s DAP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
+	}
+	return nil
 }
 
 func probeDAPInitializeHealth(ctx context.Context, binPath, stagingVenv string, spec ToolSpec, env []string) error {

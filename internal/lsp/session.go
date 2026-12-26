@@ -94,9 +94,11 @@ type Session struct {
 	startingCh     chan struct{}
 	startingCancel context.CancelFunc
 	procExitDone   chan struct{}
+	activeCleanups map[chan struct{}]struct{}
 	stopCh         chan struct{}
 	client         *Client
 	stopProc       func()
+	docFilter      func(uri string) bool
 	intentional    bool
 	restarts       []time.Time
 	lastActivity   time.Time
@@ -151,6 +153,24 @@ func (s *Session) Args() []string { return slices.Clone(s.opts.Args) }
 
 // Env returns a copy of the extra environment variables configured for this session.
 func (s *Session) Env() []string { return slices.Clone(s.opts.Env) }
+
+// SetDocumentFilter installs a dynamic per-URI routing check consulted before
+// replaying trackedDocs after EnsureStarted finishes (P2-D).
+func (s *Session) SetDocumentFilter(fn func(uri string) bool) {
+	s.mu.Lock()
+	s.docFilter = fn
+	s.mu.Unlock()
+}
+
+func (s *Session) isDocumentAllowed(uri string) bool {
+	s.mu.Lock()
+	fn := s.docFilter
+	s.mu.Unlock()
+	if fn == nil {
+		return true
+	}
+	return fn(uri)
+}
 
 // NotifyConfiguration sends workspace/didChangeConfiguration to the running client, if any.
 func (s *Session) NotifyConfiguration(ctx context.Context, settings any) error {
@@ -322,6 +342,9 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 			if releaseGen != nil {
 				releaseGen()
 			}
+			s.mu.Lock()
+			delete(s.activeCleanups, procExitDone)
+			s.mu.Unlock()
 			close(procExitDone)
 		})
 	}
@@ -337,6 +360,10 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		cleanupAndRelease()
 		return nil, ErrServerStopped
 	}
+	if s.activeCleanups == nil {
+		s.activeCleanups = make(map[chan struct{}]struct{})
+	}
+	s.activeCleanups[procExitDone] = struct{}{}
 	s.startingCancel = initCancel
 	s.stopProc = cleanupAndRelease
 	s.procExitDone = procExitDone
@@ -426,9 +453,27 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		}
 	}
 
-	// Re-sync any previously open documents onto the fresh server.
+	// Re-sync any previously open documents onto the fresh server, re-checking
+	// BOTH live trackedDocs membership AND current router document routing right
+	// before each DidOpen so documents invalidated while EnsureStarted was in
+	// flight are NEVER sent to deselected servers (P2-D).
 	for _, doc := range docs {
-		_ = client.DidOpen(ctx, doc.URI, doc.LanguageID, doc.Revision, doc.Text)
+		if !s.isDocumentAllowed(doc.URI) {
+			s.UntrackDocument(doc.URI)
+			continue
+		}
+		s.mu.Lock()
+		latest, stillTracked := s.trackedDocs[doc.URI]
+		stillCurrent := s.generation == gen && s.client == client
+		s.mu.Unlock()
+		if !stillTracked || !stillCurrent {
+			continue
+		}
+		if !s.isDocumentAllowed(latest.URI) {
+			s.UntrackDocument(latest.URI)
+			continue
+		}
+		_ = client.DidOpen(ctx, latest.URI, latest.LanguageID, latest.Revision, latest.Text)
 	}
 
 	go s.watchDisconnect(client, cleanupAndRelease, gen, stopCh)
@@ -600,16 +645,34 @@ func (s *Session) Restart(ctx context.Context) (*Client, error) {
 	return s.EnsureStarted(ctx)
 }
 
-// RevokeTrust immediately stops the server session when Project Trust is revoked.
-func (s *Session) RevokeTrust() {
+// RevokeTrustAsync immediately marks the session stopped/unusable with ZERO
+// blocking on the caller's thread (e.g. NSGo UI engine thread) and runs
+// process-tree teardown asynchronously, returning a channel that closes ONLY
+// after the process tree and any detached descendants have actually exited and
+// released their generation-bound shared refs (P1-B, P2-C).
+func (s *Session) RevokeTrustAsync() <-chan struct{} {
 	s.appendLog("stopping server: project trust revoked")
-	s.Stop(context.Background())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	done := s.StopAsync(shutdownCtx)
+	go func() {
+		<-done
+		cancel()
+	}()
+	return done
 }
 
-// Stop gracefully stops the running (or initializing) server without
-// triggering crash restart, waiting until the child process has exited and its
-// generation-bound resources are released before firing StateStopped.
-func (s *Session) Stop(ctx context.Context) {
+// RevokeTrust immediately stops the server session when Project Trust is
+// revoked and waits until the child process tree has exited.
+func (s *Session) RevokeTrust() {
+	<-s.RevokeTrustAsync()
+}
+
+// StopAsync immediately marks the session stopped (blocking no new callers and
+// preventing any new RPCs on the old client) with ZERO blocking on the caller's
+// thread, runs graceful shutdown bounded by shutdownCtx, kills the process
+// tree, and returns a channel that closes ONLY after the real process tree has
+// exited and generation-bound shared resources have been released (P1-B, P2-C).
+func (s *Session) StopAsync(shutdownCtx context.Context) <-chan struct{} {
 	s.mu.Lock()
 	s.intentional = true
 	s.generation++
@@ -622,6 +685,15 @@ func (s *Session) Stop(ctx context.Context) {
 	client := s.client
 	cleanup := s.stopProc
 	exitDone := s.procExitDone
+	pendingExits := make([]chan struct{}, 0, len(s.activeCleanups)+1)
+	if exitDone != nil {
+		pendingExits = append(pendingExits, exitDone)
+	}
+	for ch := range s.activeCleanups {
+		if ch != exitDone {
+			pendingExits = append(pendingExits, ch)
+		}
+	}
 	s.startingCancel = nil
 	s.client = nil
 	s.stopProc = nil
@@ -636,14 +708,7 @@ func (s *Session) Stop(ctx context.Context) {
 	if initCancel != nil {
 		initCancel()
 	}
-	if client != nil {
-		_ = client.Shutdown(ctx)
-	}
-	// P1-02 & P2-4: Run teardown/reaping on a background reaper goroutine so that
-	// even if caller's ctx times out, generation-bound shared refs (e.g. java-debug)
-	// are NEVER released on timeout — ONLY after the process tree AND protocol
-	// streams actually exit/close! Re-check stopGen under lock before emitting
-	// delayed StateStopped so an older stop can never clobber a newer generation.
+
 	notifyIfStillStopped := func() {
 		s.mu.Lock()
 		stillSame := s.generation == stopGen && s.state == StateStopped
@@ -652,23 +717,57 @@ func (s *Session) Stop(ctx context.Context) {
 			s.notifyState(StateStopped, nil)
 		}
 	}
-	if cleanup != nil {
-		go cleanup()
+
+	realDone := make(chan struct{})
+	if client == nil && cleanup == nil && len(pendingExits) == 0 {
+		notifyIfStillStopped()
+		close(realDone)
+		return realDone
 	}
-	if exitDone != nil {
-		select {
-		case <-exitDone:
-			notifyIfStillStopped()
-		case <-ctx.Done():
-			notifyIfStillStopped()
-			go func() {
-				<-exitDone
-				notifyIfStillStopped()
-			}()
+
+	if shutdownCtx == nil {
+		shutdownCtx = context.Background()
+	}
+	go func() {
+		defer close(realDone)
+		if client != nil {
+			_ = client.Shutdown(shutdownCtx)
 		}
-		return
+		if cleanup != nil {
+			cleanup()
+		}
+		for _, ch := range pendingExits {
+			if ch != nil {
+				<-ch
+			}
+		}
+		notifyIfStillStopped()
+	}()
+	return realDone
+}
+
+// Stop gracefully stops the running (or initializing) server without
+// triggering crash restart, waiting until the child process has exited (or ctx
+// expires, while keeping background reaping alive until real exit).
+func (s *Session) Stop(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	notifyIfStillStopped()
+	s.mu.Lock()
+	beforeGen := s.generation
+	s.mu.Unlock()
+	realDone := s.StopAsync(ctx)
+	stopGen := beforeGen + 1
+	select {
+	case <-realDone:
+	case <-ctx.Done():
+		s.mu.Lock()
+		stillSame := s.generation == stopGen && s.state == StateStopped
+		s.mu.Unlock()
+		if stillSame {
+			s.notifyState(StateStopped, nil)
+		}
+	}
 }
 
 // Client returns the currently active Client if running, or nil.
@@ -707,6 +806,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := procutil.CommandContext(procCtx, exe, args...)
 	procutil.ConfigureProcessGroup(cmd)
+	sentinel := procutil.PrepareSentinel(cmd)
 	cmd.Dir = s.opts.Root
 	cmd.WaitDelay = time.Second
 	// P1-4: Merge os.Environ() with s.opts.Env and uniformly sanitize PATH so
@@ -714,12 +814,14 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	cmd.Env = toolpath.MergeAndCleanEnv(os.Environ(), s.opts.Env, s.opts.ManagedToolsDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
@@ -727,6 +829,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	if err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
@@ -734,10 +837,27 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
+		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
-	tree := procutil.AttachProcessTree(cmd)
+	tree := procutil.AttachProcessTreeWithSentinel(cmd, sentinel)
+
+	// P1-D: Capture any detached setsid/setpgid descendants spawned right after
+	// launch while the launcher is still alive (before potential reparenting to PID 1).
+	snapStop := make(chan struct{})
+	if tree != nil {
+		go func() {
+			for _, d := range []time.Duration{40 * time.Millisecond, 150 * time.Millisecond} {
+				select {
+				case <-snapStop:
+					return
+				case <-time.After(d):
+					tree.SnapshotDescendants()
+				}
+			}
+		}()
+	}
 
 	// P1-6: Pump real OS stdout through an io.Pipe so Conn.Close() can unblock
 	// readLoop immediately via pipeR.Close() while our pump continues waiting for
@@ -781,6 +901,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	var stopOnce sync.Once
 	cleanup := func() {
 		stopOnce.Do(func() {
+			close(snapStop)
 			defer func() {
 				_ = stdout.Close()
 				if tree != nil {

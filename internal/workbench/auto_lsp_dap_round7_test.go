@@ -411,8 +411,8 @@ func TestAutoSyncRound7P1_6DetachedSetsidChildProtectsJavaDebugSharedRef(t *test
 	})
 
 	sharedAppData := t.TempDir()
-	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
-	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
 
 	if r := mgrA.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug"}); r.Action != toolchain.SyncInstalled {
 		t.Fatalf("install java-debug v1 = %+v", r)
@@ -429,6 +429,15 @@ func TestAutoSyncRound7P1_6DetachedSetsidChildProtectsJavaDebugSharedRef(t *test
 	childScript := filepath.Join(root, "detached_jdtls.py")
 	if err := os.WriteFile(childScript, []byte(fmt.Sprintf(`import os, time
 os.setsid()
+pid = os.fork()
+if pid > 0:
+    os._exit(0)
+os.setsid()
+for fd in (0, 1, 2):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 open(%q, "w").write(str(os.getpid()))
 deadline = time.time() + 15.0
 while time.time() < deadline and not os.path.exists(%q):

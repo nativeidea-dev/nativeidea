@@ -47,6 +47,13 @@ type autoSyncMockProvider struct {
 	downloadCalls map[string]int
 }
 
+func (p *autoSyncMockProvider) AllowedDownloadHosts() []string {
+	if p == nil || p.baseURL == "" {
+		return nil
+	}
+	return []string{p.baseURL}
+}
+
 func makeAutoSyncZipPayload(t *testing.T, relPath string, content []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer

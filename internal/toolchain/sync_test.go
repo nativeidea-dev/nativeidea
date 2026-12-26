@@ -39,6 +39,13 @@ type syncMockProvider struct {
 	onDownload    func(toolID string)
 }
 
+func (p *syncMockProvider) AllowedDownloadHosts() []string {
+	if p == nil || p.baseURL == "" {
+		return nil
+	}
+	return []string{p.baseURL}
+}
+
 func newSyncMockServer(t *testing.T) (*syncMockProvider, *httptest.Server) {
 	t.Helper()
 	p := &syncMockProvider{

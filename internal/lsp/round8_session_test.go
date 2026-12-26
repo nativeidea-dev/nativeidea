@@ -34,9 +34,22 @@ func TestRound8P1_6DetachedSetsidChildHoldsSharedRefUntilExit(t *testing.T) {
 	childPIDFile := filepath.Join(dir, "detached.pid")
 	releaseFile := filepath.Join(dir, "release.flag")
 
+	// Child double-forks into a new session (reparenting to PID 1!) AND closes
+	// stdin/stdout/stderr (FDs 0, 1, 2) while staying alive until release.flag!
+	// Even with no PPID link and closed stdio, the inherited sentinel pipe (P1-D)
+	// MUST keep the shared resource ref held until the detached child exits!
 	childScript := filepath.Join(dir, "detached_child.py")
-	childCode := fmt.Sprintf(`import os, time
+	childCode := fmt.Sprintf(`import os, sys, time
 os.setsid()
+pid = os.fork()
+if pid > 0:
+    os._exit(0)
+os.setsid()
+for fd in (0, 1, 2):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 with open(%q, "w") as f:
     f.write(str(os.getpid()))
 deadline = time.time() + 15.0

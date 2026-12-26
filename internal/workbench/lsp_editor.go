@@ -217,13 +217,14 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 				// router.AddSession below; stop only the superseded instance so
 				// the queued shutdown cannot remove the newly added session.
 				if id == "jdtls" {
-					// P2-2: Register old JDT.LS teardown on the project tree so
-					// the replacement session's BeforeStart waits until old JDT.LS
-					// finishes shutting down (zero overlap!).
+					// P2-2 & P2-C: Bind project-level JDT.LS teardown barrier
+					// strictly to the REAL process-exit channel from StopAsync
+					// (NOT the 5s JSON-RPC shutdown ctx timeout!) so a slow >5s
+					// JDT.LS shutdown NEVER overlaps with a replacement process.
 					tree.lsp.registerJDTLSTeardown(func() {
 						stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer stopCancel()
-						oldSess.Stop(stopCtx)
+						<-oldSess.StopAsync(stopCtx)
 						tree.lsp.router.ClearServerDiagnostics(id)
 					})
 				} else {

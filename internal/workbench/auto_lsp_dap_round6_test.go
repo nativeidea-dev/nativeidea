@@ -248,8 +248,8 @@ func TestJavaDebugInitAbortKeepsSharedRefUntilProcessExits(t *testing.T) {
 	})
 
 	sharedAppData := t.TempDir()
-	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
-	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
 
 	if r := mgrA.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug"}); r.Action != toolchain.SyncInstalled {
 		t.Fatalf("install java-debug v1 = %+v", r)
@@ -693,7 +693,7 @@ while True:
 		}, nil
 	})
 
-	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
 	jdtlsDir := filepath.Join(mgr.ToolsDir(), "jdtls", "1.40.0")
 	if err := os.MkdirAll(jdtlsDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1265,8 +1265,8 @@ func TestAutoSyncRound6P1_02GrandchildProcessTreeAndSharedRefProtection(t *testi
 	})
 
 	sharedAppData := t.TempDir()
-	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
-	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrA := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgrB := toolchain.NewManager(sharedAppData, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
 
 	if r := mgrA.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug"}); r.Action != toolchain.SyncInstalled {
 		t.Fatalf("install java-debug v1 = %+v", r)
@@ -1439,7 +1439,7 @@ while True:
 		}, nil
 	})
 
-	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithHTTPClient(srv.Client()), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
+	mgr := toolchain.NewManager(t.TempDir(), toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL), toolchain.WithReleaseProvider(prov), toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }))
 	jdtlsDir := filepath.Join(mgr.ToolsDir(), "jdtls", "1.40.0")
 	if err := os.MkdirAll(jdtlsDir, 0o755); err != nil {
 		t.Fatal(err)

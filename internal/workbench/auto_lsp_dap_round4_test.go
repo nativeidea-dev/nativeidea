@@ -323,6 +323,7 @@ func TestAutoSyncRound4P1_4JavaLaunchWithoutOpenFileAndLateBundleInstall(t *test
 		appDataDir := t.TempDir()
 		mgr := toolchain.NewManager(appDataDir,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithReleaseProvider(javaDebugProv),
 			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 		)
@@ -406,6 +407,7 @@ func TestAutoSyncRound4P1_4JavaLaunchWithoutOpenFileAndLateBundleInstall(t *test
 		appDataDir := t.TempDir()
 		mgr := toolchain.NewManager(appDataDir,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithReleaseProvider(javaDebugProv),
 			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 		)

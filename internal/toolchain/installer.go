@@ -701,9 +701,23 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 
 	asset := initialAsset
 	if pypiProv, hasConfiguredPyPI := m.pypiReleaseProvider(); hasConfiguredPyPI && ver != "" {
-		if refined, refErr := pypiProv.ResolvePackageWheelWithEnv(ctx, primaryPkgName, "=="+ver, pyEnv); refErr == nil && refined.Asset != nil {
-			asset = *refined.Asset
+		// P2-A: NEVER swallow target-environment wheel compatibility errors!
+		// If the release has no wheel compatible with the probed venv Python
+		// (e.g. requires_python: >=3.10 on a Python 3.9.6 venv), fail cleanly.
+		refined, refErr := pypiProv.ResolvePackageWheelWithEnv(ctx, primaryPkgName, "=="+ver, pyEnv)
+		if refErr != nil {
+			if preVerifiedPath != "" {
+				_ = os.Remove(preVerifiedPath)
+			}
+			return "", fmt.Errorf("select compatible wheel for %s==%s on Python %s: %w", primaryPkgName, ver, pyEnv.PythonFullVersion, refErr)
 		}
+		if refined.Asset == nil {
+			if preVerifiedPath != "" {
+				_ = os.Remove(preVerifiedPath)
+			}
+			return "", fmt.Errorf("%w: no compatible wheel for %s==%s on Python %s", ErrMissingChecksum, primaryPkgName, ver, pyEnv.PythonFullVersion)
+		}
+		asset = *refined.Asset
 	}
 
 	artifactPath := preVerifiedPath

@@ -285,11 +285,13 @@ func TestJavaDebugCrossWindowJDTLSSharedRef(t *testing.T) {
 	sharedAppData := t.TempDir()
 	mgrA := toolchain.NewManager(sharedAppData,
 		toolchain.WithHTTPClient(srv.Client()),
+		toolchain.WithAllowedDownloadHosts(srv.URL),
 		toolchain.WithReleaseProvider(provider),
 		toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 	)
 	mgrB := toolchain.NewManager(sharedAppData,
 		toolchain.WithHTTPClient(srv.Client()),
+		toolchain.WithAllowedDownloadHosts(srv.URL),
 		toolchain.WithReleaseProvider(provider),
 		toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 	)
@@ -558,6 +560,7 @@ while True:
 
 	mgr := toolchain.NewManager(t.TempDir(),
 		toolchain.WithHTTPClient(srv.Client()),
+		toolchain.WithAllowedDownloadHosts(srv.URL),
 		toolchain.WithReleaseProvider(javaDebugProv),
 		toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 	)

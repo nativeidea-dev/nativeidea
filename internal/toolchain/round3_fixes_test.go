@@ -210,7 +210,7 @@ func TestRound3P0UnownedVersionishAncestorRedirectAndNoExternalChmod(t *testing.
 			}))
 			defer evilSrv.Close()
 
-			mgr := NewManager(t.TempDir(), WithHTTPClient(evilSrv.Client()))
+			mgr := NewManager(t.TempDir(), WithHTTPClient(evilSrv.Client()), WithAllowedDownloadHosts(evilSrv.URL))
 			spec, _ := LookupSpec("ruff")
 			_, err := mgr.Install(context.Background(), spec, ReleaseAsset{
 				Version: "1.0.0",
@@ -471,7 +471,7 @@ func TestRound3P1_1ChannelChecksumsNPMBindingSafeRelSymlinkVenvPayloadAndUnknown
 			}))
 			defer srv.Close()
 
-			mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()))
+			mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()), WithAllowedDownloadHosts(srv.URL))
 			spec, _ := LookupSpec("ruff")
 			st, err := mgr.Install(context.Background(), spec, ReleaseAsset{
 				Version: "1.0.0",
@@ -510,7 +510,7 @@ func TestRound3P1_1ChannelChecksumsNPMBindingSafeRelSymlinkVenvPayloadAndUnknown
 		}))
 		defer srv.Close()
 
-		mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()))
+		mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()), WithAllowedDownloadHosts(srv.URL))
 		spec, _ := LookupSpec("js-debug")
 		if _, err := mgr.Install(context.Background(), spec, ReleaseAsset{
 			Version: "1.0.0", URL: srv.URL + "/v1.zip", SHA256: hex.EncodeToString(v1Sum[:]), Format: ArchiveZip,

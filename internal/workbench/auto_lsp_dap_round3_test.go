@@ -411,6 +411,7 @@ func TestAutoSyncRound3P1_6JavaJDTLSDAPPythonCustomPATHAndJSPortSeparation(t *te
 		appDataDir := t.TempDir()
 		mgr := toolchain.NewManager(appDataDir,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 		)
 		javaDebugSpec, _ := toolchain.LookupSpec("java-debug")

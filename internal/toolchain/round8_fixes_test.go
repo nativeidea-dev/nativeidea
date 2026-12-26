@@ -623,8 +623,20 @@ func TestRound8P2_1VenvFirstPrimaryWheelAndPEP425PEP440(t *testing.T) {
 		if cmp := comparePEP440Version("1.0+10", "1.0+2"); cmp <= 0 {
 			t.Fatalf("comparePEP440Version(1.0+10, 1.0+2) = %d, want > 0", cmp)
 		}
-		if matchesPEP440Specifier("1.0+1", "==1.0") {
-			t.Fatal("strict ==1.0 must NOT match 1.0+1")
+		// P2-B: Standard PEP 440 specifier equality (public-only `==1.0` matches `1.0+1`),
+		// while local-qualified `==1.0+1` and arbitrary equality `===1.0` stay exact,
+		// AND strict wheel artifact identity (`comparePEP440Version`) distinguishes `1.0+1 != 1.0`!
+		if !matchesPEP440Specifier("1.0+1", "==1.0") {
+			t.Fatal("PEP 440 specifier ==1.0 must match 1.0+1")
+		}
+		if matchesPEP440Specifier("1.0+2", "==1.0+1") {
+			t.Fatal("PEP 440 specifier ==1.0+1 must NOT match 1.0+2")
+		}
+		if matchesPEP440Specifier("1.0+1", "===1.0") {
+			t.Fatal("PEP 440 arbitrary equality ===1.0 must NOT match 1.0+1")
+		}
+		if comparePEP440Version("1.0+1", "1.0") == 0 {
+			t.Fatal("strict wheel identity comparePEP440Version must distinguish 1.0+1 from 1.0")
 		}
 		if !matchesPEP440Specifier("1!1.3", "~=1!1.2") {
 			t.Fatal("1!1.3 must satisfy ~=1!1.2")

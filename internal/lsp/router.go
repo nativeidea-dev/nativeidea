@@ -47,10 +47,13 @@ func NewRouter(onDiagnostics func(uri string, merged []Diagnostic)) *Router {
 // Enforces at most one primary session per language when specs overlap; adding a
 // second primary replaces the previous primary session for the same server ID.
 func (r *Router) AddSession(session *Session) {
+	id := session.Spec().ID
+	session.SetDocumentFilter(func(uri string) bool {
+		return r.IsServerAllowedForDocument(uri, id)
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stopped = false
-	id := session.Spec().ID
 	for i, existing := range r.sessions {
 		if existing.Spec().ID == id {
 			r.sessions[i] = session
@@ -136,13 +139,14 @@ func (r *Router) StopAll(ctx context.Context) {
 	}
 }
 
-// RevokeTrust immediately stops all sessions when project trust is revoked.
-func (r *Router) RevokeTrust() {
-	sessions := r.Sessions()
-	for _, s := range sessions {
-		s.RevokeTrust()
-	}
+// RevokeTrustAsync immediately marks all sessions stopped/revoked and clears
+// diagnostics with ZERO blocking on the caller's thread (e.g. NSGo UI engine
+// thread), returning a channel that closes ONLY after every session's process
+// tree and detached descendants have actually exited and released shared refs (P1-B).
+func (r *Router) RevokeTrustAsync() <-chan struct{} {
 	r.mu.Lock()
+	r.stopped = true
+	sessions := slices.Clone(r.sessions)
 	uris := make([]string, 0, len(r.diagnostics))
 	for uri := range r.diagnostics {
 		uris = append(uris, uri)
@@ -151,11 +155,44 @@ func (r *Router) RevokeTrust() {
 	r.diagnostics = make(map[string]map[string][]Diagnostic)
 	cb := r.onDiagnostics
 	r.mu.Unlock()
+
+	dones := make([]<-chan struct{}, 0, len(sessions))
+	for _, s := range sessions {
+		dones = append(dones, s.RevokeTrustAsync())
+	}
 	if cb != nil {
 		for _, uri := range uris {
 			cb(uri, nil)
 		}
 	}
+	allDone := make(chan struct{})
+	go func() {
+		defer close(allDone)
+		for _, ch := range dones {
+			if ch != nil {
+				<-ch
+			}
+		}
+	}()
+	return allDone
+}
+
+// RevokeTrust immediately stops all sessions when project trust is revoked and
+// waits until all session processes have exited.
+func (r *Router) RevokeTrust() {
+	<-r.RevokeTrustAsync()
+}
+
+func stringSetEqual(a, b map[string]struct{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // SetDocumentServers restricts routing (didOpen/didChange/didSave/didClose,
@@ -165,9 +202,11 @@ func (r *Router) SetDocumentServers(uri string, serverIDs []string) {
 	_ = r.SetDocumentServersVersioned(uri, serverIDs)
 }
 
-// SetDocumentServersVersioned atomically updates uri's allowed server set and
-// increments uri's monotonic generation counter (P2-3), returning the new
-// generation so async queued tasks can discard superseded operations cleanly.
+// SetDocumentServersVersioned atomically updates uri's allowed server set,
+// increments uri's monotonic generation counter ONLY when the allowed server
+// set actually changes (P1-A), synchronously untracks uri from any disallowed
+// sessions so in-flight EnsureStarted never replays invalidated trackedDocs
+// (P2-D), and prunes diagnostics from deselected servers.
 func (r *Router) SetDocumentServersVersioned(uri string, serverIDs []string) uint64 {
 	allowed := make(map[string]struct{}, len(serverIDs))
 	for _, id := range serverIDs {
@@ -182,9 +221,13 @@ func (r *Router) SetDocumentServersVersioned(uri string, serverIDs []string) uin
 	if r.docServerGen == nil {
 		r.docServerGen = make(map[string]uint64)
 	}
+	prevAllowed, hadPrev := r.docServers[uri]
 	r.docServers[uri] = allowed
-	r.docServerGen[uri]++
+	if !hadPrev || !stringSetEqual(prevAllowed, allowed) {
+		r.docServerGen[uri]++
+	}
 	gen := r.docServerGen[uri]
+	sessions := slices.Clone(r.sessions)
 	var (
 		changed bool
 		merged  []Diagnostic
@@ -206,6 +249,14 @@ func (r *Router) SetDocumentServersVersioned(uri string, serverIDs []string) uin
 	}
 	cb := r.onDiagnostics
 	r.mu.Unlock()
+
+	// P2-D: Immediately withdraw uri from trackedDocs on every disallowed session
+	// so an in-flight EnsureStarted can NEVER replay didOpen for a deselected doc!
+	for _, s := range sessions {
+		if _, keep := allowed[s.Spec().ID]; !keep {
+			s.UntrackDocument(uri)
+		}
+	}
 	if changed && cb != nil {
 		cb(uri, merged)
 	}
@@ -336,12 +387,21 @@ func (r *Router) DidOpen(ctx context.Context, uri, languageID string, revision u
 	sessions := r.matchingSessions(languageID, uri)
 	var firstErr error
 	for _, s := range sessions {
+		sid := s.Spec().ID
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
+			continue
+		}
 		s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
 		client, err := s.EnsureStarted(ctx)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
 			continue
 		}
 		if err := client.DidOpen(ctx, uri, languageID, revision, text); err != nil && firstErr == nil {
@@ -356,12 +416,21 @@ func (r *Router) DidChange(ctx context.Context, uri, languageID string, revision
 	sessions := r.matchingSessions(languageID, uri)
 	var firstErr error
 	for _, s := range sessions {
+		sid := s.Spec().ID
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
+			continue
+		}
 		s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
 		client, err := s.EnsureStarted(ctx)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
+			continue
+		}
+		if !r.IsServerAllowedForDocument(uri, sid) {
+			s.UntrackDocument(uri)
 			continue
 		}
 		if err := client.DidChange(ctx, uri, languageID, revision, text); err != nil && firstErr == nil {
@@ -394,10 +463,18 @@ func (r *Router) DidOpenServer(ctx context.Context, uri, languageID string, revi
 	if s == nil {
 		return nil
 	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
+	}
 	s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
 	client, err := s.EnsureStarted(ctx)
 	if err != nil {
 		return err
+	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
 	}
 	return client.DidOpen(ctx, uri, languageID, revision, text)
 }
@@ -408,10 +485,18 @@ func (r *Router) DidChangeServer(ctx context.Context, uri, languageID string, re
 	if s == nil {
 		return nil
 	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
+	}
 	s.TrackDocument(OpenDocument{URI: uri, LanguageID: languageID, Revision: revision, Text: text})
 	client, err := s.EnsureStarted(ctx)
 	if err != nil {
 		return err
+	}
+	if !r.IsServerAllowedForDocument(uri, serverID) {
+		s.UntrackDocument(uri)
+		return nil
 	}
 	return client.DidChange(ctx, uri, languageID, revision, text)
 }

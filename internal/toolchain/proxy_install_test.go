@@ -359,7 +359,7 @@ func TestInstallGzipSingleBinaryAndAssetScoring(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	spec, _ := LookupSpec("rust-analyzer")
-	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()))
+	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()), WithAllowedDownloadHosts(srv.URL))
 	state, err := mgr.Install(context.Background(), spec, ReleaseAsset{
 		Version: "2026-12-01",
 		URL:     srv.URL + "/rust-analyzer-aarch64-apple-darwin.gz",

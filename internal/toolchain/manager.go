@@ -58,6 +58,34 @@ func WithMirrorPrefix(fn func() string) Option {
 	}
 }
 
+// WithAllowedDownloadHosts registers explicit trusted download hosts or base
+// URLs (e.g. corporate mirrors or local httptest servers in unit tests) in
+// addition to the active channel provider's built-in host allowlist (P1-G).
+func WithAllowedDownloadHosts(hostsOrURLs ...string) Option {
+	return func(m *Manager) {
+		for _, entry := range hostsOrURLs {
+			trimmed := strings.TrimSpace(entry)
+			if trimmed == "" {
+				continue
+			}
+			if strings.Contains(trimmed, "://") {
+				if h := allowedHostFromBaseURL(trimmed); h != "" {
+					m.allowedDownloadHosts = appendAllowedHost(m.allowedDownloadHosts, h)
+				}
+				continue
+			}
+			m.allowedDownloadHosts = appendAllowedHost(m.allowedDownloadHosts, strings.ToLower(trimmed))
+		}
+	}
+}
+
+// AllowedDownloadHostsProvider may be implemented by custom ReleaseProviders
+// (such as test fixture providers) to explicitly declare their trusted artifact
+// download hosts rather than relying on implicit loopback trust.
+type AllowedDownloadHostsProvider interface {
+	AllowedDownloadHosts() []string
+}
+
 // WithReleaseProvider sets the release provider used for update checks and latest installs.
 func WithReleaseProvider(provider ReleaseProvider) Option {
 	return func(m *Manager) {
@@ -131,20 +159,21 @@ func WithLookPath(fn func(string) (string, error)) Option {
 
 // Manager coordinates discovery and versioned managed installs under <appDataDir>/tools.
 type Manager struct {
-	toolsDir        string
-	httpClient      *http.Client
-	mirrorPrefix    func() string
-	provider        ReleaseProvider
-	customProvider  bool
-	now             func() time.Time
-	checkInterval   time.Duration
-	failureCooldown time.Duration
-	compatCheck     func(spec ToolSpec, activeVersion string, info ReleaseInfo) error
-	lookPath        func(string) (string, error)
-	customLookPath  bool
-	commandEnvFn    func(ctx context.Context) []string
-	proxyRouteFn    func(ctx context.Context, rawURL string) string
-	writeStateHook  func(toolRoot *os.Root, state ToolState) error
+	toolsDir             string
+	httpClient           *http.Client
+	mirrorPrefix         func() string
+	provider             ReleaseProvider
+	customProvider       bool
+	now                  func() time.Time
+	checkInterval        time.Duration
+	failureCooldown      time.Duration
+	compatCheck          func(spec ToolSpec, activeVersion string, info ReleaseInfo) error
+	lookPath             func(string) (string, error)
+	customLookPath       bool
+	commandEnvFn         func(ctx context.Context) []string
+	proxyRouteFn         func(ctx context.Context, rawURL string) string
+	allowedDownloadHosts []string
+	writeStateHook       func(toolRoot *os.Root, state ToolState) error
 
 	mu           sync.Mutex
 	stateVersion atomic.Uint64
@@ -3473,18 +3502,25 @@ func appendAllowedHosts(allowed []string, more []string) []string {
 }
 
 // allowedHostsForSpecDownload computes the strict per-channel artifact host
-// allowlist for downloading spec from initialURL (including configured mirrors
-// and provider test hosts) so generic archive downloads NEVER pass an empty
-// allowlist on production HTTPS URLs.
-func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, initialURL string) []string {
+// allowlist for downloading spec (including explicitly configured mirrors,
+// provider hosts, and Manager allowedDownloadHosts). It NEVER auto-trusts
+// unconfigured loopback or arbitrary hosts from incoming release metadata (P1-G).
+func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, _ string) []string {
 	var allowed []string
-	var hasKnownProvider bool
-	var providerHasCustomBase bool
 
 	var collectProvider func(p ReleaseProvider)
 	collectProvider = func(p ReleaseProvider) {
 		if p == nil {
 			return
+		}
+		if hp, ok := p.(AllowedDownloadHostsProvider); ok {
+			for _, h := range hp.AllowedDownloadHosts() {
+				if strings.Contains(h, "://") {
+					allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(h))
+				} else {
+					allowed = appendAllowedHost(allowed, strings.ToLower(strings.TrimSpace(h)))
+				}
+			}
 		}
 		switch v := p.(type) {
 		case *CompositeReleaseProvider:
@@ -3498,67 +3534,35 @@ func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, initialURL string) 
 			collectProvider(v.PyPI)
 			collectProvider(v.GoProxy)
 		case *GitHubReleaseProvider:
-			hasKnownProvider = true
 			if spec.GitHubRepo != "" {
-				if strings.TrimSpace(v.APIBaseURL) != "" || strings.TrimSpace(v.WebBaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
 			}
 		case *OpenVSXReleaseProvider:
-			hasKnownProvider = true
 			if spec.OpenVSXExtension != "" {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
 			}
 		case *MavenCentralProvider:
-			hasKnownProvider = true
 			if spec.MavenCoordinate != "" {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.allowedHosts())
 			}
 		case *HashiCorpReleaseProvider:
-			hasKnownProvider = true
 			if spec.HashiCorpProduct != "" {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.allowedHosts())
 			}
 		case *EclipseJDTLSProvider:
-			hasKnownProvider = true
 			if spec.EclipseJDTLS {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.allowedHosts())
 			}
 		case *ZigReleaseProvider:
-			hasKnownProvider = true
 			if spec.ZigDownloadIndex {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.allowedHosts())
 			}
 		case *NPMRegistryProvider:
-			hasKnownProvider = true
 			if spec.PackageInstall != nil && len(spec.PackageInstall.NPMPackages) > 0 {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
 			}
 		case *PyPIReleaseProvider:
-			hasKnownProvider = true
 			if spec.PackageInstall != nil && len(spec.PackageInstall.PipPackages) > 0 {
-				if strings.TrimSpace(v.BaseURL) != "" {
-					providerHasCustomBase = true
-				}
 				allowed = appendAllowedHosts(allowed, v.artifactAllowedHosts())
 			}
 		}
@@ -3568,6 +3572,7 @@ func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, initialURL string) 
 		if m.mirrorPrefix != nil {
 			allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(m.mirrorPrefix()))
 		}
+		allowed = appendAllowedHosts(allowed, m.allowedDownloadHosts)
 	}
 
 	// Derive channel defaults from ToolSpec when no built-in provider matched.
@@ -3593,21 +3598,6 @@ func (m *Manager) allowedHostsForSpecDownload(spec ToolSpec, initialURL string) 
 		}
 		if spec.ZigDownloadIndex {
 			allowed = appendAllowedHost(allowed, "ziglang.org")
-		}
-	}
-
-	if parsed, err := url.Parse(strings.TrimSpace(initialURL)); err == nil && parsed != nil && parsed.Host != "" {
-		// Allow an explicit loopback test server ONLY when either:
-		//   (a) backed by a custom non-builtin test ReleaseProvider, OR
-		//   (b) a direct http:// loopback URL passed to Manager.Install while using
-		//       default production providers (no custom provider base configured).
-		// Production https:// URLs and redirects to any other host/port remain blocked.
-		if isLoopbackHost(parsed.Hostname()) && (!hasKnownProvider || (strings.EqualFold(parsed.Scheme, "http") && !providerHasCustomBase)) {
-			allowed = appendAllowedHost(allowed, strings.ToLower(parsed.Host))
-		}
-		// Never fall back to an empty allowlist on production URLs.
-		if len(allowed) == 0 {
-			allowed = appendAllowedHost(allowed, strings.ToLower(parsed.Host))
 		}
 	}
 	return allowed

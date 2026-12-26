@@ -239,16 +239,19 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	// Strictly prefer compatible wheels over sdist, skip yanked files and
 	// incompatible requires_python / platform / ABI / Python tags, always
 	// requiring a valid SHA-256 digest and allowed artifact host.
+	// P2-A: If no file matches the assumed host Python env, preserve the best
+	// non-yanked digested wheel (then sdist) from allowedArtifactHosts so
+	// installPythonFromVerifiedArtifact can probe the ACTUAL target venv Python
+	// and PEP 425 tags before making the final compatibility decision!
 	allowedArtifactHosts := p.artifactAllowedHosts()
 	var (
-		bestScore = -1
-		asset     *ReleaseAsset
+		bestScore     = -1
+		asset         *ReleaseAsset
+		fallbackScore = -1
+		fallbackAsset *ReleaseAsset
 	)
 	for _, u := range payload.URLs {
 		if u.Yanked {
-			continue
-		}
-		if strings.TrimSpace(u.RequiresPython) != "" && !matchesPEP440Specifier(env.PythonFullVersion, u.RequiresPython) {
 			continue
 		}
 		rawURL := strings.TrimSpace(u.URL)
@@ -259,19 +262,38 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 		if urlErr != nil || !hostMatchesAllowlist(parsedURL, allowedArtifactHosts) {
 			continue
 		}
+		cand := &ReleaseAsset{
+			Version:    ver,
+			URL:        rawURL,
+			SHA256:     strings.ToLower(strings.TrimSpace(u.Digests.SHA256)),
+			BinaryName: spec.BinaryName,
+		}
+		lowerName := strings.ToLower(strings.TrimSpace(u.Filename))
+		if lowerName == "" {
+			lowerName = strings.ToLower(rawURL)
+		}
+		fbScore := 10
+		if u.PackageType == "bdist_wheel" || strings.HasSuffix(lowerName, ".whl") {
+			fbScore = 100
+		}
+		if fbScore > fallbackScore {
+			fallbackScore = fbScore
+			fallbackAsset = cand
+		}
+		if strings.TrimSpace(u.RequiresPython) != "" && !matchesPEP440Specifier(env.PythonFullVersion, u.RequiresPython) {
+			continue
+		}
 		score := scorePyPIFileForEnv(u, env, true)
 		if score <= 0 {
 			continue
 		}
 		if score > bestScore {
 			bestScore = score
-			asset = &ReleaseAsset{
-				Version:    ver,
-				URL:        rawURL,
-				SHA256:     strings.ToLower(strings.TrimSpace(u.Digests.SHA256)),
-				BinaryName: spec.BinaryName,
-			}
+			asset = cand
 		}
+	}
+	if asset == nil {
+		asset = fallbackAsset
 	}
 	return ReleaseInfo{
 		Version:    ver,
@@ -292,9 +314,21 @@ func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, 
 // (requires_python + Python/ABI/platform PEP 425 tags) and versionSpec with a
 // valid SHA-256 digest and allowed artifact host, and returns its ReleaseInfo.
 func (p *PyPIReleaseProvider) ResolvePackageWheelWithEnv(ctx context.Context, pkgName, versionSpec string, env pep508Env) (ReleaseInfo, error) {
+	cands, err := p.ResolvePackageCandidatesWithEnv(ctx, pkgName, versionSpec, env)
+	if err != nil {
+		return ReleaseInfo{}, err
+	}
+	return cands[0], nil
+}
+
+// ResolvePackageCandidatesWithEnv queries this trusted PyPI JSON API endpoint
+// for pkgName and returns ALL non-yanked compatible wheel versions matching env
+// and versionSpec sorted in preference order (stable versions highest-first,
+// followed by prereleases highest-first) for bounded backtracking resolution (P1-C).
+func (p *PyPIReleaseProvider) ResolvePackageCandidatesWithEnv(ctx context.Context, pkgName, versionSpec string, env pep508Env) ([]ReleaseInfo, error) {
 	pkgName = strings.TrimSpace(pkgName)
 	if pkgName == "" {
-		return ReleaseInfo{}, fmt.Errorf("%w: empty PyPI package name", ErrNoReleaseProvider)
+		return nil, fmt.Errorf("%w: empty PyPI package name", ErrNoReleaseProvider)
 	}
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	if base == "" {
@@ -306,16 +340,16 @@ func (p *PyPIReleaseProvider) ResolvePackageWheelWithEnv(ctx context.Context, pk
 		"User-Agent": {"NativeIDEA"},
 	}, p.metadataAllowedHosts())
 	if err != nil {
-		return ReleaseInfo{}, fmt.Errorf("pypi dep lookup for %s%s: %w", pkgName, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
+		return nil, fmt.Errorf("pypi dep lookup for %s%s: %w", pkgName, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
 	}
 	status := resp.StatusCode
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMetadataResponseBytes))
 	_ = resp.Body.Close()
 	if readErr != nil {
-		return ReleaseInfo{}, readErr
+		return nil, readErr
 	}
 	if status < 200 || status >= 300 {
-		return ReleaseInfo{}, fmt.Errorf("pypi dep lookup for %s returned HTTP %d%s", pkgName, status, proxyRouteLabel(p.ProxyRoute, ctx, endpoint))
+		return nil, fmt.Errorf("pypi dep lookup for %s returned HTTP %d%s", pkgName, status, proxyRouteLabel(p.ProxyRoute, ctx, endpoint))
 	}
 	var payload struct {
 		Info struct {
@@ -325,7 +359,7 @@ func (p *PyPIReleaseProvider) ResolvePackageWheelWithEnv(ctx context.Context, pk
 		Releases map[string][]pypiFileEntry `json:"releases"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return ReleaseInfo{}, fmt.Errorf("decode pypi dep metadata for %s: %w", pkgName, err)
+		return nil, fmt.Errorf("decode pypi dep metadata for %s: %w", pkgName, err)
 	}
 
 	allowedArtifactHosts := p.artifactAllowedHosts()
@@ -388,42 +422,42 @@ func (p *PyPIReleaseProvider) ResolvePackageWheelWithEnv(ctx context.Context, pk
 		}
 	}
 	if len(cands) == 0 {
-		return ReleaseInfo{}, fmt.Errorf("no compatible PyPI release for %s%s", pkgName, versionSpec)
+		return nil, fmt.Errorf("no compatible PyPI release for %s%s", pkgName, versionSpec)
 	}
 
-	// Prefer highest non-prerelease version by strict PEP 440 ordering; only
-	// consider prereleases when no stable release matches or the specifier
-	// explicitly mentions a prerelease.
-	bestIdx := -1
-	var bestAsset *ReleaseAsset
-	for _, allowPre := range []bool{false, true} {
-		for i := range cands {
-			isPre := isPEP440Prerelease(cands[i].ver)
-			if !allowPre && isPre {
-				continue
-			}
-			asset := pickWheel(cands[i].ver, cands[i].files)
-			if asset == nil {
-				continue
-			}
-			if bestIdx < 0 || comparePEP440Version(cands[i].ver, cands[bestIdx].ver) > 0 {
-				bestIdx = i
-				bestAsset = asset
-			}
+	var stable, pre []ReleaseInfo
+	for _, c := range cands {
+		asset := pickWheel(c.ver, c.files)
+		if asset == nil {
+			continue
 		}
-		if bestIdx >= 0 {
-			break
+		ri := ReleaseInfo{
+			Version:    c.ver,
+			Prerelease: isPEP440Prerelease(c.ver),
+			Source:     ReleaseSourcePyPI,
+			Asset:      asset,
+		}
+		if ri.Prerelease {
+			pre = append(pre, ri)
+		} else {
+			stable = append(stable, ri)
 		}
 	}
-	if bestIdx < 0 || bestAsset == nil {
-		return ReleaseInfo{}, fmt.Errorf("%w: PyPI package %s%s has no compatible wheel with SHA-256 digest", ErrMissingChecksum, pkgName, versionSpec)
+	if len(stable) == 0 && len(pre) == 0 {
+		return nil, fmt.Errorf("%w: PyPI package %s%s has no compatible wheel with SHA-256 digest", ErrMissingChecksum, pkgName, versionSpec)
 	}
-	return ReleaseInfo{
-		Version:    cands[bestIdx].ver,
-		Prerelease: isPEP440Prerelease(cands[bestIdx].ver),
-		Source:     ReleaseSourcePyPI,
-		Asset:      bestAsset,
-	}, nil
+	sortDesc := func(list []ReleaseInfo) {
+		for i := 0; i < len(list); i++ {
+			for j := i + 1; j < len(list); j++ {
+				if comparePEP440Version(list[j].Version, list[i].Version) > 0 {
+					list[i], list[j] = list[j], list[i]
+				}
+			}
+		}
+	}
+	sortDesc(stable)
+	sortDesc(pre)
+	return append(stable, pre...), nil
 }
 
 // scorePyPIFileForEnv scores a PyPI distribution file for target env, strictly
@@ -887,8 +921,102 @@ func matchesPEP440Wildcard(version, targetWithStar string) bool {
 	return true
 }
 
+// comparePEP440PublicVersion compares only the public version portion (epoch,
+// release, pre/post/dev), ignoring any local (+...) version identifier per PEP
+// 440 specifier matching rules.
+func comparePEP440PublicVersion(a, b string) int {
+	pa, oka := parsePEP440Version(a)
+	pb, okb := parsePEP440Version(b)
+	if !oka || !okb {
+		pubA, _, _ := strings.Cut(a, "+")
+		pubB, _, _ := strings.Cut(b, "+")
+		return compareVersion(pubA, pubB)
+	}
+	pa.local = ""
+	pa.localSegs = nil
+	pb.local = ""
+	pb.localSegs = nil
+	if pa.epoch != pb.epoch {
+		if pa.epoch < pb.epoch {
+			return -1
+		}
+		return 1
+	}
+	maxLen := max(len(pa.release), len(pb.release))
+	for i := 0; i < maxLen; i++ {
+		va, vb := 0, 0
+		if i < len(pa.release) {
+			va = pa.release[i]
+		}
+		if i < len(pb.release) {
+			vb = pb.release[i]
+		}
+		if va != vb {
+			if va < vb {
+				return -1
+			}
+			return 1
+		}
+	}
+	phaseRank := func(v pep440Version) int {
+		switch {
+		case v.hasPre:
+			return 0
+		case v.hasDev && !v.hasPost:
+			return -1
+		case v.hasPost:
+			return 2
+		default:
+			return 1
+		}
+	}
+	ra, rb := phaseRank(pa), phaseRank(pb)
+	if ra != rb {
+		if ra < rb {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasPre && pb.hasPre {
+		if pa.preKind != pb.preKind {
+			if pa.preKind < pb.preKind {
+				return -1
+			}
+			return 1
+		}
+		if pa.preNum != pb.preNum {
+			if pa.preNum < pb.preNum {
+				return -1
+			}
+			return 1
+		}
+	}
+	if pa.hasPost && pb.hasPost && pa.postNum != pb.postNum {
+		if pa.postNum < pb.postNum {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasDev != pb.hasDev {
+		if pa.hasDev {
+			return -1
+		}
+		return 1
+	}
+	if pa.hasDev && pb.hasDev && pa.devNum != pb.devNum {
+		if pa.devNum < pb.devNum {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // matchesPEP440Specifier checks whether version satisfies a comma-separated
 // PEP 440 specifier list (e.g. ">=1.1.2,<2.0", "==1.0", "==3.*", "~=1.2").
+// Per PEP 440 (P2-B), `==` / `!=` against a public-only target (no `+local`)
+// compare public versions (so `==1.0` matches `1.0+1`), while a target with a
+// local segment requires exact local match, and `===` stays exact string equality.
 func matchesPEP440Specifier(version, spec string) bool {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -927,17 +1055,21 @@ func matchesPEP440Specifier(version, spec string) bool {
 			continue
 		}
 		cmp := comparePEP440Version(version, target)
+		eqCmp := cmp
+		if !strings.Contains(target, "+") {
+			eqCmp = comparePEP440PublicVersion(version, target)
+		}
 		switch op {
 		case "===":
 			if version != target {
 				return false
 			}
 		case "==":
-			if cmp != 0 {
+			if eqCmp != 0 {
 				return false
 			}
 		case "!=":
-			if cmp == 0 {
+			if eqCmp == 0 {
 				return false
 			}
 		case ">=":

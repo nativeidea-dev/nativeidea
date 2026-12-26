@@ -219,6 +219,12 @@ type lspLogDialogState struct {
 	lines      []string
 }
 
+type lspDeliveredDoc struct {
+	serverKeyByID  map[string]string
+	serverRevByID  map[string]uint64
+	serverTextByID map[string]string
+}
+
 type projectLSP struct {
 	router          *lsp.Router
 	revision        *core.Signal[uint64]
@@ -227,6 +233,8 @@ type projectLSP struct {
 	promptedMissing map[string]bool
 	installing      map[string]bool
 	openedDocs      map[string]lspSyncedDoc
+	desiredDocs     map[string]lspSyncedDoc
+	deliveredDocs   map[string]*lspDeliveredDoc
 
 	ctx       context.Context
 	opsMu     sync.Mutex
@@ -259,6 +267,8 @@ func newProjectLSP(cx *core.Scope, ctx context.Context, onDiagnostics func(uri s
 		promptedMissing: make(map[string]bool),
 		installing:      make(map[string]bool),
 		openedDocs:      make(map[string]lspSyncedDoc),
+		desiredDocs:     make(map[string]lspSyncedDoc),
+		deliveredDocs:   make(map[string]*lspDeliveredDoc),
 		ctx:             ctx,
 		opsNotify:       make(chan struct{}, 1),
 		serverConfigs:   make(map[string]map[string]any),
@@ -430,16 +440,179 @@ func (p *projectLSP) revokeTrust() {
 		return
 	}
 	p.trusted.Store(false)
-	p.router.RevokeTrust()
+	// P1-B: Never block the NSGo UI engine thread waiting for LSP/JDT.LS
+	// shutdown or stdout EOF! Immediately mark all sessions revoked/stopped
+	// synchronously and register the real-exit channel on the project teardown
+	// barrier while background teardown preserves shared refs until real exit.
+	teardownDone := p.router.RevokeTrustAsync()
+	p.registerJDTLSTeardown(func() {
+		<-teardownDone
+	})
 	p.openedDocs = make(map[string]lspSyncedDoc)
 	p.diagnostics.Set(map[string][]lspDiagnosticItem{})
 	p.mu.Lock()
+	clear(p.desiredDocs)
+	clear(p.deliveredDocs)
 	for id := range p.statusByServer {
 		p.statusByServer[id] = lsp.StateStopped
 	}
 	clear(p.manuallyStopped)
 	p.mu.Unlock()
 	p.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
+func (p *projectLSP) setDesiredDocument(uri string, doc lspSyncedDoc) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	copied := lspSyncedDoc{
+		languageID:    doc.languageID,
+		revision:      doc.revision,
+		text:          doc.text,
+		serversKey:    doc.serversKey,
+		serverKeyByID: maps.Clone(doc.serverKeyByID),
+	}
+	p.desiredDocs[uri] = copied
+	deliv := p.deliveredDocs[uri]
+	if deliv == nil {
+		return len(copied.serverKeyByID) > 0
+	}
+	if len(deliv.serverKeyByID) != len(copied.serverKeyByID) {
+		return true
+	}
+	for sid, key := range copied.serverKeyByID {
+		if deliv.serverKeyByID[sid] != key ||
+			deliv.serverRevByID[sid] != copied.revision ||
+			deliv.serverTextByID[sid] != copied.text {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *projectLSP) clearDesiredDocument(uri string) {
+	p.mu.Lock()
+	delete(p.desiredDocs, uri)
+	p.mu.Unlock()
+}
+
+// syncDocumentOnWorker reconciles deliveredDocs[uri] toward the latest
+// desiredDocs[uri] on the async worker goroutine (P1-A & P2-3). Separating
+// desired state from actually delivered state guarantees consecutive tab opens
+// and config refreshes NEVER drop didOpen/didChange, while deselected servers
+// (e.g. removed Ruff markers) NEVER receive stale didOpen/didChange.
+func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
+	if p == nil || !p.trusted.Load() {
+		return
+	}
+	p.mu.Lock()
+	desired, wantOpen := p.desiredDocs[uri]
+	if wantOpen {
+		desired.serverKeyByID = maps.Clone(desired.serverKeyByID)
+	}
+	deliv := p.deliveredDocs[uri]
+	var prevKeys map[string]string
+	var prevRevs map[string]uint64
+	var prevTexts map[string]string
+	if deliv != nil {
+		prevKeys = maps.Clone(deliv.serverKeyByID)
+		prevRevs = maps.Clone(deliv.serverRevByID)
+		prevTexts = maps.Clone(deliv.serverTextByID)
+	}
+	p.mu.Unlock()
+
+	if !wantOpen {
+		if len(prevKeys) == 0 {
+			return
+		}
+		removed := make([]string, 0, len(prevKeys))
+		for sid := range prevKeys {
+			removed = append(removed, sid)
+		}
+		slices.Sort(removed)
+		for _, sid := range removed {
+			_ = p.router.DidCloseServer(ctx, uri, sid)
+		}
+		p.mu.Lock()
+		if _, stillOpen := p.desiredDocs[uri]; !stillOpen {
+			delete(p.deliveredDocs, uri)
+		}
+		p.mu.Unlock()
+		return
+	}
+
+	// 1. Close on any server that was previously delivered to but is no longer desired/allowed.
+	var removed []string
+	for sid := range prevKeys {
+		if _, keep := desired.serverKeyByID[sid]; !keep || !p.router.IsServerAllowedForDocument(uri, sid) {
+			removed = append(removed, sid)
+		}
+	}
+	slices.Sort(removed)
+	for _, sid := range removed {
+		if !p.router.IsServerAllowedForDocument(uri, sid) {
+			_ = p.router.DidCloseServer(ctx, uri, sid)
+		} else {
+			continue
+		}
+		p.mu.Lock()
+		if d := p.deliveredDocs[uri]; d != nil {
+			delete(d.serverKeyByID, sid)
+			delete(d.serverRevByID, sid)
+			delete(d.serverTextByID, sid)
+		}
+		p.mu.Unlock()
+	}
+
+	// 2. Deliver didOpen or didChange for every still-desired & still-allowed server.
+	wantIDs := make([]string, 0, len(desired.serverKeyByID))
+	for sid := range desired.serverKeyByID {
+		wantIDs = append(wantIDs, sid)
+	}
+	slices.Sort(wantIDs)
+	for _, sid := range wantIDs {
+		if ctx.Err() != nil || !p.trusted.Load() {
+			return
+		}
+		if !p.router.IsServerAllowedForDocument(uri, sid) {
+			continue
+		}
+		p.mu.Lock()
+		curDesired, stillOpen := p.desiredDocs[uri]
+		curDesiredKey := ""
+		if stillOpen {
+			curDesiredKey = curDesired.serverKeyByID[sid]
+		}
+		p.mu.Unlock()
+		if !stillOpen || curDesiredKey == "" || !p.router.IsServerAllowedForDocument(uri, sid) {
+			continue
+		}
+
+		prevKey, wasDelivered := prevKeys[sid]
+		var sendErr error
+		if !wasDelivered || prevKey != curDesiredKey {
+			sendErr = p.router.DidOpenServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
+		} else if prevRevs[sid] != curDesired.revision || prevTexts[sid] != curDesired.text {
+			sendErr = p.router.DidChangeServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
+		} else {
+			continue
+		}
+		if sendErr == nil && p.router.IsServerAllowedForDocument(uri, sid) {
+			p.mu.Lock()
+			d := p.deliveredDocs[uri]
+			if d == nil {
+				d = &lspDeliveredDoc{
+					serverKeyByID:  make(map[string]string),
+					serverRevByID:  make(map[string]uint64),
+					serverTextByID: make(map[string]string),
+				}
+				p.deliveredDocs[uri] = d
+			}
+			d.serverKeyByID[sid] = curDesiredKey
+			d.serverRevByID[sid] = curDesired.revision
+			d.serverTextByID[sid] = curDesired.text
+			p.mu.Unlock()
+		}
+	}
 }
 
 func (p *projectLSP) appendLog(serverID, line string) {
@@ -1128,14 +1301,15 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 
 		// Close documents that are no longer open in any tab BEFORE removing
 		// sessions that are no longer needed by any open document.
-		for uri, doc := range tree.lsp.openedDocs {
+		for uri := range tree.lsp.openedDocs {
 			if openURIs[uri] {
 				continue
 			}
 			delete(tree.lsp.openedDocs, uri)
-			closedURI, closedLang := uri, doc.languageID
+			tree.lsp.clearDesiredDocument(uri)
+			closedURI := uri
 			tree.lsp.enqueue(func(ctx context.Context) {
-				_ = tree.lsp.router.DidClose(ctx, closedURI, closedLang)
+				tree.lsp.syncDocumentOnWorker(ctx, closedURI)
 			})
 			if p, ok := w.lspURIToPath(tree, closedURI); ok {
 				cur := tree.lsp.diagnostics.GetUntracked()
@@ -1195,120 +1369,30 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			slices.Sort(docServerIDs)
-			// P2-e, P2-02 & P2-3: Commit the explicit allowed server set (including
-			// an explicit empty set []string{}) SYNCHRONOUSLY as the single source
-			// of truth with a monotonic per-URI generation BEFORE enqueuing any
-			// async document RPC, so older queued tasks NEVER overwrite a newer
-			// server set or re-didOpen a deselected server like Ruff.
-			docGen := tree.lsp.router.SetDocumentServersVersioned(d.uri, docServerIDs)
-			if len(docServerIDs) == 0 {
-				prev, alreadyOpen := tree.lsp.openedDocs[d.uri]
-				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
-					languageID:    d.lang,
-					revision:      d.version,
-					text:          d.tab.text,
-					serversKey:    "",
-					serverKeyByID: nil,
-				}
-				docURI := d.uri
-				if alreadyOpen && len(prev.serverKeyByID) > 0 {
-					removedIDs := make([]string, 0, len(prev.serverKeyByID))
-					for sid := range prev.serverKeyByID {
-						removedIDs = append(removedIDs, sid)
-					}
-					slices.Sort(removedIDs)
-					tree.lsp.enqueue(func(ctx context.Context) {
-						for _, sid := range removedIDs {
-							if !tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
-								_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
-							}
-						}
-					})
-				}
-				continue
-			}
+			// P1-A, P2-e, P2-02, P2-3 & P2-D: Commit the explicit allowed server set
+			// (including an explicit empty set []string{}) SYNCHRONOUSLY on the
+			// router (only bumping generation when the set actually changes, and
+			// immediately untracking disallowed sessions), then update desiredDocs
+			// and enqueue desired-vs-delivered reconciliation so consecutive tab
+			// opens and config refreshes NEVER drop didOpen/didChange!
+			_ = tree.lsp.router.SetDocumentServersVersioned(d.uri, docServerIDs)
 			docKeyParts := make([]string, 0, len(docServerIDs))
 			for _, sid := range docServerIDs {
 				docKeyParts = append(docKeyParts, docKeyByID[sid])
 			}
 			serversKey := strings.Join(docKeyParts, ";")
-			text := d.tab.text
-			prev, alreadyOpen := tree.lsp.openedDocs[d.uri]
-			if !alreadyOpen {
-				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
-					languageID:    d.lang,
-					revision:      d.version,
-					text:          text,
-					serversKey:    serversKey,
-					serverKeyByID: docKeyByID,
-				}
-				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
+			desiredDoc := lspSyncedDoc{
+				languageID:    d.lang,
+				revision:      d.version,
+				text:          d.tab.text,
+				serversKey:    serversKey,
+				serverKeyByID: docKeyByID,
+			}
+			tree.lsp.openedDocs[d.uri] = desiredDoc
+			if tree.lsp.setDesiredDocument(d.uri, desiredDoc) {
+				docURI := d.uri
 				tree.lsp.enqueue(func(ctx context.Context) {
-					if tree.lsp.router.DocumentServerGen(docURI) != docGen {
-						return
-					}
-					_ = tree.lsp.router.DidOpen(ctx, docURI, docLang, docVer, docText)
-				})
-			} else if prev.serversKey != serversKey {
-				var removedIDs, addedOrChangedIDs, unchangedIDs []string
-				for sid := range prev.serverKeyByID {
-					if _, keep := docKeyByID[sid]; !keep {
-						removedIDs = append(removedIDs, sid)
-					}
-				}
-				for _, sid := range docServerIDs {
-					if prevKey, existed := prev.serverKeyByID[sid]; !existed || prevKey != docKeyByID[sid] {
-						addedOrChangedIDs = append(addedOrChangedIDs, sid)
-					} else {
-						unchangedIDs = append(unchangedIDs, sid)
-					}
-				}
-				slices.Sort(removedIDs)
-				contentChanged := prev.revision != d.version || prev.text != text
-				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
-					languageID:    d.lang,
-					revision:      d.version,
-					text:          text,
-					serversKey:    serversKey,
-					serverKeyByID: docKeyByID,
-				}
-				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
-				tree.lsp.enqueue(func(ctx context.Context) {
-					for _, sid := range removedIDs {
-						if !tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
-							_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
-						}
-					}
-					if tree.lsp.router.DocumentServerGen(docURI) != docGen {
-						return
-					}
-					for _, sid := range addedOrChangedIDs {
-						if tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
-							_ = tree.lsp.router.DidOpenServer(ctx, docURI, docLang, docVer, docText, sid)
-						}
-					}
-					if contentChanged {
-						for _, sid := range unchangedIDs {
-							if tree.lsp.router.IsServerAllowedForDocument(docURI, sid) {
-								_ = tree.lsp.router.DidChangeServer(ctx, docURI, docLang, docVer, docText, sid)
-							}
-						}
-					}
-				})
-			} else if prev.revision != d.version || prev.text != text {
-				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
-					languageID:    d.lang,
-					revision:      d.version,
-					text:          text,
-					serversKey:    serversKey,
-					serverKeyByID: docKeyByID,
-				}
-				docURI, docLang, docVer, docText := d.uri, d.lang, d.version, text
-				tree.lsp.enqueue(func(ctx context.Context) {
-					if tree.lsp.router.DocumentServerGen(docURI) != docGen {
-						return
-					}
-					_ = tree.lsp.router.DidChange(ctx, docURI, docLang, docVer, docText)
+					tree.lsp.syncDocumentOnWorker(ctx, docURI)
 				})
 			}
 		}

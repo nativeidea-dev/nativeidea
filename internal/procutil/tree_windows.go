@@ -20,6 +20,7 @@ const (
 	processTerminate                  uint32        = 0x0001
 	processSynchronize                uint32        = 0x00100000
 	waitTimeout                       uint32        = 0x00000102
+	th32csSnapProcess                 uint32        = 0x00000002
 	errMoreData                       syscall.Errno = 234
 )
 
@@ -68,6 +69,16 @@ type jobObjectBasicProcessIDList struct {
 	ProcessIdList             [64]uintptr
 }
 
+// SentinelPipe is a no-op placeholder on Windows where Win32 Job Objects and
+// OpenProcess handles track process-tree exit.
+type SentinelPipe struct{}
+
+// PrepareSentinel is a no-op on Windows.
+func PrepareSentinel(*exec.Cmd) *SentinelPipe { return nil }
+
+// CloseOnStartError is a no-op on Windows.
+func (*SentinelPipe) CloseOnStartError() {}
+
 // ConfigureProcessGroup puts cmd into its own Windows process group while
 // preserving HideWindow console suppression flags.
 func ConfigureProcessGroup(cmd *exec.Cmd) {
@@ -81,21 +92,31 @@ func ConfigureProcessGroup(cmd *exec.Cmd) {
 }
 
 // ProcessTree tracks a Windows child process tree via a Win32 Job Object
-// configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, falling back to taskkill
-// and OpenProcess liveness checks if job assignment is unavailable.
+// configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, falling back to
+// Toolhelp32 descendant PID snapshots + OpenProcess liveness checks if job
+// assignment is unavailable.
 type ProcessTree struct {
-	mu  sync.Mutex
-	pid int
-	job syscall.Handle
+	mu          sync.Mutex
+	pid         int
+	job         syscall.Handle
+	descendants map[int]struct{}
 }
 
 // AttachProcessTree creates a Win32 Job Object with KILL_ON_JOB_CLOSE and
 // assigns cmd's process (and all its future descendants) to it.
 func AttachProcessTree(cmd *exec.Cmd) *ProcessTree {
+	return AttachProcessTreeWithSentinel(cmd, nil)
+}
+
+// AttachProcessTreeWithSentinel attaches a Windows Job Object (ignoring Unix sentinel).
+func AttachProcessTreeWithSentinel(cmd *exec.Cmd, _ *SentinelPipe) *ProcessTree {
 	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
 		return nil
 	}
-	pt := &ProcessTree{pid: cmd.Process.Pid}
+	pt := &ProcessTree{
+		pid:         cmd.Process.Pid,
+		descendants: make(map[int]struct{}),
+	}
 	r1, _, _ := procCreateJobObjectW.Call(0, 0)
 	if r1 == 0 {
 		return pt
@@ -128,16 +149,83 @@ func AttachProcessTree(cmd *exec.Cmd) *ProcessTree {
 	return pt
 }
 
+// SnapshotDescendants records all current Windows descendant PIDs via
+// CreateToolhelp32Snapshot when Job Object assignment is unavailable.
+func (pt *ProcessTree) SnapshotDescendants() {
+	if pt == nil || pt.pid <= 0 {
+		return
+	}
+	pt.mu.Lock()
+	hasJob := pt.job != 0
+	rootPID := pt.pid
+	pt.mu.Unlock()
+	if hasJob {
+		return
+	}
+	snap, err := syscall.CreateToolhelp32Snapshot(th32csSnapProcess, 0)
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(snap)
+
+	childrenByPPID := make(map[int][]int, 64)
+	var entry syscall.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if err := syscall.Process32First(snap, &entry); err == nil {
+		for {
+			pid := int(entry.ProcessID)
+			ppid := int(entry.ParentProcessID)
+			if pid > 0 && ppid > 0 {
+				childrenByPPID[ppid] = append(childrenByPPID[ppid], pid)
+			}
+			if err := syscall.Process32Next(snap, &entry); err != nil {
+				break
+			}
+		}
+	}
+
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	queue := make([]int, 0, 1+len(pt.descendants))
+	visited := make(map[int]struct{}, 1+len(pt.descendants))
+	queue = append(queue, rootPID)
+	visited[rootPID] = struct{}{}
+	for d := range pt.descendants {
+		if _, ok := visited[d]; !ok {
+			visited[d] = struct{}{}
+			queue = append(queue, d)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range childrenByPPID[cur] {
+			if _, seen := visited[child]; seen {
+				continue
+			}
+			visited[child] = struct{}{}
+			pt.descendants[child] = struct{}{}
+			queue = append(queue, child)
+		}
+	}
+}
+
 // Kill forcefully terminates the tracked Windows Job Object (and falls back to
-// taskkill /T /F), returning any genuine termination failure rather than
-// swallowing errors.
+// taskkill /T /F across root and captured descendants), returning any genuine
+// termination failure rather than swallowing errors.
 func (pt *ProcessTree) Kill() error {
 	if pt == nil {
 		return nil
 	}
+	pt.SnapshotDescendants()
+
 	pt.mu.Lock()
 	job := pt.job
 	pid := pt.pid
+	descs := make([]int, 0, len(pt.descendants))
+	for d := range pt.descendants {
+		descs = append(descs, d)
+	}
 	pt.mu.Unlock()
 
 	if job != 0 {
@@ -148,20 +236,30 @@ func (pt *ProcessTree) Kill() error {
 		if !pt.Alive() {
 			return nil
 		}
-		// Fallback to taskkill /T /F if TerminateJobObject failed while alive.
 		if tkErr := taskkillTree(pid); tkErr != nil {
 			return fmt.Errorf("TerminateJobObject failed (%v) and taskkill failed: %w", callErr, tkErr)
 		}
 		return nil
 	}
-	if pid <= 0 || !isWindowsPIDAlive(pid) {
-		return nil
+	var firstErr error
+	if pid > 0 && isWindowsPIDAlive(pid) {
+		if err := taskkillTree(pid); err != nil {
+			firstErr = err
+		}
 	}
-	return taskkillTree(pid)
+	for _, d := range descs {
+		if d > 0 && d != pid && isWindowsPIDAlive(d) {
+			if err := taskkillTree(d); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 // Alive queries the Win32 Job Object's active process count (or falls back to
-// WaitForSingleObject on the root PID) — never hardcoding false.
+// WaitForSingleObject on the root PID and all tracked descendant PIDs) — never
+// hardcoding false.
 func (pt *ProcessTree) Alive() bool {
 	if pt == nil {
 		return false
@@ -169,6 +267,10 @@ func (pt *ProcessTree) Alive() bool {
 	pt.mu.Lock()
 	job := pt.job
 	pid := pt.pid
+	descs := make([]int, 0, len(pt.descendants))
+	for d := range pt.descendants {
+		descs = append(descs, d)
+	}
 	pt.mu.Unlock()
 
 	if job != 0 {
@@ -188,7 +290,15 @@ func (pt *ProcessTree) Alive() bool {
 			return true
 		}
 	}
-	return isWindowsPIDAlive(pid)
+	if isWindowsPIDAlive(pid) {
+		return true
+	}
+	for _, d := range descs {
+		if isWindowsPIDAlive(d) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close closes the underlying Win32 Job Object handle.
