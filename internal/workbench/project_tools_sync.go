@@ -144,9 +144,38 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	if tree != nil && tree.root != nil {
 		root = tree.root.Path
 	}
+
+	// P1-C: When a trust or preference event fires for an INACTIVE project root,
+	// ONLY update that inactive root's trust state and drop its cached demands;
+	// NEVER overwrite the currently active project's pins, disabled tools, or
+	// authorization snapshot from an inactive root!
+	activeTree := w.project.GetUntracked()
+	if tree != nil && activeTree != nil && tree != activeTree {
+		lp.mu.Lock()
+		if root != "" {
+			lp.trustedRoots[root] = trusted
+			if !trusted {
+				delete(lp.demandsByProject, root)
+			}
+		}
+		gen := lp.policyGen
+		lp.mu.Unlock()
+		return gen
+	}
+
+	// Always compute global + project preferences, demands, and snapshot from
+	// the SAME active project root.
+	targetTree := activeTree
+	if targetTree == nil {
+		targetTree = tree
+	}
+	targetRoot := root
+	if targetTree != nil && targetTree.root != nil {
+		targetRoot = targetTree.root.Path
+	}
 	toolsDir := w.toolchainManager().ToolsDir()
 	globalLSP := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
-	projLSP := normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir)
+	projLSP := normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[targetRoot], toolsDir)
 	dbgSettings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
 
 	disabled := make(map[string]bool)
@@ -249,38 +278,37 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 		}
 	}
 	applyDbgPrefs(dbgSettings.Global)
-	if root != "" {
-		if projDbg, ok := dbgSettings.Projects[root]; ok {
+	if targetRoot != "" {
+		if projDbg, ok := dbgSettings.Projects[targetRoot]; ok {
 			applyDbgPrefs(projDbg)
 		}
 	}
 
-	activeTree := w.project.GetUntracked()
 	var activeSnap *projectToolSyncSnapshot
-	if activeTree != nil && activeTree.root != nil {
-		s := w.captureProjectToolSyncSnapshot(activeTree, 0)
+	if targetTree != nil && targetTree.root != nil {
+		s := w.captureProjectToolSyncSnapshot(targetTree, 0)
 		activeSnap = &s
 	}
 
 	lp.mu.Lock()
-	if root != "" {
-		lp.trustedRoots[root] = trusted
+	if targetRoot != "" {
+		lp.trustedRoots[targetRoot] = trusted
 	}
 	var asyncRoot string
 	var asyncSnap *projectToolSyncSnapshot
-	if activeTree != nil && activeTree.root != nil {
-		lp.activeProjectRoot = activeTree.root.Path
+	if targetTree != nil && targetTree.root != nil {
+		lp.activeProjectRoot = targetTree.root.Path
 		lp.activeDemandSnap = activeSnap
 		// Drop cached demands for active project whenever preferences/project switch
 		// occurs and recompute asynchronously from the actual sync plan.
-		delete(lp.demandsByProject, activeTree.root.Path)
-		if activeSnap != nil && lp.trustedRoots[activeTree.root.Path] {
+		delete(lp.demandsByProject, targetTree.root.Path)
+		if activeSnap != nil && lp.trustedRoots[targetTree.root.Path] {
 			cp := *activeSnap
-			asyncRoot = activeTree.root.Path
+			asyncRoot = targetTree.root.Path
 			asyncSnap = &cp
 		}
 	} else {
-		lp.activeProjectRoot = root
+		lp.activeProjectRoot = targetRoot
 		lp.activeDemandSnap = nil
 	}
 	lp.disabledTools = disabled

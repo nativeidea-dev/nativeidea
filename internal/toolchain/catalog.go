@@ -29,7 +29,7 @@ var (
 // BuiltinSpecs returns the catalog of built-in language servers, formatters,
 // and developer tools managed or discovered by NativeIDEA.
 func BuiltinSpecs() []ToolSpec {
-	return []ToolSpec{
+	specs := []ToolSpec{
 		// --- Python ---
 		{
 			ID:                 "basedpyright",
@@ -958,6 +958,77 @@ func BuiltinSpecs() []ToolSpec {
 		},
 
 		DevContainerSpec(),
+	}
+	applyBuiltinHealthProbeDefaults(specs)
+	return specs
+}
+
+func applyBuiltinHealthProbeDefaults(specs []ToolSpec) {
+	type probeCfg struct {
+		kind HealthProbeKind
+		args []string
+	}
+	cfgByID := map[string]probeCfg{
+		// LSP servers (reuse exact catalog stdio launch args).
+		"basedpyright":                {HealthProbeLSP, []string{"--stdio"}},
+		"pyright":                     {HealthProbeLSP, []string{"--stdio"}},
+		"pylsp":                       {HealthProbeLSP, nil},
+		"ruff":                        {HealthProbeLSP, []string{"server"}},
+		"vtsls":                       {HealthProbeLSP, []string{"--stdio"}},
+		"typescript-language-server":  {HealthProbeLSP, []string{"--stdio"}},
+		"tailwindcss-language-server": {HealthProbeLSP, []string{"--stdio"}},
+		"vue-language-server":         {HealthProbeLSP, []string{"--stdio"}},
+		"svelteserver":                {HealthProbeLSP, []string{"--stdio"}},
+		"astro-ls":                    {HealthProbeLSP, []string{"--stdio"}},
+		"vscode-html-language-server": {HealthProbeLSP, []string{"--stdio"}},
+		"vscode-css-language-server":  {HealthProbeLSP, []string{"--stdio"}},
+		"vscode-json-language-server": {HealthProbeLSP, []string{"--stdio"}},
+		"gopls":                       {HealthProbeLSP, nil},
+		"fsautocomplete":              {HealthProbeLSP, nil},
+		"intelephense":                {HealthProbeLSP, []string{"--stdio"}},
+		"ruby-lsp":                    {HealthProbeLSP, nil},
+		"solargraph":                  {HealthProbeLSP, []string{"stdio"}},
+		"bash-language-server":        {HealthProbeLSP, []string{"start"}},
+		"yaml-language-server":        {HealthProbeLSP, []string{"--stdio"}},
+		"sqls":                        {HealthProbeLSP, nil},
+		"docker-langserver":           {HealthProbeLSP, []string{"--stdio"}},
+		"protols":                     {HealthProbeLSP, nil},
+		"nil":                         {HealthProbeLSP, nil},
+		"perlnavigator":               {HealthProbeLSP, []string{"--stdio"}},
+		"graphql-lsp":                 {HealthProbeLSP, []string{"server", "-m", "stream"}},
+		"prisma-language-server":      {HealthProbeLSP, []string{"--stdio"}},
+		"arduino-language-server":     {HealthProbeLSP, nil},
+		"helm-ls":                     {HealthProbeLSP, []string{"serve"}},
+		"cucumber-language-server":    {HealthProbeLSP, []string{"--stdio"}},
+		"esbonio":                     {HealthProbeLSP, nil},
+		"autotools-language-server":   {HealthProbeLSP, nil},
+		"dotenv-language-server":      {HealthProbeLSP, []string{"--stdio"}},
+		// DAP adapters.
+		"dlv":        {HealthProbeDAP, []string{"dap"}},
+		"debugpy":    {HealthProbeDAP, nil},
+		"codelldb":   {HealthProbeDAP, nil},
+		"lldb-dap":   {HealthProbeDAP, nil},
+		"netcoredbg": {HealthProbeDAP, []string{"--interpreter=vscode"}},
+		"gdb":        {HealthProbeDAP, []string{"--interpreter=dap"}},
+		// Non-server CLI tools.
+		"black":        {HealthProbeCLI, nil},
+		"eslint":       {HealthProbeCLI, nil},
+		"prettier":     {HealthProbeCLI, nil},
+		"clang-format": {HealthProbeCLI, nil},
+		"rubocop":      {HealthProbeCLI, nil},
+		"csharpier":    {HealthProbeCLI, nil},
+		"rdbg":         {HealthProbeCLI, nil},
+		"devcontainer": {HealthProbeCLI, nil},
+	}
+	for i := range specs {
+		if cfg, ok := cfgByID[specs[i].ID]; ok {
+			if specs[i].HealthProbe == "" {
+				specs[i].HealthProbe = cfg.kind
+			}
+			if len(specs[i].LaunchArgs) == 0 && len(cfg.args) > 0 {
+				specs[i].LaunchArgs = slices.Clone(cfg.args)
+			}
+		}
 	}
 }
 

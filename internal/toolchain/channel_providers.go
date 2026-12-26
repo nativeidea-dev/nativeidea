@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"unicode"
 )
@@ -209,6 +210,278 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 		Source:     ReleaseSourcePyPI,
 		Asset:      asset,
 	}, nil
+}
+
+type pypiFileEntry struct {
+	Filename    string `json:"filename"`
+	PackageType string `json:"packagetype"`
+	URL         string `json:"url"`
+	Yanked      bool   `json:"yanked"`
+	Digests     struct {
+		SHA256 string `json:"sha256"`
+	} `json:"digests"`
+}
+
+// ResolvePackageWheel queries this trusted PyPI JSON API endpoint for pkgName,
+// selects the highest non-yanked compatible wheel satisfying versionSpec (if
+// non-empty) with a valid SHA-256 digest, and returns its ReleaseInfo.
+func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, versionSpec string) (ReleaseInfo, error) {
+	pkgName = strings.TrimSpace(pkgName)
+	if pkgName == "" {
+		return ReleaseInfo{}, fmt.Errorf("%w: empty PyPI package name", ErrNoReleaseProvider)
+	}
+	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if base == "" {
+		base = "https://pypi.org"
+	}
+	endpoint := base + "/pypi/" + url.PathEscape(pkgName) + "/json"
+	if _, err := validateDownloadURL(endpoint); err != nil {
+		return ReleaseInfo{}, err
+	}
+	resp, err := doHTTPGetWithRetry(ctx, p.httpClient(), endpoint, http.Header{
+		"Accept":     {"application/json"},
+		"User-Agent": {"NativeIDEA"},
+	})
+	if err != nil {
+		return ReleaseInfo{}, fmt.Errorf("pypi dep lookup for %s%s: %w", pkgName, proxyRouteLabel(p.ProxyRoute, ctx, endpoint), err)
+	}
+	status := resp.StatusCode
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMetadataResponseBytes))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return ReleaseInfo{}, readErr
+	}
+	if status < 200 || status >= 300 {
+		return ReleaseInfo{}, fmt.Errorf("pypi dep lookup for %s returned HTTP %d%s", pkgName, status, proxyRouteLabel(p.ProxyRoute, ctx, endpoint))
+	}
+	var payload struct {
+		Info struct {
+			Version string `json:"version"`
+		} `json:"info"`
+		URLs     []pypiFileEntry            `json:"urls"`
+		Releases map[string][]pypiFileEntry `json:"releases"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ReleaseInfo{}, fmt.Errorf("decode pypi dep metadata for %s: %w", pkgName, err)
+	}
+
+	pickWheel := func(ver string, files []pypiFileEntry) *ReleaseAsset {
+		var (
+			bestScore = -1
+			best      *ReleaseAsset
+		)
+		for _, u := range files {
+			if u.Yanked {
+				continue
+			}
+			rawURL := strings.TrimSpace(u.URL)
+			if rawURL == "" || !isValidSHA256Hex(u.Digests.SHA256) {
+				continue
+			}
+			if _, urlErr := validateDownloadURL(rawURL); urlErr != nil {
+				continue
+			}
+			lowerName := strings.ToLower(strings.TrimSpace(u.Filename))
+			if lowerName == "" {
+				lowerName = strings.ToLower(rawURL)
+			}
+			if !strings.HasSuffix(lowerName, ".whl") {
+				continue
+			}
+			score := wheelPlatformCompatibilityScore(lowerName)
+			if score <= 0 {
+				continue
+			}
+			if score > bestScore {
+				bestScore = score
+				best = &ReleaseAsset{
+					Version: ver,
+					URL:     rawURL,
+					SHA256:  strings.ToLower(strings.TrimSpace(u.Digests.SHA256)),
+				}
+			}
+		}
+		return best
+	}
+
+	// Build candidate versions from releases (if present) plus info.version.
+	type verCand struct {
+		ver   string
+		files []pypiFileEntry
+	}
+	var cands []verCand
+	seenVer := make(map[string]bool)
+	for rawVer, files := range payload.Releases {
+		v := sanitizeInstalledVersion(rawVer)
+		if v == "" || len(files) == 0 {
+			continue
+		}
+		if !matchesPEP440Specifier(v, versionSpec) {
+			continue
+		}
+		seenVer[v] = true
+		cands = append(cands, verCand{ver: v, files: files})
+	}
+	if infoVer := sanitizeInstalledVersion(payload.Info.Version); infoVer != "" && len(payload.URLs) > 0 && !seenVer[infoVer] {
+		if matchesPEP440Specifier(infoVer, versionSpec) {
+			cands = append(cands, verCand{ver: infoVer, files: payload.URLs})
+		}
+	}
+	if len(cands) == 0 {
+		return ReleaseInfo{}, fmt.Errorf("no compatible PyPI release for %s%s", pkgName, versionSpec)
+	}
+	// Prefer highest non-prerelease version; fall back to prerelease only if none match.
+	bestIdx := -1
+	var bestAsset *ReleaseAsset
+	for _, allowPre := range []bool{false, true} {
+		for i := range cands {
+			if !allowPre && isPrereleaseVersion(cands[i].ver) {
+				continue
+			}
+			asset := pickWheel(cands[i].ver, cands[i].files)
+			if asset == nil {
+				continue
+			}
+			if bestIdx < 0 || compareVersion(cands[i].ver, cands[bestIdx].ver) > 0 {
+				bestIdx = i
+				bestAsset = asset
+			}
+		}
+		if bestIdx >= 0 {
+			break
+		}
+	}
+	if bestIdx < 0 || bestAsset == nil {
+		return ReleaseInfo{}, fmt.Errorf("%w: PyPI package %s%s has no compatible wheel with SHA-256 digest", ErrMissingChecksum, pkgName, versionSpec)
+	}
+	return ReleaseInfo{
+		Version:    cands[bestIdx].ver,
+		Prerelease: isPrereleaseVersion(cands[bestIdx].ver),
+		Source:     ReleaseSourcePyPI,
+		Asset:      bestAsset,
+	}, nil
+}
+
+func wheelPlatformCompatibilityScore(lowerName string) int {
+	if strings.HasSuffix(lowerName, "-none-any.whl") {
+		return 100
+	}
+	// Platform-specific wheels: require OS + arch match.
+	switch runtime.GOOS {
+	case "darwin":
+		if !strings.Contains(lowerName, "macosx") {
+			return 0
+		}
+		if runtime.GOARCH == "arm64" && (strings.Contains(lowerName, "arm64") || strings.Contains(lowerName, "universal2")) {
+			return 50
+		}
+		if runtime.GOARCH == "amd64" && (strings.Contains(lowerName, "x86_64") || strings.Contains(lowerName, "universal2")) {
+			return 50
+		}
+		return 0
+	case "linux":
+		if !strings.Contains(lowerName, "manylinux") && !strings.Contains(lowerName, "linux_") {
+			return 0
+		}
+		if runtime.GOARCH == "amd64" && strings.Contains(lowerName, "x86_64") {
+			return 50
+		}
+		if runtime.GOARCH == "arm64" && strings.Contains(lowerName, "aarch64") {
+			return 50
+		}
+		return 0
+	case "windows":
+		if runtime.GOARCH == "amd64" && strings.Contains(lowerName, "win_amd64") {
+			return 50
+		}
+		if runtime.GOARCH == "arm64" && strings.Contains(lowerName, "win_arm64") {
+			return 50
+		}
+		return 0
+	default:
+		return 0
+	}
+}
+
+// matchesPEP440Specifier checks whether version satisfies a comma-separated
+// PEP 440 specifier list (e.g. ">=1.1.2,<2.0", "==1.0.*", "~=1.2").
+func matchesPEP440Specifier(version, spec string) bool {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return true
+	}
+	for _, rawClause := range strings.Split(spec, ",") {
+		clause := strings.TrimSpace(rawClause)
+		if clause == "" {
+			continue
+		}
+		var op, target string
+		for _, cand := range []string{"===", "==", "!=", "<=", ">=", "~=", "<", ">"} {
+			if strings.HasPrefix(clause, cand) {
+				op = cand
+				target = strings.TrimSpace(strings.TrimPrefix(clause, cand))
+				break
+			}
+		}
+		if op == "" || target == "" {
+			return false
+		}
+		if strings.HasSuffix(target, ".*") {
+			prefix := strings.TrimSuffix(target, ".*")
+			matched := version == prefix || strings.HasPrefix(version, prefix+".")
+			if op == "==" && !matched {
+				return false
+			}
+			if op == "!=" && matched {
+				return false
+			}
+			continue
+		}
+		cmp := compareVersion(version, target)
+		switch op {
+		case "===":
+			if version != target {
+				return false
+			}
+		case "==":
+			if cmp != 0 {
+				return false
+			}
+		case "!=":
+			if cmp == 0 {
+				return false
+			}
+		case ">=":
+			if cmp < 0 {
+				return false
+			}
+		case "<=":
+			if cmp > 0 {
+				return false
+			}
+		case ">":
+			if cmp <= 0 {
+				return false
+			}
+		case "<":
+			if cmp >= 0 {
+				return false
+			}
+		case "~=":
+			if cmp < 0 {
+				return false
+			}
+			// Compatible release ~=X.Y.Z means >=X.Y.Z, ==X.Y.*
+			parts := strings.Split(target, ".")
+			if len(parts) >= 2 {
+				prefix := strings.Join(parts[:len(parts)-1], ".")
+				if version != prefix && !strings.HasPrefix(version, prefix+".") {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // GoProxyReleaseProvider queries the Go module proxy for latest versions of

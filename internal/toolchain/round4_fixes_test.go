@@ -87,7 +87,12 @@ func TestRound4P1_2NPMMetadataVsEntrypointVersionConflict(t *testing.T) {
 	fakeNode := filepath.Join(fakeBinDir, "node")
 	nodeScript := "#!/bin/sh\n" +
 		"TARGET=\"$1\"\n" +
-		"grep -o 'REPORT_VER:[0-9.]*' \"$TARGET\" | head -n 1 | cut -d: -f2\n"
+		"if [ \"$2\" = \"--version\" ]; then\n" +
+		"  grep -o 'REPORT_VER:[0-9.]*' \"$TARGET\" | head -n 1 | cut -d: -f2\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"BODY='{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}'\n" +
+		"printf \"Content-Length: %d\\r\\n\\r\\n%s\" \"${#BODY}\" \"$BODY\"\n"
 	if err := os.WriteFile(fakeNode, []byte(nodeScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +563,7 @@ func TestRound4DualSourceChannelDispatchNeverSendsNPMToUV(t *testing.T) {
 
 	fakeBinDir := t.TempDir()
 	fakeNode := filepath.Join(fakeBinDir, "node")
-	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\necho 'pyright 1.1.400'\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\nif [ \"$2\" = \"--version\" ]; then echo 'pyright 1.1.400'; exit 0; fi\nBODY='{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}'\nprintf \"Content-Length: %d\\r\\n\\r\\n%s\" \"${#BODY}\" \"$BODY\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	uvLog := filepath.Join(fakeBinDir, "uv-args.log")
@@ -574,7 +579,9 @@ echo "1.1.399"
 EOF
   cat <<'EOF' > "$VENV/bin/pyright-langserver"
 #!/bin/sh
-echo "1.1.399"
+if [ "$1" = "--version" ]; then echo "1.1.399"; exit 0; fi
+BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
 EOF
   chmod +x "$VENV/bin/python" "$VENV/bin/pyright-langserver"
   exit 0

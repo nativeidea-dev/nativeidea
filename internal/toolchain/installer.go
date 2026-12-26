@@ -1,8 +1,6 @@
 package toolchain
 
 import (
-	"archive/zip"
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -19,8 +17,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 )
@@ -140,7 +136,8 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 
 	if len(pkg.PipPackages) > 0 && !installed && (wantedSource == ReleaseSourceUnknown || wantedSource == ReleaseSourcePyPI) {
 		stagingVenv = filepath.Join(unpackDir, "venv")
-		if v, err := m.installPythonWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, stagingVenv, env); err == nil {
+		pyEnv := scrubPythonInstallerEnv(env, cacheDir)
+		if v, err := m.installPythonWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, stagingVenv, pyEnv); err == nil {
 			version = v
 			installed = true
 			isPythonVenv = true
@@ -234,14 +231,13 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		return ToolState{}, err
 	}
 
-	// Probe the actual installed binary version and verify strict consistency:
-	// 1. Anti-downgrade check first (ErrDowngradeRejected) so downgrades always
-	//    report ErrDowngradeRejected.
-	// 2. Metadata / queried version consistency (ErrVersionMismatch) so a binary
-	//    reporting e.g. 1.5.0 inside a 2.0.0 package is rejected on both fresh
-	//    installs and upgrades.
+	// Separate optional version discovery from strict runtime health verification:
+	// 1. Discover reported version via VersionArgs (rejecting clear runtime crashes).
+	// 2. Enforce anti-downgrade & metadata consistency.
+	// 3. Strictly verify runtime health (framed LSP/DAP initialize using catalog
+	//    LaunchArgs, or CLI exit-0) — never accepting --help or broken frames.
 	metaVer := sanitizeInstalledVersion(version)
-	probedRaw, probeErr := m.probeBinaryVersionStrict(ctx, resolvedBin, stagingVenv, spec, env)
+	probedRaw, versionExitOK, probeErr := m.discoverBinaryVersion(ctx, resolvedBin, stagingVenv, spec, env)
 	if probeErr != nil {
 		return ToolState{}, probeErr
 	}
@@ -272,6 +268,9 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	}
 	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed %s version %q is not newer than %q", ErrDowngradeRejected, spec.ID, version, opts.requireNewerThan)
+	}
+	if healthErr := m.verifyBinaryRuntimeHealth(ctx, resolvedBin, stagingVenv, spec, env, versionExitOK); healthErr != nil {
+		return ToolState{}, healthErr
 	}
 	if ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
@@ -651,50 +650,13 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 	baseEnv []string,
 ) (string, error) {
 	asset := *pypiInfo.Asset
-	if opts.requireIntegrity && !hasTrustedIntegrity(asset) {
-		return "", fmt.Errorf("%w: PyPI package %s %s missing SHA-256 digest", ErrMissingChecksum, spec.ID, pypiInfo.Version)
-	}
-	parsedURL, err := validateDownloadURL(asset.URL)
-	if err != nil {
-		return "", err
-	}
-	artifactName := filepath.Base(parsedURL.Path)
-	if artifactName == "" || artifactName == "." || artifactName == "/" || validateSegment(artifactName) != nil {
-		artifactName = stripPipPackageSpec(spec.PackageInstall.PipPackages[0]) + "-" + sanitizeInstalledVersion(pypiInfo.Version) + "-py3-none-any.whl"
-	}
 	wheelDir := filepath.Join(stagingDir, "pypi-verified")
 	if err := os.MkdirAll(wheelDir, 0o700); err != nil {
 		return "", err
 	}
-	artifactPath := filepath.Join(wheelDir, artifactName)
-	resp, err := doHTTPGetWithRetry(ctx, m.httpClient, asset.URL, http.Header{"User-Agent": {"NativeIDEA"}})
+	primaryPkgName := stripPipPackageSpec(spec.PackageInstall.PipPackages[0])
+	artifactPath, err := m.downloadAndVerifyPyPIWheel(ctx, asset, wheelDir, primaryPkgName, opts.requireIntegrity)
 	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_ = resp.Body.Close()
-		return "", fmt.Errorf("PyPI artifact download for %s returned HTTP %d", spec.ID, resp.StatusCode)
-	}
-	f, err := os.OpenFile(artifactPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		_ = resp.Body.Close()
-		return "", err
-	}
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxDownloadBytes+1))
-	closeErr := f.Close()
-	_ = resp.Body.Close()
-	if copyErr != nil {
-		return "", copyErr
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if n > maxDownloadBytes {
-		return "", ErrDownloadTooLarge
-	}
-	actualSHA := hex.EncodeToString(h.Sum(nil))
-	if err := verifyArchiveIntegrity(artifactPath, actualSHA, asset.SHA256, asset.Integrity, opts.requireIntegrity); err != nil {
 		return "", err
 	}
 
@@ -703,288 +665,46 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 		return "", fmt.Errorf("%w: PyPI artifact version %q does not match queried version %q", ErrVersionMismatch, ver, targetVersion)
 	}
 
-	// Only use --no-index --no-deps when the wheel is verified self-contained
-	// (explicit SelfContained flag, or a single-package wheel whose
-	// .dist-info/METADATA declares zero required non-extra Requires-Dist deps).
-	// Wheels with external Requires-Dist dependencies MUST resolve and install
-	// those dependencies instead of skipping them with --no-deps.
-	isWheel := strings.HasSuffix(strings.ToLower(artifactName), ".whl")
-	selfContained := spec.PackageInstall.SelfContained
-	if !selfContained && len(spec.PackageInstall.PipPackages) == 1 && isWheel {
-		needsDeps, _, metaErr := wheelRequiresExternalDeps(artifactPath)
-		if metaErr != nil {
-			if opts.requireIntegrity {
-				return "", fmt.Errorf("inspect PyPI wheel metadata for %s: %w", spec.ID, metaErr)
-			}
-		} else if !needsDeps {
-			selfContained = true
-		}
+	if !strings.HasSuffix(strings.ToLower(artifactPath), ".whl") {
+		return "", fmt.Errorf("PyPI artifact %q for %s is not a verifiable wheel (.whl)", filepath.Base(artifactPath), spec.ID)
 	}
 
-	if selfContained && len(spec.PackageInstall.PipPackages) == 1 {
-		if _, err := m.runPythonLocalArtifactInstall(ctx, artifactPath, wheelDir, unpackDir, venvDir, baseEnv, true); err != nil {
-			return "", err
-		}
-		return ver, nil
+	// Resolve and SHA-256-verify ALL required transitive dependencies from
+	// NativeIDEA's trusted PyPI source into the controlled local wheelDir, then
+	// install strictly offline (--no-config --no-index --no-deps) so process env
+	// vars (UV_FIND_LINKS / PIP_FIND_LINKS / UV_INDEX_URL) and user config files
+	// can NEVER inject unverified packages.
+	pyEnv := currentPEP508Env(m.detectTargetPythonVersion(ctx, baseEnv))
+	verifiedWheels, err := m.resolveAndDownloadPyPIWheelhouse(ctx, spec, opts, artifactPath, primaryPkgName, wheelDir, pyEnv)
+	if err != nil {
+		return "", err
 	}
-
-	installTargets := []string{artifactPath}
-	if len(spec.PackageInstall.PipPackages) > 1 {
-		installTargets = append(installTargets, spec.PackageInstall.PipPackages[1:]...)
-	}
-	if _, err := m.runPythonPackageInstall(ctx, installTargets, unpackDir, venvDir, baseEnv); err != nil {
+	if _, err := m.runPythonLocalArtifactInstall(ctx, verifiedWheels, wheelDir, unpackDir, venvDir, baseEnv); err != nil {
 		return "", err
 	}
 	return ver, nil
 }
 
-const maxWheelMetadataBytes = 4 << 20
-
-// wheelRequiresExternalDeps inspects a Python wheel's .dist-info/METADATA
-// Requires-Dist headers and reports whether any non-extra dependency applicable
-// to the current platform is required.
-func wheelRequiresExternalDeps(wheelPath string) (bool, []string, error) {
-	zr, err := zip.OpenReader(wheelPath)
-	if err != nil {
-		return true, nil, err
-	}
-	defer zr.Close()
-
-	var metaFile *zip.File
-	for _, f := range zr.File {
-		name := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
-		parts := strings.Split(name, "/")
-		if len(parts) == 2 && strings.HasSuffix(parts[0], ".dist-info") && parts[1] == "METADATA" {
-			metaFile = f
-			break
-		}
-	}
-	if metaFile == nil {
-		return true, nil, errors.New("wheel missing .dist-info/METADATA")
-	}
-	rc, err := metaFile.Open()
-	if err != nil {
-		return true, nil, err
-	}
-	raw, readErr := io.ReadAll(io.LimitReader(rc, maxWheelMetadataBytes+1))
-	_ = rc.Close()
-	if readErr != nil {
-		return true, nil, readErr
-	}
-	if len(raw) > maxWheelMetadataBytes {
-		return true, nil, errors.New("wheel METADATA exceeds size limit")
-	}
-
-	var required []string
-	var curKey, curVal string
-	flushHeader := func() {
-		if strings.EqualFold(curKey, "Requires-Dist") {
-			val := strings.TrimSpace(curVal)
-			if val != "" && requiresDistApplies(val, runtime.GOOS) {
-				required = append(required, val)
-			}
-		}
-		curKey, curVal = "", ""
-	}
-
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			// RFC 822 / PEP 566: first blank line terminates headers.
-			break
-		}
-		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-			if curKey != "" {
-				curVal += " " + strings.TrimSpace(line)
-			}
-			continue
-		}
-		flushHeader()
-		if k, v, ok := strings.Cut(line, ":"); ok {
-			curKey = strings.TrimSpace(k)
-			curVal = strings.TrimSpace(v)
-		}
-	}
-	flushHeader()
-	if scanErr := scanner.Err(); scanErr != nil {
-		return true, nil, scanErr
-	}
-	return len(required) > 0, required, nil
-}
-
-// requiresDistApplies evaluates a PEP 508 Requires-Dist line for the current
-// target OS without any optional extras enabled. Unknown or ambiguous markers
-// conservatively return true so required dependencies are never silently skipped.
-func requiresDistApplies(reqLine, goos string) bool {
-	_, marker, hasMarker := strings.Cut(reqLine, ";")
-	if !hasMarker {
-		return true
-	}
-	marker = strings.TrimSpace(marker)
-	if marker == "" {
-		return true
-	}
-	// Split on top-level "or" clauses: if ANY or-branch applies, the dep is required.
-	orClauses := splitMarkerKeyword(marker, "or")
-	for _, clause := range orClauses {
-		if markerAndClauseApplies(clause, goos) {
-			return true
-		}
-	}
-	return false
-}
-
-func markerAndClauseApplies(clause, goos string) bool {
-	andTerms := splitMarkerKeyword(clause, "and")
-	for _, term := range andTerms {
-		t := strings.TrimSpace(strings.Trim(term, "()"))
-		if t == "" {
-			continue
-		}
-		lower := strings.ToLower(t)
-		// Any term requiring an optional extra (extra == '...' or '...' in extra)
-		// cannot be satisfied when no extras were requested.
-		if isExtraRequirementTerm(lower) {
-			return false
-		}
-		// Evaluate definite OS mismatches so Windows-only deps on Unix (or Unix-only
-		// deps on Windows) do not force unnecessary dependency resolution.
-		if known, matches := evaluateOSMarkerTerm(lower, goos); known && !matches {
-			return false
-		}
-	}
-	return true
-}
-
-var (
-	reExtraEq = regexp.MustCompile(`\bextra\s*==\s*['"][^'"]+['"]|['"][^'"]+['"]\s*==\s*extra\b`)
-	reExtraIn = regexp.MustCompile(`['"][^'"]+['"]\s+in\s+extra\b`)
-	reOSCmp   = regexp.MustCompile(`^(sys_platform|os_name|platform_system)\s*(==|!=)\s*['"]([^'"]+)['"]$`)
-)
-
-func isExtraRequirementTerm(lowerTerm string) bool {
-	return reExtraEq.MatchString(lowerTerm) || reExtraIn.MatchString(lowerTerm)
-}
-
-func evaluateOSMarkerTerm(lowerTerm, goos string) (known bool, matches bool) {
-	m := reOSCmp.FindStringSubmatch(lowerTerm)
-	if len(m) != 4 {
-		return false, true
-	}
-	var current string
-	switch m[1] {
-	case "sys_platform":
-		switch goos {
-		case "windows":
-			current = "win32"
-		case "darwin":
-			current = "darwin"
-		case "linux":
-			current = "linux"
-		default:
-			return false, true
-		}
-	case "os_name":
-		if goos == "windows" {
-			current = "nt"
-		} else {
-			current = "posix"
-		}
-	case "platform_system":
-		switch goos {
-		case "windows":
-			current = "windows"
-		case "darwin":
-			current = "darwin"
-		case "linux":
-			current = "linux"
-		default:
-			return false, true
-		}
-	default:
-		return false, true
-	}
-	eq := current == m[3]
-	if m[2] == "!=" {
-		return true, !eq
-	}
-	return true, eq
-}
-
-// splitMarkerKeyword splits a PEP 508 environment marker expression on top-level
-// boolean keyword ("or" / "and") outside quotes and parentheses.
-func splitMarkerKeyword(expr, kw string) []string {
-	var parts []string
-	depth := 0
-	var quote byte
-	start := 0
-	n := len(expr)
-	kwLen := len(kw)
-	isWordByte := func(b byte) bool {
-		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
-	}
-	for i := 0; i < n; i++ {
-		c := expr[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			continue
-		}
-		if c == '(' {
-			depth++
-			continue
-		}
-		if c == ')' {
-			if depth > 0 {
-				depth--
-			}
-			continue
-		}
-		if depth == 0 && i+kwLen <= n && strings.EqualFold(expr[i:i+kwLen], kw) {
-			leftOK := i == 0 || !isWordByte(expr[i-1])
-			rightOK := i+kwLen == n || !isWordByte(expr[i+kwLen])
-			if leftOK && rightOK {
-				parts = append(parts, strings.TrimSpace(expr[start:i]))
-				start = i + kwLen
-				i += kwLen - 1
-			}
-		}
-	}
-	parts = append(parts, strings.TrimSpace(expr[start:]))
-	return parts
-}
-
-func (m *Manager) runPythonLocalArtifactInstall(ctx context.Context, artifactPath, wheelDir, unpackDir, venvDir string, baseEnv []string, offlineNoDeps bool) (string, error) {
+func (m *Manager) runPythonLocalArtifactInstall(ctx context.Context, wheelPaths []string, wheelDir, unpackDir, venvDir string, baseEnv []string) (string, error) {
 	venvPython := filepath.Join(venvDir, "bin", "python")
 	if runtime.GOOS == "windows" {
 		venvPython = filepath.Join(venvDir, "Scripts", "python.exe")
 	}
 	_ = os.RemoveAll(venvDir)
-	extraFlags := []string{"--no-index", "--find-links", wheelDir}
-	if offlineNoDeps {
-		extraFlags = append(extraFlags, "--no-deps")
-	}
 	if uvBin, err := m.lookPathFiltered("uv"); err == nil && uvBin != "" {
-		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir)
+		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir, "--no-config")
 		venvCmd.Dir = unpackDir
 		venvCmd.Env = baseEnv
 		if out, err := venvCmd.CombinedOutput(); err == nil {
-			args := append([]string{"pip", "install", "--python", venvPython}, extraFlags...)
-			args = append(args, artifactPath)
+			args := []string{"pip", "install", "--no-config", "--python", venvPython, "--no-index", "--find-links", wheelDir, "--no-deps"}
+			args = append(args, wheelPaths...)
 			pipCmd := procutil.CommandContext(ctx, uvBin, args...)
 			pipCmd.Dir = unpackDir
 			pipCmd.Env = baseEnv
 			if out, err := pipCmd.CombinedOutput(); err == nil {
 				return "", nil
 			} else {
-				return "", fmt.Errorf("uv pip install verified wheel: %w", formatSubprocessError(err, out))
+				return "", fmt.Errorf("uv pip install verified wheelhouse: %w", formatSubprocessError(err, out))
 			}
 		} else if ctx.Err() != nil {
 			return "", formatSubprocessError(err, out)
@@ -1006,13 +726,13 @@ func (m *Manager) runPythonLocalArtifactInstall(ctx context.Context, artifactPat
 	if out, err := venvCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("python -m venv: %w", formatSubprocessError(err, out))
 	}
-	args := append([]string{"-m", "pip", "install", "--disable-pip-version-check"}, extraFlags...)
-	args = append(args, artifactPath)
+	args := []string{"-m", "pip", "install", "--isolated", "--disable-pip-version-check", "--no-index", "--find-links", wheelDir, "--no-deps"}
+	args = append(args, wheelPaths...)
 	pipCmd := procutil.CommandContext(ctx, venvPython, args...)
 	pipCmd.Dir = unpackDir
 	pipCmd.Env = baseEnv
 	if out, err := pipCmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("pip install verified wheel: %w", formatSubprocessError(err, out))
+		return "", fmt.Errorf("pip install verified wheelhouse: %w", formatSubprocessError(err, out))
 	}
 	return "", nil
 }
@@ -1024,11 +744,11 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 	}
 	_ = os.RemoveAll(venvDir)
 	if uvBin, err := m.lookPathFiltered("uv"); err == nil && uvBin != "" {
-		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir)
+		venvCmd := procutil.CommandContext(ctx, uvBin, "venv", venvDir, "--no-config")
 		venvCmd.Dir = unpackDir
 		venvCmd.Env = baseEnv
 		if out, err := venvCmd.CombinedOutput(); err == nil {
-			args := append([]string{"pip", "install", "--python", venvPython}, packages...)
+			args := append([]string{"pip", "install", "--no-config", "--python", venvPython}, packages...)
 			pipCmd := procutil.CommandContext(ctx, uvBin, args...)
 			pipCmd.Dir = unpackDir
 			pipCmd.Env = baseEnv
@@ -1058,7 +778,7 @@ func (m *Manager) runPythonPackageInstall(ctx context.Context, packages []string
 	if out, err := venvCmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("python -m venv: %w", formatSubprocessError(err, out))
 	}
-	args := append([]string{"-m", "pip", "install", "--disable-pip-version-check"}, packages...)
+	args := append([]string{"-m", "pip", "install", "--isolated", "--disable-pip-version-check"}, packages...)
 	pipCmd := procutil.CommandContext(ctx, venvPython, args...)
 	pipCmd.Dir = unpackDir
 	pipCmd.Env = baseEnv
@@ -1214,65 +934,6 @@ func parseVersionFromOutput(out []byte) string {
 	return ""
 }
 
-// probeBinaryVersionStrict verifies that an installed package entrypoint runs
-// cleanly and extracts its reported version when available. Unlike
-// probeBinaryVersion, non-zero runtime crashes (ModuleNotFoundError,
-// ImportError, missing shared libraries, segfaults, or silent non-zero exits)
-// fail installation instead of silently falling back to metadata version.
-// Tools that genuinely do not support --version (explicit spec.NoVersionFlag or
-// a known usage/unknown-flag rejection) are validated via a minimal
-// startup/health probe.
-func (m *Manager) probeBinaryVersionStrict(ctx context.Context, binPath, stagingVenv string, spec ToolSpec, env []string) (string, error) {
-	if binPath == "" {
-		return "", nil
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	// Helper to run binPath (falling back to invoking its staging venv
-	// shebang interpreter explicitly ONLY if direct exec returns ENOEXEC due
-	// to long staging shebang paths or nested-#! test stubs).
-	runProbe := func(runCtx context.Context, args ...string) ([]byte, error) {
-		cmd := procutil.CommandContext(runCtx, binPath, args...)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err != nil && stagingVenv != "" && errors.Is(err, syscall.ENOEXEC) {
-			if interp := shebangInterpreterWithinDir(binPath, stagingVenv); interp != "" {
-				interpArgs := append([]string{binPath}, args...)
-				retry := procutil.CommandContext(runCtx, interp, interpArgs...)
-				retry.Env = env
-				return retry.CombinedOutput()
-			}
-		}
-		return out, err
-	}
-
-	if spec.NoVersionFlag || len(spec.VersionArgs) == 0 {
-		if err := m.probeBinaryMinimalHealth(probeCtx, binPath, stagingVenv, spec.ID, env); err != nil {
-			return "", err
-		}
-		return "", nil
-	}
-
-	out, err := runProbe(probeCtx, spec.VersionArgs...)
-	if err == nil {
-		if hasEntrypointRuntimeCrashOutput(out) {
-			return "", fmt.Errorf("%w: %s entrypoint reported runtime error during version probe: %s", ErrInvalidExecutable, spec.ID, strings.TrimSpace(string(out)))
-		}
-		return parseVersionFromOutput(out), nil
-	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if isEntrypointRuntimeCrash(err, out) || !isUnsupportedVersionFlagOutput(out) {
-		return "", fmt.Errorf("%w: %s entrypoint version probe failed: %w", ErrInvalidExecutable, spec.ID, formatSubprocessError(err, out))
-	}
-	if healthErr := m.probeBinaryMinimalHealth(probeCtx, binPath, stagingVenv, spec.ID, env); healthErr != nil {
-		return "", fmt.Errorf("%w: %s does not support %v and failed health probe: %w", ErrInvalidExecutable, spec.ID, spec.VersionArgs, healthErr)
-	}
-	return "", nil
-}
-
 func shebangInterpreterWithinDir(scriptPath, baseDir string) string {
 	f, err := os.Open(scriptPath)
 	if err != nil {
@@ -1296,71 +957,6 @@ func shebangInterpreterWithinDir(scriptPath, baseDir string) string {
 		return ""
 	}
 	return interp
-}
-
-func (m *Manager) probeBinaryMinimalHealth(ctx context.Context, binPath, stagingVenv, toolID string, env []string) error {
-	// 1. Try standard --help / -h flags.
-	var lastErr error
-	for _, flag := range []string{"--help", "-h"} {
-		helpCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		cmd := procutil.CommandContext(helpCtx, binPath, flag)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err != nil && stagingVenv != "" && errors.Is(err, syscall.ENOEXEC) {
-			if interp := shebangInterpreterWithinDir(binPath, stagingVenv); interp != "" {
-				retry := procutil.CommandContext(helpCtx, interp, binPath, flag)
-				retry.Env = env
-				out, err = retry.CombinedOutput()
-			}
-		}
-		cancel()
-		if err == nil && !hasEntrypointRuntimeCrashOutput(out) {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			if hasEntrypointRuntimeCrashOutput(out) {
-				return fmt.Errorf("%w: %s health probe crashed: %w", ErrInvalidExecutable, toolID, formatSubprocessError(err, out))
-			}
-			lastErr = formatSubprocessError(err, out)
-		}
-	}
-
-	// 2. Fallback minimal stdio JSON-RPC / EOF startup handshake probe for servers
-	//    that accept neither --version nor --help.
-	stdioCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}`
-	framed := fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(initReq), initReq)
-	runStdio := func(exe string, args ...string) (string, []byte, error) {
-		cmd := procutil.CommandContext(stdioCtx, exe, args...)
-		cmd.Env = env
-		cmd.Stdin = strings.NewReader(framed)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		err := cmd.Run()
-		combined := append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...)
-		return stdout.String(), combined, err
-	}
-	stdoutStr, combined, err := runStdio(binPath)
-	if err != nil && stagingVenv != "" && errors.Is(err, syscall.ENOEXEC) {
-		if interp := shebangInterpreterWithinDir(binPath, stagingVenv); interp != "" {
-			stdoutStr, combined, err = runStdio(interp, binPath)
-		}
-	}
-	if hasEntrypointRuntimeCrashOutput(combined) {
-		return fmt.Errorf("%w: %s stdio startup crashed: %w", ErrInvalidExecutable, toolID, formatSubprocessError(err, combined))
-	}
-	if strings.Contains(stdoutStr, "Content-Length:") || err == nil {
-		return nil
-	}
-	if lastErr != nil {
-		return fmt.Errorf("%w: %s minimal health probe failed: %w", ErrInvalidExecutable, toolID, lastErr)
-	}
-	return fmt.Errorf("%w: %s minimal health probe failed: %w", ErrInvalidExecutable, toolID, formatSubprocessError(err, combined))
 }
 
 func isEntrypointRuntimeCrash(err error, out []byte) bool {

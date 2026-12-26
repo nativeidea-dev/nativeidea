@@ -340,9 +340,10 @@ func TestRound3P1_1ChannelChecksumsNPMBindingSafeRelSymlinkVenvPayloadAndUnknown
 		}
 		makeNPMTgz := func(pkgVer string) []byte {
 			pkgJSON := fmt.Sprintf(`{"name":"@vtsls/language-server","version":%q,"bin":{"vtsls":"bin/vtsls.js"}}`, pkgVer)
+			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo %s; exit 0; fi\nBODY='{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}'\nprintf \"Content-Length: %%d\\r\\n\\r\\n%%s\" \"${#BODY}\" \"$BODY\"\n", pkgVer)
 			return makeTarGzBytes(t, []tarTestEntry{
 				{name: "package/package.json", mode: 0o644, body: []byte(pkgJSON)},
-				{name: "package/bin/vtsls.js", mode: 0o755, body: []byte("#!/bin/sh\necho " + pkgVer + "\n")},
+				{name: "package/bin/vtsls.js", mode: 0o755, body: []byte(script)},
 			})
 		}
 

@@ -872,27 +872,56 @@ func (m *Manager) writeStateViaRoot(toolRoot *os.Root, state ToolState) error {
 	return writeStateToToolRoot(toolRoot, state)
 }
 
+// verifyRecoveryCandidateLocked checks that ver inside canonToolDir is not
+// rejected, exists safely inside toolRoot, passes executable validation, and
+// passes payload manifest verification whenever an owned manifest is recorded.
+func verifyRecoveryCandidateLocked(toolRoot *os.Root, canonToolDir string, state ToolState, ver, binRel string) bool {
+	if ver == "" || validateSegment(ver) != nil {
+		return false
+	}
+	if slices.Contains(state.RejectedVersions, ver) {
+		return false
+	}
+	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, ver)
+	if err != nil || !exists {
+		return false
+	}
+	verDir := filepath.Join(canonToolDir, ver)
+	if binRel != "" {
+		binPath, joinErr := safeJoin(verDir, binRel)
+		if joinErr != nil || validateManagedExecutableWithinDir(verDir, binPath, runtime.GOOS) != nil {
+			return false
+		}
+	}
+	if meta, ok := state.OwnedVersions[ver]; ok && len(meta.PayloadManifest) > 0 {
+		if verifyPayloadManifest(verDir, meta.PayloadManifest) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // preserveVerifiedBaseline ensures that a prior/legacy ActiveVersion (with no
 // PendingVerificationVersion and no recorded LastKnownGoodVersion) is promoted
 // into LastKnownGoodVersion before an upgrade overwrites ActiveVersion, provided
-// its directory and binary still pass integrity/executability validation on disk.
+// it is not rejected and still passes executable + payload verification on disk.
 func preserveVerifiedBaseline(toolRoot *os.Root, canonToolDir string, prev ToolState, next *ToolState) {
-	if prev.ActiveVersion == "" || prev.PendingVerificationVersion != "" || next.LastKnownGoodVersion != "" {
+	if prev.ActiveVersion == "" || prev.PendingVerificationVersion != "" {
 		return
 	}
-	if validateSegment(prev.ActiveVersion) != nil {
+	// Never keep a previously rejected version as LastKnownGoodVersion.
+	if next.LastKnownGoodVersion != "" && !slices.Contains(prev.RejectedVersions, next.LastKnownGoodVersion) && !slices.Contains(next.RejectedVersions, next.LastKnownGoodVersion) {
 		return
 	}
-	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, prev.ActiveVersion)
-	if err != nil || !exists {
+	if slices.Contains(prev.RejectedVersions, prev.ActiveVersion) || slices.Contains(next.RejectedVersions, prev.ActiveVersion) {
+		next.LastKnownGoodVersion = ""
+		next.LastKnownGoodBinary = ""
+		next.LastKnownGoodSHA256 = ""
+		next.LastKnownGoodBinarySHA256 = ""
 		return
 	}
-	verDir := filepath.Join(canonToolDir, prev.ActiveVersion)
-	if prev.ActiveBinary != "" {
-		binPath, joinErr := safeJoin(verDir, prev.ActiveBinary)
-		if joinErr != nil || validateManagedExecutableWithinDir(verDir, binPath, runtime.GOOS) != nil {
-			return
-		}
+	if !verifyRecoveryCandidateLocked(toolRoot, canonToolDir, prev, prev.ActiveVersion, prev.ActiveBinary) {
+		return
 	}
 	next.LastKnownGoodVersion = prev.ActiveVersion
 	next.LastKnownGoodBinary = prev.ActiveBinary
@@ -1203,6 +1232,9 @@ func (m *Manager) ActivatePendingWithVersionPolicy(toolID string, policyCheck fu
 	if state.PendingVersion == "" || validateSegment(state.PendingVersion) != nil {
 		return ToolState{}, ErrNoPendingVersion
 	}
+	if slices.Contains(state.RejectedVersions, state.PendingVersion) {
+		return ToolState{}, fmt.Errorf("%w: pending version %s of %s was previously rejected", ErrVersionRejected, state.PendingVersion, toolID)
+	}
 	if pin := strings.TrimSpace(state.PinnedVersion); pin != "" && state.PendingVersion != pin {
 		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing pending %s)", ErrVersionPinned, toolID, pin, state.PendingVersion)
 	}
@@ -1420,7 +1452,14 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 		return state, false, nil
 	}
 
-	// Prefer LastKnownGoodVersion over an unverified PreviousVersion.
+	failedVer := state.ActiveVersion
+	// Mark failedVer rejected before selecting a recovery candidate so neither
+	// failedVer nor any previously rejected version can ever be revived.
+	rejected := appendRejectedVersion(state.RejectedVersions, failedVer)
+	checkState := state
+	checkState.RejectedVersions = rejected
+
+	// Prefer non-rejected verified LastKnownGoodVersion over PreviousVersion.
 	type rollbackCand struct {
 		ver    string
 		bin    string
@@ -1428,7 +1467,7 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 		binSHA string
 	}
 	var candidates []rollbackCand
-	if state.LastKnownGoodVersion != "" && state.LastKnownGoodVersion != state.ActiveVersion {
+	if state.LastKnownGoodVersion != "" && state.LastKnownGoodVersion != failedVer {
 		candidates = append(candidates, rollbackCand{
 			ver:    state.LastKnownGoodVersion,
 			bin:    state.LastKnownGoodBinary,
@@ -1436,7 +1475,7 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 			binSHA: state.LastKnownGoodBinarySHA256,
 		})
 	}
-	if state.PreviousVersion != "" && state.PreviousVersion != state.ActiveVersion && state.PreviousVersion != state.LastKnownGoodVersion {
+	if state.PreviousVersion != "" && state.PreviousVersion != failedVer && state.PreviousVersion != state.LastKnownGoodVersion {
 		candidates = append(candidates, rollbackCand{
 			ver:    state.PreviousVersion,
 			bin:    state.PreviousBinary,
@@ -1448,29 +1487,26 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 	var chosen *rollbackCand
 	for i := range candidates {
 		c := &candidates[i]
-		if validateSegment(c.ver) != nil {
+		if !verifyRecoveryCandidateLocked(toolRoot, canonToolDir, checkState, c.ver, c.bin) {
 			continue
-		}
-		exists, subErr := verifyToolSubdirSafe(toolRoot, canonToolDir, c.ver)
-		if subErr != nil || !exists {
-			continue
-		}
-		verDir := filepath.Join(canonToolDir, c.ver)
-		if c.bin != "" {
-			prevBin, joinErr := safeJoin(verDir, c.bin)
-			if joinErr != nil || validateManagedExecutableWithinDir(verDir, prevBin, runtime.GOOS) != nil {
-				continue
-			}
 		}
 		chosen = c
 		break
 	}
 	if chosen == nil {
-		return state, false, nil
+		state.RejectedVersions = rejected
+		if slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
+			state.LastKnownGoodVersion = ""
+			state.LastKnownGoodBinary = ""
+			state.LastKnownGoodSHA256 = ""
+			state.LastKnownGoodBinarySHA256 = ""
+		}
+		_ = writeStateToToolRoot(toolRoot, state)
+		m.stateVersion.Add(1)
+		return state, false, fmt.Errorf("%w: no non-rejected healthy rollback candidate for %s", ErrNoPreviousVersion, toolID)
 	}
 
-	failedVer := state.ActiveVersion
-	state.PreviousVersion = state.ActiveVersion
+	state.PreviousVersion = failedVer
 	state.PreviousBinary = state.ActiveBinary
 	state.PreviousSHA256 = state.SHA256
 	state.PreviousBinarySHA256 = state.ActiveBinarySHA256
@@ -1484,7 +1520,13 @@ func (m *Manager) ReportVersionStartFailure(toolID, version string) (ToolState, 
 	state.PendingBinarySHA256 = ""
 	state.PendingPayloadManifest = nil
 	state.PendingVerificationVersion = ""
-	state.RejectedVersions = appendRejectedVersion(state.RejectedVersions, failedVer)
+	state.RejectedVersions = rejected
+	if slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
+		state.LastKnownGoodVersion = chosen.ver
+		state.LastKnownGoodBinary = chosen.bin
+		state.LastKnownGoodSHA256 = chosen.sha
+		state.LastKnownGoodBinarySHA256 = chosen.binSHA
+	}
 
 	if err := writeStateToToolRoot(toolRoot, state); err != nil {
 		return state, false, err
@@ -1724,6 +1766,9 @@ func (m *Manager) Rollback(toolID string) (ToolState, error) {
 	if state.PreviousVersion == "" || validateSegment(state.PreviousVersion) != nil {
 		return ToolState{}, ErrNoPreviousVersion
 	}
+	if slices.Contains(state.RejectedVersions, state.PreviousVersion) {
+		return ToolState{}, fmt.Errorf("%w: rollback target %s of %s was previously rejected", ErrVersionRejected, state.PreviousVersion, toolID)
+	}
 	exists, err := verifyToolSubdirSafe(toolRoot, canonToolDir, state.PreviousVersion)
 	if err != nil {
 		return ToolState{}, err
@@ -1734,8 +1779,13 @@ func (m *Manager) Rollback(toolID string) (ToolState, error) {
 	prevDir := filepath.Join(canonToolDir, state.PreviousVersion)
 	if state.PreviousBinary != "" {
 		prevBin, joinErr := safeJoin(prevDir, state.PreviousBinary)
-		if joinErr != nil || !isExecutableFile(prevBin) || !isPathWithinDir(prevDir, prevBin) {
-			return ToolState{}, fmt.Errorf("%w: executable %s missing", ErrNoPreviousVersion, state.PreviousBinary)
+		if joinErr != nil || validateManagedExecutableWithinDir(prevDir, prevBin, runtime.GOOS) != nil {
+			return ToolState{}, fmt.Errorf("%w: executable %s missing or invalid", ErrNoPreviousVersion, state.PreviousBinary)
+		}
+	}
+	if meta, ok := state.OwnedVersions[state.PreviousVersion]; ok && len(meta.PayloadManifest) > 0 {
+		if err := verifyPayloadManifest(prevDir, meta.PayloadManifest); err != nil {
+			return ToolState{}, fmt.Errorf("%w: rollback target %s failed integrity verification: %v", ErrNoPreviousVersion, state.PreviousVersion, err)
 		}
 	}
 
@@ -1748,9 +1798,25 @@ func (m *Manager) Rollback(toolID string) (ToolState, error) {
 	state.PendingBinary = ""
 	state.PendingSHA256 = ""
 	state.PendingBinarySHA256 = ""
+	state.PendingPayloadManifest = nil
 	state.PendingVerificationVersion = ""
 	if rejectedVer != "" && rejectedVer != state.ActiveVersion {
 		state.RejectedVersions = appendRejectedVersion(state.RejectedVersions, rejectedVer)
+	}
+	// P1-G: Never leave LastKnownGoodVersion pointing to a rejected/rolled-back
+	// version. Replace it with the verified rollback target if valid, or clear it.
+	if state.LastKnownGoodVersion == "" || state.LastKnownGoodVersion == rejectedVer || slices.Contains(state.RejectedVersions, state.LastKnownGoodVersion) {
+		if verifyRecoveryCandidateLocked(toolRoot, canonToolDir, state, state.ActiveVersion, state.ActiveBinary) {
+			state.LastKnownGoodVersion = state.ActiveVersion
+			state.LastKnownGoodBinary = state.ActiveBinary
+			state.LastKnownGoodSHA256 = state.SHA256
+			state.LastKnownGoodBinarySHA256 = state.ActiveBinarySHA256
+		} else {
+			state.LastKnownGoodVersion = ""
+			state.LastKnownGoodBinary = ""
+			state.LastKnownGoodSHA256 = ""
+			state.LastKnownGoodBinarySHA256 = ""
+		}
 	}
 	if err := writeStateToToolRoot(toolRoot, state); err != nil {
 		return ToolState{}, err

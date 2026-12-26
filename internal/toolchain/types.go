@@ -31,6 +31,16 @@ const (
 // ArchiveFormat describes how a downloaded release asset is packaged.
 type ArchiveFormat string
 
+// HealthProbeKind classifies how an installed package entrypoint's runtime
+// health is verified (strictly separated from optional version discovery).
+type HealthProbeKind string
+
+const (
+	HealthProbeCLI HealthProbeKind = "cli"
+	HealthProbeLSP HealthProbeKind = "lsp"
+	HealthProbeDAP HealthProbeKind = "dap"
+)
+
 const (
 	ArchiveAuto  ArchiveFormat = ""
 	ArchiveRaw   ArchiveFormat = "raw"
@@ -114,8 +124,15 @@ type ToolSpec struct {
 	// VersionArgs are passed to the binary to query its installed version when not managed.
 	VersionArgs []string `json:"versionArgs,omitempty"`
 	// NoVersionFlag marks tools whose executable genuinely does not accept VersionArgs
-	// and should be validated via a minimal startup/health probe instead.
+	// and should skip version flag discovery in favor of runtime health probing.
 	NoVersionFlag bool `json:"noVersionFlag,omitempty"`
+	// HealthProbe specifies how runtime health is verified during installation
+	// ("lsp", "dap", or "cli"). Empty defaults to "cli".
+	HealthProbe HealthProbeKind `json:"healthProbe,omitempty"`
+	// LaunchArgs are the catalog stdio launch arguments (e.g. ["--stdio"] for
+	// basedpyright/pyright/vtsls, ["dap"] for dlv) reused during runtime health
+	// verification.
+	LaunchArgs []string `json:"launchArgs,omitempty"`
 }
 
 // ReleaseAsset describes a concrete downloadable artifact for a tool version.

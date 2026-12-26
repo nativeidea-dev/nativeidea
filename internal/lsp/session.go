@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
@@ -51,6 +52,11 @@ type SessionOptions struct {
 	BackoffWindow  time.Duration
 	IdleTimeout    time.Duration
 
+	// AcquireResources, when non-nil, is called right before spawning a child
+	// process for a session generation and returns an idempotent release function
+	// invoked ONLY after that exact generation's child process has exited.
+	AcquireResources func() func()
+
 	OnStateChange func(serverID string, state SessionState, err error)
 }
 
@@ -69,26 +75,31 @@ func (s stdioStream) Close() error {
 	return errors.Join(err1, err2)
 }
 
+var sessionInstanceSeq atomic.Uint64
+
 // Session manages the full lifecycle of a single language server: trust gating,
 // crash restart with bounded backoff, configurable idle unload, document
 // re-synchronization after restart, and bounded log history.
 type Session struct {
-	opts SessionOptions
+	opts       SessionOptions
+	instanceID uint64
 
-	mu           sync.Mutex
-	state        SessionState
-	startingCh   chan struct{}
-	stopCh       chan struct{}
-	client       *Client
-	stopProc     func()
-	intentional  bool
-	restarts     []time.Time
-	lastActivity time.Time
-	idleTimer    *time.Timer
-	trackedDocs  map[string]OpenDocument
-	logs         []string
-	lastErr      error
-	generation   uint64
+	mu             sync.Mutex
+	state          SessionState
+	startingCh     chan struct{}
+	startingCancel context.CancelFunc
+	procExitDone   chan struct{}
+	stopCh         chan struct{}
+	client         *Client
+	stopProc       func()
+	intentional    bool
+	restarts       []time.Time
+	lastActivity   time.Time
+	idleTimer      *time.Timer
+	trackedDocs    map[string]OpenDocument
+	logs           []string
+	lastErr        error
+	generation     uint64
 }
 
 const maxLogEntries = 200
@@ -110,9 +121,18 @@ func NewSession(opts SessionOptions) *Session {
 	}
 	return &Session{
 		opts:        opts,
+		instanceID:  sessionInstanceSeq.Add(1),
 		state:       StateStopped,
 		trackedDocs: make(map[string]OpenDocument),
 	}
+}
+
+// InstanceID returns the unique monotonic identifier of this Session instance.
+func (s *Session) InstanceID() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.instanceID
 }
 
 // Spec returns the session's ServerSpec.
@@ -232,16 +252,56 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		return nil, ErrUntrustedProject
 	}
 
+	var releaseGen func()
+	if s.opts.AcquireResources != nil {
+		releaseGen = s.opts.AcquireResources()
+	}
+
+	initCtx, initCancel := context.WithCancel(ctx)
 	opener := s.opts.StreamOpener
 	if opener == nil {
 		opener = s.openStdioProcess
 	}
-	stream, cleanup, err := opener(ctx)
+	stream, rawCleanup, err := opener(initCtx)
 	if err != nil {
+		initCancel()
+		if releaseGen != nil {
+			releaseGen()
+		}
 		s.appendLog("start failed: " + err.Error())
 		s.setState(StateFailed, err)
 		return nil, err
 	}
+
+	procExitDone := make(chan struct{})
+	var releaseOnce sync.Once
+	cleanupAndRelease := func() {
+		releaseOnce.Do(func() {
+			if rawCleanup != nil {
+				rawCleanup()
+			}
+			if releaseGen != nil {
+				releaseGen()
+			}
+			close(procExitDone)
+		})
+	}
+
+	// Register process cancel/cleanup handles BEFORE awaiting initialize so Stop
+	// or RevokeTrust mid-initialize always tears down the spawned process and
+	// waits for cmd.Wait() before releasing this generation's shared refs.
+	s.mu.Lock()
+	if s.generation != gen || s.intentional || !s.isTrusted() {
+		s.mu.Unlock()
+		initCancel()
+		_ = stream.Close()
+		cleanupAndRelease()
+		return nil, ErrServerStopped
+	}
+	s.startingCancel = initCancel
+	s.stopProc = cleanupAndRelease
+	s.procExitDone = procExitDone
+	s.mu.Unlock()
 
 	hooks := s.opts.Hooks
 	origLog := hooks.OnLogMessage
@@ -252,10 +312,22 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		}
 	}
 
-	client, err := StartClient(ctx, s.opts.Root, s.opts.Spec, stream, hooks)
+	client, err := StartClient(initCtx, s.opts.Root, s.opts.Spec, stream, hooks)
+	initCancel()
 	if err != nil {
-		if cleanup != nil {
-			cleanup()
+		s.mu.Lock()
+		wasStopped := s.generation != gen || s.intentional
+		if s.generation == gen {
+			s.startingCancel = nil
+			s.stopProc = nil
+			s.procExitDone = nil
+		}
+		s.mu.Unlock()
+
+		cleanupAndRelease()
+
+		if wasStopped {
+			return nil, ErrServerStopped
 		}
 		if ctx.Err() != nil {
 			s.appendLog("initialize canceled: " + err.Error())
@@ -271,13 +343,13 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	if s.generation != gen || s.intentional || !s.isTrusted() {
 		s.mu.Unlock()
 		_ = client.Close()
-		if cleanup != nil {
-			cleanup()
-		}
+		cleanupAndRelease()
 		return nil, ErrServerStopped
 	}
 	s.client = client
-	s.stopProc = cleanup
+	s.stopProc = cleanupAndRelease
+	s.startingCancel = nil
+	s.procExitDone = procExitDone
 	s.state = StateRunning
 	s.lastErr = nil
 	if s.stopCh == nil {
@@ -306,7 +378,7 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		_ = client.DidOpen(ctx, doc.URI, doc.LanguageID, doc.Revision, doc.Text)
 	}
 
-	go s.watchDisconnect(client, cleanup, gen, stopCh)
+	go s.watchDisconnect(client, cleanupAndRelease, gen, stopCh)
 	return client, nil
 }
 
@@ -481,7 +553,9 @@ func (s *Session) RevokeTrust() {
 	s.Stop(context.Background())
 }
 
-// Stop gracefully stops the running server without triggering crash restart.
+// Stop gracefully stops the running (or initializing) server without
+// triggering crash restart, waiting until the child process has exited and its
+// generation-bound resources are released before firing StateStopped.
 func (s *Session) Stop(ctx context.Context) {
 	s.mu.Lock()
 	s.intentional = true
@@ -490,10 +564,14 @@ func (s *Session) Stop(ctx context.Context) {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
 	}
+	initCancel := s.startingCancel
 	client := s.client
 	cleanup := s.stopProc
+	exitDone := s.procExitDone
+	s.startingCancel = nil
 	s.client = nil
 	s.stopProc = nil
+	s.procExitDone = nil
 	if s.stopCh != nil {
 		close(s.stopCh)
 		s.stopCh = nil
@@ -501,11 +579,17 @@ func (s *Session) Stop(ctx context.Context) {
 	s.state = StateStopped
 	s.mu.Unlock()
 
+	if initCancel != nil {
+		initCancel()
+	}
 	if client != nil {
 		_ = client.Shutdown(ctx)
 	}
 	if cleanup != nil {
 		cleanup()
+	}
+	if exitDone != nil {
+		<-exitDone
 	}
 	s.notifyState(StateStopped, nil)
 }

@@ -431,7 +431,13 @@ EOF
 mkdir -p "$GOBIN"
 cat <<'BIN' > "$GOBIN/gopls"
 #!/bin/sh
-echo "golang.org/x/tools/gopls v0.18.1"
+if [ "$1" = "version" ]; then
+  echo "golang.org/x/tools/gopls v0.18.1"
+  exit 0
+fi
+BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
+exit 0
 BIN
 chmod +x "$GOBIN/gopls"
 `, envLogPath))
@@ -460,7 +466,13 @@ mkdir -p "$PREFIX/node_modules/.bin" "$PREFIX/node_modules/@vtsls/language-serve
 echo '{"version":"0.2.9"}' > "$PREFIX/node_modules/@vtsls/language-server/package.json"
 cat <<'BIN' > "$PREFIX/node_modules/.bin/vtsls"
 #!/bin/sh
-echo "0.2.9"
+if [ "$1" = "--version" ]; then
+  echo "0.2.9"
+  exit 0
+fi
+BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
+exit 0
 BIN
 chmod +x "$PREFIX/node_modules/.bin/vtsls"
 `, envLogPath))
@@ -472,7 +484,13 @@ if [ "$1" = "venv" ]; then
   mkdir -p "$VENV/bin"
   cat <<'PY' > "$VENV/bin/python"
 #!/bin/sh
-echo "python-stub"
+if [ "$2" = "--version" ]; then
+  echo "basedpyright 1.40.2"
+  exit 0
+fi
+BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
+exit 0
 PY
   chmod +x "$VENV/bin/python"
   exit 0

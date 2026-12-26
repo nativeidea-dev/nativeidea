@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -260,33 +263,7 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 		if serverID == "jdtls" {
 			bundlePaths = jdtlsBundlePaths(spec.InitOptions)
 		}
-		var (
-			releaseVersion func()
-			releaseBundles []func()
-			launchedVer    string
-		)
-		acquireManagedRef := func() string {
-			if releaseVersion == nil {
-				if ver, rel := mgr.AcquireForPath(toolID, exePath); ver != "" {
-					launchedVer = ver
-					releaseVersion = rel
-				} else if initialManagedVer != "" {
-					launchedVer = initialManagedVer
-					releaseVersion = mgr.AcquireVersion(toolID, initialManagedVer)
-				}
-			}
-			// P1-3: Acquire an independent cross-window shared version ref for every
-			// managed java-debug bundle JAR injected into JDT.LS initializationOptions,
-			// held for the full JDT.LS process lifetime even after DAP sessions end.
-			if len(releaseBundles) == 0 && len(bundlePaths) > 0 {
-				for _, bp := range bundlePaths {
-					if ver, rel := mgr.AcquireForPath("java-debug", bp); ver != "" {
-						releaseBundles = append(releaseBundles, rel)
-					}
-				}
-			}
-			return launchedVer
-		}
+		var launchedVerAtomic atomic.Value
 		session := lsp.NewSession(lsp.SessionOptions{
 			Root:            tree.root.Path,
 			Spec:            spec,
@@ -295,6 +272,36 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 			Env:             d.custom.Env,
 			ManagedToolsDir: toolsDir,
 			Trusted:         func() bool { return tree.lsp.trusted.Load() },
+			// P1-F: Bind both the LSP server's own version ref and every managed
+			// java-debug bundle JAR ref to this exact session generation so each
+			// ref is released ONLY after that generation's child process exits.
+			AcquireResources: func() func() {
+				var releases []func()
+				var ver string
+				if v, rel := mgr.AcquireForPath(toolID, exePath); v != "" {
+					ver = v
+					releases = append(releases, rel)
+				} else if initialManagedVer != "" {
+					ver = initialManagedVer
+					releases = append(releases, mgr.AcquireVersion(toolID, initialManagedVer))
+				}
+				if ver != "" {
+					launchedVerAtomic.Store(ver)
+				}
+				for _, bp := range bundlePaths {
+					if bv, rel := mgr.AcquireForPath("java-debug", bp); bv != "" {
+						releases = append(releases, rel)
+					}
+				}
+				var once sync.Once
+				return func() {
+					once.Do(func() {
+						for _, rel := range releases {
+							rel()
+						}
+					})
+				}
+			},
 			Hooks: lsp.ClientHooks{
 				CallerEncoding: lsp.EncodingUTF16,
 				OnDiagnostics:  tree.lsp.router.PublishDiagnostics,
@@ -311,25 +318,8 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 			OnStateChange: func(id string, state lsp.SessionState, err error) {
 				tree.lsp.mu.Lock()
 				tree.lsp.statusByServer[id] = state
-				if state == lsp.StateStarting || state == lsp.StateRunning {
-					acquireManagedRef()
-				}
-				activeVer := launchedVer
-				var toRelease []func()
-				if state == lsp.StateStopped || state == lsp.StateIdle || state == lsp.StateFailed {
-					if releaseVersion != nil {
-						toRelease = append(toRelease, releaseVersion)
-						releaseVersion = nil
-					}
-					if len(releaseBundles) > 0 {
-						toRelease = append(toRelease, releaseBundles...)
-						releaseBundles = nil
-					}
-				}
 				tree.lsp.mu.Unlock()
-				for _, rel := range toRelease {
-					rel()
-				}
+				activeVer, _ := launchedVerAtomic.Load().(string)
 				if err != nil {
 					tree.lsp.appendLog(id, "state="+string(state)+" err="+sanitizeSyncLogMessage(err.Error(), toolsDir))
 				}
@@ -363,6 +353,15 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 		})
 		tree.lsp.router.AddSession(session)
 		tree.lsp.appendLog(serverID, "configured session executable="+sanitizeSyncLogMessage(exePath, toolsDir))
+	}
+
+	// P2-d: Include each registered Session's unique InstanceID in keyByID so
+	// replacing a session instance (e.g. JDT.LS reloaded with late java-debug)
+	// reliably triggers didOpen with live unsaved buffer text for open tabs.
+	for sid, sk := range keyByID {
+		if sess := tree.lsp.router.Session(sid); sess != nil {
+			keyByID[sid] = fmt.Sprintf("%s#%d", sk, sess.InstanceID())
+		}
 	}
 
 	return strings.Join(activeKeys, ";"), keyByID

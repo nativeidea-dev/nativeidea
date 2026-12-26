@@ -233,14 +233,16 @@ type projectLSP struct {
 	opsNotify chan struct{}
 	opsClosed bool
 
-	mu              sync.Mutex
-	trusted         atomic.Bool
-	jdtlsReloadGen  atomic.Uint64
-	pythonConfig    map[string]any
-	serverConfigs   map[string]map[string]any
-	statusByServer  map[string]lsp.SessionState
-	manuallyStopped map[string]bool
-	logsByServer    map[string][]string
+	mu                  sync.Mutex
+	trusted             atomic.Bool
+	jdtlsReloadGen      atomic.Uint64
+	jdtlsReloadMu       sync.Mutex
+	jdtlsReloadInflight *jdtlsReloadFlight
+	pythonConfig        map[string]any
+	serverConfigs       map[string]map[string]any
+	statusByServer      map[string]lsp.SessionState
+	manuallyStopped     map[string]bool
+	logsByServer        map[string][]string
 }
 
 func newProjectLSP(cx *core.Scope, ctx context.Context, onDiagnostics func(uri string, merged []lsp.Diagnostic)) *projectLSP {
@@ -739,6 +741,90 @@ func ancestorDirsWithinRoot(projectRoot, filePath string) []string {
 	return dirs
 }
 
+type jdtlsReloadFlight struct {
+	bundleJar string
+	done      chan struct{}
+	sess      *lsp.Session
+	err       error
+}
+
+type lspSelectionSnapshot struct {
+	languageID       string
+	filePath         string
+	projectRoot      string
+	markerRoots      []string
+	catalog          []lsp.ServerSpec
+	projectPrimary   map[string]string
+	globalPrimary    map[string]string
+	projectOverrides map[string]lsp.ServerConfig
+	globalOverrides  map[string]lsp.ServerConfig
+}
+
+func (w *workbench) captureLSPSelectionSnapshot(tree *projectTree, languageID, relPath string) lspSelectionSnapshot {
+	toolsDir := w.toolchainManager().ToolsDir()
+	global := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
+	var project languageServersProjectPreferences
+	root := ""
+	if tree != nil {
+		root = tree.root.Path
+		project = normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[root], toolsDir)
+	}
+	projectPrimary := maps.Clone(project.PrimaryByLang)
+	projectOverrides := cloneLSPServerConfigMap(project.Overrides)
+	projectPrimary, projectOverrides = w.applyLanguageSettingsToLSPSelection(root, languageID, projectPrimary, projectOverrides)
+	return lspSelectionSnapshot{
+		languageID:       languageID,
+		filePath:         relPath,
+		projectRoot:      root,
+		markerRoots:      ancestorDirsWithinRoot(root, relPath),
+		catalog:          w.lspCatalog(global.CustomServers),
+		projectPrimary:   projectPrimary,
+		globalPrimary:    maps.Clone(global.PrimaryByLang),
+		projectOverrides: projectOverrides,
+		globalOverrides:  cloneLSPServerConfigMap(global.Overrides),
+	}
+}
+
+// resolveLSPSelectionSnapshot evaluates lsp.SelectServers off the NSGo engine
+// goroutine using mgr.Resolve directly so cold lookups never block the UI thread.
+func resolveLSPSelectionSnapshot(mgr *toolchain.Manager, snap lspSelectionSnapshot) lsp.SelectionPlan {
+	resolver := func(spec lsp.ServerSpec, opts toolchain.ResolveOptions) toolchain.Resolution {
+		if mgr == nil {
+			return toolchain.Resolution{}
+		}
+		toolSpec, ok := toolchain.LookupSpec(spec.ToolID)
+		if !ok {
+			id := spec.ToolID
+			if id == "" {
+				id = spec.ID
+			}
+			bin := spec.Command
+			if bin != "" {
+				bin = filepath.Base(bin)
+			}
+			toolSpec = toolchain.ToolSpec{ID: id, Name: spec.Name, BinaryName: bin}
+		}
+		if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
+			if filepath.IsAbs(spec.Command) {
+				opts.GlobalCustomPath = spec.Command
+			}
+		}
+		return mgr.Resolve(toolSpec, opts)
+	}
+	return lsp.SelectServers(lsp.SelectionRequest{
+		LanguageID:       snap.languageID,
+		FilePath:         snap.filePath,
+		ProjectRoot:      snap.projectRoot,
+		MarkerRoots:      snap.markerRoots,
+		Catalog:          snap.catalog,
+		ProjectPrimary:   snap.projectPrimary,
+		GlobalPrimary:    snap.globalPrimary,
+		ProjectOverrides: snap.projectOverrides,
+		GlobalOverrides:  snap.globalOverrides,
+		Resolver:         resolver,
+	})
+}
+
 func (w *workbench) selectLSPForFile(tree *projectTree, languageID, relPath string) lsp.SelectionPlan {
 	return w.selectLSPForFileWithResolver(tree, languageID, relPath, w.resolveLSPServer)
 }
@@ -923,11 +1009,43 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 			}
 		}
 
+		// P2-f: Reconcile active sessions across ALL open languages FIRST without
+		// per-language pruning, aggregating the union of required server IDs across
+		// ALL open documents so shared multi-language auxiliaries (e.g. Biome across
+		// TS and JS) are NEVER pruned while another language's open tab needs them.
 		reconciledByLang := make(map[string]map[string]string, len(mergedByLang))
+		keepAcrossAllLangs := make(map[string]bool)
 		for lang, plan := range mergedByLang {
-			_, keyByID := w.reconcileLSPSessionsWithKeys(tree, *plan, true)
+			_, keyByID := w.reconcileLSPSessionsWithKeys(tree, *plan, false)
 			reconciledByLang[lang] = keyByID
+			for sid := range keyByID {
+				keepAcrossAllLangs[sid] = true
+			}
 		}
+		for _, sess := range tree.lsp.router.Sessions() {
+			spec := sess.Spec()
+			if keepAcrossAllLangs[spec.ID] {
+				continue
+			}
+			matchedOpenLang := false
+			for lang := range mergedByLang {
+				if spec.MatchesLanguage(lang, "") {
+					matchedOpenLang = true
+					break
+				}
+			}
+			if !matchedOpenLang {
+				continue
+			}
+			id := spec.ID
+			tree.lsp.enqueue(func(ctx context.Context) {
+				tree.lsp.router.RemoveSession(ctx, id)
+			})
+			tree.lsp.mu.Lock()
+			delete(tree.lsp.statusByServer, id)
+			tree.lsp.mu.Unlock()
+		}
+
 		for _, d := range docs {
 			langKeys := reconciledByLang[d.lang]
 			docServerIDs := make([]string, 0, len(d.plan.ActiveServers()))
@@ -939,12 +1057,35 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			slices.Sort(docServerIDs)
+			// P2-e: ALWAYS register the explicit allowed server set (including an
+			// explicit empty set []string{}) for EVERY open document so an unmarked
+			// sibling file in a Ruff-only / auxiliary-only project NEVER falls back
+			// to unrestricted routing in Router.matchingSessions or PublishDiagnostics.
 			if len(docServerIDs) == 0 {
-				if prev, alreadyOpen := tree.lsp.openedDocs[d.uri]; alreadyOpen {
-					delete(tree.lsp.openedDocs, d.uri)
-					closedURI, closedLang := d.uri, prev.languageID
+				prev, alreadyOpen := tree.lsp.openedDocs[d.uri]
+				tree.lsp.openedDocs[d.uri] = lspSyncedDoc{
+					languageID:    d.lang,
+					revision:      d.version,
+					text:          d.tab.text,
+					serversKey:    "",
+					serverKeyByID: nil,
+				}
+				docURI := d.uri
+				if alreadyOpen && len(prev.serverKeyByID) > 0 {
+					removedIDs := make([]string, 0, len(prev.serverKeyByID))
+					for sid := range prev.serverKeyByID {
+						removedIDs = append(removedIDs, sid)
+					}
+					slices.Sort(removedIDs)
 					tree.lsp.enqueue(func(ctx context.Context) {
-						_ = tree.lsp.router.DidClose(ctx, closedURI, closedLang)
+						for _, sid := range removedIDs {
+							_ = tree.lsp.router.DidCloseServer(ctx, docURI, sid)
+						}
+						tree.lsp.router.SetDocumentServers(docURI, []string{})
+					})
+				} else if !alreadyOpen {
+					tree.lsp.enqueue(func(ctx context.Context) {
+						tree.lsp.router.SetDocumentServers(docURI, []string{})
 					})
 				}
 				continue

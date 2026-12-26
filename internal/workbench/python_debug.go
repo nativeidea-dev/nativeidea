@@ -278,7 +278,12 @@ func resolveAndAcquireDebugpyLauncher(ctx context.Context, plan pythonDebugPlan,
 			if !toolchain.IsThirdPartyIDEToolPath(dir, plan.managedToolsDir) {
 				for _, name := range pythonNames {
 					cand := filepath.Join(dir, name)
-					if isExecFile(cand) && !toolchain.IsThirdPartyIDEToolPath(cand, plan.managedToolsDir) {
+					if !isExecFile(cand) || toolchain.IsThirdPartyIDEToolPath(cand, plan.managedToolsDir) {
+						continue
+					}
+					// P2-a: Verify the sibling python interpreter actually runs and
+					// imports debugpy before preferring it over .venv/bin/debugpy.
+					if hasMod, _ := workspace.PythonModuleExists(ctx, cand, "debugpy", true); hasMod {
 						return cand, "", ver, src, rel, true
 					}
 				}

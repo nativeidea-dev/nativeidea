@@ -82,8 +82,8 @@ func TestRound5P1_2PyPIRequiresDistAndStrictVersionProbe(t *testing.T) {
 		}, ""), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		needsDeps, deps, err := wheelRequiresExternalDeps(whlWithReq)
-		if err != nil || !needsDeps || len(deps) != 1 || !strings.HasPrefix(deps[0], "python-lsp-jsonrpc") {
+		needsDeps, deps, err := wheelRequiresExternalDeps(whlWithReq, "pylsp", currentPEP508Env("3.12.0"), nil)
+		if err != nil || !needsDeps || len(deps) != 1 || !strings.HasPrefix(deps[0].Raw, "python-lsp-jsonrpc") {
 			t.Fatalf("wheelRequiresExternalDeps(with req) = (%v, %v, %v), want true + [python-lsp-jsonrpc]", needsDeps, deps, err)
 		}
 
@@ -95,7 +95,7 @@ func TestRound5P1_2PyPIRequiresDistAndStrictVersionProbe(t *testing.T) {
 		}, ""), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		needsDeps, deps, err = wheelRequiresExternalDeps(whlOnlyExtra)
+		needsDeps, deps, err = wheelRequiresExternalDeps(whlOnlyExtra, "debugpy", currentPEP508Env("3.12.0"), nil)
 		if err != nil || needsDeps {
 			t.Fatalf("wheelRequiresExternalDeps(extra+otherOS only) = (%v, %v, %v), want false", needsDeps, deps, err)
 		}
@@ -181,9 +181,11 @@ exit 1
 		if res.Action != SyncFailed {
 			t.Fatalf("expected SyncFailed when Requires-Dist deps unavailable, got %+v", res)
 		}
-		argsBytes, _ := os.ReadFile(uvArgsLog)
-		if strings.Contains(string(argsBytes), "--no-deps") {
-			t.Fatalf("wheel with Requires-Dist MUST NOT invoke uv with --no-deps; args=%q", string(argsBytes))
+		// With verified wheelhouse resolution, uv is NEVER invoked at all when
+		// the trusted PyPI dependency lookup fails (404/unavailable).
+		if _, statErr := os.Stat(uvArgsLog); statErr == nil {
+			argsBytes, _ := os.ReadFile(uvArgsLog)
+			t.Fatalf("uv should not have been invoked when trusted PyPI dependency lookup failed; args=%q", string(argsBytes))
 		}
 		st, err := mgr.State("pylsp")
 		if err != nil || st.ActiveVersion != "1.0.0" || st.PendingVersion != "" {
@@ -199,25 +201,28 @@ exit 1
 echo "$@" >> %q
 if [ "$1" = "venv" ]; then
   VENV="$2"
+  if [ "$2" = "--no-config" ]; then VENV="$3"; fi
   mkdir -p "$VENV/bin"
   printf '#!/bin/sh\nexit 0\n' > "$VENV/bin/python"
   chmod +x "$VENV/bin/python"
   exit 0
 fi
-# Ensure --no-deps was NOT passed when resolving Requires-Dist deps.
-for arg in "$@"; do
-  if [ "$arg" = "--no-deps" ]; then
-    echo "unexpected --no-deps" >&2
-    exit 2
-  fi
-done
 VENV_PY=""
 while [ $# -gt 0 ]; do
   if [ "$1" = "--python" ]; then VENV_PY="$2"; shift 2; continue; fi
   shift
 done
 VENV_BIN=$(dirname "$VENV_PY")
-printf '#!/bin/sh\necho "pylsp 2.1.0"\n' > "$VENV_BIN/pylsp"
+cat <<'LSP' > "$VENV_BIN/pylsp"
+#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "pylsp 2.1.0"
+  exit 0
+fi
+BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf "Content-Length: %%d\r\n\r\n%%s" "${#BODY}" "$BODY"
+exit 0
+LSP
 chmod +x "$VENV_BIN/pylsp"
 exit 0
 `, uvArgsLog)
@@ -229,6 +234,10 @@ exit 0
 		sum := sha256.Sum256(wheelV2)
 		hexSum := hex.EncodeToString(sum[:])
 
+		depWheel := makeTestWheelWithMetadata(t, "python_lsp_jsonrpc", "1.1.2", nil, "")
+		depSum := sha256.Sum256(depWheel)
+		depHex := hex.EncodeToString(depSum[:])
+
 		var srvURL string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -236,6 +245,10 @@ exit 0
 				_, _ = fmt.Fprintf(w, `{"info":{"version":"2.1.0"},"urls":[{"filename":"python_lsp_server-2.1.0-py3-none-any.whl","packagetype":"bdist_wheel","url":"%s/wheels/python_lsp_server-2.1.0-py3-none-any.whl","digests":{"sha256":%q}}]}`, srvURL, hexSum)
 			case "/wheels/python_lsp_server-2.1.0-py3-none-any.whl":
 				_, _ = w.Write(wheelV2)
+			case "/pypi/python-lsp-jsonrpc/json":
+				_, _ = fmt.Fprintf(w, `{"info":{"version":"1.1.2"},"urls":[{"filename":"python_lsp_jsonrpc-1.1.2-py3-none-any.whl","packagetype":"bdist_wheel","url":"%s/wheels/python_lsp_jsonrpc-1.1.2-py3-none-any.whl","digests":{"sha256":%q}}]}`, srvURL, depHex)
+			case "/wheels/python_lsp_jsonrpc-1.1.2-py3-none-any.whl":
+				_, _ = w.Write(depWheel)
 			default:
 				http.NotFound(w, r)
 			}
@@ -259,8 +272,8 @@ exit 0
 			t.Fatalf("expected SyncInstalled 2.1.0 when deps satisfied, got %+v", res)
 		}
 		argsBytes, _ := os.ReadFile(uvArgsLog)
-		if strings.Contains(string(argsBytes), "--no-deps") {
-			t.Fatalf("expected dependency resolution without --no-deps, args=%q", string(argsBytes))
+		if !strings.Contains(string(argsBytes), "python_lsp_jsonrpc-1.1.2-py3-none-any.whl") || !strings.Contains(string(argsBytes), "--no-index") || !strings.Contains(string(argsBytes), "--no-config") {
+			t.Fatalf("expected offline verified wheelhouse install of both wheels, args=%q", string(argsBytes))
 		}
 	})
 
@@ -355,34 +368,19 @@ exit 0
 		}
 	})
 
-	t.Run("tool-without-version-flag-passes-minimal-health-probe", func(t *testing.T) {
+	t.Run("tool-without-version-flag-passes-strict-protocol-health-probe", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			script string
 		}{
 			{
-				name: "unknown-version-flag-help-succeeds",
-				script: `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "usage: pylsp [--help]" >&2
-  echo "error: unrecognized arguments: --version" >&2
-  exit 2
-fi
-if [ "$1" = "--help" ]; then
-  echo "usage: pylsp [options]"
-  exit 0
-fi
-exit 1
-`,
-			},
-			{
-				name: "unknown-version-and-help-stdio-handshake-succeeds",
+				name: "unknown-version-flag-lsp-initialize-succeeds",
 				script: `#!/bin/sh
 if [ "$1" = "--version" ] || [ "$1" = "--help" ] || [ "$1" = "-h" ]; then
   echo "unknown option $1" >&2
   exit 2
 fi
-# Minimal stdio JSON-RPC initialize response
+# Complete framed JSON-RPC initialize response with matching id=1 and non-null result
 BODY='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
 printf "Content-Length: %d\r\n\r\n%s" "${#BODY}" "$BODY"
 exit 0
@@ -395,6 +393,7 @@ exit 0
 				uvScript := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "venv" ]; then
   VENV="$2"
+  if [ "$2" = "--no-config" ]; then VENV="$3"; fi
   mkdir -p "$VENV/bin"
   printf '#!/bin/sh\nexit 0\n' > "$VENV/bin/python"
   chmod +x "$VENV/bin/python"
