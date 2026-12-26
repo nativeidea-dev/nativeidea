@@ -347,6 +347,9 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		installOpts := installOptions{
 			stageOnly:        false,
 			requireIntegrity: requireIntegrity,
+			pinnedVersion:    pin,
+			rejectedVersions: res.ManagedState.RejectedVersions,
+			enforceRejected:  true,
 			policyCheck:      checkPolicy,
 		}
 		state, err := m.installOrStageLatest(ctx, spec, installOpts, "", req.Progress)
@@ -454,6 +457,10 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		stageOnly:        true,
 		requireIntegrity: requireIntegrity,
 		requireNewerThan: state.ActiveVersion,
+		pinnedVersion:    pin,
+		rejectedVersions: state.RejectedVersions,
+		enforceRejected:  true,
+		blockPrerelease:  state.ActiveVersion != "" && !isPrereleaseVersion(state.ActiveVersion),
 		markPendingVer:   true,
 		policyCheck:      checkPolicy,
 	}
@@ -475,8 +482,13 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 	if canReusePending {
 		staged = state
 	} else if m.shouldUsePackageInstaller(spec) {
-		staged, err = m.installFromPackage(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress)
-	} else if state.LatestAvailableDownload != nil && (!requireIntegrity || hasTrustedIntegrity(*state.LatestAvailableDownload)) {
+		// Always route through installOrStageLatest so multi-source package tools
+		// (e.g. pyright / basedpyright with NPM + PyPI) dispatch strictly by the
+		// winning candidate's ReleaseSource and filter RejectedVersions on fallback.
+		staged, err = m.installOrStageLatest(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress)
+	} else if state.LatestAvailableDownload != nil &&
+		(state.LatestAvailableSource == ReleaseSourceUnknown || state.LatestAvailableSource == ReleaseSourceArchive) &&
+		(!requireIntegrity || hasTrustedIntegrity(*state.LatestAvailableDownload)) {
 		asset := *state.LatestAvailableDownload
 		if asset.Version == "" {
 			asset.Version = state.LatestAvailableVersion
@@ -486,6 +498,8 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 			if _, isMulti := m.provider.(CandidateReleaseProvider); isMulti {
 				if fbStaged, fbErr := m.installOrStageLatest(ctx, spec, stageOpts, state.LatestAvailableVersion, req.Progress); fbErr == nil {
 					staged, err = fbStaged, nil
+				} else if errors.Is(fbErr, ErrVersionRejected) {
+					err = errors.Join(err, fbErr)
 				}
 			}
 		}
@@ -498,7 +512,11 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		}
 		// Existing ActiveVersion remains completely intact.
 		after := m.Resolve(spec, req.ResolveOpts)
-		return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: after.ManagedState, Resolution: after, Err: err}
+		action := SyncFailed
+		if errors.Is(err, ErrVersionRejected) && !errors.Is(err, ErrMissingChecksum) && !errors.Is(err, ErrChecksumMismatch) {
+			action = SyncSkippedRejected
+		}
+		return SyncToolResult{ToolID: spec.ID, Action: action, State: after.ManagedState, Resolution: after, Err: err}
 	}
 	m.clearFailure(spec.ID)
 

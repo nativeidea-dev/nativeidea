@@ -540,3 +540,320 @@ func TestRound4P1_9PyPIDigestEndToEndManifestAndLegacyPending(t *testing.T) {
 		}
 	})
 }
+
+// TestRound4DualSourceChannelDispatchNeverSendsNPMToUV verifies that dual-source
+// tools with both NPMPackages and PipPackages (such as pyright / basedpyright)
+// strictly dispatch each candidate to the installer matching its ReleaseSource:
+//   - An npm candidate is installed via verified npm tarball and NEVER handed to uv/pip.
+//   - If the npm candidate lacks integrity and falls back to PyPI, the PyPI candidate
+//     is routed strictly to the Python/uv installer and NEVER handed to npm.
+func TestRound4DualSourceChannelDispatchNeverSendsNPMToUV(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell mock node/uv stubs")
+	}
+	spec, ok := LookupSpec("pyright")
+	if !ok {
+		t.Fatal("pyright spec missing")
+	}
+
+	fakeBinDir := t.TempDir()
+	fakeNode := filepath.Join(fakeBinDir, "node")
+	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\necho 'pyright 1.1.400'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	uvLog := filepath.Join(fakeBinDir, "uv-args.log")
+	fakeUV := filepath.Join(fakeBinDir, "uv")
+	uvScript := fmt.Sprintf(`#!/bin/sh
+echo "$@" >> %q
+if [ "$1" = "venv" ]; then
+  VENV="$2"
+  mkdir -p "$VENV/bin"
+  cat <<'EOF' > "$VENV/bin/python"
+#!/bin/sh
+echo "1.1.399"
+EOF
+  cat <<'EOF' > "$VENV/bin/pyright-langserver"
+#!/bin/sh
+echo "1.1.399"
+EOF
+  chmod +x "$VENV/bin/python" "$VENV/bin/pyright-langserver"
+  exit 0
+fi
+exit 0
+`, uvLog)
+	if err := os.WriteFile(fakeUV, []byte(uvScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	npmTar := makeTarGzBytes(t, []tarTestEntry{
+		{name: "package/package.json", body: []byte(`{"name":"pyright","version":"1.1.400","bin":{"pyright-langserver":"langserver.index.js"}}`), mode: 0o644},
+		{name: "package/langserver.index.js", body: []byte("#!/usr/bin/env node\n// pyright 1.1.400\n"), mode: 0o755},
+	})
+	npmSum := sha256.Sum256(npmTar)
+	npmSRI := "sha256-" + base64.StdEncoding.EncodeToString(npmSum[:])
+
+	wheelBytes := makeTestWheelBytes(t, "pyright", "1.1.399")
+	wheelSum := sha256.Sum256(wheelBytes)
+	wheelHex := hex.EncodeToString(wheelSum[:])
+
+	var npmServeIntegrity atomic.Bool
+	npmServeIntegrity.Store(true)
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/npm/pyright/latest":
+			if npmServeIntegrity.Load() {
+				_, _ = fmt.Fprintf(w, `{"version":"1.1.400","dist":{"tarball":"%s/npm/pyright-1.1.400.tgz","integrity":%q}}`, srvURL, npmSRI)
+			} else {
+				// Missing dist.integrity / dist.shasum -> must fail closed on npm and fall back to PyPI.
+				_, _ = fmt.Fprintf(w, `{"version":"1.1.400","dist":{"tarball":"%s/npm/pyright-1.1.400.tgz"}}`, srvURL)
+			}
+		case r.URL.Path == "/npm/pyright-1.1.400.tgz":
+			_, _ = w.Write(npmTar)
+		case r.URL.Path == "/pypi/pypi/pyright/json":
+			_, _ = fmt.Fprintf(w, `{"info":{"version":"1.1.399"},"urls":[{"filename":"pyright-1.1.399-py3-none-any.whl","packagetype":"bdist_wheel","url":"%s/pypi/wheels/pyright-1.1.399-py3-none-any.whl","digests":{"sha256":%q}}]}`, srvURL, wheelHex)
+		case r.URL.Path == "/pypi/wheels/pyright-1.1.399-py3-none-any.whl":
+			_, _ = w.Write(wheelBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	composite := &CompositeReleaseProvider{
+		NPM:  &NPMRegistryProvider{Client: srv.Client(), BaseURL: srv.URL + "/npm"},
+		PyPI: &PyPIReleaseProvider{Client: srv.Client(), BaseURL: srv.URL + "/pypi"},
+	}
+
+	t.Run("npm-candidate-never-invokes-uv", func(t *testing.T) {
+		_ = os.Remove(uvLog)
+		npmServeIntegrity.Store(true)
+		var uvLookups atomic.Int32
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithReleaseProvider(composite),
+			WithLookPath(func(name string) (string, error) {
+				switch name {
+				case "node":
+					return fakeNode, nil
+				case "uv":
+					uvLookups.Add(1)
+					return fakeUV, nil
+				default:
+					return "", os.ErrNotExist
+				}
+			}),
+		)
+		res := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: spec.ID})
+		if res.Action != SyncInstalled || res.State.ActiveVersion != "1.1.400" {
+			t.Fatalf("pyright npm install = %+v, want SyncInstalled 1.1.400", res)
+		}
+		if uvLookups.Load() != 0 {
+			t.Fatalf("npm candidate wrongly invoked uv %d times!", uvLookups.Load())
+		}
+		if _, err := os.Stat(uvLog); err == nil {
+			data, _ := os.ReadFile(uvLog)
+			t.Fatalf("uv was executed for an npm candidate: %s", string(data))
+		}
+	})
+
+	t.Run("npm-missing-digest-falls-back-to-pypi-wheel-via-uv", func(t *testing.T) {
+		_ = os.Remove(uvLog)
+		npmServeIntegrity.Store(false)
+		var npmCLILookups atomic.Int32
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithReleaseProvider(composite),
+			WithLookPath(func(name string) (string, error) {
+				switch name {
+				case "node":
+					return fakeNode, nil
+				case "uv":
+					return fakeUV, nil
+				case "npm":
+					npmCLILookups.Add(1)
+					return "", os.ErrNotExist
+				default:
+					return "", os.ErrNotExist
+				}
+			}),
+		)
+		res := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: spec.ID})
+		if res.Action != SyncInstalled || res.State.ActiveVersion != "1.1.399" {
+			t.Fatalf("pyright PyPI fallback install = %+v, want SyncInstalled 1.1.399", res)
+		}
+		if npmCLILookups.Load() != 0 {
+			t.Fatalf("PyPI fallback unexpectedly looked up npm CLI %d times", npmCLILookups.Load())
+		}
+		logBytes, err := os.ReadFile(uvLog)
+		if err != nil || !strings.Contains(string(logBytes), "pyright-1.1.399-py3-none-any.whl") {
+			t.Fatalf("expected uv to install verified PyPI wheel, log=%q (err=%v)", string(logBytes), err)
+		}
+		if strings.Contains(string(logBytes), ".tgz") {
+			t.Fatalf("uv received an npm .tgz tarball: %s", string(logBytes))
+		}
+	})
+}
+
+// TestRound4FallbackChannelRespectsRejectedVersionsPinAndAntiDowngrade verifies
+// that when a primary source fails (e.g. OpenVSX missing digest or broken
+// download) and falls back to a secondary source (e.g. Maven Central), every
+// fallback candidate is checked against RejectedVersions, PinnedVersion, and
+// anti-downgrade BEFORE downloading or activating.
+func TestRound4FallbackChannelRespectsRejectedVersionsPinAndAntiDowngrade(t *testing.T) {
+	jar52 := makeRound4Zip(t, map[string][]byte{"META-INF/MANIFEST.MF": []byte("Manifest-Version: 1.0\n# 0.52.0\n")})
+	jar53 := makeRound4Zip(t, map[string][]byte{"META-INF/MANIFEST.MF": []byte("Manifest-Version: 1.0\n# 0.53.0\n")})
+	jar53Sum := sha256.Sum256(jar53)
+	jar53Hex := hex.EncodeToString(jar53Sum[:])
+	jar51 := makeRound4Zip(t, map[string][]byte{"META-INF/MANIFEST.MF": []byte("Manifest-Version: 1.0\n# 0.51.0\n")})
+	jar51Sum := sha256.Sum256(jar51)
+	jar51Hex := hex.EncodeToString(jar51Sum[:])
+
+	var (
+		openVSXMode       atomic.Value // "missing-digest" | "broken-download"
+		mavenVersion      atomic.Value // "0.53.0" | "0.51.0"
+		mavenJarDownloads atomic.Int32
+	)
+	openVSXMode.Store("broken-download")
+	mavenVersion.Store("0.53.0")
+
+	fakeDigest54 := strings.Repeat("a", 64)
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/openvsx/vscjava/vscode-java-debug"):
+			if openVSXMode.Load().(string) == "missing-digest" {
+				_, _ = fmt.Fprintf(w, `{"version":"0.54.0","files":{"download":"%s/downloads/java-debug-0.54.0.vsix"}}`, srvURL)
+			} else {
+				_, _ = fmt.Fprintf(w, `{"version":"0.54.0","sha256":%q,"files":{"download":"%s/downloads/java-debug-0.54.0.vsix"}}`, fakeDigest54, srvURL)
+			}
+		case r.URL.Path == "/downloads/java-debug-0.54.0.vsix":
+			http.Error(w, "upstream broken", http.StatusBadGateway)
+		case r.URL.Path == "/maven/com/microsoft/java/com.microsoft.java.debug.plugin/maven-metadata.xml":
+			v := mavenVersion.Load().(string)
+			_, _ = fmt.Fprintf(w, `<metadata><versioning><release>%s</release></versioning></metadata>`, v)
+		case strings.HasSuffix(r.URL.Path, "-0.53.0.jar"):
+			mavenJarDownloads.Add(1)
+			_, _ = w.Write(jar53)
+		case strings.HasSuffix(r.URL.Path, "-0.53.0.jar.sha256"):
+			_, _ = w.Write([]byte(jar53Hex + "\n"))
+		case strings.HasSuffix(r.URL.Path, "-0.51.0.jar"):
+			mavenJarDownloads.Add(1)
+			_, _ = w.Write(jar51)
+		case strings.HasSuffix(r.URL.Path, "-0.51.0.jar.sha256"):
+			_, _ = w.Write([]byte(jar51Hex + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	composite := &CompositeReleaseProvider{
+		OpenVSX: &OpenVSXReleaseProvider{Client: srv.Client(), BaseURL: srv.URL + "/openvsx", GOOS: "linux", GOARCH: "amd64"},
+		Maven:   &MavenCentralProvider{Client: srv.Client(), BaseURL: srv.URL + "/maven"},
+	}
+
+	plantActive52WithRejected53 := func(t *testing.T, mgr *Manager, rejected []string) {
+		t.Helper()
+		v52Dir := filepath.Join(mgr.ToolsDir(), "java-debug", "0.52.0")
+		if err := os.MkdirAll(v52Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(v52Dir, "com.microsoft.java.debug.plugin-0.52.0.jar"), jar52, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		shimName := platformBinaryName("java-debug-adapter")
+		if err := os.WriteFile(filepath.Join(v52Dir, shimName), makeValidTestExecutablePayload("0.52.0"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rejJSON := "[]"
+		if len(rejected) > 0 {
+			quoted := make([]string, len(rejected))
+			for i, r := range rejected {
+				quoted[i] = fmt.Sprintf("%q", r)
+			}
+			rejJSON = "[" + strings.Join(quoted, ",") + "]"
+		}
+		stJSON := fmt.Sprintf(`{"toolId":"java-debug","activeVersion":"0.52.0","activeBinary":%q,"lastKnownGoodVersion":"0.52.0","lastKnownGoodBinary":%q,"rejectedVersions":%s}`, shimName, shimName, rejJSON)
+		if err := os.WriteFile(filepath.Join(mgr.ToolsDir(), "java-debug", "state.json"), []byte(stJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("broken-primary-fallback-skips-rejected-maven-version", func(t *testing.T) {
+		mavenJarDownloads.Store(0)
+		openVSXMode.Store("broken-download")
+		mavenVersion.Store("0.53.0")
+
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithReleaseProvider(composite),
+			WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
+		)
+		plantActive52WithRejected53(t, mgr, []string{"0.53.0"})
+
+		res := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "java-debug", ForceCheck: true})
+		if res.Action == SyncUpgraded || res.Action == SyncStaged || res.Action == SyncInstalled {
+			t.Fatalf("fallback wrongly activated rejected version 0.53.0: %+v", res)
+		}
+		if !errors.Is(res.Err, ErrVersionRejected) {
+			t.Fatalf("expected ErrVersionRejected in fallback error chain, got %+v", res)
+		}
+		if mavenJarDownloads.Load() != 0 {
+			t.Fatalf("rejected Maven candidate 0.53.0 was downloaded %d times before rejection!", mavenJarDownloads.Load())
+		}
+		if st, err := mgr.State("java-debug"); err != nil || st.ActiveVersion != "0.52.0" || st.PendingVersion != "" {
+			t.Fatalf("state altered by rejected fallback: %+v (err=%v)", st, err)
+		}
+	})
+
+	t.Run("missing-digest-primary-fallback-skips-rejected-maven-version", func(t *testing.T) {
+		mavenJarDownloads.Store(0)
+		openVSXMode.Store("missing-digest")
+		mavenVersion.Store("0.53.0")
+
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithReleaseProvider(composite),
+			WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
+		)
+		plantActive52WithRejected53(t, mgr, []string{"0.53.0"})
+
+		res := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "java-debug", ForceCheck: true})
+		if res.Action != SyncSkippedRejected {
+			t.Fatalf("expected SyncSkippedRejected when Maven fallback is in RejectedVersions, got %+v", res)
+		}
+		if mavenJarDownloads.Load() != 0 {
+			t.Fatalf("rejected Maven candidate 0.53.0 was downloaded %d times!", mavenJarDownloads.Load())
+		}
+		if st, err := mgr.State("java-debug"); err != nil || st.ActiveVersion != "0.52.0" || st.PendingVersion != "" {
+			t.Fatalf("state altered by rejected fallback: %+v (err=%v)", st, err)
+		}
+	})
+
+	t.Run("fallback-downgrade-version-blocked-before-download", func(t *testing.T) {
+		mavenJarDownloads.Store(0)
+		openVSXMode.Store("broken-download")
+		mavenVersion.Store("0.51.0")
+
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithReleaseProvider(composite),
+			WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
+		)
+		plantActive52WithRejected53(t, mgr, nil)
+
+		res := mgr.SyncTool(context.Background(), SyncToolRequest{ToolID: "java-debug", ForceCheck: true})
+		if res.Action != SyncFailed {
+			t.Fatalf("expected SyncFailed on broken primary + older fallback, got %+v", res)
+		}
+		if mavenJarDownloads.Load() != 0 {
+			t.Fatalf("older Maven fallback 0.51.0 was downloaded %d times despite anti-downgrade!", mavenJarDownloads.Load())
+		}
+		if st, err := mgr.State("java-debug"); err != nil || st.ActiveVersion != "0.52.0" || st.PendingVersion != "" {
+			t.Fatalf("state altered by older fallback: %+v (err=%v)", st, err)
+		}
+	})
+}

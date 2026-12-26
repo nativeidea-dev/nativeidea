@@ -148,8 +148,22 @@ func (c *CompositeReleaseProvider) orderedProviders(spec ToolSpec) []ReleaseProv
 	return providers
 }
 
+func releaseSourceForProvider(p ReleaseProvider) ReleaseSource {
+	switch p.(type) {
+	case *NPMRegistryProvider:
+		return ReleaseSourceNPM
+	case *PyPIReleaseProvider:
+		return ReleaseSourcePyPI
+	case *GoProxyReleaseProvider:
+		return ReleaseSourceGoProxy
+	default:
+		return ReleaseSourceArchive
+	}
+}
+
 // CandidateReleases queries all applicable providers for spec in canonical
-// priority order and returns every resolved candidate release.
+// priority order and returns every resolved candidate release tagged with its
+// authoritative ReleaseSource.
 func (c *CompositeReleaseProvider) CandidateReleases(ctx context.Context, spec ToolSpec) ([]ReleaseInfo, error) {
 	if c == nil {
 		return nil, ErrNoReleaseProvider
@@ -170,6 +184,9 @@ func (c *CompositeReleaseProvider) CandidateReleases(ctx context.Context, spec T
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		if info.Source == ReleaseSourceUnknown {
+			info.Source = releaseSourceForProvider(p)
 		}
 		if info.Asset != nil || info.Version != "" {
 			candidates = append(candidates, info)
@@ -210,6 +227,9 @@ func (c *CompositeReleaseProvider) LatestRelease(ctx context.Context, spec ToolS
 		if err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		if info.Source == ReleaseSourceUnknown {
+			info.Source = releaseSourceForProvider(p)
 		}
 		if info.Asset != nil {
 			if hasTrustedIntegrity(*info.Asset) {

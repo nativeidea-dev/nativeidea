@@ -74,6 +74,18 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 	env = withEnvOverride(env, "DOTNET_CLI_HOME", filepath.Join(cacheDir, "dotnet"))
 	env = withEnvOverride(env, "NUGET_PACKAGES", filepath.Join(cacheDir, "nuget"))
 	targetVersion = sanitizeInstalledVersion(targetVersion)
+	if opts.candidate != nil && opts.candidate.Version != "" && targetVersion == "" {
+		targetVersion = sanitizeInstalledVersion(opts.candidate.Version)
+	}
+	if targetVersion != "" {
+		candPrerelease := isPrereleaseVersion(targetVersion)
+		if opts.candidate != nil {
+			candPrerelease = opts.candidate.Prerelease || candPrerelease
+		}
+		if err := validateCandidateForOptions(spec, targetVersion, candPrerelease, opts); err != nil {
+			return ToolState{}, err
+		}
+	}
 
 	var (
 		version       string
@@ -85,7 +97,17 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		attemptErrors []error
 	)
 
-	if pkg.GoPackage != "" && !installed {
+	// When a winning candidate ReleaseInfo is supplied by a provider (e.g.
+	// CompositeReleaseProvider with both NPM and PyPI configured for pyright or
+	// basedpyright), strictly dispatch ONLY to the package manager matching
+	// candidate.Source so an npm tarball candidate is NEVER handed to uv/pip
+	// and a PyPI wheel candidate is NEVER handed to npm.
+	wantedSource := ReleaseSourceUnknown
+	if opts.candidate != nil {
+		wantedSource = opts.candidate.Source
+	}
+
+	if pkg.GoPackage != "" && !installed && (wantedSource == ReleaseSourceUnknown || wantedSource == ReleaseSourceGoProxy) {
 		if goBin, err := m.lookPathFiltered("go"); err == nil && goBin != "" {
 			goSpec := pinGoPackageVersion(pkg.GoPackage, targetVersion)
 			if v, err := m.runGoPackageInstall(ctx, goBin, goSpec, unpackDir, env); err == nil {
@@ -101,7 +123,17 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 
-	if len(pkg.PipPackages) > 0 && !installed {
+	if len(pkg.NPMPackages) > 0 && !installed && wantedSource == ReleaseSourceNPM {
+		if v, npmBinRel, err := m.installNPMWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, env); err == nil {
+			version = v
+			installed = true
+			_ = npmBinRel
+		} else {
+			attemptErrors = append(attemptErrors, fmt.Errorf("npm install: %w", err))
+		}
+	}
+
+	if len(pkg.PipPackages) > 0 && !installed && (wantedSource == ReleaseSourceUnknown || wantedSource == ReleaseSourcePyPI) {
 		stagingVenv = filepath.Join(unpackDir, "venv")
 		if v, err := m.installPythonWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, stagingVenv, env); err == nil {
 			version = v
@@ -112,7 +144,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 
-	if len(pkg.NPMPackages) > 0 && !installed {
+	if len(pkg.NPMPackages) > 0 && !installed && wantedSource == ReleaseSourceUnknown {
 		if v, npmBinRel, err := m.installNPMWithIntegrity(ctx, spec, opts, targetVersion, stagingDir, unpackDir, env); err == nil {
 			version = v
 			installed = true
@@ -125,7 +157,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 
-	if len(pkg.GemPackages) > 0 && !installed {
+	if len(pkg.GemPackages) > 0 && !installed && wantedSource == ReleaseSourceUnknown {
 		if gemBin, err := m.lookPathFiltered("gem"); err == nil && gemBin != "" {
 			stagingGems = filepath.Join(unpackDir, "gems")
 			if v, err := m.runGemPackageInstall(ctx, gemBin, pkg.GemPackages, unpackDir, stagingGems, env); err == nil {
@@ -140,7 +172,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 
-	if pkg.DotnetTool != "" && !installed {
+	if pkg.DotnetTool != "" && !installed && wantedSource == ReleaseSourceUnknown {
 		if dotnetBin, err := m.lookPathFiltered("dotnet"); err == nil && dotnetBin != "" {
 			if v, err := m.runDotnetToolInstall(ctx, dotnetBin, pkg.DotnetTool, unpackDir, env); err == nil {
 				version = v
@@ -153,7 +185,7 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		}
 	}
 
-	if (pkg.CargoPackage != "" || pkg.CargoGitURL != "") && !installed {
+	if (pkg.CargoPackage != "" || pkg.CargoGitURL != "") && !installed && wantedSource == ReleaseSourceUnknown {
 		if cargoBin, err := m.lookPathFiltered("cargo"); err == nil && cargoBin != "" {
 			if v, err := m.runCargoPackageInstall(ctx, cargoBin, pkg.CargoPackage, pkg.CargoGitURL, unpackDir, env); err == nil {
 				version = v
@@ -258,13 +290,17 @@ func (m *Manager) installFromPackage(ctx context.Context, spec ToolSpec, opts in
 		return ToolState{}, err
 	}
 
+	if err := validateCandidateForOptions(spec, version, isPrereleaseVersion(version), opts); err != nil {
+		return ToolState{}, err
+	}
+
 	var state ToolState
 	if opts.stageOnly {
 		report("staging")
-		state, err = m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, payloadManifest, opts.requireNewerThan, opts.policyCheck)
+		state, err = m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, payloadManifest, opts)
 	} else {
 		report("activating")
-		state, err = m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, payloadManifest, opts.requireNewerThan, opts.markPendingVer, opts.policyCheck)
+		state, err = m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, version, relBinary, "", binSHA, payloadManifest, opts)
 	}
 	if err != nil {
 		return ToolState{}, err
@@ -284,8 +320,13 @@ func (m *Manager) installNPMWithIntegrity(
 	env []string,
 ) (string, string, error) {
 	var npmInfo ReleaseInfo
-	if m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
-		if info, err := m.provider.LatestRelease(ctx, spec); err == nil {
+	if opts.candidate != nil {
+		if opts.candidate.Source != ReleaseSourceUnknown && opts.candidate.Source != ReleaseSourceNPM {
+			return "", "", fmt.Errorf("refusing non-npm candidate source %q in npm installer for %s", opts.candidate.Source, spec.ID)
+		}
+		npmInfo = *opts.candidate
+	} else if m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
+		if info, err := m.provider.LatestRelease(ctx, spec); err == nil && (info.Source == ReleaseSourceUnknown || info.Source == ReleaseSourceNPM) {
 			npmInfo = info
 		}
 	}
@@ -559,8 +600,13 @@ func (m *Manager) installPythonWithIntegrity(
 	baseEnv []string,
 ) (string, error) {
 	var pypiInfo ReleaseInfo
-	if m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
-		if info, err := m.provider.LatestRelease(ctx, spec); err == nil {
+	if opts.candidate != nil {
+		if opts.candidate.Source != ReleaseSourceUnknown && opts.candidate.Source != ReleaseSourcePyPI {
+			return "", fmt.Errorf("refusing non-PyPI candidate source %q in Python installer for %s", opts.candidate.Source, spec.ID)
+		}
+		pypiInfo = *opts.candidate
+	} else if m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
+		if info, err := m.provider.LatestRelease(ctx, spec); err == nil && (info.Source == ReleaseSourceUnknown || info.Source == ReleaseSourcePyPI) {
 			pypiInfo = info
 		}
 	}

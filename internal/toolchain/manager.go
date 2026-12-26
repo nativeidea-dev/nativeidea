@@ -504,8 +504,36 @@ type installOptions struct {
 	stageOnly        bool
 	requireIntegrity bool
 	requireNewerThan string
+	pinnedVersion    string
+	rejectedVersions []string
+	enforceRejected  bool
+	blockPrerelease  bool
 	markPendingVer   bool
 	policyCheck      func() error
+	candidate        *ReleaseInfo
+}
+
+// validateCandidateForOptions enforces version validity, pin, RejectedVersions,
+// anti-downgrade, and prerelease compatibility on every candidate BEFORE any
+// download or activation across both primary and fallback channels.
+func validateCandidateForOptions(spec ToolSpec, version string, prerelease bool, opts installOptions) error {
+	ver := strings.TrimSpace(version)
+	if ver == "" || validateSegment(ver) != nil {
+		return fmt.Errorf("%w: %q", ErrInvalidVersion, version)
+	}
+	if pin := strings.TrimSpace(opts.pinnedVersion); pin != "" && ver != pin {
+		return fmt.Errorf("%w: tool %s is pinned to %s (refusing %s)", ErrVersionPinned, spec.ID, pin, ver)
+	}
+	if (opts.enforceRejected || len(opts.rejectedVersions) > 0) && slices.Contains(opts.rejectedVersions, ver) {
+		return fmt.Errorf("%w: %s %s is in RejectedVersions", ErrVersionRejected, spec.ID, ver)
+	}
+	if opts.requireNewerThan != "" && compareVersion(ver, opts.requireNewerThan) <= 0 {
+		return fmt.Errorf("%w: candidate %q is not newer than %q", ErrDowngradeRejected, ver, opts.requireNewerThan)
+	}
+	if opts.blockPrerelease && (prerelease || isPrereleaseVersion(ver)) {
+		return fmt.Errorf("%w: refusing automatic prerelease upgrade to %q for %s", ErrIncompatibleVersion, ver, spec.ID)
+	}
+	return nil
 }
 
 func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset ReleaseAsset, opts installOptions, progress func(InstallProgress)) (ToolState, error) {
@@ -514,11 +542,12 @@ func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset Relea
 			return ToolState{}, err
 		}
 	}
-	if err := validateSegment(asset.Version); err != nil {
-		return ToolState{}, fmt.Errorf("%w: %q", ErrInvalidVersion, asset.Version)
+	candPre := isPrereleaseVersion(asset.Version)
+	if opts.candidate != nil {
+		candPre = opts.candidate.Prerelease || candPre
 	}
-	if opts.requireNewerThan != "" && compareVersion(asset.Version, opts.requireNewerThan) <= 0 {
-		return ToolState{}, fmt.Errorf("%w: candidate %q is not newer than %q", ErrDowngradeRejected, asset.Version, opts.requireNewerThan)
+	if err := validateCandidateForOptions(spec, asset.Version, candPre, opts); err != nil {
+		return ToolState{}, err
 	}
 	if opts.requireIntegrity && !hasTrustedIntegrity(asset) {
 		return ToolState{}, fmt.Errorf("%w: %s %s has no trusted checksum or integrity digest", ErrMissingChecksum, spec.ID, asset.Version)
@@ -755,10 +784,10 @@ func (m *Manager) installOrStage(ctx context.Context, spec ToolSpec, asset Relea
 	// 4. Atomically place version directory and update state.json via confined toolRoot.
 	if opts.stageOnly {
 		report("staging", downloaded, downloaded)
-		return m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts.requireNewerThan, opts.policyCheck)
+		return m.stageUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts)
 	}
 	report("activating", downloaded, downloaded)
-	return m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts.requireNewerThan, opts.markPendingVer, opts.policyCheck)
+	return m.activateUnpacked(ctx, toolRoot, canonToolDir, stagingName, spec.ID, asset.Version, relBinary, actualSHA, binSHA, payloadManifest, opts)
 }
 
 func (m *Manager) verifyPendingBinaryLocked(toolRoot *os.Root, canonToolDir string, spec ToolSpec, state ToolState) error {
@@ -875,7 +904,7 @@ func (m *Manager) pendingBinaryPath(spec ToolSpec, state ToolState) string {
 	return candidate
 }
 
-func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, requireNewerThan string, policyCheck func() error) (ToolState, error) {
+func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, opts installOptions) (ToolState, error) {
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
@@ -886,8 +915,8 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 	if ctx != nil && ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
 	}
-	if policyCheck != nil {
-		if err := policyCheck(); err != nil {
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
 			return ToolState{}, err
 		}
 	}
@@ -903,10 +932,16 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 	if pin := strings.TrimSpace(prevState.PinnedVersion); pin != "" && pin != version {
 		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing stage %s)", ErrVersionPinned, toolID, pin, version)
 	}
-	if requireNewerThan != "" && compareVersion(version, requireNewerThan) <= 0 {
-		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, requireNewerThan)
+	if pin := strings.TrimSpace(opts.pinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing stage %s)", ErrVersionPinned, toolID, pin, version)
 	}
-	if prevState.ActiveVersion != "" && requireNewerThan != "" && compareVersion(version, prevState.ActiveVersion) <= 0 {
+	if opts.enforceRejected && slices.Contains(prevState.RejectedVersions, version) {
+		return ToolState{}, fmt.Errorf("%w: tool %s version %s is rejected", ErrVersionRejected, toolID, version)
+	}
+	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, opts.requireNewerThan)
+	}
+	if prevState.ActiveVersion != "" && opts.requireNewerThan != "" && compareVersion(version, prevState.ActiveVersion) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than active %q", ErrDowngradeRejected, version, prevState.ActiveVersion)
 	}
 
@@ -974,7 +1009,7 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 	return nextState, nil
 }
 
-func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, requireNewerThan string, markPendingVer bool, policyCheck func() error) (ToolState, error) {
+func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canonToolDir, stagingName, toolID, version, relBinary, actualSHA, binSHA string, payloadManifest map[string]string, opts installOptions) (ToolState, error) {
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
@@ -985,8 +1020,8 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	if ctx != nil && ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
 	}
-	if policyCheck != nil {
-		if err := policyCheck(); err != nil {
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
 			return ToolState{}, err
 		}
 	}
@@ -998,10 +1033,16 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	if pin := strings.TrimSpace(prevState.PinnedVersion); pin != "" && pin != version {
 		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing activate %s)", ErrVersionPinned, toolID, pin, version)
 	}
-	if requireNewerThan != "" && compareVersion(version, requireNewerThan) <= 0 {
-		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, requireNewerThan)
+	if pin := strings.TrimSpace(opts.pinnedVersion); pin != "" && pin != version {
+		return ToolState{}, fmt.Errorf("%w: tool %s is pinned to %s (refusing activate %s)", ErrVersionPinned, toolID, pin, version)
 	}
-	if prevState.ActiveVersion != "" && requireNewerThan != "" && compareVersion(version, prevState.ActiveVersion) <= 0 {
+	if opts.enforceRejected && slices.Contains(prevState.RejectedVersions, version) {
+		return ToolState{}, fmt.Errorf("%w: tool %s version %s is rejected", ErrVersionRejected, toolID, version)
+	}
+	if opts.requireNewerThan != "" && compareVersion(version, opts.requireNewerThan) <= 0 {
+		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than %q", ErrDowngradeRejected, version, opts.requireNewerThan)
+	}
+	if prevState.ActiveVersion != "" && opts.requireNewerThan != "" && compareVersion(version, prevState.ActiveVersion) <= 0 {
 		return ToolState{}, fmt.Errorf("%w: installed version %q is not newer than active %q", ErrDowngradeRejected, version, prevState.ActiveVersion)
 	}
 
@@ -1038,7 +1079,7 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	nextState := prevState
 	nextState.ToolID = toolID
 	if prevState.ActiveVersion != "" && prevState.ActiveVersion != version {
-		if markPendingVer {
+		if opts.markPendingVer {
 			preserveVerifiedBaseline(toolRoot, canonToolDir, prevState, &nextState)
 			nextState.PendingVerificationVersion = version
 		}
@@ -1482,13 +1523,54 @@ func (m *Manager) shouldUsePackageInstaller(spec ToolSpec) bool {
 	}
 }
 
-func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
-	if m.shouldUsePackageInstaller(spec) {
-		if targetVersion == "" && m.provider != nil && (opts.requireIntegrity || m.customProvider || !m.customLookPath) {
-			if info, err := m.provider.LatestRelease(ctx, spec); err == nil && info.Version != "" {
-				targetVersion = info.Version
-			}
+// installCandidate dispatches a single resolved ReleaseInfo strictly to the
+// installer matching info.Source (NPM -> npm installer, PyPI -> Python/uv/pip
+// installer, GoProxy -> go install, Archive -> direct archive/file installer).
+func (m *Manager) installCandidate(ctx context.Context, spec ToolSpec, info ReleaseInfo, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
+	candVer := sanitizeInstalledVersion(info.Version)
+	if candVer == "" && info.Asset != nil {
+		candVer = sanitizeInstalledVersion(info.Asset.Version)
+	}
+	if candVer != "" {
+		if err := validateCandidateForOptions(spec, candVer, info.Prerelease, opts); err != nil {
+			return ToolState{}, err
 		}
+	}
+
+	candCopy := info
+	candOpts := opts
+	candOpts.candidate = &candCopy
+	tv := candVer
+	if tv == "" {
+		tv = targetVersion
+	}
+
+	switch info.Source {
+	case ReleaseSourceNPM, ReleaseSourcePyPI, ReleaseSourceGoProxy:
+		if spec.PackageInstall == nil {
+			return ToolState{}, fmt.Errorf("%w: %s has no package installer for source %s", ErrNoReleaseProvider, spec.ID, info.Source)
+		}
+		return m.installFromPackage(ctx, spec, candOpts, tv, progress)
+	default:
+		if info.Asset == nil {
+			if !m.customProvider && spec.PackageInstall != nil {
+				return m.installFromPackage(ctx, spec, opts, tv, progress)
+			}
+			return ToolState{}, fmt.Errorf("release %s for %s has no downloadable asset", info.Version, spec.ID)
+		}
+		asset := *info.Asset
+		if asset.Version == "" {
+			asset.Version = info.Version
+		}
+		return m.installOrStage(ctx, spec, asset, candOpts, progress)
+	}
+}
+
+func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts installOptions, targetVersion string, progress func(InstallProgress)) (ToolState, error) {
+	// Hermetic CLI-stub tests (mocked LookPath, no custom provider, non-integrity
+	// manual InstallLatest) invoke the mocked package manager directly without
+	// querying live internet registries.
+	if !opts.requireIntegrity && !m.customProvider && m.customLookPath && m.shouldUsePackageInstaller(spec) {
 		return m.installFromPackage(ctx, spec, opts, targetVersion, progress)
 	}
 	if m.provider == nil {
@@ -1498,13 +1580,14 @@ func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts 
 		return ToolState{}, ErrNoReleaseProvider
 	}
 
-	// When provider supports ordered multi-source candidates (e.g. OpenVSX -> Maven),
-	// try each candidate in canonical order so missing digests or transient failures
-	// on the primary source automatically fall back to the next trusted source.
+	// When provider supports ordered multi-source candidates (e.g. OpenVSX -> Maven,
+	// or NPM -> PyPI -> GitHub for pyright/basedpyright), try each candidate in
+	// canonical order, enforcing RejectedVersions/pin/anti-downgrade AND routing
+	// strictly by candidate.Source (never sending an npm candidate to uv/pip!).
 	if cp, ok := m.provider.(CandidateReleaseProvider); ok {
 		candidates, err := cp.CandidateReleases(ctx, spec)
 		if err != nil {
-			if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {
+			if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil && !opts.requireIntegrity {
 				if state, pkgErr := m.installFromPackage(ctx, spec, opts, targetVersion, progress); pkgErr == nil {
 					return state, nil
 				} else {
@@ -1513,25 +1596,12 @@ func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts 
 			}
 			return ToolState{}, err
 		}
-		var (
-			candErrs   []error
-			verOnlyVer string
-		)
+		var candErrs []error
 		for _, info := range candidates {
 			if ctx.Err() != nil {
 				return ToolState{}, ctx.Err()
 			}
-			if info.Asset == nil {
-				if verOnlyVer == "" && info.Version != "" {
-					verOnlyVer = info.Version
-				}
-				continue
-			}
-			asset := *info.Asset
-			if asset.Version == "" {
-				asset.Version = info.Version
-			}
-			state, instErr := m.installOrStage(ctx, spec, asset, opts, progress)
+			state, instErr := m.installCandidate(ctx, spec, info, opts, targetVersion, progress)
 			if instErr == nil {
 				return state, nil
 			}
@@ -1539,18 +1609,10 @@ func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts 
 			if ctx.Err() != nil ||
 				errors.Is(instErr, ErrPolicyCanceled) ||
 				errors.Is(instErr, ErrUnsafeToolBoundary) ||
-				errors.Is(instErr, ErrUnownedVersionDirConflict) ||
-				errors.Is(instErr, ErrVersionPinned) {
+				errors.Is(instErr, ErrUnownedVersionDirConflict) {
 				return ToolState{}, instErr
 			}
 			candErrs = append(candErrs, instErr)
-		}
-		if !m.customProvider && spec.PackageInstall != nil && len(candErrs) == 0 {
-			tv := targetVersion
-			if tv == "" {
-				tv = verOnlyVer
-			}
-			return m.installFromPackage(ctx, spec, opts, tv, progress)
 		}
 		if len(candErrs) > 0 {
 			return ToolState{}, errors.Join(candErrs...)
@@ -1558,9 +1620,10 @@ func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts 
 		return ToolState{}, fmt.Errorf("release for %s has no downloadable asset", spec.ID)
 	}
 
+	// Single-source provider: query once and dispatch strictly by its ReleaseSource.
 	info, err := m.provider.LatestRelease(ctx, spec)
 	if err != nil {
-		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil {
+		if !m.customProvider && spec.PackageInstall != nil && ctx.Err() == nil && !opts.requireIntegrity {
 			if state, pkgErr := m.installFromPackage(ctx, spec, opts, targetVersion, progress); pkgErr == nil {
 				return state, nil
 			} else {
@@ -1569,21 +1632,10 @@ func (m *Manager) installOrStageLatest(ctx context.Context, spec ToolSpec, opts 
 		}
 		return ToolState{}, err
 	}
-	if info.Asset == nil {
-		if !m.customProvider && spec.PackageInstall != nil {
-			tv := targetVersion
-			if tv == "" {
-				tv = info.Version
-			}
-			return m.installFromPackage(ctx, spec, opts, tv, progress)
-		}
-		return ToolState{}, fmt.Errorf("release %s for %s has no downloadable asset", info.Version, spec.ID)
+	if info.Source == ReleaseSourceUnknown {
+		info.Source = releaseSourceForProvider(m.provider)
 	}
-	asset := *info.Asset
-	if asset.Version == "" {
-		asset.Version = info.Version
-	}
-	return m.installOrStage(ctx, spec, asset, opts, progress)
+	return m.installCandidate(ctx, spec, info, opts, targetVersion, progress)
 }
 
 func appendRejectedVersion(existing []string, version string) []string {
@@ -1736,6 +1788,7 @@ func (m *Manager) CheckForUpdates(ctx context.Context, spec ToolSpec, opts Check
 	if info.Version != "" {
 		fresh.LatestAvailableVersion = info.Version
 		fresh.LatestAvailablePrerelease = info.Prerelease
+		fresh.LatestAvailableSource = info.Source
 	}
 	if info.Asset != nil {
 		copied := *info.Asset

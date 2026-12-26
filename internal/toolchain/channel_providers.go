@@ -98,6 +98,7 @@ func (p *NPMRegistryProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	return ReleaseInfo{
 		Version:    ver,
 		Prerelease: isPrereleaseVersion(ver),
+		Source:     ReleaseSourceNPM,
 		Asset:      asset,
 	}, nil
 }
@@ -205,6 +206,7 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	return ReleaseInfo{
 		Version:    ver,
 		Prerelease: isPrereleaseVersion(ver),
+		Source:     ReleaseSourcePyPI,
 		Asset:      asset,
 	}, nil
 }
@@ -286,6 +288,7 @@ func (p *GoProxyReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpe
 	return ReleaseInfo{
 		Version:    ver,
 		Prerelease: isPrereleaseVersion(ver),
+		Source:     ReleaseSourceGoProxy,
 	}, nil
 }
 

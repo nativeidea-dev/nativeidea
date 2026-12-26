@@ -62,6 +62,7 @@ var (
 	ErrDowngradeRejected         = errors.New("actual installed version is not newer than active version")
 	ErrVersionMismatch           = errors.New("installed binary version does not match package metadata")
 	ErrVersionPinned             = errors.New("tool version is pinned and cannot be promoted to another version")
+	ErrVersionRejected           = errors.New("candidate version was previously rejected")
 	ErrPolicyCanceled            = errors.New("sync canceled due to changed project trust or tool policy")
 	ErrUnownedVersionDirConflict = errors.New("version directory already exists without NativeIDEA managed ownership record")
 	ErrToolInUse                 = errors.New("tool currently has active sessions and cannot switch versions")
@@ -123,10 +124,22 @@ type ReleaseAsset struct {
 	BinaryName string        `json:"binaryName,omitempty"`
 }
 
+// ReleaseSource identifies which upstream channel/provider produced a ReleaseInfo.
+type ReleaseSource string
+
+const (
+	ReleaseSourceUnknown ReleaseSource = ""
+	ReleaseSourceArchive ReleaseSource = "archive"
+	ReleaseSourceNPM     ReleaseSource = "npm"
+	ReleaseSourcePyPI    ReleaseSource = "pypi"
+	ReleaseSourceGoProxy ReleaseSource = "goproxy"
+)
+
 // ReleaseInfo summarizes the latest available release discovered by a provider.
 type ReleaseInfo struct {
 	Version    string        `json:"version"`
 	Prerelease bool          `json:"prerelease,omitempty"`
+	Source     ReleaseSource `json:"source,omitempty"`
 	Asset      *ReleaseAsset `json:"asset,omitempty"`
 }
 
@@ -172,6 +185,7 @@ type ToolState struct {
 	LastCheckedAt              time.Time                   `json:"lastCheckedAt,omitempty"`
 	LatestAvailableVersion     string                      `json:"latestAvailableVersion,omitempty"`
 	LatestAvailablePrerelease  bool                        `json:"latestAvailablePrerelease,omitempty"`
+	LatestAvailableSource      ReleaseSource               `json:"latestAvailableSource,omitempty"`
 	LatestAvailableDownload    *ReleaseAsset               `json:"latestAvailableDownload,omitempty"`
 }
 
