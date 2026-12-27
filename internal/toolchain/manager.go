@@ -260,9 +260,9 @@ func (m *Manager) ToolDir(toolID string) (string, error) {
 
 // State reads tools/<tool-id>/state.json. If no state file exists, an empty ToolState is returned.
 func (m *Manager) State(toolID string) (ToolState, error) {
-	coord := getToolCoord(m.toolsDir, toolID)
-	coord.ioMu.Lock()
-	defer coord.ioMu.Unlock()
+	// P2-2: state.json is updated atomically via temp-file + fsync + os.Rename,
+	// so read-only State() only needs m.mu (never coord.ioMu) and can safely be
+	// called from external policyCheck callbacks once writers release m.mu!
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.readStateLocked(toolID)
@@ -987,10 +987,9 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
-	// Final lock-internal cancellation & policy check BEFORE modifying disk or state.json!
+	// P2-2: Evaluate external policyCheck WITHOUT holding m.mu so callbacks can
+	// safely call m.State() or m.Resolve() without self-deadlocking!
 	if ctx != nil && ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
 	}
@@ -998,6 +997,12 @@ func (m *Manager) stageUnpacked(ctx context.Context, toolRoot *os.Root, canonToo
 		if err := opts.policyCheck(); err != nil {
 			return ToolState{}, err
 		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
 	}
 
 	prevState, err := readStateFromToolRoot(toolRoot, toolID)
@@ -1092,10 +1097,9 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
-	// Final lock-internal cancellation & policy check BEFORE modifying disk or state.json!
+	// P2-2: Evaluate external policyCheck WITHOUT holding m.mu so callbacks can
+	// safely call m.State() or m.Resolve() without self-deadlocking!
 	if ctx != nil && ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
 	}
@@ -1103,6 +1107,25 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		if err := opts.policyCheck(); err != nil {
 			return ToolState{}, err
 		}
+	}
+
+	m.mu.Lock()
+	muHeld := true
+	unlockM := func() {
+		if muHeld {
+			muHeld = false
+			m.mu.Unlock()
+		}
+	}
+	lockM := func() {
+		if !muHeld {
+			m.mu.Lock()
+			muHeld = true
+		}
+	}
+	defer unlockM()
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
 	}
 
 	prevState, err := readStateFromToolRoot(toolRoot, toolID)
@@ -1158,7 +1181,10 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		return ToolState{}, ctx.Err()
 	}
 	if opts.policyCheck != nil {
-		if err := opts.policyCheck(); err != nil {
+		unlockM()
+		err := opts.policyCheck()
+		lockM()
+		if err != nil {
 			return ToolState{}, err
 		}
 	}
@@ -1232,17 +1258,23 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 			if prevState.ActiveVersion != "" {
 				act = SyncUpgraded
 			}
+			// P2-2: Release m.mu across commitWithAuthorizedWaiter (which invokes
+			// external waiter policy callbacks); coord.ioMu still serializes all writers!
+			unlockM()
 			commitErr = flight.commitWithAuthorizedWaiter(func() error {
 				if coord.hasAnyInUse() {
 					return fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
 				}
 				return nil
 			}, prepared.Commit, act, nextState)
+			lockM()
 		} else {
 			if ctx != nil && ctx.Err() != nil {
 				commitErr = ctx.Err()
 			} else if opts.policyCheck != nil {
+				unlockM()
 				commitErr = opts.policyCheck()
+				lockM()
 			}
 			if commitErr == nil && ctx != nil && ctx.Err() != nil {
 				commitErr = ctx.Err()
@@ -1259,13 +1291,16 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		return ToolState{}, commitErr
 	}
 	m.stateVersion.Add(1)
-	if pruned := safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse); len(pruned) > 0 {
+	// P1-1: Mutate ONLY a private clone during post-commit pruning so no
+	// published commitState or returned snapshot shares OwnedVersions!
+	finalState := cloneToolState(nextState)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, finalState, coord.isVersionInUse); len(pruned) > 0 {
 		for _, p := range pruned {
-			delete(nextState.OwnedVersions, p)
+			delete(finalState.OwnedVersions, p)
 		}
-		_ = m.writeStateViaRoot(toolRoot, nextState)
+		_ = m.writeStateViaRoot(toolRoot, finalState)
 	}
-	return nextState, nil
+	return cloneToolState(finalState), nil
 }
 
 // ActivatePending atomically promotes a staged PendingVersion into ActiveVersion
@@ -1321,7 +1356,20 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	muHeld := true
+	unlockM := func() {
+		if muHeld {
+			muHeld = false
+			m.mu.Unlock()
+		}
+	}
+	lockM := func() {
+		if !muHeld {
+			m.mu.Lock()
+			muHeld = true
+		}
+	}
+	defer unlockM()
 	if ctx != nil && ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
 	}
@@ -1357,8 +1405,20 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 		return ToolState{}, fmt.Errorf("%w: pending %s is not newer than active %s", ErrDowngradeRejected, state.PendingVersion, state.ActiveVersion)
 	}
 	if policyCheck != nil {
-		if err := policyCheck(state.PendingVersion); err != nil {
-			return ToolState{}, err
+		// P2-2: Release m.mu across external policyCheck so callbacks can safely
+		// call m.State() or m.Resolve() without deadlocking!
+		pendingVer := state.PendingVersion
+		unlockM()
+		pErr := policyCheck(pendingVer)
+		lockM()
+		if pErr != nil {
+			return ToolState{}, pErr
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ToolState{}, ctx.Err()
+		}
+		if coord.hasAnyInUse() {
+			return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
 		}
 	}
 	spec, _ := LookupSpec(toolID)
@@ -1415,19 +1475,25 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 	defer prepared.Cleanup()
 
 	if flight := syncFlightFromContext(ctx); flight != nil {
-		// P1-B & P1-C: Serialize waiter departure & (waiterID, memberGen)-bound
-		// policy authorization with the atomic os.Rename under flight.mu!
-		if err := flight.commitWithAuthorizedWaiter(func() error {
+		// P1-B, P1-C, P2-2: Release m.mu across commitWithAuthorizedWaiter (which
+		// invokes external waiter policies) while coord.ioMu serializes writers,
+		// and serialize waiter departure & (waiterID, memberGen)-bound policy
+		// authorization with the atomic os.Rename under flight.mu!
+		unlockM()
+		commitErr := flight.commitWithAuthorizedWaiter(func() error {
 			if coord.hasAnyInUse() {
 				return fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
 			}
 			return nil
-		}, prepared.Commit, SyncUpgraded, next); err != nil {
-			return ToolState{}, err
+		}, prepared.Commit, SyncUpgraded, next)
+		lockM()
+		if commitErr != nil {
+			return ToolState{}, commitErr
 		}
 	} else {
 		// Standalone caller (outside SyncTool): run final ctx/occupancy/policy
-		// checks right before the fast atomic os.Rename (zero slow I/O in between).
+		// checks right before the fast atomic os.Rename (releasing m.mu across
+		// external policyCheck and re-checking ctx + occupancy immediately before rename!).
 		if ctx != nil && ctx.Err() != nil {
 			return ToolState{}, ctx.Err()
 		}
@@ -1435,25 +1501,35 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 			return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
 		}
 		if policyCheck != nil {
-			if err := policyCheck(state.PendingVersion); err != nil {
-				return ToolState{}, err
+			pendingVer := state.PendingVersion
+			unlockM()
+			pErr := policyCheck(pendingVer)
+			lockM()
+			if pErr != nil {
+				return ToolState{}, pErr
 			}
 		}
 		if ctx != nil && ctx.Err() != nil {
 			return ToolState{}, ctx.Err()
+		}
+		if coord.hasAnyInUse() {
+			return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
 		}
 		if err := prepared.Commit(); err != nil {
 			return ToolState{}, err
 		}
 	}
 	m.stateVersion.Add(1)
-	if pruned := safePruneOldVersions(toolRoot, canonToolDir, next, coord.isVersionInUse); len(pruned) > 0 {
+	// P1-1: Clone before pruning so published flight.commitState and returned
+	// state NEVER share the OwnedVersions map with post-commit pruning!
+	finalState := cloneToolState(next)
+	if pruned := safePruneOldVersions(toolRoot, canonToolDir, finalState, coord.isVersionInUse); len(pruned) > 0 {
 		for _, p := range pruned {
-			delete(next.OwnedVersions, p)
+			delete(finalState.OwnedVersions, p)
 		}
-		_ = writeStateToToolRoot(toolRoot, next)
+		_ = writeStateToToolRoot(toolRoot, finalState)
 	}
-	return next, nil
+	return cloneToolState(finalState), nil
 }
 
 // HasPendingActivation reports whether toolID currently has a staged version

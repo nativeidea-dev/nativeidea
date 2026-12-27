@@ -247,7 +247,8 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 	select {
 	case <-call.done:
 		call.removeWaiterPolicy(waiterID)
-		res := call.result
+		// P1-1: Deep-copy result so multiple joined waiters never share mutable maps/slices.
+		res := cloneSyncToolResult(call.result)
 		if joining {
 			res.Deduplicated = true
 		}
@@ -257,7 +258,12 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 		call.mu.Lock()
 		committed := call.committed
 		commitAct := call.commitAction
-		commitSt := call.commitState
+		// P1-1: Deep-copy committed state under call.mu so concurrent post-commit
+		// pruning or other waiters can NEVER race on OwnedVersions / slices!
+		var commitSt ToolState
+		if committed {
+			commitSt = cloneToolState(call.commitState)
+		}
 		if _, ok := call.waiters[waiterID]; ok {
 			delete(call.waiters, waiterID)
 			call.memberGen++
@@ -275,8 +281,8 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 			call.cancel()
 		}
 		// P1-B: If the atomic os.Rename commit ALREADY succeeded inside call.mu
-		// before this waiter departed, return the committed result instead of
-		// context.Canceled so caller outcome and disk state are 100% consistent!
+		// before this waiter departed, return the deep-copied committed result
+		// instead of context.Canceled so caller outcome and disk state are 100% consistent!
 		if committed {
 			return SyncToolResult{
 				ToolID:       toolID,

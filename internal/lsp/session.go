@@ -1065,45 +1065,66 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	sessionToken := procutil.NewSessionToken()
 	baseEnv := toolpath.MergeAndCleanEnv(os.Environ(), s.opts.Env, s.opts.ManagedToolsDir)
 	cmd.Env = procutil.InjectSessionToken(baseEnv, sessionToken)
-	stdin, err := cmd.StdinPipe()
+	// P1-3: Use explicit os.Pipe pairs so cmd.Wait() can return the instant
+	// rootPID exits (NOT blocked on stdout/stderr EOF!) and synchronously poll
+	// outR/inW to detect kernel-guaranteed detached pipe inheritance!
+	inR, inW, err := os.Pipe()
 	if err != nil {
 		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
-		_ = stdin.Close()
+		_ = inR.Close()
+		_ = inW.Close()
 		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	errR, errW, err := os.Pipe()
 	if err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
 		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
+	cmd.Stdin = inR
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 	// P1-2: Final cancel/trust/stop check right BEFORE cmd.Start() so a
 	// cancellation arriving between opener entry and spawn never starts the binary!
 	if ctx.Err() != nil || !s.isTrusted() || s.StoppedIntentional() {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderr.Close()
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		_ = errR.Close()
+		_ = errW.Close()
 		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, ErrServerStopped
 	}
 	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderr.Close()
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		_ = errR.Close()
+		_ = errW.Close()
 		sentinel.CloseOnStartError()
 		cancel()
 		return nil, nil, err
 	}
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+	stdin := inW
+	stdout := outR
+	stderr := errR
 	tree := procutil.AttachProcessTreeWithOptions(cmd, sentinel, sessionToken)
 	initDone := make(chan struct{})
 	var initDoneOnce sync.Once
@@ -1188,9 +1209,17 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	waitDone := make(chan struct{})
 	go func() {
 		defer close(waitDone)
+		_ = cmd.Wait()
+		// P1-3 (POSIX kernel guarantee): The kernel has ALREADY closed all of
+		// rootPID's FDs before waitpid() returns. If outR still has a live
+		// writer (POLLHUP absent) or inW still has a live reader, a detached
+		// descendant inherited the LSP stdio pipes!
+		if tree != nil && (procutil.PipeHasLiveWriter(outR) || procutil.PipeHasLiveReader(inW)) {
+			tree.MarkDetachedPipeHandoff()
+			tree.SnapshotDescendants()
+		}
 		<-stderrDone
 		<-stdoutEOF
-		_ = cmd.Wait()
 		cancel()
 	}()
 
@@ -1200,6 +1229,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 			close(snapStop)
 			defer func() {
 				_ = stdout.Close()
+				_ = stderr.Close()
 				if tree != nil {
 					_ = tree.Close()
 				}

@@ -4,9 +4,14 @@ package procutil
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"time"
 )
+
+func PipeHasLiveWriter(*os.File) bool { return false }
+
+func PipeHasLiveReader(*os.File) bool { return false }
 
 type SentinelPipe struct{}
 
@@ -41,6 +46,10 @@ func AttachProcessTreeWithOptions(*exec.Cmd, *SentinelPipe, string) *ProcessTree
 func (*ProcessTree) SnapshotDescendants() {}
 
 func (*ProcessTree) SnapshotTableDescendants() {}
+
+func (*ProcessTree) MarkDetachedPipeHandoff() {}
+
+func (*ProcessTree) HasDetachedPipeHandoff() bool { return false }
 
 func (*ProcessTree) KillGroupFast() error { return nil }
 

@@ -68,51 +68,100 @@ func (f *inflightSync) removeWaiterPolicy(id uint64) {
 }
 
 func (f *inflightSync) anyPolicyAllowed() error {
-	f.mu.Lock()
-	if f.canceled || len(f.waiters) == 0 {
-		f.mu.Unlock()
-		return context.Canceled
-	}
-	snapshot := make([]syncWaiter, 0, len(f.waiters))
-	for _, w := range f.waiters {
-		snapshot = append(snapshot, w)
-	}
-	f.mu.Unlock()
-	var lastErr error
-	for _, w := range snapshot {
-		if w.ctx != nil && w.ctx.Err() != nil {
-			lastErr = w.ctx.Err()
-			continue
+	for {
+		f.mu.Lock()
+		if f.canceled || len(f.waiters) == 0 {
+			f.mu.Unlock()
+			return context.Canceled
 		}
-		if w.policy != nil {
-			if err := w.policy(); err != nil {
-				lastErr = err
+		snapGen := f.memberGen
+		snapshot := make([]syncWaiter, 0, len(f.waiters))
+		for _, w := range f.waiters {
+			snapshot = append(snapshot, w)
+		}
+		f.mu.Unlock()
+
+		var (
+			approvedID  uint64
+			approved    bool
+			liveDenyErr error
+			cancelErr   error
+		)
+		for _, w := range snapshot {
+			if w.ctx != nil && w.ctx.Err() != nil {
+				if cancelErr == nil {
+					cancelErr = w.ctx.Err()
+				}
 				continue
 			}
+			if w.policy != nil {
+				if err := w.policy(); err != nil {
+					if w.ctx != nil && w.ctx.Err() != nil {
+						if cancelErr == nil {
+							cancelErr = w.ctx.Err()
+						}
+					} else if liveDenyErr == nil {
+						liveDenyErr = err
+					}
+					continue
+				}
+			}
+			if w.ctx != nil && w.ctx.Err() != nil {
+				if cancelErr == nil {
+					cancelErr = w.ctx.Err()
+				}
+				continue
+			}
+			approvedID = w.id
+			approved = true
+			break
 		}
-		if w.ctx != nil && w.ctx.Err() != nil {
-			lastErr = w.ctx.Err()
+
+		// P2-1 & P1-2: Re-check memberGen on BOTH allow and deny branches so a
+		// joining/leaving waiter during out-of-lock policy evaluation always
+		// triggers fresh evaluation against the current live waiter set!
+		f.mu.Lock()
+		if f.canceled || len(f.waiters) == 0 {
+			f.mu.Unlock()
+			return context.Canceled
+		}
+		if f.memberGen != snapGen {
+			f.mu.Unlock()
 			continue
 		}
-		return nil
+		if approved {
+			w, stillLive := f.waiters[approvedID]
+			if !stillLive || (w.ctx != nil && w.ctx.Err() != nil) {
+				f.mu.Unlock()
+				continue
+			}
+			f.mu.Unlock()
+			return nil
+		}
+		f.mu.Unlock()
+
+		// P2-1: Prioritize a remaining live waiter's policy denial error over a
+		// departed waiter's context.Canceled!
+		if liveDenyErr != nil {
+			return liveDenyErr
+		}
+		if cancelErr != nil {
+			return cancelErr
+		}
+		return ErrPolicyCanceled
 	}
-	if lastErr != nil {
-		return lastErr
-	}
-	return context.Canceled
 }
 
-// commitWithAuthorizedWaiter enforces P1-B & P1-C atomically:
-//  1. Evaluates live waiter policies OUTSIDE f.mu while binding any approval
+// commitWithAuthorizedWaiter enforces P1-1, P1-2, P1-B, P1-C, and P2-1 atomically:
+//  1. Evaluates live waiter policies OUTSIDE f.mu while binding any result
 //     to the exact (waiterID, memberGen) snapshot.
-//  2. Re-acquires f.mu (serializing against concurrent waiter departure!) and
-//     verifies that the SPECIFIC approving waiter is STILL present in f.waiters
+//  2. Re-acquires f.mu (serializing against concurrent waiter join/departure!)
+//     and checks f.memberGen == snapGen on BOTH allow AND deny branches!
+//  3. Verifies that the SPECIFIC approving waiter is STILL present in f.waiters
 //     with w.ctx.Err() == nil AND canCommitLocked() still holds.
-//  3. If the approving waiter departed/canceled (e.g. Waiter A approved then
-//     canceled leaving only denying Waiter B), loops back to re-evaluate the
-//     remaining live waiters instead of committing with Waiter A's stale approval!
 //  4. While holding f.mu, executes ONLY the fast atomic commitRename()
-//     (os.Rename of pre-synced .state-*.tmp -> state.json) and sets f.committed = true!
+//     (os.Rename of pre-synced .state-*.tmp -> state.json) and publishes a
+//     deep-copied f.commitState so post-commit pruning NEVER races callers!
 func (f *inflightSync) commitWithAuthorizedWaiter(
 	canCommitLocked func() error,
 	commitRename func() error,
@@ -133,23 +182,34 @@ func (f *inflightSync) commitWithAuthorizedWaiter(
 		f.mu.Unlock()
 
 		var (
-			approvedID uint64
-			approved   bool
-			lastErr    error
+			approvedID  uint64
+			approved    bool
+			liveDenyErr error
+			cancelErr   error
 		)
 		for _, w := range snapshot {
 			if w.ctx != nil && w.ctx.Err() != nil {
-				lastErr = w.ctx.Err()
+				if cancelErr == nil {
+					cancelErr = w.ctx.Err()
+				}
 				continue
 			}
 			if w.policy != nil {
 				if err := w.policy(); err != nil {
-					lastErr = err
+					if w.ctx != nil && w.ctx.Err() != nil {
+						if cancelErr == nil {
+							cancelErr = w.ctx.Err()
+						}
+					} else if liveDenyErr == nil {
+						liveDenyErr = err
+					}
 					continue
 				}
 			}
 			if w.ctx != nil && w.ctx.Err() != nil {
-				lastErr = w.ctx.Err()
+				if cancelErr == nil {
+					cancelErr = w.ctx.Err()
+				}
 				continue
 			}
 			approvedID = w.id
@@ -168,10 +228,15 @@ func (f *inflightSync) commitWithAuthorizedWaiter(
 			if empty {
 				return context.Canceled
 			}
-			if lastErr == nil {
-				lastErr = ErrPolicyCanceled
+			// P2-1: Prioritize a remaining live waiter's policy denial error over
+			// any departed waiter's context.Canceled!
+			if liveDenyErr != nil {
+				return liveDenyErr
 			}
-			return lastErr
+			if cancelErr != nil {
+				return cancelErr
+			}
+			return ErrPolicyCanceled
 		}
 
 		// Commit Critical Section under f.mu:
@@ -179,6 +244,13 @@ func (f *inflightSync) commitWithAuthorizedWaiter(
 		if f.canceled || len(f.waiters) == 0 {
 			f.mu.Unlock()
 			return context.Canceled
+		}
+		// P1-2: Enforce f.memberGen == snapGen on the ALLOW branch too! If any
+		// waiter joined or departed while policy ran out-of-lock, discard the
+		// entire stale batch and re-evaluate against the current waiter set!
+		if f.memberGen != snapGen {
+			f.mu.Unlock()
+			continue
 		}
 		w, stillLive := f.waiters[approvedID]
 		if !stillLive || (w.ctx != nil && w.ctx.Err() != nil) {
@@ -197,10 +269,29 @@ func (f *inflightSync) commitWithAuthorizedWaiter(
 		}
 		f.committed = true
 		f.commitAction = committedAction
-		f.commitState = committedState
+		// P1-1: Deep-copy committedState BEFORE publishing into f.commitState!
+		f.commitState = cloneToolState(committedState)
 		f.mu.Unlock()
 		return nil
 	}
+}
+
+// inflightWaiterCountForTest returns the total number of live single-flight
+// waiters currently attached for (m.toolsDir, toolID) so tests can synchronize
+// deterministically without fixed sleeps (P2-1).
+func (m *Manager) inflightWaiterCountForTest(toolID string) int {
+	coord := getToolCoord(m.toolsDir, toolID)
+	coord.flightMu.Lock()
+	defer coord.flightMu.Unlock()
+	total := 0
+	for _, call := range coord.flights {
+		call.mu.Lock()
+		if !call.canceled {
+			total += len(call.waiters)
+		}
+		call.mu.Unlock()
+	}
+	return total
 }
 
 // toolCoord coordinates locking, version reference counting, and single-flight

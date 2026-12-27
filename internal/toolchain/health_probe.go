@@ -833,6 +833,11 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		if sr.err != nil {
 			return fmt.Errorf("%w: %s %v", ErrInvalidExecutable, spec.ID, sr.err)
 		}
+		// P2-3: Capture any clean-env same-PGID helpers spawned inside the
+		// server's shutdown handler BEFORE sending exit (while root is alive!).
+		if h.snapshotTree != nil {
+			h.snapshotTree()
+		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 		grace := time.NewTimer(healthProbeExitGraceWindow)
 		defer grace.Stop()
@@ -846,7 +851,10 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		}
 	case <-postTimer.C:
 		// Server stayed alive across the full shutdown liveness window without
-		// crashing; send exit and observe graceful teardown before force-kill.
+		// crashing; snapshot any helpers before sending exit and observing teardown.
+		if h.snapshotTree != nil {
+			h.snapshotTree()
+		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 	}
 	// P1-5: Wait a clean 600ms post-EOF observation window before force-kill so
@@ -938,6 +946,11 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 		return nil
 	case <-disconnectAck:
+		// P2-3: Capture any clean-env same-PGID helpers spawned inside the
+		// adapter's disconnect handler while root is still alive.
+		if h.snapshotTree != nil {
+			h.snapshotTree()
+		}
 		grace := time.NewTimer(healthProbeExitGraceWindow)
 		defer grace.Stop()
 		select {
@@ -949,6 +962,9 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		case <-grace.C:
 		}
 	case <-postTimer.C:
+		if h.snapshotTree != nil {
+			h.snapshotTree()
+		}
 	}
 	if closeErr := h.closeAndWait(600 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s DAP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)

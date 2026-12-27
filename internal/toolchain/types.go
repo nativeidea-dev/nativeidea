@@ -226,6 +226,46 @@ type ToolState struct {
 	LatestAvailableDownload    *ReleaseAsset               `json:"latestAvailableDownload,omitempty"`
 }
 
+// cloneToolState performs a full deep copy of ToolState so no two callers or
+// concurrent pruning passes ever share mutable maps, slices, or pointers (P1-1).
+func cloneToolState(s ToolState) ToolState {
+	out := s
+	if s.PendingPayloadManifest != nil {
+		out.PendingPayloadManifest = make(map[string]string, len(s.PendingPayloadManifest))
+		for k, v := range s.PendingPayloadManifest {
+			out.PendingPayloadManifest[k] = v
+		}
+	}
+	if s.RejectedVersions != nil {
+		out.RejectedVersions = append([]string(nil), s.RejectedVersions...)
+	}
+	if s.OwnedVersions != nil {
+		out.OwnedVersions = make(map[string]OwnedVersionMeta, len(s.OwnedVersions))
+		for ver, meta := range s.OwnedVersions {
+			metaCopy := meta
+			if meta.PayloadManifest != nil {
+				metaCopy.PayloadManifest = make(map[string]string, len(meta.PayloadManifest))
+				for k, v := range meta.PayloadManifest {
+					metaCopy.PayloadManifest[k] = v
+				}
+			}
+			out.OwnedVersions[ver] = metaCopy
+		}
+	}
+	if s.LatestAvailableDownload != nil {
+		assetCopy := *s.LatestAvailableDownload
+		out.LatestAvailableDownload = &assetCopy
+	}
+	return out
+}
+
+func cloneSyncToolResult(r SyncToolResult) SyncToolResult {
+	out := r
+	out.State = cloneToolState(r.State)
+	out.Resolution.ManagedState = cloneToolState(r.Resolution.ManagedState)
+	return out
+}
+
 // ResolveOptions configures executable resolution for a tool in a workspace context.
 type ResolveOptions struct {
 	ProjectRoot       string

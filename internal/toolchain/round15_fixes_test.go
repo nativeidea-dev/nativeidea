@@ -282,8 +282,15 @@ func TestFifteenWaiterChange(t *testing.T) {
 		go func() {
 			resBCh <- mgrB.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff", ForceCheck: true, PolicyCheck: policyB})
 		}()
-		// Give Waiter B a brief moment to join coord.flights, then flip B's policy to deny.
-		time.Sleep(40 * time.Millisecond)
+		// Deterministic waiter-count barrier instead of fixed sleep (P2-1).
+		joinDeadline := time.Now().Add(5 * time.Second)
+		for mgrA.inflightWaiterCountForTest("ruff") < 2 {
+			if time.Now().After(joinDeadline) {
+				close(releaseV2)
+				t.Fatal("Waiter B never joined shared in-flight sync")
+			}
+			time.Sleep(time.Millisecond)
+		}
 		allowB.Store(false)
 		close(releaseV2)
 
@@ -366,7 +373,15 @@ func TestFifteenWaiterChange(t *testing.T) {
 		go func() {
 			resBCh <- mgrB.SyncTool(context.Background(), SyncToolRequest{ToolID: "ruff", ForceCheck: true, PolicyCheck: func() error { return nil }})
 		}()
-		time.Sleep(40 * time.Millisecond)
+		// Deterministic waiter-count barrier instead of fixed sleep (P2-1).
+		joinDeadline := time.Now().Add(5 * time.Second)
+		for mgrA.inflightWaiterCountForTest("ruff") < 2 {
+			if time.Now().After(joinDeadline) {
+				close(releaseV2)
+				t.Fatal("Waiter B never joined shared in-flight sync")
+			}
+			time.Sleep(time.Millisecond)
+		}
 		// Explicitly cancel Waiter A while Waiter B remains live on the shared download!
 		cancelA()
 		resA := <-resACh
