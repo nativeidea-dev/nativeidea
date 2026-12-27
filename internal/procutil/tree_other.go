@@ -20,6 +20,8 @@ func SetProcTableEnumHookForTest(func(context.Context) error) func() { return fu
 
 func SetEnvEnumHookForTest(func(context.Context) error) func() { return func() {} }
 
+func SetDisableProcTrackerForTest(bool) func() { return func() {} }
+
 func ExitWasNormalNonZero(err error) bool { return err != nil }
 
 func ExitWasSignaledByKill(error) bool { return false }

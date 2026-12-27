@@ -84,13 +84,13 @@ sys.exit(0)
 		})
 		defer restore()
 
-		// Run background reaper with a tight 120ms budget under 650ms slow enum:
-		// MUST finish within strict budget (<280ms, NEVER 1027ms!) AND kill detached Python via direct per-PID fallback!
+		// Run background reaper with a tight 80ms budget under 650ms slow enum:
+		// MUST finish within strict budget (<220ms, NEVER 1027ms!) AND kill detached Python via direct per-PID fallback!
 		start := time.Now()
-		reapProcessTreeBackground(pt, 120*time.Millisecond)
+		reapProcessTreeBackground(pt, 80*time.Millisecond)
 		elapsed := time.Since(start)
-		if elapsed >= 300*time.Millisecond {
-			t.Fatalf("reapProcessTreeBackground(120ms) exceeded budget under 650ms slow enum: took %v (want <300ms)", elapsed)
+		if elapsed >= 220*time.Millisecond {
+			t.Fatalf("reapProcessTreeBackground(80ms) exceeded budget under 650ms slow enum: took %v (want <220ms)", elapsed)
 		}
 
 		killDeadline := time.Now().Add(2 * time.Second)
@@ -101,6 +101,87 @@ sys.exit(0)
 			time.Sleep(20 * time.Millisecond)
 		}
 		t.Fatalf("detached Python pid=%s survived per-PID fallback kill under 650ms slow enum!", pid)
+	})
+
+	t.Run("no-kqueue-linux-path-reaps-detached-python-under-320ms-and-650ms-slow-enum", func(t *testing.T) {
+		// Explicitly disable macOS kqueue tracker so knownDescendants starts empty,
+		// reproducing the exact Linux/ubuntu-24.04 CI discovery path on macOS!
+		restoreTracker := procutil.SetDisableProcTrackerForTest(true)
+		defer restoreTracker()
+
+		for _, tc := range []struct {
+			name      string
+			enumDelay time.Duration
+			timeout   bool
+		}{
+			{"320ms-early-exit", 320 * time.Millisecond, false},
+			{"320ms-timeout", 320 * time.Millisecond, true},
+			{"650ms-early-exit", 650 * time.Millisecond, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				delay := tc.enumDelay
+				restoreEnum := procutil.SetProcessEnumHookForTest(func(ctx context.Context) {
+					select {
+					case <-ctx.Done():
+					case <-time.After(delay):
+					}
+				})
+				defer restoreEnum()
+
+				dir := t.TempDir()
+				pidFile := filepath.Join(dir, "detached-nokq.pid")
+				launcherPy := filepath.Join(dir, "launcher_nokq.py")
+				tail := `print("1.0.0", flush=True)
+sys.exit(0)`
+				if tc.timeout {
+					tail = `time.sleep(30)`
+				}
+				code := fmt.Sprintf(`import subprocess, sys, time
+p = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(30)"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    close_fds=True, start_new_session=True,
+)
+open(%q, "w").write(str(p.pid))
+%s
+`, pidFile, tail)
+				if err := os.WriteFile(launcherPy, []byte(code), 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				callTimeout := 3 * time.Second
+				if tc.timeout {
+					callTimeout = 350 * time.Millisecond
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+				defer cancel()
+				_, err := runBoundedCommand(ctx, pyBin, []string{launcherPy}, os.Environ())
+				if tc.timeout {
+					if err == nil {
+						t.Fatal("expected timeout error")
+					}
+				} else if err != nil {
+					t.Fatalf("runBoundedCommand failed: %v", err)
+				}
+
+				b, rErr := os.ReadFile(pidFile)
+				if rErr != nil {
+					t.Fatalf("detached pid file missing: %v", rErr)
+				}
+				pid := strings.TrimSpace(string(b))
+				t.Cleanup(func() { _ = exec.Command("kill", "-9", pid).Run() })
+
+				// Background reaper MUST discover & reap detached Python within 3s even with NO kqueue!
+				deadline := time.Now().Add(3 * time.Second)
+				for time.Now().Before(deadline) {
+					if exec.Command("kill", "-0", pid).Run() != nil {
+						return
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
+				t.Fatalf("%s (no-kqueue): detached Python pid=%s survived background reaper handoff after 3s!", tc.name, pid)
+			})
+		}
 	})
 }
 

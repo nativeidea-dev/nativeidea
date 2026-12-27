@@ -14,6 +14,16 @@ import (
 
 const darwinKqueueWakeIdent = 1
 
+var disableDarwinTrackerForTest atomic.Bool
+
+// SetDisableProcTrackerForTest disables the macOS kqueue process tracker so
+// tests on macOS can deterministically exercise the Linux/no-kqueue discovery
+// path (empty knownDescendants until /proc/table enumeration succeeds).
+func SetDisableProcTrackerForTest(disable bool) func() {
+	prev := disableDarwinTrackerForTest.Swap(disable)
+	return func() { disableDarwinTrackerForTest.Store(prev) }
+}
+
 // unixProcTracker uses macOS kqueue EVFILT_PROC (NOTE_FORK | NOTE_EXEC | NOTE_EXIT)
 // to observe child creation in real time across setsid(), close_fds=True, and
 // exec() into Apple SIP binaries (e.g. /bin/sleep) where KERN_PROCARGS2 hides
@@ -33,7 +43,7 @@ type unixProcTracker struct {
 }
 
 func startUnixProcTracker(pt *ProcessTree) *unixProcTracker {
-	if pt == nil || pt.pgid <= 0 {
+	if pt == nil || pt.pgid <= 0 || disableDarwinTrackerForTest.Load() {
 		return nil
 	}
 	kq, err := unix.Kqueue()

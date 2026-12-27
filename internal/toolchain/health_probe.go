@@ -235,23 +235,19 @@ func reapProcessTreeBackground(tree *procutil.ProcessTree, maxBudget time.Durati
 		maxBudget = 5 * time.Second
 	}
 	// P2-02: Share ONE strict absolute deadline across all cleanup & liveness
-	// checks (never calling unbounded AliveStatus or running past maxBudget!).
+	// checks (never calling unbounded AliveStatus or running past maxBudget!),
+	// while allowing each enumeration step enough of the remaining budget (up to
+	// 2s, capped by rem) so slow 320ms/650ms /proc enumerations on Linux (no
+	// kqueue) succeed and discover detached children on the first pass!
 	deadline := time.Now().Add(maxBudget)
-	backoff := 20 * time.Millisecond
+	backoff := 25 * time.Millisecond
 	for {
 		rem := time.Until(deadline)
 		if rem <= 0 {
 			return
 		}
-		stepTimeout := min(250*time.Millisecond, rem)
+		stepTimeout := min(2*time.Second, rem)
 		if confirmed, _ := tree.KillBoundedConfirmed(stepTimeout); confirmed {
-			return
-		}
-		rem = time.Until(deadline)
-		if rem <= 0 {
-			return
-		}
-		if tree.AliveStatusBounded(min(100*time.Millisecond, rem)) == procutil.ProcessDead {
 			return
 		}
 		sleep := min(backoff, time.Until(deadline))

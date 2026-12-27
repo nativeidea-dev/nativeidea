@@ -808,6 +808,9 @@ func KillProcessGroup(pid int) {
 	_ = taskkillTreeBounded(pid, 5*time.Second)
 }
 
+// SetDisableProcTrackerForTest is a no-op on Windows.
+func SetDisableProcTrackerForTest(bool) func() { return func() {} }
+
 // ProcessGroupAlive reports whether pid is still alive on Windows.
 func ProcessGroupAlive(pid int) bool {
 	return isWindowsPIDAlive(pid)
