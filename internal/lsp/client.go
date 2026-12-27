@@ -23,6 +23,10 @@ type ClientHooks struct {
 	OnShowMessage func(serverID string, message string)
 	// OnConfiguration answers server workspace/configuration requests for each requested section.
 	OnConfiguration func(serverID string, section string) any
+	// IsActive, when set, verifies that this Client's session generation is still
+	// current and trusted before AND after handling configuration requests and
+	// before sending outbound configuration notifications (P1-2).
+	IsActive func() bool
 	// PreferredEncodings overrides the default ["utf-8", "utf-16"] negotiation order.
 	PreferredEncodings []PositionEncoding
 	// CallerEncoding, when set (e.g. EncodingUTF16 for the NSGo editor), converts
@@ -296,6 +300,9 @@ func (c *Client) handleServerMessage(_ context.Context, method string, params js
 		return nil, nil
 
 	case "workspace/configuration":
+		if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+			return nil, ErrServerStopped
+		}
 		var req struct {
 			Items []struct {
 				ScopeURI string `json:"scopeUri,omitempty"`
@@ -307,13 +314,26 @@ func (c *Client) handleServerMessage(_ context.Context, method string, params js
 		}
 		res := make([]any, len(req.Items))
 		for i, item := range req.Items {
+			if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+				return nil, ErrServerStopped
+			}
 			if c.hooks.OnConfiguration != nil {
-				if val := c.hooks.OnConfiguration(c.spec.ID, item.Section); val != nil {
+				val := c.hooks.OnConfiguration(c.spec.ID, item.Section)
+				// P1-2: Re-check generation/client/trust AFTER OnConfiguration
+				// returns so a revoked/superseded connection NEVER sends a live
+				// config response (even after re-trusting a new generation!).
+				if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+					return nil, ErrServerStopped
+				}
+				if val != nil {
 					res[i] = val
 					continue
 				}
 			}
 			res[i] = map[string]any{}
+		}
+		if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+			return nil, ErrServerStopped
 		}
 		return res, nil
 
@@ -476,6 +496,12 @@ func (c *Client) DidClose(ctx context.Context, uri string) error {
 
 // DidChangeConfiguration notifies the server of updated workspace configuration settings.
 func (c *Client) DidChangeConfiguration(ctx context.Context, settings any) error {
+	if c == nil || c.conn == nil {
+		return nil
+	}
+	if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+		return ErrServerStopped
+	}
 	if settings == nil {
 		settings = map[string]any{}
 	}

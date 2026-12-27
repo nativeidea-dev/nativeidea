@@ -111,8 +111,12 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 
 	// Lazily index external library symbols when Include non-project items is toggled on,
 	// and cancel any in-flight external scan immediately if toggled back off.
+	// P2-1: Never `defer cancel()` before cx.Post consumes external symbols, and
+	// strictly bound cumulative external bytes <= 4 MiB!
+	var extIndexGen uint64
 	var cancelExtIndex context.CancelFunc
 	cx.Cleanup(func() {
+		extIndexGen++
 		if cancelExtIndex != nil {
 			cancelExtIndex()
 			cancelExtIndex = nil
@@ -122,6 +126,7 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 		mode := search.mode.Get()
 		on := includeNonProject.Get()
 		if !on {
+			extIndexGen++
 			if cancelExtIndex != nil {
 				cancelExtIndex()
 				cancelExtIndex = nil
@@ -136,13 +141,14 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 			extIndex.Set(&symbolIndex{})
 			return
 		}
+		extIndexGen++
+		myGen := extIndexGen
 		if cancelExtIndex != nil {
 			cancelExtIndex()
 		}
 		scanCtx, cancel := context.WithCancel(cx.Context())
 		cancelExtIndex = cancel
 		go func() {
-			defer cancel()
 			// Brief debounce so a rapid toggle on->off never burns CPU indexing
 			// hundreds of system SDK/dist-packages files.
 			select {
@@ -163,11 +169,19 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 				if !seSupportsSymbolExt(ef.display) {
 					continue
 				}
-				scanned++
-				src, ok := seReadAbsFileForIndex(ef.absPath)
+				remaining := maxExtTotalBytes - totalBytes
+				if remaining <= 0 {
+					break
+				}
+				perFileLimit := int64(512 * 1024)
+				if int64(remaining) < perFileLimit {
+					perFileLimit = int64(remaining)
+				}
+				src, ok := seReadAbsFileForIndexBounded(ef.absPath, perFileLimit)
 				if !ok {
 					continue
 				}
+				scanned++
 				totalBytes += len(src)
 				all = append(all, seExtractFileSymbols(ef.absPath, ef.display, src, true)...)
 			}
@@ -175,8 +189,13 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 				return
 			}
 			cx.Post(func() {
-				if scanCtx.Err() == nil && w.project.Get() == tree {
-					extIndex.Set(&symbolIndex{symbols: all})
+				if cx.Disposed() || extIndexGen != myGen || scanCtx.Err() != nil || !includeNonProject.GetUntracked() || w.project.Get() != tree {
+					return
+				}
+				extIndex.Set(&symbolIndex{symbols: all})
+				if extIndexGen == myGen && cancelExtIndex != nil {
+					cancelExtIndex()
+					cancelExtIndex = nil
 				}
 			})
 		}()

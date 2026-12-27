@@ -469,32 +469,59 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 	}
 
 	// P1-1: Whenever a newer generation arrived while this download was in flight
-	// (e.g. the last Cargo.toml + src/main.rs were deleted and tree.revision
-	// advanced), verify toolID / adapterKey is STILL in the active project's
-	// latest demanded tool/adapter set BEFORE committing!
+	// (e.g. the last Cargo.toml + src/main.rs were deleted OR *.rs was removed
+	// via setProjectFileTypes), verify toolID / adapterKey is STILL in the active
+	// project's latest demanded tool/adapter set BEFORE committing! If activeRoot
+	// or policyGen changes while unlocked during lazy recomputation, discard the
+	// stale computed demands and re-check against the newer snapshot!
 	if genChanged && projectRoot != "" {
-		demands, hasDemands := lp.demandsByProject[projectRoot]
-		var snapCopy *projectToolSyncSnapshot
-		if !hasDemands && lp.activeDemandSnap != nil && lp.activeDemandSnap.projectRoot == projectRoot {
-			cp := *lp.activeDemandSnap
-			snapCopy = &cp
-		}
 		lp.mu.RUnlock()
+		for attempt := 0; attempt < 8; attempt++ {
+			lp.mu.RLock()
+			if !lp.trustedRoots[projectRoot] {
+				lp.mu.RUnlock()
+				return lsp.ErrUntrustedProject
+			}
+			if lp.activeProjectRoot != "" && lp.activeProjectRoot != projectRoot {
+				lp.mu.RUnlock()
+				return toolchain.ErrPolicyCanceled
+			}
+			if lp.disabledTools[toolID] || (adapterKey != "" && lp.disabledByKey[adapterKey]) ||
+				lp.customTools[toolID] || (adapterKey != "" && lp.customByKey[adapterKey]) {
+				lp.mu.RUnlock()
+				return toolchain.ErrPolicyCanceled
+			}
+			curGen = lp.policyGen
+			demands, hasDemands := lp.demandsByProject[projectRoot]
+			var snapCopy *projectToolSyncSnapshot
+			if !hasDemands && lp.activeDemandSnap != nil && lp.activeDemandSnap.projectRoot == projectRoot {
+				cp := *lp.activeDemandSnap
+				snapCopy = &cp
+			}
+			lp.mu.RUnlock()
 
-		computedLazily := false
-		if !hasDemands && snapCopy != nil {
-			langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
-				context.Background(),
-				snapCopy.projectRoot,
-				snapCopy.openFiles,
-				snapCopy.openLanguages,
-				snapCopy.fileTypes,
-				snapCopy.managedToolsDir,
-			)
-			computed := computeProjectToolDemands(*snapCopy, langs, markerDirs)
-			computedLazily = true
-			lp.mu.Lock()
-			if lp.activeProjectRoot == projectRoot && lp.policyGen == curGen {
+			computedLazily := false
+			if !hasDemands && snapCopy != nil {
+				langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
+					context.Background(),
+					snapCopy.projectRoot,
+					snapCopy.openFiles,
+					snapCopy.openLanguages,
+					snapCopy.fileTypes,
+					snapCopy.managedToolsDir,
+				)
+				computed := computeProjectToolDemands(*snapCopy, langs, markerDirs)
+				computedLazily = true
+				if hook := w.livePolicyRecomputeHookForTest; hook != nil {
+					hook(curGen)
+				}
+				lp.mu.Lock()
+				if lp.activeProjectRoot != projectRoot || lp.policyGen != curGen {
+					// P1-1(b): activeRoot or policyGen changed while unlocked —
+					// DISCARD stale `computed` and re-evaluate on the latest gen!
+					lp.mu.Unlock()
+					continue
+				}
 				if lp.demandsByProject == nil {
 					lp.demandsByProject = make(map[string]map[string][]string)
 				}
@@ -503,32 +530,29 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 				}
 				demands = lp.demandsByProject[projectRoot]
 				hasDemands = true
-			} else {
-				// Another generation landed concurrently — recompute demands on
-				// the latest snapshot safely without holding lp.mu.
-				demands = computed
-				hasDemands = true
+				lp.mu.Unlock()
 			}
-			lp.mu.Unlock()
-		}
 
-		if hasDemands {
-			stillDemanded := len(demands[toolID]) > 0
-			if !stillDemanded && computedLazily && adapterKey != "" {
-				// Fallback debug adapters (e.g. lldb-dap for rust-codelldb) remain
-				// valid as long as their adapterKey is still demanded by the project.
-				for _, keys := range demands {
-					if slices.Contains(keys, adapterKey) {
-						stillDemanded = true
-						break
+			if hasDemands {
+				stillDemanded := len(demands[toolID]) > 0
+				if !stillDemanded && computedLazily && adapterKey != "" {
+					// Fallback debug adapters (e.g. lldb-dap for rust-codelldb) remain
+					// valid as long as their adapterKey is still demanded by the project.
+					for _, keys := range demands {
+						if slices.Contains(keys, adapterKey) {
+							stillDemanded = true
+							break
+						}
 					}
 				}
+				if !stillDemanded {
+					return toolchain.ErrPolicyCanceled
+				}
 			}
-			if !stillDemanded {
-				return toolchain.ErrPolicyCanceled
-			}
+			return nil
 		}
-		return nil
+		// Fail closed if policyGen kept changing across all retry attempts.
+		return toolchain.ErrPolicyCanceled
 	}
 	lp.mu.RUnlock()
 	return nil
@@ -1238,7 +1262,8 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	})
 
 	// Reactive trigger: project switch, trust change, project tree revision,
-	// open tabs, and LSP/debugger preferences.
+	// open tabs, file-type overrides (when auto-sync is enabled), and
+	// LSP/debugger preferences.
 	cx.Effect(func() {
 		activeTree := w.project.Get()
 		trusted := tree.trusted.Get()
@@ -1248,6 +1273,12 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		_ = w.debuggerGeneral.Get()
 		for _, tab := range w.projectTreeBuffers(tree) {
 			_ = tab.path.Get()
+		}
+		if w.autoToolSyncAllowed() {
+			// P1-1(a): Explicitly subscribe to file-type overrides so
+			// setProjectFileTypes(...WithoutPattern("rust", "*.rs")) invalidates
+			// live demands & aborts no-longer-demanded in-flight downloads!
+			_ = w.fileTypes.Get()
 		}
 
 		// Capture live policy & snapshot untracked so watchProjectToolsSync only

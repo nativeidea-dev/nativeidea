@@ -42,6 +42,8 @@ func (*ProcessTree) KillGroupFast() error { return nil }
 
 func (*ProcessTree) KillGroupFastWithCode(uint32) (bool, error) { return false, nil }
 
+func (*ProcessTree) KillGroupFastBounded(uint32, time.Duration) (bool, error) { return false, nil }
+
 func (*ProcessTree) Kill() error { return nil }
 
 func (*ProcessTree) KillBounded(time.Duration) error { return nil }

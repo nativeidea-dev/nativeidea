@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
@@ -38,10 +39,17 @@ func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
 	if err1 != nil || err2 != nil {
 		return unixProcInfo{}, false
 	}
+	var uid uint32
+	if st, statErr := os.Stat(filepath.Join("/proc", pidStr)); statErr == nil {
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			uid = sys.Uid
+		}
+	}
 	return unixProcInfo{
 		pid:   pid,
 		ppid:  ppid,
 		pgid:  pgid,
+		uid:   uid,
 		start: fields[19],
 	}, true
 }

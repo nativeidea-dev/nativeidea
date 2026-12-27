@@ -155,3 +155,121 @@ func TestRound10P1_4ReusedPGIDNotKilledByStaleProcessTree(t *testing.T) {
 		t.Fatalf("stale ProcessTree AliveStatus on recycled PGID = %v, want ProcessDead", st)
 	}
 }
+
+// TestRound11P1_3ChildExecIntoSleepStaysTrackedUntilExit verifies P1-3:
+// When a detached child that was tracked via SnapshotDescendants closes stdio
+// and execs into a system binary (/bin/sleep — Apple SIP on macOS, whose
+// KERN_PROCARGS2 env is hidden), ProcessTree MUST preserve the tracked
+// (pid, startTime), report ProcessAlive while sleep is running, and kill it
+// cleanly on Kill().
+func TestRound11P1_3ChildExecIntoSleepStaysTrackedUntilExit(t *testing.T) {
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+	sleepBin := "/bin/sleep"
+	if _, err := os.Stat(sleepBin); err != nil {
+		sleepBin, err = exec.LookPath("sleep")
+		if err != nil {
+			t.Skip("sleep binary required")
+		}
+	}
+
+	dir := t.TempDir()
+	childPIDFile := dir + "/exec-sleep.pid"
+	goFile := dir + "/trigger-exec"
+	token := NewSessionToken()
+
+	childCode := `import os, sys, time
+pid_file, go_file, sleep_bin = sys.argv[1], sys.argv[2], sys.argv[3]
+open(pid_file, "w").write(str(os.getpid()))
+deadline = time.time() + 10.0
+while not os.path.exists(go_file) and time.time() < deadline:
+    time.sleep(0.02)
+for fd in (0, 1, 2):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+os.execv(sleep_bin, [sleep_bin, "2.5"])
+`
+	launcherCode := `import subprocess, sys
+subprocess.Popen(
+    [sys.executable, "-c", sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]],
+    close_fds=True, start_new_session=True,
+)
+sys.exit(0)
+`
+	cmd := exec.Command(pyBin, "-c", launcherCode, childCode, childPIDFile, goFile, sleepBin)
+	ConfigureProcessGroup(cmd)
+	cmd.Env = InjectSessionToken(os.Environ(), token)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start launcher: %v", err)
+	}
+	pt := AttachProcessTreeWithOptions(cmd, nil, token)
+	defer pt.Close()
+	_ = cmd.Wait()
+
+	// Wait for detached child to write its PID, then snapshot descendants BEFORE exec!
+	var childPIDStr string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(childPIDFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			childPIDStr = strings.TrimSpace(string(b))
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if childPIDStr == "" {
+		t.Fatal("detached child never wrote PID")
+	}
+	t.Cleanup(func() { _ = exec.Command("kill", "-9", childPIDStr).Run() })
+
+	pt.SnapshotDescendants()
+
+	// Now let child close stdio and exec into /bin/sleep 2.5!
+	if err := os.WriteFile(goFile, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	// Child is now /bin/sleep 2.5 (same PID + same startTime): MUST still be Alive!
+	if st := pt.AliveStatus(); st != ProcessAlive {
+		t.Fatalf("AliveStatus() while tracked child exec'd into %s = %v, want ProcessAlive", sleepBin, st)
+	}
+
+	// Kill MUST terminate the /bin/sleep child cleanly!
+	if err := pt.Kill(); err != nil {
+		t.Fatalf("pt.Kill: %v", err)
+	}
+	killDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(killDeadline) {
+		if exec.Command("kill", "-0", childPIDStr).Run() != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if exec.Command("kill", "-0", childPIDStr).Run() == nil {
+		t.Fatalf("exec'd %s child pid=%s survived pt.Kill()!", sleepBin, childPIDStr)
+	}
+	if st := pt.AliveStatus(); st != ProcessDead {
+		t.Fatalf("AliveStatus() after killing exec'd %s child = %v, want ProcessDead", sleepBin, st)
+	}
+}
+
+// TestRound11P1_3UnrelatedEPERMNeverFailsEnvScan verifies P1-3:
+// Scanning process environments on a live Unix host where PID 1 / root
+// processes return EPERM MUST ignore those unrelated PIDs and succeed without
+// returning a scan error that would hang cleanup.
+func TestRound11P1_3UnrelatedEPERMNeverFailsEnvScan(t *testing.T) {
+	token := NewSessionToken()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	matches, err := FindProcsBySessionTokenForTest(ctx, token)
+	if err != nil {
+		t.Fatalf("FindProcsBySessionTokenForTest failed on unrelated system PIDs: %v", err)
+	}
+	if len(matches) != 0 {
+		t.Fatalf("unexpected matches for unused token: %v", matches)
+	}
+}

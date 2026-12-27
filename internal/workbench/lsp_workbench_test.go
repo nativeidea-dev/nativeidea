@@ -321,14 +321,33 @@ func TestLanguageServersSettingsSearchScopesCustomAndLifecycle(t *testing.T) {
 	settings.WaitForGone("id:settings.languageServers.row.custom-1", uiWait)
 
 	// 4. Managed Install -> Check for Updates -> Update -> Rollback -> Uninstall.
+	waitVersion := func(step, want string) {
+		t.Helper()
+		deadline := time.Now().Add(uiWait)
+		for time.Now().Before(deadline) {
+			if settings.Exists("id:settings.languageServers.versionValue") &&
+				settings.Find("id:settings.languageServers.versionValue").Text == want {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		gotVer := "<missing>"
+		if settings.Exists("id:settings.languageServers.versionValue") {
+			gotVer = settings.Find("id:settings.languageServers.versionValue").Text
+		}
+		statusText := "<none>"
+		if settings.Exists("id:settings.languageServers.status") {
+			statusText = settings.Find("id:settings.languageServers.status").Text
+		}
+		state, stateErr := mgr.State("basedpyright")
+		t.Fatalf("%s timed out waiting for versionValue=%q (got %q, status=%q, mgrState=%+v, err=%v)",
+			step, want, gotVer, statusText, state, stateErr)
+	}
 	settings.Press("id:settings.languageServers.row.basedpyright")
 	settings.WaitFor("id:settings.languageServers.enable.basedpyright", uiWait)
 	settings.WaitFor("id:settings.languageServers.install", uiWait)
 	settings.Press("id:settings.languageServers.install")
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Exists("id:settings.languageServers.versionValue") &&
-			settings.Find("id:settings.languageServers.versionValue").Text == "1.0.0"
-	})
+	waitVersion("install", "1.0.0")
 
 	provider.setVersion("basedpyright", "2.0.0")
 	settings.Press("id:settings.languageServers.checkUpdates")
@@ -336,15 +355,11 @@ func TestLanguageServersSettingsSearchScopesCustomAndLifecycle(t *testing.T) {
 	settings.WaitFor("id:settings.languageServers.update", uiWait)
 
 	settings.Press("id:settings.languageServers.update")
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Find("id:settings.languageServers.versionValue").Text == "2.0.0"
-	})
+	waitVersion("update", "2.0.0")
 	settings.WaitFor("id:settings.languageServers.rollback", uiWait)
 
 	settings.Press("id:settings.languageServers.rollback")
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Find("id:settings.languageServers.versionValue").Text == "1.0.0"
-	})
+	waitVersion("rollback", "1.0.0")
 
 	settings.Press("id:settings.languageServers.uninstall")
 	settings.WaitFor("id:settings.languageServers.install", uiWait)

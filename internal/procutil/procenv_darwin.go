@@ -74,19 +74,21 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 // parseDarwinProcArgs2Env extracts ONLY the envp KEY=VALUE strings from an XNU
 // KERN_PROCARGS2 sysctl buffer, strictly skipping exec_path and EXACTLY argc
 // argv strings so an unrelated process whose argv contains the token string
-// can NEVER match (P1-3).
+// can NEVER match (P1-3). Rejects malformed/truncated/SIP-stripped buffers
+// (argc <= 0, argc exceeding buffer, unterminated exec_path/argv/envp, or
+// 0 env entries such as macOS SIP 33-byte short buffers) by returning ok=false!
 func parseDarwinProcArgs2Env(buf []byte) ([]string, bool) {
 	if len(buf) < 4 {
 		return nil, false
 	}
 	argc := int(int32(binary.LittleEndian.Uint32(buf[:4])))
-	if argc < 0 || argc > 1<<16 {
+	if argc <= 0 || argc > 1<<16 {
 		return nil, false
 	}
 	pos := 4
-	// 1. Skip exec_path (NUL-terminated).
+	// 1. Skip exec_path (must be NUL-terminated).
 	nul := bytes.IndexByte(buf[pos:], 0)
-	if nul < 0 {
+	if nul <= 0 {
 		return nil, false
 	}
 	pos += nul
@@ -94,35 +96,44 @@ func parseDarwinProcArgs2Env(buf []byte) ([]string, bool) {
 	for pos < len(buf) && buf[pos] == 0 {
 		pos++
 	}
-	// 3. Skip EXACTLY argc NUL-terminated argv strings.
+	if pos >= len(buf) {
+		return nil, false
+	}
+	// 3. Skip EXACTLY argc NUL-terminated argv strings (every argv must be
+	// present and NUL-terminated; truncated buffers fail closed with ok=false!).
 	for i := 0; i < argc; i++ {
 		if pos >= len(buf) {
-			return nil, true
+			return nil, false
 		}
 		next := bytes.IndexByte(buf[pos:], 0)
 		if next < 0 {
-			return nil, true
+			return nil, false
 		}
 		pos += next + 1
 	}
-	// 4. Collect remaining NUL-terminated envp strings (stop at empty entry).
+	// 4. Skip optional NUL alignment padding between argv[argc-1] and envp[0].
 	for pos < len(buf) && buf[pos] == 0 {
 		pos++
 	}
+	if pos >= len(buf) {
+		// SIP-stripped / truncated short buffer (e.g. 33 bytes with 0 env entries).
+		return nil, false
+	}
+	// 5. Collect NUL-terminated envp strings; reject unterminated trailing entry.
 	var envp []string
 	for pos < len(buf) {
 		next := bytes.IndexByte(buf[pos:], 0)
 		if next < 0 {
-			if pos < len(buf) {
-				envp = append(envp, string(buf[pos:]))
-			}
-			break
+			return nil, false
 		}
 		if next == 0 {
 			break
 		}
 		envp = append(envp, string(buf[pos:pos+next]))
 		pos += next + 1
+	}
+	if len(envp) == 0 {
+		return nil, false
 	}
 	return envp, true
 }
@@ -159,7 +170,8 @@ func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]
 		}
 		raw, err := unix.SysctlRaw("kern.procargs2", pid)
 		if err != nil {
-			// Process may have exited concurrently or be an Apple SIP binary.
+			// Ignore EPERM/EACCES/ESRCH/EINVAL on unrelated system/SIP processes
+			// (tracked descendants are independently verified by (pid, startTime)).
 			continue
 		}
 		envp, ok := parseDarwinProcArgs2Env(raw)

@@ -98,6 +98,7 @@ type Session struct {
 	stopCh         chan struct{}
 	client         *Client
 	stopProc       func()
+	snapshotProc   func()
 	docFilter      func(uri string) bool
 	intentional    bool
 	restarts       []time.Time
@@ -380,21 +381,34 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		cleanupMu.Lock()
 		releaseGen = rg
 		cleanupMu.Unlock()
-		// P1-2: Re-check cancel/generation/trust immediately AFTER AcquireResources
-		// returns so revoking trust or stopping while paused in AcquireResources
-		// NEVER launches the child binary!
+		// P1-2 & P2-3: Re-check cancel/generation/trust immediately AFTER
+		// AcquireResources returns so revoking trust or canceling start ctx
+		// NEVER launches the child binary, AND reset state to StateStopped if
+		// ctx canceled without a concurrent Stop!
 		s.mu.Lock()
 		aborted := s.generation != gen || s.intentional || !s.isTrusted() || initCtx.Err() != nil
-		s.mu.Unlock()
+		wasSameGen := s.generation == gen && !s.intentional
 		if aborted {
-			initCancel()
-			s.mu.Lock()
 			if s.generation == gen {
 				s.startingCancel = nil
 				s.stopProc = nil
+				s.snapshotProc = nil
 			}
-			s.mu.Unlock()
+			if wasSameGen {
+				s.state = StateStopped
+				s.lastErr = nil
+			}
+		}
+		s.mu.Unlock()
+		if aborted {
+			initCancel()
 			finalizeGen()
+			if wasSameGen {
+				s.notifyState(StateStopped, nil)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+			}
 			return nil, ErrServerStopped
 		}
 	}
@@ -448,17 +462,22 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	s.stopProc = cleanupAndRelease
 	s.mu.Unlock()
 
-	// P1-2: Gate EVERY client callback (OnDiagnostics, OnLogMessage,
-	// OnShowMessage, OnConfiguration) by BOTH session generation AND current
-	// trust/non-stopped state so a dying/superseded connection (even after
-	// re-trust!) can NEVER leak stale config or fire workbench hooks!
+	// P1-2: Gate EVERY client callback AND outbound config push/reply by BOTH
+	// session generation AND exact client pointer AND current trust/non-stopped
+	// state so a dying/superseded connection (even after re-trusting gen 2!) can
+	// NEVER receive live config or fire workbench hooks!
+	var genClient atomic.Pointer[Client]
 	genActive := func() bool {
 		s.mu.Lock()
 		ok := s.generation == gen && !s.intentional && s.isTrusted()
+		if c := genClient.Load(); c != nil && s.client != c {
+			ok = false
+		}
 		s.mu.Unlock()
 		return ok
 	}
 	hooks := s.opts.Hooks
+	hooks.IsActive = genActive
 	origLog := hooks.OnLogMessage
 	hooks.OnLogMessage = func(serverID, msg string) {
 		if !genActive() {
@@ -546,7 +565,9 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		return nil, ErrServerStopped
 	}
 	s.client = client
+	genClient.Store(client)
 	s.stopProc = cleanupAndRelease
+	snapFn := s.snapshotProc
 	s.startingCancel = nil
 	s.procExitDone = procExitDone
 	s.state = StateRunning
@@ -562,12 +583,20 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	s.touchLocked()
 	s.mu.Unlock()
 
+	// P1-3: Capture live descendant (pid, startTime) immediately after initialize
+	// completes so if a child later execs into an Apple SIP binary (e.g. /bin/sleep)
+	// preserving its PID & startTime, ProcessTree keeps tracking and killing it!
+	if snapFn != nil {
+		snapFn()
+	}
+
 	s.appendLog(fmt.Sprintf("started %s (encoding=%s)", s.opts.Spec.ID, client.PositionEncoding()))
 	s.notifyState(StateRunning, nil)
 
-	// Push initial workspace configuration if configured (e.g. Python interpreter paths).
-	if s.opts.InitialConfiguration != nil {
-		if cfg := s.opts.InitialConfiguration(); cfg != nil {
+	// P1-2: Push initial workspace configuration ONLY if this exact (gen, client)
+	// is STILL current & trusted BOTH before and after InitialConfiguration()!
+	if s.opts.InitialConfiguration != nil && genActive() {
+		if cfg := s.opts.InitialConfiguration(); cfg != nil && genActive() {
 			_ = client.DidChangeConfiguration(ctx, cfg)
 		}
 	}
@@ -733,14 +762,17 @@ func (s *Session) unloadIfIdle(gen uint64) {
 	}
 	client := s.client
 	cleanup := s.stopProc
+	snapFn := s.snapshotProc
 	// P2-3: Idle unload is NOT an explicit user Stop or trust revocation!
 	// Advance generation (to filter late callbacks from the unloaded client)
 	// and close stopCh (so monitorCrash does not auto-restart), while leaving
 	// s.intentional=false so editing a document wakes the server cleanly!
 	s.generation++
+	idleGen := s.generation
 	s.state = StateIdle
 	s.client = nil
 	s.stopProc = nil
+	s.snapshotProc = nil
 	if s.stopCh != nil {
 		close(s.stopCh)
 		s.stopCh = nil
@@ -748,13 +780,23 @@ func (s *Session) unloadIfIdle(gen uint64) {
 	s.mu.Unlock()
 
 	s.appendLog(fmt.Sprintf("unloaded %s after %s idle", s.opts.Spec.ID, s.opts.IdleTimeout))
+	if snapFn != nil {
+		snapFn()
+	}
 	if client != nil {
 		_ = client.Shutdown(context.Background())
 	}
 	if cleanup != nil {
 		cleanup()
 	}
-	s.notifyState(StateIdle, nil)
+	// P2-3: Re-verify generation under lock before publishing StateIdle so a
+	// slow gen-1 idle teardown can NEVER overwrite gen-2 StateRunning!
+	s.mu.Lock()
+	stillIdle := s.generation == idleGen && s.state == StateIdle
+	s.mu.Unlock()
+	if stillIdle {
+		s.notifyState(StateIdle, nil)
+	}
 }
 
 // Restart resets crash-backoff history, stops any running instance, and starts fresh.
@@ -808,6 +850,7 @@ func (s *Session) StopAsync(shutdownCtx context.Context) <-chan struct{} {
 	initCancel := s.startingCancel
 	client := s.client
 	cleanup := s.stopProc
+	snapFn := s.snapshotProc
 	exitDone := s.procExitDone
 	pendingExits := make([]chan struct{}, 0, len(s.activeCleanups)+1)
 	if exitDone != nil {
@@ -821,6 +864,7 @@ func (s *Session) StopAsync(shutdownCtx context.Context) <-chan struct{} {
 	s.startingCancel = nil
 	s.client = nil
 	s.stopProc = nil
+	s.snapshotProc = nil
 	s.procExitDone = nil
 	if s.stopCh != nil {
 		close(s.stopCh)
@@ -854,6 +898,12 @@ func (s *Session) StopAsync(shutdownCtx context.Context) <-chan struct{} {
 	}
 	go func() {
 		defer close(realDone)
+		// P1-3: Capture descendant (pid, startTime) BEFORE sending shutdown so
+		// if the server closes stdio and execs into an Apple SIP binary (e.g.
+		// /bin/sleep) during shutdown, its exact identity is already tracked!
+		if snapFn != nil {
+			snapFn()
+		}
 		if client != nil {
 			_ = client.Shutdown(shutdownCtx)
 		}
@@ -980,6 +1030,11 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		return nil, nil, err
 	}
 	tree := procutil.AttachProcessTreeWithOptions(cmd, sentinel, sessionToken)
+	if tree != nil {
+		s.mu.Lock()
+		s.snapshotProc = tree.SnapshotDescendants
+		s.mu.Unlock()
+	}
 
 	// P1-D: Capture any detached setsid/setpgid descendants spawned right after
 	// launch while the launcher is still alive (before potential reparenting to PID 1).
@@ -1074,7 +1129,9 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 			}
 			<-stdoutEOF
 			// P1-3: Fail closed on ProcessUnknown — NEVER release generation
-			// shared refs while process/env enumeration is indeterminate!
+			// shared refs while our own process/env status is indeterminate!
+			// Use bounded backoff on ProcessUnknown instead of tight 25ms spin.
+			backoff := 25 * time.Millisecond
 			for tree != nil {
 				st := tree.AliveStatus()
 				if st == procutil.ProcessDead {
@@ -1082,8 +1139,14 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 				}
 				if st == procutil.ProcessAlive {
 					_ = tree.Kill()
+					backoff = 25 * time.Millisecond
+				} else if backoff < 250*time.Millisecond {
+					backoff *= 2
+					if backoff > 250*time.Millisecond {
+						backoff = 250 * time.Millisecond
+					}
 				}
-				time.Sleep(25 * time.Millisecond)
+				time.Sleep(backoff)
 			}
 		})
 	}

@@ -58,3 +58,59 @@ func TestParseDarwinProcArgs2EnvSeparatesArgvFromEnvp(t *testing.T) {
 		t.Fatalf("expected %q in envp, got %v", needle, envp2)
 	}
 }
+
+func TestParseDarwinProcArgs2EnvRejectsTruncatedAndMalformedBuffers(t *testing.T) {
+	u32 := func(v int32) []byte {
+		var b [4]byte
+		binary.LittleEndian.PutUint32(b[:], uint32(v))
+		return b[:]
+	}
+
+	cases := []struct {
+		name string
+		buf  []byte
+	}{
+		{
+			name: "short-header",
+			buf:  []byte{1, 0},
+		},
+		{
+			name: "argc-zero",
+			buf:  append(u32(0), []byte("/bin/echo\x00\x00\x00HOME=/tmp\x00\x00")...),
+		},
+		{
+			name: "argc-negative",
+			buf:  append(u32(-1), []byte("/bin/echo\x00\x00\x00HOME=/tmp\x00\x00")...),
+		},
+		{
+			name: "unterminated-exec-path",
+			buf:  append(u32(1), []byte("/bin/echo")...),
+		},
+		{
+			name: "argc-exceeds-available-argv",
+			buf:  append(u32(3), []byte("/bin/echo\x00\x00\x00echo\x00arg1\x00")...),
+		},
+		{
+			name: "unterminated-argv",
+			buf:  append(u32(1), []byte("/bin/echo\x00\x00\x00echo")...),
+		},
+		{
+			name: "unterminated-envp",
+			buf:  append(u32(1), []byte("/bin/echo\x00\x00\x00echo\x00HOME=/tmp")...),
+		},
+		{
+			name: "apple-sip-33-byte-zero-env",
+			// Matches macOS SIP /bin/sleep KERN_PROCARGS2 buffer: valid argc+exec_path+argv, 0 env entries.
+			buf: append(u32(1), []byte("/bin/sleep\x00\x00\x00\x00\x00/bin/sleep\x00\x00\x00\x00")...),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			envp, ok := parseDarwinProcArgs2Env(tc.buf)
+			if ok {
+				t.Fatalf("parseDarwinProcArgs2Env(%s) returned ok=true (envp=%v), want ok=false", tc.name, envp)
+			}
+		})
+	}
+}

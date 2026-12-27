@@ -242,6 +242,7 @@ type workbench struct {
 	activeRoutersMu                  sync.RWMutex
 	activeRouters                    map[*lsp.Router]struct{}
 	autoToolSyncForTest              bool
+	livePolicyRecomputeHookForTest   func(policyGen uint64)
 	onJDTLSResolveForTest            func()
 	extraAllowedDownloadHostsForTest []string
 	autoToolSyncDebounce             time.Duration

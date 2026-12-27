@@ -154,8 +154,12 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 
 	// Lazily load external library files when Include non-project items is toggled on,
 	// and cancel any in-flight external walk immediately if toggled back off.
+	// P2-1: Never `defer cancel()` inside the worker goroutine before cx.Post
+	// consumes the results; keep scanCtx alive until superseded, toggled off, or closed!
+	var extScanGen uint64
 	var cancelExtScan context.CancelFunc
 	cx.Cleanup(func() {
+		extScanGen++
 		if cancelExtScan != nil {
 			cancelExtScan()
 			cancelExtScan = nil
@@ -165,6 +169,7 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 		mode := search.mode.Get()
 		on := includeNonProject.Get()
 		if !on {
+			extScanGen++
 			if cancelExtScan != nil {
 				cancelExtScan()
 				cancelExtScan = nil
@@ -179,13 +184,14 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 			extFiles.Set(&extIndex{})
 			return
 		}
+		extScanGen++
+		myGen := extScanGen
 		if cancelExtScan != nil {
 			cancelExtScan()
 		}
 		scanCtx, cancel := context.WithCancel(cx.Context())
 		cancelExtScan = cancel
 		go func() {
-			defer cancel()
 			// Brief debounce so a rapid toggle on->off (e.g. accidental Double Shift)
 			// never launches a full external SDK filesystem walk.
 			select {
@@ -198,8 +204,13 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 				return
 			}
 			cx.Post(func() {
-				if scanCtx.Err() == nil && w.project.Get() == tree {
-					extFiles.Set(&extIndex{entries: entries})
+				if cx.Disposed() || extScanGen != myGen || scanCtx.Err() != nil || !includeNonProject.GetUntracked() || w.project.Get() != tree {
+					return
+				}
+				extFiles.Set(&extIndex{entries: entries})
+				if extScanGen == myGen && cancelExtScan != nil {
+					cancelExtScan()
+					cancelExtScan = nil
 				}
 			})
 		}()

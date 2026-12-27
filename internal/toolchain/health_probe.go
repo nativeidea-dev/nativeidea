@@ -101,9 +101,9 @@ func (m *Manager) verifyBinaryRuntimeHealth(ctx context.Context, binPath, stagin
 
 // runBoundedCommand executes a short-lived probe command in its own process
 // group/job with bounded stdout/stderr capture, a unique per-probe envp
-// session token (P2-1), and immediate fast pipe+group cleanup on context
-// cancellation or early exit (P2-05), cleaning up any detached-session helper
-// children within a tight bounded budget using zero-subprocess OS inspection.
+// session token (P2-1), and immediate bounded pipe+group+detached cleanup on
+// context cancellation or early root exit (P2-05, P2-2), using zero-subprocess
+// OS inspection without ever running unbounded context.Background() scans.
 func runBoundedCommand(ctx context.Context, name string, args []string, env []string) ([]byte, error) {
 	cmd := procutil.Command(name, args...)
 	procutil.ConfigureProcessGroup(cmd)
@@ -129,13 +129,29 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 		return nil, err
 	}
 	tree := procutil.AttachProcessTreeWithOptions(cmd, sentinel, token)
+	cleanupBudget := func() time.Duration {
+		budget := 120 * time.Millisecond
+		if dl, ok := ctx.Deadline(); ok {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				return 25 * time.Millisecond
+			}
+			if rem < budget {
+				budget = rem
+			}
+		}
+		if budget < 25*time.Millisecond {
+			budget = 25 * time.Millisecond
+		}
+		return budget
+	}
 	var killOnce sync.Once
 	killFast := func() {
 		killOnce.Do(func() {
 			if tree != nil {
-				_ = tree.KillGroupFast()
+				_, _ = tree.KillGroupFastBounded(procutil.ProbeForceKillExitCode, cleanupBudget())
 			}
-			if cmd.Process != nil {
+			if cmd.Process != nil && runtime.GOOS != "windows" {
 				_ = cmd.Process.Kill()
 			}
 		})
@@ -144,7 +160,7 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 	killDetached := func() {
 		detachedOnce.Do(func() {
 			if tree != nil {
-				_ = tree.KillBounded(120 * time.Millisecond)
+				_ = tree.KillBounded(cleanupBudget())
 			}
 		})
 	}
@@ -175,9 +191,10 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 
 	select {
 	case runErr := <-waitCh:
-		killFast()
-		// Clean up any detached-session helper children (e.g. setsid + close_fds=True)
-		// on early/error exit or whenever an open sentinel/token process may remain.
+		// Root has already exited; run a single bounded KillBounded pass covering
+		// both surviving same-group children (TestEightReap) and detached-session
+		// helpers without running two sequential full-table scans!
+		killOnce.Do(func() {})
 		killDetached()
 		return out.Bytes(), runErr
 	case <-ctx.Done():
@@ -310,11 +327,13 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			killFast: func() bool {
 				if tree != nil {
 					terminated, kErr := tree.KillGroupFastWithCode(procutil.ProbeForceKillExitCode)
-					if kErr == nil {
+					if kErr == nil || runtime.GOOS == "windows" {
+						// On Windows, NEVER fall back to c.Process.Kill() which hardcodes
+						// exit code 1 and bypasses ProbeForceKillExitCode (P2-5)!
 						return terminated
 					}
 				}
-				if c.Process != nil {
+				if c.Process != nil && runtime.GOOS != "windows" {
 					return c.Process.Kill() == nil
 				}
 				return false
@@ -368,13 +387,20 @@ func (h *execCmdHandle) recordExit(err error) {
 	h.exited.Store(true)
 }
 
+var errProbeWaitTimeout = errors.New("process did not exit after kill")
+
 // classifyProbeExitAbnormal distinguishes genuine spontaneous crashes (including
-// natural exit(1) on both Unix and Windows!) from an exit caused by the probe's
-// own post-grace force kill (SIGKILL/SIGTERM on Unix or ProbeForceKillExitCode
-// "NIDK" on Windows, P1-5).
+// natural exit(1) on both Unix and Windows AND unconfirmed/timed-out Wait results,
+// P1-5 & P2-5) from an exit caused by the probe's own post-grace force kill
+// (SIGKILL/SIGTERM on Unix or ProbeForceKillExitCode "NIDK" on Windows).
 func classifyProbeExitAbnormal(err error, forceKilled, killTerminated bool) bool {
 	if err == nil {
 		return false
+	}
+	// P2-5: An unconfirmed Wait timeout ("process did not exit after kill")
+	// MUST ALWAYS fail the health probe — never pass an unconfirmed exit!
+	if errors.Is(err, errProbeWaitTimeout) {
+		return true
 	}
 	// A voluntary non-zero exit code (e.g. exit status 1, explicitly excluding
 	// Windows ProbeForceKillExitCode) is NEVER caused by probe force-kill!
@@ -443,7 +469,7 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 			case err := <-h.waitCh:
 				h.recordExit(err)
 			case <-time.After(time.Second):
-				h.recordExit(errors.New("process did not exit after kill"))
+				h.recordExit(errProbeWaitTimeout)
 			}
 		}
 	})

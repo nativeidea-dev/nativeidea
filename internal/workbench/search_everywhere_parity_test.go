@@ -354,3 +354,59 @@ func TestSearchEverywhereNarrowAndWideCentering(t *testing.T) {
 		})
 	}
 }
+
+// TestSearchEverywhereIncludeNonProjectFindsExternalFilesAndClasses verifies P2-1:
+// Keeping "Include non-project items" toggled ON MUST deliver external library
+// files (Files tab) and external library classes (Classes tab) without
+// prematurely canceling scanCtx before cx.Post consumes the results, and toggling
+// it back OFF cancels cleanly.
+func TestSearchEverywhereIncludeNonProjectFindsExternalFilesAndClasses(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "se-ext-project")
+	extLib := filepath.Join(t.TempDir(), "orb-ext-lib")
+	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+	writeSearchFixture(t, extLib, "com/orb/OrbExternal.java", "package com.orb;\npublic class OrbExternalClass {\n    public void ping() {}\n}\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		_ = w.javaPreferences.Update(func(s javaSettings) javaSettings {
+			next := cloneJavaSettings(s)
+			next.Global.AttachedSources = append(next.Global.AttachedSources, extLib)
+			return next
+		})
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1280, 800))
+
+	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
+	app.Press("id:navigate.searchEverywhere")
+	const actionQuery = "id:find-action.query"
+	app.WaitFor(actionQuery, uiWait)
+
+	// 1. Toggle Include non-project ON on the All tab (where the checkbox lives),
+	//    then switch to Files tab -> OrbExternal.java MUST appear!
+	app.WaitFor("id:find-action.includeNonProject", uiWait)
+	app.Press("id:find-action.includeNonProject")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:find-action.includeNonProject").Props.Checked })
+	app.Press("role:tab Files")
+	app.Clear(actionQuery)
+	app.Type(actionQuery, "OrbExternal")
+	app.WaitFor("role:option OrbExternal.java >> nth=0", uiWait)
+
+	// 2. Classes tab with Include non-project ON -> OrbExternalClass MUST appear!
+	app.Press("role:tab Classes")
+	app.Clear(actionQuery)
+	app.Type(actionQuery, "OrbExternalClass")
+	app.WaitFor("role:option OrbExternalClass >> nth=0", uiWait)
+
+	// 3. Toggling Include non-project OFF removes external results cleanly.
+	app.Press("role:tab All")
+	app.WaitFor("id:find-action.includeNonProject", uiWait)
+	app.Press("id:find-action.includeNonProject")
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:find-action.includeNonProject").Props.Checked })
+	app.Press("role:tab Classes")
+	app.WaitForGone("role:option OrbExternalClass >> nth=0", uiWait)
+}

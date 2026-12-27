@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -321,20 +322,27 @@ func (pt *ProcessTree) mergeSnapshot(procs map[int]unixProcInfo, tokenMatches ma
 }
 
 // pgidBelongsToTree reports whether pt.pgid is verified to still belong to our
-// original root (pid, rootStart) OR to at least one verified tracked descendant
-// or verified envp session-token member currently in pt.pgid (P1-4).
+// original root (pid, rootStart) OR to at least one verified tracked descendant,
+// verified envp session-token member, OR same-group child whose group leader
+// (pid == pt.pgid) exited without being recycled (fixing TestEightReap same-group
+// SIP /bin/sleep cleanup while NEVER killing a recycled unrelated PGID, P1-4 & P2-2).
 func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatches map[int]string) bool {
 	if pt == nil || pt.pgid <= 0 {
 		return false
 	}
-	if rootInfo, ok := procs[pt.pgid]; ok && pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
-		return true
+	if rootInfo, ok := procs[pt.pgid]; ok {
+		if pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
+			return true
+		}
+		// Another unrelated process now holds pid == pt.pgid (PGID recycled!).
+		return false
 	}
 	pt.mu.Lock()
 	descs := make(map[int]string, len(pt.descendants))
 	for pid, start := range pt.descendants {
 		descs[pid] = start
 	}
+	eofCh := pt.sentinelEOF
 	pt.mu.Unlock()
 
 	for pid, wantStart := range descs {
@@ -347,12 +355,58 @@ func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatche
 			return true
 		}
 	}
+	// Root leader (pid == pt.pgid) has exited and NO new process has reused
+	// pid == pt.pgid! In POSIX/XNU/Linux, pgid stays reserved while any child
+	// from our original process group remains alive. Verify same UID and
+	// startTime >= pt.rootStart (and reasonable proximity or open sentinel) so
+	// same-group SIP binaries (e.g. /bin/sleep in TestEightReap) are reaped
+	// cleanly while stale recycled PGIDs are never touched!
+	if pt.rootStart != "" {
+		selfUID := uint32(os.Getuid())
+		sentinelOpen := false
+		if eofCh != nil {
+			select {
+			case <-eofCh:
+			default:
+				sentinelOpen = true
+			}
+		}
+		for pid, info := range procs {
+			if pid == pt.pgid || info.pgid != pt.pgid {
+				continue
+			}
+			if info.uid != 0 && info.uid != selfUID {
+				continue
+			}
+			if sentinelOpen || info.ppid == pt.pgid || unixStartTimeAtOrAfter(info.start, pt.rootStart) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+func unixStartTimeAtOrAfter(candidate, rootStart string) bool {
+	if candidate == "" || rootStart == "" {
+		return false
+	}
+	parseNum := func(s string) (float64, bool) {
+		v, err := strconv.ParseFloat(s, 64)
+		return v, err == nil
+	}
+	c, ok1 := parseNum(candidate)
+	r, ok2 := parseNum(rootStart)
+	if !ok1 || !ok2 {
+		return false
+	}
+	// Child must have started at or after root (allowing tiny clock jitter) and
+	// reject bogus synthetic stale timestamps like "0.000001".
+	return r > 1.0 && c+0.05 >= r
 }
 
 // KillGroupFast immediately terminates ONLY the verified direct Unix process
 // group (-pgid) after verifying root/member identity (preventing PGID-reuse
-// mis-kills, P1-4) with zero subprocess overhead (P1-05, P2-05).
+// mis-kills, P1-4) with bounded enumeration overhead (P1-05, P2-05, P2-2).
 func (pt *ProcessTree) KillGroupFast() error {
 	_, err := pt.KillGroupFastWithCode(ProbeForceKillExitCode)
 	return err
@@ -360,36 +414,67 @@ func (pt *ProcessTree) KillGroupFast() error {
 
 // KillGroupFastWithCode verifies root/member ownership of -pgid and sends
 // SIGKILL, returning terminated=true if a verified live process group was signaled.
-func (pt *ProcessTree) KillGroupFastWithCode(_ uint32) (bool, error) {
+// Uses a bounded timeout context so early root exit NEVER blocks unboundedly
+// on slow proc enumeration (P2-2).
+func (pt *ProcessTree) KillGroupFastWithCode(code uint32) (bool, error) {
+	return pt.KillGroupFastBounded(code, 120*time.Millisecond)
+}
+
+// KillGroupFastBounded verifies root/member ownership of -pgid within timeout
+// and sends SIGKILL.
+func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bool, error) {
 	if pt == nil || pt.pgid <= 0 {
 		return false, nil
 	}
 	// Fast single-PID kernel lookup (<50µs, zero subprocesses, bypasses full-table enum hook).
-	if rootInfo, ok, err := lookupUnixProc(pt.pgid); err == nil && ok && pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
-		kErr := syscall.Kill(-pt.pgid, syscall.SIGKILL)
-		if errors.Is(kErr, syscall.ESRCH) {
-			return false, nil
+	if rootInfo, ok, err := lookupUnixProc(pt.pgid); err == nil && ok {
+		if pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
+			kErr := syscall.Kill(-pt.pgid, syscall.SIGKILL)
+			if errors.Is(kErr, syscall.ESRCH) {
+				return false, nil
+			}
+			return kErr == nil, kErr
 		}
-		return kErr == nil, kErr
+		// Root PID was reused by a different process — NEVER signal -pgid!
+		return false, nil
 	}
 
-	// Root already exited or its PID was reused — check tracked members / envp
-	// token before touching -pgid so we NEVER kill an unrelated recycled PGID!
+	// Root already exited — check bounded proc table for verified same-group
+	// members (e.g. TestEightReap same-group /bin/sleep) without blocking!
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	pt.mu.Lock()
-	hasDescs := len(pt.descendants) > 0
 	token := pt.sessionToken
 	pt.mu.Unlock()
-	if !hasDescs && token == "" {
-		return false, nil
+
+	type fastScanRes struct {
+		procs  map[int]unixProcInfo
+		tokens map[int]string
+		err    error
 	}
-	ctx := context.Background()
-	procs, err := listUnixProcsOS(ctx)
-	if err != nil {
-		return false, nil
-	}
+	scanCh := make(chan fastScanRes, 1)
+	go func() {
+		procs, err := listUnixProcsOS(ctx)
+		var tm map[int]string
+		if err == nil && token != "" {
+			tm, _ = findProcsBySessionTokenOS(ctx, token, procs)
+		}
+		scanCh <- fastScanRes{procs: procs, tokens: tm, err: err}
+	}()
+	var procs map[int]unixProcInfo
 	var tokenMatches map[int]string
-	if token != "" {
-		tokenMatches, _ = findProcsBySessionTokenOS(ctx, token, procs)
+	select {
+	case res := <-scanCh:
+		if res.err != nil {
+			return false, nil
+		}
+		procs, tokenMatches = res.procs, res.tokens
+	case <-ctx.Done():
+		return false, nil
 	}
 	if !pt.pgidBelongsToTree(procs, tokenMatches) {
 		return false, nil

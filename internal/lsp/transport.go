@@ -27,7 +27,7 @@ func (e *RPCError) Error() string {
 }
 
 const (
-	CodeMethodNotFound = -32601
+	CodeMethodNotFound   = -32601
 	CodeRequestCancelled = -32800
 	CodeContentModified  = -32801
 )
@@ -311,6 +311,11 @@ func (c *Conn) handleIncoming(msg rpcMessage, hasID bool) {
 	}
 	res, err := c.handler(c.readCtx, msg.Method, msg.Params, hasID)
 	if !hasID {
+		return
+	}
+	// P1-2: When a handler aborts with ErrServerStopped (superseded or revoked
+	// generation), drop the reply without writing any bytes onto the old client!
+	if errors.Is(err, ErrServerStopped) {
 		return
 	}
 	reply := rpcMessage{JSONRPC: "2.0", ID: msg.ID}

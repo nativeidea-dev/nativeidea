@@ -235,6 +235,103 @@ func (c *languageToolsDiscoveryCache) finish(gen uint64, snap languageToolsSnaps
 	return true
 }
 
+func (c *languageToolsDiscoveryCache) isCurrent(gen uint64) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen == gen
+}
+
+func (c *languageToolsDiscoveryCache) patch(root, id string, res toolchain.Resolution, isDebugger bool) {
+	if c == nil || id == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Bump generation so any in-flight discovery started before this action
+	// cannot overwrite the patched snapshot with stale pre-action data.
+	c.gen++
+	c.inFlightKey = ""
+	if c.snap.root != root {
+		return
+	}
+	if isDebugger {
+		next := maps.Clone(c.snap.debuggerResolutions)
+		if next == nil {
+			next = make(map[string]toolchain.Resolution, 1)
+		}
+		next[id] = res
+		c.snap.debuggerResolutions = next
+	} else {
+		next := maps.Clone(c.snap.lspResolutions)
+		if next == nil {
+			next = make(map[string]toolchain.Resolution, 1)
+		}
+		next[id] = res
+		c.snap.lspResolutions = next
+	}
+	// Clear cache key/timestamp so the next full discovery refreshes all
+	// tools/badges while preserving the freshly patched resolution immediately.
+	c.snap.key = ""
+	c.snap.at = time.Time{}
+}
+
+func resolveLSPToolOptions(
+	root string,
+	spec lsp.ServerSpec,
+	projectScope bool,
+	globalOverrides map[string]lsp.ServerConfig,
+	projectOverrides map[string]lsp.ServerConfig,
+	bridged map[string]lsp.ServerConfig,
+) toolchain.ResolveOptions {
+	opts := toolchain.ResolveOptions{ProjectRoot: root}
+	if g, ok := globalOverrides[spec.ID]; ok {
+		if g.Mode != "" {
+			opts.Mode = g.Mode
+		}
+		opts.GlobalCustomPath = g.CustomPath
+	}
+	if bCfg, ok := bridged[spec.ID]; ok {
+		if bCfg.Mode != "" && opts.Mode == "" {
+			opts.Mode = bCfg.Mode
+		}
+		if bCfg.CustomPath != "" {
+			opts.ProjectCustomPath = bCfg.CustomPath
+		}
+	}
+	if projectScope {
+		if p, ok := projectOverrides[spec.ID]; ok {
+			if p.Mode != "" {
+				opts.Mode = p.Mode
+			}
+			if p.CustomPath != "" {
+				opts.ProjectCustomPath = p.CustomPath
+			}
+		}
+	}
+	if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
+		if filepath.IsAbs(spec.Command) {
+			opts.GlobalCustomPath = spec.Command
+		}
+	}
+	return opts
+}
+
+func resolveDebuggerToolOptions(root, toolID string, dbgSnap debuggerGeneralSettingsDraft) toolchain.ResolveOptions {
+	globalCustom := debuggerPrefCustomPath(dbgSnap.Global, toolID)
+	projectCustom := ""
+	if root != "" && dbgSnap.ProjectOverride {
+		projectCustom = debuggerPrefCustomPath(dbgSnap.Project, toolID)
+	}
+	return toolchain.ResolveOptions{
+		GlobalCustomPath:  globalCustom,
+		ProjectCustomPath: projectCustom,
+		ProjectRoot:       root,
+	}
+}
+
 func detectProjectRootEntriesFromDisk(root string, openPaths []string, openTypes map[string]bool) (files map[string]bool, exts map[string]bool) {
 	files = make(map[string]bool, len(openPaths)+16)
 	exts = make(map[string]bool, len(openTypes)+len(openPaths)+8)
@@ -529,6 +626,48 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		return w.lspCatalog(draft.Get().Global.CustomServers)
 	}
 
+	type toolResolveInputs struct {
+		root             string
+		allSpecs         []lsp.ServerSpec
+		globalOverrides  map[string]lsp.ServerConfig
+		projectOverrides map[string]lsp.ServerConfig
+		projectScope     bool
+		bridgeInputs     lspBridgeInputs
+		dbgSnap          debuggerGeneralSettingsDraft
+	}
+	captureResolveInputs := func(dr languageServersDraft, dbgDr debuggerGeneralSettingsDraft) toolResolveInputs {
+		toolsDir := w.toolchainManager().ToolsDir()
+		normGlobal := normalizeLSPGlobalPreferencesForToolsDir(dr.Global, toolsDir)
+		normProject := normalizeLSPProjectPreferencesForToolsDir(dr.Project, toolsDir)
+		dbgSnap := cloneDebuggerGeneralSettingsDraft(dbgDr)
+		dbgSnap.Global = normalizeDebuggerGeneralPreferencesForToolsDir(dbgSnap.Global, toolsDir)
+		dbgSnap.Project = normalizeDebuggerGeneralPreferencesForToolsDir(dbgSnap.Project, toolsDir)
+		return toolResolveInputs{
+			root:             d.projectRoot,
+			allSpecs:         w.lspCatalog(normGlobal.CustomServers),
+			globalOverrides:  cloneLSPServerConfigMap(normGlobal.Overrides),
+			projectOverrides: cloneLSPServerConfigMap(normProject.Overrides),
+			projectScope:     dr.ProjectScope,
+			bridgeInputs:     w.snapshotLSPBridgeInputs(d.projectRoot),
+			dbgSnap:          dbgSnap,
+		}
+	}
+	resolveSingleToolOffThread := func(mgr *toolchain.Manager, inputs toolResolveInputs, toolID string, toolSpec toolchain.ToolSpec, isDebugger bool) toolchain.Resolution {
+		if isDebugger {
+			return mgr.Resolve(toolSpec, resolveDebuggerToolOptions(inputs.root, toolSpec.ID, inputs.dbgSnap))
+		}
+		_, bridged := resolveBridgedLSPSelection(inputs.root, "", inputs.bridgeInputs, nil, cloneLSPServerConfigMap(inputs.projectOverrides))
+		spec := lsp.ServerSpec{ID: toolID, ToolID: toolSpec.ID}
+		for _, candidate := range inputs.allSpecs {
+			if candidate.ID == toolID {
+				spec = candidate
+				break
+			}
+		}
+		opts := resolveLSPToolOptions(inputs.root, spec, inputs.projectScope, inputs.globalOverrides, inputs.projectOverrides, bridged)
+		return mgr.Resolve(toolSpec, opts)
+	}
+
 	triggerDiscovery := func(force bool) {
 		dr := draft.GetUntracked()
 		dbgDr := dbgDraft.GetUntracked()
@@ -548,83 +687,34 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 
 		// Snapshot all pure-memory inputs on the UI goroutine before launching the worker.
 		mgr := w.toolchainManager()
-		toolsDir := mgr.ToolsDir()
-		normGlobal := normalizeLSPGlobalPreferencesForToolsDir(dr.Global, toolsDir)
-		normProject := normalizeLSPProjectPreferencesForToolsDir(dr.Project, toolsDir)
-		allSpecs := w.lspCatalog(normGlobal.CustomServers)
-		globalOverrides := cloneLSPServerConfigMap(normGlobal.Overrides)
-		projectOverrides := cloneLSPServerConfigMap(normProject.Overrides)
-		projectScope := dr.ProjectScope
-		bridgeInputs := w.snapshotLSPBridgeInputs(d.projectRoot)
-		dbgSnap := cloneDebuggerGeneralSettingsDraft(dbgDr)
-		dbgSnap.Global = normalizeDebuggerGeneralPreferencesForToolsDir(dbgSnap.Global, toolsDir)
-		dbgSnap.Project = normalizeDebuggerGeneralPreferencesForToolsDir(dbgSnap.Project, toolsDir)
-		root := d.projectRoot
+		inputs := captureResolveInputs(dr, dbgDr)
 		pathsCopy := slices.Clone(openPaths)
 		typesCopy := maps.Clone(openTypes)
-		toolSpecs := make(map[string]toolchain.ToolSpec, len(allSpecs))
-		for _, spec := range allSpecs {
+		toolSpecs := make(map[string]toolchain.ToolSpec, len(inputs.allSpecs))
+		for _, spec := range inputs.allSpecs {
 			toolSpecs[spec.ID] = w.toolSpecForLSP(spec)
 		}
 
 		discovering.Set(true)
 		go func() {
-			rootFiles, rootExts := detectProjectRootEntriesFromDisk(root, pathsCopy, typesCopy)
-			_, bridged := resolveBridgedLSPSelection(root, "", bridgeInputs, nil, cloneLSPServerConfigMap(projectOverrides))
+			rootFiles, rootExts := detectProjectRootEntriesFromDisk(inputs.root, pathsCopy, typesCopy)
+			_, bridged := resolveBridgedLSPSelection(inputs.root, "", inputs.bridgeInputs, nil, cloneLSPServerConfigMap(inputs.projectOverrides))
 
-			lspRes := make(map[string]toolchain.Resolution, len(allSpecs))
-			for _, spec := range allSpecs {
-				opts := toolchain.ResolveOptions{ProjectRoot: root}
-				if g, ok := globalOverrides[spec.ID]; ok {
-					if g.Mode != "" {
-						opts.Mode = g.Mode
-					}
-					opts.GlobalCustomPath = g.CustomPath
-				}
-				if bCfg, ok := bridged[spec.ID]; ok {
-					if bCfg.Mode != "" && opts.Mode == "" {
-						opts.Mode = bCfg.Mode
-					}
-					if bCfg.CustomPath != "" {
-						opts.ProjectCustomPath = bCfg.CustomPath
-					}
-				}
-				if projectScope {
-					if p, ok := projectOverrides[spec.ID]; ok {
-						if p.Mode != "" {
-							opts.Mode = p.Mode
-						}
-						if p.CustomPath != "" {
-							opts.ProjectCustomPath = p.CustomPath
-						}
-					}
-				}
-				if spec.Custom && spec.Command != "" && opts.ProjectCustomPath == "" && opts.GlobalCustomPath == "" {
-					if filepath.IsAbs(spec.Command) {
-						opts.GlobalCustomPath = spec.Command
-					}
-				}
+			lspRes := make(map[string]toolchain.Resolution, len(inputs.allSpecs))
+			for _, spec := range inputs.allSpecs {
+				opts := resolveLSPToolOptions(inputs.root, spec, inputs.projectScope, inputs.globalOverrides, inputs.projectOverrides, bridged)
 				lspRes[spec.ID] = mgr.Resolve(toolSpecs[spec.ID], opts)
 			}
 
 			dbgRes := make(map[string]toolchain.Resolution, len(debuggerEntries))
 			for _, entry := range debuggerEntries {
 				spec := debuggerToolSpec(entry.ToolID)
-				globalCustom := debuggerPrefCustomPath(dbgSnap.Global, entry.ToolID)
-				projectCustom := ""
-				if root != "" && dbgSnap.ProjectOverride {
-					projectCustom = debuggerPrefCustomPath(dbgSnap.Project, entry.ToolID)
-				}
-				dbgRes[entry.ToolID] = mgr.Resolve(spec, toolchain.ResolveOptions{
-					GlobalCustomPath:  globalCustom,
-					ProjectCustomPath: projectCustom,
-					ProjectRoot:       root,
-				})
+				dbgRes[entry.ToolID] = mgr.Resolve(spec, resolveDebuggerToolOptions(inputs.root, entry.ToolID, inputs.dbgSnap))
 			}
 
 			nextSnap := languageToolsSnapshot{
 				key:                 key,
-				root:                root,
+				root:                inputs.root,
 				rootFiles:           rootFiles,
 				rootExts:            rootExts,
 				lspResolutions:      lspRes,
@@ -637,6 +727,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			}
 			cx.Post(func() {
 				if cx.Disposed() || w.disposed || w.settings != d {
+					return
+				}
+				if !w.lsToolsCache.isCurrent(gen) {
 					return
 				}
 				discoverySnap.Set(nextSnap)
@@ -1263,6 +1356,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		statusMsg.Set(tr.SettingsLanguageServersInstalling())
 		mgr := w.toolchainManager()
 		ctx := w.workbenchContext()
+		inputs := captureResolveInputs(draft.GetUntracked(), dbgDraft.GetUntracked())
 		go func() {
 			var (
 				lastStage string
@@ -1290,9 +1384,11 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			}
 			var updatedRes toolchain.Resolution
 			if err == nil {
-				updatedRes = mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: d.projectRoot})
+				updatedRes = resolveSingleToolOffThread(mgr, inputs, toolID, toolSpec, isDebugger)
+				w.lsToolsCache.patch(inputs.root, toolID, updatedRes, isDebugger)
+			} else {
+				w.invalidateLanguageToolsCache()
 			}
-			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
 					return
@@ -1302,7 +1398,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				} else {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if cx.Disposed() || w.settings != d {
+			})
+			cx.Post(func() {
+				if cx.Disposed() || w.disposed || w.settings != d {
 					return
 				}
 				if err == nil {
@@ -1329,6 +1427,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		statusIsErr.Set(false)
 		statusMsg.Set("")
 		mgr := w.toolchainManager()
+		inputs := captureResolveInputs(draft.GetUntracked(), dbgDraft.GetUntracked())
 		go func() {
 			state, err := mgr.Rollback(toolSpec.ID)
 			if toolSpec.ID == "java-debug" {
@@ -1336,9 +1435,11 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			}
 			var updatedRes toolchain.Resolution
 			if err == nil {
-				updatedRes = mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: d.projectRoot})
+				updatedRes = resolveSingleToolOffThread(mgr, inputs, toolID, toolSpec, isDebugger)
+				w.lsToolsCache.patch(inputs.root, toolID, updatedRes, isDebugger)
+			} else {
+				w.invalidateLanguageToolsCache()
 			}
-			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
 					return
@@ -1348,7 +1449,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				} else {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if cx.Disposed() || w.settings != d {
+			})
+			cx.Post(func() {
+				if cx.Disposed() || w.disposed || w.settings != d {
 					return
 				}
 				if err == nil {
@@ -1375,6 +1478,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		statusIsErr.Set(false)
 		statusMsg.Set("")
 		mgr := w.toolchainManager()
+		inputs := captureResolveInputs(draft.GetUntracked(), dbgDraft.GetUntracked())
 		go func() {
 			err := mgr.Uninstall(toolSpec.ID)
 			if toolSpec.ID == "java-debug" {
@@ -1382,9 +1486,11 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			}
 			var updatedRes toolchain.Resolution
 			if err == nil {
-				updatedRes = mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: d.projectRoot})
+				updatedRes = resolveSingleToolOffThread(mgr, inputs, toolID, toolSpec, isDebugger)
+				w.lsToolsCache.patch(inputs.root, toolID, updatedRes, isDebugger)
+			} else {
+				w.invalidateLanguageToolsCache()
 			}
-			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
 					return
@@ -1394,7 +1500,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				} else {
 					w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				}
-				if cx.Disposed() || w.settings != d {
+			})
+			cx.Post(func() {
+				if cx.Disposed() || w.disposed || w.settings != d {
 					return
 				}
 				if err == nil {
@@ -1474,7 +1582,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				}
 				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 				w.debuggerRevision.Update(func(n uint64) uint64 { return n + 1 })
-				if cx.Disposed() || w.settings != d {
+			})
+			cx.Post(func() {
+				if cx.Disposed() || w.disposed || w.settings != d {
 					return
 				}
 				checkingUpdates.Set(false)

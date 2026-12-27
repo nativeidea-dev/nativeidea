@@ -143,9 +143,12 @@ type windowsPinnedProc struct {
 
 // ProcessTree tracks a Windows child process tree via a Win32 Job Object
 // configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, falling back to pinned
-// OpenProcess handles + GetProcessTimes creation-time verification (preventing
-// PID-reuse mis-kills and Close() nil-map races, P1-4).
+// OpenProcess handles + GetProcessTimes creation-time verification.
+// handleMu (RWMutex) synchronizes ALL Win32 HANDLE API calls (RLock) against
+// Close() (Lock) so CloseHandle NEVER closes a handle while another goroutine
+// is actively invoking Win32 APIs on it (P1-4, P2-5).
 type ProcessTree struct {
+	handleMu       sync.RWMutex
 	mu             sync.Mutex
 	closed         bool
 	pid            int
@@ -215,11 +218,15 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, _ *SentinelPipe, _ string) *Pro
 
 // SnapshotDescendants opens pinned OpenProcess handles (with creation-time
 // verification) for current Windows descendant PIDs when Job Object assignment
-// is unavailable. Synchronized against Close() so it NEVER writes to a nil map (P1-4).
+// is unavailable. Synchronized against Close() via handleMu.RLock() so it NEVER
+// uses a closed handle or writes to a nil map (P1-4, P2-5).
 func (pt *ProcessTree) SnapshotDescendants() {
 	if pt == nil || pt.pid <= 0 {
 		return
 	}
+	pt.handleMu.RLock()
+	defer pt.handleMu.RUnlock()
+
 	pt.mu.Lock()
 	if pt.closed || pt.job != 0 {
 		pt.mu.Unlock()
@@ -298,12 +305,20 @@ func (pt *ProcessTree) KillGroupFast() error {
 }
 
 // KillGroupFastWithCode terminates the Win32 Job Object or verified pinned root
-// handle using the caller-specified exit code (e.g. ProbeForceKillExitCode for
-// health probes, P1-5), returning terminated=true if a live target was killed.
+// handle using exitCode (e.g. ProbeForceKillExitCode for health probes, P1-5),
+// holding handleMu.RLock() throughout so Close() cannot race CloseHandle (P2-5).
 func (pt *ProcessTree) KillGroupFastWithCode(exitCode uint32) (bool, error) {
+	return pt.KillGroupFastBounded(exitCode, 0)
+}
+
+// KillGroupFastBounded matches the cross-platform ProcessTree interface.
+func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, _ time.Duration) (bool, error) {
 	if pt == nil {
 		return false, nil
 	}
+	pt.handleMu.RLock()
+	defer pt.handleMu.RUnlock()
+
 	pt.mu.Lock()
 	if pt.closed {
 		pt.mu.Unlock()
@@ -316,12 +331,12 @@ func (pt *ProcessTree) KillGroupFastWithCode(exitCode uint32) (bool, error) {
 	pt.mu.Unlock()
 
 	if job != 0 {
-		wasAlive := pt.AliveStatus() == ProcessAlive
+		wasAlive := pt.aliveStatusRLocked() == ProcessAlive
 		ok, _, callErr := procTerminateJobObject.Call(uintptr(job), uintptr(exitCode))
 		if ok != 0 {
 			return wasAlive, nil
 		}
-		if pt.AliveStatus() == ProcessDead {
+		if pt.aliveStatusRLocked() == ProcessDead {
 			return false, nil
 		}
 		return false, callErr
@@ -342,12 +357,16 @@ func (pt *ProcessTree) KillBounded(_ time.Duration) error {
 }
 
 // Kill forcefully terminates the tracked Windows Job Object or every pinned,
-// creation-time-verified OpenProcess handle (preventing PID-reuse mis-kills).
+// creation-time-verified OpenProcess handle (preventing PID-reuse mis-kills
+// and synchronized against Close() via handleMu.RLock(), P2-5).
 func (pt *ProcessTree) Kill() error {
 	if pt == nil {
 		return nil
 	}
 	pt.SnapshotDescendants()
+
+	pt.handleMu.RLock()
+	defer pt.handleMu.RUnlock()
 
 	pt.mu.Lock()
 	if pt.closed {
@@ -367,7 +386,7 @@ func (pt *ProcessTree) Kill() error {
 
 	if job != 0 {
 		ok, _, callErr := procTerminateJobObject.Call(uintptr(job), 1)
-		if ok != 0 || pt.AliveStatus() == ProcessDead {
+		if ok != 0 || pt.aliveStatusRLocked() == ProcessDead {
 			return nil
 		}
 		// Only fall back to taskkill /PID if pinned root handle still verifies
@@ -397,12 +416,18 @@ func (pt *ProcessTree) Kill() error {
 }
 
 // AliveStatus queries the Win32 Job Object's active process count or pinned,
-// creation-time-verified OpenProcess handles — returning ProcessUnknown if the
-// Job Object query fails unexpectedly (fail-closed, P1-3 & P1-4).
+// creation-time-verified OpenProcess handles under handleMu.RLock() so Close()
+// never closes handles mid-query (P1-3, P1-4, P2-5).
 func (pt *ProcessTree) AliveStatus() AliveStatus {
 	if pt == nil {
 		return ProcessDead
 	}
+	pt.handleMu.RLock()
+	defer pt.handleMu.RUnlock()
+	return pt.aliveStatusRLocked()
+}
+
+func (pt *ProcessTree) aliveStatusRLocked() AliveStatus {
 	pt.mu.Lock()
 	if pt.closed {
 		pt.mu.Unlock()
@@ -455,12 +480,15 @@ func (pt *ProcessTree) Alive() bool {
 	return pt.AliveStatus() != ProcessDead
 }
 
-// Close marks the ProcessTree closed under lock (preventing concurrent
-// SnapshotDescendants from panicking on a nil map, P1-4) and closes all handles.
+// Close acquires handleMu.Lock() (waiting for any in-flight Win32 handle calls
+// to finish!) and closes all Win32 handles safely with zero UAF/race (P1-4, P2-5).
 func (pt *ProcessTree) Close() error {
 	if pt == nil {
 		return nil
 	}
+	pt.handleMu.Lock()
+	defer pt.handleMu.Unlock()
+
 	pt.mu.Lock()
 	if pt.closed {
 		pt.mu.Unlock()
