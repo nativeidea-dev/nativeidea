@@ -67,7 +67,7 @@ func findProcsBySessionTokenOS(ctx context.Context, token string, _ map[int]unix
 	return nil, errors.New("envp session-token inspection unsupported on this unix target")
 }
 
-func findProcsHoldingPipesFastOS(_ context.Context, _ int, _, _ *os.File) (map[int]string, error) {
+func findProcsHoldingPipesFastOS(_ context.Context, _ int, _ string, _, _ *os.File) (map[int]string, error) {
 	return nil, nil
 }
 

@@ -5,6 +5,7 @@ package procutil
 import (
 	"context"
 	"errors"
+	"os"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -247,5 +248,55 @@ func TestRound17WindowsP2_DStrictPerStepDeadlineChecks(t *testing.T) {
 	confirmed, err := pt.KillBoundedConfirmed(15 * time.Millisecond)
 	if confirmed || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("P2-D: overdue KillBoundedConfirmed = (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+	}
+}
+
+// TestRound17WindowsProtectedSelfAndParentPID verifies defense-in-depth on
+// Windows: snapshotDescendantsBounded MUST NEVER open or track os.Getpid() or
+// os.Getppid() even if reported by Toolhelp.
+func TestRound17WindowsProtectedSelfAndParentPID(t *testing.T) {
+	restoreWinHooks(t)
+
+	rootH := syscall.Handle(0x4001)
+	rootCT := syscall.Filetime{LowDateTime: 444, HighDateTime: 4}
+	selfPID := os.Getpid()
+	ppid := os.Getppid()
+	var openedForbidden atomic.Int32
+
+	winOpenProcessFn = func(da uint32, inherit bool, pid uint32) (syscall.Handle, error) {
+		if int(pid) == selfPID || (ppid > 0 && int(pid) == ppid) {
+			openedForbidden.Add(1)
+			return syscall.Handle(0x4999), nil
+		}
+		return 0, errInvalidParameter
+	}
+	winCloseHandleFn = func(syscall.Handle) error { return nil }
+	winGetProcessTimesFn = func(h syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+		*ct = rootCT
+		return nil
+	}
+	winWaitForSingleObjFn = func(syscall.Handle, uint32) (uint32, error) {
+		return waitTimeout, nil
+	}
+	winTakeToolhelpFn = func(time.Time) (map[int][]int, error) {
+		return map[int][]int{9001: {selfPID, ppid, 0}}, nil
+	}
+
+	pt := &ProcessTree{
+		pid:                9001,
+		rootHandle:         rootH,
+		rootCreateTime:     rootCT,
+		hasRootCT:          true,
+		descHandles:        make(map[int]windowsPinnedProc),
+		unresolvedChildren: make(map[int]error),
+	}
+	if err := pt.snapshotDescendantsBounded(time.Now().Add(time.Second)); err != nil {
+		t.Fatalf("snapshotDescendantsBounded error: %v", err)
+	}
+	if openedForbidden.Load() != 0 {
+		t.Fatalf("Windows defense-in-depth violated: opened self/parent PID %d times!", openedForbidden.Load())
+	}
+	if len(pt.descHandles) != 0 {
+		t.Fatalf("expected 0 descHandles for self/parent PIDs, got %d", len(pt.descHandles))
 	}
 }

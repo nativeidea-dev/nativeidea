@@ -280,10 +280,23 @@ func AttachProcessTreeWithSentinel(cmd *exec.Cmd, _ *SentinelPipe) *ProcessTree 
 	return AttachProcessTreeWithOptions(cmd, nil, "")
 }
 
+func isProtectedWindowsPID(pid int) bool {
+	if pid <= 0 {
+		return true
+	}
+	if pid == os.Getpid() {
+		return true
+	}
+	if ppid := os.Getppid(); ppid > 0 && pid == ppid {
+		return true
+	}
+	return false
+}
+
 // AttachProcessTreeWithOptions attaches a Windows Job Object and opens a pinned
 // root process handle with recorded creation time as a PID-reuse-safe fallback.
 func AttachProcessTreeWithOptions(cmd *exec.Cmd, _ *SentinelPipe, _ string) *ProcessTree {
-	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+	if cmd == nil || cmd.Process == nil || isProtectedWindowsPID(cmd.Process.Pid) {
 		return nil
 	}
 	pt := &ProcessTree{
@@ -747,6 +760,9 @@ func (pt *ProcessTree) snapshotDescendantsBounded(deadline time.Time) error {
 					firstErr = context.DeadlineExceeded
 				}
 				break
+			}
+			if isProtectedWindowsPID(child) {
+				continue
 			}
 			if _, seen := visited[child]; seen {
 				continue
@@ -1897,7 +1913,7 @@ func (pt *ProcessTree) Close() error {
 }
 
 func taskkillTreeBounded(pid int, timeout time.Duration) error {
-	if pid <= 0 {
+	if isProtectedWindowsPID(pid) {
 		return nil
 	}
 	if timeout <= 0 {

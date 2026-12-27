@@ -66,8 +66,73 @@ func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
 	return info, ok
 }
 
+func linuxProcTGID(pid int) (int, bool) {
+	if pid <= 1 {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range bytes.Split(b, []byte{'\n'}) {
+		if bytes.HasPrefix(line, []byte("Tgid:")) {
+			s := strings.TrimSpace(string(line[len("Tgid:"):]))
+			tgid, convErr := strconv.Atoi(s)
+			return tgid, convErr == nil && tgid > 0
+		}
+	}
+	return 0, false
+}
+
+func linuxFDHasPeerAccessMode(pid int, fdName string, wantWrite bool) bool {
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "fdinfo", fdName))
+	if err != nil {
+		return false
+	}
+	for _, line := range bytes.Split(b, []byte{'\n'}) {
+		if bytes.HasPrefix(line, []byte("flags:")) {
+			s := strings.TrimSpace(string(line[len("flags:"):]))
+			flags, convErr := strconv.ParseUint(s, 8, 64)
+			if convErr != nil {
+				return false
+			}
+			accMode := flags & unix.O_ACCMODE
+			if wantWrite {
+				return accMode == unix.O_WRONLY || accMode == unix.O_RDWR
+			}
+			return accMode == unix.O_RDONLY || accMode == unix.O_RDWR
+		}
+	}
+	return false
+}
+
+func linuxStartAtOrAfterRoot(procStart, rootStart string) bool {
+	if rootStart == "" {
+		return true
+	}
+	rootTick, err1 := strconv.ParseUint(rootStart, 10, 64)
+	if err1 != nil || rootTick == 0 {
+		return true
+	}
+	pTick, err2 := strconv.ParseUint(procStart, 10, 64)
+	if err2 != nil {
+		return false
+	}
+	if rootTick > 100 && pTick < rootTick-100 {
+		return false
+	}
+	return true
+}
+
 func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 	if pid <= 1 {
+		return unixProcInfo{}, false, nil
+	}
+	// On Linux, /proc/<tid>/stat succeeds for threads (CLONE_THREAD) inside our
+	// own or another process! Verify Tgid == pid so a thread TID is NEVER
+	// mistaken for a standalone process.
+	tgid, ok := linuxProcTGID(pid)
+	if !ok || tgid != pid {
 		return unixProcInfo{}, false, nil
 	}
 	return linuxParseProcStatErr(strconv.Itoa(pid))
@@ -166,29 +231,42 @@ func linuxPipeInodeLinkForFile(f *os.File) (string, bool) {
 // findProcsHoldingPipesFastOS probes the immediate PID neighborhood of rootPID
 // via /proc/<pid>/fd BEFORE doing a full /proc scan so short-lived detached
 // stdio handoffs are captured before closing stdio.
-func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, outR, inW *os.File) (map[int]string, error) {
+// Strictly skips self/parent PIDs, rejects Linux thread TIDs (Tgid != pid or
+// Tgid == os.Getpid()), enforces rootStart lower bound, and verifies via
+// /proc/<pid>/fdinfo/<fd> flags that the peer holds the OPPOSITE pipe access
+// mode (O_WRONLY/O_RDWR for our stdout read-end; O_RDONLY/O_RDWR for our stdin
+// write-end) so our own process or sibling readers can NEVER match!
+func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File) (map[int]string, error) {
 	if err := runUnixEnumHook(ctx); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	wantTargets := make(map[string]struct{}, 2)
+	// wantTargets maps "pipe:[<ino>]" -> wantWrite (true for outR peer, false for inW peer).
+	wantTargets := make(map[string]bool, 2)
 	if link, ok := linuxPipeInodeLinkForFile(outR); ok {
-		wantTargets[link] = struct{}{}
+		wantTargets[link] = true
 	}
 	if link, ok := linuxPipeInodeLinkForFile(inW); ok {
-		wantTargets[link] = struct{}{}
+		wantTargets[link] = false
 	}
 	if len(wantTargets) == 0 || rootPID <= 1 {
 		return nil, nil
 	}
 	selfPID := os.Getpid()
+	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
 	matches := make(map[int]string)
-	for delta := 1; delta <= 64; delta++ {
+	for delta := 1; delta <= 256; delta++ {
 		pid := rootPID + delta
-		if pid <= 1 || pid == selfPID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
+			continue
+		}
+		// Reject Linux thread TIDs (whose /proc/<tid>/fd aliases their parent TGID's
+		// FDs — including our own process's outR/inW!).
+		tgid, ok := linuxProcTGID(pid)
+		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
 		fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
@@ -201,27 +279,33 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, outR, inW *os
 			if rErr != nil {
 				continue
 			}
-			if _, wanted := wantTargets[target]; wanted {
-				if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && info.start != "" {
-					matches[pid] = info.start
-				}
-				break
+			wantWrite, wanted := wantTargets[target]
+			if !wanted {
+				continue
 			}
+			if !linuxFDHasPeerAccessMode(pid, ent.Name(), wantWrite) {
+				continue
+			}
+			if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && info.start != "" && linuxStartAtOrAfterRoot(info.start, rootStart) {
+				matches[pid] = info.start
+			}
+			break
 		}
 	}
 	return matches, nil
 }
 
 // findProcsHoldingPipesOS positively identifies live same-UID processes holding
-// our LSP stdout/stdin pipes on Linux by matching fstat pipe:[<ino>] against
-// /proc/<pid>/fd/* symlinks (P1-A, P2-A).
+// the PEER end of our LSP stdout/stdin pipes on Linux by matching fstat
+// pipe:[<ino>] against /proc/<pid>/fd/* symlinks AND verifying the opposite
+// access mode via /proc/<pid>/fdinfo/<fd> flags (P1-A, P2-A).
 func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File, procs map[int]unixProcInfo) (map[int]string, error) {
-	wantTargets := make(map[string]struct{}, 2)
+	wantTargets := make(map[string]bool, 2)
 	if link, ok := linuxPipeInodeLinkForFile(outR); ok {
-		wantTargets[link] = struct{}{}
+		wantTargets[link] = true
 	}
 	if link, ok := linuxPipeInodeLinkForFile(inW); ok {
-		wantTargets[link] = struct{}{}
+		wantTargets[link] = false
 	}
 	if len(wantTargets) == 0 {
 		return nil, nil
@@ -234,21 +318,22 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		}
 	}
 	selfPID := os.Getpid()
+	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
-	rootTick, rootTickErr := strconv.ParseUint(rootStart, 10, 64)
-	hasRootTick := rootTickErr == nil && rootTick > 0
 	matches := make(map[int]string)
 	for pid, info := range procs {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if pid <= 1 || pid == selfPID || pid == rootPID || info.uid != selfUID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID || info.uid != selfUID {
 			continue
 		}
-		if hasRootTick {
-			if pTick, err := strconv.ParseUint(info.start, 10, 64); err == nil && rootTick > 100 && pTick < rootTick-100 {
-				continue
-			}
+		if !linuxStartAtOrAfterRoot(info.start, rootStart) {
+			continue
+		}
+		tgid, ok := linuxProcTGID(pid)
+		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
+			continue
 		}
 		fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
 		entries, err := os.ReadDir(fdDir)
@@ -260,10 +345,15 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 			if rErr != nil {
 				continue
 			}
-			if _, wanted := wantTargets[target]; wanted {
-				matches[pid] = info.start
-				break
+			wantWrite, wanted := wantTargets[target]
+			if !wanted {
+				continue
 			}
+			if !linuxFDHasPeerAccessMode(pid, ent.Name(), wantWrite) {
+				continue
+			}
+			matches[pid] = info.start
+			break
 		}
 	}
 	return matches, nil

@@ -330,7 +330,7 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
 	// BEFORE full process-table enumeration so short-lived detached children
 	// that close stdio within sub-millisecond windows are still positively
 	// identified!
-	holders, hErr := findProcsHoldingPipesFastOS(ctx, pt.pgid, outR, inW)
+	holders, hErr := findProcsHoldingPipesFastOS(ctx, pt.pgid, pt.rootStart, outR, inW)
 	if hErr != nil || len(holders) == 0 {
 		procs, err := listUnixProcsOS(ctx)
 		if err != nil {
@@ -346,10 +346,16 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
 		}
 	}
 	pt.mu.Lock()
+	recordedAny := false
 	for pid, start := range holders {
-		if pid > 1 && pid != os.Getpid() && pid != pt.pgid {
+		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 			pt.recordDescendantLocked(pid, start, seq)
+			recordedAny = true
 		}
+	}
+	if !recordedAny {
+		pt.mu.Unlock()
+		return
 	}
 	// Positive kernel pipe-FD proof captured the actual stdio receiver(s) into
 	// pt.descendants; their tracked (pid, startTime) will now guard ref release!
@@ -421,7 +427,63 @@ func (pt *ProcessTree) endSnapshot() {
 	pt.mu.Unlock()
 }
 
+func isProtectedSelfOrParentPID(pid int) bool {
+	if pid <= 1 {
+		return true
+	}
+	if pid == os.Getpid() {
+		return true
+	}
+	if ppid := os.Getppid(); ppid > 1 && pid == ppid {
+		return true
+	}
+	return false
+}
+
+func isProtectedSelfOrParentPGID(pgid int) bool {
+	if isProtectedSelfOrParentPID(pgid) {
+		return true
+	}
+	if selfPGID := syscall.Getpgrp(); selfPGID > 1 && pgid == selfPGID {
+		return true
+	}
+	return false
+}
+
+func safeKillPID(pid int, sig syscall.Signal) (bool, error) {
+	if isProtectedSelfOrParentPID(pid) {
+		return false, nil
+	}
+	err := syscall.Kill(pid, sig)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	return false, err
+}
+
+func safeKillPGID(pgid int, sig syscall.Signal) (bool, error) {
+	if isProtectedSelfOrParentPGID(pgid) {
+		return false, nil
+	}
+	err := syscall.Kill(-pgid, sig)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	return false, err
+}
+
 func (pt *ProcessTree) recordDescendantLocked(pid int, start string, snapSeq uint64) bool {
+	// HARD defense-in-depth invariant: NEVER insert PID <= 1, self, parent, or
+	// root into pt.descendants!
+	if isProtectedSelfOrParentPID(pid) || (pt != nil && pid == pt.pgid) {
+		return false
+	}
 	if existing, exists := pt.descendants[pid]; exists {
 		if existing.start == start {
 			if snapSeq > existing.observedSeq {
@@ -484,7 +546,7 @@ func AttachProcessTreeWithSentinel(cmd *exec.Cmd, sentinel *SentinelPipe) *Proce
 // AttachProcessTreeWithOptions binds a ProcessTree handle with an optional
 // sentinel pipe and unique per-session environment token (SessionEnvKey).
 func AttachProcessTreeWithOptions(cmd *exec.Cmd, sentinel *SentinelPipe, sessionToken string) *ProcessTree {
-	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
+	if cmd == nil || cmd.Process == nil || isProtectedSelfOrParentPID(cmd.Process.Pid) {
 		if sentinel != nil {
 			sentinel.CloseOnStartError()
 		}
@@ -777,7 +839,7 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 // session-token member (P1-4, P1-C, P1-D). NEVER uses loose unbounded-time
 // leaderless heuristics!
 func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatches map[int]string) bool {
-	if pt == nil || pt.pgid <= 0 {
+	if pt == nil || isProtectedSelfOrParentPGID(pt.pgid) {
 		return false
 	}
 	if rootInfo, ok := procs[pt.pgid]; ok {
@@ -843,15 +905,10 @@ func (pt *ProcessTree) KillMainFastWithCode(_ uint32) (bool, error) {
 		// Root PID was reused by an unrelated process — NEVER signal!
 		return false, nil
 	}
-	target := pt.pgid
-	if rootInfo.pgid == pt.pgid {
-		target = -pt.pgid
+	if rootInfo.pgid == pt.pgid && !isProtectedSelfOrParentPGID(pt.pgid) {
+		return safeKillPGID(pt.pgid, syscall.SIGKILL)
 	}
-	kErr := syscall.Kill(target, syscall.SIGKILL)
-	if errors.Is(kErr, syscall.ESRCH) {
-		return false, nil
-	}
-	return kErr == nil, kErr
+	return safeKillPID(pt.pgid, syscall.SIGKILL)
 }
 
 // KillGroupFastBounded verifies root/member ownership of -pgid within timeout
@@ -859,18 +916,14 @@ func (pt *ProcessTree) KillMainFastWithCode(_ uint32) (bool, error) {
 // process itself was verified alive and signaled (never for post-root-exit
 // auxiliary same-group cleanup, P2-4).
 func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bool, error) {
-	if pt == nil || pt.pgid <= 0 {
+	if pt == nil || isProtectedSelfOrParentPGID(pt.pgid) {
 		return false, nil
 	}
 	pt.tracker.sync(20 * time.Millisecond)
 	// Fast single-PID kernel lookup (<50µs, zero subprocesses, bypasses full-table enum hook).
 	if rootInfo, ok, err := lookupUnixProc(pt.pgid); err == nil && ok {
 		if pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
-			kErr := syscall.Kill(-pt.pgid, syscall.SIGKILL)
-			if errors.Is(kErr, syscall.ESRCH) {
-				return false, nil
-			}
-			return kErr == nil, kErr
+			return safeKillPGID(pt.pgid, syscall.SIGKILL)
 		}
 		// Root PID was reused by a different process — NEVER signal -pgid!
 		return false, nil
@@ -918,10 +971,7 @@ func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bo
 	if !pt.pgidBelongsToTree(procs, tokenMatches) {
 		return false, nil
 	}
-	kErr := syscall.Kill(-pt.pgid, syscall.SIGKILL)
-	if errors.Is(kErr, syscall.ESRCH) {
-		return false, nil
-	}
+	_, kErr := safeKillPGID(pt.pgid, syscall.SIGKILL)
 	return false, kErr
 }
 
@@ -1050,14 +1100,14 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	// P1-4 & P1-D: Only signal -pgid if our root (pid, rootStart) or a verified
 	// tracked/token member is actually in pt.pgid — NEVER blindly kill a recycled
 	// or unverified leaderless PGID!
-	canKillPGID := rootVerified && rootInfo.pgid == pt.pgid
+	canKillPGID := rootVerified && rootInfo.pgid == pt.pgid && !isProtectedSelfOrParentPGID(pt.pgid)
 	if !canKillPGID && procsErr == nil {
 		canKillPGID = pt.pgidBelongsToTree(liveProcs, tokenMatches)
 	}
 	if canKillPGID {
-		if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err == nil {
+		if signaled, err := safeKillPGID(pt.pgid, syscall.SIGKILL); signaled {
 			signaledAny = true
-		} else if !errors.Is(err, syscall.ESRCH) {
+		} else if err != nil {
 			firstErr = err
 		}
 	}
@@ -1070,7 +1120,6 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	}
 	pt.mu.Unlock()
 
-	selfPID := os.Getpid()
 	checked := make(map[int]trackedUnixDesc, len(descs))
 	sawUnknown := false
 
@@ -1089,7 +1138,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 			idleCh := pt.snapIdleCh
 			var unverified []descItem
 			for pid, rec := range pt.descendants {
-				if pid <= 1 || pid == pt.pgid || pid == selfPID {
+				if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
 					continue
 				}
 				if doneRec, ok := checked[pid]; ok && doneRec == rec {
@@ -1170,16 +1219,16 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 					continue
 				}
 				if info.pgid == pt.pgid && !canKillPGID {
-					if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err == nil {
+					if signaled, _ := safeKillPGID(pt.pgid, syscall.SIGKILL); signaled {
 						signaledAny = true
 					}
 				}
 				if info.pgid == item.pid {
-					_ = syscall.Kill(-item.pid, syscall.SIGKILL)
+					_, _ = safeKillPGID(item.pid, syscall.SIGKILL)
 				}
-				if err := syscall.Kill(item.pid, syscall.SIGKILL); err == nil {
+				if signaled, err := safeKillPID(item.pid, syscall.SIGKILL); signaled {
 					signaledAny = true
-				} else if !errors.Is(err, syscall.ESRCH) {
+				} else if err != nil {
 					sawUnknown = true
 					if firstErr == nil {
 						firstErr = err
@@ -1195,7 +1244,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		// and signal EVERY already-recorded (pid, startTime) descendant via fast
 		// single-PID lookup instead of skipping them!
 		for pid, rec := range descs {
-			if pid <= 1 || pid == pt.pgid || pid == selfPID || rec.start == "" {
+			if isProtectedSelfOrParentPID(pid) || pid == pt.pgid || rec.start == "" {
 				checked[pid] = rec
 				continue
 			}
@@ -1216,16 +1265,16 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 				continue
 			}
 			if info.pgid == pt.pgid && !canKillPGID {
-				if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err == nil {
+				if signaled, _ := safeKillPGID(pt.pgid, syscall.SIGKILL); signaled {
 					signaledAny = true
 				}
 			}
 			if info.pgid == pid {
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_, _ = safeKillPGID(pid, syscall.SIGKILL)
 			}
-			if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+			if signaled, err := safeKillPID(pid, syscall.SIGKILL); signaled {
 				signaledAny = true
-			} else if !errors.Is(err, syscall.ESRCH) && firstErr == nil {
+			} else if err != nil && firstErr == nil {
 				firstErr = err
 			}
 			checked[pid] = rec
@@ -1235,7 +1284,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	}
 
 	for pid, rec := range descs {
-		if pid <= 1 || pid == pt.pgid || pid == selfPID {
+		if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
 			checked[pid] = rec
 			continue
 		}
@@ -1274,9 +1323,9 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 				checked[pid] = rec
 			case ProcessAlive:
 				// Re-check caught a live descendant that missed the table scan!
-				if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+				if signaled, err := safeKillPID(pid, syscall.SIGKILL); signaled {
 					signaledAny = true
-				} else if !errors.Is(err, syscall.ESRCH) {
+				} else if err != nil {
 					sawUnknown = true
 					if firstErr == nil {
 						firstErr = err
@@ -1287,11 +1336,11 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 			continue
 		}
 		if verifiedPGID == pid {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_, _ = safeKillPGID(pid, syscall.SIGKILL)
 		}
-		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+		if signaled, err := safeKillPID(pid, syscall.SIGKILL); signaled {
 			signaledAny = true
-		} else if !errors.Is(err, syscall.ESRCH) {
+		} else if err != nil {
 			sawUnknown = true
 			if firstErr == nil {
 				firstErr = err
@@ -1607,10 +1656,7 @@ func (pt *ProcessTree) Close() error {
 
 // KillProcessGroup forcefully terminates the Unix process group led by pgid.
 func KillProcessGroup(pgid int) {
-	if pgid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	_, _ = safeKillPGID(pgid, syscall.SIGKILL)
 }
 
 // ProcessGroupAlive reports whether any process in Unix process group pgid is

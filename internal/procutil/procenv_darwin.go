@@ -116,11 +116,26 @@ func parseDarwinStartSec(s string) (int64, bool) {
 	return sec, len(s) > 0
 }
 
+func darwinStartAtOrAfterRoot(procStart, rootStart string) bool {
+	if rootStart == "" {
+		return true
+	}
+	rootSec, ok1 := parseDarwinStartSec(rootStart)
+	if !ok1 {
+		return true
+	}
+	pSec, ok2 := parseDarwinStartSec(procStart)
+	if !ok2 {
+		return false
+	}
+	return pSec >= rootSec-1
+}
+
 // findProcsHoldingPipesFastOS probes the immediate PID neighborhood of rootPID
 // via XNU proc_info BEFORE doing a full kern.proc.all table scan so short-lived
 // detached stdio handoffs (sub-millisecond close after root exit) are captured
 // in tens of microseconds. Respects runUnixEnumHook for deterministic tests.
-func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, outR, inW *os.File) (map[int]string, error) {
+func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File) (map[int]string, error) {
 	if err := runUnixEnumHook(ctx); err != nil {
 		return nil, err
 	}
@@ -138,12 +153,13 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, outR, inW *os
 		return nil, nil
 	}
 	selfPID := os.Getpid()
+	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
 	matches := make(map[int]string)
 	fdBuf := make([]byte, 128*darwinSizeofProcFDInfo)
-	for delta := 1; delta <= 64; delta++ {
+	for delta := 1; delta <= 256; delta++ {
 		pid := rootPID + delta
-		if pid <= 1 || pid == selfPID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
 			continue
 		}
 		n, _, errno := unix.Syscall6(
@@ -171,7 +187,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, outR, inW *os
 				continue
 			}
 			if _, wanted := wantHandles[h]; wanted {
-				if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && info.start != "" {
+				if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && info.start != "" && darwinStartAtOrAfterRoot(info.start, rootStart) {
 					matches[pid] = info.start
 				}
 				break
@@ -203,23 +219,21 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		}
 	}
 	selfPID := os.Getpid()
+	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
-	rootSec, hasRootSec := parseDarwinStartSec(rootStart)
 	matches := make(map[int]string)
 	fdBuf := make([]byte, 256*darwinSizeofProcFDInfo)
 	for pid, info := range procs {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if pid <= 1 || pid == selfPID || pid == rootPID || info.uid != selfUID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID || info.uid != selfUID {
 			continue
 		}
 		// Only processes started at or after rootStart (minus 1s slack for
 		// clock jitter) could have inherited our freshly created stdio pipes!
-		if hasRootSec {
-			if pSec, ok := parseDarwinStartSec(info.start); ok && pSec < rootSec-1 {
-				continue
-			}
+		if !darwinStartAtOrAfterRoot(info.start, rootStart) {
+			continue
 		}
 		n, _, errno := unix.Syscall6(
 			unix.SYS_PROC_INFO,
