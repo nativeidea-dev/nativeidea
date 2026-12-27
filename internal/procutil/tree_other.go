@@ -42,6 +42,8 @@ func (*ProcessTree) SnapshotDescendants() {}
 
 func (*ProcessTree) KillGroupFast() error { return nil }
 
+func (*ProcessTree) KillMainFastWithCode(uint32) (bool, error) { return false, nil }
+
 func (*ProcessTree) KillGroupFastWithCode(uint32) (bool, error) { return false, nil }
 
 func (*ProcessTree) KillGroupFastBounded(uint32, time.Duration) (bool, error) { return false, nil }

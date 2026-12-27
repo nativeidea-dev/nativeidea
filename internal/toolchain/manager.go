@@ -1134,6 +1134,38 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	if err := writeOwnedDirMarker(filepath.Join(canonToolDir, unpackRel), canonToolsDir, toolID, version); err != nil {
 		return ToolState{}, err
 	}
+	// P1-2: Prepare baseline metadata (which may hash the previous active
+	// payload on disk) BEFORE the final cancellation/policy/occupancy checks
+	// so ZERO slow disk I/O sits between final confirmation and committing active!
+	nextState := prevState
+	nextState.ToolID = toolID
+	if prevState.ActiveVersion != "" && prevState.ActiveVersion != version {
+		if opts.markPendingVer {
+			preserveVerifiedBaseline(toolRoot, canonToolDir, prevState, &nextState)
+			nextState.PendingVerificationVersion = version
+		}
+		nextState.PreviousVersion = prevState.ActiveVersion
+		nextState.PreviousBinary = prevState.ActiveBinary
+		nextState.PreviousSHA256 = prevState.SHA256
+		nextState.PreviousBinarySHA256 = prevState.ActiveBinarySHA256
+	} else if opts.markPendingVer || (prevState.ActiveVersion == "" && len(prevState.RejectedVersions) > 0) {
+		// P2-6: Fresh install after prior quarantine (or explicit markPendingVer)
+		// must also track PendingVerificationVersion so a failing first launch of
+		// the newly installed version is quarantined properly.
+		nextState.PendingVerificationVersion = version
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+	if opts.policyCheck != nil {
+		if err := opts.policyCheck(); err != nil {
+			return ToolState{}, err
+		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
+
 	backupRel := filepath.Join(stagingName, "prev-backup")
 	if exists {
 		if !isVersionOwned(toolRoot, canonToolDir, canonToolsDir, prevState, toolID, version) {
@@ -1155,23 +1187,6 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 		}
 	}
 
-	nextState := prevState
-	nextState.ToolID = toolID
-	if prevState.ActiveVersion != "" && prevState.ActiveVersion != version {
-		if opts.markPendingVer {
-			preserveVerifiedBaseline(toolRoot, canonToolDir, prevState, &nextState)
-			nextState.PendingVerificationVersion = version
-		}
-		nextState.PreviousVersion = prevState.ActiveVersion
-		nextState.PreviousBinary = prevState.ActiveBinary
-		nextState.PreviousSHA256 = prevState.SHA256
-		nextState.PreviousBinarySHA256 = prevState.ActiveBinarySHA256
-	} else if opts.markPendingVer || (prevState.ActiveVersion == "" && len(prevState.RejectedVersions) > 0) {
-		// P2-6: Fresh install after prior quarantine (or explicit markPendingVer)
-		// must also track PendingVerificationVersion so a failing first launch of
-		// the newly installed version is quarantined properly.
-		nextState.PendingVerificationVersion = version
-	}
 	nextState.ActiveVersion = version
 	nextState.ActiveBinary = relBinary
 	nextState.SHA256 = actualSHA
@@ -1325,8 +1340,22 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 		return ToolState{}, err
 	}
 
+	// P1-2: Run preserveVerifiedBaseline (slow disk hashing of the prior active
+	// payload) BEFORE the final policy, caller ctx, live-waiter, and occupancy
+	// checks so ZERO slow disk I/O runs between final confirmation and the
+	// atomic writeStateToToolRoot(toolRoot, next) commit!
+	next := state
+	if state.ActiveVersion != "" && state.ActiveVersion != state.PendingVersion {
+		preserveVerifiedBaseline(toolRoot, canonToolDir, state, &next)
+		next.PreviousVersion = state.ActiveVersion
+		next.PreviousBinary = state.ActiveBinary
+		next.PreviousSHA256 = state.SHA256
+		next.PreviousBinarySHA256 = state.ActiveBinarySHA256
+		next.PendingVerificationVersion = state.PendingVersion
+	}
+
 	// Final commit policy, caller ctx, and occupancy re-check against the exact
-	// candidate version before mutating state.json on disk (P1-03).
+	// candidate version immediately before mutating state.json on disk (P1-03, P1-2).
 	if ctx != nil && ctx.Err() != nil {
 		return ToolState{}, ctx.Err()
 	}
@@ -1342,15 +1371,6 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 		return ToolState{}, ctx.Err()
 	}
 
-	next := state
-	if state.ActiveVersion != "" && state.ActiveVersion != state.PendingVersion {
-		preserveVerifiedBaseline(toolRoot, canonToolDir, state, &next)
-		next.PreviousVersion = state.ActiveVersion
-		next.PreviousBinary = state.ActiveBinary
-		next.PreviousSHA256 = state.SHA256
-		next.PreviousBinarySHA256 = state.ActiveBinarySHA256
-		next.PendingVerificationVersion = state.PendingVersion
-	}
 	next.ActiveVersion = state.PendingVersion
 	next.ActiveBinary = state.PendingBinary
 	next.SHA256 = state.PendingSHA256

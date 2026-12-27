@@ -25,6 +25,7 @@ const (
 	processSynchronize                uint32        = 0x00100000
 	waitTimeout                       uint32        = 0x00000102
 	th32csSnapProcess                 uint32        = 0x00000002
+	errInvalidParameter               syscall.Errno = 87
 	errMoreData                       syscall.Errno = 234
 )
 
@@ -157,6 +158,7 @@ type ProcessTree struct {
 	hasRootCT      bool
 	job            syscall.Handle
 	descHandles    map[int]windowsPinnedProc
+	descVersion    uint64
 }
 
 // AttachProcessTree creates a Win32 Job Object with KILL_ON_JOB_CLOSE and
@@ -221,8 +223,15 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, _ *SentinelPipe, _ string) *Pro
 // is unavailable. Synchronized against Close() via handleMu.RLock() so it NEVER
 // uses a closed handle or writes to a nil map (P1-4, P2-5).
 func (pt *ProcessTree) SnapshotDescendants() {
+	_ = pt.snapshotDescendantsBounded(time.Time{})
+}
+
+func (pt *ProcessTree) snapshotDescendantsBounded(deadline time.Time) error {
 	if pt == nil || pt.pid <= 0 {
-		return
+		return nil
+	}
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
 	}
 	pt.handleMu.RLock()
 
@@ -230,23 +239,32 @@ func (pt *ProcessTree) SnapshotDescendants() {
 	if pt.closed || pt.job != 0 {
 		pt.mu.Unlock()
 		pt.handleMu.RUnlock()
-		return
+		return nil
 	}
 	rootPID := pt.pid
 	pt.mu.Unlock()
 
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		pt.handleMu.RUnlock()
+		return context.DeadlineExceeded
+	}
 	snap, err := syscall.CreateToolhelp32Snapshot(th32csSnapProcess, 0)
 	if err != nil {
 		pt.handleMu.RUnlock()
-		return
+		return err
 	}
 	defer syscall.CloseHandle(snap)
 
 	childrenByPPID := make(map[int][]int, 64)
 	var entry syscall.ProcessEntry32
 	entry.Size = uint32(unsafe.Sizeof(entry))
+	var budgetErr error
 	if err := syscall.Process32First(snap, &entry); err == nil {
 		for {
+			if !deadline.IsZero() && !time.Now().Before(deadline) {
+				budgetErr = context.DeadlineExceeded
+				break
+			}
 			pid := int(entry.ProcessID)
 			ppid := int(entry.ParentProcessID)
 			if pid > 0 && ppid > 0 {
@@ -257,6 +275,10 @@ func (pt *ProcessTree) SnapshotDescendants() {
 			}
 		}
 	}
+	if budgetErr != nil {
+		pt.handleMu.RUnlock()
+		return budgetErr
+	}
 
 	// SnapshotDescendants: collect stale handles without closing under RLock,
 	// then close stale handles ONLY under exclusive handleMu.Lock() so concurrent
@@ -265,30 +287,45 @@ func (pt *ProcessTree) SnapshotDescendants() {
 	if pt.closed || pt.descHandles == nil {
 		pt.mu.Unlock()
 		pt.handleMu.RUnlock()
-		return
+		return nil
 	}
 	queue := make([]int, 0, 1+len(pt.descHandles))
 	visited := make(map[int]struct{}, 1+len(pt.descHandles))
-	if pt.rootHandle != 0 && isWindowsHandleAlive(pt.rootHandle) && (!pt.hasRootCT || windowsHandleCreateTimeMatches(pt.rootHandle, pt.rootCreateTime)) {
-		queue = append(queue, rootPID)
-		visited[rootPID] = struct{}{}
+	if pt.rootHandle != 0 {
+		st := windowsHandleAliveStatus(pt.rootHandle)
+		matches, known := windowsHandleCreateTimeStatus(pt.rootHandle, pt.rootCreateTime, pt.hasRootCT)
+		if st == ProcessAlive && (!known || matches) {
+			queue = append(queue, rootPID)
+			visited[rootPID] = struct{}{}
+		}
 	}
 	var staleHandles []syscall.Handle
 	for d, p := range pt.descHandles {
-		if isWindowsHandleAlive(p.handle) && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
+		st := windowsHandleAliveStatus(p.handle)
+		matches, known := windowsHandleCreateTimeStatus(p.handle, p.createTime, p.hasCT)
+		if st == ProcessAlive && (!known || matches) {
 			if _, ok := visited[d]; !ok {
 				visited[d] = struct{}{}
 				queue = append(queue, d)
 			}
-		} else {
+		} else if st == ProcessDead || (known && !matches) {
 			staleHandles = append(staleHandles, p.handle)
 			delete(pt.descHandles, d)
 		}
+		// If st == ProcessUnknown, retain handle conservatively rather than dropping it.
 	}
 	for len(queue) > 0 {
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			budgetErr = context.DeadlineExceeded
+			break
+		}
 		cur := queue[0]
 		queue = queue[1:]
 		for _, child := range childrenByPPID[cur] {
+			if !deadline.IsZero() && !time.Now().Before(deadline) {
+				budgetErr = context.DeadlineExceeded
+				break
+			}
 			if _, seen := visited[child]; seen {
 				continue
 			}
@@ -297,6 +334,7 @@ func (pt *ProcessTree) SnapshotDescendants() {
 				if h, openErr := syscall.OpenProcess(processQueryLimitedInfo|processSynchronize|processTerminate, false, uint32(child)); openErr == nil {
 					ct, hasCT := windowsHandleCreateTime(h)
 					pt.descHandles[child] = windowsPinnedProc{handle: h, createTime: ct, hasCT: hasCT}
+					pt.descVersion++
 				}
 			}
 			queue = append(queue, child)
@@ -314,12 +352,64 @@ func (pt *ProcessTree) SnapshotDescendants() {
 		}
 		pt.handleMu.Unlock()
 	}
+	return budgetErr
 }
 
 // KillGroupFast immediately terminates the Win32 Job Object or pinned root handle.
 func (pt *ProcessTree) KillGroupFast() error {
 	_, err := pt.KillGroupFastWithCode(1)
 	return err
+}
+
+// KillMainFastWithCode terminates ONLY the verified live main/root process
+// handle using exitCode (e.g. ProbeForceKillExitCode for health probes, P2-4).
+// Returns mainTerminated=true ONLY when the main process itself was verified
+// alive and terminated — NEVER for auxiliary children inside the Job Object!
+func (pt *ProcessTree) KillMainFastWithCode(exitCode uint32) (bool, error) {
+	if pt == nil {
+		return false, nil
+	}
+	var (
+		dupRH     syscall.Handle
+		rootCT    syscall.Filetime
+		hasRootCT bool
+		dupErr    error
+	)
+	pt.handleMu.RLock()
+	pt.mu.Lock()
+	if pt.closed {
+		pt.mu.Unlock()
+		pt.handleMu.RUnlock()
+		return false, nil
+	}
+	if pt.rootHandle != 0 {
+		dupRH, dupErr = dupWindowsHandle(pt.rootHandle)
+		rootCT = pt.rootCreateTime
+		hasRootCT = pt.hasRootCT
+	}
+	pt.mu.Unlock()
+	pt.handleMu.RUnlock()
+
+	if dupRH == 0 {
+		return false, dupErr
+	}
+	defer syscall.CloseHandle(dupRH)
+
+	if windowsHandleAliveStatus(dupRH) != ProcessAlive {
+		return false, nil
+	}
+	matches, known := windowsHandleCreateTimeStatus(dupRH, rootCT, hasRootCT)
+	if !known || !matches {
+		return false, nil
+	}
+	err := syscall.TerminateProcess(dupRH, exitCode)
+	if err != nil {
+		if windowsHandleAliveStatus(dupRH) == ProcessDead {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // KillGroupFastWithCode terminates the Win32 Job Object or verified pinned root
@@ -329,34 +419,34 @@ func (pt *ProcessTree) KillGroupFastWithCode(exitCode uint32) (bool, error) {
 	return pt.KillGroupFastBounded(exitCode, 0)
 }
 
-func dupWindowsHandle(h syscall.Handle) (syscall.Handle, bool) {
+func dupWindowsHandle(h syscall.Handle) (syscall.Handle, error) {
 	if h == 0 {
-		return 0, false
+		return 0, errors.New("cannot duplicate zero Windows handle")
 	}
 	cur, err := syscall.GetCurrentProcess()
 	if err != nil {
-		return 0, false
+		return 0, err
 	}
 	var dup syscall.Handle
 	if err := syscall.DuplicateHandle(cur, h, cur, &dup, 0, false, syscall.DUPLICATE_SAME_ACCESS); err != nil {
-		return 0, false
+		return 0, err
 	}
-	return dup, true
+	return dup, nil
 }
 
-func waitWindowsHandleDeadUntil(h syscall.Handle, deadline time.Time) bool {
+func waitWindowsHandleDeadUntil(h syscall.Handle, deadline time.Time) AliveStatus {
 	if h == 0 {
-		return true
+		return ProcessDead
 	}
-	if !isWindowsHandleAlive(h) {
-		return true
+	if st := windowsHandleAliveStatus(h); st != ProcessAlive {
+		return st
 	}
 	if deadline.IsZero() {
 		deadline = time.Now().Add(200 * time.Millisecond)
 	}
 	rem := time.Until(deadline)
 	if rem <= 0 {
-		return !isWindowsHandleAlive(h)
+		return windowsHandleAliveStatus(h)
 	}
 	ms := uint32(rem / time.Millisecond)
 	if ms == 0 {
@@ -364,9 +454,16 @@ func waitWindowsHandleDeadUntil(h syscall.Handle, deadline time.Time) bool {
 	}
 	state, err := syscall.WaitForSingleObject(h, ms)
 	if err != nil {
-		return !isWindowsHandleAlive(h)
+		return ProcessUnknown
 	}
-	return state == syscall.WAIT_OBJECT_0
+	switch state {
+	case syscall.WAIT_OBJECT_0:
+		return ProcessDead
+	case waitTimeout:
+		return ProcessAlive
+	default:
+		return ProcessUnknown
+	}
 }
 
 func queryJobAlive(job syscall.Handle) AliveStatus {
@@ -394,19 +491,19 @@ func queryJobAlive(job syscall.Handle) AliveStatus {
 	return ProcessUnknown
 }
 
-func waitJobDeadUntil(job syscall.Handle, deadline time.Time) bool {
+func waitJobDeadUntil(job syscall.Handle, deadline time.Time) AliveStatus {
 	if job == 0 {
-		return true
+		return ProcessDead
 	}
-	if queryJobAlive(job) == ProcessDead {
-		return true
+	if st := queryJobAlive(job); st == ProcessDead {
+		return ProcessDead
 	}
 	if deadline.IsZero() {
 		deadline = time.Now().Add(200 * time.Millisecond)
 	}
 	for time.Now().Before(deadline) {
-		if queryJobAlive(job) == ProcessDead {
-			return true
+		if st := queryJobAlive(job); st == ProcessDead {
+			return ProcessDead
 		}
 		sleep := min(10*time.Millisecond, time.Until(deadline))
 		if sleep <= 0 {
@@ -414,12 +511,12 @@ func waitJobDeadUntil(job syscall.Handle, deadline time.Time) bool {
 		}
 		time.Sleep(sleep)
 	}
-	return queryJobAlive(job) == ProcessDead
+	return queryJobAlive(job)
 }
 
 // KillGroupFastBounded terminates the Win32 Job Object or verified pinned root
 // handle using exitCode within a shared absolute deadline using owned duplicated
-// handles so Close() can never race CloseHandle (P1-5, P2-5, P2-06).
+// handles so Close() can never race CloseHandle (P1-5, P2-4, P2-5, P2-06).
 func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Duration) (bool, error) {
 	if pt == nil {
 		return false, nil
@@ -434,6 +531,8 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 		dupRH     syscall.Handle
 		rootCT    syscall.Filetime
 		hasRootCT bool
+		hadJob    bool
+		dupErr    error
 	)
 	pt.handleMu.RLock()
 	pt.mu.Lock()
@@ -443,10 +542,19 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 		return false, nil
 	}
 	if pt.job != 0 {
-		dupJob, _ = dupWindowsHandle(pt.job)
+		hadJob = true
+		var err error
+		dupJob, err = dupWindowsHandle(pt.job)
+		if err != nil {
+			dupErr = err
+		}
 	}
 	if pt.rootHandle != 0 {
-		dupRH, _ = dupWindowsHandle(pt.rootHandle)
+		var err error
+		dupRH, err = dupWindowsHandle(pt.rootHandle)
+		if err != nil && dupErr == nil {
+			dupErr = err
+		}
 		rootCT = pt.rootCreateTime
 		hasRootCT = pt.hasRootCT
 	}
@@ -462,23 +570,38 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 		}
 	}()
 
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return false, context.DeadlineExceeded
+	}
+
+	mainWasAlive := false
+	if dupRH != 0 && windowsHandleAliveStatus(dupRH) == ProcessAlive {
+		if matches, known := windowsHandleCreateTimeStatus(dupRH, rootCT, hasRootCT); known && matches {
+			mainWasAlive = true
+		}
+	}
+
 	if dupJob != 0 {
-		wasAlive := queryJobAlive(dupJob) == ProcessAlive
 		ok, _, callErr := procTerminateJobObject.Call(uintptr(dupJob), uintptr(exitCode))
 		if ok != 0 {
 			if !deadline.IsZero() {
 				_ = waitJobDeadUntil(dupJob, deadline)
 			}
-			return wasAlive, nil
+			// P2-4: Only report terminated=true when the main/root process itself
+			// was alive (never solely because an auxiliary child lived in the job!).
+			return mainWasAlive, nil
 		}
 		if queryJobAlive(dupJob) == ProcessDead {
 			return false, nil
 		}
 		return false, callErr
 	}
-	if dupRH != 0 && isWindowsHandleAlive(dupRH) && (!hasRootCT || windowsHandleCreateTimeMatches(dupRH, rootCT)) {
+	if hadJob {
+		return false, dupErr
+	}
+	if mainWasAlive {
 		err := syscall.TerminateProcess(dupRH, exitCode)
-		if err != nil && !isWindowsHandleAlive(dupRH) {
+		if err != nil && windowsHandleAliveStatus(dupRH) == ProcessDead {
 			return false, nil
 		}
 		if err == nil && !deadline.IsZero() {
@@ -486,7 +609,7 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 		}
 		return err == nil, err
 	}
-	return false, nil
+	return false, dupErr
 }
 
 // KillBounded terminates the tracked Windows Job Object / pinned handles within
@@ -498,8 +621,9 @@ func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 
 // KillBoundedConfirmed terminates the tracked process tree within ONE shared
 // absolute deadline using owned duplicated handles (zero raw unowned handles or
-// PIDs across Close()), confirming actual process/job exit before returning
-// confirmed=true (P2-A, P2-D, P2-06).
+// PIDs across Close()), accounting for EVERY failed handle duplication/query
+// and confirming actual process/job exit before returning confirmed=true
+// (P2-A, P2-D, P2-06, P2-5).
 func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error) {
 	if pt == nil {
 		return true, nil
@@ -509,17 +633,28 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		deadline = time.Now().Add(timeout)
 	}
 
-	pt.SnapshotDescendants()
+	var firstErr error
+	hadUnknown := false
+	if snapErr := pt.snapshotDescendantsBounded(deadline); snapErr != nil {
+		hadUnknown = true
+		firstErr = snapErr
+	}
 	if !deadline.IsZero() && !time.Now().Before(deadline) {
-		return pt.AliveStatus() == ProcessDead, nil
+		if firstErr == nil {
+			firstErr = context.DeadlineExceeded
+		}
+		return false, firstErr
 	}
 
 	var (
+		hadJob    bool
 		dupJob    syscall.Handle
+		hadRoot   bool
 		dupRH     syscall.Handle
 		rootCT    syscall.Filetime
 		hasRootCT bool
 		pid       int
+		seenVer   uint64
 		dupPinned []windowsPinnedProc
 	)
 	pt.handleMu.RLock()
@@ -530,18 +665,41 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		return true, nil
 	}
 	pid = pt.pid
+	seenVer = pt.descVersion
 	if pt.job != 0 {
-		dupJob, _ = dupWindowsHandle(pt.job)
+		hadJob = true
+		var err error
+		dupJob, err = dupWindowsHandle(pt.job)
+		if err != nil {
+			hadUnknown = true
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
 	}
 	if pt.rootHandle != 0 {
-		dupRH, _ = dupWindowsHandle(pt.rootHandle)
+		hadRoot = true
+		var err error
+		dupRH, err = dupWindowsHandle(pt.rootHandle)
+		if err != nil {
+			hadUnknown = true
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
 		rootCT = pt.rootCreateTime
 		hasRootCT = pt.hasRootCT
 	}
 	for _, p := range pt.descHandles {
-		if dh, ok := dupWindowsHandle(p.handle); ok {
-			dupPinned = append(dupPinned, windowsPinnedProc{handle: dh, createTime: p.createTime, hasCT: p.hasCT})
+		dh, err := dupWindowsHandle(p.handle)
+		if err != nil {
+			hadUnknown = true
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		dupPinned = append(dupPinned, windowsPinnedProc{handle: dh, createTime: p.createTime, hasCT: p.hasCT})
 	}
 	pt.mu.Unlock()
 	pt.handleMu.RUnlock()
@@ -560,67 +718,132 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		}
 	}()
 
-	if dupJob != 0 {
-		ok, _, callErr := procTerminateJobObject.Call(uintptr(dupJob), 1)
-		if ok != 0 {
-			// P2-06: Confirm actual job exit within shared deadline before returning confirmed=true!
-			return waitJobDeadUntil(dupJob, deadline), nil
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		if firstErr == nil {
+			firstErr = context.DeadlineExceeded
 		}
-		if queryJobAlive(dupJob) == ProcessDead {
-			return true, nil
-		}
-		// Prefer handle-based TerminateProcess on our owned verified dupRH first!
-		if dupRH != 0 && isWindowsHandleAlive(dupRH) && (!hasRootCT || windowsHandleCreateTimeMatches(dupRH, rootCT)) {
-			_ = syscall.TerminateProcess(dupRH, 1)
-			if waitJobDeadUntil(dupJob, deadline) {
-				return true, nil
-			}
-			// Fallback to bounded taskkill only while owned dupRH still proves root identity!
-			if isWindowsHandleAlive(dupRH) && (!hasRootCT || windowsHandleCreateTimeMatches(dupRH, rootCT)) {
-				rem := 5 * time.Second
-				if !deadline.IsZero() {
-					rem = time.Until(deadline)
-				}
-				if rem > 0 {
-					if tkErr := taskkillTreeBounded(pid, rem); tkErr != nil {
-						return false, fmt.Errorf("TerminateJobObject failed (%v) and taskkill failed: %w", callErr, tkErr)
-					}
-					return waitJobDeadUntil(dupJob, deadline), nil
-				}
-			}
-		}
-		return queryJobAlive(dupJob) == ProcessDead, callErr
+		return false, firstErr
 	}
 
-	var firstErr error
-	if dupRH != 0 && isWindowsHandleAlive(dupRH) && (!hasRootCT || windowsHandleCreateTimeMatches(dupRH, rootCT)) {
-		if err := syscall.TerminateProcess(dupRH, 1); err != nil && isWindowsHandleAlive(dupRH) {
-			firstErr = err
+	if hadJob {
+		if dupJob != 0 {
+			ok, _, callErr := procTerminateJobObject.Call(uintptr(dupJob), 1)
+			if ok != 0 {
+				// P2-06 & P2-5: Confirm actual job exit AND zero unknown/dup failures!
+				st := waitJobDeadUntil(dupJob, deadline)
+				return st == ProcessDead && !hadUnknown && firstErr == nil, firstErr
+			}
+			if queryJobAlive(dupJob) == ProcessDead {
+				return !hadUnknown && firstErr == nil, firstErr
+			}
+			if firstErr == nil && callErr != nil {
+				firstErr = callErr
+			}
+		}
+		// Fallback when TerminateJobObject or Job handle duplication failed:
+		// try owned verified dupRH + bounded taskkill, while NEVER returning
+		// confirmed=true if Job handle itself could not be verified dead!
+		if dupRH != 0 && windowsHandleAliveStatus(dupRH) == ProcessAlive {
+			if matches, known := windowsHandleCreateTimeStatus(dupRH, rootCT, hasRootCT); known && matches {
+				_ = syscall.TerminateProcess(dupRH, 1)
+				if dupJob != 0 && waitJobDeadUntil(dupJob, deadline) == ProcessDead {
+					return !hadUnknown && firstErr == nil, firstErr
+				}
+				if windowsHandleAliveStatus(dupRH) == ProcessAlive {
+					rem := 5 * time.Second
+					if !deadline.IsZero() {
+						rem = time.Until(deadline)
+					}
+					if rem > 0 {
+						if tkErr := taskkillTreeBounded(pid, rem); tkErr != nil {
+							return false, fmt.Errorf("Windows job termination failed (%v) and taskkill failed: %w", firstErr, tkErr)
+						}
+						if dupJob != 0 && waitJobDeadUntil(dupJob, deadline) == ProcessDead {
+							return !hadUnknown && firstErr == nil, firstErr
+						}
+					} else if firstErr == nil {
+						firstErr = context.DeadlineExceeded
+					}
+				}
+			}
+		}
+		if dupJob == 0 {
+			return false, firstErr
+		}
+		return queryJobAlive(dupJob) == ProcessDead && !hadUnknown && firstErr == nil, firstErr
+	}
+
+	// Non-Job fallback path: verify & terminate root and every pinned descendant.
+	if hadRoot && dupRH != 0 {
+		st := windowsHandleAliveStatus(dupRH)
+		matches, known := windowsHandleCreateTimeStatus(dupRH, rootCT, hasRootCT)
+		if st == ProcessUnknown || !known {
+			hadUnknown = true
+		} else if st == ProcessAlive && matches {
+			if err := syscall.TerminateProcess(dupRH, 1); err != nil && windowsHandleAliveStatus(dupRH) != ProcessDead {
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
 		}
 	}
 	for _, p := range dupPinned {
-		if p.handle != 0 && isWindowsHandleAlive(p.handle) && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
-			if err := syscall.TerminateProcess(p.handle, 1); err != nil && isWindowsHandleAlive(p.handle) && firstErr == nil {
-				firstErr = err
+		if p.handle == 0 {
+			continue
+		}
+		st := windowsHandleAliveStatus(p.handle)
+		matches, known := windowsHandleCreateTimeStatus(p.handle, p.createTime, p.hasCT)
+		if st == ProcessUnknown || !known {
+			hadUnknown = true
+			continue
+		}
+		if st == ProcessAlive && matches {
+			if err := syscall.TerminateProcess(p.handle, 1); err != nil && windowsHandleAliveStatus(p.handle) != ProcessDead {
+				if firstErr == nil {
+					firstErr = err
+				}
 			}
 		}
 	}
 
 	// Confirm actual exit of every owned duplicated handle within shared deadline!
 	allDead := true
-	if dupRH != 0 && (!hasRootCT || windowsHandleCreateTimeMatches(dupRH, rootCT)) {
-		if !waitWindowsHandleDeadUntil(dupRH, deadline) {
+	if hadRoot && dupRH != 0 {
+		matches, known := windowsHandleCreateTimeStatus(dupRH, rootCT, hasRootCT)
+		if !known {
+			hadUnknown = true
 			allDead = false
-		}
-	}
-	for _, p := range dupPinned {
-		if p.handle != 0 && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
-			if !waitWindowsHandleDeadUntil(p.handle, deadline) {
+		} else if matches {
+			if waitWindowsHandleDeadUntil(dupRH, deadline) != ProcessDead {
 				allDead = false
 			}
 		}
 	}
-	return allDead, firstErr
+	for _, p := range dupPinned {
+		if p.handle == 0 {
+			continue
+		}
+		matches, known := windowsHandleCreateTimeStatus(p.handle, p.createTime, p.hasCT)
+		if !known {
+			hadUnknown = true
+			allDead = false
+			continue
+		}
+		if matches {
+			if waitWindowsHandleDeadUntil(p.handle, deadline) != ProcessDead {
+				allDead = false
+			}
+		}
+	}
+
+	// Re-check under lock whether new descendants were recorded concurrently!
+	pt.mu.Lock()
+	if !pt.closed && pt.descVersion != seenVer {
+		allDead = false
+	}
+	pt.mu.Unlock()
+
+	return allDead && !hadUnknown && firstErr == nil, firstErr
 }
 
 // Kill forcefully terminates the tracked Windows Job Object or every pinned,
@@ -630,24 +853,36 @@ func (pt *ProcessTree) Kill() error {
 	return err
 }
 
-// AliveStatusBounded matches the cross-platform ProcessTree interface.
-func (pt *ProcessTree) AliveStatusBounded(_ time.Duration) AliveStatus {
-	return pt.AliveStatus()
+// AliveStatusBounded queries process-tree liveness within timeout (when > 0),
+// returning ProcessUnknown if the budget expires or ANY Job/handle query fails
+// (never returning ProcessDead on unknown/failed queries, P2-5).
+func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
+	if pt == nil {
+		return ProcessDead
+	}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+		if !time.Now().Before(deadline) {
+			return ProcessUnknown
+		}
+	}
+	pt.handleMu.RLock()
+	defer pt.handleMu.RUnlock()
+	return pt.aliveStatusRLocked(deadline)
 }
 
 // AliveStatus queries the Win32 Job Object's active process count or pinned,
 // creation-time-verified OpenProcess handles under handleMu.RLock() so Close()
 // never closes handles mid-query (P1-3, P1-4, P2-5).
 func (pt *ProcessTree) AliveStatus() AliveStatus {
-	if pt == nil {
-		return ProcessDead
-	}
-	pt.handleMu.RLock()
-	defer pt.handleMu.RUnlock()
-	return pt.aliveStatusRLocked()
+	return pt.AliveStatusBounded(0)
 }
 
-func (pt *ProcessTree) aliveStatusRLocked() AliveStatus {
+func (pt *ProcessTree) aliveStatusRLocked(deadline time.Time) AliveStatus {
+	if !deadline.IsZero() && !time.Now().Before(deadline) {
+		return ProcessUnknown
+	}
 	pt.mu.Lock()
 	if pt.closed {
 		pt.mu.Unlock()
@@ -657,6 +892,7 @@ func (pt *ProcessTree) aliveStatusRLocked() AliveStatus {
 	rh := pt.rootHandle
 	rootCT := pt.rootCreateTime
 	hasRootCT := pt.hasRootCT
+	seenVer := pt.descVersion
 	pinned := make([]windowsPinnedProc, 0, len(pt.descHandles))
 	for _, p := range pt.descHandles {
 		pinned = append(pinned, p)
@@ -664,33 +900,55 @@ func (pt *ProcessTree) aliveStatusRLocked() AliveStatus {
 	pt.mu.Unlock()
 
 	if job != 0 {
-		var list jobObjectBasicProcessIDList
-		var retLen uint32
-		ok, _, callErr := procQueryInfoJobObject.Call(
-			uintptr(job),
-			uintptr(jobObjectBasicProcessIdList),
-			uintptr(unsafe.Pointer(&list)),
-			unsafe.Sizeof(list),
-			uintptr(unsafe.Pointer(&retLen)),
-		)
-		if ok != 0 {
-			if list.NumberOfAssignedProcesses > 0 {
+		return queryJobAlive(job)
+	}
+
+	sawUnknown := false
+	if rh != 0 {
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return ProcessUnknown
+		}
+		st := windowsHandleAliveStatus(rh)
+		switch st {
+		case ProcessAlive:
+			matches, known := windowsHandleCreateTimeStatus(rh, rootCT, hasRootCT)
+			if !known {
+				sawUnknown = true
+			} else if matches {
 				return ProcessAlive
 			}
-			return ProcessDead
+		case ProcessUnknown:
+			sawUnknown = true
 		}
-		if callErr == errMoreData {
-			return ProcessAlive
-		}
-		return ProcessUnknown
-	}
-	if rh != 0 && isWindowsHandleAlive(rh) && (!hasRootCT || windowsHandleCreateTimeMatches(rh, rootCT)) {
-		return ProcessAlive
 	}
 	for _, p := range pinned {
-		if p.handle != 0 && isWindowsHandleAlive(p.handle) && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
-			return ProcessAlive
+		if p.handle == 0 {
+			continue
 		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return ProcessUnknown
+		}
+		st := windowsHandleAliveStatus(p.handle)
+		switch st {
+		case ProcessAlive:
+			matches, known := windowsHandleCreateTimeStatus(p.handle, p.createTime, p.hasCT)
+			if !known {
+				sawUnknown = true
+			} else if matches {
+				return ProcessAlive
+			}
+		case ProcessUnknown:
+			sawUnknown = true
+		}
+	}
+	if sawUnknown {
+		return ProcessUnknown
+	}
+	pt.mu.Lock()
+	changed := !pt.closed && pt.descVersion != seenVer
+	pt.mu.Unlock()
+	if changed {
+		return ProcessUnknown
 	}
 	return ProcessDead
 }
@@ -758,7 +1016,7 @@ func taskkillTreeBounded(pid int, timeout time.Duration) error {
 	// grandchild inherits stdout/stderr pipes!
 	killCmd.WaitDelay = min(200*time.Millisecond, timeout)
 	out, err := killCmd.CombinedOutput()
-	if err != nil && isWindowsPIDAlive(pid) {
+	if err != nil && isWindowsPIDAliveStatus(pid) != ProcessDead {
 		return fmt.Errorf("taskkill /T /F /PID %d failed: %w (%s)", pid, err, string(out))
 	}
 	return nil
@@ -775,32 +1033,52 @@ func windowsHandleCreateTime(h syscall.Handle) (syscall.Filetime, bool) {
 	return ct, true
 }
 
-func windowsHandleCreateTimeMatches(h syscall.Handle, want syscall.Filetime) bool {
+func windowsHandleCreateTimeStatus(h syscall.Handle, want syscall.Filetime, hasWant bool) (matches bool, known bool) {
+	if !hasWant {
+		return true, true
+	}
 	got, ok := windowsHandleCreateTime(h)
-	return ok && got == want
+	if !ok {
+		return false, false
+	}
+	return got == want, true
 }
 
-func isWindowsHandleAlive(h syscall.Handle) bool {
+func windowsHandleAliveStatus(h syscall.Handle) AliveStatus {
 	if h == 0 {
-		return false
+		return ProcessDead
 	}
 	state, err := syscall.WaitForSingleObject(h, 0)
 	if err != nil {
-		return false
+		return ProcessUnknown
 	}
-	return state == waitTimeout
+	switch state {
+	case syscall.WAIT_OBJECT_0:
+		return ProcessDead
+	case waitTimeout:
+		return ProcessAlive
+	default:
+		return ProcessUnknown
+	}
 }
 
-func isWindowsPIDAlive(pid int) bool {
+func isWindowsPIDAliveStatus(pid int) AliveStatus {
 	if pid <= 0 {
-		return false
+		return ProcessDead
 	}
 	h, err := syscall.OpenProcess(processSynchronize, false, uint32(pid))
 	if err != nil {
-		return false
+		if errors.Is(err, errInvalidParameter) {
+			return ProcessDead
+		}
+		return ProcessUnknown
 	}
 	defer syscall.CloseHandle(h)
-	return isWindowsHandleAlive(h)
+	return windowsHandleAliveStatus(h)
+}
+
+func isWindowsPIDAlive(pid int) bool {
+	return isWindowsPIDAliveStatus(pid) != ProcessDead
 }
 
 // KillProcessGroup terminates the Windows process tree led by pid.

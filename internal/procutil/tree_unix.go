@@ -212,10 +212,33 @@ type ProcessTree struct {
 	rootStart    string
 	sessionToken string
 	descendants  map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
+	descVersion  uint64                  // monotonic version bumped on every insert/update under mu
 	snapSeq      uint64                  // monotonic sequence allocated under mu
 	sentinelR    *os.File
 	sentinelEOF  chan struct{}
 	tracker      *unixProcTracker
+}
+
+func (pt *ProcessTree) recordDescendantLocked(pid int, start string, snapSeq uint64) bool {
+	if existing, exists := pt.descendants[pid]; exists {
+		if existing.start == start {
+			if snapSeq > existing.observedSeq {
+				existing.observedSeq = snapSeq
+				pt.descendants[pid] = existing
+				pt.descVersion++
+			}
+			return false
+		}
+		if existing.observedSeq < snapSeq {
+			pt.descendants[pid] = trackedUnixDesc{start: start, observedSeq: snapSeq}
+			pt.descVersion++
+			return true
+		}
+		return false
+	}
+	pt.descendants[pid] = trackedUnixDesc{start: start, observedSeq: snapSeq}
+	pt.descVersion++
+	return true
 }
 
 func (pt *ProcessTree) nextSeq() uint64 {
@@ -369,14 +392,7 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 			}
 			visited[child] = struct{}{}
 			if info, ok := procs[child]; ok {
-				if existing, exists := pt.descendants[child]; exists && existing.start == info.start {
-					if snapSeq > existing.observedSeq {
-						existing.observedSeq = snapSeq
-						pt.descendants[child] = existing
-					}
-				} else if !exists || existing.observedSeq < snapSeq {
-					pt.descendants[child] = trackedUnixDesc{start: info.start, observedSeq: snapSeq}
-				}
+				pt.recordDescendantLocked(child, info.start, snapSeq)
 			}
 			queue = append(queue, child)
 		}
@@ -385,12 +401,7 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 		if pid == selfPID || pid <= 1 || pid == pt.pgid {
 			continue
 		}
-		if existing, exists := pt.descendants[pid]; !exists {
-			pt.descendants[pid] = trackedUnixDesc{start: start, observedSeq: snapSeq}
-		} else if existing.start == start && snapSeq > existing.observedSeq {
-			existing.observedSeq = snapSeq
-			pt.descendants[pid] = existing
-		}
+		pt.recordDescendantLocked(pid, start, snapSeq)
 	}
 	pt.mu.Unlock()
 
@@ -467,8 +478,34 @@ func (pt *ProcessTree) KillGroupFastWithCode(code uint32) (bool, error) {
 	return pt.KillGroupFastBounded(code, 120*time.Millisecond)
 }
 
+// KillMainFastWithCode verifies that the original main/root process
+// (pt.pgid, pt.rootStart) is STILL alive (non-zombie) and sends SIGKILL to the
+// main process ONLY. Returns mainTerminated=true ONLY when the main process
+// itself was verified alive and signaled — NEVER returning true for post-exit
+// auxiliary same-group descendant cleanup (P2-4).
+func (pt *ProcessTree) KillMainFastWithCode(_ uint32) (bool, error) {
+	if pt == nil || pt.pgid <= 0 {
+		return false, nil
+	}
+	rootInfo, ok, err := lookupUnixProc(pt.pgid)
+	if err != nil || !ok {
+		return false, nil
+	}
+	if pt.rootStart == "" || rootInfo.start != pt.rootStart {
+		// Root PID was reused by an unrelated process — NEVER signal!
+		return false, nil
+	}
+	kErr := syscall.Kill(pt.pgid, syscall.SIGKILL)
+	if errors.Is(kErr, syscall.ESRCH) {
+		return false, nil
+	}
+	return kErr == nil, kErr
+}
+
 // KillGroupFastBounded verifies root/member ownership of -pgid within timeout
-// and sends SIGKILL.
+// and sends SIGKILL. Returns terminated=true ONLY when the original main/root
+// process itself was verified alive and signaled (never for post-root-exit
+// auxiliary same-group cleanup, P2-4).
 func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bool, error) {
 	if pt == nil || pt.pgid <= 0 {
 		return false, nil
@@ -488,7 +525,9 @@ func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bo
 	}
 
 	// Root already exited — check bounded proc table for verified same-group
-	// members (e.g. TestEightReap same-group /bin/sleep) without blocking!
+	// auxiliary members (e.g. TestEightReap same-group /bin/sleep) and clean
+	// them up, while ALWAYS returning terminated=false because the main process
+	// was NOT terminated by this call (P2-4).
 	ctx := context.Background()
 	var cancel context.CancelFunc
 	if timeout > 0 {
@@ -531,7 +570,7 @@ func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bo
 	if errors.Is(kErr, syscall.ESRCH) {
 		return false, nil
 	}
-	return kErr == nil, kErr
+	return false, kErr
 }
 
 // Kill terminates the identity-verified owned process group AND any verified
@@ -577,6 +616,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	pt.mu.Lock()
 	hasToken := pt.sessionToken != ""
 	hasDescs := len(pt.descendants) > 0
+	initDescVer := pt.descVersion
 	eofCh := pt.sentinelEOF
 	pt.mu.Unlock()
 
@@ -590,11 +630,17 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	}
 
 	// Fast single-PID check: if root is already dead and nothing outside root can
-	// exist (no token, no descendants, no open sentinel), return immediately!
+	// exist (no token, no descendants, no open sentinel), re-verify descVersion
+	// under lock before returning confirmed=true (P1-1).
 	rootInfo, rootAlive, rootErr := lookupUnixProc(pt.pgid)
 	rootVerified := rootErr == nil && rootAlive && pt.rootStart != "" && rootInfo.start == pt.rootStart
-	if !rootVerified && !hasToken && !hasDescs && !sentinelOpen {
-		return true, nil
+	if !rootVerified && rootErr == nil && !hasToken && !hasDescs && !sentinelOpen {
+		pt.mu.Lock()
+		stillEmpty := pt.descVersion == initDescVer && len(pt.descendants) == 0
+		pt.mu.Unlock()
+		if stillEmpty {
+			return true, nil
+		}
 	}
 
 	seq := pt.nextSeq()
@@ -659,6 +705,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	}
 
 	pt.mu.Lock()
+	seenVer := pt.descVersion
 	descs := make(map[int]trackedUnixDesc, len(pt.descendants))
 	for pid, rec := range pt.descendants {
 		descs[pid] = rec
@@ -666,19 +713,118 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	pt.mu.Unlock()
 
 	selfPID := os.Getpid()
+	checked := make(map[int]trackedUnixDesc, len(descs))
+	sawUnknown := false
+
+	// Helper to directly verify & signal any newly merged/unverified descendants
+	// under lock before KillBoundedConfirmed finishes (P1-1).
+	verifyAndKillRemaining := func() {
+		type descItem struct {
+			pid int
+			rec trackedUnixDesc
+		}
+		for {
+			pt.mu.Lock()
+			curVer := pt.descVersion
+			var unverified []descItem
+			for pid, rec := range pt.descendants {
+				if pid <= 1 || pid == pt.pgid || pid == selfPID {
+					continue
+				}
+				if doneRec, ok := checked[pid]; ok && doneRec == rec {
+					continue
+				}
+				unverified = append(unverified, descItem{pid: pid, rec: rec})
+			}
+			if curVer == seenVer && len(unverified) == 0 {
+				pt.mu.Unlock()
+				return
+			}
+			seenVer = curVer
+			pt.mu.Unlock()
+
+			if len(unverified) == 0 {
+				continue
+			}
+			if !deadline.IsZero() && !time.Now().Before(deadline) {
+				// Budget exhausted with newly merged/unverified descendants -> NEVER confirm dead!
+				sawUnknown = true
+				return
+			}
+			for _, item := range unverified {
+				if !deadline.IsZero() && !time.Now().Before(deadline) {
+					sawUnknown = true
+					return
+				}
+				if item.rec.start == "" {
+					checked[item.pid] = item.rec
+					continue
+				}
+				info, ok, lErr := lookupUnixProc(item.pid)
+				if lErr != nil {
+					if errors.Is(lErr, syscall.ESRCH) || os.IsNotExist(lErr) {
+						checked[item.pid] = item.rec
+						if item.rec.observedSeq <= seq {
+							pt.mu.Lock()
+							if cur, exists := pt.descendants[item.pid]; exists && cur == item.rec {
+								delete(pt.descendants, item.pid)
+							}
+							pt.mu.Unlock()
+						}
+					} else {
+						sawUnknown = true
+						checked[item.pid] = item.rec
+					}
+					continue
+				}
+				if !ok || info.start != item.rec.start {
+					checked[item.pid] = item.rec
+					if item.rec.observedSeq <= seq {
+						pt.mu.Lock()
+						if cur, exists := pt.descendants[item.pid]; exists && cur == item.rec {
+							delete(pt.descendants, item.pid)
+						}
+						pt.mu.Unlock()
+					}
+					continue
+				}
+				if info.pgid == pt.pgid && !canKillPGID {
+					if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err == nil {
+						signaledAny = true
+					}
+				}
+				if info.pgid == item.pid {
+					_ = syscall.Kill(-item.pid, syscall.SIGKILL)
+				}
+				if err := syscall.Kill(item.pid, syscall.SIGKILL); err == nil {
+					signaledAny = true
+				} else if !errors.Is(err, syscall.ESRCH) {
+					sawUnknown = true
+					if firstErr == nil {
+						firstErr = err
+					}
+				}
+				checked[item.pid] = item.rec
+			}
+		}
+	}
+
 	if procsErr != nil {
 		// P2-02: Even when full-table enumeration timed out/failed, directly verify
 		// and signal EVERY already-recorded (pid, startTime) descendant via fast
 		// single-PID lookup instead of skipping them!
 		for pid, rec := range descs {
 			if pid <= 1 || pid == pt.pgid || pid == selfPID || rec.start == "" {
+				checked[pid] = rec
 				continue
 			}
 			info, ok, lErr := lookupUnixProc(pid)
 			if lErr != nil {
+				checked[pid] = rec
 				continue
 			}
 			if !ok || info.start != rec.start {
+				checked[pid] = rec
 				if rec.observedSeq <= seq {
 					pt.mu.Lock()
 					if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
@@ -701,12 +847,15 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 			} else if !errors.Is(err, syscall.ESRCH) && firstErr == nil {
 				firstErr = err
 			}
+			checked[pid] = rec
 		}
+		verifyAndKillRemaining()
 		return false, firstErr
 	}
 
 	for pid, rec := range descs {
 		if pid <= 1 || pid == pt.pgid || pid == selfPID {
+			checked[pid] = rec
 			continue
 		}
 		// PID-reuse safety: verify the PID STILL matches our recorded start-time
@@ -729,12 +878,30 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 			}
 		}
 		if !verified {
-			if rec.observedSeq <= seq && verifyDescendantAliveNow(pid, rec.start) == ProcessDead {
-				pt.mu.Lock()
-				if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
-					delete(pt.descendants, pid)
+			switch verifyDescendantAliveNow(pid, rec.start) {
+			case ProcessDead:
+				checked[pid] = rec
+				if rec.observedSeq <= seq {
+					pt.mu.Lock()
+					if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
+						delete(pt.descendants, pid)
+					}
+					pt.mu.Unlock()
 				}
-				pt.mu.Unlock()
+			case ProcessUnknown:
+				sawUnknown = true
+				checked[pid] = rec
+			case ProcessAlive:
+				// Re-check caught a live descendant that missed the table scan!
+				if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+					signaledAny = true
+				} else if !errors.Is(err, syscall.ESRCH) {
+					sawUnknown = true
+					if firstErr == nil {
+						firstErr = err
+					}
+				}
+				checked[pid] = rec
 			}
 			continue
 		}
@@ -743,11 +910,19 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		}
 		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
 			signaledAny = true
-		} else if !errors.Is(err, syscall.ESRCH) && firstErr == nil {
-			firstErr = err
+		} else if !errors.Is(err, syscall.ESRCH) {
+			sawUnknown = true
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
+		checked[pid] = rec
 	}
-	if tokenErr != nil || sentinelOpen || signaledAny || rootVerified {
+
+	// P1-1: Re-check under lock for any newly merged/unverified descendants
+	// before allowing confirmed=true!
+	verifyAndKillRemaining()
+	if tokenErr != nil || sentinelOpen || signaledAny || rootVerified || rootErr != nil || sawUnknown {
 		return false, firstErr
 	}
 	return true, firstErr
@@ -781,6 +956,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	pt.tracker.sync(syncBudget)
 
 	pt.mu.Lock()
+	seenVer := pt.descVersion
 	descs := make(map[int]trackedUnixDesc, len(pt.descendants))
 	for pid, rec := range pt.descendants {
 		descs[pid] = rec
@@ -803,6 +979,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		return ProcessAlive
 	}
 	sawUnknown := false
+	verifiedDead := make(map[int]trackedUnixDesc, len(descs))
 	for pid, rec := range descs {
 		switch verifyDescendantAliveNow(pid, rec.start) {
 		case ProcessAlive:
@@ -851,6 +1028,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 
 	for pid, rec := range descs {
 		if pid <= 1 {
+			verifiedDead[pid] = rec
 			continue
 		}
 		if info, ok := liveProcs[pid]; ok && rec.start != "" && info.start == rec.start {
@@ -864,6 +1042,8 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 				return ProcessAlive
 			case ProcessUnknown:
 				sawUnknown = true
+			case ProcessDead:
+				verifiedDead[pid] = rec
 			}
 			continue
 		}
@@ -873,6 +1053,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		case ProcessUnknown:
 			sawUnknown = true
 		case ProcessDead:
+			verifiedDead[pid] = rec
 			pt.mu.Lock()
 			if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
 				delete(pt.descendants, pid)
@@ -911,9 +1092,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			pt.mu.Lock()
 			for pid, start := range tokenMatches {
 				if pid > 1 && pid != os.Getpid() {
-					if existing, exists := pt.descendants[pid]; !exists || existing.start != start || seq > existing.observedSeq {
-						pt.descendants[pid] = trackedUnixDesc{start: start, observedSeq: seq}
-					}
+					pt.recordDescendantLocked(pid, start, seq)
 				}
 			}
 			pt.mu.Unlock()
@@ -922,6 +1101,64 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	}
 	if sawUnknown {
 		return ProcessUnknown
+	}
+
+	// P1-1: Before returning ProcessDead, re-acquire pt.mu and verify whether
+	// descVersion changed or any tracked descendant was merged concurrently
+	// while our table/env scan ran (e.g. concurrent SnapshotDescendants or
+	// kqueue NOTE_FORK). NEVER return ProcessDead with unverified descendants!
+	type descItem struct {
+		pid int
+		rec trackedUnixDesc
+	}
+	for {
+		pt.mu.Lock()
+		curVer := pt.descVersion
+		var unverified []descItem
+		for pid, rec := range pt.descendants {
+			if pid <= 1 {
+				continue
+			}
+			if deadRec, ok := verifiedDead[pid]; ok && deadRec == rec {
+				continue
+			}
+			unverified = append(unverified, descItem{pid: pid, rec: rec})
+		}
+		if curVer == seenVer && len(unverified) == 0 {
+			pt.mu.Unlock()
+			break
+		}
+		seenVer = curVer
+		pt.mu.Unlock()
+
+		if len(unverified) == 0 {
+			continue
+		}
+		// Newly merged / unverified descendants exist: if bounded budget is
+		// exhausted, fail closed with ProcessUnknown (NEVER ProcessDead!).
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return ProcessUnknown
+		}
+		for _, item := range unverified {
+			if !deadline.IsZero() && !time.Now().Before(deadline) {
+				return ProcessUnknown
+			}
+			switch verifyDescendantAliveNow(item.pid, item.rec.start) {
+			case ProcessAlive:
+				return ProcessAlive
+			case ProcessUnknown:
+				return ProcessUnknown
+			case ProcessDead:
+				verifiedDead[item.pid] = item.rec
+				if item.rec.observedSeq <= seq {
+					pt.mu.Lock()
+					if cur, exists := pt.descendants[item.pid]; exists && cur == item.rec {
+						delete(pt.descendants, item.pid)
+					}
+					pt.mu.Unlock()
+				}
+			}
+		}
 	}
 	return ProcessDead
 }

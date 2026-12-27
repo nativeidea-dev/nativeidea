@@ -52,13 +52,17 @@ func (f *inflightSync) removeWaiterPolicy(id uint64) {
 
 func (f *inflightSync) anyPolicyAllowed() error {
 	f.mu.Lock()
+	if f.canceled || f.waiters <= 0 {
+		f.mu.Unlock()
+		return context.Canceled
+	}
 	checks := make([]func() error, 0, len(f.policies))
 	for _, fn := range f.policies {
 		checks = append(checks, fn)
 	}
 	f.mu.Unlock()
 	if len(checks) == 0 {
-		return nil
+		return context.Canceled
 	}
 	var lastErr error
 	for _, fn := range checks {

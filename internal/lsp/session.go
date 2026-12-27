@@ -605,14 +605,18 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		snapFn()
 	}
 
-	// P2-03: If Trusted() alone flipped false post-publish without a concurrent
-	// Stop/RevokeTrustAsync, cleanly detach s.client, close transport, release
-	// shared refs once, and transition to StateStopped so refs/client never leak!
+	// P2-03 & P2-2: If Trusted() alone flipped false post-publish without a
+	// concurrent Stop/RevokeTrustAsync, cleanly detach s.client, close
+	// transport, release shared refs once, and transition to StateStopped so
+	// refs/client never leak — and re-verify under lock AFTER slow cleanup
+	// before emitting StateStopped so a newer gen-2 StateRunning is never clobbered!
 	detachIfStillOwner := func() {
 		s.mu.Lock()
 		isOwner := s.generation == gen && s.client == client
+		var detachGen uint64
 		if isOwner {
 			s.generation++
+			detachGen = s.generation
 			s.client = nil
 			s.stopProc = nil
 			s.snapshotProc = nil
@@ -633,7 +637,12 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		if isOwner {
 			_ = client.Close()
 			cleanupAndRelease()
-			s.notifyState(StateStopped, nil)
+			s.mu.Lock()
+			stillStopped := s.generation == detachGen && s.client == nil && s.state == StateStopped
+			s.mu.Unlock()
+			if stillStopped {
+				s.notifyState(StateStopped, nil)
+			}
 		}
 	}
 

@@ -234,11 +234,12 @@ func reapProcessTreeBackground(tree *procutil.ProcessTree, maxBudget time.Durati
 	if maxBudget <= 0 {
 		maxBudget = 5 * time.Second
 	}
-	// P2-02: Share ONE strict absolute deadline across all cleanup & liveness
-	// checks (never calling unbounded AliveStatus or running past maxBudget!),
-	// while allowing each enumeration step enough of the remaining budget (up to
-	// 2s, capped by rem) so slow 320ms/650ms /proc enumerations on Linux (no
-	// kqueue) succeed and discover detached children on the first pass!
+	// P2-02 & P2-1: Share ONE strict absolute deadline across all cleanup &
+	// liveness checks (never calling unbounded AliveStatus or running past
+	// maxBudget!), and allow each discovery pass the full remaining budget
+	// (rem — NOT truncated to 2s!) so slow >2s /proc enumerations on Linux
+	// (no kqueue) finish and discover detached children instead of aborting and
+	// restarting every 2s!
 	deadline := time.Now().Add(maxBudget)
 	backoff := 25 * time.Millisecond
 	for {
@@ -246,8 +247,7 @@ func reapProcessTreeBackground(tree *procutil.ProcessTree, maxBudget time.Durati
 		if rem <= 0 {
 			return
 		}
-		stepTimeout := min(2*time.Second, rem)
-		if confirmed, _ := tree.KillBoundedConfirmed(stepTimeout); confirmed {
+		if confirmed, _ := tree.KillBoundedConfirmed(rem); confirmed {
 			return
 		}
 		sleep := min(backoff, time.Until(deadline))
@@ -379,8 +379,12 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			stderr:  stderr,
 			waitCh:  waitCh,
 			killFast: func() bool {
+				// P2-4: Strictly kill ONLY the verified live main probe process
+				// (returning true IFF the main process itself was still alive
+				// and signaled by us — NEVER returning true for post-exit
+				// auxiliary same-group descendant cleanup!).
 				if tree != nil {
-					terminated, kErr := tree.KillGroupFastWithCode(procutil.ProbeForceKillExitCode)
+					terminated, kErr := tree.KillMainFastWithCode(procutil.ProbeForceKillExitCode)
 					if kErr == nil || runtime.GOOS == "windows" {
 						// On Windows, NEVER fall back to c.Process.Kill() which hardcodes
 						// exit code 1 and bypasses ProbeForceKillExitCode (P2-5)!
@@ -493,6 +497,14 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 		if h.exited.Load() {
 			return
 		}
+		// Check whether the main process already exited before starting the
+		// grace timer (e.g. grace == 0 or main self-killed before closeAndWait).
+		select {
+		case err := <-h.waitCh:
+			h.recordExit(err)
+			return
+		default:
+		}
 		t := time.NewTimer(grace)
 		defer t.Stop()
 		select {
@@ -500,22 +512,24 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 			h.recordExit(err)
 		case <-t.C:
 			// Check whether the child already exited right as the grace timer fired
-			// before invoking force-kill so a natural exit(1) is never misclassified.
+			// before invoking force-kill so a natural exit(1) or self-SIGKILL is
+			// never misclassified (P2-4).
 			select {
 			case err := <-h.waitCh:
 				h.recordExit(err)
 				return
 			default:
 			}
-			// P1-5: Send fast probe force-kill FIRST (using ProbeForceKillExitCode
-			// on Windows and verified -pgid SIGKILL on Unix) and ONLY mark
-			// probeForceKilled AFTER signaling completes!
-			terminated := false
+			// P1-5 & P2-4: Send fast main-process force-kill FIRST (using
+			// ProbeForceKillExitCode on Windows and single-PID verified SIGKILL
+			// on Unix) and ONLY mark probeForceKilled/probeKillTerminated true
+			// if WE actually terminated the live main process!
+			mainKilledByUs := false
 			if h.killFast != nil {
-				terminated = h.killFast()
+				mainKilledByUs = h.killFast()
 			}
-			h.probeKillTerminated.Store(terminated)
-			h.probeForceKilled.Store(true)
+			h.probeKillTerminated.Store(mainKilledByUs)
+			h.probeForceKilled.Store(mainKilledByUs)
 			select {
 			case err := <-h.waitCh:
 				h.recordExit(err)

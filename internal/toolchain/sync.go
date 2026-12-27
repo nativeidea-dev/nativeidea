@@ -557,7 +557,7 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		}
 	}
 
-	activated, err := m.ActivatePendingWithPolicy(spec.ID, checkPolicy)
+	activated, err := m.ActivatePendingWithContext(ctx, spec.ID, checkPolicy)
 	if err != nil {
 		if errors.Is(err, ErrToolInUse) {
 			after := m.Resolve(spec, req.ResolveOpts)

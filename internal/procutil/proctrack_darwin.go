@@ -282,12 +282,8 @@ func (pt *ProcessTree) mergeForkEvent(snapSeq uint64, forkPIDs []int, procs map[
 				if info.uid != selfUID {
 					continue
 				}
-				if existing, exists := pt.descendants[pid]; !exists {
-					pt.descendants[pid] = trackedUnixDesc{start: info.start, observedSeq: snapSeq}
+				if pt.recordDescendantLocked(pid, info.start, snapSeq) {
 					added = append(added, pid)
-				} else if existing.start == info.start && snapSeq > existing.observedSeq {
-					existing.observedSeq = snapSeq
-					pt.descendants[pid] = existing
 				}
 			}
 		}
