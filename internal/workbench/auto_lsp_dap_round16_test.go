@@ -126,7 +126,9 @@ if m and m.get("method") == "initialize":
     for fd in (0, 1, 2):
         try: os.close(fd)
         except OSError: pass
-    os.execv(%q, [%q, "1.55"])
+    # Scrub environment (including NATIVEIDEA_TOOL_SESSION_ID) so /bin/sleep is
+    # truly opaque on BOTH Linux (/proc/<pid>/environ) and macOS (SIP)!
+    os.execve(%q, [%q, "1.55"], {})
 `, childPIDFile, initSeenFile, sleepBin, sleepBin)
 		childScript := filepath.Join(dir, "detached_child.py")
 		if err := os.WriteFile(childScript, []byte(childCode), 0o644); err != nil {
@@ -415,4 +417,20 @@ while True:
 			}
 		})
 	}
+}
+
+// TestSixteenNoKqueueSentinelDetachedChildrenReleaseAfterExit runs the
+// Round-7 and Round-8 sentinel-inheriting detached setsid child tests with
+// macOS kqueue explicitly disabled (simulating Linux !hasKernelTracker) so
+// both macOS and Linux CI permanently verify that sentinel-tracked detached
+// children keep refs held while alive and release promptly once they exit!
+func TestSixteenNoKqueueSentinelDetachedChildrenReleaseAfterExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix no-kqueue sentinel release test")
+	}
+	restore := procutil.SetDisableProcTrackerForTest(true)
+	defer restore()
+
+	t.Run("Round7P1_6-no-kqueue", TestAutoSyncRound7P1_6DetachedSetsidChildProtectsJavaDebugSharedRef)
+	t.Run("Round8P1_B-no-kqueue", TestAutoSyncRound8P1_BRevokeTrustNeverBlocksUIEngineThread)
 }

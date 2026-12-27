@@ -1213,9 +1213,14 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		// P1-3 (POSIX kernel guarantee): The kernel has ALREADY closed all of
 		// rootPID's FDs before waitpid() returns. If outR still has a live
 		// writer (POLLHUP absent) or inW still has a live reader, a detached
-		// descendant inherited the LSP stdio pipes!
+		// descendant inherited the LSP stdio pipes! Mark detachedPipeHandoff
+		// ONLY when the child closed the sentinel pipe FD (close_fds=True, so
+		// sentinelEOF cannot track its lifetime); sentinel-inheriting detached
+		// children remain tracked by sentinelEOF and release cleanly on exit!
 		if tree != nil && (procutil.PipeHasLiveWriter(outR) || procutil.PipeHasLiveReader(inW)) {
-			tree.MarkDetachedPipeHandoff()
+			if !tree.SentinelHasLiveWriter() {
+				tree.MarkDetachedPipeHandoff()
+			}
 			tree.SnapshotDescendants()
 		}
 		<-stderrDone

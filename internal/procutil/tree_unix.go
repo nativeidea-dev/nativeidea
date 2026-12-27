@@ -314,6 +314,23 @@ func (pt *ProcessTree) HasDetachedPipeHandoff() bool {
 	return v
 }
 
+// SentinelHasLiveWriter performs a zero-timeout synchronous POSIX poll on the
+// sentinel pipe read end (pt.sentinelR) to check whether a detached descendant
+// kept sentinel FD 3 open (so sentinelEOF will accurately track its exit,
+// distinguishing close_fds=False children from close_fds=True opaque handoffs).
+func (pt *ProcessTree) SentinelHasLiveWriter() bool {
+	if pt == nil {
+		return false
+	}
+	pt.mu.Lock()
+	r := pt.sentinelR
+	pt.mu.Unlock()
+	if r == nil {
+		return false
+	}
+	return PipeHasLiveWriter(r)
+}
+
 func (pt *ProcessTree) hasKernelTracker() bool {
 	return pt != nil && pt.tracker != nil
 }

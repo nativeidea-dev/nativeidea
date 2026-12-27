@@ -51,6 +51,8 @@ func (*ProcessTree) MarkDetachedPipeHandoff() {}
 
 func (*ProcessTree) HasDetachedPipeHandoff() bool { return false }
 
+func (*ProcessTree) SentinelHasLiveWriter() bool { return false }
+
 func (*ProcessTree) KillGroupFast() error { return nil }
 
 func (*ProcessTree) KillMainFastWithCode(uint32) (bool, error) { return false, nil }

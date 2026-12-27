@@ -178,6 +178,9 @@ func (*ProcessTree) MarkDetachedPipeHandoff() {}
 // HasDetachedPipeHandoff is always false on Windows.
 func (*ProcessTree) HasDetachedPipeHandoff() bool { return false }
 
+// SentinelHasLiveWriter is always false on Windows.
+func (*ProcessTree) SentinelHasLiveWriter() bool { return false }
+
 // AttachProcessTree creates a Win32 Job Object with KILL_ON_JOB_CLOSE and
 // assigns cmd's process (and all its future descendants) to it.
 func AttachProcessTree(cmd *exec.Cmd) *ProcessTree {
