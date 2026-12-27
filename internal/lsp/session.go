@@ -154,6 +154,28 @@ func (s *Session) Args() []string { return slices.Clone(s.opts.Args) }
 // Env returns a copy of the extra environment variables configured for this session.
 func (s *Session) Env() []string { return slices.Clone(s.opts.Env) }
 
+// StoppedIntentional reports whether the session was explicitly stopped or
+// trust-revoked so pre-Stop queued document tasks do not auto-restart it (P2-07).
+func (s *Session) StoppedIntentional() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.intentional
+}
+
+// AllowStart clears the intentional-stop flag (used when re-trusting a project
+// that reuses an existing Session instance, P1-02).
+func (s *Session) AllowStart() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.intentional = false
+	s.mu.Unlock()
+}
+
 // SetDocumentFilter installs a dynamic per-URI routing check consulted before
 // replaying trackedDocs after EnsureStarted finishes (P2-D).
 func (s *Session) SetDocumentFilter(fn func(uri string) bool) {
@@ -292,29 +314,77 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 			return nil, err
 		}
 	}
+	// P1-04: Allocate and register the generation's cancel handle AND real-exit
+	// barrier (`procExitDone`) in `s.activeCleanups` UNDER lock BEFORE acquiring
+	// resources or invoking `opener`! Calling StopAsync/RevokeTrustAsync while a
+	// child process is live inside `opener` will ALWAYS wait until `opener`
+	// unwinds, the spawned process exits, and `releaseGen` drops refcount to 0!
+	initCtx, initCancel := context.WithCancel(ctx)
+	procExitDone := make(chan struct{})
+	var (
+		cleanupMu   sync.Mutex
+		rawCleanup  func()
+		releaseGen  func()
+		releaseOnce sync.Once
+	)
+	finalizeGen := func() {
+		releaseOnce.Do(func() {
+			cleanupMu.Lock()
+			rc := rawCleanup
+			rg := releaseGen
+			cleanupMu.Unlock()
+			if rc != nil {
+				rc()
+			}
+			if rg != nil {
+				rg()
+			}
+			s.mu.Lock()
+			if s.procExitDone == procExitDone {
+				s.procExitDone = nil
+			}
+			delete(s.activeCleanups, procExitDone)
+			s.mu.Unlock()
+			close(procExitDone)
+		})
+	}
+
 	s.mu.Lock()
 	if s.generation != gen || s.intentional || !s.isTrusted() {
 		s.mu.Unlock()
+		initCancel()
+		close(procExitDone)
 		return nil, ErrServerStopped
 	}
+	if s.activeCleanups == nil {
+		s.activeCleanups = make(map[chan struct{}]struct{})
+	}
+	s.activeCleanups[procExitDone] = struct{}{}
+	s.startingCancel = initCancel
+	s.procExitDone = procExitDone
 	s.mu.Unlock()
 
-	var releaseGen func()
 	if s.opts.AcquireResources != nil {
-		releaseGen = s.opts.AcquireResources()
+		rg := s.opts.AcquireResources()
+		cleanupMu.Lock()
+		releaseGen = rg
+		cleanupMu.Unlock()
 	}
 
-	initCtx, initCancel := context.WithCancel(ctx)
 	opener := s.opts.StreamOpener
 	if opener == nil {
 		opener = s.openStdioProcess
 	}
-	stream, rawCleanup, err := opener(initCtx)
+	stream, rc, err := opener(initCtx)
 	if err != nil {
 		initCancel()
-		if releaseGen != nil {
-			releaseGen()
+		s.mu.Lock()
+		if s.generation == gen {
+			s.startingCancel = nil
+			s.stopProc = nil
 		}
+		s.mu.Unlock()
+		finalizeGen()
 		// P2-07: Check generation under lock before emitting StateFailed so a
 		// late-failing old opener can NEVER overwrite a newer healthy generation.
 		s.mu.Lock()
@@ -332,26 +402,13 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		return nil, err
 	}
 
-	procExitDone := make(chan struct{})
-	var releaseOnce sync.Once
-	cleanupAndRelease := func() {
-		releaseOnce.Do(func() {
-			if rawCleanup != nil {
-				rawCleanup()
-			}
-			if releaseGen != nil {
-				releaseGen()
-			}
-			s.mu.Lock()
-			delete(s.activeCleanups, procExitDone)
-			s.mu.Unlock()
-			close(procExitDone)
-		})
-	}
+	cleanupMu.Lock()
+	rawCleanup = rc
+	cleanupMu.Unlock()
+	cleanupAndRelease := finalizeGen
 
-	// Register process cancel/cleanup handles BEFORE awaiting initialize so Stop
-	// or RevokeTrust mid-initialize always tears down the spawned process and
-	// waits for cmd.Wait() before releasing this generation's shared refs.
+	// Register stopProc handle BEFORE awaiting initialize so Stop or RevokeTrust
+	// mid-initialize tears down the spawned process and waits for real exit!
 	s.mu.Lock()
 	if s.generation != gen || s.intentional || !s.isTrusted() {
 		s.mu.Unlock()
@@ -360,13 +417,7 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		cleanupAndRelease()
 		return nil, ErrServerStopped
 	}
-	if s.activeCleanups == nil {
-		s.activeCleanups = make(map[chan struct{}]struct{})
-	}
-	s.activeCleanups[procExitDone] = struct{}{}
-	s.startingCancel = initCancel
 	s.stopProc = cleanupAndRelease
-	s.procExitDone = procExitDone
 	s.mu.Unlock()
 
 	hooks := s.opts.Hooks
@@ -375,6 +426,20 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		s.appendLog(msg)
 		if origLog != nil {
 			origLog(serverID, msg)
+		}
+	}
+	// P1-02: Filter late diagnostics from superseded/revoked generations so
+	// re-trusting and reusing a Session NEVER leaks stale pre-revocation diagnostics.
+	origDiag := hooks.OnDiagnostics
+	if origDiag != nil {
+		hooks.OnDiagnostics = func(serverID string, params PublishDiagnosticsParams) {
+			s.mu.Lock()
+			cur := s.generation == gen && !s.intentional && s.isTrusted()
+			s.mu.Unlock()
+			if !cur {
+				return
+			}
+			origDiag(serverID, params)
 		}
 	}
 
@@ -809,9 +874,13 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	sentinel := procutil.PrepareSentinel(cmd)
 	cmd.Dir = s.opts.Root
 	cmd.WaitDelay = time.Second
-	// P1-4: Merge os.Environ() with s.opts.Env and uniformly sanitize PATH so
-	// LSP child processes never inherit third-party IDE/legacy PATH entries.
-	cmd.Env = toolpath.MergeAndCleanEnv(os.Environ(), s.opts.Env, s.opts.ManagedToolsDir)
+	// P1-4 & P1-03: Merge os.Environ() with s.opts.Env, uniformly sanitize PATH,
+	// and inject a unique per-session environment token (`NATIVEIDEA_TOOL_SESSION_ID`)
+	// that survives setsid(), close_fds=True, and launcher exit so detached JDT.LS
+	// children remain bound to this generation's shared tool refs until real exit!
+	sessionToken := procutil.NewSessionToken()
+	baseEnv := toolpath.MergeAndCleanEnv(os.Environ(), s.opts.Env, s.opts.ManagedToolsDir)
+	cmd.Env = procutil.InjectSessionToken(baseEnv, sessionToken)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		sentinel.CloseOnStartError()
@@ -841,7 +910,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		cancel()
 		return nil, nil, err
 	}
-	tree := procutil.AttachProcessTreeWithSentinel(cmd, sentinel)
+	tree := procutil.AttachProcessTreeWithOptions(cmd, sentinel, sessionToken)
 
 	// P1-D: Capture any detached setsid/setpgid descendants spawned right after
 	// launch while the launcher is still alive (before potential reparenting to PID 1).

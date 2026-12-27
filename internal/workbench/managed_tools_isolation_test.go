@@ -210,7 +210,7 @@ func TestResolveGoplsExecutablePrefersNativeIDEAManagedOverSystemPATH(t *testing
 	}))
 	defer srv.Close()
 
-	mgr := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()))
+	mgr := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL))
 	goplsSpec, ok := toolchain.LookupSpec("gopls")
 	if !ok {
 		t.Fatal("gopls spec missing")
@@ -292,7 +292,7 @@ func TestResolveDAPAdapterBinaryRespectsPreferredDebuggerAndIsolation(t *testing
 	}))
 	defer srv.Close()
 
-	mgr := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()))
+	mgr := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL))
 
 	var w *workbench
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -461,6 +461,7 @@ func TestLanguageServersAndDebuggersStrictlyUseNativeIDEAManagedDir(t *testing.T
 		w.toolchain = toolchain.NewManager(
 			nativeDataDir,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithReleaseProvider(provider),
 		)
 		openTrustedFixture(t, w, projectRoot)

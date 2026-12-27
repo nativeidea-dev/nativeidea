@@ -37,6 +37,7 @@ type lspSyncedDoc struct {
 	languageID    string
 	revision      uint64
 	text          string
+	docOpenGen    uint64
 	serversKey    string
 	serverKeyByID map[string]string
 }

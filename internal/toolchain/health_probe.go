@@ -100,10 +100,10 @@ func (m *Manager) verifyBinaryRuntimeHealth(ctx context.Context, binPath, stagin
 }
 
 // runBoundedCommand executes a short-lived probe command in its own process
-// group/job with bounded stdout/stderr capture and immediate pipe+tree cleanup
-// on context cancellation (P2-5), so a 200ms timeout returns promptly even if a
-// grandchild inherits stdout/stderr, and unconditionally cleans up the process
-// group on every exit path.
+// group/job with bounded stdout/stderr capture and immediate fast pipe+group
+// cleanup on context cancellation (P2-05), so a 200ms timeout returns near
+// ~200ms even if process enumeration (`ps`) is slow or a grandchild inherits
+// stdout/stderr, and deduplicates group teardown across exit paths.
 func runBoundedCommand(ctx context.Context, name string, args []string, env []string) ([]byte, error) {
 	cmd := procutil.Command(name, args...)
 	procutil.ConfigureProcessGroup(cmd)
@@ -124,9 +124,20 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 		return nil, err
 	}
 	tree := procutil.AttachProcessTree(cmd)
+	var killOnce sync.Once
+	killFast := func() {
+		killOnce.Do(func() {
+			if tree != nil {
+				_ = tree.KillGroupFast()
+			}
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		})
+	}
 	defer func() {
+		killFast()
 		if tree != nil {
-			_ = tree.Kill()
 			_ = tree.Close()
 		}
 	}()
@@ -151,23 +162,15 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 
 	select {
 	case runErr := <-waitCh:
-		// Unconditionally kill any lingering grandchild in the process group.
-		if tree != nil {
-			_ = tree.Kill()
-		}
+		killFast()
 		return out.Bytes(), runErr
 	case <-ctx.Done():
-		if tree != nil {
-			_ = tree.Kill()
-		}
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		killFast()
 		_ = stdoutPipe.Close()
 		_ = stderrPipe.Close()
 		select {
 		case <-waitCh:
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(100 * time.Millisecond):
 		}
 		return out.Bytes(), ctx.Err()
 	}
@@ -234,7 +237,11 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 	startOne := func(command string, cmdArgs []string) (*execCmdHandle, error) {
 		c := procutil.CommandContext(ctx, command, cmdArgs...)
 		procutil.ConfigureProcessGroup(c)
-		c.Env = env
+		// P2-06: Tag every protocol health-probe process with a unique session
+		// token so even detached-session helper children spawned during probing
+		// are cleaned up on ALL exit paths (including early non-zero exit!).
+		token := procutil.NewSessionToken()
+		c.Env = procutil.InjectSessionToken(env, token)
 		c.WaitDelay = time.Second
 		stdin, err := c.StdinPipe()
 		if err != nil {
@@ -272,7 +279,7 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			_, _ = io.Copy(stderr, errR)
 			_ = errR.Close()
 		}()
-		tree := procutil.AttachProcessTree(c)
+		tree := procutil.AttachProcessTreeWithOptions(c, nil, token)
 		waitCh := make(chan error, 1)
 		go func() {
 			waitCh <- c.Wait()
@@ -283,6 +290,14 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			stderrR: errR,
 			stderr:  stderr,
 			waitCh:  waitCh,
+			killFast: func() {
+				if tree != nil {
+					_ = tree.KillGroupFast()
+				}
+				if c.Process != nil {
+					_ = c.Process.Kill()
+				}
+			},
 			killGroup: func() {
 				if tree != nil {
 					_ = tree.Kill()
@@ -314,6 +329,7 @@ type execCmdHandle struct {
 	stderrR          io.Closer
 	stderr           *lockedBuffer
 	waitCh           chan error
+	killFast         func()
 	killGroup        func()
 	closeTree        func()
 	closeOnce        sync.Once
@@ -330,12 +346,27 @@ func (h *execCmdHandle) recordExit(err error) {
 	h.exited.Store(true)
 }
 
+// isProbeAbnormalExit distinguishes genuine spontaneous crashes (including a
+// natural `exit(1)` occurring while process enumeration runs before SIGKILL!)
+// from an exit caused by the probe's own post-grace SIGKILL (P1-05).
+func (h *execCmdHandle) isProbeAbnormalExit(err error) bool {
+	if err == nil {
+		return false
+	}
+	// A voluntary non-zero exit code (e.g. exit status 1) is NEVER caused by
+	// SIGKILL and MUST ALWAYS fail the health probe!
+	if procutil.ExitWasNormalNonZero(err) {
+		return true
+	}
+	return !h.probeForceKilled.Load()
+}
+
 func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 	h.closeOnce.Do(func() {
 		defer func() {
-			// P2-5: Unconditionally kill the probe's process group on EVERY exit
-			// path (even after natural exit of the direct process) so no probe
-			// grandchild can ever survive!
+			// P2-5 & P2-06: Unconditionally clean up the probe's process group
+			// AND any detached-session helper processes carrying our token on
+			// EVERY exit path (even after early non-zero exit of the main LSP!).
 			if h.killGroup != nil {
 				h.killGroup()
 			}
@@ -357,10 +388,12 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 		case err := <-h.waitCh:
 			h.recordExit(err)
 		case <-t.C:
-			h.probeForceKilled.Store(true)
-			if h.killGroup != nil {
-				h.killGroup()
+			// P1-05: Send fast SIGKILL to -pgid / main PID FIRST (zero ps delay!)
+			// and ONLY mark probeForceKilled AFTER the signal was actually sent!
+			if h.killFast != nil {
+				h.killFast()
 			}
+			h.probeForceKilled.Store(true)
 			select {
 			case err := <-h.waitCh:
 				h.recordExit(err)
@@ -661,7 +694,7 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		// crashing; send exit and observe graceful teardown before force-kill.
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 	}
-	if closeErr := h.closeAndWait(300 * time.Millisecond); closeErr != nil && !h.probeForceKilled.Load() {
+	if closeErr := h.closeAndWait(300 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s LSP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
 	}
 	return nil
@@ -754,7 +787,7 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 	case <-postTimer.C:
 	}
-	if closeErr := h.closeAndWait(300 * time.Millisecond); closeErr != nil && !h.probeForceKilled.Load() {
+	if closeErr := h.closeAndWait(300 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s DAP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
 	}
 	return nil

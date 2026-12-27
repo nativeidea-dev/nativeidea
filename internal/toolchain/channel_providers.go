@@ -53,26 +53,32 @@ func (p *NPMRegistryProvider) artifactAllowedHosts() []string {
 	return allowed
 }
 
-func (m *Manager) allowedHostsForNPMDownload(parsedURL *url.URL) []string {
+func (m *Manager) allowedHostsForNPMDownload(_ *url.URL) []string {
 	var allowed []string
-	var hasConfiguredNPM bool
 	if m != nil && m.provider != nil {
+		if hp, ok := m.provider.(AllowedDownloadHostsProvider); ok {
+			for _, h := range hp.AllowedDownloadHosts() {
+				if strings.Contains(h, "://") {
+					allowed = appendAllowedHost(allowed, allowedHostFromBaseURL(h))
+				} else {
+					allowed = appendAllowedHost(allowed, strings.ToLower(strings.TrimSpace(h)))
+				}
+			}
+		}
 		switch p := m.provider.(type) {
 		case *NPMRegistryProvider:
-			hasConfiguredNPM = true
 			allowed = appendAllowedHosts(allowed, p.artifactAllowedHosts())
 		case *CompositeReleaseProvider:
 			if p.NPM != nil {
-				hasConfiguredNPM = true
 				allowed = appendAllowedHosts(allowed, p.NPM.artifactAllowedHosts())
 			}
 		}
 	}
+	if m != nil {
+		allowed = appendAllowedHosts(allowed, m.allowedDownloadHosts)
+	}
 	if len(allowed) == 0 {
 		allowed = []string{"registry.npmjs.org"}
-	}
-	if parsedURL != nil && !hasConfiguredNPM && isLoopbackHost(parsedURL.Hostname()) {
-		allowed = appendAllowedHost(allowed, strings.ToLower(parsedURL.Host))
 	}
 	return allowed
 }
@@ -245,10 +251,12 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	// and PEP 425 tags before making the final compatibility decision!
 	allowedArtifactHosts := p.artifactAllowedHosts()
 	var (
-		bestScore     = -1
-		asset         *ReleaseAsset
-		fallbackScore = -1
-		fallbackAsset *ReleaseAsset
+		bestScore         = -1
+		asset             *ReleaseAsset
+		fallbackScore     = -1
+		fallbackAsset     *ReleaseAsset
+		digestedWheelCnt  int
+		singleUnconstrUni bool
 	)
 	for _, u := range payload.URLs {
 		if u.Yanked {
@@ -275,6 +283,11 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 		fbScore := 10
 		if u.PackageType == "bdist_wheel" || strings.HasSuffix(lowerName, ".whl") {
 			fbScore = 100
+			digestedWheelCnt++
+			if strings.TrimSpace(u.RequiresPython) == "" &&
+				(strings.HasSuffix(lowerName, "-py3-none-any.whl") || strings.HasSuffix(lowerName, "-py2.py3-none-any.whl")) {
+				singleUnconstrUni = true
+			}
 		}
 		if fbScore > fallbackScore {
 			fallbackScore = fbScore
@@ -295,6 +308,13 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 	if asset == nil {
 		asset = fallbackAsset
 	}
+	// P2-02: Unless the release has a single unconstrained universal wheel,
+	// defer downloading until after the target venv Python/PEP 425 tags are
+	// probed so incompatible wheels (e.g. broken/404 cp312 on a 3.9 venv) are
+	// never downloaded!
+	if asset != nil && !(digestedWheelCnt == 1 && singleUnconstrUni) {
+		asset.DeferWheelSelection = true
+	}
 	return ReleaseInfo{
 		Version:    ver,
 		Prerelease: isPEP440Prerelease(ver) || isPrereleaseVersion(ver),
@@ -307,6 +327,23 @@ func (p *PyPIReleaseProvider) LatestRelease(ctx context.Context, spec ToolSpec) 
 // using the host's default PEP 508 environment.
 func (p *PyPIReleaseProvider) ResolvePackageWheel(ctx context.Context, pkgName, versionSpec string) (ReleaseInfo, error) {
 	return p.ResolvePackageWheelWithEnv(ctx, pkgName, versionSpec, currentPEP508Env(""))
+}
+
+// ResolvePackageExactVersionWithEnv selects a compatible wheel for pkgName
+// matching exactVersion using EXACT full PEP 440 identity (including any local
+// `+...` version segment, P2-03), so re-selecting `2.0.0` never accidentally
+// picks `2.0.0+1` when both exist in the PyPI index.
+func (p *PyPIReleaseProvider) ResolvePackageExactVersionWithEnv(ctx context.Context, pkgName, exactVersion string, env pep508Env) (ReleaseInfo, error) {
+	cands, err := p.ResolvePackageCandidatesWithEnv(ctx, pkgName, "=="+exactVersion, env)
+	if err != nil {
+		return ReleaseInfo{}, err
+	}
+	for _, c := range cands {
+		if comparePEP440Version(c.Version, exactVersion) == 0 {
+			return c, nil
+		}
+	}
+	return ReleaseInfo{}, fmt.Errorf("no compatible PyPI wheel matching exact version %s==%s", pkgName, exactVersion)
 }
 
 // ResolvePackageWheelWithEnv queries this trusted PyPI JSON API endpoint for

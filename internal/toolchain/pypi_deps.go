@@ -1009,10 +1009,21 @@ func (m *Manager) downloadAndVerifyPyPIWheel(ctx context.Context, asset ReleaseA
 	if err != nil {
 		return "", err
 	}
-	pypiProv, hasConfiguredPyPI := m.pypiReleaseProvider()
+	pypiProv, _ := m.pypiReleaseProvider()
 	allowedHosts := pypiProv.artifactAllowedHosts()
-	if !hasConfiguredPyPI && isLoopbackHost(parsedURL.Hostname()) {
-		allowedHosts = appendAllowedHost(allowedHosts, strings.ToLower(parsedURL.Host))
+	if m != nil {
+		if m.provider != nil {
+			if hp, ok := m.provider.(AllowedDownloadHostsProvider); ok {
+				for _, h := range hp.AllowedDownloadHosts() {
+					if strings.Contains(h, "://") {
+						allowedHosts = appendAllowedHost(allowedHosts, allowedHostFromBaseURL(h))
+					} else {
+						allowedHosts = appendAllowedHost(allowedHosts, strings.ToLower(strings.TrimSpace(h)))
+					}
+				}
+			}
+		}
+		allowedHosts = appendAllowedHosts(allowedHosts, m.allowedDownloadHosts)
 	}
 	artifactName := filepath.Base(parsedURL.Path)
 	if artifactName == "" || artifactName == "." || artifactName == "/" || validateSegment(artifactName) != nil {
@@ -1111,31 +1122,42 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 	}
 
 	type reachInfo struct {
-		name   string
-		specs  []string
-		extras map[string]bool
-		depth  int
+		name      string
+		specs     []string
+		extras    map[string]bool
+		depth     int
+		providers map[string]bool // selected packages that contributed reachability/constraints to this package
 	}
 
 	// Recompute the exact reachable dependency graph strictly from a given
 	// selected version map so superseded versions' edges/constraints are
-	// cleanly evicted and breadth-first depth from root is tracked (P1-C).
+	// cleanly evicted and conflict culprit sets are tracked (P1-C, P1-06).
 	computeReachable := func(selMap map[string]*selectedPkg) (map[string]*reachInfo, error) {
 		reach := map[string]*reachInfo{
-			primaryNorm: {name: primaryPkgName, extras: make(map[string]bool), depth: 0},
+			primaryNorm: {name: primaryPkgName, extras: make(map[string]bool), depth: 0, providers: map[string]bool{primaryNorm: true}},
 		}
-		addEdge := func(req parsedPEP508Req, parentDepth int) (changed bool, err error) {
+		addEdge := func(parentNorm string, req parsedPEP508Req, parentDepth int) (changed bool, err error) {
 			ri, ok := reach[req.NormName]
 			if !ok {
 				if len(reach) >= maxTransitivePyPIPackages {
 					return false, fmt.Errorf("PyPI transitive dependency limit (%d) exceeded for %s", maxTransitivePyPIPackages, spec.ID)
 				}
-				ri = &reachInfo{name: req.Name, extras: make(map[string]bool), depth: parentDepth + 1}
+				ri = &reachInfo{name: req.Name, extras: make(map[string]bool), depth: parentDepth + 1, providers: make(map[string]bool)}
 				reach[req.NormName] = ri
 				changed = true
 			} else if parentDepth+1 < ri.depth {
 				ri.depth = parentDepth + 1
 				changed = true
+			}
+			if parentNorm != "" && !ri.providers[parentNorm] {
+				ri.providers[parentNorm] = true
+			}
+			// Propagate parent's providers transitively so conflict culprits include
+			// all ancestors whose version choices introduced this edge!
+			if pRI, ok := reach[parentNorm]; ok {
+				for anc := range pRI.providers {
+					ri.providers[anc] = true
+				}
 			}
 			if vs := strings.TrimSpace(req.VersionSpec); vs != "" && !slices.Contains(ri.specs, vs) {
 				ri.specs = append(ri.specs, vs)
@@ -1152,7 +1174,7 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 		}
 
 		for _, req := range extraRootReqs {
-			if _, err := addEdge(req, 0); err != nil {
+			if _, err := addEdge(primaryNorm, req, 0); err != nil {
 				return nil, err
 			}
 		}
@@ -1198,7 +1220,7 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 					return nil, fmt.Errorf("validate wheel METADATA for %s: %w", sel.name, metaErr)
 				}
 				for _, dep := range deps {
-					ch, err := addEdge(dep, ri.depth)
+					ch, err := addEdge(norm, dep, ri.depth)
 					if err != nil {
 						return nil, err
 					}
@@ -1216,15 +1238,23 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 
 	pypiProv, _ := m.pypiReleaseProvider()
 
-	// Per-solve caches so backtracking never makes redundant HTTP requests or
-	// downloads while guaranteeing cleanup of any non-winning cached wheels.
+	// Per-solve positive AND negative caches (P1-06) so backtracking never
+	// repeats HTTP requests for the same package index or 404/broken wheel URL!
 	candCache := make(map[string][]ReleaseInfo)
+	candErrCache := make(map[string]error)
 	fetchCandidates := func(norm, name string) ([]ReleaseInfo, error) {
 		if cands, ok := candCache[norm]; ok {
 			return cands, nil
 		}
+		if err, failed := candErrCache[norm]; failed {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		cands, err := pypiProv.ResolvePackageCandidatesWithEnv(ctx, name, "", env)
 		if err != nil {
+			candErrCache[norm] = err
 			return nil, err
 		}
 		candCache[norm] = cands
@@ -1232,23 +1262,40 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 	}
 
 	wheelCache := make(map[string]*selectedPkg)
+	wheelErrCache := make(map[string]error)
 	var allCachedWheelPaths []string
 	downloadAndCacheWheel := func(norm, name string, cand ReleaseInfo) (*selectedPkg, error) {
-		cacheKey := norm + "@" + cand.Version
+		assetURL := ""
+		if cand.Asset != nil {
+			assetURL = cand.Asset.URL
+		}
+		cacheKey := norm + "@" + cand.Version + "|" + assetURL
 		if cached, ok := wheelCache[cacheKey]; ok {
 			return cached, nil
 		}
+		if cachedErr, failed := wheelErrCache[cacheKey]; failed {
+			return nil, cachedErr
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if cand.Asset == nil {
-			return nil, fmt.Errorf("%w: trusted PyPI dependency %s==%s has no verifiable wheel", ErrMissingChecksum, name, cand.Version)
+			err := fmt.Errorf("%w: trusted PyPI dependency %s==%s has no verifiable wheel", ErrMissingChecksum, name, cand.Version)
+			wheelErrCache[cacheKey] = err
+			return nil, err
 		}
 		newPath, err := m.downloadAndVerifyPyPIWheel(ctx, *cand.Asset, wheelDir, name, true)
 		if err != nil {
-			return nil, fmt.Errorf("download/verify PyPI dependency %s==%s for %s: %w", name, cand.Version, spec.ID, err)
+			wrapped := fmt.Errorf("download/verify PyPI dependency %s==%s for %s: %w", name, cand.Version, spec.ID, err)
+			wheelErrCache[cacheKey] = wrapped
+			return nil, wrapped
 		}
 		allCachedWheelPaths = append(allCachedWheelPaths, newPath)
 		_, _, actualVer, metaErr := inspectWheelMetadata(newPath, name, cand.Version, env, nil)
 		if metaErr != nil {
-			return nil, fmt.Errorf("validate wheel METADATA for dependency %s==%s: %w", name, cand.Version, metaErr)
+			wrapped := fmt.Errorf("validate wheel METADATA for dependency %s==%s: %w", name, cand.Version, metaErr)
+			wheelErrCache[cacheKey] = wrapped
+			return nil, wrapped
 		}
 		sp := &selectedPkg{
 			name:          name,
@@ -1265,26 +1312,24 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 	steps := 0
 	var lastConflictErr error
 
-	// P1-C: Bounded backtracking DFS solver with breadth-first package
-	// selection (direct root dependencies resolved before deeper transitive
-	// dependencies) so resolution is 100% invariant to BOTH requirement
-	// declaration order AND package alphabetical names!
-	var solve func(curSel map[string]*selectedPkg) (map[string]*selectedPkg, map[string]*reachInfo, error)
-	solve = func(curSel map[string]*selectedPkg) (map[string]*selectedPkg, map[string]*reachInfo, error) {
+	// P1-C & P1-06: MRV (Minimum Remaining Values — fewest valid candidates
+	// first, failing immediately on 0-candidate conflicts) + Conflict-Directed
+	// Backjumping (CDJ) so unrelated unconstrained packages are NEVER flipped
+	// combinatorially (2^N -> O(1) backjump!) regardless of package naming!
+	var solve func(curSel map[string]*selectedPkg) (map[string]*selectedPkg, map[string]*reachInfo, map[string]bool, error)
+	solve = func(curSel map[string]*selectedPkg) (map[string]*selectedPkg, map[string]*reachInfo, map[string]bool, error) {
 		steps++
 		if steps > maxBacktrackSteps {
-			return nil, nil, fmt.Errorf("PyPI dependency solver exceeded %d backtracking steps for %s", maxBacktrackSteps, spec.ID)
+			return nil, nil, nil, fmt.Errorf("PyPI dependency solver exceeded %d backtracking steps for %s", maxBacktrackSteps, spec.ID)
 		}
 		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
+			return nil, nil, nil, ctx.Err()
 		}
 		reach, err := computeReachable(curSel)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 
-		// Prune unreachable selections on a cloned map so unwinding never leaves
-		// stale selections behind.
 		pruned := make(map[string]*selectedPkg, len(curSel))
 		for norm, sel := range curSel {
 			if sel.isPrimary {
@@ -1296,13 +1341,14 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 			}
 		}
 
-		// Verify every already-selected reachable package satisfies ALL current
-		// accumulated constraints from reachable parents.
 		norms := make([]string, 0, len(reach))
 		for norm := range reach {
 			norms = append(norms, norm)
 		}
 		slices.Sort(norms)
+
+		// 1. Check every already-selected reachable package against ALL current
+		// accumulated constraints; on conflict, return the exact culprit set!
 		for _, norm := range norms {
 			sel, exists := pruned[norm]
 			if !exists {
@@ -1312,82 +1358,140 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 			if combinedSpec != "" && !matchesPEP440Specifier(sel.actualMetaVer, combinedSpec) {
 				conflict := fmt.Errorf("PyPI dependency conflict: %s==%s does not satisfy %q", sel.name, sel.actualMetaVer, combinedSpec)
 				lastConflictErr = conflict
-				return nil, nil, conflict
+				culprits := make(map[string]bool, len(reach[norm].providers)+1)
+				culprits[norm] = true
+				for p := range reach[norm].providers {
+					culprits[p] = true
+				}
+				return nil, nil, culprits, conflict
 			}
 		}
 
-		// Pick the next unresolved reachable package with SMALLEST BFS depth
-		// from root (breaking ties deterministically by normalized name).
+		// 2. MRV variable selection: evaluate candidate counts for unresolved
+		// reachable packages, picking 0-candidate conflicts immediately, then
+		// fewest matching candidates, then constrained-before-unconstrained,
+		// then smallest BFS depth, then deterministic alphabetical order!
 		nextNorm := ""
-		nextDepth := int(^uint(0) >> 1)
+		var nextValidCands []ReleaseInfo
+		bestCount := int(^uint(0) >> 1)
+		bestConstrained := false
+		bestDepth := int(^uint(0) >> 1)
+
 		for _, norm := range norms {
 			if _, exists := pruned[norm]; exists {
 				continue
 			}
-			if d := reach[norm].depth; d < nextDepth {
-				nextDepth = d
+			if ctx.Err() != nil {
+				return nil, nil, nil, ctx.Err()
+			}
+			ri := reach[norm]
+			combinedSpec := strings.Join(ri.specs, ",")
+			allCands, fetchErr := fetchCandidates(norm, ri.name)
+			if fetchErr != nil {
+				lastConflictErr = fmt.Errorf("resolve trusted PyPI dependency %s%s for %s: %w", ri.name, combinedSpec, spec.ID, fetchErr)
+				culprits := make(map[string]bool, len(ri.providers)+1)
+				culprits[norm] = true
+				for p := range ri.providers {
+					culprits[p] = true
+				}
+				return nil, nil, culprits, lastConflictErr
+			}
+			valid := make([]ReleaseInfo, 0, len(allCands))
+			for _, c := range allCands {
+				if combinedSpec == "" || matchesPEP440Specifier(c.Version, combinedSpec) {
+					valid = append(valid, c)
+				}
+			}
+			if len(valid) == 0 {
+				conflict := fmt.Errorf("no compatible PyPI release for %s%s", ri.name, combinedSpec)
+				lastConflictErr = conflict
+				culprits := make(map[string]bool, len(ri.providers)+1)
+				culprits[norm] = true
+				for p := range ri.providers {
+					culprits[p] = true
+				}
+				return nil, nil, culprits, conflict
+			}
+			constrained := combinedSpec != ""
+			better := false
+			if len(valid) < bestCount {
+				better = true
+			} else if len(valid) == bestCount {
+				if constrained != bestConstrained {
+					better = constrained
+				} else if ri.depth < bestDepth {
+					better = true
+				}
+			}
+			if better {
 				nextNorm = norm
+				nextValidCands = valid
+				bestCount = len(valid)
+				bestConstrained = constrained
+				bestDepth = ri.depth
 			}
 		}
 		if nextNorm == "" {
-			return pruned, reach, nil
+			return pruned, reach, nil, nil
 		}
 
 		ri := reach[nextNorm]
 		combinedSpec := strings.Join(ri.specs, ",")
-		allCands, fetchErr := fetchCandidates(nextNorm, ri.name)
-		if fetchErr != nil {
-			lastConflictErr = fmt.Errorf("resolve trusted PyPI dependency %s%s for %s: %w", ri.name, combinedSpec, spec.ID, fetchErr)
-			return nil, nil, lastConflictErr
+		mergedCulprits := make(map[string]bool, len(ri.providers)+2)
+		for p := range ri.providers {
+			mergedCulprits[p] = true
 		}
 
-		triedAny := false
-		for _, cand := range allCands {
-			if combinedSpec != "" && !matchesPEP440Specifier(cand.Version, combinedSpec) {
-				continue
+		for _, cand := range nextValidCands {
+			if ctx.Err() != nil {
+				return nil, nil, nil, ctx.Err()
 			}
-			triedAny = true
+			if steps >= maxBacktrackSteps {
+				return nil, nil, nil, fmt.Errorf("PyPI dependency solver exceeded %d backtracking steps for %s", maxBacktrackSteps, spec.ID)
+			}
 			sp, dlErr := downloadAndCacheWheel(nextNorm, ri.name, cand)
 			if dlErr != nil {
-				// Hard integrity/metadata mismatch on a candidate wheel must
-				// fail closed rather than silently skipping a forged artifact!
 				if errors.Is(dlErr, ErrChecksumMismatch) || errors.Is(dlErr, ErrVersionMismatch) || strings.Contains(dlErr.Error(), "validate wheel METADATA") {
-					return nil, nil, dlErr
+					return nil, nil, nil, dlErr
 				}
 				lastConflictErr = dlErr
 				continue
 			}
 			if combinedSpec != "" && !matchesPEP440Specifier(sp.actualMetaVer, combinedSpec) {
-				return nil, nil, fmt.Errorf("%w: dependency %s actual METADATA version %q does not satisfy %q", ErrVersionMismatch, ri.name, sp.actualMetaVer, combinedSpec)
+				return nil, nil, nil, fmt.Errorf("%w: dependency %s actual METADATA version %q does not satisfy %q", ErrVersionMismatch, ri.name, sp.actualMetaVer, combinedSpec)
 			}
 			nextSel := make(map[string]*selectedPkg, len(pruned)+1)
 			for k, v := range pruned {
 				nextSel[k] = v
 			}
 			nextSel[nextNorm] = sp
-			winSel, winReach, subErr := solve(nextSel)
+			winSel, winReach, subCulprits, subErr := solve(nextSel)
 			if subErr == nil {
-				return winSel, winReach, nil
+				return winSel, winReach, nil, nil
 			}
-			// Propagate hard integrity/context/budget failures immediately;
-			// otherwise backtrack cleanly to the next candidate version of nextNorm!
 			if ctx.Err() != nil || errors.Is(subErr, ErrChecksumMismatch) || errors.Is(subErr, ErrVersionMismatch) || strings.Contains(subErr.Error(), "validate wheel METADATA") || strings.Contains(subErr.Error(), "exceeded") {
-				return nil, nil, subErr
+				return nil, nil, nil, subErr
 			}
 			lastConflictErr = subErr
-		}
-		if !triedAny {
-			conflict := fmt.Errorf("no compatible PyPI release for %s%s", ri.name, combinedSpec)
-			lastConflictErr = conflict
-			return nil, nil, conflict
+			// Conflict-Directed Backjumping (P1-06): if nextNorm did NOT
+			// participate in subCulprits, trying other versions of nextNorm
+			// cannot resolve the downstream conflict — backjump immediately!
+			if len(subCulprits) > 0 && !subCulprits[nextNorm] {
+				return nil, nil, subCulprits, subErr
+			}
+			for c := range subCulprits {
+				if c != nextNorm {
+					mergedCulprits[c] = true
+				}
+			}
 		}
 		if lastConflictErr != nil {
-			return nil, nil, lastConflictErr
+			return nil, nil, mergedCulprits, lastConflictErr
 		}
-		return nil, nil, fmt.Errorf("unsatisfiable PyPI dependency constraints for %s%s", ri.name, combinedSpec)
+		return nil, nil, mergedCulprits, fmt.Errorf("unsatisfiable PyPI dependency constraints for %s%s", ri.name, combinedSpec)
 	}
 
-	finalSelected, finalReach, solveErr := solve(selected)
+	finalSelected, finalReach, _, solveErr := solve(selected)
 	if solveErr != nil {
 		for _, p := range allCachedWheelPaths {
 			_ = os.Remove(p)

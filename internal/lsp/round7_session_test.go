@@ -199,8 +199,12 @@ func TestRound7P2_07LateOpenerErrorDoesNotOverwriteNewerGeneration(t *testing.T)
 	}()
 	<-gen1Entered
 
-	// Stop gen1 and start healthy gen2 while gen1 opener is still blocked!
-	sess.Stop(context.Background())
+	// Stop gen1 (bounded ctx since gen1's mock opener deliberately ignores ctx
+	// until releaseGen1Err closes, while P1-04 keeps realDone open until gen1
+	// unwinds) and start healthy gen2 while gen1 opener is still blocked!
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	sess.Stop(stopCtx)
+	stopCancel()
 	if _, err := sess.EnsureStarted(context.Background()); err != nil {
 		t.Fatalf("gen2 EnsureStarted failed: %v", err)
 	}

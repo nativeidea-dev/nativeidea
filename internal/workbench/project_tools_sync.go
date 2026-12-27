@@ -321,7 +321,7 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	lp.policyGen++
 	gen := lp.policyGen
 	lp.mu.Unlock()
-	if asyncSnap != nil && !w.disposedAtomic.Load() {
+	if asyncSnap != nil && !w.disposedAtomic.Load() && w.autoToolSyncAllowed() {
 		go w.recomputeActiveProjectDemandsAsync(asyncRoot, gen, *asyncSnap)
 	}
 	return gen

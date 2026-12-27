@@ -20,6 +20,7 @@ type Router struct {
 	onDiagnostics   func(uri string, merged []Diagnostic)
 	strictAuxiliary bool
 	stopped         bool
+	trustGen        uint64
 }
 
 // SetStrictAuxiliaryRouting configures whether auxiliary servers (e.g. Ruff,
@@ -146,6 +147,7 @@ func (r *Router) StopAll(ctx context.Context) {
 func (r *Router) RevokeTrustAsync() <-chan struct{} {
 	r.mu.Lock()
 	r.stopped = true
+	r.trustGen++
 	sessions := slices.Clone(r.sessions)
 	uris := make([]string, 0, len(r.diagnostics))
 	for uri := range r.diagnostics {
@@ -175,6 +177,28 @@ func (r *Router) RevokeTrustAsync() <-chan struct{} {
 		}
 	}()
 	return allDone
+}
+
+// ResumeTrust restores router event and diagnostics delivery when a project is
+// re-trusted, even when existing Session instances are reused without calling
+// AddSession (P1-02). Late diagnostics from pre-revocation Session generations
+// remain filtered out by Session's generation-checked OnDiagnostics hook.
+func (r *Router) ResumeTrust() {
+	r.mu.Lock()
+	r.stopped = false
+	r.trustGen++
+	sessions := slices.Clone(r.sessions)
+	r.mu.Unlock()
+	for _, s := range sessions {
+		s.AllowStart()
+	}
+}
+
+// RemoveDocument synchronously withdraws uri's allowed server set, clears its
+// diagnostics, and untracks uri from every session on the router so closing a
+// tab immediately prevents in-flight EnsureStarted replays and late diagnostics (P2-01).
+func (r *Router) RemoveDocument(uri string) {
+	_ = r.SetDocumentServersVersioned(uri, nil)
 }
 
 // RevokeTrust immediately stops all sessions when project trust is revoked and
@@ -463,6 +487,9 @@ func (r *Router) DidOpenServer(ctx context.Context, uri, languageID string, revi
 	if s == nil {
 		return nil
 	}
+	if s.StoppedIntentional() {
+		return ErrServerStopped
+	}
 	if !r.IsServerAllowedForDocument(uri, serverID) {
 		s.UntrackDocument(uri)
 		return nil
@@ -484,6 +511,9 @@ func (r *Router) DidChangeServer(ctx context.Context, uri, languageID string, re
 	s := r.Session(serverID)
 	if s == nil {
 		return nil
+	}
+	if s.StoppedIntentional() {
+		return ErrServerStopped
 	}
 	if !r.IsServerAllowedForDocument(uri, serverID) {
 		s.UntrackDocument(uri)

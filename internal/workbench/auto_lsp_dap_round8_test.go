@@ -431,9 +431,12 @@ while True:
                 for fd in (0, 1, 2):
                     try: os.close(fd)
                     except OSError: pass
-                time.sleep(5.5)
-                log("REAL_EXIT")
-                os._exit(0)
+                # Exec with NATIVEIDEA_TOOL_SESSION_ID removed so this grandchild
+                # tests the sentinel-pipe fallback (surviving both -pgid & token
+                # kill past the 5s timeout until natural REAL_EXIT at 5.5s!).
+                clean_env = {k: v for k, v in os.environ.items() if k != 'NATIVEIDEA_TOOL_SESSION_ID'}
+                os.execve(sys.executable, [sys.executable, '-c',
+                    f"import time; time.sleep(5.5); open({events!r}, 'a').write('REAL_EXIT\\n')"], clean_env)
             time.sleep(6.0)
         send_lsp({'jsonrpc': '2.0', 'id': m['id'], 'result': None})
     elif method == 'exit':

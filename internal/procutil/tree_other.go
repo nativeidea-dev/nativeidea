@@ -2,13 +2,22 @@
 
 package procutil
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
 type SentinelPipe struct{}
 
 func PrepareSentinel(*exec.Cmd) *SentinelPipe { return nil }
 
 func (*SentinelPipe) CloseOnStartError() {}
+
+func SetProcessEnumHookForTest(func(context.Context)) func() { return func() {} }
+
+func ExitWasNormalNonZero(err error) bool { return err != nil }
+
+func ExitWasSignaledByKill(error) bool { return false }
 
 type ProcessTree struct{}
 
@@ -18,7 +27,11 @@ func AttachProcessTree(*exec.Cmd) *ProcessTree { return nil }
 
 func AttachProcessTreeWithSentinel(*exec.Cmd, *SentinelPipe) *ProcessTree { return nil }
 
+func AttachProcessTreeWithOptions(*exec.Cmd, *SentinelPipe, string) *ProcessTree { return nil }
+
 func (*ProcessTree) SnapshotDescendants() {}
+
+func (*ProcessTree) KillGroupFast() error { return nil }
 
 func (*ProcessTree) Kill() error { return nil }
 

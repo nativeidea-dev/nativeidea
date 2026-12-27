@@ -32,6 +32,13 @@ type testLSPReleaseProvider struct {
 	shaByVer map[string]string
 }
 
+func (p *testLSPReleaseProvider) AllowedDownloadHosts() []string {
+	if p == nil || p.baseURL == "" {
+		return nil
+	}
+	return []string{p.baseURL}
+}
+
 func (p *testLSPReleaseProvider) setVersion(toolID, version string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

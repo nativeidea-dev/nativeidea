@@ -215,6 +215,11 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		if trusted {
 			tree.tools, tree.stopTools = context.WithCancel(tree.ctx)
 			tree.trusted.Set(true)
+			// P1-02: Restore router event/diagnostics delivery immediately on
+			// re-trust even when existing Session instances are reused without AddSession!
+			if tree.lsp != nil {
+				tree.lsp.resumeTrust()
+			}
 			if w.tsWatchEnabledForProject(tree) && tree.problems.tsTab.Get() {
 				w.startTypeScriptWatch(tree)
 			}

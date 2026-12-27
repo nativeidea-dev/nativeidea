@@ -155,6 +155,10 @@ type ReleaseAsset struct {
 	Integrity  string        `json:"integrity,omitempty"` // SRI digest e.g. "sha512-..." or "sha256-..."
 	Format     ArchiveFormat `json:"format,omitempty"`
 	BinaryName string        `json:"binaryName,omitempty"`
+	// DeferWheelSelection marks PyPI releases that have multiple or env-constrained
+	// wheel candidates so the installer probes the target venv Python/PEP 425 tags
+	// BEFORE downloading any primary wheel (P2-02).
+	DeferWheelSelection bool `json:"-"`
 }
 
 // ReleaseSource identifies which upstream channel/provider produced a ReleaseInfo.

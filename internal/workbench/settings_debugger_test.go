@@ -222,6 +222,7 @@ func TestDebuggerSettingsSearchInstallUpdateUninstallAndCustomPath(t *testing.T)
 		w.toolchain = toolchain.NewManager(
 			toolsRoot,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithReleaseProvider(provider),
 			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 		)

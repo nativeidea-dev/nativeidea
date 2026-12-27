@@ -220,9 +220,10 @@ type lspLogDialogState struct {
 }
 
 type lspDeliveredDoc struct {
-	serverKeyByID  map[string]string
-	serverRevByID  map[string]uint64
-	serverTextByID map[string]string
+	serverKeyByID     map[string]string
+	serverRevByID     map[string]uint64
+	serverTextByID    map[string]string
+	serverOpenGenByID map[string]uint64
 }
 
 type projectLSP struct {
@@ -233,6 +234,9 @@ type projectLSP struct {
 	promptedMissing map[string]bool
 	installing      map[string]bool
 	openedDocs      map[string]lspSyncedDoc
+	activeTabByURI  map[string]*buffer
+	activeOpenGen   map[string]uint64
+	openGenSeq      uint64
 	desiredDocs     map[string]lspSyncedDoc
 	deliveredDocs   map[string]*lspDeliveredDoc
 
@@ -267,6 +271,8 @@ func newProjectLSP(cx *core.Scope, ctx context.Context, onDiagnostics func(uri s
 		promptedMissing: make(map[string]bool),
 		installing:      make(map[string]bool),
 		openedDocs:      make(map[string]lspSyncedDoc),
+		activeTabByURI:  make(map[string]*buffer),
+		activeOpenGen:   make(map[string]uint64),
 		desiredDocs:     make(map[string]lspSyncedDoc),
 		deliveredDocs:   make(map[string]*lspDeliveredDoc),
 		ctx:             ctx,
@@ -449,6 +455,8 @@ func (p *projectLSP) revokeTrust() {
 		<-teardownDone
 	})
 	p.openedDocs = make(map[string]lspSyncedDoc)
+	clear(p.activeTabByURI)
+	clear(p.activeOpenGen)
 	p.diagnostics.Set(map[string][]lspDiagnosticItem{})
 	p.mu.Lock()
 	clear(p.desiredDocs)
@@ -461,6 +469,17 @@ func (p *projectLSP) revokeTrust() {
 	p.revision.Update(func(n uint64) uint64 { return n + 1 })
 }
 
+// resumeTrust restores router event/diagnostics delivery and clears intentional
+// stop flags on reused Sessions when a previously revoked project is re-trusted (P1-02).
+func (p *projectLSP) resumeTrust() {
+	if p == nil {
+		return
+	}
+	p.trusted.Store(true)
+	p.router.ResumeTrust()
+	p.revision.Update(func(n uint64) uint64 { return n + 1 })
+}
+
 func (p *projectLSP) setDesiredDocument(uri string, doc lspSyncedDoc) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -468,6 +487,7 @@ func (p *projectLSP) setDesiredDocument(uri string, doc lspSyncedDoc) bool {
 		languageID:    doc.languageID,
 		revision:      doc.revision,
 		text:          doc.text,
+		docOpenGen:    doc.docOpenGen,
 		serversKey:    doc.serversKey,
 		serverKeyByID: maps.Clone(doc.serverKeyByID),
 	}
@@ -481,6 +501,7 @@ func (p *projectLSP) setDesiredDocument(uri string, doc lspSyncedDoc) bool {
 	}
 	for sid, key := range copied.serverKeyByID {
 		if deliv.serverKeyByID[sid] != key ||
+			deliv.serverOpenGenByID[sid] != copied.docOpenGen ||
 			deliv.serverRevByID[sid] != copied.revision ||
 			deliv.serverTextByID[sid] != copied.text {
 			return true
@@ -496,10 +517,10 @@ func (p *projectLSP) clearDesiredDocument(uri string) {
 }
 
 // syncDocumentOnWorker reconciles deliveredDocs[uri] toward the latest
-// desiredDocs[uri] on the async worker goroutine (P1-A & P2-3). Separating
-// desired state from actually delivered state guarantees consecutive tab opens
-// and config refreshes NEVER drop didOpen/didChange, while deselected servers
-// (e.g. removed Ruff markers) NEVER receive stale didOpen/didChange.
+// desiredDocs[uri] on the async worker goroutine (P1-A, P1-01, P2-3, P2-07).
+// Tracking monotonic docOpenGen per open ensures close+reopen on the same URI
+// while the queue is blocked ALWAYS emits didClose before didOpen (resetting
+// client-side document revision so rev 5 -> rev 2 never hits ErrStaleResult).
 func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
 	if p == nil || !p.trusted.Load() {
 		return
@@ -513,10 +534,12 @@ func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
 	var prevKeys map[string]string
 	var prevRevs map[string]uint64
 	var prevTexts map[string]string
+	var prevOpenGens map[string]uint64
 	if deliv != nil {
 		prevKeys = maps.Clone(deliv.serverKeyByID)
 		prevRevs = maps.Clone(deliv.serverRevByID)
 		prevTexts = maps.Clone(deliv.serverTextByID)
+		prevOpenGens = maps.Clone(deliv.serverOpenGenByID)
 	}
 	p.mu.Unlock()
 
@@ -559,11 +582,13 @@ func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
 			delete(d.serverKeyByID, sid)
 			delete(d.serverRevByID, sid)
 			delete(d.serverTextByID, sid)
+			delete(d.serverOpenGenByID, sid)
 		}
 		p.mu.Unlock()
 	}
 
-	// 2. Deliver didOpen or didChange for every still-desired & still-allowed server.
+	// 2. Deliver didClose+didOpen (on docOpenGen change) or didOpen/didChange for
+	// every still-desired, still-allowed, and non-intentionally-stopped server.
 	wantIDs := make([]string, 0, len(desired.serverKeyByID))
 	for sid := range desired.serverKeyByID {
 		wantIDs = append(wantIDs, sid)
@@ -574,6 +599,11 @@ func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
 			return
 		}
 		if !p.router.IsServerAllowedForDocument(uri, sid) {
+			continue
+		}
+		// P2-07: Never let an already-queued pre-Stop document task restart an
+		// intentionally stopped Session and re-acquire its v1 tool ref!
+		if sess := p.router.Session(sid); sess == nil || sess.StoppedIntentional() {
 			continue
 		}
 		p.mu.Lock()
@@ -588,8 +618,14 @@ func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
 		}
 
 		prevKey, wasDelivered := prevKeys[sid]
+		openGenChanged := wasDelivered && prevOpenGens[sid] != curDesired.docOpenGen
 		var sendErr error
-		if !wasDelivered || prevKey != curDesiredKey {
+		if openGenChanged {
+			// P1-01: Close old document generation first so Client.docs[uri]
+			// resets its tracked revision before opening the reopened buffer!
+			_ = p.router.DidCloseServer(ctx, uri, sid)
+			sendErr = p.router.DidOpenServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
+		} else if !wasDelivered || prevKey != curDesiredKey {
 			sendErr = p.router.DidOpenServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
 		} else if prevRevs[sid] != curDesired.revision || prevTexts[sid] != curDesired.text {
 			sendErr = p.router.DidChangeServer(ctx, uri, curDesired.languageID, curDesired.revision, curDesired.text, sid)
@@ -601,15 +637,17 @@ func (p *projectLSP) syncDocumentOnWorker(ctx context.Context, uri string) {
 			d := p.deliveredDocs[uri]
 			if d == nil {
 				d = &lspDeliveredDoc{
-					serverKeyByID:  make(map[string]string),
-					serverRevByID:  make(map[string]uint64),
-					serverTextByID: make(map[string]string),
+					serverKeyByID:     make(map[string]string),
+					serverRevByID:     make(map[string]uint64),
+					serverTextByID:    make(map[string]string),
+					serverOpenGenByID: make(map[string]uint64),
 				}
 				p.deliveredDocs[uri] = d
 			}
 			d.serverKeyByID[sid] = curDesiredKey
 			d.serverRevByID[sid] = curDesired.revision
 			d.serverTextByID[sid] = curDesired.text
+			d.serverOpenGenByID[sid] = curDesired.docOpenGen
 			p.mu.Unlock()
 		}
 	}
@@ -695,7 +733,7 @@ func (w *workbench) toolchainManager() *toolchain.Manager {
 			mirror = w.toolDownloads.GetUntracked().GitHubMirror
 		}
 	}
-	w.toolchain = toolchain.NewManager(dataDir,
+	opts := []toolchain.Option{
 		toolchain.WithHTTPClient(w.proxyDownloadHTTPClient()),
 		toolchain.WithCommandEnv(w.proxyProcessEnv),
 		toolchain.WithProxyRoute(w.proxyRouteLabel),
@@ -705,7 +743,11 @@ func (w *workbench) toolchainManager() *toolchain.Manager {
 			mirrorMu.RUnlock()
 			return v
 		}),
-	)
+	}
+	if len(w.extraAllowedDownloadHostsForTest) > 0 {
+		opts = append(opts, toolchain.WithAllowedDownloadHosts(w.extraAllowedDownloadHostsForTest...))
+	}
+	w.toolchain = toolchain.NewManager(dataDir, opts...)
 	return w.toolchain
 }
 
@@ -1301,11 +1343,15 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 
 		// Close documents that are no longer open in any tab BEFORE removing
 		// sessions that are no longer needed by any open document.
+		// P2-01: Synchronously withdraw allowed servers & tracked docs on close!
 		for uri := range tree.lsp.openedDocs {
 			if openURIs[uri] {
 				continue
 			}
 			delete(tree.lsp.openedDocs, uri)
+			delete(tree.lsp.activeTabByURI, uri)
+			delete(tree.lsp.activeOpenGen, uri)
+			tree.lsp.router.RemoveDocument(uri)
 			tree.lsp.clearDesiredDocument(uri)
 			closedURI := uri
 			tree.lsp.enqueue(func(ctx context.Context) {
@@ -1369,12 +1415,19 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				}
 			}
 			slices.Sort(docServerIDs)
-			// P1-A, P2-e, P2-02, P2-3 & P2-D: Commit the explicit allowed server set
-			// (including an explicit empty set []string{}) SYNCHRONOUSLY on the
-			// router (only bumping generation when the set actually changes, and
-			// immediately untracking disallowed sessions), then update desiredDocs
-			// and enqueue desired-vs-delivered reconciliation so consecutive tab
-			// opens and config refreshes NEVER drop didOpen/didChange!
+			// P1-01: Assign a monotonic docOpenGen whenever a new editorBuffer
+			// opens for d.uri (catching BOTH close->settle->reopen AND same-tick
+			// close+reopen while the async queue is blocked!).
+			if tree.lsp.activeTabByURI[d.uri] != d.tab || tree.lsp.activeOpenGen[d.uri] == 0 {
+				tree.lsp.openGenSeq++
+				tree.lsp.activeOpenGen[d.uri] = tree.lsp.openGenSeq
+				tree.lsp.activeTabByURI[d.uri] = d.tab
+			}
+			openGen := tree.lsp.activeOpenGen[d.uri]
+
+			// P1-A, P1-01, P2-e, P2-02, P2-3 & P2-D: Commit the explicit allowed
+			// server set SYNCHRONOUSLY on the router, then update desiredDocs
+			// and enqueue desired-vs-delivered reconciliation.
 			_ = tree.lsp.router.SetDocumentServersVersioned(d.uri, docServerIDs)
 			docKeyParts := make([]string, 0, len(docServerIDs))
 			for _, sid := range docServerIDs {
@@ -1385,6 +1438,7 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 				languageID:    d.lang,
 				revision:      d.version,
 				text:          d.tab.text,
+				docOpenGen:    openGen,
 				serversKey:    serversKey,
 				serverKeyByID: docKeyByID,
 			}

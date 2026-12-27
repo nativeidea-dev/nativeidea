@@ -70,6 +70,7 @@ func TestLanguageServersInstallClearsStaleErrorOnSelectionAndRetry(t *testing.T)
 		w.toolchain = toolchain.NewManager(
 			toolsRoot,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithReleaseProvider(provider),
 			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 		)
@@ -200,7 +201,7 @@ func TestJDTLSInitOptionsReceivesManagedJavaDebugOSGiBundle(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr := toolchain.NewManager(toolsRoot, toolchain.WithHTTPClient(srv.Client()))
+	mgr := toolchain.NewManager(toolsRoot, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL))
 	javaDebugSpec, ok := toolchain.LookupSpec("java-debug")
 	if !ok {
 		t.Fatal("java-debug spec missing")

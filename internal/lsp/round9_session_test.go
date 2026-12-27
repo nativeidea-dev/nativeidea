@@ -74,7 +74,7 @@ while time.time() < deadline and not os.path.exists(%q):
 	}
 
 	launcher := filepath.Join(dir, "launcher.sh")
-	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\n'%s' '%s' &\nwait\n", pyBin, childScript)), 0o755); err != nil {
+	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\nenv -u NATIVEIDEA_TOOL_SESSION_ID '%s' '%s' &\nwait\n", pyBin, childScript)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 

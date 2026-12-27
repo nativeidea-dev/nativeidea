@@ -677,11 +677,15 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 		return "", fmt.Errorf("%w: PyPI artifact version %q does not match queried version %q", ErrVersionMismatch, ver, targetVersion)
 	}
 
-	// Verify the initial wheel's SHA-256 BEFORE invoking uv/pip so a tampered
-	// wheel fails closed with ErrChecksumMismatch before any package tool runs.
+	// Verify an unconstrained single universal wheel's SHA-256 BEFORE invoking
+	// uv/pip so a tampered wheel fails closed with ErrChecksumMismatch before
+	// any package tool runs. When DeferWheelSelection is set (multiple wheels,
+	// platform/ABI-specific wheels, or requires_python constraints, P2-02),
+	// probe the target venv Python FIRST so incompatible wheels (e.g. a broken
+	// cp312 wheel on a Python 3.9.6 venv) are NEVER downloaded!
 	initialAsset := *pypiInfo.Asset
 	var preVerifiedPath string
-	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(initialAsset.URL)), ".whl") {
+	if !initialAsset.DeferWheelSelection && strings.HasSuffix(strings.ToLower(strings.TrimSpace(initialAsset.URL)), ".whl") {
 		p, dlErr := m.downloadAndVerifyPyPIWheel(ctx, initialAsset, wheelDir, primaryPkgName, opts.requireIntegrity)
 		if dlErr != nil {
 			return "", dlErr
@@ -689,10 +693,9 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 		preVerifiedPath = p
 	}
 
-	// P1-05 & P2-1: Create the target staging venv and probe the ACTUAL venv
-	// Python interpreter's version, ABI, and PEP 425 tags BEFORE selecting the
-	// final primary wheel and running the dependency solver so e.g. a Python
-	// 3.9.6 venv selects cp39/<3.10 wheels rather than host 3.12 or sdist!
+	// P1-05, P2-1 & P2-02: Create the target staging venv and probe the ACTUAL
+	// venv Python interpreter's version, ABI, and PEP 425 tags BEFORE selecting
+	// the final primary wheel and running the dependency solver!
 	venvPython, useUV, uvBin, err := m.createPythonStagingVenv(ctx, unpackDir, venvDir, baseEnv)
 	if err != nil {
 		return "", err
@@ -701,10 +704,9 @@ func (m *Manager) installPythonFromVerifiedArtifact(
 
 	asset := initialAsset
 	if pypiProv, hasConfiguredPyPI := m.pypiReleaseProvider(); hasConfiguredPyPI && ver != "" {
-		// P2-A: NEVER swallow target-environment wheel compatibility errors!
-		// If the release has no wheel compatible with the probed venv Python
-		// (e.g. requires_python: >=3.10 on a Python 3.9.6 venv), fail cleanly.
-		refined, refErr := pypiProv.ResolvePackageWheelWithEnv(ctx, primaryPkgName, "=="+ver, pyEnv)
+		// P2-A & P2-03: Match EXACT full version (including local segment so
+		// `2.0.0` never picks `2.0.0+1`) and NEVER swallow compatibility errors!
+		refined, refErr := pypiProv.ResolvePackageExactVersionWithEnv(ctx, primaryPkgName, ver, pyEnv)
 		if refErr != nil {
 			if preVerifiedPath != "" {
 				_ = os.Remove(preVerifiedPath)
