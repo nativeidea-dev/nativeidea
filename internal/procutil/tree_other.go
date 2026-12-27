@@ -57,6 +57,8 @@ func (*ProcessTree) MarkDetachedPipeHandoff() {}
 
 func (*ProcessTree) ObserveDetachedStdioHandoff(_, _ *os.File) {}
 
+func (*ProcessTree) ObserveDetachedStdioHandoffWithKillState(_, _ *os.File, _ bool) {}
+
 func (*ProcessTree) HasDetachedPipeHandoff() bool { return false }
 
 func (*ProcessTree) IsUnverifiableStdioHandoff() bool { return false }

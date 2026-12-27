@@ -74,14 +74,7 @@ func linuxProcTGID(pid int) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	for _, line := range bytes.Split(b, []byte{'\n'}) {
-		if bytes.HasPrefix(line, []byte("Tgid:")) {
-			s := strings.TrimSpace(string(line[len("Tgid:"):]))
-			tgid, convErr := strconv.Atoi(s)
-			return tgid, convErr == nil && tgid > 0
-		}
-	}
-	return 0, false
+	return parseLinuxStatusTGID(b)
 }
 
 func linuxFDHasPeerAccessMode(pid int, fdName string, wantWrite bool) bool {
@@ -89,39 +82,7 @@ func linuxFDHasPeerAccessMode(pid int, fdName string, wantWrite bool) bool {
 	if err != nil {
 		return false
 	}
-	for _, line := range bytes.Split(b, []byte{'\n'}) {
-		if bytes.HasPrefix(line, []byte("flags:")) {
-			s := strings.TrimSpace(string(line[len("flags:"):]))
-			flags, convErr := strconv.ParseUint(s, 8, 64)
-			if convErr != nil {
-				return false
-			}
-			accMode := flags & unix.O_ACCMODE
-			if wantWrite {
-				return accMode == unix.O_WRONLY || accMode == unix.O_RDWR
-			}
-			return accMode == unix.O_RDONLY || accMode == unix.O_RDWR
-		}
-	}
-	return false
-}
-
-func linuxStartAtOrAfterRoot(procStart, rootStart string) bool {
-	if rootStart == "" {
-		return true
-	}
-	rootTick, err1 := strconv.ParseUint(rootStart, 10, 64)
-	if err1 != nil || rootTick == 0 {
-		return true
-	}
-	pTick, err2 := strconv.ParseUint(procStart, 10, 64)
-	if err2 != nil {
-		return false
-	}
-	if rootTick > 100 && pTick < rootTick-100 {
-		return false
-	}
-	return true
+	return parseLinuxFDInfoPeerAccessMode(b, wantWrite)
 }
 
 func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
@@ -263,33 +224,57 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
 			continue
 		}
+		pidStr := strconv.Itoa(pid)
+		fdDir := filepath.Join("/proc", pidStr, "fd")
+		// Fast path: probe fd 1 (stdout) and fd 0 (stdin) directly via single
+		// readlink syscalls BEFORE reading /proc/<pid>/status or ReadDir so
+		// fast-closing detached children are caught in ~15 microseconds!
+		matchedFD := ""
+		matchedWrite := false
+		for _, fastFD := range [...]string{"1", "0"} {
+			if target, rErr := os.Readlink(filepath.Join(fdDir, fastFD)); rErr == nil {
+				if wantWrite, wanted := wantTargets[target]; wanted {
+					matchedFD = fastFD
+					matchedWrite = wantWrite
+					break
+				}
+			}
+		}
+		if matchedFD == "" {
+			entries, err := os.ReadDir(fdDir)
+			if err != nil {
+				continue
+			}
+			for _, ent := range entries {
+				name := ent.Name()
+				if name == "0" || name == "1" {
+					continue
+				}
+				target, rErr := os.Readlink(filepath.Join(fdDir, name))
+				if rErr != nil {
+					continue
+				}
+				if wantWrite, wanted := wantTargets[target]; wanted {
+					matchedFD = name
+					matchedWrite = wantWrite
+					break
+				}
+			}
+		}
+		if matchedFD == "" {
+			continue
+		}
 		// Reject Linux thread TIDs (whose /proc/<tid>/fd aliases their parent TGID's
 		// FDs — including our own process's outR/inW!).
 		tgid, ok := linuxProcTGID(pid)
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
-		fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
-		entries, err := os.ReadDir(fdDir)
-		if err != nil {
+		if !linuxFDHasPeerAccessMode(pid, matchedFD, matchedWrite) {
 			continue
 		}
-		for _, ent := range entries {
-			target, rErr := os.Readlink(filepath.Join(fdDir, ent.Name()))
-			if rErr != nil {
-				continue
-			}
-			wantWrite, wanted := wantTargets[target]
-			if !wanted {
-				continue
-			}
-			if !linuxFDHasPeerAccessMode(pid, ent.Name(), wantWrite) {
-				continue
-			}
-			if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && info.start != "" && linuxStartAtOrAfterRoot(info.start, rootStart) {
-				matches[pid] = info.start
-			}
-			break
+		if info, ok, lErr := linuxParseProcStatErr(pidStr); lErr == nil && ok && info.uid == selfUID && info.start != "" && linuxStartAtOrAfterRoot(info.start, rootStart) {
+			matches[pid] = info.start
 		}
 	}
 	return matches, nil

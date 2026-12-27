@@ -260,6 +260,9 @@ func (*ProcessTree) MarkDetachedPipeHandoff() {}
 // ObserveDetachedStdioHandoff is a no-op on Windows where Job Objects track descendants.
 func (*ProcessTree) ObserveDetachedStdioHandoff(_, _ *os.File) {}
 
+// ObserveDetachedStdioHandoffWithKillState is a no-op on Windows.
+func (*ProcessTree) ObserveDetachedStdioHandoffWithKillState(_, _ *os.File, _ bool) {}
+
 // HasDetachedPipeHandoff is always false on Windows.
 func (*ProcessTree) HasDetachedPipeHandoff() bool { return false }
 

@@ -308,16 +308,29 @@ func (pt *ProcessTree) MarkDetachedPipeHandoff() {
 // pipe handle/inode ONLY). Clears stdioHandoffUnverified ONLY when every live
 // stdio pipe holder is positively captured into pt.descendants (P1-A, P2-A).
 func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
+	pt.ObserveDetachedStdioHandoffWithKillState(outR, inW, false)
+}
+
+// ObserveDetachedStdioHandoffWithKillState behaves like
+// ObserveDetachedStdioHandoff, with killInitiated indicating whether teardown
+// already sent SIGKILL to the process group before root's cmd.Wait() returned.
+// When killInitiated is true, a same-PGID child killed by the same SIGKILL may
+// finish closing its FDs microseconds after root exits; if pipe-FD discovery
+// finds no surviving holders AND both pipes are now closed (POLLHUP/POLLERR),
+// do not falsely latch stdioHandoffUnverified.
+func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.File, killInitiated bool) {
 	if pt == nil || pt.pgid <= 0 {
 		return
 	}
 	pt.beginSnapshot()
 	defer pt.endSnapshot()
 
-	pt.mu.Lock()
-	pt.stdioHandoffUnverified = true
-	pt.unverifiableExhausted = false
-	pt.mu.Unlock()
+	if !killInitiated {
+		pt.mu.Lock()
+		pt.stdioHandoffUnverified = true
+		pt.unverifiableExhausted = false
+		pt.mu.Unlock()
+	}
 
 	if pt.hasKernelTracker() {
 		// macOS kqueue NOTE_FORK tracks forked children directly across exec().
@@ -334,14 +347,26 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
 	if hErr != nil || len(holders) == 0 {
 		procs, err := listUnixProcsOS(ctx)
 		if err != nil {
+			if killInitiated && (PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)) {
+				pt.mu.Lock()
+				pt.stdioHandoffUnverified = true
+				pt.unverifiableExhausted = false
+				pt.mu.Unlock()
+			}
 			return
 		}
 		pt.publishTableDescendants(seq, procs)
 		holders, hErr = findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, outR, inW, procs)
 		if hErr != nil || len(holders) == 0 {
-			// Could NOT positively identify the live stdio receiver (e.g. child
-			// closed stdio in 6ms and exec'd an opaque binary before scan ran):
-			// keep stdioHandoffUnverified = true so AliveStatus fails closed!
+			// If cleanup() already SIGKILL'd the process group and BOTH pipes
+			// are now closed (dying same-PGID child finished closing its FDs),
+			// do not latch an unverified handoff. Otherwise fail closed!
+			if killInitiated && (PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)) {
+				pt.mu.Lock()
+				pt.stdioHandoffUnverified = true
+				pt.unverifiableExhausted = false
+				pt.mu.Unlock()
+			}
 			return
 		}
 	}
@@ -354,6 +379,10 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
 		}
 	}
 	if !recordedAny {
+		if killInitiated && (PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)) {
+			pt.stdioHandoffUnverified = true
+			pt.unverifiableExhausted = false
+		}
 		pt.mu.Unlock()
 		return
 	}

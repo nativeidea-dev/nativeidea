@@ -429,15 +429,15 @@ func TestAutoSyncRound7P1_6DetachedSetsidChildProtectsJavaDebugSharedRef(t *test
 	childScript := filepath.Join(root, "detached_jdtls.py")
 	if err := os.WriteFile(childScript, []byte(fmt.Sprintf(`import os, time
 os.setsid()
-pid = os.fork()
-if pid > 0:
-    os._exit(0)
-os.setsid()
 for fd in (0, 1, 2):
     try:
         os.close(fd)
     except OSError:
         pass
+pid = os.fork()
+if pid > 0:
+    os._exit(0)
+os.setsid()
 open(%q, "w").write(str(os.getpid()))
 deadline = time.time() + 15.0
 while time.time() < deadline and not os.path.exists(%q):
@@ -609,18 +609,37 @@ while True:
 	app.Post(func() { w.openProject(root) })
 	app.WaitFor("id:folder-entries >> text:Main.java", uiWait)
 
+	var treeMu sync.Mutex
 	var tree *projectTree
 	var oldSess *lsp.Session
+	t.Cleanup(func() {
+		treeMu.Lock()
+		tr := tree
+		osess := oldSess
+		treeMu.Unlock()
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if tr != nil && tr.lsp != nil && tr.lsp.router != nil {
+			tr.lsp.router.StopAll(stopCtx)
+		}
+		if osess != nil {
+			osess.Stop(stopCtx)
+		}
+	})
 	app.Post(func() {
-		tree = w.project.Get()
-		oldSess = lsp.NewSession(lsp.SessionOptions{
+		tr := w.project.Get()
+		osess := lsp.NewSession(lsp.SessionOptions{
 			Root:       root,
 			Spec:       lsp.ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}, ToolID: "jdtls"},
 			Executable: jdtlsBin,
 			Trusted:    func() bool { return true },
 		})
-		tree.lsp.router.AddSession(oldSess)
-		go func() { _, _ = oldSess.EnsureStarted(context.Background()) }()
+		treeMu.Lock()
+		tree = tr
+		oldSess = osess
+		treeMu.Unlock()
+		tr.lsp.router.AddSession(osess)
+		go func() { _, _ = osess.EnsureStarted(context.Background()) }()
 	})
 	app.WaitUntil(5*time.Second, func() bool {
 		st, _ := oldSess.State()

@@ -1232,6 +1232,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		}
 	}()
 
+	var killStarted atomic.Bool
 	waitDone := make(chan struct{})
 	go func() {
 		defer close(waitDone)
@@ -1242,9 +1243,10 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		// descendant inherited the LSP stdio pipes! ALWAYS record an
 		// independent unverified stdio handoff and attempt positive pipe-FD
 		// receiver identification (NEVER bypassed by historical siblings or
-		// unrelated FD 3 sentinel holders!).
+		// unrelated FD 3 sentinel holders!), while distinguishing a same-PGID
+		// child already dying from cleanup's own SIGKILL (killStarted == true).
 		if tree != nil && (procutil.PipeHasLiveWriter(outR) || procutil.PipeHasLiveReader(inW)) {
-			tree.ObserveDetachedStdioHandoff(outR, inW)
+			tree.ObserveDetachedStdioHandoffWithKillState(outR, inW, killStarted.Load())
 			tree.SnapshotDescendants()
 		}
 		<-stderrDone
@@ -1269,6 +1271,7 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 			// holding protocol streams!), AND !tree.Alive() all confirm exit.
 			_ = stdin.Close()
 			_ = pipeR.Close()
+			killStarted.Store(true)
 			if tree != nil {
 				_ = tree.Kill()
 			}
