@@ -100,30 +100,35 @@ func (m *Manager) verifyBinaryRuntimeHealth(ctx context.Context, binPath, stagin
 }
 
 // runBoundedCommand executes a short-lived probe command in its own process
-// group/job with bounded stdout/stderr capture and immediate fast pipe+group
-// cleanup on context cancellation (P2-05), so a 200ms timeout returns near
-// ~200ms even if process enumeration (`ps`) is slow or a grandchild inherits
-// stdout/stderr, and deduplicates group teardown across exit paths.
+// group/job with bounded stdout/stderr capture, a unique per-probe envp
+// session token (P2-1), and immediate fast pipe+group cleanup on context
+// cancellation or early exit (P2-05), cleaning up any detached-session helper
+// children within a tight bounded budget using zero-subprocess OS inspection.
 func runBoundedCommand(ctx context.Context, name string, args []string, env []string) ([]byte, error) {
 	cmd := procutil.Command(name, args...)
 	procutil.ConfigureProcessGroup(cmd)
-	cmd.Env = env
+	sentinel := procutil.PrepareSentinel(cmd)
+	token := procutil.NewSessionToken()
+	cmd.Env = procutil.InjectSessionToken(env, token)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
+		sentinel.CloseOnStartError()
 		return nil, err
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdoutPipe.Close()
+		sentinel.CloseOnStartError()
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdoutPipe.Close()
 		_ = stderrPipe.Close()
+		sentinel.CloseOnStartError()
 		return nil, err
 	}
-	tree := procutil.AttachProcessTree(cmd)
+	tree := procutil.AttachProcessTreeWithOptions(cmd, sentinel, token)
 	var killOnce sync.Once
 	killFast := func() {
 		killOnce.Do(func() {
@@ -132,6 +137,14 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 			}
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
+			}
+		})
+	}
+	var detachedOnce sync.Once
+	killDetached := func() {
+		detachedOnce.Do(func() {
+			if tree != nil {
+				_ = tree.KillBounded(120 * time.Millisecond)
 			}
 		})
 	}
@@ -163,6 +176,9 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 	select {
 	case runErr := <-waitCh:
 		killFast()
+		// Clean up any detached-session helper children (e.g. setsid + close_fds=True)
+		// on early/error exit or whenever an open sentinel/token process may remain.
+		killDetached()
 		return out.Bytes(), runErr
 	case <-ctx.Done():
 		killFast()
@@ -172,6 +188,7 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 		case <-waitCh:
 		case <-time.After(100 * time.Millisecond):
 		}
+		killDetached()
 		return out.Bytes(), ctx.Err()
 	}
 }
@@ -290,19 +307,23 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			stderrR: errR,
 			stderr:  stderr,
 			waitCh:  waitCh,
-			killFast: func() {
+			killFast: func() bool {
 				if tree != nil {
-					_ = tree.KillGroupFast()
+					terminated, kErr := tree.KillGroupFastWithCode(procutil.ProbeForceKillExitCode)
+					if kErr == nil {
+						return terminated
+					}
 				}
 				if c.Process != nil {
-					_ = c.Process.Kill()
+					return c.Process.Kill() == nil
 				}
+				return false
 			},
 			killGroup: func() {
 				if tree != nil {
 					_ = tree.Kill()
 				}
-				if c.Process != nil {
+				if c.Process != nil && runtime.GOOS != "windows" {
 					_ = c.Process.Kill()
 				}
 			},
@@ -324,19 +345,20 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 }
 
 type execCmdHandle struct {
-	stdin            io.WriteCloser
-	stdout           io.ReadCloser
-	stderrR          io.Closer
-	stderr           *lockedBuffer
-	waitCh           chan error
-	killFast         func()
-	killGroup        func()
-	closeTree        func()
-	closeOnce        sync.Once
-	exited           atomic.Bool
-	probeForceKilled atomic.Bool
-	exitErr          error
-	exitMu           sync.Mutex
+	stdin               io.WriteCloser
+	stdout              io.ReadCloser
+	stderrR             io.Closer
+	stderr              *lockedBuffer
+	waitCh              chan error
+	killFast            func() bool
+	killGroup           func()
+	closeTree           func()
+	closeOnce           sync.Once
+	exited              atomic.Bool
+	probeForceKilled    atomic.Bool
+	probeKillTerminated atomic.Bool
+	exitErr             error
+	exitMu              sync.Mutex
 }
 
 func (h *execCmdHandle) recordExit(err error) {
@@ -346,19 +368,31 @@ func (h *execCmdHandle) recordExit(err error) {
 	h.exited.Store(true)
 }
 
-// isProbeAbnormalExit distinguishes genuine spontaneous crashes (including a
-// natural `exit(1)` occurring while process enumeration runs before SIGKILL!)
-// from an exit caused by the probe's own post-grace SIGKILL (P1-05).
-func (h *execCmdHandle) isProbeAbnormalExit(err error) bool {
+// classifyProbeExitAbnormal distinguishes genuine spontaneous crashes (including
+// natural exit(1) on both Unix and Windows!) from an exit caused by the probe's
+// own post-grace force kill (SIGKILL/SIGTERM on Unix or ProbeForceKillExitCode
+// "NIDK" on Windows, P1-5).
+func classifyProbeExitAbnormal(err error, forceKilled, killTerminated bool) bool {
 	if err == nil {
 		return false
 	}
-	// A voluntary non-zero exit code (e.g. exit status 1) is NEVER caused by
-	// SIGKILL and MUST ALWAYS fail the health probe!
+	// A voluntary non-zero exit code (e.g. exit status 1, explicitly excluding
+	// Windows ProbeForceKillExitCode) is NEVER caused by probe force-kill!
 	if procutil.ExitWasNormalNonZero(err) {
 		return true
 	}
-	return !h.probeForceKilled.Load()
+	if !forceKilled {
+		return true
+	}
+	if procutil.ExitWasProbeForceKill(err) {
+		return false
+	}
+	return !killTerminated
+}
+
+// isProbeAbnormalExit reports whether err reflects an abnormal process exit.
+func (h *execCmdHandle) isProbeAbnormalExit(err error) bool {
+	return classifyProbeExitAbnormal(err, h.probeForceKilled.Load(), h.probeKillTerminated.Load())
 }
 
 func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
@@ -388,11 +422,22 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 		case err := <-h.waitCh:
 			h.recordExit(err)
 		case <-t.C:
-			// P1-05: Send fast SIGKILL to -pgid / main PID FIRST (zero ps delay!)
-			// and ONLY mark probeForceKilled AFTER the signal was actually sent!
-			if h.killFast != nil {
-				h.killFast()
+			// Check whether the child already exited right as the grace timer fired
+			// before invoking force-kill so a natural exit(1) is never misclassified.
+			select {
+			case err := <-h.waitCh:
+				h.recordExit(err)
+				return
+			default:
 			}
+			// P1-5: Send fast probe force-kill FIRST (using ProbeForceKillExitCode
+			// on Windows and verified -pgid SIGKILL on Unix) and ONLY mark
+			// probeForceKilled AFTER signaling completes!
+			terminated := false
+			if h.killFast != nil {
+				terminated = h.killFast()
+			}
+			h.probeKillTerminated.Store(terminated)
 			h.probeForceKilled.Store(true)
 			select {
 			case err := <-h.waitCh:
@@ -694,7 +739,9 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		// crashing; send exit and observe graceful teardown before force-kill.
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 	}
-	if closeErr := h.closeAndWait(300 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
+	// P1-5: Wait a clean 600ms post-EOF observation window before force-kill so
+	// broken servers that crash with exit(1) at EOF+390ms are caught cleanly!
+	if closeErr := h.closeAndWait(600 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s LSP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
 	}
 	return nil
@@ -787,7 +834,7 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 	case <-postTimer.C:
 	}
-	if closeErr := h.closeAndWait(300 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
+	if closeErr := h.closeAndWait(600 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s DAP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
 	}
 	return nil

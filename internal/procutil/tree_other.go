@@ -5,6 +5,7 @@ package procutil
 import (
 	"context"
 	"os/exec"
+	"time"
 )
 
 type SentinelPipe struct{}
@@ -15,9 +16,15 @@ func (*SentinelPipe) CloseOnStartError() {}
 
 func SetProcessEnumHookForTest(func(context.Context)) func() { return func() {} }
 
+func SetProcTableEnumHookForTest(func(context.Context) error) func() { return func() {} }
+
+func SetEnvEnumHookForTest(func(context.Context) error) func() { return func() {} }
+
 func ExitWasNormalNonZero(err error) bool { return err != nil }
 
 func ExitWasSignaledByKill(error) bool { return false }
+
+func ExitWasProbeForceKill(error) bool { return false }
 
 type ProcessTree struct{}
 
@@ -33,7 +40,13 @@ func (*ProcessTree) SnapshotDescendants() {}
 
 func (*ProcessTree) KillGroupFast() error { return nil }
 
+func (*ProcessTree) KillGroupFastWithCode(uint32) (bool, error) { return false, nil }
+
 func (*ProcessTree) Kill() error { return nil }
+
+func (*ProcessTree) KillBounded(time.Duration) error { return nil }
+
+func (*ProcessTree) AliveStatus() AliveStatus { return ProcessDead }
 
 func (*ProcessTree) Alive() bool { return false }
 

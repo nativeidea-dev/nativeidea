@@ -322,6 +322,7 @@ func TestLanguageServersSettingsSearchScopesCustomAndLifecycle(t *testing.T) {
 
 	// 4. Managed Install -> Check for Updates -> Update -> Rollback -> Uninstall.
 	settings.Press("id:settings.languageServers.row.basedpyright")
+	settings.WaitFor("id:settings.languageServers.enable.basedpyright", uiWait)
 	settings.WaitFor("id:settings.languageServers.install", uiWait)
 	settings.Press("id:settings.languageServers.install")
 	settings.WaitUntil(uiWait, func() bool {

@@ -1229,6 +1229,31 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		}
 	}
 
+	patchDiscoverySnap := func(id string, res toolchain.Resolution, isDebugger bool) {
+		cur := discoverySnap.GetUntracked()
+		next := cur
+		if isDebugger {
+			next.debuggerResolutions = maps.Clone(cur.debuggerResolutions)
+			if next.debuggerResolutions == nil {
+				next.debuggerResolutions = make(map[string]toolchain.Resolution, 1)
+			}
+			next.debuggerResolutions[id] = res
+		} else {
+			next.lspResolutions = maps.Clone(cur.lspResolutions)
+			if next.lspResolutions == nil {
+				next.lspResolutions = make(map[string]toolchain.Resolution, 1)
+			}
+			next.lspResolutions[id] = res
+		}
+		next.ready = true
+		next.at = time.Now()
+		if !next.at.After(cur.at) {
+			next.at = cur.at.Add(time.Nanosecond)
+		}
+		discoverySnap.Set(next)
+		discovering.Set(false)
+	}
+
 	runInstallOrUpdateTool := func(toolID, displayName string, toolSpec toolchain.ToolSpec, isDebugger bool) {
 		if busyTool.Get() != "" {
 			return
@@ -1263,6 +1288,10 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			if toolSpec.ID == "java-debug" {
 				w.refreshJavaDebugBundleCacheInBackground()
 			}
+			var updatedRes toolchain.Resolution
+			if err == nil {
+				updatedRes = mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: d.projectRoot})
+			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
@@ -1275,6 +1304,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				}
 				if cx.Disposed() || w.settings != d {
 					return
+				}
+				if err == nil {
+					patchDiscoverySnap(toolID, updatedRes, isDebugger)
 				}
 				busyTool.Set("")
 				refreshRev.Update(func(n uint64) uint64 { return n + 1 })
@@ -1302,6 +1334,10 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			if toolSpec.ID == "java-debug" {
 				w.refreshJavaDebugBundleCacheInBackground()
 			}
+			var updatedRes toolchain.Resolution
+			if err == nil {
+				updatedRes = mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: d.projectRoot})
+			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
@@ -1314,6 +1350,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				}
 				if cx.Disposed() || w.settings != d {
 					return
+				}
+				if err == nil {
+					patchDiscoverySnap(toolID, updatedRes, isDebugger)
 				}
 				busyTool.Set("")
 				refreshRev.Update(func(n uint64) uint64 { return n + 1 })
@@ -1341,6 +1380,10 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			if toolSpec.ID == "java-debug" {
 				w.refreshJavaDebugBundleCacheInBackground()
 			}
+			var updatedRes toolchain.Resolution
+			if err == nil {
+				updatedRes = mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: d.projectRoot})
+			}
 			w.invalidateLanguageToolsCache()
 			w.cx.Post(func() {
 				if w.cx.Disposed() || w.disposed {
@@ -1353,6 +1396,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				}
 				if cx.Disposed() || w.settings != d {
 					return
+				}
+				if err == nil {
+					patchDiscoverySnap(toolID, updatedRes, isDebugger)
 				}
 				busyTool.Set("")
 				refreshRev.Update(func(n uint64) uint64 { return n + 1 })

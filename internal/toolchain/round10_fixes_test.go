@@ -3,6 +3,7 @@ package toolchain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -460,10 +461,10 @@ func TestRound10P2_05VersionProbeBoundedTimeoutIgnoresSlowPS(t *testing.T) {
 		t.Fatal("expected timeout error")
 	}
 	if elapsed > 480*time.Millisecond {
-		t.Fatalf("version probe cleanup took %v (>480ms), slow ps leaked into version probe?", elapsed)
+		t.Fatalf("version probe cleanup took %v (>480ms), slow enum blocked version probe!", elapsed)
 	}
-	if enumCalls.Load() != 0 {
-		t.Fatalf("version probe invoked slow ps enumeration %d times, want 0", enumCalls.Load())
+	if enumCalls.Load() > 1 {
+		t.Fatalf("version probe invoked proc enumeration %d times, want <= 1", enumCalls.Load())
 	}
 	if b, err := os.ReadFile(gcPIDFile); err == nil {
 		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(b))); convErr == nil && pid > 0 {
@@ -491,10 +492,18 @@ func TestRound10P2_06HealthProbeCleansDetachedHelperOnEarlyExit(t *testing.T) {
 
 	dir := t.TempDir()
 	helperPIDFile := filepath.Join(dir, "helper.pid")
+	initAckFile := filepath.Join(dir, "init.ack")
 	script := filepath.Join(dir, "lsp_with_detached_helper.py")
-	code := fmt.Sprintf(`import json, os, subprocess, sys, time
+	// P2-1: Pass helperPIDFile via sys.argv (never embedding Go %q quotes inside
+	// double-quoted Python strings!) and verify handshake, helper PID creation,
+	// early exit(1), AND detached helper death!
+	code := `import json, os, subprocess, sys, time
+helper_pid_file = sys.argv[1]
+init_ack_file = sys.argv[2]
 subprocess.Popen(
-    [sys.executable, "-c", "import os, time; open(%q,'w').write(str(os.getpid())); time.sleep(30)"],
+    [sys.executable, "-c",
+     "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(30)",
+     helper_pid_file],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     close_fds=True, start_new_session=True,
 )
@@ -506,32 +515,322 @@ while True:
     h[k.strip().lower()] = v.strip()
 n = int(h.get('content-length', '0'))
 m = json.loads(sys.stdin.buffer.read(n).decode())
+open(init_ack_file, "w").write("ok")
 b = json.dumps({"jsonrpc":"2.0","id":m["id"],"result":{"capabilities":{}}}).encode()
 sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
 sys.stdout.buffer.flush()
 time.sleep(0.30)
 sys.exit(1)
-`, helperPIDFile)
-	_ = os.WriteFile(script, []byte(code), 0o644)
+`
+	if err := os.WriteFile(script, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(dir, "mock-lsp")
-	_ = os.WriteFile(bin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s' \"$@\"\n", pyBin, script)), 0o755)
+	if err := os.WriteFile(bin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s' '%s' '%s' \"$@\"\n", pyBin, script, helperPIDFile, initAckFile)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	mgr := NewManager(t.TempDir())
 	lspSpec, _ := LookupSpec("pylsp")
 	if err := mgr.verifyBinaryRuntimeHealth(context.Background(), bin, "", lspSpec, os.Environ(), true); err == nil {
 		t.Fatal("expected early-crashing LSP to FAIL health probe")
 	}
-	if b, err := os.ReadFile(helperPIDFile); err == nil {
-		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(b))); convErr == nil && pid > 0 {
-			pidStr := strconv.Itoa(pid)
-			t.Cleanup(func() { _ = exec.Command("kill", "-9", pidStr).Run() })
-			deadline := time.Now().Add(2 * time.Second)
-			for time.Now().Before(deadline) && exec.Command("kill", "-0", pidStr).Run() == nil {
-				time.Sleep(25 * time.Millisecond)
-			}
-			if exec.Command("kill", "-0", pidStr).Run() == nil {
-				t.Fatalf("detached setsid helper pid=%d survived health-probe early-exit cleanup!", pid)
-			}
-		}
+	if _, err := os.Stat(initAckFile); err != nil {
+		t.Fatalf("expected initialize handshake to have occurred before early exit(1): %v", err)
 	}
+	b, err := os.ReadFile(helperPIDFile)
+	if err != nil {
+		t.Fatalf("expected detached helper PID file to be written: %v", err)
+	}
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(b)))
+	if convErr != nil || pid <= 0 {
+		t.Fatalf("invalid detached helper PID %q: %v", string(b), convErr)
+	}
+	pidStr := strconv.Itoa(pid)
+	t.Cleanup(func() { _ = exec.Command("kill", "-9", pidStr).Run() })
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && exec.Command("kill", "-0", pidStr).Run() == nil {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if exec.Command("kill", "-0", pidStr).Run() == nil {
+		t.Fatalf("detached setsid helper pid=%d survived health-probe early-exit cleanup!", pid)
+	}
+}
+
+// TestRound10P1_5LSPWaitEOFCrashAt390msFailsAndPersistentServerPasses verifies P1-5:
+// (a) A broken LSP that waits for stdin EOF after shutdown and crashes exit(1)
+//
+//	at EOF+390ms MUST FAIL health probe (caught inside 600ms EOF window!).
+//
+// (b) A healthy persistent LSP that stays alive across teardown until probe
+//
+//	force-kill MUST PASS health probe cleanly.
+//
+// (c) Pure Go unit test of classifyProbeExitAbnormal for spontaneous vs force-kill exits.
+func TestRound10P1_5LSPWaitEOFCrashAt390msFailsAndPersistentServerPasses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX mock LSP scripts")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+
+	dir := t.TempDir()
+	mgr := NewManager(t.TempDir())
+	lspSpec, _ := LookupSpec("pylsp")
+
+	// (a) lsp-wait-eof crashing exit(1) at EOF+390ms MUST FAIL!
+	eofCrashScript := filepath.Join(dir, "lsp_wait_eof_crash.py")
+	eofCrashCode := `import json, sys, time
+def read_lsp():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b'\r\n', b'\n'): break
+        k, _, v = line.decode().partition(':')
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get('content-length', '0'))
+    return json.loads(sys.stdin.buffer.read(n).decode()) if n > 0 else None
+def send_lsp(o):
+    b = json.dumps(o).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_lsp()
+    if m is None:
+        # stdin EOF -> sleep 390ms then crash with natural exit(1)!
+        time.sleep(0.39)
+        sys.exit(1)
+    method = m.get('method')
+    if method == 'initialize':
+        send_lsp({'jsonrpc':'2.0','id':m['id'],'result':{'capabilities':{}}})
+    elif method == 'shutdown':
+        send_lsp({'jsonrpc':'2.0','id':m['id'],'result':None})
+`
+	_ = os.WriteFile(eofCrashScript, []byte(eofCrashCode), 0o644)
+	eofCrashBin := filepath.Join(dir, "lsp-wait-eof")
+	_ = os.WriteFile(eofCrashBin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s'\n", pyBin, eofCrashScript)), 0o755)
+
+	if err := mgr.verifyBinaryRuntimeHealth(context.Background(), eofCrashBin, "", lspSpec, os.Environ(), true); err == nil {
+		t.Fatal("lsp-wait-eof crashing exit(1) at EOF+390ms WRONGLY passed health probe!")
+	}
+
+	// (b) Healthy persistent LSP staying alive until probe force-kill MUST PASS!
+	persistScript := filepath.Join(dir, "lsp_persistent.py")
+	persistCode := `import json, sys, time
+def read_lsp():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b'\r\n', b'\n'): break
+        k, _, v = line.decode().partition(':')
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get('content-length', '0'))
+    return json.loads(sys.stdin.buffer.read(n).decode()) if n > 0 else None
+def send_lsp(o):
+    b = json.dumps(o).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(b)}\r\n\r\n".encode() + b)
+    sys.stdout.buffer.flush()
+while True:
+    m = read_lsp()
+    if m is None:
+        time.sleep(30)
+    method = m.get('method')
+    if method == 'initialize':
+        send_lsp({'jsonrpc':'2.0','id':m['id'],'result':{'capabilities':{}}})
+    elif method == 'shutdown':
+        send_lsp({'jsonrpc':'2.0','id':m['id'],'result':None})
+`
+	_ = os.WriteFile(persistScript, []byte(persistCode), 0o644)
+	persistBin := filepath.Join(dir, "lsp-persistent")
+	_ = os.WriteFile(persistBin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s'\n", pyBin, persistScript)), 0o755)
+
+	if err := mgr.verifyBinaryRuntimeHealth(context.Background(), persistBin, "", lspSpec, os.Environ(), true); err != nil {
+		t.Fatalf("healthy persistent LSP was wrongly rejected: %v", err)
+	}
+
+	// (c) Pure unit checks of classifyProbeExitAbnormal.
+	if classifyProbeExitAbnormal(nil, false, false) {
+		t.Fatal("nil error must never be abnormal")
+	}
+	if !classifyProbeExitAbnormal(errors.New("spontaneous crash"), false, false) {
+		t.Fatal("error without forceKilled must be abnormal")
+	}
+	if classifyProbeExitAbnormal(errors.New("terminated by probe"), true, true) {
+		t.Fatal("non-ExitError terminated by probe force-kill should not be abnormal")
+	}
+}
+
+// TestRound10P2_1VersionProbeCleansDetachedHelperOnTimeout verifies P2-1:
+// Version-probe (`runBoundedCommand`) tags subprocesses with
+// NATIVEIDEA_TOOL_SESSION_ID so a detached `setsid` + `close_fds=True` helper
+// spawned during a timed-out version probe is cleaned up cleanly!
+func TestRound10P2_1VersionProbeCleansDetachedHelperOnTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix setsid detached helper cleanup test")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+
+	dir := t.TempDir()
+	helperPIDFile := filepath.Join(dir, "ver_helper.pid")
+	script := filepath.Join(dir, "ver_probe_detached.py")
+	code := `import os, subprocess, sys, time
+subprocess.Popen(
+    [sys.executable, "-c",
+     "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(30)",
+     sys.argv[1]],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    close_fds=True, start_new_session=True,
+)
+time.sleep(30)
+`
+	_ = os.WriteFile(script, []byte(code), 0o644)
+	bin := filepath.Join(dir, "ver-hang")
+	_ = os.WriteFile(bin, []byte(fmt.Sprintf("#!/bin/sh\nexec '%s' '%s' '%s'\n", pyBin, script, helperPIDFile)), 0o755)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() {
+		_, err := runBoundedCommand(ctx, bin, []string{"--version"}, os.Environ())
+		runErrCh <- err
+	}()
+
+	// Wait deterministically until the detached helper has started & written its PID,
+	// then cancel the version probe context!
+	var pidStr string
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if b, err := os.ReadFile(helperPIDFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			pidStr = strings.TrimSpace(string(b))
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if pidStr == "" {
+		cancel()
+		<-runErrCh
+		t.Fatal("detached version-probe helper never wrote its PID file")
+	}
+	t.Cleanup(func() { _ = exec.Command("kill", "-9", pidStr).Run() })
+
+	cancel()
+	if runErr := <-runErrCh; runErr == nil {
+		t.Fatal("expected context canceled error")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && exec.Command("kill", "-0", pidStr).Run() == nil {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if exec.Command("kill", "-0", pidStr).Run() == nil {
+		t.Fatalf("detached setsid helper pid=%s survived version-probe timeout cleanup!", pidStr)
+	}
+}
+
+// TestRound10P2_2URLNegativeCacheAndDownloadFailureBudget verifies P2-2:
+// (a) 33 candidate versions pointing to the SAME 404 URL make ONLY 1 HTTP request!
+// (b) 1,060 candidate versions pointing to distinct 404 URLs stop promptly at the
+//
+//	per-solve 64 download-failure budget!
+func TestRound10P2_2URLNegativeCacheAndDownloadFailureBudget(t *testing.T) {
+	t.Run("same-404-url-across-33-versions-fetched-once", func(t *testing.T) {
+		var wheel404Hits atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/pypi/brokenpkg/json":
+				rels := make(map[string][]map[string]any, 33)
+				for i := 1; i <= 33; i++ {
+					ver := fmt.Sprintf("1.0.%d", i)
+					rels[ver] = []map[string]any{{
+						"packagetype": "bdist_wheel",
+						"filename":    fmt.Sprintf("brokenpkg-%s-py3-none-any.whl", ver),
+						"url":         srv.URL + "/wheels/shared-missing.whl",
+						"digests":     map[string]string{"sha256": strings.Repeat("a", 64)},
+					}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"releases": rels})
+			case "/wheels/shared-missing.whl":
+				wheel404Hits.Add(1)
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		wheelDir := t.TempDir()
+		rootBytes, _ := makeRound7Wheel(t, "rootpkg", "1.0.0", []string{"brokenpkg>=1"})
+		rootWhl := filepath.Join(wheelDir, "rootpkg-1.0.0-py3-none-any.whl")
+		_ = os.WriteFile(rootWhl, rootBytes, 0o600)
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithAllowedDownloadHosts(srv.URL),
+			WithReleaseProvider(&PyPIReleaseProvider{Client: srv.Client(), BaseURL: srv.URL}),
+		)
+		spec := ToolSpec{ID: "rootpkg"}
+		_, err := mgr.resolveAndDownloadPyPIWheelhouse(context.Background(), spec, installOptions{requireIntegrity: true}, rootWhl, "rootpkg", "1.0.0", wheelDir, currentPEP508Env("3.12.0"))
+		if err == nil {
+			t.Fatal("expected solver error when all 33 versions point to 404 URL")
+		}
+		if got := wheel404Hits.Load(); got != 1 {
+			t.Fatalf("same 404 wheel URL across 33 versions made %d HTTP requests, want 1!", got)
+		}
+	})
+
+	t.Run("1060-distinct-404-urls-capped-by-failure-budget", func(t *testing.T) {
+		var wheel404Hits atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/pypi/many404/json" {
+				rels := make(map[string][]map[string]any, 1060)
+				for i := 1; i <= 1060; i++ {
+					ver := fmt.Sprintf("1.0.%d", i)
+					rels[ver] = []map[string]any{{
+						"packagetype": "bdist_wheel",
+						"filename":    fmt.Sprintf("many404-%s-py3-none-any.whl", ver),
+						"url":         fmt.Sprintf("%s/wheels/many404-%d.whl", srv.URL, i),
+						"digests":     map[string]string{"sha256": strings.Repeat("b", 64)},
+					}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"releases": rels})
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/wheels/") {
+				wheel404Hits.Add(1)
+				http.NotFound(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		wheelDir := t.TempDir()
+		rootBytes, _ := makeRound7Wheel(t, "rootpkg", "1.0.0", []string{"many404>=1"})
+		rootWhl := filepath.Join(wheelDir, "rootpkg-1.0.0-py3-none-any.whl")
+		_ = os.WriteFile(rootWhl, rootBytes, 0o600)
+		mgr := NewManager(t.TempDir(),
+			WithHTTPClient(srv.Client()),
+			WithAllowedDownloadHosts(srv.URL),
+			WithReleaseProvider(&PyPIReleaseProvider{Client: srv.Client(), BaseURL: srv.URL}),
+		)
+		spec := ToolSpec{ID: "rootpkg"}
+		_, err := mgr.resolveAndDownloadPyPIWheelhouse(context.Background(), spec, installOptions{requireIntegrity: true}, rootWhl, "rootpkg", "1.0.0", wheelDir, currentPEP508Env("3.12.0"))
+		if err == nil {
+			t.Fatal("expected solver error on 1060 distinct 404 URLs")
+		}
+		if got := wheel404Hits.Load(); got > 64 {
+			t.Fatalf("solver made %d failed downloads across 1060 distinct 404 URLs, want <= 64!", got)
+		}
+		if !strings.Contains(err.Error(), "exceeded") {
+			t.Fatalf("expected budget-exceeded error, got: %v", err)
+		}
+	})
 }

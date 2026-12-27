@@ -88,7 +88,7 @@ func (w *workbench) lspURIToPath(tree *projectTree, uri string) (string, bool) {
 }
 
 func (w *workbench) lspConfigurationSection(tree *projectTree, serverID, section string) any {
-	if tree == nil || tree.lsp == nil {
+	if tree == nil || tree.lsp == nil || !tree.lsp.trusted.Load() {
 		return nil
 	}
 	if serverID == "basedpyright" || serverID == "pyright" {
@@ -128,7 +128,7 @@ func (w *workbench) lspConfigurationSection(tree *projectTree, serverID, section
 }
 
 func (w *workbench) lspInitialConfiguration(tree *projectTree, serverID string) any {
-	if tree == nil || tree.lsp == nil {
+	if tree == nil || tree.lsp == nil || !tree.lsp.trusted.Load() {
 		return nil
 	}
 	if serverID == "basedpyright" || serverID == "pyright" {

@@ -430,19 +430,22 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 		return nil
 	}
 	lp.mu.RLock()
-	defer lp.mu.RUnlock()
 	if projectRoot != "" {
 		if !lp.trustedRoots[projectRoot] {
+			lp.mu.RUnlock()
 			return lsp.ErrUntrustedProject
 		}
 		if lp.activeProjectRoot != "" && lp.activeProjectRoot != projectRoot {
+			lp.mu.RUnlock()
 			return toolchain.ErrPolicyCanceled
 		}
 	}
 	if lp.disabledTools[toolID] || (adapterKey != "" && lp.disabledByKey[adapterKey]) {
+		lp.mu.RUnlock()
 		return toolchain.ErrPolicyCanceled
 	}
 	if lp.customTools[toolID] || (adapterKey != "" && lp.customByKey[adapterKey]) {
+		lp.mu.RUnlock()
 		return toolchain.ErrPolicyCanceled
 	}
 	livePin := ""
@@ -453,13 +456,81 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 		livePin = lp.pinnedTools[toolID]
 	}
 	if livePin != "" && livePin != expectedPin {
+		lp.mu.RUnlock()
 		return toolchain.ErrVersionPinned
 	}
-	if expectedGen != 0 && lp.policyGen != expectedGen && (lp.disabledTools[toolID] || lp.customTools[toolID] ||
+	curGen := lp.policyGen
+	genChanged := expectedGen != 0 && curGen != expectedGen
+	if genChanged && (lp.disabledTools[toolID] || lp.customTools[toolID] ||
 		(adapterKey != "" && (lp.disabledByKey[adapterKey] || lp.customByKey[adapterKey])) ||
 		livePin != expectedPin) {
+		lp.mu.RUnlock()
 		return toolchain.ErrPolicyCanceled
 	}
+
+	// P1-1: Whenever a newer generation arrived while this download was in flight
+	// (e.g. the last Cargo.toml + src/main.rs were deleted and tree.revision
+	// advanced), verify toolID / adapterKey is STILL in the active project's
+	// latest demanded tool/adapter set BEFORE committing!
+	if genChanged && projectRoot != "" {
+		demands, hasDemands := lp.demandsByProject[projectRoot]
+		var snapCopy *projectToolSyncSnapshot
+		if !hasDemands && lp.activeDemandSnap != nil && lp.activeDemandSnap.projectRoot == projectRoot {
+			cp := *lp.activeDemandSnap
+			snapCopy = &cp
+		}
+		lp.mu.RUnlock()
+
+		computedLazily := false
+		if !hasDemands && snapCopy != nil {
+			langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
+				context.Background(),
+				snapCopy.projectRoot,
+				snapCopy.openFiles,
+				snapCopy.openLanguages,
+				snapCopy.fileTypes,
+				snapCopy.managedToolsDir,
+			)
+			computed := computeProjectToolDemands(*snapCopy, langs, markerDirs)
+			computedLazily = true
+			lp.mu.Lock()
+			if lp.activeProjectRoot == projectRoot && lp.policyGen == curGen {
+				if lp.demandsByProject == nil {
+					lp.demandsByProject = make(map[string]map[string][]string)
+				}
+				if _, exists := lp.demandsByProject[projectRoot]; !exists {
+					lp.demandsByProject[projectRoot] = computed
+				}
+				demands = lp.demandsByProject[projectRoot]
+				hasDemands = true
+			} else {
+				// Another generation landed concurrently — recompute demands on
+				// the latest snapshot safely without holding lp.mu.
+				demands = computed
+				hasDemands = true
+			}
+			lp.mu.Unlock()
+		}
+
+		if hasDemands {
+			stillDemanded := len(demands[toolID]) > 0
+			if !stillDemanded && computedLazily && adapterKey != "" {
+				// Fallback debug adapters (e.g. lldb-dap for rust-codelldb) remain
+				// valid as long as their adapterKey is still demanded by the project.
+				for _, keys := range demands {
+					if slices.Contains(keys, adapterKey) {
+						stillDemanded = true
+						break
+					}
+				}
+			}
+			if !stillDemanded {
+				return toolchain.ErrPolicyCanceled
+			}
+		}
+		return nil
+	}
+	lp.mu.RUnlock()
 	return nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -18,6 +19,7 @@ const (
 	jobObjectBasicProcessIdList       uint32        = 3
 	jobObjectExtendedLimitInformation uint32        = 9
 	jobObjectLimitKillOnJobClose      uint32        = 0x00002000
+	processQueryLimitedInfo           uint32        = 0x1000
 	processSetQuota                   uint32        = 0x0100
 	processTerminate                  uint32        = 0x0001
 	processSynchronize                uint32        = 0x00100000
@@ -84,7 +86,28 @@ func (*SentinelPipe) CloseOnStartError() {}
 // SetProcessEnumHookForTest is a no-op on Windows.
 func SetProcessEnumHookForTest(func(context.Context)) func() { return func() {} }
 
-// ExitWasNormalNonZero reports whether err represents a non-zero exit code.
+// SetProcTableEnumHookForTest is a no-op on Windows.
+func SetProcTableEnumHookForTest(func(context.Context) error) func() { return func() {} }
+
+// SetEnvEnumHookForTest is a no-op on Windows.
+func SetEnvEnumHookForTest(func(context.Context) error) func() { return func() {} }
+
+// ExitWasProbeForceKill reports whether err has Windows's distinct
+// ProbeForceKillExitCode ("NIDK") sentinel exit code (P1-5).
+func ExitWasProbeForceKill(err error) bool {
+	if err == nil {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ProcessState == nil {
+		return false
+	}
+	return uint32(exitErr.ExitCode()) == ProbeForceKillExitCode
+}
+
+// ExitWasNormalNonZero reports whether err represents a spontaneous non-zero
+// exit code (explicitly excluding ProbeForceKillExitCode so healthy persistent
+// Windows LSP/DAP servers terminated by the probe are NOT rejected, P1-5).
 func ExitWasNormalNonZero(err error) bool {
 	if err == nil {
 		return false
@@ -93,7 +116,8 @@ func ExitWasNormalNonZero(err error) bool {
 	if !errors.As(err, &exitErr) || exitErr.ProcessState == nil {
 		return false
 	}
-	return exitErr.ExitCode() != 0
+	code := exitErr.ExitCode()
+	return code != 0 && uint32(code) != ProbeForceKillExitCode
 }
 
 // ExitWasSignaledByKill is always false on Windows (no POSIX signals).
@@ -111,16 +135,25 @@ func ConfigureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= createNewProcessGroup
 }
 
+type windowsPinnedProc struct {
+	handle     syscall.Handle
+	createTime syscall.Filetime
+	hasCT      bool
+}
+
 // ProcessTree tracks a Windows child process tree via a Win32 Job Object
 // configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, falling back to pinned
-// OpenProcess handles (preventing PID-reuse mis-kills) when job assignment is
-// unavailable.
+// OpenProcess handles + GetProcessTimes creation-time verification (preventing
+// PID-reuse mis-kills and Close() nil-map races, P1-4).
 type ProcessTree struct {
-	mu          sync.Mutex
-	pid         int
-	rootHandle  syscall.Handle
-	job         syscall.Handle
-	descHandles map[int]syscall.Handle // pinned OpenProcess handles prevent PID reuse
+	mu             sync.Mutex
+	closed         bool
+	pid            int
+	rootHandle     syscall.Handle
+	rootCreateTime syscall.Filetime
+	hasRootCT      bool
+	job            syscall.Handle
+	descHandles    map[int]windowsPinnedProc
 }
 
 // AttachProcessTree creates a Win32 Job Object with KILL_ON_JOB_CLOSE and
@@ -135,17 +168,18 @@ func AttachProcessTreeWithSentinel(cmd *exec.Cmd, _ *SentinelPipe) *ProcessTree 
 }
 
 // AttachProcessTreeWithOptions attaches a Windows Job Object and opens a pinned
-// root process handle as a PID-reuse-safe fallback.
+// root process handle with recorded creation time as a PID-reuse-safe fallback.
 func AttachProcessTreeWithOptions(cmd *exec.Cmd, _ *SentinelPipe, _ string) *ProcessTree {
 	if cmd == nil || cmd.Process == nil || cmd.Process.Pid <= 0 {
 		return nil
 	}
 	pt := &ProcessTree{
 		pid:         cmd.Process.Pid,
-		descHandles: make(map[int]syscall.Handle),
+		descHandles: make(map[int]windowsPinnedProc),
 	}
-	if rh, err := syscall.OpenProcess(processSynchronize|processTerminate, false, uint32(cmd.Process.Pid)); err == nil {
+	if rh, err := syscall.OpenProcess(processQueryLimitedInfo|processSynchronize|processTerminate, false, uint32(cmd.Process.Pid)); err == nil {
 		pt.rootHandle = rh
+		pt.rootCreateTime, pt.hasRootCT = windowsHandleCreateTime(rh)
 	}
 	r1, _, _ := procCreateJobObjectW.Call(0, 0)
 	if r1 == 0 {
@@ -179,20 +213,21 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, _ *SentinelPipe, _ string) *Pro
 	return pt
 }
 
-// SnapshotDescendants opens pinned OpenProcess handles for current Windows
-// descendant PIDs when Job Object assignment is unavailable (preventing PID
-// reuse from ever terminating an unrelated process).
+// SnapshotDescendants opens pinned OpenProcess handles (with creation-time
+// verification) for current Windows descendant PIDs when Job Object assignment
+// is unavailable. Synchronized against Close() so it NEVER writes to a nil map (P1-4).
 func (pt *ProcessTree) SnapshotDescendants() {
 	if pt == nil || pt.pid <= 0 {
 		return
 	}
 	pt.mu.Lock()
-	hasJob := pt.job != 0
-	rootPID := pt.pid
-	pt.mu.Unlock()
-	if hasJob {
+	if pt.closed || pt.job != 0 {
+		pt.mu.Unlock()
 		return
 	}
+	rootPID := pt.pid
+	pt.mu.Unlock()
+
 	snap, err := syscall.CreateToolhelp32Snapshot(th32csSnapProcess, 0)
 	if err != nil {
 		return
@@ -217,18 +252,23 @@ func (pt *ProcessTree) SnapshotDescendants() {
 
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
+	if pt.closed || pt.descHandles == nil {
+		return
+	}
 	queue := make([]int, 0, 1+len(pt.descHandles))
 	visited := make(map[int]struct{}, 1+len(pt.descHandles))
-	queue = append(queue, rootPID)
-	visited[rootPID] = struct{}{}
-	for d, h := range pt.descHandles {
-		if isWindowsHandleAlive(h) {
+	if pt.rootHandle != 0 && isWindowsHandleAlive(pt.rootHandle) && (!pt.hasRootCT || windowsHandleCreateTimeMatches(pt.rootHandle, pt.rootCreateTime)) {
+		queue = append(queue, rootPID)
+		visited[rootPID] = struct{}{}
+	}
+	for d, p := range pt.descHandles {
+		if isWindowsHandleAlive(p.handle) && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
 			if _, ok := visited[d]; !ok {
 				visited[d] = struct{}{}
 				queue = append(queue, d)
 			}
 		} else {
-			_ = syscall.CloseHandle(h)
+			_ = syscall.CloseHandle(p.handle)
 			delete(pt.descHandles, d)
 		}
 	}
@@ -241,8 +281,9 @@ func (pt *ProcessTree) SnapshotDescendants() {
 			}
 			visited[child] = struct{}{}
 			if _, already := pt.descHandles[child]; !already {
-				if h, openErr := syscall.OpenProcess(processSynchronize|processTerminate, false, uint32(child)); openErr == nil {
-					pt.descHandles[child] = h
+				if h, openErr := syscall.OpenProcess(processQueryLimitedInfo|processSynchronize|processTerminate, false, uint32(child)); openErr == nil {
+					ct, hasCT := windowsHandleCreateTime(h)
+					pt.descHandles[child] = windowsPinnedProc{handle: h, createTime: ct, hasCT: hasCT}
 				}
 			}
 			queue = append(queue, child)
@@ -252,29 +293,56 @@ func (pt *ProcessTree) SnapshotDescendants() {
 
 // KillGroupFast immediately terminates the Win32 Job Object or pinned root handle.
 func (pt *ProcessTree) KillGroupFast() error {
-	if pt == nil {
-		return nil
-	}
-	pt.mu.Lock()
-	job := pt.job
-	rh := pt.rootHandle
-	pt.mu.Unlock()
-	if job != 0 {
-		ok, _, callErr := procTerminateJobObject.Call(uintptr(job), 1)
-		if ok != 0 || !pt.Alive() {
-			return nil
-		}
-		return callErr
-	}
-	if rh != 0 && isWindowsHandleAlive(rh) {
-		return syscall.TerminateProcess(rh, 1)
-	}
-	return nil
+	_, err := pt.KillGroupFastWithCode(1)
+	return err
 }
 
-// Kill forcefully terminates the tracked Windows Job Object or every pinned
-// OpenProcess handle (preventing PID-reuse mis-kills), returning any genuine
-// termination failure rather than swallowing errors.
+// KillGroupFastWithCode terminates the Win32 Job Object or verified pinned root
+// handle using the caller-specified exit code (e.g. ProbeForceKillExitCode for
+// health probes, P1-5), returning terminated=true if a live target was killed.
+func (pt *ProcessTree) KillGroupFastWithCode(exitCode uint32) (bool, error) {
+	if pt == nil {
+		return false, nil
+	}
+	pt.mu.Lock()
+	if pt.closed {
+		pt.mu.Unlock()
+		return false, nil
+	}
+	job := pt.job
+	rh := pt.rootHandle
+	rootCT := pt.rootCreateTime
+	hasRootCT := pt.hasRootCT
+	pt.mu.Unlock()
+
+	if job != 0 {
+		wasAlive := pt.AliveStatus() == ProcessAlive
+		ok, _, callErr := procTerminateJobObject.Call(uintptr(job), uintptr(exitCode))
+		if ok != 0 {
+			return wasAlive, nil
+		}
+		if pt.AliveStatus() == ProcessDead {
+			return false, nil
+		}
+		return false, callErr
+	}
+	if rh != 0 && isWindowsHandleAlive(rh) && (!hasRootCT || windowsHandleCreateTimeMatches(rh, rootCT)) {
+		err := syscall.TerminateProcess(rh, exitCode)
+		if err != nil && !isWindowsHandleAlive(rh) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	return false, nil
+}
+
+// KillBounded behaves like Kill on Windows (Job Object / pinned handles are instant).
+func (pt *ProcessTree) KillBounded(_ time.Duration) error {
+	return pt.Kill()
+}
+
+// Kill forcefully terminates the tracked Windows Job Object or every pinned,
+// creation-time-verified OpenProcess handle (preventing PID-reuse mis-kills).
 func (pt *ProcessTree) Kill() error {
 	if pt == nil {
 		return nil
@@ -282,37 +350,45 @@ func (pt *ProcessTree) Kill() error {
 	pt.SnapshotDescendants()
 
 	pt.mu.Lock()
+	if pt.closed {
+		pt.mu.Unlock()
+		return nil
+	}
 	job := pt.job
 	pid := pt.pid
 	rh := pt.rootHandle
-	handles := make([]syscall.Handle, 0, len(pt.descHandles))
-	for _, h := range pt.descHandles {
-		handles = append(handles, h)
+	rootCT := pt.rootCreateTime
+	hasRootCT := pt.hasRootCT
+	pinned := make([]windowsPinnedProc, 0, len(pt.descHandles))
+	for _, p := range pt.descHandles {
+		pinned = append(pinned, p)
 	}
 	pt.mu.Unlock()
 
 	if job != 0 {
 		ok, _, callErr := procTerminateJobObject.Call(uintptr(job), 1)
-		if ok != 0 {
+		if ok != 0 || pt.AliveStatus() == ProcessDead {
 			return nil
 		}
-		if !pt.Alive() {
+		// Only fall back to taskkill /PID if pinned root handle still verifies
+		// creation time (never targeting a recycled PID!).
+		if rh != 0 && isWindowsHandleAlive(rh) && (!hasRootCT || windowsHandleCreateTimeMatches(rh, rootCT)) {
+			if tkErr := taskkillTree(pid); tkErr != nil {
+				return fmt.Errorf("TerminateJobObject failed (%v) and taskkill failed: %w", callErr, tkErr)
+			}
 			return nil
 		}
-		if tkErr := taskkillTree(pid); tkErr != nil {
-			return fmt.Errorf("TerminateJobObject failed (%v) and taskkill failed: %w", callErr, tkErr)
-		}
-		return nil
+		return callErr
 	}
 	var firstErr error
-	if rh != 0 && isWindowsHandleAlive(rh) {
+	if rh != 0 && isWindowsHandleAlive(rh) && (!hasRootCT || windowsHandleCreateTimeMatches(rh, rootCT)) {
 		if err := syscall.TerminateProcess(rh, 1); err != nil && isWindowsHandleAlive(rh) {
 			firstErr = err
 		}
 	}
-	for _, h := range handles {
-		if h != 0 && isWindowsHandleAlive(h) {
-			if err := syscall.TerminateProcess(h, 1); err != nil && isWindowsHandleAlive(h) && firstErr == nil {
+	for _, p := range pinned {
+		if p.handle != 0 && isWindowsHandleAlive(p.handle) && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
+			if err := syscall.TerminateProcess(p.handle, 1); err != nil && isWindowsHandleAlive(p.handle) && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -320,18 +396,25 @@ func (pt *ProcessTree) Kill() error {
 	return firstErr
 }
 
-// Alive queries the Win32 Job Object's active process count or pinned
-// OpenProcess handles — never hardcoding false.
-func (pt *ProcessTree) Alive() bool {
+// AliveStatus queries the Win32 Job Object's active process count or pinned,
+// creation-time-verified OpenProcess handles — returning ProcessUnknown if the
+// Job Object query fails unexpectedly (fail-closed, P1-3 & P1-4).
+func (pt *ProcessTree) AliveStatus() AliveStatus {
 	if pt == nil {
-		return false
+		return ProcessDead
 	}
 	pt.mu.Lock()
+	if pt.closed {
+		pt.mu.Unlock()
+		return ProcessDead
+	}
 	job := pt.job
 	rh := pt.rootHandle
-	handles := make([]syscall.Handle, 0, len(pt.descHandles))
-	for _, h := range pt.descHandles {
-		handles = append(handles, h)
+	rootCT := pt.rootCreateTime
+	hasRootCT := pt.hasRootCT
+	pinned := make([]windowsPinnedProc, 0, len(pt.descHandles))
+	for _, p := range pt.descHandles {
+		pinned = append(pinned, p)
 	}
 	pt.mu.Unlock()
 
@@ -346,29 +429,44 @@ func (pt *ProcessTree) Alive() bool {
 			uintptr(unsafe.Pointer(&retLen)),
 		)
 		if ok != 0 {
-			return list.NumberOfAssignedProcesses > 0
+			if list.NumberOfAssignedProcesses > 0 {
+				return ProcessAlive
+			}
+			return ProcessDead
 		}
 		if callErr == errMoreData {
-			return true
+			return ProcessAlive
+		}
+		return ProcessUnknown
+	}
+	if rh != 0 && isWindowsHandleAlive(rh) && (!hasRootCT || windowsHandleCreateTimeMatches(rh, rootCT)) {
+		return ProcessAlive
+	}
+	for _, p := range pinned {
+		if p.handle != 0 && isWindowsHandleAlive(p.handle) && (!p.hasCT || windowsHandleCreateTimeMatches(p.handle, p.createTime)) {
+			return ProcessAlive
 		}
 	}
-	if rh != 0 && isWindowsHandleAlive(rh) {
-		return true
-	}
-	for _, h := range handles {
-		if h != 0 && isWindowsHandleAlive(h) {
-			return true
-		}
-	}
-	return false
+	return ProcessDead
 }
 
-// Close closes the underlying Win32 Job Object and pinned OpenProcess handles.
+// Alive reports whether the tracked process tree is alive or indeterminate.
+func (pt *ProcessTree) Alive() bool {
+	return pt.AliveStatus() != ProcessDead
+}
+
+// Close marks the ProcessTree closed under lock (preventing concurrent
+// SnapshotDescendants from panicking on a nil map, P1-4) and closes all handles.
 func (pt *ProcessTree) Close() error {
 	if pt == nil {
 		return nil
 	}
 	pt.mu.Lock()
+	if pt.closed {
+		pt.mu.Unlock()
+		return nil
+	}
+	pt.closed = true
 	job := pt.job
 	pt.job = 0
 	rh := pt.rootHandle
@@ -388,9 +486,9 @@ func (pt *ProcessTree) Close() error {
 			firstErr = err
 		}
 	}
-	for _, h := range handles {
-		if h != 0 {
-			if err := syscall.CloseHandle(h); err != nil && firstErr == nil {
+	for _, p := range handles {
+		if p.handle != 0 {
+			if err := syscall.CloseHandle(p.handle); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -408,6 +506,22 @@ func taskkillTree(pid int) error {
 		return fmt.Errorf("taskkill /T /F /PID %d failed: %w (%s)", pid, err, string(out))
 	}
 	return nil
+}
+
+func windowsHandleCreateTime(h syscall.Handle) (syscall.Filetime, bool) {
+	if h == 0 {
+		return syscall.Filetime{}, false
+	}
+	var ct, et, kt, ut syscall.Filetime
+	if err := syscall.GetProcessTimes(h, &ct, &et, &kt, &ut); err != nil {
+		return syscall.Filetime{}, false
+	}
+	return ct, true
+}
+
+func windowsHandleCreateTimeMatches(h syscall.Handle, want syscall.Filetime) bool {
+	got, ok := windowsHandleCreateTime(h)
+	return ok && got == want
 }
 
 func isWindowsHandleAlive(h syscall.Handle) bool {
@@ -433,8 +547,7 @@ func isWindowsPIDAlive(pid int) bool {
 	return isWindowsHandleAlive(h)
 }
 
-// KillProcessGroup forcefully terminates pid and all descendant processes on
-// Windows using taskkill /T /F.
+// KillProcessGroup terminates the Windows process tree led by pid.
 func KillProcessGroup(pid int) {
 	_ = taskkillTree(pid)
 }

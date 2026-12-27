@@ -3,15 +3,11 @@
 package procutil
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -105,15 +101,35 @@ func ExitWasSignaledByKill(err error) bool {
 	return ws.Signaled() && (ws.Signal() == syscall.SIGKILL || ws.Signal() == syscall.SIGTERM)
 }
 
-// unixEnumHookMu guards optional test hook for simulating slow process enumeration.
+// ExitWasProbeForceKill reports whether err represents a probe-initiated force kill.
+func ExitWasProbeForceKill(err error) bool {
+	return ExitWasSignaledByKill(err)
+}
+
+// Test hooks for simulating slow or failing Unix proc/env enumeration.
 var (
 	unixEnumHookMu sync.RWMutex
-	unixEnumHook   func(ctx context.Context)
+	unixEnumHook   func(ctx context.Context) error
+	unixEnvHook    func(ctx context.Context) error
 )
 
 // SetProcessEnumHookForTest installs a test-only callback invoked before Unix
 // process enumeration (returns a restore function).
-func SetProcessEnumHookForTest(fn func(ctx context.Context)) func() {
+func SetProcessEnumHookForTest(fn func(context.Context)) func() {
+	var wrapped func(context.Context) error
+	if fn != nil {
+		wrapped = func(ctx context.Context) error {
+			fn(ctx)
+			return ctx.Err()
+		}
+	}
+	return SetProcTableEnumHookForTest(wrapped)
+}
+
+// SetProcTableEnumHookForTest installs a test-only callback invoked before
+// Unix process-table enumeration that can return an error to simulate proc
+// enumeration failure/timeout (P1-3, P1-4).
+func SetProcTableEnumHookForTest(fn func(context.Context) error) func() {
 	unixEnumHookMu.Lock()
 	prev := unixEnumHook
 	unixEnumHook = fn
@@ -125,21 +141,57 @@ func SetProcessEnumHookForTest(fn func(ctx context.Context)) func() {
 	}
 }
 
-func runUnixEnumHook(ctx context.Context) {
+// SetEnvEnumHookForTest installs a test-only callback invoked before Unix
+// envp session-token enumeration that can return an error to simulate env
+// enumeration failure/timeout (P1-3).
+func SetEnvEnumHookForTest(fn func(context.Context) error) func() {
+	unixEnumHookMu.Lock()
+	prev := unixEnvHook
+	unixEnvHook = fn
+	unixEnumHookMu.Unlock()
+	return func() {
+		unixEnumHookMu.Lock()
+		unixEnvHook = prev
+		unixEnumHookMu.Unlock()
+	}
+}
+
+func runUnixEnumHook(ctx context.Context) error {
 	unixEnumHookMu.RLock()
 	fn := unixEnumHook
 	unixEnumHookMu.RUnlock()
 	if fn != nil {
-		fn(ctx)
+		return fn(ctx)
 	}
+	return nil
 }
 
-// ProcessTree tracks a spawned Unix process group, PID+start-time verified
-// descendant identities (preventing PID-reuse mis-kills), a unique per-session
-// environment token (P1-03, P2-06), and an optional inherited sentinel pipe.
+func runUnixEnvEnumHook(ctx context.Context) error {
+	unixEnumHookMu.RLock()
+	fn := unixEnvHook
+	unixEnumHookMu.RUnlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return nil
+}
+
+type unixProcInfo struct {
+	pid   int
+	ppid  int
+	pgid  int
+	uid   uint32
+	start string // OS kernel process start-time identity fingerprint
+}
+
+// ProcessTree tracks a spawned Unix process group, root (pid, startTime)
+// identity, PID+start-time verified descendant identities (preventing
+// PID/PGID-reuse mis-kills), a unique per-session envp token (P1-3), and an
+// optional inherited sentinel pipe.
 type ProcessTree struct {
 	mu           sync.Mutex
 	pgid         int
+	rootStart    string
 	sessionToken string
 	descendants  map[int]string // pid -> start-time identity fingerprint
 	sentinelR    *os.File
@@ -165,8 +217,13 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, sentinel *SentinelPipe, session
 		}
 		return nil
 	}
+	rootStart := ""
+	if info, ok, err := lookupUnixProc(cmd.Process.Pid); err == nil && ok {
+		rootStart = info.start
+	}
 	pt := &ProcessTree{
 		pgid:         cmd.Process.Pid,
+		rootStart:    rootStart,
 		sessionToken: strings.TrimSpace(sessionToken),
 		descendants:  make(map[int]string),
 	}
@@ -189,190 +246,7 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, sentinel *SentinelPipe, session
 	return pt
 }
 
-type unixProcInfo struct {
-	pid   int
-	ppid  int
-	start string // OS process start-time fingerprint (lstart on BSD/macOS, stat field 22 or lstart on Linux)
-}
-
-func listUnixProcs(ctx context.Context) map[int]unixProcInfo {
-	runUnixEnumHook(ctx)
-	if ctx.Err() != nil {
-		return nil
-	}
-	// On Linux, read /proc/<pid>/stat directly (zero subprocesses) so ppid and
-	// start-time use the exact same canonical field-22 jiffies format as
-	// findProcsBySessionToken!
-	if runtime.GOOS == "linux" {
-		if entries, err := os.ReadDir("/proc"); err == nil {
-			procs := make(map[int]unixProcInfo, len(entries))
-			for _, ent := range entries {
-				if !ent.IsDir() {
-					continue
-				}
-				pid, convErr := strconv.Atoi(ent.Name())
-				if convErr != nil || pid <= 1 {
-					continue
-				}
-				ppid, start, ok := linuxProcPPIDAndStartTime(ent.Name())
-				if !ok {
-					continue
-				}
-				procs[pid] = unixProcInfo{pid: pid, ppid: ppid, start: start}
-			}
-			return procs
-		}
-	}
-
-	cmdCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, "ps", "-axo", "pid=,ppid=,lstart=").Output()
-	if err != nil {
-		return nil
-	}
-	procs := make(map[int]unixProcInfo, 128)
-	for _, line := range bytes.Split(out, []byte{'\n'}) {
-		s := strings.TrimSpace(string(line))
-		if s == "" {
-			continue
-		}
-		fields := strings.Fields(s)
-		if len(fields) < 3 {
-			continue
-		}
-		pid, err1 := strconv.Atoi(fields[0])
-		ppid, err2 := strconv.Atoi(fields[1])
-		if err1 != nil || err2 != nil || pid <= 1 {
-			continue
-		}
-		start := strings.Join(fields[2:], " ")
-		procs[pid] = unixProcInfo{pid: pid, ppid: ppid, start: start}
-	}
-	return procs
-}
-
-func linuxProcPPIDAndStartTime(pidStr string) (int, string, bool) {
-	b, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
-	if err != nil {
-		return 0, "", false
-	}
-	// Comm field is enclosed in parentheses and may contain spaces; split after last ')'.
-	idx := bytes.LastIndexByte(b, ')')
-	if idx < 0 || idx+2 >= len(b) {
-		return 0, "", false
-	}
-	fields := strings.Fields(string(b[idx+2:]))
-	// Field 3 (state)=fields[0], field 4 (ppid)=fields[1], field 22 (starttime)=fields[19].
-	if len(fields) <= 19 {
-		return 0, "", false
-	}
-	ppid, err := strconv.Atoi(fields[1])
-	if err != nil {
-		return 0, "", false
-	}
-	return ppid, fields[19], true
-}
-
-// findProcsBySessionToken locates all live Unix processes whose environment
-// carries SessionEnvKey=<token> (surviving setsid(), close_fds=True, and
-// launcher exit!) returning pid -> start-time identity fingerprint.
-func findProcsBySessionToken(ctx context.Context, token string) map[int]string {
-	if token == "" {
-		return nil
-	}
-	runUnixEnumHook(ctx)
-	if ctx.Err() != nil {
-		return nil
-	}
-	needle := SessionEnvKey + "=" + token
-	selfPID := os.Getpid()
-	matches := make(map[int]string)
-
-	// Fast, zero-subprocess /proc scan on Linux.
-	if runtime.GOOS == "linux" {
-		entries, err := os.ReadDir("/proc")
-		if err == nil {
-			needleBytes := []byte(needle)
-			for _, ent := range entries {
-				if !ent.IsDir() {
-					continue
-				}
-				pid, convErr := strconv.Atoi(ent.Name())
-				if convErr != nil || pid <= 1 || pid == selfPID {
-					continue
-				}
-				envBytes, readErr := os.ReadFile(filepath.Join("/proc", ent.Name(), "environ"))
-				if readErr != nil || !linuxEnvironHasExact(envBytes, needleBytes) {
-					continue
-				}
-				// Read /proc/<pid>/stat field 22 (starttime) as exact PID-reuse fingerprint.
-				start := linuxProcStartTime(ent.Name())
-				matches[pid] = start
-			}
-			return matches
-		}
-	}
-
-	// Portable macOS/BSD/fallback scan via `ps eww -axo pid=,lstart=,command=`.
-	cmdCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
-	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, "ps", "eww", "-axo", "pid=,lstart=,command=").Output()
-	if err != nil {
-		return nil
-	}
-	for _, line := range bytes.Split(out, []byte{'\n'}) {
-		s := strings.TrimSpace(string(line))
-		if s == "" || !containsEnvToken(s, needle) {
-			continue
-		}
-		fields := strings.Fields(s)
-		// lstart has 5 fields (e.g. "Sun Dec 27 07:52:14 2026"), pid is field 0.
-		if len(fields) < 7 {
-			continue
-		}
-		pid, convErr := strconv.Atoi(fields[0])
-		if convErr != nil || pid <= 1 || pid == selfPID {
-			continue
-		}
-		start := strings.Join(fields[1:6], " ")
-		matches[pid] = start
-	}
-	return matches
-}
-
-func linuxEnvironHasExact(envBytes, needle []byte) bool {
-	for _, entry := range bytes.Split(envBytes, []byte{0}) {
-		if bytes.Equal(entry, needle) {
-			return true
-		}
-	}
-	return false
-}
-
-func linuxProcStartTime(pidStr string) string {
-	_, start, _ := linuxProcPPIDAndStartTime(pidStr)
-	return start
-}
-
-func containsEnvToken(line, needle string) bool {
-	idx := strings.Index(line, needle)
-	for idx >= 0 {
-		beforeOK := idx == 0 || line[idx-1] == ' ' || line[idx-1] == '\t'
-		afterIdx := idx + len(needle)
-		afterOK := afterIdx == len(line) || line[afterIdx] == ' ' || line[afterIdx] == '\t'
-		if beforeOK && afterOK {
-			return true
-		}
-		next := strings.Index(line[idx+1:], needle)
-		if next < 0 {
-			return false
-		}
-		idx = idx + 1 + next
-	}
-	return false
-}
-
-// SnapshotDescendants walks the Unix process table AND scans session-token
+// SnapshotDescendants walks the Unix process table AND scans envp session-token
 // processes, storing PID+start-time identity tuples (preventing PID-reuse
 // mis-kills).
 func (pt *ProcessTree) SnapshotDescendants() {
@@ -380,7 +254,18 @@ func (pt *ProcessTree) SnapshotDescendants() {
 		return
 	}
 	ctx := context.Background()
-	procs := listUnixProcs(ctx)
+	procs, err := listUnixProcsOS(ctx)
+	if err != nil {
+		return
+	}
+	var tokenMatches map[int]string
+	if pt.sessionToken != "" {
+		tokenMatches, _ = findProcsBySessionTokenOS(ctx, pt.sessionToken, procs)
+	}
+	pt.mergeSnapshot(procs, tokenMatches)
+}
+
+func (pt *ProcessTree) mergeSnapshot(procs map[int]unixProcInfo, tokenMatches map[int]string) {
 	childrenByPPID := make(map[int][]int, len(procs))
 	for _, p := range procs {
 		if p.ppid > 0 {
@@ -388,21 +273,21 @@ func (pt *ProcessTree) SnapshotDescendants() {
 		}
 	}
 
-	tokenMatches := findProcsBySessionToken(ctx, pt.sessionToken)
-
 	pt.mu.Lock()
 	defer pt.mu.Unlock()
 	queue := make([]int, 0, 1+len(pt.descendants))
 	visited := make(map[int]struct{}, 1+len(pt.descendants))
-	queue = append(queue, pt.pgid)
-	visited[pt.pgid] = struct{}{}
+	if rootInfo, ok := procs[pt.pgid]; ok && pt.rootStart != "" && rootInfo.start == pt.rootStart {
+		queue = append(queue, pt.pgid)
+		visited[pt.pgid] = struct{}{}
+	}
 	for d, start := range pt.descendants {
-		if info, alive := procs[d]; alive && (start == "" || info.start == start) {
+		if info, alive := procs[d]; alive && start != "" && info.start == start {
 			if _, ok := visited[d]; !ok {
 				visited[d] = struct{}{}
 				queue = append(queue, d)
 			}
-		} else if len(procs) > 0 {
+		} else {
 			// Process exited or PID was reused by an unrelated process — drop!
 			delete(pt.descendants, d)
 		}
@@ -435,25 +320,99 @@ func (pt *ProcessTree) SnapshotDescendants() {
 	}
 }
 
-// KillGroupFast immediately terminates ONLY the direct Unix process group
-// (-pgid) with ZERO process enumeration overhead (P1-05, P2-05).
-func (pt *ProcessTree) KillGroupFast() error {
+// pgidBelongsToTree reports whether pt.pgid is verified to still belong to our
+// original root (pid, rootStart) OR to at least one verified tracked descendant
+// or verified envp session-token member currently in pt.pgid (P1-4).
+func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatches map[int]string) bool {
 	if pt == nil || pt.pgid <= 0 {
-		return nil
+		return false
 	}
-	err := syscall.Kill(-pt.pgid, syscall.SIGKILL)
-	if errors.Is(err, syscall.ESRCH) {
-		return nil
+	if rootInfo, ok := procs[pt.pgid]; ok && pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
+		return true
 	}
+	pt.mu.Lock()
+	descs := make(map[int]string, len(pt.descendants))
+	for pid, start := range pt.descendants {
+		descs[pid] = start
+	}
+	pt.mu.Unlock()
+
+	for pid, wantStart := range descs {
+		if info, ok := procs[pid]; ok && wantStart != "" && info.start == wantStart && info.pgid == pt.pgid {
+			return true
+		}
+	}
+	for pid := range tokenMatches {
+		if info, ok := procs[pid]; ok && info.pgid == pt.pgid {
+			return true
+		}
+	}
+	return false
+}
+
+// KillGroupFast immediately terminates ONLY the verified direct Unix process
+// group (-pgid) after verifying root/member identity (preventing PGID-reuse
+// mis-kills, P1-4) with zero subprocess overhead (P1-05, P2-05).
+func (pt *ProcessTree) KillGroupFast() error {
+	_, err := pt.KillGroupFastWithCode(ProbeForceKillExitCode)
 	return err
 }
 
-// Kill terminates the owned process group AND any verified descendant or
-// session-token processes (re-checking start-time / token identity before
-// signaling any PID outside -pgid to prevent PID-reuse mis-kills).
-// Skips expensive process enumeration when -pgid is already dead and no
-// session token, sentinel, or tracked descendants are active (P2-05).
+// KillGroupFastWithCode verifies root/member ownership of -pgid and sends
+// SIGKILL, returning terminated=true if a verified live process group was signaled.
+func (pt *ProcessTree) KillGroupFastWithCode(_ uint32) (bool, error) {
+	if pt == nil || pt.pgid <= 0 {
+		return false, nil
+	}
+	// Fast single-PID kernel lookup (<50µs, zero subprocesses, bypasses full-table enum hook).
+	if rootInfo, ok, err := lookupUnixProc(pt.pgid); err == nil && ok && pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
+		kErr := syscall.Kill(-pt.pgid, syscall.SIGKILL)
+		if errors.Is(kErr, syscall.ESRCH) {
+			return false, nil
+		}
+		return kErr == nil, kErr
+	}
+
+	// Root already exited or its PID was reused — check tracked members / envp
+	// token before touching -pgid so we NEVER kill an unrelated recycled PGID!
+	pt.mu.Lock()
+	hasDescs := len(pt.descendants) > 0
+	token := pt.sessionToken
+	pt.mu.Unlock()
+	if !hasDescs && token == "" {
+		return false, nil
+	}
+	ctx := context.Background()
+	procs, err := listUnixProcsOS(ctx)
+	if err != nil {
+		return false, nil
+	}
+	var tokenMatches map[int]string
+	if token != "" {
+		tokenMatches, _ = findProcsBySessionTokenOS(ctx, token, procs)
+	}
+	if !pt.pgidBelongsToTree(procs, tokenMatches) {
+		return false, nil
+	}
+	kErr := syscall.Kill(-pt.pgid, syscall.SIGKILL)
+	if errors.Is(kErr, syscall.ESRCH) {
+		return false, nil
+	}
+	return kErr == nil, kErr
+}
+
+// Kill terminates the identity-verified owned process group AND any verified
+// descendant or envp session-token processes (re-checking start-time / envp
+// token identity before signaling any PID or -pgid to prevent PID/PGID-reuse
+// mis-kills, P1-3 & P1-4).
 func (pt *ProcessTree) Kill() error {
+	return pt.KillBounded(0)
+}
+
+// KillBounded behaves like Kill but bounds proc/env enumeration to timeout
+// (when timeout > 0) so short-lived version probes clean up detached-session
+// helpers in milliseconds while never blocking indefinitely on a slow host (P2-1).
+func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 	if pt == nil || pt.pgid <= 0 {
 		return nil
 	}
@@ -471,30 +430,66 @@ func (pt *ProcessTree) Kill() error {
 			sentinelOpen = true
 		}
 	}
-	pgAlive := ProcessGroupAlive(pt.pgid)
 
-	// Fast path (P2-05): if nothing can possibly be alive outside -pgid and
-	// -pgid itself is already dead, return immediately without spawning `ps`!
-	if !pgAlive && !hasToken && !hasDescs && !sentinelOpen {
+	// Fast single-PID check: if root is already dead and nothing outside root can
+	// exist (no token, no descendants, no open sentinel), return immediately!
+	rootInfo, rootAlive, rootErr := lookupUnixProc(pt.pgid)
+	rootVerified := rootErr == nil && rootAlive && pt.rootStart != "" && rootInfo.start == pt.rootStart
+	if !rootVerified && !hasToken && !hasDescs && !sentinelOpen {
 		return nil
 	}
 
-	// Capture descendants BEFORE killing the launcher (before reparenting!),
-	// only enumerating when a session token, sentinel, or live group exists.
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	var liveProcs map[int]unixProcInfo
+	var procsErr error
 	var tokenMatches map[int]string
-	if hasToken || sentinelOpen || hasDescs {
-		pt.SnapshotDescendants()
-		ctx := context.Background()
-		liveProcs = listUnixProcs(ctx)
-		if hasToken {
-			tokenMatches = findProcsBySessionToken(ctx, pt.sessionToken)
+	if timeout > 0 {
+		type scanRes struct {
+			procs  map[int]unixProcInfo
+			tokens map[int]string
+			err    error
 		}
+		scanCh := make(chan scanRes, 1)
+		go func() {
+			p, err := listUnixProcsOS(ctx)
+			var tm map[int]string
+			if err == nil && hasToken {
+				tm, _ = findProcsBySessionTokenOS(ctx, pt.sessionToken, p)
+			}
+			scanCh <- scanRes{procs: p, tokens: tm, err: err}
+		}()
+		select {
+		case res := <-scanCh:
+			liveProcs, tokenMatches, procsErr = res.procs, res.tokens, res.err
+		case <-ctx.Done():
+			procsErr = ctx.Err()
+		}
+	} else {
+		liveProcs, procsErr = listUnixProcsOS(ctx)
+		if procsErr == nil && hasToken {
+			tokenMatches, _ = findProcsBySessionTokenOS(ctx, pt.sessionToken, liveProcs)
+		}
+	}
+	if procsErr == nil {
+		pt.mergeSnapshot(liveProcs, tokenMatches)
 	}
 
 	var firstErr error
-	if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-		firstErr = err
+	// P1-4: Only signal -pgid if our root (pid, rootStart) or a verified member
+	// is actually in pt.pgid — NEVER blindly kill a recycled/unrelated PGID!
+	canKillPGID := rootVerified && rootInfo.pgid == pt.pgid
+	if !canKillPGID && procsErr == nil {
+		canKillPGID = pt.pgidBelongsToTree(liveProcs, tokenMatches)
+	}
+	if canKillPGID {
+		if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			firstErr = err
+		}
 	}
 
 	pt.mu.Lock()
@@ -504,13 +499,17 @@ func (pt *ProcessTree) Kill() error {
 	}
 	pt.mu.Unlock()
 
+	if procsErr != nil {
+		return firstErr
+	}
+
 	selfPID := os.Getpid()
 	for pid, wantStart := range descs {
 		if pid <= 1 || pid == pt.pgid || pid == selfPID {
 			continue
 		}
 		// PID-reuse safety: verify the PID STILL matches our recorded start-time
-		// fingerprint OR still carries our unique session token before signaling!
+		// fingerprint OR still carries our unique envp session token before signaling!
 		verified := false
 		if tokStart, ok := tokenMatches[pid]; ok && (wantStart == "" || tokStart == "" || tokStart == wantStart) {
 			verified = true
@@ -523,7 +522,7 @@ func (pt *ProcessTree) Kill() error {
 			pt.mu.Unlock()
 			continue
 		}
-		if dpgid, gErr := syscall.Getpgid(pid); gErr == nil && dpgid == pid {
+		if info, ok := liveProcs[pid]; ok && info.pgid == pid {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) && firstErr == nil {
@@ -533,15 +532,12 @@ func (pt *ProcessTree) Kill() error {
 	return firstErr
 }
 
-// Alive reports whether the tracked Unix process group, any identity-verified
-// descendant PID, any live process carrying our sessionToken (P1-03), or the
-// inherited sentinel pipe is still alive/open.
-func (pt *ProcessTree) Alive() bool {
+// AliveStatus returns a tri-state liveness result (ProcessDead, ProcessAlive,
+// or ProcessUnknown when proc/env enumeration fails or times out, P1-3 & P1-4).
+// NEVER falls back to unverified kill(pid, 0) on potentially recycled PIDs!
+func (pt *ProcessTree) AliveStatus() AliveStatus {
 	if pt == nil || pt.pgid <= 0 {
-		return false
-	}
-	if ProcessGroupAlive(pt.pgid) {
-		return true
+		return ProcessDead
 	}
 	pt.mu.Lock()
 	descs := make(map[int]string, len(pt.descendants))
@@ -556,12 +552,41 @@ func (pt *ProcessTree) Alive() bool {
 		select {
 		case <-eofCh:
 		default:
-			return true
+			return ProcessAlive
 		}
 	}
 
+	ctx := context.Background()
+	liveProcs, procsErr := listUnixProcsOS(ctx)
+	if procsErr != nil {
+		// Fail closed: enumeration failed/timed out -> ProcessUnknown!
+		return ProcessUnknown
+	}
+
+	if rootInfo, ok := liveProcs[pt.pgid]; ok && pt.rootStart != "" && rootInfo.start == pt.rootStart {
+		return ProcessAlive
+	}
+
+	for pid, wantStart := range descs {
+		if pid <= 1 {
+			continue
+		}
+		info, ok := liveProcs[pid]
+		if !ok || wantStart == "" || info.start != wantStart {
+			pt.mu.Lock()
+			delete(pt.descendants, pid)
+			pt.mu.Unlock()
+			continue
+		}
+		return ProcessAlive
+	}
+
 	if token != "" {
-		tokenMatches := findProcsBySessionToken(context.Background(), token)
+		tokenMatches, tokErr := findProcsBySessionTokenOS(ctx, token, liveProcs)
+		if tokErr != nil {
+			// Fail closed: envp enumeration failed/timed out -> ProcessUnknown!
+			return ProcessUnknown
+		}
 		if len(tokenMatches) > 0 {
 			pt.mu.Lock()
 			for pid, start := range tokenMatches {
@@ -570,34 +595,16 @@ func (pt *ProcessTree) Alive() bool {
 				}
 			}
 			pt.mu.Unlock()
-			return true
+			return ProcessAlive
 		}
 	}
+	return ProcessDead
+}
 
-	if len(descs) > 0 {
-		liveProcs := listUnixProcs(context.Background())
-		for pid, wantStart := range descs {
-			if pid <= 1 {
-				continue
-			}
-			if len(liveProcs) > 0 {
-				info, ok := liveProcs[pid]
-				if !ok || (wantStart != "" && info.start != wantStart) {
-					// Exited or PID reused — evict!
-					pt.mu.Lock()
-					delete(pt.descendants, pid)
-					pt.mu.Unlock()
-					continue
-				}
-				return true
-			}
-			err := syscall.Kill(pid, 0)
-			if err == nil || errors.Is(err, syscall.EPERM) {
-				return true
-			}
-		}
-	}
-	return false
+// Alive reports whether the tracked process tree is alive or indeterminate
+// (fail-closed: ProcessUnknown returns true).
+func (pt *ProcessTree) Alive() bool {
+	return pt.AliveStatus() != ProcessDead
 }
 
 // Close releases any OS resources held by ProcessTree.
@@ -631,4 +638,21 @@ func ProcessGroupAlive(pgid int) bool {
 	}
 	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// FindProcsBySessionTokenForTest exposes exact envp token scanning for unit tests.
+func FindProcsBySessionTokenForTest(ctx context.Context, token string) ([]int, error) {
+	procs, err := listUnixProcsOS(ctx)
+	if err != nil {
+		return nil, err
+	}
+	matches, err := findProcsBySessionTokenOS(ctx, token, procs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]int, 0, len(matches))
+	for pid := range matches {
+		out = append(out, pid)
+	}
+	return out, nil
 }

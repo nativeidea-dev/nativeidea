@@ -107,6 +107,7 @@ type Session struct {
 	logs           []string
 	lastErr        error
 	generation     uint64
+	stopGen        uint64
 }
 
 const maxLogEntries = 200
@@ -257,9 +258,19 @@ func (s *Session) EnsureStarted(ctx context.Context) (*Client, error) {
 		}
 		if s.state == StateStarting && s.startingCh != nil {
 			ch := s.startingCh
+			entryStopGen := s.stopGen
 			s.mu.Unlock()
 			select {
 			case <-ch:
+				// P2-3: If Stop/RevokeTrust ran while we waited on startingCh,
+				// abort with ErrServerStopped instead of clearing intentional
+				// and launching a second undesired start!
+				s.mu.Lock()
+				stoppedWhileWaiting := s.stopGen != entryStopGen || s.intentional
+				s.mu.Unlock()
+				if stoppedWhileWaiting {
+					return nil, ErrServerStopped
+				}
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -369,6 +380,23 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		cleanupMu.Lock()
 		releaseGen = rg
 		cleanupMu.Unlock()
+		// P1-2: Re-check cancel/generation/trust immediately AFTER AcquireResources
+		// returns so revoking trust or stopping while paused in AcquireResources
+		// NEVER launches the child binary!
+		s.mu.Lock()
+		aborted := s.generation != gen || s.intentional || !s.isTrusted() || initCtx.Err() != nil
+		s.mu.Unlock()
+		if aborted {
+			initCancel()
+			s.mu.Lock()
+			if s.generation == gen {
+				s.startingCancel = nil
+				s.stopProc = nil
+			}
+			s.mu.Unlock()
+			finalizeGen()
+			return nil, ErrServerStopped
+		}
 	}
 
 	opener := s.opts.StreamOpener
@@ -420,26 +448,52 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	s.stopProc = cleanupAndRelease
 	s.mu.Unlock()
 
+	// P1-2: Gate EVERY client callback (OnDiagnostics, OnLogMessage,
+	// OnShowMessage, OnConfiguration) by BOTH session generation AND current
+	// trust/non-stopped state so a dying/superseded connection (even after
+	// re-trust!) can NEVER leak stale config or fire workbench hooks!
+	genActive := func() bool {
+		s.mu.Lock()
+		ok := s.generation == gen && !s.intentional && s.isTrusted()
+		s.mu.Unlock()
+		return ok
+	}
 	hooks := s.opts.Hooks
 	origLog := hooks.OnLogMessage
 	hooks.OnLogMessage = func(serverID, msg string) {
+		if !genActive() {
+			return
+		}
 		s.appendLog(msg)
 		if origLog != nil {
 			origLog(serverID, msg)
 		}
 	}
-	// P1-02: Filter late diagnostics from superseded/revoked generations so
-	// re-trusting and reusing a Session NEVER leaks stale pre-revocation diagnostics.
 	origDiag := hooks.OnDiagnostics
 	if origDiag != nil {
 		hooks.OnDiagnostics = func(serverID string, params PublishDiagnosticsParams) {
-			s.mu.Lock()
-			cur := s.generation == gen && !s.intentional && s.isTrusted()
-			s.mu.Unlock()
-			if !cur {
+			if !genActive() {
 				return
 			}
 			origDiag(serverID, params)
+		}
+	}
+	origShow := hooks.OnShowMessage
+	if origShow != nil {
+		hooks.OnShowMessage = func(serverID, msg string) {
+			if !genActive() {
+				return
+			}
+			origShow(serverID, msg)
+		}
+	}
+	origCfg := hooks.OnConfiguration
+	if origCfg != nil {
+		hooks.OnConfiguration = func(serverID, section string) any {
+			if !genActive() {
+				return nil
+			}
+			return origCfg(serverID, section)
 		}
 	}
 
@@ -679,7 +733,11 @@ func (s *Session) unloadIfIdle(gen uint64) {
 	}
 	client := s.client
 	cleanup := s.stopProc
-	s.intentional = true
+	// P2-3: Idle unload is NOT an explicit user Stop or trust revocation!
+	// Advance generation (to filter late callbacks from the unloaded client)
+	// and close stopCh (so monitorCrash does not auto-restart), while leaving
+	// s.intentional=false so editing a document wakes the server cleanly!
+	s.generation++
 	s.state = StateIdle
 	s.client = nil
 	s.stopProc = nil
@@ -740,6 +798,7 @@ func (s *Session) RevokeTrust() {
 func (s *Session) StopAsync(shutdownCtx context.Context) <-chan struct{} {
 	s.mu.Lock()
 	s.intentional = true
+	s.stopGen++
 	s.generation++
 	stopGen := s.generation
 	if s.idleTimer != nil {
@@ -902,6 +961,16 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		cancel()
 		return nil, nil, err
 	}
+	// P1-2: Final cancel/trust/stop check right BEFORE cmd.Start() so a
+	// cancellation arriving between opener entry and spawn never starts the binary!
+	if ctx.Err() != nil || !s.isTrusted() || s.StoppedIntentional() {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		sentinel.CloseOnStartError()
+		cancel()
+		return nil, nil, ErrServerStopped
+	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -1004,8 +1073,16 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 				}
 			}
 			<-stdoutEOF
-			for tree != nil && tree.Alive() {
-				_ = tree.Kill()
+			// P1-3: Fail closed on ProcessUnknown — NEVER release generation
+			// shared refs while process/env enumeration is indeterminate!
+			for tree != nil {
+				st := tree.AliveStatus()
+				if st == procutil.ProcessDead {
+					break
+				}
+				if st == procutil.ProcessAlive {
+					_ = tree.Kill()
+				}
 				time.Sleep(25 * time.Millisecond)
 			}
 		})

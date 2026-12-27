@@ -1261,13 +1261,18 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 		return cands, nil
 	}
 
+	const maxDownloadFailures = 64
+	downloadFailures := 0
 	wheelCache := make(map[string]*selectedPkg)
 	wheelErrCache := make(map[string]error)
+	// P2-2: URL-level negative cache across ALL candidate versions so 33 versions
+	// pointing to the same 404 URL make ONLY 1 HTTP request!
+	urlErrCache := make(map[string]error)
 	var allCachedWheelPaths []string
 	downloadAndCacheWheel := func(norm, name string, cand ReleaseInfo) (*selectedPkg, error) {
 		assetURL := ""
 		if cand.Asset != nil {
-			assetURL = cand.Asset.URL
+			assetURL = strings.TrimSpace(cand.Asset.URL)
 		}
 		cacheKey := norm + "@" + cand.Version + "|" + assetURL
 		if cached, ok := wheelCache[cacheKey]; ok {
@@ -1275,6 +1280,12 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 		}
 		if cachedErr, failed := wheelErrCache[cacheKey]; failed {
 			return nil, cachedErr
+		}
+		if assetURL != "" {
+			if cachedErr, failed := urlErrCache[assetURL]; failed {
+				wheelErrCache[cacheKey] = cachedErr
+				return nil, cachedErr
+			}
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -1284,10 +1295,20 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 			wheelErrCache[cacheKey] = err
 			return nil, err
 		}
+		if downloadFailures >= maxDownloadFailures {
+			return nil, fmt.Errorf("PyPI dependency solver exceeded %d failed wheel downloads for %s", maxDownloadFailures, spec.ID)
+		}
 		newPath, err := m.downloadAndVerifyPyPIWheel(ctx, *cand.Asset, wheelDir, name, true)
 		if err != nil {
 			wrapped := fmt.Errorf("download/verify PyPI dependency %s==%s for %s: %w", name, cand.Version, spec.ID, err)
 			wheelErrCache[cacheKey] = wrapped
+			if assetURL != "" {
+				urlErrCache[assetURL] = wrapped
+			}
+			downloadFailures++
+			if downloadFailures >= maxDownloadFailures {
+				return nil, fmt.Errorf("PyPI dependency solver exceeded %d failed wheel downloads for %s: %w", maxDownloadFailures, spec.ID, wrapped)
+			}
 			return nil, wrapped
 		}
 		allCachedWheelPaths = append(allCachedWheelPaths, newPath)
@@ -1451,7 +1472,7 @@ func (m *Manager) resolveAndDownloadPyPIWheelhouse(
 			}
 			sp, dlErr := downloadAndCacheWheel(nextNorm, ri.name, cand)
 			if dlErr != nil {
-				if errors.Is(dlErr, ErrChecksumMismatch) || errors.Is(dlErr, ErrVersionMismatch) || strings.Contains(dlErr.Error(), "validate wheel METADATA") {
+				if errors.Is(dlErr, ErrChecksumMismatch) || errors.Is(dlErr, ErrVersionMismatch) || strings.Contains(dlErr.Error(), "validate wheel METADATA") || strings.Contains(dlErr.Error(), "exceeded") {
 					return nil, nil, nil, dlErr
 				}
 				lastConflictErr = dlErr

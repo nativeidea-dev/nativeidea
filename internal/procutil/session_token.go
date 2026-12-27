@@ -15,6 +15,23 @@ import (
 // originating session for teardown and shared-ref protection (P1-03, P2-06).
 const SessionEnvKey = "NATIVEIDEA_TOOL_SESSION_ID"
 
+// AliveStatus is a tri-state process-tree liveness result (P1-3, P1-4).
+// ProcessUnknown indicates OS process or environment enumeration failed or
+// timed out so callers MUST fail closed (never releasing shared tool refs on
+// indeterminate state).
+type AliveStatus uint8
+
+const (
+	ProcessDead AliveStatus = iota
+	ProcessAlive
+	ProcessUnknown
+)
+
+// ProbeForceKillExitCode is a distinct non-1 sentinel exit code ("NIDK") used
+// on Windows when a health probe forcefully terminates a live persistent server
+// so spontaneous exit(1) crashes are never confused with probe-initiated kills.
+const ProbeForceKillExitCode uint32 = 0x4E49444B
+
 var sessionTokenSeq atomic.Uint64
 
 // NewSessionToken returns a globally unique, unguessable session marker token.
