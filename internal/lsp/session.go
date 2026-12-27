@@ -605,13 +605,46 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		snapFn()
 	}
 
-	// P2-B: Re-verify (generation, client, state, trust) under lock AFTER the
-	// synchronous post-initialize snapshot so Stop/RevokeTrust interrupting the
-	// snapshot NEVER emits a stale StateRunning or returns (oldClient, nil)!
+	// P2-03: If Trusted() alone flipped false post-publish without a concurrent
+	// Stop/RevokeTrustAsync, cleanly detach s.client, close transport, release
+	// shared refs once, and transition to StateStopped so refs/client never leak!
+	detachIfStillOwner := func() {
+		s.mu.Lock()
+		isOwner := s.generation == gen && s.client == client
+		if isOwner {
+			s.generation++
+			s.client = nil
+			s.stopProc = nil
+			s.snapshotProc = nil
+			s.markInitDone = nil
+			s.procExitDone = nil
+			if s.idleTimer != nil {
+				s.idleTimer.Stop()
+				s.idleTimer = nil
+			}
+			if s.stopCh != nil {
+				close(s.stopCh)
+				s.stopCh = nil
+			}
+			s.state = StateStopped
+			s.lastErr = nil
+		}
+		s.mu.Unlock()
+		if isOwner {
+			_ = client.Close()
+			cleanupAndRelease()
+			s.notifyState(StateStopped, nil)
+		}
+	}
+
+	// P2-B & P2-03: Re-verify (generation, client, state, trust) under lock AFTER
+	// the synchronous post-initialize snapshot so Stop/RevokeTrust OR Trusted()
+	// flipping false NEVER emits a stale StateRunning, leaks refs, or returns (oldClient, nil)!
 	s.mu.Lock()
 	stillRunning := s.generation == gen && s.client == client && !s.intentional && s.isTrusted() && s.state == StateRunning
 	s.mu.Unlock()
 	if !stillRunning {
+		detachIfStillOwner()
 		return nil, ErrServerStopped
 	}
 
@@ -649,9 +682,11 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		_ = client.DidOpen(ctx, latest.URI, latest.LanguageID, latest.Revision, latest.Text)
 	}
 
-	// P2-B: Final check before returning client so a concurrent Stop/RevokeTrust
-	// during OnStateChange/InitialConfiguration/doc-sync returns ErrServerStopped!
+	// P2-B & P2-03: Final check before returning client so a concurrent Stop,
+	// RevokeTrust, or Trusted() flipping false during OnStateChange/InitialConfiguration/
+	// doc-sync cleanly detaches resources and returns ErrServerStopped!
 	if !genActive() {
+		detachIfStillOwner()
 		return nil, ErrServerStopped
 	}
 

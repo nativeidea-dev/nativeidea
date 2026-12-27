@@ -205,16 +205,35 @@ func TestLSPMissingNotificationBalloonTrustedRestrictedInstallSelectPathIgnore(t
 	app.WaitFor("id:lsp.missing.install", uiWait)
 	app.Press("id:lsp.missing.install")
 
-	app.WaitUntil(uiWait, func() bool {
-		if !app.Exists("id:editor-lsp.status") {
-			return false
+	// P2-04: Wait for BOTH UI terminal state (not "Not installed" and not
+	// transient "Installing") AND manager completion (ActiveVersion == "1.0.0")!
+	deadline := time.Now().Add(uiWait)
+	var lastLabel string
+	var lastState toolchain.ToolState
+	var lastErr error
+	for time.Now().Before(deadline) {
+		if app.Exists("id:editor-lsp.status") {
+			lastLabel = app.Find("id:editor-lsp.status").Props.Label
 		}
-		lbl := app.Find("id:editor-lsp.status").Props.Label
-		return strings.Contains(lbl, "basedpyright") && !strings.Contains(lbl, "Not installed")
-	})
-	state, err := mgr.State("basedpyright")
-	if err != nil || state.ActiveVersion != "1.0.0" {
-		t.Fatalf("managed state after balloon Install = %+v, err=%v", state, err)
+		lastState, lastErr = mgr.State("basedpyright")
+		if lastErr == nil && lastState.ActiveVersion == "1.0.0" &&
+			strings.Contains(lastLabel, "basedpyright") &&
+			!strings.Contains(lastLabel, "Not installed") &&
+			!strings.Contains(lastLabel, "Installing") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if lastErr != nil || lastState.ActiveVersion != "1.0.0" ||
+		!strings.Contains(lastLabel, "basedpyright") ||
+		strings.Contains(lastLabel, "Not installed") ||
+		strings.Contains(lastLabel, "Installing") {
+		balloonText := "<none>"
+		if app.Exists("id:notifications.balloons") {
+			balloonText = app.Find("id:notifications.balloons").Text
+		}
+		t.Fatalf("managed state after balloon Install timed out: state=%+v err=%v statusLabel=%q balloon=%q",
+			lastState, lastErr, lastLabel, balloonText)
 	}
 }
 

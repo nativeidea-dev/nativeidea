@@ -61,6 +61,7 @@ type Conn struct {
 	pending   map[int64]chan rpcResponse
 
 	closed     chan struct{}
+	closedFlag atomic.Bool
 	closeOnce  sync.Once
 	cancelRead context.CancelFunc
 	readCtx    context.Context
@@ -109,12 +110,12 @@ func (c *Conn) Done() <-chan struct{} {
 }
 
 // Close closes the underlying transport and wakes all pending callers.
+// P1-02: NEVER acquire writeMu before closing c.stream so Close() immediately
+// interrupts any goroutine blocked in Write()!
 func (c *Conn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
-		c.writeMu.Lock()
-		c.shutdownSent = true
-		c.writeMu.Unlock()
+		c.closedFlag.Store(true)
 		c.cancelRead()
 		err = c.stream.Close()
 		close(c.closed)
@@ -217,8 +218,13 @@ func (c *Conn) writeMessage(msg rpcMessage) error {
 	isReply := msg.Method == "" && len(msg.ID) > 0
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// P1-02: Check independent atomic close flag inside writeMu so Close() never
+	// needs to wait on writeMu while writes still reject closed connections cleanly.
+	if c.closedFlag.Load() {
+		return ErrServerStopped
+	}
 	// P1-B: Serialize shutdown and all outbound configuration/reply frames under
-	// writeMu. Once shutdown has been emitted (or Close called), allow ONLY "exit".
+	// writeMu. Once shutdown has been emitted, allow ONLY "exit".
 	if c.shutdownSent && msg.Method != "exit" {
 		return ErrServerStopped
 	}
@@ -242,6 +248,7 @@ func (c *Conn) writeMessage(msg rpcMessage) error {
 func (c *Conn) readLoop() {
 	defer func() {
 		c.closeOnce.Do(func() {
+			c.closedFlag.Store(true)
 			c.cancelRead()
 			_ = c.stream.Close()
 			close(c.closed)

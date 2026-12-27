@@ -133,7 +133,7 @@ func TestRound10P1_4ReusedPGIDNotKilledByStaleProcessTree(t *testing.T) {
 	stale := &ProcessTree{
 		pgid:        unrelated.Process.Pid,
 		rootStart:   "0.000001-stale-previous-process",
-		descendants: make(map[int]string),
+		descendants: make(map[int]trackedUnixDesc),
 	}
 
 	terminated, err := stale.KillGroupFastWithCode(ProbeForceKillExitCode)

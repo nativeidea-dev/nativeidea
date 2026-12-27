@@ -127,6 +127,7 @@ func (tr *unixProcTracker) handleEvents(events []unix.Kevent_t) {
 	if len(forkPIDs) == 0 && !rootExited {
 		return
 	}
+	seq := tr.pt.nextSeq()
 	procs, err := listUnixProcsRawOS()
 	if err != nil {
 		return
@@ -138,7 +139,7 @@ func (tr *unixProcTracker) handleEvents(events []unix.Kevent_t) {
 	if token != "" {
 		tokenMatches = findProcsBySessionTokenRawOS(token, procs)
 	}
-	newPIDs := tr.pt.mergeForkEvent(forkPIDs, procs, tokenMatches)
+	newPIDs := tr.pt.mergeForkEvent(seq, forkPIDs, procs, tokenMatches)
 	for _, pid := range newPIDs {
 		tr.watchPID(pid)
 	}
@@ -233,8 +234,8 @@ func (tr *unixProcTracker) stop() {
 // mergeForkEvent records children observed from a kernel NOTE_FORK event on
 // tracked PID(s), returning any newly discovered descendant PIDs so the kqueue
 // tracker can immediately attach EVFILT_PROC to them too.
-func (pt *ProcessTree) mergeForkEvent(forkPIDs []int, procs map[int]unixProcInfo, tokenMatches map[int]string) []int {
-	pt.mergeSnapshot(procs, tokenMatches)
+func (pt *ProcessTree) mergeForkEvent(snapSeq uint64, forkPIDs []int, procs map[int]unixProcInfo, tokenMatches map[int]string) []int {
+	pt.mergeSnapshot(snapSeq, procs, tokenMatches)
 
 	// If a kernel-watched PID in our own process group just fired NOTE_FORK
 	// (e.g. root `sh` forked `/bin/sleep 30` and exited before our sysctl ran,
@@ -271,9 +272,12 @@ func (pt *ProcessTree) mergeForkEvent(forkPIDs []int, procs map[int]unixProcInfo
 				if info.uid != selfUID {
 					continue
 				}
-				if _, exists := pt.descendants[pid]; !exists {
-					pt.descendants[pid] = info.start
+				if existing, exists := pt.descendants[pid]; !exists {
+					pt.descendants[pid] = trackedUnixDesc{start: info.start, observedSeq: snapSeq}
 					added = append(added, pid)
+				} else if existing.start == info.start && snapSeq > existing.observedSeq {
+					existing.observedSeq = snapSeq
+					pt.descendants[pid] = existing
 				}
 			}
 		}

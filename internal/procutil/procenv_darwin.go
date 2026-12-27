@@ -28,6 +28,12 @@ func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.ENOENT) {
 			return unixProcInfo{}, false, nil
 		}
+		// On macOS, x/sys/unix.SysctlKinfoProc returns an untyped size error when
+		// kern.proc.pid returns 0 bytes for an exited PID. Cross-check with
+		// kill(pid, 0): ESRCH proves the PID is dead, while EPERM/nil stays err!
+		if kErr := unix.Kill(pid, 0); errors.Is(kErr, unix.ESRCH) {
+			return unixProcInfo{}, false, nil
+		}
 		return unixProcInfo{}, false, err
 	}
 	if kp == nil || int(kp.Proc.P_pid) != pid || kp.Proc.P_stat == darwinSZOMB {

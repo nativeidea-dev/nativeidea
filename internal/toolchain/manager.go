@@ -1228,9 +1228,21 @@ func (m *Manager) ActivatePending(toolID string) (ToolState, error) {
 //   - Staged binary and full runtime payload manifest pass integrity checks.
 func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() error) (ToolState, error) {
 	if policyCheck == nil {
-		return m.ActivatePendingWithVersionPolicy(toolID, nil)
+		return m.ActivatePendingWithVersionPolicyContext(context.Background(), toolID, nil)
 	}
-	return m.ActivatePendingWithVersionPolicy(toolID, func(string) error {
+	return m.ActivatePendingWithVersionPolicyContext(context.Background(), toolID, func(string) error {
+		return policyCheck()
+	})
+}
+
+// ActivatePendingWithContext promotes a staged PendingVersion into ActiveVersion
+// while verifying ctx.Err() == nil both before verification and immediately
+// before writing state.json to disk (P1-03).
+func (m *Manager) ActivatePendingWithContext(ctx context.Context, toolID string, policyCheck func() error) (ToolState, error) {
+	if policyCheck == nil {
+		return m.ActivatePendingWithVersionPolicyContext(ctx, toolID, nil)
+	}
+	return m.ActivatePendingWithVersionPolicyContext(ctx, toolID, func(string) error {
 		return policyCheck()
 	})
 }
@@ -1240,11 +1252,23 @@ func (m *Manager) ActivatePendingWithPolicy(toolID string, policyCheck func() er
 // PendingVersion read under coord.ioMu both before integrity verification and
 // once more immediately before committing the updated state file.
 func (m *Manager) ActivatePendingWithVersionPolicy(toolID string, policyCheck func(pendingVersion string) error) (ToolState, error) {
+	return m.ActivatePendingWithVersionPolicyContext(context.Background(), toolID, policyCheck)
+}
+
+// ActivatePendingWithVersionPolicyContext behaves like ActivatePendingWithVersionPolicy
+// and additionally verifies ctx.Err() == nil right before committing active state to disk (P1-03).
+func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, toolID string, policyCheck func(pendingVersion string) error) (ToolState, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
 	coord := getToolCoord(m.toolsDir, toolID)
 	coord.ioMu.Lock()
 	defer coord.ioMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
 
 	if coord.hasAnyInUse() {
 		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
@@ -1301,8 +1325,11 @@ func (m *Manager) ActivatePendingWithVersionPolicy(toolID string, policyCheck fu
 		return ToolState{}, err
 	}
 
-	// Final commit policy and occupancy re-check against the exact candidate
-	// version before mutating state.json on disk.
+	// Final commit policy, caller ctx, and occupancy re-check against the exact
+	// candidate version before mutating state.json on disk (P1-03).
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
+	}
 	if coord.hasAnyInUse() {
 		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
 	}
@@ -1310,6 +1337,9 @@ func (m *Manager) ActivatePendingWithVersionPolicy(toolID string, policyCheck fu
 		if err := policyCheck(state.PendingVersion); err != nil {
 			return ToolState{}, err
 		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ToolState{}, ctx.Err()
 	}
 
 	next := state

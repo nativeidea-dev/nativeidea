@@ -5,6 +5,7 @@ package procutil
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,32 +13,35 @@ import (
 	"syscall"
 )
 
-func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
+func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
 	pid, err := strconv.Atoi(pidStr)
 	if err != nil || pid <= 1 {
-		return unixProcInfo{}, false
+		return unixProcInfo{}, false, nil
 	}
 	b, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
 	if err != nil {
-		return unixProcInfo{}, false
+		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
+			return unixProcInfo{}, false, nil
+		}
+		return unixProcInfo{}, false, err
 	}
 	// Comm field is enclosed in parentheses and may contain spaces; split after last ')'.
 	idx := bytes.LastIndexByte(b, ')')
 	if idx < 0 || idx+2 >= len(b) {
-		return unixProcInfo{}, false
+		return unixProcInfo{}, false, nil
 	}
 	fields := strings.Fields(string(b[idx+2:]))
 	// Field 3 (state)=fields[0], field 4 (ppid)=fields[1], field 5 (pgrp)=fields[2], field 22 (starttime)=fields[19].
 	if len(fields) <= 19 {
-		return unixProcInfo{}, false
+		return unixProcInfo{}, false, nil
 	}
 	if fields[0] == "Z" || fields[0] == "X" {
-		return unixProcInfo{}, false
+		return unixProcInfo{}, false, nil
 	}
 	ppid, err1 := strconv.Atoi(fields[1])
 	pgid, err2 := strconv.Atoi(fields[2])
 	if err1 != nil || err2 != nil {
-		return unixProcInfo{}, false
+		return unixProcInfo{}, false, nil
 	}
 	var uid uint32
 	if st, statErr := os.Stat(filepath.Join("/proc", pidStr)); statErr == nil {
@@ -51,15 +55,19 @@ func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
 		pgid:  pgid,
 		uid:   uid,
 		start: fields[19],
-	}, true
+	}, true, nil
+}
+
+func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
+	info, ok, _ := linuxParseProcStatErr(pidStr)
+	return info, ok
 }
 
 func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 	if pid <= 1 {
 		return unixProcInfo{}, false, nil
 	}
-	info, ok := linuxParseProcStat(strconv.Itoa(pid))
-	return info, ok, nil
+	return linuxParseProcStatErr(strconv.Itoa(pid))
 }
 
 func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {

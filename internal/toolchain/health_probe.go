@@ -234,34 +234,38 @@ func reapProcessTreeBackground(tree *procutil.ProcessTree, maxBudget time.Durati
 	if maxBudget <= 0 {
 		maxBudget = 5 * time.Second
 	}
+	// P2-02: Share ONE strict absolute deadline across all cleanup & liveness
+	// checks (never calling unbounded AliveStatus or running past maxBudget!).
 	deadline := time.Now().Add(maxBudget)
-	backoff := 25 * time.Millisecond
-	for time.Now().Before(deadline) {
+	backoff := 20 * time.Millisecond
+	for {
 		rem := time.Until(deadline)
 		if rem <= 0 {
-			break
+			return
 		}
-		stepTimeout := min(500*time.Millisecond, rem)
+		stepTimeout := min(250*time.Millisecond, rem)
 		if confirmed, _ := tree.KillBoundedConfirmed(stepTimeout); confirmed {
 			return
 		}
-		if tree.AliveStatus() == procutil.ProcessDead {
+		rem = time.Until(deadline)
+		if rem <= 0 {
+			return
+		}
+		if tree.AliveStatusBounded(min(100*time.Millisecond, rem)) == procutil.ProcessDead {
 			return
 		}
 		sleep := min(backoff, time.Until(deadline))
 		if sleep <= 0 {
-			break
+			return
 		}
 		time.Sleep(sleep)
-		if backoff < 150*time.Millisecond {
+		if backoff < 120*time.Millisecond {
 			backoff *= 2
-			if backoff > 150*time.Millisecond {
-				backoff = 150 * time.Millisecond
+			if backoff > 120*time.Millisecond {
+				backoff = 120 * time.Millisecond
 			}
 		}
 	}
-	// Final bounded kill attempt before closing handle.
-	_, _ = tree.KillBoundedConfirmed(200 * time.Millisecond)
 }
 
 func runBinaryProbeCommand(ctx context.Context, binPath, stagingVenv string, env []string, args ...string) ([]byte, error) {
@@ -444,25 +448,24 @@ func (h *execCmdHandle) recordExit(err error) {
 var errProbeWaitTimeout = errors.New("process did not exit after kill")
 
 // classifyProbeExitAbnormal distinguishes genuine spontaneous crashes (including
-// natural exit(1) on both Unix and Windows AND any unconfirmed/non-force-kill
-// Wait errors such as errProbeWaitTimeout or ECHILD, P1-5, P2-5, P2-D) from an
-// exit explicitly confirmed as the probe's own post-grace force kill
-// (SIGKILL/SIGTERM on Unix or ProbeForceKillExitCode "NIDK" on Windows).
-func classifyProbeExitAbnormal(err error, forceKilled, _ bool) bool {
+// natural exit(1), self-SIGTERM, unconfirmed Wait timeouts, ECHILD, and unknown
+// errors, P1-5, P2-5, P2-D, P2-05) from an exit explicitly confirmed as the
+// probe's own post-grace fast force-kill (killTerminated==true AND SIGKILL on
+// Unix or ProbeForceKillExitCode "NIDK" on Windows).
+func classifyProbeExitAbnormal(err error, forceKilled, killTerminated bool) bool {
 	if err == nil {
 		return false
 	}
-	// P2-5 & P2-D: Only err == nil OR an explicitly verified probe force-kill
-	// exit result (SIGKILL/SIGTERM on Unix, ProbeForceKillExitCode on Windows)
-	// is non-abnormal. Unconfirmed Wait timeouts, ECHILD, voluntary non-zero
-	// exits, and unknown errors MUST ALWAYS fail the probe!
+	// P2-5, P2-D, P2-05: Only err == nil OR an explicitly verified probe
+	// force-kill (where our fast kill ACTUALLY signaled/terminated the target
+	// AND the Wait status matches SIGKILL / ProbeForceKillExitCode) is non-abnormal!
 	if errors.Is(err, errProbeWaitTimeout) {
 		return true
 	}
 	if procutil.ExitWasNormalNonZero(err) {
 		return true
 	}
-	if !forceKilled {
+	if !forceKilled || !killTerminated {
 		return true
 	}
 	return !procutil.ExitWasProbeForceKill(err)

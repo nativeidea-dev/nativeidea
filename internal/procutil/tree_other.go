@@ -52,6 +52,8 @@ func (*ProcessTree) KillBoundedConfirmed(time.Duration) (bool, error) { return t
 
 func (*ProcessTree) AliveStatus() AliveStatus { return ProcessDead }
 
+func (*ProcessTree) AliveStatusBounded(time.Duration) AliveStatus { return ProcessDead }
+
 func (*ProcessTree) Alive() bool { return false }
 
 func (*ProcessTree) Close() error { return nil }

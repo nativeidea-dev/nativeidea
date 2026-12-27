@@ -66,7 +66,7 @@ func TestRound12P1_DIndependentLeaderlessSleepNotAuthorizedForKill(t *testing.T)
 		pgid:         leaderPID,
 		rootStart:    hourAgo,
 		sessionToken: "mismatched-stale-token",
-		descendants:  make(map[int]string),
+		descendants:  make(map[int]trackedUnixDesc),
 	}
 
 	if stale.Alive() {

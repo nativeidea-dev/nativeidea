@@ -433,17 +433,32 @@ func (w *workbench) checkLiveSyncPolicy(ctx context.Context, projectRoot, toolID
 		return nil
 	}
 	checkPinnedLocked := func() error {
-		if pin := lp.pinnedTools[toolID]; pin != "" && pin != expectedPin {
+		toolPin := lp.pinnedTools[toolID]
+		adapterPin := ""
+		if adapterKey != "" {
+			adapterPin = lp.pinnedByKey[adapterKey]
+		}
+		if toolPin != "" && toolPin != expectedPin {
 			return toolchain.ErrVersionPinned
 		}
-		if adapterKey != "" {
-			if pin := lp.pinnedByKey[adapterKey]; pin != "" && pin != expectedPin {
-				return toolchain.ErrVersionPinned
-			}
+		if adapterPin != "" && adapterPin != expectedPin {
+			return toolchain.ErrVersionPinned
+		}
+		// P2-01: Compare the full effective pin (including unpin: expectedPin != "" -> "")
+		// so removing a pin invalidates stale pinned-generation requests!
+		effectivePin := adapterPin
+		if effectivePin == "" {
+			effectivePin = toolPin
+		}
+		if effectivePin != expectedPin {
+			return toolchain.ErrPolicyCanceled
 		}
 		return nil
 	}
 	checkStaticPolicyLocked := func() error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if projectRoot != "" {
 			if !lp.trustedRoots[projectRoot] {
 				return lsp.ErrUntrustedProject
@@ -462,6 +477,8 @@ func (w *workbench) checkLiveSyncPolicy(ctx context.Context, projectRoot, toolID
 	}
 
 	lp.mu.RLock()
+	// P1-03: Check ctx.Err() AFTER acquiring lp.mu.RLock() (inside checkStaticPolicyLocked)
+	// so a cancellation arriving while blocked waiting for the policy lock NEVER succeeds!
 	if err := checkStaticPolicyLocked(); err != nil {
 		lp.mu.RUnlock()
 		return err
@@ -471,8 +488,8 @@ func (w *workbench) checkLiveSyncPolicy(ctx context.Context, projectRoot, toolID
 
 	// P1-1 & P1-A: Whenever a newer generation arrived while this download/stage
 	// was in flight, re-verify EVERY policy field (trust, activeRoot, disabled,
-	// custom, BOTH pinnedByKey & pinnedTools, caller ctx, and latest computed
-	// demands) under the SAME read lock on EVERY retry iteration!
+	// custom, BOTH pinnedByKey & pinnedTools including unpin, caller ctx, and
+	// latest computed demands) under the SAME read lock on EVERY retry iteration!
 	if genChanged && projectRoot != "" {
 		lp.mu.RUnlock()
 		for attempt := 0; attempt < 8; attempt++ {
@@ -556,10 +573,18 @@ func (w *workbench) checkLiveSyncPolicy(ctx context.Context, projectRoot, toolID
 					return toolchain.ErrPolicyCanceled
 				}
 			}
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return nil
 		}
 		// Fail closed if policyGen kept changing across all retry attempts.
 		return toolchain.ErrPolicyCanceled
+	}
+	// P1-03: Final ctx.Err() re-check on same-generation fast path before returning nil!
+	if ctx != nil && ctx.Err() != nil {
+		lp.mu.RUnlock()
+		return ctx.Err()
 	}
 	lp.mu.RUnlock()
 	return nil

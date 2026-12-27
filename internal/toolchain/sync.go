@@ -315,7 +315,7 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 		if err := checkPolicy(); err != nil {
 			return SyncToolResult{ToolID: spec.ID, Action: SyncFailed, State: res.ManagedState, Resolution: res, Err: err}
 		}
-		if activated, err := m.ActivatePendingWithPolicy(spec.ID, checkPolicy); err == nil {
+		if activated, err := m.ActivatePendingWithContext(ctx, spec.ID, checkPolicy); err == nil {
 			res = m.Resolve(spec, req.ResolveOpts)
 			res.ManagedState = activated
 			if !HasUpdate(activated) && !req.ForceCheck {

@@ -128,12 +128,26 @@ func (c *Client) Supports(cap Capability) bool {
 func (c *Client) Done() <-chan struct{} { return c.conn.Done() }
 
 // Shutdown sends graceful LSP shutdown + exit and closes the connection.
+// P1-02: If ctx is already canceled or cancels while a blocked Write holds
+// writeMu, immediately interrupt c.conn.Close() without blocking!
 func (c *Client) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return c.conn.Close()
+	}
 	shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	doneShut := make(chan struct{})
+	defer close(doneShut)
+	go func() {
+		select {
+		case <-shutCtx.Done():
+			_ = c.conn.Close()
+		case <-doneShut:
+		}
+	}()
 	_ = c.conn.Call(shutCtx, "shutdown", nil, nil)
 	_ = c.conn.Notify(shutCtx, "exit", nil)
 	return c.conn.Close()
