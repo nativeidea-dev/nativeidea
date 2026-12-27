@@ -201,22 +201,24 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 			call.mu.Unlock()
 			joining = false
 		} else {
-			call.waiters++
-			if call.policies == nil {
-				call.policies = make(map[uint64]func() error)
+			if call.waiters == nil {
+				call.waiters = make(map[uint64]syncWaiter)
 			}
 			call.nextWaiterID++
 			waiterID = call.nextWaiterID
-			call.policies[waiterID] = req.PolicyCheck
+			call.waiters[waiterID] = syncWaiter{id: waiterID, ctx: ctx, policy: req.PolicyCheck}
+			call.memberGen++
 			call.mu.Unlock()
 		}
 	}
 	if !joining {
 		opCtx, cancel := context.WithCancel(context.Background())
 		call = &inflightSync{
-			waiters:      1,
+			waiters: map[uint64]syncWaiter{
+				1: {id: 1, ctx: ctx, policy: req.PolicyCheck},
+			},
 			nextWaiterID: 1,
-			policies:     map[uint64]func() error{1: req.PolicyCheck},
+			memberGen:    1,
 			cancel:       cancel,
 			done:         make(chan struct{}),
 		}
@@ -236,7 +238,7 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 			}()
 			flightReq := req
 			flightReq.PolicyCheck = call.anyPolicyAllowed
-			call.result = m.syncToolOnce(opCtx, spec, flightReq, requireIntegrity)
+			call.result = m.syncToolOnce(withSyncFlight(opCtx, call), spec, flightReq, requireIntegrity)
 		}()
 	} else {
 		coord.flightMu.Unlock()
@@ -253,9 +255,14 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 	case <-ctx.Done():
 		coord.flightMu.Lock()
 		call.mu.Lock()
-		delete(call.policies, waiterID)
-		call.waiters--
-		shouldCancel := call.waiters <= 0
+		committed := call.committed
+		commitAct := call.commitAction
+		commitSt := call.commitState
+		if _, ok := call.waiters[waiterID]; ok {
+			delete(call.waiters, waiterID)
+			call.memberGen++
+		}
+		shouldCancel := len(call.waiters) == 0
 		if shouldCancel {
 			call.canceled = true
 			if coord.flights[flightKey] == call {
@@ -266,6 +273,18 @@ func (m *Manager) SyncTool(ctx context.Context, req SyncToolRequest) SyncToolRes
 		coord.flightMu.Unlock()
 		if shouldCancel {
 			call.cancel()
+		}
+		// P1-B: If the atomic os.Rename commit ALREADY succeeded inside call.mu
+		// before this waiter departed, return the committed result instead of
+		// context.Canceled so caller outcome and disk state are 100% consistent!
+		if committed {
+			return SyncToolResult{
+				ToolID:       toolID,
+				Action:       commitAct,
+				State:        commitSt,
+				Resolution:   m.Resolve(spec, req.ResolveOpts),
+				Deduplicated: joining,
+			}
 		}
 		return SyncToolResult{ToolID: toolID, Action: SyncFailed, Err: ctx.Err()}
 	}

@@ -1209,13 +1209,54 @@ func (m *Manager) activateUnpacked(ctx context.Context, toolRoot *os.Root, canon
 	if nextState.LatestAvailableVersion == version {
 		nextState.LatestAvailableDownload = nil
 	}
-	if err := m.writeStateViaRoot(toolRoot, nextState); err != nil {
-		// Roll back directory placement on state.json write failure so retry succeeds cleanly.
+
+	// P1-B & P1-C: Prepare & fsync .state-*.tmp BEFORE the commit critical
+	// section (and serialize the atomic os.Rename under flight.mu when inside
+	// SyncTool!), rolling back directory placement on any abort/failure!
+	rollbackDir := func() {
 		_ = toolRoot.RemoveAll(version)
 		if exists {
 			_ = toolRoot.Rename(backupRel, version)
 		}
-		return ToolState{}, err
+	}
+	var commitErr error
+	if m.writeStateHook == nil {
+		prepared, prepErr := prepareStateFileToToolRoot(toolRoot, nextState)
+		if prepErr != nil {
+			rollbackDir()
+			return ToolState{}, prepErr
+		}
+		defer prepared.Cleanup()
+		if flight := syncFlightFromContext(ctx); flight != nil {
+			act := SyncInstalled
+			if prevState.ActiveVersion != "" {
+				act = SyncUpgraded
+			}
+			commitErr = flight.commitWithAuthorizedWaiter(func() error {
+				if coord.hasAnyInUse() {
+					return fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+				}
+				return nil
+			}, prepared.Commit, act, nextState)
+		} else {
+			if ctx != nil && ctx.Err() != nil {
+				commitErr = ctx.Err()
+			} else if opts.policyCheck != nil {
+				commitErr = opts.policyCheck()
+			}
+			if commitErr == nil && ctx != nil && ctx.Err() != nil {
+				commitErr = ctx.Err()
+			}
+			if commitErr == nil {
+				commitErr = prepared.Commit()
+			}
+		}
+	} else {
+		commitErr = m.writeStateViaRoot(toolRoot, nextState)
+	}
+	if commitErr != nil {
+		rollbackDir()
+		return ToolState{}, commitErr
 	}
 	m.stateVersion.Add(1)
 	if pruned := safePruneOldVersions(toolRoot, canonToolDir, nextState, coord.isVersionInUse); len(pruned) > 0 {
@@ -1340,10 +1381,10 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 		return ToolState{}, err
 	}
 
-	// P1-2: Run preserveVerifiedBaseline (slow disk hashing of the prior active
-	// payload) BEFORE the final policy, caller ctx, live-waiter, and occupancy
-	// checks so ZERO slow disk I/O runs between final confirmation and the
-	// atomic writeStateToToolRoot(toolRoot, next) commit!
+	// P1-2, P1-B, P1-C: Prepare ALL slow work (preserveVerifiedBaseline disk
+	// hashing, timestamping, JSON marshaling, creating & fsyncing .state-*.tmp)
+	// BEFORE the final commit critical section so ONLY the fast atomic os.Rename
+	// runs inside the critical section!
 	next := state
 	if state.ActiveVersion != "" && state.ActiveVersion != state.PendingVersion {
 		preserveVerifiedBaseline(toolRoot, canonToolDir, state, &next)
@@ -1353,24 +1394,6 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 		next.PreviousBinarySHA256 = state.ActiveBinarySHA256
 		next.PendingVerificationVersion = state.PendingVersion
 	}
-
-	// Final commit policy, caller ctx, and occupancy re-check against the exact
-	// candidate version immediately before mutating state.json on disk (P1-03, P1-2).
-	if ctx != nil && ctx.Err() != nil {
-		return ToolState{}, ctx.Err()
-	}
-	if coord.hasAnyInUse() {
-		return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
-	}
-	if policyCheck != nil {
-		if err := policyCheck(state.PendingVersion); err != nil {
-			return ToolState{}, err
-		}
-	}
-	if ctx != nil && ctx.Err() != nil {
-		return ToolState{}, ctx.Err()
-	}
-
 	next.ActiveVersion = state.PendingVersion
 	next.ActiveBinary = state.PendingBinary
 	next.SHA256 = state.PendingSHA256
@@ -1384,8 +1407,44 @@ func (m *Manager) ActivatePendingWithVersionPolicyContext(ctx context.Context, t
 	if next.LatestAvailableVersion == next.ActiveVersion {
 		next.LatestAvailableDownload = nil
 	}
-	if err := writeStateToToolRoot(toolRoot, next); err != nil {
+
+	prepared, err := prepareStateFileToToolRoot(toolRoot, next)
+	if err != nil {
 		return ToolState{}, err
+	}
+	defer prepared.Cleanup()
+
+	if flight := syncFlightFromContext(ctx); flight != nil {
+		// P1-B & P1-C: Serialize waiter departure & (waiterID, memberGen)-bound
+		// policy authorization with the atomic os.Rename under flight.mu!
+		if err := flight.commitWithAuthorizedWaiter(func() error {
+			if coord.hasAnyInUse() {
+				return fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+			}
+			return nil
+		}, prepared.Commit, SyncUpgraded, next); err != nil {
+			return ToolState{}, err
+		}
+	} else {
+		// Standalone caller (outside SyncTool): run final ctx/occupancy/policy
+		// checks right before the fast atomic os.Rename (zero slow I/O in between).
+		if ctx != nil && ctx.Err() != nil {
+			return ToolState{}, ctx.Err()
+		}
+		if coord.hasAnyInUse() {
+			return ToolState{}, fmt.Errorf("%w: %s has active sessions in another window or manager", ErrToolInUse, toolID)
+		}
+		if policyCheck != nil {
+			if err := policyCheck(state.PendingVersion); err != nil {
+				return ToolState{}, err
+			}
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ToolState{}, ctx.Err()
+		}
+		if err := prepared.Commit(); err != nil {
+			return ToolState{}, err
+		}
 	}
 	m.stateVersion.Add(1)
 	if pruned := safePruneOldVersions(toolRoot, canonToolDir, next, coord.isVersionInUse); len(pruned) > 0 {

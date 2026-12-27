@@ -272,45 +272,76 @@ func randomHexToken(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func writeStateToToolRoot(toolRoot *os.Root, state ToolState) error {
+type preparedStateFile struct {
+	toolRoot *os.Root
+	tmpName  string
+	done     bool
+}
+
+// prepareStateFileToToolRoot performs ALL slow serialization, temp-file creation,
+// write, fsync, and close BEFORE the short atomic rename critical section (P1-B).
+func prepareStateFileToToolRoot(toolRoot *os.Root, state ToolState) (*preparedStateFile, error) {
 	if sym, _, err := isRootEntrySymlinkOrJunction(toolRoot, "state.json"); err != nil {
-		return err
+		return nil, err
 	} else if sym {
-		return fmt.Errorf("%w: state.json for %s is a symlink", ErrUnsafeToolBoundary, state.ToolID)
+		return nil, fmt.Errorf("%w: state.json for %s is a symlink", ErrUnsafeToolBoundary, state.ToolID)
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data = append(data, '\n')
 
 	tmpName := ".state-" + randomHexToken(8) + ".tmp"
 	f, err := toolRoot.OpenFile(tmpName, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = toolRoot.Remove(tmpName)
-		}
-	}()
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return err
+		_ = toolRoot.Remove(tmpName)
+		return nil, err
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
-		return err
+		_ = toolRoot.Remove(tmpName)
+		return nil, err
 	}
 	if err := f.Close(); err != nil {
+		_ = toolRoot.Remove(tmpName)
+		return nil, err
+	}
+	return &preparedStateFile{toolRoot: toolRoot, tmpName: tmpName}, nil
+}
+
+// Commit performs ONLY the fast atomic rename of the pre-synced temp file to state.json.
+func (p *preparedStateFile) Commit() error {
+	if p == nil || p.done {
+		return nil
+	}
+	if err := p.toolRoot.Rename(p.tmpName, "state.json"); err != nil {
 		return err
 	}
-	if err := toolRoot.Rename(tmpName, "state.json"); err != nil {
-		return err
-	}
-	ok = true
+	p.done = true
 	return nil
+}
+
+// Cleanup removes the uncommitted temp file if Commit did not succeed.
+func (p *preparedStateFile) Cleanup() {
+	if p == nil || p.done {
+		return
+	}
+	p.done = true
+	_ = p.toolRoot.Remove(p.tmpName)
+}
+
+func writeStateToToolRoot(toolRoot *os.Root, state ToolState) error {
+	prepared, err := prepareStateFileToToolRoot(toolRoot, state)
+	if err != nil {
+		return err
+	}
+	defer prepared.Cleanup()
+	return prepared.Commit()
 }
 
 const ownedMarkerFilename = ".nativeidea-owned.json"

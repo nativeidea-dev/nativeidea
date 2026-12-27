@@ -1115,13 +1115,15 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		s.mu.Unlock()
 	}
 
-	// P1-C: Continuously track detached setsid/setpgid descendants throughout
-	// the ENTIRE pre-handshake window (never stopping at 190ms!) until the first
-	// initialize handshake completes or cleanup runs, AND snapshot immediately
-	// when stdoutEOF closes!
+	// P1-C & P1-A: Continuously track detached setsid/setpgid descendants
+	// throughout the ENTIRE pre-handshake window until initialize completes or
+	// cleanup runs, tracking completion with snapDone so cleanup waits for any
+	// already-started SnapshotDescendants to finish before finalizing exit checks!
 	snapStop := make(chan struct{})
+	snapDone := make(chan struct{})
 	if tree != nil {
 		go func() {
+			defer close(snapDone)
 			delays := []time.Duration{40 * time.Millisecond, 100 * time.Millisecond}
 			for _, d := range delays {
 				select {
@@ -1146,6 +1148,8 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 				}
 			}
 		}()
+	} else {
+		close(snapDone)
 	}
 
 	// P1-6: Pump real OS stdout through an io.Pipe so Conn.Close() can unblock
@@ -1227,9 +1231,10 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 				}
 			}
 			<-stdoutEOF
-			// P1-3: Fail closed on ProcessUnknown — NEVER release generation
-			// shared refs while our own process/env status is indeterminate!
-			// Use bounded backoff on ProcessUnknown instead of tight 25ms spin.
+			<-snapDone
+			// P1-3 & P1-A: Fail closed on ProcessUnknown — NEVER release generation
+			// shared refs while an in-flight snapshot or process/env status is
+			// indeterminate! Use bounded backoff on ProcessUnknown instead of tight 25ms spin.
 			backoff := 25 * time.Millisecond
 			for tree != nil {
 				st := tree.AliveStatus()

@@ -21,61 +21,186 @@ type syncFlightKey struct {
 	forceCheck       bool
 }
 
+type syncFlightCtxKey struct{}
+
+func withSyncFlight(ctx context.Context, flight *inflightSync) context.Context {
+	if flight == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, syncFlightCtxKey{}, flight)
+}
+
+func syncFlightFromContext(ctx context.Context) *inflightSync {
+	if ctx == nil {
+		return nil
+	}
+	flight, _ := ctx.Value(syncFlightCtxKey{}).(*inflightSync)
+	return flight
+}
+
+type syncWaiter struct {
+	id     uint64
+	ctx    context.Context
+	policy func() error
+}
+
 type inflightSync struct {
 	mu           sync.Mutex
-	waiters      int
+	waiters      map[uint64]syncWaiter
 	nextWaiterID uint64
-	policies     map[uint64]func() error
+	memberGen    uint64
 	canceled     bool
+	committed    bool
+	commitAction SyncAction
+	commitState  ToolState
 	cancel       context.CancelFunc
 	done         chan struct{}
 	result       SyncToolResult
 }
 
-func (f *inflightSync) addWaiterPolicy(policy func() error) uint64 {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.policies == nil {
-		f.policies = make(map[uint64]func() error)
-	}
-	f.nextWaiterID++
-	id := f.nextWaiterID
-	f.policies[id] = policy
-	return id
-}
-
 func (f *inflightSync) removeWaiterPolicy(id uint64) {
 	f.mu.Lock()
-	delete(f.policies, id)
+	if _, ok := f.waiters[id]; ok {
+		delete(f.waiters, id)
+		f.memberGen++
+	}
 	f.mu.Unlock()
 }
 
 func (f *inflightSync) anyPolicyAllowed() error {
 	f.mu.Lock()
-	if f.canceled || f.waiters <= 0 {
+	if f.canceled || len(f.waiters) == 0 {
 		f.mu.Unlock()
 		return context.Canceled
 	}
-	checks := make([]func() error, 0, len(f.policies))
-	for _, fn := range f.policies {
-		checks = append(checks, fn)
+	snapshot := make([]syncWaiter, 0, len(f.waiters))
+	for _, w := range f.waiters {
+		snapshot = append(snapshot, w)
 	}
 	f.mu.Unlock()
-	if len(checks) == 0 {
-		return context.Canceled
-	}
 	var lastErr error
-	for _, fn := range checks {
-		if fn == nil {
-			return nil
+	for _, w := range snapshot {
+		if w.ctx != nil && w.ctx.Err() != nil {
+			lastErr = w.ctx.Err()
+			continue
 		}
-		err := fn()
-		if err == nil {
-			return nil
+		if w.policy != nil {
+			if err := w.policy(); err != nil {
+				lastErr = err
+				continue
+			}
 		}
-		lastErr = err
+		if w.ctx != nil && w.ctx.Err() != nil {
+			lastErr = w.ctx.Err()
+			continue
+		}
+		return nil
 	}
-	return lastErr
+	if lastErr != nil {
+		return lastErr
+	}
+	return context.Canceled
+}
+
+// commitWithAuthorizedWaiter enforces P1-B & P1-C atomically:
+//  1. Evaluates live waiter policies OUTSIDE f.mu while binding any approval
+//     to the exact (waiterID, memberGen) snapshot.
+//  2. Re-acquires f.mu (serializing against concurrent waiter departure!) and
+//     verifies that the SPECIFIC approving waiter is STILL present in f.waiters
+//     with w.ctx.Err() == nil AND canCommitLocked() still holds.
+//  3. If the approving waiter departed/canceled (e.g. Waiter A approved then
+//     canceled leaving only denying Waiter B), loops back to re-evaluate the
+//     remaining live waiters instead of committing with Waiter A's stale approval!
+//  4. While holding f.mu, executes ONLY the fast atomic commitRename()
+//     (os.Rename of pre-synced .state-*.tmp -> state.json) and sets f.committed = true!
+func (f *inflightSync) commitWithAuthorizedWaiter(
+	canCommitLocked func() error,
+	commitRename func() error,
+	committedAction SyncAction,
+	committedState ToolState,
+) error {
+	for {
+		f.mu.Lock()
+		if f.canceled || len(f.waiters) == 0 {
+			f.mu.Unlock()
+			return context.Canceled
+		}
+		snapGen := f.memberGen
+		snapshot := make([]syncWaiter, 0, len(f.waiters))
+		for _, w := range f.waiters {
+			snapshot = append(snapshot, w)
+		}
+		f.mu.Unlock()
+
+		var (
+			approvedID uint64
+			approved   bool
+			lastErr    error
+		)
+		for _, w := range snapshot {
+			if w.ctx != nil && w.ctx.Err() != nil {
+				lastErr = w.ctx.Err()
+				continue
+			}
+			if w.policy != nil {
+				if err := w.policy(); err != nil {
+					lastErr = err
+					continue
+				}
+			}
+			if w.ctx != nil && w.ctx.Err() != nil {
+				lastErr = w.ctx.Err()
+				continue
+			}
+			approvedID = w.id
+			approved = true
+			break
+		}
+
+		if !approved {
+			f.mu.Lock()
+			changed := !f.canceled && len(f.waiters) > 0 && f.memberGen != snapGen
+			empty := f.canceled || len(f.waiters) == 0
+			f.mu.Unlock()
+			if changed {
+				continue
+			}
+			if empty {
+				return context.Canceled
+			}
+			if lastErr == nil {
+				lastErr = ErrPolicyCanceled
+			}
+			return lastErr
+		}
+
+		// Commit Critical Section under f.mu:
+		f.mu.Lock()
+		if f.canceled || len(f.waiters) == 0 {
+			f.mu.Unlock()
+			return context.Canceled
+		}
+		w, stillLive := f.waiters[approvedID]
+		if !stillLive || (w.ctx != nil && w.ctx.Err() != nil) {
+			f.mu.Unlock()
+			continue
+		}
+		if canCommitLocked != nil {
+			if err := canCommitLocked(); err != nil {
+				f.mu.Unlock()
+				return err
+			}
+		}
+		if err := commitRename(); err != nil {
+			f.mu.Unlock()
+			return err
+		}
+		f.committed = true
+		f.commitAction = committedAction
+		f.commitState = committedState
+		f.mu.Unlock()
+		return nil
+	}
 }
 
 // toolCoord coordinates locking, version reference counting, and single-flight

@@ -40,6 +40,8 @@ func AttachProcessTreeWithOptions(*exec.Cmd, *SentinelPipe, string) *ProcessTree
 
 func (*ProcessTree) SnapshotDescendants() {}
 
+func (*ProcessTree) SnapshotTableDescendants() {}
+
 func (*ProcessTree) KillGroupFast() error { return nil }
 
 func (*ProcessTree) KillMainFastWithCode(uint32) (bool, error) { return false, nil }

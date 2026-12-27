@@ -207,16 +207,37 @@ type trackedUnixDesc struct {
 // reuse mis-kills, P1-01), a unique per-session envp token (P1-3), and an
 // optional inherited sentinel pipe.
 type ProcessTree struct {
-	mu           sync.Mutex
-	pgid         int
-	rootStart    string
-	sessionToken string
-	descendants  map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
-	descVersion  uint64                  // monotonic version bumped on every insert/update under mu
-	snapSeq      uint64                  // monotonic sequence allocated under mu
-	sentinelR    *os.File
-	sentinelEOF  chan struct{}
-	tracker      *unixProcTracker
+	mu                sync.Mutex
+	pgid              int
+	rootStart         string
+	sessionToken      string
+	descendants       map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
+	descVersion       uint64                  // monotonic version bumped on every insert/update under mu
+	snapSeq           uint64                  // monotonic sequence allocated under mu
+	inFlightSnapshots int                     // active SnapshotDescendants calls (P1-A)
+	snapIdleCh        chan struct{}           // open while inFlightSnapshots > 0; closed on 1 -> 0
+	sentinelR         *os.File
+	sentinelEOF       chan struct{}
+	tracker           *unixProcTracker
+}
+
+func (pt *ProcessTree) beginSnapshot() {
+	pt.mu.Lock()
+	if pt.inFlightSnapshots == 0 {
+		pt.snapIdleCh = make(chan struct{})
+	}
+	pt.inFlightSnapshots++
+	pt.mu.Unlock()
+}
+
+func (pt *ProcessTree) endSnapshot() {
+	pt.mu.Lock()
+	pt.inFlightSnapshots--
+	if pt.inFlightSnapshots == 0 && pt.snapIdleCh != nil {
+		close(pt.snapIdleCh)
+		pt.snapIdleCh = nil
+	}
+	pt.mu.Unlock()
 }
 
 func (pt *ProcessTree) recordDescendantLocked(pid int, start string, snapSeq uint64) bool {
@@ -319,12 +340,16 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, sentinel *SentinelPipe, session
 }
 
 // SnapshotDescendants walks the Unix process table AND scans envp session-token
-// processes, storing PID+start-time identity tuples with monotonic sequence
-// ordering so an older snapshot NEVER erases a newer descendant observation (P1-01).
+// processes, publishing verified parent-child & same-PGID descendants BEFORE
+// slow environment scanning (P1-A) and tracking in-flight scans so AliveStatus /
+// Kill never falsely report ProcessDead / confirmed while a scan is in flight!
 func (pt *ProcessTree) SnapshotDescendants() {
 	if pt == nil || pt.pgid <= 0 {
 		return
 	}
+	pt.beginSnapshot()
+	defer pt.endSnapshot()
+
 	pt.tracker.sync(25 * time.Millisecond)
 	seq := pt.nextSeq()
 	ctx := context.Background()
@@ -332,11 +357,120 @@ func (pt *ProcessTree) SnapshotDescendants() {
 	if err != nil {
 		return
 	}
+	// P1-A: Immediately publish verified parent-child and same-PGID descendants
+	// from the process table BEFORE running potentially slow envp scanning!
+	pt.publishTableDescendants(seq, procs)
+
 	var tokenMatches map[int]string
 	if pt.sessionToken != "" {
 		tokenMatches, _ = findProcsBySessionTokenOS(ctx, pt.sessionToken, procs)
 	}
 	pt.mergeSnapshot(seq, procs, tokenMatches)
+}
+
+// SnapshotTableDescendants captures verified parent-child and same-PGID
+// descendants from the process table without slow envp scanning (used to record
+// clean-env same-PGID probe helpers while root is still alive, P2-D).
+func (pt *ProcessTree) SnapshotTableDescendants() {
+	if pt == nil || pt.pgid <= 0 {
+		return
+	}
+	pt.beginSnapshot()
+	defer pt.endSnapshot()
+
+	seq := pt.nextSeq()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	type scanRes struct {
+		procs map[int]unixProcInfo
+		err   error
+	}
+	ch := make(chan scanRes, 1)
+	go func() {
+		procs, err := listUnixProcsOS(ctx)
+		ch <- scanRes{procs: procs, err: err}
+	}()
+	select {
+	case res := <-ch:
+		if res.err == nil {
+			pt.publishTableDescendants(seq, res.procs)
+		}
+	case <-ctx.Done():
+	}
+}
+
+// publishTableDescendants monotonically inserts/updates verified parent-child
+// and (when root is verified alive) same-PGID descendants into pt.descendants
+// and bumps pt.descVersion BEFORE slow envp scanning runs (P1-A, P2-D).
+func (pt *ProcessTree) publishTableDescendants(snapSeq uint64, procs map[int]unixProcInfo) {
+	if pt == nil || len(procs) == 0 {
+		return
+	}
+	childrenByPPID := make(map[int][]int, len(procs))
+	for _, p := range procs {
+		if p.ppid > 0 {
+			childrenByPPID[p.ppid] = append(childrenByPPID[p.ppid], p.pid)
+		}
+	}
+
+	selfPID := os.Getpid()
+	selfUID := uint32(os.Getuid())
+
+	pt.mu.Lock()
+	queue := make([]int, 0, 1+len(pt.descendants))
+	visited := make(map[int]struct{}, 1+len(pt.descendants))
+	rootAlive := false
+	if rootInfo, ok := procs[pt.pgid]; ok && pt.rootStart != "" && rootInfo.start == pt.rootStart {
+		rootAlive = true
+		queue = append(queue, pt.pgid)
+		visited[pt.pgid] = struct{}{}
+	}
+	for d, rec := range pt.descendants {
+		if info, alive := procs[d]; alive && rec.start != "" && info.start == rec.start {
+			if snapSeq > rec.observedSeq {
+				rec.observedSeq = snapSeq
+				pt.descendants[d] = rec
+				pt.descVersion++
+			}
+			if _, ok := visited[d]; !ok {
+				visited[d] = struct{}{}
+				queue = append(queue, d)
+			}
+		}
+	}
+	// While verified root (pt.pgid, pt.rootStart) is alive, any same-UID process
+	// in pt.pgid is provably owned by this tree (capturing clean-env helpers
+	// even if reparented, P2-D).
+	if rootAlive {
+		for pid, info := range procs {
+			if pid <= 1 || pid == selfPID || pid == pt.pgid || info.pgid != pt.pgid || info.uid != selfUID {
+				continue
+			}
+			pt.recordDescendantLocked(pid, info.start, snapSeq)
+			if _, seen := visited[pid]; !seen {
+				visited[pid] = struct{}{}
+				queue = append(queue, pid)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range childrenByPPID[cur] {
+			if child == selfPID || child <= 1 || child == pt.pgid {
+				continue
+			}
+			if _, seen := visited[child]; seen {
+				continue
+			}
+			visited[child] = struct{}{}
+			if info, ok := procs[child]; ok {
+				pt.recordDescendantLocked(child, info.start, snapSeq)
+			}
+			queue = append(queue, child)
+		}
+	}
+	pt.mu.Unlock()
 }
 
 func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo, tokenMatches map[int]string) {
@@ -479,10 +613,13 @@ func (pt *ProcessTree) KillGroupFastWithCode(code uint32) (bool, error) {
 }
 
 // KillMainFastWithCode verifies that the original main/root process
-// (pt.pgid, pt.rootStart) is STILL alive (non-zombie) and sends SIGKILL to the
-// main process ONLY. Returns mainTerminated=true ONLY when the main process
-// itself was verified alive and signaled — NEVER returning true for post-exit
-// auxiliary same-group descendant cleanup (P2-4).
+// (pt.pgid, pt.rootStart) is STILL alive (non-zombie) and sends SIGKILL.
+// When root is verified alive and leads pt.pgid, it signals -pt.pgid so BOTH
+// the live main process AND any clean-env same-PGID auxiliary helpers are
+// reaped atomically while PGID ownership is kernel-verified (P2-D).
+// When root has ALREADY exited/zombied (e.g. main self-SIGKILL 45ms after EOF),
+// it returns (false, nil) without signaling auxiliary children so main-process
+// self-crash attribution is NEVER masked (P2-4).
 func (pt *ProcessTree) KillMainFastWithCode(_ uint32) (bool, error) {
 	if pt == nil || pt.pgid <= 0 {
 		return false, nil
@@ -495,7 +632,11 @@ func (pt *ProcessTree) KillMainFastWithCode(_ uint32) (bool, error) {
 		// Root PID was reused by an unrelated process — NEVER signal!
 		return false, nil
 	}
-	kErr := syscall.Kill(pt.pgid, syscall.SIGKILL)
+	target := pt.pgid
+	if rootInfo.pgid == pt.pgid {
+		target = -pt.pgid
+	}
+	kErr := syscall.Kill(target, syscall.SIGKILL)
 	if errors.Is(kErr, syscall.ESRCH) {
 		return false, nil
 	}
@@ -630,13 +771,13 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	}
 
 	// Fast single-PID check: if root is already dead and nothing outside root can
-	// exist (no token, no descendants, no open sentinel), re-verify descVersion
-	// under lock before returning confirmed=true (P1-1).
+	// exist (no token, no descendants, no open sentinel, no in-flight snapshot),
+	// re-verify descVersion & inFlightSnapshots under lock before returning confirmed=true (P1-1, P1-A).
 	rootInfo, rootAlive, rootErr := lookupUnixProc(pt.pgid)
 	rootVerified := rootErr == nil && rootAlive && pt.rootStart != "" && rootInfo.start == pt.rootStart
 	if !rootVerified && rootErr == nil && !hasToken && !hasDescs && !sentinelOpen {
 		pt.mu.Lock()
-		stillEmpty := pt.descVersion == initDescVer && len(pt.descendants) == 0
+		stillEmpty := pt.descVersion == initDescVer && len(pt.descendants) == 0 && pt.inFlightSnapshots == 0
 		pt.mu.Unlock()
 		if stillEmpty {
 			return true, nil
@@ -664,6 +805,9 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		scanCh := make(chan scanRes, 1)
 		go func() {
 			p, err := listUnixProcsOS(ctx)
+			if err == nil {
+				pt.publishTableDescendants(seq, p)
+			}
 			var tm map[int]string
 			var tErr error
 			if err == nil && hasToken {
@@ -679,6 +823,9 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		}
 	} else {
 		liveProcs, procsErr = listUnixProcsOS(ctx)
+		if procsErr == nil {
+			pt.publishTableDescendants(seq, liveProcs)
+		}
 		if procsErr == nil && hasToken {
 			tokenMatches, tokenErr = findProcsBySessionTokenOS(ctx, pt.sessionToken, liveProcs)
 		}
@@ -717,7 +864,8 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	sawUnknown := false
 
 	// Helper to directly verify & signal any newly merged/unverified descendants
-	// under lock before KillBoundedConfirmed finishes (P1-1).
+	// AND wait for any in-flight SnapshotDescendants under lock before
+	// KillBoundedConfirmed finishes (P1-1, P1-A).
 	verifyAndKillRemaining := func() {
 		type descItem struct {
 			pid int
@@ -726,6 +874,8 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		for {
 			pt.mu.Lock()
 			curVer := pt.descVersion
+			inFlight := pt.inFlightSnapshots
+			idleCh := pt.snapIdleCh
 			var unverified []descItem
 			for pid, rec := range pt.descendants {
 				if pid <= 1 || pid == pt.pgid || pid == selfPID {
@@ -736,7 +886,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 				}
 				unverified = append(unverified, descItem{pid: pid, rec: rec})
 			}
-			if curVer == seenVer && len(unverified) == 0 {
+			if curVer == seenVer && len(unverified) == 0 && inFlight == 0 {
 				pt.mu.Unlock()
 				return
 			}
@@ -744,6 +894,26 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 			pt.mu.Unlock()
 
 			if len(unverified) == 0 {
+				if inFlight > 0 && idleCh != nil {
+					if deadline.IsZero() {
+						<-idleCh
+						continue
+					}
+					rem := time.Until(deadline)
+					if rem <= 0 {
+						sawUnknown = true
+						return
+					}
+					t := time.NewTimer(rem)
+					select {
+					case <-idleCh:
+						t.Stop()
+						continue
+					case <-t.C:
+						sawUnknown = true
+						return
+					}
+				}
 				continue
 			}
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
@@ -1021,6 +1191,8 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		// Fail closed: enumeration failed/timed out -> ProcessUnknown!
 		return ProcessUnknown
 	}
+	// Publish any verified parent-child / same-PGID links observed in liveProcs immediately (P1-A).
+	pt.publishTableDescendants(seq, liveProcs)
 
 	if rootInfo, ok := liveProcs[pt.pgid]; ok && pt.rootStart != "" && rootInfo.start == pt.rootStart {
 		return ProcessAlive
@@ -1103,10 +1275,11 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		return ProcessUnknown
 	}
 
-	// P1-1: Before returning ProcessDead, re-acquire pt.mu and verify whether
-	// descVersion changed or any tracked descendant was merged concurrently
-	// while our table/env scan ran (e.g. concurrent SnapshotDescendants or
-	// kqueue NOTE_FORK). NEVER return ProcessDead with unverified descendants!
+	// P1-1 & P1-A: Before returning ProcessDead, re-acquire pt.mu and verify
+	// that descVersion did not change, zero unverified descendants remain, AND
+	// zero SnapshotDescendants calls are currently in flight! If an in-flight
+	// snapshot is still running, wait for it within remaining budget (returning
+	// ProcessUnknown if budget expires — NEVER ProcessDead!).
 	type descItem struct {
 		pid int
 		rec trackedUnixDesc
@@ -1114,6 +1287,8 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	for {
 		pt.mu.Lock()
 		curVer := pt.descVersion
+		inFlight := pt.inFlightSnapshots
+		idleCh := pt.snapIdleCh
 		var unverified []descItem
 		for pid, rec := range pt.descendants {
 			if pid <= 1 {
@@ -1124,7 +1299,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			}
 			unverified = append(unverified, descItem{pid: pid, rec: rec})
 		}
-		if curVer == seenVer && len(unverified) == 0 {
+		if curVer == seenVer && len(unverified) == 0 && inFlight == 0 {
 			pt.mu.Unlock()
 			break
 		}
@@ -1132,6 +1307,24 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		pt.mu.Unlock()
 
 		if len(unverified) == 0 {
+			if inFlight > 0 && idleCh != nil {
+				if deadline.IsZero() {
+					<-idleCh
+					continue
+				}
+				rem := time.Until(deadline)
+				if rem <= 0 {
+					return ProcessUnknown
+				}
+				t := time.NewTimer(rem)
+				select {
+				case <-idleCh:
+					t.Stop()
+					continue
+				case <-t.C:
+					return ProcessUnknown
+				}
+			}
 			continue
 		}
 		// Newly merged / unverified descendants exist: if bounded budget is

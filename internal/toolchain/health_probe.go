@@ -404,6 +404,11 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 					_ = c.Process.Kill()
 				}
 			},
+			snapshotTree: func() {
+				if tree != nil {
+					tree.SnapshotTableDescendants()
+				}
+			},
 			closeTree: func() {
 				if tree != nil {
 					_ = tree.Close()
@@ -429,6 +434,7 @@ type execCmdHandle struct {
 	waitCh              chan error
 	killFast            func() bool
 	killGroup           func()
+	snapshotTree        func()
 	closeTree           func()
 	closeOnce           sync.Once
 	exited              atomic.Bool
@@ -492,6 +498,13 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 				_ = h.stderrR.Close()
 			}
 		}()
+		// P2-D: While the main probe process is still alive (before closing
+		// stdin triggers graceful exit), capture any clean-env same-PGID
+		// auxiliary helpers so defer killGroup() can still reap them on
+		// no-kqueue hosts even if the main process exits cleanly before killFast!
+		if !h.exited.Load() && h.snapshotTree != nil {
+			h.snapshotTree()
+		}
 		_ = h.stdin.Close()
 		_ = h.stdout.Close()
 		if h.exited.Load() {
@@ -768,6 +781,12 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		}
 	}
 
+	// P2-D: Record any clean-env same-PGID auxiliary helpers spawned during
+	// initialize while the main probe process is still alive.
+	if h.snapshotTree != nil {
+		h.snapshotTree()
+	}
+
 	// P1-4: Follow the standard LSP lifecycle (`initialize` -> `initialized` ->
 	// `shutdown` -> `exit`) and treat ANY spontaneous non-zero exit occurring
 	// before probe-initiated kill (including delayed post-frame crashes ~300ms
@@ -880,6 +899,12 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 			}
 			return fmt.Errorf("%w: %s DAP health probe failed: %v", ErrInvalidExecutable, spec.ID, r.err)
 		}
+	}
+
+	// P2-D: Record any clean-env same-PGID auxiliary helpers spawned during
+	// initialize while the main probe process is still alive.
+	if h.snapshotTree != nil {
+		h.snapshotTree()
 	}
 
 	// Send disconnect and observe the full shutdown liveness window before
