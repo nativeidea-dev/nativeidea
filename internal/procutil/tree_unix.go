@@ -200,6 +200,30 @@ func listUnixProcs(ctx context.Context) map[int]unixProcInfo {
 	if ctx.Err() != nil {
 		return nil
 	}
+	// On Linux, read /proc/<pid>/stat directly (zero subprocesses) so ppid and
+	// start-time use the exact same canonical field-22 jiffies format as
+	// findProcsBySessionToken!
+	if runtime.GOOS == "linux" {
+		if entries, err := os.ReadDir("/proc"); err == nil {
+			procs := make(map[int]unixProcInfo, len(entries))
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					continue
+				}
+				pid, convErr := strconv.Atoi(ent.Name())
+				if convErr != nil || pid <= 1 {
+					continue
+				}
+				ppid, start, ok := linuxProcPPIDAndStartTime(ent.Name())
+				if !ok {
+					continue
+				}
+				procs[pid] = unixProcInfo{pid: pid, ppid: ppid, start: start}
+			}
+			return procs
+		}
+	}
+
 	cmdCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
 	defer cancel()
 	out, err := exec.CommandContext(cmdCtx, "ps", "-axo", "pid=,ppid=,lstart=").Output()
@@ -227,6 +251,28 @@ func listUnixProcs(ctx context.Context) map[int]unixProcInfo {
 	return procs
 }
 
+func linuxProcPPIDAndStartTime(pidStr string) (int, string, bool) {
+	b, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
+	if err != nil {
+		return 0, "", false
+	}
+	// Comm field is enclosed in parentheses and may contain spaces; split after last ')'.
+	idx := bytes.LastIndexByte(b, ')')
+	if idx < 0 || idx+2 >= len(b) {
+		return 0, "", false
+	}
+	fields := strings.Fields(string(b[idx+2:]))
+	// Field 3 (state)=fields[0], field 4 (ppid)=fields[1], field 22 (starttime)=fields[19].
+	if len(fields) <= 19 {
+		return 0, "", false
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, "", false
+	}
+	return ppid, fields[19], true
+}
+
 // findProcsBySessionToken locates all live Unix processes whose environment
 // carries SessionEnvKey=<token> (surviving setsid(), close_fds=True, and
 // launcher exit!) returning pid -> start-time identity fingerprint.
@@ -246,7 +292,7 @@ func findProcsBySessionToken(ctx context.Context, token string) map[int]string {
 	if runtime.GOOS == "linux" {
 		entries, err := os.ReadDir("/proc")
 		if err == nil {
-			needleBytes := []byte(needle + "\x00")
+			needleBytes := []byte(needle)
 			for _, ent := range entries {
 				if !ent.IsDir() {
 					continue
@@ -256,7 +302,7 @@ func findProcsBySessionToken(ctx context.Context, token string) map[int]string {
 					continue
 				}
 				envBytes, readErr := os.ReadFile(filepath.Join("/proc", ent.Name(), "environ"))
-				if readErr != nil || !bytes.Contains(envBytes, needleBytes) {
+				if readErr != nil || !linuxEnvironHasExact(envBytes, needleBytes) {
 					continue
 				}
 				// Read /proc/<pid>/stat field 22 (starttime) as exact PID-reuse fingerprint.
@@ -294,22 +340,18 @@ func findProcsBySessionToken(ctx context.Context, token string) map[int]string {
 	return matches
 }
 
+func linuxEnvironHasExact(envBytes, needle []byte) bool {
+	for _, entry := range bytes.Split(envBytes, []byte{0}) {
+		if bytes.Equal(entry, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func linuxProcStartTime(pidStr string) string {
-	b, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
-	if err != nil {
-		return ""
-	}
-	// Comm field is enclosed in parentheses and may contain spaces; split after last ')'.
-	idx := bytes.LastIndexByte(b, ')')
-	if idx < 0 || idx+2 >= len(b) {
-		return ""
-	}
-	fields := strings.Fields(string(b[idx+2:]))
-	// Field 3 (state) is fields[0]; field 22 (starttime) is fields[19].
-	if len(fields) > 19 {
-		return fields[19]
-	}
-	return ""
+	_, start, _ := linuxProcPPIDAndStartTime(pidStr)
+	return start
 }
 
 func containsEnvToken(line, needle string) bool {

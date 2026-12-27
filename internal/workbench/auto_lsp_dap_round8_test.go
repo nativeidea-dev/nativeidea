@@ -275,7 +275,11 @@ time.sleep(1.05)
 		t.Fatal(err)
 	}
 	launcher := filepath.Join(root, "launcher.sh")
-	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\n'%s' '%s' &\nwait\n", pyBin, childScript)), 0o755); err != nil {
+	// Strip NATIVEIDEA_TOOL_SESSION_ID in the double-forked child so this test
+	// deterministically exercises a detached child surviving teardown for 1.05s
+	// (via the sentinel-pipe fallback on both Linux and macOS), proving BOTH
+	// zero UI-thread blocking AND java-debug v1 ref protection while alive!
+	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\nenv -u NATIVEIDEA_TOOL_SESSION_ID '%s' '%s' &\nwait\n", pyBin, childScript)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -346,7 +350,11 @@ time.sleep(1.05)
 		t.Fatalf("expected trust=false and tools=nil immediately after revokeTrust, got trusted=%v toolsNil=%v", trustedAfter.Load(), toolsNilAfter.Load())
 	}
 
-	// While detached child is STILL alive (~1.05s), Manager B can ONLY stage v2!
+	// Verify detached child is genuinely still alive (~1.05s) while Manager B
+	// attempts to upgrade java-debug -> MUST only stage v2, NEVER activate!
+	if err := exec.Command("kill", "-0", strconv.Itoa(childPID)).Run(); err != nil {
+		t.Fatalf("expected detached child pid=%d to still be alive before SyncTool check: %v", childPID, err)
+	}
 	mu.Lock()
 	servedVer, servedVSIX, servedSHA = "0.53.0", vsixV2, shaV2
 	mu.Unlock()

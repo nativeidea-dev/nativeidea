@@ -139,6 +139,11 @@ func (w *workbench) ensureLiveToolPolicy() *liveToolPolicyState {
 }
 
 func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64 {
+	gen, _ := w.updateLiveToolPolicyWithChange(tree, trusted)
+	return gen
+}
+
+func (w *workbench) updateLiveToolPolicyWithChange(tree *projectTree, trusted bool) (uint64, bool) {
 	lp := w.ensureLiveToolPolicy()
 	root := ""
 	if tree != nil && tree.root != nil {
@@ -160,7 +165,7 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 		}
 		gen := lp.policyGen
 		lp.mu.Unlock()
-		return gen
+		return gen, false
 	}
 
 	// Always compute global + project preferences, demands, and snapshot from
@@ -291,6 +296,15 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	}
 
 	lp.mu.Lock()
+	prevTrusted := targetRoot != "" && lp.trustedRoots[targetRoot]
+	policyChanged := lp.activeProjectRoot != targetRoot ||
+		prevTrusted != trusted ||
+		!maps.Equal(lp.disabledTools, disabled) ||
+		!maps.Equal(lp.pinnedTools, pinned) ||
+		!maps.Equal(lp.customTools, custom) ||
+		!maps.Equal(lp.disabledByKey, disabledByKey) ||
+		!maps.Equal(lp.pinnedByKey, pinnedByKey) ||
+		!maps.Equal(lp.customByKey, customByKey)
 	if targetRoot != "" {
 		lp.trustedRoots[targetRoot] = trusted
 	}
@@ -324,7 +338,7 @@ func (w *workbench) updateLiveToolPolicy(tree *projectTree, trusted bool) uint64
 	if asyncSnap != nil && !w.disposedAtomic.Load() && w.autoToolSyncAllowed() {
 		go w.recomputeActiveProjectDemandsAsync(asyncRoot, gen, *asyncSnap)
 	}
-	return gen
+	return gen, policyChanged
 }
 
 func (w *workbench) recomputeActiveProjectDemandsAsync(activeRoot string, policyGen uint64, snap projectToolSyncSnapshot) {
@@ -958,7 +972,12 @@ type projectToolSync struct {
 	mu              sync.Mutex
 	debounceTimer   *time.Timer
 	cancelRun       context.CancelFunc
-	runSeq          uint64
+	debounceSeq     uint64
+	activeRunSeq    uint64
+	running         bool
+	pendingResync   bool
+	pendingSnap     projectToolSyncSnapshot
+	pendingForce    bool
 	lastFingerprint string
 }
 
@@ -975,7 +994,11 @@ func (s *projectToolSync) stop() {
 		s.cancelRun()
 		s.cancelRun = nil
 	}
-	s.runSeq++
+	s.running = false
+	s.pendingResync = false
+	s.pendingForce = false
+	s.debounceSeq++
+	s.activeRunSeq++
 	s.mu.Unlock()
 }
 
@@ -988,7 +1011,11 @@ func (s *projectToolSync) cancelInFlight() {
 		s.cancelRun()
 		s.cancelRun = nil
 	}
-	s.runSeq++
+	s.running = false
+	s.pendingResync = false
+	s.pendingForce = false
+	s.debounceSeq++
+	s.activeRunSeq++
 	s.mu.Unlock()
 }
 
@@ -1152,7 +1179,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			_ = tab.path.Get()
 		}
 
-		policyGen := w.updateLiveToolPolicy(tree, trusted)
+		policyGen, policyChanged := w.updateLiveToolPolicyWithChange(tree, trusted)
 
 		if activeTree != tree || !trusted || tree.tools == nil {
 			// Immediately cancel in-flight sync work when switching projects or revoking trust.
@@ -1162,10 +1189,12 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		if !w.autoToolSyncAllowed() {
 			return
 		}
-		// Immediately cancel superseded in-flight downloads when preferences/policy change.
-		tree.toolSync.cancelInFlight()
+		if policyChanged {
+			// Immediately cancel superseded in-flight downloads when preferences/policy change.
+			tree.toolSync.cancelInFlight()
+		}
 		snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
-		w.scheduleProjectToolSync(tree, snap, false)
+		w.scheduleProjectToolSyncWithPolicy(tree, snap, false, policyChanged)
 	})
 
 	// Lightweight background watcher for external manifest/source file additions
@@ -1254,6 +1283,10 @@ func (w *workbench) triggerProjectToolSyncNow(tree *projectTree, force bool) {
 }
 
 func (w *workbench) scheduleProjectToolSync(tree *projectTree, snap projectToolSyncSnapshot, force bool) {
+	w.scheduleProjectToolSyncWithPolicy(tree, snap, force, false)
+}
+
+func (w *workbench) scheduleProjectToolSyncWithPolicy(tree *projectTree, snap projectToolSyncSnapshot, force bool, cancelRunning bool) {
 	if tree == nil || tree.toolSync == nil || tree.tools == nil {
 		return
 	}
@@ -1265,29 +1298,73 @@ func (w *workbench) scheduleProjectToolSync(tree *projectTree, snap projectToolS
 	if ts.debounceTimer != nil {
 		ts.debounceTimer.Stop()
 	}
-	ts.runSeq++
-	seq := ts.runSeq
+	ts.debounceSeq++
+	dSeq := ts.debounceSeq
 	ts.debounceTimer = time.AfterFunc(debounce, func() {
 		if parentCtx.Err() != nil {
 			return
 		}
 		ts.mu.Lock()
-		if ts.runSeq != seq {
+		if ts.debounceSeq != dSeq {
+			ts.mu.Unlock()
+			return
+		}
+		if ts.running && !cancelRunning {
+			// A healthy sync under the same policy is already in flight (e.g.
+			// tree.revision updated mid-download on project open): let it finish
+			// without cancelling and re-downloading, and coalesce one follow-up.
+			ts.pendingResync = true
+			ts.pendingSnap = snap
+			ts.pendingForce = ts.pendingForce || force
 			ts.mu.Unlock()
 			return
 		}
 		if ts.cancelRun != nil {
 			ts.cancelRun()
 		}
+		ts.activeRunSeq++
+		runSeq := ts.activeRunSeq
 		runCtx, cancel := context.WithCancel(parentCtx)
 		ts.cancelRun = cancel
+		ts.running = true
+		ts.pendingResync = false
+		ts.pendingForce = false
 		ts.mu.Unlock()
 
-		go func() {
-			defer cancel()
-			w.runProjectToolSync(runCtx, tree, seq, snap, force)
-		}()
+		go w.launchProjectToolSync(runCtx, cancel, parentCtx, tree, runSeq, snap, force)
 	})
+	ts.mu.Unlock()
+}
+
+func (w *workbench) launchProjectToolSync(runCtx context.Context, cancel context.CancelFunc, parentCtx context.Context, tree *projectTree, seq uint64, snap projectToolSyncSnapshot, force bool) {
+	defer cancel()
+	w.runProjectToolSync(runCtx, tree, seq, snap, force)
+
+	ts := tree.toolSync
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	if ts.activeRunSeq != seq {
+		ts.mu.Unlock()
+		return
+	}
+	if ts.pendingResync && parentCtx.Err() == nil {
+		nextSnap := ts.pendingSnap
+		nextForce := ts.pendingForce
+		ts.pendingResync = false
+		ts.pendingForce = false
+		ts.activeRunSeq++
+		nextSeq := ts.activeRunSeq
+		nextCtx, nextCancel := context.WithCancel(parentCtx)
+		ts.cancelRun = nextCancel
+		ts.running = true
+		ts.mu.Unlock()
+		go w.launchProjectToolSync(nextCtx, nextCancel, parentCtx, tree, nextSeq, nextSnap, nextForce)
+		return
+	}
+	ts.running = false
+	ts.cancelRun = nil
 	ts.mu.Unlock()
 }
 
@@ -1324,7 +1401,7 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 	fullFP := fp + "|" + plan.policyFingerprint
 	ts := tree.toolSync
 	ts.mu.Lock()
-	if ts.runSeq != seq {
+	if ts.activeRunSeq != seq {
 		ts.mu.Unlock()
 		return
 	}
