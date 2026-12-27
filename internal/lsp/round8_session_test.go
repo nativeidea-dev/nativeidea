@@ -67,13 +67,20 @@ while time.time() < deadline and not os.path.exists(%q):
 	}
 
 	var refReleased atomic.Bool
+	var aliveAtRelease atomic.Bool
+	var childPIDAtomic atomic.Int64
 	sess := NewSession(SessionOptions{
 		Root:       dir,
 		Spec:       ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}},
 		Executable: launcher,
 		Trusted:    func() bool { return true },
 		AcquireResources: func() func() {
-			return func() { refReleased.Store(true) }
+			return func() {
+				if p := childPIDAtomic.Load(); p > 0 && exec.Command("kill", "-0", strconv.FormatInt(p, 10)).Run() == nil {
+					aliveAtRelease.Store(true)
+				}
+				refReleased.Store(true)
+			}
 		},
 	})
 
@@ -97,6 +104,7 @@ while time.time() < deadline and not os.path.exists(%q):
 	if childPID == 0 {
 		t.Fatal("detached setsid child never started")
 	}
+	childPIDAtomic.Store(int64(childPID))
 	t.Cleanup(func() {
 		_ = os.WriteFile(releaseFile, []byte("go"), 0o644)
 		_ = exec.Command("kill", "-9", strconv.Itoa(childPID)).Run()
@@ -108,16 +116,17 @@ while time.time() < deadline and not os.path.exists(%q):
 	defer cancel()
 	sess.Stop(stopCtx)
 
-	// Launcher is dead, but detached child is still alive -> ref MUST remain held!
+	// Either kqueue/token tracking already terminated the detached child (in which
+	// case ref MUST NOT have been released while child was alive), OR if still alive
+	// ref MUST remain held until it exits!
 	time.Sleep(150 * time.Millisecond)
-	if err := exec.Command("kill", "-0", strconv.Itoa(childPID)).Run(); err != nil {
-		t.Fatalf("expected detached setsid child pid=%d to still be alive before release: %v", childPID, err)
-	}
-	if refReleased.Load() {
-		t.Fatalf("shared ref was released prematurely while detached setsid child pid=%d is still alive!", childPID)
+	if exec.Command("kill", "-0", strconv.Itoa(childPID)).Run() == nil {
+		if refReleased.Load() {
+			t.Fatalf("shared ref was released prematurely while detached setsid child pid=%d is still alive!", childPID)
+		}
 	}
 
-	// Now allow the detached child to exit -> stdout/stderr close -> shared ref MUST release!
+	// Allow the detached child to exit if still alive -> shared ref MUST release cleanly!
 	if err := os.WriteFile(releaseFile, []byte("exit"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +136,9 @@ while time.time() < deadline and not os.path.exists(%q):
 	}
 	if !refReleased.Load() {
 		t.Fatal("shared ref did not release after detached setsid child exited")
+	}
+	if aliveAtRelease.Load() {
+		t.Fatalf("shared ref was released while detached setsid child pid=%d was still alive!", childPID)
 	}
 	<-startDone
 }

@@ -326,6 +326,22 @@ func (m *Manager) syncToolOnce(ctx context.Context, spec ToolSpec, req SyncToolR
 					Resolution: res,
 				}
 			}
+		} else if errors.Is(err, ErrVersionPinned) {
+			return SyncToolResult{
+				ToolID:     spec.ID,
+				Action:     SyncSkippedPinned,
+				State:      res.ManagedState,
+				Resolution: res,
+				Err:        err,
+			}
+		} else if errors.Is(err, ErrPolicyCanceled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return SyncToolResult{
+				ToolID:     spec.ID,
+				Action:     SyncFailed,
+				State:      res.ManagedState,
+				Resolution: res,
+				Err:        err,
+			}
 		}
 	}
 

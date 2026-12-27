@@ -156,17 +156,31 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 			}
 		})
 	}
+	var handedOff atomic.Bool
+	reapDetached := func() {
+		if tree == nil {
+			return
+		}
+		confirmed, _ := tree.KillBoundedConfirmed(cleanupBudget())
+		if confirmed {
+			return
+		}
+		// P2-A: Synchronous cleanup did not confirm complete tree termination
+		// (e.g. slow proc enumeration timed out the 120ms budget, or signaled
+		// descendants are still exiting). Hand off ownership of the live
+		// ProcessTree handle to a bounded background reaper without closing
+		// tree prematurely!
+		if handedOff.CompareAndSwap(false, true) {
+			go reapProcessTreeBackground(tree, 5*time.Second)
+		}
+	}
 	var detachedOnce sync.Once
 	killDetached := func() {
-		detachedOnce.Do(func() {
-			if tree != nil {
-				_ = tree.KillBounded(cleanupBudget())
-			}
-		})
+		detachedOnce.Do(reapDetached)
 	}
 	defer func() {
 		killFast()
-		if tree != nil {
+		if tree != nil && !handedOff.Load() {
 			_ = tree.Close()
 		}
 	}()
@@ -208,6 +222,46 @@ func runBoundedCommand(ctx context.Context, name string, args []string, env []st
 		killDetached()
 		return out.Bytes(), ctx.Err()
 	}
+}
+
+func reapProcessTreeBackground(tree *procutil.ProcessTree, maxBudget time.Duration) {
+	if tree == nil {
+		return
+	}
+	defer func() {
+		_ = tree.Close()
+	}()
+	if maxBudget <= 0 {
+		maxBudget = 5 * time.Second
+	}
+	deadline := time.Now().Add(maxBudget)
+	backoff := 25 * time.Millisecond
+	for time.Now().Before(deadline) {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		stepTimeout := min(500*time.Millisecond, rem)
+		if confirmed, _ := tree.KillBoundedConfirmed(stepTimeout); confirmed {
+			return
+		}
+		if tree.AliveStatus() == procutil.ProcessDead {
+			return
+		}
+		sleep := min(backoff, time.Until(deadline))
+		if sleep <= 0 {
+			break
+		}
+		time.Sleep(sleep)
+		if backoff < 150*time.Millisecond {
+			backoff *= 2
+			if backoff > 150*time.Millisecond {
+				backoff = 150 * time.Millisecond
+			}
+		}
+	}
+	// Final bounded kill attempt before closing handle.
+	_, _ = tree.KillBoundedConfirmed(200 * time.Millisecond)
 }
 
 func runBinaryProbeCommand(ctx context.Context, binPath, stagingVenv string, env []string, args ...string) ([]byte, error) {
@@ -390,30 +444,28 @@ func (h *execCmdHandle) recordExit(err error) {
 var errProbeWaitTimeout = errors.New("process did not exit after kill")
 
 // classifyProbeExitAbnormal distinguishes genuine spontaneous crashes (including
-// natural exit(1) on both Unix and Windows AND unconfirmed/timed-out Wait results,
-// P1-5 & P2-5) from an exit caused by the probe's own post-grace force kill
+// natural exit(1) on both Unix and Windows AND any unconfirmed/non-force-kill
+// Wait errors such as errProbeWaitTimeout or ECHILD, P1-5, P2-5, P2-D) from an
+// exit explicitly confirmed as the probe's own post-grace force kill
 // (SIGKILL/SIGTERM on Unix or ProbeForceKillExitCode "NIDK" on Windows).
-func classifyProbeExitAbnormal(err error, forceKilled, killTerminated bool) bool {
+func classifyProbeExitAbnormal(err error, forceKilled, _ bool) bool {
 	if err == nil {
 		return false
 	}
-	// P2-5: An unconfirmed Wait timeout ("process did not exit after kill")
-	// MUST ALWAYS fail the health probe — never pass an unconfirmed exit!
+	// P2-5 & P2-D: Only err == nil OR an explicitly verified probe force-kill
+	// exit result (SIGKILL/SIGTERM on Unix, ProbeForceKillExitCode on Windows)
+	// is non-abnormal. Unconfirmed Wait timeouts, ECHILD, voluntary non-zero
+	// exits, and unknown errors MUST ALWAYS fail the probe!
 	if errors.Is(err, errProbeWaitTimeout) {
 		return true
 	}
-	// A voluntary non-zero exit code (e.g. exit status 1, explicitly excluding
-	// Windows ProbeForceKillExitCode) is NEVER caused by probe force-kill!
 	if procutil.ExitWasNormalNonZero(err) {
 		return true
 	}
 	if !forceKilled {
 		return true
 	}
-	if procutil.ExitWasProbeForceKill(err) {
-		return false
-	}
-	return !killTerminated
+	return !procutil.ExitWasProbeForceKill(err)
 }
 
 // isProbeAbnormalExit reports whether err reflects an abnormal process exit.

@@ -48,6 +48,8 @@ func (*ProcessTree) Kill() error { return nil }
 
 func (*ProcessTree) KillBounded(time.Duration) error { return nil }
 
+func (*ProcessTree) KillBoundedConfirmed(time.Duration) (bool, error) { return true, nil }
+
 func (*ProcessTree) AliveStatus() AliveStatus { return ProcessDead }
 
 func (*ProcessTree) Alive() bool { return false }

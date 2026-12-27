@@ -52,8 +52,10 @@ type Conn struct {
 	reader  *bufio.Reader
 	handler RequestHandler
 
-	writeMu sync.Mutex
-	nextID  atomic.Int64
+	writeMu      sync.Mutex
+	shutdownSent bool
+	beforeWrite  func(method string, isReply bool) error
+	nextID       atomic.Int64
 
 	pendingMu sync.Mutex
 	pending   map[int64]chan rpcResponse
@@ -92,6 +94,15 @@ func NewConn(stream io.ReadWriteCloser, handler RequestHandler) *Conn {
 	return c
 }
 
+// SetBeforeWrite registers a final authorization callback invoked INSIDE
+// writeMu right before the first byte of every non-shutdown/non-exit frame is
+// written to the underlying stream (P1-B).
+func (c *Conn) SetBeforeWrite(fn func(method string, isReply bool) error) {
+	c.writeMu.Lock()
+	c.beforeWrite = fn
+	c.writeMu.Unlock()
+}
+
 // Done is closed when the underlying transport disconnects or closes.
 func (c *Conn) Done() <-chan struct{} {
 	return c.closed
@@ -101,6 +112,9 @@ func (c *Conn) Done() <-chan struct{} {
 func (c *Conn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
+		c.writeMu.Lock()
+		c.shutdownSent = true
+		c.writeMu.Unlock()
 		c.cancelRead()
 		err = c.stream.Close()
 		close(c.closed)
@@ -200,8 +214,24 @@ func (c *Conn) writeMessage(msg rpcMessage) error {
 		return err
 	}
 	header := fmt.Sprintf("Content-Length: %d\r\n\r\n", len(body))
+	isReply := msg.Method == "" && len(msg.ID) > 0
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// P1-B: Serialize shutdown and all outbound configuration/reply frames under
+	// writeMu. Once shutdown has been emitted (or Close called), allow ONLY "exit".
+	if c.shutdownSent && msg.Method != "exit" {
+		return ErrServerStopped
+	}
+	// P1-B: Final generation/client/trust authorization check INSIDE writeMu
+	// right before writing the first byte of the frame!
+	if c.beforeWrite != nil && msg.Method != "shutdown" && msg.Method != "exit" {
+		if err := c.beforeWrite(msg.Method, isReply); err != nil {
+			return err
+		}
+	}
+	if msg.Method == "shutdown" {
+		c.shutdownSent = true
+	}
 	if _, err := io.WriteString(c.stream, header); err != nil {
 		return err
 	}

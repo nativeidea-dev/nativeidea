@@ -485,8 +485,12 @@ while time.time() < deadline and not os.path.exists(%q):
 		_ = exec.Command("kill", "-9", strconv.Itoa(childPID)).Run()
 	})
 
-	// Stop with short timeout -> launcher dies, detached child is STILL alive ->
-	// java-debug v1 ref MUST stay held and Manager B can ONLY stage v2!
+	// Stop with short timeout -> either kqueue/token tracking proactively killed
+	// the detached child (safe to upgrade v2 once dead), OR if the detached child
+	// is still alive java-debug v1 ref MUST stay held so Manager B can ONLY stage v2!
+	if !mgrB.IsVersionInUse("java-debug", "0.52.0") {
+		t.Fatal("expected java-debug v1 ref held while detached setsid child is running")
+	}
 	stopCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	sess.Stop(stopCtx)
@@ -495,11 +499,17 @@ while time.time() < deadline and not os.path.exists(%q):
 	mu.Lock()
 	servedVer, servedVSIX, servedSHA = "0.53.0", vsixV2, shaV2
 	mu.Unlock()
-	if r := mgrB.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug", ForceCheck: true}); r.Action != toolchain.SyncStaged {
-		t.Fatalf("Manager B SyncTool while detached setsid child alive = %+v, want SyncStaged", r)
+	childStillAlive := exec.Command("kill", "-0", strconv.Itoa(childPID)).Run() == nil
+	r := mgrB.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "java-debug", ForceCheck: true})
+	if childStillAlive {
+		if r.Action != toolchain.SyncStaged {
+			t.Fatalf("Manager B SyncTool while detached setsid child alive = %+v, want SyncStaged", r)
+		}
+	} else if r.Action != toolchain.SyncUpgraded && r.Action != toolchain.SyncStaged {
+		t.Fatalf("Manager B SyncTool after detached setsid child was killed = %+v, want SyncUpgraded or SyncStaged", r)
 	}
 
-	// Now allow detached child to exit -> ref releases -> Manager B activates v2!
+	// Allow detached child to exit if still alive -> ref releases -> v2 is active!
 	_ = os.WriteFile(releaseFile, []byte("exit"), 0o644)
 	relDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(relDeadline) && mgrB.IsVersionInUse("java-debug", "0.52.0") {
@@ -508,8 +518,12 @@ while time.time() < deadline and not os.path.exists(%q):
 	if mgrB.IsVersionInUse("java-debug", "0.52.0") {
 		t.Fatal("java-debug v1 ref stayed held after detached setsid child exited")
 	}
-	if st, err := mgrB.ActivatePending("java-debug"); err != nil || st.ActiveVersion != "0.53.0" {
-		t.Fatalf("Manager B failed to activate v2 after detached child exit: (%+v, %v)", st, err)
+	if r.Action == toolchain.SyncStaged {
+		if st, err := mgrB.ActivatePending("java-debug"); err != nil || st.ActiveVersion != "0.53.0" {
+			t.Fatalf("Manager B failed to activate v2 after detached child exit: (%+v, %v)", st, err)
+		}
+	} else if st, err := mgrB.State("java-debug"); err != nil || st.ActiveVersion != "0.53.0" {
+		t.Fatalf("expected java-debug v2 active after detached child exited: (%+v, %v)", st, err)
 	}
 	<-startDone
 }

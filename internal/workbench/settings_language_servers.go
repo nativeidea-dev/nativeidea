@@ -1807,109 +1807,123 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		},
 	}
 
-	filterBar := core.Dynamic(func(cx *core.Scope) core.Node {
+	type filterCounts struct {
+		all       int
+		project   int
+		installed int
+		debuggers int
+		custom    int
+	}
+	filterCountsMemo := core.NewMemo(cx, func() filterCounts {
 		allMeta := allMetaMemo.Get()
-		var projectCount, installedCount, debuggerCount, customCount int
+		var c filterCounts
+		c.all = len(allMeta)
 		for _, m := range allMeta {
 			if m.projectRelevant {
-				projectCount++
+				c.project++
 			}
 			if m.res.Found || m.status == lsStatusRunning {
-				installedCount++
+				c.installed++
 			}
 			if m.kind == toolKindDebugger {
-				debuggerCount++
+				c.debuggers++
 			}
 			if m.kind == toolKindLSP && m.spec.Custom {
-				customCount++
+				c.custom++
 			}
 		}
-		pill := func(id string, label string, count int) core.Node {
-			active := filterTab.Get() == id
-			return base.Button{
-				TestID: "settings.languageServers.tab." + id,
-				Label:  label,
-				OnPress: func(core.PressEvent) {
-					if filterTab.GetUntracked() != id {
-						filterTab.Set(id)
-						clearIdleStatus()
-					}
-				},
-				Style: row.Merge(core.Style{
-					Height:       core.Pt(24),
-					Padding:      core.Symmetric(0, 10),
-					Gap:          5,
-					CornerRadius: 99,
-					BorderWidth:  1,
-					FlexShrink:   core.NoShrink,
-				}),
-				StyleFunc: func() core.Style {
-					p := cx.Palette()
-					if active {
-						return core.Style{
-							Background:  p.Accent.Faded(0.16),
-							BorderColor: p.Accent.Faded(0.5),
-							Color:       p.Accent,
-						}
-					}
+		return c
+	})
+
+	// P2-C: Keep filter pill buttons persistently mounted (NEVER wrapped in a
+	// discovery-dependent core.Dynamic) so async discoverySnap updates never
+	// destroy and recreate tab buttons mid-click!
+	pill := func(id string, label string, countFn func(filterCounts) int) core.Node {
+		return base.Button{
+			TestID: "settings.languageServers.tab." + id,
+			Label:  label,
+			OnPress: func(core.PressEvent) {
+				if filterTab.GetUntracked() != id {
+					filterTab.Set(id)
+					clearIdleStatus()
+				}
+			},
+			Style: row.Merge(core.Style{
+				Height:       core.Pt(24),
+				Padding:      core.Symmetric(0, 10),
+				Gap:          5,
+				CornerRadius: 99,
+				BorderWidth:  1,
+				FlexShrink:   core.NoShrink,
+			}),
+			StyleFunc: func() core.Style {
+				p := cx.Palette()
+				if filterTab.Get() == id {
 					return core.Style{
-						Background:  p.Surface,
-						BorderColor: p.Colors["fieldBorder"],
-						Color:       role(cx, "secondary")(),
-						Hover:       &core.Style{Background: p.SurfaceHover, Color: role(cx, "strong")()},
+						Background:  p.Accent.Faded(0.16),
+						BorderColor: p.Accent.Faded(0.5),
+						Color:       p.Accent,
 					}
-				},
-				Children: []core.Node{
-					core.Text{Content: label, Style: core.Style{FontSize: labelSize, FontWeight: ui.Medium}},
-					core.Text{
-						Content: strconv.Itoa(count),
-						Style:   core.Style{FontSize: tinySize},
-						StyleFunc: func() core.Style {
-							if active {
-								return core.Style{Color: cx.Palette().Accent}
-							}
-							return core.Style{Color: role(cx, "textMuted")()}
-						},
+				}
+				return core.Style{
+					Background:  p.Surface,
+					BorderColor: p.Colors["fieldBorder"],
+					Color:       role(cx, "secondary")(),
+					Hover:       &core.Style{Background: p.SurfaceHover, Color: role(cx, "strong")()},
+				}
+			},
+			Children: []core.Node{
+				core.Text{Content: label, Style: core.Style{FontSize: labelSize, FontWeight: ui.Medium}},
+				core.Text{
+					ContentFunc: func() string { return strconv.Itoa(countFn(filterCountsMemo.Get())) },
+					Style:       core.Style{FontSize: tinySize},
+					StyleFunc: func() core.Style {
+						if filterTab.Get() == id {
+							return core.Style{Color: cx.Palette().Accent}
+						}
+						return core.Style{Color: role(cx, "textMuted")()}
 					},
 				},
-			}
+			},
 		}
-		pills := []core.Node{
-			pill("all", tr.SettingsLanguageServersFilterAll(), len(allMeta)),
-		}
-		if d.projectRoot != "" {
-			pills = append(pills, pill("project", tr.SettingsLanguageServersFilterProject(), projectCount))
-		}
-		pills = append(pills,
-			pill("installed", tr.SettingsLanguageServersFilterInstalled(), installedCount),
-			pill("debuggers", tr.SettingsLanguageServersFilterDebuggers(), debuggerCount),
-			pill("custom", tr.SettingsLanguageServersFilterCustom(), customCount),
-		)
+	}
+	pills := []core.Node{
+		pill("all", tr.SettingsLanguageServersFilterAll(), func(c filterCounts) int { return c.all }),
+	}
+	if d.projectRoot != "" {
+		pills = append(pills, pill("project", tr.SettingsLanguageServersFilterProject(), func(c filterCounts) int { return c.project }))
+	}
+	pills = append(pills,
+		pill("installed", tr.SettingsLanguageServersFilterInstalled(), func(c filterCounts) int { return c.installed }),
+		pill("debuggers", tr.SettingsLanguageServersFilterDebuggers(), func(c filterCounts) int { return c.debuggers }),
+		pill("custom", tr.SettingsLanguageServersFilterCustom(), func(c filterCounts) int { return c.custom }),
+	)
+	langSelectNode := core.Dynamic(func(cx *core.Scope) core.Node {
 		langOpts := []runConfigOption[string]{{value: "", label: tr.SettingsLanguageServersFilterAll}}
 		for _, g := range languageGroupsMemo.Get() {
 			name := g
 			langOpts = append(langOpts, runConfigOption[string]{value: name, label: func() string { return name }})
 		}
-		langSelect := runConfigSelect(cx, "settings.languageServers.languageGroup", tr.LanguagesFrameworks,
+		return runConfigSelect(cx, "settings.languageServers.languageGroup", tr.LanguagesFrameworks,
 			selectedLangGroup.Get, selectedLangGroup.Set, langOpts...)
-		return core.View{
-			Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink}),
-			Children: append(append([]core.Node{langSelect}, pills...),
-				core.View{Style: fill},
-				core.Text{
-					TestID: "settings.languageServers.count",
-					ContentFunc: func() string {
-						if discovering.Get() {
-							return tr.SettingsLanguageServersChecking()
-						}
-						return tr.SettingsLanguageServersCount(strconv.Itoa(len(allMeta)))
-					},
-					Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
-				},
-			),
-		}
 	})
+	filterBar := core.View{
+		Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter, AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink}),
+		Children: append(append([]core.Node{langSelectNode}, pills...),
+			core.View{Style: fill},
+			core.Text{
+				TestID: "settings.languageServers.count",
+				ContentFunc: func() string {
+					if discovering.Get() {
+						return tr.SettingsLanguageServersChecking()
+					}
+					return tr.SettingsLanguageServersCount(strconv.Itoa(filterCountsMemo.Get().all))
+				},
+				Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
+				StyleFunc: ui.Colored(role(cx, "textMuted")),
+			},
+		),
+	}
 
 	statusBanner := core.Show{When: func() bool { return statusMsg.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 		return core.View{
@@ -2108,6 +2122,11 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 		},
 	}
 
+	// P2-C: Memoize the resolved string ID so background discoverySnap updates
+	// NEVER remount the entire detailPane (and its Install/Update/Rollback buttons)
+	// when the selected item ID has not changed!
+	effectiveSelectedIDMemo := core.NewMemo(cx, effectiveSelectedID)
+
 	detailPane := core.View{
 		TestID: "settings.languageServers.detail",
 		Style:  core.Style{FlexGrow: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), BorderWidth: 1, CornerRadius: 8, Overflow: core.Hidden},
@@ -2124,7 +2143,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 				Style:  fill.Merge(core.Style{MinHeight: core.Pt(0)}),
 				Children: []core.Node{
 					core.Dynamic(func(cx *core.Scope) core.Node {
-						curID := effectiveSelectedID()
+						curID := effectiveSelectedIDMemo.Get()
 						if curID == "" {
 							return core.View{
 								Style: core.Style{Padding: core.All(24), AlignItems: core.AlignCenter},
@@ -2224,15 +2243,33 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							toolSpec := debuggerToolSpec(toolID)
 							isBusy := func() bool { return busyTool.Get() == toolID }
 
-							header := core.Dynamic(func(cx *core.Scope) core.Node {
+							type dbgHeaderState struct {
+								ok         bool
+								status     languageServerVisualStatus
+								primaryCTA string // "", "install", "update"
+							}
+							dbgHeaderMemo := core.NewMemo(cx, func() dbgHeaderState {
 								meta, ok := currentMeta()
 								if !ok {
+									return dbgHeaderState{}
+								}
+								cta := ""
+								canInstall := w.toolchainManager().CanInstall(toolSpec)
+								if meta.hasUpdate && canInstall {
+									cta = "update"
+								} else if meta.res.ManagedState.ActiveVersion == "" && !meta.res.Found && canInstall {
+									cta = "install"
+								}
+								return dbgHeaderState{ok: true, status: meta.status, primaryCTA: cta}
+							})
+
+							header := core.Dynamic(func(cx *core.Scope) core.Node {
+								hs := dbgHeaderMemo.Get()
+								if !hs.ok {
 									return nil
 								}
-								state := meta.res.ManagedState
-								canInstall := w.toolchainManager().CanInstall(toolSpec)
 								var primaryAction core.Node
-								if meta.hasUpdate && canInstall {
+								if hs.primaryCTA == "update" {
 									primaryAction = ui.Button{
 										TestID:   "settings.languageServers.update",
 										TextFunc: tr.SettingsLanguageServersUpdate,
@@ -2241,7 +2278,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										Busy:     isBusy,
 										OnPress:  func() { runInstallOrUpdateTool(toolID, dbgEntry.Name, toolSpec, true) },
 									}
-								} else if state.ActiveVersion == "" && !meta.res.Found && canInstall {
+								} else if hs.primaryCTA == "install" {
 									primaryAction = ui.Button{
 										TestID:   "settings.languageServers.install",
 										TextFunc: tr.SettingsLanguageServersInstall,
@@ -2276,7 +2313,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 													Style:     core.Style{FontSize: 15, FontWeight: ui.Semibold},
 													StyleFunc: ui.Colored(role(cx, "strong")),
 												},
-												statusBadge("settings.languageServers.detail.badge", meta.status, nil),
+												statusBadge("settings.languageServers.detail.badge", hs.status, nil),
 												roleChip,
 											},
 										},
@@ -2327,14 +2364,35 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 								return tr.SettingsLanguageServersNotConfigured()
 							}
 
-							actions := core.Dynamic(func(cx *core.Scope) core.Node {
+							type dbgActionsState struct {
+								ok              bool
+								showInstallCopy bool
+								prevVer         string
+								hasActive       bool
+								hasCustomPath   bool
+							}
+							dbgActionsMemo := core.NewMemo(cx, func() dbgActionsState {
 								meta, ok := currentMeta()
 								if !ok {
-									return nil
+									return dbgActionsState{}
 								}
 								state := meta.res.ManagedState
+								return dbgActionsState{
+									ok:              true,
+									showInstallCopy: state.ActiveVersion == "" && meta.res.Found && w.toolchainManager().CanInstall(toolSpec),
+									prevVer:         state.PreviousVersion,
+									hasActive:       state.ActiveVersion != "",
+									hasCustomPath:   strings.TrimSpace(debuggerCustomPath(toolID)) != "",
+								}
+							})
+
+							actions := core.Dynamic(func(cx *core.Scope) core.Node {
+								as := dbgActionsMemo.Get()
+								if !as.ok {
+									return nil
+								}
 								var actionBtns []core.Node
-								if state.ActiveVersion == "" && meta.res.Found && w.toolchainManager().CanInstall(toolSpec) {
+								if as.showInstallCopy {
 									actionBtns = append(actionBtns, ui.Button{
 										TestID:   "settings.languageServers.install",
 										TextFunc: tr.SettingsLanguageServersInstallIDECopy,
@@ -2344,8 +2402,8 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										OnPress:  func() { runInstallOrUpdateTool(toolID, dbgEntry.Name, toolSpec, true) },
 									})
 								}
-								if state.PreviousVersion != "" {
-									prevVer := state.PreviousVersion
+								if as.prevVer != "" {
+									prevVer := as.prevVer
 									actionBtns = append(actionBtns, ui.Button{
 										TestID:  "settings.languageServers.rollback",
 										Text:    tr.SettingsLanguageServersRollback(prevVer),
@@ -2355,7 +2413,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										OnPress: func() { runRollbackTool(toolID, dbgEntry.Name, toolSpec, true) },
 									})
 								}
-								if state.ActiveVersion != "" {
+								if as.hasActive {
 									actionBtns = append(actionBtns, ui.Button{
 										TestID:   "settings.languageServers.uninstall",
 										TextFunc: tr.SettingsLanguageServersUninstall,
@@ -2365,7 +2423,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										OnPress:  func() { runUninstallTool(toolID, dbgEntry.Name, toolSpec, true) },
 									})
 								}
-								if strings.TrimSpace(debuggerCustomPath(toolID)) != "" {
+								if as.hasCustomPath {
 									actionBtns = append(actionBtns, ui.Button{
 										TestID:   "settings.languageServers.resetServer",
 										TextFunc: tr.SettingsLanguageServersResetDefaults,
@@ -2497,40 +2555,75 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 						}
 						isBusy := func() bool { return busyTool.Get() == serverID }
 
-						// Header: Name + Role + Status Badge + Primary CTA
-						header := core.Dynamic(func(cx *core.Scope) core.Node {
+						// Header: Name + Role + Status Badge + Primary CTA.
+						// P2-C: Memoize comparable header state so background discoverySnap
+						// updates never remount the Install/Update button mid-click!
+						type lspHeaderState struct {
+							ok         bool
+							specID     string
+							specName   string
+							role       lsp.ServerRole
+							status     languageServerVisualStatus
+							primaryCTA string // "", "install", "update"
+						}
+						lspHeaderMemo := core.NewMemo(cx, func() lspHeaderState {
 							meta, ok := currentMeta()
 							if !ok {
-								return nil
+								return lspHeaderState{}
 							}
 							spec := meta.spec
-							state := meta.res.ManagedState
-							var primaryAction core.Node
+							cta := ""
 							if spec.ToolID != "" || spec.ManagedInstallable {
 								toolSpec := w.toolSpecForLSP(spec)
 								canInstall := w.toolchainManager().CanInstall(toolSpec)
 								if meta.hasUpdate && canInstall {
-									primaryAction = ui.Button{
-										TestID:   "settings.languageServers.update",
-										TextFunc: tr.SettingsLanguageServersUpdate,
-										Variant:  ui.ButtonPrimary,
-										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 12), CornerRadius: 6, FlexShrink: core.NoShrink},
-										Busy:     isBusy,
-										OnPress:  func() { runInstallOrUpdateTool(spec.ID, spec.Name, toolSpec, false) },
-									}
-								} else if state.ActiveVersion == "" && !meta.res.Found && canInstall {
-									primaryAction = ui.Button{
-										TestID:   "settings.languageServers.install",
-										TextFunc: tr.SettingsLanguageServersInstall,
-										Variant:  ui.ButtonPrimary,
-										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 12), CornerRadius: 6, FlexShrink: core.NoShrink},
-										Busy:     isBusy,
-										OnPress:  func() { runInstallOrUpdateTool(spec.ID, spec.Name, toolSpec, false) },
-									}
+									cta = "update"
+								} else if meta.res.ManagedState.ActiveVersion == "" && !meta.res.Found && canInstall {
+									cta = "install"
+								}
+							}
+							return lspHeaderState{
+								ok:         true,
+								specID:     spec.ID,
+								specName:   spec.Name,
+								role:       spec.Role,
+								status:     meta.status,
+								primaryCTA: cta,
+							}
+						})
+						header := core.Dynamic(func(cx *core.Scope) core.Node {
+							hs := lspHeaderMemo.Get()
+							if !hs.ok {
+								return nil
+							}
+							var primaryAction core.Node
+							if hs.primaryCTA == "update" {
+								primaryAction = ui.Button{
+									TestID:   "settings.languageServers.update",
+									TextFunc: tr.SettingsLanguageServersUpdate,
+									Variant:  ui.ButtonPrimary,
+									Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 12), CornerRadius: 6, FlexShrink: core.NoShrink},
+									Busy:     isBusy,
+									OnPress: func() {
+										spec := currentSpec()
+										runInstallOrUpdateTool(spec.ID, spec.Name, w.toolSpecForLSP(spec), false)
+									},
+								}
+							} else if hs.primaryCTA == "install" {
+								primaryAction = ui.Button{
+									TestID:   "settings.languageServers.install",
+									TextFunc: tr.SettingsLanguageServersInstall,
+									Variant:  ui.ButtonPrimary,
+									Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 12), CornerRadius: 6, FlexShrink: core.NoShrink},
+									Busy:     isBusy,
+									OnPress: func() {
+										spec := currentSpec()
+										runInstallOrUpdateTool(spec.ID, spec.Name, w.toolSpecForLSP(spec), false)
+									},
 								}
 							}
 							roleChip := core.Text{
-								Content:  roleLabel(spec.Role),
+								Content:  roleLabel(hs.role),
 								MaxLines: 1,
 								Style:    core.Style{FontSize: tinySize, Padding: core.Symmetric(2, 7), CornerRadius: 99, FlexShrink: core.NoShrink},
 								StyleFunc: func() core.Style {
@@ -2546,15 +2639,15 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 											core.View{
 												TestID:   "settings.languageServers.detail.icon",
 												Style:    center.Merge(core.Style{Width: core.Pt(20), Height: core.Pt(20), FlexShrink: core.NoShrink}),
-												Children: []core.Node{icons.View(languageServerIcon(spec), 18, role(cx, "icon"))},
+												Children: []core.Node{icons.View(languageServerIcon(initialSpec), 18, role(cx, "icon"))},
 											},
 											core.Text{
-												Content:   spec.Name,
+												Content:   hs.specName,
 												MaxLines:  1,
 												Style:     core.Style{FontSize: 15, FontWeight: ui.Semibold},
 												StyleFunc: ui.Colored(role(cx, "strong")),
 											},
-											statusBadge("settings.languageServers.detail.badge", meta.status, nil),
+											statusBadge("settings.languageServers.detail.badge", hs.status, nil),
 											roleChip,
 										},
 									},
@@ -2713,97 +2806,142 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							managedDirHintNode(w.toolchainManager().ToolsDir()),
 						}
 
-						// Runtime & Maintenance actions
+						// Runtime & Maintenance actions.
+						// P2-C: Memoize comparable action visibility state so background
+						// discoverySnap updates never remount Rollback/Uninstall/RemoveCustom mid-click!
+						type lspActionsState struct {
+							ok              bool
+							showInstallCopy bool
+							prevVer         string
+							hasActive       bool
+							showRestart     bool
+							showViewLogs    bool
+							hasOverride     bool
+						}
+						lspActionsMemo := core.NewMemo(cx, func() lspActionsState {
+							meta, ok := currentMeta()
+							if !ok {
+								return lspActionsState{}
+							}
+							spec := meta.spec
+							state := meta.res.ManagedState
+							tree := w.project.Get()
+							manageable := spec.ToolID != "" || spec.ManagedInstallable
+							showInstallCopy := false
+							if manageable {
+								showInstallCopy = state.ActiveVersion == "" && meta.res.Found && w.toolchainManager().CanInstall(w.toolSpecForLSP(spec))
+							}
+							return lspActionsState{
+								ok:              true,
+								showInstallCopy: showInstallCopy,
+								prevVer:         state.PreviousVersion,
+								hasActive:       manageable && state.ActiveVersion != "",
+								showRestart:     tree != nil && (meta.status == lsStatusRunning || meta.res.Found),
+								showViewLogs:    tree != nil && tree.lsp != nil && spec.ID != "gopls",
+								hasOverride:     hasServerOverride(draft.Get(), spec.ID),
+							}
+						})
 						summaryRows = append(summaryRows,
 							divider(),
 							cardSectionTitle(tr.SettingsLanguageServersSectionActions),
 							core.Dynamic(func(cx *core.Scope) core.Node {
-								meta, ok := currentMeta()
-								if !ok {
+								as := lspActionsMemo.Get()
+								if !as.ok {
 									return nil
 								}
-								res := meta.res
-								state := res.ManagedState
-								spec := meta.spec
 								var actionBtns []core.Node
 
-								if spec.ToolID != "" || spec.ManagedInstallable {
-									toolSpec := w.toolSpecForLSP(spec)
-									if state.ActiveVersion == "" && meta.res.Found && w.toolchainManager().CanInstall(toolSpec) {
-										actionBtns = append(actionBtns, ui.Button{
-											TestID:   "settings.languageServers.install",
-											TextFunc: tr.SettingsLanguageServersInstallIDECopy,
-											Variant:  ui.ButtonOutline,
-											Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
-											Busy:     isBusy,
-											OnPress:  func() { runInstallOrUpdateTool(spec.ID, spec.Name, toolSpec, false) },
-										})
-									}
-									if state.PreviousVersion != "" {
-										prevVer := state.PreviousVersion
-										actionBtns = append(actionBtns, ui.Button{
-											TestID:  "settings.languageServers.rollback",
-											Text:    tr.SettingsLanguageServersRollback(prevVer),
-											Variant: ui.ButtonOutline,
-											Style:   core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
-											Busy:    isBusy,
-											OnPress: func() { runRollbackTool(spec.ID, spec.Name, toolSpec, false) },
-										})
-									}
-									if state.ActiveVersion != "" {
-										actionBtns = append(actionBtns, ui.Button{
-											TestID:   "settings.languageServers.uninstall",
-											TextFunc: tr.SettingsLanguageServersUninstall,
-											Variant:  ui.ButtonOutline,
-											Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
-											Busy:     isBusy,
-											OnPress:  func() { runUninstallTool(spec.ID, spec.Name, toolSpec, false) },
-										})
-									}
+								if as.showInstallCopy {
+									actionBtns = append(actionBtns, ui.Button{
+										TestID:   "settings.languageServers.install",
+										TextFunc: tr.SettingsLanguageServersInstallIDECopy,
+										Variant:  ui.ButtonOutline,
+										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
+										Busy:     isBusy,
+										OnPress: func() {
+											spec := currentSpec()
+											runInstallOrUpdateTool(spec.ID, spec.Name, w.toolSpecForLSP(spec), false)
+										},
+									})
+								}
+								if as.prevVer != "" {
+									prevVer := as.prevVer
+									actionBtns = append(actionBtns, ui.Button{
+										TestID:  "settings.languageServers.rollback",
+										Text:    tr.SettingsLanguageServersRollback(prevVer),
+										Variant: ui.ButtonOutline,
+										Style:   core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
+										Busy:    isBusy,
+										OnPress: func() {
+											spec := currentSpec()
+											runRollbackTool(spec.ID, spec.Name, w.toolSpecForLSP(spec), false)
+										},
+									})
+								}
+								if as.hasActive {
+									actionBtns = append(actionBtns, ui.Button{
+										TestID:   "settings.languageServers.uninstall",
+										TextFunc: tr.SettingsLanguageServersUninstall,
+										Variant:  ui.ButtonOutline,
+										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
+										Busy:     isBusy,
+										OnPress: func() {
+											spec := currentSpec()
+											runUninstallTool(spec.ID, spec.Name, w.toolSpecForLSP(spec), false)
+										},
+									})
 								}
 
-								if tree := w.project.Get(); tree != nil {
-									if meta.status == lsStatusRunning || meta.res.Found {
-										actionBtns = append(actionBtns, ui.Button{
-											TestID:   "settings.languageServers.restart",
-											TextFunc: tr.SettingsLanguageServersRestart,
-											Variant:  ui.ButtonOutline,
-											Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
-											OnPress: func() {
-												if spec.ID == "gopls" {
-													w.restartGoSession(tree)
-												} else {
-													w.restartProjectLSPServer(tree, spec.ID)
-												}
-												statusIsErr.Set(false)
-												statusMsg.Set(tr.SettingsLanguageServersRestarted(spec.Name))
-											},
-										})
-									}
-									if tree.lsp != nil && spec.ID != "gopls" {
-										actionBtns = append(actionBtns, ui.Button{
-											TestID:   "settings.languageServers.viewLogs",
-											TextFunc: tr.SettingsLanguageServersViewLogs,
-											Variant:  ui.ButtonOutline,
-											Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
-											OnPress: func() {
-												tree.lsp.logDialog.Set(&lspLogDialogState{
-													serverID:   spec.ID,
-													serverName: spec.Name,
-													lines:      tree.lsp.logs(spec.ID),
-												})
-											},
-										})
-									}
+								if as.showRestart {
+									actionBtns = append(actionBtns, ui.Button{
+										TestID:   "settings.languageServers.restart",
+										TextFunc: tr.SettingsLanguageServersRestart,
+										Variant:  ui.ButtonOutline,
+										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
+										OnPress: func() {
+											tree := w.project.Get()
+											if tree == nil {
+												return
+											}
+											spec := currentSpec()
+											if spec.ID == "gopls" {
+												w.restartGoSession(tree)
+											} else {
+												w.restartProjectLSPServer(tree, spec.ID)
+											}
+											statusIsErr.Set(false)
+											statusMsg.Set(tr.SettingsLanguageServersRestarted(spec.Name))
+										},
+									})
+								}
+								if as.showViewLogs {
+									actionBtns = append(actionBtns, ui.Button{
+										TestID:   "settings.languageServers.viewLogs",
+										TextFunc: tr.SettingsLanguageServersViewLogs,
+										Variant:  ui.ButtonOutline,
+										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
+										OnPress: func() {
+											tree := w.project.Get()
+											if tree == nil || tree.lsp == nil {
+												return
+											}
+											spec := currentSpec()
+											tree.lsp.logDialog.Set(&lspLogDialogState{
+												serverID:   spec.ID,
+												serverName: spec.Name,
+												lines:      tree.lsp.logs(spec.ID),
+											})
+										},
+									})
 								}
 
-								if hasServerOverride(draft.Get(), spec.ID) {
+								if as.hasOverride {
 									actionBtns = append(actionBtns, ui.Button{
 										TestID:   "settings.languageServers.resetServer",
 										TextFunc: tr.SettingsLanguageServersResetDefaults,
 										Variant:  ui.ButtonGhost,
 										Style:    core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 10), CornerRadius: 6},
-										OnPress:  func() { resetServerOverride(spec.ID) },
+										OnPress:  func() { resetServerOverride(serverID) },
 									})
 								}
 

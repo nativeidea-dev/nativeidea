@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -197,6 +196,7 @@ type ProcessTree struct {
 	descendants  map[int]string // pid -> start-time identity fingerprint
 	sentinelR    *os.File
 	sentinelEOF  chan struct{}
+	tracker      *unixProcTracker
 }
 
 // AttachProcessTree binds a ProcessTree handle to an already-started cmd.
@@ -244,6 +244,7 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, sentinel *SentinelPipe, session
 			}()
 		}
 	}
+	pt.tracker = startUnixProcTracker(pt)
 	return pt
 }
 
@@ -254,6 +255,7 @@ func (pt *ProcessTree) SnapshotDescendants() {
 	if pt == nil || pt.pgid <= 0 {
 		return
 	}
+	pt.tracker.sync(25 * time.Millisecond)
 	ctx := context.Background()
 	procs, err := listUnixProcsOS(ctx)
 	if err != nil {
@@ -322,10 +324,10 @@ func (pt *ProcessTree) mergeSnapshot(procs map[int]unixProcInfo, tokenMatches ma
 }
 
 // pgidBelongsToTree reports whether pt.pgid is verified to still belong to our
-// original root (pid, rootStart) OR to at least one verified tracked descendant,
-// verified envp session-token member, OR same-group child whose group leader
-// (pid == pt.pgid) exited without being recycled (fixing TestEightReap same-group
-// SIP /bin/sleep cleanup while NEVER killing a recycled unrelated PGID, P1-4 & P2-2).
+// original root (pid, rootStart) OR to at least one verified tracked descendant
+// (including kernel kqueue NOTE_FORK verified members) OR a verified envp
+// session-token member (P1-4, P1-C, P1-D). NEVER uses loose unbounded-time
+// leaderless heuristics!
 func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatches map[int]string) bool {
 	if pt == nil || pt.pgid <= 0 {
 		return false
@@ -342,7 +344,6 @@ func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatche
 	for pid, start := range pt.descendants {
 		descs[pid] = start
 	}
-	eofCh := pt.sentinelEOF
 	pt.mu.Unlock()
 
 	for pid, wantStart := range descs {
@@ -355,53 +356,7 @@ func (pt *ProcessTree) pgidBelongsToTree(procs map[int]unixProcInfo, tokenMatche
 			return true
 		}
 	}
-	// Root leader (pid == pt.pgid) has exited and NO new process has reused
-	// pid == pt.pgid! In POSIX/XNU/Linux, pgid stays reserved while any child
-	// from our original process group remains alive. Verify same UID and
-	// startTime >= pt.rootStart (and reasonable proximity or open sentinel) so
-	// same-group SIP binaries (e.g. /bin/sleep in TestEightReap) are reaped
-	// cleanly while stale recycled PGIDs are never touched!
-	if pt.rootStart != "" {
-		selfUID := uint32(os.Getuid())
-		sentinelOpen := false
-		if eofCh != nil {
-			select {
-			case <-eofCh:
-			default:
-				sentinelOpen = true
-			}
-		}
-		for pid, info := range procs {
-			if pid == pt.pgid || info.pgid != pt.pgid {
-				continue
-			}
-			if info.uid != 0 && info.uid != selfUID {
-				continue
-			}
-			if sentinelOpen || info.ppid == pt.pgid || unixStartTimeAtOrAfter(info.start, pt.rootStart) {
-				return true
-			}
-		}
-	}
 	return false
-}
-
-func unixStartTimeAtOrAfter(candidate, rootStart string) bool {
-	if candidate == "" || rootStart == "" {
-		return false
-	}
-	parseNum := func(s string) (float64, bool) {
-		v, err := strconv.ParseFloat(s, 64)
-		return v, err == nil
-	}
-	c, ok1 := parseNum(candidate)
-	r, ok2 := parseNum(rootStart)
-	if !ok1 || !ok2 {
-		return false
-	}
-	// Child must have started at or after root (allowing tiny clock jitter) and
-	// reject bogus synthetic stale timestamps like "0.000001".
-	return r > 1.0 && c+0.05 >= r
 }
 
 // KillGroupFast immediately terminates ONLY the verified direct Unix process
@@ -426,6 +381,7 @@ func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bo
 	if pt == nil || pt.pgid <= 0 {
 		return false, nil
 	}
+	pt.tracker.sync(20 * time.Millisecond)
 	// Fast single-PID kernel lookup (<50µs, zero subprocesses, bypasses full-table enum hook).
 	if rootInfo, ok, err := lookupUnixProc(pt.pgid); err == nil && ok {
 		if pt.rootStart != "" && rootInfo.start == pt.rootStart && rootInfo.pgid == pt.pgid {
@@ -491,16 +447,32 @@ func (pt *ProcessTree) KillGroupFastBounded(_ uint32, timeout time.Duration) (bo
 // token identity before signaling any PID or -pgid to prevent PID/PGID-reuse
 // mis-kills, P1-3 & P1-4).
 func (pt *ProcessTree) Kill() error {
-	return pt.KillBounded(0)
+	_, err := pt.KillBoundedConfirmed(0)
+	return err
 }
 
 // KillBounded behaves like Kill but bounds proc/env enumeration to timeout
 // (when timeout > 0) so short-lived version probes clean up detached-session
 // helpers in milliseconds while never blocking indefinitely on a slow host (P2-1).
 func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
+	_, err := pt.KillBoundedConfirmed(timeout)
+	return err
+}
+
+// KillBoundedConfirmed behaves like KillBounded and also reports whether the
+// process tree is confirmed dead (no enumeration timeout/error and no surviving
+// tracked/root/token/sentinel members). Callers that need non-blocking probe
+// return can hand unconfirmed trees off to a background reaper (P2-A).
+func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error) {
 	if pt == nil || pt.pgid <= 0 {
-		return nil
+		return true, nil
 	}
+	syncBudget := 25 * time.Millisecond
+	if timeout > 0 && timeout/4 < syncBudget {
+		syncBudget = max(5*time.Millisecond, timeout/4)
+	}
+	pt.tracker.sync(syncBudget)
+
 	pt.mu.Lock()
 	hasToken := pt.sessionToken != ""
 	hasDescs := len(pt.descendants) > 0
@@ -521,7 +493,7 @@ func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 	rootInfo, rootAlive, rootErr := lookupUnixProc(pt.pgid)
 	rootVerified := rootErr == nil && rootAlive && pt.rootStart != "" && rootInfo.start == pt.rootStart
 	if !rootVerified && !hasToken && !hasDescs && !sentinelOpen {
-		return nil
+		return true, nil
 	}
 
 	ctx := context.Background()
@@ -533,31 +505,34 @@ func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 	var liveProcs map[int]unixProcInfo
 	var procsErr error
 	var tokenMatches map[int]string
+	var tokenErr error
 	if timeout > 0 {
 		type scanRes struct {
 			procs  map[int]unixProcInfo
 			tokens map[int]string
 			err    error
+			tokErr error
 		}
 		scanCh := make(chan scanRes, 1)
 		go func() {
 			p, err := listUnixProcsOS(ctx)
 			var tm map[int]string
+			var tErr error
 			if err == nil && hasToken {
-				tm, _ = findProcsBySessionTokenOS(ctx, pt.sessionToken, p)
+				tm, tErr = findProcsBySessionTokenOS(ctx, pt.sessionToken, p)
 			}
-			scanCh <- scanRes{procs: p, tokens: tm, err: err}
+			scanCh <- scanRes{procs: p, tokens: tm, err: err, tokErr: tErr}
 		}()
 		select {
 		case res := <-scanCh:
-			liveProcs, tokenMatches, procsErr = res.procs, res.tokens, res.err
+			liveProcs, tokenMatches, procsErr, tokenErr = res.procs, res.tokens, res.err, res.tokErr
 		case <-ctx.Done():
 			procsErr = ctx.Err()
 		}
 	} else {
 		liveProcs, procsErr = listUnixProcsOS(ctx)
 		if procsErr == nil && hasToken {
-			tokenMatches, _ = findProcsBySessionTokenOS(ctx, pt.sessionToken, liveProcs)
+			tokenMatches, tokenErr = findProcsBySessionTokenOS(ctx, pt.sessionToken, liveProcs)
 		}
 	}
 	if procsErr == nil {
@@ -565,14 +540,18 @@ func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 	}
 
 	var firstErr error
-	// P1-4: Only signal -pgid if our root (pid, rootStart) or a verified member
-	// is actually in pt.pgid — NEVER blindly kill a recycled/unrelated PGID!
+	signaledAny := false
+	// P1-4 & P1-D: Only signal -pgid if our root (pid, rootStart) or a verified
+	// tracked/token member is actually in pt.pgid — NEVER blindly kill a recycled
+	// or unverified leaderless PGID!
 	canKillPGID := rootVerified && rootInfo.pgid == pt.pgid
 	if !canKillPGID && procsErr == nil {
 		canKillPGID = pt.pgidBelongsToTree(liveProcs, tokenMatches)
 	}
 	if canKillPGID {
-		if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		if err := syscall.Kill(-pt.pgid, syscall.SIGKILL); err == nil {
+			signaledAny = true
+		} else if !errors.Is(err, syscall.ESRCH) {
 			firstErr = err
 		}
 	}
@@ -585,7 +564,7 @@ func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 	pt.mu.Unlock()
 
 	if procsErr != nil {
-		return firstErr
+		return false, firstErr
 	}
 
 	selfPID := os.Getpid()
@@ -610,11 +589,16 @@ func (pt *ProcessTree) KillBounded(timeout time.Duration) error {
 		if info, ok := liveProcs[pid]; ok && info.pgid == pid {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
-		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) && firstErr == nil {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err == nil {
+			signaledAny = true
+		} else if !errors.Is(err, syscall.ESRCH) && firstErr == nil {
 			firstErr = err
 		}
 	}
-	return firstErr
+	if tokenErr != nil || sentinelOpen || signaledAny || rootVerified {
+		return false, firstErr
+	}
+	return true, firstErr
 }
 
 // AliveStatus returns a tri-state liveness result (ProcessDead, ProcessAlive,
@@ -624,6 +608,7 @@ func (pt *ProcessTree) AliveStatus() AliveStatus {
 	if pt == nil || pt.pgid <= 0 {
 		return ProcessDead
 	}
+	pt.tracker.sync(25 * time.Millisecond)
 	pt.mu.Lock()
 	descs := make(map[int]string, len(pt.descendants))
 	for pid, start := range pt.descendants {
@@ -697,6 +682,7 @@ func (pt *ProcessTree) Close() error {
 	if pt == nil {
 		return nil
 	}
+	pt.tracker.stop()
 	pt.mu.Lock()
 	r := pt.sentinelR
 	pt.sentinelR = nil

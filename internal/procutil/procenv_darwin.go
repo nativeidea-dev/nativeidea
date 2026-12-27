@@ -42,13 +42,7 @@ func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 	}, true, nil
 }
 
-func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
-	if err := runUnixEnumHook(ctx); err != nil {
-		return nil, err
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
+func listUnixProcsRawOS() (map[int]unixProcInfo, error) {
 	kps, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
 		return nil, err
@@ -69,6 +63,49 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 		}
 	}
 	return procs, nil
+}
+
+func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
+	if err := runUnixEnumHook(ctx); err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return listUnixProcsRawOS()
+}
+
+func findProcsBySessionTokenRawOS(token string, procs map[int]unixProcInfo) map[int]string {
+	matches := make(map[int]string)
+	if token == "" || len(procs) == 0 {
+		return matches
+	}
+	needle := SessionEnvKey + "=" + token
+	selfPID := os.Getpid()
+	selfUID := uint32(os.Getuid())
+	for pid, info := range procs {
+		if pid <= 1 || pid == selfPID {
+			continue
+		}
+		if info.uid != selfUID {
+			continue
+		}
+		raw, err := unix.SysctlRaw("kern.procargs2", pid)
+		if err != nil {
+			continue
+		}
+		envp, ok := parseDarwinProcArgs2Env(raw)
+		if !ok {
+			continue
+		}
+		for _, kv := range envp {
+			if kv == needle {
+				matches[pid] = info.start
+				break
+			}
+		}
+	}
+	return matches
 }
 
 // parseDarwinProcArgs2Env extracts ONLY the envp KEY=VALUE strings from an XNU

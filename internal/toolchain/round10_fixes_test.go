@@ -659,8 +659,10 @@ while True:
 	if !classifyProbeExitAbnormal(errors.New("spontaneous crash"), false, false) {
 		t.Fatal("error without forceKilled must be abnormal")
 	}
-	if classifyProbeExitAbnormal(errors.New("terminated by probe"), true, true) {
-		t.Fatal("non-ExitError terminated by probe force-kill should not be abnormal")
+	// P2-D: Any non-ExitError (unconfirmed Wait error such as ECHILD or unknown error)
+	// MUST be classified as abnormal even when forceKilled && killTerminated are true.
+	if !classifyProbeExitAbnormal(errors.New("unconfirmed wait error"), true, true) {
+		t.Fatal("unconfirmed non-ExitError must be classified abnormal (P2-D)")
 	}
 }
 

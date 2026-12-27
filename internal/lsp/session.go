@@ -99,6 +99,7 @@ type Session struct {
 	client         *Client
 	stopProc       func()
 	snapshotProc   func()
+	markInitDone   func()
 	docFilter      func(uri string) bool
 	intentional    bool
 	restarts       []time.Time
@@ -403,7 +404,13 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 		if aborted {
 			initCancel()
 			finalizeGen()
-			if wasSameGen {
+			// P2-B: Re-verify generation/state under lock AFTER slow finalizeGen
+			// so a paused gen-1 resource release NEVER overwrites a newer gen-2
+			// StateRunning callback with a stale StateStopped!
+			s.mu.Lock()
+			stillStopped := wasSameGen && s.generation == gen && !s.intentional && s.state == StateStopped
+			s.mu.Unlock()
+			if stillStopped {
 				s.notifyState(StateStopped, nil)
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
@@ -568,6 +575,8 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	genClient.Store(client)
 	s.stopProc = cleanupAndRelease
 	snapFn := s.snapshotProc
+	markInitDone := s.markInitDone
+	s.markInitDone = nil
 	s.startingCancel = nil
 	s.procExitDone = procExitDone
 	s.state = StateRunning
@@ -583,11 +592,27 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 	s.touchLocked()
 	s.mu.Unlock()
 
+	// P1-C: Stop continuous pre-handshake snapshot loop now that initialize has
+	// completed, and perform an immediate post-handshake descendant snapshot.
+	if markInitDone != nil {
+		markInitDone()
+	}
+
 	// P1-3: Capture live descendant (pid, startTime) immediately after initialize
 	// completes so if a child later execs into an Apple SIP binary (e.g. /bin/sleep)
 	// preserving its PID & startTime, ProcessTree keeps tracking and killing it!
 	if snapFn != nil {
 		snapFn()
+	}
+
+	// P2-B: Re-verify (generation, client, state, trust) under lock AFTER the
+	// synchronous post-initialize snapshot so Stop/RevokeTrust interrupting the
+	// snapshot NEVER emits a stale StateRunning or returns (oldClient, nil)!
+	s.mu.Lock()
+	stillRunning := s.generation == gen && s.client == client && !s.intentional && s.isTrusted() && s.state == StateRunning
+	s.mu.Unlock()
+	if !stillRunning {
+		return nil, ErrServerStopped
 	}
 
 	s.appendLog(fmt.Sprintf("started %s (encoding=%s)", s.opts.Spec.ID, client.PositionEncoding()))
@@ -622,6 +647,12 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 			continue
 		}
 		_ = client.DidOpen(ctx, latest.URI, latest.LanguageID, latest.Revision, latest.Text)
+	}
+
+	// P2-B: Final check before returning client so a concurrent Stop/RevokeTrust
+	// during OnStateChange/InitialConfiguration/doc-sync returns ErrServerStopped!
+	if !genActive() {
+		return nil, ErrServerStopped
 	}
 
 	go s.watchDisconnect(client, cleanupAndRelease, gen, stopCh)
@@ -1030,22 +1061,43 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 		return nil, nil, err
 	}
 	tree := procutil.AttachProcessTreeWithOptions(cmd, sentinel, sessionToken)
+	initDone := make(chan struct{})
+	var initDoneOnce sync.Once
+	markInit := func() { initDoneOnce.Do(func() { close(initDone) }) }
 	if tree != nil {
 		s.mu.Lock()
 		s.snapshotProc = tree.SnapshotDescendants
+		s.markInitDone = markInit
 		s.mu.Unlock()
 	}
 
-	// P1-D: Capture any detached setsid/setpgid descendants spawned right after
-	// launch while the launcher is still alive (before potential reparenting to PID 1).
+	// P1-C: Continuously track detached setsid/setpgid descendants throughout
+	// the ENTIRE pre-handshake window (never stopping at 190ms!) until the first
+	// initialize handshake completes or cleanup runs, AND snapshot immediately
+	// when stdoutEOF closes!
 	snapStop := make(chan struct{})
 	if tree != nil {
 		go func() {
-			for _, d := range []time.Duration{40 * time.Millisecond, 150 * time.Millisecond} {
+			delays := []time.Duration{40 * time.Millisecond, 100 * time.Millisecond}
+			for _, d := range delays {
 				select {
 				case <-snapStop:
 					return
+				case <-initDone:
+					return
 				case <-time.After(d):
+					tree.SnapshotDescendants()
+				}
+			}
+			ticker := time.NewTicker(120 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-snapStop:
+					return
+				case <-initDone:
+					return
+				case <-ticker.C:
 					tree.SnapshotDescendants()
 				}
 			}
@@ -1068,6 +1120,9 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 				_, _ = pipeW.Write(buf[:n])
 			}
 			if rErr != nil {
+				if tree != nil {
+					tree.SnapshotDescendants()
+				}
 				return
 			}
 		}

@@ -81,6 +81,19 @@ func StartClient(ctx context.Context, root string, spec ServerSpec, stream io.Re
 		docs:       make(map[string]openDoc),
 	}
 	c.conn = NewConn(stream, c.handleServerMessage)
+	// P1-B: Enforce final generation/client/trust authorization inside Conn.writeMu
+	// right before the first byte of any post-handshake frame or reply hits the wire.
+	if hooks.IsActive != nil {
+		c.conn.SetBeforeWrite(func(method string, isReply bool) error {
+			if method == "initialize" || method == "initialized" {
+				return nil
+			}
+			if !hooks.IsActive() {
+				return ErrServerStopped
+			}
+			return nil
+		})
+	}
 
 	if err := c.initialize(ctx); err != nil {
 		_ = c.conn.Close()

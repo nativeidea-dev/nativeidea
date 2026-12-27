@@ -424,72 +424,65 @@ func (w *workbench) ensureProjectToolDemandsReady(mgr *toolchain.Manager) (activ
 	return activeRoot, policyGen, true
 }
 
-func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expectedPin string, expectedGen uint64) error {
+func (w *workbench) checkLiveSyncPolicy(ctx context.Context, projectRoot, toolID, adapterKey, expectedPin string, expectedGen uint64) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	lp := w.liveToolPolicy
 	if lp == nil {
 		return nil
 	}
-	lp.mu.RLock()
-	if projectRoot != "" {
-		if !lp.trustedRoots[projectRoot] {
-			lp.mu.RUnlock()
-			return lsp.ErrUntrustedProject
+	checkPinnedLocked := func() error {
+		if pin := lp.pinnedTools[toolID]; pin != "" && pin != expectedPin {
+			return toolchain.ErrVersionPinned
 		}
-		if lp.activeProjectRoot != "" && lp.activeProjectRoot != projectRoot {
-			lp.mu.RUnlock()
-			return toolchain.ErrPolicyCanceled
+		if adapterKey != "" {
+			if pin := lp.pinnedByKey[adapterKey]; pin != "" && pin != expectedPin {
+				return toolchain.ErrVersionPinned
+			}
 		}
+		return nil
 	}
-	if lp.disabledTools[toolID] || (adapterKey != "" && lp.disabledByKey[adapterKey]) {
-		lp.mu.RUnlock()
-		return toolchain.ErrPolicyCanceled
-	}
-	if lp.customTools[toolID] || (adapterKey != "" && lp.customByKey[adapterKey]) {
-		lp.mu.RUnlock()
-		return toolchain.ErrPolicyCanceled
-	}
-	livePin := ""
-	if adapterKey != "" {
-		livePin = lp.pinnedByKey[adapterKey]
-	}
-	if livePin == "" {
-		livePin = lp.pinnedTools[toolID]
-	}
-	if livePin != "" && livePin != expectedPin {
-		lp.mu.RUnlock()
-		return toolchain.ErrVersionPinned
-	}
-	curGen := lp.policyGen
-	genChanged := expectedGen != 0 && curGen != expectedGen
-	if genChanged && (lp.disabledTools[toolID] || lp.customTools[toolID] ||
-		(adapterKey != "" && (lp.disabledByKey[adapterKey] || lp.customByKey[adapterKey])) ||
-		livePin != expectedPin) {
-		lp.mu.RUnlock()
-		return toolchain.ErrPolicyCanceled
-	}
-
-	// P1-1: Whenever a newer generation arrived while this download was in flight
-	// (e.g. the last Cargo.toml + src/main.rs were deleted OR *.rs was removed
-	// via setProjectFileTypes), verify toolID / adapterKey is STILL in the active
-	// project's latest demanded tool/adapter set BEFORE committing! If activeRoot
-	// or policyGen changes while unlocked during lazy recomputation, discard the
-	// stale computed demands and re-check against the newer snapshot!
-	if genChanged && projectRoot != "" {
-		lp.mu.RUnlock()
-		for attempt := 0; attempt < 8; attempt++ {
-			lp.mu.RLock()
+	checkStaticPolicyLocked := func() error {
+		if projectRoot != "" {
 			if !lp.trustedRoots[projectRoot] {
-				lp.mu.RUnlock()
 				return lsp.ErrUntrustedProject
 			}
 			if lp.activeProjectRoot != "" && lp.activeProjectRoot != projectRoot {
-				lp.mu.RUnlock()
 				return toolchain.ErrPolicyCanceled
 			}
-			if lp.disabledTools[toolID] || (adapterKey != "" && lp.disabledByKey[adapterKey]) ||
-				lp.customTools[toolID] || (adapterKey != "" && lp.customByKey[adapterKey]) {
+		}
+		if lp.disabledTools[toolID] || (adapterKey != "" && lp.disabledByKey[adapterKey]) {
+			return toolchain.ErrPolicyCanceled
+		}
+		if lp.customTools[toolID] || (adapterKey != "" && lp.customByKey[adapterKey]) {
+			return toolchain.ErrPolicyCanceled
+		}
+		return checkPinnedLocked()
+	}
+
+	lp.mu.RLock()
+	if err := checkStaticPolicyLocked(); err != nil {
+		lp.mu.RUnlock()
+		return err
+	}
+	curGen := lp.policyGen
+	genChanged := expectedGen != 0 && curGen != expectedGen
+
+	// P1-1 & P1-A: Whenever a newer generation arrived while this download/stage
+	// was in flight, re-verify EVERY policy field (trust, activeRoot, disabled,
+	// custom, BOTH pinnedByKey & pinnedTools, caller ctx, and latest computed
+	// demands) under the SAME read lock on EVERY retry iteration!
+	if genChanged && projectRoot != "" {
+		lp.mu.RUnlock()
+		for attempt := 0; attempt < 8; attempt++ {
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+			lp.mu.RLock()
+			if err := checkStaticPolicyLocked(); err != nil {
 				lp.mu.RUnlock()
-				return toolchain.ErrPolicyCanceled
+				return err
 			}
 			curGen = lp.policyGen
 			demands, hasDemands := lp.demandsByProject[projectRoot]
@@ -502,8 +495,12 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 
 			computedLazily := false
 			if !hasDemands && snapCopy != nil {
+				detectCtx := ctx
+				if detectCtx == nil {
+					detectCtx = context.Background()
+				}
 				langs, markerDirs, _ := detectProjectLanguagesMarkersAndFingerprint(
-					context.Background(),
+					detectCtx,
 					snapCopy.projectRoot,
 					snapCopy.openFiles,
 					snapCopy.openLanguages,
@@ -515,12 +512,19 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 				if hook := w.livePolicyRecomputeHookForTest; hook != nil {
 					hook(curGen)
 				}
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 				lp.mu.Lock()
 				if lp.activeProjectRoot != projectRoot || lp.policyGen != curGen {
-					// P1-1(b): activeRoot or policyGen changed while unlocked —
-					// DISCARD stale `computed` and re-evaluate on the latest gen!
+					// P1-1(b) & P1-A: activeRoot or policyGen changed while unlocked —
+					// DISCARD stale `computed` and re-check pins/policy/demands on the latest gen!
 					lp.mu.Unlock()
 					continue
+				}
+				if err := checkStaticPolicyLocked(); err != nil {
+					lp.mu.Unlock()
+					return err
 				}
 				if lp.demandsByProject == nil {
 					lp.demandsByProject = make(map[string]map[string][]string)
@@ -533,6 +537,9 @@ func (w *workbench) checkLiveSyncPolicy(projectRoot, toolID, adapterKey, expecte
 				lp.mu.Unlock()
 			}
 
+			if ctx != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if hasDemands {
 				stillDemanded := len(demands[toolID]) > 0
 				if !stillDemanded && computedLazily && adapterKey != "" {
@@ -1556,7 +1563,7 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 			if tree.lsp != nil && !tree.lsp.trusted.Load() {
 				return lsp.ErrUntrustedProject
 			}
-			return w.checkLiveSyncPolicy(snap.projectRoot, toolID, adapterKey, expectedPin, snap.policyGen)
+			return w.checkLiveSyncPolicy(ctx, snap.projectRoot, toolID, adapterKey, expectedPin, snap.policyGen)
 		}
 		wg.Add(1)
 		go func(idx int, r toolchain.SyncToolRequest) {
