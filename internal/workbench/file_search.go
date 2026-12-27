@@ -1,12 +1,14 @@
 package workbench
 
 import (
+	"context"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
@@ -150,10 +152,26 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 		}()
 	})
 
-	// Lazily load external library files when Include non-project items is toggled on.
+	// Lazily load external library files when Include non-project items is toggled on,
+	// and cancel any in-flight external walk immediately if toggled back off.
+	var cancelExtScan context.CancelFunc
+	cx.Cleanup(func() {
+		if cancelExtScan != nil {
+			cancelExtScan()
+			cancelExtScan = nil
+		}
+	})
 	cx.Effect(func() {
 		mode := search.mode.Get()
-		if (mode != allScope && mode != filesScope) || !includeNonProject.Get() || extFiles.Get() != nil {
+		on := includeNonProject.Get()
+		if !on {
+			if cancelExtScan != nil {
+				cancelExtScan()
+				cancelExtScan = nil
+			}
+			return
+		}
+		if (mode != allScope && mode != filesScope) || extFiles.Get() != nil {
 			return
 		}
 		roots := tree.externalLibraryRoots()
@@ -161,11 +179,26 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 			extFiles.Set(&extIndex{})
 			return
 		}
-		ctx := cx.Context()
+		if cancelExtScan != nil {
+			cancelExtScan()
+		}
+		scanCtx, cancel := context.WithCancel(cx.Context())
+		cancelExtScan = cancel
 		go func() {
-			entries := seScanExternalFiles(ctx, roots, 3000)
+			defer cancel()
+			// Brief debounce so a rapid toggle on->off (e.g. accidental Double Shift)
+			// never launches a full external SDK filesystem walk.
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-scanCtx.Done():
+				return
+			}
+			entries := seScanExternalFiles(scanCtx, roots, 3000)
+			if scanCtx.Err() != nil {
+				return
+			}
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
+				if scanCtx.Err() == nil && w.project.Get() == tree {
 					extFiles.Set(&extIndex{entries: entries})
 				}
 			})

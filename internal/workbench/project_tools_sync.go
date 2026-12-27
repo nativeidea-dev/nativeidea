@@ -1250,7 +1250,18 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			_ = tab.path.Get()
 		}
 
-		policyGen, policyChanged := w.updateLiveToolPolicyWithChange(tree, trusted)
+		// Capture live policy & snapshot untracked so watchProjectToolsSync only
+		// subscribes to its explicit signals above rather than 15+ unrelated
+		// language settings pages.
+		type policyUpdate struct {
+			gen     uint64
+			changed bool
+		}
+		upd := core.Untracked(cx, func() policyUpdate {
+			g, ch := w.updateLiveToolPolicyWithChange(tree, trusted)
+			return policyUpdate{gen: g, changed: ch}
+		})
+		policyGen, policyChanged := upd.gen, upd.changed
 
 		if activeTree != tree || !trusted || tree.tools == nil {
 			// Immediately cancel in-flight sync work when switching projects or revoking trust.
@@ -1264,9 +1275,15 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			// Immediately cancel superseded in-flight downloads when preferences/policy change.
 			tree.toolSync.cancelInFlight()
 		}
-		snap := w.captureProjectToolSyncSnapshot(tree, policyGen)
+		snap := core.Untracked(cx, func() projectToolSyncSnapshot {
+			return w.captureProjectToolSyncSnapshot(tree, policyGen)
+		})
 		w.scheduleProjectToolSyncWithPolicy(tree, snap, false, policyChanged)
 	})
+
+	if !w.autoToolSyncAllowed() {
+		return
+	}
 
 	// Lightweight background watcher for external manifest/source file additions
 	// or edits on disk (including nested manifests) AND periodic re-check timer

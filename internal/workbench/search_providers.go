@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -108,10 +109,26 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 		}()
 	})
 
-	// Lazily index external library symbols when Include non-project items is toggled on.
+	// Lazily index external library symbols when Include non-project items is toggled on,
+	// and cancel any in-flight external scan immediately if toggled back off.
+	var cancelExtIndex context.CancelFunc
+	cx.Cleanup(func() {
+		if cancelExtIndex != nil {
+			cancelExtIndex()
+			cancelExtIndex = nil
+		}
+	})
 	cx.Effect(func() {
 		mode := search.mode.Get()
-		if (mode != allScope && mode != classesScope && mode != symbolsScope) || !includeNonProject.Get() || extIndex.Get() != nil {
+		on := includeNonProject.Get()
+		if !on {
+			if cancelExtIndex != nil {
+				cancelExtIndex()
+				cancelExtIndex = nil
+			}
+			return
+		}
+		if (mode != allScope && mode != classesScope && mode != symbolsScope) || extIndex.Get() != nil {
 			return
 		}
 		roots := tree.externalLibraryRoots()
@@ -119,14 +136,28 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 			extIndex.Set(&symbolIndex{})
 			return
 		}
-		ctx := cx.Context()
+		if cancelExtIndex != nil {
+			cancelExtIndex()
+		}
+		scanCtx, cancel := context.WithCancel(cx.Context())
+		cancelExtIndex = cancel
 		go func() {
-			extFiles := seScanExternalFiles(ctx, roots, 1500)
+			defer cancel()
+			// Brief debounce so a rapid toggle on->off never burns CPU indexing
+			// hundreds of system SDK/dist-packages files.
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-scanCtx.Done():
+				return
+			}
+			extFiles := seScanExternalFiles(scanCtx, roots, 1500)
 			var all []seWorkspaceSymbol
 			const maxExtFiles = 250
+			const maxExtTotalBytes = 4 * 1024 * 1024
 			scanned := 0
+			totalBytes := 0
 			for _, ef := range extFiles {
-				if ctx.Err() != nil || scanned >= maxExtFiles {
+				if scanCtx.Err() != nil || scanned >= maxExtFiles || totalBytes >= maxExtTotalBytes {
 					break
 				}
 				if !seSupportsSymbolExt(ef.display) {
@@ -137,10 +168,14 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 				if !ok {
 					continue
 				}
+				totalBytes += len(src)
 				all = append(all, seExtractFileSymbols(ef.absPath, ef.display, src, true)...)
 			}
+			if scanCtx.Err() != nil {
+				return
+			}
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
+				if scanCtx.Err() == nil && w.project.Get() == tree {
 					extIndex.Set(&symbolIndex{symbols: all})
 				}
 			})
