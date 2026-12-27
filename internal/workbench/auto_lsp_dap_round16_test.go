@@ -205,6 +205,7 @@ sys.exit(0)
 				},
 			})
 			t.Cleanup(func() {
+				sess.ReleaseUnverifiableHandoff()
 				if releaseRefFn != nil {
 					releaseRefFn()
 				}

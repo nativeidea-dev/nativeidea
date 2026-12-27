@@ -9,11 +9,267 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-const darwinSZOMB = 5
+const (
+	darwinSZOMB             = 5
+	darwinProcInfoCallPID   = 2
+	darwinProcInfoCallPIDFD = 3
+	darwinProcPIDListFDs    = 1
+	darwinProcPIDFDPipeInfo = 6
+	darwinProxFDTypePipe    = 6
+	darwinSizeofProcFDInfo  = 8
+	darwinSizeofPipeFDInfo  = 184
+	darwinOffsetPipeHandle  = 160
+	darwinOffsetPipePeer    = 168
+	darwinWaitidPPID        = 1
+	darwinWaitidWExited     = 4
+	darwinWaitidWNoWait     = 32
+)
+
+// WaitExitedNoReap blocks until child pid has exited WITHOUT reaping its zombie
+// (POSIX waitid WEXITED|WNOWAIT). Returning true guarantees the child's PID and
+// PGID remain kernel-pinned and unrecyclable until the caller runs cmd.Wait().
+func WaitExitedNoReap(pid int) bool {
+	if pid <= 1 {
+		return false
+	}
+	var siginfo [256]byte
+	for {
+		_, _, errno := unix.Syscall6(
+			unix.SYS_WAITID,
+			darwinWaitidPPID,
+			uintptr(pid),
+			uintptr(unsafe.Pointer(&siginfo[0])),
+			darwinWaitidWExited|darwinWaitidWNoWait,
+			0,
+			0,
+		)
+		if errno == 0 {
+			return true
+		}
+		if errno == unix.EINTR {
+			continue
+		}
+		return false
+	}
+}
+
+func darwinGetPipeHandles(pid int, fd int32) (handle, peer uint64, ok bool) {
+	var buf [darwinSizeofPipeFDInfo]byte
+	n, _, errno := unix.Syscall6(
+		unix.SYS_PROC_INFO,
+		darwinProcInfoCallPIDFD,
+		uintptr(pid),
+		darwinProcPIDFDPipeInfo,
+		uintptr(uint64(fd)),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if errno != 0 || int(n) < darwinSizeofPipeFDInfo {
+		return 0, 0, false
+	}
+	handle = binary.LittleEndian.Uint64(buf[darwinOffsetPipeHandle : darwinOffsetPipeHandle+8])
+	peer = binary.LittleEndian.Uint64(buf[darwinOffsetPipePeer : darwinOffsetPipePeer+8])
+	return handle, peer, handle != 0
+}
+
+func darwinPipePeerHandleForFile(f *os.File) (uint64, bool) {
+	if f == nil {
+		return 0, false
+	}
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return 0, false
+	}
+	selfPID := os.Getpid()
+	var peer uint64
+	var ok bool
+	_ = rc.Control(func(fd uintptr) {
+		_, p, good := darwinGetPipeHandles(selfPID, int32(fd))
+		if good && p != 0 {
+			peer = p
+			ok = true
+		}
+	})
+	return peer, ok
+}
+
+func parseDarwinStartSec(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	var sec int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '.' {
+			return sec, i > 0
+		}
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		sec = sec*10 + int64(c-'0')
+	}
+	return sec, len(s) > 0
+}
+
+// findProcsHoldingPipesFastOS probes the immediate PID neighborhood of rootPID
+// via XNU proc_info BEFORE doing a full kern.proc.all table scan so short-lived
+// detached stdio handoffs (sub-millisecond close after root exit) are captured
+// in tens of microseconds. Respects runUnixEnumHook for deterministic tests.
+func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, outR, inW *os.File) (map[int]string, error) {
+	if err := runUnixEnumHook(ctx); err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	wantHandles := make(map[uint64]struct{}, 2)
+	if peer, ok := darwinPipePeerHandleForFile(outR); ok {
+		wantHandles[peer] = struct{}{}
+	}
+	if peer, ok := darwinPipePeerHandleForFile(inW); ok {
+		wantHandles[peer] = struct{}{}
+	}
+	if len(wantHandles) == 0 || rootPID <= 1 {
+		return nil, nil
+	}
+	selfPID := os.Getpid()
+	selfUID := uint32(os.Getuid())
+	matches := make(map[int]string)
+	fdBuf := make([]byte, 128*darwinSizeofProcFDInfo)
+	for delta := 1; delta <= 64; delta++ {
+		pid := rootPID + delta
+		if pid <= 1 || pid == selfPID {
+			continue
+		}
+		n, _, errno := unix.Syscall6(
+			unix.SYS_PROC_INFO,
+			darwinProcInfoCallPID,
+			uintptr(pid),
+			darwinProcPIDListFDs,
+			0,
+			uintptr(unsafe.Pointer(&fdBuf[0])),
+			uintptr(len(fdBuf)),
+		)
+		if errno != 0 || int(n) < darwinSizeofProcFDInfo {
+			continue
+		}
+		count := int(n) / darwinSizeofProcFDInfo
+		for i := range count {
+			off := i * darwinSizeofProcFDInfo
+			fdType := binary.LittleEndian.Uint32(fdBuf[off+4 : off+8])
+			if fdType != darwinProxFDTypePipe {
+				continue
+			}
+			childFD := int32(binary.LittleEndian.Uint32(fdBuf[off : off+4]))
+			h, _, ok := darwinGetPipeHandles(pid, childFD)
+			if !ok {
+				continue
+			}
+			if _, wanted := wantHandles[h]; wanted {
+				if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && info.start != "" {
+					matches[pid] = info.start
+				}
+				break
+			}
+		}
+	}
+	return matches, nil
+}
+
+// findProcsHoldingPipesOS positively identifies live same-UID processes holding
+// the peer end of outR (LSP stdout) or inW (LSP stdin) using XNU proc_info
+// PROC_PIDLISTFDS + PROC_PIDFDPIPEINFO pipe_handle matching (P1-A, P2-A).
+func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File, procs map[int]unixProcInfo) (map[int]string, error) {
+	wantHandles := make(map[uint64]struct{}, 2)
+	if peer, ok := darwinPipePeerHandleForFile(outR); ok {
+		wantHandles[peer] = struct{}{}
+	}
+	if peer, ok := darwinPipePeerHandleForFile(inW); ok {
+		wantHandles[peer] = struct{}{}
+	}
+	if len(wantHandles) == 0 {
+		return nil, nil
+	}
+	if procs == nil {
+		var err error
+		procs, err = listUnixProcsOS(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	selfPID := os.Getpid()
+	selfUID := uint32(os.Getuid())
+	rootSec, hasRootSec := parseDarwinStartSec(rootStart)
+	matches := make(map[int]string)
+	fdBuf := make([]byte, 256*darwinSizeofProcFDInfo)
+	for pid, info := range procs {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if pid <= 1 || pid == selfPID || pid == rootPID || info.uid != selfUID {
+			continue
+		}
+		// Only processes started at or after rootStart (minus 1s slack for
+		// clock jitter) could have inherited our freshly created stdio pipes!
+		if hasRootSec {
+			if pSec, ok := parseDarwinStartSec(info.start); ok && pSec < rootSec-1 {
+				continue
+			}
+		}
+		n, _, errno := unix.Syscall6(
+			unix.SYS_PROC_INFO,
+			darwinProcInfoCallPID,
+			uintptr(pid),
+			darwinProcPIDListFDs,
+			0,
+			uintptr(unsafe.Pointer(&fdBuf[0])),
+			uintptr(len(fdBuf)),
+		)
+		if errno != 0 || int(n) < darwinSizeofProcFDInfo {
+			continue
+		}
+		if int(n) == len(fdBuf) {
+			// Grow buffer once for processes with >256 open FDs.
+			bigger := make([]byte, 2048*darwinSizeofProcFDInfo)
+			n2, _, errno2 := unix.Syscall6(
+				unix.SYS_PROC_INFO,
+				darwinProcInfoCallPID,
+				uintptr(pid),
+				darwinProcPIDListFDs,
+				0,
+				uintptr(unsafe.Pointer(&bigger[0])),
+				uintptr(len(bigger)),
+			)
+			if errno2 == 0 && int(n2) >= darwinSizeofProcFDInfo {
+				fdBuf = bigger
+				n = n2
+			}
+		}
+		count := int(n) / darwinSizeofProcFDInfo
+		for i := range count {
+			off := i * darwinSizeofProcFDInfo
+			fdType := binary.LittleEndian.Uint32(fdBuf[off+4 : off+8])
+			if fdType != darwinProxFDTypePipe {
+				continue
+			}
+			childFD := int32(binary.LittleEndian.Uint32(fdBuf[off : off+4]))
+			h, _, ok := darwinGetPipeHandles(pid, childFD)
+			if !ok {
+				continue
+			}
+			if _, wanted := wantHandles[h]; wanted {
+				matches[pid] = info.start
+				break
+			}
+		}
+	}
+	return matches, nil
+}
 
 func formatDarwinStartTime(tv unix.Timeval) string {
 	return fmt.Sprintf("%d.%06d", tv.Sec, tv.Usec)

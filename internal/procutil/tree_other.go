@@ -47,9 +47,19 @@ func (*ProcessTree) SnapshotDescendants() {}
 
 func (*ProcessTree) SnapshotTableDescendants() {}
 
+func (*ProcessTree) SnapshotTableDescendantsBounded(context.Context) error { return nil }
+
+func (*ProcessTree) SnapshotUnreapedTableDescendants(context.Context) error { return nil }
+
+func WaitExitedNoReap(int) bool { return false }
+
 func (*ProcessTree) MarkDetachedPipeHandoff() {}
 
+func (*ProcessTree) ObserveDetachedStdioHandoff(_, _ *os.File) {}
+
 func (*ProcessTree) HasDetachedPipeHandoff() bool { return false }
+
+func (*ProcessTree) IsUnverifiableStdioHandoff() bool { return false }
 
 func (*ProcessTree) SentinelHasLiveWriter() bool { return false }
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -65,3 +66,14 @@ func findProcsBySessionTokenOS(ctx context.Context, token string, _ map[int]unix
 	}
 	return nil, errors.New("envp session-token inspection unsupported on this unix target")
 }
+
+func findProcsHoldingPipesFastOS(_ context.Context, _ int, _, _ *os.File) (map[int]string, error) {
+	return nil, nil
+}
+
+func findProcsHoldingPipesOS(_ context.Context, _ int, _ string, _, _ *os.File, _ map[int]unixProcInfo) (map[int]string, error) {
+	return nil, nil
+}
+
+// WaitExitedNoReap is unsupported on this fallback Unix target.
+func WaitExitedNoReap(int) bool { return false }

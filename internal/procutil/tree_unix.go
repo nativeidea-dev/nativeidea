@@ -273,51 +273,118 @@ func PipeHasLiveReader(writeEnd *os.File) bool {
 // reuse mis-kills, P1-01), a unique per-session envp token (P1-3), and an
 // optional inherited sentinel pipe.
 type ProcessTree struct {
-	mu                    sync.Mutex
-	pgid                  int
-	rootStart             string
-	sessionToken          string
-	descendants           map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
-	descVersion           uint64                  // monotonic version bumped on every insert/update under mu
-	everTrackedDesc       bool                    // true once at least one descendant (pid, startTime) was captured
-	detachedPipeHandoff   bool                    // kernel-proven detached descendant inherited stdio pipe after root exit (P1-3)
-	unverifiableExhausted bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff
-	snapSeq               uint64                  // monotonic sequence allocated under mu
-	inFlightSnapshots     int                     // active SnapshotDescendants calls (P1-A)
-	snapIdleCh            chan struct{}           // open while inFlightSnapshots > 0; closed on 1 -> 0
-	sentinelR             *os.File
-	sentinelEOF           chan struct{}
-	tracker               *unixProcTracker
+	mu                     sync.Mutex
+	pgid                   int
+	rootStart              string
+	sessionToken           string
+	descendants            map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
+	descVersion            uint64                  // monotonic version bumped on every insert/update under mu
+	stdioHandoffUnverified bool                    // independent unverified stdio-handoff state (P1-A: NEVER cleared by historical siblings or FD 3!)
+	unverifiableExhausted  bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff (P2-A)
+	snapSeq                uint64                  // monotonic sequence allocated under mu
+	inFlightSnapshots      int                     // active SnapshotDescendants calls (P1-A)
+	snapIdleCh             chan struct{}           // open while inFlightSnapshots > 0; closed on 1 -> 0
+	sentinelR              *os.File
+	sentinelEOF            chan struct{}
+	tracker                *unixProcTracker
 }
 
 // MarkDetachedPipeHandoff records that a zero-timeout kernel poll immediately
 // after root cmd.Wait() proved a detached descendant inherited the LSP stdio
-// pipes (P1-3).
+// pipes without a positively verified stdio receiver yet (P1-A).
 func (pt *ProcessTree) MarkDetachedPipeHandoff() {
 	if pt == nil {
 		return
 	}
 	pt.mu.Lock()
-	pt.detachedPipeHandoff = true
+	pt.stdioHandoffUnverified = true
+	pt.unverifiableExhausted = false
 	pt.mu.Unlock()
 }
 
-// HasDetachedPipeHandoff reports whether a detached stdio pipe handoff was
-// detected on root exit.
+// ObserveDetachedStdioHandoff records an independent unverified stdio handoff
+// (never bypassed by historical siblings or unrelated FD 3 holders!) and
+// attempts positive kernel pipe-FD receiver identification (matching outR/inW
+// pipe handle/inode ONLY). Clears stdioHandoffUnverified ONLY when every live
+// stdio pipe holder is positively captured into pt.descendants (P1-A, P2-A).
+func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
+	if pt == nil || pt.pgid <= 0 {
+		return
+	}
+	pt.beginSnapshot()
+	defer pt.endSnapshot()
+
+	pt.mu.Lock()
+	pt.stdioHandoffUnverified = true
+	pt.unverifiableExhausted = false
+	pt.mu.Unlock()
+
+	if pt.hasKernelTracker() {
+		// macOS kqueue NOTE_FORK tracks forked children directly across exec().
+		return
+	}
+
+	seq := pt.nextSeq()
+	ctx := context.Background()
+	// Fast ~30us kernel pipe-FD probe on rootPID's immediate PID neighborhood
+	// BEFORE full process-table enumeration so short-lived detached children
+	// that close stdio within sub-millisecond windows are still positively
+	// identified!
+	holders, hErr := findProcsHoldingPipesFastOS(ctx, pt.pgid, outR, inW)
+	if hErr != nil || len(holders) == 0 {
+		procs, err := listUnixProcsOS(ctx)
+		if err != nil {
+			return
+		}
+		pt.publishTableDescendants(seq, procs)
+		holders, hErr = findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, outR, inW, procs)
+		if hErr != nil || len(holders) == 0 {
+			// Could NOT positively identify the live stdio receiver (e.g. child
+			// closed stdio in 6ms and exec'd an opaque binary before scan ran):
+			// keep stdioHandoffUnverified = true so AliveStatus fails closed!
+			return
+		}
+	}
+	pt.mu.Lock()
+	for pid, start := range holders {
+		if pid > 1 && pid != os.Getpid() && pid != pt.pgid {
+			pt.recordDescendantLocked(pid, start, seq)
+		}
+	}
+	// Positive kernel pipe-FD proof captured the actual stdio receiver(s) into
+	// pt.descendants; their tracked (pid, startTime) will now guard ref release!
+	pt.stdioHandoffUnverified = false
+	pt.unverifiableExhausted = false
+	pt.mu.Unlock()
+}
+
+// HasDetachedPipeHandoff reports whether an unverified detached stdio pipe
+// handoff is currently active.
 func (pt *ProcessTree) HasDetachedPipeHandoff() bool {
 	if pt == nil {
 		return false
 	}
 	pt.mu.Lock()
-	v := pt.detachedPipeHandoff
+	v := pt.stdioHandoffUnverified
+	pt.mu.Unlock()
+	return v
+}
+
+// IsUnverifiableStdioHandoff reports whether a post-exit scan confirmed an
+// unverified no-kqueue opaque stdio handoff (used by session.go to avoid busy
+// 250ms polling while keeping shared version refs conservatively held, P2-A).
+func (pt *ProcessTree) IsUnverifiableStdioHandoff() bool {
+	if pt == nil {
+		return false
+	}
+	pt.mu.Lock()
+	v := !pt.hasKernelTracker() && pt.stdioHandoffUnverified && pt.unverifiableExhausted
 	pt.mu.Unlock()
 	return v
 }
 
 // SentinelHasLiveWriter performs a zero-timeout synchronous POSIX poll on the
-// sentinel pipe read end (pt.sentinelR) to check whether a detached descendant
-// kept sentinel FD 3 open (so sentinelEOF will accurately track its exit,
-// distinguishing close_fds=False children from close_fds=True opaque handoffs).
+// sentinel pipe read end (pt.sentinelR).
 func (pt *ProcessTree) SentinelHasLiveWriter() bool {
 	if pt == nil {
 		return false
@@ -355,8 +422,6 @@ func (pt *ProcessTree) endSnapshot() {
 }
 
 func (pt *ProcessTree) recordDescendantLocked(pid int, start string, snapSeq uint64) bool {
-	pt.everTrackedDesc = true
-	pt.unverifiableExhausted = false
 	if existing, exists := pt.descendants[pid]; exists {
 		if existing.start == start {
 			if snapSeq > existing.observedSeq {
@@ -485,18 +550,39 @@ func (pt *ProcessTree) SnapshotDescendants() {
 }
 
 // SnapshotTableDescendants captures verified parent-child and same-PGID
-// descendants from the process table without slow envp scanning (used to record
-// clean-env same-PGID probe helpers while root is still alive, P2-D).
+// descendants from the process table without slow envp scanning.
 func (pt *ProcessTree) SnapshotTableDescendants() {
+	_ = pt.SnapshotTableDescendantsBounded(context.Background())
+}
+
+// SnapshotTableDescendantsBounded captures verified parent-child and same-PGID
+// descendants from the process table sharing ctx's deadline (NOT a tiny hard
+// 120ms cap!) and returns any enumeration/timeout error (P2-B).
+func (pt *ProcessTree) SnapshotTableDescendantsBounded(ctx context.Context) error {
+	return pt.snapshotTableDescendantsCore(ctx, false)
+}
+
+// SnapshotUnreapedTableDescendants captures same-PGID and parent-child
+// descendants while the caller guarantees root has NOT yet been reaped by
+// cmd.Wait() (so root's PID/PGID cannot be recycled by the OS, P2-B).
+func (pt *ProcessTree) SnapshotUnreapedTableDescendants(ctx context.Context) error {
+	return pt.snapshotTableDescendantsCore(ctx, true)
+}
+
+func (pt *ProcessTree) snapshotTableDescendantsCore(ctx context.Context, rootUnreaped bool) error {
 	if pt == nil || pt.pgid <= 0 {
-		return
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	pt.beginSnapshot()
 	defer pt.endSnapshot()
 
 	seq := pt.nextSeq()
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
-	defer cancel()
 	type scanRes struct {
 		procs map[int]unixProcInfo
 		err   error
@@ -508,10 +594,13 @@ func (pt *ProcessTree) SnapshotTableDescendants() {
 	}()
 	select {
 	case res := <-ch:
-		if res.err == nil {
-			pt.publishTableDescendants(seq, res.procs)
+		if res.err != nil {
+			return res.err
 		}
+		pt.publishTableDescendantsCore(seq, res.procs, rootUnreaped)
+		return nil
 	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -519,6 +608,10 @@ func (pt *ProcessTree) SnapshotTableDescendants() {
 // and (when root is verified alive) same-PGID descendants into pt.descendants
 // and bumps pt.descVersion BEFORE slow envp scanning runs (P1-A, P2-D).
 func (pt *ProcessTree) publishTableDescendants(snapSeq uint64, procs map[int]unixProcInfo) {
+	pt.publishTableDescendantsCore(snapSeq, procs, false)
+}
+
+func (pt *ProcessTree) publishTableDescendantsCore(snapSeq uint64, procs map[int]unixProcInfo, rootUnreaped bool) {
 	if pt == nil || len(procs) == 0 {
 		return
 	}
@@ -554,10 +647,12 @@ func (pt *ProcessTree) publishTableDescendants(snapSeq uint64, procs map[int]uni
 			}
 		}
 	}
-	// While verified root (pt.pgid, pt.rootStart) is alive, any same-UID process
-	// in pt.pgid is provably owned by this tree (capturing clean-env helpers
-	// even if reparented, P2-D).
-	if rootAlive {
+	// While verified root (pt.pgid, pt.rootStart) is alive — OR while root is
+	// guaranteed unreaped by the caller (POSIX pins pt.pgid against recycling
+	// until cmd.Wait() reaps the zombie) — any same-UID process in pt.pgid is
+	// provably owned by this tree (capturing clean-env helpers even if reparented
+	// or spawned immediately before root exits, P2-D, P2-B).
+	if rootAlive || rootUnreaped {
 		for pid, info := range procs {
 			if pid <= 1 || pid == selfPID || pid == pt.pgid || info.pgid != pt.pgid || info.uid != selfUID {
 				continue
@@ -893,7 +988,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 	rootVerified := rootErr == nil && rootAlive && pt.rootStart != "" && rootInfo.start == pt.rootStart
 	if !rootVerified && rootErr == nil && !hasToken && !hasDescs && !sentinelOpen {
 		pt.mu.Lock()
-		stillEmpty := pt.descVersion == initDescVer && len(pt.descendants) == 0 && pt.inFlightSnapshots == 0 && !pt.detachedPipeHandoff
+		stillEmpty := pt.descVersion == initDescVer && len(pt.descendants) == 0 && pt.inFlightSnapshots == 0 && !pt.stdioHandoffUnverified
 		pt.mu.Unlock()
 		if stillEmpty {
 			return true, nil
@@ -1205,11 +1300,11 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 		checked[pid] = rec
 	}
 
-	// P1-1 & P1-3: Re-check under lock for any newly merged/unverified descendants
-	// AND refuse confirmed=true when !hasKernelTracker && detachedPipeHandoff && !everTrackedDesc!
+	// P1-1 & P1-A: Re-check under lock for any newly merged/unverified descendants
+	// AND refuse confirmed=true when !hasKernelTracker && stdioHandoffUnverified!
 	verifyAndKillRemaining()
 	pt.mu.Lock()
-	unverifiableHandoff := !pt.hasKernelTracker() && pt.detachedPipeHandoff && !pt.everTrackedDesc
+	unverifiableHandoff := !pt.hasKernelTracker() && pt.stdioHandoffUnverified
 	pt.mu.Unlock()
 	if tokenErr != nil || sentinelOpen || signaledAny || rootVerified || rootErr != nil || sawUnknown || unverifiableHandoff {
 		return false, firstErr
@@ -1245,7 +1340,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	pt.tracker.sync(syncBudget)
 
 	pt.mu.Lock()
-	if pt.unverifiableExhausted && !pt.everTrackedDesc && !pt.hasKernelTracker() {
+	if pt.unverifiableExhausted && pt.stdioHandoffUnverified && !pt.hasKernelTracker() && pt.inFlightSnapshots == 0 && len(pt.descendants) == 0 {
 		pt.mu.Unlock()
 		return ProcessUnknown
 	}
@@ -1423,11 +1518,11 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			unverified = append(unverified, descItem{pid: pid, rec: rec})
 		}
 		if curVer == seenVer && len(unverified) == 0 && inFlight == 0 {
-			// P1-3: On no-kqueue hosts (!hasKernelTracker), if the kernel proved
-			// a detached descendant inherited the LSP stdio pipe after root exit
-			// and we NEVER captured a descendant (pid, startTime) before it
-			// vanished, fail closed with ProcessUnknown (NEVER ProcessDead!).
-			if !pt.hasKernelTracker() && pt.detachedPipeHandoff && !pt.everTrackedDesc {
+			// P1-A: On no-kqueue hosts (!hasKernelTracker), if an independent
+			// unverified detached stdio handoff was observed and positive pipe-FD
+			// matching NEVER captured its actual receiver, fail closed with
+			// ProcessUnknown (NEVER bypassed by historical siblings or FD 3!).
+			if !pt.hasKernelTracker() && pt.stdioHandoffUnverified {
 				pt.unverifiableExhausted = true
 				pt.mu.Unlock()
 				return ProcessUnknown

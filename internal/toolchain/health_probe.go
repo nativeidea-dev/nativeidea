@@ -368,16 +368,35 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 			_ = errR.Close()
 		}()
 		tree := procutil.AttachProcessTreeWithOptions(c, nil, token)
+		bgSnapCtx, bgSnapCancel := context.WithCancel(ctx)
 		waitCh := make(chan error, 1)
 		go func() {
+			// P2-B: Block on exit WITHOUT reaping first (POSIX waitid WNOWAIT)
+			// so root's PID/PGID stays kernel-pinned while we snapshot any
+			// clean-env same-PGID helpers spawned immediately before exit
+			// (e.g. inside DAP disconnect before immediate exit 0).
+			if tree != nil && c.Process != nil && procutil.WaitExitedNoReap(c.Process.Pid) {
+				snapBudget := 2 * time.Second
+				snapParent := ctx
+				if snapParent == nil || snapParent.Err() != nil {
+					snapParent = context.Background()
+					snapBudget = 500 * time.Millisecond
+				}
+				snapCtx, snapCancel := context.WithTimeout(snapParent, snapBudget)
+				_ = tree.SnapshotUnreapedTableDescendants(snapCtx)
+				snapCancel()
+			}
+			bgSnapCancel()
 			waitCh <- c.Wait()
 		}()
-		return &execCmdHandle{
-			stdin:   stdin,
-			stdout:  outR,
-			stderrR: errR,
-			stderr:  stderr,
-			waitCh:  waitCh,
+		h := &execCmdHandle{
+			probeCtx:   ctx,
+			stdin:      stdin,
+			stdout:     outR,
+			stderrR:    errR,
+			stderr:     stderr,
+			waitCh:     waitCh,
+			stopBgSnap: bgSnapCancel,
 			killFast: func() bool {
 				// P2-4: Strictly kill ONLY the verified live main probe process
 				// (returning true IFF the main process itself was still alive
@@ -404,17 +423,39 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 					_ = c.Process.Kill()
 				}
 			},
-			snapshotTree: func() {
-				if tree != nil {
-					tree.SnapshotTableDescendants()
+			snapshotTree: func(sctx context.Context) error {
+				if tree == nil {
+					return nil
 				}
+				return tree.SnapshotTableDescendantsBounded(sctx)
 			},
 			closeTree: func() {
 				if tree != nil {
 					_ = tree.Close()
 				}
 			},
-		}, nil
+		}
+		if tree != nil {
+			// P2-B: Continuously snapshot same-PGID/parent-child helpers while
+			// the probe process runs so short-lived adapters that exit right
+			// after disconnect cannot outrun teardown.
+			go func() {
+				ticker := time.NewTicker(25 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-bgSnapCtx.Done():
+						return
+					case <-ticker.C:
+						if h.exited.Load() {
+							return
+						}
+						_ = tree.SnapshotTableDescendantsBounded(bgSnapCtx)
+					}
+				}
+			}()
+		}
+		return h, nil
 	}
 	h, err := startOne(exe, args)
 	if err != nil && stagingVenv != "" && (errors.Is(err, syscall.ENOEXEC) || errors.Is(err, syscall.ENOENT)) {
@@ -427,14 +468,16 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 }
 
 type execCmdHandle struct {
+	probeCtx            context.Context
 	stdin               io.WriteCloser
 	stdout              io.ReadCloser
 	stderrR             io.Closer
 	stderr              *lockedBuffer
 	waitCh              chan error
+	stopBgSnap          func()
 	killFast            func() bool
 	killGroup           func()
-	snapshotTree        func()
+	snapshotTree        func(context.Context) error
 	closeTree           func()
 	closeOnce           sync.Once
 	exited              atomic.Bool
@@ -485,6 +528,9 @@ func (h *execCmdHandle) isProbeAbnormalExit(err error) bool {
 func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 	h.closeOnce.Do(func() {
 		defer func() {
+			if h.stopBgSnap != nil {
+				h.stopBgSnap()
+			}
 			// P2-5 & P2-06: Unconditionally clean up the probe's process group
 			// AND any detached-session helper processes carrying our token on
 			// EVERY exit path (even after early non-zero exit of the main LSP!).
@@ -498,12 +544,22 @@ func (h *execCmdHandle) closeAndWait(grace time.Duration) error {
 				_ = h.stderrR.Close()
 			}
 		}()
-		// P2-D: While the main probe process is still alive (before closing
+		// P2-D & P2-B: While the main probe process is still alive (before closing
 		// stdin triggers graceful exit), capture any clean-env same-PGID
-		// auxiliary helpers so defer killGroup() can still reap them on
-		// no-kqueue hosts even if the main process exits cleanly before killFast!
+		// auxiliary helpers using a generous bounded context (never 120ms!).
 		if !h.exited.Load() && h.snapshotTree != nil {
-			h.snapshotTree()
+			snapBudget := max(2*time.Second, grace)
+			snapParent := h.probeCtx
+			if snapParent == nil || snapParent.Err() != nil {
+				snapParent = context.Background()
+				snapBudget = max(250*time.Millisecond, grace)
+			}
+			snapCtx, snapCancel := context.WithTimeout(snapParent, snapBudget)
+			_ = h.snapshotTree(snapCtx)
+			snapCancel()
+		}
+		if h.stopBgSnap != nil {
+			h.stopBgSnap()
 		}
 		_ = h.stdin.Close()
 		_ = h.stdout.Close()
@@ -781,10 +837,13 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		}
 	}
 
-	// P2-D: Record any clean-env same-PGID auxiliary helpers spawned during
-	// initialize while the main probe process is still alive.
+	// P2-D & P2-B: Record any clean-env same-PGID auxiliary helpers spawned during
+	// initialize while the main probe process is still alive, sharing probeCtx's
+	// budget instead of a hard 120ms cap and propagating snapshot failures!
 	if h.snapshotTree != nil {
-		h.snapshotTree()
+		if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
+			return fmt.Errorf("%w: %s LSP process-tree snapshot failed after initialize: %w", ErrInvalidExecutable, spec.ID, snapErr)
+		}
 	}
 
 	// P1-4: Follow the standard LSP lifecycle (`initialize` -> `initialized` ->
@@ -833,10 +892,13 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		if sr.err != nil {
 			return fmt.Errorf("%w: %s %v", ErrInvalidExecutable, spec.ID, sr.err)
 		}
-		// P2-3: Capture any clean-env same-PGID helpers spawned inside the
-		// server's shutdown handler BEFORE sending exit (while root is alive!).
+		// P2-3 & P2-B: Capture any clean-env same-PGID helpers spawned inside the
+		// server's shutdown handler BEFORE sending exit (while root is alive!),
+		// sharing the remaining probeCtx budget and propagating errors!
 		if h.snapshotTree != nil {
-			h.snapshotTree()
+			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
+				return fmt.Errorf("%w: %s LSP process-tree snapshot failed before exit: %w", ErrInvalidExecutable, spec.ID, snapErr)
+			}
 		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 		grace := time.NewTimer(healthProbeExitGraceWindow)
@@ -853,7 +915,9 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		// Server stayed alive across the full shutdown liveness window without
 		// crashing; snapshot any helpers before sending exit and observing teardown.
 		if h.snapshotTree != nil {
-			h.snapshotTree()
+			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
+				return fmt.Errorf("%w: %s LSP process-tree snapshot failed after shutdown window: %w", ErrInvalidExecutable, spec.ID, snapErr)
+			}
 		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 	}
@@ -909,10 +973,13 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 	}
 
-	// P2-D: Record any clean-env same-PGID auxiliary helpers spawned during
-	// initialize while the main probe process is still alive.
+	// P2-D & P2-B: Synchronously snapshot clean-env same-PGID auxiliary helpers
+	// right BEFORE sending disconnect (while root is guaranteed alive!), sharing
+	// probeCtx's budget and propagating snapshot errors!
 	if h.snapshotTree != nil {
-		h.snapshotTree()
+		if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
+			return fmt.Errorf("%w: %s DAP process-tree snapshot failed before disconnect: %w", ErrInvalidExecutable, spec.ID, snapErr)
+		}
 	}
 
 	// Send disconnect and observe the full shutdown liveness window before
@@ -946,10 +1013,13 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 		return nil
 	case <-disconnectAck:
-		// P2-3: Capture any clean-env same-PGID helpers spawned inside the
-		// adapter's disconnect handler while root is still alive.
+		// P2-3 & P2-B: Capture any clean-env same-PGID helpers spawned inside the
+		// adapter's disconnect handler while root is still alive (paired with
+		// WaitExitedNoReap pre-reap capture when the adapter exits immediately!).
 		if h.snapshotTree != nil {
-			h.snapshotTree()
+			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
+				return fmt.Errorf("%w: %s DAP process-tree snapshot failed after disconnect: %w", ErrInvalidExecutable, spec.ID, snapErr)
+			}
 		}
 		grace := time.NewTimer(healthProbeExitGraceWindow)
 		defer grace.Stop()
@@ -963,7 +1033,9 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		}
 	case <-postTimer.C:
 		if h.snapshotTree != nil {
-			h.snapshotTree()
+			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
+				return fmt.Errorf("%w: %s DAP process-tree snapshot failed after disconnect window: %w", ErrInvalidExecutable, spec.ID, snapErr)
+			}
 		}
 	}
 	if closeErr := h.closeAndWait(600 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {

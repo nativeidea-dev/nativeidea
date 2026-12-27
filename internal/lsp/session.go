@@ -89,27 +89,30 @@ type Session struct {
 	opts       SessionOptions
 	instanceID uint64
 
-	mu             sync.Mutex
-	state          SessionState
-	startingCh     chan struct{}
-	startingCancel context.CancelFunc
-	procExitDone   chan struct{}
-	activeCleanups map[chan struct{}]struct{}
-	stopCh         chan struct{}
-	client         *Client
-	stopProc       func()
-	snapshotProc   func()
-	markInitDone   func()
-	docFilter      func(uri string) bool
-	intentional    bool
-	restarts       []time.Time
-	lastActivity   time.Time
-	idleTimer      *time.Timer
-	trackedDocs    map[string]OpenDocument
-	logs           []string
-	lastErr        error
-	generation     uint64
-	stopGen        uint64
+	mu                      sync.Mutex
+	state                   SessionState
+	startingCh              chan struct{}
+	startingCancel          context.CancelFunc
+	procExitDone            chan struct{}
+	activeCleanups          map[chan struct{}]struct{}
+	stopCh                  chan struct{}
+	client                  *Client
+	stopProc                func()
+	snapshotProc            func()
+	markInitDone            func()
+	docFilter               func(uri string) bool
+	intentional             bool
+	restarts                []time.Time
+	lastActivity            time.Time
+	idleTimer               *time.Timer
+	trackedDocs             map[string]OpenDocument
+	logs                    []string
+	lastErr                 error
+	generation              uint64
+	stopGen                 uint64
+	unverifiableHandoff     atomic.Bool
+	unverifiableReleaseOnce sync.Once
+	unverifiableReleaseCh   chan struct{}
 }
 
 const maxLogEntries = 200
@@ -130,11 +133,34 @@ func NewSession(opts SessionOptions) *Session {
 		opts.BackoffWindow = 3 * time.Minute
 	}
 	return &Session{
-		opts:        opts,
-		instanceID:  sessionInstanceSeq.Add(1),
-		state:       StateStopped,
-		trackedDocs: make(map[string]OpenDocument),
+		opts:                  opts,
+		instanceID:            sessionInstanceSeq.Add(1),
+		state:                 StateStopped,
+		trackedDocs:           make(map[string]OpenDocument),
+		unverifiableReleaseCh: make(chan struct{}),
 	}
+}
+
+// HasUnverifiableDetachedHandoff reports whether this session observed a
+// no-kqueue detached stdio handoff whose opaque child vanished before PID
+// identity could be captured (P2-A).
+func (s *Session) HasUnverifiableDetachedHandoff() bool {
+	if s == nil {
+		return false
+	}
+	return s.unverifiableHandoff.Load()
+}
+
+// ReleaseUnverifiableHandoff explicitly unblocks a cleanup goroutine parked on
+// an unverifiable no-kqueue opaque handoff (e.g. during explicit shutdown or
+// test teardown recovery, P2-A).
+func (s *Session) ReleaseUnverifiableHandoff() {
+	if s == nil || s.unverifiableReleaseCh == nil {
+		return
+	}
+	s.unverifiableReleaseOnce.Do(func() {
+		close(s.unverifiableReleaseCh)
+	})
 }
 
 // InstanceID returns the unique monotonic identifier of this Session instance.
@@ -1210,17 +1236,15 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 	go func() {
 		defer close(waitDone)
 		_ = cmd.Wait()
-		// P1-3 (POSIX kernel guarantee): The kernel has ALREADY closed all of
+		// P1-A (POSIX kernel guarantee): The kernel has ALREADY closed all of
 		// rootPID's FDs before waitpid() returns. If outR still has a live
 		// writer (POLLHUP absent) or inW still has a live reader, a detached
-		// descendant inherited the LSP stdio pipes! Mark detachedPipeHandoff
-		// ONLY when the child closed the sentinel pipe FD (close_fds=True, so
-		// sentinelEOF cannot track its lifetime); sentinel-inheriting detached
-		// children remain tracked by sentinelEOF and release cleanly on exit!
+		// descendant inherited the LSP stdio pipes! ALWAYS record an
+		// independent unverified stdio handoff and attempt positive pipe-FD
+		// receiver identification (NEVER bypassed by historical siblings or
+		// unrelated FD 3 sentinel holders!).
 		if tree != nil && (procutil.PipeHasLiveWriter(outR) || procutil.PipeHasLiveReader(inW)) {
-			if !tree.SentinelHasLiveWriter() {
-				tree.MarkDetachedPipeHandoff()
-			}
+			tree.ObserveDetachedStdioHandoff(outR, inW)
 			tree.SnapshotDescendants()
 		}
 		<-stderrDone
@@ -1267,13 +1291,25 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 			}
 			<-stdoutEOF
 			<-snapDone
-			// P1-3 & P1-A: Fail closed on ProcessUnknown — NEVER release generation
-			// shared refs while an in-flight snapshot or process/env status is
-			// indeterminate! Use bounded backoff on ProcessUnknown instead of tight 25ms spin.
+			// P1-3, P1-A, P2-A: Fail closed on ProcessUnknown — NEVER release
+			// generation shared refs while an in-flight snapshot or process/env
+			// status is indeterminate! When a post-exit scan confirms an
+			// unverifiable no-kqueue opaque stdio handoff, surface a structured
+			// warning and park cleanly on unverifiableReleaseCh (zero busy
+			// 250ms polling!).
 			backoff := 25 * time.Millisecond
 			for tree != nil {
 				st := tree.AliveStatus()
 				if st == procutil.ProcessDead {
+					break
+				}
+				if st == procutil.ProcessUnknown && tree.IsUnverifiableStdioHandoff() {
+					if !s.unverifiableHandoff.Swap(true) {
+						s.appendLog("WARNING: unverifiable detached stdio handoff on no-kqueue host; keeping shared tool refs held without busy polling until explicit session recovery")
+					}
+					if s.unverifiableReleaseCh != nil {
+						<-s.unverifiableReleaseCh
+					}
 					break
 				}
 				if st == procutil.ProcessAlive {
