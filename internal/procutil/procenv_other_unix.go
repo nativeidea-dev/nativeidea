@@ -79,6 +79,7 @@ func findProcsHoldingPipesFastOS(_ context.Context, _ int, _ string, _, _ *os.Fi
 func findProcsHoldingPipesOS(_ context.Context, _ int, _ string, _, _ *os.File, _ map[int]unixProcInfo) (pipeEndpointHolders, error) {
 	res := newPipeEndpointHolders()
 	res.incomplete = true
+	res.incompleteGeneral = true
 	return res, nil
 }
 

@@ -194,7 +194,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		if errno != 0 {
 			if errno == unix.EPERM || errno == unix.EACCES {
 				if info, ok, lErr := lookupUnixProc(pid); lErr == nil && ok && info.uid == selfUID && darwinStartAtOrAfterRoot(info.start, rootStart) {
-					res.incomplete = true
+					res.markIncompletePID(pid, info.start)
 				}
 			}
 			continue
@@ -234,7 +234,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 					res.inHolders[pid] = h
 				}
 			} else if errors.Is(lErr, unix.EPERM) || errors.Is(lErr, unix.EACCES) {
-				res.incomplete = true
+				res.markIncompletePID(pid, "")
 			}
 		}
 	}
@@ -279,7 +279,7 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		fdBuf, count, errno = darwinListFDs(pid, fdBuf)
 		if errno != 0 {
 			if errno == unix.EPERM || errno == unix.EACCES {
-				res.incomplete = true
+				res.markIncompletePID(pid, info.start)
 			}
 			continue
 		}

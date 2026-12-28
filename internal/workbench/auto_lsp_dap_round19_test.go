@@ -695,3 +695,17 @@ time.sleep(10.0)
 		}
 	})
 }
+
+// TestNineteenNoKqueueRound6P1_02GrandchildProcessTree runs
+// TestAutoSyncRound6P1_02GrandchildProcessTreeAndSharedRefProtection with macOS
+// kqueue explicitly disabled (simulating Linux !hasKernelTracker) so same-PGID
+// grandchild teardown on RevokeTrust never deadlocks in session.go:1430!
+func TestNineteenNoKqueueRound6P1_02GrandchildProcessTree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix no-kqueue Round-6 grandchild teardown test")
+	}
+	restore := procutil.SetDisableProcTrackerForTest(true)
+	defer restore()
+
+	TestAutoSyncRound6P1_02GrandchildProcessTreeAndSharedRefProtection(t)
+}

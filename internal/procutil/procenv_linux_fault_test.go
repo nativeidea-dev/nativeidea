@@ -252,6 +252,45 @@ func TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES(t *testing.T) {
 			t.Fatal("P1-1 violated: readlink+stat EACCES did not set fastRes.incomplete=true")
 		}
 	})
+
+	t.Run("do-exit-zombie-EACCES-not-treated-as-live-incomplete", func(t *testing.T) {
+		linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+			if pid == candPID {
+				return selfUID, true, nil
+			}
+			return 0, false, nil
+		}
+		linuxReadStatFn = func(pid int) ([]byte, error) {
+			if pid == candPID {
+				// Process already transitioned to Z (zombie) after exit_mm() EACCES!
+				return []byte("900001 (worker) Z 1 900001 900001 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20000 0 0\n"), nil
+			}
+			return nil, os.ErrNotExist
+		}
+		linuxReadlinkFDFn = func(pid int, fdName string) (string, error) {
+			if pid == candPID && fdName == "1" {
+				return "", syscall.EACCES
+			}
+			return "", os.ErrNotExist
+		}
+		linuxReadFDInfoFn = func(int, string) ([]byte, error) { return nil, os.ErrNotExist }
+
+		fullRes, err := findProcsHoldingPipesOS(context.Background(), rootPID, "19999", outR, nil, procs)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesOS err = %v", err)
+		}
+		if fullRes.incomplete {
+			t.Fatal("do_exit zombie EACCES should not mark fullRes.incomplete=true")
+		}
+
+		fastRes, err := findProcsHoldingPipesFastOS(context.Background(), rootPID, "19999", outR, nil)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesFastOS err = %v", err)
+		}
+		if fastRes.incomplete {
+			t.Fatal("do_exit zombie EACCES should not mark fastRes.incomplete=true")
+		}
+	})
 }
 
 func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {

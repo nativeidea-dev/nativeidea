@@ -276,7 +276,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		markIncompleteIfCandidate := func(fdErr error) {
 			info, ok, lErr := linuxParseProcStatErr(pidStr)
 			if shouldMarkLinuxFDIncomplete(fdErr, info.uid, selfUID, info.start, rootStart, ok, lErr) {
-				res.incomplete = true
+				res.markIncompletePID(pid, info.start)
 			}
 		}
 		checkFD := func(fdName string) {
@@ -316,7 +316,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		}
 		tgid, ok, tgidErr := linuxProcTGIDErr(pid)
 		if tgidErr != nil {
-			res.incomplete = true
+			res.markIncompletePID(pid, "")
 			continue
 		}
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
@@ -326,14 +326,14 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		if outFD != "" {
 			m, fdErr := linuxFDHasPeerAccessModeErr(pid, outFD, true)
 			if fdErr != nil {
-				res.incomplete = true
+				markIncompleteIfCandidate(fdErr)
 			}
 			outMatched = m
 		}
 		if inFD != "" {
 			m, fdErr := linuxFDHasPeerAccessModeErr(pid, inFD, false)
 			if fdErr != nil {
-				res.incomplete = true
+				markIncompleteIfCandidate(fdErr)
 			}
 			inMatched = m
 		}
@@ -349,7 +349,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 				res.inHolders[pid] = h
 			}
 		} else if lErr != nil && !isLinuxNotExistErr(lErr) {
-			res.incomplete = true
+			res.markIncompletePID(pid, "")
 		}
 	}
 	return res, nil
@@ -388,17 +388,30 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		}
 		tgid, ok, tgidErr := linuxProcTGIDErr(pid)
 		if tgidErr != nil {
-			res.incomplete = true
+			res.markIncompletePID(pid, info.start)
 			continue
 		}
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
+		pidStr := strconv.Itoa(pid)
+		markFullIncomplete := func(fdErr error) {
+			if fdErr == nil || isLinuxNotExistErr(fdErr) {
+				return
+			}
+			// On Linux, a SIGKILL'd process mid-do_exit() can transiently return
+			// EACCES on /proc/<pid>/fd during exit_mm() right before turning
+			// into a zombie ('Z') or disappearing (ENOENT). Re-check /proc/<pid>/stat:
+			// if the process is ALREADY confirmed dead/zombie (ok==false && lErr==nil),
+			// do not treat the do_exit() teardown race as a live inaccessible process!
+			if _, stillLive, lErr := linuxParseProcStatErr(pidStr); lErr == nil && !stillLive {
+				return
+			}
+			res.markIncompletePID(pid, info.start)
+		}
 		entries, err := linuxReadFDDirFn(pid)
 		if err != nil {
-			if !isLinuxNotExistErr(err) {
-				res.incomplete = true
-			}
+			markFullIncomplete(err)
 			continue
 		}
 		outMatched, inMatched := false, false
@@ -406,15 +419,13 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 			name := ent.Name()
 			target, rErr := linuxReadlinkFDFn(pid, name)
 			if rErr != nil {
-				if !isLinuxNotExistErr(rErr) {
-					res.incomplete = true
-				}
+				markFullIncomplete(rErr)
 				continue
 			}
 			if hasOut && !outMatched && target == outLink {
 				m, fdErr := linuxFDHasPeerAccessModeErr(pid, name, true)
 				if fdErr != nil {
-					res.incomplete = true
+					markFullIncomplete(fdErr)
 				} else if m {
 					outMatched = true
 				}
@@ -422,7 +433,7 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 			if hasIn && !inMatched && target == inLink {
 				m, fdErr := linuxFDHasPeerAccessModeErr(pid, name, false)
 				if fdErr != nil {
-					res.incomplete = true
+					markFullIncomplete(fdErr)
 				} else if m {
 					inMatched = true
 				}
