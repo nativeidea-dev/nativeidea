@@ -1614,10 +1614,14 @@ func (w *workbench) searchEverywherePreview(cx *core.Scope, tree *projectTree, a
 			for _, tab := range w.allTabs() {
 				if sameEditorPath(tab.path.Get(), m.previewPath) {
 					tab.version.Get()
-					docSig.Set(&previewDoc{
+					next := previewDoc{
 						path: m.previewPath, display: m.previewDisplay, text: tab.text,
 						line: m.previewLine, col: m.previewCol, endCol: m.previewEndCol,
-					})
+					}
+					if prev := docSig.GetUntracked(); prev != nil && *prev == next {
+						return
+					}
+					docSig.Set(&next)
 					return
 				}
 			}

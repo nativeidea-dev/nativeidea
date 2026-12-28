@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
@@ -57,6 +58,7 @@ type projectTree struct {
 	structure          *structureState
 	goService          *core.Signal[*goSession]
 	goLastErr          *core.Signal[string]
+	goStartAttempts    atomic.Int64
 	goSDKVersion       *core.Signal[string]
 	pythonSDK          *core.Signal[workspace.PythonInterpreter]
 	pythonSDKRequest   uint64

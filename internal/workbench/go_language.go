@@ -89,9 +89,10 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 	if tree.lsp != nil && tree.lsp.isManuallyStopped("gopls") {
 		return nil
 	}
-	if active := tree.goService.Get(); active != nil {
+	if active := tree.goService.GetUntracked(); active != nil {
 		return active
 	}
+	tree.goStartAttempts.Add(1)
 	if tree.goLastErr != nil {
 		tree.goLastErr.Set("")
 	}
@@ -140,7 +141,7 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 				mgr.ConfirmVersionHealthy("gopls", managedVer)
 			}
 			w.cx.Post(func() {
-				if tree.ctx.Err() == nil && tree.goService.Get() == s {
+				if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
 					s.running.Set(true)
 				}
 			})
@@ -151,15 +152,24 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 			}
 			errMsg := s.err.Error()
 			w.cx.Post(func() {
-				if tree.ctx.Err() == nil && tree.goLastErr != nil {
-					tree.goLastErr.Set(errMsg)
+				if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
+					if tree.goLastErr != nil {
+						tree.goLastErr.Set(errMsg)
+					}
+					tree.goService.Set(nil)
+					if len(tree.problems.reports.GetUntracked()) > 0 {
+						tree.problems.reports.Set(map[string]goProblemFile{})
+					}
 				}
 			})
+			return
 		}
 		w.cx.Post(func() {
-			if tree.ctx.Err() == nil && tree.goService.Get() == s {
+			if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
 				tree.goService.Set(nil)
-				tree.problems.reports.Set(map[string]goProblemFile{})
+				if len(tree.problems.reports.GetUntracked()) > 0 {
+					tree.problems.reports.Set(map[string]goProblemFile{})
+				}
 			}
 		})
 	}()
@@ -183,7 +193,9 @@ func (w *workbench) stopGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
-		tree.problems.reports.Set(map[string]goProblemFile{})
+		if len(tree.problems.reports.GetUntracked()) > 0 {
+			tree.problems.reports.Set(map[string]goProblemFile{})
+		}
 	}
 	if tree.lsp != nil {
 		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
@@ -224,7 +236,9 @@ func (w *workbench) restartGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
-		tree.problems.reports.Set(map[string]goProblemFile{})
+		if len(tree.problems.reports.GetUntracked()) > 0 {
+			tree.problems.reports.Set(map[string]goProblemFile{})
+		}
 	}
 	w.startGoSession(tree)
 	if tree.lsp != nil {

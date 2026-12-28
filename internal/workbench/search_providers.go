@@ -249,9 +249,12 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 			}
 		}
 		ctx, snapshot := cx.Context(), w.goDocuments(tree)
-		session := w.startGoSession(tree)
 		results.loading.Set(localIndex.GetUntracked() == nil)
 		cx.AfterFunc(120*time.Millisecond, func() {
+			if ctx.Err() != nil || w.project.GetUntracked() != tree {
+				return
+			}
+			session := w.startGoSession(tree)
 			go func() {
 				client, err := session.wait(ctx)
 				if err == nil {

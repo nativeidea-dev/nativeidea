@@ -410,3 +410,69 @@ func TestSearchEverywhereIncludeNonProjectFindsExternalFilesAndClasses(t *testin
 	app.Press("role:tab Classes")
 	app.WaitForGone("role:option OrbExternalClass >> nth=0", uiWait)
 }
+
+// TestMissingGoplsDoesNotSpinReactiveEffects ensures that when gopls is absent
+// (as on Linux CI runners and user machines without Go tools installed), opening
+// a trusted Go editor (go_auto_import) and querying Search Everywhere
+// (goSymbolSearch + searchEverywherePreview) does not enter an infinite
+// tree.goService / problems.reports reactive spin loop.
+func TestMissingGoplsDoesNotSpinReactiveEffects(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless test isolates PATH/HOME/GOPATH")
+	}
+	emptyDir := t.TempDir()
+	t.Setenv("PATH", emptyDir)
+	t.Setenv("GOBIN", emptyDir)
+	t.Setenv("GOPATH", emptyDir)
+	t.Setenv("HOME", emptyDir)
+	t.Setenv("USERPROFILE", emptyDir)
+
+	root := filepath.Join(t.TempDir(), "no-gopls-se")
+	writeSearchFixture(t, root, "go.mod", "module example.com/nogopls\n\ngo 1.24\n")
+	writeSearchFixture(t, root, "service.go", "package main\n\ntype Service struct{}\n\nfunc NewService() *Service { return nil }\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1240, 780))
+
+	app.WaitFor("id:folder-entries", uiWait)
+	app.Post(func() {
+		w.openFile(w.project.Get().root, "service.go", false)
+	})
+	app.WaitFor("id:document-editor >> text:func NewService", uiWait)
+	app.Post(func() { w.focusActiveEditor() })
+	app.WaitUntil(uiWait, func() bool { return app.Find("label:Code editor").Focused })
+
+	// Open Search Everywhere, type a query that triggers goSymbolSearch, wait
+	// past the 120ms debounce, and toggle the preview pane ON/OFF.
+	app.Press("id:navigate.searchEverywhere")
+	app.WaitFor(actionQuery, uiWait)
+	app.Type(actionQuery, "Service")
+	app.Advance(250 * time.Millisecond)
+	app.WaitFor("role:option Service >> nth=0", uiWait)
+	app.WaitFor("role:option service.go >> nth=0", uiWait)
+	app.WaitFor("role:option NewService >> nth=0", uiWait)
+	app.Press("id:find-action.preview")
+	app.WaitFor("id:find-action.previewPane", uiWait)
+	app.Press("id:find-action.preview")
+	app.WaitForGone("id:find-action.previewPane", uiWait)
+	app.Key("Escape")
+	app.WaitForGone(actionQuery, uiWait)
+
+	// Wait for the gopls start attempt(s) to settle and fail cleanly.
+	tree := w.project.GetUntracked()
+	app.WaitUntil(uiWait, func() bool {
+		return tree.goService.GetUntracked() == nil && tree.goLastErr.GetUntracked() != ""
+	})
+	app.Advance(300 * time.Millisecond)
+
+	if attempts := tree.goStartAttempts.Load(); attempts == 0 || attempts > 5 {
+		t.Fatalf("expected bounded gopls start attempts (1..5) without reactive spin loop, got %d", attempts)
+	}
+}
