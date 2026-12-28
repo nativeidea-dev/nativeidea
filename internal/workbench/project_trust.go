@@ -239,8 +239,21 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		tree.stopTools()
 		tree.tools, tree.stopTools = nil, nil
 		tree.trusted.Set(false)
+		if active := tree.goService.GetUntracked(); active != nil {
+			if active.cancel != nil {
+				active.cancel()
+			}
+			active.running.Set(false)
+		}
 		tree.goService.Set(nil)
-		tree.problems.reports.Set(map[string]goProblemFile{})
+		if tree.goSessionGen != nil {
+			tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+		}
+		if tree.problems != nil {
+			clear(tree.problems.lastSeq)
+			tree.problems.lastSeqGen = 0
+			tree.problems.reports.Set(map[string]goProblemFile{})
+		}
 		tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 		for _, tab := range tree.terminals.tabs.GetUntracked() {
 			w.closeTerminal(tree, tab)

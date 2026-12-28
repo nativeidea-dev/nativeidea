@@ -21,6 +21,7 @@ type linuxProcStatParsed struct {
 	pid   int
 	ppid  int
 	pgid  int
+	sid   int
 	start string
 }
 
@@ -35,7 +36,7 @@ func parseLinuxProcStatBytes(pid int, b []byte) (linuxProcStatParsed, bool) {
 		return linuxProcStatParsed{}, false
 	}
 	fields := strings.Fields(string(b[idx+2:]))
-	// Field 3 (state)=fields[0], field 4 (ppid)=fields[1], field 5 (pgrp)=fields[2], field 22 (starttime)=fields[19].
+	// Field 3 (state)=fields[0], field 4 (ppid)=fields[1], field 5 (pgrp)=fields[2], field 6 (session)=fields[3], field 22 (starttime)=fields[19].
 	if len(fields) <= 19 {
 		return linuxProcStatParsed{}, false
 	}
@@ -44,13 +45,15 @@ func parseLinuxProcStatBytes(pid int, b []byte) (linuxProcStatParsed, bool) {
 	}
 	ppid, err1 := strconv.Atoi(fields[1])
 	pgid, err2 := strconv.Atoi(fields[2])
-	if err1 != nil || err2 != nil {
+	sid, err3 := strconv.Atoi(fields[3])
+	if err1 != nil || err2 != nil || err3 != nil {
 		return linuxProcStatParsed{}, false
 	}
 	return linuxProcStatParsed{
 		pid:   pid,
 		ppid:  ppid,
 		pgid:  pgid,
+		sid:   sid,
 		start: fields[19],
 	}, true
 }
@@ -188,9 +191,25 @@ func linuxEnvironHasExact(envBytes, needle []byte) bool {
 	return false
 }
 
-func linuxEnvironHasKeyPrefix(envBytes, prefix []byte) bool {
+// linuxEnvironHasOtherSessionToken reports whether envBytes contains a NON-EMPTY
+// NATIVEIDEA_TOOL_SESSION_ID value (excluding empty `NATIVEIDEA_TOOL_SESSION_ID=`,
+// P1-1!).
+func linuxEnvironHasOtherSessionToken(envBytes, prefix []byte) bool {
 	for _, entry := range bytes.Split(envBytes, []byte{0}) {
 		if bytes.HasPrefix(entry, prefix) {
+			if len(bytes.TrimSpace(entry[len(prefix):])) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// linuxEnvironHasEmptySessionKey reports whether envBytes explicitly carries an
+// empty `NATIVEIDEA_TOOL_SESSION_ID=` entry (scrubbed/cleared value, P1-1).
+func linuxEnvironHasEmptySessionKey(envBytes, prefix []byte) bool {
+	for _, entry := range bytes.Split(envBytes, []byte{0}) {
+		if bytes.HasPrefix(entry, prefix) && len(bytes.TrimSpace(entry[len(prefix):])) == 0 {
 			return true
 		}
 	}
@@ -203,10 +222,6 @@ func linuxEnvironHasKeyPrefix(envBytes, prefix []byte) bool {
 //   - ppid is absent from procs (parent just exited mid-snapshot), or
 //   - ppid is a boot-time subreaper (e.g. systemd --user: parent.ppid == 1 and
 //     parent started strictly before rootStart).
-//
-// Non-orphan children of live parallel processes (e.g. another test binary's
-// `env -i` subprocess) return false so parallel test packages cannot cause
-// false opaque holds!
 func isLinuxOrphanCandidate(ppid int, parentPPID int, parentStart string, parentExists bool, rootStart string) bool {
 	if ppid <= 1 {
 		return true
@@ -217,14 +232,67 @@ func isLinuxOrphanCandidate(ppid int, parentPPID int, parentStart string, parent
 	return parentPPID == 1 && !linuxStartAtOrAfterRoot(parentStart, rootStart)
 }
 
-// isLinuxEnvironOpaque reports whether a live same-UID non-matching orphan
-// process started at/after root cannot be ruled out as a stripped/opaque
-// detached descendant during no-kqueue handoff verification:
+// isLinuxDetachedOrSubreaperCandidate walks the Linux parent chain to arbitrary
+// depth so BOTH direct orphans (ppid == 1), boot-time subreapers (systemd --user),
+// AND nested subreaper branches (ppid != 1, e.g. container/systemd/PR_SET_CHILD_SUBREAPER
+// where a detached child's pgid or sid differs from its pre-root adopter) are
+// detected, while still excluding normal in-PGID children of unrelated pre-root
+// parallel processes (such as parallel `go test` packages, P1-1!).
+func isLinuxDetachedOrSubreaperCandidate(info linuxProcStatParsed, procs map[int]linuxProcStatParsed, selfPID, rootPID int, rootStart string) bool {
+	cur := info
+	visited := make(map[int]bool, 8)
+	for range 64 {
+		if cur.ppid <= 1 {
+			return true
+		}
+		if cur.ppid == selfPID {
+			return false
+		}
+		if cur.ppid == rootPID {
+			return true
+		}
+		if visited[cur.ppid] {
+			return false
+		}
+		visited[cur.ppid] = true
+		parent, ok := procs[cur.ppid]
+		if !ok {
+			return true
+		}
+		if !linuxStartAtOrAfterRoot(parent.start, rootStart) {
+			if parent.ppid <= 1 {
+				return true
+			}
+			// Nested subreaper of arbitrary depth: detached descendant entered
+			// its own PGID or session (setsid/setpgid) distinct from adopter.
+			if cur.pgid != parent.pgid {
+				return true
+			}
+			if cur.sid != 0 && parent.sid != 0 && cur.sid != parent.sid {
+				return true
+			}
+			return false
+		}
+		cur = parent
+	}
+	return false
+}
+
+// isLinuxEnvironOpaque reports whether a live same-UID non-matching process
+// started at/after root cannot be ruled out as a stripped/opaque detached
+// descendant during no-kqueue handoff verification:
+//   - Empty `NATIVEIDEA_TOOL_SESSION_ID=` value (ALWAYS opaque regardless of PPID, P1-1!),
 //   - Unreadable /proc/<pid>/environ (EACCES/EPERM/other non-ENOENT error),
 //   - Completely empty/scrubbed environ (e.g. os.execve(..., {})), or
-//   - Orphaned detached process lacking any NativeIDEA session token.
+//   - Detached/orphan/subreaper process lacking any non-empty NativeIDEA session token.
 func isLinuxEnvironOpaque(envBytes []byte, envErr error, isOrphan bool, sessionKeyPrefix []byte, procStart, rootStart string) bool {
-	if !isOrphan || !linuxStartAtOrAfterRoot(procStart, rootStart) {
+	if !linuxStartAtOrAfterRoot(procStart, rootStart) {
+		return false
+	}
+	if envErr == nil && linuxEnvironHasEmptySessionKey(envBytes, sessionKeyPrefix) {
+		return true
+	}
+	if !isOrphan {
 		return false
 	}
 	if envErr != nil {
@@ -233,7 +301,7 @@ func isLinuxEnvironOpaque(envBytes []byte, envErr error, isOrphan bool, sessionK
 	if len(bytes.Trim(envBytes, "\x00")) == 0 {
 		return true
 	}
-	if !linuxEnvironHasKeyPrefix(envBytes, sessionKeyPrefix) {
+	if !linuxEnvironHasOtherSessionToken(envBytes, sessionKeyPrefix) {
 		return true
 	}
 	return false

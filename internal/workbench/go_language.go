@@ -28,6 +28,7 @@ const (
 )
 
 type goSession struct {
+	gen      uint64
 	ready    chan struct{}
 	client   *gols.Client
 	err      error
@@ -97,7 +98,7 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 		tree.goLastErr.Set("")
 	}
 	sessionCtx, cancel := context.WithCancel(ctx)
-	s := &goSession{ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
+	s := &goSession{gen: tree.goSessionSeq.Add(1), ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
 	settings := tree.root.GoSettings()
 	goplsExecutable := w.resolveGoplsExecutable(tree)
 	mgr := w.toolchainManager()
@@ -193,8 +194,15 @@ func (w *workbench) stopGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
-		if len(tree.problems.reports.GetUntracked()) > 0 {
-			tree.problems.reports.Set(map[string]goProblemFile{})
+		if tree.goSessionGen != nil {
+			tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+		}
+		if tree.problems != nil {
+			clear(tree.problems.lastSeq)
+			tree.problems.lastSeqGen = 0
+			if len(tree.problems.reports.GetUntracked()) > 0 {
+				tree.problems.reports.Set(map[string]goProblemFile{})
+			}
 		}
 	}
 	if tree.lsp != nil {
@@ -214,6 +222,9 @@ func (w *workbench) startGoSessionExplicit(tree *projectTree) {
 		tree.goLastErr.Set("")
 	}
 	w.startGoSession(tree)
+	if tree.goSessionGen != nil {
+		tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+	}
 	if tree.lsp != nil {
 		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
 	}
@@ -236,9 +247,16 @@ func (w *workbench) restartGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
-		if len(tree.problems.reports.GetUntracked()) > 0 {
-			tree.problems.reports.Set(map[string]goProblemFile{})
+		if tree.problems != nil {
+			clear(tree.problems.lastSeq)
+			tree.problems.lastSeqGen = 0
+			if len(tree.problems.reports.GetUntracked()) > 0 {
+				tree.problems.reports.Set(map[string]goProblemFile{})
+			}
 		}
+	}
+	if tree.goSessionGen != nil {
+		tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
 	}
 	w.startGoSession(tree)
 	if tree.lsp != nil {

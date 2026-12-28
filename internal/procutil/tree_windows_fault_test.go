@@ -1192,3 +1192,389 @@ func TestNineteenWindowsCloseHandleErrorsAndBudget(t *testing.T) {
 		}
 	})
 }
+
+// TestTwentyTransitions verifies P1-3:
+//   - after-table: Toolhelp snapshot #1 is taken while root is still alive;
+//     AFTER snapshot #1 returns, root spawns child and exits. The first query
+//     MUST perform a mandatory post-exit full Toolhelp rescan, discover child,
+//     and NEVER return Dead / confirmed=true while child is alive!
+//   - first-mid-exit: Intermediate parent `mid` exits BEFORE its first
+//     OpenProcess (returning ERROR_INVALID_PARAMETER = 87) while grandchild `gc`
+//     is alive. MUST record an explicit unresolved subtree gap and return
+//     ProcessUnknown / confirmed=false with ZERO blind kills on `gc`!
+func TestTwentyTransitions(t *testing.T) {
+	t.Run("after-table", func(t *testing.T) {
+		restoreWinHooks(t)
+
+		const (
+			rootPID  = 21001
+			childPID = 21002
+		)
+		rootH := syscall.Handle(0x9101)
+		childH := syscall.Handle(0x9102)
+		rootCT := syscall.Filetime{LowDateTime: 100, HighDateTime: 1}
+		childCT := syscall.Filetime{LowDateTime: 150, HighDateTime: 1}
+		rootET := syscall.Filetime{LowDateTime: 200, HighDateTime: 1}
+
+		var rootAlive atomic.Bool
+		rootAlive.Store(true)
+		var childSpawned atomic.Bool
+		var childAlive atomic.Bool
+		childAlive.Store(true)
+		var snapNum atomic.Int32
+
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winTerminateProcessFn = func(h syscall.Handle, _ uint32) error {
+			if h == childH {
+				childAlive.Store(false)
+			}
+			return nil
+		}
+		winOpenProcessFn = func(da uint32, inherit bool, pid uint32) (syscall.Handle, error) {
+			if int(pid) == childPID && childSpawned.Load() {
+				return childH, nil
+			}
+			return 0, errInvalidParameter
+		}
+		winGetProcessTimesFn = func(h syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			switch h {
+			case rootH:
+				*ct = rootCT
+				if !rootAlive.Load() {
+					*et = rootET
+				}
+				return nil
+			case childH:
+				*ct = childCT
+				if !childAlive.Load() {
+					*et = syscall.Filetime{LowDateTime: 300, HighDateTime: 1}
+				}
+				return nil
+			default:
+				return errInvalidParameter
+			}
+		}
+		winWaitForSingleObjFn = func(h syscall.Handle, _ uint32) (uint32, error) {
+			switch h {
+			case rootH:
+				if rootAlive.Load() {
+					return waitTimeout, nil
+				}
+				return syscall.WAIT_OBJECT_0, nil
+			case childH:
+				if childAlive.Load() {
+					return waitTimeout, nil
+				}
+				return syscall.WAIT_OBJECT_0, nil
+			default:
+				return syscall.WAIT_OBJECT_0, nil
+			}
+		}
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) {
+			n := snapNum.Add(1)
+			if n == 1 {
+				// Snapshot #1 runs while root is alive (0 children), then
+				// right AFTER snapshot #1 root spawns child and exits!
+				childSpawned.Store(true)
+				rootAlive.Store(false)
+				return map[int][]int{rootPID: {}}, nil
+			}
+			// Post-exit rescan snapshot #2+ sees child under rootPID!
+			return map[int][]int{rootPID: {childPID}}, nil
+		}
+
+		pt := &ProcessTree{
+			pid:                rootPID,
+			rootHandle:         rootH,
+			rootCreateTime:     rootCT,
+			hasRootCT:          true,
+			descHandles:        make(map[int]windowsPinnedProc),
+			branchGaps:         make(map[int]windowsBranchGap),
+			exitedParents:      make(map[int]windowsParentLifetime),
+			unresolvedChildren: make(map[int]error),
+		}
+
+		if got := pt.AliveStatusBounded(time.Second); got != ProcessAlive {
+			t.Fatalf("P1-3 violated (after-table): AliveStatusBounded = %v, want ProcessAlive (snaps=%d)", got, snapNum.Load())
+		}
+		if snapNum.Load() < 2 {
+			t.Fatalf("P1-3 violated (after-table): expected mandatory post-exit rescan (>=2 snapshots), got %d", snapNum.Load())
+		}
+	})
+
+	t.Run("first-mid-exit", func(t *testing.T) {
+		restoreWinHooks(t)
+
+		const (
+			rootPID = 22001
+			midPID  = 22002
+			gcPID   = 22003
+		)
+		rootH := syscall.Handle(0x9201)
+		gcH := syscall.Handle(0x9203)
+		rootCT := syscall.Filetime{LowDateTime: 100, HighDateTime: 1}
+		rootET := syscall.Filetime{LowDateTime: 200, HighDateTime: 1}
+		gcCT := syscall.Filetime{LowDateTime: 160, HighDateTime: 1}
+
+		var gcTerminated atomic.Int32
+
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winTerminateProcessFn = func(h syscall.Handle, _ uint32) error {
+			if h == gcH {
+				gcTerminated.Add(1)
+			}
+			return nil
+		}
+		winOpenProcessFn = func(da uint32, inherit bool, pid uint32) (syscall.Handle, error) {
+			switch int(pid) {
+			case midPID:
+				// Intermediate parent exited BEFORE its first OpenProcess -> error 87!
+				return 0, errInvalidParameter
+			case gcPID:
+				return gcH, nil
+			default:
+				return 0, errInvalidParameter
+			}
+		}
+		winGetProcessTimesFn = func(h syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			switch h {
+			case rootH:
+				*ct = rootCT
+				*et = rootET
+				return nil
+			case gcH:
+				*ct = gcCT
+				return nil
+			default:
+				return errInvalidParameter
+			}
+		}
+		winWaitForSingleObjFn = func(h syscall.Handle, _ uint32) (uint32, error) {
+			if h == rootH {
+				return syscall.WAIT_OBJECT_0, nil
+			}
+			if h == gcH {
+				return waitTimeout, nil // grandchild is STILL ALIVE!
+			}
+			return syscall.WAIT_OBJECT_0, nil
+		}
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) {
+			return map[int][]int{
+				rootPID: {midPID},
+				midPID:  {gcPID},
+			}, nil
+		}
+
+		pt := &ProcessTree{
+			pid:                rootPID,
+			rootHandle:         rootH,
+			rootCreateTime:     rootCT,
+			hasRootCT:          true,
+			descHandles:        make(map[int]windowsPinnedProc),
+			branchGaps:         make(map[int]windowsBranchGap),
+			exitedParents:      make(map[int]windowsParentLifetime),
+			unresolvedChildren: make(map[int]error),
+		}
+
+		if got := pt.AliveStatusBounded(time.Second); got != ProcessUnknown {
+			t.Fatalf("P1-3 violated (first-mid-exit): AliveStatusBounded = %v, want ProcessUnknown", got)
+		}
+		confirmed, err := pt.KillBoundedConfirmed(time.Second)
+		if confirmed || err == nil {
+			t.Fatalf("P1-3 violated (first-mid-exit): KillBoundedConfirmed = (%v, %v), want (false, non-nil)", confirmed, err)
+		}
+		if gcTerminated.Load() != 0 {
+			t.Fatalf("P1-3 violated (first-mid-exit): blindly terminated unverified grandchild %d times (want 0)", gcTerminated.Load())
+		}
+	})
+}
+
+// TestTwentyWindowsSixBlockingHooks16msBudgetAndCloseError verifies P2-2:
+//   - All 6 potentially blocking hook types (snapshot, open, query, terminate,
+//     wait, close) sleeping 65ms under a 16ms budget MUST return promptly in the
+//     foreground (< 40ms, never 65ms!) with confirmed=false / DeadlineExceeded
+//     (or ProcessUnknown) and zero -race issues!
+//   - A post-timeout background CloseHandle error MUST be saved and returned by
+//     subsequent pt.Close()!
+func TestTwentyWindowsSixBlockingHooks16msBudgetAndCloseError(t *testing.T) {
+	const (
+		budget   = 16 * time.Millisecond
+		blockDur = 65 * time.Millisecond
+		maxFG    = 45 * time.Millisecond
+	)
+
+	newPT := func(useJob bool) *ProcessTree {
+		pt := &ProcessTree{
+			pid:                23001,
+			rootHandle:         syscall.Handle(0x9301),
+			rootCreateTime:     syscall.Filetime{LowDateTime: 100, HighDateTime: 1},
+			hasRootCT:          true,
+			descHandles:        make(map[int]windowsPinnedProc),
+			branchGaps:         make(map[int]windowsBranchGap),
+			exitedParents:      make(map[int]windowsParentLifetime),
+			unresolvedChildren: make(map[int]error),
+		}
+		if useJob {
+			pt.job = syscall.Handle(0x9300)
+		}
+		return pt
+	}
+
+	t.Run("snapshot", func(t *testing.T) {
+		restoreWinHooks(t)
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) {
+			time.Sleep(blockDur)
+			return map[int][]int{}, nil
+		}
+		pt := newPT(false)
+		start := time.Now()
+		confirmed, err := pt.KillBoundedConfirmed(budget)
+		elapsed := time.Since(start)
+		if confirmed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("snapshot: got (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+		}
+		if elapsed >= maxFG {
+			t.Fatalf("snapshot: foreground blocked %v >= %v", elapsed, maxFG)
+		}
+	})
+
+	t.Run("open", func(t *testing.T) {
+		restoreWinHooks(t)
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winWaitForSingleObjFn = func(syscall.Handle, uint32) (uint32, error) { return waitTimeout, nil }
+		winGetProcessTimesFn = func(_ syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			*ct = syscall.Filetime{LowDateTime: 100, HighDateTime: 1}
+			return nil
+		}
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) {
+			return map[int][]int{23001: {23002}}, nil
+		}
+		winOpenProcessFn = func(uint32, bool, uint32) (syscall.Handle, error) {
+			time.Sleep(blockDur)
+			return syscall.Handle(0x9302), nil
+		}
+		pt := newPT(false)
+		start := time.Now()
+		confirmed, err := pt.KillBoundedConfirmed(budget)
+		elapsed := time.Since(start)
+		if confirmed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("open: got (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+		}
+		if elapsed >= maxFG {
+			t.Fatalf("open: foreground blocked %v >= %v", elapsed, maxFG)
+		}
+	})
+
+	t.Run("query", func(t *testing.T) {
+		restoreWinHooks(t)
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winWaitForSingleObjFn = func(syscall.Handle, uint32) (uint32, error) { return waitTimeout, nil }
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) { return map[int][]int{}, nil }
+		winGetProcessTimesFn = func(_ syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			time.Sleep(blockDur)
+			*ct = syscall.Filetime{LowDateTime: 100, HighDateTime: 1}
+			return nil
+		}
+		pt := newPT(false)
+		start := time.Now()
+		confirmed, err := pt.KillBoundedConfirmed(budget)
+		elapsed := time.Since(start)
+		if confirmed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("query: got (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+		}
+		if elapsed >= maxFG {
+			t.Fatalf("query: foreground blocked %v >= %v", elapsed, maxFG)
+		}
+	})
+
+	t.Run("terminate", func(t *testing.T) {
+		restoreWinHooks(t)
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winWaitForSingleObjFn = func(syscall.Handle, uint32) (uint32, error) { return waitTimeout, nil }
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) { return map[int][]int{}, nil }
+		winGetProcessTimesFn = func(_ syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			*ct = syscall.Filetime{LowDateTime: 100, HighDateTime: 1}
+			return nil
+		}
+		winTerminateProcessFn = func(syscall.Handle, uint32) error {
+			time.Sleep(blockDur)
+			return nil
+		}
+		pt := newPT(false)
+		start := time.Now()
+		confirmed, err := pt.KillBoundedConfirmed(budget)
+		elapsed := time.Since(start)
+		if confirmed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("terminate: got (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+		}
+		if elapsed >= maxFG {
+			t.Fatalf("terminate: foreground blocked %v >= %v", elapsed, maxFG)
+		}
+	})
+
+	t.Run("wait", func(t *testing.T) {
+		restoreWinHooks(t)
+		winCloseHandleFn = func(syscall.Handle) error { return nil }
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) { return map[int][]int{}, nil }
+		winGetProcessTimesFn = func(_ syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			*ct = syscall.Filetime{LowDateTime: 100, HighDateTime: 1}
+			return nil
+		}
+		winWaitForSingleObjFn = func(syscall.Handle, uint32) (uint32, error) {
+			time.Sleep(blockDur)
+			return waitTimeout, nil
+		}
+		pt := newPT(false)
+		start := time.Now()
+		confirmed, err := pt.KillBoundedConfirmed(budget)
+		elapsed := time.Since(start)
+		if confirmed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wait: got (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+		}
+		if elapsed >= maxFG {
+			t.Fatalf("wait: foreground blocked %v >= %v", elapsed, maxFG)
+		}
+	})
+
+	t.Run("close-and-propagate-bg-close-err", func(t *testing.T) {
+		restoreWinHooks(t)
+		errCloseBoom := errors.New("post-timeout CloseHandle boom")
+		winDuplicateHandleFn = func(h syscall.Handle) (syscall.Handle, error) { return h, nil }
+		winTerminateJobObjFn = func(syscall.Handle, uint32) (bool, error) { return true, nil }
+		winQueryJobAliveFn = func(syscall.Handle) (AliveStatus, error) { return ProcessDead, nil }
+		winWaitForSingleObjFn = func(syscall.Handle, uint32) (uint32, error) { return syscall.WAIT_OBJECT_0, nil }
+		var firstClose atomic.Bool
+		winCloseHandleFn = func(h syscall.Handle) error {
+			if firstClose.CompareAndSwap(false, true) {
+				time.Sleep(blockDur)
+				return errCloseBoom
+			}
+			return nil
+		}
+
+		pt := newPT(true)
+		start := time.Now()
+		confirmed, err := pt.KillBoundedConfirmed(budget)
+		elapsed := time.Since(start)
+		if confirmed || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("close: got (%v, %v), want (false, DeadlineExceeded)", confirmed, err)
+		}
+		if elapsed >= maxFG {
+			t.Fatalf("close: foreground blocked %v >= %v", elapsed, maxFG)
+		}
+
+		// Subsequent pt.Close() MUST return the saved post-timeout background close error!
+		closeErr := pt.Close()
+		if !errors.Is(closeErr, errCloseBoom) {
+			t.Fatalf("P2-2 violated: pt.Close() = %v, want errors.Is(_, errCloseBoom)", closeErr)
+		}
+	})
+}

@@ -76,9 +76,66 @@ func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
 		pid:   parsed.pid,
 		ppid:  parsed.ppid,
 		pgid:  parsed.pgid,
+		sid:   parsed.sid,
 		uid:   uid,
 		start: parsed.start,
 	}, true, nil
+}
+
+// linuxParseProcStatKeepUIDUnknown parses /proc/<pid>/stat and /proc/<pid> UID
+// WITHOUT silently dropping non-ENOENT UID/stat EACCES/EPERM errors across the
+// full /proc scan range (P1-1!).
+func linuxParseProcStatKeepUIDUnknown(pidStr string) (unixProcInfo, bool) {
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 1 {
+		return unixProcInfo{}, false
+	}
+	b, statErr := linuxReadStatFn(pid)
+	if statErr != nil {
+		if isLinuxNotExistErr(statErr) {
+			return unixProcInfo{}, false
+		}
+		// /proc/<pid>/stat returned EACCES/EPERM: check UID; if UID also fails
+		// or matches selfUID, retain pid with uidUnknown=true so full scans
+		// mark it opaque/incomplete instead of silently dropping it!
+		uid, uidOK, uErr := linuxStatProcUIDFn(pid)
+		if uErr == nil && uidOK && uid != uint32(os.Getuid()) {
+			return unixProcInfo{}, false
+		}
+		if uErr != nil && isLinuxNotExistErr(uErr) {
+			return unixProcInfo{}, false
+		}
+		return unixProcInfo{pid: pid, uidUnknown: true}, true
+	}
+	parsed, ok := parseLinuxProcStatBytes(pid, b)
+	if !ok {
+		return unixProcInfo{}, false
+	}
+	uid, uidOK, uErr := linuxStatProcUIDFn(pid)
+	if uErr != nil {
+		if isLinuxNotExistErr(uErr) {
+			return unixProcInfo{}, false
+		}
+		return unixProcInfo{
+			pid:        parsed.pid,
+			ppid:       parsed.ppid,
+			pgid:       parsed.pgid,
+			sid:        parsed.sid,
+			uidUnknown: true,
+			start:      parsed.start,
+		}, true
+	}
+	if !uidOK {
+		return unixProcInfo{}, false
+	}
+	return unixProcInfo{
+		pid:   parsed.pid,
+		ppid:  parsed.ppid,
+		pgid:  parsed.pgid,
+		sid:   parsed.sid,
+		uid:   uid,
+		start: parsed.start,
+	}, true
 }
 
 func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
@@ -141,6 +198,7 @@ func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 		pid:   parsed.pid,
 		ppid:  parsed.ppid,
 		pgid:  parsed.pgid,
+		sid:   parsed.sid,
 		uid:   uid,
 		start: parsed.start,
 	}, true, nil
@@ -162,7 +220,7 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 		if !ent.IsDir() {
 			continue
 		}
-		info, ok := linuxParseProcStat(ent.Name())
+		info, ok := linuxParseProcStatKeepUIDUnknown(ent.Name())
 		if !ok {
 			continue
 		}
@@ -172,25 +230,31 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 }
 
 func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]unixProcInfo) (map[int]string, error) {
-	matches, _, err := findProcsBySessionTokenWithOpaqueOS(ctx, 0, "", token, procs)
-	return matches, err
+	res, err := findProcsBySessionTokenDetailedOS(ctx, 0, "", token, procs)
+	return res.matches, err
 }
 
 func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootStart, token string, procs map[int]unixProcInfo) (map[int]string, bool, error) {
+	res, err := findProcsBySessionTokenDetailedOS(ctx, rootPID, rootStart, token, procs)
+	return res.matches, res.opaqueGeneral || len(res.opaquePIDs) > 0, err
+}
+
+func findProcsBySessionTokenDetailedOS(ctx context.Context, rootPID int, rootStart, token string, procs map[int]unixProcInfo) (unixOpaqueScanResult, error) {
+	var res unixOpaqueScanResult
 	if token == "" {
-		return nil, false, nil
+		return res, nil
 	}
 	if err := runUnixEnvEnumHook(ctx); err != nil {
-		return nil, false, err
+		return res, err
 	}
 	if ctx.Err() != nil {
-		return nil, false, ctx.Err()
+		return res, ctx.Err()
 	}
 	if procs == nil {
 		var err error
 		procs, err = listUnixProcsOS(ctx)
 		if err != nil {
-			return nil, false, err
+			return res, err
 		}
 	}
 	prefixBytes := []byte(SessionEnvKey + "=")
@@ -198,45 +262,77 @@ func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootS
 	selfPID := os.Getpid()
 	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
-	matches := make(map[int]string)
-	hasOpaque := false
+	res.matches = make(map[int]string)
+	res.opaquePIDs = make(map[int]string)
+
+	parsedProcs := make(map[int]linuxProcStatParsed, len(procs))
+	for pid, info := range procs {
+		parsedProcs[pid] = linuxProcStatParsed{
+			pid:   info.pid,
+			ppid:  info.ppid,
+			pgid:  info.pgid,
+			sid:   info.sid,
+			start: info.start,
+		}
+	}
 
 	for pid, info := range procs {
 		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
 			continue
 		}
-		if info.uid != selfUID {
+		if !info.uidUnknown && info.uid != selfUID {
 			continue
 		}
-		parent, parentExists := procs[info.ppid]
-		isOrphan := isLinuxOrphanCandidate(info.ppid, parent.ppid, parent.start, parentExists, rootStart)
+		// Full-range UID/stat EACCES/EPERM outside the fast-scan PID range (P1-1!):
+		// cannot confirm PID belongs to another UID -> inspect environ or treat as opaque!
+		if info.uidUnknown {
+			if info.start != "" && !linuxStartAtOrAfterRoot(info.start, rootStart) {
+				continue
+			}
+			envBytes, err := linuxReadEnvironFn(pid)
+			if err == nil && linuxEnvironHasExact(envBytes, needleBytes) {
+				res.matches[pid] = info.start
+				continue
+			}
+			if err == nil && linuxEnvironHasOtherSessionToken(envBytes, prefixBytes) {
+				continue
+			}
+			if err != nil && isLinuxNotExistErr(err) {
+				continue
+			}
+			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
+				res.opaquePIDs[pid] = info.start
+			}
+			continue
+		}
+		isDetached := isLinuxDetachedOrSubreaperCandidate(parsedProcs[pid], parsedProcs, selfPID, rootPID, rootStart)
 		envBytes, err := linuxReadEnvironFn(pid)
 		if err != nil {
-			if isLinuxEnvironOpaque(nil, err, isOrphan, prefixBytes, info.start, rootStart) {
+			if isLinuxEnvironOpaque(nil, err, isDetached, prefixBytes, info.start, rootStart) {
 				// On Linux, a dying/zombie process mid-do_exit() can return
 				// EACCES on /proc/<pid>/environ right before becoming 'Z'/ENOENT.
 				// Re-check /proc/<pid>/stat: ignore already-dead/zombie PIDs!
 				if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
-					hasOpaque = true
+					res.opaquePIDs[pid] = info.start
 				}
 			}
 			continue
 		}
 		if linuxEnvironHasExact(envBytes, needleBytes) {
-			matches[pid] = info.start
+			res.matches[pid] = info.start
 			continue
 		}
-		if isLinuxEnvironOpaque(envBytes, nil, isOrphan, prefixBytes, info.start, rootStart) {
+		if isLinuxEnvironOpaque(envBytes, nil, isDetached, prefixBytes, info.start, rootStart) {
 			// On Linux, reading /proc/<zombie>/environ succeeds with 0 bytes
 			// (err == nil) after exit_mm() clears task->mm! Re-check stat so a
 			// just-killed zombie (e.g. our own SIGKILL'd /bin/sleep) NEVER
 			// triggers a false opaque hold!
 			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
-				hasOpaque = true
+				res.opaquePIDs[pid] = info.start
 			}
 		}
 	}
-	return matches, hasOpaque, nil
+	return res, nil
 }
 
 func linuxPipeInodeLinkForFile(f *os.File) (string, bool) {
@@ -393,7 +489,13 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID || info.uid != selfUID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID || (!info.uidUnknown && info.uid != selfUID) {
+			continue
+		}
+		if info.uidUnknown {
+			if info.start == "" || linuxStartAtOrAfterRoot(info.start, rootStart) {
+				res.markIncompletePID(pid, info.start)
+			}
 			continue
 		}
 		if !linuxStartAtOrAfterRoot(info.start, rootStart) {

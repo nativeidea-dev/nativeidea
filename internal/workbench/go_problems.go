@@ -26,6 +26,7 @@ type goProblems struct {
 	filter       *core.Signal[[3]bool]
 	ref          base.TreeRef
 	reports      *core.Signal[map[string]goProblemFile]
+	lastSeqGen   uint64
 	lastSeq      map[string]uint64
 }
 
@@ -63,8 +64,15 @@ func (w *workbench) receiveGoDiagnostics(tree *projectTree, session *goSession, 
 			return
 		}
 		w.cx.Post(func() {
-			if tree.ctx.Err() != nil || tree.goService.Get() != session {
+			if tree.ctx.Err() != nil || tree.goService.GetUntracked() != session {
 				return
+			}
+			// P2-4: Scope diagnostic lastSeq strictly by Go session generation so
+			// a restarted/re-trusted session's diagSeq=1 is never dropped by a
+			// previous session's higher lastSeq!
+			if tree.problems.lastSeqGen != session.gen {
+				clear(tree.problems.lastSeq)
+				tree.problems.lastSeqGen = session.gen
 			}
 			if seq < tree.problems.lastSeq[path] {
 				return

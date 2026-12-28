@@ -202,10 +202,22 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 	})
 
 	// Also query gopls workspace symbols when Go service is active or on Go files.
+	// P2-3: Track tree.trusted and tree.goSessionGen so revoking project trust
+	// or stopping/restarting gopls immediately clears remote Go symbols even
+	// when the query string does not change, and verify (projectRoot, sessionGen,
+	// trusted) before writing async results back!
 	cx.Effect(func() {
 		mode := search.mode.Get()
+		trusted := tree.trusted.Get()
+		if tree.goSessionGen != nil {
+			_ = tree.goSessionGen.Get()
+		}
 		lspSymbols.Set(nil)
 		results.err.Set("")
+		if !trusted || tree.tools == nil || (tree.lsp != nil && tree.lsp.isManuallyStopped("gopls")) {
+			results.loading.Set(false)
+			return
+		}
 		if mode != allScope && mode != classesScope && mode != symbolsScope {
 			results.loading.Set(false)
 			return
@@ -249,12 +261,19 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 			}
 		}
 		ctx, snapshot := cx.Context(), w.goDocuments(tree)
+		projectRoot := tree.root.Path
 		results.loading.Set(localIndex.GetUntracked() == nil)
 		cx.AfterFunc(120*time.Millisecond, func() {
-			if ctx.Err() != nil || w.project.GetUntracked() != tree {
+			if ctx.Err() != nil || w.project.GetUntracked() != tree || !tree.trusted.GetUntracked() || tree.tools == nil {
+				results.loading.Set(false)
 				return
 			}
 			session := w.startGoSession(tree)
+			if session == nil {
+				results.loading.Set(false)
+				return
+			}
+			sessionGen := session.gen
 			go func() {
 				client, err := session.wait(ctx)
 				if err == nil {
@@ -265,7 +284,11 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 					values, err = client.Symbols(ctx, text)
 				}
 				cx.Post(func() {
-					if ctx.Err() != nil || w.project.Get() != tree {
+					curTree := w.project.GetUntracked()
+					if ctx.Err() != nil || curTree != tree || curTree == nil || curTree.root == nil ||
+						curTree.root.Path != projectRoot || !curTree.trusted.GetUntracked() ||
+						curTree.goService.GetUntracked() != session || session.gen != sessionGen {
+						results.loading.Set(false)
 						return
 					}
 					results.loading.Set(false)
@@ -371,19 +394,21 @@ func (w *workbench) goSymbolSearch(cx *core.Scope, search *actionSearch, query *
 			matches = append(matches, scoredSym{sym: sym, score: s + bonus, indices: idx})
 		}
 
-		// Prefer gopls symbols first when available (accurate positions for Go).
-		for _, v := range lspSymbols.Get() {
-			kind := seSymbolFunction
-			if v.IsType() {
-				kind = seSymbolClass
+		// Prefer gopls symbols first when available and project is trusted (P2-3).
+		if tree.trusted.Get() {
+			for _, v := range lspSymbols.Get() {
+				kind := seSymbolFunction
+				if v.IsType() {
+					kind = seSymbolClass
+				}
+				addCandidate(seWorkspaceSymbol{
+					name:    strings.Join(strings.Fields(v.Name), " "),
+					kind:    kind,
+					path:    v.Path,
+					display: filepath.ToSlash(v.Path),
+					pos:     editor.Position(v.Start),
+				}, 100)
 			}
-			addCandidate(seWorkspaceSymbol{
-				name:    strings.Join(strings.Fields(v.Name), " "),
-				kind:    kind,
-				path:    v.Path,
-				display: filepath.ToSlash(v.Path),
-				pos:     editor.Position(v.Start),
-			}, 100)
 		}
 
 		if idx := localIndex.Get(); idx != nil {

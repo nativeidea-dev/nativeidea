@@ -5,8 +5,10 @@ package procutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"strconv"
 	"syscall"
 	"testing"
 )
@@ -383,6 +385,100 @@ func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {
 		}
 		if !opaque {
 			t.Fatal("expected opaque=true for live orphan scrubbed empty-env execve({}, /bin/sleep) process")
+		}
+	})
+
+	t.Run("uid-eacces-outside-fast-scan-range-and-nested-subreaper", func(t *testing.T) {
+		origStat := linuxReadStatFn
+		origUID := linuxStatProcUIDFn
+		origEnv := linuxReadEnvironFn
+		origFD := linuxReadFDDirFn
+		origTGID := linuxReadStatusFn
+		t.Cleanup(func() {
+			linuxReadStatFn = origStat
+			linuxStatProcUIDFn = origUID
+			linuxReadEnvironFn = origEnv
+			linuxReadFDDirFn = origFD
+			linuxReadStatusFn = origTGID
+		})
+
+		const (
+			farPID     = rootPID + 500 // strictly outside fast-scan rootPID+1..32!
+			subreaper  = 600
+			nestedTgt  = rootPID + 600
+			emptyTokID = rootPID + 601
+		)
+		linuxReadStatFn = func(pid int) ([]byte, error) {
+			switch pid {
+			case farPID:
+				return []byte(fmt.Sprintf("%d (far) S 1 %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20015 0 0", farPID, farPID, farPID)), nil
+			case subreaper:
+				return []byte(fmt.Sprintf("%d (subreaper) S 300 %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 500 0 0", subreaper, subreaper, subreaper)), nil
+			case nestedTgt:
+				return []byte(fmt.Sprintf("%d (nested) S %d %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20018 0 0", nestedTgt, subreaper, nestedTgt, nestedTgt)), nil
+			case emptyTokID:
+				return []byte(fmt.Sprintf("%d (emptytok) S %d %d %d 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20019 0 0", emptyTokID, subreaper, emptyTokID, emptyTokID)), nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		}
+		linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+			if pid == farPID {
+				return 0, false, syscall.EACCES
+			}
+			return selfUID, true, nil
+		}
+		linuxReadEnvironFn = func(pid int) ([]byte, error) {
+			switch pid {
+			case farPID:
+				return nil, syscall.EACCES
+			case nestedTgt:
+				return []byte("PATH=/usr/bin\x00"), nil
+			case emptyTokID:
+				return []byte("PATH=/usr/bin\x00" + SessionEnvKey + "=\x00"), nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		}
+
+		// Verify linuxParseProcStatKeepUIDUnknown preserves out-of-range UID EACCES!
+		farInfo, ok := linuxParseProcStatKeepUIDUnknown(strconv.Itoa(farPID))
+		if !ok || !farInfo.uidUnknown || farInfo.start != "20015" {
+			t.Fatalf("expected farPID retained with uidUnknown=true, got (%+v, %v)", farInfo, ok)
+		}
+
+		procs := map[int]unixProcInfo{
+			farPID:     farInfo,
+			subreaper:  {pid: subreaper, ppid: 300, pgid: subreaper, sid: subreaper, uid: selfUID, start: "500"},
+			nestedTgt:  {pid: nestedTgt, ppid: subreaper, pgid: nestedTgt, sid: nestedTgt, uid: selfUID, start: "20018"},
+			emptyTokID: {pid: emptyTokID, ppid: subreaper, pgid: emptyTokID, sid: emptyTokID, uid: selfUID, start: "20019"},
+		}
+		det, err := findProcsBySessionTokenDetailedOS(context.Background(), rootPID, "20000", "tok-abc", procs)
+		if err != nil {
+			t.Fatalf("findProcsBySessionTokenDetailedOS err = %v", err)
+		}
+		for _, wantPID := range []int{farPID, nestedTgt, emptyTokID} {
+			if _, found := det.opaquePIDs[wantPID]; !found {
+				t.Fatalf("P1-1 violated: expected pid %d in opaquePIDs, got %+v", wantPID, det.opaquePIDs)
+			}
+		}
+
+		// Also verify full-range pipe scan marks out-of-range UID EACCES incomplete!
+		outR, outW, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			t.Fatal(pipeErr)
+		}
+		defer outR.Close()
+		defer outW.Close()
+		holders, hErr := findProcsHoldingPipesOS(context.Background(), rootPID, "20000", outR, nil, map[int]unixProcInfo{farPID: farInfo})
+		if hErr != nil {
+			t.Fatalf("findProcsHoldingPipesOS err = %v", hErr)
+		}
+		if !holders.incomplete {
+			t.Fatal("P1-1 violated: expected out-of-range UID EACCES to mark full pipe scan incomplete")
+		}
+		if _, found := holders.incompletePIDs[farPID]; !found {
+			t.Fatalf("P1-1 violated: expected farPID %d in incompletePIDs, got %+v", farPID, holders.incompletePIDs)
 		}
 	})
 }

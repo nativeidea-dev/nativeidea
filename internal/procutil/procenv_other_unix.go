@@ -58,18 +58,23 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 }
 
 func findProcsBySessionTokenOS(ctx context.Context, token string, _ map[int]unixProcInfo) (map[int]string, error) {
-	matches, _, err := findProcsBySessionTokenWithOpaqueOS(ctx, 0, "", token, nil)
-	return matches, err
+	res, err := findProcsBySessionTokenDetailedOS(ctx, 0, "", token, nil)
+	return res.matches, err
 }
 
 func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, _ int, _, token string, _ map[int]unixProcInfo) (map[int]string, bool, error) {
+	res, err := findProcsBySessionTokenDetailedOS(ctx, 0, "", token, nil)
+	return res.matches, res.opaqueGeneral || len(res.opaquePIDs) > 0, err
+}
+
+func findProcsBySessionTokenDetailedOS(ctx context.Context, _ int, _, token string, _ map[int]unixProcInfo) (unixOpaqueScanResult, error) {
 	if token == "" {
-		return nil, false, nil
+		return unixOpaqueScanResult{}, nil
 	}
 	if err := runUnixEnvEnumHook(ctx); err != nil {
-		return nil, true, err
+		return unixOpaqueScanResult{opaqueGeneral: true}, err
 	}
-	return nil, true, errors.New("envp session-token inspection unsupported on this unix target")
+	return unixOpaqueScanResult{opaqueGeneral: true}, errors.New("envp session-token inspection unsupported on this unix target")
 }
 
 func findProcsHoldingPipesFastOS(_ context.Context, _ int, _ string, _, _ *os.File) (pipeEndpointHolders, error) {

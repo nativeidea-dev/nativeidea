@@ -16,19 +16,21 @@ import (
 )
 
 const (
-	darwinSZOMB             = 5
-	darwinProcInfoCallPID   = 2
-	darwinProcInfoCallPIDFD = 3
-	darwinProcPIDListFDs    = 1
-	darwinProcPIDFDPipeInfo = 6
-	darwinProxFDTypePipe    = 6
-	darwinSizeofProcFDInfo  = 8
-	darwinSizeofPipeFDInfo  = 184
-	darwinOffsetPipeHandle  = 160
-	darwinOffsetPipePeer    = 168
-	darwinWaitidPPID        = 1
-	darwinWaitidWExited     = 4
-	darwinWaitidWNoWait     = 32
+	darwinSZOMB              = 5
+	darwinProcInfoCallPID    = 2
+	darwinProcInfoCallPIDFD  = 3
+	darwinProcPIDListFDs     = 1
+	darwinProcPIDFDPipeInfo  = 6
+	darwinProcPIDPathInfo    = 11
+	darwinProcPIDPathMaxSize = 4096
+	darwinProxFDTypePipe     = 6
+	darwinSizeofProcFDInfo   = 8
+	darwinSizeofPipeFDInfo   = 184
+	darwinOffsetPipeHandle   = 160
+	darwinOffsetPipePeer     = 168
+	darwinWaitidPPID         = 1
+	darwinWaitidWExited      = 4
+	darwinWaitidWNoWait      = 32
 )
 
 // WaitExitedNoReap blocks until child pid has exited WITHOUT reaping its zombie
@@ -487,35 +489,137 @@ func parseDarwinProcArgs2Env(buf []byte) ([]string, bool) {
 	return envp, true
 }
 
-func darwinEnvHasKeyPrefix(envp []string, prefix string) bool {
+// darwinEnvHasOtherSessionToken reports whether envp contains a NON-EMPTY
+// NATIVEIDEA_TOOL_SESSION_ID value belonging to another NativeIDEA session.
+// An empty value (`NATIVEIDEA_TOOL_SESSION_ID=`) MUST NOT be treated as
+// belonging to another session (P1-1)!
+func darwinEnvHasOtherSessionToken(envp []string, prefix, needle string) bool {
 	for _, entry := range envp {
-		if strings.HasPrefix(entry, prefix) {
+		if strings.HasPrefix(entry, prefix) && entry != needle {
+			if strings.TrimSpace(entry[len(prefix):]) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// darwinEnvHasEmptySessionKey reports whether envp explicitly carries an empty
+// NATIVEIDEA_TOOL_SESSION_ID= entry (scrubbed/cleared value, P1-1).
+func darwinEnvHasEmptySessionKey(envp []string, prefix string) bool {
+	for _, entry := range envp {
+		if strings.HasPrefix(entry, prefix) && strings.TrimSpace(entry[len(prefix):]) == "" {
 			return true
 		}
 	}
 	return false
 }
 
+func isDarwinDetachedOrOrphanCandidate(info unixProcInfo, procs map[int]unixProcInfo, selfPID, rootPID int, rootStart string) bool {
+	cur := info
+	visited := make(map[int]bool, 8)
+	for range 64 {
+		if cur.ppid <= 1 {
+			return true
+		}
+		if cur.ppid == selfPID {
+			return false
+		}
+		if cur.ppid == rootPID {
+			return true
+		}
+		if visited[cur.ppid] {
+			return false
+		}
+		visited[cur.ppid] = true
+		parent, ok := procs[cur.ppid]
+		if !ok {
+			return true
+		}
+		if !darwinStartAtOrAfterRoot(parent.start, rootStart) {
+			// XNU has no PR_SET_CHILD_SUBREAPER: orphans on macOS always
+			// reparent directly to launchd (pid 1), never to an older user
+			// process. Reaching a live pre-root parent (e.g. a desktop app or
+			// launchd agent whose own ppid == 1) proves this process belongs
+			// to an unrelated pre-existing tree, not our session.
+			return false
+		}
+		cur = parent
+	}
+	return false
+}
+
 func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]unixProcInfo) (map[int]string, error) {
-	matches, _, err := findProcsBySessionTokenWithOpaqueOS(ctx, 0, "", token, procs)
-	return matches, err
+	res, err := findProcsBySessionTokenDetailedOS(ctx, 0, "", token, procs)
+	return res.matches, err
 }
 
 func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootStart, token string, procs map[int]unixProcInfo) (map[int]string, bool, error) {
+	res, err := findProcsBySessionTokenDetailedOS(ctx, rootPID, rootStart, token, procs)
+	return res.matches, res.opaqueGeneral || len(res.opaquePIDs) > 0, err
+}
+
+// darwinProcPath returns the executable path for pid via XNU PROC_PIDPATHINFO
+// (works for same-UID SIP processes without reading envp).
+func darwinProcPath(pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	var buf [darwinProcPIDPathMaxSize]byte
+	_, _, errno := unix.Syscall6(
+		unix.SYS_PROC_INFO,
+		darwinProcInfoCallPID,
+		uintptr(pid),
+		darwinProcPIDPathInfo,
+		0,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)),
+	)
+	if errno != 0 {
+		return ""
+	}
+	if nul := bytes.IndexByte(buf[:], 0); nul > 0 {
+		return string(buf[:nul])
+	}
+	return ""
+}
+
+// isDarwinLaunchdSystemService reports whether pid is an OS-managed macOS
+// launchd agent/daemon, XPC service, or App Extension (ppid == 1) that cannot
+// be a detached LSP child (e.g. remindd, ScreenTimeAgent, SiriNCService, bird).
+// Only consulted for the unattributed opaque-orphan heuristic — never bypasses
+// pipe-holder detection, exact session-token matching, or empty-token checks.
+func isDarwinLaunchdSystemService(pid int, info unixProcInfo) bool {
+	if info.ppid != 1 {
+		return false
+	}
+	p := darwinProcPath(pid)
+	if p == "" {
+		return false
+	}
+	return strings.HasPrefix(p, "/System/Library/") ||
+		strings.HasPrefix(p, "/System/Volumes/Preboot/Cryptexes/") ||
+		strings.HasPrefix(p, "/usr/libexec/") ||
+		strings.Contains(p, ".xpc/Contents/MacOS/") ||
+		strings.Contains(p, ".appex/Contents/MacOS/")
+}
+
+func findProcsBySessionTokenDetailedOS(ctx context.Context, rootPID int, rootStart, token string, procs map[int]unixProcInfo) (unixOpaqueScanResult, error) {
+	var res unixOpaqueScanResult
 	if token == "" {
-		return nil, false, nil
+		return res, nil
 	}
 	if err := runUnixEnvEnumHook(ctx); err != nil {
-		return nil, false, err
+		return res, err
 	}
 	if ctx.Err() != nil {
-		return nil, false, ctx.Err()
+		return res, ctx.Err()
 	}
 	if procs == nil {
 		var err error
 		procs, err = listUnixProcsOS(ctx)
 		if err != nil {
-			return nil, false, err
+			return res, err
 		}
 	}
 	prefix := SessionEnvKey + "="
@@ -523,8 +627,8 @@ func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootS
 	selfPID := os.Getpid()
 	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
-	matches := make(map[int]string)
-	hasOpaque := false
+	res.matches = make(map[int]string)
+	res.opaquePIDs = make(map[int]string)
 
 	for pid, info := range procs {
 		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
@@ -534,31 +638,42 @@ func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootS
 		if info.uid != selfUID {
 			continue
 		}
+		recent := darwinStartAtOrAfterRoot(info.start, rootStart)
+		detached := recent && isDarwinDetachedOrOrphanCandidate(info, procs, selfPID, rootPID, rootStart)
+
 		raw, err := unix.SysctlRaw("kern.procargs2", pid)
 		if err != nil {
-			if !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.ENOENT) && info.ppid == 1 && darwinStartAtOrAfterRoot(info.start, rootStart) {
-				hasOpaque = true
+			if !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.ENOENT) && detached && !isDarwinLaunchdSystemService(pid, info) {
+				res.opaquePIDs[pid] = info.start
 			}
 			continue
 		}
 		envp, ok := parseDarwinProcArgs2Env(raw)
 		if !ok {
-			if info.ppid == 1 && darwinStartAtOrAfterRoot(info.start, rootStart) {
-				hasOpaque = true
+			if detached && !isDarwinLaunchdSystemService(pid, info) {
+				res.opaquePIDs[pid] = info.start
 			}
 			continue
 		}
 		matched := false
 		for _, entry := range envp {
 			if entry == needle {
-				matches[pid] = info.start
+				res.matches[pid] = info.start
 				matched = true
 				break
 			}
 		}
-		if !matched && darwinStartAtOrAfterRoot(info.start, rootStart) && info.ppid == 1 && !darwinEnvHasKeyPrefix(envp, prefix) {
-			hasOpaque = true
+		if matched {
+			continue
+		}
+		if recent && darwinEnvHasEmptySessionKey(envp, prefix) {
+			// Empty NATIVEIDEA_TOOL_SESSION_ID= is ALWAYS opaque regardless of PPID (P1-1)!
+			res.opaquePIDs[pid] = info.start
+			continue
+		}
+		if detached && !darwinEnvHasOtherSessionToken(envp, prefix, needle) && !isDarwinLaunchdSystemService(pid, info) {
+			res.opaquePIDs[pid] = info.start
 		}
 	}
-	return matches, hasOpaque, nil
+	return res, nil
 }

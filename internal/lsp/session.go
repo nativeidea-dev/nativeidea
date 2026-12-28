@@ -1412,24 +1412,44 @@ func (s *Session) openStdioProcessForGen(ctx context.Context, gen uint64) (io.Re
 			}
 			<-stdoutEOF
 			<-snapDone
-			// P1-3, P1-A, P2-A & P2-1: Fail closed on ProcessUnknown — NEVER
-			// release generation shared refs while an in-flight snapshot or
-			// process/env status is indeterminate! When a post-exit scan
-			// confirms an unverifiable no-kqueue opaque stdio handoff, register
-			// a generation-scoped recovery handle (gen, handoffID), emit a
-			// structured warning, and park cleanly without busy polling!
+			// P1-1, P1-2, P2-1: Fail closed on ProcessUnknown — NEVER release
+			// generation shared refs while an in-flight snapshot or any tracked
+			// opaque candidate (pid, startTime) is still alive! Register a
+			// generation-scoped recovery handle (gen, handoffID) so explicit
+			// recovery works immediately, while continuing bounded liveness
+			// re-checks so refs release automatically once all recorded opaque
+			// candidates exit (without permanent parking, P2-1!).
 			backoff := 25 * time.Millisecond
+			var rec *handoffRecovery
+		aliveWaitLoop:
 			for tree != nil {
 				st := tree.AliveStatus()
 				if st == procutil.ProcessDead {
 					break
 				}
-				if st == procutil.ProcessUnknown && tree.IsUnverifiableStdioHandoff() {
-					rec := s.registerActiveHandoff(gen)
-					s.appendLog(fmt.Sprintf("WARNING: unverifiable detached stdio handoff on no-kqueue host (gen=%d handoff=%d); keeping shared tool refs held without busy polling until explicit session recovery", rec.gen, rec.handoffID))
-					<-rec.ch
-					s.unregisterActiveHandoff(rec)
-					break
+				if st == procutil.ProcessUnknown && tree.HasDetachedPipeHandoff() {
+					if rec == nil {
+						rec = s.registerActiveHandoff(gen)
+						s.appendLog(fmt.Sprintf("WARNING: unverified detached stdio handoff on no-kqueue host (gen=%d handoff=%d); monitoring opaque candidates until exit or explicit session recovery", rec.gen, rec.handoffID))
+					}
+					if tree.IsUnverifiableStdioHandoff() {
+						<-rec.ch
+						break aliveWaitLoop
+					}
+					t := time.NewTimer(backoff)
+					select {
+					case <-rec.ch:
+						t.Stop()
+						break aliveWaitLoop
+					case <-t.C:
+					}
+					if backoff < 150*time.Millisecond {
+						backoff *= 2
+						if backoff > 150*time.Millisecond {
+							backoff = 150 * time.Millisecond
+						}
+					}
+					continue
 				}
 				if st == procutil.ProcessAlive {
 					_ = tree.Kill()
@@ -1441,6 +1461,9 @@ func (s *Session) openStdioProcessForGen(ctx context.Context, gen uint64) (io.Re
 					}
 				}
 				time.Sleep(backoff)
+			}
+			if rec != nil {
+				s.unregisterActiveHandoff(rec)
 			}
 		})
 	}

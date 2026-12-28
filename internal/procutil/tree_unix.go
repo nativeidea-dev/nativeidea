@@ -191,11 +191,19 @@ func runUnixEnvEnumHook(ctx context.Context) error {
 }
 
 type unixProcInfo struct {
-	pid   int
-	ppid  int
-	pgid  int
-	uid   uint32
-	start string // OS kernel process start-time identity fingerprint
+	pid        int
+	ppid       int
+	pgid       int
+	sid        int
+	uid        uint32
+	uidUnknown bool
+	start      string // OS kernel process start-time identity fingerprint
+}
+
+type unixOpaqueScanResult struct {
+	matches       map[int]string // pid -> startTime (exact session token match)
+	opaquePIDs    map[int]string // pid -> startTime (live opaque/unverified candidates; NEVER signaled/killed!)
+	opaqueGeneral bool           // non-PID-attributable general opaque error (e.g. unsupported OS)
 }
 
 type trackedUnixDesc struct {
@@ -342,8 +350,8 @@ type ProcessTree struct {
 	handoffSawDetached     bool                    // true if a pipe-FD handoff scan saw any non-PGID holder
 	killInitiatedHandoff   bool                    // true if ObserveDetachedStdioHandoffWithKillState was invoked after killStarted
 	everCapturedTokenDesc  bool                    // true once >=1 non-root descendant was positively captured via NATIVEIDEA_TOOL_SESSION_ID
-	opaqueStreak           int                     // consecutive opaque-env observations before permanently parking unverifiableExhausted
-	unverifiableExhausted  bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff (P2-A)
+	opaqueCandidates       map[int]string          // P1-1 & P2-1: per-candidate (pid, startTime) live opaque processes (liveness-monitored ONLY, NEVER killed!)
+	unverifiableExhausted  bool                    // true ONLY for non-PID-attributable permanent scan failures (e.g. unsupported OS)
 	preKillScanComplete    bool                    // true iff SnapshotStdioBeforeKill completed cleanly before tree.Kill()
 	preKillScanIncomplete  bool                    // true if pre-kill scan timed out or was incomplete while root/pipes were live (P1-2)
 	preKillHadDetached     bool                    // true if SnapshotStdioBeforeKill saw any non-PGID stdio holder
@@ -398,8 +406,9 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 	defer pt.endSnapshot()
 
 	// Determine whether root or stdio pipes are live BEFORE starting the
-	// blocking scan so a pre-kill scan timeout/incompleteness during which a
-	// detached target closes stdio and keeps running MUST preserve Unknown (P1-2).
+	// blocking scan so a pre-kill scan timeout/incompleteness OR an on-time
+	// pre-scan after a detached target already closed stdio MUST preserve the
+	// pending handoff until post-exit verification proves zero opaque survivors (P1-2).
 	rootLiveAtStart := false
 	if info, ok, lErr := lookupUnixProc(pt.pgid); lErr == nil && ok && pt.rootStart != "" && info.start == pt.rootStart {
 		rootLiveAtStart = true
@@ -407,6 +416,17 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 		rootLiveAtStart = true
 	}
 	pipesLiveAtStart := PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)
+
+	// P1-2: Register the pending unverified handoff BEFORE the very first
+	// blocking scan starts (whenever root or stdio pipes are live on a
+	// no-kqueue host) and NEVER clear it merely because an on-time pre-scan
+	// returned with 0 pipe holders!
+	if rootLiveAtStart || pipesLiveAtStart {
+		pt.mu.Lock()
+		pt.stdioHandoffUnverified = true
+		pt.unverifiableExhausted = false
+		pt.mu.Unlock()
+	}
 
 	seq := pt.nextSeq()
 	// Bound pre-kill snapshot (150ms) so normal hosts (including busy CI
@@ -463,6 +483,17 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 			sameIn[pid] = h.start
 		} else {
 			hadDetached = true
+		}
+	}
+	for pid, start := range res.holders.incompletePIDs {
+		if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
+			continue
+		}
+		if pt.opaqueCandidates == nil {
+			pt.opaqueCandidates = make(map[int]string)
+		}
+		if existing, exists := pt.opaqueCandidates[pid]; !exists || existing == "" {
+			pt.opaqueCandidates[pid] = start
 		}
 	}
 	if res.err != nil || res.holders.incomplete {
@@ -578,20 +609,30 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 
 	// Record EVERY positively discovered holder into pt.descendants regardless
 	// of whether stdioHandoffUnverified can be cleared (so Stop/Kill still
-	// terminates every open pipe holder, including high-FD holders!).
-	var tokenMatches map[int]string
+	// terminates every open pipe holder, including high-FD holders!), AND record
+	// per-candidate (pid, startTime) opaque processes into pt.opaqueCandidates
+	// so a sibling's token match NEVER masks another live opaque target (P1-1!).
+	var tokRes unixOpaqueScanResult
 	if procsErr == nil && pt.sessionToken != "" {
-		tokenMatches, _, _ = findProcsBySessionTokenWithOpaqueOS(ctx, pt.pgid, pt.rootStart, pt.sessionToken, procs)
+		tokRes, _ = findProcsBySessionTokenDetailedOS(ctx, pt.pgid, pt.rootStart, pt.sessionToken, procs)
 	}
 	mergedHasDetached := false
 	pt.mu.Lock()
 	if killInitiated {
 		pt.killInitiatedHandoff = true
 	}
-	for pid, start := range tokenMatches {
+	for pid, start := range tokRes.matches {
 		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 			pt.recordDescendantLocked(pid, start, seq)
 			pt.everCapturedTokenDesc = true
+		}
+	}
+	for pid, start := range tokRes.opaquePIDs {
+		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
+			if pt.opaqueCandidates == nil {
+				pt.opaqueCandidates = make(map[int]string)
+			}
+			pt.opaqueCandidates[pid] = start
 		}
 	}
 	for pid, h := range merged.outHolders {
@@ -642,6 +683,23 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 	}
 	if (merged.incomplete || !fullOK) && !(killInitiated && preComplete && !mergedHasDetached && incompleteOnlyPreSamePGID) {
 		pt.handoffScanIncomplete = true
+		for pid, start := range merged.incompletePIDs {
+			if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
+				continue
+			}
+			if sOut, okOut := preSameOut[pid]; okOut && (start == "" || sOut == "" || sOut == start) {
+				continue
+			}
+			if sIn, okIn := preSameIn[pid]; okIn && (start == "" || sIn == "" || sIn == start) {
+				continue
+			}
+			if pt.opaqueCandidates == nil {
+				pt.opaqueCandidates = make(map[int]string)
+			}
+			if existing, exists := pt.opaqueCandidates[pid]; !exists || existing == "" {
+				pt.opaqueCandidates[pid] = start
+			}
+		}
 	}
 	pt.mu.Unlock()
 
@@ -687,7 +745,7 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 		inExplained := (!inLive && len(preSameIn) == 0) || waitAllPreDead(preSameIn, func() bool { return PipeHasLiveReader(inW) })
 		if outExplained && inExplained && !PipeHasLiveWriter(outR) && !PipeHasLiveReader(inW) {
 			pt.mu.Lock()
-			if !pt.preKillScanIncomplete && !pt.preKillHadDetached {
+			if !pt.preKillScanIncomplete && !pt.preKillHadDetached && len(pt.opaqueCandidates) == 0 && !tokRes.opaqueGeneral {
 				pt.stdioHandoffUnverified = false
 				pt.unverifiableExhausted = false
 			}
@@ -1722,7 +1780,10 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	pt.tracker.sync(syncBudget)
 
 	pt.mu.Lock()
-	if pt.unverifiableExhausted && pt.stdioHandoffUnverified && !pt.hasKernelTracker() && pt.inFlightSnapshots == 0 && len(pt.descendants) == 0 {
+	// Only short-circuit for truly permanent non-PID-attributable failures
+	// (e.g. unsupported Unix OS). Per-candidate opaque (pid, startTime) entries
+	// MUST always be re-checked so refs release automatically when they exit (P2-1).
+	if pt.unverifiableExhausted && pt.stdioHandoffUnverified && !pt.hasKernelTracker() && len(pt.opaqueCandidates) == 0 && pt.inFlightSnapshots == 0 && len(pt.descendants) == 0 {
 		pt.mu.Unlock()
 		return ProcessUnknown
 	}
@@ -1844,47 +1905,102 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	}
 
 	tokenChecked := false
-	tokenOpaque := false
+	var tokRes unixOpaqueScanResult
 	if token != "" {
-		var tokenMatches map[int]string
 		var tokErr error
 		if !deadline.IsZero() {
-			type tokRes struct {
-				matches map[int]string
-				opaque  bool
-				err     error
+			type tokScanOut struct {
+				res unixOpaqueScanResult
+				err error
 			}
-			tokCh := make(chan tokRes, 1)
+			tokCh := make(chan tokScanOut, 1)
 			go func() {
-				m, op, err := findProcsBySessionTokenWithOpaqueOS(ctx, pt.pgid, pt.rootStart, token, liveProcs)
-				tokCh <- tokRes{matches: m, opaque: op, err: err}
+				r, err := findProcsBySessionTokenDetailedOS(ctx, pt.pgid, pt.rootStart, token, liveProcs)
+				tokCh <- tokScanOut{res: r, err: err}
 			}()
 			select {
-			case res := <-tokCh:
-				tokenMatches, tokenOpaque, tokErr = res.matches, res.opaque, res.err
+			case out := <-tokCh:
+				tokRes, tokErr = out.res, out.err
 			case <-ctx.Done():
 				tokErr = ctx.Err()
 			}
 		} else {
-			tokenMatches, tokenOpaque, tokErr = findProcsBySessionTokenWithOpaqueOS(ctx, pt.pgid, pt.rootStart, token, liveProcs)
+			tokRes, tokErr = findProcsBySessionTokenDetailedOS(ctx, pt.pgid, pt.rootStart, token, liveProcs)
 		}
 		if tokErr != nil {
 			// Fail closed: envp enumeration failed/timed out -> ProcessUnknown!
+			if tokRes.opaqueGeneral {
+				pt.mu.Lock()
+				if pt.stdioHandoffUnverified {
+					pt.unverifiableExhausted = true
+				}
+				pt.mu.Unlock()
+			}
 			return ProcessUnknown
 		}
 		tokenChecked = true
-		if len(tokenMatches) > 0 {
+		if len(tokRes.opaquePIDs) > 0 {
 			pt.mu.Lock()
-			for pid, start := range tokenMatches {
+			if pt.opaqueCandidates == nil {
+				pt.opaqueCandidates = make(map[int]string)
+			}
+			for pid, start := range tokRes.opaquePIDs {
+				if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
+					continue
+				}
+				if deadRec, isDead := verifiedDead[pid]; isDead && (deadRec.start == "" || start == "" || deadRec.start == start) {
+					continue
+				}
+				pt.opaqueCandidates[pid] = start
+			}
+			pt.mu.Unlock()
+		}
+		if len(tokRes.matches) > 0 {
+			pt.mu.Lock()
+			for pid, start := range tokRes.matches {
 				if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 					pt.recordDescendantLocked(pid, start, seq)
 					pt.everCapturedTokenDesc = true
+					// A positively matched descendant is tracked/killed in pt.descendants,
+					// not an opaque candidate.
+					delete(pt.opaqueCandidates, pid)
 				}
 			}
 			pt.mu.Unlock()
 			return ProcessAlive
 		}
 	}
+
+	// P1-1 & P2-1: Re-verify liveness of every previously recorded per-candidate
+	// opaque (pid, startTime) entry (NEVER signaling/killing them!). Remove any
+	// candidate confirmed ProcessDead so refs auto-release once all opaque PIDs exit!
+	pt.mu.Lock()
+	prevOpaque := make(map[int]string, len(pt.opaqueCandidates))
+	for pid, start := range pt.opaqueCandidates {
+		prevOpaque[pid] = start
+	}
+	pt.mu.Unlock()
+	for pid, start := range prevOpaque {
+		if _, stillOpaque := tokRes.opaquePIDs[pid]; stillOpaque {
+			continue
+		}
+		if deadRec, isDead := verifiedDead[pid]; isDead && (deadRec.start == "" || start == "" || deadRec.start == start) {
+			pt.mu.Lock()
+			if curStart, ok := pt.opaqueCandidates[pid]; ok && curStart == start {
+				delete(pt.opaqueCandidates, pid)
+			}
+			pt.mu.Unlock()
+			continue
+		}
+		if verifyDescendantAliveNow(pid, start) == ProcessDead {
+			pt.mu.Lock()
+			if curStart, ok := pt.opaqueCandidates[pid]; ok && curStart == start {
+				delete(pt.opaqueCandidates, pid)
+			}
+			pt.mu.Unlock()
+		}
+	}
+
 	if sawUnknown {
 		return ProcessUnknown
 	}
@@ -1914,18 +2030,29 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			unverified = append(unverified, descItem{pid: pid, rec: rec})
 		}
 		if curVer == seenVer && len(unverified) == 0 && inFlight == 0 {
-			// P1-A & P1-1: On no-kqueue hosts (!hasKernelTracker), when a
-			// detached stdio handoff occurred:
-			//   - NEVER clear merely because a sibling matched stdin/stdout!
-			//   - NEVER clear if pre-kill or handoff pipe-FD scan was incomplete!
-			//   - NEVER clear if ANY recent same-UID process has unreadable/SIP/
-			//     empty-scrubbed env or is an orphaned detached process (tokenOpaque)!
-			//   - ONLY clear after ALL tracked descendants have exited AND we
-			//     positively tracked >=1 token-bearing descendant AND a complete
-			//     final env scan confirmed ZERO opaque recent processes AND both
-			//     stdio pipes are now closed!
+			// P1-1, P1-2, P2-1: On no-kqueue hosts (!hasKernelTracker), when a
+			// pending/detached stdio handoff is active:
+			//   - NEVER let a sibling's token match clear protection for another
+			//     live opaque/empty-token/SIP/EACCES candidate!
+			//   - NEVER clear while ANY recorded per-candidate (pid, startTime)
+			//     opaque process is still alive OR while stdio pipes are still open!
+			//   - NEVER park permanently while tracking per-candidate (pid, startTime)
+			//     liveness: once ALL tracked descs, root, AND ALL recorded opaque
+			//     candidates are confirmed dead AND a clean rescan sees 0 remaining
+			//     opaque/incomplete candidates AND both pipes are closed, clear the
+			//     handoff automatically and return ProcessDead!
 			if !pt.hasKernelTracker() && pt.stdioHandoffUnverified {
 				pipesClosed := !PipeHasLiveWriter(pt.stdioOutR) && !PipeHasLiveReader(pt.stdioInW)
+				if tokRes.opaqueGeneral {
+					pt.unverifiableExhausted = true
+					pt.mu.Unlock()
+					return ProcessUnknown
+				}
+				if !pipesClosed || len(pt.opaqueCandidates) > 0 {
+					pt.unverifiableExhausted = false
+					pt.mu.Unlock()
+					return ProcessUnknown
+				}
 				samePGIDKillExplained := pt.killInitiatedHandoff &&
 					pt.preKillScanComplete &&
 					!pt.preKillScanIncomplete &&
@@ -1949,24 +2076,16 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 						}
 					}
 				}
-				if pipesClosed && !pt.preKillScanIncomplete && !pt.handoffScanIncomplete &&
-					(samePGIDKillExplained || (pt.everCapturedTokenDesc && tokenChecked && !tokenOpaque)) {
+				cleanNoTokenFallback := token == "" &&
+					!pt.preKillScanIncomplete && !pt.preKillHadDetached &&
+					!pt.handoffScanIncomplete && !pt.handoffSawDetached
+				if samePGIDKillExplained || tokenChecked || cleanNoTokenFallback {
 					pt.stdioHandoffUnverified = false
 					pt.unverifiableExhausted = false
-					pt.opaqueStreak = 0
+					pt.preKillScanIncomplete = false
+					pt.handoffScanIncomplete = false
 					pt.mu.Unlock()
 					break
-				}
-				// If the ONLY blocker is a first-time tokenOpaque observation on
-				// a token-tracked session (no incomplete scans!), return
-				// ProcessUnknown once without permanently parking so a 1ms
-				// transient OS/parallel-test race can clear on the next check
-				// 25ms later while a genuinely live escapee parks on check #2!
-				if pipesClosed && !pt.preKillScanIncomplete && !pt.handoffScanIncomplete &&
-					pt.everCapturedTokenDesc && tokenChecked && tokenOpaque && pt.opaqueStreak < 1 {
-					pt.opaqueStreak++
-					pt.mu.Unlock()
-					return ProcessUnknown
 				}
 				pt.unverifiableExhausted = true
 				pt.mu.Unlock()

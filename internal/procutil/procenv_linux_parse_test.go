@@ -234,4 +234,47 @@ func TestIsLinuxEnvironOpaque(t *testing.T) {
 	if isLinuxOrphanCandidate(5000, 2000, "20005", true, "20000") {
 		t.Fatal("live parallel test parent must NOT be an orphan candidate")
 	}
+
+	// P1-1: Empty NATIVEIDEA_TOOL_SESSION_ID= value MUST be treated as opaque
+	// (even when isOrphan==false) and MUST NOT be treated as another session's token!
+	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), nil, true, prefix, "20010", "20000") {
+		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= on orphan must be opaque")
+	}
+	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), nil, false, prefix, "20010", "20000") {
+		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= must be opaque even when non-orphan")
+	}
+	if linuxEnvironHasOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), prefix) {
+		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= must NOT count as another session token")
+	}
+	if !linuxEnvironHasOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), prefix) {
+		t.Fatal("non-empty other NATIVEIDEA_TOOL_SESSION_ID must count as another session token")
+	}
+}
+
+func TestIsLinuxDetachedOrSubreaperCandidateNested(t *testing.T) {
+	const (
+		selfPID = 4000
+		rootPID = 4500
+	)
+	procs := map[int]linuxProcStatParsed{
+		// Nested subreaper chain: PID 1 -> container-shim (300) -> nested-subreaper (600, ppid != 1!)
+		300: {pid: 300, ppid: 1, pgid: 300, sid: 300, start: "100"},
+		600: {pid: 600, ppid: 300, pgid: 600, sid: 600, start: "500"},
+		// Detached target adopted by nested subreaper 600 (pgid/sid detached from 600!)
+		7000: {pid: 7000, ppid: 600, pgid: 7000, sid: 7000, start: "20010"},
+		// Multi-hop grandchild under detached target 7000
+		7001: {pid: 7001, ppid: 7000, pgid: 7000, sid: 7000, start: "20012"},
+		// Unrelated parallel `go test` package process (pre-root) and its in-PGID child
+		800:  {pid: 800, ppid: 300, pgid: 800, sid: 800, start: "1000"},
+		8001: {pid: 8001, ppid: 800, pgid: 800, sid: 800, start: "20015"},
+	}
+	if !isLinuxDetachedOrSubreaperCandidate(procs[7000], procs, selfPID, rootPID, "20000") {
+		t.Fatal("P1-1: detached target under nested subreaper (ppid != 1) must be detected")
+	}
+	if !isLinuxDetachedOrSubreaperCandidate(procs[7001], procs, selfPID, rootPID, "20000") {
+		t.Fatal("P1-1: multi-hop grandchild under nested subreaper must be detected")
+	}
+	if isLinuxDetachedOrSubreaperCandidate(procs[8001], procs, selfPID, rootPID, "20000") {
+		t.Fatal("unrelated in-PGID child of parallel pre-root process must NOT be flagged as detached")
+	}
 }
