@@ -59,15 +59,24 @@ func TestRound17PipeFDReceiverIdentification(t *testing.T) {
 	if hErr != nil {
 		t.Fatalf("findProcsHoldingPipesOS error: %v", hErr)
 	}
-	if _, ok := holders[cmd.Process.Pid]; !ok {
-		t.Fatalf("findProcsHoldingPipesOS did not match child pid=%d; got holders=%v", cmd.Process.Pid, holders)
+	if _, ok := holders.outHolders[cmd.Process.Pid]; !ok {
+		t.Fatalf("findProcsHoldingPipesOS did not match child outW pid=%d; got out=%v in=%v", cmd.Process.Pid, holders.outHolders, holders.inHolders)
 	}
-	if _, bad := holders[selfPID]; bad {
+	if _, ok := holders.inHolders[cmd.Process.Pid]; !ok {
+		t.Fatalf("findProcsHoldingPipesOS did not match child inR pid=%d; got out=%v in=%v", cmd.Process.Pid, holders.outHolders, holders.inHolders)
+	}
+	if _, bad := holders.outHolders[selfPID]; bad {
 		t.Fatalf("findProcsHoldingPipesOS matched os.Getpid()=%d!", selfPID)
 	}
+	if _, bad := holders.inHolders[selfPID]; bad {
+		t.Fatalf("findProcsHoldingPipesOS matched os.Getpid()=%d in inHolders!", selfPID)
+	}
 	if selfPPID > 1 {
-		if _, bad := holders[selfPPID]; bad {
+		if _, bad := holders.outHolders[selfPPID]; bad {
 			t.Fatalf("findProcsHoldingPipesOS matched os.Getppid()=%d!", selfPPID)
+		}
+		if _, bad := holders.inHolders[selfPPID]; bad {
+			t.Fatalf("findProcsHoldingPipesOS matched os.Getppid()=%d in inHolders!", selfPPID)
 		}
 	}
 
@@ -91,15 +100,15 @@ func TestRound17PipeFDReceiverIdentification(t *testing.T) {
 	if fErr != nil {
 		t.Fatalf("findProcsHoldingPipesFastOS error: %v", fErr)
 	}
-	if len(fastHolders) != 0 {
-		t.Fatalf("findProcsHoldingPipesFastOS matched self-owned pipe holders=%v (selfPID=%d)", fastHolders, selfPID)
+	if len(fastHolders.outHolders) != 0 || len(fastHolders.inHolders) != 0 {
+		t.Fatalf("findProcsHoldingPipesFastOS matched self-owned pipe holders out=%v in=%v (selfPID=%d)", fastHolders.outHolders, fastHolders.inHolders, selfPID)
 	}
 	fullHolders, fullErr := findProcsHoldingPipesOS(context.Background(), 0, "", selfR, selfW, nil)
 	if fullErr != nil {
 		t.Fatalf("findProcsHoldingPipesOS error on self pipe: %v", fullErr)
 	}
-	if len(fullHolders) != 0 {
-		t.Fatalf("findProcsHoldingPipesOS matched self-owned pipe holders=%v (selfPID=%d)", fullHolders, selfPID)
+	if len(fullHolders.outHolders) != 0 || len(fullHolders.inHolders) != 0 {
+		t.Fatalf("findProcsHoldingPipesOS matched self-owned pipe holders out=%v in=%v (selfPID=%d)", fullHolders.outHolders, fullHolders.inHolders, selfPID)
 	}
 }
 

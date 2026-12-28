@@ -1,6 +1,11 @@
 package procutil
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"syscall"
+	"testing"
+)
 
 func TestParseLinuxFDInfoPeerAccessMode(t *testing.T) {
 	cases := []struct {
@@ -132,5 +137,39 @@ func TestLinuxStartAtOrAfterRoot(t *testing.T) {
 	}
 	if linuxStartAtOrAfterRoot("not-a-number", "5000") {
 		t.Fatal("unparseable proc start must be rejected when rootStart is set")
+	}
+}
+
+// TestClassifyLinuxProcLookupEACCES verifies P1-3:
+//   - status=EACCES && stat=EACCES -> preserves EACCES (unknown=true, MUST retain!)
+//   - status=EACCES && stat=valid  -> alive=true (parsed, true, nil)
+//   - status=Tgid != pid           -> skipped as thread (zero, false, nil)
+//   - status=ENOENT                -> confirmed dead (zero, false, nil)
+func TestClassifyLinuxProcLookupEACCES(t *testing.T) {
+	validStat := []byte("4242 (sleep) S 1 4242 4242 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 98765 0 0\n")
+
+	// 1. Both status and stat return EACCES -> MUST preserve permission error!
+	_, ok, err := classifyLinuxProcLookup(4242, nil, syscall.EACCES, nil, syscall.EACCES)
+	if ok || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("P1-3 violated: status=EACCES && stat=EACCES => (ok=%v, err=%v), want (false, EACCES)", ok, err)
+	}
+
+	// 2. status returns EACCES, stat succeeds -> live process retained!
+	parsed, ok, err := classifyLinuxProcLookup(4242, nil, syscall.EACCES, validStat, nil)
+	if err != nil || !ok || parsed.start != "98765" {
+		t.Fatalf("status=EACCES && stat=valid => (%+v, %v, %v), want start=98765, ok=true, nil", parsed, ok, err)
+	}
+
+	// 3. Confirmed non-leader thread (Tgid != pid) -> skipped cleanly without error!
+	threadStatus := []byte("Name:\tgo\nTgid:\t4000\nPid:\t4242\n")
+	_, ok, err = classifyLinuxProcLookup(4242, threadStatus, nil, validStat, nil)
+	if err != nil || ok {
+		t.Fatalf("thread Tgid!=pid => (ok=%v, err=%v), want (false, nil)", ok, err)
+	}
+
+	// 4. Confirmed disappeared (ENOENT) -> dead without error!
+	_, ok, err = classifyLinuxProcLookup(4242, nil, os.ErrNotExist, nil, os.ErrNotExist)
+	if err != nil || ok {
+		t.Fatalf("ENOENT => (ok=%v, err=%v), want (false, nil)", ok, err)
 	}
 }

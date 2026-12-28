@@ -370,11 +370,15 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 		tree := procutil.AttachProcessTreeWithOptions(c, nil, token)
 		bgSnapCtx, bgSnapCancel := context.WithCancel(ctx)
 		waitCh := make(chan error, 1)
+		var preReapSnapErr atomic.Pointer[error]
 		go func() {
-			// P2-B: Block on exit WITHOUT reaping first (POSIX waitid WNOWAIT)
-			// so root's PID/PGID stays kernel-pinned while we snapshot any
-			// clean-env same-PGID helpers spawned immediately before exit
-			// (e.g. inside DAP disconnect before immediate exit 0).
+			// P2-B & P2-2: Block on exit WITHOUT reaping first (POSIX waitid
+			// WNOWAIT) so root's PID/PGID stays kernel-pinned while we snapshot
+			// any clean-env same-PGID helpers spawned immediately before exit
+			// (e.g. inside DAP disconnect before immediate exit 0). Retry on
+			// transient failure using remaining probe budget, and PERSIST any
+			// unrecovered snapshot error so the caller fails instead of
+			// silently succeeding with leaked helpers!
 			if tree != nil && c.Process != nil && procutil.WaitExitedNoReap(c.Process.Pid) {
 				snapBudget := 2 * time.Second
 				snapParent := ctx
@@ -383,20 +387,42 @@ func startProtocolProbeProcess(ctx context.Context, exe string, args []string, s
 					snapBudget = 500 * time.Millisecond
 				}
 				snapCtx, snapCancel := context.WithTimeout(snapParent, snapBudget)
-				_ = tree.SnapshotUnreapedTableDescendants(snapCtx)
+				var lastSnapErr error
+				backoff := 20 * time.Millisecond
+				for attempt := range 4 {
+					lastSnapErr = tree.SnapshotUnreapedTableDescendants(snapCtx)
+					if lastSnapErr == nil {
+						break
+					}
+					if attempt == 3 || snapCtx.Err() != nil {
+						break
+					}
+					t := time.NewTimer(backoff)
+					select {
+					case <-t.C:
+					case <-snapCtx.Done():
+						t.Stop()
+					}
+					backoff *= 2
+				}
 				snapCancel()
+				if lastSnapErr != nil {
+					e := lastSnapErr
+					preReapSnapErr.Store(&e)
+				}
 			}
 			bgSnapCancel()
 			waitCh <- c.Wait()
 		}()
 		h := &execCmdHandle{
-			probeCtx:   ctx,
-			stdin:      stdin,
-			stdout:     outR,
-			stderrR:    errR,
-			stderr:     stderr,
-			waitCh:     waitCh,
-			stopBgSnap: bgSnapCancel,
+			probeCtx:       ctx,
+			stdin:          stdin,
+			stdout:         outR,
+			stderrR:        errR,
+			stderr:         stderr,
+			waitCh:         waitCh,
+			preReapSnapErr: &preReapSnapErr,
+			stopBgSnap:     bgSnapCancel,
 			killFast: func() bool {
 				// P2-4: Strictly kill ONLY the verified live main probe process
 				// (returning true IFF the main process itself was still alive
@@ -474,6 +500,7 @@ type execCmdHandle struct {
 	stderrR             io.Closer
 	stderr              *lockedBuffer
 	waitCh              chan error
+	preReapSnapErr      *atomic.Pointer[error]
 	stopBgSnap          func()
 	killFast            func() bool
 	killGroup           func()
@@ -485,6 +512,43 @@ type execCmdHandle struct {
 	probeKillTerminated atomic.Bool
 	exitErr             error
 	exitMu              sync.Mutex
+}
+
+func (h *execCmdHandle) preReapErr() error {
+	if h == nil || h.preReapSnapErr == nil {
+		return nil
+	}
+	if p := h.preReapSnapErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// snapshotTreeWithRetry retries transient post-ack snapshot errors within
+// probeCtx's remaining budget before propagating persistent failure (P2-2).
+func (h *execCmdHandle) snapshotTreeWithRetry(ctx context.Context) error {
+	if h == nil || h.snapshotTree == nil {
+		return nil
+	}
+	var lastErr error
+	backoff := 20 * time.Millisecond
+	for attempt := range 4 {
+		lastErr = h.snapshotTree(ctx)
+		if lastErr == nil {
+			return nil
+		}
+		if attempt == 3 || ctx.Err() != nil {
+			break
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+		}
+		backoff *= 2
+	}
+	return lastErr
 }
 
 func (h *execCmdHandle) recordExit(err error) {
@@ -887,18 +951,19 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 		if exitErr != nil {
 			return fmt.Errorf("%w: %s LSP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
 		}
+		if preErr := h.preReapErr(); preErr != nil {
+			return fmt.Errorf("%w: %s LSP pre-reap process-tree snapshot failed: %w", ErrInvalidExecutable, spec.ID, preErr)
+		}
 		return nil
 	case sr := <-shutdownAck:
 		if sr.err != nil {
 			return fmt.Errorf("%w: %s %v", ErrInvalidExecutable, spec.ID, sr.err)
 		}
-		// P2-3 & P2-B: Capture any clean-env same-PGID helpers spawned inside the
-		// server's shutdown handler BEFORE sending exit (while root is alive!),
-		// sharing the remaining probeCtx budget and propagating errors!
-		if h.snapshotTree != nil {
-			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
-				return fmt.Errorf("%w: %s LSP process-tree snapshot failed before exit: %w", ErrInvalidExecutable, spec.ID, snapErr)
-			}
+		// P2-3, P2-B & P2-2: Capture any clean-env same-PGID helpers spawned
+		// inside the server's shutdown handler BEFORE sending exit (while root
+		// is alive!), retrying transient errors and propagating failures!
+		if snapErr := h.snapshotTreeWithRetry(probeCtx); snapErr != nil {
+			return fmt.Errorf("%w: %s LSP process-tree snapshot failed before exit: %w", ErrInvalidExecutable, spec.ID, snapErr)
 		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 		grace := time.NewTimer(healthProbeExitGraceWindow)
@@ -909,15 +974,16 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 			if exitErr != nil {
 				return fmt.Errorf("%w: %s LSP exited abnormally during shutdown: %w", ErrInvalidExecutable, spec.ID, exitErr)
 			}
+			if preErr := h.preReapErr(); preErr != nil {
+				return fmt.Errorf("%w: %s LSP pre-reap process-tree snapshot failed during shutdown: %w", ErrInvalidExecutable, spec.ID, preErr)
+			}
 		case <-grace.C:
 		}
 	case <-postTimer.C:
 		// Server stayed alive across the full shutdown liveness window without
 		// crashing; snapshot any helpers before sending exit and observing teardown.
-		if h.snapshotTree != nil {
-			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
-				return fmt.Errorf("%w: %s LSP process-tree snapshot failed after shutdown window: %w", ErrInvalidExecutable, spec.ID, snapErr)
-			}
+		if snapErr := h.snapshotTreeWithRetry(probeCtx); snapErr != nil {
+			return fmt.Errorf("%w: %s LSP process-tree snapshot failed after shutdown window: %w", ErrInvalidExecutable, spec.ID, snapErr)
 		}
 		_ = writeFramedProtocolMessage(h.stdin, []byte(`{"jsonrpc":"2.0","method":"exit","params":null}`))
 	}
@@ -925,6 +991,9 @@ func probeLSPInitializeHealth(ctx context.Context, binPath, stagingVenv string, 
 	// broken servers that crash with exit(1) at EOF+390ms are caught cleanly!
 	if closeErr := h.closeAndWait(600 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s LSP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
+	}
+	if preErr := h.preReapErr(); preErr != nil {
+		return fmt.Errorf("%w: %s LSP pre-reap process-tree snapshot failed during teardown: %w", ErrInvalidExecutable, spec.ID, preErr)
 	}
 	return nil
 }
@@ -1011,15 +1080,16 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 		if exitErr != nil {
 			return fmt.Errorf("%w: %s DAP exited abnormally after initialize: %w", ErrInvalidExecutable, spec.ID, exitErr)
 		}
+		if preErr := h.preReapErr(); preErr != nil {
+			return fmt.Errorf("%w: %s DAP pre-reap process-tree snapshot failed: %w", ErrInvalidExecutable, spec.ID, preErr)
+		}
 		return nil
 	case <-disconnectAck:
-		// P2-3 & P2-B: Capture any clean-env same-PGID helpers spawned inside the
-		// adapter's disconnect handler while root is still alive (paired with
-		// WaitExitedNoReap pre-reap capture when the adapter exits immediately!).
-		if h.snapshotTree != nil {
-			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
-				return fmt.Errorf("%w: %s DAP process-tree snapshot failed after disconnect: %w", ErrInvalidExecutable, spec.ID, snapErr)
-			}
+		// P2-3, P2-B & P2-2: Capture any clean-env same-PGID helpers spawned
+		// inside the adapter's disconnect handler while root is still alive,
+		// retrying transient errors and propagating persistent failures!
+		if snapErr := h.snapshotTreeWithRetry(probeCtx); snapErr != nil {
+			return fmt.Errorf("%w: %s DAP process-tree snapshot failed after disconnect: %w", ErrInvalidExecutable, spec.ID, snapErr)
 		}
 		grace := time.NewTimer(healthProbeExitGraceWindow)
 		defer grace.Stop()
@@ -1029,17 +1099,21 @@ func runDAPHandshakeOverStream(probeCtx context.Context, spec ToolSpec, rw io.Re
 			if exitErr != nil {
 				return fmt.Errorf("%w: %s DAP exited abnormally during disconnect: %w", ErrInvalidExecutable, spec.ID, exitErr)
 			}
+			if preErr := h.preReapErr(); preErr != nil {
+				return fmt.Errorf("%w: %s DAP pre-reap process-tree snapshot failed during disconnect: %w", ErrInvalidExecutable, spec.ID, preErr)
+			}
 		case <-grace.C:
 		}
 	case <-postTimer.C:
-		if h.snapshotTree != nil {
-			if snapErr := h.snapshotTree(probeCtx); snapErr != nil {
-				return fmt.Errorf("%w: %s DAP process-tree snapshot failed after disconnect window: %w", ErrInvalidExecutable, spec.ID, snapErr)
-			}
+		if snapErr := h.snapshotTreeWithRetry(probeCtx); snapErr != nil {
+			return fmt.Errorf("%w: %s DAP process-tree snapshot failed after disconnect window: %w", ErrInvalidExecutable, spec.ID, snapErr)
 		}
 	}
 	if closeErr := h.closeAndWait(600 * time.Millisecond); h.isProbeAbnormalExit(closeErr) {
 		return fmt.Errorf("%w: %s DAP exited abnormally during teardown: %w", ErrInvalidExecutable, spec.ID, closeErr)
+	}
+	if preErr := h.preReapErr(); preErr != nil {
+		return fmt.Errorf("%w: %s DAP pre-reap process-tree snapshot failed during teardown: %w", ErrInvalidExecutable, spec.ID, preErr)
 	}
 	return nil
 }

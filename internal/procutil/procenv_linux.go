@@ -10,10 +10,18 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
+)
+
+var (
+	linuxReadStatusFn = func(pid int) ([]byte, error) {
+		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	}
+	linuxReadStatFn = func(pid int) ([]byte, error) {
+		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	}
 )
 
 func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
@@ -21,29 +29,15 @@ func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
 	if err != nil || pid <= 1 {
 		return unixProcInfo{}, false, nil
 	}
-	b, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
+	b, err := linuxReadStatFn(pid)
 	if err != nil {
-		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
+		if isLinuxNotExistErr(err) {
 			return unixProcInfo{}, false, nil
 		}
 		return unixProcInfo{}, false, err
 	}
-	// Comm field is enclosed in parentheses and may contain spaces; split after last ')'.
-	idx := bytes.LastIndexByte(b, ')')
-	if idx < 0 || idx+2 >= len(b) {
-		return unixProcInfo{}, false, nil
-	}
-	fields := strings.Fields(string(b[idx+2:]))
-	// Field 3 (state)=fields[0], field 4 (ppid)=fields[1], field 5 (pgrp)=fields[2], field 22 (starttime)=fields[19].
-	if len(fields) <= 19 {
-		return unixProcInfo{}, false, nil
-	}
-	if fields[0] == "Z" || fields[0] == "X" {
-		return unixProcInfo{}, false, nil
-	}
-	ppid, err1 := strconv.Atoi(fields[1])
-	pgid, err2 := strconv.Atoi(fields[2])
-	if err1 != nil || err2 != nil {
+	parsed, ok := parseLinuxProcStatBytes(pid, b)
+	if !ok {
 		return unixProcInfo{}, false, nil
 	}
 	var uid uint32
@@ -53,11 +47,11 @@ func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
 		}
 	}
 	return unixProcInfo{
-		pid:   pid,
-		ppid:  ppid,
-		pgid:  pgid,
+		pid:   parsed.pid,
+		ppid:  parsed.ppid,
+		pgid:  parsed.pgid,
 		uid:   uid,
-		start: fields[19],
+		start: parsed.start,
 	}, true, nil
 }
 
@@ -66,15 +60,19 @@ func linuxParseProcStat(pidStr string) (unixProcInfo, bool) {
 	return info, ok
 }
 
-func linuxProcTGID(pid int) (int, bool) {
+func linuxProcTGIDErr(pid int) (int, bool, error) {
 	if pid <= 1 {
-		return 0, false
+		return 0, false, nil
 	}
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
+	b, err := linuxReadStatusFn(pid)
 	if err != nil {
-		return 0, false
+		if isLinuxNotExistErr(err) {
+			return 0, false, nil
+		}
+		return 0, false, err
 	}
-	return parseLinuxStatusTGID(b)
+	tgid, ok := parseLinuxStatusTGID(b)
+	return tgid, ok, nil
 }
 
 func linuxFDHasPeerAccessMode(pid int, fdName string, wantWrite bool) bool {
@@ -89,14 +87,33 @@ func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 	if pid <= 1 {
 		return unixProcInfo{}, false, nil
 	}
-	// On Linux, /proc/<tid>/stat succeeds for threads (CLONE_THREAD) inside our
-	// own or another process! Verify Tgid == pid so a thread TID is NEVER
-	// mistaken for a standalone process.
-	tgid, ok := linuxProcTGID(pid)
-	if !ok || tgid != pid {
-		return unixProcInfo{}, false, nil
+	statusBytes, statusErr := linuxReadStatusFn(pid)
+	var statBytes []byte
+	var statErr error
+	if statusErr == nil {
+		if tgid, ok := parseLinuxStatusTGID(statusBytes); ok && tgid == pid {
+			statBytes, statErr = linuxReadStatFn(pid)
+		}
+	} else if !isLinuxNotExistErr(statusErr) {
+		statBytes, statErr = linuxReadStatFn(pid)
 	}
-	return linuxParseProcStatErr(strconv.Itoa(pid))
+	parsed, ok, err := classifyLinuxProcLookup(pid, statusBytes, statusErr, statBytes, statErr)
+	if err != nil || !ok {
+		return unixProcInfo{}, false, err
+	}
+	var uid uint32
+	if st, statOSErr := os.Stat(filepath.Join("/proc", strconv.Itoa(pid))); statOSErr == nil {
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			uid = sys.Uid
+		}
+	}
+	return unixProcInfo{
+		pid:   parsed.pid,
+		ppid:  parsed.ppid,
+		pgid:  parsed.pgid,
+		uid:   uid,
+		start: parsed.start,
+	}, true, nil
 }
 
 func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
@@ -191,58 +208,54 @@ func linuxPipeInodeLinkForFile(f *os.File) (string, bool) {
 
 // findProcsHoldingPipesFastOS probes the immediate PID neighborhood of rootPID
 // via /proc/<pid>/fd BEFORE doing a full /proc scan so short-lived detached
-// stdio handoffs are captured before closing stdio.
-// Strictly skips self/parent PIDs, rejects Linux thread TIDs (Tgid != pid or
-// Tgid == os.Getpid()), enforces rootStart lower bound, and verifies via
-// /proc/<pid>/fdinfo/<fd> flags that the peer holds the OPPOSITE pipe access
-// mode (O_WRONLY/O_RDWR for our stdout read-end; O_RDONLY/O_RDWR for our stdin
-// write-end) so our own process or sibling readers can NEVER match!
-func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File) (map[int]string, error) {
+// stdio handoffs are captured before closing stdio, recording stdout and stdin
+// peer holders independently (P1-1, P1-3).
+func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File) (pipeEndpointHolders, error) {
+	res := newPipeEndpointHolders()
 	if err := runUnixEnumHook(ctx); err != nil {
-		return nil, err
+		return res, err
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return res, ctx.Err()
 	}
-	// wantTargets maps "pipe:[<ino>]" -> wantWrite (true for outR peer, false for inW peer).
-	wantTargets := make(map[string]bool, 2)
-	if link, ok := linuxPipeInodeLinkForFile(outR); ok {
-		wantTargets[link] = true
-	}
-	if link, ok := linuxPipeInodeLinkForFile(inW); ok {
-		wantTargets[link] = false
-	}
-	if len(wantTargets) == 0 || rootPID <= 1 {
-		return nil, nil
+	outLink, hasOut := linuxPipeInodeLinkForFile(outR)
+	inLink, hasIn := linuxPipeInodeLinkForFile(inW)
+	if (!hasOut && !hasIn) || rootPID <= 1 {
+		return res, nil
 	}
 	selfPID := os.Getpid()
 	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
-	matches := make(map[int]string)
-	for delta := 1; delta <= 256; delta++ {
+	for delta := 1; delta <= 32; delta++ {
 		pid := rootPID + delta
 		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
 			continue
 		}
 		pidStr := strconv.Itoa(pid)
 		fdDir := filepath.Join("/proc", pidStr, "fd")
-		// Fast path: probe fd 1 (stdout) and fd 0 (stdin) directly via single
-		// readlink syscalls BEFORE reading /proc/<pid>/status or ReadDir so
-		// fast-closing detached children are caught in ~15 microseconds!
-		matchedFD := ""
-		matchedWrite := false
-		for _, fastFD := range [...]string{"1", "0"} {
-			if target, rErr := os.Readlink(filepath.Join(fdDir, fastFD)); rErr == nil {
-				if wantWrite, wanted := wantTargets[target]; wanted {
-					matchedFD = fastFD
-					matchedWrite = wantWrite
-					break
-				}
+		outFD, inFD := "", ""
+		checkFD := func(fdName string) {
+			target, rErr := os.Readlink(filepath.Join(fdDir, fdName))
+			if rErr != nil {
+				return
+			}
+			if hasOut && outFD == "" && target == outLink {
+				outFD = fdName
+			}
+			if hasIn && inFD == "" && target == inLink {
+				inFD = fdName
 			}
 		}
-		if matchedFD == "" {
+		checkFD("1")
+		checkFD("0")
+		if (hasOut && outFD == "") || (hasIn && inFD == "") {
 			entries, err := os.ReadDir(fdDir)
 			if err != nil {
+				if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+					if info, ok, lErr := linuxParseProcStatErr(pidStr); (lErr == nil && ok && info.uid == selfUID && linuxStartAtOrAfterRoot(info.start, rootStart)) || (lErr != nil && !isLinuxNotExistErr(lErr)) {
+						res.incomplete = true
+					}
+				}
 				continue
 			}
 			for _, ent := range entries {
@@ -250,65 +263,67 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 				if name == "0" || name == "1" {
 					continue
 				}
-				target, rErr := os.Readlink(filepath.Join(fdDir, name))
-				if rErr != nil {
-					continue
-				}
-				if wantWrite, wanted := wantTargets[target]; wanted {
-					matchedFD = name
-					matchedWrite = wantWrite
+				checkFD(name)
+				if (!hasOut || outFD != "") && (!hasIn || inFD != "") {
 					break
 				}
 			}
 		}
-		if matchedFD == "" {
+		if outFD == "" && inFD == "" {
 			continue
 		}
-		// Reject Linux thread TIDs (whose /proc/<tid>/fd aliases their parent TGID's
-		// FDs — including our own process's outR/inW!).
-		tgid, ok := linuxProcTGID(pid)
+		tgid, ok, tgidErr := linuxProcTGIDErr(pid)
+		if tgidErr != nil {
+			res.incomplete = true
+			continue
+		}
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
-		if !linuxFDHasPeerAccessMode(pid, matchedFD, matchedWrite) {
+		outMatched := outFD != "" && linuxFDHasPeerAccessMode(pid, outFD, true)
+		inMatched := inFD != "" && linuxFDHasPeerAccessMode(pid, inFD, false)
+		if !outMatched && !inMatched {
 			continue
 		}
 		if info, ok, lErr := linuxParseProcStatErr(pidStr); lErr == nil && ok && info.uid == selfUID && info.start != "" && linuxStartAtOrAfterRoot(info.start, rootStart) {
-			matches[pid] = info.start
+			h := unixPipeHolder{start: info.start, pgid: info.pgid}
+			if outMatched {
+				res.outHolders[pid] = h
+			}
+			if inMatched {
+				res.inHolders[pid] = h
+			}
+		} else if lErr != nil && !isLinuxNotExistErr(lErr) {
+			res.incomplete = true
 		}
 	}
-	return matches, nil
+	return res, nil
 }
 
 // findProcsHoldingPipesOS positively identifies live same-UID processes holding
-// the PEER end of our LSP stdout/stdin pipes on Linux by matching fstat
-// pipe:[<ino>] against /proc/<pid>/fd/* symlinks AND verifying the opposite
-// access mode via /proc/<pid>/fdinfo/<fd> flags (P1-A, P2-A).
-func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File, procs map[int]unixProcInfo) (map[int]string, error) {
-	wantTargets := make(map[string]bool, 2)
-	if link, ok := linuxPipeInodeLinkForFile(outR); ok {
-		wantTargets[link] = true
-	}
-	if link, ok := linuxPipeInodeLinkForFile(inW); ok {
-		wantTargets[link] = false
-	}
-	if len(wantTargets) == 0 {
-		return nil, nil
+// the PEER end of our LSP stdout/stdin pipes on Linux independently per endpoint
+// by matching fstat pipe:[<ino>] against /proc/<pid>/fd/* symlinks AND verifying
+// the opposite access mode via /proc/<pid>/fdinfo/<fd> flags (P1-1, P1-3).
+func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string, outR, inW *os.File, procs map[int]unixProcInfo) (pipeEndpointHolders, error) {
+	res := newPipeEndpointHolders()
+	outLink, hasOut := linuxPipeInodeLinkForFile(outR)
+	inLink, hasIn := linuxPipeInodeLinkForFile(inW)
+	if !hasOut && !hasIn {
+		return res, nil
 	}
 	if procs == nil {
 		var err error
 		procs, err = listUnixProcsOS(ctx)
 		if err != nil {
-			return nil, err
+			return res, err
 		}
 	}
 	selfPID := os.Getpid()
 	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
-	matches := make(map[int]string)
 	for pid, info := range procs {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return res, ctx.Err()
 		}
 		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID || info.uid != selfUID {
 			continue
@@ -316,32 +331,50 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		if !linuxStartAtOrAfterRoot(info.start, rootStart) {
 			continue
 		}
-		tgid, ok := linuxProcTGID(pid)
+		tgid, ok, tgidErr := linuxProcTGIDErr(pid)
+		if tgidErr != nil {
+			res.incomplete = true
+			continue
+		}
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
 		fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
 		entries, err := os.ReadDir(fdDir)
 		if err != nil {
+			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+				res.incomplete = true
+			}
 			continue
 		}
+		outMatched, inMatched := false, false
 		for _, ent := range entries {
-			target, rErr := os.Readlink(filepath.Join(fdDir, ent.Name()))
+			name := ent.Name()
+			target, rErr := os.Readlink(filepath.Join(fdDir, name))
 			if rErr != nil {
 				continue
 			}
-			wantWrite, wanted := wantTargets[target]
-			if !wanted {
-				continue
+			if hasOut && !outMatched && target == outLink && linuxFDHasPeerAccessMode(pid, name, true) {
+				outMatched = true
 			}
-			if !linuxFDHasPeerAccessMode(pid, ent.Name(), wantWrite) {
-				continue
+			if hasIn && !inMatched && target == inLink && linuxFDHasPeerAccessMode(pid, name, false) {
+				inMatched = true
 			}
-			matches[pid] = info.start
-			break
+			if (!hasOut || outMatched) && (!hasIn || inMatched) {
+				break
+			}
+		}
+		if outMatched || inMatched {
+			h := unixPipeHolder{start: info.start, pgid: info.pgid}
+			if outMatched {
+				res.outHolders[pid] = h
+			}
+			if inMatched {
+				res.inHolders[pid] = h
+			}
 		}
 	}
-	return matches, nil
+	return res, nil
 }
 
 // WaitExitedNoReap blocks until child pid has exited WITHOUT reaping its zombie

@@ -267,6 +267,40 @@ func PipeHasLiveReader(writeEnd *os.File) bool {
 	return live
 }
 
+type unixPipeHolder struct {
+	start string
+	pgid  int
+}
+
+type pipeEndpointHolders struct {
+	outHolders map[int]unixPipeHolder
+	inHolders  map[int]unixPipeHolder
+	incomplete bool
+}
+
+func newPipeEndpointHolders() pipeEndpointHolders {
+	return pipeEndpointHolders{
+		outHolders: make(map[int]unixPipeHolder),
+		inHolders:  make(map[int]unixPipeHolder),
+	}
+}
+
+func (h *pipeEndpointHolders) mergeFrom(other pipeEndpointHolders) {
+	if other.incomplete {
+		h.incomplete = true
+	}
+	for pid, info := range other.outHolders {
+		if _, exists := h.outHolders[pid]; !exists {
+			h.outHolders[pid] = info
+		}
+	}
+	for pid, info := range other.inHolders {
+		if _, exists := h.inHolders[pid]; !exists {
+			h.inHolders[pid] = info
+		}
+	}
+}
+
 // ProcessTree tracks a spawned Unix process group, root (pid, startTime)
 // identity, PID+start-time verified descendant identities with monotonic
 // snapshot sequence tracking (preventing stale-snapshot erasure and PID/PGID-
@@ -281,12 +315,80 @@ type ProcessTree struct {
 	descVersion            uint64                  // monotonic version bumped on every insert/update under mu
 	stdioHandoffUnverified bool                    // independent unverified stdio-handoff state (P1-A: NEVER cleared by historical siblings or FD 3!)
 	unverifiableExhausted  bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff (P2-A)
+	preKillScanComplete    bool                    // true iff SnapshotStdioBeforeKill completed cleanly before tree.Kill()
+	preKillHadDetached     bool                    // true if SnapshotStdioBeforeKill saw any non-PGID stdio holder
+	preKillSamePGIDOut     map[int]string          // verified same-PGID outW holders captured strictly BEFORE tree.Kill()
+	preKillSamePGIDIn      map[int]string          // verified same-PGID inR holders captured strictly BEFORE tree.Kill()
 	snapSeq                uint64                  // monotonic sequence allocated under mu
 	inFlightSnapshots      int                     // active SnapshotDescendants calls (P1-A)
 	snapIdleCh             chan struct{}           // open while inFlightSnapshots > 0; closed on 1 -> 0
 	sentinelR              *os.File
 	sentinelEOF            chan struct{}
 	tracker                *unixProcTracker
+}
+
+// SnapshotStdioBeforeKill captures live stdio pipe holders (both same-PGID and
+// detached-session!) STRICTLY BEFORE cleanup() invokes tree.Kill(). Recording
+// any detached holder immediately ensures tree.Kill() can target it directly,
+// while recording verified same-PGID holders allows ObserveDetachedStdioHandoff
+// to distinguish a same-PGID child killed by our own SIGKILL to -pgid from an
+// unverified detached-session handoff (P1-2).
+func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
+	if pt == nil || pt.pgid <= 0 || pt.hasKernelTracker() {
+		return
+	}
+	pt.beginSnapshot()
+	defer pt.endSnapshot()
+
+	seq := pt.nextSeq()
+	// Bound pre-kill snapshot (120ms) so normal hosts complete in ~2ms while
+	// slow/stalled process enumeration NEVER stalls SIGKILL to -pgid past
+	// detached-handoff windows!
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	procs, err := listUnixProcsOS(ctx)
+	if err != nil {
+		return
+	}
+	pt.publishTableDescendants(seq, procs)
+
+	holders, hErr := findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, outR, inW, procs)
+	if hErr != nil || holders.incomplete {
+		return
+	}
+
+	sameOut := make(map[int]string)
+	sameIn := make(map[int]string)
+	hadDetached := false
+
+	pt.mu.Lock()
+	for pid, h := range holders.outHolders {
+		if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
+			continue
+		}
+		pt.recordDescendantLocked(pid, h.start, seq)
+		if h.pgid == pt.pgid {
+			sameOut[pid] = h.start
+		} else {
+			hadDetached = true
+		}
+	}
+	for pid, h := range holders.inHolders {
+		if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
+			continue
+		}
+		pt.recordDescendantLocked(pid, h.start, seq)
+		if h.pgid == pt.pgid {
+			sameIn[pid] = h.start
+		} else {
+			hadDetached = true
+		}
+	}
+	pt.preKillScanComplete = true
+	pt.preKillHadDetached = hadDetached
+	pt.preKillSamePGIDOut = sameOut
+	pt.preKillSamePGIDIn = sameIn
+	pt.mu.Unlock()
 }
 
 // MarkDetachedPipeHandoff records that a zero-timeout kernel poll immediately
@@ -311,13 +413,11 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoff(outR, inW *os.File) {
 	pt.ObserveDetachedStdioHandoffWithKillState(outR, inW, false)
 }
 
-// ObserveDetachedStdioHandoffWithKillState behaves like
-// ObserveDetachedStdioHandoff, with killInitiated indicating whether teardown
-// already sent SIGKILL to the process group before root's cmd.Wait() returned.
-// When killInitiated is true, a same-PGID child killed by the same SIGKILL may
-// finish closing its FDs microseconds after root exits; if pipe-FD discovery
-// finds no surviving holders AND both pipes are now closed (POLLHUP/POLLERR),
-// do not falsely latch stdioHandoffUnverified.
+// ObserveDetachedStdioHandoffWithKillState ALWAYS registers an unverified
+// detached stdio handoff first (NEVER skipping registration when killInitiated
+// is true, P1-2!), tracks stdout and stdin pipe endpoints independently, and
+// ALWAYS runs BOTH fast and full pipe-FD scans (NEVER letting a partial fast
+// hit skip full scan or clear whole-handoff Unknown, P1-1!).
 func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.File, killInitiated bool) {
 	if pt == nil || pt.pgid <= 0 {
 		return
@@ -325,12 +425,16 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 	pt.beginSnapshot()
 	defer pt.endSnapshot()
 
-	if !killInitiated {
-		pt.mu.Lock()
-		pt.stdioHandoffUnverified = true
-		pt.unverifiableExhausted = false
-		pt.mu.Unlock()
-	}
+	// Sample each stdio endpoint independently right at entry.
+	outLive := PipeHasLiveWriter(outR)
+	inLive := PipeHasLiveReader(inW)
+
+	// P1-2: ALWAYS register the unverified handoff first — NEVER skip
+	// registration just because cleanup() set killStarted!
+	pt.mu.Lock()
+	pt.stdioHandoffUnverified = true
+	pt.unverifiableExhausted = false
+	pt.mu.Unlock()
 
 	if pt.hasKernelTracker() {
 		// macOS kqueue NOTE_FORK tracks forked children directly across exec().
@@ -339,58 +443,123 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 
 	seq := pt.nextSeq()
 	ctx := context.Background()
-	// Fast ~30us kernel pipe-FD probe on rootPID's immediate PID neighborhood
-	// BEFORE full process-table enumeration so short-lived detached children
-	// that close stdio within sub-millisecond windows are still positively
-	// identified!
-	holders, hErr := findProcsHoldingPipesFastOS(ctx, pt.pgid, pt.rootStart, outR, inW)
-	if hErr != nil || len(holders) == 0 {
-		procs, err := listUnixProcsOS(ctx)
-		if err != nil {
-			if killInitiated && (PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)) {
-				pt.mu.Lock()
-				pt.stdioHandoffUnverified = true
-				pt.unverifiableExhausted = false
-				pt.mu.Unlock()
-			}
-			return
-		}
+
+	// Only query pipe handles/inodes for endpoints that were actually live!
+	scanOut, scanIn := outR, inW
+	if !outLive {
+		scanOut = nil
+	}
+	if !inLive {
+		scanIn = nil
+	}
+
+	// P1-1: Run ultra-fast PID-neighborhood probe to catch sub-millisecond
+	// closers, AND ALWAYS ALSO run the full process-table + pipe-FD scan (NEVER
+	// skip full scan because fast scan matched one sibling!).
+	merged := newPipeEndpointHolders()
+	fastHolders, fastErr := findProcsHoldingPipesFastOS(ctx, pt.pgid, pt.rootStart, scanOut, scanIn)
+	if fastErr == nil {
+		merged.mergeFrom(fastHolders)
+	}
+
+	procs, procsErr := listUnixProcsOS(ctx)
+	fullOK := false
+	if procsErr == nil {
 		pt.publishTableDescendants(seq, procs)
-		holders, hErr = findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, outR, inW, procs)
-		if hErr != nil || len(holders) == 0 {
-			// If cleanup() already SIGKILL'd the process group and BOTH pipes
-			// are now closed (dying same-PGID child finished closing its FDs),
-			// do not latch an unverified handoff. Otherwise fail closed!
-			if killInitiated && (PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)) {
-				pt.mu.Lock()
-				pt.stdioHandoffUnverified = true
-				pt.unverifiableExhausted = false
-				pt.mu.Unlock()
-			}
-			return
+		fullHolders, fullErr := findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, scanOut, scanIn, procs)
+		if fullErr == nil {
+			merged.mergeFrom(fullHolders)
+			fullOK = !fullHolders.incomplete
 		}
 	}
+
+	// Record EVERY positively discovered holder into pt.descendants regardless
+	// of whether all endpoints are accounted for.
+	outRecorded := 0
+	inRecorded := 0
 	pt.mu.Lock()
-	recordedAny := false
-	for pid, start := range holders {
+	for pid, h := range merged.outHolders {
 		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
-			pt.recordDescendantLocked(pid, start, seq)
-			recordedAny = true
+			pt.recordDescendantLocked(pid, h.start, seq)
+			outRecorded++
 		}
 	}
-	if !recordedAny {
-		if killInitiated && (PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)) {
-			pt.stdioHandoffUnverified = true
-			pt.unverifiableExhausted = false
+	for pid, h := range merged.inHolders {
+		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
+			pt.recordDescendantLocked(pid, h.start, seq)
+			inRecorded++
 		}
-		pt.mu.Unlock()
-		return
 	}
-	// Positive kernel pipe-FD proof captured the actual stdio receiver(s) into
-	// pt.descendants; their tracked (pid, startTime) will now guard ref release!
-	pt.stdioHandoffUnverified = false
-	pt.unverifiableExhausted = false
+	preComplete := pt.preKillScanComplete && !pt.preKillHadDetached
+	preSameOut := make(map[int]string, len(pt.preKillSamePGIDOut))
+	for k, v := range pt.preKillSamePGIDOut {
+		preSameOut[k] = v
+	}
+	preSameIn := make(map[int]string, len(pt.preKillSamePGIDIn))
+	for k, v := range pt.preKillSamePGIDIn {
+		preSameIn[k] = v
+	}
 	pt.mu.Unlock()
+
+	// P1-1: Clear stdioHandoffUnverified ONLY when full scan completed cleanly
+	// (no error, no EPERM/EACCES incomplete coverage) AND EVERY live endpoint
+	// observed at entry is positively accounted for!
+	outAccounted := !outLive || outRecorded > 0
+	inAccounted := !inLive || inRecorded > 0
+	anyAccounted := outRecorded > 0 || inRecorded > 0
+
+	// P1-2: Distinguish a verified same-PGID child killed by cleanup()'s own
+	// SIGKILL to -pgid (e.g. TestRound7P1_02) from a detached-session target:
+	// an endpoint with 0 live post-kill holders is explained ONLY when:
+	//   1. killInitiated is true,
+	//   2. SnapshotStdioBeforeKill completed cleanly BEFORE tree.Kill() with
+	//      ZERO detached (pgid != pt.pgid) holders,
+	//   3. That endpoint had >=1 verified same-PGID holder before tree.Kill(),
+	//   4. Every such same-PGID holder is now confirmed ProcessDead, AND
+	//   5. That pipe endpoint is now actually closed!
+	waitAllPreDead := func(m map[int]string, pipeStillLive func() bool) bool {
+		if len(m) == 0 {
+			return false
+		}
+		// A same-PGID child killed by our own SIGKILL to -pgid may still be
+		// mid-do_exit() for a few milliseconds after root's cmd.Wait() returns;
+		// wait briefly for it to finish exiting and close the pipe before
+		// deciding whether the endpoint is explained!
+		waitDeadline := time.Now().Add(250 * time.Millisecond)
+		for {
+			allDead := true
+			for pid, start := range m {
+				if verifyDescendantAliveNow(pid, start) != ProcessDead {
+					allDead = false
+					break
+				}
+			}
+			if allDead && !pipeStillLive() {
+				return true
+			}
+			if !time.Now().Before(waitDeadline) {
+				return false
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if killInitiated && fullOK && preComplete {
+		if (!outAccounted || !anyAccounted) && len(preSameOut) > 0 && waitAllPreDead(preSameOut, func() bool { return PipeHasLiveWriter(outR) }) {
+			outAccounted = true
+			anyAccounted = true
+		}
+		if (!inAccounted || !anyAccounted) && len(preSameIn) > 0 && waitAllPreDead(preSameIn, func() bool { return PipeHasLiveReader(inW) }) {
+			inAccounted = true
+			anyAccounted = true
+		}
+	}
+
+	if fullOK && outAccounted && inAccounted && anyAccounted {
+		pt.mu.Lock()
+		pt.stdioHandoffUnverified = false
+		pt.unverifiableExhausted = false
+		pt.mu.Unlock()
+	}
 }
 
 // HasDetachedPipeHandoff reports whether an unverified detached stdio pipe

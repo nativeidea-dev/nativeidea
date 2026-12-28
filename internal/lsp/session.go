@@ -82,6 +82,22 @@ func (s stdioStream) Close() error {
 
 var sessionInstanceSeq atomic.Uint64
 
+type handoffRecovery struct {
+	gen       uint64
+	handoffID uint64
+	ch        chan struct{}
+	once      sync.Once
+}
+
+func (r *handoffRecovery) release() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		close(r.ch)
+	})
+}
+
 // Session manages the full lifecycle of a single language server: trust gating,
 // crash restart with bounded backoff, configurable idle unload, document
 // re-synchronization after restart, and bounded log history.
@@ -89,30 +105,29 @@ type Session struct {
 	opts       SessionOptions
 	instanceID uint64
 
-	mu                      sync.Mutex
-	state                   SessionState
-	startingCh              chan struct{}
-	startingCancel          context.CancelFunc
-	procExitDone            chan struct{}
-	activeCleanups          map[chan struct{}]struct{}
-	stopCh                  chan struct{}
-	client                  *Client
-	stopProc                func()
-	snapshotProc            func()
-	markInitDone            func()
-	docFilter               func(uri string) bool
-	intentional             bool
-	restarts                []time.Time
-	lastActivity            time.Time
-	idleTimer               *time.Timer
-	trackedDocs             map[string]OpenDocument
-	logs                    []string
-	lastErr                 error
-	generation              uint64
-	stopGen                 uint64
-	unverifiableHandoff     atomic.Bool
-	unverifiableReleaseOnce sync.Once
-	unverifiableReleaseCh   chan struct{}
+	mu             sync.Mutex
+	state          SessionState
+	startingCh     chan struct{}
+	startingCancel context.CancelFunc
+	procExitDone   chan struct{}
+	activeCleanups map[chan struct{}]struct{}
+	stopCh         chan struct{}
+	client         *Client
+	stopProc       func()
+	snapshotProc   func()
+	markInitDone   func()
+	docFilter      func(uri string) bool
+	intentional    bool
+	restarts       []time.Time
+	lastActivity   time.Time
+	idleTimer      *time.Timer
+	trackedDocs    map[string]OpenDocument
+	logs           []string
+	lastErr        error
+	generation     uint64
+	stopGen        uint64
+	handoffSeq     uint64
+	activeHandoffs map[uint64]*handoffRecovery
 }
 
 const maxLogEntries = 200
@@ -133,34 +148,117 @@ func NewSession(opts SessionOptions) *Session {
 		opts.BackoffWindow = 3 * time.Minute
 	}
 	return &Session{
-		opts:                  opts,
-		instanceID:            sessionInstanceSeq.Add(1),
-		state:                 StateStopped,
-		trackedDocs:           make(map[string]OpenDocument),
-		unverifiableReleaseCh: make(chan struct{}),
+		opts:           opts,
+		instanceID:     sessionInstanceSeq.Add(1),
+		state:          StateStopped,
+		trackedDocs:    make(map[string]OpenDocument),
+		activeHandoffs: make(map[uint64]*handoffRecovery),
 	}
 }
 
-// HasUnverifiableDetachedHandoff reports whether this session observed a
-// no-kqueue detached stdio handoff whose opaque child vanished before PID
-// identity could be captured (P2-A).
+// HasUnverifiableDetachedHandoff reports whether this session currently has an
+// active parked cleanup waiting on an unverifiable no-kqueue detached stdio
+// handoff (P2-A, P2-1).
 func (s *Session) HasUnverifiableDetachedHandoff() bool {
 	if s == nil {
 		return false
 	}
-	return s.unverifiableHandoff.Load()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.activeHandoffs) > 0
 }
 
-// ReleaseUnverifiableHandoff explicitly unblocks a cleanup goroutine parked on
-// an unverifiable no-kqueue opaque handoff (e.g. during explicit shutdown or
-// test teardown recovery, P2-A).
-func (s *Session) ReleaseUnverifiableHandoff() {
-	if s == nil || s.unverifiableReleaseCh == nil {
+// CurrentUnverifiableHandoffID returns the highest active parked handoff ID
+// (or 0 if none), allowing callers to release a specific (generation, handoffID)
+// without affecting any later generation (P2-1).
+func (s *Session) CurrentUnverifiableHandoffID() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var maxID uint64
+	for id := range s.activeHandoffs {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	return maxID
+}
+
+// ReleaseUnverifiableHandoffID unblocks ONLY the specific parked handoff
+// identified by handoffID (never affecting other generations/handoffs, P2-1).
+func (s *Session) ReleaseUnverifiableHandoffID(handoffID uint64) {
+	if s == nil || handoffID == 0 {
 		return
 	}
-	s.unverifiableReleaseOnce.Do(func() {
-		close(s.unverifiableReleaseCh)
-	})
+	s.mu.Lock()
+	rec := s.activeHandoffs[handoffID]
+	s.mu.Unlock()
+	if rec != nil {
+		rec.release()
+	}
+}
+
+// ReleaseUnverifiableHandoffForGeneration unblocks ONLY parked handoffs
+// belonging to generation gen (never affecting later generations, P2-1).
+func (s *Session) ReleaseUnverifiableHandoffForGeneration(gen uint64) {
+	if s == nil || gen == 0 {
+		return
+	}
+	s.mu.Lock()
+	var targets []*handoffRecovery
+	for _, rec := range s.activeHandoffs {
+		if rec.gen == gen {
+			targets = append(targets, rec)
+		}
+	}
+	s.mu.Unlock()
+	for _, rec := range targets {
+		rec.release()
+	}
+}
+
+// ReleaseUnverifiableHandoff unblocks ONLY currently parked unverifiable
+// handoffs (never pre-closing a shared channel for future generations, P2-1!).
+func (s *Session) ReleaseUnverifiableHandoff() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	targets := make([]*handoffRecovery, 0, len(s.activeHandoffs))
+	for _, rec := range s.activeHandoffs {
+		targets = append(targets, rec)
+	}
+	s.mu.Unlock()
+	for _, rec := range targets {
+		rec.release()
+	}
+}
+
+func (s *Session) registerActiveHandoff(gen uint64) *handoffRecovery {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handoffSeq++
+	rec := &handoffRecovery{
+		gen:       gen,
+		handoffID: s.handoffSeq,
+		ch:        make(chan struct{}),
+	}
+	if s.activeHandoffs == nil {
+		s.activeHandoffs = make(map[uint64]*handoffRecovery)
+	}
+	s.activeHandoffs[rec.handoffID] = rec
+	return rec
+}
+
+func (s *Session) unregisterActiveHandoff(rec *handoffRecovery) {
+	if s == nil || rec == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.activeHandoffs, rec.handoffID)
+	s.mu.Unlock()
 }
 
 // InstanceID returns the unique monotonic identifier of this Session instance.
@@ -448,7 +546,9 @@ func (s *Session) startGeneration(ctx context.Context, gen uint64) (*Client, err
 
 	opener := s.opts.StreamOpener
 	if opener == nil {
-		opener = s.openStdioProcess
+		opener = func(openCtx context.Context) (io.ReadWriteCloser, func(), error) {
+			return s.openStdioProcessForGen(openCtx, gen)
+		}
 	}
 	stream, rc, err := opener(initCtx)
 	if err != nil {
@@ -1067,6 +1167,13 @@ func (s *Session) notifyState(state SessionState, err error) {
 }
 
 func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, func(), error) {
+	s.mu.Lock()
+	gen := s.generation
+	s.mu.Unlock()
+	return s.openStdioProcessForGen(ctx, gen)
+}
+
+func (s *Session) openStdioProcessForGen(ctx context.Context, gen uint64) (io.ReadWriteCloser, func(), error) {
 	exe := s.opts.Executable
 	if exe == "" {
 		exe = s.opts.Spec.Command
@@ -1265,15 +1372,23 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 					_ = tree.Close()
 				}
 			}()
-			// P1-02 & P1-6: Close stdin + consumer pipeR, terminate the entire
-			// process group/Job Object, and NEVER return until cmd.Wait(),
-			// stderrDone, true OS stdoutEOF (covering detached setsid children
-			// holding protocol streams!), AND !tree.Alive() all confirm exit.
+			// P1-02, P1-6 & P1-2: Snapshot live stdio pipe holders STRICTLY
+			// BEFORE sending SIGKILL to -pgid so verified same-PGID children
+			// killed by our own SIGKILL can be distinguished from surviving
+			// detached-session targets, while closing stdin + consumer pipeR
+			// and waiting for cmd.Wait(), stderrDone, true OS stdoutEOF, and
+			// !tree.Alive() to confirm exit!
+			if tree != nil {
+				tree.SnapshotStdioBeforeKill(outR, inW)
+			}
 			_ = stdin.Close()
 			_ = pipeR.Close()
 			killStarted.Store(true)
 			if tree != nil {
-				_ = tree.Kill()
+				// Fast single-PID verified SIGKILL to -pgid FIRST so slow/gated
+				// full-table enumeration can NEVER delay terminating root!
+				_ = tree.KillGroupFast()
+				_ = tree.KillBounded(250 * time.Millisecond)
 			}
 			cancel()
 			ticker := time.NewTicker(100 * time.Millisecond)
@@ -1294,12 +1409,12 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 			}
 			<-stdoutEOF
 			<-snapDone
-			// P1-3, P1-A, P2-A: Fail closed on ProcessUnknown — NEVER release
-			// generation shared refs while an in-flight snapshot or process/env
-			// status is indeterminate! When a post-exit scan confirms an
-			// unverifiable no-kqueue opaque stdio handoff, surface a structured
-			// warning and park cleanly on unverifiableReleaseCh (zero busy
-			// 250ms polling!).
+			// P1-3, P1-A, P2-A & P2-1: Fail closed on ProcessUnknown — NEVER
+			// release generation shared refs while an in-flight snapshot or
+			// process/env status is indeterminate! When a post-exit scan
+			// confirms an unverifiable no-kqueue opaque stdio handoff, register
+			// a generation-scoped recovery handle (gen, handoffID), emit a
+			// structured warning, and park cleanly without busy polling!
 			backoff := 25 * time.Millisecond
 			for tree != nil {
 				st := tree.AliveStatus()
@@ -1307,12 +1422,10 @@ func (s *Session) openStdioProcess(ctx context.Context) (io.ReadWriteCloser, fun
 					break
 				}
 				if st == procutil.ProcessUnknown && tree.IsUnverifiableStdioHandoff() {
-					if !s.unverifiableHandoff.Swap(true) {
-						s.appendLog("WARNING: unverifiable detached stdio handoff on no-kqueue host; keeping shared tool refs held without busy polling until explicit session recovery")
-					}
-					if s.unverifiableReleaseCh != nil {
-						<-s.unverifiableReleaseCh
-					}
+					rec := s.registerActiveHandoff(gen)
+					s.appendLog(fmt.Sprintf("WARNING: unverifiable detached stdio handoff on no-kqueue host (gen=%d handoff=%d); keeping shared tool refs held without busy polling until explicit session recovery", rec.gen, rec.handoffID))
+					<-rec.ch
+					s.unregisterActiveHandoff(rec)
 					break
 				}
 				if st == procutil.ProcessAlive {

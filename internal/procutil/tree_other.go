@@ -55,6 +55,8 @@ func WaitExitedNoReap(int) bool { return false }
 
 func (*ProcessTree) MarkDetachedPipeHandoff() {}
 
+func (*ProcessTree) SnapshotStdioBeforeKill(_, _ *os.File) {}
+
 func (*ProcessTree) ObserveDetachedStdioHandoff(_, _ *os.File) {}
 
 func (*ProcessTree) ObserveDetachedStdioHandoffWithKillState(_, _ *os.File, _ bool) {}

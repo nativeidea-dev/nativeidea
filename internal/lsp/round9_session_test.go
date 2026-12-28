@@ -60,6 +60,7 @@ with open(%q, "w") as f:
     f.write("read-initialize")
 with open(%q, "w") as f:
     f.write(str(os.getpid()))
+time.sleep(0.03)
 for fd in (0, 1, 2):
     try:
         os.close(fd)
@@ -74,7 +75,7 @@ while time.time() < deadline and not os.path.exists(%q):
 	}
 
 	launcher := filepath.Join(dir, "launcher.sh")
-	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\nenv -u NATIVEIDEA_TOOL_SESSION_ID '%s' '%s' &\nwait\n", pyBin, childScript)), 0o755); err != nil {
+	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\nenv -u NATIVEIDEA_TOOL_SESSION_ID '%s' '%s' <&0 &\nwait\n", pyBin, childScript)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
