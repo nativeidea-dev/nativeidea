@@ -195,25 +195,43 @@ func TestShouldMarkLinuxFDIncomplete(t *testing.T) {
 
 func TestIsLinuxEnvironOpaque(t *testing.T) {
 	prefix := []byte(SessionEnvKey + "=")
-	if !isLinuxEnvironOpaque(nil, syscall.EACCES, 500, prefix, "20010", "20000") {
-		t.Fatal("unreadable EACCES environ on recent process must be opaque")
+	if !isLinuxEnvironOpaque(nil, syscall.EACCES, true, prefix, "20010", "20000") {
+		t.Fatal("unreadable EACCES environ on recent orphan process must be opaque")
 	}
-	if isLinuxEnvironOpaque(nil, os.ErrNotExist, 1, prefix, "20010", "20000") {
+	if isLinuxEnvironOpaque(nil, os.ErrNotExist, true, prefix, "20010", "20000") {
 		t.Fatal("ENOENT on exited process must not be opaque")
 	}
-	if !isLinuxEnvironOpaque([]byte{}, nil, 500, prefix, "20010", "20000") {
-		t.Fatal("empty scrubbed environ (execve {}) must be opaque")
+	if !isLinuxEnvironOpaque([]byte{}, nil, true, prefix, "20010", "20000") {
+		t.Fatal("empty scrubbed environ (execve {}) on orphan must be opaque")
 	}
-	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, 1, prefix, "20010", "20000") {
-		t.Fatal("orphaned ppid==1 process without session token must be opaque")
+	if isLinuxEnvironOpaque([]byte{}, nil, false, prefix, "20010", "20000") {
+		t.Fatal("non-orphan empty-env helper (e.g. parallel toolchain env -i test) must not be opaque")
 	}
-	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), nil, 1, prefix, "20010", "20000") {
+	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, true, prefix, "20010", "20000") {
+		t.Fatal("orphaned process without session token must be opaque")
+	}
+	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), nil, true, prefix, "20010", "20000") {
 		t.Fatal("process belonging to another NativeIDEA session must not be opaque")
 	}
-	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, 500, prefix, "20010", "20000") {
+	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, false, prefix, "20010", "20000") {
 		t.Fatal("normal non-orphan process with non-empty readable environ must not be opaque")
 	}
-	if isLinuxEnvironOpaque([]byte{}, nil, 1, prefix, "1000", "20000") {
+	if isLinuxEnvironOpaque([]byte{}, nil, true, prefix, "1000", "20000") {
 		t.Fatal("process older than rootStart must not be opaque")
+	}
+
+	// Orphan detection: PID 1, missing parent, and boot-time subreaper (systemd --user)
+	// are orphans; a live parallel test parent (started at/after root or ppid != 1) is NOT!
+	if !isLinuxOrphanCandidate(1, 0, "", false, "20000") {
+		t.Fatal("ppid==1 must be an orphan candidate")
+	}
+	if !isLinuxOrphanCandidate(99999, 0, "", false, "20000") {
+		t.Fatal("missing parent must be an orphan candidate")
+	}
+	if !isLinuxOrphanCandidate(400, 1, "500", true, "20000") {
+		t.Fatal("boot-time subreaper parent (ppid==1, start < rootStart) must be an orphan candidate")
+	}
+	if isLinuxOrphanCandidate(5000, 2000, "20005", true, "20000") {
+		t.Fatal("live parallel test parent must NOT be an orphan candidate")
 	}
 }

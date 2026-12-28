@@ -295,25 +295,59 @@ func TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES(t *testing.T) {
 
 func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {
 	origEnv := linuxReadEnvironFn
-	t.Cleanup(func() { linuxReadEnvironFn = origEnv })
+	origStat := linuxReadStatFn
+	origStatUID := linuxStatProcUIDFn
+	t.Cleanup(func() {
+		linuxReadEnvironFn = origEnv
+		linuxReadStatFn = origStat
+		linuxStatProcUIDFn = origStatUID
+	})
 
 	const rootPID = 910000
 	const tokenPID = 910001
 	const scrubbedPID = 910002
 	const normalOtherPID = 910003
+	const parallelParentPID = 910004
+	const parallelEmptyEnvPID = 910005
+	const zombiePID = 910006
 	selfUID := uint32(os.Getuid())
 
-	t.Run("token-matched-only-is-not-opaque", func(t *testing.T) {
+	linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+		switch pid {
+		case tokenPID, scrubbedPID, normalOtherPID, parallelParentPID, parallelEmptyEnvPID, zombiePID:
+			return selfUID, true, nil
+		default:
+			return 0, false, nil
+		}
+	}
+	linuxReadStatFn = func(pid int) ([]byte, error) {
+		switch pid {
+		case scrubbedPID:
+			return []byte("910002 (sleep) S 1 910002 910002 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20010 0 0\n"), nil
+		case zombiePID:
+			// Linux kernel returns 0-byte /proc/<pid>/environ on a 'Z' zombie!
+			return []byte("910006 (sleep) Z 1 910006 910006 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20010 0 0\n"), nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	}
+
+	t.Run("token-matched-and-parallel-env-i-helper-are-not-opaque", func(t *testing.T) {
 		procs := map[int]unixProcInfo{
-			tokenPID:       {pid: tokenPID, ppid: 1, pgid: tokenPID, uid: selfUID, start: "20010"},
-			normalOtherPID: {pid: normalOtherPID, ppid: 500, pgid: 500, uid: selfUID, start: "20010"},
+			tokenPID:            {pid: tokenPID, ppid: 1, pgid: tokenPID, uid: selfUID, start: "20010"},
+			normalOtherPID:      {pid: normalOtherPID, ppid: parallelParentPID, pgid: parallelParentPID, uid: selfUID, start: "20010"},
+			parallelParentPID:   {pid: parallelParentPID, ppid: 500, pgid: parallelParentPID, uid: selfUID, start: "20005"},
+			parallelEmptyEnvPID: {pid: parallelEmptyEnvPID, ppid: parallelParentPID, pgid: parallelParentPID, uid: selfUID, start: "20010"},
+			zombiePID:           {pid: zombiePID, ppid: 1, pgid: zombiePID, uid: selfUID, start: "20010"},
 		}
 		linuxReadEnvironFn = func(pid int) ([]byte, error) {
 			switch pid {
 			case tokenPID:
 				return []byte("PATH=/usr/bin\x00" + SessionEnvKey + "=tok-abc\x00"), nil
-			case normalOtherPID:
+			case normalOtherPID, parallelParentPID:
 				return []byte("PATH=/usr/bin\x00HOME=/home/test\x00"), nil
+			case parallelEmptyEnvPID, zombiePID:
+				return []byte{}, nil
 			default:
 				return nil, os.ErrNotExist
 			}
@@ -326,11 +360,11 @@ func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {
 			t.Fatalf("matches = %v, want tokenPID", matches)
 		}
 		if opaque {
-			t.Fatal("expected opaque=false when only token-bearing descendant and normal non-orphan exist")
+			t.Fatal("expected opaque=false for zombie empty-env and non-orphan parallel env -i helper")
 		}
 	})
 
-	t.Run("scrubbed-empty-env-is-opaque", func(t *testing.T) {
+	t.Run("live-orphan-scrubbed-empty-env-is-opaque", func(t *testing.T) {
 		procs := map[int]unixProcInfo{
 			scrubbedPID: {pid: scrubbedPID, ppid: 1, pgid: scrubbedPID, uid: selfUID, start: "20010"},
 		}
@@ -348,7 +382,7 @@ func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {
 			t.Fatalf("matches = %v, want empty", matches)
 		}
 		if !opaque {
-			t.Fatal("expected opaque=true for scrubbed empty-env execve({}, /bin/sleep) process")
+			t.Fatal("expected opaque=true for live orphan scrubbed empty-env execve({}, /bin/sleep) process")
 		}
 	})
 }

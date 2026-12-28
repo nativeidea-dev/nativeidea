@@ -208,10 +208,17 @@ func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootS
 		if info.uid != selfUID {
 			continue
 		}
+		parent, parentExists := procs[info.ppid]
+		isOrphan := isLinuxOrphanCandidate(info.ppid, parent.ppid, parent.start, parentExists, rootStart)
 		envBytes, err := linuxReadEnvironFn(pid)
 		if err != nil {
-			if isLinuxEnvironOpaque(nil, err, info.ppid, prefixBytes, info.start, rootStart) {
-				hasOpaque = true
+			if isLinuxEnvironOpaque(nil, err, isOrphan, prefixBytes, info.start, rootStart) {
+				// On Linux, a dying/zombie process mid-do_exit() can return
+				// EACCES on /proc/<pid>/environ right before becoming 'Z'/ENOENT.
+				// Re-check /proc/<pid>/stat: ignore already-dead/zombie PIDs!
+				if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
+					hasOpaque = true
+				}
 			}
 			continue
 		}
@@ -219,8 +226,14 @@ func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootS
 			matches[pid] = info.start
 			continue
 		}
-		if isLinuxEnvironOpaque(envBytes, nil, info.ppid, prefixBytes, info.start, rootStart) {
-			hasOpaque = true
+		if isLinuxEnvironOpaque(envBytes, nil, isOrphan, prefixBytes, info.start, rootStart) {
+			// On Linux, reading /proc/<zombie>/environ succeeds with 0 bytes
+			// (err == nil) after exit_mm() clears task->mm! Re-check stat so a
+			// just-killed zombie (e.g. our own SIGKILL'd /bin/sleep) NEVER
+			// triggers a false opaque hold!
+			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
+				hasOpaque = true
+			}
 		}
 	}
 	return matches, hasOpaque, nil

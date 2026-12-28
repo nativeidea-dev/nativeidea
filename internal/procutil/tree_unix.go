@@ -342,6 +342,7 @@ type ProcessTree struct {
 	handoffSawDetached     bool                    // true if a pipe-FD handoff scan saw any non-PGID holder
 	killInitiatedHandoff   bool                    // true if ObserveDetachedStdioHandoffWithKillState was invoked after killStarted
 	everCapturedTokenDesc  bool                    // true once >=1 non-root descendant was positively captured via NATIVEIDEA_TOOL_SESSION_ID
+	opaqueStreak           int                     // consecutive opaque-env observations before permanently parking unverifiableExhausted
 	unverifiableExhausted  bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff (P2-A)
 	preKillScanComplete    bool                    // true iff SnapshotStdioBeforeKill completed cleanly before tree.Kill()
 	preKillScanIncomplete  bool                    // true if pre-kill scan timed out or was incomplete while root/pipes were live (P1-2)
@@ -1833,6 +1834,15 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		}
 	}
 
+	// Remove already-confirmed-dead tracked descendants from liveProcs before
+	// opaque-env scanning so a just-killed child transitioning through do_exit()
+	// never ghosts into findProcsBySessionTokenWithOpaqueOS as an empty-env zombie!
+	for pid, deadRec := range verifiedDead {
+		if info, ok := liveProcs[pid]; ok && (deadRec.start == "" || info.start == deadRec.start) {
+			delete(liveProcs, pid)
+		}
+	}
+
 	tokenChecked := false
 	tokenOpaque := false
 	if token != "" {
@@ -1943,8 +1953,20 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 					(samePGIDKillExplained || (pt.everCapturedTokenDesc && tokenChecked && !tokenOpaque)) {
 					pt.stdioHandoffUnverified = false
 					pt.unverifiableExhausted = false
+					pt.opaqueStreak = 0
 					pt.mu.Unlock()
 					break
+				}
+				// If the ONLY blocker is a first-time tokenOpaque observation on
+				// a token-tracked session (no incomplete scans!), return
+				// ProcessUnknown once without permanently parking so a 1ms
+				// transient OS/parallel-test race can clear on the next check
+				// 25ms later while a genuinely live escapee parks on check #2!
+				if pipesClosed && !pt.preKillScanIncomplete && !pt.handoffScanIncomplete &&
+					pt.everCapturedTokenDesc && tokenChecked && tokenOpaque && pt.opaqueStreak < 1 {
+					pt.opaqueStreak++
+					pt.mu.Unlock()
+					return ProcessUnknown
 				}
 				pt.unverifiableExhausted = true
 				pt.mu.Unlock()

@@ -197,14 +197,34 @@ func linuxEnvironHasKeyPrefix(envBytes, prefix []byte) bool {
 	return false
 }
 
-// isLinuxEnvironOpaque reports whether a live same-UID non-matching process
-// started at/after root cannot be ruled out as a stripped/opaque detached
-// descendant during no-kqueue handoff verification:
+// isLinuxOrphanCandidate reports whether a process in procs could be a
+// detached/reparented descendant of an already-exited root:
+//   - ppid == 1 (reparented to PID 1 / container init),
+//   - ppid is absent from procs (parent just exited mid-snapshot), or
+//   - ppid is a boot-time subreaper (e.g. systemd --user: parent.ppid == 1 and
+//     parent started strictly before rootStart).
+//
+// Non-orphan children of live parallel processes (e.g. another test binary's
+// `env -i` subprocess) return false so parallel test packages cannot cause
+// false opaque holds!
+func isLinuxOrphanCandidate(ppid int, parentPPID int, parentStart string, parentExists bool, rootStart string) bool {
+	if ppid <= 1 {
+		return true
+	}
+	if !parentExists {
+		return true
+	}
+	return parentPPID == 1 && !linuxStartAtOrAfterRoot(parentStart, rootStart)
+}
+
+// isLinuxEnvironOpaque reports whether a live same-UID non-matching orphan
+// process started at/after root cannot be ruled out as a stripped/opaque
+// detached descendant during no-kqueue handoff verification:
 //   - Unreadable /proc/<pid>/environ (EACCES/EPERM/other non-ENOENT error),
 //   - Completely empty/scrubbed environ (e.g. os.execve(..., {})), or
-//   - Orphaned detached process (ppid == 1) lacking any NativeIDEA session token.
-func isLinuxEnvironOpaque(envBytes []byte, envErr error, ppid int, sessionKeyPrefix []byte, procStart, rootStart string) bool {
-	if !linuxStartAtOrAfterRoot(procStart, rootStart) {
+//   - Orphaned detached process lacking any NativeIDEA session token.
+func isLinuxEnvironOpaque(envBytes []byte, envErr error, isOrphan bool, sessionKeyPrefix []byte, procStart, rootStart string) bool {
+	if !isOrphan || !linuxStartAtOrAfterRoot(procStart, rootStart) {
 		return false
 	}
 	if envErr != nil {
@@ -213,7 +233,7 @@ func isLinuxEnvironOpaque(envBytes []byte, envErr error, ppid int, sessionKeyPre
 	if len(bytes.Trim(envBytes, "\x00")) == 0 {
 		return true
 	}
-	if ppid == 1 && !linuxEnvironHasKeyPrefix(envBytes, sessionKeyPrefix) {
+	if !linuxEnvironHasKeyPrefix(envBytes, sessionKeyPrefix) {
 		return true
 	}
 	return false
