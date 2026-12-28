@@ -313,9 +313,12 @@ type ProcessTree struct {
 	sessionToken           string
 	descendants            map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
 	descVersion            uint64                  // monotonic version bumped on every insert/update under mu
-	stdioHandoffUnverified bool                    // independent unverified stdio-handoff state (P1-A: NEVER cleared by historical siblings or FD 3!)
+	stdioOutR              *os.File                // registered active LSP stdout read end (not owned/closed by ProcessTree, P1-2)
+	stdioInW               *os.File                // registered active LSP stdin write end (not owned/closed by ProcessTree, P1-2)
+	stdioHandoffUnverified bool                    // independent unverified stdio-handoff state (P1-A, P1-1: NEVER cleared by sibling pipe matches!)
 	unverifiableExhausted  bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff (P2-A)
 	preKillScanComplete    bool                    // true iff SnapshotStdioBeforeKill completed cleanly before tree.Kill()
+	preKillScanIncomplete  bool                    // true if pre-kill scan timed out or was incomplete while root/pipes were live (P1-2)
 	preKillHadDetached     bool                    // true if SnapshotStdioBeforeKill saw any non-PGID stdio holder
 	preKillSamePGIDOut     map[int]string          // verified same-PGID outW holders captured strictly BEFORE tree.Kill()
 	preKillSamePGIDIn      map[int]string          // verified same-PGID inR holders captured strictly BEFORE tree.Kill()
@@ -327,18 +330,56 @@ type ProcessTree struct {
 	tracker                *unixProcTracker
 }
 
-// SnapshotStdioBeforeKill captures live stdio pipe holders (both same-PGID and
-// detached-session!) STRICTLY BEFORE cleanup() invokes tree.Kill(). Recording
-// any detached holder immediately ensures tree.Kill() can target it directly,
-// while recording verified same-PGID holders allows ObserveDetachedStdioHandoff
-// to distinguish a same-PGID child killed by our own SIGKILL to -pgid from an
-// unverified detached-session handoff (P1-2).
+// RegisterStdioPipes binds the active LSP stdio pipe endpoints to ProcessTree
+// BEFORE any background or pre-kill scan starts (P1-2). ProcessTree does not
+// close outR or inW; the session owns their lifecycle.
+func (pt *ProcessTree) RegisterStdioPipes(outR, inW *os.File) {
+	if pt == nil {
+		return
+	}
+	pt.mu.Lock()
+	if outR != nil {
+		pt.stdioOutR = outR
+	}
+	if inW != nil {
+		pt.stdioInW = inW
+	}
+	pt.mu.Unlock()
+}
+
+// SnapshotStdioBeforeKill registers active stdio pipes BEFORE starting the
+// bounded pre-kill scan, captures live stdio pipe holders (both same-PGID and
+// detached-session) STRICTLY BEFORE cleanup() invokes tree.Kill(), and
+// preserves ProcessUnknown (stdioHandoffUnverified + preKillScanIncomplete) if
+// the pre-kill scan times out, errors, or is incomplete while root or stdio
+// pipes were live (P1-2).
 func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 	if pt == nil || pt.pgid <= 0 || pt.hasKernelTracker() {
 		return
 	}
+	pt.RegisterStdioPipes(outR, inW)
+	pt.mu.Lock()
+	if outR == nil {
+		outR = pt.stdioOutR
+	}
+	if inW == nil {
+		inW = pt.stdioInW
+	}
+	pt.mu.Unlock()
+
 	pt.beginSnapshot()
 	defer pt.endSnapshot()
+
+	// Determine whether root or stdio pipes are live BEFORE starting the
+	// blocking scan so a pre-kill scan timeout/incompleteness during which a
+	// detached target closes stdio and keeps running MUST preserve Unknown (P1-2).
+	rootLiveAtStart := false
+	if info, ok, lErr := lookupUnixProc(pt.pgid); lErr == nil && ok && pt.rootStart != "" && info.start == pt.rootStart {
+		rootLiveAtStart = true
+	} else if lErr != nil && !errors.Is(lErr, syscall.ESRCH) && !os.IsNotExist(lErr) {
+		rootLiveAtStart = true
+	}
+	pipesLiveAtStart := PipeHasLiveWriter(outR) || PipeHasLiveReader(inW)
 
 	seq := pt.nextSeq()
 	// Bound pre-kill snapshot (120ms) so normal hosts complete in ~2ms while
@@ -346,15 +387,28 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 	// detached-handoff windows!
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 	defer cancel()
-	procs, err := listUnixProcsOS(ctx)
-	if err != nil {
-		return
-	}
-	pt.publishTableDescendants(seq, procs)
 
-	holders, hErr := findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, outR, inW, procs)
-	if hErr != nil || holders.incomplete {
-		return
+	type preScanRes struct {
+		holders pipeEndpointHolders
+		err     error
+	}
+	scanCh := make(chan preScanRes, 1)
+	go func() {
+		procs, err := listUnixProcsOS(ctx)
+		if err != nil {
+			scanCh <- preScanRes{err: err}
+			return
+		}
+		pt.publishTableDescendants(seq, procs)
+		holders, hErr := findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, outR, inW, procs)
+		scanCh <- preScanRes{holders: holders, err: hErr}
+	}()
+
+	var res preScanRes
+	select {
+	case res = <-scanCh:
+	case <-ctx.Done():
+		res.err = ctx.Err()
 	}
 
 	sameOut := make(map[int]string)
@@ -362,7 +416,7 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 	hadDetached := false
 
 	pt.mu.Lock()
-	for pid, h := range holders.outHolders {
+	for pid, h := range res.holders.outHolders {
 		if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
 			continue
 		}
@@ -373,7 +427,7 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 			hadDetached = true
 		}
 	}
-	for pid, h := range holders.inHolders {
+	for pid, h := range res.holders.inHolders {
 		if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
 			continue
 		}
@@ -384,8 +438,21 @@ func (pt *ProcessTree) SnapshotStdioBeforeKill(outR, inW *os.File) {
 			hadDetached = true
 		}
 	}
+	if res.err != nil || res.holders.incomplete {
+		if rootLiveAtStart || pipesLiveAtStart {
+			pt.preKillScanIncomplete = true
+			pt.stdioHandoffUnverified = true
+			pt.unverifiableExhausted = false
+		}
+		pt.mu.Unlock()
+		return
+	}
+	if hadDetached {
+		pt.preKillHadDetached = true
+		pt.stdioHandoffUnverified = true
+		pt.unverifiableExhausted = false
+	}
 	pt.preKillScanComplete = true
-	pt.preKillHadDetached = hadDetached
 	pt.preKillSamePGIDOut = sameOut
 	pt.preKillSamePGIDIn = sameIn
 	pt.mu.Unlock()
@@ -460,6 +527,8 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 	fastHolders, fastErr := findProcsHoldingPipesFastOS(ctx, pt.pgid, pt.rootStart, scanOut, scanIn)
 	if fastErr == nil {
 		merged.mergeFrom(fastHolders)
+	} else {
+		merged.incomplete = true
 	}
 
 	procs, procsErr := listUnixProcsOS(ctx)
@@ -469,28 +538,36 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 		fullHolders, fullErr := findProcsHoldingPipesOS(ctx, pt.pgid, pt.rootStart, scanOut, scanIn, procs)
 		if fullErr == nil {
 			merged.mergeFrom(fullHolders)
-			fullOK = !fullHolders.incomplete
+			fullOK = !merged.incomplete && !fullHolders.incomplete
+		} else {
+			merged.incomplete = true
 		}
+	} else {
+		merged.incomplete = true
 	}
 
 	// Record EVERY positively discovered holder into pt.descendants regardless
-	// of whether all endpoints are accounted for.
-	outRecorded := 0
-	inRecorded := 0
+	// of whether stdioHandoffUnverified can be cleared (so Stop/Kill still
+	// terminates every open pipe holder, including high-FD holders!).
+	mergedHasDetached := false
 	pt.mu.Lock()
 	for pid, h := range merged.outHolders {
 		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 			pt.recordDescendantLocked(pid, h.start, seq)
-			outRecorded++
+			if h.pgid != pt.pgid {
+				mergedHasDetached = true
+			}
 		}
 	}
 	for pid, h := range merged.inHolders {
 		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 			pt.recordDescendantLocked(pid, h.start, seq)
-			inRecorded++
+			if h.pgid != pt.pgid {
+				mergedHasDetached = true
+			}
 		}
 	}
-	preComplete := pt.preKillScanComplete && !pt.preKillHadDetached
+	preComplete := pt.preKillScanComplete && !pt.preKillScanIncomplete && !pt.preKillHadDetached
 	preSameOut := make(map[int]string, len(pt.preKillSamePGIDOut))
 	for k, v := range pt.preKillSamePGIDOut {
 		preSameOut[k] = v
@@ -501,22 +578,16 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 	}
 	pt.mu.Unlock()
 
-	// P1-1: Clear stdioHandoffUnverified ONLY when full scan completed cleanly
-	// (no error, no EPERM/EACCES incomplete coverage) AND EVERY live endpoint
-	// observed at entry is positively accounted for!
-	outAccounted := !outLive || outRecorded > 0
-	inAccounted := !inLive || inRecorded > 0
-	anyAccounted := outRecorded > 0 || inRecorded > 0
-
-	// P1-2: Distinguish a verified same-PGID child killed by cleanup()'s own
-	// SIGKILL to -pgid (e.g. TestRound7P1_02) from a detached-session target:
-	// an endpoint with 0 live post-kill holders is explained ONLY when:
-	//   1. killInitiated is true,
-	//   2. SnapshotStdioBeforeKill completed cleanly BEFORE tree.Kill() with
-	//      ZERO detached (pgid != pt.pgid) holders,
-	//   3. That endpoint had >=1 verified same-PGID holder before tree.Kill(),
-	//   4. Every such same-PGID holder is now confirmed ProcessDead, AND
-	//   5. That pipe endpoint is now actually closed!
+	// P1-1 & P1-2: Under !hasKernelTracker, NEVER clear stdioHandoffUnverified
+	// merely because >=1 sibling PID was found holding stdin/stdout — user-space
+	// FD polling cannot prove that no other detached child already read
+	// initialize and closed stdio milliseconds earlier! ALWAYS propagate
+	// merged.incomplete -> ProcessUnknown!
+	// The ONLY case where post-root-exit live stdio is provably NOT a detached
+	// handoff is when cleanup()'s own SIGKILL to -pgid killed root (killInitiated),
+	// a complete pre-kill snapshot proved ONLY same-PGID children held stdio
+	// (zero detached holders, zero incomplete scans), every such same-PGID
+	// holder is now confirmed ProcessDead, and both pipes are now closed.
 	waitAllPreDead := func(m map[int]string, pipeStillLive func() bool) bool {
 		if len(m) == 0 {
 			return false
@@ -543,22 +614,17 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	if killInitiated && fullOK && preComplete {
-		if (!outAccounted || !anyAccounted) && len(preSameOut) > 0 && waitAllPreDead(preSameOut, func() bool { return PipeHasLiveWriter(outR) }) {
-			outAccounted = true
-			anyAccounted = true
+	if killInitiated && fullOK && !merged.incomplete && preComplete && !mergedHasDetached {
+		outExplained := (!outLive && len(preSameOut) == 0) || waitAllPreDead(preSameOut, func() bool { return PipeHasLiveWriter(outR) })
+		inExplained := (!inLive && len(preSameIn) == 0) || waitAllPreDead(preSameIn, func() bool { return PipeHasLiveReader(inW) })
+		if outExplained && inExplained && !PipeHasLiveWriter(outR) && !PipeHasLiveReader(inW) {
+			pt.mu.Lock()
+			if !pt.preKillScanIncomplete && !pt.preKillHadDetached {
+				pt.stdioHandoffUnverified = false
+				pt.unverifiableExhausted = false
+			}
+			pt.mu.Unlock()
 		}
-		if (!inAccounted || !anyAccounted) && len(preSameIn) > 0 && waitAllPreDead(preSameIn, func() bool { return PipeHasLiveReader(inW) }) {
-			inAccounted = true
-			anyAccounted = true
-		}
-	}
-
-	if fullOK && outAccounted && inAccounted && anyAccounted {
-		pt.mu.Lock()
-		pt.stdioHandoffUnverified = false
-		pt.unverifiableExhausted = false
-		pt.mu.Unlock()
 	}
 }
 
@@ -1845,6 +1911,8 @@ func (pt *ProcessTree) Close() error {
 	pt.mu.Lock()
 	r := pt.sentinelR
 	pt.sentinelR = nil
+	pt.stdioOutR = nil
+	pt.stdioInW = nil
 	pt.mu.Unlock()
 	if r != nil {
 		return r.Close()

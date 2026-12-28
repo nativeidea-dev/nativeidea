@@ -3,7 +3,9 @@
 package procutil
 
 import (
+	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"syscall"
 	"testing"
@@ -81,4 +83,126 @@ func TestRound18LinuxEACCESRetainsTrackedDescendant(t *testing.T) {
 	if st := verifyDescendantAliveNow(gonePID, "12345"); st != ProcessDead {
 		t.Fatalf("verifyDescendantAliveNow(ENOENT) = %v, want ProcessDead", st)
 	}
+}
+
+type fakeFDDirEntry string
+
+func (e fakeFDDirEntry) Name() string               { return string(e) }
+func (e fakeFDDirEntry) IsDir() bool                { return false }
+func (e fakeFDDirEntry) Type() fs.FileMode          { return fs.ModeSymlink }
+func (e fakeFDDirEntry) Info() (fs.FileInfo, error) { return nil, nil }
+
+// TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES verifies P1-1 on Linux:
+// A single EACCES (or non-ENOENT error) on /proc/<pid>/fd/<n> readlink OR
+// /proc/<pid>/fdinfo/<n> read MUST set pipeEndpointHolders.incomplete=true in
+// BOTH findProcsHoldingPipesOS and findProcsHoldingPipesFastOS so no-kqueue
+// handoff verification preserves ProcessUnknown!
+func TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES(t *testing.T) {
+	origStatus := linuxReadStatusFn
+	origStat := linuxReadStatFn
+	origFDDir := linuxReadFDDirFn
+	origReadlink := linuxReadlinkFDFn
+	origFDInfo := linuxReadFDInfoFn
+	t.Cleanup(func() {
+		linuxReadStatusFn = origStatus
+		linuxReadStatFn = origStat
+		linuxReadFDDirFn = origFDDir
+		linuxReadlinkFDFn = origReadlink
+		linuxReadFDInfoFn = origFDInfo
+	})
+
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outR.Close()
+	defer outW.Close()
+	outLink, ok := linuxPipeInodeLinkForFile(outR)
+	if !ok {
+		t.Fatal("failed to resolve pipe inode link")
+	}
+
+	const rootPID = 900000
+	const candPID = 900001
+	selfUID := uint32(os.Getuid())
+	procs := map[int]unixProcInfo{
+		candPID: {pid: candPID, ppid: 1, pgid: candPID, uid: selfUID, start: "20000"},
+	}
+
+	linuxReadStatusFn = func(pid int) ([]byte, error) {
+		if pid == candPID {
+			return []byte("Name:\tworker\nTgid:\t900001\nPid:\t900001\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	linuxReadStatFn = func(pid int) ([]byte, error) {
+		if pid == candPID {
+			// Minimal valid /proc/<pid>/stat with starttime=20000
+			return []byte("900001 (worker) S 1 900001 900001 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20000 0 0\n"), nil
+		}
+		return nil, os.ErrNotExist
+	}
+	linuxReadFDDirFn = func(pid int) ([]os.DirEntry, error) {
+		if pid == candPID {
+			return []os.DirEntry{fakeFDDirEntry("1")}, nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	t.Run("single-readlink-EACCES-sets-incomplete", func(t *testing.T) {
+		linuxReadlinkFDFn = func(pid int, fdName string) (string, error) {
+			if pid == candPID && fdName == "1" {
+				return "", syscall.EACCES
+			}
+			return "", os.ErrNotExist
+		}
+		linuxReadFDInfoFn = func(int, string) ([]byte, error) { return nil, os.ErrNotExist }
+
+		fullRes, err := findProcsHoldingPipesOS(context.Background(), rootPID, "19999", outR, nil, procs)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesOS err = %v", err)
+		}
+		if !fullRes.incomplete {
+			t.Fatal("P1-1 violated: single readlink EACCES did not set fullRes.incomplete=true")
+		}
+
+		fastRes, err := findProcsHoldingPipesFastOS(context.Background(), rootPID, "19999", outR, nil)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesFastOS err = %v", err)
+		}
+		if !fastRes.incomplete {
+			t.Fatal("P1-1 violated: single readlink EACCES did not set fastRes.incomplete=true")
+		}
+	})
+
+	t.Run("single-fdinfo-EACCES-sets-incomplete", func(t *testing.T) {
+		linuxReadlinkFDFn = func(pid int, fdName string) (string, error) {
+			if pid == candPID && fdName == "1" {
+				return outLink, nil
+			}
+			return "", os.ErrNotExist
+		}
+		linuxReadFDInfoFn = func(pid int, fdName string) ([]byte, error) {
+			if pid == candPID && fdName == "1" {
+				return nil, syscall.EACCES
+			}
+			return nil, os.ErrNotExist
+		}
+
+		fullRes, err := findProcsHoldingPipesOS(context.Background(), rootPID, "19999", outR, nil, procs)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesOS err = %v", err)
+		}
+		if !fullRes.incomplete {
+			t.Fatal("P1-1 violated: single fdinfo EACCES did not set fullRes.incomplete=true")
+		}
+
+		fastRes, err := findProcsHoldingPipesFastOS(context.Background(), rootPID, "19999", outR, nil)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesFastOS err = %v", err)
+		}
+		if !fastRes.incomplete {
+			t.Fatal("P1-1 violated: single fdinfo EACCES did not set fastRes.incomplete=true")
+		}
+	})
 }

@@ -38,14 +38,11 @@ func TestRound9P1_DDetachedSetsidClosedStdioKeepsSharedRefUntilExit(t *testing.T
 	initReadFile := filepath.Join(dir, "init-read.flag")
 	releaseFile := filepath.Join(dir, "release.flag")
 
-	// Child calls setsid, double-forks so it reparents to PID 1, reads initialize,
-	// closes stdin/stdout/stderr (0, 1, 2), and stays alive until release.flag!
+	// Child calls setsid, reads initialize, closes stdin/stdout/stderr (0, 1, 2)
+	// BEFORE launcher exits, then double-forks so it reparents to PID 1 and
+	// stays alive until release.flag!
 	childScript := filepath.Join(dir, "setsid_closed_stdio.py")
 	childCode := fmt.Sprintf(`import os, sys, time
-os.setsid()
-pid = os.fork()
-if pid > 0:
-    os._exit(0)
 os.setsid()
 h = {}
 while True:
@@ -58,14 +55,17 @@ if n > 0:
     _ = sys.stdin.buffer.read(n)
 with open(%q, "w") as f:
     f.write("read-initialize")
-with open(%q, "w") as f:
-    f.write(str(os.getpid()))
-time.sleep(0.03)
 for fd in (0, 1, 2):
     try:
         os.close(fd)
     except OSError:
         pass
+pid = os.fork()
+if pid > 0:
+    os._exit(0)
+os.setsid()
+with open(%q, "w") as f:
+    f.write(str(os.getpid()))
 deadline = time.time() + 15.0
 while time.time() < deadline and not os.path.exists(%q):
     time.sleep(0.03)

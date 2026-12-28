@@ -385,20 +385,33 @@ sys.exit(0)
 		t.Fatalf("stage v2 = %+v", r)
 	}
 
-	stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	sess.Stop(stopCtx)
+	doneCh := sess.StopAsync(context.Background())
 
-	// Target holding FD 303/304 MUST have been discovered and killed (OR ref stayed held)!
-	targetStillAlive := exec.Command("kill", "-0", targetPID).Run() == nil
-	if targetStillAlive {
-		if !mgrA.IsAnyVersionInUse("java-debug") {
-			t.Fatalf("P1-1 violated: FD 303/304 target pid=%s survived Stop while ref was released!", targetPID)
+	// Target holding FD 303/304 (AND sibling on stdout) MUST BOTH have been
+	// positively discovered by full scan and killed cleanly!
+	killDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(killDeadline) {
+		if exec.Command("kill", "-0", targetPID).Run() != nil && exec.Command("kill", "-0", sibPID).Run() != nil {
+			break
 		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if exec.Command("kill", "-0", targetPID).Run() == nil {
 		t.Fatalf("expected FD 303/304 target pid=%s to be positively captured and killed by full scan", targetPID)
 	}
+	if exec.Command("kill", "-0", sibPID).Run() == nil {
+		t.Fatalf("expected sibling pid=%s to be positively captured and killed by full scan", sibPID)
+	}
+	// Under !hasKernelTracker (no-kqueue), detached stdio handoff conservatively
+	// keeps shared tool refs held until explicit per-generation/handoff recovery!
+	sess.ReleaseUnverifiableHandoff()
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("StopAsync did not finish after ReleaseUnverifiableHandoff")
+	}
 	if mgrA.IsAnyVersionInUse("java-debug") {
-		t.Fatal("ref remained held after both sibling and FD 303/304 target were killed")
+		t.Fatal("ref remained held after both sibling and FD 303/304 target were killed and handoff released")
 	}
 	if st, err := mgrB.ActivatePending("java-debug"); err != nil || st.ActiveVersion != "2.0.0" {
 		t.Fatalf("Manager B ActivatePending after clean teardown = (%+v, %v), want 2.0.0", st, err)

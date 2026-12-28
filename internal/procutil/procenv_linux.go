@@ -22,6 +22,15 @@ var (
 	linuxReadStatFn = func(pid int) ([]byte, error) {
 		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	}
+	linuxReadFDDirFn = func(pid int) ([]os.DirEntry, error) {
+		return os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "fd"))
+	}
+	linuxReadlinkFDFn = func(pid int, fdName string) (string, error) {
+		return os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "fd", fdName))
+	}
+	linuxReadFDInfoFn = func(pid int, fdName string) ([]byte, error) {
+		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "fdinfo", fdName))
+	}
 )
 
 func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
@@ -75,12 +84,15 @@ func linuxProcTGIDErr(pid int) (int, bool, error) {
 	return tgid, ok, nil
 }
 
-func linuxFDHasPeerAccessMode(pid int, fdName string, wantWrite bool) bool {
-	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "fdinfo", fdName))
+func linuxFDHasPeerAccessModeErr(pid int, fdName string, wantWrite bool) (bool, error) {
+	b, err := linuxReadFDInfoFn(pid, fdName)
 	if err != nil {
-		return false
+		if isLinuxNotExistErr(err) {
+			return false, nil
+		}
+		return false, err
 	}
-	return parseLinuxFDInfoPeerAccessMode(b, wantWrite)
+	return parseLinuxFDInfoPeerAccessMode(b, wantWrite), nil
 }
 
 func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
@@ -232,11 +244,18 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 			continue
 		}
 		pidStr := strconv.Itoa(pid)
-		fdDir := filepath.Join("/proc", pidStr, "fd")
 		outFD, inFD := "", ""
+		markIncompleteIfCandidate := func() {
+			if info, ok, lErr := linuxParseProcStatErr(pidStr); (lErr == nil && ok && info.uid == selfUID && linuxStartAtOrAfterRoot(info.start, rootStart)) || (lErr != nil && !isLinuxNotExistErr(lErr)) {
+				res.incomplete = true
+			}
+		}
 		checkFD := func(fdName string) {
-			target, rErr := os.Readlink(filepath.Join(fdDir, fdName))
+			target, rErr := linuxReadlinkFDFn(pid, fdName)
 			if rErr != nil {
+				if !isLinuxNotExistErr(rErr) {
+					markIncompleteIfCandidate()
+				}
 				return
 			}
 			if hasOut && outFD == "" && target == outLink {
@@ -249,12 +268,10 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		checkFD("1")
 		checkFD("0")
 		if (hasOut && outFD == "") || (hasIn && inFD == "") {
-			entries, err := os.ReadDir(fdDir)
+			entries, err := linuxReadFDDirFn(pid)
 			if err != nil {
-				if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-					if info, ok, lErr := linuxParseProcStatErr(pidStr); (lErr == nil && ok && info.uid == selfUID && linuxStartAtOrAfterRoot(info.start, rootStart)) || (lErr != nil && !isLinuxNotExistErr(lErr)) {
-						res.incomplete = true
-					}
+				if !isLinuxNotExistErr(err) {
+					markIncompleteIfCandidate()
 				}
 				continue
 			}
@@ -280,8 +297,21 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
-		outMatched := outFD != "" && linuxFDHasPeerAccessMode(pid, outFD, true)
-		inMatched := inFD != "" && linuxFDHasPeerAccessMode(pid, inFD, false)
+		outMatched, inMatched := false, false
+		if outFD != "" {
+			m, fdErr := linuxFDHasPeerAccessModeErr(pid, outFD, true)
+			if fdErr != nil {
+				res.incomplete = true
+			}
+			outMatched = m
+		}
+		if inFD != "" {
+			m, fdErr := linuxFDHasPeerAccessModeErr(pid, inFD, false)
+			if fdErr != nil {
+				res.incomplete = true
+			}
+			inMatched = m
+		}
 		if !outMatched && !inMatched {
 			continue
 		}
@@ -339,10 +369,9 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		if !ok || tgid != pid || tgid == selfPID || (selfPPID > 1 && tgid == selfPPID) {
 			continue
 		}
-		fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
-		entries, err := os.ReadDir(fdDir)
+		entries, err := linuxReadFDDirFn(pid)
 		if err != nil {
-			if errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
+			if !isLinuxNotExistErr(err) {
 				res.incomplete = true
 			}
 			continue
@@ -350,15 +379,28 @@ func findProcsHoldingPipesOS(ctx context.Context, rootPID int, rootStart string,
 		outMatched, inMatched := false, false
 		for _, ent := range entries {
 			name := ent.Name()
-			target, rErr := os.Readlink(filepath.Join(fdDir, name))
+			target, rErr := linuxReadlinkFDFn(pid, name)
 			if rErr != nil {
+				if !isLinuxNotExistErr(rErr) {
+					res.incomplete = true
+				}
 				continue
 			}
-			if hasOut && !outMatched && target == outLink && linuxFDHasPeerAccessMode(pid, name, true) {
-				outMatched = true
+			if hasOut && !outMatched && target == outLink {
+				m, fdErr := linuxFDHasPeerAccessModeErr(pid, name, true)
+				if fdErr != nil {
+					res.incomplete = true
+				} else if m {
+					outMatched = true
+				}
 			}
-			if hasIn && !inMatched && target == inLink && linuxFDHasPeerAccessMode(pid, name, false) {
-				inMatched = true
+			if hasIn && !inMatched && target == inLink {
+				m, fdErr := linuxFDHasPeerAccessModeErr(pid, name, false)
+				if fdErr != nil {
+					res.incomplete = true
+				} else if m {
+					inMatched = true
+				}
 			}
 			if (!hasOut || outMatched) && (!hasIn || inMatched) {
 				break

@@ -262,9 +262,15 @@ func TestAutoSyncRound8P1_BRevokeTrustNeverBlocksUIEngineThread(t *testing.T) {
 
 	childPIDFile := filepath.Join(root, "slow-revoke.pid")
 	childScript := filepath.Join(root, "slow_revoke.py")
-	// Double-fork setsid child holds stdout + sentinel open for 1.05s!
+	// Double-fork setsid child closes stdio before launcher exits and holds
+	// sentinel FD 3 open for 1.05s!
 	if err := os.WriteFile(childScript, []byte(fmt.Sprintf(`import os, time
 os.setsid()
+for fd in (0, 1, 2):
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 pid = os.fork()
 if pid > 0:
     os._exit(0)

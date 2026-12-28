@@ -1263,6 +1263,9 @@ func (s *Session) openStdioProcessForGen(ctx context.Context, gen uint64) (io.Re
 	var initDoneOnce sync.Once
 	markInit := func() { initDoneOnce.Do(func() { close(initDone) }) }
 	if tree != nil {
+		// P1-2: Register active stdio pipe endpoints BEFORE any background or
+		// pre-kill scan starts!
+		tree.RegisterStdioPipes(outR, inW)
 		s.mu.Lock()
 		s.snapshotProc = tree.SnapshotDescendants
 		s.markInitDone = markInit
