@@ -316,6 +316,8 @@ type ProcessTree struct {
 	stdioOutR              *os.File                // registered active LSP stdout read end (not owned/closed by ProcessTree, P1-2)
 	stdioInW               *os.File                // registered active LSP stdin write end (not owned/closed by ProcessTree, P1-2)
 	stdioHandoffUnverified bool                    // independent unverified stdio-handoff state (P1-A, P1-1: NEVER cleared by sibling pipe matches!)
+	handoffScanIncomplete  bool                    // true if a pipe-FD handoff scan encountered EACCES/EPERM/error/incomplete coverage
+	everCapturedTokenDesc  bool                    // true once >=1 non-root descendant was positively captured via NATIVEIDEA_TOOL_SESSION_ID
 	unverifiableExhausted  bool                    // true once post-exit scan confirmed unverifiable no-kqueue handoff (P2-A)
 	preKillScanComplete    bool                    // true iff SnapshotStdioBeforeKill completed cleanly before tree.Kill()
 	preKillScanIncomplete  bool                    // true if pre-kill scan timed out or was incomplete while root/pipes were live (P1-2)
@@ -549,8 +551,21 @@ func (pt *ProcessTree) ObserveDetachedStdioHandoffWithKillState(outR, inW *os.Fi
 	// Record EVERY positively discovered holder into pt.descendants regardless
 	// of whether stdioHandoffUnverified can be cleared (so Stop/Kill still
 	// terminates every open pipe holder, including high-FD holders!).
+	var tokenMatches map[int]string
+	if procsErr == nil && pt.sessionToken != "" {
+		tokenMatches, _, _ = findProcsBySessionTokenWithOpaqueOS(ctx, pt.pgid, pt.rootStart, pt.sessionToken, procs)
+	}
 	mergedHasDetached := false
 	pt.mu.Lock()
+	if merged.incomplete || !fullOK {
+		pt.handoffScanIncomplete = true
+	}
+	for pid, start := range tokenMatches {
+		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
+			pt.recordDescendantLocked(pid, start, seq)
+			pt.everCapturedTokenDesc = true
+		}
+	}
 	for pid, h := range merged.outHolders {
 		if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 			pt.recordDescendantLocked(pid, h.start, seq)
@@ -1073,6 +1088,7 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 			continue
 		}
 		pt.recordDescendantLocked(pid, start, snapSeq)
+		pt.everCapturedTokenDesc = true
 	}
 	pt.mu.Unlock()
 
@@ -1765,37 +1781,42 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		}
 	}
 
+	tokenChecked := false
+	tokenOpaque := false
 	if token != "" {
 		var tokenMatches map[int]string
 		var tokErr error
 		if !deadline.IsZero() {
 			type tokRes struct {
 				matches map[int]string
+				opaque  bool
 				err     error
 			}
 			tokCh := make(chan tokRes, 1)
 			go func() {
-				m, err := findProcsBySessionTokenOS(ctx, token, liveProcs)
-				tokCh <- tokRes{matches: m, err: err}
+				m, op, err := findProcsBySessionTokenWithOpaqueOS(ctx, pt.pgid, pt.rootStart, token, liveProcs)
+				tokCh <- tokRes{matches: m, opaque: op, err: err}
 			}()
 			select {
 			case res := <-tokCh:
-				tokenMatches, tokErr = res.matches, res.err
+				tokenMatches, tokenOpaque, tokErr = res.matches, res.opaque, res.err
 			case <-ctx.Done():
 				tokErr = ctx.Err()
 			}
 		} else {
-			tokenMatches, tokErr = findProcsBySessionTokenOS(ctx, token, liveProcs)
+			tokenMatches, tokenOpaque, tokErr = findProcsBySessionTokenWithOpaqueOS(ctx, pt.pgid, pt.rootStart, token, liveProcs)
 		}
 		if tokErr != nil {
 			// Fail closed: envp enumeration failed/timed out -> ProcessUnknown!
 			return ProcessUnknown
 		}
+		tokenChecked = true
 		if len(tokenMatches) > 0 {
 			pt.mu.Lock()
 			for pid, start := range tokenMatches {
-				if pid > 1 && pid != os.Getpid() {
+				if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
 					pt.recordDescendantLocked(pid, start, seq)
+					pt.everCapturedTokenDesc = true
 				}
 			}
 			pt.mu.Unlock()
@@ -1831,11 +1852,29 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			unverified = append(unverified, descItem{pid: pid, rec: rec})
 		}
 		if curVer == seenVer && len(unverified) == 0 && inFlight == 0 {
-			// P1-A: On no-kqueue hosts (!hasKernelTracker), if an independent
-			// unverified detached stdio handoff was observed and positive pipe-FD
-			// matching NEVER captured its actual receiver, fail closed with
-			// ProcessUnknown (NEVER bypassed by historical siblings or FD 3!).
+			// P1-A & P1-1: On no-kqueue hosts (!hasKernelTracker), when a
+			// detached stdio handoff occurred:
+			//   - NEVER clear merely because a sibling matched stdin/stdout!
+			//   - NEVER clear if pre-kill or handoff pipe-FD scan was incomplete!
+			//   - NEVER clear if ANY recent same-UID process has unreadable/SIP/
+			//     empty-scrubbed env or is an orphaned detached process (tokenOpaque)!
+			//   - ONLY clear after ALL tracked descendants have exited AND we
+			//     positively tracked >=1 token-bearing descendant AND a complete
+			//     final env scan confirmed ZERO opaque recent processes AND both
+			//     stdio pipes are now closed!
 			if !pt.hasKernelTracker() && pt.stdioHandoffUnverified {
+				pipesClosed := !PipeHasLiveWriter(pt.stdioOutR) && !PipeHasLiveReader(pt.stdioInW)
+				if pt.everCapturedTokenDesc &&
+					!pt.preKillScanIncomplete &&
+					!pt.handoffScanIncomplete &&
+					tokenChecked &&
+					!tokenOpaque &&
+					pipesClosed {
+					pt.stdioHandoffUnverified = false
+					pt.unverifiableExhausted = false
+					pt.mu.Unlock()
+					break
+				}
 				pt.unverifiableExhausted = true
 				pt.mu.Unlock()
 				return ProcessUnknown

@@ -161,3 +161,60 @@ func linuxStartAtOrAfterRoot(procStart, rootStart string) bool {
 	}
 	return true
 }
+
+// shouldMarkLinuxFDIncomplete decides whether an error reading /proc/<pid>/fd,
+// /proc/<pid>/fd/<n>, or /proc/<pid>/fdinfo/<n> during fast PID-neighborhood
+// probing must mark the scan incomplete (P1-1):
+//   - ENOENT/ESRCH on the FD read -> false (process/FD exited cleanly)
+//   - Non-ENOENT FD error + non-ENOENT stat/UID error -> true (cannot rule out candidate)
+//   - Non-ENOENT FD error + same-UID process started at/after root -> true
+//   - Non-ENOENT FD error + confirmed different UID or older process -> false
+func shouldMarkLinuxFDIncomplete(fdErr error, uid, selfUID uint32, procStart, rootStart string, statOK bool, statErr error) bool {
+	if fdErr == nil || isLinuxNotExistErr(fdErr) {
+		return false
+	}
+	if statErr != nil {
+		return !isLinuxNotExistErr(statErr)
+	}
+	return statOK && uid == selfUID && linuxStartAtOrAfterRoot(procStart, rootStart)
+}
+
+func linuxEnvironHasExact(envBytes, needle []byte) bool {
+	for _, entry := range bytes.Split(envBytes, []byte{0}) {
+		if bytes.Equal(entry, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func linuxEnvironHasKeyPrefix(envBytes, prefix []byte) bool {
+	for _, entry := range bytes.Split(envBytes, []byte{0}) {
+		if bytes.HasPrefix(entry, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// isLinuxEnvironOpaque reports whether a live same-UID non-matching process
+// started at/after root cannot be ruled out as a stripped/opaque detached
+// descendant during no-kqueue handoff verification:
+//   - Unreadable /proc/<pid>/environ (EACCES/EPERM/other non-ENOENT error),
+//   - Completely empty/scrubbed environ (e.g. os.execve(..., {})), or
+//   - Orphaned detached process (ppid == 1) lacking any NativeIDEA session token.
+func isLinuxEnvironOpaque(envBytes []byte, envErr error, ppid int, sessionKeyPrefix []byte, procStart, rootStart string) bool {
+	if !linuxStartAtOrAfterRoot(procStart, rootStart) {
+		return false
+	}
+	if envErr != nil {
+		return !isLinuxNotExistErr(envErr)
+	}
+	if len(bytes.Trim(envBytes, "\x00")) == 0 {
+		return true
+	}
+	if ppid == 1 && !linuxEnvironHasKeyPrefix(envBytes, sessionKeyPrefix) {
+		return true
+	}
+	return false
+}

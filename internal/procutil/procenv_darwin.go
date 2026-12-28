@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -486,30 +487,47 @@ func parseDarwinProcArgs2Env(buf []byte) ([]string, bool) {
 	return envp, true
 }
 
+func darwinEnvHasKeyPrefix(envp []string, prefix string) bool {
+	for _, entry := range envp {
+		if strings.HasPrefix(entry, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]unixProcInfo) (map[int]string, error) {
+	matches, _, err := findProcsBySessionTokenWithOpaqueOS(ctx, 0, "", token, procs)
+	return matches, err
+}
+
+func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootStart, token string, procs map[int]unixProcInfo) (map[int]string, bool, error) {
 	if token == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err := runUnixEnvEnumHook(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 	if procs == nil {
 		var err error
 		procs, err = listUnixProcsOS(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	needle := SessionEnvKey + "=" + token
+	prefix := SessionEnvKey + "="
+	needle := prefix + token
 	selfPID := os.Getpid()
+	selfPPID := os.Getppid()
 	selfUID := uint32(os.Getuid())
 	matches := make(map[int]string)
+	hasOpaque := false
 
 	for pid, info := range procs {
-		if pid <= 1 || pid == selfPID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
 			continue
 		}
 		// Only inspect same-UID processes (avoids EPERM on root/system daemons).
@@ -518,20 +536,29 @@ func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]
 		}
 		raw, err := unix.SysctlRaw("kern.procargs2", pid)
 		if err != nil {
-			// Ignore EPERM/EACCES/ESRCH/EINVAL on unrelated system/SIP processes
-			// (tracked descendants are independently verified by (pid, startTime)).
+			if !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.ENOENT) && info.ppid == 1 && darwinStartAtOrAfterRoot(info.start, rootStart) {
+				hasOpaque = true
+			}
 			continue
 		}
 		envp, ok := parseDarwinProcArgs2Env(raw)
 		if !ok {
+			if info.ppid == 1 && darwinStartAtOrAfterRoot(info.start, rootStart) {
+				hasOpaque = true
+			}
 			continue
 		}
+		matched := false
 		for _, entry := range envp {
 			if entry == needle {
 				matches[pid] = info.start
+				matched = true
 				break
 			}
 		}
+		if !matched && darwinStartAtOrAfterRoot(info.start, rootStart) && info.ppid == 1 && !darwinEnvHasKeyPrefix(envp, prefix) {
+			hasOpaque = true
+		}
 	}
-	return matches, nil
+	return matches, hasOpaque, nil
 }

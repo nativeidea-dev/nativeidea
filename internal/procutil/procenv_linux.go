@@ -3,7 +3,6 @@
 package procutil
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +20,23 @@ var (
 	}
 	linuxReadStatFn = func(pid int) ([]byte, error) {
 		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	}
+	linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+		st, err := os.Stat(filepath.Join("/proc", strconv.Itoa(pid)))
+		if err != nil {
+			if isLinuxNotExistErr(err) {
+				return 0, false, nil
+			}
+			return 0, false, err
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		if !ok {
+			return 0, false, nil
+		}
+		return sys.Uid, true, nil
+	}
+	linuxReadEnvironFn = func(pid int) ([]byte, error) {
+		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
 	}
 	linuxReadFDDirFn = func(pid int) ([]os.DirEntry, error) {
 		return os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "fd"))
@@ -49,11 +65,12 @@ func linuxParseProcStatErr(pidStr string) (unixProcInfo, bool, error) {
 	if !ok {
 		return unixProcInfo{}, false, nil
 	}
-	var uid uint32
-	if st, statErr := os.Stat(filepath.Join("/proc", pidStr)); statErr == nil {
-		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-			uid = sys.Uid
-		}
+	uid, uidOK, statErr := linuxStatProcUIDFn(pid)
+	if statErr != nil {
+		return unixProcInfo{}, false, statErr
+	}
+	if !uidOK {
+		return unixProcInfo{}, false, nil
 	}
 	return unixProcInfo{
 		pid:   parsed.pid,
@@ -113,11 +130,12 @@ func lookupUnixProc(pid int) (unixProcInfo, bool, error) {
 	if err != nil || !ok {
 		return unixProcInfo{}, false, err
 	}
-	var uid uint32
-	if st, statOSErr := os.Stat(filepath.Join("/proc", strconv.Itoa(pid))); statOSErr == nil {
-		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-			uid = sys.Uid
-		}
+	uid, uidOK, statOSErr := linuxStatProcUIDFn(pid)
+	if statOSErr != nil {
+		return unixProcInfo{}, false, statOSErr
+	}
+	if !uidOK {
+		return unixProcInfo{}, false, nil
 	}
 	return unixProcInfo{
 		pid:   parsed.pid,
@@ -153,49 +171,59 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 	return procs, nil
 }
 
-func linuxEnvironHasExact(envBytes, needle []byte) bool {
-	for _, entry := range bytes.Split(envBytes, []byte{0}) {
-		if bytes.Equal(entry, needle) {
-			return true
-		}
-	}
-	return false
+func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]unixProcInfo) (map[int]string, error) {
+	matches, _, err := findProcsBySessionTokenWithOpaqueOS(ctx, 0, "", token, procs)
+	return matches, err
 }
 
-func findProcsBySessionTokenOS(ctx context.Context, token string, procs map[int]unixProcInfo) (map[int]string, error) {
+func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, rootPID int, rootStart, token string, procs map[int]unixProcInfo) (map[int]string, bool, error) {
 	if token == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err := runUnixEnvEnumHook(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 	if procs == nil {
 		var err error
 		procs, err = listUnixProcsOS(ctx)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
+	prefixBytes := []byte(SessionEnvKey + "=")
 	needleBytes := []byte(SessionEnvKey + "=" + token)
 	selfPID := os.Getpid()
+	selfPPID := os.Getppid()
+	selfUID := uint32(os.Getuid())
 	matches := make(map[int]string)
+	hasOpaque := false
 
 	for pid, info := range procs {
-		if pid <= 1 || pid == selfPID {
+		if pid <= 1 || pid == selfPID || (selfPPID > 1 && pid == selfPPID) || pid == rootPID {
 			continue
 		}
-		envBytes, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
+		if info.uid != selfUID {
+			continue
+		}
+		envBytes, err := linuxReadEnvironFn(pid)
 		if err != nil {
+			if isLinuxEnvironOpaque(nil, err, info.ppid, prefixBytes, info.start, rootStart) {
+				hasOpaque = true
+			}
 			continue
 		}
 		if linuxEnvironHasExact(envBytes, needleBytes) {
 			matches[pid] = info.start
+			continue
+		}
+		if isLinuxEnvironOpaque(envBytes, nil, info.ppid, prefixBytes, info.start, rootStart) {
+			hasOpaque = true
 		}
 	}
-	return matches, nil
+	return matches, hasOpaque, nil
 }
 
 func linuxPipeInodeLinkForFile(f *os.File) (string, bool) {
@@ -245,17 +273,16 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		}
 		pidStr := strconv.Itoa(pid)
 		outFD, inFD := "", ""
-		markIncompleteIfCandidate := func() {
-			if info, ok, lErr := linuxParseProcStatErr(pidStr); (lErr == nil && ok && info.uid == selfUID && linuxStartAtOrAfterRoot(info.start, rootStart)) || (lErr != nil && !isLinuxNotExistErr(lErr)) {
+		markIncompleteIfCandidate := func(fdErr error) {
+			info, ok, lErr := linuxParseProcStatErr(pidStr)
+			if shouldMarkLinuxFDIncomplete(fdErr, info.uid, selfUID, info.start, rootStart, ok, lErr) {
 				res.incomplete = true
 			}
 		}
 		checkFD := func(fdName string) {
 			target, rErr := linuxReadlinkFDFn(pid, fdName)
 			if rErr != nil {
-				if !isLinuxNotExistErr(rErr) {
-					markIncompleteIfCandidate()
-				}
+				markIncompleteIfCandidate(rErr)
 				return
 			}
 			if hasOut && outFD == "" && target == outLink {
@@ -270,9 +297,7 @@ func findProcsHoldingPipesFastOS(ctx context.Context, rootPID int, rootStart str
 		if (hasOut && outFD == "") || (hasIn && inFD == "") {
 			entries, err := linuxReadFDDirFn(pid)
 			if err != nil {
-				if !isLinuxNotExistErr(err) {
-					markIncompleteIfCandidate()
-				}
+				markIncompleteIfCandidate(err)
 				continue
 			}
 			for _, ent := range entries {

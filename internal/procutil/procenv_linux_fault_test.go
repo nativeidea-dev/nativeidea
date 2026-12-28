@@ -19,14 +19,28 @@ import (
 func TestRound18LinuxEACCESRetainsTrackedDescendant(t *testing.T) {
 	origStatus := linuxReadStatusFn
 	origStat := linuxReadStatFn
+	origStatUID := linuxStatProcUIDFn
 	t.Cleanup(func() {
 		linuxReadStatusFn = origStatus
 		linuxReadStatFn = origStat
+		linuxStatProcUIDFn = origStatUID
 	})
 
 	const targetPID = 987654
 	const threadPID = 987655
 	const gonePID = 987656
+	selfUID := uint32(os.Getuid())
+
+	linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+		switch pid {
+		case targetPID:
+			return selfUID, true, nil
+		case gonePID:
+			return 0, false, nil
+		default:
+			return origStatUID(pid)
+		}
+	}
 
 	linuxReadStatusFn = func(pid int) ([]byte, error) {
 		switch pid {
@@ -100,12 +114,14 @@ func (e fakeFDDirEntry) Info() (fs.FileInfo, error) { return nil, nil }
 func TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES(t *testing.T) {
 	origStatus := linuxReadStatusFn
 	origStat := linuxReadStatFn
+	origStatUID := linuxStatProcUIDFn
 	origFDDir := linuxReadFDDirFn
 	origReadlink := linuxReadlinkFDFn
 	origFDInfo := linuxReadFDInfoFn
 	t.Cleanup(func() {
 		linuxReadStatusFn = origStatus
 		linuxReadStatFn = origStat
+		linuxStatProcUIDFn = origStatUID
 		linuxReadFDDirFn = origFDDir
 		linuxReadlinkFDFn = origReadlink
 		linuxReadFDInfoFn = origFDInfo
@@ -127,6 +143,13 @@ func TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES(t *testing.T) {
 	selfUID := uint32(os.Getuid())
 	procs := map[int]unixProcInfo{
 		candPID: {pid: candPID, ppid: 1, pgid: candPID, uid: selfUID, start: "20000"},
+	}
+
+	linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+		if pid == candPID {
+			return selfUID, true, nil
+		}
+		return 0, false, nil
 	}
 
 	linuxReadStatusFn = func(pid int) ([]byte, error) {
@@ -203,6 +226,90 @@ func TestNineteenLinuxPerFDReadlinkAndFDInfoEACCES(t *testing.T) {
 		}
 		if !fastRes.incomplete {
 			t.Fatal("P1-1 violated: single fdinfo EACCES did not set fastRes.incomplete=true")
+		}
+	})
+
+	t.Run("readlink-EACCES-with-stat-UID-EACCES-sets-incomplete", func(t *testing.T) {
+		linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+			if pid == candPID {
+				return 0, false, syscall.EACCES
+			}
+			return 0, false, nil
+		}
+		linuxReadlinkFDFn = func(pid int, fdName string) (string, error) {
+			if pid == candPID && fdName == "1" {
+				return "", syscall.EACCES
+			}
+			return "", os.ErrNotExist
+		}
+		linuxReadFDInfoFn = func(int, string) ([]byte, error) { return nil, os.ErrNotExist }
+
+		fastRes, err := findProcsHoldingPipesFastOS(context.Background(), rootPID, "19999", outR, nil)
+		if err != nil {
+			t.Fatalf("findProcsHoldingPipesFastOS err = %v", err)
+		}
+		if !fastRes.incomplete {
+			t.Fatal("P1-1 violated: readlink+stat EACCES did not set fastRes.incomplete=true")
+		}
+	})
+}
+
+func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {
+	origEnv := linuxReadEnvironFn
+	t.Cleanup(func() { linuxReadEnvironFn = origEnv })
+
+	const rootPID = 910000
+	const tokenPID = 910001
+	const scrubbedPID = 910002
+	const normalOtherPID = 910003
+	selfUID := uint32(os.Getuid())
+
+	t.Run("token-matched-only-is-not-opaque", func(t *testing.T) {
+		procs := map[int]unixProcInfo{
+			tokenPID:       {pid: tokenPID, ppid: 1, pgid: tokenPID, uid: selfUID, start: "20010"},
+			normalOtherPID: {pid: normalOtherPID, ppid: 500, pgid: 500, uid: selfUID, start: "20010"},
+		}
+		linuxReadEnvironFn = func(pid int) ([]byte, error) {
+			switch pid {
+			case tokenPID:
+				return []byte("PATH=/usr/bin\x00" + SessionEnvKey + "=tok-abc\x00"), nil
+			case normalOtherPID:
+				return []byte("PATH=/usr/bin\x00HOME=/home/test\x00"), nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		}
+		matches, opaque, err := findProcsBySessionTokenWithOpaqueOS(context.Background(), rootPID, "20000", "tok-abc", procs)
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if len(matches) != 1 || matches[tokenPID] != "20010" {
+			t.Fatalf("matches = %v, want tokenPID", matches)
+		}
+		if opaque {
+			t.Fatal("expected opaque=false when only token-bearing descendant and normal non-orphan exist")
+		}
+	})
+
+	t.Run("scrubbed-empty-env-is-opaque", func(t *testing.T) {
+		procs := map[int]unixProcInfo{
+			scrubbedPID: {pid: scrubbedPID, ppid: 1, pgid: scrubbedPID, uid: selfUID, start: "20010"},
+		}
+		linuxReadEnvironFn = func(pid int) ([]byte, error) {
+			if pid == scrubbedPID {
+				return []byte{}, nil
+			}
+			return nil, os.ErrNotExist
+		}
+		matches, opaque, err := findProcsBySessionTokenWithOpaqueOS(context.Background(), rootPID, "20000", "tok-abc", procs)
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if len(matches) != 0 {
+			t.Fatalf("matches = %v, want empty", matches)
+		}
+		if !opaque {
+			t.Fatal("expected opaque=true for scrubbed empty-env execve({}, /bin/sleep) process")
 		}
 	})
 }

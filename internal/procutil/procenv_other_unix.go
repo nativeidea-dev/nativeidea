@@ -58,13 +58,18 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 }
 
 func findProcsBySessionTokenOS(ctx context.Context, token string, _ map[int]unixProcInfo) (map[int]string, error) {
+	matches, _, err := findProcsBySessionTokenWithOpaqueOS(ctx, 0, "", token, nil)
+	return matches, err
+}
+
+func findProcsBySessionTokenWithOpaqueOS(ctx context.Context, _ int, _, token string, _ map[int]unixProcInfo) (map[int]string, bool, error) {
 	if token == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err := runUnixEnvEnumHook(ctx); err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	return nil, errors.New("envp session-token inspection unsupported on this unix target")
+	return nil, true, errors.New("envp session-token inspection unsupported on this unix target")
 }
 
 func findProcsHoldingPipesFastOS(_ context.Context, _ int, _ string, _, _ *os.File) (pipeEndpointHolders, error) {

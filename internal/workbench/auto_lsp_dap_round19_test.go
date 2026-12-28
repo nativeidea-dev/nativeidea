@@ -46,7 +46,7 @@ func TestNineteenManager(t *testing.T) {
 		}
 	}
 
-	writeDualSiblingScenario := func(t *testing.T, dir string, splitTwoSiblings bool) (launcherBin, targetPIDFile, initSeenFile string, sibPIDFiles []string) {
+	writeDualSiblingScenario := func(t *testing.T, dir string, splitTwoSiblings, keepTokenOnSibling bool) (launcherBin, targetPIDFile, initSeenFile string, sibPIDFiles []string) {
 		t.Helper()
 		targetPIDFile = filepath.Join(dir, "target.pid")
 		initSeenFile = filepath.Join(dir, "init.seen")
@@ -87,6 +87,10 @@ time.sleep(2.5)
 		}
 
 		launcherPy := filepath.Join(dir, "launcher_r19.py")
+		sibEnvExpr := "clean_env"
+		if keepTokenOnSibling {
+			sibEnvExpr = "os.environ"
+		}
 		var launcherCode string
 		if !splitTwoSiblings {
 			sibPIDFile := filepath.Join(dir, "sib_both.pid")
@@ -97,7 +101,7 @@ time.sleep(0.06)
 # Single sibling inherits BOTH stdin and stdout!
 subprocess.Popen(
     [sys.executable, %q, %q],
-    env=clean_env, stdin=sys.stdin, stdout=sys.stdout, stderr=subprocess.DEVNULL,
+    env=%s, stdin=sys.stdin, stdout=sys.stdout, stderr=subprocess.DEVNULL,
     close_fds=True, start_new_session=True,
 )
 # Target inherits stdin+stdout, reads initialize, closes stdio after 6ms and execs /bin/sleep!
@@ -107,7 +111,7 @@ subprocess.Popen(
     close_fds=True, start_new_session=True,
 )
 sys.exit(0)
-`, sibScript, sibPIDFile, targetScript)
+`, sibScript, sibPIDFile, sibEnvExpr, targetScript)
 		} else {
 			sibInFile := filepath.Join(dir, "sib_in.pid")
 			sibOutFile := filepath.Join(dir, "sib_out.pid")
@@ -118,12 +122,12 @@ time.sleep(0.06)
 # Sibling A inherits stdin, Sibling B inherits stdout!
 subprocess.Popen(
     [sys.executable, %q, %q],
-    env=clean_env, stdin=sys.stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env=%s, stdin=sys.stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     close_fds=True, start_new_session=True,
 )
 subprocess.Popen(
     [sys.executable, %q, %q],
-    env=clean_env, stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.DEVNULL,
+    env=%s, stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.DEVNULL,
     close_fds=True, start_new_session=True,
 )
 # Target inherits stdin+stdout, reads initialize, closes stdio after 6ms and execs /bin/sleep!
@@ -133,7 +137,7 @@ subprocess.Popen(
     close_fds=True, start_new_session=True,
 )
 sys.exit(0)
-`, sibScript, sibInFile, sibScript, sibOutFile, targetScript)
+`, sibScript, sibInFile, sibEnvExpr, sibScript, sibOutFile, sibEnvExpr, targetScript)
 		}
 		if err := os.WriteFile(launcherPy, []byte(launcherCode), 0o644); err != nil {
 			t.Fatal(err)
@@ -145,9 +149,24 @@ sys.exit(0)
 		return launcherBin, targetPIDFile, initSeenFile, sibPIDFiles
 	}
 
-	// 1. Dual-Manager Stop & Revoke with sibling holding BOTH stdin and stdout.
-	for _, mode := range []string{"stop", "revoke"} {
-		t.Run("dual-manager-"+mode, func(t *testing.T) {
+	// 1. Dual-Manager Stop & Revoke with sibling holding BOTH stdin and stdout
+	// (tested both when sibling strips the session token AND when sibling keeps it!).
+	for _, tc := range []struct {
+		mode               string
+		keepTokenOnSibling bool
+	}{
+		{mode: "stop", keepTokenOnSibling: false},
+		{mode: "revoke", keepTokenOnSibling: false},
+		{mode: "stop", keepTokenOnSibling: true},
+		{mode: "revoke", keepTokenOnSibling: true},
+	} {
+		mode := tc.mode
+		keepTok := tc.keepTokenOnSibling
+		name := "dual-manager-" + mode
+		if keepTok {
+			name = "dual-manager-token-sibling-" + mode
+		}
+		t.Run(name, func(t *testing.T) {
 			restoreTracker := procutil.SetDisableProcTrackerForTest(true)
 			defer restoreTracker()
 
@@ -168,7 +187,7 @@ sys.exit(0)
 
 			mgrA, mgrB, publishV2 := setupRound18DualManagers(t, "1.0.0", "2.0.0")
 			dir := t.TempDir()
-			launcherBin, targetPIDFile, initSeenFile, sibPIDFiles := writeDualSiblingScenario(t, dir, false)
+			launcherBin, targetPIDFile, initSeenFile, sibPIDFiles := writeDualSiblingScenario(t, dir, false, keepTok)
 
 			var trusted atomic.Bool
 			trusted.Store(true)
@@ -290,7 +309,7 @@ sys.exit(0)
 			defer restoreEnum()
 
 			dir := t.TempDir()
-			launcherBin, targetPIDFile, initSeenFile, sibPIDFiles := writeDualSiblingScenario(t, dir, split)
+			launcherBin, targetPIDFile, initSeenFile, sibPIDFiles := writeDualSiblingScenario(t, dir, split, false)
 
 			var held atomic.Bool
 			var releaseOnce sync.Once
@@ -404,7 +423,7 @@ sys.exit(0)
 		t.Run("positive-control-darwin-kqueue-detached", func(t *testing.T) {
 			mgrA, mgrB, publishV2 := setupRound18DualManagers(t, "1.0.0", "2.0.0")
 			dir := t.TempDir()
-			launcherBin, targetPIDFile, initSeenFile, sibPIDFiles := writeDualSiblingScenario(t, dir, false)
+			launcherBin, targetPIDFile, initSeenFile, sibPIDFiles := writeDualSiblingScenario(t, dir, false, false)
 
 			sess := lsp.NewSession(lsp.SessionOptions{
 				Root:       dir,

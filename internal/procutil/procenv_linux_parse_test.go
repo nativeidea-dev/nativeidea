@@ -173,3 +173,47 @@ func TestClassifyLinuxProcLookupEACCES(t *testing.T) {
 		t.Fatalf("ENOENT => (ok=%v, err=%v), want (false, nil)", ok, err)
 	}
 }
+
+func TestShouldMarkLinuxFDIncomplete(t *testing.T) {
+	const selfUID uint32 = 1001
+	if !shouldMarkLinuxFDIncomplete(syscall.EACCES, selfUID, selfUID, "20000", "19999", true, nil) {
+		t.Fatal("readlink EACCES on same-UID recent candidate must mark incomplete=true")
+	}
+	if !shouldMarkLinuxFDIncomplete(syscall.EACCES, 0, selfUID, "", "19999", false, syscall.EACCES) {
+		t.Fatal("readlink EACCES with stat EACCES must mark incomplete=true")
+	}
+	if shouldMarkLinuxFDIncomplete(syscall.EACCES, 0, selfUID, "20000", "19999", true, nil) {
+		t.Fatal("readlink EACCES on confirmed root-owned (uid=0 != selfUID) process must not mark incomplete")
+	}
+	if shouldMarkLinuxFDIncomplete(syscall.EACCES, selfUID, selfUID, "1000", "19999", true, nil) {
+		t.Fatal("readlink EACCES on confirmed older process must not mark incomplete")
+	}
+	if shouldMarkLinuxFDIncomplete(os.ErrNotExist, selfUID, selfUID, "20000", "19999", true, nil) {
+		t.Fatal("ENOENT on exited FD must not mark incomplete")
+	}
+}
+
+func TestIsLinuxEnvironOpaque(t *testing.T) {
+	prefix := []byte(SessionEnvKey + "=")
+	if !isLinuxEnvironOpaque(nil, syscall.EACCES, 500, prefix, "20010", "20000") {
+		t.Fatal("unreadable EACCES environ on recent process must be opaque")
+	}
+	if isLinuxEnvironOpaque(nil, os.ErrNotExist, 1, prefix, "20010", "20000") {
+		t.Fatal("ENOENT on exited process must not be opaque")
+	}
+	if !isLinuxEnvironOpaque([]byte{}, nil, 500, prefix, "20010", "20000") {
+		t.Fatal("empty scrubbed environ (execve {}) must be opaque")
+	}
+	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, 1, prefix, "20010", "20000") {
+		t.Fatal("orphaned ppid==1 process without session token must be opaque")
+	}
+	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), nil, 1, prefix, "20010", "20000") {
+		t.Fatal("process belonging to another NativeIDEA session must not be opaque")
+	}
+	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, 500, prefix, "20010", "20000") {
+		t.Fatal("normal non-orphan process with non-empty readable environ must not be opaque")
+	}
+	if isLinuxEnvironOpaque([]byte{}, nil, 1, prefix, "1000", "20000") {
+		t.Fatal("process older than rootStart must not be opaque")
+	}
+}
