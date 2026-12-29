@@ -5,6 +5,45 @@ All notable changes to NativeIDEA are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-29
+
+### Added / 新增
+
+- **Automatic Managed Language Server & Debugger Installation and Upgrades / 按项目自动安装与升级托管语言服务器及调试器**: Added project-aware background auto-installation of missing LSP language servers and DAP debuggers alongside session-safe automatic upgrades of NativeIDEA-managed tools across macOS, Windows, and Linux ([Issue #119](https://github.com/nativeidea-dev/nativeidea/issues/119), [PR #122](https://github.com/nativeidea-dev/nativeidea/pull/122)).
+  新增面向项目的后台自动安装缺失 LSP 语言服务器与 DAP 调试器能力，并支持跨 macOS、Windows 与 Linux 的 NativeIDEA 托管工具会话安全自动升级（Issue #119、PR #122）。
+- **Inline Navigation Chooser Merging Plugin Targets & LSP Usages / 合并插件导航目标与 LSP 引用的行内选择浮窗**: Merged plugin-contributed navigation targets and LSP usages into a unified inline chooser popup with virtualized list rendering, lifecycle and security hardening, and Go fallback support ([Issue #113](https://github.com/nativeidea-dev/nativeidea/issues/113), [PR #118](https://github.com/nativeidea-dev/nativeidea/pull/118)).
+  将插件贡献的导航目标与 LSP 引用合并至统一的行内选择浮窗，提供虚拟化列表渲染、生命周期与安全加固以及 Go 兜底支持（Issue #113、PR #118）。
+- **Endpoints Default Grouping & Single-Click Source Navigation / Endpoints 端点默认分组与单击跳转源码**: Added default hierarchical grouping in the Endpoints tool window and enabled single-click navigation from discovered endpoints directly to their source declarations ([Issue #95](https://github.com/nativeidea-dev/nativeidea/issues/95), [PR #101](https://github.com/nativeidea-dev/nativeidea/pull/101)).
+  为 Endpoints 工具窗口新增默认层级分组，并支持单击已发现的端点直接跳转至对应源码声明处（Issue #95、PR #101）。
+- **Bilingual GitHub Issue YAML Forms / 双语 GitHub Issue YAML 表单模板**: Added English and Simplified Chinese GitHub Issue templates for bug reports, feature requests, and plugin requests ([PR #114](https://github.com/nativeidea-dev/nativeidea/pull/114)).
+  新增中英双语 GitHub Issue YAML 表单模板，覆盖缺陷报告、功能建议与插件请求（PR #114）。
+
+### Changed / 改进
+
+- **NSGo v0.8.0 Upgrade & Native API Adoption / 升级 NSGo v0.8.0 并采用新版原生 API**: Upgraded `github.com/nsgo-dev/nsgo` from `v0.7.0` to `v0.8.0`, resynced `.agents/skills/nsgo` and `locales/catalog_gen.go`, and adopted v0.8.0 native capabilities across the workbench including semantic `core.Color`/`ThemeColor` tokens, `OnWheel` content-space normalization and decline, in-place `Editor`/`diff.View`/`Input`/`NodeCode` `*Func` props, `ResizablePanelGroup` `HandleStyleOf` styling across all splitters, `OnAuxClick` middle-click handling, terminal `CopyOnSelect`, `DataTable` `CellRangeSelect`, `Text` `TestIDFunc`, macOS `WindowFocused` multi-window menu bar handling, and `core.DecorationZigzag` diagnostic underlines ([Issue #23](https://github.com/nativeidea-dev/nativeidea/issues/23), [PR #124](https://github.com/nativeidea-dev/nativeidea/pull/124)).
+  将 `github.com/nsgo-dev/nsgo` 从 `v0.7.0` 升级至 `v0.8.0`，同步更新 `.agents/skills/nsgo` 与 `locales/catalog_gen.go`，并在工作台全面落地新版原生能力：语义化 `core.Color`/`ThemeColor` 令牌、`OnWheel` 内容空间归一化与回绝、`Editor`/`diff.View`/`Input`/`NodeCode` 就地 `*Func` 属性、全量 42 处 `ResizablePanelGroup` `HandleStyleOf` 分割条样式、`OnAuxClick` 中键事件、终端 `CopyOnSelect`、`DataTable` `CellRangeSelect`、`Text` `TestIDFunc`、macOS `WindowFocused` 多窗口菜单栏处理以及 `core.DecorationZigzag` 诊断波浪线（Issue #23、PR #124）。
+- **Large Multi-Project Tab Switching Performance & Rescan Isolation / 大型多项目标签页切换性能优化与重扫隔离**: Eliminated tab-switch lag, decoration churn, and background rescan storms (Endpoints index, Git, TODOs, directory reads, and Spring model scans) when switching back to large kept-alive project tabs via per-tree editor/toolbar state scoping and memoized Endpoints, keymap, and LSP lookups ([Issue #97](https://github.com/nativeidea-dev/nativeidea/issues/97), [PR #103](https://github.com/nativeidea-dev/nativeidea/pull/103)).
+  通过按项目树隔离编辑器与工具栏状态以及记忆化 Endpoints、Keymap 与 LSP 查找，彻底消除切回大型保活项目标签页时的卡顿、装饰抖动与后台重扫风暴（Endpoints 索引、Git、TODO、目录读取与 Spring 模型扫描）（Issue #97、PR #103）。
+
+### Fixed / 修复
+
+- **Windows Subprocess Console & Terminal Popup Suppression / 修复 Windows 子进程弹出控制台/终端窗口**: Prevented stray console and Windows Terminal popup windows from flashing when spawning background subprocesses on Windows while preserving normal GUI launches and hardening teardown and AST audits ([Issue #111](https://github.com/nativeidea-dev/nativeidea/issues/111), [PR #117](https://github.com/nativeidea-dev/nativeidea/pull/117)).
+  修复 Windows 平台后台子进程启动时弹出多余控制台或 Windows Terminal 窗口的问题，同时保留正常 GUI 应用启动并加固进程清理与 AST 静态审计（Issue #111、PR #117）。
+- **Top Editor Banners Removed & Workbench Feedback Routing / 移除编辑器标签栏上方横幅并统一反馈路由**: Removed disruptive top banners above the editor tab bar and routed workbench and LightEdit feedback cleanly through status-message notifications with root-scope timer ownership ([Issue #121](https://github.com/nativeidea-dev/nativeidea/issues/121), [PR #123](https://github.com/nativeidea-dev/nativeidea/pull/123)).
+  移除编辑器标签栏上方的顶部横幅，并将工作台与 LightEdit 反馈统一路由至由根作用域托管定时器的状态栏通知消息（Issue #121、PR #123）。
+- **Editor Hover Popup Flicker & Viewport-Edge Placement / 修复编辑器悬停浮窗闪烁与视口边界定位**: Fixed editor hover popup flickering, viewport-edge placement clipping, hover lifecycle cleanup, and diagnostic race conditions ([Issue #112](https://github.com/nativeidea-dev/nativeidea/issues/112), [PR #116](https://github.com/nativeidea-dev/nativeidea/pull/116)).
+  修复编辑器悬停（Hover）浮窗闪烁、视口边缘裁切定位、悬停生命周期清理及诊断并发竞态问题（Issue #112、PR #116）。
+- **Git Log Layout, Branch Tree, Graph, Typography & Submenu Scroll Handling / 修复 Git Log 布局、分支树、提交图谱、排版与子菜单滚动关闭**: Refined Git Log layout, branch tree grouping, graph density, toolbar icons, typography, structured containing refs, pagination, and commit details pane, and fixed Git branch submenus to dismiss cleanly on scroll and guard off-viewport anchors ([Issue #99](https://github.com/nativeidea-dev/nativeidea/issues/99), [Issue #106](https://github.com/nativeidea-dev/nativeidea/issues/106), [Issue #115](https://github.com/nativeidea-dev/nativeidea/issues/115), [PR #104](https://github.com/nativeidea-dev/nativeidea/pull/104), [PR #110](https://github.com/nativeidea-dev/nativeidea/pull/110), [PR #120](https://github.com/nativeidea-dev/nativeidea/pull/120)).
+  精细打磨 Git Log 布局、分支树分组、提交图谱密度、工具栏图标、排版、结构化包含引用、分页与提交详情面板，并修复 Git 分支子菜单滚动自动关闭与离屏锚点保护（Issue #99、Issue #106、Issue #115、PR #104、PR #110、PR #120）。
+- **Git Log Pagination Scroll Reset & Unchanged Git Changes Diff Preservation / 修复 Git Log 分页重置滚动归顶与未变更 Git 差异视图防重建**: Reset the Git Log commit list scroll offset to the top when reloading commits across sort, filter, or branch changes, and avoided tearing down unchanged Local Changes diff views during background Git status refreshes so hunk stage/unstage actions are never dropped ([PR #125](https://github.com/nativeidea-dev/nativeidea/pull/125)).
+  修复 Git Log 在切换排序、筛选或分支重载提交时列表滚动位置未归顶的问题，并在后台 Git 状态刷新未产生实质变更时避免重建 Local Changes 差异视图，防止代码块暂存/取消暂存点击丢失（PR #125）。
+- **Services Tool Window Visual & Running/Stopped State Polish / 修复 Services 工具窗口视觉细节与运行/停止状态呈现**: Polished Services tool window stopped and running state layouts, toolbar icons, HTTP history, narrow-pane layout, Docker Compose discovery, and locate/selection behavior ([Issue #96](https://github.com/nativeidea-dev/nativeidea/issues/96), [Issue #105](https://github.com/nativeidea-dev/nativeidea/issues/105), [PR #102](https://github.com/nativeidea-dev/nativeidea/pull/102), [PR #108](https://github.com/nativeidea-dev/nativeidea/pull/108)).
+  精细完善 Services 工具窗口在运行与停止状态下的视觉布局、工具栏图标、HTTP 历史、窄面板适配、Docker Compose 发现以及定位/选中状态同步（Issue #96、Issue #105、PR #102、PR #108）。
+- **Managed Toolchain Isolation & `java-analyzer` GitHub Release Install / 严格隔离托管语言服务器/调试器目录并接入 `java-analyzer` 托管安装**: Strictly isolated language server and debugger discovery and installation to NativeIDEA-managed directories, wired `java-analyzer` managed GitHub release installation, and enforced installable primary LSP invariants ([Issue #93](https://github.com/nativeidea-dev/nativeidea/issues/93), [Issue #107](https://github.com/nativeidea-dev/nativeidea/issues/107), [PR #98](https://github.com/nativeidea-dev/nativeidea/pull/98), [PR #109](https://github.com/nativeidea-dev/nativeidea/pull/109)).
+  严格将语言服务器与调试器的发现和安装隔离至 NativeIDEA 托管目录，接入 `java-analyzer` 的 GitHub Release 托管安装，并强制保障主 LSP 均可托管安装的不变量（Issue #93、Issue #107、PR #98、PR #109）。
+- **Idle Plugin Stripe Icons & Monochrome Database Icon / 隐藏空闲插件底栏图标并修正单色 Database 图标**: Hid idle bottom plugin stripe icons, hardened monochrome SVG fallback with `on_use` manifest handling and multi-tab dock cleanup, and rendered a monochrome Database tool window icon ([PR #100](https://github.com/nativeidea-dev/nativeidea/pull/100)).
+  隐藏空闲状态的底部插件边栏图标，加固单色 SVG 回退、Manifest `on_use` 与多标签页停靠区清理，并将 Database 图标渲染为单色样式（PR #100）。
+
 ## [0.1.5] - 2026-12-24
 
 ### Added / 新增
@@ -162,6 +201,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release of NativeIDEA, a native desktop IDE built with Go and NSGo, featuring an in-process Go backend, multi-platform release packaging (macOS, Windows, Linux), and NSGo native auto-updater support.
   NativeIDEA 首个公开版本发布：基于 Go 与 NSGo 构建的原生桌面 IDE，内置进程内 Go 后端，支持 macOS / Windows / Linux 多平台构建分发与 NSGo 原生自动更新。
 
+[0.1.6]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/nativeidea-dev/nativeidea/compare/v0.1.2...v0.1.3
