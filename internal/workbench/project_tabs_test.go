@@ -148,7 +148,9 @@ func TestProjectTabOpenPolicyMergeAndDetach(t *testing.T) {
 	secondWindow := app.Surface("index:1")
 	secondWindow.WaitFor("id:folder-entries >> text:beta.txt", uiWait)
 
-	// Merge All Project Windows brings beta back into alpha's tab bar and closes the extra window.
+	// Focus alpha's window so macOS's shared menu bar targets alpha, then Merge All Project Windows
+	// brings beta back into alpha's tab bar and closes the extra window.
+	app.Surface("index:0").Press("id:folder-entries >> text:alpha.txt")
 	app.ChooseMenu("Window", "Merge All Project Windows")
 	app.WaitUntil(uiWait, func() bool { return len(app.Surfaces()) == 1 })
 	app.WaitFor("id:project-tabs", uiWait)
@@ -249,13 +251,13 @@ func TestProjectTabBarHiddenInFocusedViewModes(t *testing.T) {
 func TestLocalizeLSPReasonZhHans(t *testing.T) {
 	tr := locales.In("zh-Hans")
 	cases := map[string]string{
-		"Default (not installed)":         "默认（未安装）",
-		"Not installed":                   "未安装",
-		"No matching project marker":      "无匹配的项目标记",
-		"Global preference":               "全局首选项",
-		"Project preference":              "项目首选项",
-		"Available (Found on PATH)":       "可用（在 PATH 中找到）",
-		"Matched pyproject.toml [ruff]":   "匹配 pyproject.toml [ruff]",
+		"Default (not installed)":       "默认（未安装）",
+		"Not installed":                 "未安装",
+		"No matching project marker":    "无匹配的项目标记",
+		"Global preference":             "全局首选项",
+		"Project preference":            "项目首选项",
+		"Available (Found on PATH)":     "可用（在 PATH 中找到）",
+		"Matched pyproject.toml [ruff]": "匹配 pyproject.toml [ruff]",
 	}
 	for input, want := range cases {
 		if got := localizeLSPReason(tr, input); got != want {

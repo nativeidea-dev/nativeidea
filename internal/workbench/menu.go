@@ -14,14 +14,37 @@ func (w *workbench) installMenu() {
 	var applied, desired []desktop.MenuItem
 	initialized := false
 	pending := false
+	wasFocused := false
+	otherWorkbenchFocused := func() bool {
+		if w.workbenches == nil {
+			return false
+		}
+		for _, other := range *w.workbenches {
+			if other != w && !other.disposed && other.cx.Env().WindowFocused() {
+				return true
+			}
+		}
+		return false
+	}
 	cx.Effect(func() {
+		macOS := cx.Env().OS() == core.OSMacOS
+		focused := cx.Env().WindowFocused()
+		if macOS && !focused {
+			wasFocused = false
+			if otherWorkbenchFocused() {
+				return
+			}
+		}
+		regainedFocus := macOS && focused && !wasFocused
+		wasFocused = focused
 		items := w.applicationMenus(cx)
-		if initialized && menuItemsEquivalent(desired, items) {
+		if initialized && !regainedFocus && menuItemsEquivalent(desired, items) {
 			return
 		}
 		desired = items
-		if !initialized {
+		if !initialized || regainedFocus {
 			initialized = true
+			pending = false
 			applied = items
 			desktop.SetApplicationMenu(cx, items)
 			return
@@ -32,7 +55,13 @@ func (w *workbench) installMenu() {
 		pending = true
 		cx.Post(func() {
 			pending = false
-			if w.disposed || menuItemsEquivalent(applied, desired) {
+			if w.disposed {
+				return
+			}
+			if cx.Env().OS() == core.OSMacOS && !cx.Env().WindowFocused() && otherWorkbenchFocused() {
+				return
+			}
+			if menuItemsEquivalent(applied, desired) {
 				return
 			}
 			applied = desired

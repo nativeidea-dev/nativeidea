@@ -153,7 +153,9 @@ func (w *workbench) actionDialog(cx *core.Scope) core.Node {
 			w.actionSearch = nil
 			if search.invoker != nil {
 				if _, mounted := search.invoker.Frame(); mounted {
-					search.invoker.Focus()
+					if !search.splitRight || search.chosen == "" {
+						search.invoker.Focus()
+					}
 					// Native focus arrives after dispatch. Apply the invoker's
 					// pane now so a focus-sensitive action gets its original context.
 					w.pane.Set(search.pane)

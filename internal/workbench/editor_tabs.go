@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -173,10 +174,31 @@ type editorOpening struct {
 	inEditor         bool
 	background       bool
 	externalReadOnly bool
+	splitRight       bool
 	closed           *closedTab
 	position         *editor.Position
 	history          *int
 	onReady          func(*buffer)
+}
+
+func (w *workbench) resolveSplitRightGroup(from *editorGroup) *editorGroup {
+	if from == nil || len(from.tabs.Get()) == 0 {
+		return from
+	}
+	if opposite := w.oppositeGroup(from); opposite != nil {
+		w.setActiveEditorGroup(opposite)
+		return opposite
+	}
+	to := w.newEditorGroup()
+	next := w.editorLayout.Get().replace(from, &editorLayout{
+		axis:   base.Horizontal,
+		sizes:  core.NewSignal(w.cx, [2]core.Points{}),
+		first:  &editorLayout{group: from},
+		second: &editorLayout{group: to},
+	})
+	w.setActiveEditorLayout(next)
+	w.setActiveEditorGroup(to)
+	return to
 }
 
 func (w *workbench) openEditor(root *workspace.Folder, path string, open editorOpening) {
@@ -199,23 +221,42 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 		g = open.closed.group
 	}
 	w.clearStatusMessage()
-	for _, b := range g.tabs.Get() {
-		if sameEditorPath(b.path.Get(), path) {
-			if !open.preview {
-				w.keepTab(b)
+	targetGroup := func() *editorGroup {
+		if open.splitRight {
+			return w.resolveSplitRightGroup(g)
+		}
+		return g
+	}
+	if !open.splitRight {
+		for _, b := range g.tabs.Get() {
+			if sameEditorPath(b.path.Get(), path) {
+				if !open.preview {
+					w.keepTab(b)
+				}
+				w.activateOpenedFile(b, open)
+				return
 			}
-			w.activateOpenedFile(b, open)
-			return
+		}
+	} else if opposite := w.oppositeGroup(g); opposite != nil {
+		for _, b := range opposite.tabs.Get() {
+			if sameEditorPath(b.path.Get(), path) {
+				w.setActiveEditorGroup(opposite)
+				if !open.preview {
+					w.keepTab(b)
+				}
+				w.activateOpenedFile(b, open)
+				return
+			}
 		}
 	}
 	for _, b := range w.allTabs() {
 		if sameEditorPath(b.path.Get(), path) {
-			w.insertTab(g, b.document, open)
+			w.insertTab(targetGroup(), b.document, open)
 			return
 		}
 	}
 	if doc := w.sharedEditorDocument(root.Path, path); doc != nil {
-		w.insertTab(g, doc, open)
+		w.insertTab(targetGroup(), doc, open)
 		return
 	}
 	associated := !open.inEditor && !open.keepFocus && open.closed == nil && open.position == nil &&
@@ -266,7 +307,7 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 					w.showWorkbenchError("", locales.OpenFileFailed(w.cx, path, w.reason(readErr)))
 					return
 				}
-				w.insertTab(g, w.newDocument(doc, path), open)
+				w.insertTab(targetGroup(), w.newDocument(doc, path), open)
 			})
 			return
 		}
@@ -333,7 +374,7 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 				})
 				return
 			}
-			w.insertTab(g, w.newDocument(doc, path), open)
+			w.insertTab(targetGroup(), w.newDocument(doc, path), open)
 		})
 	}()
 }

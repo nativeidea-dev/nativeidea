@@ -111,7 +111,6 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 	if w.project.GetUntracked() != nil {
 		w.watchHTTPBlocks(cx, b)
 	}
-	readOnly := b.isReadOnly()
 	largeText := b.disk != nil && b.disk.LargeText()
 	layout := core.Untracked(cx, w.currentEditorGeneral.Get).layout(b.path.GetUntracked())
 	appearance := core.Untracked(cx, w.editorAppearancePreferences.Get)
@@ -170,7 +169,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 			FontFamily: font.fontFamily(), FontSize: fontSize, LineHeight: lineHeight, Style: fill,
 			SoftWrapFunc: func() bool { return w.currentEditorGeneral.Get().layout(b.path.Get()).Wrap }, ScrollBeyondLastLine: beyondEnd,
 			NoLineNumbers: appearance.NoNumbers, Rulers: codeStyleRulers(codeStyle.General),
-			ReadOnly: readOnly, ReadOnlyFunc: b.isReadOnly, NoHighlighting: largeText, NoFolding: largeText || len(b.text) > 1024*1024,
+			ReadOnlyFunc: b.isReadOnly, NoHighlighting: largeText, NoFolding: largeText || len(b.text) > 1024*1024,
 			OnContextMenu: func(event baseeditor.ContextMenuEvent) { w.showEditorComparisonMenu(cx, b, event.At) },
 			Decorations: func() []baseeditor.Decoration {
 				decorations := append(w.markdownSourceMatches(cx, b), w.editorFindDecorations(cx, b)...)
