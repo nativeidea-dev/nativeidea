@@ -64,6 +64,15 @@ func (w *workbench) editorPane(cx *core.Scope, group *editorGroup) core.Node {
 		}
 		return core.Style{Direction: core.Column}
 	}, OnFocusIn: func() {
+		if target := w.focusTransfer; target != nil {
+			if target.group == group {
+				if target.input != nil || target.disk != nil && target.disk.Kind != workspace.TextFile {
+					w.clearEditorFocusTransfer()
+				}
+			} else {
+				return
+			}
+		}
 		w.pane.Set("editor")
 		if group != w.group.Get() && group.active.Get() != nil {
 			w.activateTab(group.active.Get(), false)
@@ -349,6 +358,19 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			focused.Set(false)
 		})
 		e.OnFocus = func() {
+			if target := w.focusTransfer; target != nil {
+				if target == b {
+					w.clearEditorFocusTransfer()
+				} else if target.group != b.group {
+					// A stale focus-return event (such as from dismissing a modal) hit another
+					// group while a programmatic focus transfer to target is in flight.
+					focused.Set(true)
+					if w.active.Get() == target && w.openDialog.Get() == "" && target.editorMounted {
+						w.focusBuffer(target)
+					}
+					return
+				}
+			}
 			focused.Set(true)
 			if b.markdown != nil {
 				b.markdown.preferPreview.Set(false)
@@ -374,7 +396,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		insight, bindInsightPointer := w.editorInsight(cx, b, (*baseeditor.Editor)(&e))
 		debugHints, bindDebugPointer := w.debugValueTooltips(cx, b, (*baseeditor.Editor)(&e))
 		imports, markPaste := w.watchGoAutoImports(cx, b)
-		marks := w.editorGutterIcons(cx, b, e.ReadOnly)
+		marks := w.editorGutterIcons(cx, b, b.isSystemReadOnly())
 		editorDecorations := e.Decorations
 		// NSGo includes the fold column in the measured gutter. Reserve the
 		// marker space here so it does not also add to the fold column.
@@ -399,7 +421,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			if tree == nil {
 				tree = w.project.Get()
 			}
-			goMarks := e.Language == "go" && !e.ReadOnly && tree != nil && tree.trusted.Get() &&
+			goMarks := e.Language == "go" && !b.isReadOnly() && tree != nil && tree.trusted.Get() &&
 				(prefs.shows(gutterRun) || prefs.shows(gutterInheritors) || prefs.shows(gutterSupers))
 			if goMarks || len(marks()) != 0 {
 				decorations = append(decorations, baseeditor.Decoration{Gutter: &baseeditor.GutterMark{}})
@@ -409,13 +431,13 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		styledEditor := e.Render(cx)
 		view := styledEditor.Render(cx).(core.View)
 		view.Children = append(view.Children, insight, imports, debugHints)
-		if !e.ReadOnly && e.Language != "" && w.project.Get() != nil {
+		if !b.isSystemReadOnly() && e.Language != "" && w.project.Get() != nil {
 			view.Children = append(view.Children, w.editorInspection(cx, b, e.Diagnostics))
 		}
 		if e.Completion {
 			view.Children = append(view.Children, w.editorCompletionPopup(cx, b))
 		}
-		if goFile(b.path.GetUntracked()) && !e.ReadOnly {
+		if goFile(b.path.GetUntracked()) && !b.isSystemReadOnly() {
 			view.Children = append(view.Children, w.goParameterInfo(cx, b))
 		}
 		view.Children = append(view.Children, w.editorIntentionBulb(cx, b))
@@ -522,6 +544,9 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			}
 			paste := input.OnPaste
 			input.OnPaste = func(event core.PasteEvent) {
+				if b.isReadOnly() {
+					return
+				}
 				if b.markdown != nil && w.pasteMarkdownImages(cx, b, event) {
 					return
 				}
@@ -536,7 +561,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 					markPaste(before)
 				}
 			}
-			if !e.ReadOnly && (b.markdown != nil || markPaste != nil || isHTTPRequestFile(b.path.GetUntracked())) {
+			if !b.isSystemReadOnly() && (b.markdown != nil || markPaste != nil || isHTTPRequestFile(b.path.GetUntracked())) {
 				b.paste = func() { w.pasteEditorClipboard(cx, b, input.OnPaste) }
 				cx.Cleanup(func() { b.paste = nil })
 			}
@@ -559,8 +584,13 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			break
 		}
 		if b.markdown != nil {
+			cx.Effect(func() {
+				if b.isReadOnly() {
+					b.cancelPendingImageImports()
+				}
+			})
 			view.OnFileDrop = func(uris []string) {
-				if fileDropImages(uris) {
+				if !b.isReadOnly() && fileDropImages(uris) {
 					w.importMarkdownImages(cx, b, nil, uris)
 				}
 			}
@@ -632,7 +662,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				return core.Group{}
 			},
 		})
-		view.Children = append(view.Children, w.pluginEditorKeys(cx, b, focused, e.ReadOnly))
+		view.Children = append(view.Children, w.pluginEditorKeys(cx, b, focused))
 		wrapped := annotations.wrap(cx, view)
 		lfsPointer := core.NewMemo(cx, func() workspace.GitLFSPointer {
 			b.version.Get()

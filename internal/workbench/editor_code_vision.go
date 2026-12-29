@@ -33,7 +33,7 @@ func isLargeCodeVisionDocument(text string) bool {
 }
 
 func (w *workbench) bindEditorCodeVision(cx *core.Scope, tab *buffer, e *editor.Editor, blame func() []workspace.GitBlameLine) *editorCodeVision {
-	if e.Language != "go" || e.ReadOnly || tab.disk == nil {
+	if e.Language != "go" || tab.isSystemReadOnly() || tab.disk == nil {
 		return nil
 	}
 	counts := w.watchGoUsageHints(cx, tab)

@@ -36,7 +36,7 @@ func (w *workbench) goInlayHintsEnabled(tree *projectTree, tab *buffer) bool {
 }
 
 func (w *workbench) bindGoInlayHints(cx *core.Scope, tab *buffer, e *editor.Editor) {
-	if e.Language != "go" || e.ReadOnly || tab.disk == nil {
+	if e.Language != "go" || tab.isSystemReadOnly() || tab.disk == nil {
 		return
 	}
 	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })

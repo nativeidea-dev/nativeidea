@@ -67,13 +67,11 @@ func embeddedMarkdownImage(source string) (*viewer.Image, error) {
 	return viewer.DecodeImage(data, path)
 }
 
-func markdownWheelDelta(os core.OS, event core.WheelEvent) core.Points {
-	if os == core.OSMacOS {
-		// NSGo 0.4.0's macOS view wheel handler reports AppKit's
-		// delta, which is opposite to the content's scroll offset.
-		return -event.Delta.Y
-	}
-	return event.Delta.Y
+// wheelScrollOffsetDelta converts NSGo's content-space WheelEvent.Delta.Y
+// (positive right and down on macOS, Windows, and Linux) into scroll-offset
+// delta (negative for wheel-up / zoom-in, positive for wheel-down / zoom-out).
+func wheelScrollOffsetDelta(event core.WheelEvent) core.Points {
+	return -event.Delta.Y
 }
 
 func markdownAssetZoom(delta core.Points) float64 {
@@ -104,7 +102,7 @@ func (w *workbench) markdownImageViewport(cx *core.Scope, m *markdownState, imag
 			if !(e.Modifiers.Platform || e.Modifiers.Control) {
 				return false
 			}
-			dy := markdownWheelDelta(cx.Env().OS(), e)
+			dy := wheelScrollOffsetDelta(e)
 			if dy == 0 {
 				return true
 			}

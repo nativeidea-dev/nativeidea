@@ -91,8 +91,8 @@ func (w *workbench) editorLayoutView(cx *core.Scope, l *editorLayout) core.Node 
 	size := func(i int) func() core.Points { return func() core.Points { return l.sizes.Get()[i] } }
 	return base.ResizablePanelGroup{
 		Axis: l.axis, Style: fill, TestID: "editor-split", HandleLabel: locales.ResizeEditorGroups(cx),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Background} },
-		OnResize:        func(sizes []core.Points) { l.sizes.Set([2]core.Points{sizes[0], sizes[1]}) },
+		HandleStyleOf: dockHandleStyle,
+		OnResize:      func(sizes []core.Points) { l.sizes.Set([2]core.Points{sizes[0], sizes[1]}) },
 		Panels: []base.ResizablePanel{
 			{Size: size(0), Children: []core.Node{w.editorLayoutView(cx, l.first)}},
 			{Size: size(1), Children: []core.Node{w.editorLayoutView(cx, l.second)}},

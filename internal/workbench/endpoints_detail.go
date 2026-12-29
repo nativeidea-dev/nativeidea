@@ -807,9 +807,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 						}
 					}
 				},
-				HandleStyleFunc: func() core.Style {
-					return core.Style{Background: role(cx, "line")()}
-				},
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{
 						MinSize: 60,

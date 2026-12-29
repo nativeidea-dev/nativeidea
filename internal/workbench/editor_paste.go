@@ -9,13 +9,13 @@ import (
 )
 
 func (w *workbench) pasteEditorClipboard(cx *core.Scope, tab *buffer, paste func(core.PasteEvent)) {
-	if tab != w.active.Get() || tab.composing.Get() || w.openDialog.Get() != "" || w.settings != nil {
+	if tab != w.active.Get() || tab.isReadOnly() || tab.composing.Get() || w.openDialog.Get() != "" || w.settings != nil {
 		return
 	}
 	path, version := tab.path.Get(), tab.version.Get()
 	selections := tab.ref.Selections()
 	current := func() bool {
-		return w.active.Get() == tab && tab.path.Get() == path && tab.version.Get() == version &&
+		return w.active.Get() == tab && !tab.isReadOnly() && tab.path.Get() == path && tab.version.Get() == version &&
 			!tab.composing.Get() && w.openDialog.Get() == "" && w.settings == nil && slices.Equal(selections, tab.ref.Selections())
 	}
 	text := func() {

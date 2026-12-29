@@ -425,7 +425,7 @@ func (w *workbench) findResultsBody(cx *core.Scope, tree *projectTree, results *
 	}
 	return base.ResizablePanelGroup{
 		Axis: axis, Style: fill, HandleLabel: tr.ResizeFindPreview(),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Colors["line"]} },
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{Size: func() core.Points {
 				if dock {

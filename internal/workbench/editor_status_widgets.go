@@ -316,5 +316,8 @@ func (w *workbench) toggleBufferReadOnly(b *buffer) {
 	} else {
 		b.userReadOnly.Set(!b.userReadOnly.Get())
 	}
+	if b.isReadOnly() {
+		b.cancelPendingImageImports()
+	}
 	w.cx.Post(w.focusActiveEditor)
 }

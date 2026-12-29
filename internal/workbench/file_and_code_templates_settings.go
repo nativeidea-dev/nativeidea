@@ -670,9 +670,9 @@ func fileAndCodeTemplatesSplit(cx *core.Scope, resizeLabel func() string, toolba
 	}
 	left = append(left, core.Scroll{TestID: "settings.fileAndCodeTemplates.list.scroll", Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)}, Children: []core.Node{list}})
 	return base.ResizablePanelGroup{TestID: "settings.fileAndCodeTemplates.split", Axis: base.Horizontal, HandleLabel: resizeLabel(),
-		Style:           core.Style{Width: core.Pct(100), Height: core.Pt(430), MinHeight: core.Pt(320), BorderWidth: 1, CornerRadius: 5},
-		StyleFunc:       func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
-		HandleStyleFunc: func() core.Style { return core.Style{Color: role(cx, "line")(), Background: role(cx, "line")()} },
+		Style:         core.Style{Width: core.Pct(100), Height: core.Pt(430), MinHeight: core.Pt(320), BorderWidth: 1, CornerRadius: 5},
+		StyleFunc:     func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{TestID: "settings.fileAndCodeTemplates.split.list", Size: func() core.Points { return 225 }, MinSize: 165, MaxSize: 360,
 				Style:     core.Style{Direction: core.Column, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Borders: core.Edges{Right: 1}},

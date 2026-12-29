@@ -1579,13 +1579,11 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			axis = base.Horizontal
 		}
 		return base.ResizablePanelGroup{
-			TestID:      "endpoints.split",
-			Axis:        axis,
-			Style:       fill,
-			HandleLabel: tr.EndpointsResizeDetail(),
-			HandleStyleFunc: func() core.Style {
-				return core.Style{Background: role(cx, "line")()}
-			},
+			TestID:        "endpoints.split",
+			Axis:          axis,
+			Style:         fill,
+			HandleLabel:   tr.EndpointsResizeDetail(),
+			HandleStyleOf: splitHandleStyle,
 			OnResize: func(sizes []core.Points) {
 				if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
 					ratio := float32(sizes[0] / (sizes[0] + sizes[1]))

@@ -267,7 +267,7 @@ func (w *workbench) markdownEditor(cx *core.Scope, b *buffer) core.Node {
 		}
 		return base.ResizablePanelGroup{
 			Axis: axis, TestID: "markdown-split", HandleLabel: locales.ResizeMarkdown(cx), Style: fill,
-			HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Colors["line"]} },
+			HandleStyleOf: splitHandleStyle,
 			OnResize: func(sizes []core.Points) {
 				if len(sizes) == 2 {
 					next := w.markdownSizes.Get()

@@ -645,7 +645,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 		if tab.annotations.Get() {
 			return true
 		}
-		if goFile(tab.path.Get()) && !e.ReadOnly {
+		if goFile(tab.path.Get()) && !tab.isSystemReadOnly() {
 			tab.version.Get()
 			if isLargeCodeVisionDocument(tab.text) {
 				return false

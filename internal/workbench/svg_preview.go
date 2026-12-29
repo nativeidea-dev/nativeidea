@@ -146,7 +146,7 @@ func (w *workbench) svgPreviewEditor(cx *core.Scope, b *buffer) core.Node {
 		}
 		return base.ResizablePanelGroup{
 			Axis: axis, TestID: "svg-split", HandleLabel: locales.ResizeMarkdown(cx), Style: fill,
-			HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Colors["line"]} },
+			HandleStyleOf: splitHandleStyle,
 			OnResize: func(sizes []core.Points) {
 				if len(sizes) == 2 {
 					next := w.markdownSizes.Get()
@@ -205,11 +205,11 @@ func (w *workbench) svgLivePreviewPane(cx *core.Scope, b *buffer) core.Node {
 		},
 		OnWheel: w.withWheelKeymap(cx, func(event core.WheelEvent) bool {
 			if event.Modifiers.Platform || event.Modifiers.Control {
-				state.zoomAt(state.view.Get().Zoom*math.Exp(-float64(event.Delta.Y)*.01), event.Position)
+				state.zoomAt(state.view.Get().Zoom*math.Exp(-float64(wheelScrollOffsetDelta(event))*.01), event.Position)
 			} else {
 				v := state.view.Get()
-				v.X -= event.Delta.X
-				v.Y -= event.Delta.Y
+				v.X += event.Delta.X
+				v.Y += event.Delta.Y
 				state.view.Set(v)
 			}
 			return true

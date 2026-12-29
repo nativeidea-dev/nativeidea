@@ -160,9 +160,9 @@ func (w *workbench) terminalLayoutView(cx *core.Scope, tree *projectTree, layout
 		return w.terminalGroupView(cx, tree, group, group == title, group == controls, hovered, optionsOpen)
 	}
 	return base.ResizablePanelGroup{Axis: layout.axis, TestID: "terminal.split", Style: fill,
-		HandleLabel:     locales.For(cx).TerminalResize(),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
-		OnResize:        func(sizes []core.Points) { layout.sizes.Set([2]core.Points{sizes[0], sizes[1]}) },
+		HandleLabel:   locales.For(cx).TerminalResize(),
+		HandleStyleOf: splitHandleStyle,
+		OnResize:      func(sizes []core.Points) { layout.sizes.Set([2]core.Points{sizes[0], sizes[1]}) },
 		Panels: []base.ResizablePanel{
 			{MinSize: 60, Size: func() core.Points { return layout.sizes.Get()[0] },
 				Children: []core.Node{w.terminalLayoutView(cx, tree, layout.first, title, controls, hovered, optionsOpen)}},

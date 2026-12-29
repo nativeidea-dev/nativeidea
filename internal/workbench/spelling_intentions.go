@@ -70,7 +70,7 @@ func (w *workbench) spellingIntentionItems(b *buffer) []desktop.MenuItem {
 	)
 	icon := desktop.MenuIcon{SVG: icons.QuickFixBulb.SVG(w.cx.Dark(), 14)}
 	var items []desktop.MenuItem
-	if b.disk == nil || !b.disk.ReadOnly {
+	if !b.isReadOnly() {
 		label := tr.SpellingChangeTo()
 		if typo.Kind == spelling.Name {
 			label = tr.SpellingRenameTo()
@@ -201,7 +201,7 @@ func (w *workbench) showSpellingSuggestions(b *buffer, typo spelling.Typo, versi
 }
 
 func (w *workbench) correctSpelling(b *buffer, typo spelling.Typo, replacement string) {
-	if typo.Start < 0 || typo.End <= typo.Start || typo.End > len(b.text) || b.text[typo.Start:typo.End] != typo.Word || b.disk != nil && b.disk.ReadOnly {
+	if typo.Start < 0 || typo.End <= typo.Start || typo.End > len(b.text) || b.text[typo.Start:typo.End] != typo.Word || b.isReadOnly() {
 		return
 	}
 	index := workspace.IndexText(b.text)

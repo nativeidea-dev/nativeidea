@@ -95,8 +95,8 @@ func keymapMouseStroke(event core.MouseButtonEvent) string {
 	return (core.KeyEvent{Key: key, Modifiers: event.Modifiers}).Shortcut()
 }
 
-func keymapWheelStroke(os core.OS, event core.WheelEvent) string {
-	delta := markdownWheelDelta(os, event)
+func keymapWheelStroke(event core.WheelEvent) string {
+	delta := wheelScrollOffsetDelta(event)
 	if delta == 0 || math.Abs(float64(delta)) < math.Abs(float64(event.Delta.X)) {
 		return ""
 	}
@@ -169,12 +169,12 @@ func (w *workbench) keymapWheelHandler(cx *core.Scope, pane func() string) func(
 	var direction core.Points
 	var consumed string
 	return func(event core.WheelEvent) bool {
-		binding := keymapWheelStroke(cx.Env().OS(), event)
+		binding := keymapWheelStroke(event)
 		if binding == "" {
 			return false
 		}
 		now := cx.WallTime()
-		delta := markdownWheelDelta(cx.Env().OS(), event)
+		delta := wheelScrollOffsetDelta(event)
 		continuous := event.Touchpad && event.Phase != core.GestureBegan &&
 			now.Sub(previous) <= 180*time.Millisecond && delta*direction > 0
 		direction = delta

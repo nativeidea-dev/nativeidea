@@ -286,7 +286,7 @@ func (w *workbench) debugInspectView(cx *core.Scope, tree *projectTree, session 
 	}
 	size := core.NewSignal(cx, core.Points(0))
 	return base.ResizablePanelGroup{TestID: "debug.split", Axis: axis, Style: fill, HandleLabel: tr.ResizeDebug(),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
+		HandleStyleOf: splitHandleStyle,
 		OnLayout: func(bounds core.Bounds) {
 			if side {
 				size.Set(bounds.Size.Height)

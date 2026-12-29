@@ -43,9 +43,7 @@ func (w *workbench) projectWizardSplit(cx *core.Scope, d *projectWizard, width, 
 			return min(length()*.45, max(minimum, length()*core.Points(ratio)))
 		}
 		return base.ResizablePanelGroup{TestID: "new-project.split", Axis: axis, Style: fill,
-			HandleLabel: tr.NewProjectGenerators(), HandleStyleFunc: func() core.Style {
-				return core.Style{Background: role(cx, "line")()}
-			}, OnResize: func(sizes []core.Points) {
+			HandleLabel: tr.NewProjectGenerators(), HandleStyleOf: splitHandleStyle, OnResize: func(sizes []core.Points) {
 				if len(sizes) != 2 || sizes[0]+sizes[1] == 0 {
 					return
 				}

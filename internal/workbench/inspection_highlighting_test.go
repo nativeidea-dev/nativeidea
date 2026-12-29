@@ -38,7 +38,7 @@ func TestInspectionTypoRangePriority(t *testing.T) {
 	span := func(start, end int) editor.Range {
 		return editor.Range{Start: editor.Position{Column: start}, End: editor.Position{Column: end}}
 	}
-	style := core.Style{TextDecoration: core.TextDecorationUnderline, TextDecorationStyle: core.DecorationWavy, TextDecorationColor: core.RGB(0x3d9950)}
+	style := core.Style{TextDecoration: core.TextDecorationUnderline, TextDecorationStyle: core.DecorationZigzag, TextDecorationColor: core.RGB(0x3d9950)}
 	items := []editor.Diagnostic{
 		{Range: span(0, 8), Severity: editor.SeverityInfo},
 		{Range: span(7, 8), Severity: editor.SeverityInfo, Tags: []editor.DiagnosticTag{editor.TagUnnecessary}},
@@ -97,10 +97,10 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 	wantThickness := core.Pt(diagnosticWavyThickness)
 	wantOffset := core.Pt(diagnosticUnderlineOffset)
 
-	checkWavy := func(name string, got core.Style, wantColor core.Color) {
+	checkZigzag := func(name string, got core.Style, wantColor core.Color) {
 		t.Helper()
-		if got.TextDecoration != core.TextDecorationUnderline || got.TextDecorationStyle != core.DecorationWavy {
-			t.Errorf("%s decoration = (%v, %v), want underline wavy", name, got.TextDecoration, got.TextDecorationStyle)
+		if got.TextDecoration != core.TextDecorationUnderline || got.TextDecorationStyle != core.DecorationZigzag {
+			t.Errorf("%s decoration = (%v, %v), want underline zigzag", name, got.TextDecoration, got.TextDecorationStyle)
 		}
 		if got.TextDecorationColor != wantColor {
 			t.Errorf("%s color = %#x, want %#x", name, got.TextDecorationColor, wantColor)
@@ -115,10 +115,10 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 
 	app.Post(func() {
 		w.cx.Run(func() {
-			// Islands Dark: Error, Warning, Typo all use thin wavy underlines close to the baseline.
+			// Islands Dark: Error, Warning, Typo all use thin zigzag underlines close to the baseline.
 			darkStyles := w.documentEditorStyles(w.cx, b, 13, 20)
-			checkWavy("dark DiagnosticError", darkStyles.DiagnosticError, core.RGB(0xfa6675))
-			checkWavy("dark DiagnosticWarning", darkStyles.DiagnosticWarning, core.RGB(0xf2c55c))
+			checkZigzag("dark DiagnosticError", darkStyles.DiagnosticError, core.RGB(0xfa6675))
+			checkZigzag("dark DiagnosticWarning", darkStyles.DiagnosticWarning, core.RGB(0xf2c55c))
 			if darkStyles.DiagnosticWarning.Background != core.Transparent {
 				t.Errorf("dark DiagnosticWarning background = %#x, want transparent", darkStyles.DiagnosticWarning.Background)
 			}
@@ -128,18 +128,18 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 			if darkStyles.DiagnosticHint.TextDecoration != core.TextDecorationNone {
 				t.Errorf("dark DiagnosticHint decoration = %v, want none", darkStyles.DiagnosticHint.TextDecoration)
 			}
-			checkWavy("dark diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x59a869))
+			checkZigzag("dark diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x59a869))
 		})
 	})
 
-	// Non-editor tool-window file rows also render with the tuned wavy underline metrics.
+	// Non-editor tool-window file rows also render with the tuned zigzag underline metrics.
 	for _, selector := range []string{
 		"id:test.problem.row >> text:main.go",
 		"id:test.build.row >> text:main.go",
 	} {
 		span := app.SpanStyle(selector)
-		if span.Decoration != core.TextDecorationUnderline || span.DecorationStyle != core.DecorationWavy {
-			t.Errorf("%s decoration = (%v, %v), want underline wavy", selector, span.Decoration, span.DecorationStyle)
+		if span.Decoration != core.TextDecorationUnderline || span.DecorationStyle != core.DecorationZigzag {
+			t.Errorf("%s decoration = (%v, %v), want underline zigzag", selector, span.Decoration, span.DecorationStyle)
 		}
 		if span.DecorationThickness != diagnosticWavyThickness {
 			t.Errorf("%s thickness = %v, want %v", selector, span.DecorationThickness, diagnosticWavyThickness)
@@ -154,25 +154,25 @@ func TestDiagnosticWavyUnderlineMetrics(t *testing.T) {
 	})
 	app.Post(func() {
 		w.cx.Run(func() {
-			// Islands Light: Error and Typo stay wavy with tuned metrics; Warning stays background-only.
+			// Islands Light: Error and Typo stay zigzag with tuned metrics; Warning stays background-only.
 			lightStyles := w.documentEditorStyles(w.cx, b, 13, 20)
-			checkWavy("light DiagnosticError", lightStyles.DiagnosticError, core.RGB(0xf50000))
+			checkZigzag("light DiagnosticError", lightStyles.DiagnosticError, core.RGB(0xf50000))
 			if lightStyles.DiagnosticWarning.TextDecoration != core.TextDecorationNone || lightStyles.DiagnosticWarning.Background != core.RGB(0xfcf4d4) {
 				t.Errorf("light DiagnosticWarning = (deco=%v, bg=%#x), want none + #fcf4d4", lightStyles.DiagnosticWarning.TextDecoration, lightStyles.DiagnosticWarning.Background)
 			}
 			if lightStyles.DiagnosticInfo.TextDecorationStyle != core.DecorationDotted || lightStyles.DiagnosticInfo.TextUnderlineOffset != wantOffset {
 				t.Errorf("light DiagnosticInfo = (%v, offset=%v), want dotted at %v", lightStyles.DiagnosticInfo.TextDecorationStyle, lightStyles.DiagnosticInfo.TextUnderlineOffset, wantOffset)
 			}
-			checkWavy("light diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x3d9950))
+			checkZigzag("light diagnosticTypo", w.inspectionTextStyle(w.cx, "diagnosticTypo", "go"), core.RGB(0x3d9950))
 		})
 	})
 
-	// Imported .icls wavy effect (EFFECT_TYPE=3) shares the same wavy metrics.
+	// Imported .icls wavy effect (EFFECT_TYPE=3) shares the same zigzag metrics.
 	wavyAttr := editorSchemeAttribute{
 		HasEffectType:  true,
 		EffectType:     3,
 		HasEffectColor: true,
 		EffectColor:    core.RGB(0xf2c55c),
 	}
-	checkWavy("icls EffectType=3", wavyAttr.style(), core.RGB(0xf2c55c))
+	checkZigzag("icls EffectType=3", wavyAttr.style(), core.RGB(0xf2c55c))
 }

@@ -151,21 +151,33 @@ func (w *workbench) actionDialog(cx *core.Scope) core.Node {
 				return
 			}
 			w.actionSearch = nil
-			if search.invoker != nil {
-				if _, mounted := search.invoker.Frame(); mounted {
-					if !search.splitRight || search.chosen == "" {
+			// Native focus arrives after dispatch. Apply the invoker's
+			// pane now so a focus-sensitive action gets its original context.
+			w.pane.Set(search.pane)
+			if search.chosen == "" {
+				if search.invoker != nil {
+					if _, mounted := search.invoker.Frame(); mounted {
+						search.invoker.Focus()
+						return
+					}
+				}
+				w.focusActiveEditor()
+				return
+			}
+			beforeRequest := w.request
+			beforeActive := w.active.Get()
+			beforeGroup := w.group.Get()
+			beforeDialog := w.openDialog.Get()
+			beforeSettings := w.settings
+			w.chooseSearchResult(search)
+			if w.request == beforeRequest && w.active.Get() == beforeActive && w.group.Get() == beforeGroup &&
+				w.openDialog.Get() == beforeDialog && w.settings == beforeSettings {
+				if search.invoker != nil {
+					if _, mounted := search.invoker.Frame(); mounted {
 						search.invoker.Focus()
 					}
-					// Native focus arrives after dispatch. Apply the invoker's
-					// pane now so a focus-sensitive action gets its original context.
-					w.pane.Set(search.pane)
-				} else if search.chosen == "" {
-					w.focusActiveEditor()
 				}
-			} else if search.chosen == "" {
-				w.focusActiveEditor()
 			}
-			w.chooseSearchResult(search)
 		},
 		// A composing field releases the command's Escape binding. Back can
 		// then reach the modal itself, so this route also yields to the IME.

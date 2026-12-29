@@ -251,8 +251,8 @@ func (w *workbench) dockSide(cx *core.Scope, tree *projectTree, side docking.Sid
 	size := core.NewSignal(cx, core.Points(0))
 	return base.ResizablePanelGroup{
 		Axis: axis, Style: fill, HandleLabel: locales.ResizeToolWindowSplit(cx),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Background} },
-		OnLayout:        func(b core.Bounds) { size.Set(length(b.Size)) },
+		HandleStyleOf: dockHandleStyle,
+		OnLayout:      func(b core.Bounds) { size.Set(length(b.Size)) },
 		OnResize: func(sizes []core.Points) {
 			if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
 				layout := d.layout.Get()

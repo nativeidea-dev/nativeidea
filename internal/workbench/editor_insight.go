@@ -307,7 +307,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 	isGo := goFile(tab.path.GetUntracked())
 	isUnifiedLSP := !isGo && w.usesUnifiedLSP(w.project.Get(), tab)
 	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })
-	if isGo && !e.ReadOnly {
+	if isGo && !tab.isSystemReadOnly() {
 		cx.Effect(func() {
 			if len(usages.GetUntracked()) > 0 {
 				usages.Set(nil)
@@ -406,7 +406,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		})
 	}
 	lookupQuickFixesForDiags := func(ctx context.Context, reqID uint64, tree *projectTree, version uint64, items []hoverDiagnosticItem) {
-		if e.ReadOnly || ctx == nil {
+		if tab.isReadOnly() || ctx == nil {
 			return
 		}
 		for i, item := range items {
@@ -817,7 +817,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 					return core.Scroll{
 						Style: core.Style{FlexShrink: core.Shrink(1), MaxHeight: core.Pt(180)},
 						Children: []core.Node{
-							w.hoverDiagnosticsSection(cx, tab, e.ReadOnly, hoverDiags.Get, hasDoc, clear),
+							w.hoverDiagnosticsSection(cx, tab, hoverDiags.Get, hasDoc, clear),
 						},
 					}
 				}},
@@ -945,7 +945,6 @@ func (w *workbench) lookupHoverQuickFix(
 func (w *workbench) hoverDiagnosticsSection(
 	cx *core.Scope,
 	tab *buffer,
-	readOnly bool,
 	items func() []hoverDiagnosticItem,
 	hasDoc func() bool,
 	close func(),
@@ -1033,6 +1032,7 @@ func (w *workbench) hoverDiagnosticsSection(
 				}
 			}
 			var actionNodes []core.Node
+			readOnly := tab.isReadOnly()
 			if item.quickFix != nil && !readOnly {
 				fix := item.quickFix
 				actionNodes = append(actionNodes, linkButton("editor.hover.diagnostic.quickfix", fix.title, "", func() {

@@ -205,7 +205,7 @@ func (w *workbench) runConfigContent(cx *core.Scope, tree *projectTree) core.Nod
 			StyleFunc: func() core.Style { return core.Style{BorderColor: line()} },
 			Children:  []core.Node{centeredDialogTitle(cx, tr.RunDebugConfigurations, dismiss, d.saving.Get)}},
 		base.ResizablePanelGroup{TestID: "run-config.split", Axis: base.Horizontal, HandleLabel: tr.RunConfigurations(),
-			Style: fill, HandleStyleFunc: func() core.Style { return core.Style{Background: line()} },
+			Style: fill, HandleStyleOf: splitHandleStyle,
 			Panels: []base.ResizablePanel{
 				{MinSize: 142, MaxSize: 385, Size: func() core.Points { return width() * .30 },
 					Children: []core.Node{w.runConfigSidebar(cx, d, width)}},

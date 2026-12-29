@@ -234,7 +234,7 @@ func keymapMouseRecorder(cx *core.Scope, action string, value *core.Signal[strin
 			if !wheel {
 				return false
 			}
-			if stroke := keymapWheelStroke(cx.Env().OS(), event); stroke != "" {
+			if stroke := keymapWheelStroke(event); stroke != "" {
 				value.Set(stroke)
 			}
 			return true

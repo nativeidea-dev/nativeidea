@@ -18,7 +18,7 @@ func (w *workbench) editorGeneralMouse(cx *core.Scope, b *buffer, node core.Node
 			return true
 		}
 		prefs := w.currentEditorGeneral.Get()
-		delta := markdownWheelDelta(cx.Env().OS(), event)
+		delta := wheelScrollOffsetDelta(event)
 		zoom := event.Modifiers.Control
 		if cx.Env().OS() == core.OSMacOS {
 			zoom = event.Modifiers.Platform

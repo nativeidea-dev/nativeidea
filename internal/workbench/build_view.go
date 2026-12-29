@@ -230,8 +230,8 @@ func (w *workbench) buildResults(cx *core.Scope, tree *projectTree, session *goE
 		}}
 	size := core.NewSignal(cx, core.Points(0))
 	return base.ResizablePanelGroup{TestID: "build.split", Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeBuildOutput(),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
-		OnLayout:        func(bounds core.Bounds) { size.Set(bounds.Size.Width) },
+		HandleStyleOf: splitHandleStyle,
+		OnLayout:      func(bounds core.Bounds) { size.Set(bounds.Size.Width) },
 		Panels: []base.ResizablePanel{
 			{MinSize: 120, Size: func() core.Points { return size.Get() / 3 }, Children: []core.Node{list}},
 			{MinSize: 120, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
@@ -286,7 +286,7 @@ func (w *workbench) buildResultRow(cx *core.Scope, session *goExecution, entry b
 		icon = w.fileIconView(cx, "", func() string { return msg.Path }, 16, nil)
 		style = core.Style{
 			TextDecoration:          core.TextDecorationUnderline,
-			TextDecorationStyle:     core.DecorationWavy,
+			TextDecorationStyle:     core.DecorationZigzag,
 			TextDecorationColor:     role(cx, "danger")(),
 			TextDecorationThickness: core.Pt(diagnosticWavyThickness),
 			TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),

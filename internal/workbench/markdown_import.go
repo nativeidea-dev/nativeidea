@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"net/url"
@@ -18,6 +19,18 @@ import (
 
 type pendingMarkdownImageImport struct {
 	start, end int
+	cancel     context.CancelFunc
+}
+
+func (d *document) cancelPendingImageImports() {
+	if d == nil {
+		return
+	}
+	for pending := range d.pendingImageImports {
+		if pending.cancel != nil {
+			pending.cancel()
+		}
+	}
 }
 
 func (d *document) trackMarkdownImageImports(before, after string) {
@@ -112,7 +125,7 @@ func (w *workbench) pasteMarkdownImages(cx *core.Scope, b *buffer, event core.Pa
 
 func (w *workbench) importMarkdownImages(cx *core.Scope, b *buffer, images []core.PastedFile, uris []string) bool {
 	disk := b.disk
-	if disk == nil || b.markdown == nil || disk.ReadOnly || b.composing.Get() || w.closing.Get() {
+	if disk == nil || b.markdown == nil || b.isReadOnly() || b.composing.Get() || w.closing.Get() {
 		return false
 	}
 	selections := b.ref.Selections()
@@ -127,10 +140,15 @@ func (w *workbench) importMarkdownImages(cx *core.Scope, b *buffer, images []cor
 	if len(uris) > 0 {
 		start = end
 	}
-	ctx, now := cx.Context(), w.cx.WallTime()
+	importCtx, cancel := context.WithCancel(cx.Context())
+	now := w.cx.WallTime()
 	tree, path := w.project.Get(), b.path.Get()
 	index := workspace.IndexText(b.text)
-	pending := &pendingMarkdownImageImport{index.Offset(workspace.Position(start)), index.Offset(workspace.Position(end))}
+	pending := &pendingMarkdownImageImport{
+		start:  index.Offset(workspace.Position(start)),
+		end:    index.Offset(workspace.Position(end)),
+		cancel: cancel,
+	}
 	if b.pendingImageImports == nil {
 		b.pendingImageImports = make(map[*pendingMarkdownImageImport]struct{})
 	}
@@ -140,6 +158,9 @@ func (w *workbench) importMarkdownImages(cx *core.Scope, b *buffer, images []cor
 		var links, paths []string
 		var failure error
 		for _, uri := range uris {
+			if importCtx.Err() != nil {
+				break
+			}
 			file, err := readMarkdownImage(uri)
 			if err != nil {
 				failure = err
@@ -149,6 +170,9 @@ func (w *workbench) importMarkdownImages(cx *core.Scope, b *buffer, images []cor
 			images = append(images, file)
 		}
 		for _, file := range images {
+			if importCtx.Err() != nil {
+				break
+			}
 			name := file.Name
 			if len(uris) == 0 {
 				name = markdownImageName(file, prefs.ImageNamePattern, now)
@@ -157,7 +181,7 @@ func (w *workbench) importMarkdownImages(cx *core.Scope, b *buffer, images []cor
 				failure = fs.ErrInvalid
 				break
 			}
-			target, link, err := disk.SaveMarkdownImage(ctx, prefs.ImageFolder, name, file.Data)
+			target, link, err := disk.SaveMarkdownImage(importCtx, prefs.ImageFolder, name, file.Data)
 			if err != nil {
 				failure = err
 				break
@@ -166,8 +190,9 @@ func (w *workbench) importMarkdownImages(cx *core.Scope, b *buffer, images []cor
 			links = append(links, "![]("+link+")")
 		}
 		w.cx.Post(func() {
+			defer cancel()
 			delete(b.pendingImageImports, pending)
-			if w.project.Get() != tree || b.path.Get() != path || !slices.Contains(b.group.tabs.Get(), b) {
+			if importCtx.Err() != nil || w.project.Get() != tree || b.path.Get() != path || b.isReadOnly() || !slices.Contains(b.group.tabs.Get(), b) {
 				return
 			}
 			if tree != nil && filepath.IsLocal(path) {

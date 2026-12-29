@@ -1575,7 +1575,7 @@ func (w *workbench) lspInlayHintsEnabled(tree *projectTree, tab *buffer) bool {
 }
 
 func (w *workbench) bindLSPInlayHints(cx *core.Scope, tab *buffer, e *editor.Editor) {
-	if e.Language == "go" || e.Language == "dart" || e.ReadOnly || tab.disk == nil {
+	if e.Language == "go" || e.Language == "dart" || tab.isSystemReadOnly() || tab.disk == nil {
 		return
 	}
 	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })

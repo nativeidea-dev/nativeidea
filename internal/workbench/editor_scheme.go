@@ -541,7 +541,7 @@ func (attribute editorSchemeAttribute) style() core.Style {
 			style.TextDecorationStyle = core.DecorationSolid
 		case 3:
 			style.TextDecoration = core.TextDecorationUnderline
-			style.TextDecorationStyle = core.DecorationWavy
+			style.TextDecorationStyle = core.DecorationZigzag
 			style.TextDecorationThickness = core.Pt(diagnosticWavyThickness)
 			style.TextUnderlineOffset = core.Pt(diagnosticUnderlineOffset)
 		case 5:

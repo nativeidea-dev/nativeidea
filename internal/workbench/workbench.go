@@ -353,6 +353,8 @@ type workbench struct {
 	settings                         *settingsDialog
 	settingsWindowOpen               *core.Signal[bool]
 	settingsPage                     string
+	focusTransfer                    *buffer
+	focusTransferToken               uint64
 	liveTemplateSession              *liveTemplateSession
 	liveTemplateSurroundRequest      uint64
 	macroSettings                    *core.Persisted[macros.Settings]

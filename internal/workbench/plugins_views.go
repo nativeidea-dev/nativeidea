@@ -349,16 +349,6 @@ func pluginViewNodeLocalKey(node pluginapi.ViewNode) string {
 		} else {
 			b.WriteString(":0")
 		}
-	case pluginapi.NodeInput:
-		if node.ReadOnly {
-			b.WriteString(":ro")
-		}
-		if node.SubmitOnEnter {
-			b.WriteString(":sub")
-		}
-	case pluginapi.NodeCode:
-		b.WriteByte(':')
-		b.WriteString(strings.ToLower(strings.TrimSpace(node.Language)))
 	case pluginapi.NodeButton:
 		b.WriteByte(':')
 		b.WriteString(strings.ToLower(strings.TrimSpace(node.Variant)))
@@ -2374,8 +2364,9 @@ func (w *workbench) renderPluginCodeNode(
 		boxStyle = fill.Merge(boxStyle)
 	}
 	return core.View{
-		TestID: testID,
-		Style:  boxStyle,
+		TestID:    testID,
+		LabelFunc: func() string { n := nodeAt(); return pluginFirstNonEmpty(n.Label, n.Language, "Code") },
+		Style:     boxStyle,
 		StyleFunc: func() core.Style {
 			p := cx.Palette()
 			s := core.Style{
@@ -2398,16 +2389,16 @@ func (w *workbench) renderPluginCodeNode(
 		},
 		Children: []core.Node{
 			editor.Editor{
-				TestID:     testID + ".editor",
-				Label:      pluginFirstNonEmpty(initial.Label, initial.Language, "Code"),
-				Language:   strings.TrimSpace(initial.Language),
-				ReadOnly:   true,
-				NoFolding:  true,
-				FontFamily: font.fontFamily(),
-				FontSize:   12,
-				LineHeight: lineHeight,
-				Value:      func() string { return nodeAt().Text },
-				Style:      fill,
+				TestID:       testID + ".editor",
+				Label:        pluginFirstNonEmpty(initial.Label, initial.Language, "Code"),
+				LanguageFunc: func() string { return strings.TrimSpace(nodeAt().Language) },
+				ReadOnly:     true,
+				NoFolding:    true,
+				FontFamily:   font.fontFamily(),
+				FontSize:     12,
+				LineHeight:   lineHeight,
+				Value:        func() string { return nodeAt().Text },
+				Style:        fill,
 			},
 		},
 	}

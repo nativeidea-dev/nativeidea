@@ -219,7 +219,7 @@ func (w *workbench) problemFileRow(cx *core.Scope, entry base.TreeEntry, treeRow
 		s := w.textStyle(bodySize).Merge(core.Style{Color: role(cx, "strong")()})
 		if counts[0] > 0 {
 			s.TextDecoration = core.TextDecorationUnderline
-			s.TextDecorationStyle = core.DecorationWavy
+			s.TextDecorationStyle = core.DecorationZigzag
 			s.TextDecorationColor = role(cx, "danger")()
 			s.TextDecorationThickness = core.Pt(diagnosticWavyThickness)
 			s.TextUnderlineOffset = core.Pt(diagnosticUnderlineOffset)

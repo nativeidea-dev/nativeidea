@@ -186,7 +186,6 @@ func (w *workbench) resolveSplitRightGroup(from *editorGroup) *editorGroup {
 		return from
 	}
 	if opposite := w.oppositeGroup(from); opposite != nil {
-		w.setActiveEditorGroup(opposite)
 		return opposite
 	}
 	to := w.newEditorGroup()
@@ -197,7 +196,6 @@ func (w *workbench) resolveSplitRightGroup(from *editorGroup) *editorGroup {
 		second: &editorLayout{group: to},
 	})
 	w.setActiveEditorLayout(next)
-	w.setActiveEditorGroup(to)
 	return to
 }
 
@@ -240,7 +238,6 @@ func (w *workbench) openEditor(root *workspace.Folder, path string, open editorO
 	} else if opposite := w.oppositeGroup(g); opposite != nil {
 		for _, b := range opposite.tabs.Get() {
 			if sameEditorPath(b.path.Get(), path) {
-				w.setActiveEditorGroup(opposite)
 				if !open.preview {
 					w.keepTab(b)
 				}
@@ -454,6 +451,28 @@ func (w *workbench) orderEditorTabs(tabs []*buffer) []*buffer {
 	return sorted
 }
 
+func (w *workbench) beginEditorFocusTransfer(b *buffer) {
+	if b == nil {
+		w.clearEditorFocusTransfer()
+		return
+	}
+	w.focusTransfer = b
+	w.focusTransferToken++
+	token := w.focusTransferToken
+	w.cx.Post(func() {
+		w.cx.Post(func() {
+			if w.focusTransferToken == token {
+				w.focusTransfer = nil
+			}
+		})
+	})
+}
+
+func (w *workbench) clearEditorFocusTransfer() {
+	w.focusTransfer = nil
+	w.focusTransferToken++
+}
+
 func (w *workbench) activateOpenedFile(tab *buffer, open editorOpening) {
 	previous := w.active.Get()
 	if open.history != nil {
@@ -463,20 +482,30 @@ func (w *workbench) activateOpenedFile(tab *buffer, open editorOpening) {
 		state.Set(history)
 		w.movingCaret = true
 	}
+	if !open.preview && !open.keepFocus {
+		w.beginEditorFocusTransfer(tab)
+	}
 	w.activateTab(tab, !open.preview && open.position == nil)
 	w.movingCaret = false
 	if open.position != nil {
 		p := *open.position
-		w.cx.Post(func() {
-			if w.active.Get() == tab && w.openDialog.Get() == "" {
-				record := open.history == nil && previous == tab
-				if open.keepFocus {
-					w.revealEditorPosition(tab, p, record)
-				} else {
-					w.jumpTo(tab, p, record)
-				}
+		var applyPosition func(attempts int)
+		applyPosition = func(attempts int) {
+			if w.active.Get() != tab || w.openDialog.Get() != "" {
+				return
 			}
-		})
+			if tab.disk != nil && tab.disk.Kind == workspace.TextFile && tab.input == nil && !tab.editorMounted && attempts < 4 {
+				w.cx.Post(func() { applyPosition(attempts + 1) })
+				return
+			}
+			record := open.history == nil && previous == tab
+			if open.keepFocus {
+				w.revealEditorPosition(tab, p, record)
+			} else {
+				w.jumpTo(tab, p, record)
+			}
+		}
+		w.cx.Post(func() { applyPosition(0) })
 	}
 	if open.onReady != nil {
 		w.cx.Post(func() {
@@ -507,6 +536,9 @@ func clampTabIndex(tabs []*buffer, index int, pinned bool) int {
 func (w *workbench) activateTab(b *buffer, focus bool) {
 	if b == nil || !slices.Contains(b.group.tabs.Get(), b) || w.closing.Get() || w.confirming {
 		return
+	}
+	if focus {
+		w.beginEditorFocusTransfer(b)
 	}
 	alreadyActive := w.group.Get() == b.group && b.group.active.Get() == b
 	w.request++
@@ -566,19 +598,29 @@ func (w *workbench) setActiveTab(b *buffer) {
 
 func (w *workbench) focusActiveEditor() {
 	b := w.active.Get()
-	w.cx.Post(func() {
+	if b != nil {
+		w.beginEditorFocusTransfer(b)
+	}
+	var focus func(attempts int)
+	focus = func(attempts int) {
 		if b != w.active.Get() || w.openDialog.Get() != "" {
 			return
 		}
 		if b != nil {
+			if b.disk != nil && b.disk.Kind == workspace.TextFile && b.input == nil && !b.editorMounted && attempts < 4 {
+				w.cx.Post(func() { focus(attempts + 1) })
+				return
+			}
 			w.focusBuffer(b)
 		} else if tree := w.project.Get(); tree != nil && tree.docks.visible(projectPaneID) {
 			tree.ref.Focus()
 		}
-	})
+	}
+	w.cx.Post(func() { focus(0) })
 }
 
 func (w *workbench) focusBuffer(b *buffer) {
+	w.beginEditorFocusTransfer(b)
 	if tree := w.project.Get(); tree != nil {
 		tree.docks.focusRequest++
 		tree.docks.pendingFocus = ""
