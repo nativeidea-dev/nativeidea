@@ -1,6 +1,6 @@
 # NativeIDEA
 
-[English](README.md) | **简体中文** · [官方网站](https://nativeidea-dev.github.io/zh/) · [下载发行版（`v0.1.4`）](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.4)
+[English](README.md) | **简体中文** · [官方网站](https://nativeidea-dev.github.io/zh/) · [下载发行版（`v0.1.6`）](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.6)
 
 基于纯 Go 与 [NSGo](https://github.com/nsgo-dev/nsgo) 构建的原生、高速、低内存跨平台桌面 IDE，采用进程内 Go 后端（`CGO_ENABLED=0`）——**无 Electron、无 WebView、无 JVM**。
 
@@ -21,7 +21,7 @@
 brew install --cask nativeidea-dev/tap/nativeidea
 ```
 
-> 同时在 [GitHub Releases（`v0.1.4`）](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.4) 提供 **macOS（`arm64`、`x64`）**、**Windows（`x64`、`arm64`）** 与 **Linux（`x64`、`arm64`）** 全部 6 端预构建安装包与校验文件。
+> 同时在 [GitHub Releases（`v0.1.6`）](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.6) 提供 **macOS（`arm64`、`x64`）**、**Windows（`x64`、`arm64`）** 与 **Linux（`x64`、`arm64`）** 全部 6 端预构建安装包与校验文件。
 
 ## 核心特性
 

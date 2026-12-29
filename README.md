@@ -1,6 +1,6 @@
 # NativeIDEA
 
-**English** | [简体中文](README.zh-CN.md) · [Website](https://nativeidea-dev.github.io/) · [Releases (`v0.1.4`)](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.4)
+**English** | [简体中文](README.zh-CN.md) · [Website](https://nativeidea-dev.github.io/) · [Releases (`v0.1.6`)](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.6)
 
 A fast, low-memory, cross-platform native desktop IDE built in pure Go with [NSGo](https://github.com/nsgo-dev/nsgo) and an in-process Go backend (`CGO_ENABLED=0`) — **no Electron, no WebView, and no JVM**.
 
@@ -21,7 +21,7 @@ A fast, low-memory, cross-platform native desktop IDE built in pure Go with [NSG
 brew install --cask nativeidea-dev/tap/nativeidea
 ```
 
-> Also available as prebuilt installers and archives for **macOS (`arm64`, `x64`)**, **Windows (`x64`, `arm64`)**, and **Linux (`x64`, `arm64`)** on [GitHub Releases (`v0.1.4`)](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.4).
+> Also available as prebuilt installers and archives for **macOS (`arm64`, `x64`)**, **Windows (`x64`, `arm64`)**, and **Linux (`x64`, `arm64`)** on [GitHub Releases (`v0.1.6`)](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.6).
 
 ## Highlights
 
