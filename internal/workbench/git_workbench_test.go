@@ -137,6 +137,7 @@ func TestGitStagesAndUnstagesOneHunk(t *testing.T) {
 	writeSearchFixture(t, root, file, stale)
 	app.Press(hunk)
 	app.WaitFor("id:git-error", uiWait)
+	app.WaitFor("id:git-diff >> text:more recent", uiWait)
 	if got := execGit(t, root, "show", ":"+file); got != before {
 		t.Fatalf("applying a stale hunk changed the index: %q", got)
 	}

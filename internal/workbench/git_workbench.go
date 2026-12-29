@@ -792,9 +792,12 @@ func (w *workbench) gitChangesView(cx *core.Scope, tree *projectTree) core.Node 
 		if g.busy.Get() {
 			return
 		}
-		displayed.Set(gitLocalPreview{})
 		if s.change.Path == "" {
+			displayed.Set(gitLocalPreview{})
 			return
+		}
+		if prev := displayed.GetUntracked(); prev.row != s || prev.whole != whole {
+			displayed.Set(gitLocalPreview{})
 		}
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
@@ -813,7 +816,10 @@ func (w *workbench) gitChangesView(cx *core.Scope, tree *projectTree) core.Node 
 				if err != nil {
 					text = w.gitError(err)
 				}
-				displayed.Set(gitLocalPreview{row: s, patch: text, whole: whole})
+				next := gitLocalPreview{row: s, patch: text, whole: whole}
+				if displayed.GetUntracked() != next {
+					displayed.Set(next)
+				}
 			})
 		}()
 	})

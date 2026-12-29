@@ -14,6 +14,7 @@ func TestSettingsAutomaticChangelists(t *testing.T) {
 	execGit(t, root, "switch", "-q", "main")
 	writeSearchFixture(t, root, "index.txt", "unrelated local edit\n")
 	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
 	const auto = "id:settings.changelists.auto"
 	settings := openSettingsSearchResult(t, app, "conflicted cherry-picks", "Changelists")
 	settings.WaitFor(auto, uiWait)
@@ -98,6 +99,7 @@ func TestSettingsAutomaticChangelistsForRevert(t *testing.T) {
 	execGitConflict(t, root, "revert", "--no-edit", "HEAD^")
 
 	app := startLocalProject(t, root)
+	app.WaitFor("id:git.head", uiWait)
 	const auto = "id:settings.changelists.auto"
 	const staging = "id:settings.git.staging-area"
 	changeSetting := func(page, control string) {

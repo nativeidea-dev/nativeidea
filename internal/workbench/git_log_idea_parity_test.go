@@ -741,19 +741,22 @@ func TestGitLogPaginationResetAndRTLMergeButton(t *testing.T) {
 	app.WaitFor(`id:git-log.branches >> role:treeitem "side-branch"`, uiWait)
 	app.Press(`id:git-log.branches >> role:treeitem "side-branch"`)
 	app.WaitForGone(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
+	app.WaitFor(`id:git-log-commits >> role:option "Bulk commit 001"`, uiWait)
 	app.Press(`id:git-log.branches >> role:treeitem "main"`)
 	app.WaitFor(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
 	if app.Exists(`id:git-log-commits >> role:option "Bulk commit 001"`) {
 		t.Fatal("branch switch did not reset pagination limit to gitLogPage")
 	}
 
-	// Paginate again, then toggle Graph Option (Sort Topologically) and verify limit resets
+	// Paginate again, then toggle Graph Option (Sort Topologically) and verify limit and scroll reset
 	scrollToBottomAndFind(`id:git-log-commits >> role:option "Bulk commit 001"`)
 	app.Press("id:git-log.graph-options")
 	chooseWorkbenchMenu(app, "Sort Topologically")
 	app.WaitForGone(`id:git-log-commits >> role:option "Bulk commit 001"`, uiWait)
-	app.Scroll("id:git-log-commits", -5000)
 	app.WaitFor(`id:git-log-commits >> role:option "Bulk commit 115"`, uiWait)
+	if app.Exists(`id:git-log-commits >> role:option "Bulk commit 001"`) {
+		t.Fatal("sort order change did not reset pagination limit to gitLogPage")
+	}
 
 	// P2-4: Verify 22px merge collapse button hit area and RTL Left/Right mirroring
 	gApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {

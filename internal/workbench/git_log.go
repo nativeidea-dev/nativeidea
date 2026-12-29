@@ -1223,6 +1223,7 @@ func (w *workbench) gitLogView(cx *core.Scope, tree *projectTree, tab gitTab, se
 	resetLimit := func() {
 		loadMoreGate.reset()
 		limit.Set(gitLogPage)
+		listRef.ScrollTo(core.Point{}, false)
 	}
 	resetPage := func() {
 		selection.Clear()
