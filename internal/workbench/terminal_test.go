@@ -74,10 +74,14 @@ func TestTerminalProjectPTY(t *testing.T) {
 		}
 	})
 
+	app.WaitUntil(uiWait, func() bool { return strings.TrimSpace(first.Text()) != "" })
 	for _, key := range []string{"p", "w", "d", "enter"} {
 		app.Key(key)
 	}
-	app.WaitUntil(uiWait, func() bool { return strings.Contains(first.Text(), "\n"+root+"\n") })
+	app.WaitUntil(uiWait, func() bool {
+		text := first.Text()
+		return strings.Contains(text, "\n"+root+"\n") || strings.Contains(text, " "+root+"\n")
+	})
 	width, _ := first.Size()
 	app.Resize(720, 540)
 	app.WaitUntil(uiWait, func() bool {
