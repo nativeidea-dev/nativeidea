@@ -12,6 +12,7 @@ import (
 func (w *workbench) installMenu() {
 	cx := w.cx
 	var applied, desired []desktop.MenuItem
+	var menuScope *core.Scope
 	initialized := false
 	pending := false
 	wasFocused := false
@@ -19,24 +20,53 @@ func (w *workbench) installMenu() {
 		if w.workbenches == nil {
 			return false
 		}
-		for _, other := range *w.workbenches {
-			if other != w && !other.disposed && other.cx.Env().WindowFocused() {
-				return true
+		focused := false
+		cx.Untrack(func() {
+			for _, other := range *w.workbenches {
+				if other != w && !other.disposed && !other.cx.Disposed() && other.cx.Env().WindowFocused() {
+					focused = true
+					return
+				}
 			}
+		})
+		return focused
+	}
+	// Attach SetApplicationMenu's cleanup to a dedicated child of w.cx (not the
+	// ephemeral cx.Effect computation scope), otherwise re-running the effect
+	// disposes the prior computation scope and clears the menu bar to nil before
+	// an equivalent or unfocused pass returns early.
+	applyMenu := func(items []desktop.MenuItem) {
+		if w.disposed || cx.Disposed() {
+			return
 		}
-		return false
+		cx.Untrack(func() {
+			cx.Run(func() {
+				prev := menuScope
+				next := cx.Child()
+				menuScope = next
+				next.Run(func() {
+					desktop.SetApplicationMenu(next, items)
+				})
+				if prev != nil {
+					prev.Dispose()
+				}
+			})
+		})
 	}
 	cx.Effect(func() {
 		macOS := cx.Env().OS() == core.OSMacOS
-		focused := cx.Env().WindowFocused()
-		if macOS && !focused {
-			wasFocused = false
-			if otherWorkbenchFocused() {
-				return
+		regainedFocus := false
+		if macOS {
+			focused := cx.Env().WindowFocused()
+			if !focused {
+				wasFocused = false
+				if otherWorkbenchFocused() {
+					return
+				}
 			}
+			regainedFocus = focused && !wasFocused
+			wasFocused = focused
 		}
-		regainedFocus := macOS && focused && !wasFocused
-		wasFocused = focused
 		items := w.applicationMenus(cx)
 		if initialized && !regainedFocus && menuItemsEquivalent(desired, items) {
 			return
@@ -46,7 +76,7 @@ func (w *workbench) installMenu() {
 			initialized = true
 			pending = false
 			applied = items
-			desktop.SetApplicationMenu(cx, items)
+			applyMenu(items)
 			return
 		}
 		if pending {
@@ -55,7 +85,7 @@ func (w *workbench) installMenu() {
 		pending = true
 		cx.Post(func() {
 			pending = false
-			if w.disposed {
+			if w.disposed || cx.Disposed() {
 				return
 			}
 			if cx.Env().OS() == core.OSMacOS && !cx.Env().WindowFocused() && otherWorkbenchFocused() {
@@ -65,7 +95,7 @@ func (w *workbench) installMenu() {
 				return
 			}
 			applied = desired
-			desktop.SetApplicationMenu(cx, desired)
+			applyMenu(desired)
 		})
 	})
 }
