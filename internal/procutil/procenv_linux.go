@@ -15,6 +15,9 @@ import (
 )
 
 var (
+	linuxReadProcDirFn = func() ([]os.DirEntry, error) {
+		return os.ReadDir("/proc")
+	}
 	linuxReadStatusFn = func(pid int) ([]byte, error) {
 		return os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "status"))
 	}
@@ -211,7 +214,7 @@ func listUnixProcsOS(ctx context.Context) (map[int]unixProcInfo, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	entries, err := os.ReadDir("/proc")
+	entries, err := linuxReadProcDirFn()
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +286,7 @@ func findProcsBySessionTokenDetailedOS(ctx context.Context, rootPID int, rootSta
 		if !info.uidUnknown && info.uid != selfUID {
 			continue
 		}
-		// Full-range UID/stat EACCES/EPERM outside the fast-scan PID range (P1-1!):
+		// Full-range UID/stat EACCES/EPERM outside the fast-scan PID range (P1-1, P1-2):
 		// cannot confirm PID belongs to another UID -> inspect environ or treat as opaque!
 		if info.uidUnknown {
 			if info.start != "" && !linuxStartAtOrAfterRoot(info.start, rootStart) {
@@ -294,13 +297,18 @@ func findProcsBySessionTokenDetailedOS(ctx context.Context, rootPID int, rootSta
 				res.matches[pid] = info.start
 				continue
 			}
-			if err == nil && linuxEnvironHasOtherSessionToken(envBytes, prefixBytes) {
+			if err == nil && linuxEnvironHasRegisteredOtherSessionToken(envBytes, prefixBytes, token, isRegisteredOtherSessionToken) {
 				continue
 			}
 			if err != nil && isLinuxNotExistErr(err) {
 				continue
 			}
-			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
+			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive {
+				res.opaquePIDs[pid] = info.start
+			} else if statErr != nil && !isLinuxNotExistErr(statErr) {
+				if statusBytes, sErr := linuxReadStatusFn(pid); sErr == nil && parseLinuxStatusDead(statusBytes) {
+					continue
+				}
 				res.opaquePIDs[pid] = info.start
 			}
 			continue
@@ -308,7 +316,7 @@ func findProcsBySessionTokenDetailedOS(ctx context.Context, rootPID int, rootSta
 		isDetached := isLinuxDetachedOrSubreaperCandidate(parsedProcs[pid], parsedProcs, selfPID, rootPID, rootStart)
 		envBytes, err := linuxReadEnvironFn(pid)
 		if err != nil {
-			if isLinuxEnvironOpaque(nil, err, isDetached, prefixBytes, info.start, rootStart) {
+			if isLinuxEnvironOpaqueWithRegistry(nil, err, isDetached, prefixBytes, token, info.start, rootStart, isRegisteredOtherSessionToken) {
 				// On Linux, a dying/zombie process mid-do_exit() can return
 				// EACCES on /proc/<pid>/environ right before becoming 'Z'/ENOENT.
 				// Re-check /proc/<pid>/stat: ignore already-dead/zombie PIDs!
@@ -322,12 +330,17 @@ func findProcsBySessionTokenDetailedOS(ctx context.Context, rootPID int, rootSta
 			res.matches[pid] = info.start
 			continue
 		}
-		if isLinuxEnvironOpaque(envBytes, nil, isDetached, prefixBytes, info.start, rootStart) {
+		if isLinuxEnvironOpaqueWithRegistry(envBytes, nil, isDetached, prefixBytes, token, info.start, rootStart, isRegisteredOtherSessionToken) {
 			// On Linux, reading /proc/<zombie>/environ succeeds with 0 bytes
 			// (err == nil) after exit_mm() clears task->mm! Re-check stat so a
 			// just-killed zombie (e.g. our own SIGKILL'd /bin/sleep) NEVER
 			// triggers a false opaque hold!
-			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive || (statErr != nil && !isLinuxNotExistErr(statErr)) {
+			if _, stillLive, statErr := linuxParseProcStatErr(strconv.Itoa(pid)); stillLive {
+				res.opaquePIDs[pid] = info.start
+			} else if statErr != nil && !isLinuxNotExistErr(statErr) {
+				if statusBytes, sErr := linuxReadStatusFn(pid); sErr == nil && parseLinuxStatusDead(statusBytes) {
+					continue
+				}
 				res.opaquePIDs[pid] = info.start
 			}
 		}

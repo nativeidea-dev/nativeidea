@@ -59,6 +59,7 @@ type projectTree struct {
 	goService          *core.Signal[*goSession]
 	goLastErr          *core.Signal[string]
 	goSessionGen       *core.Signal[uint64]
+	goReadyGen         *core.Signal[uint64]
 	goSessionSeq       atomic.Uint64
 	goStartAttempts    atomic.Int64
 	goSDKVersion       *core.Signal[string]
@@ -344,6 +345,7 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		structure:     &structureState{}, writing: make(map[string]chan struct{}), goService: core.NewSignal(w.cx, (*goSession)(nil)),
 		goLastErr:    core.NewSignal(w.cx, ""),
 		goSessionGen: core.NewSignal(w.cx, uint64(0)),
+		goReadyGen:   core.NewSignal(w.cx, uint64(0)),
 		dartService:  core.NewSignal(w.cx, (*dartSession)(nil)),
 		dotnetModel:  core.NewSignalFunc(w.cx, workspace.DotnetWorkspaceModel{}, nil),
 		swiftModel:   core.NewSignalFunc(w.cx, workspace.SwiftWorkspaceModel{}, nil),

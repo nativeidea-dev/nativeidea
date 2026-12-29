@@ -210,8 +210,16 @@ func TestIsLinuxEnvironOpaque(t *testing.T) {
 	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, true, prefix, "20010", "20000") {
 		t.Fatal("orphaned process without session token must be opaque")
 	}
+	unregOther := RegisterActiveSessionTokenForTest("other-sess")
+	defer unregOther()
 	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), nil, true, prefix, "20010", "20000") {
-		t.Fatal("process belonging to another NativeIDEA session must not be opaque")
+		t.Fatal("process belonging to another genuinely registered NativeIDEA session must not be opaque")
+	}
+	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=cleared\x00"), nil, true, prefix, "20010", "20000") {
+		t.Fatal("P1-1: arbitrary unregistered NATIVEIDEA_TOOL_SESSION_ID=cleared on orphan MUST be opaque")
+	}
+	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=cleared\x00"), nil, false, prefix, "20010", "20000") {
+		t.Fatal("P1-1: arbitrary unregistered NATIVEIDEA_TOOL_SESSION_ID=cleared MUST be opaque even when non-orphan")
 	}
 	if isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"), nil, false, prefix, "20010", "20000") {
 		t.Fatal("normal non-orphan process with non-empty readable environ must not be opaque")
@@ -235,19 +243,23 @@ func TestIsLinuxEnvironOpaque(t *testing.T) {
 		t.Fatal("live parallel test parent must NOT be an orphan candidate")
 	}
 
-	// P1-1: Empty NATIVEIDEA_TOOL_SESSION_ID= value MUST be treated as opaque
-	// (even when isOrphan==false) and MUST NOT be treated as another session's token!
+	// P1-1: Empty OR unregistered NATIVEIDEA_TOOL_SESSION_ID= values MUST be
+	// treated as opaque (even when isOrphan==false) and MUST NOT be treated as
+	// another registered session's token!
 	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), nil, true, prefix, "20010", "20000") {
 		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= on orphan must be opaque")
 	}
 	if !isLinuxEnvironOpaque([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), nil, false, prefix, "20010", "20000") {
 		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= must be opaque even when non-orphan")
 	}
-	if linuxEnvironHasOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), prefix) {
-		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= must NOT count as another session token")
+	if linuxEnvironHasRegisteredOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=\x00"), prefix, "self-sess", isRegisteredOtherSessionToken) {
+		t.Fatal("empty NATIVEIDEA_TOOL_SESSION_ID= must NOT count as another registered session token")
 	}
-	if !linuxEnvironHasOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), prefix) {
-		t.Fatal("non-empty other NATIVEIDEA_TOOL_SESSION_ID must count as another session token")
+	if linuxEnvironHasRegisteredOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=cleared\x00"), prefix, "self-sess", isRegisteredOtherSessionToken) {
+		t.Fatal("arbitrary unregistered NATIVEIDEA_TOOL_SESSION_ID=cleared must NOT count as another registered session token")
+	}
+	if !linuxEnvironHasRegisteredOtherSessionToken([]byte("PATH=/usr/bin\x00"+SessionEnvKey+"=other-sess\x00"), prefix, "self-sess", isRegisteredOtherSessionToken) {
+		t.Fatal("genuinely registered sibling NATIVEIDEA_TOOL_SESSION_ID must count as another registered session token")
 	}
 }
 

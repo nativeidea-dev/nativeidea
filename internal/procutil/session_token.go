@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -57,4 +58,60 @@ func InjectSessionToken(env []string, token string) []string {
 		out = append(out, kv)
 	}
 	return append(out, prefix+token)
+}
+
+// Process-local registry of active NativeIDEA session tokens (P1-1).
+// A non-matching NATIVEIDEA_TOOL_SESSION_ID=<val> in another process's envp
+// ONLY excludes that process as belonging to a sibling NativeIDEA session when
+// <val> is actively registered here; arbitrary/tampered values such as
+// "cleared" or "" are NEVER trusted as another session!
+var (
+	registeredSessionTokensMu sync.RWMutex
+	registeredSessionTokens   = make(map[string]int)
+)
+
+func registerActiveSessionToken(token string) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return
+	}
+	registeredSessionTokensMu.Lock()
+	registeredSessionTokens[token]++
+	registeredSessionTokensMu.Unlock()
+}
+
+func unregisterActiveSessionToken(token string) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return
+	}
+	registeredSessionTokensMu.Lock()
+	if n := registeredSessionTokens[token]; n <= 1 {
+		delete(registeredSessionTokens, token)
+	} else {
+		registeredSessionTokens[token] = n - 1
+	}
+	registeredSessionTokensMu.Unlock()
+}
+
+func isRegisteredOtherSessionToken(candidateToken, selfToken string) bool {
+	candidateToken = strings.TrimSpace(candidateToken)
+	selfToken = strings.TrimSpace(selfToken)
+	if candidateToken == "" || candidateToken == selfToken {
+		return false
+	}
+	registeredSessionTokensMu.RLock()
+	ok := registeredSessionTokens[candidateToken] > 0
+	registeredSessionTokensMu.RUnlock()
+	return ok
+}
+
+// RegisterActiveSessionTokenForTest registers a token in the process-local
+// active-session registry and returns an unregister cleanup function.
+func RegisterActiveSessionTokenForTest(token string) func() {
+	registerActiveSessionToken(token)
+	var once sync.Once
+	return func() {
+		once.Do(func() { unregisterActiveSessionToken(token) })
+	}
 }

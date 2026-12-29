@@ -71,13 +71,13 @@ try:
     os.read(0, 4096)
 except OSError:
     pass
-open(%q, "w").write("ok")
-open(%q, "w").write(str(os.getpid()))
 for fd in (0, 1, 2):
     try:
         os.close(fd)
     except OSError:
         pass
+open(%q, "w").write("ok")
+open(%q, "w").write(str(os.getpid()))
 time.sleep(15.0)
 `, initFile, targetPIDFile)
 			if err := os.WriteFile(targetScript, []byte(targetCode), 0o644); err != nil {

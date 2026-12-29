@@ -144,6 +144,9 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 			w.cx.Post(func() {
 				if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
 					s.running.Set(true)
+					if tree.goReadyGen != nil {
+						tree.goReadyGen.Set(s.gen)
+					}
 				}
 			})
 			readGoSettings(sessionCtx, s)
@@ -167,9 +170,20 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 		}
 		w.cx.Post(func() {
 			if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
+				s.running.Set(false)
 				tree.goService.Set(nil)
-				if len(tree.problems.reports.GetUntracked()) > 0 {
-					tree.problems.reports.Set(map[string]goProblemFile{})
+				if tree.goReadyGen != nil {
+					tree.goReadyGen.Set(0)
+				}
+				if tree.goSessionGen != nil {
+					tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+				}
+				if tree.problems != nil {
+					clear(tree.problems.lastSeq)
+					tree.problems.lastSeqGen = 0
+					if len(tree.problems.reports.GetUntracked()) > 0 {
+						tree.problems.reports.Set(map[string]goProblemFile{})
+					}
 				}
 			}
 		})
@@ -194,6 +208,9 @@ func (w *workbench) stopGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
+		if tree.goReadyGen != nil {
+			tree.goReadyGen.Set(0)
+		}
 		if tree.goSessionGen != nil {
 			tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
 		}
@@ -247,6 +264,9 @@ func (w *workbench) restartGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
+		if tree.goReadyGen != nil {
+			tree.goReadyGen.Set(0)
+		}
 		if tree.problems != nil {
 			clear(tree.problems.lastSeq)
 			tree.problems.lastSeqGen = 0

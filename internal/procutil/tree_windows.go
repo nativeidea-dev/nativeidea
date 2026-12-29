@@ -165,8 +165,167 @@ func ConfigureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= createNewProcessGroup
 }
 
+type windowsOwnedHandle struct {
+	h       syscall.Handle
+	pt      *ProcessTree
+	closeFn func(syscall.Handle) error
+	refs    atomic.Int32 // starts at 1 (owner); each async Win32 op borrows (+1) and releases (-1)
+}
+
+func newWindowsOwnedHandle(pt *ProcessTree, h syscall.Handle) *windowsOwnedHandle {
+	if h == 0 {
+		return nil
+	}
+	oh := &windowsOwnedHandle{
+		h:       h,
+		pt:      pt,
+		closeFn: winCloseHandleFn,
+	}
+	oh.refs.Store(1)
+	return oh
+}
+
+func (oh *windowsOwnedHandle) raw() syscall.Handle {
+	if oh == nil {
+		return 0
+	}
+	return oh.h
+}
+
+func (oh *windowsOwnedHandle) borrow() bool {
+	if oh == nil || oh.h == 0 {
+		return false
+	}
+	for {
+		cur := oh.refs.Load()
+		if cur <= 0 {
+			return false
+		}
+		if oh.refs.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+// releaseAsync is called by a background Win32 syscall goroutine in defer (while
+// still inside winBgWG and pt.bgOpWG). If this goroutine is the last user
+// (foreground already released on timeout or Close()), it closes the handle
+// cleanly and records any close error for Close() to return (P2-1).
+func (oh *windowsOwnedHandle) releaseAsync() {
+	if oh == nil {
+		return
+	}
+	if oh.refs.Add(-1) == 0 && oh.h != 0 {
+		closeFn := oh.closeFn
+		if closeFn == nil {
+			closeFn = winCloseHandleFn
+		}
+		if err := closeFn(oh.h); err != nil && oh.pt != nil {
+			oh.pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(oh.h), err))
+		}
+	}
+}
+
+// releaseOwnedHandlesBounded decrements the foreground owner reference on each
+// handle; any handle whose refcount reaches 0 (no active async Win32 syscall)
+// is closed bounded by deadline (using its captured closeFn), while any handle
+// still borrowed by a timed-out async Win32 syscall is left for that async
+// goroutine (last user!) to close once its syscall returns (P2-1).
+func (pt *ProcessTree) releaseOwnedHandlesBounded(handles []*windowsOwnedHandle, deadline time.Time) error {
+	var ready []*windowsOwnedHandle
+	for _, oh := range handles {
+		if oh == nil || oh.h == 0 {
+			continue
+		}
+		if oh.refs.Add(-1) == 0 {
+			ready = append(ready, oh)
+		}
+	}
+	if len(ready) == 0 {
+		if deadlineExpired(deadline) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	if deadline.IsZero() {
+		var errs []error
+		for _, oh := range ready {
+			closeFn := oh.closeFn
+			if closeFn == nil {
+				closeFn = winCloseHandleFn
+			}
+			if err := closeFn(oh.h); err != nil {
+				errs = append(errs, fmt.Errorf("CloseHandle(0x%x): %w", uintptr(oh.h), err))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	done := make(chan error, 1)
+	winBgWG.Add(1)
+	if pt != nil {
+		pt.bgCloseWG.Add(1)
+	}
+	go func() {
+		defer winBgWG.Done()
+		if pt != nil {
+			defer pt.bgCloseWG.Done()
+		}
+		var errs []error
+		for _, oh := range ready {
+			closeFn := oh.closeFn
+			if closeFn == nil {
+				closeFn = winCloseHandleFn
+			}
+			if err := closeFn(oh.h); err != nil {
+				errs = append(errs, fmt.Errorf("CloseHandle(0x%x): %w", uintptr(oh.h), err))
+			}
+		}
+		done <- errors.Join(errs...)
+	}()
+	offloadDrain := func() {
+		winBgWG.Add(1)
+		if pt != nil {
+			pt.bgCloseWG.Add(1)
+		}
+		go func() {
+			defer winBgWG.Done()
+			if pt != nil {
+				defer pt.bgCloseWG.Done()
+			}
+			if bgErr := <-done; bgErr != nil && pt != nil {
+				pt.recordBgCloseErr(bgErr)
+			}
+		}()
+	}
+	if deadlineExpired(deadline) {
+		offloadDrain()
+		return context.DeadlineExceeded
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		offloadDrain()
+		return context.DeadlineExceeded
+	}
+	t := time.NewTimer(rem)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+		if deadlineExpired(deadline) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	case <-t.C:
+		offloadDrain()
+		return context.DeadlineExceeded
+	}
+}
+
 type windowsPinnedProc struct {
 	handle     syscall.Handle
+	owned      *windowsOwnedHandle
 	createTime syscall.Filetime
 	hasCT      bool
 }
@@ -213,13 +372,65 @@ type ProcessTree struct {
 	exitedParents           map[int]windowsParentLifetime        // P1-3: retained lifetime intervals of exited tracked parents for child discovery
 	branchSeq               atomic.Uint64                        // P1-3: strictly monotonic sequence guarding scanStartSeq > gapSeq
 	unresolvedChildren      map[int]error                        // P1-C: child PIDs whose OpenProcess/CT/PPID verification failed
+	unresolvedChildParent   map[int]int                          // P2-2: parent PID for each unresolvedChild so clean exited-parent rescans only clear resolved branches
 	timeoutErr              atomic.Pointer[windowsTimeoutRecord] // P1-C & P1-3: lock-free persisted timeout/budget error with monotonic seq
 	descHandles             map[int]windowsPinnedProc
+	rawOwned                map[syscall.Handle]*windowsOwnedHandle // P2-1: refcounted ownership wrappers for tree-owned raw handles
 	descVersion             uint64
 	bgOpWG                  sync.WaitGroup // P2-2: tracks timed-out background Win32 ops so Close() waits before closing handles
 	bgCloseWG               sync.WaitGroup // P2-2: tracks background handle closes so Close() collects post-timeout close errors
 	bgCloseMu               sync.Mutex
 	bgCloseErrs             []error
+}
+
+func (pt *ProcessTree) ownedForRawLocked(h syscall.Handle, existing *windowsOwnedHandle) *windowsOwnedHandle {
+	if h == 0 {
+		return nil
+	}
+	if existing != nil && existing.h == h {
+		if pt.rawOwned == nil {
+			pt.rawOwned = make(map[syscall.Handle]*windowsOwnedHandle)
+		}
+		pt.rawOwned[h] = existing
+		return existing
+	}
+	if pt.rawOwned == nil {
+		pt.rawOwned = make(map[syscall.Handle]*windowsOwnedHandle)
+	}
+	if oh, ok := pt.rawOwned[h]; ok && oh != nil && oh.h == h {
+		return oh
+	}
+	oh := newWindowsOwnedHandle(pt, h)
+	pt.rawOwned[h] = oh
+	return oh
+}
+
+func (pt *ProcessTree) setUnresolvedChildLocked(childPID, parentPID int, err error) {
+	if pt.unresolvedChildren == nil {
+		pt.unresolvedChildren = make(map[int]error)
+	}
+	if pt.unresolvedChildParent == nil {
+		pt.unresolvedChildParent = make(map[int]int)
+	}
+	pt.unresolvedChildren[childPID] = err
+	if parentPID > 0 {
+		pt.unresolvedChildParent[childPID] = parentPID
+	}
+}
+
+func (pt *ProcessTree) clearUnresolvedChildLocked(childPID int) {
+	delete(pt.unresolvedChildren, childPID)
+	delete(pt.unresolvedChildParent, childPID)
+}
+
+func (pt *ProcessTree) hasUnresolvedChildForParentLocked(parentPID int) bool {
+	for childPID := range pt.unresolvedChildren {
+		p, ok := pt.unresolvedChildParent[childPID]
+		if !ok || p == parentPID {
+			return true
+		}
+	}
+	return false
 }
 
 func (pt *ProcessTree) recordBgCloseErr(err error) {
@@ -740,99 +951,31 @@ func windowsChildrenContains(children []int, target int) bool {
 	return false
 }
 
-// P2-2: Locally-captured, deadline-bounded Win32 wrappers for all blocking hook
-// types (snapshot, open, query/times/dup, terminate, wait, close) so foreground
-// calls strictly respect tight budgets (e.g. 16ms) with zero hook data races
-// and zero leaked/unclosed handles!
+// P2-1 & P2-2: Locally-captured, deadline-bounded Win32 wrappers with last-user
+// refcounted handle ownership across all blocking hook types (snapshot, open,
+// query/times/dup, terminate, wait, close) so foreground calls strictly respect
+// tight budgets (e.g. 16ms) with zero hook data races, zero premature closes of
+// in-use handles, and zero leaked/unclosed handles!
 
-func (pt *ProcessTree) openProcessBounded(access uint32, inherit bool, pid uint32, deadline time.Time) (syscall.Handle, error) {
+func (pt *ProcessTree) openProcessBounded(access uint32, inherit bool, pid uint32, deadline time.Time) (*windowsOwnedHandle, error) {
 	if deadlineExpired(deadline) {
-		return 0, context.DeadlineExceeded
+		return nil, context.DeadlineExceeded
 	}
 	openFn := winOpenProcessFn
-	if deadline.IsZero() {
-		return openFn(access, inherit, pid)
-	}
 	closeFn := winCloseHandleFn
+	if deadline.IsZero() {
+		h, err := openFn(access, inherit, pid)
+		if err != nil {
+			return nil, err
+		}
+		return newWindowsOwnedHandle(pt, h), nil
+	}
 	type openRes struct {
 		h   syscall.Handle
 		err error
 	}
 	ch := make(chan openRes, 1)
-	winBgWG.Add(1)
-	go func() {
-		defer winBgWG.Done()
-		h, err := openFn(access, inherit, pid)
-		ch <- openRes{h: h, err: err}
-	}()
-	rem := time.Until(deadline)
-	if rem <= 0 {
-		winBgWG.Add(1)
-		if pt != nil {
-			pt.bgCloseWG.Add(1)
-		}
-		go func() {
-			defer winBgWG.Done()
-			if pt != nil {
-				defer pt.bgCloseWG.Done()
-			}
-			r := <-ch
-			if r.h != 0 {
-				if cErr := closeFn(r.h); cErr != nil && pt != nil {
-					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
-				}
-			}
-		}()
-		return 0, context.DeadlineExceeded
-	}
-	t := time.NewTimer(rem)
-	defer t.Stop()
-	select {
-	case r := <-ch:
-		if deadlineExpired(deadline) {
-			if r.h != 0 {
-				if cErr := closeFn(r.h); cErr != nil && pt != nil {
-					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
-				}
-			}
-			return 0, context.DeadlineExceeded
-		}
-		return r.h, r.err
-	case <-t.C:
-		winBgWG.Add(1)
-		if pt != nil {
-			pt.bgCloseWG.Add(1)
-		}
-		go func() {
-			defer winBgWG.Done()
-			if pt != nil {
-				defer pt.bgCloseWG.Done()
-			}
-			r := <-ch
-			if r.h != 0 {
-				if cErr := closeFn(r.h); cErr != nil && pt != nil {
-					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
-				}
-			}
-		}()
-		return 0, context.DeadlineExceeded
-	}
-}
-
-func (pt *ProcessTree) dupHandleBounded(h syscall.Handle, deadline time.Time) (syscall.Handle, error) {
-	if deadlineExpired(deadline) {
-		return 0, context.DeadlineExceeded
-	}
-	dupFn := winDuplicateHandleFn
-	if deadline.IsZero() {
-		return dupFn(h)
-	}
-	closeFn := winCloseHandleFn
-	type dupRes struct {
-		h   syscall.Handle
-		err error
-	}
-	ch := make(chan dupRes, 1)
+	var claimed atomic.Bool
 	winBgWG.Add(1)
 	if pt != nil {
 		pt.bgOpWG.Add(1)
@@ -842,28 +985,28 @@ func (pt *ProcessTree) dupHandleBounded(h syscall.Handle, deadline time.Time) (s
 		if pt != nil {
 			defer pt.bgOpWG.Done()
 		}
-		dh, err := dupFn(h)
-		ch <- dupRes{h: dh, err: err}
+		h, err := openFn(access, inherit, pid)
+		if !claimed.CompareAndSwap(false, true) {
+			if h != 0 {
+				if cErr := closeFn(h); cErr != nil && pt != nil {
+					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(h), cErr))
+				}
+			}
+			return
+		}
+		ch <- openRes{h: h, err: err}
 	}()
 	rem := time.Until(deadline)
 	if rem <= 0 {
-		winBgWG.Add(1)
-		if pt != nil {
-			pt.bgCloseWG.Add(1)
-		}
-		go func() {
-			defer winBgWG.Done()
-			if pt != nil {
-				defer pt.bgCloseWG.Done()
-			}
+		if !claimed.CompareAndSwap(false, true) {
 			r := <-ch
 			if r.h != 0 {
 				if cErr := closeFn(r.h); cErr != nil && pt != nil {
 					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
 				}
 			}
-		}()
-		return 0, context.DeadlineExceeded
+		}
+		return nil, context.DeadlineExceeded
 	}
 	t := time.NewTimer(rem)
 	defer t.Stop()
@@ -875,32 +1018,114 @@ func (pt *ProcessTree) dupHandleBounded(h syscall.Handle, deadline time.Time) (s
 					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
 				}
 			}
-			return 0, context.DeadlineExceeded
+			return nil, context.DeadlineExceeded
 		}
-		return r.h, r.err
+		if r.err != nil {
+			return nil, r.err
+		}
+		return newWindowsOwnedHandle(pt, r.h), nil
 	case <-t.C:
-		winBgWG.Add(1)
-		if pt != nil {
-			pt.bgCloseWG.Add(1)
-		}
-		go func() {
-			defer winBgWG.Done()
-			if pt != nil {
-				defer pt.bgCloseWG.Done()
-			}
+		if !claimed.CompareAndSwap(false, true) {
 			r := <-ch
 			if r.h != 0 {
 				if cErr := closeFn(r.h); cErr != nil && pt != nil {
 					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
 				}
 			}
-		}()
-		return 0, context.DeadlineExceeded
+		}
+		return nil, context.DeadlineExceeded
 	}
 }
 
-func (pt *ProcessTree) handleTimesBounded(h syscall.Handle, deadline time.Time) (ct, et syscall.Filetime, hasExit, ok, timedOut bool) {
-	if h == 0 {
+func (pt *ProcessTree) dupHandleBounded(src *windowsOwnedHandle, deadline time.Time) (*windowsOwnedHandle, error) {
+	if src == nil || src.h == 0 {
+		return nil, errors.New("cannot duplicate zero Windows handle")
+	}
+	if deadlineExpired(deadline) {
+		return nil, context.DeadlineExceeded
+	}
+	dupFn := winDuplicateHandleFn
+	closeFn := winCloseHandleFn
+	if deadline.IsZero() {
+		dh, err := dupFn(src.h)
+		if err != nil {
+			return nil, err
+		}
+		return newWindowsOwnedHandle(pt, dh), nil
+	}
+	if !src.borrow() {
+		return nil, errors.New("Windows handle already closed")
+	}
+	type dupRes struct {
+		h   syscall.Handle
+		err error
+	}
+	ch := make(chan dupRes, 1)
+	var claimed atomic.Bool
+	winBgWG.Add(1)
+	if pt != nil {
+		pt.bgOpWG.Add(1)
+	}
+	go func() {
+		defer winBgWG.Done()
+		if pt != nil {
+			defer pt.bgOpWG.Done()
+		}
+		defer src.releaseAsync()
+		dh, err := dupFn(src.h)
+		if !claimed.CompareAndSwap(false, true) {
+			if dh != 0 {
+				if cErr := closeFn(dh); cErr != nil && pt != nil {
+					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(dh), cErr))
+				}
+			}
+			return
+		}
+		ch <- dupRes{h: dh, err: err}
+	}()
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		if !claimed.CompareAndSwap(false, true) {
+			r := <-ch
+			if r.h != 0 {
+				if cErr := closeFn(r.h); cErr != nil && pt != nil {
+					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
+				}
+			}
+		}
+		return nil, context.DeadlineExceeded
+	}
+	t := time.NewTimer(rem)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		if deadlineExpired(deadline) {
+			if r.h != 0 {
+				if cErr := closeFn(r.h); cErr != nil && pt != nil {
+					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
+				}
+			}
+			return nil, context.DeadlineExceeded
+		}
+		if r.err != nil {
+			return nil, r.err
+		}
+		return newWindowsOwnedHandle(pt, r.h), nil
+	case <-t.C:
+		if !claimed.CompareAndSwap(false, true) {
+			r := <-ch
+			if r.h != 0 {
+				if cErr := closeFn(r.h); cErr != nil && pt != nil {
+					pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(r.h), cErr))
+				}
+			}
+		}
+		return nil, context.DeadlineExceeded
+	}
+}
+
+func (pt *ProcessTree) handleTimesBounded(oh *windowsOwnedHandle, deadline time.Time) (ct, et syscall.Filetime, hasExit, ok, timedOut bool) {
+	if oh == nil || oh.h == 0 {
 		return syscall.Filetime{}, syscall.Filetime{}, false, false, false
 	}
 	if deadlineExpired(deadline) {
@@ -909,10 +1134,13 @@ func (pt *ProcessTree) handleTimesBounded(h syscall.Handle, deadline time.Time) 
 	timesFn := winGetProcessTimesFn
 	if deadline.IsZero() {
 		var kt, ut syscall.Filetime
-		if err := timesFn(h, &ct, &et, &kt, &ut); err != nil {
+		if err := timesFn(oh.h, &ct, &et, &kt, &ut); err != nil {
 			return syscall.Filetime{}, syscall.Filetime{}, false, false, false
 		}
 		return ct, et, et.HighDateTime != 0 || et.LowDateTime != 0, true, false
+	}
+	if !oh.borrow() {
+		return syscall.Filetime{}, syscall.Filetime{}, false, false, false
 	}
 	type timesRes struct {
 		ct, et  syscall.Filetime
@@ -929,8 +1157,9 @@ func (pt *ProcessTree) handleTimesBounded(h syscall.Handle, deadline time.Time) 
 		if pt != nil {
 			defer pt.bgOpWG.Done()
 		}
+		defer oh.releaseAsync()
 		var rct, ret, kt, ut syscall.Filetime
-		if err := timesFn(h, &rct, &ret, &kt, &ut); err != nil {
+		if err := timesFn(oh.h, &rct, &ret, &kt, &ut); err != nil {
 			ch <- timesRes{}
 			return
 		}
@@ -953,11 +1182,11 @@ func (pt *ProcessTree) handleTimesBounded(h syscall.Handle, deadline time.Time) 
 	}
 }
 
-func (pt *ProcessTree) handleCreateTimeStatusBounded(h syscall.Handle, want syscall.Filetime, hasWant bool, deadline time.Time) (bool, error) {
+func (pt *ProcessTree) handleCreateTimeStatusBounded(oh *windowsOwnedHandle, want syscall.Filetime, hasWant bool, deadline time.Time) (bool, error) {
 	if !hasWant {
 		return false, errors.New("Windows process creation time was not captured")
 	}
-	ct, _, _, ok, timedOut := pt.handleTimesBounded(h, deadline)
+	ct, _, _, ok, timedOut := pt.handleTimesBounded(oh, deadline)
 	if timedOut {
 		return false, context.DeadlineExceeded
 	}
@@ -967,13 +1196,19 @@ func (pt *ProcessTree) handleCreateTimeStatusBounded(h syscall.Handle, want sysc
 	return ct == want, nil
 }
 
-func (pt *ProcessTree) waitForSingleObjBounded(h syscall.Handle, ms uint32, deadline time.Time) (uint32, error) {
+func (pt *ProcessTree) waitForSingleObjBounded(oh *windowsOwnedHandle, ms uint32, deadline time.Time) (uint32, error) {
+	if oh == nil || oh.h == 0 {
+		return 0, errors.New("cannot wait on zero Windows handle")
+	}
 	if deadlineExpired(deadline) {
 		return 0, context.DeadlineExceeded
 	}
 	waitFn := winWaitForSingleObjFn
 	if deadline.IsZero() {
-		return waitFn(h, ms)
+		return waitFn(oh.h, ms)
+	}
+	if !oh.borrow() {
+		return 0, errors.New("Windows handle already closed")
 	}
 	type waitRes struct {
 		state uint32
@@ -989,7 +1224,8 @@ func (pt *ProcessTree) waitForSingleObjBounded(h syscall.Handle, ms uint32, dead
 		if pt != nil {
 			defer pt.bgOpWG.Done()
 		}
-		st, err := waitFn(h, ms)
+		defer oh.releaseAsync()
+		st, err := waitFn(oh.h, ms)
 		ch <- waitRes{state: st, err: err}
 	}()
 	rem := time.Until(deadline)
@@ -1009,11 +1245,11 @@ func (pt *ProcessTree) waitForSingleObjBounded(h syscall.Handle, ms uint32, dead
 	}
 }
 
-func (pt *ProcessTree) handleAliveStatusBounded(h syscall.Handle, deadline time.Time) (AliveStatus, error) {
-	if h == 0 {
+func (pt *ProcessTree) handleAliveStatusBounded(oh *windowsOwnedHandle, deadline time.Time) (AliveStatus, error) {
+	if oh == nil || oh.h == 0 {
 		return ProcessDead, nil
 	}
-	state, err := pt.waitForSingleObjBounded(h, 0, deadline)
+	state, err := pt.waitForSingleObjBounded(oh, 0, deadline)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return ProcessUnknown, context.DeadlineExceeded
@@ -1030,13 +1266,19 @@ func (pt *ProcessTree) handleAliveStatusBounded(h syscall.Handle, deadline time.
 	}
 }
 
-func (pt *ProcessTree) terminateProcessBounded(h syscall.Handle, exitCode uint32, deadline time.Time) error {
+func (pt *ProcessTree) terminateProcessBounded(oh *windowsOwnedHandle, exitCode uint32, deadline time.Time) error {
+	if oh == nil || oh.h == 0 {
+		return errors.New("cannot terminate zero Windows handle")
+	}
 	if deadlineExpired(deadline) {
 		return context.DeadlineExceeded
 	}
 	termFn := winTerminateProcessFn
 	if deadline.IsZero() {
-		return termFn(h, exitCode)
+		return termFn(oh.h, exitCode)
+	}
+	if !oh.borrow() {
+		return errors.New("Windows handle already closed")
 	}
 	ch := make(chan error, 1)
 	winBgWG.Add(1)
@@ -1048,7 +1290,8 @@ func (pt *ProcessTree) terminateProcessBounded(h syscall.Handle, exitCode uint32
 		if pt != nil {
 			defer pt.bgOpWG.Done()
 		}
-		ch <- termFn(h, exitCode)
+		defer oh.releaseAsync()
+		ch <- termFn(oh.h, exitCode)
 	}()
 	rem := time.Until(deadline)
 	if rem <= 0 {
@@ -1067,8 +1310,8 @@ func (pt *ProcessTree) terminateProcessBounded(h syscall.Handle, exitCode uint32
 	}
 }
 
-func (pt *ProcessTree) queryJobAliveBounded(job syscall.Handle, deadline time.Time) (AliveStatus, error) {
-	if job == 0 {
+func (pt *ProcessTree) queryJobAliveBounded(job *windowsOwnedHandle, deadline time.Time) (AliveStatus, error) {
+	if job == nil || job.h == 0 {
 		return ProcessDead, nil
 	}
 	if deadlineExpired(deadline) {
@@ -1076,7 +1319,10 @@ func (pt *ProcessTree) queryJobAliveBounded(job syscall.Handle, deadline time.Ti
 	}
 	queryFn := winQueryJobAliveFn
 	if deadline.IsZero() {
-		return queryFn(job)
+		return queryFn(job.h)
+	}
+	if !job.borrow() {
+		return ProcessUnknown, errors.New("Windows job handle already closed")
 	}
 	type qRes struct {
 		st  AliveStatus
@@ -1092,7 +1338,8 @@ func (pt *ProcessTree) queryJobAliveBounded(job syscall.Handle, deadline time.Ti
 		if pt != nil {
 			defer pt.bgOpWG.Done()
 		}
-		st, err := queryFn(job)
+		defer job.releaseAsync()
+		st, err := queryFn(job.h)
 		ch <- qRes{st: st, err: err}
 	}()
 	rem := time.Until(deadline)
@@ -1112,13 +1359,19 @@ func (pt *ProcessTree) queryJobAliveBounded(job syscall.Handle, deadline time.Ti
 	}
 }
 
-func (pt *ProcessTree) terminateJobObjectBounded(job syscall.Handle, exitCode uint32, deadline time.Time) (bool, error) {
+func (pt *ProcessTree) terminateJobObjectBounded(job *windowsOwnedHandle, exitCode uint32, deadline time.Time) (bool, error) {
+	if job == nil || job.h == 0 {
+		return false, errors.New("cannot terminate zero Windows job handle")
+	}
 	if deadlineExpired(deadline) {
 		return false, context.DeadlineExceeded
 	}
 	termFn := winTerminateJobObjFn
 	if deadline.IsZero() {
-		return termFn(job, exitCode)
+		return termFn(job.h, exitCode)
+	}
+	if !job.borrow() {
+		return false, errors.New("Windows job handle already closed")
 	}
 	type tRes struct {
 		ok  bool
@@ -1134,7 +1387,8 @@ func (pt *ProcessTree) terminateJobObjectBounded(job syscall.Handle, exitCode ui
 		if pt != nil {
 			defer pt.bgOpWG.Done()
 		}
-		ok, err := termFn(job, exitCode)
+		defer job.releaseAsync()
+		ok, err := termFn(job.h, exitCode)
 		ch <- tRes{ok: ok, err: err}
 	}()
 	rem := time.Until(deadline)
@@ -1172,501 +1426,349 @@ func (pt *ProcessTree) snapshotDescendantsBounded(deadline time.Time) error {
 	}
 
 	var (
-		staleHandles []syscall.Handle
+		staleHandles []*windowsOwnedHandle
 		firstErr     error
 	)
 
-	// P1-3: Loop so that whenever ANY tracked parent transitions to dead during
-	// a pass (not yet in exitedBeforeSnap), we ALWAYS run a mandatory post-exit
-	// full Toolhelp rescan started STRICTLY AFTER that parent exited before
-	// declaring Dead / confirmed=true!
-	for pass := 0; pass < 16; pass++ {
-		if !pt.lockMuBounded(deadline) {
-			pt.recordTimeoutErr(context.DeadlineExceeded)
-			pt.handleMu.RUnlock()
-			firstErr = context.DeadlineExceeded
-			goto closeStale
-		}
-		if pt.closed || pt.job != 0 {
-			pt.mu.Unlock()
-			pt.handleMu.RUnlock()
-			return nil
-		}
-		rootPID := pt.pid
-		exitedBeforeSnap := make(map[int]bool, len(pt.exitedParents))
-		for exPID, life := range pt.exitedParents {
-			if life.hasCT && life.hasExitTime {
-				exitedBeforeSnap[exPID] = true
-			}
-		}
-		pt.mu.Unlock()
+	// P1-4: Hold handleMu.RLock inside a dedicated scoped closure with defer so
+	// loop exhaustion, timeout, continue, break, and early returns ALWAYS release
+	// handleMu.RUnlock() exactly once!
+	func() {
+		defer pt.handleMu.RUnlock()
 
-		// P1-3: Allocate a strictly monotonic scanStartSeq BEFORE starting the
-		// Toolhelp snapshot so an earlier successful scan arriving late can NEVER
-		// clear a branch gap recorded by a newer failed scan (gapSeq >= scanStartSeq)!
-		scanStartSeq := pt.branchSeq.Add(1)
-
-		childrenByPPID, snapErr := takeToolhelpSnapshotBounded(deadline)
-		if snapErr != nil {
-			errSeq := pt.recordTimeoutErr(snapErr)
-			if pt.lockMuBounded(deadline) {
-				if !pt.closed && pt.job == 0 {
-					if errSeq >= pt.enumErrSeq {
-						pt.enumErr = snapErr
-						pt.enumErrSeq = errSeq
-					}
-					pt.recordBranchGapsAllWithSeqLocked(errSeq, snapErr)
-				}
-				pt.mu.Unlock()
-			}
-			pt.handleMu.RUnlock()
-			if firstErr == nil {
-				firstErr = snapErr
-			}
-			goto closeStale
-		}
-
-		if !pt.lockMuBounded(deadline) {
-			pt.recordTimeoutErr(context.DeadlineExceeded)
-			pt.handleMu.RUnlock()
-			if firstErr == nil {
-				firstErr = context.DeadlineExceeded
-			}
-			goto closeStale
-		}
-		if pt.closed || pt.descHandles == nil {
-			pt.mu.Unlock()
-			pt.handleMu.RUnlock()
-			goto closeStale
-		}
-		if pt.unresolvedChildren == nil {
-			pt.unresolvedChildren = make(map[int]error)
-		}
-		if pt.branchGaps == nil {
-			pt.branchGaps = make(map[int]windowsBranchGap)
-		}
-		if pt.exitedParents == nil {
-			pt.exitedParents = make(map[int]windowsParentLifetime)
-		}
-		pt.promoteTimeoutErrLocked()
-
-		if pt.rootHandle != 0 && !pt.hasRootCT && !deadlineExpired(deadline) {
-			if ct, _, _, hasCT, timedOut := pt.handleTimesBounded(pt.rootHandle, deadline); !timedOut && hasCT {
-				pt.rootCreateTime = ct
-				pt.hasRootCT = true
-				if !pt.unrecoverableRootAttach {
-					pt.attachErr = nil
-				}
-			}
-		}
-
-		if pt.attachErr != nil && firstErr == nil {
-			firstErr = pt.attachErr
-		}
-		hadOpenOrCTErr := pt.attachErr != nil || pt.unrecoverableRootAttach
-		budgetExpired := deadlineExpired(deadline)
-		if budgetExpired && firstErr == nil {
-			firstErr = context.DeadlineExceeded
-		}
-
-		queue := make([]int, 0, 1+len(pt.descHandles)+len(pt.exitedParents))
-		queuedParent := make(map[int]struct{}, 1+len(pt.descHandles)+len(pt.exitedParents))
-		checkedCand := make(map[int]struct{}, 1+len(pt.descHandles))
-		aliveParents := make(map[int]bool, 1+len(pt.descHandles))
-		parentHandle := make(map[int]syscall.Handle, 1+len(pt.descHandles))
-		parentCT := make(map[int]syscall.Filetime, 1+len(pt.descHandles)+len(pt.exitedParents))
-		parentExit := make(map[int]syscall.Filetime, len(pt.exitedParents))
-		coveredParents := make(map[int]bool, 1+len(pt.descHandles))
-
-		enqueueParent := func(pid int) {
-			if _, ok := queuedParent[pid]; !ok {
-				queuedParent[pid] = struct{}{}
-				queue = append(queue, pid)
-			}
-		}
-		recordExitedParent := func(pid int, ct, et syscall.Filetime) {
-			prev, hadPrev := pt.exitedParents[pid]
-			pt.exitedParents[pid] = windowsParentLifetime{
-				createTime:      ct,
-				hasCT:           true,
-				exitTime:        et,
-				hasExitTime:     true,
-				postExitScanned: hadPrev && prev.postExitScanned && prev.createTime == ct && prev.exitTime == et,
-			}
-		}
-
-		if pt.rootHandle != 0 && !budgetExpired {
-			st, stErr := pt.handleAliveStatusBounded(pt.rootHandle, deadline)
-			if errors.Is(stErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
-				budgetExpired = true
+		// P1-3: Loop so that whenever ANY tracked parent transitions from alive ->
+		// dead during a pass (not yet in exitedBeforeSnap), we ALWAYS run a
+		// mandatory post-exit full Toolhelp rescan started STRICTLY AFTER that
+		// parent exited before declaring Dead / confirmed=true!
+		const maxPasses = 16
+		completed := false
+		for pass := 0; pass < maxPasses; pass++ {
+			var (
+				stopEarly        bool
+				rootPID          int
+				exitedBeforeSnap map[int]bool
+			)
+			if !pt.lockMuBounded(deadline) {
+				pt.recordTimeoutErr(context.DeadlineExceeded)
 				if firstErr == nil {
 					firstErr = context.DeadlineExceeded
 				}
-			} else if stErr != nil {
-				hadOpenOrCTErr = true
-				if firstErr == nil {
-					firstErr = stErr
+				return
+			}
+			func() {
+				defer pt.mu.Unlock()
+				if pt.closed || pt.job != 0 {
+					stopEarly = true
+					return
 				}
-			} else if !pt.hasRootCT {
-				hadOpenOrCTErr = true
-				ctErr := errors.New("Windows process creation time was not captured")
-				if firstErr == nil {
-					firstErr = ctErr
+				rootPID = pt.pid
+				exitedBeforeSnap = make(map[int]bool, len(pt.exitedParents))
+				for exPID, life := range pt.exitedParents {
+					if life.hasCT && life.hasExitTime {
+						exitedBeforeSnap[exPID] = true
+					}
 				}
-			} else {
-				ct, et, hasExit, ok, timedOut := pt.handleTimesBounded(pt.rootHandle, deadline)
-				if timedOut || deadlineExpired(deadline) {
-					budgetExpired = true
-					if firstErr == nil {
-						firstErr = context.DeadlineExceeded
+			}()
+			if stopEarly {
+				return
+			}
+
+			// P1-3: Allocate a strictly monotonic scanStartSeq BEFORE starting the
+			// Toolhelp snapshot so an earlier successful scan arriving late can NEVER
+			// clear a branch gap recorded by a newer failed scan (gapSeq >= scanStartSeq)!
+			scanStartSeq := pt.branchSeq.Add(1)
+
+			childrenByPPID, snapErr := takeToolhelpSnapshotBounded(deadline)
+			if snapErr != nil {
+				errSeq := pt.recordTimeoutErr(snapErr)
+				if pt.lockMuBounded(deadline) {
+					func() {
+						defer pt.mu.Unlock()
+						if !pt.closed && pt.job == 0 {
+							if errSeq >= pt.enumErrSeq {
+								pt.enumErr = snapErr
+								pt.enumErrSeq = errSeq
+							}
+							pt.recordBranchGapsAllWithSeqLocked(errSeq, snapErr)
+						}
+					}()
+				}
+				if firstErr == nil {
+					firstErr = snapErr
+				}
+				return
+			}
+
+			if !pt.lockMuBounded(deadline) {
+				pt.recordTimeoutErr(context.DeadlineExceeded)
+				if firstErr == nil {
+					firstErr = context.DeadlineExceeded
+				}
+				return
+			}
+
+			needPostExitPass := false
+			aborted := false
+			func() {
+				defer pt.mu.Unlock()
+				if pt.closed || pt.descHandles == nil {
+					aborted = true
+					return
+				}
+				if pt.unresolvedChildren == nil {
+					pt.unresolvedChildren = make(map[int]error)
+				}
+				if pt.unresolvedChildParent == nil {
+					pt.unresolvedChildParent = make(map[int]int)
+				}
+				if pt.branchGaps == nil {
+					pt.branchGaps = make(map[int]windowsBranchGap)
+				}
+				if pt.exitedParents == nil {
+					pt.exitedParents = make(map[int]windowsParentLifetime)
+				}
+				pt.promoteTimeoutErrLocked()
+
+				rootOwned := pt.ownedForRawLocked(pt.rootHandle, nil)
+				if rootOwned != nil && !pt.hasRootCT && !deadlineExpired(deadline) {
+					if ct, _, _, hasCT, timedOut := pt.handleTimesBounded(rootOwned, deadline); !timedOut && hasCT {
+						pt.rootCreateTime = ct
+						pt.hasRootCT = true
+						if !pt.unrecoverableRootAttach {
+							pt.attachErr = nil
+						}
 					}
-				} else if !ok {
-					hadOpenOrCTErr = true
-					ctErr := errors.New("GetProcessTimes root failed")
-					pt.recordBranchGapLocked(rootPID, ctErr)
-					if firstErr == nil {
-						firstErr = ctErr
+				}
+
+				if pt.attachErr != nil && firstErr == nil {
+					firstErr = pt.attachErr
+				}
+				hadOpenOrCTErr := pt.attachErr != nil || pt.unrecoverableRootAttach
+				budgetExpired := deadlineExpired(deadline)
+				if budgetExpired && firstErr == nil {
+					firstErr = context.DeadlineExceeded
+				}
+
+				queue := make([]int, 0, 1+len(pt.descHandles)+len(pt.exitedParents))
+				queuedParent := make(map[int]struct{}, 1+len(pt.descHandles)+len(pt.exitedParents))
+				checkedCand := make(map[int]struct{}, 1+len(pt.descHandles))
+				aliveParents := make(map[int]bool, 1+len(pt.descHandles))
+				parentHandle := make(map[int]*windowsOwnedHandle, 1+len(pt.descHandles))
+				parentCT := make(map[int]syscall.Filetime, 1+len(pt.descHandles)+len(pt.exitedParents))
+				parentExit := make(map[int]syscall.Filetime, len(pt.exitedParents))
+				coveredParents := make(map[int]bool, 1+len(pt.descHandles)+len(pt.exitedParents))
+
+				enqueueParent := func(pid int) {
+					if _, ok := queuedParent[pid]; !ok {
+						queuedParent[pid] = struct{}{}
+						queue = append(queue, pid)
 					}
-				} else if ct == pt.rootCreateTime {
-					if st == ProcessAlive {
-						aliveParents[rootPID] = true
-						parentHandle[rootPID] = pt.rootHandle
-						parentCT[rootPID] = pt.rootCreateTime
-						checkedCand[rootPID] = struct{}{}
-						enqueueParent(rootPID)
-					} else if st == ProcessDead {
-						if hasExit {
-							recordExitedParent(rootPID, pt.rootCreateTime, et)
-							parentCT[rootPID] = pt.rootCreateTime
-							parentExit[rootPID] = et
-							enqueueParent(rootPID)
-						} else {
-							hadOpenOrCTErr = true
-							exitErr := fmt.Errorf("GetProcessTimes exited root pid %d missing exit time", rootPID)
-							pt.recordBranchGapLocked(rootPID, exitErr)
+				}
+				recordExitedParent := func(pid int, ct, et syscall.Filetime) {
+					prev, hadPrev := pt.exitedParents[pid]
+					pt.exitedParents[pid] = windowsParentLifetime{
+						createTime:      ct,
+						hasCT:           true,
+						exitTime:        et,
+						hasExitTime:     true,
+						postExitScanned: hadPrev && prev.postExitScanned && prev.createTime == ct && prev.exitTime == et,
+					}
+				}
+
+				if rootOwned != nil && !budgetExpired {
+					st, stErr := pt.handleAliveStatusBounded(rootOwned, deadline)
+					if errors.Is(stErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
+						budgetExpired = true
+						if firstErr == nil {
+							firstErr = context.DeadlineExceeded
+						}
+					} else if stErr != nil {
+						hadOpenOrCTErr = true
+						if firstErr == nil {
+							firstErr = stErr
+						}
+					} else if !pt.hasRootCT {
+						hadOpenOrCTErr = true
+						ctErr := errors.New("Windows process creation time was not captured")
+						if firstErr == nil {
+							firstErr = ctErr
+						}
+					} else {
+						ct, et, hasExit, ok, timedOut := pt.handleTimesBounded(rootOwned, deadline)
+						if timedOut || deadlineExpired(deadline) {
+							budgetExpired = true
 							if firstErr == nil {
-								firstErr = exitErr
+								firstErr = context.DeadlineExceeded
+							}
+						} else if !ok {
+							hadOpenOrCTErr = true
+							ctErr := errors.New("GetProcessTimes root failed")
+							pt.recordBranchGapLocked(rootPID, ctErr)
+							if firstErr == nil {
+								firstErr = ctErr
+							}
+						} else if ct == pt.rootCreateTime {
+							if st == ProcessAlive {
+								aliveParents[rootPID] = true
+								parentHandle[rootPID] = rootOwned
+								parentCT[rootPID] = pt.rootCreateTime
+								checkedCand[rootPID] = struct{}{}
+								enqueueParent(rootPID)
+							} else if st == ProcessDead {
+								if hasExit {
+									recordExitedParent(rootPID, pt.rootCreateTime, et)
+									parentCT[rootPID] = pt.rootCreateTime
+									parentExit[rootPID] = et
+									enqueueParent(rootPID)
+								} else {
+									hadOpenOrCTErr = true
+									exitErr := fmt.Errorf("GetProcessTimes exited root pid %d missing exit time", rootPID)
+									pt.recordBranchGapLocked(rootPID, exitErr)
+									if firstErr == nil {
+										firstErr = exitErr
+									}
+								}
 							}
 						}
 					}
 				}
-			}
-		}
 
-		for d, p := range pt.descHandles {
-			if budgetExpired || deadlineExpired(deadline) {
-				budgetExpired = true
-				if firstErr == nil {
-					firstErr = context.DeadlineExceeded
-				}
-				break
-			}
-			if !p.hasCT {
-				ct, _, _, hasCT, timedOut := pt.handleTimesBounded(p.handle, deadline)
-				if timedOut || deadlineExpired(deadline) {
-					budgetExpired = true
-					if firstErr == nil {
-						firstErr = context.DeadlineExceeded
-					}
-					break
-				}
-				if hasCT {
-					p.createTime = ct
-					p.hasCT = true
-					pt.descHandles[d] = p
-					pt.descVersion++
-					delete(pt.unresolvedChildren, d)
-				}
-			}
-			st, stErr := pt.handleAliveStatusBounded(p.handle, deadline)
-			if errors.Is(stErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
-				budgetExpired = true
-				if firstErr == nil {
-					firstErr = context.DeadlineExceeded
-				}
-				break
-			}
-			if stErr != nil {
-				hadOpenOrCTErr = true
-				if firstErr == nil {
-					firstErr = stErr
-				}
-			}
-			if !p.hasCT {
-				hadOpenOrCTErr = true
-				ctErr := fmt.Errorf("Windows descendant pid %d creation time was not captured", d)
-				pt.recordBranchGapLocked(d, ctErr)
-				if firstErr == nil {
-					firstErr = ctErr
-				}
-				continue
-			}
-			ct, et, hasExit, ok, timedOut := pt.handleTimesBounded(p.handle, deadline)
-			if timedOut || deadlineExpired(deadline) {
-				budgetExpired = true
-				if firstErr == nil {
-					firstErr = context.DeadlineExceeded
-				}
-				break
-			}
-			if !ok {
-				hadOpenOrCTErr = true
-				ctErr := fmt.Errorf("GetProcessTimes descendant pid %d failed", d)
-				pt.recordBranchGapLocked(d, ctErr)
-				if firstErr == nil {
-					firstErr = ctErr
-				}
-				continue
-			}
-			matches := ct == p.createTime
-			if st == ProcessAlive && matches {
-				aliveParents[d] = true
-				parentHandle[d] = p.handle
-				parentCT[d] = p.createTime
-				checkedCand[d] = struct{}{}
-				enqueueParent(d)
-			} else if st == ProcessDead && matches {
-				if hasExit {
-					recordExitedParent(d, p.createTime, et)
-					parentCT[d] = p.createTime
-					parentExit[d] = et
-					enqueueParent(d)
-				} else {
-					hadOpenOrCTErr = true
-					exitErr := fmt.Errorf("GetProcessTimes exited descendant pid %d missing exit time", d)
-					pt.recordBranchGapLocked(d, exitErr)
-					if firstErr == nil {
-						firstErr = exitErr
-					}
-				}
-				staleHandles = append(staleHandles, p.handle)
-				delete(pt.descHandles, d)
-			} else if !matches {
-				staleHandles = append(staleHandles, p.handle)
-				delete(pt.descHandles, d)
-			}
-		}
-
-		if !budgetExpired {
-			for exPID, life := range pt.exitedParents {
-				if _, alreadyQueued := queuedParent[exPID]; alreadyQueued {
-					continue
-				}
-				if !life.hasCT || !life.hasExitTime {
-					hadOpenOrCTErr = true
-					missErr := fmt.Errorf("exited parent pid %d missing lifetime bounds", exPID)
-					pt.recordBranchGapLocked(exPID, missErr)
-					if firstErr == nil {
-						firstErr = missErr
-					}
-					continue
-				}
-				parentCT[exPID] = life.createTime
-				parentExit[exPID] = life.exitTime
-				enqueueParent(exPID)
-			}
-		}
-
-		for len(queue) > 0 && !budgetExpired {
-			if deadlineExpired(deadline) {
-				budgetExpired = true
-				if firstErr == nil {
-					firstErr = context.DeadlineExceeded
-				}
-				break
-			}
-			cur := queue[0]
-			queue = queue[1:]
-			pCT, hasPCT := parentCT[cur]
-			pET, hasPET := parentExit[cur]
-			branchClean := hasPCT
-			for _, child := range childrenByPPID[cur] {
-				if deadlineExpired(deadline) {
-					budgetExpired = true
-					branchClean = false
-					if firstErr == nil {
-						firstErr = context.DeadlineExceeded
-					}
-					break
-				}
-				if isProtectedWindowsPID(child) {
-					continue
-				}
-				if _, seen := checkedCand[child]; seen {
-					continue
-				}
-				checkedCand[child] = struct{}{}
-				if existing, already := pt.descHandles[child]; already {
-					if existing.hasCT {
-						parentCT[child] = existing.createTime
-						parentHandle[child] = existing.handle
-						enqueueParent(child)
-					}
-					continue
-				}
-				h, openErr := pt.openProcessBounded(processQueryLimitedInfo|processSynchronize|processTerminate, false, uint32(child), deadline)
-				if openErr != nil {
-					if errors.Is(openErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
+				for d, p := range pt.descHandles {
+					if budgetExpired || deadlineExpired(deadline) {
 						budgetExpired = true
-						branchClean = false
 						if firstErr == nil {
 							firstErr = context.DeadlineExceeded
 						}
 						break
 					}
-					if errors.Is(openErr, errInvalidParameter) {
-						// P1-3 (first-mid-exit): Intermediate parent exited BEFORE its
-						// first OpenProcess! NEVER silently skip its subtree — inspect
-						// childrenByPPID[child] AND (if empty) a post-exit snapshot for
-						// live/unverified grandchildren created >= parentCT (read-only,
-						// 0 blind kills!) and record an explicit unresolved subtree gap!
-						midTable := childrenByPPID
-						if len(midTable[child]) == 0 {
-							postMid, postErr := takeToolhelpSnapshotBounded(deadline)
-							if postErr != nil || deadlineExpired(deadline) {
-								branchClean = false
-								hadOpenOrCTErr = true
-								mErr := postErr
-								if mErr == nil {
-									mErr = context.DeadlineExceeded
-								}
-								pt.unresolvedChildren[child] = mErr
-								pt.recordBranchGapLocked(cur, mErr)
-								if pt.trackErr == nil {
-									pt.trackErr = mErr
-								}
-								if firstErr == nil {
-									firstErr = mErr
-								}
-								if deadlineExpired(deadline) || errors.Is(mErr, context.DeadlineExceeded) {
-									budgetExpired = true
-									break
-								}
-								continue
-							}
-							midTable = postMid
-						}
-						// BFS read-only check of any descendants under exited mid PID `child`.
-						subQ := append([]int(nil), midTable[child]...)
-						subSeen := map[int]bool{child: true}
-						midUnresolved := false
-						for len(subQ) > 0 && !midUnresolved && !budgetExpired {
-							gc := subQ[0]
-							subQ = subQ[1:]
-							if isProtectedWindowsPID(gc) || subSeen[gc] {
-								continue
-							}
-							subSeen[gc] = true
-							for _, ggc := range midTable[gc] {
-								if !subSeen[ggc] {
-									subQ = append(subQ, ggc)
-								}
-							}
-							if _, alreadyPinned := pt.descHandles[gc]; alreadyPinned {
-								continue
-							}
-							gh, gErr := pt.openProcessBounded(processQueryLimitedInfo|processSynchronize, false, uint32(gc), deadline)
-							if gErr != nil {
-								if errors.Is(gErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
-									budgetExpired = true
-									midUnresolved = true
-									break
-								}
-								if !errors.Is(gErr, errInvalidParameter) {
-									midUnresolved = true
-								}
-								continue
-							}
-							// NEVER terminate or add to descHandles — strictly read-only probe!
-							staleHandles = append(staleHandles, gh)
-							gcCT, _, _, hasGCCT, gTimedOut := pt.handleTimesBounded(gh, deadline)
-							if gTimedOut || deadlineExpired(deadline) {
-								budgetExpired = true
-								midUnresolved = true
-								break
-							}
-							gcSt, gcStErr := pt.handleAliveStatusBounded(gh, deadline)
-							if errors.Is(gcStErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
-								budgetExpired = true
-								midUnresolved = true
-								break
-							}
-							if gcStErr != nil || gcSt != ProcessDead {
-								if !hasGCCT || !hasPCT || windowsFiletimeToUint64(gcCT) >= windowsFiletimeToUint64(pCT) {
-									midUnresolved = true
-								}
-							}
-						}
-						if midUnresolved {
-							branchClean = false
-							hadOpenOrCTErr = true
-							midErr := fmt.Errorf("Windows intermediate parent pid %d exited before first OpenProcess (error 87) leaving unverified subtree", child)
-							if budgetExpired {
-								midErr = context.DeadlineExceeded
-							}
-							pt.unresolvedChildren[child] = midErr
-							pt.recordBranchGapLocked(cur, midErr)
-							if pt.trackErr == nil {
-								pt.trackErr = midErr
-							}
+					pOwned := pt.ownedForRawLocked(p.handle, p.owned)
+					if p.owned != pOwned {
+						p.owned = pOwned
+						pt.descHandles[d] = p
+					}
+					if !p.hasCT {
+						ct, _, _, hasCT, timedOut := pt.handleTimesBounded(pOwned, deadline)
+						if timedOut || deadlineExpired(deadline) {
+							budgetExpired = true
 							if firstErr == nil {
-								firstErr = midErr
+								firstErr = context.DeadlineExceeded
 							}
+							break
+						}
+						if hasCT {
+							p.createTime = ct
+							p.hasCT = true
+							pt.descHandles[d] = p
+							pt.descVersion++
+							pt.clearUnresolvedChildLocked(d)
+						}
+					}
+					st, stErr := pt.handleAliveStatusBounded(pOwned, deadline)
+					if errors.Is(stErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
+						budgetExpired = true
+						if firstErr == nil {
+							firstErr = context.DeadlineExceeded
+						}
+						break
+					}
+					if stErr != nil {
+						hadOpenOrCTErr = true
+						if firstErr == nil {
+							firstErr = stErr
+						}
+					}
+					if !p.hasCT {
+						hadOpenOrCTErr = true
+						ctErr := fmt.Errorf("Windows descendant pid %d creation time was not captured", d)
+						pt.recordBranchGapLocked(d, ctErr)
+						if firstErr == nil {
+							firstErr = ctErr
 						}
 						continue
 					}
-					branchClean = false
-					hadOpenOrCTErr = true
-					trackErr := fmt.Errorf("OpenProcess descendant pid %d failed: %w", child, openErr)
-					pt.unresolvedChildren[child] = trackErr
-					pt.recordBranchGapLocked(cur, trackErr)
-					if pt.trackErr == nil {
-						pt.trackErr = trackErr
+					ct, et, hasExit, ok, timedOut := pt.handleTimesBounded(pOwned, deadline)
+					if timedOut || deadlineExpired(deadline) {
+						budgetExpired = true
+						if firstErr == nil {
+							firstErr = context.DeadlineExceeded
+						}
+						break
 					}
-					if firstErr == nil {
-						firstErr = trackErr
+					if !ok {
+						hadOpenOrCTErr = true
+						ctErr := fmt.Errorf("GetProcessTimes descendant pid %d failed", d)
+						pt.recordBranchGapLocked(d, ctErr)
+						if firstErr == nil {
+							firstErr = ctErr
+						}
+						continue
 					}
-					continue
-				}
-				candCT, candET, candHasExit, hasCandCT, timedOut := pt.handleTimesBounded(h, deadline)
-				if timedOut || deadlineExpired(deadline) {
-					staleHandles = append(staleHandles, h)
-					budgetExpired = true
-					branchClean = false
-					if firstErr == nil {
-						firstErr = context.DeadlineExceeded
+					matches := ct == p.createTime
+					if st == ProcessAlive && matches {
+						aliveParents[d] = true
+						parentHandle[d] = pOwned
+						parentCT[d] = p.createTime
+						checkedCand[d] = struct{}{}
+						enqueueParent(d)
+					} else if st == ProcessDead && matches {
+						if hasExit {
+							recordExitedParent(d, p.createTime, et)
+							parentCT[d] = p.createTime
+							parentExit[d] = et
+							enqueueParent(d)
+						} else {
+							hadOpenOrCTErr = true
+							exitErr := fmt.Errorf("GetProcessTimes exited descendant pid %d missing exit time", d)
+							pt.recordBranchGapLocked(d, exitErr)
+							if firstErr == nil {
+								firstErr = exitErr
+							}
+						}
+						delete(pt.rawOwned, p.handle)
+						staleHandles = append(staleHandles, pOwned)
+						delete(pt.descHandles, d)
+					} else if !matches {
+						delete(pt.rawOwned, p.handle)
+						staleHandles = append(staleHandles, pOwned)
+						delete(pt.descHandles, d)
 					}
-					break
-				}
-				if !hasCandCT || !hasPCT {
-					staleHandles = append(staleHandles, h)
-					branchClean = false
-					hadOpenOrCTErr = true
-					ctFail := fmt.Errorf("GetProcessTimes descendant pid %d failed", child)
-					pt.unresolvedChildren[child] = ctFail
-					pt.recordBranchGapLocked(cur, ctFail)
-					if pt.trackErr == nil {
-						pt.trackErr = ctFail
-					}
-					if firstErr == nil {
-						firstErr = ctFail
-					}
-					continue
-				}
-				if windowsFiletimeToUint64(candCT) < windowsFiletimeToUint64(pCT) {
-					staleHandles = append(staleHandles, h)
-					continue
-				}
-				if hasPET && windowsFiletimeToUint64(candCT) > windowsFiletimeToUint64(pET) {
-					staleHandles = append(staleHandles, h)
-					continue
 				}
 
-				if !hasPET {
-					if pH := parentHandle[cur]; pH != 0 {
-						pSt, pStErr := pt.handleAliveStatusBounded(pH, deadline)
-						if errors.Is(pStErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
-							staleHandles = append(staleHandles, h)
+				if !budgetExpired {
+					for exPID, life := range pt.exitedParents {
+						if _, alreadyQueued := queuedParent[exPID]; alreadyQueued {
+							continue
+						}
+						if !life.hasCT || !life.hasExitTime {
+							hadOpenOrCTErr = true
+							missErr := fmt.Errorf("exited parent pid %d missing lifetime bounds", exPID)
+							pt.recordBranchGapLocked(exPID, missErr)
+							if firstErr == nil {
+								firstErr = missErr
+							}
+							continue
+						}
+						parentCT[exPID] = life.createTime
+						parentExit[exPID] = life.exitTime
+						enqueueParent(exPID)
+					}
+				}
+
+				for len(queue) > 0 && !budgetExpired {
+					if deadlineExpired(deadline) {
+						budgetExpired = true
+						if firstErr == nil {
+							firstErr = context.DeadlineExceeded
+						}
+						break
+					}
+					cur := queue[0]
+					queue = queue[1:]
+					pCT, hasPCT := parentCT[cur]
+					pET, hasPET := parentExit[cur]
+					branchClean := hasPCT
+					for _, child := range childrenByPPID[cur] {
+						if deadlineExpired(deadline) {
 							budgetExpired = true
 							branchClean = false
 							if firstErr == nil {
@@ -1674,28 +1776,24 @@ func (pt *ProcessTree) snapshotDescendantsBounded(deadline time.Time) error {
 							}
 							break
 						}
-						if pStErr != nil || pSt == ProcessUnknown {
-							staleHandles = append(staleHandles, h)
-							branchClean = false
-							hadOpenOrCTErr = true
-							pErr := pStErr
-							if pErr == nil {
-								pErr = fmt.Errorf("parent pid %d liveness indeterminate during child verification", cur)
-							}
-							pt.unresolvedChildren[child] = pErr
-							pt.recordBranchGapLocked(cur, pErr)
-							if pt.trackErr == nil {
-								pt.trackErr = pErr
-							}
-							if firstErr == nil {
-								firstErr = pErr
+						if isProtectedWindowsPID(child) {
+							continue
+						}
+						if _, seen := checkedCand[child]; seen {
+							continue
+						}
+						checkedCand[child] = struct{}{}
+						if existing, already := pt.descHandles[child]; already {
+							if existing.hasCT {
+								parentCT[child] = existing.createTime
+								parentHandle[child] = pt.ownedForRawLocked(existing.handle, existing.owned)
+								enqueueParent(child)
 							}
 							continue
 						}
-						if pSt == ProcessDead {
-							_, curET, curHasExit, curOK, curTimedOut := pt.handleTimesBounded(pH, deadline)
-							if curTimedOut || deadlineExpired(deadline) {
-								staleHandles = append(staleHandles, h)
+						candH, openErr := pt.openProcessBounded(processQueryLimitedInfo|processSynchronize|processTerminate, false, uint32(child), deadline)
+						if openErr != nil {
+							if errors.Is(openErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
 								budgetExpired = true
 								branchClean = false
 								if firstErr == nil {
@@ -1703,191 +1801,380 @@ func (pt *ProcessTree) snapshotDescendantsBounded(deadline time.Time) error {
 								}
 								break
 							}
-							if !curOK || !curHasExit {
-								staleHandles = append(staleHandles, h)
-								branchClean = false
-								hadOpenOrCTErr = true
-								exitErr := fmt.Errorf("GetProcessTimes parent pid %d missing exit time during child verification", cur)
-								pt.unresolvedChildren[child] = exitErr
-								pt.recordBranchGapLocked(cur, exitErr)
-								if pt.trackErr == nil {
-									pt.trackErr = exitErr
+							if errors.Is(openErr, errInvalidParameter) {
+								// P1-3 (first-mid-exit): Intermediate parent exited BEFORE its
+								// first OpenProcess! NEVER silently skip its subtree — inspect
+								// childrenByPPID[child] AND (if empty) a post-exit snapshot for
+								// live/unverified grandchildren created >= parentCT (read-only,
+								// 0 blind kills!) and record an explicit unresolved subtree gap!
+								midTable := childrenByPPID
+								if len(midTable[child]) == 0 {
+									postMid, postErr := takeToolhelpSnapshotBounded(deadline)
+									if postErr != nil || deadlineExpired(deadline) {
+										branchClean = false
+										hadOpenOrCTErr = true
+										mErr := postErr
+										if mErr == nil {
+											mErr = context.DeadlineExceeded
+										}
+										pt.setUnresolvedChildLocked(child, cur, mErr)
+										pt.recordBranchGapLocked(cur, mErr)
+										if pt.trackErr == nil {
+											pt.trackErr = mErr
+										}
+										if firstErr == nil {
+											firstErr = mErr
+										}
+										if deadlineExpired(deadline) || errors.Is(mErr, context.DeadlineExceeded) {
+											budgetExpired = true
+											break
+										}
+										continue
+									}
+									midTable = postMid
 								}
-								if firstErr == nil {
-									firstErr = exitErr
+								// BFS read-only check of any descendants under exited mid PID `child`.
+								subQ := append([]int(nil), midTable[child]...)
+								subSeen := map[int]bool{child: true}
+								midUnresolved := false
+								for len(subQ) > 0 && !midUnresolved && !budgetExpired {
+									gc := subQ[0]
+									subQ = subQ[1:]
+									if isProtectedWindowsPID(gc) || subSeen[gc] {
+										continue
+									}
+									subSeen[gc] = true
+									for _, ggc := range midTable[gc] {
+										if !subSeen[ggc] {
+											subQ = append(subQ, ggc)
+										}
+									}
+									if _, alreadyPinned := pt.descHandles[gc]; alreadyPinned {
+										continue
+									}
+									gh, gErr := pt.openProcessBounded(processQueryLimitedInfo|processSynchronize, false, uint32(gc), deadline)
+									if gErr != nil {
+										if errors.Is(gErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
+											budgetExpired = true
+											midUnresolved = true
+											break
+										}
+										if !errors.Is(gErr, errInvalidParameter) {
+											midUnresolved = true
+										}
+										continue
+									}
+									// NEVER terminate or add to descHandles — strictly read-only probe!
+									// P2-1: Owned refcounted handle so if GetProcessTimes/WaitForSingleObject
+									// times out, closeStale NEVER closes gh while async syscall is active!
+									staleHandles = append(staleHandles, gh)
+									gcCT, _, _, hasGCCT, gTimedOut := pt.handleTimesBounded(gh, deadline)
+									if gTimedOut || deadlineExpired(deadline) {
+										budgetExpired = true
+										midUnresolved = true
+										break
+									}
+									gcSt, gcStErr := pt.handleAliveStatusBounded(gh, deadline)
+									if errors.Is(gcStErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
+										budgetExpired = true
+										midUnresolved = true
+										break
+									}
+									if gcStErr != nil || gcSt != ProcessDead {
+										if !hasGCCT || !hasPCT || windowsFiletimeToUint64(gcCT) >= windowsFiletimeToUint64(pCT) {
+											midUnresolved = true
+										}
+									}
+								}
+								if midUnresolved {
+									branchClean = false
+									hadOpenOrCTErr = true
+									midErr := fmt.Errorf("Windows intermediate parent pid %d exited before first OpenProcess (error 87) leaving unverified subtree", child)
+									if budgetExpired {
+										midErr = context.DeadlineExceeded
+									}
+									pt.setUnresolvedChildLocked(child, cur, midErr)
+									pt.recordBranchGapLocked(cur, midErr)
+									if pt.trackErr == nil {
+										pt.trackErr = midErr
+									}
+									if firstErr == nil {
+										firstErr = midErr
+									}
 								}
 								continue
 							}
-							pET = curET
-							hasPET = true
-							parentExit[cur] = curET
-							recordExitedParent(cur, pCT, curET)
-							if windowsFiletimeToUint64(candCT) > windowsFiletimeToUint64(pET) {
-								staleHandles = append(staleHandles, h)
-								continue
+							branchClean = false
+							hadOpenOrCTErr = true
+							trackErr := fmt.Errorf("OpenProcess descendant pid %d failed: %w", child, openErr)
+							pt.setUnresolvedChildLocked(child, cur, trackErr)
+							pt.recordBranchGapLocked(cur, trackErr)
+							if pt.trackErr == nil {
+								pt.trackErr = trackErr
 							}
+							if firstErr == nil {
+								firstErr = trackErr
+							}
+							continue
+						}
+						candCT, candET, candHasExit, hasCandCT, timedOut := pt.handleTimesBounded(candH, deadline)
+						if timedOut || deadlineExpired(deadline) {
+							staleHandles = append(staleHandles, candH)
+							budgetExpired = true
+							branchClean = false
+							if firstErr == nil {
+								firstErr = context.DeadlineExceeded
+							}
+							break
+						}
+						if !hasCandCT || !hasPCT {
+							staleHandles = append(staleHandles, candH)
+							branchClean = false
+							hadOpenOrCTErr = true
+							ctFail := fmt.Errorf("GetProcessTimes descendant pid %d failed", child)
+							pt.setUnresolvedChildLocked(child, cur, ctFail)
+							pt.recordBranchGapLocked(cur, ctFail)
+							if pt.trackErr == nil {
+								pt.trackErr = ctFail
+							}
+							if firstErr == nil {
+								firstErr = ctFail
+							}
+							continue
+						}
+						if windowsFiletimeToUint64(candCT) < windowsFiletimeToUint64(pCT) {
+							staleHandles = append(staleHandles, candH)
+							continue
+						}
+						if hasPET && windowsFiletimeToUint64(candCT) > windowsFiletimeToUint64(pET) {
+							staleHandles = append(staleHandles, candH)
+							continue
+						}
+
+						if !hasPET {
+							if pH := parentHandle[cur]; pH != nil {
+								pSt, pStErr := pt.handleAliveStatusBounded(pH, deadline)
+								if errors.Is(pStErr, context.DeadlineExceeded) || deadlineExpired(deadline) {
+									staleHandles = append(staleHandles, candH)
+									budgetExpired = true
+									branchClean = false
+									if firstErr == nil {
+										firstErr = context.DeadlineExceeded
+									}
+									break
+								}
+								if pStErr != nil || pSt == ProcessUnknown {
+									staleHandles = append(staleHandles, candH)
+									branchClean = false
+									hadOpenOrCTErr = true
+									pErr := pStErr
+									if pErr == nil {
+										pErr = fmt.Errorf("parent pid %d liveness indeterminate during child verification", cur)
+									}
+									pt.setUnresolvedChildLocked(child, cur, pErr)
+									pt.recordBranchGapLocked(cur, pErr)
+									if pt.trackErr == nil {
+										pt.trackErr = pErr
+									}
+									if firstErr == nil {
+										firstErr = pErr
+									}
+									continue
+								}
+								if pSt == ProcessDead {
+									_, curET, curHasExit, curOK, curTimedOut := pt.handleTimesBounded(pH, deadline)
+									if curTimedOut || deadlineExpired(deadline) {
+										staleHandles = append(staleHandles, candH)
+										budgetExpired = true
+										branchClean = false
+										if firstErr == nil {
+											firstErr = context.DeadlineExceeded
+										}
+										break
+									}
+									if !curOK || !curHasExit {
+										staleHandles = append(staleHandles, candH)
+										branchClean = false
+										hadOpenOrCTErr = true
+										exitErr := fmt.Errorf("GetProcessTimes parent pid %d missing exit time during child verification", cur)
+										pt.setUnresolvedChildLocked(child, cur, exitErr)
+										pt.recordBranchGapLocked(cur, exitErr)
+										if pt.trackErr == nil {
+											pt.trackErr = exitErr
+										}
+										if firstErr == nil {
+											firstErr = exitErr
+										}
+										continue
+									}
+									pET = curET
+									hasPET = true
+									parentExit[cur] = curET
+									recordExitedParent(cur, pCT, curET)
+									if windowsFiletimeToUint64(candCT) > windowsFiletimeToUint64(pET) {
+										staleHandles = append(staleHandles, candH)
+										continue
+									}
+								}
+							}
+						}
+
+						verifyByPPID, verifyErr := takeToolhelpSnapshotBounded(deadline)
+						if verifyErr != nil || deadlineExpired(deadline) {
+							staleHandles = append(staleHandles, candH)
+							branchClean = false
+							hadOpenOrCTErr = true
+							vErr := verifyErr
+							if vErr == nil {
+								vErr = context.DeadlineExceeded
+							}
+							pt.setUnresolvedChildLocked(child, cur, vErr)
+							pt.recordBranchGapLocked(cur, vErr)
+							if pt.trackErr == nil {
+								pt.trackErr = vErr
+							}
+							if firstErr == nil {
+								firstErr = vErr
+							}
+							if deadlineExpired(deadline) || errors.Is(vErr, context.DeadlineExceeded) {
+								budgetExpired = true
+								break
+							}
+							continue
+						}
+						if !windowsChildrenContains(verifyByPPID[cur], child) {
+							staleHandles = append(staleHandles, candH)
+							branchClean = false
+							hadOpenOrCTErr = true
+							ppidErr := fmt.Errorf("post-open PPID verification failed for candidate pid %d (expected parent %d)", child, cur)
+							pt.setUnresolvedChildLocked(child, cur, ppidErr)
+							pt.recordBranchGapLocked(cur, ppidErr)
+							if pt.trackErr == nil {
+								pt.trackErr = ppidErr
+							}
+							if firstErr == nil {
+								firstErr = ppidErr
+							}
+							continue
+						}
+
+						pt.ownedForRawLocked(candH.h, candH)
+						pt.descHandles[child] = windowsPinnedProc{handle: candH.h, owned: candH, createTime: candCT, hasCT: true}
+						pt.descVersion++
+						pt.clearUnresolvedChildLocked(child)
+						parentCT[child] = candCT
+						parentHandle[child] = candH
+						if candHasExit {
+							parentExit[child] = candET
+							recordExitedParent(child, candCT, candET)
+						} else {
+							aliveParents[child] = true
+						}
+						enqueueParent(child)
+					}
+					if aliveParents[cur] && branchClean && !budgetExpired && !deadlineExpired(deadline) {
+						coveredParents[cur] = true
+					}
+					// P1-3 & P2-2: Mark exited parent's post-exit rescan satisfied
+					// ONLY when cur was ALREADY confirmed dead BEFORE this snapshot
+					// started AND its branch was scanned cleanly without errors or
+					// budget expiry! Clear its branch gap ONLY if no unresolved child
+					// remains for cur (so a transient denial that was later opened,
+					// tracked, and exited recovers cleanly to Dead!).
+					if exitedBeforeSnap[cur] && branchClean && !budgetExpired && !deadlineExpired(deadline) {
+						if life, ok := pt.exitedParents[cur]; ok {
+							life.postExitScanned = true
+							pt.exitedParents[cur] = life
+						}
+						if !pt.hasUnresolvedChildForParentLocked(cur) {
+							coveredParents[cur] = true
 						}
 					}
 				}
 
-				verifyByPPID, verifyErr := takeToolhelpSnapshotBounded(deadline)
-				if verifyErr != nil || deadlineExpired(deadline) {
-					staleHandles = append(staleHandles, h)
-					branchClean = false
-					hadOpenOrCTErr = true
-					vErr := verifyErr
-					if vErr == nil {
-						vErr = context.DeadlineExceeded
+				// P1-3 & P1-4: Trigger a follow-up post-exit full Toolhelp rescan
+				// ONLY for parents that NEWLY transitioned to dead during THIS pass
+				// (!exitedBeforeSnap[exPID]); an already-exited parent whose post-exit
+				// scan hit a candidate OpenProcess denial stays marked unscanned/gap
+				// without burning 16 tight retry passes!
+				if !budgetExpired && !deadlineExpired(deadline) {
+					for exPID, life := range pt.exitedParents {
+						if !exitedBeforeSnap[exPID] && life.hasCT && life.hasExitTime && !life.postExitScanned {
+							needPostExitPass = true
+							break
+						}
 					}
-					pt.unresolvedChildren[child] = vErr
-					pt.recordBranchGapLocked(cur, vErr)
-					if pt.trackErr == nil {
-						pt.trackErr = vErr
-					}
-					if firstErr == nil {
-						firstErr = vErr
-					}
-					if deadlineExpired(deadline) || errors.Is(vErr, context.DeadlineExceeded) {
-						budgetExpired = true
-						break
-					}
-					continue
 				}
-				if !windowsChildrenContains(verifyByPPID[cur], child) {
-					staleHandles = append(staleHandles, h)
-					branchClean = false
-					hadOpenOrCTErr = true
-					ppidErr := fmt.Errorf("post-open PPID verification failed for candidate pid %d (expected parent %d)", child, cur)
-					pt.unresolvedChildren[child] = ppidErr
-					pt.recordBranchGapLocked(cur, ppidErr)
-					if pt.trackErr == nil {
-						pt.trackErr = ppidErr
-					}
-					if firstErr == nil {
-						firstErr = ppidErr
-					}
-					continue
+				if needPostExitPass {
+					return
 				}
 
-				pt.descHandles[child] = windowsPinnedProc{handle: h, createTime: candCT, hasCT: true}
-				pt.descVersion++
-				delete(pt.unresolvedChildren, child)
-				parentCT[child] = candCT
-				parentHandle[child] = h
-				if candHasExit {
-					parentExit[child] = candET
-					recordExitedParent(child, candCT, candET)
+				if budgetExpired || deadlineExpired(deadline) {
+					budgetExpired = true
+					errSeq := pt.recordTimeoutErr(context.DeadlineExceeded)
+					if errSeq >= pt.enumErrSeq {
+						pt.enumErr = context.DeadlineExceeded
+						pt.enumErrSeq = errSeq
+					}
+					pt.recordBranchGapsAllWithSeqLocked(errSeq, context.DeadlineExceeded)
+					if firstErr == nil {
+						firstErr = context.DeadlineExceeded
+					}
 				} else {
-					aliveParents[child] = true
-				}
-				enqueueParent(child)
-			}
-			if aliveParents[cur] && branchClean && !budgetExpired && !deadlineExpired(deadline) {
-				coveredParents[cur] = true
-			}
-			// P1-3: Mark exited parent's post-exit rescan satisfied ONLY when
-			// cur was ALREADY confirmed dead BEFORE this snapshot started AND
-			// its branch was scanned cleanly without errors or budget expiry!
-			if exitedBeforeSnap[cur] && branchClean && !budgetExpired && !deadlineExpired(deadline) {
-				if life, ok := pt.exitedParents[cur]; ok {
-					life.postExitScanned = true
-					pt.exitedParents[cur] = life
-				}
-			}
-		}
-
-		// Check if any exited parent STILL requires a post-exit full Toolhelp
-		// rescan started strictly AFTER its exit (P1-3: after-table)!
-		needPostExitPass := false
-		if !budgetExpired && !deadlineExpired(deadline) {
-			for _, life := range pt.exitedParents {
-				if life.hasCT && life.hasExitTime && !life.postExitScanned {
-					needPostExitPass = true
-					break
-				}
-			}
-		}
-		if needPostExitPass {
-			pt.mu.Unlock()
-			continue
-		}
-
-		if budgetExpired || deadlineExpired(deadline) {
-			budgetExpired = true
-			errSeq := pt.recordTimeoutErr(context.DeadlineExceeded)
-			if errSeq >= pt.enumErrSeq {
-				pt.enumErr = context.DeadlineExceeded
-				pt.enumErrSeq = errSeq
-			}
-			pt.recordBranchGapsAllWithSeqLocked(errSeq, context.DeadlineExceeded)
-			if firstErr == nil {
-				firstErr = context.DeadlineExceeded
-			}
-		} else {
-			for coveredPID := range coveredParents {
-				if gap, exists := pt.branchGaps[coveredPID]; exists && scanStartSeq > gap.seq {
-					delete(pt.branchGaps, coveredPID)
-				}
-			}
-			if len(pt.branchGaps) == 0 && len(pt.unresolvedChildren) == 0 && !pt.hasUnscannedExitedParentLocked() {
-				if scanStartSeq > pt.enumErrSeq {
-					pt.enumErr = nil
-					pt.enumErrSeq = 0
-				}
-				if tRec := pt.loadTimeoutRec(); tRec != nil && scanStartSeq > tRec.seq {
-					pt.timeoutErr.CompareAndSwap(tRec, nil)
-				}
-				if !hadOpenOrCTErr && pt.enumErr == nil && pt.loadTimeoutRec() == nil {
-					pt.trackErr = nil
-				}
-			} else if firstErr == nil {
-				firstErr = pt.firstIncompleteErrLocked()
-			}
-		}
-		pt.mu.Unlock()
-		pt.handleMu.RUnlock()
-		break
-	}
-
-closeStale:
-	if len(staleHandles) > 0 {
-		if deadline.IsZero() {
-			pt.handleMu.Lock()
-			closeErr := pt.closeHandlesBounded(staleHandles, time.Time{})
-			pt.handleMu.Unlock()
-			if closeErr != nil && firstErr == nil {
-				firstErr = closeErr
-			}
-		} else if !pt.lockHandleExclusiveBounded(deadline) {
-			pt.recordTimeoutErr(context.DeadlineExceeded)
-			closeFn := winCloseHandleFn
-			hs := append([]syscall.Handle(nil), staleHandles...)
-			winBgWG.Add(1)
-			pt.bgCloseWG.Add(1)
-			go func() {
-				defer winBgWG.Done()
-				defer pt.bgCloseWG.Done()
-				pt.handleMu.Lock()
-				for _, h := range hs {
-					if h != 0 {
-						if cErr := closeFn(h); cErr != nil {
-							pt.recordBgCloseErr(fmt.Errorf("CloseHandle(0x%x): %w", uintptr(h), cErr))
+					for coveredPID := range coveredParents {
+						if gap, exists := pt.branchGaps[coveredPID]; exists && scanStartSeq > gap.seq {
+							delete(pt.branchGaps, coveredPID)
 						}
 					}
+					if len(pt.branchGaps) == 0 && len(pt.unresolvedChildren) == 0 && !pt.hasUnscannedExitedParentLocked() {
+						if scanStartSeq > pt.enumErrSeq {
+							pt.enumErr = nil
+							pt.enumErrSeq = 0
+						}
+						if tRec := pt.loadTimeoutRec(); tRec != nil && scanStartSeq > tRec.seq {
+							pt.timeoutErr.CompareAndSwap(tRec, nil)
+						}
+						if !hadOpenOrCTErr && pt.enumErr == nil && pt.loadTimeoutRec() == nil {
+							pt.trackErr = nil
+						}
+					} else if firstErr == nil {
+						firstErr = pt.firstIncompleteErrLocked()
+					}
 				}
-				pt.handleMu.Unlock()
+				completed = true
 			}()
-			if firstErr == nil {
-				firstErr = context.DeadlineExceeded
+			if aborted || completed {
+				return
 			}
-		} else {
-			closeErr := pt.closeHandlesBounded(staleHandles, deadline)
-			pt.handleMu.Unlock()
-			if closeErr != nil {
-				pt.recordTimeoutErr(closeErr)
-				if firstErr == nil {
-					firstErr = closeErr
+			if !needPostExitPass {
+				return
+			}
+		}
+
+		// P1-4: All 16 passes exhausted — record explicit error & gaps while defer
+		// guarantees handleMu.RUnlock() ALWAYS runs!
+		exhaustErr := errors.New("Windows descendant snapshot exceeded maximum post-exit rescan passes")
+		if pt.lockMuBounded(deadline) {
+			func() {
+				defer pt.mu.Unlock()
+				if !pt.closed && pt.job == 0 {
+					pt.recordBranchGapsAllLocked(exhaustErr)
+					if pt.trackErr == nil {
+						pt.trackErr = exhaustErr
+					}
 				}
+			}()
+		}
+		if firstErr == nil {
+			firstErr = exhaustErr
+		}
+	}()
+
+	if len(staleHandles) > 0 {
+		if closeErr := pt.releaseOwnedHandlesBounded(staleHandles, deadline); closeErr != nil {
+			pt.recordTimeoutErr(closeErr)
+			if firstErr == nil {
+				firstErr = closeErr
 			}
 		}
 	}
@@ -1920,21 +2207,26 @@ func (pt *ProcessTree) KillMainFastWithCode(exitCode uint32) (bool, error) {
 		rootCT    syscall.Filetime
 		hasRootCT bool
 		dupErr    error
+		closed    bool
 	)
-	pt.handleMu.RLock()
-	pt.mu.Lock()
-	if pt.closed {
-		pt.mu.Unlock()
-		pt.handleMu.RUnlock()
+	func() {
+		pt.handleMu.RLock()
+		defer pt.handleMu.RUnlock()
+		pt.mu.Lock()
+		defer pt.mu.Unlock()
+		if pt.closed {
+			closed = true
+			return
+		}
+		if pt.rootHandle != 0 {
+			dupRH, dupErr = dupWindowsHandle(pt.rootHandle)
+			rootCT = pt.rootCreateTime
+			hasRootCT = pt.hasRootCT
+		}
+	}()
+	if closed {
 		return false, nil
 	}
-	if pt.rootHandle != 0 {
-		dupRH, dupErr = dupWindowsHandle(pt.rootHandle)
-		rootCT = pt.rootCreateTime
-		hasRootCT = pt.hasRootCT
-	}
-	pt.mu.Unlock()
-	pt.handleMu.RUnlock()
 
 	if dupRH == 0 {
 		return false, dupErr
@@ -1991,14 +2283,14 @@ func dupWindowsHandle(h syscall.Handle) (syscall.Handle, error) {
 	return winDuplicateHandleFn(h)
 }
 
-func (pt *ProcessTree) waitHandleDeadUntil(h syscall.Handle, deadline time.Time) (AliveStatus, error) {
-	if h == 0 {
+func (pt *ProcessTree) waitHandleDeadUntil(oh *windowsOwnedHandle, deadline time.Time) (AliveStatus, error) {
+	if oh == nil || oh.h == 0 {
 		return ProcessDead, nil
 	}
 	if deadlineExpired(deadline) {
 		return ProcessUnknown, context.DeadlineExceeded
 	}
-	if st, err := pt.handleAliveStatusBounded(h, deadline); st != ProcessAlive {
+	if st, err := pt.handleAliveStatusBounded(oh, deadline); st != ProcessAlive {
 		if deadlineExpired(deadline) {
 			return ProcessUnknown, context.DeadlineExceeded
 		}
@@ -2015,7 +2307,7 @@ func (pt *ProcessTree) waitHandleDeadUntil(h syscall.Handle, deadline time.Time)
 	if ms == 0 {
 		ms = 1
 	}
-	state, err := pt.waitForSingleObjBounded(h, ms, deadline)
+	state, err := pt.waitForSingleObjBounded(oh, ms, deadline)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return ProcessUnknown, context.DeadlineExceeded
@@ -2078,8 +2370,8 @@ func terminateJobObjectRaw(job syscall.Handle, exitCode uint32) (bool, error) {
 	return false, callErr
 }
 
-func (pt *ProcessTree) waitJobDeadUntil(job syscall.Handle, deadline time.Time) (AliveStatus, error) {
-	if job == 0 {
+func (pt *ProcessTree) waitJobDeadUntil(job *windowsOwnedHandle, deadline time.Time) (AliveStatus, error) {
+	if job == nil || job.h == 0 {
 		return ProcessDead, nil
 	}
 	if deadlineExpired(deadline) {
@@ -2143,66 +2435,73 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 	if deadlineExpired(deadline) {
 		return false, context.DeadlineExceeded
 	}
-	if !pt.rlockHandleBounded(deadline) {
-		return false, context.DeadlineExceeded
-	}
-
 	var (
-		dupJob    syscall.Handle
-		dupRH     syscall.Handle
+		dupJob    *windowsOwnedHandle
+		dupRH     *windowsOwnedHandle
 		rootCT    syscall.Filetime
 		hasRootCT bool
 		hadJob    bool
 		dupErr    error
+		closed    bool
 	)
-	if !pt.lockMuBounded(deadline) {
-		pt.handleMu.RUnlock()
+	if !pt.rlockHandleBounded(deadline) {
 		return false, context.DeadlineExceeded
 	}
-	if pt.closed {
-		pt.mu.Unlock()
-		pt.handleMu.RUnlock()
+	lockOK := func() bool {
+		defer pt.handleMu.RUnlock()
+		if !pt.lockMuBounded(deadline) {
+			return false
+		}
+		defer pt.mu.Unlock()
+		if pt.closed {
+			closed = true
+			return true
+		}
+		if pt.job != 0 {
+			hadJob = true
+			if deadlineExpired(deadline) {
+				dupErr = context.DeadlineExceeded
+			} else {
+				var err error
+				dupJob, err = pt.dupHandleBounded(pt.ownedForRawLocked(pt.job, nil), deadline)
+				if err != nil {
+					dupErr = err
+				}
+			}
+		}
+		if pt.rootHandle != 0 {
+			if deadlineExpired(deadline) {
+				if dupErr == nil {
+					dupErr = context.DeadlineExceeded
+				}
+			} else {
+				var err error
+				dupRH, err = pt.dupHandleBounded(pt.ownedForRawLocked(pt.rootHandle, nil), deadline)
+				if err != nil && dupErr == nil {
+					dupErr = err
+				}
+				rootCT = pt.rootCreateTime
+				hasRootCT = pt.hasRootCT
+			}
+		}
+		return true
+	}()
+	if !lockOK {
+		return false, context.DeadlineExceeded
+	}
+	if closed {
 		return false, nil
 	}
-	if pt.job != 0 {
-		hadJob = true
-		if deadlineExpired(deadline) {
-			dupErr = context.DeadlineExceeded
-		} else {
-			var err error
-			dupJob, err = pt.dupHandleBounded(pt.job, deadline)
-			if err != nil {
-				dupErr = err
-			}
-		}
-	}
-	if pt.rootHandle != 0 {
-		if deadlineExpired(deadline) {
-			if dupErr == nil {
-				dupErr = context.DeadlineExceeded
-			}
-		} else {
-			var err error
-			dupRH, err = pt.dupHandleBounded(pt.rootHandle, deadline)
-			if err != nil && dupErr == nil {
-				dupErr = err
-			}
-			rootCT = pt.rootCreateTime
-			hasRootCT = pt.hasRootCT
-		}
-	}
-	pt.mu.Unlock()
-	pt.handleMu.RUnlock()
 
 	defer func() {
-		toClose := make([]syscall.Handle, 0, 2)
-		if dupJob != 0 {
+		toClose := make([]*windowsOwnedHandle, 0, 2)
+		if dupJob != nil {
 			toClose = append(toClose, dupJob)
 		}
-		if dupRH != 0 {
+		if dupRH != nil {
 			toClose = append(toClose, dupRH)
 		}
-		if closeErr := pt.closeHandlesBounded(toClose, deadline); closeErr != nil {
+		if closeErr := pt.releaseOwnedHandlesBounded(toClose, deadline); closeErr != nil {
 			if retErr == nil {
 				retErr = closeErr
 			} else {
@@ -2221,7 +2520,7 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 
 	mainWasAlive := false
 	var queryErr error
-	if dupRH != 0 {
+	if dupRH != nil {
 		st, stErr := pt.handleAliveStatusBounded(dupRH, deadline)
 		if deadlineExpired(deadline) {
 			return false, context.DeadlineExceeded
@@ -2241,7 +2540,7 @@ func (pt *ProcessTree) KillGroupFastBounded(exitCode uint32, timeout time.Durati
 		}
 	}
 
-	if dupJob != 0 {
+	if dupJob != nil {
 		if deadlineExpired(deadline) {
 			return mainWasAlive, context.DeadlineExceeded
 		}
@@ -2361,105 +2660,114 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 
 	var (
 		hadJob    bool
-		dupJob    syscall.Handle
+		dupJob    *windowsOwnedHandle
 		hadRoot   bool
-		dupRH     syscall.Handle
+		dupRH     *windowsOwnedHandle
 		rootCT    syscall.Filetime
 		hasRootCT bool
 		pid       int
 		seenVer   uint64
 		dupPinned []windowsPinnedProc
+		closed    bool
 	)
-	if !pt.lockMuBounded(deadline) {
-		pt.handleMu.RUnlock()
+	lockOK := func() bool {
+		defer pt.handleMu.RUnlock()
+		if !pt.lockMuBounded(deadline) {
+			return false
+		}
+		defer pt.mu.Unlock()
+		if pt.closed {
+			closed = true
+			return true
+		}
+		pid = pt.pid
+		seenVer = pt.descVersion
+		if pt.hasIncompleteTrackingLocked() {
+			hadUnknown = true
+			recordErr(pt.firstIncompleteErrLocked())
+		}
+		if pt.job != 0 {
+			hadJob = true
+			if deadlineExpired(deadline) {
+				hadUnknown = true
+				recordErr(context.DeadlineExceeded)
+			} else {
+				var err error
+				dupJob, err = pt.dupHandleBounded(pt.ownedForRawLocked(pt.job, nil), deadline)
+				if err != nil {
+					hadUnknown = true
+					recordErr(err)
+				}
+			}
+		}
+		if pt.rootHandle != 0 {
+			hadRoot = true
+			if deadlineExpired(deadline) {
+				hadUnknown = true
+				recordErr(context.DeadlineExceeded)
+			} else {
+				var err error
+				dupRH, err = pt.dupHandleBounded(pt.ownedForRawLocked(pt.rootHandle, nil), deadline)
+				if err != nil {
+					hadUnknown = true
+					recordErr(err)
+				}
+				rootCT = pt.rootCreateTime
+				hasRootCT = pt.hasRootCT
+			}
+		}
+		for _, p := range pt.descHandles {
+			if deadlineExpired(deadline) {
+				hadUnknown = true
+				recordErr(context.DeadlineExceeded)
+				break
+			}
+			dh, err := pt.dupHandleBounded(pt.ownedForRawLocked(p.handle, p.owned), deadline)
+			if err != nil {
+				hadUnknown = true
+				recordErr(err)
+				continue
+			}
+			dupPinned = append(dupPinned, windowsPinnedProc{handle: dh.h, owned: dh, createTime: p.createTime, hasCT: p.hasCT})
+			if deadlineExpired(deadline) {
+				hadUnknown = true
+				recordErr(context.DeadlineExceeded)
+				break
+			}
+		}
+		return true
+	}()
+	if !lockOK {
 		recordErr(context.DeadlineExceeded)
 		return false, firstErr
 	}
-	if pt.closed {
-		pt.mu.Unlock()
-		pt.handleMu.RUnlock()
+	if closed {
 		if deadlineExpired(deadline) {
 			recordErr(context.DeadlineExceeded)
 			return false, firstErr
 		}
 		return true, nil
 	}
-	pid = pt.pid
-	seenVer = pt.descVersion
-	if pt.hasIncompleteTrackingLocked() {
-		hadUnknown = true
-		recordErr(pt.firstIncompleteErrLocked())
-	}
-	if pt.job != 0 {
-		hadJob = true
-		if deadlineExpired(deadline) {
-			hadUnknown = true
-			recordErr(context.DeadlineExceeded)
-		} else {
-			var err error
-			dupJob, err = pt.dupHandleBounded(pt.job, deadline)
-			if err != nil {
-				hadUnknown = true
-				recordErr(err)
-			}
-		}
-	}
-	if pt.rootHandle != 0 {
-		hadRoot = true
-		if deadlineExpired(deadline) {
-			hadUnknown = true
-			recordErr(context.DeadlineExceeded)
-		} else {
-			var err error
-			dupRH, err = pt.dupHandleBounded(pt.rootHandle, deadline)
-			if err != nil {
-				hadUnknown = true
-				recordErr(err)
-			}
-			rootCT = pt.rootCreateTime
-			hasRootCT = pt.hasRootCT
-		}
-	}
-	for _, p := range pt.descHandles {
-		if deadlineExpired(deadline) {
-			hadUnknown = true
-			recordErr(context.DeadlineExceeded)
-			break
-		}
-		dh, err := pt.dupHandleBounded(p.handle, deadline)
-		if err != nil {
-			hadUnknown = true
-			recordErr(err)
-			continue
-		}
-		dupPinned = append(dupPinned, windowsPinnedProc{handle: dh, createTime: p.createTime, hasCT: p.hasCT})
-		if deadlineExpired(deadline) {
-			hadUnknown = true
-			recordErr(context.DeadlineExceeded)
-			break
-		}
-	}
-	pt.mu.Unlock()
-	pt.handleMu.RUnlock()
 
-	// P2-2 & P2-3: Close duplicated handles within the shared absolute deadline
-	// BEFORE finalizing the return values; if CloseHandle overruns deadline,
-	// offload remaining closes to background, save any close errors for
-	// subsequent Close(), and NEVER return confirmed=true!
+	// P2-1, P2-2 & P2-3: Release duplicated handles with last-user refcounted
+	// ownership within the shared absolute deadline BEFORE finalizing return
+	// values; any handle still borrowed by a timed-out async Win32 syscall is
+	// closed by that async goroutine when it returns (saving close errors for
+	// subsequent Close()) and NEVER closed prematurely while in use!
 	defer func() {
-		toClose := make([]syscall.Handle, 0, 2+len(dupPinned))
-		if dupJob != 0 {
+		toClose := make([]*windowsOwnedHandle, 0, 2+len(dupPinned))
+		if dupJob != nil {
 			toClose = append(toClose, dupJob)
 		}
-		if dupRH != 0 {
+		if dupRH != nil {
 			toClose = append(toClose, dupRH)
 		}
 		for _, p := range dupPinned {
-			if p.handle != 0 {
-				toClose = append(toClose, p.handle)
+			if p.owned != nil {
+				toClose = append(toClose, p.owned)
 			}
 		}
-		if closeErr := pt.closeHandlesBounded(toClose, deadline); closeErr != nil {
+		if closeErr := pt.releaseOwnedHandlesBounded(toClose, deadline); closeErr != nil {
 			confirmed = false
 			if retErr == nil {
 				retErr = closeErr
@@ -2480,7 +2788,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 	}
 
 	if hadJob {
-		if dupJob != 0 {
+		if dupJob != nil {
 			ok, callErr := pt.terminateJobObjectBounded(dupJob, 1, deadline)
 			if ok {
 				if deadlineExpired(deadline) {
@@ -2521,7 +2829,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 			}
 			recordErr(callErr)
 		}
-		if dupRH != 0 && !deadlineExpired(deadline) {
+		if dupRH != nil && !deadlineExpired(deadline) {
 			st, stErr := pt.handleAliveStatusBounded(dupRH, deadline)
 			recordErr(stErr)
 			if st == ProcessAlive && !deadlineExpired(deadline) {
@@ -2529,7 +2837,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 				recordErr(ctErr)
 				if ctErr == nil && matches && !deadlineExpired(deadline) {
 					_ = pt.terminateProcessBounded(dupRH, 1, deadline)
-					if dupJob != 0 && !deadlineExpired(deadline) {
+					if dupJob != nil && !deadlineExpired(deadline) {
 						if jst, jErr := pt.waitJobDeadUntil(dupJob, deadline); jst == ProcessDead && jErr == nil && !hadUnknown && firstErr == nil && !deadlineExpired(deadline) {
 							return true, nil
 						} else if jErr != nil {
@@ -2546,7 +2854,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 								if tkErr := taskkillTreeBounded(pid, rem); tkErr != nil {
 									return false, fmt.Errorf("Windows job termination failed (%v) and taskkill failed: %w", firstErr, tkErr)
 								}
-								if dupJob != 0 && !deadlineExpired(deadline) {
+								if dupJob != nil && !deadlineExpired(deadline) {
 									jst, jErr := pt.waitJobDeadUntil(dupJob, deadline)
 									recordErr(jErr)
 									if jst == ProcessDead && jErr == nil && !hadUnknown && firstErr == nil && !deadlineExpired(deadline) {
@@ -2561,7 +2869,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 				}
 			}
 		}
-		if dupJob == 0 {
+		if dupJob == nil {
 			if firstErr == nil {
 				firstErr = errors.New("Windows job handle duplication failed")
 			}
@@ -2593,7 +2901,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 		return false, firstErr
 	}
 	terminatedAny := false
-	if hadRoot && dupRH != 0 {
+	if hadRoot && dupRH != nil {
 		if deadlineExpired(deadline) {
 			hadUnknown = true
 			recordErr(context.DeadlineExceeded)
@@ -2629,7 +2937,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 		}
 	}
 	for _, p := range dupPinned {
-		if p.handle == 0 {
+		if p.owned == nil {
 			continue
 		}
 		if deadlineExpired(deadline) {
@@ -2637,7 +2945,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 			recordErr(context.DeadlineExceeded)
 			break
 		}
-		st, stErr := pt.handleAliveStatusBounded(p.handle, deadline)
+		st, stErr := pt.handleAliveStatusBounded(p.owned, deadline)
 		if deadlineExpired(deadline) {
 			hadUnknown = true
 			recordErr(context.DeadlineExceeded)
@@ -2649,7 +2957,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 			continue
 		}
 		if st == ProcessAlive {
-			matches, ctErr := pt.handleCreateTimeStatusBounded(p.handle, p.createTime, p.hasCT, deadline)
+			matches, ctErr := pt.handleCreateTimeStatusBounded(p.owned, p.createTime, p.hasCT, deadline)
 			if deadlineExpired(deadline) {
 				hadUnknown = true
 				recordErr(context.DeadlineExceeded)
@@ -2662,13 +2970,13 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 			}
 			if matches {
 				terminatedAny = true
-				if err := pt.terminateProcessBounded(p.handle, 1, deadline); err != nil {
+				if err := pt.terminateProcessBounded(p.owned, 1, deadline); err != nil {
 					if deadlineExpired(deadline) {
 						hadUnknown = true
 						recordErr(context.DeadlineExceeded)
 						break
 					}
-					if afterSt, afterErr := pt.handleAliveStatusBounded(p.handle, deadline); afterErr != nil || afterSt != ProcessDead {
+					if afterSt, afterErr := pt.handleAliveStatusBounded(p.owned, deadline); afterErr != nil || afterSt != ProcessDead {
 						recordErr(err)
 						recordErr(afterErr)
 					}
@@ -2679,7 +2987,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 
 	// Confirm actual exit of every owned duplicated handle strictly within deadline!
 	allDead := true
-	if hadRoot && dupRH != 0 {
+	if hadRoot && dupRH != nil {
 		if deadlineExpired(deadline) {
 			allDead = false
 			hadUnknown = true
@@ -2706,7 +3014,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 		}
 	}
 	for _, p := range dupPinned {
-		if p.handle == 0 {
+		if p.owned == nil {
 			continue
 		}
 		if deadlineExpired(deadline) {
@@ -2715,7 +3023,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 			recordErr(context.DeadlineExceeded)
 			break
 		}
-		matches, ctErr := pt.handleCreateTimeStatusBounded(p.handle, p.createTime, p.hasCT, deadline)
+		matches, ctErr := pt.handleCreateTimeStatusBounded(p.owned, p.createTime, p.hasCT, deadline)
 		if deadlineExpired(deadline) {
 			allDead = false
 			hadUnknown = true
@@ -2729,7 +3037,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 			continue
 		}
 		if matches {
-			if wst, wErr := pt.waitHandleDeadUntil(p.handle, deadline); wst != ProcessDead || wErr != nil || deadlineExpired(deadline) {
+			if wst, wErr := pt.waitHandleDeadUntil(p.owned, deadline); wst != ProcessDead || wErr != nil || deadlineExpired(deadline) {
 				allDead = false
 				if deadlineExpired(deadline) {
 					recordErr(context.DeadlineExceeded)
@@ -2739,11 +3047,35 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 		}
 	}
 
-	// P1-3: If any non-Job handle was terminated/transitioned to dead during
-	// this call, run a mandatory post-exit full Toolhelp rescan before
-	// returning confirmed=true so children spawned right before termination are
-	// never missed!
-	if allDead && !hadUnknown && firstErr == nil && terminatedAny && !deadlineExpired(deadline) {
+	// P1-3: Whenever ANY non-Job tracked parent (root OR known child) was
+	// terminated OR exited naturally after the initial snapshot (not yet
+	// postExitScanned!), run a mandatory post-exit full Toolhelp rescan BEFORE
+	// returning confirmed=true so children/grandchildren spawned right before
+	// exit are never missed!
+	needPostExit := terminatedAny
+	if allDead && !hadUnknown && firstErr == nil && !deadlineExpired(deadline) && !needPostExit {
+		if !pt.lockMuBounded(deadline) {
+			allDead = false
+			hadUnknown = true
+			recordErr(context.DeadlineExceeded)
+		} else {
+			func() {
+				defer pt.mu.Unlock()
+				if pt.closed {
+					return
+				}
+				if hadRoot {
+					if life, ok := pt.exitedParents[pid]; !ok || !life.postExitScanned {
+						needPostExit = true
+					}
+				}
+				if len(pt.descHandles) > 0 || pt.hasUnscannedExitedParentLocked() {
+					needPostExit = true
+				}
+			}()
+		}
+	}
+	if allDead && !hadUnknown && firstErr == nil && needPostExit && !deadlineExpired(deadline) {
 		if postErr := pt.snapshotDescendantsBounded(deadline); postErr != nil {
 			allDead = false
 			hadUnknown = true
@@ -2757,15 +3089,17 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (confirmed bo
 		hadUnknown = true
 		recordErr(context.DeadlineExceeded)
 	} else {
-		if !pt.closed && (pt.descVersion != seenVer || len(pt.descHandles) > 0) {
-			allDead = false
-			recordErr(errors.New("Windows descendant discovered after termination during KillBoundedConfirmed"))
-		}
-		if !pt.closed && pt.hasIncompleteTrackingLocked() {
-			hadUnknown = true
-			recordErr(pt.firstIncompleteErrLocked())
-		}
-		pt.mu.Unlock()
+		func() {
+			defer pt.mu.Unlock()
+			if !pt.closed && (pt.descVersion != seenVer || len(pt.descHandles) > 0) {
+				allDead = false
+				recordErr(errors.New("Windows descendant discovered after termination during KillBoundedConfirmed"))
+			}
+			if !pt.closed && pt.hasIncompleteTrackingLocked() {
+				hadUnknown = true
+				recordErr(pt.firstIncompleteErrLocked())
+			}
+		}()
 	}
 
 	if deadlineExpired(deadline) {
@@ -2807,42 +3141,58 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		}
 	}
 
-	// P2-C & P1-3: In non-Job fallback mode (unless initial root OpenProcess
-	// failed unrecoverably), ALWAYS run ONE bounded snapshot within the caller's
-	// deadline so children of an already-exited root/parent are discovered even
-	// when there was no prior error or prior snapshot, AND transient errors can
-	// recover when the parent is still alive!
-	shouldRescan := false
-	if pt.lockMuBounded(deadline) {
-		if !pt.closed && pt.job == 0 && !pt.unrecoverableRootAttach {
-			shouldRescan = pt.rootHandle != 0 ||
-				len(pt.descHandles) > 0 ||
-				len(pt.exitedParents) > 0 ||
-				pt.enumErr != nil ||
-				pt.trackErr != nil ||
-				len(pt.branchGaps) > 0 ||
-				len(pt.unresolvedChildren) > 0 ||
-				pt.loadTimeoutErr() != nil
+	// P2-C & P1-3: Loop so that if final Wait in aliveStatusRLocked discovers
+	// ANY tracked parent (root OR known child) transitioned from alive -> dead
+	// after the Toolhelp snapshot (not yet postExitScanned!), we loop back and
+	// execute a mandatory post-exit full Toolhelp rescan before returning Dead!
+	forceRescan := false
+	for pass := 0; pass < 16; pass++ {
+		shouldRescan := forceRescan
+		if !shouldRescan {
+			if !pt.lockMuBounded(deadline) {
+				return ProcessUnknown
+			}
+			func() {
+				defer pt.mu.Unlock()
+				if !pt.closed && pt.job == 0 && !pt.unrecoverableRootAttach {
+					shouldRescan = pt.rootHandle != 0 ||
+						len(pt.descHandles) > 0 ||
+						len(pt.exitedParents) > 0 ||
+						pt.enumErr != nil ||
+						pt.trackErr != nil ||
+						len(pt.branchGaps) > 0 ||
+						len(pt.unresolvedChildren) > 0 ||
+						pt.loadTimeoutErr() != nil
+				}
+			}()
 		}
-		pt.mu.Unlock()
-	} else {
-		return ProcessUnknown
-	}
-	if shouldRescan {
-		if deadlineExpired(deadline) {
-			return ProcessUnknown
+		if shouldRescan {
+			if deadlineExpired(deadline) {
+				return ProcessUnknown
+			}
+			_ = pt.snapshotDescendantsBounded(deadline)
+			if deadlineExpired(deadline) {
+				return ProcessUnknown
+			}
 		}
-		_ = pt.snapshotDescendantsBounded(deadline)
-		if deadlineExpired(deadline) {
-			return ProcessUnknown
-		}
-	}
 
-	if !pt.rlockHandleBounded(deadline) {
-		return ProcessUnknown
+		if !pt.rlockHandleBounded(deadline) {
+			return ProcessUnknown
+		}
+		st, needPostExit := func() (AliveStatus, bool) {
+			defer pt.handleMu.RUnlock()
+			return pt.aliveStatusRLocked(deadline)
+		}()
+		if needPostExit && !deadlineExpired(deadline) {
+			forceRescan = true
+			continue
+		}
+		if needPostExit {
+			return ProcessUnknown
+		}
+		return st
 	}
-	defer pt.handleMu.RUnlock()
-	return pt.aliveStatusRLocked(deadline)
+	return ProcessUnknown
 }
 
 // AliveStatus queries the Win32 Job Object's active process count or pinned,
@@ -2852,51 +3202,76 @@ func (pt *ProcessTree) AliveStatus() AliveStatus {
 	return pt.AliveStatusBounded(0)
 }
 
-func (pt *ProcessTree) aliveStatusRLocked(deadline time.Time) AliveStatus {
+func (pt *ProcessTree) aliveStatusRLocked(deadline time.Time) (AliveStatus, bool) {
 	if deadlineExpired(deadline) {
-		return ProcessUnknown
+		return ProcessUnknown, false
 	}
 	if !pt.lockMuBounded(deadline) {
-		return ProcessUnknown
+		return ProcessUnknown, false
 	}
-	if pt.closed {
-		pt.mu.Unlock()
-		if deadlineExpired(deadline) {
-			return ProcessUnknown
+	var (
+		closed          bool
+		job             *windowsOwnedHandle
+		rh              *windowsOwnedHandle
+		rootCT          syscall.Filetime
+		hasRootCT       bool
+		rootPostScanned bool
+		seenVer         uint64
+		incomplete      bool
+		pinned          []windowsPinnedProc
+	)
+	func() {
+		defer pt.mu.Unlock()
+		if pt.closed {
+			closed = true
+			return
 		}
-		return ProcessDead
+		job = pt.ownedForRawLocked(pt.job, nil)
+		rh = pt.ownedForRawLocked(pt.rootHandle, nil)
+		rootCT = pt.rootCreateTime
+		hasRootCT = pt.hasRootCT
+		if life, ok := pt.exitedParents[pt.pid]; ok && life.postExitScanned {
+			rootPostScanned = true
+		}
+		seenVer = pt.descVersion
+		incomplete = pt.hasIncompleteTrackingLocked()
+		pinned = make([]windowsPinnedProc, 0, len(pt.descHandles))
+		for d, p := range pt.descHandles {
+			pOwned := pt.ownedForRawLocked(p.handle, p.owned)
+			if p.owned != pOwned {
+				p.owned = pOwned
+				pt.descHandles[d] = p
+			}
+			pinned = append(pinned, p)
+		}
+	}()
+	if closed {
+		if deadlineExpired(deadline) {
+			return ProcessUnknown, false
+		}
+		return ProcessDead, false
 	}
-	job := pt.job
-	rh := pt.rootHandle
-	rootCT := pt.rootCreateTime
-	hasRootCT := pt.hasRootCT
-	seenVer := pt.descVersion
-	incomplete := pt.hasIncompleteTrackingLocked()
-	pinned := make([]windowsPinnedProc, 0, len(pt.descHandles))
-	for _, p := range pt.descHandles {
-		pinned = append(pinned, p)
-	}
-	pt.mu.Unlock()
 
 	if deadlineExpired(deadline) {
-		return ProcessUnknown
+		return ProcessUnknown, false
 	}
-	if job != 0 {
+	if job != nil {
 		st, _ := pt.queryJobAliveBounded(job, deadline)
 		if deadlineExpired(deadline) {
-			return ProcessUnknown
+			return ProcessUnknown, false
 		}
-		return st
+		return st, false
 	}
 
 	sawUnknown := incomplete
-	if rh != 0 {
+	needPostExit := false
+	if rh != nil {
 		if deadlineExpired(deadline) {
-			return ProcessUnknown
+			return ProcessUnknown, false
 		}
 		st, stErr := pt.handleAliveStatusBounded(rh, deadline)
 		if deadlineExpired(deadline) {
-			return ProcessUnknown
+			return ProcessUnknown, false
 		}
 		switch {
 		case stErr != nil || st == ProcessUnknown:
@@ -2904,53 +3279,70 @@ func (pt *ProcessTree) aliveStatusRLocked(deadline time.Time) AliveStatus {
 		case st == ProcessAlive:
 			matches, ctErr := pt.handleCreateTimeStatusBounded(rh, rootCT, hasRootCT, deadline)
 			if deadlineExpired(deadline) {
-				return ProcessUnknown
+				return ProcessUnknown, false
 			}
 			if ctErr != nil {
 				sawUnknown = true
 			} else if matches {
-				return ProcessAlive
+				return ProcessAlive, false
+			}
+		case st == ProcessDead:
+			// P1-3 (late-root): Final Wait discovered root exited AFTER the
+			// Toolhelp snapshot (not yet postExitScanned)! MUST rescan before Dead!
+			if !rootPostScanned {
+				needPostExit = true
 			}
 		}
 	}
 	for _, p := range pinned {
-		if p.handle == 0 {
+		if p.owned == nil {
 			continue
 		}
 		if deadlineExpired(deadline) {
-			return ProcessUnknown
+			return ProcessUnknown, false
 		}
-		st, stErr := pt.handleAliveStatusBounded(p.handle, deadline)
+		st, stErr := pt.handleAliveStatusBounded(p.owned, deadline)
 		if deadlineExpired(deadline) {
-			return ProcessUnknown
+			return ProcessUnknown, false
 		}
 		switch {
 		case stErr != nil || st == ProcessUnknown:
 			sawUnknown = true
 		case st == ProcessAlive:
-			matches, ctErr := pt.handleCreateTimeStatusBounded(p.handle, p.createTime, p.hasCT, deadline)
+			matches, ctErr := pt.handleCreateTimeStatusBounded(p.owned, p.createTime, p.hasCT, deadline)
 			if deadlineExpired(deadline) {
-				return ProcessUnknown
+				return ProcessUnknown, false
 			}
 			if ctErr != nil {
 				sawUnknown = true
 			} else if matches {
-				return ProcessAlive
+				return ProcessAlive, false
 			}
+		case st == ProcessDead:
+			// P1-3 (late-child): A previously live tracked child exited AFTER
+			// the Toolhelp snapshot -> MUST trigger a post-exit rescan to catch
+			// any late-spawned grandchild!
+			needPostExit = true
 		}
 	}
+	if needPostExit {
+		return ProcessUnknown, true
+	}
 	if sawUnknown {
-		return ProcessUnknown
+		return ProcessUnknown, false
 	}
 	if !pt.lockMuBounded(deadline) {
-		return ProcessUnknown
+		return ProcessUnknown, false
 	}
-	changed := !pt.closed && (pt.descVersion != seenVer || pt.hasIncompleteTrackingLocked())
-	pt.mu.Unlock()
+	var changed bool
+	func() {
+		defer pt.mu.Unlock()
+		changed = !pt.closed && (pt.descVersion != seenVer || pt.hasIncompleteTrackingLocked())
+	}()
 	if changed || deadlineExpired(deadline) {
-		return ProcessUnknown
+		return ProcessUnknown, false
 	}
-	return ProcessDead
+	return ProcessDead, false
 }
 
 // Alive reports whether the tracked process tree is alive or indeterminate.
@@ -2959,56 +3351,60 @@ func (pt *ProcessTree) Alive() bool {
 }
 
 // Close acquires handleMu.Lock() (waiting for any in-flight Win32 handle calls
-// to finish!), waits for any timed-out background ops/closes, closes all Win32
-// handles safely with zero UAF/race, and returns any saved post-timeout
-// background close errors (P1-4, P2-5, P2-2).
+// to finish!), releases tree-owned refcounted handles with last-user ownership,
+// waits for any timed-out background ops/closes, and returns any saved
+// post-timeout background close errors (P1-4, P2-1, P2-5, P2-2).
 func (pt *ProcessTree) Close() error {
 	if pt == nil {
 		return nil
 	}
-	pt.handleMu.Lock()
-	pt.mu.Lock()
-	if pt.closed {
-		pt.mu.Unlock()
-		pt.handleMu.Unlock()
+	var (
+		alreadyClosed bool
+		stolen        []*windowsOwnedHandle
+	)
+	func() {
+		pt.handleMu.Lock()
+		defer pt.handleMu.Unlock()
+		pt.mu.Lock()
+		defer pt.mu.Unlock()
+		if pt.closed {
+			alreadyClosed = true
+			return
+		}
+		pt.closed = true
+		if pt.job != 0 {
+			stolen = append(stolen, pt.ownedForRawLocked(pt.job, nil))
+			pt.job = 0
+		}
+		if pt.rootHandle != 0 {
+			stolen = append(stolen, pt.ownedForRawLocked(pt.rootHandle, nil))
+			pt.rootHandle = 0
+		}
+		for _, p := range pt.descHandles {
+			if p.handle != 0 {
+				stolen = append(stolen, pt.ownedForRawLocked(p.handle, p.owned))
+			}
+		}
+		pt.descHandles = nil
+		pt.rawOwned = nil
+	}()
+	if alreadyClosed {
 		pt.bgOpWG.Wait()
 		pt.bgCloseWG.Wait()
 		return pt.drainBgCloseErrs()
 	}
-	pt.closed = true
-	job := pt.job
-	pt.job = 0
-	rh := pt.rootHandle
-	pt.rootHandle = 0
-	handles := pt.descHandles
-	pt.descHandles = nil
-	pt.mu.Unlock()
-	pt.handleMu.Unlock()
 
-	// Wait OUTSIDE handleMu.Lock() for any timed-out background Win32 ops and
-	// offloaded closes to finish before closing the stolen handles (zero UAF
-	// and zero deadlock!).
+	// P2-1: Release owner refs on stolen handles; any handle still borrowed by a
+	// timed-out async Win32 syscall stays open until that async goroutine (last
+	// user!) finishes its syscall and closes it inside pt.bgOpWG!
+	var errs []error
+	if err := pt.releaseOwnedHandlesBounded(stolen, time.Time{}); err != nil {
+		errs = append(errs, err)
+	}
+	// Wait OUTSIDE handleMu.Lock() for all in-flight async ops and offloaded
+	// closes to finish (zero UAF, zero deadlock, and all async close errors collected!).
 	pt.bgOpWG.Wait()
 	pt.bgCloseWG.Wait()
-
-	var errs []error
-	if job != 0 {
-		if err := winCloseHandleFn(job); err != nil {
-			errs = append(errs, fmt.Errorf("CloseHandle(0x%x): %w", uintptr(job), err))
-		}
-	}
-	if rh != 0 {
-		if err := winCloseHandleFn(rh); err != nil {
-			errs = append(errs, fmt.Errorf("CloseHandle(0x%x): %w", uintptr(rh), err))
-		}
-	}
-	for _, p := range handles {
-		if p.handle != 0 {
-			if err := winCloseHandleFn(p.handle); err != nil {
-				errs = append(errs, fmt.Errorf("CloseHandle(0x%x): %w", uintptr(p.handle), err))
-			}
-		}
-	}
 	if bgErr := pt.drainBgCloseErrs(); bgErr != nil {
 		errs = append(errs, bgErr)
 	}

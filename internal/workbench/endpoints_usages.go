@@ -667,14 +667,14 @@ func endpointSubstringRuneIndices(target, query string) (int, []int, bool) {
 
 func (w *workbench) endpointsSearch(cx *core.Scope, search *actionSearch, query *core.Signal[string]) fileSearchResults {
 	results := newCommandResults(cx)
-	tree := search.project
-	if tree == nil || tree.endpoints == nil {
-		return results
-	}
 	tr := locales.For(cx)
 
 	// Trigger lazy off-engine endpoint indexing when Endpoints tab is opened or All query looks like an endpoint.
 	cx.Effect(func() {
+		tree := w.project.Get()
+		if tree == nil || tree.endpoints == nil {
+			return
+		}
 		mode := search.mode.Get()
 		q := query.Get()
 		if mode != endpointsScope && (mode != allScope || !looksLikeEndpointQuery(q)) {
@@ -686,9 +686,16 @@ func (w *workbench) endpointsSearch(cx *core.Scope, search *actionSearch, query 
 	})
 
 	cx.Effect(func() {
+		tree := w.project.Get()
 		mode := search.mode.Get()
 		q := query.Get()
 		dark := cx.Dark()
+		if tree == nil || tree.endpoints == nil {
+			results.loading.Set(false)
+			results.items.Set(nil)
+			results.meta.Set(nil)
+			return
+		}
 		if mode != endpointsScope && (mode != allScope || strings.TrimSpace(q) == "") {
 			results.loading.Set(false)
 			results.items.Set(nil)

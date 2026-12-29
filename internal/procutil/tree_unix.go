@@ -207,8 +207,9 @@ type unixOpaqueScanResult struct {
 }
 
 type trackedUnixDesc struct {
-	start       string
-	observedSeq uint64
+	start        string
+	startUnknown bool // P1-2: true when /proc/<pid>/stat returned EPERM/EACCES; NEVER treat as dead!
+	observedSeq  uint64
 }
 
 // PipeHasLiveWriter performs a zero-timeout synchronous POSIX poll on the read
@@ -341,6 +342,7 @@ type ProcessTree struct {
 	pgid                   int
 	rootStart              string
 	sessionToken           string
+	tokenRegistered        bool
 	descendants            map[int]trackedUnixDesc // pid -> (startTime, observedSeq)
 	descVersion            uint64                  // monotonic version bumped on every insert/update under mu
 	stdioOutR              *os.File                // registered active LSP stdout read end (not owned/closed by ProcessTree, P1-2)
@@ -874,8 +876,11 @@ func (pt *ProcessTree) recordDescendantLocked(pid int, start string, snapSeq uin
 	if isProtectedSelfOrParentPID(pid) || (pt != nil && pid == pt.pgid) {
 		return false
 	}
+	unknown := start == ""
 	if existing, exists := pt.descendants[pid]; exists {
-		if existing.start == start {
+		// P1-2: Never overwrite a previously known non-empty startTime with an
+		// empty/unreadable startTime from a transient stat=EPERM!
+		if !existing.startUnknown && existing.start != "" && unknown {
 			if snapSeq > existing.observedSeq {
 				existing.observedSeq = snapSeq
 				pt.descendants[pid] = existing
@@ -883,14 +888,22 @@ func (pt *ProcessTree) recordDescendantLocked(pid int, start string, snapSeq uin
 			}
 			return false
 		}
-		if existing.observedSeq < snapSeq {
-			pt.descendants[pid] = trackedUnixDesc{start: start, observedSeq: snapSeq}
+		if existing.start == start && existing.startUnknown == unknown {
+			if snapSeq > existing.observedSeq {
+				existing.observedSeq = snapSeq
+				pt.descendants[pid] = existing
+				pt.descVersion++
+			}
+			return false
+		}
+		if existing.observedSeq < snapSeq || (existing.startUnknown && !unknown) {
+			pt.descendants[pid] = trackedUnixDesc{start: start, startUnknown: unknown, observedSeq: snapSeq}
 			pt.descVersion++
 			return true
 		}
 		return false
 	}
-	pt.descendants[pid] = trackedUnixDesc{start: start, observedSeq: snapSeq}
+	pt.descendants[pid] = trackedUnixDesc{start: start, startUnknown: unknown, observedSeq: snapSeq}
 	pt.descVersion++
 	return true
 }
@@ -907,7 +920,18 @@ func (pt *ProcessTree) nextSeq() uint64 {
 // (kern.proc.pid / /proc/<pid>/stat) without a full process-table scan,
 // distinguishing confirmed dead/PID-reused from live or unverifiable EPERM (P1-01).
 func verifyDescendantAliveNow(pid int, wantStart string) AliveStatus {
-	if pid <= 1 || wantStart == "" {
+	return verifyDescendantAliveWithUnknown(pid, wantStart, false)
+}
+
+// verifyDescendantAliveWithUnknown handles BOTH known startTime records AND
+// P1-2 startUnknown records (where /proc/<pid>/stat returned EPERM/EACCES):
+// an empty startTime with startUnknown=true NEVER returns ProcessDead until
+// lookupUnixProc confirms ENOENT/ESRCH, zombie/dead state, or non-leader TID!
+func verifyDescendantAliveWithUnknown(pid int, wantStart string, startUnknown bool) AliveStatus {
+	if pid <= 1 {
+		return ProcessDead
+	}
+	if !startUnknown && wantStart == "" {
 		return ProcessDead
 	}
 	info, ok, err := lookupUnixProc(pid)
@@ -917,7 +941,13 @@ func verifyDescendantAliveNow(pid int, wantStart string) AliveStatus {
 		}
 		return ProcessUnknown
 	}
-	if !ok || info.start != wantStart {
+	if !ok {
+		return ProcessDead
+	}
+	if startUnknown {
+		return ProcessUnknown
+	}
+	if info.start != wantStart {
 		return ProcessDead
 	}
 	return ProcessAlive
@@ -946,11 +976,16 @@ func AttachProcessTreeWithOptions(cmd *exec.Cmd, sentinel *SentinelPipe, session
 	if info, ok, err := lookupUnixProc(cmd.Process.Pid); err == nil && ok {
 		rootStart = info.start
 	}
+	tok := strings.TrimSpace(sessionToken)
 	pt := &ProcessTree{
-		pgid:         cmd.Process.Pid,
-		rootStart:    rootStart,
-		sessionToken: strings.TrimSpace(sessionToken),
-		descendants:  make(map[int]trackedUnixDesc),
+		pgid:            cmd.Process.Pid,
+		rootStart:       rootStart,
+		sessionToken:    tok,
+		tokenRegistered: tok != "",
+		descendants:     make(map[int]trackedUnixDesc),
+	}
+	if tok != "" {
+		registerActiveSessionToken(tok)
 	}
 	if sentinel != nil {
 		if sentinel.w != nil {
@@ -1145,8 +1180,9 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 	}
 
 	type verifyCandidate struct {
-		pid   int
-		start string
+		pid          int
+		start        string
+		startUnknown bool
 	}
 	var toVerify []verifyCandidate
 
@@ -1158,7 +1194,7 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 		visited[pt.pgid] = struct{}{}
 	}
 	for d, rec := range pt.descendants {
-		if info, alive := procs[d]; alive && rec.start != "" && info.start == rec.start {
+		if info, alive := procs[d]; alive && !rec.startUnknown && rec.start != "" && info.start == rec.start {
 			if snapSeq > rec.observedSeq {
 				rec.observedSeq = snapSeq
 				pt.descendants[d] = rec
@@ -1171,9 +1207,9 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 			// P1-01: Older snapshot MUST NEVER erase a newer descendant observation!
 			continue
 		} else {
-			// P1-01: Do NOT blindly delete absent descendants — verify directly
-			// via per-PID kernel lookup outside pt.mu first!
-			toVerify = append(toVerify, verifyCandidate{pid: d, start: rec.start})
+			// P1-01 & P1-2: Do NOT blindly delete absent/startUnknown descendants —
+			// verify directly via per-PID kernel lookup outside pt.mu first!
+			toVerify = append(toVerify, verifyCandidate{pid: d, start: rec.start, startUnknown: rec.startUnknown})
 		}
 	}
 	selfPID := os.Getpid()
@@ -1208,14 +1244,14 @@ func (pt *ProcessTree) mergeSnapshot(snapSeq uint64, procs map[int]unixProcInfo,
 	if len(toVerify) > 0 {
 		var dead []verifyCandidate
 		for _, cand := range toVerify {
-			if verifyDescendantAliveNow(cand.pid, cand.start) == ProcessDead {
+			if verifyDescendantAliveWithUnknown(cand.pid, cand.start, cand.startUnknown) == ProcessDead {
 				dead = append(dead, cand)
 			}
 		}
 		if len(dead) > 0 {
 			pt.mu.Lock()
 			for _, cand := range dead {
-				if cur, ok := pt.descendants[cand.pid]; ok && cur.start == cand.start && cur.observedSeq <= snapSeq {
+				if cur, ok := pt.descendants[cand.pid]; ok && cur.start == cand.start && cur.startUnknown == cand.startUnknown && cur.observedSeq <= snapSeq {
 					delete(pt.descendants, cand.pid)
 				}
 			}
@@ -1577,8 +1613,23 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 					sawUnknown = true
 					return
 				}
-				if item.rec.start == "" {
-					checked[item.pid] = item.rec
+				if item.rec.startUnknown || item.rec.start == "" {
+					// P1-2: startTime was unreadable (stat=EPERM); never blindly
+					// signal or drop as dead — check kernel liveness and retain
+					// while EPERM persists!
+					if verifyDescendantAliveWithUnknown(item.pid, item.rec.start, true) == ProcessDead {
+						checked[item.pid] = item.rec
+						if item.rec.observedSeq <= seq {
+							pt.mu.Lock()
+							if cur, exists := pt.descendants[item.pid]; exists && cur == item.rec {
+								delete(pt.descendants, item.pid)
+							}
+							pt.mu.Unlock()
+						}
+					} else {
+						sawUnknown = true
+						checked[item.pid] = item.rec
+					}
 					continue
 				}
 				info, ok, lErr := lookupUnixProc(item.pid)
@@ -1639,6 +1690,21 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 				checked[pid] = rec
 				continue
 			}
+			if rec.startUnknown || rec.start == "" {
+				if verifyDescendantAliveWithUnknown(pid, rec.start, true) == ProcessDead {
+					checked[pid] = rec
+					if rec.observedSeq <= seq {
+						pt.mu.Lock()
+						if cur, exists := pt.descendants[pid]; exists && cur == rec {
+							delete(pt.descendants, pid)
+						}
+						pt.mu.Unlock()
+					}
+				} else {
+					checked[pid] = rec
+				}
+				continue
+			}
 			info, ok, lErr := lookupUnixProc(pid)
 			if lErr != nil {
 				checked[pid] = rec
@@ -1648,7 +1714,7 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 				checked[pid] = rec
 				if rec.observedSeq <= seq {
 					pt.mu.Lock()
-					if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
+					if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.startUnknown == rec.startUnknown && cur.observedSeq <= seq {
 						delete(pt.descendants, pid)
 					}
 					pt.mu.Unlock()
@@ -1699,12 +1765,12 @@ func (pt *ProcessTree) KillBoundedConfirmed(timeout time.Duration) (bool, error)
 			}
 		}
 		if !verified {
-			switch verifyDescendantAliveNow(pid, rec.start) {
+			switch verifyDescendantAliveWithUnknown(pid, rec.start, rec.startUnknown) {
 			case ProcessDead:
 				checked[pid] = rec
 				if rec.observedSeq <= seq {
 					pt.mu.Lock()
-					if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
+					if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.startUnknown == rec.startUnknown && cur.observedSeq <= seq {
 						delete(pt.descendants, pid)
 					}
 					pt.mu.Unlock()
@@ -1812,7 +1878,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	sawUnknown := false
 	verifiedDead := make(map[int]trackedUnixDesc, len(descs))
 	for pid, rec := range descs {
-		switch verifyDescendantAliveNow(pid, rec.start) {
+		switch verifyDescendantAliveWithUnknown(pid, rec.start, rec.startUnknown) {
 		case ProcessAlive:
 			return ProcessAlive
 		case ProcessUnknown:
@@ -1864,13 +1930,14 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			verifiedDead[pid] = rec
 			continue
 		}
-		if info, ok := liveProcs[pid]; ok && rec.start != "" && info.start == rec.start {
+		if info, ok := liveProcs[pid]; ok && !rec.startUnknown && rec.start != "" && info.start == rec.start {
 			return ProcessAlive
 		}
-		// P1-01: Re-verify directly via per-PID kernel lookup before deleting;
-		// never delete a newer observation or an unverifiable EPERM PID!
+		// P1-01 & P1-2: Re-verify directly via per-PID kernel lookup before deleting;
+		// never delete a newer observation, a startUnknown (stat=EPERM) entry, or
+		// an unverifiable EPERM PID!
 		if rec.observedSeq >= seq {
-			switch verifyDescendantAliveNow(pid, rec.start) {
+			switch verifyDescendantAliveWithUnknown(pid, rec.start, rec.startUnknown) {
 			case ProcessAlive:
 				return ProcessAlive
 			case ProcessUnknown:
@@ -1880,7 +1947,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			}
 			continue
 		}
-		switch verifyDescendantAliveNow(pid, rec.start) {
+		switch verifyDescendantAliveWithUnknown(pid, rec.start, rec.startUnknown) {
 		case ProcessAlive:
 			return ProcessAlive
 		case ProcessUnknown:
@@ -1888,7 +1955,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		case ProcessDead:
 			verifiedDead[pid] = rec
 			pt.mu.Lock()
-			if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.observedSeq <= seq {
+			if cur, exists := pt.descendants[pid]; exists && cur.start == rec.start && cur.startUnknown == rec.startUnknown && cur.observedSeq <= seq {
 				delete(pt.descendants, pid)
 			}
 			pt.mu.Unlock()
@@ -1899,6 +1966,9 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 	// opaque-env scanning so a just-killed child transitioning through do_exit()
 	// never ghosts into findProcsBySessionTokenWithOpaqueOS as an empty-env zombie!
 	for pid, deadRec := range verifiedDead {
+		if deadRec.startUnknown {
+			continue
+		}
 		if info, ok := liveProcs[pid]; ok && (deadRec.start == "" || info.start == deadRec.start) {
 			delete(liveProcs, pid)
 		}
@@ -1948,7 +2018,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 				if isProtectedSelfOrParentPID(pid) || pid == pt.pgid {
 					continue
 				}
-				if deadRec, isDead := verifiedDead[pid]; isDead && (deadRec.start == "" || start == "" || deadRec.start == start) {
+				if deadRec, isDead := verifiedDead[pid]; isDead && !deadRec.startUnknown && (deadRec.start == "" || start == "" || deadRec.start == start) {
 					continue
 				}
 				pt.opaqueCandidates[pid] = start
@@ -1956,6 +2026,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			pt.mu.Unlock()
 		}
 		if len(tokRes.matches) > 0 {
+			hasVerifiedAlive := false
 			pt.mu.Lock()
 			for pid, start := range tokRes.matches {
 				if !isProtectedSelfOrParentPID(pid) && pid != pt.pgid {
@@ -1964,10 +2035,19 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 					// A positively matched descendant is tracked/killed in pt.descendants,
 					// not an opaque candidate.
 					delete(pt.opaqueCandidates, pid)
+					if start != "" {
+						hasVerifiedAlive = true
+					} else {
+						// P1-2: stat=EPERM with valid environ token — retain identity
+						// with startUnknown=true and report ProcessUnknown!
+						sawUnknown = true
+					}
 				}
 			}
 			pt.mu.Unlock()
-			return ProcessAlive
+			if hasVerifiedAlive {
+				return ProcessAlive
+			}
 		}
 	}
 
@@ -1984,7 +2064,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 		if _, stillOpaque := tokRes.opaquePIDs[pid]; stillOpaque {
 			continue
 		}
-		if deadRec, isDead := verifiedDead[pid]; isDead && (deadRec.start == "" || start == "" || deadRec.start == start) {
+		if deadRec, isDead := verifiedDead[pid]; isDead && !deadRec.startUnknown && (deadRec.start == "" || start == "" || deadRec.start == start) {
 			pt.mu.Lock()
 			if curStart, ok := pt.opaqueCandidates[pid]; ok && curStart == start {
 				delete(pt.opaqueCandidates, pid)
@@ -1992,7 +2072,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			pt.mu.Unlock()
 			continue
 		}
-		if verifyDescendantAliveNow(pid, start) == ProcessDead {
+		if verifyDescendantAliveWithUnknown(pid, start, start == "") == ProcessDead {
 			pt.mu.Lock()
 			if curStart, ok := pt.opaqueCandidates[pid]; ok && curStart == start {
 				delete(pt.opaqueCandidates, pid)
@@ -2127,7 +2207,7 @@ func (pt *ProcessTree) AliveStatusBounded(timeout time.Duration) AliveStatus {
 			if !deadline.IsZero() && !time.Now().Before(deadline) {
 				return ProcessUnknown
 			}
-			switch verifyDescendantAliveNow(item.pid, item.rec.start) {
+			switch verifyDescendantAliveWithUnknown(item.pid, item.rec.start, item.rec.startUnknown) {
 			case ProcessAlive:
 				return ProcessAlive
 			case ProcessUnknown:
@@ -2164,7 +2244,15 @@ func (pt *ProcessTree) Close() error {
 	pt.sentinelR = nil
 	pt.stdioOutR = nil
 	pt.stdioInW = nil
+	unregTok := ""
+	if pt.tokenRegistered {
+		pt.tokenRegistered = false
+		unregTok = pt.sessionToken
+	}
 	pt.mu.Unlock()
+	if unregTok != "" {
+		unregisterActiveSessionToken(unregTok)
+	}
 	if r != nil {
 		return r.Close()
 	}

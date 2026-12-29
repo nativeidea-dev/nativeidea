@@ -107,14 +107,16 @@ type fileSearchResults struct {
 func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core.Signal[string],
 	includeNonProject *core.Signal[bool], fileSet *core.Signal[seFileSet], fileTypeFilter *core.Signal[string]) fileSearchResults {
 	results := newCommandResults(cx)
-	tree := search.project
-	if tree == nil {
-		return results
-	}
 	tr := locales.For(cx)
-	type fileIndex struct{ entries []workspace.FileEntry }
+	type fileIndex struct {
+		tree    *projectTree
+		entries []workspace.FileEntry
+	}
 	index := core.NewSignal(cx, (*fileIndex)(nil))
-	type extIndex struct{ entries []seExternalFileEntry }
+	type extIndex struct {
+		tree    *projectTree
+		entries []seExternalFileEntry
+	}
 	extFiles := core.NewSignal(cx, (*extIndex)(nil))
 
 	type matchedFile struct {
@@ -124,36 +126,55 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 		indices  []int
 	}
 	type fileMatches struct {
+		tree     *projectTree
 		entries  []matchedFile
 		location *editor.Position
 		recent   bool
 	}
 	matches := core.NewSignal(cx, (*fileMatches)(nil))
 
-	// Load project file index once per dialog open.
+	// P2-4: Load project file index per active project, evicting & rebuilding on same-window project switch.
+	var fileIndexGen uint64
 	cx.Effect(func() {
-		if mode := search.mode.Get(); mode != allScope && mode != filesScope || index.Get() != nil {
+		tree := w.project.Get()
+		mode := search.mode.Get()
+		if tree == nil {
+			fileIndexGen++
+			index.Set(nil)
+			results.loading.Set(false)
 			return
 		}
+		if cur := index.GetUntracked(); cur != nil && cur.tree != tree {
+			fileIndexGen++
+			index.Set(nil)
+		}
+		if mode != allScope && mode != filesScope {
+			return
+		}
+		if cur := index.GetUntracked(); cur != nil && cur.tree == tree {
+			return
+		}
+		fileIndexGen++
+		myGen := fileIndexGen
 		ctx := cx.Context()
 		results.loading.Set(true)
 		go func() {
 			entries, err := tree.root.FileIndex(ctx)
 			cx.Post(func() {
-				if ctx.Err() != nil || w.project.Get() != tree {
+				if ctx.Err() != nil || fileIndexGen != myGen || w.project.GetUntracked() != tree {
 					return
 				}
 				if err != nil {
 					results.err.Set(locales.FileSearchFailed(cx, w.reason(err)))
 				}
-				index.Set(&fileIndex{entries})
+				index.Set(&fileIndex{tree: tree, entries: entries})
 				results.loading.Set(false)
 			})
 		}()
 	})
 
 	// Lazily load external library files when Include non-project items is toggled on,
-	// and cancel any in-flight external walk immediately if toggled back off.
+	// and cancel any in-flight external walk immediately if toggled back off or project switches.
 	// P2-1: Never `defer cancel()` inside the worker goroutine before cx.Post
 	// consumes the results; keep scanCtx alive until superseded, toggled off, or closed!
 	var extScanGen uint64
@@ -166,9 +187,18 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 		}
 	})
 	cx.Effect(func() {
+		tree := w.project.Get()
 		mode := search.mode.Get()
 		on := includeNonProject.Get()
-		if !on {
+		if cur := extFiles.GetUntracked(); cur != nil && cur.tree != tree {
+			extScanGen++
+			if cancelExtScan != nil {
+				cancelExtScan()
+				cancelExtScan = nil
+			}
+			extFiles.Set(nil)
+		}
+		if !on || tree == nil {
 			extScanGen++
 			if cancelExtScan != nil {
 				cancelExtScan()
@@ -176,12 +206,15 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 			}
 			return
 		}
-		if (mode != allScope && mode != filesScope) || extFiles.Get() != nil {
+		if mode != allScope && mode != filesScope {
+			return
+		}
+		if cur := extFiles.GetUntracked(); cur != nil && cur.tree == tree {
 			return
 		}
 		roots := tree.externalLibraryRoots()
 		if len(roots) == 0 {
-			extFiles.Set(&extIndex{})
+			extFiles.Set(&extIndex{tree: tree})
 			return
 		}
 		extScanGen++
@@ -204,10 +237,10 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 				return
 			}
 			cx.Post(func() {
-				if cx.Disposed() || extScanGen != myGen || scanCtx.Err() != nil || !includeNonProject.GetUntracked() || w.project.Get() != tree {
+				if cx.Disposed() || extScanGen != myGen || scanCtx.Err() != nil || !includeNonProject.GetUntracked() || w.project.GetUntracked() != tree {
 					return
 				}
-				extFiles.Set(&extIndex{entries: entries})
+				extFiles.Set(&extIndex{tree: tree, entries: entries})
 				if extScanGen == myGen && cancelExtScan != nil {
 					cancelExtScan()
 					cancelExtScan = nil
@@ -216,15 +249,20 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 		}()
 	})
 
-	// Match files when query, scope, filter, or index changes.
+	// Match files when query, scope, filter, project, or index changes.
 	cx.Effect(func() {
+		tree := w.project.Get()
+		if tree == nil {
+			matches.Set(nil)
+			return
+		}
 		mode := search.mode.Get()
 		if mode != allScope && mode != filesScope {
 			return
 		}
 		rawQuery := query.Get()
 		if _, isSlash := parseSlashQuery(rawQuery); isSlash {
-			matches.Set(&fileMatches{})
+			matches.Set(&fileMatches{tree: tree})
 			return
 		}
 		nonProj := includeNonProject.Get()
@@ -284,18 +322,18 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 					break
 				}
 			}
-			matches.Set(&fileMatches{entries: entries, location: location, recent: true})
+			matches.Set(&fileMatches{tree: tree, entries: entries, location: location, recent: true})
 			return
 		}
 
 		files := index.Get()
-		if files == nil {
+		if files == nil || files.tree != tree {
 			matches.Set(nil)
 			return
 		}
 		var extList []seExternalFileEntry
 		if nonProj {
-			if ef := extFiles.Get(); ef != nil {
+			if ef := extFiles.Get(); ef != nil && ef.tree == tree {
 				extList = ef.entries
 			}
 		}
@@ -383,16 +421,17 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 				out[i] = f.item
 			}
 			cx.Post(func() {
-				if ctx.Err() == nil && w.project.Get() == tree {
-					matches.Set(&fileMatches{entries: out, location: location})
+				if ctx.Err() == nil && w.project.GetUntracked() == tree {
+					matches.Set(&fileMatches{tree: tree, entries: out, location: location})
 				}
 			})
 		}()
 	})
 
 	cx.Effect(func() {
+		tree := w.project.Get()
 		found := matches.Get()
-		if found == nil {
+		if tree == nil || found == nil || found.tree != tree {
 			results.items.Set(nil)
 			results.meta.Set(nil)
 			return

@@ -5,6 +5,7 @@ package procutil
 import (
 	"bytes"
 	"encoding/binary"
+	"os/exec"
 	"testing"
 )
 
@@ -112,5 +113,22 @@ func TestParseDarwinProcArgs2EnvRejectsTruncatedAndMalformedBuffers(t *testing.T
 				t.Fatalf("parseDarwinProcArgs2Env(%s) returned ok=true (envp=%v), want ok=false", tc.name, envp)
 			}
 		})
+	}
+}
+
+func TestDarwinPlatformBinaryFilterPreservesPOSIXSleep(t *testing.T) {
+	cmd := exec.Command("/bin/sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start /bin/sleep: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	if darwinProcessIsSandboxed(cmd.Process.Pid) {
+		t.Fatal("expected /bin/sleep not to be Seatbelt-sandboxed")
+	}
+	if darwinIsAppleEntitledRestrictedPlatformBinary(cmd.Process.Pid, 1) {
+		t.Fatal("expected /bin/sleep NOT to be excluded by darwinIsAppleEntitledRestrictedPlatformBinary")
 	}
 }

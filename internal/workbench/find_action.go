@@ -593,6 +593,12 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 		}
 	}
 
+	// P2-4: Keep search.project synced whenever the active project switches in
+	// the same window so navigation/open-result actions always target the current project.
+	cx.Effect(func() {
+		search.project = w.project.Get()
+	})
+
 	files := w.fileSearch(cx, search, query, includeNonProject, fileSet, fileTypeFilter)
 	symbols := w.goSymbolSearch(cx, search, query, includeNonProject, fileSet, symbolKindFilter)
 	text := w.everywhereTextSearch(cx, search, query, textCase, textWords, textRegex, textMask, includeNonProject, fileSet)
@@ -608,7 +614,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 		mode := search.mode.Get()
 		q := query.Get()
 		dark := cx.Dark()
-		hasProject := search.project != nil
+		hasProject := w.project.Get() != nil
 
 		merge := func(dst *[]base.CommandItem, dstMeta map[string]seItemMeta, items []base.CommandItem, meta map[string]seItemMeta, seen map[string]bool) {
 			for _, it := range items {

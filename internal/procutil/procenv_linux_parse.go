@@ -94,6 +94,11 @@ func classifyLinuxProcLookup(pid int, statusBytes []byte, statusErr error, statB
 		// Confirmed non-leader thread (Tgid != pid) or malformed status.
 		return linuxProcStatParsed{}, false, nil
 	}
+	if parseLinuxStatusDead(statusBytes) {
+		// Confirmed zombie ('Z') or dead ('X') in /proc/<pid>/status even if
+		// /proc/<pid>/stat returned EPERM (P1-2).
+		return linuxProcStatParsed{}, false, nil
+	}
 	if statErr != nil {
 		if isLinuxNotExistErr(statErr) {
 			return linuxProcStatParsed{}, false, nil
@@ -116,6 +121,18 @@ func parseLinuxStatusTGID(statusBytes []byte) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// parseLinuxStatusDead reports whether Linux /proc/<pid>/status indicates a
+// zombie ('Z') or dead ('X') process state.
+func parseLinuxStatusDead(statusBytes []byte) bool {
+	for _, line := range bytes.Split(statusBytes, []byte{'\n'}) {
+		if bytes.HasPrefix(line, []byte("State:")) {
+			s := strings.TrimSpace(string(line[len("State:"):]))
+			return strings.HasPrefix(s, "Z") || strings.HasPrefix(s, "X")
+		}
+	}
+	return false
 }
 
 // parseLinuxFDInfoPeerAccessMode parses Linux /proc/<pid>/fdinfo/<fd> contents
@@ -191,13 +208,18 @@ func linuxEnvironHasExact(envBytes, needle []byte) bool {
 	return false
 }
 
-// linuxEnvironHasOtherSessionToken reports whether envBytes contains a NON-EMPTY
-// NATIVEIDEA_TOOL_SESSION_ID value (excluding empty `NATIVEIDEA_TOOL_SESSION_ID=`,
-// P1-1!).
-func linuxEnvironHasOtherSessionToken(envBytes, prefix []byte) bool {
+// linuxEnvironHasRegisteredOtherSessionToken reports whether envBytes contains
+// a NATIVEIDEA_TOOL_SESSION_ID value actively registered to another NativeIDEA
+// ProcessTree in this process (P1-1). Arbitrary/unregistered values (e.g.
+// `cleared` or empty `=`) return false!
+func linuxEnvironHasRegisteredOtherSessionToken(envBytes, prefix []byte, selfToken string, isOtherRegistered func(candidate, self string) bool) bool {
+	if isOtherRegistered == nil {
+		return false
+	}
 	for _, entry := range bytes.Split(envBytes, []byte{0}) {
 		if bytes.HasPrefix(entry, prefix) {
-			if len(bytes.TrimSpace(entry[len(prefix):])) > 0 {
+			val := strings.TrimSpace(string(entry[len(prefix):]))
+			if isOtherRegistered(val, selfToken) {
 				return true
 			}
 		}
@@ -205,12 +227,17 @@ func linuxEnvironHasOtherSessionToken(envBytes, prefix []byte) bool {
 	return false
 }
 
-// linuxEnvironHasEmptySessionKey reports whether envBytes explicitly carries an
-// empty `NATIVEIDEA_TOOL_SESSION_ID=` entry (scrubbed/cleared value, P1-1).
-func linuxEnvironHasEmptySessionKey(envBytes, prefix []byte) bool {
+// linuxEnvironHasUnregisteredSessionKey reports whether envBytes carries a
+// NATIVEIDEA_TOOL_SESSION_ID entry whose value is neither selfToken nor any
+// actively registered sibling NativeIDEA session token (catching both empty
+// `NATIVEIDEA_TOOL_SESSION_ID=` and tampered values like `=cleared`, P1-1!).
+func linuxEnvironHasUnregisteredSessionKey(envBytes, prefix []byte, selfToken string, isOtherRegistered func(candidate, self string) bool) bool {
 	for _, entry := range bytes.Split(envBytes, []byte{0}) {
-		if bytes.HasPrefix(entry, prefix) && len(bytes.TrimSpace(entry[len(prefix):])) == 0 {
-			return true
+		if bytes.HasPrefix(entry, prefix) {
+			val := strings.TrimSpace(string(entry[len(prefix):]))
+			if val == "" || (val != selfToken && (isOtherRegistered == nil || !isOtherRegistered(val, selfToken))) {
+				return true
+			}
 		}
 	}
 	return false
@@ -281,15 +308,21 @@ func isLinuxDetachedOrSubreaperCandidate(info linuxProcStatParsed, procs map[int
 // isLinuxEnvironOpaque reports whether a live same-UID non-matching process
 // started at/after root cannot be ruled out as a stripped/opaque detached
 // descendant during no-kqueue handoff verification:
-//   - Empty `NATIVEIDEA_TOOL_SESSION_ID=` value (ALWAYS opaque regardless of PPID, P1-1!),
+//   - Empty or unregistered `NATIVEIDEA_TOOL_SESSION_ID=<val>` (ALWAYS opaque
+//     regardless of PPID, P1-1!),
 //   - Unreadable /proc/<pid>/environ (EACCES/EPERM/other non-ENOENT error),
 //   - Completely empty/scrubbed environ (e.g. os.execve(..., {})), or
-//   - Detached/orphan/subreaper process lacking any non-empty NativeIDEA session token.
+//   - Detached/orphan/subreaper process lacking an actively registered sibling
+//     NativeIDEA session token.
 func isLinuxEnvironOpaque(envBytes []byte, envErr error, isOrphan bool, sessionKeyPrefix []byte, procStart, rootStart string) bool {
+	return isLinuxEnvironOpaqueWithRegistry(envBytes, envErr, isOrphan, sessionKeyPrefix, "", procStart, rootStart, isRegisteredOtherSessionToken)
+}
+
+func isLinuxEnvironOpaqueWithRegistry(envBytes []byte, envErr error, isOrphan bool, sessionKeyPrefix []byte, selfToken, procStart, rootStart string, isOtherRegistered func(candidate, self string) bool) bool {
 	if !linuxStartAtOrAfterRoot(procStart, rootStart) {
 		return false
 	}
-	if envErr == nil && linuxEnvironHasEmptySessionKey(envBytes, sessionKeyPrefix) {
+	if envErr == nil && linuxEnvironHasUnregisteredSessionKey(envBytes, sessionKeyPrefix, selfToken, isOtherRegistered) {
 		return true
 	}
 	if !isOrphan {
@@ -301,7 +334,7 @@ func isLinuxEnvironOpaque(envBytes []byte, envErr error, isOrphan bool, sessionK
 	if len(bytes.Trim(envBytes, "\x00")) == 0 {
 		return true
 	}
-	if !linuxEnvironHasOtherSessionToken(envBytes, sessionKeyPrefix) {
+	if !linuxEnvironHasRegisteredOtherSessionToken(envBytes, sessionKeyPrefix, selfToken, isOtherRegistered) {
 		return true
 	}
 	return false

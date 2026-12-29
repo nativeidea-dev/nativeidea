@@ -246,6 +246,9 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 			active.running.Set(false)
 		}
 		tree.goService.Set(nil)
+		if tree.goReadyGen != nil {
+			tree.goReadyGen.Set(0)
+		}
 		if tree.goSessionGen != nil {
 			tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
 		}

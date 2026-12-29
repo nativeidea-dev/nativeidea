@@ -482,3 +482,129 @@ func TestNineteenLinuxOpaqueEnvironDetection(t *testing.T) {
 		}
 	})
 }
+
+type fakeProcDirEntry struct {
+	name string
+}
+
+func (f fakeProcDirEntry) Name() string               { return f.name }
+func (f fakeProcDirEntry) IsDir() bool                { return true }
+func (f fakeProcDirEntry) Type() os.FileMode          { return os.ModeDir }
+func (f fakeProcDirEntry) Info() (os.FileInfo, error) { return nil, nil }
+
+// TestTwentyOneLifecycle verifies P1-2:
+// When /proc/<pid>/stat consistently returns EPERM while /proc/<pid>/environ
+// holds our valid session token, repeated AliveStatus() queries MUST return
+// ProcessUnknown every single time (NEVER ProcessDead, identity retained with
+// startUnknown=true!) until /proc/<pid> transitions to ENOENT or confirmed zombie!
+func TestTwentyOneLifecycle(t *testing.T) {
+	t.Run("stat-and-key", func(t *testing.T) {
+		origProcDir := linuxReadProcDirFn
+		origStatus := linuxReadStatusFn
+		origStat := linuxReadStatFn
+		origStatUID := linuxStatProcUIDFn
+		origEnv := linuxReadEnvironFn
+		t.Cleanup(func() {
+			linuxReadProcDirFn = origProcDir
+			linuxReadStatusFn = origStatus
+			linuxReadStatFn = origStat
+			linuxStatProcUIDFn = origStatUID
+			linuxReadEnvironFn = origEnv
+		})
+
+		const (
+			rootPID   = 920000
+			targetPID = 920001
+			tok       = "tok-round21-stat-eperm"
+		)
+		selfUID := uint32(os.Getuid())
+		var targetPhase int // 0 = stat EPERM + valid token; 1 = ENOENT; 2 = zombie in status
+
+		linuxReadProcDirFn = func() ([]os.DirEntry, error) {
+			if targetPhase == 1 {
+				return nil, nil
+			}
+			return []os.DirEntry{fakeProcDirEntry{name: strconv.Itoa(targetPID)}}, nil
+		}
+		linuxReadStatusFn = func(pid int) ([]byte, error) {
+			if pid != targetPID {
+				return nil, os.ErrNotExist
+			}
+			switch targetPhase {
+			case 0:
+				return []byte(fmt.Sprintf("Name:\tworker\nState:\tS (sleeping)\nTgid:\t%d\nPid:\t%d\n", targetPID, targetPID)), nil
+			case 2:
+				return []byte(fmt.Sprintf("Name:\tworker\nState:\tZ (zombie)\nTgid:\t%d\nPid:\t%d\n", targetPID, targetPID)), nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		}
+		linuxReadStatFn = func(pid int) ([]byte, error) {
+			if pid == targetPID && targetPhase != 1 {
+				return nil, syscall.EPERM
+			}
+			return nil, os.ErrNotExist
+		}
+		linuxStatProcUIDFn = func(pid int) (uint32, bool, error) {
+			if pid == targetPID && targetPhase != 1 {
+				return selfUID, true, nil
+			}
+			return 0, false, nil
+		}
+		linuxReadEnvironFn = func(pid int) ([]byte, error) {
+			if pid == targetPID && targetPhase == 0 {
+				return []byte("PATH=/usr/bin\x00" + SessionEnvKey + "=" + tok + "\x00"), nil
+			}
+			return nil, os.ErrNotExist
+		}
+
+		unreg := RegisterActiveSessionTokenForTest(tok)
+		defer unreg()
+
+		pt := &ProcessTree{
+			pgid:         rootPID,
+			rootStart:    "20000",
+			sessionToken: tok,
+			descendants:  make(map[int]trackedUnixDesc),
+		}
+
+		// 5 consecutive queries while stat=EPERM + valid environ token:
+		// EVERY query MUST return ProcessUnknown (NEVER ProcessDead!) and
+		// retain targetPID with startUnknown=true!
+		for i := 1; i <= 5; i++ {
+			st := pt.AliveStatus()
+			if st != ProcessUnknown {
+				t.Fatalf("query #%d with stat=EPERM + valid token: got %v, want ProcessUnknown", i, st)
+			}
+			pt.mu.Lock()
+			rec, ok := pt.descendants[targetPID]
+			pt.mu.Unlock()
+			if !ok || !rec.startUnknown {
+				t.Fatalf("query #%d: expected targetPID retained with startUnknown=true, got (%+v, %v)", i, rec, ok)
+			}
+		}
+
+		// Transition to confirmed zombie ('Z' in status while stat still EPERM)
+		// -> MUST cleanly report ProcessDead and remove targetPID!
+		targetPhase = 2
+		if st := pt.AliveStatus(); st != ProcessDead {
+			t.Fatalf("after zombie transition: got %v, want ProcessDead", st)
+		}
+		pt.mu.Lock()
+		_, stillTracked := pt.descendants[targetPID]
+		pt.mu.Unlock()
+		if stillTracked {
+			t.Fatal("expected targetPID deleted after zombie transition")
+		}
+
+		// Repeat starting from phase 0, then transition to ENOENT -> ProcessDead!
+		targetPhase = 0
+		if st := pt.AliveStatus(); st != ProcessUnknown {
+			t.Fatalf("re-acquire with stat=EPERM: got %v, want ProcessUnknown", st)
+		}
+		targetPhase = 1
+		if st := pt.AliveStatus(); st != ProcessDead {
+			t.Fatalf("after ENOENT transition: got %v, want ProcessDead", st)
+		}
+	})
+}
