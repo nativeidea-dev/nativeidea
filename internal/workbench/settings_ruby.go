@@ -330,8 +330,7 @@ func (w *workbench) rubySettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		return core.Text{
 			TestID:      "settings.ruby.projectHint",
 			ContentFunc: hintText,
-			Style:       core.Style{FontSize: labelSize},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 		}
 	}}
 

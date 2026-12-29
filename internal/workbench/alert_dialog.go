@@ -139,8 +139,8 @@ func (w *workbench) alertDialogView(cx *core.Scope) core.Node {
 	}
 
 	return base.Dialog{
-		TestID:                 workbenchAlertDialogID,
-		Role:                   core.RoleAlertDialog,
+		TestID: workbenchAlertDialogID,
+		Role:   core.RoleAlertDialog,
 		LabelFunc: func() string {
 			if req := w.alertDialog.Get(); req != nil {
 				return req.title
@@ -221,8 +221,7 @@ func (w *workbench) alertDialogView(cx *core.Scope) core.Node {
 					Content:    req.title,
 					Role:       core.RoleHeader,
 					Selectable: core.SelectableOn,
-					Style:      core.Style{FontWeight: ui.Semibold, FontSize: bodySize + 1, LineHeightEm: 1.35},
-					StyleFunc:  ui.Colored(role(cx, "strong")),
+					Style:      core.Style{FontWeight: ui.Semibold, FontSize: bodySize + 1, LineHeightEm: 1.35, Color: core.ThemeColor("strong")},
 				},
 			}
 			if req.message != "" {
@@ -230,8 +229,7 @@ func (w *workbench) alertDialogView(cx *core.Scope) core.Node {
 					TestID:     workbenchAlertMessageID,
 					Content:    req.message,
 					Selectable: core.SelectableOn,
-					Style:      core.Style{FontSize: bodySize, LineHeightEm: 1.45},
-					StyleFunc:  ui.Colored(role(cx, "secondary")),
+					Style:      core.Style{FontSize: bodySize, LineHeightEm: 1.45, Color: core.ThemeColor("secondary")},
 				})
 			}
 

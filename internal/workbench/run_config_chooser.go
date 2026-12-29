@@ -297,8 +297,8 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 			caption = tr.Debug
 		}
 		overlay.Children = append(overlay.Children, core.Text{ContentFunc: caption,
-			Style:     core.Style{Padding: core.Edges{Left: 10, Top: 6}, FontWeight: ui.Medium},
-			StyleFunc: ui.Colored(role(cx, "secondary"))})
+			Style: core.Style{Padding: core.Edges{Left: 10, Top: 6}, FontWeight: ui.Medium, Color: core.ThemeColor("secondary")},
+		})
 	}
 	listboxRef := new(core.Ref)
 	optionRefs := newActiveRefTracker(cx)
@@ -325,12 +325,11 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 					if item().section {
 						if item().label == "" {
 							return core.View{Style: core.Style{Height: core.Pt(9), JustifyContent: core.JustifyCenter,
-								Padding: core.Symmetric(0, 10)}, Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(1)},
-								StyleFunc: ui.Filled(role(cx, "popupBorder"))}}}
+								Padding: core.Symmetric(0, 10)}, Children: []core.Node{core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("popupBorder")}}}}
 						}
 						return core.Text{ContentFunc: func() string { return item().label },
-							Style:     core.Style{Height: core.Pt(w.metrics().row), Padding: core.Edges{Top: 4, Left: 12}, FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "textMuted"))}
+							Style: core.Style{Height: core.Pt(w.metrics().row), Padding: core.Edges{Top: 4, Left: 12}, FontSize: labelSize, Color: core.ColorTextMuted},
+						}
 					}
 					return w.runChooserOption(cx, tree, item, func() bool { return activeRow().id == item().id },
 						func() { active.Set(item().id) }, func(executor runChooserMode) { activate(item(), executor) }, mode, edit, optionRefs)
@@ -342,8 +341,8 @@ func (w *workbench) runChooserPopup(cx *core.Scope, tree *projectTree) core.Node
 			hint = tr.RunChooserDebugHint
 		}
 		overlay.Children = append(overlay.Children, core.Text{ContentFunc: hint,
-			Style:     core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}, FontSize: labelSize, FlexShrink: core.NoShrink},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			Style: core.Style{Padding: core.Edges{Left: 10, Right: 10, Top: 4}, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
+		})
 	}
 	return overlay
 }
@@ -410,7 +409,7 @@ func (w *workbench) runChooserOption(cx *core.Scope, tree *projectTree, item fun
 				return cx.KeyLabel(key)
 			}
 			return ""
-		}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}})
 	}
 	if item().config != nil {
 		button.Children = append(button.Children, core.Show{When: func() bool { return isTestRunConfig(*item().config) },
@@ -425,7 +424,7 @@ func (w *workbench) runChooserOption(cx *core.Scope, tree *projectTree, item fun
 					b := iconButton(cx, id, func() string { return label(item().label) }, icon, 20, func() { activate(mode) })
 					b.NoFocus = true
 					b.Disabled = func() bool { return !tree.trusted.Get() }
-					b.Children = []core.Node{icons.View(icon, size, ui.Inherited)}
+					b.Children = []core.Node{icons.View(icon, size, nil)}
 					return b
 				}
 				more := iconButton(cx, "run-chooser.more", tr.WelcomeMoreActions, icons.MoreVertical, 20, nil)

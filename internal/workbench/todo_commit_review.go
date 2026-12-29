@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/editor"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -161,8 +160,7 @@ func (w *workbench) commitTODOReviewView(cx *core.Scope, tree *projectTree, revi
 		},
 	}
 	return core.View{TestID: "todo.review", Style: fill, Children: []core.Node{
-		core.Text{Content: commitTODOMessage(tr, review.result), Style: core.Style{Padding: core.Symmetric(4, 8)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: commitTODOMessage(tr, review.result), Style: core.Style{Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}},
 		base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeFindPreview(), Panels: []base.ResizablePanel{
 			{MinSize: 140, Children: []core.Node{resultTree}},
 			{MinSize: 140, Visible: w.todoPreview.Get, Children: []core.Node{preview}},

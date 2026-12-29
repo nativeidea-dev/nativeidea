@@ -10,7 +10,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -413,7 +412,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 
 	return core.View{
 		Style:   core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0), Padding: core.Edges{Bottom: 5}},
-		OnWheel: func(core.WheelEvent) { dismissMenu(true) },
+		OnWheel: func(core.WheelEvent) bool { dismissMenu(true); return false },
 		Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Gap: 2, Padding: core.Edges{Top: 6, Left: 12, Right: 5, Bottom: 6},
 				Borders: core.Edges{Bottom: 1}}), StyleFunc: func() core.Style {
@@ -500,13 +499,12 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 									core.View{Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}),
 										Children: []core.Node{icons.View(act.icon, 14, iconTint)}},
 									core.Text{ContentFunc: act.label, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
-										StyleFunc: ui.Colored(textTint), MaxLines: 1},
+										StyleFunc: func() core.Style { return core.Style{Color: textTint()} }, MaxLines: 1},
 								}
 								if act.shortcut != "" {
 									rowChildren = append(rowChildren, core.Text{
 										Content: cx.KeyLabel(act.shortcut), MaxLines: 1,
-										Style:     core.Style{FontFamily: "system-ui", FontSize: labelSize, Margin: core.Edges{Left: 12}, FlexShrink: core.NoShrink},
-										StyleFunc: ui.Colored(role(cx, "subtle")),
+										Style: core.Style{FontFamily: "system-ui", FontSize: labelSize, Margin: core.Edges{Left: 12}, FlexShrink: core.NoShrink, Color: core.ThemeColor("subtle")},
 									})
 								}
 								return core.View{
@@ -587,8 +585,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 											}
 											children = append(children, core.Text{
 												Content: r.label, MaxLines: 1,
-												Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-												StyleFunc: ui.Colored(role(cx, labelRole)),
+												Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ThemeColor(labelRole)},
 											})
 											return core.View{
 												Ref: rowRef, TestID: "git-branches.row." + r.id, Role: core.RoleTreeItem, Label: r.label, NoFocus: true,
@@ -619,8 +616,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 											tail := []core.Node{
 												core.Text{
 													Content: r.label, MaxLines: 1,
-													Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-													StyleFunc: ui.Colored(role(cx, "strong")),
+													Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")},
 												},
 											}
 											if ref.Current {
@@ -641,10 +637,10 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 														Tooltip: core.Text{Content: label},
 														Style:   row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
 														Children: []core.Node{
-															icons.View(icons.GitIncoming, 12, ui.Inherited),
+															icons.View(icons.GitIncoming, 12, nil),
 															core.Text{Content: formatGitCommitCount(ref.Behind),
-																Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-																StyleFunc: ui.Colored(role(cx, "accent"))},
+																Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorAccent},
+															},
 														},
 													})
 												}
@@ -655,10 +651,10 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 														Tooltip: core.Text{Content: label},
 														Style:   row.Merge(core.Style{Gap: 1, FlexShrink: core.NoShrink}),
 														Children: []core.Node{
-															icons.View(icons.GitOutgoing, 12, ui.Inherited),
+															icons.View(icons.GitOutgoing, 12, nil),
 															core.Text{Content: formatGitCommitCount(ref.Ahead),
-																Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-																StyleFunc: ui.Colored(role(cx, "success"))},
+																Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorSuccess},
+															},
 														},
 													})
 												}
@@ -671,8 +667,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 													Style: core.Style{MaxWidth: core.Pct(35), FlexShrink: core.Shrink(4), MinWidth: core.Pt(0)},
 													Children: []core.Node{core.Text{
 														Content: ref.Upstream, MaxLines: 1,
-														Style:     core.Style{TextOverflow: core.EllipsizeTail},
-														StyleFunc: ui.Colored(role(cx, "textMuted")),
+														Style: core.Style{TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 													}},
 												})
 											}
@@ -764,7 +759,7 @@ func (w *workbench) gitBranchList(cx *core.Scope, d *gitBranchDialog, refs func(
 								return tr.Loading()
 							}
 							return tr.NoGitBranchesMatch()
-						}, Style: core.Style{Padding: core.Symmetric(6, 12)}, StyleFunc: ui.Colored(role(cx, "faint"))}
+						}, Style: core.Style{Padding: core.Symmetric(6, 12), Color: core.ThemeColor("faint")}}
 					}},
 				},
 			},
@@ -815,7 +810,7 @@ func formatGitCommitCount(n int) string {
 }
 
 func gitBranchPopupSeparator(cx *core.Scope) core.Node {
-	return core.View{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(3, 14)}, StyleFunc: ui.Filled(role(cx, "popupBorder"))}
+	return core.View{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(3, 14), Background: core.ThemeColor("popupBorder")}}
 }
 
 func defaultGitBranchExpanded(id, group string, depth int, hasCurrent bool) bool {

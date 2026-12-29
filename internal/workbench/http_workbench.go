@@ -575,7 +575,7 @@ func (w *workbench) httpHistoryView(cx *core.Scope, tree *projectTree) core.Node
 						return tr.LoadingHTTPResponse()
 					}
 					return tr.NoHTTPResponses()
-				}, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 			})}},
 		}},
 	}}
@@ -587,9 +587,9 @@ func (w *workbench) httpHistoryRow(cx *core.Scope, entry workspace.HTTPHistoryEn
 		status = locales.For(cx).HttpHistoryErrorStatus()
 	}
 	return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4}), Children: []core.Node{
-		core.Text{Content: status, StyleFunc: ui.Colored(role(cx, httpStatusRole(entry.Code)))},
-		core.Text{Content: entry.Method, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: status, Style: core.Style{Color: core.ThemeColor(httpStatusRole(entry.Code))}},
+		core.Text{Content: entry.Method, Style: core.Style{Color: core.ColorTextMuted}},
 		core.Text{Content: entry.Label, MaxLines: 1, Style: fill, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
-		core.Text{Content: entry.Time.Local().Format("15:04:05"), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: entry.Time.Local().Format("15:04:05"), Style: core.Style{Color: core.ColorTextMuted}},
 	}}
 }

@@ -483,7 +483,7 @@ func (w *workbench) jsonSchemaMappingsSettingsView(cx *core.Scope, d *settingsDi
 				When: func() bool { return len(activeItems()) == 0 },
 				Then: func(cx *core.Scope) core.Node {
 					return core.Text{TestID: "settings.jsonSchemas.empty", ContentFunc: tr.SettingsJSONSchemaEmpty,
-						Style: core.Style{Padding: core.All(8), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						Style: core.Style{Padding: core.All(8), FontSize: labelSize, Color: core.ColorTextMuted}}
 				},
 				Else: func(cx *core.Scope) core.Node {
 					return core.Each(func() []int {
@@ -604,7 +604,7 @@ func (w *workbench) jsonSchemaMappingsSettingsView(cx *core.Scope, d *settingsDi
 		listPane, detailPane,
 	}}
 	content := core.View{Style: core.Style{Width: core.Pct(100), Gap: 10}, Children: []core.Node{
-		core.Text{ContentFunc: tr.SettingsJSONSchemaMappingsHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsJSONSchemaMappingsHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		toolbar,
 		body,
 	}}

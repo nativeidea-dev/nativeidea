@@ -275,12 +275,12 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 		var fields []core.Node
 		if d.kind == gitLogPromptFilterDate {
 			fields = append(fields,
-				core.Text{ContentFunc: tr.GitLogDateAfter, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.GitLogDateAfter, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				ui.Input{TestID: "git-log-prompt.after", LabelFunc: tr.GitLogDateAfter, PlaceholderFunc: tr.GitLogDateAfter,
 					AutoFocus: true, NoAutoCorrect: true, Value: val1.Get, OnChange: val1.Set, Disabled: isBusy,
 					OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
 					OnSubmit:            func(string) { submit() }},
-				core.Text{ContentFunc: tr.GitLogDateBefore, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.GitLogDateBefore, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				ui.Input{TestID: "git-log-prompt.before", LabelFunc: tr.GitLogDateBefore, PlaceholderFunc: tr.GitLogDateBefore,
 					NoAutoCorrect: true, Value: val2.Get, OnChange: val2.Set, Disabled: isBusy,
 					OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
@@ -303,7 +303,7 @@ func (w *workbench) gitLogPromptView(cx *core.Scope) core.Node {
 		}
 		fields = append(fields,
 			core.Show{When: func() bool { return validationProblem() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: validationProblem, StyleFunc: ui.Colored(role(cx, "danger"))}
+				return core.Text{ContentFunc: validationProblem, Style: core.Style{Color: core.ColorDanger}}
 			}},
 			notice(cx, "git-log-prompt.error", errText),
 			gitDialogButtons(

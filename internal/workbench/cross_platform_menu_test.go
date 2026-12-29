@@ -12,12 +12,12 @@ import (
 
 func TestApplicationMenuPlatformLayout(t *testing.T) {
 	cases := []struct {
-		name           string
-		os             core.OS
-		wantFirstMenu  string
-		wantFileHasQuit bool
+		name             string
+		os               core.OS
+		wantFirstMenu    string
+		wantFileHasQuit  bool
 		wantHelpHasAbout bool
-		wantReveal     string
+		wantReveal       string
 	}{
 		{"macos", core.OSMacOS, "NativeIDEA", false, true, "Reveal in Finder"},
 		{"windows", core.OSWindows, "File", true, true, "Show in Explorer"},
@@ -80,5 +80,45 @@ func TestEditorFontFoldersWindowsAndLinux(t *testing.T) {
 	wantXDG := filepath.Join("/home/dev/.xdg-data", "fonts")
 	if !slices.Contains(linuxFolders, wantXDG) {
 		t.Fatalf("linux font folders %v missing XDG_DATA_HOME fonts dir %q", linuxFolders, wantXDG)
+	}
+}
+
+func TestApplicationMenuPersistsAfterSecondaryWindowAcrossOS(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		os   core.OS
+	}{
+		{"macos", core.OSMacOS},
+		{"linux", core.OSLinux},
+		{"windows", core.OSWindows},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := nsgotest.StartApp(t, func(cx *core.Scope) {
+				cx.ProvideStorage(t.Name(), 0)
+				cx.Storage().Clear()
+				cx.SetLocale("en")
+				cx.SetMainView(func(cx *core.Scope) core.Node {
+					cx.SetLocale("en")
+					return Root(cx)
+				})
+			}, nsgotest.Environment(core.Environment{OS: tc.os, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+
+			app.WaitFor("id:welcome", uiWait)
+			app.ChooseMenu("Help", "Keymap Reference")
+			app.WaitUntil(uiWait, func() bool { return len(app.Surfaces()) == 2 })
+			settings := app.Surface("index:1")
+			settings.WaitFor("id:settings.keymap", uiWait)
+			settings.Press("id:settings.cancel")
+			waitSettingsWindowClosed(app)
+
+			// Re-invoking menus after the secondary window closes must still find
+			// the intact application menu on every desktop OS.
+			app.ChooseMenu("Help", "Keymap Reference")
+			app.WaitUntil(uiWait, func() bool { return len(app.Surfaces()) == 2 })
+			settings = app.Surface("index:1")
+			settings.WaitFor("id:settings.cancel", uiWait)
+			settings.Press("id:settings.cancel")
+			waitSettingsWindowClosed(app)
+		})
 	}
 }

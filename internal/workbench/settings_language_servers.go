@@ -1919,8 +1919,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 					}
 					return tr.SettingsLanguageServersCount(strconv.Itoa(filterCountsMemo.Get().all))
 				},
-				Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Style: core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 			},
 		),
 	}
@@ -2000,8 +1999,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 					Children: []core.Node{
 						core.Text{
 							ContentFunc: tr.SettingsLanguageServersNoMatches,
-							Style:       core.Style{FontSize: labelSize},
-							StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 						},
 					},
 				},
@@ -2109,8 +2107,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 									core.Text{
 										ContentFunc: func() string { return get().languagesText },
 										MaxLines:    1,
-										Style:       core.Style{FontSize: tinySize, MinWidth: core.Pt(0)},
-										StyleFunc:   ui.Colored(role(cx, "textMuted")),
+										Style:       core.Style{FontSize: tinySize, MinWidth: core.Pt(0), Color: core.ColorTextMuted},
 									},
 								},
 							},
@@ -2148,23 +2145,21 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							return core.View{
 								Style: core.Style{Padding: core.All(24), AlignItems: core.AlignCenter},
 								Children: []core.Node{
-									core.Text{ContentFunc: tr.SettingsLanguageServersEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									core.Text{ContentFunc: tr.SettingsLanguageServersEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 								},
 							}
 						}
 
 						divider := func() core.Node {
 							return core.View{
-								Style:     core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Margin: core.Symmetric(2, 0)},
-								StyleFunc: ui.Filled(role(cx, "line")),
+								Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Margin: core.Symmetric(2, 0), Background: core.ThemeColor("line")},
 							}
 						}
 						cardSectionTitle := func(label func() string) core.Node {
 							return core.Text{
 								Role:        core.RoleHeader,
 								ContentFunc: label,
-								Style:       core.Style{FontWeight: ui.Semibold, FontSize: labelSize},
-								StyleFunc:   ui.Colored(role(cx, "strong")),
+								Style:       core.Style{FontWeight: ui.Semibold, FontSize: labelSize, Color: core.ThemeColor("strong")},
 							}
 						}
 						kvRow := func(label func() string, value core.Node) core.Node {
@@ -2174,8 +2169,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 									core.Text{
 										ContentFunc: label,
 										MaxLines:    1,
-										Style:       core.Style{Width: core.Pt(96), FlexShrink: core.NoShrink, FontSize: labelSize},
-										StyleFunc:   ui.Colored(role(cx, "textMuted")),
+										Style:       core.Style{Width: core.Pt(96), FlexShrink: core.NoShrink, FontSize: labelSize, Color: core.ColorTextMuted},
 									},
 									core.View{Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)}, Children: []core.Node{value}},
 								},
@@ -2191,8 +2185,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 										TestID:      "settings.languageServers.managedDir",
 										ContentFunc: textFunc,
 										MaxLines:    1,
-										Style:       core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail},
-										StyleFunc:   ui.Colored(role(cx, "textMuted")),
+										Style:       core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 									},
 								},
 							}
@@ -2228,8 +2221,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 											core.Text{
 												TestID:      "settings.languageServers.externalOnlyHint",
 												ContentFunc: tr.SettingsLanguageServersExternalOnlyHint,
-												Style:       core.Style{FontSize: labelSize, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-												StyleFunc:   ui.Colored(role(cx, "textMuted")),
+												Style:       core.Style{FontSize: labelSize, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ColorTextMuted},
 											},
 										},
 									}
@@ -2308,10 +2300,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 													Children: []core.Node{icons.View(dbgEntry.Icon, 18, role(cx, "icon"))},
 												},
 												core.Text{
-													Content:   dbgEntry.Name,
-													MaxLines:  1,
-													Style:     core.Style{FontSize: 15, FontWeight: ui.Semibold},
-													StyleFunc: ui.Colored(role(cx, "strong")),
+													Content:  dbgEntry.Name,
+													MaxLines: 1,
+													Style:    core.Style{FontSize: 15, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
 												},
 												statusBadge("settings.languageServers.detail.badge", hs.status, nil),
 												roleChip,
@@ -2439,8 +2430,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 											icons.View(icons.Info, 14, role(cx, "textMuted")),
 											core.Text{
 												ContentFunc: tr.SettingsLanguageServersNotConfigured,
-												Style:       core.Style{FontSize: labelSize},
-												StyleFunc:   ui.Colored(role(cx, "textMuted")),
+												Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 											},
 										},
 									}
@@ -2494,8 +2484,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 												TestID:      "settings.languageServers.binaryPathValue",
 												ContentFunc: binaryText,
 												MaxLines:    1,
-												Style:       core.Style{FontFamily: "monospace", FontSize: tinySize, MinWidth: core.Pt(0)},
-												StyleFunc:   ui.Colored(role(cx, "textMuted")),
+												Style:       core.Style{FontFamily: "monospace", FontSize: tinySize, MinWidth: core.Pt(0), Color: core.ColorTextMuted},
 											},
 										},
 									}),
@@ -2507,8 +2496,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 									}),
 									core.Text{
 										ContentFunc: tr.SettingsLanguageServersCustomPathHint,
-										Style:       core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}},
-										StyleFunc:   ui.Colored(role(cx, "textMuted")),
+										Style:       core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}, Color: core.ColorTextMuted},
 									},
 									managedDirHintNode(w.toolchainManager().ToolsDir()),
 									divider(),
@@ -2526,7 +2514,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							return core.View{
 								Style: core.Style{Padding: core.All(24), AlignItems: core.AlignCenter},
 								Children: []core.Node{
-									core.Text{ContentFunc: tr.SettingsLanguageServersEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									core.Text{ContentFunc: tr.SettingsLanguageServersEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 								},
 							}
 						}
@@ -2642,10 +2630,9 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 												Children: []core.Node{icons.View(languageServerIcon(initialSpec), 18, role(cx, "icon"))},
 											},
 											core.Text{
-												Content:   hs.specName,
-												MaxLines:  1,
-												Style:     core.Style{FontSize: 15, FontWeight: ui.Semibold},
-												StyleFunc: ui.Colored(role(cx, "strong")),
+												Content:  hs.specName,
+												MaxLines: 1,
+												Style:    core.Style{FontSize: 15, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
 											},
 											statusBadge("settings.languageServers.detail.badge", hs.status, nil),
 											roleChip,
@@ -2682,8 +2669,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 								enableCheck,
 								core.Text{
 									ContentFunc: tr.SettingsLanguageServersEnableCaption,
-									Style:       core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}},
-									StyleFunc:   ui.Colored(role(cx, "textMuted")),
+									Style:       core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}, Color: core.ColorTextMuted},
 								},
 							},
 						}
@@ -2786,8 +2772,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 											TestID:      "settings.languageServers.binaryPathValue",
 											ContentFunc: binaryText,
 											MaxLines:    1,
-											Style:       core.Style{FontFamily: "monospace", FontSize: tinySize, MinWidth: core.Pt(0)},
-											StyleFunc:   ui.Colored(role(cx, "textMuted")),
+											Style:       core.Style{FontFamily: "monospace", FontSize: tinySize, MinWidth: core.Pt(0), Color: core.ColorTextMuted},
 										},
 									},
 								}
@@ -2800,8 +2785,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 							}),
 							core.Text{
 								ContentFunc: tr.SettingsLanguageServersCustomPathHint,
-								Style:       core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{FontSize: tinySize, Margin: core.Edges{Left: 106}, Color: core.ColorTextMuted},
 							},
 							managedDirHintNode(w.toolchainManager().ToolsDir()),
 						}
@@ -2962,8 +2946,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 											icons.View(icons.Info, 14, role(cx, "textMuted")),
 											core.Text{
 												ContentFunc: tr.SettingsLanguageServersNotConfigured,
-												Style:       core.Style{FontSize: labelSize},
-												StyleFunc:   ui.Colored(role(cx, "textMuted")),
+												Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 											},
 										},
 									}
@@ -3081,7 +3064,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 									updateCustomServer(serverID, func(s *lsp.ServerSpec) { s.InitOptions = parsed })
 								}),
 								core.Show{When: func() bool { return initOptsErr.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-									return core.Text{TestID: "settings.languageServers.custom.error", ContentFunc: initOptsErr.Get, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))}
+									return core.Text{TestID: "settings.languageServers.custom.error", ContentFunc: initOptsErr.Get, Style: core.Style{FontSize: labelSize, Color: core.ColorDanger}}
 								}},
 								kvRow(tr.SettingsLanguageServersCapabilities, core.View{
 									Style:    row.Merge(core.Style{Wrap: core.Wrap, Gap: 8}),
@@ -3127,8 +3110,7 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 					core.Text{
 						TestID:      "settings.languageServers.intro",
 						ContentFunc: tr.SettingsLanguageServersIntro,
-						Style:       core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 					},
 					toolbar,
 					filterBar,

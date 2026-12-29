@@ -1709,7 +1709,7 @@ func insertKeyBindingFor(spec string) pluginEditorKeyBinding {
 // pluginEditorKeys mounts the single-entry modal key interception bridge for
 // nativeidea.editor.v1 on a text editor. While IME composition is active or a
 // plugin prompt is open, no keys are intercepted.
-func (w *workbench) pluginEditorKeys(cx *core.Scope, b *buffer, focused *core.Signal[bool], readOnly bool) core.Node {
+func (w *workbench) pluginEditorKeys(cx *core.Scope, b *buffer, focused *core.Signal[bool]) core.Node {
 	if w.plugins == nil || w.plugins.editor == nil {
 		return core.Group{}
 	}
@@ -1741,7 +1741,7 @@ func (w *workbench) pluginEditorKeys(cx *core.Scope, b *buffer, focused *core.Si
 			for _, kb := range bindings {
 				entry := kb
 				cx.OnKeyWith(entry.binding, core.KeyOptions{When: core.KeyAlways, Repeat: entry.repeat}, func() {
-					w.dispatchPluginEditorKey(b, readOnly, entry)
+					w.dispatchPluginEditorKey(b, entry)
 				})
 			}
 			return core.Group{}
@@ -1749,7 +1749,7 @@ func (w *workbench) pluginEditorKeys(cx *core.Scope, b *buffer, focused *core.Si
 	}}
 }
 
-func (w *workbench) dispatchPluginEditorKey(b *buffer, readOnly bool, kb pluginEditorKeyBinding) {
+func (w *workbench) dispatchPluginEditorKey(b *buffer, kb pluginEditorKeyBinding) {
 	if w.plugins == nil || w.plugins.editor == nil {
 		return
 	}
@@ -1763,7 +1763,7 @@ func (w *workbench) dispatchPluginEditorKey(b *buffer, readOnly bool, kb pluginE
 		Text:      kb.text,
 		Modifiers: kb.mods,
 		Repeat:    false,
-		ReadOnly:  readOnly,
+		ReadOnly:  b.isReadOnly(),
 		Document:  snapshotBuffer(b),
 	}
 	payload, err := json.Marshal(ev)

@@ -409,7 +409,7 @@ func (w *workbench) editorSchemeAttributesView(cx *core.Scope, d *settingsDialog
 		if !ok || len(scheme.Attributes) == 0 {
 			return core.View{TestID: "settings.editorColorScheme.attributes", Style: core.Style{Gap: 6, MaxWidth: core.Pt(720)}, Children: []core.Node{
 				settingsSectionTitle(cx, tr.SettingsEditorSchemeAttributes),
-				core.Text{ContentFunc: tr.SettingsEditorSchemeNoAttributes, Style: core.Style{MaxWidth: core.Pt(600)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SettingsEditorSchemeNoAttributes, Style: core.Style{MaxWidth: core.Pt(600), Color: core.ColorTextMuted}},
 				w.editorSchemePreview(cx, d, func() string { return pageScope }),
 			}}
 		}

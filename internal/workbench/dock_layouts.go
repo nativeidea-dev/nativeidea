@@ -268,7 +268,7 @@ func (w *workbench) dockLayoutForm(cx *core.Scope, prompt *dockLayoutPrompt) cor
 			ui.Input{TestID: "tool-layout.name", Label: tr.ToolLayoutName(), Value: text.Get, OnChange: text.Set, AutoFocus: true,
 				OnSubmit: func(string) { submit() }, OnCompositionChange: func(event core.Composition) { composing.Set(event.Composing) }},
 			core.Show{When: func() bool { return text.Get() != "" && errorMessage() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{Role: core.RoleAlert, ContentFunc: errorMessage, StyleFunc: ui.Colored(role(cx, "danger"))}
+				return core.Text{Role: core.RoleAlert, ContentFunc: errorMessage, Style: core.Style{Color: core.ColorDanger}}
 			}},
 		)
 	}

@@ -262,33 +262,32 @@ func (w *workbench) gitSyncCommitsView(cx *core.Scope) core.Node {
 							return core.Style{BorderColor: role(cx, "popupBorder")()}
 						},
 						Children: []core.Node{
-							core.Text{ContentFunc: title, Role: core.RoleHeader, Style: core.Style{FontWeight: ui.Semibold},
-								StyleFunc: ui.Colored(role(cx, "strong"))},
+							core.Text{ContentFunc: title, Role: core.RoleHeader, Style: core.Style{FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}},
 						},
 					},
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						if !loaded.Get() {
 							return core.Text{TestID: "git-sync-commits.loading", ContentFunc: tr.Loading,
-								Style: core.Style{Padding: core.Symmetric(14, 12)}, StyleFunc: ui.Colored(role(cx, "subtle"))}
+								Style: core.Style{Padding: core.Symmetric(14, 12), Color: core.ThemeColor("subtle")}}
 						}
 						if msg := loadErr.Get(); msg != "" {
 							return core.Text{TestID: "git-sync-commits.error", Content: msg,
-								Style: core.Style{Padding: core.Symmetric(14, 12)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+								Style: core.Style{Padding: core.Symmetric(14, 12), Color: core.ColorDanger}}
 						}
 						head := d.tree.git.head.Get()
 						status, stale := currentStatus()
 						if stale {
 							return core.Text{TestID: "git-sync-commits.loading", ContentFunc: tr.Loading,
-								Style: core.Style{Padding: core.Symmetric(14, 12)}, StyleFunc: ui.Colored(role(cx, "subtle"))}
+								Style: core.Style{Padding: core.Symmetric(14, 12), Color: core.ThemeColor("subtle")}}
 						}
 						if head == nil || head.Branch == "" || status == nil || status.Upstream == "" {
 							return core.Text{TestID: "git-sync-commits.no-upstream", ContentFunc: tr.GitNoUpstreamBranch,
-								Style: core.Style{Padding: core.Symmetric(14, 12)}, StyleFunc: ui.Colored(role(cx, "subtle"))}
+								Style: core.Style{Padding: core.Symmetric(14, 12), Color: core.ThemeColor("subtle")}}
 						}
 						list := rows.Get()
 						if len(list) == 0 {
 							return core.Text{TestID: "git-sync-commits.up-to-date", Content: tr.GitUpToDateWith(status.Upstream),
-								Style: core.Style{Padding: core.Symmetric(14, 12)}, StyleFunc: ui.Colored(role(cx, "subtle"))}
+								Style: core.Style{Padding: core.Symmetric(14, 12), Color: core.ThemeColor("subtle")}}
 						}
 						return core.Scroll{
 							TestID: "git-sync-commits.list", Role: core.RoleListbox, LabelFunc: title,
@@ -308,12 +307,10 @@ func (w *workbench) gitSyncCommitsView(cx *core.Scope) core.Node {
 												TestID: "git-sync-commits.section." + r.direction,
 												Style:  row.Merge(core.Style{Gap: 6, Height: core.Pt(24), Padding: core.Symmetric(0, 12)}),
 												Children: []core.Node{
-													icons.View(icon, 12, ui.Inherited),
-													core.Text{Content: label, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold},
-														StyleFunc: ui.Colored(role(cx, "secondary"))},
+													icons.View(icon, 12, nil),
+													core.Text{Content: label, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 													core.View{Style: fill},
-													core.Text{Content: strconv.Itoa(r.count), Style: core.Style{FontFamily: codeFont, FontSize: tinySize},
-														StyleFunc: ui.Colored(role(cx, "subtle"))},
+													core.Text{Content: strconv.Itoa(r.count), Style: core.Style{FontFamily: codeFont, FontSize: tinySize, Color: core.ThemeColor("subtle")}},
 												},
 											}
 										}
@@ -349,18 +346,18 @@ func (w *workbench) gitSyncCommitsView(cx *core.Scope) core.Node {
 											OnPress:      func(core.PressEvent) { openCommitInLog(commit) },
 											Children: []core.Node{
 												core.Text{Content: commit.Short, MaxLines: 1,
-													Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
-													StyleFunc: ui.Colored(role(cx, "subtle"))},
+													Style: core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ThemeColor("subtle")},
+												},
 												core.Text{Content: commit.Subject, MaxLines: 1,
-													Style:     fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
-													StyleFunc: ui.Colored(role(cx, "strong"))},
+													Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}),
+												},
 												core.Text{Content: commit.Author, MaxLines: 1,
-													Style:     core.Style{MaxWidth: core.Pt(110), FlexShrink: core.NoShrink, FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-													StyleFunc: ui.Colored(role(cx, "textMuted"))},
+													Style: core.Style{MaxWidth: core.Pt(110), FlexShrink: core.NoShrink, FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
+												},
 												core.Text{ContentFunc: func() string {
 													return w.datePreferences.Get().format(cx, commit.Date, cx.WallTime().Local())
-												}, MaxLines: 1, Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize},
-													StyleFunc: ui.Colored(role(cx, "textMuted"))},
+												}, MaxLines: 1, Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize, Color: core.ColorTextMuted},
+												},
 											},
 										}
 									})

@@ -47,7 +47,7 @@ func centeredDialogTitle(cx *core.Scope, title func() string, close func(), disa
 		return core.Style{Background: core.RGB(0xff5f57), BorderColor: core.RGB(0xe0443e), Color: core.Transparent,
 			Hover: &core.Style{Color: core.RGB(0x710d0d)}}
 	}
-	closeButton.Children = []core.Node{icons.View(icons.Close, 10, ui.Inherited)}
+	closeButton.Children = []core.Node{icons.View(icons.Close, 10, nil)}
 	return core.View{Style: row.Merge(core.Style{Height: core.Pt(28), Gap: 12, Padding: core.Edges{Left: 8, Right: 12}, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{closeButton,

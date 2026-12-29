@@ -338,8 +338,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 				}
 				return ""
 			},
-			Style:     core.Style{FontFamily: codeFont, FontSize: labelSize - 1},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, Color: core.ColorTextMuted},
 		}
 
 		pauseBtn := base.Button{
@@ -486,8 +485,7 @@ func (w *workbench) servicesPerformancePanel(cx *core.Scope, tree *projectTree, 
 			Then: func(cx *core.Scope) core.Node {
 				return core.Text{
 					ContentFunc: tr.ServicesPerformanceNotRunning,
-					Style:       core.Style{FontSize: labelSize - 1, Padding: core.Symmetric(4, 8)},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize - 1, Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted},
 				}
 			},
 		}
@@ -543,7 +541,7 @@ func perfMetricCard(
 	extraAction core.Node,
 ) core.Node {
 	headerChildren := []core.Node{
-		core.Text{ContentFunc: title, Style: core.Style{FontSize: labelSize - 1, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+		core.Text{ContentFunc: title, Style: core.Style{FontSize: labelSize - 1, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 		core.View{Style: fill},
 		core.Text{
 			TestID:      testIDPrefix + ".value",

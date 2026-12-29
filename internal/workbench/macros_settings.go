@@ -72,7 +72,7 @@ func (w *workbench) macrosSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		core.View{TestID: "settings.macros", Style: fill.Merge(core.Style{Width: core.Pct(100), Direction: core.Column, FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(260)}), Children: []core.Node{
 			core.Show{When: func() bool { return w.macroRecording.Get() }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "settings.macros.recording", ContentFunc: tr.MacroRecordingStatus,
-					Style: core.Style{Padding: core.Symmetric(4, 8)}, StyleFunc: ui.Colored(role(cx, "warn"))}
+					Style: core.Style{Padding: core.Symmetric(4, 8), Color: core.ThemeColor("warn")}}
 			}},
 			core.View{Style: core.Style{Width: core.Pct(100), Direction: core.Row, FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0), Gap: 12}, Children: []core.Node{
 				w.macrosSettingsList(cx, d),
@@ -88,7 +88,7 @@ func (w *workbench) macroSettingsDetails(cx *core.Scope, d *settingsDialog) core
 	item, exists := macros.ByID(d.macros.Get(), d.macroSelected.Get())
 	if !exists {
 		return core.View{TestID: "settings.macros.empty", Style: core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-			Children: []core.Node{core.Text{ContentFunc: tr.MacroNoSavedMacros, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+			Children: []core.Node{core.Text{ContentFunc: tr.MacroNoSavedMacros, Style: core.Style{Color: core.ColorTextMuted}}}}
 	}
 	macroID := item.ID
 	name := ui.Input{TestID: "settings.macros.name", LabelFunc: tr.MacroName, Value: d.macroName.Get, OnChange: d.macroName.Set}
@@ -98,7 +98,7 @@ func (w *workbench) macroSettingsDetails(cx *core.Scope, d *settingsDialog) core
 			return ""
 		}
 		return tr.MacroStepCount(strconv.Itoa(len(current.Steps)))
-	}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	}, Style: core.Style{Color: core.ColorTextMuted}}
 	play := ui.Button{TestID: "settings.macros.play", TextFunc: tr.MacroPlay, Variant: ui.ButtonPrimary, OnPress: func() {
 		if current, ok := macros.ByID(d.macros.Get(), macroID); ok {
 			w.playMacro(current)
@@ -145,7 +145,7 @@ func (w *workbench) macrosSettingsList(cx *core.Scope, d *settingsDialog) core.N
 		}
 		if len(rows) == 0 {
 			rows = append(rows, core.Text{TestID: "settings.macros.noItems", ContentFunc: tr.MacroNoSavedMacros,
-				Style: core.Style{Padding: core.Symmetric(6, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				Style: core.Style{Padding: core.Symmetric(6, 8), Color: core.ColorTextMuted}})
 		}
 		return core.Scroll{TestID: "settings.macros.list.scroll", Style: core.Style{Width: core.Pt(220), MinWidth: core.Pt(160), FlexShrink: core.NoShrink,
 			BorderWidth: 1, CornerRadius: 4}, Children: []core.Node{core.View{TestID: "settings.macros.list", Role: core.RoleListbox,

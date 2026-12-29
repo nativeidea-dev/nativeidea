@@ -6,13 +6,13 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
-	"github.com/nativeidea-dev/nativeidea/internal/workspace"
-	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 const gitMergeID = "vcs.merge"
@@ -219,7 +219,7 @@ func (w *workbench) gitMergeForm(cx *core.Scope, d *gitIntegrationDialog) core.N
 					if snapshot := info.Get(); snapshot != nil {
 						for _, b := range snapshot.refs {
 							if mergeCandidate(b) {
-								choices = append(choices, ui.Option[string]{Value: b.FullName, Label: b.Name, Leading: icons.View(icons.Branch, 16, ui.Inherited)})
+								choices = append(choices, ui.Option[string]{Value: b.FullName, Label: b.Name, Leading: icons.View(icons.Branch, 16, nil)})
 							}
 						}
 					}
@@ -231,7 +231,7 @@ func (w *workbench) gitMergeForm(cx *core.Scope, d *gitIntegrationDialog) core.N
 				return core.View{TestID: "git-merge.already-merged", Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
 					icons.View(icons.Warning, 14, role(cx, "danger")),
 					core.Text{Role: core.RoleStatus, ContentFunc: func() string { return tr.GitAlreadyMerged(target.Get().Name) },
-						StyleFunc: ui.Colored(role(cx, "danger"))},
+						Style: core.Style{Color: core.ColorDanger}},
 				}}
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {

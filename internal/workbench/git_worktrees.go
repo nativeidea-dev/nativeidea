@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -185,8 +185,7 @@ func (w *workbench) gitWorktreesView(cx *core.Scope, tree *projectTree) core.Nod
 							core.Text{Content: description(item), MaxLines: 1, StyleFunc: func() core.Style {
 								return w.textStyle(bodySize).Merge(core.Style{Color: cx.Palette().Colors["textMuted"]})
 							}},
-						}}, core.Text{Content: item.Path, MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(55)},
-							StyleFunc: ui.Colored(role(cx, "textMuted"))}},
+						}}, core.Text{Content: item.Path, MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(55), Color: core.ColorTextMuted}}},
 					}
 				},
 			},
@@ -465,19 +464,19 @@ func (w *workbench) gitWorktreeForm(cx *core.Scope, d *gitWorktreeDialog, title 
 					return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
 						line(tr.WorktreeSetupCommand(), field("new-worktree.setup-command", tr.WorktreeSetupCommand(), setupCommand, false)),
 						line(tr.WorktreeSetupArguments(), field("new-worktree.setup-args", tr.WorktreeSetupArguments(), setupArgs, false)),
-						core.Text{Content: tr.WorktreeSetupHint(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: tr.WorktreeSetupHint(), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 						core.Show{When: func() bool { return setupValidation.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 							return core.Text{TestID: "new-worktree.setup-error", ContentFunc: setupValidation.Get,
-								Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))}
+								Style: core.Style{FontSize: labelSize, Color: core.ColorDanger}}
 						}},
 					}}
 				}},
 				core.Show{When: func() bool { return !trusted() }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{TestID: "new-worktree.trust-warning", Role: core.RoleAlert, Content: tr.WorktreeSetupTrustRequired(),
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))}
+						Style: core.Style{FontSize: labelSize, Color: core.ColorDanger}}
 				}},
 				core.Text{TestID: "new-worktree.destination", ContentFunc: func() string { return tr.WorktreeDestination(destination()) },
-					StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					Style: core.Style{Color: core.ColorTextMuted}},
 				notice(cx, "new-worktree.error", g.errorMessage),
 			}},
 		}},

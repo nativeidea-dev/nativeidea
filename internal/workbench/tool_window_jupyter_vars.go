@@ -311,7 +311,7 @@ func (w *workbench) jupyterVariablesView(cx *core.Scope, tree *projectTree) core
 						Style:  core.Style{Padding: core.All(16), Gap: 6, AlignItems: core.AlignCenter},
 						Children: []core.Node{
 							core.Text{ContentFunc: tr.JupyterVariablesEmpty, Style: core.Style{FontWeight: ui.Semibold}},
-							core.Text{ContentFunc: tr.JupyterVariablesEmptyHint, Style: core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.JupyterVariablesEmptyHint, Style: core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 						},
 					}
 				}
@@ -342,8 +342,8 @@ func (w *workbench) jupyterVariablesView(cx *core.Scope, tree *projectTree) core
 						},
 						Children: []core.Node{
 							core.Text{Content: v.Name, MaxLines: 1, Style: colStyle(1.0).Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Medium})},
-							core.Text{Content: v.Type, MaxLines: 1, Style: colStyle(1.05).Merge(core.Style{FontSize: labelSize}), StyleFunc: ui.Colored(role(cx, "textMuted"))},
-							core.Text{Content: shapeText, MaxLines: 1, Style: colStyle(0.95).Merge(core.Style{FontSize: labelSize}), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: v.Type, MaxLines: 1, Style: colStyle(1.05).Merge(core.Style{FontSize: labelSize, Color: core.ColorTextMuted})},
+							core.Text{Content: shapeText, MaxLines: 1, Style: colStyle(0.95).Merge(core.Style{FontSize: labelSize, Color: core.ColorTextMuted})},
 							core.Text{Content: v.Value, MaxLines: 1, Style: colStyle(1.4).Merge(core.Style{FontFamily: codeFont, FontSize: labelSize})},
 						},
 					})

@@ -152,7 +152,7 @@ func (w *workbench) liveTemplatesEditor(cx *core.Scope, d *settingsDialog) core.
 		for _, template := range filtered {
 			if template.Group != group {
 				group = template.Group
-				items = append(items, core.Text{Content: group, Style: core.Style{FontWeight: ui.Semibold, Padding: core.Edges{Top: 8, Left: 8, Bottom: 3}}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				items = append(items, core.Text{Content: group, Style: core.Style{FontWeight: ui.Semibold, Padding: core.Edges{Top: 8, Left: 8, Bottom: 3}, Color: core.ColorTextMuted}})
 			}
 			item := template
 			items = append(items, core.View{TestID: "settings.liveTemplates.item." + item.ID, Role: core.RoleOption, Selected: func() bool { return d.liveTemplatesSelected.Get() == item.ID },
@@ -185,7 +185,7 @@ func (w *workbench) liveTemplatesEditor(cx *core.Scope, d *settingsDialog) core.
 						return cb
 					}(),
 					core.Text{Content: item.Abbrev, Style: core.Style{FontFamily: codeFont, MinWidth: core.Pt(55)}},
-					core.Text{Content: item.Description, MaxLines: 1, Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: item.Description, MaxLines: 1, Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1), Color: core.ColorTextMuted}},
 				}})
 		}
 		return core.View{Role: core.RoleListbox, LabelFunc: tr.SettingsLiveTemplates, Style: core.Style{Direction: core.Column, FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0)}, Children: items}
@@ -195,7 +195,7 @@ func (w *workbench) liveTemplatesEditor(cx *core.Scope, d *settingsDialog) core.
 		var selected *livetemplates.Template
 		cx.Untrack(func() { selected = d.currentLiveTemplate(id) })
 		if selected == nil {
-			return core.View{Style: center.Merge(core.Style{FlexGrow: 1, Padding: core.All(20)}), Children: []core.Node{core.Text{ContentFunc: tr.SettingsLiveTemplatesSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+			return core.View{Style: center.Merge(core.Style{FlexGrow: 1, Padding: core.All(20)}), Children: []core.Node{core.Text{ContentFunc: tr.SettingsLiveTemplatesSelect, Style: core.Style{Color: core.ColorTextMuted}}}}
 		}
 		return w.liveTemplateDetails(cx, d, *selected)
 	})
@@ -340,6 +340,6 @@ func (w *workbench) liveTemplateDetails(cx *core.Scope, d *settingsDialog, templ
 			modifiedRevision.Update(func(revision uint64) uint64 { return revision + 1 })
 		}}}}
 	})
-	fields := []core.Node{core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{name, description}}, group, body, core.Text{ContentFunc: tr.SettingsLiveTemplatesHint, Style: core.Style{FontSize: 11}, StyleFunc: ui.Colored(role(cx, "textMuted"))}, contexts, scope, variableEditor, modifiedBuiltin}
+	fields := []core.Node{core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{name, description}}, group, body, core.Text{ContentFunc: tr.SettingsLiveTemplatesHint, Style: core.Style{FontSize: 11, Color: core.ColorTextMuted}}, contexts, scope, variableEditor, modifiedBuiltin}
 	return core.Scroll{TestID: "settings.liveTemplates.editor", Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinHeight: core.Pt(0), MinWidth: core.Pt(0)}, Children: []core.Node{core.View{Style: core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 8, Padding: core.Edges{Top: 10, Left: 12, Right: 12, Bottom: 18}, MinWidth: core.Pt(0)}, Children: fields}}}
 }

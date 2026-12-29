@@ -29,7 +29,7 @@ func (w *workbench) gitPullRequestsView(cx *core.Scope, tree *projectTree) core.
 
 	return core.View{TestID: "git-pr-view", Ref: &tree.git.pullRequestsRef, Style: fill, Children: []core.Node{
 		w.gitPRToolbar(cx, tree, s),
-		core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+		core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 		core.Show{When: func() bool { return s.signedIn.Get() && s.effectiveReadOnly(w) }, Then: func(cx *core.Scope) core.Node {
 			return core.View{TestID: "git-pr.readonly-banner", Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 10), Borders: core.Edges{Bottom: 1}}),
 				StyleFunc: func() core.Style {
@@ -58,13 +58,13 @@ func (w *workbench) gitPullRequestsView(cx *core.Scope, tree *projectTree) core.
 			if !s.signedIn.Get() {
 				return core.View{TestID: "git-pr.unauthenticated", Style: fill.Merge(center).Merge(core.Style{Gap: 10, Padding: core.All(16)}), Children: []core.Node{
 					icons.View(icons.GitHub, 24, role(cx, "textMuted")),
-					core.Text{ContentFunc: tr.GitPRNotSignedIn, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.GitPRNotSignedIn, Style: core.Style{Color: core.ColorTextMuted}},
 					ui.Button{TestID: "git-pr.sign-in-cta", TextFunc: tr.GitPRSignIn, Variant: ui.ButtonPrimary,
 						OnPress: func() { s.accountDialogOpen.Set(true) }},
 				}}
 			}
 			return base.ResizablePanelGroup{Axis: base.Horizontal, TestID: "git-pr-split", Style: fill, HandleLabel: tr.ResizeGitDiff(),
-				HandleStyleFunc: ui.Filled(role(cx, "line")),
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{TestID: "git-pr-list-pane", MinSize: 210, Size: func() core.Points { return 270 }, Children: []core.Node{w.gitPRListPane(cx, s)}},
 					{TestID: "git-pr-detail-pane", MinSize: 320, Children: []core.Node{w.gitPRDetailPane(cx, tree, s)}},
@@ -81,7 +81,7 @@ func (w *workbench) gitPRToolbar(cx *core.Scope, tree *projectTree, s *gitPRSess
 	return core.View{TestID: "git-pr.toolbar", Role: core.RoleToolbar, LabelFunc: tr.GitPullRequests,
 		Style: row.Merge(core.Style{MinHeight: core.Pt(34), Padding: core.Symmetric(4, 8), Gap: 8, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
-			icons.View(icons.GitHub, 16, ui.Inherited),
+			icons.View(icons.GitHub, 16, nil),
 			core.Show{When: func() bool { return len(s.targets.Get()) > 1 }, Then: func(cx *core.Scope) core.Node {
 				return ui.Select[string]{
 					TestID: "git-pr.repository", Label: tr.GitPRRepository(),
@@ -90,7 +90,7 @@ func (w *workbench) gitPRToolbar(cx *core.Scope, tree *projectTree, s *gitPRSess
 						multi := len(gitEffectiveRoots(tree)) > 1
 						opts := make([]ui.Option[string], 0, len(list))
 						for _, t := range list {
-							opts = append(opts, ui.Option[string]{Value: t.key(), Label: t.label(multi), Leading: icons.View(icons.RepositoryFolder, 14, ui.Inherited)})
+							opts = append(opts, ui.Option[string]{Value: t.key(), Label: t.label(multi), Leading: icons.View(icons.RepositoryFolder, 14, nil)})
 						}
 						return opts
 					},
@@ -115,7 +115,7 @@ func (w *workbench) gitPRToolbar(cx *core.Scope, tree *projectTree, s *gitPRSess
 			}},
 			core.Show{When: func() bool { return s.signedIn.Get() }, Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-					core.Text{TestID: "git-pr.viewer", MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted")),
+					core.Text{TestID: "git-pr.viewer", MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 						ContentFunc: func() string {
 							login := s.viewer.Get().Login
 							if login == "" {
@@ -209,7 +209,7 @@ func (w *workbench) gitPRListPane(cx *core.Scope, s *gitPRSession) core.Node {
 					return tr.Loading()
 				}
 				return tr.GitPRNoPullRequests()
-			}, Style: core.Style{Padding: core.All(10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{Padding: core.All(10), Color: core.ColorTextMuted}},
 			RenderItem: func(item base.TreeEntry) core.Node {
 				n, _ := strconv.Atoi(item.ID)
 				var pr workspace.GitHubPullRequestSummary
@@ -221,12 +221,12 @@ func (w *workbench) gitPRListPane(cx *core.Scope, s *gitPRSession) core.Node {
 				}
 				return core.View{Style: core.Style{Padding: core.Symmetric(4, 8), Gap: 2}, Children: []core.Node{
 					core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-						core.Text{Content: "#" + strconv.Itoa(pr.Number), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: "#" + strconv.Itoa(pr.Number), Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
 						core.Text{Content: pr.Title, MaxLines: 1, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
 					}},
 					core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-						core.Text{Content: pr.Author, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-						core.Text{Content: pr.HeadRef + " → " + pr.BaseRef, MaxLines: 1, Style: fill.Merge(core.Style{FontSize: labelSize, FontFamily: codeFont}), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: pr.Author, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
+						core.Text{Content: pr.HeadRef + " → " + pr.BaseRef, MaxLines: 1, Style: fill.Merge(core.Style{FontSize: labelSize, FontFamily: codeFont, Color: core.ColorTextMuted})},
 					}},
 				}}
 			},
@@ -261,8 +261,8 @@ func (w *workbench) gitPRDetailPane(cx *core.Scope, tree *projectTree, s *gitPRS
 						core.Text{TestID: "git-pr.detail-title", Content: "#" + strconv.Itoa(detail.Summary.Number) + " " + detail.Summary.Title,
 							MaxLines: 1, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
 						core.Text{TestID: "git-pr.detail-state", Content: stateLabel,
-							Style:     core.Style{FontSize: labelSize, Padding: core.Symmetric(2, 6), CornerRadius: 4},
-							StyleFunc: ui.Filled(role(cx, "inactiveRow"))},
+							Style: core.Style{FontSize: labelSize, Padding: core.Symmetric(2, 6), CornerRadius: 4, Background: core.ThemeColor("inactiveRow")},
+						},
 						core.Show{When: func() bool { return decisionLabel != "" }, Then: func(cx *core.Scope) core.Node {
 							return core.Text{TestID: "git-pr.review-decision", Content: decisionLabel,
 								Style: core.Style{FontSize: labelSize, Padding: core.Symmetric(2, 6), CornerRadius: 4},
@@ -282,10 +282,10 @@ func (w *workbench) gitPRDetailPane(cx *core.Scope, tree *projectTree, s *gitPRS
 							OnPress:  func() { s.reviewDialogOpen.Set(true) }},
 					}},
 					core.Text{TestID: "git-pr.detail-meta", Content: headerMeta, MaxLines: 1,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}},
 			base.ResizablePanelGroup{Axis: base.Horizontal, TestID: "git-pr-review-split", Style: fill, HandleLabel: tr.ResizeGitDiff(),
-				HandleStyleFunc: ui.Filled(role(cx, "line")),
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{TestID: "git-pr-files-pane", MinSize: 170, Size: func() core.Points { return 210 }, Children: []core.Node{w.gitPRFilesPane(cx, s, detail)}},
 					{TestID: "git-pr-file-review-pane", MinSize: 260, Children: []core.Node{w.gitPRFileReviewPane(cx, tree, s, detail)}},
@@ -308,7 +308,7 @@ func (w *workbench) gitPRFilesPane(cx *core.Scope, s *gitPRSession, detail *work
 			Children: []core.Node{
 				core.Text{Role: core.RoleHeader, Content: tr.GitPRFiles(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}},
 				core.View{Style: fill},
-				core.Text{Content: strconv.Itoa(len(detail.Files)), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: strconv.Itoa(len(detail.Files)), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			}},
 		base.Tree{
 			TestID: "git-pr.files", Label: tr.GitPRFiles(), Style: fill, EstimatedSize: w.metrics().row,
@@ -346,7 +346,7 @@ func (w *workbench) gitPRFilesPane(cx *core.Scope, s *gitPRSession, detail *work
 						Checked:  func() bool { return s.viewedFiles.Get()[viewedKey] },
 						OnChange: func(v bool) { w.togglePRFileViewed(s, detail.Summary.Number, file.Filename, v) },
 					},
-					w.fileIconView(cx, "", func() string { return file.Filename }, 14, ui.Inherited),
+					w.fileIconView(cx, "", func() string { return file.Filename }, 14, nil),
 					core.Text{Content: file.Filename, MaxLines: 1, Style: fill},
 					core.Show{When: func() bool { return unresolved > 0 }, Then: func(cx *core.Scope) core.Node {
 						return core.Text{Content: strconv.Itoa(unresolved), Style: core.Style{FontSize: labelSize, Padding: core.Symmetric(0, 4), CornerRadius: 4},
@@ -355,7 +355,7 @@ func (w *workbench) gitPRFilesPane(cx *core.Scope, s *gitPRSession, detail *work
 							}}
 					}},
 					core.Text{Content: "+" + strconv.Itoa(file.Additions) + " −" + strconv.Itoa(file.Deletions), MaxLines: 1,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}}
 			},
 		},
@@ -408,8 +408,8 @@ func (w *workbench) gitPRFileReviewPane(cx *core.Scope, tree *projectTree, s *gi
 			}
 			commentNodes := make([]core.Node, 0, len(thread.Comments))
 			for _, cm := range thread.Comments {
-				commentNodes = append(commentNodes, core.View{Style: core.Style{Gap: 2, Padding: core.Symmetric(3, 6), CornerRadius: 4},
-					StyleFunc: ui.Filled(role(cx, "inactiveRow")),
+				commentNodes = append(commentNodes, core.View{Style: core.Style{Gap: 2, Padding: core.Symmetric(3, 6), CornerRadius: 4, Background: core.ThemeColor("inactiveRow")},
+
 					Children: []core.Node{
 						core.Text{Content: "@" + cm.Author, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}},
 						core.Text{Content: cm.Body, Style: core.Style{FontSize: bodySize}},
@@ -475,7 +475,7 @@ func (w *workbench) gitPRFileReviewPane(cx *core.Scope, tree *projectTree, s *gi
 
 		var threadsContent core.Node
 		if len(threadNodes) == 0 {
-			threadsContent = core.Text{Content: tr.GitPRNoThreads(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			threadsContent = core.Text{Content: tr.GitPRNoThreads(), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 		} else {
 			threadsContent = core.View{Style: core.Style{Gap: 8}, Children: threadNodes}
 		}
@@ -485,7 +485,7 @@ func (w *workbench) gitPRFileReviewPane(cx *core.Scope, tree *projectTree, s *gi
 				diffNode,
 				core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
 					core.Text{Role: core.RoleHeader, Content: tr.GitPRThreads(), Style: core.Style{FontWeight: ui.Semibold}},
-					core.Text{Content: "(" + strconv.Itoa(len(fileThreads)) + ")", Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: "(" + strconv.Itoa(len(fileThreads)) + ")", Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}},
 				threadsContent,
 				core.View{TestID: "git-pr.new-comment-box", Style: core.Style{Padding: core.All(8), Gap: 6, Borders: core.All(1), CornerRadius: 6},
@@ -621,7 +621,7 @@ func (w *workbench) gitPRAccountDialog(cx *core.Scope, s *gitPRSession) core.Nod
 				gitPatchField(tr.GitPRHost(), ui.Input{TestID: "git-pr.account.host", Label: tr.GitPRHost(), Value: host.Get, OnChange: host.Set, NoAutoCorrect: true}),
 				gitPatchField(tr.GitPRAPIEndpoint(), ui.Input{TestID: "git-pr.account.api-base", Label: tr.GitPRAPIEndpoint(), Value: apiBase.Get, OnChange: apiBase.Set, NoAutoCorrect: true}),
 				gitPatchField(tr.GitPRToken(), ui.Input{TestID: "git-pr.account.token", Label: tr.GitPRToken(), Masked: true, Value: token.Get, OnChange: func(v string) { tokenEdited.Set(true); token.Set(v) }, NoAutoCorrect: true}),
-				core.Text{Content: tr.GitPRTokenHint(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: tr.GitPRTokenHint(), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				ui.Checkbox{TestID: "git-pr.account.readonly", Text: tr.GitPRReadOnlyMode(), Checked: readOnly.Get, OnChange: readOnly.Set},
 				notice(cx, "git-pr.account.error", errText),
 				core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{

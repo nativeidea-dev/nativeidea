@@ -472,7 +472,7 @@ func (w *workbench) tomcatServicesView(cx *core.Scope, tree *projectTree) core.N
 				Style:  fill.Merge(center).Merge(core.Style{Gap: 10, Padding: core.All(16)}),
 				Children: []core.Node{
 					icons.View(icons.Tomcat, 24, nil),
-					core.Text{ContentFunc: tr.ServicesTomcatEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ServicesTomcatEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 					ui.Button{
 						TestID:   "services.tomcat.add",
 						TextFunc: tr.ServicesAddTomcatServer,
@@ -649,7 +649,7 @@ func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTr
 		return core.View{
 			Style: core.Style{Gap: 3},
 			Children: []core.Node{
-				core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 				core.Input{
 					TestID:        testID,
 					LabelFunc:     label,
@@ -687,7 +687,7 @@ func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTr
 					core.View{
 						Style: core.Style{MaxWidth: core.Pt(520), Gap: 10},
 						Children: []core.Node{
-							core.Text{ContentFunc: tr.ServicesTomcatDeploymentHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.ServicesTomcatDeploymentHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 							fieldInput("services.tomcat.artifact", tr.ServicesTomcatArtifact, func() string { return current().ArtifactPath }, func(v string) {
 								w.updateSelectedTomcat(tree, func(c *workspace.TomcatConfig) { c.ArtifactPath = v })
 							}),
@@ -711,8 +711,7 @@ func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTr
 											}
 											return fmt.Sprintf("http://localhost:%d%s", port, ctxPath)
 										},
-										Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-										StyleFunc: ui.Colored(role(cx, "link")),
+										Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("link")},
 									},
 								},
 							},
@@ -769,7 +768,7 @@ func (w *workbench) tomcatConfiguredServicesView(cx *core.Scope, tree *projectTr
 							}},
 							core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{
 								core.View{Style: core.Style{Width: core.Pt(140), Gap: 3}, Children: []core.Node{
-									core.Text{ContentFunc: tr.ServicesTomcatBeforeLaunch, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+									core.Text{ContentFunc: tr.ServicesTomcatBeforeLaunch, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 									ui.Select[string]{
 										TestID:    "services.tomcat.buildtool",
 										LabelFunc: tr.ServicesTomcatBeforeLaunch,

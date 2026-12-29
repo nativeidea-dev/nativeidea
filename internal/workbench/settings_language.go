@@ -5,7 +5,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/i18n"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -29,7 +28,7 @@ func (w *workbench) languageSettingsView(cx *core.Scope, draft *core.Signal[stri
 		labeledField(labelWidth, tr.SettingsLanguage,
 			core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), AlignItems: core.AlignStart}, Children: []core.Node{
 				picker,
-				core.Text{ContentFunc: tr.SettingsLanguageHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SettingsLanguageHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			}}),
 	)
 }

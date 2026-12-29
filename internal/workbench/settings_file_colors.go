@@ -113,14 +113,14 @@ func (w *workbench) fileColorsView(cx *core.Scope, d *settingsDialog) core.Node 
 	header := core.View{Role: core.RoleRow, Style: row.Merge(core.Style{Height: core.Pt(24), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
 		StyleFunc: func() core.Style { return border().Merge(core.Style{Background: role(cx, "field")()}) },
 		Children: []core.Node{
-			core.Text{Role: core.RoleColumnHeader, ContentFunc: tr.SettingsFileColorScope, Style: scopeCell, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-			core.Text{Role: core.RoleColumnHeader, ContentFunc: tr.SettingsFileColorColor, Style: colorCell, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Role: core.RoleColumnHeader, ContentFunc: tr.SettingsFileColorScope, Style: scopeCell.Merge(core.Style{Color: core.ColorTextMuted})},
+			core.Text{Role: core.RoleColumnHeader, ContentFunc: tr.SettingsFileColorColor, Style: colorCell.Merge(core.Style{Color: core.ColorTextMuted})},
 		}}
 	rows := core.Dynamic(func(cx *core.Scope) core.Node {
 		length := len(rules())
 		if length == 0 {
 			return core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsFileColorsEmpty,
-				Style: core.Style{Padding: core.All(8), TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				Style: core.Style{Padding: core.All(8), TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}}
 		}
 		nodes := make([]core.Node, 0, length)
 		for at := range length {
@@ -232,7 +232,7 @@ func settingsStorageNote(cx *core.Scope, id string, project func() bool) core.No
 					return tr.SettingsProjectStorageNote()
 				}
 				return tr.SettingsGlobalStorageNote()
-			}, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)}, StyleFunc: ui.Colored(role(cx, "subtle"))},
+			}, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), Color: core.ThemeColor("subtle")}},
 		}}
 }
 

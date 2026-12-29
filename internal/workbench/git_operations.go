@@ -107,11 +107,10 @@ func (w *workbench) gitOperationWidget(cx *core.Scope, tree *projectTree) core.N
 				Children: []core.Node{
 					ui.Spinner{Size: 12, Label: op.label},
 					core.Text{
-						TestID:    "git.operation.progress-text",
-						Content:   text,
-						MaxLines:  1,
-						Style:     core.Style{MaxWidth: core.Pt(240), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						TestID:   "git.operation.progress-text",
+						Content:  text,
+						MaxLines: 1,
+						Style:    core.Style{MaxWidth: core.Pt(240), FontSize: labelSize, Color: core.ColorTextMuted},
 					},
 					cancelBtn,
 				},

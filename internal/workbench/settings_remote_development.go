@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -261,13 +260,12 @@ func remoteIdleTimeoutView(w *workbench, cx *core.Scope, d *settingsDialog, remo
 				core.Text{
 					TestID:      "settings.remoteDevelopment.idleHint",
 					ContentFunc: idleHint,
-					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), LineHeight: 16},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), LineHeight: 16, Color: core.ColorTextMuted},
 				},
 			},
 		}),
 		core.Show{When: invalid, Then: func(cx *core.Scope) core.Node {
-			return core.Text{ContentFunc: tr.SettingsRemoteDurationInvalid, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}}, StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{ContentFunc: tr.SettingsRemoteDurationInvalid, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 172}, Color: core.ColorDanger}}
 		}},
 		custom,
 	}

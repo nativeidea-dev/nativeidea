@@ -323,9 +323,8 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 								}
 								return ""
 							},
-							MaxLines:  1,
-							Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Width: core.Pt(64), FlexShrink: core.NoShrink},
-							StyleFunc: ui.Colored(role(rowScope, "link")),
+							MaxLines: 1,
+							Style:    core.Style{FontFamily: codeFont, FontSize: labelSize, Width: core.Pt(64), FlexShrink: core.NoShrink, Color: core.ThemeColor("link")},
 						},
 						core.Text{
 							ContentFunc: func() string {
@@ -344,9 +343,8 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 								}
 								return ""
 							},
-							MaxLines:  1,
-							Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(110), FlexShrink: core.NoShrink},
-							StyleFunc: ui.Colored(role(rowScope, "textMuted")),
+							MaxLines: 1,
+							Style:    core.Style{FontSize: labelSize, MaxWidth: core.Pt(110), FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 						},
 						core.Text{
 							ContentFunc: func() string {
@@ -355,9 +353,8 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 								}
 								return ""
 							},
-							MaxLines:  1,
-							Style:     core.Style{FontSize: labelSize, Width: core.Pt(78), TextAlign: core.TextAlignRight, FlexShrink: core.NoShrink},
-							StyleFunc: ui.Colored(role(rowScope, "textMuted")),
+							MaxLines: 1,
+							Style:    core.Style{FontSize: labelSize, Width: core.Pt(78), TextAlign: core.TextAlignRight, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 						},
 					},
 				}
@@ -399,16 +396,14 @@ func (w *workbench) gitAnnotateRevisionDialogView(cx *core.Scope) core.Node {
 						core.Show{When: loading.Get, Then: func(cx *core.Scope) core.Node {
 							return core.Text{
 								ContentFunc: tr.Loading,
-								Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 							}
 						}},
 						core.Show{When: func() bool { return !loading.Get() && len(filtered.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
 							return core.Text{
 								TestID:      "git-annotate-revision.empty",
 								ContentFunc: tr.GitBlameNoRevisions,
-								Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 							}
 						}},
 						core.Show{When: func() bool { return !loading.Get() && len(filtered.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
@@ -650,7 +645,7 @@ func (w *workbench) bindEditorGitAnnotations(cx *core.Scope, tab *buffer, e *edi
 		if tab.annotations.Get() {
 			return true
 		}
-		if goFile(tab.path.Get()) && !e.ReadOnly {
+		if goFile(tab.path.Get()) && !tab.isSystemReadOnly() {
 			tab.version.Get()
 			if isLargeCodeVisionDocument(tab.text) {
 				return false
@@ -1467,8 +1462,7 @@ func (a *editorGitAnnotations) hoverCardOverlay(
 					return core.Text{
 						TestID:    "editor-git-blame-hover.subject",
 						SpansFunc: a.w.gitIssueSpans(cx, state.tree, subjectText),
-						Style:     core.Style{Margin: core.Edges{Top: 12}, FontFamily: uiFont, FontSize: bodySize, FontWeight: ui.Semibold, LineHeight: 20},
-						StyleFunc: ui.Colored(role(cx, "strong")),
+						Style:     core.Style{Margin: core.Edges{Top: 12}, FontFamily: uiFont, FontSize: bodySize, FontWeight: ui.Semibold, LineHeight: 20, Color: core.ThemeColor("strong")},
 					}
 				},
 			}
@@ -1478,8 +1472,7 @@ func (a *editorGitAnnotations) hoverCardOverlay(
 					return core.Text{
 						TestID:    "editor-git-blame-hover.body",
 						SpansFunc: a.w.gitIssueSpans(cx, state.tree, bodyText),
-						Style:     core.Style{Margin: core.Edges{Top: 8}, FontFamily: uiFont, FontSize: bodySize, LineHeight: 20},
-						StyleFunc: ui.Colored(role(cx, "text")),
+						Style:     core.Style{Margin: core.Edges{Top: 8}, FontFamily: uiFont, FontSize: bodySize, LineHeight: 20, Color: core.ColorText},
 					}
 				},
 			}
@@ -1490,8 +1483,7 @@ func (a *editorGitAnnotations) hoverCardOverlay(
 					return core.Text{
 						TestID:      "editor-git-blame-hover.subject",
 						ContentFunc: subjectText,
-						Style:       core.Style{Margin: core.Edges{Top: 12}, FontFamily: uiFont, FontSize: bodySize, FontWeight: ui.Semibold, LineHeight: 20},
-						StyleFunc:   ui.Colored(role(cx, "strong")),
+						Style:       core.Style{Margin: core.Edges{Top: 12}, FontFamily: uiFont, FontSize: bodySize, FontWeight: ui.Semibold, LineHeight: 20, Color: core.ThemeColor("strong")},
 					}
 				},
 			}
@@ -1501,8 +1493,7 @@ func (a *editorGitAnnotations) hoverCardOverlay(
 					return core.Text{
 						TestID:      "editor-git-blame-hover.body",
 						ContentFunc: bodyText,
-						Style:       core.Style{Margin: core.Edges{Top: 8}, FontFamily: uiFont, FontSize: bodySize, LineHeight: 20},
-						StyleFunc:   ui.Colored(role(cx, "text")),
+						Style:       core.Style{Margin: core.Edges{Top: 8}, FontFamily: uiFont, FontSize: bodySize, LineHeight: 20, Color: core.ColorText},
 					}
 				},
 			}
@@ -1513,9 +1504,8 @@ func (a *editorGitAnnotations) hoverCardOverlay(
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Wrap: core.Wrap},
 				Children: []core.Node{
 					core.Text{
-						Content:   "commit",
-						Style:     core.Style{FontFamily: uiFont, FontSize: bodySize, LineHeight: 19},
-						StyleFunc: ui.Colored(role(cx, "text")),
+						Content: "commit",
+						Style:   core.Style{FontFamily: uiFont, FontSize: bodySize, LineHeight: 19, Color: core.ColorText},
 					},
 					base.Button{
 						TestID:  "editor-git-blame-hover.hash",
@@ -1533,26 +1523,23 @@ func (a *editorGitAnnotations) hoverCardOverlay(
 										Name:  "blame-hover-hash",
 										Hover: &core.Style{TextDecoration: core.TextDecorationUnderline},
 									},
-								},
-								StyleFunc: ui.Colored(role(cx, "link")),
+									Color: core.ThemeColor("link")},
 							},
 						},
 					},
 				},
 			},
 			core.Text{
-				TestID:    "editor-git-blame-hover.author",
-				Content:   authorLineText,
-				Style:     core.Style{FontFamily: uiFont, FontSize: bodySize, LineHeight: 19},
-				StyleFunc: ui.Colored(role(cx, "text")),
+				TestID:  "editor-git-blame-hover.author",
+				Content: authorLineText,
+				Style:   core.Style{FontFamily: uiFont, FontSize: bodySize, LineHeight: 19, Color: core.ColorText},
 			},
 		}
 		if formattedDate != "" {
 			headerChildren = append(headerChildren, core.Text{
-				TestID:    "editor-git-blame-hover.date",
-				Content:   fmt.Sprintf("%s: %s", tr.SettingsVcsLogColDate(), formattedDate),
-				Style:     core.Style{FontFamily: uiFont, FontSize: bodySize, LineHeight: 19},
-				StyleFunc: ui.Colored(role(cx, "text")),
+				TestID:  "editor-git-blame-hover.date",
+				Content: fmt.Sprintf("%s: %s", tr.SettingsVcsLogColDate(), formattedDate),
+				Style:   core.Style{FontFamily: uiFont, FontSize: bodySize, LineHeight: 19, Color: core.ColorText},
 			})
 		}
 
@@ -1696,11 +1683,10 @@ func (a *editorGitAnnotations) historyPopup(cx *core.Scope) core.Node {
 								},
 							},
 							core.Text{
-								TestID:    "editor-git-blame-popup.date",
-								Content:   formattedDate,
-								MaxLines:  1,
-								Style:     core.Style{FlexShrink: core.Shrink(1), FontSize: labelSize},
-								StyleFunc: ui.Colored(role(cx, "textMuted")),
+								TestID:   "editor-git-blame-popup.date",
+								Content:  formattedDate,
+								MaxLines: 1,
+								Style:    core.Style{FlexShrink: core.Shrink(1), FontSize: labelSize, Color: core.ColorTextMuted},
 							},
 							core.View{Style: fill},
 							iconButton(cx, "editor-git-blame-popup.close", tr.Close, icons.Close, 20, func() {
@@ -1718,11 +1704,10 @@ func (a *editorGitAnnotations) historyPopup(cx *core.Scope) core.Node {
 							},
 							core.Show{When: func() bool { return coord != "" }, Then: func(cx *core.Scope) core.Node {
 								return core.Text{
-									TestID:    "editor-git-blame-popup.coordinate",
-									Content:   tr.GitBlameSourceCoordinate(line.OriginalPath, strconv.Itoa(line.OriginalLine)),
-									MaxLines:  1,
-									Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-									StyleFunc: ui.Colored(role(cx, "secondary")),
+									TestID:   "editor-git-blame-popup.coordinate",
+									Content:  tr.GitBlameSourceCoordinate(line.OriginalPath, strconv.Itoa(line.OriginalLine)),
+									MaxLines: 1,
+									Style:    core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")},
 								}
 							}},
 						}},
@@ -1749,7 +1734,7 @@ func (a *editorGitAnnotations) historyPopup(cx *core.Scope) core.Node {
 						// Affected files list
 						core.Dynamic(func(cx *core.Scope) core.Node {
 							if loading.Get() {
-								return core.Text{Content: tr.Loading(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+								return core.Text{Content: tr.Loading(), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 							}
 							changes := details.Get().Changes
 							if len(changes) == 0 {
@@ -1782,7 +1767,7 @@ func (a *editorGitAnnotations) historyPopup(cx *core.Scope) core.Node {
 								})
 							}
 							return core.View{TestID: "editor-git-blame-popup.files", Style: core.Style{Gap: 4}, Children: []core.Node{
-								core.Text{Content: countLabel, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+								core.Text{Content: countLabel, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 								core.Scroll{Style: core.Style{MaxHeight: core.Pt(104)}, Children: []core.Node{
 									core.View{Style: core.Style{Gap: 1}, Children: fileRows},
 								}},
@@ -1970,18 +1955,16 @@ func (a *editorGitAnnotations) wrap(cx *core.Scope, content core.View) core.Node
 				colLayout := layoutMemo.Get()
 				if snap.loading && len(snap.lines) == 0 {
 					return core.Text{
-						TestID:    "editor-git-annotations.status",
-						Content:   tr.Loading(),
-						Style:     core.Style{Padding: core.All(8), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						TestID:  "editor-git-annotations.status",
+						Content: tr.Loading(),
+						Style:   core.Style{Padding: core.All(8), FontSize: labelSize, Color: core.ColorTextMuted},
 					}
 				}
 				if snap.err != "" && len(snap.lines) == 0 {
 					return core.Text{
-						TestID:    "editor-git-annotations.error",
-						Content:   snap.err,
-						Style:     core.Style{Padding: core.All(8), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						TestID:  "editor-git-annotations.error",
+						Content: snap.err,
+						Style:   core.Style{Padding: core.All(8), FontSize: labelSize, Color: core.ColorTextMuted},
 					}
 				}
 				frame, attached := ref.Bounds()

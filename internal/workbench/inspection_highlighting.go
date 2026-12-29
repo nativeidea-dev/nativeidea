@@ -20,7 +20,7 @@ func (w *workbench) inspectionTextStyle(cx *core.Scope, role, language string) c
 	colors := cx.Palette().Colors
 	style := core.Style{
 		TextDecoration:          core.TextDecorationUnderline,
-		TextDecorationStyle:     core.DecorationWavy,
+		TextDecorationStyle:     core.DecorationZigzag,
 		TextDecorationColor:     colors[role],
 		TextDecorationThickness: core.Pt(diagnosticWavyThickness),
 		TextUnderlineOffset:     core.Pt(diagnosticUnderlineOffset),

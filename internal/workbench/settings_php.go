@@ -444,8 +444,7 @@ func (w *workbench) phpSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 				}
 				return tr.SettingsPHPComposerConstraintOnlyHint(hints.PHPConstraint)
 			},
-			Style:     core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 		}
 	}}
 
@@ -558,8 +557,7 @@ func (w *workbench) phpSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			TestID:      "settings.php.validationError",
 			Role:        core.RoleStatus,
 			ContentFunc: func() string { return d.php.Get().validationError(tr) },
-			Style:       core.Style{FontSize: labelSize},
-			StyleFunc:   ui.Colored(role(cx, "danger")),
+			Style:       core.Style{FontSize: labelSize, Color: core.ColorDanger},
 		}
 	}}
 
@@ -691,8 +689,7 @@ func (w *workbench) phpSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 
 	phpstanHint := core.Text{
 		ContentFunc: tr.SettingsPHPStanConfigHint,
-		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
-		StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted},
 	}
 
 	return settingsPageWithHeader(phpSettingsPage,

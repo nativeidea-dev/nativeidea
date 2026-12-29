@@ -350,26 +350,22 @@ func (w *workbench) gitStagingView(cx *core.Scope, s *gitStagingSession, tab *bu
 			seen := s.snapshot.Get()
 			return side == 0 || s.unavailable() || side == 2 && seen.Worktree == nil
 		})
-		panel := func(cx *core.Scope) core.Node {
-			change := func(text string) {
-				if s.unavailable() {
-					return
-				}
-				switch side {
-				case 1:
-					s.index.Set(text)
-				case 2:
-					s.local.Set(text)
-				}
+		change := func(text string) {
+			if s.unavailable() {
+				return
 			}
-			return editor.Editor{Ref: &refs[side], TestID: "git-staging." + id, Label: title, Style: fill,
-				Value: values[side], OnChange: change, ReadOnly: readOnly.Get(), Decorations: marks, OnSelectionChange: decide,
-				Language: filepath.Base(s.file.Path), FontFamily: codeFont, FontSize: bodySize, LineHeight: codeLine, NoFolding: true}
+			switch side {
+			case 1:
+				s.index.Set(text)
+			case 2:
+				s.local.Set(text)
+			}
 		}
 		panels = append(panels, base.ResizablePanel{MinSize: 80, Children: []core.Node{
-			core.Text{Content: title, Style: core.Style{Padding: core.Symmetric(4, 8), FontSize: labelSize},
-				StyleFunc: func() core.Style { return core.Style{Background: role(cx, "raised")(), Color: role(cx, "secondary")()} }},
-			core.Dynamic(panel),
+			core.Text{Content: title, Style: core.Style{Padding: core.Symmetric(4, 8), FontSize: labelSize, Background: core.ThemeColor("raised"), Color: core.ThemeColor("secondary")}},
+			editor.Editor{Ref: &refs[side], TestID: "git-staging." + id, Label: title, Style: fill,
+				Value: values[side], OnChange: change, ReadOnlyFunc: readOnly.Get, Decorations: marks, OnSelectionChange: decide,
+				Language: filepath.Base(s.file.Path), FontFamily: codeFont, FontSize: bodySize, LineHeight: codeLine, NoFolding: true},
 		}})
 	}
 	return core.View{TestID: "git-staging", Style: fill, OnKeyDown: func(event core.KeyEvent) bool {

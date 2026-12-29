@@ -2,9 +2,9 @@ package workbench
 
 import (
 	"encoding/base64"
+	"github.com/nativeidea-dev/nativeidea/internal/viewer"
 	"math"
 	"mime"
-	"github.com/nativeidea-dev/nativeidea/internal/viewer"
 	"net/url"
 	"strings"
 
@@ -67,13 +67,11 @@ func embeddedMarkdownImage(source string) (*viewer.Image, error) {
 	return viewer.DecodeImage(data, path)
 }
 
-func markdownWheelDelta(os core.OS, event core.WheelEvent) core.Points {
-	if os == core.OSMacOS {
-		// NSGo 0.4.0's macOS view wheel handler reports AppKit's
-		// delta, which is opposite to the content's scroll offset.
-		return -event.Delta.Y
-	}
-	return event.Delta.Y
+// wheelScrollOffsetDelta converts NSGo's content-space WheelEvent.Delta.Y
+// (positive right and down on macOS, Windows, and Linux) into scroll-offset
+// delta (negative for wheel-up / zoom-in, positive for wheel-down / zoom-out).
+func wheelScrollOffsetDelta(event core.WheelEvent) core.Points {
+	return -event.Delta.Y
 }
 
 func markdownAssetZoom(delta core.Points) float64 {
@@ -100,20 +98,17 @@ func (w *workbench) markdownImageViewport(cx *core.Scope, m *markdownState, imag
 			return style
 		},
 		OnLayout: func(bounds core.Bounds) { viewport.Set(bounds.Size) },
-		OnWheel: w.withWheelKeymap(cx, func(e core.WheelEvent) {
-			dy := markdownWheelDelta(cx.Env().OS(), e)
+		OnWheel: w.withWheelKeymap(cx, func(e core.WheelEvent) bool {
+			if !(e.Modifiers.Platform || e.Modifiers.Control) {
+				return false
+			}
+			dy := wheelScrollOffsetDelta(e)
 			if dy == 0 {
-				return
+				return true
 			}
-			if e.Modifiers.Platform || e.Modifiers.Control {
-				current := view.Get()
-				view.Set(current.zoomAt(current.Zoom*markdownAssetZoom(dy), e.Position))
-			} else if limit, ok := m.previewScrollLimit(); ok {
-				next := min(max(0, m.offset.Y+dy), limit)
-				if next != m.offset.Y {
-					m.scroll.ScrollTo(core.Point{Y: next}, false)
-				}
-			}
+			current := view.Get()
+			view.Set(current.zoomAt(current.Zoom*markdownAssetZoom(dy), e.Position))
+			return true
 		}),
 		OnPan: func(e core.PanEvent) {
 			switch e.Phase {

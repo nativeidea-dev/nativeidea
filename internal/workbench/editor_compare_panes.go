@@ -10,7 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/editor"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -83,16 +82,14 @@ func (p *comparisonView) caption(cx *core.Scope, id string, sides []int) core.No
 func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified bool) core.Node {
 	tr := locales.For(cx)
 	style := fill.Merge(core.Style{MinWidth: core.Pt(0), Overflow: core.Hidden})
-	source := core.NewMemo(cx, func() [2]string {
-		source := p.sources.Get()[side]
-		return [2]string{source.label(tr), source.language}
-	})
+	sourceLabel := core.NewMemo(cx, func() string { return p.sources.Get()[side].label(tr) })
+	sourceLanguage := core.NewMemo(cx, func() string { return p.sources.Get()[side].language })
 	readOnly := core.NewMemo(cx, func() bool { return !p.editable(side) })
 	wrap := core.NewMemo(cx, p.softWrap)
 	largeText := core.NewMemo(cx, func() bool { return len(p.text.Get().value[side]) > 1<<20 })
 	return core.View{TestID: "comparison.pane." + name, Style: style,
 		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-			label, language := source.Get()[0], source.Get()[1]
+			label := sourceLabel.Get()
 			font := p.w.currentEditorFont.Get()
 			size, height := editorFontLayout(font, 0)
 			ref := &p.refs[side]
@@ -102,9 +99,9 @@ func (p *comparisonView) pane(cx *core.Scope, side int, name string, unified boo
 			boundsSeen := false
 			e := editor.Editor{TestID: "comparison.editor." + name, Label: label,
 				Ref: ref, Value: func() string { previous = value(); return previous },
-				ReadOnly: readOnly.Get(), Language: language,
+				ReadOnlyFunc: readOnly.Get, LanguageFunc: sourceLanguage.Get,
 				NoHighlighting: largeText.Get(),
-				NoFolding:      true, NoIndentGuides: true, NoActiveLine: true, SoftWrap: wrap.Get(), ScrollBeyondLastLine: -1,
+				NoFolding:      true, NoIndentGuides: true, NoActiveLine: true, SoftWrapFunc: wrap.Get, ScrollBeyondLastLine: -1,
 				FontFamily: font.fontFamily(), FontSize: size, LineHeight: height, Style: style,
 				OnFocus: func() { focused.Set(true); p.focused.Set(side) },
 				OnBlur:  func() { focused.Set(false) },
@@ -329,10 +326,10 @@ func (p *comparisonView) wrapPaneWithBlame(cx *core.Scope, side int, name string
 					snap := blameSnap.Get()
 					opts := normalizeGitAnnotationOptions(p.w.gitAnnotationPrefs.Get())
 					if snap.loading && len(snap.lines) == 0 {
-						return core.Text{Content: tr.Loading(), Style: core.Style{Padding: core.All(6), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{Content: tr.Loading(), Style: core.Style{Padding: core.All(6), FontSize: labelSize, Color: core.ColorTextMuted}}
 					}
 					if snap.err != "" && len(snap.lines) == 0 {
-						return core.Text{Content: snap.err, Style: core.Style{Padding: core.All(6), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{Content: snap.err, Style: core.Style{Padding: core.All(6), FontSize: labelSize, Color: core.ColorTextMuted}}
 					}
 					frame, attached := colRef.Bounds()
 					if !attached {
@@ -528,7 +525,7 @@ func (p *comparisonView) decorations(cx *core.Scope, side int, unified bool, hei
 			rows := change.lines[1-side][1] - change.lines[1-side][0] - (change.lines[side][1] - change.lines[side][0])
 			if rows > 0 {
 				marks = append(marks, baseeditor.Decoration{Range: comparisonInsertionAt(text, span.End), Block: true,
-					Height: core.Points(rows) * height, Replace: core.View{Style: fill, StyleFunc: ui.Filled(role(cx, "surface"))}})
+					Height: core.Points(rows) * height, Replace: core.View{Style: fill.Merge(core.Style{Background: core.ColorSurface})}})
 			}
 		}
 	}
@@ -632,7 +629,7 @@ func (p *comparisonView) expandButton(cx *core.Scope, gap comparisonGap, lines i
 		OnPress: func(core.PressEvent) {
 			p.expanded.Update(func(old []comparisonGap) []comparisonGap { return append(slices.Clone(old), gap) })
 		},
-		Children: []core.Node{icons.View(icons.ExpandAll, 14, ui.Inherited), core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize}}}}
+		Children: []core.Node{icons.View(icons.ExpandAll, 14, nil), core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize}}}}
 }
 
 func (p *comparisonView) dividerScrollTarget() *core.Ref {

@@ -13,7 +13,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -287,15 +286,15 @@ func (w *workbench) saveUntitled(b *buffer, done func(bool)) {
 
 func (w *workbench) lightEditView(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
-	return core.View{TestID: "light-edit", Style: fill, StyleFunc: ui.Filled(role(cx, "surface")), Children: []core.Node{
+	return core.View{TestID: "light-edit", Style: fill.Merge(core.Style{Background: core.ColorSurface}), Children: []core.Node{
 		w.titlebar(cx, core.Text{ContentFunc: tr.WelcomeLightEdit}, core.View{Style: fill},
 			iconButton(cx, lightNewFileID, tr.WelcomeNewFile, icons.NewFile, 28, func() { w.runAction(lightNewFileID) }),
 			iconButton(cx, lightOpenFileID, tr.WelcomeOpenFile, icons.FileText, 28, func() { w.runAction(lightOpenFileID) })),
 		core.Dynamic(func(cx *core.Scope) core.Node { return w.editorLayoutView(cx, w.editorLayout.Get()) }),
-		core.View{TestID: "status-bar", Style: row.Merge(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12), Gap: 12, Overflow: core.Hidden}), StyleFunc: ui.Filled(role(cx, "raised")),
-			Children: []core.Node{core.Text{ContentFunc: tr.WelcomeLightEdit, Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.View{TestID: "status-bar", Style: row.Merge(core.Style{Height: core.Pt(30), Padding: core.Symmetric(0, 12), Gap: 12, Overflow: core.Hidden, Background: core.ThemeColor("raised")}),
+			Children: []core.Node{core.Text{ContentFunc: tr.WelcomeLightEdit, Style: core.Style{FlexShrink: core.NoShrink, Color: core.ColorTextMuted}},
 				base.Button{TestID: lightProjectID, LabelFunc: tr.WelcomeOpenProject, OnPress: func(core.PressEvent) { w.runAction(lightProjectID) },
-					Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "link")), Children: []core.Node{core.Text{ContentFunc: tr.WelcomeOpenProject}}},
+					Style: core.Style{FlexShrink: core.NoShrink, Color: core.ThemeColor("link")}, Children: []core.Node{core.Text{ContentFunc: tr.WelcomeOpenProject}}},
 				core.Show{When: func() bool { return w.statusMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						TestID:      "status-bar.message",

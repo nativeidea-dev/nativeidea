@@ -35,7 +35,7 @@ func (w *workbench) problemsBody(cx *core.Scope, side bool, toolbar, tree core.N
 		}
 	}
 	return base.ResizablePanelGroup{TestID: "problems.body", Axis: axis, Style: fill, HandleLabel: tr.ResizeFindPreview(),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
+		HandleStyleOf: splitHandleStyle,
 		OnLayout: func(b core.Bounds) {
 			if side {
 				size.Set(b.Size.Height)

@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -71,5 +70,5 @@ func (w *workbench) settingsZoom(cx *core.Scope, draft *core.Signal[appearancePr
 			draft.Update(func(p appearancePreferences) appearancePreferences { p.zoom = levels[index]; return p })
 		},
 	}), core.Text{Content: tr.SettingsZoomHint(label("view.zoomIn"), label("view.zoomOut"), label("view.resetZoom")),
-		Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), Color: core.ColorTextMuted}})
 }

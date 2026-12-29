@@ -330,10 +330,9 @@ func (w *workbench) debugMemoryView(cx *core.Scope, tree *projectTree, session *
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if errText := ns.memoryErr.Get(); errText != "" {
 			return core.Text{
-				TestID:    "debug.memory.error",
-				Content:   errText,
-				Style:     core.Style{Padding: core.All(10), FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "danger")),
+				TestID:  "debug.memory.error",
+				Content: errText,
+				Style:   core.Style{Padding: core.All(10), FontSize: labelSize, Color: core.ColorDanger},
 			}
 		}
 		dump := ns.memoryDump.Get()
@@ -341,16 +340,14 @@ func (w *workbench) debugMemoryView(cx *core.Scope, tree *projectTree, session *
 			return core.Text{
 				TestID:      "debug.memory.empty",
 				ContentFunc: tr.DebugMemoryEmpty,
-				Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 			}
 		}
 		rows := make([]core.Node, 0, len(dump.Rows)+1)
 		rows = append(rows, core.Text{
-			TestID:    "debug.memory.header",
-			Content:   fmt.Sprintf("Base %s · %d bytes", dump.Address, len(dump.Data)),
-			Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Bottom: 4}},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			TestID:  "debug.memory.header",
+			Content: fmt.Sprintf("Base %s · %d bytes", dump.Address, len(dump.Data)),
+			Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Bottom: 4}, Color: core.ColorTextMuted},
 		})
 		for idx, r := range dump.Rows {
 			lineText := fmt.Sprintf("%s   %s   |%s|", r.Address, r.Hex, r.ASCII)
@@ -436,10 +433,9 @@ func (w *workbench) debugDisassemblyView(cx *core.Scope, tree *projectTree, sess
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if errText := ns.disasmErr.Get(); errText != "" {
 			return core.Text{
-				TestID:    "debug.disassembly.error",
-				Content:   errText,
-				Style:     core.Style{Padding: core.All(10), FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "danger")),
+				TestID:  "debug.disassembly.error",
+				Content: errText,
+				Style:   core.Style{Padding: core.All(10), FontSize: labelSize, Color: core.ColorDanger},
 			}
 		}
 		insns := ns.disasmLines.Get()
@@ -447,8 +443,7 @@ func (w *workbench) debugDisassemblyView(cx *core.Scope, tree *projectTree, sess
 			return core.Text{
 				TestID:      "debug.disassembly.empty",
 				ContentFunc: tr.DebugDisassemblyEmpty,
-				Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 			}
 		}
 		pc := strings.ToLower(strings.TrimSpace(ns.currentPC.Get()))
@@ -457,9 +452,8 @@ func (w *workbench) debugDisassemblyView(cx *core.Scope, tree *projectTree, sess
 			isCurrent := pc != "" && strings.EqualFold(strings.TrimSpace(insn.Address), pc)
 			if insn.Symbol != "" {
 				rows = append(rows, core.Text{
-					Content:   insn.Symbol + ":",
-					Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, Padding: core.Edges{Top: 4}},
-					StyleFunc: ui.Colored(role(cx, "strong")),
+					Content: insn.Symbol + ":",
+					Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, Padding: core.Edges{Top: 4}, Color: core.ThemeColor("strong")},
 				})
 			}
 			marker := "  "

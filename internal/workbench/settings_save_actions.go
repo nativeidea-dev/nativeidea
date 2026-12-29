@@ -13,7 +13,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -227,8 +226,7 @@ func saveActionsSettingsView(cx *core.Scope, draft *core.Signal[saveActionPrefer
 		})
 		return rowNode("settings.saveActions.row."+id, settingsCheckboxHint(cx, check, hint),
 			core.Show{When: checked, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: tr.SettingsSaveActivation, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Top: 2}},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{ContentFunc: tr.SettingsSaveActivation, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Top: 2}, Color: core.ColorTextMuted}}
 			}})
 	}
 	var scope core.Node

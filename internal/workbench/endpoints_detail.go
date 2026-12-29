@@ -100,7 +100,7 @@ func (w *workbench) endpointsDetailPane(cx *core.Scope, tree *projectTree, state
 					core.Text{
 						TestID:      "endpoints.detail.empty",
 						ContentFunc: tr.EndpointsSelectPrompt,
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{Color: core.ColorTextMuted},
 					},
 				},
 			}
@@ -175,8 +175,7 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 			Children: []core.Node{
 				core.Text{
 					ContentFunc: label,
-					Style:       core.Style{Width: core.Pt(82), FontSize: labelSize, FlexShrink: core.NoShrink},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{Width: core.Pt(82), FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 				},
 				value,
 			},
@@ -267,8 +266,7 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		sections = append(sections, core.Text{
 			Content:    ep.Description,
 			Selectable: core.SelectableOn,
-			Style:      core.Style{FontSize: labelSize, Margin: core.Edges{Bottom: 6}},
-			StyleFunc:  ui.Colored(role(cx, "secondary")),
+			Style:      core.Style{FontSize: labelSize, Margin: core.Edges{Bottom: 6}, Color: core.ThemeColor("secondary")},
 		})
 	}
 
@@ -326,18 +324,18 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 	// Parameters table
 	sections = append(sections, sectionTitle(tr.EndpointsParameters))
 	if len(ep.Params) == 0 {
-		sections = append(sections, core.Text{ContentFunc: tr.EndpointsNoParameters, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		sections = append(sections, core.Text{ContentFunc: tr.EndpointsNoParameters, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}})
 	} else {
 		rows := make([]core.Node, 0, len(ep.Params)+1)
 		rows = append(rows, base.TableRow{
 			Style:     core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}},
 			StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 			Children: []core.Node{
-				base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamName, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamIn, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamType, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamRequired, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-				base.TableCell{Style: fill, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamDefault, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamName, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamIn, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamType, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}}}},
+				base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamRequired, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}}}},
+				base.TableCell{Style: fill, Children: []core.Node{core.Text{ContentFunc: tr.EndpointsParamDefault, Style: core.Style{FontSize: tinySize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}}}},
 			},
 		})
 		for _, p := range ep.Params {
@@ -350,10 +348,10 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 				Style: core.Style{Gap: 8, Padding: core.Symmetric(3, 6)},
 				Children: []core.Node{
 					base.TableCell{Style: core.Style{Width: core.Pct(26)}, Children: []core.Node{core.Text{Content: param.Name, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{Content: param.In, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{Content: param.Type, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{ContentFunc: reqLabel, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
-					base.TableCell{Style: fill, Children: []core.Node{core.Text{Content: param.Default, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(16)}, Children: []core.Node{core.Text{Content: param.In, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(24)}, Children: []core.Node{core.Text{Content: param.Type, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(14)}, Children: []core.Node{core.Text{ContentFunc: reqLabel, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}}},
+					base.TableCell{Style: fill, Children: []core.Node{core.Text{Content: param.Default, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}}}},
 				},
 			})
 		}
@@ -386,7 +384,7 @@ func (w *workbench) endpointsDocumentationTab(cx *core.Scope, tree *projectTree,
 		}
 		if strings.TrimSpace(rb.SampleJSON) != "" {
 			sections = append(sections,
-				core.Text{ContentFunc: tr.EndpointsSamplePayload, Style: core.Style{FontSize: tinySize, Margin: core.Edges{Top: 6, Bottom: 2}}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.EndpointsSamplePayload, Style: core.Style{FontSize: tinySize, Margin: core.Edges{Top: 6, Bottom: 2}, Color: core.ColorTextMuted}},
 				core.View{
 					Style: core.Style{Padding: core.All(8), CornerRadius: 6, BorderWidth: 1},
 					StyleFunc: func() core.Style {
@@ -459,7 +457,7 @@ func (w *workbench) endpointFieldsTable(cx *core.Scope, tr locales.Messages, fie
 				Style: core.Style{Gap: 8, Padding: core.Symmetric(2, 6)},
 				Children: []core.Node{
 					base.TableCell{Style: core.Style{Width: core.Pct(38)}, Children: []core.Node{core.Text{Content: name, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}}},
-					base.TableCell{Style: core.Style{Width: core.Pct(34)}, Children: []core.Node{core.Text{Content: ftype, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+					base.TableCell{Style: core.Style{Width: core.Pct(34)}, Children: []core.Node{core.Text{Content: ftype, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}}}},
 					base.TableCell{Style: fill, Children: []core.Node{core.Text{
 						ContentFunc: func() string {
 							if required {
@@ -467,8 +465,7 @@ func (w *workbench) endpointFieldsTable(cx *core.Scope, tr locales.Messages, fie
 							}
 							return ""
 						},
-						Style:     core.Style{FontSize: tinySize},
-						StyleFunc: ui.Colored(role(cx, "secondary")),
+						Style: core.Style{FontSize: tinySize, Color: core.ThemeColor("secondary")},
 					}}},
 				},
 			})
@@ -771,7 +768,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 								TestID:      "endpoints.http.status",
 								ContentFunc: activeMessage,
 								LiveRegion:  core.LiveRegionPolite,
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{Color: core.ColorTextMuted},
 							},
 						},
 					}
@@ -784,7 +781,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 				return core.View{
 					Style: fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
 					Children: []core.Node{
-						core.Text{ContentFunc: tr.NoHTTPResponses, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.NoHTTPResponses, Style: core.Style{Color: core.ColorTextMuted}},
 					},
 				}
 			}),
@@ -810,9 +807,7 @@ func (w *workbench) endpointsHTTPClientTab(cx *core.Scope, tree *projectTree, st
 						}
 					}
 				},
-				HandleStyleFunc: func() core.Style {
-					return core.Style{Background: role(cx, "line")()}
-				},
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{
 						MinSize: 60,

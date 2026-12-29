@@ -22,27 +22,27 @@ const (
 )
 
 type gitActionsSession struct {
-	targets         *core.Signal[[]gitPRTarget]
-	selectedTarget  *core.Signal[string]
-	workflows       *core.Signal[[]workspace.GitHubWorkflow]
-	workflowFilter  *core.Signal[int64]
-	branchFilter    *core.Signal[string]
-	viewer          *core.Signal[workspace.GitHubViewer]
-	signedIn        *core.Signal[bool]
-	runs            *core.Signal[[]workspace.GitHubWorkflowRun]
-	selectedRunID   *core.Signal[int64]
-	jobs            *core.Signal[[]workspace.GitHubWorkflowJob]
-	selectedJobID   *core.Signal[int64]
-	jobLogs         *core.Signal[string]
-	repoReadOnly    *core.Signal[bool]
-	loadingRuns     *core.Signal[bool]
-	loadingJobs     *core.Signal[bool]
-	loadingLogs     *core.Signal[bool]
-	mutating        *core.Signal[bool]
-	errorMessage    *core.Signal[string]
-	statusMessage   *core.Signal[string]
-	refreshSeq      *core.Signal[uint64]
-	fallbackToken   string
+	targets        *core.Signal[[]gitPRTarget]
+	selectedTarget *core.Signal[string]
+	workflows      *core.Signal[[]workspace.GitHubWorkflow]
+	workflowFilter *core.Signal[int64]
+	branchFilter   *core.Signal[string]
+	viewer         *core.Signal[workspace.GitHubViewer]
+	signedIn       *core.Signal[bool]
+	runs           *core.Signal[[]workspace.GitHubWorkflowRun]
+	selectedRunID  *core.Signal[int64]
+	jobs           *core.Signal[[]workspace.GitHubWorkflowJob]
+	selectedJobID  *core.Signal[int64]
+	jobLogs        *core.Signal[string]
+	repoReadOnly   *core.Signal[bool]
+	loadingRuns    *core.Signal[bool]
+	loadingJobs    *core.Signal[bool]
+	loadingLogs    *core.Signal[bool]
+	mutating       *core.Signal[bool]
+	errorMessage   *core.Signal[string]
+	statusMessage  *core.Signal[string]
+	refreshSeq     *core.Signal[uint64]
+	fallbackToken  string
 }
 
 func newGitActionsSession(cx *core.Scope) *gitActionsSession {
@@ -151,12 +151,12 @@ func (w *workbench) gitHubActionsToolWindowView(cx *core.Scope, tree *projectTre
 		},
 		Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Height: core.Pt(39), Gap: 8, Padding: core.Edges{Left: 12, Right: 6}}), Children: []core.Node{
-				icons.View(icons.GitHub, 16, ui.Inherited),
+				icons.View(icons.GitHub, 16, nil),
 				core.Text{Content: tr.GitHubActions(), Style: core.Style{FontWeight: ui.Semibold}},
 				core.View{Style: fill},
 				w.dockControls(cx, tree, gitHubActionsPaneID, "github-actions.hide", tr.HideToolWindow),
 			}},
-			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Background: core.ThemeColor("line")}},
 			w.gitActionsView(cx, tree),
 		}}
 }
@@ -388,7 +388,7 @@ func (w *workbench) gitActionsView(cx *core.Scope, tree *projectTree) core.Node 
 
 	return core.View{TestID: "git-actions-view", Ref: &tree.git.actionsRef, Style: fill, Children: []core.Node{
 		w.gitActionsToolbar(cx, tree, s),
-		core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+		core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 		notice(cx, "git-actions.error", s.errorMessage),
 		core.Show{When: func() bool { return s.statusMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 			return core.View{TestID: "git-actions.status", Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 10), Borders: core.Edges{Bottom: 1}}),
@@ -407,13 +407,13 @@ func (w *workbench) gitActionsView(cx *core.Scope, tree *projectTree) core.Node 
 			if !s.signedIn.Get() {
 				return core.View{TestID: "git-actions.unauthenticated", Style: fill.Merge(center).Merge(core.Style{Gap: 10, Padding: core.All(16)}), Children: []core.Node{
 					icons.View(icons.GitHub, 24, role(cx, "textMuted")),
-					core.Text{ContentFunc: tr.GitPRNotSignedIn, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.GitPRNotSignedIn, Style: core.Style{Color: core.ColorTextMuted}},
 					ui.Button{TestID: "git-actions.sign-in-cta", TextFunc: tr.GitPRSignIn, Variant: ui.ButtonPrimary,
 						OnPress: func() { w.showSettingsPage(githubSettingsPage) }},
 				}}
 			}
 			return base.ResizablePanelGroup{Axis: base.Horizontal, TestID: "git-actions-split", Style: fill, HandleLabel: tr.ResizeGitDiff(),
-				HandleStyleFunc: ui.Filled(role(cx, "line")),
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{TestID: "git-actions-runs-pane", MinSize: 220, Size: func() core.Points { return 290 }, Children: []core.Node{w.gitActionsRunsPane(cx, s)}},
 					{TestID: "git-actions-detail-pane", MinSize: 340, Children: []core.Node{w.gitActionsDetailPane(cx, tree, s)}},
@@ -427,7 +427,7 @@ func (w *workbench) gitActionsToolbar(cx *core.Scope, tree *projectTree, s *gitA
 	return core.View{TestID: "git-actions.toolbar", Role: core.RoleToolbar, LabelFunc: tr.GitHubActions,
 		Style: row.Merge(core.Style{MinHeight: core.Pt(34), Padding: core.Symmetric(4, 8), Gap: 8, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
-			icons.View(icons.GitHub, 16, ui.Inherited),
+			icons.View(icons.GitHub, 16, nil),
 			core.Show{When: func() bool { return len(s.targets.Get()) > 1 }, Then: func(cx *core.Scope) core.Node {
 				return ui.Select[string]{
 					TestID: "git-actions.repository", Label: tr.GitPRRepository(),
@@ -517,7 +517,7 @@ func (w *workbench) gitActionsRunsPane(cx *core.Scope, s *gitActionsSession) cor
 					return tr.Loading()
 				}
 				return tr.GitHubActionsNoRuns()
-			}, Style: core.Style{Padding: core.All(10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{Padding: core.All(10), Color: core.ColorTextMuted}},
 			RenderItem: func(item base.TreeEntry) core.Node {
 				id, _ := strconv.ParseInt(item.ID, 10, 64)
 				var run workspace.GitHubWorkflowRun
@@ -539,7 +539,7 @@ func (w *workbench) gitActionsRunsPane(cx *core.Scope, s *gitActionsSession) cor
 						core.Text{Content: run.DisplayTitle, MaxLines: 1, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
 					}},
 					core.Text{Content: "#" + strconv.Itoa(run.RunNumber) + " · " + run.Name + " · " + run.HeadBranch + " · " + run.Actor,
-						MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}}
 			},
 		},
@@ -629,10 +629,10 @@ func (w *workbench) gitActionsDetailPane(cx *core.Scope, tree *projectTree, s *g
 							Disabled: func() bool { return !canWrite() || !isActive }, OnPress: func() { runAction("cancel") }},
 					}},
 					core.Text{Content: activeRun.Name + " · " + activeRun.HeadBranch + " · " + activeRun.Event + " · @" + activeRun.Actor,
-						MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}},
 			base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(),
-				HandleStyleFunc: ui.Filled(role(cx, "line")),
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{TestID: "git-actions-jobs-pane", MinSize: 180, Size: func() core.Points { return 240 }, Children: []core.Node{w.gitActionsJobsPane(cx, s)}},
 					{TestID: "git-actions-logs-pane", MinSize: 220, Children: []core.Node{w.gitActionsLogsPane(cx, s)}},
@@ -648,9 +648,9 @@ func (w *workbench) gitActionsJobsPane(cx *core.Scope, s *gitActionsSession) cor
 			jobs := s.jobs.Get()
 			if len(jobs) == 0 {
 				if s.loadingJobs.Get() {
-					return core.Text{Content: tr.Loading(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: tr.Loading(), Style: core.Style{Color: core.ColorTextMuted}}
 				}
-				return core.Text{Content: tr.GitHubActionsSelectJob(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{Content: tr.GitHubActionsSelectJob(), Style: core.Style{Color: core.ColorTextMuted}}
 			}
 			nodes := make([]core.Node, 0, len(jobs))
 			selID := s.selectedJobID.Get()
@@ -662,9 +662,9 @@ func (w *workbench) gitActionsJobsPane(cx *core.Scope, s *gitActionsSession) cor
 				for _, step := range j.Steps {
 					sRole := actionsStatusRole(step.Status, step.Conclusion)
 					stepNodes = append(stepNodes, core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Edges{Left: 12, Top: 2, Bottom: 2}}), Children: []core.Node{
-						core.Text{Content: strconv.Itoa(step.Number) + ".", Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: strconv.Itoa(step.Number) + ".", Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
 						core.Text{Content: step.Name, MaxLines: 1, Style: fill.Merge(core.Style{FontSize: labelSize})},
-						core.Text{Content: actionsBadgeText(tr, step.Status, step.Conclusion), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, sRole))},
+						core.Text{Content: actionsBadgeText(tr, step.Status, step.Conclusion), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor(sRole)}},
 					}})
 				}
 				nodes = append(nodes, core.View{
@@ -687,7 +687,7 @@ func (w *workbench) gitActionsJobsPane(cx *core.Scope, s *gitActionsSession) cor
 							},
 							Children: []core.Node{
 								core.Text{Content: j.Name, MaxLines: 1, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
-								core.Text{Content: actionsBadgeText(tr, j.Status, j.Conclusion), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, jRole))},
+								core.Text{Content: actionsBadgeText(tr, j.Status, j.Conclusion), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor(jRole)}},
 							},
 						},
 					}, stepNodes...),

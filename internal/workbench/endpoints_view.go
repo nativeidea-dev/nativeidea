@@ -1546,7 +1546,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						}
 						return t.EndpointsEmpty()
 					},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					Style: core.Style{Color: core.ColorTextMuted},
 				},
 			},
 		},
@@ -1579,13 +1579,11 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 			axis = base.Horizontal
 		}
 		return base.ResizablePanelGroup{
-			TestID:      "endpoints.split",
-			Axis:        axis,
-			Style:       fill,
-			HandleLabel: tr.EndpointsResizeDetail(),
-			HandleStyleFunc: func() core.Style {
-				return core.Style{Background: role(cx, "line")()}
-			},
+			TestID:        "endpoints.split",
+			Axis:          axis,
+			Style:         fill,
+			HandleLabel:   tr.EndpointsResizeDetail(),
+			HandleStyleOf: splitHandleStyle,
 			OnResize: func(sizes []core.Points) {
 				if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
 					ratio := float32(sizes[0] / (sizes[0] + sizes[1]))
@@ -1639,7 +1637,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						TestID: "endpoints.status",
 						Style:  row.Merge(core.Style{Padding: core.Symmetric(2, 8), Gap: 6}),
 						Children: []core.Node{
-							core.Text{ContentFunc: state.statusText.Get, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: state.statusText.Get, Style: core.Style{Color: core.ColorTextMuted}},
 							core.View{Style: fill},
 							iconButton(cx, "endpoints.status.dismiss", tr.Close, icons.Close, 18, func() { state.statusText.Set("") }),
 						},
@@ -1895,9 +1893,8 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 					}
 					return meta
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: tinySize, FlexShrink: core.NoShrink, MaxWidth: core.Pt(150), TextOverflow: core.EllipsizeTail},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: tinySize, FlexShrink: core.NoShrink, MaxWidth: core.Pt(150), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 			},
 		},
 	}

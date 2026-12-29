@@ -235,7 +235,7 @@ func (w *workbench) notificationsView(cx *core.Scope, tree *projectTree) core.No
 			core.Show{When: func() bool { return len(history()) == 0 }, Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: fill.Merge(center).Merge(core.Style{Gap: 6}), Children: []core.Node{
 					icons.View(icons.ToolNotifications, 22, role(cx, "textMuted")),
-					core.Text{Content: tr.NoNotifications(), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: tr.NoNotifications(), Style: core.Style{Color: core.ColorTextMuted}},
 				}}
 			}, Else: func(cx *core.Scope) core.Node {
 				return core.View{Style: fill, Children: []core.Node{
@@ -371,7 +371,7 @@ func notificationDismissButton(cx *core.Scope, label func() string, dismiss func
 			}
 		},
 		Tooltip:  core.Text{ContentFunc: label},
-		Children: []core.Node{icons.View(icons.Close, 12, ui.Inherited)},
+		Children: []core.Node{icons.View(icons.Close, 12, nil)},
 	}
 }
 

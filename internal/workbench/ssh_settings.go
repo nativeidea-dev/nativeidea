@@ -348,7 +348,7 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			configurations := d.sshConfigurations.Get()
 			if len(configurations) == 0 {
 				return core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsSSHConfigurationsEmpty,
-					Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 			}
 			rows := make([]core.Node, 0, len(configurations))
 			for at := range configurations {
@@ -373,9 +373,9 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 									name = configuration.ID
 								}
 								return name
-							}, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "strong"))},
+							}, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}},
 							core.Text{ContentFunc: func() string { return workspace.SSHConfigurationLabel(configuration) }, MaxLines: 1,
-								Style: core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								Style: core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted}},
 						}},
 					},
 				})
@@ -487,7 +487,7 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 				return tr.SettingsSSHInvalidPort()
 			}
 			return ""
-		}, Style: core.Style{Padding: core.Edges{Left: 160}}, StyleFunc: ui.Colored(role(cx, "error"))},
+		}, Style: core.Style{Padding: core.Edges{Left: 160}, Color: core.ThemeColor("error")}},
 	}}
 	authentications := []workspace.SSHAuthentication{workspace.SSHAuthenticationPassword, workspace.SSHAuthenticationKeyPair, workspace.SSHAuthenticationOpenSSH}
 	authLabels := []func() string{tr.SettingsSSHPassword, tr.SettingsSSHAuthKeyPair, tr.SettingsSSHAuthOpenSSH}
@@ -587,11 +587,11 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		configuration, ok := current()
 		return ok && configuration.Auth == workspace.SSHAuthenticationOpenSSH
 	}, Then: func(cx *core.Scope) core.Node {
-		return core.Text{ContentFunc: tr.SettingsSSHOpenSSHHint, Style: core.Style{MaxWidth: core.Pt(490)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: tr.SettingsSSHOpenSSHHint, Style: core.Style{MaxWidth: core.Pt(490), Color: core.ColorTextMuted}}
 	}}
-	statusMuted := ui.Colored(role(cx, "textMuted"))
-	statusError := ui.Colored(role(cx, "error"))
-	statusSuccess := ui.Colored(role(cx, "success"))
+	statusMuted := core.Style{Color: core.ColorTextMuted}
+	statusError := core.Style{Color: core.ColorDanger}
+	statusSuccess := core.Style{Color: core.ColorSuccess}
 	testButton := ui.Button{TestID: prefix + "test", TextFunc: tr.SettingsSSHTestConnection, Variant: ui.ButtonOutline,
 		Disabled: func() bool {
 			value, ok := current()
@@ -606,17 +606,17 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 	}, MaxLines: 3, StyleFunc: func() core.Style {
 		result := testResult.Get()
 		if result.failure != nil {
-			return statusError()
+			return statusError
 		}
 		if result.message != "" {
-			return statusSuccess()
+			return statusSuccess
 		}
-		return statusMuted()
+		return statusMuted
 	}}
 	trustPrompt := core.Show{When: func() bool { return testResult.Get().trust }, Then: func(cx *core.Scope) core.Node {
 		return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-			core.Text{ContentFunc: tr.SettingsSSHTrustUnknownHost, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-			core.Text{TestID: prefix + "fingerprint", ContentFunc: func() string { return testResult.Get().address }, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsSSHTrustUnknownHost, Style: core.Style{Color: core.ColorTextMuted}},
+			core.Text{TestID: prefix + "fingerprint", ContentFunc: func() string { return testResult.Get().address }, Style: core.Style{Color: core.ColorTextMuted}},
 			ui.Button{TestID: prefix + "trust", TextFunc: tr.SettingsSSHTrustHostAndRetry, Variant: ui.ButtonOutline,
 				Disabled: func() bool { return testResult.Get().running }, OnPress: func() { startTest(true) }},
 		}}
@@ -632,7 +632,7 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 	form := core.View{TestID: prefix + "form", Style: core.Style{AlignSelf: core.AlignStretch}, Children: []core.Node{
 		core.Show{When: func() bool { _, ok := current(); return !ok }, Then: func(cx *core.Scope) core.Node {
 			return core.View{TestID: prefix + "form.empty", Style: core.Style{Padding: core.Symmetric(12, 0)},
-				Children: []core.Node{core.Text{ContentFunc: tr.SettingsSSHConfigurationSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+				Children: []core.Node{core.Text{ContentFunc: tr.SettingsSSHConfigurationSelect, Style: core.Style{Color: core.ColorTextMuted}}}}
 		}},
 		core.Show{When: func() bool { _, ok := current(); return ok }, Then: configurationFields},
 	}}
@@ -643,7 +643,7 @@ func (w *workbench) sshSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		Children: []core.Node{
 			left,
 			form,
-			core.Text{ContentFunc: tr.SettingsSSHSharedNote, Style: core.Style{MaxWidth: core.Pt(650)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsSSHSharedNote, Style: core.Style{MaxWidth: core.Pt(650), Color: core.ColorTextMuted}},
 		},
 	}
 	return settingsPage(cx, prefix+"page", []func() string{tr.ToolsMenu, tr.SettingsSSHConfigurations}, content)

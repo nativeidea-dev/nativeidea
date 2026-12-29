@@ -66,7 +66,7 @@ func (w *workbench) compoundRunConfigForm(cx *core.Scope, tree *projectTree, cur
 		rows,
 		core.Show{When: func() bool { return shown.Get()["beforeLaunch"] || len(current().BeforeLaunch) > 0 }, Then: func(cx *core.Scope) core.Node {
 			return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-				core.Text{ContentFunc: tr.RunConfigBeforeLaunch, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{ContentFunc: tr.RunConfigBeforeLaunch, Style: core.Style{Color: core.ThemeColor("secondary")}},
 				w.runConfigBeforeLaunchEditor(cx, current, change, all),
 			}}
 		}},
@@ -79,7 +79,7 @@ func (w *workbench) unityEditorRunConfigForm(cx *core.Scope, tree *projectTree, 
 	config := core.Untracked(cx, current)
 	return w.specialRunConfigForm(cx, tree, current, change, config,
 		core.Text{TestID: "run-config.unity.note", ContentFunc: locales.For(cx).RunConfigUnityUnavailable,
-			Style: core.Style{MaxWidth: core.Pct(100)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			Style: core.Style{MaxWidth: core.Pct(100), Color: core.ColorTextMuted}})
 }
 
 func (w *workbench) unsupportedDebugRunConfigForm(cx *core.Scope, tree *projectTree, current func() goRunConfig,
@@ -87,7 +87,7 @@ func (w *workbench) unsupportedDebugRunConfigForm(cx *core.Scope, tree *projectT
 	config := core.Untracked(cx, current)
 	return w.specialRunConfigForm(cx, tree, current, change, config,
 		core.Text{TestID: "run-config.adapter.note", ContentFunc: locales.For(cx).RunConfigDebugTypeUnavailable,
-			Style: core.Style{MaxWidth: core.Pct(100)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			Style: core.Style{MaxWidth: core.Pct(100), Color: core.ColorTextMuted}})
 }
 
 func validDebugPort(value string) bool {

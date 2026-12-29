@@ -4,7 +4,6 @@ import (
 	"maps"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -190,8 +189,7 @@ func commitSettingsView(cx *core.Scope, d *settingsDialog) core.Node {
 			return setting
 		}
 		return core.View{Style: core.Style{Gap: 2}, Children: []core.Node{setting,
-			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Left: 24}},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Left: 24}, Color: core.ColorTextMuted}},
 		}}
 	}
 	limit := func(key commitSetting, fieldID string, label func() string, field func(*commitSettingsValues) *int) core.Node {

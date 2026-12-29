@@ -597,7 +597,7 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 					branchSearchBox,
 				},
 			},
-			core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink, Background: core.ThemeColor("line")}},
 			base.Tree{TestID: "git-log.branches", Label: tr.GitLogBranches(), Style: fill.Merge(core.Style{Padding: core.Edges{Top: 3, Left: 2, Right: 2}}), EstimatedSize: gitLogRowHeight,
 				Expanded: expanded.Get, OnExpandedChange: expanded.Set,
 				Selected: func() *string { ref := tree.git.logBranch.Get().ref; return &ref }, OnSelectedChange: pick, OnAction: pick,
@@ -736,9 +736,8 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 											}
 											return ""
 										},
-										MaxLines:  1,
-										Style:     core.Style{FontSize: bodySize, FontFamily: codeFont, FlexShrink: core.NoShrink},
-										StyleFunc: ui.Colored(role(cx, "link")),
+										MaxLines: 1,
+										Style:    core.Style{FontSize: bodySize, FontFamily: codeFont, FlexShrink: core.NoShrink, Color: core.ThemeColor("link")},
 									},
 								},
 							},
@@ -760,9 +759,8 @@ func (w *workbench) gitLogBranches(cx *core.Scope, tree *projectTree, visible *c
 											}
 											return ""
 										},
-										MaxLines:  1,
-										Style:     core.Style{FontSize: bodySize, FontFamily: codeFont, FlexShrink: core.NoShrink},
-										StyleFunc: ui.Colored(role(cx, "vcsAdded")),
+										MaxLines: 1,
+										Style:    core.Style{FontSize: bodySize, FontFamily: codeFont, FlexShrink: core.NoShrink, Color: core.ThemeColor("vcsAdded")},
 									},
 								},
 							},

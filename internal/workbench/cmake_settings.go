@@ -8,11 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 const cmakeSettingsPage = "build.cmake"
@@ -424,7 +423,7 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 					d.cmakeArgumentErrors.Update(func(count int) int { return count + 1 })
 				}
 			}),
-			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}},
 		}}
 	}
 	environment := core.Dynamic(func(cx *core.Scope) core.Node {
@@ -728,8 +727,7 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 						TestID:      "settings.cmake.cache.nameError",
 						Role:        core.RoleStatus,
 						ContentFunc: tr.SettingsCMakeCacheInvalidName,
-						Style:       core.Style{FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "danger")),
+						Style:       core.Style{FontSize: labelSize, Color: core.ColorDanger},
 					}
 				},
 			},
@@ -756,20 +754,19 @@ func (w *workbench) cmakeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 					return core.Text{
 						TestID:      "settings.cmake.cache.empty",
 						ContentFunc: tr.SettingsCMakeCacheEmpty,
-						Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 2)},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 2), Color: core.ColorTextMuted},
 					}
 				}
 				rows := make([]core.Node, 0, len(entries))
 				for idx, entry := range entries {
 					e := entry
 					rows = append(rows, core.View{
-						TestID: fmt.Sprintf("settings.cmake.cache.row.%d", idx),
-						Style:  row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}, AlignItems: core.AlignCenter}),
+						TestID:    fmt.Sprintf("settings.cmake.cache.row.%d", idx),
+						Style:     row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(3, 6), Borders: core.Edges{Bottom: 1}, AlignItems: core.AlignCenter}),
 						StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 						Children: []core.Node{
 							core.Text{Content: e.displayName, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}},
-							core.Text{Content: e.value, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: e.value, Style: core.Style{FlexGrow: 1, FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
 							iconButton(cx, fmt.Sprintf("settings.cmake.cache.remove.%d", idx), tr.RemoveConfiguration, icons.Minus, 20, func() {
 								removeCacheVar(e.name)
 							}),

@@ -77,7 +77,7 @@ func gitRootOptions(tree *projectTree, roots []workspace.GitRoot) []ui.Option[st
 		options = append(options, ui.Option[string]{
 			Value:   root.Relative,
 			Label:   gitRootDisplayLabel(tree, root, roots),
-			Leading: icons.View(icons.Folder, 14, ui.Inherited),
+			Leading: icons.View(icons.Folder, 14, nil),
 		})
 	}
 	return options

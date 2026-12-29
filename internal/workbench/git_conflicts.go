@@ -362,18 +362,18 @@ func (w *workbench) gitConflictList(cx *core.Scope, d *gitConflictDialog) core.N
 			return core.Dynamic(func(cx *core.Scope) core.Node {
 				r := rows.Get()[index.Index()]
 				if r.section != "" {
-					return core.Text{Content: r.section, Style: core.Style{Padding: core.Symmetric(0, 8), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")), MaxLines: 1}
+					return core.Text{Content: r.section, Style: core.Style{Padding: core.Symmetric(0, 8), FontSize: labelSize, Color: core.ColorTextMuted},
+						MaxLines: 1}
 				}
-				icon, colour := w.fileIconView(cx, "", func() string { return r.file.Path }, 16, ui.Inherited), "vcsConflict"
+				icon, colour := w.fileIconView(cx, "", func() string { return r.file.Path }, 16, nil), "vcsConflict"
 				if r.resolved {
-					icon, colour = icons.View(icons.Check, 16, ui.Inherited), "vcsAdded"
+					icon, colour = icons.View(icons.Check, 16, nil), "vcsAdded"
 				}
 				children := []core.Node{icon,
-					core.Text{Content: filepath.Base(r.file.Path), MaxLines: 1, StyleFunc: ui.Colored(role(cx, colour))}}
+					core.Text{Content: filepath.Base(r.file.Path), MaxLines: 1, Style: core.Style{Color: core.ThemeColor(colour)}}}
 				if dir := filepath.Dir(r.file.Path); dir != "." {
 					children = append(children, core.Text{Content: filepath.ToSlash(dir), MaxLines: 1,
-						Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+						Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), Color: core.ColorTextMuted}})
 				}
 				return core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(0, 8), MinWidth: core.Pt(0)}), Children: children}
 			})
@@ -400,7 +400,7 @@ func (w *workbench) gitConflictList(cx *core.Scope, d *gitConflictDialog) core.N
 				return ""
 			}},
 			core.View{Style: fill},
-			core.Text{TestID: "git-conflicts.count", Role: core.RoleStatus, StyleFunc: ui.Colored(role(cx, "textMuted")),
+			core.Text{TestID: "git-conflicts.count", Role: core.RoleStatus, Style: core.Style{Color: core.ColorTextMuted},
 				ContentFunc: func() string {
 					info := state.Get()
 					if info == nil {
@@ -428,8 +428,7 @@ func (w *workbench) gitConflictList(cx *core.Scope, d *gitConflictDialog) core.N
 			core.View{Style: fill.Merge(core.Style{BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden}),
 				StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "border")()} },
 				Children: []core.Node{
-					core.Text{Content: tr.GitRemoteName(), Style: core.Style{Padding: core.Symmetric(4, 8), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))}, list,
+					core.Text{Content: tr.GitRemoteName(), Style: core.Style{Padding: core.Symmetric(4, 8), FontSize: labelSize, Color: core.ColorTextMuted}}, list,
 				}},
 			core.View{Style: core.Style{Gap: 6}, StyleFunc: func() core.Style {
 				if stacked() {

@@ -49,7 +49,7 @@ func (w *workbench) postfixCompletionSettingsView(cx *core.Scope, d *settingsDia
 			}), func() bool { return !d.postfix.Get().Enabled }),
 		core.Show{When: func() bool { return d.postfix.Get().ExpandWithTab }, Then: func(cx *core.Scope) core.Node {
 			return core.Text{TestID: "settings.postfix.tabHint", ContentFunc: tr.SettingsPostfixTabHint,
-				Style: core.Style{FontSize: labelSize, Padding: core.Edges{Left: 24}}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				Style: core.Style{FontSize: labelSize, Padding: core.Edges{Left: 24}, Color: core.ColorTextMuted}}
 		}},
 	}}
 	return settingsPage(cx, postfixCompletionSettingsPage, []func() string{tr.EditorSettings, tr.GeneralSettings, tr.SettingsPostfixCompletion},
@@ -133,8 +133,8 @@ func (w *workbench) postfixCompletionEditor(cx *core.Scope, d *settingsDialog) c
 					checkbox,
 					core.Text{Content: "." + item.Key, Style: core.Style{FontFamily: codeFont, MinWidth: core.Pt(58)}},
 					core.Text{Content: item.Description, MaxLines: 1,
-						Style:     core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1)},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1), Color: core.ColorTextMuted},
+					},
 				},
 			})
 		}
@@ -146,7 +146,7 @@ func (w *workbench) postfixCompletionEditor(cx *core.Scope, d *settingsDialog) c
 		template, exists := postfix.TemplateByID(d.postfixSelected.Get())
 		if !exists {
 			return core.View{Style: center.Merge(core.Style{FlexGrow: 1, Padding: core.All(20)}),
-				Children: []core.Node{core.Text{ContentFunc: tr.SettingsPostfixSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+				Children: []core.Node{core.Text{ContentFunc: tr.SettingsPostfixSelect, Style: core.Style{Color: core.ColorTextMuted}}}}
 		}
 		before, after := postfix.Preview(template)
 		afterLabel := tr.SettingsPostfixAfter

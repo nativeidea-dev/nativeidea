@@ -519,9 +519,8 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 						}
 						return tr.JupyterDisconnected()
 					},
-					MaxLines:  1,
-					Style:     core.Style{FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					MaxLines: 1,
+					Style:    core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 				},
 			},
 		}
@@ -565,10 +564,9 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 										}
 										return "[ ]"
 									},
-									Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold},
-									StyleFunc: ui.Colored(role(cx, "textMuted")),
+									Style: core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ColorTextMuted},
 								},
-								core.Text{Content: strings.ToUpper(ct), Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{Content: strings.ToUpper(ct), Style: core.Style{FontSize: tinySize, Color: core.ColorTextMuted}},
 								core.View{Style: fill},
 								core.Show{When: func() bool { return ct == "code" }, Then: func(cx *core.Scope) core.Node {
 									return core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
@@ -632,10 +630,9 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 										colorRole = "danger"
 									}
 									outputNodes = append(outputNodes, core.Text{
-										TestID:    fmt.Sprintf("jupyter.cell.%d.output.%d", idx, outIdx),
-										Content:   strings.TrimRight(out.Text, "\n"),
-										Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
-										StyleFunc: ui.Colored(role(cx, colorRole)),
+										TestID:  fmt.Sprintf("jupyter.cell.%d.output.%d", idx, outIdx),
+										Content: strings.TrimRight(out.Text, "\n"),
+										Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8), Color: core.ThemeColor(colorRole)},
 									})
 								}
 								if plain, ok := out.Data["text/plain"]; ok && plain != "" {
@@ -666,9 +663,8 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 								}
 								if out.EName != "" {
 									outputNodes = append(outputNodes, core.Text{
-										Content:   fmt.Sprintf("%s: %s", out.EName, out.EValue),
-										Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8)},
-										StyleFunc: ui.Colored(role(cx, "danger")),
+										Content: fmt.Sprintf("%s: %s", out.EName, out.EValue),
+										Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Symmetric(4, 8), Color: core.ColorDanger},
 									})
 								}
 							}
@@ -702,7 +698,7 @@ func (w *workbench) jupyterNotebookEditor(cx *core.Scope, b *buffer) core.Node {
 						})
 					}
 					if len(nodes) == 0 {
-						nodes = append(nodes, core.Text{Content: tr.JupyterEmptyNotebookHint(), Style: core.Style{Padding: core.All(16)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+						nodes = append(nodes, core.Text{Content: tr.JupyterEmptyNotebookHint(), Style: core.Style{Padding: core.All(16), Color: core.ColorTextMuted}})
 					}
 					return core.View{Style: core.Style{Padding: core.All(12), Gap: 10, AlignSelf: core.AlignStretch}, Children: nodes}
 				}),

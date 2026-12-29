@@ -105,7 +105,7 @@ func (w *workbench) gitSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		settingsInteger(cx, "settings.git.incomingCheckInterval", tr.SettingsGitIncomingCheckInterval, 1, 1440,
 			func() int { return d.git.Get().incomingCheckInterval() },
 			func(v int) { changeGitPreference(d.git, gitIncomingCheckIntervalField, 20, v) }, d.busy.Get),
-		core.Text{ContentFunc: tr.SettingsGitMinutesUnit, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsGitMinutesUnit, Style: core.Style{Color: core.ColorTextMuted}},
 	}}
 	staging := settingsCheckbox(cx, "settings.git.staging-area", tr.GitEnableStagingArea,
 		func() bool { return d.git.Get().useStagingArea() },
@@ -190,8 +190,7 @@ func (w *workbench) gitSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			return core.Text{
 				TestID:      "settings.git.passwords.empty",
 				ContentFunc: tr.SettingsGitPasswordsEmpty,
-				Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 0)},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 0), Color: core.ColorTextMuted},
 			}
 		}
 		rows := make([]core.Node, 0, len(hosts))
@@ -229,8 +228,7 @@ func (w *workbench) gitSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 			passwordsView,
 			core.Text{
 				ContentFunc: tr.SettingsGitPasswordsHint,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -324,8 +322,7 @@ func gitSettingsField(cx *core.Scope, d *settingsDialog, label, hint func() stri
 	title := settingsLabelWithColon(cx, label)
 	column := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 4, AlignItems: core.AlignStart}, Children: controls}
 	if hint != nil {
-		column.Children = append(column.Children, core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Bottom: 2}},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		column.Children = append(column.Children, core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Bottom: 2}, Color: core.ColorTextMuted}})
 	}
 	return settingsSearchRow(cx, label, core.View{Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 8}), Children: []core.Node{
 		core.View{Style: core.Style{MinHeight: core.Pt(28), MaxWidth: core.Pct(45), FlexShrink: core.NoShrink, JustifyContent: core.JustifyCenter},

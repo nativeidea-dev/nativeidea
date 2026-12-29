@@ -374,7 +374,7 @@ func (w *workbench) gitIssuesView(cx *core.Scope, tree *projectTree) core.Node {
 
 	return core.View{TestID: "git-issues-view", Ref: &tree.git.issuesRef, Style: fill, Children: []core.Node{
 		w.gitIssuesToolbar(cx, tree, s),
-		core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+		core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 		core.Show{When: func() bool { return s.signedIn.Get() && s.effectiveReadOnly(w, tree) }, Then: func(cx *core.Scope) core.Node {
 			return core.View{TestID: "git-issues.readonly-banner", Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 10), Borders: core.Edges{Bottom: 1}}),
 				StyleFunc: func() core.Style {
@@ -408,13 +408,13 @@ func (w *workbench) gitIssuesView(cx *core.Scope, tree *projectTree) core.Node {
 			if !s.signedIn.Get() {
 				return core.View{TestID: "git-issues.unauthenticated", Style: fill.Merge(center).Merge(core.Style{Gap: 10, Padding: core.All(16)}), Children: []core.Node{
 					icons.View(icons.GitHub, 24, role(cx, "textMuted")),
-					core.Text{ContentFunc: tr.GitPRNotSignedIn, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.GitPRNotSignedIn, Style: core.Style{Color: core.ColorTextMuted}},
 					ui.Button{TestID: "git-issues.sign-in-cta", TextFunc: tr.GitPRSignIn, Variant: ui.ButtonPrimary,
 						OnPress: func() { w.showSettingsPage(githubSettingsPage) }},
 				}}
 			}
 			return base.ResizablePanelGroup{Axis: base.Horizontal, TestID: "git-issues-split", Style: fill, HandleLabel: tr.ResizeGitDiff(),
-				HandleStyleFunc: ui.Filled(role(cx, "line")),
+				HandleStyleOf: splitHandleStyle,
 				Panels: []base.ResizablePanel{
 					{TestID: "git-issues-list-pane", MinSize: 220, Size: func() core.Points { return 290 }, Children: []core.Node{w.gitIssuesListPane(cx, s)}},
 					{TestID: "git-issues-detail-pane", MinSize: 320, Children: []core.Node{w.gitIssuesDetailPane(cx, tree, s)}},
@@ -430,7 +430,7 @@ func (w *workbench) gitIssuesToolbar(cx *core.Scope, tree *projectTree, s *gitIs
 	return core.View{TestID: "git-issues.toolbar", Role: core.RoleToolbar, LabelFunc: tr.GitHubIssues,
 		Style: row.Merge(core.Style{MinHeight: core.Pt(34), Padding: core.Symmetric(4, 8), Gap: 8, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
-			icons.View(icons.GitHub, 16, ui.Inherited),
+			icons.View(icons.GitHub, 16, nil),
 			core.Show{When: func() bool { return len(s.targets.Get()) > 1 }, Then: func(cx *core.Scope) core.Node {
 				return ui.Select[string]{
 					TestID: "git-issues.repository", Label: tr.GitPRRepository(),
@@ -463,7 +463,7 @@ func (w *workbench) gitIssuesToolbar(cx *core.Scope, tree *projectTree, s *gitIs
 				}}
 			}},
 			core.Show{When: s.signedIn.Get, Then: func(cx *core.Scope) core.Node {
-				return core.Text{TestID: "git-issues.viewer", MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted")),
+				return core.Text{TestID: "git-issues.viewer", MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 					ContentFunc: func() string {
 						if login := s.viewer.Get().Login; login != "" {
 							return "@" + login
@@ -536,7 +536,7 @@ func (w *workbench) gitIssuesListPane(cx *core.Scope, s *gitIssuesSession) core.
 					return tr.Loading()
 				}
 				return tr.GitHubIssuesEmpty()
-			}, Style: core.Style{Padding: core.All(10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{Padding: core.All(10), Color: core.ColorTextMuted}},
 			RenderItem: func(item base.TreeEntry) core.Node {
 				n, _ := strconv.Atoi(item.ID)
 				var issue workspace.GitHubIssueSummary
@@ -559,10 +559,10 @@ func (w *workbench) gitIssuesListPane(cx *core.Scope, s *gitIssuesSession) core.
 				}
 				return core.View{Style: core.Style{Padding: core.Symmetric(4, 8), Gap: 2}, Children: []core.Node{
 					core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-						core.Text{Content: "#" + strconv.Itoa(issue.Number), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: "#" + strconv.Itoa(issue.Number), Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
 						core.Text{Content: issue.Title, MaxLines: 1, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
 					}},
-					core.Text{Content: meta, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: meta, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}}
 			},
 		},
@@ -670,7 +670,7 @@ func (w *workbench) gitIssuesDetailPane(cx *core.Scope, tree *projectTree, s *gi
 					return core.Style{BorderColor: role(cx, "line")(), Background: cx.Palette().Surface}
 				},
 				Children: []core.Node{
-					core.Text{Content: "@" + c.Author + "  " + c.CreatedAt, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: "@" + c.Author + "  " + c.CreatedAt, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}},
 					core.Text{Content: c.Body},
 				},
 			})
@@ -709,7 +709,7 @@ func (w *workbench) gitIssuesDetailPane(cx *core.Scope, tree *projectTree, s *gi
 							Disabled: func() bool { return !canWrite() }, OnPress: toggleState},
 					}},
 					core.View{Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap}), Children: append([]core.Node{
-						core.Text{Content: strings.Join(metaParts, " · "), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: strings.Join(metaParts, " · "), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 					}, labelChips...)},
 				}},
 			core.Scroll{Style: fill.Merge(core.Style{Padding: core.All(12)}), Children: []core.Node{

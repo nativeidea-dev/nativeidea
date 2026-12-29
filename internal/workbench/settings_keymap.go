@@ -299,7 +299,7 @@ func (w *workbench) keymapSettingsView(cx *core.Scope, d *settingsDialog) core.N
 							return tr.KeymapModifiedAction()
 						}
 						return tr.KeymapModifiedActions(strconv.Itoa(modifiedCount()))
-					}, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					}, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}}
 				}},
 			}},
 			core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, JustifyContent: core.JustifySpaceBetween}), Children: []core.Node{
@@ -351,7 +351,7 @@ func (w *workbench) keymapSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			base.Tree{TestID: "settings.keymap.actions", Ref: tree, Label: tr.KeymapActions(), Items: items, Style: fill.Merge(core.Style{BorderWidth: 1, CornerRadius: 4}),
 				StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 				ListStyle: core.Style{Padding: core.Symmetric(2, 0)},
-				Empty:     core.Text{TestID: "settings.keymap.empty", ContentFunc: tr.KeymapNothingToShow, Style: core.Style{Padding: core.Symmetric(8, 12)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				Empty:     core.Text{TestID: "settings.keymap.empty", ContentFunc: tr.KeymapNothingToShow, Style: core.Style{Padding: core.Symmetric(8, 12), Color: core.ColorTextMuted}},
 				Expanded: func() []string {
 					if filtering() {
 						return groups
@@ -406,8 +406,8 @@ func (w *workbench) keymapSettingsView(cx *core.Scope, d *settingsDialog) core.N
 									labels = append(labels, core.Text{TestID: "settings.keymap.shortcut", Content: formatKeymapBinding(cx, binding), MaxLines: 1,
 										Style: core.Style{FontSize: 12, FlexShrink: core.NoShrink}})
 								}
-								return core.View{Style: row.Merge(core.Style{Gap: 8, FlexShrink: core.NoShrink, Padding: core.Symmetric(0, 8)}),
-									StyleFunc: ui.Colored(role(cx, "textMuted")), Children: labels}
+								return core.View{Style: row.Merge(core.Style{Gap: 8, FlexShrink: core.NoShrink, Padding: core.Symmetric(0, 8), Color: core.ColorTextMuted}),
+									Children: labels}
 							}),
 						}}
 				},
@@ -552,7 +552,7 @@ func (w *workbench) keymapNameDialog(cx *core.Scope, mode *core.Signal[string], 
 			}},
 			core.Show{When: func() bool { return nameError() != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "settings.keymap.nameError", Role: core.RoleStatus, ContentFunc: nameError,
-					Style: core.Style{FontSize: 12, Padding: core.Edges{Left: 128}}, StyleFunc: ui.Colored(role(cx, "danger"))}
+					Style: core.Style{FontSize: 12, Padding: core.Edges{Left: 128}, Color: core.ColorDanger}}
 			}},
 		}},
 		core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd, Padding: core.Symmetric(12, 16)}), Children: []core.Node{

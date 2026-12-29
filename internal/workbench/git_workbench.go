@@ -12,7 +12,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -823,7 +822,7 @@ func (w *workbench) gitChangesView(cx *core.Scope, tree *projectTree) core.Node 
 	axis := core.NewMemo(cx, func() base.Axis { return gitLocalSplitAxis(tree) })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		return base.ResizablePanelGroup{Axis: axis.Get(), TestID: "git-local-split", Style: fill, HandleLabel: tr.ResizeGitDiff(),
-			HandleStyleFunc: ui.Filled(role(cx, "line")),
+			HandleStyleOf: splitHandleStyle,
 			Panels: []base.ResizablePanel{
 				{TestID: "git-local-files", MinSize: 75, Children: []core.Node{core.View{Style: fill, Children: []core.Node{
 					w.gitLocalChangesToolbar(cx, tree, controls),

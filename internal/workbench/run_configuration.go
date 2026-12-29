@@ -205,7 +205,7 @@ func (w *workbench) runConfigContent(cx *core.Scope, tree *projectTree) core.Nod
 			StyleFunc: func() core.Style { return core.Style{BorderColor: line()} },
 			Children:  []core.Node{centeredDialogTitle(cx, tr.RunDebugConfigurations, dismiss, d.saving.Get)}},
 		base.ResizablePanelGroup{TestID: "run-config.split", Axis: base.Horizontal, HandleLabel: tr.RunConfigurations(),
-			Style: fill, HandleStyleFunc: func() core.Style { return core.Style{Background: line()} },
+			Style: fill, HandleStyleOf: splitHandleStyle,
 			Panels: []base.ResizablePanel{
 				{MinSize: 142, MaxSize: 385, Size: func() core.Points { return width() * .30 },
 					Children: []core.Node{w.runConfigSidebar(cx, d, width)}},
@@ -220,15 +220,13 @@ func (w *workbench) runConfigContent(cx *core.Scope, tree *projectTree) core.Nod
 						return w.runConfigFolderDetails(cx, d, name)
 					}
 					if id == "" || strings.HasPrefix(id, "group:") {
-						return core.Text{ContentFunc: tr.SelectRunConfiguration, Style: core.Style{Padding: core.All(16)},
-							StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{ContentFunc: tr.SelectRunConfiguration, Style: core.Style{Padding: core.All(16), Color: core.ColorTextMuted}}
 					}
 					return w.runConfigForm(cx, tree, func() goRunConfig { c, _ := d.current(); return c }, d.update, false, d.items.Get)
 				})}},
 			}},
 		core.Show{When: func() bool { return d.errorText.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{Role: core.RoleAlert, ContentFunc: d.errorText.Get, Style: core.Style{Padding: core.Symmetric(5, 16)},
-				StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{Role: core.RoleAlert, ContentFunc: d.errorText.Get, Style: core.Style{Padding: core.Symmetric(5, 16), Color: core.ColorDanger}}
 		}},
 		core.View{TestID: "run-config.footer", Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, FlexShrink: core.NoShrink,
 			Padding: core.Edges{Left: 16, Right: 16, Top: 12, Bottom: 12}, Borders: core.Edges{Top: 1}}),
@@ -238,7 +236,7 @@ func (w *workbench) runConfigContent(cx *core.Scope, tree *projectTree) core.Nod
 				core.Show{When: invalid, Then: func(cx *core.Scope) core.Node {
 					return core.View{TestID: "run-config.invalid-hint", Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
 						icons.View(icons.Error, 13, role(cx, "danger")),
-						core.Text{ContentFunc: tr.RunConfigFixHighlighted, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))},
+						core.Text{ContentFunc: tr.RunConfigFixHighlighted, Style: core.Style{FontSize: labelSize, Color: core.ColorDanger}},
 					}}
 				}},
 				core.View{Style: fill},
@@ -640,7 +638,7 @@ func (w *workbench) runConfigSidebar(cx *core.Scope, d *runConfigDraft, width fu
 	tools := func(id string, name func() string, icon glyph, fn func(), disabled func() bool) core.Node {
 		button := iconButton(cx, id, name, icon, 20, fn)
 		button.Disabled = func() bool { return d.saving.Get() || disabled != nil && disabled() }
-		button.Children = []core.Node{icons.View(icon, 14, ui.Inherited)}
+		button.Children = []core.Node{icons.View(icon, 14, nil)}
 		return button
 	}
 	link := func(id string, name func() string, action func()) core.Node {
@@ -740,8 +738,7 @@ func (w *workbench) runConfigSidebar(cx *core.Scope, d *runConfigDraft, width fu
 				}
 				return roots
 			},
-			Empty: core.Text{ContentFunc: tr.NoRunConfigurations, Style: core.Style{Padding: core.All(12)},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			Empty:         core.Text{ContentFunc: tr.NoRunConfigurations, Style: core.Style{Padding: core.All(12), Color: core.ColorTextMuted}},
 			EstimatedSize: w.metrics().row, ItemStyle: core.Style{Height: core.Pt(w.metrics().row)},
 			ListStyle: core.Style{Padding: core.Symmetric(4, 0)},
 			ItemStyleFunc: func() core.Style {
@@ -842,8 +839,7 @@ func (w *workbench) runConfigSidebar(cx *core.Scope, d *runConfigDraft, width fu
 				Children: []core.Node{base.Command{TestID: "run-config.add.types", Label: tr.AddRunConfiguration(),
 					SearchLabelFunc: func() string { return locales.SearchConfigurationTypes(cx) },
 					PlaceholderFunc: func() string { return locales.SearchRunConfigurationTypes(cx) }, AutoFocus: true,
-					Items: chooserItems, Empty: core.Text{ContentFunc: tr.NoSearchResults, Style: core.Style{Padding: core.All(12)},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					Items: chooserItems, Empty: core.Text{ContentFunc: tr.NoSearchResults, Style: core.Style{Padding: core.All(12), Color: core.ColorTextMuted}},
 					Style:              core.Style{MaxHeight: core.Pt(min(core.Points(460), cx.Env().Window().Height*.75)), FlexShrink: core.Shrink(1)},
 					Header:             core.Text{ContentFunc: tr.AddRunConfiguration, Style: core.Style{Padding: core.Edges{Left: 12, Right: 12, Top: 10, Bottom: 4}, FontWeight: ui.Semibold}},
 					SearchBarStyle:     row.Merge(core.Style{Padding: core.Symmetric(6, 12), Gap: 8, Borders: core.Edges{Bottom: 1}}),

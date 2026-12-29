@@ -235,6 +235,7 @@ func (w *workbench) openFileDiffWindow(d *fileDiffPresentation) {
 		Key: "git-file-diff:" + d.tree.root.Path + ":" + d.key, Title: d.title(locales.For(w.cx)), Width: 900, Height: 580,
 	}, func(cx *core.Scope) core.Node {
 		cx.SetLocale(language)
+		w.applyAppearance(cx)
 		cx.Effect(func() { w.applyAppearance(cx) })
 		window, ctx := cx.CurrentWindow(), cx.Context()
 		go func() {
@@ -613,12 +614,12 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 			iconButton(cx, "git-file-diff.next-hunk", tr.GitDiffNext, icons.Down, 22, func() { diffRef.NextHunk() }),
 			core.Show{When: func() bool { return len(items) > 1 }, Then: func(*core.Scope) core.Node {
 				return core.View{Style: row.Merge(core.Style{Gap: 2}), Children: []core.Node{
-					core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16)}, StyleFunc: ui.Filled(role(cx, "line"))},
+					core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Background: core.ThemeColor("line")}},
 					prevFileBtn,
 					nextFileBtn,
 				}}
 			}},
-			core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Background: core.ThemeColor("line")}},
 			modeBtn("git-file-diff.split", tr.GitDiffSplitViewer, icons.DiffSideBySide, false),
 			modeBtn("git-file-diff.unified", tr.GitDiffUnifiedViewer, icons.DiffUnified, true),
 			whitespaceBtn,
@@ -639,9 +640,8 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 					}
 					return name
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(240), TextOverflow: core.EllipsizeTail},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, MaxWidth: core.Pt(240), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 			},
 			core.Text{
 				TestID: "git-file-diff.hunk-count",
@@ -655,9 +655,8 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 					}
 					return tr.GitDiffDifferences(strconv.Itoa(hunks))
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 			},
 			iconButton(cx, "git-file-diff.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(d.tree) }),
 			moveBtn,
@@ -702,15 +701,13 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 						TestID:      "git-file-diff.before",
 						ContentFunc: func() string { return currentItem().beforeLabel },
 						MaxLines:    1,
-						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted}),
 					},
 					core.Text{
 						TestID:      "git-file-diff.after",
 						ContentFunc: func() string { return currentItem().afterLabel },
 						MaxLines:    1,
-						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted}),
 					},
 				},
 			}
@@ -766,7 +763,7 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 		Children: []core.Node{
 			shortcutBindings,
 			toolbar,
-			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 			revertConfirmBar,
 			sideHeaders,
 			notice(cx, d.id+".message", message),
@@ -777,7 +774,10 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 				return core.Group{}
 			}),
 			func() core.Node {
-				hasHunks := core.NewMemo(cx, func() bool { return strings.Contains(patch.Get(), "\n@@ ") })
+				isPlainPatch := core.NewMemo(cx, func() bool {
+					p := patch.Get()
+					return p != "" && !strings.Contains(p, "\n@@ ")
+				})
 				showRevertAction := core.NewMemo(cx, func() bool {
 					item := currentItem()
 					return item.revertHunk != nil &&
@@ -786,7 +786,7 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 						d.tree.trusted.Get()
 				})
 				return core.Dynamic(func(cx *core.Scope) core.Node {
-					if !hasHunks.Get() {
+					if isPlainPatch.Get() {
 						return core.Scroll{TestID: d.id, Style: fill, Children: []core.Node{
 							core.Text{ContentFunc: patch.Get, Style: core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}},
 						}}
@@ -795,27 +795,21 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 					if !highlightWords.Get() {
 						inlineMode = basediff.InlineNone
 					}
-					var customHL func(string) basediff.Highlighter
-					if !syntaxHighlight.Get() {
-						customHL = func(string) basediff.Highlighter {
-							return diffPlainHighlighter{}
-						}
-					}
 					view := diff.View{
-						TestID:          d.id,
-						Ref:             diffRef,
-						Patch:           patch.Get,
-						UnifiedFunc:     unified.Get,
-						Inline:          inlineMode,
-						Highlighter:     customHL,
-						ExpandAll:       !collapseUnchanged.Get(),
-						Selectable:      true,
-						SoftWrap:        softWrap.Get(),
-						StylesFunc:      w.gitDiffStyles(cx),
-						FontFamily:      codeFont,
-						FontSize:        bodySize,
-						SeparatorHeight: 22,
-						Style:           fill,
+						TestID:             d.id,
+						Ref:                diffRef,
+						Patch:              patch.Get,
+						UnifiedFunc:        unified.Get,
+						Inline:             inlineMode,
+						NoHighlightingFunc: func() bool { return !syntaxHighlight.Get() },
+						ExpandAll:          !collapseUnchanged.Get(),
+						Selectable:         true,
+						SoftWrapFunc:       softWrap.Get,
+						StylesFunc:         w.gitDiffStyles(cx),
+						FontFamily:         codeFont,
+						FontSize:           bodySize,
+						SeparatorHeight:    22,
+						Style:              fill,
 					}
 					if showRevertAction.Get() {
 						view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
@@ -826,8 +820,7 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 							return core.View{
 								Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
 								Children: []core.Node{
-									core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}),
-										StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted})},
 									btn,
 								},
 							}
@@ -837,15 +830,6 @@ func (w *workbench) gitFileDiffPane(cx *core.Scope, d *gitFileDiff, host fileDif
 				})
 			}(),
 		}}
-}
-
-type diffPlainHighlighter struct{}
-
-func (diffPlainHighlighter) Highlight(_ []string, from, to int) [][]basediff.Token {
-	if to <= from {
-		return nil
-	}
-	return make([][]basediff.Token, to-from)
 }
 
 // unifiedHunkIndexForDiffBlock maps NSGo base/diff's 0-based change-block index

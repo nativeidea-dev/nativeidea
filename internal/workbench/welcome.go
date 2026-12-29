@@ -86,7 +86,7 @@ func (w *workbench) welcomeDropOverlay(cx *core.Scope, dragging *core.Signal[boo
 		}), StyleFunc: func() core.Style {
 			return core.Style{Background: role(cx, "surface")().Faded(.9), BorderColor: cx.Palette().Accent}
 		},
-			Children: []core.Node{icons.View(icons.OpenFolder, 20, ui.Inherited), core.Text{ContentFunc: tr.WelcomeDropHint, Style: fill}}}
+			Children: []core.Node{icons.View(icons.OpenFolder, 20, nil), core.Text{ContentFunc: tr.WelcomeDropHint, Style: fill}}}
 	}}
 }
 
@@ -104,11 +104,11 @@ func (w *workbench) welcomeView(cx *core.Scope, custom, dragging *core.Signal[bo
 				return s
 			}, Children: []core.Node{core.Text{ContentFunc: label}}}
 	}
-	return core.View{TestID: "welcome", Style: fill, StyleFunc: ui.Filled(role(cx, "raised")),
+	return core.View{TestID: "welcome", Style: fill.Merge(core.Style{Background: core.ThemeColor("raised")}),
 		OnFileDragEnter: func() { dragging.Set(true) }, OnFileDragLeave: func() { dragging.Set(false) },
 		OnFileDrop: func(uris []string) { dragging.Set(false); w.openDroppedPaths(uris) }, Children: []core.Node{
 			w.titlebar(cx, core.Text{ContentFunc: tr.Welcome,
-				Style: core.Style{Margin: core.Edges{Left: 6}, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))}),
+				Style: core.Style{Margin: core.Edges{Left: 6}, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}}),
 			core.Show{
 				When: func() bool { return len(w.recent.Get()) > 0 },
 				Then: func(cx *core.Scope) core.Node {
@@ -123,7 +123,7 @@ func (w *workbench) welcomeView(cx *core.Scope, custom, dragging *core.Signal[bo
 							w.recentPage(cx),
 						}},
 						core.View{TestID: "welcome-content", Role: core.RoleRegion, LabelFunc: tr.Projects,
-							Style: fill.Merge(core.Style{Position: core.Relative}), StyleFunc: ui.Filled(role(cx, "surface")),
+							Style: fill.Merge(core.Style{Position: core.Relative, Background: core.ColorSurface}),
 							Children: []core.Node{
 								notice(cx, "folder-error", w.folderError),
 								w.landingWithQuickBar(cx, true),
@@ -159,7 +159,7 @@ func (w *workbench) welcomeView(cx *core.Scope, custom, dragging *core.Signal[bo
 								return tr.Customize()
 							}
 							return tr.Projects()
-						}, Style: fill.Merge(core.Style{Position: core.Relative}), StyleFunc: ui.Filled(role(cx, "surface")), Children: []core.Node{
+						}, Style: fill.Merge(core.Style{Position: core.Relative, Background: core.ColorSurface}), Children: []core.Node{
 							notice(cx, "folder-error", w.folderError),
 							core.Show{When: custom.Get, Then: w.customizePage, Else: w.landing},
 							w.welcomeDropOverlay(cx, dragging),
@@ -198,8 +198,7 @@ func (w *workbench) landingWithQuickBar(cx *core.Scope, showQuickBar bool) core.
 				Style: core.Style{FontWeight: ui.Semibold, TextAlign: core.TextAlignCenter}, StyleFunc: func() core.Style {
 					return w.interfaceStyle(18).Merge(core.Style{Color: role(cx, "strong")()})
 				}},
-			core.Text{ContentFunc: tr.WelcomeHint, Style: core.Style{LineHeight: 20, TextAlign: core.TextAlignCenter},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.WelcomeHint, Style: core.Style{LineHeight: 20, TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 			core.View{TestID: "welcome-actions", Role: core.RoleGroup, Label: tr.WelcomeProjectActions(),
 				Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 16, Wrap: core.Wrap,
 					JustifyContent: core.JustifyCenter, Margin: core.Edges{Top: 16}}),
@@ -222,9 +221,8 @@ func (w *workbench) landingWithQuickBar(cx *core.Scope, showQuickBar bool) core.
 					w.welcomeProjectButton(cx, "welcome.remote", tr.WelcomeRemoteDevelopment, icons.Remote, false),
 				}},
 			core.View{Style: row.Merge(core.Style{Gap: 8, Margin: core.Edges{Top: 8}}), Children: []core.Node{
-				core.Text{ContentFunc: tr.WelcomeOpenFolderHint, Style: core.Style{LineHeight: 18}, StyleFunc: ui.Colored(role(cx, "faint"))},
-				core.Text{Content: welcomeOpenKeyLabel(cx), Style: core.Style{FontSize: labelSize, LetterSpacingEm: .02},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.WelcomeOpenFolderHint, Style: core.Style{LineHeight: 18, Color: core.ThemeColor("faint")}},
+				core.Text{Content: welcomeOpenKeyLabel(cx), Style: core.Style{FontSize: labelSize, LetterSpacingEm: .02, Color: core.ColorTextMuted}},
 			}},
 			core.View{Style: fill},
 		}}}}

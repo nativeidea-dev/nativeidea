@@ -65,8 +65,7 @@ func (w *workbench) projectWidget(cx *core.Scope, tree *projectTree) core.Node {
 				}
 			},
 			Children: []core.Node{w.projectAvatar(cx, path, name, 20, nil),
-				core.Text{TestID: "project-name", Content: name, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1)},
-					StyleFunc: ui.Colored(role(cx, "strong"))},
+				core.Text{TestID: "project-name", Content: name, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), Color: core.ThemeColor("strong")}},
 				core.Show{When: func() bool { return cx.Env().Window().Width > 480 }, Then: func(cx *core.Scope) core.Node {
 					return icons.View(icons.ChevronDown, 12, role(cx, "textMuted"))
 				}}}},
@@ -290,9 +289,8 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 						}
 						if action := item().action; action.label != nil {
 							rowView.TestID = "project-picker." + action.id
-							var shade = role(cx, "strong")
 							rowView.Children = []core.Node{icons.View(action.icon, 16, role(cx, "icon")),
-								core.Text{ContentFunc: action.label, MaxLines: 1, StyleFunc: ui.Colored(shade)}}
+								core.Text{ContentFunc: action.label, MaxLines: 1, Style: core.Style{Color: core.ThemeColor("strong")}}}
 							return rowView
 						}
 						rowView.TestID = "project-picker.project"
@@ -320,8 +318,7 @@ func (w *workbench) projectPicker(cx *core.Scope, anchor *core.Ref, close func(b
 						}), rowView}
 					}),
 					core.Show{When: func() bool { return len(rows.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
-						return core.Text{ContentFunc: tr.NoMatchingProjects, Style: core.Style{Padding: core.Symmetric(6, 16)},
-							StyleFunc: ui.Colored(role(cx, "faint"))}
+						return core.Text{ContentFunc: tr.NoMatchingProjects, Style: core.Style{Padding: core.Symmetric(6, 16), Color: core.ThemeColor("faint")}}
 					}},
 				}}}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
@@ -365,8 +362,8 @@ func projectPickerHeading(cx *core.Scope, item projectPickerRow, items []project
 			gap = 14
 		}
 		heading = append(heading, core.Text{ContentFunc: label, Role: core.RoleHeader,
-			Style:     core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Padding: core.Edges{Top: gap, Bottom: 2, Left: 16}},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Padding: core.Edges{Top: gap, Bottom: 2, Left: 16}, Color: core.ColorTextMuted},
+		})
 	}
 	if item.group != previous.group {
 		if item.group == "" && previous.group != "" {
@@ -384,14 +381,14 @@ func (w *workbench) projectPickerProject(cx *core.Scope, item func() projectPick
 	return []core.Node{w.projectAvatar(cx, item().path, item().name, 20, func() bool { return info().Missing }),
 		core.View{Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 2}, Children: []core.Node{
 			core.Text{SpansFunc: func() []core.Span { return recentMatchSpans(cx, item().name, item().nameMatch) }, MaxLines: 1,
-				StyleFunc: ui.Colored(role(cx, "strong"))},
+				Style: core.Style{Color: core.ThemeColor("strong")}},
 			core.Text{SpansFunc: func() []core.Span { return recentMatchSpans(cx, displayPath(item().path), item().pathMatch) }, MaxLines: 1,
-				Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			core.Show{When: func() bool { return info().Branch != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
 					icons.View(icons.Branch, 12, role(cx, "textMuted")),
 					core.Text{ContentFunc: func() string { return info().Branch }, MaxLines: 1,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}}
 			}},
 		}},

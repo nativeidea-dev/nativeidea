@@ -133,7 +133,7 @@ func (w *workbench) recentGroupView(cx *core.Scope) core.Node {
 					AutoFocus: true, Invalid: duplicate, OnSubmit: func(string) { save() }},
 				core.Show{When: duplicate, Then: func(cx *core.Scope) core.Node {
 					return core.Text{Role: core.RoleStatus, ContentFunc: func() string { return tr.WelcomeDuplicateGroup(strings.TrimSpace(name.Get())) },
-						StyleFunc: ui.Colored(role(cx, "danger"))}
+						Style: core.Style{Color: core.ColorDanger}}
 				}},
 				gitDialogButtons(ui.Button{Text: tr.Cancel(), Variant: ui.ButtonOutline, OnPress: close},
 					ui.Button{TestID: "recent.group.apply", Text: apply, Variant: ui.ButtonPrimary, Disabled: disabled, OnPress: save}),

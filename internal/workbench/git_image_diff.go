@@ -111,7 +111,7 @@ func (w *workbench) gitImageDiffView(cx *core.Scope, spec *gitImageDiffSpec) cor
 	imageCard := func(id, title string, data []byte, wPx, hPx int) core.Node {
 		var body core.Node
 		if len(data) == 0 {
-			body = core.Text{Content: tr.GitDiffMissingFile(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			body = core.Text{Content: tr.GitDiffMissingFile(), Style: core.Style{Color: core.ColorTextMuted}}
 		} else {
 			body = core.Image{
 				TestID:     id + ".image",
@@ -128,7 +128,7 @@ func (w *workbench) gitImageDiffView(cx *core.Scope, spec *gitImageDiffSpec) cor
 				return core.Style{BorderColor: role(cx, "line")(), Background: cx.Palette().Surface}
 			},
 			Children: []core.Node{
-				core.Text{Content: title, MaxLines: 1, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: title, MaxLines: 1, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}},
 				core.View{Style: fill.Merge(center), Children: []core.Node{body}},
 			},
 		}
@@ -138,7 +138,7 @@ func (w *workbench) gitImageDiffView(cx *core.Scope, spec *gitImageDiffSpec) cor
 		return core.Style{Background: cx.Palette().Surface, Color: cx.Palette().Text}
 	}, Children: []core.Node{
 		core.View{Role: core.RoleToolbar, LabelFunc: func() string { return tr.GitImageDiffTitle(filepath.Base(spec.path)) },
-			Style: row.Merge(core.Style{Padding: core.Symmetric(6, 10), Gap: 8, Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+			Style:     row.Merge(core.Style{Padding: core.Symmetric(6, 10), Gap: 8, Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
 			StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 			Children: []core.Node{
 				modeButton("git-image-diff.mode-combined", tr.GitImageDiffCombined, imageDiffCombined),

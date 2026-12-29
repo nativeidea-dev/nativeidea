@@ -267,7 +267,7 @@ func (w *workbench) markdownEditor(cx *core.Scope, b *buffer) core.Node {
 		}
 		return base.ResizablePanelGroup{
 			Axis: axis, TestID: "markdown-split", HandleLabel: locales.ResizeMarkdown(cx), Style: fill,
-			HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Colors["line"]} },
+			HandleStyleOf: splitHandleStyle,
 			OnResize: func(sizes []core.Points) {
 				if len(sizes) == 2 {
 					next := w.markdownSizes.Get()
@@ -494,7 +494,7 @@ func (w *workbench) markdownImage(cx *core.Scope, b *buffer, image textview.Imag
 		read = func() (*viewer.Image, error) { return embeddedMarkdownImage(image.Src) }
 	default:
 		u, err := url.Parse(image.Src)
-		alt := core.Text{Content: image.Alt, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		alt := core.Text{Content: image.Alt, Style: core.Style{Color: core.ColorTextMuted}}
 		if err == nil && u.Host != "" && (u.Scheme == "" || u.Scheme == "http" || u.Scheme == "https") {
 			return core.View{TestID: "markdown-image.blocked", Role: core.RoleImage, Label: tr.MarkdownRemoteImageBlocked(),
 				Style: core.Style{AlignSelf: core.AlignStart, MinWidth: core.Pt(16), MinHeight: core.Pt(16),

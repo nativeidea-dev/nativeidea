@@ -115,7 +115,7 @@ func (w *workbench) receiveDartClosingLabels(tree *projectTree, session *dartSes
 }
 
 func (w *workbench) bindDartClosingLabels(cx *core.Scope, tab *buffer, e *editor.Editor) {
-	if e.Language != "dart" || e.ReadOnly || tab.disk == nil {
+	if e.Language != "dart" || tab.isSystemReadOnly() || tab.disk == nil {
 		return
 	}
 	var requestCancel context.CancelFunc

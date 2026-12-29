@@ -228,8 +228,7 @@ func (w *workbench) settingsSyncView(cx *core.Scope, d *settingsDialog) core.Nod
 			},
 			core.Text{
 				ContentFunc: tr.SettingsSyncRepoHint,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16, Color: core.ColorTextMuted},
 			},
 		}})
 
@@ -249,8 +248,7 @@ func (w *workbench) settingsSyncView(cx *core.Scope, d *settingsDialog) core.Nod
 					return core.Text{
 						TestID:      "settings.sync.syncHint",
 						ContentFunc: syncHint,
-						Style:       core.Style{FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 					}
 				},
 			},

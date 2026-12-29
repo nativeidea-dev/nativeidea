@@ -302,8 +302,7 @@ func (w *workbench) githubSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			}
 			return tr.SettingsGitHubAccountHintDefault()
 		},
-		Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), LineHeight: 16},
-		StyleFunc: ui.Colored(role(cx, "textMuted")),
+		Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), LineHeight: 16, Color: core.ColorTextMuted},
 	}
 
 	return settingsPage(cx, "settings.github", []func() string{tr.VersionControlSettings, tr.SettingsGitHub},
@@ -316,8 +315,7 @@ func (w *workbench) githubSettingsView(cx *core.Scope, d *settingsDialog) core.N
 					return core.Text{
 						TestID:      "settings.github.status",
 						ContentFunc: ghStatusMsg.Get,
-						Style:       core.Style{FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 					}
 				}},
 			}}),

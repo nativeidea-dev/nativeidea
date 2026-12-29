@@ -38,15 +38,14 @@ func View(name Name, size core.Points, tint func() core.Color) core.Node {
 
 func ViewOf(name func() Name, size core.Points, tint func() core.Color) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
-		return ThemeIcon(cx, core.Icon{SVGFunc: func() *core.SVG { return ThemedSVG(cx, name(), size) },
-			Style: core.Style{Width: core.Pt(size), Height: core.Pt(size)},
-			StyleFunc: func() core.Style {
-				if tint == nil {
-					return core.Style{}
-				}
-				return core.Style{Color: tint()}
-			},
-		})
+		icon := core.Icon{
+			SVGFunc: func() *core.SVG { return ThemedSVG(cx, name(), size) },
+			Style:   core.Style{Width: core.Pt(size), Height: core.Pt(size)},
+		}
+		if tint != nil {
+			icon.StyleFunc = func() core.Style { return core.Style{Color: tint()} }
+		}
+		return ThemeIcon(cx, icon)
 	})
 }
 

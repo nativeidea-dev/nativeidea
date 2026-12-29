@@ -133,8 +133,7 @@ func recentMatchSpans(cx *core.Scope, value string, match []int) []core.Span {
 		if cursor < start {
 			spans = append(spans, core.Span{Content: string(runes[cursor:start])})
 		}
-		spans = append(spans, core.Span{Content: string(runes[start:end]), Style: core.Style{CornerRadius: 3},
-			StyleFunc: ui.Filled(role(cx, "searchMatch"))})
+		spans = append(spans, core.Span{Content: string(runes[start:end]), Style: core.Style{CornerRadius: 3, Background: core.ThemeColor("searchMatch")}})
 		cursor = end
 	}
 	if cursor < len(runes) {
@@ -336,7 +335,7 @@ func (w *workbench) recentPage(cx *core.Scope) core.Node {
 				}),
 				core.Show{When: func() bool { return len(rows.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{ContentFunc: func() string { return locales.NoMatchingProjects(cx) },
-						Style: core.Style{Padding: core.All(10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						Style: core.Style{Padding: core.All(10), Color: core.ColorTextMuted}}
 				}},
 			}}}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
@@ -392,9 +391,9 @@ func (w *workbench) recentRow(cx *core.Scope, ref *core.Ref, item func() recentP
 				}
 				return icons.ChevronRight
 			}
-			return core.Group{icons.ViewOf(chevron, 16, ui.Inherited), icons.View(icons.Folder, 16, ui.Inherited),
+			return core.Group{icons.ViewOf(chevron, 16, nil), icons.View(icons.Folder, 16, nil),
 				core.Text{ContentFunc: func() string { return item().name }, Style: fill.Merge(core.Style{FontWeight: ui.Semibold}), MaxLines: 1},
-				core.Text{ContentFunc: func() string { return strconv.Itoa(item().count) }, StyleFunc: ui.Colored(role(cx, "textMuted"))}}
+				core.Text{ContentFunc: func() string { return strconv.Itoa(item().count) }, Style: core.Style{Color: core.ColorTextMuted}}}
 		}
 		project := item()
 		path, name := project.path, project.name

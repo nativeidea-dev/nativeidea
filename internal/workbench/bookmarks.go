@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -208,7 +208,7 @@ func (w *workbench) bookmarkPanel(cx *core.Scope, tree *projectTree) core.Node {
 				}, e.PagePosition, nil)
 			}}
 		},
-		Empty: core.Text{Content: tr.NoBookmarks(), Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		Empty: core.Text{Content: tr.NoBookmarks(), Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}},
 	}
 	return core.View{TestID: "bookmarks-tool-window", Role: core.RoleRegion, Label: tr.Bookmarks(), Style: fill.Merge(core.Style{Overflow: core.Hidden}),
 		StyleFunc: func() core.Style {

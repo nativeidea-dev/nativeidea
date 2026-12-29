@@ -238,12 +238,12 @@ func (w *workbench) consoleSettingsView(cx *core.Scope, d *settingsDialog) core.
 	bufferEnabled := settingsCheckbox(cx, "settings.console.overrideBuffer", tr.SettingsConsoleOverrideBuffer,
 		func() bool { return read().OverrideBuffer }, func(enabled bool) { change(func(p *consolePreferences) { p.OverrideBuffer = enabled }) })
 	bufferSize := settingsLanguageRow(
-		core.Text{ContentFunc: tr.SettingsConsoleBufferSize, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsConsoleBufferSize, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
 			settingsInteger(cx, "settings.console.bufferKB", tr.SettingsConsoleBufferSize, consoleMinBufferKB, consoleMaxBufferKB,
 				func() int { return read().BufferKB }, func(value int) { change(func(p *consolePreferences) { p.BufferKB = value }) },
 				func() bool { return !read().OverrideBuffer }),
-			core.Text{Content: "KB", Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Content: "KB", Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}},
 	)
 	encoding := w.welcomeSelect(cx, welcomePicker{
@@ -253,7 +253,7 @@ func (w *workbench) consoleSettingsView(cx *core.Scope, d *settingsDialog) core.
 	})
 	encodingWithHint := core.View{Style: core.Style{Gap: 4}, Children: []core.Node{encoding,
 		core.Text{ContentFunc: tr.SettingsConsoleEncodingHint, MaxLines: 2,
-			Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+			Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}}}}
 	patterns := consoleFoldPatternsView(cx, tr, read, change)
 	logColors := consoleLogColorsView(w, cx, tr, read, change)
 	return settingsPageWithHeader(consoleSettingsPage,
@@ -290,7 +290,7 @@ func consoleFoldPatternsView(cx *core.Scope, tr locales.Messages, read func() co
 		input.Set("")
 	}
 	return core.View{TestID: "settings.console.foldPatterns", Style: core.Style{Gap: 6}, Children: []core.Node{
-		core.Text{ContentFunc: tr.SettingsConsoleFoldHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsConsoleFoldHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		core.Func(func(cx *core.Scope) core.Node {
 			preferences := read()
 			rows := make([]core.Node, 0, len(preferences.FoldPatterns))

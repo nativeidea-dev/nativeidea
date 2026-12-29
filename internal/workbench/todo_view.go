@@ -159,7 +159,7 @@ func (w *workbench) todoView(cx *core.Scope, tree *projectTree) core.Node {
 				return tr.Searching()
 			}
 			return tr.TodoEmpty()
-		}, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}},
 		RenderItem: func(entry base.TreeEntry) core.Node {
 			if entry.Folder {
 				parent := filepath.ToSlash(filepath.Dir(entry.ID))
@@ -179,16 +179,14 @@ func (w *workbench) todoView(cx *core.Scope, tree *projectTree) core.Node {
 				} else {
 					parts = append(parts, core.View{Style: fill})
 				}
-				parts = append(parts, core.Text{Content: todoCount(tr, count), MaxLines: 1, Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				parts = append(parts, core.Text{Content: todoCount(tr, count), MaxLines: 1, Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize, Color: core.ColorTextMuted}})
 				return core.View{Style: row.Merge(core.Style{Gap: 5, Padding: core.Symmetric(0, 5), Height: core.Pct(100), Overflow: core.Hidden}),
 					Tooltip: core.Text{Content: filepath.ToSlash(entry.ID)}, Children: parts}
 			}
 			item := results.Get().items[entry.ID]
 			keywordEnd := workspace.IndexText(item.Text).Offset(workspace.Position{Column: item.KeywordEnd.Column - item.Start.Column})
 			return core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Edges{Left: 23, Right: 5}, Height: core.Pct(100)}), Children: []core.Node{
-				core.Text{Content: strconv.Itoa(item.Start.Line + 1), Style: core.Style{FontFamily: codeFont, FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: strconv.Itoa(item.Start.Line + 1), Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
 				core.Text{MaxLines: 1, Style: fill, StyleFunc: func() core.Style { return w.textStyle(bodySize) },
 					Spans: []core.Span{
 						{Content: item.Text[:keywordEnd], Style: core.Style{FontWeight: ui.Semibold}, StyleFunc: func() core.Style {
@@ -227,8 +225,7 @@ func (w *workbench) todoView(cx *core.Scope, tree *projectTree) core.Node {
 				return core.Group{
 					notice(cx, "todo.error", todo.message),
 					core.Show{When: todo.limited.Get, Then: func(*core.Scope) core.Node {
-						return core.Text{Content: tr.TodoLimit(strconv.Itoa(todoLimit)), Style: core.Style{Padding: core.Symmetric(2, 8)},
-							StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{Content: tr.TodoLimit(strconv.Itoa(todoLimit)), Style: core.Style{Padding: core.Symmetric(2, 8), Color: core.ColorTextMuted}}
 					}},
 					core.Show{When: func() bool { return todo.tab.Get() == todoScope }, Then: func(*core.Scope) core.Node {
 						return ui.Select[namedFindScope]{TestID: "todo.scope", Label: tr.TodoScopeLabel(), Value: todo.scope.Get, OnChange: todo.scope.Set,
@@ -338,10 +335,10 @@ func (w *workbench) todoPreviewView(cx *core.Scope, tree *projectTree, selected 
 	return core.View{TestID: "todo.preview", Style: fill, Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 		doc := source.Get()
 		if doc.path == "" {
-			return core.Text{Content: tr.TodoSelectItem(), Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{Content: tr.TodoSelectItem(), Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 		}
 		if doc.err != "" {
-			return core.Text{Content: doc.err, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{Content: doc.err, Style: core.Style{Padding: core.All(8), Color: core.ColorDanger}}
 		}
 		return w.todoSourceEditor(cx, tree, doc.disk, selected)
 	})}}

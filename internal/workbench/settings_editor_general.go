@@ -7,7 +7,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/filetypes"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -117,8 +116,7 @@ func (w *workbench) editorGeneralSettingsView(cx *core.Scope, d *settingsDialog)
 		}
 	}
 	note := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pct(100)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pct(100), Color: core.ColorTextMuted}}
 	}
 	imageField := func(id, key string, label, hint func() string, value func(*editorGeneralPreferences) *string) core.Node {
 		return core.View{Style: row.Merge(core.Style{AlignItems: core.AlignStart, MaxWidth: core.Pct(100)}), Children: []core.Node{
@@ -230,9 +228,8 @@ func (w *workbench) editorGeneralSettingsView(cx *core.Scope, d *settingsDialog)
 					func(v int) {
 						setEditorGeneralValue(draft, "MaxCodeInsightFileSizeMB", func(p *editorGeneralPreferences) *int { return &p.MaxCodeInsightFileSizeMB }, v)
 					}, nil),
-				core.Text{Content: "MiB", StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-			core.Text{ContentFunc: tr.SettingsEditorMaxCodeInsightSizeHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 222}},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: "MiB", Style: core.Style{Color: core.ColorTextMuted}}),
+			core.Text{ContentFunc: tr.SettingsEditorMaxCodeInsightSizeHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 222}, Color: core.ColorTextMuted}},
 		}},
 		settingsSectionTitle(cx, tr.SettingsEditorSaveFiles), trim,
 		core.View{Style: indent, Children: []core.Node{keep}},

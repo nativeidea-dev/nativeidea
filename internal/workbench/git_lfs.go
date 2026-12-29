@@ -101,7 +101,7 @@ func (w *workbench) gitLFSPointerBanner(cx *core.Scope, tree *projectTree, testI
 				}
 			}},
 			core.Show{When: func() bool { return statusText.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: statusText.Get, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{ContentFunc: statusText.Get, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 			}},
 			core.View{Style: fill},
 			core.Show{
@@ -115,7 +115,7 @@ func (w *workbench) gitLFSPointerBanner(cx *core.Scope, tree *projectTree, testI
 				},
 				Else: func(cx *core.Scope) core.Node {
 					return core.Text{TestID: testID + ".unavailable", ContentFunc: tr.GitLFSNotInstalled,
-						Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 				},
 			},
 		},

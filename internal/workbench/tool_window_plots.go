@@ -392,9 +392,8 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 					}
 					return tr.PlotsCount(strconv.Itoa(idx+1), strconv.Itoa(total))
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize, Margin: core.Edges{Right: 4}},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, Margin: core.Edges{Right: 4}, Color: core.ColorTextMuted},
 			},
 			core.View{Style: fill},
 			w.dockControls(cx, tree, plotsPaneID, "plots.hide", tr.HideToolWindow),
@@ -423,9 +422,8 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 					}
 					return fmt.Sprintf("%.0f%%", plots.zoom.Get()*100)
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -449,7 +447,7 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 						Style:  fill.Merge(center).Merge(core.Style{Direction: core.Column, Gap: 6, Padding: core.All(16)}),
 						Children: []core.Node{
 							core.Text{ContentFunc: tr.PlotsEmptyTitle, Style: core.Style{FontWeight: ui.Semibold, TextAlign: core.TextAlignCenter}},
-							core.Text{ContentFunc: tr.PlotsEmptyHint, Style: core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.PlotsEmptyHint, Style: core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 						},
 					}
 				}
@@ -478,7 +476,7 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 					bodyNode = core.View{
 						Style: fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
 						Children: []core.Node{
-							core.Text{Content: msg, StyleFunc: ui.Colored(role(cx, "danger"))},
+							core.Text{Content: msg, Style: core.Style{Color: core.ColorDanger}},
 						},
 					}
 				default:
@@ -518,11 +516,10 @@ func (w *workbench) plotsToolWindowView(cx *core.Scope, tree *projectTree) core.
 					Children: []core.Node{
 						bodyNode,
 						core.Text{
-							TestID:    "plots.caption",
-							Content:   meta,
-							MaxLines:  1,
-							Style:     core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 8), TextOverflow: core.EllipsizeTail},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							TestID:   "plots.caption",
+							Content:  meta,
+							MaxLines: 1,
+							Style:    core.Style{FontSize: labelSize, Padding: core.Symmetric(4, 8), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 						},
 					},
 				}

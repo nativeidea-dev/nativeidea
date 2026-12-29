@@ -487,8 +487,8 @@ func TestV0158MultiLanguageLSPInspectionsFiltering(t *testing.T) {
 		}
 		w.cx.Run(func() {
 			marks := w.inspectionTypoDecorations(w.cx, b)
-			if len(marks) != 1 || marks[0].Style.TextDecorationStyle != core.DecorationWavy || marks[0].Style.TextDecorationColor != core.RGB(0x3d9950) {
-				t.Errorf("expected green wavy Typo decoration for ruff F401, got %#v", marks)
+			if len(marks) != 1 || marks[0].Style.TextDecorationStyle != core.DecorationZigzag || marks[0].Style.TextDecorationColor != core.RGB(0x3d9950) {
+				t.Errorf("expected green zigzag Typo decoration for ruff F401, got %#v", marks)
 			}
 		})
 	})

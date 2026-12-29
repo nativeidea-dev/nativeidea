@@ -1071,7 +1071,9 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 		ID:                  "remote-jvm",
 		DebugOnly:           true,
 		DefaultDebugAdapter: "java-debug",
-		DefaultParams:       func() map[string]string { return map[string]string{"mode": "attach", "host": "localhost", "port": "5005", "jdk": "9"} },
+		DefaultParams: func() map[string]string {
+			return map[string]string{"mode": "attach", "host": "localhost", "port": "5005", "jdk": "9"}
+		},
 		Fields: []runConfigFieldSpec{
 			{
 				Key: "mode", TestID: "run-config.remote-jvm.mode", Label: locales.Messages.RunConfigFieldDebuggerMode, Control: rcFieldSelect,
@@ -1500,8 +1502,10 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 	add(&runConfigTypeSpec{
 		ID:                  "django-server",
 		DefaultDebugAdapter: "debugpy",
-		DefaultParams:       func() map[string]string { return map[string]string{"managePy": "manage.py", "host": "127.0.0.1", "port": "8000", "command": rcDefaultPython()} },
-		Fields:              djangoServerFields,
+		DefaultParams: func() map[string]string {
+			return map[string]string{"managePy": "manage.py", "host": "127.0.0.1", "port": "8000", "command": rcDefaultPython()}
+		},
+		Fields: djangoServerFields,
 		Hydrate: func(c goRunConfig) map[string]string {
 			p := maps.Clone(c.Params)
 			if p == nil {
@@ -1564,8 +1568,10 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 	add(&runConfigTypeSpec{
 		ID:                  "flask",
 		DefaultDebugAdapter: "debugpy",
-		DefaultParams:       func() map[string]string { return map[string]string{"command": rcDefaultPython(), "debug": "true", "host": "127.0.0.1", "port": "5000"} },
-		Fields:              flaskFields,
+		DefaultParams: func() map[string]string {
+			return map[string]string{"command": rcDefaultPython(), "debug": "true", "host": "127.0.0.1", "port": "5000"}
+		},
+		Fields: flaskFields,
 		Hydrate: func(c goRunConfig) map[string]string {
 			p := maps.Clone(c.Params)
 			if p == nil {
@@ -1626,8 +1632,10 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 	add(&runConfigTypeSpec{
 		ID:                  "fastapi",
 		DefaultDebugAdapter: "debugpy",
-		DefaultParams:       func() map[string]string { return map[string]string{"command": rcDefaultPython(), "app": "main:app", "reload": "true", "host": "127.0.0.1", "port": "8000"} },
-		Fields:              fastapiFields,
+		DefaultParams: func() map[string]string {
+			return map[string]string{"command": rcDefaultPython(), "app": "main:app", "reload": "true", "host": "127.0.0.1", "port": "8000"}
+		},
+		Fields: fastapiFields,
 		Hydrate: func(c goRunConfig) map[string]string {
 			p := maps.Clone(c.Params)
 			if p == nil {
@@ -2065,7 +2073,9 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 		ID:                  "js-browser",
 		DebugOnly:           true,
 		DefaultDebugAdapter: "js-debug",
-		DefaultParams:       func() map[string]string { return map[string]string{"url": "http://localhost:5173", "browser": "chrome"} },
+		DefaultParams: func() map[string]string {
+			return map[string]string{"url": "http://localhost:5173", "browser": "chrome"}
+		},
 		Fields: []runConfigFieldSpec{
 			{Key: "url", TestID: "run-config.js-browser.url", Label: locales.Messages.RunConfigFieldURL, Mono: true, Required: true},
 			{
@@ -2172,7 +2182,9 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 			{Key: "path", TestID: "run-config.shell.path", Label: locales.Messages.RunConfigFieldScriptPath, Mono: true, Required: true, Browse: rcBrowseFile, Visible: shellMode("file")},
 			{Key: "options", Label: locales.Messages.RunConfigFieldScriptOptions, Mono: true, Visible: shellMode("file")},
 			{Key: "interpreter", Label: locales.Messages.RunConfigFieldInterpreterPath, Placeholder: locales.Messages.RunConfigFieldInterpreterPathPlaceholder, Mono: true, Browse: rcBrowseFile, Visible: shellMode("file")},
-			{Key: "interpreterOptions", Label: locales.Messages.RunConfigFieldInterpreterOptions, Mono: true, Visible: func(p map[string]string) bool { return shellMode("file")(p) && strings.TrimSpace(p["interpreter"]) != "" }},
+			{Key: "interpreterOptions", Label: locales.Messages.RunConfigFieldInterpreterOptions, Mono: true, Visible: func(p map[string]string) bool {
+				return shellMode("file")(p) && strings.TrimSpace(p["interpreter"]) != ""
+			}},
 			{Key: "script", TestID: "run-config.shell.script", Label: locales.Messages.RunConfigFieldScriptText, Control: rcFieldTextarea, Mono: true, Required: true, Visible: shellMode("text")},
 			{Key: "command", TestID: "run-config.shell.command", Label: locales.Messages.RunConfigFieldCommand, Placeholder: locales.Messages.RunConfigFieldCommandPlaceholder, Mono: true, Required: true, Visible: shellMode("command")},
 			{Key: "args", Label: locales.Messages.RunConfigFieldArguments, Placeholder: locales.Messages.RunConfigFieldArgsPlaceholder, Mono: true, Visible: shellMode("command")},
@@ -2779,8 +2791,10 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 	add(&runConfigTypeSpec{
 		ID:                   "docker-dockerfile",
 		OwnsWorkingDirectory: true,
-		DefaultParams:        func() map[string]string { return map[string]string{"connection": "default", "dockerfile": "Dockerfile", "runImage": "true", "detach": "true"} },
-		Fields:               dockerfileFields,
+		DefaultParams: func() map[string]string {
+			return map[string]string{"connection": "default", "dockerfile": "Dockerfile", "runImage": "true", "detach": "true"}
+		},
+		Fields: dockerfileFields,
 		Apply: func(c *goRunConfig, p map[string]string) {
 			c.Params = maps.Clone(p)
 			c.Executable = "docker"
@@ -2867,7 +2881,9 @@ func buildRunConfigSchemaRegistry() map[string]*runConfigTypeSpec {
 	add(&runConfigTypeSpec{
 		ID:                   "docker-compose",
 		OwnsWorkingDirectory: true,
-		DefaultParams:        func() map[string]string { return map[string]string{"connection": "default", "files": "docker-compose.yml"} },
+		DefaultParams: func() map[string]string {
+			return map[string]string{"connection": "default", "files": "docker-compose.yml"}
+		},
 		Fields: []runConfigFieldSpec{
 			dockerConnField,
 			{Key: "files", Label: locales.Messages.RunConfigFieldComposeFiles, Mono: true, Required: true},

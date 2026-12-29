@@ -112,7 +112,7 @@ func (w *workbench) terminalGroupView(cx *core.Scope, tree *projectTree, group *
 
 func terminalHeaderButton(cx *core.Scope, id string, label func() string, icon glyph, size, glyphSize core.Points, action func()) base.Button {
 	button := iconButton(cx, id, label, icon, size, action)
-	button.Children = []core.Node{icons.View(icon, glyphSize, ui.Inherited)}
+	button.Children = []core.Node{icons.View(icon, glyphSize, nil)}
 	button.StyleFunc = func() core.Style {
 		style := hoverStyle(cx)
 		style.Color = role(cx, "icon")()
@@ -146,8 +146,9 @@ func (w *workbench) terminalTabView(cx *core.Scope, tree *projectTree, group *te
 		OnContextMenu: func(event core.ContextMenuEvent) {
 			showPopupMenu(cx, w.terminalTabItems(cx, tree, tab, rename), event.PagePosition, tab.ref.Focus)
 		},
-		OnMouseUp: func(event core.MouseButtonEvent) {
+		OnAuxClick: func(event core.AuxClickEvent) {
 			if event.Button == core.MouseButtonMiddle {
+				event.StopPropagation()
 				w.requestCloseTerminals(tree, []*terminalTab{tab})
 			}
 		},
@@ -207,8 +208,7 @@ func (w *workbench) terminalTabView(cx *core.Scope, tree *projectTree, group *te
 							} else if tab.unseenDone.Get() && !tab.exited.Get() {
 								color, label = "accent", tr.TerminalCommandFinished
 							}
-							return core.View{LabelFunc: label, Role: core.RoleStatus, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3},
-								StyleFunc: ui.Filled(role(cx, color))}
+							return core.View{LabelFunc: label, Role: core.RoleStatus, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: core.ThemeColor(color)}}
 						}
 						return nil
 					}),
@@ -316,6 +316,7 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 					optionAsMeta         bool
 					overrideIDEShortcuts bool
 					escapeToEditor       bool
+					copyOnSelection      bool
 				}
 				viewCfg := core.NewMemo(cx, func() terminalViewConfig {
 					p := w.effectiveTerminalPreferences(projectRootPath(tree))
@@ -324,6 +325,7 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 						optionAsMeta:         p.OptionAsMeta,
 						overrideIDEShortcuts: p.OverrideIDEShortcuts,
 						escapeToEditor:       p.EscapeToEditor,
+						copyOnSelection:      p.CopyOnSelection,
 					}
 				})
 				return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -356,21 +358,20 @@ func (w *workbench) terminalScreen(cx *core.Scope, tree *projectTree, tab *termi
 					if cfg.escapeToEditor {
 						passKeys = append(passKeys, "escape")
 					}
+					copyOnSelect := terminal.CopyOnSelectOff
+					if cfg.copyOnSelection {
+						copyOnSelect = terminal.CopyOnSelectClipboard
+					}
 					return core.View{Ref: termBoxRef, Style: fill.Merge(core.Style{Padding: core.Edges{Left: 8, Top: 6}}),
 						OnMouseDown: w.withMouseKeymap(nil),
-						OnMouseUp: func(event core.MouseButtonEvent) {
-							prefs := w.effectiveTerminalPreferences(projectRootPath(tree))
-							if event.Button == core.MouseButtonMiddle && prefs.PasteOnMiddle {
+						OnAuxClick: func(event core.AuxClickEvent) {
+							if event.Button == core.MouseButtonMiddle && w.effectiveTerminalPreferences(projectRootPath(tree)).PasteOnMiddle {
+								event.StopPropagation()
 								tab.ref.Paste()
-							} else if event.Button == core.MouseButtonLeft && prefs.CopyOnSelection {
-								cx.Post(func() {
-									if tab.ref.Selected() {
-										tab.ref.Copy()
-									}
-								})
 							}
 						}, Children: []core.Node{terminal.View{
 							Terminal: session, Ref: &tab.ref, Font: font.Get(), LabelFunc: tr.Terminal, TestID: "terminal-session", Style: fill,
+							CopyOnSelect:    copyOnSelect,
 							NoLinkHighlight: cfg.noLinkHighlight, OptionAsMeta: cfg.optionAsMeta, Cols: initialCols, Rows: initialRows,
 							PassKeys: passKeys,
 							Theme:    &palette, DarkTheme: &palette, Padding: terminal.Padding{X: -1, Y: -1}, MinimumContrast: 4.5,

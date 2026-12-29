@@ -10,7 +10,6 @@ import (
 	"github.com/google/go-dap"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -365,9 +364,9 @@ func (w *workbench) debugValueTooltips(cx *core.Scope, b *buffer, e *editor.Edit
 			if len(shown) > 400 {
 				shown = append(shown[:400], '…')
 			}
-			spans := []core.Span{{Content: value.expression.text + " = ", StyleFunc: ui.Colored(role(cx, "text"))}, {Content: string(shown)}}
+			spans := []core.Span{{Content: value.expression.text + " = ", Style: core.Style{Color: core.ColorText}}, {Content: string(shown)}}
 			if value.value.Type != "" {
-				spans = append(spans, core.Span{Content: "  {" + value.value.Type + "}", StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				spans = append(spans, core.Span{Content: "  {" + value.value.Type + "}", Style: core.Style{Color: core.ColorTextMuted}})
 			}
 			children = append(children, icons.View(icons.Variable, 16, nil), core.Text{TestID: "debug.value.summary", Selectable: core.SelectableOn,
 				Spans: spans, Style: core.Style{FontSize: bodySize, FontWeight: 700, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}})

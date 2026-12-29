@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -258,7 +258,7 @@ func (w *workbench) editorFindBar(cx *core.Scope, b *buffer) core.Node {
 		if f.replace.Get() {
 			icon = icons.ChevronDown
 		}
-		return icons.View(icon, 16, ui.Inherited)
+		return icons.View(icon, 16, nil)
 	})}
 	disabled := func() bool {
 		r := validEditorFind(b)

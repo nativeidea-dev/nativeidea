@@ -1009,8 +1009,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 					core.Text{
 						ContentFunc: tr.BuildFilesChangedSinceReload,
 						MaxLines:    1,
-						Style:       core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
 					ui.Button{
 						TestID:   "maven.staleBanner.reload",
@@ -1029,7 +1028,7 @@ func (w *workbench) mavenToolWindowView(cx *core.Scope, tree *projectTree) core.
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if errText := state.errorText.Get(); errText != "" {
-			return core.Text{TestID: "maven.error", Content: errText, Style: core.Style{Padding: core.All(12)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{TestID: "maven.error", Content: errText, Style: core.Style{Padding: core.All(12), Color: core.ColorDanger}}
 		}
 		if state.model.Get() == nil && len(state.linkedModels.Get()) == 0 {
 			return executionEmpty(cx, "maven.empty", tr.MavenToolWindow, core.Text{ContentFunc: tr.MavenToolWindowNeedsProject})

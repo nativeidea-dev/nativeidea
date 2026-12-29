@@ -117,11 +117,11 @@ func (w *workbench) editorStickyLines(cx *core.Scope, b *buffer) core.Node {
 						},
 						Children: []core.Node{
 							core.Text{MaxLines: 1, ContentFunc: func() string { return strconv.Itoa(get().line + 1) },
-								Style:     core.Style{Width: core.Pt(54), Padding: core.Edges{Left: 12}, LineHeight: codeLine},
-								StyleFunc: ui.Colored(role(cx, "currentLineNumber"))},
+								Style: core.Style{Width: core.Pt(54), Padding: core.Edges{Left: 12}, LineHeight: codeLine, Color: core.ThemeColor("currentLineNumber")},
+							},
 							core.Text{Ref: &textRef, ContentFunc: func() string { return get().text }, MaxLines: 1,
-								Style:     fill.Merge(core.Style{Padding: core.Edges{Left: 4}, LineHeight: codeLine}),
-								StyleFunc: ui.Colored(role(cx, "editorText"))},
+								Style: fill.Merge(core.Style{Padding: core.Edges{Left: 4}, LineHeight: codeLine, Color: core.ThemeColor("editorText")}),
+							},
 						}}
 				}),
 		}}

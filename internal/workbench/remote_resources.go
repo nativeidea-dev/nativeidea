@@ -200,18 +200,17 @@ func (w *workbench) remoteResourceStatusIndicator(cx *core.Scope, tree *projectT
 				core.View{
 					Style: row.Merge(core.Style{Gap: 8}),
 					Children: []core.Node{
-						core.Text{Content: label, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+						core.Text{Content: label, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 						core.View{Style: fill},
-						core.Text{Content: value, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "strong"))},
+						core.Text{Content: value, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("strong")}},
 					},
 				},
 				core.View{
-					Style: core.Style{Height: core.Pt(6), CornerRadius: 3, Overflow: core.Hidden},
+					Style:     core.Style{Height: core.Pt(6), CornerRadius: 3, Overflow: core.Hidden},
 					StyleFunc: func() core.Style { return core.Style{Background: role(cx, "line")()} },
 					Children: []core.Node{
 						core.View{
-							Style:     core.Style{Width: core.Pct(float32(clamped)), Height: core.Pct(100)},
-							StyleFunc: ui.Filled(role(cx, tone)),
+							Style: core.Style{Width: core.Pct(float32(clamped)), Height: core.Pct(100), Background: core.ThemeColor(tone)},
 						},
 					},
 				},
@@ -257,10 +256,10 @@ func (w *workbench) remoteResourceStatusIndicator(cx *core.Scope, tree *projectT
 									},
 								})
 								if errMsg := mon.errorText.Get(); errMsg != "" {
-									children = append(children, core.Text{Content: errMsg, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "danger"))})
+									children = append(children, core.Text{Content: errMsg, Style: core.Style{FontSize: labelSize, Color: core.ColorDanger}})
 								}
 								if snap == nil {
-									children = append(children, core.Text{Content: tr.RemoteResourcesCollecting(), StyleFunc: ui.Colored(role(cx, "textMuted"))})
+									children = append(children, core.Text{Content: tr.RemoteResourcesCollecting(), Style: core.Style{Color: core.ColorTextMuted}})
 								} else {
 									children = append(children, metricBar(tr.RemoteResourcesCPU(), fmt.Sprintf("%.1f%%", snap.CPUPercent), snap.CPUPercent))
 									var memPct float64
@@ -284,7 +283,7 @@ func (w *workbench) remoteResourceStatusIndicator(cx *core.Scope, tree *projectT
 										children = append(children, core.View{
 											Style: row.Merge(core.Style{Gap: 6}),
 											Children: []core.Node{
-												core.Text{Content: tr.RemoteResourcesLoad(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+												core.Text{Content: tr.RemoteResourcesLoad(), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 												core.View{Style: fill},
 												core.Text{Content: snap.LoadAverage, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}},
 											},
@@ -292,49 +291,49 @@ func (w *workbench) remoteResourceStatusIndicator(cx *core.Scope, tree *projectT
 									}
 									if len(snap.Processes) > 0 {
 										procRows := []core.Node{
-											core.Text{Content: tr.RemoteResourcesProcesses(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+											core.Text{Content: tr.RemoteResourcesProcesses(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 										}
 										for _, p := range snap.Processes {
 											procRows = append(procRows, core.View{
 												Style: row.Merge(core.Style{Gap: 6}),
 												Children: []core.Node{
 													core.Text{Content: p.Name, MaxLines: 1, Style: core.Style{FontFamily: codeFont, FontSize: tinySize, FlexGrow: 1, TextOverflow: core.EllipsizeTail}},
-													core.Text{Content: fmt.Sprintf("%.1f%%", p.CPUPercent), Style: core.Style{FontFamily: codeFont, FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-													core.Text{Content: fmt.Sprintf("%.0f MB", p.MemoryMB), Style: core.Style{FontFamily: codeFont, FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+													core.Text{Content: fmt.Sprintf("%.1f%%", p.CPUPercent), Style: core.Style{FontFamily: codeFont, FontSize: tinySize, Color: core.ThemeColor("secondary")}},
+													core.Text{Content: fmt.Sprintf("%.0f MB", p.MemoryMB), Style: core.Style{FontFamily: codeFont, FontSize: tinySize, Color: core.ColorTextMuted}},
 												},
 											})
 										}
 										children = append(children, core.View{
-											TestID: "remote-resources.processes",
-											Style:  core.Style{Gap: 3, Padding: core.Edges{Top: 4}, Borders: core.Edges{Top: 1}},
+											TestID:    "remote-resources.processes",
+											Style:     core.Style{Gap: 3, Padding: core.Edges{Top: 4}, Borders: core.Edges{Top: 1}},
 											StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 											Children:  procRows,
 										})
 									}
 									if len(snap.Containers) > 0 {
 										cRows := []core.Node{
-											core.Text{Content: tr.ServicesDocker(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+											core.Text{Content: tr.ServicesDocker(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 										}
 										for _, c := range snap.Containers {
 											cRows = append(cRows, core.View{
 												Style: row.Merge(core.Style{Gap: 6}),
 												Children: []core.Node{
 													core.Text{Content: c.Name, MaxLines: 1, Style: core.Style{FontFamily: codeFont, FontSize: tinySize, FlexGrow: 1, TextOverflow: core.EllipsizeTail}},
-													core.Text{Content: fmt.Sprintf("%.1f%%", c.CPUPercent), Style: core.Style{FontFamily: codeFont, FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-													core.Text{Content: c.MemoryUsage, Style: core.Style{FontFamily: codeFont, FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+													core.Text{Content: fmt.Sprintf("%.1f%%", c.CPUPercent), Style: core.Style{FontFamily: codeFont, FontSize: tinySize, Color: core.ThemeColor("secondary")}},
+													core.Text{Content: c.MemoryUsage, Style: core.Style{FontFamily: codeFont, FontSize: tinySize, Color: core.ColorTextMuted}},
 												},
 											})
 										}
 										children = append(children, core.View{
-											TestID: "remote-resources.containers",
-											Style:  core.Style{Gap: 3, Padding: core.Edges{Top: 4}, Borders: core.Edges{Top: 1}},
+											TestID:    "remote-resources.containers",
+											Style:     core.Style{Gap: 3, Padding: core.Edges{Top: 4}, Borders: core.Edges{Top: 1}},
 											StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 											Children:  cRows,
 										})
 									}
 								}
 								children = append(children, core.View{
-									Style: row.Merge(core.Style{Gap: 6, JustifyContent: core.JustifyEnd, Padding: core.Edges{Top: 4}, Borders: core.Edges{Top: 1}}),
+									Style:     row.Merge(core.Style{Gap: 6, JustifyContent: core.JustifyEnd, Padding: core.Edges{Top: 4}, Borders: core.Edges{Top: 1}}),
 									StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 									Children: []core.Node{
 										ui.Button{

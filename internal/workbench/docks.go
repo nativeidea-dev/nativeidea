@@ -110,7 +110,6 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 	for _, window := range toolWindows {
 		ensureHolder(window.id)
 	}
-	handle := func() core.Style { return core.Style{Background: cx.Palette().Background} }
 	sidePanel := func(side docking.Side, minSize core.Points) base.ResizablePanel {
 		first := docking.Slot(side * 2)
 		return base.ResizablePanel{
@@ -141,11 +140,11 @@ func (w *workbench) dockFrame(cx *core.Scope, tree *projectTree) core.Node {
 	grid := core.Dynamic(func(cx *core.Scope) core.Node {
 		sides := func(middle base.ResizablePanel) base.ResizablePanelGroup {
 			return base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, TestID: "editor-side-docks", HandleLabel: tr.ResizeSideDock(),
-				HandleStyleFunc: handle, Panels: []base.ResizablePanel{sidePanel(docking.Left, 80), middle, sidePanel(docking.Right, 80)}}
+				HandleStyleOf: dockHandleStyle, Panels: []base.ResizablePanel{sidePanel(docking.Left, 80), middle, sidePanel(docking.Right, 80)}}
 		}
 		bottom := func(top base.ResizablePanel) base.ResizablePanelGroup {
 			return base.ResizablePanelGroup{Axis: base.Vertical, Style: fill, TestID: "workbench-docks", HandleLabel: tr.ResizeBottomDock(),
-				HandleStyleFunc: handle, Panels: []base.ResizablePanel{top, sidePanel(docking.Bottom, 80)}}
+				HandleStyleOf: dockHandleStyle, Panels: []base.ResizablePanel{top, sidePanel(docking.Bottom, 80)}}
 		}
 		editor := base.ResizablePanel{MinSize: 200, Visible: func() bool { return w.focusedViewMode() || d.layout.Get().Maximized == "" },
 			Children: []core.Node{w.editorIsland(cx, tree)}}
@@ -252,8 +251,8 @@ func (w *workbench) dockSide(cx *core.Scope, tree *projectTree, side docking.Sid
 	size := core.NewSignal(cx, core.Points(0))
 	return base.ResizablePanelGroup{
 		Axis: axis, Style: fill, HandleLabel: locales.ResizeToolWindowSplit(cx),
-		HandleStyleFunc: func() core.Style { return core.Style{Background: cx.Palette().Background} },
-		OnLayout:        func(b core.Bounds) { size.Set(length(b.Size)) },
+		HandleStyleOf: dockHandleStyle,
+		OnLayout:      func(b core.Bounds) { size.Set(length(b.Size)) },
 		OnResize: func(sizes []core.Points) {
 			if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
 				layout := d.layout.Get()

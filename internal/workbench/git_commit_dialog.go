@@ -80,7 +80,7 @@ func (w *workbench) gitCommitDialogDiffPreview(cx *core.Scope, tree *projectTree
 						return tr.GitCommitDiffPreview() + " · " + filepath.ToSlash(sel.change.Path)
 					}
 					return tr.GitCommitDiffPreview()
-				}, MaxLines: 1, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				}, MaxLines: 1, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ColorTextMuted}},
 			}},
 		func() core.Node {
 			previewMode := core.NewMemo(cx, func() string {
@@ -204,7 +204,7 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 			}},
 		}}
 		pane := base.ResizablePanelGroup{Axis: base.Vertical, Style: fill, HandleLabel: tr.ResizeGitDiff(),
-			HandleStyleFunc: ui.Filled(role(cx, "line")),
+			HandleStyleOf: splitHandleStyle,
 			Panels: []base.ResizablePanel{
 				{MinSize: 110, Size: func() core.Points { return 210 }, Children: []core.Node{topPane}},
 				{MinSize: 90, Children: []core.Node{w.gitCommitDialogDiffPreview(cx, tree)}},

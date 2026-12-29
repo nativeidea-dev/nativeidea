@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -360,21 +359,20 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
 		StyleFunc: func() core.Style {
 			if validationError.Get() {
-				return ui.Colored(role(cx, "danger"))()
+				return core.Style{Color: core.ColorDanger}
 			}
-			return ui.Colored(role(cx, "textMuted"))()
+			return core.Style{Color: core.ColorTextMuted}
 		},
 	}
 
 	hintNode := core.Text{
 		TestID:      "settings.java.hint",
 		ContentFunc: tr.SettingsJavaSDKHint,
-		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-		StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), Color: core.ColorTextMuted},
 	}
 
 	hintText := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	javaLevels := []runConfigOption[string]{{value: "", label: tr.SettingsJavaLanguageLevelDefault}}
 	for _, lv := range []string{"5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"} {

@@ -723,8 +723,7 @@ func (w *workbench) lspEditorStatus(cx *core.Scope, tree *projectTree, b *buffer
 								Children: []core.Node{
 									w.lspPopupSection(cx, tree, tr, "current", tr.LspStatusRunningInCurrentFile(), currentRows, closePopup),
 									core.View{
-										Style:     core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch},
-										StyleFunc: ui.Filled(role(cx, "line")),
+										Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Background: core.ThemeColor("line")},
 									},
 									w.lspPopupSection(cx, tree, tr, "other", tr.LspStatusRunningInOtherFiles(), otherRows, closePopup),
 								},
@@ -757,21 +756,19 @@ func (w *workbench) lspPopupSection(
 		},
 		Children: []core.Node{
 			core.Text{
-				TestID:    "editor-lsp.header." + sectionKey,
-				Content:   title,
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				TestID:   "editor-lsp.header." + sectionKey,
+				Content:  title,
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			core.Show{
 				When: func() bool { return len(items()) == 0 },
 				Then: func(cx *core.Scope) core.Node {
 					return core.Text{
-						TestID:    "editor-lsp." + sectionKey + "Empty",
-						Content:   tr.LspStatusNoServers(),
-						MaxLines:  1,
-						Style:     core.Style{FontSize: bodySize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						TestID:   "editor-lsp." + sectionKey + "Empty",
+						Content:  tr.LspStatusNoServers(),
+						MaxLines: 1,
+						Style:    core.Style{FontSize: bodySize, Color: core.ColorTextMuted},
 					}
 				},
 			},
@@ -924,8 +921,7 @@ func (w *workbench) lspPopupServerRow(
 						TestID:      "editor-lsp.name." + serverID,
 						ContentFunc: func() string { return rowItem().spec.Name },
 						MaxLines:    1,
-						Style:       core.Style{FontFamily: codeFont, FontSize: bodySize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-						StyleFunc:   ui.Colored(role(cx, "strong")),
+						Style:       core.Style{FontFamily: codeFont, FontSize: bodySize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ThemeColor("strong")},
 					},
 					core.Text{
 						TestID: "editor-lsp.state." + serverID,
@@ -933,9 +929,8 @@ func (w *workbench) lspPopupServerRow(
 							r := rowItem()
 							return lspStatusKindLabel(tr, r.state, r.installing)
 						},
-						MaxLines:  1,
-						Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						MaxLines: 1,
+						Style:    core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 					},
 				},
 			},
@@ -961,8 +956,7 @@ func (w *workbench) lspPopupServerRow(
 								TestID:      "editor-lsp.langs." + serverID,
 								ContentFunc: func() string { return strings.Join(rowItem().languages, ", ") },
 								MaxLines:    1,
-								Style:       core.Style{FontFamily: codeFont, FontSize: labelSize},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted},
 							},
 						},
 					}

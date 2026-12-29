@@ -6,7 +6,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/editor"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -60,7 +59,7 @@ func (p *gitMergePanes) gutter(cx *core.Scope, side merge.Version, id string) co
 					Style:   center.Merge(core.Style{Width: core.Pt(18), Height: core.Pt(codeLine), CornerRadius: 3}),
 					StyleFunc: func() core.Style {
 						return hoverStyle(cx)
-					}, Children: []core.Node{icons.View(icons.MergeWand, 14, ui.Inherited)},
+					}, Children: []core.Node{icons.View(icons.MergeWand, 14, nil)},
 					OnPress: func(core.PressEvent) {
 						idx := index()
 						p.active.Set(idx)
@@ -289,7 +288,7 @@ func (p *gitMergePanes) dividerActions(cx *core.Scope, divIdx int, side merge.Ve
 					Style:   center.Merge(core.Style{Width: core.Pt(18), Height: core.Pt(codeLine), CornerRadius: 3}),
 					StyleFunc: func() core.Style {
 						return hoverStyle(cx)
-					}, Children: []core.Node{icons.View(icon, 14, ui.Inherited)}, OnPress: run}
+					}, Children: []core.Node{icons.View(icon, 14, nil)}, OnPress: run}
 			}
 			decide := func(accept bool) func(core.PressEvent) {
 				return func(e core.PressEvent) {

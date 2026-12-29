@@ -9,7 +9,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -317,7 +316,7 @@ func (w *workbench) projectWizardProgress(cx *core.Scope, job *projectWizardJob)
 		core.View{LiveRegion: core.LiveRegionPolite, Children: []core.Node{
 			core.Each(job.steps.Get, func(step workspace.ProjectCreationStep) workspace.ProjectCreationStep { return step },
 				func(cx *core.Scope, step func() workspace.ProjectCreationStep, _ func() int) core.Node {
-					return core.Text{ContentFunc: labels[step()], StyleFunc: ui.Colored(role(cx, "secondary"))}
+					return core.Text{ContentFunc: labels[step()], Style: core.Style{Color: core.ThemeColor("secondary")}}
 				}),
 		}},
 		core.Scroll{TestID: "new-project.output", LabelFunc: tr.NewProjectOutput,

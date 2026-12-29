@@ -8,7 +8,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/i18n"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -105,21 +104,19 @@ func dateFormatsView(cx *core.Scope, draft *core.Signal[datePreferences]) core.N
 					Style: core.Style{Width: core.Pt(160), Height: core.Pt(28), Padding: core.Symmetric(0, 8),
 						BorderWidth: 1, CornerRadius: 4, FontFamily: codeFont, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 					StyleFunc: func() core.Style { return settingsFieldStyle(cx) }},
-				core.Text{ContentFunc: tr.SettingsDatePatternHint, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))}),
+				core.Text{ContentFunc: tr.SettingsDatePatternHint, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), Color: core.ColorTextMuted}}),
 			twentyFour,
 			labeledField(51, tr.SettingsDatePreview,
 				core.Text{TestID: "settings.date.formats.preview", ContentFunc: func() string {
 					p := draft.Get()
 					return p.format(cx, now.Add(-2*time.Hour), now) + " · " + p.format(cx, now.AddDate(0, 0, -3), now)
-				}, Style: core.Style{Margin: core.Edges{Top: 5}, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))}),
+				}, Style: core.Style{Margin: core.Edges{Top: 5}, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ColorTextMuted},
+				}),
 		}},
 		welcomeCheckbox(cx, "settings.date.formats.pretty", tr.SettingsPrettyDates,
 			func() bool { return draft.Get().Pretty }, func(value bool) {
 				draft.Update(func(p datePreferences) datePreferences { p.Pretty = value; return p })
 			}),
-		core.Text{ContentFunc: tr.SettingsPrettyDatesHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsPrettyDatesHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}, Color: core.ColorTextMuted}},
 	)
 }

@@ -536,7 +536,7 @@ func (w *workbench) profilerView(cx *core.Scope, tree *projectTree) core.Node {
 				TestID: "profiler.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Gap: 10, Padding: core.All(16)}),
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ProfilerEmptyHint, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ProfilerEmptyHint, Style: core.Style{Color: core.ColorTextMuted}},
 					core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
 						ui.Button{
 							TestID:   "profiler.empty.open",
@@ -713,10 +713,10 @@ func (w *workbench) profilerFlameGraphView(cx *core.Scope, tree *projectTree, pr
 				Children: []core.Node{
 					core.Text{Content: bar.Function, Style: core.Style{FontFamily: codeFont, FontWeight: ui.Semibold}},
 					core.Text{
-						Content:   fmt.Sprintf("%s: %.1f%% (%s) · %s: %.1f%% (%s)", tr.ProfilerSelf(), bar.SelfPercent, profiler.FormatValue(bar.SelfValue, prof.SampleUnit), tr.ProfilerTotal(), bar.TotalPercent, profiler.FormatValue(bar.TotalValue, prof.SampleUnit)),
-						StyleFunc: ui.Colored(role(cx, "secondary")),
+						Content: fmt.Sprintf("%s: %.1f%% (%s) · %s: %.1f%% (%s)", tr.ProfilerSelf(), bar.SelfPercent, profiler.FormatValue(bar.SelfValue, prof.SampleUnit), tr.ProfilerTotal(), bar.TotalPercent, profiler.FormatValue(bar.TotalValue, prof.SampleUnit)),
+						Style:   core.Style{Color: core.ThemeColor("secondary")},
 					},
-					core.Text{Content: loc, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: loc, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
 					core.View{Style: fill},
 					ui.Button{
 						TestID:   "profiler.flame.jump",
@@ -813,7 +813,7 @@ func (w *workbench) profilerHotSpotsView(cx *core.Scope, tree *projectTree, prof
 			colBtn("profiler.sort.total", "total", tr.ProfilerTotal(), 110),
 			colBtn("profiler.sort.calls", "calls", tr.ProfilerSamples(), 76),
 			core.View{Style: core.Style{Width: core.Pt(180), FlexShrink: core.NoShrink}, Children: []core.Node{
-				core.Text{Content: tr.ProfilerLocation(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{Content: tr.ProfilerLocation(), Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 			}},
 		},
 	}
@@ -916,29 +916,25 @@ func (w *workbench) profilerHotSpotsView(cx *core.Scope, tree *projectTree, prof
 								},
 							},
 							core.Text{
-								Content:   fmt.Sprintf("%.1f%%", hs.SelfPercent),
-								Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-								StyleFunc: ui.Colored(role(cx, "strong")),
+								Content: fmt.Sprintf("%.1f%%", hs.SelfPercent),
+								Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("strong")},
 							},
 						},
 					},
 					core.Text{
-						Content:   fmt.Sprintf("%.1f%% (%s)", hs.TotalPercent, profiler.FormatValue(hs.TotalValue, prof.SampleUnit)),
-						MaxLines:  1,
-						Style:     core.Style{Width: core.Pt(110), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "secondary")),
+						Content:  fmt.Sprintf("%.1f%% (%s)", hs.TotalPercent, profiler.FormatValue(hs.TotalValue, prof.SampleUnit)),
+						MaxLines: 1,
+						Style:    core.Style{Width: core.Pt(110), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ThemeColor("secondary")},
 					},
 					core.Text{
-						Content:   fmt.Sprintf("%d", hs.CallCount),
-						MaxLines:  1,
-						Style:     core.Style{Width: core.Pt(76), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Content:  fmt.Sprintf("%d", hs.CallCount),
+						MaxLines: 1,
+						Style:    core.Style{Width: core.Pt(76), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 					},
 					core.Text{
-						Content:   loc,
-						MaxLines:  1,
-						Style:     core.Style{Width: core.Pt(180), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, TextOverflow: core.EllipsizeTail},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Content:  loc,
+						MaxLines: 1,
+						Style:    core.Style{Width: core.Pt(180), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
 				},
 			}
@@ -1034,9 +1030,8 @@ func (w *workbench) profilerCallTreeView(cx *core.Scope, tree *projectTree, prof
 				Children: []core.Node{
 					workbenchTreeDisclosure(cx, cell, "profiler.calltree.toggle."+e.ID),
 					core.Text{
-						Content:   fmt.Sprintf("%.1f%%", f.TotalPercent),
-						Style:     core.Style{Width: core.Pt(46), FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "info")),
+						Content: fmt.Sprintf("%.1f%%", f.TotalPercent),
+						Style:   core.Style{Width: core.Pt(46), FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink, Color: core.ThemeColor("info")},
 					},
 					core.Text{
 						Content:  f.Function,
@@ -1047,14 +1042,12 @@ func (w *workbench) profilerCallTreeView(cx *core.Scope, tree *projectTree, prof
 						},
 					},
 					core.Text{
-						Content:   fmt.Sprintf("%s %.1f%% (%s)", tr.ProfilerSelf(), f.SelfPercent, profiler.FormatValue(f.SelfValue, prof.SampleUnit)),
-						Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "secondary")),
+						Content: fmt.Sprintf("%s %.1f%% (%s)", tr.ProfilerSelf(), f.SelfPercent, profiler.FormatValue(f.SelfValue, prof.SampleUnit)),
+						Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ThemeColor("secondary")},
 					},
 					core.Text{
-						Content:   loc,
-						Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Content: loc,
+						Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 					},
 				},
 			}

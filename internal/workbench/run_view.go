@@ -168,13 +168,13 @@ func executionTabTrailing(cx *core.Scope, id, name string, pinned func() bool, t
 	return core.Show{When: pinned, Then: func(cx *core.Scope) core.Node {
 		pin := iconButton(cx, id+".unpin", tr.UnpinTab, icons.Pin, 16, togglePin)
 		pin.NoFocus = true
-		pin.Children = []core.Node{icons.View(icons.Pin, 14, ui.Inherited)}
+		pin.Children = []core.Node{icons.View(icons.Pin, 14, nil)}
 		return pin
 	}, Else: func(cx *core.Scope) core.Node {
 		button := iconButton(cx, id+".close", tr.CloseTab, icons.Close, 16, close)
 		button.LabelFunc = func() string { return tr.RunCloseSession(name) }
 		button.NoFocus = true
-		button.Children = []core.Node{icons.View(icons.Close, 11, ui.Inherited)}
+		button.Children = []core.Node{icons.View(icons.Close, 11, nil)}
 		return button
 	}}
 }
@@ -225,8 +225,9 @@ func (w *workbench) runSessionTab(cx *core.Scope, tree *projectTree, session *go
 			{Separator: true},
 			{Label: pin, Icon: desktop.MenuIcon{SVG: icons.Pin.SVG(cx.Dark(), 14)}, OnSelect: togglePin},
 		}, e.PagePosition, nil)
-	}, OnMouseUp: func(e core.MouseButtonEvent) {
+	}, OnAuxClick: func(e core.AuxClickEvent) {
 		if e.Button == core.MouseButtonMiddle {
+			e.StopPropagation()
 			close()
 		}
 	}, Children: []core.Node{tab}}

@@ -499,12 +499,12 @@ func (w *workbench) pasteHistoryDialog(cx *core.Scope) core.Node {
 			return core.Style{Background: p.Colors["dialog"], BorderColor: p.Colors["popupBorder"], Shadows: dialogShadows(p)}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.PasteHistoryTitle, Style: core.Style{FontSize: bodySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))},
+			core.Text{ContentFunc: tr.PasteHistoryTitle, Style: core.Style{FontSize: bodySize, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}},
 			core.Show{
 				When: func() bool { return len(w.clipboardHistory.Get()) == 0 },
 				Then: func(cx *core.Scope) core.Node {
 					return core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{
-						core.Text{TestID: "paste-history.empty", ContentFunc: tr.PasteHistoryEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{TestID: "paste-history.empty", ContentFunc: tr.PasteHistoryEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				},
 				Else: func(cx *core.Scope) core.Node {
@@ -661,7 +661,7 @@ func (w *workbench) saveAsTemplateDialog(cx *core.Scope) core.Node {
 			return core.Style{Background: p.Colors["dialog"], BorderColor: p.Colors["popupBorder"], Shadows: dialogShadows(p)}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.SaveAsTemplateTitle, Style: core.Style{FontSize: bodySize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))},
+			core.Text{ContentFunc: tr.SaveAsTemplateTitle, Style: core.Style{FontSize: bodySize, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}},
 			labeledField(110, tr.SaveAsTemplateName, core.Input{
 				TestID: "save-as-template.name", AutoFocus: true, Value: name.Get, OnChange: name.Set, OnSubmit: func(string) { save() },
 				Style: core.Style{FlexGrow: 1, Height: core.Pt(28), Padding: core.Symmetric(0, 8), BorderWidth: 1, CornerRadius: 4},

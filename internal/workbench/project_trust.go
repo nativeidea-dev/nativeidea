@@ -184,11 +184,11 @@ func (w *workbench) projectTrustDialog(cx *core.Scope) core.Node {
 			)
 			return core.View{Style: core.Style{Gap: 12}, Children: []core.Node{
 				core.View{Style: row.Merge(core.Style{Gap: 9}), Children: []core.Node{
-					icons.View(icons.Warning, 22, ui.Inherited),
+					icons.View(icons.Warning, 22, nil),
 					core.Text{Role: core.RoleHeader, Content: title, Style: core.Style{FontWeight: ui.Semibold, FontSize: querySize}},
 				}},
 				core.Text{TestID: "project-trust.path", Content: prompt.path, MaxLines: 1,
-					Style: core.Style{TextOverflow: core.EllipsizeMiddle}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					Style: core.Style{TextOverflow: core.EllipsizeMiddle, Color: core.ColorTextMuted}},
 				core.Text{Content: tr.ProjectTrustExecution()},
 				core.Text{Content: tr.ProjectTrustPreview()},
 				core.Show{When: func() bool { return prompt.allowFolder }, Then: func(cx *core.Scope) core.Node {
@@ -276,7 +276,7 @@ func (w *workbench) restrictedBanner(cx *core.Scope, tree *projectTree) core.Nod
 				return core.Style{Background: ui.Mix(p.Surface, p.Warning, 0.16), BorderColor: p.Colors["line"]}
 			},
 			Children: []core.Node{
-				icons.View(icons.Warning, 16, ui.Inherited),
+				icons.View(icons.Warning, 16, nil),
 				core.Text{Content: tr.ProjectRestricted(), Style: fill},
 				ui.Button{TestID: trustProjectID, Text: tr.TrustProject(), Variant: ui.ButtonOutline, OnPress: func() { w.runAction(trustProjectID) }},
 			}}
@@ -330,7 +330,7 @@ func (w *workbench) trustSettingsView(cx *core.Scope) core.Node {
 				}
 			}
 			nodes := []core.Node{
-				core.Text{Content: tr.ProjectTrustImmediate(), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: tr.ProjectTrustImmediate(), Style: core.Style{Color: core.ColorTextMuted}},
 			}
 			nodes = append(nodes, trusted...)
 			if len(restricted) > 1 {

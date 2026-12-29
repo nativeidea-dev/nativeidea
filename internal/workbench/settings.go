@@ -642,15 +642,15 @@ func (w *workbench) showSettingsPage(page string) {
 		python: core.NewSignalFunc(cx, clonePythonSettingsDraft(pythonDraft), func(a, b pythonSettingsDraft) bool {
 			return reflect.DeepEqual(a, b)
 		}), savedPython: clonePythonSettingsDraft(pythonDraft),
-		pythonRuff:       core.NewSignalFunc(cx, pythonRuffDraft, pythonRuffSettingsDraftEqual), savedPythonRuff: pythonRuffDraft,
-		pythonBlack:      core.NewSignalFunc(cx, pythonBlackDraft, pythonBlackSettingsDraftEqual), savedPythonBlack: pythonBlackDraft,
+		pythonRuff: core.NewSignalFunc(cx, pythonRuffDraft, pythonRuffSettingsDraftEqual), savedPythonRuff: pythonRuffDraft,
+		pythonBlack: core.NewSignalFunc(cx, pythonBlackDraft, pythonBlackSettingsDraftEqual), savedPythonBlack: pythonBlackDraft,
 		pythonDocstrings: core.NewSignalFunc(cx, pythonDocstringsDraft, pythonDocstringsSettingsDraftEqual), savedPythonDocstrings: pythonDocstringsDraft,
-		pythonConsole:    core.NewSignalFunc(cx, pythonConsoleDraft, pythonConsoleSettingsDraftEqual), savedPythonConsole: pythonConsoleDraft,
-		php:              core.NewSignalFunc(cx, php, phpSettingsDraftEqual), savedPHP: clonePHPSettingsDraft(php),
-		ruby:             core.NewSignalFunc(cx, ruby, rubySettingsDraftEqual), savedRuby: ruby,
-		typescript:       core.NewSignalFunc(cx, typescript, typescriptSettingsDraftEqual), savedTypeScript: typescript,
-		flutterDart:      core.NewSignalFunc(cx, flutterDart, flutterDartSettingsDraftEqual), savedFlutterDart: flutterDart,
-		frameworks:       core.NewSignalFunc(cx, frameworks, frameworkSettingsDraftEqual), savedFrameworks: frameworks,
+		pythonConsole: core.NewSignalFunc(cx, pythonConsoleDraft, pythonConsoleSettingsDraftEqual), savedPythonConsole: pythonConsoleDraft,
+		php: core.NewSignalFunc(cx, php, phpSettingsDraftEqual), savedPHP: clonePHPSettingsDraft(php),
+		ruby: core.NewSignalFunc(cx, ruby, rubySettingsDraftEqual), savedRuby: ruby,
+		typescript: core.NewSignalFunc(cx, typescript, typescriptSettingsDraftEqual), savedTypeScript: typescript,
+		flutterDart: core.NewSignalFunc(cx, flutterDart, flutterDartSettingsDraftEqual), savedFlutterDart: flutterDart,
+		frameworks: core.NewSignalFunc(cx, frameworks, frameworkSettingsDraftEqual), savedFrameworks: frameworks,
 		inspections: core.NewSignalFunc(cx, inspections, func(a, b inspectionDraft) bool { return reflect.DeepEqual(a, b) }), savedInspections: inspections,
 		spelling: core.NewSignalFunc(cx, spelling, sameSpellingDraft), savedSpelling: spelling,
 		fileEncodings: core.NewSignalFunc(cx, fileEncodings, func(a, b fileEncodingDraft) bool {
@@ -1838,8 +1838,8 @@ func settingsBreadcrumbWithActionsResponsive(cx *core.Scope, controls core.Node,
 				testID = "settings.breadcrumb.current"
 			}
 			nodes = append(nodes, core.Text{TestID: testID, ContentFunc: path[i], MaxLines: 1,
-				Style:     core.Style{FontWeight: ui.Medium, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), TextOverflow: core.EllipsizeTail},
-				StyleFunc: ui.Colored(role(cx, "strong"))})
+				Style: core.Style{FontWeight: ui.Medium, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")},
+			})
 		}
 		return nodes
 	}
@@ -1908,8 +1908,7 @@ func settingsBreadcrumbWithActions(cx *core.Scope, controls core.Node, path ...f
 			})
 			continue
 		}
-		children = append(children, core.Text{ContentFunc: label, Style: core.Style{FontWeight: ui.Medium, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
-			StyleFunc: ui.Colored(role(cx, "strong"))})
+		children = append(children, core.Text{ContentFunc: label, Style: core.Style{FontWeight: ui.Medium, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), Color: core.ThemeColor("strong")}})
 	}
 	if history != nil {
 		children = append(children, core.View{Style: fill})
@@ -1966,8 +1965,7 @@ func (w *workbench) settingsGroupOverviewView(cx *core.Scope, d *settingsDialog,
 		fields = append(fields, core.Text{
 			TestID:      "settings.group.description",
 			ContentFunc: desc,
-			Style:       core.Style{MaxWidth: core.Pt(600), LineHeight: 19, Margin: core.Edges{Bottom: 6}},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			Style:       core.Style{MaxWidth: core.Pt(600), LineHeight: 19, Margin: core.Edges{Bottom: 6}, Color: core.ColorTextMuted},
 		})
 	}
 	for _, child := range children {
@@ -1993,7 +1991,7 @@ func (w *workbench) settingsGroupOverviewView(cx *core.Scope, d *settingsDialog,
 func settingsSectionTitle(cx *core.Scope, label func() string) core.View {
 	return core.View{Style: row.Merge(core.Style{Gap: 8, AlignSelf: core.AlignStretch, Margin: core.Edges{Top: 18, Left: -18}}), Children: []core.Node{
 		core.Text{Role: core.RoleHeader, ContentFunc: label},
-		core.View{Style: core.Style{Height: core.Pt(1), FlexGrow: 1}, StyleFunc: ui.Filled(role(cx, "line"))},
+		core.View{Style: core.Style{Height: core.Pt(1), FlexGrow: 1, Background: core.ThemeColor("line")}},
 	}}
 }
 

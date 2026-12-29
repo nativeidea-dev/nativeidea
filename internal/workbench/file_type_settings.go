@@ -66,7 +66,7 @@ func recognizedFileTypes(cx *core.Scope, d *settingsDialog) core.Node {
 										return s
 									}, OnPress: func(core.PressEvent) { choice.Set(lang().ID) },
 									Children: []core.Node{
-										icons.ViewOf(func() icons.Name { return icons.File(lang().SampleName()) }, 16, ui.Inherited),
+										icons.ViewOf(func() icons.Name { return icons.File(lang().SampleName()) }, 16, nil),
 										core.Text{ContentFunc: func() string { return lang().Name }, MaxLines: 1},
 									}}
 							},

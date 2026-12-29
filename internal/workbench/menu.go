@@ -11,19 +11,71 @@ import (
 
 func (w *workbench) installMenu() {
 	cx := w.cx
-	var applied, desired []desktop.MenuItem
+	var desired []desktop.MenuItem
+	var menuScope *core.Scope
 	initialized := false
 	pending := false
-	cx.Effect(func() {
-		items := w.applicationMenus(cx)
-		if initialized && menuItemsEquivalent(desired, items) {
+	wasFocused := false
+	otherWorkbenchFocused := func() bool {
+		if w.workbenches == nil {
+			return false
+		}
+		focused := false
+		cx.Untrack(func() {
+			for _, other := range *w.workbenches {
+				if other != w && !other.disposed && !other.cx.Disposed() && other.cx.Env().WindowFocused() {
+					focused = true
+					return
+				}
+			}
+		})
+		return focused
+	}
+	// Attach SetApplicationMenu's cleanup to a dedicated child of w.cx (not the
+	// ephemeral cx.Effect computation scope), otherwise re-running the effect
+	// disposes the prior computation scope and clears the menu bar to nil before
+	// an unfocused pass returns early. NSGo's keepShownMenu avoids rebuilding the
+	// native menu bar when the visible structure is unchanged while still
+	// re-binding updated OnSelect callbacks (for example, recent projects whose
+	// target paths changed while sharing a basename).
+	applyMenu := func(items []desktop.MenuItem) {
+		if w.disposed || cx.Disposed() {
 			return
 		}
+		cx.Untrack(func() {
+			cx.Run(func() {
+				prev := menuScope
+				next := cx.Child()
+				menuScope = next
+				next.Run(func() {
+					desktop.SetApplicationMenu(next, items)
+				})
+				if prev != nil {
+					prev.Dispose()
+				}
+			})
+		})
+	}
+	cx.Effect(func() {
+		macOS := cx.Env().OS() == core.OSMacOS
+		regainedFocus := false
+		if macOS {
+			focused := cx.Env().WindowFocused()
+			if !focused {
+				wasFocused = false
+				if otherWorkbenchFocused() {
+					return
+				}
+			}
+			regainedFocus = focused && !wasFocused
+			wasFocused = focused
+		}
+		items := w.applicationMenus(cx)
 		desired = items
-		if !initialized {
+		if !initialized || regainedFocus {
 			initialized = true
-			applied = items
-			desktop.SetApplicationMenu(cx, items)
+			pending = false
+			applyMenu(items)
 			return
 		}
 		if pending {
@@ -32,32 +84,15 @@ func (w *workbench) installMenu() {
 		pending = true
 		cx.Post(func() {
 			pending = false
-			if w.disposed || menuItemsEquivalent(applied, desired) {
+			if w.disposed || cx.Disposed() {
 				return
 			}
-			applied = desired
-			desktop.SetApplicationMenu(cx, desired)
+			if cx.Env().OS() == core.OSMacOS && !cx.Env().WindowFocused() && otherWorkbenchFocused() {
+				return
+			}
+			applyMenu(desired)
 		})
 	})
-}
-
-func menuItemsEquivalent(a, b []desktop.MenuItem) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		x, y := a[i], b[i]
-		if x.Label != y.Label || x.Shortcut != y.Shortcut || x.Role != y.Role ||
-			x.When != y.When || x.Disabled != y.Disabled || x.Checkable != y.Checkable ||
-			x.Checked != y.Checked || x.Separator != y.Separator ||
-			(x.OnSelect == nil) != (y.OnSelect == nil) {
-			return false
-		}
-		if !menuItemsEquivalent(x.Items, y.Items) {
-			return false
-		}
-	}
-	return true
 }
 
 func (w *workbench) applicationMenus(cx *core.Scope) []desktop.MenuItem {

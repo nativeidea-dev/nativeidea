@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -152,7 +151,7 @@ func (w *workbench) typescriptSettingsView(cx *core.Scope, d *settingsDialog) co
 	}
 
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	fieldRow := func(label func() string, control, note core.Node) core.Node {
 		children := []core.Node{control}

@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/diff"
 
 	"github.com/nativeidea-dev/nativeidea/internal/docking"
@@ -68,8 +67,8 @@ func (w *workbench) gitStashTabContent(cx *core.Scope, tree *projectTree, kind g
 		return stashes
 	}
 	return base.ResizablePanelGroup{TestID: "git-stashes-shelves", Axis: base.Vertical, Style: fill,
-		HandleLabel:     locales.For(cx).GitResizeStashesAndShelves(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		HandleLabel:   locales.For(cx).GitResizeStashesAndShelves(),
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{MinSize: 90, Children: []core.Node{stashes}},
 			{MinSize: 90, Children: []core.Node{w.gitShelfView(cx, tree)}},
@@ -360,7 +359,7 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 		Children: []core.Node{
 			toolbarBtn("git-stash.refresh", tr.RefreshGit, icons.Refresh, busy, func() { w.refreshGit(tree) }),
 			toolbarBtn("git-stash.new", tr.GitStashAction, icons.Shelve, func() bool { return busy() || !tree.trusted.Get() }, func() { w.showGitStash(false) }),
-			core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(16), Background: core.ThemeColor("line")}},
 			toolbarBtn("git-stash.apply", tr.GitApplyStash, icons.Unshelve, func() bool { return !available() }, func() { useStash(selected.Get(), workspace.GitStashApply) }),
 			toolbarBtn("git-stash.pop", tr.GitPopStash, icons.GitResolve, func() bool { return !available() }, func() { useStash(selected.Get(), workspace.GitStashPop) }),
 			toolbarBtn("git-stash.branch", tr.GitStashCreateBranch, icons.Branch, func() bool { return !available() }, func() { createBranch(selected.Get()) }),
@@ -432,8 +431,7 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 						return core.Text{
 							ContentFunc: func() string { return w.datePreferences.Get().format(cx, stash.Date, cx.WallTime().Local()) },
 							MaxLines:    1,
-							Style:       core.Style{FontSize: tinySize, FlexShrink: core.NoShrink},
-							StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							Style:       core.Style{FontSize: tinySize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 						}
 					},
 				}
@@ -471,7 +469,7 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 				return tr.Loading()
 			}
 			return tr.NoGitStashes()
-		}, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}},
 	}
 
 	stashFilesTree := base.Tree{
@@ -531,7 +529,7 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 				},
 				Children: []core.Node{
 					w.fileIconView(cx, "", func() string { return entry.ID }, 14, role(cx, "textMuted")),
-					core.Text{Content: entry.Label, MaxLines: 1, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}), StyleFunc: ui.Colored(role(cx, gitLocalFileColor(file)))},
+					core.Text{Content: entry.Label, MaxLines: 1, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor(gitLocalFileColor(file))})},
 				},
 			}
 		},
@@ -540,7 +538,7 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 				return tr.GitStashSelectHint()
 			}
 			return tr.GitStagingNoDiff()
-		}, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}},
 	}
 
 	axis := core.NewMemo(cx, func() base.Axis { return w.gitStashDockAxis(tree) })
@@ -550,14 +548,14 @@ func (w *workbench) gitDockedStashView(cx *core.Scope, tree *projectTree) core.N
 		Style:  fill,
 		Children: []core.Node{
 			toolbar,
-			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				return base.ResizablePanelGroup{
-					Axis:            axis.Get(),
-					TestID:          "git-stash.split",
-					Style:           fill,
-					HandleLabel:     tr.GitStashResize(),
-					HandleStyleFunc: ui.Filled(role(cx, "line")),
+					Axis:          axis.Get(),
+					TestID:        "git-stash.split",
+					Style:         fill,
+					HandleLabel:   tr.GitStashResize(),
+					HandleStyleOf: splitHandleStyle,
 					Panels: []base.ResizablePanel{
 						{MinSize: 120, Size: func() core.Points { return 240 }, Children: []core.Node{stashList}},
 						{MinSize: 90, Children: []core.Node{stashFilesTree}},

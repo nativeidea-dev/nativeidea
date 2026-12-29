@@ -11,7 +11,7 @@ import (
 )
 
 func (w *workbench) editorTextDrag(cx *core.Scope, b *buffer, view *core.View) {
-	if view.Responder == nil || view.OnPressDown == nil || b.disk != nil && b.disk.ReadOnly {
+	if view.Responder == nil || view.OnPressDown == nil || b.isSystemReadOnly() {
 		return
 	}
 	type drag struct {
@@ -26,7 +26,7 @@ func (w *workbench) editorTextDrag(cx *core.Scope, b *buffer, view *core.View) {
 	press := view.OnPressDown
 	view.OnPressDown = func(event core.PressEvent) {
 		current = nil
-		if event.Clicks == 1 && event.Modifiers == (core.Modifiers{}) && !b.composing.Get() && w.currentEditorGeneral.Get().DragAndDrop {
+		if event.Clicks == 1 && event.Modifiers == (core.Modifiers{}) && !b.isReadOnly() && !b.composing.Get() && w.currentEditorGeneral.Get().DragAndDrop {
 			selections := b.ref.Selections()
 			if len(selections) == 1 && selections[0].Head != selections[0].Anchor {
 				selection := selections[0]

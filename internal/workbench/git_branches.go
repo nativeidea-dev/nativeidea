@@ -284,7 +284,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 						arrows = append(arrows, core.View{
 							TestID: "git.branch.incoming", Role: core.RoleImage, Label: label,
 							Style:    center.Merge(core.Style{FlexShrink: core.NoShrink}),
-							Children: []core.Node{icons.View(icons.GitIncoming, 12, ui.Inherited)},
+							Children: []core.Node{icons.View(icons.GitIncoming, 12, nil)},
 						})
 					}
 					if status.Ahead > 0 {
@@ -292,7 +292,7 @@ func (w *workbench) branchWidget(cx *core.Scope, tree *projectTree) core.Node {
 						arrows = append(arrows, core.View{
 							TestID: "git.branch.outgoing", Role: core.RoleImage, Label: label,
 							Style:    center.Merge(core.Style{FlexShrink: core.NoShrink}),
-							Children: []core.Node{icons.View(icons.GitOutgoing, 12, ui.Inherited)},
+							Children: []core.Node{icons.View(icons.GitOutgoing, 12, nil)},
 						})
 					}
 					return core.View{Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}), Children: arrows}
@@ -530,7 +530,7 @@ func (w *workbench) gitBranchNameForm(cx *core.Scope, d *gitBranchDialog, form *
 				name.Set(cleaned)
 			}},
 		core.Show{When: func() bool { return problem() != "" }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{ContentFunc: problem, StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{ContentFunc: problem, Style: core.Style{Color: core.ColorDanger}}
 		}},
 		core.Show{When: func() bool { return !form.rename }, Then: func(*core.Scope) core.Node {
 			return ui.Checkbox{TestID: "git-branch.checkout", Text: tr.CheckoutNewGitBranch(), Checked: checkout.Get, OnChange: checkout.Set, Disabled: busy}
@@ -700,7 +700,7 @@ func (w *workbench) gitCheckoutRevisionView(cx *core.Scope, d *gitBranchDialog, 
 						if !loaded() {
 							text = tr.Loading()
 						}
-						return core.Text{Content: text, Style: core.Style{Padding: core.Symmetric(8, 10)}, StyleFunc: ui.Colored(role(cx, "faint"))}
+						return core.Text{Content: text, Style: core.Style{Padding: core.Symmetric(8, 10), Color: core.ThemeColor("faint")}}
 					}
 					return core.Each(candidates.Get, func(item gitRevisionCandidate) string { return item.key }, func(cx *core.Scope, item func() gitRevisionCandidate, index func() int) core.Node {
 						ref := new(core.Ref)
@@ -732,11 +732,11 @@ func (w *workbench) gitCheckoutRevisionView(cx *core.Scope, d *gitBranchDialog, 
 							Children: []core.Node{
 								icons.ViewOf(func() icons.Name { return item().icon }, 14, role(cx, "icon")),
 								core.Text{ContentFunc: func() string { return item().label }, MaxLines: 1,
-									Style:     fill.Merge(core.Style{FontFamily: codeFont, TextOverflow: core.EllipsizeTail}),
-									StyleFunc: ui.Colored(role(cx, "strong"))},
+									Style: fill.Merge(core.Style{FontFamily: codeFont, TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}),
+								},
 								core.Text{ContentFunc: func() string { return item().detail }, MaxLines: 1,
-									Style:     core.Style{FlexShrink: core.NoShrink, FontSize: labelSize},
-									StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									Style: core.Style{FlexShrink: core.NoShrink, FontSize: labelSize, Color: core.ColorTextMuted},
+								},
 							},
 						}
 					})

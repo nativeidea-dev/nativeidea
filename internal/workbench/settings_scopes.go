@@ -9,7 +9,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -124,13 +123,13 @@ func (w *workbench) scopesView(cx *core.Scope, d *settingsDialog) core.Node {
 							}
 							return s.Name + "\n" + s.Pattern
 						}}, Children: []core.Node{core.Text{ContentFunc: func() string { return scope().Name },
-							MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "strong"))}}}
+							MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}}}}
 				},
 			}}}
 	}, Else: func(cx *core.Scope) core.Node {
 		return core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter, Padding: core.All(12)}),
 			Children: []core.Node{core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsScopesEmpty,
-				StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+				Style: core.Style{Color: core.ColorTextMuted}}}}
 	}}
 	narrow := core.NewSignal(cx, false)
 	pane := core.View{TestID: prefix + "pane", Style: core.Style{FlexShrink: core.NoShrink, BorderWidth: 1, CornerRadius: 4, Overflow: core.Hidden},
@@ -240,9 +239,9 @@ func scopeDetails(cx *core.Scope, prefix string, ref *core.Ref, values func() []
 				style := core.Style{Margin: core.Edges{Left: labelWidth + labelGap}, FontSize: labelSize, LineHeightMultiple: 1.4}
 				if err := syntaxError.Get(); err != nil {
 					return core.Text{TestID: prefix + "error", Role: core.RoleAlert, LiveRegion: core.LiveRegionPolite,
-						Content: scopeErrorText(tr, err), Style: style, StyleFunc: ui.Colored(role(cx, "danger"))}
+						Content: scopeErrorText(tr, err), Style: style.Merge(core.Style{Color: core.ColorDanger})}
 				}
-				return core.Text{TestID: prefix + "hint", ContentFunc: tr.SettingsScopeHint, Style: style, StyleFunc: ui.Colored(role(cx, "subtle"))}
+				return core.Text{TestID: prefix + "hint", ContentFunc: tr.SettingsScopeHint, Style: style.Merge(core.Style{Color: core.ThemeColor("subtle")})}
 			}),
 		}}},
 	}

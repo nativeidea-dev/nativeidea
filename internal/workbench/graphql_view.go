@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 	codeditor "github.com/nsgo-dev/nsgo/ui/editor"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -185,7 +185,7 @@ func (w *workbench) graphqlEnvironmentForm(cx *core.Scope) core.Node {
 	}
 	return core.View{Style: core.Style{Gap: 10}, Children: []core.Node{
 		core.Text{Role: core.RoleHeader, Content: tr.GraphQLEditEnvironment(), Style: core.Style{FontWeight: ui.Semibold}},
-		core.Text{Content: d.config, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: d.config, Style: core.Style{Color: core.ColorTextMuted}},
 		ui.Input{TestID: "graphql-environment.values", Label: tr.GraphQLEnvironmentValues(), AutoFocus: true,
 			Value: text.Get, OnChange: text.Set, Multiline: true, NoAutoCorrect: true,
 			OnCompositionChange: func(e core.Composition) { composing.Set(e.Composing) },
@@ -249,8 +249,7 @@ func (w *workbench) graphqlSchemasView(cx *core.Scope, tree *projectTree) core.N
 		notice(cx, "graphql-discovery-error", g.discoveryMessage),
 		notice(cx, "graphql-schema-status", g.runMessage),
 		core.Show{When: g.discovering.Get, Then: func(*core.Scope) core.Node {
-			return core.Text{Content: tr.GraphQLDiscovering(), Style: core.Style{Padding: core.Symmetric(3, 8)},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{Content: tr.GraphQLDiscovering(), Style: core.Style{Padding: core.Symmetric(3, 8), Color: core.ColorTextMuted}}
 		}},
 		base.Tree{TestID: "graphql-schema-tree", Label: tr.GraphQLSchemas(), Ref: &g.treeRef, Style: fill,
 			Items: func() []base.TreeItem {
@@ -326,8 +325,7 @@ func (w *workbench) graphqlResultView(cx *core.Scope, tree *projectTree) core.No
 			result := g.result.Get()
 			if result == nil {
 				return core.Show{When: func() bool { return g.runMessage.Get() == "" }, Then: func(*core.Scope) core.Node {
-					return core.Text{Content: tr.GraphQLNoResults(), Style: core.Style{Padding: core.All(8)},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: tr.GraphQLNoResults(), Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 				}}
 			}
 			response := result.response
@@ -344,7 +342,7 @@ func (w *workbench) graphqlResultView(cx *core.Scope, tree *projectTree) core.No
 			return core.View{TestID: "graphql-result", Style: fill, Children: []core.Node{
 				core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 6)}), Children: []core.Node{
 					core.View{Style: fill, Tooltip: core.Text{Content: result.endpoint}, Children: []core.Node{
-						core.Text{TestID: "graphql-result-summary", Content: title, MaxLines: 1, StyleFunc: ui.Colored(role(cx, color))},
+						core.Text{TestID: "graphql-result-summary", Content: title, MaxLines: 1, Style: core.Style{Color: core.ThemeColor(color)}},
 					}},
 					iconButton(cx, "graphql-result.source", tr.OpenRequestSource, icons.FileCode, 24, func() {
 						w.openEditor(tree.root, result.path, editorOpening{position: &result.at})

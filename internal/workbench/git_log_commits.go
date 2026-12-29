@@ -299,7 +299,7 @@ func (w *workbench) gitLogCommitList(
 							}},
 						},
 					},
-					core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+					core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 				},
 			}
 		},
@@ -318,8 +318,7 @@ func (w *workbench) gitLogCommitList(
 			core.Text{
 				ContentFunc: tr.GitLogLoadingMore,
 				MaxLines:    1,
-				Style:       core.Style{FontSize: tinySize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: tinySize, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -544,8 +543,7 @@ func (w *workbench) gitLogCommitList(
 									TestID:      "git-log.hash",
 									ContentFunc: func() string { return commit().Short },
 									MaxLines:    1,
-									Style:       core.Style{Width: core.Pt(colHashW), FlexShrink: core.NoShrink, TextOverflow: core.EllipsizeTail, FontFamily: codeFont, FontSize: labelSize},
-									StyleFunc:   ui.Colored(role(cx, "textMuted")),
+									Style:       core.Style{Width: core.Pt(colHashW), FlexShrink: core.NoShrink, TextOverflow: core.EllipsizeTail, FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted},
 								}
 							}},
 						},

@@ -165,7 +165,7 @@ func (w *workbench) todoSettingsView(cx *core.Scope, draft *core.Signal[workspac
 		}
 		if len(rows) == 0 {
 			rows = append(rows, core.Text{TestID: "settings.todo.filters.empty", ContentFunc: tr.SettingsTodoNoFilters,
-				Style: core.Style{Padding: core.Symmetric(4, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				Style: core.Style{Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}})
 		}
 		return todoSettingsList(cx, "settings.todo.filters", rows)
 	})
@@ -187,7 +187,7 @@ func (w *workbench) todoSettingsView(cx *core.Scope, draft *core.Signal[workspac
 
 func todoSettingsHeader(cx *core.Scope, label func() string, add core.Node) core.Node {
 	return core.View{Style: row.Merge(core.Style{AlignSelf: core.AlignStretch}), Children: []core.Node{
-		core.Text{Role: core.RoleHeader, ContentFunc: label, Style: fill, StyleFunc: ui.Colored(role(cx, "textMuted"))}, add,
+		core.Text{Role: core.RoleHeader, ContentFunc: label, Style: fill.Merge(core.Style{Color: core.ColorTextMuted})}, add,
 	}}
 }
 
@@ -284,7 +284,7 @@ func (w *workbench) todoFilterDialog(cx *core.Scope, draft *core.Signal[workspac
 				Style:     core.Style{Height: core.Pt(28), CornerRadius: 4, Padding: core.Symmetric(0, 8)},
 				StyleFunc: func() core.Style { return settingsFieldStyle(cx) }},
 			core.Show{When: duplicate, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: tr.SettingsTodoDuplicateFilter, StyleFunc: ui.Colored(role(cx, "danger"))}
+				return core.Text{ContentFunc: tr.SettingsTodoDuplicateFilter, Style: core.Style{Color: core.ColorDanger}}
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				settings := draft.Get()
@@ -307,16 +307,15 @@ func (w *workbench) todoFilterDialog(cx *core.Scope, draft *core.Signal[workspac
 							})
 						}))
 				}
-				border := role(cx, "fieldBorder")
+				border := core.ThemeColor("fieldBorder")
 				return core.View{Role: core.RoleGroup, LabelFunc: tr.SettingsTodoFilterPatterns, Children: []core.Node{
 					core.View{Style: row, Children: []core.Node{
-						core.View{Style: core.Style{Width: core.Pt(8), Height: core.Pt(1)}, StyleFunc: ui.Filled(border)},
+						core.View{Style: core.Style{Width: core.Pt(8), Height: core.Pt(1), Background: border}},
 						core.Text{ContentFunc: tr.SettingsTodoFilterPatterns, Style: core.Style{Padding: core.Symmetric(0, 4)}},
-						core.View{Style: fill.Merge(core.Style{Height: core.Pt(1)}), StyleFunc: ui.Filled(border)},
+						core.View{Style: fill.Merge(core.Style{Height: core.Pt(1), Background: border})},
 					}},
 					core.View{Style: core.Style{Padding: core.Edges{Top: 12, Right: 8, Bottom: 8, Left: 8}, Margin: core.Edges{Top: -8},
-						Borders: core.Edges{Left: 1, Right: 1, Bottom: 1}, CornerRadius: 4},
-						StyleFunc: func() core.Style { return core.Style{BorderColor: border()} },
+						Borders: core.Edges{Left: 1, Right: 1, Bottom: 1}, CornerRadius: 4, BorderColor: border},
 						Children: []core.Node{core.Scroll{Style: core.Style{MaxHeight: core.Pt(190)}, Children: []core.Node{
 							core.View{Style: core.Style{Gap: 6}, Children: rows},
 						}}}},

@@ -77,7 +77,7 @@ func (w *workbench) duplicatesView(cx *core.Scope, tree *projectTree) core.Node 
 				}},
 			core.Show{When: func() bool { return d.results.Get() != nil }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "duplicates.status", ContentFunc: status, MaxLines: 1, LiveRegion: core.LiveRegionPolite,
-					Style: core.Style{Padding: core.Symmetric(4, 10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					Style: core.Style{Padding: core.Symmetric(4, 10), Color: core.ColorTextMuted}}
 			}},
 			core.View{Style: fill.Merge(core.Style{Direction: core.Row}), Children: []core.Node{
 				w.duplicateGroupsView(cx, tree),
@@ -172,7 +172,7 @@ func (w *workbench) duplicateGroupsView(cx *core.Scope, tree *projectTree) core.
 					default:
 						return tr.DuplicateNoResults()
 					}
-				}, Style: core.Style{TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				}, Style: core.Style{TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 			}},
 		ListStyle: core.Style{Padding: core.Symmetric(0, 4)},
 		ItemStyleFunc: func() core.Style {
@@ -218,7 +218,7 @@ func (w *workbench) duplicatePreview(cx *core.Scope, tree *projectTree, f worksp
 		Children: []core.Node{
 			w.fileIconView(cx, "", func() string { return f.Path }, 16, role(cx, "icon")),
 			core.Text{Content: name, MaxLines: 1},
-			core.Text{Content: fmt.Sprintf("%d–%d", f.Start.Line+1, f.End.Line+1), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Content: fmt.Sprintf("%d–%d", f.Start.Line+1, f.End.Line+1), Style: core.Style{Color: core.ColorTextMuted}},
 		}}
 	lines := strings.Split(f.Text, "\n")
 	return core.View{Style: core.Style{Width: core.Pt(280), FlexGrow: 1, FlexShrink: core.NoShrink},
@@ -230,8 +230,8 @@ func (w *workbench) duplicatePreview(cx *core.Scope, tree *projectTree, f worksp
 					return core.View{Style: row.Merge(core.Style{Gap: 8, Height: core.Pt(18), Padding: core.Symmetric(0, 8)}),
 						Children: []core.Node{
 							core.Text{ContentFunc: func() string { return strconv.Itoa(f.Start.Line + listRow.Index() + 1) },
-								Style:     core.Style{Width: core.Pt(26), TextAlign: core.TextAlignRight, FontFamily: codeFont, FontSize: tinySize},
-								StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								Style: core.Style{Width: core.Pt(26), TextAlign: core.TextAlignRight, FontFamily: codeFont, FontSize: tinySize, Color: core.ColorTextMuted},
+							},
 							core.Text{ContentFunc: func() string { return lines[listRow.Index()] }, MaxLines: 1,
 								Style: core.Style{FontFamily: codeFont, FontSize: tinySize}},
 						}}

@@ -402,9 +402,8 @@ func (w *workbench) gitChangesTree(cx *core.Scope, tree *projectTree, forCommit 
 		},
 		Children: []core.Node{
 			core.Text{
-				Content:   tr.GitNoLocalChanges(),
-				Style:     core.Style{FontSize: bodySize, TextAlign: core.TextAlignCenter},
-				StyleFunc: ui.Colored(role(cx, "subtle")),
+				Content: tr.GitNoLocalChanges(),
+				Style:   core.Style{FontSize: bodySize, TextAlign: core.TextAlignCenter, Color: core.ThemeColor("subtle")},
 			},
 		},
 	}
@@ -753,7 +752,7 @@ func gitChangesRowLabel(cx *core.Scope, label string, change workspace.GitChange
 			}
 			return s
 		}},
-		core.Text{Content: suffix, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(2), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: suffix, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(2), MinWidth: core.Pt(0), Color: core.ColorTextMuted}},
 	}}
 }
 

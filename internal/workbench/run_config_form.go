@@ -257,7 +257,7 @@ func (w *workbench) runConfigForm(cx *core.Scope, tree *projectTree, current fun
 			}}
 	}
 	hint := func(text func() string) core.Node {
-		return core.Text{ContentFunc: text, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: text, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 	}
 	return core.View{TestID: "run-config.form", OnLayout: func(bounds core.Bounds) { width.Set(bounds.Size.Width) },
 		Style: fill.Merge(core.Style{Padding: core.Edges{Left: 16, Right: 16, Top: 12}, Gap: 8}),

@@ -523,7 +523,7 @@ func (w *workbench) structureContent(cx *core.Scope, tree *projectTree, popup *s
 					}
 				},
 				OnAction:  func(id string) { jump(id, true) },
-				Empty:     core.Text{Content: tr.NoStructure(), Style: core.Style{Padding: core.Symmetric(6, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				Empty:     core.Text{Content: tr.NoStructure(), Style: core.Style{Padding: core.Symmetric(6, 8), Color: core.ColorTextMuted}},
 				ListStyle: core.Style{Padding: core.Symmetric(0, 4)},
 				ItemStyleFunc: func() core.Style {
 					p := cx.Palette()

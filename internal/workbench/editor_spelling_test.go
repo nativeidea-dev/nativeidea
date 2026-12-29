@@ -155,7 +155,7 @@ func TestEditorSpellingCorrectionAndDictionaries(t *testing.T) {
 	app, w, root := spellingEditorFixture(t, nil)
 	app.WaitUntil(uiWait, func() bool {
 		style := app.SpanStyle("id:document-editor >> text:Recieve")
-		return style.DecorationStyle == core.DecorationWavy && style.DecorationColor == core.RGB(0x3d9950)
+		return style.DecorationStyle == core.DecorationZigzag && style.DecorationColor == core.RGB(0x3d9950)
 	})
 	app.Post(func() {
 		diagnostics := w.spellingDiagnostics(w.active.Get())

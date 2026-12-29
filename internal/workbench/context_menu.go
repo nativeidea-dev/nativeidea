@@ -7,7 +7,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 )
@@ -202,8 +201,8 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 		}
 		if item.header {
 			nodes = append(nodes, core.Text{Content: item.label,
-				Style:     core.Style{Padding: core.Symmetric(3, 8), FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				Style: core.Style{Padding: core.Symmetric(3, 8), FontSize: labelSize, Color: core.ColorTextMuted},
+			})
 			continue
 		}
 		hasChildren := len(item.children) != 0
@@ -233,7 +232,7 @@ func contextMenuPopup(cx *core.Scope, menu core.Overlay, items []contextMenuItem
 		}
 		if item.svg != nil && !item.checked {
 			children[0] = core.View{Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}), Children: []core.Node{
-				core.Icon{SVG: item.svg, Style: core.Style{Width: core.Pt(14), Height: core.Pt(14)}, StyleFunc: ui.Colored(tint)},
+				core.Icon{SVG: item.svg, Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), Color: core.ThemeColor(iconTint)}},
 			}}
 		}
 		if !hasIcons {

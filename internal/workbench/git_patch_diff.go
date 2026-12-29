@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/diff"
 	"github.com/nsgo-dev/nsgo/ui/editor"
 
@@ -65,6 +64,7 @@ func (w *workbench) openGitPatchDiff(cx *core.Scope, d *gitPatchDialog, repo *wo
 				})
 			}()
 		})
+		w.applyAppearance(cx)
 		cx.Effect(func() { w.applyAppearance(cx) })
 		cx.Effect(func() { desktop.SetTitle(cx, tr.GitPatchDiff(file().Path)) })
 		step := func(delta int) { pos.Set(max(0, min(len(files)-1, pos.Get()+delta))) }
@@ -86,7 +86,7 @@ func (w *workbench) openGitPatchDiff(cx *core.Scope, d *gitPatchDialog, repo *wo
 				}},
 				core.Show{When: func() bool { return file().Problem != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{Role: core.RoleStatus, ContentFunc: func() string { return file().Problem },
-						Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "warning"))}
+						Style: core.Style{Padding: core.All(8), Color: core.ColorWarning}}
 				}},
 				func() core.Node {
 					patchMode := core.NewMemo(cx, func() string {
@@ -129,7 +129,7 @@ func (w *workbench) openGitPatchDiff(cx *core.Scope, d *gitPatchDialog, repo *wo
 										}
 										return ""
 									},
-									Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "warning"))},
+									Style: core.Style{Padding: core.All(8), Color: core.ColorWarning}},
 								diff.View{TestID: "git-patch.preview", StylesFunc: w.gitDiffStyles(cx),
 									Patch: func() string { return file().Diff },
 									Style: fill, SoftWrap: true, Selectable: true, FontFamily: codeFont, FontSize: bodySize},

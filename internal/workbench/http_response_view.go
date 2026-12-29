@@ -5,12 +5,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 	codedisplay "github.com/nsgo-dev/nsgo/ui/editor"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -47,15 +47,14 @@ func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange
 	readout := core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}
 	return core.View{Style: fill, OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) }, Children: []core.Node{
 		core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 6)}), Children: []core.Node{
-			core.Text{TestID: "http-status", Content: status, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.Shrink(1)},
-				StyleFunc: ui.Colored(role(cx, httpStatusRole(response.StatusCode)))},
+			core.Text{TestID: "http-status", Content: status, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.Shrink(1), Color: core.ThemeColor(httpStatusRole(response.StatusCode))}},
 			core.Show{When: func() bool { return response.StatusCode != 0 }, Then: func(*core.Scope) core.Node {
 				return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-					core.Text{Content: response.Protocol, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: response.Protocol, Style: core.Style{Color: core.ColorTextMuted}},
 					core.View{Tooltip: core.Text{Content: tr.HttpHeaderTime(response.HeaderTime.Round(time.Millisecond).String())}, Children: []core.Node{
-						core.Text{Content: response.Elapsed.Round(time.Millisecond).String(), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: response.Elapsed.Round(time.Millisecond).String(), Style: core.Style{Color: core.ColorTextMuted}},
 					}},
-					core.Text{TestID: "http-response.size", Content: size, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{TestID: "http-response.size", Content: size, Style: core.Style{Color: core.ColorTextMuted}},
 				}}
 			}},
 			core.View{Style: fill},
@@ -68,7 +67,7 @@ func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange
 			children := make([]core.Node, 0, len(response.Redirects))
 			for _, hop := range response.Redirects {
 				children = append(children, core.Text{Content: hop.Status + " → " + hop.Location, MaxLines: 1,
-					StyleFunc: ui.Colored(role(cx, "textMuted"))})
+					Style: core.Style{Color: core.ColorTextMuted}})
 			}
 			return core.Scroll{Style: core.Style{MaxHeight: core.Pt(54), Padding: core.Symmetric(2, 6)}, Children: children}
 		}},
@@ -94,7 +93,7 @@ func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange
 					FontFamily: codeFont, FontSize: bodySize, LineHeight: codeLine, Style: fill,
 					Decorations: func() []editor.Decoration { return find.decorations(cx) }},
 				core.Show{When: func() bool { return response.Truncated }, Then: func(*core.Scope) core.Node {
-					return core.Text{Content: tr.HttpBodyTruncated(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: tr.HttpBodyTruncated(), Style: core.Style{Color: core.ColorTextMuted}}
 				}},
 			}}
 		}},
@@ -347,7 +346,7 @@ func (w *workbench) responseFindBar(cx *core.Scope, find *responseFind) core.Nod
 				default:
 					return fmt.Sprintf("%d/%d", find.current.Get()+1, len(result.ranges))
 				}
-			}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{Color: core.ColorTextMuted}},
 			iconButton(cx, "http-find.previous", tr.FindPreviousOccurrence, icons.ChevronUp, 24, func() { find.step(-1) }),
 			iconButton(cx, "http-find.next", tr.FindNextOccurrence, icons.ChevronDown, 24, func() { find.step(1) }),
 			iconButton(cx, "http-find.close", tr.Close, icons.Close, 24, find.toggle),

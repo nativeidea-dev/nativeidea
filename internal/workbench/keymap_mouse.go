@@ -95,8 +95,8 @@ func keymapMouseStroke(event core.MouseButtonEvent) string {
 	return (core.KeyEvent{Key: key, Modifiers: event.Modifiers}).Shortcut()
 }
 
-func keymapWheelStroke(os core.OS, event core.WheelEvent) string {
-	delta := markdownWheelDelta(os, event)
+func keymapWheelStroke(event core.WheelEvent) string {
+	delta := wheelScrollOffsetDelta(event)
 	if delta == 0 || math.Abs(float64(delta)) < math.Abs(float64(event.Delta.X)) {
 		return ""
 	}
@@ -169,12 +169,12 @@ func (w *workbench) keymapWheelHandler(cx *core.Scope, pane func() string) func(
 	var direction core.Points
 	var consumed string
 	return func(event core.WheelEvent) bool {
-		binding := keymapWheelStroke(cx.Env().OS(), event)
+		binding := keymapWheelStroke(event)
 		if binding == "" {
 			return false
 		}
 		now := cx.WallTime()
-		delta := markdownWheelDelta(cx.Env().OS(), event)
+		delta := wheelScrollOffsetDelta(event)
 		continuous := event.Touchpad && event.Phase != core.GestureBegan &&
 			now.Sub(previous) <= 180*time.Millisecond && delta*direction > 0
 		direction = delta
@@ -195,11 +195,12 @@ func (w *workbench) keymapWheelHandler(cx *core.Scope, pane func() string) func(
 	}
 }
 
-func (w *workbench) withWheelKeymap(cx *core.Scope, next func(core.WheelEvent)) func(core.WheelEvent) {
+func (w *workbench) withWheelKeymap(cx *core.Scope, next func(core.WheelEvent) bool) func(core.WheelEvent) bool {
 	handle := w.keymapWheelHandler(cx, w.pane.Get)
-	return func(event core.WheelEvent) {
-		if !handle(event) && next != nil {
-			next(event)
+	return func(event core.WheelEvent) bool {
+		if handle(event) {
+			return true
 		}
+		return next != nil && next(event)
 	}
 }

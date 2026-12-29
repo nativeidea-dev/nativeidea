@@ -523,29 +523,7 @@ func (w *workbench) fileSearch(cx *core.Scope, search *actionSearch, query *core
 }
 
 func (w *workbench) openEditorInSplit(root *workspace.Folder, path string, open editorOpening, splitRight bool) {
-	if !splitRight {
-		w.openEditor(root, path, open)
-		return
-	}
-	from := w.group.Get()
-	if from == nil || len(from.tabs.Get()) == 0 {
-		w.openEditor(root, path, open)
-		return
-	}
-	if opposite := w.oppositeGroup(from); opposite != nil {
-		w.setActiveEditorGroup(opposite)
-		w.openEditor(root, path, open)
-		return
-	}
-	to := w.newEditorGroup()
-	next := w.editorLayout.Get().replace(from, &editorLayout{
-		axis:   base.Horizontal,
-		sizes:  core.NewSignal(w.cx, [2]core.Points{}),
-		first:  &editorLayout{group: from},
-		second: &editorLayout{group: to},
-	})
-	w.setActiveEditorLayout(next)
-	w.setActiveEditorGroup(to)
+	open.splitRight = splitRight
 	w.openEditor(root, path, open)
 }
 

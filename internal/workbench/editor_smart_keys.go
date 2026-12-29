@@ -113,31 +113,32 @@ func (w *workbench) bindSmartEditorKeys(cx *core.Scope, b *buffer, e *editor.Edi
 		})
 	}
 	cx.Effect(func() {
+		ro := b.isReadOnly()
 		if prefs().CamelHumps {
-			b.bindCamelHumps(cx, e.ReadOnly)
+			b.bindCamelHumps(cx, ro)
 		}
-	})
-	if e.ReadOnly {
-		return
-	}
-	cx.OnKeyWith("tab", opts, func() {
-		if w.expandLiveTemplateAtTab(b) {
+		if ro {
 			return
 		}
-		if prefs().NoTabOut || !b.smartTabOut() {
-			b.ref.Run(editor.Indent)
-		}
-	})
-	for _, key := range []string{"enter", "shift+enter"} {
-		cx.OnKeyWith(key, opts, func() {
-			if !w.smartEnter(b, prefs()) {
-				b.ref.Run(editor.Newline)
+		cx.OnKeyWith("tab", opts, func() {
+			if w.expandLiveTemplateAtTab(b) {
+				return
+			}
+			if prefs().NoTabOut || !b.smartTabOut() {
+				b.ref.Run(editor.Indent)
 			}
 		})
-	}
-	for _, key := range []string{"backspace", "shift+backspace"} {
-		cx.OnKeyWith(key, opts, func() { b.smartBackspace(prefs(), editorIndentWidth(e), e.HardTabs || e.Language == "go") })
-	}
+		for _, key := range []string{"enter", "shift+enter"} {
+			cx.OnKeyWith(key, opts, func() {
+				if !w.smartEnter(b, prefs()) {
+					b.ref.Run(editor.Newline)
+				}
+			})
+		}
+		for _, key := range []string{"backspace", "shift+backspace"} {
+			cx.OnKeyWith(key, opts, func() { b.smartBackspace(prefs(), editorIndentWidth(e), e.HardTabs || e.Language == "go") })
+		}
+	})
 }
 
 func (b *buffer) smartTabOut() bool {

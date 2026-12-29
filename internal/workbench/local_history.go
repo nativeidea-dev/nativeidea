@@ -69,6 +69,7 @@ func (w *workbench) showLocalHistory(tree *projectTree, path string) {
 		Key: "local-history:" + tree.canonical + ":" + path,
 	}, func(cx *core.Scope) core.Node {
 		win := cx.CurrentWindow()
+		w.applyAppearance(cx)
 		cx.Effect(func() { w.applyAppearance(cx) })
 		cx.OnBackPress(func() bool { win.Close(); return true })
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, win.Close)
@@ -170,7 +171,7 @@ func (w *workbench) localHistoryView(cx *core.Scope, tree *projectTree, path str
 					ui.Button{TestID: "local-history.restore", Text: tr.LocalHistoryRestore(), OnPress: restore, Disabled: func() bool { return !ready.Get() }},
 				}},
 			notice(cx, "local-history.message", message),
-			base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(), HandleStyleFunc: ui.Filled(role(cx, "line")), Panels: []base.ResizablePanel{
+			base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(), HandleStyleOf: splitHandleStyle, Panels: []base.ResizablePanel{
 				{Size: func() core.Points { return 200 }, Children: []core.Node{
 					base.Tree{TestID: "local-history.revisions", Label: tr.SettingsLocalHistory(), Style: fill, Items: func() []base.TreeItem {
 						list := revisions.Get()

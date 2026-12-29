@@ -455,8 +455,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 	hintText := func(label func() string) core.Node {
 		return core.Text{
 			ContentFunc: label,
-			Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), LineHeight: 16},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), LineHeight: 16, Color: core.ColorTextMuted},
 		}
 	}
 	editorFont := func() bool { return readApp().UseEditorFont }
@@ -575,13 +574,11 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 				Children: []core.Node{
 					core.Text{
 						Role: core.RoleColumnHeader, ContentFunc: tr.SettingsTerminalEnvName,
-						Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize, Color: core.ColorTextMuted},
 					},
 					core.Text{
 						Role: core.RoleColumnHeader, ContentFunc: tr.SettingsTerminalEnvValue,
-						Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Padding: core.Symmetric(0, 8), FontSize: labelSize, Color: core.ColorTextMuted},
 					},
 				},
 			},
@@ -591,8 +588,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 					return core.Text{
 						TestID:      "settings.terminal.environment.empty",
 						ContentFunc: tr.SettingsTerminalEnvEmpty,
-						Style:       core.Style{Padding: core.Symmetric(8, 10), TextAlign: core.TextAlignCenter, FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{Padding: core.Symmetric(8, 10), TextAlign: core.TextAlignCenter, FontSize: labelSize, Color: core.ColorTextMuted},
 					}
 				}
 				nodes := make([]core.Node, 0, count)
@@ -703,7 +699,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 		Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter}),
 		Children: []core.Node{
 			checkbox("editorFont", tr.SettingsTerminalUseEditorFont, func(p *terminalPreferences) *bool { return &p.UseEditorFont }),
-			core.Text{ContentFunc: tr.SettingsTerminalConfiguredIn, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsTerminalConfiguredIn, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			editorFontLink,
 		},
 	}
@@ -775,7 +771,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 				return readApp().FontSize
 			},
 			func(value int) { edit(func(p *terminalPreferences) { p.FontSize = value }) }, editorFont),
-		core.Text{Content: "px", StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: "px", Style: core.Style{Color: core.ColorTextMuted}},
 	}}
 	lineHeightControl := core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
 		settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsEditorLineHeight)),
@@ -1000,8 +996,7 @@ func (w *workbench) terminalSettingsView(cx *core.Scope, d *settingsDialog) core
 					icons.View(icons.Info, 14, role(cx, "textMuted")),
 					core.Text{
 						ContentFunc: tr.SettingsTerminalProjectStorageNote,
-						Style:       core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)},
-						StyleFunc:   ui.Colored(role(cx, "subtle")),
+						Style:       core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), Color: core.ThemeColor("subtle")},
 					},
 				},
 			}

@@ -111,14 +111,11 @@ func inlayHintsExamplesView(cx *core.Scope, d *settingsDialog) core.Node {
 		},
 		RowLabel: func(index int) string { return examples[index].label() },
 		Row: func(cx *core.Scope, row core.ListRow) core.Node {
-			return core.Dynamic(func(cx *core.Scope) core.Node {
-				example := examples[row.Index()]
-				label := settingsLabel(cx, example.label)
-				label.TestID = "settings.inlayHints.category." + example.id
-				label.MaxLines = 1
-				label.OnPress = func(core.PressEvent) { choose(row.Index()) }
-				return label
-			})
+			label := settingsLabel(cx, func() string { return examples[row.Index()].label() })
+			label.TestIDFunc = func() string { return "settings.inlayHints.category." + examples[row.Index()].id }
+			label.MaxLines = 1
+			label.OnPress = func(core.PressEvent) { choose(row.Index()) }
+			return label
 		},
 		Style:     core.Style{FlexGrow: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(98), BorderWidth: 1, CornerRadius: 4},
 		StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "fieldBorder")()} },

@@ -4,7 +4,6 @@ import (
 	"maps"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -214,8 +213,7 @@ func (w *workbench) gradleSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			localHomeField,
 		}}
 	description := func(id string, label func() string) core.Node {
-		return core.Text{TestID: "settings.gradle." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{TestID: "settings.gradle." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}}
 	}
 	distributionHint := func() string {
 		if preferences().Distribution == "local" {

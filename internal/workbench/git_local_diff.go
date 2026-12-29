@@ -9,7 +9,6 @@ import (
 	basediff "github.com/nsgo-dev/nsgo/base/diff"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/diff"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -114,7 +113,7 @@ func (w *workbench) gitLocalDiffView(cx *core.Scope, tree *projectTree, preview 
 	toolbar = append(toolbar,
 		iconButton(cx, "git-diff.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
 		core.View{Style: fill},
-		core.Text{Content: count, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: count, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		iconButton(cx, "git-diff.open", tr.ShowGitDiff, icons.ExternalLink, 22, func() { w.openGitChangeDiff(tree, selection) }),
 		popupButton(iconButton(cx, "git-diff.options", tr.GitLocalViewOptions, icons.Settings, 22, nil), func() []desktop.MenuItem {
 			return []desktop.MenuItem{{Label: tr.GitDiffSoftWrap(), Checked: !git.localChanges.Get().DisableDiffWrap, Checkable: true,
@@ -137,7 +136,7 @@ func (w *workbench) gitLocalDiffView(cx *core.Scope, tree *projectTree, preview 
 	}
 	side := func(id, label string) core.Node {
 		return core.Text{TestID: id, Content: label, MaxLines: 1,
-			Style: fill.Merge(core.Style{FontSize: labelSize, Margin: core.Symmetric(0, 8)}), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			Style: fill.Merge(core.Style{FontSize: labelSize, Margin: core.Symmetric(0, 8), Color: core.ColorTextMuted})}
 	}
 	var lfsBanner core.Node
 	if ptr, ok := workspace.ParseGitLFSPointerFromDiff(preview.patch); ok {
@@ -164,29 +163,26 @@ func (w *workbench) gitLocalDiffView(cx *core.Scope, tree *projectTree, preview 
 			core.View{Role: core.RoleToolbar, LabelFunc: tr.ShowGitDiff, Style: row.Merge(core.Style{
 				MinHeight: core.Pt(39), Padding: core.Symmetric(2, 6), Wrap: core.Wrap, AlignContent: core.AlignCenter,
 			}), Children: toolbar},
-			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 			lfsBanner,
 			core.View{Style: row.Merge(core.Style{Height: core.Pt(23)}),
 				Children: []core.Node{side("git-diff.before", before+"  "+filepath.Base(selection.change.Path)), side("git-diff.after", after)}},
 			func() core.Node {
-				disableWrap := core.NewMemo(cx, func() bool { return git.localChanges.Get().DisableDiffWrap })
-				return core.Dynamic(func(cx *core.Scope) core.Node {
-					view := diff.View{TestID: "git-diff", Ref: ref, Patch: func() string { return preview.patch },
-						UnifiedFunc: func() bool { return git.localChanges.Get().UnifiedDiff },
-						Selectable:  true, StylesFunc: w.gitDiffStyles(cx), SoftWrap: !disableWrap.Get(),
-						FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill}
-					if canStage {
-						view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
-							button := iconButton(cx, "git.hunk."+strconv.Itoa(sep.Gap), stageLabel, stageIcon, 20, func() { stage(sep.Gap) })
-							button.Disabled = git.busy.Get
-							return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
-								Children: []core.Node{core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{
-									FontFamily: codeFont, FontSize: labelSize,
-								}), StyleFunc: ui.Colored(role(cx, "textMuted"))}, button}}
-						}
+				view := diff.View{TestID: "git-diff", Ref: ref, Patch: func() string { return preview.patch },
+					UnifiedFunc: func() bool { return git.localChanges.Get().UnifiedDiff },
+					Selectable:  true, StylesFunc: w.gitDiffStyles(cx), SoftWrapFunc: func() bool { return !git.localChanges.Get().DisableDiffWrap },
+					FontFamily: codeFont, FontSize: bodySize, SeparatorHeight: 22, Style: fill}
+				if canStage {
+					view.RenderSeparator = func(cx *core.Scope, sep basediff.Separator) core.Node {
+						button := iconButton(cx, "git.hunk."+strconv.Itoa(sep.Gap), stageLabel, stageIcon, 20, func() { stage(sep.Gap) })
+						button.Disabled = git.busy.Get
+						return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4, Padding: core.Symmetric(0, 4)}),
+							Children: []core.Node{core.Text{Content: sep.Header, MaxLines: 1, Style: fill.Merge(core.Style{
+								FontFamily: codeFont, FontSize: labelSize,
+								Color: core.ColorTextMuted})}, button}}
 					}
-					return view
-				})
+				}
+				return view
 			}(),
 		},
 	}

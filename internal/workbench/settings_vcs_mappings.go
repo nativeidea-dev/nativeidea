@@ -223,7 +223,7 @@ func (w *workbench) vcsMappingsSettingsView(cx *core.Scope, d *settingsDialog) c
 		isSelected := func() bool { return selected.Get() == entry.key }
 		var vcsControl core.Node
 		if entry.unregistered {
-			vcsControl = core.Text{ContentFunc: tr.Git, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			vcsControl = core.Text{ContentFunc: tr.Git, Style: core.Style{Color: core.ColorTextMuted}}
 		} else {
 			vcsControl = w.welcomeSelect(cx, welcomePicker{
 				id: prefix + ".vcs." + entry.key, label: tr.SettingsVcsMappingsVCS, minWidth: 110,
@@ -266,12 +266,12 @@ func (w *workbench) vcsMappingsSettingsView(cx *core.Scope, d *settingsDialog) c
 			Children: []core.Node{
 				core.Show{When: func() bool { return root != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.View{
-						Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(4, 6), Borders: core.Edges{Bottom: 1}}),
+						Style:     row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(4, 6), Borders: core.Edges{Bottom: 1}}),
 						StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
 						Children: []core.Node{
 							iconButton(cx, prefix+".add", tr.AddConfiguration, icons.Plus, 24, addMapping),
 							ui.Button{TestID: prefix + ".remove", TextFunc: tr.RemoveConfiguration, Variant: ui.ButtonOutline,
-								Style: core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4},
+								Style:    core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 8), CornerRadius: 4},
 								Disabled: func() bool { return !canRemove() }, OnPress: removeMapping},
 						},
 					}
@@ -290,7 +290,7 @@ func (w *workbench) vcsMappingsSettingsView(cx *core.Scope, d *settingsDialog) c
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					if root == "" {
 						return core.View{Style: core.Style{Padding: core.All(12)}, Children: []core.Node{
-							core.Text{ContentFunc: tr.SettingsVcsMappingsNoProject, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.SettingsVcsMappingsNoProject, Style: core.Style{Color: core.ColorTextMuted}},
 						}}
 					}
 					active, unregistered := rowsFor()
@@ -300,7 +300,7 @@ func (w *workbench) vcsMappingsSettingsView(cx *core.Scope, d *settingsDialog) c
 					}
 					if len(active) == 0 && len(unregistered) == 0 {
 						children = append(children, core.View{Style: core.Style{Padding: core.All(12)}, Children: []core.Node{
-							core.Text{ContentFunc: tr.SettingsVcsMappingsEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.SettingsVcsMappingsEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 						}})
 					}
 					if len(unregistered) > 0 {
@@ -310,7 +310,7 @@ func (w *workbench) vcsMappingsSettingsView(cx *core.Scope, d *settingsDialog) c
 								p := cx.Palette()
 								return core.Style{Background: p.Surface, BorderColor: p.Colors["line"]}
 							},
-							Children: []core.Node{core.Text{ContentFunc: tr.SettingsVcsMappingsUnregistered, Style: core.Style{FontSize: labelSize, FontWeight: ui.Medium}, StyleFunc: ui.Colored(role(cx, "textMuted"))}},
+							Children: []core.Node{core.Text{ContentFunc: tr.SettingsVcsMappingsUnregistered, Style: core.Style{FontSize: labelSize, FontWeight: ui.Medium, Color: core.ColorTextMuted}}},
 						})
 						for _, entry := range unregistered {
 							children = append(children, renderRow(entry))

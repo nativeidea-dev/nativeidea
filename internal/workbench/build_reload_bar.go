@@ -115,8 +115,7 @@ func (w *workbench) editorBuildReloadBar(cx *core.Scope, b *buffer) core.Node {
 		}
 		btnChildren = append(btnChildren, core.Text{
 			ContentFunc: label,
-			Style:       core.Style{FontSize: labelSize, FontWeight: core.FontWeightMedium},
-			StyleFunc:   ui.Colored(role(cx, "strong")),
+			Style:       core.Style{FontSize: labelSize, FontWeight: core.FontWeightMedium, Color: core.ThemeColor("strong")},
 		})
 
 		actionBtn := base.Button{

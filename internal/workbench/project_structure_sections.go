@@ -26,8 +26,7 @@ func (w *workbench) projectStructureDependenciesView(cx *core.Scope, st *project
 		if len(cfg.Dependencies) == 0 {
 			projectDepRows = append(projectDepRows, core.Text{
 				ContentFunc: tr.ProjectStructureNoProjectDeps,
-				Style:       core.Style{Padding: core.All(10), FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Padding: core.All(10), FontSize: labelSize, Color: core.ColorTextMuted},
 			})
 		} else {
 			for _, depPath := range cfg.Dependencies {
@@ -61,10 +60,10 @@ func (w *workbench) projectStructureDependenciesView(cx *core.Scope, st *project
 			resolvedRows = append(resolvedRows, core.View{
 				Style: row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(4, 10), AlignSelf: core.AlignStretch}),
 				Children: []core.Node{
-					core.Text{Content: dep.Group, MaxLines: 1, Style: core.Style{Width: core.Pt(86), FontSize: 11}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: dep.Group, MaxLines: 1, Style: core.Style{Width: core.Pt(86), FontSize: 11, Color: core.ColorTextMuted}},
 					core.Text{Content: dep.Name, MaxLines: 1, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeTail}},
-					core.Text{Content: dep.Version, MaxLines: 1, Style: core.Style{Width: core.Pt(104), FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-					core.Text{Content: psScopeLabel(tr, dep.Scope), MaxLines: 1, Style: core.Style{Width: core.Pt(64), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: dep.Version, MaxLines: 1, Style: core.Style{Width: core.Pt(104), FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted}},
+					core.Text{Content: psScopeLabel(tr, dep.Scope), MaxLines: 1, Style: core.Style{Width: core.Pt(64), FontSize: labelSize, Color: core.ColorTextMuted}},
 				},
 			})
 		}
@@ -76,8 +75,8 @@ func (w *workbench) projectStructureDependenciesView(cx *core.Scope, st *project
 					core.View{
 						Style: core.Style{Direction: core.Column, AlignItems: core.AlignStart, Gap: 2, FlexGrow: 1, MinWidth: core.Pt(0)},
 						Children: []core.Node{
-							core.Text{ContentFunc: tr.ProjectStructureProjectDepsTitle, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize}, StyleFunc: ui.Colored(role(cx, "strong"))},
-							core.Text{ContentFunc: tr.ProjectStructureProjectDepsHint, Style: core.Style{FontSize: 11}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.ProjectStructureProjectDepsTitle, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Color: core.ThemeColor("strong")}},
+							core.Text{ContentFunc: tr.ProjectStructureProjectDepsHint, Style: core.Style{FontSize: 11, Color: core.ColorTextMuted}},
 						},
 					},
 					ui.Button{
@@ -116,7 +115,7 @@ func (w *workbench) projectStructureDependenciesView(cx *core.Scope, st *project
 
 		if len(resolvedRows) > 0 {
 			children = append(children,
-				core.Text{ContentFunc: tr.ProjectStructureResolvedLibraries, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Margin: core.Edges{Top: 6}}, StyleFunc: ui.Colored(role(cx, "strong"))},
+				core.Text{ContentFunc: tr.ProjectStructureResolvedLibraries, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Margin: core.Edges{Top: 6}, Color: core.ThemeColor("strong")}},
 				core.View{
 					Style: core.Style{BorderWidth: 1, CornerRadius: 6, Direction: core.Column, AlignItems: core.AlignStretch, Padding: core.Symmetric(4, 0)},
 					StyleFunc: func() core.Style {
@@ -252,7 +251,7 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 			core.View{
 				Style: core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 12},
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ProjectStructureCustomLibraries, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize}, StyleFunc: ui.Colored(role(cx, "strong"))},
+					core.Text{ContentFunc: tr.ProjectStructureCustomLibraries, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Color: core.ThemeColor("strong")}},
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						effectiveSel := func() int {
 							n := len(st.draft.Get().Config.Libraries)
@@ -290,7 +289,7 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 									return core.Style{Background: p.Surface, BorderColor: p.Colors["fieldBorder"]}
 								},
 								Children: []core.Node{
-									core.Text{ContentFunc: tr.ProjectStructureNoCustomLibraries, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									core.Text{ContentFunc: tr.ProjectStructureNoCustomLibraries, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 								},
 							}
 						}
@@ -315,7 +314,7 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 									return core.Style{Color: role(cx, "secondary")(), Hover: &core.Style{Background: p.Colors["treeHover"]}}
 								},
 								Children: []core.Node{
-									icons.View(icons.Library, 14, ui.Inherited),
+									icons.View(icons.Library, 14, nil),
 									core.Text{
 										ContentFunc: func() string {
 											libs := st.draft.Get().Config.Libraries
@@ -344,7 +343,7 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 									core.View{
 										Style: row.Merge(core.Style{JustifyContent: core.JustifySpaceBetween, AlignSelf: core.AlignStretch}),
 										Children: []core.Node{
-											core.Text{ContentFunc: title, Style: core.Style{FontSize: 11, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+											core.Text{ContentFunc: title, Style: core.Style{FontSize: 11, FontWeight: ui.Semibold, Color: core.ColorTextMuted}},
 											ui.Button{
 												TextFunc: tr.ProjectStructureAddPath,
 												Variant:  ui.ButtonGhost,
@@ -473,8 +472,7 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 							resolvedNodes = append(resolvedNodes, core.Text{
 								TestID:      "project-structure.libraries.empty",
 								ContentFunc: tr.ProjectStructureNoLibraries,
-								Style:       core.Style{Padding: core.All(12), FontSize: labelSize},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 							})
 						} else {
 							resolvedNodes = append(resolvedNodes, core.View{
@@ -503,11 +501,11 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 											Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Direction: core.Column, AlignItems: core.AlignStart, Gap: 1},
 											Children: []core.Node{
 												core.Text{Content: dep.Name, MaxLines: 1, Style: core.Style{FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeTail}},
-												core.Text{Content: sub, MaxLines: 1, Style: core.Style{FontSize: 10, TextOverflow: core.EllipsizeMiddle}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+												core.Text{Content: sub, MaxLines: 1, Style: core.Style{FontSize: 10, TextOverflow: core.EllipsizeMiddle, Color: core.ColorTextMuted}},
 											},
 										},
-										core.Text{Content: dep.Version, MaxLines: 1, Style: core.Style{Width: core.Pt(110), FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-										core.Text{Content: psScopeLabel(tr, dep.Scope), MaxLines: 1, Style: core.Style{Width: core.Pt(70), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+										core.Text{Content: dep.Version, MaxLines: 1, Style: core.Style{Width: core.Pt(110), FontFamily: "monospace", FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted}},
+										core.Text{Content: psScopeLabel(tr, dep.Scope), MaxLines: 1, Style: core.Style{Width: core.Pt(70), FontSize: labelSize, Color: core.ColorTextMuted}},
 									},
 								})
 							}
@@ -517,9 +515,8 @@ func (w *workbench) projectStructureLibrariesView(cx *core.Scope, st *projectStr
 							Style: core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 12},
 							Children: []core.Node{
 								core.Text{
-									Content:   fmt.Sprintf("%s (%d)", tr.ProjectStructureResolvedLibraries(), len(filtered)),
-									Style:     core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Margin: core.Edges{Top: 4}},
-									StyleFunc: ui.Colored(role(cx, "strong")),
+									Content: fmt.Sprintf("%s (%d)", tr.ProjectStructureResolvedLibraries(), len(filtered)),
+									Style:   core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Margin: core.Edges{Top: 4}, Color: core.ThemeColor("strong")},
 								},
 								core.View{
 									TestID: "project-structure.libraries.resolved",
@@ -619,7 +616,7 @@ func (w *workbench) projectStructureFacetsView(cx *core.Scope, st *projectStruct
 					return core.Style{Background: p.Surface, BorderColor: p.Colors["fieldBorder"]}
 				},
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ProjectStructureNoCustomFacets, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ProjectStructureNoCustomFacets, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				},
 			}
 		}
@@ -644,7 +641,7 @@ func (w *workbench) projectStructureFacetsView(cx *core.Scope, st *projectStruct
 					return core.Style{Color: role(cx, "secondary")(), Hover: &core.Style{Background: p.Colors["treeHover"]}}
 				},
 				Children: []core.Node{
-					icons.View(icons.Layers, 14, ui.Inherited),
+					icons.View(icons.Layers, 14, nil),
 					core.Text{
 						ContentFunc: func() string {
 							facets := st.draft.Get().Config.Facets
@@ -664,9 +661,8 @@ func (w *workbench) projectStructureFacetsView(cx *core.Scope, st *projectStruct
 							}
 							return ""
 						},
-						MaxLines:  1,
-						Style:     core.Style{FontSize: 11, FontFamily: "monospace"},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						MaxLines: 1,
+						Style:    core.Style{FontSize: 11, FontFamily: "monospace", Color: core.ColorTextMuted},
 					},
 				},
 			})
@@ -753,8 +749,7 @@ func (w *workbench) projectStructureFacetsView(cx *core.Scope, st *projectStruct
 		if len(snap.DetectedFacets) == 0 {
 			detectedNodes = append(detectedNodes, core.Text{
 				ContentFunc: tr.ProjectStructureNoDetectedFacets,
-				Style:       core.Style{Padding: core.All(10), FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Padding: core.All(10), FontSize: labelSize, Color: core.ColorTextMuted},
 			})
 		} else {
 			for _, df := range snap.DetectedFacets {
@@ -763,8 +758,8 @@ func (w *workbench) projectStructureFacetsView(cx *core.Scope, st *projectStruct
 					Children: []core.Node{
 						icons.View(icons.Layers, 14, role(cx, "accent")),
 						core.Text{Content: df.Kind, Style: core.Style{Width: core.Pt(70), FontWeight: ui.Medium, FontSize: labelSize}},
-						core.Text{Content: df.Module, Style: core.Style{Width: core.Pt(100), FontFamily: "monospace", FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-						core.Text{Content: df.Detail, MaxLines: 1, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: df.Module, Style: core.Style{Width: core.Pt(100), FontFamily: "monospace", FontSize: labelSize, Color: core.ColorTextMuted}},
+						core.Text{Content: df.Detail, MaxLines: 1, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted}},
 					},
 				})
 			}
@@ -784,9 +779,9 @@ func (w *workbench) projectStructureFacetsView(cx *core.Scope, st *projectStruct
 		Style:  core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 12},
 		Children: []core.Node{
 			toolbar,
-			core.Text{ContentFunc: tr.ProjectStructureCustomFacets, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize}, StyleFunc: ui.Colored(role(cx, "strong"))},
+			core.Text{ContentFunc: tr.ProjectStructureCustomFacets, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Color: core.ThemeColor("strong")}},
 			configuredSection,
-			core.Text{ContentFunc: tr.ProjectStructureDetectedFacets, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Margin: core.Edges{Top: 4}}, StyleFunc: ui.Colored(role(cx, "strong"))},
+			core.Text{ContentFunc: tr.ProjectStructureDetectedFacets, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Margin: core.Edges{Top: 4}, Color: core.ThemeColor("strong")}},
 			detectedSection,
 		},
 	}
@@ -886,7 +881,7 @@ func (w *workbench) projectStructureArtifactsView(cx *core.Scope, st *projectStr
 					return core.Style{Background: p.Surface, BorderColor: p.Colors["fieldBorder"]}
 				},
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ProjectStructureNoArtifacts, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ProjectStructureNoArtifacts, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				},
 			}
 		}
@@ -911,7 +906,7 @@ func (w *workbench) projectStructureArtifactsView(cx *core.Scope, st *projectStr
 					return core.Style{Color: role(cx, "secondary")(), Hover: &core.Style{Background: p.Colors["treeHover"]}}
 				},
 				Children: []core.Node{
-					icons.View(icons.Archive, 14, ui.Inherited),
+					icons.View(icons.Archive, 14, nil),
 					core.Text{
 						ContentFunc: func() string {
 							arts := st.draft.Get().Config.Artifacts
@@ -1022,7 +1017,7 @@ func (w *workbench) projectStructureArtifactsView(cx *core.Scope, st *projectStr
 		Style:  core.Style{Direction: core.Column, AlignItems: core.AlignStretch, Gap: 12},
 		Children: []core.Node{
 			toolbar,
-			core.Text{ContentFunc: tr.ProjectStructureArtifactsTitle, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize}, StyleFunc: ui.Colored(role(cx, "strong"))},
+			core.Text{ContentFunc: tr.ProjectStructureArtifactsTitle, Style: core.Style{FontWeight: ui.Semibold, FontSize: bodySize, Color: core.ThemeColor("strong")}},
 			body,
 		},
 	}
@@ -1159,8 +1154,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 			}
 			sdkRows = append(sdkRows, core.Text{
 				ContentFunc: msg,
-				Style:       core.Style{Padding: core.All(10), FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Padding: core.All(10), FontSize: labelSize, Color: core.ColorTextMuted},
 			})
 		} else {
 			for i, item := range sdks {
@@ -1186,7 +1180,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Direction: core.Column, AlignItems: core.AlignStart, Gap: 1},
 							Children: []core.Node{
 								core.Text{Content: sdk.Name, MaxLines: 1, Style: core.Style{FontWeight: ui.Medium, FontSize: bodySize, TextOverflow: core.EllipsizeTail}},
-								core.Text{Content: sdk.Home, MaxLines: 1, Style: core.Style{FontSize: 10, FontFamily: "monospace", TextOverflow: core.EllipsizeMiddle}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{Content: sdk.Home, MaxLines: 1, Style: core.Style{FontSize: 10, FontFamily: "monospace", TextOverflow: core.EllipsizeMiddle, Color: core.ColorTextMuted}},
 							},
 						},
 						core.View{
@@ -1196,7 +1190,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 								return core.Style{BorderColor: p.Colors["fieldBorder"], Background: p.Surface}
 							},
 							Children: []core.Node{
-								core.Text{Content: sdk.KindLabel, MaxLines: 1, Style: core.Style{FontSize: 10}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{Content: sdk.KindLabel, MaxLines: 1, Style: core.Style{FontSize: 10, Color: core.ColorTextMuted}},
 							},
 						},
 					},
@@ -1232,7 +1226,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 					return core.Style{Background: p.Surface, BorderColor: p.Colors["fieldBorder"]}
 				},
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ProjectStructureNoSDKs, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ProjectStructureNoSDKs, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				},
 			}
 		} else {
@@ -1246,8 +1240,8 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 				return core.View{
 					Style: row.Merge(core.Style{Gap: 10, AlignSelf: core.AlignStretch}),
 					Children: []core.Node{
-						core.Text{ContentFunc: label, Style: core.Style{Width: core.Pt(108), FlexShrink: core.NoShrink, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-						core.Text{Content: value, MaxLines: 1, Style: valStyle, StyleFunc: ui.Colored(role(cx, "strong"))},
+						core.Text{ContentFunc: label, Style: core.Style{Width: core.Pt(108), FlexShrink: core.NoShrink, FontSize: labelSize, Color: core.ColorTextMuted}},
+						core.Text{Content: value, MaxLines: 1, Style: valStyle.Merge(core.Style{Color: core.ThemeColor("strong")})},
 					},
 				}
 			}
@@ -1270,7 +1264,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 						core.View{
 							Style: row.Merge(core.Style{Gap: 8, FlexGrow: 1, MinWidth: core.Pt(0)}),
 							Children: []core.Node{
-								core.Text{TestID: "project-structure.sdks.detailName", Content: cur.Name, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FontSize: 14}, StyleFunc: ui.Colored(role(cx, "strong"))},
+								core.Text{TestID: "project-structure.sdks.detailName", Content: cur.Name, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FontSize: 14, Color: core.ThemeColor("strong")}},
 								core.View{
 									Style: core.Style{Padding: core.Symmetric(1, 6), CornerRadius: 4, BorderWidth: 1},
 									StyleFunc: func() core.Style {
@@ -1278,7 +1272,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 										return core.Style{BorderColor: p.Colors["fieldBorder"], Background: p.Colors["raised"]}
 									},
 									Children: []core.Node{
-										core.Text{Content: cur.KindLabel, Style: core.Style{FontSize: 11}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+										core.Text{Content: cur.KindLabel, Style: core.Style{FontSize: 11, Color: core.ColorTextMuted}},
 									},
 								},
 							},
@@ -1297,7 +1291,7 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 						},
 					},
 				},
-				core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
+				core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Background: core.ThemeColor("line")}},
 				kvRow(tr.ProjectStructureSDKKind, cur.KindLabel, false),
 				kvRow(tr.ProjectStructureSDKVersion, cur.Version, true),
 				kvRow(tr.ProjectStructureSDKHome, cur.Home, true),
@@ -1307,8 +1301,8 @@ func (w *workbench) projectStructureSDKsView(cx *core.Scope, st *projectStructur
 			}
 			if len(cpNodes) > 0 {
 				detailChildren = append(detailChildren,
-					core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Margin: core.Edges{Top: 2}}, StyleFunc: ui.Filled(role(cx, "line"))},
-					core.Text{ContentFunc: tr.ProjectStructureSDKClasspaths, Style: core.Style{FontWeight: ui.Medium, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Margin: core.Edges{Top: 2}, Background: core.ThemeColor("line")}},
+					core.Text{ContentFunc: tr.ProjectStructureSDKClasspaths, Style: core.Style{FontWeight: ui.Medium, FontSize: labelSize, Color: core.ColorTextMuted}},
 					core.View{
 						Style: core.Style{BorderWidth: 1, CornerRadius: 5, Padding: core.All(4), Direction: core.Column, AlignItems: core.AlignStretch},
 						StyleFunc: func() core.Style {

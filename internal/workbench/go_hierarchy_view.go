@@ -37,8 +37,8 @@ func (w *workbench) goHierarchyView(cx *core.Scope, tree *projectTree) core.Node
 				}},
 			core.Show{When: func() bool { return hierarchy.active.Get() == nil }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "hierarchy.empty", ContentFunc: tr.HierarchyHint,
-					Style: fill.Merge(center).Merge(core.Style{Padding: core.All(16), TextAlign: core.TextAlignCenter}),
-					StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					Style: fill.Merge(center).Merge(core.Style{Padding: core.All(16), TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}),
+				}
 			}},
 			core.Each(hierarchy.tabs.Get, func(tab *goHierarchyTab) uint64 { return tab.id }, func(cx *core.Scope, current func() *goHierarchyTab, _ func() int) core.Node {
 				tab := current()
@@ -238,7 +238,7 @@ func (w *workbench) goHierarchyBody(cx *core.Scope, tree *projectTree, tab *goHi
 					return tr.HierarchyLoading()
 				}
 				return state().message
-			}, Style: core.Style{Padding: core.Symmetric(6, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{Padding: core.Symmetric(6, 8), Color: core.ColorTextMuted}},
 			Row: func(cx *core.Scope, row base.TreeRow) core.Node {
 				return core.Dynamic(func(cx *core.Scope) core.Node {
 					return w.goHierarchyRow(cx, row, tab)

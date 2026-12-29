@@ -112,8 +112,7 @@ func (w *workbench) genericRunConfigForm(cx *core.Scope, tree *projectTree, curr
 					field(tr.RunProgramArguments, arguments),
 					field(tr.WorkingDirectory, core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{directory, browse}}),
 					field(tr.RunEnvironment, core.View{Style: core.Style{Gap: 4}, Children: []core.Node{environment,
-						core.Text{ContentFunc: tr.RunEnvironmentHint, Style: core.Style{FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "textMuted"))}}}),
+						core.Text{ContentFunc: tr.RunEnvironmentHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}}}),
 				}}}},
 		}}
 }

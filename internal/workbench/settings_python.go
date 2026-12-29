@@ -791,19 +791,17 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		interp, _ := resolvedNow()
 		if interp.Path == "" {
 			return core.Text{
-				TestID:    "settings.python.resolvedSummary",
-				Content:   tr.SettingsPythonInterpreterNone(),
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				TestID:  "settings.python.resolvedSummary",
+				Content: tr.SettingsPythonInterpreterNone(),
+				Style:   core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			}
 		}
 		meta := fmt.Sprintf("%s · %s · %s", interp.Name, pythonKindLabel(tr, interp.Kind), displayPath(interp.Path))
 		return core.Text{
-			TestID:    "settings.python.resolvedSummary",
-			Content:   meta,
-			MaxLines:  2,
-			Style:     core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			TestID:   "settings.python.resolvedSummary",
+			Content:  meta,
+			MaxLines: 2,
+			Style:    core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 		}
 	})
 
@@ -813,8 +811,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			return core.Text{
 				TestID:      "settings.python.restrictedHint",
 				ContentFunc: tr.SettingsPythonPackagesRestrictedHint,
-				Style:       core.Style{FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "warning")),
+				Style:       core.Style{FontSize: labelSize, Color: core.ColorWarning},
 			}
 		},
 	}
@@ -937,7 +934,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 							},
 						},
 					},
-					core.Text{ContentFunc: tr.SettingsPythonPackagesInstallHint, Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.SettingsPythonPackagesInstallHint, Style: core.Style{FontSize: tinySize, Color: core.ColorTextMuted}},
 				},
 			}
 		},
@@ -984,7 +981,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 					}},
 				},
 			},
-			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Background: core.ThemeColor("line")}},
 			// Virtualized scrollable rows
 			core.Func(func(cx *core.Scope) core.Node {
 				filteredPackages := core.NewMemoFunc(cx, func() []workspace.PythonPackage {
@@ -1010,8 +1007,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 								core.Text{
 									TestID:      "settings.python.packages.empty",
 									ContentFunc: tr.SettingsPythonPackagesEmpty,
-									Style:       core.Style{FontSize: labelSize},
-									StyleFunc:   ui.Colored(role(cx, "textMuted")),
+									Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 								},
 							},
 						}
@@ -1058,7 +1054,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 									},
 									Children: []core.Node{
 										core.Text{ContentFunc: func() string { return get().Name }, MaxLines: 1, Style: core.Style{Width: core.Pt(170), FontSize: labelSize, FontWeight: ui.Medium}},
-										core.Text{ContentFunc: func() string { return get().Version }, MaxLines: 1, Style: core.Style{Width: core.Pt(90), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+										core.Text{ContentFunc: func() string { return get().Version }, MaxLines: 1, Style: core.Style{Width: core.Pt(90), FontSize: labelSize, Color: core.ColorTextMuted}},
 										core.Show{When: func() bool { return !narrow.Get() }, Then: func(cx *core.Scope) core.Node {
 											return core.Group{
 												core.Text{
@@ -1077,7 +1073,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 														return core.Style{Color: role(cx, "textMuted")()}
 													},
 												},
-												core.Text{ContentFunc: func() string { return get().Summary }, MaxLines: 1, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+												core.Text{ContentFunc: func() string { return get().Summary }, MaxLines: 1, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: labelSize, Color: core.ColorTextMuted}},
 											}
 										}},
 									},
@@ -1112,7 +1108,7 @@ func (w *workbench) pythonSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			resolvedSummary,
 			useGlobalRow,
 			labeledField(140, tr.SettingsPythonExtraPaths, extraPathsInput),
-			core.Text{ContentFunc: tr.SettingsPythonExtraPathsHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsPythonExtraPathsHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			actionsRow,
 			settingsSectionTitle(cx, tr.SettingsPythonPackagesSection),
 			restrictedHint,
@@ -1749,7 +1745,7 @@ func (w *workbench) pythonInterpretersSettingsView(cx *core.Scope, d *settingsDi
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				list := allInterpreters()
 				if len(list) == 0 {
-					return core.Text{ContentFunc: tr.SettingsPythonInterpretersEmpty, Style: core.Style{Padding: core.All(8), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{ContentFunc: tr.SettingsPythonInterpretersEmpty, Style: core.Style{Padding: core.All(8), FontSize: labelSize, Color: core.ColorTextMuted}}
 				}
 				cur := selectedPath.Get()
 				found := false
@@ -1787,9 +1783,9 @@ func (w *workbench) pythonInterpretersSettingsView(cx *core.Scope, d *settingsDi
 							return core.Style{Hover: &core.Style{Background: p.Colors["treeHover"]}}
 						},
 						Children: []core.Node{
-							core.Text{Content: it.Name, MaxLines: 1, Style: core.Style{FontWeight: ui.Medium}, StyleFunc: ui.Colored(role(cx, "strong"))},
-							core.Text{Content: meta, MaxLines: 1, Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-							core.Text{Content: displayPath(it.Path), MaxLines: 1, Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: it.Name, MaxLines: 1, Style: core.Style{FontWeight: ui.Medium, Color: core.ThemeColor("strong")}},
+							core.Text{Content: meta, MaxLines: 1, Style: core.Style{FontSize: tinySize, Color: core.ColorTextMuted}},
+							core.Text{Content: displayPath(it.Path), MaxLines: 1, Style: core.Style{FontSize: tinySize, Color: core.ColorTextMuted}},
 						},
 					})
 				}
@@ -1820,7 +1816,7 @@ func (w *workbench) pythonInterpretersSettingsView(cx *core.Scope, d *settingsDi
 				}
 				idx := slices.IndexFunc(initialList, func(it workspace.PythonInterpreter) bool { return itemKey(it) == cur })
 				if idx < 0 {
-					return core.Text{ContentFunc: tr.SettingsPythonInterpretersEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{ContentFunc: tr.SettingsPythonInterpretersEmpty, Style: core.Style{Color: core.ColorTextMuted}}
 				}
 				initial := initialList[idx]
 				entryID := initial.ID
