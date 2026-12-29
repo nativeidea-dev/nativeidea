@@ -2,8 +2,8 @@ cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwS
 cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
 github.com/MoeForge/moego v0.1.0-alpha.3 h1:sn8Kg4qY/gqGXU4CCJWfgzouaim6alkvXcob0uFDohg=
 github.com/MoeForge/moego v0.1.0-alpha.3/go.mod h1:SBNiQjCpWC3IEBMKFBOwOyhhQ3jywMrISqCwJTdr4aA=
-github.com/MoeForge/moejs v0.1.1 h1:JwZrwHU9kOzUguJiQ9xJULfDnMXxxarhgb3ADyjfkoQ=
-github.com/MoeForge/moejs v0.1.1/go.mod h1:pSDJ4TPDgzTiTYIe9qXRPdUceGZ0vdwgQwSvGl7fJD0=
+github.com/MoeForge/moejs v0.2.0-alpha.5 h1:JsiQD7Dh2Fp+XjqHK1FW2hUnpWTWevt9UGmq3EKY1yQ=
+github.com/MoeForge/moejs v0.2.0-alpha.5/go.mod h1:pSDJ4TPDgzTiTYIe9qXRPdUceGZ0vdwgQwSvGl7fJD0=
 github.com/agnivade/levenshtein v1.2.2 h1:fI8RgiztYX1Nn5pBHHqQ9EMCCklhrmXqPRIedFmx5M4=
 github.com/agnivade/levenshtein v1.2.2/go.mod h1:QVVI16kDrtSuwcpd0p1+xMC6Z/VfhtCyDIjcwga4/DU=
 github.com/alecthomas/assert/v2 v2.11.0 h1:2Q9r3ki8+JYXvGsDyBXwH3LcJ+WK5D0gc5E8vS6K3D0=
@@ -102,8 +102,8 @@ github.com/modelcontextprotocol/go-sdk v1.9.1 h1:rNIV7/c0NLIZpknHmxmdQsl8APoJOUp
 github.com/modelcontextprotocol/go-sdk v1.9.1/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/nativeidea-dev/nativeidea-plugin-sdk v0.4.0 h1:n4p8dA3d8aomm1IYglZ61UnwYYeh1fcC9l25vwraV4Q=
 github.com/nativeidea-dev/nativeidea-plugin-sdk v0.4.0/go.mod h1:keMWYeTocx0mk772LFsCTqTvFP/L1WQnNML1oPM6e0M=
-github.com/nsgo-dev/nsgo v0.7.0 h1:FgBxBdPpr+Z5nFxN3E5vl4V5QCkBqwCcBAXb/o/Orb8=
-github.com/nsgo-dev/nsgo v0.7.0/go.mod h1:GQeiXjTPsaFQgaF7vIx87dJ0ZiMo9BqyQzcTAcYko0A=
+github.com/nsgo-dev/nsgo v0.8.0 h1:dUFJDvkKytMmQjH/sy3ef6+VFCi/T0F8J/ID4qN+3ww=
+github.com/nsgo-dev/nsgo v0.8.0/go.mod h1:fO9Hctbnex4V7bXeKrV0r/VJHnMIovZFUjVlINpok6c=
 github.com/nsgo-dev/nsgo-rich v0.0.0-20261218093521-474a7c442d37 h1:nK0/qVGhlz5yZIp6fhZqK+Y4COGlvHitHCTTL9+8EfY=
 github.com/nsgo-dev/nsgo-rich v0.0.0-20261218093521-474a7c442d37/go.mod h1:OqQOzbdDAaxnIkVzoRmYr/cG1MyQNvDIqwRsvk/Jfbc=
 github.com/odvcencio/gotreesitter v0.59.0 h1:dV+ToYtz58Kn6jnVko71TvwQeWPVIL9qnup2zA9axbU=

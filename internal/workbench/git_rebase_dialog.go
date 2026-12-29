@@ -7,13 +7,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
-	"github.com/nativeidea-dev/nativeidea/internal/workspace"
-	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 const gitRebaseID = "vcs.rebase"
@@ -257,7 +257,7 @@ func (w *workbench) gitRebaseForm(cx *core.Scope, d *gitIntegrationDialog) core.
 						var items []ui.Option[string]
 						for _, ref := range refs() {
 							if ref.Kind == workspace.GitLocalBranch {
-								items = append(items, ui.Option[string]{Label: ref.Name, Value: ref.Name, Leading: icons.View(icons.Branch, 16, ui.Inherited)})
+								items = append(items, ui.Option[string]{Label: ref.Name, Value: ref.Name, Leading: icons.View(icons.Branch, 16, nil)})
 							}
 						}
 						return items
@@ -337,7 +337,7 @@ func (w *workbench) gitRebaseRevisionField(cx *core.Scope, id, label string, sel
 			return items
 		})}},
 		core.Show{When: func() bool { return check().missing }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{Role: core.RoleStatus, ContentFunc: description, StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{Role: core.RoleStatus, ContentFunc: description, Style: core.Style{Color: core.ColorDanger}}
 		}},
 	}}
 }

@@ -601,7 +601,7 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 				Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 				Children: []core.Node{
 					icons.View(icons.Docker, 24, nil),
-					core.Text{ContentFunc: tr.ServicesDockerUnavailable, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ServicesDockerUnavailable, Style: core.Style{Color: core.ColorTextMuted}},
 					ui.Button{TestID: "services.docker.retry", TextFunc: tr.Refresh, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { w.refreshDockerContainers(tree) }},
 				},
 			}
@@ -610,7 +610,7 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 				TestID: "services.docker.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ServicesDockerEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ServicesDockerEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 				},
 			}
 		}
@@ -703,9 +703,8 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 												}
 												return ""
 											},
-											MaxLines:  1,
-											Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(100), TextOverflow: core.EllipsizeTail},
-											StyleFunc: ui.Colored(role(cx, "textMuted")),
+											MaxLines: 1,
+											Style:    core.Style{FontSize: labelSize, MaxWidth: core.Pt(100), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 										},
 									},
 								}
@@ -732,7 +731,7 @@ func (w *workbench) dockerServicesView(cx *core.Scope, tree *projectTree) core.N
 												}
 												return ""
 											},
-											StyleFunc: ui.Colored(role(cx, "textMuted")),
+											Style: core.Style{Color: core.ColorTextMuted},
 										},
 										core.View{Style: fill},
 										ui.Button{
@@ -975,9 +974,8 @@ func (w *workbench) servicesDockerContainerView(cx *core.Scope, tree *projectTre
 					}
 					return containerID[:min(12, len(containerID))]
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -1023,7 +1021,7 @@ func (w *workbench) dockerPropertiesTabView(cx *core.Scope, tree *projectTree, c
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		if st.inspectLoading.Get() && st.inspect.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesDockerInspectLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesDockerInspectLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		info := st.inspect.Get()
@@ -1036,7 +1034,7 @@ func (w *workbench) dockerPropertiesTabView(cx *core.Scope, tree *projectTree, c
 					return core.Style{BorderColor: role(cx, "line")()}
 				},
 				Children: []core.Node{
-					core.Text{ContentFunc: label, Style: core.Style{Width: core.Pt(120), FontSize: labelSize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+					core.Text{ContentFunc: label, Style: core.Style{Width: core.Pt(120), FontSize: labelSize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink, Color: core.ThemeColor("secondary")}},
 					core.Text{Content: firstNonEmpty(value, "—"), Selectable: core.SelectableOn, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize})},
 				},
 			}
@@ -1121,20 +1119,20 @@ func (w *workbench) dockerEnvironmentTabView(cx *core.Scope, tree *projectTree, 
 				StyleFunc:       func() core.Style { return w.textStyle(labelSize).Merge(settingsFieldStyle(cx)) },
 			},
 			core.View{Style: fill},
-			core.Text{ContentFunc: tr.ServicesEnvMaskedHint, Style: core.Style{FontSize: labelSize - 1}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.ServicesEnvMaskedHint, Style: core.Style{FontSize: labelSize - 1, Color: core.ColorTextMuted}},
 		},
 	}
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if st.inspectLoading.Get() && st.inspect.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesDockerInspectLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesDockerInspectLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		info := st.inspect.Get()
 		if info == nil || len(info.Env) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesDockerNoEnv, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesDockerNoEnv, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		q := strings.ToLower(strings.TrimSpace(st.envQuery.Get()))
@@ -1154,13 +1152,13 @@ func (w *workbench) dockerEnvironmentTabView(cx *core.Scope, tree *projectTree, 
 				},
 				Children: []core.Node{
 					core.Text{Content: entry.Key, Selectable: core.SelectableOn, Style: core.Style{Width: core.Pt(220), FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink}},
-					core.Text{Content: entry.Value, Selectable: core.SelectableOn, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}), StyleFunc: ui.Colored(role(cx, valTone))},
+					core.Text{Content: entry.Value, Selectable: core.SelectableOn, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor(valTone)})},
 				},
 			})
 		}
 		if len(rows) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesEnvEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesEnvEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		return core.Scroll{TestID: "services.docker.env.list", Style: fill, Children: rows}
@@ -1178,13 +1176,13 @@ func (w *workbench) dockerPortsTabView(cx *core.Scope, tree *projectTree, st *do
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		if st.inspectLoading.Get() && st.inspect.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesDockerInspectLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesDockerInspectLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		info := st.inspect.Get()
 		if info == nil || len(info.Ports) == 0 {
 			return core.View{TestID: "services.docker.ports.panel", Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesDockerNoPorts, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesDockerNoPorts, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		var rows []core.Node
@@ -1192,7 +1190,7 @@ func (w *workbench) dockerPortsTabView(cx *core.Scope, tree *projectTree, st *do
 			pb := item
 			children := []core.Node{
 				core.Text{Content: pb.ContainerPort + "/" + pb.Protocol, Style: core.Style{Width: core.Pt(100), FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink}},
-				core.Text{Content: firstNonEmpty(pb.HostIP, "0.0.0.0") + ":" + firstNonEmpty(pb.HostPort, "—"), Style: core.Style{Width: core.Pt(140), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{Content: firstNonEmpty(pb.HostIP, "0.0.0.0") + ":" + firstNonEmpty(pb.HostPort, "—"), Style: core.Style{Width: core.Pt(140), FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ThemeColor("secondary")}},
 			}
 			if pb.URL != "" {
 				urlCopy := pb.URL
@@ -1212,7 +1210,7 @@ func (w *workbench) dockerPortsTabView(cx *core.Scope, tree *projectTree, st *do
 						Style:     row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(2, 6), CornerRadius: 4}),
 						StyleFunc: func() core.Style { return hoverStyle(cx) },
 						Children: []core.Node{
-							core.Text{Content: urlCopy, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "link"))},
+							core.Text{Content: urlCopy, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("link")}},
 							icons.View(icons.ExternalLink, 12, role(cx, "link")),
 						},
 					},
@@ -1346,7 +1344,7 @@ func (w *workbench) dockerStatsTabView(cx *core.Scope, tree *projectTree, st *do
 				When: func() bool { return !isRunning() && len(st.statsSamples.Get()) == 0 },
 				Then: func(cx *core.Scope) core.Node {
 					return core.View{Style: fill.Merge(center).Merge(core.Style{Padding: core.All(16)}), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerStatsStopped, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerStatsStopped, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				},
 				Else: func(cx *core.Scope) core.Node {
@@ -1395,10 +1393,9 @@ func (w *workbench) servicesDockerComposeDashboard(cx *core.Scope, tree *project
 				icons.View(icons.Docker, 15, nil),
 				core.Text{Content: projectName + " · " + tr.ServicesDockerComposeStack(), Style: core.Style{FontWeight: ui.Semibold}},
 				core.Text{
-					TestID:    "services.docker.compose.summary",
-					Content:   tr.ServicesRunningSummary(strconv.Itoa(running), strconv.Itoa(len(stack))),
-					Style:     core.Style{FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					TestID:  "services.docker.compose.summary",
+					Content: tr.ServicesRunningSummary(strconv.Itoa(running), strconv.Itoa(len(stack))),
+					Style:   core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 				},
 				core.View{Style: fill},
 				ui.Button{
@@ -1451,12 +1448,12 @@ func (w *workbench) servicesDockerComposeDashboard(cx *core.Scope, tree *project
 							return hoverStyle(cx)
 						},
 						Children: []core.Node{
-							core.View{Style: core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4}, StyleFunc: ui.Filled(role(cx, tone))},
+							core.View{Style: core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, Background: core.ThemeColor(tone)}},
 							core.Text{Content: firstNonEmpty(c.ComposeService, c.Name), Style: core.Style{FontWeight: ui.Semibold}},
 						},
 					},
-					core.Text{Content: c.Image, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-					core.Text{Content: c.Ports, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: c.Image, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")}},
+					core.Text{Content: c.Ports, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted})},
 					iconButton(cx, "services.docker.compose.start."+c.ID, tr.ServicesStart, icons.Run, 22, func() { w.performDockerContainerAction(tree, "start", c.ID) }),
 					iconButton(cx, "services.docker.compose.stop."+c.ID, tr.ServicesStop, icons.Stop, 22, func() { w.performDockerContainerAction(tree, "stop", c.ID) }),
 					iconButton(cx, "services.docker.compose.restart."+c.ID, tr.ServicesRestart, icons.Rerun, 22, func() { w.performDockerContainerAction(tree, "restart", c.ID) }),
@@ -1502,13 +1499,13 @@ func (w *workbench) servicesDockerImagesView(cx *core.Scope, tree *projectTree) 
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if svc.dockerUnavailable.Get() {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerUnavailable, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerUnavailable, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				images := svc.dockerImages.Get()
 				if len(images) == 0 {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerNoImages, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerNoImages, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				rows := make([]core.Node, 0, len(images))
@@ -1524,9 +1521,9 @@ func (w *workbench) servicesDockerImagesView(cx *core.Scope, tree *projectTree) 
 						},
 						Children: []core.Node{
 							core.Text{Content: name, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
-							core.Text{Content: img.ID[:min(12, len(img.ID))], Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-							core.Text{Content: img.Size, Style: core.Style{Width: core.Pt(80), FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-							core.Text{Content: img.CreatedSince, Style: core.Style{Width: core.Pt(110), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: img.ID[:min(12, len(img.ID))], Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
+							core.Text{Content: img.Size, Style: core.Style{Width: core.Pt(80), FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")}},
+							core.Text{Content: img.CreatedSince, Style: core.Style{Width: core.Pt(110), FontSize: labelSize, Color: core.ColorTextMuted}},
 						},
 					})
 				}
@@ -1561,13 +1558,13 @@ func (w *workbench) servicesDockerVolumesView(cx *core.Scope, tree *projectTree)
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if svc.dockerUnavailable.Get() {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerUnavailable, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerUnavailable, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				vols := svc.dockerVolumes.Get()
 				if len(vols) == 0 {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerNoVolumes, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerNoVolumes, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				rows := make([]core.Node, 0, len(vols))
@@ -1579,8 +1576,8 @@ func (w *workbench) servicesDockerVolumesView(cx *core.Scope, tree *projectTree)
 						},
 						Children: []core.Node{
 							core.Text{Content: v.Name, Style: core.Style{Width: core.Pt(200), FontWeight: ui.Semibold, FlexShrink: core.NoShrink}},
-							core.Text{Content: v.Driver, Style: core.Style{Width: core.Pt(70), FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-							core.Text{Content: v.Mountpoint, Selectable: core.SelectableOn, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize}), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: v.Driver, Style: core.Style{Width: core.Pt(70), FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")}},
+							core.Text{Content: v.Mountpoint, Selectable: core.SelectableOn, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted})},
 						},
 					})
 				}
@@ -1615,13 +1612,13 @@ func (w *workbench) servicesDockerNetworksView(cx *core.Scope, tree *projectTree
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if svc.dockerUnavailable.Get() {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerUnavailable, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerUnavailable, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				nets := svc.dockerNetworks.Get()
 				if len(nets) == 0 {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesDockerNoNetworks, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesDockerNoNetworks, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				rows := make([]core.Node, 0, len(nets))
@@ -1633,9 +1630,9 @@ func (w *workbench) servicesDockerNetworksView(cx *core.Scope, tree *projectTree
 						},
 						Children: []core.Node{
 							core.Text{Content: n.Name, Style: fill.Merge(core.Style{FontWeight: ui.Semibold})},
-							core.Text{Content: n.ID[:min(12, len(n.ID))], Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-							core.Text{Content: n.Driver, Style: core.Style{Width: core.Pt(80), FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
-							core.Text{Content: n.Scope, Style: core.Style{Width: core.Pt(70), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: n.ID[:min(12, len(n.ID))], Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
+							core.Text{Content: n.Driver, Style: core.Style{Width: core.Pt(80), FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")}},
+							core.Text{Content: n.Scope, Style: core.Style{Width: core.Pt(70), FontSize: labelSize, Color: core.ColorTextMuted}},
 						},
 					})
 				}

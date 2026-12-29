@@ -158,7 +158,7 @@ func issueNavigationView(cx *core.Scope, d *settingsDialog) core.Node {
 	bottom := func() core.Style { return core.Style{BorderColor: role(cx, "border")()} }
 	cell := fill.Merge(core.Style{FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Padding: core.Symmetric(0, 8)})
 	columnHeader := func(label func() string) core.Node {
-		return core.Text{Role: core.RoleColumnHeader, ContentFunc: label, Style: cell, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{Role: core.RoleColumnHeader, ContentFunc: label, Style: cell.Merge(core.Style{Color: core.ColorTextMuted})}
 	}
 	tableRows := core.Dynamic(func(cx *core.Scope) core.Node {
 		length := count.Get()
@@ -221,8 +221,7 @@ func issueNavigationView(cx *core.Scope, d *settingsDialog) core.Node {
 			})
 		}
 		if length == 0 {
-			return core.Text{ContentFunc: tr.SettingsIssueEmpty, Style: core.Style{Padding: core.Symmetric(4, 8), TextAlign: core.TextAlignCenter},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{ContentFunc: tr.SettingsIssueEmpty, Style: core.Style{Padding: core.Symmetric(4, 8), TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}}
 		}
 		return core.Group(nodes)
 	})
@@ -265,10 +264,10 @@ func issueNavigationView(cx *core.Scope, d *settingsDialog) core.Node {
 		core.View{Style: core.Style{AlignSelf: core.AlignStretch, MaxWidth: core.Pt(662), Gap: 6}, Children: []core.Node{
 			core.Text{ContentFunc: tr.SettingsIssueLabel},
 			table,
-			core.Text{ContentFunc: tr.SettingsIssueHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsIssueHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			core.Show{When: func() bool { return invalid.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{Role: core.RoleStatus, TestID: prefix + "invalid",
-					ContentFunc: func() string { return tr.SettingsIssueInvalid(invalid.Get()) }, StyleFunc: ui.Colored(role(cx, "danger"))}
+					ContentFunc: func() string { return tr.SettingsIssueInvalid(invalid.Get()) }, Style: core.Style{Color: core.ColorDanger}}
 			}},
 		}},
 		core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{

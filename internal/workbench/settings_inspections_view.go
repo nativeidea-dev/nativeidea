@@ -153,7 +153,7 @@ func (w *workbench) inspectionsSettingsView(cx *core.Scope, d *settingsDialog) c
 				return tr.SettingsInspectionStoredProject()
 			}
 			return tr.SettingsInspectionStoredIDE()
-		}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 	}}
 	reset := iconButton(cx, "settings.inspections.resetRule", tr.SettingsInspectionResetRule, icons.Refresh, 24, func() {
 		if id := selectedNode().ID; id != "" {
@@ -221,7 +221,7 @@ func (w *workbench) inspectionsSettingsView(cx *core.Scope, d *settingsDialog) c
 					}
 					return core.Style{Hover: &core.Style{Background: role(cx, "treeHover")()}, AriaSelected: &core.Style{Background: selection}}
 				},
-				Empty: core.Text{ContentFunc: tr.SettingsInspectionNothingToShow, Style: core.Style{Padding: core.Symmetric(8, 12)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				Empty: core.Text{ContentFunc: tr.SettingsInspectionNothingToShow, Style: core.Style{Padding: core.Symmetric(8, 12), Color: core.ColorTextMuted}},
 				Row: func(cx *core.Scope, cell base.TreeRow) core.Node {
 					return core.Dynamic(func(cx *core.Scope) core.Node {
 						node := nodeMap.Get()[cell.Entry().ID]
@@ -249,21 +249,20 @@ func (w *workbench) inspectionsSettingsView(cx *core.Scope, d *settingsDialog) c
 							}
 							return nil
 						})
-						nameStyle := core.Style{FlexGrow: 1, MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail}
+						nameStyle := core.Style{FlexGrow: 1, MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}
 						if node.ID == "" {
 							nameStyle.FontWeight = ui.Semibold
 						}
-						color := role(cx, "strong")
 						if !checked && !mixed {
-							color = role(cx, "textMuted")
+							nameStyle.Color = core.ColorTextMuted
 						}
 						var level core.Node
 						if value := overrides()[node.ID].Severity; node.ID != "" && value != inspectionAsReported {
-							level = core.Text{ContentFunc: func() string { return inspectionSeverityLabel(cx, value) }, MaxLines: 1, Style: core.Style{FontSize: labelSize, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+							level = core.Text{ContentFunc: func() string { return inspectionSeverityLabel(cx, value) }, MaxLines: 1, Style: core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted}}
 						}
 						return core.View{Style: row.Merge(core.Style{Height: core.Pct(100), Gap: 8, Padding: core.Edges{Left: 8 + 16*core.Points(cell.Entry().Depth), Right: 8}}),
 							Children: []core.Node{workbenchTreeDisclosure(cx, cell, "settings.inspections.disclosure."+node.Key),
-								core.Text{Content: node.Name, MaxLines: 1, Style: nameStyle, StyleFunc: ui.Colored(color)}, level, check}}
+								core.Text{Content: node.Name, MaxLines: 1, Style: nameStyle}, level, check}}
 					})
 				},
 			}).Render(cx).(core.View)
@@ -290,7 +289,7 @@ func (w *workbench) inspectionsSettingsView(cx *core.Scope, d *settingsDialog) c
 			}
 		}
 		return base.ResizablePanelGroup{TestID: "settings.inspections.split", Axis: axis, Style: fill,
-			HandleLabel: tr.SettingsInspectionResizePanes(), HandleStyleFunc: ui.Filled(role(cx, "line")),
+			HandleLabel: tr.SettingsInspectionResizePanes(), HandleStyleOf: splitHandleStyle,
 			OnLayout: func(bounds core.Bounds) {
 				length := bounds.Size.Width
 				if axis == base.Vertical {
@@ -339,7 +338,7 @@ func (w *workbench) inspectionDetails(cx *core.Scope, node func() inspectionNode
 		children := []core.Node{}
 		if current.Key != "" {
 			children = append(children, core.Text{TestID: "settings.inspections.detailTitle", Role: core.RoleHeader, Content: current.Name,
-				Style: core.Style{FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))})
+				Style: core.Style{FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}})
 		}
 		text := core.Text{Content: description, Style: core.Style{LineHeight: bodySize * 1.5}}
 		if current.ID == "" {
@@ -360,7 +359,7 @@ func (w *workbench) inspectionDetails(cx *core.Scope, node func() inspectionNode
 				}},
 			}}}
 			if len(current.Options) > 0 {
-				optionFields := []core.Node{core.Text{ContentFunc: tr.SettingsInspectionOptions, StyleFunc: ui.Colored(role(cx, "textMuted"))}}
+				optionFields := []core.Node{core.Text{ContentFunc: tr.SettingsInspectionOptions, Style: core.Style{Color: core.ColorTextMuted}}}
 				for _, option := range current.Options {
 					value := func() bool {
 						if stored, ok := overrides()[current.ID].Options[option.Key]; ok {
@@ -380,7 +379,7 @@ func (w *workbench) inspectionDetails(cx *core.Scope, node func() inspectionNode
 			children = append(children, core.Dynamic(func(cx *core.Scope) core.Node {
 				minimum := height.Get() * .25
 				return base.ResizablePanelGroup{TestID: "settings.inspections.ruleSplit", Axis: base.Vertical, Style: fill,
-					HandleLabel: tr.SettingsInspectionResizeDescription(), HandleStyleFunc: ui.Filled(role(cx, "line")),
+					HandleLabel: tr.SettingsInspectionResizeDescription(), HandleStyleOf: splitHandleStyle,
 					OnLayout: func(bounds core.Bounds) { height.Set(bounds.Size.Height) },
 					OnResize: func(sizes []core.Points) {
 						if len(sizes) == 2 && sizes[0]+sizes[1] > 0 {
@@ -430,7 +429,7 @@ func inspectionProfileNameDialog(cx *core.Scope, mode, name *core.Signal[string]
 					}},
 			}},
 			core.Show{When: func() bool { return strings.TrimSpace(name.Get()) != "" && nameError() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{TestID: "settings.inspections.profileNameError", Role: core.RoleStatus, ContentFunc: nameError, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Left: 68}}, StyleFunc: ui.Colored(role(cx, "danger"))}
+				return core.Text{TestID: "settings.inspections.profileNameError", Role: core.RoleStatus, ContentFunc: nameError, Style: core.Style{FontSize: labelSize, Padding: core.Edges{Left: 68}, Color: core.ColorDanger}}
 			}},
 		}},
 		core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd, Padding: core.Symmetric(12, 16)}), Children: []core.Node{

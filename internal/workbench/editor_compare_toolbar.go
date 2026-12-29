@@ -5,7 +5,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/docking"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -15,7 +14,7 @@ import (
 func comparisonButton(cx *core.Scope, id string, label func() string, glyph icons.Name, run func()) base.Button {
 	button := iconButton(cx, id, label, glyph, 20, run)
 	button.Style.CornerRadius = 3
-	button.Children = []core.Node{icons.View(glyph, 14, ui.Inherited)}
+	button.Children = []core.Node{icons.View(glyph, 14, nil)}
 	return button
 }
 
@@ -44,8 +43,7 @@ func (p *comparisonView) toolbar(cx *core.Scope) core.Node {
 		return comparisonToggle(cx, button(id, label, glyph, run), checked)
 	}
 	separator := func() core.Node {
-		return core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(14), Margin: core.Symmetric(0, 4)},
-			StyleFunc: ui.Filled(role(cx, "border"))}
+		return core.View{Style: core.Style{Width: core.Pt(1), Height: core.Pt(14), Margin: core.Symmetric(0, 4), Background: core.ColorBorder}}
 	}
 	prev := button("previous", tr.GitDiffPrevious, icons.Up, func() { p.step(-1) })
 	next := button("next", tr.GitDiffNext, icons.Down, func() { p.step(1) })
@@ -103,8 +101,8 @@ func (p *comparisonView) toolbar(cx *core.Scope) core.Node {
 			displayAt(520, separator()), button("refresh", tr.ComparisonRefresh, icons.Refresh, p.refresh),
 			core.View{Style: fill},
 			core.Text{TestID: "comparison.count", ContentFunc: func() string { return p.count(tr) },
-				Style:     core.Style{Margin: core.Symmetric(0, 6), FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				Style: core.Style{Margin: core.Symmetric(0, 6), FontSize: labelSize, Color: core.ColorTextMuted},
+			},
 			externalDiff, maximize, move, settings,
 		},
 	}
@@ -117,7 +115,7 @@ func comparisonPicker(cx *core.Scope, label, value func() string, items func() [
 		return hoverStyle(cx).Merge(core.Style{BorderColor: role(cx, "border")()})
 	}, Children: []core.Node{
 		core.Text{ContentFunc: value, Style: core.Style{FontSize: labelSize}},
-		icons.View(icons.ChevronDown, 12, ui.Inherited),
+		icons.View(icons.ChevronDown, 12, nil),
 	}}
 	return contextMenuButton(button, items, core.AlignStart, nil)
 }

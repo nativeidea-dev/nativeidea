@@ -387,8 +387,7 @@ func (w *workbench) pluginInlineRowProgress(
 						TestID:      progressTestID + ".text",
 						ContentFunc: stageFn,
 						MaxLines:    1,
-						Style:       core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: tinySize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
 					ui.Progress{
 						TestID:    progressTestID + ".bar",
@@ -456,8 +455,7 @@ func (w *workbench) pluginDetailProgressPanel(
 						TestID:      testID + ".text",
 						ContentFunc: stageFn,
 						MaxLines:    1,
-						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail}),
-						StyleFunc:   ui.Colored(role(cx, "secondary")),
+						Style:       fill.Merge(core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("secondary")}),
 					},
 				},
 			},
@@ -823,9 +821,8 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 			},
 			Children: []core.Node{
 				core.Text{
-					Content:   fmt.Sprintf("%d", n),
-					Style:     core.Style{FontSize: tinySize, FontWeight: ui.Semibold},
-					StyleFunc: ui.Colored(role(cx, "accentText")),
+					Content: fmt.Sprintf("%d", n),
+					Style:   core.Style{FontSize: tinySize, FontWeight: ui.Semibold, Color: core.ColorAccentText},
 				},
 			},
 		}
@@ -982,8 +979,7 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						ContentFunc: tr.PluginLoading,
-						Style:       core.Style{FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 					}
 				},
 			},
@@ -1005,8 +1001,7 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 			TestID:      "settings.breadcrumb.current",
 			ContentFunc: tr.WelcomePlugins,
 			MaxLines:    1,
-			Style:       core.Style{FontWeight: ui.Semibold, FlexShrink: core.NoShrink},
-			StyleFunc:   ui.Colored(role(cx, "strong")),
+			Style:       core.Style{FontWeight: ui.Semibold, FlexShrink: core.NoShrink, Color: core.ThemeColor("strong")},
 		}
 		var rightNodes []core.Node
 		if resetBtn != nil {
@@ -1124,7 +1119,7 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 				}
 			},
 			Children: []core.Node{
-				icons.View(chevron, 12, ui.Inherited),
+				icons.View(chevron, 12, nil),
 				core.Text{Content: title, MaxLines: 1, Style: core.Style{FontSize: labelSize, FontWeight: ui.Medium}},
 				core.Text{Content: fmt.Sprintf("%d", count), MaxLines: 1, Style: core.Style{FontSize: labelSize}},
 			},
@@ -1185,13 +1180,13 @@ func (w *workbench) pluginsSettingsView(cx *core.Scope, d *settingsDialog) core.
 			TestID: "settings.plugins.body",
 			Style:  fill.Merge(core.Style{BorderWidth: 0}),
 			Children: []core.Node{
-				core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink}, StyleFunc: ui.Filled(role(cx, "line"))},
+				core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink, Background: core.ThemeColor("line")}},
 				base.ResizablePanelGroup{
-					TestID:          "settings.plugins.split",
-					Axis:            axis,
-					Style:           fill,
-					HandleLabel:     tr.PluginResizePanes(),
-					HandleStyleFunc: ui.Filled(role(cx, "line")),
+					TestID:        "settings.plugins.split",
+					Axis:          axis,
+					Style:         fill,
+					HandleLabel:   tr.PluginResizePanes(),
+					HandleStyleOf: splitHandleStyle,
 					OnLayout: func(bounds core.Bounds) {
 						if axis == base.Vertical {
 							splitSize.Set(bounds.Size.Height)
@@ -1399,8 +1394,8 @@ func (w *workbench) pluginsInstalledListPane(
 								core.View{
 									Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 2},
 									Children: []core.Node{
-										core.Text{Content: ch.name, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "strong"))},
-										core.Text{ContentFunc: tr.PluginCategoryIconThemes, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+										core.Text{Content: ch.name, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}},
+										core.Text{ContentFunc: tr.PluginCategoryIconThemes, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 									},
 								},
 								ui.Button{
@@ -1445,8 +1440,7 @@ func (w *workbench) pluginsInstalledListPane(
 			listNodes = append(listNodes, core.Text{
 				TestID:      "settings.plugins.installed.empty",
 				ContentFunc: emptyMsg,
-				Style:       core.Style{Padding: core.Symmetric(10, 12)},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Padding: core.Symmetric(10, 12), Color: core.ColorTextMuted},
 			})
 		}
 
@@ -1460,7 +1454,7 @@ func (w *workbench) pluginsInstalledListPane(
 				Style:    row.Merge(core.Style{Padding: core.All(8), Gap: 6, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink}),
 				Children: []core.Node{w.pluginsSearchField(cx, "settings.plugins.installed.search", tr.PluginSearchInstalledPlaceholder, installedQuery)},
 			},
-			core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink, Background: core.ThemeColor("line")}},
 			core.Scroll{
 				TestID:   "settings.plugins.installed.list",
 				Style:    fill,
@@ -1491,10 +1485,9 @@ func (w *workbench) installedPluginRow(
 
 	var metaChildren []core.Node
 	metaChildren = append(metaChildren, core.Text{
-		Content:   publisher,
-		MaxLines:  1,
-		Style:     core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-		StyleFunc: ui.Colored(role(cx, "textMuted")),
+		Content:  publisher,
+		MaxLines: 1,
+		Style:    core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 	})
 	if ps.State.Source == plugins.SourceLinked {
 		metaChildren = append(metaChildren, pluginSmallTag(cx, tr.PluginLinkedTag(), "warning"))
@@ -1770,10 +1763,9 @@ func (w *workbench) pluginsMarketplaceListPane(
 		var listNodes []core.Node
 		if errText != "" {
 			listNodes = append(listNodes, core.Text{
-				TestID:    "settings.plugins.marketplace.error",
-				Content:   errText,
-				Style:     core.Style{Padding: core.Symmetric(8, 12), FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "danger")),
+				TestID:  "settings.plugins.marketplace.error",
+				Content: errText,
+				Style:   core.Style{Padding: core.Symmetric(8, 12), FontSize: labelSize, Color: core.ColorDanger},
 			})
 		}
 
@@ -1787,9 +1779,8 @@ func (w *workbench) pluginsMarketplaceListPane(
 			}
 			if note != "" {
 				listNodes = append(listNodes, core.Text{
-					Content:   note,
-					Style:     core.Style{Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}, FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					Content: note,
+					Style:   core.Style{Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}, FontSize: labelSize, Color: core.ColorTextMuted},
 				})
 			}
 			for _, item := range entries {
@@ -1818,8 +1809,7 @@ func (w *workbench) pluginsMarketplaceListPane(
 			if busy {
 				listNodes = append(listNodes, core.Text{
 					ContentFunc: tr.PluginLoading,
-					Style:       core.Style{Padding: core.Symmetric(10, 12)},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{Padding: core.Symmetric(10, 12), Color: core.ColorTextMuted},
 				})
 			} else {
 				msg := tr.PluginNoMarketplace
@@ -1830,7 +1820,7 @@ func (w *workbench) pluginsMarketplaceListPane(
 					core.Text{
 						TestID:      "settings.plugins.marketplace.empty",
 						ContentFunc: msg,
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{Color: core.ColorTextMuted},
 					},
 				}
 				if idx == nil {
@@ -1862,7 +1852,7 @@ func (w *workbench) pluginsMarketplaceListPane(
 					categoryPicker,
 				},
 			},
-			core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink, Background: core.ThemeColor("line")}},
 			core.Scroll{
 				TestID:   "settings.plugins.marketplace.list",
 				Style:    fill,
@@ -1907,10 +1897,9 @@ func (w *workbench) marketplacePluginRow(
 
 	var titleChildren []core.Node
 	titleChildren = append(titleChildren, core.Text{
-		Content:   rp.Name,
-		MaxLines:  1,
-		Style:     core.Style{FontWeight: ui.Semibold, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-		StyleFunc: ui.Colored(role(cx, "strong")),
+		Content:  rp.Name,
+		MaxLines: 1,
+		Style:    core.Style{FontWeight: ui.Semibold, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")},
 	})
 	if rp.Example {
 		titleChildren = append(titleChildren, pluginSmallTag(cx, tr.PluginExampleTag(), ""))
@@ -1922,16 +1911,15 @@ func (w *workbench) marketplacePluginRow(
 			Style: row.Merge(core.Style{Gap: 3, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink}),
 			Children: []core.Node{
 				icons.View(icons.Download, 12, role(cx, "textMuted")),
-				core.Text{Content: formatPluginDownloads(rp.Downloads), MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: formatPluginDownloads(rp.Downloads), MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			},
 		})
 	}
 	if !rp.Example {
 		metaChildren = append(metaChildren, core.Text{
-			Content:   pluginPublisherDisplay(idx, rp),
-			MaxLines:  1,
-			Style:     core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Content:  pluginPublisherDisplay(idx, rp),
+			MaxLines: 1,
+			Style:    core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 		})
 	}
 
@@ -1963,8 +1951,7 @@ func (w *workbench) marketplacePluginRow(
 		actionNode = core.Text{
 			ContentFunc: tr.PluginInstalled,
 			MaxLines:    1,
-			Style:       core.Style{FontSize: labelSize, Margin: core.Edges{Top: 14}, FlexShrink: core.NoShrink},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			Style:       core.Style{FontSize: labelSize, Margin: core.Edges{Top: 14}, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 		}
 	default:
 		label := tr.PluginInstall
@@ -2257,15 +2244,14 @@ func (w *workbench) pluginsInstalledDetailPane(
 			Style: row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter}),
 			Children: []core.Node{
 				icons.View(icons.Tag, 12, role(cx, "secondary")),
-				core.Text{Content: ps.State.ActiveVersion, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{Content: ps.State.ActiveVersion, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 			},
 		},
 	}
 	if publisher != "" {
 		metaRow = append(metaRow, core.Text{
-			Content:   publisher,
-			Style:     core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "link")),
+			Content: publisher,
+			Style:   core.Style{FontSize: labelSize, Color: core.ThemeColor("link")},
 		})
 	}
 
@@ -2281,7 +2267,7 @@ func (w *workbench) pluginsInstalledDetailPane(
 				core.View{
 					Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 5},
 					Children: []core.Node{
-						core.Text{Content: name, Style: core.Style{FontSize: 18, FontWeight: ui.Semibold, LineHeight: 23}, StyleFunc: ui.Colored(role(cx, "strong"))},
+						core.Text{Content: name, Style: core.Style{FontSize: 18, FontWeight: ui.Semibold, LineHeight: 23, Color: core.ThemeColor("strong")}},
 						core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, AlignItems: core.AlignCenter}), Children: metaRow},
 						core.View{Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter}), Children: badges},
 					},
@@ -2309,10 +2295,9 @@ func (w *workbench) pluginsInstalledDetailPane(
 			},
 			Children: []core.Node{
 				core.Text{
-					TestID:    "settings.plugins.installed.error",
-					Content:   ps.State.LastError,
-					Style:     core.Style{FontSize: labelSize, LineHeight: 17},
-					StyleFunc: ui.Colored(role(cx, "danger")),
+					TestID:  "settings.plugins.installed.error",
+					Content: ps.State.LastError,
+					Style:   core.Style{FontSize: labelSize, LineHeight: 17, Color: core.ColorDanger},
 				},
 			},
 		})
@@ -2483,7 +2468,7 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 			Style: row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter}),
 			Children: []core.Node{
 				icons.View(icons.Download, 12, role(cx, "secondary")),
-				core.Text{Content: formatPluginDownloads(rp.Downloads), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{Content: formatPluginDownloads(rp.Downloads), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 			},
 		})
 	}
@@ -2492,15 +2477,14 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 			Style: row.Merge(core.Style{Gap: 4, AlignItems: core.AlignCenter}),
 			Children: []core.Node{
 				icons.View(icons.Tag, 12, role(cx, "secondary")),
-				core.Text{Content: latest.Version, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{Content: latest.Version, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 			},
 		})
 	}
 	if pubName != "" {
 		metaRow = append(metaRow, core.Text{
-			Content:   pubName,
-			Style:     core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "link")),
+			Content: pubName,
+			Style:   core.Style{FontSize: labelSize, Color: core.ThemeColor("link")},
 		})
 	}
 
@@ -2563,7 +2547,7 @@ func (w *workbench) pluginsMarketplaceDetailPane(
 					core.View{
 						Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 5},
 						Children: []core.Node{
-							core.Text{Content: rp.Name, Style: core.Style{FontSize: 18, FontWeight: ui.Semibold, LineHeight: 23}, StyleFunc: ui.Colored(role(cx, "strong"))},
+							core.Text{Content: rp.Name, Style: core.Style{FontSize: 18, FontWeight: ui.Semibold, LineHeight: 23, Color: core.ThemeColor("strong")}},
 							core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, AlignItems: core.AlignCenter}), Children: metaRow},
 							core.View{Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap, AlignItems: core.AlignCenter}), Children: badges},
 						},
@@ -2708,8 +2692,7 @@ func pluginDetailSubTabs(
 			body = core.Text{
 				TestID:      "settings.plugins.detail.releaseNotes",
 				ContentFunc: tr.PluginNoReleaseNotes,
-				Style:       core.Style{Margin: core.Edges{Top: 10}},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{Margin: core.Edges{Top: 10}, Color: core.ColorTextMuted},
 			}
 		}
 	} else {
@@ -2724,7 +2707,7 @@ func pluginDetailSubTabs(
 				Style:    row.Merge(core.Style{Gap: 4}),
 				Children: []core.Node{tab("overview", "settings.plugins.detail.tab.overview", tr.PluginTabOverview), tab("whatsNew", "settings.plugins.detail.tab.whatsNew", tr.PluginTabWhatsNew)},
 			},
-			core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}},
 			body,
 		},
 	}
@@ -2843,7 +2826,7 @@ func pluginIconTileWithTestID(cx *core.Scope, testID, id, name string, size core
 			core.Text{
 				Content:   letter,
 				Style:     core.Style{FontSize: fontSize, FontWeight: ui.Semibold},
-				StyleFunc: ui.Colored(toneColor),
+				StyleFunc: func() core.Style { return core.Style{Color: toneColor()} },
 			},
 		},
 	}
@@ -2905,13 +2888,13 @@ type pluginFact struct {
 func pluginFactsGrid(cx *core.Scope, facts []pluginFact) core.Node {
 	var rows []core.Node
 	for _, f := range facts {
-		valColor := role(cx, "text")
+		valColor := core.ColorText
 		if f.link {
-			valColor = role(cx, "link")
+			valColor = core.ThemeColor("link")
 		} else if f.mono {
-			valColor = role(cx, "secondary")
+			valColor = core.ThemeColor("secondary")
 		}
-		valStyle := core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 18}
+		valStyle := core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 18, Color: valColor}
 		if f.mono {
 			valStyle.FontSize = labelSize
 		}
@@ -2919,14 +2902,12 @@ func pluginFactsGrid(cx *core.Scope, facts []pluginFact) core.Node {
 			Style: row.Merge(core.Style{Gap: 14, AlignItems: core.AlignStart}),
 			Children: []core.Node{
 				core.Text{
-					Content:   f.label,
-					Style:     core.Style{MinWidth: core.Pt(84), FlexShrink: core.NoShrink, FontSize: labelSize, LineHeight: 18},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					Content: f.label,
+					Style:   core.Style{MinWidth: core.Pt(84), FlexShrink: core.NoShrink, FontSize: labelSize, LineHeight: 18, Color: core.ColorTextMuted},
 				},
 				core.Text{
-					Content:   f.value,
-					Style:     valStyle,
-					StyleFunc: ui.Colored(valColor),
+					Content: f.value,
+					Style:   valStyle,
 				},
 			},
 		})
@@ -2940,23 +2921,21 @@ func pluginFactsGrid(cx *core.Scope, facts []pluginFact) core.Node {
 func pluginDetailCardSection(cx *core.Scope, title string, items []string, emptyText string, mono bool) core.Node {
 	children := []core.Node{
 		core.Text{
-			Role:      core.RoleHeader,
-			Content:   title,
-			Style:     core.Style{FontWeight: ui.Medium, Margin: core.Edges{Bottom: 4}},
-			StyleFunc: ui.Colored(role(cx, "strong")),
+			Role:    core.RoleHeader,
+			Content: title,
+			Style:   core.Style{FontWeight: ui.Medium, Margin: core.Edges{Bottom: 4}, Color: core.ThemeColor("strong")},
 		},
 	}
 	if len(items) == 0 {
 		children = append(children, core.Text{
-			Content:   emptyText,
-			Style:     core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Content: emptyText,
+			Style:   core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 		})
 	} else {
 		var rows []core.Node
 		for i, item := range items {
 			if i > 0 {
-				rows = append(rows, core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: ui.Filled(role(cx, "line"))})
+				rows = append(rows, core.View{Style: core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")}})
 			}
 			st := core.Style{LineHeight: 18}
 			if mono {
@@ -2965,7 +2944,7 @@ func pluginDetailCardSection(cx *core.Scope, title string, items []string, empty
 			rows = append(rows, core.View{
 				Style: row.Merge(core.Style{MinHeight: core.Pt(28), Padding: core.Symmetric(4, 10), AlignItems: core.AlignCenter}),
 				Children: []core.Node{
-					core.Text{Content: item, Style: st, StyleFunc: ui.Colored(role(cx, "secondary"))},
+					core.Text{Content: item, Style: st.Merge(core.Style{Color: core.ThemeColor("secondary")})},
 				},
 			})
 		}
@@ -2988,14 +2967,12 @@ func pluginEmptyDetailState(cx *core.Scope, testID, title, hint string) core.Nod
 		Children: []core.Node{
 			icons.View(icons.Plugin, 28, role(cx, "textMuted")),
 			core.Text{
-				Content:   title,
-				Style:     core.Style{FontWeight: ui.Semibold},
-				StyleFunc: ui.Colored(role(cx, "strong")),
+				Content: title,
+				Style:   core.Style{FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
 			},
 			core.Text{
-				Content:   hint,
-				Style:     core.Style{MaxWidth: core.Pt(360), FontSize: labelSize, LineHeight: 18, TextAlign: core.TextAlignCenter},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Content: hint,
+				Style:   core.Style{MaxWidth: core.Pt(360), FontSize: labelSize, LineHeight: 18, TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -3034,8 +3011,7 @@ func (w *workbench) pluginRepositoryDialog(
 				},
 				core.Text{
 					ContentFunc: tr.PluginRepositoryURLHint,
-					Style:       core.Style{FontSize: labelSize},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 				},
 			},
 		},
@@ -3124,7 +3100,7 @@ func (w *workbench) pluginInstallConfirmDialog(cx *core.Scope, tr locales.Messag
 					},
 					core.Text{Content: fmt.Sprintf("%s (%s) v%s — %s", c.name, c.pluginID, c.version, c.publisher), Style: core.Style{FontWeight: ui.Semibold}},
 					pluginDetailKV(cx, tr.PluginPermissionsLabel(), perms),
-					core.Text{ContentFunc: tr.PluginConfirmWarning, Style: core.Style{LineHeight: 18}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.PluginConfirmWarning, Style: core.Style{LineHeight: 18, Color: core.ColorTextMuted}},
 					core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd, Margin: core.Edges{Top: 4}}), Children: footer},
 				},
 			}
@@ -3155,9 +3131,8 @@ func pluginDetailKV(cx *core.Scope, key, value string) core.Node {
 		Style: row.Merge(core.Style{Gap: 8, AlignItems: core.AlignStart}),
 		Children: []core.Node{
 			core.Text{
-				Content:   key + ":",
-				Style:     core.Style{MinWidth: core.Pt(110), FlexShrink: core.NoShrink, FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Content: key + ":",
+				Style:   core.Style{MinWidth: core.Pt(110), FlexShrink: core.NoShrink, FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			core.Text{
 				Content: value,

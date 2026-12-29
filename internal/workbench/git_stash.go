@@ -146,7 +146,7 @@ func (w *workbench) gitStashDialogView(cx *core.Scope) core.Node {
 						return tr.GitCurrentBranch(head.Commit)
 					}
 					return ""
-				}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				}, Style: core.Style{Color: core.ColorTextMuted}},
 				notice(cx, "git-stash-error", d.tree.git.errorMessage),
 				body,
 			}}

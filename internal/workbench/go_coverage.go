@@ -319,15 +319,15 @@ func (w *workbench) emptyCoverageView(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	link := func(id string, label func() string) core.Node {
 		return base.Button{Role: core.RoleLink, LabelFunc: label,
-			Disabled:  func() bool { return w.menuAction(tr, id).Disabled },
-			OnPress:   func(core.PressEvent) { w.runAction(id) },
-			StyleFunc: ui.Colored(role(cx, "link")),
-			Children:  []core.Node{core.Text{ContentFunc: label, Style: core.Style{TextAlign: core.TextAlignCenter}}}}
+			Disabled: func() bool { return w.menuAction(tr, id).Disabled },
+			OnPress:  func(core.PressEvent) { w.runAction(id) },
+			Style:    core.Style{Color: core.ThemeColor("link")},
+			Children: []core.Node{core.Text{ContentFunc: label, Style: core.Style{TextAlign: core.TextAlignCenter}}}}
 	}
 	return core.View{TestID: "coverage.empty", Style: fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 		Children: []core.Node{
 			core.Text{ContentFunc: tr.NoCoverageData, Style: core.Style{FontWeight: ui.Semibold, TextAlign: core.TextAlignCenter}},
-			core.Text{ContentFunc: tr.CoverageEmptyHint, Style: core.Style{TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.CoverageEmptyHint, Style: core.Style{TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 			link(goCoverageID, tr.RunWithCoverage),
 			link(coverageImportID, tr.ImportCoverageFromCI),
 		}}

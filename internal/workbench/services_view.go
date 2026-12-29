@@ -1114,8 +1114,7 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 				Children: []core.Node{
 					core.Text{
 						ContentFunc: tr.ServicesNoServices,
-						Style:       core.Style{FontSize: bodySize},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: bodySize, Color: core.ColorTextMuted},
 					},
 				},
 			}
@@ -1476,7 +1475,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		if closable && onClose != nil {
 			closeBtn := iconButton(cx, testID+".close", tr.CloseTab, icons.Close, 14, onClose)
 			closeBtn.NoFocus = true
-			closeBtn.Children = []core.Node{icons.View(icons.Close, 10, ui.Inherited)}
+			closeBtn.Children = []core.Node{icons.View(icons.Close, 10, nil)}
 			children = append(children, closeBtn)
 		}
 		return base.Tab{
@@ -1680,8 +1679,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 					core.Text{
 						TestID:      "services.detail.empty.hint",
 						ContentFunc: tr.ServicesRunHint,
-						Style:       core.Style{FontSize: bodySize},
-						StyleFunc:   ui.Colored(role(cx, "textMuted")),
+						Style:       core.Style{FontSize: bodySize, Color: core.ColorTextMuted},
 					},
 				},
 			}

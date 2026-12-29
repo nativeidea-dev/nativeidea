@@ -59,7 +59,7 @@ func (w *workbench) gitComparisonView(cx *core.Scope, tree *projectTree, compari
 			base.Button{TestID: "git-compare.diff", Label: tr.ShowGitBranchDiff(), Style: row.Merge(core.Style{Padding: core.All(6), Gap: 6, CornerRadius: 4}),
 				StyleFunc: func() core.Style { return hoverStyle(cx) },
 				OnPress:   func(core.PressEvent) { w.openGitComparisonDiff(tree, comparison) },
-				Children:  []core.Node{icons.View(icons.Diff, 16, ui.Inherited), core.Text{Content: tr.ShowGitBranchDiff()}}},
+				Children:  []core.Node{icons.View(icons.Diff, 16, nil), core.Text{Content: tr.ShowGitBranchDiff()}}},
 		}},
 		base.ResizablePanelGroup{Axis: base.Vertical, Style: fill, HandleLabel: tr.ResizeGitBranchComparison(),
 			Panels: []base.ResizablePanel{
@@ -75,6 +75,7 @@ func (w *workbench) openGitComparisonDiff(tree *projectTree, comparison workspac
 		Key:   "git-comparison:" + tree.root.Path + ":" + comparison.Range(true),
 		Title: tr.GitCompareChanges(comparison.Branch, comparison.Current), Width: 960, Height: 640,
 	}, func(cx *core.Scope) core.Node {
+		w.applyAppearance(cx)
 		cx.Effect(func() { w.applyAppearance(cx) })
 		window, ctx := cx.CurrentWindow(), cx.Context()
 		go func() {
@@ -166,7 +167,7 @@ func (w *workbench) gitComparisonDiffView(cx *core.Scope, tree *projectTree, com
 							},
 							RenderItem: func(entry base.TreeEntry) core.Node {
 								return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-									w.fileIconView(cx, "", func() string { return entry.ID }, 14, ui.Inherited), core.Text{Content: entry.Label, MaxLines: 1},
+									w.fileIconView(cx, "", func() string { return entry.ID }, 14, nil), core.Text{Content: entry.Label, MaxLines: 1},
 								}}
 							}},
 					}},

@@ -3,7 +3,6 @@ package workbench
 import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -94,8 +93,7 @@ func (w *workbench) systemSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			return check
 		}
 		return core.View{Style: core.Style{Gap: 3, MaxWidth: core.Pct(100)}, Children: []core.Node{
-			check, core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			check, core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}, Color: core.ColorTextMuted}},
 		}}
 	}
 	directory := func() string { return d.system.Get().directory }
@@ -132,8 +130,7 @@ func (w *workbench) systemSettingsView(cx *core.Scope, d *settingsDialog) core.N
 						StyleFunc: func() core.Style { return settingsFieldStyle(cx) }},
 					iconButton(cx, "settings.system.browse", tr.BrowseDirectory, icons.OpenFolder, 24, browse),
 				}},
-				core.Text{ContentFunc: tr.SettingsDefaultDirectoryHint, Style: core.Style{FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SettingsDefaultDirectoryHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			}}),
 		settingsSectionTitle(cx, tr.SettingsFiles),
 		settingsFileSaveFields(cx, d.system),
@@ -153,13 +150,12 @@ func (w *workbench) systemSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		labeledField(194, tr.SettingsHistoryDays, settingsInteger(cx, "settings.system.historyDays", tr.SettingsHistoryDays, 1, 365,
 			func() int { return d.system.Get().history.Days }, func(days int) {
 				d.system.Update(func(p systemPreferences) systemPreferences { p.history.Days = days; return p })
-			}, nil), core.Text{ContentFunc: tr.SettingsWorkingDays, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
-		core.Text{ContentFunc: tr.SettingsHistoryDaysHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 206}},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, nil), core.Text{ContentFunc: tr.SettingsWorkingDays, Style: core.Style{Color: core.ColorTextMuted}}),
+		core.Text{ContentFunc: tr.SettingsHistoryDaysHint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 206}, Color: core.ColorTextMuted}},
 		labeledField(194, tr.SettingsHistorySize, settingsInteger(cx, "settings.system.historySize", tr.SettingsHistorySize, 16, 16384,
 			func() int { return d.system.Get().history.Megabytes }, func(size int) {
 				d.system.Update(func(p systemPreferences) systemPreferences { p.history.Megabytes = size; return p })
-			}, nil), core.Text{Content: "MB", StyleFunc: ui.Colored(role(cx, "textMuted"))}),
+			}, nil), core.Text{Content: "MB", Style: core.Style{Color: core.ColorTextMuted}}),
 		settingsSectionTitle(cx, tr.SettingsExit),
 		exitToggle("closeWithoutWelcome", tr.SettingsCloseWithoutWelcome, tr.SettingsCloseWithoutWelcomeHint,
 			func(p *exitPreferences) *bool { return &p.CloseWithoutWelcome }),
@@ -193,8 +189,7 @@ func settingsOpenProjectField(cx *core.Scope, draft *core.Signal[systemPreferenc
 						return core.Style{BorderColor: p.Colors["checkboxBorder"]}
 					},
 					Children: []core.Node{core.Show{When: checked, Then: func(cx *core.Scope) core.Node {
-						return core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3},
-							StyleFunc: ui.Filled(role(cx, "accentText"))}
+						return core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: core.ColorAccentText}}
 					}}},
 				},
 				core.Text{ContentFunc: option.label},

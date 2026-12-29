@@ -46,7 +46,9 @@ func (w *workbench) openSettingsWindow(d *settingsDialog) *core.Window {
 		cx.SetTheme(w.cx.Theme())
 		icons.ProvideFileIconTheme(cx, w.fileIconTheme)
 		cx.SetSubtreeAppearance(core.AppearanceSystem)
-		cx.Effect(func() { previewSettingsAppearance(cx, d.appearance.Get(), w.mergedUIThemes(d.uiThemes.Get()), d.uiThemePlugins.Get()) })
+		cx.Effect(func() {
+			previewSettingsAppearance(cx, d.appearance.Get(), w.mergedUIThemes(d.uiThemes.Get()), d.uiThemePlugins.Get())
+		})
 		contrast := core.NewMemo(cx, func() bool { return d.appearance.Get().contrastScrollbars })
 		cx.Effect(func() { applyScrollbarContrast(cx, contrast.Get(), true) })
 		cx.Effect(func() {
@@ -60,8 +62,8 @@ func (w *workbench) openSettingsWindow(d *settingsDialog) *core.Window {
 			return settingsFontStyle(d.appearance.Get()).Merge(core.Style{Background: p.Colors["dialog"], Color: p.Text}).Merge(w.zoomStyle(cx))
 		}, Children: []core.Node{
 			w.titlebar(cx, core.Text{Role: core.RoleHeader, ContentFunc: func() string { return locales.Settings(cx) },
-				Style:     core.Style{Margin: core.Edges{Left: 6}, FontWeight: ui.Semibold},
-				StyleFunc: ui.Colored(role(cx, "strong"))}),
+				Style: core.Style{Margin: core.Edges{Left: 6}, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
+			}),
 			w.settingsForm(cx, d, close),
 		}}
 	})

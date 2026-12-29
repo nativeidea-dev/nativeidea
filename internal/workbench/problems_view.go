@@ -241,14 +241,14 @@ func (w *workbench) problemsHeader(cx *core.Scope, tree *projectTree, path func(
 				core.Text{ContentFunc: label},
 				core.Show{When: func() bool { return showFile && path() != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{TestID: "problems.filename", ContentFunc: func() string { return filepath.Base(path()) },
-						MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(188), Margin: core.Edges{Left: 4}},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(188), Margin: core.Edges{Left: 4}, Color: core.ColorTextMuted},
+					}
 				}},
 				core.Show{When: func() bool { return count() > 0 },
 					Then: func(cx *core.Scope) core.Node {
 						return core.Text{TestID: id + ".count", ContentFunc: func() string {
 							return strconv.Itoa(count())
-						}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						}, Style: core.Style{Color: core.ColorTextMuted}}
 					}},
 			}}
 	}
@@ -304,7 +304,7 @@ func (w *workbench) problemsHeader(cx *core.Scope, tree *projectTree, path func(
 					core.Show{When: overflow, Then: func(cx *core.Scope) core.Node {
 						more := iconButton(cx, "problems.hidden-tabs", tr.ProblemsHiddenTabs, icons.ChevronDown, 20, nil)
 						more.Style = more.Style.Merge(core.Style{FlexShrink: core.NoShrink, Margin: core.Symmetric(0, 4)})
-						more.Children = []core.Node{icons.View(icons.ChevronDown, 10, ui.Inherited)}
+						more.Children = []core.Node{icons.View(icons.ChevronDown, 10, nil)}
 						return contextMenuButton(more, func() []contextMenuItem {
 							project := pane.wholeProject.Get()
 							tsActive := pane.tsTab.Get()
@@ -321,11 +321,12 @@ func (w *workbench) problemsHeader(cx *core.Scope, tree *projectTree, path func(
 				if e.Clicks == 2 {
 					w.toggleDockMaximize(tree, problemsPaneID)
 				}
-			}, OnMouseDown: w.withMouseKeymap(func(e core.MouseButtonEvent) {
+			}, OnMouseDown: w.withMouseKeymap(nil), OnAuxClick: func(e core.AuxClickEvent) {
 				if e.Button == core.MouseButtonMiddle {
+					e.StopPropagation()
 					w.hideDock(tree, problemsPaneID)
 				}
-			})},
+			}},
 			core.View{Style: row.Merge(core.Style{FlexShrink: core.NoShrink, Gap: 2}), StyleFunc: func() core.Style {
 				if hovered() || w.pane.Get() == problemsPaneID || optionsOpen.Get() {
 					return core.Style{}

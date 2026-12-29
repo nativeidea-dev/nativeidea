@@ -93,7 +93,7 @@ func (w *workbench) recentRemovalView(cx *core.Scope) core.Node {
 	buttonBar := core.View{Style: row.Merge(core.Style{Gap: 12, Wrap: core.Wrap, JustifyContent: core.JustifyEnd,
 		Padding: core.Edges{Top: 16, Left: 24, Right: 24, Bottom: 20}}), Children: buttons}
 	mark := core.View{Style: center.Merge(core.Style{Width: core.Pt(32), Height: core.Pt(32), FlexShrink: core.NoShrink}), Children: []core.Node{
-		core.View{Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 14}, StyleFunc: ui.Filled(role(cx, "info")),
+		core.View{Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 14, Background: core.ThemeColor("info")},
 			Children: []core.Node{icons.View(icons.MessageQuestion, 28, role(cx, "accentText"))}},
 	}}
 	body := core.Scroll{Style: core.Style{FlexShrink: core.Shrink(1), MinHeight: core.Pt(0)}, Children: []core.Node{

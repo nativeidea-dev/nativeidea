@@ -232,7 +232,7 @@ func (w *workbench) fileAndCodeTemplatesSettingsView(cx *core.Scope, d *settings
 		core.View{TestID: "settings.fileAndCodeTemplates.scheme.row", Style: row.Merge(core.Style{Gap: 12, AlignItems: core.AlignCenter, Wrap: core.Wrap}), Children: []core.Node{
 			settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsFileAndCodeTemplatesScheme)), scheme,
 			core.Show{When: func() bool { return d.fileAndCodeTemplates.Get().Scheme == fileandcodetemplates.SchemeProject }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesProjectOnly, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesProjectOnly, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 			}},
 		}},
 		tabs,
@@ -289,7 +289,7 @@ func (w *workbench) fileAndCodeTemplatesFilesTab(cx *core.Scope, d *settingsDial
 				}
 				return core.Style{Hover: &core.Style{Background: p.Colors["treeHover"]}}
 			},
-			Children: []core.Node{check, icons.View(fileAndCodeTemplatesIcon(template), 14, ui.Inherited),
+			Children: []core.Node{check, icons.View(fileAndCodeTemplatesIcon(template), 14, nil),
 				core.Text{Content: template.Name, MaxLines: 1, Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1)}}},
 		})
 	}
@@ -327,7 +327,7 @@ func (w *workbench) fileAndCodeTemplatesFilesTab(cx *core.Scope, d *settingsDial
 		editor = w.fileAndCodeTemplatesEditor(cx, d, *selected, preferences)
 	} else {
 		editor = core.View{Style: center.Merge(core.Style{FlexGrow: 1, Padding: core.All(20)}), Children: []core.Node{
-			core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesSelect, Style: core.Style{Color: core.ColorTextMuted}},
 		}}
 	}
 	return fileAndCodeTemplatesSplit(cx, tr.SettingsFileAndCodeTemplatesResizePanes, toolbar, list, editor)
@@ -580,8 +580,8 @@ func (w *workbench) fileAndCodeTemplatesIncludeEditor(cx *core.Scope, d *setting
 		body,
 		core.View{Style: core.Style{Gap: 5, Padding: core.Edges{Top: 8}, Borders: core.Edges{Top: 1}},
 			StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }, Children: []core.Node{
-				core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesIncludeHint, Style: core.Style{FontSize: labelSize, LineHeight: 18}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-				core.Text{Content: "#parse(\"" + include.Name + "\")", Style: core.Style{FontFamily: codeFont, FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesIncludeHint, Style: core.Style{FontSize: labelSize, LineHeight: 18, Color: core.ColorTextMuted}},
+				core.Text{Content: "#parse(\"" + include.Name + "\")", Style: core.Style{FontFamily: codeFont, FontSize: 12, Color: core.ColorTextMuted}},
 			}},
 	}
 	if builtin && hasIncludeOverride(preferences, include.Name) {
@@ -631,7 +631,7 @@ func (w *workbench) fileAndCodeTemplatesCodeTab(cx *core.Scope, d *settingsDialo
 		fields := make([]core.Node, 0, 5)
 		if selected.Description != "" {
 			fields = append(fields, core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-				core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesUsedBy, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesUsedBy, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				core.Text{Content: selected.Description, Style: core.Style{FontSize: labelSize}},
 			}})
 		}
@@ -648,8 +648,8 @@ func (w *workbench) fileAndCodeTemplatesCodeTab(cx *core.Scope, d *settingsDialo
 		fields = append(fields, body,
 			core.View{Style: core.Style{Gap: 5, Padding: core.Edges{Top: 8}, Borders: core.Edges{Top: 1}},
 				StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }, Children: []core.Node{
-					core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesCodeHint, Style: core.Style{FontSize: labelSize, LineHeight: 18}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-					core.Text{Content: "#parse(\"" + selected.Name + "\")", Style: core.Style{FontFamily: codeFont, FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesCodeHint, Style: core.Style{FontSize: labelSize, LineHeight: 18, Color: core.ColorTextMuted}},
+					core.Text{Content: "#parse(\"" + selected.Name + "\")", Style: core.Style{FontFamily: codeFont, FontSize: 12, Color: core.ColorTextMuted}},
 				}})
 		if hasCodeOverride(preferences, selected.Name) {
 			fields = append(fields, core.View{Style: row.Merge(core.Style{JustifyContent: core.JustifyEnd}), Children: []core.Node{
@@ -695,20 +695,20 @@ func fragmentListItem(cx *core.Scope, id, name string, active func() bool, modif
 			}
 			return core.Style{Hover: &core.Style{Background: p.Colors["treeHover"]}}
 		},
-		Children: []core.Node{icons.View(icons.File("file"), 14, ui.Inherited), core.Text{Content: name, MaxLines: 1,
+		Children: []core.Node{icons.View(icons.File("file"), 14, nil), core.Text{Content: name, MaxLines: 1,
 			Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1)}}},
 	}
 }
 
 func emptyTemplateEditor(cx *core.Scope, label func() string) core.Node {
 	return core.View{Style: center.Merge(core.Style{FlexGrow: 1, Padding: core.All(20)}), Children: []core.Node{
-		core.Text{ContentFunc: label, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: label, Style: core.Style{Color: core.ColorTextMuted}},
 	}}
 }
 
 func fileAndCodeTemplatesNotes(cx *core.Scope, tr locales.Messages) core.Node {
 	code := func(value string) core.Node {
-		return core.Text{Content: value, Style: core.Style{FontFamily: codeFont, FontSize: 11}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{Content: value, Style: core.Style{FontFamily: codeFont, FontSize: 11, Color: core.ColorTextMuted}}
 	}
 	return core.View{TestID: "settings.fileAndCodeTemplates.notes", Style: core.Style{Gap: 4, Padding: core.Edges{Top: 8}, Borders: core.Edges{Top: 1}},
 		StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }, Children: []core.Node{
@@ -716,8 +716,7 @@ func fileAndCodeTemplatesNotes(cx *core.Scope, tr locales.Messages) core.Node {
 				code("$NAME$"), code("$PACKAGE$"), code("$FILE_NAME$"), code("$PROJECT_NAME$"), code("$USER$"), code("$DATE$"), code("$TIME$"), code("$YEAR$")}},
 			core.View{Style: row.Merge(core.Style{Gap: 5, Wrap: core.Wrap}), Children: []core.Node{code("$END$"), core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesCaretHint},
 				code("#parse(\"File Header\")"), core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesParseHint}}},
-			core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesPackageHint, Style: core.Style{FontSize: labelSize, LineHeight: 18},
-				StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsFileAndCodeTemplatesPackageHint, Style: core.Style{FontSize: labelSize, LineHeight: 18, Color: core.ColorTextMuted}},
 		}}
 }
 

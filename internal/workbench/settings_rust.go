@@ -4,7 +4,6 @@ import (
 	"maps"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -187,8 +186,7 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 			}}
 	}
 	description := func(id string, label func() string) core.Node {
-		return core.Text{TestID: "settings.rust." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{TestID: "settings.rust." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), Color: core.ColorTextMuted}}
 	}
 	pathRow := func(id string, label, placeholder, browseTitle func() string, file bool,
 		get func(workspace.RustSettings) string, set func(*workspace.RustSettings, string), extra ...core.Node) core.Node {
@@ -252,7 +250,7 @@ func (w *workbench) rustSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 					return core.Text{TestID: "settings.rust.hint", ContentFunc: func() string {
 						h := hint.Get()
 						return tr.SettingsRustHintPinned(h.Channel, h.Source)
-					}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 				}},
 			}}),
 		settingsRow(tr.SettingsRustStandardLibrary,

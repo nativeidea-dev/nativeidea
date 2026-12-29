@@ -13,9 +13,9 @@ func (w *workbench) editorGeneralMouse(cx *core.Scope, b *buffer, node core.Node
 		return text
 	}
 	wheelKeymap := w.keymapWheelHandler(cx, w.pane.Get)
-	text.OnWheel = func(event core.WheelEvent) {
+	text.OnWheel = func(event core.WheelEvent) bool {
 		if wheelKeymap(event) {
-			return
+			return true
 		}
 		prefs := w.currentEditorGeneral.Get()
 		delta := markdownWheelDelta(cx.Env().OS(), event)
@@ -24,18 +24,10 @@ func (w *workbench) editorGeneralMouse(cx *core.Scope, b *buffer, node core.Node
 			zoom = event.Modifiers.Platform
 		}
 		if !zoom || !prefs.WheelZoom {
-			offset := b.ref.ScrollOffset()
-			offset.Y += delta
-			if cx.Env().OS() == core.OSMacOS {
-				offset.X -= event.Delta.X
-			} else {
-				offset.X += event.Delta.X
-			}
-			b.ref.SetScrollOffset(offset)
-			return
+			return false
 		}
 		if delta == 0 || b.composing.Get() {
-			return
+			return true
 		}
 		step := 1
 		if delta > 0 {
@@ -55,6 +47,7 @@ func (w *workbench) editorGeneralMouse(cx *core.Scope, b *buffer, node core.Node
 		if focused {
 			w.cx.Post(w.focusActiveEditor)
 		}
+		return true
 	}
 	return text
 }

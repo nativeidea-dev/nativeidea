@@ -9,7 +9,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -329,7 +328,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			values := items()
 			if len(values) == 0 {
-				return core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsRunTargetsEmpty, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsRunTargetsEmpty, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 			}
 			rows := make([]core.Node, 0, len(values))
 			for at := range values {
@@ -342,8 +341,8 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 						return core.Style{Hover: &core.Style{Background: role(cx, "treeHover")()}, AriaSelected: &core.Style{Background: role(cx, "selection")()}}
 					}, Children: []core.Node{
 						core.View{Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1)}, Children: []core.Node{
-							core.Text{ContentFunc: func() string { return values[position].Name }, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "strong"))},
-							core.Text{ContentFunc: func() string { return targetSummary(values[position]) }, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: func() string { return values[position].Name }, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}},
+							core.Text{ContentFunc: func() string { return targetSummary(values[position]) }, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 						}},
 					}})
 			}
@@ -384,7 +383,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 		var control core.Node = input
 		if hint != nil {
 			control = core.View{Style: core.Style{Gap: 3}, Children: []core.Node{input,
-				core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+				core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}}}}
 		}
 		return settingsLanguageRow(settingsLabel(cx, settingsLabelWithColon(cx, label)), control)
 	}
@@ -421,7 +420,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 	form := core.Dynamic(func(cx *core.Scope) core.Node {
 		target, ok := current()
 		if !ok {
-			return core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter}), Children: []core.Node{core.Text{ContentFunc: tr.SettingsRunTargetsSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+			return core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter}), Children: []core.Node{core.Text{ContentFunc: tr.SettingsRunTargetsSelect, Style: core.Style{Color: core.ColorTextMuted}}}}
 		}
 		fields := []core.Node{
 			settingsSectionTitle(cx, tr.SettingsRunTargetsTargetSettings),
@@ -467,8 +466,8 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 			sshProjectField := settingsLanguageRow(settingsLabel(cx, settingsLabelWithColon(cx, tr.SettingsRunTargetsProjectFolder)),
 				core.View{Style: core.Style{Gap: 3}, Children: []core.Node{
 					sshProjectInput,
-					core.Text{ContentFunc: tr.SettingsRunTargetsProjectFolderHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-					core.Text{TestID: prefix + "projectFolder.remoteNote", ContentFunc: tr.SettingsRunTargetsSSHRemotePathNote, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.SettingsRunTargetsProjectFolderHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}},
+					core.Text{TestID: prefix + "projectFolder.remoteNote", ContentFunc: tr.SettingsRunTargetsSSHRemotePathNote, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}},
 				}})
 			fields = append(fields,
 				labeledField(142, settingsLabelWithColon(cx, tr.SettingsRunTargetsSSHProfile), profilePicker),
@@ -494,8 +493,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 						TestID:      prefix + "wslDistro.error",
 						Role:        core.RoleStatus,
 						ContentFunc: tr.SettingsRunTargetsWSLDistroInvalid,
-						Style:       core.Style{FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "danger")),
+						Style:       core.Style{FontSize: labelSize, Color: core.ColorDanger},
 					}
 				},
 			}
@@ -510,7 +508,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 			)
 		} else {
 			fields = append(fields, core.Text{ContentFunc: tr.SettingsRunTargetsDockerContextHint,
-				Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}})
 			fields = append(fields, textField("dockerConnection", tr.SettingsRunTargetsDockerConnection,
 				tr.SettingsRunTargetsDockerConnectionPlaceholder,
 				func(target runTarget) string { return target.DockerConnection }, func(target *runTarget, value string) { target.DockerConnection = value }))
@@ -542,7 +540,7 @@ func (w *workbench) runTargetsSettingsView(cx *core.Scope, d *settingsDialog) co
 		}
 		fields = append(fields,
 			settingsSectionTitle(cx, tr.SettingsRunTargetsInterpreters),
-			core.Text{ContentFunc: tr.SettingsRunTargetsInterpretersHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsRunTargetsInterpretersHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			textField("python", tr.SettingsRunTargetsPython, func() string { return "python3" }, func(target runTarget) string { return target.Python }, func(target *runTarget, value string) { target.Python = value }),
 			textField("node", tr.SettingsRunTargetsNode, func() string { return "node" }, func(target runTarget) string { return target.Node }, func(target *runTarget, value string) { target.Node = value }),
 			textField("java", tr.SettingsRunTargetsJava, func() string { return "java" }, func(target runTarget) string { return target.Java }, func(target *runTarget, value string) { target.Java = value }),

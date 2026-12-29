@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
 func gitReferenceDialogStyle(cx *core.Scope, width core.Points) core.Style {
@@ -57,8 +56,7 @@ func gitIntegrationFlags(cx *core.Scope, id, label string, flags []string) core.
 	}
 	var chips []core.Node
 	for _, flag := range flags {
-		chips = append(chips, core.Text{Content: flag, Style: gitChipStyle(),
-			StyleFunc: ui.Filled(role(cx, "inactiveRow"))})
+		chips = append(chips, core.Text{Content: flag, Style: gitChipStyle().Merge(core.Style{Background: core.ThemeColor("inactiveRow")})})
 	}
 	return core.View{TestID: id, Role: core.RoleGroup, Label: label, Style: row.Merge(core.Style{Gap: 5, Wrap: core.Wrap}), Children: chips}
 }

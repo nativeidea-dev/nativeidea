@@ -951,8 +951,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			Children: []core.Node{
 				core.Text{
 					ContentFunc: tr.ServicesNoServices,
-					Style:       core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted},
 				},
 			},
 		},
@@ -1448,9 +1447,8 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 							icons.View(entry.icon, 14, nil),
 							core.Text{Content: entry.label, MaxLines: 1, Style: fill},
 							core.Text{
-								Content:   entry.id,
-								Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-								StyleFunc: ui.Colored(role(listScope, "textMuted")),
+								Content: entry.id,
+								Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted},
 							},
 						},
 					})
@@ -1468,7 +1466,7 @@ func (w *workbench) servicesAddTypeDialog(cx *core.Scope, tree *projectTree) cor
 			dialog.Children = []core.Node{
 				core.View{Style: core.Style{Padding: core.All(16), Gap: 10}, Children: []core.Node{
 					core.Text{Role: core.RoleHeader, ContentFunc: tr.ServicesConfigureTypesTitle, Style: core.Style{FontWeight: ui.Semibold}},
-					core.Text{ContentFunc: tr.ServicesConfigureTypesHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(dialogScope, "textMuted"))},
+					core.Text{ContentFunc: tr.ServicesConfigureTypesHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 					core.Input{
 						TestID:          "services.add-type.search",
 						Role:            core.RoleSearchField,

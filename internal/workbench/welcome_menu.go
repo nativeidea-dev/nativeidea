@@ -64,7 +64,7 @@ func (w *workbench) aboutDialog(cx *core.Scope) core.Node {
 		}
 		if version := w.appVersion; version != "" {
 			info = append(info, core.Text{TestID: "about.version", Content: version, MaxLines: 1,
-				Style: core.Style{LineHeight: 18}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				Style: core.Style{LineHeight: 18, Color: core.ColorTextMuted}})
 		}
 		dialog.Children = []core.Node{
 			centeredDialogTitle(cx, tr.WelcomeAbout, closeDialog, nil),
@@ -323,7 +323,7 @@ func welcomeCheckMenuItem(cx *core.Scope, label func() string, checked func() bo
 					return icons.View(icons.Check, 13, role(cx, "icon"))
 				}},
 			}},
-			core.Text{ContentFunc: label, Style: fill, StyleFunc: ui.Colored(role(cx, "strong")), MaxLines: 1},
+			core.Text{ContentFunc: label, Style: fill.Merge(core.Style{Color: core.ThemeColor("strong")}), MaxLines: 1},
 		},
 	}
 }
@@ -355,10 +355,10 @@ var welcomeMenuRow = row.Merge(core.Style{
 func welcomeMenuContent(cx *core.Scope, label func() string, icon glyph, textTint, iconTint func() core.Color, shortcut string) []core.Node {
 	content := []core.Node{core.View{Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}),
 		Children: []core.Node{icons.View(icon, 14, iconTint)}},
-		core.Text{ContentFunc: label, Style: fill, StyleFunc: ui.Colored(textTint), MaxLines: 1}}
+		core.Text{ContentFunc: label, Style: fill, StyleFunc: func() core.Style { return core.Style{Color: textTint()} }, MaxLines: 1}}
 	if shortcut != "" {
 		content = append(content, core.Text{Content: cx.KeyLabel(shortcut), MaxLines: 1,
-			Style: core.Style{FontFamily: "system-ui", Margin: core.Edges{Left: 12}}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			Style: core.Style{FontFamily: "system-ui", Margin: core.Edges{Left: 12}, Color: core.ColorTextMuted}})
 	}
 	return content
 }
@@ -380,5 +380,5 @@ func welcomeMenuItem(cx *core.Scope, label func() string, icon glyph, shortcut s
 }
 
 func welcomeMenuSeparator(cx *core.Scope) core.Node {
-	return base.MenuSeparator{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(3, 14)}, StyleFunc: ui.Filled(role(cx, "popupBorder"))}
+	return base.MenuSeparator{Style: core.Style{Height: core.Pt(1), Margin: core.Symmetric(3, 14), Background: core.ThemeColor("popupBorder")}}
 }

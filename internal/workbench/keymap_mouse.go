@@ -195,11 +195,12 @@ func (w *workbench) keymapWheelHandler(cx *core.Scope, pane func() string) func(
 	}
 }
 
-func (w *workbench) withWheelKeymap(cx *core.Scope, next func(core.WheelEvent)) func(core.WheelEvent) {
+func (w *workbench) withWheelKeymap(cx *core.Scope, next func(core.WheelEvent) bool) func(core.WheelEvent) bool {
 	handle := w.keymapWheelHandler(cx, w.pane.Get)
-	return func(event core.WheelEvent) {
-		if !handle(event) && next != nil {
-			next(event)
+	return func(event core.WheelEvent) bool {
+		if handle(event) {
+			return true
 		}
+		return next != nil && next(event)
 	}
 }

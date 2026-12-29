@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/updates"
@@ -53,8 +52,7 @@ func (w *workbench) downloadMirrorsSettingsView(cx *core.Scope, d *settingsDialo
 		StyleFunc: func() core.Style { return settingsFieldStyle(cx) }}
 	hint := core.View{Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 6, MaxWidth: core.Pct(100)}), Children: []core.Node{
 		core.View{Style: core.Style{Padding: core.Edges{Top: 2}, FlexShrink: core.NoShrink}, Children: []core.Node{icons.View(icons.Info, 14, role(cx, "textMuted"))}},
-		core.Text{ContentFunc: tr.SettingsDownloadMirrorHint, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 17},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsDownloadMirrorHint, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 17, Color: core.ColorTextMuted}},
 	}}
 	control := core.View{Style: core.Style{Direction: core.Column, AlignItems: core.AlignStart, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 6},
 		Children: []core.Node{input, hint}}

@@ -3,13 +3,12 @@ package workbench
 import (
 	"context"
 
-	"github.com/nsgo-dev/nsgo/base"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 )
 
 type gitIntegrationDialog struct {
@@ -104,6 +103,6 @@ func (w *workbench) gitIntegrationOptions(cx *core.Scope, id string, busy func()
 	return popupButton(base.Button{TestID: id, Label: label, Disabled: busy,
 		Style:     row.Merge(core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), Gap: 5, CornerRadius: 4}),
 		StyleFunc: func() core.Style { return hoverStyle(cx).Merge(core.Style{Color: cx.Palette().Text}) },
-		Children:  []core.Node{core.Text{Content: label}, icons.View(icons.ChevronDown, 12, ui.Inherited)},
+		Children:  []core.Node{core.Text{Content: label}, icons.View(icons.ChevronDown, 12, nil)},
 	}, items)
 }

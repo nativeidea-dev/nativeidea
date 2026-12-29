@@ -7,7 +7,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/merge"
@@ -25,7 +24,7 @@ func (w *workbench) gitConflictBanner(cx *core.Scope, tab *buffer) core.Node {
 			Style:     row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, Padding: core.Symmetric(4, 8)}),
 			StyleFunc: func() core.Style { return core.Style{Background: role(cx, "warning")().Faded(.13)} },
 			Children: []core.Node{
-				icons.View(icons.Warning, 16, ui.Inherited),
+				icons.View(icons.Warning, 16, nil),
 				core.Text{Content: tr.GitFileConflict()},
 				core.View{Style: fill},
 				base.Button{TestID: "git-conflict-banner.resolve", Label: tr.GitResolveConflicts(), Disabled: tree.git.busy.Get,

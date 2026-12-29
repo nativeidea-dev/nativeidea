@@ -2,9 +2,9 @@ package workbench
 
 import (
 	"encoding/base64"
+	"github.com/nativeidea-dev/nativeidea/internal/viewer"
 	"math"
 	"mime"
-	"github.com/nativeidea-dev/nativeidea/internal/viewer"
 	"net/url"
 	"strings"
 
@@ -100,20 +100,17 @@ func (w *workbench) markdownImageViewport(cx *core.Scope, m *markdownState, imag
 			return style
 		},
 		OnLayout: func(bounds core.Bounds) { viewport.Set(bounds.Size) },
-		OnWheel: w.withWheelKeymap(cx, func(e core.WheelEvent) {
+		OnWheel: w.withWheelKeymap(cx, func(e core.WheelEvent) bool {
+			if !(e.Modifiers.Platform || e.Modifiers.Control) {
+				return false
+			}
 			dy := markdownWheelDelta(cx.Env().OS(), e)
 			if dy == 0 {
-				return
+				return true
 			}
-			if e.Modifiers.Platform || e.Modifiers.Control {
-				current := view.Get()
-				view.Set(current.zoomAt(current.Zoom*markdownAssetZoom(dy), e.Position))
-			} else if limit, ok := m.previewScrollLimit(); ok {
-				next := min(max(0, m.offset.Y+dy), limit)
-				if next != m.offset.Y {
-					m.scroll.ScrollTo(core.Point{Y: next}, false)
-				}
-			}
+			current := view.Get()
+			view.Set(current.zoomAt(current.Zoom*markdownAssetZoom(dy), e.Position))
+			return true
 		}),
 		OnPan: func(e core.PanEvent) {
 			switch e.Phase {

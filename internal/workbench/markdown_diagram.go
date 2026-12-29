@@ -134,11 +134,13 @@ func expandedDiagramViewport(cx *core.Scope, drawing core.Node) core.Node {
 				fit()
 			}
 		},
-		OnWheel: func(e core.WheelEvent) {
+		OnWheel: func(e core.WheelEvent) bool {
 			if e.Modifiers.Platform || e.Modifiers.Control {
 				delta := markdownWheelDelta(cx.Env().OS(), e)
 				state.zoomAt(state.view.Get().Zoom*markdownAssetZoom(delta), e.Position)
+				return true
 			}
+			return false
 		},
 		OnPan: func(e core.PanEvent) {
 			switch e.Phase {

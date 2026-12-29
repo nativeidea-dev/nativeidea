@@ -117,7 +117,8 @@ func (w *workbench) applyEditorGeneral(d *settingsDialog) error {
 			return false
 		}
 		path := b.path.Get()
-		return before.layout(path) != after.layout(path) || before.WheelZoom != after.WheelZoom
+		// Soft wrap updates in place via editor.Editor.SoftWrapFunc without remounting.
+		return before.layout(path).BeyondEnd != after.layout(path).BeyondEnd || before.WheelZoom != after.WheelZoom
 	})
 	d.refocusEditor = w.active.Get() != nil
 	return nil

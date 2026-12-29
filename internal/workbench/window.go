@@ -72,7 +72,7 @@ func startupViewWithLaunchOptions(cx, owner *core.Scope, takePendingOpen func() 
 	})
 	return core.Show{When: ready.Get, Then: func(*core.Scope) core.Node { return w.view() },
 		Else: func(cx *core.Scope) core.Node {
-			return core.View{Style: fill.Merge(center), StyleFunc: ui.Filled(role(cx, "surface")),
+			return core.View{Style: fill.Merge(center).Merge(core.Style{Background: core.ColorSurface}),
 				OnLayout: w.markWindowPresented,
 				Children: []core.Node{w.busySpinner(cx, 16, locales.For(cx).Loading)}}
 		}}
@@ -338,8 +338,8 @@ func (w *workbench) projectShell(cx *core.Scope) core.Node {
 				}
 			}, Else: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "project-window-title", ContentFunc: func() string { return w.documentWindowTitle(cx) },
-					MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)},
-					StyleFunc: ui.Colored(role(cx, "strong"))}
+					MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1), Color: core.ThemeColor("strong")},
+				}
 			}},
 		),
 		w.projectTabBar(cx),
@@ -386,8 +386,8 @@ func (w *workbench) projectTabBody(cx *core.Scope, tree *projectTree) core.Node 
 		core.Show{When: func() bool {
 			return w.chromePreferences.Get().Navigation == navigationAtTop && !w.focusedViewMode()
 		}, Then: func(cx *core.Scope) core.Node {
-			return core.View{Style: row.Merge(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 12)}),
-				StyleFunc: ui.Colored(role(cx, "textMuted")), Children: []core.Node{w.projectBreadcrumbs(cx, tree)}}
+			return core.View{Style: row.Merge(core.Style{Height: core.Pt(26), Padding: core.Symmetric(0, 12), Color: core.ColorTextMuted}),
+				Children: []core.Node{w.projectBreadcrumbs(cx, tree)}}
 		}},
 		w.restrictedBanner(cx, tree),
 		w.dockFrame(cx, tree),
@@ -404,7 +404,7 @@ func (w *workbench) projectTabBody(cx *core.Scope, tree *projectTree) core.Node 
 func notice(cx *core.Scope, id string, message *core.Signal[string]) core.Node {
 	return core.Show{When: func() bool { return message.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 		return core.View{Role: core.RoleAlert, Style: core.Style{Padding: core.Symmetric(4, 12)},
-			Children: []core.Node{core.Text{TestID: id, ContentFunc: message.Get, StyleFunc: ui.Colored(role(cx, "danger"))}}}
+			Children: []core.Node{core.Text{TestID: id, ContentFunc: message.Get, Style: core.Style{Color: core.ColorDanger}}}}
 	}}
 }
 

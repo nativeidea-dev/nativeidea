@@ -12853,737 +12853,11541 @@ var keyOfText = [numTexts]string{
 	"servicesExportConsole",
 }
 
-// textsEn are the messages without arguments in en.
-var textsEn = i18n.NewTexts("ProjectBehaviorAppearanceSort ByCompact Middle PackagesAlways Select Opened FileShow Root PathsExternal LibrariesGo ModulesNameSort Folders FirstSelect Opened FileExpand SelectedCollapse AllOpen a Markdown file first.Markdown Editor LayoutEditor OnlyEditor and PreviewPreview OnlySide by sideStackedMarkdown previewResize Markdown previewCopy CodeFocus the Markdown preview.Increase Font SizeDecrease Font SizeReset Font SizeFull screenDownload imageSave Diagram as SVGOpen a text file first.Open an image first.Open a large text file or an SVG image first.read-onlyWritableThe file exceeds the viewer size limit.Zoom InZoom OutImage viewerThe image is still loading.Remote images are not loadedActual SizeFit Zoom to WindowShow ChessboardOpen as TextHex viewLarge fileBinary fileDecoded textOpen Folder…This folder is empty.FileEditWindowHelpDouble-click a file or select it and press Enter.Code editorSaveSave AllSaving…SavedUnsavedKeep EditingDiscard ChangesThis editor opens UTF-8 text files.Select a regular file. Symbolic links and special files cannot be edited.Permission denied.File or folder no longer exists.The file changed on disk. Your edits are still in the editor.The file or folder changed on disk.Reload from DiskReload All from DiskSynchronize External Changes on ActivationSave a CopyProjectsCustomizeWelcome to NativeIDEACreate a project, open a folder from disk or clone a repository from version control.\nYou can also drop a folder onto this window.PluginsIntelliJ (macOS)IntelliJ (Windows/Linux)Remote DevelopmentKeymapConfigure…Keymap…Install Plugin from Disk…Keymap ReferenceShow Log in FinderShow Log in ExplorerShow Log in FilesCheck for Updates…ManageAbout NativeIDEAProject actionsMore ActionsNew FileOpen FileNew ProjectClone RepositoryOpen a folderDrop a folder to open it as a project, or files to edit themOpen in New WindowCopy PathReveal in FinderShow in File ManagerRemove Recent ProjectRemove from Recent Projects…Remove from Recent ProjectsRemoveNew Group…New Project GroupRename Group…Rename Project GroupGroup name:Move to GroupRemove GroupLightEditUntitledThis file is already open.StartupReopen last project on startupColor themeSync with OSAccent colorBlueTealPurpleOrangeAccessibilityIDE fontIDE font sizeAll settings…Group actionsNew Project Group…Open Project…Change Project Color…Change Project Icon…Reset Project IconA project icon is an SVG or PNG image.Project ColorCustom colour hexReset to DefaultYellowOliveCyanRoseVioletGreenOpenViewTool WindowsRight tool windowsMore Tool WindowsMove More Tool Windows ButtonHide All Tool WindowsRestore Tool WindowsHide Active Tool WindowJump to Last Tool WindowHideMove ToMove to LeftMove to RightLeft TopLeft BottomRight TopRight BottomBottom LeftBottom RightResize side tool windowResize tool window splitResize tool window barResize right tool window barProject TrustSecurityTrust and Open Project?Trust ProjectTrust FolderRevoke TrustThe project is already trusted.Restricted Mode: project commands and tools are disabled.Preview in Restricted ModeDon't OpenLoading, running or building a project may execute potentially malicious code from its build scripts.If you don't trust the source, preview the project in Restricted Mode, where project commands and tools can't run.Could not save the project trust decision.Trust decisions are saved in your user data and take effect immediately.Trusted projectsRestricted projectsTrusted locationsAdd Trusted LocationRemove LocationActive Tool WindowFocus a tool window first.Tool Window OptionsView ModeDock PinnedDock UnpinnedUndockHide Side Tool WindowsMaximize Tool WindowRestore Tool Window SizeMaximizeRestore SizeFocus EditorResizeStretch to LeftStretch to RightStretch to TopStretch to BottomTool Window LayoutsSave Current Layout as…Save Changes in Current LayoutRestore Tool Window LayoutRestore Current LayoutRestore Default LayoutRename Tool Window Layout…Delete Tool Window Layout…RestoreSave ChangesDeleteLayout nameEnter a layout name.A layout with this name exists.Save a tool window layout first.Restore a saved tool window layout first.NotificationsNo notificationsTimelineClear allDon't show again1 file committedAppearanceThemeIslands LightIslands DarkHigh ContrastSolarized LightSolarized DarkFollow SystemCompact ModeClose ProjectCloseEditor TabsTab placementNoneShow tabs inOne row, and if tabs don't fit:If tabs don't fitScroll the tabs panelSqueeze tabsMultiple rowsShow pinned tabs in a separate rowShow file iconShow file extensionShow directory for non-unique file namesMark modified (*)Show full path on mouse hoverClose button positionTab OrderSort tabs alphabeticallyOpen new tabs at the endOpening PolicyEnable preview tabClosing PolicyTab limitWhen the tab limit is reachedClose non-modified files firstClose least recently used filesWhen the current tab is closed, activateThe tab on the leftThe tab on the rightMost recently opened tabConfigure Editor Tabs…Clear searchBreadcrumbsShow breadcrumbs:The project path is always shown in the status bar navigation bar.Breadcrumb placementShow breadcrumbs for:Code breadcrumbsCode FoldingShow code folding outlineFolding outline visibilityOn hoverAlwaysFold by default:File headerImportsDocumentation commentsShort Go error guards and case clausesGutter IconsShow gutter iconsConfigure Gutter Icons…Run configurations and testsImplemented and overridden declarationsImplementing and overriding methodsColor previewSmart KeysHome moves caret to first non-whitespace characterInsert paired brackets (), [], {}Also pairs <> for generics where the syntax says a type starts.Insert pair quoteUse \"CamelHumps\" words⌥← / ⌥→ and ⌥⌫ stop at humps of camelCase names.Surround selection on typing quote or braceJump outside closing bracket/quote with TabMove ';' typed before ')' to the end of the statementIn foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.Simultaneous <tag></tag> editingEnterSmart indentInsert documentation comment stubUnindent on BackspaceTo proper indent positionTo nearest indent positionReformat on pasteNoneIndent BlockIndent Each LineEscape text on paste in string literalsRich-Text CopyCopy as rich text by defaultCopied code keeps the editor's syntax colors and font when pasted into documents and mail.CopyPasteCopy as Plain TextCopy as Rich TextHighlight on Caret MovementUsages of element at caretMatched braceOccurrences of selected textQuick DocumentationDocumentationNo documentationNo documentation foundBackForwardEdit SourceShow in Documentation Tool WindowHierarchyCall HierarchyType HierarchyCallersCalleesSupertypesSubtypesLoading hierarchy…RefreshNo hierarchy information is available at this symbol.Go files changed during the request. Refresh the hierarchy.Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy hereNo entries found.Hierarchy actionsrecursiveAnalyze CodeDuplicatesLocate Duplicates…Locate DuplicatesWhole projectModule or directoryCurrent fileUncommitted filesMinimum sizetokensAnonymize variables, fields, methods and typesAnonymize literalsDuplicate groupsAnalysing…StopStoppedNo duplicates foundRun Code › Analyze Code › Locate Duplicates… to find copied codeShow quick documentation on hoverTooltip delayError HighlightingNext error action goes to high priority problems onlyNext Highlighted ErrorPrevious Highlighted ErrorNo problems in this fileResize Editor GroupsSplit RightTab ActionsSplit DownSplit and Move RightSplit and Move DownMove to Opposite GroupOpen in Opposite GroupChange Splitter OrientationUnsplitUnsplit AllGo to Next SplitterGo to Previous SplitterClose TabClose Other TabsClose All TabsClose Unmodified TabsClose All Read-Only TabsAdd BookmarkMore Run/DebugOpen InProject ViewRename File…Close All but PinnedClose Tabs to the LeftClose Tabs to the RightReopen Closed TabPin TabUnpin TabPin / Unpin TabSelect Next TabSelect Previous TabEnable Preview TabKeep Tab OpenCopy Path/Reference…Absolute PathFile NamePath From Content RootExpand or Collapse FolderLoading…Recent ProjectsNo matching projectsSearch projectsMixedNavigateBackForwardNo location in this direction.Find Action…FindBookmarksToggle BookmarkToggle Bookmark with MnemonicShow All Bookmarks…Next BookmarkPrevious BookmarkNo bookmarksRemove BookmarkRecent FilesRecent LocationsFilter bookmarksFilter recent filesFilter recent locationsChanged onlyNew Project…Clone Repository…Empty ProjectStatic WebsiteRubySearchSearch generatorsGeneratorsAn empty folder to add files to.Name:Location:Module path:AutomaticProject LocationCreate Git repositoryEnter a project nameThe name contains characters a folder name cannot haveEnter an absolute directory pathA folder with this name already exists and is not emptyResize New ProjectOutputPreparing project folderRunning go mod initWriting filesCreating Git repositoryRepository URLCreateCloneClone RepositoryGitHubVersion control:GitURL:https://github.com/user/repository.gitDirectory:Browse…Directory to Clone IntoRecent repository URLsClone depthShallow clone with a history truncated tocommitsCloning…Resize Clone RepositoryClone sourceEnter a repository URLThe URL must not contain spacesInvalid repository URLChoose a directoryThe directory must be an absolute pathEnter a positive number of commitsSearch repositoriesRepositoriesLoading repositories…GitHub CLI is not installedGitHub repositories are listed with the gh command line tool. Install it, then run gh auth login.Install gh…Not logged in to GitHubRun gh auth login in a terminal, then retry.Could not reach GitHubRetryforkarchivedNo repositoriesNo matching repositoriesNewFile…Directory…Move to TrashSelect a file or folder in Project.A file or folder already has that name.RefactorRename…RenameRename toEnter a different Go identifier.No refactoring to undo.Undo RefactoringA file changed after preview. Review the rename again.GitBranches…Git BranchesBranchesRecentLocalRemoteTagsNew Tag…TagRepository:Select repositoryCurrent branch:Detached HEADTag name:ForceCommit:Message:An optional message creates an annotated tagCreate TagInvalid tag nameThe tag changed. Review the tag and confirm Force again.Enter the name of new tag:CreatePush TagDeleteRestoreDelete on RemoteDelete on RemotesCopy Revision NumberCherry-PickRevert CommitCherry-pick failedRevert failedMerge commits require a mainline parentNew Branch…Create New BranchNew branch nameCheckout branchCheckoutCheckout as Detached HEADDeleteInvalid branch nameNo matching branchesA Git operation is in progress.The selected reference changed. Reopen Git Branches and try again.Local ChangesLogShow Git LogShow History for FileShow HistoryCompare with CurrentCompare With…Compare WithCompare with ClipboardFrom ClipboardThe comparison source changed. Review the updated differences.DiffCollapse Unchanged FragmentsAccept Left SideAccept Right SideContents are identicalNo differenceseditableViewerIgnore WhitespaceDo not ignoreTrim whitespacesIgnore whitespacesIgnore whitespaces and empty linesHighlightingHighlight wordsHighlight linesDo not highlightUse Soft WrapsSynchronize ScrollingAlign ChangesRefreshRevert ChangeMaximize EditorShow Diff in New WindowShow Diff in Editor TabShow Branch DiffResize branch comparison panesNo differences between the revisionsCompareShow Diff with Working TreeSelect a revision to compare with the working tree.Jump to SourceSwap SidesWorking TreeGit Checkout ProblemCheckout would overwrite local changes. Review the files before continuing.Smart CheckoutSmart Checkout stashes your changes and restores them after checkout.Force CheckoutDiscard all tracked local changes in this repository and check out the selected branch.Don't CheckoutLocal changes have changed. Review the updated files.Text or hashCommitsChanged filesIssue NavigationIssue navigationIssue IDIssue LinkIssue navigation links actionsIssue navigation linksEditNo issue navigation linksMatches of an Issue ID regular expression in commit messages (Git log, commit details) become links; $0 is the whole match, $1… the groups.Add patternAdd JIRA PatternAdd YouTrack PatternAdd GitHub PatternNo matching commitsLoad MoreResize Git LogWorktreesWorktrees…New Worktree…No worktreesOpen in New WindowLock WorktreeUnlock WorktreeRemove WorktreeThe worktree changed. Refresh the list and try again.Close the worktree window before removing it.NameLocationChoose Worktree LocationStarting pointCheck outCreate a new branchCheck out an existing branchRun setup scriptSetup executableArgumentsRuns in the new worktree directory with explicit arguments (no shell). Requires a trusted project.Project is in Restricted Mode. Trust the project before running worktree setup scripts.Check quoted arguments for the setup script.Running worktree setup script…Worktree created and setup script finishedWorktree created, setup script cancelledUncommitted ChangesStashUnstash ChangesStash Changes…Unstash Changes…MessageKeep indexInclude untracked filesStashesNo stashesShow ChangesDrop StashThe selected stash moved or changed. Select it again.As new branchPop StashReinstate indexApply StashCreate BranchResolve Conflicts…ConflictsMerge ConflictsConflicted filesUnresolvedResolvedNo merge conflicts1 file with conflictsAll conflicts resolvedAccept YoursAccept TheirsMerge…The conflict changed on disk or in the index. Reload it to review the current versions.Binary file. Choose which version to keep.Your versionTheir versionResultBasePrevious ChangeNext ChangeApply Non-Conflicting Changes from the Left SideApply All Non-Conflicting ChangesApply Non-Conflicting Changes from the Right SideResolve Simple ConflictsRevert Conflict ResolutionCompare ContentsAutomatically Apply Non-Conflicting ChangesAll changes processedAll changes have been processed.Save changes and finish merging1 change left1 conflictResize merge panesApplyIgnore ChangeUnresolved ChangesMark ResolvedThe result was changed. Discard the changes and take this version as it is?Discard ChangesCancel MergeExit without applying the changes made in the result?ExitReload the current versions and discard changes made in the result?Already rebased commitsYour uncommitted changesChanges from StashRevert ResolvedRevert Resolved FilesResolved conflicts reopenedRevertUnstash has unresolved conflictsMerge…MergeBranch to mergeSelect branchModify optionsMerge options-m (commit message)Merge failedLocal Changes Prevent MergeMerge would overwrite the local changes in these files.View Files…Merge is ready to commitSquash merge is ready to commitRebase…RebaseInteractively Rebase from Here…Rebase planStart RebasingInteractive rebase completedMove commit upMove commit downAt least one commit must be kept.The first kept commit cannot be squashed into a previous commit.The first kept commit cannot be fixed up into a previous commit.A reworded commit needs a message.PickRewordStop to EditSquashFixupFixup (Replace)Fixup (Edit)DropUpstreamNew baseOld baseSwitch to branchBranch to rebaseRebase optionsReview Resolved Conflicts…Accept and FinishAbort MergeContinue RebaseAbort RebaseSkip CommitContinue Cherry-PickAbort Cherry-PickContinue RevertAbort RevertContinue Applying PatchesAbort Applying PatchesThis Git operation is unavailable.Resolve the conflicts before continuing.Skip the current commit and continue the rebase?Git operation abortedGit operation completedFile has unresolved merge conflictsUnresolved merge conflict markerAccept Yours (Conflict at Caret)Accept Theirs (Conflict at Caret)Accept Both (Conflict at Caret)Next Conflict MarkerPrevious Conflict MarkerThe caret is not inside a conflictManage Remotes…Git RemotesRemotesNo remotesRemoteNameURLDefine RemoteAdd Remote…Edit RemoteEdit Remote…Remove RemoteInvalid remote nameEnter the remote URLThe remote changed. Review its current name and URL.FetchFetch completedFetch remote branchesPull…PullNo remotes are configured. Add one with Git › Manage Remotes….BranchOptionsUpdate Project…Update ProjectUpdate typeUpdate type:The current branch has no tracked branch.Merge incoming changes into the current branchRebase the current branch on top of incoming changesUncommitted changes are stashed before the update and restored afterwards.Don't show againProject updatedPush…Push CommitsPushForce PushTarget branchRemote branchesNo commits to pushSet upstreamPush tags:Select a local branch to push.Enter a valid target branch name.No matching remote branchesCancel OperationCancelling…Fetching from remote…Updating project…Set upstreamUncommitted changes are stashed before pulling and restored afterwards.Pull (Merge)Pull (Rebase)Fetch and ReviewShow StashesShow Three-Side DiffStaged (index)Local VersionSave StagedSave Local VersionRevert ChangeNo differencesClose Staging DiffDiscard the edits made in the staging diff?Three-side staging is available for text files.Resize staging panesReset to the Remote BranchReset HEAD…Reset Current Branch to Here…Git ResetResetReset typeReset type:To commit:SoftMixedHardKeepKeep the working files and stage the differences for commit.Keep the working files and leave the differences unstaged.Replace tracked files with the selected commit. Local changes will be lost.Restore files from the selected commit and preserve local changes.Reset the current branch to the selected commit and update the working tree and index according to the selected mode.The current revision changed. Review the reset and try again.Version ControlGitHubAutomatically mark opened files as viewedChangelistsCreate changelists for conflicted cherry-picks and revertsConfirmationAsk for confirmation to drop commitsApplicable to GitDrop CommitDrop CommitsDropAll selected commits must be on the current branch.At least one commit of the branch must be kept.Check out a branch before dropping commits.When patch is createdAskNoShowShow in FinderShow in ExplorerShow in FilesPatch file created successfully. Show it in Finder?Patch file created successfully. Show it in Explorer?Patch file created successfully. Show it in Files?Don't ask againLimit history torowsWhen files are createdWhen files are deletedAdd silentlyRemove silentlyDo not addDo not removeHighlight directories that contain modified files in the Project treeOpen diff as editor tabWhen off, diffs you open (changes, history, Compare) show in a separate window.Path to Git executableAuto-detectedTestSelect an absolute path or open a trusted project to test a relative path.Recursively clone submodulesShow branch and incoming/outgoing commits in the Project viewConsoleShow Git ConsoleGit consoleClear AllGit commands run by the IDE appear here.Select a file to preview its changes1 fileView OptionsGroup ByDirectoryStaging StateShow Unversioned Files SeparatelyShow Diff PreviewOpen Diff on Double-ClickSelect Opened FileRollback ChangesRollbackPrevious DifferenceNext DifferenceSide-by-side ViewerUnified Viewer1 differenceSoft Wrap(does not exist)Select a commit to view changesBranch or tagBranchesHide BranchesLocalRemoteHEAD (Current Branch)No local changesApplies to all projects.Commit works on the Git index: stage and unstage changes instead of checking them. Change lists are not used. Only for the non-modal commit interface.Warn if CRLF line separators are about to be committedWarn when committing in detached HEAD or during rebaseWarn when committing files larger thanWarn when committing files with names that might cause issues on other systemsMBSign-off commitAdds a Signed-off-by trailer by default; it can still be switched per commit in Commit Options.On empty cherry-pickSkip commitCreate empty commitCherry-pick completedPushShow Push dialog for Commit and PushShow Push dialog only when committing to protected branchesProtected branchesForce push is not allowed to these branches. Separate patterns with ; (wildcards * and ? are supported).UpdateUpdate methodMergeRebaseFetch tagsAutoSyncAlwaysNeverFollow Git configDelete local tags missing on remoteFetch all remote tagsDisable automatic tag fetchingCompare stashed changes when showing a diffWith the local version of a fileWith the parent commitCombine stashes and shelves in one tabStashes and ShelvesResize stashes and shelvesAdd File to GitRemove File from GitAddRemoveDo you want to add the following file to Git?Do you want to remove the following file from Git?Use non-modal commit interfaceWhen off, Local Changes and Stash are tabs of the Git tool window and Commit opens a dialog.Commit ChangesCommit and Push…Resize Commit OptionsInclude changes in the commit by defaultClear initial commit messageCommit Message InspectionsBlank line between subject and bodyLimit subject lineLimit body lineShow right marginWrap when typing reaches right marginSubject line lengthMissing blank line between subject and bodyAdd blank lineCommit ChecksCheck TODOAnalyze codeReports errors and warnings from language servers.Could not analyze the selected code1 error1 warning and ReviewCode AnalysisLooks for TODO and FIXME in added lines.Run advanced checks after commitRuns code analysis and TODO checks in the background after a local commit. Commit and Push checks them first.Commit OptionsAdvanced Commit ChecksConfigureConfigure TODO FilterRun Commit ChecksRerun Commit ChecksRunning commit checks…Commit checks passedCould not run commit checksCommit AnywayReview TODOs1 TODO item found in the changed lines1 TODO item in committed changesCould not check 1 fileCommit TODOsCommitted TODOsShow options before UpdateResizeShelfShow ShelfShelve Changes…Shelve ChangesUnshelve…UnshelveUnshelve SilentlyUnshelve ChangesChangelist:No shelved changesNo changes to shelveShelve SilentlyUncommitted changesFiles to shelveFiles to unshelveRemove successfully applied files from the shelfDelete Shelved ChangesRename ShelfThe shelf or its selected files changed. Review them again.Resize shelf panelsPatchCreate Patch…Create PatchCreate Patch from Shelved Changes…Copy as Patch to ClipboardApply Patch…Apply PatchApply Patch from Clipboard…ClipboardPatch filePatch filesPatch destinationSave to fileCopy to clipboardPatch encodingChoose the encoding used by this patch.Build, Execution, DeploymentCompilerOpen Build tool windowAutomatic and explicit builds. Run/Debug before-launch builds stay hidden until they fail.Focus Build tool windowWhen Build opens, whether it takes keyboard focus from the editor.Only on errorsCMakeCMake profilesNo CMake profiles. Click + to add one.Profile settingsNameBuild typeGeneratorCMake defaultCMake argumentsQuote arguments containing spaces.Build directoryBuild argumentsArguments go to cmake --build. Use -- before native build tool options.Environment variablesEnvironment variable nameEnvironment variable valueConfigure CMake projectBuild CMake projectOpen a CMake project to use this action.GradleGradle user home~/.gradleSets GRADLE_USER_HOME. Empty uses Gradle's default.Select Gradle User Home DirectoryBuild and RunBuild and run usingGradleNativeIDEAGradle runtimeDistributionUses the project's Gradle wrapper when present.Uses bin/gradle from the selected Gradle home.Gradle wrapperLocal installationGradle homeGradle installation directorySelect Gradle Home DirectoryGradle JVMProject JDKJDK used for Gradle tasks. An explicit JAVA_HOME in a run configuration takes precedence.Select JDK Home DirectoryMavenBuildAlways update snapshotsChecks remote repositories for newer SNAPSHOT dependencies on every Maven run. Passed as -U.Thread count4, 2CPassed as -T for parallel multi-module builds. Use a number (4) or a core multiplier (2C, 2.5C). Empty runs Maven serially.Maven does not accept this thread count. The setting is ignored and Maven runs serially. Use a number (4) or a core multiplier (2C, 2.5C).EnvironmentMaven home pathMaven wrapper, else mvn on PATHSelect Maven Home DirectoryRuns Maven goals and run configurations. A chosen home takes precedence over the project's mvnw.User settings file~/.m2/settings.xmlSelect Maven settings.xmlPassed as -s to configure mirrors, servers and proxies.Local repositoryFrom settings.xml, else ~/.m2/repositorySelect Local RepositoryPassed as -Dmaven.repo.local.Toolchains file~/.m2/toolchains.xmlSelect Maven toolchains.xmlPassed as -t to select JDKs used by Maven toolchains.RunnerJREUse Project JDKSelect JDK Home DirectoryJDK used to run Maven. An explicit JAVA_HOME in a run configuration takes precedence.Active profilesdev,integrationComma-separated Maven profiles passed as -P. A run configuration's own -P replaces these profiles.Use Maven Daemon (mvnd)Uses mvnd for Maven run configurations. Maven home and mvnw are bypassed. Requires Java 17 or later.Maven Daemon home pathMVND_HOME, else mvnd on PATHSelect Maven Daemon Home DirectoryLeave empty to use MVND_HOME or mvnd on PATH.DebuggerSelect Debug Adapter ExecutableClearShow debug window on breakpoint hitFocus application on breakpointHide debug window on process terminationHotSwapReload classes after compilationReload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds.AlwaysAskNeverJavaScriptDebug a dev server's page in the browserDebugging a script that starts Vite, Next.js or another dev server also opens its page in Chrome or Edge with the debugger attached.FlutterHot reload on saveSaving a Dart file of a running Flutter debug session reloads the app, unless the file has errors.BreakpointsAllow placing breakpoints in any fileOtherwise line breakpoints can only be set in files of languages that have a debugger.Show inlay Run to Cursor popupBuilt-in ServerPortStarting loopback port for the built-in server (falls back to consecutive ports if already in use).C/C++GDB executableRequires GDB 14 or newer. Leave blank for automatic discovery.LLDB DAP executableLeave blank for automatic discovery.AutoBreakpoints can't be placed in this fileEnable Settings › Build, Execution, Deployment › Debugger › Allow placing breakpoints in any file.Data ViewsSort values alphabeticallyEvaluate watches while the program runsWhere the debugger can do it without suspending (JavaScript). A watch with side effects runs again on each refresh.Show values inlineValues of local variables are shown after the lines that use them while suspended.Show value tooltip on mouse hoverHovering a variable while suspended evaluates it in the selected frame.Value tooltip delay (ms)Show value tooltip on code selectionSteppingDo not step into library scriptsPython: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.Python DebuggerAttach to subprocess automatically while debuggingGevent compatibleEnable when debugging code that uses gevent monkey-patching.Run/DebugConfirm rerun with process terminationConfirm closing a tab with a running processShow Run/Debug window when a process is startedMake configurations pinned by defaultA finished pinned tab stays open: a later run opens a new tab instead of taking its place.Time limit for Run/Debug process terminationAfter a configuration's stop command, the process gets this long to exit before it is interrupted. Press Stop again to kill a process that doesn't exit.Expand valueConsoleBehaviorUse soft wraps in consoleConsole bufferOverride console cycle buffer sizeBuffer sizeOlder output is discarded when the buffer limit is reached.EncodingDefault encodingEncoding used to decode output from processes started by Run configurations.Fold console lines that containConsecutive matching lines collapse into one expandable row.Expand folded linesCollapse folded linesFold Lines Like ThisAdd patternRemoveLog colorsColour log lines by levelERROR, WARN, INFO, DEBUG and TRACE lines use their configured colors.ErrorWarningInfoDebugTraceRedYellowGreenCyanMagentaFile EncodingsGlobal EncodingDecodes files outside the project that are not valid UTF-8.Project EncodingEncoding of new files and project files that are not valid UTF-8 and have no BOM.Properties Files (*.properties)Default encoding for properties filesTransparent native-to-ascii conversionCreate FilesCreate UTF-8 fileswith NO BOMwith BOMwith BOM under Windows, with no BOM otherwiseA charset in .editorconfig takes precedence. Change one file's encoding from the status bar.File EncodingChange File EncodingReloadConvertAdd UTF-8 BOMRemove UTF-8 BOMFile Encodings Settings…Cannot change the UTF-8 BOMBase directoryChoose Base DirectoryReverse patchCreatePatch sourceRepositoryTarget changelistEnable staging areaChangelists are available when the staging area is disabled.New Changelist…Edit Changelist…Move to Another Changelist…New ChangelistEdit ChangelistMove Changes to Another ChangelistName:Comment:Set activeOKChoose changelistNewThe changelist changed. Reopen it to edit the current version.Set Active ChangelistDelete ChangelistDeleteCommit File…Could not add new patch files to GitPatch appliedPatch copied to the clipboardNo changes in the patchNo changesNo changes to include1 fileInclude all filesChange Directory PathsMap Directory…Choose Directory…Select Base File…Remove Leading DirectoryRemove All Leading DirectoriesRestore Leading DirectoryRestore All Leading DirectoriesReset Path MappingMultiple patch files map to the same destination.Does not apply cleanlyCannot apply to this file1 file will be merged. Conflicts open in the merge tool.Compare Previous FileCompare Next FileLocal VersionPatched VersionChoose a path inside the repository.CommitCommit…Show DiffStageUnstageRefresh GitSelect a Git change first.No Git repository at the project root.The index changed. Review the current staged changes.The commit was created. Git could not update the index for the committed files.The file or index changed. Review the updated diff.Stage ChangeUnstage ChangeSpecify commit messageSelect files to commit.Stage changes in the Git tool window.Staged ChangesUnstaged ChangesChangesUnversioned FilesResize Git diffCommit messageDebugToggle Line BreakpointResume ProgramStep OverStep IntoStep OutPause the debugger first.PausedBuilding debug target…Threads & VariablesConsoleResize debugger panelsFramesVariablesPause ProgramShow Execution PointRun to CursorForce Run to CursorForce Step OverForce Step IntoSmart Step IntoReset FrameDump ThreadsMoreNot debuggingDebug sessionsDebugger actionsView BreakpointsMute BreakpointsUnmute BreakpointsEvaluate expressionEvaluate Expression…EvaluateExpression to evaluate in the selected framePress Enter to evaluateExpressionExpression historyResultFinishedVariables are available while suspended.Focus On BreakpointDebug viewsShow All FramesHide Library FramesCopy StackThreadAdd to WatchesWatchesRemove WatchConsole actionsClear ConsoleSession finishedEvaluate in the debug consoleDebug console inputRemove BreakpointNo breakpointsBuildBuild ProjectBuild ModuleRebuild ProjectBuild ArtifactsStop BuildBuild in progressRebuild LastNo build outputBuild the project to see compiler messages hereResize build outputFinishedRunRun AnythingRun Anything…Command lineRun a command, configuration or goalRun Anything entriesTab to complete, Enter to runClear HistoryRecentRun ConfigurationsPackage ExecutablesPackage ScriptsCoverageRun with CoverageImport a Coverage Report…Coverage ReportShow CoverageHide CoverageRun with coverage or import a report first.No coverage dataRun a configuration with coverage to see which lines its tests execute.Import a report collected in CI from diskElementLine, %Branch, %RunRun Go TestsRun sessionsChoose how to run your codeClick the Run icon in the editor gutterSelect Run from the Run menuLaunch arun configurationRun actionsFind…Find in consoleRun console outputScroll to EndSoft-WrapClear AllProcess Is RunningStop the running process for this configuration and rerun it?Stop and RerunRerun Failed TestsTerminate ProcessStopRerunRun a configuration first.No process is running.Edit Configurations…Select Run/Debug Configuration…Select Debug Configuration…Run/Debug ConfigurationsSearch configurationsSearch typesSearch configuration typesCurrent FilePinnedRecentHold Shift to Debug, F4 to editHold Shift to Run, F4 to edittestGo BuildGo TestApplicationBunCompoundDjango testsDocker ComposeDocker ImageDockerfile.NET Projectdotnet testFlutterGo RemoteGodotAttach to GodotGradleJUnitJAR ApplicationJavaScript DebugMavenAttach to Node.jsnpmPHP Remote Debug (Xdebug)PHPUnitProgramPythonPython Remote Debug (debugpy)pytestRakeRSpecRemote JVM DebugRubyShell ScriptSpring BootTomcat ServerUnity EditorDockerServersThis debug configuration needs an adapter that is not available in NativeIDEA yet.This configuration can only be debugged.Correct the invalid configuration fields before starting it.HostPortLocal rootRemote rootExecutableConfigurationsAdd at least one configuration to this compound.Attaching to a Unity Editor requires a Unity debugger adapter, which is not available yet.Add New ConfigurationRemove ConfigurationCopy ConfigurationCreate New FolderNew FolderMove to FolderMove UpMove DownEdit configuration templates…TemplatesBack to configurationsNew configurations of this type start with these values.No run configurations added.Select a run configuration to editUnnamedResize Run/Debug ConfigurationsStore as project fileDetected from the project. Changes are saved as a user configuration that overrides it.Run onDefault run targetLocal machineLocal configurations use the project's Go toolchain.Run targets currently support Go run and test configurations.Debugging on SSH, Docker, and Docker Compose run targets is not supported. Choose Local machine under Run on to debug this configuration.Run TargetsRun targets actionsAdd run targetRemove run targetCopy run targetNo run targets. Click + to add one.Default run targetSSHDockerDocker ComposeNameTypeSSH configurationSSH profileUse a host or OpenSSH aliasProject folder on targetUpload changed project files before each runDocker connectionImageCompose filesServiceContainer folderPublished portsRun optionsRun as the image's user, not the project folder's owner (Linux)InterpretersPython interpreterNode.js interpreterJava executableSelect a run target to editTarget SettingsLeave empty to use the Docker CLI default context.Paths are relative to the project. Empty uses the default Compose files.The project is mounted here and the working directory is mapped into it.Empty uses the service's configured project mount and working directory.Use Docker port mappings such as 8000:8000.Additional docker run or docker compose run options.Use an OpenSSH host alias or user@host.Files are uploaded here and the working directory is mapped into it.Interpreters left empty use the target's PATH.DeploymentOptionsDeployment ServersDeployment server actionsAddRemoveDuplicateUse as DefaultNo deployment servers. Click + to add one.Select a server or group to editServerServer GroupNameTypeSFTPFTPFTPSLocal or mounted folderSSH configurationConnectionMappingsExcluded PathsRoot pathWeb server URLHostPortUserPasswordPassive modeTest ConnectionLocal pathDeployment pathWeb pathAdd mappingRemove mappingDeployment serversExclude items by nameUpload changed files automatically to the default serverNeverOn explicit save actionAlwaysDelete remote files when local are deletedPreserve files timestampsChoose deployment root folderConnection successfulUpload to…Download from…Sync with Deployed…Automatic UploadAutomatic upload enabledAutomatic upload disabledOpen in BrowserConfigure Deployment…Browse Remote HostRemote HostNo deployment servers are configured.Connecting…Empty folderRefreshCollapse AllDeployment Configuration…Upload Files…Upload Folder…OpenDownload to ProjectDownload to…Delete…New Folder…Rename…Copy PathRemote filesNew FolderRenameNamefolderfileDeleteEnter a name.No deployment servers are configured.Select a project file, folder, editor tab or change first.The selected paths are not covered by the deployment mappings.The deployment server has no web URL.Sync with DeployedComparing local and deployed files…There are no differences to synchronize.PathStatusActionLocal onlyRemote onlyLocal is newerRemote is newerDifferentSameSkipUploadDownloadDelete remoteDelete localSynchronize AllCloseSelect a file to compare its contents.Loading file contents…Binary files cannot be shown as text.This file is too large for the text preview.RetryLocal: (does not exist)Modify optionsGo configurationRun kindTargetDirectoryFilePackageOutput directoryRun after buildPatternGo tool argumentsUse all custom build tagsProgram argumentsModuleEnvironment variablesUse semicolons between entries, for example VAR=valueBrowse…Debug adapterDelveNoneChoose a configuration that supports debugging.Open Run/Debug tool window on startFocus Run/Debug tool window on startRunning…Connecting to the remote debugger…StoppedFinished successfullyNameTemplateKindNo file template is availableAddRemoveWorking directoryGo packageTest resultsPassedFailedSkippedPendingResize test resultsHide Tool WindowToolsServicesHTTP ClientScratchesNew Scratch File…Choose Scratch LanguageOpen an HTTP request file first.Run HTTP Request at CaretRun All HTTP Requests in FileNew HTTP RequestConvert to cURL and CopyAdd Environment to Public FileAdd Environment to Private FileStop RequestNo request is running.Example requestVariables come from http-client.env.json / http-client.private.env.jsonSending request…Request stoppedNo HTTP request at the caret.Run withEnvironmentNo EnvironmentReload EnvironmentsAdd Environment FileResize request historyResponse HistoryNo responsesLoading response…Reload HistoryERRResponseHeadersRequestRawThe response preview is truncated.Response BodyBinary responseFind in ResponseOpen Request SourceSettingsSettings…Appearance & BehaviorUI OptionsPreferred themesPreferred themes for light and dark OS modePreferred theme for light OS modePreferred theme for dark OS modeEditor color schemeColor SchemeTheme defaultImport Scheme…Import IntelliJ Color SchemeIntelliJ Color SchemeExport SchemeDelete SchemeDelete SchemeImport SchemeOverwriteKeep BothText attributesImport a scheme with text attributes to edit font styles, effects and language-scoped values.Scheme pagesLanguage DefaultsRestore DefaultsScopeAttributeForegroundBackgroundEffect colorError stripe colorFont styleEffectsBoldItalicUnderlineStrikethroughImport IntelliJ UI ThemeIntelliJ UI ThemeImported UI themeNoneInstalled theme pluginsEnabledRemoveFile icon themeDefaultUse Default IconsApplyImport Icon Theme…Import File Icon ThemeFile Icon Theme PackageFile Icon Theme OptionsHide file iconsHide folder iconsShow file iconsShow folder iconsUse hollow folders for open filesIcon opacityTree icon sizeTree row heightIcon groupsUse default UI iconsUse default code element iconsReduce icon saturationMonochrome iconsIcon accent colorCustom accent colorSystem SettingsProjectOpen project inNew windowCurrent windowAskOpen ProjectConfirm before exiting the IDEExitConfirm ExitAre you sure you want to exit NativeIDEA?Don't ask againClose the window instead of showing the Welcome screenWhen this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.Close all editor tabs when the window closesFiles left open are not restored the next time that project or a standalone file is opened.FilesSave files if the IDE is idle forSave files when switching to a different application or a built-in terminalIdle secondssecondsSynchronizationCachesLocal data directoryCurrent locationCustom directoryApply and RestartReset to defaultMove existing cache to the new locationGo builds and the language server use this build cache. Leave it empty for the system default. Changes take effect after restart.Choose an absolute directory path.Local HistoryKeep local history forworking daysDays on which files changed; older revisions are removed when a project opens.Maximum local history size per projectShow Local HistoryNo local revisionsRevert to Selected RevisionReplace the current editor draft with this revision?Presentation AssistantShow action names and shortcutsEach action you run shows its name and shortcut in a popup, for screencasts and demos.Popup sizeSmallMediumLargeDurationPopup positionAlso show the other platform's shortcutDisplay balloon notificationsPlay soundEnable system notificationsGroupsNotification groupsSystem MessagesLanguage ServersRun and DebugExternal ToolsFind in FilesIDE UpdatesDistraction Free ModeNotify when a terminal command finishesOnly while the tab cannot be seen. A command stopped with Ctrl-C, shell startup and short commands stay quiet; a non-zero exit always reports its code.Minimum run time of a long-running commandOffLong-running commandsAll commandssecondsFinishedPopup typeBalloonSticky balloonNo popupShow in tool windowActions on SaveActionActivated onSave or Save AllReformat codeRuns the current language's formatter on the file.Optimize importsRuns the current language's import organizer.Run code cleanupRuns the current language's code cleanup action.Trailing spaces and the final line break are configured inmacOSWindows and LinuxVS Code (macOS)VS Code (Windows)Eclipse (macOS)EclipseAdd Keyboard ShortcutAdd Mouse ShortcutRemoveReset ShortcutsExpand AllCollapse AllSearch actionsActionsKeyboard ShortcutFirst strokePress a shortcutKeys are recorded as pressed, including Tab and Esc. Use the buttons to finish.The action already has this shortcutNo conflictsWarningThe shortcut is already assigned to other actions. Do you want to remove other assignments?LeaveShow Scheme ActionsDuplicate…Rename…Restore DefaultsDeleteDelete KeymapName:Duplicate KeymapRename KeymapImport IntelliJ IDEA Keymap…Export Keymap as JSON…Import KeymapImportIntelliJ IDEA KeymapZoomZoom IDE InZoom IDE OutReset IDE ZoomStart directoryProject rootEnvironment variablesFontUse editor fontApplication SettingsShell pathDefault Tab nameLocalAudible bellClose session when it endsOverride IDE shortcutsShell integrationMouse reportingHighlight hyperlinksUse Option as Meta keyCopy to clipboard on selectionPaste on middle mouse button clickMove focus to the Editor with EscapeCursor shapeBlockUnderlineVerticalBlinking cursorPrevious CommandNext CommandSSH ConfigurationsSSH configurations actionsNo SSH configurations. Click + to add one.Select an SSH configuration to editNameHostPortEnter a port from 1 to 65535.User nameAuthentication typePasswordPassphrasePrivate key fileBrowse…Key pair (OpenSSH or PuTTY)OpenSSH config and authentication agentAdd SSH configurationRemove SSH configurationCopy SSH configurationSave passwordSave passphraseTest ConnectionConnecting…The authenticity of the host cannot be established. Trust it and add the key to ~/.ssh/known_hosts?Trust Host and RetryPassword already storedUses HostName, User, Port, IdentityFile and ProxyJump from ~/.ssh/config, and keys from the SSH agent.SSH profiles are saved application-wide and can be tested here. Deployment and run-target settings currently store their own SSH destinations.Remote DevelopmentRemote targetConnect throughSSHDev ContainerSSH configurationAdd an SSH profile in Tools › SSH Configurations first.Reopen a trusted local project in a Dev Container.The Dev Containers CLI is not installed or is not on PATH.Docker is not installed or is not on PATH.WSL is not installed or wsl.exe is not on PATH.Forward Remote Port…Reopen in ContainerForward Remote PortRemote portForwardStopOpenEnter a port between 1 and 65535.Open a trusted remote project first.Project directoryReconnect automatically after a lost connectionRemote backendStop backend when idleCustom…NeverDownload MirrorsGitHubMirror prefix for GitHub downloadsOnly downloads from github.com are accelerated. This includes most language servers, debuggers and plugin packages. Eclipse JDT LS, Open VSX and Maven Central are not affected and use Settings › Appearance & Behavior › System Settings › HTTP Proxy. A public proxy such as https://gh-proxy.com/ works as the prefix. Separate several prefixes with commas. NativeIDEA tries them in order, then the official source.External ToolsAddRemoveCopyMove UpMove DownExternal toolsNo external tools. Click + to add one.NameGroupDescriptionProgramArgumentsWorking directoryInsert Macro…Tool SettingsAdvanced optionsSynchronize files after executionOpen console for tool outputEnabled tools appear in Find Action (⇧⌘A) under their group and can get shortcuts in Keymap. Output is shown in the Run tool window.ValueExternal Diff ToolsUse external diff toolDiff viewers offer Show Diff in External Tool.Path to executableParameters%1 – the left file, %2 – the right file, %3 – the diff's title.Show Diff in External ToolAbsolute path of the current fileDirectory of the current fileName of the current fileFile name without extensionExtension of the current filePath of the current file relative to the projectDirectory of the current file relative to the projectProject root directoryProject nameCaret line number (1-based)Caret column number (1-based)Text selected in the editorAsks for a value when the tool runsCustom durationDuration unitMinutesHoursDaysEnter a duration equivalent to 1–65,535 whole minutes.Adjust colors for red-green vision deficiencyFor protanopia and deuteranopia.Reduce motionTurns off animations such as spinners. The system's reduced-motion preference also applies.Language and RegionUpdatesCurrent versionUnknownCheck for updates automaticallyCheck at startup and periodically while NativeIDEA runs.Update sourceAutomaticGitHubCNB (China mirror)Last checkedCheck NowNeverShow What's New after an updateOpen release notes when a new version starts. Help › What's New opens them any time.Update channelStableNightlyChecking for updates…You are up to date.Download UpdateCancelUpdate download cancelled.Install UpdateUpdate download progressUpdate & RestartOpen Release PageNativeIDEA Update AvailableLanguageLanguage of menus and dialogs; untranslated text stays in English.Date FormatsOverride system date and time formatDate formatPlaceholders: yyyy, yy, MMMM, MMM, MM, M, dd, dUse 24-hour time formatPreviewUse pretty formattingShow \"Today\", \"Yesterday\" and \"N min ago\" for recent datesMoments agoBackForwardReopen projects on startupDefault directorySystem defaultThis directory is preselected in Open dialogs.Synchronize external changes when switching to the IDE windowShow main toolbarShow status barNavigation barStatus BarTopDon't showUI elements take up less screen spaceAlways show full path in window headerUse project colors in main toolbarDistinguish projects with different colors in the main toolbarShow tool window barsShow tool window badgesWidescreen tool window layoutSide tool windows take the full height; the bottom ones fit between themRemember size for each tool windowWhen disabled, tool windows on the same side share a size.Use smaller indents in treesProject and Structure trees indent less per levelDifferent tool window backgroundUse lighter color in the dark theme and darker color in the light theme as a backgroundUse custom fontUI fontFallback fontNoneSizeBackground ImageImageOpacityFillAnchorScaleOriginal sizeTileCenterTop leftTop rightLeftRightBottom leftBottomBottom rightAccessibilityUse contrast scrollbarsOpen Settings in a separate windowWhen off, Settings opens as a dialog in the current window.EditorLanguagesNatural LanguagesSpellingEnglish (USA, UK)Bundled Hunspell dictionaries (SCOWL en_US and en_GB) and common programming terms.Used by Proofreading › TypoDefault dictionaryThe dictionary the editor's Save '…' to dictionary quick fix writes to.Project dictionaryApplication dictionaryStored with the project.Accepted in every project.Custom dictionariesDictionary filesPlain-text word lists (one word per line) or Hunspell .dic files; a .dic with its .aff beside it also accepts the inflected forms and compounds its rules allow. Relative paths resolve against the project root, ~/ against the home folder.Dictionary pathNo custom dictionariesAccepted wordsWordNo wordsTypo: Change to…Typo: Rename to…Save to project-level dictionarySave to application-level dictionaryAdd custom dictionary…Edit inspection profile settingDisable inspectionNo suggestionsThis syntax-based rename changes only occurrences in the current file. Calls outside this function may still use the old parameter name.Rename in This FileGeneralCode StyleGeneralFormatterOther File TypesSchemeLine separatorSystem dependentUnix and macOS (LF)Windows (CRLF)Classic Mac (CR)Hard wrap atVisual guidesDetect and use existing file indentsInfer indentation from the current file when no explicit project rule applies.Enable EditorConfig supportApply .editorconfig rules when they are available in the project.Do not formatEnable formatter markersFormatter off markerFormatter on markerTabs and IndentsUse tab characterTab sizeIndentContinuation indentLine comments at first columnAdd a space after line comment prefixInherit Go formattergofmtgofumptGoMarkdownJSONYAMLTOMLXMLShellJavaScriptTypeScriptHTMLCSSPythonRustJavaDockerfileInspectionsProfileProfile ActionsDuplicate…Copy to IDE…Copy to Project…Rename…Restore DefaultsDeleteDelete ProfileInspection profileNameProfile name cannot be emptySearch inspectionsSelect an inspection to see its description and change its severity.SeverityAs reportedErrorWarningWeak WarningServer ProblemTypoNo highlightingSettings scopeResetGlobalThis projectAuto ImportInsert imports on pasteAlwaysAskNeverAdd unambiguous imports on the flyApplies the import quick fix of an unresolved reference when the language server offers exactly one.Optimize imports on the flyRuns Optimize Imports when the file has no errors, unless it would change the caret line.Add Imports on PasteAdd ImportsSelect imports to add to the pasted code:Code CompletionCaretCaret blinking (ms):Use smooth caret blinkingUse block caretUse smooth caret movementSnappyGlidingCode StructureShow hard wrap and visual guides (configured in Code Style options)Show line numbersAbsoluteRelativeHybridShow method separatorsShow indent guidesRainbow indent guidesPresentationShow whitespacesLeadingInnerTrailingRender documentation commentsEdit documentation commentDistraction free mode text width:charsEnter Distraction Free ModeExit Distraction Free ModeDistraction Free ModeTo exit Distraction Free Mode, use View | Appearance | Exit Distraction Free Mode or Find Action.Code AssistanceShow intention bulbFontSizeLine heightShow only monospaced fontsEnable ligaturesTypography SettingsMain font weightBold font weightUsed wherever the color scheme shows text in boldFor symbols not supported by the main fontFont previewResize font previewRefresh system fontsLoading system fonts…Type a family name or search installed fonts.ThinExtra LightLightRegularMediumSemi BoldBoldExtra BoldBlackCustomMatch case:First letter onlyAll lettersAutomatically insert single suggestionsWhen Basic Completion (⌃Space) finds only one suggestion.Sort suggestions alphabeticallyAlso toggled by Sort by name in the completion popup.Show suggestions as you typeInsert selected suggestion by pressing space, dot, or other context-dependent keysShow the documentation popup inInsert parentheses automatically when applicableFunction and method suggestions get (). The caret goes inside unless there are no parameters.Parameter InfoShow the parameter info popup inCompletion suggestionsSort by nameGoBuild TagsGo ModulesOpen a project to configure Go build tags.Open a project to configure Go modules.Operating SystemArchitectureGo VersionCompilerCGOCustom TagsExperimentsAutomaticEnabledDisabledEnable vendoring support automaticallyInherit from environmentGOROOTGOPATHDefault (go on PATH)Select GOROOTSelect GOPATHProject GOPATHFormattingFormat with gofumptGo SDK used by gopls and the go run / test configurations.gopls applies gofumpt's stricter rules on top of gofmt when reformatting.Markdown ImagesImage folderRelative to the Markdown file.Image name patternMouse ControlChange font size with Ctrl/Command+Mouse WheelEnable drag-and-drop functionality in editorActive editorAll editorsSoft WrapsSoft-wrap filesFile patternsUse ; to separate patterns. * matches every file.Virtual SpaceShow virtual space at file bottomScrollingWhen caret is movedPrefer scrolling editor canvas to keep caret line centeredPrefer moving caret line to minimize editor scrollingSave FilesRemove trailing spaces on:Modified linesAll linesKeep trailing spaces on caret lineRemove trailing blank lines at the end of saved filesEnsure every saved file ends with a line breakReformat code on saveRuns the language server's formatter before an explicit save (Actions on Save).Code EditingOccurrences of selected textLanguages & FrameworksPreview layoutPreview font sizePreviewCommandsDetect commands that can be run right from Markdown filesRun commands fromProject directoryMarkdown file parent directoryRun in TerminalRun from Project Root DirectoryUse Editor Font SizeSticky LinesShow sticky lines while scrollingShow sticky lines forMaximum number of linesFile TypesRecognized File TypesIgnored Files and FoldersIgnore files and foldersExclude patternsFilter file typesResize file type panesHashbang patternsInterpreterOverride File TypeRevert File Type OverrideFiles opened in associated applicationsFile name patternsAdd PatternApplySearch settingsHTTP ProxyNo proxyAuto-detect proxy settingsUses the system proxy settings (OS proxy, PAC) and HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY environment variables.Detected: Direct (no system proxy)Detecting system proxy…Manual proxy configurationProxy typeHost namePort numberNo proxy forComma-separated host names; * matches any characters, e.g. *.example.com, 192.168.*Proxy authenticationLoginPasswordCheck connection…Enter any URL to check connection to:CheckConnecting…Proxy host is emptyInvalid proxy hostProxy port must be between 1 and 65535Proxy login is emptyGraphQLAdd Schema ConfigurationOpen Configuration FileRestart Schema DiscoveryNo GraphQL configuration was found.Open a GraphQL file first.Open a Go, GraphQL or HTTP request file first.Open a Go or GraphQL file first.Execute GraphQLRunning GraphQL query…No GraphQL query to execute.Edit Environment VariablesGraphQL environment valuesGraphQL editor actionsToggle Variables EditorGraphQL variablesGraphQL endpointEndpointsNo endpointsSchemas and Project StructureQuery ResultDiscovering GraphQL schemas…Default project-wide schemaConfiguration uses JavaScript or TypeScriptSchema filesSchema errorsNo errors foundNo query resultsRunning GraphQL introspection…Rerun Introspection QueryOpen Introspection SchemaGet GraphQL Schema from EndpointTODOShow TODO Items in Current FileRefresh TODO ItemsTODO SettingsPatternsFiltersCase sensitiveAdd PatternRemove PatternRestore DefaultsKeywordColorAdd TODO FilterEdit TODO FilterRemove TODO FilterFilter namePatternsA TODO filter with this name already exists.Select at least one TODO pattern.No TODO filtersBlueRedYellowGreenVioletGreyInlay HintsShow inlay hintsLanguagesShow inlay hints for:TypesParameter namesClosing labelsOther hints (chaining, closing labels…)Code VisionShow Code VisionInlay hint categoriesPreviewUsagesPositionTopRightShow “no usages”Code authorHide UsagesHide Code AuthorCode Vision Settings…Annotate with Git BlameClose AnnotationsCommit DetailsInspect Commit…Annotate Previous RevisionReturn to Current RevisionPrevious StepShow in Git Log1 affected fileNot tracked by GitNo annotations availableAnnotation OptionsCurrent FileScope BasedTODO scopeTODO itemsTODO actionsPrevious OccurrenceNext OccurrenceFilter TODO ItemsFilter by KeywordShow AllEdit Filters…TODO Source PreviewTODO View OptionsShow PreviewAutoscroll to SourceSelect a TODO item to preview its source.1 itemNo TODO items in this scopeOnly in commentsTerminalNew Terminal TabHide TerminalTerminal sessionsNew Predefined SessionSSH Session…Start SSH SessionSSH configurationUse SSH host or aliasPassword or passphraseTrust Host and ConnectConnecting…SSH host or aliasConnectRename Session…Move to EditorMove to TerminalTab nameResize terminal panesFind in TerminalClose SessionRestart SessionSelect AllClear BufferExitedFailedTerminateProblemsFileProject ErrorsProblems actionsShow ErrorsShow WarningsShow Infos and HintsNo problems foundProblems scopeShow Hidden TabsNo file is openNo problems in this fileSort BySeverityNameAutoscroll to SourceShow Quick FixesCopy Problem DescriptionSelect an item to previewerrorerrorswarningwarningsinfoinfosResize bottom tool windowCodeShow Context ActionsNo context actions at this location.Organize ImportsCode CompletionBasicReformat CodeClass…Symbol…ClassesSymbolsTextNo matching symbolsNo matching resultsDeclaration or UsagesFind Usages1 declarationCode Visionno usages1 usageHide Code VisionOpen a Go file first.gopls was not found on PATH or in the Go binary directory.No declaration found in this project.StructureFile StructureSymbolsFilter symbolsView OptionsOptionsSort AlphabeticallySort by VisibilityShow FieldsShow Non-PublicNarrow down on typingExpand AllCollapse AllAutoscroll from SourceAutoscroll to SourceHide StructureNo structure to showReplace in Files…Replace in FilesReplace withReplacing…StopReplacement stoppedThe text changed. Rerun the search to review current matches.Replace all matches in the selected scope, including results beyond the preview limit?Excluded matches will be skipped.Empty textThe replacement leaves this match unchanged.Find in Files…Find in FilesOpen Results in Find WindowNo search resultsFile maskInvalid file maskSelect a directory inside the project.Pin WindowIn ProjectModuleDirectoryScopeSelect Search Directory…Project FilesProject Production FilesProject Test FilesOpen FilesRecently Viewed FilesText to findOpen results in new tabOpen in Find WindowMatchesPreviewResize search previewRerun SearchClose Find TabHide Find WindowFind…Replace…Find in FileReplace in FileFindReplaceNext OccurrencePrevious OccurrenceMatch CaseWordsRegexPreserve CaseShow ReplaceHide ReplaceReplace AllBad regex0 resultsSearch timed outSearch In SelectionExcludeIncludeFilter Search ResultsFind OptionsScroll to Results During TypingRecent SearchesRecent ReplacementsAnywhereIn CommentsIn String LiteralsExcept CommentsExcept String LiteralsExcept Comments and String LiteralsGo to Line:Column…Go to Line:ColumnLine/Column…Line and columnline[:column]CancelOKActionsFind actionsGo to File…File…Search EverywhereSearch scopeAllFilesSearch filesSearching…No matching filesInclude disabled actionsNo matching actionsRecent ActionsType to searchShow Tool Window NamesOpen a project first.Open a file first.Focus the editor first.Finish the current text composition first.No unsaved changes.Open another editor tab first.Split the editor first.Open a preview tab first.No matching editor tabs.No recently closed editor tabs.A save is in progress.IDE and Project SettingsPlugins…Configure Keymap…View ModeCustomize Main ToolbarCustomize Toolbar…ProjectsOpen ProjectsOpen…Remote Development…Run Context ConfigurationDebug Context ConfigurationReload Run ConfigurationsSearch branches and actionsBranches Popup OptionsGroup by PrefixShow Recent BranchesShow TagscurrentIncoming and Outgoing Commits…Checkout Tag or Revision…1114172021232599A .NET project from dotnet new.A CMake executable in C or C++.A Cabal package from cabal init.A Cargo package: a binary or a library.A Composer project with PSR-4 autoloading.A Dart package from dart create.A Django site, with its environment managed by uv.A FastAPI service, with its environment managed by uv.A Flask application, with its environment managed by uv.A Flutter app, plugin or package from flutter create.A Go module with a main package.A Kotlin/JVM application built with Gradle or Maven.A Ktor server application built with Gradle.A Laravel application from composer create-project.A Micronaut application from Micronaut Launch.A NestJS server from the Nest CLI.A Phoenix application from mix phx.new.A Python project managed by uv.A Quarkus application from code.quarkus.io.A Rails application from rails new.A React app on Next.js from create-next-app.A Ruby application with a Gemfile, or a gem from bundle gem.A Scala 3 application built with sbt.A Spring Boot application from Spring Initializr.A SvelteKit app from the Svelte CLI.A Swift package from swift package init.A Symfony application from composer create-project.A Vue app on Nuxt from create-nuxt.A Zig package from zig init.A content site on Astro from create-astro.A front-end app from create-vite: React, Vue, Svelte, Solid and more.A minimal Express server.A minimal Node.js application.A plain Java application built with Maven or Gradle.A version such as 3.13; uv downloads it when missing.API onlyASP.NET Core MVCASP.NET Core Web APIAdd sample codeAdds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).An Angular app from the Angular CLI.An Elixir project from mix new.An HTML page with a stylesheet and a script.An empty folder to add files to.ApplicationApplication name:Artifact:As in Visual Studio: the solution file at the top, the project in its own folder.BasicsBinaryBlazor Web AppBlogBuild system:CC standard:C#C++C++ standard:CSSClass LibraryCommand lineCommand-line toolConsoleConsole AppCreate solutionDatabase:DemoEmpty applicationExecutableF#Full web applicationGemGradleGradle (Kotlin)Group:Hello World instead of the counter sample.Install dependenciesInstall gemsJDK:JSDocJVM target:Java version:JavaScriptLanguage:Latest installedLessLibraryLibrary and executableLit + TypeScriptMavenMinimalMinitestModule path:MySQLMySQL (Trilogy)Namespace:NoneOnly build.zig and build.zig.zon, without sample code.Organization:PackagePackage manager:Package name:Package:Packaged applicationPinned in global.json; later patches and feature bands of the same .NET version also qualify. Automatic lets dotnet choose the SDK.PluginPostgreSQLPreact + TypeScriptProject module:Python version:RSpecReactReact + TypeScriptSDK version:SQLiteSass (SCSS)Server (Shelf)Server URL:Server-side renderingSolid + TypeScriptSolution name:Strict TypeScriptStylesheets:Supervision treeSvelteSvelte + TypeScriptTailwind CSSTemplate:Test framework:Type checking:Type:TypeScriptUse a src/ directoryVanillaVanilla + TypeScriptVendor:Version:VueVue + TypeScriptbunnpmpnpmxUnit Test ProjectyarnMain MenuEditor ActionsOtherDebugging ActionsTestingFoldingCode CompletionProject View Popup MenuDiffKeymap:1 modified actionFind Actions by ShortcutClear FilteringPress a shortcut to find actionsNothing to showClearMouse ShortcutAdd or Remove CaretCreate Rectangular Selection on Mouse DragClick here with Ctrl, Alt or Command heldOn Linux, middle-button rectangular selection conflicts with primary selection paste.Second stroke:This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.Left ClickMiddle ClickWheel UpWheel DownScroll here, click with Ctrl, Alt or Command held, or use a middle or side mouse buttonClick here with Ctrl, Alt or Command held, or use the middle mouse buttonKeymap exportedCannot export keymapFile ColorsFile ColorEnable file colorsUse in editor tabsUse in project viewFile colors actionsScopeColorNo file colors. Click + to add one.GrayProductionTestsNon-Project FilesCustom colourCustom colour hexClear File ColorEdit File Colors…Saved in this app's project settings. Overrides the global value.Saved in global settings. Used by new projects and projects without their own value.ScopesScopes actionsNo scopes. Click + to add one.Patternfile:src//*.ts && !file:*.test.ts — paths are relative to the project; // is any folders, * any characters. file[module]:pattern limits a pattern to a module.')' expected'file:' expected':' expected']' expectedPattern expectedUnexpected textNothing to show in this viewUnresolved merge conflict markersReports the <<<<<<<, ======= and >>>>>>> lines a merge leaves in a file, whatever its language and whether or not a language server is installed.Newer dependency version availableReports newer crate versions that Cargo.toml requirements do not already allow.Unsatisfied package requirementsReports requirements in requirements.txt and pyproject.toml that the project's Python interpreter does not have installed, or whose installed version does not match.Syntax errorsReports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.Unresolved file referencesReports paths in HTML attributes, CSS url() and @import that do not name an existing file, resolved relative to the file, the project root and its resource roots.Build problemsCompiler errors and warnings of the last Build Project, shown at their source positions.Serializable class without 'serialVersionUID'Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.PHPStanErrors the project's vendor/bin/phpstan reports in a PHP file when it is saved, shown at their lines. PHPStan reads phpstan.neon, phpstan.neon.dist or phpstan.dist.neon from the project root, or the configuration file chosen in Settings › Languages & Frameworks › PHP. Each rule PHPStan has reported is listed below by its identifier and can be turned off or re-graded on its own.Undefined stepReports steps of a .feature file that no step definition of the project matches (Cucumber expressions and regular expressions, in JavaScript, TypeScript, Java and Kotlin files). Projects without step definitions in those files are not checked. Alt+Enter creates the definition.Circular inheritanceReports a Python class that ends up among its own ancestors: Python raises 'Cannot create a consistent MRO' when the module is imported.Inconsistent '@override'Reports a method marked typing.override that no base class declares. Only hierarchies the IDE's index knows completely are checked: a base outside the project may declare the method, so those are left alone.Abstract method not implementedReports a class that leaves a base class's @abstractmethod unimplemented, in a hierarchy the IDE's index knows completely. A class that declares an abstract method of its own is abstract, so it is not reported.Redundant overrideReports a method whose body only repeats the inherited one — 'pass' over a method that does nothing, or calling 'super()' with the same arguments — so the override can be removed.Method may be staticReports a method that never uses 'self': it can be a @staticmethod. Methods with decorators, dunder methods, stubs (pass, '...', a docstring or one raise) and methods that use super() are left alone, as are methods that override a base class's and classes whose hierarchy the IDE's index does not know completely. Alt+Enter makes the method static.TypoReports misspelt words in comments, string literals and the names declarations introduce (camelCase and snake_case parts checked separately), and in plain text and Markdown. Agent nouns of known words (checkpointer) and, in names, two known words run together (filepath) are accepted. Words can be saved to the project or application dictionary (Editor › Natural Languages › Spelling). Correcting a name renames the symbol and its references.Process codeProcess literalsProcess commentsStored in IDEStored in ProjectIDEProjectDefaultProject DefaultCopy ProfileRename ProfileInspection detailsExpand AllCollapse AllReset to DefaultResize inspection panesResize inspection descriptionNothing to showOptionsProofreadingGeneralVersion controlOtherPlugins1 inspection.File and Code TemplatesSchemeDefaultProjectTemplates of this project onlyFilesIncludesCodeResize template panesAdd TemplateRemove TemplateAdd KindRemove KindSelect a template to edit itNameExtensionnoneFile nameAs typedsnake_casePascalCasekebab-caseKindsKind labelTemplate bodyReformat according to styleVariablesplaces the caret.inserts a template from the Includes or Code tab.A line with $PACKAGE$ is omitted, with one following blank line, when there is no package.Include bodyFile templates insert this include indented like the directive. A directive line whose include is empty is dropped. File template variables apply.Code template bodyUsed byInserted where a file template saysAdd IncludeRemove IncludeRestore DefaultNew TemplateDefaultNew kindNew IncludeInvalid file nameEnter a value for each variableLive TemplatesExpand abbreviations with TabShow live templates in code completionAdd TemplateRemove TemplateFilter templatesSelect a template to edit itAbbreviationDescriptionGroupTemplate textContextsAlso expand in comments and stringsVariableExpressionDefault valueSkip if definedRestore DefaultResize template panes$NAME$ variables link repeated occurrences. $END$ places the final caret. $SELECTION$ surrounds selected text. $$ inserts a dollar sign. Leading tabs are indentation units.Postfix CompletionEnable Postfix CompletionExpand postfix templates with TabShow postfix templates in code completionSelect a postfix template to preview itBeforeAfterFallback expansionLanguagesPress Tab after a postfix key to expand the template.Resize postfix completion panesJavaScript / TypeScriptRustPythonGoZigJavaKotlinMacrosMacroStart Macro RecordingStop Macro RecordingPlay Back Last MacroPlay Saved MacroEdit Macros…NameRemove MacroPlayNo saved macrosMacro recording is activeA macro is already being recorded.No macro is being recorded.Stop recording before playing a macro.No actions were recorded.Macro names cannot be empty.Insert Live Template…Surround With…Surround With Live Template…Configure Live Templates…No live templates to surround withNothing to surround with herePull RequestsPull Requests…GitHub AccountSign In…Sign OutHostAPI endpoint (optional)Access tokenStored in the platform credential store, never written to repository files.Read-only access (disable write actions)Read-onlyRead-only access: checkout, comments, resolution and review submission are disabled.Sign in to a GitHub account to browse, check out and review pull requests.No GitHub remote found for this repository.OpenClosedAllFilter pull requestsNo pull requests match the current filter.Select a pull request to inspect its files and review threads.CheckoutCheckout cancelled. Repository state was not modified.Submit Review…Review actionCommentApproveRequest ChangesReview summaryReview submission cancelled.Changed FilesViewedReview ThreadsNo review comments on this file.ResolvedUnresolvedResolveUnresolveWrite a reply…ReplyAdd file commentLineWrite a review comment…Add CommentConfirm GitHub Write ActionConfirmAction cancelled. No changes were sent to GitHub.OpenDraftMergedClosedApprovedChanges RequestedReview RequiredRefresh Pull RequestsRepositoryJavaProject JDKAuto-detectJDK home pathSelect JDK Home DirectoryDetect JDKsNo JDK detected automatically. Select or add a JDK home directory.Used by IDE Java builds, application runs, test execution, and as the default JDK for Maven and Gradle.Run tests usingBraces and WrappingBrace placementEnd of lineNext lineNext line shiftedKeep simple blocks in one lineBlank LinesAfter package statementAfter importsAround fieldAround methodImportsImport layoutStandard (third-party, java/javax, static)Google (static, then non-static)AlphabeticalClass count to use import with '*'Names count to use static import with '*'FormatterBuilt-in Java formattergoogle-java-formatgoogle-java-format styleGoogle (2 spaces)AOSP (4 spaces)External formatter pathgoogle-java-format on PATHSelect google-java-format ExecutablePreviewMavenOpen a Maven project (pom.xml) to use the Maven tool window.Reload All Maven ProjectsDownload Sources and DocumentationRun Maven GoalRun Maven BuildGenerate Sources and Update FoldersAdd Maven ProjectsExecute Maven Goal…mvn clean installToggle Offline ModeToggle 'Skip Tests' ModeMaven Settings…LifecyclePluginsDependenciesRun ConfigurationsGradleOpen a Gradle project (build.gradle or settings.gradle) to use the Gradle tool window.Reload All Gradle ProjectsExecute Gradle TaskSwitch Gradle Build and Run modeBuild & Run: GradleBuild & Run: IDESubprojectsTasksDependenciesNo dependencies declaredBuild Java ProjectJavaScript RuntimeJavaScript runtimeRuntimeAutomatic (detect)Node.jsDenoBunRuntime pathChoose JavaScript RuntimePackage managerAutomatic (lockfile / package.json)Auto (npm, pnpm, yarn, bun)Optional path to a custom package manager binary.PrettieroxfmtBiomePrettier package or executableChoose Prettier Executableoxfmt executableChoose oxfmt ExecutableBiome executableChoose Biome ExecutableConfiguration fileFormat codeOrganize importsRun for filesRun on 'Reformat Code' actionRun on saveRustToolchainToolchain location~/.cargo/binDirectory containing cargo and rustc, or leave empty to detect automaticallyChoose Rust Toolchain LocationStandard libraryAuto (rustc --print sysroot)Optional override; detected from rustc --print sysroot when emptyChoose Rust Standard Libraryrust-analyzer executableAuto (rust-analyzer)Leave empty to detect from toolchain, PATH or rustupRun Cargo check on saveCheck commandcheck (cargo check)clippy (cargo clippy)Check all targets (--all-targets)Enable all Cargo featuresCargo featuresserde, asyncComma-separated feature names, e.g. serde, asyncEnable procedural macro supportEnable attribute macro expansionEnable rust-analyzer inlay hintsZigToolchainZig executableAuto (PATH zig)Leave empty to detect zig on PATH or standard install locationsChoose Zig Executablezls executableAuto (PATH zls)Leave empty to detect zls on PATH or alongside zigStandard library pathAuto (zig env std_dir)Optional override; detected from zig env std_dir when emptyEnable build on saveSemantic tokensEnable ZLS inlay hints.NETdotnet CLI executableAuto (PATH dotnet)Leave empty to detect from DOTNET_ROOT, PATH or standard install locationsChoose dotnet ExecutableDetectSDK versionAutomatic (global.json or latest)Default build configurationRestore NuGet packages on project loadNo .sln, .slnx or .NET project files found in this project.Open a .NET project with a .sln, .slnx, .csproj, .fsproj or .vbproj file.Restore .NET PackagesBuild .NET ProjectRun .NET ProjectTest .NET ProjectMarketplaceInstalledSearch pluginsSearch installed pluginsManage PluginsPlugin sourcesAll CategoriesCategoryLanguagesThemesIcon ThemesLinters & FormattersVersion ControlAIFrameworksToolsOtherSuggested for This ProjectFeaturedAll PluginsExamplesDownloadedLinked for developmentProject (.nativeidea/plugins)File Icon ThemesUpdate All PluginsPlugin Repository…Plugin RepositoryMarketplace index URL:https://…/index.jsonLeave empty to use the default repository.Import IntelliJ Theme from File…Import File Icon Theme…Disable All Downloaded PluginsEnable All Downloaded PluginsRescan PluginsReload from diskEnableDisableUninstall…OverviewWhat's NewThis version has no release notes.ID:Location:Code:Homepage:Signed by:Native extension (nativeext)None — contributions onlyNo special permissions.Permissionssecrets — Store and retrieve plugin-isolated credentials in the OS keychainssh_tunnel — Open local SSH tunnels using configured IDE SSH profilesNo plugins match.No plugin selectedInstall a .niplugin package via the gear menu, link a local plugin directory, or place project plugins in .nativeidea/plugins/.Use the gear menu to rescan plugins or configure a custom Plugin Repository URL.IncompatibleComing soonExampleShows how to use the plugin API; not maintained as a product.Resize plugin paneslinkeddevLinked pluginProject pluginRunningEnabledFailedRefreshRegistry URLAllow unverified local plugins (Developer Mode)InstallInstalledUpdateUninstallUnlinkInstall Plugin from Disk…Choose Plugin Package (.niplugin)NativeIDEA plugin packageLink Local Plugin…Choose Local Plugin DirectoryOfficialVerifiedUnverifiedDisabledPending restartRevokedNo published versions are available yet.Capabilities & PermissionsContributionsNo plugins installed.No marketplace plugins loaded.Loading plugins…Install Native PluginNative plugins run in-process with IDE permissions. Only install plugins from publishers you trust.Restart RequiredRestart NativeIDEA to finish applying native plugin changes.Restart IDEPlugin Rolled BackPlugin Disabled by Security PolicyResolving…Downloading…Verifying…Extracting…Installing…Rolling back…Cancel plugin installationClick to view plugin installation progressRestart NativeIDEA to apply pending changes for this plugin.Language ServersCheck for UpdatesChecking for updates…Add Custom ServerEditRemoveSelect a language server to inspect or configure it.RolePrimaryAuxiliaryDebuggerLanguagesFile typesSourceIDE-managedProject envPATHCustomNot installedInstalled versionUnknownLanguage servers and debug adapters for each language. Missing tools install into NativeIDEA's managed tools directory; nothing is downloaded until you click Install.Custom binaryAuto-detectOptional: point to an already-installed binary to override auto-detection.Browse…Select Existing Language Server ExecutableInstallInstall IDE CopyInstalling…UpdateUninstallCommandArgumentsRoot markersInitialization options (JSON)Initialization options must be valid JSON.CapabilitiesAll managed language servers are up to date.InstallLanguage Servers…Don't show againLanguage ServersRestartNo log output recorded for this server yet.RunningStartingErrorStoppedNot installedDisabledRestrictedRunning in current fileRunning in other filesNo language serversStopStartUpdateInstallLanguage Server Settingssite-packagesstdlibPythonInterpreter & DependenciesAll InterpretersPython interpreterNo interpreter detectedInherit global interpreterExtra pathsComma-separated project-relative or absolute paths added to type checker analysis.Manage Interpreters…Create Virtualenv…Create Virtual EnvironmentBase interpreterLocationCreateInstalled PackagesFilter packages…Install Package…Package specificatione.g. requests or ruff>=0.6InstallUpgradeUninstallRefreshCheck UpdatesPackageVersionLatestSummaryNo packages found in site-packages.Checking for package updates…All packages are up to date.Package installation and live probing are disabled in Restricted Mode. Installed packages are scanned read-only from site-packages.Add Local…RemoveProbeNo Python interpreters found.Executable pathSelect Path…Select Python Interpreter ExecutableEnvironmentVersionVirtualenv rootStandard librarySite-packagesVirtualenvCondapyenvmiseasdfSystemCustomRuffBlackOptimize ImportsCode CleanupInsert Documentation String StubExecute Selection in Python ConsoleOpen a supported source file first.Open a Python file first.Browse…RuffEnable RuffExecutable sourceRuff executableSelect Ruff ExecutableConfiguration fileLintFormatOrganize importsFix on saveBlack formatterEnable BlackExecutable sourceBlack executableSelect Black ExecutableLine lengthExtra CLI argumentsUse on Reformat CodeUse on SaveDocstringsDocstring formatPlainreStructuredTextGoogleNumPyEpytextInsert type placeholders in documentation comment stubAnalyze Python functions to build docstring stubConsoleWorking directoryProject rootSelect Python Console Working DirectoryEnvironment variablesStarting scriptPython interpreterUse project interpreterUsed when starting or restarting the interactive Python Console in trusted projects.Python ConsoleRestart Python ConsoleInterrupt ExecutionStop Python ConsoleClear ConsolePython Console Settings…Hide Python ConsolePython Console is disabled in Restricted ModeTrust this project to launch an interactive Python interpreter session.No Python interpreter is configured for this project.RunningStarting…StoppedPress Restart to start an interactive Python session.Python tests (unittest)e.g. app.pye.g. mypkg.cliPython interpreterFile, directory, or node ID (empty discovers all)Open a Go or Python file to run or debug.ErrorShow All OutputJump to SourceStarting debugpy…debugpy is not installedInstall debugpyInstalling debugpy…debugpy installed. Press Rerun to start debugging.Python Settings…ConditionOptional condition expressionPHPCLI InterpreterPHP executableAuto-detect PHP from PATHChoose PHP ExecutableDetected interpretersValidatePHP language levelComposerDebuggerXdebug portZend Debugger portBreak at first line in PHP scriptsMax simultaneous connectionsServer path mappingsLocal pathRemote pathAdd MappingRemovePort must be between 1 and 65535.Max simultaneous connections must be between 1 and 100.No debugger extension loadedRubyRuby SDKRuby executableAuto-detect Ruby from PATH or version managerChoose Ruby ExecutableDetected interpretersValidateBundler & project toolsRun project tools using bundle execBundler executableRake executableRuboCop executableRuby language serverAuto (ruby-lsp / solargraph)TypeScriptChoose TypeScript Package FolderFlutterEnable Dart support for the projectFlutter SDK pathAuto-detect from FLUTTER_ROOT, FVM, or PATHChoose Flutter SDK FolderDetected Flutter SDKsDart SDK pathEnable Dart Analysis ServerShow closing labels in Dart editorsRun pub get when pubspec.yaml changesUse offline mode for Pub commandsWebDialects & validationHTML dialectCSS dialectEnable HTML/CSS and template validationReport static markup, stylesheet, and template mapping issues during inspection.Templates, assets & dev serverTemplate / asset rootspublic, static, src/assetsComma-separated project-relative directories mapped as web template or asset roots.Dev server URLDev server portEnter a TCP port between 0 and 65535.Package manager executableAuto-detect (npm, pnpm, yarn, bun)CucumberFeatures & glueFeature directoriesfeatures, src/test/resources/featuresGlue / step-definition pathsfeatures/step_definitionsAuto-detect glue and step-definition filesIndex *_steps.rb, *.steps.ts, *Steps.java, and *_steps.go files automatically.Runner & executionRunner commandcucumber (or bundle exec cucumber, npx cucumber-js)Tags filternot @wipRailsProject & environmentRails root.Rails environmentdevelopmenttestproductionAuto-refresh routes, controllers, and modelsRe-index Rails routes, controllers, models, and migrations when project files change.CLI & runnerPrefer bin/rails binstub when availableRun commands through bundle execCustom Rails executableAuto (bin/rails or rails)ThymeleafTemplate resolutionTemplate prefixsrc/main/resources/templates/Template suffix.htmlDialect versionValidation & navigationEnable fragment and expression checksValidate th:replace/th:insert fragment targets and model expression syntax.FrameworksRefresh FrameworksScanning project frameworks…No Web, Cucumber, Rails, or Thymeleaf facets detected.No supported frameworks detected in this project.Run SelectedRails RoutesMigrate StatusRails TestScriptsConfigurationEntries & RoutesAsset RootsFeatures & ScenariosStep DefinitionsRoutesControllersModelsMigrationsTemplatesFragmentsFragment ReferencesModel VariablesValidation HintsTrust this project before running framework commands.Filter language servers or debuggers…C / C++clangd & clang-formatclangd executableAuto (PATH or managed)Choose clangd executableclangd arguments--background-index --clang-tidyCompilation databaseAuto (e.g. build/)Choose compile_commands.json directoryFallback compiler flags-std=c++20 -Wallclang-format executableAuto (PATH)Choose clang-format executableFormatting styleEnable clangd inlay hintsOpen CMake Settings…Detect ToolchainKotlinKotlin toolchain & language serverKotlin toolchainAuto (PATH kotlinc)Choose Kotlin toolchain directory or kotlincLanguage server pathAuto (kotlin-language-server)Choose kotlin-language-server executableJVM targetAutoFormattingFormatter engineAuto (ktfmt → ktlint → LSP)ktfmtktlintLanguage Server (LSP)Formatter executableAuto (PATH)Choose Kotlin formatter executablektfmt styleKotlinlangGoogleDropboxEnable Kotlin inlay hintsDetect ToolchainSwiftSwift toolchainAuto (PATH swift)Choose Swift toolchain directory or swiftsourcekit-lsp executableswift-format executableDefault build systemEnable Swift inlay hintsConfigure Debugger…InstallCargo RunCargo TestZig RunZig TestSwift RunSwift TestPHP ScriptDart RunDart TestCMake ApplicationCTestKotlinKotlin TestRefreshAddNoneEndpointsScanning…Filter endpoints…HTTP MethodFrameworkAll methodsAll frameworksRefresh EndpointsOpen in HTTP ClientNo endpoints found in this project.ModuleAll modulesTypeAll typesScopeAll scopesServerClientSpecificationGroup ByNoneModuleFrameworkTypeFilePath PrefixExpand AllCollapse AllExport OpenAPIOpen Full OpenAPI Spec (YAML)Open Full OpenAPI Spec (JSON)Copy Full OpenAPI Spec (YAML)Copy Full OpenAPI Spec (JSON)Save openapi.yaml to ProjectSave openapi.json to ProjectView OptionsShow DetailsSplit Side by SideSplit Top and BottomNavigate with Single ClickJump to SourceGenerate Request in HTTP ClientRun RequestCopy URLCopy PathCopy as cURLOpen in BrowserShow OpenAPI SpecificationDocumentationHTTP ClientOpenAPIExamplesSelect an endpoint to inspect documentation, run HTTP requests, or view OpenAPI.Base URLSourceProtocolDeprecatedConsumesProducesTagsParametersNo parametersNameInTypeRequiredDefaultRequest BodySample PayloadResponsesReset RequestCopy SpecificationOpen in EditorCopy ExampleLanguageResize Endpoints DetailRunning HTTP requests or opening URLs is disabled in Restricted Mode. Trust the project to continue.YesNorequiredProfilerOpen Profile Snapshot…Run with ProfilerSelected run configuration does not support profiling.Profiler finished without producing a snapshot.Flame GraphHot SpotsCall TreeFilter frames…Open a .cpuprofile, .pprof, .prof, or .pstats snapshot, or run a configuration with Profiler.MethodSelfTotalSamplesLocationDockerTomcatSpring BootStartStopRestartDocker daemon is not running or Docker CLI is not installed.No local Docker containers found.Image (e.g. nginx:alpine)Ports (8080:80)Run DetachedSpecify a Docker image or add a compose.yaml file to run detached.Container LogsStream LogsNo log output yet.Server LogsRedeployCATALINA_HOMEHTTP PortWAR / Artifact PathBefore LaunchMaven Goals / Gradle TasksNo Spring Boot configurations or application properties detected.StoppedOpen in BrowserRemote Host ResourcesCollecting host metrics…CPUMemoryDiskLoad AverageTop ProcessesOpen Dev ContainerExit Zen ModeZen ModeZen Mode hides tool windows and workbench chrome. Use View › Appearance › Exit Zen Mode to restore your layout.Show WhitespacesShow Line NumbersShow Gutter IconsShow Indent GuidesRainbow Indent GuidesDisable Sticky Lines for Current LanguageEnable Sticky Lines for Current LanguageUse CamelHumps WordsSelect Line at CaretSwap Selection BoundariesMove Caret Forward a ParagraphMove Caret Backward a ParagraphMove Up and ScrollMove Down and ScrollScroll Up and Move if NecessaryScroll Down and Move if NecessaryScroll to TopScroll to BottomCut Line BackwardPaste from History…Paste from HistoryClipboard history is empty.Paste as Plain TextRemoveClearSave As…Save File as Template…Save File as TemplateTemplate nameExtensionNew Scratch File from SelectionRearrange CodeRearrange codeReorder imports and declarations according to language rules when saving.Schemas and DTDsJSON Schema MappingsMap custom JSON Schema files or URLs to project file glob patterns for JSON and YAML validation and completion.AddRemoveNameSchema file or URLSchema versionFile path patterns (comma-separated globs)No custom JSON Schema mappings configured.Visual Studio (macOS)Visual StudioReSharper (macOS)ReSharperSettings SyncEnable Settings SyncGit repository URLhttps://github.com/user/ide-settings.git or local bare repo pathBranchSync installed plugin manifest listPushPullSync NowLast syncedSyncing…GitHub IssuesGitHub IssuesNo issues match the current filter.Select an issue to view details and comments.New IssueCreate GitHub IssueTitleIssue titleDescriptionWrite a description…Labelsbug, enhancementAssigneesusername1, username2LabelAssigneeSearch issues…Post CommentAdd a comment…Close IssueReopen IssueGitHub ActionsGitHub ActionsAll WorkflowsBranch filter…No workflow runs found.Select a workflow run to inspect jobs and logs.Job LogsSelect a job to view its logs.Re-run All JobsRe-run Failed JobsCancel RunCopy LogsShare Project on GitHub…Share Project on GitHubRepository nameRemote nameDescriptionPrivate repositoryShareCreate Gist…Create GitHub GistFilenameDescriptionPublic GistCreate GistCopy URLAccounts & GitHub Enterprise ServerAdd AccountRemoveServer hostAPI base URL (optional)Fall back to GitHub CLI (gh) authentication when no token is configuredProject GitHub accountEnable Git integrationDisable to pause Git status, log, and branch integration across projects.Git integration is disabled in Settings.Commit SigningSign commits (-S)Sign new commits using the selected format and signing key.Signing formatDefault (OpenPGP / Git config)SSH (gpg.format = ssh)Signing key~/.ssh/id_ed25519.pub or key IDSign commitSubmodulesUpdate Submodules (--init)Sync SubmodulesSubmodules updated.Submodules synced.git-lfs is not installedLFS PullCheck LocksSide by SidePixel DiffSplit + DiffImages are pixel-identical.Compare File with EditorAnnotate at Revision…Annotate at RevisionFilter commits or enter a revision (e.g. HEAD~1)TodayYesterdayExpand AllCollapse AllDiff PreviewSubversionSubversionLocal ChangesHistoryAnnotateShelfRepository BrowserMerge & PropertiesThis project is not a Subversion (.svn) working copy.Subversion (svn) executable was not found. Configure its path in Settings › Version Control › Subversion.Update…Update Subversion Working CopyRevisionHEAD or revision numberDepthInfinity (recursive)ImmediatesFilesEmptyCommitSubversion commit message…Shelve SelectedUnshelveRevertDiffProperties DiffRelative file path to annotate…AnnotateRepository URL…BrowseExport…Export from SubversionDestination directoryMerge / Reverse MergeSource URLEligible RevisionsRevisions (comma-separated)Reverse mergeDry runMergesvn:ignore & PropertiesTarget directory or filesvn:ignore patterns (one per line)Load PropertiesSave svn:ignoreSubversionPath to Subversion executableAuto-detected (svn)Choose Subversion executableTestRun SVN commands non-interactively (--non-interactive)Trust server SSL certificates automatically (--trust-server-cert)Browse…TypeScriptNo TypeScript compiler errors.Compiling TypeScript…Restart TypeScript compiler watchStop TypeScript compiler watchTrust this project to run tsc --noEmit --watch.Extract Type Alias…Extract Interface…Move to File…Go to Source DefinitionShow TypeScript Server LogTypeScript Server LogNo TypeScript language server or compiler logs recorded yet.New symbol nameTarget file pathsrc/extracted.tsRequires a TypeScript or JavaScript fileInsert JSDoc Comment StubTypeScript / JavaScript FormattingUse semicolons to terminate statementsQuote styleDouble quotes (\")Single quotes (')Spaces within object literal and import bracesSpace before function parenthesesSpace after commaSpaces around operatorsdprintdprint executableChoose dprint executabledprint configuration fileNode.jsJestVitestCypressJasminesrc/index.jsAuto-reconnect when target process restartsTest file or directorysrc/app.test.tsTest name filterOptional test name patternWatch mode (re-run on file changes)Toggle Watch ModeUpdate SnapshotTarget disconnected — reconnecting…Dependencies changedDismissA high-performance TypeScript HTTP API built with Fastify.An ultrafast TypeScript web framework built on Web Standards with Hono.An ergonomic end-to-end type-safe Bun web framework built with Elysia.RuntimeLanguage serverAttached library sources/path/to/sources.jar, /path/to/srcComma-separated source JARs or directories for library navigationMaven / Gradle LibrariesEffective local repositoryProfilesEnable Gradle Isolated ProjectsPasses -Dorg.gradle.unsafe.isolated-projects=true for tasks, run, test, debug, coverage, and WAR builds.Load Maven ChangesLoad Gradle ChangesBuild script changed. Reload project model.Build files changed since the last reloadSpring Beans and AOPMove…Change Signature…Extract Interface…Decompiled .class file — read-only bytecode viewDjango ServerFlask ServerFastAPI / UvicornCelery WorkerPython Debug ServerApplicationmain:appHostPortSettings moduleDisable auto-reload (--noreload)Django manage.pyInstall django-types for Django model typingCreate pytest Test…Change Signature…Parameters (comma-separated)Return typeMove Symbol…Move Python SymbolTarget module (.py path)Search in comments and stringsInherit global site-packages (--system-site-packages)Create Conda Environment…Create Conda EnvironmentEnvironment namePython versionCreate Conda EnvEditable (-e)Local Folder…PyPI spec, VCS URL (git+https://...), or local directoryPlotsNo plots captured yetRun matplotlib code in Python Console, Run, or Jupyter Notebooks to inspect figures here.Previous PlotNext PlotCopy PNGSave Plot…Clear All PlotsRemove PlotCopied plot to clipboardJupyter VariablesNo active kernel variablesExecute a cell in a Jupyter Notebook or connect to a remote Jupyter server to inspect variables.Filter variables…NameTypeShape / LenValueRun CellDebug CellAdd Code CellAdd Markdown CellConvert to .pyConvert to .ipynbRemote Server…Connect to Remote Jupyter ServerServer URLTokenConnectDisconnectLocal / DisconnectedOpen JSONListening for Python debugpy.connect…Preferred Debuggerlldb-dap executableAuto-detected (lldb-dap)Choose lldb-dap executableGDB executableAuto-detected (gdb)Choose GDB executableSwitch Header / SourceOpen a C, C++, or Objective-C file first.Open a Java or C/C++ file first.Reload CMake ProjectReset CMake Cache and ReloadGenerate C++ ConstructorGenerate C++ Getters and SettersGenerate C++ Equality OperatorsGenerate C++ Stream Operator (<<)Generate C++ CodePlace the caret inside a C++ class or struct definition.Go to JNI Declaration / ImplementationNo matching Java native method or JNI implementation found.MemoryDisassemblyAddress or expression0x00001000 or variable expressionByte countRead MemoryEnter an address or expression to inspect memory.Instruction address0x00001000RefreshPause at a native frame to view disassembly.Step Over InstructionStep Into InstructionStep Out InstructionOpen a SwiftPM project with Package.swift first.Open an Xcode .xcodeproj or .xcworkspace project first.Open a project containing a Podfile first.Resolve Swift PackagesUpdate Swift PackagesClean Xcode Build FolderDelete Xcode DerivedDataCocoaPods: pod installCocoaPods: pod updateRun SwiftLintdotnet watchdotnet publishSolutionLanguage ServerCompose fileService nameGo to Blade / Twig TemplateOpen a PHP, Blade, or Twig file first.No matching Blade or Twig template found on this line.Configure a Docker Compose service in Settings › PHP first.Run PHP (Xdebug) in DockerRun PHPStan in DockerRun PHP-CS-Fixer in Docker.NET Watch.NET PublishOdin RunOdin TestSymfony ServerUnreal Engine BuildUnreal EditorXcode BuildA CakePHP application scaffolded with ComposerCakePHP VersionCakePHP 5CakePHP 4A CodeIgniter 4 application scaffolded with ComposerEditionApp StarterREST APILine SeparatorLF - Unix and macOS (\\n)CRLF - Windows (\\r\\n)CR - Classic Mac (\\r)IndentationIndent Using SpacesIndent Using TabsConvert Indents to SpacesConvert Indents to TabsConfigure Indents…Click to make file read-onlyClick to make file writableRead-only fileAllProjectInstalledDebuggersCustomChecking tools…RefreshRunningInstalledNot InstalledDisabledErrorEnable this language serverAuto-start for matching files when installed. Enabling does not automatically download the server.ExecutableNot found on systemManaged installation is unavailable for this tool. Install it via its language SDK or package manager on PATH, or set Custom binary below.Restart ServerView LogsReset to DefaultsNo language servers match the current filter.ConfigurationRuntime & MaintenanceProject Structure…Project StructureProjectModulesSDKsLibrariesProject nameLocationDefault encodingLine separatorNo build manifests detected in the project root.No external library dependencies indexed yet.Enter Presentation ModeExit Presentation ModePresentation ModeUse View Mode → Exit Presentation Mode or Find Action to return to normal view.Enter Full ScreenExit Full ScreenEnter Zen ModeExit Zen ModeProject SwitcherVCS Branch WidgetRun & Debug WidgetSearch EverywhereRestore Default ToolbarProject SettingsPlatform SettingsDependenciesFacetsArtifactsSearch settingsNo matching sections.ResetUnsaved changesProject structure saved.SDKAuto (detect per module)<No SDK>Default SDK used by modules, builds, and run configurations unless overridden per module.Language levelSDK defaultProject defaultDefault language version for code assistance and compilation across modules.Compiler outpute.g. out or build/classesDirectory where compiled outputs are placed when not managed by a build tool.Browse…RevealCopy PathSourcesPathsDependenciesContent RootAdd Content Root…Mark as:SourcesTestsResourcesTest ResourcesExcludedUnmarkRestore detectedExclude filesUse ; to separate name patterns (e.g. *.log;tmp*).No subdirectories in this project.Module SDKProject SDK (inherit)Output pathTest output pathWorking directoryNameVersionScopeNo dependencies declared in this module.Project DependenciesOther local project directories that this project depends on for navigation and indexing.Add Project…RemoveNo dependent projects configured.Project LibrariesResolved Build & SDK LibrariesAdd JAR / File…Add Directory…DuplicateLibrary nameScopeClassesSourcesFilter libraries…Add…No custom project libraries configured.Configured Framework FacetsDetected Framework FacetsNo custom facets configured.No frameworks auto-detected in project manifests.ModuleDeployment descriptorWeb resource directoryPackaging ArtifactsNo packaging artifacts configured.NameTypeOutput directoryMain classAdd SDK…RemoveRescanScanning installed SDKs…No SDK installations detected on this machine.TypeVersionSDK home pathExecutableStandard Library / ClasspathUse as Project SDKSDK typeCompileTestRuntimeProvidedNew tabOpen in New TabProject tabsClose Other ProjectsNext Project TabPrevious Project TabNext Project WindowPrevious Project WindowMerge All Project WindowsMove Tab to New WindowOpen another project tab firstOpen another project window firstNotebook ViewEmpty notebook — add a Code or Markdown cell above.Default (not installed)Not installedNo matching project markerGlobal preferenceProject preferenceDisabledEnabledEnabled in projectEnabled globallyDetected in project environmentIDE-managedFound on PATHCustom pathDefaultmarketplace index not loadedplugin not found in marketplaceno published versionsrequested version not foundPlain TextShell ScriptDocker CLI default or context namee.g. /usr/bin/envFitSuccessFailureCancelledSkippedTimed outAction requiredNeutralIn progressQueuedWaitingPendingUnknownInclude non-project itemsAll PlacesPreviewFilterOpen in Find Tool WindowOpen in Right SplitType / to see commandsNo recent searchesClear queryNothing foundNothing found in project filesPress ⇧⇧ to include non-project itemsTab Switch tabs⇧⇧ Non-project⏎ Open⇧⏎ Right SplitAllTypesFunctions & MethodsFields & VariablesExternal LibraryCommandsSoft line breaksStandard MarkdownBreak on single newlineMDX component executionAsk before runningRun automatically in trusted projectsGo ModuleGo TemplateHelm TemplateHTTP RequestJSON with CommentsPropertiesInline CompletionGray suggestions at the caret from language servers that support inline completion. Tab accepts a suggestion, Escape dismisses it.Enable inline completionShow only when typing pauses forShow inline completion for:Use original line's indent for wrapped partsGutterHighlight modified lines in the gutterHighlight modified lines in error stripe on the scrollbarLarge FilesMaximum file size for code insightReopen files to apply the new limit.Fill indent levelsLine Copy and PasteDon't copy/cut the current line when invoking Copy or Cut with no selectionDon't select the copied line after invoking Copy with no selectionWhen pasting a line copied with no selectionPaste above the caret linePaste at the caret lineTrim if pasted in the middle of a lineCycle Identifier CaseShow diagnostic source and code on hoverShows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.Project color strengthDrag-and-drop with Alt pressed onlyApplies to editor tabs and tool window buttonsDisplay icons in menu itemsOpen main menu with a lone Alt pressWhen off, Alt key combinations still work but pressing Alt alone does not focus the main menuAntialiasingIDEEditorSubpixelGreyscaleNo antialiasingCounts on the stripe icons, e.g. changed filesHide open tool windows on shortcutOff, a shortcut focuses an unfocused tool window before hiding itAppearance and themesFonts, color schemes, code style, inspections and spelling.KeymapsLive, file and postfix templatesMacrosTool window layouts and view optionsPlugins installed on your other computers are offered here; nothing is installed or uninstalled without asking.Other settingsNever synced: passwords and tokens, environment variables, arguments, commands and paths, proxy, SSH, deployment, run targets, the download mirror, and the MCP server.LogView OptionsShow only the first referenceShow tag namesShow commit time rather than author timeShow references on the leftBranches paneUpdate branch filter on single clickVisible columnsAuthorHashDateGitHub Commit ChecksDirectory MappingsDirectoryVCS<none><Project>Select Repository RootNo project is openNo VCS directory mappingsUnregistered rootsCleanupApplies fix-all code actions.Fix Ruff safe lint issuesRuns ruff check --fix-only on Python files before composing the commit. This does not format code.Reformat codeOptimize importsCommit All when Nothing Is StagedShow inline blame for the current lineOpen the commit when the inline blame is clickedExecute branch operations on all repositoriesOnly applies to projects with several Git repositories.Detect changes with the Git command lineSlower, but matches git status where encryption or file protection software makes files look modified.Record the source of cherry-picked commits from protected branchesAdds the source commit hash to the commit message.Auto-update if push of the current branch was rejectedClean working tree usingShelveStashExplicitly check for incoming commits on remotesCheck without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying.Check without fetchingCheck for incoming commits everyminUse custom configuration directoryConfiguration directoryBuild Xcode projects in the background for code insightUntil an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.ToolchainsToolchain settingsDetectKindSystemToolsetInstallationCMakeBuild ToolC CompilerC++ CompilerDebuggerEnable profileToolchainUse DefaultCMake presetsUse CMakePresets.jsonImportingAutomatically download sourcesThe Java language server downloads the sources of all dependencies when it imports the project.Delegate IDE build/run actions to MavenRun and Debug build Maven modules with Maven instead of the Java language server.Run tests usingChoose whether JUnit tests run directly on the language server's test classpath or through Maven Surefire.Language levelSDK defaultShare JDT LS across buildsLanguage server JDKJVM optionsAdditional argumentsInclude pathsAdditional stubsConfiguration fileActivate virtualenvPlotsShow plots in tool windowTestingDefault test runnerAutodetectProfilerColumn widthUse application title as tab nameWhen command is runningLet programs copy to the clipboard (OSC 52)For tmux, Neovim and other programs, also over SSH. Programs can't read the clipboard.Paste on right clickRun commands using IDEHighlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.Configure terminal keybindingsMaximum refresh rateCaps how often fast output is sent and painted in the terminal and the Run and Debug consoles. Hidden windows always paint more slowly.UnlimitedPackage RegistriesUse only the configured package registriesFor a company registry such as Nexus or Artifactory: installing tools never retries against public registries when the configured one refuses or misses a package.When closing a remote windowKeep backend runningStop backendPython doctestFix the highlighted fieldsAdd SSH hosts in Settings › Build, Execution, Deployment › Run Targets.Debugging is not available on run targets.Command lineCopyCopiedOperating SystemLogsTestBefore LaunchAllow multiple instancesRedirect inputRedirect input fromPaths to \".env\" filesRelative to the project root; separate with semicolonEmulate terminal in output consoleSave console output to fileFile relative to the project rootShow console when a message is printed to stdoutShow console when a message is printed to stderrShow results in the test runnerWatch for changesAdd before launch taskBuildBefore launch build for this Java configurationAutomatic (incremental)Build (Make)RebuildNo buildBuild, no error checkBefore launchAdd taskRun Another ConfigurationBuild ProjectBuild ModuleBuild ArtifactsRun Maven GoalRun Gradle TaskRun Shell CommandActivate Tool WindowShell command, e.g. make generatejava-debug (Java)debugpy (Python)js-debug (Node.js / TypeScript)netcoredbg (.NET)CodeLLDB (Rust, C, C++)lldb-dap (C, C++, Swift)GDB (C, C++)php-debug (PHP)rdbg (Ruby)bun-dap (Bun)Main classe.g. com.example.ApplicationVM optionse.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMEDActive profilese.g. dev,localComma separated; passed as --spring.profiles.activeComma separated; passed as -Dspring-boot.run.profilesComma separated; passed as -Dspring.profiles.activePassed to the JVM that spring-boot:run or the tests start, not to MavenPassed to the JVMs the tasks start (bootRun, run, test), not to GradlePassed to the JVM that runs the tests, not to Maven or GradleOn 'Update' actionOn frame deactivationWhen all project windows lose focus to another applicationShow chooserUpdate resourcesUpdate classes and resourcesRedeployRestartDo nothingJREDefault (the module's JDK)Default (the project's JDK)Enhanced class redefinitionWhen debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fieldsUse classpath of moduleFind by main classClasspathRuntime classpath of the moduleTest classpath of the modulePath to JARModuleTest kindAll in moduleAll in packageClassMethodPatternPackageClassMethodPatternMaven projectGoalsUse the Maven wrapperGradle projectTasksUse the Gradle wrapperArgumentsSpace separated; quote with ' or \"Commande.g. ./gradlew or cargoDebugger modeAttach to remote JVMListen to remote JVMJDK version of the remote JVMJDK 9 or laterJDK 5 - 8JDK 1.4.xCommand line arguments for remote JVMAdd to the remote JVM's command line (or JAVA_TOOL_OPTIONS)Use module classpathStart the remote side withAdd to the programIDE host nameBefore attachingExecuteScript fileScript textCommand lineScript pathScript optionsInterpreter pathRun the script directlyInterpreter optionsScript textpackage.json directoryScriptPackage managerNode interpreterProject defaultNode optionsJavaScript fileApplication argumentsCypress project directoryTesting typeEnd-to-endComponentBrowserSpecsCypress optionsURLWeb rootRunner argumentsCustom commandTargetOptionspytest optionsDebug modeReload on code changesAdditional optionsRunWorkerEnqueue taskCelery appRun Beat schedulerTaskTask argsTask kwargsParametersRuby scriptScript argumentsRuby argumentsRun with Bundler (bundle exec)LauncherRake optionsRSpec optionsConfiguration fileTest filterPHPUnit options.NET projectTarget frameworkLaunch profileRun with dotnet watchTest argumentsDart entrypointDeviceBuild modeDebugProfileReleaseBuild flavorAdditional run argsAdditional attach argsProject or workspaceSchemeBuild configurationSimulator or deviceLaunch argumentsProject directorySceneProjectServerDockerfileContext folderImage tagBuild stageBuild argsBuild optionsRun built imageContainer nameRun in the background (-d)Bind portsBind mountsContainer environmentRun optionsImage ID or namePull the image before runningCompose filesServicesProject nameBuild images before starting (--build)Up optionsTomcat installation directoryTomcat base directoryDeploymentProject WAR artifact (exploded)WAR fileExploded directoryDeployment pathContext pathContext descriptorDeploy applications configured in Tomcat instanceOpen browser after launchBrowser URLHTTP portHTTPS portJMX portAJP portShutdown portBefore launch: build the artifactNativeIDEAHide NativeIDEAHide OthersShow AllQuit NativeIDEAOpen…Open RecentNo Recent ProjectsManage Projects…Project from Version Control…Untitled FileSave As…File PropertiesLine SeparatorsCRLF - Windows (\\r\\n)LF - Unix and macOS (\\n)CR - Classic Mac OS (\\r)Make File Read-only / WritablePaste as Plain TextCopy ReferenceSort LinesReverse LinesMacrosToggle Full ScreenToggle Light/Dark ThemeToolbarTool Window BarsNavigation BarTopStatus BarDon't ShowStatus BarActive EditorSoft-WrapRender Documentation CommentsShow WhitespacesShow Line NumbersShow Gutter IconsShow Indent GuidesComment with Line CommentComment with Block CommentDuplicate Line or SelectionDelete LineMove Line UpMove Line DownFoldingExpand/CollapseCollapse AllExpand AllCurrent FileGitHubView Pull RequestsGet from Version Control…SSH Configurations…New WindowProject…Scratch FilePlay Saved Macros…Show HistoryDetected MavenDetecting Maven…Not found — install Maven or configure a Maven home directory or mvn executable path above.SettingsMaven WrapperMAVEN_HOME / M2_HOMEPATHAuto-detectedMaven DaemonProject SettingsRelative paths resolve against the project root. “Open in Terminal” still opens the chosen folder.Added to the environment of new terminal sessions.NameValueNo variablesconfigured inUsed for characters the main font lacks.A command line, e.g. /bin/zsh --login. Leave empty to use the login shell.Login shellInstalled ShellsBrowse…Otherwise Escape goes to the shell.60 FPS30 FPS15 FPS10 FPS5 FPSSaved to .nativeidea/settings.toml in this project; overrides the global value.Customize IDE appearance and behavior: change themes and font size, configure system settings and notifications.Configure code editing: completion, folding, tabs, fonts, colors, code style and inspections.Configure the settings related to version control used in your project.Configure build tools, run configurations, debugger and deployment.Configure language servers, interpreters, SDKs and framework support.Configure external tools, terminal and other integrations.Open Settings in a remote project window to change its backend timeout.Idle shutdown is off. You can still stop the backend manually.The timer starts when the last window disconnects and no terminals, runs, or debug sessions are active.DebuggerConsole ColorsGitDiff & MergeSemantic highlightingLocal variables and parameters get a colour derived from their name (needs a language server).Dim inactive preprocessor codeGrey out the #if/#ifdef branches clangd reports as inactive (C and C++).Rainbow bracketsColor (), [] and {} by nesting depth; unmatched brackets use the error color.Angle brackets and tags < >Type arguments and parameters, and HTML, XML and JSX tags, where the syntax tree marks them; comparisons stay uncolored.Default (IDE)ProjectCopy to ProjectCopy to IDEStored in the IDE; used by projects without their own scheme.Stored in the project.File name patterns and folders (glob), e.g. *.min.js, generated/**.Enable regular expressions in formatter markersPlugin FormattersNo plugin formatters installed.ImportsImport pathsFor the imports the TypeScript server adds.ShortestRelativeNon-relativeImport path endingAutoMinimalIndex.jsDo not auto-import fromFiles matching these globs, e.g. **/index.ts.Sync automaticallyOn startup and 30 seconds after the settings change. Templates and macros sync on startup and with Sync Now.A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; NativeIDEA stores none.Apply the changes first.Enter a repository URL first.SyncNightly builds are less tested and come from GitHub only. Switching back to Stable keeps the nightly until the next stable release. Settings are shared, and an older stable may not read ones a nightly changed.Where updates are downloaded from. If it can't be reached, the other source is tried.DependenciesConfigure Python interpreters, dependencies, docstrings, testing, profiling, and formatting.The \"Insert a documentation string stub\" intention and Enter after \"\"\" write docstring stubs in this markup format. Docstring tags and keywords are highlighted according to it.Formatting providerAutomatic (language server first)Automatic (projects with dprint)Automatic (projects with [tool.black])AutoAuto: nearest project node_modules, managed installation, then PATH. An explicit path overrides auto detection.Auto: managed installation, then PATH. An explicit path overrides auto detection.Auto: the project interpreter's environment, managed installation, then PATH. An explicit path overrides auto detection.Enabled languagesRun on saveFormat on saveConfiguration directoryProject configurationEmpty uses the nearest project pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. A configured directory must contain one of them.Fix safe lint issues on saveRuns ruff check --fix-only on Python files when saving. This is separate from formatting and from Format on save.Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic to format with Ruff.Run Prettier on save for enabled languages when it is the selected formatting provider.oxfmt formats an enabled language instead of Prettier below an oxfmt configuration file (.oxfmtrc.json, oxfmt.config.ts) or when it is the selected provider.Run oxfmt on save for enabled languages when it is the selected formatting provider.Biome formats an enabled language instead of Prettier and oxfmt below a Biome configuration file (biome.json, biome.jsonc) or installation, or when it is the selected provider.Run Biome on save for enabled languages when it is the selected formatting provider.dprint formats every file its plugins cover, before the other formatters, below a dprint configuration file (dprint.json, .dprint.json, dprint.jsonc) or installation, or when it is the selected provider.Run dprint on save for the files it formats. Format on save also runs it.Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server.Run Ruff formatting on save for enabled languages when it is the selected formatting provider.Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.Run Black on save for enabled languages when it is the selected formatting provider. Reformat code in Actions on Save also runs it.TypeScriptBundlednode_modules/typescriptVersion used by vtsls / typescript-language-server (typescript.tsdk, tsserver.path).tsserver memory limitAutoHeap limit of the TypeScript server (typescript.tsserver.maxTsServerMemory, in MB). Auto raises it for Vue projects.tsserver logtsserver's log (typescript.tsserver.log). Changing it restarts the server; Off stops writing it.OffTerseNormalRequest timeVerboseProject JDKJava source and bytecode compliance level when no build descriptor overrides it.Uses one JDT LS process for linked builds in each local ordinary project window. Other project windows use separate processes.Runs jdtls only; the project keeps its Project JDK. When empty, a suitable installed JDK is used first.Passed to the JVM running jdtls (java.jdt.ls.vmargs), e.g. -Xmx4g.Run in targetDefault run targetLocal machineFolders outside the project whose classes and functions Intelephense indexes too. Absolute, or relative to the project.Intelephense stub sets loaded on top of its defaults, such as wordpress. Each ext-* in composer.json adds its own.PHPStanThe configuration vendor/bin/phpstan checks saved files with. Empty uses phpstan.neon, phpstan.neon.dist or phpstan.dist.neon in the project root.Node.jsNode interpreterRuns npm scripts and Node-based language servers (vtsls, eslint, pyright…).Runs JavaScript and TypeScript files from the gutter and the editor's Run action.Used by the npm run configurations detected from package.json scripts.SDK in useSDK pathInstalled SDKsXcodeXcode whose tools this project uses: sourcekit-lsp, xcodebuild, simctl, lldb-dap and terminals get it as DEVELOPER_DIR.Zig whose standard library and build.zig.zon packages appear under External Libraries. ZLS must match this Zig version.External LintersExternal toolRun external linter on saveRustfmtNeeds setupInstall allOther ToolsGet more themes…macOS shortcuts on Windows and Linux, Windows/Linux shortcuts on macOS.JavaScript and TypeScript typesPasswordsCredentials the IDE answers git's HTTPS prompts with, stored in the app's own secret store (not git's credential.helper). A rejected credential is forgotten automatically.No saved Git credentials.ForgetAccountGitHub accountActive GitHub CLI accountSign In…Install GitHub CLIDownload manually…Install GitHub CLI (gh) to switch between multiple GitHub accounts.Passes this account's GH_TOKEN to processes started in this project (terminals, Git, and run configurations).Uses GitHub CLI's active account without setting GH_TOKEN in the project environment.Pull RequestsEnable interactive modeAllow Subversion commands to prompt for credentials and confirmations when needed.Cache variablesShow advancedNo cache variables. Click + to add a variable or configure CMake.NameValueWSLWSL distributionProject folder in WSLEmpty: the project's path under /mnt, such as /mnt/c/work/app.PHP interpreterfrom ~/.ssh/configNetBeans (macOS)NetBeans (Windows & Linux)Run gh auth login in a terminal to sign in to GitHub.Opened GitHub CLI installation instructions. After installing, reopen Settings or click Sign In…Enter the remote directory path on the SSH host (for example /home/user/project).Invalid WSL distribution name.Invalid CMake variable name.Add to FavoritesRemove from FavoritesCheckout Tag or RevisionBranch, tag or commit hashRevision was not foundrevisionIncoming and outgoing commitsIncoming commitsOutgoing commitsThis branch has no upstream. Push it to compare with a remote branch.Open in Git LogFetching…AmendAmend CommitAmend and Push…Choose Commit to AmendAmend Last CommitCommit Message HistoryRecent commit messagesNo recent commit messagesPreview DiffAuthor:Name <email>; empty uses the configured Git userUse Name <email>. Leave blank to keep the original author.Author dateLeave blank to use the current date and time.Leave blank to keep the original author date.Enter a valid author date (for example, YYYY-MM-DD HH:MM:SS or ISO-8601).Author must not contain line breaks or control characters.Clear author dateByEdit Commit AuthorRun TestsTest run configurationTests run against the working tree.Choose configurationChoose a test run configuration or uncheck Run Tests.Selected test run configuration no longer exists. Choose another configuration or uncheck Run Tests.No changes remain to commit after before-commit checks.Run Git hooksCommit Checks1 file amendedCommit amendedCommit failedGit User Name Is Not DefinedName:E-mail:Set properties globallySet and CommitSet and Amend CommitEnter both name and email for GitThe email address must contain the '@' symbolForce (with lease)AllCurrent BranchTags to pushShow All CommitsNewCommit detailsClose DiffGroup by DirectoryEverything is up to datePush failedPush rejectedVCS Operations Popup…VCS OperationsCreate Git Repository…Created Git repositoryThis project is already a Git repositoryAdd to VCSAddAdded to VCSAdd to .gitignore.gitignore.git/info/excludeShow StashCopy Branch NameCompare with Branch…Compare with Branch or Revision…Show History for SelectionRollback…Files to roll backNo files selectedDelete local copies of added filesRolled back 1 fileNo local changes to roll backCommit Directory…Jump to SourceAmend CommitShow Commit Message HistoryCreate Pull Request…Checkout Pull Request…Open on GitHubNo GitHub remote found for this repositoryBranchUserDatePathsAllClear FilterSelect…Filter commits by author name or emailEnter relative file or directory paths (one per line)Last 24 HoursLast 7 DaysLast 30 DaysLast YearCustom Range…After (YYYY-MM-DD)Before (YYYY-MM-DD)Match CaseRegexGo to Hash / Branch / Tag…Enter commit hash, branch, or tagGraph OptionsView OptionsSort by Commit DateSort TopologicallySort by Author DateFirst ParentNo MergesCompact References ViewReferences on the LeftShow Tag NamesShow Column HeadersShow Author ColumnShow Date ColumnShow Hash ColumnShow Commit DetailsShow Diff PreviewHighlight My CommitsHighlight Merge CommitsCommitAuthorDateHashNew Branch…Edit Commit Message…Edit Commit MessageUpdated commit messageUndo Commit…FixupSquash…Squash CommitsCombined commitsPush All up to Here…Compare with LocalCopy Commit SubjectToggle Commit BookmarkBookmarked CommitsGo to Child CommitGo to Parent CommitFocus Log Text FilterRefresh Git LogRevert Selected ChangesGet from RevisionCopy PathCommitAuthorCommitterDateParentsBranchesClose Diff PreviewSelect a changed file to preview its diffCreate Branch…Create Branch from StashClear All Stashes…Drop all stashes in this repository? This cannot be undone.Cleared all stashesStashed FilesSelect a stash to inspect its filesResize stash viewPrevious FileNext FileWhitespace OptionsDo not ignoreIgnore whitespacesIgnore space changesIgnore blank linesSyntax HighlightingHighlight WordsCollapse Unchanged FragmentsRevert HunkOpen in Separate WindowOpen in Editor TabNext ChangePrevious ChangeNo Git changes in this fileAddedModifiedDeletedAdded linesModified linesDeleted linesStagedUnstagedPartially StagedGit ChangeRollbackCopy Old TextAnnotate RevisionShow Commit in Git LogColorsOrderNamesInitialsLast NameFirst NameFull NameIgnore WhitespacesDetect Movements Within FileDetect Movements Across FilesFile revision historyNo matching commits in file history. You can still enter any Git revision above.Commit PreviewSelect a commit to preview its changes.Resize interactive rebase previewBreakpointsLine BreakpointsMethod BreakpointsField WatchpointsAdd BreakpointMethod BreakpointField WatchpointWatch FieldRemove Field WatchpointEnabledEnable BreakpointDisable BreakpointMethod or functione.g. main.compute or Service.handleMethod entryMethod exitField or expressione.g. user.balance or countField accessField modificationHit countOptional hit count expressionLog messageOptional log message expressionVerifiedUnverifiedCurrent debug adapter does not support method breakpoints.Current debug adapter does not support field watchpoints.Select a breakpoint to edit its properties or use + to add a method breakpoint or field watchpoint.AddMethod exit (unsupported by DAP)Analyze DependenciesDependency AnalyzerOpen a Maven or Gradle project to analyze dependencies.All ModulesModuleScopeAll ScopesShow Conflicts OnlyList ViewTree ViewFilter dependencies…Refresh DependenciesBuild files changed since the last dependency analysis.Re-analyzeShowing build-file declarations because the project is restricted. Trust the project to resolve transitive dependencies.DependenciesUsagesAnalyzing dependencies…No matching dependencies.Select a dependency to inspect its usages.No usages found for the selected dependency.conflictomitted for duplicateomitted for cycleGo to Build FileGo to POMCopy CoordinatesExclude DependencyExclude DependencyResize Dependency Analyzer panesAdd ServiceRun Configuration Type…Add Run Configuration…Docker ConnectionTomcat ServerHTTP RequestEdit ConfigurationView OptionsGroup by TypeShow DashboardHide Stopped ServicesFilter ServicesFilter services…Expand AllCollapse AllRemove from ServicesConfigurations Available in ServicesSelect which run configuration types are managed and launched in the Services tool window.DashboardStart AllStop AllConsoleGet Thread DumpCapturing thread dump…Thread dump is unavailable for this process.ExitForce StopPrevious Stack TraceNext Stack TraceHTTP RequestsNo services configured. Click + to add a service or run configuration type.Open in Debug Tool WindowDebuggingCopy Base URLStopping…Resize Services panesServices treeStart/stop selected configurationConfigurations available in ServicesRun configuration types managed in the Services tool window instead of the Run tool window.BeansHealthMappingsEnvironmentStart the Spring Boot application to inspect live Actuator data.Spring Boot Actuator endpoint not availableAdd spring-boot-starter-actuator and expose endpoints in application.properties to inspect live runtime state.Copy Config SnippetCopiedRetryLoading Actuator data…Filter beans…Show Library BeansNo matching beans.Select a bean to inspect its type, dependencies, and dependents.TypeScopeResourceAliasesDependenciesInjected IntoAuto-refresh (5s)ComponentsDetailsNo health components reported.Filter mappings…Show Framework MappingsNo matching request mappings.Live Actuator mappings unavailable — showing static source endpoints.HandlerProducesConsumesCopy Full URLJump to SourceFilter properties…Active ProfilesDefault ProfilesdefaultPropertyValueOriginNo matching environment properties.Sensitive values are masked.PerformanceHide Performance panelShow Performance panelPause samplingResume samplingStart the service to monitor live CPU, memory, and thread usage.Waiting for live samples…CPU UsageMemoryThreadsHeapRSSProcess metrics unavailable for this session.EndpointsGo to URL Mapping…Show in EndpointsFind UsagesSearch endpoints or URLs…ContainersImagesVolumesNetworksLogPropertiesEnvironmentPort BindingsStatsContainer IDImageStateCreatedMountsNetworksPortsNo local Docker images found.No local Docker volumes found.No local Docker networks found.No port bindings published for this container.No environment variables reported for this container.Inspecting container…Compose StackRestart AllNetwork I/OBlock I/OPIDsStart the container to view live Docker stats.Rerun RequestOpen SourceCopy as cURLClear HistoryServerDeploymentConfigurationContext PathConfigure the WAR artifact and context path deployed to CATALINA_HOME/webapps.CurrentMerged fromParentBranches containing this commit:Select Current BranchToggle FavoriteOpen Another Log TabCommit Sort OrderCompact Middle PackagesShow Changes from First ParentLoading more commits…No conflict changes in this merge commit (--cc). Enable “Show Changes from First Parent” in View Options to inspect merged branch files.Select Active ServiceNo Tomcat servers configured. Click + to add a Tomcat Server.New TabExport Console Output…",
-	[]uint16{
-		7, 8, 10, 7, 23, 25, 15, 18, 10, 4, 18, 18, 15, 12, 27, 22,
-		11, 18, 12, 12, 7, 16, 23, 9, 27, 18, 18, 15, 11, 14, 19, 23,
-		20, 45, 9, 8, 39, 7, 8, 12, 27, 28, 11, 18, 15, 12, 8, 10,
-		11, 12, 14, 21, 4, 4, 6, 4, 49, 11, 4, 8, 9, 5, 7, 12,
-		15, 35, 73, 18, 32, 61, 35, 16, 20, 42, 11, 8, 9, 21, 130, 7,
-		16, 24, 18, 6, 12, 9, 27, 16, 18, 20, 17, 20, 6, 16, 15, 12,
-		8, 9, 11, 16, 13, 60, 18, 9, 16, 20, 21, 30, 27, 6, 12, 17,
-		15, 20, 11, 13, 12, 9, 8, 26, 7, 30, 11, 12, 12, 4, 4, 6,
-		6, 13, 8, 13, 15, 13, 20, 15, 23, 22, 18, 38, 13, 17, 16, 6,
-		5, 4, 4, 6, 5, 4, 4, 12, 18, 17, 29, 21, 20, 23, 24, 4,
-		7, 12, 13, 8, 11, 9, 12, 11, 12, 23, 24, 22, 28, 13, 8, 23,
-		13, 12, 12, 31, 57, 26, 10, 101, 114, 42, 72, 16, 19, 17, 20, 15,
-		18, 26, 19, 9, 11, 13, 6, 22, 20, 24, 8, 12, 12, 6, 15, 16,
-		14, 17, 19, 25, 30, 26, 22, 22, 28, 28, 7, 12, 6, 11, 20, 31,
-		32, 41, 13, 16, 8, 9, 16, 16, 10, 5, 13, 12, 13, 15, 14, 13,
-		12, 13, 5, 11, 13, 4, 12, 31, 17, 21, 12, 13, 34, 14, 19, 40,
-		17, 29, 21, 9, 24, 24, 14, 18, 14, 9, 29, 30, 31, 40, 19, 20,
-		24, 24, 12, 11, 17, 66, 20, 21, 16, 12, 25, 26, 8, 6, 16, 11,
-		7, 22, 38, 12, 17, 25, 28, 39, 35, 13, 10, 50, 33, 63, 17, 22,
-		60, 43, 43, 53, 124, 32, 5, 12, 33, 21, 25, 26, 17, 4, 12, 16,
-		39, 14, 28, 90, 4, 5, 18, 17, 27, 26, 13, 28, 19, 13, 16, 22,
-		4, 7, 11, 33, 9, 14, 14, 7, 7, 10, 8, 20, 7, 53, 59, 91,
-		17, 17, 9, 12, 10, 20, 17, 13, 19, 12, 17, 12, 6, 46, 18, 16,
-		12, 4, 7, 19, 70, 33, 13, 18, 53, 22, 26, 24, 20, 11, 11, 10,
-		20, 19, 22, 22, 27, 7, 11, 19, 23, 9, 16, 14, 21, 24, 12, 14,
-		7, 12, 14, 20, 22, 23, 17, 7, 9, 15, 15, 19, 18, 13, 22, 13,
-		9, 22, 25, 10, 15, 20, 15, 5, 8, 4, 7, 30, 14, 4, 9, 15,
-		29, 21, 13, 17, 12, 15, 12, 16, 16, 19, 23, 12, 14, 19, 13, 14,
-		4, 6, 17, 10, 32, 5, 9, 12, 9, 16, 21, 20, 54, 32, 55, 18,
-		6, 24, 19, 13, 23, 14, 6, 5, 16, 6, 16, 3, 4, 38, 10, 9,
-		23, 22, 11, 41, 7, 10, 23, 12, 22, 31, 22, 18, 38, 34, 19, 12,
-		23, 27, 97, 13, 23, 44, 22, 5, 4, 8, 15, 24, 3, 7, 12, 13,
-		35, 39, 8, 9, 6, 9, 32, 23, 16, 54, 3, 11, 12, 8, 6, 5,
-		6, 4, 10, 3, 11, 17, 15, 13, 9, 5, 7, 8, 44, 10, 16, 56,
-		26, 6, 8, 6, 7, 16, 17, 20, 11, 13, 18, 13, 39, 13, 17, 15,
-		15, 8, 25, 6, 19, 20, 31, 66, 13, 3, 12, 21, 12, 20, 15, 12,
-		22, 14, 62, 4, 28, 16, 17, 22, 14, 8, 6, 17, 13, 16, 18, 34,
-		12, 15, 15, 16, 14, 21, 13, 7, 13, 15, 23, 23, 16, 30, 36, 7,
-		27, 51, 14, 10, 12, 20, 75, 14, 69, 14, 87, 14, 53, 12, 7, 13,
-		16, 16, 8, 10, 30, 22, 4, 25, 141, 11, 16, 20, 18, 19, 9, 14,
-		9, 12, 15, 12, 18, 13, 15, 15, 53, 45, 4, 8, 24, 14, 9, 19,
-		28, 16, 16, 9, 98, 87, 44, 32, 42, 40, 19, 5, 15, 16, 18, 7,
-		10, 23, 7, 10, 12, 10, 53, 13, 9, 15, 11, 13, 20, 9, 15, 16,
-		10, 8, 18, 21, 22, 12, 13, 8, 87, 42, 12, 13, 6, 4, 15, 11,
-		48, 33, 49, 24, 26, 16, 43, 21, 32, 31, 13, 10, 18, 5, 13, 18,
-		13, 75, 15, 12, 53, 4, 67, 23, 24, 18, 15, 21, 27, 6, 32, 8,
-		5, 15, 13, 14, 13, 19, 12, 27, 55, 13, 24, 31, 9, 6, 33, 11,
-		14, 28, 14, 16, 33, 64, 64, 34, 4, 6, 12, 6, 5, 15, 12, 4,
-		8, 8, 8, 16, 16, 14, 28, 17, 11, 15, 12, 11, 20, 17, 15, 12,
-		25, 22, 34, 40, 48, 21, 23, 35, 32, 32, 33, 31, 20, 24, 34, 17,
-		11, 7, 10, 6, 4, 3, 13, 13, 11, 14, 13, 19, 20, 52, 5, 15,
-		21, 7, 4, 66, 6, 7, 17, 14, 11, 12, 41, 46, 52, 74, 16, 15,
-		7, 12, 4, 10, 13, 15, 18, 12, 10, 30, 33, 27, 16, 13, 23, 19,
-		12, 71, 12, 13, 16, 12, 20, 14, 13, 11, 18, 13, 14, 18, 43, 47,
-		20, 26, 13, 31, 9, 5, 10, 11, 10, 4, 5, 4, 4, 60, 58, 75,
-		66, 117, 61, 15, 6, 41, 11, 58, 12, 36, 17, 11, 12, 4, 51, 47,
-		43, 21, 3, 2, 4, 14, 16, 13, 51, 53, 50, 15, 16, 4, 22, 22,
-		12, 15, 10, 13, 69, 23, 79, 22, 13, 4, 74, 28, 61, 7, 16, 11,
-		9, 40, 36, 6, 12, 8, 9, 13, 33, 17, 25, 18, 16, 8, 19, 15,
-		19, 14, 12, 9, 16, 31, 13, 8, 13, 5, 6, 21, 16, 24, 150, 54,
-		54, 38, 78, 2, 15, 95, 20, 11, 19, 21, 4, 36, 59, 18, 104, 6,
-		13, 5, 6, 10, 4, 4, 6, 5, 17, 35, 21, 30, 43, 32, 22, 38,
-		19, 26, 15, 20, 3, 6, 45, 50, 30, 92, 14, 18, 21, 40, 28, 26,
-		35, 18, 15, 17, 37, 19, 43, 14, 13, 10, 12, 50, 35, 7, 9, 5,
-		6, 13, 40, 32, 109, 14, 22, 9, 21, 17, 19, 24, 20, 27, 13, 12,
-		38, 32, 22, 12, 15, 26, 6, 5, 10, 17, 14, 11, 8, 17, 16, 11,
-		18, 20, 15, 19, 15, 17, 48, 22, 12, 59, 19, 5, 15, 12, 36, 26,
-		14, 11, 29, 9, 10, 11, 17, 12, 17, 14, 39, 28, 8, 22, 90, 23,
-		66, 14, 5, 14, 38, 16, 4, 10, 9, 13, 15, 34, 15, 15, 71, 21,
-		25, 26, 23, 19, 40, 6, 16, 9, 51, 33, 13, 19, 6, 10, 14, 12,
-		47, 46, 14, 18, 11, 29, 28, 10, 11, 89, 25, 5, 5, 23, 92, 12,
-		5, 123, 138, 11, 15, 31, 27, 96, 18, 18, 25, 55, 16, 40, 23, 29,
-		15, 20, 27, 53, 6, 3, 15, 25, 85, 15, 15, 98, 23, 100, 22, 28,
-		34, 45, 8, 31, 5, 35, 31, 40, 7, 32, 113, 6, 3, 5, 10, 40,
-		132, 7, 18, 98, 11, 37, 86, 30, 15, 4, 99, 5, 14, 62, 19, 36,
-		4, 40, 104, 10, 26, 39, 115, 18, 82, 33, 71, 24, 36, 8, 32, 90,
-		15, 50, 17, 60, 9, 38, 44, 47, 37, 90, 44, 152, 12, 7, 8, 25,
-		14, 34, 11, 59, 8, 16, 76, 31, 60, 19, 21, 20, 11, 6, 10, 25,
-		69, 5, 7, 4, 5, 5, 3, 6, 5, 4, 7, 14, 15, 59, 16, 81,
-		31, 37, 38, 12, 18, 11, 8, 45, 92, 13, 20, 6, 7, 13, 16, 26,
-		27, 14, 21, 13, 6, 12, 10, 17, 19, 60, 17, 18, 29, 14, 15, 34,
-		5, 8, 10, 2, 17, 3, 62, 21, 17, 6, 14, 36, 13, 29, 23, 10,
-		21, 6, 17, 22, 16, 19, 19, 24, 30, 25, 31, 18, 49, 22, 25, 56,
-		21, 17, 13, 15, 36, 6, 9, 9, 5, 7, 11, 26, 38, 53, 79, 51,
-		12, 14, 22, 23, 37, 14, 16, 7, 17, 15, 14, 5, 22, 14, 9, 9,
-		8, 25, 6, 24, 19, 7, 22, 6, 9, 13, 20, 13, 19, 15, 15, 15,
-		11, 12, 4, 13, 14, 16, 16, 16, 18, 19, 22, 8, 44, 23, 10, 18,
-		6, 8, 40, 19, 11, 15, 19, 10, 6, 14, 7, 12, 15, 13, 16, 29,
-		19, 17, 14, 5, 13, 12, 15, 15, 10, 17, 12, 15, 47, 19, 8, 3,
-		12, 15, 12, 36, 20, 29, 13, 6, 18, 19, 15, 8, 17, 27, 15, 13,
-		13, 43, 16, 71, 41, 7, 7, 9, 3, 12, 12, 27, 39, 28, 8, 17,
-		11, 7, 15, 18, 13, 9, 9, 18, 61, 14, 18, 17, 4, 5, 26, 22,
-		22, 33, 29, 24, 21, 12, 26, 12, 6, 6, 31, 29, 4, 8, 7, 11,
-		3, 8, 12, 14, 12, 10, 12, 11, 7, 9, 5, 15, 6, 5, 15, 16,
-		5, 17, 3, 25, 7, 7, 6, 29, 6, 4, 5, 16, 4, 12, 11, 13,
-		12, 6, 7, 82, 40, 60, 4, 4, 10, 11, 10, 14, 48, 90, 21, 20,
-		18, 17, 10, 14, 7, 9, 31, 9, 22, 56, 28, 34, 7, 31, 21, 87,
-		6, 18, 13, 52, 61, 137, 11, 19, 14, 17, 15, 35, 18, 3, 6, 14,
-		4, 4, 17, 11, 27, 24, 44, 17, 5, 13, 7, 16, 15, 11, 63, 12,
-		18, 19, 15, 27, 15, 50, 72, 72, 72, 43, 52, 39, 68, 46, 10, 7,
-		18, 25, 3, 6, 9, 14, 42, 32, 6, 12, 4, 4, 4, 3, 4, 23,
-		17, 10, 8, 14, 9, 14, 4, 4, 4, 8, 12, 15, 10, 15, 8, 11,
-		14, 18, 21, 56, 5, 23, 6, 42, 25, 29, 21, 12, 16, 21, 16, 24,
-		25, 15, 23, 18, 11, 37, 13, 12, 7, 12, 27, 15, 16, 4, 19, 14,
-		9, 13, 9, 9, 12, 10, 6, 4, 6, 4, 6, 13, 37, 58, 62, 37,
-		18, 37, 40, 4, 6, 6, 10, 11, 14, 15, 9, 4, 4, 6, 8, 13,
-		12, 15, 5, 38, 24, 37, 44, 5, 23, 14, 16, 8, 6, 9, 4, 7,
-		16, 15, 7, 17, 25, 17, 6, 21, 53, 9, 13, 5, 4, 47, 35, 36,
-		10, 36, 7, 21, 4, 8, 4, 29, 3, 6, 17, 10, 12, 6, 6, 7,
-		7, 19, 16, 5, 8, 11, 9, 19, 23, 32, 25, 29, 16, 24, 30, 31,
-		12, 22, 15, 71, 18, 15, 29, 8, 11, 14, 19, 20, 22, 16, 12, 19,
-		14, 3, 8, 7, 7, 3, 34, 13, 15, 16, 19, 8, 11, 21, 10, 16,
-		43, 33, 32, 19, 12, 13, 16, 28, 21, 13, 13, 13, 13, 9, 9, 15,
-		93, 12, 17, 16, 5, 9, 10, 10, 12, 18, 10, 7, 4, 6, 9, 13,
-		24, 17, 17, 4, 23, 7, 6, 15, 7, 17, 5, 20, 22, 23, 23, 15,
-		17, 15, 17, 33, 12, 14, 15, 11, 20, 30, 22, 16, 17, 19, 15, 7,
-		15, 10, 14, 3, 12, 30, 4, 12, 41, 15, 54, 113, 44, 91, 5, 33,
-		75, 12, 7, 15, 6, 20, 16, 16, 17, 16, 39, 129, 34, 13, 22, 12,
-		78, 38, 18, 18, 27, 52, 22, 31, 86, 10, 5, 6, 5, 8, 14, 39,
-		29, 10, 27, 6, 19, 15, 16, 13, 14, 13, 11, 21, 39, 151, 42, 3,
-		21, 12, 7, 8, 10, 7, 14, 8, 19, 15, 6, 12, 16, 13, 50, 16,
-		45, 16, 48, 58, 5, 17, 15, 17, 15, 7, 21, 18, 6, 15, 10, 12,
-		14, 7, 17, 12, 16, 79, 36, 12, 7, 91, 5, 19, 12, 9, 16, 6,
-		13, 5, 16, 13, 30, 24, 13, 6, 20, 4, 11, 12, 14, 15, 12, 21,
-		4, 15, 20, 10, 16, 5, 12, 26, 22, 17, 15, 20, 22, 30, 34, 36,
-		12, 5, 9, 8, 15, 16, 12, 18, 26, 42, 35, 4, 4, 4, 29, 9,
-		19, 8, 10, 16, 9, 27, 39, 21, 24, 22, 13, 15, 15, 13, 99, 20,
-		23, 102, 142, 18, 13, 15, 3, 13, 17, 57, 50, 58, 42, 47, 22, 19,
-		19, 11, 7, 4, 4, 33, 36, 17, 47, 14, 22, 9, 5, 16, 6, 34,
-		417, 14, 3, 6, 4, 7, 9, 14, 38, 4, 5, 11, 7, 9, 17, 15,
-		13, 16, 33, 28, 136, 5, 19, 22, 46, 18, 10, 69, 26, 33, 29, 24,
-		27, 29, 48, 53, 22, 12, 27, 29, 27, 35, 15, 13, 7, 5, 4, 56,
-		45, 32, 13, 91, 19, 7, 15, 7, 31, 56, 13, 9, 6, 18, 12, 9,
-		5, 31, 86, 14, 6, 7, 23, 19, 15, 6, 26, 14, 24, 16, 17, 27,
-		8, 66, 12, 36, 11, 47, 23, 7, 21, 58, 11, 4, 7, 26, 17, 14,
-		46, 61, 17, 15, 14, 10, 3, 10, 37, 38, 34, 62, 21, 23, 29, 72,
-		34, 58, 28, 49, 32, 87, 15, 7, 13, 4, 4, 16, 5, 7, 4, 6,
-		5, 13, 4, 6, 8, 9, 4, 5, 11, 6, 12, 13, 23, 34, 59, 6,
-		9, 17, 8, 17, 83, 29, 18, 73, 18, 22, 24, 26, 19, 16, 237, 15,
-		22, 14, 4, 8, 18, 18, 32, 36, 24, 31, 18, 14, 136, 19, 7, 10,
-		7, 9, 16, 6, 14, 16, 19, 14, 16, 12, 13, 36, 78, 27, 65, 13,
-		24, 20, 19, 16, 17, 8, 6, 19, 29, 37, 20, 5, 7, 2, 8, 4,
-		4, 4, 3, 5, 10, 10, 4, 3, 6, 4, 4, 10, 11, 7, 15, 12,
-		14, 18, 9, 16, 6, 14, 18, 4, 28, 18, 68, 8, 11, 5, 7, 12,
-		14, 4, 15, 14, 5, 6, 12, 11, 23, 6, 3, 5, 34, 100, 27, 89,
-		20, 11, 41, 15, 5, 20, 25, 15, 25, 6, 7, 14, 67, 17, 8, 8,
-		6, 22, 18, 21, 12, 16, 7, 5, 8, 29, 26, 33, 5, 27, 26, 21,
-		97, 15, 19, 4, 4, 11, 26, 16, 19, 16, 16, 49, 42, 12, 19, 20,
-		23, 45, 4, 11, 5, 7, 6, 9, 4, 10, 5, 6, 11, 17, 11, 39,
-		59, 31, 53, 28, 82, 31, 48, 93, 14, 32, 22, 12, 2, 10, 10, 42,
-		39, 16, 12, 10, 8, 3, 11, 11, 9, 7, 8, 38, 24, 6, 6, 20,
-		13, 13, 14, 10, 19, 58, 73, 15, 12, 30, 18, 13, 46, 44, 13, 11,
-		10, 15, 13, 49, 13, 33, 9, 19, 58, 53, 10, 26, 14, 9, 34, 53,
-		46, 21, 79, 12, 28, 22, 14, 17, 7, 8, 57, 17, 17, 30, 15, 31,
-		20, 12, 33, 21, 23, 10, 21, 25, 24, 16, 17, 22, 17, 11, 18, 25,
-		39, 18, 11, 5, 15, 10, 8, 26, 118, 34, 25, 26, 10, 9, 11, 12,
-		83, 20, 5, 8, 19, 37, 5, 13, 19, 18, 38, 20, 7, 24, 23, 24,
-		35, 26, 46, 32, 15, 24, 28, 26, 26, 22, 23, 17, 16, 9, 12, 29,
-		12, 30, 27, 43, 12, 13, 15, 16, 32, 25, 25, 32, 4, 31, 18, 13,
-		8, 7, 14, 11, 14, 16, 7, 5, 15, 16, 18, 11, 8, 44, 33, 15,
-		4, 3, 6, 5, 6, 4, 11, 16, 9, 21, 5, 15, 14, 41, 11, 16,
-		21, 7, 6, 8, 3, 5, 20, 11, 11, 16, 23, 23, 17, 14, 17, 26,
-		26, 13, 15, 15, 18, 24, 18, 12, 11, 10, 10, 12, 19, 15, 17, 17,
-		8, 15, 19, 17, 12, 20, 41, 6, 27, 16, 8, 16, 13, 17, 22, 14,
-		17, 17, 21, 22, 22, 13, 17, 7, 17, 14, 16, 8, 21, 16, 13, 15,
-		10, 12, 6, 6, 9, 8, 4, 14, 16, 11, 13, 20, 17, 14, 16, 15,
-		24, 7, 8, 4, 20, 16, 24, 25, 5, 6, 7, 8, 4, 5, 25, 4,
-		20, 36, 16, 15, 5, 13, 8, 9, 7, 7, 4, 19, 19, 21, 11, 13,
-		11, 9, 7, 16, 21, 58, 37, 9, 14, 7, 14, 12, 7, 19, 18, 11,
-		15, 21, 10, 12, 22, 20, 14, 20, 19, 16, 12, 12, 4, 19, 61, 86,
-		33, 10, 44, 16, 13, 27, 17, 9, 17, 38, 10, 10, 6, 9, 5, 26,
-		13, 24, 18, 10, 21, 12, 23, 19, 7, 7, 21, 12, 14, 16, 7, 10,
-		12, 15, 4, 7, 15, 19, 10, 5, 5, 13, 12, 12, 11, 9, 9, 16,
-		19, 7, 7, 21, 12, 31, 15, 19, 8, 11, 18, 15, 22, 35, 20, 17,
-		14, 15, 13, 6, 2, 7, 12, 13, 7, 17, 12, 3, 5, 12, 12, 17,
-		24, 19, 14, 14, 22, 21, 18, 23, 42, 19, 30, 23, 25, 24, 31, 22,
-		24, 10, 19, 9, 22, 20, 8, 13, 7, 21, 25, 27, 25, 27, 22, 15,
-		20, 9, 7, 32, 27, 2, 2, 2, 2, 2, 2, 2, 2, 31, 31, 32,
-		39, 42, 32, 50, 54, 56, 53, 32, 52, 44, 51, 46, 34, 39, 31, 43,
-		35, 44, 60, 37, 49, 36, 40, 51, 35, 28, 42, 69, 25, 30, 52, 53,
-		8, 16, 20, 15, 86, 36, 31, 44, 32, 11, 17, 9, 81, 6, 6, 14,
-		4, 13, 1, 11, 2, 3, 13, 3, 13, 12, 17, 7, 11, 15, 9, 4,
-		17, 10, 2, 20, 3, 6, 15, 6, 42, 20, 12, 4, 5, 11, 13, 10,
-		9, 16, 4, 7, 22, 16, 5, 7, 8, 12, 5, 15, 10, 4, 54, 13,
-		7, 16, 13, 8, 20, 131, 6, 10, 19, 15, 15, 5, 5, 18, 12, 6,
-		11, 14, 11, 21, 18, 14, 17, 12, 16, 6, 19, 12, 9, 15, 14, 5,
-		10, 20, 7, 20, 7, 8, 3, 16, 3, 3, 4, 18, 4, 9, 14, 5,
-		17, 7, 7, 15, 23, 4, 7, 17, 24, 15, 32, 15, 5, 14, 19, 42,
-		41, 85, 14, 100, 10, 12, 8, 10, 87, 73, 15, 20, 11, 10, 18, 18,
-		19, 19, 5, 5, 35, 4, 10, 5, 17, 13, 17, 16, 19, 65, 84, 6,
-		14, 30, 7, 160, 12, 16, 12, 12, 16, 15, 28, 33, 145, 34, 79, 32,
-		165, 13, 219, 26, 162, 14, 88, 45, 215, 7, 384, 14, 277, 20, 136, 24,
-		207, 31, 210, 18, 183, 20, 348, 4, 446, 12, 16, 16, 13, 17, 3, 7,
-		7, 15, 12, 14, 18, 10, 12, 16, 23, 29, 15, 7, 12, 7, 15, 5,
-		7, 13, 23, 6, 7, 7, 30, 5, 8, 4, 21, 12, 15, 8, 11, 28,
-		4, 9, 4, 9, 8, 10, 10, 10, 5, 10, 13, 27, 9, 17, 49, 90,
-		12, 146, 18, 7, 35, 11, 14, 15, 12, 7, 8, 11, 17, 31, 14, 29,
-		38, 12, 15, 16, 28, 12, 11, 5, 13, 8, 35, 8, 10, 13, 15, 15,
-		21, 172, 18, 25, 33, 41, 39, 6, 5, 18, 9, 53, 31, 23, 4, 6,
-		2, 3, 4, 6, 6, 5, 21, 20, 20, 16, 14, 4, 12, 4, 15, 25,
-		34, 27, 38, 25, 28, 23, 16, 30, 27, 34, 29, 13, 16, 14, 10, 8,
-		4, 23, 12, 75, 40, 9, 84, 74, 43, 4, 6, 3, 20, 42, 62, 8,
-		54, 16, 13, 7, 7, 15, 14, 28, 13, 6, 14, 32, 8, 10, 7, 9,
-		16, 5, 16, 4, 25, 11, 27, 7, 49, 4, 5, 6, 6, 8, 17, 15,
-		21, 10, 4, 11, 11, 13, 25, 11, 66, 103, 15, 19, 15, 11, 9, 17,
-		30, 11, 23, 13, 12, 13, 7, 13, 42, 32, 12, 34, 41, 9, 23, 18,
-		24, 17, 15, 23, 26, 36, 7, 5, 60, 25, 34, 14, 15, 35, 18, 21,
-		17, 19, 24, 17, 9, 7, 12, 18, 6, 86, 26, 19, 32, 19, 16, 11,
-		5, 12, 24, 18, 18, 18, 7, 18, 7, 4, 3, 12, 25, 15, 35, 27,
-		49, 8, 5, 5, 30, 26, 16, 23, 16, 23, 18, 11, 16, 13, 29, 11,
-		4, 9, 18, 12, 76, 30, 16, 28, 65, 28, 24, 20, 52, 23, 13, 19,
-		21, 33, 25, 14, 12, 48, 31, 32, 32, 3, 9, 14, 15, 63, 21, 14,
-		15, 50, 21, 22, 59, 20, 15, 22, 4, 21, 18, 74, 24, 6, 11, 33,
-		27, 38, 59, 73, 21, 18, 16, 17, 11, 9, 14, 24, 14, 14, 14, 8,
-		9, 6, 11, 20, 15, 2, 10, 5, 5, 26, 8, 11, 8, 10, 22, 29,
-		16, 18, 20, 17, 22, 22, 42, 34, 25, 30, 29, 14, 16, 6, 7, 12,
-		8, 10, 34, 3, 9, 5, 9, 10, 28, 27, 23, 11, 77, 71, 17, 18,
-		127, 80, 12, 11, 7, 61, 19, 6, 3, 13, 14, 7, 7, 6, 7, 12,
-		47, 7, 9, 6, 9, 6, 27, 33, 25, 20, 29, 8, 8, 10, 8, 15,
-		7, 40, 26, 13, 21, 30, 18, 21, 99, 16, 60, 11, 18, 34, 12, 14,
-		12, 13, 13, 15, 26, 42, 60, 16, 17, 23, 17, 4, 6, 52, 4, 7,
-		9, 8, 9, 10, 6, 11, 11, 4, 6, 13, 17, 7, 166, 13, 11, 74,
-		9, 42, 7, 16, 13, 6, 9, 7, 9, 12, 29, 42, 12, 44, 7, 19,
-		16, 16, 7, 43, 7, 8, 5, 7, 13, 8, 10, 23, 22, 19, 4, 5,
-		6, 7, 24, 13, 6, 6, 26, 16, 18, 23, 26, 11, 82, 22, 20, 26,
-		16, 8, 6, 18, 18, 18, 21, 26, 7, 7, 9, 7, 13, 7, 7, 6,
-		7, 35, 31, 28, 131, 12, 6, 5, 29, 15, 14, 36, 11, 7, 15, 16,
-		13, 10, 5, 5, 4, 4, 6, 6, 4, 5, 16, 12, 32, 35, 35, 25,
-		9, 4, 11, 17, 15, 22, 18, 4, 6, 16, 11, 15, 12, 17, 16, 23,
-		11, 19, 20, 11, 10, 16, 5, 16, 6, 5, 7, 54, 48, 7, 17, 12,
-		39, 21, 15, 18, 23, 84, 14, 22, 19, 19, 13, 26, 19, 45, 71, 53,
-		7, 11, 7, 53, 23, 11, 14, 18, 49, 41, 5, 15, 14, 19, 24, 15,
-		21, 50, 18, 9, 29, 3, 15, 14, 25, 21, 21, 8, 18, 8, 8, 11,
-		18, 34, 28, 20, 10, 11, 11, 6, 33, 55, 28, 4, 8, 15, 45, 22,
-		21, 8, 23, 35, 18, 15, 18, 20, 28, 10, 32, 7, 35, 16, 43, 25,
-		21, 13, 27, 35, 37, 33, 3, 21, 12, 11, 39, 80, 30, 22, 26, 83,
-		14, 15, 37, 26, 34, 8, 15, 19, 37, 28, 25, 42, 78, 18, 14, 51,
-		11, 8, 5, 21, 10, 1, 17, 11, 4, 10, 44, 85, 12, 39, 32, 23,
-		25, 9, 19, 15, 29, 15, 5, 15, 23, 37, 75, 10, 18, 30, 54, 49,
-		12, 12, 14, 10, 7, 13, 16, 11, 20, 16, 6, 11, 6, 10, 9, 9,
-		19, 15, 16, 53, 39, 7, 21, 17, 22, 24, 16, 31, 20, 18, 38, 23,
-		16, 23, 11, 30, 16, 25, 22, 16, 6, 34, 16, 19, 44, 20, 29, 40,
-		10, 4, 10, 16, 31, 5, 6, 21, 20, 11, 34, 11, 10, 6, 7, 25,
-		16, 5, 15, 17, 41, 24, 23, 20, 24, 21, 7, 9, 10, 7, 8, 9,
-		10, 10, 8, 9, 17, 5, 6, 11, 7, 3, 4, 9, 11, 19, 11, 9,
-		11, 14, 17, 19, 35, 6, 11, 4, 9, 5, 10, 6, 6, 13, 8, 4,
-		6, 9, 4, 4, 11, 10, 12, 14, 29, 29, 29, 29, 28, 28, 12, 12,
-		18, 20, 26, 14, 31, 11, 8, 9, 12, 15, 26, 13, 11, 7, 8, 80,
-		8, 6, 8, 10, 8, 8, 4, 10, 13, 4, 2, 4, 8, 7, 12, 14,
-		9, 13, 18, 14, 12, 8, 23, 100, 3, 2, 8, 8, 24, 17, 54, 47,
-		11, 9, 9, 16, 93, 6, 4, 5, 7, 8, 6, 6, 11, 5, 4, 7,
-		60, 33, 25, 15, 12, 66, 14, 11, 18, 11, 8, 13, 9, 19, 13, 26,
-		65, 7, 15, 21, 26, 3, 6, 4, 12, 13, 18, 13, 8, 115, 16, 17,
-		17, 18, 21, 41, 40, 20, 20, 25, 30, 31, 18, 20, 31, 33, 13, 16,
-		17, 21, 18, 27, 19, 6, 5, 10, 24, 21, 13, 9, 31, 14, 14, 73,
-		16, 20, 111, 3, 6, 4, 18, 14, 42, 42, 21, 13, 17, 9, 13, 20,
-		18, 64, 6, 35, 4, 4, 8, 11, 10, 13, 13, 35, 45, 9, 19, 5,
-		11, 11, 22, 6, 16, 9, 20, 5, 8, 16, 12, 16, 11, 12, 14, 14,
-		13, 16, 23, 47, 8, 30, 15, 18, 10, 9, 26, 23, 15, 11, 11, 18,
-		5, 14, 18, 8, 11, 11, 11, 8, 35, 11, 6, 11, 23, 71, 22, 22,
-		73, 40, 14, 17, 59, 14, 30, 22, 11, 31, 11, 10, 26, 15, 19, 18,
-		24, 8, 11, 12, 10, 12, 27, 24, 23, 20, 48, 5, 9, 10, 12, 12,
-		10, 10, 13, 7, 8, 5, 18, 18, 53, 109, 9, 30, 8, 23, 5, 20,
-		10, 5, 5, 6, 28, 15, 8, 6, 4, 15, 33, 8, 17, 6, 9, 22,
-		21, 21, 10, 18, 27, 13, 7, 5, 23, 24, 34, 15, 15, 10, 29, 19,
-		28, 4, 54, 65, 9, 10, 30, 23, 33, 30, 47, 21, 20, 15, 23, 26,
-		21, 60, 15, 16, 16, 40, 25, 34, 38, 11, 17, 17, 46, 33, 17, 23,
-		6, 17, 24, 25, 7, 4, 6, 7, 7, 12, 43, 22, 15, 16, 26, 35,
-		17, 15, 39, 20, 7, 58, 71, 70, 7, 15, 24, 34, 65, 24, 26, 8,
-		31, 104, 18, 19, 43, 41, 20, 7, 19, 20, 50, 13, 12, 17, 13, 19,
-		11, 8, 4, 4, 15, 32, 16, 44, 21, 19, 28, 11, 14, 18, 24, 30,
-		53, 27, 24, 16, 14, 16, 13, 15, 56, 5, 21, 89, 13, 9, 8, 12,
-		15, 11, 24, 17, 26, 96, 19, 4, 4, 11, 5, 8, 10, 13, 17, 14,
-		17, 16, 32, 10, 5, 7, 10, 20, 9, 39, 18, 19, 24, 26, 14, 19,
-		21, 22, 41, 32, 20, 28, 24, 32, 31, 33, 17, 56, 38, 59, 6, 11,
-		21, 33, 10, 11, 49, 19, 10, 7, 44, 21, 21, 20, 48, 55, 42, 22,
-		21, 24, 24, 22, 21, 13, 12, 14, 8, 15, 12, 12, 27, 38, 54, 61,
-		26, 21, 26, 10, 12, 8, 9, 14, 19, 13, 11, 46, 15, 9, 9, 52,
-		7, 11, 8, 14, 24, 21, 21, 11, 19, 17, 25, 23, 20, 28, 27, 14,
-		3, 7, 9, 9, 6, 17, 7, 7, 9, 13, 8, 5, 27, 98, 10, 19,
-		138, 14, 9, 17, 45, 13, 21, 20, 17, 7, 7, 4, 9, 12, 8, 16,
-		14, 48, 45, 23, 22, 17, 81, 17, 16, 14, 13, 16, 17, 18, 17, 23,
-		16, 17, 12, 6, 9, 15, 21, 5, 15, 24, 3, 24, 8, 89, 14, 11,
-		15, 76, 15, 25, 77, 9, 6, 9, 7, 5, 12, 12, 19, 8, 7, 5,
-		9, 14, 8, 6, 16, 13, 50, 34, 10, 21, 11, 16, 17, 4, 7, 5,
-		40, 20, 89, 14, 6, 33, 17, 30, 17, 16, 9, 12, 5, 7, 7, 19,
-		6, 39, 27, 25, 28, 49, 6, 21, 22, 19, 34, 4, 4, 16, 10, 10,
-		6, 6, 26, 46, 4, 7, 13, 10, 28, 18, 8, 7, 4, 7, 8, 7,
-		15, 12, 20, 16, 20, 19, 23, 25, 22, 30, 33, 13, 53, 23, 13, 26,
-		17, 18, 8, 7, 18, 16, 31, 11, 13, 11, 7, 28, 31, 21, 27, 10,
-		12, 34, 17, 3, 7, 7, 9, 7, 9, 15, 7, 11, 6, 7, 7, 7,
-		25, 10, 7, 6, 24, 19, 22, 18, 11, 13, 30, 41, 15, 18, 8, 18,
-		3, 5, 19, 18, 16, 8, 16, 17, 23, 23, 18, 37, 9, 11, 13, 12,
-		18, 10, 17, 130, 24, 32, 27, 44, 6, 38, 57, 11, 34, 36, 18, 19,
-		75, 66, 44, 26, 23, 38, 21, 40, 124, 22, 35, 46, 27, 36, 93, 12,
-		3, 6, 8, 9, 15, 46, 34, 65, 21, 59, 7, 32, 6, 36, 111, 14,
-		167, 3, 12, 29, 14, 40, 27, 13, 36, 15, 6, 4, 4, 20, 18, 9,
-		3, 6, 9, 22, 18, 25, 18, 7, 29, 25, 98, 13, 16, 33, 38, 48,
-		45, 55, 40, 102, 66, 50, 54, 24, 6, 5, 48, 151, 22, 32, 3, 34,
-		23, 55, 142, 10, 18, 6, 4, 6, 7, 12, 5, 10, 10, 12, 8, 14,
-		9, 11, 13, 21, 9, 30, 95, 39, 81, 15, 106, 14, 11, 26, 19, 11,
-		20, 13, 16, 18, 19, 5, 25, 7, 19, 10, 8, 12, 33, 23, 43, 86,
-		20, 22, 151, 30, 20, 135, 9, 18, 42, 162, 28, 20, 12, 14, 26, 75,
-		42, 12, 4, 6, 16, 4, 4, 13, 24, 14, 19, 21, 53, 34, 27, 33,
-		48, 48, 31, 17, 22, 5, 47, 23, 12, 7, 8, 21, 13, 8, 25, 13,
-		12, 15, 14, 15, 17, 20, 33, 17, 16, 31, 17, 23, 24, 12, 15, 11,
-		13, 10, 28, 10, 67, 15, 14, 51, 53, 51, 71, 70, 61, 18, 21, 58,
-		12, 16, 28, 8, 7, 10, 3, 26, 27, 27, 101, 23, 18, 9, 31, 28,
-		11, 6, 9, 13, 14, 5, 6, 7, 7, 5, 6, 7, 13, 5, 21, 14,
-		5, 22, 9, 34, 7, 23, 13, 20, 20, 29, 14, 9, 9, 37, 59, 20,
-		26, 18, 13, 16, 7, 11, 11, 12, 11, 14, 16, 23, 19, 11, 22, 6,
-		15, 16, 15, 12, 15, 21, 25, 12, 10, 9, 7, 5, 15, 3, 8, 16,
-		14, 6, 7, 14, 10, 22, 18, 3, 6, 12, 10, 18, 4, 9, 11, 10,
-		11, 16, 14, 30, 8, 12, 13, 18, 11, 15, 12, 16, 14, 21, 14, 15,
-		6, 10, 5, 7, 7, 12, 19, 22, 20, 6, 19, 19, 16, 17, 5, 7,
-		6, 10, 14, 9, 11, 10, 13, 15, 14, 26, 10, 11, 21, 11, 16, 29,
-		13, 8, 12, 38, 10, 29, 21, 10, 31, 8, 18, 15, 12, 18, 49, 25,
-		11, 9, 10, 8, 8, 13, 33, 10, 15, 11, 8, 15, 7, 11, 18, 18,
-		31, 13, 10, 15, 15, 21, 24, 24, 30, 19, 14, 10, 13, 6, 18, 23,
-		7, 16, 14, 3, 10, 10, 10, 13, 9, 29, 16, 17, 17, 18, 25, 26,
-		27, 11, 12, 14, 7, 15, 12, 10, 12, 6, 18, 27, 21, 10, 10, 12,
-		20, 12, 14, 18, 93, 8, 13, 20, 4, 13, 12, 16, 102, 50, 4, 5,
-		12, 13, 40, 74, 11, 16, 9, 35, 6, 6, 6, 6, 5, 79, 112, 93,
-		71, 67, 69, 58, 71, 62, 103, 8, 14, 3, 12, 21, 94, 30, 72, 16,
-		77, 27, 120, 13, 7, 15, 11, 61, 22, 67, 47, 17, 31, 7, 12, 43,
-		8, 8, 12, 18, 4, 7, 5, 3, 23, 45, 18, 108, 184, 24, 29, 4,
-		209, 85, 12, 92, 176, 19, 33, 32, 38, 4, 111, 81, 120, 17, 11, 14,
-		23, 21, 135, 28, 113, 106, 180, 87, 157, 84, 176, 84, 203, 73, 141, 94,
-		168, 131, 10, 7, 23, 84, 21, 4, 116, 12, 96, 3, 5, 6, 12, 7,
-		11, 80, 126, 103, 66, 13, 18, 13, 119, 114, 7, 146, 7, 16, 77, 81,
-		70, 10, 8, 14, 5, 119, 119, 16, 13, 27, 7, 11, 11, 11, 18, 71,
-		31, 9, 171, 25, 6, 7, 14, 25, 10, 18, 20, 67, 109, 85, 13, 23,
-		82, 15, 13, 65, 4, 5, 3, 16, 21, 62, 15, 18, 16, 26, 53, 98,
-		81, 30, 28, 16, 21, 24, 26, 22, 8, 29, 16, 16, 69, 15, 11, 5,
-		12, 17, 22, 17, 22, 22, 25, 12, 7, 48, 58, 11, 45, 45, 73, 58,
-		17, 2, 18, 9, 22, 35, 20, 53, 100, 55, 13, 13, 14, 14, 13, 28,
-		5, 7, 23, 14, 20, 33, 45, 18, 3, 14, 12, 16, 3, 14, 10, 18,
-		24, 11, 13, 23, 14, 24, 22, 40, 10, 3, 12, 17, 10, 17, 10, 16,
-		22, 34, 26, 11, 18, 17, 34, 18, 29, 19, 14, 12, 27, 22, 24, 14,
-		42, 6, 4, 4, 5, 3, 12, 9, 38, 53, 13, 11, 12, 9, 15, 18,
-		19, 10, 5, 28, 33, 13, 12, 19, 18, 19, 12, 9, 23, 22, 14, 19,
-		18, 16, 16, 19, 17, 20, 23, 6, 6, 4, 4, 13, 22, 19, 22, 14,
-		5, 9, 14, 16, 22, 18, 19, 22, 18, 18, 19, 21, 15, 23, 17, 9,
-		6, 6, 9, 4, 7, 8, 18, 41, 16, 24, 20, 59, 19, 13, 35, 17,
-		13, 9, 18, 13, 18, 20, 18, 19, 15, 28, 11, 23, 18, 11, 15, 27,
-		5, 8, 7, 11, 14, 13, 6, 8, 16, 10, 8, 13, 17, 22, 6, 5,
-		5, 8, 9, 10, 9, 18, 28, 29, 21, 80, 14, 39, 33, 11, 16, 18,
-		17, 14, 17, 16, 11, 23, 7, 17, 18, 18, 35, 12, 11, 19, 26, 12,
-		18, 9, 29, 11, 31, 8, 10, 58, 57, 99, 3, 32, 20, 19, 55, 11,
-		6, 5, 10, 19, 9, 9, 22, 20, 55, 10, 120, 12, 6, 25, 25, 42,
-		44, 8, 21, 17, 16, 9, 16, 18, 18, 32, 11, 25, 24, 17, 13, 12,
-		18, 12, 13, 14, 21, 15, 18, 10, 12, 20, 36, 90, 9, 9, 8, 7,
-		15, 24, 44, 4, 10, 20, 16, 13, 75, 25, 9, 13, 11, 21, 13, 33,
-		36, 91, 5, 6, 8, 11, 64, 43, 110, 19, 6, 5, 24, 15, 18, 18,
-		64, 4, 5, 8, 7, 12, 13, 17, 10, 7, 30, 18, 23, 29, 71, 7,
-		8, 8, 13, 14, 20, 15, 16, 7, 8, 5, 6, 35, 28, 11, 22, 22,
-		14, 15, 64, 27, 9, 6, 7, 4, 3, 45, 9, 20, 17, 11, 27, 10,
-		6, 7, 8, 3, 10, 11, 13, 5, 12, 5, 5, 7, 6, 8, 5, 29,
-		30, 31, 46, 53, 23, 13, 11, 11, 9, 4, 46, 13, 11, 12, 13, 6,
-		10, 13, 12, 78, 7, 11, 6, 32, 21, 15, 20, 17, 23, 30, 23, 140,
-		21, 61, 7, 24,
-	})
+// textsEn are the messages without arguments in en, one a line.
+var textsEn = i18n.NewTextLines(`
+Project
+Behavior
+Appearance
+Sort By
+Compact Middle Packages
+Always Select Opened File
+Show Root Paths
+External Libraries
+Go Modules
+Name
+Sort Folders First
+Select Opened File
+Expand Selected
+Collapse All
+Open a Markdown file first.
+Markdown Editor Layout
+Editor Only
+Editor and Preview
+Preview Only
+Side by side
+Stacked
+Markdown preview
+Resize Markdown preview
+Copy Code
+Focus the Markdown preview.
+Increase Font Size
+Decrease Font Size
+Reset Font Size
+Full screen
+Download image
+Save Diagram as SVG
+Open a text file first.
+Open an image first.
+Open a large text file or an SVG image first.
+read-only
+Writable
+The file exceeds the viewer size limit.
+Zoom In
+Zoom Out
+Image viewer
+The image is still loading.
+Remote images are not loaded
+Actual Size
+Fit Zoom to Window
+Show Chessboard
+Open as Text
+Hex view
+Large file
+Binary file
+Decoded text
+Open Folder…
+This folder is empty.
+File
+Edit
+Window
+Help
+Double-click a file or select it and press Enter.
+Code editor
+Save
+Save All
+Saving…
+Saved
+Unsaved
+Keep Editing
+Discard Changes
+This editor opens UTF-8 text files.
+Select a regular file. Symbolic links and special files cannot be edited.
+Permission denied.
+File or folder no longer exists.
+The file changed on disk. Your edits are still in the editor.
+The file or folder changed on disk.
+Reload from Disk
+Reload All from Disk
+Synchronize External Changes on Activation
+Save a Copy
+Projects
+Customize
+Welcome to NativeIDEA
+"Create a project, open a folder from disk or clone a repository from version control.\nYou can also drop a folder onto this window."
+Plugins
+IntelliJ (macOS)
+IntelliJ (Windows/Linux)
+Remote Development
+Keymap
+Configure…
+Keymap…
+Install Plugin from Disk…
+Keymap Reference
+Show Log in Finder
+Show Log in Explorer
+Show Log in Files
+Check for Updates…
+Manage
+About NativeIDEA
+Project actions
+More Actions
+New File
+Open File
+New Project
+Clone Repository
+Open a folder
+Drop a folder to open it as a project, or files to edit them
+Open in New Window
+Copy Path
+Reveal in Finder
+Show in File Manager
+Remove Recent Project
+Remove from Recent Projects…
+Remove from Recent Projects
+Remove
+New Group…
+New Project Group
+Rename Group…
+Rename Project Group
+Group name:
+Move to Group
+Remove Group
+LightEdit
+Untitled
+This file is already open.
+Startup
+Reopen last project on startup
+Color theme
+Sync with OS
+Accent color
+Blue
+Teal
+Purple
+Orange
+Accessibility
+IDE font
+IDE font size
+All settings…
+Group actions
+New Project Group…
+Open Project…
+Change Project Color…
+Change Project Icon…
+Reset Project Icon
+A project icon is an SVG or PNG image.
+Project Color
+Custom colour hex
+Reset to Default
+Yellow
+Olive
+Cyan
+Rose
+Violet
+Green
+Open
+View
+Tool Windows
+Right tool windows
+More Tool Windows
+Move More Tool Windows Button
+Hide All Tool Windows
+Restore Tool Windows
+Hide Active Tool Window
+Jump to Last Tool Window
+Hide
+Move To
+Move to Left
+Move to Right
+Left Top
+Left Bottom
+Right Top
+Right Bottom
+Bottom Left
+Bottom Right
+Resize side tool window
+Resize tool window split
+Resize tool window bar
+Resize right tool window bar
+Project Trust
+Security
+Trust and Open Project?
+Trust Project
+Trust Folder
+Revoke Trust
+The project is already trusted.
+Restricted Mode: project commands and tools are disabled.
+Preview in Restricted Mode
+Don't Open
+Loading, running or building a project may execute potentially malicious code from its build scripts.
+If you don't trust the source, preview the project in Restricted Mode, where project commands and tools can't run.
+Could not save the project trust decision.
+Trust decisions are saved in your user data and take effect immediately.
+Trusted projects
+Restricted projects
+Trusted locations
+Add Trusted Location
+Remove Location
+Active Tool Window
+Focus a tool window first.
+Tool Window Options
+View Mode
+Dock Pinned
+Dock Unpinned
+Undock
+Hide Side Tool Windows
+Maximize Tool Window
+Restore Tool Window Size
+Maximize
+Restore Size
+Focus Editor
+Resize
+Stretch to Left
+Stretch to Right
+Stretch to Top
+Stretch to Bottom
+Tool Window Layouts
+Save Current Layout as…
+Save Changes in Current Layout
+Restore Tool Window Layout
+Restore Current Layout
+Restore Default Layout
+Rename Tool Window Layout…
+Delete Tool Window Layout…
+Restore
+Save Changes
+Delete
+Layout name
+Enter a layout name.
+A layout with this name exists.
+Save a tool window layout first.
+Restore a saved tool window layout first.
+Notifications
+No notifications
+Timeline
+Clear all
+Don't show again
+1 file committed
+Appearance
+Theme
+Islands Light
+Islands Dark
+High Contrast
+Solarized Light
+Solarized Dark
+Follow System
+Compact Mode
+Close Project
+Close
+Editor Tabs
+Tab placement
+None
+Show tabs in
+One row, and if tabs don't fit:
+If tabs don't fit
+Scroll the tabs panel
+Squeeze tabs
+Multiple rows
+Show pinned tabs in a separate row
+Show file icon
+Show file extension
+Show directory for non-unique file names
+Mark modified (*)
+Show full path on mouse hover
+Close button position
+Tab Order
+Sort tabs alphabetically
+Open new tabs at the end
+Opening Policy
+Enable preview tab
+Closing Policy
+Tab limit
+When the tab limit is reached
+Close non-modified files first
+Close least recently used files
+When the current tab is closed, activate
+The tab on the left
+The tab on the right
+Most recently opened tab
+Configure Editor Tabs…
+Clear search
+Breadcrumbs
+Show breadcrumbs:
+The project path is always shown in the status bar navigation bar.
+Breadcrumb placement
+Show breadcrumbs for:
+Code breadcrumbs
+Code Folding
+Show code folding outline
+Folding outline visibility
+On hover
+Always
+Fold by default:
+File header
+Imports
+Documentation comments
+Short Go error guards and case clauses
+Gutter Icons
+Show gutter icons
+Configure Gutter Icons…
+Run configurations and tests
+Implemented and overridden declarations
+Implementing and overriding methods
+Color preview
+Smart Keys
+Home moves caret to first non-whitespace character
+Insert paired brackets (), [], {}
+Also pairs <> for generics where the syntax says a type starts.
+Insert pair quote
+Use "CamelHumps" words
+⌥← / ⌥→ and ⌥⌫ stop at humps of camelCase names.
+Surround selection on typing quote or brace
+Jump outside closing bracket/quote with Tab
+Move ';' typed before ')' to the end of the statement
+In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.
+Simultaneous <tag></tag> editing
+Enter
+Smart indent
+Insert documentation comment stub
+Unindent on Backspace
+To proper indent position
+To nearest indent position
+Reformat on paste
+None
+Indent Block
+Indent Each Line
+Escape text on paste in string literals
+Rich-Text Copy
+Copy as rich text by default
+Copied code keeps the editor's syntax colors and font when pasted into documents and mail.
+Copy
+Paste
+Copy as Plain Text
+Copy as Rich Text
+Highlight on Caret Movement
+Usages of element at caret
+Matched brace
+Occurrences of selected text
+Quick Documentation
+Documentation
+No documentation
+No documentation found
+Back
+Forward
+Edit Source
+Show in Documentation Tool Window
+Hierarchy
+Call Hierarchy
+Type Hierarchy
+Callers
+Callees
+Supertypes
+Subtypes
+Loading hierarchy…
+Refresh
+No hierarchy information is available at this symbol.
+Go files changed during the request. Refresh the hierarchy.
+Use Call Hierarchy (⌃⌥H) or Type Hierarchy (⌃H) on a symbol to see its hierarchy here
+No entries found.
+Hierarchy actions
+recursive
+Analyze Code
+Duplicates
+Locate Duplicates…
+Locate Duplicates
+Whole project
+Module or directory
+Current file
+Uncommitted files
+Minimum size
+tokens
+Anonymize variables, fields, methods and types
+Anonymize literals
+Duplicate groups
+Analysing…
+Stop
+Stopped
+No duplicates found
+Run Code › Analyze Code › Locate Duplicates… to find copied code
+Show quick documentation on hover
+Tooltip delay
+Error Highlighting
+Next error action goes to high priority problems only
+Next Highlighted Error
+Previous Highlighted Error
+No problems in this file
+Resize Editor Groups
+Split Right
+Tab Actions
+Split Down
+Split and Move Right
+Split and Move Down
+Move to Opposite Group
+Open in Opposite Group
+Change Splitter Orientation
+Unsplit
+Unsplit All
+Go to Next Splitter
+Go to Previous Splitter
+Close Tab
+Close Other Tabs
+Close All Tabs
+Close Unmodified Tabs
+Close All Read-Only Tabs
+Add Bookmark
+More Run/Debug
+Open In
+Project View
+Rename File…
+Close All but Pinned
+Close Tabs to the Left
+Close Tabs to the Right
+Reopen Closed Tab
+Pin Tab
+Unpin Tab
+Pin / Unpin Tab
+Select Next Tab
+Select Previous Tab
+Enable Preview Tab
+Keep Tab Open
+Copy Path/Reference…
+Absolute Path
+File Name
+Path From Content Root
+Expand or Collapse Folder
+Loading…
+Recent Projects
+No matching projects
+Search projects
+Mixed
+Navigate
+Back
+Forward
+No location in this direction.
+Find Action…
+Find
+Bookmarks
+Toggle Bookmark
+Toggle Bookmark with Mnemonic
+Show All Bookmarks…
+Next Bookmark
+Previous Bookmark
+No bookmarks
+Remove Bookmark
+Recent Files
+Recent Locations
+Filter bookmarks
+Filter recent files
+Filter recent locations
+Changed only
+New Project…
+Clone Repository…
+Empty Project
+Static Website
+Ruby
+Search
+Search generators
+Generators
+An empty folder to add files to.
+Name:
+Location:
+Module path:
+Automatic
+Project Location
+Create Git repository
+Enter a project name
+The name contains characters a folder name cannot have
+Enter an absolute directory path
+A folder with this name already exists and is not empty
+Resize New Project
+Output
+Preparing project folder
+Running go mod init
+Writing files
+Creating Git repository
+Repository URL
+Create
+Clone
+Clone Repository
+GitHub
+Version control:
+Git
+URL:
+https://github.com/user/repository.git
+Directory:
+Browse…
+Directory to Clone Into
+Recent repository URLs
+Clone depth
+Shallow clone with a history truncated to
+commits
+Cloning…
+Resize Clone Repository
+Clone source
+Enter a repository URL
+The URL must not contain spaces
+Invalid repository URL
+Choose a directory
+The directory must be an absolute path
+Enter a positive number of commits
+Search repositories
+Repositories
+Loading repositories…
+GitHub CLI is not installed
+GitHub repositories are listed with the gh command line tool. Install it, then run gh auth login.
+Install gh…
+Not logged in to GitHub
+Run gh auth login in a terminal, then retry.
+Could not reach GitHub
+Retry
+fork
+archived
+No repositories
+No matching repositories
+New
+File…
+Directory…
+Move to Trash
+Select a file or folder in Project.
+A file or folder already has that name.
+Refactor
+Rename…
+Rename
+Rename to
+Enter a different Go identifier.
+No refactoring to undo.
+Undo Refactoring
+A file changed after preview. Review the rename again.
+Git
+Branches…
+Git Branches
+Branches
+Recent
+Local
+Remote
+Tags
+New Tag…
+Tag
+Repository:
+Select repository
+Current branch:
+Detached HEAD
+Tag name:
+Force
+Commit:
+Message:
+An optional message creates an annotated tag
+Create Tag
+Invalid tag name
+The tag changed. Review the tag and confirm Force again.
+Enter the name of new tag:
+Create
+Push Tag
+Delete
+Restore
+Delete on Remote
+Delete on Remotes
+Copy Revision Number
+Cherry-Pick
+Revert Commit
+Cherry-pick failed
+Revert failed
+Merge commits require a mainline parent
+New Branch…
+Create New Branch
+New branch name
+Checkout branch
+Checkout
+Checkout as Detached HEAD
+Delete
+Invalid branch name
+No matching branches
+A Git operation is in progress.
+The selected reference changed. Reopen Git Branches and try again.
+Local Changes
+Log
+Show Git Log
+Show History for File
+Show History
+Compare with Current
+Compare With…
+Compare With
+Compare with Clipboard
+From Clipboard
+The comparison source changed. Review the updated differences.
+Diff
+Collapse Unchanged Fragments
+Accept Left Side
+Accept Right Side
+Contents are identical
+No differences
+editable
+Viewer
+Ignore Whitespace
+Do not ignore
+Trim whitespaces
+Ignore whitespaces
+Ignore whitespaces and empty lines
+Highlighting
+Highlight words
+Highlight lines
+Do not highlight
+Use Soft Wraps
+Synchronize Scrolling
+Align Changes
+Refresh
+Revert Change
+Maximize Editor
+Show Diff in New Window
+Show Diff in Editor Tab
+Show Branch Diff
+Resize branch comparison panes
+No differences between the revisions
+Compare
+Show Diff with Working Tree
+Select a revision to compare with the working tree.
+Jump to Source
+Swap Sides
+Working Tree
+Git Checkout Problem
+Checkout would overwrite local changes. Review the files before continuing.
+Smart Checkout
+Smart Checkout stashes your changes and restores them after checkout.
+Force Checkout
+Discard all tracked local changes in this repository and check out the selected branch.
+Don't Checkout
+Local changes have changed. Review the updated files.
+Text or hash
+Commits
+Changed files
+Issue Navigation
+Issue navigation
+Issue ID
+Issue Link
+Issue navigation links actions
+Issue navigation links
+Edit
+No issue navigation links
+Matches of an Issue ID regular expression in commit messages (Git log, commit details) become links; $0 is the whole match, $1… the groups.
+Add pattern
+Add JIRA Pattern
+Add YouTrack Pattern
+Add GitHub Pattern
+No matching commits
+Load More
+Resize Git Log
+Worktrees
+Worktrees…
+New Worktree…
+No worktrees
+Open in New Window
+Lock Worktree
+Unlock Worktree
+Remove Worktree
+The worktree changed. Refresh the list and try again.
+Close the worktree window before removing it.
+Name
+Location
+Choose Worktree Location
+Starting point
+Check out
+Create a new branch
+Check out an existing branch
+Run setup script
+Setup executable
+Arguments
+Runs in the new worktree directory with explicit arguments (no shell). Requires a trusted project.
+Project is in Restricted Mode. Trust the project before running worktree setup scripts.
+Check quoted arguments for the setup script.
+Running worktree setup script…
+Worktree created and setup script finished
+Worktree created, setup script cancelled
+Uncommitted Changes
+Stash
+Unstash Changes
+Stash Changes…
+Unstash Changes…
+Message
+Keep index
+Include untracked files
+Stashes
+No stashes
+Show Changes
+Drop Stash
+The selected stash moved or changed. Select it again.
+As new branch
+Pop Stash
+Reinstate index
+Apply Stash
+Create Branch
+Resolve Conflicts…
+Conflicts
+Merge Conflicts
+Conflicted files
+Unresolved
+Resolved
+No merge conflicts
+1 file with conflicts
+All conflicts resolved
+Accept Yours
+Accept Theirs
+Merge…
+The conflict changed on disk or in the index. Reload it to review the current versions.
+Binary file. Choose which version to keep.
+Your version
+Their version
+Result
+Base
+Previous Change
+Next Change
+Apply Non-Conflicting Changes from the Left Side
+Apply All Non-Conflicting Changes
+Apply Non-Conflicting Changes from the Right Side
+Resolve Simple Conflicts
+Revert Conflict Resolution
+Compare Contents
+Automatically Apply Non-Conflicting Changes
+All changes processed
+All changes have been processed.
+Save changes and finish merging
+1 change left
+1 conflict
+Resize merge panes
+Apply
+Ignore Change
+Unresolved Changes
+Mark Resolved
+The result was changed. Discard the changes and take this version as it is?
+Discard Changes
+Cancel Merge
+Exit without applying the changes made in the result?
+Exit
+Reload the current versions and discard changes made in the result?
+Already rebased commits
+Your uncommitted changes
+Changes from Stash
+Revert Resolved
+Revert Resolved Files
+Resolved conflicts reopened
+Revert
+Unstash has unresolved conflicts
+Merge…
+Merge
+Branch to merge
+Select branch
+Modify options
+Merge options
+-m (commit message)
+Merge failed
+Local Changes Prevent Merge
+Merge would overwrite the local changes in these files.
+View Files…
+Merge is ready to commit
+Squash merge is ready to commit
+Rebase…
+Rebase
+Interactively Rebase from Here…
+Rebase plan
+Start Rebasing
+Interactive rebase completed
+Move commit up
+Move commit down
+At least one commit must be kept.
+The first kept commit cannot be squashed into a previous commit.
+The first kept commit cannot be fixed up into a previous commit.
+A reworded commit needs a message.
+Pick
+Reword
+Stop to Edit
+Squash
+Fixup
+Fixup (Replace)
+Fixup (Edit)
+Drop
+Upstream
+New base
+Old base
+Switch to branch
+Branch to rebase
+Rebase options
+Review Resolved Conflicts…
+Accept and Finish
+Abort Merge
+Continue Rebase
+Abort Rebase
+Skip Commit
+Continue Cherry-Pick
+Abort Cherry-Pick
+Continue Revert
+Abort Revert
+Continue Applying Patches
+Abort Applying Patches
+This Git operation is unavailable.
+Resolve the conflicts before continuing.
+Skip the current commit and continue the rebase?
+Git operation aborted
+Git operation completed
+File has unresolved merge conflicts
+Unresolved merge conflict marker
+Accept Yours (Conflict at Caret)
+Accept Theirs (Conflict at Caret)
+Accept Both (Conflict at Caret)
+Next Conflict Marker
+Previous Conflict Marker
+The caret is not inside a conflict
+Manage Remotes…
+Git Remotes
+Remotes
+No remotes
+Remote
+Name
+URL
+Define Remote
+Add Remote…
+Edit Remote
+Edit Remote…
+Remove Remote
+Invalid remote name
+Enter the remote URL
+The remote changed. Review its current name and URL.
+Fetch
+Fetch completed
+Fetch remote branches
+Pull…
+Pull
+No remotes are configured. Add one with Git › Manage Remotes….
+Branch
+Options
+Update Project…
+Update Project
+Update type
+Update type:
+The current branch has no tracked branch.
+Merge incoming changes into the current branch
+Rebase the current branch on top of incoming changes
+Uncommitted changes are stashed before the update and restored afterwards.
+Don't show again
+Project updated
+Push…
+Push Commits
+Push
+Force Push
+Target branch
+Remote branches
+No commits to push
+Set upstream
+Push tags:
+Select a local branch to push.
+Enter a valid target branch name.
+No matching remote branches
+Cancel Operation
+Cancelling…
+Fetching from remote…
+Updating project…
+Set upstream
+Uncommitted changes are stashed before pulling and restored afterwards.
+Pull (Merge)
+Pull (Rebase)
+Fetch and Review
+Show Stashes
+Show Three-Side Diff
+Staged (index)
+Local Version
+Save Staged
+Save Local Version
+Revert Change
+No differences
+Close Staging Diff
+Discard the edits made in the staging diff?
+Three-side staging is available for text files.
+Resize staging panes
+Reset to the Remote Branch
+Reset HEAD…
+Reset Current Branch to Here…
+Git Reset
+Reset
+Reset type
+Reset type:
+To commit:
+Soft
+Mixed
+Hard
+Keep
+Keep the working files and stage the differences for commit.
+Keep the working files and leave the differences unstaged.
+Replace tracked files with the selected commit. Local changes will be lost.
+Restore files from the selected commit and preserve local changes.
+Reset the current branch to the selected commit and update the working tree and index according to the selected mode.
+The current revision changed. Review the reset and try again.
+Version Control
+GitHub
+Automatically mark opened files as viewed
+Changelists
+Create changelists for conflicted cherry-picks and reverts
+Confirmation
+Ask for confirmation to drop commits
+Applicable to Git
+Drop Commit
+Drop Commits
+Drop
+All selected commits must be on the current branch.
+At least one commit of the branch must be kept.
+Check out a branch before dropping commits.
+When patch is created
+Ask
+No
+Show
+Show in Finder
+Show in Explorer
+Show in Files
+Patch file created successfully. Show it in Finder?
+Patch file created successfully. Show it in Explorer?
+Patch file created successfully. Show it in Files?
+Don't ask again
+Limit history to
+rows
+When files are created
+When files are deleted
+Add silently
+Remove silently
+Do not add
+Do not remove
+Highlight directories that contain modified files in the Project tree
+Open diff as editor tab
+When off, diffs you open (changes, history, Compare) show in a separate window.
+Path to Git executable
+Auto-detected
+Test
+Select an absolute path or open a trusted project to test a relative path.
+Recursively clone submodules
+Show branch and incoming/outgoing commits in the Project view
+Console
+Show Git Console
+Git console
+Clear All
+Git commands run by the IDE appear here.
+Select a file to preview its changes
+1 file
+View Options
+Group By
+Directory
+Staging State
+Show Unversioned Files Separately
+Show Diff Preview
+Open Diff on Double-Click
+Select Opened File
+Rollback Changes
+Rollback
+Previous Difference
+Next Difference
+Side-by-side Viewer
+Unified Viewer
+1 difference
+Soft Wrap
+(does not exist)
+Select a commit to view changes
+Branch or tag
+Branches
+Hide Branches
+Local
+Remote
+HEAD (Current Branch)
+No local changes
+Applies to all projects.
+Commit works on the Git index: stage and unstage changes instead of checking them. Change lists are not used. Only for the non-modal commit interface.
+Warn if CRLF line separators are about to be committed
+Warn when committing in detached HEAD or during rebase
+Warn when committing files larger than
+Warn when committing files with names that might cause issues on other systems
+MB
+Sign-off commit
+Adds a Signed-off-by trailer by default; it can still be switched per commit in Commit Options.
+On empty cherry-pick
+Skip commit
+Create empty commit
+Cherry-pick completed
+Push
+Show Push dialog for Commit and Push
+Show Push dialog only when committing to protected branches
+Protected branches
+Force push is not allowed to these branches. Separate patterns with ; (wildcards * and ? are supported).
+Update
+Update method
+Merge
+Rebase
+Fetch tags
+Auto
+Sync
+Always
+Never
+Follow Git config
+Delete local tags missing on remote
+Fetch all remote tags
+Disable automatic tag fetching
+Compare stashed changes when showing a diff
+With the local version of a file
+With the parent commit
+Combine stashes and shelves in one tab
+Stashes and Shelves
+Resize stashes and shelves
+Add File to Git
+Remove File from Git
+Add
+Remove
+Do you want to add the following file to Git?
+Do you want to remove the following file from Git?
+Use non-modal commit interface
+When off, Local Changes and Stash are tabs of the Git tool window and Commit opens a dialog.
+Commit Changes
+Commit and Push…
+Resize Commit Options
+Include changes in the commit by default
+Clear initial commit message
+Commit Message Inspections
+Blank line between subject and body
+Limit subject line
+Limit body line
+Show right margin
+Wrap when typing reaches right margin
+Subject line length
+Missing blank line between subject and body
+Add blank line
+Commit Checks
+Check TODO
+Analyze code
+Reports errors and warnings from language servers.
+Could not analyze the selected code
+1 error
+1 warning
+" and "
+Review
+Code Analysis
+Looks for TODO and FIXME in added lines.
+Run advanced checks after commit
+Runs code analysis and TODO checks in the background after a local commit. Commit and Push checks them first.
+Commit Options
+Advanced Commit Checks
+Configure
+Configure TODO Filter
+Run Commit Checks
+Rerun Commit Checks
+Running commit checks…
+Commit checks passed
+Could not run commit checks
+Commit Anyway
+Review TODOs
+1 TODO item found in the changed lines
+1 TODO item in committed changes
+Could not check 1 file
+Commit TODOs
+Committed TODOs
+Show options before Update
+Resize
+Shelf
+Show Shelf
+Shelve Changes…
+Shelve Changes
+Unshelve…
+Unshelve
+Unshelve Silently
+Unshelve Changes
+Changelist:
+No shelved changes
+No changes to shelve
+Shelve Silently
+Uncommitted changes
+Files to shelve
+Files to unshelve
+Remove successfully applied files from the shelf
+Delete Shelved Changes
+Rename Shelf
+The shelf or its selected files changed. Review them again.
+Resize shelf panels
+Patch
+Create Patch…
+Create Patch
+Create Patch from Shelved Changes…
+Copy as Patch to Clipboard
+Apply Patch…
+Apply Patch
+Apply Patch from Clipboard…
+Clipboard
+Patch file
+Patch files
+Patch destination
+Save to file
+Copy to clipboard
+Patch encoding
+Choose the encoding used by this patch.
+Build, Execution, Deployment
+Compiler
+Open Build tool window
+Automatic and explicit builds. Run/Debug before-launch builds stay hidden until they fail.
+Focus Build tool window
+When Build opens, whether it takes keyboard focus from the editor.
+Only on errors
+CMake
+CMake profiles
+No CMake profiles. Click + to add one.
+Profile settings
+Name
+Build type
+Generator
+CMake default
+CMake arguments
+Quote arguments containing spaces.
+Build directory
+Build arguments
+Arguments go to cmake --build. Use -- before native build tool options.
+Environment variables
+Environment variable name
+Environment variable value
+Configure CMake project
+Build CMake project
+Open a CMake project to use this action.
+Gradle
+Gradle user home
+~/.gradle
+Sets GRADLE_USER_HOME. Empty uses Gradle's default.
+Select Gradle User Home Directory
+Build and Run
+Build and run using
+Gradle
+NativeIDEA
+Gradle runtime
+Distribution
+Uses the project's Gradle wrapper when present.
+Uses bin/gradle from the selected Gradle home.
+Gradle wrapper
+Local installation
+Gradle home
+Gradle installation directory
+Select Gradle Home Directory
+Gradle JVM
+Project JDK
+JDK used for Gradle tasks. An explicit JAVA_HOME in a run configuration takes precedence.
+Select JDK Home Directory
+Maven
+Build
+Always update snapshots
+Checks remote repositories for newer SNAPSHOT dependencies on every Maven run. Passed as -U.
+Thread count
+4, 2C
+Passed as -T for parallel multi-module builds. Use a number (4) or a core multiplier (2C, 2.5C). Empty runs Maven serially.
+Maven does not accept this thread count. The setting is ignored and Maven runs serially. Use a number (4) or a core multiplier (2C, 2.5C).
+Environment
+Maven home path
+Maven wrapper, else mvn on PATH
+Select Maven Home Directory
+Runs Maven goals and run configurations. A chosen home takes precedence over the project's mvnw.
+User settings file
+~/.m2/settings.xml
+Select Maven settings.xml
+Passed as -s to configure mirrors, servers and proxies.
+Local repository
+From settings.xml, else ~/.m2/repository
+Select Local Repository
+Passed as -Dmaven.repo.local.
+Toolchains file
+~/.m2/toolchains.xml
+Select Maven toolchains.xml
+Passed as -t to select JDKs used by Maven toolchains.
+Runner
+JRE
+Use Project JDK
+Select JDK Home Directory
+JDK used to run Maven. An explicit JAVA_HOME in a run configuration takes precedence.
+Active profiles
+dev,integration
+Comma-separated Maven profiles passed as -P. A run configuration's own -P replaces these profiles.
+Use Maven Daemon (mvnd)
+Uses mvnd for Maven run configurations. Maven home and mvnw are bypassed. Requires Java 17 or later.
+Maven Daemon home path
+MVND_HOME, else mvnd on PATH
+Select Maven Daemon Home Directory
+Leave empty to use MVND_HOME or mvnd on PATH.
+Debugger
+Select Debug Adapter Executable
+Clear
+Show debug window on breakpoint hit
+Focus application on breakpoint
+Hide debug window on process termination
+HotSwap
+Reload classes after compilation
+Reload changed classes into running Java debug sessions after Build Project, Build Module, or Recompile succeeds.
+Always
+Ask
+Never
+JavaScript
+Debug a dev server's page in the browser
+Debugging a script that starts Vite, Next.js or another dev server also opens its page in Chrome or Edge with the debugger attached.
+Flutter
+Hot reload on save
+Saving a Dart file of a running Flutter debug session reloads the app, unless the file has errors.
+Breakpoints
+Allow placing breakpoints in any file
+Otherwise line breakpoints can only be set in files of languages that have a debugger.
+Show inlay Run to Cursor popup
+Built-in Server
+Port
+Starting loopback port for the built-in server (falls back to consecutive ports if already in use).
+C/C++
+GDB executable
+Requires GDB 14 or newer. Leave blank for automatic discovery.
+LLDB DAP executable
+Leave blank for automatic discovery.
+Auto
+Breakpoints can't be placed in this file
+Enable Settings › Build, Execution, Deployment › Debugger › Allow placing breakpoints in any file.
+Data Views
+Sort values alphabetically
+Evaluate watches while the program runs
+Where the debugger can do it without suspending (JavaScript). A watch with side effects runs again on each refresh.
+Show values inline
+Values of local variables are shown after the lines that use them while suspended.
+Show value tooltip on mouse hover
+Hovering a variable while suspended evaluates it in the selected frame.
+Value tooltip delay (ms)
+Show value tooltip on code selection
+Stepping
+Do not step into library scripts
+Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.
+Python Debugger
+Attach to subprocess automatically while debugging
+Gevent compatible
+Enable when debugging code that uses gevent monkey-patching.
+Run/Debug
+Confirm rerun with process termination
+Confirm closing a tab with a running process
+Show Run/Debug window when a process is started
+Make configurations pinned by default
+A finished pinned tab stays open: a later run opens a new tab instead of taking its place.
+Time limit for Run/Debug process termination
+After a configuration's stop command, the process gets this long to exit before it is interrupted. Press Stop again to kill a process that doesn't exit.
+Expand value
+Console
+Behavior
+Use soft wraps in console
+Console buffer
+Override console cycle buffer size
+Buffer size
+Older output is discarded when the buffer limit is reached.
+Encoding
+Default encoding
+Encoding used to decode output from processes started by Run configurations.
+Fold console lines that contain
+Consecutive matching lines collapse into one expandable row.
+Expand folded lines
+Collapse folded lines
+Fold Lines Like This
+Add pattern
+Remove
+Log colors
+Colour log lines by level
+ERROR, WARN, INFO, DEBUG and TRACE lines use their configured colors.
+Error
+Warning
+Info
+Debug
+Trace
+Red
+Yellow
+Green
+Cyan
+Magenta
+File Encodings
+Global Encoding
+Decodes files outside the project that are not valid UTF-8.
+Project Encoding
+Encoding of new files and project files that are not valid UTF-8 and have no BOM.
+Properties Files (*.properties)
+Default encoding for properties files
+Transparent native-to-ascii conversion
+Create Files
+Create UTF-8 files
+with NO BOM
+with BOM
+with BOM under Windows, with no BOM otherwise
+A charset in .editorconfig takes precedence. Change one file's encoding from the status bar.
+File Encoding
+Change File Encoding
+Reload
+Convert
+Add UTF-8 BOM
+Remove UTF-8 BOM
+File Encodings Settings…
+Cannot change the UTF-8 BOM
+Base directory
+Choose Base Directory
+Reverse patch
+Create
+Patch source
+Repository
+Target changelist
+Enable staging area
+Changelists are available when the staging area is disabled.
+New Changelist…
+Edit Changelist…
+Move to Another Changelist…
+New Changelist
+Edit Changelist
+Move Changes to Another Changelist
+Name:
+Comment:
+Set active
+OK
+Choose changelist
+New
+The changelist changed. Reopen it to edit the current version.
+Set Active Changelist
+Delete Changelist
+Delete
+Commit File…
+Could not add new patch files to Git
+Patch applied
+Patch copied to the clipboard
+No changes in the patch
+No changes
+No changes to include
+1 file
+Include all files
+Change Directory Paths
+Map Directory…
+Choose Directory…
+Select Base File…
+Remove Leading Directory
+Remove All Leading Directories
+Restore Leading Directory
+Restore All Leading Directories
+Reset Path Mapping
+Multiple patch files map to the same destination.
+Does not apply cleanly
+Cannot apply to this file
+1 file will be merged. Conflicts open in the merge tool.
+Compare Previous File
+Compare Next File
+Local Version
+Patched Version
+Choose a path inside the repository.
+Commit
+Commit…
+Show Diff
+Stage
+Unstage
+Refresh Git
+Select a Git change first.
+No Git repository at the project root.
+The index changed. Review the current staged changes.
+The commit was created. Git could not update the index for the committed files.
+The file or index changed. Review the updated diff.
+Stage Change
+Unstage Change
+Specify commit message
+Select files to commit.
+Stage changes in the Git tool window.
+Staged Changes
+Unstaged Changes
+Changes
+Unversioned Files
+Resize Git diff
+Commit message
+Debug
+Toggle Line Breakpoint
+Resume Program
+Step Over
+Step Into
+Step Out
+Pause the debugger first.
+Paused
+Building debug target…
+Threads & Variables
+Console
+Resize debugger panels
+Frames
+Variables
+Pause Program
+Show Execution Point
+Run to Cursor
+Force Run to Cursor
+Force Step Over
+Force Step Into
+Smart Step Into
+Reset Frame
+Dump Threads
+More
+Not debugging
+Debug sessions
+Debugger actions
+View Breakpoints
+Mute Breakpoints
+Unmute Breakpoints
+Evaluate expression
+Evaluate Expression…
+Evaluate
+Expression to evaluate in the selected frame
+Press Enter to evaluate
+Expression
+Expression history
+Result
+Finished
+Variables are available while suspended.
+Focus On Breakpoint
+Debug views
+Show All Frames
+Hide Library Frames
+Copy Stack
+Thread
+Add to Watches
+Watches
+Remove Watch
+Console actions
+Clear Console
+Session finished
+Evaluate in the debug console
+Debug console input
+Remove Breakpoint
+No breakpoints
+Build
+Build Project
+Build Module
+Rebuild Project
+Build Artifacts
+Stop Build
+Build in progress
+Rebuild Last
+No build output
+Build the project to see compiler messages here
+Resize build output
+Finished
+Run
+Run Anything
+Run Anything…
+Command line
+Run a command, configuration or goal
+Run Anything entries
+Tab to complete, Enter to run
+Clear History
+Recent
+Run Configurations
+Package Executables
+Package Scripts
+Coverage
+Run with Coverage
+Import a Coverage Report…
+Coverage Report
+Show Coverage
+Hide Coverage
+Run with coverage or import a report first.
+No coverage data
+Run a configuration with coverage to see which lines its tests execute.
+Import a report collected in CI from disk
+Element
+Line, %
+Branch, %
+Run
+Run Go Tests
+Run sessions
+Choose how to run your code
+Click the Run icon in the editor gutter
+Select Run from the Run menu
+Launch a
+run configuration
+Run actions
+Find…
+Find in console
+Run console output
+Scroll to End
+Soft-Wrap
+Clear All
+Process Is Running
+Stop the running process for this configuration and rerun it?
+Stop and Rerun
+Rerun Failed Tests
+Terminate Process
+Stop
+Rerun
+Run a configuration first.
+No process is running.
+Edit Configurations…
+Select Run/Debug Configuration…
+Select Debug Configuration…
+Run/Debug Configurations
+Search configurations
+Search types
+Search configuration types
+Current File
+Pinned
+Recent
+Hold Shift to Debug, F4 to edit
+Hold Shift to Run, F4 to edit
+test
+Go Build
+Go Test
+Application
+Bun
+Compound
+Django tests
+Docker Compose
+Docker Image
+Dockerfile
+.NET Project
+dotnet test
+Flutter
+Go Remote
+Godot
+Attach to Godot
+Gradle
+JUnit
+JAR Application
+JavaScript Debug
+Maven
+Attach to Node.js
+npm
+PHP Remote Debug (Xdebug)
+PHPUnit
+Program
+Python
+Python Remote Debug (debugpy)
+pytest
+Rake
+RSpec
+Remote JVM Debug
+Ruby
+Shell Script
+Spring Boot
+Tomcat Server
+Unity Editor
+Docker
+Servers
+This debug configuration needs an adapter that is not available in NativeIDEA yet.
+This configuration can only be debugged.
+Correct the invalid configuration fields before starting it.
+Host
+Port
+Local root
+Remote root
+Executable
+Configurations
+Add at least one configuration to this compound.
+Attaching to a Unity Editor requires a Unity debugger adapter, which is not available yet.
+Add New Configuration
+Remove Configuration
+Copy Configuration
+Create New Folder
+New Folder
+Move to Folder
+Move Up
+Move Down
+Edit configuration templates…
+Templates
+Back to configurations
+New configurations of this type start with these values.
+No run configurations added.
+Select a run configuration to edit
+Unnamed
+Resize Run/Debug Configurations
+Store as project file
+Detected from the project. Changes are saved as a user configuration that overrides it.
+Run on
+Default run target
+Local machine
+Local configurations use the project's Go toolchain.
+Run targets currently support Go run and test configurations.
+Debugging on SSH, Docker, and Docker Compose run targets is not supported. Choose Local machine under Run on to debug this configuration.
+Run Targets
+Run targets actions
+Add run target
+Remove run target
+Copy run target
+No run targets. Click + to add one.
+Default run target
+SSH
+Docker
+Docker Compose
+Name
+Type
+SSH configuration
+SSH profile
+Use a host or OpenSSH alias
+Project folder on target
+Upload changed project files before each run
+Docker connection
+Image
+Compose files
+Service
+Container folder
+Published ports
+Run options
+Run as the image's user, not the project folder's owner (Linux)
+Interpreters
+Python interpreter
+Node.js interpreter
+Java executable
+Select a run target to edit
+Target Settings
+Leave empty to use the Docker CLI default context.
+Paths are relative to the project. Empty uses the default Compose files.
+The project is mounted here and the working directory is mapped into it.
+Empty uses the service's configured project mount and working directory.
+Use Docker port mappings such as 8000:8000.
+Additional docker run or docker compose run options.
+Use an OpenSSH host alias or user@host.
+Files are uploaded here and the working directory is mapped into it.
+Interpreters left empty use the target's PATH.
+Deployment
+Options
+Deployment Servers
+Deployment server actions
+Add
+Remove
+Duplicate
+Use as Default
+No deployment servers. Click + to add one.
+Select a server or group to edit
+Server
+Server Group
+Name
+Type
+SFTP
+FTP
+FTPS
+Local or mounted folder
+SSH configuration
+Connection
+Mappings
+Excluded Paths
+Root path
+Web server URL
+Host
+Port
+User
+Password
+Passive mode
+Test Connection
+Local path
+Deployment path
+Web path
+Add mapping
+Remove mapping
+Deployment servers
+Exclude items by name
+Upload changed files automatically to the default server
+Never
+On explicit save action
+Always
+Delete remote files when local are deleted
+Preserve files timestamps
+Choose deployment root folder
+Connection successful
+Upload to…
+Download from…
+Sync with Deployed…
+Automatic Upload
+Automatic upload enabled
+Automatic upload disabled
+Open in Browser
+Configure Deployment…
+Browse Remote Host
+Remote Host
+No deployment servers are configured.
+Connecting…
+Empty folder
+Refresh
+Collapse All
+Deployment Configuration…
+Upload Files…
+Upload Folder…
+Open
+Download to Project
+Download to…
+Delete…
+New Folder…
+Rename…
+Copy Path
+Remote files
+New Folder
+Rename
+Name
+folder
+file
+Delete
+Enter a name.
+No deployment servers are configured.
+Select a project file, folder, editor tab or change first.
+The selected paths are not covered by the deployment mappings.
+The deployment server has no web URL.
+Sync with Deployed
+Comparing local and deployed files…
+There are no differences to synchronize.
+Path
+Status
+Action
+Local only
+Remote only
+Local is newer
+Remote is newer
+Different
+Same
+Skip
+Upload
+Download
+Delete remote
+Delete local
+Synchronize All
+Close
+Select a file to compare its contents.
+Loading file contents…
+Binary files cannot be shown as text.
+This file is too large for the text preview.
+Retry
+Local: (does not exist)
+Modify options
+Go configuration
+Run kind
+Target
+Directory
+File
+Package
+Output directory
+Run after build
+Pattern
+Go tool arguments
+Use all custom build tags
+Program arguments
+Module
+Environment variables
+Use semicolons between entries, for example VAR=value
+Browse…
+Debug adapter
+Delve
+None
+Choose a configuration that supports debugging.
+Open Run/Debug tool window on start
+Focus Run/Debug tool window on start
+Running…
+Connecting to the remote debugger…
+Stopped
+Finished successfully
+Name
+Template
+Kind
+No file template is available
+Add
+Remove
+Working directory
+Go package
+Test results
+Passed
+Failed
+Skipped
+Pending
+Resize test results
+Hide Tool Window
+Tools
+Services
+HTTP Client
+Scratches
+New Scratch File…
+Choose Scratch Language
+Open an HTTP request file first.
+Run HTTP Request at Caret
+Run All HTTP Requests in File
+New HTTP Request
+Convert to cURL and Copy
+Add Environment to Public File
+Add Environment to Private File
+Stop Request
+No request is running.
+Example request
+Variables come from http-client.env.json / http-client.private.env.json
+Sending request…
+Request stopped
+No HTTP request at the caret.
+Run with
+Environment
+No Environment
+Reload Environments
+Add Environment File
+Resize request history
+Response History
+No responses
+Loading response…
+Reload History
+ERR
+Response
+Headers
+Request
+Raw
+The response preview is truncated.
+Response Body
+Binary response
+Find in Response
+Open Request Source
+Settings
+Settings…
+Appearance & Behavior
+UI Options
+Preferred themes
+Preferred themes for light and dark OS mode
+Preferred theme for light OS mode
+Preferred theme for dark OS mode
+Editor color scheme
+Color Scheme
+Theme default
+Import Scheme…
+Import IntelliJ Color Scheme
+IntelliJ Color Scheme
+Export Scheme
+Delete Scheme
+Delete Scheme
+Import Scheme
+Overwrite
+Keep Both
+Text attributes
+Import a scheme with text attributes to edit font styles, effects and language-scoped values.
+Scheme pages
+Language Defaults
+Restore Defaults
+Scope
+Attribute
+Foreground
+Background
+Effect color
+Error stripe color
+Font style
+Effects
+Bold
+Italic
+Underline
+Strikethrough
+Import IntelliJ UI Theme
+IntelliJ UI Theme
+Imported UI theme
+None
+Installed theme plugins
+Enabled
+Remove
+File icon theme
+Default
+Use Default Icons
+Apply
+Import Icon Theme…
+Import File Icon Theme
+File Icon Theme Package
+File Icon Theme Options
+Hide file icons
+Hide folder icons
+Show file icons
+Show folder icons
+Use hollow folders for open files
+Icon opacity
+Tree icon size
+Tree row height
+Icon groups
+Use default UI icons
+Use default code element icons
+Reduce icon saturation
+Monochrome icons
+Icon accent color
+Custom accent color
+System Settings
+Project
+Open project in
+New window
+Current window
+Ask
+Open Project
+Confirm before exiting the IDE
+Exit
+Confirm Exit
+Are you sure you want to exit NativeIDEA?
+Don't ask again
+Close the window instead of showing the Welcome screen
+When this is the only window, closing a project or a file closes the window. On macOS, the app stays in the Dock.
+Close all editor tabs when the window closes
+Files left open are not restored the next time that project or a standalone file is opened.
+Files
+Save files if the IDE is idle for
+Save files when switching to a different application or a built-in terminal
+Idle seconds
+seconds
+Synchronization
+Caches
+Local data directory
+Current location
+Custom directory
+Apply and Restart
+Reset to default
+Move existing cache to the new location
+Go builds and the language server use this build cache. Leave it empty for the system default. Changes take effect after restart.
+Choose an absolute directory path.
+Local History
+Keep local history for
+working days
+Days on which files changed; older revisions are removed when a project opens.
+Maximum local history size per project
+Show Local History
+No local revisions
+Revert to Selected Revision
+Replace the current editor draft with this revision?
+Presentation Assistant
+Show action names and shortcuts
+Each action you run shows its name and shortcut in a popup, for screencasts and demos.
+Popup size
+Small
+Medium
+Large
+Duration
+Popup position
+Also show the other platform's shortcut
+Display balloon notifications
+Play sound
+Enable system notifications
+Groups
+Notification groups
+System Messages
+Language Servers
+Run and Debug
+External Tools
+Find in Files
+IDE Updates
+Distraction Free Mode
+Notify when a terminal command finishes
+Only while the tab cannot be seen. A command stopped with Ctrl-C, shell startup and short commands stay quiet; a non-zero exit always reports its code.
+Minimum run time of a long-running command
+Off
+Long-running commands
+All commands
+seconds
+Finished
+Popup type
+Balloon
+Sticky balloon
+No popup
+Show in tool window
+Actions on Save
+Action
+Activated on
+Save or Save All
+Reformat code
+Runs the current language's formatter on the file.
+Optimize imports
+Runs the current language's import organizer.
+Run code cleanup
+Runs the current language's code cleanup action.
+Trailing spaces and the final line break are configured in
+macOS
+Windows and Linux
+VS Code (macOS)
+VS Code (Windows)
+Eclipse (macOS)
+Eclipse
+Add Keyboard Shortcut
+Add Mouse Shortcut
+Remove
+Reset Shortcuts
+Expand All
+Collapse All
+Search actions
+Actions
+Keyboard Shortcut
+First stroke
+Press a shortcut
+Keys are recorded as pressed, including Tab and Esc. Use the buttons to finish.
+The action already has this shortcut
+No conflicts
+Warning
+The shortcut is already assigned to other actions. Do you want to remove other assignments?
+Leave
+Show Scheme Actions
+Duplicate…
+Rename…
+Restore Defaults
+Delete
+Delete Keymap
+Name:
+Duplicate Keymap
+Rename Keymap
+Import IntelliJ IDEA Keymap…
+Export Keymap as JSON…
+Import Keymap
+Import
+IntelliJ IDEA Keymap
+Zoom
+Zoom IDE In
+Zoom IDE Out
+Reset IDE Zoom
+Start directory
+Project root
+Environment variables
+Font
+Use editor font
+Application Settings
+Shell path
+Default Tab name
+Local
+Audible bell
+Close session when it ends
+Override IDE shortcuts
+Shell integration
+Mouse reporting
+Highlight hyperlinks
+Use Option as Meta key
+Copy to clipboard on selection
+Paste on middle mouse button click
+Move focus to the Editor with Escape
+Cursor shape
+Block
+Underline
+Vertical
+Blinking cursor
+Previous Command
+Next Command
+SSH Configurations
+SSH configurations actions
+No SSH configurations. Click + to add one.
+Select an SSH configuration to edit
+Name
+Host
+Port
+Enter a port from 1 to 65535.
+User name
+Authentication type
+Password
+Passphrase
+Private key file
+Browse…
+Key pair (OpenSSH or PuTTY)
+OpenSSH config and authentication agent
+Add SSH configuration
+Remove SSH configuration
+Copy SSH configuration
+Save password
+Save passphrase
+Test Connection
+Connecting…
+The authenticity of the host cannot be established. Trust it and add the key to ~/.ssh/known_hosts?
+Trust Host and Retry
+Password already stored
+Uses HostName, User, Port, IdentityFile and ProxyJump from ~/.ssh/config, and keys from the SSH agent.
+SSH profiles are saved application-wide and can be tested here. Deployment and run-target settings currently store their own SSH destinations.
+Remote Development
+Remote target
+Connect through
+SSH
+Dev Container
+SSH configuration
+Add an SSH profile in Tools › SSH Configurations first.
+Reopen a trusted local project in a Dev Container.
+The Dev Containers CLI is not installed or is not on PATH.
+Docker is not installed or is not on PATH.
+WSL is not installed or wsl.exe is not on PATH.
+Forward Remote Port…
+Reopen in Container
+Forward Remote Port
+Remote port
+Forward
+Stop
+Open
+Enter a port between 1 and 65535.
+Open a trusted remote project first.
+Project directory
+Reconnect automatically after a lost connection
+Remote backend
+Stop backend when idle
+Custom…
+Never
+Download Mirrors
+GitHub
+Mirror prefix for GitHub downloads
+Only downloads from github.com are accelerated. This includes most language servers, debuggers and plugin packages. Eclipse JDT LS, Open VSX and Maven Central are not affected and use Settings › Appearance & Behavior › System Settings › HTTP Proxy. A public proxy such as https://gh-proxy.com/ works as the prefix. Separate several prefixes with commas. NativeIDEA tries them in order, then the official source.
+External Tools
+Add
+Remove
+Copy
+Move Up
+Move Down
+External tools
+No external tools. Click + to add one.
+Name
+Group
+Description
+Program
+Arguments
+Working directory
+Insert Macro…
+Tool Settings
+Advanced options
+Synchronize files after execution
+Open console for tool output
+Enabled tools appear in Find Action (⇧⌘A) under their group and can get shortcuts in Keymap. Output is shown in the Run tool window.
+Value
+External Diff Tools
+Use external diff tool
+Diff viewers offer Show Diff in External Tool.
+Path to executable
+Parameters
+%1 – the left file, %2 – the right file, %3 – the diff's title.
+Show Diff in External Tool
+Absolute path of the current file
+Directory of the current file
+Name of the current file
+File name without extension
+Extension of the current file
+Path of the current file relative to the project
+Directory of the current file relative to the project
+Project root directory
+Project name
+Caret line number (1-based)
+Caret column number (1-based)
+Text selected in the editor
+Asks for a value when the tool runs
+Custom duration
+Duration unit
+Minutes
+Hours
+Days
+Enter a duration equivalent to 1–65,535 whole minutes.
+Adjust colors for red-green vision deficiency
+For protanopia and deuteranopia.
+Reduce motion
+Turns off animations such as spinners. The system's reduced-motion preference also applies.
+Language and Region
+Updates
+Current version
+Unknown
+Check for updates automatically
+Check at startup and periodically while NativeIDEA runs.
+Update source
+Automatic
+GitHub
+CNB (China mirror)
+Last checked
+Check Now
+Never
+Show What's New after an update
+Open release notes when a new version starts. Help › What's New opens them any time.
+Update channel
+Stable
+Nightly
+Checking for updates…
+You are up to date.
+Download Update
+Cancel
+Update download cancelled.
+Install Update
+Update download progress
+Update & Restart
+Open Release Page
+NativeIDEA Update Available
+Language
+Language of menus and dialogs; untranslated text stays in English.
+Date Formats
+Override system date and time format
+Date format
+Placeholders: yyyy, yy, MMMM, MMM, MM, M, dd, d
+Use 24-hour time format
+Preview
+Use pretty formatting
+Show "Today", "Yesterday" and "N min ago" for recent dates
+Moments ago
+Back
+Forward
+Reopen projects on startup
+Default directory
+System default
+This directory is preselected in Open dialogs.
+Synchronize external changes when switching to the IDE window
+Show main toolbar
+Show status bar
+Navigation bar
+Status Bar
+Top
+Don't show
+UI elements take up less screen space
+Always show full path in window header
+Use project colors in main toolbar
+Distinguish projects with different colors in the main toolbar
+Show tool window bars
+Show tool window badges
+Widescreen tool window layout
+Side tool windows take the full height; the bottom ones fit between them
+Remember size for each tool window
+When disabled, tool windows on the same side share a size.
+Use smaller indents in trees
+Project and Structure trees indent less per level
+Different tool window background
+Use lighter color in the dark theme and darker color in the light theme as a background
+Use custom font
+UI font
+Fallback font
+None
+Size
+Background Image
+Image
+Opacity
+Fill
+Anchor
+Scale
+Original size
+Tile
+Center
+Top left
+Top right
+Left
+Right
+Bottom left
+Bottom
+Bottom right
+Accessibility
+Use contrast scrollbars
+Open Settings in a separate window
+When off, Settings opens as a dialog in the current window.
+Editor
+Languages
+Natural Languages
+Spelling
+English (USA, UK)
+Bundled Hunspell dictionaries (SCOWL en_US and en_GB) and common programming terms.
+Used by Proofreading › Typo
+Default dictionary
+The dictionary the editor's Save '…' to dictionary quick fix writes to.
+Project dictionary
+Application dictionary
+Stored with the project.
+Accepted in every project.
+Custom dictionaries
+Dictionary files
+Plain-text word lists (one word per line) or Hunspell .dic files; a .dic with its .aff beside it also accepts the inflected forms and compounds its rules allow. Relative paths resolve against the project root, ~/ against the home folder.
+Dictionary path
+No custom dictionaries
+Accepted words
+Word
+No words
+Typo: Change to…
+Typo: Rename to…
+Save to project-level dictionary
+Save to application-level dictionary
+Add custom dictionary…
+Edit inspection profile setting
+Disable inspection
+No suggestions
+This syntax-based rename changes only occurrences in the current file. Calls outside this function may still use the old parameter name.
+Rename in This File
+General
+Code Style
+General
+Formatter
+Other File Types
+Scheme
+Line separator
+System dependent
+Unix and macOS (LF)
+Windows (CRLF)
+Classic Mac (CR)
+Hard wrap at
+Visual guides
+Detect and use existing file indents
+Infer indentation from the current file when no explicit project rule applies.
+Enable EditorConfig support
+Apply .editorconfig rules when they are available in the project.
+Do not format
+Enable formatter markers
+Formatter off marker
+Formatter on marker
+Tabs and Indents
+Use tab character
+Tab size
+Indent
+Continuation indent
+Line comments at first column
+Add a space after line comment prefix
+Inherit Go formatter
+gofmt
+gofumpt
+Go
+Markdown
+JSON
+YAML
+TOML
+XML
+Shell
+JavaScript
+TypeScript
+HTML
+CSS
+Python
+Rust
+Java
+Dockerfile
+Inspections
+Profile
+Profile Actions
+Duplicate…
+Copy to IDE…
+Copy to Project…
+Rename…
+Restore Defaults
+Delete
+Delete Profile
+Inspection profile
+Name
+Profile name cannot be empty
+Search inspections
+Select an inspection to see its description and change its severity.
+Severity
+As reported
+Error
+Warning
+Weak Warning
+Server Problem
+Typo
+No highlighting
+Settings scope
+Reset
+Global
+This project
+Auto Import
+Insert imports on paste
+Always
+Ask
+Never
+Add unambiguous imports on the fly
+Applies the import quick fix of an unresolved reference when the language server offers exactly one.
+Optimize imports on the fly
+Runs Optimize Imports when the file has no errors, unless it would change the caret line.
+Add Imports on Paste
+Add Imports
+Select imports to add to the pasted code:
+Code Completion
+Caret
+Caret blinking (ms):
+Use smooth caret blinking
+Use block caret
+Use smooth caret movement
+Snappy
+Gliding
+Code Structure
+Show hard wrap and visual guides (configured in Code Style options)
+Show line numbers
+Absolute
+Relative
+Hybrid
+Show method separators
+Show indent guides
+Rainbow indent guides
+Presentation
+Show whitespaces
+Leading
+Inner
+Trailing
+Render documentation comments
+Edit documentation comment
+Distraction free mode text width:
+chars
+Enter Distraction Free Mode
+Exit Distraction Free Mode
+Distraction Free Mode
+To exit Distraction Free Mode, use View | Appearance | Exit Distraction Free Mode or Find Action.
+Code Assistance
+Show intention bulb
+Font
+Size
+Line height
+Show only monospaced fonts
+Enable ligatures
+Typography Settings
+Main font weight
+Bold font weight
+Used wherever the color scheme shows text in bold
+For symbols not supported by the main font
+Font preview
+Resize font preview
+Refresh system fonts
+Loading system fonts…
+Type a family name or search installed fonts.
+Thin
+Extra Light
+Light
+Regular
+Medium
+Semi Bold
+Bold
+Extra Bold
+Black
+Custom
+Match case:
+First letter only
+All letters
+Automatically insert single suggestions
+When Basic Completion (⌃Space) finds only one suggestion.
+Sort suggestions alphabetically
+Also toggled by Sort by name in the completion popup.
+Show suggestions as you type
+Insert selected suggestion by pressing space, dot, or other context-dependent keys
+Show the documentation popup in
+Insert parentheses automatically when applicable
+Function and method suggestions get (). The caret goes inside unless there are no parameters.
+Parameter Info
+Show the parameter info popup in
+Completion suggestions
+Sort by name
+Go
+Build Tags
+Go Modules
+Open a project to configure Go build tags.
+Open a project to configure Go modules.
+Operating System
+Architecture
+Go Version
+Compiler
+CGO
+Custom Tags
+Experiments
+Automatic
+Enabled
+Disabled
+Enable vendoring support automatically
+Inherit from environment
+GOROOT
+GOPATH
+Default (go on PATH)
+Select GOROOT
+Select GOPATH
+Project GOPATH
+Formatting
+Format with gofumpt
+Go SDK used by gopls and the go run / test configurations.
+gopls applies gofumpt's stricter rules on top of gofmt when reformatting.
+Markdown Images
+Image folder
+Relative to the Markdown file.
+Image name pattern
+Mouse Control
+Change font size with Ctrl/Command+Mouse Wheel
+Enable drag-and-drop functionality in editor
+Active editor
+All editors
+Soft Wraps
+Soft-wrap files
+File patterns
+Use ; to separate patterns. * matches every file.
+Virtual Space
+Show virtual space at file bottom
+Scrolling
+When caret is moved
+Prefer scrolling editor canvas to keep caret line centered
+Prefer moving caret line to minimize editor scrolling
+Save Files
+Remove trailing spaces on:
+Modified lines
+All lines
+Keep trailing spaces on caret line
+Remove trailing blank lines at the end of saved files
+Ensure every saved file ends with a line break
+Reformat code on save
+Runs the language server's formatter before an explicit save (Actions on Save).
+Code Editing
+Occurrences of selected text
+Languages & Frameworks
+Preview layout
+Preview font size
+Preview
+Commands
+Detect commands that can be run right from Markdown files
+Run commands from
+Project directory
+Markdown file parent directory
+Run in Terminal
+Run from Project Root Directory
+Use Editor Font Size
+Sticky Lines
+Show sticky lines while scrolling
+Show sticky lines for
+Maximum number of lines
+File Types
+Recognized File Types
+Ignored Files and Folders
+Ignore files and folders
+Exclude patterns
+Filter file types
+Resize file type panes
+Hashbang patterns
+Interpreter
+Override File Type
+Revert File Type Override
+Files opened in associated applications
+File name patterns
+Add Pattern
+Apply
+Search settings
+HTTP Proxy
+No proxy
+Auto-detect proxy settings
+Uses the system proxy settings (OS proxy, PAC) and HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY environment variables.
+Detected: Direct (no system proxy)
+Detecting system proxy…
+Manual proxy configuration
+Proxy type
+Host name
+Port number
+No proxy for
+Comma-separated host names; * matches any characters, e.g. *.example.com, 192.168.*
+Proxy authentication
+Login
+Password
+Check connection…
+Enter any URL to check connection to:
+Check
+Connecting…
+Proxy host is empty
+Invalid proxy host
+Proxy port must be between 1 and 65535
+Proxy login is empty
+GraphQL
+Add Schema Configuration
+Open Configuration File
+Restart Schema Discovery
+No GraphQL configuration was found.
+Open a GraphQL file first.
+Open a Go, GraphQL or HTTP request file first.
+Open a Go or GraphQL file first.
+Execute GraphQL
+Running GraphQL query…
+No GraphQL query to execute.
+Edit Environment Variables
+GraphQL environment values
+GraphQL editor actions
+Toggle Variables Editor
+GraphQL variables
+GraphQL endpoint
+Endpoints
+No endpoints
+Schemas and Project Structure
+Query Result
+Discovering GraphQL schemas…
+Default project-wide schema
+Configuration uses JavaScript or TypeScript
+Schema files
+Schema errors
+No errors found
+No query results
+Running GraphQL introspection…
+Rerun Introspection Query
+Open Introspection Schema
+Get GraphQL Schema from Endpoint
+TODO
+Show TODO Items in Current File
+Refresh TODO Items
+TODO Settings
+Patterns
+Filters
+Case sensitive
+Add Pattern
+Remove Pattern
+Restore Defaults
+Keyword
+Color
+Add TODO Filter
+Edit TODO Filter
+Remove TODO Filter
+Filter name
+Patterns
+A TODO filter with this name already exists.
+Select at least one TODO pattern.
+No TODO filters
+Blue
+Red
+Yellow
+Green
+Violet
+Grey
+Inlay Hints
+Show inlay hints
+Languages
+Show inlay hints for:
+Types
+Parameter names
+Closing labels
+Other hints (chaining, closing labels…)
+Code Vision
+Show Code Vision
+Inlay hint categories
+Preview
+Usages
+Position
+Top
+Right
+Show “no usages”
+Code author
+Hide Usages
+Hide Code Author
+Code Vision Settings…
+Annotate with Git Blame
+Close Annotations
+Commit Details
+Inspect Commit…
+Annotate Previous Revision
+Return to Current Revision
+Previous Step
+Show in Git Log
+1 affected file
+Not tracked by Git
+No annotations available
+Annotation Options
+Current File
+Scope Based
+TODO scope
+TODO items
+TODO actions
+Previous Occurrence
+Next Occurrence
+Filter TODO Items
+Filter by Keyword
+Show All
+Edit Filters…
+TODO Source Preview
+TODO View Options
+Show Preview
+Autoscroll to Source
+Select a TODO item to preview its source.
+1 item
+No TODO items in this scope
+Only in comments
+Terminal
+New Terminal Tab
+Hide Terminal
+Terminal sessions
+New Predefined Session
+SSH Session…
+Start SSH Session
+SSH configuration
+Use SSH host or alias
+Password or passphrase
+Trust Host and Connect
+Connecting…
+SSH host or alias
+Connect
+Rename Session…
+Move to Editor
+Move to Terminal
+Tab name
+Resize terminal panes
+Find in Terminal
+Close Session
+Restart Session
+Select All
+Clear Buffer
+Exited
+Failed
+Terminate
+Problems
+File
+Project Errors
+Problems actions
+Show Errors
+Show Warnings
+Show Infos and Hints
+No problems found
+Problems scope
+Show Hidden Tabs
+No file is open
+No problems in this file
+Sort By
+Severity
+Name
+Autoscroll to Source
+Show Quick Fixes
+Copy Problem Description
+Select an item to preview
+error
+errors
+warning
+warnings
+info
+infos
+Resize bottom tool window
+Code
+Show Context Actions
+No context actions at this location.
+Organize Imports
+Code Completion
+Basic
+Reformat Code
+Class…
+Symbol…
+Classes
+Symbols
+Text
+No matching symbols
+No matching results
+Declaration or Usages
+Find Usages
+1 declaration
+Code Vision
+no usages
+1 usage
+Hide Code Vision
+Open a Go file first.
+gopls was not found on PATH or in the Go binary directory.
+No declaration found in this project.
+Structure
+File Structure
+Symbols
+Filter symbols
+View Options
+Options
+Sort Alphabetically
+Sort by Visibility
+Show Fields
+Show Non-Public
+Narrow down on typing
+Expand All
+Collapse All
+Autoscroll from Source
+Autoscroll to Source
+Hide Structure
+No structure to show
+Replace in Files…
+Replace in Files
+Replace with
+Replacing…
+Stop
+Replacement stopped
+The text changed. Rerun the search to review current matches.
+Replace all matches in the selected scope, including results beyond the preview limit?
+Excluded matches will be skipped.
+Empty text
+The replacement leaves this match unchanged.
+Find in Files…
+Find in Files
+Open Results in Find Window
+No search results
+File mask
+Invalid file mask
+Select a directory inside the project.
+Pin Window
+In Project
+Module
+Directory
+Scope
+Select Search Directory…
+Project Files
+Project Production Files
+Project Test Files
+Open Files
+Recently Viewed Files
+Text to find
+Open results in new tab
+Open in Find Window
+Matches
+Preview
+Resize search preview
+Rerun Search
+Close Find Tab
+Hide Find Window
+Find…
+Replace…
+Find in File
+Replace in File
+Find
+Replace
+Next Occurrence
+Previous Occurrence
+Match Case
+Words
+Regex
+Preserve Case
+Show Replace
+Hide Replace
+Replace All
+Bad regex
+0 results
+Search timed out
+Search In Selection
+Exclude
+Include
+Filter Search Results
+Find Options
+Scroll to Results During Typing
+Recent Searches
+Recent Replacements
+Anywhere
+In Comments
+In String Literals
+Except Comments
+Except String Literals
+Except Comments and String Literals
+Go to Line:Column…
+Go to Line:Column
+Line/Column…
+Line and column
+line[:column]
+Cancel
+OK
+Actions
+Find actions
+Go to File…
+File…
+Search Everywhere
+Search scope
+All
+Files
+Search files
+Searching…
+No matching files
+Include disabled actions
+No matching actions
+Recent Actions
+Type to search
+Show Tool Window Names
+Open a project first.
+Open a file first.
+Focus the editor first.
+Finish the current text composition first.
+No unsaved changes.
+Open another editor tab first.
+Split the editor first.
+Open a preview tab first.
+No matching editor tabs.
+No recently closed editor tabs.
+A save is in progress.
+IDE and Project Settings
+Plugins…
+Configure Keymap…
+View Mode
+Customize Main Toolbar
+Customize Toolbar…
+Projects
+Open Projects
+Open…
+Remote Development…
+Run Context Configuration
+Debug Context Configuration
+Reload Run Configurations
+Search branches and actions
+Branches Popup Options
+Group by Prefix
+Show Recent Branches
+Show Tags
+current
+Incoming and Outgoing Commits…
+Checkout Tag or Revision…
+11
+14
+17
+20
+21
+23
+25
+99
+A .NET project from dotnet new.
+A CMake executable in C or C++.
+A Cabal package from cabal init.
+A Cargo package: a binary or a library.
+A Composer project with PSR-4 autoloading.
+A Dart package from dart create.
+A Django site, with its environment managed by uv.
+A FastAPI service, with its environment managed by uv.
+A Flask application, with its environment managed by uv.
+A Flutter app, plugin or package from flutter create.
+A Go module with a main package.
+A Kotlin/JVM application built with Gradle or Maven.
+A Ktor server application built with Gradle.
+A Laravel application from composer create-project.
+A Micronaut application from Micronaut Launch.
+A NestJS server from the Nest CLI.
+A Phoenix application from mix phx.new.
+A Python project managed by uv.
+A Quarkus application from code.quarkus.io.
+A Rails application from rails new.
+A React app on Next.js from create-next-app.
+A Ruby application with a Gemfile, or a gem from bundle gem.
+A Scala 3 application built with sbt.
+A Spring Boot application from Spring Initializr.
+A SvelteKit app from the Svelte CLI.
+A Swift package from swift package init.
+A Symfony application from composer create-project.
+A Vue app on Nuxt from create-nuxt.
+A Zig package from zig init.
+A content site on Astro from create-astro.
+A front-end app from create-vite: React, Vue, Svelte, Solid and more.
+A minimal Express server.
+A minimal Node.js application.
+A plain Java application built with Maven or Gradle.
+A version such as 3.13; uv downloads it when missing.
+API only
+ASP.NET Core MVC
+ASP.NET Core Web API
+Add sample code
+Adds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).
+An Angular app from the Angular CLI.
+An Elixir project from mix new.
+An HTML page with a stylesheet and a script.
+An empty folder to add files to.
+Application
+Application name:
+Artifact:
+As in Visual Studio: the solution file at the top, the project in its own folder.
+Basics
+Binary
+Blazor Web App
+Blog
+Build system:
+C
+C standard:
+C#
+C++
+C++ standard:
+CSS
+Class Library
+Command line
+Command-line tool
+Console
+Console App
+Create solution
+Database:
+Demo
+Empty application
+Executable
+F#
+Full web application
+Gem
+Gradle
+Gradle (Kotlin)
+Group:
+Hello World instead of the counter sample.
+Install dependencies
+Install gems
+JDK:
+JSDoc
+JVM target:
+Java version:
+JavaScript
+Language:
+Latest installed
+Less
+Library
+Library and executable
+Lit + TypeScript
+Maven
+Minimal
+Minitest
+Module path:
+MySQL
+MySQL (Trilogy)
+Namespace:
+None
+Only build.zig and build.zig.zon, without sample code.
+Organization:
+Package
+Package manager:
+Package name:
+Package:
+Packaged application
+Pinned in global.json; later patches and feature bands of the same .NET version also qualify. Automatic lets dotnet choose the SDK.
+Plugin
+PostgreSQL
+Preact + TypeScript
+Project module:
+Python version:
+RSpec
+React
+React + TypeScript
+SDK version:
+SQLite
+Sass (SCSS)
+Server (Shelf)
+Server URL:
+Server-side rendering
+Solid + TypeScript
+Solution name:
+Strict TypeScript
+Stylesheets:
+Supervision tree
+Svelte
+Svelte + TypeScript
+Tailwind CSS
+Template:
+Test framework:
+Type checking:
+Type:
+TypeScript
+Use a src/ directory
+Vanilla
+Vanilla + TypeScript
+Vendor:
+Version:
+Vue
+Vue + TypeScript
+bun
+npm
+pnpm
+xUnit Test Project
+yarn
+Main Menu
+Editor Actions
+Other
+Debugging Actions
+Testing
+Folding
+Code Completion
+Project View Popup Menu
+Diff
+Keymap:
+1 modified action
+Find Actions by Shortcut
+Clear Filtering
+Press a shortcut to find actions
+Nothing to show
+Clear
+Mouse Shortcut
+Add or Remove Caret
+Create Rectangular Selection on Mouse Drag
+Click here with Ctrl, Alt or Command held
+On Linux, middle-button rectangular selection conflicts with primary selection paste.
+Second stroke:
+This shortcut takes precedence over Ctrl/Command+Mouse Wheel font zoom when the action is available.
+Left Click
+Middle Click
+Wheel Up
+Wheel Down
+Scroll here, click with Ctrl, Alt or Command held, or use a middle or side mouse button
+Click here with Ctrl, Alt or Command held, or use the middle mouse button
+Keymap exported
+Cannot export keymap
+File Colors
+File Color
+Enable file colors
+Use in editor tabs
+Use in project view
+File colors actions
+Scope
+Color
+No file colors. Click + to add one.
+Gray
+Production
+Tests
+Non-Project Files
+Custom colour
+Custom colour hex
+Clear File Color
+Edit File Colors…
+Saved in this app's project settings. Overrides the global value.
+Saved in global settings. Used by new projects and projects without their own value.
+Scopes
+Scopes actions
+No scopes. Click + to add one.
+Pattern
+file:src//*.ts && !file:*.test.ts — paths are relative to the project; // is any folders, * any characters. file[module]:pattern limits a pattern to a module.
+')' expected
+'file:' expected
+':' expected
+']' expected
+Pattern expected
+Unexpected text
+Nothing to show in this view
+Unresolved merge conflict markers
+Reports the <<<<<<<, ======= and >>>>>>> lines a merge leaves in a file, whatever its language and whether or not a language server is installed.
+Newer dependency version available
+Reports newer crate versions that Cargo.toml requirements do not already allow.
+Unsatisfied package requirements
+Reports requirements in requirements.txt and pyproject.toml that the project's Python interpreter does not have installed, or whose installed version does not match.
+Syntax errors
+Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.
+Unresolved file references
+Reports paths in HTML attributes, CSS url() and @import that do not name an existing file, resolved relative to the file, the project root and its resource roots.
+Build problems
+Compiler errors and warnings of the last Build Project, shown at their source positions.
+Serializable class without 'serialVersionUID'
+Reports classes that implement Serializable but declare no serialVersionUID field. Alt+Enter on the class name adds a default or a generated ID. The Java language server checks it, and restarts when this is changed.
+PHPStan
+Errors the project's vendor/bin/phpstan reports in a PHP file when it is saved, shown at their lines. PHPStan reads phpstan.neon, phpstan.neon.dist or phpstan.dist.neon from the project root, or the configuration file chosen in Settings › Languages & Frameworks › PHP. Each rule PHPStan has reported is listed below by its identifier and can be turned off or re-graded on its own.
+Undefined step
+Reports steps of a .feature file that no step definition of the project matches (Cucumber expressions and regular expressions, in JavaScript, TypeScript, Java and Kotlin files). Projects without step definitions in those files are not checked. Alt+Enter creates the definition.
+Circular inheritance
+Reports a Python class that ends up among its own ancestors: Python raises 'Cannot create a consistent MRO' when the module is imported.
+Inconsistent '@override'
+Reports a method marked typing.override that no base class declares. Only hierarchies the IDE's index knows completely are checked: a base outside the project may declare the method, so those are left alone.
+Abstract method not implemented
+Reports a class that leaves a base class's @abstractmethod unimplemented, in a hierarchy the IDE's index knows completely. A class that declares an abstract method of its own is abstract, so it is not reported.
+Redundant override
+Reports a method whose body only repeats the inherited one — 'pass' over a method that does nothing, or calling 'super()' with the same arguments — so the override can be removed.
+Method may be static
+Reports a method that never uses 'self': it can be a @staticmethod. Methods with decorators, dunder methods, stubs (pass, '...', a docstring or one raise) and methods that use super() are left alone, as are methods that override a base class's and classes whose hierarchy the IDE's index does not know completely. Alt+Enter makes the method static.
+Typo
+Reports misspelt words in comments, string literals and the names declarations introduce (camelCase and snake_case parts checked separately), and in plain text and Markdown. Agent nouns of known words (checkpointer) and, in names, two known words run together (filepath) are accepted. Words can be saved to the project or application dictionary (Editor › Natural Languages › Spelling). Correcting a name renames the symbol and its references.
+Process code
+Process literals
+Process comments
+Stored in IDE
+Stored in Project
+IDE
+Project
+Default
+Project Default
+Copy Profile
+Rename Profile
+Inspection details
+Expand All
+Collapse All
+Reset to Default
+Resize inspection panes
+Resize inspection description
+Nothing to show
+Options
+Proofreading
+General
+Version control
+Other
+Plugins
+1 inspection.
+File and Code Templates
+Scheme
+Default
+Project
+Templates of this project only
+Files
+Includes
+Code
+Resize template panes
+Add Template
+Remove Template
+Add Kind
+Remove Kind
+Select a template to edit it
+Name
+Extension
+none
+File name
+As typed
+snake_case
+PascalCase
+kebab-case
+Kinds
+Kind label
+Template body
+Reformat according to style
+Variables
+places the caret.
+inserts a template from the Includes or Code tab.
+A line with $PACKAGE$ is omitted, with one following blank line, when there is no package.
+Include body
+File templates insert this include indented like the directive. A directive line whose include is empty is dropped. File template variables apply.
+Code template body
+Used by
+Inserted where a file template says
+Add Include
+Remove Include
+Restore Default
+New Template
+Default
+New kind
+New Include
+Invalid file name
+Enter a value for each variable
+Live Templates
+Expand abbreviations with Tab
+Show live templates in code completion
+Add Template
+Remove Template
+Filter templates
+Select a template to edit it
+Abbreviation
+Description
+Group
+Template text
+Contexts
+Also expand in comments and strings
+Variable
+Expression
+Default value
+Skip if defined
+Restore Default
+Resize template panes
+$NAME$ variables link repeated occurrences. $END$ places the final caret. $SELECTION$ surrounds selected text. $$ inserts a dollar sign. Leading tabs are indentation units.
+Postfix Completion
+Enable Postfix Completion
+Expand postfix templates with Tab
+Show postfix templates in code completion
+Select a postfix template to preview it
+Before
+After
+Fallback expansion
+Languages
+Press Tab after a postfix key to expand the template.
+Resize postfix completion panes
+JavaScript / TypeScript
+Rust
+Python
+Go
+Zig
+Java
+Kotlin
+Macros
+Macro
+Start Macro Recording
+Stop Macro Recording
+Play Back Last Macro
+Play Saved Macro
+Edit Macros…
+Name
+Remove Macro
+Play
+No saved macros
+Macro recording is active
+A macro is already being recorded.
+No macro is being recorded.
+Stop recording before playing a macro.
+No actions were recorded.
+Macro names cannot be empty.
+Insert Live Template…
+Surround With…
+Surround With Live Template…
+Configure Live Templates…
+No live templates to surround with
+Nothing to surround with here
+Pull Requests
+Pull Requests…
+GitHub Account
+Sign In…
+Sign Out
+Host
+API endpoint (optional)
+Access token
+Stored in the platform credential store, never written to repository files.
+Read-only access (disable write actions)
+Read-only
+Read-only access: checkout, comments, resolution and review submission are disabled.
+Sign in to a GitHub account to browse, check out and review pull requests.
+No GitHub remote found for this repository.
+Open
+Closed
+All
+Filter pull requests
+No pull requests match the current filter.
+Select a pull request to inspect its files and review threads.
+Checkout
+Checkout cancelled. Repository state was not modified.
+Submit Review…
+Review action
+Comment
+Approve
+Request Changes
+Review summary
+Review submission cancelled.
+Changed Files
+Viewed
+Review Threads
+No review comments on this file.
+Resolved
+Unresolved
+Resolve
+Unresolve
+Write a reply…
+Reply
+Add file comment
+Line
+Write a review comment…
+Add Comment
+Confirm GitHub Write Action
+Confirm
+Action cancelled. No changes were sent to GitHub.
+Open
+Draft
+Merged
+Closed
+Approved
+Changes Requested
+Review Required
+Refresh Pull Requests
+Repository
+Java
+Project JDK
+Auto-detect
+JDK home path
+Select JDK Home Directory
+Detect JDKs
+No JDK detected automatically. Select or add a JDK home directory.
+Used by IDE Java builds, application runs, test execution, and as the default JDK for Maven and Gradle.
+Run tests using
+Braces and Wrapping
+Brace placement
+End of line
+Next line
+Next line shifted
+Keep simple blocks in one line
+Blank Lines
+After package statement
+After imports
+Around field
+Around method
+Imports
+Import layout
+Standard (third-party, java/javax, static)
+Google (static, then non-static)
+Alphabetical
+Class count to use import with '*'
+Names count to use static import with '*'
+Formatter
+Built-in Java formatter
+google-java-format
+google-java-format style
+Google (2 spaces)
+AOSP (4 spaces)
+External formatter path
+google-java-format on PATH
+Select google-java-format Executable
+Preview
+Maven
+Open a Maven project (pom.xml) to use the Maven tool window.
+Reload All Maven Projects
+Download Sources and Documentation
+Run Maven Goal
+Run Maven Build
+Generate Sources and Update Folders
+Add Maven Projects
+Execute Maven Goal…
+mvn clean install
+Toggle Offline Mode
+Toggle 'Skip Tests' Mode
+Maven Settings…
+Lifecycle
+Plugins
+Dependencies
+Run Configurations
+Gradle
+Open a Gradle project (build.gradle or settings.gradle) to use the Gradle tool window.
+Reload All Gradle Projects
+Execute Gradle Task
+Switch Gradle Build and Run mode
+Build & Run: Gradle
+Build & Run: IDE
+Subprojects
+Tasks
+Dependencies
+No dependencies declared
+Build Java Project
+JavaScript Runtime
+JavaScript runtime
+Runtime
+Automatic (detect)
+Node.js
+Deno
+Bun
+Runtime path
+Choose JavaScript Runtime
+Package manager
+Automatic (lockfile / package.json)
+Auto (npm, pnpm, yarn, bun)
+Optional path to a custom package manager binary.
+Prettier
+oxfmt
+Biome
+Prettier package or executable
+Choose Prettier Executable
+oxfmt executable
+Choose oxfmt Executable
+Biome executable
+Choose Biome Executable
+Configuration file
+Format code
+Organize imports
+Run for files
+Run on 'Reformat Code' action
+Run on save
+Rust
+Toolchain
+Toolchain location
+~/.cargo/bin
+Directory containing cargo and rustc, or leave empty to detect automatically
+Choose Rust Toolchain Location
+Standard library
+Auto (rustc --print sysroot)
+Optional override; detected from rustc --print sysroot when empty
+Choose Rust Standard Library
+rust-analyzer executable
+Auto (rust-analyzer)
+Leave empty to detect from toolchain, PATH or rustup
+Run Cargo check on save
+Check command
+check (cargo check)
+clippy (cargo clippy)
+Check all targets (--all-targets)
+Enable all Cargo features
+Cargo features
+serde, async
+Comma-separated feature names, e.g. serde, async
+Enable procedural macro support
+Enable attribute macro expansion
+Enable rust-analyzer inlay hints
+Zig
+Toolchain
+Zig executable
+Auto (PATH zig)
+Leave empty to detect zig on PATH or standard install locations
+Choose Zig Executable
+zls executable
+Auto (PATH zls)
+Leave empty to detect zls on PATH or alongside zig
+Standard library path
+Auto (zig env std_dir)
+Optional override; detected from zig env std_dir when empty
+Enable build on save
+Semantic tokens
+Enable ZLS inlay hints
+.NET
+dotnet CLI executable
+Auto (PATH dotnet)
+Leave empty to detect from DOTNET_ROOT, PATH or standard install locations
+Choose dotnet Executable
+Detect
+SDK version
+Automatic (global.json or latest)
+Default build configuration
+Restore NuGet packages on project load
+No .sln, .slnx or .NET project files found in this project.
+Open a .NET project with a .sln, .slnx, .csproj, .fsproj or .vbproj file.
+Restore .NET Packages
+Build .NET Project
+Run .NET Project
+Test .NET Project
+Marketplace
+Installed
+Search plugins
+Search installed plugins
+Manage Plugins
+Plugin sources
+All Categories
+Category
+Languages
+Themes
+Icon Themes
+Linters & Formatters
+Version Control
+AI
+Frameworks
+Tools
+Other
+Suggested for This Project
+Featured
+All Plugins
+Examples
+Downloaded
+Linked for development
+Project (.nativeidea/plugins)
+File Icon Themes
+Update All Plugins
+Plugin Repository…
+Plugin Repository
+Marketplace index URL:
+https://…/index.json
+Leave empty to use the default repository.
+Import IntelliJ Theme from File…
+Import File Icon Theme…
+Disable All Downloaded Plugins
+Enable All Downloaded Plugins
+Rescan Plugins
+Reload from disk
+Enable
+Disable
+Uninstall…
+Overview
+What's New
+This version has no release notes.
+ID:
+Location:
+Code:
+Homepage:
+Signed by:
+Native extension (nativeext)
+None — contributions only
+No special permissions.
+Permissions
+secrets — Store and retrieve plugin-isolated credentials in the OS keychain
+ssh_tunnel — Open local SSH tunnels using configured IDE SSH profiles
+No plugins match.
+No plugin selected
+Install a .niplugin package via the gear menu, link a local plugin directory, or place project plugins in .nativeidea/plugins/.
+Use the gear menu to rescan plugins or configure a custom Plugin Repository URL.
+Incompatible
+Coming soon
+Example
+Shows how to use the plugin API; not maintained as a product.
+Resize plugin panes
+linked
+dev
+Linked plugin
+Project plugin
+Running
+Enabled
+Failed
+Refresh
+Registry URL
+Allow unverified local plugins (Developer Mode)
+Install
+Installed
+Update
+Uninstall
+Unlink
+Install Plugin from Disk…
+Choose Plugin Package (.niplugin)
+NativeIDEA plugin package
+Link Local Plugin…
+Choose Local Plugin Directory
+Official
+Verified
+Unverified
+Disabled
+Pending restart
+Revoked
+No published versions are available yet.
+Capabilities & Permissions
+Contributions
+No plugins installed.
+No marketplace plugins loaded.
+Loading plugins…
+Install Native Plugin
+Native plugins run in-process with IDE permissions. Only install plugins from publishers you trust.
+Restart Required
+Restart NativeIDEA to finish applying native plugin changes.
+Restart IDE
+Plugin Rolled Back
+Plugin Disabled by Security Policy
+Resolving…
+Downloading…
+Verifying…
+Extracting…
+Installing…
+Rolling back…
+Cancel plugin installation
+Click to view plugin installation progress
+Restart NativeIDEA to apply pending changes for this plugin.
+Language Servers
+Check for Updates
+Checking for updates…
+Add Custom Server
+Edit
+Remove
+Select a language server to inspect or configure it.
+Role
+Primary
+Auxiliary
+Debugger
+Languages
+File types
+Source
+IDE-managed
+Project env
+PATH
+Custom
+Not installed
+Installed version
+Unknown
+Language servers and debug adapters for each language. Missing tools install into NativeIDEA's managed tools directory; nothing is downloaded until you click Install.
+Custom binary
+Auto-detect
+Optional: point to an already-installed binary to override auto-detection.
+Browse…
+Select Existing Language Server Executable
+Install
+Install IDE Copy
+Installing…
+Update
+Uninstall
+Command
+Arguments
+Root markers
+Initialization options (JSON)
+Initialization options must be valid JSON.
+Capabilities
+All managed language servers are up to date.
+Install
+Language Servers…
+Don't show again
+Language Servers
+Restart
+No log output recorded for this server yet.
+Running
+Starting
+Error
+Stopped
+Not installed
+Disabled
+Restricted
+Running in current file
+Running in other files
+No language servers
+Stop
+Start
+Update
+Install
+Language Server Settings
+site-packages
+stdlib
+Python
+Interpreter & Dependencies
+All Interpreters
+Python interpreter
+No interpreter detected
+Inherit global interpreter
+Extra paths
+Comma-separated project-relative or absolute paths added to type checker analysis.
+Manage Interpreters…
+Create Virtualenv…
+Create Virtual Environment
+Base interpreter
+Location
+Create
+Installed Packages
+Filter packages…
+Install Package…
+Package specification
+e.g. requests or ruff>=0.6
+Install
+Upgrade
+Uninstall
+Refresh
+Check Updates
+Package
+Version
+Latest
+Summary
+No packages found in site-packages.
+Checking for package updates…
+All packages are up to date.
+Package installation and live probing are disabled in Restricted Mode. Installed packages are scanned read-only from site-packages.
+Add Local…
+Remove
+Probe
+No Python interpreters found.
+Executable path
+Select Path…
+Select Python Interpreter Executable
+Environment
+Version
+Virtualenv root
+Standard library
+Site-packages
+Virtualenv
+Conda
+pyenv
+mise
+asdf
+System
+Custom
+Ruff
+Black
+Optimize Imports
+Code Cleanup
+Insert Documentation String Stub
+Execute Selection in Python Console
+Open a supported source file first.
+Open a Python file first.
+Browse…
+Ruff
+Enable Ruff
+Executable source
+Ruff executable
+Select Ruff Executable
+Configuration file
+Lint
+Format
+Organize imports
+Fix on save
+Black formatter
+Enable Black
+Executable source
+Black executable
+Select Black Executable
+Line length
+Extra CLI arguments
+Use on Reformat Code
+Use on Save
+Docstrings
+Docstring format
+Plain
+reStructuredText
+Google
+NumPy
+Epytext
+Insert type placeholders in documentation comment stub
+Analyze Python functions to build docstring stub
+Console
+Working directory
+Project root
+Select Python Console Working Directory
+Environment variables
+Starting script
+Python interpreter
+Use project interpreter
+Used when starting or restarting the interactive Python Console in trusted projects.
+Python Console
+Restart Python Console
+Interrupt Execution
+Stop Python Console
+Clear Console
+Python Console Settings…
+Hide Python Console
+Python Console is disabled in Restricted Mode
+Trust this project to launch an interactive Python interpreter session.
+No Python interpreter is configured for this project.
+Running
+Starting…
+Stopped
+Press Restart to start an interactive Python session.
+Python tests (unittest)
+e.g. app.py
+e.g. mypkg.cli
+Python interpreter
+File, directory, or node ID (empty discovers all)
+Open a Go or Python file to run or debug.
+Error
+Show All Output
+Jump to Source
+Starting debugpy…
+debugpy is not installed
+Install debugpy
+Installing debugpy…
+debugpy installed. Press Rerun to start debugging.
+Python Settings…
+Condition
+Optional condition expression
+PHP
+CLI Interpreter
+PHP executable
+Auto-detect PHP from PATH
+Choose PHP Executable
+Detected interpreters
+Validate
+PHP language level
+Composer
+Debugger
+Xdebug port
+Zend Debugger port
+Break at first line in PHP scripts
+Max simultaneous connections
+Server path mappings
+Local path
+Remote path
+Add Mapping
+Remove
+Port must be between 1 and 65535.
+Max simultaneous connections must be between 1 and 100.
+No debugger extension loaded
+Ruby
+Ruby SDK
+Ruby executable
+Auto-detect Ruby from PATH or version manager
+Choose Ruby Executable
+Detected interpreters
+Validate
+Bundler & project tools
+Run project tools using bundle exec
+Bundler executable
+Rake executable
+RuboCop executable
+Ruby language server
+Auto (ruby-lsp / solargraph)
+TypeScript
+Choose TypeScript Package Folder
+Flutter
+Enable Dart support for the project
+Flutter SDK path
+Auto-detect from FLUTTER_ROOT, FVM, or PATH
+Choose Flutter SDK Folder
+Detected Flutter SDKs
+Dart SDK path
+Enable Dart Analysis Server
+Show closing labels in Dart editors
+Run pub get when pubspec.yaml changes
+Use offline mode for Pub commands
+Web
+Dialects & validation
+HTML dialect
+CSS dialect
+Enable HTML/CSS and template validation
+Report static markup, stylesheet, and template mapping issues during inspection.
+Templates, assets & dev server
+Template / asset roots
+public, static, src/assets
+Comma-separated project-relative directories mapped as web template or asset roots.
+Dev server URL
+Dev server port
+Enter a TCP port between 0 and 65535.
+Package manager executable
+Auto-detect (npm, pnpm, yarn, bun)
+Cucumber
+Features & glue
+Feature directories
+features, src/test/resources/features
+Glue / step-definition paths
+features/step_definitions
+Auto-detect glue and step-definition files
+Index *_steps.rb, *.steps.ts, *Steps.java, and *_steps.go files automatically.
+Runner & execution
+Runner command
+cucumber (or bundle exec cucumber, npx cucumber-js)
+Tags filter
+not @wip
+Rails
+Project & environment
+Rails root
+.
+Rails environment
+development
+test
+production
+Auto-refresh routes, controllers, and models
+Re-index Rails routes, controllers, models, and migrations when project files change.
+CLI & runner
+Prefer bin/rails binstub when available
+Run commands through bundle exec
+Custom Rails executable
+Auto (bin/rails or rails)
+Thymeleaf
+Template resolution
+Template prefix
+src/main/resources/templates/
+Template suffix
+.html
+Dialect version
+Validation & navigation
+Enable fragment and expression checks
+Validate th:replace/th:insert fragment targets and model expression syntax.
+Frameworks
+Refresh Frameworks
+Scanning project frameworks…
+No Web, Cucumber, Rails, or Thymeleaf facets detected.
+No supported frameworks detected in this project.
+Run Selected
+Rails Routes
+Migrate Status
+Rails Test
+Scripts
+Configuration
+Entries & Routes
+Asset Roots
+Features & Scenarios
+Step Definitions
+Routes
+Controllers
+Models
+Migrations
+Templates
+Fragments
+Fragment References
+Model Variables
+Validation Hints
+Trust this project before running framework commands.
+Filter language servers or debuggers…
+C / C++
+clangd & clang-format
+clangd executable
+Auto (PATH or managed)
+Choose clangd executable
+clangd arguments
+--background-index --clang-tidy
+Compilation database
+Auto (e.g. build/)
+Choose compile_commands.json directory
+Fallback compiler flags
+-std=c++20 -Wall
+clang-format executable
+Auto (PATH)
+Choose clang-format executable
+Formatting style
+Enable clangd inlay hints
+Open CMake Settings…
+Detect Toolchain
+Kotlin
+Kotlin toolchain & language server
+Kotlin toolchain
+Auto (PATH kotlinc)
+Choose Kotlin toolchain directory or kotlinc
+Language server path
+Auto (kotlin-language-server)
+Choose kotlin-language-server executable
+JVM target
+Auto
+Formatting
+Formatter engine
+Auto (ktfmt → ktlint → LSP)
+ktfmt
+ktlint
+Language Server (LSP)
+Formatter executable
+Auto (PATH)
+Choose Kotlin formatter executable
+ktfmt style
+Kotlinlang
+Google
+Dropbox
+Enable Kotlin inlay hints
+Detect Toolchain
+Swift
+Swift toolchain
+Auto (PATH swift)
+Choose Swift toolchain directory or swift
+sourcekit-lsp executable
+swift-format executable
+Default build system
+Enable Swift inlay hints
+Configure Debugger…
+Install
+Cargo Run
+Cargo Test
+Zig Run
+Zig Test
+Swift Run
+Swift Test
+PHP Script
+Dart Run
+Dart Test
+CMake Application
+CTest
+Kotlin
+Kotlin Test
+Refresh
+Add
+None
+Endpoints
+Scanning…
+Filter endpoints…
+HTTP Method
+Framework
+All methods
+All frameworks
+Refresh Endpoints
+Open in HTTP Client
+No endpoints found in this project.
+Module
+All modules
+Type
+All types
+Scope
+All scopes
+Server
+Client
+Specification
+Group By
+None
+Module
+Framework
+Type
+File
+Path Prefix
+Expand All
+Collapse All
+Export OpenAPI
+Open Full OpenAPI Spec (YAML)
+Open Full OpenAPI Spec (JSON)
+Copy Full OpenAPI Spec (YAML)
+Copy Full OpenAPI Spec (JSON)
+Save openapi.yaml to Project
+Save openapi.json to Project
+View Options
+Show Details
+Split Side by Side
+Split Top and Bottom
+Navigate with Single Click
+Jump to Source
+Generate Request in HTTP Client
+Run Request
+Copy URL
+Copy Path
+Copy as cURL
+Open in Browser
+Show OpenAPI Specification
+Documentation
+HTTP Client
+OpenAPI
+Examples
+Select an endpoint to inspect documentation, run HTTP requests, or view OpenAPI.
+Base URL
+Source
+Protocol
+Deprecated
+Consumes
+Produces
+Tags
+Parameters
+No parameters
+Name
+In
+Type
+Required
+Default
+Request Body
+Sample Payload
+Responses
+Reset Request
+Copy Specification
+Open in Editor
+Copy Example
+Language
+Resize Endpoints Detail
+Running HTTP requests or opening URLs is disabled in Restricted Mode. Trust the project to continue.
+Yes
+No
+required
+Profiler
+Open Profile Snapshot…
+Run with Profiler
+Selected run configuration does not support profiling.
+Profiler finished without producing a snapshot.
+Flame Graph
+Hot Spots
+Call Tree
+Filter frames…
+Open a .cpuprofile, .pprof, .prof, or .pstats snapshot, or run a configuration with Profiler.
+Method
+Self
+Total
+Samples
+Location
+Docker
+Tomcat
+Spring Boot
+Start
+Stop
+Restart
+Docker daemon is not running or Docker CLI is not installed.
+No local Docker containers found.
+Image (e.g. nginx:alpine)
+Ports (8080:80)
+Run Detached
+Specify a Docker image or add a compose.yaml file to run detached.
+Container Logs
+Stream Logs
+No log output yet.
+Server Logs
+Redeploy
+CATALINA_HOME
+HTTP Port
+WAR / Artifact Path
+Before Launch
+Maven Goals / Gradle Tasks
+No Spring Boot configurations or application properties detected.
+Stopped
+Open in Browser
+Remote Host Resources
+Collecting host metrics…
+CPU
+Memory
+Disk
+Load Average
+Top Processes
+Open Dev Container
+Exit Zen Mode
+Zen Mode
+Zen Mode hides tool windows and workbench chrome. Use View › Appearance › Exit Zen Mode to restore your layout.
+Show Whitespaces
+Show Line Numbers
+Show Gutter Icons
+Show Indent Guides
+Rainbow Indent Guides
+Disable Sticky Lines for Current Language
+Enable Sticky Lines for Current Language
+Use CamelHumps Words
+Select Line at Caret
+Swap Selection Boundaries
+Move Caret Forward a Paragraph
+Move Caret Backward a Paragraph
+Move Up and Scroll
+Move Down and Scroll
+Scroll Up and Move if Necessary
+Scroll Down and Move if Necessary
+Scroll to Top
+Scroll to Bottom
+Cut Line Backward
+Paste from History…
+Paste from History
+Clipboard history is empty.
+Paste as Plain Text
+Remove
+Clear
+Save As…
+Save File as Template…
+Save File as Template
+Template name
+Extension
+New Scratch File from Selection
+Rearrange Code
+Rearrange code
+Reorder imports and declarations according to language rules when saving.
+Schemas and DTDs
+JSON Schema Mappings
+Map custom JSON Schema files or URLs to project file glob patterns for JSON and YAML validation and completion.
+Add
+Remove
+Name
+Schema file or URL
+Schema version
+File path patterns (comma-separated globs)
+No custom JSON Schema mappings configured.
+Visual Studio (macOS)
+Visual Studio
+ReSharper (macOS)
+ReSharper
+Settings Sync
+Enable Settings Sync
+Git repository URL
+https://github.com/user/ide-settings.git or local bare repo path
+Branch
+Sync installed plugin manifest list
+Push
+Pull
+Sync Now
+Last synced
+Syncing…
+GitHub Issues
+GitHub Issues
+No issues match the current filter.
+Select an issue to view details and comments.
+New Issue
+Create GitHub Issue
+Title
+Issue title
+Description
+Write a description…
+Labels
+bug, enhancement
+Assignees
+username1, username2
+Label
+Assignee
+Search issues…
+Post Comment
+Add a comment…
+Close Issue
+Reopen Issue
+GitHub Actions
+GitHub Actions
+All Workflows
+Branch filter…
+No workflow runs found.
+Select a workflow run to inspect jobs and logs.
+Job Logs
+Select a job to view its logs.
+Re-run All Jobs
+Re-run Failed Jobs
+Cancel Run
+Copy Logs
+Share Project on GitHub…
+Share Project on GitHub
+Repository name
+Remote name
+Description
+Private repository
+Share
+Create Gist…
+Create GitHub Gist
+Filename
+Description
+Public Gist
+Create Gist
+Copy URL
+Accounts & GitHub Enterprise Server
+Add Account
+Remove
+Server host
+API base URL (optional)
+Fall back to GitHub CLI (gh) authentication when no token is configured
+Project GitHub account
+Enable Git integration
+Disable to pause Git status, log, and branch integration across projects.
+Git integration is disabled in Settings.
+Commit Signing
+Sign commits (-S)
+Sign new commits using the selected format and signing key.
+Signing format
+Default (OpenPGP / Git config)
+SSH (gpg.format = ssh)
+Signing key
+~/.ssh/id_ed25519.pub or key ID
+Sign commit
+Submodules
+Update Submodules (--init)
+Sync Submodules
+Submodules updated.
+Submodules synced.
+git-lfs is not installed
+LFS Pull
+Check Locks
+Side by Side
+Pixel Diff
+Split + Diff
+Images are pixel-identical.
+Compare File with Editor
+Annotate at Revision…
+Annotate at Revision
+Filter commits or enter a revision (e.g. HEAD~1)
+Today
+Yesterday
+Expand All
+Collapse All
+Diff Preview
+Subversion
+Subversion
+Local Changes
+History
+Annotate
+Shelf
+Repository Browser
+Merge & Properties
+This project is not a Subversion (.svn) working copy.
+Subversion (svn) executable was not found. Configure its path in Settings › Version Control › Subversion.
+Update…
+Update Subversion Working Copy
+Revision
+HEAD or revision number
+Depth
+Infinity (recursive)
+Immediates
+Files
+Empty
+Commit
+Subversion commit message…
+Shelve Selected
+Unshelve
+Revert
+Diff
+Properties Diff
+Relative file path to annotate…
+Annotate
+Repository URL…
+Browse
+Export…
+Export from Subversion
+Destination directory
+Merge / Reverse Merge
+Source URL
+Eligible Revisions
+Revisions (comma-separated)
+Reverse merge
+Dry run
+Merge
+svn:ignore & Properties
+Target directory or file
+svn:ignore patterns (one per line)
+Load Properties
+Save svn:ignore
+Subversion
+Path to Subversion executable
+Auto-detected (svn)
+Choose Subversion executable
+Test
+Run SVN commands non-interactively (--non-interactive)
+Trust server SSL certificates automatically (--trust-server-cert)
+Browse…
+TypeScript
+No TypeScript compiler errors.
+Compiling TypeScript…
+Restart TypeScript compiler watch
+Stop TypeScript compiler watch
+Trust this project to run tsc --noEmit --watch.
+Extract Type Alias…
+Extract Interface…
+Move to File…
+Go to Source Definition
+Show TypeScript Server Log
+TypeScript Server Log
+No TypeScript language server or compiler logs recorded yet.
+New symbol name
+Target file path
+src/extracted.ts
+Requires a TypeScript or JavaScript file
+Insert JSDoc Comment Stub
+TypeScript / JavaScript Formatting
+Use semicolons to terminate statements
+Quote style
+Double quotes (")
+Single quotes (')
+Spaces within object literal and import braces
+Space before function parentheses
+Space after comma
+Spaces around operators
+dprint
+dprint executable
+Choose dprint executable
+dprint configuration file
+Node.js
+Jest
+Vitest
+Cypress
+Jasmine
+src/index.js
+Auto-reconnect when target process restarts
+Test file or directory
+src/app.test.ts
+Test name filter
+Optional test name pattern
+Watch mode (re-run on file changes)
+Toggle Watch Mode
+Update Snapshot
+Target disconnected — reconnecting…
+Dependencies changed
+Dismiss
+A high-performance TypeScript HTTP API built with Fastify.
+An ultrafast TypeScript web framework built on Web Standards with Hono.
+An ergonomic end-to-end type-safe Bun web framework built with Elysia.
+Runtime
+Language server
+Attached library sources
+/path/to/sources.jar, /path/to/src
+Comma-separated source JARs or directories for library navigation
+Maven / Gradle Libraries
+Effective local repository
+Profiles
+Enable Gradle Isolated Projects
+Passes -Dorg.gradle.unsafe.isolated-projects=true for tasks, run, test, debug, coverage, and WAR builds.
+Load Maven Changes
+Load Gradle Changes
+Build script changed. Reload project model.
+Build files changed since the last reload
+Spring Beans and AOP
+Move…
+Change Signature…
+Extract Interface…
+Decompiled .class file — read-only bytecode view
+Django Server
+Flask Server
+FastAPI / Uvicorn
+Celery Worker
+Python Debug Server
+Application
+main:app
+Host
+Port
+Settings module
+Disable auto-reload (--noreload)
+Django manage.py
+Install django-types for Django model typing
+Create pytest Test…
+Change Signature…
+Parameters (comma-separated)
+Return type
+Move Symbol…
+Move Python Symbol
+Target module (.py path)
+Search in comments and strings
+Inherit global site-packages (--system-site-packages)
+Create Conda Environment…
+Create Conda Environment
+Environment name
+Python version
+Create Conda Env
+Editable (-e)
+Local Folder…
+PyPI spec, VCS URL (git+https://...), or local directory
+Plots
+No plots captured yet
+Run matplotlib code in Python Console, Run, or Jupyter Notebooks to inspect figures here.
+Previous Plot
+Next Plot
+Copy PNG
+Save Plot…
+Clear All Plots
+Remove Plot
+Copied plot to clipboard
+Jupyter Variables
+No active kernel variables
+Execute a cell in a Jupyter Notebook or connect to a remote Jupyter server to inspect variables.
+Filter variables…
+Name
+Type
+Shape / Len
+Value
+Run Cell
+Debug Cell
+Add Code Cell
+Add Markdown Cell
+Convert to .py
+Convert to .ipynb
+Remote Server…
+Connect to Remote Jupyter Server
+Server URL
+Token
+Connect
+Disconnect
+Local / Disconnected
+Open JSON
+Listening for Python debugpy.connect…
+Preferred Debugger
+lldb-dap executable
+Auto-detected (lldb-dap)
+Choose lldb-dap executable
+GDB executable
+Auto-detected (gdb)
+Choose GDB executable
+Switch Header / Source
+Open a C, C++, or Objective-C file first.
+Open a Java or C/C++ file first.
+Reload CMake Project
+Reset CMake Cache and Reload
+Generate C++ Constructor
+Generate C++ Getters and Setters
+Generate C++ Equality Operators
+Generate C++ Stream Operator (<<)
+Generate C++ Code
+Place the caret inside a C++ class or struct definition.
+Go to JNI Declaration / Implementation
+No matching Java native method or JNI implementation found.
+Memory
+Disassembly
+Address or expression
+0x00001000 or variable expression
+Byte count
+Read Memory
+Enter an address or expression to inspect memory.
+Instruction address
+0x00001000
+Refresh
+Pause at a native frame to view disassembly.
+Step Over Instruction
+Step Into Instruction
+Step Out Instruction
+Open a SwiftPM project with Package.swift first.
+Open an Xcode .xcodeproj or .xcworkspace project first.
+Open a project containing a Podfile first.
+Resolve Swift Packages
+Update Swift Packages
+Clean Xcode Build Folder
+Delete Xcode DerivedData
+CocoaPods: pod install
+CocoaPods: pod update
+Run SwiftLint
+dotnet watch
+dotnet publish
+Solution
+Language Server
+Compose file
+Service name
+Go to Blade / Twig Template
+Open a PHP, Blade, or Twig file first.
+No matching Blade or Twig template found on this line.
+Configure a Docker Compose service in Settings › PHP first.
+Run PHP (Xdebug) in Docker
+Run PHPStan in Docker
+Run PHP-CS-Fixer in Docker
+.NET Watch
+.NET Publish
+Odin Run
+Odin Test
+Symfony Server
+Unreal Engine Build
+Unreal Editor
+Xcode Build
+A CakePHP application scaffolded with Composer
+CakePHP Version
+CakePHP 5
+CakePHP 4
+A CodeIgniter 4 application scaffolded with Composer
+Edition
+App Starter
+REST API
+Line Separator
+LF - Unix and macOS (\n)
+CRLF - Windows (\r\n)
+CR - Classic Mac (\r)
+Indentation
+Indent Using Spaces
+Indent Using Tabs
+Convert Indents to Spaces
+Convert Indents to Tabs
+Configure Indents…
+Click to make file read-only
+Click to make file writable
+Read-only file
+All
+Project
+Installed
+Debuggers
+Custom
+Checking tools…
+Refresh
+Running
+Installed
+Not Installed
+Disabled
+Error
+Enable this language server
+Auto-start for matching files when installed. Enabling does not automatically download the server.
+Executable
+Not found on system
+Managed installation is unavailable for this tool. Install it via its language SDK or package manager on PATH, or set Custom binary below.
+Restart Server
+View Logs
+Reset to Defaults
+No language servers match the current filter.
+Configuration
+Runtime & Maintenance
+Project Structure…
+Project Structure
+Project
+Modules
+SDKs
+Libraries
+Project name
+Location
+Default encoding
+Line separator
+No build manifests detected in the project root.
+No external library dependencies indexed yet.
+Enter Presentation Mode
+Exit Presentation Mode
+Presentation Mode
+Use View Mode → Exit Presentation Mode or Find Action to return to normal view.
+Enter Full Screen
+Exit Full Screen
+Enter Zen Mode
+Exit Zen Mode
+Project Switcher
+VCS Branch Widget
+Run & Debug Widget
+Search Everywhere
+Restore Default Toolbar
+Project Settings
+Platform Settings
+Dependencies
+Facets
+Artifacts
+Search settings
+No matching sections.
+Reset
+Unsaved changes
+Project structure saved.
+SDK
+Auto (detect per module)
+<No SDK>
+Default SDK used by modules, builds, and run configurations unless overridden per module.
+Language level
+SDK default
+Project default
+Default language version for code assistance and compilation across modules.
+Compiler output
+e.g. out or build/classes
+Directory where compiled outputs are placed when not managed by a build tool.
+Browse…
+Reveal
+Copy Path
+Sources
+Paths
+Dependencies
+Content Root
+Add Content Root…
+Mark as:
+Sources
+Tests
+Resources
+Test Resources
+Excluded
+Unmark
+Restore detected
+Exclude files
+Use ; to separate name patterns (e.g. *.log;tmp*).
+No subdirectories in this project.
+Module SDK
+Project SDK (inherit)
+Output path
+Test output path
+Working directory
+Name
+Version
+Scope
+No dependencies declared in this module.
+Project Dependencies
+Other local project directories that this project depends on for navigation and indexing.
+Add Project…
+Remove
+No dependent projects configured.
+Project Libraries
+Resolved Build & SDK Libraries
+Add JAR / File…
+Add Directory…
+Duplicate
+Library name
+Scope
+Classes
+Sources
+Filter libraries…
+Add…
+No custom project libraries configured.
+Configured Framework Facets
+Detected Framework Facets
+No custom facets configured.
+No frameworks auto-detected in project manifests.
+Module
+Deployment descriptor
+Web resource directory
+Packaging Artifacts
+No packaging artifacts configured.
+Name
+Type
+Output directory
+Main class
+Add SDK…
+Remove
+Rescan
+Scanning installed SDKs…
+No SDK installations detected on this machine.
+Type
+Version
+SDK home path
+Executable
+Standard Library / Classpath
+Use as Project SDK
+SDK type
+Compile
+Test
+Runtime
+Provided
+New tab
+Open in New Tab
+Project tabs
+Close Other Projects
+Next Project Tab
+Previous Project Tab
+Next Project Window
+Previous Project Window
+Merge All Project Windows
+Move Tab to New Window
+Open another project tab first
+Open another project window first
+Notebook View
+Empty notebook — add a Code or Markdown cell above.
+Default (not installed)
+Not installed
+No matching project marker
+Global preference
+Project preference
+Disabled
+Enabled
+Enabled in project
+Enabled globally
+Detected in project environment
+IDE-managed
+Found on PATH
+Custom path
+Default
+marketplace index not loaded
+plugin not found in marketplace
+no published versions
+requested version not found
+Plain Text
+Shell Script
+Docker CLI default or context name
+e.g. /usr/bin/env
+Fit
+Success
+Failure
+Cancelled
+Skipped
+Timed out
+Action required
+Neutral
+In progress
+Queued
+Waiting
+Pending
+Unknown
+Include non-project items
+All Places
+Preview
+Filter
+Open in Find Tool Window
+Open in Right Split
+Type / to see commands
+No recent searches
+Clear query
+Nothing found
+Nothing found in project files
+Press ⇧⇧ to include non-project items
+Tab Switch tabs
+⇧⇧ Non-project
+⏎ Open
+⇧⏎ Right Split
+All
+Types
+Functions & Methods
+Fields & Variables
+External Library
+Commands
+Soft line breaks
+Standard Markdown
+Break on single newline
+MDX component execution
+Ask before running
+Run automatically in trusted projects
+Go Module
+Go Template
+Helm Template
+HTTP Request
+JSON with Comments
+Properties
+Inline Completion
+Gray suggestions at the caret from language servers that support inline completion. Tab accepts a suggestion, Escape dismisses it.
+Enable inline completion
+Show only when typing pauses for
+Show inline completion for:
+Use original line's indent for wrapped parts
+Gutter
+Highlight modified lines in the gutter
+Highlight modified lines in error stripe on the scrollbar
+Large Files
+Maximum file size for code insight
+Reopen files to apply the new limit.
+Fill indent levels
+Line Copy and Paste
+Don't copy/cut the current line when invoking Copy or Cut with no selection
+Don't select the copied line after invoking Copy with no selection
+When pasting a line copied with no selection
+Paste above the caret line
+Paste at the caret line
+Trim if pasted in the middle of a line
+Cycle Identifier Case
+Show diagnostic source and code on hover
+Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.
+Project color strength
+Drag-and-drop with Alt pressed only
+Applies to editor tabs and tool window buttons
+Display icons in menu items
+Open main menu with a lone Alt press
+When off, Alt key combinations still work but pressing Alt alone does not focus the main menu
+Antialiasing
+IDE
+Editor
+Subpixel
+Greyscale
+No antialiasing
+Counts on the stripe icons, e.g. changed files
+Hide open tool windows on shortcut
+Off, a shortcut focuses an unfocused tool window before hiding it
+Appearance and themes
+Fonts, color schemes, code style, inspections and spelling.
+Keymaps
+Live, file and postfix templates
+Macros
+Tool window layouts and view options
+Plugins installed on your other computers are offered here; nothing is installed or uninstalled without asking.
+Other settings
+Never synced: passwords and tokens, environment variables, arguments, commands and paths, proxy, SSH, deployment, run targets, the download mirror, and the MCP server.
+Log
+View Options
+Show only the first reference
+Show tag names
+Show commit time rather than author time
+Show references on the left
+Branches pane
+Update branch filter on single click
+Visible columns
+Author
+Hash
+Date
+GitHub Commit Checks
+Directory Mappings
+Directory
+VCS
+<none>
+<Project>
+Select Repository Root
+No project is open
+No VCS directory mappings
+Unregistered roots
+Cleanup
+Applies fix-all code actions.
+Fix Ruff safe lint issues
+Runs ruff check --fix-only on Python files before composing the commit. This does not format code.
+Reformat code
+Optimize imports
+Commit All when Nothing Is Staged
+Show inline blame for the current line
+Open the commit when the inline blame is clicked
+Execute branch operations on all repositories
+Only applies to projects with several Git repositories.
+Detect changes with the Git command line
+Slower, but matches git status where encryption or file protection software makes files look modified.
+Record the source of cherry-picked commits from protected branches
+Adds the source commit hash to the commit message.
+Auto-update if push of the current branch was rejected
+Clean working tree using
+Shelve
+Stash
+Explicitly check for incoming commits on remotes
+Check without fetching looks up remote branch tips. Auto and Always fetch in the background. Auto skips a failing remote for one check before retrying.
+Check without fetching
+Check for incoming commits every
+min
+Use custom configuration directory
+Configuration directory
+Build Xcode projects in the background for code insight
+Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.
+Toolchains
+Toolchain settings
+Detect
+Kind
+System
+Toolset
+Installation
+CMake
+Build Tool
+C Compiler
+C++ Compiler
+Debugger
+Enable profile
+Toolchain
+Use Default
+CMake presets
+Use CMakePresets.json
+Importing
+Automatically download sources
+The Java language server downloads the sources of all dependencies when it imports the project.
+Delegate IDE build/run actions to Maven
+Run and Debug build Maven modules with Maven instead of the Java language server.
+Run tests using
+Choose whether JUnit tests run directly on the language server's test classpath or through Maven Surefire.
+Language level
+SDK default
+Share JDT LS across builds
+Language server JDK
+JVM options
+Additional arguments
+Include paths
+Additional stubs
+Configuration file
+Activate virtualenv
+Plots
+Show plots in tool window
+Testing
+Default test runner
+Autodetect
+Profiler
+Column width
+Use application title as tab name
+When command is running
+Let programs copy to the clipboard (OSC 52)
+For tmux, Neovim and other programs, also over SSH. Programs can't read the clipboard.
+Paste on right click
+Run commands using IDE
+Highlights typed commands the IDE recognises (pytest, npm run, Gradle tasks…), so Run Highlighted Command Using IDE runs them in the Run tool window.
+Configure terminal keybindings
+Maximum refresh rate
+Caps how often fast output is sent and painted in the terminal and the Run and Debug consoles. Hidden windows always paint more slowly.
+Unlimited
+Package Registries
+Use only the configured package registries
+For a company registry such as Nexus or Artifactory: installing tools never retries against public registries when the configured one refuses or misses a package.
+When closing a remote window
+Keep backend running
+Stop backend
+Python doctest
+Fix the highlighted fields
+Add SSH hosts in Settings › Build, Execution, Deployment › Run Targets.
+Debugging is not available on run targets.
+Command line
+Copy
+Copied
+Operating System
+Logs
+Test
+Before Launch
+Allow multiple instances
+Redirect input
+Redirect input from
+Paths to ".env" files
+Relative to the project root; separate with semicolon
+Emulate terminal in output console
+Save console output to file
+File relative to the project root
+Show console when a message is printed to stdout
+Show console when a message is printed to stderr
+Show results in the test runner
+Watch for changes
+Add before launch task
+Build
+Before launch build for this Java configuration
+Automatic (incremental)
+Build (Make)
+Rebuild
+No build
+Build, no error check
+Before launch
+Add task
+Run Another Configuration
+Build Project
+Build Module
+Build Artifacts
+Run Maven Goal
+Run Gradle Task
+Run Shell Command
+Activate Tool Window
+Shell command, e.g. make generate
+java-debug (Java)
+debugpy (Python)
+js-debug (Node.js / TypeScript)
+netcoredbg (.NET)
+CodeLLDB (Rust, C, C++)
+lldb-dap (C, C++, Swift)
+GDB (C, C++)
+php-debug (PHP)
+rdbg (Ruby)
+bun-dap (Bun)
+Main class
+e.g. com.example.Application
+VM options
+e.g. -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED
+Active profiles
+e.g. dev,local
+Comma separated; passed as --spring.profiles.active
+Comma separated; passed as -Dspring-boot.run.profiles
+Comma separated; passed as -Dspring.profiles.active
+Passed to the JVM that spring-boot:run or the tests start, not to Maven
+Passed to the JVMs the tasks start (bootRun, run, test), not to Gradle
+Passed to the JVM that runs the tests, not to Maven or Gradle
+On 'Update' action
+On frame deactivation
+When all project windows lose focus to another application
+Show chooser
+Update resources
+Update classes and resources
+Redeploy
+Restart
+Do nothing
+JRE
+Default (the module's JDK)
+Default (the project's JDK)
+Enhanced class redefinition
+When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields
+Use classpath of module
+Find by main class
+Classpath
+Runtime classpath of the module
+Test classpath of the module
+Path to JAR
+Module
+Test kind
+All in module
+All in package
+Class
+Method
+Pattern
+Package
+Class
+Method
+Pattern
+Maven project
+Goals
+Use the Maven wrapper
+Gradle project
+Tasks
+Use the Gradle wrapper
+Arguments
+Space separated; quote with ' or "
+Command
+e.g. ./gradlew or cargo
+Debugger mode
+Attach to remote JVM
+Listen to remote JVM
+JDK version of the remote JVM
+JDK 9 or later
+JDK 5 - 8
+JDK 1.4.x
+Command line arguments for remote JVM
+Add to the remote JVM's command line (or JAVA_TOOL_OPTIONS)
+Use module classpath
+Start the remote side with
+Add to the program
+IDE host name
+Before attaching
+Execute
+Script file
+Script text
+Command line
+Script path
+Script options
+Interpreter path
+Run the script directly
+Interpreter options
+Script text
+package.json directory
+Script
+Package manager
+Node interpreter
+Project default
+Node options
+JavaScript file
+Application arguments
+Cypress project directory
+Testing type
+End-to-end
+Component
+Browser
+Specs
+Cypress options
+URL
+Web root
+Runner arguments
+Custom command
+Target
+Options
+pytest options
+Debug mode
+Reload on code changes
+Additional options
+Run
+Worker
+Enqueue task
+Celery app
+Run Beat scheduler
+Task
+Task args
+Task kwargs
+Parameters
+Ruby script
+Script arguments
+Ruby arguments
+Run with Bundler (bundle exec)
+Launcher
+Rake options
+RSpec options
+Configuration file
+Test filter
+PHPUnit options
+.NET project
+Target framework
+Launch profile
+Run with dotnet watch
+Test arguments
+Dart entrypoint
+Device
+Build mode
+Debug
+Profile
+Release
+Build flavor
+Additional run args
+Additional attach args
+Project or workspace
+Scheme
+Build configuration
+Simulator or device
+Launch arguments
+Project directory
+Scene
+Project
+Server
+Dockerfile
+Context folder
+Image tag
+Build stage
+Build args
+Build options
+Run built image
+Container name
+Run in the background (-d)
+Bind ports
+Bind mounts
+Container environment
+Run options
+Image ID or name
+Pull the image before running
+Compose files
+Services
+Project name
+Build images before starting (--build)
+Up options
+Tomcat installation directory
+Tomcat base directory
+Deployment
+Project WAR artifact (exploded)
+WAR file
+Exploded directory
+Deployment path
+Context path
+Context descriptor
+Deploy applications configured in Tomcat instance
+Open browser after launch
+Browser URL
+HTTP port
+HTTPS port
+JMX port
+AJP port
+Shutdown port
+Before launch: build the artifact
+NativeIDEA
+Hide NativeIDEA
+Hide Others
+Show All
+Quit NativeIDEA
+Open…
+Open Recent
+No Recent Projects
+Manage Projects…
+Project from Version Control…
+Untitled File
+Save As…
+File Properties
+Line Separators
+CRLF - Windows (\r\n)
+LF - Unix and macOS (\n)
+CR - Classic Mac OS (\r)
+Make File Read-only / Writable
+Paste as Plain Text
+Copy Reference
+Sort Lines
+Reverse Lines
+Macros
+Toggle Full Screen
+Toggle Light/Dark Theme
+Toolbar
+Tool Window Bars
+Navigation Bar
+Top
+Status Bar
+Don't Show
+Status Bar
+Active Editor
+Soft-Wrap
+Render Documentation Comments
+Show Whitespaces
+Show Line Numbers
+Show Gutter Icons
+Show Indent Guides
+Comment with Line Comment
+Comment with Block Comment
+Duplicate Line or Selection
+Delete Line
+Move Line Up
+Move Line Down
+Folding
+Expand/Collapse
+Collapse All
+Expand All
+Current File
+GitHub
+View Pull Requests
+Get from Version Control…
+SSH Configurations…
+New Window
+Project…
+Scratch File
+Play Saved Macros…
+Show History
+Detected Maven
+Detecting Maven…
+Not found — install Maven or configure a Maven home directory or mvn executable path above.
+Settings
+Maven Wrapper
+MAVEN_HOME / M2_HOME
+PATH
+Auto-detected
+Maven Daemon
+Project Settings
+Relative paths resolve against the project root. “Open in Terminal” still opens the chosen folder.
+Added to the environment of new terminal sessions.
+Name
+Value
+No variables
+configured in
+Used for characters the main font lacks.
+A command line, e.g. /bin/zsh --login. Leave empty to use the login shell.
+Login shell
+Installed Shells
+Browse…
+Otherwise Escape goes to the shell.
+60 FPS
+30 FPS
+15 FPS
+10 FPS
+5 FPS
+Saved to .nativeidea/settings.toml in this project; overrides the global value.
+Customize IDE appearance and behavior: change themes and font size, configure system settings and notifications.
+Configure code editing: completion, folding, tabs, fonts, colors, code style and inspections.
+Configure the settings related to version control used in your project.
+Configure build tools, run configurations, debugger and deployment.
+Configure language servers, interpreters, SDKs and framework support.
+Configure external tools, terminal and other integrations.
+Open Settings in a remote project window to change its backend timeout.
+Idle shutdown is off. You can still stop the backend manually.
+The timer starts when the last window disconnects and no terminals, runs, or debug sessions are active.
+Debugger
+Console Colors
+Git
+Diff & Merge
+Semantic highlighting
+Local variables and parameters get a colour derived from their name (needs a language server).
+Dim inactive preprocessor code
+Grey out the #if/#ifdef branches clangd reports as inactive (C and C++).
+Rainbow brackets
+Color (), [] and {} by nesting depth; unmatched brackets use the error color.
+Angle brackets and tags < >
+Type arguments and parameters, and HTML, XML and JSX tags, where the syntax tree marks them; comparisons stay uncolored.
+Default (IDE)
+Project
+Copy to Project
+Copy to IDE
+Stored in the IDE; used by projects without their own scheme.
+Stored in the project.
+File name patterns and folders (glob), e.g. *.min.js, generated/**.
+Enable regular expressions in formatter markers
+Plugin Formatters
+No plugin formatters installed.
+Imports
+Import paths
+For the imports the TypeScript server adds.
+Shortest
+Relative
+Non-relative
+Import path ending
+Auto
+Minimal
+Index
+.js
+Do not auto-import from
+Files matching these globs, e.g. **/index.ts.
+Sync automatically
+On startup and 30 seconds after the settings change. Templates and macros sync on startup and with Sync Now.
+A Git repository only you can read and write. A secret Gist's clone URL works too, but anyone with its link can read it. Git signs in with your own credentials; NativeIDEA stores none.
+Apply the changes first.
+Enter a repository URL first.
+Sync
+Nightly builds are less tested and come from GitHub only. Switching back to Stable keeps the nightly until the next stable release. Settings are shared, and an older stable may not read ones a nightly changed.
+Where updates are downloaded from. If it can't be reached, the other source is tried.
+Dependencies
+Configure Python interpreters, dependencies, docstrings, testing, profiling, and formatting.
+The "Insert a documentation string stub" intention and Enter after """ write docstring stubs in this markup format. Docstring tags and keywords are highlighted according to it.
+Formatting provider
+Automatic (language server first)
+Automatic (projects with dprint)
+Automatic (projects with [tool.black])
+Auto
+Auto: nearest project node_modules, managed installation, then PATH. An explicit path overrides auto detection.
+Auto: managed installation, then PATH. An explicit path overrides auto detection.
+Auto: the project interpreter's environment, managed installation, then PATH. An explicit path overrides auto detection.
+Enabled languages
+Run on save
+Format on save
+Configuration directory
+Project configuration
+Empty uses the nearest project pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. A configured directory must contain one of them.
+Fix safe lint issues on save
+Runs ruff check --fix-only on Python files when saving. This is separate from formatting and from Format on save.
+Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.
+Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch Black's formatting provider back to Automatic to format with Ruff.
+Run Prettier on save for enabled languages when it is the selected formatting provider.
+oxfmt formats an enabled language instead of Prettier below an oxfmt configuration file (.oxfmtrc.json, oxfmt.config.ts) or when it is the selected provider.
+Run oxfmt on save for enabled languages when it is the selected formatting provider.
+Biome formats an enabled language instead of Prettier and oxfmt below a Biome configuration file (biome.json, biome.jsonc) or installation, or when it is the selected provider.
+Run Biome on save for enabled languages when it is the selected formatting provider.
+dprint formats every file its plugins cover, before the other formatters, below a dprint configuration file (dprint.json, .dprint.json, dprint.jsonc) or installation, or when it is the selected provider.
+Run dprint on save for the files it formats. Format on save also runs it.
+Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server.
+Run Ruff formatting on save for enabled languages when it is the selected formatting provider.
+Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.
+Run Black on save for enabled languages when it is the selected formatting provider. Reformat code in Actions on Save also runs it.
+TypeScript
+Bundled
+node_modules/typescript
+Version used by vtsls / typescript-language-server (typescript.tsdk, tsserver.path).
+tsserver memory limit
+Auto
+Heap limit of the TypeScript server (typescript.tsserver.maxTsServerMemory, in MB). Auto raises it for Vue projects.
+tsserver log
+tsserver's log (typescript.tsserver.log). Changing it restarts the server; Off stops writing it.
+Off
+Terse
+Normal
+Request time
+Verbose
+Project JDK
+Java source and bytecode compliance level when no build descriptor overrides it.
+Uses one JDT LS process for linked builds in each local ordinary project window. Other project windows use separate processes.
+Runs jdtls only; the project keeps its Project JDK. When empty, a suitable installed JDK is used first.
+Passed to the JVM running jdtls (java.jdt.ls.vmargs), e.g. -Xmx4g.
+Run in target
+Default run target
+Local machine
+Folders outside the project whose classes and functions Intelephense indexes too. Absolute, or relative to the project.
+Intelephense stub sets loaded on top of its defaults, such as wordpress. Each ext-* in composer.json adds its own.
+PHPStan
+The configuration vendor/bin/phpstan checks saved files with. Empty uses phpstan.neon, phpstan.neon.dist or phpstan.dist.neon in the project root.
+Node.js
+Node interpreter
+Runs npm scripts and Node-based language servers (vtsls, eslint, pyright…).
+Runs JavaScript and TypeScript files from the gutter and the editor's Run action.
+Used by the npm run configurations detected from package.json scripts.
+SDK in use
+SDK path
+Installed SDKs
+Xcode
+Xcode whose tools this project uses: sourcekit-lsp, xcodebuild, simctl, lldb-dap and terminals get it as DEVELOPER_DIR.
+Zig whose standard library and build.zig.zon packages appear under External Libraries. ZLS must match this Zig version.
+External Linters
+External tool
+Run external linter on save
+Rustfmt
+Needs setup
+Install all
+Other Tools
+Get more themes…
+macOS shortcuts on Windows and Linux, Windows/Linux shortcuts on macOS.
+JavaScript and TypeScript types
+Passwords
+Credentials the IDE answers git's HTTPS prompts with, stored in the app's own secret store (not git's credential.helper). A rejected credential is forgotten automatically.
+No saved Git credentials.
+Forget
+Account
+GitHub account
+Active GitHub CLI account
+Sign In…
+Install GitHub CLI
+Download manually…
+Install GitHub CLI (gh) to switch between multiple GitHub accounts.
+Passes this account's GH_TOKEN to processes started in this project (terminals, Git, and run configurations).
+Uses GitHub CLI's active account without setting GH_TOKEN in the project environment.
+Pull Requests
+Enable interactive mode
+Allow Subversion commands to prompt for credentials and confirmations when needed.
+Cache variables
+Show advanced
+No cache variables. Click + to add a variable or configure CMake.
+Name
+Value
+WSL
+WSL distribution
+Project folder in WSL
+Empty: the project's path under /mnt, such as /mnt/c/work/app.
+PHP interpreter
+from ~/.ssh/config
+NetBeans (macOS)
+NetBeans (Windows & Linux)
+Run gh auth login in a terminal to sign in to GitHub.
+Opened GitHub CLI installation instructions. After installing, reopen Settings or click Sign In…
+Enter the remote directory path on the SSH host (for example /home/user/project).
+Invalid WSL distribution name.
+Invalid CMake variable name.
+Add to Favorites
+Remove from Favorites
+Checkout Tag or Revision
+Branch, tag or commit hash
+Revision was not found
+revision
+Incoming and outgoing commits
+Incoming commits
+Outgoing commits
+This branch has no upstream. Push it to compare with a remote branch.
+Open in Git Log
+Fetching…
+Amend
+Amend Commit
+Amend and Push…
+Choose Commit to Amend
+Amend Last Commit
+Commit Message History
+Recent commit messages
+No recent commit messages
+Preview Diff
+Author:
+Name <email>; empty uses the configured Git user
+Use Name <email>. Leave blank to keep the original author.
+Author date
+Leave blank to use the current date and time.
+Leave blank to keep the original author date.
+Enter a valid author date (for example, YYYY-MM-DD HH:MM:SS or ISO-8601).
+Author must not contain line breaks or control characters.
+Clear author date
+By
+Edit Commit Author
+Run Tests
+Test run configuration
+Tests run against the working tree.
+Choose configuration
+Choose a test run configuration or uncheck Run Tests.
+Selected test run configuration no longer exists. Choose another configuration or uncheck Run Tests.
+No changes remain to commit after before-commit checks.
+Run Git hooks
+Commit Checks
+1 file amended
+Commit amended
+Commit failed
+Git User Name Is Not Defined
+Name:
+E-mail:
+Set properties globally
+Set and Commit
+Set and Amend Commit
+Enter both name and email for Git
+The email address must contain the '@' symbol
+Force (with lease)
+All
+Current Branch
+Tags to push
+Show All Commits
+New
+Commit details
+Close Diff
+Group by Directory
+Everything is up to date
+Push failed
+Push rejected
+VCS Operations Popup…
+VCS Operations
+Create Git Repository…
+Created Git repository
+This project is already a Git repository
+Add to VCS
+Add
+Added to VCS
+Add to .gitignore
+.gitignore
+.git/info/exclude
+Show Stash
+Copy Branch Name
+Compare with Branch…
+Compare with Branch or Revision…
+Show History for Selection
+Rollback…
+Files to roll back
+No files selected
+Delete local copies of added files
+Rolled back 1 file
+No local changes to roll back
+Commit Directory…
+Jump to Source
+Amend Commit
+Show Commit Message History
+Create Pull Request…
+Checkout Pull Request…
+Open on GitHub
+No GitHub remote found for this repository
+Branch
+User
+Date
+Paths
+All
+Clear Filter
+Select…
+Filter commits by author name or email
+Enter relative file or directory paths (one per line)
+Last 24 Hours
+Last 7 Days
+Last 30 Days
+Last Year
+Custom Range…
+After (YYYY-MM-DD)
+Before (YYYY-MM-DD)
+Match Case
+Regex
+Go to Hash / Branch / Tag…
+Enter commit hash, branch, or tag
+Graph Options
+View Options
+Sort by Commit Date
+Sort Topologically
+Sort by Author Date
+First Parent
+No Merges
+Compact References View
+References on the Left
+Show Tag Names
+Show Column Headers
+Show Author Column
+Show Date Column
+Show Hash Column
+Show Commit Details
+Show Diff Preview
+Highlight My Commits
+Highlight Merge Commits
+Commit
+Author
+Date
+Hash
+New Branch…
+Edit Commit Message…
+Edit Commit Message
+Updated commit message
+Undo Commit…
+Fixup
+Squash…
+Squash Commits
+Combined commits
+Push All up to Here…
+Compare with Local
+Copy Commit Subject
+Toggle Commit Bookmark
+Bookmarked Commits
+Go to Child Commit
+Go to Parent Commit
+Focus Log Text Filter
+Refresh Git Log
+Revert Selected Changes
+Get from Revision
+Copy Path
+Commit
+Author
+Committer
+Date
+Parents
+Branches
+Close Diff Preview
+Select a changed file to preview its diff
+Create Branch…
+Create Branch from Stash
+Clear All Stashes…
+Drop all stashes in this repository? This cannot be undone.
+Cleared all stashes
+Stashed Files
+Select a stash to inspect its files
+Resize stash view
+Previous File
+Next File
+Whitespace Options
+Do not ignore
+Ignore whitespaces
+Ignore space changes
+Ignore blank lines
+Syntax Highlighting
+Highlight Words
+Collapse Unchanged Fragments
+Revert Hunk
+Open in Separate Window
+Open in Editor Tab
+Next Change
+Previous Change
+No Git changes in this file
+Added
+Modified
+Deleted
+Added lines
+Modified lines
+Deleted lines
+Staged
+Unstaged
+Partially Staged
+Git Change
+Rollback
+Copy Old Text
+Annotate Revision
+Show Commit in Git Log
+Colors
+Order
+Names
+Initials
+Last Name
+First Name
+Full Name
+Ignore Whitespaces
+Detect Movements Within File
+Detect Movements Across Files
+File revision history
+No matching commits in file history. You can still enter any Git revision above.
+Commit Preview
+Select a commit to preview its changes.
+Resize interactive rebase preview
+Breakpoints
+Line Breakpoints
+Method Breakpoints
+Field Watchpoints
+Add Breakpoint
+Method Breakpoint
+Field Watchpoint
+Watch Field
+Remove Field Watchpoint
+Enabled
+Enable Breakpoint
+Disable Breakpoint
+Method or function
+e.g. main.compute or Service.handle
+Method entry
+Method exit
+Field or expression
+e.g. user.balance or count
+Field access
+Field modification
+Hit count
+Optional hit count expression
+Log message
+Optional log message expression
+Verified
+Unverified
+Current debug adapter does not support method breakpoints.
+Current debug adapter does not support field watchpoints.
+Select a breakpoint to edit its properties or use + to add a method breakpoint or field watchpoint.
+Add
+Method exit (unsupported by DAP)
+Analyze Dependencies
+Dependency Analyzer
+Open a Maven or Gradle project to analyze dependencies.
+All Modules
+Module
+Scope
+All Scopes
+Show Conflicts Only
+List View
+Tree View
+Filter dependencies…
+Refresh Dependencies
+Build files changed since the last dependency analysis.
+Re-analyze
+Showing build-file declarations because the project is restricted. Trust the project to resolve transitive dependencies.
+Dependencies
+Usages
+Analyzing dependencies…
+No matching dependencies.
+Select a dependency to inspect its usages.
+No usages found for the selected dependency.
+conflict
+omitted for duplicate
+omitted for cycle
+Go to Build File
+Go to POM
+Copy Coordinates
+Exclude Dependency
+Exclude Dependency
+Resize Dependency Analyzer panes
+Add Service
+Run Configuration Type…
+Add Run Configuration…
+Docker Connection
+Tomcat Server
+HTTP Request
+Edit Configuration
+View Options
+Group by Type
+Show Dashboard
+Hide Stopped Services
+Filter Services
+Filter services…
+Expand All
+Collapse All
+Remove from Services
+Configurations Available in Services
+Select which run configuration types are managed and launched in the Services tool window.
+Dashboard
+Start All
+Stop All
+Console
+Get Thread Dump
+Capturing thread dump…
+Thread dump is unavailable for this process.
+Exit
+Force Stop
+Previous Stack Trace
+Next Stack Trace
+HTTP Requests
+No services configured. Click + to add a service or run configuration type.
+Open in Debug Tool Window
+Debugging
+Copy Base URL
+Stopping…
+Resize Services panes
+Services tree
+Start/stop selected configuration
+Configurations available in Services
+Run configuration types managed in the Services tool window instead of the Run tool window.
+Beans
+Health
+Mappings
+Environment
+Start the Spring Boot application to inspect live Actuator data.
+Spring Boot Actuator endpoint not available
+Add spring-boot-starter-actuator and expose endpoints in application.properties to inspect live runtime state.
+Copy Config Snippet
+Copied
+Retry
+Loading Actuator data…
+Filter beans…
+Show Library Beans
+No matching beans.
+Select a bean to inspect its type, dependencies, and dependents.
+Type
+Scope
+Resource
+Aliases
+Dependencies
+Injected Into
+Auto-refresh (5s)
+Components
+Details
+No health components reported.
+Filter mappings…
+Show Framework Mappings
+No matching request mappings.
+Live Actuator mappings unavailable — showing static source endpoints.
+Handler
+Produces
+Consumes
+Copy Full URL
+Jump to Source
+Filter properties…
+Active Profiles
+Default Profiles
+default
+Property
+Value
+Origin
+No matching environment properties.
+Sensitive values are masked.
+Performance
+Hide Performance panel
+Show Performance panel
+Pause sampling
+Resume sampling
+Start the service to monitor live CPU, memory, and thread usage.
+Waiting for live samples…
+CPU Usage
+Memory
+Threads
+Heap
+RSS
+Process metrics unavailable for this session.
+Endpoints
+Go to URL Mapping…
+Show in Endpoints
+Find Usages
+Search endpoints or URLs…
+Containers
+Images
+Volumes
+Networks
+Log
+Properties
+Environment
+Port Bindings
+Stats
+Container ID
+Image
+State
+Created
+Mounts
+Networks
+Ports
+No local Docker images found.
+No local Docker volumes found.
+No local Docker networks found.
+No port bindings published for this container.
+No environment variables reported for this container.
+Inspecting container…
+Compose Stack
+Restart All
+Network I/O
+Block I/O
+PIDs
+Start the container to view live Docker stats.
+Rerun Request
+Open Source
+Copy as cURL
+Clear History
+Server
+Deployment
+Configuration
+Context Path
+Configure the WAR artifact and context path deployed to CATALINA_HOME/webapps.
+Current
+Merged from
+Parent
+Branches containing this commit:
+Select Current Branch
+Toggle Favorite
+Open Another Log Tab
+Commit Sort Order
+Compact Middle Packages
+Show Changes from First Parent
+Loading more commits…
+No conflict changes in this merge commit (--cc). Enable “Show Changes from First Parent” in View Options to inspect merged branch files.
+Select Active Service
+No Tomcat servers configured. Click + to add a Tomcat Server.
+New Tab
+Export Console Output…
+`)
 
-// textsZhHans are the messages without arguments in zh-Hans.
-var textsZhHans = i18n.NewTexts("项目行为外观排序方式压缩中间包始终选择已打开的文件显示根路径外部库Go Modules名称文件夹优先选择已打开的文件展开所选项全部折叠请先打开 Markdown 文件。Markdown 编辑器布局仅编辑器编辑器与预览仅预览并排上下排列Markdown 预览调整 Markdown 预览大小复制代码请聚焦 Markdown 预览。增大字体缩小字体重置字体大小全屏下载图片将图表保存为 SVG请先打开文本文件。请先打开图片。请先打开大文本文件或 SVG 图片。只读可写文件超出查看器大小限制。放大缩小图片查看器图片仍在加载。预览不加载远程图片实际大小适应窗口显示棋盘格作为文本打开十六进制查看器大文件二进制文件解码文本打开文件夹…此文件夹为空。文件编辑窗口帮助双击文件，或选中文件后按回车键打开。代码编辑器保存全部保存正在保存…已保存未保存继续编辑放弃更改编辑器支持 UTF-8 文本文件。请选择普通文件。符号链接和特殊文件无法编辑。权限不足。文件或文件夹已不存在。磁盘上的文件已更改。你的修改仍保留在编辑器中。磁盘上的文件或文件夹已更改。从磁盘重新加载从磁盘重新加载全部激活窗口时同步外部更改保存副本项目自定义欢迎使用 NativeIDEA创建项目、从磁盘打开文件夹，或从版本控制克隆仓库。\n你也可以将文件夹拖放到此窗口。插件IntelliJ (macOS)IntelliJ (Windows/Linux)远程开发按键映射配置…按键映射…从磁盘安装插件…快捷键参考在访达中显示日志在资源管理器中显示日志在文件管理器中显示日志检查更新…管理关于 NativeIDEA项目操作更多操作新建文件打开文件新建项目克隆仓库打开文件夹拖放文件夹以打开项目，或拖放文件以编辑在新窗口中打开复制路径在访达中显示在文件管理器中显示移除最近项目从最近的项目中移除…从最近的项目中移除移除新建分组…新建项目组重命名组…重命名项目组组名称：移动到组移除组LightEdit未命名该文件已打开。启动启动时重新打开上一个项目颜色主题与操作系统同步强调色蓝色青色紫色橙色无障碍IDE 字体IDE 字体大小所有设置…组操作新建项目组…打开项目…更改项目颜色…更改项目图标…重置项目图标项目图标应为 SVG 或 PNG 图像。项目颜色自定义颜色的十六进制值恢复默认颜色黄色橄榄色青蓝色玫瑰色紫罗兰色绿色打开视图工具窗口右侧工具窗口更多工具窗口移动“更多工具窗口”按钮隐藏所有工具窗口恢复工具窗口隐藏活动工具窗口跳转到上一个工具窗口隐藏移动到移到左侧移到右侧左上左下右上右下底部左侧底部右侧调整侧边工具窗口大小调整工具窗口分栏大小调整工具窗口栏大小调整右侧工具窗口栏大小项目信任安全信任并打开项目？信任项目信任文件夹撤销信任此项目已受信任。受限模式：项目命令和工具已禁用。在受限模式下预览不打开加载、运行或构建项目可能会执行其构建脚本中的恶意代码。如果不信任项目来源，可在受限模式下预览，项目命令和工具在此模式下无法运行。无法保存项目信任决定。信任决定保存在用户数据中，并立即生效。受信任的项目受限项目受信任的位置添加受信任的位置移除位置活动工具窗口请先聚焦一个工具窗口。工具窗口选项视图模式停靠固定停靠取消固定取消停靠隐藏侧边工具窗口最大化工具窗口恢复工具窗口大小最大化恢复大小聚焦编辑器调整大小向左拉伸向右拉伸向上拉伸向下拉伸工具窗口布局将当前布局另存为…保存当前布局中的更改恢复工具窗口布局恢复当前布局恢复默认布局重命名工具窗口布局…删除工具窗口布局…恢复保存更改删除布局名称请输入布局名称。已存在同名布局。请先保存一个工具窗口布局。请先恢复一个已保存的工具窗口布局。通知无通知时间线全部清除不再显示已提交 1 个文件外观主题Islands 浅色Islands 深色高对比度Solarized 浅色Solarized 深色跟随系统紧凑模式关闭项目关闭编辑器标签页标签页位置无标签页显示方式单行，标签页放不下时：标签页放不下时滚动标签页面板压缩标签页多行在单独的行中显示固定的标签页显示文件图标显示文件扩展名为不唯一的文件名显示目录标记已修改 (*)鼠标悬停时显示完整路径关闭按钮位置标签页顺序按字母顺序对标签页排序在末尾打开新标签页打开策略启用预览标签页关闭策略标签页限制达到标签页限制时优先关闭未修改的文件关闭最近最少使用的文件关闭当前标签页时，激活左侧标签页右侧标签页最近打开的标签页配置编辑器标签页…清除搜索痕迹导航显示痕迹导航：项目路径始终显示在状态栏导航栏中。痕迹导航位置为以下语言显示痕迹导航：代码痕迹导航代码折叠显示代码折叠轮廓折叠轮廓显示方式悬停时始终默认折叠：文件头导入文档注释简短的 Go 错误检查和 case 分支装订区域图标显示装订区域图标配置装订区域图标…运行配置和测试已被实现和重写的声明实现和重写超类型方法的方法颜色预览智能键Home 键将光标移动到第一个非空白字符插入成对括号 ()、[]、{}在语法表明类型开始处（泛型）也会补全 <>。插入成对引号使用“驼峰”单词⌥← / ⌥→ 和 ⌥⌫ 会在 camelCase 名称的驼峰处停止。输入引号或括号时包围所选内容使用 Tab 跳出右括号/引号在 ')' 前输入的 ';' 移到语句末尾在 foo(bar|) 中输入 ; 会得到 foo(bar);|。仅当光标后只剩 ) 时生效；for 语句头、字符串和注释中不生效。同时编辑 <tag></tag>Enter智能缩进插入文档注释存根按退格键取消缩进到正确的缩进位置到最近的缩进位置粘贴时重新格式化无缩进块缩进每一行粘贴到字符串字面量时转义文本富文本复制默认复制为富文本复制的代码粘贴到文档和邮件中时会保留编辑器的语法颜色和字体。复制粘贴复制为纯文本复制为富文本光标移动时高亮光标处元素的用法匹配的括号所选文本的匹配项快速文档文档无文档未找到文档后退前进编辑源代码在文档工具窗口中显示层次结构调用层次结构类型层次结构调用方被调用方父类型子类型正在加载层次结构…刷新此符号没有可用的层次结构信息。请求期间 Go 文件发生变化。请刷新层次结构。在符号上使用调用层次结构 (⌃⌥H) 或类型层次结构 (⌃H)，在此查看其层次结构没有条目。层次结构操作递归分析代码重复项查找重复项…查找重复项整个项目模块或目录当前文件未提交的文件最小大小个标记匿名化变量、字段、方法和类型匿名化字面量重复项组正在分析…停止已停止未找到重复项运行“代码 › 分析代码 › 查找重复项…”以查找复制的代码悬停时显示快速文档工具提示延迟错误高亮“下一个错误”操作仅转到高优先级问题下一个高亮错误上一个高亮错误此文件中没有问题调整编辑器组大小向右拆分标签页操作向下拆分拆分并向右移动拆分并向下移动移至另一编辑器组在另一编辑器组打开更改拆分方向取消拆分取消所有拆分转到下一拆分窗格转到上一拆分窗格关闭标签页关闭其他标签页关闭所有标签页关闭未修改的标签页关闭所有只读标签页添加书签更多运行/调试打开方式项目视图重命名文件…关闭所有未固定的标签页关闭左侧标签页关闭右侧标签页重新打开已关闭的标签页固定标签页取消固定标签页固定或取消固定标签页选择下一个标签页选择上一个标签页启用预览标签页保持标签页打开复制路径或引用…绝对路径文件名相对于内容根目录的路径展开或折叠文件夹正在加载…最近的项目没有匹配的项目搜索项目混合导航后退前进此方向没有导航记录。查找操作…查找书签切换书签切换带助记键的书签显示全部书签…下一个书签上一个书签没有书签移除书签最近文件最近位置筛选书签筛选最近文件筛选最近位置仅显示更改新建项目…克隆仓库…空项目静态网站Ruby 语言搜索搜索生成器生成器一个空文件夹，之后自行添加文件。名称：位置：模块路径:自动项目位置创建 Git 仓库请输入项目名称名称包含文件夹名称不允许的字符请输入绝对目录路径已存在同名文件或非空文件夹调整新建项目窗口大小输出准备项目文件夹运行 go mod init写入文件创建 Git 仓库仓库地址创建克隆克隆仓库GitHub版本控制：GitURL：https://github.com/user/repository.git目录：浏览…选择克隆目标目录最近使用的仓库地址克隆深度浅克隆，仅保留最近提交记录，数量为个提交正在克隆…调整克隆仓库窗口大小克隆来源请输入仓库地址仓库地址中不能包含空格无效的仓库地址请选择目录请输入绝对目录路径请输入大于零的提交数量搜索仓库仓库正在加载仓库…未安装 GitHub CLIGitHub 仓库列表由 gh 命令行工具提供。安装后运行 gh auth login。安装 gh…尚未登录 GitHub请在终端运行 gh auth login，然后重试。无法连接到 GitHub重试复刻已归档没有仓库没有匹配的仓库新建文件…目录…移到废纸篓请在项目中选择文件或目录。已有同名文件或目录。重构重命名…重命名重命名为请输入不同的 Go 标识符。没有可撤销的重构。撤销重构预览后文件已更改。请重新查看重命名预览。Git分支…Git 分支分支最近本地远程标签新建标签…标签仓库：选择仓库当前分支：分离的 HEAD标签名称：强制提交：消息：填写消息可创建附注标签创建标签标签名称无效标签已更改。请检查标签并重新确认强制更新。输入新标签名称：创建推送标签删除恢复从远程删除从各远程删除复制版本号拣选还原提交拣选失败还原提交失败合并提交需要指定主线父提交新建分支…创建新分支新分支名称签出分支签出签出为分离的 HEAD删除分支名称无效没有匹配的分支正在执行 Git 操作。所选引用已更改。请重新打开 Git 分支后重试。本地更改日志显示 Git 日志显示文件历史显示历史与当前分支比较比较对象…比较对象与剪贴板比较来自剪贴板比较源已更改，请查看更新后的差异。差异折叠未更改的片段接受左侧接受右侧内容完全一致没有差异可编辑查看器忽略空白不忽略忽略首尾空白忽略空白忽略空白和空行高亮显示高亮单词高亮行不高亮使用自动换行同步滚动对齐更改刷新还原更改最大化编辑器在新窗口中显示差异在编辑器标签页中显示差异显示分支差异调整分支对比窗格大小两个版本之间没有差异对比显示与工作树的差异请选择要与工作树比较的版本。跳转到源代码交换两侧工作树Git 检出问题检出会覆盖本地更改。请先查看受影响的文件。智能检出智能检出会先暂存本地更改，并在检出后恢复。强制检出丢弃此仓库中所有已跟踪的本地更改并检出所选分支。不检出本地更改已更新，请重新查看文件。文本或哈希提交更改的文件问题导航问题导航问题 ID问题链接问题导航链接操作问题导航链接编辑没有问题导航链接Git 日志和提交详情中匹配问题 ID 正则表达式的文本会显示为链接。$0 表示整个匹配，$1 至 $9 表示捕获组。添加模式添加 JIRA 模式添加 YouTrack 模式添加 GitHub 模式没有匹配的提交加载更多调整 Git 日志大小工作树工作树…新建工作树…没有工作树在新窗口中打开锁定工作树解锁工作树移除工作树工作树已更改。请刷新列表后重试。请关闭工作树窗口后再移除。名称位置选择工作树位置起始引用检出创建新分支检出现有分支运行设置脚本设置可执行文件参数在新工作树目录中使用显式参数运行（不通过 Shell）。需要受信任的项目。项目处于受限模式。运行工作树设置脚本前请先信任该项目。请检查设置脚本的引号参数。正在运行工作树设置脚本…已创建工作树并完成设置脚本工作树已创建，设置脚本已取消未提交的更改储藏取消储藏储藏更改…取消储藏更改…说明保留暂存区包含未跟踪的文件储藏列表没有储藏显示更改删除储藏所选储藏已移动或更改。请重新选择。恢复到新分支弹出储藏恢复暂存区应用储藏创建分支解决冲突…冲突合并冲突冲突文件未解决已解决没有合并冲突1 个文件存在冲突所有冲突均已解决接受你的版本接受对方版本合并…磁盘或暂存区中的冲突已更改。重新加载以查看当前版本。二进制文件。请选择要保留的版本。你的版本对方版本结果基准上一处更改下一处更改应用左侧的非冲突更改应用所有非冲突更改应用右侧的非冲突更改解决简单冲突撤销冲突解决比较内容自动应用非冲突更改所有更改均已处理所有更改均已处理。保存更改并完成合并剩余 1 处更改1 处冲突调整合并窗格大小应用忽略更改未解决的更改标记为已解决合并结果已更改。要丢弃更改并采用此版本吗？丢弃更改取消合并退出并放弃对合并结果的更改吗？退出重新加载当前版本并丢弃对合并结果的更改吗？已变基的提交你未提交的更改来自储藏的更改撤销解决撤销文件的冲突解决已重新打开解决的冲突撤销取消储藏后存在未解决的冲突合并…合并要合并的分支选择分支修改选项合并选项-m（提交说明）合并失败本地更改阻止合并合并会覆盖这些文件中的本地更改。查看文件…合并已准备好提交压缩合并已准备好提交变基…变基从此处交互式变基…变基计划开始变基交互式变基已完成上移提交下移提交必须至少保留一个提交。保留列表中的第一个提交不能压入此前的提交。保留列表中的第一个提交不能修复到此前的提交。重写提交消息时必须填写消息。保留重写消息暂停以编辑压缩修复修复（替换消息）修复（编辑消息）丢弃上游新基点旧基点切换分支要变基的分支变基选项查看已解决的冲突…接受并完成中止合并继续变基中止变基跳过提交继续拣选中止拣选继续还原中止还原继续应用补丁中止应用补丁当前无法执行此 Git 操作。请先解决冲突，再继续操作。要跳过当前提交并继续变基吗？Git 操作已中止Git 操作已完成文件有未解决的合并冲突未解决的合并冲突标记接受你的版本（光标处的冲突）接受对方版本（光标处的冲突）接受两个版本（光标处的冲突）下一个冲突标记上一个冲突标记光标未处于冲突中管理远程…Git 远程仓库远程仓库没有远程仓库远程仓库名称URL定义远程仓库添加远程仓库…编辑远程仓库编辑远程仓库…移除远程仓库远程仓库名称无效输入远程仓库 URL远程仓库已更改。请查看当前名称和 URL。获取已完成获取获取远程分支拉取…拉取尚未配置远程仓库。请从 Git › 管理远程…添加。分支选项更新项目…更新项目更新类型更新类型：当前分支没有跟踪分支。将传入的更改合并到当前分支将当前分支变基到传入的更改之上更新前会搁置未提交的更改，并在之后恢复。不再显示项目已更新推送…推送提交推送强制推送目标分支远程分支没有要推送的提交设置上游推送标签：请选择要推送的本地分支。请输入有效的目标分支名称。没有匹配的远程分支取消操作正在取消…正在从远程获取…正在更新项目…设置上游未提交的更改将在拉取前暂存，并在完成后恢复。拉取（合并）拉取（变基）获取并审查查看储藏显示三侧差异已暂存（索引）本地版本保存暂存内容保存本地版本还原更改没有差异关闭暂存差异丢弃在暂存差异中所做的编辑吗？文本文件支持三侧暂存。调整暂存窗格大小重置为远程分支重置 HEAD…将当前分支重置到此处…Git 重置重置重置类型重置类型：目标提交：软重置混合重置硬重置保留更改保留工作区文件，并将差异放入暂存区。保留工作区文件，差异保持为未暂存。用目标提交替换已跟踪文件。本地更改将丢失。从目标提交恢复文件，同时保留本地更改。将当前分支重置到所选提交，并按选定模式更新工作区和暂存区。当前版本已更改。请核对重置选项后重试。版本控制GitHub打开文件时自动标记为已查看更改列表为发生冲突的拣选和还原创建更改列表确认丢弃提交前询问适用于 Git丢弃提交丢弃多个提交丢弃所选提交必须都位于当前分支。分支必须至少保留一个提交。请先检出分支，再丢弃提交。创建补丁时询问否显示在访达中显示在资源管理器中显示在文件管理器中显示补丁文件已创建。是否在访达中显示？补丁文件已创建。是否在资源管理器中显示？补丁文件已创建。是否在文件管理器中显示？不再询问将历史记录限制为行创建文件时删除文件时静默添加静默移除不添加不移除在项目树中突出显示包含已修改文件的目录在编辑器选项卡中打开差异关闭后，从更改、历史记录和比较打开的差异会显示在单独窗口中。Git 可执行文件路径自动检测测试请选择绝对路径，或打开受信任的项目以测试相对路径。递归克隆子模块在项目视图中显示分支以及传入和传出的提交控制台显示 Git 控制台Git 控制台全部清除IDE 运行的 Git 命令会显示在此处。选择文件以预览其更改1 个文件视图选项分组依据目录暂存状态单独显示未跟踪文件显示差异预览双击打开差异选择已打开的文件回滚更改回滚上一个差异下一个差异并排查看器统一查看器1 处差异自动换行（不存在）选择提交以查看更改分支或标签分支隐藏分支本地远程HEAD (当前分支)没有本地更改适用于所有项目。提交基于 Git 索引：通过暂存和取消暂存选择要提交的更改，而不是勾选。不使用更改列表。仅适用于非模态提交界面。即将提交 CRLF 行分隔符时发出警告在分离的 HEAD 中或变基期间提交时发出警告提交大于以下大小的文件时发出警告提交文件名可能在其他系统上引发问题的文件时发出警告MB签署提交默认添加 Signed-off-by 尾注。仍可在“提交选项”中针对每次提交切换。遇到空拣选时跳过提交创建空提交拣选已完成推送提交并推送时显示推送对话框仅在提交到受保护分支时显示推送对话框受保护的分支不允许强制推送到这些分支。使用 ; 分隔模式（支持通配符 * 和 ?）。更新更新方式合并变基获取标签自动同步始终从不遵循 Git 配置删除远程不存在的本地标签获取所有远程标签禁止自动获取标签显示差异时将储藏的更改与以下版本比较与文件的本地版本比较与父提交比较在同一个标签页中合并显示储藏和搁置储藏和搁置调整储藏和搁置的大小将文件添加到 Git从 Git 移除文件添加移除是否将以下文件添加到 Git？是否从 Git 移除以下文件？使用非模态提交界面关闭后，本地更改和暂存位于 Git 工具窗口的选项卡中，提交会打开对话框。提交更改提交并推送…调整提交选项宽度默认在提交中包含更改清除初始提交消息提交消息检查主题与正文之间留空行限制主题行长度限制正文行长度显示右边距键入到右边距时换行主题行长度主题与正文之间缺少空行添加空行提交检查检查 TODO分析代码报告语言服务器发现的错误和警告。无法分析所选代码1 个错误1 个警告和查看代码分析在新增行中查找 TODO 和 FIXME。提交后运行高级检查在本地提交后在后台运行代码分析和 TODO 检查。提交并推送会先运行这些检查。提交选项高级提交检查配置配置 TODO 筛选器运行提交检查重新运行提交检查正在运行提交检查…提交检查已通过无法运行提交检查仍然提交查看 TODO在更改的行中发现 1 个 TODO 项已提交的更改中有 1 个 TODO 项无法检查 1 个文件提交 TODO已提交的 TODO更新前显示选项调整大小搁置显示搁置区搁置更改…搁置更改取消搁置…取消搁置静默取消搁置取消搁置更改更改列表：没有已搁置的更改没有可搁置的更改静默搁置未提交的更改要搁置的文件要取消搁置的文件从搁置区移除已成功应用的文件删除已搁置的更改重命名搁置搁置或选定的文件已更改。请重新查看。调整搁置区窗格大小补丁创建补丁…创建补丁从搁置的更改创建补丁…以补丁形式复制到剪贴板应用补丁…应用补丁从剪贴板应用补丁…剪贴板补丁文件补丁中的文件补丁位置保存到文件复制到剪贴板补丁编码请选择此补丁使用的编码。构建、执行、部署编译器打开构建工具窗口自动构建和显式构建。运行或调试前置构建会在失败前保持隐藏。聚焦构建工具窗口构建窗口打开时，是否从编辑器获取键盘焦点。仅在出错时CMakeCMake 配置没有 CMake 配置。点击 + 添加。配置设置名称构建类型生成器CMake 默认值CMake 参数包含空格的参数需要加引号。构建目录构建参数参数传递给 cmake --build。原生构建工具参数前使用 --。环境变量环境变量名称环境变量值配置 CMake 项目构建 CMake 项目打开 CMake 项目后即可使用此操作。GradleGradle 用户主目录~/.gradle设置 GRADLE_USER_HOME。留空时使用 Gradle 默认目录。选择 Gradle 用户主目录构建和运行使用以下工具构建和运行GradleNativeIDEAGradle 运行时Gradle 发行版优先使用项目中的 Gradle Wrapper。使用所选 Gradle 主目录中的 bin/gradle。Gradle Wrapper本地安装Gradle 主目录Gradle 安装目录选择 Gradle 主目录Gradle JVM项目 JDK用于运行 Gradle 任务的 JDK。运行配置中显式设置的 JAVA_HOME 优先。选择 JDK 主目录Maven构建始终更新快照版本每次运行 Maven 时检查远程仓库中是否存在更新的 SNAPSHOT 依赖。通过 -U 传递。线程数4、2C通过 -T 启用多模块并行构建。可填写数字（4）或 CPU 核心倍数（2C、2.5C）。留空时 Maven 串行运行。Maven 不接受此线程数。该设置将被忽略，Maven 会串行运行。请填写数字（4）或 CPU 核心倍数（2C、2.5C）。环境Maven 主目录Maven Wrapper，否则使用 PATH 中的 mvn选择 Maven 主目录用于运行 Maven 目标和运行配置。选择主目录后将优先于项目中的 mvnw。用户设置文件~/.m2/settings.xml选择 Maven settings.xml通过 -s 传递，用于配置镜像、服务器和代理。本地仓库从 settings.xml 读取，否则使用 ~/.m2/repository选择本地仓库通过 -Dmaven.repo.local 传递。Toolchains 文件~/.m2/toolchains.xml选择 Maven toolchains.xml通过 -t 传递，用于选择 Maven toolchains 使用的 JDK。运行器JRE使用项目 JDK选择 JDK 主目录用于运行 Maven 的 JDK。运行配置中显式设置的 JAVA_HOME 优先。活动配置文件dev,integration以逗号分隔的 Maven 配置文件，通过 -P 传递。运行配置中自己的 -P 会替代此处的配置文件。使用 Maven Daemon（mvnd）使用 mvnd 执行 Maven 运行配置。此时忽略 Maven 主目录和 mvnw。需要 Java 17 或更高版本。Maven Daemon 主目录MVND_HOME，否则使用 PATH 中的 mvnd选择 Maven Daemon 主目录留空时使用 MVND_HOME 或 PATH 中的 mvnd。调试器选择调试器可执行文件清除命中断点时显示调试窗口在断点处聚焦应用程序进程终止时隐藏调试窗口HotSwap编译后重新加载类在构建项目、构建模块或重新编译成功后，将修改的类重新加载到运行中的 Java 调试会话。始终询问从不JavaScript在浏览器中调试开发服务器的页面调试启动 Vite、Next.js 等开发服务器的脚本时，同时在 Chrome 或 Edge 中打开其页面并附加调试器。Flutter保存时热重载保存正在运行的 Flutter 调试会话里的 Dart 文件时重新加载应用，文件有错误时跳过。断点允许在任意文件中设置断点否则只能在有调试器的语言文件中设置行断点。显示内嵌的“运行到光标处”按钮内置服务器端口内置服务器的起始回环端口（若端口已被占用则顺延尝试后续端口）。C/C++GDB 可执行文件需要 GDB 14 或更高版本。留空则自动查找。LLDB DAP 可执行文件留空则自动查找。自动无法在此文件中设置断点请在“设置 › 构建、执行、部署 › 调试器”中启用“允许在任意文件中设置断点”。数据视图按字母顺序对值排序程序运行时计算监视表达式仅适用于无需暂停即可计算的调试器（JavaScript）。带副作用的监视表达式在每次刷新时都会再次执行。内联显示值挂起时，局部变量的值会显示在使用它们的行之后。鼠标悬停时显示值工具提示挂起时悬停变量会在所选帧中计算它。值工具提示延迟（毫秒）选中代码时显示值提示单步执行不要步入库脚本Python：仅调试自己的代码（justMyCode）。JavaScript：跳过 node_modules 和 Node.js 内部代码。Python 调试器调试时自动附加到子进程兼容 Gevent调试使用 gevent monkey-patching 的代码时启用。运行/调试终止进程并重新运行前确认关闭仍在运行进程的标签页前确认启动进程时显示运行/调试窗口默认固定运行配置标签页已结束的固定标签页会保持打开，之后的运行会新建标签页而不是替换它。运行/调试进程终止等待时限发送配置的停止命令后，进程会在此时限内尝试退出，超时后将被中断。再次点击停止可强制结束仍未退出的进程。展开值控制台行为在控制台中使用软换行控制台缓冲区覆盖控制台循环缓冲区大小缓冲区大小达到缓冲区上限后将丢弃较早的输出。编码默认编码运行配置启动的进程输出所使用的解码编码。折叠包含以下内容的控制台行连续匹配的行会折叠为一个可展开的行。展开折叠行折叠这些行折叠与此类似的行添加匹配项移除日志颜色按级别为日志行着色ERROR、WARN、INFO、DEBUG 和 TRACE 行使用各自设置的颜色。错误警告信息调试跟踪红色黄色绿色青色洋红色文件编码全局编码用于解码项目外非 UTF-8 文件。项目编码新建文件的编码，以及无 BOM 的项目非 UTF-8 文件的解码编码。属性文件 (*.properties)属性文件的默认编码透明 Native-to-ASCII 转换创建文件创建 UTF-8 文件不带 BOM带 BOMWindows 下带 BOM，其他平台不带 BOM.editorconfig 中的 charset 设置优先级更高。单个文件的编码可从状态栏更改。文件编码更改文件编码重新加载转换添加 UTF-8 BOM移除 UTF-8 BOM文件编码设置…无法更改 UTF-8 BOM基准目录选择基准目录反转补丁创建补丁来源仓库目标更改列表启用暂存区关闭暂存区后可使用更改列表。新建更改列表…编辑更改列表…移至其他更改列表…新建更改列表编辑更改列表将更改移至其他更改列表名称：备注：设为活动列表确定选择更改列表新建更改列表已更新。请重新打开以编辑当前版本。设为活动更改列表删除更改列表删除提交文件…无法将补丁中的新文件添加到 Git补丁已应用补丁已复制到剪贴板补丁中没有更改没有更改没有可包含的更改1 个文件包含全部文件更改目录路径映射目录…选择目录…选择基准文件…移除首级目录移除所有前置目录恢复一级前置目录恢复所有前置目录重置路径映射多个补丁文件指向同一目标。需要三方合并无法应用到此文件将合并 1 个文件。冲突会在合并工具中打开。比较上一个文件比较下一个文件本地版本补丁版本请选择仓库内的路径。提交提交…显示差异暂存取消暂存刷新 Git请先选择一项 Git 更改。项目根目录没有 Git 仓库。暂存区已更改。请查看当前的暂存内容。已创建提交。Git 无法更新已提交文件的暂存区。文件或暂存区已更改。请查看更新后的差异。暂存此更改取消暂存此更改请输入提交说明请选择要提交的文件。请在 Git 工具窗口中暂存更改。已暂存的更改未暂存的更改更改未跟踪的文件调整 Git 差异预览大小提交说明调试切换行断点恢复程序单步跳过单步进入单步跳出请先暂停调试器。已暂停正在构建调试目标…线程和变量控制台调整调试面板大小栈帧变量暂停程序显示执行点运行到光标处强制运行到光标处强制步过强制步入智能步入重置帧转储线程更多未在调试调试会话调试器操作查看断点静音断点取消静音断点计算表达式计算表达式…计算要在选定栈帧中计算的表达式按 Enter 计算表达式表达式表达式历史结果已完成暂停时可查看变量。命中断点时聚焦调试视图显示所有帧隐藏库帧复制堆栈线程添加到监视监视移除监视控制台操作清空控制台会话已结束在调试控制台中计算表达式调试控制台输入移除断点没有断点构建构建项目构建模块重新构建项目构建工件停止构建正在构建重新构建上一次没有构建输出构建项目后，编译器消息将显示在这里调整构建输出大小已完成运行运行任意命令运行任意命令…命令行运行命令、配置或构建目标运行候选项Tab 补全，Enter 运行清除历史记录最近使用运行配置包可执行文件包脚本覆盖率运行并计算覆盖率导入覆盖率报告…覆盖率报告显示覆盖率隐藏覆盖率请先运行覆盖率测试或导入报告。没有覆盖率数据使用覆盖率运行配置，即可查看其测试执行了哪些行。从磁盘导入在 CI 中收集的报告条目行，%分支，%运行运行 Go 测试运行会话选择一种方式运行代码点击编辑器边栏中的运行图标在“运行”菜单中选择“运行”启动运行配置运行操作查找…在控制台中查找运行控制台输出滚动到底部软换行全部清除进程正在运行要停止此运行配置对应的进程并重新运行吗？停止并重新运行重新运行失败的测试终止进程停止重新运行请先运行一个配置。没有正在运行的进程。编辑配置…选择运行配置…选择调试配置…运行/调试配置搜索配置搜索配置类型搜索配置类型当前文件已固定最近按住 Shift 调试，按 F4 编辑按住 Shift 运行，按 F4 编辑测试Go 构建Go 测试应用程序Bun复合Django 测试Docker ComposeDocker 镜像Dockerfile.NET 项目dotnet testFlutterGo 远程Godot附加到 GodotGradleJUnitJAR 应用程序JavaScript 调试Maven附加到 Node.jsnpmPHP 远程调试 (Xdebug)PHPUnit程序PythonPython 远程调试 (debugpy)pytestRakeRSpec远程 JVM 调试RubyShell 脚本Spring BootTomcat 服务器Unity 编辑器Docker服务器此调试配置需要 NativeIDEA 尚未提供的适配器。此配置只能用于调试。启动前请修正配置中的无效字段。主机端口本地根目录远程根目录可执行文件配置请至少向此复合配置添加一个配置。附加到 Unity 编辑器需要 Unity 调试适配器，目前尚不可用。添加新配置移除配置复制配置创建新文件夹新建文件夹移动到文件夹上移下移编辑配置模板…模板返回配置此类型的新配置将使用这些初始值。尚未添加运行配置。选择要编辑的运行配置未命名调整运行/调试配置窗口大小存储为项目文件从项目中检测到。更改将保存为用户配置，以覆盖检测到的配置。运行于默认运行目标本地计算机本地配置使用项目的 Go 工具链。运行目标目前支持 Go 运行和测试配置。SSH、Docker 和 Docker Compose 运行目标暂不支持调试。请在“运行于”中选择“本地计算机”来调试此配置。运行目标运行目标操作添加运行目标移除运行目标复制运行目标没有运行目标。点击 + 添加。默认运行目标SSHDockerDocker Compose名称类型SSH 配置SSH 配置文件使用主机或 OpenSSH 别名目标上的项目文件夹每次运行前上传更改的项目文件Docker 连接镜像Compose 文件服务容器文件夹发布的端口运行选项使用镜像用户运行，而不是项目文件夹所有者（Linux）解释器Python 解释器Node.js 解释器Java 可执行文件选择要编辑的运行目标目标设置留空以使用 Docker CLI 默认上下文。路径相对于项目目录。留空时使用默认 Compose 文件。项目会挂载到此处，工作目录也会映射到容器中。留空时使用服务中配置的项目挂载路径和工作目录。使用 Docker 端口映射，例如 8000:8000。额外的 docker run 或 docker compose run 选项。使用 OpenSSH 主机别名或 user@host。文件会上传到此处，工作目录也会映射到其中。解释器留空时使用目标 PATH。部署选项部署服务器部署服务器操作添加移除复制设为默认尚无部署服务器。点击 + 添加。选择要编辑的服务器或服务器组服务器服务器组名称类型SFTPFTPFTPS本地或已挂载文件夹SSH 配置连接映射排除的路径根路径Web 服务器 URL主机端口用户密码被动模式测试连接本地路径部署路径Web 路径添加映射移除映射部署服务器按名称排除项目自动将更改的文件上传到默认服务器从不仅在显式保存时始终删除本地文件时同时删除远程文件保留文件时间戳选择部署根文件夹连接成功上传到…从…下载与已部署内容同步…自动上传已启用自动上传已停用自动上传在浏览器中打开配置部署…浏览远程主机远程主机尚未配置部署服务器。正在连接…文件夹为空刷新全部折叠部署配置…上传文件…上传文件夹…打开下载到项目下载到…删除…新建文件夹…重命名…复制路径远程文件新建文件夹重命名名称文件夹文件删除请输入名称。尚未配置部署服务器。请先选择项目文件、文件夹、编辑器标签页或更改。所选路径不在部署映射范围内。部署服务器没有 Web URL。与已部署内容同步正在比较本地和已部署文件…没有需要同步的差异。路径状态操作仅本地仅远程本地较新远程较新不同相同跳过上传下载删除远程删除本地全部同步关闭选择一个文件以比较其内容。正在加载文件内容…无法以文本方式显示二进制文件。文件过大，无法显示文本预览。重试本地：（不存在）修改选项Go 配置运行类型目标目录文件软件包输出目录构建后运行模式Go 工具参数使用所有自定义构建标签程序实参模块环境变量用分号分隔变量，例如 VAR=value浏览…调试适配器Delve无请选择支持调试的配置。启动时打开运行/调试工具窗口启动时聚焦运行/调试工具窗口正在运行…正在连接远程调试器…已停止已成功完成名称模板类型没有可用的文件模板添加移除工作目录Go 包测试结果通过失败跳过等待运行调整测试结果面板大小隐藏工具窗口工具服务HTTP 客户端临时文件新建临时文件…选择临时文件语言请先打开 HTTP 请求文件。运行光标处的 HTTP 请求运行文件中的所有 HTTP 请求新建 HTTP 请求转换为 cURL 并复制添加公共环境文件添加私有环境文件停止请求没有正在发送的请求。示例请求变量来自 http-client.env.json / http-client.private.env.json正在发送请求…请求已停止光标处没有 HTTP 请求。运行环境环境无环境重新加载环境添加环境文件调整请求历史大小响应历史没有响应正在加载响应…重新加载历史记录错误响应响应头请求原始内容响应预览已截断。响应正文二进制响应在响应中查找打开请求源码设置设置…外观与行为界面选项首选主题系统浅色和深色模式的首选主题系统浅色模式的首选主题系统深色模式的首选主题编辑器配色方案配色方案主题默认导入配色方案…导入 IntelliJ 配色方案IntelliJ 配色方案导出配色方案删除配色方案删除配色方案导入配色方案覆盖保留两者文本属性导入包含文本属性的配色方案后，可编辑字体样式、效果和语言作用域值。配色方案页面语言默认值恢复默认值作用域属性前景色背景色效果颜色错误条颜色字体样式效果粗体斜体下划线删除线导入 IntelliJ UI 主题IntelliJ UI 主题已导入的 UI 主题无已安装的主题插件已启用移除文件图标主题默认使用默认图标应用导入图标主题…导入文件图标主题文件图标主题包文件图标主题选项隐藏文件图标隐藏文件夹图标显示文件图标显示文件夹图标使用空心图标标记包含已打开文件的文件夹图标不透明度树形视图图标大小树形视图行高图标组使用默认界面图标使用默认代码元素图标降低图标饱和度单色图标图标强调色自定义强调色系统设置项目打开项目的位置新窗口当前窗口询问打开项目退出 IDE 前确认退出确认退出确定要退出 NativeIDEA 吗？不再询问关闭窗口而不显示欢迎屏幕当这是唯一的窗口时，关闭项目或文件会关闭窗口。在 macOS 上，应用仍会保留在程序坞中。关闭窗口时关闭所有编辑器标签页下次打开该项目或独立文件时，之前打开的文件将不再恢复。文件IDE 空闲时保存文件，等待切换到其他应用程序或内置终端时保存文件空闲秒数秒同步缓存本地数据目录当前位置自定义目录应用并重启恢复默认将现有缓存移动到新位置Go 构建和语言服务器使用此构建缓存。留空使用系统默认位置，重启后生效。请选择绝对目录路径。本地历史记录本地历史记录保留时长个工作日只计算文件发生变化的日期。打开项目时移除较早的修订。每个项目的本地历史记录大小上限显示本地历史记录无本地修订恢复所选修订要用此修订替换当前编辑器草稿吗？演示助手显示操作名称和快捷键执行操作时，在弹出框中显示操作名称和快捷键，适用于录屏和演示。弹出框大小小中大持续时间弹出框位置同时显示其他平台的快捷键显示气泡通知播放声音启用系统通知组通知组系统消息语言服务器运行和调试外部工具在文件中查找IDE 更新免打扰模式终端命令结束时的通知仅在标签页不可见时通知。用 Ctrl-C 中断的命令、Shell 启动和短时间运行的命令不会通知。非零退出会显示退出码。长时间运行命令的最短运行时间关长时间运行的命令所有命令秒已完成弹出类型气泡固定气泡无弹出窗口在工具窗口中显示保存时操作操作触发时机保存或全部保存重新格式化代码使用当前语言的代码格式化程序处理文件。优化导入运行当前语言的导入整理程序。运行代码清理运行当前语言提供的代码清理操作。尾随空格和末尾换行符的配置位于macOSWindows 和 LinuxVS Code（macOS）VS Code（Windows）Eclipse（macOS）Eclipse添加键盘快捷键添加鼠标快捷键移除重置快捷键全部展开全部折叠搜索操作操作键盘快捷键第一键按下快捷键按键将按实际输入记录，包括 Tab 和 Esc。请使用按钮完成操作。此操作已具有该快捷键无冲突警告此快捷键已分配给其他操作。是否移除其他分配？保留显示方案操作复制…重命名…恢复默认值删除删除按键映射名称：复制按键映射重命名按键映射导入 IntelliJ IDEA 按键映射…将按键映射导出为 JSON…导入快捷键方案导入IntelliJ IDEA 按键映射缩放放大 IDE缩小 IDE重置 IDE 缩放起始目录项目根目录环境变量字体使用编辑器字体应用程序设置Shell 路径默认标签页名称本地响铃会话结束时关闭覆盖 IDE 快捷键Shell 集成鼠标报告高亮超链接将 Option 用作 Meta 键选择时复制到剪贴板点击鼠标中键时粘贴按 Escape 将焦点移到编辑器光标形状块下划线竖线闪烁光标上一个命令下一个命令SSH 配置SSH 配置操作尚无 SSH 配置。点击 + 添加。选择要编辑的 SSH 配置名称主机端口请输入 1 到 65535 之间的端口号。用户名身份验证类型密码密钥口令私钥文件浏览…密钥对（OpenSSH 或 PuTTY）OpenSSH 配置和身份验证代理添加 SSH 配置移除 SSH 配置复制 SSH 配置保存密码保存密钥口令测试连接正在连接…无法验证主机身份。是否信任该主机并将密钥添加到 ~/.ssh/known_hosts？信任主机并重试密码已保存使用 ~/.ssh/config 中的 HostName、User、Port、IdentityFile 和 ProxyJump，以及 SSH 代理中的密钥。SSH 配置保存在应用级设置中，可在此测试连接。部署和运行目标目前分别保存各自的 SSH 地址。远程开发远程目标连接方式SSH开发容器SSH 配置请先在“工具 › SSH 配置”中添加 SSH 配置。请先打开并信任本机项目，再在开发容器中重新打开。未安装 Dev Containers CLI，或命令不在 PATH 中。未安装 Docker，或命令不在 PATH 中。未安装 WSL，或 wsl.exe 不在 PATH 中。转发远程端口…在容器中重新打开转发远程端口远程端口转发停止打开请输入 1 到 65535 之间的端口。请先打开并信任远程项目。项目目录连接断开后自动重连远程后端空闲时停止后端自定义…从不下载镜像GitHubGitHub 下载镜像前缀仅通过 github.com 获取的下载会使用这些镜像，包括大多数语言服务器、调试器和插件包。Eclipse JDT LS、Open VSX 和 Maven Central 不受影响，应通过“设置 › 外观与行为 › 系统设置 › HTTP 代理”访问。可使用 https://gh-proxy.com/ 这类公共代理作为前缀。多个前缀请用逗号分隔，NativeIDEA 会按顺序尝试，最后回退到官方地址。外部工具添加移除复制上移下移外部工具没有外部工具。点击 + 添加。名称分组描述程序参数工作目录插入宏…工具设置高级选项执行后同步文件打开工具输出控制台已启用的工具会按分组显示在“查找操作”（⇧⌘A）中，并可在“按键映射”中设置快捷键。输出显示在“运行”工具窗口中。值外部差异工具使用外部差异工具差异查看器中会提供“在外部工具中显示差异”操作。可执行程序路径参数%1 是左侧文件，%2 是右侧文件，%3 是差异标题。在外部工具中显示差异当前文件的绝对路径当前文件所在目录当前文件名不含扩展名的文件名当前文件的扩展名当前文件相对于项目的路径当前文件目录相对于项目根目录的路径项目根目录项目名称光标行号（从 1 开始）光标列号（从 1 开始）编辑器中选中的文本运行工具时询问输入值自定义时长时长单位分钟小时天请输入相当于 1–65,535 个完整分钟的时长。针对红绿色觉缺陷调整颜色适用于红色盲和绿色盲。减少动态效果关闭加载指示器等动画。系统的减少动态效果设置也会生效。语言和地区更新当前版本未知自动检查更新在 NativeIDEA 启动时及运行期间定期检查更新。更新源自动GitHubCNB（中国镜像）上次检查立即检查从未更新后显示新功能新版本启动时打开发行说明。“帮助 › 新功能”可随时打开。更新通道稳定版每夜构建正在检查更新…当前已是最新版本。下载更新取消已取消下载更新。安装更新更新下载进度更新并重启打开发布页面发现 NativeIDEA 新版本语言菜单和对话框的语言，未翻译的文本保持英文。日期格式覆盖系统日期和时间格式日期格式占位符：yyyy、yy、MMMM、MMM、MM、M、dd、d使用 24 小时制预览使用友好格式最近日期显示为今天、昨天或几分钟前刚刚后退前进启动时重新打开项目默认目录系统默认打开项目时预先选择此目录。切换回 IDE 窗口时同步外部更改显示主工具栏显示状态栏导航栏状态栏顶部不显示UI 元素占用更少的屏幕空间始终在窗口标题中显示完整路径在主工具栏中使用项目颜色在主工具栏中用不同颜色区分项目显示工具窗口栏显示工具窗口角标宽屏工具窗口布局两侧工具窗口占用全部高度，底部窗口位于两者之间记住每个工具窗口的大小关闭后，同侧的工具窗口共用同一尺寸。使用较小的树缩进项目和结构树的每一级缩进更小不同的工具窗口背景在深色主题中使用较浅的颜色、在浅色主题中使用较深的颜色作为背景使用自定义字体UI 字体备用字体无大小背景图像图像不透明度填充位置缩放原始大小平铺居中左上右上左侧右侧左下底部右下辅助功能使用对比度滚动条在单独的窗口中打开设置关闭此选项后，设置会在当前窗口中以对话框打开。编辑器语言自然语言拼写英语（美国、英国）内置 Hunspell 词典（SCOWL en_US 和 en_GB）以及常用编程术语。由校对 › 拼写错误使用默认词典编辑器“将‘…’保存到词典”快速修复写入的词典。项目词典应用程序词典与项目一起存储。在每个项目中接受。自定义词典词典文件纯文本单词列表（每行一个）或 Hunspell .dic 文件。如果旁边有 .aff 文件，还会接受其规则允许的变形和复合形式。相对路径相对于项目根目录，~/ 路径相对于主目录。词典路径没有自定义词典已接受的单词单词没有单词拼写错误：更改为…拼写错误：重命名为…保存到项目级词典保存到应用程序级词典添加自定义词典…编辑检查配置文件设置禁用检查无建议此语法重命名只会修改当前文件中的名称。函数外的调用仍可能使用旧参数名。仅在此文件中重命名常规代码样式常规格式化工具其他文件类型方案行分隔符随系统Unix 和 macOS（LF）Windows（CRLF）经典 Mac（CR）硬换行列视觉参考线检测并使用文件中的现有缩进未设置明确的项目规则时，根据当前文件推断缩进。启用 EditorConfig 支持项目中存在 .editorconfig 时应用其中的规则。不格式化启用格式化标记关闭格式化标记开启格式化标记制表符和缩进使用制表符制表符大小缩进连续缩进行注释位于第一列在行注释前缀后添加空格继承 Go 格式化程序gofmtgofumptGoMarkdownJSONYAMLTOMLXMLShellJavaScriptTypeScriptHTMLCSSPythonRustJavaDockerfile检查配置文件配置文件操作复制…复制到 IDE…复制到项目…重命名…恢复默认值删除删除配置文件检查配置文件名称配置文件名称不能为空搜索检查选择一项检查以查看其描述并更改严重性。严重性按报告错误警告弱警告服务器问题拼写错误不高亮设置范围重置全局当前项目自动导入粘贴时插入导入始终询问从不自动添加无歧义的导入当语言服务器为未解析的引用提供唯一的导入建议时，应用该快速修复。实时优化导入当文件没有错误且优化不会改动光标所在行时，运行优化导入。粘贴时添加导入添加导入选择要添加到粘贴代码中的导入。代码补全光标光标闪烁（毫秒）：平滑闪烁光标使用块状光标平滑移动光标快速滑动代码结构显示硬换行线和视觉参考线（在代码样式选项中配置）显示行号绝对相对混合显示方法分隔线显示缩进参考线彩虹缩进参考线显示显示空白字符行首行内行尾渲染文档注释编辑文档注释免打扰模式文本宽度：字符进入免打扰模式退出免打扰模式免打扰模式要退出免打扰模式，请使用视图 | 外观 | 退出免打扰模式，或使用查找操作。代码辅助显示意图灯泡字体大小行高仅显示等宽字体启用连字排版设置主字体字重粗体字重用于配色方案中以粗体显示的文本用于主字体不支持的符号字体预览调整字体预览大小刷新系统字体正在加载系统字体…输入字体名称或搜索已安装字体。极细体特细体细体常规中等半粗体粗体特粗体超粗体自定义区分大小写：仅首字母所有字母自动插入唯一的建议基本补全（⌃Space）只有一条建议时自动插入。按字母顺序排列建议也可以通过补全弹窗中的按名称排序切换。键入时显示建议按空格、点号或其他适用按键插入选中的建议显示文档弹窗的延迟适用时自动插入括号函数和方法建议会附加括号。有参数时，光标位于括号内。参数信息显示参数信息弹窗的延迟补全建议按名称排序Go构建标签Go 模块打开项目后即可配置 Go 构建标签。打开项目后即可配置 Go 模块。操作系统架构Go 版本编译器CGO自定义标签实验特性自动启用禁用自动启用 vendoring 支持继承环境变量GOROOTGOPATH默认（PATH 中的 go）选择 GOROOT选择 GOPATH项目 GOPATH格式化使用 gofumpt 格式化gopls 和 Go 运行及测试配置所用的 Go SDK。重新格式化时，gopls 在 gofmt 基础上应用更严格的 gofumpt 规则。Markdown 图片图片文件夹相对于 Markdown 文件所在的目录。图片名称模式鼠标控制使用 Ctrl/Command+鼠标滚轮更改字体大小在编辑器中启用拖放功能当前编辑器所有编辑器自动换行在文件中自动换行文件模式使用分号分隔模式。* 匹配所有文件。虚拟空间在文件底部显示虚拟空间滚动移动光标时优先滚动编辑器以使光标所在行居中优先移动光标以尽量减少编辑器滚动保存文件移除行尾空格：修改过的行所有行保留光标所在行的行尾空格保存时移除文件末尾的空行确保每个保存的文件以换行符结尾保存时重新格式化代码在显式保存前运行语言服务器的格式化程序（保存时的操作）。代码编辑突出显示选中文本的匹配项语言和框架预览布局预览字体大小预览命令检测可以直接从 Markdown 文件运行的命令运行命令的位置项目目录Markdown 文件的父目录在终端中运行从项目根目录运行使用编辑器字体大小粘滞行滚动时显示粘性行显示粘性行的语言最大行数文件类型已识别的文件类型忽略的文件和文件夹忽略文件和文件夹排除模式筛选文件类型调整文件类型面板大小Hashbang 模式解释器覆盖文件类型恢复默认文件类型使用关联应用打开的文件文件名模式添加模式应用搜索设置HTTP 代理不使用代理自动检测代理设置使用系统代理设置（操作系统代理、PAC）以及 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY 环境变量。已检测到：直连（未配置系统代理）正在检测系统代理…手动配置代理代理类型主机名端口号不对以下主机使用代理以逗号分隔的主机名；* 匹配任意字符，例如 *.example.com, 192.168.*代理身份验证登录名密码检查连接…输入要检查连接的任意 URL：检查正在连接…代理主机为空代理主机无效代理端口必须介于 1 和 65535 之间代理登录名为空GraphQL添加架构配置打开配置文件重新发现架构未找到 GraphQL 配置。请先打开 GraphQL 文件。请先打开 Go、GraphQL 或 HTTP 请求文件。请先打开 Go 或 GraphQL 文件。执行 GraphQL正在执行 GraphQL 查询…没有可执行的 GraphQL 查询。编辑环境变量GraphQL 环境变量值GraphQL 编辑器操作切换变量编辑器GraphQL 变量GraphQL 端点端点没有端点架构和项目结构查询结果正在发现 GraphQL 架构…默认项目架构配置使用 JavaScript 或 TypeScript架构文件架构错误未发现错误没有查询结果正在执行 GraphQL 内省查询…重新执行内省查询打开内省架构从端点获取 GraphQL 架构TODO 项显示当前文件的 TODO 项刷新 TODO 项TODO 设置模式筛选器区分大小写添加模式移除模式恢复默认值关键字颜色添加 TODO 筛选器编辑 TODO 筛选器移除 TODO 筛选器筛选器名称模式已有同名的 TODO 筛选器。至少选择一个 TODO 模式。没有 TODO 筛选器蓝色红色黄色绿色紫色灰色嵌入提示显示嵌入提示语言为以下语言显示嵌入提示：类型形参名称结束标签其他提示（链式调用、结束标签…）Code Vision显示 Code Vision嵌入提示类别预览用法位置顶部右侧显示“无用法”代码作者隐藏用法隐藏代码作者Code Vision 设置…使用 Git Blame 注解关闭注解提交详情查看提交…注解上一个修订返回当前修订上一步在 Git 日志中显示1 个受影响的文件未被 Git 跟踪没有可用的注解注解选项当前文件按范围TODO 范围TODO 项TODO 操作上一个匹配项下一个匹配项筛选 TODO 项按关键字筛选全部显示编辑筛选器…TODO 源码预览TODO 视图选项显示预览自动滚动到源码选择一个 TODO 项以预览源码。1 项此范围内没有 TODO 项仅注释终端新建终端标签页隐藏终端终端会话新建预定义会话SSH 会话…启动 SSH 会话SSH 配置使用 SSH 主机或别名密码或密钥口令信任主机并连接正在连接…SSH 主机或别名连接重命名会话…移至编辑器移至终端标签页名称调整终端窗格大小在终端中查找关闭会话重启会话全选清除缓冲区已退出失败终止问题文件项目错误问题操作显示错误显示警告显示信息和提示未发现问题问题范围显示隐藏的标签页没有打开的文件此文件中没有问题排序依据严重性名称自动滚动到源代码显示快速修复复制问题描述选择一项以预览错误错误警告警告信息信息调整底部工具窗口大小代码显示上下文操作此位置没有可用的上下文操作。整理导入代码补全基本重新格式化代码类…符号…类符号文本没有匹配的符号没有匹配的结果声明或用法查找用法1 个声明Code Vision无用法1 个用法隐藏 Code Vision请先打开 Go 文件。在 PATH 和 Go 可执行文件目录中未找到 gopls。在此项目中未找到声明。结构文件结构符号筛选符号视图选项选项按名称排序按可见性排序显示字段显示非公开成员输入时缩小范围全部展开全部折叠从源代码自动滚动自动滚动到源代码隐藏结构没有可显示的结构在文件中替换…在文件中替换替换为正在替换…停止替换已停止文本已更改。请重新查找以查看当前匹配项。替换所选范围内的所有匹配项，包括超出预览上限的结果？将跳过已排除的匹配项。空文本替换后的文本与此匹配项相同。在文件中查找…在文件中查找在查找工具窗口中打开结果没有搜索结果文件掩码无效的文件掩码请选择项目内的目录。固定窗口项目内模块目录范围选择查找目录…项目文件项目生产文件项目测试文件已打开的文件最近查看的文件查找文本在新标签页中打开结果在查找工具窗口中打开匹配项预览调整查找预览大小重新查找关闭查找标签页隐藏查找工具窗口查找…替换…在文件中查找在文件中替换查找替换下一个匹配项上一个匹配项区分大小写全字匹配正则表达式保留大小写显示替换隐藏替换全部替换无效的正则表达式0 个结果查找超时在选区内查找排除包含筛选查找结果查找选项输入时滚动到查找结果最近查找最近替换任意位置注释内字符串字面量内除注释外除字符串字面量外除注释和字符串字面量外转到行和列…转到行和列行/列…行和列行[:列]取消确定操作查找操作转到文件…文件…随处搜索搜索范围全部文件搜索文件正在搜索…没有匹配的文件包括禁用的操作没有匹配的操作最近的操作输入以搜索显示工具窗口名称请先打开项目。请先打开文件。请先将焦点移到编辑器。请先完成当前的文字输入。当前没有未保存的更改。请先打开另一个编辑器标签页。请先拆分编辑器。请先打开预览标签页。没有匹配的编辑器标签页。最近没有关闭的编辑器标签页。正在保存文件。IDE 和项目设置插件…配置按键映射…视图模式自定义主工具栏自定义工具栏…项目已打开的项目打开…远程开发…运行上下文配置调试上下文配置重新加载运行配置搜索分支和操作分支弹出窗口选项按前缀分组显示最近分支显示标签当前传入和传出的提交…签出标签或修订…1114172021232599用 dotnet new 创建的 .NET 项目。用 CMake 构建的 C 或 C++ 可执行程序。用 cabal init 创建的 Cabal 包。Cargo 包：可执行程序或库。使用 PSR-4 自动加载的 Composer 项目。用 dart create 创建的 Dart 包。Django 站点，环境由 uv 管理。FastAPI 服务，环境由 uv 管理。Flask 应用，环境由 uv 管理。用 flutter create 创建的 Flutter 应用、插件或包。带 main 包的 Go 模块。用 Gradle 或 Maven 构建的 Kotlin/JVM 应用。用 Gradle 构建的 Ktor 服务端应用。用 composer create-project 创建的 Laravel 应用。用 Micronaut Launch 创建的 Micronaut 应用。用 Nest CLI 创建的 NestJS 服务。用 mix phx.new 创建的 Phoenix 应用。由 uv 管理的 Python 项目。用 code.quarkus.io 创建的 Quarkus 应用。用 rails new 创建的 Rails 应用。用 create-next-app 创建的 Next.js React 应用。带 Gemfile 的 Ruby 应用，或用 bundle gem 创建的 gem。用 sbt 构建的 Scala 3 应用。用 Spring Initializr 创建的 Spring Boot 应用。用 Svelte CLI 创建的 SvelteKit 应用。用 swift package init 创建的 Swift 包。用 composer create-project 创建的 Symfony 应用。用 create-nuxt 创建的 Nuxt Vue 应用。用 zig init 创建的 Zig 包。用 create-astro 创建的 Astro 内容站点。用 create-vite 创建的前端应用：React、Vue、Svelte、Solid 等。最小的 Express 服务器。最小的 Node.js 应用。用 Maven 或 Gradle 构建的普通 Java 应用。如 3.13；本机没有时 uv 会自动下载。仅 APIASP.NET Core MVCASP.NET Core Web API添加示例代码加入 Twig、Doctrine、表单、安全等 Web 相关包 (symfony/webapp-pack)。用 Angular CLI 创建的 Angular 应用。用 mix new 创建的 Elixir 项目。带样式表和脚本的 HTML 页面。一个空文件夹，之后自行添加文件。应用程序应用名:构件:与 Visual Studio 相同：解决方案文件在顶层，项目放在单独的文件夹中。基础可执行程序Blazor Web App博客构建系统:CC 标准:C#C++C++ 标准:CSS类库命令行命令行工具控制台控制台应用创建解决方案数据库：演示空应用可执行文件F#完整 Web 应用GemGradleGradle (Kotlin)组:生成 Hello World，而不是计数器示例。安装依赖安装 gemJDK：JSDocJVM 目标版本:Java 版本:JavaScript语言:已安装的最新版本Less库库和可执行程序Lit + TypeScriptMaven最小Minitest模块路径:MySQLMySQL (Trilogy)命名空间:无只生成 build.zig 和 build.zig.zon，不含示例代码。组织:软件包包管理器:包名:包:打包的应用写入 global.json 固定版本；同一 .NET 版本更新的补丁和功能区段也可使用。选择“自动”会让 dotnet 自行选择 SDK。插件PostgreSQLPreact + TypeScript项目模块:Python 版本:RSpec 测试ReactReact + TypeScriptSDK 版本：SQLiteSass (SCSS)服务器 (Shelf)服务器 URL:服务端渲染Solid + TypeScript解决方案名称：严格 TypeScript样式表:监督树SvelteSvelte + TypeScriptTailwind CSS模板:测试框架:类型检查:类型：TypeScript使用 src/ 目录VanillaVanilla + TypeScript供应商：版本：VueVue + TypeScriptbunnpmpnpmxUnit 测试项目yarn主菜单编辑器操作其他调试操作测试折叠代码补全项目视图弹出菜单差异快捷键方案：1 个已修改的操作按快捷键查找操作清除筛选按下快捷键以查找操作没有可显示的内容清除鼠标快捷键添加或移除光标拖动鼠标时创建矩形选区按住 Ctrl、Alt 或 Command 在此单击在 Linux 上，使用鼠标中键创建矩形选区会与主选区粘贴冲突。第二次按键：当操作可用时，此快捷键优先于 Ctrl/Command+鼠标滚轮字体缩放。左键单击中键单击向上滚轮向下滚轮在此滚动、按住 Ctrl、Alt 或 Command 单击，或使用鼠标中键或侧键按住 Ctrl、Alt 或 Command 在此单击，或使用鼠标中键快捷键方案已导出无法导出快捷键方案文件颜色文件颜色启用文件颜色在编辑器标签页中使用在项目视图中使用文件颜色操作作用域颜色没有文件颜色。点击 + 添加。灰色生产测试非项目文件自定义颜色自定义颜色十六进制值清除文件颜色编辑文件颜色…保存在应用的当前项目设置中，覆盖全局值。保存在全局设置中，用于新项目和未单独设置此值的项目。范围作用域操作没有作用域。点击 + 添加。模式file:src//*.ts && !file:*.test.ts —— 路径相对于项目；// 表示任意层文件夹，* 表示任意字符。file[module]:pattern 将模式限定在某个模块内。缺少 ')'缺少 'file:'缺少 ':'缺少 ']'缺少模式意外的文本此视图中没有可显示的内容未解决的合并冲突标记报告合并在文件中留下的 <<<<<<<、======= 和 >>>>>>> 行，与文件语言以及是否安装了语言服务器无关。有更新的依赖版本可用报告 Cargo.toml 版本要求尚未允许的较新 crate 版本。未满足的依赖包要求报告 requirements.txt 和 pyproject.toml 中项目 Python 解释器未安装、或已安装版本不符合要求的依赖。语法错误报告内置解析器无法解析的代码，仅针对没有语言服务器检查的文件（该语言未配置语言服务器，或未安装、已停止、已崩溃）。语言服务器运行时由它自己报告语法错误。未解析的文件引用报告 HTML 特性、CSS url() 和 @import 中未指向现有文件的路径，路径相对于该文件、项目根目录及其资源根进行解析。构建问题上次“构建项目”产生的编译器错误和警告，显示在对应的源代码位置。没有 'serialVersionUID' 的可序列化类报告实现了 Serializable 但没有声明 serialVersionUID 字段的类。在类名上按 Alt+Enter 可添加默认 ID 或生成的 ID。此检查由 Java 语言服务器执行，更改后语言服务器会重启。PHPStan保存 PHP 文件时，项目的 vendor/bin/phpstan 在其中报告的错误，显示在对应的行。PHPStan 从项目根目录读取 phpstan.neon、phpstan.neon.dist 或 phpstan.dist.neon，或者读取在“设置 › 语言和框架 › PHP”中选择的配置文件。PHPStan 报告过的每条规则都按标识符列在下方，可以单独关闭或调整级别。未定义的步骤报告 .feature 文件中项目里没有任何步骤定义匹配的步骤（按 JavaScript、TypeScript、Java 和 Kotlin 文件中的 Cucumber 表达式和正则表达式匹配）。这些文件里没有步骤定义的项目不做检查。按 Alt+Enter 可创建定义。循环继承报告最终成为自身祖先的 Python 类：导入该模块时 Python 会抛出 'Cannot create a consistent MRO'。不一致的 '@override'报告标记了 typing.override 但没有任何基类声明该方法的方法。只检查 IDE 索引完整已知的继承层次：项目之外的基类可能声明了该方法，因此这些情况不做报告。未实现抽象方法报告在 IDE 索引完整已知的继承层次中未实现基类 @abstractmethod 的类。自身声明了抽象方法的类本身就是抽象类，因此不做报告。冗余的重写报告方法体只是重复继承来的方法（对什么都不做的方法使用 'pass'，或以相同参数调用 'super()'）的重写，这类重写可以删除。方法可以是静态的报告从不使用 'self' 的方法：它可以是 @staticmethod。带装饰器的方法、dunder 方法、桩方法（pass、'...'、只有文档字符串或一条 raise）以及使用 super() 的方法不报告；重写基类方法的方法，以及 IDE 索引无法完整了解其继承层次的类，也不报告。按 Alt+Enter 可将方法改为静态。拼写错误报告注释、字符串字面量和声明引入的名称（camelCase 和 snake_case 的各部分分别检查）以及纯文本和 Markdown 中拼写错误的单词。已知单词的施动名词（checkpointer）以及名称中连写的两个已知单词（filepath）视为正确。单词可以保存到项目词典或应用程序词典（编辑器 › 自然语言 › 拼写）。更正名称会重命名该符号及其引用。处理代码处理字面量处理注释存储于 IDE存储于项目IDE项目默认项目默认复制配置文件重命名配置文件检查详情全部展开全部折叠重置为默认值调整检查面板大小调整检查描述大小没有可显示的内容选项校对常规版本控制其他插件1 项检查。文件和代码模板方案默认项目仅此项目的模板文件包含项代码调整模板分栏大小添加模板移除模板添加类型移除类型选择要编辑的模板名称扩展名无文件名按输入内容snake_casePascalCasekebab-case类型类型名称模板内容按照代码样式重新格式化变量用于放置光标。用于插入 Includes 或 Code 标签中的模板。没有包名时，包含 $PACKAGE$ 的行会被省略，后续一个空行也会一并省略。包含项内容文件模板会在指令所在行缩进插入此包含项。内容为空的指令行会被删除。文件模板变量同样适用。代码模板内容使用位置插入到文件模板包含以下指令的位置添加包含项移除包含项恢复默认值新模板默认新类型新包含项文件名无效请为每个变量填写值实时模板按 Tab 展开缩写在代码补全中显示实时模板添加模板移除模板筛选模板选择要编辑的模板缩写说明分组模板文本上下文也在注释和字符串中展开变量表达式默认值已定义时跳过恢复默认值调整模板分栏大小$NAME$ 变量的重复项会联动。$END$ 放置最终光标。$SELECTION$ 包围所选文本。$$ 插入美元符号。行首制表符作为缩进单位。后缀补全启用后缀补全使用 Tab 展开后缀模板在代码补全中显示后缀模板选择后缀模板以预览展开前展开后备用展开方式语言在后缀键后按 Tab 展开模板。调整后缀补全分栏大小JavaScript / TypeScriptRustPythonGoZigJavaKotlin宏宏开始录制宏停止录制宏播放上一个宏播放已保存的宏编辑宏…名称移除宏播放没有已保存的宏正在录制宏已有宏正在录制。当前没有正在录制的宏。请先停止录制，再播放宏。没有录制任何操作。宏名称不能为空。插入实时模板…包围方式…使用实时模板包围…配置实时模板…没有可用于包围的实时模板此处没有可包围的内容拉取请求拉取请求…GitHub 账号登录…退出登录主机API 端点（可选）访问令牌保存在系统凭据存储中，绝不写入仓库文件。只读访问（禁用写入操作）只读只读访问：已禁用检出、评论、解决状态和提交评审。登录 GitHub 账号以浏览、检出和评审拉取请求。未在此仓库中找到 GitHub 远程地址。开放已关闭全部筛选拉取请求没有符合当前筛选条件的拉取请求。选择一个拉取请求以查看其文件和评审讨论。检出已取消检出。仓库状态未更改。提交评审…评审操作评论批准请求更改评审摘要已取消提交评审。更改的文件已查看评审讨论此文件暂无评审评论。已解决未解决解决取消解决编写回复…回复添加文件评论行号编写评审评论…添加评论确认 GitHub 写入操作确认操作已取消。未向 GitHub 发送任何更改。开放草稿已合并已关闭已批准请求更改需要评审刷新拉取请求仓库Java项目 JDK自动检测JDK 主目录选择 JDK 主目录检测 JDK未自动检测到 JDK。请选择或添加 JDK 主目录。用于 IDE Java 构建、应用程序运行、测试执行，以及作为 Maven 和 Gradle 的默认 JDK。测试运行方式大括号与换行大括号位置行尾下一行下一行并缩进将简单代码块保持在同一行空行package 语句后import 语句后字段周围方法周围导入导入布局标准（第三方、java/javax、静态）Google（先静态，后非静态）按字母顺序使用 '*' 通配符导入的类数量阈值使用 '*' 通配符静态导入的名称数量阈值格式化程序内置 Java 格式化程序google-java-formatgoogle-java-format 风格Google（2 空格）AOSP（4 空格）外部格式化程序路径PATH 中的 google-java-format选择 google-java-format 可执行文件预览Maven打开包含 pom.xml 的 Maven 项目以使用 Maven 工具窗口。重新加载所有 Maven 项目下载源码和文档运行 Maven 目标运行 Maven 构建生成源代码并更新文件夹添加 Maven 项目执行 Maven 目标…mvn clean install切换离线模式切换“跳过测试”模式Maven 设置…生命周期插件依赖项运行配置Gradle打开包含 build.gradle 或 settings.gradle 的 Gradle 项目以使用 Gradle 工具窗口。重新加载所有 Gradle 项目执行 Gradle 任务切换 Gradle 构建和运行方式构建与运行：Gradle构建与运行：IDE子项目任务依赖项未声明依赖项构建 Java 项目JavaScript 运行时JavaScript 运行时运行时自动（检测）Node.jsDenoBun运行时路径选择 JavaScript 运行时包管理器自动（锁文件 / package.json）自动（npm、pnpm、yarn、bun）可选的自定义包管理器可执行文件路径。PrettieroxfmtBiomePrettier 包或可执行文件选择 Prettier 可执行文件oxfmt 可执行文件选择 oxfmt 可执行文件Biome 可执行文件选择 Biome 可执行文件配置文件格式化代码整理导入应用于文件执行“重新格式化代码”操作时运行保存时运行Rust工具链工具链位置~/.cargo/bin包含 cargo 和 rustc 的目录，留空则自动检测选择 Rust 工具链位置标准库自动（rustc --print sysroot）可选覆盖路径；留空时通过 rustc --print sysroot 自动检测选择 Rust 标准库rust-analyzer 可执行文件自动（rust-analyzer）留空时从工具链、PATH 或 rustup 自动检测保存时运行 Cargo 检查检查命令check (cargo check)clippy (cargo clippy)检查所有目标 (--all-targets)启用全部 Cargo 特性Cargo 特性serde, async逗号分隔的特性名，例如 serde, async启用过程宏支持启用属性宏展开启用 rust-analyzer 内联提示Zig工具链Zig 可执行文件自动（PATH 中的 zig）留空时从 PATH 或标准安装位置自动检测 zig选择 Zig 可执行文件zls 可执行文件自动（PATH 中的 zls）留空时从 PATH 或 zig 同目录自动检测 zls标准库路径自动（zig env std_dir）可选覆盖路径；留空时从 zig env std_dir 自动检测保存时启用构建检查语义高亮令牌启用 ZLS 内联提示.NETdotnet CLI 可执行文件自动（PATH 中的 dotnet）留空时从 DOTNET_ROOT、PATH 或标准安装位置自动检测选择 dotnet 可执行文件检测SDK 版本自动（使用 global.json 或最新版本）默认构建配置加载项目时自动还原 NuGet 包当前项目中未检测到 .sln、.slnx 或 .NET 项目文件。请打开包含 .sln、.slnx、.csproj、.fsproj 或 .vbproj 文件的 .NET 项目。还原 .NET 包构建 .NET 项目运行 .NET 项目测试 .NET 项目插件市场已安装搜索插件搜索已安装的插件管理插件插件来源全部分类分类语言主题图标主题检查与格式化版本控制人工智能框架工具其他为当前项目推荐精选全部插件示例插件已下载为开发而链接项目 (.nativeidea/plugins)文件图标主题更新全部插件插件仓库…插件仓库插件市场索引 URL：https://…/index.json留空则使用默认仓库。从文件导入 IntelliJ 主题…导入文件图标主题…禁用所有已下载的插件启用所有已下载的插件重新扫描插件从磁盘重新加载启用禁用卸载…概览新功能此版本没有发行说明。ID：位置：代码：主页：签名者：原生扩展 (nativeext)无 — 仅提供贡献项没有特殊权限。权限secrets — 在系统钥匙串中存储和读取插件隔离的凭据ssh_tunnel — 使用已配置的 IDE SSH 配置打开本地 SSH 隧道没有匹配的插件。未选择插件通过齿轮菜单从磁盘安装 .niplugin 插件包、链接本地插件目录，或将项目插件放入 .nativeidea/plugins/。通过齿轮菜单重新扫描插件或配置自定义插件仓库 URL。不兼容暂无版本示例演示插件 API 的用法，不作长期维护。调整插件窗格大小已链接开发链接的插件项目插件正在运行已启用失败刷新插件仓库地址允许未验证的本地插件（开发者模式）安装已安装更新卸载取消链接从磁盘安装插件…选择插件包（.niplugin）NativeIDEA 插件包链接本地插件…选择本地插件目录官方已验证未验证已禁用等待重启已吊销暂无已发布版本，敬请期待。能力与权限扩展贡献尚未安装任何插件。尚未加载插件市场目录。正在加载插件…安装原生插件原生插件在 IDE 进程内运行并具有相同权限。请仅安装来自可信发布者的插件。需要重启重启 NativeIDEA 以完成应用原生插件更改。重启 IDE插件已自动回滚插件已被安全策略禁用正在解析…正在下载…正在校验…正在解压…正在安装…正在回滚…取消插件安装点击查看插件安装进度重启 NativeIDEA 以应用此插件的待处理更改。语言服务器检查更新正在检查更新…添加自定义服务器编辑移除请选择一个语言服务器以查看或配置。角色主服务器辅助服务器调试器语言文件类型来源IDE 托管项目环境系统 PATH自定义路径未安装已安装版本未知管理各语言的语言服务器与调试适配器。缺失的工具会直接安装到 NativeIDEA 托管工具目录；仅在点击“安装”时才会下载。自定义路径自动检测可选：指定系统中已安装的可执行文件以覆盖自动检测。浏览…选择已有的语言服务器可执行文件安装安装 IDE 副本正在安装…更新卸载命令参数根目录标记初始化选项 (JSON)初始化选项必须是有效的 JSON。能力所有 IDE 托管的语言服务器均为最新版本。安装语言服务器…不再显示语言服务器重启此服务器尚无日志输出。运行中启动中异常已停止未安装已禁用受限在当前文件中运行在其他文件中运行没有语言服务器停止启动更新安装语言服务器设置site-packages标准库Python解释器与依赖所有解释器Python 解释器未检测到解释器继承全局解释器额外搜索路径以逗号分隔的项目相对路径或绝对路径，将传递给类型检查器分析。管理解释器…创建虚拟环境…创建虚拟环境基础解释器位置创建已安装的包筛选包…安装包…包名称或版本约束例如 requests 或 ruff>=0.6安装升级卸载刷新检查更新包名版本最新简介在 site-packages 中未找到已安装的包。正在检查包更新…所有包均已是最新版本。受限模式下已禁用安装包与进程探测；已安装的包通过只读方式从 site-packages 扫描。添加本地解释器…移除探测未找到 Python 解释器。可执行文件路径选择路径…选择 Python 解释器可执行文件环境类型版本虚拟环境目录标准库路径Site-packages 路径虚拟环境Condapyenvmiseasdf系统自定义RuffBlack优化导入代码清理插入文档字符串模板在 Python 控制台中执行所选内容请先打开受支持的源文件。请先打开一个 Python 文件。浏览…Ruff启用 Ruff可执行文件来源Ruff 可执行文件选择 Ruff 可执行文件配置文件静态检查 (Lint)格式化整理导入保存时修复Black 格式化工具启用 Black可执行文件来源Black 可执行文件选择 Black 可执行文件行宽限制额外命令行参数在重新格式化代码时使用在保存时使用文档字符串文档字符串格式纯文本 (Plain)reStructuredTextGoogleNumPyEpytext在文档注释模板中插入类型占位符分析 Python 函数以构建文档字符串模板控制台工作目录项目根目录选择 Python 控制台工作目录环境变量启动脚本Python 解释器使用项目解释器在受信任项目中启动或重启交互式 Python 控制台时生效。Python 控制台重启 Python 控制台中断执行停止 Python 控制台清空控制台Python 控制台设置…隐藏 Python 控制台受限模式下已禁用 Python 控制台信任此项目后即可启动交互式 Python 解释器会话。当前项目尚未配置 Python 解释器。运行中正在启动…已停止点击重启以启动交互式 Python 会话。Python 测试 (unittest)例如 app.py例如 mypkg.cliPython 解释器文件、目录或节点 ID（留空自动发现）请先打开 Go 或 Python 文件后再运行或调试。错误显示全部输出跳转到源码正在启动 debugpy…未安装 debugpy安装 debugpy正在安装 debugpy…debugpy 已安装。请点击重新运行以开始调试。Python 设置…条件可选条件表达式PHPCLI 解释器PHP 可执行文件从 PATH 自动检测 PHP选择 PHP 可执行文件检测到的解释器验证PHP 语言级别Composer调试器Xdebug 端口Zend Debugger 端口在 PHP 脚本首行中断最大同时连接数服务器路径映射本地路径远程路径添加映射移除端口必须在 1 到 65535 之间。最大同时连接数必须在 1 到 100 之间。未加载调试器扩展Ruby 语言Ruby SDKRuby 可执行文件从 PATH 或版本管理器自动检测 Ruby选择 Ruby 可执行文件检测到的解释器验证Bundler 与项目工具使用 bundle exec 运行项目工具Bundler 可执行文件Rake 可执行文件RuboCop 可执行文件Ruby 语言服务器自动（ruby-lsp / solargraph）TypeScript选择 TypeScript 包目录Flutter为项目启用 Dart 支持Flutter SDK 路径从 FLUTTER_ROOT、FVM 或 PATH 自动检测选择 Flutter SDK 目录检测到的 Flutter SDKDart SDK 路径启用 Dart Analysis Server在 Dart 编辑器中显示结束标签在 pubspec.yaml 更改时运行 pub get对 Pub 命令使用离线模式Web方言与验证HTML 方言CSS 方言启用 HTML/CSS 与模板验证在检查时报告静态标记、样式表与模板映射问题。模板、静态资源与开发服务器模板 / 静态资源根目录public, static, src/assets以逗号分隔的项目相对目录，用于映射 Web 模板或静态资源根目录。开发服务器 URL开发服务器端口请输入 0 到 65535 之间的 TCP 端口。包管理器可执行文件自动检测 (npm, pnpm, yarn, bun)Cucumber特性文件与步骤定义Feature 目录features, src/test/resources/featuresGlue / 步骤定义路径features/step_definitions自动检测 Glue 与步骤定义文件自动索引 *_steps.rb、*.steps.ts、*Steps.java 与 *_steps.go 文件。运行器与执行运行器命令cucumber（或 bundle exec cucumber、npx cucumber-js）标签过滤not @wipRails项目与环境Rails 根目录.Rails 环境developmenttestproduction自动刷新路由、控制器与模型当项目文件变更时自动重新索引 Rails 路由、控制器、模型与迁移。CLI 与运行器优先使用 bin/rails 脚本通过 bundle exec 运行命令自定义 Rails 可执行文件自动（bin/rails 或 rails）Thymeleaf模板解析模板前缀src/main/resources/templates/模板后缀.html方言版本验证与导航启用片段与表达式检查校验 th:replace/th:insert 片段目标与模型表达式语法。框架刷新框架正在扫描项目框架…未检测到 Web、Cucumber、Rails 或 Thymeleaf 框架。当前项目中未检测到受支持的框架。运行所选项Rails 路由迁移状态Rails 测试脚本配置文件入口与路由资源目录特性与场景步骤定义路由控制器模型迁移模板片段片段引用模型变量静态检查提示请先信任此项目，再运行框架命令。筛选语言服务器或调试器…C / C++clangd 与 clang-formatclangd 可执行文件自动（PATH 或托管安装）选择 clangd 可执行文件clangd 参数--background-index --clang-tidy编译数据库目录自动（例如 build/）选择 compile_commands.json 目录回退编译标志-std=c++20 -Wallclang-format 可执行文件自动（PATH）选择 clang-format 可执行文件格式化风格启用 clangd 内嵌提示打开 CMake 设置…检测工具链KotlinKotlin 工具链与语言服务器Kotlin 工具链自动（PATH 中的 kotlinc）选择 Kotlin 工具链目录或 kotlinc语言服务器路径自动（kotlin-language-server）选择 kotlin-language-server 可执行文件JVM 目标版本自动格式化格式化引擎自动（ktfmt → ktlint → LSP）ktfmtktlint语言服务器（LSP）格式化器可执行文件自动（PATH）选择 Kotlin 格式化器可执行文件ktfmt 风格KotlinlangGoogleDropbox启用 Kotlin 内嵌提示检测工具链SwiftSwift 工具链自动（PATH 中的 swift）选择 Swift 工具链目录或 swiftsourcekit-lsp 可执行文件swift-format 可执行文件默认构建系统启用 Swift 内嵌提示配置调试器…安装Cargo 运行Cargo 测试Zig 运行Zig 测试Swift 运行Swift 测试PHP 脚本Dart 运行Dart 测试CMake 应用程序CTestKotlinKotlin 测试刷新添加无端点正在扫描…筛选端点…HTTP 方法框架所有方法所有框架刷新端点在 HTTP 客户端中打开此项目中未找到端点。模块所有模块类型所有类型范围全部范围服务端客户端规范分组方式无分组模块框架协议类型文件路径前缀全部展开全部折叠导出 OpenAPI打开完整 OpenAPI 规范 (YAML)打开完整 OpenAPI 规范 (JSON)复制完整 OpenAPI 规范 (YAML)复制完整 OpenAPI 规范 (JSON)保存 openapi.yaml 到项目保存 openapi.json 到项目视图选项显示详情面板左右分栏上下分栏单击定位源码跳转到源码在 HTTP 客户端中生成请求运行请求复制 URL复制路径复制为 cURL在浏览器中打开查看 OpenAPI 规范文档HTTP 客户端OpenAPI示例选择一个端点以查看文档、运行 HTTP 请求或预览 OpenAPI 规范。基础 URL源码协议已弃用接收类型返回类型标签参数无参数名称位置类型必填默认值请求体示例载荷响应重置请求复制规范在编辑器中打开复制示例语言调整端点详情面板大小受限模式下已禁用运行 HTTP 请求或打开链接。请先信任此项目。是否必填性能分析器打开性能快照…使用性能分析器运行所选运行配置不支持性能分析。性能分析已完成，但未生成快照文件。火焰图热点方法调用树筛选栈帧…打开 .cpuprofile、.pprof、.prof 或 .pstats 快照，或使用性能分析器运行配置。方法自身总计采样位置DockerTomcatSpring Boot启动停止重启Docker 守护进程未运行或未安装 Docker CLI。未找到本地 Docker 容器。镜像（如 nginx:alpine）端口（8080:80）后台运行请指定 Docker 镜像或添加 compose.yaml 文件以在后台运行。容器日志实时日志暂无日志输出。服务器日志重新部署CATALINA_HOMEHTTP 端口WAR / 构建产物路径启动前任务Maven 目标 / Gradle 任务未检测到 Spring Boot 配置或应用属性文件。已停止在浏览器中打开远程主机资源正在采集主机指标…CPU内存磁盘平均负载高占用进程打开 Dev Container退出禅模式禅模式禅模式隐藏工具窗口和工作台边框。使用 视图 › 外观 › 退出禅模式 恢复原有布局。显示空白字符显示行号显示装订线图标显示缩进参考线彩虹缩进参考线为当前语言禁用粘性行为当前语言启用粘性行使用驼峰词导航选择光标所在行交换选区边界将光标向后移动一段将光标向前移动一段上移并滚动下移并滚动向上滚动并在需要时移动光标向下滚动并在需要时移动光标滚动到顶部滚动到底部向行首剪切从历史记录粘贴…从历史记录粘贴剪贴板历史记录为空。粘贴为纯文本移除清空另存为…将文件另存为模板…将文件另存为模板模板名称扩展名从选区新建临时文件重新排列代码重新排列代码保存时按语言规则重新排列导入和声明。架构和 DTDJSON Schema 映射将自定义 JSON Schema 文件或 URL 映射到项目文件通配符模式，用于 JSON 和 YAML 验证与补全。添加移除名称Schema 文件或 URLSchema 版本文件路径模式（逗号分隔通配符）尚未配置自定义 JSON Schema 映射。Visual Studio (macOS)Visual StudioReSharper (macOS)ReSharper设置同步启用设置同步Git 仓库 URLhttps://github.com/user/ide-settings.git 或本地裸仓库路径分支同步已安装插件清单推送拉取立即同步上次同步正在同步…GitHub 议题GitHub 议题没有符合当前筛选条件的议题。选择一个议题以查看详情和评论。新建议题创建 GitHub 议题标题议题标题描述输入议题描述…标签bug, enhancement负责人username1, username2标签负责人搜索议题…发表评论添加评论…关闭议题重新打开议题GitHub ActionsGitHub Actions全部工作流按分支筛选…未找到工作流运行记录。选择一次工作流运行以查看作业与日志。作业日志选择一个作业以查看日志。重新运行全部作业重新运行失败作业取消运行复制日志在 GitHub 上共享项目…在 GitHub 上共享项目仓库名称远程名称描述私有仓库共享创建 Gist…创建 GitHub Gist文件名描述公开 Gist创建 Gist复制链接账户与 GitHub Enterprise Server添加账户移除服务器主机API 基础 URL（可选）未配置令牌时回退使用 GitHub CLI（gh）认证项目 GitHub 账户启用 Git 集成禁用后将暂停所有项目的 Git 状态、日志和分支集成。已在设置中禁用 Git 集成。提交签名签名提交（-S）使用所选格式与签名密钥对新提交进行签名。签名格式默认（OpenPGP / Git 配置）SSH（gpg.format = ssh）签名密钥~/.ssh/id_ed25519.pub 或密钥 ID签名提交子模块更新子模块（--init）同步子模块子模块已更新。子模块已同步。未安装 git-lfsLFS 拉取检查锁定并排对比像素差异并排 + 差异两张图像像素完全一致。将文件与编辑器对比注解指定修订…注解指定修订筛选提交或输入修订（如 HEAD~1）今天昨天全部展开全部折叠差异预览SubversionSubversion本地更改历史记录注释搁置仓库浏览器合并与属性当前项目不是 Subversion（.svn）工作副本。未找到 Subversion（svn）可执行文件。请在 设置 › 版本控制 › Subversion 中配置路径。更新…更新 Subversion 工作副本修订版本HEAD 或修订号深度全部（递归）直接子项仅文件仅当前目录提交Subversion 提交说明…搁置所选取消搁置还原差异属性差异要注释的相对文件路径…注释仓库 URL…浏览导出…从 Subversion 导出目标目录合并 / 反向合并源 URL可用修订修订号（逗号分隔）反向合并试运行合并svn:ignore 与属性目标目录或文件svn:ignore 规则（每行一条）加载属性保存 svn:ignoreSubversionSubversion 可执行文件路径自动检测（svn）选择 Subversion 可执行文件测试以非交互模式运行 SVN 命令（--non-interactive）自动信任服务器 SSL 证书（--trust-server-cert）浏览…TypeScript没有 TypeScript 编译器错误。正在编译 TypeScript…重启 TypeScript 编译器监视停止 TypeScript 编译器监视请信任此项目以运行 tsc --noEmit --watch。提取类型别名…提取接口…移动到文件…转到源定义显示 TypeScript 服务器日志TypeScript 服务器日志尚未记录任何 TypeScript 语言服务器或编译器日志。新符号名称目标文件路径src/extracted.ts需要 TypeScript 或 JavaScript 文件插入 JSDoc 注释模板TypeScript / JavaScript 格式使用分号结束语句引号样式双引号 (\")单引号 (')对象字面量和导入花括号内保留空格函数括号前保留空格逗号后保留空格运算符两侧保留空格dprintdprint 可执行文件选择 dprint 可执行文件dprint 配置文件Node.jsJestVitestCypressJasminesrc/index.js目标进程重启时自动重连测试文件或目录src/app.test.ts测试名称过滤可选测试名称模式监视模式（文件更改时重新运行）切换监视模式更新快照目标已断开连接 — 正在重连…依赖项已更改忽略使用 Fastify 构建的高性能 TypeScript HTTP API。基于 Web 标准、使用 Hono 构建的超快 TypeScript Web 框架。基于 Bun、端到端类型安全的 Elysia TypeScript Web 框架。运行时语言服务器已附加库源码/path/to/sources.jar, /path/to/src逗号分隔的源码 JAR 或目录路径，用于库源码导航Maven / Gradle 依赖库生效本地仓库配置文件启用 Gradle Isolated Projects在任务、运行、测试、调试、覆盖率和 WAR 构建中自动传递 -Dorg.gradle.unsafe.isolated-projects=true。加载 Maven 变更加载 Gradle 变更构建脚本已修改，请重新加载项目模型。上次重新加载后构建文件已更改Spring Bean 与 AOP移动…更改签名…提取接口…反编译的 .class 文件 — 只读字节码视图Django 服务器Flask 服务器FastAPI / UvicornCelery 工作进程Python 调试服务器应用入口main:app主机端口设置模块禁用自动重载（--noreload）Django manage.py安装 django-types 以获得 Django 模型类型提示创建 pytest 测试…更改签名…参数（逗号分隔）返回类型移动符号…移动 Python 符号目标模块（.py 路径）在注释和字符串中搜索继承全局 site-packages（--system-site-packages）创建 Conda 环境…创建 Conda 环境环境名称Python 版本创建 Conda 环境可编辑安装（-e）本地目录…PyPI 包名、VCS URL（git+https://...）或本地目录绘图尚未捕获图表在 Python 控制台、运行会话或 Jupyter 笔记本中执行 matplotlib 代码，图表将显示在此处。上一张图表下一张图表复制 PNG保存图表…清空全部图表移除图表已复制图表到剪贴板Jupyter 变量没有活动的内核变量在 Jupyter 笔记本中执行单元格或连接到远程 Jupyter 服务器以检查变量。筛选变量…名称类型形状 / 长度值运行单元格调试单元格添加代码单元格添加 Markdown 单元格转换为 .py转换为 .ipynb远程服务器…连接到远程 Jupyter 服务器服务器 URL令牌连接断开连接本地 / 未连接以 JSON 打开正在监听 Python debugpy.connect…首选调试器lldb-dap 可执行文件自动检测（lldb-dap）选择 lldb-dap 可执行文件GDB 可执行文件自动检测（gdb）选择 GDB 可执行文件切换头文件/源文件请先打开 C、C++ 或 Objective-C 文件。请先打开 Java 或 C/C++ 文件。重新加载 CMake 项目重置 CMake 缓存并重新加载生成 C++ 构造函数生成 C++ Getter 和 Setter生成 C++ 相等运算符生成 C++ 流输出运算符（<<）生成 C++ 代码请将光标放在 C++ 类或结构体定义中。跳转到 JNI 声明/实现未找到匹配的 Java native 方法或 JNI 实现。内存反汇编地址或表达式0x00001000 或变量表达式字节数读取内存输入地址或表达式以查看内存。指令地址0x00001000刷新在原生栈帧暂停以查看反汇编。单步跳过指令单步步入指令单步跳出指令请先打开包含 Package.swift 的 SwiftPM 项目。请先打开包含 .xcodeproj 或 .xcworkspace 的 Xcode 项目。请先打开包含 Podfile 的项目。解析 Swift 包更新 Swift 包清理 Xcode 构建文件夹删除 Xcode DerivedDataCocoaPods: pod installCocoaPods: pod update运行 SwiftLintdotnet watchdotnet publish解决方案语言服务器Compose 文件服务名称跳转到 Blade / Twig 模板请先打开 PHP、Blade 或 Twig 文件。当前行未找到匹配的 Blade 或 Twig 模板。请先在“设置 › PHP”中配置 Docker Compose 服务。在 Docker 中运行 PHP（Xdebug）在 Docker 中运行 PHPStan在 Docker 中运行 PHP-CS-Fixer.NET Watch.NET PublishOdin 运行Odin 测试Symfony 服务器Unreal Engine 构建Unreal 编辑器Xcode 构建使用 Composer 创建的 CakePHP 应用CakePHP 版本CakePHP 5CakePHP 4使用 Composer 创建的 CodeIgniter 4 应用版本类型App StarterREST API行分隔符LF - Unix 和 macOS (\\n)CRLF - Windows (\\r\\n)CR - 经典 Mac (\\r)缩进使用空格缩进使用制表符缩进将缩进转换为空格将缩进转换为制表符配置缩进…点击将文件设为只读点击将文件设为可写只读文件全部当前项目已安装调试器自定义正在检测工具…刷新运行中已安装未安装已禁用异常启用此语言服务器安装后将为匹配的文件自动启动。启用本身不会自动下载或安装服务器。可执行文件系统中未找到此工具不支持托管安装。请通过对应语言 SDK 或包管理器将其安装到 PATH，或在下方指定自定义路径。重启服务器查看日志恢复默认设置没有匹配当前筛选条件的语言服务器。配置运行与维护项目结构…项目结构项目模块SDK库项目名称位置默认编码行分隔符在项目根目录中未检测到构建清单文件。尚未索引到外部库依赖。进入演示模式退出演示模式演示模式可通过 视图模式 → 退出演示模式 或查找操作返回正常视图。进入全屏退出全屏进入禅模式退出禅模式项目切换器版本控制分支控件运行与调试控件随处搜索恢复默认工具栏项目设置平台设置依赖框架特性工件搜索设置没有匹配的设置项。重置有未保存的更改已保存项目结构设置。项目 SDK自动（按模块检测）<无 SDK>各模块、构建与运行配置默认使用的 SDK（除非在模块级别单独覆盖）。语言级别SDK 默认项目默认用于代码辅助与编译的默认语言版本。编译输出路径例如 out 或 build/classes未由构建工具接管时的默认编译产物输出目录。浏览…在访达中显示复制路径源码路径依赖内容根目录添加内容根目录…标记为：源码测试资源测试资源已排除取消标记恢复自动检测排除文件使用 ; 分隔文件名通配模式（例如 *.log;tmp*）。此项目中没有子目录。模块 SDK继承项目 SDK输出路径测试输出路径工作目录名称版本范围此模块未声明依赖项。项目依赖当前项目依赖的其他本地项目目录，用于跨项目导航与索引。添加项目…移除尚未配置依赖项目。项目库已解析的构建与 SDK 库添加 JAR / 文件…添加目录…创建副本库名称作用域类路径源码路径筛选库…添加…尚未配置自定义项目库。已配置的框架特性检测到的框架特性尚未配置自定义框架特性。项目清单中未自动检测到框架特性。所属模块部署描述符Web 资源目录打包工件尚未配置打包工件。名称类型输出目录主类添加 SDK…移除重新扫描正在扫描已安装的 SDK…本机未检测到已安装的 SDK。类型版本SDK 主目录可执行文件标准库 / 类路径设为项目 SDKSDK 类型编译测试运行已提供新标签页在新标签页中打开项目标签页关闭其他项目下一个项目标签页上一个项目标签页下一个项目窗口上一个项目窗口合并所有项目窗口将标签页移至新窗口请先打开另一个项目标签页请先打开另一个项目窗口笔记本视图空笔记本 — 请在上方添加代码或 Markdown 单元格。默认（未安装）未安装无匹配的项目标记全局首选项项目首选项已禁用已启用已在项目中启用已在全局启用在项目环境中检测到IDE 托管在 PATH 中找到自定义路径默认插件市场索引尚未加载在插件市场中未找到该插件暂无已发布版本未找到请求的版本纯文本Shell 脚本Docker CLI 默认值或上下文名称例如 /usr/bin/env适应成功失败已取消已跳过已超时需要操作中性进行中排队中等待中待处理未知包括非项目项所有位置预览筛选在查找工具窗口中打开右侧拆分中打开输入 / 查看命令无最近搜索清除搜索未找到匹配项项目文件中未找到匹配项按 ⇧⇧ 包括非项目项Tab 切换页签⇧⇧ 非项目项⏎ 打开⇧⏎ 右侧拆分全部类型函数与方法字段与变量外部库命令软换行标准 Markdown在单个换行符处换行MDX 组件执行运行前询问在受信任项目中自动运行Go 模块Go 模板Helm 模板HTTP 请求带注释的 JSON属性内联补全来自支持内联补全的语言服务器的灰色光标处建议。按 Tab 接受建议，按 Escape 关闭建议。启用内联补全仅在输入暂停达到以下时间时显示为以下语言显示内联补全：对换行部分使用原始行的缩进装订区域在装订区域高亮显示已修改的行在滚动条错误条纹中高亮显示已修改的行大文件代码洞察的最大文件大小重新打开文件以应用新限制。填充缩进级别行复制与粘贴无选中内容调用复制或剪切时，不复制/剪切当前行无选中内容调用复制后，不选中已复制的行粘贴无选中内容时复制的行粘贴到光标行上方粘贴到光标行粘贴到行中时裁剪空白循环切换标识符大小写悬停时显示诊断来源和规则代码在编辑器工具提示中每个问题下方显示语言服务器和规则代码。问题工具窗口始终显示它们。项目颜色强度仅在按住 Alt 时拖放适用于编辑器标签页和工具窗口按钮在菜单项中显示图标单独按 Alt 键打开主菜单关闭后，Alt 组合键仍可正常使用，但单独按 Alt 不会聚焦主菜单抗锯齿IDE编辑器子像素灰度无抗锯齿侧栏图标上的数字，例如已更改的文件数按快捷键时直接隐藏已打开的工具窗口关闭时，快捷键会先聚焦未聚焦的工具窗口，再隐藏它外观与主题字体、配色方案、代码样式、检查与拼写。按键映射实时、文件和后缀模板宏工具窗口布局与视图选项其他电脑上安装的插件会在此提供；未经询问不会自动安装或卸载任何插件。其他设置永不同步：密码与令牌、环境变量、参数、命令与路径、代理、SSH、部署、运行目标、下载镜像和 MCP 服务器。日志视图选项仅显示第一个引用显示标签名称显示提交时间而非作者时间在左侧显示引用分支窗格单击时更新分支过滤器可见列作者哈希日期GitHub 提交检查目录映射目录VCS<无><项目>选择仓库根目录未打开项目无 VCS 目录映射未注册的根目录清理应用全部自动修复代码操作。修复 Ruff 安全的 lint 问题在生成提交前对 Python 文件运行 ruff check --fix-only。这不会格式化代码。重新格式化代码优化导入未暂存任何文件时提交全部显示当前行的内联 Blame点击内联 Blame 时打开对应提交在所有仓库上执行分支操作仅适用于包含多个 Git 仓库的项目。使用 Git 命令行检测变更较慢，但在加密或文件保护软件导致文件显示为已修改时与 git status 保持一致。记录从受保护分支拣选提交的来源将来源提交哈希添加到提交消息中。当前分支推送被拒绝时自动更新清理工作树方式搁置 (Shelve)储藏 (Stash)显式检查远程仓库的传入提交不拉取检查仅查询远程分支尖端。自动和始终会在后台执行 fetch。自动会在远程失败时跳过一次检查后重试。检查但不拉取每隔以下时间检查传入提交分钟使用自定义配置目录配置目录在后台构建 Xcode 项目以提供代码洞察在 Xcode 项目首次构建前，sourcekit-lsp 无法解析来自其他目标的类型。以低优先级构建一次。工具链工具链设置检测类型系统工具集安装位置CMake构建工具C 编译器C++ 编译器调试器启用配置文件工具链使用默认CMake 预设使用 CMakePresets.json导入自动下载源码导入项目时，Java 语言服务器自动下载所有依赖的源码。将 IDE 构建/运行操作委托给 Maven运行和调试时使用 Maven 构建模块，而非使用 Java 语言服务器。运行测试方式选择直接在语言服务器的测试类路径上运行 JUnit 测试，还是通过 Maven Surefire 运行。语言级别SDK 默认跨构建共享 JDT LS语言服务器 JDKJVM 选项附加参数包含路径附加存根配置文件激活虚拟环境绘图在工具窗口中显示绘图测试默认测试运行器自动检测性能分析器列宽使用应用标题作为标签页名称命令运行时允许程序复制到剪贴板（OSC 52）适用于 tmux、Neovim 等程序，SSH 中也有效。程序无法读取剪贴板。右键单击时粘贴使用 IDE 运行命令高亮 IDE 能识别的已输入命令（pytest、npm run、Gradle 任务等），以便“使用 IDE 运行高亮的命令”在“运行”工具窗口中运行它们。配置终端快捷键最大刷新率限制终端、运行和调试控制台中快速输出的发送与绘制频率。隐藏的窗口总会更慢地绘制。不限制包镜像源仅使用已配置的包镜像源适用于 Nexus 或 Artifactory 等企业私有源：当配置的源拒绝或缺少包时，安装工具不会回退到公共源。关闭远程窗口时保持后端运行停止后端Python doctest 测试请修复高亮显示的字段在“设置 › 构建、执行、部署 › 运行目标”中添加 SSH 主机。运行目标上不可用调试功能。命令行复制已复制操作系统日志测试启动前允许多个实例重定向输入重定向输入自\".env\" 文件路径相对于项目根目录；使用分号分隔在输出控制台中模拟终端将控制台输出保存到文件相对于项目根目录的文件当消息输出到 stdout 时显示控制台当消息输出到 stderr 时显示控制台在测试运行器中显示结果监视更改添加启动前任务构建此 Java 配置的启动前构建自动（增量）构建（Make）重新构建不构建构建，不检查错误启动前添加任务运行另一个配置构建项目构建模块构建工件运行 Maven 目标运行 Gradle 任务运行 Shell 命令激活工具窗口Shell 命令，例如 make generatejava-debug (Java)debugpy (Python)js-debug (Node.js / TypeScript)netcoredbg (.NET)CodeLLDB (Rust, C, C++)lldb-dap (C, C++, Swift)GDB (C, C++)php-debug (PHP)rdbg (Ruby)bun-dap (Bun)主类例如 com.example.ApplicationVM 选项例如 -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED活动 profiles例如 dev,local以逗号分隔；作为 --spring.profiles.active 传递以逗号分隔；作为 -Dspring-boot.run.profiles 传递以逗号分隔；作为 -Dspring.profiles.active 传递传递给 spring-boot:run 或测试启动的 JVM，而非 Maven传递给任务（bootRun、run、test）启动的 JVM，而非 Gradle传递给运行测试的 JVM，而非 Maven 或 Gradle执行“更新”操作时窗口失去焦点时当所有项目窗口失去焦点并切换到其他应用程序时显示选择菜单更新资源更新类和资源重新部署重启不执行任何操作JRE默认（模块的 JDK）默认（项目的 JDK）增强类重定义在 JetBrains Runtime 上调试时，重新加载已更改的类还可以添加或删除方法和字段使用模块的类路径按主类查找类路径模块的运行时类路径模块的测试类路径JAR 路径模块测试类型模块中的全部包中的全部类方法模式软件包类方法模式Maven 项目目标使用 Maven 包装器Gradle 项目任务使用 Gradle 包装器实参以空格分隔；使用 ' 或 \" 引号命令例如 ./gradlew 或 cargo调试器模式附加到远程 JVM监听远程 JVM远程 JVM 的 JDK 版本JDK 9 及以上JDK 5 - 8JDK 1.4.x远程 JVM 命令行参数添加到远程 JVM 的命令行（或 JAVA_TOOL_OPTIONS）使用模块类路径远程端启动命令添加到程序中IDE 主机名附加前执行脚本文件脚本文本命令行脚本路径脚本选项解释器路径直接运行脚本解释器选项脚本文本package.json 目录脚本软件包管理器Node 解释器项目默认Node 选项JavaScript 文件应用程序参数Cypress 项目目录测试类型端到端组件浏览器测试规范Cypress 选项URLWeb 根目录运行器实参自定义命令目标选项pytest 选项调试模式代码更改时重新加载附加选项运行Worker任务入队Celery 应用运行 Beat 调度器任务任务参数任务关键字参数参数Ruby 脚本脚本实参Ruby 实参使用 Bundler 运行 (bundle exec)启动器Rake 选项RSpec 选项配置文件测试筛选器PHPUnit 选项.NET 项目目标框架启动配置文件使用 dotnet watch 运行测试实参Dart 入口点设备构建模式调试性能分析发布构建变体附加运行实参附加连接实参项目或工作区方案构建配置模拟器或设备启动实参项目目录场景项目服务器Dockerfile上下文文件夹镜像标签构建阶段构建参数构建选项运行构建的镜像容器名称在后台运行 (-d)绑定端口绑定挂载容器环境变量运行选项镜像 ID 或名称运行前拉取镜像Compose 文件服务项目名称启动前构建镜像 (--build)Up 选项Tomcat 安装目录Tomcat 基础目录部署项目 WAR 工件（展开）WAR 文件展开的目录部署路径上下文路径上下文描述符部署在 Tomcat 实例中配置的应用程序启动后打开浏览器浏览器 URLHTTP 端口HTTPS 端口JMX 端口AJP 端口关闭端口启动前：构建工件NativeIDEA隐藏 NativeIDEA隐藏其他全部显示退出 NativeIDEA打开…最近打开没有最近的项目管理项目…来自版本控制的项目…无标题文件另存为…文件属性行分隔符CRLF - Windows 换行 (\\r\\n)LF - Unix 和 macOS (\\n)CR - 经典 Mac OS (\\r)将文件设为只读/可写粘贴为纯文本复制引用对行排序反转行宏切换全屏切换浅色/深色主题工具栏工具窗口栏导航栏顶部状态栏不显示状态栏活动编辑器软换行渲染文档注释显示空白显示行号显示 Gutter 图标显示缩进参考线使用行注释使用块注释复制行或选区删除行上移行下移行折叠展开/折叠全部折叠全部展开当前文件GitHub查看拉取请求从版本控制获取…SSH 配置…新建窗口项目…临时文件播放已保存的宏…显示历史记录检测到的 Maven正在检测 Maven…未检测到 Maven — 请安装 Maven，或在上方配置 Maven 主目录或 mvn 可执行文件路径。设置Maven WrapperMAVEN_HOME / M2_HOMEPATH自动检测Maven Daemon项目设置相对路径相对于项目根目录解析。“在终端中打开”仍会打开所选文件夹。添加到新终端会话的环境中。名称值无变量配置位置：用于主字体缺少的字符。命令行，例如 /bin/zsh --login。留空则使用登录 Shell。登录 Shell已安装的 Shell浏览…否则 Escape 发送给 shell。60 帧/秒30 帧/秒15 帧/秒10 帧/秒5 帧/秒保存在此项目的 .nativeidea/settings.toml 中；覆盖全局值。自定义 IDE 的外观和行为：更改主题和字号、配置系统设置和通知。配置代码编辑：补全、折叠、标签页、字体、颜色、代码样式和检查。配置项目中使用的版本控制相关设置。配置构建工具、运行配置、调试器和部署。配置语言服务器、解释器、SDK 和框架支持。配置外部工具、终端和其他集成。请在远程项目窗口中打开“设置”以更改其后端超时时间。空闲关闭已停用。您仍可以手动停止后端。当最后一个窗口断开连接且没有活动的终端、运行或调试会话时，计时器开始计时。调试器控制台颜色Git差异和合并语义高亮局部变量和参数将根据名称获得不同颜色（需要语言服务器）。调暗非活动预处理器代码将 clangd 报告为非活动的 #if/#ifdef 分支置灰（C 和 C++）。彩虹括号按嵌套深度为 ()、[] 和 {} 着色；未匹配的括号使用错误颜色。尖括号与标签 < >当语法树标记时着色类型实参、类型形参以及 HTML、XML 和 JSX 标签；比较运算符保持不着色。默认 (IDE)项目复制到项目复制到 IDE存储在 IDE 中；供没有独立方案的项目使用。存储在项目中。文件名模式和文件夹（glob），例如 *.min.js、generated/**。在格式化标记中启用正则表达式插件格式化工具未安装插件格式化工具。导入导入路径用于 TypeScript 服务器添加的导入。最短路径相对路径非相对路径导入路径结尾自动最简索引文件.js不自动导入自匹配这些 glob 的文件，例如 **/index.ts。自动同步在启动时以及设置更改 30 秒后同步。模板和宏在启动时和点击“立即同步”时同步。仅您可读写的一个 Git 仓库。私密 Gist 的克隆 URL 也可使用，但任何拥有该链接的人都能读取。Git 使用您自己的凭据登录；NativeIDEA 不存储任何凭据。请先应用更改。请先输入仓库 URL。同步每日构建版本测试较少，且仅来自 GitHub。切回稳定版会保留当前每日构建直到下一个稳定版发布。设置是共享的，旧稳定版可能无法读取每日构建修改过的设置。更新的下载来源。如果无法访问，将尝试另一个来源。依赖配置 Python 解释器、依赖、文档字符串、测试、性能分析和格式化工具。“插入文档字符串存根”意图操作和在 \"\"\" 后按 Enter 会按此标记格式生成文档字符串存根，并据此高亮文档字符串标签和关键字。格式化提供方自动（语言服务器优先）自动（含 dprint 的项目）自动（含 [tool.black] 的项目）自动自动：依次查找最近项目的 node_modules、托管安装和 PATH。显式路径会覆盖自动检测。自动：依次查找托管安装和 PATH。显式路径会覆盖自动检测。自动：依次查找项目解释器环境、托管安装和 PATH。显式路径会覆盖自动检测。启用的语言保存时运行保存时格式化配置目录项目配置留空将使用最近项目的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。配置的目录必须包含其中之一。保存时修复安全的 lint 问题保存 Python 文件时运行 ruff check --fix-only，与格式化和保存时格式化相互独立。此处选择了 Black，同时 Ruff 页面也选择了 Ruff。两者同时选中时，将由 Black 格式化 Python。此处选择了 Ruff，同时 Black 页面也选择了 Black。两者同时选中时，将由 Black 格式化 Python；将 Black 的格式化提供方切回自动即可使用 Ruff。当 Prettier 作为所选格式化提供方时，对启用的语言在保存时运行 Prettier。在存在 oxfmt 配置文件（.oxfmtrc.json、oxfmt.config.ts）的目录中或被选为提供方时，oxfmt 将替代 Prettier 格式化启用的语言。当 oxfmt 作为所选格式化提供方时，对启用的语言在保存时运行 oxfmt。在存在 Biome 配置文件（biome.json、biome.jsonc）或已安装的目录中，或被选为提供方时，Biome 将替代 Prettier 和 oxfmt 格式化启用的语言。当 Biome 作为所选格式化提供方时，对启用的语言在保存时运行 Biome。在存在 dprint 配置文件（dprint.json、.dprint.json、dprint.jsonc）或已安装的目录中，或被选为提供方时，dprint 将优先于其他格式化工具格式化其插件覆盖的所有文件。保存时对其格式化的文件运行 dprint；保存时格式化也会运行它。Ruff 会读取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。选中时，Ruff 将优先于语言服务器格式化 Python。当 Ruff 作为所选格式化提供方时，对启用的语言在保存时运行 Ruff 格式化。在包含 [tool.black] 的 pyproject.toml 下，Black 将替代 Ruff 格式化 Python；显式选中时，也会在不含 [tool.black] 时及选中的 Ruff 之前生效。当 Black 作为所选格式化提供方时，对启用的语言在保存时运行 Black；保存时操作中的重新格式化也会运行它。TypeScript内置node_modules/typescript供 vtsls / typescript-language-server 使用的版本（typescript.tsdk、tsserver.path）。tsserver 内存限制自动TypeScript 服务器的堆内存上限（typescript.tsserver.maxTsServerMemory，单位 MB）。自动模式会为 Vue 项目提高上限。tsserver 日志tsserver 日志级别（typescript.tsserver.log）。更改会重启服务器；关闭则停止写入。关闭简略正常请求耗时详细项目 JDK当构建描述文件未覆盖时使用的 Java 源码与字节码兼容级别。在每个本地普通项目窗口中为关联构建共享同一个 JDT LS 进程，其他项目窗口使用独立进程。仅用于运行 jdtls；项目本身保留其项目 JDK。留空时优先使用已安装的兼容 JDK。传递给运行 jdtls 的 JVM 参数（java.jdt.ls.vmargs），例如 -Xmx4g。在目标中运行默认运行目标本机供 Intelephense 额外索引类与函数的项目外目录。支持绝对路径或相对项目路径。在默认存根之外额外加载的 Intelephense 存根集，例如 wordpress。composer.json 中的每个 ext-* 会自动添加其存根。PHPStan保存文件时 vendor/bin/phpstan 使用的配置文件。留空将使用项目根目录中的 phpstan.neon、phpstan.neon.dist 或 phpstan.dist.neon。Node.jsNode 解释器运行 npm 脚本和基于 Node 的语言服务器（vtsls、eslint、pyright 等）。通过行号装订线和编辑器的运行操作执行 JavaScript 和 TypeScript 文件。用于从 package.json 脚本检测到的 npm 运行配置。当前使用的 SDKSDK 路径已安装的 SDKXcode本项目使用的 Xcode 工具链：sourcekit-lsp、xcodebuild、simctl、lldb-dap 和终端将以 DEVELOPER_DIR 使用它。其标准库和 build.zig.zon 包将显示在外部库中的 Zig 工具链。ZLS 须与此 Zig 版本匹配。外部 Linter外部工具保存时运行外部 LinterRustfmt需要配置全部安装其他工具获取更多主题…在 Windows 和 Linux 上显示 macOS 快捷键，在 macOS 上显示 Windows/Linux 快捷键。JavaScript 和 TypeScript 类型密码IDE 用于响应 git HTTPS 提示的凭据，存储在应用自身密钥库中（非 git 的 credential.helper）。被拒绝的凭据会自动忘记。没有已保存的 Git 凭据。忘记账号GitHub 账号当前活动的 GitHub CLI 账号登录…安装 GitHub CLI手动下载…安装 GitHub CLI（gh）以在多个 GitHub 账号之间切换。将此账号的 GH_TOKEN 传递给在本项目中启动的进程（终端、Git 和运行配置）。使用 GitHub CLI 的当前活动账号，不在项目环境中设置 GH_TOKEN。拉取请求启用交互模式允许 Subversion 命令在需要时提示输入凭据和确认。缓存变量显示高级变量暂无缓存变量。点击 + 添加变量或运行 CMake 配置。名称值WSLWSL 发行版WSL 中的项目文件夹留空将使用项目在 /mnt 下的路径，例如 /mnt/c/work/app。PHP 解释器来自 ~/.ssh/configNetBeans (macOS)NetBeans (Windows 与 Linux)在终端中运行 gh auth login 以登录 GitHub。已打开 GitHub CLI 安装说明。安装完成后重新打开设置或点击“登录…”。输入 SSH 主机上的远程目录路径（例如 /home/user/project）。无效的 WSL 发行版名称。无效的 CMake 变量名。添加到收藏夹从收藏夹中移除签出标签或修订分支、标签或提交哈希找不到该修订修订传入和传出的提交传入的提交传出的提交此分支没有上游分支。推送后再与远程分支比较。在 Git 日志中打开正在获取…修正提交修正提交修正并推送…选择要修订的提交修订最近一次提交提交消息历史记录最近的提交消息没有最近的提交消息预览差异作者:姓名 <邮箱>；留空则使用已配置的 Git 用户请使用姓名 <邮箱> 格式。留空则保留原作者。作者日期留空则使用当前日期和时间。留空则保留原作者日期。请输入有效的作者日期（例如 YYYY-MM-DD HH:MM:SS 或 ISO-8601）。作者不能包含换行符或控制字符。清除作者日期作者编辑提交作者运行测试测试运行配置测试针对当前工作树运行。选择配置请选择测试运行配置，或取消勾选“运行测试”。所选测试运行配置已不存在。请选择其他配置，或取消勾选“运行测试”。提交前检查后没有可提交的更改。运行 Git 钩子提交检查已修改 1 个文件的提交已修正提交提交失败未定义 Git 用户名名称:电子邮箱:全局设置属性设置并提交设置并修正提交请输入 Git 的名称和电子邮箱电子邮箱地址必须包含 '@' 符号强制 (with lease)全部当前分支要推送的标签显示所有提交新建提交详细信息关闭差异按目录分组一切都是最新的推送失败推送被拒绝VCS 操作弹窗…VCS 操作创建 Git 仓库…已创建 Git 仓库此项目已是 Git 仓库添加到 VCS添加已添加到 VCS添加到 .gitignore.gitignore.git/info/exclude显示储藏复制分支名称与分支比较…与分支或修订版比较…显示选区历史回滚…要回滚的文件未选择文件删除已添加文件的本地副本已回滚 1 个文件没有可回滚的本地更改提交目录…跳转到源码修正提交显示提交消息历史记录创建拉取请求…检出拉取请求…在 GitHub 上打开此仓库未找到 GitHub 远程地址分支用户日期路径全部清除筛选选择…按作者名称或邮箱筛选提交输入相对文件或目录路径（每行一个）最近 24 小时最近 7 天最近 30 天最近一年自定义范围…起始日期 (YYYY-MM-DD)截止日期 (YYYY-MM-DD)区分大小写正则表达式转到哈希 / 分支 / 标签…输入提交哈希、分支或标签图谱选项视图选项按提交日期排序按拓扑排序按作者日期排序仅第一父提交隐藏合并提交紧凑引用视图引用显示在左侧显示标签名称显示列标题显示作者列显示日期列显示哈希列显示提交详情显示差异预览高亮我的提交高亮合并提交提交作者日期哈希新建分支…编辑提交消息…编辑提交消息已更新提交消息撤销提交…修正合并 (Fixup)压缩提交 (Squash)…压缩提交已合并提交推送到此提交为止…与本地比较复制提交主题切换提交书签已加书签的提交转到子提交转到父提交聚焦日志文本筛选框刷新 Git 日志还原选定更改从此修订获取复制路径提交作者提交者日期父提交分支关闭差异预览选择一个更改的文件以预览差异创建分支…从储藏创建分支清空所有储藏…删除此仓库中的所有储藏？此操作无法撤销。已清空所有储藏储藏的文件选择一个储藏以查看其文件调整储藏视图大小上一个文件下一个文件空白字符选项不忽略忽略所有空白忽略空白更改忽略空行语法高亮高亮单词差异折叠未更改区域还原差异块在独立窗口中打开在编辑器标签页中打开下一处更改上一处更改此文件中没有 Git 更改新增修改删除新增的行修改的行删除的行已暂存未暂存部分暂存Git 更改回滚复制旧文本注解此修订在 Git 日志中显示提交颜色按提交顺序姓名格式首字母缩写姓名全名忽略空白检测文件内的行移动检测跨文件的行移动文件修订历史文件历史中没有匹配的提交。您仍可在上方输入任意 Git 修订。提交预览选择一个提交以预览其更改。调整交互式变基预览大小断点行断点方法断点字段监视断点添加断点方法断点字段监视断点监视字段移除字段监视断点已启用启用断点禁用断点方法或函数例如 main.compute 或 Service.handle方法进入方法退出字段或表达式例如 user.balance 或 count字段访问字段修改命中次数可选命中次数表达式日志消息可选日志消息表达式已验证未验证当前调试适配器不支持方法断点。当前调试适配器不支持字段监视断点。选择一个断点以编辑其属性，或点击 + 添加方法断点或字段监视断点。添加方法退出（DAP 暂不支持）分析依赖依赖分析器打开 Maven 或 Gradle 项目以分析依赖。全部模块模块作用域全部作用域仅显示冲突列表视图树形视图筛选依赖…刷新依赖自上次依赖分析以来，构建文件已更改。重新分析项目处于受限模式，当前仅显示构建文件声明。信任项目后可解析传递依赖。依赖引用位置正在分析依赖…没有匹配的依赖。选择一个依赖以查看其引用链。未找到所选依赖的引用路径。冲突因重复而省略因循环依赖而省略转到构建文件转到 POM复制坐标排除依赖排除依赖调整依赖分析器面板大小添加服务运行配置类型…添加运行配置…Docker 连接Tomcat 服务器HTTP 请求编辑配置视图选项按类型分组显示仪表板隐藏已停止的服务筛选服务筛选服务…全部展开全部折叠从“服务”中移除“服务”中可用的配置选择由“服务”工具窗口管理和启动的运行配置类型。仪表板全部启动全部停止控制台获取线程转储正在捕获线程转储…此进程不支持线程转储。正常退出强制停止上一个堆栈跟踪下一个堆栈跟踪HTTP 请求暂无服务。点击 + 添加服务或运行配置类型。在“调试”工具窗口中打开调试中复制基础 URL正在停止…调整服务面板大小服务树启动/停止所选配置“服务”中可用的配置在“服务”工具窗口而非“运行”工具窗口中管理的运行配置类型。Bean运行状况映射环境启动 Spring Boot 应用后可在此查看实时 Actuator 数据。Spring Boot Actuator 端点不可用请添加 spring-boot-starter-actuator 并在 application.properties 中暴露端点以查看实时运行状态。复制配置片段已复制重试正在加载 Actuator 数据…筛选 Bean…显示库 Bean没有匹配的 Bean。选择一个 Bean 查看其类型、依赖项与注入目标。类型作用域来源别名依赖项被注入到自动刷新 (5秒)组件明细未报告健康组件。筛选映射…显示框架映射没有匹配的请求映射。实时 Actuator 映射不可用，当前显示静态源码端点。处理器响应类型请求类型复制完整 URL跳转到源码筛选属性…活动配置文件默认配置文件default属性值来源没有匹配的环境属性。敏感值已自动脱敏显示。性能收起性能面板展开性能面板暂停采样继续采样启动服务后可在此监控实时 CPU、内存和线程指标。正在采集实时样本…CPU 使用率内存线程数堆内存常驻内存 (RSS)当前会话无法采集进程指标。端点转到 URL 映射…在端点中显示查找用法搜索端点或 URL…容器镜像卷网络日志属性环境变量端口绑定统计容器 ID镜像状态创建时间挂载点网络端口未找到本地 Docker 镜像。未找到本地 Docker 卷。未找到本地 Docker 网络。此容器未发布端口绑定。此容器未报告环境变量。正在检查容器信息…Compose 服务栈全部重启网络 I/O磁盘 I/O进程数启动容器以查看实时 Docker 统计信息。重新发送请求打开源文件复制为 cURL清空历史记录服务器部署配置上下文路径配置部署到 CATALINA_HOME/webapps 的 WAR 构件和上下文路径。当前合并自父提交包含此提交的分支:定位当前分支切换收藏打开新的日志标签页提交排序方式压缩中间目录显示相对于第一父提交的更改正在加载更多提交…此合并提交无冲突更改（--cc）。可在视图选项中开启“显示相对于第一父提交的更改”查看合入分支的文件。定位当前服务尚未配置 Tomcat 服务器。点击 + 添加 Tomcat 服务器。新建标签页导出控制台输出…",
-	[]uint16{
-		6, 6, 6, 12, 15, 30, 15, 9, 10, 6, 15, 24, 15, 12, 31, 24,
-		12, 18, 9, 6, 12, 15, 28, 12, 28, 12, 12, 18, 6, 12, 22, 27,
-		21, 44, 6, 6, 36, 6, 6, 15, 21, 27, 12, 12, 15, 18, 21, 9,
-		15, 12, 18, 21, 6, 6, 6, 6, 54, 15, 6, 12, 15, 9, 9, 12,
-		12, 37, 66, 15, 33, 69, 42, 21, 27, 33, 12, 6, 9, 23, 121, 6,
-		16, 24, 12, 12, 9, 15, 24, 15, 24, 33, 33, 15, 6, 17, 12, 12,
-		12, 12, 12, 12, 15, 57, 21, 12, 18, 27, 18, 30, 27, 6, 15, 15,
-		15, 18, 12, 12, 9, 9, 9, 21, 6, 36, 12, 21, 9, 6, 6, 6,
-		6, 9, 10, 16, 15, 9, 18, 15, 21, 21, 18, 40, 12, 33, 18, 6,
-		9, 9, 9, 12, 6, 6, 6, 12, 18, 18, 36, 24, 18, 24, 30, 6,
-		9, 12, 12, 6, 6, 6, 6, 12, 12, 30, 30, 27, 33, 12, 6, 24,
-		12, 15, 12, 24, 48, 24, 9, 81, 111, 33, 57, 18, 12, 18, 24, 12,
-		18, 33, 18, 12, 12, 18, 12, 24, 21, 24, 9, 12, 15, 12, 12, 12,
-		12, 12, 18, 27, 30, 24, 18, 18, 30, 27, 6, 12, 6, 12, 24, 24,
-		39, 51, 6, 9, 9, 12, 12, 21, 6, 6, 14, 14, 12, 16, 16, 12,
-		12, 12, 6, 18, 15, 3, 21, 33, 21, 21, 15, 6, 42, 18, 21, 36,
-		19, 33, 18, 15, 33, 27, 12, 21, 12, 15, 24, 30, 33, 33, 15, 15,
-		24, 27, 12, 12, 21, 51, 18, 36, 18, 12, 24, 24, 9, 6, 15, 9,
-		6, 12, 40, 18, 24, 27, 21, 30, 39, 12, 9, 50, 31, 60, 18, 24,
-		71, 42, 33, 43, 134, 24, 5, 12, 24, 24, 24, 24, 24, 3, 9, 15,
-		42, 15, 24, 90, 6, 6, 18, 18, 21, 24, 15, 24, 12, 6, 9, 15,
-		6, 6, 15, 30, 12, 18, 18, 9, 12, 9, 9, 27, 6, 45, 61, 105,
-		15, 18, 6, 12, 9, 18, 15, 12, 15, 12, 18, 12, 9, 42, 18, 12,
-		15, 6, 9, 18, 82, 27, 18, 12, 54, 21, 21, 24, 24, 12, 15, 12,
-		21, 21, 24, 27, 18, 12, 18, 24, 24, 15, 21, 21, 27, 27, 12, 19,
-		12, 12, 18, 33, 21, 21, 33, 15, 21, 30, 24, 24, 21, 21, 24, 12,
-		9, 33, 24, 15, 15, 21, 12, 6, 6, 6, 6, 30, 15, 6, 6, 12,
-		27, 21, 15, 15, 12, 12, 12, 12, 12, 18, 18, 15, 15, 15, 9, 12,
-		11, 6, 15, 9, 48, 9, 9, 13, 6, 12, 17, 21, 45, 27, 39, 30,
-		6, 21, 18, 12, 17, 12, 6, 6, 12, 6, 15, 3, 6, 38, 9, 9,
-		24, 27, 12, 51, 9, 15, 30, 12, 21, 33, 21, 15, 27, 33, 12, 6,
-		21, 20, 82, 12, 19, 50, 22, 6, 6, 9, 12, 21, 6, 9, 9, 15,
-		39, 30, 6, 12, 9, 12, 34, 27, 12, 60, 3, 9, 10, 6, 6, 6,
-		6, 6, 15, 6, 9, 12, 15, 14, 15, 6, 9, 9, 33, 12, 18, 63,
-		24, 6, 12, 6, 6, 15, 18, 15, 6, 12, 12, 18, 39, 15, 15, 15,
-		12, 6, 23, 6, 18, 21, 26, 62, 12, 6, 17, 18, 12, 21, 15, 12,
-		18, 15, 51, 6, 24, 12, 12, 18, 12, 9, 9, 12, 9, 18, 12, 21,
-		12, 12, 9, 9, 18, 12, 12, 6, 12, 18, 27, 36, 18, 30, 30, 6,
-		27, 42, 18, 12, 9, 16, 63, 12, 63, 12, 72, 9, 48, 15, 6, 15,
-		12, 12, 9, 12, 24, 18, 6, 24, 141, 12, 18, 22, 20, 21, 12, 23,
-		9, 12, 18, 15, 21, 15, 15, 15, 48, 39, 6, 6, 21, 12, 6, 15,
-		18, 18, 21, 6, 99, 81, 39, 36, 39, 42, 18, 6, 12, 15, 21, 6,
-		15, 24, 12, 12, 12, 12, 51, 18, 12, 15, 12, 12, 15, 6, 12, 12,
-		9, 9, 18, 23, 24, 18, 18, 9, 78, 48, 12, 12, 6, 6, 15, 15,
-		30, 27, 30, 18, 18, 12, 27, 24, 27, 27, 18, 11, 24, 6, 12, 18,
-		18, 63, 12, 12, 45, 6, 63, 18, 21, 21, 12, 27, 30, 6, 39, 9,
-		6, 18, 12, 12, 12, 20, 12, 24, 48, 15, 24, 30, 9, 6, 27, 12,
-		12, 24, 12, 12, 33, 63, 66, 42, 6, 12, 15, 6, 6, 24, 24, 6,
-		6, 9, 9, 12, 18, 12, 27, 15, 12, 12, 12, 12, 12, 12, 12, 12,
-		18, 18, 35, 39, 42, 19, 19, 33, 30, 42, 42, 42, 21, 21, 24, 15,
-		16, 12, 18, 12, 6, 3, 18, 21, 18, 21, 18, 24, 22, 55, 6, 15,
-		18, 9, 6, 66, 6, 6, 15, 12, 12, 15, 33, 39, 45, 60, 12, 15,
-		9, 12, 6, 12, 12, 12, 24, 12, 15, 36, 39, 27, 12, 15, 24, 21,
-		12, 66, 18, 18, 15, 12, 18, 21, 12, 18, 18, 12, 12, 18, 45, 33,
-		24, 21, 14, 33, 10, 6, 12, 15, 15, 9, 12, 9, 12, 54, 51, 63,
-		57, 87, 57, 12, 6, 39, 12, 51, 6, 21, 13, 12, 18, 6, 42, 39,
-		39, 15, 6, 3, 6, 18, 27, 27, 51, 60, 60, 12, 24, 3, 15, 15,
-		12, 12, 9, 9, 57, 36, 90, 25, 12, 6, 75, 21, 60, 9, 20, 13,
-		12, 45, 30, 11, 12, 12, 6, 12, 27, 18, 18, 24, 12, 6, 15, 15,
-		15, 15, 11, 12, 15, 27, 15, 6, 12, 6, 6, 19, 18, 24, 158, 45,
-		57, 48, 75, 2, 12, 93, 18, 12, 15, 15, 6, 39, 54, 18, 92, 6,
-		12, 6, 6, 12, 6, 6, 6, 6, 17, 36, 24, 24, 54, 30, 18, 51,
-		15, 30, 22, 20, 6, 6, 37, 35, 27, 101, 12, 18, 24, 30, 24, 18,
-		30, 21, 21, 15, 27, 15, 33, 12, 12, 11, 12, 48, 24, 11, 11, 3,
-		6, 12, 39, 27, 105, 12, 18, 6, 21, 18, 24, 27, 21, 24, 12, 11,
-		39, 39, 24, 11, 17, 21, 12, 6, 15, 15, 12, 15, 12, 18, 18, 15,
-		24, 24, 12, 18, 18, 24, 42, 24, 15, 54, 27, 6, 15, 12, 33, 33,
-		15, 12, 27, 9, 12, 18, 12, 15, 18, 12, 36, 24, 9, 24, 87, 24,
-		63, 15, 5, 12, 40, 12, 6, 12, 9, 15, 12, 39, 12, 12, 71, 12,
-		18, 15, 19, 19, 46, 6, 22, 9, 64, 29, 15, 33, 6, 10, 16, 16,
-		42, 49, 14, 12, 16, 19, 23, 10, 10, 86, 20, 5, 6, 24, 102, 9,
-		6, 131, 138, 6, 15, 44, 22, 93, 18, 18, 25, 61, 12, 55, 18, 35,
-		17, 20, 27, 65, 9, 3, 16, 20, 79, 18, 15, 120, 29, 112, 22, 41,
-		29, 49, 9, 30, 6, 33, 30, 33, 7, 24, 120, 6, 6, 6, 10, 45,
-		126, 7, 18, 111, 6, 36, 63, 45, 15, 6, 93, 5, 19, 56, 24, 24,
-		6, 33, 115, 12, 27, 36, 136, 15, 69, 36, 51, 33, 30, 12, 21, 112,
-		16, 33, 13, 57, 13, 36, 45, 40, 33, 99, 37, 153, 9, 9, 6, 30,
-		18, 36, 15, 51, 6, 12, 60, 39, 54, 15, 15, 24, 15, 6, 12, 27,
-		71, 6, 6, 6, 6, 6, 6, 6, 6, 6, 9, 12, 12, 40, 12, 81,
-		27, 27, 29, 12, 19, 10, 7, 43, 98, 12, 18, 12, 6, 16, 16, 21,
-		22, 12, 18, 12, 6, 12, 6, 18, 15, 42, 21, 21, 27, 18, 18, 33,
-		9, 9, 18, 6, 18, 6, 63, 24, 18, 6, 15, 43, 15, 27, 21, 12,
-		24, 11, 18, 18, 15, 15, 21, 18, 24, 24, 24, 18, 39, 18, 24, 60,
-		21, 21, 12, 12, 30, 6, 9, 12, 6, 12, 10, 32, 35, 54, 64, 60,
-		15, 21, 21, 30, 41, 18, 18, 6, 18, 29, 12, 6, 15, 12, 12, 12,
-		12, 24, 9, 27, 15, 9, 24, 6, 6, 12, 15, 18, 24, 12, 12, 12,
-		9, 12, 6, 12, 12, 15, 12, 12, 18, 15, 18, 6, 39, 25, 9, 15,
-		6, 9, 27, 21, 12, 15, 12, 12, 6, 15, 6, 12, 15, 15, 15, 36,
-		21, 12, 12, 6, 12, 12, 18, 12, 12, 12, 21, 18, 51, 24, 9, 6,
-		18, 21, 9, 36, 15, 25, 18, 12, 12, 18, 9, 9, 24, 24, 15, 15,
-		15, 45, 21, 72, 40, 6, 7, 10, 6, 16, 12, 30, 39, 42, 6, 12,
-		12, 9, 21, 21, 15, 9, 12, 18, 60, 21, 27, 12, 6, 12, 27, 30,
-		15, 21, 21, 19, 12, 18, 18, 12, 9, 6, 35, 35, 6, 9, 9, 12,
-		3, 6, 13, 14, 13, 10, 11, 11, 7, 9, 5, 15, 6, 5, 16, 17,
-		5, 17, 3, 25, 7, 6, 6, 29, 6, 4, 5, 17, 4, 12, 11, 16,
-		15, 6, 9, 60, 30, 45, 6, 6, 15, 15, 15, 6, 48, 77, 15, 12,
-		12, 18, 15, 18, 6, 6, 21, 6, 12, 48, 27, 30, 9, 37, 21, 87,
-		9, 18, 15, 43, 52, 137, 12, 18, 18, 18, 18, 39, 18, 3, 6, 14,
-		6, 6, 10, 16, 30, 27, 42, 13, 6, 14, 6, 15, 15, 12, 71, 9,
-		16, 17, 20, 30, 12, 45, 69, 66, 69, 48, 53, 43, 63, 38, 6, 6,
-		15, 21, 6, 6, 6, 12, 42, 42, 9, 12, 6, 6, 4, 3, 4, 27,
-		10, 6, 6, 15, 9, 17, 6, 6, 6, 6, 12, 12, 12, 12, 10, 12,
-		12, 15, 21, 48, 6, 21, 6, 45, 21, 24, 12, 12, 12, 27, 12, 21,
-		21, 21, 15, 18, 12, 30, 15, 15, 6, 12, 15, 15, 18, 6, 15, 12,
-		9, 18, 12, 12, 12, 15, 9, 6, 9, 6, 6, 18, 30, 69, 42, 32,
-		24, 39, 30, 6, 6, 6, 9, 9, 12, 12, 6, 6, 6, 6, 6, 12,
-		12, 12, 6, 39, 27, 45, 42, 6, 24, 12, 9, 12, 6, 6, 6, 9,
-		12, 15, 6, 15, 33, 12, 6, 12, 40, 9, 15, 5, 3, 33, 40, 40,
-		15, 30, 9, 15, 6, 6, 6, 27, 6, 6, 12, 6, 12, 6, 6, 6,
-		12, 30, 18, 6, 6, 14, 12, 21, 24, 33, 30, 36, 18, 24, 24, 24,
-		12, 30, 12, 64, 21, 15, 30, 12, 6, 9, 18, 18, 24, 12, 12, 21,
-		24, 6, 6, 9, 6, 12, 24, 12, 15, 18, 18, 6, 9, 15, 12, 12,
-		42, 33, 33, 21, 12, 12, 21, 28, 21, 18, 18, 18, 18, 6, 12, 12,
-		99, 18, 15, 15, 9, 6, 9, 9, 12, 15, 12, 6, 6, 6, 9, 9,
-		25, 18, 22, 3, 24, 9, 6, 18, 6, 18, 6, 21, 24, 21, 24, 18,
-		21, 18, 21, 57, 18, 24, 18, 9, 24, 30, 21, 12, 15, 18, 12, 6,
-		21, 9, 12, 6, 12, 20, 6, 12, 33, 12, 36, 121, 45, 81, 6, 34,
-		57, 12, 3, 6, 6, 18, 12, 15, 15, 12, 33, 102, 30, 18, 30, 12,
-		78, 45, 24, 15, 18, 48, 12, 30, 93, 15, 3, 3, 3, 12, 15, 36,
-		18, 12, 18, 3, 9, 12, 15, 15, 12, 18, 10, 15, 30, 152, 42, 3,
-		24, 12, 3, 9, 12, 6, 12, 15, 24, 15, 6, 12, 21, 21, 57, 12,
-		42, 18, 48, 45, 5, 17, 18, 20, 18, 7, 21, 21, 6, 15, 12, 12,
-		12, 6, 15, 9, 15, 84, 30, 9, 6, 66, 6, 18, 9, 12, 15, 6,
-		18, 9, 18, 21, 36, 32, 21, 6, 26, 6, 10, 10, 17, 12, 15, 12,
-		6, 21, 18, 12, 21, 6, 6, 21, 20, 12, 12, 15, 26, 27, 27, 35,
-		12, 3, 9, 6, 12, 15, 15, 10, 16, 38, 29, 6, 6, 6, 43, 9,
-		18, 6, 12, 12, 9, 32, 35, 17, 17, 17, 12, 18, 12, 15, 91, 21,
-		15, 114, 126, 12, 12, 12, 3, 12, 10, 59, 72, 58, 46, 46, 21, 24,
-		18, 12, 6, 6, 6, 40, 36, 12, 27, 12, 21, 12, 6, 12, 6, 25,
-		419, 12, 6, 6, 6, 6, 6, 12, 39, 6, 6, 6, 6, 6, 12, 12,
-		12, 12, 21, 27, 169, 3, 18, 24, 72, 21, 6, 63, 30, 27, 24, 15,
-		27, 24, 36, 51, 15, 12, 30, 30, 27, 30, 15, 12, 6, 6, 3, 57,
-		36, 33, 18, 81, 15, 6, 12, 6, 18, 60, 9, 6, 6, 21, 12, 12,
-		6, 24, 83, 12, 9, 12, 21, 27, 12, 6, 24, 12, 18, 15, 18, 27,
-		6, 63, 12, 33, 12, 52, 19, 6, 18, 51, 6, 6, 6, 27, 12, 12,
-		39, 41, 18, 15, 9, 9, 6, 9, 36, 42, 36, 45, 21, 24, 24, 69,
-		33, 54, 24, 42, 27, 93, 21, 9, 12, 3, 6, 12, 6, 12, 6, 6,
-		6, 12, 6, 6, 6, 6, 6, 6, 6, 6, 6, 12, 24, 33, 69, 9,
-		6, 12, 6, 27, 76, 32, 12, 72, 12, 18, 24, 27, 15, 12, 219, 12,
-		21, 18, 6, 12, 27, 30, 24, 30, 24, 30, 12, 9, 105, 27, 6, 12,
-		6, 15, 18, 6, 12, 9, 22, 17, 18, 12, 15, 39, 69, 26, 57, 12,
-		21, 21, 21, 18, 15, 15, 6, 12, 24, 33, 25, 5, 7, 2, 8, 4,
-		4, 4, 3, 5, 10, 10, 4, 3, 6, 4, 4, 10, 6, 12, 18, 9,
-		16, 18, 12, 15, 6, 18, 18, 6, 30, 12, 57, 9, 9, 6, 6, 9,
-		15, 12, 9, 12, 6, 6, 12, 12, 21, 6, 6, 6, 30, 96, 18, 84,
-		21, 12, 45, 12, 6, 27, 18, 18, 18, 6, 6, 12, 72, 12, 6, 6,
-		6, 21, 21, 21, 6, 18, 6, 6, 6, 18, 18, 30, 6, 21, 21, 15,
-		102, 12, 18, 6, 6, 6, 21, 12, 12, 15, 12, 45, 33, 12, 24, 18,
-		27, 45, 9, 9, 6, 6, 6, 9, 6, 9, 9, 9, 18, 12, 12, 27,
-		62, 27, 57, 21, 60, 27, 27, 78, 12, 33, 12, 15, 2, 12, 9, 46,
-		40, 12, 6, 9, 9, 3, 15, 12, 6, 6, 6, 29, 18, 6, 6, 26,
-		13, 13, 13, 9, 24, 53, 82, 15, 15, 43, 18, 12, 50, 33, 15, 15,
-		12, 24, 12, 50, 12, 33, 6, 15, 48, 48, 12, 21, 15, 9, 36, 36,
-		45, 30, 84, 12, 36, 15, 12, 18, 6, 6, 52, 21, 12, 27, 18, 24,
-		27, 9, 24, 24, 12, 12, 24, 27, 24, 12, 18, 30, 15, 9, 18, 24,
-		33, 15, 12, 6, 12, 11, 15, 24, 126, 48, 27, 18, 12, 9, 9, 30,
-		84, 18, 9, 6, 15, 37, 6, 15, 18, 18, 43, 21, 7, 18, 18, 18,
-		27, 30, 50, 37, 14, 30, 36, 18, 23, 23, 21, 14, 14, 6, 12, 21,
-		12, 30, 18, 38, 12, 12, 15, 18, 36, 24, 18, 30, 8, 30, 15, 11,
-		6, 9, 15, 12, 12, 15, 9, 6, 21, 21, 21, 15, 6, 33, 33, 21,
-		6, 6, 6, 6, 6, 6, 12, 18, 6, 36, 6, 12, 12, 48, 11, 18,
-		18, 6, 6, 6, 6, 6, 21, 12, 12, 18, 21, 23, 12, 12, 15, 21,
-		18, 9, 23, 23, 17, 21, 12, 12, 9, 11, 8, 11, 18, 18, 15, 18,
-		12, 18, 17, 17, 12, 21, 39, 5, 27, 9, 6, 21, 12, 12, 21, 13,
-		17, 10, 26, 21, 21, 15, 19, 6, 18, 15, 12, 15, 24, 18, 12, 12,
-		6, 15, 9, 6, 6, 6, 6, 12, 12, 12, 12, 21, 15, 12, 24, 21,
-		24, 12, 9, 6, 24, 18, 18, 21, 6, 6, 6, 6, 6, 6, 30, 6,
-		21, 42, 12, 12, 6, 21, 6, 9, 3, 6, 6, 21, 21, 15, 12, 11,
-		11, 9, 11, 18, 25, 58, 33, 6, 12, 6, 12, 12, 6, 15, 18, 12,
-		21, 21, 12, 12, 24, 24, 12, 24, 21, 18, 9, 15, 6, 15, 60, 78,
-		33, 9, 42, 21, 18, 36, 18, 12, 21, 30, 12, 9, 6, 6, 6, 21,
-		12, 18, 18, 18, 21, 12, 30, 30, 9, 6, 24, 12, 21, 24, 9, 9,
-		18, 18, 6, 6, 18, 18, 15, 12, 15, 15, 12, 12, 12, 24, 11, 12,
-		18, 6, 6, 18, 12, 30, 12, 12, 12, 9, 21, 12, 24, 33, 18, 15,
-		10, 9, 9, 6, 6, 6, 12, 15, 9, 12, 12, 6, 6, 12, 15, 21,
-		21, 21, 15, 15, 24, 21, 21, 33, 36, 33, 42, 24, 30, 36, 42, 21,
-		19, 9, 21, 12, 21, 21, 6, 18, 9, 15, 21, 21, 24, 21, 24, 15,
-		18, 12, 6, 27, 24, 2, 2, 2, 2, 2, 2, 2, 2, 39, 48, 37,
-		36, 47, 37, 38, 39, 37, 61, 28, 51, 44, 55, 50, 39, 43, 33, 47,
-		39, 53, 64, 35, 53, 44, 45, 55, 44, 33, 48, 75, 30, 27, 51, 48,
-		7, 16, 20, 18, 82, 43, 38, 39, 48, 12, 10, 7, 93, 6, 15, 14,
-		6, 13, 1, 9, 2, 3, 11, 3, 6, 9, 15, 9, 15, 18, 12, 6,
-		9, 15, 2, 17, 3, 6, 15, 4, 48, 12, 10, 6, 5, 17, 12, 10,
-		7, 24, 4, 3, 21, 16, 5, 6, 8, 13, 5, 15, 13, 3, 61, 7,
-		9, 13, 7, 4, 15, 148, 6, 10, 19, 13, 14, 12, 5, 18, 13, 6,
-		11, 17, 14, 15, 18, 21, 17, 10, 9, 6, 19, 12, 7, 13, 13, 9,
-		10, 18, 7, 20, 12, 9, 3, 16, 3, 3, 4, 18, 4, 9, 15, 6,
-		12, 6, 6, 12, 24, 6, 18, 23, 24, 12, 30, 24, 6, 15, 21, 33,
-		42, 82, 18, 83, 12, 12, 12, 12, 84, 66, 24, 27, 12, 12, 18, 30,
-		24, 18, 9, 6, 39, 6, 6, 6, 15, 15, 30, 18, 21, 60, 78, 6,
-		15, 36, 6, 175, 10, 14, 10, 10, 12, 15, 36, 30, 130, 30, 67, 27,
-		126, 12, 228, 24, 151, 12, 96, 44, 218, 7, 373, 18, 272, 12, 118, 24,
-		211, 21, 169, 15, 167, 24, 360, 12, 431, 12, 15, 12, 13, 15, 3, 6,
-		6, 12, 18, 21, 12, 12, 12, 18, 24, 24, 24, 6, 6, 6, 12, 6,
-		6, 14, 21, 6, 6, 6, 21, 6, 9, 6, 24, 12, 12, 12, 12, 24,
-		6, 9, 3, 9, 15, 10, 10, 10, 6, 12, 12, 33, 6, 21, 52, 95,
-		15, 132, 18, 12, 48, 15, 15, 15, 9, 6, 9, 12, 15, 27, 12, 20,
-		36, 12, 12, 12, 24, 6, 6, 6, 12, 9, 33, 6, 9, 9, 18, 15,
-		24, 157, 12, 18, 29, 36, 27, 9, 9, 18, 6, 38, 30, 23, 4, 6,
-		2, 3, 4, 6, 3, 3, 15, 15, 18, 21, 12, 6, 9, 6, 21, 15,
-		24, 33, 36, 27, 24, 21, 15, 27, 21, 36, 30, 12, 15, 13, 9, 12,
-		6, 22, 12, 60, 36, 6, 72, 62, 47, 6, 9, 6, 18, 48, 60, 6,
-		42, 15, 12, 6, 6, 12, 12, 24, 15, 9, 12, 30, 9, 9, 6, 12,
-		15, 6, 18, 6, 21, 12, 26, 6, 53, 6, 6, 9, 9, 9, 12, 12,
-		18, 6, 4, 10, 12, 13, 20, 10, 60, 107, 18, 18, 15, 6, 9, 18,
-		36, 6, 17, 16, 12, 12, 6, 12, 43, 36, 15, 44, 53, 15, 27, 18,
-		25, 20, 18, 27, 30, 41, 6, 5, 68, 31, 21, 19, 19, 33, 19, 22,
-		17, 18, 30, 15, 12, 6, 9, 12, 6, 95, 32, 20, 35, 24, 21, 9,
-		6, 9, 18, 18, 20, 20, 9, 18, 7, 4, 3, 15, 27, 12, 36, 35,
-		54, 8, 5, 5, 30, 31, 21, 28, 21, 28, 12, 15, 12, 15, 48, 15,
-		4, 9, 15, 12, 56, 27, 9, 33, 71, 21, 29, 25, 52, 28, 12, 19,
-		21, 34, 25, 12, 12, 46, 21, 21, 33, 3, 9, 19, 27, 55, 26, 19,
-		27, 51, 15, 27, 62, 27, 18, 23, 4, 26, 30, 65, 29, 6, 10, 46,
-		18, 37, 65, 85, 15, 18, 18, 18, 12, 9, 12, 24, 12, 12, 12, 6,
-		6, 6, 12, 18, 12, 12, 6, 6, 6, 21, 6, 12, 12, 9, 18, 28,
-		18, 18, 15, 12, 25, 22, 30, 34, 27, 30, 30, 18, 21, 6, 6, 9,
-		6, 9, 30, 5, 9, 9, 9, 12, 24, 26, 21, 6, 69, 71, 24, 15,
-		131, 73, 9, 12, 6, 50, 24, 9, 6, 15, 12, 12, 9, 6, 6, 18,
-		51, 6, 9, 6, 6, 12, 24, 30, 20, 21, 24, 6, 9, 9, 9, 12,
-		9, 39, 15, 12, 27, 33, 21, 18, 104, 12, 54, 10, 21, 30, 15, 15,
-		15, 15, 15, 15, 18, 30, 57, 15, 12, 21, 24, 6, 6, 51, 6, 12,
-		15, 9, 6, 12, 6, 10, 12, 11, 15, 9, 15, 6, 162, 15, 12, 75,
-		9, 45, 6, 17, 15, 6, 6, 6, 6, 15, 22, 41, 6, 56, 6, 18,
-		12, 15, 6, 33, 9, 9, 6, 9, 9, 9, 6, 24, 24, 21, 6, 6,
-		6, 6, 21, 13, 9, 6, 18, 15, 16, 21, 21, 18, 90, 18, 21, 18,
-		15, 6, 6, 15, 12, 12, 24, 29, 6, 6, 6, 6, 12, 6, 6, 6,
-		6, 48, 24, 33, 111, 24, 6, 6, 29, 21, 15, 38, 12, 6, 18, 15,
-		20, 12, 5, 5, 4, 4, 6, 9, 4, 5, 12, 12, 27, 41, 36, 35,
-		9, 4, 11, 21, 20, 27, 12, 19, 9, 12, 15, 21, 12, 21, 21, 28,
-		12, 21, 33, 18, 15, 21, 17, 16, 6, 5, 7, 45, 50, 9, 12, 15,
-		35, 12, 12, 16, 21, 74, 16, 23, 12, 23, 15, 25, 23, 41, 65, 44,
-		9, 15, 9, 47, 24, 13, 16, 16, 51, 57, 6, 18, 15, 23, 17, 14,
-		23, 59, 16, 6, 21, 3, 13, 19, 25, 26, 21, 6, 16, 8, 9, 13,
-		20, 26, 21, 21, 12, 12, 12, 6, 37, 50, 24, 11, 8, 20, 44, 27,
-		21, 6, 23, 37, 23, 20, 23, 20, 33, 10, 27, 7, 27, 18, 44, 25,
-		24, 15, 27, 39, 40, 32, 3, 15, 11, 10, 31, 66, 39, 30, 26, 89,
-		19, 21, 45, 27, 35, 8, 27, 14, 37, 25, 25, 39, 75, 18, 15, 56,
-		12, 8, 5, 15, 15, 1, 12, 11, 4, 10, 39, 88, 16, 29, 31, 31,
-		31, 9, 12, 12, 29, 12, 5, 12, 15, 30, 67, 6, 12, 27, 59, 48,
-		15, 12, 12, 12, 6, 12, 15, 12, 15, 12, 6, 9, 6, 6, 6, 6,
-		12, 12, 18, 48, 36, 7, 23, 22, 32, 29, 13, 31, 21, 25, 35, 18,
-		16, 28, 16, 35, 15, 26, 22, 15, 6, 34, 16, 31, 40, 21, 34, 45,
-		16, 6, 9, 15, 36, 5, 6, 24, 27, 16, 41, 12, 10, 6, 7, 26,
-		15, 5, 15, 29, 37, 29, 28, 18, 25, 18, 6, 12, 12, 10, 10, 12,
-		12, 10, 11, 11, 18, 5, 6, 13, 6, 6, 3, 6, 15, 15, 11, 6,
-		12, 12, 12, 27, 30, 6, 12, 6, 12, 6, 12, 9, 9, 6, 12, 9,
-		6, 6, 12, 6, 12, 12, 12, 14, 34, 34, 34, 34, 29, 29, 12, 18,
-		12, 12, 18, 15, 33, 12, 10, 12, 14, 21, 21, 6, 14, 7, 6, 81,
-		10, 6, 6, 9, 12, 12, 6, 6, 9, 6, 6, 6, 6, 9, 9, 12,
-		6, 12, 12, 21, 12, 6, 30, 84, 3, 3, 6, 15, 21, 27, 42, 51,
-		9, 12, 9, 15, 96, 6, 6, 6, 6, 6, 6, 6, 11, 6, 6, 6,
-		54, 32, 28, 19, 12, 73, 12, 12, 21, 15, 12, 13, 11, 24, 15, 28,
-		55, 9, 21, 18, 27, 3, 6, 6, 12, 15, 20, 15, 9, 114, 18, 12,
-		21, 21, 21, 30, 30, 21, 21, 18, 27, 27, 15, 15, 39, 39, 15, 15,
-		15, 24, 21, 30, 18, 6, 6, 12, 27, 24, 12, 9, 27, 18, 18, 54,
-		13, 18, 117, 6, 6, 6, 20, 13, 45, 43, 21, 13, 17, 9, 12, 18,
-		14, 65, 6, 27, 6, 6, 12, 12, 15, 13, 13, 42, 45, 12, 20, 6,
-		12, 6, 21, 6, 16, 9, 20, 6, 9, 15, 12, 15, 12, 18, 14, 14,
-		15, 18, 33, 54, 12, 36, 24, 24, 12, 12, 29, 26, 12, 12, 6, 12,
-		6, 14, 18, 9, 6, 11, 11, 12, 34, 12, 6, 15, 26, 55, 20, 17,
-		71, 35, 12, 20, 60, 12, 32, 25, 12, 34, 12, 9, 27, 15, 21, 21,
-		17, 10, 12, 12, 12, 15, 33, 27, 21, 18, 43, 6, 6, 12, 12, 12,
-		10, 10, 12, 12, 6, 6, 15, 15, 54, 111, 9, 30, 12, 17, 6, 18,
-		12, 9, 15, 6, 26, 12, 12, 6, 6, 12, 33, 6, 13, 6, 9, 21,
-		12, 21, 7, 12, 27, 12, 9, 6, 20, 21, 35, 12, 17, 10, 32, 21,
-		33, 6, 58, 57, 9, 10, 36, 26, 33, 33, 51, 21, 15, 18, 15, 33,
-		26, 66, 15, 18, 16, 39, 25, 30, 24, 12, 13, 13, 48, 27, 21, 27,
-		6, 22, 29, 19, 7, 4, 6, 7, 7, 12, 33, 21, 15, 18, 24, 45,
-		18, 12, 41, 18, 6, 56, 72, 69, 9, 15, 18, 34, 65, 24, 18, 12,
-		31, 123, 19, 20, 54, 42, 19, 9, 15, 15, 52, 16, 15, 17, 19, 22,
-		12, 8, 6, 6, 12, 34, 16, 55, 23, 15, 24, 12, 15, 20, 28, 30,
-		54, 22, 19, 12, 13, 19, 23, 15, 57, 6, 18, 113, 15, 15, 10, 15,
-		18, 12, 27, 14, 27, 93, 15, 6, 6, 15, 3, 15, 15, 21, 25, 13,
-		16, 18, 33, 13, 6, 6, 12, 18, 15, 38, 15, 24, 26, 31, 19, 21,
-		26, 25, 46, 37, 25, 34, 23, 28, 26, 37, 17, 50, 27, 54, 6, 9,
-		18, 29, 9, 12, 42, 12, 10, 6, 42, 18, 18, 18, 54, 66, 39, 16,
-		16, 28, 24, 22, 21, 16, 12, 14, 12, 15, 14, 12, 29, 43, 52, 63,
-		36, 28, 33, 10, 12, 11, 11, 17, 20, 16, 12, 40, 14, 9, 9, 46,
-		12, 11, 8, 12, 24, 21, 20, 6, 18, 21, 24, 27, 15, 27, 27, 12,
-		6, 12, 9, 9, 9, 21, 6, 9, 9, 9, 9, 6, 24, 96, 15, 18,
-		133, 15, 12, 18, 51, 6, 15, 15, 12, 6, 6, 3, 3, 12, 6, 12,
-		12, 54, 33, 18, 18, 12, 82, 12, 12, 15, 15, 15, 24, 21, 12, 21,
-		12, 12, 6, 12, 6, 12, 27, 6, 21, 30, 10, 27, 9, 94, 12, 10,
-		12, 51, 18, 28, 63, 9, 18, 12, 6, 6, 6, 15, 24, 12, 6, 6,
-		6, 12, 9, 12, 18, 12, 62, 30, 10, 16, 12, 18, 12, 6, 6, 6,
-		30, 12, 81, 15, 6, 27, 9, 29, 22, 15, 12, 9, 9, 9, 12, 12,
-		9, 33, 24, 24, 36, 48, 12, 15, 16, 12, 27, 6, 6, 12, 6, 13,
-		6, 12, 31, 37, 6, 6, 13, 15, 21, 16, 10, 6, 6, 6, 9, 12,
-		24, 15, 18, 24, 24, 21, 21, 24, 27, 36, 33, 15, 66, 21, 9, 24,
-		15, 15, 9, 9, 21, 18, 27, 10, 18, 15, 6, 30, 36, 21, 24, 9,
-		12, 38, 19, 6, 6, 6, 9, 9, 9, 12, 6, 9, 9, 9, 9, 6,
-		18, 12, 6, 6, 30, 21, 21, 15, 12, 18, 33, 29, 16, 19, 10, 19,
-		6, 6, 15, 15, 9, 6, 9, 15, 27, 16, 15, 33, 9, 9, 11, 11,
-		17, 6, 12, 118, 18, 45, 36, 39, 12, 42, 54, 9, 33, 39, 18, 18,
-		67, 57, 36, 24, 18, 30, 30, 42, 123, 18, 26, 48, 27, 32, 84, 9,
-		3, 9, 9, 6, 12, 54, 51, 72, 15, 57, 12, 30, 3, 33, 102, 12,
-		146, 6, 12, 24, 18, 36, 21, 12, 30, 9, 6, 6, 6, 19, 12, 6,
-		3, 5, 8, 21, 15, 20, 21, 6, 39, 33, 93, 21, 12, 36, 30, 40,
-		36, 47, 32, 105, 45, 48, 42, 21, 15, 14, 39, 144, 18, 36, 6, 27,
-		12, 49, 120, 9, 15, 6, 6, 6, 9, 12, 5, 12, 11, 13, 9, 18,
-		9, 12, 12, 24, 6, 18, 74, 42, 82, 18, 110, 12, 10, 22, 19, 10,
-		12, 12, 12, 12, 18, 6, 30, 6, 21, 12, 15, 6, 39, 15, 42, 85,
-		21, 23, 171, 21, 15, 120, 9, 12, 33, 131, 21, 18, 12, 21, 30, 84,
-		39, 9, 6, 9, 12, 6, 6, 9, 18, 15, 18, 19, 45, 33, 33, 33,
-		44, 44, 33, 12, 21, 6, 33, 18, 16, 12, 9, 24, 9, 12, 21, 12,
-		12, 12, 19, 20, 19, 18, 35, 17, 16, 31, 17, 23, 24, 12, 15, 11,
-		13, 6, 30, 9, 69, 15, 16, 56, 58, 56, 63, 70, 54, 27, 21, 66,
-		18, 12, 18, 12, 6, 21, 3, 25, 25, 18, 103, 24, 15, 9, 27, 24,
-		10, 6, 12, 18, 15, 3, 6, 6, 9, 3, 6, 6, 12, 6, 22, 13,
-		6, 23, 6, 39, 6, 26, 15, 19, 16, 25, 15, 9, 9, 26, 59, 21,
-		21, 18, 13, 9, 6, 12, 12, 9, 12, 12, 15, 18, 15, 12, 19, 6,
-		18, 14, 12, 11, 17, 18, 20, 12, 9, 6, 9, 12, 14, 3, 13, 15,
-		15, 6, 6, 13, 12, 27, 12, 6, 6, 12, 13, 21, 6, 12, 21, 6,
-		11, 12, 11, 35, 9, 11, 12, 12, 15, 14, 11, 12, 18, 26, 12, 14,
-		6, 12, 6, 12, 6, 12, 18, 18, 18, 6, 12, 18, 12, 12, 6, 6,
-		9, 10, 18, 12, 12, 12, 12, 21, 12, 20, 12, 12, 18, 12, 19, 21,
-		14, 6, 12, 31, 9, 19, 19, 6, 29, 10, 15, 12, 15, 18, 47, 24,
-		13, 11, 12, 10, 10, 12, 24, 10, 17, 12, 12, 17, 9, 12, 21, 15,
-		30, 15, 12, 12, 12, 28, 24, 23, 28, 18, 12, 12, 9, 3, 12, 25,
-		9, 15, 9, 6, 9, 9, 9, 15, 9, 18, 12, 12, 20, 21, 15, 15,
-		18, 9, 9, 9, 6, 13, 12, 12, 12, 6, 18, 24, 13, 12, 9, 12,
-		24, 18, 18, 21, 107, 6, 13, 20, 4, 12, 12, 12, 99, 39, 6, 3,
-		9, 15, 33, 68, 12, 18, 9, 32, 10, 10, 10, 10, 9, 72, 89, 93,
-		51, 57, 58, 45, 78, 57, 111, 9, 15, 3, 15, 12, 84, 33, 74, 12,
-		82, 22, 122, 12, 6, 15, 13, 59, 21, 73, 42, 21, 33, 6, 12, 45,
-		12, 12, 15, 18, 6, 6, 12, 3, 18, 51, 12, 112, 196, 21, 25, 6,
-		214, 72, 6, 95, 171, 18, 33, 32, 38, 6, 111, 80, 104, 15, 15, 18,
-		12, 12, 134, 36, 102, 118, 182, 97, 156, 91, 174, 91, 212, 85, 148, 99,
-		171, 145, 10, 6, 23, 94, 21, 6, 140, 15, 104, 6, 6, 6, 12, 6,
-		10, 81, 122, 104, 79, 18, 18, 6, 104, 141, 7, 153, 7, 14, 87, 90,
-		61, 19, 10, 16, 5, 126, 110, 13, 12, 28, 7, 12, 12, 12, 21, 96,
-		32, 6, 152, 32, 6, 6, 13, 33, 9, 17, 15, 66, 101, 81, 12, 18,
-		66, 12, 18, 67, 6, 3, 3, 13, 25, 70, 13, 20, 16, 28, 52, 96,
-		75, 32, 28, 18, 21, 21, 30, 18, 6, 24, 15, 15, 66, 23, 15, 12,
-		12, 18, 24, 24, 24, 21, 27, 12, 7, 56, 61, 12, 39, 33, 78, 45,
-		18, 6, 18, 12, 18, 36, 12, 66, 99, 45, 17, 12, 30, 15, 12, 23,
-		7, 13, 18, 15, 21, 38, 41, 19, 6, 12, 18, 18, 6, 18, 12, 15,
-		21, 12, 15, 19, 10, 20, 20, 26, 13, 6, 16, 20, 10, 17, 12, 18,
-		18, 30, 18, 9, 18, 15, 36, 21, 30, 15, 15, 12, 30, 21, 21, 20,
-		38, 6, 6, 6, 6, 6, 12, 9, 36, 51, 16, 12, 13, 12, 18, 25,
-		25, 15, 15, 33, 36, 12, 12, 21, 15, 21, 18, 18, 18, 21, 18, 15,
-		15, 15, 15, 18, 18, 18, 18, 6, 6, 6, 6, 15, 21, 18, 21, 15,
-		20, 24, 12, 15, 27, 15, 18, 18, 21, 15, 15, 27, 17, 18, 18, 12,
-		6, 6, 9, 6, 9, 6, 18, 42, 15, 21, 21, 60, 21, 15, 36, 24,
-		15, 15, 18, 9, 18, 18, 12, 12, 18, 21, 15, 24, 30, 15, 15, 29,
-		6, 6, 6, 12, 12, 12, 9, 9, 12, 10, 6, 15, 15, 29, 6, 15,
-		12, 15, 3, 3, 6, 12, 27, 27, 18, 83, 12, 39, 33, 6, 9, 12,
-		18, 12, 12, 18, 12, 24, 9, 12, 12, 15, 38, 12, 12, 18, 29, 12,
-		12, 12, 27, 12, 27, 9, 9, 45, 51, 93, 6, 34, 12, 15, 48, 12,
-		6, 9, 15, 15, 12, 12, 15, 12, 54, 12, 102, 6, 12, 21, 24, 42,
-		39, 6, 18, 24, 18, 10, 12, 12, 12, 33, 12, 21, 21, 13, 16, 11,
-		12, 12, 15, 15, 24, 12, 15, 12, 12, 24, 30, 72, 9, 12, 12, 9,
-		18, 27, 33, 12, 12, 21, 21, 11, 60, 36, 9, 16, 15, 24, 9, 25,
-		30, 90, 4, 12, 6, 6, 68, 36, 114, 18, 9, 6, 31, 14, 14, 23,
-		63, 6, 9, 6, 6, 9, 12, 19, 6, 6, 24, 15, 18, 30, 67, 9,
-		12, 12, 16, 15, 15, 18, 18, 7, 6, 3, 6, 30, 33, 6, 18, 18,
-		12, 12, 67, 27, 13, 6, 9, 9, 18, 39, 6, 20, 18, 12, 22, 6,
-		6, 3, 6, 6, 6, 12, 12, 6, 9, 6, 6, 12, 9, 6, 6, 32,
-		29, 32, 33, 33, 27, 17, 12, 10, 10, 9, 50, 18, 15, 14, 18, 9,
-		6, 6, 15, 73, 6, 9, 9, 25, 18, 12, 27, 18, 18, 39, 27, 145,
-		18, 67, 15, 24,
-	})
+// textsZhHans are the messages without arguments in zh-Hans, one a line.
+var textsZhHans = i18n.NewTextLines(`
+项目
+行为
+外观
+排序方式
+压缩中间包
+始终选择已打开的文件
+显示根路径
+外部库
+Go Modules
+名称
+文件夹优先
+选择已打开的文件
+展开所选项
+全部折叠
+请先打开 Markdown 文件。
+Markdown 编辑器布局
+仅编辑器
+编辑器与预览
+仅预览
+并排
+上下排列
+Markdown 预览
+调整 Markdown 预览大小
+复制代码
+请聚焦 Markdown 预览。
+增大字体
+缩小字体
+重置字体大小
+全屏
+下载图片
+将图表保存为 SVG
+请先打开文本文件。
+请先打开图片。
+请先打开大文本文件或 SVG 图片。
+只读
+可写
+文件超出查看器大小限制。
+放大
+缩小
+图片查看器
+图片仍在加载。
+预览不加载远程图片
+实际大小
+适应窗口
+显示棋盘格
+作为文本打开
+十六进制查看器
+大文件
+二进制文件
+解码文本
+打开文件夹…
+此文件夹为空。
+文件
+编辑
+窗口
+帮助
+双击文件，或选中文件后按回车键打开。
+代码编辑器
+保存
+全部保存
+正在保存…
+已保存
+未保存
+继续编辑
+放弃更改
+编辑器支持 UTF-8 文本文件。
+请选择普通文件。符号链接和特殊文件无法编辑。
+权限不足。
+文件或文件夹已不存在。
+磁盘上的文件已更改。你的修改仍保留在编辑器中。
+磁盘上的文件或文件夹已更改。
+从磁盘重新加载
+从磁盘重新加载全部
+激活窗口时同步外部更改
+保存副本
+项目
+自定义
+欢迎使用 NativeIDEA
+"创建项目、从磁盘打开文件夹，或从版本控制克隆仓库。\n你也可以将文件夹拖放到此窗口。"
+插件
+IntelliJ (macOS)
+IntelliJ (Windows/Linux)
+远程开发
+按键映射
+配置…
+按键映射…
+从磁盘安装插件…
+快捷键参考
+在访达中显示日志
+在资源管理器中显示日志
+在文件管理器中显示日志
+检查更新…
+管理
+关于 NativeIDEA
+项目操作
+更多操作
+新建文件
+打开文件
+新建项目
+克隆仓库
+打开文件夹
+拖放文件夹以打开项目，或拖放文件以编辑
+在新窗口中打开
+复制路径
+在访达中显示
+在文件管理器中显示
+移除最近项目
+从最近的项目中移除…
+从最近的项目中移除
+移除
+新建分组…
+新建项目组
+重命名组…
+重命名项目组
+组名称：
+移动到组
+移除组
+LightEdit
+未命名
+该文件已打开。
+启动
+启动时重新打开上一个项目
+颜色主题
+与操作系统同步
+强调色
+蓝色
+青色
+紫色
+橙色
+无障碍
+IDE 字体
+IDE 字体大小
+所有设置…
+组操作
+新建项目组…
+打开项目…
+更改项目颜色…
+更改项目图标…
+重置项目图标
+项目图标应为 SVG 或 PNG 图像。
+项目颜色
+自定义颜色的十六进制值
+恢复默认颜色
+黄色
+橄榄色
+青蓝色
+玫瑰色
+紫罗兰色
+绿色
+打开
+视图
+工具窗口
+右侧工具窗口
+更多工具窗口
+移动“更多工具窗口”按钮
+隐藏所有工具窗口
+恢复工具窗口
+隐藏活动工具窗口
+跳转到上一个工具窗口
+隐藏
+移动到
+移到左侧
+移到右侧
+左上
+左下
+右上
+右下
+底部左侧
+底部右侧
+调整侧边工具窗口大小
+调整工具窗口分栏大小
+调整工具窗口栏大小
+调整右侧工具窗口栏大小
+项目信任
+安全
+信任并打开项目？
+信任项目
+信任文件夹
+撤销信任
+此项目已受信任。
+受限模式：项目命令和工具已禁用。
+在受限模式下预览
+不打开
+加载、运行或构建项目可能会执行其构建脚本中的恶意代码。
+如果不信任项目来源，可在受限模式下预览，项目命令和工具在此模式下无法运行。
+无法保存项目信任决定。
+信任决定保存在用户数据中，并立即生效。
+受信任的项目
+受限项目
+受信任的位置
+添加受信任的位置
+移除位置
+活动工具窗口
+请先聚焦一个工具窗口。
+工具窗口选项
+视图模式
+停靠固定
+停靠取消固定
+取消停靠
+隐藏侧边工具窗口
+最大化工具窗口
+恢复工具窗口大小
+最大化
+恢复大小
+聚焦编辑器
+调整大小
+向左拉伸
+向右拉伸
+向上拉伸
+向下拉伸
+工具窗口布局
+将当前布局另存为…
+保存当前布局中的更改
+恢复工具窗口布局
+恢复当前布局
+恢复默认布局
+重命名工具窗口布局…
+删除工具窗口布局…
+恢复
+保存更改
+删除
+布局名称
+请输入布局名称。
+已存在同名布局。
+请先保存一个工具窗口布局。
+请先恢复一个已保存的工具窗口布局。
+通知
+无通知
+时间线
+全部清除
+不再显示
+已提交 1 个文件
+外观
+主题
+Islands 浅色
+Islands 深色
+高对比度
+Solarized 浅色
+Solarized 深色
+跟随系统
+紧凑模式
+关闭项目
+关闭
+编辑器标签页
+标签页位置
+无
+标签页显示方式
+单行，标签页放不下时：
+标签页放不下时
+滚动标签页面板
+压缩标签页
+多行
+在单独的行中显示固定的标签页
+显示文件图标
+显示文件扩展名
+为不唯一的文件名显示目录
+标记已修改 (*)
+鼠标悬停时显示完整路径
+关闭按钮位置
+标签页顺序
+按字母顺序对标签页排序
+在末尾打开新标签页
+打开策略
+启用预览标签页
+关闭策略
+标签页限制
+达到标签页限制时
+优先关闭未修改的文件
+关闭最近最少使用的文件
+关闭当前标签页时，激活
+左侧标签页
+右侧标签页
+最近打开的标签页
+配置编辑器标签页…
+清除搜索
+痕迹导航
+显示痕迹导航：
+项目路径始终显示在状态栏导航栏中。
+痕迹导航位置
+为以下语言显示痕迹导航：
+代码痕迹导航
+代码折叠
+显示代码折叠轮廓
+折叠轮廓显示方式
+悬停时
+始终
+默认折叠：
+文件头
+导入
+文档注释
+简短的 Go 错误检查和 case 分支
+装订区域图标
+显示装订区域图标
+配置装订区域图标…
+运行配置和测试
+已被实现和重写的声明
+实现和重写超类型方法的方法
+颜色预览
+智能键
+Home 键将光标移动到第一个非空白字符
+插入成对括号 ()、[]、{}
+在语法表明类型开始处（泛型）也会补全 <>。
+插入成对引号
+使用“驼峰”单词
+⌥← / ⌥→ 和 ⌥⌫ 会在 camelCase 名称的驼峰处停止。
+输入引号或括号时包围所选内容
+使用 Tab 跳出右括号/引号
+在 ')' 前输入的 ';' 移到语句末尾
+在 foo(bar|) 中输入 ; 会得到 foo(bar);|。仅当光标后只剩 ) 时生效；for 语句头、字符串和注释中不生效。
+同时编辑 <tag></tag>
+Enter
+智能缩进
+插入文档注释存根
+按退格键取消缩进
+到正确的缩进位置
+到最近的缩进位置
+粘贴时重新格式化
+无
+缩进块
+缩进每一行
+粘贴到字符串字面量时转义文本
+富文本复制
+默认复制为富文本
+复制的代码粘贴到文档和邮件中时会保留编辑器的语法颜色和字体。
+复制
+粘贴
+复制为纯文本
+复制为富文本
+光标移动时高亮
+光标处元素的用法
+匹配的括号
+所选文本的匹配项
+快速文档
+文档
+无文档
+未找到文档
+后退
+前进
+编辑源代码
+在文档工具窗口中显示
+层次结构
+调用层次结构
+类型层次结构
+调用方
+被调用方
+父类型
+子类型
+正在加载层次结构…
+刷新
+此符号没有可用的层次结构信息。
+请求期间 Go 文件发生变化。请刷新层次结构。
+在符号上使用调用层次结构 (⌃⌥H) 或类型层次结构 (⌃H)，在此查看其层次结构
+没有条目。
+层次结构操作
+递归
+分析代码
+重复项
+查找重复项…
+查找重复项
+整个项目
+模块或目录
+当前文件
+未提交的文件
+最小大小
+个标记
+匿名化变量、字段、方法和类型
+匿名化字面量
+重复项组
+正在分析…
+停止
+已停止
+未找到重复项
+运行“代码 › 分析代码 › 查找重复项…”以查找复制的代码
+悬停时显示快速文档
+工具提示延迟
+错误高亮
+“下一个错误”操作仅转到高优先级问题
+下一个高亮错误
+上一个高亮错误
+此文件中没有问题
+调整编辑器组大小
+向右拆分
+标签页操作
+向下拆分
+拆分并向右移动
+拆分并向下移动
+移至另一编辑器组
+在另一编辑器组打开
+更改拆分方向
+取消拆分
+取消所有拆分
+转到下一拆分窗格
+转到上一拆分窗格
+关闭标签页
+关闭其他标签页
+关闭所有标签页
+关闭未修改的标签页
+关闭所有只读标签页
+添加书签
+更多运行/调试
+打开方式
+项目视图
+重命名文件…
+关闭所有未固定的标签页
+关闭左侧标签页
+关闭右侧标签页
+重新打开已关闭的标签页
+固定标签页
+取消固定标签页
+固定或取消固定标签页
+选择下一个标签页
+选择上一个标签页
+启用预览标签页
+保持标签页打开
+复制路径或引用…
+绝对路径
+文件名
+相对于内容根目录的路径
+展开或折叠文件夹
+正在加载…
+最近的项目
+没有匹配的项目
+搜索项目
+混合
+导航
+后退
+前进
+此方向没有导航记录。
+查找操作…
+查找
+书签
+切换书签
+切换带助记键的书签
+显示全部书签…
+下一个书签
+上一个书签
+没有书签
+移除书签
+最近文件
+最近位置
+筛选书签
+筛选最近文件
+筛选最近位置
+仅显示更改
+新建项目…
+克隆仓库…
+空项目
+静态网站
+Ruby 语言
+搜索
+搜索生成器
+生成器
+一个空文件夹，之后自行添加文件。
+名称：
+位置：
+模块路径:
+自动
+项目位置
+创建 Git 仓库
+请输入项目名称
+名称包含文件夹名称不允许的字符
+请输入绝对目录路径
+已存在同名文件或非空文件夹
+调整新建项目窗口大小
+输出
+准备项目文件夹
+运行 go mod init
+写入文件
+创建 Git 仓库
+仓库地址
+创建
+克隆
+克隆仓库
+GitHub
+版本控制：
+Git
+URL：
+https://github.com/user/repository.git
+目录：
+浏览…
+选择克隆目标目录
+最近使用的仓库地址
+克隆深度
+浅克隆，仅保留最近提交记录，数量为
+个提交
+正在克隆…
+调整克隆仓库窗口大小
+克隆来源
+请输入仓库地址
+仓库地址中不能包含空格
+无效的仓库地址
+请选择目录
+请输入绝对目录路径
+请输入大于零的提交数量
+搜索仓库
+仓库
+正在加载仓库…
+未安装 GitHub CLI
+GitHub 仓库列表由 gh 命令行工具提供。安装后运行 gh auth login。
+安装 gh…
+尚未登录 GitHub
+请在终端运行 gh auth login，然后重试。
+无法连接到 GitHub
+重试
+复刻
+已归档
+没有仓库
+没有匹配的仓库
+新建
+文件…
+目录…
+移到废纸篓
+请在项目中选择文件或目录。
+已有同名文件或目录。
+重构
+重命名…
+重命名
+重命名为
+请输入不同的 Go 标识符。
+没有可撤销的重构。
+撤销重构
+预览后文件已更改。请重新查看重命名预览。
+Git
+分支…
+Git 分支
+分支
+最近
+本地
+远程
+标签
+新建标签…
+标签
+仓库：
+选择仓库
+当前分支：
+分离的 HEAD
+标签名称：
+强制
+提交：
+消息：
+填写消息可创建附注标签
+创建标签
+标签名称无效
+标签已更改。请检查标签并重新确认强制更新。
+输入新标签名称：
+创建
+推送标签
+删除
+恢复
+从远程删除
+从各远程删除
+复制版本号
+拣选
+还原提交
+拣选失败
+还原提交失败
+合并提交需要指定主线父提交
+新建分支…
+创建新分支
+新分支名称
+签出分支
+签出
+签出为分离的 HEAD
+删除
+分支名称无效
+没有匹配的分支
+正在执行 Git 操作。
+所选引用已更改。请重新打开 Git 分支后重试。
+本地更改
+日志
+显示 Git 日志
+显示文件历史
+显示历史
+与当前分支比较
+比较对象…
+比较对象
+与剪贴板比较
+来自剪贴板
+比较源已更改，请查看更新后的差异。
+差异
+折叠未更改的片段
+接受左侧
+接受右侧
+内容完全一致
+没有差异
+可编辑
+查看器
+忽略空白
+不忽略
+忽略首尾空白
+忽略空白
+忽略空白和空行
+高亮显示
+高亮单词
+高亮行
+不高亮
+使用自动换行
+同步滚动
+对齐更改
+刷新
+还原更改
+最大化编辑器
+在新窗口中显示差异
+在编辑器标签页中显示差异
+显示分支差异
+调整分支对比窗格大小
+两个版本之间没有差异
+对比
+显示与工作树的差异
+请选择要与工作树比较的版本。
+跳转到源代码
+交换两侧
+工作树
+Git 检出问题
+检出会覆盖本地更改。请先查看受影响的文件。
+智能检出
+智能检出会先暂存本地更改，并在检出后恢复。
+强制检出
+丢弃此仓库中所有已跟踪的本地更改并检出所选分支。
+不检出
+本地更改已更新，请重新查看文件。
+文本或哈希
+提交
+更改的文件
+问题导航
+问题导航
+问题 ID
+问题链接
+问题导航链接操作
+问题导航链接
+编辑
+没有问题导航链接
+Git 日志和提交详情中匹配问题 ID 正则表达式的文本会显示为链接。$0 表示整个匹配，$1 至 $9 表示捕获组。
+添加模式
+添加 JIRA 模式
+添加 YouTrack 模式
+添加 GitHub 模式
+没有匹配的提交
+加载更多
+调整 Git 日志大小
+工作树
+工作树…
+新建工作树…
+没有工作树
+在新窗口中打开
+锁定工作树
+解锁工作树
+移除工作树
+工作树已更改。请刷新列表后重试。
+请关闭工作树窗口后再移除。
+名称
+位置
+选择工作树位置
+起始引用
+检出
+创建新分支
+检出现有分支
+运行设置脚本
+设置可执行文件
+参数
+在新工作树目录中使用显式参数运行（不通过 Shell）。需要受信任的项目。
+项目处于受限模式。运行工作树设置脚本前请先信任该项目。
+请检查设置脚本的引号参数。
+正在运行工作树设置脚本…
+已创建工作树并完成设置脚本
+工作树已创建，设置脚本已取消
+未提交的更改
+储藏
+取消储藏
+储藏更改…
+取消储藏更改…
+说明
+保留暂存区
+包含未跟踪的文件
+储藏列表
+没有储藏
+显示更改
+删除储藏
+所选储藏已移动或更改。请重新选择。
+恢复到新分支
+弹出储藏
+恢复暂存区
+应用储藏
+创建分支
+解决冲突…
+冲突
+合并冲突
+冲突文件
+未解决
+已解决
+没有合并冲突
+1 个文件存在冲突
+所有冲突均已解决
+接受你的版本
+接受对方版本
+合并…
+磁盘或暂存区中的冲突已更改。重新加载以查看当前版本。
+二进制文件。请选择要保留的版本。
+你的版本
+对方版本
+结果
+基准
+上一处更改
+下一处更改
+应用左侧的非冲突更改
+应用所有非冲突更改
+应用右侧的非冲突更改
+解决简单冲突
+撤销冲突解决
+比较内容
+自动应用非冲突更改
+所有更改均已处理
+所有更改均已处理。
+保存更改并完成合并
+剩余 1 处更改
+1 处冲突
+调整合并窗格大小
+应用
+忽略更改
+未解决的更改
+标记为已解决
+合并结果已更改。要丢弃更改并采用此版本吗？
+丢弃更改
+取消合并
+退出并放弃对合并结果的更改吗？
+退出
+重新加载当前版本并丢弃对合并结果的更改吗？
+已变基的提交
+你未提交的更改
+来自储藏的更改
+撤销解决
+撤销文件的冲突解决
+已重新打开解决的冲突
+撤销
+取消储藏后存在未解决的冲突
+合并…
+合并
+要合并的分支
+选择分支
+修改选项
+合并选项
+-m（提交说明）
+合并失败
+本地更改阻止合并
+合并会覆盖这些文件中的本地更改。
+查看文件…
+合并已准备好提交
+压缩合并已准备好提交
+变基…
+变基
+从此处交互式变基…
+变基计划
+开始变基
+交互式变基已完成
+上移提交
+下移提交
+必须至少保留一个提交。
+保留列表中的第一个提交不能压入此前的提交。
+保留列表中的第一个提交不能修复到此前的提交。
+重写提交消息时必须填写消息。
+保留
+重写消息
+暂停以编辑
+压缩
+修复
+修复（替换消息）
+修复（编辑消息）
+丢弃
+上游
+新基点
+旧基点
+切换分支
+要变基的分支
+变基选项
+查看已解决的冲突…
+接受并完成
+中止合并
+继续变基
+中止变基
+跳过提交
+继续拣选
+中止拣选
+继续还原
+中止还原
+继续应用补丁
+中止应用补丁
+当前无法执行此 Git 操作。
+请先解决冲突，再继续操作。
+要跳过当前提交并继续变基吗？
+Git 操作已中止
+Git 操作已完成
+文件有未解决的合并冲突
+未解决的合并冲突标记
+接受你的版本（光标处的冲突）
+接受对方版本（光标处的冲突）
+接受两个版本（光标处的冲突）
+下一个冲突标记
+上一个冲突标记
+光标未处于冲突中
+管理远程…
+Git 远程仓库
+远程仓库
+没有远程仓库
+远程仓库
+名称
+URL
+定义远程仓库
+添加远程仓库…
+编辑远程仓库
+编辑远程仓库…
+移除远程仓库
+远程仓库名称无效
+输入远程仓库 URL
+远程仓库已更改。请查看当前名称和 URL。
+获取
+已完成获取
+获取远程分支
+拉取…
+拉取
+尚未配置远程仓库。请从 Git › 管理远程…添加。
+分支
+选项
+更新项目…
+更新项目
+更新类型
+更新类型：
+当前分支没有跟踪分支。
+将传入的更改合并到当前分支
+将当前分支变基到传入的更改之上
+更新前会搁置未提交的更改，并在之后恢复。
+不再显示
+项目已更新
+推送…
+推送提交
+推送
+强制推送
+目标分支
+远程分支
+没有要推送的提交
+设置上游
+推送标签：
+请选择要推送的本地分支。
+请输入有效的目标分支名称。
+没有匹配的远程分支
+取消操作
+正在取消…
+正在从远程获取…
+正在更新项目…
+设置上游
+未提交的更改将在拉取前暂存，并在完成后恢复。
+拉取（合并）
+拉取（变基）
+获取并审查
+查看储藏
+显示三侧差异
+已暂存（索引）
+本地版本
+保存暂存内容
+保存本地版本
+还原更改
+没有差异
+关闭暂存差异
+丢弃在暂存差异中所做的编辑吗？
+文本文件支持三侧暂存。
+调整暂存窗格大小
+重置为远程分支
+重置 HEAD…
+将当前分支重置到此处…
+Git 重置
+重置
+重置类型
+重置类型：
+目标提交：
+软重置
+混合重置
+硬重置
+保留更改
+保留工作区文件，并将差异放入暂存区。
+保留工作区文件，差异保持为未暂存。
+用目标提交替换已跟踪文件。本地更改将丢失。
+从目标提交恢复文件，同时保留本地更改。
+将当前分支重置到所选提交，并按选定模式更新工作区和暂存区。
+当前版本已更改。请核对重置选项后重试。
+版本控制
+GitHub
+打开文件时自动标记为已查看
+更改列表
+为发生冲突的拣选和还原创建更改列表
+确认
+丢弃提交前询问
+适用于 Git
+丢弃提交
+丢弃多个提交
+丢弃
+所选提交必须都位于当前分支。
+分支必须至少保留一个提交。
+请先检出分支，再丢弃提交。
+创建补丁时
+询问
+否
+显示
+在访达中显示
+在资源管理器中显示
+在文件管理器中显示
+补丁文件已创建。是否在访达中显示？
+补丁文件已创建。是否在资源管理器中显示？
+补丁文件已创建。是否在文件管理器中显示？
+不再询问
+将历史记录限制为
+行
+创建文件时
+删除文件时
+静默添加
+静默移除
+不添加
+不移除
+在项目树中突出显示包含已修改文件的目录
+在编辑器选项卡中打开差异
+关闭后，从更改、历史记录和比较打开的差异会显示在单独窗口中。
+Git 可执行文件路径
+自动检测
+测试
+请选择绝对路径，或打开受信任的项目以测试相对路径。
+递归克隆子模块
+在项目视图中显示分支以及传入和传出的提交
+控制台
+显示 Git 控制台
+Git 控制台
+全部清除
+IDE 运行的 Git 命令会显示在此处。
+选择文件以预览其更改
+1 个文件
+视图选项
+分组依据
+目录
+暂存状态
+单独显示未跟踪文件
+显示差异预览
+双击打开差异
+选择已打开的文件
+回滚更改
+回滚
+上一个差异
+下一个差异
+并排查看器
+统一查看器
+1 处差异
+自动换行
+（不存在）
+选择提交以查看更改
+分支或标签
+分支
+隐藏分支
+本地
+远程
+HEAD (当前分支)
+没有本地更改
+适用于所有项目。
+提交基于 Git 索引：通过暂存和取消暂存选择要提交的更改，而不是勾选。不使用更改列表。仅适用于非模态提交界面。
+即将提交 CRLF 行分隔符时发出警告
+在分离的 HEAD 中或变基期间提交时发出警告
+提交大于以下大小的文件时发出警告
+提交文件名可能在其他系统上引发问题的文件时发出警告
+MB
+签署提交
+默认添加 Signed-off-by 尾注。仍可在“提交选项”中针对每次提交切换。
+遇到空拣选时
+跳过提交
+创建空提交
+拣选已完成
+推送
+提交并推送时显示推送对话框
+仅在提交到受保护分支时显示推送对话框
+受保护的分支
+不允许强制推送到这些分支。使用 ; 分隔模式（支持通配符 * 和 ?）。
+更新
+更新方式
+合并
+变基
+获取标签
+自动
+同步
+始终
+从不
+遵循 Git 配置
+删除远程不存在的本地标签
+获取所有远程标签
+禁止自动获取标签
+显示差异时将储藏的更改与以下版本比较
+与文件的本地版本比较
+与父提交比较
+在同一个标签页中合并显示储藏和搁置
+储藏和搁置
+调整储藏和搁置的大小
+将文件添加到 Git
+从 Git 移除文件
+添加
+移除
+是否将以下文件添加到 Git？
+是否从 Git 移除以下文件？
+使用非模态提交界面
+关闭后，本地更改和暂存位于 Git 工具窗口的选项卡中，提交会打开对话框。
+提交更改
+提交并推送…
+调整提交选项宽度
+默认在提交中包含更改
+清除初始提交消息
+提交消息检查
+主题与正文之间留空行
+限制主题行长度
+限制正文行长度
+显示右边距
+键入到右边距时换行
+主题行长度
+主题与正文之间缺少空行
+添加空行
+提交检查
+检查 TODO
+分析代码
+报告语言服务器发现的错误和警告。
+无法分析所选代码
+1 个错误
+1 个警告
+和
+查看
+代码分析
+在新增行中查找 TODO 和 FIXME。
+提交后运行高级检查
+在本地提交后在后台运行代码分析和 TODO 检查。提交并推送会先运行这些检查。
+提交选项
+高级提交检查
+配置
+配置 TODO 筛选器
+运行提交检查
+重新运行提交检查
+正在运行提交检查…
+提交检查已通过
+无法运行提交检查
+仍然提交
+查看 TODO
+在更改的行中发现 1 个 TODO 项
+已提交的更改中有 1 个 TODO 项
+无法检查 1 个文件
+提交 TODO
+已提交的 TODO
+更新前显示选项
+调整大小
+搁置
+显示搁置区
+搁置更改…
+搁置更改
+取消搁置…
+取消搁置
+静默取消搁置
+取消搁置更改
+更改列表：
+没有已搁置的更改
+没有可搁置的更改
+静默搁置
+未提交的更改
+要搁置的文件
+要取消搁置的文件
+从搁置区移除已成功应用的文件
+删除已搁置的更改
+重命名搁置
+搁置或选定的文件已更改。请重新查看。
+调整搁置区窗格大小
+补丁
+创建补丁…
+创建补丁
+从搁置的更改创建补丁…
+以补丁形式复制到剪贴板
+应用补丁…
+应用补丁
+从剪贴板应用补丁…
+剪贴板
+补丁文件
+补丁中的文件
+补丁位置
+保存到文件
+复制到剪贴板
+补丁编码
+请选择此补丁使用的编码。
+构建、执行、部署
+编译器
+打开构建工具窗口
+自动构建和显式构建。运行或调试前置构建会在失败前保持隐藏。
+聚焦构建工具窗口
+构建窗口打开时，是否从编辑器获取键盘焦点。
+仅在出错时
+CMake
+CMake 配置
+没有 CMake 配置。点击 + 添加。
+配置设置
+名称
+构建类型
+生成器
+CMake 默认值
+CMake 参数
+包含空格的参数需要加引号。
+构建目录
+构建参数
+参数传递给 cmake --build。原生构建工具参数前使用 --。
+环境变量
+环境变量名称
+环境变量值
+配置 CMake 项目
+构建 CMake 项目
+打开 CMake 项目后即可使用此操作。
+Gradle
+Gradle 用户主目录
+~/.gradle
+设置 GRADLE_USER_HOME。留空时使用 Gradle 默认目录。
+选择 Gradle 用户主目录
+构建和运行
+使用以下工具构建和运行
+Gradle
+NativeIDEA
+Gradle 运行时
+Gradle 发行版
+优先使用项目中的 Gradle Wrapper。
+使用所选 Gradle 主目录中的 bin/gradle。
+Gradle Wrapper
+本地安装
+Gradle 主目录
+Gradle 安装目录
+选择 Gradle 主目录
+Gradle JVM
+项目 JDK
+用于运行 Gradle 任务的 JDK。运行配置中显式设置的 JAVA_HOME 优先。
+选择 JDK 主目录
+Maven
+构建
+始终更新快照版本
+每次运行 Maven 时检查远程仓库中是否存在更新的 SNAPSHOT 依赖。通过 -U 传递。
+线程数
+4、2C
+通过 -T 启用多模块并行构建。可填写数字（4）或 CPU 核心倍数（2C、2.5C）。留空时 Maven 串行运行。
+Maven 不接受此线程数。该设置将被忽略，Maven 会串行运行。请填写数字（4）或 CPU 核心倍数（2C、2.5C）。
+环境
+Maven 主目录
+Maven Wrapper，否则使用 PATH 中的 mvn
+选择 Maven 主目录
+用于运行 Maven 目标和运行配置。选择主目录后将优先于项目中的 mvnw。
+用户设置文件
+~/.m2/settings.xml
+选择 Maven settings.xml
+通过 -s 传递，用于配置镜像、服务器和代理。
+本地仓库
+从 settings.xml 读取，否则使用 ~/.m2/repository
+选择本地仓库
+通过 -Dmaven.repo.local 传递。
+Toolchains 文件
+~/.m2/toolchains.xml
+选择 Maven toolchains.xml
+通过 -t 传递，用于选择 Maven toolchains 使用的 JDK。
+运行器
+JRE
+使用项目 JDK
+选择 JDK 主目录
+用于运行 Maven 的 JDK。运行配置中显式设置的 JAVA_HOME 优先。
+活动配置文件
+dev,integration
+以逗号分隔的 Maven 配置文件，通过 -P 传递。运行配置中自己的 -P 会替代此处的配置文件。
+使用 Maven Daemon（mvnd）
+使用 mvnd 执行 Maven 运行配置。此时忽略 Maven 主目录和 mvnw。需要 Java 17 或更高版本。
+Maven Daemon 主目录
+MVND_HOME，否则使用 PATH 中的 mvnd
+选择 Maven Daemon 主目录
+留空时使用 MVND_HOME 或 PATH 中的 mvnd。
+调试器
+选择调试器可执行文件
+清除
+命中断点时显示调试窗口
+在断点处聚焦应用程序
+进程终止时隐藏调试窗口
+HotSwap
+编译后重新加载类
+在构建项目、构建模块或重新编译成功后，将修改的类重新加载到运行中的 Java 调试会话。
+始终
+询问
+从不
+JavaScript
+在浏览器中调试开发服务器的页面
+调试启动 Vite、Next.js 等开发服务器的脚本时，同时在 Chrome 或 Edge 中打开其页面并附加调试器。
+Flutter
+保存时热重载
+保存正在运行的 Flutter 调试会话里的 Dart 文件时重新加载应用，文件有错误时跳过。
+断点
+允许在任意文件中设置断点
+否则只能在有调试器的语言文件中设置行断点。
+显示内嵌的“运行到光标处”按钮
+内置服务器
+端口
+内置服务器的起始回环端口（若端口已被占用则顺延尝试后续端口）。
+C/C++
+GDB 可执行文件
+需要 GDB 14 或更高版本。留空则自动查找。
+LLDB DAP 可执行文件
+留空则自动查找。
+自动
+无法在此文件中设置断点
+请在“设置 › 构建、执行、部署 › 调试器”中启用“允许在任意文件中设置断点”。
+数据视图
+按字母顺序对值排序
+程序运行时计算监视表达式
+仅适用于无需暂停即可计算的调试器（JavaScript）。带副作用的监视表达式在每次刷新时都会再次执行。
+内联显示值
+挂起时，局部变量的值会显示在使用它们的行之后。
+鼠标悬停时显示值工具提示
+挂起时悬停变量会在所选帧中计算它。
+值工具提示延迟（毫秒）
+选中代码时显示值提示
+单步执行
+不要步入库脚本
+Python：仅调试自己的代码（justMyCode）。JavaScript：跳过 node_modules 和 Node.js 内部代码。
+Python 调试器
+调试时自动附加到子进程
+兼容 Gevent
+调试使用 gevent monkey-patching 的代码时启用。
+运行/调试
+终止进程并重新运行前确认
+关闭仍在运行进程的标签页前确认
+启动进程时显示运行/调试窗口
+默认固定运行配置标签页
+已结束的固定标签页会保持打开，之后的运行会新建标签页而不是替换它。
+运行/调试进程终止等待时限
+发送配置的停止命令后，进程会在此时限内尝试退出，超时后将被中断。再次点击停止可强制结束仍未退出的进程。
+展开值
+控制台
+行为
+在控制台中使用软换行
+控制台缓冲区
+覆盖控制台循环缓冲区大小
+缓冲区大小
+达到缓冲区上限后将丢弃较早的输出。
+编码
+默认编码
+运行配置启动的进程输出所使用的解码编码。
+折叠包含以下内容的控制台行
+连续匹配的行会折叠为一个可展开的行。
+展开折叠行
+折叠这些行
+折叠与此类似的行
+添加匹配项
+移除
+日志颜色
+按级别为日志行着色
+ERROR、WARN、INFO、DEBUG 和 TRACE 行使用各自设置的颜色。
+错误
+警告
+信息
+调试
+跟踪
+红色
+黄色
+绿色
+青色
+洋红色
+文件编码
+全局编码
+用于解码项目外非 UTF-8 文件。
+项目编码
+新建文件的编码，以及无 BOM 的项目非 UTF-8 文件的解码编码。
+属性文件 (*.properties)
+属性文件的默认编码
+透明 Native-to-ASCII 转换
+创建文件
+创建 UTF-8 文件
+不带 BOM
+带 BOM
+Windows 下带 BOM，其他平台不带 BOM
+.editorconfig 中的 charset 设置优先级更高。单个文件的编码可从状态栏更改。
+文件编码
+更改文件编码
+重新加载
+转换
+添加 UTF-8 BOM
+移除 UTF-8 BOM
+文件编码设置…
+无法更改 UTF-8 BOM
+基准目录
+选择基准目录
+反转补丁
+创建
+补丁来源
+仓库
+目标更改列表
+启用暂存区
+关闭暂存区后可使用更改列表。
+新建更改列表…
+编辑更改列表…
+移至其他更改列表…
+新建更改列表
+编辑更改列表
+将更改移至其他更改列表
+名称：
+备注：
+设为活动列表
+确定
+选择更改列表
+新建
+更改列表已更新。请重新打开以编辑当前版本。
+设为活动更改列表
+删除更改列表
+删除
+提交文件…
+无法将补丁中的新文件添加到 Git
+补丁已应用
+补丁已复制到剪贴板
+补丁中没有更改
+没有更改
+没有可包含的更改
+1 个文件
+包含全部文件
+更改目录路径
+映射目录…
+选择目录…
+选择基准文件…
+移除首级目录
+移除所有前置目录
+恢复一级前置目录
+恢复所有前置目录
+重置路径映射
+多个补丁文件指向同一目标。
+需要三方合并
+无法应用到此文件
+将合并 1 个文件。冲突会在合并工具中打开。
+比较上一个文件
+比较下一个文件
+本地版本
+补丁版本
+请选择仓库内的路径。
+提交
+提交…
+显示差异
+暂存
+取消暂存
+刷新 Git
+请先选择一项 Git 更改。
+项目根目录没有 Git 仓库。
+暂存区已更改。请查看当前的暂存内容。
+已创建提交。Git 无法更新已提交文件的暂存区。
+文件或暂存区已更改。请查看更新后的差异。
+暂存此更改
+取消暂存此更改
+请输入提交说明
+请选择要提交的文件。
+请在 Git 工具窗口中暂存更改。
+已暂存的更改
+未暂存的更改
+更改
+未跟踪的文件
+调整 Git 差异预览大小
+提交说明
+调试
+切换行断点
+恢复程序
+单步跳过
+单步进入
+单步跳出
+请先暂停调试器。
+已暂停
+正在构建调试目标…
+线程和变量
+控制台
+调整调试面板大小
+栈帧
+变量
+暂停程序
+显示执行点
+运行到光标处
+强制运行到光标处
+强制步过
+强制步入
+智能步入
+重置帧
+转储线程
+更多
+未在调试
+调试会话
+调试器操作
+查看断点
+静音断点
+取消静音断点
+计算表达式
+计算表达式…
+计算
+要在选定栈帧中计算的表达式
+按 Enter 计算表达式
+表达式
+表达式历史
+结果
+已完成
+暂停时可查看变量。
+命中断点时聚焦
+调试视图
+显示所有帧
+隐藏库帧
+复制堆栈
+线程
+添加到监视
+监视
+移除监视
+控制台操作
+清空控制台
+会话已结束
+在调试控制台中计算表达式
+调试控制台输入
+移除断点
+没有断点
+构建
+构建项目
+构建模块
+重新构建项目
+构建工件
+停止构建
+正在构建
+重新构建上一次
+没有构建输出
+构建项目后，编译器消息将显示在这里
+调整构建输出大小
+已完成
+运行
+运行任意命令
+运行任意命令…
+命令行
+运行命令、配置或构建目标
+运行候选项
+Tab 补全，Enter 运行
+清除历史记录
+最近使用
+运行配置
+包可执行文件
+包脚本
+覆盖率
+运行并计算覆盖率
+导入覆盖率报告…
+覆盖率报告
+显示覆盖率
+隐藏覆盖率
+请先运行覆盖率测试或导入报告。
+没有覆盖率数据
+使用覆盖率运行配置，即可查看其测试执行了哪些行。
+从磁盘导入在 CI 中收集的报告
+条目
+行，%
+分支，%
+运行
+运行 Go 测试
+运行会话
+选择一种方式运行代码
+点击编辑器边栏中的运行图标
+在“运行”菜单中选择“运行”
+启动
+运行配置
+运行操作
+查找…
+在控制台中查找
+运行控制台输出
+滚动到底部
+软换行
+全部清除
+进程正在运行
+要停止此运行配置对应的进程并重新运行吗？
+停止并重新运行
+重新运行失败的测试
+终止进程
+停止
+重新运行
+请先运行一个配置。
+没有正在运行的进程。
+编辑配置…
+选择运行配置…
+选择调试配置…
+运行/调试配置
+搜索配置
+搜索配置类型
+搜索配置类型
+当前文件
+已固定
+最近
+按住 Shift 调试，按 F4 编辑
+按住 Shift 运行，按 F4 编辑
+测试
+Go 构建
+Go 测试
+应用程序
+Bun
+复合
+Django 测试
+Docker Compose
+Docker 镜像
+Dockerfile
+.NET 项目
+dotnet test
+Flutter
+Go 远程
+Godot
+附加到 Godot
+Gradle
+JUnit
+JAR 应用程序
+JavaScript 调试
+Maven
+附加到 Node.js
+npm
+PHP 远程调试 (Xdebug)
+PHPUnit
+程序
+Python
+Python 远程调试 (debugpy)
+pytest
+Rake
+RSpec
+远程 JVM 调试
+Ruby
+Shell 脚本
+Spring Boot
+Tomcat 服务器
+Unity 编辑器
+Docker
+服务器
+此调试配置需要 NativeIDEA 尚未提供的适配器。
+此配置只能用于调试。
+启动前请修正配置中的无效字段。
+主机
+端口
+本地根目录
+远程根目录
+可执行文件
+配置
+请至少向此复合配置添加一个配置。
+附加到 Unity 编辑器需要 Unity 调试适配器，目前尚不可用。
+添加新配置
+移除配置
+复制配置
+创建新文件夹
+新建文件夹
+移动到文件夹
+上移
+下移
+编辑配置模板…
+模板
+返回配置
+此类型的新配置将使用这些初始值。
+尚未添加运行配置。
+选择要编辑的运行配置
+未命名
+调整运行/调试配置窗口大小
+存储为项目文件
+从项目中检测到。更改将保存为用户配置，以覆盖检测到的配置。
+运行于
+默认运行目标
+本地计算机
+本地配置使用项目的 Go 工具链。
+运行目标目前支持 Go 运行和测试配置。
+SSH、Docker 和 Docker Compose 运行目标暂不支持调试。请在“运行于”中选择“本地计算机”来调试此配置。
+运行目标
+运行目标操作
+添加运行目标
+移除运行目标
+复制运行目标
+没有运行目标。点击 + 添加。
+默认运行目标
+SSH
+Docker
+Docker Compose
+名称
+类型
+SSH 配置
+SSH 配置文件
+使用主机或 OpenSSH 别名
+目标上的项目文件夹
+每次运行前上传更改的项目文件
+Docker 连接
+镜像
+Compose 文件
+服务
+容器文件夹
+发布的端口
+运行选项
+使用镜像用户运行，而不是项目文件夹所有者（Linux）
+解释器
+Python 解释器
+Node.js 解释器
+Java 可执行文件
+选择要编辑的运行目标
+目标设置
+留空以使用 Docker CLI 默认上下文。
+路径相对于项目目录。留空时使用默认 Compose 文件。
+项目会挂载到此处，工作目录也会映射到容器中。
+留空时使用服务中配置的项目挂载路径和工作目录。
+使用 Docker 端口映射，例如 8000:8000。
+额外的 docker run 或 docker compose run 选项。
+使用 OpenSSH 主机别名或 user@host。
+文件会上传到此处，工作目录也会映射到其中。
+解释器留空时使用目标 PATH。
+部署
+选项
+部署服务器
+部署服务器操作
+添加
+移除
+复制
+设为默认
+尚无部署服务器。点击 + 添加。
+选择要编辑的服务器或服务器组
+服务器
+服务器组
+名称
+类型
+SFTP
+FTP
+FTPS
+本地或已挂载文件夹
+SSH 配置
+连接
+映射
+排除的路径
+根路径
+Web 服务器 URL
+主机
+端口
+用户
+密码
+被动模式
+测试连接
+本地路径
+部署路径
+Web 路径
+添加映射
+移除映射
+部署服务器
+按名称排除项目
+自动将更改的文件上传到默认服务器
+从不
+仅在显式保存时
+始终
+删除本地文件时同时删除远程文件
+保留文件时间戳
+选择部署根文件夹
+连接成功
+上传到…
+从…下载
+与已部署内容同步…
+自动上传
+已启用自动上传
+已停用自动上传
+在浏览器中打开
+配置部署…
+浏览远程主机
+远程主机
+尚未配置部署服务器。
+正在连接…
+文件夹为空
+刷新
+全部折叠
+部署配置…
+上传文件…
+上传文件夹…
+打开
+下载到项目
+下载到…
+删除…
+新建文件夹…
+重命名…
+复制路径
+远程文件
+新建文件夹
+重命名
+名称
+文件夹
+文件
+删除
+请输入名称。
+尚未配置部署服务器。
+请先选择项目文件、文件夹、编辑器标签页或更改。
+所选路径不在部署映射范围内。
+部署服务器没有 Web URL。
+与已部署内容同步
+正在比较本地和已部署文件…
+没有需要同步的差异。
+路径
+状态
+操作
+仅本地
+仅远程
+本地较新
+远程较新
+不同
+相同
+跳过
+上传
+下载
+删除远程
+删除本地
+全部同步
+关闭
+选择一个文件以比较其内容。
+正在加载文件内容…
+无法以文本方式显示二进制文件。
+文件过大，无法显示文本预览。
+重试
+本地：（不存在）
+修改选项
+Go 配置
+运行类型
+目标
+目录
+文件
+软件包
+输出目录
+构建后运行
+模式
+Go 工具参数
+使用所有自定义构建标签
+程序实参
+模块
+环境变量
+用分号分隔变量，例如 VAR=value
+浏览…
+调试适配器
+Delve
+无
+请选择支持调试的配置。
+启动时打开运行/调试工具窗口
+启动时聚焦运行/调试工具窗口
+正在运行…
+正在连接远程调试器…
+已停止
+已成功完成
+名称
+模板
+类型
+没有可用的文件模板
+添加
+移除
+工作目录
+Go 包
+测试结果
+通过
+失败
+跳过
+等待运行
+调整测试结果面板大小
+隐藏工具窗口
+工具
+服务
+HTTP 客户端
+临时文件
+新建临时文件…
+选择临时文件语言
+请先打开 HTTP 请求文件。
+运行光标处的 HTTP 请求
+运行文件中的所有 HTTP 请求
+新建 HTTP 请求
+转换为 cURL 并复制
+添加公共环境文件
+添加私有环境文件
+停止请求
+没有正在发送的请求。
+示例请求
+变量来自 http-client.env.json / http-client.private.env.json
+正在发送请求…
+请求已停止
+光标处没有 HTTP 请求。
+运行环境
+环境
+无环境
+重新加载环境
+添加环境文件
+调整请求历史大小
+响应历史
+没有响应
+正在加载响应…
+重新加载历史记录
+错误
+响应
+响应头
+请求
+原始内容
+响应预览已截断。
+响应正文
+二进制响应
+在响应中查找
+打开请求源码
+设置
+设置…
+外观与行为
+界面选项
+首选主题
+系统浅色和深色模式的首选主题
+系统浅色模式的首选主题
+系统深色模式的首选主题
+编辑器配色方案
+配色方案
+主题默认
+导入配色方案…
+导入 IntelliJ 配色方案
+IntelliJ 配色方案
+导出配色方案
+删除配色方案
+删除配色方案
+导入配色方案
+覆盖
+保留两者
+文本属性
+导入包含文本属性的配色方案后，可编辑字体样式、效果和语言作用域值。
+配色方案页面
+语言默认值
+恢复默认值
+作用域
+属性
+前景色
+背景色
+效果颜色
+错误条颜色
+字体样式
+效果
+粗体
+斜体
+下划线
+删除线
+导入 IntelliJ UI 主题
+IntelliJ UI 主题
+已导入的 UI 主题
+无
+已安装的主题插件
+已启用
+移除
+文件图标主题
+默认
+使用默认图标
+应用
+导入图标主题…
+导入文件图标主题
+文件图标主题包
+文件图标主题选项
+隐藏文件图标
+隐藏文件夹图标
+显示文件图标
+显示文件夹图标
+使用空心图标标记包含已打开文件的文件夹
+图标不透明度
+树形视图图标大小
+树形视图行高
+图标组
+使用默认界面图标
+使用默认代码元素图标
+降低图标饱和度
+单色图标
+图标强调色
+自定义强调色
+系统设置
+项目
+打开项目的位置
+新窗口
+当前窗口
+询问
+打开项目
+退出 IDE 前确认
+退出
+确认退出
+确定要退出 NativeIDEA 吗？
+不再询问
+关闭窗口而不显示欢迎屏幕
+当这是唯一的窗口时，关闭项目或文件会关闭窗口。在 macOS 上，应用仍会保留在程序坞中。
+关闭窗口时关闭所有编辑器标签页
+下次打开该项目或独立文件时，之前打开的文件将不再恢复。
+文件
+IDE 空闲时保存文件，等待
+切换到其他应用程序或内置终端时保存文件
+空闲秒数
+秒
+同步
+缓存
+本地数据目录
+当前位置
+自定义目录
+应用并重启
+恢复默认
+将现有缓存移动到新位置
+Go 构建和语言服务器使用此构建缓存。留空使用系统默认位置，重启后生效。
+请选择绝对目录路径。
+本地历史记录
+本地历史记录保留时长
+个工作日
+只计算文件发生变化的日期。打开项目时移除较早的修订。
+每个项目的本地历史记录大小上限
+显示本地历史记录
+无本地修订
+恢复所选修订
+要用此修订替换当前编辑器草稿吗？
+演示助手
+显示操作名称和快捷键
+执行操作时，在弹出框中显示操作名称和快捷键，适用于录屏和演示。
+弹出框大小
+小
+中
+大
+持续时间
+弹出框位置
+同时显示其他平台的快捷键
+显示气泡通知
+播放声音
+启用系统通知
+组
+通知组
+系统消息
+语言服务器
+运行和调试
+外部工具
+在文件中查找
+IDE 更新
+免打扰模式
+终端命令结束时的通知
+仅在标签页不可见时通知。用 Ctrl-C 中断的命令、Shell 启动和短时间运行的命令不会通知。非零退出会显示退出码。
+长时间运行命令的最短运行时间
+关
+长时间运行的命令
+所有命令
+秒
+已完成
+弹出类型
+气泡
+固定气泡
+无弹出窗口
+在工具窗口中显示
+保存时操作
+操作
+触发时机
+保存或全部保存
+重新格式化代码
+使用当前语言的代码格式化程序处理文件。
+优化导入
+运行当前语言的导入整理程序。
+运行代码清理
+运行当前语言提供的代码清理操作。
+尾随空格和末尾换行符的配置位于
+macOS
+Windows 和 Linux
+VS Code（macOS）
+VS Code（Windows）
+Eclipse（macOS）
+Eclipse
+添加键盘快捷键
+添加鼠标快捷键
+移除
+重置快捷键
+全部展开
+全部折叠
+搜索操作
+操作
+键盘快捷键
+第一键
+按下快捷键
+按键将按实际输入记录，包括 Tab 和 Esc。请使用按钮完成操作。
+此操作已具有该快捷键
+无冲突
+警告
+此快捷键已分配给其他操作。是否移除其他分配？
+保留
+显示方案操作
+复制…
+重命名…
+恢复默认值
+删除
+删除按键映射
+名称：
+复制按键映射
+重命名按键映射
+导入 IntelliJ IDEA 按键映射…
+将按键映射导出为 JSON…
+导入快捷键方案
+导入
+IntelliJ IDEA 按键映射
+缩放
+放大 IDE
+缩小 IDE
+重置 IDE 缩放
+起始目录
+项目根目录
+环境变量
+字体
+使用编辑器字体
+应用程序设置
+Shell 路径
+默认标签页名称
+本地
+响铃
+会话结束时关闭
+覆盖 IDE 快捷键
+Shell 集成
+鼠标报告
+高亮超链接
+将 Option 用作 Meta 键
+选择时复制到剪贴板
+点击鼠标中键时粘贴
+按 Escape 将焦点移到编辑器
+光标形状
+块
+下划线
+竖线
+闪烁光标
+上一个命令
+下一个命令
+SSH 配置
+SSH 配置操作
+尚无 SSH 配置。点击 + 添加。
+选择要编辑的 SSH 配置
+名称
+主机
+端口
+请输入 1 到 65535 之间的端口号。
+用户名
+身份验证类型
+密码
+密钥口令
+私钥文件
+浏览…
+密钥对（OpenSSH 或 PuTTY）
+OpenSSH 配置和身份验证代理
+添加 SSH 配置
+移除 SSH 配置
+复制 SSH 配置
+保存密码
+保存密钥口令
+测试连接
+正在连接…
+无法验证主机身份。是否信任该主机并将密钥添加到 ~/.ssh/known_hosts？
+信任主机并重试
+密码已保存
+使用 ~/.ssh/config 中的 HostName、User、Port、IdentityFile 和 ProxyJump，以及 SSH 代理中的密钥。
+SSH 配置保存在应用级设置中，可在此测试连接。部署和运行目标目前分别保存各自的 SSH 地址。
+远程开发
+远程目标
+连接方式
+SSH
+开发容器
+SSH 配置
+请先在“工具 › SSH 配置”中添加 SSH 配置。
+请先打开并信任本机项目，再在开发容器中重新打开。
+未安装 Dev Containers CLI，或命令不在 PATH 中。
+未安装 Docker，或命令不在 PATH 中。
+未安装 WSL，或 wsl.exe 不在 PATH 中。
+转发远程端口…
+在容器中重新打开
+转发远程端口
+远程端口
+转发
+停止
+打开
+请输入 1 到 65535 之间的端口。
+请先打开并信任远程项目。
+项目目录
+连接断开后自动重连
+远程后端
+空闲时停止后端
+自定义…
+从不
+下载镜像
+GitHub
+GitHub 下载镜像前缀
+仅通过 github.com 获取的下载会使用这些镜像，包括大多数语言服务器、调试器和插件包。Eclipse JDT LS、Open VSX 和 Maven Central 不受影响，应通过“设置 › 外观与行为 › 系统设置 › HTTP 代理”访问。可使用 https://gh-proxy.com/ 这类公共代理作为前缀。多个前缀请用逗号分隔，NativeIDEA 会按顺序尝试，最后回退到官方地址。
+外部工具
+添加
+移除
+复制
+上移
+下移
+外部工具
+没有外部工具。点击 + 添加。
+名称
+分组
+描述
+程序
+参数
+工作目录
+插入宏…
+工具设置
+高级选项
+执行后同步文件
+打开工具输出控制台
+已启用的工具会按分组显示在“查找操作”（⇧⌘A）中，并可在“按键映射”中设置快捷键。输出显示在“运行”工具窗口中。
+值
+外部差异工具
+使用外部差异工具
+差异查看器中会提供“在外部工具中显示差异”操作。
+可执行程序路径
+参数
+%1 是左侧文件，%2 是右侧文件，%3 是差异标题。
+在外部工具中显示差异
+当前文件的绝对路径
+当前文件所在目录
+当前文件名
+不含扩展名的文件名
+当前文件的扩展名
+当前文件相对于项目的路径
+当前文件目录相对于项目根目录的路径
+项目根目录
+项目名称
+光标行号（从 1 开始）
+光标列号（从 1 开始）
+编辑器中选中的文本
+运行工具时询问输入值
+自定义时长
+时长单位
+分钟
+小时
+天
+请输入相当于 1–65,535 个完整分钟的时长。
+针对红绿色觉缺陷调整颜色
+适用于红色盲和绿色盲。
+减少动态效果
+关闭加载指示器等动画。系统的减少动态效果设置也会生效。
+语言和地区
+更新
+当前版本
+未知
+自动检查更新
+在 NativeIDEA 启动时及运行期间定期检查更新。
+更新源
+自动
+GitHub
+CNB（中国镜像）
+上次检查
+立即检查
+从未
+更新后显示新功能
+新版本启动时打开发行说明。“帮助 › 新功能”可随时打开。
+更新通道
+稳定版
+每夜构建
+正在检查更新…
+当前已是最新版本。
+下载更新
+取消
+已取消下载更新。
+安装更新
+更新下载进度
+更新并重启
+打开发布页面
+发现 NativeIDEA 新版本
+语言
+菜单和对话框的语言，未翻译的文本保持英文。
+日期格式
+覆盖系统日期和时间格式
+日期格式
+占位符：yyyy、yy、MMMM、MMM、MM、M、dd、d
+使用 24 小时制
+预览
+使用友好格式
+最近日期显示为今天、昨天或几分钟前
+刚刚
+后退
+前进
+启动时重新打开项目
+默认目录
+系统默认
+打开项目时预先选择此目录。
+切换回 IDE 窗口时同步外部更改
+显示主工具栏
+显示状态栏
+导航栏
+状态栏
+顶部
+不显示
+UI 元素占用更少的屏幕空间
+始终在窗口标题中显示完整路径
+在主工具栏中使用项目颜色
+在主工具栏中用不同颜色区分项目
+显示工具窗口栏
+显示工具窗口角标
+宽屏工具窗口布局
+两侧工具窗口占用全部高度，底部窗口位于两者之间
+记住每个工具窗口的大小
+关闭后，同侧的工具窗口共用同一尺寸。
+使用较小的树缩进
+项目和结构树的每一级缩进更小
+不同的工具窗口背景
+在深色主题中使用较浅的颜色、在浅色主题中使用较深的颜色作为背景
+使用自定义字体
+UI 字体
+备用字体
+无
+大小
+背景图像
+图像
+不透明度
+填充
+位置
+缩放
+原始大小
+平铺
+居中
+左上
+右上
+左侧
+右侧
+左下
+底部
+右下
+辅助功能
+使用对比度滚动条
+在单独的窗口中打开设置
+关闭此选项后，设置会在当前窗口中以对话框打开。
+编辑器
+语言
+自然语言
+拼写
+英语（美国、英国）
+内置 Hunspell 词典（SCOWL en_US 和 en_GB）以及常用编程术语。
+由校对 › 拼写错误使用
+默认词典
+编辑器“将‘…’保存到词典”快速修复写入的词典。
+项目词典
+应用程序词典
+与项目一起存储。
+在每个项目中接受。
+自定义词典
+词典文件
+纯文本单词列表（每行一个）或 Hunspell .dic 文件。如果旁边有 .aff 文件，还会接受其规则允许的变形和复合形式。相对路径相对于项目根目录，~/ 路径相对于主目录。
+词典路径
+没有自定义词典
+已接受的单词
+单词
+没有单词
+拼写错误：更改为…
+拼写错误：重命名为…
+保存到项目级词典
+保存到应用程序级词典
+添加自定义词典…
+编辑检查配置文件设置
+禁用检查
+无建议
+此语法重命名只会修改当前文件中的名称。函数外的调用仍可能使用旧参数名。
+仅在此文件中重命名
+常规
+代码样式
+常规
+格式化工具
+其他文件类型
+方案
+行分隔符
+随系统
+Unix 和 macOS（LF）
+Windows（CRLF）
+经典 Mac（CR）
+硬换行列
+视觉参考线
+检测并使用文件中的现有缩进
+未设置明确的项目规则时，根据当前文件推断缩进。
+启用 EditorConfig 支持
+项目中存在 .editorconfig 时应用其中的规则。
+不格式化
+启用格式化标记
+关闭格式化标记
+开启格式化标记
+制表符和缩进
+使用制表符
+制表符大小
+缩进
+连续缩进
+行注释位于第一列
+在行注释前缀后添加空格
+继承 Go 格式化程序
+gofmt
+gofumpt
+Go
+Markdown
+JSON
+YAML
+TOML
+XML
+Shell
+JavaScript
+TypeScript
+HTML
+CSS
+Python
+Rust
+Java
+Dockerfile
+检查
+配置文件
+配置文件操作
+复制…
+复制到 IDE…
+复制到项目…
+重命名…
+恢复默认值
+删除
+删除配置文件
+检查配置文件
+名称
+配置文件名称不能为空
+搜索检查
+选择一项检查以查看其描述并更改严重性。
+严重性
+按报告
+错误
+警告
+弱警告
+服务器问题
+拼写错误
+不高亮
+设置范围
+重置
+全局
+当前项目
+自动导入
+粘贴时插入导入
+始终
+询问
+从不
+自动添加无歧义的导入
+当语言服务器为未解析的引用提供唯一的导入建议时，应用该快速修复。
+实时优化导入
+当文件没有错误且优化不会改动光标所在行时，运行优化导入。
+粘贴时添加导入
+添加导入
+选择要添加到粘贴代码中的导入。
+代码补全
+光标
+光标闪烁（毫秒）：
+平滑闪烁光标
+使用块状光标
+平滑移动光标
+快速
+滑动
+代码结构
+显示硬换行线和视觉参考线（在代码样式选项中配置）
+显示行号
+绝对
+相对
+混合
+显示方法分隔线
+显示缩进参考线
+彩虹缩进参考线
+显示
+显示空白字符
+行首
+行内
+行尾
+渲染文档注释
+编辑文档注释
+免打扰模式文本宽度：
+字符
+进入免打扰模式
+退出免打扰模式
+免打扰模式
+要退出免打扰模式，请使用视图 | 外观 | 退出免打扰模式，或使用查找操作。
+代码辅助
+显示意图灯泡
+字体
+大小
+行高
+仅显示等宽字体
+启用连字
+排版设置
+主字体字重
+粗体字重
+用于配色方案中以粗体显示的文本
+用于主字体不支持的符号
+字体预览
+调整字体预览大小
+刷新系统字体
+正在加载系统字体…
+输入字体名称或搜索已安装字体。
+极细体
+特细体
+细体
+常规
+中等
+半粗体
+粗体
+特粗体
+超粗体
+自定义
+区分大小写：
+仅首字母
+所有字母
+自动插入唯一的建议
+基本补全（⌃Space）只有一条建议时自动插入。
+按字母顺序排列建议
+也可以通过补全弹窗中的按名称排序切换。
+键入时显示建议
+按空格、点号或其他适用按键插入选中的建议
+显示文档弹窗的延迟
+适用时自动插入括号
+函数和方法建议会附加括号。有参数时，光标位于括号内。
+参数信息
+显示参数信息弹窗的延迟
+补全建议
+按名称排序
+Go
+构建标签
+Go 模块
+打开项目后即可配置 Go 构建标签。
+打开项目后即可配置 Go 模块。
+操作系统
+架构
+Go 版本
+编译器
+CGO
+自定义标签
+实验特性
+自动
+启用
+禁用
+自动启用 vendoring 支持
+继承环境变量
+GOROOT
+GOPATH
+默认（PATH 中的 go）
+选择 GOROOT
+选择 GOPATH
+项目 GOPATH
+格式化
+使用 gofumpt 格式化
+gopls 和 Go 运行及测试配置所用的 Go SDK。
+重新格式化时，gopls 在 gofmt 基础上应用更严格的 gofumpt 规则。
+Markdown 图片
+图片文件夹
+相对于 Markdown 文件所在的目录。
+图片名称模式
+鼠标控制
+使用 Ctrl/Command+鼠标滚轮更改字体大小
+在编辑器中启用拖放功能
+当前编辑器
+所有编辑器
+自动换行
+在文件中自动换行
+文件模式
+使用分号分隔模式。* 匹配所有文件。
+虚拟空间
+在文件底部显示虚拟空间
+滚动
+移动光标时
+优先滚动编辑器以使光标所在行居中
+优先移动光标以尽量减少编辑器滚动
+保存文件
+移除行尾空格：
+修改过的行
+所有行
+保留光标所在行的行尾空格
+保存时移除文件末尾的空行
+确保每个保存的文件以换行符结尾
+保存时重新格式化代码
+在显式保存前运行语言服务器的格式化程序（保存时的操作）。
+代码编辑
+突出显示选中文本的匹配项
+语言和框架
+预览布局
+预览字体大小
+预览
+命令
+检测可以直接从 Markdown 文件运行的命令
+运行命令的位置
+项目目录
+Markdown 文件的父目录
+在终端中运行
+从项目根目录运行
+使用编辑器字体大小
+粘滞行
+滚动时显示粘性行
+显示粘性行的语言
+最大行数
+文件类型
+已识别的文件类型
+忽略的文件和文件夹
+忽略文件和文件夹
+排除模式
+筛选文件类型
+调整文件类型面板大小
+Hashbang 模式
+解释器
+覆盖文件类型
+恢复默认文件类型
+使用关联应用打开的文件
+文件名模式
+添加模式
+应用
+搜索设置
+HTTP 代理
+不使用代理
+自动检测代理设置
+使用系统代理设置（操作系统代理、PAC）以及 HTTP_PROXY、HTTPS_PROXY、ALL_PROXY 和 NO_PROXY 环境变量。
+已检测到：直连（未配置系统代理）
+正在检测系统代理…
+手动配置代理
+代理类型
+主机名
+端口号
+不对以下主机使用代理
+以逗号分隔的主机名；* 匹配任意字符，例如 *.example.com, 192.168.*
+代理身份验证
+登录名
+密码
+检查连接…
+输入要检查连接的任意 URL：
+检查
+正在连接…
+代理主机为空
+代理主机无效
+代理端口必须介于 1 和 65535 之间
+代理登录名为空
+GraphQL
+添加架构配置
+打开配置文件
+重新发现架构
+未找到 GraphQL 配置。
+请先打开 GraphQL 文件。
+请先打开 Go、GraphQL 或 HTTP 请求文件。
+请先打开 Go 或 GraphQL 文件。
+执行 GraphQL
+正在执行 GraphQL 查询…
+没有可执行的 GraphQL 查询。
+编辑环境变量
+GraphQL 环境变量值
+GraphQL 编辑器操作
+切换变量编辑器
+GraphQL 变量
+GraphQL 端点
+端点
+没有端点
+架构和项目结构
+查询结果
+正在发现 GraphQL 架构…
+默认项目架构
+配置使用 JavaScript 或 TypeScript
+架构文件
+架构错误
+未发现错误
+没有查询结果
+正在执行 GraphQL 内省查询…
+重新执行内省查询
+打开内省架构
+从端点获取 GraphQL 架构
+TODO 项
+显示当前文件的 TODO 项
+刷新 TODO 项
+TODO 设置
+模式
+筛选器
+区分大小写
+添加模式
+移除模式
+恢复默认值
+关键字
+颜色
+添加 TODO 筛选器
+编辑 TODO 筛选器
+移除 TODO 筛选器
+筛选器名称
+模式
+已有同名的 TODO 筛选器。
+至少选择一个 TODO 模式。
+没有 TODO 筛选器
+蓝色
+红色
+黄色
+绿色
+紫色
+灰色
+嵌入提示
+显示嵌入提示
+语言
+为以下语言显示嵌入提示：
+类型
+形参名称
+结束标签
+其他提示（链式调用、结束标签…）
+Code Vision
+显示 Code Vision
+嵌入提示类别
+预览
+用法
+位置
+顶部
+右侧
+显示“无用法”
+代码作者
+隐藏用法
+隐藏代码作者
+Code Vision 设置…
+使用 Git Blame 注解
+关闭注解
+提交详情
+查看提交…
+注解上一个修订
+返回当前修订
+上一步
+在 Git 日志中显示
+1 个受影响的文件
+未被 Git 跟踪
+没有可用的注解
+注解选项
+当前文件
+按范围
+TODO 范围
+TODO 项
+TODO 操作
+上一个匹配项
+下一个匹配项
+筛选 TODO 项
+按关键字筛选
+全部显示
+编辑筛选器…
+TODO 源码预览
+TODO 视图选项
+显示预览
+自动滚动到源码
+选择一个 TODO 项以预览源码。
+1 项
+此范围内没有 TODO 项
+仅注释
+终端
+新建终端标签页
+隐藏终端
+终端会话
+新建预定义会话
+SSH 会话…
+启动 SSH 会话
+SSH 配置
+使用 SSH 主机或别名
+密码或密钥口令
+信任主机并连接
+正在连接…
+SSH 主机或别名
+连接
+重命名会话…
+移至编辑器
+移至终端
+标签页名称
+调整终端窗格大小
+在终端中查找
+关闭会话
+重启会话
+全选
+清除缓冲区
+已退出
+失败
+终止
+问题
+文件
+项目错误
+问题操作
+显示错误
+显示警告
+显示信息和提示
+未发现问题
+问题范围
+显示隐藏的标签页
+没有打开的文件
+此文件中没有问题
+排序依据
+严重性
+名称
+自动滚动到源代码
+显示快速修复
+复制问题描述
+选择一项以预览
+错误
+错误
+警告
+警告
+信息
+信息
+调整底部工具窗口大小
+代码
+显示上下文操作
+此位置没有可用的上下文操作。
+整理导入
+代码补全
+基本
+重新格式化代码
+类…
+符号…
+类
+符号
+文本
+没有匹配的符号
+没有匹配的结果
+声明或用法
+查找用法
+1 个声明
+Code Vision
+无用法
+1 个用法
+隐藏 Code Vision
+请先打开 Go 文件。
+在 PATH 和 Go 可执行文件目录中未找到 gopls。
+在此项目中未找到声明。
+结构
+文件结构
+符号
+筛选符号
+视图选项
+选项
+按名称排序
+按可见性排序
+显示字段
+显示非公开成员
+输入时缩小范围
+全部展开
+全部折叠
+从源代码自动滚动
+自动滚动到源代码
+隐藏结构
+没有可显示的结构
+在文件中替换…
+在文件中替换
+替换为
+正在替换…
+停止
+替换已停止
+文本已更改。请重新查找以查看当前匹配项。
+替换所选范围内的所有匹配项，包括超出预览上限的结果？
+将跳过已排除的匹配项。
+空文本
+替换后的文本与此匹配项相同。
+在文件中查找…
+在文件中查找
+在查找工具窗口中打开结果
+没有搜索结果
+文件掩码
+无效的文件掩码
+请选择项目内的目录。
+固定窗口
+项目内
+模块
+目录
+范围
+选择查找目录…
+项目文件
+项目生产文件
+项目测试文件
+已打开的文件
+最近查看的文件
+查找文本
+在新标签页中打开结果
+在查找工具窗口中打开
+匹配项
+预览
+调整查找预览大小
+重新查找
+关闭查找标签页
+隐藏查找工具窗口
+查找…
+替换…
+在文件中查找
+在文件中替换
+查找
+替换
+下一个匹配项
+上一个匹配项
+区分大小写
+全字匹配
+正则表达式
+保留大小写
+显示替换
+隐藏替换
+全部替换
+无效的正则表达式
+0 个结果
+查找超时
+在选区内查找
+排除
+包含
+筛选查找结果
+查找选项
+输入时滚动到查找结果
+最近查找
+最近替换
+任意位置
+注释内
+字符串字面量内
+除注释外
+除字符串字面量外
+除注释和字符串字面量外
+转到行和列…
+转到行和列
+行/列…
+行和列
+行[:列]
+取消
+确定
+操作
+查找操作
+转到文件…
+文件…
+随处搜索
+搜索范围
+全部
+文件
+搜索文件
+正在搜索…
+没有匹配的文件
+包括禁用的操作
+没有匹配的操作
+最近的操作
+输入以搜索
+显示工具窗口名称
+请先打开项目。
+请先打开文件。
+请先将焦点移到编辑器。
+请先完成当前的文字输入。
+当前没有未保存的更改。
+请先打开另一个编辑器标签页。
+请先拆分编辑器。
+请先打开预览标签页。
+没有匹配的编辑器标签页。
+最近没有关闭的编辑器标签页。
+正在保存文件。
+IDE 和项目设置
+插件…
+配置按键映射…
+视图模式
+自定义主工具栏
+自定义工具栏…
+项目
+已打开的项目
+打开…
+远程开发…
+运行上下文配置
+调试上下文配置
+重新加载运行配置
+搜索分支和操作
+分支弹出窗口选项
+按前缀分组
+显示最近分支
+显示标签
+当前
+传入和传出的提交…
+签出标签或修订…
+11
+14
+17
+20
+21
+23
+25
+99
+用 dotnet new 创建的 .NET 项目。
+用 CMake 构建的 C 或 C++ 可执行程序。
+用 cabal init 创建的 Cabal 包。
+Cargo 包：可执行程序或库。
+使用 PSR-4 自动加载的 Composer 项目。
+用 dart create 创建的 Dart 包。
+Django 站点，环境由 uv 管理。
+FastAPI 服务，环境由 uv 管理。
+Flask 应用，环境由 uv 管理。
+用 flutter create 创建的 Flutter 应用、插件或包。
+带 main 包的 Go 模块。
+用 Gradle 或 Maven 构建的 Kotlin/JVM 应用。
+用 Gradle 构建的 Ktor 服务端应用。
+用 composer create-project 创建的 Laravel 应用。
+用 Micronaut Launch 创建的 Micronaut 应用。
+用 Nest CLI 创建的 NestJS 服务。
+用 mix phx.new 创建的 Phoenix 应用。
+由 uv 管理的 Python 项目。
+用 code.quarkus.io 创建的 Quarkus 应用。
+用 rails new 创建的 Rails 应用。
+用 create-next-app 创建的 Next.js React 应用。
+带 Gemfile 的 Ruby 应用，或用 bundle gem 创建的 gem。
+用 sbt 构建的 Scala 3 应用。
+用 Spring Initializr 创建的 Spring Boot 应用。
+用 Svelte CLI 创建的 SvelteKit 应用。
+用 swift package init 创建的 Swift 包。
+用 composer create-project 创建的 Symfony 应用。
+用 create-nuxt 创建的 Nuxt Vue 应用。
+用 zig init 创建的 Zig 包。
+用 create-astro 创建的 Astro 内容站点。
+用 create-vite 创建的前端应用：React、Vue、Svelte、Solid 等。
+最小的 Express 服务器。
+最小的 Node.js 应用。
+用 Maven 或 Gradle 构建的普通 Java 应用。
+如 3.13；本机没有时 uv 会自动下载。
+仅 API
+ASP.NET Core MVC
+ASP.NET Core Web API
+添加示例代码
+加入 Twig、Doctrine、表单、安全等 Web 相关包 (symfony/webapp-pack)。
+用 Angular CLI 创建的 Angular 应用。
+用 mix new 创建的 Elixir 项目。
+带样式表和脚本的 HTML 页面。
+一个空文件夹，之后自行添加文件。
+应用程序
+应用名:
+构件:
+与 Visual Studio 相同：解决方案文件在顶层，项目放在单独的文件夹中。
+基础
+可执行程序
+Blazor Web App
+博客
+构建系统:
+C
+C 标准:
+C#
+C++
+C++ 标准:
+CSS
+类库
+命令行
+命令行工具
+控制台
+控制台应用
+创建解决方案
+数据库：
+演示
+空应用
+可执行文件
+F#
+完整 Web 应用
+Gem
+Gradle
+Gradle (Kotlin)
+组:
+生成 Hello World，而不是计数器示例。
+安装依赖
+安装 gem
+JDK：
+JSDoc
+JVM 目标版本:
+Java 版本:
+JavaScript
+语言:
+已安装的最新版本
+Less
+库
+库和可执行程序
+Lit + TypeScript
+Maven
+最小
+Minitest
+模块路径:
+MySQL
+MySQL (Trilogy)
+命名空间:
+无
+只生成 build.zig 和 build.zig.zon，不含示例代码。
+组织:
+软件包
+包管理器:
+包名:
+包:
+打包的应用
+写入 global.json 固定版本；同一 .NET 版本更新的补丁和功能区段也可使用。选择“自动”会让 dotnet 自行选择 SDK。
+插件
+PostgreSQL
+Preact + TypeScript
+项目模块:
+Python 版本:
+RSpec 测试
+React
+React + TypeScript
+SDK 版本：
+SQLite
+Sass (SCSS)
+服务器 (Shelf)
+服务器 URL:
+服务端渲染
+Solid + TypeScript
+解决方案名称：
+严格 TypeScript
+样式表:
+监督树
+Svelte
+Svelte + TypeScript
+Tailwind CSS
+模板:
+测试框架:
+类型检查:
+类型：
+TypeScript
+使用 src/ 目录
+Vanilla
+Vanilla + TypeScript
+供应商：
+版本：
+Vue
+Vue + TypeScript
+bun
+npm
+pnpm
+xUnit 测试项目
+yarn
+主菜单
+编辑器操作
+其他
+调试操作
+测试
+折叠
+代码补全
+项目视图弹出菜单
+差异
+快捷键方案：
+1 个已修改的操作
+按快捷键查找操作
+清除筛选
+按下快捷键以查找操作
+没有可显示的内容
+清除
+鼠标快捷键
+添加或移除光标
+拖动鼠标时创建矩形选区
+按住 Ctrl、Alt 或 Command 在此单击
+在 Linux 上，使用鼠标中键创建矩形选区会与主选区粘贴冲突。
+第二次按键：
+当操作可用时，此快捷键优先于 Ctrl/Command+鼠标滚轮字体缩放。
+左键单击
+中键单击
+向上滚轮
+向下滚轮
+在此滚动、按住 Ctrl、Alt 或 Command 单击，或使用鼠标中键或侧键
+按住 Ctrl、Alt 或 Command 在此单击，或使用鼠标中键
+快捷键方案已导出
+无法导出快捷键方案
+文件颜色
+文件颜色
+启用文件颜色
+在编辑器标签页中使用
+在项目视图中使用
+文件颜色操作
+作用域
+颜色
+没有文件颜色。点击 + 添加。
+灰色
+生产
+测试
+非项目文件
+自定义颜色
+自定义颜色十六进制值
+清除文件颜色
+编辑文件颜色…
+保存在应用的当前项目设置中，覆盖全局值。
+保存在全局设置中，用于新项目和未单独设置此值的项目。
+范围
+作用域操作
+没有作用域。点击 + 添加。
+模式
+file:src//*.ts && !file:*.test.ts —— 路径相对于项目；// 表示任意层文件夹，* 表示任意字符。file[module]:pattern 将模式限定在某个模块内。
+缺少 ')'
+缺少 'file:'
+缺少 ':'
+缺少 ']'
+缺少模式
+意外的文本
+此视图中没有可显示的内容
+未解决的合并冲突标记
+报告合并在文件中留下的 <<<<<<<、======= 和 >>>>>>> 行，与文件语言以及是否安装了语言服务器无关。
+有更新的依赖版本可用
+报告 Cargo.toml 版本要求尚未允许的较新 crate 版本。
+未满足的依赖包要求
+报告 requirements.txt 和 pyproject.toml 中项目 Python 解释器未安装、或已安装版本不符合要求的依赖。
+语法错误
+报告内置解析器无法解析的代码，仅针对没有语言服务器检查的文件（该语言未配置语言服务器，或未安装、已停止、已崩溃）。语言服务器运行时由它自己报告语法错误。
+未解析的文件引用
+报告 HTML 特性、CSS url() 和 @import 中未指向现有文件的路径，路径相对于该文件、项目根目录及其资源根进行解析。
+构建问题
+上次“构建项目”产生的编译器错误和警告，显示在对应的源代码位置。
+没有 'serialVersionUID' 的可序列化类
+报告实现了 Serializable 但没有声明 serialVersionUID 字段的类。在类名上按 Alt+Enter 可添加默认 ID 或生成的 ID。此检查由 Java 语言服务器执行，更改后语言服务器会重启。
+PHPStan
+保存 PHP 文件时，项目的 vendor/bin/phpstan 在其中报告的错误，显示在对应的行。PHPStan 从项目根目录读取 phpstan.neon、phpstan.neon.dist 或 phpstan.dist.neon，或者读取在“设置 › 语言和框架 › PHP”中选择的配置文件。PHPStan 报告过的每条规则都按标识符列在下方，可以单独关闭或调整级别。
+未定义的步骤
+报告 .feature 文件中项目里没有任何步骤定义匹配的步骤（按 JavaScript、TypeScript、Java 和 Kotlin 文件中的 Cucumber 表达式和正则表达式匹配）。这些文件里没有步骤定义的项目不做检查。按 Alt+Enter 可创建定义。
+循环继承
+报告最终成为自身祖先的 Python 类：导入该模块时 Python 会抛出 'Cannot create a consistent MRO'。
+不一致的 '@override'
+报告标记了 typing.override 但没有任何基类声明该方法的方法。只检查 IDE 索引完整已知的继承层次：项目之外的基类可能声明了该方法，因此这些情况不做报告。
+未实现抽象方法
+报告在 IDE 索引完整已知的继承层次中未实现基类 @abstractmethod 的类。自身声明了抽象方法的类本身就是抽象类，因此不做报告。
+冗余的重写
+报告方法体只是重复继承来的方法（对什么都不做的方法使用 'pass'，或以相同参数调用 'super()'）的重写，这类重写可以删除。
+方法可以是静态的
+报告从不使用 'self' 的方法：它可以是 @staticmethod。带装饰器的方法、dunder 方法、桩方法（pass、'...'、只有文档字符串或一条 raise）以及使用 super() 的方法不报告；重写基类方法的方法，以及 IDE 索引无法完整了解其继承层次的类，也不报告。按 Alt+Enter 可将方法改为静态。
+拼写错误
+报告注释、字符串字面量和声明引入的名称（camelCase 和 snake_case 的各部分分别检查）以及纯文本和 Markdown 中拼写错误的单词。已知单词的施动名词（checkpointer）以及名称中连写的两个已知单词（filepath）视为正确。单词可以保存到项目词典或应用程序词典（编辑器 › 自然语言 › 拼写）。更正名称会重命名该符号及其引用。
+处理代码
+处理字面量
+处理注释
+存储于 IDE
+存储于项目
+IDE
+项目
+默认
+项目默认
+复制配置文件
+重命名配置文件
+检查详情
+全部展开
+全部折叠
+重置为默认值
+调整检查面板大小
+调整检查描述大小
+没有可显示的内容
+选项
+校对
+常规
+版本控制
+其他
+插件
+1 项检查。
+文件和代码模板
+方案
+默认
+项目
+仅此项目的模板
+文件
+包含项
+代码
+调整模板分栏大小
+添加模板
+移除模板
+添加类型
+移除类型
+选择要编辑的模板
+名称
+扩展名
+无
+文件名
+按输入内容
+snake_case
+PascalCase
+kebab-case
+类型
+类型名称
+模板内容
+按照代码样式重新格式化
+变量
+用于放置光标。
+用于插入 Includes 或 Code 标签中的模板。
+没有包名时，包含 $PACKAGE$ 的行会被省略，后续一个空行也会一并省略。
+包含项内容
+文件模板会在指令所在行缩进插入此包含项。内容为空的指令行会被删除。文件模板变量同样适用。
+代码模板内容
+使用位置
+插入到文件模板包含以下指令的位置
+添加包含项
+移除包含项
+恢复默认值
+新模板
+默认
+新类型
+新包含项
+文件名无效
+请为每个变量填写值
+实时模板
+按 Tab 展开缩写
+在代码补全中显示实时模板
+添加模板
+移除模板
+筛选模板
+选择要编辑的模板
+缩写
+说明
+分组
+模板文本
+上下文
+也在注释和字符串中展开
+变量
+表达式
+默认值
+已定义时跳过
+恢复默认值
+调整模板分栏大小
+$NAME$ 变量的重复项会联动。$END$ 放置最终光标。$SELECTION$ 包围所选文本。$$ 插入美元符号。行首制表符作为缩进单位。
+后缀补全
+启用后缀补全
+使用 Tab 展开后缀模板
+在代码补全中显示后缀模板
+选择后缀模板以预览
+展开前
+展开后
+备用展开方式
+语言
+在后缀键后按 Tab 展开模板。
+调整后缀补全分栏大小
+JavaScript / TypeScript
+Rust
+Python
+Go
+Zig
+Java
+Kotlin
+宏
+宏
+开始录制宏
+停止录制宏
+播放上一个宏
+播放已保存的宏
+编辑宏…
+名称
+移除宏
+播放
+没有已保存的宏
+正在录制宏
+已有宏正在录制。
+当前没有正在录制的宏。
+请先停止录制，再播放宏。
+没有录制任何操作。
+宏名称不能为空。
+插入实时模板…
+包围方式…
+使用实时模板包围…
+配置实时模板…
+没有可用于包围的实时模板
+此处没有可包围的内容
+拉取请求
+拉取请求…
+GitHub 账号
+登录…
+退出登录
+主机
+API 端点（可选）
+访问令牌
+保存在系统凭据存储中，绝不写入仓库文件。
+只读访问（禁用写入操作）
+只读
+只读访问：已禁用检出、评论、解决状态和提交评审。
+登录 GitHub 账号以浏览、检出和评审拉取请求。
+未在此仓库中找到 GitHub 远程地址。
+开放
+已关闭
+全部
+筛选拉取请求
+没有符合当前筛选条件的拉取请求。
+选择一个拉取请求以查看其文件和评审讨论。
+检出
+已取消检出。仓库状态未更改。
+提交评审…
+评审操作
+评论
+批准
+请求更改
+评审摘要
+已取消提交评审。
+更改的文件
+已查看
+评审讨论
+此文件暂无评审评论。
+已解决
+未解决
+解决
+取消解决
+编写回复…
+回复
+添加文件评论
+行号
+编写评审评论…
+添加评论
+确认 GitHub 写入操作
+确认
+操作已取消。未向 GitHub 发送任何更改。
+开放
+草稿
+已合并
+已关闭
+已批准
+请求更改
+需要评审
+刷新拉取请求
+仓库
+Java
+项目 JDK
+自动检测
+JDK 主目录
+选择 JDK 主目录
+检测 JDK
+未自动检测到 JDK。请选择或添加 JDK 主目录。
+用于 IDE Java 构建、应用程序运行、测试执行，以及作为 Maven 和 Gradle 的默认 JDK。
+测试运行方式
+大括号与换行
+大括号位置
+行尾
+下一行
+下一行并缩进
+将简单代码块保持在同一行
+空行
+package 语句后
+import 语句后
+字段周围
+方法周围
+导入
+导入布局
+标准（第三方、java/javax、静态）
+Google（先静态，后非静态）
+按字母顺序
+使用 '*' 通配符导入的类数量阈值
+使用 '*' 通配符静态导入的名称数量阈值
+格式化程序
+内置 Java 格式化程序
+google-java-format
+google-java-format 风格
+Google（2 空格）
+AOSP（4 空格）
+外部格式化程序路径
+PATH 中的 google-java-format
+选择 google-java-format 可执行文件
+预览
+Maven
+打开包含 pom.xml 的 Maven 项目以使用 Maven 工具窗口。
+重新加载所有 Maven 项目
+下载源码和文档
+运行 Maven 目标
+运行 Maven 构建
+生成源代码并更新文件夹
+添加 Maven 项目
+执行 Maven 目标…
+mvn clean install
+切换离线模式
+切换“跳过测试”模式
+Maven 设置…
+生命周期
+插件
+依赖项
+运行配置
+Gradle
+打开包含 build.gradle 或 settings.gradle 的 Gradle 项目以使用 Gradle 工具窗口。
+重新加载所有 Gradle 项目
+执行 Gradle 任务
+切换 Gradle 构建和运行方式
+构建与运行：Gradle
+构建与运行：IDE
+子项目
+任务
+依赖项
+未声明依赖项
+构建 Java 项目
+JavaScript 运行时
+JavaScript 运行时
+运行时
+自动（检测）
+Node.js
+Deno
+Bun
+运行时路径
+选择 JavaScript 运行时
+包管理器
+自动（锁文件 / package.json）
+自动（npm、pnpm、yarn、bun）
+可选的自定义包管理器可执行文件路径。
+Prettier
+oxfmt
+Biome
+Prettier 包或可执行文件
+选择 Prettier 可执行文件
+oxfmt 可执行文件
+选择 oxfmt 可执行文件
+Biome 可执行文件
+选择 Biome 可执行文件
+配置文件
+格式化代码
+整理导入
+应用于文件
+执行“重新格式化代码”操作时运行
+保存时运行
+Rust
+工具链
+工具链位置
+~/.cargo/bin
+包含 cargo 和 rustc 的目录，留空则自动检测
+选择 Rust 工具链位置
+标准库
+自动（rustc --print sysroot）
+可选覆盖路径；留空时通过 rustc --print sysroot 自动检测
+选择 Rust 标准库
+rust-analyzer 可执行文件
+自动（rust-analyzer）
+留空时从工具链、PATH 或 rustup 自动检测
+保存时运行 Cargo 检查
+检查命令
+check (cargo check)
+clippy (cargo clippy)
+检查所有目标 (--all-targets)
+启用全部 Cargo 特性
+Cargo 特性
+serde, async
+逗号分隔的特性名，例如 serde, async
+启用过程宏支持
+启用属性宏展开
+启用 rust-analyzer 内联提示
+Zig
+工具链
+Zig 可执行文件
+自动（PATH 中的 zig）
+留空时从 PATH 或标准安装位置自动检测 zig
+选择 Zig 可执行文件
+zls 可执行文件
+自动（PATH 中的 zls）
+留空时从 PATH 或 zig 同目录自动检测 zls
+标准库路径
+自动（zig env std_dir）
+可选覆盖路径；留空时从 zig env std_dir 自动检测
+保存时启用构建检查
+语义高亮令牌
+启用 ZLS 内联提示
+.NET
+dotnet CLI 可执行文件
+自动（PATH 中的 dotnet）
+留空时从 DOTNET_ROOT、PATH 或标准安装位置自动检测
+选择 dotnet 可执行文件
+检测
+SDK 版本
+自动（使用 global.json 或最新版本）
+默认构建配置
+加载项目时自动还原 NuGet 包
+当前项目中未检测到 .sln、.slnx 或 .NET 项目文件。
+请打开包含 .sln、.slnx、.csproj、.fsproj 或 .vbproj 文件的 .NET 项目。
+还原 .NET 包
+构建 .NET 项目
+运行 .NET 项目
+测试 .NET 项目
+插件市场
+已安装
+搜索插件
+搜索已安装的插件
+管理插件
+插件来源
+全部分类
+分类
+语言
+主题
+图标主题
+检查与格式化
+版本控制
+人工智能
+框架
+工具
+其他
+为当前项目推荐
+精选
+全部插件
+示例插件
+已下载
+为开发而链接
+项目 (.nativeidea/plugins)
+文件图标主题
+更新全部插件
+插件仓库…
+插件仓库
+插件市场索引 URL：
+https://…/index.json
+留空则使用默认仓库。
+从文件导入 IntelliJ 主题…
+导入文件图标主题…
+禁用所有已下载的插件
+启用所有已下载的插件
+重新扫描插件
+从磁盘重新加载
+启用
+禁用
+卸载…
+概览
+新功能
+此版本没有发行说明。
+ID：
+位置：
+代码：
+主页：
+签名者：
+原生扩展 (nativeext)
+无 — 仅提供贡献项
+没有特殊权限。
+权限
+secrets — 在系统钥匙串中存储和读取插件隔离的凭据
+ssh_tunnel — 使用已配置的 IDE SSH 配置打开本地 SSH 隧道
+没有匹配的插件。
+未选择插件
+通过齿轮菜单从磁盘安装 .niplugin 插件包、链接本地插件目录，或将项目插件放入 .nativeidea/plugins/。
+通过齿轮菜单重新扫描插件或配置自定义插件仓库 URL。
+不兼容
+暂无版本
+示例
+演示插件 API 的用法，不作长期维护。
+调整插件窗格大小
+已链接
+开发
+链接的插件
+项目插件
+正在运行
+已启用
+失败
+刷新
+插件仓库地址
+允许未验证的本地插件（开发者模式）
+安装
+已安装
+更新
+卸载
+取消链接
+从磁盘安装插件…
+选择插件包（.niplugin）
+NativeIDEA 插件包
+链接本地插件…
+选择本地插件目录
+官方
+已验证
+未验证
+已禁用
+等待重启
+已吊销
+暂无已发布版本，敬请期待。
+能力与权限
+扩展贡献
+尚未安装任何插件。
+尚未加载插件市场目录。
+正在加载插件…
+安装原生插件
+原生插件在 IDE 进程内运行并具有相同权限。请仅安装来自可信发布者的插件。
+需要重启
+重启 NativeIDEA 以完成应用原生插件更改。
+重启 IDE
+插件已自动回滚
+插件已被安全策略禁用
+正在解析…
+正在下载…
+正在校验…
+正在解压…
+正在安装…
+正在回滚…
+取消插件安装
+点击查看插件安装进度
+重启 NativeIDEA 以应用此插件的待处理更改。
+语言服务器
+检查更新
+正在检查更新…
+添加自定义服务器
+编辑
+移除
+请选择一个语言服务器以查看或配置。
+角色
+主服务器
+辅助服务器
+调试器
+语言
+文件类型
+来源
+IDE 托管
+项目环境
+系统 PATH
+自定义路径
+未安装
+已安装版本
+未知
+管理各语言的语言服务器与调试适配器。缺失的工具会直接安装到 NativeIDEA 托管工具目录；仅在点击“安装”时才会下载。
+自定义路径
+自动检测
+可选：指定系统中已安装的可执行文件以覆盖自动检测。
+浏览…
+选择已有的语言服务器可执行文件
+安装
+安装 IDE 副本
+正在安装…
+更新
+卸载
+命令
+参数
+根目录标记
+初始化选项 (JSON)
+初始化选项必须是有效的 JSON。
+能力
+所有 IDE 托管的语言服务器均为最新版本。
+安装
+语言服务器…
+不再显示
+语言服务器
+重启
+此服务器尚无日志输出。
+运行中
+启动中
+异常
+已停止
+未安装
+已禁用
+受限
+在当前文件中运行
+在其他文件中运行
+没有语言服务器
+停止
+启动
+更新
+安装
+语言服务器设置
+site-packages
+标准库
+Python
+解释器与依赖
+所有解释器
+Python 解释器
+未检测到解释器
+继承全局解释器
+额外搜索路径
+以逗号分隔的项目相对路径或绝对路径，将传递给类型检查器分析。
+管理解释器…
+创建虚拟环境…
+创建虚拟环境
+基础解释器
+位置
+创建
+已安装的包
+筛选包…
+安装包…
+包名称或版本约束
+例如 requests 或 ruff>=0.6
+安装
+升级
+卸载
+刷新
+检查更新
+包名
+版本
+最新
+简介
+在 site-packages 中未找到已安装的包。
+正在检查包更新…
+所有包均已是最新版本。
+受限模式下已禁用安装包与进程探测；已安装的包通过只读方式从 site-packages 扫描。
+添加本地解释器…
+移除
+探测
+未找到 Python 解释器。
+可执行文件路径
+选择路径…
+选择 Python 解释器可执行文件
+环境类型
+版本
+虚拟环境目录
+标准库路径
+Site-packages 路径
+虚拟环境
+Conda
+pyenv
+mise
+asdf
+系统
+自定义
+Ruff
+Black
+优化导入
+代码清理
+插入文档字符串模板
+在 Python 控制台中执行所选内容
+请先打开受支持的源文件。
+请先打开一个 Python 文件。
+浏览…
+Ruff
+启用 Ruff
+可执行文件来源
+Ruff 可执行文件
+选择 Ruff 可执行文件
+配置文件
+静态检查 (Lint)
+格式化
+整理导入
+保存时修复
+Black 格式化工具
+启用 Black
+可执行文件来源
+Black 可执行文件
+选择 Black 可执行文件
+行宽限制
+额外命令行参数
+在重新格式化代码时使用
+在保存时使用
+文档字符串
+文档字符串格式
+纯文本 (Plain)
+reStructuredText
+Google
+NumPy
+Epytext
+在文档注释模板中插入类型占位符
+分析 Python 函数以构建文档字符串模板
+控制台
+工作目录
+项目根目录
+选择 Python 控制台工作目录
+环境变量
+启动脚本
+Python 解释器
+使用项目解释器
+在受信任项目中启动或重启交互式 Python 控制台时生效。
+Python 控制台
+重启 Python 控制台
+中断执行
+停止 Python 控制台
+清空控制台
+Python 控制台设置…
+隐藏 Python 控制台
+受限模式下已禁用 Python 控制台
+信任此项目后即可启动交互式 Python 解释器会话。
+当前项目尚未配置 Python 解释器。
+运行中
+正在启动…
+已停止
+点击重启以启动交互式 Python 会话。
+Python 测试 (unittest)
+例如 app.py
+例如 mypkg.cli
+Python 解释器
+文件、目录或节点 ID（留空自动发现）
+请先打开 Go 或 Python 文件后再运行或调试。
+错误
+显示全部输出
+跳转到源码
+正在启动 debugpy…
+未安装 debugpy
+安装 debugpy
+正在安装 debugpy…
+debugpy 已安装。请点击重新运行以开始调试。
+Python 设置…
+条件
+可选条件表达式
+PHP
+CLI 解释器
+PHP 可执行文件
+从 PATH 自动检测 PHP
+选择 PHP 可执行文件
+检测到的解释器
+验证
+PHP 语言级别
+Composer
+调试器
+Xdebug 端口
+Zend Debugger 端口
+在 PHP 脚本首行中断
+最大同时连接数
+服务器路径映射
+本地路径
+远程路径
+添加映射
+移除
+端口必须在 1 到 65535 之间。
+最大同时连接数必须在 1 到 100 之间。
+未加载调试器扩展
+Ruby 语言
+Ruby SDK
+Ruby 可执行文件
+从 PATH 或版本管理器自动检测 Ruby
+选择 Ruby 可执行文件
+检测到的解释器
+验证
+Bundler 与项目工具
+使用 bundle exec 运行项目工具
+Bundler 可执行文件
+Rake 可执行文件
+RuboCop 可执行文件
+Ruby 语言服务器
+自动（ruby-lsp / solargraph）
+TypeScript
+选择 TypeScript 包目录
+Flutter
+为项目启用 Dart 支持
+Flutter SDK 路径
+从 FLUTTER_ROOT、FVM 或 PATH 自动检测
+选择 Flutter SDK 目录
+检测到的 Flutter SDK
+Dart SDK 路径
+启用 Dart Analysis Server
+在 Dart 编辑器中显示结束标签
+在 pubspec.yaml 更改时运行 pub get
+对 Pub 命令使用离线模式
+Web
+方言与验证
+HTML 方言
+CSS 方言
+启用 HTML/CSS 与模板验证
+在检查时报告静态标记、样式表与模板映射问题。
+模板、静态资源与开发服务器
+模板 / 静态资源根目录
+public, static, src/assets
+以逗号分隔的项目相对目录，用于映射 Web 模板或静态资源根目录。
+开发服务器 URL
+开发服务器端口
+请输入 0 到 65535 之间的 TCP 端口。
+包管理器可执行文件
+自动检测 (npm, pnpm, yarn, bun)
+Cucumber
+特性文件与步骤定义
+Feature 目录
+features, src/test/resources/features
+Glue / 步骤定义路径
+features/step_definitions
+自动检测 Glue 与步骤定义文件
+自动索引 *_steps.rb、*.steps.ts、*Steps.java 与 *_steps.go 文件。
+运行器与执行
+运行器命令
+cucumber（或 bundle exec cucumber、npx cucumber-js）
+标签过滤
+not @wip
+Rails
+项目与环境
+Rails 根目录
+.
+Rails 环境
+development
+test
+production
+自动刷新路由、控制器与模型
+当项目文件变更时自动重新索引 Rails 路由、控制器、模型与迁移。
+CLI 与运行器
+优先使用 bin/rails 脚本
+通过 bundle exec 运行命令
+自定义 Rails 可执行文件
+自动（bin/rails 或 rails）
+Thymeleaf
+模板解析
+模板前缀
+src/main/resources/templates/
+模板后缀
+.html
+方言版本
+验证与导航
+启用片段与表达式检查
+校验 th:replace/th:insert 片段目标与模型表达式语法。
+框架
+刷新框架
+正在扫描项目框架…
+未检测到 Web、Cucumber、Rails 或 Thymeleaf 框架。
+当前项目中未检测到受支持的框架。
+运行所选项
+Rails 路由
+迁移状态
+Rails 测试
+脚本
+配置文件
+入口与路由
+资源目录
+特性与场景
+步骤定义
+路由
+控制器
+模型
+迁移
+模板
+片段
+片段引用
+模型变量
+静态检查提示
+请先信任此项目，再运行框架命令。
+筛选语言服务器或调试器…
+C / C++
+clangd 与 clang-format
+clangd 可执行文件
+自动（PATH 或托管安装）
+选择 clangd 可执行文件
+clangd 参数
+--background-index --clang-tidy
+编译数据库目录
+自动（例如 build/）
+选择 compile_commands.json 目录
+回退编译标志
+-std=c++20 -Wall
+clang-format 可执行文件
+自动（PATH）
+选择 clang-format 可执行文件
+格式化风格
+启用 clangd 内嵌提示
+打开 CMake 设置…
+检测工具链
+Kotlin
+Kotlin 工具链与语言服务器
+Kotlin 工具链
+自动（PATH 中的 kotlinc）
+选择 Kotlin 工具链目录或 kotlinc
+语言服务器路径
+自动（kotlin-language-server）
+选择 kotlin-language-server 可执行文件
+JVM 目标版本
+自动
+格式化
+格式化引擎
+自动（ktfmt → ktlint → LSP）
+ktfmt
+ktlint
+语言服务器（LSP）
+格式化器可执行文件
+自动（PATH）
+选择 Kotlin 格式化器可执行文件
+ktfmt 风格
+Kotlinlang
+Google
+Dropbox
+启用 Kotlin 内嵌提示
+检测工具链
+Swift
+Swift 工具链
+自动（PATH 中的 swift）
+选择 Swift 工具链目录或 swift
+sourcekit-lsp 可执行文件
+swift-format 可执行文件
+默认构建系统
+启用 Swift 内嵌提示
+配置调试器…
+安装
+Cargo 运行
+Cargo 测试
+Zig 运行
+Zig 测试
+Swift 运行
+Swift 测试
+PHP 脚本
+Dart 运行
+Dart 测试
+CMake 应用程序
+CTest
+Kotlin
+Kotlin 测试
+刷新
+添加
+无
+端点
+正在扫描…
+筛选端点…
+HTTP 方法
+框架
+所有方法
+所有框架
+刷新端点
+在 HTTP 客户端中打开
+此项目中未找到端点。
+模块
+所有模块
+类型
+所有类型
+范围
+全部范围
+服务端
+客户端
+规范
+分组方式
+无分组
+模块
+框架
+协议类型
+文件
+路径前缀
+全部展开
+全部折叠
+导出 OpenAPI
+打开完整 OpenAPI 规范 (YAML)
+打开完整 OpenAPI 规范 (JSON)
+复制完整 OpenAPI 规范 (YAML)
+复制完整 OpenAPI 规范 (JSON)
+保存 openapi.yaml 到项目
+保存 openapi.json 到项目
+视图选项
+显示详情面板
+左右分栏
+上下分栏
+单击定位源码
+跳转到源码
+在 HTTP 客户端中生成请求
+运行请求
+复制 URL
+复制路径
+复制为 cURL
+在浏览器中打开
+查看 OpenAPI 规范
+文档
+HTTP 客户端
+OpenAPI
+示例
+选择一个端点以查看文档、运行 HTTP 请求或预览 OpenAPI 规范。
+基础 URL
+源码
+协议
+已弃用
+接收类型
+返回类型
+标签
+参数
+无参数
+名称
+位置
+类型
+必填
+默认值
+请求体
+示例载荷
+响应
+重置请求
+复制规范
+在编辑器中打开
+复制示例
+语言
+调整端点详情面板大小
+受限模式下已禁用运行 HTTP 请求或打开链接。请先信任此项目。
+是
+否
+必填
+性能分析器
+打开性能快照…
+使用性能分析器运行
+所选运行配置不支持性能分析。
+性能分析已完成，但未生成快照文件。
+火焰图
+热点方法
+调用树
+筛选栈帧…
+打开 .cpuprofile、.pprof、.prof 或 .pstats 快照，或使用性能分析器运行配置。
+方法
+自身
+总计
+采样
+位置
+Docker
+Tomcat
+Spring Boot
+启动
+停止
+重启
+Docker 守护进程未运行或未安装 Docker CLI。
+未找到本地 Docker 容器。
+镜像（如 nginx:alpine）
+端口（8080:80）
+后台运行
+请指定 Docker 镜像或添加 compose.yaml 文件以在后台运行。
+容器日志
+实时日志
+暂无日志输出。
+服务器日志
+重新部署
+CATALINA_HOME
+HTTP 端口
+WAR / 构建产物路径
+启动前任务
+Maven 目标 / Gradle 任务
+未检测到 Spring Boot 配置或应用属性文件。
+已停止
+在浏览器中打开
+远程主机资源
+正在采集主机指标…
+CPU
+内存
+磁盘
+平均负载
+高占用进程
+打开 Dev Container
+退出禅模式
+禅模式
+禅模式隐藏工具窗口和工作台边框。使用 视图 › 外观 › 退出禅模式 恢复原有布局。
+显示空白字符
+显示行号
+显示装订线图标
+显示缩进参考线
+彩虹缩进参考线
+为当前语言禁用粘性行
+为当前语言启用粘性行
+使用驼峰词导航
+选择光标所在行
+交换选区边界
+将光标向后移动一段
+将光标向前移动一段
+上移并滚动
+下移并滚动
+向上滚动并在需要时移动光标
+向下滚动并在需要时移动光标
+滚动到顶部
+滚动到底部
+向行首剪切
+从历史记录粘贴…
+从历史记录粘贴
+剪贴板历史记录为空。
+粘贴为纯文本
+移除
+清空
+另存为…
+将文件另存为模板…
+将文件另存为模板
+模板名称
+扩展名
+从选区新建临时文件
+重新排列代码
+重新排列代码
+保存时按语言规则重新排列导入和声明。
+架构和 DTD
+JSON Schema 映射
+将自定义 JSON Schema 文件或 URL 映射到项目文件通配符模式，用于 JSON 和 YAML 验证与补全。
+添加
+移除
+名称
+Schema 文件或 URL
+Schema 版本
+文件路径模式（逗号分隔通配符）
+尚未配置自定义 JSON Schema 映射。
+Visual Studio (macOS)
+Visual Studio
+ReSharper (macOS)
+ReSharper
+设置同步
+启用设置同步
+Git 仓库 URL
+https://github.com/user/ide-settings.git 或本地裸仓库路径
+分支
+同步已安装插件清单
+推送
+拉取
+立即同步
+上次同步
+正在同步…
+GitHub 议题
+GitHub 议题
+没有符合当前筛选条件的议题。
+选择一个议题以查看详情和评论。
+新建议题
+创建 GitHub 议题
+标题
+议题标题
+描述
+输入议题描述…
+标签
+bug, enhancement
+负责人
+username1, username2
+标签
+负责人
+搜索议题…
+发表评论
+添加评论…
+关闭议题
+重新打开议题
+GitHub Actions
+GitHub Actions
+全部工作流
+按分支筛选…
+未找到工作流运行记录。
+选择一次工作流运行以查看作业与日志。
+作业日志
+选择一个作业以查看日志。
+重新运行全部作业
+重新运行失败作业
+取消运行
+复制日志
+在 GitHub 上共享项目…
+在 GitHub 上共享项目
+仓库名称
+远程名称
+描述
+私有仓库
+共享
+创建 Gist…
+创建 GitHub Gist
+文件名
+描述
+公开 Gist
+创建 Gist
+复制链接
+账户与 GitHub Enterprise Server
+添加账户
+移除
+服务器主机
+API 基础 URL（可选）
+未配置令牌时回退使用 GitHub CLI（gh）认证
+项目 GitHub 账户
+启用 Git 集成
+禁用后将暂停所有项目的 Git 状态、日志和分支集成。
+已在设置中禁用 Git 集成。
+提交签名
+签名提交（-S）
+使用所选格式与签名密钥对新提交进行签名。
+签名格式
+默认（OpenPGP / Git 配置）
+SSH（gpg.format = ssh）
+签名密钥
+~/.ssh/id_ed25519.pub 或密钥 ID
+签名提交
+子模块
+更新子模块（--init）
+同步子模块
+子模块已更新。
+子模块已同步。
+未安装 git-lfs
+LFS 拉取
+检查锁定
+并排对比
+像素差异
+并排 + 差异
+两张图像像素完全一致。
+将文件与编辑器对比
+注解指定修订…
+注解指定修订
+筛选提交或输入修订（如 HEAD~1）
+今天
+昨天
+全部展开
+全部折叠
+差异预览
+Subversion
+Subversion
+本地更改
+历史记录
+注释
+搁置
+仓库浏览器
+合并与属性
+当前项目不是 Subversion（.svn）工作副本。
+未找到 Subversion（svn）可执行文件。请在 设置 › 版本控制 › Subversion 中配置路径。
+更新…
+更新 Subversion 工作副本
+修订版本
+HEAD 或修订号
+深度
+全部（递归）
+直接子项
+仅文件
+仅当前目录
+提交
+Subversion 提交说明…
+搁置所选
+取消搁置
+还原
+差异
+属性差异
+要注释的相对文件路径…
+注释
+仓库 URL…
+浏览
+导出…
+从 Subversion 导出
+目标目录
+合并 / 反向合并
+源 URL
+可用修订
+修订号（逗号分隔）
+反向合并
+试运行
+合并
+svn:ignore 与属性
+目标目录或文件
+svn:ignore 规则（每行一条）
+加载属性
+保存 svn:ignore
+Subversion
+Subversion 可执行文件路径
+自动检测（svn）
+选择 Subversion 可执行文件
+测试
+以非交互模式运行 SVN 命令（--non-interactive）
+自动信任服务器 SSL 证书（--trust-server-cert）
+浏览…
+TypeScript
+没有 TypeScript 编译器错误。
+正在编译 TypeScript…
+重启 TypeScript 编译器监视
+停止 TypeScript 编译器监视
+请信任此项目以运行 tsc --noEmit --watch。
+提取类型别名…
+提取接口…
+移动到文件…
+转到源定义
+显示 TypeScript 服务器日志
+TypeScript 服务器日志
+尚未记录任何 TypeScript 语言服务器或编译器日志。
+新符号名称
+目标文件路径
+src/extracted.ts
+需要 TypeScript 或 JavaScript 文件
+插入 JSDoc 注释模板
+TypeScript / JavaScript 格式
+使用分号结束语句
+引号样式
+双引号 (")
+单引号 (')
+对象字面量和导入花括号内保留空格
+函数括号前保留空格
+逗号后保留空格
+运算符两侧保留空格
+dprint
+dprint 可执行文件
+选择 dprint 可执行文件
+dprint 配置文件
+Node.js
+Jest
+Vitest
+Cypress
+Jasmine
+src/index.js
+目标进程重启时自动重连
+测试文件或目录
+src/app.test.ts
+测试名称过滤
+可选测试名称模式
+监视模式（文件更改时重新运行）
+切换监视模式
+更新快照
+目标已断开连接 — 正在重连…
+依赖项已更改
+忽略
+使用 Fastify 构建的高性能 TypeScript HTTP API。
+基于 Web 标准、使用 Hono 构建的超快 TypeScript Web 框架。
+基于 Bun、端到端类型安全的 Elysia TypeScript Web 框架。
+运行时
+语言服务器
+已附加库源码
+/path/to/sources.jar, /path/to/src
+逗号分隔的源码 JAR 或目录路径，用于库源码导航
+Maven / Gradle 依赖库
+生效本地仓库
+配置文件
+启用 Gradle Isolated Projects
+在任务、运行、测试、调试、覆盖率和 WAR 构建中自动传递 -Dorg.gradle.unsafe.isolated-projects=true。
+加载 Maven 变更
+加载 Gradle 变更
+构建脚本已修改，请重新加载项目模型。
+上次重新加载后构建文件已更改
+Spring Bean 与 AOP
+移动…
+更改签名…
+提取接口…
+反编译的 .class 文件 — 只读字节码视图
+Django 服务器
+Flask 服务器
+FastAPI / Uvicorn
+Celery 工作进程
+Python 调试服务器
+应用入口
+main:app
+主机
+端口
+设置模块
+禁用自动重载（--noreload）
+Django manage.py
+安装 django-types 以获得 Django 模型类型提示
+创建 pytest 测试…
+更改签名…
+参数（逗号分隔）
+返回类型
+移动符号…
+移动 Python 符号
+目标模块（.py 路径）
+在注释和字符串中搜索
+继承全局 site-packages（--system-site-packages）
+创建 Conda 环境…
+创建 Conda 环境
+环境名称
+Python 版本
+创建 Conda 环境
+可编辑安装（-e）
+本地目录…
+PyPI 包名、VCS URL（git+https://...）或本地目录
+绘图
+尚未捕获图表
+在 Python 控制台、运行会话或 Jupyter 笔记本中执行 matplotlib 代码，图表将显示在此处。
+上一张图表
+下一张图表
+复制 PNG
+保存图表…
+清空全部图表
+移除图表
+已复制图表到剪贴板
+Jupyter 变量
+没有活动的内核变量
+在 Jupyter 笔记本中执行单元格或连接到远程 Jupyter 服务器以检查变量。
+筛选变量…
+名称
+类型
+形状 / 长度
+值
+运行单元格
+调试单元格
+添加代码单元格
+添加 Markdown 单元格
+转换为 .py
+转换为 .ipynb
+远程服务器…
+连接到远程 Jupyter 服务器
+服务器 URL
+令牌
+连接
+断开连接
+本地 / 未连接
+以 JSON 打开
+正在监听 Python debugpy.connect…
+首选调试器
+lldb-dap 可执行文件
+自动检测（lldb-dap）
+选择 lldb-dap 可执行文件
+GDB 可执行文件
+自动检测（gdb）
+选择 GDB 可执行文件
+切换头文件/源文件
+请先打开 C、C++ 或 Objective-C 文件。
+请先打开 Java 或 C/C++ 文件。
+重新加载 CMake 项目
+重置 CMake 缓存并重新加载
+生成 C++ 构造函数
+生成 C++ Getter 和 Setter
+生成 C++ 相等运算符
+生成 C++ 流输出运算符（<<）
+生成 C++ 代码
+请将光标放在 C++ 类或结构体定义中。
+跳转到 JNI 声明/实现
+未找到匹配的 Java native 方法或 JNI 实现。
+内存
+反汇编
+地址或表达式
+0x00001000 或变量表达式
+字节数
+读取内存
+输入地址或表达式以查看内存。
+指令地址
+0x00001000
+刷新
+在原生栈帧暂停以查看反汇编。
+单步跳过指令
+单步步入指令
+单步跳出指令
+请先打开包含 Package.swift 的 SwiftPM 项目。
+请先打开包含 .xcodeproj 或 .xcworkspace 的 Xcode 项目。
+请先打开包含 Podfile 的项目。
+解析 Swift 包
+更新 Swift 包
+清理 Xcode 构建文件夹
+删除 Xcode DerivedData
+CocoaPods: pod install
+CocoaPods: pod update
+运行 SwiftLint
+dotnet watch
+dotnet publish
+解决方案
+语言服务器
+Compose 文件
+服务名称
+跳转到 Blade / Twig 模板
+请先打开 PHP、Blade 或 Twig 文件。
+当前行未找到匹配的 Blade 或 Twig 模板。
+请先在“设置 › PHP”中配置 Docker Compose 服务。
+在 Docker 中运行 PHP（Xdebug）
+在 Docker 中运行 PHPStan
+在 Docker 中运行 PHP-CS-Fixer
+.NET Watch
+.NET Publish
+Odin 运行
+Odin 测试
+Symfony 服务器
+Unreal Engine 构建
+Unreal 编辑器
+Xcode 构建
+使用 Composer 创建的 CakePHP 应用
+CakePHP 版本
+CakePHP 5
+CakePHP 4
+使用 Composer 创建的 CodeIgniter 4 应用
+版本类型
+App Starter
+REST API
+行分隔符
+LF - Unix 和 macOS (\n)
+CRLF - Windows (\r\n)
+CR - 经典 Mac (\r)
+缩进
+使用空格缩进
+使用制表符缩进
+将缩进转换为空格
+将缩进转换为制表符
+配置缩进…
+点击将文件设为只读
+点击将文件设为可写
+只读文件
+全部
+当前项目
+已安装
+调试器
+自定义
+正在检测工具…
+刷新
+运行中
+已安装
+未安装
+已禁用
+异常
+启用此语言服务器
+安装后将为匹配的文件自动启动。启用本身不会自动下载或安装服务器。
+可执行文件
+系统中未找到
+此工具不支持托管安装。请通过对应语言 SDK 或包管理器将其安装到 PATH，或在下方指定自定义路径。
+重启服务器
+查看日志
+恢复默认设置
+没有匹配当前筛选条件的语言服务器。
+配置
+运行与维护
+项目结构…
+项目结构
+项目
+模块
+SDK
+库
+项目名称
+位置
+默认编码
+行分隔符
+在项目根目录中未检测到构建清单文件。
+尚未索引到外部库依赖。
+进入演示模式
+退出演示模式
+演示模式
+可通过 视图模式 → 退出演示模式 或查找操作返回正常视图。
+进入全屏
+退出全屏
+进入禅模式
+退出禅模式
+项目切换器
+版本控制分支控件
+运行与调试控件
+随处搜索
+恢复默认工具栏
+项目设置
+平台设置
+依赖
+框架特性
+工件
+搜索设置
+没有匹配的设置项。
+重置
+有未保存的更改
+已保存项目结构设置。
+项目 SDK
+自动（按模块检测）
+<无 SDK>
+各模块、构建与运行配置默认使用的 SDK（除非在模块级别单独覆盖）。
+语言级别
+SDK 默认
+项目默认
+用于代码辅助与编译的默认语言版本。
+编译输出路径
+例如 out 或 build/classes
+未由构建工具接管时的默认编译产物输出目录。
+浏览…
+在访达中显示
+复制路径
+源码
+路径
+依赖
+内容根目录
+添加内容根目录…
+标记为：
+源码
+测试
+资源
+测试资源
+已排除
+取消标记
+恢复自动检测
+排除文件
+使用 ; 分隔文件名通配模式（例如 *.log;tmp*）。
+此项目中没有子目录。
+模块 SDK
+继承项目 SDK
+输出路径
+测试输出路径
+工作目录
+名称
+版本
+范围
+此模块未声明依赖项。
+项目依赖
+当前项目依赖的其他本地项目目录，用于跨项目导航与索引。
+添加项目…
+移除
+尚未配置依赖项目。
+项目库
+已解析的构建与 SDK 库
+添加 JAR / 文件…
+添加目录…
+创建副本
+库名称
+作用域
+类路径
+源码路径
+筛选库…
+添加…
+尚未配置自定义项目库。
+已配置的框架特性
+检测到的框架特性
+尚未配置自定义框架特性。
+项目清单中未自动检测到框架特性。
+所属模块
+部署描述符
+Web 资源目录
+打包工件
+尚未配置打包工件。
+名称
+类型
+输出目录
+主类
+添加 SDK…
+移除
+重新扫描
+正在扫描已安装的 SDK…
+本机未检测到已安装的 SDK。
+类型
+版本
+SDK 主目录
+可执行文件
+标准库 / 类路径
+设为项目 SDK
+SDK 类型
+编译
+测试
+运行
+已提供
+新标签页
+在新标签页中打开
+项目标签页
+关闭其他项目
+下一个项目标签页
+上一个项目标签页
+下一个项目窗口
+上一个项目窗口
+合并所有项目窗口
+将标签页移至新窗口
+请先打开另一个项目标签页
+请先打开另一个项目窗口
+笔记本视图
+空笔记本 — 请在上方添加代码或 Markdown 单元格。
+默认（未安装）
+未安装
+无匹配的项目标记
+全局首选项
+项目首选项
+已禁用
+已启用
+已在项目中启用
+已在全局启用
+在项目环境中检测到
+IDE 托管
+在 PATH 中找到
+自定义路径
+默认
+插件市场索引尚未加载
+在插件市场中未找到该插件
+暂无已发布版本
+未找到请求的版本
+纯文本
+Shell 脚本
+Docker CLI 默认值或上下文名称
+例如 /usr/bin/env
+适应
+成功
+失败
+已取消
+已跳过
+已超时
+需要操作
+中性
+进行中
+排队中
+等待中
+待处理
+未知
+包括非项目项
+所有位置
+预览
+筛选
+在查找工具窗口中打开
+右侧拆分中打开
+输入 / 查看命令
+无最近搜索
+清除搜索
+未找到匹配项
+项目文件中未找到匹配项
+按 ⇧⇧ 包括非项目项
+Tab 切换页签
+⇧⇧ 非项目项
+⏎ 打开
+⇧⏎ 右侧拆分
+全部
+类型
+函数与方法
+字段与变量
+外部库
+命令
+软换行
+标准 Markdown
+在单个换行符处换行
+MDX 组件执行
+运行前询问
+在受信任项目中自动运行
+Go 模块
+Go 模板
+Helm 模板
+HTTP 请求
+带注释的 JSON
+属性
+内联补全
+来自支持内联补全的语言服务器的灰色光标处建议。按 Tab 接受建议，按 Escape 关闭建议。
+启用内联补全
+仅在输入暂停达到以下时间时显示
+为以下语言显示内联补全：
+对换行部分使用原始行的缩进
+装订区域
+在装订区域高亮显示已修改的行
+在滚动条错误条纹中高亮显示已修改的行
+大文件
+代码洞察的最大文件大小
+重新打开文件以应用新限制。
+填充缩进级别
+行复制与粘贴
+无选中内容调用复制或剪切时，不复制/剪切当前行
+无选中内容调用复制后，不选中已复制的行
+粘贴无选中内容时复制的行
+粘贴到光标行上方
+粘贴到光标行
+粘贴到行中时裁剪空白
+循环切换标识符大小写
+悬停时显示诊断来源和规则代码
+在编辑器工具提示中每个问题下方显示语言服务器和规则代码。问题工具窗口始终显示它们。
+项目颜色强度
+仅在按住 Alt 时拖放
+适用于编辑器标签页和工具窗口按钮
+在菜单项中显示图标
+单独按 Alt 键打开主菜单
+关闭后，Alt 组合键仍可正常使用，但单独按 Alt 不会聚焦主菜单
+抗锯齿
+IDE
+编辑器
+子像素
+灰度
+无抗锯齿
+侧栏图标上的数字，例如已更改的文件数
+按快捷键时直接隐藏已打开的工具窗口
+关闭时，快捷键会先聚焦未聚焦的工具窗口，再隐藏它
+外观与主题
+字体、配色方案、代码样式、检查与拼写。
+按键映射
+实时、文件和后缀模板
+宏
+工具窗口布局与视图选项
+其他电脑上安装的插件会在此提供；未经询问不会自动安装或卸载任何插件。
+其他设置
+永不同步：密码与令牌、环境变量、参数、命令与路径、代理、SSH、部署、运行目标、下载镜像和 MCP 服务器。
+日志
+视图选项
+仅显示第一个引用
+显示标签名称
+显示提交时间而非作者时间
+在左侧显示引用
+分支窗格
+单击时更新分支过滤器
+可见列
+作者
+哈希
+日期
+GitHub 提交检查
+目录映射
+目录
+VCS
+<无>
+<项目>
+选择仓库根目录
+未打开项目
+无 VCS 目录映射
+未注册的根目录
+清理
+应用全部自动修复代码操作。
+修复 Ruff 安全的 lint 问题
+在生成提交前对 Python 文件运行 ruff check --fix-only。这不会格式化代码。
+重新格式化代码
+优化导入
+未暂存任何文件时提交全部
+显示当前行的内联 Blame
+点击内联 Blame 时打开对应提交
+在所有仓库上执行分支操作
+仅适用于包含多个 Git 仓库的项目。
+使用 Git 命令行检测变更
+较慢，但在加密或文件保护软件导致文件显示为已修改时与 git status 保持一致。
+记录从受保护分支拣选提交的来源
+将来源提交哈希添加到提交消息中。
+当前分支推送被拒绝时自动更新
+清理工作树方式
+搁置 (Shelve)
+储藏 (Stash)
+显式检查远程仓库的传入提交
+不拉取检查仅查询远程分支尖端。自动和始终会在后台执行 fetch。自动会在远程失败时跳过一次检查后重试。
+检查但不拉取
+每隔以下时间检查传入提交
+分钟
+使用自定义配置目录
+配置目录
+在后台构建 Xcode 项目以提供代码洞察
+在 Xcode 项目首次构建前，sourcekit-lsp 无法解析来自其他目标的类型。以低优先级构建一次。
+工具链
+工具链设置
+检测
+类型
+系统
+工具集
+安装位置
+CMake
+构建工具
+C 编译器
+C++ 编译器
+调试器
+启用配置文件
+工具链
+使用默认
+CMake 预设
+使用 CMakePresets.json
+导入
+自动下载源码
+导入项目时，Java 语言服务器自动下载所有依赖的源码。
+将 IDE 构建/运行操作委托给 Maven
+运行和调试时使用 Maven 构建模块，而非使用 Java 语言服务器。
+运行测试方式
+选择直接在语言服务器的测试类路径上运行 JUnit 测试，还是通过 Maven Surefire 运行。
+语言级别
+SDK 默认
+跨构建共享 JDT LS
+语言服务器 JDK
+JVM 选项
+附加参数
+包含路径
+附加存根
+配置文件
+激活虚拟环境
+绘图
+在工具窗口中显示绘图
+测试
+默认测试运行器
+自动检测
+性能分析器
+列宽
+使用应用标题作为标签页名称
+命令运行时
+允许程序复制到剪贴板（OSC 52）
+适用于 tmux、Neovim 等程序，SSH 中也有效。程序无法读取剪贴板。
+右键单击时粘贴
+使用 IDE 运行命令
+高亮 IDE 能识别的已输入命令（pytest、npm run、Gradle 任务等），以便“使用 IDE 运行高亮的命令”在“运行”工具窗口中运行它们。
+配置终端快捷键
+最大刷新率
+限制终端、运行和调试控制台中快速输出的发送与绘制频率。隐藏的窗口总会更慢地绘制。
+不限制
+包镜像源
+仅使用已配置的包镜像源
+适用于 Nexus 或 Artifactory 等企业私有源：当配置的源拒绝或缺少包时，安装工具不会回退到公共源。
+关闭远程窗口时
+保持后端运行
+停止后端
+Python doctest 测试
+请修复高亮显示的字段
+在“设置 › 构建、执行、部署 › 运行目标”中添加 SSH 主机。
+运行目标上不可用调试功能。
+命令行
+复制
+已复制
+操作系统
+日志
+测试
+启动前
+允许多个实例
+重定向输入
+重定向输入自
+"\".env\" 文件路径"
+相对于项目根目录；使用分号分隔
+在输出控制台中模拟终端
+将控制台输出保存到文件
+相对于项目根目录的文件
+当消息输出到 stdout 时显示控制台
+当消息输出到 stderr 时显示控制台
+在测试运行器中显示结果
+监视更改
+添加启动前任务
+构建
+此 Java 配置的启动前构建
+自动（增量）
+构建（Make）
+重新构建
+不构建
+构建，不检查错误
+启动前
+添加任务
+运行另一个配置
+构建项目
+构建模块
+构建工件
+运行 Maven 目标
+运行 Gradle 任务
+运行 Shell 命令
+激活工具窗口
+Shell 命令，例如 make generate
+java-debug (Java)
+debugpy (Python)
+js-debug (Node.js / TypeScript)
+netcoredbg (.NET)
+CodeLLDB (Rust, C, C++)
+lldb-dap (C, C++, Swift)
+GDB (C, C++)
+php-debug (PHP)
+rdbg (Ruby)
+bun-dap (Bun)
+主类
+例如 com.example.Application
+VM 选项
+例如 -Xmx1g -Dkey=value --add-opens java.base/java.lang=ALL-UNNAMED
+活动 profiles
+例如 dev,local
+以逗号分隔；作为 --spring.profiles.active 传递
+以逗号分隔；作为 -Dspring-boot.run.profiles 传递
+以逗号分隔；作为 -Dspring.profiles.active 传递
+传递给 spring-boot:run 或测试启动的 JVM，而非 Maven
+传递给任务（bootRun、run、test）启动的 JVM，而非 Gradle
+传递给运行测试的 JVM，而非 Maven 或 Gradle
+执行“更新”操作时
+窗口失去焦点时
+当所有项目窗口失去焦点并切换到其他应用程序时
+显示选择菜单
+更新资源
+更新类和资源
+重新部署
+重启
+不执行任何操作
+JRE
+默认（模块的 JDK）
+默认（项目的 JDK）
+增强类重定义
+在 JetBrains Runtime 上调试时，重新加载已更改的类还可以添加或删除方法和字段
+使用模块的类路径
+按主类查找
+类路径
+模块的运行时类路径
+模块的测试类路径
+JAR 路径
+模块
+测试类型
+模块中的全部
+包中的全部
+类
+方法
+模式
+软件包
+类
+方法
+模式
+Maven 项目
+目标
+使用 Maven 包装器
+Gradle 项目
+任务
+使用 Gradle 包装器
+实参
+以空格分隔；使用 ' 或 " 引号
+命令
+例如 ./gradlew 或 cargo
+调试器模式
+附加到远程 JVM
+监听远程 JVM
+远程 JVM 的 JDK 版本
+JDK 9 及以上
+JDK 5 - 8
+JDK 1.4.x
+远程 JVM 命令行参数
+添加到远程 JVM 的命令行（或 JAVA_TOOL_OPTIONS）
+使用模块类路径
+远程端启动命令
+添加到程序中
+IDE 主机名
+附加前
+执行
+脚本文件
+脚本文本
+命令行
+脚本路径
+脚本选项
+解释器路径
+直接运行脚本
+解释器选项
+脚本文本
+package.json 目录
+脚本
+软件包管理器
+Node 解释器
+项目默认
+Node 选项
+JavaScript 文件
+应用程序参数
+Cypress 项目目录
+测试类型
+端到端
+组件
+浏览器
+测试规范
+Cypress 选项
+URL
+Web 根目录
+运行器实参
+自定义命令
+目标
+选项
+pytest 选项
+调试模式
+代码更改时重新加载
+附加选项
+运行
+Worker
+任务入队
+Celery 应用
+运行 Beat 调度器
+任务
+任务参数
+任务关键字参数
+参数
+Ruby 脚本
+脚本实参
+Ruby 实参
+使用 Bundler 运行 (bundle exec)
+启动器
+Rake 选项
+RSpec 选项
+配置文件
+测试筛选器
+PHPUnit 选项
+.NET 项目
+目标框架
+启动配置文件
+使用 dotnet watch 运行
+测试实参
+Dart 入口点
+设备
+构建模式
+调试
+性能分析
+发布
+构建变体
+附加运行实参
+附加连接实参
+项目或工作区
+方案
+构建配置
+模拟器或设备
+启动实参
+项目目录
+场景
+项目
+服务器
+Dockerfile
+上下文文件夹
+镜像标签
+构建阶段
+构建参数
+构建选项
+运行构建的镜像
+容器名称
+在后台运行 (-d)
+绑定端口
+绑定挂载
+容器环境变量
+运行选项
+镜像 ID 或名称
+运行前拉取镜像
+Compose 文件
+服务
+项目名称
+启动前构建镜像 (--build)
+Up 选项
+Tomcat 安装目录
+Tomcat 基础目录
+部署
+项目 WAR 工件（展开）
+WAR 文件
+展开的目录
+部署路径
+上下文路径
+上下文描述符
+部署在 Tomcat 实例中配置的应用程序
+启动后打开浏览器
+浏览器 URL
+HTTP 端口
+HTTPS 端口
+JMX 端口
+AJP 端口
+关闭端口
+启动前：构建工件
+NativeIDEA
+隐藏 NativeIDEA
+隐藏其他
+全部显示
+退出 NativeIDEA
+打开…
+最近打开
+没有最近的项目
+管理项目…
+来自版本控制的项目…
+无标题文件
+另存为…
+文件属性
+行分隔符
+CRLF - Windows 换行 (\r\n)
+LF - Unix 和 macOS (\n)
+CR - 经典 Mac OS (\r)
+将文件设为只读/可写
+粘贴为纯文本
+复制引用
+对行排序
+反转行
+宏
+切换全屏
+切换浅色/深色主题
+工具栏
+工具窗口栏
+导航栏
+顶部
+状态栏
+不显示
+状态栏
+活动编辑器
+软换行
+渲染文档注释
+显示空白
+显示行号
+显示 Gutter 图标
+显示缩进参考线
+使用行注释
+使用块注释
+复制行或选区
+删除行
+上移行
+下移行
+折叠
+展开/折叠
+全部折叠
+全部展开
+当前文件
+GitHub
+查看拉取请求
+从版本控制获取…
+SSH 配置…
+新建窗口
+项目…
+临时文件
+播放已保存的宏…
+显示历史记录
+检测到的 Maven
+正在检测 Maven…
+未检测到 Maven — 请安装 Maven，或在上方配置 Maven 主目录或 mvn 可执行文件路径。
+设置
+Maven Wrapper
+MAVEN_HOME / M2_HOME
+PATH
+自动检测
+Maven Daemon
+项目设置
+相对路径相对于项目根目录解析。“在终端中打开”仍会打开所选文件夹。
+添加到新终端会话的环境中。
+名称
+值
+无变量
+配置位置：
+用于主字体缺少的字符。
+命令行，例如 /bin/zsh --login。留空则使用登录 Shell。
+登录 Shell
+已安装的 Shell
+浏览…
+否则 Escape 发送给 shell。
+60 帧/秒
+30 帧/秒
+15 帧/秒
+10 帧/秒
+5 帧/秒
+保存在此项目的 .nativeidea/settings.toml 中；覆盖全局值。
+自定义 IDE 的外观和行为：更改主题和字号、配置系统设置和通知。
+配置代码编辑：补全、折叠、标签页、字体、颜色、代码样式和检查。
+配置项目中使用的版本控制相关设置。
+配置构建工具、运行配置、调试器和部署。
+配置语言服务器、解释器、SDK 和框架支持。
+配置外部工具、终端和其他集成。
+请在远程项目窗口中打开“设置”以更改其后端超时时间。
+空闲关闭已停用。您仍可以手动停止后端。
+当最后一个窗口断开连接且没有活动的终端、运行或调试会话时，计时器开始计时。
+调试器
+控制台颜色
+Git
+差异和合并
+语义高亮
+局部变量和参数将根据名称获得不同颜色（需要语言服务器）。
+调暗非活动预处理器代码
+将 clangd 报告为非活动的 #if/#ifdef 分支置灰（C 和 C++）。
+彩虹括号
+按嵌套深度为 ()、[] 和 {} 着色；未匹配的括号使用错误颜色。
+尖括号与标签 < >
+当语法树标记时着色类型实参、类型形参以及 HTML、XML 和 JSX 标签；比较运算符保持不着色。
+默认 (IDE)
+项目
+复制到项目
+复制到 IDE
+存储在 IDE 中；供没有独立方案的项目使用。
+存储在项目中。
+文件名模式和文件夹（glob），例如 *.min.js、generated/**。
+在格式化标记中启用正则表达式
+插件格式化工具
+未安装插件格式化工具。
+导入
+导入路径
+用于 TypeScript 服务器添加的导入。
+最短路径
+相对路径
+非相对路径
+导入路径结尾
+自动
+最简
+索引文件
+.js
+不自动导入自
+匹配这些 glob 的文件，例如 **/index.ts。
+自动同步
+在启动时以及设置更改 30 秒后同步。模板和宏在启动时和点击“立即同步”时同步。
+仅您可读写的一个 Git 仓库。私密 Gist 的克隆 URL 也可使用，但任何拥有该链接的人都能读取。Git 使用您自己的凭据登录；NativeIDEA 不存储任何凭据。
+请先应用更改。
+请先输入仓库 URL。
+同步
+每日构建版本测试较少，且仅来自 GitHub。切回稳定版会保留当前每日构建直到下一个稳定版发布。设置是共享的，旧稳定版可能无法读取每日构建修改过的设置。
+更新的下载来源。如果无法访问，将尝试另一个来源。
+依赖
+配置 Python 解释器、依赖、文档字符串、测试、性能分析和格式化工具。
+“插入文档字符串存根”意图操作和在 """ 后按 Enter 会按此标记格式生成文档字符串存根，并据此高亮文档字符串标签和关键字。
+格式化提供方
+自动（语言服务器优先）
+自动（含 dprint 的项目）
+自动（含 [tool.black] 的项目）
+自动
+自动：依次查找最近项目的 node_modules、托管安装和 PATH。显式路径会覆盖自动检测。
+自动：依次查找托管安装和 PATH。显式路径会覆盖自动检测。
+自动：依次查找项目解释器环境、托管安装和 PATH。显式路径会覆盖自动检测。
+启用的语言
+保存时运行
+保存时格式化
+配置目录
+项目配置
+留空将使用最近项目的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。配置的目录必须包含其中之一。
+保存时修复安全的 lint 问题
+保存 Python 文件时运行 ruff check --fix-only，与格式化和保存时格式化相互独立。
+此处选择了 Black，同时 Ruff 页面也选择了 Ruff。两者同时选中时，将由 Black 格式化 Python。
+此处选择了 Ruff，同时 Black 页面也选择了 Black。两者同时选中时，将由 Black 格式化 Python；将 Black 的格式化提供方切回自动即可使用 Ruff。
+当 Prettier 作为所选格式化提供方时，对启用的语言在保存时运行 Prettier。
+在存在 oxfmt 配置文件（.oxfmtrc.json、oxfmt.config.ts）的目录中或被选为提供方时，oxfmt 将替代 Prettier 格式化启用的语言。
+当 oxfmt 作为所选格式化提供方时，对启用的语言在保存时运行 oxfmt。
+在存在 Biome 配置文件（biome.json、biome.jsonc）或已安装的目录中，或被选为提供方时，Biome 将替代 Prettier 和 oxfmt 格式化启用的语言。
+当 Biome 作为所选格式化提供方时，对启用的语言在保存时运行 Biome。
+在存在 dprint 配置文件（dprint.json、.dprint.json、dprint.jsonc）或已安装的目录中，或被选为提供方时，dprint 将优先于其他格式化工具格式化其插件覆盖的所有文件。
+保存时对其格式化的文件运行 dprint；保存时格式化也会运行它。
+Ruff 会读取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。选中时，Ruff 将优先于语言服务器格式化 Python。
+当 Ruff 作为所选格式化提供方时，对启用的语言在保存时运行 Ruff 格式化。
+在包含 [tool.black] 的 pyproject.toml 下，Black 将替代 Ruff 格式化 Python；显式选中时，也会在不含 [tool.black] 时及选中的 Ruff 之前生效。
+当 Black 作为所选格式化提供方时，对启用的语言在保存时运行 Black；保存时操作中的重新格式化也会运行它。
+TypeScript
+内置
+node_modules/typescript
+供 vtsls / typescript-language-server 使用的版本（typescript.tsdk、tsserver.path）。
+tsserver 内存限制
+自动
+TypeScript 服务器的堆内存上限（typescript.tsserver.maxTsServerMemory，单位 MB）。自动模式会为 Vue 项目提高上限。
+tsserver 日志
+tsserver 日志级别（typescript.tsserver.log）。更改会重启服务器；关闭则停止写入。
+关闭
+简略
+正常
+请求耗时
+详细
+项目 JDK
+当构建描述文件未覆盖时使用的 Java 源码与字节码兼容级别。
+在每个本地普通项目窗口中为关联构建共享同一个 JDT LS 进程，其他项目窗口使用独立进程。
+仅用于运行 jdtls；项目本身保留其项目 JDK。留空时优先使用已安装的兼容 JDK。
+传递给运行 jdtls 的 JVM 参数（java.jdt.ls.vmargs），例如 -Xmx4g。
+在目标中运行
+默认运行目标
+本机
+供 Intelephense 额外索引类与函数的项目外目录。支持绝对路径或相对项目路径。
+在默认存根之外额外加载的 Intelephense 存根集，例如 wordpress。composer.json 中的每个 ext-* 会自动添加其存根。
+PHPStan
+保存文件时 vendor/bin/phpstan 使用的配置文件。留空将使用项目根目录中的 phpstan.neon、phpstan.neon.dist 或 phpstan.dist.neon。
+Node.js
+Node 解释器
+运行 npm 脚本和基于 Node 的语言服务器（vtsls、eslint、pyright 等）。
+通过行号装订线和编辑器的运行操作执行 JavaScript 和 TypeScript 文件。
+用于从 package.json 脚本检测到的 npm 运行配置。
+当前使用的 SDK
+SDK 路径
+已安装的 SDK
+Xcode
+本项目使用的 Xcode 工具链：sourcekit-lsp、xcodebuild、simctl、lldb-dap 和终端将以 DEVELOPER_DIR 使用它。
+其标准库和 build.zig.zon 包将显示在外部库中的 Zig 工具链。ZLS 须与此 Zig 版本匹配。
+外部 Linter
+外部工具
+保存时运行外部 Linter
+Rustfmt
+需要配置
+全部安装
+其他工具
+获取更多主题…
+在 Windows 和 Linux 上显示 macOS 快捷键，在 macOS 上显示 Windows/Linux 快捷键。
+JavaScript 和 TypeScript 类型
+密码
+IDE 用于响应 git HTTPS 提示的凭据，存储在应用自身密钥库中（非 git 的 credential.helper）。被拒绝的凭据会自动忘记。
+没有已保存的 Git 凭据。
+忘记
+账号
+GitHub 账号
+当前活动的 GitHub CLI 账号
+登录…
+安装 GitHub CLI
+手动下载…
+安装 GitHub CLI（gh）以在多个 GitHub 账号之间切换。
+将此账号的 GH_TOKEN 传递给在本项目中启动的进程（终端、Git 和运行配置）。
+使用 GitHub CLI 的当前活动账号，不在项目环境中设置 GH_TOKEN。
+拉取请求
+启用交互模式
+允许 Subversion 命令在需要时提示输入凭据和确认。
+缓存变量
+显示高级变量
+暂无缓存变量。点击 + 添加变量或运行 CMake 配置。
+名称
+值
+WSL
+WSL 发行版
+WSL 中的项目文件夹
+留空将使用项目在 /mnt 下的路径，例如 /mnt/c/work/app。
+PHP 解释器
+来自 ~/.ssh/config
+NetBeans (macOS)
+NetBeans (Windows 与 Linux)
+在终端中运行 gh auth login 以登录 GitHub。
+已打开 GitHub CLI 安装说明。安装完成后重新打开设置或点击“登录…”。
+输入 SSH 主机上的远程目录路径（例如 /home/user/project）。
+无效的 WSL 发行版名称。
+无效的 CMake 变量名。
+添加到收藏夹
+从收藏夹中移除
+签出标签或修订
+分支、标签或提交哈希
+找不到该修订
+修订
+传入和传出的提交
+传入的提交
+传出的提交
+此分支没有上游分支。推送后再与远程分支比较。
+在 Git 日志中打开
+正在获取…
+修正提交
+修正提交
+修正并推送…
+选择要修订的提交
+修订最近一次提交
+提交消息历史记录
+最近的提交消息
+没有最近的提交消息
+预览差异
+作者:
+姓名 <邮箱>；留空则使用已配置的 Git 用户
+请使用姓名 <邮箱> 格式。留空则保留原作者。
+作者日期
+留空则使用当前日期和时间。
+留空则保留原作者日期。
+请输入有效的作者日期（例如 YYYY-MM-DD HH:MM:SS 或 ISO-8601）。
+作者不能包含换行符或控制字符。
+清除作者日期
+作者
+编辑提交作者
+运行测试
+测试运行配置
+测试针对当前工作树运行。
+选择配置
+请选择测试运行配置，或取消勾选“运行测试”。
+所选测试运行配置已不存在。请选择其他配置，或取消勾选“运行测试”。
+提交前检查后没有可提交的更改。
+运行 Git 钩子
+提交检查
+已修改 1 个文件的提交
+已修正提交
+提交失败
+未定义 Git 用户名
+名称:
+电子邮箱:
+全局设置属性
+设置并提交
+设置并修正提交
+请输入 Git 的名称和电子邮箱
+电子邮箱地址必须包含 '@' 符号
+强制 (with lease)
+全部
+当前分支
+要推送的标签
+显示所有提交
+新建
+提交详细信息
+关闭差异
+按目录分组
+一切都是最新的
+推送失败
+推送被拒绝
+VCS 操作弹窗…
+VCS 操作
+创建 Git 仓库…
+已创建 Git 仓库
+此项目已是 Git 仓库
+添加到 VCS
+添加
+已添加到 VCS
+添加到 .gitignore
+.gitignore
+.git/info/exclude
+显示储藏
+复制分支名称
+与分支比较…
+与分支或修订版比较…
+显示选区历史
+回滚…
+要回滚的文件
+未选择文件
+删除已添加文件的本地副本
+已回滚 1 个文件
+没有可回滚的本地更改
+提交目录…
+跳转到源码
+修正提交
+显示提交消息历史记录
+创建拉取请求…
+检出拉取请求…
+在 GitHub 上打开
+此仓库未找到 GitHub 远程地址
+分支
+用户
+日期
+路径
+全部
+清除筛选
+选择…
+按作者名称或邮箱筛选提交
+输入相对文件或目录路径（每行一个）
+最近 24 小时
+最近 7 天
+最近 30 天
+最近一年
+自定义范围…
+起始日期 (YYYY-MM-DD)
+截止日期 (YYYY-MM-DD)
+区分大小写
+正则表达式
+转到哈希 / 分支 / 标签…
+输入提交哈希、分支或标签
+图谱选项
+视图选项
+按提交日期排序
+按拓扑排序
+按作者日期排序
+仅第一父提交
+隐藏合并提交
+紧凑引用视图
+引用显示在左侧
+显示标签名称
+显示列标题
+显示作者列
+显示日期列
+显示哈希列
+显示提交详情
+显示差异预览
+高亮我的提交
+高亮合并提交
+提交
+作者
+日期
+哈希
+新建分支…
+编辑提交消息…
+编辑提交消息
+已更新提交消息
+撤销提交…
+修正合并 (Fixup)
+压缩提交 (Squash)…
+压缩提交
+已合并提交
+推送到此提交为止…
+与本地比较
+复制提交主题
+切换提交书签
+已加书签的提交
+转到子提交
+转到父提交
+聚焦日志文本筛选框
+刷新 Git 日志
+还原选定更改
+从此修订获取
+复制路径
+提交
+作者
+提交者
+日期
+父提交
+分支
+关闭差异预览
+选择一个更改的文件以预览差异
+创建分支…
+从储藏创建分支
+清空所有储藏…
+删除此仓库中的所有储藏？此操作无法撤销。
+已清空所有储藏
+储藏的文件
+选择一个储藏以查看其文件
+调整储藏视图大小
+上一个文件
+下一个文件
+空白字符选项
+不忽略
+忽略所有空白
+忽略空白更改
+忽略空行
+语法高亮
+高亮单词差异
+折叠未更改区域
+还原差异块
+在独立窗口中打开
+在编辑器标签页中打开
+下一处更改
+上一处更改
+此文件中没有 Git 更改
+新增
+修改
+删除
+新增的行
+修改的行
+删除的行
+已暂存
+未暂存
+部分暂存
+Git 更改
+回滚
+复制旧文本
+注解此修订
+在 Git 日志中显示提交
+颜色
+按提交顺序
+姓名格式
+首字母缩写
+姓
+名
+全名
+忽略空白
+检测文件内的行移动
+检测跨文件的行移动
+文件修订历史
+文件历史中没有匹配的提交。您仍可在上方输入任意 Git 修订。
+提交预览
+选择一个提交以预览其更改。
+调整交互式变基预览大小
+断点
+行断点
+方法断点
+字段监视断点
+添加断点
+方法断点
+字段监视断点
+监视字段
+移除字段监视断点
+已启用
+启用断点
+禁用断点
+方法或函数
+例如 main.compute 或 Service.handle
+方法进入
+方法退出
+字段或表达式
+例如 user.balance 或 count
+字段访问
+字段修改
+命中次数
+可选命中次数表达式
+日志消息
+可选日志消息表达式
+已验证
+未验证
+当前调试适配器不支持方法断点。
+当前调试适配器不支持字段监视断点。
+选择一个断点以编辑其属性，或点击 + 添加方法断点或字段监视断点。
+添加
+方法退出（DAP 暂不支持）
+分析依赖
+依赖分析器
+打开 Maven 或 Gradle 项目以分析依赖。
+全部模块
+模块
+作用域
+全部作用域
+仅显示冲突
+列表视图
+树形视图
+筛选依赖…
+刷新依赖
+自上次依赖分析以来，构建文件已更改。
+重新分析
+项目处于受限模式，当前仅显示构建文件声明。信任项目后可解析传递依赖。
+依赖
+引用位置
+正在分析依赖…
+没有匹配的依赖。
+选择一个依赖以查看其引用链。
+未找到所选依赖的引用路径。
+冲突
+因重复而省略
+因循环依赖而省略
+转到构建文件
+转到 POM
+复制坐标
+排除依赖
+排除依赖
+调整依赖分析器面板大小
+添加服务
+运行配置类型…
+添加运行配置…
+Docker 连接
+Tomcat 服务器
+HTTP 请求
+编辑配置
+视图选项
+按类型分组
+显示仪表板
+隐藏已停止的服务
+筛选服务
+筛选服务…
+全部展开
+全部折叠
+从“服务”中移除
+“服务”中可用的配置
+选择由“服务”工具窗口管理和启动的运行配置类型。
+仪表板
+全部启动
+全部停止
+控制台
+获取线程转储
+正在捕获线程转储…
+此进程不支持线程转储。
+正常退出
+强制停止
+上一个堆栈跟踪
+下一个堆栈跟踪
+HTTP 请求
+暂无服务。点击 + 添加服务或运行配置类型。
+在“调试”工具窗口中打开
+调试中
+复制基础 URL
+正在停止…
+调整服务面板大小
+服务树
+启动/停止所选配置
+“服务”中可用的配置
+在“服务”工具窗口而非“运行”工具窗口中管理的运行配置类型。
+Bean
+运行状况
+映射
+环境
+启动 Spring Boot 应用后可在此查看实时 Actuator 数据。
+Spring Boot Actuator 端点不可用
+请添加 spring-boot-starter-actuator 并在 application.properties 中暴露端点以查看实时运行状态。
+复制配置片段
+已复制
+重试
+正在加载 Actuator 数据…
+筛选 Bean…
+显示库 Bean
+没有匹配的 Bean。
+选择一个 Bean 查看其类型、依赖项与注入目标。
+类型
+作用域
+来源
+别名
+依赖项
+被注入到
+自动刷新 (5秒)
+组件
+明细
+未报告健康组件。
+筛选映射…
+显示框架映射
+没有匹配的请求映射。
+实时 Actuator 映射不可用，当前显示静态源码端点。
+处理器
+响应类型
+请求类型
+复制完整 URL
+跳转到源码
+筛选属性…
+活动配置文件
+默认配置文件
+default
+属性
+值
+来源
+没有匹配的环境属性。
+敏感值已自动脱敏显示。
+性能
+收起性能面板
+展开性能面板
+暂停采样
+继续采样
+启动服务后可在此监控实时 CPU、内存和线程指标。
+正在采集实时样本…
+CPU 使用率
+内存
+线程数
+堆内存
+常驻内存 (RSS)
+当前会话无法采集进程指标。
+端点
+转到 URL 映射…
+在端点中显示
+查找用法
+搜索端点或 URL…
+容器
+镜像
+卷
+网络
+日志
+属性
+环境变量
+端口绑定
+统计
+容器 ID
+镜像
+状态
+创建时间
+挂载点
+网络
+端口
+未找到本地 Docker 镜像。
+未找到本地 Docker 卷。
+未找到本地 Docker 网络。
+此容器未发布端口绑定。
+此容器未报告环境变量。
+正在检查容器信息…
+Compose 服务栈
+全部重启
+网络 I/O
+磁盘 I/O
+进程数
+启动容器以查看实时 Docker 统计信息。
+重新发送请求
+打开源文件
+复制为 cURL
+清空历史记录
+服务器
+部署
+配置
+上下文路径
+配置部署到 CATALINA_HOME/webapps 的 WAR 构件和上下文路径。
+当前
+合并自
+父提交
+包含此提交的分支:
+定位当前分支
+切换收藏
+打开新的日志标签页
+提交排序方式
+压缩中间目录
+显示相对于第一父提交的更改
+正在加载更多提交…
+此合并提交无冲突更改（--cc）。可在视图选项中开启“显示相对于第一父提交的更改”查看合入分支的文件。
+定位当前服务
+尚未配置 Tomcat 服务器。点击 + 添加 Tomcat 服务器。
+新建标签页
+导出控制台输出…
+`)
 
 // texts returns the messages without arguments in lang, nil for a
 // language the catalog lacks.

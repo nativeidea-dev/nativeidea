@@ -203,7 +203,7 @@ func (w *workbench) terminalSSHDialog(cx *core.Scope, tree *projectTree, group *
 	}})
 	fields = append(fields,
 		core.Text{TestID: "terminal.ssh.status", Role: core.RoleStatus, ContentFunc: message.Get, MaxLines: 3,
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			Style: core.Style{Color: core.ColorTextMuted}},
 		core.Show{When: func() bool { return trustFingerprint.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 			return core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
 				ui.Button{TestID: "terminal.ssh.trust", TextFunc: tr.TerminalSSHTrustHost, Variant: ui.ButtonOutline,

@@ -423,9 +423,8 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 						grps := groups.Get()
 						if len(grps) == 0 {
 							return core.Text{
-								Content:   tr.GitRollbackNoChanges(),
-								Style:     core.Style{Padding: core.All(10)},
-								StyleFunc: ui.Colored(role(cx, "textMuted")),
+								Content: tr.GitRollbackNoChanges(),
+								Style:   core.Style{Padding: core.All(10), Color: core.ColorTextMuted},
 							}
 						}
 						sel := checked.Get()
@@ -471,10 +470,9 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 										},
 										w.fileIconView(cx, "", func() string { return ch.Path }, 14, role(cx, "secondary")),
 										core.Text{
-											Content:   filepath.ToSlash(ch.Path),
-											MaxLines:  1,
-											Style:     fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}),
-											StyleFunc: ui.Colored(role(cx, colorRole)),
+											Content:  filepath.ToSlash(ch.Path),
+											MaxLines: 1,
+											Style:    fill.Merge(core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor(colorRole)}),
 										},
 									},
 								})
@@ -489,11 +487,10 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 			chosen := selectedChanges.Get()
 			if len(chosen) == 0 {
 				return core.Text{
-					TestID:    "git-rollback.summary",
-					Role:      core.RoleStatus,
-					Content:   tr.GitRollbackNoSelection(),
-					Style:     core.Style{FontSize: labelSize},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					TestID:  "git-rollback.summary",
+					Role:    core.RoleStatus,
+					Content: tr.GitRollbackNoSelection(),
+					Style:   core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 				}
 			}
 			var added, modified, deleted int
@@ -509,13 +506,13 @@ func (w *workbench) gitRollbackBody(cx *core.Scope, d *gitRollbackDialog, closeD
 			}
 			var parts []core.Node
 			if added > 0 {
-				parts = append(parts, core.Text{Content: tr.GitRollbackCountAdded(strconv.Itoa(added)), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "vcsAdded"))})
+				parts = append(parts, core.Text{Content: tr.GitRollbackCountAdded(strconv.Itoa(added)), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("vcsAdded")}})
 			}
 			if modified > 0 {
-				parts = append(parts, core.Text{Content: tr.GitRollbackCountModified(strconv.Itoa(modified)), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "vcsModified"))})
+				parts = append(parts, core.Text{Content: tr.GitRollbackCountModified(strconv.Itoa(modified)), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("vcsModified")}})
 			}
 			if deleted > 0 {
-				parts = append(parts, core.Text{Content: tr.GitRollbackCountDeleted(strconv.Itoa(deleted)), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "vcsDeleted"))})
+				parts = append(parts, core.Text{Content: tr.GitRollbackCountDeleted(strconv.Itoa(deleted)), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("vcsDeleted")}})
 			}
 			return core.View{TestID: "git-rollback.summary", Role: core.RoleStatus, Style: row.Merge(core.Style{Gap: 10}), Children: parts}
 		}),

@@ -66,22 +66,29 @@ func ThemeIcon(cx *core.Scope, icon core.Icon) core.Node {
 				if icon.SVGFunc != nil {
 					svg = icon.SVGFunc()
 				}
-				ink := icon.Style.Merge(icon.StyleFunc()).Color
+				style := icon.Style
+				if icon.StyleFunc != nil {
+					style = style.Merge(icon.StyleFunc())
+				}
+				ink := cx.ResolveColor(style.Color)
 				if ink == 0 {
-					ink = cx.Palette().Text
+					ink = cx.ResolveColor(cx.Palette().Text)
 				}
 				first := len(d.Ops)
 				svg.Draw(d, size, ink)
-				tint := FileIconThemeColor(options().Color(MonochromeOption))
-				tintIconDrawing(d.Ops[first:], tint)
+				tint := cx.ResolveColor(FileIconThemeColor(options().Color(MonochromeOption)))
+				tintIconDrawing(d, first, tint, cx.ResolveColor)
 			},
 		}
 	})
 }
 
-func tintIconDrawing(ops []core.DrawOp, tint core.Color) {
+func tintIconDrawing(d *core.Drawing, first int, tint core.Color, resolve func(core.Color) core.Color) {
 	tr, tg, tb, _ := tint.Components()
 	recolor := func(color core.Color) core.Color {
+		if resolve != nil {
+			color = resolve(color)
+		}
 		r, g, b, a := color.Components()
 		luma := 1.4*(0.2126*r+0.7152*g+0.0722*b) + 0.15
 		channel := func(c float64) uint32 {
@@ -90,19 +97,29 @@ func tintIconDrawing(ops []core.DrawOp, tint core.Color) {
 		rgb := channel(tr)<<16 | channel(tg)<<8 | channel(tb)
 		return core.RGBA(rgb, float32(a))
 	}
-	for i := range ops {
-		op := &ops[i]
+	end := len(d.Ops)
+	for i := first; i < end; i++ {
+		op := &d.Ops[i]
 		switch op.Kind {
 		case core.DrawFillColor, core.DrawStrokeColor:
 			op.Color = recolor(op.Color)
 		case core.DrawFillGradient, core.DrawStrokeGradient:
-			if op.Gradient != nil {
-				gradient := *op.Gradient
+			if orig := d.OpGradient(op); orig != nil {
+				gradient := *orig
 				gradient.Stops = slices.Clone(gradient.Stops)
-				for i := range gradient.Stops {
-					gradient.Stops[i].Color = recolor(gradient.Stops[i].Color)
+				for j := range gradient.Stops {
+					gradient.Stops[j].Color = recolor(gradient.Stops[j].Color)
 				}
-				op.Gradient = &gradient
+				kind := op.Kind
+				before := len(d.Ops)
+				if kind == core.DrawFillGradient {
+					d.SetFillGradient(&gradient)
+				} else {
+					d.SetStrokeGradient(&gradient)
+				}
+				registered := d.Ops[len(d.Ops)-1]
+				d.Ops = d.Ops[:before]
+				d.Ops[i] = registered
 			}
 		}
 	}

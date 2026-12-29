@@ -171,8 +171,7 @@ func (w *workbench) terminalNotificationSettings(cx *core.Scope, draft *core.Sig
 		func() int { return draft.Get().terminalThreshold() }, func(value int) {
 			draft.Update(func(p notificationPreferences) notificationPreferences { p.TerminalThreshold = value; return p })
 		}, nil)
-	hint := core.Text{ContentFunc: tr.SettingsNotifyTerminalHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(365)},
-		StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	hint := core.Text{ContentFunc: tr.SettingsNotifyTerminalHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(365), Color: core.ColorTextMuted}}
 	narrow := core.NewSignal(cx, false)
 	field := func(label func() string, content core.Node) core.Node {
 		return settingsSearchRow(cx, label, core.View{Style: core.Style{AlignItems: core.AlignStart, Gap: 5}, StyleFunc: func() core.Style {
@@ -193,7 +192,7 @@ func (w *workbench) terminalNotificationSettings(cx *core.Scope, draft *core.Sig
 		field(tr.SettingsNotifyTerminalCompletion, core.View{Style: core.Style{Gap: 4, AlignItems: core.AlignStart, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 			Children: []core.Node{selectMode, hint}}),
 		field(tr.SettingsNotifyTerminalMinimum, core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-			threshold, core.Text{ContentFunc: tr.SettingsNotifyTerminalSeconds, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			threshold, core.Text{ContentFunc: tr.SettingsNotifyTerminalSeconds, Style: core.Style{Color: core.ColorTextMuted}},
 		}}),
 	).(core.View)
 	section.OnLayout = func(bounds core.Bounds) { narrow.Set(bounds.Size.Width < 530) }
@@ -291,7 +290,7 @@ func (w *workbench) notificationGroupDetails(cx *core.Scope, draft *core.Signal[
 	popupRow := core.View{Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 6}), Children: []core.Node{popupLabel, popup}}
 	return core.View{Role: core.RoleGroup, LabelFunc: label, Style: core.Style{Gap: 8}, Children: []core.Node{
 		core.Text{Role: core.RoleHeader, SpansFunc: func() []core.Span { return settingsMatchSpans(cx, label()) },
-			Style: core.Style{FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))},
+			Style: core.Style{FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}},
 		settingsSearchRow(cx, tr.SettingsNotificationPopup, popupRow),
 		log,
 	}}

@@ -141,7 +141,7 @@ func (w *workbench) gitPatchExportForm(cx *core.Scope, d *gitPatchDialog) core.N
 								return tr.GitPatchOneFile()
 							}
 							return tr.GitPatchFileCount(strconv.Itoa(total))
-						}, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						}, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 					}},
 				w.gitPatchChecklist(cx, checklist, "git-patch.export-files", d.busy.Get, nil, nil,
 					func() string {
@@ -164,7 +164,7 @@ func (w *workbench) gitPatchExportForm(cx *core.Scope, d *gitPatchDialog) core.N
 		} else {
 			label = tr.GitPatchCommits(strconv.Itoa(len(origin.commits)))
 		}
-		fields = append(fields, core.Text{Content: label, MaxLines: 1, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		fields = append(fields, core.Text{Content: label, MaxLines: 1, Style: core.Style{Color: core.ColorTextMuted}})
 	}
 	if origin.shelf == nil {
 		fields = append(fields, core.Text{Content: tr.GitPatchBaseDirectory()}, w.gitPatchDirectoryField(cx, d,
@@ -444,7 +444,7 @@ func (w *workbench) gitPatchApplyForm(cx *core.Scope, d *gitPatchDialog) core.No
 								return tr.GitPatchOneFile()
 							}
 							return tr.GitPatchFileCount(strconv.Itoa(total))
-						}, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						}, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 					}},
 				w.gitPatchChecklist(cx, checklist, "git-patch.apply-files", unavailable, showDiff,
 					func(path string) core.Node { return gitPatchFileStats(cx, byPath.Get()[path]) }, func() string {
@@ -459,7 +459,7 @@ func (w *workbench) gitPatchApplyForm(cx *core.Scope, d *gitPatchDialog) core.No
 							return core.Style{BorderColor: role(cx, "warning")(), Background: role(cx, "warning")().Faded(.10)}
 						},
 						Children: []core.Node{
-							icons.View(icons.Warning, 14, ui.Inherited),
+							icons.View(icons.Warning, 14, nil),
 							core.Text{TestID: "git-patch.merge-warning", Role: core.RoleStatus, Style: core.Style{FlexShrink: core.Shrink(1)},
 								ContentFunc: func() string {
 									if merging.Get() == 1 {
@@ -504,14 +504,14 @@ func gitPatchFileStats(cx *core.Scope, file workspace.GitPatchFile) core.Node {
 			label = tr.GitPatchCannotApply()
 		}
 		status = core.View{Label: label, Role: core.RoleImage, Style: core.Style{Width: core.Pt(16)},
-			Children: []core.Node{icons.View(icons.Warning, 14, ui.Inherited)}}
+			Children: []core.Node{icons.View(icons.Warning, 14, nil)}}
 	}
 	var counts core.Node
 	if file.Binary {
-		counts = core.Text{Content: tr.HexBinaryFile(), MaxLines: 1, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		counts = core.Text{Content: tr.HexBinaryFile(), MaxLines: 1, Style: core.Style{Color: core.ColorTextMuted}}
 	} else {
 		counts = core.Text{Content: "+" + strconv.Itoa(file.Added) + " −" + strconv.Itoa(file.Removed), MaxLines: 1,
-			Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 	}
 	return core.View{Style: row.Merge(core.Style{Width: core.Pt(74), FlexShrink: core.NoShrink, Gap: 4}), Children: []core.Node{status, counts}}
 }
@@ -651,7 +651,7 @@ func (w *workbench) gitPatchChecklist(cx *core.Scope, list patchFileList, id str
 			return &path
 		},
 		OnSelectedChange: list.active.Set, OnAction: activate,
-		Empty: core.Text{ContentFunc: empty, Style: core.Style{Padding: core.All(4)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		Empty: core.Text{ContentFunc: empty, Style: core.Style{Padding: core.All(4), Color: core.ColorTextMuted}},
 		RenderItem: func(item base.TreeEntry) core.Node {
 			path := item.ID
 			directory := filepath.ToSlash(filepath.Dir(item.Label))
@@ -662,9 +662,9 @@ func (w *workbench) gitPatchChecklist(cx *core.Scope, list patchFileList, id str
 			parts := []core.Node{
 				ui.Checkbox{Label: tr.GitShelfInclude(item.Label), Disabled: func() bool { return disabled() || !eligible() },
 					Checked: func() bool { return eligible() && !list.excluded.Get()[path] }, OnChange: func(include bool) { list.include(path, include) }},
-				w.fileIconView(cx, "", func() string { return item.Label }, 16, ui.Inherited),
+				w.fileIconView(cx, "", func() string { return item.Label }, 16, nil),
 				core.Text{Content: filepath.Base(item.Label), MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1)}},
-				core.Text{Content: directory, MaxLines: 1, Style: fill, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: directory, MaxLines: 1, Style: fill.Merge(core.Style{Color: core.ColorTextMuted})},
 			}
 			if detail != nil {
 				parts = append(parts, core.Dynamic(func(cx *core.Scope) core.Node { return detail(path) }))

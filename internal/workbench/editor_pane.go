@@ -33,7 +33,7 @@ func (w *workbench) editorPane(cx *core.Scope, group *editorGroup) core.Node {
 		core.Show{When: func() bool { return len(group.tabs.Get()) == 0 }, Then: func(cx *core.Scope) core.Node {
 			return core.View{TestID: "empty-editor", Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, Padding: core.All(16)}), Children: []core.Node{
 				core.View{Style: core.Style{Height: core.Pct(34)}},
-				core.Text{ContentFunc: func() string { return locales.OpenFileHint(cx) }, Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: func() string { return locales.OpenFileHint(cx) }, Style: core.Style{FontSize: 15, Color: core.ColorTextMuted}},
 			}}
 		}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
@@ -158,8 +158,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 					icons.View(icons.Lock, 12, role(cx, "textMuted")),
 					core.Text{
 						ContentFunc: tr.DecompiledClassBanner,
-						Style:       core.Style{FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "secondary")),
+						Style:       core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")},
 					},
 				},
 			}
@@ -169,9 +168,9 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 		w.editorWithKeymap(b, editor.Editor{Ref: &b.ref, TestID: "document-editor", Label: locales.CodeEditor(cx), DefaultValue: b.text, Language: editorLanguage(b.fileType),
 			TabSize: languageStyle.TabSize, HardTabs: languageStyle.UseTab,
 			FontFamily: font.fontFamily(), FontSize: fontSize, LineHeight: lineHeight, Style: fill,
-			SoftWrap: layout.Wrap, ScrollBeyondLastLine: beyondEnd,
+			SoftWrapFunc: func() bool { return w.currentEditorGeneral.Get().layout(b.path.Get()).Wrap }, ScrollBeyondLastLine: beyondEnd,
 			NoLineNumbers: appearance.NoNumbers, Rulers: codeStyleRulers(codeStyle.General),
-			ReadOnly: readOnly, NoHighlighting: largeText, NoFolding: largeText || len(b.text) > 1024*1024,
+			ReadOnly: readOnly, ReadOnlyFunc: b.isReadOnly, NoHighlighting: largeText, NoFolding: largeText || len(b.text) > 1024*1024,
 			OnContextMenu: func(event baseeditor.ContextMenuEvent) { w.showEditorComparisonMenu(cx, b, event.At) },
 			Decorations: func() []baseeditor.Decoration {
 				decorations := append(w.markdownSourceMatches(cx, b), w.editorFindDecorations(cx, b)...)
@@ -871,10 +870,10 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 	})
 	closeButton := iconButton(cx, "document.close", tr.CloseTab, icons.Close, 20, func() { w.runTabAction(closeTabID, b) })
 	closeButton.Style.Width = core.Pt(16)
-	closeButton.Children = []core.Node{icons.View(icons.Close, 12, ui.Inherited)}
+	closeButton.Children = []core.Node{icons.View(icons.Close, 12, nil)}
 	closeButton.NoFocus = true
 	unpin := iconButton(cx, "document.unpin", tr.UnpinTab, icons.Pin, 16, func() { w.runTabAction(pinTabID, b) })
-	unpin.Children = []core.Node{icons.View(icons.Pin, 12, ui.Inherited)}
+	unpin.Children = []core.Node{icons.View(icons.Pin, 12, nil)}
 	unpin.NoFocus = true
 	closeAt := func(position int) core.Node {
 		return core.Show{When: func() bool { return !b.pinned.Get() && w.editorTabPreferences.Get().ClosePosition == position },
@@ -938,9 +937,12 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 			dragArmed = false
 			w.startEditorTabDrag(cx, b, dragging)
 		},
-		OnMouseUp: func(e core.MouseButtonEvent) {
+		OnMouseUp: func(core.MouseButtonEvent) {
 			dragArmed = false
+		},
+		OnAuxClick: func(e core.AuxClickEvent) {
 			if e.Button == core.MouseButtonMiddle {
+				e.StopPropagation()
 				w.runTabAction(closeTabID, b)
 			}
 		},
@@ -1120,7 +1122,7 @@ func (w *workbench) tab(cx *core.Scope, b *buffer, squeeze, vertical bool) core.
 						return s
 					}},
 					core.Show{When: b.isDirtyTab, Then: func(cx *core.Scope) core.Node {
-						return core.View{TestID: "document-dirty", LabelFunc: func() string { return locales.Unsaved(cx) }, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3}, StyleFunc: ui.Filled(role(cx, "textMuted"))}
+						return core.View{TestID: "document-dirty", LabelFunc: func() string { return locales.Unsaved(cx) }, Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: core.ColorTextMuted}}
 					}},
 				}},
 			core.Show{When: b.pinned.Get, Then: func(*core.Scope) core.Node { return unpin }},
@@ -1146,8 +1148,8 @@ func (w *workbench) conflictBanner(cx *core.Scope, tab *buffer) core.Node {
 			},
 			Children: []core.Node{core.Text{ContentFunc: label}}}
 	}
-	return core.View{Role: core.RoleAlert, Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 8, Padding: core.Symmetric(6, 10)}),
-		StyleFunc: ui.Filled(role(cx, "raised")), Children: []core.Node{
+	return core.View{Role: core.RoleAlert, Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 8, Padding: core.Symmetric(6, 10), Background: core.ThemeColor("raised")}),
+		Children: []core.Node{
 			icons.View(icons.Warning, 16, role(cx, "warning")),
 			core.Text{TestID: "document-conflict", ContentFunc: func() string { return locales.DiskChanged(cx) }, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1)}},
 			action("document.saveCopy", func() string { return locales.SaveCopy(cx) }), action("document.reload", func() string { return locales.Reload(cx) }),
@@ -1179,24 +1181,24 @@ func (w *workbench) projectBreadcrumbs(cx *core.Scope, t *projectTree) core.Node
 		}
 		var crumbs []core.Node
 		for i, part := range parts {
-			var icon core.Node = icons.View(icons.Folder, 13, ui.Inherited)
+			var icon core.Node = icons.View(icons.Folder, 13, nil)
 			if i == 0 && !(b != nil && b.disk != nil && filepath.IsAbs(b.path.Get())) {
 				icon = core.View{TestID: "project-breadcrumb-root-icon", Style: core.Style{Width: core.Pt(12), Height: core.Pt(12)},
-					Children: []core.Node{icons.View(icons.Module, 12, ui.Inherited)}}
+					Children: []core.Node{icons.View(icons.Module, 12, nil)}}
 			}
 			if i > 0 {
-				crumbs = append(crumbs, icons.View(icons.ChevronRight, 10, ui.Inherited))
+				crumbs = append(crumbs, icons.View(icons.ChevronRight, 10, nil))
 			}
 			if b != nil && b.disk != nil && i == len(parts)-1 {
-				icon = w.fileIconView(cx, "project-breadcrumb-file-icon", b.path.Get, 13, ui.Inherited)
+				icon = w.fileIconView(cx, "project-breadcrumb-file-icon", b.path.Get, 13, nil)
 			} else if i > 0 {
 				dir := strings.Join(parts[1:i+1], "/")
 				if dirIcon, _ := t.projectTreeJVMIcon(dir, true, layout); dirIcon != "" {
-					icon = icons.View(dirIcon, 13, ui.Inherited)
+					icon = icons.View(dirIcon, 13, nil)
 				} else {
 					icon = w.pathIcon(cx, "", func(dark bool, size core.Points) *core.SVG {
 						return w.folderSVG(part, dir, false, true, dark, size)
-					}, 13, false, ui.Inherited)
+					}, 13, false, nil)
 				}
 			}
 			crumbs = append(crumbs, icon, core.Text{Content: part, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1)}})
@@ -1212,12 +1214,12 @@ func (w *workbench) projectBreadcrumbs(cx *core.Scope, t *projectTree) core.Node
 				}
 				nodes := make([]core.Node, 0, len(chain)*3)
 				for _, symbol := range chain {
-					nodes = append(nodes, icons.View(icons.ChevronRight, 10, ui.Inherited))
+					nodes = append(nodes, icons.View(icons.ChevronRight, 10, nil))
 					icon := outlineIcon(symbol.kind)
 					if symbol.kind == workspace.SymbolMethod {
 						icon = icons.Method
 					}
-					nodes = append(nodes, icons.View(icon, 13, ui.Inherited), core.Text{
+					nodes = append(nodes, icons.View(icon, 13, nil), core.Text{
 						TestID: "project-breadcrumb-symbol", Content: symbol.name, MaxLines: 1,
 						Style: core.Style{FlexShrink: core.Shrink(1)},
 					})
@@ -1299,7 +1301,7 @@ func (w *workbench) statusBar(cx *core.Scope, t *projectTree) core.Node {
 				if b.disk != nil && b.disk.Kind != workspace.TextFile {
 					return core.View{Style: row.Merge(core.Style{Gap: 7, FlexShrink: core.NoShrink}), Children: []core.Node{
 						core.Show{When: func() bool { return t != nil }, Then: func(cx *core.Scope) core.Node { return w.lspEditorStatus(cx, t, nil) }},
-						icons.View(icons.Lock, 13, ui.Inherited),
+						icons.View(icons.Lock, 13, nil),
 						core.Text{Content: locales.FileReadOnly(cx)},
 					}}
 				}

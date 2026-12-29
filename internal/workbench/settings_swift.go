@@ -4,7 +4,6 @@ import (
 	"maps"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -190,8 +189,7 @@ func (w *workbench) swiftSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	})
 	xcodeHint := core.Text{
 		ContentFunc: tr.SettingsSwiftXcodeHint,
-		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(540), LineHeight: 16},
-		StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(540), LineHeight: 16, Color: core.ColorTextMuted},
 	}
 	xcodeControl := core.View{
 		Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, MinWidth: core.Pt(0)},

@@ -104,7 +104,7 @@ func (w *workbench) workingComparisonWindow(cx *core.Scope, tree *projectTree) c
 			OnAction: func(string) { showDiff() },
 			RenderItem: func(entry base.TreeEntry) core.Node {
 				return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-					w.fileIconView(cx, "", func() string { return entry.ID }, 14, ui.Inherited), core.Text{Content: entry.Label, MaxLines: 1},
+					w.fileIconView(cx, "", func() string { return entry.ID }, 14, nil), core.Text{Content: entry.Label, MaxLines: 1},
 				}}
 			},
 		}

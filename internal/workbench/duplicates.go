@@ -124,7 +124,7 @@ func (w *workbench) duplicatesDialog(cx *core.Scope, tree *projectTree) core.Nod
 		dialog.Children = []core.Node{
 			centeredDialogTitle(cx, tr.LocateDuplicatesTitle, close, nil),
 			core.View{Style: core.Style{Gap: 10, Padding: core.All(14)}, Children: []core.Node{
-				core.Text{ContentFunc: tr.SearchScope, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SearchScope, Style: core.Style{Color: core.ColorTextMuted}},
 				ui.RadioGroup{Label: tr.SearchScope(), Children: []core.Node{
 					radio(duplicateProject, tr.DuplicateWholeProject()),
 					core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
@@ -140,7 +140,7 @@ func (w *workbench) duplicatesDialog(cx *core.Scope, tree *projectTree) core.Nod
 					core.Text{ContentFunc: tr.DuplicateMinimumSize},
 					ui.Input{TestID: "duplicates.minimum", Label: tr.DuplicateMinimumSize(), Value: minimum.Get,
 						OnChange: minimum.Set, OnSubmit: func(string) { run() }, Style: core.Style{Width: core.Pt(80)}},
-					core.Text{ContentFunc: tr.DuplicateTokens, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.DuplicateTokens, Style: core.Style{Color: core.ColorTextMuted}},
 				}},
 				ui.Checkbox{Text: tr.DuplicateAnonymizeIdentifiers(), Checked: names.Get, OnChange: names.Set},
 				ui.Checkbox{Text: tr.DuplicateAnonymizeLiterals(), Checked: literals.Get, OnChange: literals.Set},

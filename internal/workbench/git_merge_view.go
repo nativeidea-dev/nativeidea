@@ -63,16 +63,16 @@ func (w *workbench) gitMergeFooter(cx *core.Scope, tr locales.Messages, s *gitMe
 			return core.Style{Background: role(cx, "surface")(), BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-		side("git-merge.accept-yours", tr.GitAcceptYours(), workspace.GitConflictYours),
-		side("git-merge.accept-theirs", tr.GitAcceptTheirs(), workspace.GitConflictTheirs),
-		core.View{Style: fill},
-		ui.Button{TestID: "git-merge.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline,
-			Disabled: s.tree.git.busy.Get, OnPress: func() { w.runTabAction(closeTabID, tab) }},
-		core.Show{When: func() bool { return c.draft != nil }, Then: func(*core.Scope) core.Node {
-			return ui.Button{TestID: "git-merge.apply", Text: tr.GitMergeApply(), Variant: ui.ButtonPrimary,
-				Disabled: s.unavailable, OnPress: func() { w.applyGitMerge(s, c, nil) }}
-		}},
-	}}
+			side("git-merge.accept-yours", tr.GitAcceptYours(), workspace.GitConflictYours),
+			side("git-merge.accept-theirs", tr.GitAcceptTheirs(), workspace.GitConflictTheirs),
+			core.View{Style: fill},
+			ui.Button{TestID: "git-merge.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline,
+				Disabled: s.tree.git.busy.Get, OnPress: func() { w.runTabAction(closeTabID, tab) }},
+			core.Show{When: func() bool { return c.draft != nil }, Then: func(*core.Scope) core.Node {
+				return ui.Button{TestID: "git-merge.apply", Text: tr.GitMergeApply(), Variant: ui.ButtonPrimary,
+					Disabled: s.unavailable, OnPress: func() { w.applyGitMerge(s, c, nil) }}
+			}},
+		}}
 }
 
 const (
@@ -201,12 +201,12 @@ func (w *workbench) gitTextMerge(cx *core.Scope, s *gitMergeSession, c *gitMerge
 			p.bumpLayout()
 		}
 		return base.ResizeHandle{
-			TestID:      fmt.Sprintf("git-merge.panes-handle-%d", index),
-			Axis:        base.Horizontal,
-			Edge:        base.HandleCentered,
-			Thickness:   5,
-			Label:       tr.GitMergeResize(),
-			StyleFunc:   func() core.Style { return core.Style{Background: core.Transparent} },
+			TestID:    fmt.Sprintf("git-merge.panes-handle-%d", index),
+			Axis:      base.Horizontal,
+			Edge:      base.HandleCentered,
+			Thickness: 5,
+			Label:     tr.GitMergeResize(),
+			StyleFunc: func() core.Style { return core.Style{Background: core.Transparent} },
 			OnDragStart: func() {
 				startSizes = sizes.GetUntracked()
 				startAvail = max(0, width.GetUntracked()-2*mergeDividerWidth)
@@ -329,7 +329,7 @@ func (w *workbench) gitMergePane(cx *core.Scope, p *gitMergePanes, side merge.Ve
 						return caption
 					}
 					return title
-				}, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))}}},
+				}, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), FontSize: labelSize, Color: core.ThemeColor("secondary")}}}},
 			core.View{Style: fill.Merge(core.Style{Direction: core.Row, Overflow: core.Hidden}), Children: bodyChildren},
 		}}
 }
@@ -337,7 +337,7 @@ func (w *workbench) gitMergePane(cx *core.Scope, p *gitMergePanes, side merge.Ve
 func mergeButton(cx *core.Scope, id, label string, glyph glyph, run func(), disabled func() bool) base.Button {
 	b := iconButton(cx, id, func() string { return label }, glyph, 24, run)
 	b.Disabled = disabled
-	b.Children = []core.Node{icons.View(glyph, 16, ui.Inherited)}
+	b.Children = []core.Node{icons.View(glyph, 16, nil)}
 	return b
 }
 

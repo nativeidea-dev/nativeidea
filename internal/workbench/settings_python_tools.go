@@ -631,7 +631,7 @@ func (w *workbench) pythonRuffSettingsView(cx *core.Scope, d *settingsDialog) co
 	narrow := core.NewSignal(cx, false)
 	read := func() pythonRuffPreferences { return d.pythonRuff.Get().preferences() }
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 
 	var scope core.Node
@@ -742,8 +742,7 @@ func (w *workbench) pythonRuffSettingsView(cx *core.Scope, d *settingsDialog) co
 			return core.Text{
 				TestID:      "settings.python.ruff.bothSelectedNote",
 				ContentFunc: tr.SettingsFormatterRuffBlackNoteRuff,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted},
 			}
 		},
 	}
@@ -796,7 +795,7 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 	narrow := core.NewSignal(cx, false)
 	read := func() pythonBlackPreferences { return d.pythonBlack.Get().preferences() }
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 
 	var scope core.Node
@@ -876,8 +875,7 @@ func (w *workbench) pythonBlackSettingsView(cx *core.Scope, d *settingsDialog) c
 			return core.Text{
 				TestID:      "settings.python.black.bothSelectedNote",
 				ContentFunc: tr.SettingsFormatterRuffBlackNoteBlack,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted},
 			}
 		},
 	}
@@ -965,8 +963,7 @@ func (w *workbench) pythonDocstringsSettingsView(cx *core.Scope, d *settingsDial
 			}),
 			core.Text{
 				ContentFunc: tr.SettingsPythonDocstringsFormatHint,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -1094,8 +1091,7 @@ func (w *workbench) pythonConsoleSettingsView(cx *core.Scope, d *settingsDialog)
 			pythonFormRow(cx, narrow, tr.SettingsPythonConsoleInterpreter, interpField),
 			core.Text{
 				ContentFunc: tr.SettingsPythonConsoleHint,
-				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pct(100), MinWidth: core.Pt(0)},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pct(100), MinWidth: core.Pt(0), Color: core.ColorTextMuted},
 			},
 		},
 	}

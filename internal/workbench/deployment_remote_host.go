@@ -310,7 +310,7 @@ func (w *workbench) deploymentRemoteHostPromptView(cx *core.Scope) core.Node {
 		return core.View{Style: core.Style{Gap: 10, Padding: core.All(4)}, Children: []core.Node{
 			ui.Input{TestID: "remote-host.prompt.name", Label: tr.DeploymentRemoteHostName(), Placeholder: tr.DeploymentRemoteHostName(), AutoFocus: true, Value: prompt.name.Get, Disabled: prompt.busy.Get, OnChange: func(value string) { prompt.name.Set(value); prompt.errorText.Set("") }, OnSubmit: func(string) { submit() }},
 			core.Show{When: func() bool { return prompt.errorText.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{Role: core.RoleAlert, ContentFunc: prompt.errorText.Get, StyleFunc: ui.Colored(role(cx, "danger"))}
+				return core.Text{Role: core.RoleAlert, ContentFunc: prompt.errorText.Get, Style: core.Style{Color: core.ColorDanger}}
 			}},
 			core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd}), Children: []core.Node{
 				ui.Button{Text: tr.Cancel(), Variant: ui.ButtonOutline, Disabled: prompt.busy.Get, OnPress: close},
@@ -421,7 +421,7 @@ func (w *workbench) deploymentRemoteHostView(cx *core.Scope, tree *projectTree) 
 			return core.View{Style: fill.Merge(center), Children: []core.Node{core.Text{ContentFunc: tr.DeploymentRemoteHostNoServers}, ui.Button{Text: tr.DeploymentRemoteHostConfigure(), Variant: ui.ButtonOutline, OnPress: func() { w.showSettingsPage(deploymentSettingsPage) }}}}
 		}
 		if host.errorText.Get() != "" {
-			return core.View{Style: fill.Merge(center), Children: []core.Node{core.Text{TestID: "remote-host.error", ContentFunc: host.errorText.Get, StyleFunc: ui.Colored(role(cx, "danger"))}, ui.Button{Text: tr.DeploymentRemoteHostRefresh(), Variant: ui.ButtonOutline, OnPress: refresh}}}
+			return core.View{Style: fill.Merge(center), Children: []core.Node{core.Text{TestID: "remote-host.error", ContentFunc: host.errorText.Get, Style: core.Style{Color: core.ColorDanger}}, ui.Button{Text: tr.DeploymentRemoteHostRefresh(), Variant: ui.ButtonOutline, OnPress: refresh}}}
 		}
 		if host.loading.Get() && len(host.entries.Get()) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{core.Text{ContentFunc: tr.DeploymentRemoteHostConnecting}}}
@@ -441,7 +441,7 @@ func (w *workbench) deploymentRemoteHostView(cx *core.Scope, tree *projectTree) 
 				host.dropTarget.Set("")
 			}
 		}, OnFileDrop: rootDrop, Children: []core.Node{
-			core.Text{TestID: "remote-host.root", Content: rootLabel, MaxLines: 1, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{TestID: "remote-host.root", Content: rootLabel, MaxLines: 1, Style: core.Style{Color: core.ColorTextMuted}},
 		}}
 		remoteTree := base.Tree{TestID: "remote-host.tree", Label: tr.DeploymentRemoteHostFiles(), Style: fill, EstimatedSize: w.metrics().row, Items: func() []base.TreeItem { return w.deploymentRemoteHostItems(host) }, Expanded: host.expanded.Get, Selected: func() *string {
 			if value := host.selected.Get(); value != "" {

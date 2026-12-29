@@ -163,7 +163,7 @@ func (w *workbench) gitCheckoutReviewView(cx *core.Scope, d *gitBranchDialog, re
 	return core.View{TestID: "git-checkout-review", Style: core.Style{Height: core.Pt(450), MaxHeight: core.Pct(100), Padding: core.All(14), Gap: 8}, Children: []core.Node{
 		core.Text{Role: core.RoleHeader, Content: tr.GitCheckoutProblem(), Style: core.Style{FontWeight: ui.Semibold}},
 		core.Text{TestID: "git-checkout-overwrite", Content: tr.GitCheckoutWouldOverwrite()},
-		core.Text{Content: tr.GitSmartCheckoutHelp(), StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: tr.GitSmartCheckoutHelp(), Style: core.Style{Color: core.ColorTextMuted}},
 		core.Show{When: func() bool { return review.updated }, Then: func(*core.Scope) core.Node {
 			return core.Text{Role: core.RoleStatus, TestID: "git-checkout.updated", Content: tr.GitCheckoutReviewUpdated()}
 		}},
@@ -180,7 +180,7 @@ func (w *workbench) gitCheckoutReviewView(cx *core.Scope, d *gitBranchDialog, re
 					}
 					w.checkoutGitBranch(d, review.target, workspace.GitCheckoutForce)
 				},
-				Children:  []core.Node{core.Text{Content: tr.GitForceCheckout()}}},
+				Children: []core.Node{core.Text{Content: tr.GitForceCheckout()}}},
 			core.View{Style: fill},
 			ui.Button{TestID: "git-checkout.cancel", Text: tr.DontGitCheckout(), Variant: ui.ButtonOutline,
 				Disabled: tree.git.busy.Get, OnPress: cancel},

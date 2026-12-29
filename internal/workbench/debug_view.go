@@ -10,7 +10,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/docking"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -90,8 +89,9 @@ func (w *workbench) debugTab(cx *core.Scope, tree *projectTree, session *goDebug
 			{Separator: true},
 			{Label: pinLabel, Icon: desktop.MenuIcon{SVG: icons.Pin.SVG(cx.Dark(), 14)}, OnSelect: pin},
 		}, e.PagePosition, nil)
-	}, OnMouseUp: func(e core.MouseButtonEvent) {
+	}, OnAuxClick: func(e core.AuxClickEvent) {
 		if e.Button == core.MouseButtonMiddle {
+			e.StopPropagation()
 			close()
 		}
 	}, Children: []core.Node{
@@ -382,8 +382,7 @@ func (w *workbench) debugFrames(cx *core.Scope, tree *projectTree, session *goDe
 			return core.Dynamic(func(cx *core.Scope) core.Node {
 				entry := info.Entry()
 				if entry.ID == "library" {
-					return core.Text{Content: entry.Label, Style: core.Style{FontStyle: core.FontStyleItalic, Padding: core.Symmetric(3, 8)},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: entry.Label, Style: core.Style{FontStyle: core.FontStyleItalic, Padding: core.Symmetric(3, 8), Color: core.ColorTextMuted}}
 				}
 				for _, frame := range frames.Get() {
 					if strconv.Itoa(frame.Id) != entry.ID {
@@ -416,7 +415,7 @@ func (w *workbench) debugFrames(cx *core.Scope, tree *projectTree, session *goDe
 							icons.View(icons.Method, 16, nil),
 							core.View{Style: row.Merge(core.Style{MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}), Children: []core.Node{
 								core.Text{Content: label, MaxLines: 1},
-								core.Text{Content: detail, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{Content: detail, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 							}},
 						}}
 				}
@@ -431,7 +430,7 @@ func (w *workbench) debugFrames(cx *core.Scope, tree *projectTree, session *goDe
 					return tr.ExecutionRunning()
 				}
 				return tr.DebugFinished()
-			}, Style: core.Style{Padding: core.Symmetric(4, 12)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			}, Style: core.Style{Padding: core.Symmetric(4, 12), Color: core.ColorTextMuted}}
 		}},
 		core.View{Style: fill, OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) }, Children: []core.Node{treeView}},
 	}}

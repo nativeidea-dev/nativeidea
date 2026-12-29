@@ -4,7 +4,6 @@ import (
 	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -24,8 +23,7 @@ func (w *workbench) projectGitBranchStatus(cx *core.Scope, tree *projectTree) co
 		if status.Upstream != "" {
 			branchColor = "link"
 		}
-		branch := core.Text{Content: head.Branch, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-			StyleFunc: ui.Colored(role(cx, branchColor))}
+		branch := core.Text{Content: head.Branch, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ThemeColor(branchColor)}}
 		children := []core.Node{branch}
 		count := func(id string, number int, icon icons.Name, describe func(string) string) {
 			if number == 0 {
@@ -35,7 +33,7 @@ func (w *workbench) projectGitBranchStatus(cx *core.Scope, tree *projectTree) co
 			label := describe(value)
 			children = append(children, core.View{TestID: "project.git." + id, Label: label, Tooltip: core.Text{Content: label},
 				Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}), Children: []core.Node{
-					icons.View(icon, 12, ui.Inherited), core.Text{Content: value, StyleFunc: ui.Colored(role(cx, "accent"))},
+					icons.View(icon, 12, nil), core.Text{Content: value, Style: core.Style{Color: core.ColorAccent}},
 				}})
 		}
 		count("outgoing", status.Ahead, icons.GitOutgoing, tr.GitOutgoingCommitCount)
@@ -46,9 +44,9 @@ func (w *workbench) projectGitBranchStatus(cx *core.Scope, tree *projectTree) co
 			label, changes, tint = tr.GitChangedFileCount(number), number+" Δ", "vcsModified"
 		}
 		children = append(children,
-			core.Text{Content: "/", StyleFunc: ui.Colored(role(cx, "accent"))},
+			core.Text{Content: "/", Style: core.Style{Color: core.ColorAccent}},
 			core.View{Label: label, Tooltip: core.Text{Content: label}, Children: []core.Node{
-				core.Text{Content: changes, StyleFunc: ui.Colored(role(cx, tint))},
+				core.Text{Content: changes, Style: core.Style{Color: core.ThemeColor(tint)}},
 			}})
 		return core.View{TestID: "project.git.branchStatus",
 			Style: row.Merge(core.Style{Gap: 4, FlexShrink: core.NoShrink, MaxWidth: core.Pct(80)}), Children: children}

@@ -183,7 +183,7 @@ func settingsFontFamilyControlWithPlaceholder(cx *core.Scope, fieldID string, la
 				return tr.SettingsEditorLoadingFonts()
 			}
 			return tr.SettingsEditorFontPickerHint()
-		}, Style: core.Style{FontSize: tinySize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{FontSize: tinySize, Color: core.ColorTextMuted}},
 		core.Show{When: popupOpen, Then: func(cx *core.Scope) core.Node {
 			return core.Overlay{Ref: listboxRef, Anchor: fieldBox, Placement: core.PlaceBottom, Align: core.AlignStart, Offset: 4, Margin: 6, HoldToRoom: true,
 				TestID: fieldID + ".options", Role: core.RoleListbox, LabelFunc: label, OnCancel: closeList,

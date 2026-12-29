@@ -237,7 +237,7 @@ func (w *workbench) fileEncodingSettingsView(cx *core.Scope, d *settingsDialog) 
 				}),
 			}},
 			core.Show{When: func() bool { return hint() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 			}},
 		}}
 	}
@@ -272,7 +272,7 @@ func (w *workbench) fileEncodingSettingsView(cx *core.Scope, d *settingsDialog) 
 						d.updateFileEncodingPreferences(func(p *fileEncodingPreferences) { p.UTF8BOM = value })
 					}),
 			}},
-			core.Text{ContentFunc: tr.SettingsEncodingEditorConfigHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsEncodingEditorConfigHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}},
 	}
 	return settingsPageWithHeader("settings.fileEncodings", settingsBreadcrumbWithActions(cx, scope, tr.EditorSettings, tr.SettingsFileEncodings), fields...)

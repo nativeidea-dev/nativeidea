@@ -101,8 +101,7 @@ func (w *workbench) servicesHTTPHistoryDashboard(cx *core.Scope, tree *projectTr
 					}
 					return tr.ServicesHTTPHistorySummary(strconv.Itoa(len(entries)), strconv.Itoa(errCount))
 				},
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			core.View{Style: fill},
 			ui.Button{
@@ -211,8 +210,7 @@ func (w *workbench) servicesHTTPExchangeDetailView(cx *core.Scope, tree *project
 				TestID:      "services.http.status",
 				ContentFunc: history.message.Get,
 				MaxLines:    1,
-				Style:       core.Style{FontSize: labelSize},
-				StyleFunc:   ui.Colored(role(cx, "textMuted")),
+				Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 		},
 	}
@@ -231,7 +229,7 @@ func (w *workbench) servicesHTTPExchangeDetailView(cx *core.Scope, tree *project
 						}
 						return tr.NoHTTPResponses()
 					},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					Style: core.Style{Color: core.ColorTextMuted},
 				},
 			},
 		}

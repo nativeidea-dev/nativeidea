@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -13,7 +12,7 @@ import (
 
 func gitPanelEmpty(cx *core.Scope, message func() string) core.Node {
 	return core.View{Style: fill.Merge(center).Merge(core.Style{Padding: core.All(12)}), Children: []core.Node{
-		core.Text{ContentFunc: message, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: message, Style: core.Style{Color: core.ColorTextMuted}},
 	}}
 }
 
@@ -29,7 +28,7 @@ func (w *workbench) gitConsoleView(cx *core.Scope, g *projectGit) core.Node {
 	clear := iconButton(cx, "git-console.clear", tr.GitConsoleClear, icons.Delete, 24, func() { g.console.Set(nil) })
 	return core.View{TestID: "git-console", Style: row.Merge(fill), Children: []core.Node{
 		core.View{Style: core.Style{Width: core.Pt(27), AlignSelf: core.AlignStretch, AlignItems: core.AlignCenter}, Children: []core.Node{clear}},
-		core.View{Style: core.Style{Width: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
+		core.View{Style: core.Style{Width: core.Pt(1), AlignSelf: core.AlignStretch, Background: core.ThemeColor("line")}},
 		core.Scroll{Ref: &scroll, Style: fill.Merge(core.Style{AlignSelf: core.AlignStretch}), Children: []core.Node{
 			core.View{Ref: &g.consoleRef, Role: core.RoleRegion, LabelFunc: tr.GitConsoleLabel,
 				Focusable: func() bool { return true }, Style: core.Style{Padding: core.Symmetric(8, 10)},

@@ -13,7 +13,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -424,7 +423,7 @@ func (w *workbench) editorCompletionList(cx *core.Scope, b *buffer, result *edit
 										core.Text{ContentFunc: func() string { return get().Label }, MaxLines: 1, Style: core.Style{FontFamily: codeFont, FlexShrink: core.Shrink(1)}},
 										core.View{Style: fill},
 										core.Text{ContentFunc: func() string { return get().Detail }, MaxLines: 1,
-											Style: core.Style{FlexShrink: core.Shrink(1)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+											Style: core.Style{FlexShrink: core.Shrink(1), Color: core.ColorTextMuted}},
 									}}
 							},
 						},

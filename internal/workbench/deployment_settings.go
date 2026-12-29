@@ -12,7 +12,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -285,7 +284,7 @@ func (w *workbench) deploymentSettingsView(cx *core.Scope, d *settingsDialog) co
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			values := items()
 			if len(values) == 0 {
-				return core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsDeploymentEmpty, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{TestID: prefix + "empty", ContentFunc: tr.SettingsDeploymentEmpty, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 			}
 			rows := make([]core.Node, 0, len(values))
 			for at := range values {
@@ -304,8 +303,8 @@ func (w *workbench) deploymentSettingsView(cx *core.Scope, d *settingsDialog) co
 						core.View{
 							Style: core.Style{MinWidth: core.Pt(0), FlexGrow: 1, FlexShrink: core.Shrink(1)},
 							Children: []core.Node{
-								core.Text{ContentFunc: func() string { return values[position].name }, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail}, StyleFunc: ui.Colored(role(cx, "strong"))},
-								core.Text{ContentFunc: func() string { return values[position].summary }, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{ContentFunc: func() string { return values[position].name }, MaxLines: 1, Style: core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")}},
+								core.Text{ContentFunc: func() string { return values[position].summary }, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 							},
 						},
 					},
@@ -332,7 +331,7 @@ func (w *workbench) deploymentSettingsView(cx *core.Scope, d *settingsDialog) co
 	serverForm := func() core.Node {
 		server, ok := currentServer()
 		if !ok {
-			return core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter}), Children: []core.Node{core.Text{ContentFunc: tr.SettingsDeploymentSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+			return core.View{Style: fill.Merge(core.Style{JustifyContent: core.JustifyCenter}), Children: []core.Node{core.Text{ContentFunc: tr.SettingsDeploymentSelect, Style: core.Style{Color: core.ColorTextMuted}}}}
 		}
 		kindOptions := []func() string{tr.SettingsDeploymentSFTP, tr.SettingsDeploymentFTP, tr.SettingsDeploymentFTPS, tr.SettingsDeploymentLocal}
 		kindValues := []workspace.DeploymentType{workspace.DeploymentSFTP, workspace.DeploymentFTP, workspace.DeploymentFTPS, workspace.DeploymentLocal}
@@ -436,7 +435,7 @@ func (w *workbench) deploymentSettingsView(cx *core.Scope, d *settingsDialog) co
 	mappingsForm := func() core.Node {
 		server, ok := currentServer()
 		if !ok {
-			return core.Text{ContentFunc: tr.SettingsDeploymentSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{ContentFunc: tr.SettingsDeploymentSelect, Style: core.Style{Color: core.ColorTextMuted}}
 		}
 		updateMapping := func(index int, update func(*workspace.DeploymentMapping)) {
 			updateServer(func(server *workspace.DeploymentServer) {
@@ -478,20 +477,20 @@ func (w *workbench) deploymentSettingsView(cx *core.Scope, d *settingsDialog) co
 	excludedForm := func() core.Node {
 		_, ok := currentServer()
 		if !ok {
-			return core.Text{ContentFunc: tr.SettingsDeploymentSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{ContentFunc: tr.SettingsDeploymentSelect, Style: core.Style{Color: core.ColorTextMuted}}
 		}
 		return core.View{Style: core.Style{Gap: 8, Padding: core.Edges{Left: 20, Right: 18, Bottom: 20}}, Children: []core.Node{
 			core.Text{ContentFunc: tr.SettingsDeploymentExcludedPaths, Role: core.RoleHeader},
 			core.Input{TestID: prefix + "excludedPaths", Multiline: true, Value: func() string { current, _ := currentServer(); return strings.Join(current.ExcludedPaths, "\n") }, OnChange: func(text string) {
 				updateServer(func(server *workspace.DeploymentServer) { server.ExcludedPaths = splitDeploymentLines(text) })
 			}, Style: core.Style{Width: core.Pct(100), Height: core.Pt(160), BorderWidth: 1, CornerRadius: 4, Padding: core.Symmetric(6, 8)}, StyleFunc: func() core.Style { return settingsFieldStyle(cx) }},
-			core.Text{ContentFunc: tr.SettingsDeploymentExclude, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsDeploymentExclude, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}}
 	}
 	groupForm := func() core.Node {
 		_, ok := currentGroup()
 		if !ok {
-			return core.Text{ContentFunc: tr.SettingsDeploymentSelect, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{ContentFunc: tr.SettingsDeploymentSelect, Style: core.Style{Color: core.ColorTextMuted}}
 		}
 		settings := activeSettings()
 		fields := []core.Node{settingsSectionTitle(cx, tr.SettingsDeploymentServerGroup), field("group.name", tr.SettingsDeploymentName, func() string { current, _ := currentGroup(); return current.Name }, func(text string) { updateGroup(func(group *workspace.DeploymentGroup) { group.Name = text }) }, nil), settingsSectionTitle(cx, tr.SettingsDeploymentGroupMembers)}

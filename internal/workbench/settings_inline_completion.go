@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -65,12 +64,11 @@ func inlineCompletionSettingsView(cx *core.Scope, draft *core.Signal[inlineCompl
 		func(ms int) { update(func(p *inlineCompletionPreferences) { p.PauseMS = ms }) },
 		pauseDisabled)
 	return settingsPage(cx, prefix, []func() string{tr.EditorSettings, tr.GeneralSettings, tr.SettingsInlineCompletion},
-		core.Text{ContentFunc: tr.SettingsInlineCompletionNote, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pct(100)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsInlineCompletionNote, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pct(100), Color: core.ColorTextMuted}},
 		editorSettingsRow(cx, tr.SettingsInlineCompletionEnable, enable),
 		core.View{Style: core.Style{AlignSelf: core.AlignStretch, Padding: core.Edges{Left: 20}}, Children: []core.Node{
 			editorSettingsRow(cx, tr.SettingsInlineCompletionOnlyOnPause, onlyOnPause, pauseDelay,
-				core.Text{Content: "ms", StyleFunc: ui.Colored(role(cx, "textMuted"))}),
+				core.Text{Content: "ms", Style: core.Style{Color: core.ColorTextMuted}}),
 		}},
 		editorSettingsSection(cx, tr.SettingsInlayHintsLanguages, false,
 			settingsLanguageChecklist(cx, prefix+".language.", tr.SettingsInlineCompletionLanguages, disabled,

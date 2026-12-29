@@ -111,7 +111,7 @@ func (w *workbench) svnLocalChangesView(cx *core.Scope, tree *projectTree, s *pr
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				changes := s.changes.Get()
 				if len(changes) == 0 {
-					return core.Text{Content: tr.GitStagingNoDiff(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: tr.GitStagingNoDiff(), Style: core.Style{Color: core.ColorTextMuted}}
 				}
 				selMap := s.selectedPaths.Get()
 				active := s.activePath.Get()
@@ -143,7 +143,7 @@ func (w *workbench) svnLocalChangesView(cx *core.Scope, tree *projectTree, s *pr
 								OnPress: func(core.PressEvent) { s.activePath.Set(c.Path) },
 								Children: []core.Node{
 									core.Text{Content: c.Path, MaxLines: 1, Style: fill},
-									core.Text{Content: c.ItemStatus, Style: core.Style{FontSize: labelSize, FontFamily: codeFont}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									core.Text{Content: c.ItemStatus, Style: core.Style{FontSize: labelSize, FontFamily: codeFont, Color: core.ColorTextMuted}},
 								},
 							},
 						},
@@ -194,7 +194,7 @@ func (w *workbench) svnLocalChangesView(cx *core.Scope, tree *projectTree, s *pr
 	}}
 
 	return base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{MinSize: 240, Size: func() core.Points { return 320 }, Children: []core.Node{leftPane}},
 			{MinSize: 260, Children: []core.Node{rightPane}},
@@ -260,7 +260,7 @@ func (w *workbench) svnLogView(cx *core.Scope, tree *projectTree, s *projectSVN)
 	})
 
 	return base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitLog(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{MinSize: 220, Size: func() core.Points { return 300 }, Children: []core.Node{
 				core.View{Style: fill, Children: []core.Node{
@@ -297,7 +297,7 @@ func (w *workbench) svnLogView(cx *core.Scope, tree *projectTree, s *projectSVN)
 									core.Text{Content: "r" + entry.Revision, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold}},
 									core.Text{Content: entry.Message, MaxLines: 1, Style: fill},
 								}},
-								core.Text{Content: entry.Author + " · " + entry.Date, MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+								core.Text{Content: entry.Author + " · " + entry.Date, MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 							}}
 						},
 					},
@@ -316,7 +316,7 @@ func (w *workbench) svnLogView(cx *core.Scope, tree *projectTree, s *projectSVN)
 							}
 						}
 						if entry == nil {
-							return core.Text{Content: tr.NoGitCommits(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+							return core.Text{Content: tr.NoGitCommits(), Style: core.Style{Color: core.ColorTextMuted}}
 						}
 						pathNodes := make([]core.Node, 0, len(entry.Paths))
 						for _, p := range entry.Paths {
@@ -371,14 +371,14 @@ func (w *workbench) svnBlameView(cx *core.Scope, tree *projectTree, s *projectSV
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				lines := s.blameLines.Get()
 				if len(lines) == 0 {
-					return core.Text{Content: tr.GitBlameNoData(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: tr.GitBlameNoData(), Style: core.Style{Color: core.ColorTextMuted}}
 				}
 				rows := make([]core.Node, 0, len(lines))
 				for _, l := range lines {
 					rows = append(rows, core.View{Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{
-						core.Text{Content: strconv.Itoa(l.Line), Style: core.Style{Width: core.Pt(36), FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-						core.Text{Content: "r" + l.Revision, Style: core.Style{Width: core.Pt(54), FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "accent"))},
-						core.Text{Content: l.Author, MaxLines: 1, Style: core.Style{Width: core.Pt(96), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: strconv.Itoa(l.Line), Style: core.Style{Width: core.Pt(36), FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
+						core.Text{Content: "r" + l.Revision, Style: core.Style{Width: core.Pt(54), FontFamily: codeFont, FontSize: labelSize, Color: core.ColorAccent}},
+						core.Text{Content: l.Author, MaxLines: 1, Style: core.Style{Width: core.Pt(96), FontSize: labelSize, Color: core.ColorTextMuted}},
 						core.Text{Content: l.Content, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize})},
 					}})
 				}
@@ -392,14 +392,14 @@ func (w *workbench) svnShelfView(cx *core.Scope, tree *projectTree, s *projectSV
 	tr := locales.For(cx)
 	canWrite := func() bool { return tree.trusted.Get() && !s.busy.Get() }
 	return base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeGitDiff(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{MinSize: 200, Size: func() core.Points { return 260 }, Children: []core.Node{
 				core.Scroll{TestID: "svn.shelf-list", Style: fill.Merge(core.Style{Padding: core.All(6)}), Children: []core.Node{
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						list := s.shelves.Get()
 						if len(list) == 0 {
-							return core.Text{Content: tr.GitStagingNoDiff(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+							return core.Text{Content: tr.GitStagingNoDiff(), Style: core.Style{Color: core.ColorTextMuted}}
 						}
 						sel := s.selectedShelf.Get()
 						nodes := make([]core.Node, 0, len(list))
@@ -417,7 +417,7 @@ func (w *workbench) svnShelfView(cx *core.Scope, tree *projectTree, s *projectSV
 								OnPress: func(core.PressEvent) { s.selectedShelf.Set(sh.ID) },
 								Children: []core.Node{
 									core.Text{Content: sh.Name, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold}},
-									core.Text{Content: strings.Join(sh.Files, ", "), MaxLines: 1, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+									core.Text{Content: strings.Join(sh.Files, ", "), MaxLines: 1, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 								},
 							})
 						}
@@ -508,7 +508,7 @@ func (w *workbench) svnRepoBrowserView(cx *core.Scope, tree *projectTree, s *pro
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				entries := s.repoEntries.Get()
 				if len(entries) == 0 {
-					return core.Text{Content: tr.SvnRepoBrowser(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: tr.SvnRepoBrowser(), Style: core.Style{Color: core.ColorTextMuted}}
 				}
 				rows := make([]core.Node, 0, len(entries))
 				for _, e := range entries {
@@ -531,8 +531,8 @@ func (w *workbench) svnRepoBrowserView(cx *core.Scope, tree *projectTree, s *pro
 						Children: []core.Node{
 							icons.View(ic, 14, role(cx, "textMuted")),
 							core.Text{Content: entry.Name, MaxLines: 1, Style: fill},
-							core.Text{Content: "r" + entry.Revision, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
-							core.Text{Content: entry.Author, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{Content: "r" + entry.Revision, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted}},
+							core.Text{Content: entry.Author, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 						},
 					})
 				}

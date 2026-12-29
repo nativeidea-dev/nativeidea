@@ -530,8 +530,7 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 								}
 								return ""
 							},
-							Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink},
-							StyleFunc: ui.Colored(role(rowScope, "textMuted")),
+							Style: core.Style{FontFamily: codeFont, FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 						},
 						core.Text{
 							ContentFunc: func() string {
@@ -686,9 +685,8 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 								}
 								return tr.GitInteractiveRebaseSelectCommit()
 							},
-							MaxLines:  1,
-							Style:     core.Style{FontWeight: ui.Semibold, FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "strong")),
+							MaxLines: 1,
+							Style:    core.Style{FontWeight: ui.Semibold, FontSize: labelSize, Color: core.ThemeColor("strong")},
 						},
 						core.Text{
 							TestID: "git-rebase-plan.preview.message",
@@ -701,15 +699,14 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 								}
 								return ""
 							},
-							MaxLines:  3,
-							Style:     core.Style{FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "secondary")),
+							MaxLines: 3,
+							Style:    core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")},
 						},
 					},
 				},
 				notice(cx, "git-rebase-plan.preview.error", previewError),
 				core.Show{When: previewLoading.Get, Then: func(cx *core.Scope) core.Node {
-					return core.Text{ContentFunc: tr.Loading, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{ContentFunc: tr.Loading, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 				}},
 				core.Show{When: func() bool { return !previewLoading.Get() && len(previewDetails.Get().Changes) > 0 }, Then: func(cx *core.Scope) core.Node {
 					return core.View{
@@ -728,7 +725,7 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 					},
 					Children: []core.Node{
 						core.Show{When: previewPatchLoading.Get, Then: func(cx *core.Scope) core.Node {
-							return core.Text{ContentFunc: tr.Loading, Style: core.Style{Padding: core.All(8), FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+							return core.Text{ContentFunc: tr.Loading, Style: core.Style{Padding: core.All(8), FontSize: labelSize, Color: core.ColorTextMuted}}
 						}},
 						core.Show{When: func() bool { return !previewPatchLoading.Get() }, Then: func(cx *core.Scope) core.Node {
 							return diff.View{
@@ -774,10 +771,10 @@ func (w *workbench) gitInteractiveRebaseView(cx *core.Scope) core.Node {
 				return core.Style{Width: core.Pt(max(0, min(1080, window.Width-32))), MaxHeight: core.Pt(max(0, window.Height-32)), Gap: 10}
 			},
 			Children: []core.Node{
-				core.Text{ContentFunc: tr.GitInteractiveRebasePlan, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.GitInteractiveRebasePlan, Style: core.Style{Color: core.ColorTextMuted}},
 				core.Show{When: func() bool { return d.review.PublishedBranch() != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{Content: tr.GitInteractiveRebasePublished(d.review.PublishedBranch()),
-						StyleFunc: ui.Colored(role(cx, "warning"))}
+						Style: core.Style{Color: core.ColorWarning}}
 				}},
 				splitBody,
 				notice(cx, "git-rebase-plan.error", problem),

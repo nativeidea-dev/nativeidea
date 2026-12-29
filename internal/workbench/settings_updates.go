@@ -1055,8 +1055,7 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 										ContentFunc: func() string {
 											return locales.For(cx).SettingsUpdatesMirrorActive(stateSig.Get().activeMirror)
 										},
-										Style:     core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 16},
-										StyleFunc: ui.Colored(role(cx, "textMuted")),
+										Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 16, Color: core.ColorTextMuted},
 									},
 								},
 							}
@@ -1068,8 +1067,7 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 							return core.Text{
 								TestID:      "settings.updates.notes",
 								ContentFunc: notesText,
-								Style:       core.Style{LineHeight: 17},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{LineHeight: 17, Color: core.ColorTextMuted},
 							}
 						},
 					},
@@ -1213,8 +1211,7 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 				}),
 				core.Text{
 					ContentFunc: tr.SettingsUpdatesChannelHint,
-					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16, Color: core.ColorTextMuted},
 				},
 			}}),
 		labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesSource),
@@ -1227,8 +1224,7 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 				}),
 				core.Text{
 					ContentFunc: tr.SettingsUpdatesSourceHint,
-					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), LineHeight: 16, Color: core.ColorTextMuted},
 				},
 			}}),
 		settingsSearchRow(cx, tr.SettingsUpdatesLastChecked, labeledField(130, settingsLabelWithColon(cx, tr.SettingsUpdatesLastChecked),
@@ -1246,7 +1242,7 @@ func (w *workbench) updateSettingsView(cx *core.Scope, d *settingsDialog) core.N
 						return tr.SettingsUpdatesNever()
 					}
 					return w.datePreferences.Get().format(cx, time.UnixMilli(last), cx.WallTime().Local())
-				}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				}, Style: core.Style{Color: core.ColorTextMuted}},
 			}})),
 		statusCard,
 		settingsCheckboxHint(cx,

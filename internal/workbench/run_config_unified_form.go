@@ -115,7 +115,7 @@ func (w *workbench) runConfigModifyOptionsButton(
 		StyleFunc: func() core.Style { return hoverStyle(cx).Merge(core.Style{Color: role(cx, "link")()}) },
 		Children: []core.Node{
 			core.Text{ContentFunc: tr.ModifyRunOptions},
-			icons.View(icons.ChevronDown, 12, ui.Inherited),
+			icons.View(icons.ChevronDown, 12, nil),
 		},
 	}
 	btn := menuButton(modify, func() []desktop.MenuItem {
@@ -193,7 +193,7 @@ func (w *workbench) runConfigModifyOptionsButton(
 	}, core.AlignEnd, nil)
 	return core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
 		btn,
-		core.Text{Content: "⌥M", Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: "⌥M", Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 	}}
 }
 
@@ -356,7 +356,7 @@ func (w *workbench) runConfigBeforeLaunchEditor(
 						return core.Style{BorderColor: role(cx, "popupBorder")(), Background: cx.Palette().Surface}
 					},
 					Children: []core.Node{
-						core.Text{Content: strconv.Itoa(i+1) + ".", Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: strconv.Itoa(i+1) + ".", Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 						body,
 						removeBtn,
 					},
@@ -436,7 +436,7 @@ func (w *workbench) runConfigCommandPreview(cx *core.Scope, current func() goRun
 			return core.Style{Background: cx.Palette().Surface, BorderColor: role(cx, "popupBorder")()}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.RunConfigCommandLine, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.RunConfigCommandLine, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			core.Text{
 				TestID: "run-config.preview.text",
 				ContentFunc: func() string {
@@ -446,8 +446,7 @@ func (w *workbench) runConfigCommandPreview(cx *core.Scope, current func() goRun
 					}
 					return cmd
 				},
-				Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "secondary")),
+				Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")},
 			},
 		},
 	}
@@ -551,7 +550,7 @@ func (w *workbench) runConfigRunOnControl(cx *core.Scope, tree *projectTree, cur
 		return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			sel,
 			core.Show{When: func() bool { return hintFunc() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: hintFunc, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{ContentFunc: hintFunc, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 			}},
 		}}
 	})
@@ -759,8 +758,7 @@ func (w *workbench) typedRunConfigForm(
 							}
 							return ""
 						},
-						Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "secondary")),
+						Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")},
 					},
 				},
 			}
@@ -822,7 +820,7 @@ func (w *workbench) typedRunConfigForm(
 			hintFn := func() string { return f.Hint(tr) }
 			control = core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 				control,
-				core.Text{ContentFunc: hintFn, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: hintFn, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			}}
 		}
 		var rowNode core.Node
@@ -886,7 +884,7 @@ func (w *workbench) typedRunConfigForm(
 		envInput.Invalid = func() bool { _, err := parseRunEnvironment(current().GenericEnvironment); return err != nil }
 		bodyChildren = append(bodyChildren, field(tr.RunEnvironment, core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 			envInput,
-			core.Text{ContentFunc: tr.RunEnvironmentHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.RunEnvironmentHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}}))
 
 		// Optional Modify-options value fields
@@ -907,7 +905,7 @@ func (w *workbench) typedRunConfigForm(
 					})
 				return field(tr.RunConfigOptEnvFiles, core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 					in,
-					core.Text{ContentFunc: tr.RunConfigOptEnvFilesHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.RunConfigOptEnvFilesHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}})
 			}},
 			core.Show{When: func() bool { return shown.Get()["stdinFile"] || strings.TrimSpace(current().StdinFile) != "" }, Then: func(cx *core.Scope) core.Node {
@@ -938,7 +936,7 @@ func (w *workbench) typedRunConfigForm(
 			Then: func(cx *core.Scope) core.Node {
 				return field(tr.RunConfigOptBuild, core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
 					w.runConfigBuildPolicySelect(cx, current, change),
-					core.Text{ContentFunc: tr.RunConfigOptBuildHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.RunConfigOptBuildHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}})
 			},
 		})

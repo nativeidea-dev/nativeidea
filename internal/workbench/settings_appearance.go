@@ -230,10 +230,12 @@ func (w *workbench) appearanceSettingsView(cx *core.Scope, d *settingsDialog) co
 				StyleFunc: func() core.Style {
 					return core.Style{FocusVisible: hoverStyle(cx).FocusVisible}
 				},
-				Children: []core.Node{core.Text{ContentFunc: tr.SettingsAppearanceGetMoreThemes, StyleFunc: ui.Colored(role(cx, "link"))}},
+				Children: []core.Node{core.Text{ContentFunc: tr.SettingsAppearanceGetMoreThemes, Style: core.Style{Color: core.ThemeColor("link")}}},
 			},
 		}},
-		core.Show{When: func() bool { return len(availableIdeaUIThemeIDs(w.mergedUIThemes(d.uiThemes.Get()), d.uiThemePlugins.Get())) > 0 }, Then: func(cx *core.Scope) core.Node {
+		core.Show{When: func() bool {
+			return len(availableIdeaUIThemeIDs(w.mergedUIThemes(d.uiThemes.Get()), d.uiThemePlugins.Get())) > 0
+		}, Then: func(cx *core.Scope) core.Node {
 			return appearanceThemeField(cx, tr.SettingsUITheme, 20, w.importedUIThemePicker(cx, d, change))
 		}},
 		core.Show{When: func() bool { return len(d.uiThemePlugins.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
@@ -559,7 +561,7 @@ func (w *workbench) uiThemePluginList(cx *core.Scope, d *settingsDialog,
 					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Gap: 2}, Children: []core.Node{
 						core.Text{Content: plugin.Name, MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
 						core.Text{ContentFunc: func() string { return tr.SettingsUIThemePluginThemes(strconv.Itoa(len(plugin.ThemeIDs))) },
-							MaxLines: 1, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							MaxLines: 1, Style: core.Style{Color: core.ColorTextMuted}},
 					}}, enabled, remove,
 				}})
 		}
@@ -688,7 +690,7 @@ func (w *workbench) preferredThemePicker(cx *core.Scope, draft *core.Signal[appe
 		StyleFunc: func() core.Style { return hoverStyle(cx) }, Disabled: func() bool { return !enabled() },
 		ShowsExpanded: true, Expanded: func() bool { return enabled() && open.Get() },
 		OnPress:  func(core.PressEvent) { open.Set(!open.Get()) },
-		Children: []core.Node{icons.View(icons.Settings, 14, ui.Inherited)},
+		Children: []core.Node{icons.View(icons.Settings, 14, nil)},
 	}
 	cx.Effect(func() {
 		if !enabled() {

@@ -602,7 +602,7 @@ func (w *workbench) actuatorNotRunningView(cx *core.Scope, tr locales.Messages, 
 		TestID: "services.actuator.not-running",
 		Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.ServicesActuatorNotRunning, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.ServicesActuatorNotRunning, Style: core.Style{Color: core.ColorTextMuted}},
 			core.View{Style: row.Merge(core.Style{Gap: 6}), Children: actions},
 		},
 	}
@@ -694,7 +694,7 @@ func (w *workbench) actuatorUnavailableCard(cx *core.Scope, tr locales.Messages,
 						icons.View(icons.Info, 16, role(cx, "warning")),
 						core.Text{ContentFunc: tr.ServicesActuatorUnavailableTitle, Style: core.Style{FontWeight: ui.Semibold}},
 					}},
-					core.Text{ContentFunc: tr.ServicesActuatorUnavailableHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+					core.Text{ContentFunc: tr.ServicesActuatorUnavailableHint, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 					core.View{
 						Style: core.Style{Padding: core.All(8), CornerRadius: 4, BorderWidth: 1},
 						StyleFunc: func() core.Style {
@@ -855,8 +855,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 					}
 					return tr.ServicesBeansCount(strconv.Itoa(m.shown), strconv.Itoa(m.total))
 				},
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			iconButton(cx, "services.beans.refresh", tr.Refresh, icons.Refresh, 24, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabBeans)
@@ -956,9 +955,8 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 							}
 							return ""
 						},
-						MaxLines:  1,
-						Style:     core.Style{FontSize: labelSize - 1, FlexShrink: core.NoShrink},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						MaxLines: 1,
+						Style:    core.Style{FontSize: labelSize - 1, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 					},
 				},
 			}
@@ -988,7 +986,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 				TestID: "services.beans.detail.empty",
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.ServicesBeansSelectHint, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.ServicesBeansSelectHint, Style: core.Style{Color: core.ColorTextMuted}},
 				},
 			}
 		}
@@ -1002,7 +1000,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 			return core.View{
 				Style: core.Style{Gap: 2},
 				Children: []core.Node{
-					core.Text{Content: label, Style: core.Style{FontSize: labelSize - 1, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: label, Style: core.Style{FontSize: labelSize - 1, FontWeight: ui.Semibold, Color: core.ColorTextMuted}},
 					content,
 				},
 			}
@@ -1010,7 +1008,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 
 		depList := func(testPrefix string, names []string) core.Node {
 			if len(names) == 0 {
-				return core.Text{Content: "—", Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{Content: "—", Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 			}
 			var links []core.Node
 			for _, depName := range names {
@@ -1055,7 +1053,7 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 			children = append(children, kvRow(tr.ServicesBeansScope(), core.Text{Content: bean.Scope, Style: core.Style{FontSize: labelSize}}))
 		}
 		if bean.Resource != "" {
-			children = append(children, kvRow(tr.ServicesBeansResource(), core.Text{Content: bean.Resource, Selectable: core.SelectableOn, Style: core.Style{FontFamily: codeFont, FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))}))
+			children = append(children, kvRow(tr.ServicesBeansResource(), core.Text{Content: bean.Resource, Selectable: core.SelectableOn, Style: core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("secondary")}}))
 		}
 		if len(bean.Aliases) > 0 {
 			children = append(children, kvRow(tr.ServicesBeansAliases(), core.Text{Content: strings.Join(bean.Aliases, ", "), Style: core.Style{FontFamily: codeFont, FontSize: labelSize}}))
@@ -1085,12 +1083,12 @@ func (w *workbench) servicesActuatorBeansView(cx *core.Scope, tree *projectTree,
 		}
 		if ep.loading.Get() && st.beans.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesActuatorLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		if st.beans.Get() != nil && len(modelMemo.Get().items) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesBeansEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesBeansEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		return base.ResizablePanelGroup{
@@ -1294,8 +1292,7 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 					}
 					return ""
 				},
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			core.View{Style: fill},
 			ui.Checkbox{
@@ -1423,12 +1420,12 @@ func (w *workbench) servicesActuatorHealthView(cx *core.Scope, tree *projectTree
 		}
 		if ep.loading.Get() && st.health.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesActuatorLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		if st.health.Get() != nil && len(modelMemo.Get().items) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesHealthNoComponents, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesHealthNoComponents, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		return healthTree
@@ -1752,9 +1749,8 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 							}
 							return ""
 						},
-						MaxLines:  1,
-						Style:     core.Style{MaxWidth: core.Pt(260), FontFamily: codeFont, FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-						StyleFunc: ui.Colored(role(cx, "secondary")),
+						MaxLines: 1,
+						Style:    core.Style{MaxWidth: core.Pt(260), FontFamily: codeFont, FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("secondary")},
 					},
 					core.Text{
 						ContentFunc: func() string {
@@ -1763,9 +1759,8 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 							}
 							return ""
 						},
-						MaxLines:  1,
-						Style:     core.Style{MaxWidth: core.Pt(160), FontSize: labelSize - 1, TextOverflow: core.EllipsizeTail},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						MaxLines: 1,
+						Style:    core.Style{MaxWidth: core.Pt(160), FontSize: labelSize - 1, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
 					iconButton(cx, "", tr.EndpointsOpenInHTTPClient, icons.HTTPClient, 20, func() {
 						if m, ok := get(); ok {
@@ -1788,7 +1783,7 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		}
 		if ep.loading.Get() && st.mappings.Get() == nil && !ep.unavailable.Get() {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesActuatorLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		if ep.unavailable.Get() && st.mappings.Get() == nil {
@@ -1801,7 +1796,7 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 					Children: []core.Node{
 						banner,
 						core.View{Style: fill.Merge(center), Children: []core.Node{
-							core.Text{ContentFunc: tr.ServicesMappingsEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: tr.ServicesMappingsEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 						}},
 					},
 				}
@@ -1813,7 +1808,7 @@ func (w *workbench) servicesActuatorMappingsView(cx *core.Scope, tree *projectTr
 		}
 		if len(rowsMemo.Get()) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesMappingsEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesMappingsEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		return list
@@ -1949,7 +1944,7 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 			return core.Style{BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.ServicesEnvActiveProfiles, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+			core.Text{ContentFunc: tr.ServicesEnvActiveProfiles, Style: core.Style{FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("secondary")}},
 			profilesBar,
 			core.Input{
 				TestID:          "services.env.filter",
@@ -1963,7 +1958,7 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 				StyleFunc:       func() core.Style { return w.textStyle(labelSize).Merge(settingsFieldStyle(cx)) },
 			},
 			core.View{Style: fill},
-			core.Text{ContentFunc: tr.ServicesEnvMaskedHint, Style: core.Style{FontSize: labelSize - 1}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.ServicesEnvMaskedHint, Style: core.Style{FontSize: labelSize - 1, Color: core.ColorTextMuted}},
 			iconButton(cx, "services.env.refresh", tr.Refresh, icons.Refresh, 24, func() {
 				w.fetchActuatorEndpoint(tree, configID, servicesDetailTabEnv)
 			}),
@@ -2086,9 +2081,8 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 							}
 							return ""
 						},
-						MaxLines:  1,
-						Style:     core.Style{MaxWidth: core.Pt(220), FontSize: labelSize - 1, TextOverflow: core.EllipsizeTail},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						MaxLines: 1,
+						Style:    core.Style{MaxWidth: core.Pt(220), FontSize: labelSize - 1, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
 				},
 			}
@@ -2106,12 +2100,12 @@ func (w *workbench) servicesActuatorEnvView(cx *core.Scope, tree *projectTree, c
 		}
 		if ep.loading.Get() && st.env.Get() == nil {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesActuatorLoading, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesActuatorLoading, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		if st.env.Get() != nil && len(modelMemo.Get().items) == 0 {
 			return core.View{Style: fill.Merge(center), Children: []core.Node{
-				core.Text{ContentFunc: tr.ServicesEnvEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.ServicesEnvEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		return envTree

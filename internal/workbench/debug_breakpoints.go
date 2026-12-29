@@ -1207,7 +1207,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 			inp.OnSubmit = func(string) { onSubmit() }
 		}
 		return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
-			core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+			core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 			inp,
 		}}
 	}
@@ -1221,8 +1221,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				core.Text{
 					ContentFunc: func() string { return label() + " (" + strconv.Itoa(count()) + ")" },
 					MaxLines:    1,
-					Style:       core.Style{FontSize: labelSize, FontWeight: core.FontWeightMedium},
-					StyleFunc:   ui.Colored(role(cx, "secondary")),
+					Style:       core.Style{FontSize: labelSize, FontWeight: core.FontWeightMedium, Color: core.ThemeColor("secondary")},
 				},
 			},
 		}
@@ -1440,8 +1439,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 			}, Then: func(*core.Scope) core.Node {
 				return core.Text{
 					ContentFunc: tr.DebugNoBreakpoints,
-					Style:       core.Style{Padding: core.All(8)},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{Padding: core.All(8), Color: core.ColorTextMuted},
 				}
 			}},
 		},
@@ -1460,7 +1458,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				},
 				Children: []core.Node{
 					icons.View(icons.Warning, 14, role(cx, "warning")),
-					core.Text{Content: unsupportedText, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "warning"))},
+					core.Text{Content: unsupportedText, Style: core.Style{FontSize: labelSize, Color: core.ColorWarning}},
 				},
 			}
 		}
@@ -1477,7 +1475,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 							Style: row.Merge(core.Style{Gap: 6}),
 							Children: []core.Node{
 								icons.View(icons.Success, 14, role(cx, "success")),
-								core.Text{ContentFunc: tr.DebugBreakpointVerified, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "success"))},
+								core.Text{ContentFunc: tr.DebugBreakpointVerified, Style: core.Style{FontSize: labelSize, Color: core.ColorSuccess}},
 							},
 						},
 						core.View{
@@ -1487,7 +1485,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 							},
 							Children: []core.Node{
 								icons.View(icons.Warning, 14, role(cx, "warning")),
-								core.Text{Content: strings.TrimSpace(message), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "warning"))},
+								core.Text{Content: strings.TrimSpace(message), Style: core.Style{FontSize: labelSize, Color: core.ColorWarning}},
 							},
 						},
 					},
@@ -1498,7 +1496,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				Style:  row.Merge(core.Style{Gap: 6}),
 				Children: []core.Node{
 					icons.View(icons.Success, 14, role(cx, "success")),
-					core.Text{ContentFunc: tr.DebugBreakpointVerified, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "success"))},
+					core.Text{ContentFunc: tr.DebugBreakpointVerified, Style: core.Style{FontSize: labelSize, Color: core.ColorSuccess}},
 				},
 			}
 		}
@@ -1514,7 +1512,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 			},
 			Children: []core.Node{
 				icons.View(icons.Warning, 14, role(cx, "warning")),
-				core.Text{Content: text, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "warning"))},
+				core.Text{Content: text, Style: core.Style{FontSize: labelSize, Color: core.ColorWarning}},
 			},
 		}
 	}
@@ -1605,7 +1603,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				switch sel.kind {
 				case breakpointKindLine:
 					if !slices.Contains(w.breakpoints.GetUntracked()[tree.root.Path][sel.path], sel.line) {
-						return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, Style: core.Style{Color: core.ColorTextMuted}}
 					}
 					at := workspace.SourceLocation{Path: sel.path, Start: workspace.Position{Line: sel.line}}
 					return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
@@ -1619,8 +1617,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 						core.Text{
 							ContentFunc: func() string { return tr.DebugBreakpointLineLocation(sel.path, strconv.Itoa(sel.line+1)) },
 							MaxLines:    1,
-							Style:       core.Style{FontFamily: codeFont, FontSize: labelSize},
-							StyleFunc:   ui.Colored(role(cx, "textMuted")),
+							Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted},
 						},
 						ui.Checkbox{
 							TestID:   "debug.breakpoint.detail.enabled",
@@ -1653,7 +1650,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				case breakpointKindMethod:
 					m, ok := w.methodBreakpointByIDUntracked(tree, sel.id)
 					if !ok {
-						return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, Style: core.Style{Color: core.ColorTextMuted}}
 					}
 					header := []core.Node{
 						icons.View(icons.BreakpointMethod, 16, nil),
@@ -1728,7 +1725,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 				case breakpointKindField:
 					f, ok := w.fieldWatchpointByIDUntracked(tree, sel.id)
 					if !ok {
-						return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, Style: core.Style{Color: core.ColorTextMuted}}
 					}
 					header := []core.Node{
 						icons.View(icons.BreakpointField, 16, nil),
@@ -1807,7 +1804,7 @@ func (w *workbench) debugBreakpointsDialog(cx *core.Scope, tree *projectTree, cl
 					}}
 
 				default:
-					return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{ContentFunc: tr.DebugBreakpointSelectHint, Style: core.Style{Color: core.ColorTextMuted}}
 				}
 			}),
 		},

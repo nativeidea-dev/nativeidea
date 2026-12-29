@@ -805,9 +805,8 @@ func (w *workbench) gitOperationsPopupView(cx *core.Scope) core.Node {
 				}
 				if item.header {
 					rows = append(rows, core.Text{
-						Content:   item.label,
-						Style:     core.Style{Padding: core.Symmetric(4, 10), FontSize: labelSize, FontWeight: ui.Semibold},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Content: item.label,
+						Style:   core.Style{Padding: core.Symmetric(4, 10), FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ColorTextMuted},
 					})
 					continue
 				}
@@ -816,9 +815,8 @@ func (w *workbench) gitOperationsPopupView(cx *core.Scope) core.Node {
 					numBadge = core.View{
 						Style: center.Merge(core.Style{Width: core.Pt(16), FlexShrink: core.NoShrink}),
 						Children: []core.Node{core.Text{
-							Content:   strconv.Itoa(num),
-							Style:     core.Style{FontSize: labelSize, FontFamily: codeFont},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							Content: strconv.Itoa(num),
+							Style:   core.Style{FontSize: labelSize, FontFamily: codeFont, Color: core.ColorTextMuted},
 						}},
 					}
 				}
@@ -829,14 +827,13 @@ func (w *workbench) gitOperationsPopupView(cx *core.Scope) core.Node {
 				rowChildren := []core.Node{
 					numBadge,
 					icons.View(item.icon, 14, role(cx, iconRole)),
-					core.Text{Content: item.label, MaxLines: 1, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail}), StyleFunc: ui.Colored(role(cx, textRole))},
+					core.Text{Content: item.label, MaxLines: 1, Style: fill.Merge(core.Style{TextOverflow: core.EllipsizeTail, Color: core.ThemeColor(textRole)})},
 				}
 				if item.shortcut != "" {
 					rowChildren = append(rowChildren, core.Text{
-						Content:   core.KeyLabel(item.shortcut, cx.Env().OS(), macOS, lang),
-						MaxLines:  1,
-						Style:     core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Margin: core.Edges{Left: 8}},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Content:  core.KeyLabel(item.shortcut, cx.Env().OS(), macOS, lang),
+						MaxLines: 1,
+						Style:    core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Margin: core.Edges{Left: 8}, Color: core.ColorTextMuted},
 					})
 				}
 				rows = append(rows, core.View{

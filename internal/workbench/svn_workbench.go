@@ -303,15 +303,15 @@ func (w *workbench) svnToolWindowView(cx *core.Scope, tree *projectTree) core.No
 		},
 		Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Height: core.Pt(39), Gap: 10, Padding: core.Edges{Left: 12, Right: 6}}), Children: []core.Node{
-				icons.View(icons.Branch, 16, ui.Inherited),
+				icons.View(icons.Branch, 16, nil),
 				core.Text{ContentFunc: tr.SvnToolWindow, Style: core.Style{FontWeight: ui.Semibold}},
 				core.Scroll{Horizontal: true, HideIndicator: true, Style: fill.Merge(core.Style{Height: core.Pt(28)}),
 					Children: []core.Node{core.View{Role: core.RoleTabList, Label: tr.SvnToolWindow(), Style: row.Merge(core.Style{Gap: 2}), Children: tabNodes}}},
 				core.Show{When: func() bool { return s.info.Get() != nil }, Then: func(cx *core.Scope) core.Node {
 					return core.Text{
 						TestID: "svn.wc-info", MaxLines: 1,
-						Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(240)},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(240), Color: core.ColorTextMuted},
+
 						ContentFunc: func() string {
 							if info := s.info.Get(); info != nil {
 								return tr.SvnWorkingCopyInfo(info.Revision, info.URL)
@@ -322,7 +322,7 @@ func (w *workbench) svnToolWindowView(cx *core.Scope, tree *projectTree) core.No
 				}},
 				w.dockControls(cx, tree, svnPaneID, "svn.hide", tr.HideToolWindow),
 			}},
-			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch}, StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: core.Style{Height: core.Pt(1), AlignSelf: core.AlignStretch, Background: core.ThemeColor("line")}},
 			notice(cx, "svn.error", s.errorMessage),
 			core.Show{When: func() bool { return s.statusMessage.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 				return core.View{TestID: "svn.status", Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 10), Borders: core.Edges{Bottom: 1}}),
@@ -337,7 +337,7 @@ func (w *workbench) svnToolWindowView(cx *core.Scope, tree *projectTree) core.No
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				if s.notInstalled.Get() {
 					return core.View{TestID: "svn.not-installed", Style: fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}), Children: []core.Node{
-						core.Text{ContentFunc: tr.SvnNotInstalled, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.SvnNotInstalled, Style: core.Style{Color: core.ColorTextMuted}},
 						ui.Button{TestID: "svn.open-settings", TextFunc: tr.Settings, Variant: ui.ButtonOutline,
 							OnPress: func() { w.showSettingsPage(svnSettingsPage) }},
 					}}

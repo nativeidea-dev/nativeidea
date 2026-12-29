@@ -888,11 +888,11 @@ func (w *workbench) deploymentSyncDialogContent(cx *core.Scope) core.Node {
 	}
 	rows := core.Dynamic(func(cx *core.Scope) core.Node {
 		if d.loading.Get() {
-			return core.Text{Content: tr.DeploymentSyncLoading(), Style: core.Style{Padding: core.All(16)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{Content: tr.DeploymentSyncLoading(), Style: core.Style{Padding: core.All(16), Color: core.ColorTextMuted}}
 		}
 		entries := d.entries.Get()
 		if len(entries) == 0 && d.errorText.Get() == "" {
-			return core.Text{Content: tr.DeploymentSyncEmpty(), Style: core.Style{Padding: core.All(16)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{Content: tr.DeploymentSyncEmpty(), Style: core.Style{Padding: core.All(16), Color: core.ColorTextMuted}}
 		}
 		children := make([]core.Node, 0, len(entries)+1)
 		children = append(children, core.View{Style: row.Merge(core.Style{Gap: 8, Padding: core.Symmetric(4, 10), Borders: core.Edges{Bottom: 1}}), StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} }, Children: []core.Node{
@@ -920,10 +920,10 @@ func (w *workbench) deploymentSyncDialogContent(cx *core.Scope) core.Node {
 	preview := core.Dynamic(func(cx *core.Scope) core.Node {
 		current := d.preview.Get()
 		if current == nil {
-			return core.Text{TestID: "deployment-sync.preview.empty", Content: tr.DeploymentSyncSelectFile(), Style: fill.Merge(core.Style{Padding: core.All(16)}), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{TestID: "deployment-sync.preview.empty", Content: tr.DeploymentSyncSelectFile(), Style: fill.Merge(core.Style{Padding: core.All(16), Color: core.ColorTextMuted})}
 		}
 		if current.loading {
-			return core.Text{TestID: "deployment-sync.preview.loading", Role: core.RoleStatus, Content: tr.DeploymentSyncPreviewLoading(), Style: fill.Merge(core.Style{Padding: core.All(16)}), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{TestID: "deployment-sync.preview.loading", Role: core.RoleStatus, Content: tr.DeploymentSyncPreviewLoading(), Style: fill.Merge(core.Style{Padding: core.All(16), Color: core.ColorTextMuted})}
 		}
 		if current.message != "" {
 			if current.alert {
@@ -938,12 +938,12 @@ func (w *workbench) deploymentSyncDialogContent(cx *core.Scope) core.Node {
 					}
 				}
 				return core.View{TestID: "deployment-sync.preview.failure", Style: fill.Merge(core.Style{Direction: core.Column, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.All(16)}), Children: []core.Node{
-					core.Text{TestID: "deployment-sync.preview.message", Role: core.RoleAlert, Content: current.message, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{TestID: "deployment-sync.preview.message", Role: core.RoleAlert, Content: current.message, Style: core.Style{Color: core.ColorTextMuted}},
 					ui.Button{TestID: "deployment-sync.preview.retry", Text: tr.DeploymentSyncPreviewRetry(), Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: retry},
 				}}
 			}
 			messageRole := core.RoleStatus
-			return core.Text{TestID: "deployment-sync.preview.message", Role: messageRole, Content: current.message, Style: fill.Merge(core.Style{Padding: core.All(16)}), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{TestID: "deployment-sync.preview.message", Role: messageRole, Content: current.message, Style: fill.Merge(core.Style{Padding: core.All(16), Color: core.ColorTextMuted})}
 		}
 		if current.comparison == nil {
 			return nil
@@ -963,7 +963,7 @@ func (w *workbench) deploymentSyncDialogContent(cx *core.Scope) core.Node {
 	dialog.Children = []core.Node{
 		core.View{Style: fill.Merge(core.Style{Gap: 8, Padding: core.All(12), MinHeight: core.Pt(0)}), Children: []core.Node{centeredDialogTitle(cx, title, close, d.busy.Get), split,
 			core.Show{When: func() bool { return d.errorText.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: d.errorText.Get, Role: core.RoleAlert, Style: core.Style{Padding: core.Symmetric(4, 0)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+				return core.Text{ContentFunc: d.errorText.Get, Role: core.RoleAlert, Style: core.Style{Padding: core.Symmetric(4, 0), Color: core.ColorDanger}}
 			}},
 			core.View{Style: row.Merge(core.Style{Gap: 8, JustifyContent: core.JustifyEnd}), Children: []core.Node{ui.Button{Text: tr.DeploymentSyncClose(), Variant: ui.ButtonOutline, Disabled: d.busy.Get, OnPress: close}, ui.Button{TestID: "deployment-sync.apply", Text: tr.DeploymentSyncApply(), Variant: ui.ButtonPrimary, Disabled: func() bool { return d.loading.Get() || d.busy.Get() || d.errorText.Get() != "" }, OnPress: apply}}},
 		}},

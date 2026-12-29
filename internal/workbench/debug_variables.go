@@ -13,7 +13,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 
@@ -225,7 +224,7 @@ func (w *workbench) debugVariables(cx *core.Scope, tree *projectTree, session *g
 						return tr.DebugVariablesWhileSuspended()
 					}
 					return tr.DebugSessionFinished()
-				}, Style: core.Style{Padding: core.Symmetric(4, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				}, Style: core.Style{Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}}
 			}, Else: func(cx *core.Scope) core.Node {
 				return w.debugValueTree(cx, tree, session, "debug-variables", tr.DebuggerVariables,
 					result.Get, watches.Get, session.vars.Get)
@@ -371,7 +370,7 @@ func (w *workbench) debugValueTree(cx *core.Scope, tree *projectTree, session *g
 				entry := rowInfo.Entry()
 				rowValue, ok := data.Get().rows[entry.ID]
 				if !ok {
-					return core.Text{Content: entry.Label, Style: core.Style{Padding: core.Edges{Left: 32}}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					return core.Text{Content: entry.Label, Style: core.Style{Padding: core.Edges{Left: 32}, Color: core.ColorTextMuted}}
 				}
 				value := rowValue.value
 				var arrow core.Node = core.View{Style: core.Style{Width: core.Pt(14)}}
@@ -387,15 +386,15 @@ func (w *workbench) debugValueTree(cx *core.Scope, tree *projectTree, session *g
 					arrow = b
 				}
 				code := strings.ReplaceAll(value.Value, "\n", " ")
-				text := []core.Span{{Content: value.Name, StyleFunc: ui.Colored(role(cx, "debugVariableName"))}}
+				text := []core.Span{{Content: value.Name, Style: core.Style{Color: core.ThemeColor("debugVariableName")}}}
 				if code != "" {
-					text = append(text, core.Span{Content: " = ", StyleFunc: ui.Colored(role(cx, "textMuted"))})
+					text = append(text, core.Span{Content: " = ", Style: core.Style{Color: core.ColorTextMuted}})
 					if value.Type != "" {
-						text = append(text, core.Span{Content: "{" + value.Type + "} ", StyleFunc: ui.Colored(role(cx, "textMuted"))})
+						text = append(text, core.Span{Content: "{" + value.Type + "} ", Style: core.Style{Color: core.ColorTextMuted}})
 					}
 					span := core.Span{Content: code}
 					if _, err := strconv.ParseFloat(code, 64); err == nil {
-						span.StyleFunc = ui.Colored(role(cx, "debugNumber"))
+						span.Style.Color = core.ThemeColor("debugNumber")
 					}
 					text = append(text, span)
 				}

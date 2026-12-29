@@ -144,8 +144,7 @@ func (w *workbench) methodSeparatorDecorationsInRange(cx *core.Scope, b *buffer,
 				at := editor.Position{Line: symbol.Start.Line}
 				decorations = append(decorations, editor.Decoration{
 					Range:     editor.Range{Start: at, End: at},
-					LineClass: "editor-method-separator",
-					LineStyle: core.Style{Borders: core.Edges{Top: 1}, BorderColor: role(cx, "line")()},
+					LineStyle: core.Style{Borders: core.Edges{Top: 1}, BorderColor: core.ThemeColor("line")},
 				})
 			}
 			if len(symbol.Children) > 0 && symbol.End.Line >= firstLine && symbol.Start.Line <= lastLine {

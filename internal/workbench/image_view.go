@@ -2,15 +2,14 @@ package workbench
 
 import (
 	"fmt"
-	"math"
 	"github.com/nativeidea-dev/nativeidea/internal/viewer"
+	"math"
 	"path/filepath"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -308,7 +307,7 @@ func (w *workbench) imageViewer(cx *core.Scope, b *buffer) core.Node {
 			}
 			state.initialize()
 		},
-		OnWheel: w.withWheelKeymap(cx, func(event core.WheelEvent) {
+		OnWheel: w.withWheelKeymap(cx, func(event core.WheelEvent) bool {
 			if event.Modifiers.Platform || event.Modifiers.Control {
 				state.zoomAt(state.view.Get().Zoom*math.Exp(-float64(event.Delta.Y)*.01), event.Position)
 			} else {
@@ -317,6 +316,7 @@ func (w *workbench) imageViewer(cx *core.Scope, b *buffer) core.Node {
 				v.Y -= event.Delta.Y
 				state.view.Set(v)
 			}
+			return true
 		}),
 		OnPan: func(event core.PanEvent) {
 			switch event.Phase {
@@ -352,8 +352,8 @@ func (w *workbench) imageViewer(cx *core.Scope, b *buffer) core.Node {
 		},
 	}
 	return core.View{TestID: "image-viewer", Style: fill, Children: []core.Node{
-		core.View{Role: core.RoleToolbar, Label: tr.ImageViewer(), Style: row.Merge(core.Style{Wrap: core.Wrap, Padding: core.Symmetric(3, 8), Gap: 5}),
-			StyleFunc: ui.Colored(role(cx, "textMuted")), Children: toolbar},
+		core.View{Role: core.RoleToolbar, Label: tr.ImageViewer(), Style: row.Merge(core.Style{Wrap: core.Wrap, Padding: core.Symmetric(3, 8), Gap: 5, Color: core.ColorTextMuted}),
+			Children: toolbar},
 		notice(cx, "image-error", message),
 		canvas,
 	}}

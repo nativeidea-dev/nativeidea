@@ -313,7 +313,7 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 				TestID: "commit.author-summary",
 				Style:  row.Merge(core.Style{Padding: core.Edges{Top: 4, Left: 12, Right: 8}, Gap: 4, Wrap: core.Wrap, FlexShrink: core.NoShrink}),
 				Children: []core.Node{
-					core.Text{ContentFunc: tr.GitCommitBy, Style: core.Style{FontSize: labelSize, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.GitCommitBy, Style: core.Style{FontSize: labelSize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted}},
 					link,
 					core.Show{
 						When: func() bool {
@@ -324,8 +324,7 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 								TestID:      "commit.author-summary.date",
 								ContentFunc: func() string { return strings.TrimSpace(g.commitAuthorDate.Get()) },
 								MaxLines:    1,
-								Style:       core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-								StyleFunc:   ui.Colored(role(cx, "textMuted")),
+								Style:       core.Style{FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 							}
 						},
 					},
@@ -379,11 +378,11 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 		},
 	}
 	return base.ResizablePanelGroup{
-		TestID:          "commit-preview-split",
-		Axis:            base.Vertical,
-		Style:           fill,
-		HandleLabel:     tr.ResizeGitDiff(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		TestID:        "commit-preview-split",
+		Axis:          base.Vertical,
+		Style:         fill,
+		HandleLabel:   tr.ResizeGitDiff(),
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{MinSize: 180, Children: []core.Node{mainPane}},
 			{TestID: "commit.preview-diff-pane", MinSize: 120, Visible: g.commitDiffPreview.Get, Children: []core.Node{

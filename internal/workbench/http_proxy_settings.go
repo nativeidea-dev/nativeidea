@@ -345,8 +345,7 @@ func (w *workbench) httpProxySettingsForm(cx *core.Scope, d *settingsDialog) cor
 				input,
 				core.Text{
 					ContentFunc: hint,
-					Style:       core.Style{FontSize: labelSize},
-					StyleFunc:   ui.Colored(role(cx, "textMuted")),
+					Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 				},
 			}}
 		}
@@ -368,8 +367,7 @@ func (w *workbench) httpProxySettingsForm(cx *core.Scope, d *settingsDialog) cor
 	autoHintBlock := core.View{Style: core.Style{Gap: 2, Padding: core.Edges{Left: 22}}, Children: []core.Node{
 		core.Text{
 			ContentFunc: tr.HttpProxyAutoHint,
-			Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480)},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(480), Color: core.ColorTextMuted},
 		},
 		core.Text{
 			TestID: "http-proxy.auto-detected",
@@ -460,8 +458,7 @@ func (w *workbench) httpProxySettingsForm(cx *core.Scope, d *settingsDialog) cor
 			return core.Text{
 				TestID:      "http-proxy.validation",
 				ContentFunc: func() string { return httpProxyValidationText(tr, d.draft.Get().Validate()) },
-				Style:       core.Style{FontSize: labelSize, Padding: core.Edges{Left: 22}},
-				StyleFunc:   ui.Colored(role(cx, "danger")),
+				Style:       core.Style{FontSize: labelSize, Padding: core.Edges{Left: 22}, Color: core.ColorDanger},
 			}
 		},
 	}

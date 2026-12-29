@@ -60,7 +60,7 @@ func (w *workbench) commitOptionsView(cx *core.Scope, tree *projectTree, open, f
 		Placement: core.PlaceTop, Align: core.AlignStart, Offset: 4, Margin: 6,
 		Style:      center.Merge(core.Style{Width: core.Pt(20), Height: core.Pt(20), CornerRadius: 4, FlexShrink: core.NoShrink}),
 		StyleFunc:  func() core.Style { return hoverStyle(cx) },
-		Trigger:    icons.View(icons.Settings, 16, ui.Inherited),
+		Trigger:    icons.View(icons.Settings, 16, nil),
 		PopupStyle: core.Style{Width: core.Pt(384), Padding: core.Edges{Top: 4, Right: 16, Bottom: 12, Left: 16}},
 		PopupStyleFunc: func() core.Style {
 			return welcomeMenuSurface(cx).Merge(core.Style{
@@ -85,7 +85,7 @@ func commitOptionsSection(cx *core.Scope, id string, first bool, title func() st
 		core.View{Style: row.Merge(core.Style{Gap: 8, Margin: core.Edges{Top: 10, Bottom: 6}}), Children: []core.Node{
 			core.Text{TestID: id + ".title", Role: core.RoleHeader, ContentFunc: title, MaxLines: 1,
 				Style: core.Style{FontSize: bodySize, FontWeight: ui.Regular, FlexShrink: core.NoShrink}},
-			core.View{Style: fill.Merge(core.Style{Height: core.Pt(1)}), StyleFunc: ui.Filled(role(cx, "line"))},
+			core.View{Style: fill.Merge(core.Style{Height: core.Pt(1), Background: core.ThemeColor("line")})},
 		}},
 		core.View{TestID: id + ".body", Style: core.Style{Gap: 6, Padding: core.Edges{Left: 16}}, Children: children},
 	}}
@@ -419,7 +419,7 @@ func (w *workbench) commitCheckSummary(cx *core.Scope, tree *projectTree) core.N
 		if g.commitChecking.Get() {
 			return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
 				ui.Spinner{Size: 12, Label: tr.GitCommitChecking()},
-				core.Text{Role: core.RoleStatus, ContentFunc: tr.GitCommitChecking, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Role: core.RoleStatus, ContentFunc: tr.GitCommitChecking, Style: core.Style{Color: core.ColorTextMuted}},
 			}}
 		}
 		result := w.currentCommitFeedback(tree)

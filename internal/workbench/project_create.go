@@ -8,10 +8,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -300,7 +300,7 @@ func (w *workbench) cloneProjectLayout(cx *core.Scope, d *cloneDialog) core.Node
 			Borders: core.Edges{Left: 1}}), StyleFunc: func() core.Style {
 			return core.Style{BorderColor: role(cx, "line")(), Color: role(cx, "icon")(),
 				Hover: &core.Style{Background: role(cx, "surfaceHover")(), Color: role(cx, "strong")()}}
-		}, Children: []core.Node{icons.View(icons.ChevronDown, 14, ui.Inherited)}}
+		}, Children: []core.Node{icons.View(icons.ChevronDown, 14, nil)}}
 	history := contextMenuButton(historyButton, func() []contextMenuItem {
 		urls := w.clonePreferences.Get().RecentURLs
 		items := make([]contextMenuItem, 0, len(urls))
@@ -373,7 +373,7 @@ func (w *workbench) cloneProjectLayout(cx *core.Scope, d *cloneDialog) core.Node
 			core.Show{When: d.active.Get, Then: func(cx *core.Scope) core.Node {
 				return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
 					ui.Progress{Indeterminate: d.active.Get, LabelFunc: tr.CloneCloning, Style: core.Style{Width: core.Pct(100)}},
-					core.Text{ContentFunc: tr.CloneCloning, LiveRegion: core.LiveRegionPolite, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.CloneCloning, LiveRegion: core.LiveRegionPolite, Style: core.Style{Color: core.ColorTextMuted}},
 				}}
 			}},
 			notice(cx, "new-project.error", d.message),
@@ -456,7 +456,7 @@ func (w *workbench) githubClonePane(cx *core.Scope, d *cloneDialog) core.Node {
 		}), Children: []core.Node{
 			ui.Progress{Indeterminate: func() bool { return true }, LabelFunc: tr.CloneLoadingRepositories,
 				Style: core.Style{Width: core.Pt(120)}},
-			core.Text{ContentFunc: tr.CloneLoadingRepositories, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.CloneLoadingRepositories, Style: core.Style{Color: core.ColorTextMuted}},
 		}}
 	}
 	switch state.Kind {
@@ -466,7 +466,7 @@ func (w *workbench) githubClonePane(cx *core.Scope, d *cloneDialog) core.Node {
 		}), Children: []core.Node{
 			ui.Progress{Indeterminate: func() bool { return true }, LabelFunc: tr.CloneLoadingRepositories,
 				Style: core.Style{Width: core.Pt(120)}},
-			core.Text{ContentFunc: tr.CloneLoadingRepositories, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.CloneLoadingRepositories, Style: core.Style{Color: core.ColorTextMuted}},
 		}}
 	case workspace.GitHubRepositoriesNotInstalled:
 		return w.githubCloneMessage(cx, "clone-project.github.not-installed", tr.CloneGitHubNotInstalled,
@@ -526,10 +526,10 @@ func (w *workbench) githubCloneRepositories(cx *core.Scope, d *cloneDialog, stat
 			core.Text{Content: repository.NameWithOwner, MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(60), FlexShrink: core.NoShrink}},
 		}
 		if repository.Fork {
-			children = append(children, core.Text{ContentFunc: tr.CloneFork, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			children = append(children, core.Text{ContentFunc: tr.CloneFork, Style: core.Style{Color: core.ColorTextMuted}})
 		}
 		if repository.Archived {
-			children = append(children, core.Text{ContentFunc: tr.CloneArchived, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			children = append(children, core.Text{ContentFunc: tr.CloneArchived, Style: core.Style{Color: core.ColorTextMuted}})
 		}
 		if repository.Description != "" {
 			children = append(children, core.Text{Content: repository.Description, MaxLines: 1,
@@ -558,7 +558,7 @@ func (w *workbench) githubCloneRepositories(cx *core.Scope, d *cloneDialog, stat
 			message = tr.CloneNoMatchingRepositories
 		}
 		rows = append(rows, core.View{Style: fill.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}),
-			Children: []core.Node{core.Text{ContentFunc: message, StyleFunc: ui.Colored(role(cx, "textMuted"))}}})
+			Children: []core.Node{core.Text{ContentFunc: message, Style: core.Style{Color: core.ColorTextMuted}}}})
 	}
 	search := ui.Input{TestID: "clone-project.github.search", LabelFunc: tr.CloneSearchRepositories,
 		PlaceholderFunc: tr.CloneSearchRepositories, Value: d.githubQuery.Get, OnChange: d.githubQuery.Set, AutoFocus: true,

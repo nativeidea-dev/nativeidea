@@ -22,7 +22,7 @@ func (w *workbench) reopenStartupProject() {
 func (w *workbench) startupProjectView(cx *core.Scope) core.Node {
 	tr := locales.For(cx)
 	status := func() string { return tr.WelcomeOpeningProject(filepath.Base(w.openingStartupProject.Get())) }
-	return core.View{TestID: "welcome-reopening", Style: fill, StyleFunc: ui.Filled(role(cx, "surface")), Children: []core.Node{
+	return core.View{TestID: "welcome-reopening", Style: fill.Merge(core.Style{Background: core.ColorSurface}), Children: []core.Node{
 		w.titlebar(cx, core.Text{ContentFunc: tr.Welcome}),
 		core.View{Style: fill.Merge(center).Merge(core.Style{Gap: 14, Padding: core.Edges{Bottom: 38}}), Children: []core.Node{
 			core.View{Role: core.RoleStatus, Style: row.Merge(core.Style{Gap: 10}), Children: []core.Node{

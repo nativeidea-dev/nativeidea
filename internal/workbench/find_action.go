@@ -928,7 +928,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 				}
 				return s
 			},
-			Children: []core.Node{icons.View(glyph, 15, ui.Inherited)},
+			Children: []core.Node{icons.View(glyph, 15, nil)},
 		}
 	}
 
@@ -1173,8 +1173,8 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 			return s
 		},
 		Children: []core.Node{
-			icons.View(icons.Search, 15, ui.Inherited),
-			icons.View(icons.ChevronDown, 10, ui.Inherited),
+			icons.View(icons.Search, 15, nil),
+			icons.View(icons.ChevronDown, 10, nil),
 		},
 	}
 
@@ -1197,7 +1197,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 				}
 				return s
 			},
-			Children: []core.Node{icons.View(glyph, 14, ui.Inherited)},
+			Children: []core.Node{icons.View(glyph, 14, nil)},
 		}
 	}
 
@@ -1213,7 +1213,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 					s.Color = cx.Palette().TextMuted
 					return s
 				},
-				Children: []core.Node{icons.View(icons.Close, 13, ui.Inherited)},
+				Children: []core.Node{icons.View(icons.Close, 13, nil)},
 			}
 		}},
 		// Inline Text tab toggles (Cc, W, .*) + optional active file mask pill.
@@ -1392,9 +1392,9 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 			var mark core.Node
 			if e.Icon != nil {
 				mark = icons.ThemeIcon(cx, core.Icon{SVG: e.Icon,
-					Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+					Style: core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: core.ColorTextMuted}})
 			} else if e.Checked && !meta.isToggle {
-				mark = icons.View(icons.Check, 13, ui.Inherited)
+				mark = icons.View(icons.Check, 13, nil)
 			}
 
 			// Primary label with matched character highlighting.
@@ -1550,7 +1550,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 				default:
 					return tr.NoActions()
 				}
-			}, LiveRegion: core.LiveRegionPolite, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, LiveRegion: core.LiveRegionPolite, Style: core.Style{Color: core.ColorTextMuted}},
 			core.Show{When: func() bool {
 				mode := search.mode.Get()
 				return !fixed && search.project != nil && strings.TrimSpace(query.Get()) != "" &&
@@ -1696,9 +1696,8 @@ func (w *workbench) searchEverywherePreview(cx *core.Scope, tree *projectTree, a
 							return nil
 						}
 						return icons.ThemeIcon(cx, core.Icon{
-							SVG:       w.fileSVG(d.display, cx.Dark(), 14),
-							Style:     core.Style{Width: core.Pt(14), Height: core.Pt(14)},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							SVG:   w.fileSVG(d.display, cx.Dark(), 14),
+							Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), Color: core.ColorTextMuted},
 						})
 					}),
 					core.Text{
@@ -1725,7 +1724,7 @@ func (w *workbench) searchEverywherePreview(cx *core.Scope, tree *projectTree, a
 				}
 				if d.errMsg != "" {
 					return core.View{Style: fill.Merge(center), Children: []core.Node{
-						core.Text{Content: d.errMsg, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: d.errMsg, Style: core.Style{Color: core.ColorTextMuted}},
 					}}
 				}
 				ref := new(baseeditor.Ref)

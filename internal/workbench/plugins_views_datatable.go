@@ -292,17 +292,18 @@ func (w *workbench) renderPluginDataTable(
 	gridNode := core.Dynamic(func(cx *core.Scope) core.Node {
 		cfg := cfgMemo.Get()
 		return datatable.DataTable{
-			Ref:          tableRef,
-			TestID:       testID,
-			Label:        pluginFirstNonEmpty(trimmedID, "Data table"),
-			RowHeight:    26,
-			HeaderHeight: 28,
-			FontSize:     labelSize,
-			RowHeader:    cfg.rowHeader,
-			NoRowHeader:  !cfg.rowHeader,
-			MultiSelect:  cfg.multiSelect,
-			Stripe:       func() bool { return true },
-			CellSelect:   func() bool { return tableGet().CellSelect },
+			Ref:             tableRef,
+			TestID:          testID,
+			Label:           pluginFirstNonEmpty(trimmedID, "Data table"),
+			RowHeight:       26,
+			HeaderHeight:    28,
+			FontSize:        labelSize,
+			RowHeader:       cfg.rowHeader,
+			NoRowHeader:     !cfg.rowHeader,
+			MultiSelect:     cfg.multiSelect,
+			Stripe:          func() bool { return true },
+			CellSelect:      func() bool { return tableGet().CellSelect },
+			CellRangeSelect: true,
 			Columns: func() []datatable.Column {
 				t := tableGet()
 				cols := make([]datatable.Column, len(t.Columns))

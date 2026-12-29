@@ -173,7 +173,7 @@ func (w *workbench) gitTagForm(cx *core.Scope, d *gitTagDialog, dismiss func()) 
 			OnSubmit: func(string) { create() }},
 		core.Show{When: func() bool { return validation() != "" }, Then: func(cx *core.Scope) core.Node {
 			return core.Text{TestID: "git-tag.validation", Role: core.RoleStatus, ContentFunc: validation,
-				Style: core.Style{FontSize: labelSize, Padding: core.Edges{Top: 3}}, StyleFunc: ui.Colored(role(cx, "danger"))}
+				Style: core.Style{FontSize: labelSize, Padding: core.Edges{Top: 3}, Color: core.ColorDanger}}
 		}},
 	}}
 	var fields []core.Node

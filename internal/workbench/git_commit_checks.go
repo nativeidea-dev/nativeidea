@@ -367,7 +367,7 @@ func (w *workbench) gitCommitIdentityDialogView(cx *core.Scope) core.Node {
 						OnSubmit: func(string) { apply() }},
 				}},
 				core.Show{When: func() bool { return errText.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-					return core.Text{TestID: "git-identity.error", Role: core.RoleAlert, ContentFunc: errText.Get, StyleFunc: ui.Colored(role(cx, "danger"))}
+					return core.Text{TestID: "git-identity.error", Role: core.RoleAlert, ContentFunc: errText.Get, Style: core.Style{Color: core.ColorDanger}}
 				}},
 				ui.Checkbox{TestID: "git-identity.global", TextFunc: tr.GitCommitIdentityGlobal, Checked: global.Get, Disabled: saving.Get, OnChange: global.Set},
 				gitDialogButtons(

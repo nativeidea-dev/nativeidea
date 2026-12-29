@@ -330,7 +330,7 @@ func (w *workbench) documentationView(cx *core.Scope, tree *projectTree) core.No
 				},
 				Else: func(cx *core.Scope) core.Node {
 					return core.View{TestID: "documentation.empty", Style: core.Style{Padding: core.All(16)},
-						Children: []core.Node{core.Text{ContentFunc: tr.NoDocumentation, StyleFunc: ui.Colored(role(cx, "textMuted"))}}}
+						Children: []core.Node{core.Text{ContentFunc: tr.NoDocumentation, Style: core.Style{Color: core.ColorTextMuted}}}}
 				},
 			},
 		}}

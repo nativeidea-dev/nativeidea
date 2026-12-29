@@ -107,7 +107,7 @@ func (w *workbench) settingsToolCacheFields(cx *core.Scope, d *settingsDialog) [
 			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
 				pathField("settings.system.cacheRoot", tr.SettingsCustomDirectory, false, root.Get, root.Set), browse,
 			}},
-			core.Text{ContentFunc: tr.SettingsCacheHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsCacheHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}}),
 		core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
 			ui.Button{TestID: "settings.system.cacheApply", Text: tr.SettingsApplyAndRestart(),

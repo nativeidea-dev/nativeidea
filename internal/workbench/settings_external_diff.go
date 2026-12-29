@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -63,8 +62,7 @@ func (w *workbench) externalDiffSettingsView(cx *core.Scope, d *settingsDialog) 
 	path := textField("path", tr.SettingsExternalDiffPath, func(preferences externalDiffPreferences) string {
 		return preferences.Path
 	}, func(preferences *externalDiffPreferences, value string) { preferences.Path = value }, "/usr/local/bin/bcomp")
-	hint := core.Text{ContentFunc: tr.SettingsExternalDiffHint, Style: core.Style{FontSize: labelSize, MinWidth: core.Pt(0), MaxWidth: core.Pt(520), FlexShrink: core.Shrink(1), LineHeight: 17},
-		StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	hint := core.Text{ContentFunc: tr.SettingsExternalDiffHint, Style: core.Style{FontSize: labelSize, MinWidth: core.Pt(0), MaxWidth: core.Pt(520), FlexShrink: core.Shrink(1), LineHeight: 17, Color: core.ColorTextMuted}}
 	parametersInput := core.Input{
 		TestID: "settings.externalDiff.parameters", LabelFunc: tr.SettingsExternalDiffParameters, Placeholder: "%1 %2 %3", NoAutoCorrect: true,
 		Value: func() string { return d.externalDiff.Get().Parameters },

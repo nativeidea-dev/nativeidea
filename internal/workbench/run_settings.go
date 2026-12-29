@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -292,9 +291,9 @@ func (w *workbench) runSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 				func() int { return read().TerminationTimeout }, func(value int) {
 					setRunValue(d.run, "TerminationTimeout", func(p *runPreferences) *int { return &p.TerminationTimeout }, value)
 				}, nil),
-			core.Text{Content: "ms", Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Content: "ms", Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}},
-		core.Text{ContentFunc: tr.SettingsRunTerminationTimeoutHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsRunTerminationTimeoutHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}},
 	}}
 	setServicesTypes := func(next []string) {
 		normalized := normalizeServicesConfigTypes(next)
@@ -344,7 +343,7 @@ func (w *workbench) runSettingsView(cx *core.Scope, d *settingsDialog) core.Node
 		Style:  core.Style{Gap: 6, Margin: core.Edges{Top: 6}},
 		Children: []core.Node{
 			settingsLabel(cx, tr.SettingsRunServicesTypes),
-			core.Text{ContentFunc: tr.SettingsRunServicesTypesHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsRunServicesTypesHint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}},
 			core.View{Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 10}), Children: serviceTypeChecks},
 		},
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -364,7 +363,7 @@ func (w *workbench) gradleToolWindowView(cx *core.Scope, tree *projectTree) core
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if errText := state.errorText.Get(); errText != "" {
-			return core.Text{TestID: "gradle.error", Content: errText, Style: core.Style{Padding: core.All(12)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+			return core.Text{TestID: "gradle.error", Content: errText, Style: core.Style{Padding: core.All(12), Color: core.ColorDanger}}
 		}
 		if state.model.Get() == nil {
 			return executionEmpty(cx, "gradle.empty", tr.GradleToolWindow, core.Text{ContentFunc: tr.GradleToolWindowNeedsProject})

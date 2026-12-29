@@ -5,7 +5,6 @@ import (
 	"reflect"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -95,7 +94,9 @@ func (w *workbench) javaFormatterSettingsView(cx *core.Scope, d *settingsDialog)
 			id: "settings.codeStyle.java.formatterMode", label: tr.SettingsJavaFormatterEngine, minWidth: 220,
 			options:  formatterLabels,
 			selected: func() int { return max(0, slicesIndex(formatterValues, readFmt().FormatterMode)) },
-			choose:   func(index int) { changeFmt(func(o *workspace.JavaFormatOptions) { o.FormatterMode = formatterValues[index] }) },
+			choose: func(index int) {
+				changeFmt(func(o *workspace.JavaFormatOptions) { o.FormatterMode = formatterValues[index] })
+			},
 		}))
 
 	googleStyleValues := []string{"google", "aosp"}
@@ -105,7 +106,9 @@ func (w *workbench) javaFormatterSettingsView(cx *core.Scope, d *settingsDialog)
 			id: "settings.codeStyle.java.googleStyle", label: tr.SettingsJavaFormatterGoogleStyle, minWidth: 220,
 			options:  googleStyleLabels,
 			selected: func() int { return max(0, slicesIndex(googleStyleValues, readFmt().GoogleJavaFormatStyle)) },
-			choose:   func(index int) { changeFmt(func(o *workspace.JavaFormatOptions) { o.GoogleJavaFormatStyle = googleStyleValues[index] }) },
+			choose: func(index int) {
+				changeFmt(func(o *workspace.JavaFormatOptions) { o.GoogleJavaFormatStyle = googleStyleValues[index] })
+			},
 		}))
 
 	externalPathInput := core.Input{
@@ -163,7 +166,9 @@ func (w *workbench) javaFormatterSettingsView(cx *core.Scope, d *settingsDialog)
 			id: "settings.codeStyle.java.importLayout", label: tr.SettingsJavaFormatterImportLayout, minWidth: 280,
 			options:  importLayoutLabels,
 			selected: func() int { return max(0, slicesIndex(importLayoutValues, readFmt().ImportLayout)) },
-			choose:   func(index int) { changeFmt(func(o *workspace.JavaFormatOptions) { o.ImportLayout = importLayoutValues[index] }) },
+			choose: func(index int) {
+				changeFmt(func(o *workspace.JavaFormatOptions) { o.ImportLayout = importLayoutValues[index] })
+			},
 		}))
 
 	preview := core.View{
@@ -180,8 +185,7 @@ func (w *workbench) javaFormatterSettingsView(cx *core.Scope, d *settingsDialog)
 			core.Text{
 				TestID:      "settings.codeStyle.java.preview",
 				ContentFunc: func() string { return workspace.FormatJavaPreview(readFmt()) },
-				Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, LineHeight: 17},
-				StyleFunc:   ui.Colored(role(cx, "strong")),
+				Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, LineHeight: 17, Color: core.ThemeColor("strong")},
 			},
 		},
 	}

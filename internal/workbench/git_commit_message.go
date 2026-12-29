@@ -225,7 +225,7 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 		Disabled:     func() bool { return g.busy.Get() || len(historyItems.Get()) == 0 },
 		Style:        center.Merge(core.Style{Width: core.Pt(22), Height: core.Pt(22), CornerRadius: 4}),
 		StyleFunc:    func() core.Style { return hoverStyle(cx) },
-		Trigger:      icons.View(icons.History, 15, ui.Inherited),
+		Trigger:      icons.View(icons.History, 15, nil),
 		PopupStyle:   core.Style{MinWidth: core.Pt(220), MaxWidth: core.Pt(420), MaxHeight: core.Pt(220), Padding: core.Symmetric(4, 0)},
 		PopupStyleFunc: func() core.Style {
 			return welcomeMenuSurface(cx).Merge(core.Style{MaxWidth: core.Pt(max(180, min(420, cx.Env().Window().Width-24)))})
@@ -236,7 +236,7 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						entries := historyItems.Get()
 						if len(entries) == 0 {
-							return core.Text{Content: tr.GitCommitNoMessageHistory(), Style: core.Style{Padding: core.Symmetric(6, 10)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+							return core.Text{Content: tr.GitCommitNoMessageHistory(), Style: core.Style{Padding: core.Symmetric(6, 10), Color: core.ColorTextMuted}}
 						}
 						var rows []core.Node
 						for idx, entry := range entries {
@@ -282,10 +282,9 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 			return nil
 		}
 		return core.Text{
-			TestID:    "commit.message.subject-counter",
-			Content:   strconv.Itoa(length) + "/" + strconv.Itoa(limit),
-			Style:     core.Style{FontFamily: codeFont, FontSize: tinySize, FlexShrink: core.NoShrink},
-			StyleFunc: ui.Colored(role(cx, "warning")),
+			TestID:  "commit.message.subject-counter",
+			Content: strconv.Itoa(length) + "/" + strconv.Itoa(limit),
+			Style:   core.Style{FontFamily: codeFont, FontSize: tinySize, FlexShrink: core.NoShrink, Color: core.ColorWarning},
 		}
 	})
 
@@ -455,8 +454,7 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 		prefs := state()
 		var rows []core.Node
 		add := func(text string, extra ...core.Node) {
-			label := core.Text{Content: text, Role: core.RoleStatus, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1)},
-				StyleFunc: ui.Colored(role(cx, "warning"))}
+			label := core.Text{Content: text, Role: core.RoleStatus, Style: core.Style{FontSize: labelSize, FlexShrink: core.Shrink(1), Color: core.ColorWarning}}
 			rows = append(rows, core.View{Style: row.Merge(core.Style{Gap: 6, Wrap: core.Wrap}), Children: append([]core.Node{label}, extra...)})
 		}
 		if length := workspace.UTF16Len(subject); prefs.enabled(path, commitLimitSubject) && length > subjectLimit() {

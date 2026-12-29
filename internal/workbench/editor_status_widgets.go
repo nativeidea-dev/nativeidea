@@ -8,7 +8,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -304,7 +303,7 @@ func (w *workbench) readOnlyStatus(cx *core.Scope, b *buffer) core.Node {
 			}
 			return s
 		},
-		Children: []core.Node{icons.ViewOf(icon, 14, ui.Inherited)},
+		Children: []core.Node{icons.ViewOf(icon, 14, nil)},
 	}
 }
 
@@ -317,6 +316,5 @@ func (w *workbench) toggleBufferReadOnly(b *buffer) {
 	} else {
 		b.userReadOnly.Set(!b.userReadOnly.Get())
 	}
-	w.refreshEditorTabs(func(tab *buffer) bool { return tab.document == b.document })
 	w.cx.Post(w.focusActiveEditor)
 }

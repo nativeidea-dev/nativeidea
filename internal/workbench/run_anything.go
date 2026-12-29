@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -326,7 +326,7 @@ func (w *workbench) runAnythingPicker(cx *core.Scope, d *runAnythingDialog, clos
 			core.Input{TestID: "run-anything.query", Ref: field, Label: tr.CommandLine(), Placeholder: tr.RunAnythingPlaceholder(),
 				Controls:             []*core.Ref{listboxRef},
 				ActiveDescendantFunc: func() *core.Ref { return optionRefs.ref(active.Get()) },
-				AutoFocus: true, NoAutoCorrect: true, Value: display, OnChange: func(text string) {
+				AutoFocus:            true, NoAutoCorrect: true, Value: display, OnChange: func(text string) {
 					line.Set(text)
 					active.Set("")
 				},
@@ -393,8 +393,7 @@ func (w *workbench) runAnythingPicker(cx *core.Scope, d *runAnythingDialog, clos
 						Children: []core.Node{core.Text{ContentFunc: func() string { return get().label }, MaxLines: 1, Style: fill}}}
 				}},
 		}},
-		core.Text{Content: tr.RunAnythingKeys(), Style: core.Style{Padding: core.Symmetric(4, 10), FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: tr.RunAnythingKeys(), Style: core.Style{Padding: core.Symmetric(4, 10), FontSize: labelSize, Color: core.ColorTextMuted}},
 	}}
 }
 

@@ -594,7 +594,7 @@ func (w *workbench) findResultsDockView(cx *core.Scope, tree *projectTree, dock 
 						core.Text{ContentFunc: tr.NoMatchingSymbols, Style: core.Style{FontWeight: ui.Semibold}},
 						core.Text{ContentFunc: func() string {
 							return tr.UsagesEmptyHint(cx.KeyLabel(w.primaryShortcut(w.actions.byID(goFindUsagesID))))
-						}, Style: core.Style{TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						}, Style: core.Style{TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 					}}
 			}
 			return core.View{TestID: "find-tool.empty", Style: fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
@@ -603,7 +603,7 @@ func (w *workbench) findResultsDockView(cx *core.Scope, tree *projectTree, dock 
 					core.Text{ContentFunc: tr.FindEmptyTitle, Style: core.Style{FontWeight: ui.Semibold}},
 					core.Text{ContentFunc: func() string {
 						return tr.FindEmptyHint(cx.KeyLabel(w.primaryShortcut(w.actions.byID(findInFilesID))))
-					}, Style: core.Style{TextAlign: core.TextAlignCenter}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					}, Style: core.Style{TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted}},
 				}}
 		}},
 		core.Each(dock.tabs.Get, func(r *findResults) *findResults { return r }, func(cx *core.Scope, item func() *findResults, _ func() int) core.Node {
@@ -639,7 +639,7 @@ func (w *workbench) goUsagesResults(cx *core.Scope, tree *projectTree, results *
 				return tr.Searching()
 			}
 			return findResultCount(tr, results)
-		}, Style: core.Style{Padding: core.Symmetric(4, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}},
 		base.Tree{
 			TestID: "usages.matches", Label: tr.GoFindUsages(), Style: fill, EstimatedSize: w.metrics().row,
 			Items: func() []base.TreeItem {
@@ -689,7 +689,7 @@ func (w *workbench) goUsagesResults(cx *core.Scope, tree *projectTree, results *
 					}
 					return tr.NoUsages(symbol)
 				},
-				Style: core.Style{Padding: core.Symmetric(6, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Style: core.Style{Padding: core.Symmetric(6, 8), Color: core.ColorTextMuted},
 			},
 		},
 	}}

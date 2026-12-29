@@ -71,7 +71,7 @@ func (w *workbench) projectWizardSidebar(cx *core.Scope, d *projectWizard) core.
 	search := projectWizardInput(cx, "new-project.search", tr.NewProjectSearchGenerators, query.Get, query.Set)
 	search.Role, search.PlaceholderFunc = core.RoleSearchField, tr.NewProjectSearch
 	search.Style.Margin = core.All(8)
-	return core.View{Style: fill, StyleFunc: ui.Filled(role(cx, "surface")), Children: []core.Node{
+	return core.View{Style: fill.Merge(core.Style{Background: core.ColorSurface}), Children: []core.Node{
 		search,
 		core.Scroll{TestID: "new-project.generators", Role: core.RoleListbox, LabelFunc: tr.NewProjectGenerators,
 			Style: fill, OnLayout: func(core.Bounds) {
@@ -114,7 +114,7 @@ func (w *workbench) projectWizardSidebar(cx *core.Scope, d *projectWizard) core.
 												}
 												return style
 											},
-											Children: []core.Node{icons.View(g.icon, 16, ui.Inherited), core.Text{ContentFunc: label, MaxLines: 1, Style: fill}}}
+											Children: []core.Node{icons.View(g.icon, 16, nil), core.Text{ContentFunc: label, MaxLines: 1, Style: fill}}}
 									}),
 							}}
 						}),
@@ -144,7 +144,7 @@ func (w *workbench) projectWizardForm(cx *core.Scope, d *projectWizard, submit f
 			}
 		})
 	})
-	browse.Children = []core.Node{icons.View(icons.OpenFolder, 16, ui.Inherited)}
+	browse.Children = []core.Node{icons.View(icons.OpenFolder, 16, nil)}
 	locationBox := core.View{Style: row.Merge(core.Style{Padding: core.Edges{Right: 4}, BorderWidth: 1, CornerRadius: 4, Height: core.Pt(28)}),
 		StyleFunc: func() core.Style {
 			style := settingsFieldStyle(cx)
@@ -209,7 +209,7 @@ func (w *workbench) projectWizardForm(cx *core.Scope, d *projectWizard, submit f
 		Children: []core.Node{core.View{Style: core.Style{Padding: core.All(16), Gap: 12}, Children: []core.Node{
 			core.Text{TestID: "new-project.description", ContentFunc: func() string {
 				return projectGeneratorDescription(d.selected.Get(), tr)
-			}, Style: core.Style{LineHeight: 18}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{LineHeight: 18, Color: core.ColorTextMuted}},
 			core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
 				field(tr.NewProjectNameLabel, name),
 				field(tr.NewProjectLocationLabel, locationBox),

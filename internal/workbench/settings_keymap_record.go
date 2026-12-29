@@ -76,8 +76,8 @@ func (w *workbench) recordShortcutView(cx *core.Scope, id string, mouse bool, dr
 		centeredDialogTitle(cx, title, close, nil),
 		core.View{Style: core.Style{Gap: 8, Padding: core.Edges{Left: 12, Right: 12, Top: 8}}, Children: []core.Node{
 			core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
-				core.Text{Content: action.label(tr), Style: core.Style{FontWeight: ui.Semibold}, StyleFunc: ui.Colored(role(cx, "strong"))},
-				core.Text{Content: keymapActionPath(tr, action), Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: action.label(tr), Style: core.Style{FontWeight: ui.Semibold, Color: core.ThemeColor("strong")}},
+				core.Text{Content: keymapActionPath(tr, action), Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}},
 			}},
 			core.Func(func(cx *core.Scope) core.Node {
 				if mouse {
@@ -97,13 +97,13 @@ func (w *workbench) recordShortcutView(cx *core.Scope, id string, mouse bool, dr
 								}
 							}}, second,
 					}},
-					core.Text{ContentFunc: tr.KeymapRecordHint, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.KeymapRecordHint, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}},
 				}
 			}),
 			core.Show{When: func() bool {
 				return mouse && id == rectangleMouseID && cx.Env().OS() == core.OSLinux && parseKeymapStroke(key.Get(), macOS).key == "button2"
 			}, Then: func(cx *core.Scope) core.Node {
-				return core.Text{ContentFunc: tr.KeymapLinuxMiddleSelection, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				return core.Text{ContentFunc: tr.KeymapLinuxMiddleSelection, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}}
 			}},
 			core.Show{When: func() bool { return binding() != "" && (already.Get() || len(conflicts.Get()) == 0 && !zoomConflict()) }, Then: func(cx *core.Scope) core.Node {
 				return core.Text{TestID: "settings.keymap.status", Role: core.RoleStatus, ContentFunc: func() string {
@@ -111,7 +111,7 @@ func (w *workbench) recordShortcutView(cx *core.Scope, id string, mouse bool, dr
 						return tr.KeymapAlreadyAssigned()
 					}
 					return tr.KeymapNoConflicts()
-				}, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				}, Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}}
 			}},
 			core.Show{When: func() bool { return len(conflicts.Get()) > 0 }, Then: func(cx *core.Scope) core.Node {
 				return core.View{TestID: "settings.keymap.conflict", Role: core.RoleStatus, Style: core.Style{Gap: 4}, Children: []core.Node{
@@ -174,9 +174,9 @@ func keymapConflictList(cx *core.Scope, conflicts func() []keymapConflict) core.
 			rows = append(rows, core.View{Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 8, Padding: core.Symmetric(4, 0)}), Children: []core.Node{
 				core.View{Style: fill, Children: []core.Node{
 					core.Text{Content: conflict.action.label(tr)},
-					core.Text{Content: keymapActionPath(tr, conflict.action), Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: keymapActionPath(tr, conflict.action), Style: core.Style{FontSize: 12, Color: core.ColorTextMuted}},
 				}},
-				core.Text{Content: formatKeymapBinding(cx, conflict.binding), Style: core.Style{MaxWidth: core.Pct(42)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{Content: formatKeymapBinding(cx, conflict.binding), Style: core.Style{MaxWidth: core.Pct(42), Color: core.ColorTextMuted}},
 			}})
 		}
 		return core.Scroll{Style: core.Style{MaxHeight: core.Pt(132)}, Children: []core.Node{core.View{Children: rows}}}
@@ -230,12 +230,14 @@ func keymapMouseRecorder(cx *core.Scope, action string, value *core.Signal[strin
 			if stroke := keymapMouseStroke(event); stroke != "" {
 				value.Set(stroke)
 			}
-		}, OnWheel: func(event core.WheelEvent) {
-			if wheel {
-				if stroke := keymapWheelStroke(cx.Env().OS(), event); stroke != "" {
-					value.Set(stroke)
-				}
+		}, OnWheel: func(event core.WheelEvent) bool {
+			if !wheel {
+				return false
 			}
+			if stroke := keymapWheelStroke(cx.Env().OS(), event); stroke != "" {
+				value.Set(stroke)
+			}
+			return true
 		}, Style: core.Style{Height: core.Pt(72), Padding: core.Symmetric(0, 12), BorderWidth: 1, CornerRadius: 4,
 			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
 		StyleFunc: func() core.Style {

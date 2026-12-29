@@ -6,7 +6,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/filetypes"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
@@ -162,8 +161,7 @@ func settingsLanguageChecklist(cx *core.Scope, idPrefix string, heading func() s
 		core.View{Style: column, Children: columns[1]},
 	}}
 	return core.View{Style: core.Style{AlignSelf: core.AlignStretch, Gap: 4}, Children: []core.Node{
-		core.Text{ContentFunc: heading, Style: core.Style{FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: heading, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		grid,
 	}}
 }
@@ -194,8 +192,7 @@ func settingsRadio(cx *core.Scope, id string, label func() string, checked, disa
 					return core.Style{Background: p.Surface, BorderColor: p.Colors["fieldBorder"]}
 				},
 				Children: []core.Node{core.Show{When: checked, Then: func(cx *core.Scope) core.Node {
-					return core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3},
-						StyleFunc: ui.Filled(role(cx, "dialog"))}
+					return core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, Background: core.ThemeColor("dialog")}}
 				}}},
 			},
 			settingsLabel(cx, label),

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -414,8 +413,7 @@ func (w *workbench) mavenSettingsView(cx *core.Scope, d *settingsDialog) core.No
 			}}
 	}
 	description := func(id string, label func() string) core.Node {
-		return core.Text{TestID: "settings.maven." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{TestID: "settings.maven." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), Color: core.ColorTextMuted}}
 	}
 	pathControl := func(id string, label, placeholder func() string, readValue func(mavenPreferences) string,
 		write func(*mavenPreferences, string), title func() string, file bool) core.Node {
@@ -473,9 +471,9 @@ func (w *workbench) mavenSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		return tr.SettingsMavenThreadsDescription()
 	}, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)}, StyleFunc: func() core.Style {
 		if value := read().Threads; value != "" && !workspace.ValidMavenThreadCount(value) {
-			return ui.Colored(role(cx, "danger"))()
+			return core.Style{Color: core.ColorDanger}
 		}
-		return ui.Colored(role(cx, "textMuted"))()
+		return core.Style{Color: core.ColorTextMuted}
 	}}
 	profiles := core.Input{TestID: "settings.maven.activeProfiles", LabelFunc: tr.SettingsMavenActiveProfiles,
 		PlaceholderFunc: tr.SettingsMavenActiveProfilesHint, Value: func() string { return read().ActiveProfiles }, NoAutoCorrect: true,
@@ -512,8 +510,7 @@ func (w *workbench) mavenSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	effectiveRepoNode := core.Text{
 		TestID:      "settings.maven.effectiveLocalRepository",
 		ContentFunc: effectiveRepoDisplay,
-		Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Top: 6}, MaxWidth: core.Pt(560)},
-		StyleFunc:   ui.Colored(role(cx, "text")),
+		Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Top: 6}, MaxWidth: core.Pt(560), Color: core.ColorText},
 	}
 	detectedText := core.NewSignal(cx, tr.SettingsMavenDetecting())
 	detectedError := core.NewSignal(cx, false)
@@ -590,9 +587,9 @@ func (w *workbench) mavenSettingsView(cx *core.Scope, d *settingsDialog) core.No
 		Style:       core.Style{FontFamily: codeFont, FontSize: labelSize, Padding: core.Edges{Top: 6}, MaxWidth: core.Pt(560)},
 		StyleFunc: func() core.Style {
 			if detectedError.Get() {
-				return ui.Colored(role(cx, "danger"))()
+				return core.Style{Color: core.ColorDanger}
 			}
-			return ui.Colored(role(cx, "text"))()
+			return core.Style{Color: core.ColorText}
 		},
 	}
 	return settingsPageWithHeader(mavenSettingsPage,

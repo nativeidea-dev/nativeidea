@@ -7,7 +7,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -150,7 +149,7 @@ func (w *workbench) editorFontView(cx *core.Scope, d *settingsDialog) core.Node 
 	rowWithUnits := func(id string, label func() string, minimum, maximum int, current func() int, update func(int)) core.Node {
 		return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
 			settingsInteger(cx, "settings.editorFont."+id, label, minimum, maximum, current, update, nil),
-			core.Text{Content: "px", StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Content: "px", Style: core.Style{Color: core.ColorTextMuted}},
 		}}
 	}
 	labeled := func(label func() string, children ...core.Node) core.Node {
@@ -178,16 +177,16 @@ func (w *workbench) editorFontView(cx *core.Scope, d *settingsDialog) core.Node 
 				})),
 				labeled(tr.SettingsEditorBoldWeight, w.editorWeightPicker(cx, "boldWeight", tr.SettingsEditorBoldWeight, func() int { return value.Get().BoldWeight }, func(weight int) {
 					setEditorFont(draft, "BoldWeight", func(p *editorFontPreferences) *int { return &p.BoldWeight }, weight)
-				}), core.Text{ContentFunc: tr.SettingsEditorBoldWeightHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}),
+				}), core.Text{ContentFunc: tr.SettingsEditorBoldWeightHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}),
 				labeled(tr.SettingsFallbackFont, fallback, core.Text{ContentFunc: tr.SettingsEditorFallbackHint,
-					Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})),
+					Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}})),
 		}},
 	}}
 	sample := core.NewSignal(cx, editorFontSample)
 	preview := core.View{Style: fill, Children: []core.Node{
 		core.View{Style: core.Style{Height: core.Pt(25), Padding: core.Symmetric(4, 12), Borders: core.Edges{Bottom: 1}},
 			StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "line")()} },
-			Children:  []core.Node{core.Text{ContentFunc: tr.SettingsDatePreview, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}}},
+			Children:  []core.Node{core.Text{ContentFunc: tr.SettingsDatePreview, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}}},
 		core.Input{TestID: "settings.editorFont.preview", LabelFunc: tr.SettingsEditorFontPreview, Value: sample.Get, OnChange: sample.Set,
 			Multiline: true, NoAutoCorrect: true, HideIndicator: true, Style: fill.Merge(core.Style{Padding: core.Symmetric(8, 12)}),
 			StyleFunc: func() core.Style {
@@ -203,7 +202,7 @@ func (w *workbench) editorFontView(cx *core.Scope, d *settingsDialog) core.Node 
 			axis = base.Vertical
 		}
 		return base.ResizablePanelGroup{TestID: "settings.editorFont.split", Axis: axis, Style: fill, HandleLabel: tr.SettingsEditorResizePreview(),
-			HandleStyleFunc: ui.Filled(role(cx, "line")), Panels: []base.ResizablePanel{
+			HandleStyleOf: splitHandleStyle, Panels: []base.ResizablePanel{
 				{MinSize: 96, Size: func() core.Points { return 52 }, Children: []core.Node{options}},
 				{MinSize: 96, Size: func() core.Points { return 48 }, Children: []core.Node{preview}},
 			}}

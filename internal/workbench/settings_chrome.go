@@ -115,7 +115,7 @@ func (w *workbench) settingsChromeOptions(cx *core.Scope, draft *core.Signal[app
 						return p
 					})
 				}, noProjectColors),
-			core.Text{Content: "%", StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Content: "%", Style: core.Style{Color: core.ColorTextMuted}},
 		},
 	}
 	uiOptionsGrid := twoColGrid(
@@ -200,8 +200,7 @@ func appearanceToggle(cx *core.Scope, draft *core.Signal[appearancePreferences],
 func settingsCheckboxHint(cx *core.Scope, check core.Node, hint func() string) core.Node {
 	return core.View{Style: core.Style{Gap: 3, MaxWidth: core.Pct(100)}, Children: []core.Node{
 		check,
-		core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 24}, Color: core.ColorTextMuted}},
 	}}
 }
 

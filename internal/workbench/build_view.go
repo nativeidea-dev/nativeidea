@@ -119,11 +119,12 @@ func (w *workbench) executionHeader(cx *core.Scope, tree *projectTree, pane stri
 				if e.Clicks == 2 {
 					w.toggleDockMaximize(tree, pane)
 				}
-			}, OnMouseDown: w.withMouseKeymap(func(e core.MouseButtonEvent) {
+			}, OnMouseDown: w.withMouseKeymap(nil), OnAuxClick: func(e core.AuxClickEvent) {
 				if e.Button == core.MouseButtonMiddle {
+					e.StopPropagation()
 					w.hideDock(tree, pane)
 				}
-			})},
+			}},
 			core.View{Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}), StyleFunc: func() core.Style {
 				if hovered() || w.pane.Get() == pane || menuOpen.Get() {
 					return core.Style{}
@@ -308,9 +309,9 @@ func (w *workbench) buildResultRow(cx *core.Scope, session *goExecution, entry b
 	}
 	return core.View{Style: row.Merge(core.Style{Height: core.Pct(100), Gap: 6, Padding: core.Edges{Left: 5 + indent, Right: 10}}),
 		Children: []core.Node{arrow, icon, core.Text{Content: entry.Label, MaxLines: 1, Style: style},
-			core.Text{TestID: id, Content: detail, MaxLines: 1, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{TestID: id, Content: detail, MaxLines: 1, Style: core.Style{Color: core.ColorTextMuted}},
 			core.View{Style: fill},
-			core.Text{Content: elapsed, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{Content: elapsed, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}}
 }
 
@@ -350,7 +351,7 @@ func (w *workbench) buildMessageView(cx *core.Scope, msg workspace.GoBuildMessag
 				core.Show{When: func() bool { return msg.Path != "" }, Then: func(cx *core.Scope) core.Node {
 					location := buildLocation(msg, true)
 					return base.Button{TestID: "build.source", Role: core.RoleLink, Label: location,
-						OnPress: func(core.PressEvent) { open() }, StyleFunc: ui.Colored(role(cx, "link")),
+						OnPress: func(core.PressEvent) { open() }, Style: core.Style{Color: core.ThemeColor("link")},
 						Children: []core.Node{core.Text{Content: location, StyleFunc: func() core.Style { return font.Get().textStyle() }}}}
 				}},
 				core.Text{Content: msg.Text, Selectable: core.SelectableOn, StyleFunc: func() core.Style {

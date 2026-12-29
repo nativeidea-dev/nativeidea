@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -873,7 +872,7 @@ func (w *workbench) projectTabBar(cx *core.Scope) core.Node {
 											},
 											OnPress: func(core.PressEvent) { w.closeProjectTab(item()) },
 											Children: []core.Node{
-												icons.View(icons.Close, 12, ui.Inherited),
+												icons.View(icons.Close, 12, nil),
 											},
 										},
 									},
@@ -919,8 +918,9 @@ func (w *workbench) projectTabBar(cx *core.Scope) core.Node {
 								return style
 							},
 							OnPress: func(core.PressEvent) { w.switchProjectTab(item()) },
-							OnMouseUp: func(e core.MouseButtonEvent) {
+							OnAuxClick: func(e core.AuxClickEvent) {
 								if e.Button == core.MouseButtonMiddle {
+									e.StopPropagation()
 									w.closeProjectTab(item())
 								}
 							},

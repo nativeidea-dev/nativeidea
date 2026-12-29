@@ -407,7 +407,7 @@ func (w *workbench) codeStyleSettingsViewWithTab(cx *core.Scope, d *settingsDial
 	schemeRow := labeledField(90, settingsLabelWithColon(cx, tr.SettingsCodeStyleScheme),
 		core.View{Style: core.Style{Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: schemeControls},
-			core.Text{ContentFunc: schemeHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: schemeHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}})
 
 	tabButton := func(id string, label func() string) core.Node {
@@ -587,9 +587,8 @@ func codeStyleGlobListEditor(cx *core.Scope, id string, label, hint func() strin
 						items := read()
 						if len(items) == 0 {
 							return core.Text{
-								Content:   placeholder,
-								Style:     core.Style{Padding: core.Symmetric(6, 10), FontSize: labelSize},
-								StyleFunc: ui.Colored(role(cx, "faint")),
+								Content: placeholder,
+								Style:   core.Style{Padding: core.Symmetric(6, 10), FontSize: labelSize, Color: core.ThemeColor("faint")},
 							}
 						}
 						rows := make([]core.Node, 0, len(items))
@@ -614,7 +613,7 @@ func codeStyleGlobListEditor(cx *core.Scope, id string, label, hint func() strin
 					}),
 				},
 			},
-			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		},
 	}
 }
@@ -667,8 +666,7 @@ func (w *workbench) codeStyleFormatterTabContent(cx *core.Scope, d *settingsDial
 		pluginFormatterNodes = append(pluginFormatterNodes, core.Text{
 			TestID:      "settings.codeStyle.formatter.pluginFormatters.empty",
 			ContentFunc: tr.SettingsCodeStylePluginFormattersEmpty,
-			Style:       core.Style{FontSize: labelSize},
-			StyleFunc:   ui.Colored(role(cx, "textMuted")),
+			Style:       core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 		})
 	}
 	return core.View{
@@ -730,8 +728,7 @@ func (w *workbench) codeStyleFormatterTabContent(cx *core.Scope, d *settingsDial
 									}
 									return ""
 								},
-								Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(460)},
-								StyleFunc: ui.Colored(role(cx, "danger")),
+								Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(460), Color: core.ColorDanger},
 							}
 						},
 					},
@@ -872,7 +869,7 @@ func (w *workbench) codeStyleLanguageSettingsView(cx *core.Scope, d *settingsDia
 							changeTS(func(s *workspace.TypeScriptCodeStyle) { s.ImportModuleSpecifier = importPathValues[index] })
 						},
 					}),
-					core.Text{ContentFunc: tr.SettingsCodeStyleImportPathsHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.SettingsCodeStyleImportPathsHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 				}}),
 			labeledField(170, settingsLabelWithColon(cx, tr.SettingsCodeStyleImportPathEnding), w.welcomeSelect(cx, welcomePicker{
 				id: "settings.codeStyle." + id + ".importPathEnding", label: tr.SettingsCodeStyleImportPathEnding, minWidth: 180, options: importEndingLabels,

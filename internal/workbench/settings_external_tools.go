@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -138,14 +137,13 @@ func (w *workbench) externalToolsSettingsView(cx *core.Scope, d *settingsDialog)
 				},
 				Children: []core.Node{enabled,
 					core.Text{Content: tool.Name, MaxLines: 1, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)}},
-					core.Text{Content: tool.Group, MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(45), FlexShrink: core.Shrink(1)},
-						StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{Content: tool.Group, MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(45), FlexShrink: core.Shrink(1), Color: core.ColorTextMuted}},
 				},
 			})
 		}
 		if len(rows) == 0 {
 			rows = append(rows, core.Text{TestID: "settings.externalTools.empty", ContentFunc: tr.SettingsExternalToolNoItems,
-				Style: core.Style{MinHeight: core.Pt(28), Padding: core.Symmetric(4, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+				Style: core.Style{MinHeight: core.Pt(28), Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}})
 		}
 		return core.Scroll{TestID: "settings.externalTools.list.scroll", Style: core.Style{Height: core.Pt(min(220, max(120, cx.Env().Window().Height*.3)))},
 			Children: []core.Node{core.View{TestID: "settings.externalTools.list", Role: core.RoleListbox, LabelFunc: tr.SettingsExternalToolList,
@@ -260,8 +258,7 @@ func (w *workbench) externalToolsSettingsView(cx *core.Scope, d *settingsDialog)
 	})
 	help := core.View{Style: row.Merge(core.Style{AlignItems: core.AlignStart, Gap: 6}), Children: []core.Node{
 		core.View{Style: core.Style{Padding: core.Edges{Top: 2}, FlexShrink: core.NoShrink}, Children: []core.Node{icons.View(icons.Info, 14, role(cx, "textMuted"))}},
-		core.Text{ContentFunc: tr.SettingsExternalToolHelp, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 17},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{ContentFunc: tr.SettingsExternalToolHelp, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), LineHeight: 17, Color: core.ColorTextMuted}},
 	}}
 	return settingsPage(cx, externalToolsSettingsPage,
 		[]func() string{tr.ToolsMenu, tr.SettingsExternalTools},

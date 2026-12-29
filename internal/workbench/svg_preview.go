@@ -8,7 +8,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/viewer"
@@ -182,10 +181,10 @@ func (w *workbench) svgLivePreviewPane(cx *core.Scope, b *buffer) core.Node {
 				return ""
 			}
 			return fmt.Sprintf("%.0f × %.0f", n.Width, n.Height)
-		}, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Right: 4}}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Right: 4}, Color: core.ColorTextMuted}},
 		core.Text{TestID: "svg-preview-zoom", ContentFunc: func() string {
 			return fmt.Sprintf("%.0f%%", max(0, state.view.Get().Zoom)*100)
-		}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 	}
 
 	canvas := core.View{
@@ -204,7 +203,7 @@ func (w *workbench) svgLivePreviewPane(cx *core.Scope, b *buffer) core.Node {
 			}
 			state.initialize()
 		},
-		OnWheel: w.withWheelKeymap(cx, func(event core.WheelEvent) {
+		OnWheel: w.withWheelKeymap(cx, func(event core.WheelEvent) bool {
 			if event.Modifiers.Platform || event.Modifiers.Control {
 				state.zoomAt(state.view.Get().Zoom*math.Exp(-float64(event.Delta.Y)*.01), event.Position)
 			} else {
@@ -213,6 +212,7 @@ func (w *workbench) svgLivePreviewPane(cx *core.Scope, b *buffer) core.Node {
 				v.Y -= event.Delta.Y
 				state.view.Set(v)
 			}
+			return true
 		}),
 		OnPan: func(event core.PanEvent) {
 			switch event.Phase {

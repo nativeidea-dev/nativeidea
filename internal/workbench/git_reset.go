@@ -201,7 +201,7 @@ func gitResetFields(cx *core.Scope, d *gitResetDialog, target *core.Signal[strin
 				Disabled: busy, Children: []core.Node{
 					core.View{Style: fill.Merge(core.Style{Gap: 2}), Children: []core.Node{
 						core.Text{Content: option.name(tr)},
-						core.Text{Content: option.hint(tr), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{Content: option.hint(tr), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 					}},
 				}})
 		}
@@ -209,7 +209,7 @@ func gitResetFields(cx *core.Scope, d *gitResetDialog, target *core.Signal[strin
 			core.View{Style: row.Merge(core.Style{Gap: 8, Padding: core.All(6), Wrap: core.Wrap}),
 				Children: []core.Node{
 					core.Text{ContentFunc: branch, Style: core.Style{FontWeight: ui.Semibold}},
-					icons.View(icons.Right, 14, ui.Inherited), core.Text{Content: summary, Style: fill},
+					icons.View(icons.Right, 14, nil), core.Text{Content: summary, Style: fill},
 				}},
 			core.Text{Content: tr.GitResetDescription()},
 			ui.RadioGroup{Label: tr.GitResetType(), Children: choices},
@@ -233,7 +233,7 @@ func gitResetFields(cx *core.Scope, d *gitResetDialog, target *core.Signal[strin
 					}
 				}
 				return ""
-			}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		}}),
 		line(tr.GitResetTarget(), ui.Input{TestID: "git-reset.target", Label: tr.GitResetTarget(), Value: target.Get, OnChange: target.Set,
 			Disabled: busy, AutoFocus: true, NoAutoCorrect: true, Style: fill, OnSubmit: func(string) { submit() }}),

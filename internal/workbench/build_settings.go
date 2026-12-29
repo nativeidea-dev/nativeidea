@@ -4,9 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nativeidea-dev/nativeidea/locales"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 const compilerSettingsPage = "build.compiler"
@@ -189,7 +188,7 @@ func (w *workbench) compilerSettingsView(cx *core.Scope, d *settingsDialog) core
 					change(func(preferences *buildPreferences) { *writeValue(preferences) = whenValues[index] })
 				},
 			})),
-			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: hint, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted}},
 		}}
 	}
 	return settingsPageWithHeader(compilerSettingsPage,

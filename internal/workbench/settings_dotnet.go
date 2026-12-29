@@ -250,8 +250,7 @@ func (w *workbench) dotnetSettingsView(cx *core.Scope, d *settingsDialog) core.N
 			}}
 	}
 	description := func(id string, label func() string) core.Node {
-		return core.Text{TestID: "settings.dotnet." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{TestID: "settings.dotnet." + id, ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), Color: core.ColorTextMuted}}
 	}
 
 	cliInput := core.Input{
@@ -330,10 +329,9 @@ func (w *workbench) dotnetSettingsView(cx *core.Scope, d *settingsDialog) core.N
 		sdks := detectedSDKs.Get()
 		if len(sdks) == 0 {
 			return core.Text{
-				TestID:    "settings.dotnet.installedSDKs.empty",
-				Content:   "—",
-				Style:     core.Style{FontSize: labelSize, Padding: core.Edges{Top: 6}},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				TestID:  "settings.dotnet.installedSDKs.empty",
+				Content: "—",
+				Style:   core.Style{FontSize: labelSize, Padding: core.Edges{Top: 6}, Color: core.ColorTextMuted},
 			}
 		}
 		rows := make([]core.Node, 0, len(sdks))
@@ -361,7 +359,7 @@ func (w *workbench) dotnetSettingsView(cx *core.Scope, d *settingsDialog) core.N
 						return ""
 					}
 					return tr.SettingsDotnetGlobalJSONPin(pin.Version)
-				}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 			}}),
 		settingsRow(tr.SettingsDotnetSDKPath,
 			core.View{Style: core.Style{Direction: core.Row, Gap: 6, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},

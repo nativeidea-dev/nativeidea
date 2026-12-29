@@ -210,14 +210,12 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 					Style: core.Style{Gap: 2, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 					Children: []core.Node{
 						core.Text{
-							Content:   label,
-							Style:     core.Style{FontSize: bodySize},
-							StyleFunc: ui.Colored(role(cx, "text")),
+							Content: label,
+							Style:   core.Style{FontSize: bodySize, Color: core.ColorText},
 						},
 						core.Text{
-							Content:   command,
-							Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							Content: command,
+							Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorTextMuted},
 						},
 					},
 				},
@@ -245,20 +243,17 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 				}
 				return tr.GitUpdateFrom(branch, upstream)
 			},
-			Style:     core.Style{FontFamily: codeFont, FontSize: labelSize, LineHeightEm: 1.5},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Style: core.Style{FontFamily: codeFont, FontSize: labelSize, LineHeightEm: 1.5, Color: core.ColorTextMuted},
 		},
 		core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Gap: 8}), Children: []core.Node{
 				core.Text{
-					TestID:    "git-update.type-label",
-					Content:   tr.GitUpdateTypeLabel(),
-					Style:     core.Style{FontSize: bodySize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink},
-					StyleFunc: ui.Colored(role(cx, "strong")),
+					TestID:  "git-update.type-label",
+					Content: tr.GitUpdateTypeLabel(),
+					Style:   core.Style{FontSize: bodySize, FontWeight: ui.Semibold, FlexShrink: core.NoShrink, Color: core.ThemeColor("strong")},
 				},
 				core.View{
-					Style:     core.Style{FlexGrow: 1, Height: core.Pt(1)},
-					StyleFunc: ui.Filled(role(cx, "popupBorder")),
+					Style: core.Style{FlexGrow: 1, Height: core.Pt(1), Background: core.ThemeColor("popupBorder")},
 				},
 			}},
 			ui.RadioGroup{TestID: "git-update.type", Label: tr.GitUpdateType(), Style: core.Style{Gap: 8}, Children: []core.Node{
@@ -267,10 +262,9 @@ func (w *workbench) gitUpdateForm(cx *core.Scope, d *gitRemoteDialog, close func
 			}},
 		}},
 		core.Text{
-			TestID:    "git-update.hint",
-			Content:   tr.GitUpdateStash(),
-			Style:     core.Style{FontSize: labelSize, LineHeightEm: 1.5},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			TestID:  "git-update.hint",
+			Content: tr.GitUpdateStash(),
+			Style:   core.Style{FontSize: labelSize, LineHeightEm: 1.5, Color: core.ColorTextMuted},
 		},
 		core.View{TestID: "git-update.footer", Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap, Padding: core.Edges{Top: 4}}), Children: []core.Node{
 			core.View{Style: row.Merge(core.Style{Gap: 10, Wrap: core.Wrap, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}), Children: []core.Node{

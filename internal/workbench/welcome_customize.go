@@ -41,7 +41,7 @@ func (w *workbench) customizePage(cx *core.Scope) core.Node {
 							}
 							w.runAction(settingsActionID)
 						},
-						StyleFunc: ui.Colored(role(cx, "link")), Children: []core.Node{core.Text{ContentFunc: tr.WelcomeConfigure}}})),
+						Style: core.Style{Color: core.ThemeColor("link")}, Children: []core.Node{core.Text{ContentFunc: tr.WelcomeConfigure}}})),
 			welcomeSection(cx, tr.WelcomeStartup,
 				welcomeCheckbox(cx, "welcome.reopen", tr.WelcomeReopen, w.reopenLastProject.Get,
 					func(v bool) { w.storeSetting(w.reopenLastProject.Set(v)) })),
@@ -54,8 +54,7 @@ func (w *workbench) customizePage(cx *core.Scope) core.Node {
 }
 
 func welcomeSection(cx *core.Scope, title func() string, fields ...core.Node) core.Node {
-	heading := core.Text{Role: core.RoleHeader, ContentFunc: title, Style: core.Style{FontWeight: ui.Semibold, Margin: core.Edges{Bottom: 2}},
-		StyleFunc: ui.Colored(role(cx, "strong"))}
+	heading := core.Text{Role: core.RoleHeader, ContentFunc: title, Style: core.Style{FontWeight: ui.Semibold, Margin: core.Edges{Bottom: 2}, Color: core.ThemeColor("strong")}}
 	return core.View{Role: core.RoleGroup, LabelFunc: title, Style: core.Style{Gap: 10, AlignItems: core.AlignStart, MaxWidth: core.Pct(100)},
 		Children: append([]core.Node{heading}, fields...)}
 }

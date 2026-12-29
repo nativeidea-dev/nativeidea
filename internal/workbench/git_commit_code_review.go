@@ -8,7 +8,6 @@ import (
 	baseeditor "github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/editor"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -93,8 +92,8 @@ func (w *workbench) openCommitCodeReview(tree *projectTree, review *workspace.Gi
 				}
 				return ""
 			}}
-		return core.View{TestID: "commit.code.review", Style: fill.Merge(core.Style{Padding: core.All(10), Gap: 8}),
-			StyleFunc: ui.Filled(role(cx, "dialog")), Children: []core.Node{
+		return core.View{TestID: "commit.code.review", Style: fill.Merge(core.Style{Padding: core.All(10), Gap: 8, Background: core.ThemeColor("dialog")}),
+			Children: []core.Node{
 				core.Text{Content: commitCodeMessage(tr, review.Code), Role: core.RoleHeader},
 				base.ResizablePanelGroup{Axis: base.Horizontal, HandleLabel: tr.ResizeFindPreview(), Style: fill, Panels: []base.ResizablePanel{
 					{MinSize: 150, Size: func() core.Points { return 300 }, Children: []core.Node{results}},

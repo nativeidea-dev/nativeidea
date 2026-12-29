@@ -5,10 +5,9 @@ import (
 	"maps"
 	"math"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/nativeidea-dev/nativeidea/internal/icons"
 
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -197,7 +196,7 @@ func (w *workbench) hexViewer(cx *core.Scope, b *buffer) core.Node {
 		kind = tr.HexLargeFile()
 	}
 	toolbar := []core.Node{
-		icons.View(icons.Lock, 14, ui.Inherited),
+		icons.View(icons.Lock, 14, nil),
 		core.Text{TestID: "hex-file-info", Content: kind + " · " + viewerSize(tr, total) + " · " + tr.FileReadOnly()},
 		core.View{Style: fill},
 		core.Text{TestID: "hex-selection", ContentFunc: func() string {
@@ -285,8 +284,8 @@ func (w *workbench) hexViewer(cx *core.Scope, b *buffer) core.Node {
 				r := index()
 				offset := r * hexRowBytes
 				children := []core.Node{core.Text{Content: fmt.Sprintf("%0*X", digits, offset),
-					Style:     mono.Merge(core.Style{Width: core.Pt(offsetWidth), Padding: core.Edges{Left: 8}}),
-					StyleFunc: ui.Colored(role(cx, "textMuted"))}}
+					Style: mono.Merge(core.Style{Width: core.Pt(offsetWidth), Padding: core.Edges{Left: 8}, Color: core.ColorTextMuted}),
+				}}
 				for i := range hexRowBytes {
 					children = append(children, cell(offset+int64(i), false))
 				}
@@ -305,8 +304,8 @@ func (w *workbench) hexViewer(cx *core.Scope, b *buffer) core.Node {
 	return core.View{Ref: &b.viewerRef, TestID: "hex-viewer", Role: core.RoleRegion, Label: tr.HexViewer(),
 		Focusable: func() bool { return true }, OnKeyDown: keyDown, Style: fill,
 		Children: []core.Node{
-			core.View{Role: core.RoleToolbar, Label: tr.HexViewer(), Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 6, Padding: core.Symmetric(4, 8)}),
-				StyleFunc: ui.Colored(role(cx, "textMuted")), Children: toolbar},
+			core.View{Role: core.RoleToolbar, Label: tr.HexViewer(), Style: row.Merge(core.Style{Wrap: core.Wrap, Gap: 6, Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}),
+				Children: toolbar},
 			notice(cx, "hex-error", message),
 			core.Scroll{Horizontal: true, Style: fill, OnLayout: func(bounds core.Bounds) { width.Set(bounds.Size.Width) },
 				Children: []core.Node{core.View{Style: core.Style{Height: core.Pct(100)}, StyleFunc: func() core.Style {

@@ -60,10 +60,9 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 			icons.View(icons.SpringBoot, 15, nil),
 			core.Text{Content: tr.ServicesSpringBoot() + " · " + tr.ServicesDashboard(), Style: core.Style{FontWeight: ui.Semibold}},
 			core.Text{
-				TestID:    "services.dashboard.summary",
-				Content:   tr.ServicesRunningSummary(strconv.Itoa(running), strconv.Itoa(len(items))),
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				TestID:  "services.dashboard.summary",
+				Content: tr.ServicesRunningSummary(strconv.Itoa(running), strconv.Itoa(len(items))),
+				Style:   core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			core.View{Style: fill},
 			ui.Button{
@@ -95,7 +94,7 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 					TestID: "services.spring.empty",
 					Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 					Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesSpringBootEmpty, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesSpringBootEmpty, Style: core.Style{Color: core.ColorTextMuted}},
 						ui.Button{TestID: "services.spring.add-config", TextFunc: tr.ServicesAddRunConfig, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { w.showRunConfig() }},
 					},
 				},
@@ -138,8 +137,7 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 			Children: []core.Node{
 				icons.View(icons.SpringBoot, 14, nil),
 				core.View{
-					Style:     core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, FlexShrink: core.NoShrink},
-					StyleFunc: ui.Filled(role(cx, tone)),
+					Style: core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, FlexShrink: core.NoShrink, Background: core.ThemeColor(tone)},
 				},
 				core.Text{Content: sb.Name, Style: core.Style{FontWeight: ui.Semibold}},
 			},
@@ -175,12 +173,11 @@ func (w *workbench) springBootDashboardView(cx *core.Scope, tree *projectTree) c
 
 		rowChildren := []core.Node{
 			nameBtn,
-			core.Text{Content: statusText, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, tone))},
+			core.Text{Content: statusText, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor(tone)}},
 			core.Text{
-				TestID:    "services.spring.url." + sb.ConfigID,
-				Content:   sb.BaseURL,
-				Style:     core.Style{FontFamily: codeFont, FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "link")),
+				TestID:  "services.spring.url." + sb.ConfigID,
+				Content: sb.BaseURL,
+				Style:   core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ThemeColor("link")},
 			},
 			core.View{Style: fill},
 		}
@@ -311,10 +308,9 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 			icons.View(groupIcon, 15, nil),
 			core.Text{Content: groupLabel + " · " + tr.ServicesDashboard(), Style: core.Style{FontWeight: ui.Semibold}},
 			core.Text{
-				TestID:    "services.dashboard.summary",
-				Content:   tr.ServicesRunningSummary(strconv.Itoa(running), strconv.Itoa(len(items))),
-				Style:     core.Style{FontSize: labelSize},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				TestID:  "services.dashboard.summary",
+				Content: tr.ServicesRunningSummary(strconv.Itoa(running), strconv.Itoa(len(items))),
+				Style:   core.Style{FontSize: labelSize, Color: core.ColorTextMuted},
 			},
 			core.View{Style: fill},
 			ui.Button{
@@ -345,7 +341,7 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 				core.View{
 					Style: fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 					Children: []core.Node{
-						core.Text{ContentFunc: tr.ServicesNoServices, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+						core.Text{ContentFunc: tr.ServicesNoServices, Style: core.Style{Color: core.ColorTextMuted}},
 						ui.Button{TextFunc: tr.ServicesAddRunConfig, Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { w.showRunConfig() }},
 					},
 				},
@@ -424,13 +420,12 @@ func (w *workbench) genericRunGroupDashboardView(cx *core.Scope, tree *projectTr
 					Children: []core.Node{
 						icons.View(groupIcon, 14, nil),
 						core.View{
-							Style:     core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, FlexShrink: core.NoShrink},
-							StyleFunc: ui.Filled(role(cx, tone)),
+							Style: core.Style{Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4, FlexShrink: core.NoShrink, Background: core.ThemeColor(tone)},
 						},
 						core.Text{Content: firstNonEmpty(item.cfg.Name, item.cfgID), Style: core.Style{FontWeight: ui.Semibold}},
 					},
 				},
-				core.Text{Content: statusText, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, tone))},
+				core.Text{Content: statusText, Style: core.Style{FontSize: labelSize, Color: core.ThemeColor(tone)}},
 				core.View{Style: fill},
 				runBtn,
 				dbgBtn,

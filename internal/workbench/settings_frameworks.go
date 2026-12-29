@@ -264,8 +264,7 @@ func frameworkSettingsHint(cx *core.Scope, testID string, text func() string) co
 	return core.Text{
 		TestID:      testID,
 		ContentFunc: text,
-		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(540)},
-		StyleFunc:   ui.Colored(role(cx, "textMuted")),
+		Style:       core.Style{FontSize: labelSize, MaxWidth: core.Pt(540), Color: core.ColorTextMuted},
 	}
 }
 
@@ -418,7 +417,7 @@ func (w *workbench) webFrameworkSettingsView(cx *core.Scope, d *settingsDialog) 
 		Style: core.Style{FontSize: labelSize},
 		StyleFunc: func() core.Style {
 			if portInvalid() {
-				return ui.Colored(role(cx, "danger"))()
+				return core.Style{Color: core.ColorDanger}
 			}
 			return core.Style{Display: core.DisplayNone}
 		},

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -178,8 +177,7 @@ func goSettingsInput(cx *core.Scope, id string, label, placeholder, value func()
 }
 
 func goSettingsHint(cx *core.Scope, label func() string) core.Node {
-	return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 142}},
-		StyleFunc: ui.Colored(role(cx, "textMuted"))}
+	return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, Margin: core.Edges{Left: 142}, Color: core.ColorTextMuted}}
 }
 
 func (w *workbench) goBuildTagsView(cx *core.Scope, d *settingsDialog) core.Node {

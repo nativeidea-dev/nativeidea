@@ -277,7 +277,9 @@ func (w *workbench) gitHubGistDialogView(cx *core.Scope) core.Node {
 				settingsCheckbox(cx, "github-gist.public", tr.GitHubGistPublic, public.Get, public.Set),
 				core.Show{When: func() bool { return createdURL.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.View{TestID: "github-gist.result", Style: row.Merge(core.Style{Gap: 8, Padding: core.All(8), CornerRadius: 4, BorderWidth: 1}),
-						StyleFunc: func() core.Style { return core.Style{BorderColor: role(cx, "success")(), Background: role(cx, "success")().Faded(.10)} },
+						StyleFunc: func() core.Style {
+							return core.Style{BorderColor: role(cx, "success")(), Background: role(cx, "success")().Faded(.10)}
+						},
 						Children: []core.Node{
 							core.Text{ContentFunc: createdURL.Get, MaxLines: 1, Style: fill.Merge(core.Style{FontFamily: codeFont, FontSize: labelSize})},
 							ui.Button{TestID: "github-gist.copy-url", TextFunc: tr.GitHubGistCopyURL, Variant: ui.ButtonOutline,

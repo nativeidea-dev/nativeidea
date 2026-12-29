@@ -1362,8 +1362,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 					core.Text{
 						ContentFunc: tr.DependencyAnalyzerStaleNotice,
 						MaxLines:    1,
-						Style:       core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail},
-						StyleFunc:   ui.Colored(role(cx, "strong")),
+						Style:       core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: labelSize, TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")},
 					},
 					ui.Button{
 						TestID:   "dep-analyzer.staleBanner.reload",
@@ -1414,9 +1413,8 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 							}
 							return tr.DependencyAnalyzerFallbackNotice(res.FallbackReason)
 						},
-						MaxLines:  1,
-						Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: tinySize, TextOverflow: core.EllipsizeTail},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						MaxLines: 1,
+						Style:    core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: tinySize, TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 					},
 				},
 			}
@@ -1442,8 +1440,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 					core.Text{
 						ContentFunc: state.errorText.Get,
 						MaxLines:    2,
-						Style:       core.Style{FlexGrow: 1, FontSize: labelSize},
-						StyleFunc:   ui.Colored(role(cx, "danger")),
+						Style:       core.Style{FlexGrow: 1, FontSize: labelSize, Color: core.ColorDanger},
 					},
 				},
 			}
@@ -1489,8 +1486,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 				}
 				return tr.DependencyAnalyzerNoDependencies()
 			},
-			Style:     core.Style{Padding: core.All(12), FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Style: core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 		},
 		Row: func(rowCx *core.Scope, info base.TreeRow) core.Node {
 			metaOf := func() depRowMeta {
@@ -1635,9 +1631,8 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 				ContentFunc: func() string {
 					return tr.DependencyAnalyzerDependenciesHeader() + " (" + strconv.Itoa(depSnap.Get().visibleCount) + ")"
 				},
-				MaxLines:  1,
-				Style:     core.Style{FlexGrow: 1, FontSize: labelSize, FontWeight: ui.Semibold},
-				StyleFunc: ui.Colored(role(cx, "strong")),
+				MaxLines: 1,
+				Style:    core.Style{FlexGrow: 1, FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
 			},
 			core.Show{
 				When: func() bool {
@@ -1725,8 +1720,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 			core.Text{
 				ContentFunc: tr.DependencyAnalyzerUsagesHeader,
 				MaxLines:    1,
-				Style:       core.Style{FlexGrow: 1, FontSize: labelSize, FontWeight: ui.Semibold},
-				StyleFunc:   ui.Colored(role(cx, "strong")),
+				Style:       core.Style{FlexGrow: 1, FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
 			},
 			goToBuildBtn,
 			copyCoordBtn,
@@ -1773,8 +1767,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 				}
 				return tr.DependencyAnalyzerNoUsages()
 			},
-			Style:     core.Style{Padding: core.All(12), FontSize: labelSize},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Style: core.Style{Padding: core.All(12), FontSize: labelSize, Color: core.ColorTextMuted},
 		},
 		Row: func(rowCx *core.Scope, info base.TreeRow) core.Node {
 			metaOf := func() usageRowMeta {
@@ -1865,8 +1858,7 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 							return core.Text{
 								ContentFunc: func() string { return metaOf().detail },
 								MaxLines:    1,
-								Style:       core.Style{FontSize: tinySize, FlexShrink: core.NoShrink},
-								StyleFunc:   ui.Colored(role(detailCx, "textMuted")),
+								Style:       core.Style{FontSize: tinySize, FlexShrink: core.NoShrink, Color: core.ColorTextMuted},
 							}
 						},
 					},
@@ -1927,11 +1919,11 @@ func (w *workbench) dependencyAnalyzerView(cx *core.Scope, tree *projectTree, st
 	}
 
 	split := base.ResizablePanelGroup{
-		TestID:          "dep-analyzer.split",
-		Axis:            base.Horizontal,
-		Style:           fill,
-		HandleLabel:     tr.DependencyAnalyzerResizeSplit(),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		TestID:        "dep-analyzer.split",
+		Axis:          base.Horizontal,
+		Style:         fill,
+		HandleLabel:   tr.DependencyAnalyzerResizeSplit(),
+		HandleStyleOf: splitHandleStyle,
 		Panels: []base.ResizablePanel{
 			{MinSize: 220, Children: []core.Node{leftPane}},
 			{MinSize: 220, Children: []core.Node{rightPane}},

@@ -564,7 +564,7 @@ func (w *workbench) dockStripeIcon(cx *core.Scope, window toolWindow) core.Node 
 		if tw.stripeDarkSVG != nil {
 			stripeDark = tw.stripeDarkSVG.Get
 		}
-		return w.pluginResolvedIconNode(cx, size, stripeLight, stripeDark, tw.iconSig.Get, ui.Inherited)
+		return w.pluginResolvedIconNode(cx, size, stripeLight, stripeDark, tw.iconSig.Get, nil)
 	})
 }
 
@@ -1720,11 +1720,11 @@ func (w *workbench) renderPluginSplit(
 	}
 
 	return base.ResizablePanelGroup{
-		TestID:          testID,
-		Axis:            axis,
-		Style:           groupStyle,
-		HandleLabel:     locales.ResizeToolWindow(cx),
-		HandleStyleFunc: ui.Filled(role(cx, "line")),
+		TestID:        testID,
+		Axis:          axis,
+		Style:         groupStyle,
+		HandleLabel:   locales.ResizeToolWindow(cx),
+		HandleStyleOf: splitHandleStyle,
 		OnLayout: func(b core.Bounds) {
 			if axis == base.Vertical {
 				sizeSig.Set(b.Size.Height)
@@ -2149,8 +2149,7 @@ func (w *workbench) renderPluginToolbarButton(
 					}
 					return nil
 				},
-				Style:     core.Style{Width: core.Pt(13), Height: core.Pt(13), FlexShrink: core.NoShrink},
-				StyleFunc: func() core.Style { return core.Style{Color: ui.Inherited()} },
+				Style: core.Style{Width: core.Pt(13), Height: core.Pt(13), FlexShrink: core.NoShrink},
 			}
 		},
 	}
@@ -2161,7 +2160,7 @@ func (w *workbench) renderPluginToolbarButton(
 				ContentFunc: func() string { return itemAt().Label },
 				MaxLines:    1,
 				StyleFunc: func() core.Style {
-					return w.textStyle(labelSize).Merge(core.Style{Color: ui.Inherited()})
+					return w.textStyle(labelSize)
 				},
 			}
 		},
@@ -2226,18 +2225,19 @@ func (w *workbench) renderPluginInputNode(
 	nodeAtUntracked func() pluginapi.ViewNode,
 ) core.Node {
 	inputState := newPluginControlledInputState(cx, initial.Value, func() string { return nodeAt().Value })
-	submitBehavior := core.SubmitBehaviorDefault
-	if initial.SubmitOnEnter {
-		submitBehavior = core.SubmitBehaviorSubmit
-	}
 	return ui.Input{
-		TestID:              testID,
-		LabelFunc:           func() string { return pluginFirstNonEmpty(nodeAt().Label, nodeAt().Placeholder, nodeAt().ID) },
-		PlaceholderFunc:     func() string { return nodeAt().Placeholder },
-		Value:               inputState.localVal.Get,
-		Readonly:            initial.ReadOnly,
-		Disabled:            func() bool { return nodeAt().Disabled },
-		SubmitBehavior:      submitBehavior,
+		TestID:          testID,
+		LabelFunc:       func() string { return pluginFirstNonEmpty(nodeAt().Label, nodeAt().Placeholder, nodeAt().ID) },
+		PlaceholderFunc: func() string { return nodeAt().Placeholder },
+		Value:           inputState.localVal.Get,
+		ReadonlyFunc:    func() bool { return nodeAt().ReadOnly },
+		Disabled:        func() bool { return nodeAt().Disabled },
+		SubmitBehaviorFunc: func() core.SubmitBehavior {
+			if nodeAt().SubmitOnEnter {
+				return core.SubmitBehaviorSubmit
+			}
+			return core.SubmitBehaviorDefault
+		},
 		Style:               core.Style{Height: core.Pt(26), AlignSelf: core.AlignStretch, FlexShrink: core.NoShrink},
 		OnFocus:             inputState.onFocus,
 		OnBlur:              inputState.onBlur,
@@ -2728,9 +2728,8 @@ func (w *workbench) pluginSettingsPageView(cx *core.Scope, d *settingsDialog, pa
 		nodes := []core.Node{}
 		if entry.req.Description != "" {
 			nodes = append(nodes, core.Text{
-				Content:   entry.req.Description,
-				Style:     core.Style{LineHeight: 18},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				Content: entry.req.Description,
+				Style:   core.Style{LineHeight: 18, Color: core.ColorTextMuted},
 			})
 		}
 		lastSection := ""
@@ -2757,9 +2756,8 @@ func (w *workbench) pluginSettingsPageView(cx *core.Scope, d *settingsDialog, pa
 			nodes = append(nodes, w.renderPluginSettingsFieldControl(cx, fieldID, f, readVal, writeVal))
 			if f.Description != "" {
 				nodes = append(nodes, core.Text{
-					Content:   f.Description,
-					Style:     core.Style{FontSize: labelSize, Margin: core.Edges{Left: 4}},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					Content: f.Description,
+					Style:   core.Style{FontSize: labelSize, Margin: core.Edges{Left: 4}, Color: core.ColorTextMuted},
 				})
 			}
 		}

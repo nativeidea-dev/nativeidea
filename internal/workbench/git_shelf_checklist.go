@@ -9,7 +9,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -115,10 +114,10 @@ func (w *workbench) gitShelfChecklist(cx *core.Scope, d *gitShelfDialog, label s
 				name := item.Label
 				var icon core.Node = w.pathIcon(cx, "", func(dark bool, size core.Points) *core.SVG {
 					return w.folderSVG(name, name, cell.Expanded(), false, dark, size)
-				}, 14, false, ui.Inherited)
+				}, 14, false, nil)
 				if !item.Folder {
 					name = strings.TrimPrefix(item.ID, "file:")
-					icon = w.fileIconView(cx, "", func() string { return name }, 14, ui.Inherited)
+					icon = w.fileIconView(cx, "", func() string { return name }, 14, nil)
 				}
 				check := welcomeCheckbox(cx, "git-shelf.include", func() string { return tr.GitShelfInclude(name) },
 					checked, func(value bool) { include(paths(), value) })
@@ -141,7 +140,7 @@ func (w *workbench) gitShelfChecklist(cx *core.Scope, d *gitShelfDialog, label s
 							return tr.GitPatchOneFile()
 						}
 						return tr.GitPatchFileCount(strconv.Itoa(count))
-					}, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+					}, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}})
 				}
 				return core.View{Style: row.Merge(core.Style{Height: core.Pct(100), Gap: 4,
 					Padding: core.Edges{Left: 2 + 14*core.Points(item.Depth), Right: 4}}), Children: parts}

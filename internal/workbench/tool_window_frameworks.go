@@ -412,9 +412,8 @@ func (w *workbench) frameworksView(cx *core.Scope, tree *projectTree) core.Node 
 				When: fw.discovering.Get,
 				Then: func(*core.Scope) core.Node {
 					return core.Text{
-						Content:   tr.FrameworksDiscovering(),
-						Style:     core.Style{Padding: core.Symmetric(3, 8)},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						Content: tr.FrameworksDiscovering(),
+						Style:   core.Style{Padding: core.Symmetric(3, 8), Color: core.ColorTextMuted},
 					}
 				},
 			},
@@ -422,10 +421,9 @@ func (w *workbench) frameworksView(cx *core.Scope, tree *projectTree) core.Node 
 				When: func() bool { return !fw.discovering.Get() && !fw.snapshot.Get().Any() },
 				Then: func(*core.Scope) core.Node {
 					return core.Text{
-						TestID:    "frameworks.empty",
-						Content:   tr.FrameworksEmpty(),
-						Style:     core.Style{Padding: core.All(10)},
-						StyleFunc: ui.Colored(role(cx, "textMuted")),
+						TestID:  "frameworks.empty",
+						Content: tr.FrameworksEmpty(),
+						Style:   core.Style{Padding: core.All(10), Color: core.ColorTextMuted},
 					}
 				},
 			},

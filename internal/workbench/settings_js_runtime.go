@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -229,8 +228,8 @@ func (w *workbench) jsRuntimeSettingsView(cx *core.Scope, d *settingsDialog) cor
 
 	description := func(id string, label func() string) core.Node {
 		return core.Text{TestID: "settings.js." + id, ContentFunc: label,
-			Style:     core.Style{FontSize: labelSize, MaxWidth: core.Pt(520)},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), Color: core.ColorTextMuted},
+		}
 	}
 
 	runtimeKind := runConfigSelect(cx, "settings.js.runtimeKind", tr.SettingsJSRuntime,
@@ -270,7 +269,7 @@ func (w *workbench) jsRuntimeSettingsView(cx *core.Scope, d *settingsDialog) cor
 		})
 	})
 	hintText := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	runTargetSelect := core.Dynamic(func(cx *core.Scope) core.Node {
 		targets := d.runTargets.Get().targetSet().Targets

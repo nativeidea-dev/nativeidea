@@ -1067,7 +1067,7 @@ func (t *projectTree) row(cx *core.Scope, r base.TreeRow, gitColors func() proje
 			name = core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4}), Tooltip: core.Text{Content: rootPath},
 				Children: []core.Node{label, w.projectGitBranchStatus(cx, t), core.Show{When: w.projectShowRootPaths.Get, Then: func(cx *core.Scope) core.Node {
 					return core.Text{Content: displayPath(rootPath), TestID: "project-root-path", MaxLines: 1,
-						Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ColorTextMuted}}
 				}}}}
 		}
 		content := core.View{TestID: "project-entry-content", Style: row.Merge(core.Style{Height: core.Pct(100), Gap: 4, Overflow: core.Hidden, CornerRadius: 4, Margin: core.Symmetric(0, w.metrics().gap)}), StyleFunc: func() core.Style {

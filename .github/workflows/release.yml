@@ -79,7 +79,7 @@ jobs:
       - name: Build macOS targets
         run: |
           set -euo pipefail
-          go tool nsgo build -jobs 1 -version "${VERSION}" \
+          go tool nsgo build -jobs 1 -sign - -version "${VERSION}" \
             -ldflags "-X github.com/nativeidea-dev/nativeidea/internal/workbench.defaultAppVersion=${VERSION}" \
             -target macos_arm64,macos_x64 .
       - name: Package macOS archives
@@ -197,6 +197,7 @@ jobs:
           fi
           args=(
             -o release/nsgo-update.yaml
+            -app local.nativeidea.workbench
             -name NativeIDEA
             -version "${VERSION}"
             -build-number "${VERSION}"

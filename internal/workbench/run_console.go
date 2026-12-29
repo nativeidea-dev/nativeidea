@@ -744,7 +744,7 @@ func (w *workbench) consoleVerticalScrollbar(cx *core.Scope, testID string, scro
 		TestID:     testID,
 		Scroll:     func() *core.Ref { return scroll },
 		Horizontal: false,
-		Mode:       func() base.ScrollbarMode { return base.ScrollbarHover },
+		Mode:       func() base.ScrollbarMode { return base.ScrollbarAlways },
 		Motion:     func() base.ScrollbarMotion { return base.ScrollbarMotion{Idle: 800, Enter: 120, Exit: 240} },
 		Style:      look.Style,
 		StyleFunc: func() core.Style {
@@ -763,7 +763,10 @@ func (w *workbench) consoleVerticalScrollbar(cx *core.Scope, testID string, scro
 				hover := &core.Style{Background: core.RGBA(color, .7)}
 				return core.Style{Background: core.RGBA(color, .5), Hover: hover, Active: hover}
 			}
-			return look.ThumbStyleFunc()
+			if look.ThumbStyleFunc != nil {
+				return look.ThumbStyleFunc()
+			}
+			return core.Style{}
 		},
 	}
 }
@@ -1436,7 +1439,7 @@ func (w *workbench) runConsoleFind(cx *core.Scope, pane string, field *core.Ref,
 				return tr.NoTextMatches()
 			}
 			return ""
-		}, Style: core.Style{MinWidth: core.Pt(34), FontSize: labelSize, TextAlign: core.TextAlignEnd}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{MinWidth: core.Pt(34), FontSize: labelSize, TextAlign: core.TextAlignEnd, Color: core.ColorTextMuted}},
 		navigation(pane+".find.previous", tr.FindPreviousOccurrence, icons.Up, -1),
 		navigation(pane+".find.next", tr.FindNextOccurrence, icons.Down, 1),
 		core.View{Style: fill},

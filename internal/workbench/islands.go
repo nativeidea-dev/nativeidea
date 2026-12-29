@@ -410,7 +410,7 @@ func (w *workbench) chromeIcon(icon glyph) core.Node {
 		if w.compact.Get() {
 			size = 16
 		}
-		return icons.View(icon, size, ui.Inherited)
+		return icons.View(icon, size, nil)
 	})
 }
 
@@ -455,21 +455,47 @@ func role(cx *core.Scope, name string) func() core.Color {
 	}
 }
 
-func hoverStyle(cx *core.Scope) core.Style {
-	p := cx.Palette()
-	return core.Style{Color: p.Colors["icon"], Hover: &core.Style{Background: p.SurfaceHover, Color: p.Text},
-		Active: &core.Style{Background: p.SurfacePressed}, Disabled: &core.Style{Color: p.Colors["faint"]},
-		FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: p.Focus}}
+var semanticHoverStyle = core.Style{
+	Color:        core.ThemeColor("icon"),
+	Hover:        &core.Style{Background: core.ColorSurfaceHover, Color: core.ColorText},
+	Active:       &core.Style{Background: core.ColorSurfacePressed},
+	Disabled:     &core.Style{Color: core.ThemeColor("faint")},
+	FocusVisible: &core.Style{OutlineWidth: 2, OutlineOffset: -2, OutlineColor: core.ColorFocus},
+}
+
+func hoverStyle(_ *core.Scope) core.Style {
+	return semanticHoverStyle
+}
+
+func splitHandleStyle(h base.ResizeHandleContext) core.Style {
+	switch h.State {
+	case base.HandlePressed, base.HandleDragging:
+		return core.Style{Background: core.ColorAccent}
+	case base.HandleHovered:
+		return core.Style{Background: core.ColorBorder}
+	default:
+		return core.Style{Background: core.ThemeColor("line")}
+	}
+}
+
+func dockHandleStyle(h base.ResizeHandleContext) core.Style {
+	switch h.State {
+	case base.HandlePressed, base.HandleDragging:
+		return core.Style{Background: core.ColorAccent}
+	case base.HandleHovered:
+		return core.Style{Background: core.ColorBorder}
+	default:
+		return core.Style{Background: core.ColorBackground}
+	}
 }
 
 type glyph = icons.Name
 
-func iconButton(cx *core.Scope, id string, label func() string, icon glyph, size core.Points, action func()) base.Button {
+func iconButton(_ *core.Scope, id string, label func() string, icon glyph, size core.Points, action func()) base.Button {
 	return base.Button{TestID: id, LabelFunc: label, OnPress: func(core.PressEvent) { action() },
-		Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style:     center.Merge(core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: 6}),
-		StyleFunc: func() core.Style { return hoverStyle(cx) },
-		Tooltip:   core.Text{ContentFunc: label}, Children: []core.Node{icons.View(icon, 16, ui.Inherited)}}
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		Style:   center.Merge(core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: 6}).Merge(semanticHoverStyle),
+		Tooltip: core.Text{ContentFunc: label}, Children: []core.Node{icons.View(icon, 16, nil)}}
 }
 
 func fileIcon(name string) glyph { return icons.File(name) }

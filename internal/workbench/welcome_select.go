@@ -196,8 +196,7 @@ func (w *workbench) welcomeSelect(cx *core.Scope, picker welcomePicker) core.Nod
 			if len(picker.details) > index && picker.details[index] != nil {
 				text.Style.MaxWidth = core.Pct(70)
 				text.Style.FlexGrow = 1
-				detail = core.Text{ContentFunc: picker.details[index], MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-					StyleFunc: ui.Colored(role(cx, "textMuted"))}
+				detail = core.Text{ContentFunc: picker.details[index], MaxLines: 1, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ColorTextMuted}}
 			}
 			options = append(options, core.View{Ref: &optionRefs[index], Role: core.RoleOption, LabelFunc: label,
 				NoFocus: true, Selected: checked, OnPress: func(core.PressEvent) { choose(index) },

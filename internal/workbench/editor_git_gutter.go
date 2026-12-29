@@ -749,9 +749,8 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 					display = " "
 				}
 				lineNodes = append(lineNodes, core.Text{
-					Content:   display,
-					Style:     core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: codeLine},
-					StyleFunc: ui.Colored(role(cx, "editorText")),
+					Content: display,
+					Style:   core.Style{FontFamily: codeFont, FontSize: bodySize, LineHeight: codeLine, Color: core.ThemeColor("editorText")},
 				})
 			}
 			bodyNode = core.Scroll{
@@ -776,20 +775,18 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 				Style:  core.Style{Padding: core.Symmetric(6, 10)},
 				Children: []core.Node{
 					core.Text{
-						Content:   tr.GitGutterAddedLines(lineRange),
-						Style:     core.Style{FontSize: labelSize},
-						StyleFunc: ui.Colored(role(cx, "vcsAdded")),
+						Content: tr.GitGutterAddedLines(lineRange),
+						Style:   core.Style{FontSize: labelSize, Color: core.ThemeColor("vcsAdded")},
 					},
 				},
 			}
 		}
 
 		statusLabel := core.Text{
-			TestID:    "editor-git-gutter-popup.status",
-			Content:   gitGutterKindLinesLabel(tr, hunk.Kind),
-			MaxLines:  1,
-			Style:     core.Style{FontSize: labelSize, Margin: core.Edges{Left: 4}},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			TestID:   "editor-git-gutter-popup.status",
+			Content:  gitGutterKindLinesLabel(tr, hunk.Kind),
+			MaxLines: 1,
+			Style:    core.Style{FontSize: labelSize, Margin: core.Edges{Left: 4}, Color: core.ColorTextMuted},
 		}
 
 		stageBadge := core.Text{
@@ -848,10 +845,9 @@ func (w *workbench) editorGitGutterPopup(cx *core.Scope, b *buffer) core.Node {
 						statusLabel,
 						stageBadge,
 						core.Text{
-							TestID:    "editor-git-gutter-popup.position",
-							Content:   tr.GitGutterChangePosition(strconv.Itoa(idx+1), strconv.Itoa(total)),
-							Style:     core.Style{FontSize: tinySize, Margin: core.Edges{Left: 2, Right: 2}},
-							StyleFunc: ui.Colored(role(cx, "textMuted")),
+							TestID:  "editor-git-gutter-popup.position",
+							Content: tr.GitGutterChangePosition(strconv.Itoa(idx+1), strconv.Itoa(total)),
+							Style:   core.Style{FontSize: tinySize, Margin: core.Edges{Left: 2, Right: 2}, Color: core.ColorTextMuted},
 						},
 						core.View{Style: fill},
 						iconButton(cx, "editor-git-gutter-popup.close", tr.Close, icons.Close, 20, func() {

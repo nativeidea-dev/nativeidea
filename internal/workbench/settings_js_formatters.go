@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -284,7 +283,7 @@ func (w *workbench) prettierSettingsView(cx *core.Scope, d *settingsDialog) core
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.PrettierSettings { return read().Prettier }
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	pathControl := jsFormatterFilePickerControl(cx, "settings.prettier.path",
 		tr.SettingsPrettierPackage, tr.SettingsFormatterPathPlaceholder, tr.SettingsPrettierChoosePackage,
@@ -337,7 +336,7 @@ func (w *workbench) oxfmtSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.OxfmtSettings { return read().Oxfmt }
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	pathControl := jsFormatterFilePickerControl(cx, "settings.oxfmt.path",
 		tr.SettingsOxfmtExecutable, tr.SettingsFormatterPathPlaceholder, tr.SettingsOxfmtChooseExecutable,
@@ -390,7 +389,7 @@ func (w *workbench) biomeSettingsView(cx *core.Scope, d *settingsDialog) core.No
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.BiomeSettings { return read().Biome }
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	pathControl := jsFormatterFilePickerControl(cx, "settings.biome.path",
 		tr.SettingsBiomeExecutable, tr.SettingsFormatterPathPlaceholder, tr.SettingsBiomeChooseExecutable,
@@ -443,7 +442,7 @@ func (w *workbench) dprintSettingsView(cx *core.Scope, d *settingsDialog) core.N
 	read, change := w.jsFormatterDraftHelpers(d)
 	prefs := func() workspace.DprintSettings { return read().Dprint }
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(520), LineHeight: 16, Color: core.ColorTextMuted}}
 	}
 	pathControl := jsFormatterFilePickerControl(cx, "settings.dprint.path",
 		tr.SettingsDprintExecutable, tr.SettingsFormatterPathPlaceholder, tr.SettingsDprintChooseExecutable,

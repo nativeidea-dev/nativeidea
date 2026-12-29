@@ -269,7 +269,7 @@ func gitChangelistNameField(cx *core.Scope, tree *projectTree, field ui.Input, e
 			}},
 			core.View{Style: row.Merge(core.Style{Position: core.Absolute, Right: core.Pt(3), Top: core.Pt(2), Gap: 4}), Children: []core.Node{
 				core.Show{When: isNew, Then: func(cx *core.Scope) core.Node {
-					return core.Text{Content: tr.GitChangelistNew(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "vcsAdded"))}
+					return core.Text{Content: tr.GitChangelistNew(), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("vcsAdded")}}
 				}}, arrow,
 			}},
 			core.Show{When: open.Get, Then: func(cx *core.Scope) core.Node {
@@ -443,12 +443,10 @@ func (w *workbench) gitChangelistForm(cx *core.Scope, dialog *gitChangelistDialo
 				line(tr.GitChangelistName(), input),
 				core.Show{When: invalid, Then: func(cx *core.Scope) core.Node {
 					return core.Text{Role: core.RoleStatus, ContentFunc: func() string { return tr.GitChangelistNameTaken(existing().Name) },
-						StyleFunc: ui.Colored(role(cx, "danger"))}
+						Style: core.Style{Color: core.ColorDanger}}
 				}},
-				line(tr.GitChangelistComment(), core.Dynamic(func(cx *core.Scope) core.Node {
-					return ui.Input{TestID: "git-changelist.comment", Label: tr.GitChangelistComment(), Value: commentValue, OnChange: comment.Set,
-						Multiline: true, Style: fill.Merge(core.Style{Height: core.Pt(90)}), Readonly: readOnly.Get(), Disabled: pending}
-				})),
+				line(tr.GitChangelistComment(), ui.Input{TestID: "git-changelist.comment", Label: tr.GitChangelistComment(), Value: commentValue, OnChange: comment.Set,
+					Multiline: true, Style: fill.Merge(core.Style{Height: core.Pt(90)}), ReadonlyFunc: readOnly.Get, Disabled: pending}),
 				ui.Checkbox{TestID: "git-changelist.active", Text: tr.GitChangelistSetActive(), Checked: func() bool {
 					if readOnly.Get() {
 						return existing().ID == lists.Get().Active

@@ -225,7 +225,7 @@ func (w *workbench) gitShelfView(cx *core.Scope, tree *projectTree) core.Node {
 				w.runAction(gitUnshelveID)
 			}
 		},
-		Empty: core.Text{Content: tr.GitNoShelves(), StyleFunc: ui.Colored(role(cx, "textMuted")), Style: core.Style{Padding: core.All(8)}},
+		Empty: core.Text{Content: tr.GitNoShelves(), Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}},
 		Selected: func() *string {
 			id := selected.Get()
 			if id == "" {
@@ -236,9 +236,9 @@ func (w *workbench) gitShelfView(cx *core.Scope, tree *projectTree) core.Node {
 		Row: func(cx *core.Scope, rowInfo base.TreeRow) core.Node {
 			return core.Dynamic(func(cx *core.Scope) core.Node {
 				info := rowInfo.Entry()
-				icon := icons.View(icons.Shelve, 16, ui.Inherited)
+				icon := icons.View(icons.Shelve, 16, nil)
 				if !info.Folder {
-					icon = w.fileIconView(cx, "", func() string { return info.Label }, 16, ui.Inherited)
+					icon = w.fileIconView(cx, "", func() string { return info.Label }, 16, nil)
 				}
 				return core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Edges{Left: 6 + 12*core.Points(info.Depth)}}),
 					OnContextMenu: func(event core.ContextMenuEvent) {
@@ -297,7 +297,7 @@ func (w *workbench) gitShelfView(cx *core.Scope, tree *projectTree) core.Node {
 		}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			return base.ResizablePanelGroup{Axis: axis.Get(), TestID: "git-shelf.split", HandleLabel: tr.GitShelfResize(),
-				HandleStyleFunc: ui.Filled(role(cx, "line")), Style: fill, Panels: []base.ResizablePanel{
+				HandleStyleOf: splitHandleStyle, Style: fill, Panels: []base.ResizablePanel{
 					{Size: func() core.Points { return 200 }, MinSize: 80, Children: []core.Node{list}},
 					{MinSize: 100, Children: []core.Node{diff.View{TestID: "git-shelf.preview", StylesFunc: w.gitDiffStyles(cx), Patch: func() string {
 						entry, path := g.selectedShelf()
@@ -466,7 +466,7 @@ func (w *workbench) gitShelfForm(cx *core.Scope, d *gitShelfDialog, close func()
 			return tr.GitShelfCount(strconv.Itoa(len(selected())), strconv.Itoa(len(files())))
 		}})
 	} else if d.kind == gitUnshelveID {
-		form = append(form, core.Text{Content: d.shelf.Name, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		form = append(form, core.Text{Content: d.shelf.Name, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}})
 	}
 	if d.kind != "rename" {
 		form = append(form, w.gitShelfChecklist(cx, d, label, files, excluded))
@@ -483,7 +483,7 @@ func (w *workbench) gitShelfForm(cx *core.Scope, d *gitShelfDialog, close func()
 				options = append(options, ui.Option[string]{Value: list.ID, Label: label})
 			}
 			form = append(form, core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
-				core.Text{Content: tr.GitUnshelveChangelist(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "secondary"))},
+				core.Text{Content: tr.GitUnshelveChangelist(), Style: core.Style{FontSize: labelSize, Color: core.ThemeColor("secondary")}},
 				ui.Select[string]{TestID: "git-shelf.changelist", Label: tr.GitPatchChangelist(), Options: options,
 					Value: target.Get, OnChange: target.Set, Disabled: tree.git.busy.Get,
 					Style: core.Style{Width: core.Pct(100), Height: core.Pt(28), CornerRadius: 4}},

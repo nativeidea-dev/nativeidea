@@ -559,9 +559,8 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 				return ""
 			}
 		},
-		MaxLines:  1,
-		Style:     core.Style{FontSize: labelSize, Margin: core.Edges{Left: 8}, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-		StyleFunc: ui.Colored(role(cx, "textMuted")),
+		MaxLines: 1,
+		Style:    core.Style{FontSize: labelSize, Margin: core.Edges{Left: 8}, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Color: core.ColorTextMuted},
 	}
 
 	header := core.View{
@@ -602,7 +601,7 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 				Style:  fill.Merge(center).Merge(core.Style{Direction: core.Column, Gap: 8, Padding: core.All(16)}),
 				Children: []core.Node{
 					core.Text{ContentFunc: tr.PythonConsoleRestrictedTitle, Style: core.Style{FontWeight: ui.Semibold}},
-					core.Text{ContentFunc: tr.PythonConsoleRestrictedBody, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					core.Text{ContentFunc: tr.PythonConsoleRestrictedBody, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 					ui.Button{
 						TestID:   "pythonConsole.trustProject",
 						TextFunc: tr.TrustProject,
@@ -622,7 +621,7 @@ func (w *workbench) pythonConsoleView(cx *core.Scope, tree *projectTree) core.No
 					core.Show{When: console.starting.Get, Then: func(cx *core.Scope) core.Node {
 						return w.busySpinner(cx, 16, tr.PythonConsoleStarting)
 					}, Else: func(cx *core.Scope) core.Node {
-						return core.Text{ContentFunc: tr.PythonConsoleEmptyHint, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+						return core.Text{ContentFunc: tr.PythonConsoleEmptyHint, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 					}},
 				},
 			}

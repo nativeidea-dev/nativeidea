@@ -1546,7 +1546,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						}
 						return t.EndpointsEmpty()
 					},
-					StyleFunc: ui.Colored(role(cx, "textMuted")),
+					Style: core.Style{Color: core.ColorTextMuted},
 				},
 			},
 		},
@@ -1639,7 +1639,7 @@ func (w *workbench) endpointsView(cx *core.Scope, tree *projectTree) core.Node {
 						TestID: "endpoints.status",
 						Style:  row.Merge(core.Style{Padding: core.Symmetric(2, 8), Gap: 6}),
 						Children: []core.Node{
-							core.Text{ContentFunc: state.statusText.Get, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+							core.Text{ContentFunc: state.statusText.Get, Style: core.Style{Color: core.ColorTextMuted}},
 							core.View{Style: fill},
 							iconButton(cx, "endpoints.status.dismiss", tr.Close, icons.Close, 18, func() { state.statusText.Set("") }),
 						},
@@ -1895,9 +1895,8 @@ func (w *workbench) endpointsTreeRow(viewCx, cx *core.Scope, tree *projectTree, 
 					}
 					return meta
 				},
-				MaxLines:  1,
-				Style:     core.Style{FontSize: tinySize, FlexShrink: core.NoShrink, MaxWidth: core.Pt(150), TextOverflow: core.EllipsizeTail},
-				StyleFunc: ui.Colored(role(cx, "textMuted")),
+				MaxLines: 1,
+				Style:    core.Style{FontSize: tinySize, FlexShrink: core.NoShrink, MaxWidth: core.Pt(150), TextOverflow: core.EllipsizeTail, Color: core.ColorTextMuted},
 			},
 		},
 	}

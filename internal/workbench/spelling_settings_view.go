@@ -6,7 +6,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -19,9 +18,9 @@ func naturalLanguagesSettingsView(cx *core.Scope) core.Node {
 		core.View{Style: row.Merge(core.Style{AlignSelf: core.AlignStretch, Wrap: core.Wrap, Gap: 16}), Children: []core.Node{
 			core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexBasis: core.Pt(240)}, Children: []core.Node{
 				core.Text{ContentFunc: tr.SettingsSpellingEnglish},
-				core.Text{ContentFunc: tr.SettingsSpellingBundled, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+				core.Text{ContentFunc: tr.SettingsSpellingBundled, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 			}},
-			core.Text{ContentFunc: tr.SettingsSpellingUsedBy, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+			core.Text{ContentFunc: tr.SettingsSpellingUsedBy, Style: core.Style{Color: core.ColorTextMuted}},
 		}},
 	)
 }
@@ -57,7 +56,7 @@ func (w *workbench) spellingSettingsView(cx *core.Scope, d *settingsDialog) core
 	cx.Cleanup(func() { d.finishSpellingEdit = nil })
 	scope := core.NewSignal(cx, d.projectRoot != "")
 	hint := func(label func() string) core.Node {
-		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+		return core.Text{ContentFunc: label, Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}}
 	}
 	custom, done := spellingList(cx, prefix+"dictionaries", tr.SettingsSpellingDictionaries, tr.SettingsSpellingPath, "~/dictionaries/team.dic", tr.SettingsSpellingNoDictionaries, true,
 		func() []string { return d.spelling.Get().Dictionaries },
@@ -206,7 +205,7 @@ func spellingList(cx *core.Scope, id string, label, itemLabel func() string, pla
 	rows := core.Dynamic(func(cx *core.Scope) core.Node {
 		length := count.Get()
 		if length == 0 {
-			return core.Text{ContentFunc: empty, Style: core.Style{Padding: core.Symmetric(4, 8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{ContentFunc: empty, Style: core.Style{Padding: core.Symmetric(4, 8), Color: core.ColorTextMuted}}
 		}
 		nodes := make([]core.Node, 0, length)
 		for i := range length {

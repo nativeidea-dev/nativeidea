@@ -403,7 +403,7 @@ func (w *workbench) fileIconThemeOption(cx *core.Scope, id string, field icons.F
 					return number
 				}
 				return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-					number, core.Text{Content: unit, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+					number, core.Text{Content: unit, Style: core.Style{Color: core.ColorTextMuted}},
 				}}
 			}},
 		)

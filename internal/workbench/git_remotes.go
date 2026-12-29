@@ -482,7 +482,7 @@ func (w *workbench) gitRemoteList(cx *core.Scope, d *gitRemoteDialog, tr locales
 				return tr.Loading()
 			}
 			return tr.GitNoRemotes()
-		}, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}},
 		RenderItem: func(entry base.TreeEntry) core.Node {
 			return core.View{Style: row.Merge(core.Style{Padding: core.Symmetric(0, 8), Gap: 8}), Children: []core.Node{
 				core.Text{Content: entry.Label, Style: core.Style{Width: core.Pt(108)}, MaxLines: 1},
@@ -552,7 +552,7 @@ func (w *workbench) gitRemoteForm(cx *core.Scope, d *gitRemoteDialog, before wor
 		core.Text{Content: tr.GitRemoteURL()},
 		ui.Input{TestID: "git-remotes.url", Label: tr.GitRemoteURL(), Value: url.Get, OnChange: url.Set, Disabled: d.disabled,
 			NoAutoCorrect: true, OnSubmit: func(string) { save() }},
-		core.Text{ContentFunc: validation.Get, StyleFunc: ui.Colored(role(cx, "danger"))},
+		core.Text{ContentFunc: validation.Get, Style: core.Style{Color: core.ColorDanger}},
 		gitDialogButtons(
 			ui.Button{TestID: "git-remotes.cancel", Text: tr.Cancel(), Variant: ui.ButtonOutline, Disabled: d.tree.git.busy.Get, OnPress: close},
 			ui.Button{TestID: "git-remotes.save", Text: tr.Ok(), Variant: ui.ButtonPrimary, Disabled: disabled, OnPress: save},
@@ -707,14 +707,14 @@ func (w *workbench) gitPullForm(cx *core.Scope, d *gitRemoteDialog, close func()
 	})
 	return core.View{Style: core.Style{Gap: 12}, Children: []core.Node{
 		core.Show{When: func() bool { return d.state.Get() != nil && selected().Name == "" }, Then: func(*core.Scope) core.Node {
-			return core.Text{Content: tr.GitPullNoRemotes(), StyleFunc: ui.Colored(role(cx, "textMuted"))}
+			return core.Text{Content: tr.GitPullNoRemotes(), Style: core.Style{Color: core.ColorTextMuted}}
 		}, Else: func(*core.Scope) core.Node {
 			return core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
 				core.Text{Content: "git pull", Style: core.Style{FontFamily: codeFont}}, remotePicker, branchPicker, fetch,
 			}}
 		}},
 		rejectionRecovery,
-		core.Text{Content: tr.GitPullStashNotice(), Style: core.Style{FontSize: labelSize}, StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: tr.GitPullStashNotice(), Style: core.Style{FontSize: labelSize, Color: core.ColorTextMuted}},
 		core.View{Style: row.Merge(core.Style{Gap: 8, Wrap: core.Wrap}), Children: []core.Node{
 			options,
 			ui.Checkbox{

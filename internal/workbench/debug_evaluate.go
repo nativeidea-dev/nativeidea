@@ -9,7 +9,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -120,7 +119,7 @@ func (w *workbench) evaluateDebugDialog(cx *core.Scope) core.Node {
 							return tr.DebugEvaluateHint()
 						}
 						return tr.DebugVariablesWhileSuspended()
-					}, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+					}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 				})}},
 				core.View{Style: row.Merge(core.Style{Gap: 8, Padding: core.Edges{Top: 4}}), Children: []core.Node{
 					footerButton("debug.evaluate.watch", tr.DebugAddWatch, func() {

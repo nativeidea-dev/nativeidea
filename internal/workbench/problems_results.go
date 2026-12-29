@@ -12,7 +12,6 @@ import (
 	"github.com/nsgo-dev/nsgo/base/editor"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -230,7 +229,7 @@ func (w *workbench) problemFileRow(cx *core.Scope, entry base.TreeEntry, treeRow
 	children := []core.Node{chevron, w.fileIconView(cx, "", func() string { return entry.ID }, 16, nil), name}
 	if directory := filepath.Dir(entry.ID); directory != "." {
 		children = append(children, core.Text{Content: filepath.ToSlash(directory), MaxLines: 1,
-			StyleFunc: ui.Colored(role(cx, "textMuted"))})
+			Style: core.Style{Color: core.ColorTextMuted}})
 	}
 	var labels []string
 	for i, pair := range [3][2]string{{tr.ProblemsError(), tr.ProblemsErrors()}, {tr.ProblemsWarning(), tr.ProblemsWarnings()}, {tr.ProblemsInfo(), tr.ProblemsInfos()}} {
@@ -243,18 +242,16 @@ func (w *workbench) problemFileRow(cx *core.Scope, entry base.TreeEntry, treeRow
 		}
 	}
 	return append(children, core.Text{Content: strings.Join(labels, ", "), MaxLines: 1,
-		Style: core.Style{FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(role(cx, "textMuted"))})
+		Style: core.Style{FlexShrink: core.NoShrink, Color: core.ColorTextMuted}})
 }
 
 func (w *workbench) problemDiagnosticRow(cx *core.Scope, firstLine string, d editor.Diagnostic) []core.Node {
 	return []core.Node{
 		icons.View(problemIcon(d.Severity), 14, nil),
 		core.Text{Content: firstLine, MaxLines: 1, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
-		core.Text{Content: formatDiagnosticPosition(d), Style: core.Style{FlexShrink: core.NoShrink},
-			StyleFunc: ui.Colored(role(cx, "textMuted"))},
+		core.Text{Content: formatDiagnosticPosition(d), Style: core.Style{FlexShrink: core.NoShrink, Color: core.ColorTextMuted}},
 		core.View{Style: fill},
-		core.Text{Content: problemSource(d), MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(25)},
-			StyleFunc: ui.Colored(role(cx, "faint"))},
+		core.Text{Content: problemSource(d), MaxLines: 1, Style: core.Style{MaxWidth: core.Pct(25), Color: core.ThemeColor("faint")}},
 	}
 }
 

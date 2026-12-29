@@ -6,7 +6,6 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -32,7 +31,7 @@ func (w *workbench) toolbarIconDim() core.Points {
 
 func (w *workbench) toolbarIcon(icon glyph) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		return icons.View(icon, w.toolbarIconDim(), ui.Inherited)
+		return icons.View(icon, w.toolbarIconDim(), nil)
 	})
 }
 
@@ -106,8 +105,7 @@ func toolbarMenuItemHint(cx *core.Scope, id string, label func() string, icon gl
 	if shortcut == "" && rawHint != "" {
 		item.Children = append(item.Children, core.Text{
 			Content: rawHint, MaxLines: 1,
-			Style:     core.Style{FontFamily: "system-ui", Margin: core.Edges{Left: 12}},
-			StyleFunc: ui.Colored(role(cx, "textMuted")),
+			Style: core.Style{FontFamily: "system-ui", Margin: core.Edges{Left: 12}, Color: core.ColorTextMuted},
 		})
 	}
 	if checked != nil {

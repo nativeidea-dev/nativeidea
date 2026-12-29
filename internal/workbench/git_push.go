@@ -308,8 +308,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 					}
 					return src + " →"
 				},
-				Style:     core.Style{FontSize: bodySize},
-				StyleFunc: ui.Colored(role(cx, "secondary")),
+				Style: core.Style{FontSize: bodySize, Color: core.ThemeColor("secondary")},
 			},
 			core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
 				w.gitPushRemotePicker(cx, d, func() string { return remote.Get().Name }, func(name string) {
@@ -320,7 +319,7 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 				}),
 				core.Show{When: func() bool { return remote.Get().Name != "" }, Then: func(cx *core.Scope) core.Node {
 					return core.View{Style: row.Merge(core.Style{Gap: 4}), Children: []core.Node{
-						core.Text{Content: "/", StyleFunc: ui.Colored(role(cx, "faint"))},
+						core.Text{Content: "/", Style: core.Style{Color: core.ThemeColor("faint")}},
 						w.pushTargetField(cx, d, target.Get, choice, func() []string {
 							if state := d.state.Get(); state != nil {
 								return state.Branches(remote.Get().Name)
@@ -334,10 +333,9 @@ func (w *workbench) gitPushForm(cx *core.Scope, d *gitRemoteDialog, close func()
 					return data != nil && data.RemoteTip == ""
 				}, Then: func(cx *core.Scope) core.Node {
 					return core.Text{
-						TestID:    "git-push.new-branch-badge",
-						Content:   tr.GitPushNewBranch(),
-						Style:     core.Style{FontSize: labelSize, Padding: core.Edges{Left: 2}},
-						StyleFunc: ui.Colored(role(cx, "subtle")),
+						TestID:  "git-push.new-branch-badge",
+						Content: tr.GitPushNewBranch(),
+						Style:   core.Style{FontSize: labelSize, Padding: core.Edges{Left: 2}, Color: core.ThemeColor("subtle")},
 					}
 				}},
 			}},
@@ -434,10 +432,7 @@ func (w *workbench) gitPushRemotePicker(cx *core.Scope, d *gitRemoteDialog, valu
 				change(*v)
 			},
 			Offset: 4, Margin: 8,
-			Style: core.Style{Group: "button", CornerRadius: 4},
-			StyleFunc: func() core.Style {
-				return core.Style{FocusVisible: ui.FocusRing(cx, 2)}
-			},
+			Style: core.Style{Group: "button", CornerRadius: 4, FocusVisible: ui.FocusRing(2)},
 			Trigger: core.View{
 				Style: row.Merge(core.Style{Height: core.Pt(24), Padding: core.Edges{Left: 6, Right: 4}, Gap: 3, CornerRadius: 4}),
 				StyleFunc: func() core.Style {
@@ -852,9 +847,8 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 					},
 					Children: []core.Node{
 						core.Text{
-							Content:   emptyMsg,
-							Style:     core.Style{FontSize: bodySize, TextAlign: core.TextAlignCenter},
-							StyleFunc: ui.Colored(role(cx, "faint")),
+							Content: emptyMsg,
+							Style:   core.Style{FontSize: bodySize, TextAlign: core.TextAlignCenter, Color: core.ThemeColor("faint")},
 						},
 					},
 				}
@@ -951,8 +945,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 												core.Text{
 													ContentFunc: func() string { return lookupCommit().Subject },
 													MaxLines:    1,
-													Style:       core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail},
-													StyleFunc:   ui.Colored(role(cx, "strong")),
+													Style:       core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail, Color: core.ThemeColor("strong")},
 												},
 											},
 										}
@@ -1051,9 +1044,8 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 								}
 								return countText
 							},
-							MaxLines:  1,
-							Style:     core.Style{FontSize: labelSize},
-							StyleFunc: ui.Colored(role(cx, "subtle")),
+							MaxLines: 1,
+							Style:    core.Style{FontSize: labelSize, Color: core.ThemeColor("subtle")},
 						},
 						core.View{Style: fill},
 						core.Show{
@@ -1079,7 +1071,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 								return core.View{Style: fill.Merge(center), Children: []core.Node{ui.Spinner{Size: 14, Label: tr.Loading()}}}
 							}
 							if msg := filesErr.Get(); msg != "" {
-								return core.Text{Content: msg, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+								return core.Text{Content: msg, Style: core.Style{Padding: core.All(8), Color: core.ColorDanger}}
 							}
 							model := fileItems.Get()
 							items, byID, folderCounts := model.items, model.byID, model.folderCounts
@@ -1263,15 +1255,13 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						TestID:     "git-push.commit-details-subject",
 						Content:    subject,
 						Selectable: core.SelectableOn,
-						Style:      core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold},
-						StyleFunc:  ui.Colored(role(cx, "strong")),
+						Style:      core.Style{FontFamily: codeFont, FontSize: labelSize, FontWeight: ui.Semibold, Color: core.ThemeColor("strong")},
 					})
 					if body != "" {
 						detailsChildren = append(detailsChildren, core.Text{
 							Content:    body,
 							Selectable: core.SelectableOn,
-							Style:      core.Style{FontFamily: codeFont, FontSize: labelSize},
-							StyleFunc:  ui.Colored(role(cx, "text")),
+							Style:      core.Style{FontFamily: codeFont, FontSize: labelSize, Color: core.ColorText},
 						})
 					}
 					detailsChildren = append(detailsChildren, core.Text{
@@ -1279,8 +1269,7 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 						Content:    meta,
 						MaxLines:   1,
 						Selectable: core.SelectableOn,
-						Style:      core.Style{FontSize: tinySize, Padding: core.Edges{Top: 2}},
-						StyleFunc:  ui.Colored(role(cx, "subtle")),
+						Style:      core.Style{FontSize: tinySize, Padding: core.Edges{Top: 2}, Color: core.ThemeColor("subtle")},
 					})
 					return core.View{
 						TestID: "git-push.commit-details",
@@ -1299,10 +1288,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				})
 
 				filesBody := base.ResizablePanelGroup{
-					Axis:            base.Vertical,
-					Style:           fill,
-					HandleLabel:     tr.ResizeGitDiff(),
-					HandleStyleFunc: ui.Filled(role(cx, "line")),
+					Axis:          base.Vertical,
+					Style:         fill,
+					HandleLabel:   tr.ResizeGitDiff(),
+					HandleStyleOf: splitHandleStyle,
 					Panels: []base.ResizablePanel{
 						{MinSize: 90, Children: []core.Node{filesTreeBox}},
 						{MinSize: 72, Size: func() core.Points { return 96 }, Visible: func() bool { return selectedCommitEntry.Get() != nil }, Children: []core.Node{commitDetails}},
@@ -1315,11 +1304,11 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				}}
 
 				sides := base.ResizablePanelGroup{
-					TestID:          "git-push.split",
-					Axis:            base.Horizontal,
-					Style:           fill,
-					HandleLabel:     tr.ResizeGitDiff(),
-					HandleStyleFunc: ui.Filled(role(cx, "line")),
+					TestID:        "git-push.split",
+					Axis:          base.Horizontal,
+					Style:         fill,
+					HandleLabel:   tr.ResizeGitDiff(),
+					HandleStyleOf: splitHandleStyle,
 					Panels: []base.ResizablePanel{
 						{MinSize: 200, Children: []core.Node{commitsPane}},
 						{MinSize: 200, Children: []core.Node{filesPane}},
@@ -1337,9 +1326,8 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 									}
 									return ""
 								},
-								MaxLines:  1,
-								Style:     fill.Merge(core.Style{FontSize: labelSize}),
-								StyleFunc: ui.Colored(role(cx, "subtle")),
+								MaxLines: 1,
+								Style:    fill.Merge(core.Style{FontSize: labelSize, Color: core.ThemeColor("subtle")}),
 							},
 							iconButton(cx, "git-push.diff-close", tr.GitPushCloseDiff, icons.Close, 20, func() {
 								selectedFile.Set(nil)
@@ -1370,9 +1358,9 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 									case "loading":
 										return core.View{Style: fill.Merge(center), Children: []core.Node{ui.Spinner{Size: 14, LabelFunc: tr.Loading}}}
 									case "error":
-										return core.Text{ContentFunc: diffErr.Get, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "danger"))}
+										return core.Text{ContentFunc: diffErr.Get, Style: core.Style{Padding: core.All(8), Color: core.ColorDanger}}
 									case "empty":
-										return core.Text{ContentFunc: tr.GitStagingNoDiff, Style: core.Style{Padding: core.All(8)}, StyleFunc: ui.Colored(role(cx, "textMuted"))}
+										return core.Text{ContentFunc: tr.GitStagingNoDiff, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
 									default:
 										return diff.View{
 											TestID:     "git-push.diff-view",
@@ -1393,10 +1381,10 @@ func (w *workbench) gitPushReviewView(cx *core.Scope, d *gitRemoteDialog, review
 				}}
 
 				return base.ResizablePanelGroup{
-					Axis:            base.Vertical,
-					Style:           fill,
-					HandleLabel:     tr.ResizeGitDiff(),
-					HandleStyleFunc: ui.Filled(role(cx, "line")),
+					Axis:          base.Vertical,
+					Style:         fill,
+					HandleLabel:   tr.ResizeGitDiff(),
+					HandleStyleOf: splitHandleStyle,
 					Panels: []base.ResizablePanel{
 						{MinSize: 140, Children: []core.Node{sides}},
 						{MinSize: 110, Visible: func() bool { return selectedFile.Get() != nil }, Children: []core.Node{diffPane}},

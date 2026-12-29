@@ -1506,7 +1506,7 @@ func (w *workbench) executionButtonContent(cx *core.Scope, tree *projectTree) co
 		}
 		filled := func(id string, label func() string, icon glyph, tone string, action func()) core.Node {
 			b := iconButton(cx, id, label, icon, toolbarButtonSize, action)
-			b.Children = []core.Node{icons.View(icon, toolbarIconCompactSize, ui.Inherited)}
+			b.Children = []core.Node{icons.View(icon, toolbarIconCompactSize, nil)}
 			b.StyleFunc = func() core.Style {
 				style := w.toolbarIconStyle(cx)
 				style.Background, style.Color = role(cx, tone)(), role(cx, "accentText")()
