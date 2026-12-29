@@ -215,6 +215,11 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		if trusted {
 			tree.tools, tree.stopTools = context.WithCancel(tree.ctx)
 			tree.trusted.Set(true)
+			// P1-02: Restore router event/diagnostics delivery immediately on
+			// re-trust even when existing Session instances are reused without AddSession!
+			if tree.lsp != nil {
+				tree.lsp.resumeTrust()
+			}
 			if w.tsWatchEnabledForProject(tree) && tree.problems.tsTab.Get() {
 				w.startTypeScriptWatch(tree)
 			}
@@ -223,12 +228,35 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		w.stopTypeScriptWatch(tree)
 		tree.problems.tsWatch.diagnostics.Set(map[string][]editor.Diagnostic{})
 		tree.problems.tsWatch.errorCount.Set(0)
+		// Synchronously mark project untrusted in liveToolPolicy and cancel in-flight
+		// auto-sync BEFORE stopping running tools so exiting debug/LSP sessions cannot
+		// promote a pending version during trust revocation.
+		w.updateLiveToolPolicy(tree, false)
+		if tree.toolSync != nil {
+			tree.toolSync.stop()
+		}
+		tree.lsp.revokeTrust()
 		tree.stopTools()
 		tree.tools, tree.stopTools = nil, nil
 		tree.trusted.Set(false)
+		if active := tree.goService.GetUntracked(); active != nil {
+			if active.cancel != nil {
+				active.cancel()
+			}
+			active.running.Set(false)
+		}
 		tree.goService.Set(nil)
-		tree.lsp.revokeTrust()
-		tree.problems.reports.Set(map[string]goProblemFile{})
+		if tree.goReadyGen != nil {
+			tree.goReadyGen.Set(0)
+		}
+		if tree.goSessionGen != nil {
+			tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+		}
+		if tree.problems != nil {
+			clear(tree.problems.lastSeq)
+			tree.problems.lastSeqGen = 0
+			tree.problems.reports.Set(map[string]goProblemFile{})
+		}
 		tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 		for _, tab := range tree.terminals.tabs.GetUntracked() {
 			w.closeTerminal(tree, tab)

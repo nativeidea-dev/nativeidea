@@ -41,8 +41,15 @@ type JSDebugLaunchConfig struct {
 	Arguments         []string
 	WorkingDirectory  string
 	Environment       []string
-	Host              string
-	Port              int
+	// Host and Port identify the debuggee / target runtime or browser CDP
+	// endpoint (e.g. Node --inspect 9229 or Chrome remote debugging 9222).
+	Host string
+	Port int
+	// AdapterHost and AdapterPort optionally specify the TCP address of the
+	// js-debug DAP server itself, keeping DAP transport strictly separate from
+	// target/browser debugging ports.
+	AdapterHost       string
+	AdapterPort       int
 	URL               string
 	LocalRoot         string
 	RemoteRoot        string

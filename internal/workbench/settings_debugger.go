@@ -36,6 +36,8 @@ type debuggerGeneralPreferences struct {
 	GDBExecutable          string            `json:"gdbExecutable,omitempty"`
 	LLDBDAPExecutable      string            `json:"lldbDapExecutable,omitempty"`
 	CustomPaths            map[string]string `json:"customPaths,omitempty"`
+	Disabled               map[string]bool   `json:"disabled,omitempty"`
+	PinnedVersions         map[string]string `json:"pinnedVersions,omitempty"`
 }
 
 // UnmarshalJSON initializes defaults before decoding so persisted settings
@@ -115,6 +117,38 @@ func normalizeDebuggerGeneralPreferencesForToolsDir(p debuggerGeneralPreferences
 		}
 	}
 	p.CustomPaths = cleaned
+	if len(p.Disabled) > 0 {
+		disabled := make(map[string]bool, len(p.Disabled))
+		for k, v := range p.Disabled {
+			if k = strings.TrimSpace(k); k != "" && v {
+				disabled[k] = true
+			}
+		}
+		if len(disabled) > 0 {
+			p.Disabled = disabled
+		} else {
+			p.Disabled = nil
+		}
+	} else {
+		p.Disabled = nil
+	}
+	if len(p.PinnedVersions) > 0 {
+		pinned := make(map[string]string, len(p.PinnedVersions))
+		for k, v := range p.PinnedVersions {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			if k != "" && v != "" {
+				pinned[k] = v
+			}
+		}
+		if len(pinned) > 0 {
+			p.PinnedVersions = pinned
+		} else {
+			p.PinnedVersions = nil
+		}
+	} else {
+		p.PinnedVersions = nil
+	}
 	return p
 }
 
@@ -143,7 +177,9 @@ func equalDebuggerGeneralPreferences(a, b debuggerGeneralPreferences) bool {
 		a.BuiltInServerPort == b.BuiltInServerPort &&
 		a.GDBExecutable == b.GDBExecutable &&
 		a.LLDBDAPExecutable == b.LLDBDAPExecutable &&
-		maps.Equal(a.CustomPaths, b.CustomPaths)
+		maps.Equal(a.CustomPaths, b.CustomPaths) &&
+		maps.Equal(a.Disabled, b.Disabled) &&
+		maps.Equal(a.PinnedVersions, b.PinnedVersions)
 }
 
 func cloneDebuggerGeneralSettings(settings debuggerGeneralSettings) debuggerGeneralSettings {
@@ -251,6 +287,40 @@ func (w *workbench) debuggerAdapterCustomPaths(root, toolID string) (globalPath,
 		}
 	}
 	return globalPath, projectPath
+}
+
+func debuggerAdapterPolicyFromSettings(settings debuggerGeneralSettings, root, adapterID, toolID string) (disabled bool, pinnedVersion, globalCustom, projectCustom string) {
+	checkDisabled := func(p debuggerGeneralPreferences) bool {
+		return (toolID != "" && p.Disabled[toolID]) || (adapterID != "" && p.Disabled[adapterID])
+	}
+	checkPinned := func(p debuggerGeneralPreferences) string {
+		if toolID != "" {
+			if v := strings.TrimSpace(p.PinnedVersions[toolID]); v != "" {
+				return v
+			}
+		}
+		if adapterID != "" {
+			if v := strings.TrimSpace(p.PinnedVersions[adapterID]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	disabled = checkDisabled(settings.Global)
+	pinnedVersion = checkPinned(settings.Global)
+	globalCustom = debuggerPrefCustomPath(settings.Global, toolID)
+	if root != "" {
+		if proj, ok := settings.Projects[root]; ok {
+			if checkDisabled(proj) {
+				disabled = true
+			}
+			if v := checkPinned(proj); v != "" {
+				pinnedVersion = v
+			}
+			projectCustom = debuggerPrefCustomPath(proj, toolID)
+		}
+	}
+	return disabled, pinnedVersion, globalCustom, projectCustom
 }
 
 func (w *workbench) applyDebuggerGeneralSettings(d *settingsDialog) error {

@@ -28,6 +28,7 @@ const (
 )
 
 type goSession struct {
+	gen      uint64
 	ready    chan struct{}
 	client   *gols.Client
 	err      error
@@ -89,18 +90,38 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 	if tree.lsp != nil && tree.lsp.isManuallyStopped("gopls") {
 		return nil
 	}
-	if active := tree.goService.Get(); active != nil {
+	if active := tree.goService.GetUntracked(); active != nil {
 		return active
 	}
+	tree.goStartAttempts.Add(1)
 	if tree.goLastErr != nil {
 		tree.goLastErr.Set("")
 	}
 	sessionCtx, cancel := context.WithCancel(ctx)
-	s := &goSession{ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
+	s := &goSession{gen: tree.goSessionSeq.Add(1), ready: make(chan struct{}), settings: make(chan workspace.GoSettings, 1), running: core.NewSignal(w.cx, false), cancel: cancel}
 	settings := tree.root.GoSettings()
 	goplsExecutable := w.resolveGoplsExecutable(tree)
+	mgr := w.toolchainManager()
 	tree.goService.Set(s)
 	go func() {
+		var managedVer string
+		var releaseTool = func() {}
+		if tree.remote == nil {
+			if w.tryActivatePendingToolInBackground("gopls") {
+				if spec, ok := toolchain.LookupSpec("gopls"); ok {
+					if res := mgr.Resolve(spec, toolchain.ResolveOptions{ProjectRoot: tree.root.Path}); res.Found && res.Source == toolchain.SourceIDEManaged {
+						goplsExecutable = res.Path
+						managedVer = res.Version
+					}
+				}
+			} else if spec, ok := toolchain.LookupSpec("gopls"); ok {
+				if res := mgr.Resolve(spec, toolchain.ResolveOptions{ProjectRoot: tree.root.Path}); res.Found && res.Source == toolchain.SourceIDEManaged && res.Path == goplsExecutable {
+					managedVer = res.Version
+				}
+			}
+			releaseTool = w.acquireActiveLocalTool("gopls", managedVer)
+		}
+		defer releaseTool()
 		defer cancel()
 		diagnostics := func(d gols.Diagnostics) {
 			w.receiveGoDiagnostics(tree, s, d)
@@ -117,24 +138,53 @@ func (w *workbench) startGoSession(tree *projectTree) *goSession {
 		}
 		close(s.ready)
 		if s.err == nil {
+			if managedVer != "" {
+				mgr.ConfirmVersionHealthy("gopls", managedVer)
+			}
 			w.cx.Post(func() {
-				if tree.ctx.Err() == nil && tree.goService.Get() == s {
+				if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
 					s.running.Set(true)
+					if tree.goReadyGen != nil {
+						tree.goReadyGen.Set(s.gen)
+					}
 				}
 			})
 			readGoSettings(sessionCtx, s)
 		} else if sessionCtx.Err() == nil {
+			if managedVer != "" {
+				w.handleManagedToolStartFailure("gopls", managedVer, false)
+			}
 			errMsg := s.err.Error()
 			w.cx.Post(func() {
-				if tree.ctx.Err() == nil && tree.goLastErr != nil {
-					tree.goLastErr.Set(errMsg)
+				if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
+					if tree.goLastErr != nil {
+						tree.goLastErr.Set(errMsg)
+					}
+					tree.goService.Set(nil)
+					if len(tree.problems.reports.GetUntracked()) > 0 {
+						tree.problems.reports.Set(map[string]goProblemFile{})
+					}
 				}
 			})
+			return
 		}
 		w.cx.Post(func() {
-			if tree.ctx.Err() == nil && tree.goService.Get() == s {
+			if tree.ctx.Err() == nil && tree.goService.GetUntracked() == s {
+				s.running.Set(false)
 				tree.goService.Set(nil)
-				tree.problems.reports.Set(map[string]goProblemFile{})
+				if tree.goReadyGen != nil {
+					tree.goReadyGen.Set(0)
+				}
+				if tree.goSessionGen != nil {
+					tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+				}
+				if tree.problems != nil {
+					clear(tree.problems.lastSeq)
+					tree.problems.lastSeqGen = 0
+					if len(tree.problems.reports.GetUntracked()) > 0 {
+						tree.problems.reports.Set(map[string]goProblemFile{})
+					}
+				}
 			}
 		})
 	}()
@@ -158,7 +208,19 @@ func (w *workbench) stopGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
-		tree.problems.reports.Set(map[string]goProblemFile{})
+		if tree.goReadyGen != nil {
+			tree.goReadyGen.Set(0)
+		}
+		if tree.goSessionGen != nil {
+			tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+		}
+		if tree.problems != nil {
+			clear(tree.problems.lastSeq)
+			tree.problems.lastSeqGen = 0
+			if len(tree.problems.reports.GetUntracked()) > 0 {
+				tree.problems.reports.Set(map[string]goProblemFile{})
+			}
+		}
 	}
 	if tree.lsp != nil {
 		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
@@ -177,6 +239,9 @@ func (w *workbench) startGoSessionExplicit(tree *projectTree) {
 		tree.goLastErr.Set("")
 	}
 	w.startGoSession(tree)
+	if tree.goSessionGen != nil {
+		tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
+	}
 	if tree.lsp != nil {
 		tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
 	}
@@ -199,7 +264,19 @@ func (w *workbench) restartGoSession(tree *projectTree) {
 		}
 		active.running.Set(false)
 		tree.goService.Set(nil)
-		tree.problems.reports.Set(map[string]goProblemFile{})
+		if tree.goReadyGen != nil {
+			tree.goReadyGen.Set(0)
+		}
+		if tree.problems != nil {
+			clear(tree.problems.lastSeq)
+			tree.problems.lastSeqGen = 0
+			if len(tree.problems.reports.GetUntracked()) > 0 {
+				tree.problems.reports.Set(map[string]goProblemFile{})
+			}
+		}
+	}
+	if tree.goSessionGen != nil {
+		tree.goSessionGen.Update(func(n uint64) uint64 { return n + 1 })
 	}
 	w.startGoSession(tree)
 	if tree.lsp != nil {

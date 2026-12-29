@@ -112,7 +112,7 @@ func TestDefaultRegistryAdaptersIsolatedFromSiblingIDEDirectories(t *testing.T) 
 	}))
 	defer srv.Close()
 
-	mgrHTTP := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()))
+	mgrHTTP := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL))
 	javaDebugSpec, _ := toolchain.LookupSpec("java-debug")
 	dlvSpec, _ := toolchain.LookupSpec("dlv")
 	if _, err := mgrHTTP.Install(context.Background(), javaDebugSpec, toolchain.ReleaseAsset{

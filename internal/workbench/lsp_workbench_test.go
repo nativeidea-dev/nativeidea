@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +27,19 @@ import (
 )
 
 type testLSPReleaseProvider struct {
-	mu       sync.Mutex
-	versions map[string]string
-	baseURL  string
-	shaByVer map[string]string
+	mu           sync.Mutex
+	versions     map[string]string
+	baseURL      string
+	shaByVer     map[string]string
+	latestReqs   atomic.Int64
+	downloadReqs atomic.Int64
+}
+
+func (p *testLSPReleaseProvider) AllowedDownloadHosts() []string {
+	if p == nil || p.baseURL == "" {
+		return nil
+	}
+	return []string{p.baseURL}
 }
 
 func (p *testLSPReleaseProvider) setVersion(toolID, version string) {
@@ -39,6 +49,7 @@ func (p *testLSPReleaseProvider) setVersion(toolID, version string) {
 }
 
 func (p *testLSPReleaseProvider) LatestRelease(_ context.Context, spec toolchain.ToolSpec) (toolchain.ReleaseInfo, error) {
+	p.latestReqs.Add(1)
 	p.mu.Lock()
 	ver := p.versions[spec.ID]
 	if ver == "" {
@@ -66,15 +77,6 @@ func newTestToolchainFixture(t *testing.T, pathTools map[string]string) (*toolch
 	v1Sum := sha256.Sum256(v1Body)
 	v2Sum := sha256.Sum256(v2Body)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "-2.0.0") {
-			_, _ = w.Write(v2Body)
-			return
-		}
-		_, _ = w.Write(v1Body)
-	}))
-	t.Cleanup(srv.Close)
-
 	provider := &testLSPReleaseProvider{
 		versions: map[string]string{
 			"basedpyright": "1.0.0",
@@ -83,12 +85,22 @@ func newTestToolchainFixture(t *testing.T, pathTools map[string]string) (*toolch
 			"deno":         "1.0.0",
 			"biome":        "1.0.0",
 		},
-		baseURL: srv.URL,
 		shaByVer: map[string]string{
 			"1.0.0": hex.EncodeToString(v1Sum[:]),
 			"2.0.0": hex.EncodeToString(v2Sum[:]),
 		},
 	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		provider.downloadReqs.Add(1)
+		if strings.HasSuffix(r.URL.Path, "-2.0.0") {
+			_, _ = w.Write(v2Body)
+			return
+		}
+		_, _ = w.Write(v1Body)
+	}))
+	t.Cleanup(srv.Close)
+	provider.baseURL = srv.URL
 
 	mgr := toolchain.NewManager(t.TempDir(),
 		toolchain.WithHTTPClient(srv.Client()),
@@ -117,7 +129,7 @@ func TestLSPMissingNotificationBalloonTrustedRestrictedInstallSelectPathIgnore(t
 	writeSearchFixture(t, root, "app.py", "def greet():\n    return 'hi'\n")
 	writeSearchFixture(t, root, "index.ts", "export const answer = 42;\n")
 
-	mgr, _ := newTestToolchainFixture(t, nil)
+	mgr, provider := newTestToolchainFixture(t, nil)
 
 	var w *workbench
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -198,17 +210,34 @@ func TestLSPMissingNotificationBalloonTrustedRestrictedInstallSelectPathIgnore(t
 	app.WaitFor("id:lsp.missing.install", uiWait)
 	app.Press("id:lsp.missing.install")
 
-	app.WaitUntil(uiWait, func() bool {
-		if !app.Exists("id:editor-lsp.status") {
-			return false
+	// P2-04 & P2-3: Use app.WaitUntil (which pumps app.Settle() on every poll!)
+	// and verify BOTH Manager ActiveVersion == "1.0.0" AND the installed UI
+	// label inside that single predicate, keeping clear timeout diagnostics.
+	var (
+		lastLabel string
+		lastState toolchain.ToolState
+		lastErr   error
+	)
+	defer func() {
+		if t.Failed() {
+			balloonText := "<none>"
+			if app.Exists("id:notifications.balloons") {
+				balloonText = app.Find("id:notifications.balloons").Text
+			}
+			t.Logf("balloon install diagnostics: state=%+v err=%v statusLabel=%q balloon=%q latestReqs=%d downloadReqs=%d",
+				lastState, lastErr, lastLabel, balloonText, provider.latestReqs.Load(), provider.downloadReqs.Load())
 		}
-		lbl := app.Find("id:editor-lsp.status").Props.Label
-		return strings.Contains(lbl, "basedpyright") && !strings.Contains(lbl, "Not installed")
+	}()
+	app.WaitUntil(uiWait, func() bool {
+		if app.Exists("id:editor-lsp.status") {
+			lastLabel = app.Find("id:editor-lsp.status").Props.Label
+		}
+		lastState, lastErr = mgr.State("basedpyright")
+		return lastErr == nil && lastState.ActiveVersion == "1.0.0" &&
+			strings.Contains(lastLabel, "basedpyright") &&
+			!strings.Contains(lastLabel, "Not installed") &&
+			!strings.Contains(lastLabel, "Installing")
 	})
-	state, err := mgr.State("basedpyright")
-	if err != nil || state.ActiveVersion != "1.0.0" {
-		t.Fatalf("managed state after balloon Install = %+v, err=%v", state, err)
-	}
 }
 
 func TestLanguageServersSettingsSearchScopesCustomAndLifecycle(t *testing.T) {
@@ -314,13 +343,33 @@ func TestLanguageServersSettingsSearchScopesCustomAndLifecycle(t *testing.T) {
 	settings.WaitForGone("id:settings.languageServers.row.custom-1", uiWait)
 
 	// 4. Managed Install -> Check for Updates -> Update -> Rollback -> Uninstall.
+	waitVersion := func(step, want string) {
+		t.Helper()
+		defer func() {
+			if t.Failed() {
+				gotVer := "<missing>"
+				if settings.Exists("id:settings.languageServers.versionValue") {
+					gotVer = settings.Find("id:settings.languageServers.versionValue").Text
+				}
+				statusText := "<none>"
+				if settings.Exists("id:settings.languageServers.status") {
+					statusText = settings.Find("id:settings.languageServers.status").Text
+				}
+				state, stateErr := mgr.State("basedpyright")
+				t.Logf("%s diagnostics: want=%q got=%q status=%q mgrState=%+v err=%v latestReqs=%d downloadReqs=%d",
+					step, want, gotVer, statusText, state, stateErr, provider.latestReqs.Load(), provider.downloadReqs.Load())
+			}
+		}()
+		settings.WaitUntil(uiWait, func() bool {
+			return settings.Exists("id:settings.languageServers.versionValue") &&
+				settings.Find("id:settings.languageServers.versionValue").Text == want
+		})
+	}
 	settings.Press("id:settings.languageServers.row.basedpyright")
+	settings.WaitFor("id:settings.languageServers.enable.basedpyright", uiWait)
 	settings.WaitFor("id:settings.languageServers.install", uiWait)
 	settings.Press("id:settings.languageServers.install")
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Exists("id:settings.languageServers.versionValue") &&
-			settings.Find("id:settings.languageServers.versionValue").Text == "1.0.0"
-	})
+	waitVersion("install", "1.0.0")
 
 	provider.setVersion("basedpyright", "2.0.0")
 	settings.Press("id:settings.languageServers.checkUpdates")
@@ -328,15 +377,11 @@ func TestLanguageServersSettingsSearchScopesCustomAndLifecycle(t *testing.T) {
 	settings.WaitFor("id:settings.languageServers.update", uiWait)
 
 	settings.Press("id:settings.languageServers.update")
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Find("id:settings.languageServers.versionValue").Text == "2.0.0"
-	})
+	waitVersion("update", "2.0.0")
 	settings.WaitFor("id:settings.languageServers.rollback", uiWait)
 
 	settings.Press("id:settings.languageServers.rollback")
-	settings.WaitUntil(uiWait, func() bool {
-		return settings.Find("id:settings.languageServers.versionValue").Text == "1.0.0"
-	})
+	waitVersion("rollback", "1.0.0")
 
 	settings.Press("id:settings.languageServers.uninstall")
 	settings.WaitFor("id:settings.languageServers.install", uiWait)

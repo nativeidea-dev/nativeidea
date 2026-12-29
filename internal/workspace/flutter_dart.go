@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // FlutterDartSettings stores Flutter SDK, Dart SDK, Analysis Server, and Pub preferences.
@@ -130,7 +131,7 @@ func DiscoverFlutterSDKs(projectRoot, customPath string) []FlutterSDKCandidate {
 	seen := make(map[string]struct{})
 	add := func(sdkPath, source string) {
 		sdkPath = expandUserPath(strings.TrimSpace(sdkPath))
-		if sdkPath == "" {
+		if sdkPath == "" || toolpath.IsThirdPartyIDEToolPath(sdkPath, "") {
 			return
 		}
 		if flutterExecutableInSDK(sdkPath) == "" {
@@ -162,7 +163,7 @@ func DiscoverFlutterSDKs(projectRoot, customPath string) []FlutterSDKCandidate {
 	if root := os.Getenv("FLUTTER_ROOT"); root != "" {
 		add(root, "env")
 	}
-	if bin, err := exec.LookPath("flutter"); err == nil {
+	if bin, err := toolpath.LookPathIsolated("flutter", ""); err == nil {
 		resolved := canonicalPathKey(bin)
 		if filepath.Base(filepath.Dir(resolved)) == "bin" {
 			add(filepath.Dir(filepath.Dir(resolved)), "path")
@@ -214,7 +215,7 @@ func DiscoverDartSDKs(projectRoot, flutterSDKPath, customPath string) []DartSDKC
 	seen := make(map[string]struct{})
 	add := func(sdkPath, source string) {
 		sdkPath = expandUserPath(strings.TrimSpace(sdkPath))
-		if sdkPath == "" {
+		if sdkPath == "" || toolpath.IsThirdPartyIDEToolPath(sdkPath, "") {
 			return
 		}
 		if dartExecutableInSDK(sdkPath) == "" {
@@ -250,7 +251,7 @@ func DiscoverDartSDKs(projectRoot, flutterSDKPath, customPath string) []DartSDKC
 	if sdk := os.Getenv("DART_SDK"); sdk != "" {
 		add(sdk, "env")
 	}
-	if bin, err := exec.LookPath("dart"); err == nil {
+	if bin, err := toolpath.LookPathIsolated("dart", ""); err == nil {
 		resolved := canonicalPathKey(bin)
 		if filepath.Base(filepath.Dir(resolved)) == "bin" {
 			add(filepath.Dir(filepath.Dir(resolved)), "path")
@@ -308,7 +309,7 @@ func ResolveDartExecutable(projectRoot, flutterSDKPath, dartSDKPath string) stri
 			return exe
 		}
 	}
-	if path, err := exec.LookPath("dart"); err == nil {
+	if path, err := toolpath.LookPathIsolated("dart", ""); err == nil {
 		return filepath.Clean(path)
 	}
 	return ""

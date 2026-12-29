@@ -975,12 +975,19 @@ func seReadFileForIndex(root *workspace.Folder, rel string, overlays map[string]
 }
 
 func seReadAbsFileForIndex(absPath string) (string, bool) {
+	return seReadAbsFileForIndexBounded(absPath, 512*1024)
+}
+
+func seReadAbsFileForIndexBounded(absPath string, maxBytes int64) (string, bool) {
+	if maxBytes <= 0 {
+		return "", false
+	}
 	info, err := os.Stat(absPath)
-	if err != nil || info.IsDir() || info.Size() > 512*1024 {
+	if err != nil || info.IsDir() || info.Size() > maxBytes {
 		return "", false
 	}
 	raw, err := os.ReadFile(absPath)
-	if err != nil {
+	if err != nil || int64(len(raw)) > maxBytes {
 		return "", false
 	}
 	return string(raw), true

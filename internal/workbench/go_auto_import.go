@@ -58,7 +58,7 @@ func (w *workbench) watchGoAutoImports(cx *core.Scope, b *buffer) (core.Node, fu
 		if !onPaste && !prefs.Unambiguous && (!prefs.Optimize || !b.dirty.Get()) {
 			return
 		}
-		if tree.goService.Get() == nil {
+		if tree.goService.GetUntracked() == nil {
 			w.startGoSession(tree)
 		}
 		report, ready := tree.problems.reports.Get()[b.path.Get()]

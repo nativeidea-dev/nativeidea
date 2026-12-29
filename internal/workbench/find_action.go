@@ -593,6 +593,12 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 		}
 	}
 
+	// P2-4: Keep search.project synced whenever the active project switches in
+	// the same window so navigation/open-result actions always target the current project.
+	cx.Effect(func() {
+		search.project = w.project.Get()
+	})
+
 	files := w.fileSearch(cx, search, query, includeNonProject, fileSet, fileTypeFilter)
 	symbols := w.goSymbolSearch(cx, search, query, includeNonProject, fileSet, symbolKindFilter)
 	text := w.everywhereTextSearch(cx, search, query, textCase, textWords, textRegex, textMask, includeNonProject, fileSet)
@@ -608,7 +614,7 @@ func (w *workbench) actionPicker(cx *core.Scope) core.Node {
 		mode := search.mode.Get()
 		q := query.Get()
 		dark := cx.Dark()
-		hasProject := search.project != nil
+		hasProject := w.project.Get() != nil
 
 		merge := func(dst *[]base.CommandItem, dstMeta map[string]seItemMeta, items []base.CommandItem, meta map[string]seItemMeta, seen map[string]bool) {
 			for _, it := range items {
@@ -1614,10 +1620,14 @@ func (w *workbench) searchEverywherePreview(cx *core.Scope, tree *projectTree, a
 			for _, tab := range w.allTabs() {
 				if sameEditorPath(tab.path.Get(), m.previewPath) {
 					tab.version.Get()
-					docSig.Set(&previewDoc{
+					next := previewDoc{
 						path: m.previewPath, display: m.previewDisplay, text: tab.text,
 						line: m.previewLine, col: m.previewCol, endCol: m.previewEndCol,
-					})
+					}
+					if prev := docSig.GetUntracked(); prev != nil && *prev == next {
+						return
+					}
+					docSig.Set(&next)
 					return
 				}
 			}

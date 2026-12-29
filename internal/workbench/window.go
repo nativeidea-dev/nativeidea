@@ -371,6 +371,7 @@ func (w *workbench) projectTabBody(cx *core.Scope, tree *projectTree) core.Node 
 	w.watchSwiftProject(cx, tree)
 	w.watchPythonSettings(cx, tree)
 	w.watchLSP(cx, tree)
+	w.watchProjectToolsSync(cx, tree)
 	w.loadSharedRunConfigs(cx, tree)
 	w.watchGitSettings(cx, tree)
 	w.watchGit(cx, tree)

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 type cachedJavaMajorEntry struct {
@@ -502,15 +503,16 @@ func JavaToolExecutable(jdkHome, tool string) (string, error) {
 			}
 		}
 	}
-	// Search effective PATH, deprioritizing macOS /usr/bin/<tool> stub when a real JDK is available.
+	// Search effective PATH, deprioritizing macOS /usr/bin/<tool> stub when a real JDK is available
+	// and excluding third-party IDE managed directories.
 	var macStub string
 	for _, dir := range filepath.SplitList(EffectivePATH(os.Getenv("PATH"))) {
 		dir = strings.TrimSpace(dir)
-		if dir == "" {
+		if dir == "" || toolpath.IsThirdPartyIDEToolPath(dir, "") {
 			continue
 		}
 		candidate := filepath.Join(dir, binName)
-		if !fileExecutableExists(candidate) {
+		if !fileExecutableExists(candidate) || toolpath.IsThirdPartyIDEToolPath(candidate, "") {
 			continue
 		}
 		if runtime.GOOS == "darwin" && filepath.Clean(dir) == "/usr/bin" {
@@ -530,7 +532,7 @@ func JavaToolExecutable(jdkHome, tool string) (string, error) {
 	if macStub != "" {
 		return macStub, nil
 	}
-	found, err := exec.LookPath(binName)
+	found, err := toolpath.LookPathIsolated(binName, "")
 	if err != nil {
 		return "", fmt.Errorf("%s not found on PATH: %w", binName, err)
 	}

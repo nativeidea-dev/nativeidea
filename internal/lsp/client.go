@@ -23,6 +23,10 @@ type ClientHooks struct {
 	OnShowMessage func(serverID string, message string)
 	// OnConfiguration answers server workspace/configuration requests for each requested section.
 	OnConfiguration func(serverID string, section string) any
+	// IsActive, when set, verifies that this Client's session generation is still
+	// current and trusted before AND after handling configuration requests and
+	// before sending outbound configuration notifications (P1-2).
+	IsActive func() bool
 	// PreferredEncodings overrides the default ["utf-8", "utf-16"] negotiation order.
 	PreferredEncodings []PositionEncoding
 	// CallerEncoding, when set (e.g. EncodingUTF16 for the NSGo editor), converts
@@ -77,6 +81,19 @@ func StartClient(ctx context.Context, root string, spec ServerSpec, stream io.Re
 		docs:       make(map[string]openDoc),
 	}
 	c.conn = NewConn(stream, c.handleServerMessage)
+	// P1-B: Enforce final generation/client/trust authorization inside Conn.writeMu
+	// right before the first byte of any post-handshake frame or reply hits the wire.
+	if hooks.IsActive != nil {
+		c.conn.SetBeforeWrite(func(method string, isReply bool) error {
+			if method == "initialize" || method == "initialized" {
+				return nil
+			}
+			if !hooks.IsActive() {
+				return ErrServerStopped
+			}
+			return nil
+		})
+	}
 
 	if err := c.initialize(ctx); err != nil {
 		_ = c.conn.Close()
@@ -111,12 +128,26 @@ func (c *Client) Supports(cap Capability) bool {
 func (c *Client) Done() <-chan struct{} { return c.conn.Done() }
 
 // Shutdown sends graceful LSP shutdown + exit and closes the connection.
+// P1-02: If ctx is already canceled or cancels while a blocked Write holds
+// writeMu, immediately interrupt c.conn.Close() without blocking!
 func (c *Client) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ctx.Err() != nil {
+		return c.conn.Close()
+	}
 	shutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	doneShut := make(chan struct{})
+	defer close(doneShut)
+	go func() {
+		select {
+		case <-shutCtx.Done():
+			_ = c.conn.Close()
+		case <-doneShut:
+		}
+	}()
 	_ = c.conn.Call(shutCtx, "shutdown", nil, nil)
 	_ = c.conn.Notify(shutCtx, "exit", nil)
 	return c.conn.Close()
@@ -296,6 +327,9 @@ func (c *Client) handleServerMessage(_ context.Context, method string, params js
 		return nil, nil
 
 	case "workspace/configuration":
+		if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+			return nil, ErrServerStopped
+		}
 		var req struct {
 			Items []struct {
 				ScopeURI string `json:"scopeUri,omitempty"`
@@ -307,13 +341,26 @@ func (c *Client) handleServerMessage(_ context.Context, method string, params js
 		}
 		res := make([]any, len(req.Items))
 		for i, item := range req.Items {
+			if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+				return nil, ErrServerStopped
+			}
 			if c.hooks.OnConfiguration != nil {
-				if val := c.hooks.OnConfiguration(c.spec.ID, item.Section); val != nil {
+				val := c.hooks.OnConfiguration(c.spec.ID, item.Section)
+				// P1-2: Re-check generation/client/trust AFTER OnConfiguration
+				// returns so a revoked/superseded connection NEVER sends a live
+				// config response (even after re-trusting a new generation!).
+				if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+					return nil, ErrServerStopped
+				}
+				if val != nil {
 					res[i] = val
 					continue
 				}
 			}
 			res[i] = map[string]any{}
+		}
+		if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+			return nil, ErrServerStopped
 		}
 		return res, nil
 
@@ -476,12 +523,30 @@ func (c *Client) DidClose(ctx context.Context, uri string) error {
 
 // DidChangeConfiguration notifies the server of updated workspace configuration settings.
 func (c *Client) DidChangeConfiguration(ctx context.Context, settings any) error {
+	if c == nil || c.conn == nil {
+		return nil
+	}
+	if c.hooks.IsActive != nil && !c.hooks.IsActive() {
+		return ErrServerStopped
+	}
 	if settings == nil {
 		settings = map[string]any{}
 	}
 	return c.conn.Notify(ctx, "workspace/didChangeConfiguration", map[string]any{
 		"settings": settings,
 	})
+}
+
+// ExecuteCommand invokes LSP workspace/executeCommand (for example,
+// Eclipse JDT.LS's `vscode.java.startDebugSession` provided by java-debug).
+func (c *Client) ExecuteCommand(ctx context.Context, command string, arguments []any, out any) error {
+	params := map[string]any{
+		"command": command,
+	}
+	if len(arguments) > 0 {
+		params["arguments"] = arguments
+	}
+	return c.conn.Call(ctx, "workspace/executeCommand", params, out)
 }
 
 func (c *Client) lookupDocLocked(uri string) (string, openDoc, bool) {

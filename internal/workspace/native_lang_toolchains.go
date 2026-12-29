@@ -396,7 +396,7 @@ func ResolveSwiftFormatExecutable(settings SwiftSettings) string {
 			return p
 		}
 	}
-	if p, err := exec.LookPath("swift-format"); err == nil {
+	if p, err := toolpath.LookPathIsolated("swift-format", ""); err == nil {
 		return p
 	}
 	return ""

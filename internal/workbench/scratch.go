@@ -211,10 +211,21 @@ func (t *projectTree) externalLibraryRoots() []string {
 		return nil
 	}
 	var roots []string
+	// Prioritize explicitly attached project/global library sources before
+	// large system stdlib trees so bounded external scans never starve them.
+	for _, src := range t.w.effectiveJavaPreferences(t.root.Path).AttachedSources {
+		clean := filepath.Clean(src)
+		if info, err := os.Stat(clean); err == nil && info.IsDir() && !slices.Contains(roots, clean) {
+			roots = append(roots, clean)
+		}
+	}
 	if py := t.pythonSDK.Get(); py.Valid && py.Path != "" {
 		for _, sp := range py.SitePackages {
 			if sp != "" {
-				roots = append(roots, filepath.Clean(sp))
+				clean := filepath.Clean(sp)
+				if !slices.Contains(roots, clean) {
+					roots = append(roots, clean)
+				}
 			}
 		}
 		if py.StdlibPath != "" {
@@ -222,12 +233,6 @@ func (t *projectTree) externalLibraryRoots() []string {
 			if !slices.Contains(roots, clean) {
 				roots = append(roots, clean)
 			}
-		}
-	}
-	for _, src := range t.w.effectiveJavaPreferences(t.root.Path).AttachedSources {
-		clean := filepath.Clean(src)
-		if info, err := os.Stat(clean); err == nil && info.IsDir() && !slices.Contains(roots, clean) {
-			roots = append(roots, clean)
 		}
 	}
 	return roots

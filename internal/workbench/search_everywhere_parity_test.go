@@ -354,3 +354,125 @@ func TestSearchEverywhereNarrowAndWideCentering(t *testing.T) {
 		})
 	}
 }
+
+// TestSearchEverywhereIncludeNonProjectFindsExternalFilesAndClasses verifies P2-1:
+// Keeping "Include non-project items" toggled ON MUST deliver external library
+// files (Files tab) and external library classes (Classes tab) without
+// prematurely canceling scanCtx before cx.Post consumes the results, and toggling
+// it back OFF cancels cleanly.
+func TestSearchEverywhereIncludeNonProjectFindsExternalFilesAndClasses(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "se-ext-project")
+	extLib := filepath.Join(t.TempDir(), "orb-ext-lib")
+	writeSearchFixture(t, root, "main.go", "package main\nfunc main() {}\n")
+	writeSearchFixture(t, extLib, "com/orb/OrbExternal.java", "package com.orb;\npublic class OrbExternalClass {\n    public void ping() {}\n}\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		_ = w.javaPreferences.Update(func(s javaSettings) javaSettings {
+			next := cloneJavaSettings(s)
+			next.Global.AttachedSources = append(next.Global.AttachedSources, extLib)
+			return next
+		})
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1280, 800))
+
+	app.WaitFor("id:folder-entries >> text:main.go", uiWait)
+	app.Press("id:navigate.searchEverywhere")
+	const actionQuery = "id:find-action.query"
+	app.WaitFor(actionQuery, uiWait)
+
+	// 1. Toggle Include non-project ON on the All tab (where the checkbox lives),
+	//    then switch to Files tab -> OrbExternal.java MUST appear!
+	app.WaitFor("id:find-action.includeNonProject", uiWait)
+	app.Press("id:find-action.includeNonProject")
+	app.WaitUntil(uiWait, func() bool { return app.Find("id:find-action.includeNonProject").Props.Checked })
+	app.Press("role:tab Files")
+	app.Clear(actionQuery)
+	app.Type(actionQuery, "OrbExternal")
+	app.WaitFor("role:option OrbExternal.java >> nth=0", uiWait)
+
+	// 2. Classes tab with Include non-project ON -> OrbExternalClass MUST appear!
+	app.Press("role:tab Classes")
+	app.Clear(actionQuery)
+	app.Type(actionQuery, "OrbExternalClass")
+	app.WaitFor("role:option OrbExternalClass >> nth=0", uiWait)
+
+	// 3. Toggling Include non-project OFF removes external results cleanly.
+	app.Press("role:tab All")
+	app.WaitFor("id:find-action.includeNonProject", uiWait)
+	app.Press("id:find-action.includeNonProject")
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:find-action.includeNonProject").Props.Checked })
+	app.Press("role:tab Classes")
+	app.WaitForGone("role:option OrbExternalClass >> nth=0", uiWait)
+}
+
+// TestMissingGoplsDoesNotSpinReactiveEffects ensures that when gopls is absent
+// (as on Linux CI runners and user machines without Go tools installed), opening
+// a trusted Go editor (go_auto_import) and querying Search Everywhere
+// (goSymbolSearch + searchEverywherePreview) does not enter an infinite
+// tree.goService / problems.reports reactive spin loop.
+func TestMissingGoplsDoesNotSpinReactiveEffects(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("headless test isolates PATH/HOME/GOPATH")
+	}
+	emptyDir := t.TempDir()
+	t.Setenv("PATH", emptyDir)
+	t.Setenv("GOBIN", emptyDir)
+	t.Setenv("GOPATH", emptyDir)
+	t.Setenv("HOME", emptyDir)
+	t.Setenv("USERPROFILE", emptyDir)
+
+	root := filepath.Join(t.TempDir(), "no-gopls-se")
+	writeSearchFixture(t, root, "go.mod", "module example.com/nogopls\n\ngo 1.24\n")
+	writeSearchFixture(t, root, "service.go", "package main\n\ntype Service struct{}\n\nfunc NewService() *Service { return nil }\n")
+
+	var w *workbench
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage(t.Name(), 0)
+		cx.Storage().Clear()
+		cx.SetLocale("en")
+		w = newWorkbench(cx)
+		openTrustedFixture(t, w, root)
+		return w.view()
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1240, 780))
+
+	app.WaitFor("id:folder-entries", uiWait)
+	app.Post(func() {
+		w.openFile(w.project.Get().root, "service.go", false)
+	})
+	app.WaitFor("id:document-editor >> text:func NewService", uiWait)
+	app.Post(func() { w.focusActiveEditor() })
+	app.WaitUntil(uiWait, func() bool { return app.Find("label:Code editor").Focused })
+
+	// Open Search Everywhere, type a query that triggers goSymbolSearch, wait
+	// past the 120ms debounce, and toggle the preview pane ON/OFF.
+	app.Press("id:navigate.searchEverywhere")
+	app.WaitFor(actionQuery, uiWait)
+	app.Type(actionQuery, "Service")
+	app.Advance(250 * time.Millisecond)
+	app.WaitFor("role:option Service >> nth=0", uiWait)
+	app.WaitFor("role:option service.go >> nth=0", uiWait)
+	app.WaitFor("role:option NewService >> nth=0", uiWait)
+	app.Press("id:find-action.preview")
+	app.WaitFor("id:find-action.previewPane", uiWait)
+	app.Press("id:find-action.preview")
+	app.WaitForGone("id:find-action.previewPane", uiWait)
+	app.Key("Escape")
+	app.WaitForGone(actionQuery, uiWait)
+
+	// Wait for the gopls start attempt(s) to settle and fail cleanly.
+	tree := w.project.GetUntracked()
+	app.WaitUntil(uiWait, func() bool {
+		return tree.goService.GetUntracked() == nil && tree.goLastErr.GetUntracked() != ""
+	})
+	app.Advance(300 * time.Millisecond)
+
+	if attempts := tree.goStartAttempts.Load(); attempts == 0 || attempts > 5 {
+		t.Fatalf("expected bounded gopls start attempts (1..5) without reactive spin loop, got %d", attempts)
+	}
+}

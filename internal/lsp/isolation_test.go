@@ -94,7 +94,7 @@ func TestSelectServersIgnoresSiblingIDEDirectories(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgrWithHTTP := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()))
+	mgrWithHTTP := toolchain.NewManager(nativeDataDir, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL))
 	jaSpec, _ := toolchain.LookupSpec("java-analyzer")
 	if _, err := mgrWithHTTP.Install(context.Background(), jaSpec, toolchain.ReleaseAsset{
 		Version: "0.3.36",

@@ -70,6 +70,7 @@ func TestLanguageServersInstallClearsStaleErrorOnSelectionAndRetry(t *testing.T)
 		w.toolchain = toolchain.NewManager(
 			toolsRoot,
 			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithAllowedDownloadHosts(srv.URL),
 			toolchain.WithReleaseProvider(provider),
 			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
 		)
@@ -80,6 +81,7 @@ func TestLanguageServersInstallClearsStaleErrorOnSelectionAndRetry(t *testing.T)
 	app.Post(func() { w.showSettingsPage(languageServersSettingsPage) })
 	settings := app.Surface("id:settings.window")
 	settings.WaitFor("id:settings.languageServers", uiWait)
+	settings.WaitFor("id:settings.languageServers.tab.debuggers", uiWait)
 	settings.Press("id:settings.languageServers.tab.debuggers")
 	settings.WaitFor("id:settings.languageServers.row.java-debug", uiWait)
 	settings.Press("id:settings.languageServers.row.java-debug")
@@ -200,7 +202,7 @@ func TestJDTLSInitOptionsReceivesManagedJavaDebugOSGiBundle(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr := toolchain.NewManager(toolsRoot, toolchain.WithHTTPClient(srv.Client()))
+	mgr := toolchain.NewManager(toolsRoot, toolchain.WithHTTPClient(srv.Client()), toolchain.WithAllowedDownloadHosts(srv.URL))
 	javaDebugSpec, ok := toolchain.LookupSpec("java-debug")
 	if !ok {
 		t.Fatal("java-debug spec missing")
@@ -224,8 +226,15 @@ func TestJDTLSInitOptionsReceivesManagedJavaDebugOSGiBundle(t *testing.T) {
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 680))
 
-	custom := readOnUI(app, func() lspSessionCustomization {
-		return w.lspSessionCustomizationFor(w.project.Get(), lsp.ServerSpec{ID: "jdtls"})
+	// cachedJavaDebugBundleJAR is non-blocking on cold cache; wait cleanly for
+	// the background refresh to populate jdtls InitOptions["bundles"].
+	var custom lspSessionCustomization
+	app.WaitUntil(uiWait, func() bool {
+		custom = readOnUI(app, func() lspSessionCustomization {
+			return w.lspSessionCustomizationFor(w.project.Get(), lsp.ServerSpec{ID: "jdtls"})
+		})
+		bundles, ok := custom.InitOptions["bundles"].([]string)
+		return ok && len(bundles) == 1 && strings.HasSuffix(bundles[0], "com.microsoft.java.debug.plugin-0.53.2.jar")
 	})
 	bundles, ok := custom.InitOptions["bundles"].([]string)
 	if !ok || len(bundles) != 1 || !strings.HasSuffix(bundles[0], "com.microsoft.java.debug.plugin-0.53.2.jar") {

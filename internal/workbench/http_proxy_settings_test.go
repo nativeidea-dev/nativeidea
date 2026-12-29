@@ -242,6 +242,7 @@ func TestWorkbenchToolchainLiveProxySwitchAndSubprocessEnv(t *testing.T) {
 	var mgr *toolchain.Manager
 	var ready atomic.Bool
 	app.Post(func() {
+		w.extraAllowedDownloadHostsForTest = []string{"release.nativeidea.test"}
 		mgr = w.toolchainManager()
 		w.httpProxyRuntime.mu.Lock()
 		for _, tr := range w.httpProxyRuntime.transports {

@@ -2,7 +2,10 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
@@ -75,6 +79,20 @@ func isDebuggableRunConfig(config goRunConfig) bool {
 	return false
 }
 
+// dapAdapterResolutionSnapshot captures UI/preference inputs needed to
+// atomically resolve and acquire the exact DAP adapter off the UI goroutine
+// right before process launch (preventing TOCTOU version drift).
+type dapAdapterResolutionSnapshot struct {
+	root        string
+	runTypeID   string
+	dartPrefs   workspace.FlutterDartSettings
+	cppPrefs    workspace.CppSettings
+	dbgPrefs    debuggerGeneralPreferences
+	swiftPrefs  workspace.SwiftSettings
+	rubyPrefs   workspace.RubySettings
+	customPaths map[string][2]string // toolID -> {globalCustom, projectCustom}
+}
+
 // unifiedDAPPlan captures all UI/preference state on the NSGo engine goroutine
 // before starting any debug adapter process or I/O.
 type unifiedDAPPlan struct {
@@ -83,6 +101,7 @@ type unifiedDAPPlan struct {
 	adapterBinary      string
 	adapterArgs        []string
 	adapterEnv         []string
+	resolveSnap        dapAdapterResolutionSnapshot
 	missingAdapter     *dapclient.MissingAdapterError
 	javaBuildBeforeRun bool
 	javaIncludeTests   bool
@@ -94,128 +113,200 @@ type unifiedDAPPlan struct {
 	err                error
 }
 
-func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
-	mgr := w.toolchainManager()
-	toolsDir := mgr.ToolsDir()
+type acquiredDAPAdapter struct {
+	binary         string
+	extraArgs      []string
+	toolID         string
+	managedVersion string
+	isOSGiBundle   bool
+	bundleJarPath  string
+	release        func()
+	missing        *dapclient.MissingAdapterError
+}
 
-	resolveManagedOrIsolatedTool := func(toolID, explicitPath string) (string, bool) {
+func (w *workbench) captureDAPAdapterResolutionSnapshot(root string, spec dapclient.AdapterSpec, config goRunConfig) dapAdapterResolutionSnapshot {
+	snap := dapAdapterResolutionSnapshot{
+		root:        root,
+		runTypeID:   config.TypeID,
+		customPaths: make(map[string][2]string),
+	}
+	captureTool := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := snap.customPaths[id]; ok {
+			return
+		}
+		g, p := w.debuggerAdapterCustomPaths(root, id)
+		snap.customPaths[id] = [2]string{g, p}
+	}
+	for _, tid := range spec.AllToolIDs() {
+		captureTool(tid)
+	}
+	switch spec.ID {
+	case "dart-debug":
+		snap.dartPrefs = w.effectiveFlutterDartPreferences(root)
+		captureTool("flutter-debug")
+	case "cpp-codelldb":
+		snap.cppPrefs = w.effectiveCppSettings(root)
+		snap.dbgPrefs = w.effectiveDebuggerGeneralPreferences(root)
+		captureTool("gdb")
+		captureTool("lldb-dap")
+	case "swift-lldb":
+		snap.swiftPrefs = w.effectiveSwiftSettings(root)
+		captureTool("lldb-dap")
+	case "rdbg":
+		snap.rubyPrefs = w.effectiveRubyPreferences(root)
+	}
+	return snap
+}
+
+func resolveAndAcquireDAPAdapter(mgr *toolchain.Manager, spec dapclient.AdapterSpec, snap dapAdapterResolutionSnapshot) acquiredDAPAdapter {
+	toolsDir := mgr.ToolsDir()
+	root := snap.root
+
+	resolveManagedOrIsolatedTool := func(toolID, explicitPath string) (string, string, func(), bool) {
 		explicitPath = strings.TrimSpace(explicitPath)
 		if explicitPath != "" && toolchain.IsThirdPartyIDEToolPath(explicitPath, toolsDir) {
 			explicitPath = ""
 		}
 		if toolSpec, ok := toolchain.LookupSpec(toolID); ok {
-			globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
+			cp := snap.customPaths[toolID]
+			globalCustom, projectCustom := cp[0], cp[1]
 			if explicitPath != "" {
 				projectCustom = explicitPath
 			}
-			if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
+			res, rel := mgr.ResolveAndAcquire(toolSpec, toolchain.ResolveOptions{
 				GlobalCustomPath:  globalCustom,
 				ProjectCustomPath: projectCustom,
 				ProjectRoot:       root,
-			}); res.Found {
-				return res.Path, true
+			})
+			if res.Found {
+				ver := ""
+				if res.Source == toolchain.SourceIDEManaged {
+					ver = res.Version
+				} else if v, r2 := mgr.AcquireForPath(toolID, res.Path); v != "" {
+					rel()
+					ver = v
+					rel = r2
+				}
+				return res.Path, ver, rel, true
 			}
+			rel()
 		}
-		return "", false
+		return "", "", func() {}, false
+	}
+
+	acquireExplicit := func(toolID, p string) (string, func()) {
+		if toolID == "" || p == "" {
+			return "", func() {}
+		}
+		return mgr.AcquireForPath(toolID, p)
 	}
 
 	// 1. Check language-specific SDK/toolchain settings before falling back to toolchain.Manager.
 	switch spec.ID {
 	case "dart-debug":
-		dartPrefs := w.effectiveFlutterDartPreferences(root)
-		if config.TypeID == "flutter" {
+		dartPrefs := snap.dartPrefs
+		if snap.runTypeID == "flutter" {
 			if dartPrefs.FlutterSDKPath != "" {
 				if cand := findBinaryInToolchainDir(dartPrefs.FlutterSDKPath, "flutter"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
-					return cand, []string{"debug_adapter"}, nil
+					return acquiredDAPAdapter{binary: cand, extraArgs: []string{"debug_adapter"}, release: func() {}}
 				}
 			}
-			if toolSpec, ok := toolchain.LookupSpec("flutter-debug"); ok {
-				if res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{ProjectRoot: root}); res.Found {
-					return res.Path, []string{"debug_adapter"}, nil
-				}
+			if p, ver, rel, ok := resolveManagedOrIsolatedTool("flutter-debug", ""); ok {
+				return acquiredDAPAdapter{binary: p, extraArgs: []string{"debug_adapter"}, toolID: "flutter-debug", managedVersion: ver, release: rel}
 			}
 		} else if dartPrefs.FlutterSDKPath != "" || dartPrefs.DartSDKPath != "" {
 			if dartBin := workspace.ResolveDartExecutable(root, dartPrefs.FlutterSDKPath, dartPrefs.DartSDKPath); dartBin != "" && !toolchain.IsThirdPartyIDEToolPath(dartBin, toolsDir) {
-				return dartBin, []string{"debug_adapter"}, nil
+				return acquiredDAPAdapter{binary: dartBin, extraArgs: []string{"debug_adapter"}, release: func() {}}
 			}
 		}
 	case "cpp-codelldb":
-		cppPrefs := w.effectiveCppSettings(root)
-		dbgPrefs := w.effectiveDebuggerGeneralPreferences(root)
+		cppPrefs := snap.cppPrefs
+		dbgPrefs := snap.dbgPrefs
 		if dbgPrefs.GDBExecutable != "" {
 			cppPrefs.GDBPath = dbgPrefs.GDBExecutable
 		}
 		if dbgPrefs.LLDBDAPExecutable != "" {
 			cppPrefs.LLDBDAPPath = dbgPrefs.LLDBDAPExecutable
 		}
-		resolveGDB := func() (string, bool) {
+		resolveGDB := func() (acquiredDAPAdapter, bool) {
 			if cppPrefs.GDBPath != "" {
 				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, true
+					ver, rel := acquireExplicit("gdb", p)
+					return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}, true
 				}
 			}
-			if p, ok := resolveManagedOrIsolatedTool("gdb", ""); ok {
-				return p, true
+			if p, ver, rel, ok := resolveManagedOrIsolatedTool("gdb", ""); ok {
+				return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}, true
 			}
 			if p := workspace.ResolveGDBExecutable(workspace.CppSettings{}); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-				return p, true
+				ver, rel := acquireExplicit("gdb", p)
+				return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}, true
 			}
-			return "", false
+			return acquiredDAPAdapter{}, false
 		}
-		resolveLLDBDAP := func() (string, bool) {
+		resolveLLDBDAP := func() (acquiredDAPAdapter, bool) {
 			if cppPrefs.LLDBDAPPath != "" {
 				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, true
+					ver, rel := acquireExplicit("lldb-dap", p)
+					return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}, true
 				}
 			}
-			if p, ok := resolveManagedOrIsolatedTool("lldb-dap", ""); ok {
-				return p, true
+			if p, ver, rel, ok := resolveManagedOrIsolatedTool("lldb-dap", ""); ok {
+				return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}, true
 			}
 			if p := workspace.ResolveLLDBDAPExecutable(workspace.CppSettings{}); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-				return p, true
+				ver, rel := acquireExplicit("lldb-dap", p)
+				return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}, true
 			}
-			return "", false
+			return acquiredDAPAdapter{}, false
 		}
 		switch cppPrefs.PreferredDebugger {
 		case "codelldb":
 			// Let step 2 resolve codelldb first via toolchain.Manager.
 		case "gdb":
-			if p, ok := resolveGDB(); ok {
-				return p, []string{"--interpreter=dap"}, nil
+			if a, ok := resolveGDB(); ok {
+				return a
 			}
 		case "lldb-dap":
-			if p, ok := resolveLLDBDAP(); ok {
-				return p, nil, nil
+			if a, ok := resolveLLDBDAP(); ok {
+				return a
 			}
 		default:
 			if cppPrefs.LLDBDAPPath != "" {
 				if p := workspace.ResolveLLDBDAPExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, nil, nil
+					ver, rel := acquireExplicit("lldb-dap", p)
+					return acquiredDAPAdapter{binary: p, toolID: "lldb-dap", managedVersion: ver, release: rel}
 				}
 			}
 			if cppPrefs.GDBPath != "" {
 				if p := workspace.ResolveGDBExecutable(cppPrefs); p != "" && !toolchain.IsThirdPartyIDEToolPath(p, toolsDir) {
-					return p, []string{"--interpreter=dap"}, nil
+					ver, rel := acquireExplicit("gdb", p)
+					return acquiredDAPAdapter{binary: p, extraArgs: []string{"--interpreter=dap"}, toolID: "gdb", managedVersion: ver, release: rel}
 				}
 			}
 		}
 	case "swift-lldb":
-		swiftPrefs := w.effectiveSwiftSettings(root)
+		swiftPrefs := snap.swiftPrefs
 		if swiftPrefs.ToolchainPath != "" {
 			if cand := findBinaryInToolchainDir(swiftPrefs.ToolchainPath, "lldb-dap"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
-				return cand, slices.Clone(spec.Args), nil
+				ver, rel := acquireExplicit("lldb-dap", cand)
+				return acquiredDAPAdapter{binary: cand, extraArgs: slices.Clone(spec.Args), toolID: "lldb-dap", managedVersion: ver, release: rel}
 			}
 		}
 	case "rdbg":
-		rubyPrefs := w.effectiveRubyPreferences(root)
+		rubyPrefs := snap.rubyPrefs
 		if rubyPrefs.InterpreterPath != "" {
 			if cand := findBinaryInToolchainDir(filepath.Dir(rubyPrefs.InterpreterPath), "rdbg"); cand != "" && !toolchain.IsThirdPartyIDEToolPath(cand, toolsDir) {
-				return cand, slices.Clone(spec.Args), nil
+				ver, rel := acquireExplicit("rdbg", cand)
+				return acquiredDAPAdapter{binary: cand, extraArgs: slices.Clone(spec.Args), toolID: "rdbg", managedVersion: ver, release: rel}
 			}
 		}
 	}
 
-	// 2. Resolve primary + fallback ToolIDs via internal/toolchain.Manager.
+	// 2. Resolve primary + fallback ToolIDs atomically via internal/toolchain.Manager.
 	var checked []string
 	for _, toolID := range spec.AllToolIDs() {
 		toolSpec, ok := toolchain.LookupSpec(toolID)
@@ -223,10 +314,10 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 			continue
 		}
 		checked = append(checked, toolSpec.BinaryName)
-		globalCustom, projectCustom := w.debuggerAdapterCustomPaths(root, toolID)
-		res := mgr.Resolve(toolSpec, toolchain.ResolveOptions{
-			GlobalCustomPath:  globalCustom,
-			ProjectCustomPath: projectCustom,
+		cp := snap.customPaths[toolID]
+		res, rel := mgr.ResolveAndAcquire(toolSpec, toolchain.ResolveOptions{
+			GlobalCustomPath:  cp[0],
+			ProjectCustomPath: cp[1],
 			ProjectRoot:       root,
 		})
 		if res.Found {
@@ -237,16 +328,51 @@ func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterS
 			if toolID == "gdb" && len(args) == 0 {
 				args = []string{"--interpreter=dap"}
 			}
-			return res.Path, args, nil
+			ver := ""
+			if res.Source == toolchain.SourceIDEManaged {
+				ver = res.Version
+			} else if v, r2 := mgr.AcquireForPath(toolID, res.Path); v != "" {
+				rel()
+				ver = v
+				rel = r2
+			}
+			var bundleJar string
+			if toolSpec.OSGiBundle && ver != "" {
+				if jar, okJar := mgr.ManagedBundleJAR(toolSpec); okJar {
+					bundleJar = jar
+				}
+			}
+			return acquiredDAPAdapter{
+				binary:         res.Path,
+				extraArgs:      args,
+				toolID:         toolID,
+				managedVersion: ver,
+				isOSGiBundle:   toolSpec.OSGiBundle && ver != "",
+				bundleJarPath:  bundleJar,
+				release:        rel,
+			}
 		}
+		rel()
 	}
 	if len(checked) == 0 && spec.Command != "" {
 		checked = []string{spec.Command}
 	}
-	return "", nil, &dapclient.MissingAdapterError{
-		Spec:        spec,
-		BinaryNames: checked,
+	return acquiredDAPAdapter{
+		release: func() {},
+		missing: &dapclient.MissingAdapterError{
+			Spec:        spec,
+			BinaryNames: checked,
+		},
 	}
+}
+
+func (w *workbench) resolveDAPAdapterBinary(root string, spec dapclient.AdapterSpec, config goRunConfig) (binary string, extraArgs []string, missing *dapclient.MissingAdapterError) {
+	snap := w.captureDAPAdapterResolutionSnapshot(root, spec, config)
+	acq := resolveAndAcquireDAPAdapter(w.toolchainManager(), spec, snap)
+	if acq.release != nil {
+		acq.release()
+	}
+	return acq.binary, acq.extraArgs, acq.missing
 }
 
 func resolveConfigWorkingDir(root, workingDir string) string {
@@ -593,6 +719,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 		}
 	}
 
+	resolveSnap := w.captureDAPAdapterResolutionSnapshot(root, spec, config)
 	binary, adapterArgs, missing := w.resolveDAPAdapterBinary(root, spec, config)
 	return unifiedDAPPlan{
 		spec:               spec,
@@ -600,6 +727,7 @@ func (w *workbench) prepareUnifiedDAPPlan(tree *projectTree, config goRunConfig)
 		adapterBinary:      binary,
 		adapterArgs:        adapterArgs,
 		adapterEnv:         env,
+		resolveSnap:        resolveSnap,
 		missingAdapter:     missing,
 		javaBuildBeforeRun: javaBuildBeforeRun,
 		javaIncludeTests:   javaIncludeTests,
@@ -856,31 +984,98 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			return
 		}
 
+		mgr := w.toolchainManager()
+		activeToolID := plan.spec.ToolID
+		var activeManagedVer string
+		var useJDTLSBundle bool
+		var bundleJarPath string
+		adapterBinary := plan.adapterBinary
+		adapterArgs := plan.adapterArgs
+		var releaseTool = func() {}
+		if factory == nil {
+			// P1-7: Promote any pending versions FIRST, then resolve and atomically
+			// acquire the exact binary + version inside coord.ioMu so the launched
+			// process never runs a stale pre-promotion path and fallback adapters
+			// (lldb-dap, gdb, java-debug) always hold a shared directory reference.
+			for _, tid := range plan.spec.AllToolIDs() {
+				w.tryActivatePendingToolInBackground(tid)
+			}
+			if plan.spec.ID == "cpp-codelldb" {
+				w.tryActivatePendingToolInBackground("lldb-dap")
+				w.tryActivatePendingToolInBackground("gdb")
+			}
+			acq := resolveAndAcquireDAPAdapter(mgr, plan.spec, plan.resolveSnap)
+			if acq.missing != nil {
+				if acq.release != nil {
+					acq.release()
+				}
+				missing := acq.missing
+				binaries := strings.Join(missing.BinaryNames, " / ")
+				cx.Post(func() {
+					if valid() {
+						session.missingAdapter.Set(missing)
+						session.appendOutput([]runOutput{{stream: workspace.GoStderr, text: tr.DapMissingBody(binaries) + "\n"}})
+						w.notifyMissingDebugAdapter(tree, missing)
+					}
+				})
+				finish(tr.DapMissingTitle(missing.Spec.Name))
+				return
+			}
+			adapterBinary = acq.binary
+			adapterArgs = acq.extraArgs
+			if acq.toolID != "" {
+				activeToolID = acq.toolID
+			}
+			activeManagedVer = acq.managedVersion
+			useJDTLSBundle = acq.isOSGiBundle
+			bundleJarPath = acq.bundleJarPath
+			if activeManagedVer != "" && activeToolID != "" {
+				localRel := w.acquireActiveLocalTool(activeToolID, "")
+				relVer := acq.release
+				releaseTool = func() {
+					if relVer != nil {
+						relVer()
+					}
+					localRel()
+				}
+			} else if acq.release != nil {
+				releaseTool = acq.release
+			}
+		}
+		defer releaseTool()
+
 		var rawClient *dapclient.Client
 		if factory != nil {
-			rawClient, err = factory(ctx, plan.spec, plan.adapterBinary, plan.opts)
+			rawClient, err = factory(ctx, plan.spec, adapterBinary, plan.opts)
+		} else if useJDTLSBundle {
+			// P1-4 / P1-6: Java OSGi bundle (`java-debug`) runs inside Eclipse JDT.LS.
+			// Ensure a JDT.LS session with the verified bundle JAR is started on-demand
+			// (even when no .java file was opened yet, or after late java-debug install),
+			// call `vscode.java.startDebugSession`, and connect via TCP DAP.
+			rawClient, err = w.startJavaDebugViaJDTLS(ctx, tree, bundleJarPath)
 		} else {
-			cmd := procutil.CommandContext(ctx, plan.adapterBinary, plan.adapterArgs...)
+			cmd := procutil.CommandContext(ctx, adapterBinary, adapterArgs...)
 			cmd.Dir = plan.opts.Directory
-			if len(plan.adapterEnv) > 0 {
-				cmd.Env = append(os.Environ(), plan.adapterEnv...)
-			}
+			cmd.Env = toolchain.MergeAndCleanEnv(os.Environ(), plan.adapterEnv, mgr.ToolsDir())
 			rawClient, err = dapclient.StartProcess(ctx, cmd, grace)
 		}
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 				finish(tr.ExecutionStopped())
-			} else {
-				finish(tr.DebugFailed(err.Error()))
+				return
 			}
+			if activeManagedVer != "" && activeToolID != "" {
+				w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+			}
+			finish(tr.DebugFailed(sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir())))
 			return
 		}
 		client := godebug.FromDAP(rawClient)
 		defer client.Close()
 
 		banner := plan.spec.Name
-		if plan.adapterBinary != "" {
-			banner += " (" + plan.adapterBinary + ")"
+		if adapterBinary != "" {
+			banner += " (" + adapterBinary + ")"
 		}
 		banner += "\n"
 		cx.Post(func() {
@@ -931,19 +1126,26 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 			case err := <-launched:
 				launchPending = false
 				if err != nil {
-					if ctx.Err() != nil {
+					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 						finish(tr.ExecutionStopped())
 						return
 					}
+					if activeManagedVer != "" && activeToolID != "" {
+						w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+					}
 					if stderr := rawClient.Stderr(); stderr != "" {
+						cleanedErr := sanitizeSyncLogMessage(stderr, mgr.ToolsDir())
 						cx.Post(func() {
 							if valid() {
-								session.appendOutput([]runOutput{{stream: workspace.GoStderr, text: stderr + "\n"}})
+								session.appendOutput([]runOutput{{stream: workspace.GoStderr, text: cleanedErr + "\n"}})
 							}
 						})
 					}
-					finish(tr.DebugFailed(err.Error()))
+					finish(tr.DebugFailed(sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir())))
 					return
+				}
+				if activeManagedVer != "" && activeToolID != "" {
+					mgr.ConfirmVersionHealthy(activeToolID, activeManagedVer)
 				}
 				verification := client.BreakpointVerification()
 				cx.Post(func() {
@@ -964,10 +1166,20 @@ func (w *workbench) launchUnifiedDAPNow(tree *projectTree, config goRunConfig, r
 						select {
 						case err := <-launched:
 							if err != nil {
-								finish(tr.DebugFailed(err.Error()))
+								if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+									finish(tr.ExecutionStopped())
+									return
+								}
+								if activeManagedVer != "" && activeToolID != "" {
+									w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+								}
+								finish(tr.DebugFailed(sanitizeSyncLogMessage(err.Error(), mgr.ToolsDir())))
 								return
 							}
 						case <-time.After(500 * time.Millisecond):
+							if ctx.Err() == nil && activeManagedVer != "" && activeToolID != "" {
+								w.handleManagedToolStartFailure(activeToolID, activeManagedVer, true)
+							}
 						}
 					}
 					finish(tr.ExecutionStopped())
@@ -1139,4 +1351,608 @@ func (w *workbench) dapMissingBanner(cx *core.Scope, tree *projectTree, session 
 			}
 		},
 	}
+}
+
+func jdtlsSessionHasBundle(sess *lsp.Session, bundleJar string) bool {
+	if sess == nil || bundleJar == "" {
+		return sess != nil
+	}
+	initOpts := sess.Spec().InitOptions
+	if initOpts == nil {
+		return false
+	}
+	raw, ok := initOpts["bundles"]
+	if !ok {
+		return false
+	}
+	want := filepath.Clean(bundleJar)
+	switch list := raw.(type) {
+	case []string:
+		for _, item := range list {
+			if filepath.Clean(item) == want {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range list {
+			if s, ok := item.(string); ok && filepath.Clean(s) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree) (*dapclient.Client, error) {
+	return (*workbench)(nil).startJavaDebugViaJDTLS(ctx, tree, "")
+}
+
+// validateJDTLSOnUI performs a unified UI-thread check of project trust,
+// live JDT.LS enabled state, selection config fingerprint, active router
+// session identity, executable path, and java-debug bundle version (P1-5).
+func (w *workbench) validateJDTLSOnUI(
+	ctx context.Context,
+	tree *projectTree,
+	expectedSess *lsp.Session,
+	expectedBundleJar string,
+	expectedFingerprint string,
+	expectedExe string,
+) (snap lspSelectionSnapshot, curSess *lsp.Session, err error) {
+	if w == nil || w.cx == nil {
+		return lspSelectionSnapshot{}, tree.lsp.router.Session("jdtls"), nil
+	}
+	type checkRes struct {
+		snap lspSelectionSnapshot
+		sess *lsp.Session
+		err  error
+	}
+	ch := make(chan checkRes, 1)
+	w.cx.Post(func() {
+		if ctx.Err() != nil {
+			ch <- checkRes{err: ctx.Err()}
+			return
+		}
+		if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS cannot be used for an untrusted or closed project")}
+			return
+		}
+		s := w.captureLSPSelectionSnapshot(tree, "java", "")
+		if s.isServerDisabled("jdtls") {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS is disabled; enable Eclipse JDT.LS to use java-debug")}
+			return
+		}
+		if expectedFingerprint != "" && s.jdtlsFingerprint() != expectedFingerprint {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS selection configuration changed during launch")}
+			return
+		}
+		cur := tree.lsp.router.Session("jdtls")
+		if expectedSess != nil && cur != expectedSess {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS session was replaced or removed during launch")}
+			return
+		}
+		if expectedExe != "" && cur != nil && filepath.Clean(cur.Executable()) != filepath.Clean(expectedExe) {
+			ch <- checkRes{err: errors.New("Eclipse JDT.LS executable path changed during launch")}
+			return
+		}
+		if expectedBundleJar != "" {
+			if cached := w.cachedJavaDebugBundleJAR(); cached != "" && filepath.Clean(cached) != filepath.Clean(expectedBundleJar) {
+				ch <- checkRes{err: errors.New("java-debug plugin version changed during launch")}
+				return
+			}
+			if cur != nil && !jdtlsSessionHasBundle(cur, expectedBundleJar) {
+				ch <- checkRes{err: errors.New("Eclipse JDT.LS session lacks required java-debug bundle")}
+				return
+			}
+		}
+		if cur != nil {
+			w.ensureJavaDocsSyncedToJDTLSSession(tree, cur)
+		}
+		ch <- checkRes{snap: s, sess: cur}
+	})
+	select {
+	case <-ctx.Done():
+		return lspSelectionSnapshot{}, nil, ctx.Err()
+	case r := <-ch:
+		return r.snap, r.sess, r.err
+	}
+}
+
+// startJavaDebugViaJDTLS ensures an Eclipse JDT.LS session loaded with the
+// verified java-debug OSGi bundle JAR is active (starting JDT.LS on-demand when
+// no .java file was opened yet, or reloading JDT.LS if java-debug was installed
+// or JDT.LS executable/config changed), calls `vscode.java.startDebugSession`,
+// and connects a TCP DAP client to the returned loopback port, re-validating
+// live JDT.LS enabled/config/trust state at every async wait boundary (P1-5).
+func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTree, bundleJar string) (*dapclient.Client, error) {
+	if tree == nil || tree.lsp == nil || tree.lsp.router == nil {
+		return nil, errors.New("Eclipse JDT.LS is not active; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
+	}
+	if bundleJar == "" {
+		bundleJar = w.refreshJavaDebugBundleCacheInBackground()
+	} else {
+		w.refreshJavaDebugBundleCacheInBackground()
+	}
+
+	var (
+		jdtlsSess *lsp.Session
+		activeFP  string
+		activeExe string
+	)
+
+	if w != nil && w.cx != nil {
+		// P1-5: Unified check on fast-reuse path (catches disabled JDT.LS,
+		// explicit custom executable path changes, and selection fingerprint changes!).
+		snap, curSess, valErr := w.validateJDTLSOnUI(ctx, tree, nil, "", "", "")
+		if valErr != nil {
+			return nil, valErr
+		}
+		curFP := snap.jdtlsFingerprint()
+		customExe := snap.explicitCustomPath("jdtls")
+		exeMatches := curSess != nil && (customExe == "" || filepath.Clean(curSess.Executable()) == filepath.Clean(customExe))
+		fpMatches := curSess != nil && tree.lsp.getJDTLSLastFingerprint() == curFP
+		needsSetup := curSess == nil ||
+			(bundleJar != "" && !jdtlsSessionHasBundle(curSess, bundleJar)) ||
+			tree.lsp.hasPendingJDTLSTeardown() ||
+			!exeMatches ||
+			!fpMatches
+		if needsSetup {
+			var reloadErr error
+			jdtlsSess, reloadErr = w.ensureOrReloadJDTLSSession(ctx, tree, bundleJar)
+			if reloadErr != nil {
+				return nil, reloadErr
+			}
+			postSnap, _, postErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, "", "")
+			if postErr != nil {
+				return nil, postErr
+			}
+			activeFP = postSnap.jdtlsFingerprint()
+			activeExe = jdtlsSess.Executable()
+		} else {
+			jdtlsSess = curSess
+			activeFP = curFP
+			activeExe = curSess.Executable()
+		}
+	} else {
+		jdtlsSess = tree.lsp.router.Session("jdtls")
+	}
+
+	if jdtlsSess == nil {
+		return nil, errors.New("Eclipse JDT.LS session not found; enable Eclipse JDT.LS to use the managed java-debug OSGi bundle")
+	}
+	client, err := jdtlsSess.EnsureStarted(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("start Eclipse JDT.LS for java-debug: %w", err)
+	}
+	// P1-5: Re-validate right after EnsureStarted (catches disable/config change during initialize!).
+	if _, _, valErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, activeFP, activeExe); valErr != nil {
+		return nil, valErr
+	}
+
+	var rawResult json.RawMessage
+	if err := client.ExecuteCommand(ctx, "vscode.java.startDebugSession", nil, &rawResult); err != nil {
+		return nil, fmt.Errorf("jdtls vscode.java.startDebugSession failed: %w", err)
+	}
+	// P1-5: Re-validate right after ExecuteCommand (catches disable/config change during startDebugSession!).
+	if _, _, valErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, activeFP, activeExe); valErr != nil {
+		return nil, valErr
+	}
+
+	port, err := parseJDTLSDebugSessionPort(rawResult)
+	if err != nil {
+		return nil, err
+	}
+	dapClient, err := dapclient.ConnectTCP(ctx, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return nil, err
+	}
+	// Final guard after TCP dial so no live DAP client ever leaks after disable/revoke!
+	if _, _, valErr := w.validateJDTLSOnUI(ctx, tree, jdtlsSess, bundleJar, activeFP, activeExe); valErr != nil {
+		dapClient.Close()
+		return nil, valErr
+	}
+	return dapClient, nil
+}
+
+// ensureJavaDocsSyncedToJDTLSSession must be called on the UI thread; it bumps
+// w.lspRevision whenever any open Java tab has not yet synced to sess.InstanceID().
+func (w *workbench) ensureJavaDocsSyncedToJDTLSSession(tree *projectTree, sess *lsp.Session) {
+	if w == nil || tree == nil || tree.lsp == nil || sess == nil || w.lspRevision == nil {
+		return
+	}
+	wantSuffix := fmt.Sprintf("#%d", sess.InstanceID())
+	for _, tab := range w.projectTreeBuffers(tree) {
+		if tab.disk == nil || tab.fileType != "java" {
+			continue
+		}
+		uri := w.lspDocumentURI(tree, tab.path.Get())
+		doc, ok := tree.lsp.openedDocs[uri]
+		if !ok {
+			w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			return
+		}
+		if key := doc.serverKeyByID["jdtls"]; !strings.HasSuffix(key, wantSuffix) {
+			w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+			return
+		}
+	}
+}
+
+// ensureOrReloadJDTLSSession coalesces concurrent JDT.LS reloads per project
+// (P2-c), performs cold JDT.LS selection/resolution off the NSGo engine thread
+// (P2-c), re-verifies live JDT.LS enabled/config fingerprint before every
+// detach/attach/reuse (P1-01), persists old-session teardown completion on the
+// project independent of single-request ctx (P2-03), unconditionally owns
+// stopping any detached session at the exact detach site (P1-B), and ensures
+// open Java tabs (including unsaved text) are re-synced via didOpen (P2-01).
+func (w *workbench) ensureOrReloadJDTLSSession(ctx context.Context, tree *projectTree, bundleJar string) (*lsp.Session, error) {
+	wantClean := ""
+	if bundleJar != "" {
+		wantClean = filepath.Clean(bundleJar)
+	}
+
+	// P2-c: Coalesce concurrent JDT.LS reloads per project.
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		tree.lsp.jdtlsReloadMu.Lock()
+		inflight := tree.lsp.jdtlsReloadInflight
+		if inflight != nil {
+			tree.lsp.jdtlsReloadMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-inflight.done:
+			}
+			// P2-03: Wait for any persisted teardown even if the earlier caller canceled.
+			if err := tree.lsp.waitJDTLSTeardown(ctx); err != nil {
+				return nil, err
+			}
+			if inflight.bundleJar == wantClean && inflight.err == nil && inflight.sess != nil {
+				if cur := tree.lsp.router.Session("jdtls"); cur == inflight.sess && (bundleJar == "" || jdtlsSessionHasBundle(cur, bundleJar)) {
+					// P1-01 & P2-01: Verify JDT.LS is still enabled and open Java docs synced.
+					checkCh := make(chan error, 1)
+					w.cx.Post(func() {
+						if ctx.Err() != nil {
+							checkCh <- ctx.Err()
+							return
+						}
+						if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+							checkCh <- errors.New("Eclipse JDT.LS cannot be started for an untrusted or closed project")
+							return
+						}
+						if w.captureLSPSelectionSnapshot(tree, "java", "").isServerDisabled("jdtls") {
+							checkCh <- errors.New("Eclipse JDT.LS is disabled; enable Eclipse JDT.LS to use java-debug")
+							return
+						}
+						w.ensureJavaDocsSyncedToJDTLSSession(tree, cur)
+						checkCh <- nil
+					})
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case err := <-checkCh:
+						if err != nil {
+							return nil, err
+						}
+					}
+					return cur, nil
+				}
+			}
+			continue
+		}
+		flight := &jdtlsReloadFlight{
+			bundleJar: wantClean,
+			done:      make(chan struct{}),
+		}
+		tree.lsp.jdtlsReloadInflight = flight
+		tree.lsp.jdtlsReloadMu.Unlock()
+
+		sess, err := w.runJDTLSSetupOrReload(ctx, tree, bundleJar)
+		flight.sess = sess
+		flight.err = err
+		tree.lsp.jdtlsReloadMu.Lock()
+		if tree.lsp.jdtlsReloadInflight == flight {
+			tree.lsp.jdtlsReloadInflight = nil
+		}
+		tree.lsp.jdtlsReloadMu.Unlock()
+		close(flight.done)
+		return sess, err
+	}
+}
+
+func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree, bundleJar string) (*lsp.Session, error) {
+	// P2-03: Always wait for any prior persisted old-session teardown before
+	// proceeding, even if an earlier request's ctx was canceled mid-shutdown.
+	if err := tree.lsp.waitJDTLSTeardown(ctx); err != nil {
+		return nil, err
+	}
+
+	for attempt := 0; attempt < 4; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		// Phase 1 (UI thread, ZERO disk I/O / ZERO mgr.Resolve): capture lightweight
+		// selection preferences snapshot + fingerprint, reject disabled JDT.LS, or
+		// reuse an already-ready enabled session.
+		type snapResult struct {
+			readySess   *lsp.Session
+			snap        lspSelectionSnapshot
+			fingerprint string
+			mgr         *toolchain.Manager
+			err         error
+		}
+		snapDone := make(chan snapResult, 1)
+		w.cx.Post(func() {
+			if ctx.Err() != nil {
+				snapDone <- snapResult{err: ctx.Err()}
+				return
+			}
+			if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+				snapDone <- snapResult{err: errors.New("Eclipse JDT.LS cannot be started for an untrusted or closed project")}
+				return
+			}
+			snap := w.captureLSPSelectionSnapshot(tree, "java", "")
+			if snap.isServerDisabled("jdtls") {
+				snapDone <- snapResult{err: errors.New("Eclipse JDT.LS is disabled; enable Eclipse JDT.LS to use java-debug")}
+				return
+			}
+			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil &&
+				(bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+				!tree.lsp.hasPendingJDTLSTeardown() &&
+				tree.lsp.getJDTLSLastFingerprint() == snap.jdtlsFingerprint() &&
+				(snap.explicitCustomPath("jdtls") == "" || filepath.Clean(curSess.Executable()) == filepath.Clean(snap.explicitCustomPath("jdtls"))) {
+				w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
+				snapDone <- snapResult{readySess: curSess}
+				return
+			}
+			snapDone <- snapResult{
+				snap:        snap,
+				fingerprint: snap.jdtlsFingerprint(),
+				mgr:         w.toolchainManager(),
+			}
+		})
+		var sRes snapResult
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case sRes = <-snapDone:
+		}
+		if sRes.err != nil {
+			return nil, sRes.err
+		}
+		if sRes.readySess != nil {
+			return sRes.readySess, nil
+		}
+
+		// Phase 2 (background goroutine, OFF NSGo engine thread): perform cold JDT.LS
+		// binary resolution without blocking UI callbacks!
+		if w.onJDTLSResolveForTest != nil {
+			w.onJDTLSResolveForTest()
+		}
+		plan := resolveLSPSelectionSnapshot(sRes.mgr, sRes.snap)
+		var jdtlsEntry *lsp.SelectionEntry
+		for i := range plan.Candidates {
+			if plan.Candidates[i].Spec.ID == "jdtls" {
+				e := plan.Candidates[i]
+				if !e.Disabled && !e.Missing && e.Resolution.Path != "" {
+					e.Active = true
+					jdtlsEntry = &e
+				}
+				break
+			}
+		}
+		if jdtlsEntry == nil {
+			return nil, errors.New("Eclipse JDT.LS is not installed or is disabled; install or enable jdtls to use java-debug")
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		// Phase 3 (UI thread, strictly non-blocking): re-verify live selection &
+		// disabled config (P1-01), then either attach fresh JDT.LS or detach stale
+		// JDT.LS and persist its background teardown channel on tree.lsp (P1-B, P2-03).
+		type detachResult struct {
+			stopDone  chan struct{}
+			reloadGen uint64
+			newSess   *lsp.Session
+			retry     bool
+			err       error
+		}
+		detachDone := make(chan detachResult, 1)
+		w.cx.Post(func() {
+			if ctx.Err() != nil {
+				detachDone <- detachResult{err: ctx.Err()}
+				return
+			}
+			if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+				detachDone <- detachResult{err: errors.New("Eclipse JDT.LS cannot be started for an untrusted or closed project")}
+				return
+			}
+			// P1-01: Re-check live selection/disabled config before detaching, attaching, or reusing!
+			liveSnap := w.captureLSPSelectionSnapshot(tree, "java", "")
+			if liveSnap.isServerDisabled("jdtls") {
+				detachDone <- detachResult{err: errors.New("Eclipse JDT.LS was disabled during reload; aborting java-debug launch")}
+				return
+			}
+			if liveSnap.jdtlsFingerprint() != sRes.fingerprint {
+				detachDone <- detachResult{retry: true}
+				return
+			}
+
+			curSess := tree.lsp.router.Session("jdtls")
+			curMatches := curSess != nil &&
+				(bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+				filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) &&
+				!tree.lsp.hasPendingJDTLSTeardown()
+			if curMatches {
+				tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
+				w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
+				detachDone <- detachResult{newSess: curSess}
+				return
+			}
+			if curSess != nil {
+				gen := tree.lsp.jdtlsReloadGen.Add(1)
+				detached := tree.lsp.router.DetachSession("jdtls")
+				var stopDone chan struct{}
+				if detached != nil {
+					// P1-B, P2-03, P2-2 & P2-C: Unconditionally schedule background
+					// Stop at the exact detach site AND bind the project-level
+					// teardown barrier strictly to the REAL process-exit channel
+					// from StopAsync (NOT the 5s JSON-RPC shutdown ctx timeout!).
+					stopDone = tree.lsp.registerJDTLSTeardown(func() {
+						stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer stopCancel()
+						<-detached.StopAsync(stopCtx)
+					})
+				} else {
+					stopDone = make(chan struct{})
+					close(stopDone)
+				}
+				detachDone <- detachResult{stopDone: stopDone, reloadGen: gen}
+				return
+			}
+			reconcilePlan := lsp.SelectionPlan{
+				LanguageID: "java",
+				Primary:    jdtlsEntry,
+				Candidates: []lsp.SelectionEntry{*jdtlsEntry},
+			}
+			w.reconcileLSPSessions(tree, reconcilePlan)
+			newSess := tree.lsp.router.Session("jdtls")
+			tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
+			w.ensureJavaDocsSyncedToJDTLSSession(tree, newSess)
+			detachDone <- detachResult{newSess: newSess}
+		})
+		var dRes detachResult
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case dRes = <-detachDone:
+		}
+		if dRes.err != nil {
+			return nil, dRes.err
+		}
+		if dRes.retry {
+			continue
+		}
+		if dRes.stopDone == nil {
+			return dRes.newSess, nil
+		}
+
+		// Phase 4 (background goroutine): wait for detached old JDT.LS to finish
+		// stopping off the engine thread, then verify bundle version hasn't shifted.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-dRes.stopDone:
+		}
+		if err := tree.lsp.waitJDTLSTeardown(ctx); err != nil {
+			return nil, err
+		}
+		if bundleJar != "" {
+			if latest := w.refreshJavaDebugBundleCacheInBackground(); latest != "" && filepath.Clean(latest) != filepath.Clean(bundleJar) {
+				return nil, errors.New("java-debug plugin version changed during JDT.LS reload")
+			}
+		}
+
+		// Phase 5 (UI thread, strictly non-blocking using pre-resolved jdtlsEntry):
+		// re-verify project, trust, context, session generation, live JDT.LS
+		// enabled/selection config (P1-01), and java-debug bundle version, then
+		// attach replacement and ensure open Java tabs (including unsaved text)
+		// are re-sent via didOpen (P2-01).
+		type attachResult struct {
+			newSess *lsp.Session
+			retry   bool
+			err     error
+		}
+		attachDone := make(chan attachResult, 1)
+		reloadGen := dRes.reloadGen
+		w.cx.Post(func() {
+			if ctx.Err() != nil {
+				attachDone <- attachResult{err: ctx.Err()}
+				return
+			}
+			if w.disposed || w.cx.Disposed() || w.project.Get() != tree || tree.lsp == nil || !tree.trusted.Get() {
+				attachDone <- attachResult{err: errors.New("Eclipse JDT.LS reload aborted: project closed or untrusted")}
+				return
+			}
+			if tree.lsp.jdtlsReloadGen.Load() != reloadGen {
+				attachDone <- attachResult{err: errors.New("Eclipse JDT.LS reload superseded by a newer reload")}
+				return
+			}
+			// P1-01: Re-check live selection/disabled config before attaching replacement!
+			liveSnap := w.captureLSPSelectionSnapshot(tree, "java", "")
+			if liveSnap.isServerDisabled("jdtls") {
+				attachDone <- attachResult{err: errors.New("Eclipse JDT.LS was disabled during shutdown; aborting reload")}
+				return
+			}
+			if liveSnap.jdtlsFingerprint() != sRes.fingerprint {
+				attachDone <- attachResult{retry: true}
+				return
+			}
+			if bundleJar != "" {
+				if cached := w.cachedJavaDebugBundleJAR(); cached != "" && filepath.Clean(cached) != filepath.Clean(bundleJar) {
+					attachDone <- attachResult{err: errors.New("Eclipse JDT.LS reload aborted: java-debug bundle version changed")}
+					return
+				}
+			}
+			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil {
+				if (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) && filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) {
+					tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
+					w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
+					attachDone <- attachResult{newSess: curSess}
+					return
+				}
+				attachDone <- attachResult{err: errors.New("Eclipse JDT.LS session replaced concurrently without required config/bundle")}
+				return
+			}
+			reconcilePlan := lsp.SelectionPlan{
+				LanguageID: "java",
+				Primary:    jdtlsEntry,
+				Candidates: []lsp.SelectionEntry{*jdtlsEntry},
+			}
+			w.reconcileLSPSessions(tree, reconcilePlan)
+			newSess := tree.lsp.router.Session("jdtls")
+			tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
+			w.ensureJavaDocsSyncedToJDTLSSession(tree, newSess)
+			attachDone <- attachResult{newSess: newSess}
+		})
+		var aRes attachResult
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case aRes = <-attachDone:
+		}
+		if aRes.err != nil {
+			return nil, aRes.err
+		}
+		if aRes.retry {
+			continue
+		}
+		return aRes.newSess, nil
+	}
+	return nil, errors.New("Eclipse JDT.LS selection config changed repeatedly during reload")
+}
+
+func parseJDTLSDebugSessionPort(raw json.RawMessage) (int, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, errors.New("jdtls vscode.java.startDebugSession returned empty port")
+	}
+	var portInt int
+	if err := json.Unmarshal(raw, &portInt); err == nil && portInt > 0 && portInt <= 65535 {
+		return portInt, nil
+	}
+	var portFloat float64
+	if err := json.Unmarshal(raw, &portFloat); err == nil && portFloat >= 1 && portFloat <= 65535 {
+		return int(portFloat), nil
+	}
+	var portStr string
+	if err := json.Unmarshal(raw, &portStr); err == nil {
+		if n, convErr := strconv.Atoi(strings.TrimSpace(portStr)); convErr == nil && n > 0 && n <= 65535 {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("jdtls vscode.java.startDebugSession returned invalid port %q", trimmed)
 }

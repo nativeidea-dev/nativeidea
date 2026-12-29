@@ -250,6 +250,7 @@ func TestUpdateCheckThrottleAndNeverAutoOverwrites(t *testing.T) {
 	}
 	mgr := NewManager(t.TempDir(),
 		WithHTTPClient(server.Client()),
+		WithAllowedDownloadHosts(server.URL),
 		WithReleaseProvider(provider),
 		WithClock(func() time.Time { return now }),
 	)
@@ -324,6 +325,7 @@ func TestSourceSeparationPrecedenceAndIsolation(t *testing.T) {
 
 	mgr := NewManager(appData,
 		WithHTTPClient(server.Client()),
+		WithAllowedDownloadHosts(server.URL),
 		WithLookPath(func(name string) (string, error) {
 			switch name {
 			case "ruff":

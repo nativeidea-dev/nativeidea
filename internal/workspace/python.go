@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nativeidea-dev/nativeidea/internal/procutil"
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // PythonInterpreterKind classifies how a local Python interpreter was installed or created.
@@ -147,7 +148,9 @@ func DiscoverPythonInterpreters(opts PythonDiscoveryOptions) []PythonInterpreter
 	}
 	lookPath := opts.LookPath
 	if lookPath == nil {
-		lookPath = exec.LookPath
+		lookPath = func(name string) (string, error) {
+			return toolpath.LookPathIsolated(name, "")
+		}
 	}
 
 	var result []PythonInterpreter
@@ -156,7 +159,7 @@ func DiscoverPythonInterpreters(opts PythonDiscoveryOptions) []PythonInterpreter
 
 	addCandidate := func(path string, kind PythonInterpreterKind, customName string, projectLocal bool) {
 		path = strings.TrimSpace(path)
-		if path == "" {
+		if path == "" || (kind != PythonKindCustom && toolpath.IsThirdPartyIDEToolPath(path, "")) {
 			return
 		}
 		clean := filepath.Clean(path)

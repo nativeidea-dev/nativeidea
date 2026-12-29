@@ -4,11 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nativeidea-dev/nativeidea/internal/toolpath"
 )
 
 // RubyLSPServerChoices lists supported Ruby language server selection modes.
@@ -85,7 +86,7 @@ func DiscoverRubyInterpreters(customPath string) []RubyInterpreterCandidate {
 	seen := make(map[string]struct{})
 	add := func(path, source string) {
 		path = expandUserPath(strings.TrimSpace(path))
-		if path == "" || !isExecutableFile(path) {
+		if path == "" || !isExecutableFile(path) || toolpath.IsThirdPartyIDEToolPath(path, "") {
 			return
 		}
 		key := canonicalPathKey(path)
@@ -100,7 +101,7 @@ func DiscoverRubyInterpreters(customPath string) []RubyInterpreterCandidate {
 		add(custom, "custom")
 	}
 	rubyBin := exeName("ruby")
-	if path, err := exec.LookPath("ruby"); err == nil {
+	if path, err := toolpath.LookPathIsolated("ruby", ""); err == nil {
 		add(path, "path")
 	}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -195,7 +196,7 @@ func DiscoverRubyProjectTools(projectRoot, interpreterPath string, settings Ruby
 					return sibling, name
 				}
 			}
-			if path, err := exec.LookPath(name); err == nil {
+			if path, err := toolpath.LookPathIsolated(name, ""); err == nil {
 				return filepath.Clean(path), name
 			}
 		}

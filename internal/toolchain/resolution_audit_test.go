@@ -1012,7 +1012,7 @@ func TestVSIXPharNodeAndAliasUnpacking(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()))
+	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()), WithAllowedDownloadHosts(srv.URL))
 	checks := []struct {
 		id  string
 		url string
@@ -1124,6 +1124,7 @@ func TestArchiveSecurityZipSlipSymlinksAndConfinement(t *testing.T) {
 	}))
 	defer srv.Close()
 	mgr.httpClient = srv.Client()
+	WithAllowedDownloadHosts(srv.URL)(mgr)
 
 	for _, path := range []string{"/zip-slip.vsix", "/zip-symlink.vsix", "/tar-slip.tar.gz", "/tar-symlink.tar.gz"} {
 		_, err := mgr.Install(context.Background(), spec, ReleaseAsset{
@@ -1174,7 +1175,11 @@ done
 mkdir -p "$TOOLPATH"
 cat <<'EOF' > "$TOOLPATH/fsautocomplete"
 #!/bin/sh
-echo "0.88.3"
+if [ "$1" = "--version" ]; then
+  echo "0.88.3"
+  exit 0
+fi
+`+posixLSPHandshakeSnippet+`
 EOF
 chmod +x "$TOOLPATH/fsautocomplete"
 `)
@@ -1187,7 +1192,11 @@ done
 mkdir -p "$ROOT/bin"
 cat <<'EOF' > "$ROOT/bin/nil"
 #!/bin/sh
-echo "nil 0.1.0"
+if [ "$1" = "--version" ]; then
+  echo "nil 0.1.0"
+  exit 0
+fi
+`+posixLSPHandshakeSnippet+`
 EOF
 chmod +x "$ROOT/bin/nil"
 `)
@@ -1201,6 +1210,9 @@ if [ "$1" = "venv" ]; then
 if [ "$1" = "-m" ] && [ "$2" = "debugpy" ]; then
   echo "1.8.14"
   exit 0
+fi
+if [ "$1" = "-m" ] && [ "$2" = "debugpy.adapter" ]; then
+`+posixDAPHandshakeSnippet+`
 fi
 exit 0
 PY
@@ -1472,7 +1484,7 @@ func TestLauncherCommandInjectionRejectionAndSafeQuoting(t *testing.T) {
 		_, _ = w.Write(evilVSIX)
 	}))
 	defer srv.Close()
-	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()))
+	mgr := NewManager(t.TempDir(), WithHTTPClient(srv.Client()), WithAllowedDownloadHosts(srv.URL))
 	spec, _ := LookupSpec("java-debug")
 	if _, err := mgr.Install(context.Background(), spec, ReleaseAsset{Version: "1.0.0", URL: srv.URL + "/bad.vsix"}, nil); !errors.Is(err, ErrUnsafeArchiveEntry) {
 		t.Fatalf("Install with shell-injection JAR entry err = %v, want ErrUnsafeArchiveEntry", err)

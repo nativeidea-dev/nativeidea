@@ -397,10 +397,8 @@ func (w *workbench) lspSessionCustomizationFor(tree *projectTree, spec lsp.Serve
 		}
 		initOpts := map[string]any{"settings": cfg}
 		if spec.ID == "jdtls" {
-			if javaDebugSpec, ok := toolchain.LookupSpec("java-debug"); ok {
-				if bundleJar, found := w.toolchainManager().ManagedBundleJAR(javaDebugSpec); found {
-					initOpts["bundles"] = []string{bundleJar}
-				}
+			if bundleJar := w.cachedJavaDebugBundleJAR(); bundleJar != "" {
+				initOpts["bundles"] = []string{bundleJar}
 			}
 		}
 		mergeInit(initOpts)

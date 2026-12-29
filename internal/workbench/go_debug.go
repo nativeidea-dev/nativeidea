@@ -23,6 +23,7 @@ import (
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/godebug"
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
+	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
@@ -84,6 +85,7 @@ type goDebugSession struct {
 	missingAdapter    *core.Signal[*dapclient.MissingAdapterError]
 	cancel            context.CancelFunc
 	done              chan struct{}
+	onFinished        func()
 	root              string
 	frameRequest      uint64
 }
@@ -109,10 +111,13 @@ func (s *goDebugSession) markFinished() {
 	if s == nil {
 		return
 	}
-	s.finished.Store(true)
+	wasFinished := s.finished.Swap(true)
 	s.cmdPID.Store(0)
 	s.jvmPID.Store(0)
 	s.gracefulExiting.Store(false)
+	if !wasFinished && s.onFinished != nil {
+		s.onFinished()
+	}
 }
 
 func (s *goDebugSession) stopOrForceKill() {
@@ -354,6 +359,7 @@ func (w *workbench) handleDebugSessionTerminated(tree *projectTree) {
 		return
 	}
 	w.clearFieldWatchHints(tree, nil)
+	w.tryActivatePendingToolsAsync()
 	if !w.effectiveDebuggerGeneralPreferences(tree.root.Path).HideOnTermination {
 		return
 	}
@@ -753,14 +759,63 @@ func (w *workbench) launchGoDebugNow(tree *projectTree, config goRunConfig, repl
 		var pythonLaunchFn func(context.Context) error
 		var pythonBanner string
 		if isPythonConfig(config) {
-			client, pythonLaunchFn, pythonBanner, err = startPythonDebugClientFromPlan(ctx, pyPlan, root, breakpoints, grace)
-			if err != nil {
-				if ctx.Err() != nil {
-					finish(tr.ExecutionStopped())
-				} else {
-					finish(tr.DebugFailed(err.Error()))
+			var releaseDebugpy = func() {}
+			var managedDebugpyVer string
+			var pre preResolvedDebugpy
+			needsLocalAdapter := !pyPlan.remote || pyPlan.attach.Listen
+			if needsLocalAdapter && pyPlan.mgr != nil && pyPlan.err == nil && pyPlan.factory == nil {
+				w.tryActivatePendingToolInBackground("debugpy")
+				targetPy := pyPlan.launch.Python
+				if pyPlan.remote {
+					targetPy = pyPlan.attach.Python
 				}
+				// Atomically resolve + acquire following strict priority:
+				// Custom -> target Python with debugpy -> ProjectEnv -> SystemPATH -> IDE-managed.
+				resPy, resCmd, ver, src, relVer, found := resolveAndAcquireDebugpyLauncher(ctx, pyPlan, targetPy)
+				if found {
+					pre = preResolvedDebugpy{set: true, adapterPy: resPy, adapterCmd: resCmd}
+					if ver != "" && (src == toolchain.SourceIDEManaged || src == toolchain.SourceCustom) {
+						managedDebugpyVer = ver
+						localRelease := w.acquireActiveLocalTool("debugpy", "")
+						releaseDebugpy = func() {
+							relVer()
+							localRelease()
+						}
+					} else {
+						releaseDebugpy = relVer
+					}
+				} else {
+					relVer()
+					pre = preResolvedDebugpy{set: true, adapterPy: targetPy}
+				}
+			}
+			defer releaseDebugpy()
+			client, pythonLaunchFn, pythonBanner, err = startPythonDebugClientFromPlanWithAdapter(ctx, pyPlan, root, breakpoints, grace, pre)
+			if err != nil {
+				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+					finish(tr.ExecutionStopped())
+					return
+				}
+				if managedDebugpyVer != "" {
+					w.handleManagedToolStartFailure("debugpy", managedDebugpyVer, true)
+				}
+				finish(tr.DebugFailed(err.Error()))
 				return
+			}
+			if managedDebugpyVer != "" {
+				launchedVer := managedDebugpyVer
+				origLaunch := pythonLaunchFn
+				pythonLaunchFn = func(setupCtx context.Context) error {
+					launchErr := origLaunch(setupCtx)
+					if launchErr != nil {
+						if ctx.Err() == nil && !errors.Is(launchErr, context.Canceled) {
+							w.handleManagedToolStartFailure("debugpy", launchedVer, true)
+						}
+					} else if pyPlan.mgr != nil {
+						pyPlan.mgr.ConfirmVersionHealthy("debugpy", launchedVer)
+					}
+					return launchErr
+				}
 			}
 			defer client.Close()
 		} else if tree.remote != nil && config.TypeID != "go-remote" {

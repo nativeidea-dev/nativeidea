@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
@@ -57,6 +58,10 @@ type projectTree struct {
 	structure          *structureState
 	goService          *core.Signal[*goSession]
 	goLastErr          *core.Signal[string]
+	goSessionGen       *core.Signal[uint64]
+	goReadyGen         *core.Signal[uint64]
+	goSessionSeq       atomic.Uint64
+	goStartAttempts    atomic.Int64
 	goSDKVersion       *core.Signal[string]
 	pythonSDK          *core.Signal[workspace.PythonInterpreter]
 	pythonSDKRequest   uint64
@@ -67,6 +72,7 @@ type projectTree struct {
 	dotnetAutoRestored bool
 	swiftModel         *core.Signal[workspace.SwiftWorkspaceModel]
 	lsp                *projectLSP
+	toolSync           *projectToolSync
 	goRevision         uint64
 	problems           *goProblems
 	terminals          *projectTerminal
@@ -139,7 +145,7 @@ type projectTree struct {
 	runChooserAnchor   *core.Ref
 
 	lspMarkerCacheRev int
-	lspMarkerCache    map[lsp.MarkerRule]lspMarkerCacheEntry
+	lspMarkerCache    map[lspMarkerCacheKey]lspMarkerCacheEntry
 
 	jvmLayout        *core.Signal[workspace.JVMProjectLayout]
 	jvmLayoutRequest uint64
@@ -148,6 +154,11 @@ type projectTree struct {
 	jvmVersions      map[string]int
 	jvmBatchRunning  bool
 	jvmRev           *core.Signal[int]
+}
+
+type lspMarkerCacheKey struct {
+	dir  string
+	rule lsp.MarkerRule
 }
 
 type lspMarkerCacheEntry struct {
@@ -239,24 +250,26 @@ func (t *projectTree) hasGoFiles() bool {
 	return val
 }
 
-func (t *projectTree) matchLSPActivationMarkers(projectRoot string, markers []lsp.MarkerRule) (string, bool) {
-	if t == nil || projectRoot == "" || len(markers) == 0 {
+func (t *projectTree) matchLSPActivationMarkers(dir string, markers []lsp.MarkerRule) (string, bool) {
+	if t == nil || dir == "" || len(markers) == 0 {
 		return "", false
 	}
+	cleanDir := filepath.Clean(dir)
 	rev := t.revision.GetUntracked()
 	if t.lspMarkerCache == nil || t.lspMarkerCacheRev != rev {
-		t.lspMarkerCache = make(map[lsp.MarkerRule]lspMarkerCacheEntry, 16)
+		t.lspMarkerCache = make(map[lspMarkerCacheKey]lspMarkerCacheEntry, 16)
 		t.lspMarkerCacheRev = rev
 	}
 	for _, rule := range markers {
-		if entry, ok := t.lspMarkerCache[rule]; ok {
+		key := lspMarkerCacheKey{dir: cleanDir, rule: rule}
+		if entry, ok := t.lspMarkerCache[key]; ok {
 			if entry.matched {
 				return entry.reason, true
 			}
 			continue
 		}
-		reason, matched := lsp.MatchActivationMarker(projectRoot, rule)
-		t.lspMarkerCache[rule] = lspMarkerCacheEntry{reason: reason, matched: matched}
+		reason, matched := lsp.MatchActivationMarker(cleanDir, rule)
+		t.lspMarkerCache[key] = lspMarkerCacheEntry{reason: reason, matched: matched}
 		if matched {
 			return reason, true
 		}
@@ -331,6 +344,8 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		duplicates:    newProjectDuplicates(w.cx),
 		structure:     &structureState{}, writing: make(map[string]chan struct{}), goService: core.NewSignal(w.cx, (*goSession)(nil)),
 		goLastErr:    core.NewSignal(w.cx, ""),
+		goSessionGen: core.NewSignal(w.cx, uint64(0)),
+		goReadyGen:   core.NewSignal(w.cx, uint64(0)),
 		dartService:  core.NewSignal(w.cx, (*dartSession)(nil)),
 		dotnetModel:  core.NewSignalFunc(w.cx, workspace.DotnetWorkspaceModel{}, nil),
 		swiftModel:   core.NewSignalFunc(w.cx, workspace.SwiftWorkspaceModel{}, nil),
