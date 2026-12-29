@@ -2306,3 +2306,252 @@ func TestTwentyOneFiveRescans(t *testing.T) {
 		}
 	})
 }
+
+// TestTwentyOneConcurrentClose verifies Round-21 P2-E on Windows:
+// Overlapping ProcessTree.Close() calls MUST wait until the first Close()
+// finishes closing handles and draining background WaitGroups, return the exact
+// same error (review-EIO), invoke CloseHandle exactly once per handle, and
+// return the same error on subsequent sequential Close() calls without closing
+// again. Also verifies combined P2-1 + P2-E behavior with a borrowed in-flight
+// async Win32 syscall and panic-safety on waiters.
+func TestTwentyOneConcurrentClose(t *testing.T) {
+	t.Run("overlapping-root-close-eio", func(t *testing.T) {
+		restoreWinHooks(t)
+		const (
+			rootPID = 66001
+			rootH   = syscall.Handle(0x6601)
+		)
+		errReviewEIO := errors.New("review-EIO")
+
+		var (
+			closeCalls    atomic.Int32
+			closeFinished atomic.Bool
+			closeEntered  = make(chan struct{})
+			releaseClose  = make(chan struct{})
+		)
+		winCloseHandleFn = func(h syscall.Handle) error {
+			if h != rootH {
+				return nil
+			}
+			closeCalls.Add(1)
+			select {
+			case <-closeEntered:
+			default:
+				close(closeEntered)
+			}
+			<-releaseClose
+			time.Sleep(20 * time.Millisecond)
+			closeFinished.Store(true)
+			return errReviewEIO
+		}
+
+		pt := &ProcessTree{
+			pid:                rootPID,
+			rootHandle:         rootH,
+			rootCreateTime:     syscall.Filetime{LowDateTime: 10, HighDateTime: 1},
+			hasRootCT:          true,
+			descHandles:        make(map[int]windowsPinnedProc),
+			branchGaps:         make(map[int]windowsBranchGap),
+			exitedParents:      make(map[int]windowsParentLifetime),
+			unresolvedChildren: make(map[int]error),
+		}
+
+		errCh1 := make(chan error, 1)
+		errCh2 := make(chan error, 1)
+
+		go func() { errCh1 <- pt.Close() }()
+		select {
+		case <-closeEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("first Close() never entered winCloseHandleFn")
+		}
+		go func() { errCh2 <- pt.Close() }()
+
+		// Neither overlapping Close() may return early before root handle close completes.
+		select {
+		case err := <-errCh1:
+			t.Fatalf("first Close() returned early (%v) before releaseClose", err)
+		case err := <-errCh2:
+			t.Fatalf("P2-E violated: second overlapping Close() returned early (%v) before first Close() completed", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		if closeFinished.Load() {
+			t.Fatal("root handle close finished before releaseClose")
+		}
+
+		close(releaseClose)
+
+		err1 := <-errCh1
+		if !closeFinished.Load() {
+			t.Fatal("first Close() returned before root handle close finished")
+		}
+		err2 := <-errCh2
+		if !closeFinished.Load() {
+			t.Fatal("second Close() returned before root handle close finished")
+		}
+		if !errors.Is(err1, errReviewEIO) || !errors.Is(err2, errReviewEIO) || err1 != err2 {
+			t.Fatalf("P2-E violated: err1=%v err2=%v, want both identical review-EIO", err1, err2)
+		}
+		if got := closeCalls.Load(); got != 1 {
+			t.Fatalf("P2-E violated: CloseHandle invoked %d times, want exactly 1", got)
+		}
+
+		// Third sequential Close() after completion returns the same error without closing again.
+		err3 := pt.Close()
+		if !errors.Is(err3, errReviewEIO) || err3 != err1 {
+			t.Fatalf("third sequential Close() = %v, want %v", err3, err1)
+		}
+		if got := closeCalls.Load(); got != 1 {
+			t.Fatalf("CloseHandle invoked %d times after 3rd Close(), want exactly 1", got)
+		}
+		waitWindowsBackgroundForTest()
+	})
+
+	t.Run("overlapping-close-with-borrowed-async-handle", func(t *testing.T) {
+		restoreWinHooks(t)
+		const (
+			budget   = 16 * time.Millisecond
+			blockDur = 70 * time.Millisecond
+			rootPID  = 66002
+			rootH    = syscall.Handle(0x6602)
+		)
+		errReviewEIO := errors.New("review-EIO")
+		rootCT := syscall.Filetime{LowDateTime: 10, HighDateTime: 1}
+
+		var (
+			inUse         atomic.Int32
+			premature     atomic.Bool
+			closeCalls    atomic.Int32
+			closeFinished atomic.Bool
+			waitEntered   = make(chan struct{}, 1)
+		)
+		winTakeToolhelpFn = func(time.Time) (map[int][]int, error) { return map[int][]int{}, nil }
+		winGetProcessTimesFn = func(_ syscall.Handle, ct, et, kt, ut *syscall.Filetime) error {
+			*ct = rootCT
+			return nil
+		}
+		winWaitForSingleObjFn = func(h syscall.Handle, _ uint32) (uint32, error) {
+			if h == rootH {
+				inUse.Add(1)
+				defer inUse.Add(-1)
+				select {
+				case waitEntered <- struct{}{}:
+				default:
+				}
+				time.Sleep(blockDur)
+			}
+			return waitTimeout, nil
+		}
+		winCloseHandleFn = func(h syscall.Handle) error {
+			if h != rootH {
+				return nil
+			}
+			if inUse.Load() > 0 {
+				premature.Store(true)
+			}
+			closeCalls.Add(1)
+			closeFinished.Store(true)
+			return errReviewEIO
+		}
+
+		pt := &ProcessTree{
+			pid:                rootPID,
+			rootHandle:         rootH,
+			rootCreateTime:     rootCT,
+			hasRootCT:          true,
+			descHandles:        make(map[int]windowsPinnedProc),
+			branchGaps:         make(map[int]windowsBranchGap),
+			exitedParents:      make(map[int]windowsParentLifetime),
+			unresolvedChildren: make(map[int]error),
+		}
+
+		if st := pt.AliveStatusBounded(budget); st != ProcessUnknown {
+			t.Fatalf("got %v, want ProcessUnknown", st)
+		}
+		<-waitEntered
+
+		// Overlap two Close() calls while timed-out async WaitForSingleObject still borrows rootH.
+		errCh1 := make(chan error, 1)
+		errCh2 := make(chan error, 1)
+		go func() { errCh1 <- pt.Close() }()
+		go func() { errCh2 <- pt.Close() }()
+
+		err1 := <-errCh1
+		if !closeFinished.Load() {
+			t.Fatal("first Close() returned before borrowed async handle close finished")
+		}
+		err2 := <-errCh2
+		if !closeFinished.Load() {
+			t.Fatal("second Close() returned before borrowed async handle close finished")
+		}
+		if premature.Load() {
+			t.Fatal("P2-1 violated: rootH was closed while async WaitForSingleObject was still using it")
+		}
+		if !errors.Is(err1, errReviewEIO) || !errors.Is(err2, errReviewEIO) || err1 != err2 {
+			t.Fatalf("P2-E violated: err1=%v err2=%v, want both identical review-EIO", err1, err2)
+		}
+		if got := closeCalls.Load(); got != 1 {
+			t.Fatalf("CloseHandle invoked %d times, want exactly 1", got)
+		}
+
+		err3 := pt.Close()
+		if !errors.Is(err3, errReviewEIO) || err3 != err1 {
+			t.Fatalf("third sequential Close() = %v, want %v", err3, err1)
+		}
+		if got := closeCalls.Load(); got != 1 {
+			t.Fatalf("CloseHandle invoked %d times after 3rd Close(), want exactly 1", got)
+		}
+		waitWindowsBackgroundForTest()
+	})
+
+	t.Run("panic-unblocks-concurrent-waiter", func(t *testing.T) {
+		restoreWinHooks(t)
+		const (
+			rootPID = 66003
+			rootH   = syscall.Handle(0x6603)
+		)
+		closeEntered := make(chan struct{})
+		releasePanic := make(chan struct{})
+		winCloseHandleFn = func(h syscall.Handle) error {
+			if h == rootH {
+				close(closeEntered)
+				<-releasePanic
+				panic("simulated CloseHandle panic")
+			}
+			return nil
+		}
+
+		pt := &ProcessTree{
+			pid:                rootPID,
+			rootHandle:         rootH,
+			rootCreateTime:     syscall.Filetime{LowDateTime: 10, HighDateTime: 1},
+			hasRootCT:          true,
+			descHandles:        make(map[int]windowsPinnedProc),
+			branchGaps:         make(map[int]windowsBranchGap),
+			exitedParents:      make(map[int]windowsParentLifetime),
+			unresolvedChildren: make(map[int]error),
+		}
+
+		panicCh := make(chan any, 1)
+		go func() {
+			defer func() { panicCh <- recover() }()
+			_ = pt.Close()
+		}()
+		<-closeEntered
+
+		waiterCh := make(chan error, 1)
+		go func() { waiterCh <- pt.Close() }()
+		time.Sleep(15 * time.Millisecond)
+		close(releasePanic)
+
+		if r := <-panicCh; r == nil {
+			t.Fatal("expected panic from first Close()")
+		}
+		select {
+		case <-waiterCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("P2-E violated: concurrent Close() waiter deadlocked after panic in first Close()")
+		}
+		waitWindowsBackgroundForTest()
+	})
+}

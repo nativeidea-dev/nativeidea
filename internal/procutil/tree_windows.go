@@ -358,6 +358,7 @@ type ProcessTree struct {
 	handleMu                sync.RWMutex
 	mu                      sync.Mutex
 	closed                  bool
+	closeCoord              closeState // P2-E: broadcasts Close() completion and error to concurrent/subsequent callers
 	pid                     int
 	rootHandle              syscall.Handle
 	rootCreateTime          syscall.Filetime
@@ -3352,15 +3353,17 @@ func (pt *ProcessTree) Alive() bool {
 
 // Close acquires handleMu.Lock() (waiting for any in-flight Win32 handle calls
 // to finish!), releases tree-owned refcounted handles with last-user ownership,
-// waits for any timed-out background ops/closes, and returns any saved
-// post-timeout background close errors (P1-4, P2-1, P2-5, P2-2).
+// waits for any timed-out background ops/closes, and broadcasts completion and
+// the combined close error to any concurrent or subsequent Close() callers
+// (P1-4, P2-1, P2-5, P2-2, P2-E).
 func (pt *ProcessTree) Close() error {
 	if pt == nil {
 		return nil
 	}
 	var (
-		alreadyClosed bool
-		stolen        []*windowsOwnedHandle
+		closeDone chan struct{}
+		isFirst   bool
+		stolen    []*windowsOwnedHandle
 	)
 	func() {
 		pt.handleMu.Lock()
@@ -3368,10 +3371,14 @@ func (pt *ProcessTree) Close() error {
 		pt.mu.Lock()
 		defer pt.mu.Unlock()
 		if pt.closed {
-			alreadyClosed = true
+			closeDone = pt.closeCoord.done
 			return
 		}
 		pt.closed = true
+		closeDone, isFirst = pt.closeCoord.beginLocked()
+		if !isFirst {
+			return
+		}
 		if pt.job != 0 {
 			stolen = append(stolen, pt.ownedForRawLocked(pt.job, nil))
 			pt.job = 0
@@ -3388,27 +3395,33 @@ func (pt *ProcessTree) Close() error {
 		pt.descHandles = nil
 		pt.rawOwned = nil
 	}()
-	if alreadyClosed {
+	if !isFirst {
+		err := pt.closeCoord.wait(closeDone)
 		pt.bgOpWG.Wait()
 		pt.bgCloseWG.Wait()
-		return pt.drainBgCloseErrs()
+		if lateErr := pt.drainBgCloseErrs(); lateErr != nil {
+			return errors.Join(err, lateErr)
+		}
+		return err
 	}
 
-	// P2-1: Release owner refs on stolen handles; any handle still borrowed by a
-	// timed-out async Win32 syscall stays open until that async goroutine (last
-	// user!) finishes its syscall and closes it inside pt.bgOpWG!
-	var errs []error
-	if err := pt.releaseOwnedHandlesBounded(stolen, time.Time{}); err != nil {
-		errs = append(errs, err)
-	}
-	// Wait OUTSIDE handleMu.Lock() for all in-flight async ops and offloaded
-	// closes to finish (zero UAF, zero deadlock, and all async close errors collected!).
-	pt.bgOpWG.Wait()
-	pt.bgCloseWG.Wait()
-	if bgErr := pt.drainBgCloseErrs(); bgErr != nil {
-		errs = append(errs, bgErr)
-	}
-	return errors.Join(errs...)
+	return pt.closeCoord.complete(closeDone, func() error {
+		// P2-1: Release owner refs on stolen handles; any handle still borrowed by a
+		// timed-out async Win32 syscall stays open until that async goroutine (last
+		// user!) finishes its syscall and closes it inside pt.bgOpWG!
+		var errs []error
+		if err := pt.releaseOwnedHandlesBounded(stolen, time.Time{}); err != nil {
+			errs = append(errs, err)
+		}
+		// Wait OUTSIDE handleMu.Lock() for all in-flight async ops and offloaded
+		// closes to finish (zero UAF, zero deadlock, and all async close errors collected!).
+		pt.bgOpWG.Wait()
+		pt.bgCloseWG.Wait()
+		if bgErr := pt.drainBgCloseErrs(); bgErr != nil {
+			errs = append(errs, bgErr)
+		}
+		return errors.Join(errs...)
+	})
 }
 
 func taskkillTreeBounded(pid int, timeout time.Duration) error {
