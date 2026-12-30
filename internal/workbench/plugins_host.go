@@ -329,6 +329,19 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 	// Sync project-scoped plugins whenever project or its trust state changes.
 	cx.Effect(func() {
 		tree := w.project.Get()
+		if ph.database != nil {
+			var curRoot string
+			var curTrusted bool
+			if tree != nil && tree.root != nil {
+				curRoot = tree.root.Path
+				curTrusted = tree.trusted.Get()
+			}
+			if curRoot != ph.database.lastProjectRoot || !curTrusted || curTrusted != ph.database.lastProjectTrusted {
+				ph.database.clearPendingEventsAndRoutes()
+			}
+			ph.database.lastProjectRoot = curRoot
+			ph.database.lastProjectTrusted = curTrusted
+		}
 		if ph.manager == nil {
 			ph.notifyWorkspaceProjectChanged(tree)
 			return

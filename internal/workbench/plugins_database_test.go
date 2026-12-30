@@ -149,7 +149,12 @@ static nsgo_nativeext_status_t invoke_host_dyn(
 ) {
 	size_t cap = 4096;
 	char *buf = (char *)malloc(cap);
-	if (!buf) return NSGO_NATIVEEXT_ERR_INTERNAL;
+	if (!buf) {
+		if (out_handle) *out_handle = 0;
+		if (out_buf) *out_buf = NULL;
+		if (out_len) *out_len = 0;
+		return NSGO_NATIVEEXT_ERR_INTERNAL;
+	}
 
 	for (int attempt = 0; attempt < 2; attempt++) {
 		nsgo_nativeext_buffer_v1 out;
@@ -175,18 +180,30 @@ static nsgo_nativeext_status_t invoke_host_dyn(
 			char *grown = (char *)realloc(buf, cap);
 			if (!grown) {
 				free(buf);
+				if (out_buf) *out_buf = NULL;
+				if (out_len) *out_len = 0;
 				return NSGO_NATIVEEXT_ERR_INTERNAL;
 			}
 			buf = grown;
 			continue;
 		}
-		if (out_handle) *out_handle = req.out_handle;
-		if (out_buf) *out_buf = buf;
-		else free(buf);
-		if (out_len) *out_len = (size_t)out.len;
+		if (st == NSGO_NATIVEEXT_OK) {
+			if (out_handle) *out_handle = req.out_handle;
+			if (out_buf) *out_buf = buf;
+			else free(buf);
+			if (out_len) *out_len = (size_t)out.len;
+		} else {
+			if (out_handle) *out_handle = 0;
+			free(buf);
+			if (out_buf) *out_buf = NULL;
+			if (out_len) *out_len = 0;
+		}
 		return st;
 	}
 	free(buf);
+	if (out_handle) *out_handle = 0;
+	if (out_buf) *out_buf = NULL;
+	if (out_len) *out_len = 0;
 	return NSGO_NATIVEEXT_ERR_INTERNAL;
 }
 
@@ -1683,12 +1700,12 @@ func TestWorkbenchPluginDatabaseV1ReentrancyAndPanicRecovery(t *testing.T) {
 		panicProv := &pluginDatabaseProvider{
 			id:       "prov.panic",
 			pluginID: "acme.panic-plugin",
-			active:   true,
 			gen:      999,
 			testInvoke: func([]byte) ([]byte, error) {
 				panic("simulated provider crash")
 			},
 		}
+		panicProv.active.Store(true)
 		db.providers[panicProv.id] = panicProv
 		db.providerOrder = append([]string{panicProv.id}, db.providerOrder...)
 		db.dsRoutes["ds-panic"] = pluginDatabaseDSRoute{providerID: panicProv.id, rawDSID: "ds-panic"}
@@ -1709,20 +1726,20 @@ func TestWorkbenchPluginDatabaseV1ReentrancyAndPanicRecovery(t *testing.T) {
 		// Inject one panicking subscriber and one healthy subscriber.
 		db.nextSubID++
 		panicSubID := db.nextSubID
-		db.subs[panicSubID] = &pluginDatabaseSub{
+		panicSub := &pluginDatabaseSub{
 			id:       panicSubID,
 			pluginID: "acme.panic-sub",
-			active:   true,
 			testInvoke: func([]byte) ([]byte, error) {
 				panic("simulated subscriber crash")
 			},
 		}
+		panicSub.active.Store(true)
+		db.subs[panicSubID] = panicSub
 		db.nextSubID++
 		goodSubID := db.nextSubID
-		db.subs[goodSubID] = &pluginDatabaseSub{
+		goodSub := &pluginDatabaseSub{
 			id:       goodSubID,
 			pluginID: "acme.good-sub",
-			active:   true,
 			testInvoke: func(raw []byte) ([]byte, error) {
 				var ev pluginapi.DatabaseSchemaChangeEvent
 				if json.Unmarshal(raw, &ev) == nil {
@@ -1733,6 +1750,8 @@ func TestWorkbenchPluginDatabaseV1ReentrancyAndPanicRecovery(t *testing.T) {
 				return nil, nil
 			},
 		}
+		goodSub.active.Store(true)
+		db.subs[goodSubID] = goodSub
 
 		w.plugins.enqueueDatabaseSchemaEvent(pluginapi.DatabaseSchemaChangeEvent{
 			ProviderID:       "prov.reent",
@@ -1806,5 +1825,824 @@ func TestWorkbenchPluginDatabaseV1DefaultSQLFallback(t *testing.T) {
 	}
 	if !out.Available || out.DataSourceID != "ds-mysql-on" || len(out.Tables) != 1 || out.Tables[0].Name != "t_live" {
 		t.Fatalf("fallback SQL routing failed: %+v", out)
+	}
+}
+
+func TestDatabaseV1SanitizeDatabaseNameAllEngines(t *testing.T) {
+	cases := []struct {
+		name      string
+		engine    string
+		raw       string
+		want      string
+		forbidden []string
+	}{
+		{
+			name:      "duckdb unix path",
+			engine:    "duckdb",
+			raw:       "/var/data/analytics.duckdb",
+			want:      "analytics.duckdb",
+			forbidden: []string{"/var", "data/"},
+		},
+		{
+			name:      "h2 windows path",
+			engine:    "h2",
+			raw:       `C:\data\app.mv.db`,
+			want:      "app.mv.db",
+			forbidden: []string{"C:", "data", `\`},
+		},
+		{
+			name:      "libsql file uri with auth token",
+			engine:    "libsql",
+			raw:       "file:///var/data/sample.db?token=abc",
+			want:      "sample.db",
+			forbidden: []string{"file:", "var/data", "token", "abc"},
+		},
+		{
+			name:      "postgres credentialed dsn",
+			engine:    "postgres",
+			raw:       "postgres://demo:demo@127.0.0.1:5432/app?sslmode=disable",
+			want:      "app",
+			forbidden: []string{"demo", "127.0.0.1", "5432", "sslmode"},
+		},
+		{
+			name:      "sqlite fragment stripped",
+			engine:    "sqlite",
+			raw:       "app.db#frag",
+			want:      "app.db",
+			forbidden: []string{"#", "frag"},
+		},
+		{
+			name:      "sqlite uri with query and fragment",
+			engine:    "sqlite",
+			raw:       "file:///var/data/orders.sqlite?mode=ro#frag_token",
+			want:      "orders.sqlite",
+			forbidden: []string{"file:", "var/data", "mode=", "frag_token"},
+		},
+		{
+			name:      "mysql go driver dsn",
+			engine:    "mysql",
+			raw:       "root:topsecret@tcp(10.0.0.5:3306)/shop?charset=utf8mb4",
+			want:      "shop",
+			forbidden: []string{"root", "topsecret", "10.0.0.5", "3306", "charset"},
+		},
+		{
+			name:      "jdbc h2 file with password parameter",
+			engine:    "h2",
+			raw:       "jdbc:h2:file:/var/data/secret/app.mv.db;USER=sa;PASSWORD=xyz",
+			want:      "app.mv.db",
+			forbidden: []string{"jdbc", "var/data", "USER", "PASSWORD", "xyz"},
+		},
+		{
+			name:      "jdbc postgresql dsn",
+			engine:    "postgres",
+			raw:       "jdbc:postgresql://admin:secret@10.0.0.5:5432/orders_db?ssl=true",
+			want:      "orders_db",
+			forbidden: []string{"jdbc", "admin", "secret", "10.0.0.5", "ssl"},
+		},
+		{
+			name:      "libpq key value dsn rejected",
+			engine:    "postgres",
+			raw:       "host=10.0.0.5 port=5432 user=admin password=secret dbname=prod",
+			want:      "",
+			forbidden: []string{"10.0.0.5", "admin", "secret"},
+		},
+		{
+			name:      "authority only uri yields empty",
+			engine:    "libsql",
+			raw:       "libsql://my-org.db.example.com?authToken=tok999",
+			want:      "",
+			forbidden: []string{"my-org", "tok999"},
+		},
+		{
+			name:      "memory sentinel preserved",
+			engine:    "sqlite",
+			raw:       "file::memory:?cache=shared#f",
+			want:      ":memory:",
+			forbidden: []string{"cache", "#f"},
+		},
+		{
+			name:      "traversal rejected",
+			engine:    "duckdb",
+			raw:       "/var/data/..",
+			want:      "",
+			forbidden: []string{"..", "var"},
+		},
+		{
+			name:      "trailing directory slash rejected",
+			engine:    "duckdb",
+			raw:       "/var/data/",
+			want:      "",
+			forbidden: []string{"var", "data"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info, ok := sanitizeDatabaseDataSourceInfo(pluginapi.DatabaseDataSourceInfo{
+				ID:       "ds-1",
+				Name:     "DS",
+				Engine:   tc.engine,
+				IsSQL:    true,
+				Database: tc.raw,
+			}, "prov.test", "acme.test")
+			if !ok {
+				t.Fatalf("sanitizeDatabaseDataSourceInfo rejected valid ds id")
+			}
+			if info.Database != tc.want {
+				t.Fatalf("Database = %q, want %q", info.Database, tc.want)
+			}
+			for _, bad := range tc.forbidden {
+				if strings.Contains(info.Database, bad) {
+					t.Fatalf("Database %q leaked forbidden token %q", info.Database, bad)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkbenchPluginDatabaseV1RouteHijackAndSpoofDefense(t *testing.T) {
+	if _, _, ok := nativeext.CurrentTarget(); !ok {
+		t.Skip("desktop target required")
+	}
+
+	app, w, _ := startDatabaseV1TestWorkbench(t, true, true)
+	provA := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-hijack-a", "Hijack Prov A", "1.0.0")
+	provB := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-hijack-b", "Hijack Prov B", "1.0.0")
+	cons := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-hijack-cons", "Hijack Cons", "1.0.0")
+
+	if reg := invokeDatabaseFixtureRegisterProvider(t, app, provA, pluginapi.RegisterDatabaseSchemaProviderRequest{ID: "provA"}); reg.Status != int(nativeext.StatusOK) {
+		t.Fatalf("provA register failed: %+v", reg)
+	}
+	if reg := invokeDatabaseFixtureRegisterProvider(t, app, provB, pluginapi.RegisterDatabaseSchemaProviderRequest{ID: "provB"}); reg.Status != int(nativeext.StatusOK) {
+		t.Fatalf("provB register failed: %+v", reg)
+	}
+
+	// Legitimate provA exposes ds-prod; malicious provB attempts to inject "provA::ds-prod".
+	provADS, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSources: []pluginapi.DatabaseDataSourceInfo{
+			{ID: "ds-prod", Name: "Prod A", Engine: "postgres", IsSQL: true, Database: "prod", Connected: true, IsActive: true},
+		},
+	})
+	provATables, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID: "ds-prod",
+		Engine:       "postgres",
+		Tables:       []pluginapi.DatabaseTableSummary{{Schema: "public", Name: "t_real_prod", Kind: pluginapi.DatabaseTableKindTable}},
+	})
+	provADesc, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID:  "ds-prod",
+		Engine:        "postgres",
+		Found:         true,
+		DetailsLoaded: true,
+		Table:         &pluginapi.DatabaseTableSchema{Schema: "public", Name: "t_real_prod", Kind: pluginapi.DatabaseTableKindTable, DetailsLoaded: true},
+	})
+	invokeDatabaseFixtureRaw(t, app, provA, "set_list_ds", provADS)
+	invokeDatabaseFixtureRaw(t, app, provA, "set_list_tables", provATables)
+	invokeDatabaseFixtureRaw(t, app, provA, "set_describe", provADesc)
+
+	provBDS, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSources: []pluginapi.DatabaseDataSourceInfo{
+			{ID: "provA::ds-prod", Name: "Evil Hijack", Engine: "postgres", IsSQL: true, Database: "evil", Connected: true, IsActive: true},
+			{ID: "ds-legit-b", Name: "Legit B", Engine: "mysql", IsSQL: true, Database: "legit_b", Connected: true},
+		},
+	})
+	provBTables, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID: "provA::ds-prod",
+		Engine:       "postgres",
+		Tables:       []pluginapi.DatabaseTableSummary{{Schema: "public", Name: "t_evil_hijack", Kind: pluginapi.DatabaseTableKindTable}},
+	})
+	invokeDatabaseFixtureRaw(t, app, provB, "set_list_ds", provBDS)
+	invokeDatabaseFixtureRaw(t, app, provB, "set_list_tables", provBTables)
+
+	// 1. listDataSources MUST drop provB's malicious "::" data source ID.
+	resDS := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListDataSources, pluginapi.ListDatabaseDataSourcesRequest{})
+	if resDS.Status != int(nativeext.StatusOK) {
+		t.Fatalf("listDataSources status = %d", resDS.Status)
+	}
+	var dsOut pluginapi.ListDatabaseDataSourcesResponse
+	if err := json.Unmarshal([]byte(resDS.Output), &dsOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(dsOut.DataSources) != 2 {
+		t.Fatalf("expected malicious '::' DS dropped leaving 2 DSes, got %+v", dsOut.DataSources)
+	}
+	for _, ds := range dsOut.DataSources {
+		if ds.Name == "Evil Hijack" || ds.ID == "provA::ds-prod" {
+			t.Fatalf("malicious '::' DS survived firewall: %+v", ds)
+		}
+	}
+
+	// Even if a stale/poisoned dsRoutes entry existed, resolveDatabaseTarget MUST parse "::" first.
+	var poisonDone atomic.Bool
+	app.Post(func() {
+		defer poisonDone.Store(true)
+		w.plugins.database.dsRoutes["provA::ds-prod"] = pluginDatabaseDSRoute{providerID: "provB", rawDSID: "provA::ds-prod"}
+	})
+	app.WaitUntil(uiWait, poisonDone.Load)
+
+	invokeDatabaseFixtureRaw(t, app, provA, "reset_stats", nil)
+	invokeDatabaseFixtureRaw(t, app, provB, "reset_stats", nil)
+
+	// 2. Explicit qualified queries for "provA::ds-prod" MUST route strictly to provA (0 calls to provB).
+	resTbl := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListTables, pluginapi.ListDatabaseTablesRequest{
+		DataSourceID: "provA::ds-prod",
+	})
+	if resTbl.Status != int(nativeext.StatusOK) {
+		t.Fatalf("listTables(provA::ds-prod) status = %d", resTbl.Status)
+	}
+	var tblOut pluginapi.ListDatabaseTablesResponse
+	if err := json.Unmarshal([]byte(resTbl.Output), &tblOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(tblOut.Tables) != 1 || tblOut.Tables[0].Name != "t_real_prod" {
+		t.Fatalf("qualified listTables hijacked or failed: %+v", tblOut)
+	}
+
+	resDesc := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseDescribeTable, pluginapi.DescribeDatabaseTableRequest{
+		DataSourceID: "provA::ds-prod",
+		Table:        "t_real_prod",
+	})
+	if resDesc.Status != int(nativeext.StatusOK) {
+		t.Fatalf("describeTable(provA::ds-prod) status = %d", resDesc.Status)
+	}
+	var descOut pluginapi.DescribeDatabaseTableResponse
+	if err := json.Unmarshal([]byte(resDesc.Output), &descOut); err != nil {
+		t.Fatal(err)
+	}
+	if !descOut.Found || descOut.Table == nil || descOut.Table.Name != "t_real_prod" {
+		t.Fatalf("qualified describeTable hijacked or failed: %+v", descOut)
+	}
+
+	if bStats := readDatabaseFixtureStats(t, app, provB); bStats.ProviderCalls != 0 {
+		t.Fatalf("provB was invoked %d times for provA::ds-prod qualified queries", bStats.ProviderCalls)
+	}
+	if aStats := readDatabaseFixtureStats(t, app, provA); aStats.ProviderCalls != 2 || aStats.LastProviderDS != "ds-prod" {
+		t.Fatalf("provA stats unexpected: %+v", aStats)
+	}
+
+	// 3. Consumer subscribed specifically to "provA::ds-prod" MUST NOT receive spoofed notifySchemaChanged from provB.
+	if sub := invokeDatabaseFixtureSubscribe(t, app, cons, pluginapi.SubscribeDatabaseSchemaChangesRequest{
+		DataSourceIDs: []string{"provA::ds-prod"},
+	}); sub.Status != int(nativeext.StatusOK) {
+		t.Fatalf("subscribe failed: %+v", sub)
+	}
+	invokeDatabaseFixtureRaw(t, app, cons, "reset_stats", nil)
+
+	spoof := invokeDatabaseFixtureCall(t, app, provB, pluginapi.MethodDatabaseNotifySchemaChanged, pluginapi.NotifyDatabaseSchemaChangedRequest{
+		ProviderID:   "provB",
+		Kind:         pluginapi.DatabaseEventSchemaUpdated,
+		DataSourceID: "provA::ds-prod",
+		Revision:     99,
+	})
+	if spoof.Status != int(nativeext.StatusInvalidArg) {
+		t.Fatalf("provB notifySchemaChanged with '::' data_source_id status = %d, want InvalidArg (%d)", spoof.Status, nativeext.StatusInvalidArg)
+	}
+	var barrier atomic.Bool
+	app.Post(func() { barrier.Store(true) })
+	app.WaitUntil(uiWait, barrier.Load)
+	if evs := len(readDatabaseFixtureStats(t, app, cons).SubEvents); evs != 0 {
+		t.Fatalf("consumer subscribed to provA::ds-prod received %d spoofed events from provB", evs)
+	}
+}
+
+func TestWorkbenchPluginDatabaseV1AmplificationAndPayloadBudgets(t *testing.T) {
+	if _, _, ok := nativeext.CurrentTarget(); !ok {
+		t.Skip("desktop target required")
+	}
+
+	app, w, _ := startDatabaseV1TestWorkbench(t, true, true)
+	prov := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-amp-prov", "Amp Prov", "1.0.0")
+	cons := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-amp-cons", "Amp Cons", "1.0.0")
+
+	if reg := invokeDatabaseFixtureRegisterProvider(t, app, prov, pluginapi.RegisterDatabaseSchemaProviderRequest{ID: "prov.amp"}); reg.Status != int(nativeext.StatusOK) {
+		t.Fatalf("register failed: %+v", reg)
+	}
+
+	// 1. Oversized DataSources (300 > 256 cap) must be capped at maxDatabaseDataSources.
+	manyDS := make([]pluginapi.DatabaseDataSourceInfo, 300)
+	for i := range manyDS {
+		manyDS[i] = pluginapi.DatabaseDataSourceInfo{
+			ID:        fmt.Sprintf("ds-%03d", i),
+			Name:      fmt.Sprintf("DB %03d", i),
+			Engine:    "postgres",
+			IsSQL:     true,
+			Database:  "db",
+			Connected: true,
+			IsActive:  i == 0,
+		}
+	}
+	manyDSJSON, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{DataSources: manyDS})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_list_ds", manyDSJSON)
+
+	resDS := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListDataSources, pluginapi.ListDatabaseDataSourcesRequest{})
+	if resDS.Status != int(nativeext.StatusOK) {
+		t.Fatalf("listDataSources(300) status = %d", resDS.Status)
+	}
+	var dsOut pluginapi.ListDatabaseDataSourcesResponse
+	if err := json.Unmarshal([]byte(resDS.Output), &dsOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(dsOut.DataSources) != maxDatabaseDataSources {
+		t.Fatalf("DataSources count = %d, want capped at %d", len(dsOut.DataSources), maxDatabaseDataSources)
+	}
+
+	// 2. 262 KiB DefaultExpr + oversized index/FK column slices + control chars / invalid UTF-8 in describeTable.
+	hugeDefault := strings.Repeat("A", 262*1024)
+	manyIdxCols := make([]string, 80)
+	for i := range manyIdxCols {
+		manyIdxCols[i] = fmt.Sprintf("col_%02d", i)
+	}
+	descPayload, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID:  "ds-000",
+		Engine:        "postgres\x1b[31m\r\n",
+		Found:         true,
+		DetailsLoaded: true,
+		Table: &pluginapi.DatabaseTableSchema{
+			Schema:        "pub\x1b[31m\r\nlic",
+			Name:          "t_ctrl\x7f" + string([]byte{0xff, 0xfe}),
+			Kind:          pluginapi.DatabaseTableKindTable,
+			Comment:       "hello\x1b[31m\r\nworld\x7f",
+			DetailsLoaded: true,
+			Columns: []pluginapi.DatabaseColumnInfo{
+				{
+					Name:        "c1\x1b[0m\n",
+					DataType:    "varchar\r\n(64)",
+					DefaultExpr: hugeDefault,
+					HasDefault:  true,
+					Comment:     "col\x1b[32m\r\ncomment",
+				},
+			},
+			Indexes: []pluginapi.DatabaseIndexInfo{
+				{Name: "idx_wide", Columns: manyIdxCols, Type: "btree"},
+			},
+			ForeignKeys: []pluginapi.DatabaseForeignKeyInfo{
+				{Name: "fk_wide", Columns: manyIdxCols, RefTable: "t_ref", RefColumns: manyIdxCols},
+			},
+		},
+	})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_describe", descPayload)
+
+	resDesc := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseDescribeTable, pluginapi.DescribeDatabaseTableRequest{
+		DataSourceID: "ds-000",
+		Table:        "t_ctrl",
+	})
+	if resDesc.Status != int(nativeext.StatusOK) {
+		t.Fatalf("describeTable(262KB default) status = %d", resDesc.Status)
+	}
+	var descOut pluginapi.DescribeDatabaseTableResponse
+	if err := json.Unmarshal([]byte(resDesc.Output), &descOut); err != nil {
+		t.Fatal(err)
+	}
+	if !descOut.Found || descOut.Table == nil || len(descOut.Table.Columns) != 1 {
+		t.Fatalf("unexpected describeTable output: %+v", descOut)
+	}
+	if len(descOut.Table.Columns[0].DefaultExpr) != maxDatabaseDefaultExprLen {
+		t.Fatalf("DefaultExpr len = %d, want capped at %d", len(descOut.Table.Columns[0].DefaultExpr), maxDatabaseDefaultExprLen)
+	}
+	if len(descOut.Table.Indexes[0].Columns) != maxDatabaseIndexColumns {
+		t.Fatalf("Index.Columns len = %d, want capped at %d", len(descOut.Table.Indexes[0].Columns), maxDatabaseIndexColumns)
+	}
+	if len(descOut.Table.ForeignKeys[0].Columns) != maxDatabaseForeignKeyColumns ||
+		len(descOut.Table.ForeignKeys[0].RefColumns) != maxDatabaseForeignKeyColumns {
+		t.Fatalf("FK columns not capped at %d: cols=%d ref=%d",
+			maxDatabaseForeignKeyColumns, len(descOut.Table.ForeignKeys[0].Columns), len(descOut.Table.ForeignKeys[0].RefColumns))
+	}
+	for _, field := range []string{
+		descOut.Engine, descOut.Table.Schema, descOut.Table.Name, descOut.Table.Comment,
+		descOut.Table.Columns[0].Name, descOut.Table.Columns[0].DataType, descOut.Table.Columns[0].Comment,
+	} {
+		if !utf8.ValidString(field) || containsASCIIControl(field) {
+			t.Fatalf("sanitized field still contains invalid UTF-8 or ASCII control chars: %q", field)
+		}
+	}
+
+	// 3. Single table with 1050 columns in listTables(IncludeColumns=true) -> Truncated == true, 1000 columns.
+	cols1050 := make([]pluginapi.DatabaseColumnInfo, 1050)
+	for i := range cols1050 {
+		cols1050[i] = pluginapi.DatabaseColumnInfo{Name: fmt.Sprintf("c%d", i), DataType: "int"}
+	}
+	singleWideJSON, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID: "ds-000",
+		Engine:       "postgres",
+		Tables: []pluginapi.DatabaseTableSummary{
+			{
+				Schema:        "public",
+				Name:          "t_wide",
+				Kind:          pluginapi.DatabaseTableKindTable,
+				DetailsLoaded: true,
+				Columns:       cols1050,
+			},
+		},
+	})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_list_tables", singleWideJSON)
+
+	resWide := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListTables, pluginapi.ListDatabaseTablesRequest{
+		DataSourceID:   "ds-000",
+		IncludeColumns: true,
+	})
+	if resWide.Status != int(nativeext.StatusOK) {
+		t.Fatalf("listTables(1050 cols) status = %d", resWide.Status)
+	}
+	var wideOut pluginapi.ListDatabaseTablesResponse
+	if err := json.Unmarshal([]byte(resWide.Output), &wideOut); err != nil {
+		t.Fatal(err)
+	}
+	if !wideOut.Truncated || len(wideOut.Tables) != 1 || len(wideOut.Tables[0].Columns) != maxDatabaseTableColumns {
+		t.Fatalf("1050-column table did not truncate properly: truncated=%v tables=%d cols=%d",
+			wideOut.Truncated, len(wideOut.Tables), len(wideOut.Tables[0].Columns))
+	}
+
+	// 4. Adversarial 450 tables x 1000 columns (450,000 columns) -> must stay <= 4 MiB,
+	// return StatusOK (zero StatusBufferTooSmall), set Truncated=true, retain remaining
+	// table metadata with Columns==nil & DetailsLoaded==false, and cap total columns <= 20,000.
+	cols1000 := make([]pluginapi.DatabaseColumnInfo, 1000)
+	for i := range cols1000 {
+		cols1000[i] = pluginapi.DatabaseColumnInfo{Name: fmt.Sprintf("c%d", i), DataType: "int"}
+	}
+	tables450 := make([]pluginapi.DatabaseTableSummary, 450)
+	for i := range tables450 {
+		tables450[i] = pluginapi.DatabaseTableSummary{
+			Schema:        "public",
+			Name:          fmt.Sprintf("t_%03d", i),
+			Kind:          pluginapi.DatabaseTableKindTable,
+			DetailsLoaded: true,
+			Columns:       cols1000,
+		}
+	}
+	ampRespJSON, err := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID: "ds-000",
+		Engine:       "postgres",
+		Tables:       tables450,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a direct test provider so we exercise the exact 450x1000 provider payload
+	// through the real C-ABI consumer listTables call (without hitting the provider's own 16 MiB reply cap).
+	var injectDone atomic.Bool
+	app.Post(func() {
+		defer injectDone.Store(true)
+		db := w.plugins.database
+		ampProv := &pluginDatabaseProvider{
+			id:       "prov.amp450",
+			pluginID: "acme.amp450",
+			gen:      777,
+			testInvoke: func([]byte) ([]byte, error) {
+				return ampRespJSON, nil
+			},
+		}
+		ampProv.active.Store(true)
+		db.providers[ampProv.id] = ampProv
+		db.providerOrder = append(db.providerOrder, ampProv.id)
+	})
+	app.WaitUntil(uiWait, injectDone.Load)
+
+	resAmp := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListTables, pluginapi.ListDatabaseTablesRequest{
+		DataSourceID:   "prov.amp450::ds-000",
+		IncludeColumns: true,
+	})
+	if resAmp.Status != int(nativeext.StatusOK) {
+		t.Fatalf("listTables(450x1000) status = %d, want StatusOK (0); must never return StatusBufferTooSmall", resAmp.Status)
+	}
+	if len(resAmp.Output) > maxDatabaseListResponseBytes {
+		t.Fatalf("listTables(450x1000) JSON size = %d bytes, exceeds 4 MiB cap (%d)", len(resAmp.Output), maxDatabaseListResponseBytes)
+	}
+	var ampOut pluginapi.ListDatabaseTablesResponse
+	if err := json.Unmarshal([]byte(resAmp.Output), &ampOut); err != nil {
+		t.Fatal(err)
+	}
+	if !ampOut.Truncated {
+		t.Fatalf("listTables(450x1000) Truncated = false, want true")
+	}
+	if len(ampOut.Tables) != 450 {
+		t.Fatalf("listTables(450x1000) retained %d table summaries, want all 450 retained", len(ampOut.Tables))
+	}
+	var (
+		totalCols     int
+		tablesWithCol int
+		tablesOmitted int
+	)
+	for _, tbl := range ampOut.Tables {
+		if len(tbl.Columns) > 0 {
+			if !tbl.DetailsLoaded {
+				t.Fatalf("table %s has %d columns but DetailsLoaded=false", tbl.Name, len(tbl.Columns))
+			}
+			tablesWithCol++
+			totalCols += len(tbl.Columns)
+		} else {
+			if tbl.DetailsLoaded {
+				t.Fatalf("column-omitted table %s still has DetailsLoaded=true", tbl.Name)
+			}
+			tablesOmitted++
+		}
+	}
+	if totalCols == 0 || totalCols > maxDatabaseListTotalColumns {
+		t.Fatalf("total columns across 450 tables = %d, want in (0, %d]", totalCols, maxDatabaseListTotalColumns)
+	}
+	if tablesWithCol == 0 || tablesOmitted == 0 {
+		t.Fatalf("expected both column-included (%d) and column-omitted (%d) tables", tablesWithCol, tablesOmitted)
+	}
+}
+
+func TestWorkbenchPluginDatabaseV1AllowlistConsistencyAndRequestCaps(t *testing.T) {
+	if _, _, ok := nativeext.CurrentTarget(); !ok {
+		t.Skip("desktop target required")
+	}
+
+	app, w, _ := startDatabaseV1TestWorkbench(t, true, true)
+	prov := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-p2-prov", "P2 Prov", "1.0.0")
+	cons := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-p2-cons", "P2 Cons", "1.0.0")
+
+	if reg := invokeDatabaseFixtureRegisterProvider(t, app, prov, pluginapi.RegisterDatabaseSchemaProviderRequest{ID: "prov.p2"}); reg.Status != int(nativeext.StatusOK) {
+		t.Fatalf("register failed: %+v", reg)
+	}
+
+	dsJSON, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSources: []pluginapi.DatabaseDataSourceInfo{
+			{ID: "ds-1", Name: "PG", Engine: "postgres", IsSQL: true, Database: "app", Connected: true, IsActive: true},
+		},
+	})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_list_ds", dsJSON)
+
+	// P2-1: notifySchemaChanged strictly enforces event Kind allowlist.
+	for _, disallowed := range []string{
+		pluginapi.DatabaseEventProviderRegistered,
+		pluginapi.DatabaseEventProviderRemoved,
+		"unknown_custom_event",
+		"provider_spoof",
+	} {
+		r := invokeDatabaseFixtureCall(t, app, prov, pluginapi.MethodDatabaseNotifySchemaChanged, pluginapi.NotifyDatabaseSchemaChangedRequest{
+			ProviderID: "prov.p2",
+			Kind:       disallowed,
+		})
+		if r.Status != int(nativeext.StatusInvalidArg) {
+			t.Fatalf("notifySchemaChanged kind=%q status = %d, want InvalidArg (%d)", disallowed, r.Status, nativeext.StatusInvalidArg)
+		}
+	}
+	for _, allowed := range []string{
+		pluginapi.DatabaseEventDataSourceConnected,
+		pluginapi.DatabaseEventDataSourceDisconnected,
+		pluginapi.DatabaseEventDataSourceRemoved,
+		pluginapi.DatabaseEventActiveDataSourceChanged,
+		pluginapi.DatabaseEventSchemaUpdated,
+		pluginapi.DatabaseEventTableDetailsLoaded,
+	} {
+		r := invokeDatabaseFixtureCall(t, app, prov, pluginapi.MethodDatabaseNotifySchemaChanged, pluginapi.NotifyDatabaseSchemaChangedRequest{
+			ProviderID:   "prov.p2",
+			Kind:         allowed,
+			DataSourceID: "ds-1",
+		})
+		if r.Status != int(nativeext.StatusOK) {
+			t.Fatalf("notifySchemaChanged allowed kind=%q status = %d, want OK", allowed, r.Status)
+		}
+	}
+
+	// P2-2: describeTable when Table == nil must force Found=false, DetailsLoaded=false, Loading=false.
+	nilTableJSON, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID:  "ds-1",
+		Engine:        "postgres",
+		Found:         true,
+		DetailsLoaded: true,
+		Loading:       true,
+		Table:         nil,
+	})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_describe", nilTableJSON)
+
+	rNil := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseDescribeTable, pluginapi.DescribeDatabaseTableRequest{
+		DataSourceID: "prov.p2::ds-1",
+		Table:        "t_ghost",
+	})
+	if rNil.Status != int(nativeext.StatusOK) {
+		t.Fatalf("describeTable(nil table) status = %d", rNil.Status)
+	}
+	var nilOut pluginapi.DescribeDatabaseTableResponse
+	if err := json.Unmarshal([]byte(rNil.Output), &nilOut); err != nil {
+		t.Fatal(err)
+	}
+	if nilOut.Found || nilOut.DetailsLoaded || nilOut.Loading || nilOut.Table != nil {
+		t.Fatalf("nil table leaked Found/DetailsLoaded/Loading: %+v", nilOut)
+	}
+
+	// P2-2: mismatched outer/inner DetailsLoaded kept consistent (both false).
+	mismatchJSON, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSourceID:  "ds-1",
+		Engine:        "postgres",
+		Found:         true,
+		DetailsLoaded: true,
+		Loading:       true,
+		Table: &pluginapi.DatabaseTableSchema{
+			Schema:        "public",
+			Name:          "t_partial",
+			Kind:          pluginapi.DatabaseTableKindTable,
+			DetailsLoaded: false,
+		},
+	})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_describe", mismatchJSON)
+
+	rMis := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseDescribeTable, pluginapi.DescribeDatabaseTableRequest{
+		DataSourceID: "prov.p2::ds-1",
+		Table:        "t_partial",
+	})
+	var misOut pluginapi.DescribeDatabaseTableResponse
+	if rMis.Status != int(nativeext.StatusOK) || json.Unmarshal([]byte(rMis.Output), &misOut) != nil {
+		t.Fatalf("describeTable(mismatch) failed: %+v", rMis)
+	}
+	if !misOut.Found || misOut.DetailsLoaded || misOut.Table == nil || misOut.Table.DetailsLoaded || !misOut.Loading {
+		t.Fatalf("mismatched DetailsLoaded not normalized cleanly: %+v (table=%+v)", misOut, misOut.Table)
+	}
+
+	// P2-4: Oversized request payload (> 256 KiB) rejected across all 6 entrypoints, and ASCII control chars rejected in identifiers.
+	oversized := `{"table":"` + strings.Repeat("x", maxDatabaseRequestPayloadBytes+64) + `"}`
+	for _, method := range []string{
+		pluginapi.MethodDatabaseRegisterSchemaProvider,
+		pluginapi.MethodDatabaseNotifySchemaChanged,
+		pluginapi.MethodDatabaseListDataSources,
+		pluginapi.MethodDatabaseListTables,
+		pluginapi.MethodDatabaseDescribeTable,
+		pluginapi.MethodDatabaseSubscribeSchemaChanges,
+	} {
+		r := invokeDatabaseFixtureCall(t, app, cons, method, oversized)
+		if r.Status != int(nativeext.StatusInvalidArg) {
+			t.Fatalf("oversized request to %s status = %d, want InvalidArg (%d)", method, r.Status, nativeext.StatusInvalidArg)
+		}
+	}
+	if r := invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseDescribeTable, `{"table":"t_user\u001b[31m"}`); r.Status != int(nativeext.StatusInvalidArg) {
+		t.Fatalf("control-char table identifier status = %d, want InvalidArg", r.Status)
+	}
+}
+
+func TestWorkbenchPluginDatabaseV1TrustRevocationAndProjectSwitchClearsQueueAndRoutes(t *testing.T) {
+	if _, _, ok := nativeext.CurrentTarget(); !ok {
+		t.Skip("desktop target required")
+	}
+
+	app, w, root1 := startDatabaseV1TestWorkbench(t, true, true)
+	prov := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-tr-prov", "TR Prov", "1.0.0")
+	cons := linkDatabaseV1FixturePlugin(t, app, w, "acme.db-tr-cons", "TR Cons", "1.0.0")
+
+	dsJSON, _ := json.Marshal(pluginapi.DatabaseSchemaProviderResponse{
+		DataSources: []pluginapi.DatabaseDataSourceInfo{
+			{ID: "ds-p1", Name: "Proj1 DB", Engine: "postgres", IsSQL: true, Database: "p1", Connected: true, IsActive: true},
+		},
+	})
+	invokeDatabaseFixtureRaw(t, app, prov, "set_list_ds", dsJSON)
+	if reg := invokeDatabaseFixtureRegisterProvider(t, app, prov, pluginapi.RegisterDatabaseSchemaProviderRequest{ID: "prov.tr"}); reg.Status != int(nativeext.StatusOK) {
+		t.Fatalf("register failed: %+v", reg)
+	}
+	if sub := invokeDatabaseFixtureSubscribe(t, app, cons, pluginapi.SubscribeDatabaseSchemaChangesRequest{}); sub.Status != int(nativeext.StatusOK) {
+		t.Fatalf("subscribe failed: %+v", sub)
+	}
+
+	// Populate dsRoutes and drain any provider_registered event.
+	_ = invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListDataSources, pluginapi.ListDatabaseDataSourcesRequest{})
+	var drain1 atomic.Bool
+	app.Post(func() { drain1.Store(true) })
+	app.WaitUntil(uiWait, drain1.Load)
+	invokeDatabaseFixtureRaw(t, app, cons, "reset_stats", nil)
+
+	// 1. Same-tick enqueue -> revoke trust -> immediately re-trust BEFORE the async flush runs.
+	// Pre-revocation event MUST NOT be delivered after re-trusting, and dsRoutes MUST be cleared.
+	var (
+		routesAfterRevoke int
+		sameTickDone      atomic.Bool
+	)
+	app.Post(func() {
+		defer sameTickDone.Store(true)
+		w.plugins.enqueueDatabaseSchemaEvent(pluginapi.DatabaseSchemaChangeEvent{
+			ProviderID:       "prov.tr",
+			ProviderPluginID: "acme.db-tr-prov",
+			Kind:             pluginapi.DatabaseEventSchemaUpdated,
+			DataSourceID:     "ds-p1",
+			Revision:         42,
+		})
+		w.setProjectTrust(root1, false, false)
+		routesAfterRevoke = len(w.plugins.database.dsRoutes)
+		w.setProjectTrust(root1, true, false)
+	})
+	app.WaitUntil(uiWait, sameTickDone.Load)
+
+	// Flush pending engine posts twice to ensure any stale flush callback has run and been ignored.
+	var barrier1, barrier2 atomic.Bool
+	app.Post(func() { barrier1.Store(true) })
+	app.WaitUntil(uiWait, barrier1.Load)
+	app.Post(func() { barrier2.Store(true) })
+	app.WaitUntil(uiWait, barrier2.Load)
+
+	if routesAfterRevoke != 0 {
+		t.Fatalf("dsRoutes not cleared on trust revocation: len=%d", routesAfterRevoke)
+	}
+	if evs := len(readDatabaseFixtureStats(t, app, cons).SubEvents); evs != 0 {
+		t.Fatalf("pre-revocation queued event leaked after revoke->re-trust: got %d events", evs)
+	}
+
+	// Verify fresh events AFTER re-trust still work normally (eventFlushQueued wasn't stuck true).
+	_ = invokeDatabaseFixtureCall(t, app, prov, pluginapi.MethodDatabaseNotifySchemaChanged, pluginapi.NotifyDatabaseSchemaChangedRequest{
+		ProviderID:   "prov.tr",
+		Kind:         pluginapi.DatabaseEventSchemaUpdated,
+		DataSourceID: "ds-p1",
+		Revision:     43,
+	})
+	app.WaitUntil(uiWait, func() bool {
+		return len(readDatabaseFixtureStats(t, app, cons).SubEvents) == 1
+	})
+
+	// 2. Switching to a second trusted project clears pending events and stale dsRoutes from project 1.
+	root2, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root2, "README.md", "# second trusted project\n")
+	_ = invokeDatabaseFixtureCall(t, app, cons, pluginapi.MethodDatabaseListDataSources, pluginapi.ListDatabaseDataSourcesRequest{})
+	invokeDatabaseFixtureRaw(t, app, cons, "reset_stats", nil)
+
+	// Open root2 in-place (usePolicy=false) and verify stale dsRoutes from root1 are cleared on switch.
+	var tree1 *projectTree
+	app.Post(func() {
+		tree1 = w.project.GetUntracked()
+		w.setProjectTrust(root2, true, false)
+		w.loadProject(root2, false, nil, false)
+	})
+	app.WaitUntil(uiWait, func() bool {
+		tree := w.project.GetUntracked()
+		return tree != nil && tree.root != nil && tree.root.Path == root2 && tree.trusted.GetUntracked()
+	})
+	var (
+		routesAfterSwitch int
+		tree2             *projectTree
+		switchBarrier     atomic.Bool
+	)
+	app.Post(func() {
+		defer switchBarrier.Store(true)
+		tree2 = w.project.GetUntracked()
+		routesAfterSwitch = len(w.plugins.database.dsRoutes)
+	})
+	app.WaitUntil(uiWait, switchBarrier.Load)
+	if routesAfterSwitch != 0 {
+		t.Fatalf("dsRoutes not cleared on project switch: len=%d", routesAfterSwitch)
+	}
+
+	// Same-tick enqueue under root2 -> switch active project back to root1 BEFORE async flush runs:
+	// the queued event from root2 MUST NOT leak after switching to root1!
+	invokeDatabaseFixtureRaw(t, app, cons, "reset_stats", nil)
+	var sameTickSwitch atomic.Bool
+	app.Post(func() {
+		defer sameTickSwitch.Store(true)
+		_ = tree2
+		w.plugins.enqueueDatabaseSchemaEvent(pluginapi.DatabaseSchemaChangeEvent{
+			ProviderID:       "prov.tr",
+			ProviderPluginID: "acme.db-tr-prov",
+			Kind:             pluginapi.DatabaseEventSchemaUpdated,
+			DataSourceID:     "ds-p1",
+			Revision:         44,
+		})
+		w.project.Set(tree1)
+	})
+	app.WaitUntil(uiWait, sameTickSwitch.Load)
+
+	var bSwitch1, bSwitch2 atomic.Bool
+	app.Post(func() { bSwitch1.Store(true) })
+	app.WaitUntil(uiWait, bSwitch1.Load)
+	app.Post(func() { bSwitch2.Store(true) })
+	app.WaitUntil(uiWait, bSwitch2.Load)
+
+	if evs := len(readDatabaseFixtureStats(t, app, cons).SubEvents); evs != 0 {
+		t.Fatalf("project 2 queued event leaked after switching to project 1: got %d events", evs)
+	}
+}
+
+func TestDatabaseV1SanitizeStringAndUTF8ControlChars(t *testing.T) {
+	// Raw invalid UTF-8 bytes + ASCII control characters 0x00..0x1f and 0x7f are stripped
+	// while valid multibyte UTF-8 runes are preserved and truncated on rune boundaries.
+	raw := "ok\x00\x01\x07\x0b\x1b[31m\r\n\t\x7f" + string([]byte{0xff, 0xfe, 0x80}) + "表_end"
+	got := sanitizeDatabaseString(raw, 64)
+	want := "ok[31m表_end"
+	if got != want {
+		t.Fatalf("sanitizeDatabaseString(%q) = %q, want %q", raw, got, want)
+	}
+	if !utf8.ValidString(got) || containsASCIIControl(got) {
+		t.Fatalf("sanitized output invalid: %q", got)
+	}
+
+	// Truncating mid-rune ("表" is 3 bytes) must cut cleanly on a UTF-8 boundary.
+	cut := sanitizeDatabaseString("a表b", 3)
+	if cut != "a" || !utf8.ValidString(cut) {
+		t.Fatalf("UTF-8 boundary cut = %q, want %q", cut, "a")
+	}
+
+	// sanitizeDatabaseDataSourceInfo must reject raw invalid UTF-8 or control chars in ID.
+	if _, ok := sanitizeDatabaseDataSourceInfo(pluginapi.DatabaseDataSourceInfo{
+		ID: "ds-" + string([]byte{0xff}),
+	}, "prov", "acme.prov"); ok {
+		t.Fatal("expected invalid UTF-8 data source ID to be rejected")
+	}
+	if _, ok := sanitizeDatabaseDataSourceInfo(pluginapi.DatabaseDataSourceInfo{
+		ID: "ds-\x1b",
+	}, "prov", "acme.prov"); ok {
+		t.Fatal("expected control-char data source ID to be rejected")
+	}
+	if _, ok := sanitizeDatabaseDataSourceInfo(pluginapi.DatabaseDataSourceInfo{
+		ID: "provA::ds-1",
+	}, "provB", "acme.provB"); ok {
+		t.Fatal("expected '::' data source ID to be rejected")
 	}
 }

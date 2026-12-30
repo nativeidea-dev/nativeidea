@@ -6,6 +6,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/nativeext"
@@ -14,15 +15,26 @@ import (
 )
 
 const (
-	maxDatabaseListTables       = 2000
-	maxDatabaseTableColumns     = 1000
-	maxDatabaseTableIndexes     = 256
-	maxDatabaseTableForeignKeys = 256
-	maxDatabaseCommentBytes     = 4096
-	maxDatabaseProviderIDLen    = 256
-	maxDatabaseIdentifierLen    = 512
-	maxDatabaseFilterItems      = 256
-	maxDatabaseQueuedEvents     = 1024
+	maxDatabaseDataSources           = 256
+	maxDatabaseSchemas               = 1024
+	maxDatabaseListTables            = 2000
+	maxDatabaseListTotalColumns      = 20000
+	maxDatabaseListColumnsBytes      = 3 << 20 // leave >= 1 MiB headroom for remaining table summaries
+	maxDatabaseListResponseBytes     = 4 << 20 // hard cap well below 16 MiB C-ABI limit
+	maxDatabaseDescribeResponseBytes = 6 << 20 // hard cap well below 16 MiB C-ABI limit while fitting 1000x4KB comments
+	maxDatabaseTableColumns          = 1000
+	maxDatabaseTableIndexes          = 256
+	maxDatabaseTableForeignKeys      = 256
+	maxDatabaseIndexColumns          = 32
+	maxDatabaseForeignKeyColumns     = 32
+	maxDatabaseCommentBytes          = 4096
+	maxDatabaseProviderIDLen         = 256
+	maxDatabaseIdentifierLen         = 256
+	maxDatabaseTypeLen               = 256
+	maxDatabaseDefaultExprLen        = 1024
+	maxDatabaseFilterItems           = 256
+	maxDatabaseQueuedEvents          = 1024
+	maxDatabaseRequestPayloadBytes   = 256 << 10 // 256 KiB cap before JSON unmarshaling
 )
 
 type pluginDatabaseProvider struct {
@@ -31,8 +43,12 @@ type pluginDatabaseProvider struct {
 	engines    []string
 	cb         *nativeext.Callback
 	testInvoke func([]byte) ([]byte, error)
-	active     bool
+	active     atomic.Bool
 	gen        uint64
+}
+
+func (p *pluginDatabaseProvider) isActive() bool {
+	return p != nil && p.active.Load() && (p.cb != nil || p.testInvoke != nil)
 }
 
 type pluginDatabaseSub struct {
@@ -42,7 +58,11 @@ type pluginDatabaseSub struct {
 	kinds         map[string]struct{}
 	cb            *nativeext.Callback
 	testInvoke    func([]byte) ([]byte, error)
-	active        bool
+	active        atomic.Bool
+}
+
+func (s *pluginDatabaseSub) isActive() bool {
+	return s != nil && s.active.Load() && (s.cb != nil || s.testInvoke != nil)
 }
 
 type pluginDatabaseDSRoute struct {
@@ -71,9 +91,13 @@ type pluginDatabaseState struct {
 	inProviderDispatch bool
 
 	eventQueue       []pluginapi.DatabaseSchemaChangeEvent
+	eventQueueRoot   string
 	eventFlushQueued bool
 	queueGen         uint64
-	disposed         bool
+	disposed         atomic.Bool
+
+	lastProjectRoot    string
+	lastProjectTrusted bool
 }
 
 func newPluginDatabaseState() *pluginDatabaseState {
@@ -84,20 +108,31 @@ func newPluginDatabaseState() *pluginDatabaseState {
 	}
 }
 
+func (s *pluginDatabaseState) clearPendingEventsAndRoutes() {
+	if s == nil {
+		return
+	}
+	s.dsRoutes = make(map[string]pluginDatabaseDSRoute)
+	s.eventQueue = s.eventQueue[:0]
+	s.eventQueueRoot = ""
+	s.eventFlushQueued = false
+	s.queueGen++
+}
+
 func (s *pluginDatabaseState) reset() {
 	if s == nil {
 		return
 	}
 	for _, p := range s.providers {
 		if p != nil {
-			p.active = false
+			p.active.Store(false)
 			p.cb = nil
 			p.testInvoke = nil
 		}
 	}
 	for _, sub := range s.subs {
 		if sub != nil {
-			sub.active = false
+			sub.active.Store(false)
 			sub.cb = nil
 			sub.testInvoke = nil
 		}
@@ -108,9 +143,12 @@ func (s *pluginDatabaseState) reset() {
 	s.dsRoutes = make(map[string]pluginDatabaseDSRoute)
 	s.inProviderDispatch = false
 	s.eventQueue = nil
+	s.eventQueueRoot = ""
 	s.eventFlushQueued = false
 	s.queueGen++
-	s.disposed = false
+	s.lastProjectRoot = ""
+	s.lastProjectTrusted = false
+	s.disposed.Store(false)
 }
 
 func (s *pluginDatabaseState) dispose() {
@@ -118,7 +156,7 @@ func (s *pluginDatabaseState) dispose() {
 		return
 	}
 	s.reset()
-	s.disposed = true
+	s.disposed.Store(true)
 }
 
 func (s *pluginDatabaseState) snapshotProviders() []*pluginDatabaseProvider {
@@ -127,7 +165,7 @@ func (s *pluginDatabaseState) snapshotProviders() []*pluginDatabaseProvider {
 	}
 	out := make([]*pluginDatabaseProvider, 0, len(s.providerOrder))
 	for _, id := range s.providerOrder {
-		if p, ok := s.providers[id]; ok && p != nil && p.active && (p.cb != nil || p.testInvoke != nil) {
+		if p, ok := s.providers[id]; ok && p.isActive() {
 			out = append(out, p)
 		}
 	}
@@ -151,7 +189,7 @@ func (s *pluginDatabaseState) publicDataSourceID(providerID, rawDSID string) str
 	}
 	if s != nil {
 		if route, ok := s.dsRoutes[rawDSID]; ok && route.providerID != providerID {
-			if other, exists := s.providers[route.providerID]; exists && other != nil && other.active {
+			if other, exists := s.providers[route.providerID]; exists && other.isActive() {
 				return providerID + "::" + rawDSID
 			}
 		}
@@ -159,20 +197,44 @@ func (s *pluginDatabaseState) publicDataSourceID(providerID, rawDSID string) str
 	return rawDSID
 }
 
-func (ph *pluginHost) isDatabaseWorkspaceTrusted() bool {
+func (ph *pluginHost) currentDatabaseWorkspace() (string, bool) {
 	if ph == nil || ph.w == nil || ph.w.disposed {
-		return false
+		return "", false
 	}
 	tree := ph.w.project.GetUntracked()
 	if tree == nil || tree.root == nil {
-		return false
+		return "", false
 	}
-	return tree.trusted.GetUntracked()
+	return tree.root.Path, tree.trusted.GetUntracked()
+}
+
+func (ph *pluginHost) isDatabaseWorkspaceTrusted() bool {
+	root, trusted := ph.currentDatabaseWorkspace()
+	return root != "" && trusted
+}
+
+func checkDatabaseRequestPayloadSize(op string, payload []byte) error {
+	if len(payload) > maxDatabaseRequestPayloadBytes {
+		return pluginInvalidArgError(op, fmt.Sprintf("request payload exceeds %d bytes", maxDatabaseRequestPayloadBytes))
+	}
+	return nil
+}
+
+func containsASCIIControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func validateDatabaseHostIdentifier(op, field, value string, required bool, maxLen int) (string, error) {
-	if strings.ContainsRune(value, 0) {
-		return "", pluginInvalidArgError(op, fmt.Sprintf("%s must not contain NUL bytes", field))
+	if !utf8.ValidString(value) {
+		return "", pluginInvalidArgError(op, fmt.Sprintf("%s must be valid UTF-8", field))
+	}
+	if containsASCIIControl(value) {
+		return "", pluginInvalidArgError(op, fmt.Sprintf("%s must not contain control characters", field))
 	}
 	trimmed := strings.TrimSpace(value)
 	if required && trimmed == "" {
@@ -184,22 +246,25 @@ func validateDatabaseHostIdentifier(op, field, value string, required bool, maxL
 	return trimmed, nil
 }
 
-func normalizeDatabaseFilterSlice(op, field string, values []string, lowercase bool) ([]string, error) {
+func normalizeDatabaseFilterSlice(op, field string, values []string, lowercase bool, maxItemLen int) ([]string, error) {
 	if len(values) > maxDatabaseFilterItems {
 		return nil, pluginInvalidArgError(op, fmt.Sprintf("%s exceeds %d items", field, maxDatabaseFilterItems))
 	}
 	var out []string
 	seen := make(map[string]struct{}, len(values))
 	for _, raw := range values {
-		if strings.ContainsRune(raw, 0) {
-			return nil, pluginInvalidArgError(op, fmt.Sprintf("%s must not contain NUL bytes", field))
+		if !utf8.ValidString(raw) {
+			return nil, pluginInvalidArgError(op, fmt.Sprintf("%s must be valid UTF-8", field))
+		}
+		if containsASCIIControl(raw) {
+			return nil, pluginInvalidArgError(op, fmt.Sprintf("%s must not contain control characters", field))
 		}
 		norm := strings.TrimSpace(raw)
 		if norm == "" {
 			continue
 		}
-		if len(norm) > maxDatabaseIdentifierLen {
-			return nil, pluginInvalidArgError(op, fmt.Sprintf("%s item length exceeds %d bytes", field, maxDatabaseIdentifierLen))
+		if maxItemLen > 0 && len(norm) > maxItemLen {
+			return nil, pluginInvalidArgError(op, fmt.Sprintf("%s item length exceeds %d bytes", field, maxItemLen))
 		}
 		if lowercase {
 			norm = strings.ToLower(norm)
@@ -224,11 +289,18 @@ func sliceToStringSet(values []string) map[string]struct{} {
 	return out
 }
 
-func stripNULBytes(s string) string {
-	if !strings.ContainsRune(s, 0) {
-		return s
+func isAllowedProviderDatabaseEventKind(kind string) bool {
+	switch kind {
+	case pluginapi.DatabaseEventDataSourceConnected,
+		pluginapi.DatabaseEventDataSourceDisconnected,
+		pluginapi.DatabaseEventDataSourceRemoved,
+		pluginapi.DatabaseEventActiveDataSourceChanged,
+		pluginapi.DatabaseEventSchemaUpdated,
+		pluginapi.DatabaseEventTableDetailsLoaded:
+		return true
+	default:
+		return false
 	}
-	return strings.ReplaceAll(s, "\x00", "")
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
@@ -245,78 +317,187 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:n]
 }
 
-func sanitizeDatabaseComment(s string) string {
-	return truncateUTF8Bytes(stripNULBytes(s), maxDatabaseCommentBytes)
+// sanitizeDatabaseString strips invalid UTF-8 bytes and all ASCII control
+// characters (0x00..0x1f and 0x7f) and caps the result to maxBytes on a UTF-8
+// rune boundary.
+func sanitizeDatabaseString(s string, maxBytes int) string {
+	if s == "" || maxBytes <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if containsASCIIControl(s) {
+		var b strings.Builder
+		b.Grow(min(len(s), maxBytes))
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c < 0x20 || c == 0x7f {
+				continue
+			}
+			b.WriteByte(c)
+		}
+		s = b.String()
+	}
+	return truncateUTF8Bytes(s, maxBytes)
 }
 
-func sanitizeSQLiteDatabaseName(raw string) string {
-	trimmed := strings.TrimSpace(stripNULBytes(raw))
-	if trimmed == "" {
+func sanitizeDatabaseComment(s string) string {
+	return sanitizeDatabaseString(s, maxDatabaseCommentBytes)
+}
+
+// sanitizeDatabaseName applies unified path, URI, query, fragment, and
+// credential stripping across ALL database engines so host OS paths and
+// credentialed DSNs can never cross the schema firewall.
+func sanitizeDatabaseName(raw string) string {
+	s := strings.TrimSpace(sanitizeDatabaseString(raw, maxDatabaseDefaultExprLen))
+	if s == "" {
 		return ""
 	}
-	normalized := strings.ReplaceAll(trimmed, "\\", "/")
-	if len(normalized) >= 5 && strings.EqualFold(normalized[:5], "file:") {
-		normalized = normalized[5:]
+	// Strip #fragment and ?query first (including for SQLite and all URI forms).
+	if before, _, ok := strings.Cut(s, "#"); ok {
+		s = before
 	}
-	if before, _, hasQuery := strings.Cut(normalized, "?"); hasQuery {
-		normalized = before
+	if before, _, ok := strings.Cut(s, "?"); ok {
+		s = before
 	}
-	if len(normalized) >= 2 && normalized[1] == ':' &&
-		((normalized[0] >= 'a' && normalized[0] <= 'z') || (normalized[0] >= 'A' && normalized[0] <= 'Z')) {
-		normalized = normalized[2:]
+	// Strip trailing semicolon parameters (e.g., JDBC H2 / SQL Server options).
+	if before, _, ok := strings.Cut(s, ";"); ok {
+		s = before
 	}
-	base := path.Base(normalized)
-	if base == "." || base == "/" || base == ".." {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return ""
 	}
-	return base
+
+	// Reject key=value connection strings (e.g. libpq "host=... password=... dbname=...").
+	if strings.Contains(s, "=") && strings.ContainsAny(s, " \t") {
+		return ""
+	}
+
+	// Normalize Windows backslashes for uniform URI/path parsing.
+	s = strings.ReplaceAll(s, "\\", "/")
+
+	// Strip leading "jdbc:" prefix (e.g. jdbc:postgresql://..., jdbc:h2:file:..., jdbc:sqlite:...).
+	if len(s) >= 5 && strings.EqualFold(s[:5], "jdbc:") {
+		s = s[5:]
+		if idx := strings.Index(s, "://"); idx > 0 {
+			s = s[idx:]
+		} else if colon := strings.IndexByte(s, ':'); colon > 0 {
+			s = s[colon+1:]
+		}
+	}
+
+	// Handle URI with authority ("scheme://[user[:pass]@]host[:port]/path") or "file://...".
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		scheme := strings.ToLower(s[:idx])
+		rest := s[idx+3:]
+		if scheme == "file" {
+			if !strings.HasPrefix(rest, "/") {
+				if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+					rest = rest[slash:]
+				} else {
+					return ""
+				}
+			}
+			s = rest
+		} else {
+			if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+				s = rest[slash+1:]
+			} else {
+				return ""
+			}
+		}
+	} else {
+		if len(s) >= 5 && strings.EqualFold(s[:5], "file:") {
+			s = s[5:]
+		}
+		if at := strings.IndexByte(s, '@'); at >= 0 {
+			afterAt := s[at+1:]
+			if slash := strings.IndexByte(afterAt, '/'); slash >= 0 {
+				s = afterAt[slash+1:]
+			} else {
+				return ""
+			}
+		}
+	}
+
+	s = strings.TrimSpace(s)
+	if strings.EqualFold(s, ":memory:") {
+		return ":memory:"
+	}
+
+	// Strip Windows drive prefix (e.g. "C:/...", "/C:/...", "C:file.db").
+	trimmedLeading := strings.TrimLeft(s, "/")
+	if len(trimmedLeading) >= 2 && trimmedLeading[1] == ':' &&
+		((trimmedLeading[0] >= 'a' && trimmedLeading[0] <= 'z') || (trimmedLeading[0] >= 'A' && trimmedLeading[0] <= 'Z')) {
+		s = trimmedLeading[2:]
+	}
+
+	// Reduce any remaining path to a strict safe basename.
+	if strings.Contains(s, "/") {
+		if strings.HasSuffix(s, "/") {
+			return ""
+		}
+		base := path.Base(s)
+		if base == "" || base == "." || base == "/" || base == ".." {
+			return ""
+		}
+		s = base
+	}
+
+	if s == "" || s == "." || s == ".." || s == "/" || strings.Contains(s, "@") {
+		return ""
+	}
+	return truncateUTF8Bytes(s, maxDatabaseIdentifierLen)
 }
 
 func sanitizeDatabaseDataSourceInfo(
 	raw pluginapi.DatabaseDataSourceInfo,
 	providerID, providerPluginID string,
 ) (pluginapi.DatabaseDataSourceInfo, bool) {
-	if strings.ContainsRune(raw.ID, 0) {
+	if !utf8.ValidString(raw.ID) || containsASCIIControl(raw.ID) {
 		return pluginapi.DatabaseDataSourceInfo{}, false
 	}
 	id := strings.TrimSpace(raw.ID)
-	if id == "" {
+	if id == "" || len(id) > maxDatabaseIdentifierLen || strings.Contains(id, "::") {
 		return pluginapi.DatabaseDataSourceInfo{}, false
 	}
-	engine := strings.TrimSpace(stripNULBytes(raw.Engine))
-	dbName := strings.TrimSpace(stripNULBytes(raw.Database))
-	if strings.EqualFold(engine, "sqlite") || strings.EqualFold(engine, "sqlite3") {
-		dbName = sanitizeSQLiteDatabaseName(dbName)
-	}
+	engine := strings.TrimSpace(sanitizeDatabaseString(raw.Engine, maxDatabaseTypeLen))
+	dbName := sanitizeDatabaseName(raw.Database)
 	return pluginapi.DatabaseDataSourceInfo{
 		ID:               id,
-		Name:             strings.TrimSpace(stripNULBytes(raw.Name)),
+		Name:             strings.TrimSpace(sanitizeDatabaseString(raw.Name, maxDatabaseIdentifierLen)),
 		Engine:           engine,
 		IsSQL:            raw.IsSQL,
 		Database:         dbName,
-		DefaultSchema:    strings.TrimSpace(stripNULBytes(raw.DefaultSchema)),
+		DefaultSchema:    strings.TrimSpace(sanitizeDatabaseString(raw.DefaultSchema, maxDatabaseIdentifierLen)),
 		Connected:        raw.Connected,
 		ReadOnly:         raw.ReadOnly,
 		IsActive:         raw.IsActive,
-		ColorTag:         strings.TrimSpace(stripNULBytes(raw.ColorTag)),
+		ColorTag:         strings.TrimSpace(sanitizeDatabaseString(raw.ColorTag, maxDatabaseTypeLen)),
 		ProviderID:       providerID,
 		ProviderPluginID: providerPluginID,
 	}, true
 }
 
-func sanitizeDatabaseColumns(raw []pluginapi.DatabaseColumnInfo) []pluginapi.DatabaseColumnInfo {
+func sanitizeDatabaseColumns(raw []pluginapi.DatabaseColumnInfo, maxCols int) ([]pluginapi.DatabaseColumnInfo, bool) {
 	if len(raw) == 0 {
-		return nil
+		return nil, false
 	}
-	limit := min(len(raw), maxDatabaseTableColumns)
+	if maxCols <= 0 {
+		return nil, true
+	}
+	truncated := len(raw) > maxCols
+	limit := min(len(raw), maxCols)
 	out := make([]pluginapi.DatabaseColumnInfo, 0, limit)
 	for i := range limit {
 		c := raw[i]
 		out = append(out, pluginapi.DatabaseColumnInfo{
-			Name:          stripNULBytes(c.Name),
-			DataType:      stripNULBytes(c.DataType),
+			Name:          sanitizeDatabaseString(c.Name, maxDatabaseIdentifierLen),
+			DataType:      sanitizeDatabaseString(c.DataType, maxDatabaseTypeLen),
 			Nullable:      c.Nullable,
-			DefaultExpr:   stripNULBytes(c.DefaultExpr),
+			DefaultExpr:   sanitizeDatabaseString(c.DefaultExpr, maxDatabaseDefaultExprLen),
 			HasDefault:    c.HasDefault,
 			PrimaryKey:    c.PrimaryKey,
 			AutoIncrement: c.AutoIncrement,
@@ -324,16 +505,17 @@ func sanitizeDatabaseColumns(raw []pluginapi.DatabaseColumnInfo) []pluginapi.Dat
 			Ordinal:       c.Ordinal,
 		})
 	}
-	return out
+	return out, truncated
 }
 
-func sanitizeStringSlice(raw []string) []string {
-	if len(raw) == 0 {
+func sanitizeStringSliceCapped(raw []string, maxItems, maxItemBytes int) []string {
+	if len(raw) == 0 || maxItems <= 0 {
 		return nil
 	}
-	out := make([]string, len(raw))
-	for i, s := range raw {
-		out[i] = stripNULBytes(s)
+	limit := min(len(raw), maxItems)
+	out := make([]string, limit)
+	for i := range limit {
+		out[i] = sanitizeDatabaseString(raw[i], maxItemBytes)
 	}
 	return out
 }
@@ -347,11 +529,11 @@ func sanitizeDatabaseIndexes(raw []pluginapi.DatabaseIndexInfo) []pluginapi.Data
 	for i := range limit {
 		idx := raw[i]
 		out = append(out, pluginapi.DatabaseIndexInfo{
-			Name:    stripNULBytes(idx.Name),
-			Columns: sanitizeStringSlice(idx.Columns),
+			Name:    sanitizeDatabaseString(idx.Name, maxDatabaseIdentifierLen),
+			Columns: sanitizeStringSliceCapped(idx.Columns, maxDatabaseIndexColumns, maxDatabaseIdentifierLen),
 			Unique:  idx.Unique,
 			Primary: idx.Primary,
-			Type:    stripNULBytes(idx.Type),
+			Type:    sanitizeDatabaseString(idx.Type, maxDatabaseTypeLen),
 		})
 	}
 	return out
@@ -366,32 +548,35 @@ func sanitizeDatabaseForeignKeys(raw []pluginapi.DatabaseForeignKeyInfo) []plugi
 	for i := range limit {
 		fk := raw[i]
 		out = append(out, pluginapi.DatabaseForeignKeyInfo{
-			Name:       stripNULBytes(fk.Name),
-			Columns:    sanitizeStringSlice(fk.Columns),
-			RefSchema:  stripNULBytes(fk.RefSchema),
-			RefTable:   stripNULBytes(fk.RefTable),
-			RefColumns: sanitizeStringSlice(fk.RefColumns),
-			OnUpdate:   stripNULBytes(fk.OnUpdate),
-			OnDelete:   stripNULBytes(fk.OnDelete),
+			Name:       sanitizeDatabaseString(fk.Name, maxDatabaseIdentifierLen),
+			Columns:    sanitizeStringSliceCapped(fk.Columns, maxDatabaseForeignKeyColumns, maxDatabaseIdentifierLen),
+			RefSchema:  sanitizeDatabaseString(fk.RefSchema, maxDatabaseIdentifierLen),
+			RefTable:   sanitizeDatabaseString(fk.RefTable, maxDatabaseIdentifierLen),
+			RefColumns: sanitizeStringSliceCapped(fk.RefColumns, maxDatabaseForeignKeyColumns, maxDatabaseIdentifierLen),
+			OnUpdate:   sanitizeDatabaseString(fk.OnUpdate, maxDatabaseTypeLen),
+			OnDelete:   sanitizeDatabaseString(fk.OnDelete, maxDatabaseTypeLen),
 		})
 	}
 	return out
 }
 
-func sanitizeDatabaseSchemas(raw []pluginapi.DatabaseSchemaSummary) []pluginapi.DatabaseSchemaSummary {
+func sanitizeDatabaseSchemas(raw []pluginapi.DatabaseSchemaSummary) ([]pluginapi.DatabaseSchemaSummary, bool) {
 	if len(raw) == 0 {
-		return nil
+		return nil, false
 	}
-	out := make([]pluginapi.DatabaseSchemaSummary, 0, len(raw))
-	for _, s := range raw {
+	truncated := len(raw) > maxDatabaseSchemas
+	limit := min(len(raw), maxDatabaseSchemas)
+	out := make([]pluginapi.DatabaseSchemaSummary, 0, limit)
+	for i := range limit {
+		s := raw[i]
 		count := max(s.TableCount, 0)
 		out = append(out, pluginapi.DatabaseSchemaSummary{
-			Name:       stripNULBytes(s.Name),
+			Name:       sanitizeDatabaseString(s.Name, maxDatabaseIdentifierLen),
 			IsDefault:  s.IsDefault,
 			TableCount: count,
 		})
 	}
-	return out
+	return out, truncated
 }
 
 func isDatabaseViewKind(kind string) bool {
@@ -399,19 +584,14 @@ func isDatabaseViewKind(kind string) bool {
 	return norm == pluginapi.DatabaseTableKindView || norm == pluginapi.DatabaseTableKindMaterializedView
 }
 
-func sanitizeDatabaseTableSummary(raw pluginapi.DatabaseTableSummary, includeColumns bool) pluginapi.DatabaseTableSummary {
-	var cols []pluginapi.DatabaseColumnInfo
-	if includeColumns && raw.DetailsLoaded {
-		cols = sanitizeDatabaseColumns(raw.Columns)
-	}
+func sanitizeDatabaseTableSummaryNoCols(raw pluginapi.DatabaseTableSummary) pluginapi.DatabaseTableSummary {
 	return pluginapi.DatabaseTableSummary{
-		Schema:        stripNULBytes(raw.Schema),
-		Name:          stripNULBytes(raw.Name),
-		Kind:          stripNULBytes(raw.Kind),
+		Schema:        sanitizeDatabaseString(raw.Schema, maxDatabaseIdentifierLen),
+		Name:          sanitizeDatabaseString(raw.Name, maxDatabaseIdentifierLen),
+		Kind:          sanitizeDatabaseString(raw.Kind, maxDatabaseTypeLen),
 		Comment:       sanitizeDatabaseComment(raw.Comment),
 		RowEstimate:   raw.RowEstimate,
 		DetailsLoaded: raw.DetailsLoaded,
-		Columns:       cols,
 	}
 }
 
@@ -419,17 +599,51 @@ func sanitizeDatabaseTableSchema(raw *pluginapi.DatabaseTableSchema) *pluginapi.
 	if raw == nil {
 		return nil
 	}
+	cols, _ := sanitizeDatabaseColumns(raw.Columns, maxDatabaseTableColumns)
 	return &pluginapi.DatabaseTableSchema{
-		Schema:        stripNULBytes(raw.Schema),
-		Name:          stripNULBytes(raw.Name),
-		Kind:          stripNULBytes(raw.Kind),
+		Schema:        sanitizeDatabaseString(raw.Schema, maxDatabaseIdentifierLen),
+		Name:          sanitizeDatabaseString(raw.Name, maxDatabaseIdentifierLen),
+		Kind:          sanitizeDatabaseString(raw.Kind, maxDatabaseTypeLen),
 		Comment:       sanitizeDatabaseComment(raw.Comment),
 		RowEstimate:   raw.RowEstimate,
 		DetailsLoaded: raw.DetailsLoaded,
-		Columns:       sanitizeDatabaseColumns(raw.Columns),
+		Columns:       cols,
 		Indexes:       sanitizeDatabaseIndexes(raw.Indexes),
 		ForeignKeys:   sanitizeDatabaseForeignKeys(raw.ForeignKeys),
 	}
+}
+
+func marshalBoundedDescribeTableResponse(resp pluginapi.DescribeDatabaseTableResponse) ([]byte, error) {
+	out, err := json.Marshal(resp)
+	if err != nil || len(out) <= maxDatabaseDescribeResponseBytes || resp.Table == nil {
+		return out, err
+	}
+	// Progressively trim optional large fields if an adversarial provider packed
+	// JSON-escaped payloads past the response cap, preserving table comment first.
+	for i := range resp.Table.Columns {
+		resp.Table.Columns[i].Comment = ""
+	}
+	out, err = json.Marshal(resp)
+	if err != nil || len(out) <= maxDatabaseDescribeResponseBytes {
+		return out, err
+	}
+	resp.Table.Comment = ""
+	resp.Table.ForeignKeys = nil
+	resp.Table.Indexes = nil
+	out, err = json.Marshal(resp)
+	if err != nil || len(out) <= maxDatabaseDescribeResponseBytes {
+		return out, err
+	}
+	for len(resp.Table.Columns) > 0 && len(out) > maxDatabaseDescribeResponseBytes {
+		resp.Table.Columns = resp.Table.Columns[:len(resp.Table.Columns)/2]
+		resp.DetailsLoaded = false
+		resp.Table.DetailsLoaded = false
+		out, err = json.Marshal(resp)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func databaseProviderMatchesEngines(provEngines, reqEngines []string) bool {
@@ -448,14 +662,14 @@ func (ph *pluginHost) invokeDatabaseProvider(
 	prov *pluginDatabaseProvider,
 	req pluginapi.DatabaseSchemaProviderRequest,
 ) (resp pluginapi.DatabaseSchemaProviderResponse, err error) {
-	if ph == nil || ph.database == nil {
+	if ph == nil || ph.database == nil || ph.database.disposed.Load() {
 		return pluginapi.DatabaseSchemaProviderResponse{}, nativeext.ErrDisposed
 	}
 	db := ph.database
 	if db.inProviderDispatch {
 		return pluginapi.DatabaseSchemaProviderResponse{}, nativeext.ErrBusy
 	}
-	if prov == nil || !prov.active || (prov.cb == nil && prov.testInvoke == nil) {
+	if !prov.isActive() {
 		return pluginapi.DatabaseSchemaProviderResponse{}, nativeext.ErrNotFound
 	}
 	payload, marshalErr := json.Marshal(req)
@@ -491,7 +705,7 @@ func (ph *pluginHost) invokeDatabaseProvider(
 }
 
 func invokeDatabaseSubscriberSafe(sub *pluginDatabaseSub, payload []byte) {
-	if sub == nil || !sub.active || (sub.cb == nil && sub.testInvoke == nil) {
+	if !sub.isActive() {
 		return
 	}
 	defer func() {
@@ -505,18 +719,25 @@ func invokeDatabaseSubscriberSafe(sub *pluginDatabaseSub, payload []byte) {
 }
 
 func (ph *pluginHost) enqueueDatabaseSchemaEvent(ev pluginapi.DatabaseSchemaChangeEvent) {
-	if ph == nil || ph.database == nil || ph.database.disposed || ph.w == nil || ph.w.disposed || ph.w.cx == nil || ph.w.cx.Disposed() {
+	if ph == nil || ph.database == nil || ph.database.disposed.Load() || ph.w == nil || ph.w.disposed || ph.w.cx == nil || ph.w.cx.Disposed() {
 		return
 	}
 	// Fail-closed: suppress schema change notifications while workspace is untrusted.
-	if !ph.isDatabaseWorkspaceTrusted() {
+	curRoot, curTrusted := ph.currentDatabaseWorkspace()
+	if curRoot == "" || !curTrusted {
 		return
 	}
 	db := ph.database
-	if len(db.eventQueue) >= maxDatabaseQueuedEvents {
-		db.eventQueue = append([]pluginapi.DatabaseSchemaChangeEvent(nil), db.eventQueue[1:]...)
+	if db.eventQueueRoot != "" && db.eventQueueRoot != curRoot {
+		db.clearPendingEventsAndRoutes()
 	}
-	db.eventQueue = append(db.eventQueue, ev)
+	db.eventQueueRoot = curRoot
+	if len(db.eventQueue) >= maxDatabaseQueuedEvents {
+		copy(db.eventQueue, db.eventQueue[1:])
+		db.eventQueue[len(db.eventQueue)-1] = ev
+	} else {
+		db.eventQueue = append(db.eventQueue, ev)
+	}
 	if db.eventFlushQueued {
 		return
 	}
@@ -528,17 +749,24 @@ func (ph *pluginHost) enqueueDatabaseSchemaEvent(ev pluginapi.DatabaseSchemaChan
 }
 
 func (ph *pluginHost) flushDatabaseSchemaEvents(gen uint64) {
-	if ph == nil || ph.database == nil || ph.database.disposed || ph.w == nil || ph.w.disposed || ph.w.cx == nil || ph.w.cx.Disposed() {
+	if ph == nil || ph.database == nil || ph.database.disposed.Load() || ph.w == nil || ph.w.disposed || ph.w.cx == nil || ph.w.cx.Disposed() {
 		return
 	}
 	db := ph.database
 	if db.queueGen != gen {
 		return
 	}
-	batch := db.eventQueue
-	db.eventQueue = nil
+	expectedRoot := db.eventQueueRoot
+	batch := make([]pluginapi.DatabaseSchemaChangeEvent, len(db.eventQueue))
+	copy(batch, db.eventQueue)
+	db.eventQueue = db.eventQueue[:0]
+	db.eventQueueRoot = ""
 	db.eventFlushQueued = false
-	if len(batch) == 0 || !ph.isDatabaseWorkspaceTrusted() || len(db.subs) == 0 {
+	curRoot, curTrusted := ph.currentDatabaseWorkspace()
+	if len(batch) == 0 || curRoot == "" || !curTrusted || (expectedRoot != "" && curRoot != expectedRoot) || len(db.subs) == 0 {
+		if expectedRoot != "" && curRoot != expectedRoot {
+			db.dsRoutes = make(map[string]pluginDatabaseDSRoute)
+		}
 		return
 	}
 
@@ -549,7 +777,8 @@ func (ph *pluginHost) flushDatabaseSchemaEvents(gen uint64) {
 	slices.Sort(subIDs)
 
 	for _, ev := range batch {
-		if db.disposed || db.queueGen != gen || !ph.isDatabaseWorkspaceTrusted() || len(db.subs) == 0 {
+		curRoot, curTrusted = ph.currentDatabaseWorkspace()
+		if db.disposed.Load() || db.queueGen != gen || curRoot == "" || !curTrusted || (expectedRoot != "" && curRoot != expectedRoot) || len(db.subs) == 0 {
 			return
 		}
 		payload, err := json.Marshal(ev)
@@ -558,7 +787,7 @@ func (ph *pluginHost) flushDatabaseSchemaEvents(gen uint64) {
 		}
 		for _, id := range subIDs {
 			sub := db.subs[id]
-			if sub == nil || !sub.active {
+			if !sub.isActive() {
 				continue
 			}
 			if len(sub.kinds) > 0 {
@@ -585,7 +814,7 @@ func (ph *pluginHost) unregisterDatabaseProvider(providerID, pluginID string, ge
 	if !ok || cur == nil || cur.pluginID != pluginID || cur.gen != gen {
 		return
 	}
-	cur.active = false
+	cur.active.Store(false)
 	cur.cb = nil
 	cur.testInvoke = nil
 	delete(db.providers, providerID)
@@ -619,17 +848,23 @@ func (ph *pluginHost) aggregateDatabaseDataSources(
 	var out []pluginapi.DatabaseDataSourceInfo
 
 	for _, prov := range providers {
-		if !databaseProviderMatchesEngines(prov.engines, normEngines) {
+		if len(out) >= maxDatabaseDataSources {
+			break
+		}
+		if !prov.isActive() || !databaseProviderMatchesEngines(prov.engines, normEngines) {
 			continue
 		}
 		provResp, err := ph.invokeDatabaseProvider(prov, provReq)
-		if err != nil {
+		if err != nil || !prov.isActive() || db.disposed.Load() {
 			continue
 		}
 		if unfiltered {
 			db.removeRoutesForProvider(prov.id)
 		}
-		for _, rawDS := range provResp.DataSources {
+		for i, rawDS := range provResp.DataSources {
+			if i >= maxDatabaseDataSources || len(out) >= maxDatabaseDataSources {
+				break
+			}
 			clean, ok := sanitizeDatabaseDataSourceInfo(rawDS, prov.id, prov.pluginID)
 			if !ok {
 				continue
@@ -639,7 +874,7 @@ func (ph *pluginHost) aggregateDatabaseDataSources(
 			if owner, taken := rawOwners[rawID]; taken && owner != prov.id {
 				publicID = prov.id + "::" + rawID
 			} else if route, exists := db.dsRoutes[rawID]; exists && route.providerID != prov.id {
-				if other, ok := db.providers[route.providerID]; ok && other != nil && other.active {
+				if other, ok := db.providers[route.providerID]; ok && other.isActive() {
 					publicID = prov.id + "::" + rawID
 				}
 			}
@@ -676,8 +911,25 @@ func (ph *pluginHost) resolveDatabaseTarget(dsID string) (pluginDatabaseTarget, 
 
 	// Explicit data source ID routing.
 	if dsID != "" {
+		// Qualified IDs (<providerID>::<rawDSID>) MUST ALWAYS be parsed first
+		// and routed strictly to db.providers[providerID] so another provider
+		// can never hijack or shadow a qualified route via db.dsRoutes.
+		if provID, rawID, hasSep := strings.Cut(dsID, "::"); hasSep {
+			if provID == "" || strings.TrimSpace(rawID) == "" || strings.Contains(rawID, "::") {
+				return pluginDatabaseTarget{}, false
+			}
+			if prov, exists := db.providers[provID]; exists && prov.isActive() {
+				return pluginDatabaseTarget{
+					provider:   prov,
+					rawDSID:    rawID,
+					publicDSID: dsID,
+				}, true
+			}
+			return pluginDatabaseTarget{}, false
+		}
+
 		if route, ok := db.dsRoutes[dsID]; ok {
-			if prov, exists := db.providers[route.providerID]; exists && prov != nil && prov.active {
+			if prov, exists := db.providers[route.providerID]; exists && prov.isActive() {
 				return pluginDatabaseTarget{
 					provider:   prov,
 					rawDSID:    route.rawDSID,
@@ -685,19 +937,10 @@ func (ph *pluginHost) resolveDatabaseTarget(dsID string) (pluginDatabaseTarget, 
 				}, true
 			}
 		}
-		if provID, rawID, hasSep := strings.Cut(dsID, "::"); hasSep && provID != "" && rawID != "" {
-			if prov, exists := db.providers[provID]; exists && prov != nil && prov.active {
-				return pluginDatabaseTarget{
-					provider:   prov,
-					rawDSID:    rawID,
-					publicDSID: dsID,
-				}, true
-			}
-		}
 		// On-demand discovery if the consumer skipped listDataSources first.
 		_ = ph.aggregateDatabaseDataSources(pluginapi.ListDatabaseDataSourcesRequest{}, nil)
 		if route, ok := db.dsRoutes[dsID]; ok {
-			if prov, exists := db.providers[route.providerID]; exists && prov != nil && prov.active {
+			if prov, exists := db.providers[route.providerID]; exists && prov.isActive() {
 				return pluginDatabaseTarget{
 					provider:   prov,
 					rawDSID:    route.rawDSID,
@@ -737,8 +980,21 @@ func (ph *pluginHost) resolveDatabaseTarget(dsID string) (pluginDatabaseTarget, 
 
 func (ph *pluginHost) resolveKnownRoute(publicDSID, providerID string) (pluginDatabaseTarget, bool) {
 	db := ph.database
+	if provID, rawID, hasSep := strings.Cut(publicDSID, "::"); hasSep {
+		if provID == "" || strings.TrimSpace(rawID) == "" || strings.Contains(rawID, "::") {
+			return pluginDatabaseTarget{}, false
+		}
+		if prov, exists := db.providers[provID]; exists && prov.isActive() {
+			return pluginDatabaseTarget{
+				provider:   prov,
+				rawDSID:    rawID,
+				publicDSID: publicDSID,
+			}, true
+		}
+		return pluginDatabaseTarget{}, false
+	}
 	if route, ok := db.dsRoutes[publicDSID]; ok {
-		if prov, exists := db.providers[route.providerID]; exists && prov != nil && prov.active {
+		if prov, exists := db.providers[route.providerID]; exists && prov.isActive() {
 			return pluginDatabaseTarget{
 				provider:   prov,
 				rawDSID:    route.rawDSID,
@@ -746,18 +1002,125 @@ func (ph *pluginHost) resolveKnownRoute(publicDSID, providerID string) (pluginDa
 			}, true
 		}
 	}
-	if prov, exists := db.providers[providerID]; exists && prov != nil && prov.active {
-		rawID := publicDSID
-		if p, r, ok := strings.Cut(publicDSID, "::"); ok && p == providerID && r != "" {
-			rawID = r
-		}
+	if prov, exists := db.providers[providerID]; exists && prov.isActive() {
 		return pluginDatabaseTarget{
 			provider:   prov,
-			rawDSID:    rawID,
+			rawDSID:    publicDSID,
 			publicDSID: publicDSID,
 		}, true
 	}
 	return pluginDatabaseTarget{}, false
+}
+
+// buildBoundedListTablesResponse constructs a sanitized, byte- and column-budgeted
+// ListDatabaseTablesResponse guaranteed not to exceed maxDatabaseListResponseBytes.
+func buildBoundedListTablesResponse(
+	resolvedDSID string,
+	req pluginapi.ListDatabaseTablesRequest,
+	provResp pluginapi.DatabaseSchemaProviderResponse,
+) ([]byte, error) {
+	schemas, schemasTruncated := sanitizeDatabaseSchemas(provResp.Schemas)
+	resp := pluginapi.ListDatabaseTablesResponse{
+		Available:     true,
+		DataSourceID:  resolvedDSID,
+		Engine:        sanitizeDatabaseString(strings.TrimSpace(provResp.Engine), maxDatabaseTypeLen),
+		DefaultSchema: sanitizeDatabaseString(strings.TrimSpace(provResp.DefaultSchema), maxDatabaseIdentifierLen),
+		Schemas:       schemas,
+		Truncated:     provResp.Truncated || schemasTruncated,
+	}
+
+	// Measure base JSON envelope with Truncated=true so budget accounting never
+	// underestimates once truncation flips to true.
+	probe := resp
+	probe.Truncated = true
+	baseJSON, err := json.Marshal(probe)
+	if err != nil {
+		return nil, err
+	}
+	usedBytes := len(baseJSON) + 32 // headroom for `"tables":[...]` wrapper
+	if usedBytes > maxDatabaseListResponseBytes {
+		resp.Schemas = nil
+		resp.Truncated = true
+		probe = resp
+		baseJSON, err = json.Marshal(probe)
+		if err != nil {
+			return nil, err
+		}
+		usedBytes = len(baseJSON) + 32
+	}
+
+	totalCols := 0
+	columnsBudgetExhausted := false
+
+	for _, rawTbl := range provResp.Tables {
+		if !req.IncludeViews && isDatabaseViewKind(rawTbl.Kind) {
+			continue
+		}
+		if len(resp.Tables) >= maxDatabaseListTables {
+			resp.Truncated = true
+			break
+		}
+
+		tbl := sanitizeDatabaseTableSummaryNoCols(rawTbl)
+		if req.IncludeColumns && rawTbl.DetailsLoaded && len(rawTbl.Columns) > 0 {
+			if columnsBudgetExhausted {
+				tbl.Columns = nil
+				tbl.DetailsLoaded = false
+				resp.Truncated = true
+			} else {
+				cols, colTrunc := sanitizeDatabaseColumns(rawTbl.Columns, maxDatabaseTableColumns)
+				if colTrunc {
+					resp.Truncated = true
+				}
+				if totalCols+len(cols) > maxDatabaseListTotalColumns {
+					columnsBudgetExhausted = true
+					tbl.Columns = nil
+					tbl.DetailsLoaded = false
+					resp.Truncated = true
+				} else {
+					withCols := tbl
+					withCols.Columns = cols
+					encoded, encErr := json.Marshal(withCols)
+					if encErr == nil && usedBytes+len(encoded)+1 <= maxDatabaseListColumnsBytes {
+						resp.Tables = append(resp.Tables, withCols)
+						totalCols += len(cols)
+						usedBytes += len(encoded) + 1
+						continue
+					}
+					// Byte budget for inline columns exhausted; retain table metadata without columns.
+					columnsBudgetExhausted = true
+					tbl.Columns = nil
+					tbl.DetailsLoaded = false
+					resp.Truncated = true
+				}
+			}
+		}
+
+		encoded, encErr := json.Marshal(tbl)
+		if encErr != nil {
+			continue
+		}
+		if usedBytes+len(encoded)+1 > maxDatabaseListResponseBytes {
+			resp.Truncated = true
+			break
+		}
+		resp.Tables = append(resp.Tables, tbl)
+		usedBytes += len(encoded) + 1
+	}
+
+	out, err := json.Marshal(resp)
+	if err != nil {
+		return nil, err
+	}
+	for len(out) > maxDatabaseListResponseBytes && len(resp.Tables) > 0 {
+		resp.Tables = resp.Tables[:len(resp.Tables)-1]
+		resp.Truncated = true
+		out, err = json.Marshal(resp)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // registerDatabaseServices registers the nativeidea.database.v1 host-brokered
@@ -769,6 +1132,9 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 	_ = ph.host.RegisterService(pluginapi.ServiceDatabase, pluginapi.MethodDatabaseRegisterSchemaProvider, opts,
 		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			const op = "database.registerSchemaProvider"
+			if err := checkDatabaseRequestPayloadSize(op, req.Payload); err != nil {
+				return nil, err
+			}
 			var payload pluginapi.RegisterDatabaseSchemaProviderRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, pluginInvalidArgError(op, "invalid JSON payload")
@@ -783,11 +1149,11 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			if !req.HasCallback {
 				return nil, pluginInvalidArgError(op, "provider callback is required")
 			}
-			engines, err := normalizeDatabaseFilterSlice(op, "engines", payload.Engines, true)
+			engines, err := normalizeDatabaseFilterSlice(op, "engines", payload.Engines, true, maxDatabaseTypeLen)
 			if err != nil {
 				return nil, err
 			}
-			if existing, exists := db.providers[providerID]; exists && existing != nil && existing.active && existing.pluginID != req.ExtensionID {
+			if existing, exists := db.providers[providerID]; exists && existing.isActive() && existing.pluginID != req.ExtensionID {
 				return nil, pluginInvalidArgError(op, fmt.Sprintf("provider %q is owned by another plugin", providerID))
 			}
 
@@ -801,18 +1167,19 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			}
 
 			if prev, existed := db.providers[providerID]; existed && prev != nil {
-				prev.active = false
+				prev.active.Store(false)
 				prev.cb = nil
 				db.removeRoutesForProvider(providerID)
 			}
-			db.providers[providerID] = &pluginDatabaseProvider{
+			prov := &pluginDatabaseProvider{
 				id:       providerID,
 				pluginID: req.ExtensionID,
 				engines:  engines,
 				cb:       cb,
-				active:   true,
 				gen:      gen,
 			}
+			prov.active.Store(true)
+			db.providers[providerID] = prov
 			if !slices.Contains(db.providerOrder, providerID) {
 				db.providerOrder = append(db.providerOrder, providerID)
 			}
@@ -829,6 +1196,9 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 	_ = ph.host.RegisterService(pluginapi.ServiceDatabase, pluginapi.MethodDatabaseNotifySchemaChanged, opts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			const op = "database.notifySchemaChanged"
+			if err := checkDatabaseRequestPayloadSize(op, req.Payload); err != nil {
+				return nil, err
+			}
 			var payload pluginapi.NotifyDatabaseSchemaChangedRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, pluginInvalidArgError(op, "invalid JSON payload")
@@ -841,9 +1211,15 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			if err != nil {
 				return nil, err
 			}
+			if !isAllowedProviderDatabaseEventKind(kind) {
+				return nil, pluginInvalidArgError(op, fmt.Sprintf("unsupported schema change event kind %q", kind))
+			}
 			dsID, err := validateDatabaseHostIdentifier(op, "data_source_id", payload.DataSourceID, false, maxDatabaseIdentifierLen)
 			if err != nil {
 				return nil, err
+			}
+			if strings.Contains(dsID, "::") {
+				return nil, pluginInvalidArgError(op, "data_source_id must not contain '::'")
 			}
 			schemaName, err := validateDatabaseHostIdentifier(op, "schema", payload.Schema, false, maxDatabaseIdentifierLen)
 			if err != nil {
@@ -855,7 +1231,7 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			}
 
 			prov, ok := db.providers[providerID]
-			if !ok || prov == nil || !prov.active || prov.pluginID != req.ExtensionID {
+			if !ok || !prov.isActive() || prov.pluginID != req.ExtensionID {
 				return nil, pluginInvalidArgError(op, fmt.Sprintf("provider %q is not registered by plugin %q", providerID, req.ExtensionID))
 			}
 
@@ -890,13 +1266,16 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 	_ = ph.host.RegisterService(pluginapi.ServiceDatabase, pluginapi.MethodDatabaseListDataSources, opts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			const op = "database.listDataSources"
+			if err := checkDatabaseRequestPayloadSize(op, req.Payload); err != nil {
+				return nil, err
+			}
 			var payload pluginapi.ListDatabaseDataSourcesRequest
 			if len(req.Payload) > 0 {
 				if err := json.Unmarshal(req.Payload, &payload); err != nil {
 					return nil, pluginInvalidArgError(op, "invalid JSON payload")
 				}
 			}
-			normEngines, err := normalizeDatabaseFilterSlice(op, "engines", payload.Engines, true)
+			normEngines, err := normalizeDatabaseFilterSlice(op, "engines", payload.Engines, true, maxDatabaseTypeLen)
 			if err != nil {
 				return nil, err
 			}
@@ -918,13 +1297,16 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 	_ = ph.host.RegisterService(pluginapi.ServiceDatabase, pluginapi.MethodDatabaseListTables, opts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			const op = "database.listTables"
+			if err := checkDatabaseRequestPayloadSize(op, req.Payload); err != nil {
+				return nil, err
+			}
 			var payload pluginapi.ListDatabaseTablesRequest
 			if len(req.Payload) > 0 {
 				if err := json.Unmarshal(req.Payload, &payload); err != nil {
 					return nil, pluginInvalidArgError(op, "invalid JSON payload")
 				}
 			}
-			dsID, err := validateDatabaseHostIdentifier(op, "data_source_id", payload.DataSourceID, false, maxDatabaseIdentifierLen)
+			dsID, err := validateDatabaseHostIdentifier(op, "data_source_id", payload.DataSourceID, false, maxDatabaseProviderIDLen+2+maxDatabaseIdentifierLen)
 			if err != nil {
 				return nil, err
 			}
@@ -955,43 +1337,25 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 				return nil, err
 			}
 
-			truncated := provResp.Truncated
-			var tables []pluginapi.DatabaseTableSummary
-			for _, rawTbl := range provResp.Tables {
-				if !payload.IncludeViews && isDatabaseViewKind(rawTbl.Kind) {
-					continue
-				}
-				if len(tables) >= maxDatabaseListTables {
-					truncated = true
-					break
-				}
-				tables = append(tables, sanitizeDatabaseTableSummary(rawTbl, payload.IncludeColumns))
-			}
-
 			resolvedDSID := target.publicDSID
 			if resolvedDSID == "" {
-				resolvedDSID = stripNULBytes(strings.TrimSpace(provResp.DataSourceID))
+				resolvedDSID = sanitizeDatabaseString(strings.TrimSpace(provResp.DataSourceID), maxDatabaseIdentifierLen)
 			}
-			return json.Marshal(pluginapi.ListDatabaseTablesResponse{
-				Available:     true,
-				DataSourceID:  resolvedDSID,
-				Engine:        stripNULBytes(strings.TrimSpace(provResp.Engine)),
-				DefaultSchema: stripNULBytes(strings.TrimSpace(provResp.DefaultSchema)),
-				Schemas:       sanitizeDatabaseSchemas(provResp.Schemas),
-				Tables:        tables,
-				Truncated:     truncated,
-			})
+			return buildBoundedListTablesResponse(resolvedDSID, payload, provResp)
 		})
 
 	// 5. nativeidea.database.v1.describeTable
 	_ = ph.host.RegisterService(pluginapi.ServiceDatabase, pluginapi.MethodDatabaseDescribeTable, opts,
 		func(_ *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			const op = "database.describeTable"
+			if err := checkDatabaseRequestPayloadSize(op, req.Payload); err != nil {
+				return nil, err
+			}
 			var payload pluginapi.DescribeDatabaseTableRequest
 			if err := json.Unmarshal(req.Payload, &payload); err != nil {
 				return nil, pluginInvalidArgError(op, "invalid JSON payload")
 			}
-			dsID, err := validateDatabaseHostIdentifier(op, "data_source_id", payload.DataSourceID, false, maxDatabaseIdentifierLen)
+			dsID, err := validateDatabaseHostIdentifier(op, "data_source_id", payload.DataSourceID, false, maxDatabaseProviderIDLen+2+maxDatabaseIdentifierLen)
 			if err != nil {
 				return nil, err
 			}
@@ -1038,17 +1402,25 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			if provResp.Found {
 				tbl = sanitizeDatabaseTableSchema(provResp.Table)
 			}
+			tableFound := provResp.Found && tbl != nil
+			detailsLoaded := false
+			loading := false
+			if tableFound {
+				detailsLoaded = provResp.DetailsLoaded && tbl.DetailsLoaded
+				tbl.DetailsLoaded = detailsLoaded
+				loading = provResp.Loading && !detailsLoaded
+			}
 			resolvedDSID := target.publicDSID
 			if resolvedDSID == "" {
-				resolvedDSID = stripNULBytes(strings.TrimSpace(provResp.DataSourceID))
+				resolvedDSID = sanitizeDatabaseString(strings.TrimSpace(provResp.DataSourceID), maxDatabaseIdentifierLen)
 			}
-			return json.Marshal(pluginapi.DescribeDatabaseTableResponse{
+			return marshalBoundedDescribeTableResponse(pluginapi.DescribeDatabaseTableResponse{
 				Available:     true,
-				Found:         provResp.Found,
-				DetailsLoaded: provResp.Found && provResp.DetailsLoaded,
-				Loading:       provResp.Found && provResp.Loading,
+				Found:         tableFound,
+				DetailsLoaded: detailsLoaded,
+				Loading:       loading,
 				DataSourceID:  resolvedDSID,
-				Engine:        stripNULBytes(strings.TrimSpace(provResp.Engine)),
+				Engine:        sanitizeDatabaseString(strings.TrimSpace(provResp.Engine), maxDatabaseTypeLen),
 				Table:         tbl,
 			})
 		})
@@ -1057,6 +1429,9 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 	_ = ph.host.RegisterService(pluginapi.ServiceDatabase, pluginapi.MethodDatabaseSubscribeSchemaChanges, opts,
 		func(sctx *nativeext.ServiceContext, req nativeext.ServiceRequest) ([]byte, error) {
 			const op = "database.subscribeSchemaChanges"
+			if err := checkDatabaseRequestPayloadSize(op, req.Payload); err != nil {
+				return nil, err
+			}
 			var payload pluginapi.SubscribeDatabaseSchemaChangesRequest
 			if len(req.Payload) > 0 {
 				if err := json.Unmarshal(req.Payload, &payload); err != nil {
@@ -1066,11 +1441,11 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			if !req.HasCallback {
 				return nil, pluginInvalidArgError(op, "subscriber callback is required")
 			}
-			dsIDs, err := normalizeDatabaseFilterSlice(op, "data_source_ids", payload.DataSourceIDs, false)
+			dsIDs, err := normalizeDatabaseFilterSlice(op, "data_source_ids", payload.DataSourceIDs, false, maxDatabaseProviderIDLen+2+maxDatabaseIdentifierLen)
 			if err != nil {
 				return nil, err
 			}
-			kinds, err := normalizeDatabaseFilterSlice(op, "kinds", payload.Kinds, false)
+			kinds, err := normalizeDatabaseFilterSlice(op, "kinds", payload.Kinds, false, maxDatabaseIdentifierLen)
 			if err != nil {
 				return nil, err
 			}
@@ -1080,7 +1455,7 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 			var sub *pluginDatabaseSub
 			_, cb, err := sctx.BindHandle(func() {
 				if sub != nil {
-					sub.active = false
+					sub.active.Store(false)
 					sub.cb = nil
 					sub.testInvoke = nil
 				}
@@ -1095,8 +1470,8 @@ func (ph *pluginHost) registerDatabaseServices(opts nativeext.ServiceOptions) {
 				dataSourceIDs: sliceToStringSet(dsIDs),
 				kinds:         sliceToStringSet(kinds),
 				cb:            cb,
-				active:        true,
 			}
+			sub.active.Store(true)
 			db.subs[subID] = sub
 			return nil, nil
 		})
