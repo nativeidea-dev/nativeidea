@@ -15,6 +15,56 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
+// withHTTPExchange resolves exchangeID either immediately from the active in-memory cache
+// or asynchronously from disk via tree.http.store.Load without depending on h.active being preloaded.
+func (w *workbench) withHTTPExchange(tree *projectTree, exchangeID string, fn func(*httpExchange)) {
+	if tree == nil || tree.http == nil || exchangeID == "" || fn == nil {
+		return
+	}
+	history := tree.http
+	if ex := history.active.GetUntracked(); ex != nil && ex.Entry.ID == exchangeID {
+		fn(ex)
+		return
+	}
+	go func() {
+		raw, err := history.store.Load(exchangeID)
+		var loaded *httpExchange
+		if err == nil {
+			loaded = &httpExchange{HTTPExchange: raw, formatted: raw.Response.FormattedBody()}
+		}
+		w.cx.Post(func() {
+			if tree.ctx != nil && tree.ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				w.showHTTPHistoryError(history, err)
+				return
+			}
+			fn(loaded)
+		})
+	}()
+}
+
+// openHTTPExchangeSource jumps directly to the recorded .http file and request line for exchangeID.
+func (w *workbench) openHTTPExchangeSource(tree *projectTree, exchangeID string) {
+	if tree == nil || tree.http == nil || exchangeID == "" {
+		return
+	}
+	for _, entry := range tree.http.entries.GetUntracked() {
+		if entry.ID == exchangeID && entry.Path != "" {
+			at := editor.Position{Line: entry.Line}
+			w.openEditor(tree.root, entry.Path, editorOpening{position: &at})
+			return
+		}
+	}
+	w.withHTTPExchange(tree, exchangeID, func(ex *httpExchange) {
+		if ex != nil && ex.Entry.Path != "" {
+			at := editor.Position{Line: ex.Entry.Line}
+			w.openEditor(tree.root, ex.Entry.Path, editorOpening{position: &at})
+		}
+	})
+}
+
 // rerunHTTPExchange re-executes a recorded HTTP exchange off the engine goroutine,
 // enforcing Restricted Mode trust gating before sending any network traffic.
 func (w *workbench) rerunHTTPExchange(tree *projectTree, exchange *httpExchange) {
@@ -341,7 +391,7 @@ func (w *workbench) servicesHTTPExchangeDetailView(cx *core.Scope, tree *project
 
 	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		if ex := currentExchange(); ex != nil {
-			return w.httpExchangeViewWithOptions(cx, tree, ex, true)
+			return w.httpExchangeViewWithOptions(cx, tree, ex, httpExchangeViewOptions{hideSourceBtn: true, pillTabs: true})
 		}
 		return core.View{
 			Style: fill.Merge(center),

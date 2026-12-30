@@ -6945,6 +6945,9 @@ const (
 	textServicesApplyToAllTypes
 	textServicesEmptyTree
 	textServicesEmptySelection
+	textServicesNoMatches
+	textServicesClearFilter
+	textServicesAllServices
 	textServicesStatusRunning
 	textServicesStatusFinished
 	textServicesStatusNotStarted
@@ -12731,6 +12734,9 @@ var keyOfText = [numTexts]string{
 	"servicesApplyToAllTypes",
 	"servicesEmptyTree",
 	"servicesEmptySelection",
+	"servicesNoMatches",
+	"servicesClearFilter",
+	"servicesAllServices",
 	"servicesStatusRunning",
 	"servicesStatusFinished",
 	"servicesStatusNotStarted",
@@ -18515,6 +18521,9 @@ Show new configurations
 Applies to all types
 No services configured.
 Select service to view details
+No matching services.
+Clear Filter
+All Services
 Running
 Finished
 Not Started
@@ -24299,6 +24308,9 @@ HTTP 请求
 适用于所有类型
 未配置服务。
 选择服务以查看详细信息
+没有匹配的服务。
+清除筛选
+所有服务
 正在运行
 已完成
 未启动
@@ -102788,6 +102800,27 @@ func ServicesEmptySelection(cx *core.Scope) string { return textFor(cx, textServ
 
 // ServicesEmptySelection is the package's ServicesEmptySelection in the language of msgs.
 func (msgs Messages) ServicesEmptySelection() string { return msgs.text(textServicesEmptySelection) }
+
+// ServicesNoMatches says "No matching services."
+// in the language the app shows under cx.
+func ServicesNoMatches(cx *core.Scope) string { return textFor(cx, textServicesNoMatches) }
+
+// ServicesNoMatches is the package's ServicesNoMatches in the language of msgs.
+func (msgs Messages) ServicesNoMatches() string { return msgs.text(textServicesNoMatches) }
+
+// ServicesClearFilter says "Clear Filter"
+// in the language the app shows under cx.
+func ServicesClearFilter(cx *core.Scope) string { return textFor(cx, textServicesClearFilter) }
+
+// ServicesClearFilter is the package's ServicesClearFilter in the language of msgs.
+func (msgs Messages) ServicesClearFilter() string { return msgs.text(textServicesClearFilter) }
+
+// ServicesAllServices says "All Services"
+// in the language the app shows under cx.
+func ServicesAllServices(cx *core.Scope) string { return textFor(cx, textServicesAllServices) }
+
+// ServicesAllServices is the package's ServicesAllServices in the language of msgs.
+func (msgs Messages) ServicesAllServices() string { return msgs.text(textServicesAllServices) }
 
 // ServicesStatusRunning says "Running"
 // in the language the app shows under cx.

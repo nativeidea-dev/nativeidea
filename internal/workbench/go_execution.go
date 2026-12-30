@@ -694,6 +694,21 @@ func (w *workbench) selectedRunConfigurationRunnable(tr locales.Messages) string
 }
 
 func (w *workbench) storeRunConfigs(tree *projectTree, configs projectRunConfigs) {
+	if tree != nil && tree.services != nil && !tree.services.showNewConfigs.GetUntracked() {
+		prev := w.runConfigs(tree).Items
+		prevIDs := make(map[string]bool, len(prev))
+		for _, c := range prev {
+			if cid := firstNonEmpty(c.ID, c.Name); cid != "" {
+				prevIDs[cid] = true
+			}
+		}
+		for _, c := range configs.Items {
+			cid := firstNonEmpty(c.ID, c.Name)
+			if cid != "" && !prevIDs[cid] {
+				tree.services.hideConfig(cid)
+			}
+		}
+	}
 	w.storeSetting(w.runConfigurations.Update(func(previous map[string]projectRunConfigs) map[string]projectRunConfigs {
 		next := maps.Clone(previous)
 		if next == nil {
@@ -1014,7 +1029,7 @@ func (w *workbench) launchExecutionNow(tree *projectTree, config goRunConfig,
 			executions.build.Set(session)
 		} else if managedInServices && tree.services != nil {
 			tree.services.attachRunSession(session)
-			if !config.keepDashboardSelection {
+			if (!config.keepDashboardSelection || tree.services.alwaysSelectActive.GetUntracked()) && !tree.services.isConfigHidden(sessionID) {
 				tree.services.selectNode(servicesRunNodeID(sessionID))
 			}
 		} else {

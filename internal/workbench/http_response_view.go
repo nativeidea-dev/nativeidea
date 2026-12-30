@@ -16,11 +16,16 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
-func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange *httpExchange) core.Node {
-	return w.httpExchangeViewWithOptions(cx, tree, exchange, false)
+type httpExchangeViewOptions struct {
+	hideSourceBtn bool
+	pillTabs      bool
 }
 
-func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTree, exchange *httpExchange, hideSourceBtn bool) core.Node {
+func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange *httpExchange) core.Node {
+	return w.httpExchangeViewWithOptions(cx, tree, exchange, httpExchangeViewOptions{})
+}
+
+func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTree, exchange *httpExchange, opts httpExchangeViewOptions) core.Node {
 	tr, response := locales.For(cx), exchange.Response
 	tab, raw, focused := core.NewSignal(cx, 0), core.NewSignal(cx, false), core.NewSignal(cx, false)
 	isBody := func() bool { return tab.Get() == 0 }
@@ -36,18 +41,22 @@ func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTre
 	find := newResponseFind(cx, text, func() bool {
 		return isBody() && !response.Binary && focused.Get() && w.openDialog.Get() == ""
 	})
-	labels := []string{tr.HttpResponse(), tr.HttpHeaders(), tr.HttpRequest()}
+	labelFuncs := []func() string{
+		func() string { return locales.HttpResponse(cx) },
+		func() string { return locales.HttpHeaders(cx) },
+		func() string { return locales.HttpRequest(cx) },
+	}
 	var tabs []core.Node
-	for i, label := range labels {
-		if hideSourceBtn {
-			idx := i
-			lbl := label
+	for i, labelFn := range labelFuncs {
+		idx := i
+		lblFn := labelFn
+		if opts.pillTabs {
 			selected := func() bool { return tab.Get() == idx }
 			tabs = append(tabs, base.Tab{
-				Label:    lbl,
-				Selected: selected,
-				OnPress:  func(core.PressEvent) { tab.Set(idx) },
-				Style:    row.Merge(core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 9), CornerRadius: 6, BorderWidth: 1}),
+				LabelFunc: lblFn,
+				Selected:  selected,
+				OnPress:   func(core.PressEvent) { tab.Set(idx) },
+				Style:     row.Merge(core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 9), CornerRadius: 6, BorderWidth: 1}),
 				StyleFunc: func() core.Style {
 					st := hoverStyle(cx)
 					st.BorderColor = core.Transparent
@@ -62,10 +71,10 @@ func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTre
 					}
 					return st
 				},
-				Children: []core.Node{core.Text{Content: lbl, MaxLines: 1, Style: core.Style{FontSize: labelSize}}},
+				Children: []core.Node{core.Text{ContentFunc: lblFn, MaxLines: 1, Style: core.Style{FontSize: labelSize}}},
 			})
 		} else {
-			tabs = append(tabs, w.findTab(cx, label, func() bool { return tab.Get() == i }, func() { tab.Set(i) }))
+			tabs = append(tabs, w.findTab(cx, lblFn(), func() bool { return tab.Get() == idx }, func() { tab.Set(idx) }))
 		}
 	}
 	findButton := iconButton(cx, "http-response.find", tr.FindInHTTPResponse, icons.Search, 24, find.toggle)
@@ -88,7 +97,7 @@ func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTre
 		}},
 		core.View{Style: fill},
 	}
-	if !hideSourceBtn {
+	if !opts.hideSourceBtn {
 		statusRowChildren = append(statusRowChildren, iconButton(cx, "http-response.source", tr.OpenRequestSource, icons.FileCode, 24, func() {
 			at := editor.Position{Line: exchange.Entry.Line}
 			w.openEditor(tree.root, exchange.Entry.Path, editorOpening{position: &at})
@@ -106,7 +115,7 @@ func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTre
 			return core.Scroll{Style: core.Style{MaxHeight: core.Pt(54), Padding: core.Symmetric(2, 6)}, Children: children}
 		}},
 		core.View{Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(1, 6)}), Children: []core.Node{
-			core.View{Role: core.RoleTabList, Label: tr.HttpClient(), Style: row.Merge(fill), Children: tabs},
+			core.View{Role: core.RoleTabList, LabelFunc: func() string { return locales.HttpClient(cx) }, Style: row.Merge(fill).Merge(core.Style{Gap: 4}), Children: tabs},
 			core.Show{When: func() bool { return isBody() && !response.Binary }, Then: func(*core.Scope) core.Node {
 				return core.View{Style: row, Children: []core.Node{
 					findButton,

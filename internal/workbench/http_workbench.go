@@ -577,7 +577,7 @@ func (w *workbench) httpHistoryViewWithHeader(cx *core.Scope, tree *projectTree,
 			}},
 			{Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 				if exchange := history.active.Get(); exchange != nil {
-					return w.httpExchangeView(cx, tree, exchange)
+					return w.httpExchangeViewWithOptions(cx, tree, exchange, httpExchangeViewOptions{hideSourceBtn: false, pillTabs: !showHeader})
 				}
 				return core.View{
 					Style: fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),

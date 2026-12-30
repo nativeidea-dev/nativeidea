@@ -177,6 +177,13 @@ public class DemoApplication {
 	app.WaitFor("id:services.dashboard.show-new-configs", uiWait)
 	captureTo("services-verify-dashboard.png")
 
+	// 1b-narrow. Verify & capture 800x560 narrow group dashboard layout (long names ellipsize cleanly, URL + actions stay inside panel).
+	app.Resize(800, 560)
+	app.Settle()
+	captureTo("services-verify-dashboard-narrow-800x560.png")
+	app.Resize(1280, 760)
+	app.Settle()
+
 	// 1c. Capture HTTP Request tree & detail state (verifying single HTTP method, NO duplicate "POST POST").
 	var httpSampleID string
 	app.Post(func() {

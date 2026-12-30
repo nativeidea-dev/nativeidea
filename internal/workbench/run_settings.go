@@ -20,12 +20,14 @@ const (
 )
 
 type runPreferences struct {
-	ConfirmRerun        bool
-	ConfirmTerminate    bool
-	ShowOnStart         bool
-	PinTabs             bool
-	TerminationTimeout  int
-	ServicesConfigTypes []string
+	ConfirmRerun               bool
+	ConfirmTerminate           bool
+	ShowOnStart                bool
+	PinTabs                    bool
+	TerminationTimeout         int
+	ServicesConfigTypes        []string
+	ServicesHideNewConfigs     bool
+	ServicesAlwaysSelectActive bool
 }
 
 type runSettings struct {
@@ -73,11 +75,13 @@ func runPreferencesEqual(a, b runPreferences) bool {
 		a.ShowOnStart == b.ShowOnStart &&
 		a.PinTabs == b.PinTabs &&
 		a.TerminationTimeout == b.TerminationTimeout &&
-		slices.Equal(a.ServicesConfigTypes, b.ServicesConfigTypes)
+		slices.Equal(a.ServicesConfigTypes, b.ServicesConfigTypes) &&
+		a.ServicesHideNewConfigs == b.ServicesHideNewConfigs &&
+		a.ServicesAlwaysSelectActive == b.ServicesAlwaysSelectActive
 }
 
 func isZeroRunPreferences(p runPreferences) bool {
-	return !p.ConfirmRerun && !p.ConfirmTerminate && !p.ShowOnStart && !p.PinTabs && p.TerminationTimeout == 0 && p.ServicesConfigTypes == nil
+	return !p.ConfirmRerun && !p.ConfirmTerminate && !p.ShowOnStart && !p.PinTabs && p.TerminationTimeout == 0 && p.ServicesConfigTypes == nil && !p.ServicesHideNewConfigs && !p.ServicesAlwaysSelectActive
 }
 
 func defaultRunPreferences() runPreferences {
@@ -181,6 +185,98 @@ func (w *workbench) servicesConfigTypes(tree *projectTree) []string {
 		root = tree.root.Path
 	}
 	return w.effectiveRunPreferences(root).ServicesConfigTypes
+}
+
+func (w *workbench) servicesShowNewConfigs(tree *projectTree) bool {
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	return !w.effectiveRunPreferences(root).ServicesHideNewConfigs
+}
+
+func (w *workbench) setServicesShowNewConfigs(tree *projectTree, show bool, applyGlobally bool) {
+	hide := !show
+	settings := cloneRunSettings(w.runPreferences.Get())
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	if applyGlobally || root == "" {
+		settings.Global.ServicesHideNewConfigs = hide
+		if root != "" {
+			if overrides := settings.Projects[root]; overrides != nil {
+				delete(overrides, "ServicesHideNewConfigs")
+				if len(overrides) == 0 {
+					delete(settings.Projects, root)
+				} else {
+					settings.Projects[root] = overrides
+				}
+			}
+		}
+	} else {
+		overrides := maps.Clone(settings.Projects[root])
+		if overrides == nil {
+			overrides = make(editorGeneralOverrides)
+		}
+		if hide == settings.Global.ServicesHideNewConfigs {
+			delete(overrides, "ServicesHideNewConfigs")
+		} else {
+			raw, _ := json.Marshal(hide)
+			overrides["ServicesHideNewConfigs"] = raw
+		}
+		if len(overrides) == 0 {
+			delete(settings.Projects, root)
+		} else {
+			settings.Projects[root] = overrides
+		}
+	}
+	w.storeSetting(w.runPreferences.Set(settings))
+	if tree != nil && tree.services != nil {
+		tree.services.showNewConfigs.Set(show)
+	}
+}
+
+func (w *workbench) servicesAlwaysSelectActive(tree *projectTree) bool {
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	return w.effectiveRunPreferences(root).ServicesAlwaysSelectActive
+}
+
+func (w *workbench) setServicesAlwaysSelectActive(tree *projectTree, always bool) {
+	settings := cloneRunSettings(w.runPreferences.Get())
+	root := ""
+	if tree != nil && tree.root != nil {
+		root = tree.root.Path
+	}
+	if root != "" {
+		overrides := maps.Clone(settings.Projects[root])
+		if overrides == nil {
+			overrides = make(editorGeneralOverrides)
+		}
+		if always == settings.Global.ServicesAlwaysSelectActive {
+			delete(overrides, "ServicesAlwaysSelectActive")
+		} else {
+			raw, _ := json.Marshal(always)
+			overrides["ServicesAlwaysSelectActive"] = raw
+		}
+		if len(overrides) == 0 {
+			delete(settings.Projects, root)
+		} else {
+			settings.Projects[root] = overrides
+		}
+	} else {
+		settings.Global.ServicesAlwaysSelectActive = always
+	}
+	w.storeSetting(w.runPreferences.Set(settings))
+	if tree != nil && tree.services != nil {
+		tree.services.alwaysSelectActive.Set(always)
+		if always {
+			w.locateActiveServiceNoFocus(tree)
+		}
+	}
 }
 
 func (w *workbench) isManagedInServices(tree *projectTree, config goRunConfig) bool {

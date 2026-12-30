@@ -27,7 +27,14 @@ const (
 	servicesDetailTabConsole = "console"
 	servicesDumpTabPrefix    = "threaddump:"
 	springLiveLogMaxBytes    = 64 << 10
+	servicesAddServiceID     = "services.addService"
 )
+
+type serviceOpenTab struct {
+	nodeID string
+	label  string
+	icon   glyph
+}
 
 type serviceThreadDump struct {
 	id      string
@@ -54,6 +61,8 @@ type projectServices struct {
 	showNewConfigs     *core.Signal[bool]
 	hiddenConfigs      *core.Signal[map[string]bool]
 	dashboardChecked   *core.Signal[map[string]bool]
+	openTabs           *core.Signal[[]serviceOpenTab]
+	activeTabID        *core.Signal[string]
 	filterOpen         *core.Signal[bool]
 	filterQuery        *core.Signal[string]
 	addTypeDialogOpen  *core.Signal[bool]
@@ -144,6 +153,8 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		showNewConfigs:        core.NewSignal(cx, true),
 		hiddenConfigs:         core.NewSignalFunc(cx, map[string]bool{}, nil),
 		dashboardChecked:      core.NewSignalFunc(cx, map[string]bool{}, nil),
+		openTabs:              core.NewSignalFunc(cx, []serviceOpenTab(nil), slices.Equal),
+		activeTabID:           core.NewSignal(cx, ""),
 		filterOpen:            core.NewSignal(cx, false),
 		filterQuery:           core.NewSignal(cx, ""),
 		addTypeDialogOpen:     core.NewSignal(cx, false),
@@ -242,6 +253,63 @@ func (s *projectServices) hideConfig(configID string) {
 		next[configID] = true
 		return next
 	})
+	if s.selectedNode.GetUntracked() == servicesRunNodeID(configID) {
+		s.selectedNode.Set("")
+	}
+	s.closeServiceTab(servicesRunNodeID(configID))
+}
+
+func (s *projectServices) unhideConfig(configID string) {
+	if s == nil || configID == "" {
+		return
+	}
+	s.hiddenConfigs.Update(func(prev map[string]bool) map[string]bool {
+		if !prev[configID] {
+			return prev
+		}
+		next := maps.Clone(prev)
+		delete(next, configID)
+		return next
+	})
+}
+
+func (s *projectServices) openServiceTab(nodeID, label string, icon glyph) {
+	if s == nil || nodeID == "" {
+		return
+	}
+	if label == "" {
+		label = nodeID
+	}
+	s.openTabs.Update(func(prev []serviceOpenTab) []serviceOpenTab {
+		for i, t := range prev {
+			if t.nodeID == nodeID {
+				if t.label == label && t.icon == icon {
+					return prev
+				}
+				next := slices.Clone(prev)
+				next[i] = serviceOpenTab{nodeID: nodeID, label: label, icon: icon}
+				return next
+			}
+		}
+		return append(slices.Clone(prev), serviceOpenTab{nodeID: nodeID, label: label, icon: icon})
+	})
+	s.activeTabID.Set(nodeID)
+	s.selectNode(nodeID)
+}
+
+func (s *projectServices) closeServiceTab(nodeID string) {
+	if s == nil || nodeID == "" {
+		return
+	}
+	s.openTabs.Update(func(prev []serviceOpenTab) []serviceOpenTab {
+		if !slices.ContainsFunc(prev, func(t serviceOpenTab) bool { return t.nodeID == nodeID }) {
+			return prev
+		}
+		return slices.DeleteFunc(slices.Clone(prev), func(t serviceOpenTab) bool { return t.nodeID == nodeID })
+	})
+	if s.activeTabID.GetUntracked() == nodeID {
+		s.activeTabID.Set("")
+	}
 }
 
 func (s *projectServices) restoreHiddenConfigs() {
@@ -434,6 +502,9 @@ func (s *projectServices) attachRunSession(session *goExecution) {
 	}
 	s.bumpSessionBind()
 	s.bumpRevision()
+	if s.alwaysSelectActive.GetUntracked() && !s.isConfigHidden(id) {
+		s.selectNode(servicesRunNodeID(id))
+	}
 }
 
 func (s *projectServices) attachDebugSession(session *goDebugSession) {
@@ -468,6 +539,9 @@ func (s *projectServices) attachDebugSession(session *goDebugSession) {
 	}
 	s.bumpSessionBind()
 	s.bumpRevision()
+	if s.alwaysSelectActive.GetUntracked() && !s.isConfigHidden(id) {
+		s.selectNode(servicesRunNodeID(id))
+	}
 }
 
 func (s *projectServices) runSession(configID string) *goExecution {
@@ -817,13 +891,18 @@ func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 	}
 	svc := tree.services
 	sel := svc.selectedNode.GetUntracked()
+	hidden := svc.hiddenConfigs.GetUntracked()
 	managedTypes := w.servicesConfigTypes(tree)
 	explicit := svc.explicitGroups.GetUntracked()
 	groupByType := svc.groupByType.GetUntracked()
 	springManaged := slices.Contains(managedTypes, "spring-boot")
 	var springItems []workspace.SpringBootServiceInfo
 	if springManaged || explicit[servicesGroupSpring] {
-		springItems = w.springBootServicesList(tree)
+		for _, sb := range w.springBootServicesList(tree) {
+			if !hidden[sb.ConfigID] {
+				springItems = append(springItems, sb)
+			}
+		}
 	}
 	if sel == servicesRunNodeID("spring-default") && len(springItems) > 0 && springItems[0].ConfigID != "spring-default" {
 		svc.selectNode(servicesRunNodeID(springItems[0].ConfigID))
@@ -844,15 +923,17 @@ func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 		}
 		for _, cfg := range w.runConfigs(tree).Items {
 			if runConfigEffectiveTypeID(cfg) == typeID {
-				if cid := firstNonEmpty(cfg.ID, cfg.Name); cid != "" {
+				if cid := firstNonEmpty(cfg.ID, cfg.Name); cid != "" && !hidden[cid] {
 					svc.selectNode(servicesRunNodeID(cid))
 					return
 				}
 			}
 		}
-		if ids := svc.attachedSessionIDsForType(typeID); len(ids) > 0 {
-			svc.selectNode(servicesRunNodeID(ids[0]))
-			return
+		for _, cid := range svc.attachedSessionIDsForType(typeID) {
+			if !hidden[cid] {
+				svc.selectNode(servicesRunNodeID(cid))
+				return
+			}
 		}
 	}
 	if slices.Contains(managedTypes, "tomcat") || explicit[servicesGroupTomcat] {
@@ -871,7 +952,7 @@ func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 		for _, cfg := range w.runConfigs(tree).Items {
 			t := runConfigEffectiveTypeID(cfg)
 			if t == "docker-compose" || t == "docker-image" || t == "docker-dockerfile" {
-				if cid := firstNonEmpty(cfg.ID, cfg.Name); cid != "" {
+				if cid := firstNonEmpty(cfg.ID, cfg.Name); cid != "" && !hidden[cid] {
 					svc.selectNode(servicesRunNodeID(cid))
 					return
 				}
@@ -896,20 +977,37 @@ func (w *workbench) selectDefaultServiceIfEmpty(tree *projectTree) {
 }
 
 func (w *workbench) locateActiveService(tree *projectTree) {
+	w.locateActiveServiceWithFocus(tree, true)
+}
+
+func (w *workbench) locateActiveServiceNoFocus(tree *projectTree) {
+	w.locateActiveServiceWithFocus(tree, false)
+}
+
+func (w *workbench) locateActiveServiceWithFocus(tree *projectTree, focus bool) {
 	if tree == nil || tree.services == nil {
 		return
 	}
 	svc := tree.services
+	hidden := svc.hiddenConfigs.GetUntracked()
 	managedTypes := w.servicesConfigTypes(tree)
 	explicit := svc.explicitGroups.GetUntracked()
+	finish := func() {
+		if focus {
+			svc.treeRef.Focus()
+		}
+	}
 	// 1. Prefer a currently running Spring Boot service.
 	if slices.Contains(managedTypes, "spring-boot") || explicit[servicesGroupSpring] {
 		for _, sb := range w.springBootServicesList(tree) {
+			if hidden[sb.ConfigID] {
+				continue
+			}
 			rs := svc.runSession(sb.ConfigID)
 			ds := svc.debugSession(sb.ConfigID)
 			if sb.Active || (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked()) {
 				w.selectServiceNode(tree, servicesRunNodeID(sb.ConfigID))
-				svc.treeRef.Focus()
+				finish()
 				return
 			}
 		}
@@ -933,6 +1031,9 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 	svc.mu.Unlock()
 	slices.Sort(sessionIDs)
 	for _, id := range sessionIDs {
+		if hidden[id] {
+			continue
+		}
 		rs := svc.runSession(id)
 		ds := svc.debugSession(id)
 		if (rs != nil && rs.active.GetUntracked()) || (ds != nil && ds.active.GetUntracked()) {
@@ -960,7 +1061,7 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 				}
 			}
 			w.selectServiceNode(tree, servicesRunNodeID(id))
-			svc.treeRef.Focus()
+			finish()
 			return
 		}
 	}
@@ -970,7 +1071,7 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 			if rt := svc.tomcatRuntime(w.cx, tc.ID); rt != nil && rt.running.GetUntracked() {
 				svc.tomcatSelected.Set(tc.ID)
 				w.selectServiceNode(tree, servicesTomcatPref+tc.ID)
-				svc.treeRef.Focus()
+				finish()
 				return
 			}
 		}
@@ -981,7 +1082,7 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 			if strings.EqualFold(c.State, "running") {
 				svc.dockerSelected.Set(c.ID)
 				w.selectServiceNode(tree, servicesDockerPref+c.ID)
-				svc.treeRef.Focus()
+				finish()
 				return
 			}
 		}
@@ -990,7 +1091,10 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 	if tree.http != nil && tree.http.running.GetUntracked() != nil {
 		svc.showGroup(servicesGroupHTTP)
 		w.selectServiceNode(tree, servicesGroupHTTP)
-		svc.treeRef.Focus()
+		finish()
+		return
+	}
+	if !focus {
 		return
 	}
 	if sel := svc.selectedNode.GetUntracked(); sel != "" {
@@ -998,7 +1102,38 @@ func (w *workbench) locateActiveService(tree *projectTree) {
 	} else {
 		w.selectDefaultServiceIfEmpty(tree)
 	}
-	svc.treeRef.Focus()
+	finish()
+}
+
+func (w *workbench) servicesActions(projectRequired func(locales.Messages) string) actionCatalog {
+	shortcut := "alt+insert"
+	if w.cx.Env().OS() == core.OSMacOS {
+		shortcut = "mod+n"
+	}
+	return actionCatalog{
+		{
+			id:       servicesAddServiceID,
+			label:    locales.Messages.ServicesAddService,
+			menu:     locales.Messages.RunMenu,
+			shortcut: shortcut,
+			keyWhen:  core.KeyAlways,
+			reason: func(tr locales.Messages) string {
+				if why := projectRequired(tr); why != "" {
+					return why
+				}
+				tree := w.project.Get()
+				if tree == nil || tree.services == nil || !tree.docks.visible(servicesPaneID) || w.pane.Get() != servicesPaneID {
+					return tr.Services()
+				}
+				return ""
+			},
+			run: func() {
+				if tree := w.project.Get(); tree != nil && tree.services != nil {
+					tree.services.addTypeDialogOpen.Set(true)
+				}
+			},
+		},
+	}
 }
 
 func (w *workbench) toggleServices() {
@@ -1008,6 +1143,9 @@ func (w *workbench) toggleServices() {
 	}
 	if w.hideFocusedDock(tree, servicesPaneID) {
 		return
+	}
+	if tree.services.alwaysSelectActive.GetUntracked() {
+		w.locateActiveServiceNoFocus(tree)
 	}
 	w.selectDefaultServiceIfEmpty(tree)
 	w.refreshSpringConfigMetadata(tree)
@@ -1070,11 +1208,24 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 	tr := locales.For(cx)
 	svc := tree.services
 
+	// Sync persisted run preferences (Show new configurations, Always select active service) into signals.
+	cx.Effect(func() {
+		showNew := w.servicesShowNewConfigs(tree)
+		if svc.showNewConfigs.GetUntracked() != showNew {
+			svc.showNewConfigs.Set(showNew)
+		}
+		alwaysSel := w.servicesAlwaysSelectActive(tree)
+		if svc.alwaysSelectActive.GetUntracked() != alwaysSel {
+			svc.alwaysSelectActive.Set(alwaysSel)
+		}
+	})
+
 	cx.Effect(func() {
 		visible := tree.docks.visible(servicesPaneID)
 		activeProject := w.project.Get() == tree
 		trusted := tree.trusted.Get()
 		_ = svc.springRevision.Get()
+		alwaysSel := svc.alwaysSelectActive.Get()
 		if !visible || !activeProject {
 			return
 		}
@@ -1085,6 +1236,9 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			svc.httpHistoryLoaded = true
 			w.refreshHTTPHistory(tree)
 		}
+		if alwaysSel {
+			w.locateActiveServiceNoFocus(tree)
+		}
 		w.selectDefaultServiceIfEmpty(tree)
 		sel := svc.selectedNode.Get()
 		if trusted && !svc.dockerLoaded && isDockerServiceNodeID(sel) {
@@ -1092,14 +1246,20 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	})
 
+	// Shared memo so header visibility and tree view build the Services tree model only once per change.
+	treeModel := core.NewMemoFunc(cx, func() serviceTreeModel {
+		return w.buildServiceTreeModel(tree, locales.For(cx))
+	}, nil)
+
 	hasAnyServices := core.NewMemo(cx, func() bool {
-		return len(w.buildServiceTreeModel(tree, tr).items) > 0
+		m := treeModel.Get()
+		return len(m.items) > 0 || m.hasAnyConfigured
 	})
 
 	locateBtn := core.Show{
 		When: hasAnyServices.Get,
 		Then: func(cx *core.Scope) core.Node {
-			return iconButton(cx, "services.locate", tr.ServicesLocateActive, icons.Locate, 24, func() {
+			return iconButton(cx, "services.locate", func() string { return locales.ServicesLocateActive(cx) }, icons.Locate, 24, func() {
 				w.locateActiveService(tree)
 			})
 		},
@@ -1120,7 +1280,7 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 					Label:     tr.ServicesAlwaysSelectActive(),
 					Checkable: true,
 					Checked:   svc.alwaysSelectActive.Get(),
-					OnSelect:  func() { svc.alwaysSelectActive.Set(!svc.alwaysSelectActive.Get()) },
+					OnSelect:  func() { w.setServicesAlwaysSelectActive(tree, !svc.alwaysSelectActive.Get()) },
 				},
 				{
 					Label:     tr.ServicesDoubleClickRun(),
@@ -1188,13 +1348,77 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		nil,
 	)
 
+	headerTabs := core.Dynamic(func(cx *core.Scope) core.Node {
+		tabs := svc.openTabs.Get()
+		if len(tabs) == 0 {
+			return nil
+		}
+		tr := locales.For(cx)
+		tabPill := func(tabID, testID, label string, icon glyph, closable bool) core.Node {
+			selected := func() bool { return svc.activeTabID.Get() == tabID }
+			var ch []core.Node
+			if icon != "" {
+				ch = append(ch, icons.View(icon, 13, nil))
+			}
+			ch = append(ch, core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: labelSize}})
+			if closable {
+				closeBtn := iconButton(cx, testID+".close", func() string { return locales.CloseTab(cx) }, icons.Close, 14, func() {
+					svc.closeServiceTab(tabID)
+				})
+				closeBtn.NoFocus = true
+				closeBtn.Children = []core.Node{icons.View(icons.Close, 10, nil)}
+				ch = append(ch, closeBtn)
+			}
+			return base.Tab{
+				TestID:   testID,
+				Label:    label,
+				Selected: selected,
+				OnPress: func(core.PressEvent) {
+					svc.activeTabID.Set(tabID)
+					if tabID != "" {
+						w.selectServiceNode(tree, tabID)
+					}
+				},
+				Style: row.Merge(core.Style{Height: core.Pt(22), Gap: 5, Padding: core.Symmetric(0, 8), CornerRadius: 6, BorderWidth: 1, FlexShrink: core.NoShrink}),
+				StyleFunc: func() core.Style {
+					st := hoverStyle(cx)
+					st.BorderColor = core.Transparent
+					st.Color = role(cx, "text")()
+					if selected() {
+						bg := role(cx, "editorInlayBackground")()
+						border := role(cx, "border")().Faded(0.65)
+						st.Background = bg
+						st.BorderColor = border
+						st.Color = role(cx, "strong")()
+						st.Hover = &core.Style{Background: bg, BorderColor: border}
+					}
+					return st
+				},
+				Children: ch,
+			}
+		}
+		nodes := []core.Node{
+			tabPill("", "services.tab.all", tr.ServicesAllServices(), "", false),
+		}
+		for _, t := range tabs {
+			nodes = append(nodes, tabPill(t.nodeID, "services.tab."+t.nodeID, t.label, t.icon, true))
+		}
+		return base.Tabs{
+			TestID:   "services.tabs",
+			Label:    tr.Services(),
+			Style:    row.Merge(core.Style{Gap: 4, Margin: core.Edges{Left: 6}, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}),
+			Children: nodes,
+		}
+	})
+
 	header := core.View{
 		Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 10), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
 		StyleFunc: func() core.Style {
 			return core.Style{Height: core.Pt(w.metrics().header), BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: func() string { return locales.Services(cx) }, Style: core.Style{FontWeight: ui.Semibold}},
+			core.Text{ContentFunc: func() string { return locales.Services(cx) }, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.NoShrink}},
+			headerTabs,
 			core.View{Style: fill},
 			core.View{
 				Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}),
@@ -1207,9 +1431,17 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		},
 	}
 
-	detailPane := core.Dynamic(func(cx *core.Scope) core.Node {
-		sel := svc.selectedNode.Get()
+	renderDetailFor := func(cx *core.Scope, sel string) core.Node {
 		showDash := svc.showDashboard.Get()
+		// Status sub-group (e.g. status:group:spring-boot:running) maps cleanly to its parent group dashboard.
+		if rest, ok := strings.CutPrefix(sel, servicesStatusPrefix); ok {
+			if idx := strings.LastIndex(rest, ":"); idx > 0 {
+				parentID := rest[:idx]
+				if strings.HasPrefix(parentID, servicesGroupPrefix) {
+					sel = parentID
+				}
+			}
+		}
 		switch {
 		case sel == servicesGroupDocker || sel == servicesDockerSectionConts:
 			return w.dockerServicesView(cx, tree)
@@ -1237,14 +1469,20 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			if showDash {
 				return w.servicesGroupDashboard(cx, tree, groupType)
 			}
+			hidden := svc.hiddenConfigs.Get()
 			if groupType == "spring-boot" {
-				if items := w.springBootServicesList(tree); len(items) > 0 {
-					return w.servicesRunDetailView(cx, tree, items[0].ConfigID)
+				for _, item := range w.springBootServicesList(tree) {
+					if !hidden[item.ConfigID] {
+						return w.servicesRunDetailView(cx, tree, item.ConfigID)
+					}
 				}
 			} else {
 				for _, cfg := range w.runConfigs(tree).Items {
 					if runConfigEffectiveTypeID(cfg) == groupType {
-						return w.servicesRunDetailView(cx, tree, firstNonEmpty(cfg.ID, cfg.Name))
+						cid := firstNonEmpty(cfg.ID, cfg.Name)
+						if cid != "" && !hidden[cid] {
+							return w.servicesRunDetailView(cx, tree, cid)
+						}
 					}
 				}
 			}
@@ -1261,9 +1499,20 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 				},
 			}
 		}
+	}
+
+	detailPane := core.Dynamic(func(cx *core.Scope) core.Node {
+		return renderDetailFor(cx, svc.selectedNode.Get())
 	})
 
 	split := core.Dynamic(func(cx *core.Scope) core.Node {
+		if activeTab := svc.activeTabID.Get(); activeTab != "" {
+			return core.View{
+				TestID:   "services.detached-tab.panel",
+				Style:    fill.Merge(core.Style{Overflow: core.Hidden}),
+				Children: []core.Node{renderDetailFor(cx, activeTab)},
+			}
+		}
 		if !svc.showTree.Get() {
 			return core.View{
 				Style:    fill.Merge(core.Style{Overflow: core.Hidden}),
@@ -1276,7 +1525,7 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			HandleLabel:   tr.ServicesResizeSplit(),
 			HandleStyleOf: splitHandleStyle,
 			Panels: []base.ResizablePanel{
-				{Size: func() core.Points { return 260 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree)}},
+				{Size: func() core.Points { return 260 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree, treeModel)}},
 				{MinSize: 240, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{detailPane}},
 			},
 		}
