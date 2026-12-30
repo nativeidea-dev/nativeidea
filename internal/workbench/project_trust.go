@@ -105,6 +105,9 @@ func (w *workbench) guardExecutionActions(actions actionCatalog) {
 }
 
 func (w *workbench) setProjectTrust(path string, trusted, folder bool) bool {
+	if !trusted && w.plugins != nil && w.plugins.database != nil {
+		w.plugins.database.clearPendingEventsAndRoutes()
+	}
 	err := w.projectTrust.Update(func(d workspace.TrustDecisions) workspace.TrustDecisions {
 		d.SetProject(path, trusted)
 		if trusted && folder {
@@ -242,6 +245,9 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		tree.stopTools()
 		tree.tools, tree.stopTools = nil, nil
 		tree.trusted.Set(false)
+		if w.plugins != nil && w.plugins.database != nil {
+			w.plugins.database.clearPendingEventsAndRoutes()
+		}
 		if active := tree.goService.GetUntracked(); active != nil {
 			if active.cancel != nil {
 				active.cancel()
