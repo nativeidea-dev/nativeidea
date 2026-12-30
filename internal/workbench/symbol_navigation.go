@@ -172,7 +172,7 @@ func filterSelfLocation(locs []workspace.SourceLocation, path string, pos worksp
 			continue
 		}
 		seen[loc] = true
-		if loc.Path == path &&
+		if sameNavigationPath(loc.Path, path) &&
 			comparePosition(editor.Position(loc.Start), editor.Position(pos)) <= 0 &&
 			comparePosition(editor.Position(pos), editor.Position(loc.End)) <= 0 {
 			continue
@@ -185,11 +185,11 @@ func filterSelfLocation(locs []workspace.SourceLocation, path string, pos worksp
 // --- Python Local / Workspace / External Library Symbol Resolution ---
 
 type pythonImportEntry struct {
-	module     string // e.g. "os.path", "helper", ".utils"
-	symbol     string // empty for `import mod [as alias]`
-	localName  string // binding name in the current file
-	level      int    // number of leading dots for relative imports
-	isFrom     bool
+	module    string // e.g. "os.path", "helper", ".utils"
+	symbol    string // empty for `import mod [as alias]`
+	localName string // binding name in the current file
+	level     int    // number of leading dots for relative imports
+	isFrom    bool
 }
 
 type pythonDecl struct {
@@ -826,7 +826,7 @@ func resolvePythonDefinitions(ctx context.Context, snap symbolNavSnapshot, sym c
 func scanWorkspacePythonMethod(ctx context.Context, snap symbolNavSnapshot, className, methodName string) []workspace.SourceLocation {
 	var out []workspace.SourceLocation
 	visitWorkspaceFiles(ctx, snap, []string{".py", ".pyi"}, func(relPath, content string) bool {
-		if relPath == snap.path {
+		if sameNavigationPath(relPath, snap.path) {
 			return true
 		}
 		if locs := findPythonDeclInSource(relPath, content, methodName, className); len(locs) > 0 {
@@ -841,7 +841,7 @@ func scanWorkspacePythonMethod(ctx context.Context, snap symbolNavSnapshot, clas
 func scanWorkspacePythonSymbol(ctx context.Context, snap symbolNavSnapshot, name string) []workspace.SourceLocation {
 	var out []workspace.SourceLocation
 	visitWorkspaceFiles(ctx, snap, []string{".py", ".pyi"}, func(relPath, content string) bool {
-		if relPath == snap.path {
+		if sameNavigationPath(relPath, snap.path) {
 			return true
 		}
 		if locs := findPythonDeclInSource(relPath, content, name, ""); len(locs) > 0 {
@@ -957,7 +957,7 @@ func resolveGoDefinitions(ctx context.Context, snap symbolNavSnapshot, sym click
 	var sameDir, other []workspace.SourceLocation
 	curDir := filepath.Dir(snap.path)
 	visitWorkspaceFiles(ctx, snap, []string{".go"}, func(relPath, content string) bool {
-		if relPath == snap.path {
+		if sameNavigationPath(relPath, snap.path) {
 			return true
 		}
 		locs := findInGoFile(relPath, content, sym.name, "")
@@ -1043,7 +1043,7 @@ func resolveGenericDefinitions(ctx context.Context, snap symbolNavSnapshot, sym 
 	exts := compatibleExtensions(ext)
 	var out []workspace.SourceLocation
 	visitWorkspaceFiles(ctx, snap, exts, func(relPath, content string) bool {
-		if relPath == snap.path {
+		if sameNavigationPath(relPath, snap.path) {
 			return true
 		}
 		if locs := findGenericDeclInSource(relPath, content, sym.name); len(locs) > 0 {
@@ -1088,7 +1088,7 @@ func visitWorkspaceFiles(ctx context.Context, snap symbolNavSnapshot, exts []str
 		if !matchesExt(path) {
 			continue
 		}
-		visited[path] = true
+		visited[normalizeNavigationPath(path)] = true
 		if !visit(path, content) {
 			return
 		}
@@ -1114,7 +1114,7 @@ func visitWorkspaceFiles(ctx context.Context, snap symbolNavSnapshot, exts []str
 			return nil
 		}
 		rel, relErr := filepath.Rel(snap.projectRoot, path)
-		if relErr != nil || !filepath.IsLocal(rel) || visited[rel] {
+		if relErr != nil || !filepath.IsLocal(rel) || visited[normalizeNavigationPath(rel)] {
 			return nil
 		}
 		count++

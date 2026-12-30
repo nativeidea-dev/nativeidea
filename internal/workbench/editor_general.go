@@ -19,10 +19,7 @@ func (w *workbench) editorGeneralMouse(cx *core.Scope, b *buffer, node core.Node
 		}
 		prefs := w.currentEditorGeneral.Get()
 		delta := wheelScrollOffsetDelta(event)
-		zoom := event.Modifiers.Control
-		if cx.Env().OS() == core.OSMacOS {
-			zoom = event.Modifiers.Platform
-		}
+		zoom := primaryModifierHeld(core.Untracked(cx, cx.Env().AppleKeys), event.Modifiers)
 		if !zoom || !prefs.WheelZoom {
 			return false
 		}

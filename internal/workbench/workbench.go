@@ -138,6 +138,7 @@ type workbench struct {
 	windowOwner                      *core.Scope
 	appVersion                       string
 	windowTitle                      string
+	cancelModifierTaps               func()
 	project                          *core.Signal[*projectTree]
 	projectTabs                      *core.Signal[[]*projectTab]
 	pendingSessionTabs               map[*projectTab]bool

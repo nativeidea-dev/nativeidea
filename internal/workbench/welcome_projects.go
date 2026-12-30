@@ -466,7 +466,7 @@ func (w *workbench) recentRow(cx *core.Scope, ref *core.Ref, item func() recentP
 			selectRow()
 			r := item()
 			if r.path != "" {
-				w.openRecentProject(r.path, !e.Modifiers.Alt && (e.Modifiers.Shift || e.Modifiers.Control))
+				w.openRecentProject(r.path, !e.Modifiers.Alt && (e.Modifiers.Shift || primaryModifierHeld(core.Untracked(cx, cx.Env().AppleKeys), e.Modifiers)))
 			} else {
 				w.expandRecentGroup(r.name, !r.expanded)
 			}

@@ -296,7 +296,7 @@ func (p *gitMergePanes) dividerActions(cx *core.Scope, divIdx int, side merge.Ve
 					p.active.Set(idx)
 					p.focusResultChange(idx)
 					p.mutate(func() []merge.Edit {
-						return p.draft.DecideSide(idx, side, accept, e.Modifiers.Platform)
+						return p.draft.DecideSide(idx, side, accept, primaryModifierHeld(core.Untracked(cx, cx.Env().AppleKeys), e.Modifiers))
 					})
 				}
 			}

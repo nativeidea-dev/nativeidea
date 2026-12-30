@@ -690,7 +690,8 @@ func (w *workbench) gitPatchChecklist(cx *core.Scope, list patchFileList, id str
 			}
 			return true
 		}
-		if e.Key == "d" && e.Modifiers.Platform && !e.Modifiers.Shift && !e.Modifiers.Alt {
+		apple := core.Untracked(cx, cx.Env().AppleKeys)
+		if e.Key == "d" && primaryModifierHeld(apple, e.Modifiers) && !nonPrimaryCommandModifierHeld(apple, e.Modifiers) && !e.Modifiers.Shift && !e.Modifiers.Alt {
 			activate(path)
 			return true
 		}

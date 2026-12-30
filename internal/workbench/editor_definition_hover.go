@@ -18,21 +18,38 @@ type definitionHoverCacheEntry struct {
 	linkRange baseeditor.Range
 }
 
-func isDefinitionHoverModifier(os core.OS, mods core.Modifiers) bool {
-	if mods.Alt {
-		return false
-	}
-	if os == core.OSMacOS {
+func primaryModifierHeld(appleKeys bool, mods core.Modifiers) bool {
+	if appleKeys {
 		return mods.Platform
 	}
 	return mods.Control
 }
 
-func definitionHoverModifiers(cx *core.Scope) core.Modifiers {
-	if cx.Env().AppleKeys() {
-		return core.Modifiers{Platform: true}
+func nonPrimaryCommandModifierHeld(appleKeys bool, mods core.Modifiers) bool {
+	if appleKeys {
+		return mods.Control
 	}
-	return core.Modifiers{Control: true}
+	return mods.Platform
+}
+
+func isDefinitionHoverModifier(appleKeys bool, mods core.Modifiers) bool {
+	if mods.Alt {
+		return false
+	}
+	return primaryModifierHeld(appleKeys, mods)
+}
+
+func mergePrimaryModifier(appleKeys bool, mods core.Modifiers) core.Modifiers {
+	if appleKeys {
+		mods.Platform = true
+	} else {
+		mods.Control = true
+	}
+	return mods
+}
+
+func definitionHoverModifiers(cx *core.Scope) core.Modifiers {
+	return mergePrimaryModifier(core.Untracked(cx, cx.Env().AppleKeys), core.Modifiers{})
 }
 
 func (w *workbench) beginDefinitionHover(tab *buffer, version uint64, rng baseeditor.Range) (seq uint64, cached bool, navigable bool, linkRange baseeditor.Range) {
@@ -165,7 +182,8 @@ func (w *workbench) bindEditorDefinitionHover(cx *core.Scope, b *buffer, text *c
 		pointerInside = true
 		lastPos = ev.Position
 		lastPage = ev.PagePosition
-		modFromEvent := isDefinitionHoverModifier(cx.Env().OS(), ev.Modifiers)
+		apple := core.Untracked(cx, cx.Env().AppleKeys)
+		modFromEvent := isDefinitionHoverModifier(apple, ev.Modifiers)
 		modFromHeld := !ev.Modifiers.Alt && core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") })
 		mod := (modFromEvent || modFromHeld) && ev.PressedButton == core.MouseButtonNone
 		if !mod {
@@ -179,7 +197,7 @@ func (w *workbench) bindEditorDefinitionHover(cx *core.Scope, b *buffer, text *c
 			return
 		}
 		if !modFromEvent && modFromHeld {
-			ev.Modifiers = definitionHoverModifiers(cx)
+			ev.Modifiers = mergePrimaryModifier(apple, ev.Modifiers)
 		}
 		lastModHeld = true
 		if cur := b.definitionLink.GetUntracked(); cur.Start != cur.End {
@@ -204,8 +222,14 @@ func (w *workbench) bindEditorDefinitionHover(cx *core.Scope, b *buffer, text *c
 
 	basePressDown := text.OnPressDown
 	text.OnPressDown = func(ev core.PressEvent) {
+		w.interruptModifierTaps()
 		if b.definitionLink.GetUntracked() != (baseeditor.Range{}) {
 			w.clearDefinitionLink(b)
+		}
+		apple := core.Untracked(cx, cx.Env().AppleKeys)
+		if !ev.Modifiers.Alt && !isDefinitionHoverModifier(apple, ev.Modifiers) &&
+			core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) {
+			ev.Modifiers = mergePrimaryModifier(apple, ev.Modifiers)
 		}
 		if basePressDown != nil {
 			basePressDown(ev)
