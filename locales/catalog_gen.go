@@ -615,6 +615,8 @@ var Parameters = map[string][]string{
 	"MavenDaemonNotFound":                           {"checked"},
 	"SettingsMavenDetectedValue":                    {"version", "path", "source"},
 	"SettingsMavenDetectedPathOnly":                 {"path", "source"},
+	"SettingsJavaLombokActive":                      {"version", "source"},
+	"SettingsJavaLombokUnavailable":                 {"reason"},
 	"SettingsGitHubUseSuggested":                    {"account"},
 	"SettingsCodeStyleRegexpInvalid":                {"error_"},
 	"GitCheckedOutDetached":                         {"rev"},
@@ -1244,6 +1246,8 @@ type Translation struct {
 	MavenDaemonNotFound                           func(checked string) string
 	SettingsMavenDetectedValue                    func(version string, path string, source string) string
 	SettingsMavenDetectedPathOnly                 func(path string, source string) string
+	SettingsJavaLombokActive                      func(version string, source string) string
+	SettingsJavaLombokUnavailable                 func(reason string) string
 	SettingsGitHubUseSuggested                    func(account string) string
 	SettingsCodeStyleRegexpInvalid                func(error_ string) string
 	GitCheckedOutDetached                         func(rev string) string
@@ -6586,6 +6590,15 @@ const (
 	textSettingsJavaShareJDTLSHint
 	textSettingsJavaLSPJDKHint
 	textSettingsJavaJVMOptionsHint
+	textSettingsJavaLombokSupport
+	textSettingsJavaLombokHint
+	textSettingsJavaLombokNotDetected
+	textSettingsJavaLombokRestricted
+	textSettingsJavaLombokDownloading
+	textSettingsJavaLombokMissing
+	textSettingsJavaLombokSourceMaven
+	textSettingsJavaLombokSourceGradle
+	textSettingsJavaLombokSourceManaged
 	textSettingsRunInTarget
 	textSettingsRunInTargetDefault
 	textSettingsRunInTargetLocal
@@ -12356,6 +12369,15 @@ var keyOfText = [numTexts]string{
 	"settingsJavaShareJDTLSHint",
 	"settingsJavaLSPJDKHint",
 	"settingsJavaJVMOptionsHint",
+	"settingsJavaLombokSupport",
+	"settingsJavaLombokHint",
+	"settingsJavaLombokNotDetected",
+	"settingsJavaLombokRestricted",
+	"settingsJavaLombokDownloading",
+	"settingsJavaLombokMissing",
+	"settingsJavaLombokSourceMaven",
+	"settingsJavaLombokSourceGradle",
+	"settingsJavaLombokSourceManaged",
 	"settingsRunInTarget",
 	"settingsRunInTargetDefault",
 	"settingsRunInTargetLocal",
@@ -18124,6 +18146,15 @@ Java source and bytecode compliance level when no build descriptor overrides it.
 Uses one JDT LS process for linked builds in each local ordinary project window. Other project windows use separate processes.
 Runs jdtls only; the project keeps its Project JDK. When empty, a suitable installed JDK is used first.
 Passed to the JVM running jdtls (java.jdt.ls.vmargs), e.g. -Xmx4g.
+Lombok support
+Automatically injects -javaagent for Eclipse JDT.LS when Lombok is detected in trusted Maven or Gradle projects.
+Not detected
+Detected (Restricted Mode — -javaagent disabled)
+Detected (downloading verified lombok.jar…)
+Detected (lombok.jar not found locally)
+Maven repository
+Gradle cache
+IDE-managed cache
 Run in target
 Default run target
 Local machine
@@ -23892,6 +23923,15 @@ tsserver 日志级别（typescript.tsserver.log）。更改会重启服务器；
 在每个本地普通项目窗口中为关联构建共享同一个 JDT LS 进程，其他项目窗口使用独立进程。
 仅用于运行 jdtls；项目本身保留其项目 JDK。留空时优先使用已安装的兼容 JDK。
 传递给运行 jdtls 的 JVM 参数（java.jdt.ls.vmargs），例如 -Xmx4g。
+Lombok 支持
+在受信任的 Maven 或 Gradle 项目中检测到 Lombok 时，自动为 Eclipse JDT.LS 注入 -javaagent。
+未检测到
+已检测到（受限模式 — 已禁用 -javaagent）
+已检测到（正在下载已验证的 lombok.jar…）
+已检测到（本地未找到 lombok.jar）
+Maven 仓库
+Gradle 缓存
+IDE 托管缓存
 在目标中运行
 默认运行目标
 本机
@@ -25015,6 +25055,8 @@ func init() {
 		i18n.MessageSpec{Key: "mavenDaemonNotFound", Params: []i18n.Param{{Name: "checked", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsMavenDetectedValue", Params: []i18n.Param{{Name: "version", Kind: i18n.ParamString}, {Name: "path", Kind: i18n.ParamString}, {Name: "source", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsMavenDetectedPathOnly", Params: []i18n.Param{{Name: "path", Kind: i18n.ParamString}, {Name: "source", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "settingsJavaLombokActive", Params: []i18n.Param{{Name: "version", Kind: i18n.ParamString}, {Name: "source", Kind: i18n.ParamString}}},
+		i18n.MessageSpec{Key: "settingsJavaLombokUnavailable", Params: []i18n.Param{{Name: "reason", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsGitHubUseSuggested", Params: []i18n.Param{{Name: "account", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "settingsCodeStyleRegexpInvalid", Params: []i18n.Param{{Name: "error", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitCheckedOutDetached", Params: []i18n.Param{{Name: "rev", Kind: i18n.ParamString}}},
@@ -26780,6 +26822,12 @@ func Supply(lang string, t Translation) {
 	}
 	if t.SettingsMavenDetectedPathOnly != nil {
 		s.SettingsMavenDetectedPathOnly = t.SettingsMavenDetectedPathOnly
+	}
+	if t.SettingsJavaLombokActive != nil {
+		s.SettingsJavaLombokActive = t.SettingsJavaLombokActive
+	}
+	if t.SettingsJavaLombokUnavailable != nil {
+		s.SettingsJavaLombokUnavailable = t.SettingsJavaLombokUnavailable
 	}
 	if t.SettingsGitHubUseSuggested != nil {
 		s.SettingsGitHubUseSuggested = t.SettingsGitHubUseSuggested
@@ -97079,6 +97127,191 @@ func SettingsJavaJVMOptionsHint(cx *core.Scope) string {
 // SettingsJavaJVMOptionsHint is the package's SettingsJavaJVMOptionsHint in the language of msgs.
 func (msgs Messages) SettingsJavaJVMOptionsHint() string {
 	return msgs.text(textSettingsJavaJVMOptionsHint)
+}
+
+// SettingsJavaLombokSupport says "Lombok support"
+// in the language the app shows under cx.
+func SettingsJavaLombokSupport(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokSupport)
+}
+
+// SettingsJavaLombokSupport is the package's SettingsJavaLombokSupport in the language of msgs.
+func (msgs Messages) SettingsJavaLombokSupport() string {
+	return msgs.text(textSettingsJavaLombokSupport)
+}
+
+// SettingsJavaLombokHint says "Automatically injects -javaagent for Eclipse JDT.LS when Lombok is detected in trusted Maven or Gradle projects."
+// in the language the app shows under cx.
+func SettingsJavaLombokHint(cx *core.Scope) string { return textFor(cx, textSettingsJavaLombokHint) }
+
+// SettingsJavaLombokHint is the package's SettingsJavaLombokHint in the language of msgs.
+func (msgs Messages) SettingsJavaLombokHint() string { return msgs.text(textSettingsJavaLombokHint) }
+
+// SettingsJavaLombokNotDetected says "Not detected"
+// in the language the app shows under cx.
+func SettingsJavaLombokNotDetected(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokNotDetected)
+}
+
+// SettingsJavaLombokNotDetected is the package's SettingsJavaLombokNotDetected in the language of msgs.
+func (msgs Messages) SettingsJavaLombokNotDetected() string {
+	return msgs.text(textSettingsJavaLombokNotDetected)
+}
+
+// SettingsJavaLombokRestricted says "Detected (Restricted Mode — -javaagent disabled)"
+// in the language the app shows under cx.
+func SettingsJavaLombokRestricted(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokRestricted)
+}
+
+// SettingsJavaLombokRestricted is the package's SettingsJavaLombokRestricted in the language of msgs.
+func (msgs Messages) SettingsJavaLombokRestricted() string {
+	return msgs.text(textSettingsJavaLombokRestricted)
+}
+
+// SettingsJavaLombokActive says "Active ({version} via {source})"
+// in the language the app shows under cx.
+func SettingsJavaLombokActive(cx *core.Scope, version string, source string) string {
+	return For(cx).SettingsJavaLombokActive(version, source)
+}
+
+// SettingsJavaLombokActive is the package's SettingsJavaLombokActive in the language of msgs.
+func (msgs Messages) SettingsJavaLombokActive(version string, source string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.SettingsJavaLombokActive(version, source))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "settingsJavaLombokActive", version, source); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].SettingsJavaLombokActive; f != nil {
+					return f(version, source)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "settingsJavaLombokActive", version, source); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].SettingsJavaLombokActive; f != nil {
+					return f(version, source)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Active (" + msgs.arg(version) + " via " + msgs.arg(source) + ")"
+		case "zh-Hans":
+			return "已启用（" + version + "，来源：" + source + "）"
+		}
+	}
+}
+
+// SettingsJavaLombokDownloading says "Detected (downloading verified lombok.jar…)"
+// in the language the app shows under cx.
+func SettingsJavaLombokDownloading(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokDownloading)
+}
+
+// SettingsJavaLombokDownloading is the package's SettingsJavaLombokDownloading in the language of msgs.
+func (msgs Messages) SettingsJavaLombokDownloading() string {
+	return msgs.text(textSettingsJavaLombokDownloading)
+}
+
+// SettingsJavaLombokMissing says "Detected (lombok.jar not found locally)"
+// in the language the app shows under cx.
+func SettingsJavaLombokMissing(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokMissing)
+}
+
+// SettingsJavaLombokMissing is the package's SettingsJavaLombokMissing in the language of msgs.
+func (msgs Messages) SettingsJavaLombokMissing() string {
+	return msgs.text(textSettingsJavaLombokMissing)
+}
+
+// SettingsJavaLombokUnavailable says "Detected (lombok.jar unavailable: {reason})"
+// in the language the app shows under cx.
+func SettingsJavaLombokUnavailable(cx *core.Scope, reason string) string {
+	return For(cx).SettingsJavaLombokUnavailable(reason)
+}
+
+// SettingsJavaLombokUnavailable is the package's SettingsJavaLombokUnavailable in the language of msgs.
+func (msgs Messages) SettingsJavaLombokUnavailable(reason string) string {
+	if i18n.IsPseudo(msgs.lang) {
+		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.SettingsJavaLombokUnavailable(reason))
+	}
+	s := supplied.Load()
+	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
+		if lang != "" {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(lang, msgs.hc, "settingsJavaLombokUnavailable", reason); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[lang].SettingsJavaLombokUnavailable; f != nil {
+					return f(reason)
+				}
+			}
+		} else {
+			if msgs.overlay != nil {
+				if t, ok := msgs.overlay.Format(Source, msgs.hc, "settingsJavaLombokUnavailable", reason); ok {
+					return t
+				}
+			}
+			if s != nil {
+				if f := (*s)[Source].SettingsJavaLombokUnavailable; f != nil {
+					return f(reason)
+				}
+			}
+		}
+		switch lang {
+		case "", "en":
+			return "Detected (lombok.jar unavailable: " + msgs.arg(reason) + ")"
+		case "zh-Hans":
+			return "已检测到（lombok.jar 不可用：" + reason + "）"
+		}
+	}
+}
+
+// SettingsJavaLombokSourceMaven says "Maven repository"
+// in the language the app shows under cx.
+func SettingsJavaLombokSourceMaven(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokSourceMaven)
+}
+
+// SettingsJavaLombokSourceMaven is the package's SettingsJavaLombokSourceMaven in the language of msgs.
+func (msgs Messages) SettingsJavaLombokSourceMaven() string {
+	return msgs.text(textSettingsJavaLombokSourceMaven)
+}
+
+// SettingsJavaLombokSourceGradle says "Gradle cache"
+// in the language the app shows under cx.
+func SettingsJavaLombokSourceGradle(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokSourceGradle)
+}
+
+// SettingsJavaLombokSourceGradle is the package's SettingsJavaLombokSourceGradle in the language of msgs.
+func (msgs Messages) SettingsJavaLombokSourceGradle() string {
+	return msgs.text(textSettingsJavaLombokSourceGradle)
+}
+
+// SettingsJavaLombokSourceManaged says "IDE-managed cache"
+// in the language the app shows under cx.
+func SettingsJavaLombokSourceManaged(cx *core.Scope) string {
+	return textFor(cx, textSettingsJavaLombokSourceManaged)
+}
+
+// SettingsJavaLombokSourceManaged is the package's SettingsJavaLombokSourceManaged in the language of msgs.
+func (msgs Messages) SettingsJavaLombokSourceManaged() string {
+	return msgs.text(textSettingsJavaLombokSourceManaged)
 }
 
 // SettingsRunInTarget says "Run in target"

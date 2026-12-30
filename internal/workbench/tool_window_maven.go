@@ -94,6 +94,7 @@ func (w *workbench) reloadMavenProject(tree *projectTree) {
 	state.loading.Set(true)
 	state.reloadPending.Set(false)
 	state.errorText.Set("")
+	w.invalidateProjectLombok(tree)
 	rootPath := tree.root.Path
 	trusted := tree.trusted != nil && tree.trusted.GetUntracked()
 	mavenSettings := w.effectiveMavenExecutionSettings(rootPath)

@@ -914,6 +914,15 @@ func BuiltinSpecs() []ToolSpec {
 			VersionArgs:      []string{"--version"},
 		},
 		{
+			ID:              "lombok",
+			Name:            "Project Lombok",
+			BinaryName:      "lombok-agent",
+			Homepage:        "https://projectlombok.org/",
+			MavenCoordinate: "org.projectlombok:lombok",
+			JarEntryPattern: "lombok",
+			OSGiBundle:      true,
+		},
+		{
 			ID:          "netcoredbg",
 			Name:        "netcoredbg (.NET Debugger)",
 			BinaryName:  "netcoredbg",

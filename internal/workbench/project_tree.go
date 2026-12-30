@@ -72,6 +72,7 @@ type projectTree struct {
 	dotnetAutoRestored bool
 	swiftModel         *core.Signal[workspace.SwiftWorkspaceModel]
 	lsp                *projectLSP
+	lombok             *projectLombokState
 	toolSync           *projectToolSync
 	goRevision         uint64
 	problems           *goProblems
@@ -383,6 +384,7 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 	tree.lsp = newProjectLSP(w.cx, ctx, func(uri string, merged []lsp.Diagnostic) {
 		w.handleLSPMergedDiagnostics(tree, uri, merged)
 	})
+	tree.lombok = newProjectLombokState(w.cx)
 	if trusted {
 		tree.tools, tree.stopTools = context.WithCancel(ctx)
 	}

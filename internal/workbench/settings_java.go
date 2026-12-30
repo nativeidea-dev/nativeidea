@@ -425,8 +425,29 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		Children: []core.Node{sdkSelector, browse, detectBtn},
 	}
 
-	return settingsPageWithHeader(javaSettingsPage,
-		settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsJava),
+	var lombokRow core.Node
+	if d.projectRoot != "" {
+		lombokStatusText := core.Text{
+			TestID: "settings.java.lombokStatus",
+			ContentFunc: func() string {
+				tree := w.projectTreeForPath(d.projectRoot)
+				if tree == nil || tree.lombok == nil {
+					return tr.SettingsJavaLombokNotDetected()
+				}
+				if tree.lombok.revision != nil {
+					tree.lombok.revision.Get()
+				}
+				_ = w.cachedProjectLombokState(tree)
+				res, downloading, dlErr := tree.lombok.snapshotStatus()
+				return lombokSettingsStatusText(tr, res, downloading, dlErr)
+			},
+			Style: core.Style{FontSize: labelSize, MaxWidth: core.Pt(560), Padding: core.Edges{Top: 6}, Color: core.ColorText},
+		}
+		lombokRow = settingsRow(tr.SettingsJavaLombokSupport, lombokStatusText, hintText(tr.SettingsJavaLombokHint))
+	}
+
+	header := settingsBreadcrumbWithActions(cx, scope, tr.LanguagesFrameworks, tr.SettingsJava)
+	body := []core.Node{
 		settingsSectionTitle(cx, tr.SettingsJavaProjectJDKSection),
 		settingsRow(tr.SettingsJavaSDK, sdkRow, core.View{Style: core.Style{Gap: 2}, Children: []core.Node{statusNode, hintNode}}),
 		settingsRow(tr.SettingsJavaLanguageLevel, levelSelector, hintText(tr.SettingsJavaLanguageLevelHint)),
@@ -434,7 +455,11 @@ func (w *workbench) javaSettingsView(cx *core.Scope, d *settingsDialog) core.Nod
 		shareJDTLS,
 		settingsRow(tr.SettingsJavaLSPJDK, lspJDKRow, hintText(tr.SettingsJavaLSPJDKHint)),
 		settingsRow(tr.SettingsJavaJVMOptions, jvmOptsInput, hintText(tr.SettingsJavaJVMOptionsHint)),
-	)
+	}
+	if lombokRow != nil {
+		body = append(body, lombokRow)
+	}
+	return settingsPageWithHeader(javaSettingsPage, header, body...)
 }
 
 func javaPageSearchTerms(tr locales.Messages) []string {
@@ -450,6 +475,7 @@ func javaPageSearchTerms(tr locales.Messages) []string {
 		tr.SettingsJavaDetectSDKs(), en.SettingsJavaDetectSDKs(),
 		tr.SettingsJavaLanguageServer(), en.SettingsJavaLanguageServer(),
 		tr.SettingsJavaLibrarySources(), en.SettingsJavaLibrarySources(),
-		"java", "jdk", "sdk", "javac", "jvm", "temurin", "openjdk", "java-analyzer", "jdtls", "attach sources", "vmargs",
+		tr.SettingsJavaLombokSupport(), en.SettingsJavaLombokSupport(),
+		"java", "jdk", "sdk", "javac", "jvm", "temurin", "openjdk", "java-analyzer", "jdtls", "lombok", "javaagent", "attach sources", "vmargs",
 	}
 }

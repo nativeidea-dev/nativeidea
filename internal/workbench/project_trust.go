@@ -235,6 +235,9 @@ func (w *workbench) watchTrust(cx *core.Scope, tree *projectTree) {
 		if tree.toolSync != nil {
 			tree.toolSync.stop()
 		}
+		if tree.lombok != nil {
+			tree.lombok.clearInjectedOnRevoke()
+		}
 		tree.lsp.revokeTrust()
 		tree.stopTools()
 		tree.tools, tree.stopTools = nil, nil
