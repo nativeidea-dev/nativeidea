@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ import (
 
 const (
 	defaultAutoToolSyncDebounce      = 350 * time.Millisecond
-	defaultAutoToolSyncWatchInterval = 2 * time.Second
+	defaultAutoToolSyncWatchInterval = 15 * time.Second
 	defaultAutoToolSyncRecheck       = 1 * time.Hour
 	autoToolSyncMaxScanDepth         = 4
 	autoToolSyncMaxScanEntries       = 2048
@@ -1426,6 +1427,17 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 	recheckInterval := w.autoToolSyncRecheckIntervalDuration()
 	managedToolsDir := w.toolchainManager().ToolsDir()
 
+	var (
+		windowFocused atomic.Bool
+		isForeground  atomic.Bool
+	)
+	cx.Effect(func() {
+		windowFocused.Store(cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused())
+	})
+	cx.Effect(func() {
+		isForeground.Store(w.project.Get() == tree)
+	})
+
 	go func() {
 		watchTicker := time.NewTicker(interval)
 		defer watchTicker.Stop()
@@ -1438,7 +1450,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			case <-watchCtx.Done():
 				return
 			case <-recheckTicker.C:
-				if !w.lspAutoInstallEnabledAtomic() {
+				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
 				}
 				if tree.lsp == nil || !tree.lsp.trusted.Load() {
@@ -1453,7 +1465,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 					w.scheduleProjectToolSync(tree, snap, false)
 				})
 			case <-watchTicker.C:
-				if !w.lspAutoInstallEnabledAtomic() {
+				if !w.lspAutoInstallEnabledAtomic() || !windowFocused.Load() || !isForeground.Load() {
 					continue
 				}
 				// Only scan while project is trusted (tree.lsp.trusted is atomic).
@@ -2659,6 +2671,9 @@ func detectProjectLanguagesMarkersAndFingerprint(
 
 	if projectRoot != "" {
 		cleanRoot := filepath.Clean(projectRoot)
+		useFastExt := len(ftSettings.Associations) == 0 && len(ftSettings.Overrides) == 0 &&
+			len(ftSettings.IgnoredNames) == 0 && len(ftSettings.Exclude) == 0
+		rootIsThirdParty := toolchain.IsThirdPartyIDEToolPath(cleanRoot, managedToolsDir)
 		visited := 0
 		_ = filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, walkErr error) error {
 			if ctx != nil && ctx.Err() != nil {
@@ -2668,12 +2683,7 @@ func detectProjectLanguagesMarkersAndFingerprint(
 				return nil
 			}
 			if path == cleanRoot {
-				return nil
-			}
-			// P1-1(b): Never traverse or detect languages from third-party IDE
-			// or legacy brand directories inside or mounted beneath a project.
-			if toolchain.IsThirdPartyIDEToolPath(path, managedToolsDir) {
-				if d.IsDir() {
+				if rootIsThirdParty {
 					return filepath.SkipDir
 				}
 				return nil
@@ -2687,7 +2697,9 @@ func detectProjectLanguagesMarkersAndFingerprint(
 			name := d.Name()
 			lower := strings.ToLower(name)
 			if d.IsDir() {
-				if skipScanDirs[lower] || depth > autoToolSyncMaxScanDepth {
+				// P1-1(b): Never traverse or detect languages from third-party IDE
+				// or legacy brand directories inside or mounted beneath a project.
+				if skipScanDirs[lower] || depth > autoToolSyncMaxScanDepth || toolchain.IsThirdPartyIDEToolPath(path, managedToolsDir) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -2716,6 +2728,15 @@ func detectProjectLanguagesMarkersAndFingerprint(
 				return nil
 			}
 
+			if useFastExt {
+				if fastLang, known := fastAutoSyncLanguageByExt(lower); known {
+					if fastLang != "" && !nonAutoScanLanguages[fastLang] {
+						addLang(fastLang)
+					}
+					return nil
+				}
+			}
+
 			if detected := ftSettings.Detect(name, ""); detected != "" {
 				lowerDetected := strings.ToLower(detected)
 				if !nonAutoScanLanguages[lowerDetected] {
@@ -2739,4 +2760,67 @@ func detectProjectLanguagesMarkersAndFingerprint(
 	sort.Strings(markerTokens)
 	fp := strings.Join(languages, ",") + "#" + strings.Join(markerTokens, ",")
 	return languages, markerDirs, fp
+}
+
+func fastAutoSyncLanguageByExt(lowerName string) (string, bool) {
+	dot := strings.LastIndexByte(lowerName, '.')
+	if dot <= 0 || dot+1 >= len(lowerName) {
+		return "", false
+	}
+	switch lowerName[dot:] {
+	case ".java":
+		return "java", true
+	case ".kt", ".kts":
+		return "kotlin", true
+	case ".go":
+		return "go", true
+	case ".py", ".pyi":
+		return "python", true
+	case ".ts":
+		return "typescript", true
+	case ".tsx":
+		return "typescriptreact", true
+	case ".js", ".mjs", ".cjs":
+		return "javascript", true
+	case ".jsx":
+		return "javascriptreact", true
+	case ".rs":
+		return "rust", true
+	case ".c":
+		return "c", true
+	case ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx":
+		return "cpp", true
+	case ".h":
+		return "c", true
+	case ".cs":
+		return "csharp", true
+	case ".rb":
+		return "ruby", true
+	case ".php":
+		return "php", true
+	case ".swift":
+		return "swift", true
+	case ".dart":
+		return "dart", true
+	case ".zig":
+		return "zig", true
+	case ".xml":
+		return "xml", true
+	case ".json", ".jsonc":
+		return "json", true
+	case ".yaml", ".yml":
+		return "yaml", true
+	case ".html", ".htm":
+		return "html", true
+	case ".css":
+		return "css", true
+	case ".scss":
+		return "scss", true
+	case ".sql":
+		return "sql", true
+	case ".md", ".txt", ".properties", ".class", ".jar", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".pdf", ".log":
+		return "", true
+	default:
+		return "", false
+	}
 }

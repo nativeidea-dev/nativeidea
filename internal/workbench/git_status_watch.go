@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	gitStatusWatchInterval       = 1200 * time.Millisecond
+	gitStatusWatchInterval       = 2500 * time.Millisecond
 	gitStatusWatchBackgroundSkip = 4
 	gitStatusWatchDebounce       = 250 * time.Millisecond
 	gitStatusWatchMaxStats       = 2048
@@ -130,7 +130,14 @@ func (w *workbench) watchProjectGitFiles(cx *core.Scope, tree *projectTree) {
 	snap := &gitWatchSnapshot{}
 
 	cx.Effect(func() {
-		active.Store(cx.Env().Lifecycle() == core.LifecycleActive)
+		isActive := cx.Env().Lifecycle() == core.LifecycleActive && cx.Env().WindowFocused()
+		prev := active.Swap(isActive)
+		if isActive && !prev {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
 	})
 	cx.Effect(func() {
 		isFG := w.project.Get() == tree

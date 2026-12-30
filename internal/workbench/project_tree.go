@@ -96,6 +96,8 @@ type projectTree struct {
 	goCache            string
 	http               *httpWorkbench
 	endpoints          *projectEndpoints
+	javaHierarchy      *workspace.JavaHierarchyIndex
+	springIndex        *workspace.SpringIndex
 	profiler           *projectProfiler
 	services           *projectServices
 	graphql            *graphqlWorkbench
@@ -366,6 +368,8 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		goCache:         w.goCache,
 		http:            newHTTPWorkbench(w.cx, root.Path),
 		endpoints:       newProjectEndpoints(w.cx),
+		javaHierarchy:   workspace.NewJavaHierarchyIndex(),
+		springIndex:     workspace.NewSpringIndex(),
 		profiler:        newProjectProfiler(w.cx),
 		services:        newProjectServices(w.cx),
 		graphql:         newGraphQLWorkbench(w.cx),

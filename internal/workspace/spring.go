@@ -8,8 +8,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -170,7 +172,7 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 			}
 			return nil
 		}
-		if len(files) >= endpointMaxFiles {
+		if len(files) >= maxJavaDiscoveryFiles {
 			return fs.SkipAll
 		}
 		if root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, false) {
@@ -201,7 +203,7 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 	}
 
 	for slashRel, text := range normalizedOverlays {
-		if seen[slashRel] || len(files) >= endpointMaxFiles {
+		if seen[slashRel] || len(files) >= maxJavaDiscoveryFiles {
 			continue
 		}
 		ext := strings.ToLower(path.Ext(slashRel))
@@ -217,269 +219,308 @@ func DiscoverSpringModel(ctx context.Context, root *Folder, overlays map[string]
 	return AnalyzeSpringSources(files), nil
 }
 
-// AnalyzeSpringSources performs pure in-memory Spring bean, injection, and AOP analysis.
-func AnalyzeSpringSources(files []endpointSourceFile) *SpringModel {
-	model := &SpringModel{}
-	pointcuts := make(map[string]string) // "Class.method" and "method" -> pointcut expr
+type springParsedFile struct {
+	beans      []SpringBean
+	injections []SpringInjectionPoint
+	advices    []SpringAspectAdvice
+	methods    []SpringMethodTarget
+	pointcuts  map[string]string
+}
 
+func parseSpringSourceFile(f endpointSourceFile) springParsedFile {
+	var parsed springParsedFile
 	type parsedClass struct {
-		pkg           string
-		name          string
-		isInterface   bool
-		isBean        bool
-		isAspect      bool
-		file          string
-		line          int
-		superTypes    []string
-		constructors  []struct {
+		pkg          string
+		name         string
+		isInterface  bool
+		isBean       bool
+		isAspect     bool
+		file         string
+		line         int
+		superTypes   []string
+		constructors []struct {
 			line      int
 			autowired bool
 			params    string
 		}
 	}
 
-	for _, f := range files {
-		pkg := ""
-		if m := reSpringPackage.FindStringSubmatch(f.text); len(m) > 1 {
-			pkg = strings.TrimSpace(m[1])
-		}
-		lines := strings.Split(f.text, "\n")
-		var pendingAnnos []string
-		var current *parsedClass
-		braceDepth := 0
-		typeBraceDepth := 0
+	pkg := ""
+	if m := reSpringPackage.FindStringSubmatch(f.text); len(m) > 1 {
+		pkg = strings.TrimSpace(m[1])
+	}
+	lines := strings.Split(f.text, "\n")
+	var pendingAnnos []string
+	var current *parsedClass
+	braceDepth := 0
+	typeBraceDepth := 0
 
-		finishClass := func() {
-			if current == nil {
-				return
-			}
-			// Spring 4.3+ implicit single-constructor injection on bean classes.
-			if current.isBean && len(current.constructors) == 1 && !current.constructors[0].autowired {
-				ctor := current.constructors[0]
-				if strings.TrimSpace(ctor.params) != "" {
-					for _, param := range parseSpringInjectionParams(ctor.params) {
-						model.Injections = append(model.Injections, SpringInjectionPoint{
-							Kind:         "constructor",
-							OwnerClass:   current.name,
-							MemberName:   param.name,
-							RequiredType: param.typeName,
-							Qualifier:    param.qualifier,
-							File:         current.file,
-							Line:         ctor.line,
-						})
-					}
+	finishClass := func() {
+		if current == nil {
+			return
+		}
+		// Spring 4.3+ implicit single-constructor injection on bean classes.
+		if current.isBean && len(current.constructors) == 1 && !current.constructors[0].autowired {
+			ctor := current.constructors[0]
+			if strings.TrimSpace(ctor.params) != "" {
+				for _, param := range parseSpringInjectionParams(ctor.params) {
+					parsed.injections = append(parsed.injections, SpringInjectionPoint{
+						Kind:         "constructor",
+						OwnerClass:   current.name,
+						MemberName:   param.name,
+						RequiredType: param.typeName,
+						Qualifier:    param.qualifier,
+						File:         current.file,
+						Line:         ctor.line,
+					})
 				}
 			}
-			current = nil
+		}
+		current = nil
+	}
+
+	for lineNum, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
+			continue
 		}
 
-		for lineNum, raw := range lines {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
+		// Collect annotation lines and inline annotations before a declaration.
+		if strings.HasPrefix(trimmed, "@") {
+			pendingAnnos = append(pendingAnnos, trimmed)
+			// Check if the declaration starts on the same line after annotations (e.g. `@Autowired private Foo foo;`)
+			if !lineContainsDeclarationAfterAnnotation(trimmed) {
+				braceDepth += countBracesOutsideStrings(trimmed)
 				continue
 			}
+		}
 
-			// Collect annotation lines and inline annotations before a declaration.
-			if strings.HasPrefix(trimmed, "@") {
-				pendingAnnos = append(pendingAnnos, trimmed)
-				// Check if the declaration starts on the same line after annotations (e.g. `@Autowired private Foo foo;`)
-				if !lineContainsDeclarationAfterAnnotation(trimmed) {
-					braceDepth += countBracesOutsideStrings(trimmed)
-					continue
+		joinedAnnos := strings.Join(pendingAnnos, " ")
+		if m := reJavaTypeDecl.FindStringSubmatch(trimmed); len(m) > 0 && !strings.HasPrefix(trimmed, "import ") && !strings.HasPrefix(trimmed, "package ") {
+			finishClass()
+			kind, name, clause := m[1], m[2], m[3]
+			isInterface := kind == "interface"
+			superTypes := parseSpringSuperTypes(clause, f.ext == ".kt")
+			cls := &parsedClass{
+				pkg:         pkg,
+				name:        name,
+				isInterface: isInterface,
+				isAspect:    reSpringAspect.MatchString(joinedAnnos),
+				file:        f.rel,
+				line:        lineNum,
+				superTypes:  superTypes,
+			}
+			if !isInterface {
+				if sm := reSpringStereotype.FindStringSubmatch(joinedAnnos); len(sm) > 1 {
+					cls.isBean = true
+					beanName := extractSpringBeanName(sm[2], name)
+					qualName := name
+					if pkg != "" {
+						qualName = pkg + "." + name
+					}
+					parsed.beans = append(parsed.beans, SpringBean{
+						Name:          beanName,
+						TypeName:      name,
+						QualifiedName: qualName,
+						SuperTypes:    superTypes,
+						Annotation:    "@" + sm[1],
+						Primary:       reSpringPrimary.MatchString(joinedAnnos),
+						File:          f.rel,
+						Line:          lineNum,
+					})
 				}
 			}
-
-			joinedAnnos := strings.Join(pendingAnnos, " ")
-			if m := reJavaTypeDecl.FindStringSubmatch(trimmed); len(m) > 0 && !strings.HasPrefix(trimmed, "import ") && !strings.HasPrefix(trimmed, "package ") {
-				finishClass()
-				kind, name, clause := m[1], m[2], m[3]
-				isInterface := kind == "interface"
-				superTypes := parseSpringSuperTypes(clause, f.ext == ".kt")
-				cls := &parsedClass{
-					pkg:         pkg,
-					name:        name,
-					isInterface: isInterface,
-					isAspect:    reSpringAspect.MatchString(joinedAnnos),
-					file:        f.rel,
-					line:        lineNum,
-					superTypes:  superTypes,
-				}
-				if !isInterface {
-					if sm := reSpringStereotype.FindStringSubmatch(joinedAnnos); len(sm) > 1 {
-						cls.isBean = true
-						beanName := extractSpringBeanName(sm[2], name)
-						qualName := name
-						if pkg != "" {
-							qualName = pkg + "." + name
-						}
-						model.Beans = append(model.Beans, SpringBean{
-							Name:          beanName,
-							TypeName:      name,
-							QualifiedName: qualName,
-							SuperTypes:    superTypes,
-							Annotation:    "@" + sm[1],
-							Primary:       reSpringPrimary.MatchString(joinedAnnos),
-							File:          f.rel,
-							Line:          lineNum,
-						})
-					}
-				}
-				current = cls
-				typeBraceDepth = braceDepth + 1
-				pendingAnnos = nil
-			} else if current != nil && braceDepth == typeBraceDepth {
-				// Strip leading inline annotations from the member declaration line.
-				declLine := stripLeadingAnnotations(trimmed)
-				if declLine != "" && !strings.HasPrefix(declLine, "return ") && !strings.HasPrefix(declLine, "if ") {
-					// 1. Check constructor declaration
-					if cm := reJavaConstructorSig.FindStringSubmatch(declLine); len(cm) > 2 && cm[1] == current.name {
-						isAuto := reSpringAutowired.MatchString(joinedAnnos)
-						current.constructors = append(current.constructors, struct {
-							line      int
-							autowired bool
-							params    string
-						}{line: lineNum, autowired: isAuto, params: cm[2]})
-						if isAuto {
-							for _, param := range parseSpringInjectionParams(cm[2]) {
-								model.Injections = append(model.Injections, SpringInjectionPoint{
-									Kind:         "constructor",
-									OwnerClass:   current.name,
-									MemberName:   param.name,
-									RequiredType: param.typeName,
-									Qualifier:    param.qualifier,
-									File:         f.rel,
-									Line:         lineNum,
-								})
-							}
-						}
-						pendingAnnos = nil
-					} else if mm := reJavaMethodSig.FindStringSubmatch(declLine); len(mm) > 3 && !isControlKeyword(mm[2]) && mm[2] != current.name {
-						retType := unwrapSpringType(mm[1])
-						methodName := mm[2]
-						paramsText := mm[3]
-
-						// @Bean factory method
-						if bm := reSpringBeanAnno.FindStringSubmatch(joinedAnnos); len(bm) > 0 && retType != "" && retType != "void" {
-							beanName := extractSpringBeanName(bm[1], methodName)
-							model.Beans = append(model.Beans, SpringBean{
-								Name:       beanName,
-								TypeName:   retType,
-								Annotation: "@Bean",
-								MethodName: methodName,
-								Primary:    reSpringPrimary.MatchString(joinedAnnos),
-								File:       f.rel,
-								Line:       lineNum,
-							})
-							// Parameters of @Bean methods are also Spring injection points.
-							for _, param := range parseSpringInjectionParams(paramsText) {
-								model.Injections = append(model.Injections, SpringInjectionPoint{
-									Kind:         "constructor",
-									OwnerClass:   current.name,
-									MemberName:   param.name,
-									RequiredType: param.typeName,
-									Qualifier:    param.qualifier,
-									File:         f.rel,
-									Line:         lineNum,
-								})
-							}
-						}
-
-						// @Autowired setter method
-						if reSpringAutowired.MatchString(joinedAnnos) {
-							qual := extractQualifier(joinedAnnos)
-							for _, param := range parseSpringInjectionParams(paramsText) {
-								q := param.qualifier
-								if q == "" {
-									q = qual
-								}
-								model.Injections = append(model.Injections, SpringInjectionPoint{
-									Kind:         "setter",
-									OwnerClass:   current.name,
-									MemberName:   methodName,
-									RequiredType: param.typeName,
-									Qualifier:    q,
-									File:         f.rel,
-									Line:         lineNum,
-								})
-							}
-						}
-
-						// @Pointcut named pointcut definition
-						if rawArgs, ok := extractBalancedCallArgs(joinedAnnos, reSpringPointcut); ok {
-							if expr := extractPointcutExpression(rawArgs); expr != "" {
-								pointcuts[current.name+"."+methodName] = expr
-								pointcuts[methodName] = expr
-							}
-						}
-
-						// @Before / @After / @Around / @AfterReturning / @AfterThrowing advice
-						if current.isAspect {
-							if kind, rawArgs, ok := extractSpringAdviceAnnotation(joinedAnnos); ok {
-								expr := extractPointcutExpression(rawArgs)
-								model.Advices = append(model.Advices, SpringAspectAdvice{
-									AspectClass:  current.name,
-									MethodName:   methodName,
-									AdviceKind:   kind,
-									PointcutExpr: expr,
-									File:         f.rel,
-									Line:         lineNum,
-								})
-							}
-						}
-
-						// Record non-aspect methods as potential AOP targets
-						if !current.isAspect && !current.isInterface {
-							var methodAnnos []string
-							for _, am := range reSpringSimpleAnno.FindAllStringSubmatch(joinedAnnos, -1) {
-								methodAnnos = append(methodAnnos, simpleTypeName(am[1]))
-							}
-							model.Methods = append(model.Methods, SpringMethodTarget{
-								Package:     current.pkg,
-								ClassName:   current.name,
-								MethodName:  methodName,
-								Annotations: methodAnnos,
-								File:        f.rel,
-								Line:        lineNum,
-							})
-						}
-						pendingAnnos = nil
-					} else if fm := reJavaFieldDecl.FindStringSubmatch(declLine); len(fm) > 2 && reSpringAutowired.MatchString(joinedAnnos) {
-						// @Autowired / @Inject / @Resource field
-						reqType := unwrapSpringType(fm[1])
-						qual := extractQualifier(joinedAnnos)
-						if reqType != "" {
-							model.Injections = append(model.Injections, SpringInjectionPoint{
-								Kind:         "field",
+			current = cls
+			typeBraceDepth = braceDepth + 1
+			pendingAnnos = nil
+		} else if current != nil && braceDepth == typeBraceDepth {
+			// Strip leading inline annotations from the member declaration line.
+			declLine := stripLeadingAnnotations(trimmed)
+			if declLine != "" && !strings.HasPrefix(declLine, "return ") && !strings.HasPrefix(declLine, "if ") {
+				// 1. Check constructor declaration
+				if cm := reJavaConstructorSig.FindStringSubmatch(declLine); len(cm) > 2 && cm[1] == current.name {
+					isAuto := reSpringAutowired.MatchString(joinedAnnos)
+					current.constructors = append(current.constructors, struct {
+						line      int
+						autowired bool
+						params    string
+					}{line: lineNum, autowired: isAuto, params: cm[2]})
+					if isAuto {
+						for _, param := range parseSpringInjectionParams(cm[2]) {
+							parsed.injections = append(parsed.injections, SpringInjectionPoint{
+								Kind:         "constructor",
 								OwnerClass:   current.name,
-								MemberName:   fm[2],
-								RequiredType: reqType,
-								Qualifier:    qual,
+								MemberName:   param.name,
+								RequiredType: param.typeName,
+								Qualifier:    param.qualifier,
 								File:         f.rel,
 								Line:         lineNum,
 							})
 						}
-						pendingAnnos = nil
-					} else if !strings.HasPrefix(trimmed, "@") {
-						pendingAnnos = nil
 					}
-				}
-			} else if !strings.HasPrefix(trimmed, "@") {
-				pendingAnnos = nil
-			}
+					pendingAnnos = nil
+				} else if mm := reJavaMethodSig.FindStringSubmatch(declLine); len(mm) > 3 && !isControlKeyword(mm[2]) && mm[2] != current.name {
+					retType := unwrapSpringType(mm[1])
+					methodName := mm[2]
+					paramsText := mm[3]
 
-			braceDepth += countBracesOutsideStrings(trimmed)
-			if current != nil && braceDepth < typeBraceDepth {
-				finishClass()
-				pendingAnnos = nil
+					// @Bean factory method
+					if bm := reSpringBeanAnno.FindStringSubmatch(joinedAnnos); len(bm) > 0 && retType != "" && retType != "void" {
+						beanName := extractSpringBeanName(bm[1], methodName)
+						parsed.beans = append(parsed.beans, SpringBean{
+							Name:       beanName,
+							TypeName:   retType,
+							Annotation: "@Bean",
+							MethodName: methodName,
+							Primary:    reSpringPrimary.MatchString(joinedAnnos),
+							File:       f.rel,
+							Line:       lineNum,
+						})
+						// Parameters of @Bean methods are also Spring injection points.
+						for _, param := range parseSpringInjectionParams(paramsText) {
+							parsed.injections = append(parsed.injections, SpringInjectionPoint{
+								Kind:         "constructor",
+								OwnerClass:   current.name,
+								MemberName:   param.name,
+								RequiredType: param.typeName,
+								Qualifier:    param.qualifier,
+								File:         f.rel,
+								Line:         lineNum,
+							})
+						}
+					}
+
+					// @Autowired setter method
+					if reSpringAutowired.MatchString(joinedAnnos) {
+						qual := extractQualifier(joinedAnnos)
+						for _, param := range parseSpringInjectionParams(paramsText) {
+							q := param.qualifier
+							if q == "" {
+								q = qual
+							}
+							parsed.injections = append(parsed.injections, SpringInjectionPoint{
+								Kind:         "setter",
+								OwnerClass:   current.name,
+								MemberName:   methodName,
+								RequiredType: param.typeName,
+								Qualifier:    q,
+								File:         f.rel,
+								Line:         lineNum,
+							})
+						}
+					}
+
+					// @Pointcut named pointcut definition
+					if rawArgs, ok := extractBalancedCallArgs(joinedAnnos, reSpringPointcut); ok {
+						if expr := extractPointcutExpression(rawArgs); expr != "" {
+							if parsed.pointcuts == nil {
+								parsed.pointcuts = make(map[string]string)
+							}
+							parsed.pointcuts[current.name+"."+methodName] = expr
+							parsed.pointcuts[methodName] = expr
+						}
+					}
+
+					// @Before / @After / @Around / @AfterReturning / @AfterThrowing advice
+					if current.isAspect {
+						if kind, rawArgs, ok := extractSpringAdviceAnnotation(joinedAnnos); ok {
+							expr := extractPointcutExpression(rawArgs)
+							parsed.advices = append(parsed.advices, SpringAspectAdvice{
+								AspectClass:  current.name,
+								MethodName:   methodName,
+								AdviceKind:   kind,
+								PointcutExpr: expr,
+								File:         f.rel,
+								Line:         lineNum,
+							})
+						}
+					}
+
+					// Record non-aspect methods as potential AOP targets
+					if !current.isAspect && !current.isInterface {
+						var methodAnnos []string
+						for _, am := range reSpringSimpleAnno.FindAllStringSubmatch(joinedAnnos, -1) {
+							methodAnnos = append(methodAnnos, simpleTypeName(am[1]))
+						}
+						parsed.methods = append(parsed.methods, SpringMethodTarget{
+							Package:     current.pkg,
+							ClassName:   current.name,
+							MethodName:  methodName,
+							Annotations: methodAnnos,
+							File:        f.rel,
+							Line:        lineNum,
+						})
+					}
+					pendingAnnos = nil
+				} else if fm := reJavaFieldDecl.FindStringSubmatch(declLine); len(fm) > 2 && reSpringAutowired.MatchString(joinedAnnos) {
+					// @Autowired / @Inject / @Resource field
+					reqType := unwrapSpringType(fm[1])
+					qual := extractQualifier(joinedAnnos)
+					if reqType != "" {
+						parsed.injections = append(parsed.injections, SpringInjectionPoint{
+							Kind:         "field",
+							OwnerClass:   current.name,
+							MemberName:   fm[2],
+							RequiredType: reqType,
+							Qualifier:    qual,
+							File:         f.rel,
+							Line:         lineNum,
+						})
+					}
+					pendingAnnos = nil
+				} else if !strings.HasPrefix(trimmed, "@") {
+					pendingAnnos = nil
+				}
+			}
+		} else if !strings.HasPrefix(trimmed, "@") {
+			pendingAnnos = nil
+		}
+
+		braceDepth += countBracesOutsideStrings(trimmed)
+		if current != nil && braceDepth < typeBraceDepth {
+			finishClass()
+			pendingAnnos = nil
+		}
+	}
+	finishClass()
+	return parsed
+}
+
+func buildSpringModelFromParsed(parsedFiles []springParsedFile) *SpringModel {
+	model := &SpringModel{}
+	pointcuts := make(map[string]string)
+
+	for i := range parsedFiles {
+		pf := &parsedFiles[i]
+		model.Beans = append(model.Beans, pf.beans...)
+		model.Injections = append(model.Injections, pf.injections...)
+		model.Advices = append(model.Advices, pf.advices...)
+		model.Methods = append(model.Methods, pf.methods...)
+		for k, v := range pf.pointcuts {
+			pointcuts[k] = v
+		}
+	}
+
+	// Index beans by TypeName and SuperTypes for O(1) injection lookup instead of O(Injections * Beans).
+	beansByType := make(map[string][]SpringBean, len(model.Beans)*2)
+	for _, b := range model.Beans {
+		if b.TypeName != "" {
+			beansByType[b.TypeName] = append(beansByType[b.TypeName], b)
+		}
+		for _, sup := range b.SuperTypes {
+			if sup != "" && sup != b.TypeName {
+				beansByType[sup] = append(beansByType[sup], b)
 			}
 		}
-		finishClass()
 	}
 
 	// Resolve injection points -> matching Spring beans.
 	for i := range model.Injections {
 		inj := &model.Injections[i]
-		inj.ResolvedBeans = resolveBeansForInjection(*inj, model.Beans)
+		candidates := beansByType[inj.RequiredType]
+		if len(candidates) > 0 {
+			inj.ResolvedBeans = resolveBeansForInjection(*inj, candidates)
+		}
 	}
 
 	// Resolve named pointcuts and match AOP advices -> target methods.
@@ -506,6 +547,363 @@ func AnalyzeSpringSources(files []endpointSourceFile) *SpringModel {
 	})
 
 	return model
+}
+
+// AnalyzeSpringSources performs pure in-memory Spring bean, injection, and AOP analysis.
+func AnalyzeSpringSources(files []endpointSourceFile) *SpringModel {
+	parsed := make([]springParsedFile, len(files))
+	for i, f := range files {
+		parsed[i] = parseSpringSourceFile(f)
+	}
+	return buildSpringModelFromParsed(parsed)
+}
+
+type cachedSpringEntry struct {
+	modTime int64
+	size    int64
+	parsed  springParsedFile
+}
+
+// SpringIndex caches per-file parsed Spring declarations across a workspace so
+// opening tabs or typing in a single Java/Kotlin file never rescans all files on disk.
+type SpringIndex struct {
+	scanMu sync.Mutex
+
+	mu                sync.Mutex
+	rootPath          string
+	files             map[string]cachedSpringEntry
+	dirty             bool
+	dirtyPaths        map[string]bool
+	diskGen           uint64
+	cachedModel       *SpringModel
+	cachedModelGen    uint64
+	cachedOverlayHash uint64
+}
+
+// NewSpringIndex creates an empty incremental Spring workspace index.
+func NewSpringIndex() *SpringIndex {
+	return &SpringIndex{
+		files:      make(map[string]cachedSpringEntry),
+		dirty:      true,
+		dirtyPaths: make(map[string]bool),
+	}
+}
+
+// Invalidate marks the entire Spring index or specific project-relative paths for refresh.
+func (idx *SpringIndex) Invalidate(paths ...string) {
+	if idx == nil {
+		return
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	if len(paths) == 0 {
+		idx.dirty = true
+		idx.dirtyPaths = make(map[string]bool)
+		idx.cachedModel = nil
+		return
+	}
+	if idx.dirtyPaths == nil {
+		idx.dirtyPaths = make(map[string]bool)
+	}
+	for _, p := range paths {
+		clean := filepath.ToSlash(filepath.Clean(p))
+		if clean != "" && clean != "." {
+			idx.dirtyPaths[clean] = true
+		}
+	}
+	idx.cachedModel = nil
+}
+
+// Model returns the resolved SpringModel for root merged with unsaved overlays.
+func (idx *SpringIndex) Model(ctx context.Context, root *Folder, overlays map[string]string) (*SpringModel, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if root == nil || root.Path == "" {
+		return &SpringModel{}, nil
+	}
+	if idx == nil {
+		idx = NewSpringIndex()
+	}
+
+	normOverlays := normalizeWorkspaceOverlays(root, overlays)
+	overlayHash := hashOverlays(normOverlays, ".java", ".kt")
+
+	idx.mu.Lock()
+	if idx.rootPath == root.Path && !idx.dirty && len(idx.dirtyPaths) == 0 &&
+		idx.cachedModel != nil && idx.cachedModelGen == idx.diskGen && idx.cachedOverlayHash == overlayHash {
+		m := idx.cachedModel
+		idx.mu.Unlock()
+		return m, nil
+	}
+	idx.mu.Unlock()
+
+	if err := idx.ensureSynced(ctx, root); err != nil {
+		return nil, err
+	}
+
+	idx.mu.Lock()
+	if idx.cachedModel != nil && idx.cachedModelGen == idx.diskGen && idx.cachedOverlayHash == overlayHash {
+		m := idx.cachedModel
+		idx.mu.Unlock()
+		return m, nil
+	}
+	parsed := make([]springParsedFile, 0, len(idx.files)+len(normOverlays))
+	seen := make(map[string]bool, len(idx.files))
+	for rel, entry := range idx.files {
+		if text, ok := normOverlays[rel]; ok {
+			seen[rel] = true
+			if len(text) <= endpointMaxFileSize {
+				ext := strings.ToLower(path.Ext(rel))
+				parsed = append(parsed, parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: text}))
+			}
+			continue
+		}
+		parsed = append(parsed, entry.parsed)
+	}
+	diskGen := idx.diskGen
+	idx.mu.Unlock()
+
+	for rel, text := range normOverlays {
+		if seen[rel] || len(text) > endpointMaxFileSize {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(rel))
+		if ext != ".java" && ext != ".kt" {
+			continue
+		}
+		if root.HiddenPath(rel) {
+			continue
+		}
+		parsed = append(parsed, parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: text}))
+	}
+
+	model := buildSpringModelFromParsed(parsed)
+
+	idx.mu.Lock()
+	if idx.rootPath == root.Path && idx.diskGen == diskGen {
+		idx.cachedModel = model
+		idx.cachedModelGen = diskGen
+		idx.cachedOverlayHash = overlayHash
+	}
+	idx.mu.Unlock()
+	return model, nil
+}
+
+// MarkersForFile returns Spring gutter markers for relPath using the incremental index.
+func (idx *SpringIndex) MarkersForFile(ctx context.Context, root *Folder, overlays map[string]string, relPath string) ([]SpringGutterMarker, error) {
+	model, err := idx.Model(ctx, root, overlays)
+	if err != nil {
+		return nil, err
+	}
+	return SpringGutterMarkersForFile(model, relPath), nil
+}
+
+func (idx *SpringIndex) ensureSynced(ctx context.Context, root *Folder) error {
+	idx.scanMu.Lock()
+	defer idx.scanMu.Unlock()
+
+	idx.mu.Lock()
+	sameRoot := idx.rootPath == root.Path
+	fullDirty := !sameRoot || idx.dirty
+	var dirtyPaths []string
+	if !fullDirty && len(idx.dirtyPaths) > 0 {
+		for p := range idx.dirtyPaths {
+			dirtyPaths = append(dirtyPaths, p)
+		}
+	}
+	if !fullDirty && len(dirtyPaths) == 0 {
+		idx.mu.Unlock()
+		return nil
+	}
+	existing := make(map[string]cachedSpringEntry, len(idx.files))
+	if sameRoot {
+		for k, v := range idx.files {
+			existing[k] = v
+		}
+	}
+	idx.mu.Unlock()
+
+	if !fullDirty && len(dirtyPaths) > 0 {
+		updated := make(map[string]cachedSpringEntry, len(dirtyPaths))
+		removed := make([]string, 0)
+		for _, rel := range dirtyPaths {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			ext := strings.ToLower(path.Ext(rel))
+			if ext != ".java" && ext != ".kt" {
+				continue
+			}
+			absPath := filepath.Join(root.Path, filepath.FromSlash(rel))
+			info, err := os.Stat(absPath)
+			if err != nil || info.IsDir() || info.Size() > endpointMaxFileSize {
+				removed = append(removed, rel)
+				continue
+			}
+			modTime := info.ModTime().UnixNano()
+			size := info.Size()
+			if prev, ok := existing[rel]; ok && prev.modTime == modTime && prev.size == size {
+				continue
+			}
+			data, err := os.ReadFile(absPath)
+			if err != nil {
+				removed = append(removed, rel)
+				continue
+			}
+			updated[rel] = cachedSpringEntry{
+				modTime: modTime,
+				size:    size,
+				parsed:  parseSpringSourceFile(endpointSourceFile{rel: rel, ext: ext, text: string(data)}),
+			}
+		}
+		idx.mu.Lock()
+		if idx.rootPath == root.Path {
+			for _, rel := range removed {
+				delete(idx.files, rel)
+			}
+			for rel, entry := range updated {
+				idx.files[rel] = entry
+			}
+			for _, rel := range dirtyPaths {
+				delete(idx.dirtyPaths, rel)
+			}
+			if len(updated) > 0 || len(removed) > 0 {
+				idx.diskGen++
+				idx.cachedModel = nil
+			}
+		}
+		idx.mu.Unlock()
+		return nil
+	}
+
+	var ignoreRules []gitignoreRule
+	if data, err := os.ReadFile(filepath.Join(root.Path, ".gitignore")); err == nil {
+		ignoreRules = parseGitignore(string(data))
+	}
+
+	type diskCandidate struct {
+		rel     string
+		ext     string
+		absPath string
+		modTime int64
+		size    int64
+	}
+	nextFiles := make(map[string]cachedSpringEntry, len(existing))
+	var toParse []diskCandidate
+	count := 0
+
+	walkErr := filepath.WalkDir(root.Path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if p == root.Path {
+			return nil
+		}
+		rel, err := filepath.Rel(root.Path, p)
+		if err != nil {
+			return nil
+		}
+		slashRel := filepath.ToSlash(rel)
+		name := d.Name()
+		if d.IsDir() {
+			if endpointSkipDirs[name] || root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, true) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if count >= maxJavaDiscoveryFiles {
+			return fs.SkipAll
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".java" && ext != ".kt" {
+			return nil
+		}
+		if root.HiddenPath(slashRel) || matchesGitignore(ignoreRules, slashRel, false) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > endpointMaxFileSize {
+			return nil
+		}
+		count++
+		modTime := info.ModTime().UnixNano()
+		size := info.Size()
+		if prev, ok := existing[slashRel]; ok && prev.modTime == modTime && prev.size == size {
+			nextFiles[slashRel] = prev
+			return nil
+		}
+		toParse = append(toParse, diskCandidate{
+			rel:     slashRel,
+			ext:     ext,
+			absPath: p,
+			modTime: modTime,
+			size:    size,
+		})
+		return nil
+	})
+	if walkErr != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if len(toParse) > 0 {
+		results := make([]cachedSpringEntry, len(toParse))
+		valid := make([]bool, len(toParse))
+		workers := min(4, max(1, runtime.NumCPU()))
+		if workers > len(toParse) {
+			workers = len(toParse)
+		}
+		ch := make(chan int, len(toParse))
+		for i := range toParse {
+			ch <- i
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for i := range ch {
+					if ctx.Err() != nil {
+						return
+					}
+					c := toParse[i]
+					data, err := os.ReadFile(c.absPath)
+					if err != nil {
+						continue
+					}
+					results[i] = cachedSpringEntry{
+						modTime: c.modTime,
+						size:    c.size,
+						parsed:  parseSpringSourceFile(endpointSourceFile{rel: c.rel, ext: c.ext, text: string(data)}),
+					}
+					valid[i] = true
+				}
+			}()
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for i, ok := range valid {
+			if ok {
+				nextFiles[toParse[i].rel] = results[i]
+			}
+		}
+	}
+
+	idx.mu.Lock()
+	idx.rootPath = root.Path
+	idx.files = nextFiles
+	idx.dirty = false
+	idx.dirtyPaths = make(map[string]bool)
+	idx.diskGen++
+	idx.cachedModel = nil
+	idx.mu.Unlock()
+	return nil
 }
 
 // SpringGutterMarkersForFile computes all Spring bean, injection, and AOP gutter icons for relPath.
@@ -929,6 +1327,24 @@ func readBalancedParens(text string, openParenIdx int) (string, bool) {
 	return "", false
 }
 
+var springRegexCache sync.Map // expr -> *regexp.Regexp
+
+func compileSpringRegexCached(expr string) (*regexp.Regexp, bool) {
+	if v, ok := springRegexCache.Load(expr); ok {
+		if r, ok := v.(*regexp.Regexp); ok && r != nil {
+			return r, true
+		}
+		return nil, false
+	}
+	compiled, err := regexp.Compile(expr)
+	if err != nil {
+		springRegexCache.Store(expr, (*regexp.Regexp)(nil))
+		return nil, false
+	}
+	springRegexCache.Store(expr, compiled)
+	return compiled, true
+}
+
 func matchSpringClassPattern(pattern, pkg, className string) bool {
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" || pattern == "*" || pattern == "..*" || pattern == ".." {
@@ -963,8 +1379,8 @@ func matchSpringClassPattern(pattern, pkg, className string) bool {
 		}
 	}
 	re.WriteByte('$')
-	compiled, err := regexp.Compile(re.String())
-	if err != nil {
+	compiled, ok := compileSpringRegexCached(re.String())
+	if !ok {
 		return false
 	}
 	return compiled.MatchString(fqn) || compiled.MatchString(className)
@@ -984,8 +1400,8 @@ func matchSpringGlob(pattern, value string) bool {
 		}
 	}
 	re.WriteByte('$')
-	compiled, err := regexp.Compile(re.String())
-	if err != nil {
+	compiled, ok := compileSpringRegexCached(re.String())
+	if !ok {
 		return false
 	}
 	return compiled.MatchString(value)

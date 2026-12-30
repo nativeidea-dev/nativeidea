@@ -23,12 +23,28 @@ func (w *workbench) watchSpringGutterIcons(cx *core.Scope, b *buffer, readOnly b
 		return func() []editorGutterIcon { return nil }
 	}
 	marks := core.NewSignalFunc(cx, []editorGutterIcon(nil), nil)
+	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == b })
 	tr := locales.For(cx)
+	type springGutterKey struct {
+		tree       *projectTree
+		path       string
+		version    uint64
+		treeRev    int
+		jvmRev     int
+		showSpring bool
+		showRun    bool
+	}
 	var (
-		lastTree  *projectTree
-		lastPath  string
+		cachedKey springGutterKey
 		stopTimer func() bool
+		reqSeq    uint64
 	)
+	cx.Cleanup(func() {
+		if stopTimer != nil {
+			stopTimer()
+			stopTimer = nil
+		}
+	})
 	cx.Effect(func() {
 		if stopTimer != nil {
 			stopTimer()
@@ -36,40 +52,68 @@ func (w *workbench) watchSpringGutterIcons(cx *core.Scope, b *buffer, readOnly b
 		}
 		tree, prefs := w.bufferProjectTree(b), w.gutterIconPreferences.Get()
 		path := b.path.Get()
-		if tree == nil || prefs.Hidden || !filepath.IsLocal(path) {
-			lastTree = tree
-			lastPath = path
+		enabled := w.effectiveGutterIconsEnabled(b)
+		if tree == nil || !enabled || !filepath.IsLocal(path) {
+			cachedKey = springGutterKey{}
 			if len(marks.GetUntracked()) > 0 {
 				marks.Set(nil)
 			}
 			return
 		}
-		showSpring := prefs.shows(gutterSpring)
-		showRun := prefs.shows(gutterRun) && tree.trusted.Get() && tree.tools != nil && javaFile(path)
+		showSpring := prefs.Disabled&gutterSpring == 0
+		showRun := prefs.Disabled&gutterRun == 0 && tree.trusted.Get() && tree.tools != nil && javaFile(path)
 		if !showSpring && !showRun {
-			lastTree = tree
-			lastPath = path
+			cachedKey = springGutterKey{}
 			if len(marks.GetUntracked()) > 0 {
 				marks.Set(nil)
 			}
 			return
 		}
-		if tree != lastTree || path != lastPath {
-			lastTree = tree
-			lastPath = path
-			if len(marks.GetUntracked()) > 0 {
-				marks.Set(nil)
-			}
+		if !isActive.Get() {
+			return
 		}
 		text, version := b.text, b.version.Get()
+		treeRev := tree.revision.Get()
+		jvmRev := 0
+		if tree.jvmRev != nil {
+			jvmRev = tree.jvmRev.Get()
+		}
+		key := springGutterKey{
+			tree:       tree,
+			path:       path,
+			version:    version,
+			treeRev:    treeRev,
+			jvmRev:     jvmRev,
+			showSpring: showSpring,
+			showRun:    showRun,
+		}
+		if key == cachedKey {
+			return
+		}
+		if cachedKey.tree != tree || cachedKey.path != path {
+			if len(marks.GetUntracked()) > 0 {
+				marks.Set(nil)
+			}
+		}
+		reqSeq++
+		mySeq := reqSeq
 		ctx := cx.Context()
-		stopTimer = cx.AfterFunc(120*time.Millisecond, func() {
+		idx := tree.springIndex
+		if idx == nil {
+			idx = workspace.NewSpringIndex()
+			tree.springIndex = idx
+		}
+		delay := 120 * time.Millisecond
+		if cachedKey.tree == tree && cachedKey.path == path && cachedKey.version != version {
+			delay = 220 * time.Millisecond
+		}
+		stopTimer = cx.AfterFunc(delay, func() {
 			overlays := core.Untracked(cx, func() map[string]string { return w.draftOverlaysFor(tree) })
 			go func() {
 				var springMarkers []workspace.SpringGutterMarker
 				if showSpring {
-					if model, err := workspace.DiscoverSpringModel(ctx, tree.root, overlays); err == nil {
-						springMarkers = workspace.SpringGutterMarkersForFile(model, path)
+					if found, err := idx.MarkersForFile(ctx, tree.root, overlays, path); err == nil {
+						springMarkers = found
 					}
 				}
 				var mainLines []int
@@ -77,7 +121,7 @@ func (w *workbench) watchSpringGutterIcons(cx *core.Scope, b *buffer, readOnly b
 					mainLines = workspace.DetectJavaMainMethods(text)
 				}
 				cx.Post(func() {
-					if ctx.Err() != nil || b.version.Get() != version || b.path.Get() != path {
+					if ctx.Err() != nil || reqSeq != mySeq || b.version.Get() != version || b.path.Get() != path {
 						return
 					}
 					var buttons []editorGutterIcon
@@ -125,6 +169,7 @@ func (w *workbench) watchSpringGutterIcons(cx *core.Scope, b *buffer, readOnly b
 							}
 						}
 					}
+					cachedKey = key
 					prevLen := len(marks.GetUntracked())
 					if len(buttons) > 0 || prevLen > 0 {
 						marks.Set(buttons)
