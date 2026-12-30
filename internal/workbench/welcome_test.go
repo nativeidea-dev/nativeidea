@@ -67,7 +67,9 @@ func TestWelcomeRecentHeaderAndKeyboard(t *testing.T) {
 	app.WaitFor("label:"+strconv.Quote(second), uiWait)
 
 	app.Resize(440, 620)
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:welcome-content").Bounds().Size.Width == 440-welcomeRecentSidebarWidth(440) })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:welcome-content").Bounds().Size.Width == 440-welcomeRecentSidebarWidth(440)
+	})
 	if field := app.Find(search).Bounds(); field.Size.Width <= 64 {
 		t.Fatalf("narrow search field = %v", field)
 	}
@@ -149,8 +151,11 @@ func TestWelcomeRecentGroupsAndMissingProject(t *testing.T) {
 		}
 	})
 	presentRow, missingRow := "label:"+strconv.Quote(present), "label:"+strconv.Quote(missing)
+	app.WaitFor("id:recent.projectActions", uiWait)
 	app.RightClick(presentRow)
+	app.WaitFor("role:menuitem Move to Group", uiWait)
 	app.Press("role:menuitem Move to Group")
+	app.WaitFor("role:menuitem New Group…", uiWait)
 	app.Press("role:menuitem New Group…")
 	app.Type("id:recent.group.name", "Examples")
 	app.Press("id:recent.group.apply")
@@ -234,7 +239,9 @@ func TestWelcomeRemoveRecentProject(t *testing.T) {
 	app.Find(projectRow)
 
 	app.Resize(440, 620)
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:welcome-content").Bounds().Size.Width == 440-welcomeRecentSidebarWidth(440) })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Find("id:welcome-content").Bounds().Size.Width == 440-welcomeRecentSidebarWidth(440)
+	})
 	app.Press(projectRow + " >> id:recent.projectActions")
 	menu := app.WaitFor("id:recent.actions", uiWait)
 	if bounds := menu.Bounds(); bounds.Origin.X < 6 || bounds.Origin.X+bounds.Size.Width > 434 {

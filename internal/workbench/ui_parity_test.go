@@ -135,9 +135,9 @@ func TestLanguageServersRedesignFiltersAndBadges(t *testing.T) {
 
 	// Installed ruff shows semantic Installed badge (no mystery checkboxes in list).
 	settings.WaitFor("id:settings.languageServers.badge.ruff", uiWait)
-	if got := settings.Find("id:settings.languageServers.badge.ruff").Text; got != "Installed" {
-		t.Fatalf("ruff badge = %q, want Installed", got)
-	}
+	settings.WaitUntil(uiWait, func() bool {
+		return settings.Find("id:settings.languageServers.badge.ruff").Text == "Installed"
+	})
 	// List should NOT render enable checkboxes for unselected servers.
 	if settings.Exists("id:settings.languageServers.enable.basedpyright") &&
 		settings.Exists("id:settings.languageServers.enable.vtsls") {

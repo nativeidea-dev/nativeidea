@@ -728,7 +728,13 @@ func TestUnifiedFormatProviderAndActionsOnSaveAcrossLanguages(t *testing.T) {
 			w.saveActive()
 		}
 	})
-	app.Settle()
+	app.WaitUntil(uiWait, func() bool {
+		return readOnUI(app, func() bool {
+			tree := w.project.Get()
+			b := w.active.Get()
+			return tree != nil && b != nil && !b.dirty.Get() && tree.writing["untrusted.rs"] == nil
+		})
+	})
 	data, err := os.ReadFile(filepath.Join(root, "untrusted.rs"))
 	if err != nil {
 		t.Fatal(err)

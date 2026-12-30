@@ -89,6 +89,7 @@ func TestProjectNewFileUsesFileAndCodeTemplate(t *testing.T) {
 		w = value
 		openTrustedFixture(t, w, root)
 	})
+	waitProjectOpen(t, app, w)
 	app.Post(func() {
 		w.project.Get().selected.Set(".")
 		w.showProjectEntry(newFileID)

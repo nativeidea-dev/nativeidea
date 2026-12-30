@@ -116,6 +116,7 @@ public class GreetingController {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	// Open GreetingController.java and verify Spring injection gutter icon navigates to GreetingService.java!
 	app.Post(func() {
@@ -162,6 +163,7 @@ func TestJavaSettingsLSPSelectionSourceAttachmentAndMavenEffectiveRepo(t *testin
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	// Default auto selection picks java-analyzer over jdtls when both are installed.
 	if gotID := readOnUI(app, func() string {
@@ -308,6 +310,7 @@ func TestJavaEditorPolishCompletionColorsDecompiledClassAndSingleFileRun(t *test
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	// Open Hello.java -> single-file context run config works and variable completion suggests userService.
 	app.Post(func() {

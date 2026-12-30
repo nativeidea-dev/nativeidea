@@ -130,6 +130,7 @@ func TestNSGo06NativeAPIsVisualMacOS(t *testing.T) {
 			openTrustedFixture(t, w, root)
 			return w.view()
 		}, nsgotest.Size(1120, 740), nsgotest.PendingAlerts())
+		waitProjectOpen(t, app, w)
 
 		var sb strings.Builder
 		for i := range 60 {

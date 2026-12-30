@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -48,7 +49,18 @@ func projectHasGitEntry(tree *projectTree) bool {
 	if tree == nil || tree.root == nil {
 		return false
 	}
-	return slices.ContainsFunc(tree.root.Entries, func(entry fs.DirEntry) bool { return entry.Name() == ".git" })
+	if slices.ContainsFunc(tree.root.Entries, func(entry fs.DirEntry) bool { return entry.Name() == ".git" }) {
+		return true
+	}
+	if dir := tree.dirs["."]; dir != nil && slices.ContainsFunc(dir.Entries, func(entry fs.DirEntry) bool { return entry.Name() == ".git" }) {
+		return true
+	}
+	if tree.remote == nil && tree.root.Path != "" {
+		if _, err := os.Stat(filepath.Join(tree.root.Path, ".git")); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func resolvePathOrRootGitRoot(tree *projectTree, projectPath string) (rootRel, repoRel string, ok bool) {

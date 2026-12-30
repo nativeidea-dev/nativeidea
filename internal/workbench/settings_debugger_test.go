@@ -345,6 +345,7 @@ func TestMissingDebugAdapterNotificationOffersInstallAndConfigure(t *testing.T) 
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1020, 720))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		spec, ok := w.debugAdapterRegistry().ByID("netcoredbg")
@@ -426,6 +427,7 @@ func TestDebuggerSettingsDefaultsSearchApplyCancelResetAndScopes(t *testing.T) {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1020, 760))
+	waitProjectOpen(t, app, w)
 
 	open := func() *nsgotest.Surface {
 		app.Post(func() { w.showSettingsPage(debuggerSettingsPage) })
@@ -561,6 +563,7 @@ func TestDebuggerGeneralPreferencesRuntimeWiring(t *testing.T) {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 680))
+	waitProjectOpen(t, app, w)
 
 	// 1. BreakpointsAnyFile=false blocks notes.txt, allows main.go.
 	app.Post(func() {

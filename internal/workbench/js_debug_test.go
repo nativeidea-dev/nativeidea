@@ -155,6 +155,7 @@ func TestJSDebugSkipFilesFollowsSteppingPreference(t *testing.T) {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	portStr := strconv.Itoa(srv.port)
 	nodeAttachCfg := goRunConfig{
@@ -261,6 +262,7 @@ func TestJSDebugLiveWatchRefreshAndGoIsolation(t *testing.T) {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		_ = w.addDebugWatch("counter")

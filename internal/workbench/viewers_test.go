@@ -604,6 +604,7 @@ func TestHexViewer(t *testing.T) {
 		t.Fatal("binary view exposes a text-writing action")
 	}
 	app.DoublePress("id:folder-entries >> text:huge.bin")
+	app.WaitFor("id:breadcrumbs >> text:huge.bin", uiWait)
 	app.WaitFor("id:hex-viewer", uiWait)
 	app.WaitFor("id:hex-byte-0 >> text:00", uiWait)
 	app.Focus("id:hex-viewer")
