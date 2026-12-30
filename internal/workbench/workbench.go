@@ -103,6 +103,7 @@ type buffer struct {
 	selectionRev               *core.Signal[uint64]
 	selectionMatch             *core.Signal[selectionMatchState]
 	selectionMatchStop         func() bool
+	selectionMatchClearing     bool
 	cachedIndexVersion         uint64
 	cachedIndex                workspace.TextIndex
 	pythonRunTargetsValid      bool

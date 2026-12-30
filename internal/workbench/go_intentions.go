@@ -233,6 +233,14 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			if tree.lsp != nil {
 				tree.lsp.diagnostics.Get()
 			}
+			if len(pluginProviders) > 0 {
+				if tree.problems.reports != nil {
+					tree.problems.reports.Get()
+				}
+				if w.plugins != nil && w.plugins.editor != nil {
+					w.plugins.editor.diagnosticsRev.Get()
+				}
+			}
 			sel := selection.Get()
 			version := tab.version.Get()
 			path := tab.path.Get()
@@ -307,6 +315,15 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 		}
 		if len(pluginProviders) > 0 && (!goFile(tab.path.Get()) || tree.tools == nil || tree.goService.Get() == nil) {
 			tab.version.Get()
+			if tree.problems.reports != nil {
+				tree.problems.reports.Get()
+			}
+			if tree.lsp != nil {
+				tree.lsp.diagnostics.Get()
+			}
+			if w.plugins != nil && w.plugins.editor != nil {
+				w.plugins.editor.diagnosticsRev.Get()
+			}
 			sel := selection.Get()
 			version := tab.version.Get()
 			ctx, cancel := context.WithCancel(cx.Context())
@@ -351,6 +368,12 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			return
 		}
 		tab.version.Get()
+		if tree.problems.reports != nil {
+			tree.problems.reports.Get()
+		}
+		if len(pluginProviders) > 0 && w.plugins != nil && w.plugins.editor != nil {
+			w.plugins.editor.diagnosticsRev.Get()
+		}
 		sel := selection.Get()
 		version := tab.version.Get()
 		ctx, cancel := context.WithCancel(cx.Context())

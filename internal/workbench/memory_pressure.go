@@ -66,11 +66,7 @@ func trimBufferCaches(b *buffer, critical bool) {
 	b.pythonRunTargetsPath = ""
 	b.pythonRunTargetsVersion = 0
 	b.pythonRunTargets = nil
-	if b.selectionMatchStop != nil {
-		b.selectionMatchStop()
-		b.selectionMatchStop = nil
-	}
-	b.selectionMatch.Set(selectionMatchState{})
+	b.clearSelectionMatch()
 	b.spelling.Set(spellingReport{})
 	b.outline.Set(nil)
 	if critical {

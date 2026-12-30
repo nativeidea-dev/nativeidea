@@ -58,6 +58,7 @@ func (w *workbench) editorChanged(source *buffer, text string) {
 			seenOwner = true
 		}
 		if tab != source {
+			tab.clearSelectionMatch()
 			tab.smartPairs = rebaseSmartPairs(tab.smartPairs, before, text)
 			if edits == nil {
 				edits = []editor.Edit{editorReplacement(before, text)}

@@ -269,8 +269,14 @@ func formatDiagnosticSource(d editor.Diagnostic) string {
 }
 
 func (b *buffer) textIndex() workspace.TextIndex {
-	v := b.version.GetUntracked()
-	if b.cachedIndexVersion != v || b.cachedIndex.Text != b.text {
+	if b == nil || b.document == nil {
+		return workspace.IndexText("")
+	}
+	var v uint64
+	if b.version != nil {
+		v = b.version.GetUntracked()
+	}
+	if b.cachedIndexVersion == 0 || b.cachedIndexVersion != v || b.cachedIndex.Text != b.text {
 		b.cachedIndex = workspace.IndexText(b.text)
 		b.cachedIndexVersion = v
 	}
