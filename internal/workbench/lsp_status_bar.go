@@ -165,7 +165,7 @@ func (w *workbench) buildGoplsStatusRow(tree *projectTree, trusted bool, langTag
 		}
 	}
 	res, disabled := w.resolveLSPServerForProject(tree, spec)
-	installing := tree != nil && tree.lsp != nil && tree.lsp.installing["gopls"]
+	installing := tree != nil && tree.lsp != nil && tree.lsp.isInstalling("gopls")
 	gs := tree.goService.Get()
 	lastErr := ""
 	if tree.goLastErr != nil {
@@ -276,7 +276,7 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 				if seen[entry.Spec.ID] {
 					continue
 				}
-				installing := tree.lsp != nil && tree.lsp.installing[entry.Spec.ID]
+				installing := tree.lsp != nil && tree.lsp.isInstalling(entry.Spec.ID)
 				var state lspStatusKind
 				switch {
 				case !trusted:
@@ -336,7 +336,7 @@ func (w *workbench) buildLSPStatusSnapshot(tree *projectTree, b *buffer) lspStat
 			}
 			seen[spec.ID] = true
 			res, disabled := w.resolveLSPServerForProject(tree, spec)
-			installing := tree.lsp.installing[spec.ID]
+			installing := tree.lsp.isInstalling(spec.ID)
 			var kind lspStatusKind
 			switch {
 			case installing || st == lsp.StateStarting:
