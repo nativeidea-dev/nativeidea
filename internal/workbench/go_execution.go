@@ -338,7 +338,7 @@ func (w *workbench) executionActions(projectRequired func(locales.Messages) stri
 		if reason := projectRequired(tr); reason != "" {
 			return reason
 		}
-		if _, ok := w.contextRunConfig(); !ok {
+		if !w.hasContextRunConfig() {
 			return tr.RequiresRunnableFile()
 		}
 		return ""
@@ -450,6 +450,21 @@ func (w *workbench) executionActions(projectRequired func(locales.Messages) stri
 				w.debugGoConfig(w.project.Get(), config)
 			}},
 	}, w.dotnetExecutionActions(projectRequired)...)
+}
+
+func (w *workbench) hasContextRunConfig() bool {
+	tab := w.active.Get()
+	if _, ok := goRunConfigForTab(tab); ok {
+		return true
+	}
+	if pythonContextRunAvailable(tab) {
+		return true
+	}
+	if _, ok := w.javaContextRunConfigForTab(w.project.Get(), tab); ok {
+		return true
+	}
+	_, ok := multiLangContextRunConfigForTab(tab)
+	return ok
 }
 
 func (w *workbench) contextRunConfig() (goRunConfig, bool) {

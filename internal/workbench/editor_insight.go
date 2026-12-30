@@ -21,6 +21,8 @@ import (
 	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
+const selectionOccurrenceDebounce = 150 * time.Millisecond
+
 type selectionMatchState struct {
 	selection editor.Selection
 	query     string
@@ -316,8 +318,9 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 				return
 			}
 			position := tab.caret.Get()
+			tab.selectionRev.Get()
 			tab.version.Get()
-			if tab.selectionMatch.Get().query != "" || tab.ref.SelectedText() != "" {
+			if tab.ref.SelectedText() != "" {
 				return
 			}
 			ctx := cx.Context()

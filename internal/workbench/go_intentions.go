@@ -202,7 +202,7 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 	pluginActions := core.NewSignalFunc(cx, []resolvedPluginCodeAction(nil), nil)
 	selection := core.NewMemo(cx, func() editor.Range {
 		tab.caret.Get()
-		tab.selectionMatch.Get()
+		tab.selectionRev.Get()
 		return editorSelection(tab)
 	})
 	isActive := core.NewMemo(cx, func() bool { return w.active.Get() == tab })
@@ -237,39 +237,45 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			version := tab.version.Get()
 			path := tab.path.Get()
 			lang := tab.fileType
-			var (
-				uri   string
-				snaps []lspDocSnapshot
-				diags []lsp.Diagnostic
-			)
 			hasLSP := tree.tools != nil && tree.trusted.Get()
-			if hasLSP {
-				uri = w.lspDocumentURI(tree, path)
-				snaps = w.lspSnapshotsForLanguage(tree, lang)
-				diags = w.lspDiagnosticsForRange(tree, tab, sel)
-			}
-			lspRange := lsp.Range{
-				Start: lsp.Position{Line: sel.Start.Line, Character: sel.Start.Column},
-				End:   lsp.Position{Line: sel.End.Line, Character: sel.End.Column},
-			}
-			pluginReq := pluginapi.CodeActionProviderRequest{
-				Phase:      pluginapi.CodeActionPhaseProvide,
-				Path:       filepath.ToSlash(path),
-				LanguageID: lang,
-				Version:    version,
-				Range: pluginapi.EditorRange{
-					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
-					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
-				},
-				Text:        tab.text,
-				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
-			}
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
 			bulbStale := func() bool {
 				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
 			}
 			cx.AfterFunc(400*time.Millisecond, func() {
+				if bulbStale() {
+					return
+				}
+				var (
+					uri   string
+					snaps []lspDocSnapshot
+					diags []lsp.Diagnostic
+				)
+				if hasLSP {
+					uri = w.lspDocumentURI(tree, path)
+					snaps = w.lspSnapshotsForLanguage(tree, lang)
+					diags = w.lspDiagnosticsForRange(tree, tab, sel)
+				}
+				lspRange := lsp.Range{
+					Start: lsp.Position{Line: sel.Start.Line, Character: sel.Start.Column},
+					End:   lsp.Position{Line: sel.End.Line, Character: sel.End.Column},
+				}
+				var pluginReq pluginapi.CodeActionProviderRequest
+				if len(pluginProviders) > 0 {
+					pluginReq = pluginapi.CodeActionProviderRequest{
+						Phase:      pluginapi.CodeActionPhaseProvide,
+						Path:       filepath.ToSlash(path),
+						LanguageID: lang,
+						Version:    version,
+						Range: pluginapi.EditorRange{
+							Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+							End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+						},
+						Text:        tab.text,
+						Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+					}
+				}
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
 					defer reqCancel()
@@ -303,24 +309,27 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 			tab.version.Get()
 			sel := selection.Get()
 			version := tab.version.Get()
-			pluginReq := pluginapi.CodeActionProviderRequest{
-				Phase:      pluginapi.CodeActionPhaseProvide,
-				Path:       filepath.ToSlash(tab.path.Get()),
-				LanguageID: tab.fileType,
-				Version:    version,
-				Range: pluginapi.EditorRange{
-					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
-					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
-				},
-				Text:        tab.text,
-				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
-			}
 			ctx, cancel := context.WithCancel(cx.Context())
 			cx.Cleanup(cancel)
 			bulbStale := func() bool {
 				return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
 			}
 			cx.AfterFunc(400*time.Millisecond, func() {
+				if bulbStale() {
+					return
+				}
+				pluginReq := pluginapi.CodeActionProviderRequest{
+					Phase:      pluginapi.CodeActionPhaseProvide,
+					Path:       filepath.ToSlash(tab.path.Get()),
+					LanguageID: tab.fileType,
+					Version:    version,
+					Range: pluginapi.EditorRange{
+						Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+						End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+					},
+					Text:        tab.text,
+					Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+				}
 				go func() {
 					reqCtx, reqCancel := context.WithTimeout(ctx, 5*time.Second)
 					defer reqCancel()
@@ -344,28 +353,16 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 		tab.version.Get()
 		sel := selection.Get()
 		version := tab.version.Get()
-		lookup := w.goIntentionLookup(tab, sel)
 		ctx, cancel := context.WithCancel(cx.Context())
 		cx.Cleanup(cancel)
-		var goPluginReq pluginapi.CodeActionProviderRequest
-		if len(pluginProviders) > 0 {
-			goPluginReq = pluginapi.CodeActionProviderRequest{
-				Phase:      pluginapi.CodeActionPhaseProvide,
-				Path:       filepath.ToSlash(tab.path.Get()),
-				LanguageID: tab.fileType,
-				Version:    version,
-				Range: pluginapi.EditorRange{
-					Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
-					End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
-				},
-				Text:        tab.text,
-				Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
-			}
-		}
 		goBulbStale := func() bool {
 			return ctx.Err() != nil || w.disposed || w.project.Get() != tree || w.active.Get() != tab || tab.version.Get() != version || !tab.editorFocus.Get() || w.settings != nil
 		}
 		cx.AfterFunc(500*time.Millisecond, func() {
+			if goBulbStale() {
+				return
+			}
+			lookup := w.goIntentionLookup(tab, sel)
 			editorGoLookup(cx, w, tab, ctx, lookup, func(found []gols.CodeAction) {
 				hasIntention := slices.ContainsFunc(found, func(action gols.CodeAction) bool {
 					return !strings.HasPrefix(action.Kind, "source.")
@@ -375,6 +372,18 @@ func (w *workbench) editorIntentionBulb(cx *core.Scope, tab *buffer) core.Node {
 				}
 			})
 			if len(pluginProviders) > 0 {
+				goPluginReq := pluginapi.CodeActionProviderRequest{
+					Phase:      pluginapi.CodeActionPhaseProvide,
+					Path:       filepath.ToSlash(tab.path.Get()),
+					LanguageID: tab.fileType,
+					Version:    version,
+					Range: pluginapi.EditorRange{
+						Start: pluginapi.EditorPosition{Line: sel.Start.Line, Column: sel.Start.Column},
+						End:   pluginapi.EditorPosition{Line: sel.End.Line, Column: sel.End.Column},
+					},
+					Text:        tab.text,
+					Diagnostics: w.pluginDiagnosticsInRange(tab, sel),
+				}
 				go func() {
 					pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
 					defer pCancel()

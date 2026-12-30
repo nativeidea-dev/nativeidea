@@ -288,6 +288,27 @@ func (w *workbench) pythonTargetRunConfig(tree *projectTree, path, source string
 	}
 }
 
+func (b *buffer) cachedPythonRunnableTargets(path string) []workspace.PythonRunnableTarget {
+	version := b.version.Get()
+	if b.pythonRunTargetsValid && b.pythonRunTargetsPath == path && b.pythonRunTargetsVersion == version {
+		return b.pythonRunTargets
+	}
+	targets := workspace.FindPythonRunnableTargets(path, b.text)
+	b.pythonRunTargetsValid = true
+	b.pythonRunTargetsPath = path
+	b.pythonRunTargetsVersion = version
+	b.pythonRunTargets = targets
+	return targets
+}
+
+func pythonContextRunAvailable(tab *buffer) bool {
+	if tab == nil || tab.input != nil {
+		return false
+	}
+	path := tab.path.Get()
+	return filepath.IsLocal(path) && pythonFile(path)
+}
+
 func (w *workbench) pythonRunConfigForTab(tree *projectTree, tab *buffer) (goRunConfig, bool) {
 	if tab == nil || tab.input != nil {
 		return goRunConfig{}, false
@@ -296,8 +317,10 @@ func (w *workbench) pythonRunConfigForTab(tree *projectTree, tab *buffer) (goRun
 	if !filepath.IsLocal(path) || !pythonFile(path) {
 		return goRunConfig{}, false
 	}
-	caretLine := tab.caret.Get().Line
-	targets := workspace.FindPythonRunnableTargets(path, tab.text)
+	// Read caret untracked so reactive menu/toolbar evaluations do not subscribe
+	// to every cursor click or double-click in a Python editor.
+	caretLine := tab.caret.GetUntracked().Line
+	targets := tab.cachedPythonRunnableTargets(path)
 
 	// Find the nearest test function/method/class at or enclosing the caret line.
 	var best *workspace.PythonRunnableTarget

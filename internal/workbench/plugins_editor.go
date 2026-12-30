@@ -1814,7 +1814,7 @@ func (w *workbench) pluginEditorHighlights(cx *core.Scope, b *buffer) []baseedit
 	}
 	b.version.Get()
 	docID := bufferDocID(b)
-	index := workspace.IndexText(b.text)
+	index := b.textIndex()
 	palette := cx.Palette().Colors
 	var out []baseeditor.Decoration
 	for _, set := range ed.highlights {

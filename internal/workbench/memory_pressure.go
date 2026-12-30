@@ -62,6 +62,14 @@ func trimEditorLayoutCaches(layout *editorLayout, preserveActive bool, critical 
 func trimBufferCaches(b *buffer, critical bool) {
 	b.cachedIndex = workspace.TextIndex{}
 	b.cachedIndexVersion = 0
+	b.pythonRunTargetsValid = false
+	b.pythonRunTargetsPath = ""
+	b.pythonRunTargetsVersion = 0
+	b.pythonRunTargets = nil
+	if b.selectionMatchStop != nil {
+		b.selectionMatchStop()
+		b.selectionMatchStop = nil
+	}
 	b.selectionMatch.Set(selectionMatchState{})
 	b.spelling.Set(spellingReport{})
 	b.outline.Set(nil)

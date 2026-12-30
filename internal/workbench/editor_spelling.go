@@ -109,7 +109,7 @@ func (w *workbench) spellingDiagnostics(b *buffer) []editor.Diagnostic {
 	}
 	ranges := report.ranges
 	if len(ranges) != len(report.typos) {
-		index := workspace.IndexText(b.text)
+		index := b.textIndex()
 		ranges = make([]editor.Range, len(report.typos))
 		for i, typo := range report.typos {
 			ranges[i] = editor.Range{
@@ -141,7 +141,7 @@ func (w *workbench) spellingAtCaret(b *buffer) (spelling.Typo, bool) {
 	if selection.Start != selection.End {
 		return spelling.Typo{}, false
 	}
-	at := workspace.IndexText(b.text).Offset(workspace.Position(selection.Start))
+	at := b.textIndex().Offset(workspace.Position(selection.Start))
 	for _, typo := range report.typos {
 		if typo.Start >= 0 && typo.Start <= at && at <= typo.End && typo.End <= len(b.text) && b.text[typo.Start:typo.End] == typo.Word {
 			return typo, true

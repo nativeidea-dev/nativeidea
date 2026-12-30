@@ -142,6 +142,31 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 		return len(a) == 0 && len(b) == 0
 	})
 	methodSeparators := w.editorMethodSeparators(cx, b)
+	cx.Cleanup(func() {
+		if b.selectionMatchStop != nil {
+			b.selectionMatchStop()
+			b.selectionMatchStop = nil
+		}
+	})
+	scheduleSelectionMatch := func(nextMatch selectionMatchState) {
+		if b.selectionMatchStop != nil {
+			b.selectionMatchStop()
+			b.selectionMatchStop = nil
+		}
+		if nextMatch == b.selectionMatch.GetUntracked() {
+			return
+		}
+		version := b.version.GetUntracked()
+		cx.Run(func() {
+			b.selectionMatchStop = cx.AfterFunc(selectionOccurrenceDebounce, func() {
+				b.selectionMatchStop = nil
+				if w.disposed || cx.Disposed() || b.version.GetUntracked() != version {
+					return
+				}
+				b.selectionMatch.Set(nextMatch)
+			})
+		})
+	}
 	return core.View{Style: fill, Children: []core.Node{
 		core.Show{When: func() bool { return isHTTPRequestFile(b.path.Get()) && w.bufferProjectTree(b) != nil }, Then: func(cx *core.Scope) core.Node {
 			return w.httpToolbar(cx, w.bufferProjectTree(b), b)
@@ -234,6 +259,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 				if b.markdown != nil {
 					b.markdown.updateSourceSelection(&b.ref, selections)
 				}
+				b.selectionRev.Update(func(n uint64) uint64 { return n + 1 })
 				if len(selections) > 0 {
 					if len(b.graphqlSent.GetUntracked()) > 0 {
 						b.graphqlSent.Set(nil)
@@ -246,7 +272,7 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 							nextMatch = selectionMatchState{selection: selections[0], query: q}
 						}
 					}
-					b.selectionMatch.Set(nextMatch)
+					scheduleSelectionMatch(nextMatch)
 					if w.currentEditorGeneral.Get().CenterCaret && b.editorFocus.Get() {
 						b.ref.RevealPosition(head, true)
 					}
@@ -255,6 +281,8 @@ func (w *workbench) textBufferEditor(cx *core.Scope, b *buffer) core.Node {
 						b.viewChanged.Update(func(n uint64) uint64 { return n + 1 })
 					}
 					w.recordNavigation(b, false)
+				} else {
+					scheduleSelectionMatch(selectionMatchState{})
 				}
 			},
 		}),

@@ -42,6 +42,7 @@ func (w *workbench) installMenu() {
 		if w.disposed || cx.Disposed() {
 			return
 		}
+		w.menuApplyCount++
 		cx.Untrack(func() {
 			cx.Run(func() {
 				prev := menuScope
@@ -70,6 +71,7 @@ func (w *workbench) installMenu() {
 			regainedFocus = focused && !wasFocused
 			wasFocused = focused
 		}
+		w.menuBuildCount++
 		items := w.applicationMenus(cx)
 		desired = items
 		if !initialized || regainedFocus {
