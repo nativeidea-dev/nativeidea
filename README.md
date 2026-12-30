@@ -51,18 +51,18 @@ Measured on the published **`v0.1.4`** macOS `arm64` release bundle (`NativeIDEA
 
 </details>
 
-## Release Package Sizes (`v0.1.6`)
+## Release Package Sizes (`v0.1.7`)
 
-All 6 desktop targets ship with `checksums.txt` on [GitHub Releases (`v0.1.6`)](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.6):
+All 6 desktop targets ship with `checksums.txt` on [GitHub Releases (`v0.1.7`)](https://github.com/nativeidea-dev/nativeidea/releases/tag/v0.1.7):
 
 | Platform | Architecture | Installer / Bundle | Archive |
 | --- | --- | --- | --- |
-| **macOS** | `arm64` (Apple Silicon) | `.dmg` **65.6 MiB** (`68.8 MB`) | `.zip` **63.8 MiB** (`66.9 MB`) |
-| **macOS** | `x64` (Intel) | `.dmg` **69.5 MiB** (`72.9 MB`) | `.zip` **68.0 MiB** (`71.3 MB`) |
-| **Windows** | `x64` | `-setup.exe` **71.7 MiB** (`75.2 MB`) | `.zip` **65.9 MiB** (`69.1 MB`) |
-| **Windows** | `arm64` | `-setup.exe` **65.6 MiB** (`68.8 MB`) | `.zip` **60.1 MiB** (`63.0 MB`) |
-| **Linux** | `x64` | `.AppImage` **67.5 MiB** (`70.8 MB`) · `.deb` **66.0 MiB** (`69.3 MB`) | `.tar.gz` **65.6 MiB** (`68.7 MB`) |
-| **Linux** | `arm64` | `.AppImage` **63.6 MiB** (`66.7 MB`) · `.deb` **62.2 MiB** (`65.2 MB`) | `.tar.gz` **61.4 MiB** (`64.3 MB`) |
+| **macOS** | `arm64` (Apple Silicon) | `.dmg` **65.8 MiB** (`69.0 MB`) | `.zip` **64.0 MiB** (`67.2 MB`) |
+| **macOS** | `x64` (Intel) | `.dmg` **69.8 MiB** (`73.2 MB`) | `.zip` **68.3 MiB** (`71.6 MB`) |
+| **Windows** | `x64` | `-setup.exe` **71.9 MiB** (`75.4 MB`) | `.zip` **66.1 MiB** (`69.4 MB`) |
+| **Windows** | `arm64` | `-setup.exe` **65.8 MiB** (`69.0 MB`) | `.zip` **60.3 MiB** (`63.2 MB`) |
+| **Linux** | `x64` | `.AppImage` **67.8 MiB** (`71.1 MB`) · `.deb` **66.3 MiB** (`69.5 MB`) | `.tar.gz` **65.8 MiB** (`69.0 MB`) |
+| **Linux** | `arm64` | `.AppImage` **63.9 MiB** (`67.0 MB`) · `.deb` **62.4 MiB** (`65.5 MB`) | `.tar.gz` **61.6 MiB** (`64.6 MB`) |
 
 ## Current Scope & Roadmap Boundaries
 
