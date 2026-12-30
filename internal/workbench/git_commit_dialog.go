@@ -8,9 +8,11 @@ import (
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/nsgo-dev/nsgo/ui/diff"
 
+	"github.com/nativeidea-dev/nativeidea/internal/icons"
 	"github.com/nativeidea-dev/nativeidea/internal/viewer"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nativeidea-dev/nativeidea/locales"
@@ -24,7 +26,8 @@ type gitCommitDialog struct {
 }
 
 func (w *workbench) openGitCommitDialog(tree *projectTree) {
-	if w.openDialog.Get() != "" || w.gitWriteReason(locales.For(w.cx)) != "" {
+	tr := locales.For(w.cx)
+	if w.openDialog.Get() != "" || tree == nil || w.gitCommitReason(tr) != "" || w.trustedProjectReason(tr) != "" || tree.git.busy.Get() {
 		return
 	}
 	w.commitDialog = &gitCommitDialog{tree: tree, invoker: core.FocusedRef(w.cx)}
@@ -187,17 +190,21 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 				w.openDialog.Set("")
 			}
 		})
-		cx.Post(g.dialogMessageRef.Focus)
+		cx.Post(func() { w.focusCommitMessage(tree, &g.dialogMessageRef) })
 		dialog := centeredDialog(cx, 940)
 		dialog.TestID, dialog.LabelFunc = gitCommitDialogID, tr.GitCommitDialogTitle
 		dialog.DefaultOpen = true
 		dialog.NoCloseOnEscape = true
 		dialog.OnCancel = close
+		var controls gitLocalChangesControls
+		changesTree := w.gitChangesTree(cx, tree, true, &controls)
+		dialogToolbar := w.gitCommitDialogToolbar(cx, tree, &controls)
 		topPane := base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.GitCommitResizeOptions(), Panels: []base.ResizablePanel{
 			{MinSize: 160, Size: func() core.Points { return min(550, max(170, cx.Env().Window().Width*.58)) },
-				Children: []core.Node{withPopupMenu(func(cx *core.Scope) core.Node {
-					return w.gitChangesTree(cx, tree, true, nil)
-				})}},
+				Children: []core.Node{core.View{Style: fill, Children: []core.Node{
+					dialogToolbar,
+					withPopupMenu(func(*core.Scope) core.Node { return changesTree }),
+				}}}},
 			{MinSize: 200, Children: []core.Node{
 				core.Scroll{TestID: "commit.dialog.options-scroll", Style: fill.Merge(core.Style{Padding: core.Edges{Top: 4, Right: 16, Bottom: 12, Left: 16}}),
 					Children: []core.Node{w.commitOptionsBody(cx, tree, nil, nil, nil, func() {})}},
@@ -212,8 +219,21 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 		dialog.Children = []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, func() { core.TriggerBack(cx) })
+				cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, func() {
+					w.submitCommitFromShortcut(tree, &g.dialogMessageRef, gitCommitLocal)
+				})
+				cx.OnKeyWith("mod+alt+enter", core.KeyOptions{When: core.KeyAlways}, func() {
+					w.submitCommitFromShortcut(tree, &g.dialogMessageRef, gitCommitAndPush)
+				})
 				macOS := cx.Env().OS() == core.OSMacOS
 				settings := w.keymap.Get()
+				for _, key := range w.actions.byID(gitCommitAndPushID).shortcuts(settings, macOS) {
+					if !isMouseKeymapBinding(key) && !strings.Contains(key, " ") {
+						cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, func() {
+							w.submitCommitFromShortcut(tree, &g.dialogMessageRef, gitCommitAndPush)
+						})
+					}
+				}
 				for _, key := range w.actions.byID(gitToggleAmendID).shortcuts(settings, macOS) {
 					if !isMouseKeymapBinding(key) && !strings.Contains(key, " ") {
 						cx.OnKeyWith(key, core.KeyOptions{When: core.KeyAlways}, func() {
@@ -247,11 +267,76 @@ func (w *workbench) gitCommitDialogView(cx *core.Scope) core.Node {
 					gitDialogButtons(
 						ui.Button{TestID: "commit.dialog.cancel", TextFunc: tr.Cancel, Variant: ui.ButtonOutline,
 							Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(72)}, OnPress: close, Disabled: g.busy.Get},
-						w.commitPushButton(cx, tree),
-						w.commitButton(cx, tree),
+						w.commitPushButtonSized(cx, tree, 0, 96),
+						w.commitButtonSized(cx, tree, 0, 72),
 					),
 				}},
 		}
 		return dialog
 	}}
+}
+
+func (w *workbench) gitCommitDialogToolbar(cx *core.Scope, tree *projectTree, controls *gitLocalChangesControls) core.Node {
+	tr, g := locales.For(cx), tree.git
+	rollback := iconButton(cx, "commit.dialog.rollback", tr.GitLocalRollback, icons.Undo, 22, func() {
+		w.openDialog.Set("")
+		w.openGitRollbackDialog(tree, w.defaultRollbackSelection(tree))
+	})
+	rollback.Disabled = func() bool {
+		if w.gitMultiRootWriteReason(tr) != "" {
+			return true
+		}
+		status := g.projectTreeStatus()
+		return status == nil || len(gitRollbackCandidates(status.Changes)) == 0
+	}
+	option := func(label string, field func(*gitLocalChangesOptions) *bool, inverse bool) desktop.MenuItem {
+		current := g.localChanges.Get()
+		return desktop.MenuItem{Label: label, Checked: *field(&current) != inverse, Checkable: true, OnSelect: func() {
+			w.storeSetting(g.localChanges.Update(func(p gitLocalChangesOptions) gitLocalChangesOptions {
+				*field(&p) = !*field(&p)
+				return p
+			}))
+		}}
+	}
+	viewOptions := popupButton(iconButton(cx, "commit.dialog.view-options", tr.GitLocalViewOptions, icons.Eye, 22, nil), func() []desktop.MenuItem {
+		items := []desktop.MenuItem{
+			{Label: tr.GitLocalGroupBy(), Disabled: true},
+			option(tr.GitLocalGroupByDirectory(), func(p *gitLocalChangesOptions) *bool { return &p.GroupByDirectory }, false),
+		}
+		if !g.useStagingArea() {
+			items = append(items, option(tr.GitLocalGroupByStaging(), func(p *gitLocalChangesOptions) *bool { return &p.GroupByStaging }, false))
+		}
+		items = append(items,
+			desktop.MenuItem{Separator: true},
+			option(tr.GitLocalSeparateUnversioned(), func(p *gitLocalChangesOptions) *bool { return &p.IncludeUnversioned }, true),
+		)
+		return items
+	})
+	expandAll := iconButton(cx, "commit.dialog.expand", tr.StructureExpandAll, icons.ExpandAll, 22, func() {
+		if controls.expandAll != nil {
+			controls.expandAll()
+		}
+	})
+	collapseAll := iconButton(cx, "commit.dialog.collapse", tr.StructureCollapseAll, icons.CollapseAll, 22, func() {
+		if controls.collapseAll != nil {
+			controls.collapseAll()
+		}
+	})
+	return core.View{
+		TestID: "commit.dialog.toolbar",
+		Role:   core.RoleToolbar,
+		Label:  tr.GitChanges(),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(28), Padding: core.Symmetric(2, 6), Gap: 4, Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			return core.Style{BorderColor: role(cx, "line")()}
+		},
+		Children: []core.Node{
+			iconButton(cx, "commit.dialog.refresh", tr.RefreshGit, icons.Refresh, 22, func() { w.refreshGit(tree) }),
+			rollback,
+			viewOptions,
+			core.View{Style: fill},
+			expandAll,
+			collapseAll,
+		},
+	}
 }

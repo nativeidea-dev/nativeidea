@@ -13682,7 +13682,7 @@ Update Project
 Update type
 Update type:
 The current branch has no tracked branch.
-Merge incoming changes into the current branch
+Merge the incoming changes into the current branch
 Rebase the current branch on top of incoming changes
 Uncommitted changes are stashed before the update and restored afterwards.
 Don't show again
@@ -19450,8 +19450,8 @@ URL
 更新类型
 更新类型：
 当前分支没有跟踪分支。
-将传入的更改合并到当前分支
-将当前分支变基到传入的更改之上
+将传入更改合并到当前分支
+在传入更改上变基当前分支
 更新前会搁置未提交的更改，并在之后恢复。
 不再显示
 项目已更新
@@ -19488,7 +19488,7 @@ URL
 丢弃在暂存差异中所做的编辑吗？
 文本文件支持三侧暂存。
 调整暂存窗格大小
-重置为远程分支
+重置到远程分支
 重置 HEAD…
 将当前分支重置到此处…
 Git 重置
@@ -38706,7 +38706,7 @@ func GitUpdateNoUpstream(cx *core.Scope) string { return textFor(cx, textGitUpda
 // GitUpdateNoUpstream is the package's GitUpdateNoUpstream in the language of msgs.
 func (msgs Messages) GitUpdateNoUpstream() string { return msgs.text(textGitUpdateNoUpstream) }
 
-// GitUpdateMerge says "Merge incoming changes into the current branch"
+// GitUpdateMerge says "Merge the incoming changes into the current branch"
 // in the language the app shows under cx.
 func GitUpdateMerge(cx *core.Scope) string { return textFor(cx, textGitUpdateMerge) }
 

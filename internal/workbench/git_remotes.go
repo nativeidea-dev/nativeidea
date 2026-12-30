@@ -58,9 +58,9 @@ func (w *workbench) gitRemoteActions() actionCatalog {
 			run: func() { w.showGitRemoteDialog(gitManageRemotesID) }},
 		{id: gitPullID, label: locales.Messages.GitPull, menu: locales.Messages.Git, reason: reason,
 			run: func() { w.showGitRemoteDialog(gitPullID) }},
-		{id: gitUpdateID, label: locales.Messages.GitUpdateProject, menu: locales.Messages.Git, keyWhen: core.KeyAlways, reason: reason,
+		{id: gitUpdateID, label: locales.Messages.GitUpdateProject, menu: locales.Messages.Git, shortcut: "mod+t", keyWhen: core.KeyAlways, reason: reason,
 			run: w.showGitUpdate},
-		{id: gitPushID, label: locales.Messages.GitPush, menu: locales.Messages.Git, keyWhen: core.KeyAlways, reason: reason,
+		{id: gitPushID, label: locales.Messages.GitPush, menu: locales.Messages.Git, shortcut: "mod+shift+k", keyWhen: core.KeyAlways, reason: reason,
 			run: func() { w.showGitRemoteDialog(gitPushID) }},
 		{id: gitFetchID, label: locales.Messages.GitFetch, menu: locales.Messages.Git, reason: reason,
 			run: func() { w.fetchGitRemotes(w.project.Get(), nil, nil) }},
@@ -222,11 +222,16 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 					width = 640
 				} else if d.kind == gitUpdateID {
 					p := cx.Palette()
-					width = 540
+					font := core.Font{Size: bodySize}
+					footerWidth := core.Points(cx.MeasureText(tr.GitUpdateDontShow(), font).Width +
+						cx.MeasureText(tr.GitResetUpstream(), font).Width +
+						max(float32(68), cx.MeasureText(tr.Cancel(), font).Width+32) +
+						max(float32(68), cx.MeasureText(tr.Ok(), font).Width+32) + 148)
+					width = max(core.Points(470), footerWidth)
 					extra = core.Style{
 						CornerRadius: 10,
-						Padding:      core.Edges{Top: 14, Right: 16, Bottom: 16, Left: 16},
-						Gap:          12,
+						Padding:      core.Edges{Top: 14, Right: 16, Bottom: 14, Left: 16},
+						Gap:          14,
 						Background:   p.Colors["dialog"],
 						Color:        p.Colors["strong"],
 						BorderColor:  p.Colors["popupBorder"],

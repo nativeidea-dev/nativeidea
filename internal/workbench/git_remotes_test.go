@@ -112,7 +112,7 @@ func TestGitUpdateProjectKeepsLocalState(t *testing.T) {
 	app := startLocalProject(t, root)
 	app.WaitFor("id:git.head", uiWait)
 	app.ChooseMenu("Git", "Update Project…")
-	app.WaitFor("text:Update main from origin/main", uiWait)
+	app.WaitFor("id:git-update.merge", uiWait)
 	app.Press("id:git-update.rebase")
 	app.Press("id:git-update.run")
 	app.WaitFor("text:Project updated", uiWait)
@@ -159,7 +159,8 @@ func TestGitResetToRemoteKeepsUncommittedChanges(t *testing.T) {
 	app := startLocalProject(t, root)
 	app.WaitFor("id:git.head", uiWait)
 	app.ChooseMenu("Git", "Update Project…")
-	app.WaitFor("text:Update main from origin/main", uiWait)
+	app.WaitFor("id:git-update.reset", uiWait)
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.reset").Props.Disabled })
 	app.Press("id:git-update.reset")
 	waitAlert(t, app, "Reset to the Remote Branch")
 	app.WaitFor("text:Reset to origin/main", uiWait)
@@ -488,7 +489,7 @@ func TestGitPullLocalChangesPreservationAndMultiRoot(t *testing.T) {
 }
 
 func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
-	t.Run("english incoming count layout and button order", func(t *testing.T) {
+	t.Run("english compact IDEA layout and footer order", func(t *testing.T) {
 		root, peer, _ := remoteGitFixture(t)
 		writeSearchFixture(t, peer, "shared.txt", "remote commit 1\n")
 		execGit(t, peer, "commit", "-qam", "Remote commit 1")
@@ -505,41 +506,26 @@ func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
 
 		app.ChooseMenu("Git", "Update Project…")
 		const dlg = "id:git-remote-dialog"
-		app.WaitFor(dlg+" >> text:Update main from origin/main (2 incoming)", uiWait)
-		app.WaitFor(dlg+" >> text:Update type:", uiWait)
-		app.WaitFor("id:git-update.merge >> text:Merge incoming changes into the current branch", uiWait)
-		app.WaitFor("id:git-update.merge >> text:git pull --no-rebase --ff", uiWait)
+		app.WaitFor(dlg+" >> text:Update Project", uiWait)
+		app.WaitFor("id:git-update.merge >> text:Merge the incoming changes into the current branch", uiWait)
 		app.WaitFor("id:git-update.rebase >> text:Rebase the current branch on top of incoming changes", uiWait)
-		app.WaitFor("id:git-update.rebase >> text:git pull --rebase", uiWait)
-		app.WaitFor(dlg+" >> text:Uncommitted changes are stashed before the update and restored afterwards.", uiWait)
-		app.WaitFor("id:git-update.reset >> text:Reset to the Remote Branch", uiWait)
 		app.WaitFor("id:git-update.hide >> text:Don't show again", uiWait)
+		app.WaitFor("id:git-update.reset >> text:Reset to the Remote Branch", uiWait)
 		app.WaitFor("id:git-update.cancel >> text:Cancel", uiWait)
 		app.WaitFor("id:git-update.run >> text:OK", uiWait)
+		app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.run").Props.Disabled })
 
-		summaryView := app.Find("id:git-update.summary")
-		if summaryView.Text != "Update main from origin/main (2 incoming)" {
-			t.Fatalf("summary text = %q, want %q", summaryView.Text, "Update main from origin/main (2 incoming)")
-		}
-		if summaryView.TextStyle.Font.Family != codeFont {
-			t.Fatalf("summary Font.Family = %q, want %q", summaryView.TextStyle.Font.Family, codeFont)
-		}
-		if got := app.Find("id:git-update.type-label").Text; got != "Update type:" {
-			t.Fatalf("type-label text = %q, want %q", got, "Update type:")
-		}
-		if got := app.Find("id:git-update.hint").Text; got != "Uncommitted changes are stashed before the update and restored afterwards." {
-			t.Fatalf("hint text = %q", got)
+		// Match IntelliJ IDEA 1:1: no extra summary/divider/CLI command/stash boilerplate.
+		if app.Exists("id:git-update.summary") || app.Exists("id:git-update.type-label") || app.Exists("id:git-update.hint") {
+			t.Fatal("Update Project dialog still renders non-IDEA summary/type-label/hint clutter")
 		}
 
 		dlgBox := app.Find(dlg).Bounds()
 		assertWithinBounds(t, "update dialog", dlgBox, core.Bounds{Size: core.Size{Width: 1200, Height: 760}})
-		sections := []string{"summary", "type-label", "merge", "rebase", "hint", "footer"}
+		sections := []string{"merge", "rebase", "footer"}
 		boxes := []core.Bounds{
-			summaryView.Bounds(),
-			app.Find("id:git-update.type-label").Bounds(),
 			app.Find("id:git-update.merge").Bounds(),
 			app.Find("id:git-update.rebase").Bounds(),
-			app.Find("id:git-update.hint").Bounds(),
 			app.Find("id:git-update.footer").Bounds(),
 		}
 		for i, box := range boxes {
@@ -547,14 +533,16 @@ func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
 		}
 		assertVerticalOrder(t, sections, boxes)
 
+		hideRect := app.Find("id:git-update.hide").Bounds()
+		resetRect := app.Find("id:git-update.reset").Bounds()
 		cancelRect := app.Find("id:git-update.cancel").Bounds()
 		okRect := app.Find("id:git-update.run").Bounds()
-		if !(cancelRect.Origin.X < okRect.Origin.X) {
-			t.Fatalf("expected Cancel (%v) to be to the left of OK (%v)", cancelRect, okRect)
-		}
-		assertHorizontalOrder(t, []string{"cancel", "ok"}, []core.Bounds{cancelRect, okRect})
+		assertHorizontalOrder(t, []string{"hide", "reset", "cancel", "ok"}, []core.Bounds{hideRect, resetRect, cancelRect, okRect})
 		if diff := cancelRect.Origin.Y - okRect.Origin.Y; diff < -2 || diff > 2 {
 			t.Fatalf("expected Cancel (%v) and OK (%v) to share the same row", cancelRect, okRect)
+		}
+		if diff := hideRect.Origin.Y - okRect.Origin.Y; diff < -8 || diff > 8 {
+			t.Fatalf("expected footer controls to stay on a single row: hide=%v ok=%v", hideRect, okRect)
 		}
 
 		app.Press("id:git-update.cancel")
@@ -564,26 +552,32 @@ func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
 		}
 	})
 
-	t.Run("english hides incoming count when up to date", func(t *testing.T) {
-		root, _, _ := remoteGitFixture(t)
+	t.Run("english shows muted warning when branch has no upstream", func(t *testing.T) {
+		root := t.TempDir()
+		initGitFixture(t, root)
+		writeSearchFixture(t, root, "a.txt", "v1\n")
+		execGit(t, root, "add", "a.txt")
+		execGit(t, root, "commit", "-qm", "Initial")
+
 		app := startLocalProject(t, root)
 		app.WaitFor("id:git.head", uiWait)
 
 		app.ChooseMenu("Git", "Update Project…")
-		app.WaitFor("id:git-remote-dialog >> text:Update main from origin/main", uiWait)
-		if got := app.Find("id:git-update.summary").Text; got != "Update main from origin/main" {
-			t.Fatalf("up-to-date summary = %q, want %q", got, "Update main from origin/main")
+		app.WaitFor("id:git-update.no-upstream", uiWait)
+		if got := app.Find("id:git-update.no-upstream").Text; got != "The current branch has no tracked branch." {
+			t.Fatalf("no-upstream text = %q, want %q", got, "The current branch has no tracked branch.")
+		}
+		if !app.Find("id:git-update.run").Props.Disabled {
+			t.Fatal("OK should be disabled when branch has no tracked upstream")
 		}
 		app.Press("id:git-update.cancel")
 		app.WaitForGone("id:git-remote-dialog", uiWait)
 	})
 
-	t.Run("zh-Hans copy incoming count and footer button order", func(t *testing.T) {
+	t.Run("zh-Hans exact IDEA copy and single-row footer order", func(t *testing.T) {
 		root, peer, _ := remoteGitFixture(t)
 		writeSearchFixture(t, peer, "shared.txt", "zh remote commit 1\n")
 		execGit(t, peer, "commit", "-qam", "Remote commit 1")
-		writeSearchFixture(t, peer, "shared.txt", "zh remote commit 2\n")
-		execGit(t, peer, "commit", "-qam", "Remote commit 2")
 		execGit(t, peer, "push", "-q", "origin", "main")
 		execGit(t, root, "fetch", "-q", "origin")
 
@@ -597,34 +591,19 @@ func TestGitUpdateProjectDialogParityAndLocalization(t *testing.T) {
 		app.ChooseMenu("Git", "更新项目…")
 		const dlg = "id:git-remote-dialog"
 		app.WaitFor(dlg+" >> text:更新项目", uiWait)
-		app.WaitFor(dlg+" >> text:从 origin/main 更新 main（2 个传入提交）", uiWait)
-		app.WaitFor(dlg+" >> text:更新类型：", uiWait)
-		app.WaitFor("id:git-update.merge >> text:将传入的更改合并到当前分支", uiWait)
-		app.WaitFor("id:git-update.rebase >> text:将当前分支变基到传入的更改之上", uiWait)
-		app.WaitFor(dlg+" >> text:更新前会搁置未提交的更改，并在之后恢复。", uiWait)
-		app.WaitFor("id:git-update.reset >> text:重置为远程分支", uiWait)
+		app.WaitFor("id:git-update.merge >> text:将传入更改合并到当前分支", uiWait)
+		app.WaitFor("id:git-update.rebase >> text:在传入更改上变基当前分支", uiWait)
 		app.WaitFor("id:git-update.hide >> text:不再显示", uiWait)
+		app.WaitFor("id:git-update.reset >> text:重置到远程分支", uiWait)
 		app.WaitFor("id:git-update.cancel >> text:取消", uiWait)
 		app.WaitFor("id:git-update.run >> text:确定", uiWait)
+		app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.run").Props.Disabled })
 
-		if got := app.Find("id:git-update.summary").Text; got != "从 origin/main 更新 main（2 个传入提交）" {
-			t.Fatalf("zh-Hans summary = %q", got)
-		}
-		if got := app.Find("id:git-update.type-label").Text; got != "更新类型：" {
-			t.Fatalf("zh-Hans type-label = %q", got)
-		}
-		if got := app.Find("id:git-update.hint").Text; got != "更新前会搁置未提交的更改，并在之后恢复。" {
-			t.Fatalf("zh-Hans hint = %q", got)
-		}
-
-		resetRect := app.Find("id:git-update.reset").Bounds()
 		hideRect := app.Find("id:git-update.hide").Bounds()
+		resetRect := app.Find("id:git-update.reset").Bounds()
 		cancelRect := app.Find("id:git-update.cancel").Bounds()
 		okRect := app.Find("id:git-update.run").Bounds()
-		if !(cancelRect.Origin.X < okRect.Origin.X) {
-			t.Fatalf("zh-Hans: expected 取消 (%v) to be to the left of 确定 (%v)", cancelRect, okRect)
-		}
-		assertHorizontalOrder(t, []string{"reset", "hide", "cancel", "ok"}, []core.Bounds{resetRect, hideRect, cancelRect, okRect})
+		assertHorizontalOrder(t, []string{"hide", "reset", "cancel", "ok"}, []core.Bounds{hideRect, resetRect, cancelRect, okRect})
 
 		app.Press("id:git-update.cancel")
 		app.WaitForGone(dlg, uiWait)
