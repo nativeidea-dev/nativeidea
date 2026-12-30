@@ -26,6 +26,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
+	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 const (
@@ -617,6 +618,9 @@ func (w *workbench) checkPendingPromotionPolicyForGen(toolID, pendingVersion, ex
 	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
 		return toolchain.ErrPolicyCanceled
 	}
+	if w.lspAutoInstallDisabled.Load() {
+		return toolchain.ErrPolicyCanceled
+	}
 	if w.isToolActive(toolID) {
 		return toolchain.ErrToolInUse
 	}
@@ -670,6 +674,9 @@ func (w *workbench) checkPendingPromotionPolicyForGen(toolID, pendingVersion, ex
 
 	lp.mu.RLock()
 	defer lp.mu.RUnlock()
+	if w.lspAutoInstallDisabled.Load() {
+		return toolchain.ErrPolicyCanceled
+	}
 	if lp.activeProjectRoot != activeRoot || !lp.trustedRoots[activeRoot] {
 		return lsp.ErrUntrustedProject
 	}
@@ -874,7 +881,7 @@ func (w *workbench) trackActiveDebugSession(session *goDebugSession) {
 // re-checking trust, active cross-Manager sessions, disable/custom overrides,
 // and version pins atomically inside coord.ioMu before promoting.
 func (w *workbench) tryActivatePendingToolInBackground(toolID string) bool {
-	if w == nil || w.disposedAtomic.Load() || strings.TrimSpace(toolID) == "" {
+	if w == nil || w.disposedAtomic.Load() || w.lspAutoInstallDisabled.Load() || strings.TrimSpace(toolID) == "" {
 		return false
 	}
 	mgr := w.toolchainManager()
@@ -1330,6 +1337,11 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		tree.toolSync.stop()
 	})
 
+	prevAutoInstallOn := true
+	if w.lspPreferences != nil {
+		prevAutoInstallOn = w.lspPreferences.GetUntracked().autoInstallEnabled()
+	}
+
 	// Reactive trigger: project switch, trust change, project tree revision,
 	// open tabs, file-type overrides (when auto-sync is enabled), and
 	// LSP/debugger preferences.
@@ -1353,7 +1365,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		// Capture live policy & snapshot untracked so watchProjectToolsSync only
 		// subscribes to its explicit signals above rather than 15+ unrelated
 		// language settings pages.
-		wasAutoInstallEnabled := !w.lspAutoInstallDisabled.Load()
+		wasAutoInstallEnabled := prevAutoInstallOn
 		type policyUpdate struct {
 			gen     uint64
 			changed bool
@@ -1365,6 +1377,8 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		policyGen, policyChanged := upd.gen, upd.changed
 
 		autoInstallOn := w.lspAutoInstallEnabled()
+		prevAutoInstallOn = autoInstallOn
+		reEnabled := !wasAutoInstallEnabled && autoInstallOn
 		if activeTree != tree || !trusted || tree.tools == nil || !autoInstallOn {
 			// Immediately cancel in-flight sync work when switching projects, revoking trust,
 			// or disabling automatic LSP installation.
@@ -1374,14 +1388,22 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			}
 			return
 		}
-		if policyChanged {
+		if policyChanged || reEnabled {
 			// Immediately cancel superseded in-flight downloads when preferences/policy change.
 			tree.toolSync.cancelInFlight()
 			if tree.lsp != nil {
 				clear(tree.lsp.autoSyncAttempted)
-				if prevDisabled := !wasAutoInstallEnabled; prevDisabled && autoInstallOn {
-					clear(tree.lsp.autoSyncFailed)
-					clear(tree.lsp.autoSyncFailNotified)
+				if reEnabled {
+					for sid := range tree.lsp.autoSyncFailed {
+						if spec, ok := w.lspSpecByID(sid); ok {
+							if toolID := w.toolSpecForLSP(spec).ID; toolID != "" {
+								w.toolchainManager().ClearFailureCooldown(toolID)
+							}
+						}
+					}
+					if tree.lsp.clearAllAutoSyncFailures(tree) {
+						tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+					}
 				}
 			}
 		}
@@ -1823,10 +1845,26 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 						}
 					}
 				}
-				for _, sid := range cooldownLSPIDs {
-					if sid != "" && tree.lsp.autoSyncFailed[sid] == "" {
-						tree.lsp.autoSyncFailed[sid] = "automatic installation recently failed; retry when online"
-						lspStatusChanged = true
+				if len(cooldownLSPIDs) > 0 {
+					cooldownMsg := locales.For(w.cx).LspAutoInstallCooldownBody()
+					for _, sid := range cooldownLSPIDs {
+						if sid == "" {
+							continue
+						}
+						if tree.lsp.autoSyncFailed[sid] == "" {
+							tree.lsp.autoSyncFailed[sid] = cooldownMsg
+							lspStatusChanged = true
+						}
+						errMsg := tree.lsp.autoSyncFailed[sid]
+						if w.project.Get() == tree && tree.trusted.Get() &&
+							!w.isMissingLSPIgnored(tree.root.Path, sid) &&
+							!tree.lsp.autoSyncFailNotified[sid] &&
+							w.projectHasTabUsingLSP(tree, sid) {
+							tree.lsp.autoSyncFailNotified[sid] = true
+							if spec, ok := w.lspSpecByID(sid); ok {
+								w.notifyAutoInstallLSPFailed(tree, spec, errMsg)
+							}
+						}
 					}
 				}
 				if lspStatusChanged {

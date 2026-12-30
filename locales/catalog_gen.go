@@ -4887,6 +4887,7 @@ const (
 	textLspMissingLanguageServers
 	textLspMissingDontShowAgain
 	textLspAutoInstallRetry
+	textLspAutoInstallCooldownBody
 	textSettingsLanguageServersAutoInstall
 	textLspStatusChipLabel
 	textLspStatusRestart
@@ -10659,6 +10660,7 @@ var keyOfText = [numTexts]string{
 	"lspMissingLanguageServers",
 	"lspMissingDontShowAgain",
 	"lspAutoInstallRetry",
+	"lspAutoInstallCooldownBody",
 	"settingsLanguageServersAutoInstall",
 	"lspStatusChipLabel",
 	"lspStatusRestart",
@@ -16429,6 +16431,7 @@ Install
 Language Servers…
 Don't show again
 Retry
+Automatic installation recently failed; retry when online.
 Auto-install missing servers
 Language Servers
 Restart
@@ -22199,6 +22202,7 @@ IDE 托管
 语言服务器…
 不再显示
 重试
+自动安装最近失败，请在联网后重试。
 自动安装缺失的服务器
 语言服务器
 重启
@@ -76676,6 +76680,17 @@ func LspAutoInstallRetry(cx *core.Scope) string { return textFor(cx, textLspAuto
 
 // LspAutoInstallRetry is the package's LspAutoInstallRetry in the language of msgs.
 func (msgs Messages) LspAutoInstallRetry() string { return msgs.text(textLspAutoInstallRetry) }
+
+// LspAutoInstallCooldownBody says "Automatic installation recently failed; retry when online."
+// in the language the app shows under cx.
+func LspAutoInstallCooldownBody(cx *core.Scope) string {
+	return textFor(cx, textLspAutoInstallCooldownBody)
+}
+
+// LspAutoInstallCooldownBody is the package's LspAutoInstallCooldownBody in the language of msgs.
+func (msgs Messages) LspAutoInstallCooldownBody() string {
+	return msgs.text(textLspAutoInstallCooldownBody)
+}
 
 // SettingsLanguageServersAutoInstall says "Auto-install missing servers"
 // in the language the app shows under cx.

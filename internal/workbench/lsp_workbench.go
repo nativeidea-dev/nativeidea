@@ -503,6 +503,26 @@ func (p *projectLSP) clearAutoSyncFailure(serverID string, tree *projectTree) {
 	}
 }
 
+func (p *projectLSP) clearAllAutoSyncFailures(tree *projectTree) bool {
+	if p == nil || (len(p.autoSyncFailed) == 0 && len(p.autoSyncFailNotified) == 0 && len(p.autoSyncFailNoteID) == 0) {
+		return false
+	}
+	ids := make([]string, 0, len(p.autoSyncFailed)+len(p.autoSyncFailNotified)+len(p.autoSyncFailNoteID))
+	for sid := range p.autoSyncFailed {
+		ids = append(ids, sid)
+	}
+	for sid := range p.autoSyncFailNotified {
+		ids = append(ids, sid)
+	}
+	for sid := range p.autoSyncFailNoteID {
+		ids = append(ids, sid)
+	}
+	for _, sid := range ids {
+		p.clearAutoSyncFailure(sid, tree)
+	}
+	return true
+}
+
 func (p *projectLSP) revokeTrust() {
 	if p == nil {
 		return
@@ -1780,6 +1800,14 @@ func (w *workbench) notifyAutoInstallLSPFailed(tree *projectTree, spec lsp.Serve
 	if w.project.Get() != tree || !tree.trusted.Get() {
 		return
 	}
+	if tree.lsp != nil {
+		if oldID := tree.lsp.autoSyncFailNoteID[spec.ID]; oldID != 0 {
+			delete(tree.lsp.autoSyncFailNoteID, spec.ID)
+			if tree.notifications != nil {
+				tree.notifications.dismiss(oldID, false)
+			}
+		}
+	}
 	tr := locales.For(w.cx)
 	var noteID uint64
 	actions := make([]notificationAction, 0, 3)
@@ -1788,13 +1816,25 @@ func (w *workbench) notifyAutoInstallLSPFailed(tree *projectTree, spec lsp.Serve
 			testID: "lsp.autoinstall.retry",
 			label:  tr.LspAutoInstallRetry(),
 			run: func() {
+				if tree == nil || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil {
+					return
+				}
 				tree.notifications.dismiss(noteID, false)
 				if toolID := w.toolSpecForLSP(spec).ID; toolID != "" {
 					w.toolchainManager().ClearFailureCooldown(toolID)
 				}
+				autoInstallOn := w.lspAutoInstallEnabled()
 				if tree.lsp != nil {
 					tree.lsp.clearAutoSyncFailure(spec.ID, tree)
-					delete(tree.lsp.autoSyncAttempted, spec.ID)
+					tree.lsp.autoSyncAttempted[spec.ID] = true
+					if autoInstallOn {
+						tree.lsp.autoSyncActive[spec.ID] = true
+						tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+					}
+				}
+				if autoInstallOn {
+					w.triggerProjectToolSyncNow(tree, true)
+					return
 				}
 				w.installManagedLSP(tree, spec, nil)
 			},

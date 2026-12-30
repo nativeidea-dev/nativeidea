@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/toolchain"
+	"github.com/nativeidea-dev/nativeidea/locales"
 )
 
 func hasMissingLSPPromptNotification(tree *projectTree) bool {
@@ -48,6 +50,19 @@ func countAutoInstallFailedNotifications(tree *projectTree, serverName string) i
 	count := 0
 	for _, n := range tree.notifications.items.GetUntracked() {
 		if strings.Contains(n.title, "Could not install "+serverName) {
+			count++
+		}
+	}
+	return count
+}
+
+func countActiveAutoInstallFailedBalloons(tree *projectTree, serverName string) int {
+	if tree == nil || tree.notifications == nil {
+		return 0
+	}
+	count := 0
+	for _, n := range tree.notifications.items.GetUntracked() {
+		if n.balloon && strings.Contains(n.title, "Could not install "+serverName) {
 			count++
 		}
 	}
@@ -602,4 +617,500 @@ func TestAutoSyncFailureNotificationRetryWithoutSpam(t *testing.T) {
 			!strings.Contains(lbl, "Not installed") &&
 			!strings.Contains(lbl, "Installing")
 	})
+}
+
+// TestAutoSyncRetryOfflineSingleCheckAndNoDuplicateBalloons verifies:
+//  1. Clicking Retry while still offline performs exactly ONE remote check
+//     (deltaChecks == 1) and replaces the failure notification with a single
+//     retryable failure balloon (no duplicate stacked balloons, no non-retryable
+//     Error balloon).
+//  2. Clicking a leftover Retry action after revoking project trust is a strict
+//     no-op (no cooldown clear, no remote check, no install).
+func TestAutoSyncRetryOfflineSingleCheckAndNoDuplicateBalloons(t *testing.T) {
+	t.Run("offline_retry_single_check_single_balloon", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSearchFixture(t, root, "app.py", "def offline_retry():\n    return 1\n")
+
+		mgr, provider, _ := newAutoSyncFixture(t, nil, nil, 24*time.Hour)
+		provider.mu.Lock()
+		provider.releases["basedpyright"] = autoSyncMockRelease{
+			err: errors.New("dial tcp: network is unreachable"),
+		}
+		provider.mu.Unlock()
+
+		app, w, reports := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+			w.setProjectTrust(root, true, false)
+		})
+
+		app.Post(func() { w.openProject(root) })
+		app.WaitFor("id:folder-entries >> text:app.py", uiWait)
+		app.DoublePress("id:folder-entries >> text:app.py")
+		app.WaitFor("id:editor-text >> text:offline_retry", uiWait)
+
+		waitSyncReportSince(t, app, reports, 0, func(rep projectToolSyncReport) bool {
+			for _, r := range rep.Results {
+				if r.ToolID == "basedpyright" && r.Action == toolchain.SyncFailed {
+					return true
+				}
+			}
+			return false
+		})
+		app.WaitFor("id:lsp.autoinstall.retry", uiWait)
+
+		checksBefore := provider.checks("basedpyright")
+		sinceRetry := reports.count()
+
+		// Click Retry while STILL offline.
+		app.Press("id:lsp.autoinstall.retry")
+		waitSyncReportSince(t, app, reports, sinceRetry, func(rep projectToolSyncReport) bool {
+			for _, r := range rep.Results {
+				if r.ToolID == "basedpyright" && r.Action == toolchain.SyncFailed {
+					return true
+				}
+			}
+			return false
+		})
+		app.WaitFor("id:lsp.autoinstall.retry", uiWait)
+		time.Sleep(120 * time.Millisecond)
+		app.Settle()
+
+		deltaChecks := provider.checks("basedpyright") - checksBefore
+		if deltaChecks != 1 {
+			t.Fatalf("offline Retry remote check count = %d, want 1", deltaChecks)
+		}
+
+		type failBalloonSummary struct {
+			activeTotal        int
+			activeWithRetry    int
+			activeWithoutRetry int
+			historyNoRetry     int
+			missingInstall     bool
+		}
+		summary := readOnUI(app, func() failBalloonSummary {
+			var s failBalloonSummary
+			tree := w.project.Get()
+			if tree == nil || tree.notifications == nil {
+				return s
+			}
+			for _, n := range tree.notifications.items.GetUntracked() {
+				hasRetry := false
+				for _, a := range n.actions {
+					if a.testID == "lsp.autoinstall.retry" {
+						hasRetry = true
+					}
+					if a.testID == "lsp.missing.install" {
+						s.missingInstall = true
+					}
+				}
+				if strings.Contains(n.title, "Could not install basedpyright") {
+					if !hasRetry {
+						s.historyNoRetry++
+					}
+					if n.balloon {
+						s.activeTotal++
+						if hasRetry {
+							s.activeWithRetry++
+						} else {
+							s.activeWithoutRetry++
+						}
+					}
+				}
+			}
+			return s
+		})
+		if summary.activeTotal != 1 || summary.activeWithRetry != 1 || summary.activeWithoutRetry != 0 || summary.historyNoRetry != 0 {
+			t.Fatalf("offline Retry failure balloons = %+v, want activeTotal=1 activeWithRetry=1 activeWithoutRetry=0 historyNoRetry=0", summary)
+		}
+		if summary.missingInstall {
+			t.Fatal("offline Retry showed misleading pre-install missing-LSP prompt")
+		}
+	})
+
+	t.Run("retry_after_trust_revocation_is_noop", func(t *testing.T) {
+		root, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeSearchFixture(t, root, "app.py", "def untrusted_retry():\n    return 2\n")
+
+		mgr, provider, _ := newAutoSyncFixture(t, nil, nil, 24*time.Hour)
+		provider.mu.Lock()
+		provider.releases["basedpyright"] = autoSyncMockRelease{
+			err: errors.New("dial tcp: network is unreachable"),
+		}
+		provider.mu.Unlock()
+
+		app, w, reports := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+			w.setProjectTrust(root, true, false)
+		})
+
+		app.Post(func() { w.openProject(root) })
+		app.WaitFor("id:folder-entries >> text:app.py", uiWait)
+		app.DoublePress("id:folder-entries >> text:app.py")
+		app.WaitFor("id:editor-text >> text:untrusted_retry", uiWait)
+
+		waitSyncReportSince(t, app, reports, 0, func(rep projectToolSyncReport) bool {
+			for _, r := range rep.Results {
+				if r.ToolID == "basedpyright" && r.Action == toolchain.SyncFailed {
+					return true
+				}
+			}
+			return false
+		})
+		app.WaitFor("id:lsp.autoinstall.retry", uiWait)
+
+		// Capture the Retry callback from the active failure notification, then revoke trust.
+		var retryRun func()
+		app.Post(func() {
+			tree := w.project.Get()
+			if tree != nil && tree.notifications != nil {
+				for _, n := range tree.notifications.items.GetUntracked() {
+					for _, a := range n.actions {
+						if a.testID == "lsp.autoinstall.retry" {
+							retryRun = a.run
+							break
+						}
+					}
+				}
+			}
+			w.setProjectTrust(root, false, false)
+		})
+		app.WaitFor("id:project-trust.banner", uiWait)
+		if retryRun == nil {
+			t.Fatal("failed to locate lsp.autoinstall.retry callback")
+		}
+
+		// Even if network recovers, invoking a leftover Retry callback after trust
+		// revocation must be a strict no-op: no cooldown clear, no remote check.
+		provider.mu.Lock()
+		delete(provider.releases, "basedpyright")
+		provider.mu.Unlock()
+		checksBefore := provider.checks("basedpyright")
+
+		app.Post(func() {
+			retryRun()
+		})
+		time.Sleep(120 * time.Millisecond)
+		app.Settle()
+
+		if got := provider.checks("basedpyright"); got != checksBefore {
+			t.Fatalf("leftover Retry after trust revocation triggered remote checks: before=%d after=%d", checksBefore, got)
+		}
+		if res := mgr.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "basedpyright"}); res.Action != toolchain.SyncSkippedCooldown {
+			t.Fatalf("leftover Retry after trust revocation cleared cooldown: SyncTool action = %s, want %s", res.Action, toolchain.SyncSkippedCooldown)
+		}
+		if active := readOnUI(app, func() bool {
+			tree := w.project.Get()
+			return tree != nil && tree.lsp != nil && tree.lsp.isInstalling("basedpyright")
+		}); active {
+			t.Fatal("leftover Retry after trust revocation marked basedpyright as installing")
+		}
+	})
+}
+
+// TestAutoSyncToggleFalseToTrueClearsFailureAndDismissesBalloon verifies that
+// toggling autoInstall true -> false -> true after an auto-install failure
+// accurately detects the false -> true transition, clears autoSyncFailed and
+// autoSyncFailNotified, dismisses the stale autoSyncFailNoteID balloon, and
+// retries installation cleanly.
+func TestAutoSyncToggleFalseToTrueClearsFailureAndDismissesBalloon(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "app.py", "def toggle_demo():\n    return 3\n")
+
+	mgr, provider, _ := newAutoSyncFixture(t, nil, nil, 24*time.Hour)
+	provider.mu.Lock()
+	provider.releases["basedpyright"] = autoSyncMockRelease{
+		err: errors.New("dial tcp: network is unreachable"),
+	}
+	provider.mu.Unlock()
+
+	app, w, reports := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+		w.setProjectTrust(root, true, false)
+		// Keep debounce long enough to inspect cleared state immediately on false -> true.
+		w.autoToolSyncDebounce = 120 * time.Millisecond
+	})
+
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:folder-entries >> text:app.py", uiWait)
+	app.DoublePress("id:folder-entries >> text:app.py")
+	app.WaitFor("id:editor-text >> text:toggle_demo", uiWait)
+
+	waitSyncReportSince(t, app, reports, 0, func(rep projectToolSyncReport) bool {
+		for _, r := range rep.Results {
+			if r.ToolID == "basedpyright" && r.Action == toolchain.SyncFailed {
+				return true
+			}
+		}
+		return false
+	})
+	app.WaitFor("id:lsp.autoinstall.retry", uiWait)
+
+	type failureSnapshot struct {
+		failedMsg string
+		notified  bool
+		noteID    uint64
+		balloons  int
+	}
+	before := readOnUI(app, func() failureSnapshot {
+		tree := w.project.Get()
+		return failureSnapshot{
+			failedMsg: tree.lsp.autoSyncFailed["basedpyright"],
+			notified:  tree.lsp.autoSyncFailNotified["basedpyright"],
+			noteID:    tree.lsp.autoSyncFailNoteID["basedpyright"],
+			balloons:  countActiveAutoInstallFailedBalloons(tree, "basedpyright"),
+		}
+	})
+	if before.failedMsg == "" || !before.notified || before.noteID == 0 || before.balloons != 1 {
+		t.Fatalf("initial failure state = %+v, want non-empty failedMsg, notified=true, noteID!=0, balloons=1", before)
+	}
+
+	// Toggle autoInstall: true -> false.
+	app.Post(func() {
+		_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+			next := cloneLSPGlobalPreferences(p)
+			next.setAutoInstall(false)
+			return next
+		})
+	})
+	app.Settle()
+
+	// Restore network and toggle autoInstall: false -> true.
+	provider.mu.Lock()
+	delete(provider.releases, "basedpyright")
+	provider.mu.Unlock()
+	sinceReenable := reports.count()
+
+	app.Post(func() {
+		_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+			next := cloneLSPGlobalPreferences(p)
+			next.setAutoInstall(true)
+			return next
+		})
+	})
+	app.Settle()
+
+	// Immediately on false -> true (before debounce completes), failure state and
+	// stale failure balloon must be cleared.
+	afterToggle := readOnUI(app, func() failureSnapshot {
+		tree := w.project.Get()
+		return failureSnapshot{
+			failedMsg: tree.lsp.autoSyncFailed["basedpyright"],
+			notified:  tree.lsp.autoSyncFailNotified["basedpyright"],
+			noteID:    tree.lsp.autoSyncFailNoteID["basedpyright"],
+			balloons:  countActiveAutoInstallFailedBalloons(tree, "basedpyright"),
+		}
+	})
+	if afterToggle.failedMsg != "" || afterToggle.notified || afterToggle.noteID != 0 || afterToggle.balloons != 0 {
+		t.Fatalf("failure state after false->true toggle = %+v, want all cleared and balloon dismissed", afterToggle)
+	}
+	if app.Exists("id:lsp.autoinstall.retry") {
+		t.Fatal("stale Retry balloon button still visible after false->true toggle")
+	}
+
+	// Re-enabled sync now installs basedpyright cleanly.
+	waitSyncReportSince(t, app, reports, sinceReenable, func(rep projectToolSyncReport) bool {
+		for _, r := range rep.Results {
+			if r.ToolID == "basedpyright" && r.Action == toolchain.SyncInstalled {
+				return true
+			}
+		}
+		return false
+	})
+	st, err := mgr.State("basedpyright")
+	if err != nil || st.ActiveVersion != "1.0.0" {
+		t.Fatalf("basedpyright state after re-enabling autoInstall = %+v err=%v, want 1.0.0", st, err)
+	}
+}
+
+// TestAutoSyncCooldownLocalizedAndImmediateNotification verifies that:
+//  1. Cooldown copy is localized in both English and Simplified Chinese catalogs.
+//  2. When a project opens a tab whose missing LSP is already in toolchain failure
+//     cooldown, NativeIDEA immediately emits the localized failure notification
+//     with Retry (without requiring a tab switch).
+func TestAutoSyncCooldownLocalizedAndImmediateNotification(t *testing.T) {
+	enCopy := locales.In("en").LspAutoInstallCooldownBody()
+	zhCopy := locales.In("zh-Hans").LspAutoInstallCooldownBody()
+	if enCopy == "" || zhCopy == "" || enCopy == zhCopy {
+		t.Fatalf("expected distinct non-empty localized cooldown copy: en=%q zh-Hans=%q", enCopy, zhCopy)
+	}
+
+	for _, tc := range []struct {
+		locale   string
+		wantBody string
+	}{
+		{locale: "en", wantBody: enCopy},
+		{locale: "zh-Hans", wantBody: zhCopy},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeSearchFixture(t, root, "app.py", "def cooldown_demo():\n    return 4\n")
+
+			mgr, provider, _ := newAutoSyncFixture(t, nil, nil, 24*time.Hour)
+			provider.mu.Lock()
+			provider.releases["basedpyright"] = autoSyncMockRelease{
+				err: errors.New("dial tcp: network is unreachable"),
+			}
+			provider.mu.Unlock()
+
+			// Pre-populate toolchain failure cooldown (e.g. failed earlier in another project).
+			if r := mgr.SyncTool(context.Background(), toolchain.SyncToolRequest{ToolID: "basedpyright"}); r.Action != toolchain.SyncFailed {
+				t.Fatalf("seed cooldown SyncTool action = %s, want %s", r.Action, toolchain.SyncFailed)
+			}
+
+			app, w, reports := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+				w.cx.SetLocale(tc.locale)
+				w.setProjectTrust(root, true, false)
+			})
+
+			app.Post(func() { w.openProject(root) })
+			app.WaitFor("id:folder-entries >> text:app.py", uiWait)
+			app.DoublePress("id:folder-entries >> text:app.py")
+			app.WaitFor("id:editor-text >> text:cooldown_demo", uiWait)
+
+			// Wait for sync to hit cooldown; do NOT switch tabs.
+			waitSyncReportSince(t, app, reports, 0, func(rep projectToolSyncReport) bool {
+				for _, r := range rep.Results {
+					if r.ToolID == "basedpyright" && r.Action == toolchain.SyncSkippedCooldown {
+						return true
+					}
+				}
+				return false
+			})
+
+			// Notification must appear immediately with localized body and Retry action.
+			app.WaitFor("id:lsp.autoinstall.retry", uiWait)
+			wantTitle := locales.In(tc.locale).LspInstallFailedTitle("basedpyright")
+			type noteCheck struct {
+				storedMsg string
+				matched   int
+				gotBody   string
+			}
+			got := readOnUI(app, func() noteCheck {
+				var nc noteCheck
+				tree := w.project.Get()
+				if tree == nil || tree.lsp == nil {
+					return nc
+				}
+				nc.storedMsg = tree.lsp.autoSyncFailed["basedpyright"]
+				for _, n := range tree.notifications.items.GetUntracked() {
+					if n.title == wantTitle {
+						nc.matched++
+						nc.gotBody = n.body
+					}
+				}
+				return nc
+			})
+			if got.storedMsg != tc.wantBody {
+				t.Fatalf("stored cooldown message = %q, want %q", got.storedMsg, tc.wantBody)
+			}
+			if got.matched != 1 || got.gotBody != tc.wantBody {
+				t.Fatalf("cooldown notification = %+v, want matched=1 body=%q", got, tc.wantBody)
+			}
+		})
+	}
+}
+
+// TestAutoSyncDisabledBlocksPendingToolPromotion verifies that disabling
+// autoInstall blocks staged pending version promotion in
+// checkPendingPromotionPolicyForGen / tryActivatePendingToolInBackground, and
+// re-enabling autoInstall allows promotion to proceed.
+func TestAutoSyncDisabledBlocksPendingToolPromotion(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSearchFixture(t, root, "pyproject.toml", "[project]\nname = \"promo\"\n")
+	writeSearchFixture(t, root, "app.py", "def promo():\n    return 5\n")
+
+	mgr, provider, _ := newAutoSyncFixture(t, nil, nil, 24*time.Hour)
+	app, w, reports := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+		w.setProjectTrust(root, true, false)
+	})
+
+	app.Post(func() { w.openProject(root) })
+	app.WaitFor("id:folder-entries >> text:app.py", uiWait)
+	waitSyncReportSince(t, app, reports, 0, func(rep projectToolSyncReport) bool {
+		for _, r := range rep.Results {
+			if r.ToolID == "basedpyright" && r.Action == toolchain.SyncInstalled {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Stage v2.0.0 as pending while simulating an active session.
+	provider.mu.Lock()
+	provider.releases["basedpyright"] = autoSyncMockRelease{
+		version: "2.0.0",
+		body:    provider.defaultBody,
+		sha256:  provider.defaultSHA,
+	}
+	provider.mu.Unlock()
+	res := mgr.SyncTool(context.Background(), toolchain.SyncToolRequest{
+		ToolID:     "basedpyright",
+		ForceCheck: true,
+		IsActive:   func(string) bool { return true },
+	})
+	if res.Action != toolchain.SyncStaged || res.State.PendingVersion != "2.0.0" {
+		t.Fatalf("stage v2.0.0 result = %+v, want SyncStaged pending 2.0.0", res)
+	}
+
+	// While autoInstall is enabled, promotion policy allows v2.0.0.
+	if err := w.checkPendingPromotionPolicy("basedpyright", "2.0.0"); err != nil {
+		t.Fatalf("checkPendingPromotionPolicy with autoInstall=true returned %v, want nil", err)
+	}
+
+	// Disable autoInstall -> pending promotion MUST be rejected!
+	app.Post(func() {
+		_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+			next := cloneLSPGlobalPreferences(p)
+			next.setAutoInstall(false)
+			return next
+		})
+	})
+	app.Settle()
+
+	if err := w.checkPendingPromotionPolicy("basedpyright", "2.0.0"); !errors.Is(err, toolchain.ErrPolicyCanceled) {
+		t.Fatalf("checkPendingPromotionPolicy with autoInstall=false = %v, want ErrPolicyCanceled", err)
+	}
+	if w.canPromotePendingTool("basedpyright", "2.0.0") {
+		t.Fatal("canPromotePendingTool returned true when autoInstall=false")
+	}
+	if w.tryActivatePendingToolInBackground("basedpyright") {
+		t.Fatal("tryActivatePendingToolInBackground promoted pending version when autoInstall=false")
+	}
+	st, err := mgr.State("basedpyright")
+	if err != nil || st.ActiveVersion != "1.0.0" || st.PendingVersion != "2.0.0" {
+		t.Fatalf("state after blocked promotion = %+v err=%v, want active=1.0.0 pending=2.0.0", st, err)
+	}
+
+	// Re-enable autoInstall -> promotion policy allows and promotes v2.0.0.
+	app.Post(func() {
+		_ = w.lspPreferences.Update(func(p languageServersGlobalPreferences) languageServersGlobalPreferences {
+			next := cloneLSPGlobalPreferences(p)
+			next.setAutoInstall(true)
+			return next
+		})
+	})
+	app.Settle()
+
+	if err := w.checkPendingPromotionPolicy("basedpyright", "2.0.0"); err != nil {
+		t.Fatalf("checkPendingPromotionPolicy after re-enabling autoInstall = %v, want nil", err)
+	}
+	if !w.tryActivatePendingToolInBackground("basedpyright") {
+		t.Fatal("tryActivatePendingToolInBackground failed to promote after re-enabling autoInstall")
+	}
+	st, err = mgr.State("basedpyright")
+	if err != nil || st.ActiveVersion != "2.0.0" {
+		t.Fatalf("state after allowed promotion = %+v err=%v, want active=2.0.0", st, err)
+	}
 }
