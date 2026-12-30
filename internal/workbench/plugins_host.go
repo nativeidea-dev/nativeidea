@@ -199,6 +199,7 @@ type pluginHost struct {
 	workspace           *pluginWorkspaceState
 	ext                 *pluginExtV1State
 	secretsSSH          *pluginSecretsSSHState
+	database            *pluginDatabaseState
 	statusGen           uint64
 	viewsGen            uint64
 	projectSyncCancel   context.CancelFunc
@@ -259,6 +260,7 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		workspace:           newPluginWorkspaceState(),
 		ext:                 newPluginExtV1State(cx),
 		secretsSSH:          newPluginSecretsSSHState(cx.Context(), cx.Secrets()),
+		database:            newPluginDatabaseState(),
 		marketplaceIndex:    core.NewSignal(cx, (*plugins.RegistryIndex)(nil)),
 		marketplaceBusy:     core.NewSignal(cx, false),
 		marketplaceError:    core.NewSignal(cx, ""),
@@ -299,6 +301,9 @@ func (w *workbench) initPlugins(cx *core.Scope) {
 		}
 		if ph.secretsSSH != nil {
 			ph.secretsSSH.dispose()
+		}
+		if ph.database != nil {
+			ph.database.dispose()
 		}
 	})
 	ph.registerServices()
@@ -529,6 +534,9 @@ func (ph *pluginHost) resetRoot(rootDir string, policy plugins.TrustPolicy) {
 	}
 	if ph.secretsSSH != nil {
 		ph.secretsSSH.closeAllTunnels()
+	}
+	if ph.database != nil {
+		ph.database.reset()
 	}
 	ph.statusRev.Update(func(n uint64) uint64 { return n + 1 })
 	ph.restartRequired.Set(false)
@@ -1913,6 +1921,9 @@ func (ph *pluginHost) registerServices() {
 
 	// 13-14. nativeidea.secrets.v1 and nativeidea.ssh.v1 (ThreadSafe: true)
 	ph.registerSecretsAndSSHServices()
+
+	// 15. nativeidea.database.v1 (host-brokered read-only schema service)
+	ph.registerDatabaseServices(opts)
 }
 
 func (ph *pluginHost) setScopedPreference(pluginID, key string, value any) error {
