@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"os"
 	"os/user"
 	"path"
 	"path/filepath"
@@ -254,6 +255,13 @@ func (w *workbench) submitProjectEntry(d *projectEntryDialog) {
 			w.openDialog.Set("")
 			if d.action == renameEntryID {
 				w.relocateProjectEntry(tree, d.path, path)
+			}
+			if d.action == newDirectoryID || (d.directory && d.action == renameEntryID) {
+				tree.invalidateJavaFileCache()
+			} else if d.action == renameEntryID {
+				tree.invalidateJavaFileCache(d.path, path)
+			} else if d.action == newFileID || d.action == httpNewProjectID {
+				tree.invalidateJavaFileCache(path)
 			}
 			tree.todo.invalidate()
 			w.refreshGitStatus(tree)
@@ -552,8 +560,14 @@ func (w *workbench) trashProjectEntry() {
 			go func() {
 				folder, relative, err := tree.entryFolder(path, false)
 				absolute := ""
+				isDir := false
 				if err == nil {
 					absolute, err = folder.TrashPath(relative)
+					if err == nil {
+						if info, statErr := os.Lstat(absolute); statErr == nil {
+							isDir = info.IsDir()
+						}
+					}
 				}
 				w.cx.Post(func() {
 					finish := func(err error) {
@@ -566,6 +580,11 @@ func (w *workbench) trashProjectEntry() {
 							return
 						}
 						w.removeTabs(tabs)
+						if isDir {
+							tree.invalidateJavaFileCache()
+						} else {
+							tree.invalidateJavaFileCache(path)
+						}
 						tree.todo.invalidate()
 						parent := filepath.Dir(path)
 						if parent == tree.scratchDir {

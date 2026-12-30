@@ -108,7 +108,19 @@ func (t *projectTree) projectRelPath(path string) string {
 }
 
 func (t *projectTree) invalidateJavaFileCache(paths ...string) {
-	if t == nil || len(paths) == 0 {
+	if t == nil {
+		return
+	}
+	if len(paths) == 0 {
+		if t.javaHierarchy != nil {
+			t.javaHierarchy.Invalidate()
+		}
+		if t.springIndex != nil {
+			t.springIndex.Invalidate()
+		}
+		if t.jvmRev != nil {
+			t.jvmRev.Update(func(n int) int { return n + 1 })
+		}
 		return
 	}
 	if t.jvmVersions == nil {
@@ -116,9 +128,17 @@ func (t *projectTree) invalidateJavaFileCache(paths ...string) {
 	}
 	changed := false
 	var reclassify []string
+	var invalidatedJVM []string
 	for _, p := range paths {
 		key := t.projectRelPath(p)
-		if key == "" || !strings.EqualFold(filepath.Ext(key), ".java") {
+		if key == "" {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(key))
+		if ext == ".java" || ext == ".kt" {
+			invalidatedJVM = append(invalidatedJVM, key)
+		}
+		if ext != ".java" {
 			continue
 		}
 		t.jvmVersions[key]++
@@ -136,7 +156,16 @@ func (t *projectTree) invalidateJavaFileCache(paths ...string) {
 			reclassify = append(reclassify, key)
 		}
 	}
-	if changed {
+	if len(invalidatedJVM) > 0 {
+		if t.javaHierarchy != nil {
+			t.javaHierarchy.Invalidate(invalidatedJVM...)
+		}
+		if t.springIndex != nil {
+			t.springIndex.Invalidate(invalidatedJVM...)
+		}
+		changed = true
+	}
+	if changed && t.jvmRev != nil {
 		t.jvmRev.Update(func(n int) int { return n + 1 })
 	}
 	if len(reclassify) > 0 {

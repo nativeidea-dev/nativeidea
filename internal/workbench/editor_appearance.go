@@ -13,7 +13,7 @@ import (
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
-func (w *workbench) bindEditorAppearance(cx *core.Scope, b *buffer, e *editor.Editor) {
+func (w *workbench) bindEditorAppearance(cx *core.Scope, b *buffer, e *editor.Editor) func(*core.View) {
 	prefs := func() editorAppearancePreferences { return w.effectiveEditorAppearance(b) }
 	visible := core.NewSignal(cx, true)
 	cx.Effect(func() {
@@ -21,7 +21,9 @@ func (w *workbench) bindEditorAppearance(cx *core.Scope, b *buffer, e *editor.Ed
 		b.caret.Get()
 		b.version.Get()
 		visible.Set(true)
-		if !b.editorFocus.Get() || b.composing.Get() || p.NoCaretBlink || cx.Env().ReduceMotion() {
+		if !b.editorFocus.Get() || w.active.Get() != b || !cx.Env().WindowFocused() ||
+			cx.Env().Lifecycle() != core.LifecycleActive || b.composing.Get() ||
+			p.NoCaretBlink || cx.Env().ReduceMotion() {
 			return
 		}
 		period := time.Duration(min(2000, max(100, p.CaretPeriod))) * time.Millisecond
@@ -36,14 +38,15 @@ func (w *workbench) bindEditorAppearance(cx *core.Scope, b *buffer, e *editor.Ed
 	})
 	charWidth := editorDigitWidth(cx, e)
 	base := e.StylesFunc
+	// Keep caret blink opacity OUT of e.StylesFunc so blinking never invalidates
+	// base/editor's stylesMemo (which would restyle every visible line, gutter
+	// row, fold marker, and inlay twice per second). Instead, wrap only the
+	// editor's caret layer in applyCaretBlink below.
 	e.StylesFunc = func() editor.Styles {
 		style := base()
 		p := prefs()
 		colors := cx.Palette().Colors
 		caret := core.Style{Background: colors["caret"], Width: core.Pt(1), Opacity: core.Alpha(1)}
-		if !visible.Get() {
-			caret.Opacity = core.Alpha(0)
-		}
 		if p.BlockCaret {
 			caret.Width = core.Pt(max(1, charWidth))
 			caret.Background = caret.Background.Faded(.55)
@@ -61,11 +64,6 @@ func (w *workbench) bindEditorAppearance(cx *core.Scope, b *buffer, e *editor.Ed
 				if p.BlockCaret {
 					caret.CornerRadius = 2
 				}
-				if caret.Transition.Duration == 0 {
-					caret.Transition.Duration = time.Duration(max(50, p.CaretPeriod/2)) * time.Millisecond
-					caret.Transition.Easing = core.Curve{X1: .7, X2: .3, Y2: 1}
-				}
-				caret.Transition.Properties |= core.TransitionOpacity
 			}
 		}
 		style.Caret = caret
@@ -83,6 +81,44 @@ func (w *workbench) bindEditorAppearance(cx *core.Scope, b *buffer, e *editor.Ed
 			style.LineNumber.Width = core.Pt(0)
 		}
 		return style
+	}
+	return func(text *core.View) {
+		// NSGo base/editor textArea children end with:
+		// [..., linkLayer, caretLayer, inlineView, placeholder (core.Show), handles]
+		if text == nil || len(text.Children) < 4 {
+			return
+		}
+		if _, isPlaceholder := text.Children[len(text.Children)-2].(core.Show); !isPlaceholder {
+			return
+		}
+		caretIdx := len(text.Children) - 4
+		caretLayer := text.Children[caretIdx]
+		text.Children[caretIdx] = core.View{
+			TestID:        "editor-caret-blink-layer",
+			PointerEvents: core.PointerEventsNone,
+			Style: core.Style{
+				Position: core.Absolute,
+				Left:     core.Pt(0),
+				Top:      core.Pt(0),
+				Right:    core.Pt(0),
+				Bottom:   core.Pt(0),
+			},
+			StyleFunc: func() core.Style {
+				st := core.Style{Opacity: core.Alpha(1)}
+				if !visible.Get() {
+					st.Opacity = core.Alpha(0)
+				}
+				if p := prefs(); p.SmoothBlink && !p.NoCaretBlink && !cx.Env().ReduceMotion() {
+					st.Transition = core.Transition{
+						Duration:   time.Duration(max(50, p.CaretPeriod/2)) * time.Millisecond,
+						Easing:     core.Curve{X1: .7, X2: .3, Y2: 1},
+						Properties: core.TransitionOpacity,
+					}
+				}
+				return st
+			},
+			Children: []core.Node{caretLayer},
+		}
 	}
 }
 

@@ -67,6 +67,12 @@ func (w *workbench) syncProject(tree *projectTree) {
 	tree.git.refresh.Update(func(n uint64) uint64 { return n + 1 })
 	tree.todo.invalidate()
 	tree.endpoints.invalidate()
+	if tree.javaHierarchy != nil {
+		tree.javaHierarchy.Invalidate()
+	}
+	if tree.springIndex != nil {
+		tree.springIndex.Invalidate()
+	}
 	tree.refreshScopeContext()
 	for _, name := range tree.expanded.Get() {
 		tree.read(name)

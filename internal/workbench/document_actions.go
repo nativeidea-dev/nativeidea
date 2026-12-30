@@ -272,6 +272,7 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 					}
 					tree.todo.invalidate()
 					tree.endpoints.invalidate(next.Path)
+					tree.invalidateJavaFileCache(next.Path)
 					w.refreshGitStatus(tree)
 					if !asCopy && !b.dirty.Get() {
 						w.notifyLSPSaved(tree, b)

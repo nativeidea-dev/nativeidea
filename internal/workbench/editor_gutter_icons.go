@@ -32,6 +32,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 	goIcons := w.watchGoGutterIcons(cx, b, readOnly)
 	pyIcons := w.watchPythonGutterIcons(cx, b, readOnly)
 	springIcons := w.watchSpringGutterIcons(cx, b, readOnly)
+	javaIcons := w.watchJavaGutterIcons(cx, b, readOnly)
 	endpointIcons := w.watchEndpointGutterIcons(cx, b, readOnly)
 	pluginIcons := w.watchPluginGutterIcons(cx, b)
 	colors := w.watchColorGutterIcons(cx, b)
@@ -80,7 +81,7 @@ func (w *workbench) editorGutterIcons(cx *core.Scope, b *buffer, readOnly bool) 
 				}
 			}
 		}
-		return append(append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), endpointIcons()...), pluginIcons()...), colors()...)
+		return append(append(append(append(append(append(append(marks, goIcons()...), pyIcons()...), springIcons()...), endpointIcons()...), pluginIcons()...), javaIcons()...), colors()...)
 	}, nil).Get
 }
 
@@ -138,7 +139,13 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 				},
 				Tooltip: core.Text{ContentFunc: func() string { return first().label }},
 				OnPress: func(event core.PressEvent) {
+					if !w.effectiveGutterIconsEnabled(b) {
+						return
+					}
 					prefs := w.gutterIconPreferences.Get()
+					if prefs.Hidden {
+						prefs.Hidden = false
+					}
 					tree, path, version := w.bufferProjectTree(b), b.path.Get(), b.version.Get()
 					if w.project.Get() != tree {
 						return
@@ -165,7 +172,7 @@ func (w *workbench) editorGutterIconLayer(cx *core.Scope, b *buffer, lineHeight 
 						items = append(items, desktop.MenuItem{Label: m.label, OnSelect: func() {
 							if w.bufferProjectTree(b) == tree && w.project.Get() == tree &&
 								b.path.Get() == path && b.version.Get() == version &&
-								b.group.active.Get() == b && w.gutterIconPreferences.Get().shows(m.group) {
+								b.group.active.Get() == b && w.effectiveGutterIconsEnabled(b) && w.gutterIconPreferences.Get().Disabled&m.group == 0 {
 								m.run()
 							}
 						}})

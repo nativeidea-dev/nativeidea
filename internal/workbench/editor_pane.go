@@ -286,7 +286,51 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		})
 		charWidth := editorDigitWidth(cx, (*baseeditor.Editor)(&e))
 		numberEdge := editorNumberEdge(cx, b, (*baseeditor.Editor)(&e))
-		e.StylesFunc = func() baseeditor.Styles { return w.documentEditorStyles(cx, b, e.FontSize, numberEdge()) }
+		// NSGo includes the fold column in the measured gutter. Reserve the
+		// marker space here so it does not also add to the fold column.
+		e.GutterDecorationsWidth = 11
+		if e.NoFolding || e.NoLineNumbers {
+			e.GutterDecorationsWidth = gutterIconWidth
+		}
+		ownerTree := w.projectTreeForBuffer(b)
+		marks := w.editorGutterIcons(cx, b, b.isSystemReadOnly())
+		hasGutterStrip := core.NewMemo(cx, func() bool {
+			prefs := w.gutterIconPreferences.Get()
+			if w.effectiveGutterIconsEnabled(b) {
+				prefs.Hidden = false
+			} else {
+				prefs.Hidden = true
+			}
+			tree := ownerTree
+			if tree == nil {
+				tree = w.project.Get()
+			}
+			goMarks := e.Language == "go" && !b.isReadOnly() && tree != nil && tree.trusted.Get() &&
+				(prefs.shows(gutterRun) || prefs.shows(gutterInheritors) || prefs.shows(gutterSupers))
+			if goMarks || len(marks()) != 0 {
+				return true
+			}
+			for _, d := range w.coverageDecorations(cx, b) {
+				if d.Gutter != nil {
+					return true
+				}
+			}
+			return false
+		})
+		e.StylesFunc = func() baseeditor.Styles {
+			styles := w.documentEditorStyles(cx, b, e.FontSize, numberEdge())
+			if !e.NoLineNumbers && e.OnLineNumberPress != nil {
+				// NSGo base/editor wraps clickable line numbers inside a padded row
+				// whose left padding is 12 + stripWidth; offset back to the gutter's
+				// left edge so line numbers never collide with gutter icons/breakpoints.
+				shift := core.Points(12)
+				if hasGutterStrip.Get() {
+					shift += e.GutterDecorationsWidth
+				}
+				styles.LineNumber.Left = core.Pt(-shift)
+			}
+			return styles
+		}
 		e.StyleFunc = func() core.Style {
 			font := w.currentEditorFont.Get()
 			style := core.Style{Background: core.Transparent, FontWeight: core.FontWeight(font.MainWeight), FontFeatures: font.fontFeatures()}
@@ -381,7 +425,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 			}
 		}
 		e.OnBlur = func() { focused.Set(false) }
-		w.bindEditorAppearance(cx, b, (*baseeditor.Editor)(&e))
+		applyCaretBlink := w.bindEditorAppearance(cx, b, (*baseeditor.Editor)(&e))
 		w.watchEditorBoldWeight(cx, b, (*baseeditor.Editor)(&e))
 		w.bindEditorGitGutter(cx, b, (*baseeditor.Editor)(&e))
 		annotations := w.bindEditorGitAnnotations(cx, b, (*baseeditor.Editor)(&e))
@@ -396,34 +440,14 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 		insight, bindInsightPointer := w.editorInsight(cx, b, (*baseeditor.Editor)(&e))
 		debugHints, bindDebugPointer := w.debugValueTooltips(cx, b, (*baseeditor.Editor)(&e))
 		imports, markPaste := w.watchGoAutoImports(cx, b)
-		marks := w.editorGutterIcons(cx, b, b.isSystemReadOnly())
 		editorDecorations := e.Decorations
-		// NSGo includes the fold column in the measured gutter. Reserve the
-		// marker space here so it does not also add to the fold column.
-		e.GutterDecorationsWidth = 11
-		if e.NoFolding || e.NoLineNumbers {
-			e.GutterDecorationsWidth = gutterIconWidth
-		}
-		ownerTree := w.projectTreeForBuffer(b)
 		e.Decorations = func() []baseeditor.Decoration {
 			decorations := editorDecorations()
 			decorations = append(decorations, w.editorGitGutterOverviewDecorations(cx, b)...)
 			decorations = append(decorations, w.pluginEditorHighlights(cx, b)...)
 			decorations = append(decorations, w.inspectionTypoDecorations(cx, b)...)
 			decorations = append(decorations, w.definitionLinkDecorations(cx, b)...)
-			prefs := w.gutterIconPreferences.Get()
-			if w.effectiveGutterIconsEnabled(b) {
-				prefs.Hidden = false
-			} else {
-				prefs.Hidden = true
-			}
-			tree := ownerTree
-			if tree == nil {
-				tree = w.project.Get()
-			}
-			goMarks := e.Language == "go" && !b.isReadOnly() && tree != nil && tree.trusted.Get() &&
-				(prefs.shows(gutterRun) || prefs.shows(gutterInheritors) || prefs.shows(gutterSupers))
-			if goMarks || len(marks()) != 0 {
+			if hasGutterStrip.Get() {
 				decorations = append(decorations, baseeditor.Decoration{Gutter: &baseeditor.GutterMark{}})
 			}
 			return decorations
@@ -500,6 +524,7 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 						return style().Merge(core.Style{MinHeight: core.Pt(viewport.Get().Height)})
 					}
 					text.OnLayout = func(core.Bounds) { appearance.ready() }
+					applyCaretBlink(&text)
 					bindInsightPointer(&text)
 					bindDebugPointer(&text)
 					w.bindEditorDefinitionHover(cx, b, &text)
