@@ -1053,6 +1053,13 @@ func resolvePluginNavigationPathWithRoots(projectRoot string, externalRoots []st
 			if rel, err := filepath.Rel(projectRoot, cleaned); err == nil && filepath.IsLocal(rel) && rel != "." && fs.ValidPath(filepath.ToSlash(rel)) {
 				return rel, nil
 			}
+			if realRoot, errRoot := filepath.EvalSymlinks(projectRoot); errRoot == nil {
+				if realClean, errClean := filepath.EvalSymlinks(cleaned); errClean == nil {
+					if rel, err := filepath.Rel(realRoot, realClean); err == nil && filepath.IsLocal(rel) && rel != "." && fs.ValidPath(filepath.ToSlash(rel)) {
+						return rel, nil
+					}
+				}
+			}
 		}
 		if libRoot, rel := resolveExternalLibraryPathInRoots(externalRoots, cleaned); libRoot != "" && rel != "" && rel != "." {
 			return cleaned, nil

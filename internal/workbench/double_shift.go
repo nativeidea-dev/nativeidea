@@ -74,6 +74,12 @@ func (w *workbench) runModifierAction(key string) {
 	w.runAction(searchEverywhereID)
 }
 
+func (w *workbench) interruptModifierTaps() {
+	if w != nil && w.cancelModifierTaps != nil {
+		w.cancelModifierTaps()
+	}
+}
+
 func (w *workbench) watchModifierTaps() {
 	cx := w.cx
 	if observeNativeModifierTaps(cx, func(key, title string) {
@@ -88,16 +94,29 @@ func (w *workbench) watchModifierTaps() {
 	keysOfInterest := []string{"shift", "ctrl"}
 	gestures := make([]modifierTap, len(keysOfInterest))
 	held := make([]bool, len(keysOfInterest))
+	w.cancelModifierTaps = func() {
+		now := cx.Now()
+		keys := core.Untracked(cx, func() []string { return core.KeysDown(cx) })
+		for i, key := range keysOfInterest {
+			gestures[i].interrupt(now, false)
+			held[i] = slices.Contains(keys, key)
+		}
+	}
 	cx.Effect(func() {
 		keys := core.KeysDown(cx)
 		buttons := core.MouseButtonsDown(cx)
 		now := cx.Now()
-		active := cx.Env().Lifecycle() == core.LifecycleActive && len(buttons) == 0
+		lifecycleActive := cx.Env().Lifecycle() == core.LifecycleActive
 		for i, key := range keysOfInterest {
 			pressed := slices.Contains(keys, key)
-			if !active {
+			if !lifecycleActive {
 				gestures[i].interrupt(now, false)
 				held[i] = false
+				continue
+			}
+			if len(buttons) > 0 {
+				gestures[i].interrupt(now, false)
+				held[i] = pressed
 				continue
 			}
 			if len(keys) > 0 && !(len(keys) == 1 && pressed) {

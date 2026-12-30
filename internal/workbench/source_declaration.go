@@ -76,7 +76,7 @@ func (w *workbench) goEditorDeclaration(tab *buffer, location editor.DefinitionR
 				}
 				return
 			}
-			if tab.caret.Get() != location.Position {
+			if location.Trigger != editor.DefinitionPress && tab.caret.Get() != location.Position {
 				return
 			}
 			switch len(matches) {

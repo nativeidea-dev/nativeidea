@@ -474,7 +474,7 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		if overlayHovered.GetUntracked() && isOpen() {
 			return
 		}
-		if isDefinitionHoverModifier(cx.Env().OS(), event.Modifiers) || core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) {
+		if isDefinitionHoverModifier(core.Untracked(cx, cx.Env().AppleKeys), event.Modifiers) || core.Untracked(cx, func() bool { return core.KeyHeld(cx, "mod") }) {
 			clear()
 			return
 		}
@@ -763,6 +763,12 @@ func (w *workbench) editorInsight(cx *core.Scope, tab *buffer, e *editor.Editor)
 		text.OnMouseMove = func(event core.MouseEvent) {
 			if move != nil {
 				move(event)
+			}
+			if isDefinitionHoverModifier(core.Untracked(cx, cx.Env().AppleKeys), event.Modifiers) && !overlayHovered.GetUntracked() {
+				if isOpen() || pendingHover {
+					clear()
+				}
+				return
 			}
 			if event.PressedButton != core.MouseButtonNone || !activeTarget.valid {
 				return

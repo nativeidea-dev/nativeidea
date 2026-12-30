@@ -156,12 +156,14 @@ func sameEditorPath(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
+	if jarA, entryA, okA := splitJarEntryPath(a); okA {
+		jarB, entryB, okB := splitJarEntryPath(b)
+		return okB && entryA == entryB && sameEditorPath(jarA, jarB)
+	}
+	if _, _, okB := splitJarEntryPath(b); okB {
 		return false
 	}
-	ra, errA := filepath.EvalSymlinks(a)
-	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && filepath.Clean(ra) == filepath.Clean(rb)
+	return sameNavigationPath(a, b)
 }
 
 func (w *workbench) openFile(root *workspace.Folder, path string, preview bool) {
