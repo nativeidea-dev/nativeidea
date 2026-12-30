@@ -210,6 +210,7 @@ func TestSettingsGitDropConfirmation(t *testing.T) {
 	app.RightClick(first)
 	chooseWorkbenchMenu(app, "Drop Commits")
 	app.WaitFor("id:notifications.balloon >> text:Dropped 2 commits", uiWait)
+	app.WaitForGone(first, uiWait)
 	if app.Exists(dialog) {
 		t.Fatal("dropping unpublished commits still asked for confirmation")
 	}

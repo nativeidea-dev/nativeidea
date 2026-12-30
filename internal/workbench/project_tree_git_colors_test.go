@@ -299,18 +299,21 @@ func TestProjectTreeGitStatusColorsAndLiveRefresh(t *testing.T) {
 		nsgotest.Size(1024, 720), nsgotest.PendingAlerts())
 
 	// Expand folders to inspect files and parent folders.
-	for _, folder := range []string{"pkg", "api", "clean", "added", "conflict", "scripts", "dist"} {
-		sel := "id:folder-entries >> text:" + folder
+	for _, pair := range [][2]string{
+		{"pkg", "api"},
+		{"api", "handler.go"},
+		{"clean", "util.go"},
+		{"added", "service.go"},
+		{"conflict", "config.go"},
+		{"scripts", "scratch.sh"},
+		{"dist", "bundle.js"},
+	} {
+		sel := "id:folder-entries >> text:" + pair[0]
 		app.WaitFor(sel, uiWait)
 		app.DoublePress(sel)
+		app.WaitFor("id:folder-entries >> text:"+pair[1], uiWait)
 	}
-	app.WaitFor("id:folder-entries >> text:handler.go", uiWait)
-	app.WaitFor("id:folder-entries >> text:service.go", uiWait)
-	app.WaitFor("id:folder-entries >> text:config.go", uiWait)
-	app.WaitFor("id:folder-entries >> text:scratch.sh", uiWait)
-	app.WaitFor("id:folder-entries >> text:bundle.js", uiWait)
 	app.WaitFor("id:folder-entries >> text:debug.log", uiWait)
-	app.WaitFor("id:folder-entries >> text:util.go", uiWait)
 
 	colorFor := func(role string) core.Color {
 		return core.RGB(schemeColors[role][0])

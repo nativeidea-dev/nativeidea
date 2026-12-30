@@ -19,6 +19,7 @@ func TestSettingsEditorGeneralSave(t *testing.T) {
 	writeSearchFixture(t, root, "README.txt", "old  \nchange me  \ncaret  \n")
 	app := startLocalProject(t, root)
 	app.DoublePress("id:folder-entries >> text:README.txt")
+	app.WaitFor("id:document-editor", uiWait)
 	const prefix = "id:settings.editorGeneral."
 	settings := openSettingsPage(t, app, "General")
 	if !settings.Find(prefix+"trimTrailing").Props.Checked || !settings.Find(prefix+"finalNewline").Props.Checked {
@@ -197,6 +198,7 @@ func TestSettingsEditorMarkdownImages(t *testing.T) {
 	var scope *core.Scope
 	app := startLocalProject(t, root, func(cx *core.Scope) { scope = cx })
 	app.DoublePress("id:folder-entries >> text:docs")
+	app.WaitFor("id:folder-entries >> text:README.md", uiWait)
 	app.DoublePress("id:folder-entries >> text:README.md")
 	app.WaitFor("id:document-editor", uiWait)
 	settings := openSettingsPage(t, app, "General")

@@ -34,6 +34,7 @@ func TestSettingsMarkdownCommands(t *testing.T) {
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(960, 640))
 	app.WaitFor("id:folder-entries >> text:docs", uiWait)
 	app.DoublePress("id:folder-entries >> text:docs")
+	app.WaitFor("id:folder-entries >> text:README.md", uiWait)
 	app.DoublePress("id:folder-entries >> text:README.md")
 	app.WaitFor("id:markdown-preview", uiWait)
 	app.Press("id:" + markdownEditorID)

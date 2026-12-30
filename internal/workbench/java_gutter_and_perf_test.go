@@ -92,6 +92,7 @@ public class WalletGateway implements PaymentGateway {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	// 1. Open OrderService.java: interface line + 2 method lines => 3 implementation gutter icons.
 	app.Post(func() {
@@ -181,6 +182,7 @@ func TestEditorCaretBlinkDecoupledFromStylesAndPausesWhenUnfocused(t *testing.T)
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1024, 720))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		w.openFile(w.project.Get().root, "Main.java", false)
@@ -290,6 +292,7 @@ public class AlphaServiceImpl implements AlphaService {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		w.openFile(w.project.Get().root, "src/main/java/com/demo/AlphaService.java", false)
@@ -363,6 +366,7 @@ public class OrderServiceImpl implements OrderService {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	trashDir := t.TempDir()
 	app.TrashFile = func(name string) (string, error) {
@@ -434,6 +438,7 @@ func TestEditorLineNumberZeroShiftWithCoverageAndHiddenGutterIcons(t *testing.T)
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1120, 760))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		w.openFile(w.project.Get().root, "main.go", false)

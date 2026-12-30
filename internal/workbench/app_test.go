@@ -97,6 +97,16 @@ func openTrustedFixture(t *testing.T, w *workbench, path string) {
 	w.openProject(path)
 }
 
+func waitProjectOpen(t *testing.T, app *nsgotest.App, w *workbench) *projectTree {
+	t.Helper()
+	var tree *projectTree
+	app.WaitUntil(uiWait, func() bool {
+		tree = readOnUI(app, func() *projectTree { return w.project.Get() })
+		return tree != nil
+	})
+	return tree
+}
+
 // The picker fixture above exercises the selection callback. Supplying its
 // result here lets the same editing scenario run in a real macOS test window.
 func editorFixture(t *testing.T) (*nsgotest.App, string, string) {

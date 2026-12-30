@@ -362,7 +362,7 @@ func TestRemotePortDialogValidatesAndReportsForwardingErrors(t *testing.T) {
 	app.Type("id:remote-ports.number", "8123")
 	app.Press("id:remote-ports.forward")
 	app.WaitUntil(uiWait, func() bool {
-		return strings.Contains(app.Find("id:remote-ports.error").Text, "fixture port forward failed")
+		return app.Exists("id:remote-ports.error") && strings.Contains(app.Find("id:remote-ports.error").Text, "fixture port forward failed")
 	})
 }
 

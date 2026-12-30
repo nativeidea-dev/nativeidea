@@ -1167,8 +1167,9 @@ func TestPythonSettingsPagesSearchLifecycleScopesAndNarrowLayout(t *testing.T) {
 	}
 
 	// Verify Cancel discards unapplied removal (select the custom inventory row first).
+	settings.WaitFor("id:settings.python.interpreters.row.1 >> text:Work Python 3.11", uiWait)
 	settings.Press("id:settings.python.interpreters.row.1")
-	settings.Settle()
+	settings.WaitFor("id:settings.python.interpreters.remove", uiWait)
 	settings.Press("id:settings.python.interpreters.remove")
 	settings.Press("id:settings.cancel")
 	waitSettingsWindowClosed(app)

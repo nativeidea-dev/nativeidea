@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nativeidea-dev/nativeidea/internal/workspace"
 )
 
 func TestCompilerSettingsApplyCancelAndReopen(t *testing.T) {
@@ -22,6 +22,7 @@ func TestCompilerSettingsApplyCancelAndReopen(t *testing.T) {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(960, 640))
+	waitProjectOpen(t, app, w)
 	open := func() *nsgotest.Surface {
 		settings := openSettingsSearchResult(t, app, "Open Build tool window", "Compiler")
 		settings.WaitFor("id:settings.compiler.openToolWindow", uiWait)
@@ -97,13 +98,12 @@ func TestBuildToolWindowPreferences(t *testing.T) {
 				openTrustedFixture(t, w, root)
 				return w.view()
 			}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(960, 640))
+			tree := waitProjectOpen(t, app, w)
 
 			started := make(chan struct{})
 			release := make(chan struct{})
-			var tree *projectTree
 			var session *goExecution
 			app.Post(func() {
-				tree = w.project.Get()
 				settings := defaultBuildSettings()
 				settings.Projects[root] = buildPreferences{OpenToolWindow: test.open, FocusToolWindow: test.focus}
 				if err := w.buildPreferences.Set(settings); err != nil {

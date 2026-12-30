@@ -24,11 +24,11 @@ import (
 	"github.com/nsgo-dev/nsgo/nativeext"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 	dapclient "github.com/nativeidea-dev/nativeidea/internal/dap"
 	"github.com/nativeidea-dev/nativeidea/internal/lsp"
 	"github.com/nativeidea-dev/nativeidea/internal/plugins"
 	"github.com/nativeidea-dev/nativeidea/internal/workspace"
-	"github.com/nativeidea-dev/nativeidea-plugin-sdk/pkg/pluginapi"
 )
 
 // startInProcessNativeDAPMock starts an in-memory DAP adapter over net.Pipe that
@@ -235,6 +235,7 @@ func TestNativeDebugMemoryAndDisassemblyViewsHeadless(t *testing.T) {
 	// Open Memory View tab and read hex+ASCII dump.
 	app.Press("id:debug.memory-tab")
 	app.WaitFor("id:debug.memory-view", uiWait)
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:debug.memory.read").Props.Disabled })
 	app.Press("id:debug.memory.read")
 	app.WaitFor("id:debug.memory.row.0", uiWait)
 	rowText := app.Find("id:debug.memory.row.0").Text

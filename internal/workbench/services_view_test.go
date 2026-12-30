@@ -316,7 +316,6 @@ func TestServicesPIDSeparationZeroRemountRestrictedModeAndConfigTypes(t *testing
 		rs := tree.services.runSession(cfg.ID)
 		cmdPID = rs.processID()
 		jvmPID = rs.jvmProcessID()
-		revBefore = tree.services.springRevision.Get()
 		// Open console find bar to verify ordinary log bursts do NOT remount the console.
 		rs.findOpen.Set(true)
 	})
@@ -329,6 +328,7 @@ func TestServicesPIDSeparationZeroRemountRestrictedModeAndConfigTypes(t *testing
 	var revAfter uint64
 	app.Post(func() {
 		tree := w.project.Get()
+		revBefore = tree.services.springRevision.Get()
 		for i := range 20 {
 			tree.services.recordSpringBootOutput(cfg.ID, "INFO handling request #"+string(rune('0'+i%10))+"\n", true)
 		}
@@ -809,6 +809,7 @@ func TestServicesLocateNonSpringAndGroupRemovalSelectionCleanup(t *testing.T) {
 		}, nil)
 	})
 	app.WaitFor("id:services.tree.row.run:go-worker", uiWait)
+	app.WaitFor("id:services.tree.row.group:spring-boot", uiWait)
 	app.Press("id:services.tree.row.group:spring-boot")
 	app.WaitFor("id:services.spring.panel", uiWait)
 	app.Press("id:services.locate")

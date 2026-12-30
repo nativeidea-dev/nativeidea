@@ -359,6 +359,7 @@ func TestGitHubPullRequestsCheckoutReviewCommentsAndRefresh(t *testing.T) {
 	}
 
 	app.ScrollIntoView("id:git-pr.thread.PRRT_thread1.toggle-resolve")
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-pr.thread.PRRT_thread1.toggle-resolve").Props.Disabled })
 	app.Press("id:git-pr.thread.PRRT_thread1.toggle-resolve")
 	app.WaitFor("id:git-pr.confirm-dialog", uiWait)
 	app.Press("id:git-pr.confirm.cancel")
@@ -411,6 +412,7 @@ func TestGitHubPullRequestsCheckoutReviewCommentsAndRefresh(t *testing.T) {
 	app.WaitFor("id:git-pr.thread.PRRT_thread1 >> text:Fixed in latest commit.", uiWait)
 
 	app.ScrollIntoView("id:git-pr.thread.PRRT_thread1.toggle-resolve")
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-pr.thread.PRRT_thread1.toggle-resolve").Props.Disabled })
 	app.Press("id:git-pr.thread.PRRT_thread1.toggle-resolve")
 	app.WaitFor("id:git-pr.confirm-dialog", uiWait)
 	app.Press("id:git-pr.confirm.apply")
@@ -453,6 +455,7 @@ func TestGitHubPullRequestsCheckoutReviewCommentsAndRefresh(t *testing.T) {
 	mock.reject403 = true
 	mock.mu.Unlock()
 	app.ScrollIntoView("id:git-pr.thread.PRRT_thread1.toggle-resolve")
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-pr.thread.PRRT_thread1.toggle-resolve").Props.Disabled })
 	app.Press("id:git-pr.thread.PRRT_thread1.toggle-resolve")
 	app.WaitFor("id:git-pr.confirm-dialog", uiWait)
 	app.Press("id:git-pr.confirm.apply")

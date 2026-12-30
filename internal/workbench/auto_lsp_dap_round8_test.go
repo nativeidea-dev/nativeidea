@@ -136,7 +136,16 @@ while True:
 	for _, rel := range []string{"app.py", "other.py", "third.py"} {
 		r := rel
 		app.Post(func() { w.openFile(w.project.Get().root, r, false) })
-		app.Settle()
+		// Wait for each async file read to finish opening its tab so the next
+		// w.openFile call (which increments w.request) does not supersede it.
+		// tree.lsp's async queue remains blocked throughout so all three
+		// didOpen operations still queue consecutively behind the barrier.
+		app.WaitUntil(5*time.Second, func() bool {
+			return readOnUI(app, func() bool {
+				b := w.active.Get()
+				return b != nil && b.path.Get() == r && b.disk != nil
+			})
+		})
 	}
 	close(releaseQueue)
 

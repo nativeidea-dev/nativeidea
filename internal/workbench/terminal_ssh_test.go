@@ -43,6 +43,7 @@ func TestTerminalUsesSavedSSHConfigurationAndCredential(t *testing.T) {
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1120, 760),
 		nsgotest.Secrets(map[string]string{sshSecretAccount(configuration.ID, configuration.Auth): "correct password"}))
+	waitProjectOpen(t, app, w)
 	app.Post(func() {
 		if err := w.sshConfigurations.Set([]workspace.SSHConfiguration{configuration}); err != nil {
 			t.Error(err)

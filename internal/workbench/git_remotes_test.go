@@ -113,6 +113,7 @@ func TestGitUpdateProjectKeepsLocalState(t *testing.T) {
 	app.WaitFor("id:git.head", uiWait)
 	app.ChooseMenu("Git", "Update Project…")
 	app.WaitFor("id:git-update.merge", uiWait)
+	app.WaitUntil(uiWait, func() bool { return !app.Find("id:git-update.run").Props.Disabled })
 	app.Press("id:git-update.rebase")
 	app.Press("id:git-update.run")
 	app.WaitFor("text:Project updated", uiWait)

@@ -233,6 +233,7 @@ func TestResolveGoplsExecutablePrefersNativeIDEAManagedOverSystemPATH(t *testing
 		openTrustedFixture(t, w, projectRoot)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(800, 600))
+	waitProjectOpen(t, app, w)
 
 	resolved := readOnUI(app, func() string {
 		return w.resolveGoplsExecutable(w.project.Get())
@@ -467,6 +468,7 @@ func TestLanguageServersAndDebuggersStrictlyUseNativeIDEAManagedDir(t *testing.T
 		openTrustedFixture(t, w, projectRoot)
 		return w.view()
 	}, nsgotest.Environment(findTestEnvironment), nsgotest.Size(1020, 740))
+	waitProjectOpen(t, app, w)
 
 	expectedToolsDir := filepath.Join(nativeDataDir, "tools")
 

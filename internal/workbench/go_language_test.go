@@ -50,7 +50,9 @@ func TestGoDeclarationAcrossModulesFromUnsavedDraft(t *testing.T) {
 	app.Key("mod+f")
 	app.WaitUntil(uiWait, func() bool { return app.Exists(find) && app.Find(find).Focused })
 	app.Type(find, "Old")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone(find, uiWait)
 	app.Key("Left")
@@ -61,9 +63,13 @@ func TestGoDeclarationAcrossModulesFromUnsavedDraft(t *testing.T) {
 	app.WaitUntil(uiWait, func() bool { return app.Find("role:tab main.go").Props.Selected && app.Find(input).Focused })
 	app.Key("mod+f")
 	app.WaitUntil(uiWait, func() bool { return app.Exists(find) && app.Find(find).Focused })
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "?/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "?/1"
+	})
 	app.Submit(find)
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone(find, uiWait)
 	app.Commit(input, "New")
@@ -133,7 +139,9 @@ func TestGoCompletionUsesUnsavedText(t *testing.T) {
 	app.Key("mod+f")
 	app.WaitFor(find, uiWait)
 	app.Type(find, "Old")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone(find, uiWait)
 	app.Commit(input, "Ne")
@@ -149,7 +157,9 @@ func TestGoProblemsTrackUnsavedDiagnostics(t *testing.T) {
 	app.Key("mod+f")
 	app.WaitFor(find, uiWait)
 	app.Type(find, "Old")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone(find, uiWait)
 	app.Commit(input, "Missing")
@@ -193,7 +203,9 @@ func TestGoFindUsagesUpdatesFromDraft(t *testing.T) {
 	const find = "id:editor-find.find"
 	app.WaitFor(find, uiWait)
 	app.Type(find, "Old")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone(find, uiWait)
 	app.Commit("label:Code editor", "New")
@@ -244,7 +256,9 @@ func locateOldCall(app *nsgotest.App) {
 	app.Key("mod+f")
 	app.WaitFor("id:editor-find.find", uiWait)
 	app.Type("id:editor-find.find", "Old")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone("id:editor-find.find", uiWait)
 	app.Key("Left")
@@ -325,7 +339,9 @@ func TestGoRenamePreviewRejectsStaleFilesAndUndoesBatch(t *testing.T) {
 	app.Key("mod+f")
 	app.WaitFor(find, uiWait)
 	app.Type(find, "Old")
-	app.WaitUntil(uiWait, func() bool { return app.Find("id:editor-find.count").Text == "1/1" })
+	app.WaitUntil(uiWait, func() bool {
+		return app.Exists("id:editor-find.count") && app.Find("id:editor-find.count").Text == "1/1"
+	})
 	app.Key("Escape")
 	app.WaitForGone(find, uiWait)
 	app.Key("Left")

@@ -128,9 +128,14 @@ func TestGitInteractiveRebaseEditCanContinueOrAbort(t *testing.T) {
 
 func openInteractiveRebase(t *testing.T, app *nsgotest.App, subject string) {
 	t.Helper()
+	app.WaitFor("id:git.head", uiWait)
 	row := "id:git-log-commits >> text:" + subject
 	app.WaitFor(row, uiWait)
 	app.RightClick(row)
+	app.WaitUntil(uiWait, func() bool {
+		sel := `id:workbench-menu >> label:"Interactively Rebase from Here…"`
+		return app.Exists(sel) && !app.Find(sel).Props.Disabled
+	})
 	chooseWorkbenchMenu(app, "Interactively Rebase from Here…")
 	app.WaitFor("id:git-interactive-rebase", uiWait)
 }

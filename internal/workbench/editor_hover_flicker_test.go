@@ -145,6 +145,7 @@ func TestEditorHoverPopupBottomEdgeFlipsAboveWithoutOverlapAndNoOscillation(t *t
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1100, 460))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		tree := w.project.Get()
@@ -310,6 +311,7 @@ func TestEditorHoverPopupPointerTransitionsAndGraceDismissal(t *testing.T) {
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1100, 620))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		tree := w.project.Get()
@@ -428,6 +430,7 @@ func TestEditorHoverJitterWhilePendingAndConcurrentDiagnosticUpdates(t *testing.
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Locale: "en"}), nsgotest.Size(1100, 620))
+	waitProjectOpen(t, app, w)
 
 	// Configure a 900ms hover delay (750ms after base/editor's 150ms timer) so we
 	// can deterministically exercise diagnostic updates while pendingHover is active.
@@ -602,6 +605,7 @@ func TestEditorHoverDismissesOnLifecycleInactiveOutsidePressAndRightClick(t *tes
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(baseEnv), nsgotest.Size(1100, 620))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		tree := w.project.Get()
@@ -664,6 +668,7 @@ func TestDebugValueTooltipJitterGracePopupHoveredAndLifecycleInactive(t *testing
 		openTrustedFixture(t, w, root)
 		return w.view()
 	}, nsgotest.Environment(baseEnv), nsgotest.Size(1100, 620))
+	waitProjectOpen(t, app, w)
 
 	app.Post(func() {
 		tree := w.project.Get()
