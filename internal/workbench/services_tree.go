@@ -21,16 +21,60 @@ import (
 )
 
 const (
-	servicesGroupPrefix = "group:"
-	servicesGroupSpring = "group:spring-boot"
-	servicesGroupDocker = "group:docker"
-	servicesGroupTomcat = "group:tomcat"
-	servicesGroupHTTP   = "group:http"
-	servicesRunPrefix   = "run:"
-	servicesDockerPref  = "docker:"
-	servicesTomcatPref  = "tomcat:"
-	servicesHTTPPrefix  = "http:"
+	servicesGroupPrefix  = "group:"
+	servicesStatusPrefix = "status:"
+	servicesGroupSpring  = "group:spring-boot"
+	servicesGroupDocker  = "group:docker"
+	servicesGroupTomcat  = "group:tomcat"
+	servicesGroupHTTP    = "group:http"
+	servicesRunPrefix    = "run:"
+	servicesDockerPref   = "docker:"
+	servicesTomcatPref   = "tomcat:"
+	servicesHTTPPrefix   = "http:"
 )
+
+// httpDisplayTarget removes any redundant leading HTTP method prefix from an exchange label
+// so tree rows, history rows, and detail headers never render duplicate methods like "POST POST /api".
+func httpDisplayTarget(method, label string) string {
+	trimmedLabel := strings.TrimSpace(label)
+	trimmedMethod := strings.ToUpper(strings.TrimSpace(method))
+	if trimmedLabel == "" || trimmedMethod == "" {
+		return trimmedLabel
+	}
+	for {
+		if len(trimmedLabel) <= len(trimmedMethod) {
+			break
+		}
+		if !strings.EqualFold(trimmedLabel[:len(trimmedMethod)], trimmedMethod) {
+			break
+		}
+		rest := trimmedLabel[len(trimmedMethod):]
+		if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+			break
+		}
+		next := strings.TrimSpace(rest)
+		if next == "" {
+			break
+		}
+		trimmedLabel = next
+	}
+	return trimmedLabel
+}
+
+func httpMethodColorRole(method string) string {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case "GET", "HEAD":
+		return "success"
+	case "POST":
+		return "warning"
+	case "PUT", "PATCH":
+		return "info"
+	case "DELETE":
+		return "danger"
+	default:
+		return "secondary"
+	}
+}
 
 func servicesGroupIDForType(typeID string) string {
 	switch typeID {
@@ -92,7 +136,9 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 	svc := tree.services
 	svc.springRevision.Get()
 	groupByType := svc.groupByType.Get()
+	groupByStatus := svc.groupByStatus.Get()
 	hideStopped := svc.hideStopped.Get()
+	hiddenCfgs := svc.hiddenConfigs.Get()
 	query := strings.ToLower(strings.TrimSpace(svc.filterQuery.Get()))
 	model.filterActive = query != ""
 	managedTypes := w.servicesConfigTypes(tree)
@@ -106,8 +152,69 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		return strings.Contains(strings.ToLower(label+" "+secondary), query)
 	}
 
+	buildChildrenItems := func(parentID string, children []serviceTreeRow) []base.TreeItem {
+		if !groupByStatus || len(children) == 0 {
+			childItems := make([]base.TreeItem, 0, len(children))
+			for _, ch := range children {
+				model.byID[ch.id] = ch
+				childItems = append(childItems, base.TreeItem{ID: ch.id, Label: ch.label})
+			}
+			return childItems
+		}
+		type bucket struct {
+			key   string
+			label string
+			rows  []serviceTreeRow
+		}
+		buckets := []bucket{
+			{key: "running", label: tr.ServicesStatusRunning()},
+			{key: "failed", label: tr.ServicesStatusFailed()},
+			{key: "not-started", label: tr.ServicesStatusNotStarted()},
+		}
+		for _, ch := range children {
+			switch {
+			case ch.running:
+				buckets[0].rows = append(buckets[0].rows, ch)
+			case ch.failed:
+				buckets[1].rows = append(buckets[1].rows, ch)
+			default:
+				buckets[2].rows = append(buckets[2].rows, ch)
+			}
+		}
+		var out []base.TreeItem
+		for _, b := range buckets {
+			if len(b.rows) == 0 {
+				continue
+			}
+			statusID := servicesStatusPrefix + parentID + ":" + b.key
+			model.byID[statusID] = serviceTreeRow{
+				id:         statusID,
+				parentID:   parentID,
+				isGroup:    true,
+				groupType:  "status",
+				label:      b.label,
+				icon:       icons.Folder,
+				running:    b.key == "running",
+				totalCount: len(b.rows),
+			}
+			model.allGroupIDs = append(model.allGroupIDs, statusID)
+			subItems := make([]base.TreeItem, 0, len(b.rows))
+			for _, ch := range b.rows {
+				ch.parentID = statusID
+				model.byID[ch.id] = ch
+				subItems = append(subItems, base.TreeItem{ID: ch.id, Label: ch.label})
+			}
+			out = append(out, base.TreeItem{ID: statusID, Label: b.label, Children: subItems})
+		}
+		return out
+	}
+
 	addGroup := func(groupID, groupType, groupLabel string, groupIcon glyph, children []serviceTreeRow) {
 		if !groupByType {
+			if groupByStatus && len(children) > 0 {
+				model.items = append(model.items, buildChildrenItems(groupID, children)...)
+				return
+			}
 			for _, ch := range children {
 				model.byID[ch.id] = ch
 				model.items = append(model.items, base.TreeItem{ID: ch.id, Label: ch.label})
@@ -136,11 +243,7 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		model.byID[groupID] = groupRow
 		model.allGroupIDs = append(model.allGroupIDs, groupID)
 
-		childItems := make([]base.TreeItem, 0, len(children))
-		for _, ch := range children {
-			model.byID[ch.id] = ch
-			childItems = append(childItems, base.TreeItem{ID: ch.id, Label: ch.label})
-		}
+		childItems := buildChildrenItems(groupID, children)
 		model.items = append(model.items, base.TreeItem{
 			ID:       groupID,
 			Label:    groupLabel,
@@ -156,6 +259,9 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 		if len(springItems) > 0 || explicit[servicesGroupSpring] {
 			var children []serviceTreeRow
 			for _, sb := range springItems {
+				if hiddenCfgs[sb.ConfigID] {
+					continue
+				}
 				runSess := svc.runSession(sb.ConfigID)
 				dbgSess := svc.debugSession(sb.ConfigID)
 				active := sb.Active || (runSess != nil && runSess.active.Get()) || (dbgSess != nil && dbgSess.active.Get())
@@ -224,7 +330,7 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				continue
 			}
 			cfgID := firstNonEmpty(cfg.ID, cfg.Name)
-			if cfgID == "" || seenCfg[cfgID] {
+			if cfgID == "" || seenCfg[cfgID] || hiddenCfgs[cfgID] {
 				continue
 			}
 			seenCfg[cfgID] = true
@@ -633,21 +739,23 @@ func (w *workbench) buildServiceTreeModel(tree *projectTree, tr locales.Messages
 				if entry.Code == 0 {
 					code = tr.HttpHistoryErrorStatus()
 				}
-				if !matchesFilter(entry.Label, entry.Method+" "+code) {
+				method := strings.ToUpper(strings.TrimSpace(entry.Method))
+				displayTarget := httpDisplayTarget(method, entry.Label)
+				if !matchesFilter(displayTarget, method+" "+code) {
 					continue
 				}
 				children = append(children, serviceTreeRow{
 					id:           servicesHTTPPrefix + entry.ID,
 					parentID:     servicesGroupHTTP,
 					groupType:    "http",
-					label:        entry.Label,
+					label:        displayTarget,
 					secondary:    entry.Time.Local().Format("15:04:05"),
 					icon:         icons.HTTP,
 					running:      false,
 					failed:       entry.Code == 0 || entry.Code >= 400,
 					exchangeID:   entry.ID,
 					httpCode:     entry.Code,
-					httpMethod:   entry.Method,
+					httpMethod:   method,
 					httpCodeText: code,
 				})
 			}
@@ -734,40 +842,75 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		w.selectDefaultServiceIfEmpty(tree)
 	})
 
-	addBtn := popupButton(iconButton(cx, "services.add", tr.ServicesAddService, icons.Plus, 24, nil), func() []desktop.MenuItem {
+	addBtn := popupButton(iconButton(cx, "services.add", func() string { return locales.ServicesAddService(cx) }, icons.Plus, 24, nil), func() []desktop.MenuItem {
+		tr := locales.For(cx)
 		menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
-		return []desktop.MenuItem{
+		items := []desktop.MenuItem{
 			{Label: tr.ServicesAddRunConfigType(), Icon: menuIcon(icons.Run), OnSelect: func() {
 				svc.addTypeDialogOpen.Set(true)
 			}},
 			{Label: tr.ServicesAddRunConfig(), Icon: menuIcon(icons.Settings), OnSelect: func() {
 				w.showRunConfig()
 			}},
-			{Separator: true},
-			{Label: tr.ServicesAddDockerConnection(), Icon: menuIcon(icons.Docker), OnSelect: func() {
+		}
+		if svc.hasHiddenConfigs() {
+			items = append(items, desktop.MenuItem{
+				Label: tr.ServicesRestoreHiddenConfigs(),
+				Icon:  menuIcon(icons.Refresh),
+				OnSelect: func() {
+					svc.restoreHiddenConfigs()
+				},
+			})
+		}
+		items = append(items,
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{Label: tr.ServicesAddDockerConnection(), Icon: menuIcon(icons.Docker), OnSelect: func() {
 				svc.showGroup(servicesGroupDocker)
 				svc.selectNode(servicesGroupDocker)
 				w.refreshDockerContainers(tree)
 			}},
-			{Label: tr.ServicesAddTomcatServer(), Icon: menuIcon(icons.Tomcat), OnSelect: func() {
+			desktop.MenuItem{Label: tr.ServicesAddTomcatServer(), Icon: menuIcon(icons.Tomcat), OnSelect: func() {
 				w.addTomcatConfigAndSelect(tree)
 			}},
-			{Label: tr.ServicesAddHTTPRequest(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
+			desktop.MenuItem{Label: tr.ServicesAddHTTPRequest(), Icon: menuIcon(icons.HTTPClient), OnSelect: func() {
 				svc.showGroup(servicesGroupHTTP)
 				svc.selectNode(servicesGroupHTTP)
 				w.refreshHTTPHistory(tree)
 				w.runAction(httpNewID)
 			}},
-		}
+		)
+		return items
 	})
 
-	viewOptsBtn := popupButton(iconButton(cx, "services.view-options", tr.ServicesViewOptions, icons.Eye, 24, nil), func() []desktop.MenuItem {
+	viewOptsBtn := popupButton(iconButton(cx, "services.view-options", func() string { return locales.ServicesViewOptions(cx) }, icons.Eye, 24, nil), func() []desktop.MenuItem {
+		tr := locales.For(cx)
 		return []desktop.MenuItem{
 			{
 				Label:     tr.ServicesGroupByType(),
 				Checkable: true,
 				Checked:   svc.groupByType.Get(),
 				OnSelect:  func() { svc.groupByType.Set(!svc.groupByType.Get()) },
+			},
+			{
+				Label:     tr.ServicesGroupByStatus(),
+				Checkable: true,
+				Checked:   svc.groupByStatus.Get(),
+				OnSelect: func() {
+					next := !svc.groupByStatus.Get()
+					svc.groupByStatus.Set(next)
+					if next {
+						// Expand newly created status subgroups so rows stay immediately visible.
+						m := treeModel.GetUntracked()
+						svc.expandedGroups.Set(slices.Clone(m.allGroupIDs))
+					}
+				},
+			},
+			{Separator: true},
+			{
+				Label:     tr.ServicesShowTree(),
+				Checkable: true,
+				Checked:   svc.showTree.Get(),
+				OnSelect:  func() { svc.showTree.Set(!svc.showTree.Get()) },
 			},
 			{
 				Label:     tr.ServicesShowDashboard(),
@@ -797,7 +940,7 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			},
 			{Separator: true},
 			{
-				Label: tr.ServicesConfigureTypesTitle(),
+				Label: tr.ServicesConfigureToolWindow(),
 				OnSelect: func() {
 					svc.addTypeDialogOpen.Set(true)
 				},
@@ -848,21 +991,38 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 		StyleFunc: func() core.Style { return core.Style{Background: role(cx, "border")().Faded(0.75)} },
 	}
 
+	noGroups := func() bool { return len(treeModel.Get().allGroupIDs) == 0 }
+	expandBtn := iconButton(cx, "services.expand-all", tr.ServicesExpandAll, icons.ExpandAll, 24, expandAll)
+	expandBtn.Disabled = noGroups
+	expandBtn.StyleFunc = func() core.Style {
+		st := hoverStyle(cx)
+		if noGroups() {
+			st.Opacity = core.Alpha(.42)
+		}
+		return st
+	}
+	collapseBtn := iconButton(cx, "services.collapse-all", tr.ServicesCollapseAll, icons.CollapseAll, 24, collapseAll)
+	collapseBtn.Disabled = noGroups
+	collapseBtn.StyleFunc = func() core.Style {
+		st := hoverStyle(cx)
+		if noGroups() {
+			st.Opacity = core.Alpha(.42)
+		}
+		return st
+	}
+
 	toolbar := core.View{
 		TestID: "services.tree.toolbar",
 		Role:   core.RoleToolbar,
 		Label:  tr.Services(),
-		Style:  row.Merge(core.Style{Height: core.Pt(32), Gap: 2, Padding: core.Symmetric(0, 6), Borders: core.Edges{Bottom: 1}, FlexShrink: core.NoShrink}),
-		StyleFunc: func() core.Style {
-			return core.Style{BorderColor: role(cx, "line")()}
-		},
+		Style:  row.Merge(core.Style{Height: core.Pt(32), Gap: 2, Padding: core.Symmetric(0, 6), FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			addBtn,
 			viewOptsBtn,
 			newTabBtn,
 			treeToolbarSep,
-			iconButton(cx, "services.expand-all", tr.ServicesExpandAll, icons.ExpandAll, 24, expandAll),
-			iconButton(cx, "services.collapse-all", tr.ServicesCollapseAll, icons.CollapseAll, 24, collapseAll),
+			expandBtn,
+			collapseBtn,
 			core.View{Style: fill},
 		},
 	}
@@ -945,13 +1105,42 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 				}
 			}
 		},
+		OnAction: func(id string) {
+			r, ok := treeModel.GetUntracked().byID[id]
+			if !ok {
+				return
+			}
+			if r.configID != "" && svc.doubleClickRun.GetUntracked() {
+				if cfg, found := w.findRunConfigByID(tree, r.configID); found {
+					w.startExecution(tree, cfg)
+				}
+			}
+		},
 		Empty: core.View{
 			TestID: "services.tree.empty",
-			Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(12)}),
+			Style:  fill.Merge(center).Merge(core.Style{Gap: 8, Padding: core.All(16)}),
 			Children: []core.Node{
 				core.Text{
-					ContentFunc: tr.ServicesNoServices,
+					ContentFunc: tr.ServicesEmptyTree,
 					Style:       core.Style{FontSize: labelSize, TextAlign: core.TextAlignCenter, Color: core.ColorTextMuted},
+				},
+				base.Button{
+					TestID:    "services.tree.empty.add",
+					LabelFunc: tr.ServicesAddService,
+					OnPress:   func(core.PressEvent) { svc.addTypeDialogOpen.Set(true) },
+					Style:     row.Merge(core.Style{Gap: 5, Padding: core.Symmetric(3, 8), CornerRadius: 4}),
+					StyleFunc: func() core.Style { return hoverStyle(cx) },
+					Children: []core.Node{
+						icons.View(icons.Plus, 13, role(cx, "secondary")),
+						core.Text{
+							ContentFunc: tr.ServicesAddService,
+							Style:       core.Style{FontSize: labelSize, Color: core.ThemeColor("link")},
+						},
+						core.Text{
+							Content: cx.KeyLabel("mod+n"),
+							Style:   core.Style{FontSize: labelSize - 1, Color: core.ColorTextMuted},
+						},
+					},
 				},
 			},
 		},
@@ -1107,14 +1296,17 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 			}
 
 			httpBadge := core.View{
-				Style: core.Style{Padding: core.Symmetric(0, 4), CornerRadius: 3, FlexShrink: core.NoShrink},
+				Style: core.Style{Padding: core.Symmetric(1, 5), CornerRadius: 4, BorderWidth: 1, FlexShrink: core.NoShrink},
 				StyleFunc: func() core.Style {
 					cur, found := currentRow()
 					if !found || cur.exchangeID == "" {
 						return core.Style{Display: core.DisplayNone}
 					}
 					c := role(cx, httpStatusRole(cur.httpCode))()
-					return core.Style{Background: ui.Mix(cx.Palette().Surface, c, 0.16)}
+					return core.Style{
+						Background:  ui.Mix(cx.Palette().Surface, c, 0.14),
+						BorderColor: ui.Mix(cx.Palette().Surface, c, 0.34),
+					}
 				},
 				Children: []core.Node{
 					core.Text{
@@ -1142,13 +1334,13 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 					}
 					return ""
 				},
-				Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FlexShrink: core.NoShrink},
+				Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FontWeight: ui.Semibold, FlexShrink: core.NoShrink},
 				StyleFunc: func() core.Style {
 					cur, found := currentRow()
-					if !found || cur.exchangeID == "" {
+					if !found || cur.exchangeID == "" || cur.httpMethod == "" {
 						return core.Style{Display: core.DisplayNone}
 					}
-					return core.Style{Color: role(cx, "secondary")()}
+					return core.Style{Color: role(cx, httpMethodColorRole(cur.httpMethod))()}
 				},
 			}
 
@@ -1173,6 +1365,9 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 					cur, found := treeModel.GetUntracked().byID[id]
 					if !found {
 						return
+					}
+					if cur.exchangeID != "" {
+						w.selectHTTPExchange(tree, cur.exchangeID)
 					}
 					items := w.serviceNodeContextMenu(cx, tree, cur)
 					if len(items) > 0 {
@@ -1236,11 +1431,8 @@ func (w *workbench) servicesTreePane(cx *core.Scope, tree *projectTree) core.Nod
 	}
 
 	return core.View{
-		TestID: "services.tree.pane",
-		Style:  fill.Merge(core.Style{Borders: core.Edges{Right: 1}}),
-		StyleFunc: func() core.Style {
-			return core.Style{BorderColor: role(cx, "line")()}
-		},
+		TestID:   "services.tree.pane",
+		Style:    fill,
 		Children: []core.Node{toolbar, filterBar, treeHost},
 	}
 }
@@ -1332,12 +1524,72 @@ func (w *workbench) serviceNodeContextMenu(cx *core.Scope, tree *projectTree, r 
 			gt := r.groupType
 			items = append(items,
 				desktop.MenuItem{Separator: true},
+				desktop.MenuItem{Label: tr.ServicesHideConfig(), Icon: menuIcon(icons.Eye), OnSelect: func() {
+					tree.services.hideConfig(cfgID)
+				}},
+			)
+			if runSess != nil || dbgSess != nil {
+				items = append(items, desktop.MenuItem{
+					Label: tr.ServicesClearConsole(),
+					Icon:  menuIcon(icons.Delete),
+					OnSelect: func() {
+						if runSess != nil {
+							runSess.output.Set(nil)
+						}
+						if dbgSess != nil {
+							dbgSess.output.Set(nil)
+						}
+					},
+				})
+			}
+			items = append(items,
 				desktop.MenuItem{Label: tr.ServicesRemoveFromServices(), Icon: menuIcon(icons.Delete), OnSelect: func() {
 					w.removeServiceConfigType(tree, gt)
 				}},
 			)
 		}
 		return items
+
+	case r.exchangeID != "":
+		exID := r.exchangeID
+		return []desktop.MenuItem{
+			{Label: tr.ServicesHTTPRerun(), Icon: menuIcon(icons.ServiceRerun), OnSelect: func() {
+				w.selectHTTPExchange(tree, exID)
+				if tree.http != nil {
+					if ex := tree.http.active.GetUntracked(); ex != nil && ex.Entry.ID == exID {
+						w.rerunHTTPExchange(tree, ex)
+					}
+				}
+			}},
+			{Label: tr.ServicesHTTPOpenSource(), Icon: menuIcon(icons.FileCode), OnSelect: func() {
+				w.selectHTTPExchange(tree, exID)
+				if tree.http != nil {
+					if ex := tree.http.active.GetUntracked(); ex != nil && ex.Entry.Path != "" {
+						w.openFile(tree.root, ex.Entry.Path, false)
+					}
+				}
+			}},
+			{Label: tr.ServicesHTTPCopyCurl(), Icon: menuIcon(icons.Copy), OnSelect: func() {
+				if err := w.checkServiceTrust(tree, tree.trusted.GetUntracked()); err != nil {
+					if tree.http != nil {
+						tree.http.historyError.Set(err.Error())
+					}
+					return
+				}
+				if tree.http != nil {
+					if ex := tree.http.active.GetUntracked(); ex != nil && ex.Entry.ID == exID {
+						w.cx.SetClipboard(ex.Request.Curl())
+					}
+				}
+			}},
+			{Separator: true},
+			{Label: tr.ServicesHTTPClearHistory(), Icon: menuIcon(icons.Delete), OnSelect: func() {
+				w.clearHTTPHistory(tree)
+				if tree.services != nil {
+					tree.services.selectNode(servicesGroupHTTP)
+				}
+			}},
+		}
 
 	case r.container != "":
 		cid := r.container

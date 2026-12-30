@@ -17,6 +17,10 @@ import (
 )
 
 func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange *httpExchange) core.Node {
+	return w.httpExchangeViewWithOptions(cx, tree, exchange, false)
+}
+
+func (w *workbench) httpExchangeViewWithOptions(cx *core.Scope, tree *projectTree, exchange *httpExchange, hideSourceBtn bool) core.Node {
 	tr, response := locales.For(cx), exchange.Response
 	tab, raw, focused := core.NewSignal(cx, 0), core.NewSignal(cx, false), core.NewSignal(cx, false)
 	isBody := func() bool { return tab.Get() == 0 }
@@ -35,7 +39,34 @@ func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange
 	labels := []string{tr.HttpResponse(), tr.HttpHeaders(), tr.HttpRequest()}
 	var tabs []core.Node
 	for i, label := range labels {
-		tabs = append(tabs, w.findTab(cx, label, func() bool { return tab.Get() == i }, func() { tab.Set(i) }))
+		if hideSourceBtn {
+			idx := i
+			lbl := label
+			selected := func() bool { return tab.Get() == idx }
+			tabs = append(tabs, base.Tab{
+				Label:    lbl,
+				Selected: selected,
+				OnPress:  func(core.PressEvent) { tab.Set(idx) },
+				Style:    row.Merge(core.Style{Height: core.Pt(24), Padding: core.Symmetric(0, 9), CornerRadius: 6, BorderWidth: 1}),
+				StyleFunc: func() core.Style {
+					st := hoverStyle(cx)
+					st.BorderColor = core.Transparent
+					st.Color = role(cx, "text")()
+					if selected() {
+						bg := role(cx, "editorInlayBackground")()
+						border := role(cx, "border")().Faded(0.65)
+						st.Background = bg
+						st.BorderColor = border
+						st.Color = role(cx, "strong")()
+						st.Hover = &core.Style{Background: bg, BorderColor: border}
+					}
+					return st
+				},
+				Children: []core.Node{core.Text{Content: lbl, MaxLines: 1, Style: core.Style{FontSize: labelSize}}},
+			})
+		} else {
+			tabs = append(tabs, w.findTab(cx, label, func() bool { return tab.Get() == i }, func() { tab.Set(i) }))
+		}
 	}
 	findButton := iconButton(cx, "http-response.find", tr.FindInHTTPResponse, icons.Search, 24, find.toggle)
 	findButton.Selected = find.open.Get
@@ -44,25 +75,28 @@ func (w *workbench) httpExchangeView(cx *core.Scope, tree *projectTree, exchange
 	if exchange.Entry.Failure != "" {
 		status = tr.HttpFailed(exchange.Entry.Failure)
 	}
+	statusRowChildren := []core.Node{
+		core.Text{TestID: "http-status", Content: status, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.Shrink(1), Color: core.ThemeColor(httpStatusRole(response.StatusCode))}},
+		core.Show{When: func() bool { return response.StatusCode != 0 }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
+				core.Text{Content: response.Protocol, Style: core.Style{Color: core.ColorTextMuted}},
+				core.View{Tooltip: core.Text{Content: tr.HttpHeaderTime(response.HeaderTime.Round(time.Millisecond).String())}, Children: []core.Node{
+					core.Text{Content: response.Elapsed.Round(time.Millisecond).String(), Style: core.Style{Color: core.ColorTextMuted}},
+				}},
+				core.Text{TestID: "http-response.size", Content: size, Style: core.Style{Color: core.ColorTextMuted}},
+			}}
+		}},
+		core.View{Style: fill},
+	}
+	if !hideSourceBtn {
+		statusRowChildren = append(statusRowChildren, iconButton(cx, "http-response.source", tr.OpenRequestSource, icons.FileCode, 24, func() {
+			at := editor.Position{Line: exchange.Entry.Line}
+			w.openEditor(tree.root, exchange.Entry.Path, editorOpening{position: &at})
+		}))
+	}
 	readout := core.Style{FontFamily: codeFont, FontSize: bodySize, Padding: core.All(6)}
 	return core.View{Style: fill, OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) }, Children: []core.Node{
-		core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(2, 6)}), Children: []core.Node{
-			core.Text{TestID: "http-status", Content: status, MaxLines: 1, Style: core.Style{FontWeight: ui.Semibold, FlexShrink: core.Shrink(1), Color: core.ThemeColor(httpStatusRole(response.StatusCode))}},
-			core.Show{When: func() bool { return response.StatusCode != 0 }, Then: func(*core.Scope) core.Node {
-				return core.View{Style: row.Merge(core.Style{Gap: 6}), Children: []core.Node{
-					core.Text{Content: response.Protocol, Style: core.Style{Color: core.ColorTextMuted}},
-					core.View{Tooltip: core.Text{Content: tr.HttpHeaderTime(response.HeaderTime.Round(time.Millisecond).String())}, Children: []core.Node{
-						core.Text{Content: response.Elapsed.Round(time.Millisecond).String(), Style: core.Style{Color: core.ColorTextMuted}},
-					}},
-					core.Text{TestID: "http-response.size", Content: size, Style: core.Style{Color: core.ColorTextMuted}},
-				}}
-			}},
-			core.View{Style: fill},
-			iconButton(cx, "http-response.source", tr.OpenRequestSource, icons.FileCode, 24, func() {
-				at := editor.Position{Line: exchange.Entry.Line}
-				w.openEditor(tree.root, exchange.Entry.Path, editorOpening{position: &at})
-			}),
-		}},
+		core.View{Style: row.Merge(core.Style{Gap: 6, Padding: core.Symmetric(4, 10)}), Children: statusRowChildren},
 		core.Show{When: func() bool { return len(response.Redirects) > 0 }, Then: func(*core.Scope) core.Node {
 			children := make([]core.Node, 0, len(response.Redirects))
 			for _, hop := range response.Redirects {

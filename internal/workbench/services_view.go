@@ -41,21 +41,28 @@ type serviceThreadDump struct {
 
 type projectServices struct {
 	// Unified tree & layout state
-	selectedNode      *core.Signal[string]
-	expandedGroups    *core.Signal[[]string]
-	explicitGroups    *core.Signal[map[string]bool]
-	groupByType       *core.Signal[bool]
-	showDashboard     *core.Signal[bool]
-	hideStopped       *core.Signal[bool]
-	filterOpen        *core.Signal[bool]
-	filterQuery       *core.Signal[string]
-	addTypeDialogOpen *core.Signal[bool]
-	activeSubTabs     *core.Signal[map[string]string]
-	threadDumps       *core.Signal[map[string][]*serviceThreadDump]
-	threadDumpCounter uint64
-	treeRef           base.TreeRef
-	treeFocused       *core.Signal[bool]
-	spinnerPhase      *core.Signal[int]
+	selectedNode       *core.Signal[string]
+	expandedGroups     *core.Signal[[]string]
+	explicitGroups     *core.Signal[map[string]bool]
+	groupByType        *core.Signal[bool]
+	groupByStatus      *core.Signal[bool]
+	showTree           *core.Signal[bool]
+	showDashboard      *core.Signal[bool]
+	hideStopped        *core.Signal[bool]
+	alwaysSelectActive *core.Signal[bool]
+	doubleClickRun     *core.Signal[bool]
+	showNewConfigs     *core.Signal[bool]
+	hiddenConfigs      *core.Signal[map[string]bool]
+	dashboardChecked   *core.Signal[map[string]bool]
+	filterOpen         *core.Signal[bool]
+	filterQuery        *core.Signal[string]
+	addTypeDialogOpen  *core.Signal[bool]
+	activeSubTabs      *core.Signal[map[string]string]
+	threadDumps        *core.Signal[map[string][]*serviceThreadDump]
+	threadDumpCounter  uint64
+	treeRef            base.TreeRef
+	treeFocused        *core.Signal[bool]
+	spinnerPhase       *core.Signal[int]
 
 	// Cached static Spring Boot application.* and Docker Compose metadata (loaded off engine goroutine)
 	springMetaLoaded    bool
@@ -128,8 +135,15 @@ func newProjectServices(cx *core.Scope) *projectServices {
 		expandedGroups:        core.NewSignalFunc(cx, defaultExpanded, slices.Equal[[]string]),
 		explicitGroups:        core.NewSignalFunc(cx, map[string]bool{}, nil),
 		groupByType:           core.NewSignal(cx, true),
+		groupByStatus:         core.NewSignal(cx, false),
+		showTree:              core.NewSignal(cx, true),
 		showDashboard:         core.NewSignal(cx, true),
 		hideStopped:           core.NewSignal(cx, false),
+		alwaysSelectActive:    core.NewSignal(cx, false),
+		doubleClickRun:        core.NewSignal(cx, false),
+		showNewConfigs:        core.NewSignal(cx, true),
+		hiddenConfigs:         core.NewSignalFunc(cx, map[string]bool{}, nil),
+		dashboardChecked:      core.NewSignalFunc(cx, map[string]bool{}, nil),
 		filterOpen:            core.NewSignal(cx, false),
 		filterQuery:           core.NewSignal(cx, ""),
 		addTypeDialogOpen:     core.NewSignal(cx, false),
@@ -204,6 +218,99 @@ func (s *projectServices) hideExplicitGroup(groupID string) {
 		delete(next, groupID)
 		return next
 	})
+}
+
+func (s *projectServices) isConfigHidden(configID string) bool {
+	if s == nil || configID == "" {
+		return false
+	}
+	return s.hiddenConfigs.Get()[configID]
+}
+
+func (s *projectServices) hideConfig(configID string) {
+	if s == nil || configID == "" {
+		return
+	}
+	s.hiddenConfigs.Update(func(prev map[string]bool) map[string]bool {
+		if prev[configID] {
+			return prev
+		}
+		next := maps.Clone(prev)
+		if next == nil {
+			next = map[string]bool{}
+		}
+		next[configID] = true
+		return next
+	})
+}
+
+func (s *projectServices) restoreHiddenConfigs() {
+	if s == nil {
+		return
+	}
+	s.hiddenConfigs.Set(map[string]bool{})
+}
+
+func (s *projectServices) hasHiddenConfigs() bool {
+	if s == nil {
+		return false
+	}
+	return len(s.hiddenConfigs.Get()) > 0
+}
+
+// isDashboardConfigChecked reports whether configID is checked in the Services group dashboard.
+// Configurations default to checked unless explicitly unchecked.
+func (s *projectServices) isDashboardConfigChecked(configID string) bool {
+	if s == nil || configID == "" {
+		return true
+	}
+	if v, ok := s.dashboardChecked.Get()[configID]; ok {
+		return v
+	}
+	return true
+}
+
+func (s *projectServices) setDashboardConfigChecked(configID string, checked bool) {
+	if s == nil || configID == "" {
+		return
+	}
+	s.dashboardChecked.Update(func(prev map[string]bool) map[string]bool {
+		next := maps.Clone(prev)
+		if next == nil {
+			next = map[string]bool{}
+		}
+		next[configID] = checked
+		return next
+	})
+}
+
+// serviceStopGlyph renders IntelliJ IDEA's exact Stop button icon: red stop square when active,
+// and a clean neutral muted rounded square when disabled/inactive (never faint red).
+func serviceStopGlyph(cx *core.Scope, active func() bool, size core.Points) core.Node {
+	boxSize := max(core.Points(9), size-6)
+	return core.View{
+		Style: center.Merge(core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.NoShrink}),
+		Children: []core.Node{
+			core.Show{
+				When: active,
+				Then: func(cx *core.Scope) core.Node {
+					return icons.View(icons.Stop, size, nil)
+				},
+				Else: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: core.Style{
+							Width:        core.Pt(boxSize),
+							Height:       core.Pt(boxSize),
+							CornerRadius: 2,
+						},
+						StyleFunc: func() core.Style {
+							return core.Style{Background: role(cx, "textMuted")().Faded(0.65)}
+						},
+					}
+				},
+			},
+		},
+	}
 }
 
 func (s *projectServices) bumpRevision() {
@@ -985,14 +1092,51 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	})
 
-	locateBtn := iconButton(cx, "services.locate", tr.ServicesLocateActive, icons.Locate, 24, func() {
-		w.locateActiveService(tree)
+	hasAnyServices := core.NewMemo(cx, func() bool {
+		return len(w.buildServiceTreeModel(tree, tr).items) > 0
 	})
+
+	locateBtn := core.Show{
+		When: hasAnyServices.Get,
+		Then: func(cx *core.Scope) core.Node {
+			return iconButton(cx, "services.locate", tr.ServicesLocateActive, icons.Locate, 24, func() {
+				w.locateActiveService(tree)
+			})
+		},
+	}
 	servicesOptionsBtn := menuButton(
-		iconButton(cx, servicesPaneID+".window-options", tr.ToolWindowOptions, icons.MoreVertical, 24, nil),
+		iconButton(cx, servicesPaneID+".window-options", func() string { return locales.ToolWindowOptions(cx) }, icons.MoreVertical, 24, nil),
 		func() []desktop.MenuItem {
+			tr := locales.For(cx)
 			menuIcon := func(icon glyph) desktop.MenuIcon { return desktop.MenuIcon{SVG: icon.SVG(cx.Dark(), 16)} }
-			var items []desktop.MenuItem
+			items := []desktop.MenuItem{
+				{
+					Label:     tr.ServicesShowTree(),
+					Checkable: true,
+					Checked:   svc.showTree.Get(),
+					OnSelect:  func() { svc.showTree.Set(!svc.showTree.Get()) },
+				},
+				{
+					Label:     tr.ServicesAlwaysSelectActive(),
+					Checkable: true,
+					Checked:   svc.alwaysSelectActive.Get(),
+					OnSelect:  func() { svc.alwaysSelectActive.Set(!svc.alwaysSelectActive.Get()) },
+				},
+				{
+					Label:     tr.ServicesDoubleClickRun(),
+					Checkable: true,
+					Checked:   svc.doubleClickRun.Get(),
+					OnSelect:  func() { svc.doubleClickRun.Set(!svc.doubleClickRun.Get()) },
+				},
+				{
+					Label: tr.ServicesConfigureToolWindow(),
+					Icon:  menuIcon(icons.Settings),
+					OnSelect: func() {
+						svc.addTypeDialogOpen.Set(true)
+					},
+				},
+				{Separator: true},
+			}
 			sel := svc.selectedNode.GetUntracked()
 			if cfgID, ok := strings.CutPrefix(sel, servicesRunPrefix); ok && cfgID != "" {
 				cfg, hasCfg := w.findRunConfigByID(tree, cfgID)
@@ -1035,9 +1179,7 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 						desktop.MenuItem{Label: tr.ServicesCopyBaseURL(), Icon: menuIcon(icons.Copy), OnSelect: func() { w.cx.SetClipboard(urlCopy) }},
 					)
 				}
-				if len(items) > 0 {
-					items = append(items, desktop.MenuItem{Separator: true})
-				}
+				items = append(items, desktop.MenuItem{Separator: true})
 			}
 			items = append(items, w.dockWindowMenuItems(tree, servicesPaneID, tr)...)
 			return items
@@ -1052,14 +1194,14 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 			return core.Style{Height: core.Pt(w.metrics().header), BorderColor: role(cx, "line")()}
 		},
 		Children: []core.Node{
-			core.Text{ContentFunc: tr.Services, Style: core.Style{FontWeight: ui.Semibold}},
+			core.Text{ContentFunc: func() string { return locales.Services(cx) }, Style: core.Style{FontWeight: ui.Semibold}},
 			core.View{Style: fill},
 			core.View{
 				Style: row.Merge(core.Style{Gap: 2, FlexShrink: core.NoShrink}),
 				Children: []core.Node{
 					locateBtn,
 					servicesOptionsBtn,
-					w.dockHideButton(cx, tree, servicesPaneID, "services.hide", tr.HideToolWindow),
+					w.dockHideButton(cx, tree, servicesPaneID, "services.hide", func() string { return locales.HideToolWindow(cx) }),
 				},
 			},
 		},
@@ -1113,7 +1255,7 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 				Style:  fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
 				Children: []core.Node{
 					core.Text{
-						ContentFunc: tr.ServicesNoServices,
+						ContentFunc: func() string { return locales.ServicesEmptySelection(cx) },
 						Style:       core.Style{FontSize: bodySize, Color: core.ColorTextMuted},
 					},
 				},
@@ -1121,15 +1263,24 @@ func (w *workbench) servicesView(cx *core.Scope, tree *projectTree) core.Node {
 		}
 	})
 
-	split := base.ResizablePanelGroup{
-		Axis:        base.Horizontal,
-		Style:       fill,
-		HandleLabel: tr.ServicesResizeSplit(),
-		Panels: []base.ResizablePanel{
-			{Size: func() core.Points { return 240 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree)}},
-			{MinSize: 240, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{detailPane}},
-		},
-	}
+	split := core.Dynamic(func(cx *core.Scope) core.Node {
+		if !svc.showTree.Get() {
+			return core.View{
+				Style:    fill.Merge(core.Style{Overflow: core.Hidden}),
+				Children: []core.Node{detailPane},
+			}
+		}
+		return base.ResizablePanelGroup{
+			Axis:          base.Horizontal,
+			Style:         fill,
+			HandleLabel:   tr.ServicesResizeSplit(),
+			HandleStyleOf: splitHandleStyle,
+			Panels: []base.ResizablePanel{
+				{Size: func() core.Points { return 260 }, MinSize: 160, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{w.servicesTreePane(cx, tree)}},
+				{MinSize: 240, Style: core.Style{Overflow: core.Hidden}, Children: []core.Node{detailPane}},
+			},
+		}
+	})
 
 	return core.View{
 		TestID: "services-tool-window",
@@ -1315,21 +1466,23 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		}, 16, nil)},
 	}
 
-	stopBtn := iconButton(cx, "services.detail.stop", func() string {
-		if isStopping() {
-			return tr.ServicesForceStop()
-		}
-		return tr.StopExecution()
-	}, icons.Stop, 24, func() {
-		w.stopServiceConfig(tree, configID)
-	})
-	stopBtn.Disabled = func() bool { return !isActive() }
-	stopBtn.StyleFunc = func() core.Style {
-		st := hoverStyle(cx)
-		if !isActive() {
-			st.Opacity = core.Alpha(.42)
-		}
-		return st
+	stopBtn := base.Button{
+		TestID: "services.detail.stop",
+		LabelFunc: func() string {
+			if isStopping() {
+				return tr.ServicesForceStop()
+			}
+			return tr.StopExecution()
+		},
+		Disabled: func() bool { return !isActive() },
+		OnPress: func(core.PressEvent) {
+			w.stopServiceConfig(tree, configID)
+		},
+		Style: center.Merge(core.Style{Width: core.Pt(24), Height: core.Pt(24), CornerRadius: 4, FlexShrink: core.NoShrink}),
+		StyleFunc: func() core.Style {
+			return hoverStyle(cx)
+		},
+		Children: []core.Node{serviceStopGlyph(cx, isActive, 16)},
 	}
 
 	isThreadDumpApplicable := func() bool {
@@ -1439,7 +1592,7 @@ func (w *workbench) servicesRunDetailView(cx *core.Scope, tree *projectTree, con
 		if runSess != nil || dbgSess != nil {
 			items = append(items,
 				desktop.MenuItem{Separator: true},
-				desktop.MenuItem{Label: tr.RunClearAll(), Icon: menuIcon(icons.Delete), OnSelect: func() {
+				desktop.MenuItem{Label: tr.ServicesClearConsole(), Icon: menuIcon(icons.Delete), OnSelect: func() {
 					var target *executionConsole
 					if useDebug && dbgSess != nil {
 						target = &dbgSess.executionConsole
