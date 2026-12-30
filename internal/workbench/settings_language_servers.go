@@ -105,6 +105,7 @@ func languageServersSearchTerms(tr, en locales.Messages) []string {
 		tr.SettingsLanguageServersUninstall(), en.SettingsLanguageServersUninstall(),
 		tr.SettingsLanguageServersSelectPath(), en.SettingsLanguageServersSelectPath(),
 		tr.SettingsLanguageServersFilterDebuggers(), en.SettingsLanguageServersFilterDebuggers(),
+		tr.SettingsLanguageServersAutoInstall(), en.SettingsLanguageServersAutoInstall(),
 		"lsp", "language server", "basedpyright", "pyright", "pylsp", "ruff",
 		"vtsls", "typescript-language-server", "deno", "biome", "eslint", "tailwindcss",
 		"gopls", "java-analyzer", "jdtls", "kotlin-language-server", "rust-analyzer", "clangd", "zls",
@@ -1738,6 +1739,15 @@ func (w *workbench) languageServersSettingsView(cx *core.Scope, d *settingsDialo
 			filterInput,
 			settingsCheckbox(cx, "settings.languageServers.needsSetup", tr.SettingsLangServersNeedsSetup,
 				needsSetup.Get, needsSetup.Set),
+			settingsCheckbox(cx, "settings.languageServers.autoInstall", tr.SettingsLanguageServersAutoInstall,
+				func() bool { return draft.Get().Global.autoInstallEnabled() },
+				func(v bool) {
+					draft.Update(func(dr languageServersDraft) languageServersDraft {
+						next := cloneLanguageServersDraft(dr)
+						next.Global.setAutoInstall(v)
+						return next
+					})
+				}),
 			ui.Button{
 				TestID:   "settings.languageServers.installAll",
 				TextFunc: tr.SettingsLangServersInstallAll,

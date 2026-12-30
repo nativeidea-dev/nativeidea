@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -106,19 +107,20 @@ func (t *activeToolSessionTracker) isActive(toolID string) bool {
 // activation paths can re-verify policy at every boundary without touching NSGo
 // signals off-thread.
 type liveToolPolicyState struct {
-	mu                sync.RWMutex
-	activeProjectRoot string
-	trustedRoots      map[string]bool
-	disabledTools     map[string]bool
-	pinnedTools       map[string]string
-	customTools       map[string]bool
-	disabledByKey     map[string]bool
-	pinnedByKey       map[string]string
-	customByKey       map[string]bool
-	toolAdapterKeys   map[string][]string
-	demandsByProject  map[string]map[string][]string
-	activeDemandSnap  *projectToolSyncSnapshot
-	policyGen         uint64
+	mu                 sync.RWMutex
+	activeProjectRoot  string
+	autoInstallEnabled bool
+	trustedRoots       map[string]bool
+	disabledTools      map[string]bool
+	pinnedTools        map[string]string
+	customTools        map[string]bool
+	disabledByKey      map[string]bool
+	pinnedByKey        map[string]string
+	customByKey        map[string]bool
+	toolAdapterKeys    map[string][]string
+	demandsByProject   map[string]map[string][]string
+	activeDemandSnap   *projectToolSyncSnapshot
+	policyGen          uint64
 }
 
 func (w *workbench) ensureLiveToolPolicy() *liveToolPolicyState {
@@ -180,6 +182,8 @@ func (w *workbench) updateLiveToolPolicyWithChange(tree *projectTree, trusted bo
 	}
 	toolsDir := w.toolchainManager().ToolsDir()
 	globalLSP := normalizeLSPGlobalPreferencesForToolsDir(w.lspPreferences.Get(), toolsDir)
+	autoInstallEnabled := globalLSP.autoInstallEnabled()
+	w.lspAutoInstallDisabled.Store(!autoInstallEnabled)
 	projLSP := normalizeLSPProjectPreferencesForToolsDir(w.lspProjectPreferences.Get()[targetRoot], toolsDir)
 	dbgSettings := cloneDebuggerGeneralSettingsForToolsDir(w.debuggerGeneral.Get(), toolsDir)
 
@@ -299,6 +303,7 @@ func (w *workbench) updateLiveToolPolicyWithChange(tree *projectTree, trusted bo
 	prevTrusted := targetRoot != "" && lp.trustedRoots[targetRoot]
 	policyChanged := lp.activeProjectRoot != targetRoot ||
 		prevTrusted != trusted ||
+		lp.autoInstallEnabled != autoInstallEnabled ||
 		!maps.Equal(lp.disabledTools, disabled) ||
 		!maps.Equal(lp.pinnedTools, pinned) ||
 		!maps.Equal(lp.customTools, custom) ||
@@ -325,6 +330,7 @@ func (w *workbench) updateLiveToolPolicyWithChange(tree *projectTree, trusted bo
 		lp.activeProjectRoot = targetRoot
 		lp.activeDemandSnap = nil
 	}
+	lp.autoInstallEnabled = autoInstallEnabled
 	lp.disabledTools = disabled
 	lp.pinnedTools = pinned
 	lp.customTools = custom
@@ -335,7 +341,7 @@ func (w *workbench) updateLiveToolPolicyWithChange(tree *projectTree, trusted bo
 	lp.policyGen++
 	gen := lp.policyGen
 	lp.mu.Unlock()
-	if asyncSnap != nil && !w.disposedAtomic.Load() && w.autoToolSyncAllowed() {
+	if asyncSnap != nil && !w.disposedAtomic.Load() && w.lspAutoInstallEnabledAtomic() {
 		go w.recomputeActiveProjectDemandsAsync(asyncRoot, gen, *asyncSnap)
 	}
 	return gen, policyChanged
@@ -458,6 +464,9 @@ func (w *workbench) checkLiveSyncPolicy(ctx context.Context, projectRoot, toolID
 	checkStaticPolicyLocked := func() error {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if w.lspAutoInstallDisabled.Load() {
+			return toolchain.ErrPolicyCanceled
 		}
 		if projectRoot != "" {
 			if !lp.trustedRoots[projectRoot] {
@@ -1129,6 +1138,15 @@ func (s *projectToolSync) stop() {
 	s.mu.Unlock()
 }
 
+func (s *projectToolSync) isIdle() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.running && !s.pendingResync && s.debounceTimer == nil
+}
+
 func (s *projectToolSync) cancelInFlight() {
 	if s == nil {
 		return
@@ -1175,6 +1193,25 @@ func (w *workbench) autoToolSyncAllowed() bool {
 		return true
 	}
 	return w.autoToolSyncForTest
+}
+
+func (w *workbench) lspAutoInstallEnabled() bool {
+	if w == nil || !w.autoToolSyncAllowed() {
+		return false
+	}
+	if w.lspPreferences != nil {
+		enabled := w.lspPreferences.Get().autoInstallEnabled()
+		w.lspAutoInstallDisabled.Store(!enabled)
+		return enabled
+	}
+	return !w.lspAutoInstallDisabled.Load()
+}
+
+func (w *workbench) lspAutoInstallEnabledAtomic() bool {
+	if w == nil || !w.autoToolSyncAllowed() {
+		return false
+	}
+	return !w.lspAutoInstallDisabled.Load()
 }
 
 func (w *workbench) autoToolSyncDebounceDuration() time.Duration {
@@ -1316,6 +1353,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		// Capture live policy & snapshot untracked so watchProjectToolsSync only
 		// subscribes to its explicit signals above rather than 15+ unrelated
 		// language settings pages.
+		wasAutoInstallEnabled := !w.lspAutoInstallDisabled.Load()
 		type policyUpdate struct {
 			gen     uint64
 			changed bool
@@ -1326,17 +1364,26 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 		})
 		policyGen, policyChanged := upd.gen, upd.changed
 
-		if activeTree != tree || !trusted || tree.tools == nil {
-			// Immediately cancel in-flight sync work when switching projects or revoking trust.
+		autoInstallOn := w.lspAutoInstallEnabled()
+		if activeTree != tree || !trusted || tree.tools == nil || !autoInstallOn {
+			// Immediately cancel in-flight sync work when switching projects, revoking trust,
+			// or disabling automatic LSP installation.
 			tree.toolSync.stop()
-			return
-		}
-		if !w.autoToolSyncAllowed() {
+			if tree.lsp != nil && tree.lsp.clearAutoSyncActive() {
+				tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+			}
 			return
 		}
 		if policyChanged {
 			// Immediately cancel superseded in-flight downloads when preferences/policy change.
 			tree.toolSync.cancelInFlight()
+			if tree.lsp != nil {
+				clear(tree.lsp.autoSyncAttempted)
+				if prevDisabled := !wasAutoInstallEnabled; prevDisabled && autoInstallOn {
+					clear(tree.lsp.autoSyncFailed)
+					clear(tree.lsp.autoSyncFailNotified)
+				}
+			}
 		}
 		snap := core.Untracked(cx, func() projectToolSyncSnapshot {
 			return w.captureProjectToolSyncSnapshot(tree, policyGen)
@@ -1369,14 +1416,14 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 			case <-watchCtx.Done():
 				return
 			case <-recheckTicker.C:
-				if !w.autoToolSyncAllowed() {
+				if !w.lspAutoInstallEnabledAtomic() {
 					continue
 				}
 				if tree.lsp == nil || !tree.lsp.trusted.Load() {
 					continue
 				}
 				cx.Post(func() {
-					if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil {
+					if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil || !w.lspAutoInstallEnabled() {
 						return
 					}
 					policyGen := w.updateLiveToolPolicy(tree, true)
@@ -1384,7 +1431,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 					w.scheduleProjectToolSync(tree, snap, false)
 				})
 			case <-watchTicker.C:
-				if !w.autoToolSyncAllowed() {
+				if !w.lspAutoInstallEnabledAtomic() {
 					continue
 				}
 				// Only scan while project is trusted (tree.lsp.trusted is atomic).
@@ -1403,7 +1450,7 @@ func (w *workbench) watchProjectToolsSync(cx *core.Scope, tree *projectTree) {
 				if fp != lastFP {
 					lastFP = fp
 					cx.Post(func() {
-						if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil {
+						if cx.Disposed() || w.disposed || w.project.Get() != tree || !tree.trusted.Get() || tree.tools == nil || !w.lspAutoInstallEnabled() {
 							return
 						}
 						policyGen := w.updateLiveToolPolicy(tree, true)
@@ -1422,7 +1469,7 @@ func (w *workbench) triggerProjectToolSyncNow(tree *projectTree, force bool) {
 	if w == nil || tree == nil || tree.root == nil || !tree.trusted.Get() || tree.tools == nil {
 		return
 	}
-	if !w.autoToolSyncAllowed() {
+	if !w.lspAutoInstallEnabled() {
 		return
 	}
 	if tree.toolSync == nil {
@@ -1460,6 +1507,7 @@ func (w *workbench) scheduleProjectToolSyncWithPolicy(tree *projectTree, snap pr
 			ts.mu.Unlock()
 			return
 		}
+		ts.debounceTimer = nil
 		if ts.running && !cancelRunning {
 			// A healthy sync under the same policy is already in flight (e.g.
 			// tree.revision updated mid-download on project open): let it finish
@@ -1516,7 +1564,18 @@ func (w *workbench) launchProjectToolSync(runCtx context.Context, cancel context
 	}
 	ts.running = false
 	ts.cancelRun = nil
+	idleNow := ts.debounceTimer == nil
 	ts.mu.Unlock()
+	if idleNow && w.cx != nil && !w.disposedAtomic.Load() && tree.lsp != nil {
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() || tree.lsp == nil {
+				return
+			}
+			if tree.toolSync.isIdle() && tree.lsp.clearAutoSyncActive() {
+				tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
+	}
 }
 
 func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, seq uint64, snap projectToolSyncSnapshot, force bool) {
@@ -1560,10 +1619,55 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 	ts.mu.Unlock()
 
 	if len(plan.requests) == 0 {
+		if w.cx != nil && !w.disposedAtomic.Load() && tree.lsp != nil {
+			w.cx.Post(func() {
+				if w.disposed || w.cx.Disposed() || tree.lsp == nil {
+					return
+				}
+				if tree.toolSync.isIdle() && tree.lsp.clearAutoSyncActive() {
+					tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			})
+		}
 		if cb := w.autoToolSyncOnDone; cb != nil {
 			cb(projectToolSyncReport{ProjectRoot: snap.projectRoot, Languages: languages})
 		}
 		return
+	}
+
+	var (
+		attemptedLSPIDs []string
+		missingLSPIDs   []string
+	)
+	for _, planned := range plan.requests {
+		if planned.kind != toolKindLSP || planned.serverID == "" {
+			continue
+		}
+		attemptedLSPIDs = append(attemptedLSPIDs, planned.serverID)
+		if spec, ok := toolchain.LookupSpec(planned.req.ToolID); ok {
+			if pre := mgr.Resolve(spec, planned.req.ResolveOpts); !pre.Found {
+				missingLSPIDs = append(missingLSPIDs, planned.serverID)
+			}
+		}
+	}
+	if len(missingLSPIDs) > 0 && w.cx != nil && !w.disposedAtomic.Load() && tree.lsp != nil {
+		activeIDs := slices.Clone(missingLSPIDs)
+		w.cx.Post(func() {
+			if w.disposed || w.cx.Disposed() || tree.lsp == nil || !tree.trusted.Get() || !w.lspAutoInstallEnabled() {
+				return
+			}
+			changed := false
+			for _, sid := range activeIDs {
+				tree.lsp.autoSyncAttempted[sid] = true
+				if !tree.lsp.autoSyncActive[sid] {
+					tree.lsp.autoSyncActive[sid] = true
+					changed = true
+				}
+			}
+			if changed {
+				tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+			}
+		})
 	}
 
 	results := make([]toolchain.SyncToolResult, len(plan.requests))
@@ -1610,13 +1714,37 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 	wg.Wait()
 
 	if ctx.Err() != nil {
+		if len(attemptedLSPIDs) > 0 && w.cx != nil && !w.disposedAtomic.Load() && tree.lsp != nil {
+			clearIDs := slices.Clone(attemptedLSPIDs)
+			w.cx.Post(func() {
+				if w.disposed || w.cx.Disposed() || tree.lsp == nil {
+					return
+				}
+				changed := false
+				for _, sid := range clearIDs {
+					if tree.lsp.autoSyncActive[sid] {
+						delete(tree.lsp.autoSyncActive, sid)
+						changed = true
+					}
+				}
+				if tree.toolSync.isIdle() && tree.lsp.clearAutoSyncActive() {
+					changed = true
+				}
+				if changed {
+					tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			})
+		}
 		return
 	}
 
 	var changedLSP, changedDAP, changedJavaDebug bool
 	var installedLSPIDs []string
+	var failedLSPs map[string]string
+	var cooldownLSPIDs []string
 	for i, res := range results {
 		kind := plan.requests[i].kind
+		sid := plan.requests[i].serverID
 		switch res.Action {
 		case toolchain.SyncInstalled, toolchain.SyncUpgraded:
 			if kind == toolKindDebugger {
@@ -1626,18 +1754,29 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 				}
 			} else {
 				changedLSP = true
-				installedLSPIDs = append(installedLSPIDs, plan.requests[i].serverID)
+				installedLSPIDs = append(installedLSPIDs, sid)
 			}
-			if kind == toolKindLSP && tree.lsp != nil && plan.requests[i].serverID != "" {
-				tree.lsp.appendLog(plan.requests[i].serverID, fmt.Sprintf("auto-sync %s %s", res.Action, res.State.ActiveVersion))
+			if kind == toolKindLSP && tree.lsp != nil && sid != "" {
+				tree.lsp.appendLog(sid, fmt.Sprintf("auto-sync %s %s", res.Action, res.State.ActiveVersion))
 			}
 		case toolchain.SyncStaged:
-			if kind == toolKindLSP && tree.lsp != nil && plan.requests[i].serverID != "" {
-				tree.lsp.appendLog(plan.requests[i].serverID, fmt.Sprintf("staged update %s (will activate when session is idle)", res.State.PendingVersion))
+			if kind == toolKindLSP && tree.lsp != nil && sid != "" {
+				tree.lsp.appendLog(sid, fmt.Sprintf("staged update %s (will activate when session is idle)", res.State.PendingVersion))
 			}
 		case toolchain.SyncFailed:
-			if kind == toolKindLSP && tree.lsp != nil && plan.requests[i].serverID != "" && res.Err != nil {
-				tree.lsp.appendLog(plan.requests[i].serverID, "auto-sync deferred: "+sanitizeSyncLogMessage(res.Err.Error(), snap.managedToolsDir))
+			if kind == toolKindLSP && tree.lsp != nil && sid != "" && res.Err != nil {
+				sanitized := sanitizeSyncLogMessage(res.Err.Error(), snap.managedToolsDir)
+				tree.lsp.appendLog(sid, "auto-sync deferred: "+sanitized)
+				if !res.Resolution.Found && res.State.ActiveVersion == "" && !isAutoSyncNonUserError(res.Err) {
+					if failedLSPs == nil {
+						failedLSPs = make(map[string]string)
+					}
+					failedLSPs[sid] = sanitized
+				}
+			}
+		case toolchain.SyncSkippedCooldown:
+			if kind == toolKindLSP && sid != "" && !res.Resolution.Found {
+				cooldownLSPIDs = append(cooldownLSPIDs, sid)
 			}
 		}
 	}
@@ -1645,18 +1784,59 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 		w.refreshJavaDebugBundleCacheInBackground()
 	}
 
-	if (changedLSP || changedDAP) && w.cx != nil {
+	if (changedLSP || changedDAP || len(attemptedLSPIDs) > 0 || len(failedLSPs) > 0 || len(cooldownLSPIDs) > 0) && w.cx != nil {
 		w.cx.Post(func() {
 			if w.disposed || w.cx.Disposed() {
 				return
 			}
-			w.invalidateLanguageToolsCache()
-			if changedLSP && w.lspRevision != nil {
-				for _, sid := range installedLSPIDs {
-					if tree.lsp != nil && sid != "" {
-						delete(tree.lsp.promptedMissing, sid)
+			lspStatusChanged := false
+			if tree.lsp != nil {
+				for _, sid := range attemptedLSPIDs {
+					if tree.lsp.autoSyncActive[sid] {
+						delete(tree.lsp.autoSyncActive, sid)
+						lspStatusChanged = true
 					}
 				}
+				if tree.toolSync.isIdle() && tree.lsp.clearAutoSyncActive() {
+					lspStatusChanged = true
+				}
+				for _, sid := range installedLSPIDs {
+					if sid != "" {
+						delete(tree.lsp.promptedMissing, sid)
+						tree.lsp.clearAutoSyncFailure(sid, tree)
+						lspStatusChanged = true
+					}
+				}
+				for sid, errMsg := range failedLSPs {
+					if sid == "" {
+						continue
+					}
+					tree.lsp.autoSyncFailed[sid] = errMsg
+					lspStatusChanged = true
+					if w.project.Get() == tree && tree.trusted.Get() &&
+						!w.isMissingLSPIgnored(tree.root.Path, sid) &&
+						!tree.lsp.autoSyncFailNotified[sid] &&
+						w.projectHasTabUsingLSP(tree, sid) {
+						tree.lsp.autoSyncFailNotified[sid] = true
+						if spec, ok := w.lspSpecByID(sid); ok {
+							w.notifyAutoInstallLSPFailed(tree, spec, errMsg)
+						}
+					}
+				}
+				for _, sid := range cooldownLSPIDs {
+					if sid != "" && tree.lsp.autoSyncFailed[sid] == "" {
+						tree.lsp.autoSyncFailed[sid] = "automatic installation recently failed; retry when online"
+						lspStatusChanged = true
+					}
+				}
+				if lspStatusChanged {
+					tree.lsp.revision.Update(func(n uint64) uint64 { return n + 1 })
+				}
+			}
+			if changedLSP || changedDAP {
+				w.invalidateLanguageToolsCache()
+			}
+			if changedLSP && w.lspRevision != nil {
 				w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
 			}
 			if changedDAP && w.debuggerRevision != nil {
@@ -1672,6 +1852,14 @@ func (w *workbench) runProjectToolSync(ctx context.Context, tree *projectTree, s
 			Results:     results,
 		})
 	}
+}
+
+func isAutoSyncNonUserError(err error) bool {
+	return err == nil ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, toolchain.ErrPolicyCanceled) ||
+		errors.Is(err, lsp.ErrUntrustedProject) ||
+		errors.Is(err, toolchain.ErrVersionPinned)
 }
 
 var (
@@ -2254,17 +2442,20 @@ var nonAutoScanLanguages = map[string]bool{
 // openTabAutoSyncLanguages lists non-code markup/style/config languages that
 // ARE recognized when the user explicitly opens a file of that type in an editor tab.
 var openTabAutoSyncLanguages = map[string]bool{
-	"html":     true,
-	"css":      true,
-	"scss":     true,
-	"less":     true,
-	"sass":     true,
-	"json":     true,
-	"jsonc":    true,
-	"yaml":     true,
-	"toml":     true,
-	"xml":      true,
-	"markdown": true,
+	"html":             true,
+	"css":              true,
+	"scss":             true,
+	"less":             true,
+	"sass":             true,
+	"json":             true,
+	"jsonc":            true,
+	"yaml":             true,
+	"toml":             true,
+	"xml":              true,
+	"markdown":         true,
+	"mdx":              true,
+	"restructuredtext": true,
+	"dotenv":           true,
 }
 
 // manifestLanguagesForFilename maps well-known project manifest filenames to
@@ -2391,6 +2582,8 @@ func detectProjectLanguagesMarkersAndFingerprint(
 			lang = "go"
 		case "ocaml.interface":
 			lang = "ocaml"
+		case "mdx":
+			lang = "markdown"
 		}
 		langSet[lang] = struct{}{}
 	}
@@ -2409,12 +2602,14 @@ func detectProjectLanguagesMarkersAndFingerprint(
 		if isExcludedAutoSyncPath(projectRoot, p, managedToolsDir) {
 			continue
 		}
+		for _, dir := range ancestorDirsWithinRoot(projectRoot, p) {
+			markerDirSet[dir] = struct{}{}
+		}
 		base := filepath.Base(p)
 		if mLangs, isManifest := manifestLanguagesForFilename(base); isManifest {
 			for _, ml := range mLangs {
 				addLang(ml)
 			}
-			continue
 		}
 		if detected := ftSettings.Detect(base, ""); detected != "" {
 			ld := strings.ToLower(detected)

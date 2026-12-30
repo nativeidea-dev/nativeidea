@@ -242,6 +242,7 @@ type workbench struct {
 	activeRoutersMu                  sync.RWMutex
 	activeRouters                    map[*lsp.Router]struct{}
 	autoToolSyncForTest              bool
+	lspAutoInstallDisabled           atomic.Bool
 	livePolicyRecomputeHookForTest   func(policyGen uint64)
 	onJDTLSResolveForTest            func()
 	extraAllowedDownloadHostsForTest []string
@@ -847,6 +848,10 @@ func newWorkbenchWithOptions(cx *core.Scope, secondaryWindow bool) *workbench {
 			w.plugins.revision.Get()
 		}
 		w.bindWorkbenchActionKeys(cx)
+	})
+	w.lspAutoInstallDisabled.Store(!w.lspPreferences.GetUntracked().autoInstallEnabled())
+	cx.Effect(func() {
+		w.lspAutoInstallDisabled.Store(!w.lspPreferences.Get().autoInstallEnabled())
 	})
 	w.installWindowCloseHandlers()
 	cx.OnMemoryPressure(w.handleMemoryPressure)

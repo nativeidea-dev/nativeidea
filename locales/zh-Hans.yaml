@@ -4080,6 +4080,8 @@ lspMissingBody: "{language} 的代码洞察需要 {command}。是否立即安装
 lspMissingInstall: "安装"
 lspMissingLanguageServers: "语言服务器…"
 lspMissingDontShowAgain: "不再显示"
+lspAutoInstallRetry: "重试"
+settingsLanguageServersAutoInstall: "自动安装缺失的服务器"
 lspInstallStartedTitle: "正在安装 {name}"
 lspInstallStartedBody: "正在将 {name} 下载到 NativeIDEA 托管工具目录…"
 lspInstallSucceededTitle: "已安装 {name}"

@@ -4886,6 +4886,8 @@ const (
 	textLspMissingInstall
 	textLspMissingLanguageServers
 	textLspMissingDontShowAgain
+	textLspAutoInstallRetry
+	textSettingsLanguageServersAutoInstall
 	textLspStatusChipLabel
 	textLspStatusRestart
 	textLspLogEmpty
@@ -10656,6 +10658,8 @@ var keyOfText = [numTexts]string{
 	"lspMissingInstall",
 	"lspMissingLanguageServers",
 	"lspMissingDontShowAgain",
+	"lspAutoInstallRetry",
+	"settingsLanguageServersAutoInstall",
 	"lspStatusChipLabel",
 	"lspStatusRestart",
 	"lspLogEmpty",
@@ -16424,6 +16428,8 @@ All managed language servers are up to date.
 Install
 Language Servers…
 Don't show again
+Retry
+Auto-install missing servers
 Language Servers
 Restart
 No log output recorded for this server yet.
@@ -22192,6 +22198,8 @@ IDE 托管
 安装
 语言服务器…
 不再显示
+重试
+自动安装缺失的服务器
 语言服务器
 重启
 此服务器尚无日志输出。
@@ -76661,6 +76669,24 @@ func LspMissingDontShowAgain(cx *core.Scope) string { return textFor(cx, textLsp
 
 // LspMissingDontShowAgain is the package's LspMissingDontShowAgain in the language of msgs.
 func (msgs Messages) LspMissingDontShowAgain() string { return msgs.text(textLspMissingDontShowAgain) }
+
+// LspAutoInstallRetry says "Retry"
+// in the language the app shows under cx.
+func LspAutoInstallRetry(cx *core.Scope) string { return textFor(cx, textLspAutoInstallRetry) }
+
+// LspAutoInstallRetry is the package's LspAutoInstallRetry in the language of msgs.
+func (msgs Messages) LspAutoInstallRetry() string { return msgs.text(textLspAutoInstallRetry) }
+
+// SettingsLanguageServersAutoInstall says "Auto-install missing servers"
+// in the language the app shows under cx.
+func SettingsLanguageServersAutoInstall(cx *core.Scope) string {
+	return textFor(cx, textSettingsLanguageServersAutoInstall)
+}
+
+// SettingsLanguageServersAutoInstall is the package's SettingsLanguageServersAutoInstall in the language of msgs.
+func (msgs Messages) SettingsLanguageServersAutoInstall() string {
+	return msgs.text(textSettingsLanguageServersAutoInstall)
+}
 
 // LspInstallStartedTitle says "Installing {name}"
 // in the language the app shows under cx.
