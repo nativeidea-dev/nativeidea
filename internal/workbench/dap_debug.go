@@ -1727,10 +1727,11 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 		}
 
 		// Phase 2 (background goroutine, OFF NSGo engine thread): perform cold JDT.LS
-		// binary resolution without blocking UI callbacks!
+		// binary resolution and Lombok agent detection without blocking UI callbacks!
 		if w.onJDTLSResolveForTest != nil {
 			w.onJDTLSResolveForTest()
 		}
+		_ = w.refreshProjectLombokSync(ctx, tree)
 		plan := resolveLSPSelectionSnapshot(sRes.mgr, sRes.snap)
 		var jdtlsEntry *lsp.SelectionEntry
 		for i := range plan.Candidates {

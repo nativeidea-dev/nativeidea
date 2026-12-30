@@ -34,6 +34,17 @@ func isGradleBuildFile(path string) bool {
 	}
 }
 
+func isJavaLombokBuildFile(path string) bool {
+	if isMavenBuildFile(path) || isGradleBuildFile(path) {
+		return true
+	}
+	if path == "" {
+		return false
+	}
+	baseName := strings.ToLower(filepath.Base(filepath.Clean(path)))
+	return strings.HasSuffix(baseName, ".versions.toml")
+}
+
 func (w *workbench) noteBuildFileChanged(tree *projectTree, path string) {
 	if tree == nil {
 		return

@@ -55,6 +55,7 @@ func (w *workbench) reloadGradleProject(tree *projectTree) {
 	state.loading.Set(true)
 	state.reloadPending.Set(false)
 	state.errorText.Set("")
+	w.invalidateProjectLombok(tree)
 	go func() {
 		model, err := tree.root.InspectGradleProject()
 		w.cx.Post(func() {

@@ -286,9 +286,11 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 			initialManagedVer = entry.Resolution.Version
 		}
 		var bundlePaths []string
+		var lombokJarPath string
 		var beforeStart func(context.Context) error
 		if serverID == "jdtls" {
 			bundlePaths = jdtlsBundlePaths(spec.InitOptions)
+			lombokJarPath = lsp.JDTLSLombokAgentPath(d.custom.Args)
 			// P2-2: Share project-level old-JDT.LS teardown wait across ALL
 			// start paths (watchLSP, lsp_editor, dap_debug) so editing Main.java
 			// during a slow shutdown can NEVER overlap a second JDT.LS process.
@@ -324,6 +326,11 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 				}
 				for _, bp := range bundlePaths {
 					if bv, rel := mgr.AcquireForPath("java-debug", bp); bv != "" {
+						releases = append(releases, rel)
+					}
+				}
+				if lombokJarPath != "" {
+					if lv, rel := mgr.AcquireForPath("lombok", lombokJarPath); lv != "" {
 						releases = append(releases, rel)
 					}
 				}
@@ -367,13 +374,13 @@ func (w *workbench) reconcileLSPSessionsWithKeys(tree *projectTree, plan lsp.Sel
 						go w.handleManagedToolStartFailure(toolID, activeVer, false)
 					}
 					if id == "jdtls" {
-						w.tryActivatePendingToolsAsync(toolID, "java-debug")
+						w.tryActivatePendingToolsAsync(toolID, "java-debug", "lombok")
 					} else {
 						w.tryActivatePendingToolsAsync(toolID)
 					}
 				case lsp.StateStopped, lsp.StateIdle:
 					if id == "jdtls" {
-						w.tryActivatePendingToolsAsync(toolID, "java-debug")
+						w.tryActivatePendingToolsAsync(toolID, "java-debug", "lombok")
 					} else {
 						w.tryActivatePendingToolsAsync(toolID)
 					}

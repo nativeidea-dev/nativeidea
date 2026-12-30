@@ -346,12 +346,24 @@ func (w *workbench) lspSessionCustomizationFor(tree *projectTree, spec lsp.Serve
 			},
 		}
 		configSection := map[string]any{}
+		jdtLS := map[string]any{}
 		if javaHome != "" {
 			out.Env = append(out.Env, "JAVA_HOME="+javaHome)
-			javaCfg["jdt"] = map[string]any{"ls": map[string]any{"java": map[string]any{"home": javaHome}}}
+			jdtLS["java"] = map[string]any{"home": javaHome}
 			configSection["runtimes"] = []map[string]any{
 				{"name": "ProjectJDK", "path": javaHome, "default": true},
 			}
+		}
+		if spec.ID == "jdtls" && tree.trusted != nil && tree.trusted.GetUntracked() && (tree.lsp == nil || tree.lsp.trusted.Load()) {
+			if lombokState := w.cachedProjectLombokState(tree); lombokState.Injected && lombokState.JARPath != "" {
+				if !lsp.HasLombokJavaAgentArg(out.Args) {
+					out.Args = lsp.InjectJDTLSLombokArg(out.Args, lombokState.JARPath)
+				}
+				jdtLS["lombokSupport"] = map[string]any{"enabled": true}
+			}
+		}
+		if len(jdtLS) > 0 {
+			javaCfg["jdt"] = map[string]any{"ls": jdtLS}
 		}
 		if len(javaPrefs.AttachedSources) > 0 {
 			javaCfg["project"] = map[string]any{

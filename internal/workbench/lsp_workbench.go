@@ -670,16 +670,34 @@ func (p *projectLSP) logs(serverID string) []string {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	wbLogs := slices.Clone(p.logsByServer[serverID])
+	p.mu.Unlock()
+
+	var sessionLogs []string
 	for _, s := range p.router.Sessions() {
 		if s.Spec().ID == serverID {
-			if sessionLogs := s.Logs(); len(sessionLogs) > 0 {
-				return sessionLogs
-			}
+			sessionLogs = s.Logs()
+			break
 		}
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return slices.Clone(p.logsByServer[serverID])
+	if len(sessionLogs) == 0 {
+		return wbLogs
+	}
+	if len(wbLogs) == 0 {
+		return sessionLogs
+	}
+	out := make([]string, 0, len(wbLogs)+len(sessionLogs))
+	out = append(out, wbLogs...)
+	for _, line := range sessionLogs {
+		if !slices.Contains(wbLogs, line) {
+			out = append(out, line)
+		}
+	}
+	if len(out) > 200 {
+		out = out[len(out)-200:]
+	}
+	return out
 }
 
 func (w *workbench) workbenchContext() context.Context {
@@ -1061,6 +1079,7 @@ type lspSelectionSnapshot struct {
 	globalPrimary    map[string]string
 	projectOverrides map[string]lsp.ServerConfig
 	globalOverrides  map[string]lsp.ServerConfig
+	lombokJAR        string
 	mgrStateVersion  uint64
 }
 
@@ -1102,12 +1121,13 @@ func (s lspSelectionSnapshot) explicitCustomPath(serverID string) string {
 func (s lspSelectionSnapshot) jdtlsFingerprint() string {
 	po, pok := s.projectOverrides["jdtls"]
 	goCfg, gok := s.globalOverrides["jdtls"]
-	return fmt.Sprintf("%s|%s|%s|%s|%s",
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s",
 		s.projectRoot,
 		s.projectPrimary["java"],
 		s.globalPrimary["java"],
 		formatServerCfgFingerprint(po, pok),
 		formatServerCfgFingerprint(goCfg, gok),
+		s.lombokJAR,
 	)
 }
 
@@ -1124,6 +1144,12 @@ func (w *workbench) captureLSPSelectionSnapshot(tree *projectTree, languageID, r
 	projectPrimary := maps.Clone(project.PrimaryByLang)
 	projectOverrides := cloneLSPServerConfigMap(project.Overrides)
 	projectPrimary, projectOverrides = w.applyLanguageSettingsToLSPSelection(root, languageID, projectPrimary, projectOverrides)
+	var lombokJAR string
+	if tree != nil && tree.trusted != nil && tree.trusted.GetUntracked() {
+		if st := w.cachedProjectLombokState(tree); st.Injected {
+			lombokJAR = st.JARPath
+		}
+	}
 	return lspSelectionSnapshot{
 		languageID:       languageID,
 		filePath:         relPath,
@@ -1134,6 +1160,7 @@ func (w *workbench) captureLSPSelectionSnapshot(tree *projectTree, languageID, r
 		globalPrimary:    maps.Clone(global.PrimaryByLang),
 		projectOverrides: projectOverrides,
 		globalOverrides:  cloneLSPServerConfigMap(global.Overrides),
+		lombokJAR:        lombokJAR,
 		mgrStateVersion:  mgr.StateVersion(),
 	}
 }
@@ -1264,6 +1291,7 @@ func (w *workbench) watchLSP(cx *core.Scope, tree *projectTree) {
 		trusted := tree.trusted.Get()
 		tree.lsp.setTrusted(trusted)
 		tree.lsp.setPythonConfig(w.pythonLSPConfig(tree))
+		_ = w.cachedProjectLombokState(tree)
 		allTabs := w.projectTreeBuffers(tree)
 
 		if !trusted {

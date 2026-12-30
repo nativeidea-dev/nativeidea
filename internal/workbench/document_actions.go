@@ -265,6 +265,7 @@ func (w *workbench) writeDocument(b *buffer, asCopy, automatic bool, done func(b
 				b.dirty.Set(b.text != next.Text)
 				if tree != nil && tree.remote == nil && b.virtualDoc == nil && w.project.Get() == tree {
 					w.checkJSDependenciesChanged(tree, next.Path)
+					w.checkJavaLombokBuildFileChanged(tree, next.Path)
 					switch strings.ToLower(filepath.Ext(next.Path)) {
 					case ".css", ".scss", ".sass", ".less", ".vue", ".svelte", ".html", ".tsx", ".jsx", ".ts", ".js":
 						w.refreshProjectCSSVars(tree)

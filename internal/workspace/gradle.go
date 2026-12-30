@@ -252,6 +252,12 @@ func ResolveGradleExecutable(environment []string) string {
 	return LookupInPATH(EffectivePATH(os.Getenv("PATH")), names...)
 }
 
+// ResolveEffectiveGradleUserHome returns the effective Gradle user home directory
+// respecting IDE settings, GRADLE_USER_HOME, and the default ~/.gradle location.
+func ResolveEffectiveGradleUserHome(projectRoot string, settings GradleExecutionSettings) string {
+	return gradleUserHome(settings, nil, projectRoot)
+}
+
 func gradleUserHome(settings GradleExecutionSettings, environment []string, workingDirectory string) string {
 	configured := settings.UserHome
 	for _, entry := range environment {
