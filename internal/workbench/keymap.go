@@ -241,6 +241,32 @@ func (w *workbench) hasMultiStrokePrefix(binding string) bool {
 	return false
 }
 
+// hasMappedShortcut reports whether any non-multi-stroke workbench action in
+// the active keymap is bound to binding.
+func (w *workbench) hasMappedShortcut(binding string) bool {
+	macOS := w.cx.Env().OS() == core.OSMacOS
+	target := keymapBindingLabel(binding, macOS)
+	if target == "" {
+		return false
+	}
+	settings := w.keymap.Get()
+	customProfiles := w.customKeymapProfilesFor(settings)
+	for _, a := range w.actions {
+		if a.mouseSelection {
+			continue
+		}
+		for _, key := range a.shortcutsWithProfiles(settings, customProfiles, macOS) {
+			if isMouseKeymapBinding(key) || strings.Contains(key, " ") {
+				continue
+			}
+			if keymapBindingLabel(key, macOS) == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // runEditorMappedShortcut dispatches a chord (such as mod+shift+k) that the
 // underlying text editor hardcodes, routing it strictly through the active
 // keymap profile and overrides instead of falling through to the hardcoded edit

@@ -135,7 +135,7 @@ func (w *workbench) toggleCommitAmend(tree *projectTree, enabled bool, ref *core
 	}()
 }
 
-func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, ref *core.Ref, allowAmendDropdown bool) core.Node {
+func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, ref *core.Ref, frameless bool) core.Node {
 	tr, g := locales.For(cx), tree.git
 	path := tree.root.Path
 	state := func() commitPreferences { return w.commitPreferences.Get() }
@@ -149,56 +149,53 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 		OnChange: func(on bool) { w.toggleCommitAmend(tree, on, ref) },
 	}
 
-	var amendDropdown core.Node
-	if allowAmendDropdown {
-		dropdownBtn := iconButton(cx, "commit.amend-options", tr.GitCommitChooseAmend, icons.ChevronDown, 22, nil)
-		dropdownBtn.Disabled = g.busy.Get
-		amendDropdown = popupButton(dropdownBtn, func() []desktop.MenuItem {
-			lastLabel := tr.GitCommitAmendLast()
-			if commits := g.commitRecentLog.Get(); len(commits) > 0 && commits[0].Subject != "" {
-				lastLabel += " — " + commits[0].Subject
-			}
-			items := []desktop.MenuItem{
-				{
-					Label:     lastLabel,
-					Checkable: true,
-					Checked:   g.commitAmend.Get(),
-					OnSelect:  func() { w.toggleCommitAmend(tree, true, ref) },
+	dropdownBtn := iconButton(cx, "commit.amend-options", tr.GitCommitChooseAmend, icons.ChevronDown, 22, nil)
+	dropdownBtn.Disabled = g.busy.Get
+	amendDropdown := popupButton(dropdownBtn, func() []desktop.MenuItem {
+		lastLabel := tr.GitCommitAmendLast()
+		if commits := g.commitRecentLog.Get(); len(commits) > 0 && commits[0].Subject != "" {
+			lastLabel += " — " + commits[0].Subject
+		}
+		items := []desktop.MenuItem{
+			{
+				Label:     lastLabel,
+				Checkable: true,
+				Checked:   g.commitAmend.Get(),
+				OnSelect:  func() { w.toggleCommitAmend(tree, true, ref) },
+			},
+			{Separator: true},
+			{
+				Label:     tr.SettingsGitSignOff(),
+				Checkable: true,
+				Checked:   w.gitCommitSignOff(tree),
+				OnSelect: func() {
+					g.commitSignOff.Set(gitPreference[bool]{Value: !w.gitCommitSignOff(tree), Set: true})
 				},
-				{Separator: true},
-				{
-					Label:     tr.SettingsGitSignOff(),
-					Checkable: true,
-					Checked:   w.gitCommitSignOff(tree),
-					OnSelect: func() {
-						g.commitSignOff.Set(gitPreference[bool]{Value: !w.gitCommitSignOff(tree), Set: true})
-					},
+			},
+			{
+				Label:     tr.CommitSignCommit(),
+				Checkable: true,
+				Checked:   w.gitCommitSign(tree),
+				OnSelect: func() {
+					g.commitSignCommit.Set(gitPreference[bool]{Value: !w.gitCommitSign(tree), Set: true})
 				},
-				{
-					Label:     tr.CommitSignCommit(),
-					Checkable: true,
-					Checked:   w.gitCommitSign(tree),
-					OnSelect: func() {
-						g.commitSignCommit.Set(gitPreference[bool]{Value: !w.gitCommitSign(tree), Set: true})
-					},
+			},
+			{
+				Label:     tr.GitCommitRunHooks(),
+				Checkable: true,
+				Checked:   g.commitRunHooks.Get(),
+				OnSelect: func() {
+					g.commitRunHooks.Set(!g.commitRunHooks.Get())
 				},
-				{
-					Label:     tr.GitCommitRunHooks(),
-					Checkable: true,
-					Checked:   g.commitRunHooks.Get(),
-					OnSelect: func() {
-						g.commitRunHooks.Set(!g.commitRunHooks.Get())
-					},
-				},
-				{Separator: true},
-				{
-					Label:    tr.GitRunCommitChecks(),
-					OnSelect: func() { w.gitCommit(tree, gitCommitChecksOnly) },
-				},
-			}
-			return items
-		})
-	}
+			},
+			{Separator: true},
+			{
+				Label:    tr.GitRunCommitChecks(),
+				OnSelect: func() { w.gitCommit(tree, gitCommitChecksOnly) },
+			},
+		}
+		return items
+	})
 
 	historyOpen := core.NewSignal(cx, false)
 	historyItems := core.NewMemoFunc(cx, func() []string { return w.commitMessageHistoryItems(g) }, slices.Equal)
@@ -288,11 +285,15 @@ func (w *workbench) commitMessageHeaderBar(cx *core.Scope, tree *projectTree, re
 		}
 	})
 
+	barPadding := core.Edges{Top: 2, Right: 6, Bottom: 2, Left: 12}
+	if !frameless {
+		barPadding = core.Edges{Top: 2, Bottom: 2}
+	}
 	return core.View{
 		TestID: "commit.message.bar",
 		Role:   core.RoleToolbar,
 		Label:  tr.CommitMessage(),
-		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: core.Edges{Top: 2, Right: 6, Bottom: 2, Left: 12}, Gap: 4, FlexShrink: core.NoShrink}),
+		Style:  row.Merge(core.Style{MinHeight: core.Pt(30), Padding: barPadding, Gap: 4, FlexShrink: core.NoShrink}),
 		Children: []core.Node{
 			amendCheck,
 			amendDropdown,
@@ -338,18 +339,39 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 	}
 	var selection core.TextRange
 	var composing bool
-	focused := core.NewSignal(cx, false)
-	cx.Effect(func() {
-		if focused.Get() {
-			submit := func(operation gitCommitOperation) {
-				if !composing {
-					w.gitCommit(tree, operation)
-				}
-			}
-			cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, func() { submit(gitCommitLocal) })
-			cx.OnKeyWith("mod+alt+enter", core.KeyOptions{When: core.KeyAlways}, func() { submit(gitCommitAndPush) })
-		}
+	cx.Cleanup(func() {
+		composing = false
+		clearCommitComposition(g, ref)
 	})
+	onBlur := func() {
+		composing = false
+		clearCommitComposition(g, ref)
+	}
+	onComposition := func(event core.Composition) {
+		composing = event.Composing
+		g.commitMessageComposing = event.Composing
+		if !event.Composing && g.commitPendingSubmit {
+			op := g.commitPendingOp
+			expectedDialog := g.commitPendingDialog
+			expectedModal := !frameless
+			g.commitPendingSubmit = false
+			g.commitPendingDialog = ""
+			g.commitPendingRef = nil
+			w.cx.Post(func() {
+				if w.project.Get() != tree || w.closing.Get() || w.confirming || w.openDialog.Get() != expectedDialog {
+					return
+				}
+				if expectedModal {
+					if w.openDialog.Get() != gitCommitDialogID || w.commitDialog == nil || w.commitDialog.tree != tree {
+						return
+					}
+				} else if w.openDialog.Get() != "" || !tree.docks.visible(commitPaneID) || tree.git.commitTab.Get() != gitChangesTab {
+					return
+				}
+				w.gitCommit(tree, op)
+			})
+		}
+	}
 	reflow := func(before, after string) (string, core.TextRange, bool) {
 		prefs := state()
 		if !prefs.enabled(path, commitLimitBody) || !prefs.enabled(path, commitWrapAtMargin) {
@@ -407,13 +429,10 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 					CaretColor:       colors.Accent(),
 				}
 			},
-			OnSelectionChange: func(value core.TextRange) { selection = value },
-			OnFocus:           func() { focused.Set(true) },
-			OnBlur:            func() { focused.Set(false); composing = false },
-			OnCompositionChange: func(event core.Composition) {
-				composing = event.Composing
-			},
-			OnChange: onChange,
+			OnSelectionChange:   func(value core.TextRange) { selection = value },
+			OnBlur:              onBlur,
+			OnCompositionChange: onComposition,
+			OnChange:            onChange,
 		}
 	} else {
 		field = ui.Input{Ref: ref, TestID: "commit.message", LabelFunc: tr.CommitMessage, PlaceholderFunc: tr.CommitMessage,
@@ -427,13 +446,10 @@ func (w *workbench) commitMessageField(cx *core.Scope, tree *projectTree, ref *c
 					SelectionColor: commitMessageSelectionColor(cx),
 				}
 			},
-			OnSelectionChange: func(value core.TextRange) { selection = value },
-			OnFocus:           func() { focused.Set(true) },
-			OnBlur:            func() { focused.Set(false); composing = false },
-			OnCompositionChange: func(event core.Composition) {
-				composing = event.Composing
-			},
-			OnChange: onChange,
+			OnSelectionChange:   func(value core.TextRange) { selection = value },
+			OnBlur:              onBlur,
+			OnCompositionChange: onComposition,
+			OnChange:            onChange,
 		}
 	}
 	margin := func() int {

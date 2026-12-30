@@ -152,6 +152,18 @@ func (w *workbench) commitView(cx *core.Scope, tree *projectTree) core.Node {
 			a.keyWhen = core.KeyAlways
 			w.bindActionKeys(cx, a)
 		}
+		if g.commitTab.Get() == gitChangesTab {
+			cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, func() {
+				if w.openDialog.Get() == "" {
+					w.submitCommitFromShortcut(tree, &g.messageRef, gitCommitLocal)
+				}
+			})
+			cx.OnKeyWith("mod+alt+enter", core.KeyOptions{When: core.KeyAlways}, func() {
+				if w.openDialog.Get() == "" {
+					w.submitCommitFromShortcut(tree, &g.messageRef, gitCommitAndPush)
+				}
+			})
+		}
 	})
 	return core.View{TestID: "commit-tool-window", Role: core.RoleRegion, Label: tr.Commit(), Style: fill.Merge(core.Style{Overflow: core.Hidden}),
 		OnFocusIn: func() { focused.Set(true) }, OnFocusOut: func() { focused.Set(false) },
@@ -393,6 +405,10 @@ func (w *workbench) commitChangesView(cx *core.Scope, tree *projectTree) core.No
 }
 
 func (w *workbench) commitButton(cx *core.Scope, tree *projectTree) ui.Button {
+	return w.commitButtonSized(cx, tree, ui.SizeSmall, 52)
+}
+
+func (w *workbench) commitButtonSized(cx *core.Scope, tree *projectTree, size ui.Size, minWidth core.Points) ui.Button {
 	tr, g := locales.For(cx), tree.git
 	return ui.Button{TestID: "commit.apply", TextFunc: func() string {
 		if feedback := w.currentCommitFeedback(tree); feedback != nil && feedback.review.HasProblems() {
@@ -402,19 +418,23 @@ func (w *workbench) commitButton(cx *core.Scope, tree *projectTree) ui.Button {
 			return tr.GitCommitAmendButton()
 		}
 		return tr.Commit()
-	}, Variant: ui.ButtonPrimary, Size: ui.SizeSmall, Disabled: g.busy.Get,
-		Style:   core.Style{CornerRadius: 4, MinWidth: core.Pt(52), FlexShrink: core.NoShrink},
-		OnPress: func() { w.gitCommit(tree, gitCommitLocal) }}
+	}, Variant: ui.ButtonPrimary, Size: size, Disabled: g.busy.Get,
+		Style:   core.Style{CornerRadius: 4, MinWidth: core.Pt(minWidth), FlexShrink: core.NoShrink},
+		OnPress: func() { w.submitCommitFromShortcut(tree, w.activeCommitMessageRef(tree), gitCommitLocal) }}
 }
 
 func (w *workbench) commitPushButton(cx *core.Scope, tree *projectTree) ui.Button {
+	return w.commitPushButtonSized(cx, tree, ui.SizeSmall, 0)
+}
+
+func (w *workbench) commitPushButtonSized(cx *core.Scope, tree *projectTree, size ui.Size, minWidth core.Points) ui.Button {
 	tr, g := locales.For(cx), tree.git
 	return ui.Button{TestID: "commit.push", TextFunc: func() string {
 		if g.commitAmend.Get() {
 			return tr.GitCommitAmendAndPush()
 		}
 		return tr.GitCommitAndPush()
-	}, Variant: ui.ButtonOutline, Size: ui.SizeSmall,
-		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(0), FlexShrink: core.Shrink(1)}, Disabled: g.busy.Get,
-		OnPress: func() { w.gitCommit(tree, gitCommitAndPush) }}
+	}, Variant: ui.ButtonOutline, Size: size,
+		Style: core.Style{CornerRadius: 4, MinWidth: core.Pt(minWidth), FlexShrink: core.Shrink(1)}, Disabled: g.busy.Get,
+		OnPress: func() { w.submitCommitFromShortcut(tree, w.activeCommitMessageRef(tree), gitCommitAndPush) }}
 }

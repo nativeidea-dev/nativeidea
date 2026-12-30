@@ -100,6 +100,11 @@ type projectGit struct {
 	commitSignOff               *core.Signal[gitPreference[bool]]
 	commitSignCommit            *core.Signal[gitPreference[bool]]
 	savingCommit                bool
+	commitMessageComposing      bool
+	commitPendingSubmit         bool
+	commitPendingOp             gitCommitOperation
+	commitPendingDialog         string
+	commitPendingRef            *core.Ref
 
 	messageRef        core.Ref
 	dialogMessageRef  core.Ref
@@ -259,7 +264,7 @@ func (w *workbench) gitActions(projectRequired func(locales.Messages) string) ac
 				return ""
 			}, run: w.toggleCommit},
 		{id: gitCommitID, label: locales.Messages.CommitAction, menu: locales.Messages.Git, shortcut: "mod+k", keyWhen: core.KeyAlways,
-			reason: projectRequired, run: w.showCommit},
+			reason: w.gitCommitReason, run: w.showCommit},
 		{id: gitRunCommitChecksID, label: locales.Messages.GitRunCommitChecks, menu: locales.Messages.Git,
 			reason: w.gitWriteReason, run: func() {
 				w.gitCommit(w.project.Get(), gitCommitChecksOnly)
@@ -349,8 +354,100 @@ func (w *workbench) toggleGit() {
 	w.showGitTab(tree, tab)
 }
 
+func (w *workbench) gitCommitReason(tr locales.Messages) string {
+	tree := w.project.Get()
+	if tree == nil {
+		return tr.RequiresProject()
+	}
+	if !w.gitIntegrationEnabled() {
+		return tr.NoGitRepository()
+	}
+	if tree.git.head.Get() == nil && len(tree.git.roots.Get()) == 0 && !projectHasGitEntry(tree) {
+		return tr.NoGitRepository()
+	}
+	return ""
+}
+
+func isRefFocused(cx *core.Scope, ref *core.Ref) bool {
+	if ref == nil {
+		return false
+	}
+	f := core.FocusedRef(cx)
+	return f != nil && *f == *ref
+}
+
+func clearCommitComposition(g *projectGit, ref *core.Ref) {
+	if g == nil {
+		return
+	}
+	if ref != nil && g.commitPendingRef != nil && g.commitPendingRef != ref {
+		return
+	}
+	g.commitMessageComposing = false
+	g.commitPendingSubmit = false
+	g.commitPendingDialog = ""
+	g.commitPendingRef = nil
+}
+
+func (w *workbench) activeCommitMessageRef(tree *projectTree) *core.Ref {
+	if tree == nil {
+		return nil
+	}
+	if w.openDialog.Get() == gitCommitDialogID {
+		return &tree.git.dialogMessageRef
+	}
+	return &tree.git.messageRef
+}
+
+func (w *workbench) focusCommitMessage(tree *projectTree, ref *core.Ref) {
+	if tree == nil || ref == nil || w.project.Get() != tree {
+		return
+	}
+	expectedDialog := w.openDialog.Get()
+	ref.Focus()
+	if !isRefFocused(w.cx, ref) {
+		w.cx.Post(func() {
+			if w.project.Get() != tree || w.openDialog.Get() != expectedDialog {
+				return
+			}
+			if expectedDialog == "" && (!tree.docks.visible(commitPaneID) || tree.git.commitTab.Get() != gitChangesTab) {
+				return
+			}
+			if expectedDialog == gitCommitDialogID && (w.commitDialog == nil || w.commitDialog.tree != tree) {
+				return
+			}
+			ref.Focus()
+		})
+	}
+}
+
+func (w *workbench) submitCommitFromShortcut(tree *projectTree, ref *core.Ref, operation gitCommitOperation) {
+	if tree == nil || w.project.Get() != tree {
+		return
+	}
+	g := tree.git
+	if g.busy.Get() || g.savingCommit {
+		return
+	}
+	if g.commitMessageComposing && ref != nil {
+		g.commitPendingSubmit = true
+		g.commitPendingOp = operation
+		g.commitPendingDialog = w.openDialog.Get()
+		g.commitPendingRef = ref
+		ref.CommitComposition()
+		return
+	}
+	g.commitPendingSubmit = false
+	g.commitPendingDialog = ""
+	g.commitPendingRef = nil
+	w.gitCommit(tree, operation)
+}
+
 func (w *workbench) showCommit() {
 	tree := w.project.Get()
+	if tree == nil || w.gitCommitReason(locales.For(w.cx)) != "" {
+		return
+	}
 	w.refreshGit(tree)
 	if !w.nonModalCommit(tree) {
 		w.openGitCommitDialog(tree)
@@ -358,7 +455,7 @@ func (w *workbench) showCommit() {
 	}
 	tree.docks.show(commitPaneID)
 	tree.git.commitTab.Set(gitChangesTab)
-	w.focusDock(tree, commitPaneID, tree.git.messageRef.Focus)
+	w.focusDock(tree, commitPaneID, func() { w.focusCommitMessage(tree, &tree.git.messageRef) })
 }
 
 func (w *workbench) toggleCommit() {

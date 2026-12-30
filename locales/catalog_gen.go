@@ -184,8 +184,6 @@ var Parameters = map[string][]string{
 	"GitDuplicateRemote":                            {"name"},
 	"GitPullTo":                                     {"branch"},
 	"GitPulled":                                     {"remote", "branch"},
-	"GitUpdateFrom":                                 {"branch", "upstream"},
-	"GitUpdateFromIncoming":                         {"branch", "upstream", "count"},
 	"GitForcePushPrompt":                            {"target"},
 	"GitPushed":                                     {"target"},
 	"GitPushReviewTarget":                           {"branch", "target"},
@@ -815,8 +813,6 @@ type Translation struct {
 	GitDuplicateRemote                            func(name string) string
 	GitPullTo                                     func(branch string) string
 	GitPulled                                     func(remote string, branch string) string
-	GitUpdateFrom                                 func(branch string, upstream string) string
-	GitUpdateFromIncoming                         func(branch string, upstream string, count string) string
 	GitForcePushPrompt                            func(target string) string
 	GitPushed                                     func(target string) string
 	GitPushReviewTarget                           func(branch string, target string) string
@@ -2146,11 +2142,9 @@ const (
 	textGitUpdateProject
 	textGitUpdateProjectTitle
 	textGitUpdateType
-	textGitUpdateTypeLabel
 	textGitUpdateNoUpstream
 	textGitUpdateMerge
 	textGitUpdateRebase
-	textGitUpdateStash
 	textGitUpdateDontShow
 	textGitUpdated
 	textGitPush
@@ -7928,11 +7922,9 @@ var keyOfText = [numTexts]string{
 	"gitUpdateProject",
 	"gitUpdateProjectTitle",
 	"gitUpdateType",
-	"gitUpdateTypeLabel",
 	"gitUpdateNoUpstream",
 	"gitUpdateMerge",
 	"gitUpdateRebase",
-	"gitUpdateStash",
 	"gitUpdateDontShow",
 	"gitUpdated",
 	"gitPush",
@@ -13708,11 +13700,9 @@ Options
 Update Project…
 Update Project
 Update type
-Update type:
 The current branch has no tracked branch.
-Merge incoming changes into the current branch
+Merge the incoming changes into the current branch
 Rebase the current branch on top of incoming changes
-Uncommitted changes are stashed before the update and restored afterwards.
 Don't show again
 Project updated
 Push…
@@ -19488,11 +19478,9 @@ URL
 更新项目…
 更新项目
 更新类型
-更新类型：
 当前分支没有跟踪分支。
-将传入的更改合并到当前分支
-将当前分支变基到传入的更改之上
-更新前会搁置未提交的更改，并在之后恢复。
+将传入更改合并到当前分支
+在传入更改上变基当前分支
 不再显示
 项目已更新
 推送…
@@ -19528,7 +19516,7 @@ URL
 丢弃在暂存差异中所做的编辑吗？
 文本文件支持三侧暂存。
 调整暂存窗格大小
-重置为远程分支
+重置到远程分支
 重置 HEAD…
 将当前分支重置到此处…
 Git 重置
@@ -24636,8 +24624,6 @@ func init() {
 		i18n.MessageSpec{Key: "gitDuplicateRemote", Params: []i18n.Param{{Name: "name", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitPullTo", Params: []i18n.Param{{Name: "branch", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitPulled", Params: []i18n.Param{{Name: "remote", Kind: i18n.ParamString}, {Name: "branch", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "gitUpdateFrom", Params: []i18n.Param{{Name: "branch", Kind: i18n.ParamString}, {Name: "upstream", Kind: i18n.ParamString}}},
-		i18n.MessageSpec{Key: "gitUpdateFromIncoming", Params: []i18n.Param{{Name: "branch", Kind: i18n.ParamString}, {Name: "upstream", Kind: i18n.ParamString}, {Name: "count", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitForcePushPrompt", Params: []i18n.Param{{Name: "target", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitPushed", Params: []i18n.Param{{Name: "target", Kind: i18n.ParamString}}},
 		i18n.MessageSpec{Key: "gitPushReviewTarget", Params: []i18n.Param{{Name: "branch", Kind: i18n.ParamString}, {Name: "target", Kind: i18n.ParamString}}},
@@ -25541,12 +25527,6 @@ func Supply(lang string, t Translation) {
 	}
 	if t.GitPulled != nil {
 		s.GitPulled = t.GitPulled
-	}
-	if t.GitUpdateFrom != nil {
-		s.GitUpdateFrom = t.GitUpdateFrom
-	}
-	if t.GitUpdateFromIncoming != nil {
-		s.GitUpdateFromIncoming = t.GitUpdateFromIncoming
 	}
 	if t.GitForcePushPrompt != nil {
 		s.GitForcePushPrompt = t.GitForcePushPrompt
@@ -38662,103 +38642,6 @@ func GitUpdateType(cx *core.Scope) string { return textFor(cx, textGitUpdateType
 // GitUpdateType is the package's GitUpdateType in the language of msgs.
 func (msgs Messages) GitUpdateType() string { return msgs.text(textGitUpdateType) }
 
-// GitUpdateTypeLabel says "Update type:"
-// in the language the app shows under cx.
-func GitUpdateTypeLabel(cx *core.Scope) string { return textFor(cx, textGitUpdateTypeLabel) }
-
-// GitUpdateTypeLabel is the package's GitUpdateTypeLabel in the language of msgs.
-func (msgs Messages) GitUpdateTypeLabel() string { return msgs.text(textGitUpdateTypeLabel) }
-
-// GitUpdateFrom says "Update {branch} from {upstream}"
-// in the language the app shows under cx.
-func GitUpdateFrom(cx *core.Scope, branch string, upstream string) string {
-	return For(cx).GitUpdateFrom(branch, upstream)
-}
-
-// GitUpdateFrom is the package's GitUpdateFrom in the language of msgs.
-func (msgs Messages) GitUpdateFrom(branch string, upstream string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.GitUpdateFrom(branch, upstream))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "gitUpdateFrom", branch, upstream); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].GitUpdateFrom; f != nil {
-					return f(branch, upstream)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "gitUpdateFrom", branch, upstream); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].GitUpdateFrom; f != nil {
-					return f(branch, upstream)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "Update " + msgs.arg(branch) + " from " + msgs.arg(upstream)
-		case "zh-Hans":
-			return "从 " + upstream + " 更新 " + branch
-		}
-	}
-}
-
-// GitUpdateFromIncoming says "Update {branch} from {upstream} ({count} incoming)"
-// in the language the app shows under cx.
-func GitUpdateFromIncoming(cx *core.Scope, branch string, upstream string, count string) string {
-	return For(cx).GitUpdateFromIncoming(branch, upstream, count)
-}
-
-// GitUpdateFromIncoming is the package's GitUpdateFromIncoming in the language of msgs.
-func (msgs Messages) GitUpdateFromIncoming(branch string, upstream string, count string) string {
-	if i18n.IsPseudo(msgs.lang) {
-		return i18n.Pseudo(msgs.lang, Messages{lang: Source, mark: true}.GitUpdateFromIncoming(branch, upstream, count))
-	}
-	s := supplied.Load()
-	for lang := msgs.lang; ; lang = i18n.Parent(lang) {
-		if lang != "" {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(lang, msgs.hc, "gitUpdateFromIncoming", branch, upstream, count); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[lang].GitUpdateFromIncoming; f != nil {
-					return f(branch, upstream, count)
-				}
-			}
-		} else {
-			if msgs.overlay != nil {
-				if t, ok := msgs.overlay.Format(Source, msgs.hc, "gitUpdateFromIncoming", branch, upstream, count); ok {
-					return t
-				}
-			}
-			if s != nil {
-				if f := (*s)[Source].GitUpdateFromIncoming; f != nil {
-					return f(branch, upstream, count)
-				}
-			}
-		}
-		switch lang {
-		case "", "en":
-			return "Update " + msgs.arg(branch) + " from " + msgs.arg(upstream) + " (" + msgs.arg(count) + " incoming)"
-		case "zh-Hans":
-			return "从 " + upstream + " 更新 " + branch + "（" + count + " 个传入提交）"
-		}
-	}
-}
-
 // GitUpdateNoUpstream says "The current branch has no tracked branch."
 // in the language the app shows under cx.
 func GitUpdateNoUpstream(cx *core.Scope) string { return textFor(cx, textGitUpdateNoUpstream) }
@@ -38766,7 +38649,7 @@ func GitUpdateNoUpstream(cx *core.Scope) string { return textFor(cx, textGitUpda
 // GitUpdateNoUpstream is the package's GitUpdateNoUpstream in the language of msgs.
 func (msgs Messages) GitUpdateNoUpstream() string { return msgs.text(textGitUpdateNoUpstream) }
 
-// GitUpdateMerge says "Merge incoming changes into the current branch"
+// GitUpdateMerge says "Merge the incoming changes into the current branch"
 // in the language the app shows under cx.
 func GitUpdateMerge(cx *core.Scope) string { return textFor(cx, textGitUpdateMerge) }
 
@@ -38779,13 +38662,6 @@ func GitUpdateRebase(cx *core.Scope) string { return textFor(cx, textGitUpdateRe
 
 // GitUpdateRebase is the package's GitUpdateRebase in the language of msgs.
 func (msgs Messages) GitUpdateRebase() string { return msgs.text(textGitUpdateRebase) }
-
-// GitUpdateStash says "Uncommitted changes are stashed before the update and restored afterwards."
-// in the language the app shows under cx.
-func GitUpdateStash(cx *core.Scope) string { return textFor(cx, textGitUpdateStash) }
-
-// GitUpdateStash is the package's GitUpdateStash in the language of msgs.
-func (msgs Messages) GitUpdateStash() string { return msgs.text(textGitUpdateStash) }
 
 // GitUpdateDontShow says "Don't show again"
 // in the language the app shows under cx.

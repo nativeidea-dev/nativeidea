@@ -630,14 +630,25 @@ func (w *workbench) editorWithKeymap(b *buffer, e editor.Editor) core.Node {
 				w.bindActionKeys(cx, w.actions.byID(duplicateLineActionID))
 				cx.Effect(func() {
 					w.keymap.Get()
+					macOS := cx.Env().OS() == core.OSMacOS
 					shiftK := "ctrl+shift+k"
-					if cx.Env().OS() == core.OSMacOS {
+					gitChords := []string{"ctrl+k", "ctrl+t", "ctrl+alt+k"}
+					if macOS {
 						shiftK = "mod+shift+k"
+						gitChords = []string{"mod+k", "mod+t", "mod+alt+k", "ctrl+k", "ctrl+t"}
 					}
 					if !w.hasMultiStrokePrefix(shiftK) {
 						cx.OnKeyWith(shiftK, core.KeyOptions{When: core.KeyAlways}, func() {
 							w.runEditorMappedShortcut(shiftK)
 						})
+					}
+					for _, chord := range gitChords {
+						chord := chord
+						if !w.hasMultiStrokePrefix(chord) && w.hasMappedShortcut(chord) {
+							cx.OnKeyWith(chord, core.KeyOptions{When: core.KeyAlways}, func() {
+								w.runEditorMappedShortcut(chord)
+							})
+						}
 					}
 				})
 				cx.OnKeyWith("shift+tab", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() {

@@ -58,9 +58,9 @@ func (w *workbench) gitRemoteActions() actionCatalog {
 			run: func() { w.showGitRemoteDialog(gitManageRemotesID) }},
 		{id: gitPullID, label: locales.Messages.GitPull, menu: locales.Messages.Git, reason: reason,
 			run: func() { w.showGitRemoteDialog(gitPullID) }},
-		{id: gitUpdateID, label: locales.Messages.GitUpdateProject, menu: locales.Messages.Git, keyWhen: core.KeyAlways, reason: reason,
+		{id: gitUpdateID, label: locales.Messages.GitUpdateProject, menu: locales.Messages.Git, shortcut: "mod+t", keyWhen: core.KeyAlways, reason: reason,
 			run: w.showGitUpdate},
-		{id: gitPushID, label: locales.Messages.GitPush, menu: locales.Messages.Git, keyWhen: core.KeyAlways, reason: reason,
+		{id: gitPushID, label: locales.Messages.GitPush, menu: locales.Messages.Git, shortcut: "mod+shift+k", keyWhen: core.KeyAlways, reason: reason,
 			run: func() { w.showGitRemoteDialog(gitPushID) }},
 		{id: gitFetchID, label: locales.Messages.GitFetch, menu: locales.Messages.Git, reason: reason,
 			run: func() { w.fetchGitRemotes(w.project.Get(), nil, nil) }},
@@ -150,7 +150,6 @@ func (w *workbench) fetchGitRemotes(tree *projectTree, repo *workspace.Folder, r
 }
 
 func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
-	tr := locales.For(cx)
 	close := func() {
 		if d := w.remoteDialog; d != nil && !d.tree.git.busy.Get() {
 			if d.edit.Get() != nil {
@@ -174,6 +173,7 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 			}
 		},
 		TitleFunc: func() string {
+			tr := locales.For(cx)
 			d := w.remoteDialog
 			if d != nil {
 				if edit := d.edit.Get(); edit != nil {
@@ -221,12 +221,18 @@ func (w *workbench) gitRemoteView(cx *core.Scope) core.Node {
 				} else if d.kind == gitPullID {
 					width = 640
 				} else if d.kind == gitUpdateID {
+					tr := locales.For(cx)
 					p := cx.Palette()
-					width = 540
+					font := core.Font{Size: bodySize}
+					footerWidth := core.Points(cx.MeasureText(tr.GitUpdateDontShow(), font).Width +
+						cx.MeasureText(tr.GitResetUpstream(), font).Width +
+						max(float32(68), cx.MeasureText(tr.Cancel(), font).Width+32) +
+						max(float32(68), cx.MeasureText(tr.Ok(), font).Width+32) + 148)
+					width = max(core.Points(470), footerWidth)
 					extra = core.Style{
 						CornerRadius: 10,
-						Padding:      core.Edges{Top: 14, Right: 16, Bottom: 16, Left: 16},
-						Gap:          12,
+						Padding:      core.Edges{Top: 14, Right: 16, Bottom: 14, Left: 16},
+						Gap:          14,
 						Background:   p.Colors["dialog"],
 						Color:        p.Colors["strong"],
 						BorderColor:  p.Colors["popupBorder"],

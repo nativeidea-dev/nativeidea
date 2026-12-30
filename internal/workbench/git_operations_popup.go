@@ -403,13 +403,17 @@ func (w *workbench) runGitCommitAndPush() {
 	if tree == nil || w.gitWriteReason(locales.For(w.cx)) != "" {
 		return
 	}
+	if tree.git.commitMessageComposing {
+		w.submitCommitFromShortcut(tree, w.activeCommitMessageRef(tree), gitCommitAndPush)
+		return
+	}
 	attempt := w.commitAttempt(tree)
 	if !w.nonModalCommit(tree) || (strings.TrimSpace(attempt.message) == "" && !attempt.amend) ||
 		(len(attempt.files) == 0 && !attempt.amend && !attempt.indexOnly) {
 		w.showCommit()
 		return
 	}
-	w.gitCommit(tree, gitCommitAndPush)
+	w.submitCommitFromShortcut(tree, w.activeCommitMessageRef(tree), gitCommitAndPush)
 }
 
 func (w *workbench) createGitRepository(tree *projectTree) {
