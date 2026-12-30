@@ -187,6 +187,7 @@ func (w *workbench) addTomcatConfigAndSelect(tree *projectTree) {
 		w.toggleServicesConfigType(tree, "tomcat")
 	}
 	w.upsertProjectRunConfig(tree, rc)
+	svc.unhideConfig(id)
 	svc.expandGroup(servicesGroupTomcat)
 	svc.tomcatSelected.Set(id)
 	svc.selectNode(servicesTomcatPref + id)

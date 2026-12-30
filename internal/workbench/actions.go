@@ -277,6 +277,7 @@ func (w *workbench) registerActions() actionCatalog {
 	actions = append(actions, w.phpActions(projectRequired, editorRequired)...)
 	actions = append(actions, w.refactoringActions(editableRequired)...)
 	actions = append(actions, w.tsWebActions(projectRequired, editableRequired)...)
+	actions = append(actions, w.servicesActions(projectRequired)...)
 	actions = append(actions, w.projectEntryActions(projectRequired)...)
 	scratchKey := "ctrl+alt+shift+insert"
 	if w.cx.Env().OS() == core.OSMacOS {

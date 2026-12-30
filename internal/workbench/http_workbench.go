@@ -517,32 +517,39 @@ func absoluteDocumentPath(tree *projectTree, path string) string {
 }
 
 func (w *workbench) httpHistoryView(cx *core.Scope, tree *projectTree) core.Node {
+	return w.httpHistoryViewWithHeader(cx, tree, true)
+}
+
+func (w *workbench) httpHistoryViewWithHeader(cx *core.Scope, tree *projectTree, showHeader bool) core.Node {
 	tr := locales.For(cx)
 	history := tree.http
-	stop := iconButton(cx, "request.stop", tr.StopHTTPRequest, icons.Stop, 24, func() {
-		if run := history.running.Get(); run != nil {
-			run.cancel()
-		}
-	})
-	stop.Disabled = func() bool { return history.running.Get() == nil }
-	clear := iconButton(cx, "request.clear", tr.ClearCommandHistory, icons.Delete, 24, func() { w.clearHTTPHistory(tree) })
-	clear.Disabled = func() bool { return history.clearing.Get() }
-	return core.View{Style: fill, Children: []core.Node{
-		core.View{Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(1, 8)}), Children: []core.Node{
+	var children []core.Node
+	if showHeader {
+		stop := iconButton(cx, "request.stop", tr.StopHTTPRequest, icons.Stop, 24, func() {
+			if run := history.running.Get(); run != nil {
+				run.cancel()
+			}
+		})
+		stop.Disabled = func() bool { return history.running.Get() == nil }
+		clear := iconButton(cx, "request.clear", tr.ClearCommandHistory, icons.Delete, 24, func() { w.clearHTTPHistory(tree) })
+		clear.Disabled = func() bool { return history.clearing.Get() }
+		children = append(children, core.View{Style: row.Merge(core.Style{Gap: 4, Padding: core.Symmetric(1, 8)}), Children: []core.Node{
 			core.Text{TestID: "request-status", ContentFunc: history.message.Get, LiveRegion: core.LiveRegionPolite, Style: fill},
 			stop,
 			iconButton(cx, "request.reload", tr.ReloadHTTPHistory, icons.Refresh, 24, func() { w.refreshHTTPHistory(tree) }),
 			clear,
-		}},
+		}})
+	}
+	children = append(children,
 		notice(cx, "http-history-error", history.historyError),
-		base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeHTTPResponse(), Panels: []base.ResizablePanel{
-			{Size: func() core.Points { return 190 }, MinSize: 100, Children: []core.Node{
+		base.ResizablePanelGroup{Axis: base.Horizontal, Style: fill, HandleLabel: tr.ResizeHTTPResponse(), HandleStyleOf: splitHandleStyle, Panels: []base.ResizablePanel{
+			{Size: func() core.Points { return 210 }, MinSize: 120, Children: []core.Node{
 				base.Tree{TestID: "request-history", Ref: &history.ref, Label: tr.HttpResponseHistory(), Style: fill, EstimatedSize: w.metrics().row,
 					Items: func() []base.TreeItem {
 						entries := history.entries.Get()
 						result := make([]base.TreeItem, 0, len(entries))
 						for _, item := range entries {
-							result = append(result, base.TreeItem{ID: item.ID, Label: item.Label})
+							result = append(result, base.TreeItem{ID: item.ID, Label: httpDisplayTarget(item.Method, item.Label)})
 						}
 						return result
 					},
@@ -552,10 +559,12 @@ func (w *workbench) httpHistoryView(cx *core.Scope, tree *projectTree) core.Node
 						}
 						return nil
 					},
-					OnSelectedChange: func(id string) { w.selectHTTPExchange(tree, id) }, ItemStyleFunc: func() core.Style {
+					OnSelectedChange: func(id string) { w.selectHTTPExchange(tree, id) },
+					ListStyle:        core.Style{Padding: core.Symmetric(4, 6)},
+					ItemStyleFunc: func() core.Style {
 						p := cx.Palette()
-						return core.Style{Height: core.Pt(w.metrics().row), Padding: core.Symmetric(0, 6), CornerRadius: 4,
-							AriaSelected: &core.Style{Background: p.Selection}, Hover: &core.Style{Background: p.SurfaceHover}}
+						return core.Style{Height: core.Pt(max(w.metrics().row, 26)), Padding: core.Symmetric(0, 6), CornerRadius: 6,
+							AriaSelected: &core.Style{Background: p.Selection}, Hover: &core.Style{Background: p.Colors["treeHover"]}}
 					},
 					RenderItem: func(e base.TreeEntry) core.Node {
 						for _, entry := range history.entries.GetUntracked() {
@@ -568,17 +577,23 @@ func (w *workbench) httpHistoryView(cx *core.Scope, tree *projectTree) core.Node
 			}},
 			{Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
 				if exchange := history.active.Get(); exchange != nil {
-					return w.httpExchangeView(cx, tree, exchange)
+					return w.httpExchangeViewWithOptions(cx, tree, exchange, httpExchangeViewOptions{hideSourceBtn: false, pillTabs: !showHeader})
 				}
-				return core.Text{ContentFunc: func() string {
-					if history.selected.Get() != "" {
-						return tr.LoadingHTTPResponse()
-					}
-					return tr.NoHTTPResponses()
-				}, Style: core.Style{Padding: core.All(8), Color: core.ColorTextMuted}}
+				return core.View{
+					Style: fill.Merge(center).Merge(core.Style{Padding: core.All(16)}),
+					Children: []core.Node{
+						core.Text{ContentFunc: func() string {
+							if history.selected.Get() != "" {
+								return tr.LoadingHTTPResponse()
+							}
+							return tr.NoHTTPResponses()
+						}, Style: core.Style{Color: core.ColorTextMuted}},
+					},
+				}
 			})}},
 		}},
-	}}
+	)
+	return core.View{Style: fill, Children: children}
 }
 
 func (w *workbench) httpHistoryRow(cx *core.Scope, entry workspace.HTTPHistoryEntry) core.Node {
@@ -586,10 +601,32 @@ func (w *workbench) httpHistoryRow(cx *core.Scope, entry workspace.HTTPHistoryEn
 	if entry.Code == 0 {
 		status = locales.For(cx).HttpHistoryErrorStatus()
 	}
-	return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 4}), Children: []core.Node{
-		core.Text{Content: status, Style: core.Style{Color: core.ThemeColor(httpStatusRole(entry.Code))}},
-		core.Text{Content: entry.Method, Style: core.Style{Color: core.ColorTextMuted}},
-		core.Text{Content: entry.Label, MaxLines: 1, Style: fill, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
-		core.Text{Content: entry.Time.Local().Format("15:04:05"), Style: core.Style{Color: core.ColorTextMuted}},
-	}}
+	method := strings.ToUpper(strings.TrimSpace(entry.Method))
+	target := httpDisplayTarget(method, entry.Label)
+	c := role(cx, httpStatusRole(entry.Code))()
+	badge := core.View{
+		Style: core.Style{
+			Padding:      core.Symmetric(1, 5),
+			CornerRadius: 4,
+			BorderWidth:  1,
+			FlexShrink:   core.NoShrink,
+			Background:   ui.Mix(cx.Palette().Surface, c, 0.14),
+			BorderColor:  ui.Mix(cx.Palette().Surface, c, 0.34),
+		},
+		Children: []core.Node{
+			core.Text{Content: status, Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FontWeight: ui.Semibold, Color: c}},
+		},
+	}
+	children := []core.Node{badge}
+	if method != "" {
+		children = append(children, core.Text{
+			Content: method,
+			Style:   core.Style{FontFamily: codeFont, FontSize: labelSize - 1, FontWeight: ui.Semibold, Color: core.ThemeColor(httpMethodColorRole(method)), FlexShrink: core.NoShrink},
+		})
+	}
+	children = append(children,
+		core.Text{Content: target, MaxLines: 1, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), TextOverflow: core.EllipsizeTail}, StyleFunc: func() core.Style { return w.textStyle(bodySize) }},
+		core.Text{Content: entry.Time.Local().Format("15:04:05"), Style: core.Style{FontFamily: codeFont, FontSize: labelSize - 1, Color: core.ColorTextMuted, FlexShrink: core.NoShrink}},
+	)
+	return core.View{Style: row.Merge(fill).Merge(core.Style{Gap: 5}), Children: children}
 }

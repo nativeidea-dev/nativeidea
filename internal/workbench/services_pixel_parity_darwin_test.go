@@ -167,6 +167,77 @@ public class DemoApplication {
 	// 1. Capture Stopped state.
 	captureTo("services-verify-stopped.png")
 
+	// 1b. Capture Spring Boot Group Dashboard state (matches IDEA's group checklist + right options column).
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.services.expandGroup(servicesGroupSpring)
+		w.selectServiceNode(tree, servicesGroupSpring)
+	})
+	app.WaitFor("id:services.spring.panel", uiWait)
+	app.WaitFor("id:services.dashboard.show-new-configs", uiWait)
+	captureTo("services-verify-dashboard.png")
+
+	// 1b-narrow. Verify & capture 800x560 narrow group dashboard layout (long names ellipsize cleanly, URL + actions stay inside panel).
+	app.Resize(800, 560)
+	app.Settle()
+	captureTo("services-verify-dashboard-narrow-800x560.png")
+	app.Resize(1280, 760)
+	app.Settle()
+
+	// 1c. Capture HTTP Request tree & detail state (verifying single HTTP method, NO duplicate "POST POST").
+	var httpSampleID string
+	app.Post(func() {
+		tree := w.project.Get()
+		req := workspace.HTTPRequest{
+			Method:  "POST",
+			URL:     "http://localhost:8080/api/v1/orders",
+			Headers: []workspace.HTTPHeader{{Name: "Content-Type", Value: "application/json"}},
+			Body:    `{"item":"book","qty":2}`,
+		}
+		resp := workspace.HTTPResponse{
+			StatusCode: 200,
+			Status:     "200 OK",
+			Protocol:   "HTTP/1.1",
+			Headers:    []workspace.HTTPHeader{{Name: "Content-Type", Value: "application/json"}},
+			Body:       `{"id":42,"status":"CREATED"}`,
+			Size:       28,
+			Elapsed:    14 * time.Millisecond,
+		}
+		// Simulate the exact label shape produced by runHTTPRequests ("POST /api/v1/orders").
+		ex := workspace.NewHTTPExchange("requests.http", "POST /api/v1/orders", 1, req, resp, nil)
+		httpSampleID = ex.Entry.ID
+		tree.http.add(&httpExchange{HTTPExchange: ex, formatted: resp.FormattedBody()})
+		tree.services.showGroup(servicesGroupHTTP)
+		tree.services.selectNode(servicesHTTPPrefix + httpSampleID)
+	})
+	app.WaitFor("id:services.http.detail.panel", uiWait)
+	app.WaitFor(`id:services.http.toolbar >> text:"POST"`, uiWait)
+	app.WaitFor(`id:services.http.toolbar >> text:"/api/v1/orders"`, uiWait)
+	if app.Find("id:services.http.detail.method").Text != "POST" {
+		t.Fatalf("http detail method = %q, want POST", app.Find("id:services.http.detail.method").Text)
+	}
+	if app.Find("id:services.http.detail.target").Text != "/api/v1/orders" {
+		t.Fatalf("http detail target = %q, want /api/v1/orders", app.Find("id:services.http.detail.target").Text)
+	}
+	if app.Exists("id:services.tree.row.http:" + httpSampleID + " >> text:POST POST") {
+		t.Fatal("HTTP tree row rendered duplicate POST POST method")
+	}
+	captureTo("services-verify-http.png")
+
+	// Clean up synthetic HTTP entry before running Spring Boot session capture.
+	app.Post(func() {
+		tree := w.project.Get()
+		tree.http.entries.Set(nil)
+		tree.http.active.Set(nil)
+		tree.http.selected.Set("")
+		tree.services.hideExplicitGroup(servicesGroupHTTP)
+		activeCfgMu.Lock()
+		cid := activeCfg.ID
+		activeCfgMu.Unlock()
+		w.selectServiceNode(tree, servicesRunNodeID(cid))
+	})
+	app.WaitFor("id:services.detail.panel", uiWait)
+
 	// 2. Launch synthetic in-memory running/starting session (never spawns real JVM or touches disk).
 	release := make(chan struct{})
 	var closeOnce sync.Once
@@ -287,4 +358,20 @@ public class DemoApplication {
 
 	// 3. Capture Running + Performance Drawer expanded state.
 	captureTo("services-verify-running-perf-open.png")
+
+	// 4. Verify & capture Empty Services state (matches IDEA's "未配置服务。" + "+ 添加服务" + "选择服务以查看详细信息").
+	stopSession()
+	app.Post(func() {
+		tree := w.project.Get()
+		for _, typeID := range w.servicesConfigTypes(tree) {
+			w.removeServiceConfigType(tree, typeID)
+		}
+		tree.services.explicitGroups.Set(map[string]bool{})
+		tree.services.selectedNode.Set("")
+		tree.services.bumpRevision()
+	})
+	app.WaitFor("id:services.tree.empty", uiWait)
+	app.WaitFor("id:services.tree.empty.add", uiWait)
+	app.WaitFor("id:services.empty", uiWait)
+	captureTo("services-verify-empty.png")
 }

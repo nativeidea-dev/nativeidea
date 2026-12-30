@@ -385,6 +385,9 @@ func newProjectTree(w *workbench, root *workspace.Folder, canonical string) *pro
 		jvmFiles:        make(map[string]jvmFileCacheEntry),
 		jvmPending:      make(map[string]bool),
 		jvmRev:          core.NewSignal(w.cx, 0)}
+	runPrefs := w.effectiveRunPreferences(root.Path)
+	tree.services.showNewConfigs.Set(!runPrefs.ServicesHideNewConfigs)
+	tree.services.alwaysSelectActive.Set(runPrefs.ServicesAlwaysSelectActive)
 	tree.lsp = newProjectLSP(w.cx, ctx, func(uri string, merged []lsp.Diagnostic) {
 		w.handleLSPMergedDiagnostics(tree, uri, merged)
 	})

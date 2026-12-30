@@ -6946,6 +6946,25 @@ const (
 	textServicesEditConfiguration
 	textServicesViewOptions
 	textServicesGroupByType
+	textServicesGroupByStatus
+	textServicesShowTree
+	textServicesAlwaysSelectActive
+	textServicesDoubleClickRun
+	textServicesConfigureToolWindow
+	textServicesShowNewConfigs
+	textServicesApplyToAllTypes
+	textServicesEmptyTree
+	textServicesEmptySelection
+	textServicesNoMatches
+	textServicesClearFilter
+	textServicesAllServices
+	textServicesStatusRunning
+	textServicesStatusFinished
+	textServicesStatusNotStarted
+	textServicesStatusFailed
+	textServicesHideConfig
+	textServicesRestoreHiddenConfigs
+	textServicesClearConsole
 	textServicesShowDashboard
 	textServicesHideStopped
 	textServicesFilterServices
@@ -12726,6 +12745,25 @@ var keyOfText = [numTexts]string{
 	"servicesEditConfiguration",
 	"servicesViewOptions",
 	"servicesGroupByType",
+	"servicesGroupByStatus",
+	"servicesShowTree",
+	"servicesAlwaysSelectActive",
+	"servicesDoubleClickRun",
+	"servicesConfigureToolWindow",
+	"servicesShowNewConfigs",
+	"servicesApplyToAllTypes",
+	"servicesEmptyTree",
+	"servicesEmptySelection",
+	"servicesNoMatches",
+	"servicesClearFilter",
+	"servicesAllServices",
+	"servicesStatusRunning",
+	"servicesStatusFinished",
+	"servicesStatusNotStarted",
+	"servicesStatusFailed",
+	"servicesHideConfig",
+	"servicesRestoreHiddenConfigs",
+	"servicesClearConsole",
 	"servicesShowDashboard",
 	"servicesHideStopped",
 	"servicesFilterServices",
@@ -18503,7 +18541,26 @@ Tomcat Server
 HTTP Request
 Edit Configuration
 View Options
-Group by Type
+Group Services by Type
+Group by Status
+Show Services Tree
+Always Select Active Service
+Double-Click to Run Configuration
+Configure Services Tool Window…
+Show new configurations
+Applies to all types
+No services configured.
+Select service to view details
+No matching services.
+Clear Filter
+All Services
+Running
+Finished
+Not Started
+Failed
+Hide Configuration
+Restore Hidden Configurations
+Clear Console
 Show Dashboard
 Hide Stopped Services
 Filter Services
@@ -18645,9 +18702,9 @@ Compact Middle Packages
 Show Changes from First Parent
 Loading more commits…
 No conflict changes in this merge commit (--cc). Enable “Show Changes from First Parent” in View Options to inspect merged branch files.
-Select Active Service
+Select Opened Service
 No Tomcat servers configured. Click + to add a Tomcat Server.
-New Tab
+Open in New Tab
 Export Console Output…
 `)
 
@@ -24281,13 +24338,32 @@ Tomcat 服务器
 HTTP 请求
 编辑配置
 视图选项
-按类型分组
+按类型对服务分组
+按状态分组
+显示服务树
+始终选择有效服务
+双击以运行配置
+配置服务工具窗口…
+显示新配置
+适用于所有类型
+未配置服务。
+选择服务以查看详细信息
+没有匹配的服务。
+清除筛选
+所有服务
+正在运行
+已完成
+未启动
+已失败
+隐藏配置
+还原隐藏的配置
+清除控制台
 显示仪表板
 隐藏已停止的服务
 筛选服务
 筛选服务…
 全部展开
-全部折叠
+全部收起
 从“服务”中移除
 “服务”中可用的配置
 选择由“服务”工具窗口管理和启动的运行配置类型。
@@ -24423,9 +24499,9 @@ Compose 服务栈
 显示相对于第一父提交的更改
 正在加载更多提交…
 此合并提交无冲突更改（--cc）。可在视图选项中开启“显示相对于第一父提交的更改”查看合入分支的文件。
-定位当前服务
+选择打开的服务
 尚未配置 Tomcat 服务器。点击 + 添加 Tomcat 服务器。
-新建标签页
+在新标签页中打开
 导出控制台输出…
 `)
 
@@ -102797,12 +102873,161 @@ func ServicesViewOptions(cx *core.Scope) string { return textFor(cx, textService
 // ServicesViewOptions is the package's ServicesViewOptions in the language of msgs.
 func (msgs Messages) ServicesViewOptions() string { return msgs.text(textServicesViewOptions) }
 
-// ServicesGroupByType says "Group by Type"
+// ServicesGroupByType says "Group Services by Type"
 // in the language the app shows under cx.
 func ServicesGroupByType(cx *core.Scope) string { return textFor(cx, textServicesGroupByType) }
 
 // ServicesGroupByType is the package's ServicesGroupByType in the language of msgs.
 func (msgs Messages) ServicesGroupByType() string { return msgs.text(textServicesGroupByType) }
+
+// ServicesGroupByStatus says "Group by Status"
+// in the language the app shows under cx.
+func ServicesGroupByStatus(cx *core.Scope) string { return textFor(cx, textServicesGroupByStatus) }
+
+// ServicesGroupByStatus is the package's ServicesGroupByStatus in the language of msgs.
+func (msgs Messages) ServicesGroupByStatus() string { return msgs.text(textServicesGroupByStatus) }
+
+// ServicesShowTree says "Show Services Tree"
+// in the language the app shows under cx.
+func ServicesShowTree(cx *core.Scope) string { return textFor(cx, textServicesShowTree) }
+
+// ServicesShowTree is the package's ServicesShowTree in the language of msgs.
+func (msgs Messages) ServicesShowTree() string { return msgs.text(textServicesShowTree) }
+
+// ServicesAlwaysSelectActive says "Always Select Active Service"
+// in the language the app shows under cx.
+func ServicesAlwaysSelectActive(cx *core.Scope) string {
+	return textFor(cx, textServicesAlwaysSelectActive)
+}
+
+// ServicesAlwaysSelectActive is the package's ServicesAlwaysSelectActive in the language of msgs.
+func (msgs Messages) ServicesAlwaysSelectActive() string {
+	return msgs.text(textServicesAlwaysSelectActive)
+}
+
+// ServicesDoubleClickRun says "Double-Click to Run Configuration"
+// in the language the app shows under cx.
+func ServicesDoubleClickRun(cx *core.Scope) string { return textFor(cx, textServicesDoubleClickRun) }
+
+// ServicesDoubleClickRun is the package's ServicesDoubleClickRun in the language of msgs.
+func (msgs Messages) ServicesDoubleClickRun() string { return msgs.text(textServicesDoubleClickRun) }
+
+// ServicesConfigureToolWindow says "Configure Services Tool Window…"
+// in the language the app shows under cx.
+func ServicesConfigureToolWindow(cx *core.Scope) string {
+	return textFor(cx, textServicesConfigureToolWindow)
+}
+
+// ServicesConfigureToolWindow is the package's ServicesConfigureToolWindow in the language of msgs.
+func (msgs Messages) ServicesConfigureToolWindow() string {
+	return msgs.text(textServicesConfigureToolWindow)
+}
+
+// ServicesShowNewConfigs says "Show new configurations"
+// in the language the app shows under cx.
+func ServicesShowNewConfigs(cx *core.Scope) string { return textFor(cx, textServicesShowNewConfigs) }
+
+// ServicesShowNewConfigs is the package's ServicesShowNewConfigs in the language of msgs.
+func (msgs Messages) ServicesShowNewConfigs() string { return msgs.text(textServicesShowNewConfigs) }
+
+// ServicesApplyToAllTypes says "Applies to all types"
+// in the language the app shows under cx.
+func ServicesApplyToAllTypes(cx *core.Scope) string { return textFor(cx, textServicesApplyToAllTypes) }
+
+// ServicesApplyToAllTypes is the package's ServicesApplyToAllTypes in the language of msgs.
+func (msgs Messages) ServicesApplyToAllTypes() string { return msgs.text(textServicesApplyToAllTypes) }
+
+// ServicesEmptyTree says "No services configured."
+// in the language the app shows under cx.
+func ServicesEmptyTree(cx *core.Scope) string { return textFor(cx, textServicesEmptyTree) }
+
+// ServicesEmptyTree is the package's ServicesEmptyTree in the language of msgs.
+func (msgs Messages) ServicesEmptyTree() string { return msgs.text(textServicesEmptyTree) }
+
+// ServicesEmptySelection says "Select service to view details"
+// in the language the app shows under cx.
+func ServicesEmptySelection(cx *core.Scope) string { return textFor(cx, textServicesEmptySelection) }
+
+// ServicesEmptySelection is the package's ServicesEmptySelection in the language of msgs.
+func (msgs Messages) ServicesEmptySelection() string { return msgs.text(textServicesEmptySelection) }
+
+// ServicesNoMatches says "No matching services."
+// in the language the app shows under cx.
+func ServicesNoMatches(cx *core.Scope) string { return textFor(cx, textServicesNoMatches) }
+
+// ServicesNoMatches is the package's ServicesNoMatches in the language of msgs.
+func (msgs Messages) ServicesNoMatches() string { return msgs.text(textServicesNoMatches) }
+
+// ServicesClearFilter says "Clear Filter"
+// in the language the app shows under cx.
+func ServicesClearFilter(cx *core.Scope) string { return textFor(cx, textServicesClearFilter) }
+
+// ServicesClearFilter is the package's ServicesClearFilter in the language of msgs.
+func (msgs Messages) ServicesClearFilter() string { return msgs.text(textServicesClearFilter) }
+
+// ServicesAllServices says "All Services"
+// in the language the app shows under cx.
+func ServicesAllServices(cx *core.Scope) string { return textFor(cx, textServicesAllServices) }
+
+// ServicesAllServices is the package's ServicesAllServices in the language of msgs.
+func (msgs Messages) ServicesAllServices() string { return msgs.text(textServicesAllServices) }
+
+// ServicesStatusRunning says "Running"
+// in the language the app shows under cx.
+func ServicesStatusRunning(cx *core.Scope) string { return textFor(cx, textServicesStatusRunning) }
+
+// ServicesStatusRunning is the package's ServicesStatusRunning in the language of msgs.
+func (msgs Messages) ServicesStatusRunning() string { return msgs.text(textServicesStatusRunning) }
+
+// ServicesStatusFinished says "Finished"
+// in the language the app shows under cx.
+func ServicesStatusFinished(cx *core.Scope) string { return textFor(cx, textServicesStatusFinished) }
+
+// ServicesStatusFinished is the package's ServicesStatusFinished in the language of msgs.
+func (msgs Messages) ServicesStatusFinished() string { return msgs.text(textServicesStatusFinished) }
+
+// ServicesStatusNotStarted says "Not Started"
+// in the language the app shows under cx.
+func ServicesStatusNotStarted(cx *core.Scope) string {
+	return textFor(cx, textServicesStatusNotStarted)
+}
+
+// ServicesStatusNotStarted is the package's ServicesStatusNotStarted in the language of msgs.
+func (msgs Messages) ServicesStatusNotStarted() string {
+	return msgs.text(textServicesStatusNotStarted)
+}
+
+// ServicesStatusFailed says "Failed"
+// in the language the app shows under cx.
+func ServicesStatusFailed(cx *core.Scope) string { return textFor(cx, textServicesStatusFailed) }
+
+// ServicesStatusFailed is the package's ServicesStatusFailed in the language of msgs.
+func (msgs Messages) ServicesStatusFailed() string { return msgs.text(textServicesStatusFailed) }
+
+// ServicesHideConfig says "Hide Configuration"
+// in the language the app shows under cx.
+func ServicesHideConfig(cx *core.Scope) string { return textFor(cx, textServicesHideConfig) }
+
+// ServicesHideConfig is the package's ServicesHideConfig in the language of msgs.
+func (msgs Messages) ServicesHideConfig() string { return msgs.text(textServicesHideConfig) }
+
+// ServicesRestoreHiddenConfigs says "Restore Hidden Configurations"
+// in the language the app shows under cx.
+func ServicesRestoreHiddenConfigs(cx *core.Scope) string {
+	return textFor(cx, textServicesRestoreHiddenConfigs)
+}
+
+// ServicesRestoreHiddenConfigs is the package's ServicesRestoreHiddenConfigs in the language of msgs.
+func (msgs Messages) ServicesRestoreHiddenConfigs() string {
+	return msgs.text(textServicesRestoreHiddenConfigs)
+}
+
+// ServicesClearConsole says "Clear Console"
+// in the language the app shows under cx.
+func ServicesClearConsole(cx *core.Scope) string { return textFor(cx, textServicesClearConsole) }
+
+// ServicesClearConsole is the package's ServicesClearConsole in the language of msgs.
+func (msgs Messages) ServicesClearConsole() string { return msgs.text(textServicesClearConsole) }
 
 // ServicesShowDashboard says "Show Dashboard"
 // in the language the app shows under cx.
@@ -104389,7 +104614,7 @@ func (msgs Messages) GitLogCleanMergeEmptyHint() string {
 	return msgs.text(textGitLogCleanMergeEmptyHint)
 }
 
-// ServicesLocateActive says "Select Active Service"
+// ServicesLocateActive says "Select Opened Service"
 // in the language the app shows under cx.
 func ServicesLocateActive(cx *core.Scope) string { return textFor(cx, textServicesLocateActive) }
 
@@ -104403,7 +104628,7 @@ func ServicesTomcatEmpty(cx *core.Scope) string { return textFor(cx, textService
 // ServicesTomcatEmpty is the package's ServicesTomcatEmpty in the language of msgs.
 func (msgs Messages) ServicesTomcatEmpty() string { return msgs.text(textServicesTomcatEmpty) }
 
-// ServicesNewTab says "New Tab"
+// ServicesNewTab says "Open in New Tab"
 // in the language the app shows under cx.
 func ServicesNewTab(cx *core.Scope) string { return textFor(cx, textServicesNewTab) }
 
