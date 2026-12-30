@@ -258,6 +258,35 @@ func ResolveEffectiveGradleUserHome(projectRoot string, settings GradleExecution
 	return gradleUserHome(settings, nil, projectRoot)
 }
 
+// ResolveTrustedUserGradleUserHome returns a user/IDE-level absolute Gradle user
+// home directory for security-sensitive lookups (such as JDT.LS Lombok agent
+// resolution). Relative paths that would resolve inside a project directory are
+// ignored in favor of ~/.gradle.
+func ResolveTrustedUserGradleUserHome(settings GradleExecutionSettings) string {
+	expandAbsOnly := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || strings.ContainsRune(raw, 0) {
+			return ""
+		}
+		expanded, err := expandGradleHome(raw)
+		if err != nil || !filepath.IsAbs(expanded) {
+			return ""
+		}
+		return filepath.Clean(expanded)
+	}
+	if configured := expandAbsOnly(settings.UserHome); configured != "" {
+		return configured
+	}
+	if envHome := expandAbsOnly(os.Getenv("GRADLE_USER_HOME")); envHome != "" {
+		return envHome
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gradle")
+}
+
 func gradleUserHome(settings GradleExecutionSettings, environment []string, workingDirectory string) string {
 	configured := settings.UserHome
 	for _, entry := range environment {

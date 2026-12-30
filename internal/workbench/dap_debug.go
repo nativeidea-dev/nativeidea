@@ -1353,6 +1353,21 @@ func (w *workbench) dapMissingBanner(cx *core.Scope, tree *projectTree, session 
 	}
 }
 
+func jdtlsSessionMatchesLombok(sess *lsp.Session, wantJAR string) bool {
+	if sess == nil {
+		return false
+	}
+	got := strings.TrimSpace(lsp.JDTLSLombokAgentPath(sess.Args()))
+	want := strings.TrimSpace(wantJAR)
+	if got == "" && want == "" {
+		return true
+	}
+	if got == "" || want == "" {
+		return false
+	}
+	return filepath.Clean(got) == filepath.Clean(want)
+}
+
 func jdtlsSessionHasBundle(sess *lsp.Session, bundleJar string) bool {
 	if sess == nil || bundleJar == "" {
 		return sess != nil
@@ -1490,11 +1505,13 @@ func (w *workbench) startJavaDebugViaJDTLS(ctx context.Context, tree *projectTre
 		customExe := snap.explicitCustomPath("jdtls")
 		exeMatches := curSess != nil && (customExe == "" || filepath.Clean(curSess.Executable()) == filepath.Clean(customExe))
 		fpMatches := curSess != nil && tree.lsp.getJDTLSLastFingerprint() == curFP
+		lombokMatches := curSess != nil && jdtlsSessionMatchesLombok(curSess, snap.lombokJAR)
 		needsSetup := curSess == nil ||
 			(bundleJar != "" && !jdtlsSessionHasBundle(curSess, bundleJar)) ||
 			tree.lsp.hasPendingJDTLSTeardown() ||
 			!exeMatches ||
-			!fpMatches
+			!fpMatches ||
+			!lombokMatches
 		if needsSetup {
 			var reloadErr error
 			jdtlsSess, reloadErr = w.ensureOrReloadJDTLSSession(ctx, tree, bundleJar)
@@ -1700,6 +1717,7 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 			}
 			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil &&
 				(bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+				jdtlsSessionMatchesLombok(curSess, snap.lombokJAR) &&
 				!tree.lsp.hasPendingJDTLSTeardown() &&
 				tree.lsp.getJDTLSLastFingerprint() == snap.jdtlsFingerprint() &&
 				(snap.explicitCustomPath("jdtls") == "" || filepath.Clean(curSess.Executable()) == filepath.Clean(snap.explicitCustomPath("jdtls"))) {
@@ -1785,6 +1803,7 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 			curSess := tree.lsp.router.Session("jdtls")
 			curMatches := curSess != nil &&
 				(bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+				jdtlsSessionMatchesLombok(curSess, liveSnap.lombokJAR) &&
 				filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) &&
 				!tree.lsp.hasPendingJDTLSTeardown()
 			if curMatches {
@@ -1899,7 +1918,9 @@ func (w *workbench) runJDTLSSetupOrReload(ctx context.Context, tree *projectTree
 				}
 			}
 			if curSess := tree.lsp.router.Session("jdtls"); curSess != nil {
-				if (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) && filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) {
+				if (bundleJar == "" || jdtlsSessionHasBundle(curSess, bundleJar)) &&
+					jdtlsSessionMatchesLombok(curSess, liveSnap.lombokJAR) &&
+					filepath.Clean(curSess.Executable()) == filepath.Clean(jdtlsEntry.Resolution.Path) {
 					tree.lsp.setJDTLSLastFingerprint(sRes.fingerprint)
 					w.ensureJavaDocsSyncedToJDTLSSession(tree, curSess)
 					attachDone <- attachResult{newSess: curSess}

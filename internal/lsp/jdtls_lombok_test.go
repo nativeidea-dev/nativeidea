@@ -72,6 +72,13 @@ func TestInjectJDTLSLombokArgCrossPlatform(t *testing.T) {
 			wantJAR: "",
 		},
 		{
+			name:    "rejects equals sign in jar path",
+			base:    []string{"--jvm-arg=-Xmx2g"},
+			jarPath: "/repo/dir=opts/lombok-1.18.34.jar",
+			want:    []string{"--jvm-arg=-Xmx2g"},
+			wantJAR: "",
+		},
+		{
 			name:    "empty path strips previous lombok javaagent",
 			base:    []string{"--jvm-arg=-javaagent:/repo/lombok-1.18.34.jar"},
 			jarPath: "",

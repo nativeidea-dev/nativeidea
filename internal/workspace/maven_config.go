@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"encoding/xml"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -205,13 +206,58 @@ func tokenizeMavenConfig(text string) []string {
 	return tokens
 }
 
+const (
+	maxMavenConfigBytes   = 1 << 20 // 1 MiB safety cap for .mvn/maven.config
+	maxMavenSettingsBytes = 2 << 20 // 2 MiB safety cap for settings.xml
+)
+
+func readBoundedMavenFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, os.ErrInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, os.ErrInvalid
+	}
+	return data, nil
+}
+
 // ReadMavenConfig reads and parses .mvn/maven.config from projectDir if present.
+// Reading is confined within projectDir via os.OpenRoot and capped in size so
+// symlinks escaping projectDir or oversized files are rejected safely.
 func ReadMavenConfig(projectDir string) (MavenConfigFile, bool) {
-	if strings.TrimSpace(projectDir) == "" {
+	projectDir = strings.TrimSpace(projectDir)
+	if projectDir == "" {
 		return MavenConfigFile{Properties: map[string]string{}}, false
 	}
-	data, err := os.ReadFile(filepath.Join(projectDir, ".mvn", "maven.config"))
+	root, err := os.OpenRoot(projectDir)
 	if err != nil {
+		return MavenConfigFile{Properties: map[string]string{}}, false
+	}
+	defer root.Close()
+	f, err := root.Open(".mvn/maven.config")
+	if err != nil {
+		return MavenConfigFile{Properties: map[string]string{}}, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxMavenConfigBytes {
+		return MavenConfigFile{Properties: map[string]string{}}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxMavenConfigBytes+1))
+	if err != nil || int64(len(data)) > maxMavenConfigBytes {
 		return MavenConfigFile{Properties: map[string]string{}}, false
 	}
 	return ParseMavenConfig(string(data)), true
@@ -223,7 +269,7 @@ func ParseMavenSettingsLocalRepository(settingsPath string) string {
 	if settingsPath == "" {
 		return ""
 	}
-	data, err := os.ReadFile(settingsPath)
+	data, err := readBoundedMavenFile(settingsPath, maxMavenSettingsBytes)
 	if err != nil {
 		return ""
 	}
@@ -234,6 +280,81 @@ func ParseMavenSettingsLocalRepository(settingsPath string) string {
 		return ""
 	}
 	return strings.TrimSpace(doc.LocalRepository)
+}
+
+// ResolveTrustedUserMavenLocalRepository resolves the Maven local repository
+// path strictly from user/IDE-level configuration ONLY, completely ignoring
+// repository-controlled `.mvn/maven.config` overrides and rejecting relative
+// paths. Used for security-sensitive operations such as JDT.LS `-javaagent`
+// resolution so a repository cannot hijack the trusted repository root.
+func ResolveTrustedUserMavenLocalRepository(settings MavenExecutionSettings) (path string, source string) {
+	expandAbsOnly := func(raw string) string {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || strings.ContainsRune(raw, 0) {
+			return ""
+		}
+		if raw == "~" || strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, "~\\") {
+			home, err := os.UserHomeDir()
+			if err != nil || strings.TrimSpace(home) == "" {
+				return ""
+			}
+			raw = filepath.Join(home, strings.TrimLeft(raw[1:], "/\\"))
+		}
+		if !filepath.IsAbs(raw) {
+			return ""
+		}
+		return filepath.Clean(raw)
+	}
+
+	if explicit := expandAbsOnly(settings.LocalRepository); explicit != "" {
+		return explicit, "Maven settings"
+	}
+
+	userSettingsPath := expandAbsOnly(settings.UserSettings)
+	if userSettingsPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			userSettingsPath = filepath.Join(home, ".m2", "settings.xml")
+		}
+	}
+	if userSettingsPath != "" {
+		if repo := expandAbsOnly(ParseMavenSettingsLocalRepository(userSettingsPath)); repo != "" {
+			return repo, filepath.Base(userSettingsPath)
+		}
+	}
+
+	mavenHome := expandAbsOnly(settings.Home)
+	if mavenHome == "" {
+		for _, candidate := range collectEnvValues("MAVEN_HOME", nil, os.Environ(), LoginShellEnv()) {
+			if c := expandAbsOnly(candidate); c != "" && dirExists(c) {
+				mavenHome = c
+				break
+			}
+		}
+	}
+	if mavenHome == "" {
+		for _, candidate := range collectEnvValues("M2_HOME", nil, os.Environ(), LoginShellEnv()) {
+			if c := expandAbsOnly(candidate); c != "" && dirExists(c) {
+				mavenHome = c
+				break
+			}
+		}
+	}
+	if mavenHome == "" {
+		if resolved, err := ResolveMaven(MavenResolveOptions{}); err == nil && resolved.Home != "" {
+			mavenHome = expandAbsOnly(resolved.Home)
+		}
+	}
+	if mavenHome != "" {
+		globalSettings := filepath.Join(mavenHome, "conf", "settings.xml")
+		if repo := expandAbsOnly(ParseMavenSettingsLocalRepository(globalSettings)); repo != "" {
+			return repo, "conf/settings.xml"
+		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".m2", "repository"), "Default (~/.m2/repository)"
+	}
+	return "", ""
 }
 
 // ResolveEffectiveMavenLocalRepository resolves the effective Maven local repository path

@@ -177,13 +177,17 @@ func (w *workbench) cachedProjectLombokState(tree *projectTree) workspace.Lombok
 	return cached
 }
 
-// invalidateProjectLombok bumps the project's Lombok build revision and
-// schedules a non-blocking re-check (e.g. after saving pom.xml or clicking
-// Reload Maven/Gradle).
+// invalidateProjectLombok bumps the project's Lombok build revision, resets
+// offline download failure memory so manual Reload or build-file edits retry
+// managed download once back online, and schedules a non-blocking re-check.
 func (w *workbench) invalidateProjectLombok(tree *projectTree) {
 	if w == nil || tree == nil || tree.lombok == nil {
 		return
 	}
+	tree.lombok.mu.Lock()
+	clear(tree.lombok.downloadAttempted)
+	tree.lombok.downloadErr = ""
+	tree.lombok.mu.Unlock()
 	tree.lombok.buildRev.Add(1)
 	_ = w.cachedProjectLombokState(tree)
 }
@@ -273,8 +277,8 @@ func (w *workbench) evaluateProjectLombokOffUI(ctx context.Context, tree *projec
 
 	var m2Repo, gradleHome, managedJAR string
 	if req.key.trusted {
-		m2Repo, _ = workspace.ResolveEffectiveMavenLocalRepository(req.key.root, req.mavenExec)
-		gradleHome = workspace.ResolveEffectiveGradleUserHome(req.key.root, req.gradleExec)
+		m2Repo, _ = workspace.ResolveTrustedUserMavenLocalRepository(req.mavenExec)
+		gradleHome = workspace.ResolveTrustedUserGradleUserHome(req.gradleExec)
 		if mgr != nil {
 			if spec, ok := toolchain.LookupSpec("lombok"); ok {
 				if p, found := mgr.ManagedBundleJAR(spec); found {
@@ -285,6 +289,7 @@ func (w *workbench) evaluateProjectLombokOffUI(ctx context.Context, tree *projec
 	}
 
 	opts := workspace.LombokResolutionOptions{
+		Context:         ctx,
 		Trusted:         req.key.trusted,
 		MavenLocalRepo:  m2Repo,
 		GradleUserHome:  gradleHome,
@@ -359,8 +364,11 @@ func (w *workbench) commitProjectLombokResult(tree *projectTree, key projectLomb
 	prevDetected := st.res.Detection.Detected
 	prevLog := st.lastLoggedSummary
 
-	// Re-check live trust so a concurrent trust revocation never commits Injected=true.
+	// Re-check live trust so a concurrent trust revocation never commits Injected=true,
+	// and invalidate the cache key so re-trusting without editing build files re-evaluates cleanly.
+	revokedDuringRefresh := false
 	if tree.lsp != nil && !tree.lsp.trusted.Load() && key.trusted {
+		revokedDuringRefresh = true
 		res.Trusted = false
 		res.Injected = false
 		res.JARPath = ""
@@ -373,8 +381,12 @@ func (w *workbench) commitProjectLombokResult(tree *projectTree, key projectLomb
 		}
 	}
 
-	st.key = key
-	st.hasKey = true
+	if revokedDuringRefresh {
+		st.hasKey = false
+	} else {
+		st.key = key
+		st.hasKey = true
+	}
 	st.res = res
 	if res.Injected {
 		st.downloadErr = ""

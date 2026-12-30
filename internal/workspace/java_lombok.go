@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -17,10 +18,12 @@ import (
 )
 
 const (
-	lombokGroupID                = "org.projectlombok"
-	lombokArtifactID             = "lombok"
-	maxLombokJARBytes      int64 = 64 << 20 // 64 MiB safety ceiling
-	maxLombokManifestBytes       = 256 << 10
+	lombokGroupID                  = "org.projectlombok"
+	lombokArtifactID               = "lombok"
+	maxLombokJARBytes        int64 = 64 << 20 // 64 MiB safety ceiling
+	maxLombokManifestBytes         = 256 << 10
+	maxLombokModulesVisited        = 256
+	maxLombokVersionCatalogs       = 64
 )
 
 // LombokJARSource identifies which trusted location supplied a resolved lombok.jar.
@@ -43,14 +46,16 @@ type LombokDetection struct {
 
 // LombokDetectionOptions provides optional read-only inputs for Lombok detection.
 type LombokDetectionOptions struct {
+	Context        context.Context
 	MavenLocalRepo string
 }
 
 // LombokResolutionOptions configures trusted JAR resolution for JDT.LS.
 type LombokResolutionOptions struct {
+	Context         context.Context
 	Trusted         bool
-	MavenLocalRepo  string // Effective local Maven repo (e.g. ~/.m2/repository or custom repo)
-	GradleUserHome  string // Effective Gradle user home (e.g. ~/.gradle or GRADLE_USER_HOME)
+	MavenLocalRepo  string // User/IDE-level local Maven repo (never from .mvn/maven.config)
+	GradleUserHome  string // User/IDE-level absolute Gradle user home (never relative to projectDir)
 	ManagedToolsDir string // NativeIDEA's own managed tools root (for isolation)
 	ManagedJARPath  string // Candidate JAR from NativeIDEA's managed toolchain
 }
@@ -83,6 +88,13 @@ func DetectProjectLombok(projectDir string, opts ...LombokDetectionOptions) Lomb
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
+	ctx := opt.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return LombokDetection{}
+	}
 	root, err := os.OpenRoot(projectDir)
 	if err != nil {
 		return LombokDetection{}
@@ -108,18 +120,18 @@ func DetectProjectLombok(projectDir string, opts ...LombokDetectionOptions) Lomb
 	}
 
 	// 1. Maven project detection (root pom.xml + parent chain + reactor modules).
-	if rootFileExists(root, "pom.xml") {
-		merge(detectMavenLombok(root, projectDir, opt.MavenLocalRepo))
+	if ctx.Err() == nil && rootFileExists(root, "pom.xml") {
+		merge(detectMavenLombok(ctx, root, projectDir, opt.MavenLocalRepo))
 	}
 
 	// 2. Gradle project detection (root + subprojects + version catalogs).
-	if hasGradleFilesInRoot(root) {
-		merge(detectGradleLombok(root))
+	if ctx.Err() == nil && hasGradleFilesInRoot(root) {
+		merge(detectGradleLombok(ctx, root))
 	}
 
 	// 3. Fallback: local libs/ or lib/ classpath marker (detection + version hint ONLY;
 	//    project-local JARs are NEVER injected directly as JVM agents!).
-	if !best.Detected {
+	if ctx.Err() == nil && !best.Detected {
 		merge(detectClasspathLombok(root))
 	}
 
@@ -133,11 +145,24 @@ func DetectProjectLombok(projectDir string, opts ...LombokDetectionOptions) Lomb
 //  2. Highest-semver valid lombok-*.jar in local Maven repo or Gradle cache
 //  3. NativeIDEA's own managed toolchain JAR (strictly under ManagedToolsDir)
 //
-// Untrusted projects NEVER inject `-javaagent`. Third-party IDE directories are
-// strictly rejected via internal/toolpath.
+// Untrusted projects NEVER inject `-javaagent`. Repository-controlled
+// `.mvn/maven.config` overrides, relative Gradle homes, project-local JARs, and
+// third-party IDE directories are strictly rejected.
 func ResolveProjectLombok(projectDir string, opts LombokResolutionOptions) LombokResolution {
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	detectRepo := ""
+	if opts.Trusted {
+		detectRepo = strings.TrimSpace(opts.MavenLocalRepo)
+		if detectRepo != "" && !filepath.IsAbs(detectRepo) {
+			detectRepo = ""
+		}
+	}
 	detection := DetectProjectLombok(projectDir, LombokDetectionOptions{
-		MavenLocalRepo: opts.MavenLocalRepo,
+		Context:        ctx,
+		MavenLocalRepo: detectRepo,
 	})
 	res := LombokResolution{
 		Detection: detection,
@@ -150,28 +175,31 @@ func ResolveProjectLombok(projectDir string, opts LombokResolutionOptions) Lombo
 		res.StatusDetail = "restricted mode"
 		return res
 	}
+	if ctx.Err() != nil {
+		return res
+	}
 
 	managedDir := strings.TrimSpace(opts.ManagedToolsDir)
 
 	m2Repo := strings.TrimSpace(opts.MavenLocalRepo)
 	if m2Repo == "" {
-		m2Repo, _ = ResolveEffectiveMavenLocalRepository(projectDir, MavenExecutionSettings{})
+		m2Repo, _ = ResolveTrustedUserMavenLocalRepository(MavenExecutionSettings{})
 	}
-	if m2Repo != "" && toolpath.IsThirdPartyIDEToolPath(m2Repo, managedDir) {
+	if !isTrustedLombokCacheRoot(m2Repo, projectDir, managedDir) {
 		m2Repo = ""
 	}
 
 	gradleHome := strings.TrimSpace(opts.GradleUserHome)
 	if gradleHome == "" {
-		gradleHome = ResolveEffectiveGradleUserHome(projectDir, GradleExecutionSettings{})
+		gradleHome = ResolveTrustedUserGradleUserHome(GradleExecutionSettings{})
 	}
-	if gradleHome != "" && toolpath.IsThirdPartyIDEToolPath(gradleHome, managedDir) {
+	if !isTrustedLombokCacheRoot(gradleHome, projectDir, managedDir) {
 		gradleHome = ""
 	}
 
 	// Priority 1: Exact matching version in local Maven repo or Gradle cache.
 	if ver := strings.TrimSpace(detection.Version); ver != "" && validMavenCoordSegment(ver) {
-		if cand := findExactMavenLombokJAR(m2Repo, ver, managedDir); cand != "" {
+		if cand := findExactMavenLombokJAR(m2Repo, ver, managedDir, projectDir); cand != "" {
 			res.Injected = true
 			res.JARPath = cand
 			res.JARVersion = ver
@@ -179,7 +207,7 @@ func ResolveProjectLombok(projectDir string, opts LombokResolutionOptions) Lombo
 			res.ExactMatch = true
 			return res
 		}
-		if cand := findExactGradleLombokJAR(gradleHome, ver, managedDir); cand != "" {
+		if cand := findExactGradleLombokJAR(gradleHome, ver, managedDir, projectDir); cand != "" {
 			res.Injected = true
 			res.JARPath = cand
 			res.JARVersion = ver
@@ -230,7 +258,7 @@ func ResolveProjectLombok(projectDir string, opts LombokResolutionOptions) Lombo
 		return strings.Compare(a.path, b.path)
 	})
 	for _, c := range candidates {
-		if err := ValidateLombokAgentJAR(c.path, c.root, managedDir); err == nil {
+		if err := ValidateLombokAgentJARForProject(c.path, c.root, managedDir, projectDir); err == nil {
 			res.Injected = true
 			res.JARPath = c.path
 			res.JARVersion = c.version
@@ -242,7 +270,7 @@ func ResolveProjectLombok(projectDir string, opts LombokResolutionOptions) Lombo
 
 	// Priority 3: NativeIDEA's own managed toolchain JAR.
 	if managedJAR := strings.TrimSpace(opts.ManagedJARPath); managedJAR != "" && managedDir != "" {
-		if err := ValidateLombokAgentJAR(managedJAR, managedDir, managedDir); err == nil {
+		if err := ValidateLombokAgentJARForProject(managedJAR, managedDir, managedDir, projectDir); err == nil {
 			ver := extractLombokJARVersion(managedJAR)
 			res.Injected = true
 			res.JARPath = filepath.Clean(managedJAR)
@@ -258,27 +286,62 @@ func ResolveProjectLombok(projectDir string, opts LombokResolutionOptions) Lombo
 	return res
 }
 
+func isTrustedLombokCacheRoot(rootDir, projectDir, managedDir string) bool {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" || !filepath.IsAbs(rootDir) || strings.ContainsAny(rootDir, "\x00\r\n") {
+		return false
+	}
+	if toolpath.IsThirdPartyIDEToolPath(rootDir, managedDir) {
+		return false
+	}
+	if strings.TrimSpace(projectDir) != "" && toolpath.IsPathWithinDir(projectDir, rootDir) {
+		return false
+	}
+	return true
+}
+
 // ValidateLombokAgentJAR verifies that jarPath is a real regular file strictly
-// confined inside trustedRoot (never escaping via symlink and never residing in
-// a third-party IDE directory) and is a valid ZIP/JAR whose META-INF/MANIFEST.MF
-// declares a Lombok JVM agent class (`Premain-Class` / `Agent-Class` under
-// `lombok.*`) whose corresponding `.class` file exists in the archive.
+// confined inside a non-empty trustedRoot (never escaping via symlink and never
+// residing in a third-party IDE directory), contains no JVM `-javaagent` option
+// separator (`=`) or control characters, and is a valid ZIP/JAR whose
+// META-INF/MANIFEST.MF declares a Lombok JVM agent class (`Premain-Class` /
+// `Agent-Class` under `lombok.*`) whose corresponding `.class` file exists in
+// the archive.
 func ValidateLombokAgentJAR(jarPath, trustedRoot, managedToolsDir string) error {
+	return ValidateLombokAgentJARForProject(jarPath, trustedRoot, managedToolsDir, "")
+}
+
+// ValidateLombokAgentJARForProject runs all checks of ValidateLombokAgentJAR and
+// additionally rejects any JAR whose lexical or symlink-resolved path resides
+// inside projectDir (defense-in-depth against repository-controlled JVM agents).
+func ValidateLombokAgentJARForProject(jarPath, trustedRoot, managedToolsDir, projectDir string) error {
 	trimmed := strings.TrimSpace(jarPath)
 	if trimmed == "" {
 		return errors.New("empty lombok jar path")
 	}
-	if strings.ContainsAny(trimmed, "\x00\r\n") {
-		return errors.New("lombok jar path contains control characters")
+	if strings.ContainsAny(trimmed, "\x00\r\n=") {
+		return errors.New("lombok jar path contains disallowed characters")
 	}
 	if !filepath.IsAbs(trimmed) {
 		return fmt.Errorf("lombok jar path must be absolute: %q", trimmed)
 	}
+	trustedRoot = strings.TrimSpace(trustedRoot)
+	if trustedRoot == "" {
+		return errors.New("lombok trusted root must not be empty")
+	}
+	if !filepath.IsAbs(trustedRoot) {
+		return fmt.Errorf("lombok trusted root must be absolute: %q", trustedRoot)
+	}
 	if toolpath.IsThirdPartyIDEToolPath(trimmed, managedToolsDir) {
 		return fmt.Errorf("lombok jar path resides in third-party IDE directory: %q", trimmed)
 	}
-	if trustedRoot != "" && !toolpath.IsPathWithinDir(trustedRoot, trimmed) {
+	if !toolpath.IsPathWithinDir(trustedRoot, trimmed) {
 		return fmt.Errorf("lombok jar path escapes trusted root: %q", trimmed)
+	}
+	if projectDir = strings.TrimSpace(projectDir); projectDir != "" {
+		if toolpath.IsPathWithinDir(projectDir, trimmed) {
+			return fmt.Errorf("lombok jar path resides inside project directory: %q", trimmed)
+		}
 	}
 
 	realPath, err := filepath.EvalSymlinks(trimmed)
@@ -286,11 +349,19 @@ func ValidateLombokAgentJAR(jarPath, trustedRoot, managedToolsDir string) error 
 		return fmt.Errorf("resolve lombok jar path: %w", err)
 	}
 	realPath = filepath.Clean(realPath)
+	if strings.ContainsAny(realPath, "\x00\r\n=") {
+		return errors.New("resolved lombok jar path contains disallowed characters")
+	}
 	if toolpath.IsThirdPartyIDEToolPath(realPath, managedToolsDir) {
 		return fmt.Errorf("resolved lombok jar path resides in third-party IDE directory: %q", realPath)
 	}
-	if trustedRoot != "" && !toolpath.IsPathWithinDir(trustedRoot, realPath) {
+	if !toolpath.IsPathWithinDir(trustedRoot, realPath) {
 		return fmt.Errorf("resolved lombok jar symlink escapes trusted root: %q", realPath)
+	}
+	if projectDir != "" {
+		if toolpath.IsPathWithinDir(projectDir, realPath) {
+			return fmt.Errorf("resolved lombok jar path resides inside project directory: %q", realPath)
+		}
 	}
 
 	info, err := os.Stat(realPath)
@@ -500,16 +571,23 @@ func parseLombokMavenPOM(data []byte) (lombokMavenPOMXML, error) {
 }
 
 type mavenLombokInherited struct {
-	props          map[string]string
-	managedVersion string
-	detected       bool
-	detectedSource string
+	props             map[string]string
+	managedVersion    string
+	managedRawVersion string
+	detected          bool
+	detectedSource    string
 }
 
-func detectMavenLombok(root *os.Root, projectDir, localRepo string) LombokDetection {
+func detectMavenLombok(ctx context.Context, root *os.Root, projectDir, localRepo string) LombokDetection {
+	if ctx.Err() != nil {
+		return LombokDetection{}
+	}
 	var cliProps map[string]string
-	if cfg, ok := ReadMavenConfig(projectDir); ok && len(cfg.Properties) > 0 {
-		cliProps = cfg.Properties
+	if data, err := readBoundedRootFile(root, ".mvn/maven.config"); err == nil {
+		cfg := ParseMavenConfig(string(data))
+		if len(cfg.Properties) > 0 {
+			cliProps = cfg.Properties
+		}
 	}
 
 	var repoRoot *os.Root
@@ -542,7 +620,7 @@ func detectMavenLombok(root *os.Root, projectDir, localRepo string) LombokDetect
 	visited := make(map[string]bool)
 	var inspectPOM func(pomRel string, enclosing mavenLombokInherited, depth int)
 	inspectPOM = func(pomRel string, enclosing mavenLombokInherited, depth int) {
-		if depth > 6 {
+		if depth > 6 || ctx.Err() != nil || len(visited) >= maxLombokModulesVisited {
 			return
 		}
 		pomRel = filepath.ToSlash(filepath.Clean(pomRel))
@@ -569,7 +647,7 @@ func detectMavenLombok(root *os.Root, projectDir, localRepo string) LombokDetect
 		}
 
 		// Resolve parent chain (local relativePath confined in root, or local Maven repo).
-		parentInh := resolveLombokParentChain(root, repoRoot, projectDir, pomDirRel, pom, enclosing, 0)
+		parentInh := resolveLombokParentChain(ctx, root, repoRoot, projectDir, pomDirRel, pom, enclosing, 0)
 
 		props := cloneStringMap(parentInh.props)
 		for k, v := range pom.Properties.toMap() {
@@ -592,12 +670,19 @@ func detectMavenLombok(root *os.Root, projectDir, localRepo string) LombokDetect
 		}
 
 		managedVer := parentInh.managedVersion
+		if managedVer == "" && parentInh.managedRawVersion != "" {
+			managedVer = resolveLombokMavenProp(parentInh.managedRawVersion, props, modAbsDir)
+		}
+		managedRawVer := parentInh.managedRawVersion
 		localDetected := false
 		localVer := ""
 
 		noteMatch := func(rawVer string, isManagement bool) {
 			resolved := resolveLombokMavenProp(rawVer, props, modAbsDir)
 			if isManagement {
+				if trimmedRaw := strings.TrimSpace(rawVer); trimmedRaw != "" && managedRawVer == "" {
+					managedRawVer = trimmedRaw
+				}
 				if resolved != "" && (managedVer == "" || compareLombokVersion(resolved, managedVer) > 0) {
 					managedVer = resolved
 				}
@@ -656,10 +741,11 @@ func detectMavenLombok(root *os.Root, projectDir, localRepo string) LombokDetect
 		}
 
 		childInh := mavenLombokInherited{
-			props:          props,
-			managedVersion: managedVer,
-			detected:       parentInh.detected || localDetected,
-			detectedSource: parentInh.detectedSource,
+			props:             props,
+			managedVersion:    managedVer,
+			managedRawVersion: managedRawVer,
+			detected:          parentInh.detected || localDetected,
+			detectedSource:    parentInh.detectedSource,
 		}
 		if childInh.detectedSource == "" && localDetected {
 			childInh.detectedSource = pomRel
@@ -692,8 +778,8 @@ func detectMavenLombok(root *os.Root, projectDir, localRepo string) LombokDetect
 	return best
 }
 
-func resolveLombokParentChain(root, repoRoot *os.Root, projectDir, curRelDir string, pom lombokMavenPOMXML, enclosing mavenLombokInherited, depth int) mavenLombokInherited {
-	if depth >= 3 {
+func resolveLombokParentChain(ctx context.Context, root, repoRoot *os.Root, projectDir, curRelDir string, pom lombokMavenPOMXML, enclosing mavenLombokInherited, depth int) mavenLombokInherited {
+	if depth >= 3 || ctx.Err() != nil {
 		return enclosing
 	}
 	if pom.Parent.ArtifactID == "" && pom.Parent.GroupID == "" && pom.Parent.RelativePath == nil {
@@ -705,7 +791,8 @@ func resolveLombokParentChain(root, repoRoot *os.Root, projectDir, curRelDir str
 	var parentSource string
 	inProject := false
 
-	// 1. Bounded <relativePath> inside project root.
+	// 1. Bounded <relativePath> inside project root (ONLY when root != nil, i.e.,
+	//    still resolving project-local POMs, never for local-repo parent POMs).
 	var relSpec string
 	if pom.Parent.RelativePath == nil {
 		if curRelDir != "" && curRelDir != "." {
@@ -714,7 +801,7 @@ func resolveLombokParentChain(root, repoRoot *os.Root, projectDir, curRelDir str
 	} else {
 		relSpec = strings.TrimSpace(*pom.Parent.RelativePath)
 	}
-	if relSpec != "" && !strings.Contains(relSpec, "${") && !strings.ContainsRune(relSpec, 0) {
+	if root != nil && relSpec != "" && !strings.Contains(relSpec, "${") && !strings.ContainsRune(relSpec, 0) {
 		baseDir := curRelDir
 		if baseDir == "" {
 			baseDir = "."
@@ -760,9 +847,9 @@ func resolveLombokParentChain(root, repoRoot *os.Root, projectDir, curRelDir str
 
 	var grandParent mavenLombokInherited
 	if inProject {
-		grandParent = resolveLombokParentChain(root, repoRoot, projectDir, parentDirRel, parentPOM, enclosing, depth+1)
+		grandParent = resolveLombokParentChain(ctx, root, repoRoot, projectDir, parentDirRel, parentPOM, enclosing, depth+1)
 	} else {
-		grandParent = resolveLombokParentChain(nil, repoRoot, projectDir, "", parentPOM, enclosing, depth+1)
+		grandParent = resolveLombokParentChain(ctx, nil, repoRoot, projectDir, "", parentPOM, enclosing, depth+1)
 	}
 
 	props := cloneStringMap(grandParent.props)
@@ -770,10 +857,17 @@ func resolveLombokParentChain(root, repoRoot *os.Root, projectDir, curRelDir str
 		props[k] = v
 	}
 	managedVer := grandParent.managedVersion
+	managedRawVer := grandParent.managedRawVersion
+	if managedVer == "" && managedRawVer != "" {
+		managedVer = resolveLombokMavenProp(managedRawVer, props, projectDir)
+	}
 	for _, dep := range parentPOM.DependencyManagement.Dependencies.Dependency {
 		g := resolveLombokMavenProp(dep.GroupID, props, projectDir)
 		a := resolveLombokMavenProp(dep.ArtifactID, props, projectDir)
 		if strings.EqualFold(g, lombokGroupID) && strings.EqualFold(a, lombokArtifactID) {
+			if rawV := strings.TrimSpace(dep.Version); rawV != "" {
+				managedRawVer = rawV
+			}
 			if resolved := resolveLombokMavenProp(dep.Version, props, projectDir); resolved != "" {
 				managedVer = resolved
 			}
@@ -798,10 +892,11 @@ func resolveLombokParentChain(root, repoRoot *os.Root, projectDir, curRelDir str
 	}
 
 	return mavenLombokInherited{
-		props:          props,
-		managedVersion: managedVer,
-		detected:       detected,
-		detectedSource: detectedSource,
+		props:             props,
+		managedVersion:    managedVer,
+		managedRawVersion: managedRawVer,
+		detected:          detected,
+		detectedSource:    detectedSource,
 	}
 }
 
@@ -849,10 +944,51 @@ func hasGradleFilesInRoot(root *os.Root) bool {
 			return true
 		}
 	}
-	return false
+	return len(listGradleVersionCatalogs(root)) > 0
 }
 
-func detectGradleLombok(root *os.Root) LombokDetection {
+func listGradleVersionCatalogs(root *os.Root) []string {
+	if root == nil {
+		return nil
+	}
+	dir, err := root.Open("gradle")
+	if err != nil {
+		return nil
+	}
+	entries, readErr := dir.ReadDir(maxLombokVersionCatalogs)
+	_ = dir.Close()
+	if readErr != nil {
+		return nil
+	}
+	var catalogs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasSuffix(strings.ToLower(name), ".versions.toml") {
+			rel := "gradle/" + name
+			if rootFileExists(root, rel) {
+				catalogs = append(catalogs, rel)
+			}
+		}
+	}
+	slices.SortFunc(catalogs, func(a, b string) int {
+		if a == "gradle/libs.versions.toml" && b != a {
+			return -1
+		}
+		if b == "gradle/libs.versions.toml" && a != b {
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	return catalogs
+}
+
+func detectGradleLombok(ctx context.Context, root *os.Root) LombokDetection {
+	if ctx.Err() != nil {
+		return LombokDetection{}
+	}
 	var best LombokDetection
 	record := func(ver, source string) {
 		ver = cleanResolvedLombokVersion(ver)
@@ -872,14 +1008,19 @@ func detectGradleLombok(root *os.Root) LombokDetection {
 	// Collect properties from root gradle.properties.
 	rootVars := parseGradlePropertiesMap(root, "gradle.properties")
 
-	// 1. Check gradle/libs.versions.toml (and any gradle/*.versions.toml).
-	if data, err := readBoundedRootFile(root, "gradle/libs.versions.toml"); err == nil {
-		if detected, ver := parseGradleVersionCatalogLombok(string(data)); detected {
-			record(ver, "gradle/libs.versions.toml")
+	// 1. Check all bounded gradle/*.versions.toml version catalogs (libs.versions.toml first).
+	for _, catRel := range listGradleVersionCatalogs(root) {
+		if ctx.Err() != nil {
+			return best
+		}
+		if data, err := readBoundedRootFile(root, catRel); err == nil {
+			if detected, ver := parseGradleVersionCatalogLombok(string(data)); detected {
+				record(ver, catRel)
+			}
 		}
 	}
 
-	// 2. Collect root + subproject dirs from settings.gradle(.kts).
+	// 2. Collect root + subproject dirs from settings.gradle(.kts), bounded by maxLombokModulesVisited.
 	dirs := []string{""}
 	seenDirs := map[string]bool{"": true}
 	for _, settingsName := range []string{"settings.gradle.kts", "settings.gradle"} {
@@ -889,7 +1030,13 @@ func detectGradleLombok(root *os.Root) LombokDetection {
 		}
 		text := stripGradleComments(string(data))
 		for _, lineMatch := range gradleIncludePattern.FindAllStringSubmatch(text, -1) {
+			if ctx.Err() != nil || len(dirs) >= maxLombokModulesVisited {
+				break
+			}
 			for _, lit := range gradleStringLiteral.FindAllStringSubmatch(lineMatch[1], -1) {
+				if len(dirs) >= maxLombokModulesVisited {
+					break
+				}
 				raw := strings.TrimPrefix(strings.TrimSpace(lit[1]), ":")
 				if raw == "" {
 					continue
@@ -906,6 +1053,9 @@ func detectGradleLombok(root *os.Root) LombokDetection {
 
 	// 3. Inspect build.gradle / build.gradle.kts in root and each subproject.
 	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			return best
+		}
 		vars := cloneStringMap(rootVars)
 		if dir != "" {
 			for k, v := range parseGradlePropertiesMap(root, dir+"/gradle.properties") {
@@ -1175,18 +1325,18 @@ type lombokJAREntry struct {
 	path    string
 }
 
-func findExactMavenLombokJAR(m2Repo, version, managedToolsDir string) string {
+func findExactMavenLombokJAR(m2Repo, version, managedToolsDir, projectDir string) string {
 	if m2Repo == "" || !validMavenCoordSegment(version) {
 		return ""
 	}
 	cand := filepath.Join(m2Repo, "org", "projectlombok", "lombok", version, "lombok-"+version+".jar")
-	if err := ValidateLombokAgentJAR(cand, m2Repo, managedToolsDir); err == nil {
+	if err := ValidateLombokAgentJARForProject(cand, m2Repo, managedToolsDir, projectDir); err == nil {
 		return filepath.Clean(cand)
 	}
 	return ""
 }
 
-func findExactGradleLombokJAR(gradleHome, version, managedToolsDir string) string {
+func findExactGradleLombokJAR(gradleHome, version, managedToolsDir, projectDir string) string {
 	if gradleHome == "" || !validMavenCoordSegment(version) {
 		return ""
 	}
@@ -1201,7 +1351,7 @@ func findExactGradleLombokJAR(gradleHome, version, managedToolsDir string) strin
 			continue
 		}
 		cand := filepath.Join(verDir, h.Name(), jarName)
-		if err := ValidateLombokAgentJAR(cand, gradleHome, managedToolsDir); err == nil {
+		if err := ValidateLombokAgentJARForProject(cand, gradleHome, managedToolsDir, projectDir); err == nil {
 			return filepath.Clean(cand)
 		}
 	}

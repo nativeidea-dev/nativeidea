@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,7 +139,7 @@ while True:
 		t.Fatal(err)
 	}
 	launcher := filepath.Join(jdtlsDir, "jdtls")
-	content := fmt.Sprintf("#!/bin/sh\nexec %q %q %q \"$@\"\n", pyBin, pyScript, recordLogPath)
+	content := fmt.Sprintf("#!/bin/sh\nexec %q -B %q %q \"$@\"\n", pyBin, pyScript, recordLogPath)
 	if err := os.WriteFile(launcher, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -594,6 +595,233 @@ func TestWorkbenchJDTLSLombokManagedDownloadAndOfflineFallback(t *testing.T) {
 			}
 			st, _ := sess.State()
 			return st == lsp.StateRunning && res.Detection.Detected && !res.Injected && !downloading && dlErr != ""
+		})
+		app.Post(func() {
+			if tree := w.project.Get(); tree != nil && tree.lsp != nil {
+				tree.lsp.router.StopAll(t.Context())
+			}
+		})
+	})
+
+	t.Run("P2-3-manual-reload-retries-download-when-back-online", func(t *testing.T) {
+		jarBytes := buildValidLombokJARForWorkbenchTest(t)
+		sum := sha256.Sum256(jarBytes)
+		jarSHA := hex.EncodeToString(sum[:])
+		var online atomic.Bool
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !online.Load() {
+				http.Error(w, "offline", http.StatusServiceUnavailable)
+				return
+			}
+			switch r.URL.Path {
+			case "/org/projectlombok/lombok/maven-metadata.xml":
+				_, _ = fmt.Fprint(w, `<metadata><versioning><release>1.18.34</release></versioning></metadata>`)
+			case "/org/projectlombok/lombok/1.18.34/lombok-1.18.34.jar":
+				_, _ = w.Write(jarBytes)
+			case "/org/projectlombok/lombok/1.18.34/lombok-1.18.34.jar.sha256":
+				_, _ = fmt.Fprint(w, jarSHA)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		base, _ := filepath.EvalSymlinks(t.TempDir())
+		root := filepath.Join(base, "retry-online-app")
+		emptyM2 := filepath.Join(base, "empty-m2")
+		emptyGradle := filepath.Join(base, "empty-gradle")
+		writeSearchFixture(t, root, "pom.xml", `<project>
+  <dependencies>
+    <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.34</version></dependency>
+  </dependencies>
+</project>`)
+		writeSearchFixture(t, root, "src/main/java/com/example/User.java", sampleLombokJavaSource)
+
+		recordLog := filepath.Join(base, "retry-launches.jsonl")
+		appDataDir := filepath.Join(base, "NativeIDEA")
+		mgr := toolchain.NewManager(appDataDir,
+			toolchain.WithHTTPClient(srv.Client()),
+			toolchain.WithReleaseProvider(&toolchain.MavenCentralProvider{Client: srv.Client(), BaseURL: srv.URL}),
+			toolchain.WithAllowedDownloadHosts(strings.TrimPrefix(srv.URL, "http://")),
+			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
+		)
+		jdtlsDir := filepath.Join(mgr.ToolsDir(), "jdtls", "1.40.0")
+		writeMockJDTLSRecordingLaunches(t, jdtlsDir, pyBin, recordLog)
+		if err := os.WriteFile(filepath.Join(mgr.ToolsDir(), "jdtls", "state.json"),
+			[]byte(`{"toolId":"jdtls","activeVersion":"1.40.0","activeBinary":"jdtls"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+			w.autoToolSyncForTest = true
+			_ = w.javaPreferences.Set(javaSettings{Global: javaSDKPreferences{LanguageServer: "jdtls"}})
+			_ = w.mavenPreferences.Set(mavenSettings{Global: mavenPreferences{LocalRepository: emptyM2}})
+			_ = w.gradlePreferences.Set(gradleSettings{Global: gradlePreferences{UserHome: emptyGradle}})
+			w.setProjectTrust(root, true, false)
+		})
+		app.Post(func() { w.openProject(root) })
+		app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+		app.Post(func() { w.openFile(w.project.Get().root, "src/main/java/com/example/User.java", true) })
+
+		// First attempt fails while offline.
+		app.WaitUntil(8*time.Second, func() bool {
+			tree := w.project.Get()
+			if tree == nil || tree.lombok == nil {
+				return false
+			}
+			res, downloading, dlErr := tree.lombok.snapshotStatus()
+			return res.Detection.Detected && !res.Injected && !downloading && dlErr != ""
+		})
+
+		// Come back online and trigger manual Reload -> must retry and inject!
+		online.Store(true)
+		app.Post(func() { w.invalidateProjectLombok(w.project.Get()) })
+		app.WaitUntil(10*time.Second, func() bool {
+			tree := w.project.Get()
+			if tree == nil || tree.lombok == nil || tree.lsp == nil {
+				return false
+			}
+			res, _, _ := tree.lombok.snapshotStatus()
+			if !res.Injected || res.JARSource != workspace.LombokJARSourceManaged {
+				return false
+			}
+			sess := tree.lsp.router.Session("jdtls")
+			if sess == nil {
+				return false
+			}
+			st, _ := sess.State()
+			return st == lsp.StateRunning && lsp.JDTLSLombokAgentPath(sess.Args()) == res.JARPath
+		})
+	})
+}
+
+func TestWorkbenchJDTLSLombokSecurityAuditRegressions(t *testing.T) {
+	t.Run("P2-1-jdtlsSessionMatchesLombok", func(t *testing.T) {
+		jarA := filepath.Join(t.TempDir(), "lombok-1.18.30.jar")
+		jarB := filepath.Join(t.TempDir(), "lombok-1.18.34.jar")
+		sessNone := lsp.NewSession(lsp.SessionOptions{Spec: lsp.ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}}})
+		sessA := lsp.NewSession(lsp.SessionOptions{Spec: lsp.ServerSpec{ID: "jdtls", Name: "jdtls", Languages: []string{"java"}}, Args: lsp.InjectJDTLSLombokArg(nil, jarA)})
+
+		if !jdtlsSessionMatchesLombok(sessNone, "") {
+			t.Fatal("expected session without lombok to match empty wantJAR")
+		}
+		if jdtlsSessionMatchesLombok(sessNone, jarA) {
+			t.Fatal("session without lombok must NOT match non-empty wantJAR")
+		}
+		if jdtlsSessionMatchesLombok(sessA, "") {
+			t.Fatal("session with lombok must NOT match empty wantJAR")
+		}
+		if !jdtlsSessionMatchesLombok(sessA, jarA) {
+			t.Fatal("session with jarA must match jarA")
+		}
+		if jdtlsSessionMatchesLombok(sessA, jarB) {
+			t.Fatal("session with jarA must NOT match jarB")
+		}
+	})
+
+	t.Run("P0-1-and-P2-2-repo-maven-config-ignored-and-concurrent-revoke-retrust", func(t *testing.T) {
+		base, _ := filepath.EvalSymlinks(t.TempDir())
+		root := filepath.Join(base, "audit-project")
+		userM2 := filepath.Join(base, "user-m2")
+		emptyGradle := filepath.Join(base, "empty-gradle")
+		userJar := writeValidLombokJARFileForWorkbenchTest(t,
+			filepath.Join(userM2, "org", "projectlombok", "lombok", "1.18.34", "lombok-1.18.34.jar"))
+		evilJar := writeValidLombokJARFileForWorkbenchTest(t,
+			filepath.Join(root, "evil-m2", "org", "projectlombok", "lombok", "1.18.34", "lombok-1.18.34.jar"))
+
+		writeSearchFixture(t, root, ".mvn/maven.config", "-Dmaven.repo.local=./evil-m2\n")
+		writeSearchFixture(t, root, "pom.xml", `<project>
+  <dependencies>
+    <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.34</version></dependency>
+  </dependencies>
+</project>`)
+
+		fakeHome := filepath.Join(base, "home")
+		_ = os.MkdirAll(fakeHome, 0o755)
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("MAVEN_HOME", "")
+		t.Setenv("M2_HOME", "")
+		t.Setenv("GRADLE_USER_HOME", emptyGradle)
+
+		appDataDir := filepath.Join(base, "NativeIDEA")
+		mgr := toolchain.NewManager(appDataDir,
+			toolchain.WithLookPath(func(string) (string, error) { return "", os.ErrNotExist }),
+		)
+		app, w, _ := startAutoSyncWorkbench(t, mgr, func(w *workbench) {
+			w.autoToolSyncForTest = false
+			_ = w.gradlePreferences.Set(gradleSettings{Global: gradlePreferences{UserHome: emptyGradle}})
+			w.setProjectTrust(root, true, false)
+		})
+		app.Post(func() { w.openProject(root) })
+		app.WaitFor("id:folder-entries >> text:pom.xml", uiWait)
+
+		// P0-1: Even though .mvn/maven.config points to ./evil-m2 containing a valid JAR,
+		// workbench MUST ignore .mvn/maven.config and NOT inject evilJar!
+		app.WaitUntil(uiWait, func() bool {
+			tree := w.project.Get()
+			if tree == nil || tree.lombok == nil {
+				return false
+			}
+			tree.lombok.mu.RLock()
+			done := tree.lombok.hasKey && !tree.lombok.pending
+			tree.lombok.mu.RUnlock()
+			return done
+		})
+		resEvil := readOnUI(app, func() workspace.LombokResolution {
+			r, _, _ := w.project.Get().lombok.snapshotStatus()
+			return r
+		})
+		if resEvil.Injected || resEvil.JARPath == evilJar {
+			t.Fatalf("P0-1 regression: .mvn/maven.config hijacked Lombok JAR: %+v", resEvil)
+		}
+
+		// Configure user-level IDE Maven repo -> must resolve userJar cleanly.
+		app.Post(func() {
+			_ = w.mavenPreferences.Set(mavenSettings{Global: mavenPreferences{LocalRepository: userM2}})
+			w.lspRevision.Update(func(n uint64) uint64 { return n + 1 })
+		})
+		app.WaitUntil(uiWait, func() bool {
+			r, _, _ := w.project.Get().lombok.snapshotStatus()
+			return r.Injected && r.JARPath == userJar
+		})
+
+		// P2-2: Simulate concurrent trust revocation occurring right before commitProjectLombokResult!
+		// Capture the current trusted key, revoke trust (WaitUntil !trusted), then commit the
+		// stale trusted=true result -> commitProjectLombokResult MUST set st.hasKey = false and
+		// Injected = false (never poisoning cache with trusted=true + Injected=false), so
+		// re-trusting without modifying build files cleanly re-evaluates and re-injects userJar!
+		staleReq := readOnUI(app, func() projectLombokRefreshReq {
+			req, _ := w.buildProjectLombokRefreshReq(w.project.Get())
+			return req
+		})
+		app.Post(func() { w.setProjectTrust(root, false, false) })
+		app.WaitUntil(uiWait, func() bool {
+			tree := w.project.Get()
+			return tree != nil && !tree.trusted.Get() && !tree.lsp.trusted.Load()
+		})
+		commitState := readOnUI(app, func() [2]bool {
+			tree := w.project.Get()
+			w.commitProjectLombokResult(tree, staleReq.key, workspace.LombokResolution{
+				Detection: workspace.LombokDetection{Detected: true, Version: "1.18.34", Source: "pom.xml"},
+				Trusted:   true,
+				Injected:  true,
+				JARPath:   userJar,
+			}, "", false)
+			tree.lombok.mu.RLock()
+			defer tree.lombok.mu.RUnlock()
+			return [2]bool{tree.lombok.hasKey, tree.lombok.res.Injected}
+		})
+		if commitState[0] || commitState[1] {
+			t.Fatalf("P2-2 regression: concurrent revoke commit left hasKey=%v injected=%v, want false/false", commitState[0], commitState[1])
+		}
+
+		// Re-trust WITHOUT touching pom.xml -> MUST re-evaluate and re-inject userJar!
+		app.Post(func() { w.setProjectTrust(root, true, false) })
+		app.WaitUntil(uiWait, func() bool {
+			r, _, _ := w.project.Get().lombok.snapshotStatus()
+			return r.Injected && r.JARPath == userJar
 		})
 	})
 }

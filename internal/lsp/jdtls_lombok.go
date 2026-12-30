@@ -32,7 +32,7 @@ func InjectJDTLSLombokArg(args []string, jarPath string) []string {
 		out = append(out, arg)
 	}
 	trimmed := strings.TrimSpace(jarPath)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n=") {
 		if len(out) == 0 {
 			return nil
 		}
@@ -73,8 +73,9 @@ func extractLombokJavaAgentPath(arg string) (string, bool) {
 		return "", false
 	}
 	jar := strings.TrimPrefix(val, javaAgentFlagPrefix)
-	// Strip optional JVM agent options after `=` if present (e.g. -javaagent:foo.jar=opts).
-	// On Windows paths cannot contain `=`, whereas agent options follow `=`.
+	// JVM `-javaagent:<jarpath>[=<options>]` splits agent options at `=`; strip
+	// any trailing `=<options>` after `.jar` when parsing existing user args.
+	// InjectJDTLSLombokArg and ValidateLombokAgentJAR reject JAR paths containing `=`.
 	if idx := strings.LastIndex(strings.ToLower(jar), ".jar="); idx >= 0 {
 		jar = jar[:idx+4]
 	}

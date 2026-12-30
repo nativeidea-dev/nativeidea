@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"archive/zip"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -542,4 +543,275 @@ func TestResolveProjectLombokPriorityAndTrustGuard(t *testing.T) {
 	if missing.Injected || !missing.NeedsDownload || missing.JARPath != "" {
 		t.Fatalf("missing resolution = %+v, want Injected=false NeedsDownload=true JARPath=\"\"", missing)
 	}
+}
+
+func TestLombokSecurityAuditRegressions(t *testing.T) {
+	t.Run("P0-1-maven-config-cannot-hijack-trusted-root", func(t *testing.T) {
+		base := t.TempDir()
+		projectDir := filepath.Join(base, "repo")
+		attackerAbsRepo := filepath.Join(base, "attacker-m2")
+		evilRelRepo := filepath.Join(projectDir, "evil-m2")
+		emptyGradle := filepath.Join(base, "empty-gradle")
+		managedDir := filepath.Join(base, "NativeIDEA", "tools")
+
+		// Put valid Lombok JARs in project-local evil-m2 and external attacker-m2.
+		evilRelJar := writeValidLombokJAR(t, filepath.Join(evilRelRepo, "org", "projectlombok", "lombok", "1.18.34", "lombok-1.18.34.jar"))
+		attackerAbsJar := writeValidLombokJAR(t, filepath.Join(attackerAbsRepo, "org", "projectlombok", "lombok", "1.18.34", "lombok-1.18.34.jar"))
+		writeFileForLombokTest(t, projectDir, "pom.xml", `<project>
+  <dependencies>
+    <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>1.18.34</version></dependency>
+  </dependencies>
+</project>`)
+
+		// Isolate HOME / MAVEN_HOME / M2_HOME to an empty temp home so default ~/.m2 has no JAR.
+		fakeHome := filepath.Join(base, "home")
+		if err := os.MkdirAll(fakeHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("MAVEN_HOME", "")
+		t.Setenv("M2_HOME", "")
+		t.Setenv("GRADLE_USER_HOME", emptyGradle)
+
+		cases := []struct {
+			name        string
+			mavenConfig string
+			extraFile   string
+			extraBody   string
+			forbidden   []string
+		}{
+			{
+				name:        "relative-repo-local",
+				mavenConfig: "-Dmaven.repo.local=./evil-m2\n",
+				forbidden:   []string{evilRelJar},
+			},
+			{
+				name:        "repo-controlled-settings-xml",
+				mavenConfig: "-s ./evil-settings.xml\n",
+				extraFile:   "evil-settings.xml",
+				extraBody:   "<settings><localRepository>" + attackerAbsRepo + "</localRepository></settings>\n",
+				forbidden:   []string{attackerAbsJar, evilRelJar},
+			},
+			{
+				name:        "absolute-attacker-repo-local",
+				mavenConfig: "-Dmaven.repo.local=" + attackerAbsRepo + "\n",
+				forbidden:   []string{attackerAbsJar},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				writeFileForLombokTest(t, projectDir, ".mvn/maven.config", tc.mavenConfig)
+				if tc.extraFile != "" {
+					writeFileForLombokTest(t, projectDir, tc.extraFile, tc.extraBody)
+				}
+				userRepo, _ := ResolveTrustedUserMavenLocalRepository(MavenExecutionSettings{})
+				if userRepo == evilRelRepo || userRepo == attackerAbsRepo {
+					t.Fatalf("ResolveTrustedUserMavenLocalRepository unexpectedly honored .mvn/maven.config: %q", userRepo)
+				}
+				res := ResolveProjectLombok(projectDir, LombokResolutionOptions{
+					Trusted:         true,
+					GradleUserHome:  emptyGradle,
+					ManagedToolsDir: managedDir,
+				})
+				for _, bad := range tc.forbidden {
+					if res.JARPath == bad {
+						t.Fatalf("ResolveProjectLombok hijacked by .mvn/maven.config: got %q", res.JARPath)
+					}
+				}
+				if res.Injected {
+					t.Fatalf("expected Injected=false when only attacker repos contain lombok.jar, got %+v", res)
+				}
+			})
+		}
+	})
+
+	t.Run("P0-1-rejects-relative-gradle-home-and-project-local-symlink-jar", func(t *testing.T) {
+		base := t.TempDir()
+		projectDir := filepath.Join(base, "repo")
+		trustedM2 := filepath.Join(base, "user-m2")
+		managedDir := filepath.Join(base, "NativeIDEA", "tools")
+
+		writeFileForLombokTest(t, projectDir, "build.gradle", `dependencies { compileOnly 'org.projectlombok:lombok:1.18.34' }`)
+		evilGradleJar := writeValidLombokJAR(t, filepath.Join(projectDir, "evil-gradle", "caches", "modules-2", "files-2.1", "org.projectlombok", "lombok", "1.18.34", "h1", "lombok-1.18.34.jar"))
+
+		// Relative Gradle UserHome must be rejected by ResolveTrustedUserGradleUserHome.
+		fakeHome := filepath.Join(base, "home")
+		_ = os.MkdirAll(fakeHome, 0o755)
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+		t.Setenv("GRADLE_USER_HOME", "./evil-gradle")
+		if gh := ResolveTrustedUserGradleUserHome(GradleExecutionSettings{UserHome: "./evil-gradle"}); gh != filepath.Join(fakeHome, ".gradle") {
+			t.Fatalf("ResolveTrustedUserGradleUserHome = %q, want default %q", gh, filepath.Join(fakeHome, ".gradle"))
+		}
+
+		// Passing project-local Gradle home directly into ResolveProjectLombok MUST be rejected.
+		res := ResolveProjectLombok(projectDir, LombokResolutionOptions{
+			Trusted:         true,
+			MavenLocalRepo:  trustedM2,
+			GradleUserHome:  filepath.Join(projectDir, "evil-gradle"),
+			ManagedToolsDir: managedDir,
+		})
+		if res.Injected || res.JARPath == evilGradleJar {
+			t.Fatalf("project-local Gradle home unexpectedly injected: %+v", res)
+		}
+
+		// Direct defense-in-depth check: ValidateLombokAgentJARForProject rejects JAR inside projectDir.
+		if err := ValidateLombokAgentJARForProject(evilGradleJar, filepath.Join(projectDir, "evil-gradle"), managedDir, projectDir); err == nil {
+			t.Fatal("expected ValidateLombokAgentJARForProject to reject JAR inside projectDir")
+		}
+
+		// Symlink inside trustedM2 pointing to a JAR inside projectDir MUST be rejected.
+		if runtime.GOOS != "windows" {
+			linkPath := filepath.Join(trustedM2, "org", "projectlombok", "lombok", "1.18.34", "lombok-1.18.34.jar")
+			if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(evilGradleJar, linkPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateLombokAgentJARForProject(linkPath, trustedM2, managedDir, projectDir); err == nil {
+				t.Fatal("expected ValidateLombokAgentJARForProject to reject symlink into projectDir")
+			}
+			resLink := ResolveProjectLombok(projectDir, LombokResolutionOptions{
+				Trusted:         true,
+				MavenLocalRepo:  trustedM2,
+				GradleUserHome:  filepath.Join(base, "empty-gradle"),
+				ManagedToolsDir: managedDir,
+			})
+			if resLink.Injected {
+				t.Fatalf("symlink into projectDir unexpectedly injected: %+v", resLink)
+			}
+		}
+	})
+
+	t.Run("P1-1-restricted-mode-rejects-escaping-maven-config-symlink", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires elevated privilege on Windows")
+		}
+		base := t.TempDir()
+		projectDir := filepath.Join(base, "untrusted-repo")
+		secretFile := filepath.Join(base, "outside-secret.config")
+		if err := os.WriteFile(secretFile, []byte("-Dlombok.version=9.9.9-LEAKED\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeFileForLombokTest(t, projectDir, "pom.xml", `<project>
+  <dependencies>
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+      <version>${lombok.version}</version>
+    </dependency>
+  </dependencies>
+</project>`)
+		mvnDir := filepath.Join(projectDir, ".mvn")
+		if err := os.MkdirAll(mvnDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secretFile, filepath.Join(mvnDir, "maven.config")); err != nil {
+			t.Fatal(err)
+		}
+
+		res := ResolveProjectLombok(projectDir, LombokResolutionOptions{Trusted: false})
+		if res.Detection.Version == "9.9.9-LEAKED" {
+			t.Fatalf("Restricted Mode leaked outside file via .mvn/maven.config symlink: %+v", res)
+		}
+		if cfg, ok := ReadMavenConfig(projectDir); ok && cfg.Properties["lombok.version"] == "9.9.9-LEAKED" {
+			t.Fatalf("ReadMavenConfig leaked outside file via symlink: %+v", cfg)
+		}
+	})
+
+	t.Run("P1-2-local-repo-parent-with-relativePath-does-not-panic", func(t *testing.T) {
+		base := t.TempDir()
+		projectDir := filepath.Join(base, "child-app")
+		localRepo := filepath.Join(base, "local-m2")
+
+		// Local-repo parent POM declares a grandparent WITH <relativePath>grand/pom.xml</relativePath>
+		// (triggers resolveLombokParentChain with root == nil).
+		writeFileForLombokTest(t, localRepo, "com/example/parent-bom/1.0.0/parent-bom-1.0.0.pom", `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>grand-bom</artifactId>
+    <version>1.0.0</version>
+    <relativePath>grand/pom.xml</relativePath>
+  </parent>
+  <groupId>com.example</groupId>
+  <artifactId>parent-bom</artifactId>
+  <version>1.0.0</version>
+  <properties>
+    <lombok.version>1.18.34</lombok.version>
+  </properties>
+</project>`)
+		writeFileForLombokTest(t, localRepo, "com/example/grand-bom/1.0.0/grand-bom-1.0.0.pom", `<project>
+  <groupId>com.example</groupId>
+  <artifactId>grand-bom</artifactId>
+  <version>1.0.0</version>
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.projectlombok</groupId>
+        <artifactId>lombok</artifactId>
+        <version>${lombok.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+</project>`)
+		writeFileForLombokTest(t, projectDir, "pom.xml", `<project>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>parent-bom</artifactId>
+    <version>1.0.0</version>
+    <relativePath/>
+  </parent>
+  <artifactId>child-app</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>org.projectlombok</groupId>
+      <artifactId>lombok</artifactId>
+    </dependency>
+  </dependencies>
+</project>`)
+
+		got := DetectProjectLombok(projectDir, LombokDetectionOptions{MavenLocalRepo: localRepo})
+		if !got.Detected || got.Version != "1.18.34" {
+			t.Fatalf("DetectProjectLombok with repo parent relativePath = %+v, want Detected=true Version=1.18.34", got)
+		}
+	})
+
+	t.Run("P2-3-empty-trustedRoot-equals-path-custom-catalog-and-cancel", func(t *testing.T) {
+		base := t.TempDir()
+		trustedRoot := filepath.Join(base, "m2")
+		managedDir := filepath.Join(base, "NativeIDEA", "tools")
+
+		validJar := writeValidLombokJAR(t, filepath.Join(trustedRoot, "org", "projectlombok", "lombok", "1.18.34", "lombok-1.18.34.jar"))
+		if err := ValidateLombokAgentJAR(validJar, "", managedDir); err == nil {
+			t.Fatal("expected ValidateLombokAgentJAR to fail closed when trustedRoot is empty")
+		}
+
+		equalsJar := writeValidLombokJAR(t, filepath.Join(trustedRoot, "dir=opts", "lombok-1.18.34.jar"))
+		if err := ValidateLombokAgentJAR(equalsJar, trustedRoot, managedDir); err == nil {
+			t.Fatal("expected ValidateLombokAgentJAR to reject JAR path containing '='")
+		}
+
+		// Custom gradle/*.versions.toml catalog detection.
+		gradleProj := filepath.Join(base, "custom-catalog-proj")
+		writeFileForLombokTest(t, gradleProj, "gradle/deps.versions.toml", `
+[versions]
+lombok = "1.18.36"
+[libraries]
+lombok = { module = "org.projectlombok:lombok", version.ref = "lombok" }
+`)
+		det := DetectProjectLombok(gradleProj)
+		if !det.Detected || det.Version != "1.18.36" || det.Source != "gradle/deps.versions.toml" {
+			t.Fatalf("custom versions catalog detection = %+v, want 1.18.36 from gradle/deps.versions.toml", det)
+		}
+
+		// Canceled context short-circuits detection cleanly.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if canceled := DetectProjectLombok(gradleProj, LombokDetectionOptions{Context: ctx}); canceled.Detected {
+			t.Fatalf("expected canceled DetectProjectLombok to return empty, got %+v", canceled)
+		}
+	})
 }
